@@ -172,6 +172,12 @@ impl SecureRegisters {
         self.aircr & aircr::BFHFNMINS != 0
     }
 
+    /// NSACR.CP10: Non-secure software may use the FPU, if its CPACR permits
+    /// that too.
+    pub fn permits_fpu(&self) -> bool {
+        self.nsacr & NSACR_FPU != 0
+    }
+
     /// Record in SFSR that `violation` happened.
     pub fn record(&mut self, violation: Violation) {
         self.sfsr |= violation.status();

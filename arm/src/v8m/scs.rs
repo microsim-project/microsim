@@ -490,20 +490,37 @@ impl Scs {
         self.own.sleep_on_exit
     }
 
-    /// What the attribution units say of `addr`, for a data access or a fetch.
-    /// A core without the extension, or that stays in Non-secure state, does
-    /// not ask.
-    pub(super) fn attribution(&self, addr: u32) -> Option<security::Attribution> {
-        Some(self.both.as_ref()?.registers.attribution(addr, self.secure))
+    /// What the attribution units say of `addr`, for a data access of the
+    /// Secure state, or of the Non-secure one. A core without the extension, or
+    /// that stays in Non-secure state, does not ask.
+    pub(super) fn attribution(&self, addr: u32, secure: bool) -> Option<security::Attribution> {
+        Some(self.both.as_ref()?.registers.attribution(addr, secure))
     }
 
+    /// As [`Scs::attribution`], for a fetch in the state that the core is in.
+    #[inline]
     pub(super) fn fetch_attribution(&self, addr: u32) -> Option<security::Attribution> {
         Some(self.both.as_ref()?.registers.fetch_attribution(addr, self.secure))
     }
 
-    /// CPACR.CP10, which decides who may use the FPU.
-    pub fn cp10(&self) -> u32 {
-        self.own.cpacr >> 20 & 3
+    /// CPACR.CP10 of the Secure state, or of the Non-secure one, which decides
+    /// who may use the FPU.
+    pub(super) fn cp10(&self, secure: bool) -> u32 {
+        self.bank(secure).cpacr >> 20 & 3
+    }
+
+    /// Whether NSACR leaves the FPU to the Non-secure state.
+    pub(super) fn permits_non_secure_fpu(&self) -> bool {
+        self.both.as_ref().is_none_or(|both| both.registers.permits_fpu())
+    }
+
+    /// FPCCR.S: the floating-point state is that of Secure code.
+    pub(super) fn fp_is_secure(&self) -> bool {
+        self.fpccr & S != 0
+    }
+
+    pub(super) fn fp_is_secure_set(&mut self, secure: bool) {
+        self.fpccr = self.fpccr & !S | if secure { S } else { 0 };
     }
 
     /// FPCCR.ASPEN: a floating-point instruction sets CONTROL.FPCA.
@@ -524,27 +541,30 @@ impl Scs {
     }
 
     /// FPCCR.LSPACT: the lazy save is outstanding.
-    pub(crate) fn lspact(&self) -> bool {
-        self.own.fpccr & LSPACT != 0
+    ///
+    /// Each state has one, and that of the floating-point state in the
+    /// registers is the one of FPCCR.S.
+    pub fn lspact(&self, secure: bool) -> bool {
+        self.bank(secure).fpccr & LSPACT != 0
     }
 
-    pub(crate) fn lspact_set(&mut self, active: bool) {
-        self.own.fpccr = self.own.fpccr & !LSPACT | if active { LSPACT } else { 0 };
+    pub(super) fn lspact_clear(&mut self, secure: bool) {
+        self.bank_mut(secure).fpccr &= !LSPACT;
     }
 
     /// FPCCR.SPLIMVIOL: the lazy save would go below the stack limit.
-    pub(crate) fn splimviol(&self) -> bool {
-        self.own.fpccr & SPLIMVIOL != 0
+    pub(super) fn splimviol(&self, secure: bool) -> bool {
+        self.bank(secure).fpccr & SPLIMVIOL != 0
     }
 
     /// FPCCR.USER: the lazy save is to be made as unprivileged code.
-    pub(crate) fn fpccr_user(&self) -> bool {
-        self.own.fpccr & USER != 0
+    pub(super) fn fpccr_user(&self, secure: bool) -> bool {
+        self.bank(secure).fpccr & USER != 0
     }
 
     /// FPCAR: where the lazy save stores S0.
-    pub(crate) fn fpcar(&self) -> u32 {
-        self.own.fpcar
+    pub(super) fn fpcar(&self, secure: bool) -> u32 {
+        self.bank(secure).fpcar
     }
 
     pub(crate) fn fpdscr(&self) -> u32 {
@@ -605,8 +625,13 @@ impl Scs {
     }
 
     /// FPCCR.MMRDY: as [`Scs::hfrdy`], for a MemManage fault.
-    pub(crate) fn mmrdy(&self) -> bool {
-        self.own.fpccr & MMRDY != 0
+    pub(super) fn mmrdy(&self, secure: bool) -> bool {
+        self.bank(secure).fpccr & MMRDY != 0
+    }
+
+    /// FPCCR.SFRDY: as [`Scs::hfrdy`], for a SecureFault.
+    pub(super) fn sfrdy(&self) -> bool {
+        self.fpccr & SFRDY != 0
     }
 
     /// CCR.UNALIGN_TRP.
@@ -646,7 +671,7 @@ impl Scs {
         let faults = &mut self.bank_mut(secure).faults;
         let address = match fault {
             Fault::Secure(violation) => {
-                if let Violation::Access(addr) = violation {
+                if let Violation::Access(addr) | Violation::LazySave(addr) = violation {
                     faults.address_record(addr);
                 }
                 if let Some(both) = &mut self.both {
@@ -1065,9 +1090,6 @@ impl Scs {
         }
         if self.secure && value & TS != 0 {
             return unmodelled("FPCCR.TS");
-        }
-        if self.secure && value & S == 0 {
-            return unmodelled("FPCCR.S clear, for floating-point state of the Non-secure state");
         }
         let mut writable = self.fpccr_shown() & !FPCCR_BANKED;
         if !self.secure {

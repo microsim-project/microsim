@@ -218,16 +218,14 @@ fn an_exc_return_of_the_other_state_stops_the_run() {
 }
 
 /// Section E2.1.263, IsReturn(): with the extension a branch to 0xFEFF_FFFE or
-/// 0xFEFF_FFFF, FNC_RETURN, returns from Non-secure to Secure state, in any
-/// mode. Without, it is an address.
+/// 0xFEFF_FFFF, FNC_RETURN, returns to Secure state, in any mode, which a core
+/// that stays in Non-secure state has no model of. Without, it is an address.
 #[test]
-fn a_function_return_from_the_non_secure_state_stops_the_run() {
-    let what = "a function return from the Non-secure to the Secure state";
+fn a_function_return_without_a_secure_state_stops_the_run() {
+    let what = "a function return to the Secure state, on a core without one";
     for target in [0xFEFF_FFFE, 0xFEFF_FFFF] {
-        for security in [Security::NonSecure, SECURE] {
-            let fault = run_in(security, &bx_lr(), |m| m.cpu.lr = target).err();
-            assert_eq!(fault, Some(ComponentFault::Unsupported { pc: CODE, what }));
-        }
+        let fault = run_in(Security::NonSecure, &bx_lr(), |m| m.cpu.lr = target).err();
+        assert_eq!(fault, Some(ComponentFault::Unsupported { pc: CODE, what }));
         let fault = run_in(Security::Absent, &bx_lr(), |m| m.cpu.lr = target).err();
         assert!(matches!(fault, Some(ComponentFault::HardFault { pc: 0xFEFF_FFFE, .. })));
     }
@@ -362,7 +360,7 @@ fn nsacr_keeps_the_bits_of_the_fpu() {
 
 /// Section D1.2.100: S is set after reset into Secure state, so that FPCCR is
 /// 0xC000_0004 (100230 0004-00 table B5-1), and LSPENS and CLRONRETS are bits
-/// of the Secure state alone. What needs the other state stops the run.
+/// of the Secure state alone. TS stops the run.
 #[test]
 fn fpccr_has_the_bits_of_each_state() {
     let value = 0xF800_0004;
@@ -376,8 +374,8 @@ fn fpccr_has_the_bits_of_each_state() {
         assert_eq!(peek(&mut m, FPCCR), written);
     }
     assert_eq!(write_in(SECURE, FPCCR, 0xC400_0004).err(), unmodelled("FPCCR.TS"));
-    let what = "FPCCR.S clear, for floating-point state of the Non-secure state";
-    assert_eq!(write_in(SECURE, FPCCR, 0xC000_0000).err(), unmodelled(what));
+    let mut m = write_in(SECURE, FPCCR, 0xC000_0000).unwrap();
+    assert_eq!(peek(&mut m, FPCCR), 0xC000_0000);
 }
 
 // ---- the Security Attribution Unit ----
@@ -619,9 +617,6 @@ fn bxns_and_blxns_with_bit_0_set_stay_in_secure_state() {
     for (code, lr) in [(bxns, 0xFFFF_FFFF), (blxns, CODE + 3)] {
         let m = run_in(SECURE, &code, |m| m.cpu.r[0] = end(&code) | 1).unwrap();
         assert_eq!(m.cpu.lr, lr);
-        let what = "a branch from the Secure to the Non-secure state";
-        let fault = run_in(SECURE, &code, |m| m.cpu.r[0] = end(&code)).err();
-        assert_eq!(fault, Some(ComponentFault::Unsupported { pc: CODE, what }));
         let why = "an undefined instruction";
         let fault = run_in(Security::NonSecure, &code, |m| m.cpu.r[0] = end(&code) | 1).err();
         assert_eq!(fault, Some(ComponentFault::HardFault { pc: CODE, why }));

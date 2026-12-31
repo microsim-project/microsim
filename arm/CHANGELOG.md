@@ -18,7 +18,11 @@ What changes for users of `microsim-arm`.
   registers, the SysTick, the MPU and the system exceptions of the Non-secure
   state besides, or stays in Non-secure state. The SAU and the chip's
   `v8m::Idau` tell what each address belongs to, and an access or a fetch that
-  they forbid raises a SecureFault. A change of state stops the run.
+  they forbid raises a SecureFault. Secure code calls Non-secure code with BXNS
+  and BLXNS, and Non-secure code calls Secure code through SG. An exception that
+  would change the state stops the run.
+- BLX to an EXC_RETURN value branches to that address on an ARMv8-M core, and no
+  longer returns from the exception.
 - `v8m::cpu::cpuid` has the values of `v8m::Config::cpuid` for the Cortex-M33
   r0p3 and r0p4, which also selects the erratum that r0p4 fixes. An ARMv8-M core
   has ID_PFR0 and ID_PFR1.

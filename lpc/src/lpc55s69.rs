@@ -42,8 +42,8 @@
 //! image. A plain image starts, in Secure state or, if its type says that it is
 //! a TrustZone disabled one, in Non-secure state (UM11126 section 7.5.3.1).
 //! [`Config::trust_zone`] has to say which. A chip that the registry builds
-//! takes it from the image. The core cannot change its state yet, which stops
-//! the run.
+//! takes it from the image. An exception that would change the core's state
+//! stops the run.
 //!
 //! The RAM reads as zero after power-on, where the chip's holds what the boot
 //! ROM left there. Erased flash reads as ones, where the chip has a hardware

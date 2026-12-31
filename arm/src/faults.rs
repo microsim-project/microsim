@@ -115,6 +115,9 @@ pub enum Violation {
     InvalidTransition,
     /// AUVIOL: an access of Non-secure code to this address, which is Secure.
     Access(u32),
+    /// LSPERR: a lazy save of the floating-point state of Non-secure code to
+    /// this address, which is Secure.
+    LazySave(u32),
 }
 
 impl Violation {
@@ -123,6 +126,7 @@ impl Violation {
         match self {
             Violation::InvalidEntry => 1 << 0,
             Violation::Access(_) => 1 << 3 | SFARVALID,
+            Violation::LazySave(_) => 1 << 5 | SFARVALID,
             Violation::InvalidTransition => 1 << 4,
         }
     }

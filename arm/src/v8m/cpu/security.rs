@@ -2,13 +2,12 @@
 //! the Security Extension, and what others do because of it (DDI 0553B.z
 //! chapter B3).
 //!
-//! An instruction or an exception that would change the state stops the run by
-//! name.
+//! An exception that would change the state stops the run by name.
 //
-// TODO: the transitions between the states.
+// TODO: exceptions from one state to the other.
 
 use super::protection::{R, RW};
-use super::{BELOW_LIMIT, Cpu, Exec, Fault, Trap, Violation, cycles, sysm};
+use super::{BELOW_LIMIT, Cpu, Exec, FNC_RETURN, Fault, SG, Trap, Violation, cycles, sysm};
 use crate::ComponentFault;
 use crate::thumb2::Thumb2;
 
@@ -22,21 +21,20 @@ const IRVALID: u32 = 1 << 23;
 const SREGION: u32 = 8;
 const IREGION: u32 = 24;
 
-/// The payload that LR gets in a call from Secure to Non-secure code, with
-/// bit 0 set (section D1.2.98).
-const FNC_RETURN: u32 = 0xFEFF_FFFF;
+/// The fault of Non-secure code that enters Secure memory where it may not.
+fn invalid_entry(why: &'static str) -> Trap {
+    Trap::Raise(Fault::Secure(Violation::InvalidEntry), why)
+}
 
 impl Cpu {
     /// Whether the core is in Secure state.
     #[inline]
-    pub(in crate::v8m) fn is_secure(&self) -> bool {
+    pub(crate) fn is_secure(&self) -> bool {
         self.scs.is_secure()
     }
 
     /// Go to the other Security state, of a core that has both.
-    // TODO: what changes the state, besides the tests.
-    #[cfg(test)]
-    pub(crate) fn security_state_change(&mut self) {
+    pub(in crate::v8m) fn security_state_change(&mut self) {
         let other = &mut self.other;
         std::mem::swap(&mut self.msp, &mut other.msp);
         std::mem::swap(&mut self.psp, &mut other.psp);
@@ -54,7 +52,7 @@ impl Cpu {
     /// SecureFault (section E2.1.419, ValidateAddress()). Secure code may
     /// access all memory.
     pub(super) fn security_check(&self, addr: u32) -> Result<(), Trap> {
-        match self.scs.attribution(addr) {
+        match self.scs.attribution(addr, self.is_secure()) {
             Some(attribution) if !attribution.non_secure && !self.is_secure() => Err(Trap::Raise(
                 Fault::Secure(Violation::Access(addr)),
                 "an access to Secure memory from the Non-secure state",
@@ -63,21 +61,66 @@ impl Cpu {
         }
     }
 
-    /// A fetch from memory of the other state raises a SecureFault: INVTRAN
-    /// from Non-secure memory in Secure state, and INVEP from Secure memory in
-    /// Non-secure state (section E2.1.419, ValidateAddress()).
-    pub(super) fn security_fetch_check(&self, addr: u32) -> Result<(), Trap> {
-        let Some(attribution) = self.scs.fetch_attribution(addr) else { return Ok(()) };
-        let (violation, why) = match (self.is_secure(), attribution.non_secure) {
-            (true, true) => {
-                (Violation::InvalidTransition, "a fetch from Non-secure memory in Secure state")
+    /// Check a fetch, of a core with both states. One from memory of the other
+    /// state raises a SecureFault: INVTRAN from Non-secure memory in Secure
+    /// state, and INVEP from Secure memory in Non-secure state, unless that may
+    /// be called (section E2.1.419, ValidateAddress()). Then it is an entry to
+    /// the Secure state, which returns true.
+    ///
+    /// An instruction must have both halfwords from the same state (section
+    /// E2.1.137, FetchInstr()).
+    #[inline]
+    pub(super) fn security_fetch_check(&self, addr: u32) -> Result<bool, Trap> {
+        let Some(found) = self.scs.fetch_attribution(addr) else { return Ok(false) };
+        match (self.is_secure(), found.non_secure) {
+            (true, true) => Err(Trap::Raise(
+                Fault::Secure(Violation::InvalidTransition),
+                "a fetch from Non-secure memory in Secure state",
+            )),
+            (false, non_secure) if addr != self.at && non_secure == self.is_entry() => {
+                Err(invalid_entry("a fetch of an instruction half in Secure memory"))
             }
-            (false, false) => {
-                (Violation::InvalidEntry, "a fetch from Secure memory in Non-secure state")
-            }
-            _ => return Ok(()),
-        };
-        Err(Trap::Raise(Fault::Secure(violation), why))
+            (true, false) | (false, true) => Ok(false),
+            (false, false) if found.callable => Ok(true),
+            (false, false) => Err(invalid_entry("a fetch from Secure memory in Non-secure state")),
+        }
+    }
+
+    /// Whether the instruction being executed is one of Non-secure code in
+    /// Secure memory.
+    pub(super) fn is_entry(&self) -> bool {
+        self.scs.is_restricted()
+            && self.scs.fetch_attribution(self.at).is_some_and(|found| !found.non_secure)
+    }
+
+    /// Non-secure code may enter Secure memory only at an SG (section E2.1.137,
+    /// FetchInstr()).
+    ///
+    /// "It is CONSTRAINED UNPREDICTABLE whether otherwise valid sequential
+    /// instruction fetches that cross from Non-secure to Secure memory generate
+    /// a INVEP SecureFault, or transition normally."
+    pub(super) fn entry_check(&self, op: u16, op2: Option<u16>) -> Result<(), Trap> {
+        if !self.is_entry() {
+            return Ok(());
+        }
+        if (op, op2) != (SG.0, Some(SG.1)) {
+            return Err(invalid_entry("a branch from Non-secure code to one that is not SG"));
+        }
+        if matches!(self.at.wrapping_sub(self.last), 2 | 4) {
+            return Err(self.unpredictable("Non-secure code that runs on into Secure memory"));
+        }
+        Ok(())
+    }
+
+    /// The fault of the instruction being executed, with EPSR.T clear. For
+    /// Non-secure code in Secure memory that is an INVEP SecureFault (section
+    /// E2.1.137, FetchInstr()).
+    pub(super) fn invalid_state(&self) -> Trap {
+        const WHY: &str = "execution without the Thumb bit";
+        match self.is_entry() {
+            true => invalid_entry(WHY),
+            false => Trap::Raise(Fault::InvalidState, WHY),
+        }
     }
 
     /// Whether a branch to `addr` with BX, or with a load, returns from an
@@ -96,7 +139,7 @@ impl Cpu {
     /// the caller finds.
     pub(super) fn return_check(&self, exc_return: u32) -> Result<(), ComponentFault> {
         let what = if exc_return | 1 == FNC_RETURN {
-            "a function return from the Non-secure to the Secure state"
+            "a function return to the Secure state, on a core without one"
         } else if self.config.security.is_present()
             && (exc_return ^ self.exc_return_state()) & 0x61 != 0
         {
@@ -113,21 +156,11 @@ impl Cpu {
         if self.is_secure() { 0x61 } else { 0x20 }
     }
 
-    /// Check BXNS and BLXNS to `target`. With bit 0 of it clear, they go to
-    /// Non-secure state. Otherwise they are BX and BLX (sections C2.4.27 and
-    /// C2.4.29).
-    pub(super) fn non_secure_branch_check(&self, target: u32) -> Result<(), Trap> {
-        if target & 1 == 0 {
-            return Err(self.unsupported("a branch from the Secure to the Non-secure state"));
-        }
-        Ok(())
-    }
-
     /// The fields of TT_RESP for `addr` that tell of its security, for any
     /// Secure software, where the other fields are `response` (section
     /// E2.1.408, TTResp()).
     pub(super) fn tt_security(&self, addr: u32, response: u32) -> u32 {
-        let Some(found) = self.scs.attribution(addr).filter(|_| self.is_secure()) else {
+        let Some(found) = self.scs.attribution(addr, true).filter(|_| self.is_secure()) else {
             return 0;
         };
         let region = |region: Option<u8>, valid, first| {
@@ -201,8 +234,8 @@ impl Cpu {
                 let on_psp = self.uses_psp_ns();
                 let limit = if on_psp { self.other.psplim } else { self.other.msplim };
                 if self.limit_violated(value, limit, false) {
-                    let target = self.fault_handler_in(Fault::StackOverflow, false, BELOW_LIMIT)?;
-                    return Err(Trap::Take(target));
+                    let (secure, fault) = (false, Fault::StackOverflow);
+                    return Err(Trap::RaiseIn { secure, fault, why: BELOW_LIMIT });
                 }
                 *(if on_psp { &mut self.other.psp } else { &mut self.other.msp }) = value & !3;
             }

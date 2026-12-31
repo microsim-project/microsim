@@ -16,10 +16,11 @@
 //! Cycle counts are provisional. 100230 0004-00 gives none, and none are
 //! measured: see [`cycles`].
 //
-// TODO: the transitions between the Security states.
+// TODO: exceptions that go from one Security state to the other.
 
 use std::convert::Infallible;
 
+mod calls;
 mod exceptions;
 mod fp;
 mod protection;
@@ -222,14 +223,19 @@ fn external_answer<T>(answer: Result<T, ComponentFault>) -> Result<T, Trap> {
     })?)
 }
 
+/// The payload that LR gets in a call from Secure to Non-secure code, with
+/// bit 0 set (DDI 0553B.z section D1.2.98).
+const FNC_RETURN: u32 = 0xFEFF_FFFF;
+
 /// Why an instruction or an exception entry raises an STKOF UsageFault.
 const BELOW_LIMIT: &str = "SP below its limit";
 
 /// Why an unaligned access to Device memory raises an UNALIGNED UsageFault.
 const UNALIGNED_DEVICE: &str = "an unaligned access to Device memory";
 
-/// The secure gateway instruction, SG (DDI 0553B.z section C2.4.180).
-const SG: (u32, u32) = (0xE97F, 0xE97F);
+/// The secure gateway instruction, SG (DDI 0553B.z section C2.4.180). It is
+/// where Non-secure code may enter Secure memory.
+const SG: (u16, u16) = (0xE97F, 0xE97F);
 
 /// Why an instruction did not finish normally.
 #[derive(Clone, Debug)]
@@ -238,6 +244,9 @@ pub(crate) enum Trap {
     Fault(ComponentFault),
     /// The architecture raises a fault, for the reason given.
     Raise(Fault, &'static str),
+    /// As [`Trap::Raise`], for the Secure state to handle or for the Non-secure
+    /// one, whichever the core is in.
+    RaiseIn { secure: bool, fault: Fault, why: &'static str },
     /// SVC: a supervisor call.
     Svc,
     /// Take this exception, for a fault that is recorded already.
@@ -254,6 +263,18 @@ impl From<ComponentFault> for Trap {
 }
 
 type Exec = Result<Cycles, Trap>;
+
+/// What an instruction does past its own work, to change the mode or the
+/// Security state of the core.
+#[derive(Clone, Copy, Debug)]
+enum Transition {
+    /// It branched to this EXC_RETURN value.
+    ExceptionReturn(u32),
+    /// It branched to FNC_RETURN: return to the Secure code that called.
+    FunctionReturn,
+    /// BLXNS: call the Non-secure function at this address.
+    Call(u32),
+}
 
 /// How the core sleeps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -285,10 +306,10 @@ pub struct Cpu {
     pub lr: u32,
     /// The address of the next instruction.
     pub pc: u32,
-    msp: u32,
-    psp: u32,
+    pub(super) msp: u32,
+    pub(super) psp: u32,
     /// MSPLIM and PSPLIM: how low each stack pointer may go.
-    msplim: u32,
+    pub(super) msplim: u32,
     psplim: u32,
     /// The instruction being executed wrote a value below the limit to SP,
     /// which did not happen.
@@ -300,9 +321,9 @@ pub struct Cpu {
     pub ipsr: u32,
     /// EPSR.T: clear after a branch to an address without bit 0, which
     /// makes the next instruction raise an INVSTATE UsageFault.
-    thumb: bool,
+    pub(super) thumb: bool,
     /// The IT block being run.
-    itstate: ItState,
+    pub(super) itstate: ItState,
     pub primask: bool,
     /// BASEPRI, with its unimplemented low bits clear.
     basepri: u8,
@@ -312,16 +333,16 @@ pub struct Cpu {
     /// address" (100230 0004-00 section B1.5).
     exclusive: Option<Size>,
     /// CONTROL.SPSEL: Thread mode uses the process stack.
-    spsel: bool,
+    pub(super) spsel: bool,
     /// CONTROL.nPRIV: Thread mode is unprivileged.
-    npriv: bool,
+    pub(super) npriv: bool,
     /// CONTROL.FPCA: the floating-point state belongs to the code running.
-    fpca: bool,
+    pub(super) fpca: bool,
     /// CONTROL.SFPA: the floating-point state is that of Secure code. Clear
     /// unless the core is in Secure state.
     pub(super) sfpa: bool,
     /// The special registers of the Security state that the core is not in.
-    other: SpecialRegisters,
+    pub(super) other: SpecialRegisters,
     /// S0 to S31, the registers of the floating-point extension. D0 to D15
     /// are pairs of them: `S<2n>` is the low half of `D<n>`.
     pub s: [u32; 32],
@@ -345,8 +366,10 @@ pub struct Cpu {
     now: u64,
     /// The address of the instruction being executed.
     at: u32,
-    /// An instruction branched to an EXC_RETURN value.
-    exc_return: Option<u32>,
+    /// What the instruction being executed does past its own work.
+    transition: Option<Transition>,
+    /// The address of the instruction before it.
+    last: u32,
     /// What is left of the memory access of the instruction being
     /// executed, starting with one the bus could not do at once.
     access: Option<Access>,
@@ -407,7 +430,8 @@ impl Cpu {
             config,
             now: 0,
             at: 0,
-            exc_return: None,
+            transition: None,
+            last: 0,
             access: None,
             slow: None,
             waiting: None,
@@ -675,7 +699,7 @@ impl Cpu {
             self.slow = Some(Slow::Exception(target));
             return None;
         }
-        self.at = self.pc;
+        self.last = std::mem::replace(&mut self.at, self.pc);
         let result = if self.thumb {
             match fetch::at_once(self, bus) {
                 Some(fetched) => fetched.and_then(|(op, op2)| self.execute(bus, op, op2)),
@@ -685,10 +709,10 @@ impl Cpu {
                 }
             }
         } else {
-            Err(Trap::Raise(Fault::InvalidState, "execution without the Thumb bit"))
+            Err(self.invalid_state())
         };
         match result {
-            Ok(cycles) if self.access.is_none() && self.exc_return.is_none() => {
+            Ok(cycles) if self.access.is_none() && self.transition.is_none() => {
                 self.now += u64::from(cycles);
                 Some(cycles)
             }
@@ -702,6 +726,9 @@ impl Cpu {
     /// Run the instruction `op`, with its second halfword if it has one,
     /// under the condition of the IT block it is in, if any.
     fn execute(&mut self, bus: &mut (impl Bus + ?Sized), op: u16, op2: Option<u16>) -> Exec {
+        if self.scs.is_restricted() {
+            self.entry_check(op, op2)?;
+        }
         self.pc = self.at.wrapping_add(if op2.is_some() { 4 } else { 2 });
         let run = |cpu: &mut Cpu, bus| {
             let apsr = cpu.apsr;
@@ -719,9 +746,12 @@ impl Cpu {
             return run(self, bus);
         }
         it::check(self, self.itstate, op, op2)?;
-        // BKPT is unconditional (DDI 0553B.z section C2.4.25).
+        // BKPT and SG are unconditional (DDI 0553B.z sections C2.4.25 and
+        // C2.4.180).
         let bkpt = op2.is_none() && op >> 8 == 0xBE;
-        let result = if !bkpt && !crate::alu::condition(self.apsr, self.itstate.condition()) {
+        let sg = op == SG.0 && op2 == Some(SG.1);
+        let result = if !bkpt && !sg && !crate::alu::condition(self.apsr, self.itstate.condition())
+        {
             Ok(cycles::PLAIN)
         } else {
             let apsr = self.apsr;
@@ -735,7 +765,8 @@ impl Cpu {
         };
         // An instruction that completes, or SVC, moves the block on. One that
         // faults is returned to with ITSTATE as it was.
-        if matches!(result, Ok(_) | Err(Trap::Svc)) {
+        // So does one whose transition faults, and otherwise that sets ITSTATE.
+        if matches!(result, Ok(_) | Err(Trap::Svc)) && self.transition.is_none() {
             self.itstate.advance();
         }
         result
@@ -847,13 +878,19 @@ impl Cpu {
             return Err(self.unpredictable("BX or BLX through SP or PC"));
         }
         let target = self.reg(m);
-        if non_secure {
-            self.non_secure_branch_check(target)?;
+        // Bit 0 of the target says which state BXNS and BLXNS go to.
+        let non_secure = non_secure && target & 1 == 0;
+        // Only BX returns (section E2.1.33, BranchCall()).
+        match op & (1 << 7) != 0 {
+            true if non_secure => return self.non_secure_call(target),
+            true => {
+                self.lr = self.pc | 1;
+                self.thumb = target & 1 != 0;
+                self.branch_to(target);
+            }
+            false if non_secure && !self.is_return(target) => self.non_secure_enter(target),
+            false => self.bx_write_pc(target),
         }
-        if op & (1 << 7) != 0 {
-            self.lr = self.pc | 1;
-        }
-        self.bx_write_pc(target);
         Ok(cycles::PLAIN + cycles::REFILL)
     }
 
@@ -897,9 +934,10 @@ impl Cpu {
         let class = op1 >> 4 & 0x7F;
         let plain = |()| cycles::PLAIN;
         match op1 >> 11 & 3 {
-            // SG does nothing without the Security Extension, in Non-secure
-            // memory, or in Secure state (C2.4.180).
-            0b01 if (op1, op2) == SG => Ok(cycles::PLAIN),
+            0b01 if (op1, op2) == (SG.0.into(), SG.1.into()) => {
+                self.secure_gateway();
+                Ok(cycles::PLAIN)
+            }
             0b01 if class >> 5 == 0b01 => integer::shifted_register(self, op1, op2).map(plain),
             0b01 if class & 0b110_0100 == 0 => {
                 let access = load_store::multiple(self, op1, op2)?;
@@ -1157,7 +1195,10 @@ impl Cpu {
             _ => {
                 self.npriv = value & 1 != 0;
                 self.spsel = value & 2 != 0;
-                self.fpca = self.config.fpu && value & 4 != 0;
+                // "HaveMveOrFPExt() && (IsSecure() || NSACR.CP10 == '1')".
+                if self.config.fpu && (self.is_secure() || self.scs.permits_non_secure_fpu()) {
+                    self.fpca = value & 4 != 0;
+                }
             }
         }
     }
@@ -1329,13 +1370,17 @@ impl Thumb2 for Cpu {
     }
 
     /// In Handler mode, an address starting with 0xFF returns from the
-    /// exception (DDI 0553B.z section E2.1.263, IsReturn()). Bit 0
+    /// exception, and in both modes FNC_RETURN from a function (DDI 0553B.z
+    /// section E2.1.263, IsReturn()). Otherwise, bit 0
     /// becomes the T bit: without it the next instruction raises an INVSTATE
     /// UsageFault.
     fn bx_write_pc(&mut self, addr: u32) {
         // Those that may be returns start with 0xFE or 0xFF.
         if addr >> 25 == 0x7F && self.is_return(addr) {
-            self.exc_return = Some(addr);
+            self.transition = Some(match addr | 1 {
+                FNC_RETURN if self.scs.both.is_some() => Transition::FunctionReturn,
+                _ => Transition::ExceptionReturn(addr),
+            });
             return;
         }
         self.thumb = addr & 1 != 0;
@@ -1346,11 +1391,11 @@ impl Thumb2 for Cpu {
     /// it, or one that the MPU does not permit, raises an IACCVIOL MemManage
     /// fault (DDI 0553B.z sections B8.1 and E2.1.48, CheckPermission()).
     fn check_fetch(&self, addr: u32) -> Result<(), Trap> {
-        if self.scs.both.is_some() {
-            self.security_fetch_check(addr)?;
+        if self.scs.both.is_some() && self.security_fetch_check(addr)? {
+            return self.mpu_entry_check(addr);
         }
         if self.mpu_is_on() {
-            return self.mpu_fetch_check(addr);
+            return self.mpu_fetch_check(addr, self.is_secure());
         }
         if is_device(addr) {
             return Err(Trap::Raise(Fault::ExecuteNever, "a fetch from an Execute Never region"));
@@ -1431,6 +1476,6 @@ impl Thumb2 for Cpu {
     }
 
     fn preserved(&mut self) {
-        self.scs.lspact_set(false);
+        self.fp_state_preserved();
     }
 }

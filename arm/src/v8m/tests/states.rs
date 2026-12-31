@@ -70,7 +70,7 @@ fn secure_machine() -> M33 {
 
 /// Have region `number` of the SAU cover `first` to `last`, with the
 /// attribute that `flags` gives in SAU_RLAR.
-fn sau_region(m: &mut M33, number: u32, first: u32, last: u32, flags: u32) {
+pub(super) fn sau_region(m: &mut M33, number: u32, first: u32, last: u32, flags: u32) {
     poke(m, SAU_RNR, number).unwrap();
     poke(m, SAU_RBAR, first).unwrap();
     poke(m, SAU_RLAR, last & !0x1F | flags).unwrap();
@@ -770,7 +770,7 @@ fn allns_gives_all_memory_to_the_non_secure_state() {
         let mut m = secure_machine();
         // The program is Secure code all the same, at address 0.
         poke(&mut m, SAU_CTRL, ctrl).unwrap();
-        let attribution = |addr| m.cpu.scs.attribution(addr).unwrap().non_secure;
+        let attribution = |addr| m.cpu.scs.attribution(addr, true).unwrap().non_secure;
         assert_eq!(attribution(RAM_BASE), !is_secure);
         assert!(!attribution(ICSR) && !attribution(ICSR + 0x2_0000));
     }
@@ -827,7 +827,7 @@ fn the_idau_can_only_restrict_what_the_sau_says() {
     for state in [true, false] {
         for (block, expected) in (0_u32..).zip(expected) {
             for (offset, mut expected) in [0, 0x100, 0x200].into_iter().zip(expected) {
-                let found = m.cpu.scs.attribution(block << 28 | offset).unwrap();
+                let found = m.cpu.scs.attribution(block << 28 | offset, state).unwrap();
                 expected.0 |= block == 3 && !state;
                 assert_eq!((found.non_secure, found.callable), expected);
                 assert_eq!(found.idau_region, (block != 3).then_some(block as u8));

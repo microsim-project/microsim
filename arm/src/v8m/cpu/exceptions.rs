@@ -6,7 +6,9 @@
 //! does. Entry to Non-secure state, of a core with the Security Extension,
 //! clears them.
 
-use super::{BELOW_LIMIT, Cpu, Exec, Masks, NZCVQ, Sleep, Slow, StateMasks, Target, Trap, cycles};
+use super::{
+    BELOW_LIMIT, Cpu, Exec, Masks, NZCVQ, Sleep, Slow, StateMasks, Target, Transition, Trap, cycles,
+};
 use crate::deep_sleep::{DEEP_SLEEP, DeepSleep, UNMODELLED};
 use crate::faults::Fault;
 use crate::nvic::exception;
@@ -33,7 +35,7 @@ mod exc_return {
 }
 
 /// SFPA in the stacked xPSR: what CONTROL.SFPA was (section D1.2.221).
-const SFPA: u32 = 1 << 20;
+pub(super) const SFPA: u32 = 1 << 20;
 
 /// The bytes of a frame without the floating-point state, and with it.
 const FRAME_SIZE: u32 = 0x20;
@@ -107,12 +109,24 @@ impl<Io> Cx<Cpu, Io> {
             }
             (result, _) => result,
         };
+        let result = match (result, self.with(|cpu, _| cpu.transition.take())) {
+            (Ok(_), Some(Transition::ExceptionReturn(exc_return))) => {
+                return self.exception_return(exc_return).await;
+            }
+            (Ok(cycles), Some(Transition::FunctionReturn)) => self.function_return(cycles).await,
+            (Ok(cycles), Some(Transition::Call(target))) => {
+                self.non_secure_call(target).await.map(|()| cycles)
+            }
+            (result, _) => result,
+        };
         match result {
-            Ok(cycles) => match self.with(|cpu, _| cpu.exc_return.take()) {
-                Some(exc_return) => self.exception_return(exc_return).await,
-                None => Ok(cycles),
-            },
+            Ok(cycles) | Err(Trap::Restart(cycles)) => Ok(cycles),
             Err(Trap::Fault(fault)) => Err(fault),
+            Err(Trap::RaiseIn { secure, fault, why }) => {
+                let (target, at) = self
+                    .with(|cpu, _| cpu.fault_handler_in(fault, secure, why).map(|t| (t, cpu.at)))?;
+                self.exception_take(target, at).await
+            }
             Err(Trap::Raise(fault, why)) => {
                 let (target, at) =
                     self.with(|cpu, _| cpu.fault_handler(fault, why).map(|t| (t, cpu.at)))?;
@@ -127,7 +141,6 @@ impl<Io> Cx<Cpu, Io> {
                 let at = self.with(|cpu, _| cpu.at);
                 self.exception_take(target, at).await
             }
-            Err(Trap::Restart(cycles)) => Ok(cycles),
         }
     }
 
@@ -205,10 +218,9 @@ impl<Io> Cx<Cpu, Io> {
         frame: u32,
         exc_return: u32,
     ) -> Result<Result<Cycles, (Fault, &'static str)>, ComponentFault> {
-        const DENIED: (Fault, &str) =
-            (Fault::Unstacking, "an exception return from a stack that the MPU does not permit");
-        if !self.with(|cpu, _| cpu.permits_unstack(frame, 8, exc_return))? {
-            return Ok(Err(DENIED));
+        const DENIED: &str = "an exception return from a stack that is not permitted";
+        if let Some(fault) = self.with(|cpu, _| cpu.unstack_check(frame, 8, exc_return))? {
+            return Ok(Err((fault, DENIED)));
         }
         let mut words = [0; 8];
         for (i, word) in (0..).zip(&mut words) {
@@ -221,8 +233,8 @@ impl<Io> Cx<Cpu, Io> {
         let mut fp = None;
         if self.with(|cpu, _| cpu.fp_to_unstack(exc_return))? {
             let frame = frame + FRAME_SIZE;
-            if !self.with(|cpu, _| cpu.permits_unstack(frame, 17, exc_return))? {
-                return Ok(Err(DENIED));
+            if let Some(fault) = self.with(|cpu, _| cpu.unstack_check(frame, 17, exc_return))? {
+                return Ok(Err((fault, DENIED)));
             }
             let mut state = [0; 17];
             for (i, word) in (0..).zip(&mut state) {
@@ -255,7 +267,7 @@ impl Cpu {
         let addr = sp.wrapping_sub(size) & !4;
         // Only software that writes CONTROL gets here with a lazy save
         // outstanding. Without the extension that is no fault.
-        if self.fpca && self.scs.lspact() && self.config.security.is_present() {
+        if self.fpca && self.scs.lspact(self.is_secure()) && self.config.security.is_present() {
             return Err(ComponentFault::Unsupported {
                 pc: self.at,
                 what: "an exception entry with CONTROL.FPCA and FPCCR.LSPACT set, which raises an \
@@ -267,7 +279,7 @@ impl Cpu {
         if !self.fpca || self.scs.lspen() {
             return Ok(Frame { addr, words, len: 8 });
         }
-        self.fp_context_check(self.privileged())?;
+        self.fp_context_check(self.privileged(), self.is_secure())?;
         words[8..24].copy_from_slice(&self.s[..16]);
         words[24] = self.fpscr;
         Ok(Frame { addr, words, len: 25 })
@@ -303,9 +315,9 @@ impl Cpu {
         if self.below_limit(addr) {
             return Ok(Some((Fault::StackOverflow, BELOW_LIMIT)));
         }
-        let permits = self.mpu_permits_frame(Fault::Stacking, addr, words, self.privileged())?;
-        let why = "an exception entry to a stack that the MPU does not permit";
-        Ok((!permits).then_some((Fault::Stacking, why)))
+        let (secure, privileged) = (self.is_secure(), self.privileged());
+        let fault = self.frame_check(Fault::Stacking, addr, words, privileged, secure)?;
+        Ok(fault.map(|fault| (fault, "an exception entry to a stack that is not permitted")))
     }
 
     /// `frame`, that of an entry to the handler of exception `original`, raises
@@ -395,7 +407,7 @@ impl Cpu {
         if self.scs.clronret() && self.fpca {
             // Only software that writes CONTROL.FPCA gets here with the
             // registers still holding another context's state.
-            if self.scs.lspact() {
+            if self.scs.lspact(self.is_secure()) {
                 return Err(ComponentFault::Unsupported {
                     pc: self.at,
                     what: "an exception return with FPCCR.CLRONRET, FPCCR.LSPACT and CONTROL.FPCA \
@@ -434,16 +446,16 @@ impl Cpu {
         }
     }
 
-    /// Whether the MPU permits to unstack `words` words from `addr`, as the
-    /// code returned to.
-    fn permits_unstack(
+    /// The fault of unstacking `words` words from `addr`, as the code returned
+    /// to, if that is not permitted.
+    fn unstack_check(
         &self,
         addr: u32,
         words: u32,
         exc_return: u32,
-    ) -> Result<bool, ComponentFault> {
+    ) -> Result<Option<Fault>, ComponentFault> {
         let privileged = exc_return & exc_return::THREAD == 0 || !self.npriv;
-        self.mpu_permits_frame(Fault::Unstacking, addr, words, privileged)
+        self.frame_check(Fault::Unstacking, addr, words, privileged, self.is_secure())
     }
 
     /// Whether a return can carry on with the registers unstacked, `words`
@@ -484,10 +496,11 @@ impl Cpu {
     /// not if its lazy save never happened, as then it is still in the
     /// registers.
     pub(super) fn fp_to_unstack(&self, exc_return: u32) -> Result<bool, ComponentFault> {
-        if exc_return & exc_return::STANDARD_FRAME != 0 || self.scs.lspact() {
+        if exc_return & exc_return::STANDARD_FRAME != 0 || self.scs.lspact(self.is_secure()) {
             return Ok(false);
         }
-        self.fp_context_check(exc_return & exc_return::THREAD == 0 || !self.npriv)?;
+        let privileged = exc_return & exc_return::THREAD == 0 || !self.npriv;
+        self.fp_context_check(privileged, self.is_secure())?;
         Ok(true)
     }
 
@@ -506,7 +519,7 @@ impl Cpu {
                 self.s[..16].copy_from_slice(&state[..16]);
                 self.fpscr = state[16];
             }
-            None if extended => self.scs.lspact_set(false),
+            None if extended => self.scs.lspact_clear(self.is_secure()),
             None => {}
         }
         self.fpca = extended;
@@ -532,7 +545,7 @@ impl Cpu {
 
     /// Whether `number` is Thread mode's or that of an exception the core
     /// has.
-    fn has_exception(&self, number: u32) -> bool {
+    pub(super) fn has_exception(&self, number: u32) -> bool {
         match number {
             exception::SECURE_FAULT => self.scs.both.is_some(),
             // The reserved ones.

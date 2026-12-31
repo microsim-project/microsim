@@ -483,7 +483,7 @@ impl Cortex for v8m::Cpu {
     }
 
     fn place(&self) -> (u32, u32, u32, bool) {
-        (self.pc, self.sp(), self.ipsr, self.scs.lspact())
+        (self.pc, self.sp(), self.ipsr, self.scs.lspact(self.is_secure()))
     }
 
     fn sleeping(&self) -> bool {

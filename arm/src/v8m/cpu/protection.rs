@@ -5,10 +5,10 @@
 //! that it touches: "each access to a different 32-byte aligned region makes a
 //! new MPU lookup" (100230 0004-00 section C.8).
 
-use super::super::mpu::Found;
-use super::{Cpu, Fault, Raised, Thumb2, Trap, UNALIGNED_DEVICE};
+use super::super::mpu::{Found, is_device};
+use super::{Cpu, Fault, Raised, Thumb2, Trap, UNALIGNED_DEVICE, Violation};
 use crate::ComponentFault;
-use crate::nvic::exception::{HARD_FAULT, MEM_MANAGE};
+use crate::nvic::exception::{HARD_FAULT, MEM_MANAGE, SECURE_FAULT};
 use crate::thumb2::memory::Access;
 
 /// TT_RESP's MRVALID, R and RW, "Readable" and "Read and writable" (section
@@ -56,16 +56,32 @@ impl Cpu {
         self.scs.mpu(secure).find(addr, privileged).map_err(|what| self.unpredictable(what))
     }
 
-    /// Check a fetch from `addr`. One from Device memory without XN is
+    /// Check a fetch from `addr`, in memory of the Secure state or of the
+    /// Non-secure one, whose MPU decides. One from Device memory without XN is
     /// UNPREDICTABLE. The Cortex-M33 makes it (100230 0004-00 section C.8).
     #[cold]
-    pub(super) fn mpu_fetch_check(&self, addr: u32) -> Result<(), Trap> {
-        let found = self.mpu_find(addr, self.privileged())?;
+    pub(super) fn mpu_fetch_check(&self, addr: u32, secure: bool) -> Result<(), Trap> {
+        let found = self.mpu_find_in(secure, addr, self.privileged_in(secure))?;
         if !found.execute {
-            return Err(Trap::Raise(Fault::ExecuteNever, "a fetch that the MPU does not permit"));
+            let why = "a fetch that the MPU does not permit";
+            return Err(Trap::RaiseIn { secure, fault: Fault::ExecuteNever, why });
         }
         if found.device {
             return Err(self.unpredictable("a fetch from Device memory that is not Execute Never"));
+        }
+        Ok(())
+    }
+
+    /// Check a fetch of Non-secure code from Secure memory that it may call:
+    /// the Secure state's MPU decides (section E2.1.419, ValidateAddress()).
+    #[cold]
+    pub(super) fn mpu_entry_check(&self, addr: u32) -> Result<(), Trap> {
+        if self.mpu_is_on_in(true) {
+            return self.mpu_fetch_check(addr, true);
+        }
+        if is_device(addr) {
+            let why = "a fetch from an Execute Never region";
+            return Err(Trap::RaiseIn { secure: true, fault: Fault::ExecuteNever, why });
         }
         Ok(())
     }
@@ -130,68 +146,83 @@ impl Cpu {
         Ok(())
     }
 
-    /// Whether the MPU permits to store or load the `words` words of a stack
-    /// frame from `addr` up, `privileged` or not. If not, that raises `fault`,
-    /// which tells what is done with the frame.
+    /// Check the stores or the loads of the `words` words of a stack frame from
+    /// `addr` up, of the Secure state or the Non-secure one, `privileged` or
+    /// not. `fault` tells what is done with the frame, and is raised if the MPU
+    /// does not permit that. Returns the fault to raise, if any.
     ///
-    /// None of a frame is accessed that the MPU does not permit in full. "Only
-    /// the stack locations, not the store order, are architected" (section
+    /// None of a frame is accessed that is not permitted in full. "Only the
+    /// stack locations, not the store order, are architected" (section
     /// E2.1.331), so neither is what the frame has after a fault.
-    pub(super) fn mpu_permits_frame(
+    pub(super) fn frame_check(
         &self,
         fault: Fault,
         addr: u32,
         words: u32,
         privileged: bool,
-    ) -> Result<bool, ComponentFault> {
+        secure: bool,
+    ) -> Result<Option<Fault>, ComponentFault> {
         let negative = match fault {
             // Whether the code that the state belongs to ran at a negative
             // priority (section E2.1.262).
             Fault::LazySave => !self.scs.hfrdy(),
-            _ => self.asks_negative_priority(self.is_secure()),
+            _ => self.asks_negative_priority(secure),
         };
-        let mpu = self.scs.mpu(self.is_secure());
-        if !mpu.is_on(|| negative) {
-            return Ok(true);
-        }
+        let mpu = self.scs.mpu(secure);
+        let mpu = mpu.is_on(|| negative).then_some(mpu);
         for addr in granules(addr, addr.wrapping_add(4 * words - 1)) {
+            // The attribution units come before the permissions of the MPU
+            // (section E2.1.419).
+            let found = self.scs.attribution(addr, secure).filter(|_| !secure);
+            if found.is_some_and(|found| !found.non_secure) {
+                return Ok(Some(Fault::Secure(match fault {
+                    Fault::LazySave => Violation::LazySave(addr),
+                    _ => Violation::Access(addr),
+                })));
+            }
+            let Some(mpu) = mpu else { continue };
             let found = mpu.find(addr, privileged);
             let found = found.map_err(|what| self.unpredictable_fault(what))?;
             if !(if fault == Fault::Unstacking { found.read } else { found.write }) {
-                return Ok(false);
+                return Ok(Some(fault));
             }
         }
-        Ok(true)
+        Ok(None)
     }
 
-    /// The MPU does not permit the lazy save of the floating-point state
-    /// (section E2.1.401, TakePreserveFPException()).
+    /// The lazy save of the floating-point state of the Secure state, or of the
+    /// Non-secure one, raises `fault` (section E2.1.401,
+    /// TakePreserveFPException()).
     ///
     /// Whether the fault escalates depends on the code that the state belongs
     /// to, as FPCCR has recorded it. If the exception preempts what runs now,
     /// it is taken, and LSPACT stays set. Otherwise it is left pending, and the
     /// instruction carries on without the save.
-    pub(super) fn lazy_save_fault(&mut self) -> Result<(), Trap> {
-        const WHY: &str = "a lazy save of the floating-point state that the MPU does not permit";
-        let secure = self.is_secure();
-        self.scs.fault_record(Fault::LazySave, secure);
-        let number = if self.scs.mmrdy() { MEM_MANAGE } else { HARD_FAULT };
-        let target = self.scs.target(number, secure);
-        if number == MEM_MANAGE && !self.scs.fault_enabled(target) {
+    pub(super) fn lazy_save_fault(&mut self, fault: Fault, secure: bool) -> Result<(), Trap> {
+        const WHY: &str = "a lazy save of the floating-point state that is not permitted";
+        let (number, ready) = match fault {
+            Fault::Secure(_) => (SECURE_FAULT, self.scs.sfrdy()),
+            _ => (MEM_MANAGE, self.scs.mmrdy(secure)),
+        };
+        let handler = self.scs.target(number, secure);
+        self.scs.fault_record(fault, handler.secure);
+        if ready && !self.scs.fault_enabled(handler) {
             return Err(self.unsupported(
-                "a lazy save of the floating-point state that the MPU does not permit, with \
-                 MemManage disabled since the exception entry",
+                "a lazy save of the floating-point state that is not permitted, with the \
+                 fault's exception disabled since the exception entry",
             ));
         }
-        if number == HARD_FAULT && self.config.stop_on_hard_fault {
+        let hard_fault = self.scs.target(HARD_FAULT, handler.secure);
+        let target = if ready { handler } else { hard_fault };
+        if !ready && self.config.stop_on_hard_fault {
             return Err(ComponentFault::HardFault { pc: self.at, why: WHY }.into());
         }
         let preempts = self.scs.group_priority(target) < self.scs.execution_priority(self.masks());
         if !preempts && !self.scs.hfrdy() {
             return Err(ComponentFault::Lockup { pc: self.at, why: WHY }.into());
         }
-        if number == HARD_FAULT {
-            self.scs.escalate(secure);
+        if !ready {
+            self.scs.escalate(handler.secure);
         }
         if preempts {
             return Err(Trap::Take(target));
