@@ -7,7 +7,7 @@ use microsim_core::sim::net::Element;
 use microsim_core::units::Resistance;
 use microsim_desc::Parameter;
 
-use crate::{Config, Description, Standalone, pwr, stm32c031, stm32f303, stm32g071};
+use crate::{Config, Description, Standalone, pwr, stm32c031, stm32f303, stm32g071, stm32u545};
 
 /// GPIOA of the STM32C031 and the STM32G071, and its registers.
 const GPIOA: u32 = 0x5000_0000;
@@ -114,9 +114,6 @@ fn every_chip_has_the_pulls_of_its_datasheet() {
     for device in [stm32c031::device(), stm32g071::device(), stm32f303::device()] {
         assert_eq!(pulls(device), [Some(limits); 3], "{}", device.name);
     }
-    #[cfg(feature = "stm32u5")]
-    {
-        let limits = Limits { minimum: kohm(30), typical: kohm(40), maximum: kohm(50) };
-        assert_eq!(pulls(crate::stm32u545::device()), [Some(limits); 3]);
-    }
+    let limits = Limits { minimum: kohm(30), typical: kohm(40), maximum: kohm(50) };
+    assert_eq!(pulls(stm32u545::device()), [Some(limits); 3]);
 }

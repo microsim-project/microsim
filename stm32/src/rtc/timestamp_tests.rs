@@ -9,7 +9,7 @@ use microsim_core::sim::net::Level;
 use microsim_core::{ComponentFault, Fault, FindingKind};
 
 use super::g0_tests::{bench, refused_by};
-use super::tests::{Bench, FAST, dr, tr};
+use super::testing::{Bench, FAST, dr, tr};
 use super::*;
 
 const RCC_IOPENR: u32 = 0x4002_1034;

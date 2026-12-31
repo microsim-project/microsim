@@ -6,7 +6,7 @@ use microsim_core::sim::net::{Drive, Level, Wave};
 use microsim_core::{ComponentFault, Fault, FindingKind};
 
 use super::g0_stop_tests::refused;
-use super::standby_tests::{
+use super::standby_testing::{
     APB1, Bench, GO, IWDG, LAST, PWR, RCC_APBENR1, RCC_CR, RCC_CSR2, RTC, on,
 };
 use super::*;

@@ -52,7 +52,7 @@ microsim-nrf = { workspace = true, optional = true }
 microsim-parts = { workspace = true, optional = true }
 microsim-py32 = { workspace = true, optional = true }
 microsim-rp = { workspace = true, optional = true }
-microsim-stm32 = { workspace = true, optional = true, features = ["stm32u5"] }
+microsim-stm32 = { workspace = true, optional = true, features = ["full"] }
 microsim-stm8 = { workspace = true, optional = true }
 
 [[test]]

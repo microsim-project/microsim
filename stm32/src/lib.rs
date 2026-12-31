@@ -11,15 +11,16 @@
 //!
 //! Each chip has a module, such as [`stm32c031`], with its parts and what
 //! it takes to use one:
-//!
-//! ```
+#![cfg_attr(feature = "stm32c0", doc = "```")]
+#![cfg_attr(not(feature = "stm32c0"), doc = "```ignore")]
 //! use microsim_stm32::stm32c031::*;
 //!
 //! let mcu = Standalone::new(Config::new(device())).unwrap();
 //! assert!(mcu.pad("PA5").is_ok());
 //! ```
 //!
-//! The STM32U5 needs the feature `stm32u5`, which is off by default.
+//! Each series needs its feature: `stm32c0`, `stm32f3`, `stm32f4`, `stm32g0` or
+//! `stm32u5`. None is on by default, and `full` turns on all of them.
 //!
 //! Sources: the reference manuals RM0490 (STM32C0 series, revision 6),
 //! RM0444 (STM32G0x1, revision 6), RM0316 (STM32F303 and others, revision
@@ -28,6 +29,17 @@
 //! revision 5), DocID026415 (STM32F303xD/E, revision 5), DS10314
 //! (STM32F411xC/E, revision 8), DS14217 (STM32U535xx, revision 5) and DS14216
 //! (STM32U545xx, revision 5).
+
+#![cfg_attr(
+    not(all(
+        feature = "stm32c0",
+        feature = "stm32f3",
+        feature = "stm32f4",
+        feature = "stm32g0",
+        feature = "stm32u5"
+    )),
+    allow(dead_code, reason = "the shared modules have what only some of the series use")
+)]
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -52,9 +64,13 @@ use microsim_desc::{
 
 // The API.
 pub mod blueprint;
+#[cfg(feature = "stm32c0")]
 pub mod stm32c031;
+#[cfg(feature = "stm32f3")]
 pub mod stm32f303;
+#[cfg(feature = "stm32f4")]
 pub mod stm32f411;
+#[cfg(feature = "stm32g0")]
 pub mod stm32g071;
 #[cfg(feature = "stm32u5")]
 pub mod stm32u535;
@@ -97,6 +113,7 @@ pub mod apb;
 #[doc(hidden)]
 pub mod bypass;
 #[doc(hidden)]
+#[cfg(feature = "stm32c0")]
 pub mod c0;
 #[doc(hidden)]
 pub mod clocks;
@@ -129,8 +146,10 @@ pub mod dmamux;
 #[doc(hidden)]
 pub mod exti;
 #[doc(hidden)]
+#[cfg(feature = "stm32f3")]
 pub mod f3;
 #[doc(hidden)]
+#[cfg(feature = "stm32f4")]
 pub mod f4;
 #[cfg(feature = "stm32u5")]
 pub mod fdcan;
@@ -138,6 +157,7 @@ pub mod fdcan;
 #[cfg(feature = "stm32u5")]
 pub mod fmac;
 #[doc(hidden)]
+#[cfg(feature = "stm32g0")]
 pub mod g0;
 #[doc(hidden)]
 pub mod gate;
@@ -211,18 +231,35 @@ pub mod vrefbuf;
 #[doc(hidden)]
 pub mod wwdg;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32c0", feature = "stm32g0"))]
 mod input_voltage_tests;
-#[cfg(test)]
+#[cfg(all(
+    test,
+    feature = "stm32c0",
+    feature = "stm32f3",
+    feature = "stm32g0",
+    feature = "stm32u5"
+))]
 mod output_tests;
-#[cfg(test)]
+#[cfg(all(
+    test,
+    feature = "stm32c0",
+    feature = "stm32f3",
+    feature = "stm32g0",
+    feature = "stm32u5"
+))]
 mod pull_tests;
 #[cfg(test)]
 mod testing;
 
 /// The descriptions of the chips this crate models, for a registry of
 /// parts by name. Each has the chip's parts, by ordering code.
-pub const CHIPS: &[fn() -> Result<Chip, Error>] = &[c0::stm32c031, g0::stm32g071];
+pub const CHIPS: &[fn() -> Result<Chip, Error>] = &[
+    #[cfg(feature = "stm32c0")]
+    c0::stm32c031,
+    #[cfg(feature = "stm32g0")]
+    g0::stm32g071,
+];
 
 use bypass::ClockPin;
 use clocks::{Clocks, FlashLimits};
@@ -1175,156 +1212,6 @@ pub type Ratios = BTreeMap<String, Ratio>;
 /// Gives factory words of a chip, by address, from its parameters.
 #[doc(hidden)]
 pub type Calibration = fn(&Description, &Voltages) -> Vec<(u32, u32)>;
-
-impl Family {
-    pub const C0: Family = Family {
-        name: "STM32C0",
-        model: c0::model,
-        flash_limits: FlashLimits::C0,
-        // RM0490 rev 6 section 4.7.6, HSE_NOT_REMAPPED: the HSE is on OSC_IN
-        // and OSC_OUT as shipped, but shares OSCX_IN and OSCX_OUT with the LSE
-        // on packages with fewer than 48 pins, which have no OSC_IN.
-        lse_signals: ["OSCX_IN", "OSCX_OUT"],
-        hse_signals: &[["OSC_IN", "OSC_OUT"], ["OSCX_IN", "OSCX_OUT"]],
-        // RM0490 rev 6 section 4.7.6.
-        watchdog_option: "IWDG_SW",
-        modelled_options: &[],
-        // DS13867 rev 4 table 41.
-        hsi: hsi::Symbols { hz: 48_000_000, frequency: "fHSI48", start_up: "tsu(HSI48)" },
-        msi: None,
-        lsi_start_up: "tSU(LSI)",
-        nrst_option: "NRST_MODE",
-        nrst_mode: reset::NrstMode::from_option,
-        nrst_pulse: Some("VNF(NRST)"),
-        reset: reset::Traits::STM32,
-        remaps: syscfg::REMAPS,
-        strengths: syscfg::FAST_MODE_PLUS,
-        stops: Some(pwr::stops),
-        freezes: gate::freezes,
-        lsco_over_port: false,
-        rtc_domain_output: None,
-        factory: &[],
-        calibration: signature::c0,
-        unique_id: Some(signature::C0),
-        memory_map: MemoryMap::PLAIN,
-        memories_add: |_, _| {},
-        options_check: |_, _| Ok(()),
-        temperature_sensor: false,
-    };
-
-    pub const G0: Family = Family {
-        name: "STM32G0",
-        model: g0::model,
-        flash_limits: FlashLimits::G0,
-        // DS12232 rev 5 table 12: the LSE has OSC32_IN and OSC32_OUT, the
-        // HSE OSC_IN and OSC_OUT.
-        lse_signals: ["OSC32_IN", "OSC32_OUT"],
-        hse_signals: &[["OSC_IN", "OSC_OUT"]],
-        // RM0444 rev 6 section 3.7.8.
-        watchdog_option: "IWDG_SW",
-        modelled_options: &[],
-        // DS12232 rev 5 table 41.
-        hsi: hsi::Symbols { hz: 16_000_000, frequency: "fHSI16", start_up: "tsu(HSI16)" },
-        msi: None,
-        lsi_start_up: "tSU(LSI)",
-        nrst_option: "NRST_MODE",
-        nrst_mode: reset::NrstMode::from_option,
-        nrst_pulse: Some("VNF(NRST)"),
-        reset: reset::Traits::STM32,
-        remaps: syscfg::REMAPS,
-        strengths: syscfg::G0_FAST_MODE_PLUS,
-        stops: Some(pwr::stops),
-        freezes: gate::freezes,
-        // As a revision B STM32G071 on a NUCLEO-G071RB has it: see rcc::lsco.
-        lsco_over_port: true,
-        // RM0444 rev 6 section 4.1.2 and DS12232 rev 5 table 52 note 2: PC13,
-        // PC14 and PC15.
-        rtc_domain_output: Some("power_switch"),
-        factory: &[],
-        calibration: signature::g0,
-        unique_id: Some(signature::G0),
-        memory_map: MemoryMap::PLAIN,
-        memories_add: |_, _| {},
-        options_check: |_, _| Ok(()),
-        temperature_sensor: false,
-    };
-
-    pub const F3: Family = Family {
-        name: "STM32F3",
-        model: f3::model,
-        flash_limits: FlashLimits::F3,
-        // DocID026415 rev 5 table 13.
-        lse_signals: ["OSC32_IN", "OSC32_OUT"],
-        hse_signals: &[["OSC_IN", "OSC_OUT"]],
-        // RM0316 rev 10 table 14: "Bit 16: WDG_SW 0: Hardware watchdog 1:
-        // Software watchdog".
-        watchdog_option: "WDG_SW",
-        modelled_options: &[],
-        // DocID026415 rev 5 table 40.
-        hsi: hsi::Symbols { hz: 8_000_000, frequency: "fHSI", start_up: "tSU(HSI)" },
-        msi: None,
-        // DocID026415 rev 5 table 41.
-        lsi_start_up: "tsu(LSI)",
-        // RM0316 rev 10 table 14 has no such option: NRST is a pin of its
-        // own.
-        nrst_option: "NRST_MODE",
-        nrst_mode: |_| Err("the STM32F3 has no option NRST_MODE".into()),
-        nrst_pulse: Some("VNF(NRST)"),
-        reset: reset::Traits::STM32,
-        remaps: &[],
-        strengths: syscfg::f3::FAST_MODE_PLUS,
-        stops: None,
-        freezes: gate::freezes,
-        lsco_over_port: false,
-        rtc_domain_output: Some("power_switch"),
-        factory: &[],
-        calibration: signature::f3,
-        unique_id: Some(signature::F3),
-        memory_map: MemoryMap::PLAIN,
-        memories_add: |_, _| {},
-        options_check: |_, _| Ok(()),
-        temperature_sensor: false,
-    };
-
-    pub const F4: Family = Family {
-        name: "STM32F4",
-        model: f4::model,
-        flash_limits: FlashLimits::F4,
-        // DS10314 rev 8 table 8.
-        lse_signals: ["OSC32_IN", "OSC32_OUT"],
-        hse_signals: &[["OSC_IN", "OSC_OUT"]],
-        // RM0383 rev 4 table 9: "WDG_SW Bit 5 0: Hardware watchdog 1: Software
-        // watchdog".
-        watchdog_option: "WDG_SW",
-        // Section 3.6.1. RCC refuses Stop and Standby, so what nRST_STDBY and
-        // nRST_STOP do as the chip enters them does not come up.
-        modelled_options: &["RDP", "nWRP", "nRST_STDBY", "nRST_STOP"],
-        // DS10314 rev 8 table 39.
-        hsi: hsi::Symbols { hz: 16_000_000, frequency: "fHSI", start_up: "tsu(HSI)" },
-        msi: None,
-        // DS10314 rev 8 table 40.
-        lsi_start_up: "tsu(LSI)",
-        // RM0383 rev 4 table 9 has no such option: NRST is a pin of its own.
-        nrst_option: "NRST_MODE",
-        nrst_mode: |_| Err("the STM32F4 has no option NRST_MODE".into()),
-        // DS10314 rev 8 table 56.
-        nrst_pulse: Some("VNF(NRST)"),
-        reset: reset::Traits::STM32,
-        remaps: &[],
-        strengths: &[],
-        stops: None,
-        freezes: gate::freezes,
-        lsco_over_port: false,
-        rtc_domain_output: Some("power_switch"),
-        factory: &[],
-        calibration: signature::f4,
-        unique_id: Some(signature::F4),
-        memory_map: MemoryMap::PLAIN,
-        memories_add: |_, _| {},
-        options_check: |_, _| Ok(()),
-        temperature_sensor: true,
-    };
-}
 
 impl PartialEq for Family {
     fn eq(&self, other: &Family) -> bool {
@@ -3243,7 +3130,7 @@ impl Peripheral for Unmodelled {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32c0"))]
 mod tests {
     use microsim_asm::thumb_asm;
     use microsim_core::sim::net::Electrical;

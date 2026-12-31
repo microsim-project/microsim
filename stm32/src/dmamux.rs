@@ -543,5 +543,5 @@ impl Peripheral for Dmamux {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32c0"))]
 mod tests;

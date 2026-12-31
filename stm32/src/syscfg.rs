@@ -651,18 +651,19 @@ fn fpu_requests(fpu_ie: u32, flags: u32) -> bool {
 }
 
 pub mod f3;
+#[cfg(feature = "stm32f4")]
 pub mod f4;
 #[cfg(feature = "stm32u5")]
 pub mod u5;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32c0"))]
 mod tests;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32c0"))]
 mod irtim_tests;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32c0"))]
 mod itline_tests;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32g0"))]
 mod g0_tests;

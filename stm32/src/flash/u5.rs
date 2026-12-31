@@ -127,8 +127,7 @@ use microsim_core::sim::{Time, first};
 
 use self::areas::{Areas, BANKS, OTP, OTP_SIZE, OTP_START};
 use self::options::{Options, Refusal};
-use super::KEYS;
-use super::f4::OPTION_KEYS;
+use super::{KEYS, OPTION_KEYS};
 use crate::clocks::FlashLimits;
 use crate::gate::Gate;
 use crate::rcc::lanes;

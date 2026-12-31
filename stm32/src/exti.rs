@@ -76,6 +76,7 @@ use crate::{
 };
 
 pub mod f3;
+#[cfg(feature = "stm32f4")]
 pub mod f4;
 #[cfg(feature = "stm32u5")]
 pub mod u5;
@@ -937,7 +938,7 @@ impl Registers for Regs {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32g0"))]
 mod g0_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32c0"))]
 mod tests;

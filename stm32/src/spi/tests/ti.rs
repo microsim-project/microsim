@@ -6,7 +6,9 @@
 //! for the period before a frame's first bit, which is that of the last bit of
 //! the frame before in "FRAME 2".
 
-use super::target::{Pair, levels, pair, two_spis};
+#[cfg(feature = "stm32g0")]
+use super::target::two_spis;
+use super::target::{Pair, levels, pair};
 use super::*;
 
 /// CR2 for TI mode with 8-bit frames, with RXNE at a byte.
@@ -209,6 +211,7 @@ fn an_nss_pulse_within_a_ti_frame_sets_fre() {
 /// 12 bits in TI mode.
 ///
 /// RM0444 rev 6 section 35.5.13.
+#[cfg(feature = "stm32g0")]
 #[test]
 fn spi1_and_spi2_talk_to_each_other_in_ti_mode() {
     const TWELVE: u32 = 11 << 8 | FRF;

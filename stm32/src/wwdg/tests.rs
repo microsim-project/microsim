@@ -586,6 +586,7 @@ fn a_hardware_window_watchdog_is_refused() {
 /// RM0383 rev 4 section 6.3.7: WWDGRST in RCC_APB1RSTR "Resets the window
 /// watchdog". The STM32F411 runs at the HSI's 16 MHz, so that a step of the
 /// counter is 4096 cycles too.
+#[cfg(feature = "stm32f4")]
 #[test]
 fn a_reset_of_the_wwdg_alone_stops_the_watchdog() {
     use crate::stm32f411::{Config, Standalone, device};

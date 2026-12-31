@@ -32,6 +32,8 @@
 
 use microsim_core::sim::Time;
 
+use crate::spi::crc_step;
+
 /// The CRCs and what is to become of them.
 #[derive(Clone)]
 pub(super) struct Crc {
@@ -73,7 +75,7 @@ impl Crc {
 
     /// Take the frame `data` of `bits` bits that goes out.
     pub(super) fn send(&mut self, data: u16, bits: u32) {
-        self.sent = step(self.sent, data, bits, self.polynomial);
+        self.sent = crc_step(self.sent, data, bits, self.polynomial);
     }
 
     /// Take the frame `data` of `bits` bits that has come in, which the CRC's
@@ -82,21 +84,7 @@ impl Crc {
         if self.in_frame {
             self.error |= data != self.received;
         } else {
-            self.received = step(self.received, data, bits, self.polynomial);
+            self.received = crc_step(self.received, data, bits, self.polynomial);
         }
     }
-}
-
-/// `crc` with the frame `data` of `bits` bits added, MSB first.
-pub(in crate::spi) fn step(crc: u16, data: u16, bits: u32, polynomial: u16) -> u16 {
-    let mask = u16::MAX >> (16 - bits);
-    let mut crc = (crc ^ data) & mask;
-    for _ in 0..bits {
-        let carry = crc >> (bits - 1) & 1 != 0;
-        crc = crc << 1 & mask;
-        if carry {
-            crc ^= polynomial & mask;
-        }
-    }
-    crc
 }

@@ -110,6 +110,9 @@ const ACR_FIELDS: u32 = LATENCY | 1 << 8 | ICEN | ICRST | 1 << 16 | 1 << 18;
 
 /// Section 4.7.2.
 pub const KEYS: [u32; 2] = [0x4567_0123, 0xCDEF_89AB];
+/// The keys of FLASH_OPTKEYR on the STM32F4 and the STM32U5: RM0383 rev 4
+/// section 3.8.3 and RM0456 rev 7 section 7.9.4.
+pub const OPTION_KEYS: [u32; 2] = [0x0819_2A3B, 0x4C5D_6E7F];
 
 // FLASH_SR, section 4.7.4.
 pub const EOP: u32 = 1 << 0;
@@ -640,10 +643,12 @@ impl Registers for Regs {
     }
 }
 
+#[cfg(feature = "stm32f3")]
 pub mod f3;
+#[cfg(feature = "stm32f4")]
 pub mod f4;
 #[cfg(feature = "stm32u5")]
 pub mod u5;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32c0", feature = "stm32g0"))]
 mod tests;

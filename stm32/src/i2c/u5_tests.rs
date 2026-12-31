@@ -12,7 +12,7 @@ use microsim_core::sim::{Stop, Time};
 use microsim_core::{ComponentFault, Fault, FindingKind};
 use microsim_loader::{EM_ARM, elf_parse};
 
-use super::tests::{expander, port};
+use super::testing::{expander, port};
 use super::*;
 use crate::dma::u5 as dma;
 use crate::dma::u5::reg as dma_reg;

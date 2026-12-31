@@ -19,7 +19,9 @@ microsim-loader.workspace = true
 microsim-riscv.workspace = true
 # The chip is built as an STM32 is. What it uses is no part of microsim-stm32's
 # API and may change in any release, so it has to be this one.
-microsim-stm32 = { path = "../stm32", version = "=0.3.0" }
+microsim-stm32 = { path = "../stm32", version = "=0.3.0", features = [
+  "stm32f4",
+] }
 
 [dev-dependencies]
 microsim-asm.workspace = true

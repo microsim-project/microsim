@@ -7,8 +7,16 @@ STM32U545, only some peripherals have a model.
 A peripheral that is not modelled stops the run with a fault that names it when
 the firmware touches it.
 
-The STM32U535 and the STM32U545 need the feature `stm32u5`, which is off by
-default.
+Each series needs its feature, and none is on by default:
+
+| Feature   | Chips                   |
+| --------- | ----------------------- |
+| `stm32c0` | STM32C031               |
+| `stm32f3` | STM32F303               |
+| `stm32f4` | STM32F411               |
+| `stm32g0` | STM32G071               |
+| `stm32u5` | STM32U535 and STM32U545 |
+| `full`    | All of them             |
 
 This crate is part of [Microsim](https://github.com/microsim-project/microsim).
 To simulate a chip or a board, depend on

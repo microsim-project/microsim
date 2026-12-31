@@ -4021,17 +4021,19 @@ pub mod output;
 #[cfg(feature = "stm32u5")]
 pub mod u5;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32f3"))]
 mod f3_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32f4"))]
 mod f4_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32g0"))]
 pub(crate) mod g0_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32f4"))]
 mod tafcr_tests;
 #[cfg(test)]
-pub(crate) mod tests;
-#[cfg(test)]
+pub(crate) mod testing;
+#[cfg(all(test, feature = "stm32c0"))]
+mod tests;
+#[cfg(all(test, feature = "stm32g0"))]
 mod timestamp_tests;
 #[cfg(all(test, feature = "stm32u5"))]
 mod u5_calendar_tests;

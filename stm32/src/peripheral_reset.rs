@@ -225,5 +225,5 @@ impl PeripheralResets {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32c0", feature = "stm32g0"))]
 mod tests;

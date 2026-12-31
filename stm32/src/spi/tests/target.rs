@@ -4,6 +4,7 @@
 use microsim_core::sim::net::DriverId;
 
 use super::*;
+#[cfg(feature = "stm32g0")]
 use crate::stm32g071;
 
 /// The bench with SPI1 as a target and the controller's pins, NSS high.
@@ -446,6 +447,7 @@ fn a_target_becomes_a_controller_with_mstr() {
 ///
 /// DS12232 rev 5 table 13: SPI2 is on PA0 with AF0, on PA8 with AF1, on PA9
 /// with AF4 and on PA10 with AF0.
+#[cfg(feature = "stm32g0")]
 pub(super) fn two_spis() -> (Bench, u32) {
     let mut b = board(Config::new(stm32g071::device()).skip_start_up(), SLEEP);
     let pin = |b: &Bench, name| b.mcu.pad(name).unwrap();
@@ -476,6 +478,7 @@ pub(super) fn two_spis() -> (Bench, u32) {
 ///
 /// RM0444 rev 6 figure 356, "Full-duplex single master/ single slave
 /// application".
+#[cfg(feature = "stm32g0")]
 #[test]
 fn spi1_and_spi2_talk_to_each_other() {
     let (mut b, spi2) = two_spis();

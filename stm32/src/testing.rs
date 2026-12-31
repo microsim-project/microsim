@@ -5,17 +5,21 @@ use microsim_core::chip::{self, Core};
 use microsim_core::sim::net::Crystal;
 use microsim_core::sim::{Sim, Time};
 use microsim_core::units::{Capacitance, Frequency};
+#[cfg(feature = "stm32c0")]
 use microsim_core::{Component, ComponentFault, Fault};
 
 use crate::crystal::CrystalPins;
+#[cfg(feature = "stm32c0")]
 use crate::stm32c031::PART;
 
 /// U1, the STM32C031 that `Standalone::new` builds for a test.
+#[cfg(feature = "stm32c0")]
 pub(crate) fn u1() -> Component {
     Component { reference: "U1".into(), value: Some(PART.into()) }
 }
 
 /// The fault `fault` in U1, the STM32C031 under test.
+#[cfg(feature = "stm32c0")]
 pub(crate) fn in_u1(fault: ComponentFault) -> Fault {
     Fault::Component { component: u1(), fault }
 }

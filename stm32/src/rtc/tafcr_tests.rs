@@ -6,7 +6,7 @@ use microsim_core::sim::net::Level;
 use microsim_core::{Fault, FindingKind};
 
 use super::f4_tests::*;
-use super::tests::{FAST, dr, tr};
+use super::testing::{FAST, dr, tr};
 use super::*;
 
 /// RTC_ISR's TAMP1F. RM0383 rev 4 section 17.6.4.

@@ -7,13 +7,13 @@
 //! peripherals up from outside, as a debugger would.
 
 use microsim_arm::mcu::Standalone;
-use microsim_asm::thumb_asm;
 use microsim_core::param::Param;
 use microsim_core::sim::Stop;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level};
 use microsim_core::{ComponentFault, Fault};
 use microsim_loader::{EM_ARM, elf_parse};
 
+use super::stop_testing::{DEEP, FIRMWARE, GO, ISER};
 use super::*;
 use crate::crystal::LSE_HZ;
 use crate::stm32c031::{Config, device};
@@ -64,45 +64,6 @@ const TIM1EN: u32 = 1 << 11;
 /// NVIC_ISER. RM0490 rev 6 table 56.
 const RTC_IRQ: u32 = 1 << 2;
 const EXTI0_1_IRQ: u32 = 1 << 5;
-
-/// What the firmware reads from the SRAM: whether to go into deep sleep, and
-/// the interrupts to enable before.
-pub(super) const GO: u32 = 0x2000_0000;
-pub(super) const ISER: u32 = 0x2000_0004;
-
-/// Deep sleep with WFI each time the test sets [`GO`].
-pub(super) const FIRMWARE: &[u8] = thumb_asm!(
-    "
-        .word 0x20001000, main
-        .thumb_func
-    main:
-        cpsid i
-        ldr r0, =0x20000000
-        ldr r1, =0xE000E100   @ NVIC_ISER
-        ldr r2, =0xE000ED10   @ SCR
-        ldr r3, =0x50000018   @ GPIOA_BSRR
-        movs r4, #0x20        @ PA5
-        lsls r5, r4, #16
-        movs r6, #4           @ SLEEPDEEP
-        str r6, [r2]
-    wait:
-        ldr r6, [r0]
-        cmp r6, #0
-        beq wait
-        movs r6, #0
-        str r6, [r0]
-        ldr r6, [r0, #4]
-        str r6, [r1]
-        str r4, [r3]
-        wfi
-        str r5, [r3]
-        b wait
-    "
-);
-
-/// FIRMWARE's `movs r6, #4`, which sets SLEEPDEEP, and the same with 0, which
-/// leaves it clear.
-pub(super) const DEEP: (u16, u16) = (0x2604, 0x2600);
 
 /// PWR refusing something it does not model, or another peripheral.
 fn refused(peripheral: &str, what: &'static str) -> Result<Stop, Fault> {

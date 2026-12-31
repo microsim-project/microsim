@@ -116,7 +116,7 @@
 //! ES0418 rev 6 section 2.10.2, by which internal tamper 3 fails to raise its
 //! flag with RTC_CR's TAMPTS set, cannot come up: the model has neither.
 
-#[cfg(test)]
+#[cfg(all(test, any(feature = "stm32g0", feature = "stm32u5")))]
 pub use input::TAMPPUDIS;
 use input::{Control, Found, Inputs, Setup};
 pub use input::{MOST, TAKEN, TAMPFLT};
@@ -572,5 +572,5 @@ impl Registers for Regs {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32g0"))]
 mod tests;

@@ -10,7 +10,7 @@ use microsim_core::sim::net::{Drive, DriverId, Electrical, Level};
 use microsim_core::{Component, ComponentFault, Fault, FindingKind};
 use microsim_loader::{EM_ARM, elf_parse};
 
-use super::stop_tests::{DEEP, FIRMWARE, GO, ISER};
+use super::stop_testing::{DEEP, FIRMWARE, GO, ISER};
 use super::*;
 use crate::stm32g071::{Config, PART, Param, device};
 use crate::testing::{WFE, WFI, crystal_place, patched};

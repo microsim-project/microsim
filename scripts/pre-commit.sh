@@ -79,8 +79,11 @@ check doctests cargo test --quiet --doc --workspace --locked --no-fail-fast --al
 # the façade builds without features too
 check features cargo check --quiet -p microsim --locked --no-default-features
 
-# microsim-stm32 without the series that have a feature, and its tests
-check stm32 cargo clippy --quiet -p microsim-stm32 --all-targets --locked -- -Dwarnings
+# microsim-stm32 without a series, and with each alone, and their tests
+for series in "" stm32c0 stm32f3 stm32f4 stm32g0 stm32u5; do
+  check "stm32 ${series:-none}" cargo clippy --quiet -p microsim-stm32 --all-targets --locked \
+    --features "$series" -- -Dwarnings
+done
 
 # Advisories, licenses, bans and sources. Last, as the advisories need the
 # network.

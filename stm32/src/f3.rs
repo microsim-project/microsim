@@ -8,10 +8,12 @@
 
 use microsim_desc::Chip;
 
-use crate::clocks::apb_of;
+use crate::clocks::{FlashLimits, apb_of};
+use crate::memory_map::MemoryMap;
 use crate::{
-    Constructor, Context, Description, Direction, Error, Model, PeripheralDescription, crc, dbg,
-    dma, exti, flash, gpio, i2c, iwdg, pwr, rcc, rtc, spi, syscfg, timer, usart, wwdg,
+    Constructor, Context, Description, Direction, Error, Family, Model, PeripheralDescription, crc,
+    dbg, dma, exti, flash, gate, gpio, hsi, i2c, iwdg, pwr, rcc, reset, rtc, signature, spi,
+    syscfg, timer, usart, wwdg,
 };
 
 /// The family file.
@@ -179,6 +181,45 @@ const TIM17: Constructor =
 /// TIM6 and TIM7, which have no signals but their DMA request's.
 const TIM6: Constructor =
     |description, chip, cx| timer_add(&timer::f3::TIM6, description, chip, cx);
+
+impl Family {
+    pub const F3: Family = Family {
+        name: "STM32F3",
+        model,
+        flash_limits: FlashLimits::F3,
+        // DocID026415 rev 5 table 13.
+        lse_signals: ["OSC32_IN", "OSC32_OUT"],
+        hse_signals: &[["OSC_IN", "OSC_OUT"]],
+        // RM0316 rev 10 table 14: "Bit 16: WDG_SW 0: Hardware watchdog 1:
+        // Software watchdog".
+        watchdog_option: "WDG_SW",
+        modelled_options: &[],
+        // DocID026415 rev 5 table 40.
+        hsi: hsi::Symbols { hz: 8_000_000, frequency: "fHSI", start_up: "tSU(HSI)" },
+        msi: None,
+        // DocID026415 rev 5 table 41.
+        lsi_start_up: "tsu(LSI)",
+        // RM0316 rev 10 table 14 has no such option: NRST is a pin of its
+        // own.
+        nrst_option: "NRST_MODE",
+        nrst_mode: |_| Err("the STM32F3 has no option NRST_MODE".into()),
+        nrst_pulse: Some("VNF(NRST)"),
+        reset: reset::Traits::STM32,
+        remaps: &[],
+        strengths: syscfg::f3::FAST_MODE_PLUS,
+        stops: None,
+        freezes: gate::freezes,
+        lsco_over_port: false,
+        rtc_domain_output: Some("power_switch"),
+        factory: &[],
+        calibration: signature::f3,
+        unique_id: Some(signature::F3),
+        memory_map: MemoryMap::PLAIN,
+        memories_add: |_, _| {},
+        options_check: |_, _| Ok(()),
+        temperature_sensor: false,
+    };
+}
 
 #[cfg(test)]
 mod tests {

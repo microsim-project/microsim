@@ -8,7 +8,7 @@ use microsim_core::sim::net::Level;
 use super::super::g0_tests::{
     BDRST, FROM_LSI, RCC_BDCR, bench, enable, refused_by, unclocked_part,
 };
-use super::super::tests::{Bench, FAST, dr, tr};
+use super::super::testing::{Bench, FAST, dr, tr};
 use super::super::*;
 use crate::exti::reg::{EXTICR4, IMR1, RPR1, RTSR1};
 use crate::tamp::CR1_RESET as TAMP_CR1_RESET;

@@ -105,6 +105,7 @@ use microsim_core::peripheral::task::{Async, Cx, Deferred, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, MemoryRequest, Reset, Size};
 use microsim_core::sim::{Time, first};
 
+use super::OPTION_KEYS;
 use crate::rcc::lanes;
 use crate::{
     BootMemory, Context, Description, LoadedOptions, ModelledRegister, Names,
@@ -130,9 +131,6 @@ const DCRST: u32 = 1 << 12;
 
 // Section 3.8.2.
 pub const KEYS: [u32; 2] = [0x4567_0123, 0xCDEF_89AB];
-
-// Section 3.8.3.
-pub const OPTION_KEYS: [u32; 2] = [0x0819_2A3B, 0x4C5D_6E7F];
 
 // FLASH_SR, section 3.8.4.
 pub const EOP: u32 = 1 << 0;

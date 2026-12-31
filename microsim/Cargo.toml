@@ -74,7 +74,7 @@ microsim-avr = { workspace = true, optional = true }
 microsim-arm = { workspace = true, optional = true }
 microsim-riscv = { workspace = true, optional = true }
 microsim-stm8 = { workspace = true, optional = true }
-microsim-stm32 = { workspace = true, optional = true, features = ["stm32u5"] }
+microsim-stm32 = { workspace = true, optional = true, features = ["full"] }
 microsim-py32 = { workspace = true, optional = true }
 microsim-ch32 = { workspace = true, optional = true }
 microsim-msp430 = { workspace = true, optional = true }

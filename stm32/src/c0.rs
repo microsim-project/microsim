@@ -5,9 +5,11 @@
 
 use microsim_desc::Chip;
 
+use crate::clocks::FlashLimits;
+use crate::memory_map::MemoryMap;
 use crate::{
-    Constructor, Direction, Error, Model, common_model, dma, dmamux, exti, pwr, rcc, rtc, syscfg,
-    timer,
+    Constructor, Direction, Error, Family, Model, common_model, dma, dmamux, exti, gate, hsi, pwr,
+    rcc, reset, rtc, signature, syscfg, timer,
 };
 
 /// The family file.
@@ -47,6 +49,43 @@ pub fn stm32c031() -> Result<Chip, Error> {
 
 /// The STM32C031x4/x6 as its description files give it, with `edit` applied
 /// to its chip file.
+impl Family {
+    pub const C0: Family = Family {
+        name: "STM32C0",
+        model,
+        flash_limits: FlashLimits::C0,
+        // RM0490 rev 6 section 4.7.6, HSE_NOT_REMAPPED: the HSE is on OSC_IN
+        // and OSC_OUT as shipped, but shares OSCX_IN and OSCX_OUT with the LSE
+        // on packages with fewer than 48 pins, which have no OSC_IN.
+        lse_signals: ["OSCX_IN", "OSCX_OUT"],
+        hse_signals: &[["OSC_IN", "OSC_OUT"], ["OSCX_IN", "OSCX_OUT"]],
+        // RM0490 rev 6 section 4.7.6.
+        watchdog_option: "IWDG_SW",
+        modelled_options: &[],
+        // DS13867 rev 4 table 41.
+        hsi: hsi::Symbols { hz: 48_000_000, frequency: "fHSI48", start_up: "tsu(HSI48)" },
+        msi: None,
+        lsi_start_up: "tSU(LSI)",
+        nrst_option: "NRST_MODE",
+        nrst_mode: reset::NrstMode::from_option,
+        nrst_pulse: Some("VNF(NRST)"),
+        reset: reset::Traits::STM32,
+        remaps: syscfg::REMAPS,
+        strengths: syscfg::FAST_MODE_PLUS,
+        stops: Some(pwr::stops),
+        freezes: gate::freezes,
+        lsco_over_port: false,
+        rtc_domain_output: None,
+        factory: &[],
+        calibration: signature::c0,
+        unique_id: Some(signature::C0),
+        memory_map: MemoryMap::PLAIN,
+        memories_add: |_, _| {},
+        options_check: |_, _| Ok(()),
+        temperature_sensor: false,
+    };
+}
+
 #[cfg(test)]
 pub(crate) fn stm32c031_edited(edit: impl Fn(&str) -> String) -> Result<Chip, Error> {
     chip(&edit(STM32C031_FILE))

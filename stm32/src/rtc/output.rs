@@ -395,5 +395,5 @@ impl Regs {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32g0"))]
 mod tests;

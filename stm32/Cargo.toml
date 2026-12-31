@@ -16,6 +16,16 @@ autotests = false
 all-features = true
 
 [features]
+# Every series.
+full = ["stm32c0", "stm32f3", "stm32f4", "stm32g0", "stm32u5"]
+# The STM32C0 series: the STM32C031.
+stm32c0 = []
+# The STM32F3 series: the STM32F303.
+stm32f3 = []
+# The STM32F4 series: the STM32F411.
+stm32f4 = []
+# The STM32G0 series: the STM32G071.
+stm32g0 = []
 # The STM32U5 series: the STM32U535 and the STM32U545.
 stm32u5 = [
   "dep:aes",

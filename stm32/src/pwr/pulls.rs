@@ -78,7 +78,6 @@ impl Pulls {
     }
 
     /// The pins of `port` with a pull, one bit each.
-    #[cfg(feature = "stm32u5")]
     pub fn on(&self, port: char) -> u32 {
         let port = self.ports.get(port as usize - 'A' as usize);
         port.map_or(0, |port| port.values[0] | port.values[1])

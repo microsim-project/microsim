@@ -49,7 +49,9 @@ pub type Place = fn(Config, &str, Wiring, &[Segment], &mut Sim) -> Result<Part, 
 /// What a chip's description files do not give: its family.
 fn family(chip: &Chip) -> Result<Family, Error> {
     match &chip.name[..] {
+        #[cfg(feature = "stm32c0")]
         "STM32C031" => Ok(Family::C0),
+        #[cfg(feature = "stm32g0")]
         "STM32G071" => Ok(Family::G0),
         name => Err(Error { message: format!("the {name} is not a chip of this crate") }),
     }

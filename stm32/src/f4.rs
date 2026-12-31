@@ -8,10 +8,12 @@
 
 use microsim_desc::Chip;
 
-use crate::clocks::apb_of;
+use crate::clocks::{FlashLimits, apb_of};
+use crate::memory_map::MemoryMap;
 use crate::{
-    Constructor, Context, Description, Direction, Error, Model, PeripheralDescription, adc, crc,
-    dbg, dma, exti, flash, gpio, i2c, iwdg, pwr, rcc, rtc, spi, syscfg, timer, usart, wwdg,
+    Constructor, Context, Description, Direction, Error, Family, Model, PeripheralDescription, adc,
+    crc, dbg, dma, exti, flash, gate, gpio, hsi, i2c, iwdg, pwr, rcc, reset, rtc, signature, spi,
+    syscfg, timer, usart, wwdg,
 };
 
 /// The family file.
@@ -129,3 +131,44 @@ const TIM10: Constructor =
     |description, chip, cx| timer_add(&timer::f4::TIM10, description, chip, cx);
 const TIM11: Constructor =
     |description, chip, cx| timer_add(&timer::f4::TIM11, description, chip, cx);
+
+impl Family {
+    pub const F4: Family = Family {
+        name: "STM32F4",
+        model,
+        flash_limits: FlashLimits::F4,
+        // DS10314 rev 8 table 8.
+        lse_signals: ["OSC32_IN", "OSC32_OUT"],
+        hse_signals: &[["OSC_IN", "OSC_OUT"]],
+        // RM0383 rev 4 table 9: "WDG_SW Bit 5 0: Hardware watchdog 1: Software
+        // watchdog".
+        watchdog_option: "WDG_SW",
+        // Section 3.6.1. RCC refuses Stop and Standby, so what nRST_STDBY and
+        // nRST_STOP do as the chip enters them does not come up.
+        modelled_options: &["RDP", "nWRP", "nRST_STDBY", "nRST_STOP"],
+        // DS10314 rev 8 table 39.
+        hsi: hsi::Symbols { hz: 16_000_000, frequency: "fHSI", start_up: "tsu(HSI)" },
+        msi: None,
+        // DS10314 rev 8 table 40.
+        lsi_start_up: "tsu(LSI)",
+        // RM0383 rev 4 table 9 has no such option: NRST is a pin of its own.
+        nrst_option: "NRST_MODE",
+        nrst_mode: |_| Err("the STM32F4 has no option NRST_MODE".into()),
+        // DS10314 rev 8 table 56.
+        nrst_pulse: Some("VNF(NRST)"),
+        reset: reset::Traits::STM32,
+        remaps: &[],
+        strengths: &[],
+        stops: None,
+        freezes: gate::freezes,
+        lsco_over_port: false,
+        rtc_domain_output: Some("power_switch"),
+        factory: &[],
+        calibration: signature::f4,
+        unique_id: Some(signature::F4),
+        memory_map: MemoryMap::PLAIN,
+        memories_add: |_, _| {},
+        options_check: |_, _| Ok(()),
+        temperature_sensor: true,
+    };
+}

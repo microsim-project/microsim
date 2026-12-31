@@ -9,7 +9,7 @@ use super::*;
 use crate::pwr::reg::{CR1 as PWR_CR1, SR1 as PWR_SR1};
 use crate::pwr::{CR1_RESET as PWR_CR1_RESET, DBP, WUFI};
 use crate::rtc::g0_tests::{BDRST, FROM_LSI, PWR, RCC_BDCR, bench, enable, refused_by, unclocked};
-use crate::rtc::tests::{Bench, FAST, RCC_APBENR1, dr, tr};
+use crate::rtc::testing::{Bench, FAST, RCC_APBENR1, dr, tr};
 use crate::rtc::{self, DR_RESET, reg as rtc_reg};
 
 const TAMP_BASE: u32 = 0x4000_B000;

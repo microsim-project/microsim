@@ -20,7 +20,9 @@ microsim-proto.workspace = true
 # The PY32F030 shares some of its peripherals with the STM32G0. Their models are
 # no part of microsim-stm32's API and may change in any release, so it has to be
 # this one.
-microsim-stm32 = { path = "../stm32", version = "=0.3.0" }
+microsim-stm32 = { path = "../stm32", version = "=0.3.0", features = [
+  "stm32f4",
+] }
 
 [dev-dependencies]
 microsim-asm.workspace = true

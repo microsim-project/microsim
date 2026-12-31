@@ -7,7 +7,7 @@ use microsim_core::sim::net::Level;
 
 use super::super::super::TAMPPUDIS;
 use super::*;
-use crate::rtc::tests::{FAST, dr, tr};
+use crate::rtc::testing::{FAST, dr, tr};
 use crate::rtc::u5_tests::{Bench, bench, unclocked};
 use crate::rtc::{DR_RESET, reg as rtc_reg};
 

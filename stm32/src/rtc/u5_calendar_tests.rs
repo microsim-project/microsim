@@ -9,7 +9,7 @@
 use microsim_core::FindingKind;
 use microsim_core::sim::net::Level;
 
-use super::tests::{FAST, dr, tr};
+use super::testing::{FAST, dr, tr};
 use super::u5_tests::{Bench, IRQ, RCC, bench, refused};
 use super::*;
 

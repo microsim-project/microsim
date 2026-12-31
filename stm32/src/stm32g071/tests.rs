@@ -701,6 +701,7 @@ fn idcode_gives_the_device_and_its_revision() {
     assert_eq!(idcode(config().revision("Y").unwrap()), 0x2001_6460);
 }
 
+#[cfg(feature = "stm32c0")]
 #[test]
 fn a_revision_that_the_description_does_not_list_is_refused() {
     let refused = |device, name| Config::new(device).revision(name).unwrap_err();

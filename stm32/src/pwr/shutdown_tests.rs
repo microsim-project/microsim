@@ -6,9 +6,10 @@ use microsim_core::sim::Stop;
 use microsim_core::sim::net::{Drive, Level};
 use microsim_core::{Component, ComponentFault, Fault};
 
-use super::standby_tests::{
-    Bench, DBG_CR, GO, IWDG, LAST, PWR, RCC_CR, RCC_CSR1, RCC_CSR2, RTC, on, refused,
+use super::standby_testing::{
+    Bench, DBG_CR, GO, IWDG, LAST, PWR, RCC_CR, RCC_CSR1, RCC_CSR2, RTC, on,
 };
+use super::standby_tests::refused;
 use super::*;
 use crate::rcc::{IWDGRSTF, PINRSTF, PWRRSTF};
 use crate::testing::crystal_place;

@@ -12,7 +12,9 @@
 //! of a family has the family's ([`Family::unique_id`](crate::Family::unique_id)).
 //! See `crate::factory` for how firmware reads them.
 
-use crate::{Description, Voltages, adc};
+#[cfg(any(feature = "stm32f4", feature = "stm32u5"))]
+use crate::adc;
+use crate::{Description, Voltages};
 
 /// The place of a family's unique ID, and that of a chip whose test chooses
 /// none.
@@ -47,7 +49,6 @@ pub(crate) const F3: UniqueId = UniqueId { address: 0x1FFF_F7AC, default: DEFAUL
 pub(crate) const F4: UniqueId = UniqueId { address: 0x1FFF_7A10, default: DEFAULT };
 
 /// RM0456 rev 7 section 76.1.
-#[cfg(feature = "stm32u5")]
 pub(crate) const U5: UniqueId = UniqueId { address: 0x0BFA_0700, default: DEFAULT };
 
 /// The registers of the size and the package, which have 16 bits, are read as
@@ -100,6 +101,7 @@ pub(crate) fn f3(device: &Description, _: &Voltages) -> Vec<(u32, u32)> {
 /// 0x1FFF_7A22. The ADC's calibration follows it.
 // TODO: check on hardware what the half-word before it reads. No document says.
 // It is 0 here.
+#[cfg(feature = "stm32f4")]
 pub(crate) fn f4(device: &Description, voltages: &Voltages) -> Vec<(u32, u32)> {
     let size = (0x1FFF_7A20, (device.flash.1 / 1024) << 16);
     [size].into_iter().chain(adc::f4::calibration(voltages)).collect()
@@ -139,13 +141,17 @@ fn size_and_package(device: &Description, size: u32, package: Option<u32>) -> Ve
     package.into_iter().chain([(size, device.flash.1 / 1024)]).collect()
 }
 
-#[cfg(test)]
+#[cfg(all(
+    test,
+    feature = "stm32c0",
+    feature = "stm32f3",
+    feature = "stm32g0",
+    feature = "stm32u5"
+))]
 mod tests {
     use microsim_core::peripheral::Size;
 
-    #[cfg(feature = "stm32u5")]
-    use crate::stm32u545;
-    use crate::{Config, Description, Standalone, stm32c031, stm32f303, stm32g071};
+    use crate::{Config, Description, Standalone, stm32c031, stm32f303, stm32g071, stm32u545};
 
     /// A chip of the part `part`.
     fn chip(part: Description) -> Standalone {
@@ -263,7 +269,6 @@ mod tests {
 
     /// RM0456 rev 7 sections 76.1 to 76.3: the unique ID, the size of the flash
     /// in Kbytes and the package's code, "01000: LQFP64 SMPS".
-    #[cfg(feature = "stm32u5")]
     #[test]
     fn the_stm32u545_has_a_unique_id_its_flash_size_and_its_package() {
         let id: Vec<u8> = (1..=12).collect();
@@ -277,7 +282,6 @@ mod tests {
 
     /// RM0456 rev 7 section 76.3, which has no code for the UFQFPN48, with and
     /// without the SMPS, and for the UFBGA64 with it.
-    #[cfg(feature = "stm32u5")]
     #[test]
     fn an_stm32u5_has_the_code_of_its_package() {
         for (part, code) in [
@@ -305,7 +309,6 @@ mod tests {
 
     /// DS14216 rev 5 tables 16, 17, 37 and 111: results of 14 bits at 3.0 V, of
     /// 752 mV at 30 °C, 2.5 mV more for each degree up to 130 °C, and 1.215 V.
-    #[cfg(feature = "stm32u5")]
     #[test]
     fn the_stm32u545_has_its_calibration_words() {
         let config = Config::new(stm32u545::device()).params(crate::Param::Typical);

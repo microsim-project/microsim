@@ -6275,39 +6275,39 @@ impl Registers for Regs {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32c0", feature = "stm32g0"))]
 mod bidirectional_tests;
 #[cfg(test)]
 mod capabilities_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32c0", feature = "stm32g0"))]
 mod clock_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32c0"))]
 mod combined_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32c0"))]
 mod commutation_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32c0"))]
 mod filter_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32g0"))]
 mod g0_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32c0"))]
 mod gate_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32c0"))]
 mod hall_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32c0"))]
 mod off_state_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32c0"))]
 mod one_pulse_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32c0"))]
 mod slave_tests;
 #[cfg(test)]
 mod svd_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32c0"))]
 mod tim14_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32c0"))]
 mod tim16_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32c0"))]
 mod tim1_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32c0"))]
 mod tim3_tests;
 #[cfg(all(test, feature = "stm32u5"))]
 mod u5_tests;

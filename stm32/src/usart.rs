@@ -261,6 +261,7 @@ use crate::{
 /// Nothing outside the chip loads those nets, so the values do not matter.
 const INTERNAL: Electrical = Electrical::PLACEHOLDER;
 
+#[cfg(feature = "stm32f4")]
 pub mod f4;
 mod fifo;
 pub mod puya;
@@ -2022,15 +2023,15 @@ impl Registers for Regs {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32c0"))]
 mod fifo_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32g0"))]
 mod g0_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32c0"))]
 mod gate_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32g0"))]
 mod lpuart_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32c0"))]
 mod tests;
 #[cfg(all(test, feature = "stm32u5"))]
 mod u5_tests;

@@ -9,6 +9,7 @@ use crate::Voltages;
 pub mod adc1;
 #[cfg(feature = "stm32u5")]
 pub mod adc4;
+#[cfg(feature = "stm32f4")]
 pub mod f4;
 #[cfg(feature = "stm32u5")]
 pub(crate) mod u5;

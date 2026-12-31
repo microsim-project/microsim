@@ -1386,17 +1386,18 @@ impl Registers for Regs {
 }
 
 mod blocks;
+#[cfg(feature = "stm32f4")]
 pub mod f4;
 #[cfg(feature = "stm32u5")]
 pub mod u5;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32c0"))]
 mod gate_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32c0"))]
 mod spi_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32c0"))]
 mod tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32c0"))]
 mod timer_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32c0"))]
 mod usart_tests;

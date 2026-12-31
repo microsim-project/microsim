@@ -133,6 +133,7 @@
 //! byte access to SPIx_DR with frames over 8 bits or to another register
 //! (section 27.9).
 
+#[cfg(feature = "stm32f4")]
 pub mod f4;
 pub mod i2s;
 mod target;
@@ -815,7 +816,7 @@ impl Regs {
         }
         let frame = self.frame_pop();
         if self.cr1 & CRCEN != 0 {
-            self.crc.sent = f4::crc::step(self.crc.sent, frame, self.bits(), self.crc.polynomial);
+            self.crc.sent = crc_step(self.crc.sent, frame, self.bits(), self.crc.polynomial);
         }
         Some(frame)
     }
@@ -838,8 +839,7 @@ impl Regs {
                 self.crc.error |= frame != self.crc.received;
             } else {
                 let polynomial = self.crc.polynomial;
-                self.crc.received =
-                    f4::crc::step(self.crc.received, frame, self.bits(), polynomial);
+                self.crc.received = crc_step(self.crc.received, frame, self.bits(), polynomial);
             }
         }
         let bytes = frame.to_le_bytes();
@@ -1688,5 +1688,19 @@ impl Crc {
     }
 }
 
-#[cfg(test)]
+/// `crc` with the frame `data` of `bits` bits added, MSB first.
+fn crc_step(crc: u16, data: u16, bits: u32, polynomial: u16) -> u16 {
+    let mask = u16::MAX >> (16 - bits);
+    let mut crc = (crc ^ data) & mask;
+    for _ in 0..bits {
+        let carry = crc >> (bits - 1) & 1 != 0;
+        crc = crc << 1 & mask;
+        if carry {
+            crc ^= polynomial & mask;
+        }
+    }
+    crc
+}
+
+#[cfg(all(test, feature = "stm32c0"))]
 mod tests;

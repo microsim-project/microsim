@@ -666,5 +666,5 @@ impl Registers for Regs {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32f3"))]
 mod tests;

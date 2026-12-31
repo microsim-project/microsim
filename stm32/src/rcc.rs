@@ -2358,7 +2358,9 @@ impl Peripheral for Rcc {
     }
 }
 
+#[cfg(feature = "stm32f3")]
 pub mod f3;
+#[cfg(feature = "stm32f4")]
 pub mod f4;
 mod lsco;
 #[cfg(feature = "stm32u5")]
@@ -2367,16 +2369,16 @@ use lsco::lsco_pin_give;
 pub mod outputs;
 mod pll;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32c0", feature = "stm32g0"))]
 mod lsco_tests;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32c0"))]
 mod lse_tests;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32c0"))]
 mod rtc_tests;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32c0"))]
 mod tests {
     use microsim_arm::Config;
     use microsim_arm::mcu::Builder;
@@ -2387,12 +2389,18 @@ mod tests {
     use crate::Family;
     use crate::clocks::TOO_FAST;
     use crate::stm32c031::device;
+    #[cfg(feature = "stm32g0")]
     use crate::testing::crystal_add;
 
+    #[cfg(feature = "stm32g0")]
     mod g0;
+    #[cfg(feature = "stm32g0")]
     mod hse;
+    #[cfg(feature = "stm32g0")]
     mod hsi;
+    #[cfg(feature = "stm32g0")]
     mod interrupts;
+    #[cfg(feature = "stm32g0")]
     mod low_speed;
 
     /// RCC refusing something it does not model.

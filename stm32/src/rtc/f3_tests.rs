@@ -11,7 +11,7 @@ use microsim_core::sim::Stop;
 use microsim_core::{Component, ComponentFault, Fault, Lines};
 use microsim_loader::{EM_ARM, elf_parse};
 
-use super::tests::{FAST, dr, tr};
+use super::testing::{FAST, dr, tr};
 use super::*;
 use crate::crystal::LSE_HZ;
 use crate::stm32f303::{Config, PART, Standalone, device};

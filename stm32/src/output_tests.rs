@@ -5,9 +5,7 @@ use microsim_core::peripheral::Size;
 use microsim_core::sim::net::Element;
 use microsim_core::units::Resistance;
 
-#[cfg(feature = "stm32u5")]
-use crate::stm32u545;
-use crate::{Config, Description, Standalone, stm32c031, stm32f303, stm32g071};
+use crate::{Config, Description, Standalone, stm32c031, stm32f303, stm32g071, stm32u545};
 
 /// GPIOA of the STM32C031 and the STM32G071. The other ports follow it, and
 /// each has its MODER, its ODR and its BSRR at these offsets: RM0490 rev 6
@@ -230,7 +228,6 @@ fn a_pin_of_the_f303_in_fast_mode_plus_has_a_stronger_output() {
 /// `volts` drives low through as an output with `cfgr1` in SYSCFG_CFGR1. RM0456
 /// rev 7 sections 11.8.30 and 11.8.36: GPIOBEN is bit 1 of RCC_AHB2ENR1, which
 /// clocks the SRAMs too, and SYSCFGEN bit 1 of RCC_APB3ENR.
-#[cfg(feature = "stm32u5")]
 fn u545_fast_mode_plus(volts: f64, pin: &str, cfgr1: u32) -> f64 {
     let config = Config::new(stm32u545::device()).skip_start_up();
     let mut mcu = stm32u545::Standalone::new(config).unwrap();
@@ -255,7 +252,6 @@ fn u545_fast_mode_plus(volts: f64, pin: &str, cfgr1: u32) -> f64 {
 /// mA from 1.58 V, where a standard output has 0.4 V with 8 mA. RM0456 rev 7
 /// section 15.3.2: the bits of PB6 to PB9 are 16 to 19. The LQFP64 with SMPS
 /// has no PB9 (DS14216 rev 5 table 27).
-#[cfg(feature = "stm32u5")]
 #[test]
 fn a_pin_of_the_u545_in_fast_mode_plus_has_a_stronger_output() {
     for (pin, bit) in [("PB6", 16), ("PB7", 17), ("PB8", 18)] {

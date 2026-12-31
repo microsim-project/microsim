@@ -451,7 +451,7 @@ pub fn sysclk(hpre: u64, hclk_hz: u64, edge: Time) -> OscillatorSource {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32c0"))]
 mod tests {
     use microsim_arm::Config;
     use microsim_arm::mcu::Builder;

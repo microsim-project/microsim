@@ -1175,26 +1175,32 @@ impl Peripheral for Pwr {
     }
 }
 
+#[cfg(feature = "stm32f3")]
 pub mod f3;
+#[cfg(feature = "stm32f4")]
 pub mod f4;
 mod pulls;
 #[cfg(feature = "stm32u5")]
 pub mod u5;
 mod wake_up;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32g0"))]
 mod g0_standby_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32g0"))]
 mod g0_stop_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32g0"))]
 mod g0_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32c0", feature = "stm32g0"))]
 mod shutdown_tests;
 #[cfg(test)]
+mod standby_testing;
+#[cfg(all(test, feature = "stm32c0"))]
 mod standby_tests;
 #[cfg(test)]
+mod stop_testing;
+#[cfg(all(test, feature = "stm32c0"))]
 mod stop_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32c0"))]
 mod tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32c0", feature = "stm32g0"))]
 mod wake_up_tests;

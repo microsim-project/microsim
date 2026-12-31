@@ -522,5 +522,5 @@ async fn internal(
     cx.drive(driver, Drive::PullUp);
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "stm32c0"))]
 mod tests;

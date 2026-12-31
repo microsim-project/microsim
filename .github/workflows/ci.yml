@@ -49,8 +49,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2.9.3
       # In tests, benches and examples too, with every feature.
       - run: cargo clippy --workspace --all-targets --all-features --locked -- -Dwarnings
-      # Without the series that have a feature.
-      - run: cargo clippy -p microsim-stm32 --all-targets --locked -- -Dwarnings
+      # Without a series, and with each alone.
+      - run: |
+          for series in "" stm32c0 stm32f3 stm32f4 stm32g0 stm32u5; do
+            cargo clippy -p microsim-stm32 --all-targets --locked --features "$series" -- -Dwarnings
+          done
 
   docs:
     name: docs

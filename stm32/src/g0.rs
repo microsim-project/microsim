@@ -5,9 +5,11 @@
 
 use microsim_desc::Chip;
 
+use crate::clocks::FlashLimits;
+use crate::memory_map::MemoryMap;
 use crate::{
-    Constructor, Direction, Error, Model, common_model, exti, lptim, pwr, rcc, rtc, spi, syscfg,
-    tamp, timer, usart,
+    Constructor, Direction, Error, Family, Model, common_model, exti, gate, hsi, lptim, pwr, rcc,
+    reset, rtc, signature, spi, syscfg, tamp, timer, usart,
 };
 
 /// The family file.
@@ -124,6 +126,45 @@ const TIM16: Constructor = |description, _, cx| {
     };
     timer::add(caps, description, cx);
 };
+
+impl Family {
+    pub const G0: Family = Family {
+        name: "STM32G0",
+        model,
+        flash_limits: FlashLimits::G0,
+        // DS12232 rev 5 table 12: the LSE has OSC32_IN and OSC32_OUT, the
+        // HSE OSC_IN and OSC_OUT.
+        lse_signals: ["OSC32_IN", "OSC32_OUT"],
+        hse_signals: &[["OSC_IN", "OSC_OUT"]],
+        // RM0444 rev 6 section 3.7.8.
+        watchdog_option: "IWDG_SW",
+        modelled_options: &[],
+        // DS12232 rev 5 table 41.
+        hsi: hsi::Symbols { hz: 16_000_000, frequency: "fHSI16", start_up: "tsu(HSI16)" },
+        msi: None,
+        lsi_start_up: "tSU(LSI)",
+        nrst_option: "NRST_MODE",
+        nrst_mode: reset::NrstMode::from_option,
+        nrst_pulse: Some("VNF(NRST)"),
+        reset: reset::Traits::STM32,
+        remaps: syscfg::REMAPS,
+        strengths: syscfg::G0_FAST_MODE_PLUS,
+        stops: Some(pwr::stops),
+        freezes: gate::freezes,
+        // As a revision B STM32G071 on a NUCLEO-G071RB has it: see rcc::lsco.
+        lsco_over_port: true,
+        // RM0444 rev 6 section 4.1.2 and DS12232 rev 5 table 52 note 2: PC13,
+        // PC14 and PC15.
+        rtc_domain_output: Some("power_switch"),
+        factory: &[],
+        calibration: signature::g0,
+        unique_id: Some(signature::G0),
+        memory_map: MemoryMap::PLAIN,
+        memories_add: |_, _| {},
+        options_check: |_, _| Ok(()),
+        temperature_sensor: false,
+    };
+}
 
 #[cfg(test)]
 mod tests {

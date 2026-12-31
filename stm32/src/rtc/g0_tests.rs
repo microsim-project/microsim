@@ -8,7 +8,7 @@ use microsim_core::param::Param;
 use microsim_core::{Component, ComponentFault, Fault, FindingKind};
 use microsim_loader::{EM_ARM, elf_parse};
 
-use super::tests::{Bench, FAST, RCC_APBENR1, SLEEP, dr, tr};
+use super::testing::{Bench, FAST, RCC_APBENR1, SLEEP, dr, tr};
 use super::*;
 use crate::crystal::LSE_HZ;
 use crate::pwr::reg::{CR1 as PWR_CR1, CR3, SR1};
