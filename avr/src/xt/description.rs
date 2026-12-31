@@ -6,7 +6,8 @@ use microsim_core::sim::net::Thresholds;
 use microsim_desc::{Chip, Core, Fuse, Interrupt, Outputs, Parameter, Part, Register};
 
 use super::{
-    bod, clkctrl, cpuint, identity, nvmctrl, port, rstctrl, rtc, slpctrl, storage, usart, wdt,
+    bod, clkctrl, cpuint, evsys, identity, nvmctrl, port, rstctrl, rtc, slpctrl, storage, tca, tcb,
+    usart, wdt,
 };
 use crate::device::Error;
 
@@ -149,6 +150,7 @@ pub fn model(kind: &str) -> Option<&'static [ModelledRegister]> {
         "clkctrl" => clkctrl::REGISTERS,
         "cpu" => super::cpu::REGISTERS,
         "cpuint" => cpuint::REGISTERS,
+        "evsys" => evsys::REGISTERS,
         "gpio" => storage::GPIOR,
         "nvmctrl" => nvmctrl::REGISTERS,
         "port" => port::REGISTERS,
@@ -158,6 +160,8 @@ pub fn model(kind: &str) -> Option<&'static [ModelledRegister]> {
         "sigrow" => identity::SIGROW,
         "slpctrl" => slpctrl::REGISTERS,
         "syscfg" => identity::SYSCFG,
+        "tca" => tca::REGISTERS,
+        "tcb" => tcb::REGISTERS,
         "usart" => usart::REGISTERS,
         "vport" => port::VPORT_REGISTERS,
         "wdt" => wdt::REGISTERS,

@@ -14,6 +14,8 @@ use microsim_core::peripheral::{BusCx, Signal};
 use microsim_core::sim::Time;
 use microsim_core::sim::net::{InputId, Level, NetId, Nets};
 
+use super::divider::Divider;
+
 /// What the ports and the port multiplexer tell the peripherals.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Shared {
@@ -21,6 +23,19 @@ pub struct Shared {
     pub multiplexer: u32,
     /// PORTA to PORTC.
     pub ports: [Setup; 3],
+    /// The clock that TCA0 counts, which TCBs can count too.
+    pub timer_clock: TimerClock,
+    /// The peripherals that keep the main clock running in standby mode, one
+    /// bit each.
+    pub clock_users: u8,
+}
+
+/// CLK_TCA. DS40002204A figure 20-3.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TimerClock {
+    pub divider: Divider,
+    /// TCA0 counts events in place of the prescaled clock.
+    pub counts_events: bool,
 }
 
 /// What a port's registers say about its pins, one bit each.

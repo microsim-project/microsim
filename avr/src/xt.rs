@@ -15,6 +15,9 @@ mod clkctrl;
 pub mod cpu;
 mod cpuint;
 pub(crate) mod description;
+mod divider;
+mod events;
+mod evsys;
 mod fuses;
 mod identity;
 mod memory;
@@ -25,6 +28,8 @@ mod rstctrl;
 mod rtc;
 mod slpctrl;
 mod storage;
+mod tca;
+mod tcb;
 mod temp;
 #[cfg(test)]
 pub(crate) mod testing;

@@ -70,6 +70,7 @@ use super::clkctrl::{self, Clkctrl, Oscillator};
 use super::cpu::{self, Access, Cpu, Protection, Step};
 use super::cpuint::{self, Cpuint, Interrupt, Level};
 use super::description::{Description, Memories, PeripheralDescription};
+use super::events::EventNets;
 use super::fuses::{self, Selected};
 use super::identity::{Identity, SERIAL_NUMBER};
 pub use super::memory::Memory;
@@ -80,7 +81,7 @@ use super::slpctrl::{Mode, Slpctrl};
 use super::storage::Storage;
 use super::unmodelled::Unmodelled;
 use super::usart::{self, Usart};
-use super::{rstctrl, rtc, wdt};
+use super::{evsys, rstctrl, rtc, tca, tcb, wdt};
 use crate::reset;
 
 /// The electrical characteristics of the model's drivers on nets inside the
@@ -496,8 +497,12 @@ impl Processor {
                 self.sleep = Some(match mode {
                     Mode::Idle => Sleep::Resuming(now + WAKE_UP_CYCLES),
                     Mode::Standby | Mode::PowerDown => {
-                        let start_up =
-                            peripherals.typed::<Clkctrl>(self.clkctrl).regs(|r| r.start_up(mode));
+                        // A timer may have kept the clock running.
+                        let start_up = if chip.shared::<Shared>().clock_users != 0 {
+                            Time::ZERO
+                        } else {
+                            peripherals.typed::<Clkctrl>(self.clkctrl).regs(|r| r.start_up(mode))
+                        };
                         let detector = peripherals.typed::<Bod>(self.bod).regs(bod::Regs::wait);
                         let clock = chip.clock();
                         let after = |time| clock.edge_at_or_after(clock.time_of_edge(now) + time);
@@ -739,6 +744,7 @@ impl<'a> Pads<'a> {
             virtual_base,
             irq: peripheral.interrupt("PORT")?,
             pins: [None; 8],
+            evsys: device.peripheral("evsys").map(|evsys| evsys.base),
             pin_0: if number == 0 { pin_0 } else { (Role::Io, Time::ZERO) },
         };
         let mut functions = Vec::new();
@@ -750,7 +756,8 @@ impl<'a> Pads<'a> {
             functions.extend(pad.functions.iter().map(|(signal, is_alternative)| {
                 let index = self.signals.binary_search(&&signal[..]).expect("it has all");
                 let selection = Selection::of(signal, *is_alternative);
-                port::Function { index: index as u32, bit: pad.bit, selection }
+                let is_event = signal.starts_with("EVSYS.");
+                port::Function { index: index as u32, bit: pad.bit, selection, is_event }
             }));
         }
         let (port, drives) = port::new(placed, functions);
@@ -767,16 +774,93 @@ impl<'a> Pads<'a> {
         &self,
         peripheral: &PeripheralDescription,
         values: &Values,
+        events: &EventNets,
         peripherals: &mut Peripherals,
     ) -> Result<PeripheralId, String> {
         let name = &peripheral.name;
         Ok(match &peripheral.kind[..] {
+            "evsys" => peripherals.push(name, self.evsys(peripheral, events)),
+            "tca" => peripherals.push(name, self.tca(peripheral, events)?),
+            "tcb" => peripherals.push(name, self.tcb(peripheral, events)?),
             "usart" => {
                 let clock_start_up = values.osc20m.start_up;
                 peripherals.push(name, self.usart(peripheral, clock_start_up)?)
             }
             _ => peripherals.push(name, Unmodelled::new(peripheral)),
         })
+    }
+
+    /// The event system that `peripheral` describes.
+    fn evsys(&self, peripheral: &PeripheralDescription, events: &EventNets) -> evsys::Evsys {
+        let mut pins = [[None; 8]; 3];
+        for (pad, &(port, pin)) in self.device.pads.iter().zip(&self.pads) {
+            pins[port][usize::from(pad.bit)] = Some((pin.net, pin.input));
+        }
+        let users = evsys::USERS.iter().map(|user| match events.user(user) {
+            Some((_, driver)) => evsys::User::Net(driver),
+            None if user.starts_with("EVOUT") => {
+                evsys::User::Pin(self.output(&format!("{}.{user}", peripheral.name)))
+            }
+            None => evsys::User::Unmodelled,
+        });
+        let generators = self.device.peripherals.iter();
+        let generators =
+            generators.filter(|other| matches!(&other.kind[..], "rtc" | "tca" | "tcb"));
+        let wires = evsys::Wires {
+            pins,
+            events: events.events(),
+            users: users.collect(),
+            generators: generators.map(|other| other.base).collect(),
+        };
+        evsys::new(peripheral.base, wires)
+    }
+
+    /// The timer/counter A that `peripheral` describes.
+    fn tca(
+        &self,
+        peripheral: &PeripheralDescription,
+        events: &EventNets,
+    ) -> Result<tca::Tca, String> {
+        let name = &peripheral.name;
+        let names =
+            ["OVF_LUNF", "HUNF", "CMP0", "CMP1", "CMP2"].map(|event| format!("{name}_{event}"));
+        let (event, _) = events.user(name).ok_or_else(|| format!("{name} gets no events"))?;
+        let followers = self.device.peripherals.iter().filter(|other| other.kind == "tcb");
+        let wires = tca::Wires {
+            outputs: std::array::from_fn(|output| self.output(&format!("{name}.WO{output}"))),
+            event,
+            generators: events.generators(names.iter().map(|name| &name[..])),
+            followers: followers.map(|other| other.base).collect(),
+        };
+        let interrupts = tca::Interrupts {
+            overflow: peripheral.interrupt("OVF")?,
+            high_underflow: peripheral.interrupt("HUNF")?,
+            compare: [
+                peripheral.interrupt("CMP0")?,
+                peripheral.interrupt("CMP1")?,
+                peripheral.interrupt("CMP2")?,
+            ],
+        };
+        Ok(tca::new(peripheral.base, interrupts, wires))
+    }
+
+    /// The timer/counter B that `peripheral` describes.
+    fn tcb(
+        &self,
+        peripheral: &PeripheralDescription,
+        events: &EventNets,
+    ) -> Result<tcb::Tcb, String> {
+        let name = &peripheral.name;
+        let (event, _) = events.user(name).ok_or_else(|| format!("{name} gets no events"))?;
+        let mut others = self.device.peripherals.iter().filter(|other| other.kind == "tcb");
+        let number = others.position(|other| other.name == *name).unwrap_or(0);
+        let wires = tcb::Wires {
+            output: self.output(&format!("{name}.WO")),
+            event,
+            generators: events.generators([&name[..]]),
+            tca: self.device.peripheral("tca").map(|tca| tca.base),
+        };
+        Ok(tcb::new(peripheral.base, number as u32, peripheral.interrupt("INT")?, wires))
     }
 
     /// The USART that `peripheral` describes.
@@ -1046,6 +1130,7 @@ fn peripherals(
     let drivers =
         PadDrivers::new(["RP", "RPD"], &pads, outputs, parameters, params, sim, component)?;
     let bonded = Pads::new(device, &drivers, pins, sim);
+    let events = EventNets::new(sim);
     let pin_0_off = Time::from_ps(PIN_0_CYCLES * 1_000_000_000_000 / values.osculp32k.rate.hz);
 
     let (mut peripherals, mut map) = (Peripherals::new(), AddressMap::new());
@@ -1086,7 +1171,9 @@ fn peripherals(
             "rstctrl" => peripherals.push(name, rstctrl::new(*base)),
             "rtc" => {
                 let irqs = [peripheral.interrupt("CNT")?, peripheral.interrupt("PIT")?];
-                peripherals.push(name, rtc::new(*base, irqs, values.osculp32k.rate.hz))
+                let generators = events.generators(rtc::EVENTS);
+                let hz = values.osculp32k.rate.hz;
+                peripherals.push(name, rtc::new(*base, irqs, hz, generators))
             }
             "sigrow" => {
                 let row = Identity::sigrow(peripheral, device.signature, *serial);
@@ -1098,7 +1185,7 @@ fn peripherals(
                 let hz = values.osculp32k.rate.hz;
                 peripherals.push(name, wdt::new(*base, hz, selected.watchdog))
             }
-            _ => bonded.peripheral(peripheral, &values, &mut peripherals)?,
+            _ => bonded.peripheral(peripheral, &values, &events, &mut peripherals)?,
         };
         map.claim((*base).into(), peripheral.last(), id);
     }

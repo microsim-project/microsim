@@ -311,3 +311,58 @@ fn what_is_not_modelled_faults() {
     mcu.put(INTCTRL, 0xFF).unwrap();
     assert_eq!(mcu.get(INTCTRL), 3);
 }
+
+const ASYNCCH0: u32 = 0x182;
+const ASYNCCH3: u32 = 0x185;
+const EVOUT0: u32 = 0x19A;
+
+/// A chip whose event `generator` of the channel `channel` is on the pin PA2.
+fn event_output(channel: u32, generator: u8) -> Bench {
+    let mut mcu = chip();
+    mcu.put(0x400, 1 << 2).unwrap();
+    mcu.put(0x200, 1).unwrap();
+    mcu.put(ASYNCCH0 + channel, generator).unwrap();
+    mcu.put(EVOUT0, 3 + channel as u8).unwrap();
+    mcu
+}
+
+/// When PA2 changed, in edges of CLK_RTC.
+fn output_edges(mcu: &Bench) -> Vec<u64> {
+    let history = mcu.nets().history(mcu.pad("PA2").unwrap());
+    let edge = |time: Time| (time.as_ps() as f64 * 32768.0 / 1e12).round() as u64;
+    history.iter().map(|&(time, _)| edge(time)).filter(|&edge| edge > 1).collect()
+}
+
+/// Table 23-1: OVF and CMP are pulses of one CLK_RTC period.
+#[test]
+fn an_overflow_and_a_match_are_events() {
+    for generator in [8, 9] {
+        let mut mcu = event_output(0, generator);
+        put16(&mut mcu, PER, 9);
+        put16(&mut mcu, CMP, 4);
+        mcu.put(CTRLA, 1).unwrap();
+        run_to(&mut mcu, 25.5);
+        let first = if generator == 8 { 12 } else { 7 };
+        assert_eq!(output_edges(&mcu), [first, first + 1, first + 10, first + 11]);
+    }
+}
+
+/// Table 23-1: the events of the PIT are levels, the prescaled CLK_RTC.
+#[test]
+fn the_pits_prescaler_is_an_event() {
+    for (generator, divider) in [(0x11, 64), (0x10, 128), (0x0A, 8192)] {
+        let mut mcu = event_output(ASYNCCH3 - ASYNCCH0, generator);
+        mcu.put(PITCTRLA, 1).unwrap();
+        run_to(&mut mcu, 2.6 * divider as f64);
+        let edges = output_edges(&mcu);
+        assert_eq!(edges[..2], [2 + divider / 2, 2 + divider], "{divider}");
+    }
+}
+
+/// No document says what the prescaler does while the RTC alone runs.
+#[test]
+fn an_event_of_the_pit_without_the_pit_faults() {
+    let mut mcu = event_output(ASYNCCH3 - ASYNCCH0, 0x11);
+    mcu.put(CTRLA, 1).unwrap();
+    assert_fault(&mcu.fault(), "RTC", "the PIT does not");
+}

@@ -1,0 +1,798 @@
+//! The timer/counter type B. DS40002204A chapter 21.
+//!
+//! # Counting
+//!
+//! As with [`super::tca`], the counter changes on each tick of its clock, and
+//! flags and outputs with the tick that ends the count that they are for.
+//!
+//! # Events
+//!
+//! An event goes through two flip-flops, so that it has its effect "two to
+//! three" cycles after it arrives (section 21.3.3.2), and four later with the
+//! noise canceller. A capture has the count of the cycle before that. In
+//! Microchip's simulator the effect comes a cycle later. An event that comes
+//! and goes between two edges of the clock is lost, which is a finding.
+//!
+//! With ASYNC the output of single-shot mode goes high as the event arrives,
+//! also between two edges.
+//!
+//! In single-shot mode the counter runs while it is not at TOP: "the counter
+//! will start counting as soon as the module is enabled", which is "prevented
+//! by writing TOP to the Counter register" (section 21.3.3.1.7). In the
+//! simulator a write of CNT or CCMP starts it as well, and so it does here.
+//! A pulse that an event starts takes CCMP + 1 counts.
+//!
+//! # Silicon errata
+//!
+//! Every revision has those of DS80000886C section 2.8. CAPT is cleared by a
+//! read of CCMPH in place of CCMPL (2.8.2), a RESTART of TCA0 does not restart
+//! the counter (2.8.4), and CNT and CCMP are 16-bit registers in 8-bit PWM mode
+//! too (2.8.5). An event that is shorter than the clock that CLKSEL selects
+//! faults in the modes that may miss it (2.8.1), and so does the mode FRQPW
+//! with a prescaled clock, in which it may get stuck (2.8.3).
+//!
+//! # Not modelled
+//!
+//! These fault: SYNCUPD in the modes that an event starts, CLK_TCA while TCA0
+//! counts events, or in standby mode, and a change of the mode of a timer that
+//! runs and has its pin.
+// TODO: measure on an ATtiny1614 the count that a capture has, and how long a
+// pulse of single-shot mode is.
+
+use std::collections::VecDeque;
+
+use microsim_core::peripheral::task::{Async, Cx, Registers, Wait};
+use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Signal, Size};
+use microsim_core::sim::first;
+use microsim_core::sim::net::NetId;
+use microsim_core::{Finding, PeripheralFault};
+
+use super::description::ModelledRegister;
+use super::divider::Divider;
+use super::events::{Generators, USED};
+use super::pins::{Drives, Output, Shared};
+use super::slpctrl::Mode as SleepMode;
+use super::tca;
+use super::temp::Temp;
+
+const CTRLA: u32 = 0x00;
+const CTRLB: u32 = 0x01;
+const EVCTRL: u32 = 0x04;
+const INTCTRL: u32 = 0x05;
+const INTFLAGS: u32 = 0x06;
+const STATUS: u32 = 0x07;
+const DBGCTRL: u32 = 0x08;
+const TEMP: u32 = 0x09;
+const CNT: u32 = 0x0A;
+const CCMP: u32 = 0x0C;
+
+const fn zeroed(name: &'static str, offset: u32) -> ModelledRegister {
+    ModelledRegister { name, offset, reset: Some(0) }
+}
+
+/// The registers. Section 21.4.
+pub const REGISTERS: &[ModelledRegister] = &[
+    zeroed("CTRLA", CTRLA),
+    zeroed("CTRLB", CTRLB),
+    zeroed("EVCTRL", EVCTRL),
+    zeroed("INTCTRL", INTCTRL),
+    zeroed("INTFLAGS", INTFLAGS),
+    zeroed("STATUS", STATUS),
+    zeroed("DBGCTRL", DBGCTRL),
+    zeroed("TEMP", TEMP),
+    zeroed("CNT", CNT),
+    zeroed("CCMP", CCMP),
+];
+
+/// The bits of CTRLA. Section 21.5.1, whose table has CLKTCA at 3, but whose
+/// text and Microchip's header and simulator have it at 2.
+const RUNSTDBY: u8 = 1 << 6;
+const SYNCUPD: u8 = 1 << 4;
+const CLKSEL: u8 = 0b11 << 1;
+const CLKDIV2: u8 = 1 << 1;
+const CLKTCA: u8 = 2 << 1;
+const ENABLE: u8 = 1 << 0;
+
+/// The bits of CTRLB. Section 21.5.2.
+const ASYNC: u8 = 1 << 6;
+const CCMPINIT: u8 = 1 << 5;
+const CCMPEN: u8 = 1 << 4;
+const CNTMODE: u8 = 0b111;
+
+/// The bits of EVCTRL. Section 21.5.3.
+const FILTER: u8 = 1 << 6;
+const EDGE: u8 = 1 << 4;
+const CAPTEI: u8 = 1 << 0;
+
+/// The numbers of the signals with which TCA0 says that its clock is another
+/// one, and that it has overflowed.
+pub const CLOCK: u32 = 1;
+pub const RESTART: u32 = 2;
+
+/// From the edge that samples an event to the one with its effect.
+const SYNCHRONISER: u64 = 2;
+/// How much longer that takes with the noise canceller. Section 21.3.3.3.
+const FILTERED: u64 = 4;
+/// The samples after the first that have to be the same for it.
+const FILTER_SAMPLES: u64 = 3;
+
+/// The modes. Section 21.5.2.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mode {
+    Periodic,
+    TimeOut,
+    Capture,
+    Frequency,
+    PulseWidth,
+    FrequencyAndPulseWidth,
+    SingleShot,
+    Pwm,
+}
+
+impl Mode {
+    fn of(ctrlb: u8) -> Mode {
+        match ctrlb & CNTMODE {
+            0 => Mode::Periodic,
+            1 => Mode::TimeOut,
+            2 => Mode::Capture,
+            3 => Mode::Frequency,
+            4 => Mode::PulseWidth,
+            5 => Mode::FrequencyAndPulseWidth,
+            6 => Mode::SingleShot,
+            _ => Mode::Pwm,
+        }
+    }
+
+    /// Whether an event starts the counter.
+    fn is_started(self) -> bool {
+        matches!(self, Mode::TimeOut | Mode::FrequencyAndPulseWidth | Mode::SingleShot)
+    }
+
+    fn captures(self) -> bool {
+        use Mode::{Capture, Frequency, FrequencyAndPulseWidth, PulseWidth};
+        matches!(self, Capture | Frequency | PulseWidth | FrequencyAndPulseWidth)
+    }
+
+    fn listens(self) -> bool {
+        !matches!(self, Mode::Periodic | Mode::Pwm)
+    }
+}
+
+/// What the timer is connected to.
+#[derive(Clone, Debug)]
+pub struct Wires {
+    pub output: Output,
+    /// What it gets from the event system.
+    pub event: NetId,
+    /// CAPT.
+    pub generators: Generators,
+    /// Where the registers of TCA0 are.
+    pub tca: Option<u16>,
+}
+
+/// A change of the event that has gone through the first flip-flop.
+#[derive(Clone, Copy, Debug)]
+struct Sampled {
+    /// The cycle in which it has its effect.
+    at: u64,
+    high: bool,
+    /// The last cycle in which another change takes it back.
+    settles: u64,
+}
+
+/// The registers.
+#[derive(Clone, Debug)]
+pub struct Regs {
+    base: u32,
+    /// Which TCB it is.
+    number: u32,
+    irq: u32,
+    wires: Wires,
+    ctrla: u8,
+    ctrlb: u8,
+    evctrl: u8,
+    intctrl: u8,
+    dbgctrl: u8,
+    temp: Temp,
+    count: u16,
+    compare: u16,
+    /// The cycle in which CAPT was set, if it is.
+    capt: Option<u64>,
+    /// The counter runs, in a mode that an event starts.
+    runs: bool,
+    /// The cycle in which it starts, as an event has it do.
+    starts: Option<u64>,
+    /// The pulse has been captured, in the mode FRQPW.
+    is_captured: bool,
+    /// The output of single-shot and 8-bit PWM mode.
+    waveform: bool,
+    divider: Divider,
+    /// CLK_TCA, and that it counts what the model cannot follow.
+    timer_clock: Divider,
+    follows_events: bool,
+    /// The cycle up to which it has counted.
+    counted: u64,
+    /// The level of its event at the last sample.
+    sampled: bool,
+    /// The cycle of the last sample that differed.
+    changed: u64,
+    changes: VecDeque<Sampled>,
+    /// It has started to sample its event since the function last ran.
+    is_fresh: bool,
+    /// The cycle in which CAPT last had its event.
+    pulsed: Option<u64>,
+    asleep: bool,
+    /// What the silicon does not do dependably happened.
+    undecided: Option<&'static str>,
+}
+
+pub type Tcb = Async<Regs>;
+
+/// The timer at `base` that is number `number` of its kind, requesting the
+/// interrupt `irq`.
+pub fn new(base: u16, number: u32, irq: u32, wires: Wires) -> Tcb {
+    let regs = Regs {
+        base: base.into(),
+        number,
+        irq,
+        wires,
+        ctrla: 0,
+        ctrlb: 0,
+        evctrl: 0,
+        intctrl: 0,
+        dbgctrl: 0,
+        temp: Temp::default(),
+        count: 0,
+        compare: 0,
+        capt: None,
+        runs: false,
+        starts: None,
+        is_captured: false,
+        waveform: false,
+        divider: Divider::default(),
+        timer_clock: Divider::default(),
+        follows_events: false,
+        counted: 0,
+        sampled: false,
+        changed: 0,
+        changes: VecDeque::new(),
+        is_fresh: false,
+        pulsed: None,
+        asleep: false,
+        undecided: None,
+    };
+    Async::new(regs, behaviour).between_edges()
+}
+
+/// Do in each cycle what others can tell that the timer did, and take in its
+/// event.
+async fn behaviour(cx: Cx<Regs>) {
+    let event = cx.regs(|regs| regs.wires.event);
+    let changes = || cx.nets(|nets, _| nets.changes(event));
+    let mut driven = None;
+    // The changes of its event that it has seen, and the edge that samples
+    // the last of them.
+    let mut seen = changes();
+    let mut sampling: Option<(u64, u64)> = None;
+    loop {
+        let (now, is_early) = (cx.now(), cx.early());
+        if cx.regs(|regs| std::mem::take(&mut regs.is_fresh)) {
+            (seen, sampling) = (changes(), None);
+        }
+        if !is_early && let Some((_, count)) = sampling.take_if(|(at, _)| *at <= now) {
+            cx.access(|regs, bus| regs.sample(count, bus));
+        }
+        if cx.regs(|regs| regs.listens()) {
+            let changed = changes() - std::mem::replace(&mut seen, changes());
+            if changed != 0 {
+                let edge = if is_early { now } else { now + 1 };
+                let before = sampling.filter(|&(at, _)| at == edge).map_or(0, |(_, count)| count);
+                sampling = Some((edge, before + changed));
+                cx.access(|regs, bus| regs.arrive(edge, bus));
+            }
+        } else {
+            (seen, sampling) = (changes(), None);
+        }
+        let wake = cx.access(|regs, bus| {
+            if !is_early {
+                regs.catch_up(bus.cycle);
+            }
+            regs.show(&mut driven, is_early, bus);
+            regs.wake(if is_early { now - 1 } else { now })
+        });
+        let mut waits: Vec<Wait<_>> = vec![cx.written()];
+        if cx.regs(|regs| regs.listens()) {
+            waits.push(cx.changed(event));
+        }
+        let wake = wake.into_iter().chain(sampling.map(|(at, _)| at)).min();
+        waits.extend(wake.map(|at| if at <= now { cx.edge() } else { cx.until(at) }));
+        first(waits).await;
+    }
+}
+
+impl Regs {
+    fn mode(&self) -> Mode {
+        Mode::of(self.ctrlb)
+    }
+
+    fn is_on(&self) -> bool {
+        self.ctrla & ENABLE != 0 && !self.asleep
+    }
+
+    /// Whether an event has an effect.
+    fn listens(&self) -> bool {
+        self.is_on() && self.evctrl & CAPTEI != 0 && self.mode().listens()
+    }
+
+    /// Whether an event sets the output as it arrives.
+    fn is_asynchronous(&self) -> bool {
+        self.ctrlb & ASYNC != 0 && self.mode() == Mode::SingleShot
+    }
+
+    /// Whether the counter runs.
+    fn is_running(&self) -> bool {
+        self.is_on() && (self.runs || !self.mode().is_started())
+    }
+
+    /// The clock that it counts.
+    fn clock(&self) -> &Divider {
+        if self.ctrla & CLKSEL == CLKTCA { &self.timer_clock } else { &self.divider }
+    }
+
+    /// TOP, in the modes that have one.
+    fn top(&self) -> Option<u16> {
+        match self.mode() {
+            Mode::Periodic | Mode::TimeOut | Mode::SingleShot => Some(self.compare),
+            Mode::Pwm => Some(self.compare & 0xFF),
+            _ => None,
+        }
+    }
+
+    /// The event has changed, which the edge `edge` samples.
+    fn arrive(&mut self, edge: u64, cx: &BusCx) {
+        if !self.is_asynchronous() || self.runs || self.starts.is_some() {
+            return;
+        }
+        let high = cx.nets.level(self.wires.event).bit() == Some(true);
+        if high == (self.evctrl & EDGE != 0) || !self.changes.is_empty() {
+            return;
+        }
+        self.waveform = true;
+        let at = edge + SYNCHRONISER;
+        self.changes.push_back(Sampled { at, high, settles: 0 });
+    }
+
+    /// Sample the event, which has changed `count` times since the edge before.
+    fn sample(&mut self, count: u64, cx: &mut BusCx) {
+        self.catch_up(cx.cycle);
+        let time = cx.clock.time_of_edge(cx.cycle);
+        let high = cx.nets.level_before(self.wires.event, time).bit() == Some(true);
+        if self.is_asynchronous() {
+            self.sampled = high;
+            return;
+        }
+        if count > 1 {
+            let limit = "the shortest event of a timer/counter B";
+            cx.report(Finding::pulse_duration(self.wires.event, time, limit));
+        }
+        if std::mem::replace(&mut self.sampled, high) == high {
+            return;
+        }
+        let now = cx.cycle;
+        let since = now - std::mem::replace(&mut self.changed, now);
+        let is_fragile = matches!(self.mode(), Mode::TimeOut | Mode::Frequency | Mode::PulseWidth);
+        if is_fragile && since < self.clock().period() {
+            self.undecided = Some(
+                "an event that is shorter than the clock of a timer/counter B, which the silicon \
+                 may miss (DS80000886C section 2.8.1)",
+            );
+        }
+        if self.evctrl & FILTER == 0 {
+            self.changes.push_back(Sampled { at: now + SYNCHRONISER, high, settles: 0 });
+        } else if self.changes.pop_back_if(|last| now <= last.settles).is_none() {
+            let at = now + SYNCHRONISER + FILTERED;
+            self.changes.push_back(Sampled { at, high, settles: now + FILTER_SAMPLES });
+        }
+    }
+
+    /// Count up to the cycle `to`, with what the events do on the way.
+    fn catch_up(&mut self, to: u64) {
+        while self.counted < to {
+            let event = self.changes.front().map(|change| change.at);
+            let next = event.into_iter().chain(self.starts).min().filter(|&at| at <= to);
+            let Some(at) = next else {
+                self.count_to(to);
+                return;
+            };
+            self.count_to(at - 1);
+            let change = self.changes.pop_front_if(|change| change.at == at);
+            // An event that changes the counter leaves no tick to count.
+            if change.is_some_and(|change| self.act(change)) {
+                self.counted = at;
+            }
+            if self.starts.take_if(|start| *start == at).is_some() {
+                (self.count, self.runs, self.waveform) = (0, true, true);
+                self.counted = at;
+            }
+            self.count_to(at);
+        }
+    }
+
+    /// Do what the event does that changed as `change` says. Whether it changed
+    /// the counter. Section 21.5.3.
+    fn act(&mut self, change: Sampled) -> bool {
+        // The first edge of a measurement, and the one that starts or captures.
+        let is_first = change.high != (self.evctrl & EDGE != 0);
+        match (self.mode(), is_first) {
+            (Mode::TimeOut, true) => (self.count, self.runs) = (0, true),
+            (Mode::TimeOut, false) => self.runs = false,
+            (Mode::Capture, true) | (Mode::PulseWidth, false) => {
+                self.capture(change.at);
+                return false;
+            }
+            (Mode::Frequency, true) => {
+                self.capture(change.at);
+                self.count = 0;
+            }
+            (Mode::PulseWidth, true) => self.count = 0,
+            // Once it is over, the next waits until CCMP is read.
+            (Mode::FrequencyAndPulseWidth, true) if self.runs => {
+                self.runs = false;
+                self.raise(change.at);
+            }
+            (Mode::FrequencyAndPulseWidth, true) if self.capt.is_none() => {
+                (self.count, self.runs, self.is_captured) = (0, true, false);
+            }
+            (Mode::FrequencyAndPulseWidth, false) if self.runs && !self.is_captured => {
+                (self.compare, self.is_captured) = (self.count, true);
+                return false;
+            }
+            (Mode::SingleShot, true) if !self.runs && self.starts.is_none() => {
+                self.starts = self.clock().tick(change.at - 1, 1);
+                if self.starts.is_none() {
+                    self.undecided = Some("an event while CLK_TCA stands still (TCB.CTRLA.CLKSEL)");
+                }
+                return false;
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    fn capture(&mut self, cycle: u64) {
+        self.compare = self.count;
+        self.raise(cycle);
+    }
+
+    /// Set CAPT in the cycle `cycle`, with its event.
+    fn raise(&mut self, cycle: u64) {
+        self.capt.get_or_insert(cycle);
+        self.pulsed = Some(cycle);
+    }
+
+    /// Count up to the cycle `to`, with no event on the way.
+    fn count_to(&mut self, to: u64) {
+        let from = self.counted;
+        self.counted = from.max(to);
+        let clock = *self.clock();
+        let ticks = clock.ticks(from, to);
+        let mut done = 0;
+        while done < ticks && self.is_running() {
+            let quiet = self.quiet_ticks().min(ticks - done);
+            self.count += quiet as u16;
+            if quiet > 0 && self.mode() == Mode::SingleShot {
+                self.waveform = true;
+            }
+            done += quiet;
+            if done < ticks {
+                done += 1;
+                self.tick(clock.tick(from, done).expect("it runs"));
+            }
+        }
+    }
+
+    /// How many ticks come before the next at which something can happen.
+    fn quiet_ticks(&self) -> u64 {
+        let mut stops = [self.top(), Some(0xFFFF), None, None];
+        match self.mode() {
+            Mode::Pwm => {
+                stops = [self.top(), Some(0xFF), Some(self.compare >> 8), None];
+                if self.count == 0 {
+                    return 0;
+                }
+            }
+            // Its first tick sets the output.
+            Mode::SingleShot if !self.waveform => return 0,
+            _ => {}
+        }
+        let quiet = stops.into_iter().flatten().filter_map(|stop| stop.checked_sub(self.count));
+        quiet.min().unwrap_or(0).into()
+    }
+
+    /// Do the tick in the cycle `cycle`.
+    fn tick(&mut self, cycle: u64) {
+        let is_top = self.top() == Some(self.count);
+        if is_top {
+            self.raise(cycle);
+        }
+        match self.mode() {
+            Mode::Periodic if is_top => self.count = 0,
+            Mode::SingleShot if is_top => (self.runs, self.waveform) = (false, false),
+            Mode::SingleShot => {
+                self.waveform = true;
+                self.count = self.count.wrapping_add(1);
+            }
+            Mode::Pwm => {
+                let duty = self.compare >> 8;
+                if self.count == 0 {
+                    self.waveform = true;
+                }
+                if self.count == duty {
+                    self.waveform = false;
+                }
+                self.count = if is_top { 0 } else { (self.count + 1) & 0xFF };
+            }
+            _ => self.count = self.count.wrapping_add(1),
+        }
+    }
+
+    /// The cycle after `now` at which the timer next does something that
+    /// others can tell, if an event has it do nothing before.
+    fn wake(&self, now: u64) -> Option<u64> {
+        if self.pulsed == Some(now) && self.wires.generators.high() != 0 {
+            return Some(now + 1);
+        }
+        let event = self.changes.front().map(|change| change.at);
+        let has_output =
+            self.ctrlb & CCMPEN != 0 && matches!(self.mode(), Mode::SingleShot | Mode::Pwm);
+        let is_heard = self.wires.generators.used() != 0
+            || has_output
+            || self.intctrl != 0 && self.capt.is_none();
+        let ticks = is_heard && self.is_running();
+        let tick = ticks.then(|| self.clock().tick(now.max(self.counted), self.quiet_ticks() + 1));
+        event.into_iter().chain(self.starts).chain(tick.flatten()).min()
+    }
+
+    /// Show the others what the timer has.
+    fn show(&mut self, driven: &mut Option<Option<bool>>, is_early: bool, cx: &mut BusCx) {
+        if let Some(what) = self.undecided {
+            cx.fault(PeripheralFault::Unmodelled { what });
+        }
+        let level = match self.mode() {
+            Mode::SingleShot | Mode::Pwm => self.waveform,
+            _ => self.ctrlb & CCMPINIT != 0,
+        };
+        let value = (self.ctrlb & CCMPEN != 0).then_some(level);
+        if driven.replace(value) != Some(value) {
+            self.wires.output.drive(Drives { value, sinks: false }, cx);
+        }
+        if !is_early {
+            let is_high = self.pulsed == Some(cx.cycle);
+            self.wires.generators.drive(is_high.into(), cx);
+        }
+    }
+
+    /// Start or stop as the registers say, in the cycle `now`.
+    fn set_up(&mut self, now: u64) {
+        let is_on = self.is_on();
+        self.divider.divide(u32::from(self.ctrla & CLKSEL == CLKDIV2));
+        self.divider.run(is_on, now);
+        if !is_on {
+            (self.runs, self.starts) = (false, None);
+            self.changes.clear();
+            if self.mode() == Mode::SingleShot {
+                self.waveform = false;
+            }
+        } else if self.mode() == Mode::SingleShot
+            && self.starts.is_none()
+            && self.count != self.compare
+        {
+            self.runs = true;
+        }
+    }
+
+    /// Refuse what the timer is set up for and the model does not have.
+    fn check(&self) -> Result<(), PeripheralFault> {
+        let unmodelled = |what| Err(PeripheralFault::Unmodelled { what });
+        if self.ctrla & ENABLE == 0 {
+            return Ok(());
+        }
+        let (mode, clksel) = (self.mode(), self.ctrla & CLKSEL);
+        if mode == Mode::FrequencyAndPulseWidth && clksel != 0 {
+            return unmodelled(
+                "the mode FRQPW with a prescaled clock, in which the silicon may get stuck \
+                 (DS80000886C section 2.8.3)",
+            );
+        }
+        if clksel == CLKTCA && self.follows_events {
+            return unmodelled("a clock from TCA0 while that counts events (TCB.CTRLA.CLKSEL)");
+        }
+        if self.ctrla & SYNCUPD != 0 && (mode.is_started() || clksel == CLKDIV2) {
+            return unmodelled(
+                "SYNCUPD in a mode that an event starts, or with CLKDIV2 (TCB.CTRLA)",
+            );
+        }
+        if self.is_asynchronous() && self.evctrl & FILTER != 0 {
+            return unmodelled("the noise canceller with ASYNC (TCB.EVCTRL.FILTER)");
+        }
+        Ok(())
+    }
+
+    /// Write `value` to CTRLA.
+    fn ctrla_write(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        if value & CLKSEL == CLKSEL {
+            return Err(PeripheralFault::Undefined { what: "a reserved clock (TCB.CTRLA.CLKSEL)" });
+        }
+        let (was_on, followed) = (self.is_on(), self.follows());
+        self.ctrla = value & (RUNSTDBY | SYNCUPD | CLKSEL | ENABLE);
+        if !was_on {
+            self.listen(cx);
+        }
+        self.clock_take(cx);
+        if let Some(tca) = self.wires.tca
+            && self.follows() != followed
+        {
+            let data = [self.number, self.follows().into()];
+            cx.peripheral_signal(tca.into(), Signal { number: tca::FOLLOW, data });
+        }
+        Ok(())
+    }
+
+    /// Whether an overflow of TCA0 restarts the counter.
+    fn follows(&self) -> bool {
+        self.ctrla & (SYNCUPD | ENABLE) == SYNCUPD | ENABLE
+    }
+
+    /// Start to sample the event.
+    fn listen(&mut self, cx: &BusCx) {
+        self.sampled = cx.nets.level(self.wires.event).bit() == Some(true);
+        self.changed = 0;
+        self.changes.clear();
+        self.is_fresh = true;
+    }
+
+    /// Take over the clock of TCA0.
+    fn clock_take(&mut self, cx: &BusCx) {
+        let clock = cx.shared::<Shared>().timer_clock;
+        (self.timer_clock, self.follows_events) = (clock.divider, clock.counts_events);
+    }
+}
+
+impl MemoryMapped for Regs {
+    fn read(&mut self, addr: u32, _: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
+        self.catch_up(cx.cycle);
+        let offset = addr - self.base;
+        let is_high = offset & 1 != 0;
+        let value = match offset {
+            CTRLA => self.ctrla,
+            CTRLB => self.ctrlb,
+            EVCTRL => self.evctrl,
+            INTCTRL => self.intctrl,
+            INTFLAGS => self.capt.is_some().into(),
+            STATUS => self.is_running().into(),
+            DBGCTRL => self.dbgctrl,
+            TEMP => self.temp.0,
+            CNT..CCMP => self.temp.read(self.count, is_high),
+            CCMP..=0x0D => {
+                if is_high && self.mode().captures() {
+                    self.capt = None;
+                }
+                self.temp.read(self.compare, is_high)
+            }
+            _ => return Err(PeripheralFault::BadDataAddress { addr }),
+        };
+        Ok(value.into())
+    }
+
+    fn write(
+        &mut self,
+        addr: u32,
+        _: Size,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
+        self.catch_up(cx.cycle);
+        let (offset, value) = (addr - self.base, value as u8);
+        let is_high = offset & 1 != 0;
+        match offset {
+            CTRLA => self.ctrla_write(value, cx)?,
+            CTRLB => {
+                let value = value & (ASYNC | CCMPINIT | CCMPEN | CNTMODE);
+                let has_pin = (self.ctrlb | value) & CCMPEN != 0;
+                if self.is_on() && has_pin && Mode::of(value) != self.mode() {
+                    return Err(PeripheralFault::Undefined {
+                        what: "a change of the mode of a timer that runs and has its pin, whose \
+                               output is unpredictable (TCB.CTRLB.CNTMODE)",
+                    });
+                }
+                if Mode::of(value) != self.mode() {
+                    (self.runs, self.starts, self.waveform) = (false, None, false);
+                    self.changes.clear();
+                }
+                self.ctrlb = value;
+            }
+            EVCTRL => {
+                self.evctrl = value & (FILTER | EDGE | CAPTEI);
+                self.listen(cx);
+            }
+            INTCTRL => self.intctrl = value & 1,
+            INTFLAGS => {
+                self.capt.take_if(|_| value & 1 != 0);
+            }
+            // Read-only.
+            STATUS => {}
+            // What halts the timer while a debugger halts the CPU, which the
+            // simulation does not do to a chip.
+            DBGCTRL => self.dbgctrl = value & 1,
+            TEMP => self.temp.0 = value,
+            CNT..=0x0D => {
+                let Some(value) = self.temp.write(value, is_high) else { return Ok(()) };
+                if offset < CCMP {
+                    self.count = value;
+                } else {
+                    self.compare = value;
+                }
+            }
+            _ => return Err(PeripheralFault::BadDataAddress { addr }),
+        }
+        self.set_up(cx.cycle);
+        self.check()
+    }
+}
+
+impl Registers for Regs {
+    fn interrupts(&self, cycle: u64) -> u64 {
+        let is_set = self.capt.is_some_and(|set| set < cycle);
+        u64::from(is_set && self.intctrl != 0) << self.irq
+    }
+
+    fn signal(&mut self, signal: Signal, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        self.catch_up(cx.cycle);
+        match signal.number {
+            USED => self.wires.generators.use_only(signal),
+            CLOCK => {
+                self.clock_take(cx);
+                self.check()?;
+            }
+            _ if self.is_on() => self.count = 0,
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// "All operations are halted in Power-Down sleep mode", and in standby
+    /// mode without RUNSTDBY. Section 21.3.6.
+    fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<bool, PeripheralFault> {
+        self.catch_up(cx.cycle);
+        let is_enabled = self.ctrla & ENABLE != 0;
+        let is_kept = self.ctrla & RUNSTDBY != 0 && mode == Some(SleepMode::Standby.code());
+        if is_enabled && is_kept && self.ctrla & CLKSEL == CLKTCA {
+            return Err(PeripheralFault::Undefined {
+                what: "standby mode with RUNSTDBY and a clock from TCA0 (TCB.CTRLA)",
+            });
+        }
+        let bit = 1 << self.number;
+        let users = cx.shared::<Shared>().clock_users;
+        let new = if is_enabled && is_kept { users | bit } else { users & !bit };
+        if new != users {
+            cx.shared_mut::<Shared>().clock_users = new;
+        }
+        let was_asleep = std::mem::replace(&mut self.asleep, mode.is_some() && !is_kept);
+        if was_asleep && !self.asleep {
+            self.listen(cx);
+        }
+        let (runs, waveform) = (self.runs, self.waveform);
+        self.set_up(cx.cycle);
+        // It goes on where it stopped.
+        (self.runs, self.waveform) = (runs, waveform);
+        Ok(true)
+    }
+
+    fn reset(&mut self, initial: &Self, _: Reset, cx: &mut BusCx) {
+        self.clone_from(initial);
+        self.counted = cx.cycle;
+    }
+}
+
+#[cfg(test)]
+mod tests;

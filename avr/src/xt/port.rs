@@ -211,6 +211,8 @@ pub struct Function {
     pub index: u32,
     pub bit: u8,
     pub selection: Selection,
+    /// It is an event output.
+    pub is_event: bool,
 }
 
 /// Where a port is, and what its pins are.
@@ -224,6 +226,8 @@ pub struct Placed {
     pub irq: u32,
     /// Those that the package bonds.
     pub pins: [Option<Pin>; 8],
+    /// Where the registers of the event system are.
+    pub evsys: Option<u16>,
     /// What pin 0 is, and for how long after a reset its output stays off.
     pub pin_0: (Role, Time),
 }
@@ -607,11 +611,17 @@ impl Regs {
     /// Work out what the peripherals do to the pins.
     fn override_pins(&mut self) -> Result<(), PeripheralFault> {
         self.overrides = [Drives::default(); 8];
-        for (Function { bit, selection, .. }, drives) in &self.functions {
+        for (Function { bit, selection, is_event, .. }, drives) in &self.functions {
             if *drives == Drives::default() || !selection.is_selected(self.multiplexer) {
                 continue;
             }
             let pin = usize::from(*bit);
+            if *is_event && drives.value == Some(true) && self.dir >> bit & 1 == 0 {
+                return Err(PeripheralFault::Unmodelled {
+                    what: "an event output on a pin that DIR has as an input, which the documents do \
+                           not say it makes an output",
+                });
+            }
             if std::mem::replace(&mut self.overrides[pin], *drives) != Drives::default() {
                 return Err(PeripheralFault::Unmodelled {
                     what: "two peripherals that drive the same pin",
@@ -635,6 +645,9 @@ impl Regs {
         let number = self.placed.number;
         if cx.shared::<Shared>().ports[number] != setup {
             cx.shared_mut::<Shared>().ports[number] = setup;
+            if let Some(evsys) = self.placed.evsys {
+                cx.peripheral_signal(evsys.into(), Signal { number: 0, data: [0; 2] });
+            }
         }
     }
 
@@ -743,7 +756,16 @@ impl Registers for Regs {
             }
             Told::Multiplexer(registers) => self.multiplexer = registers,
         }
-        self.override_pins()
+        let before = self.drives();
+        self.override_pins()?;
+        // An output may change between two edges of the clock.
+        for (pin, drive) in self.drives().into_iter().enumerate() {
+            if let Some(Pin { driver, .. }) = self.placed.pins[pin].filter(|_| drive != before[pin])
+            {
+                cx.pass_on(driver, drive);
+            }
+        }
+        Ok(())
     }
 
     fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<bool, PeripheralFault> {

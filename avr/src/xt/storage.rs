@@ -26,18 +26,12 @@ pub const PORTMUX: &[ModelledRegister] = &[
     ModelledRegister { name: "CTRLD", offset: 3, reset: Some(0) },
 ];
 
-/// EVOUT0 to EVOUT2 of PORTMUX.CTRLA, which put an event channel on a pin.
-/// DS40002204A section 15.3.1.
-const EVOUT: u8 = 0b111;
-
 /// Registers that hold what is written to them.
 #[derive(Clone, Debug)]
 pub struct Storage {
     base: u32,
     /// The bits of each register that there are. The others read as 0.
     bits: &'static [u8],
-    /// Those of the first register that nothing models yet, and what they do.
-    unmodelled: Option<(u8, &'static str)>,
     values: Vec<u8>,
     /// Where the ports are that the port multiplexer tells.
     ports: Vec<u16>,
@@ -46,20 +40,18 @@ pub struct Storage {
 impl Storage {
     /// GPIOR0 to GPIOR3, from `base`.
     pub fn gpior(base: u16) -> Storage {
-        Storage::new(base, &[0xFF; 4], None)
+        Storage::new(base, &[0xFF; 4])
     }
 
     /// The port multiplexer at `base` of the ports at `ports`. DS40002204A
     /// sections 15.3.1 to 15.3.4.
     pub fn portmux(base: u16, ports: Vec<u16>) -> Storage {
-        let event_output = "an event output on a pin (PORTMUX.CTRLA.EVOUTn)";
-        let bits = &[0x37, 0x15, 0x3F, 0x03];
-        Storage { ports, ..Storage::new(base, bits, Some((EVOUT, event_output))) }
+        Storage { ports, ..Storage::new(base, &[0x37, 0x15, 0x3F, 0x03]) }
     }
 
-    fn new(base: u16, bits: &'static [u8], unmodelled: Option<(u8, &'static str)>) -> Storage {
+    fn new(base: u16, bits: &'static [u8]) -> Storage {
         let values = vec![0; bits.len()];
-        Storage { base: base.into(), bits, unmodelled, values, ports: Vec::new() }
+        Storage { base: base.into(), bits, values, ports: Vec::new() }
     }
 }
 
@@ -77,12 +69,6 @@ impl MemoryMapped for Storage {
     ) -> Result<(), PeripheralFault> {
         let register = (addr - self.base) as usize;
         let value = value as u8 & self.bits[register];
-        if let Some((bits, what)) = self.unmodelled
-            && register == 0
-            && value & bits != 0
-        {
-            return Err(PeripheralFault::Unmodelled { what });
-        }
         if std::mem::replace(&mut self.values[register], value) != value && !self.ports.is_empty() {
             let registers = [0, 1, 2, 3].map(|register| self.values[register]);
             let multiplexer = u32::from_le_bytes(registers);

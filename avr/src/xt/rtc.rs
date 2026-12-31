@@ -46,10 +46,11 @@
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
-use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
+use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Signal, Size};
 use microsim_core::sim::first;
 
 use super::description::ModelledRegister;
+use super::events::Generators;
 use super::slpctrl::Mode;
 use super::temp::Temp;
 use super::ulp::Ulp;
@@ -102,6 +103,25 @@ const PITEN: u8 = 1 << 0;
 const COMPARE: usize = 1;
 const OVERFLOW: usize = 0;
 const RESERVED_PERIOD: u8 = 0xF;
+
+/// The events OVF and CMP, and PIT_DIV8192 to PIT_DIV64, by their places among
+/// the RTC's. Table 23-1.
+const PIT_EVENTS_SHIFT: usize = 2;
+const PIT_EVENTS: [u64; 8] = [8192, 4096, 2048, 1024, 512, 256, 128, 64];
+
+/// The events that it generates, in the order of [`new`].
+pub const EVENTS: [&str; 10] = [
+    "RTC_OVF",
+    "RTC_CMP",
+    "PIT_DIV8192",
+    "PIT_DIV4096",
+    "PIT_DIV2048",
+    "PIT_DIV1024",
+    "PIT_DIV512",
+    "PIT_DIV256",
+    "PIT_DIV128",
+    "PIT_DIV64",
+];
 
 /// The edges of CLK_RTC after which a write has its effect. Section 23.12.1:
 /// "there is a latency of two RTC clock cycles".
@@ -166,13 +186,18 @@ pub struct Regs {
     pit: State,
     /// The sleep mode that the chip is in, but for idle.
     asleep: Option<u32>,
+    generators: Generators,
+    /// The edges at which the events OVF and CMP last went high. They do for a
+    /// period of CLK_RTC.
+    pulses: [Option<u64>; 2],
 }
 
 pub type Rtc = Async<Regs>;
 
 /// The RTC at `base` of a chip whose OSCULP32K runs at `hz`, requesting the
-/// interrupts CNT and PIT of `irqs`.
-pub fn new(base: u16, irqs: [u32; 2], hz: u64) -> Rtc {
+/// interrupts CNT and PIT of `irqs`, and generating the events of `generators`:
+/// OVF, CMP, and PIT_DIV8192 to PIT_DIV64.
+pub fn new(base: u16, irqs: [u32; 2], hz: u64, generators: Generators) -> Rtc {
     let start = [0, 0, 0xFFFF, 0, 0];
     let regs = Regs {
         base: base.into(),
@@ -195,11 +220,15 @@ pub fn new(base: u16, irqs: [u32; 2], hz: u64) -> Rtc {
         counter: State::Off,
         pit: State::Off,
         asleep: None,
+        generators,
+        pulses: [None; 2],
     };
     Async::new(regs, |cx: Cx<Regs>| async move {
         loop {
             let wake = cx.access(|regs, bus| {
                 regs.catch_up(bus);
+                let events = regs.events(bus);
+                regs.generators.drive(events, bus);
                 regs.next_edge().map(|edge| regs.clk_rtc.cycle_of(edge, bus))
             });
             let waits = [cx.written(), cx.clock_changed()].into_iter();
@@ -254,7 +283,47 @@ impl Regs {
             let since = (self.prescaler + period / 2) % period;
             self.edge + period - since
         });
-        self.syncing.into_iter().chain([counted, interrupt]).flatten().min()
+        let pulse = self.pulses.contains(&Some(self.edge)) && self.generators.used() != 0;
+        let pulse = pulse.then_some(self.edge + 1);
+        self.syncing
+            .into_iter()
+            .chain([counted, interrupt, pulse, self.next_level()])
+            .flatten()
+            .min()
+    }
+
+    /// Which of the PIT's events a channel has, by what each divides by.
+    fn used_levels(&self) -> impl Iterator<Item = (usize, u64)> {
+        let used = self.generators.used();
+        let levels = PIT_EVENTS.into_iter().enumerate();
+        let levels = levels.map(|(at, divider)| (PIT_EVENTS_SHIFT + at, divider));
+        levels.filter(move |(at, _)| used >> at & 1 != 0)
+    }
+
+    /// The next edge at which one of the PIT's events changes, of those that a
+    /// channel has.
+    fn next_level(&self) -> Option<u64> {
+        let halves = self.used_levels().map(|(_, divider)| divider / 2);
+        let next = halves.map(|half| self.edge + half - self.prescaler % half).min();
+        next.filter(|_| self.pit == State::On)
+    }
+
+    /// Which events are high, one bit each. Table 23-1.
+    fn events(&self, cx: &mut BusCx) -> u32 {
+        let pulses = self.pulses.iter().enumerate();
+        let pulses = pulses.filter(|&(_, &edge)| edge == Some(self.edge));
+        let mut high = pulses.fold(0, |high, (at, _)| high | 1 << at);
+        if self.pit == State::On {
+            // Each is a bit of the prescaler.
+            let levels = self.used_levels();
+            let levels = levels.filter(|(_, divider)| self.prescaler % divider >= divider / 2);
+            high |= levels.fold(0, |high, (at, _)| high | 1 << at);
+        } else if self.counter == State::On && self.used_levels().next().is_some() {
+            cx.fault(PeripheralFault::Unmodelled {
+                what: "an event of the PIT while the RTC runs and the PIT does not",
+            });
+        }
+        high
     }
 
     /// Count up to the cycle being processed.
@@ -288,9 +357,11 @@ impl Regs {
                 let is = |register| self.active(register) == last;
                 let (overflows, matches) = (is(Synced::Per), is(Synced::Cmp));
                 if matches {
+                    self.pulses[COMPARE] = Some(edge);
                     self.flags[COMPARE].get_or_insert(cycle);
                 }
                 if overflows {
+                    self.pulses[OVERFLOW] = Some(edge);
                     self.flags[OVERFLOW].get_or_insert(cycle);
                 }
                 let next = if overflows { 0 } else { last.wrapping_add(1) };
@@ -514,6 +585,12 @@ impl Registers for Regs {
         let counter = (0..2).any(|bit| self.intctrl >> bit & 1 != 0 && is_set(&self.flags[bit]));
         let pit = self.pi_enabled && is_set(&self.pi);
         u64::from(counter) << self.irqs[0] | u64::from(pit) << self.irqs[1]
+    }
+
+    fn signal(&mut self, signal: Signal, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        self.catch_up(cx);
+        self.generators.use_only(signal);
+        Ok(())
     }
 
     fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<bool, PeripheralFault> {

@@ -230,16 +230,15 @@ fn the_general_purpose_registers_hold_what_is_written() {
     assert_eq!(mcu.get(0x1E), 0);
 }
 
-/// Section 15.3: PORTMUX holds the pins of the peripherals. Those of the event
-/// outputs do something now.
+/// Section 15.3: PORTMUX holds the pins of the peripherals and the event
+/// outputs.
 #[test]
-fn portmux_holds_its_settings_and_faults_for_an_event_output() {
+fn portmux_holds_its_settings() {
     let mut mcu = Bench::new(IDLE);
-    for (offset, value) in [(0, 0x30), (1, 0x15), (2, 0x3F), (3, 0x03)] {
+    for (offset, value) in [(0, 0x37), (1, 0x15), (2, 0x3F), (3, 0x03)] {
         mcu.put(0x0200 + offset, value).unwrap();
         assert_eq!(mcu.get(0x0200 + offset), value);
     }
-    assert_fault(&mcu.put(0x0200, 1).unwrap_err(), "PORTMUX", "EVOUT");
 }
 
 // ---- configuration change protection ----
