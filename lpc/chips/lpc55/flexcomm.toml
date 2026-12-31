@@ -1,11 +1,20 @@
 # What every Flexcomm interface has, whichever function it is given. UM11126 rev
-# 2.8 table 598.
-#
-# Where the table and NXP's SVD give different reset values, it has the table's,
-# unchecked.
+# 2.8 tables 597 to 600.
 
 interrupts = ["global"]
 
+# Table 597. The direction of a line depends on the function.
+[signals]
+SCK = "inout"
+RXD_SDA_MOSI = "inout"
+TXD_SCL_MISO = "inout"
+CTS_SDA_SSEL0 = "inout"
+RTS_SCL_SSEL1 = "inout"
+SSEL2 = "inout"
+SSEL3 = "inout"
+
+# Table 598 has 0 for PSELID and table 599 an ID of 0x00102. Bits 7 to 4 say
+# which functions the interface has. NXP's SVD has an ID of 0x00101.
 [register]
-PSELID = { offset = 0xFF8, reset = 0x0000_0000 }              # The SVD has 0x0010_1X00.
+PSELID = { offset = 0xFF8, reset = "0b0000_0000_0001_0000_0010_XXXX_XXXX_0000", checked = true }
 PID = { offset = 0xFFC, reset = 0x0000_0000, checked = true }

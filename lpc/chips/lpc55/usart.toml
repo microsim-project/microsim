@@ -1,16 +1,15 @@
 # The USART function of a Flexcomm interface. UM11126 rev 2.8 table 631.
 #
-# Where the table and NXP's SVD give different reset values, it has the table's,
-# unchecked.
+# Where NXP's SVD gives another reset value than the table, a comment has it.
 
 interrupts = ["global"]
 
 [register]
 CFG = { offset = 0x00, reset = "0bXXXX_XXXX_0000_00X0_00X0_0X00_0000_00X0", checked = true }
 CTL = { offset = 0x04, reset = "0bXXXX_XXXX_XXXX_XXX0_XXXX_XX00_X0XX_X00X", checked = true }
-STAT = { offset = 0x08, reset = 0x0000_001E }                                                         # The SVD has 0bXXXX_XXXX_XXXX_XXXX_XXXX_X0XX_X0X0_1X1X.
+STAT = { offset = 0x08, reset = 0x0000_001E, checked = true }                                         # The SVD has 0bXXXX_XXXX_XXXX_XXXX_XXXX_X0XX_X0X0_1X1X.
 INTENSET = { offset = 0x0C, reset = "0bXXXX_XXXX_XXXX_XXX0_0000_0XXX_X00X_0XXX", checked = true }
-INTENCLR = { offset = 0x10, reset = "0xXXXX_XXXX" }
+INTENCLR = { offset = 0x10, reset = "0xXXXX_XXXX", checked = true }
 BRG = { offset = 0x20, reset = "0xXXXX_0000", checked = true }
 INTSTAT = { offset = 0x24, reset = "0bXXXX_XXXX_XXXX_XXX0_0000_0XX0_X00X_0XXX", checked = true }
 OSR = { offset = 0x28, reset = "0xXXXX_XXXF", checked = true }
@@ -21,8 +20,8 @@ FIFOTRIG = { offset = 0xE08, reset = "0bXXXX_XXXX_XXXX_0000_XXXX_0000_XXXX_XX00"
 FIFOINTENSET = { offset = 0xE10, reset = "0xXXXX_XXX0", checked = true }
 FIFOINTENCLR = { offset = 0xE14, reset = "0xXXXX_XXX0", checked = true }
 FIFOINTSTAT = { offset = 0xE18, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXX0_0000", checked = true }
-FIFOWR = { offset = 0xE20, reset = "0xXXXX_XXXX" }
-FIFORD = { offset = 0xE30, reset = "0bXXXX_XXXX_XXXX_XXXX_000X_XXX0_0000_0000" }
-FIFORDNOPOP = { offset = 0xE40, reset = "0bXXXX_XXXX_XXXX_XXXX_000X_XXX0_0000_0000" }
-FIFOSIZE = { offset = 0xE48, reset = 0x0000_0010 }                                                    # The SVD has 0x0000_0008.
+FIFOWR = { offset = 0xE20, reset = "0xXXXX_XXXX", checked = true }
+FIFORD = { offset = 0xE30, reset = "0bXXXX_XXXX_XXXX_XXXX_000X_XXX0_0000_0000", checked = true }
+FIFORDNOPOP = { offset = 0xE40, reset = "0bXXXX_XXXX_XXXX_XXXX_000X_XXX0_0000_0000", checked = true }
+FIFOSIZE = { offset = 0xE48, reset = 0x0000_0010, checked = true }                                    # The SVD has 0x0000_0008.
 ID = { offset = 0xFFC, reset = 0xE010_2100 }                                                          # The SVD has 0x0000_0000.

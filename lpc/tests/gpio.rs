@@ -251,8 +251,8 @@ fn the_i2c_pins_are_open_drain_in_i2c_mode() {
 #[test]
 fn what_iocon_cannot_do_is_a_fault() {
     for (value, why) in [
-        (1, "a function of a pin other than the GPIO"),
-        (6, "a function of a pin other than the GPIO"),
+        (2, "a function of a pin other than the GPIO and"),
+        (6, "a function of a pin other than the GPIO and"),
         (3 << 4, "the repeater mode"),
         (INVERT, "INVERT of a pin whose digital input is off"),
         (1 << 11, "a reserved bit"),

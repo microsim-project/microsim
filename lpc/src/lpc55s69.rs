@@ -49,10 +49,12 @@
 //! ROM left there. Erased flash reads as ones, where the chip has a hardware
 //! fault (UM11126 section 5.3).
 //!
-//! The pins of the ports are configured by IOCON and used by the GPIO, which is
-//! the only function with a model yet. PINT, with the pins that INPUTMUX
-//! selects, and the GINTs have their interrupts. A board can wire them and the
-//! pads of the crystals, as nothing drives or reads the others.
+//! The pins of the ports are configured by IOCON and used by the GPIO and the
+//! Flexcomm interfaces, the only functions with a model yet. Of what an
+//! interface can be, that is the USART in asynchronous mode. PINT, with the
+//! pins that INPUTMUX selects, and the GINTs have their interrupts. A board can
+//! wire them and the pads of the crystals, as nothing drives or reads the
+//! others.
 //!
 //! # Timing
 //!
@@ -71,7 +73,8 @@ use microsim_core::chip::{BuildError, NoSuchPad, SupplyPin, Wiring};
 pub use microsim_core::param::Param;
 use microsim_core::param::{Parameter, Params};
 use microsim_core::part::{Item, SetupError};
-use microsim_core::peripheral::PeripheralId;
+use microsim_core::peripheral::task::Async;
+use microsim_core::peripheral::{Peripheral, PeripheralId};
 pub use microsim_core::sim::Stop;
 use microsim_core::sim::net::{self, NetId};
 use microsim_core::sim::{self, Rate, Time};
@@ -81,17 +84,18 @@ use crate::anactrl::{self, Anactrl};
 use crate::bus::{self, Block, Bus, Names, Unmodelled};
 use crate::clocks::{self, Fros, Tree};
 use crate::flash::{self, Flash};
+use crate::flexcomm::{self, Flexcomm};
 use crate::gint::{self, Gint};
 use crate::gpio::{self, Gpio};
 use crate::groups::{Area, Group, groups};
 use crate::inputmux::{self, Inputmux};
 use crate::iocon::{self, Iocon};
-use crate::pads::{self, Pads};
+use crate::pads::{self, INTERFACES, LINES, Line, Lines, Pads};
 use crate::pfr::Pfr;
 use crate::pint::{self, Pint};
 use crate::pmc::{self, Pmc};
 use crate::syscon::{self, Gates, Silicon, Syscon};
-use crate::{SECURE, Shared, boot};
+use crate::{SECURE, Shared, boot, usart};
 
 /// An LPC55S69 in a simulation.
 pub type Mcu = microsim_core::chip::Machine<v8m::Cpu>;
@@ -394,7 +398,9 @@ impl Config {
                 builder.claim(id, start | SECURE, (start | SECURE) + (size - 1));
             }
         }
-        self.peripherals_add(&mut builder, silicon, &pads, rails.gnd).map_err(refused)?;
+        let lines = pads::lines_add(sim);
+        let added = self.peripherals_add(&mut builder, silicon, &pads, rails.gnd, &lines);
+        let flexcomms = added.map_err(refused)?;
         match self.trust_zone {
             true => {
                 builder.alias(flash | SECURE, "flash");
@@ -406,30 +412,43 @@ impl Config {
             false => secure_refuse(&mut builder),
         }
         let (thresholds, drivers) = self.characteristics(sim).map_err(refused)?;
-        let pads = Pads::new(sim, rails, &pads, &thresholds, &drivers);
+        let pads = Pads::new(sim, chip, lines, &pads, (rails, &thresholds), &drivers);
+        let pads = pads.map_err(refused)?;
         let max_hz = silicon.max_hz;
-        builder.shared(Shared {
-            gates: Gates::BOOTED,
-            clocks: tree,
-            pads,
-            pin_inputs: inputmux::RESET,
-            software_reset: false,
-            max_hz,
+        builder.shared_with(move |chip| {
+            // They are off after reset, and get their frequency as they start.
+            let function_clocks = flexcomms.map(|id| {
+                let domain = chip.oscillator_add(clocks::FRO_1M_HZ, false);
+                chip.place(id, domain);
+                domain
+            });
+            Shared {
+                gates: Gates::BOOTED,
+                clocks: tree,
+                function_clocks,
+                pads,
+                pin_inputs: inputmux::RESET,
+                software_reset: false,
+                max_hz,
+            }
         });
         builder.unmapped("BOOT", boot::new(flash, self.trust_zone));
         Ok(builder)
     }
 
     /// Put the peripherals of the revision `silicon` on the bus, on the nets
-    /// `pads` and on the ground `ground`.
+    /// `pads`, on the ground `ground` and on the lines `lines`, and return the
+    /// Flexcomm interfaces.
     fn peripherals_add(
         &self,
         builder: &mut Builder<v8m::Config>,
         silicon: Silicon,
         pads: &BTreeMap<&str, NetId>,
         ground: NetId,
-    ) -> Result<(), String> {
+        lines: &Lines,
+    ) -> Result<[PeripheralId; INTERFACES], String> {
         let chip = self.device;
+        let mut flexcomms = Vec::new();
         for group in groups(&chip.peripherals)? {
             match &group.name()[..] {
                 "SYSCON" => {
@@ -485,10 +504,51 @@ impl Config {
                     };
                     self.group_add(builder, &group, Gint::new(irq))
                 }
+                name if name.starts_with("FLEXCOMM") => {
+                    let number = flexcomms.len();
+                    let id = self.flexcomm_add(builder, &group, number, lines[number])?;
+                    flexcomms.push(id);
+                    Ok(id)
+                }
                 _ => self.group_add(builder, &group, Unmodelled),
             }?;
         }
-        Ok(())
+        flexcomms.try_into().map_err(|_| "it does not have nine Flexcomm interfaces".into())
+    }
+
+    /// Put the Flexcomm interface `number` on the bus, as the registers of
+    /// `group`, with `lines`.
+    fn flexcomm_add(
+        &self,
+        builder: &mut Builder<v8m::Config>,
+        group: &Group,
+        number: usize,
+        lines: [Line; LINES.len()],
+    ) -> Result<PeripheralId, String> {
+        let chip = self.device;
+        let name = format!("FLEXCOMM{number}");
+        let first = group.names().next();
+        if first != Some(&name) {
+            return Err(format!("its {first:?} is where its {name} should be"));
+        }
+        bus::check(chip, &name, flexcomm::REGISTERS)?;
+        let mut functions = Vec::new();
+        for (kind, function) in flexcomm::FUNCTIONS {
+            let described = format!("{kind}{number}");
+            if group.names().any(|name| *name == described) {
+                functions.push(function);
+            }
+        }
+        if functions.contains(&flexcomm::USART) {
+            bus::check(chip, &format!("USART{number}"), usart::REGISTERS)?;
+        }
+        // Its functions share the one interrupt.
+        let Some(&irq) = group.interrupts().first() else {
+            return Err(format!("its {name} has no interrupt"));
+        };
+        let block = Flexcomm::new(number, irq, &functions, lines);
+        let bus = Bus::new(block, Names::new(group.first, group.registers()), group.gate()?);
+        self.peripheral_add(builder, group, Async::new(bus, flexcomm::run))
     }
 
     /// Put `block` on the bus, as the registers of `group`.
@@ -499,8 +559,17 @@ impl Config {
         block: impl Block,
     ) -> Result<PeripheralId, String> {
         let (names, gate) = (Names::new(group.first, group.registers()), group.gate()?);
-        let bus = Bus::new(block, names, gate);
-        let id = builder.peripheral(&group.name(), group.first, group.last, bus);
+        self.peripheral_add(builder, group, Bus::new(block, names, gate))
+    }
+
+    /// Put `peripheral` on the bus, at the addresses of `group`.
+    fn peripheral_add(
+        &self,
+        builder: &mut Builder<v8m::Config>,
+        group: &Group,
+        peripheral: impl Peripheral,
+    ) -> Result<PeripheralId, String> {
+        let id = builder.peripheral(&group.name(), group.first, group.last, peripheral);
         if self.trust_zone {
             builder.claim(id, group.first | SECURE, group.last | SECURE);
         }

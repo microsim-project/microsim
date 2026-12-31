@@ -25,6 +25,11 @@ impl Group<'_> {
         joined(self.peripherals.iter().map(|peripheral| &peripheral.name[..]))
     }
 
+    /// The names of its peripherals.
+    pub fn names(&self) -> impl Iterator<Item = &String> {
+        self.peripherals.iter().map(|peripheral| &peripheral.name)
+    }
+
     /// Its registers, by address. One that the peripherals call by different
     /// names has them all, with slashes between.
     pub fn registers(&self) -> BTreeMap<u32, String> {

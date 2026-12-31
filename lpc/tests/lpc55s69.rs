@@ -170,9 +170,7 @@ fn a_register_without_a_model_is_a_fault_that_names_it() {
     assert!(fault.contains("SYSCON: FMCFLUSH is not modelled yet"), "{fault}");
 }
 
-/// Tables 5 and 6, and those of the peripherals' registers. The registers that
-/// the functions of a Flexcomm interface have at one address are named
-/// together.
+/// Tables 5 and 6, and those of the peripherals' registers.
 #[test]
 fn every_peripheral_names_its_registers_at_both_addresses() {
     let mut mcu = Standalone::new(config()).unwrap();
@@ -180,13 +178,9 @@ fn every_peripheral_names_its_registers_at_both_addresses() {
         mcu.write(addr, Size::Word, bits).unwrap();
     }
     let mut fault_at = |addr, size| mcu.read(addr, size).unwrap_err().to_string();
-    let flexcomm = "FLEXCOMM0/I2C0/I2S0/SPI0/USART0";
     for (addr, name) in [
         (0x4000_5000, "SECPINT: ISEL".to_owned()),
         (0x400A_8000, "SECGPIO: B0_0".to_owned()),
-        (0x4008_6FF8, format!("{flexcomm}: PSELID")),
-        (0x4008_6E00, format!("{flexcomm}: FIFOCFG")),
-        (0x4009_F400, "FLEXCOMM8/SPI8: CFG".to_owned()),
         (0x400A_C000, "AHB_SECURE_CTRL: SEC_CTRL_FLASH_ROM_SLAVE_RULE".to_owned()),
     ] {
         for addr in [addr, addr | 1 << 28] {

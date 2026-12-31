@@ -125,6 +125,12 @@ fn the_lpc55s69_matches_nxps_svd_but_for_known_differences() {
 const NOT_AS_IN_THE_SVD: [&str; 4] =
     ["SYSCON.FMCCR", "SYSCON.CLOCK_CTRL", "SYSCON.DEVICE_ID0", "SYSCON.DIEID"];
 
+/// The same of the Flexcomm interfaces, without the number: the ID in PSELID,
+/// table 599, the reset value of STAT, table 631, and "the size for the USART
+/// FIFO is 16 entries", table 650.
+const NOT_AS_IN_THE_SVD_OF_A_FLEXCOMM: [&str; 3] =
+    ["FLEXCOMM.PSELID", "USART.STAT", "USART.FIFOSIZE"];
+
 /// Whether the manual decides against the SVD for the register `name`: also for
 /// those of the GPIO that read the pins, table 344, for whose reset value the
 /// manual has "ext".
@@ -132,7 +138,10 @@ fn is_not_as_in_the_svd(name: &str) -> bool {
     let of_pins = name.strip_prefix("GPIO.").is_some_and(|register| {
         ["B", "W", "PIN", "MPIN"].iter().any(|name| register.starts_with(name))
     });
-    of_pins || NOT_AS_IN_THE_SVD.contains(&name)
+    let of_kind = name.replace(|c: char| c.is_ascii_digit(), "");
+    of_pins
+        || NOT_AS_IN_THE_SVD.contains(&name)
+        || NOT_AS_IN_THE_SVD_OF_A_FLEXCOMM.contains(&&of_kind[..])
 }
 
 /// A checked register has a reset value on which the manual and the SVD agree,

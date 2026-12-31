@@ -4,11 +4,11 @@
 //! not available on a specific package are reserved" (section 15.1), and
 //! faults.
 
-use microsim_core::peripheral::{BusCx, Reset};
+use microsim_core::peripheral::{BusCx, Reset, WaitFor};
 
 use crate::Shared;
 use crate::bus::{Block, Modelled, Refused};
-use crate::pads::{NAMES, iocon_reset, iocon_write, pin_change, pins_reset};
+use crate::pads::{NAMES, iocon_clear, iocon_reset, iocon_write, lines_pass, pins_reset};
 
 /// The registers, one for each pin (table 333).
 pub(crate) const REGISTERS: &[Modelled] = &{
@@ -51,8 +51,16 @@ impl Block for Iocon {
 
     fn reset_alone(&mut self, cx: &mut BusCx) -> Result<(), &'static str> {
         for number in 0..NAMES.len() {
-            pin_change(cx, number, |pin| pin.iocon = iocon_reset(number));
+            iocon_clear(cx, number);
         }
         Ok(())
+    }
+
+    fn poll(&mut self, cx: &mut BusCx) {
+        lines_pass(cx);
+    }
+
+    fn waits(&self, cx: &BusCx) -> Vec<WaitFor> {
+        cx.shared::<Shared>().pads.line_nets().map(WaitFor::Net).collect()
     }
 }

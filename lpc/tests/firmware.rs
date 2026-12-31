@@ -48,3 +48,51 @@ fn firmware_with_the_sdk_has_interrupts_of_its_buttons() {
     assert_eq!(b.level("PIO1_7"), Level::Low);
     assert_eq!(b.findings(), []);
 }
+
+/// A bit at 115200 baud.
+fn baud() -> Time {
+    Time::from_ps(1_000_000_000_000 / 115_200)
+}
+
+/// The characters that TXD, on PIO0_30, has carried since `from`, each in the
+/// middle of its bits.
+fn text(b: &Bench, from: Time) -> String {
+    let (net, nets) = (b.0.pad("PIO0_30").unwrap(), b.0.sim.nets());
+    let high = |time| nets.level_at(net, time) == Level::High;
+    let (mut text, mut at) = (String::new(), from);
+    let falls: Vec<_> =
+        nets.changes_in(net, from..).filter(|change| change.to == Level::Low).collect();
+    for fall in falls.into_iter().map(|change| change.time) {
+        if fall < at {
+            continue;
+        }
+        let middle = |bit: u64| fall + Time::from_ps(baud().as_ps() * (2 * bit + 1) / 2);
+        let byte = (0..8).map(|bit| u8::from(high(middle(bit + 1))) << bit).sum::<u8>();
+        assert!(high(middle(9)), "a stop bit after {text:?}");
+        text.push(byte.into());
+        at = middle(9);
+    }
+    text
+}
+
+/// `firmware/hello.c`: the USART driver has its characters go out at 115200
+/// baud, and the interrupt of the receive FIFO brings it those that come in.
+#[test]
+fn firmware_with_the_sdk_talks_over_a_usart() {
+    let mut b = Bench::running(include_bytes!("firmware/hello.elf"));
+    let rxd = b.driver_add("PIO0_29");
+    b.drive(rxd, Drive::High);
+    b.wait(Time::from_ms(4)).unwrap();
+    assert_eq!(text(&b, Time::ZERO), "Hello from the LPC55S69\r\n");
+    let from = b.0.now();
+    for byte in *b"HAL" {
+        for bit in 0..10 {
+            let high = (u32::from(byte) << 1 | 1 << 9) >> bit & 1 != 0;
+            b.drive(rxd, if high { Drive::High } else { Drive::Low });
+            b.wait(baud()).unwrap();
+        }
+    }
+    b.wait(Time::from_ms(1)).unwrap();
+    assert_eq!(text(&b, from), "IBM");
+    assert_eq!(b.findings(), []);
+}

@@ -306,6 +306,20 @@ impl<B: Block> Registers for Bus<B> {
     fn reset_requested(&mut self, cx: &mut BusCx) -> bool {
         self.block.reset_requested(cx)
     }
+
+    fn reset(&mut self, _: &Self, cause: Reset, cx: &mut BusCx)
+    where
+        Self: Clone,
+    {
+        self.block.reset(cause, cx);
+    }
+
+    fn reset_alone(&mut self, _: &Self, cx: &mut BusCx) -> Result<(), PeripheralFault>
+    where
+        Self: Clone,
+    {
+        self.block.reset_alone(cx).map_err(|what| PeripheralFault::Unmodelled { what })
+    }
 }
 
 /// The registers of a peripheral without a model: touching one stops the run

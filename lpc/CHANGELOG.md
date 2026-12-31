@@ -13,15 +13,20 @@ What changes for users of `microsim-lpc`.
 - LPC55S69: the clocks of the internal oscillators, of the crystals and of the
   PLLs, the selection of the main clock and AHBCLKDIV. The frequencies of the
   internal ones are parameters. A system clock too fast for the flash's access
-  time, the voltage of the DC-DC converter or the chip is a finding. `Config::pll_lock_fails` has the lock bits of
-  the PLLs stay 0, as erratum PLL.1 describes.
+  time, the voltage of the DC-DC converter or the chip is a finding.
+  `Config::pll_lock_fails` has the lock bits of the PLLs stay 0, as erratum
+  PLL.1 describes.
 - LPC55S69: the flash controller's command to set its access time and its
   interrupts. Its other commands are faults.
 - LPC55S69: SYSCON's software reset and the cause of the last reset, which the
   PMC shows. `Config::revision` builds the chip as silicon revision 0A or 1B, of
   which 0A runs at up to 100 MHz.
-- LPC55S69: the pins of both ports, with IOCON and the GPIO. The other functions
-  of a pin are faults. Reading a single pin whose digital input is off is a
+- LPC55S69: the pins of both ports, with IOCON and the GPIO. A function of a pin
+  without a model is a fault. Reading a single pin whose digital input is off is a
   finding.
+- LPC55S69: the selection of a Flexcomm interface's function, its function clock
+  and its pins, and the USART in asynchronous mode, with its FIFOs and interrupts.
+  The other functions, the synchronous, 32 kHz, LIN and RS-485 modes, autobaud and
+  the requests of the DMA are faults.
 - LPC55S69: the pin interrupts and the pattern match of PINT, with the pins that
   INPUTMUX selects, and the group interrupts of GINT0 and GINT1.

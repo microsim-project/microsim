@@ -8,6 +8,7 @@ mod boot;
 mod bus;
 mod clocks;
 mod flash;
+mod flexcomm;
 mod gint;
 mod gpio;
 mod groups;
@@ -20,7 +21,9 @@ mod pint;
 mod pll;
 mod pmc;
 mod syscon;
+mod usart;
 
+use microsim_core::chip::DomainId;
 use microsim_desc::{Chip, Error};
 
 /// The descriptions of the chips this crate models, as the registry of
@@ -37,6 +40,8 @@ const SECURE: u32 = 1 << 28;
 struct Shared {
     gates: syscon::Gates,
     clocks: clocks::Tree,
+    /// The domains of the Flexcomm interfaces' function clocks.
+    function_clocks: [DomainId; pads::INTERFACES],
     pads: pads::Pads,
     /// The pins of the pin interrupts.
     pin_inputs: inputmux::Selected,

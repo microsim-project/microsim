@@ -196,6 +196,11 @@ impl Pll {
         Ok(run.output)
     }
 
+    /// When it is stable, if it is powered up.
+    pub fn ready_at(&self) -> Option<Time> {
+        self.running.map(|run| run.ready_at)
+    }
+
     /// Whether M is a fraction, and M in parts of [`MD_ONE`].
     fn multiplier(&self) -> Result<(bool, u64), &'static str> {
         let Settings { m, sscg1, .. } = self.settings;

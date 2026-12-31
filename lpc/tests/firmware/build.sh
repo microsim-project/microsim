@@ -43,7 +43,8 @@ cc="arm-none-eabi-gcc -mcpu=cortex-m33 -mthumb -mfloat-abi=hard -mfpu=fpv5-sp-d1
     -ffunction-sections -fdata-sections -DCPU_LPC55S69JBD100_cm33_core0 -DNDEBUG
     -DMCUXPRESSO_SDK -D__STARTUP_CLEAR_BSS -D__START=main -I.
     -isystem $chip -isystem $chip/drivers -isystem $devices/periph -isystem $cmsis
-    -isystem $drivers/common -isystem $drivers/gint -isystem $drivers/inputmux
+    -isystem $drivers/common -isystem $drivers/flexcomm
+    -isystem $drivers/flexcomm/usart -isystem $drivers/gint -isystem $drivers/inputmux
     -isystem $drivers/lpc_gpio -isystem $drivers/lpc_iocon -isystem $drivers/pint"
 
 # The SDK is not free of warnings.
@@ -52,12 +53,13 @@ for source in "$chip"/gcc/startup_LPC55S69_cm33_core0.S \
     "$chip"/system_LPC55S69_cm33_core0.c "$chip"/drivers/fsl_clock.c \
     "$chip"/drivers/fsl_power.c "$chip"/drivers/fsl_reset.c \
     "$drivers"/common/fsl_common.c "$drivers"/common/fsl_common_arm.c \
+    "$drivers"/flexcomm/fsl_flexcomm.c "$drivers"/flexcomm/usart/fsl_usart.c \
     "$drivers"/gint/fsl_gint.c "$drivers"/inputmux/fsl_inputmux.c \
     "$drivers"/lpc_gpio/fsl_gpio.c "$drivers"/pint/fsl_pint.c; do
     $cc -w -c -o "$build/objects/$(basename "${source%.*}").o" "$source"
 done
 
-for program in blink; do
+for program in blink hello; do
     $cc -Wall -Wextra -nostartfiles -nostdlib -s \
         -T "$chip/gcc/LPC55S69_cm33_core0_flash.ld" \
         -Wl,--gc-sections,--nmagic,--no-warn-rwx-segments \

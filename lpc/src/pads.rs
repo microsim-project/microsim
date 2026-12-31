@@ -5,6 +5,10 @@
 //! its function, the pin is driven as DIR and the output bit of its port say.
 //! The pins are in the chip's shared state.
 //!
+//! With a line of a Flexcomm interface as its function, the pin follows two
+//! nets inside the chip, a [`Line`]: the interface drives the one that the pin
+//! does what, and reads the pin from the other. IOCON passes the levels on.
+//!
 //! The digital input is off after reset but on four pins, and then reads as 0
 //! whatever the pin carries. Reading a pin so by its own register is a finding.
 //!
@@ -18,7 +22,8 @@
 //! and pulses as short as 50 ns pass. The analog switch, ASW, connects nothing,
 //! as the analog peripherals have no model.
 //!
-//! Not modelled, and faults: a function but the GPIO, repeater mode, the
+//! Not modelled, and faults: the other functions, a line on two pins at once,
+//! as the manual does not say which of them it is read from, repeater mode, the
 //! pull-up current source and the 1.8 V signalling of I2C mode, pulls in I2C
 //! mode, and an inverted input that is off.
 // TODO: measure on hardware whether PIO0_13 drives high with EGP set, what an
@@ -31,9 +36,11 @@ use std::collections::BTreeMap;
 
 use microsim_core::peripheral::BusCx;
 use microsim_core::sim::Time;
-use microsim_core::sim::net::{Drive, DriverId, InputId, Level, NetId, Rails, Thresholds};
+use microsim_core::sim::net::{
+    Drive, DriverId, Electrical, InputId, Level, NetId, Nets, Rails, Thresholds,
+};
 use microsim_core::{Finding, FindingKind, sim};
-use microsim_desc::PadDrivers;
+use microsim_desc::{Chip, PadDrivers};
 
 use crate::Shared;
 use crate::bus::Refused;
@@ -94,6 +101,75 @@ pub(crate) const fn iocon_reset(pin: usize) -> u32 {
     }
 }
 
+/// The Flexcomm interfaces, of which the last is the high-speed SPI.
+pub(crate) const INTERFACES: usize = 9;
+
+/// The lines of a Flexcomm interface (table 597), as the description of its
+/// kind names them.
+pub(crate) const LINES: [&str; 7] =
+    ["SCK", "RXD_SDA_MOSI", "TXD_SCL_MISO", "CTS_SDA_SSEL0", "RTS_SCL_SSEL1", "SSEL2", "SSEL3"];
+/// Their numbers.
+pub(crate) const RXD: usize = 1;
+pub(crate) const TXD: usize = 2;
+pub(crate) const CTS: usize = 3;
+pub(crate) const RTS: usize = 4;
+
+/// A line of a Flexcomm interface, as nets inside the chip between it and the
+/// pin that has the line as its function.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Line {
+    /// What the interface drives. The pin follows it.
+    pub out: (NetId, DriverId),
+    /// What it reads: low or high as the pin is, unknown while the pin's level
+    /// is not clear or its digital input is off, and floating without a pin.
+    pub input: (NetId, DriverId),
+}
+
+/// The lines of all interfaces.
+pub(crate) type Lines = [[Line; LINES.len()]; INTERFACES];
+
+/// New nets for the lines, with nothing on them.
+pub(crate) fn lines_add(sim: &mut sim::Builder) -> Lines {
+    std::array::from_fn(|interface| {
+        LINES.map(|line| {
+            let mut net = |way| {
+                let net = sim.net_add(format!("FLEXCOMM{interface}_{line}_{way}"));
+                (net, sim.driver_add(net, Electrical::PLACEHOLDER))
+            };
+            Line { out: net("OUT"), input: net("IN") }
+        })
+    })
+}
+
+/// The number of an interface and of one of its lines.
+type LineId = (u8, u8);
+
+/// The pins that can have the lines, by their numbers and the number of the
+/// function.
+type Functions = BTreeMap<(usize, u32), LineId>;
+
+/// What `chip`'s description has of them.
+fn functions(chip: &Chip) -> Result<Functions, String> {
+    let mut functions = BTreeMap::new();
+    for pad in &chip.pads {
+        let Some(pin) = NAMES.iter().position(|&name| name == pad.name) else { continue };
+        for function in &pad.functions {
+            let (Some(af), Some(peripheral)) = (function.af, &function.peripheral) else {
+                return Err(format!("its {} has a function without a number", pad.name));
+            };
+            let interface = peripheral.strip_prefix("FLEXCOMM").and_then(|n| n.parse().ok());
+            let interface = interface.filter(|&n: &u8| usize::from(n) < INTERFACES);
+            let line = LINES.iter().position(|&line| line == function.signal);
+            let id = interface.zip(line.map(|line| line as u8));
+            let id = id.filter(|_| pad.checked).ok_or_else(|| {
+                format!("its {} has no checked line of a Flexcomm interface", pad.name)
+            })?;
+            functions.insert((pin, af.into()), id);
+        }
+    }
+    Ok(functions)
+}
+
 /// What a pin of the package is connected to.
 #[derive(Clone, Copy)]
 struct Pad {
@@ -109,6 +185,8 @@ pub(crate) struct Pin {
     pad: Option<Pad>,
     /// Its register in IOCON.
     pub iocon: u32,
+    /// The line that is its function, if one is.
+    line: Option<LineId>,
     /// The pin's direction and output bit in the GPIO.
     pub dir: bool,
     pub out: bool,
@@ -155,31 +233,55 @@ impl Pin {
         Finding::unclear_input(cx.nets.reading_at(pad.input, time), pad.net, time, by)
     }
 
-    /// What the chip does to the pin `number`, which this is.
-    fn drive(&self, number: usize) -> Drive {
+    /// What the chip does to the pin `number`, which this is, by `lines`.
+    fn drive(&self, number: usize, lines: &Lines, nets: &Nets) -> Drive {
         let pull = match (self.iocon & MODE) >> MODE_AT {
             1 => Drive::PullDown,
             2 => Drive::PullUp,
             _ => Drive::HighZ,
         };
         let open_drain = self.iocon & OD != 0 || is_i2c(number) && self.iocon & EGP == 0;
-        match (self.dir && self.has_function(0), self.out) {
-            (true, false) => Drive::Low,
-            (true, true) if !open_drain => Drive::High,
-            _ => pull,
+        let level = match self.line {
+            Some(id) => nets.level(line(lines, id).out.0),
+            None if self.dir && self.has_function(0) => match self.out {
+                true => Level::High,
+                false => Level::Low,
+            },
+            None => Level::Floating,
+        };
+        match level {
+            Level::Low => Drive::Low,
+            Level::High if !open_drain => Drive::High,
+            Level::High | Level::Floating => pull,
+            Level::Unknown | Level::Conflict => Drive::Unknown,
+        }
+    }
+
+    /// What its line reads from it.
+    fn passes(&self, nets: &Nets) -> Drive {
+        let Some(pad) = self.pad.filter(|_| self.is_digital()) else { return Drive::Unknown };
+        match nets.reading(pad.input) {
+            level @ (Level::Low | Level::High) if self.takes(level) => Drive::High,
+            Level::Low | Level::High => Drive::Low,
+            _ => Drive::Unknown,
         }
     }
 }
 
-/// Whether the model has what `value` asks for in the register of `pin`.
-fn iocon_check(pin: usize, value: u32) -> Result<(), Refused> {
+fn line(lines: &Lines, (interface, line): LineId) -> Line {
+    lines[usize::from(interface)][usize::from(line)]
+}
+
+/// Whether the model has what `value` asks for in the register of `pin`, which
+/// has a line as that function if `is_line`.
+fn iocon_check(pin: usize, value: u32, is_line: bool) -> Result<(), Refused> {
     let refused = |what| Err(Refused::Unmodelled(what));
     let bits = if is_i2c(pin) { BITS | I2C_BITS } else { BITS };
     if value & !bits != 0 {
         return refused("setting a reserved bit");
     }
-    if !(value & FUNC == 0 || value & FUNC == SWD && matches!(pin, 11 | 12)) {
-        return refused("a function of a pin other than the GPIO");
+    if !(is_line || value & FUNC == 0 || value & FUNC == SWD && matches!(pin, 11 | 12)) {
+        return refused("a function of a pin other than the GPIO and the Flexcomm interfaces");
     }
     if value & MODE == MODE {
         return refused("the repeater mode of a pin");
@@ -198,31 +300,41 @@ fn iocon_check(pin: usize, value: u32) -> Result<(), Refused> {
 pub(crate) struct Pads {
     pins: Vec<Pin>,
     pub mask: [u32; 2],
+    lines: Lines,
+    functions: Functions,
+    /// The pins that have a line, by their numbers.
+    on_lines: Vec<usize>,
 }
 
 impl Pads {
-    /// The pins of a chip whose package has the pads with `nets`, which read by
-    /// `thresholds` and drive as `drivers` say, as after reset.
+    /// The pins of `chip`, whose package has the pads with `nets`, which read
+    /// by `thresholds` and drive as `drivers` say, as after reset, and can have
+    /// `lines`.
     pub fn new(
         sim: &mut sim::Builder,
-        rails: Rails,
+        chip: &Chip,
+        lines: Lines,
         nets: &BTreeMap<&str, NetId>,
-        thresholds: &[(f64, Thresholds)],
+        (rails, thresholds): (Rails, &[(f64, Thresholds)]),
         drivers: &PadDrivers,
-    ) -> Pads {
+    ) -> Result<Pads, String> {
         let pin = |(number, name): (usize, &str)| {
             let now = sim.now();
             let pad = nets.get(name).map(|&net| {
                 let input = sim.nets_mut().input_add(net, rails, thresholds.to_vec(), now);
                 Pad { net, input, driver: sim.driver_add(net, drivers.of(name)) }
             });
-            let pin = Pin { pad, iocon: iocon_reset(number), dir: false, out: false };
+            let iocon = iocon_reset(number);
+            let pin = Pin { pad, iocon, line: None, dir: false, out: false };
             if let Some(pad) = pad {
-                sim.nets_mut().drive(pad.driver, pin.drive(number), now);
+                let drive = pin.drive(number, &lines, sim.nets_mut());
+                sim.nets_mut().drive(pad.driver, drive, now);
             }
             pin
         };
-        Pads { pins: NAMES.into_iter().enumerate().map(pin).collect(), mask: [0; 2] }
+        let pins = NAMES.into_iter().enumerate().map(pin).collect();
+        let (functions, on_lines) = (functions(chip)?, Vec::new());
+        Ok(Pads { pins, mask: [0; 2], lines, functions, on_lines })
     }
 
     /// The pin with the number `pin`, counted through both ports.
@@ -234,15 +346,26 @@ impl Pads {
     pub fn port(&self, port: usize) -> &[Pin] {
         &self.pins[port * PORT..][..PORT]
     }
+
+    /// The nets that a pin with a line, and the line, follow.
+    pub fn line_nets(&self) -> impl Iterator<Item = NetId> {
+        let nets = self.on_lines.iter().filter_map(|&number| {
+            let pin = self.pins[number];
+            Some([line(&self.lines, pin.line?).out.0, pin.pad?.net])
+        });
+        nets.flatten()
+    }
 }
 
 /// Change `pin`, and have the chip drive it as it says from the time being
 /// processed.
 pub(crate) fn pin_change(cx: &mut BusCx, pin: usize, change: impl FnOnce(&mut Pin)) {
-    let state = &mut cx.shared_mut::<Shared>().pads.pins[pin];
-    let before = state.drive(pin);
+    let nets = cx.nets;
+    let pads = &mut cx.shared_mut::<Shared>().pads;
+    let state = &mut pads.pins[pin];
+    let before = state.drive(pin, &pads.lines, nets);
     change(state);
-    let (after, pad) = (state.drive(pin), state.pad);
+    let (after, pad) = (state.drive(pin, &pads.lines, nets), state.pad);
     if let Some(pad) = pad
         && before != after
     {
@@ -250,21 +373,89 @@ pub(crate) fn pin_change(cx: &mut BusCx, pin: usize, change: impl FnOnce(&mut Pi
     }
 }
 
-/// Drive all pins as they say, after a reset of the chip has put them back.
+/// Drive all pins as they say, after a reset of the chip has put them back. No
+/// line has a pin then.
 pub(crate) fn pins_reset(cx: &mut BusCx) {
+    let nets = cx.nets;
     for number in 0..NAMES.len() {
-        let pin = *cx.shared::<Shared>().pads.pin(number);
+        let pads = &cx.shared::<Shared>().pads;
+        let pin = *pads.pin(number);
         if let Some(pad) = pin.pad {
-            cx.drive(pad.driver, pin.drive(number));
+            let drive = pin.drive(number, &pads.lines, nets);
+            cx.drive(pad.driver, drive);
         }
+    }
+    let lines = cx.shared::<Shared>().pads.lines;
+    for line in lines.iter().flatten() {
+        cx.drive(line.input.1, Drive::HighZ);
+    }
+}
+
+/// Have the pins with a line and the lines follow each other, at the time that
+/// one changes.
+pub(crate) fn lines_pass(cx: &mut BusCx) {
+    let nets = cx.nets;
+    let pads = &cx.shared::<Shared>().pads;
+    let mut changes = Vec::new();
+    for &number in &pads.on_lines {
+        let pin = &pads.pins[number];
+        let (Some(id), Some(pad)) = (pin.line, pin.pad) else { continue };
+        let input = line(&pads.lines, id).input.1;
+        let drives =
+            [(pad.driver, pin.drive(number, &pads.lines, nets)), (input, pin.passes(nets))];
+        changes
+            .extend(drives.into_iter().filter(|&(driver, drive)| nets.drive_of(driver) != drive));
+    }
+    for (driver, drive) in changes {
+        cx.pass_on(driver, drive);
+    }
+}
+
+/// Report what is unclear about the pin that has the line `line` of the
+/// interface `interface`, for `by`, which reads it.
+pub(crate) fn line_doubt(cx: &mut BusCx, interface: usize, line: usize, by: &'static str) {
+    let pads = &cx.shared::<Shared>().pads;
+    let id = Some((interface as u8, line as u8));
+    let pin = pads.on_lines.iter().map(|&pin| pads.pins[pin]).find(|pin| pin.line == id);
+    let time = cx.moment();
+    if let Some(finding) = pin.and_then(|pin| pin.doubt(time, by, cx)) {
+        cx.report(finding);
     }
 }
 
 /// Have the register of `pin` in IOCON be `value`.
 pub(crate) fn iocon_write(cx: &mut BusCx, pin: usize, value: u32) -> Result<(), Refused> {
-    iocon_check(pin, value)?;
-    pin_change(cx, pin, |pin| pin.iocon = value);
+    let pads = &cx.shared::<Shared>().pads;
+    let new = pads.functions.get(&(pin, value & FUNC)).copied();
+    iocon_check(pin, value, new.is_some())?;
+    let old = pads.pins[pin].line;
+    if new.is_some() && pads.on_lines.iter().any(|&on| on != pin && pads.pins[on].line == new) {
+        return Err(Refused::Unmodelled("a line of a Flexcomm interface on two pins at once"));
+    }
+    line_change(cx, pin, old, new);
+    pin_change(cx, pin, |pin| (pin.iocon, pin.line) = (value, new));
     Ok(())
+}
+
+/// Have the line `new` be on `pin` instead of `old`.
+fn line_change(cx: &mut BusCx, pin: usize, old: Option<LineId>, new: Option<LineId>) {
+    if new == old {
+        return;
+    }
+    let pads = &mut cx.shared_mut::<Shared>().pads;
+    pads.on_lines.retain(|&on| on != pin);
+    pads.on_lines.extend(new.map(|_| pin));
+    if let Some(old) = old {
+        let input = line(&pads.lines, old).input.1;
+        cx.drive(input, Drive::HighZ);
+    }
+}
+
+/// Reset the register of `pin` in IOCON.
+pub(crate) fn iocon_clear(cx: &mut BusCx, pin: usize) {
+    let old = cx.shared::<Shared>().pads.pins[pin].line;
+    line_change(cx, pin, old, None);
+    pin_change(cx, pin, |state| (state.iocon, state.line) = (iocon_reset(pin), None));
 }
 
 /// Reset the GPIO's registers of `port`.

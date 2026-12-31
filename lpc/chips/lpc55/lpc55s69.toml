@@ -754,9 +754,75 @@ size = 0x1000
 interrupts = { SEC_VIO = 53, HYPERVISOR = 49 }
 checked = true
 
-# What the pins have besides the GPIO is not described yet, but for the pins of no
-# port. Data sheet table 3.
+# Of what the ports' pins have besides the GPIO, only the signals of the Flexcomm
+# interfaces are described yet: UM11126 rev 2.8 tables 340 to 342, with which
+# data sheet table 3 agrees. The manual calls them FCn_TXD_SCL_MISO_WS and so on.
+# Those of the high-speed SPI, such as HS_SPI_MOSI, have the names of the same
+# lines of the other interfaces. The pins of no port are those of data sheet
+# table 3.
 [pad]
+PIO0_0 = { af = { 2 = "FLEXCOMM3.SCK" }, checked = true }
+PIO0_1 = { af = { 2 = "FLEXCOMM3.CTS_SDA_SSEL0" }, checked = true }
+PIO0_2 = { af = { 1 = "FLEXCOMM3.TXD_SCL_MISO" }, checked = true }
+PIO0_3 = { af = { 1 = "FLEXCOMM3.RXD_SDA_MOSI" }, checked = true }
+PIO0_4 = { af = { 2 = "FLEXCOMM4.SCK", 8 = "FLEXCOMM3.CTS_SDA_SSEL0" }, checked = true }
+PIO0_5 = { af = { 2 = "FLEXCOMM4.RXD_SDA_MOSI", 8 = "FLEXCOMM3.RTS_SCL_SSEL1" }, checked = true }
+PIO0_6 = { af = { 1 = "FLEXCOMM3.SCK" }, checked = true }
+PIO0_7 = { af = { 1 = "FLEXCOMM3.RTS_SCL_SSEL1", 3 = "FLEXCOMM5.SCK", 4 = "FLEXCOMM1.SCK" }, checked = true }
+PIO0_8 = { af = { 1 = "FLEXCOMM3.SSEL3", 3 = "FLEXCOMM5.RXD_SDA_MOSI" }, checked = true }
+PIO0_9 = { af = { 1 = "FLEXCOMM3.SSEL2", 3 = "FLEXCOMM5.TXD_SCL_MISO" }, checked = true }
+PIO0_10 = { af = { 1 = "FLEXCOMM6.SCK", 4 = "FLEXCOMM1.TXD_SCL_MISO" }, checked = true }
+PIO0_11 = { af = { 1 = "FLEXCOMM6.RXD_SDA_MOSI" }, checked = true }
+PIO0_12 = { af = { 1 = "FLEXCOMM3.TXD_SCL_MISO", 7 = "FLEXCOMM6.TXD_SCL_MISO" }, checked = true }
+PIO0_13 = { af = { 1 = "FLEXCOMM1.CTS_SDA_SSEL0", 5 = "FLEXCOMM1.RXD_SDA_MOSI" }, checked = true }
+PIO0_14 = { af = { 1 = "FLEXCOMM1.RTS_SCL_SSEL1", 6 = "FLEXCOMM1.TXD_SCL_MISO" }, checked = true }
+PIO0_15 = { af = { 1 = "FLEXCOMM6.CTS_SDA_SSEL0" }, checked = true }
+PIO0_16 = { af = { 1 = "FLEXCOMM4.TXD_SCL_MISO" }, checked = true }
+PIO0_17 = { af = { 1 = "FLEXCOMM4.SSEL2" }, checked = true }
+PIO0_18 = { af = { 1 = "FLEXCOMM4.CTS_SDA_SSEL0" }, checked = true }
+PIO0_19 = { af = { 1 = "FLEXCOMM4.RTS_SCL_SSEL1", 7 = "FLEXCOMM7.TXD_SCL_MISO" }, checked = true }
+PIO0_20 = { af = { 1 = "FLEXCOMM3.CTS_SDA_SSEL0", 7 = "FLEXCOMM7.RXD_SDA_MOSI", 8 = "FLEXCOMM8.CTS_SDA_SSEL0", 11 = "FLEXCOMM4.TXD_SCL_MISO" }, checked = true }
+PIO0_21 = { af = { 1 = "FLEXCOMM3.RTS_SCL_SSEL1", 7 = "FLEXCOMM7.SCK" }, checked = true }
+PIO0_22 = { af = { 1 = "FLEXCOMM6.TXD_SCL_MISO" }, checked = true }
+PIO0_23 = { af = { 5 = "FLEXCOMM0.CTS_SDA_SSEL0" }, checked = true }
+PIO0_24 = { af = { 1 = "FLEXCOMM0.RXD_SDA_MOSI" }, checked = true }
+PIO0_25 = { af = { 1 = "FLEXCOMM0.TXD_SCL_MISO" }, checked = true }
+PIO0_26 = { af = { 1 = "FLEXCOMM2.RXD_SDA_MOSI", 8 = "FLEXCOMM0.SCK", 9 = "FLEXCOMM8.RXD_SDA_MOSI" }, checked = true }
+PIO0_27 = { af = { 1 = "FLEXCOMM2.TXD_SCL_MISO", 7 = "FLEXCOMM7.RXD_SDA_MOSI" }, checked = true }
+PIO0_28 = { af = { 1 = "FLEXCOMM0.SCK" }, checked = true }
+PIO0_29 = { af = { 1 = "FLEXCOMM0.RXD_SDA_MOSI" }, checked = true }
+PIO0_30 = { af = { 1 = "FLEXCOMM0.TXD_SCL_MISO" }, checked = true }
+PIO0_31 = { af = { 1 = "FLEXCOMM0.CTS_SDA_SSEL0" }, checked = true }
+PIO1_0 = { af = { 1 = "FLEXCOMM0.RTS_SCL_SSEL1" }, checked = true }
+PIO1_1 = { af = { 1 = "FLEXCOMM3.RXD_SDA_MOSI", 5 = "FLEXCOMM8.RTS_SCL_SSEL1" }, checked = true }
+PIO1_2 = { af = { 6 = "FLEXCOMM8.SCK" }, checked = true }
+PIO1_3 = { af = { 6 = "FLEXCOMM8.TXD_SCL_MISO" }, checked = true }
+PIO1_4 = { af = { 1 = "FLEXCOMM0.SCK" }, checked = true }
+PIO1_5 = { af = { 1 = "FLEXCOMM0.RXD_SDA_MOSI" }, checked = true }
+PIO1_6 = { af = { 1 = "FLEXCOMM0.TXD_SCL_MISO" }, checked = true }
+PIO1_7 = { af = { 1 = "FLEXCOMM0.RTS_SCL_SSEL1" }, checked = true }
+PIO1_8 = { af = { 1 = "FLEXCOMM0.CTS_SDA_SSEL0", 5 = "FLEXCOMM4.SSEL2" }, checked = true }
+PIO1_9 = { af = { 2 = "FLEXCOMM1.SCK", 5 = "FLEXCOMM4.CTS_SDA_SSEL0" }, checked = true }
+PIO1_10 = { af = { 2 = "FLEXCOMM1.RXD_SDA_MOSI" }, checked = true }
+PIO1_11 = { af = { 2 = "FLEXCOMM1.TXD_SCL_MISO" }, checked = true }
+PIO1_12 = { af = { 2 = "FLEXCOMM6.SCK", 5 = "FLEXCOMM8.SSEL2" }, checked = true }
+PIO1_13 = { af = { 2 = "FLEXCOMM6.RXD_SDA_MOSI" }, checked = true }
+PIO1_14 = { af = { 4 = "FLEXCOMM5.CTS_SDA_SSEL0" }, checked = true }
+PIO1_15 = { af = { 4 = "FLEXCOMM5.RTS_SCL_SSEL1", 5 = "FLEXCOMM4.RTS_SCL_SSEL1" }, checked = true }
+PIO1_16 = { af = { 2 = "FLEXCOMM6.TXD_SCL_MISO" }, checked = true }
+PIO1_17 = { af = { 3 = "FLEXCOMM6.RTS_SCL_SSEL1" }, checked = true }
+PIO1_19 = { af = { 5 = "FLEXCOMM4.SCK" }, checked = true }
+PIO1_20 = { af = { 1 = "FLEXCOMM7.RTS_SCL_SSEL1", 5 = "FLEXCOMM4.TXD_SCL_MISO" }, checked = true }
+PIO1_21 = { af = { 1 = "FLEXCOMM7.CTS_SDA_SSEL0", 5 = "FLEXCOMM4.RXD_SDA_MOSI" }, checked = true }
+PIO1_22 = { af = { 5 = "FLEXCOMM4.SSEL3" }, checked = true }
+PIO1_23 = { af = { 1 = "FLEXCOMM2.SCK", 5 = "FLEXCOMM3.SSEL2" }, checked = true }
+PIO1_24 = { af = { 1 = "FLEXCOMM2.RXD_SDA_MOSI", 5 = "FLEXCOMM3.SSEL3" }, checked = true }
+PIO1_25 = { af = { 1 = "FLEXCOMM2.TXD_SCL_MISO" }, checked = true }
+PIO1_26 = { af = { 1 = "FLEXCOMM2.CTS_SDA_SSEL0", 5 = "FLEXCOMM8.SSEL3" }, checked = true }
+PIO1_27 = { af = { 1 = "FLEXCOMM2.RTS_SCL_SSEL1" }, checked = true }
+PIO1_28 = { af = { 1 = "FLEXCOMM7.SCK" }, checked = true }
+PIO1_29 = { af = { 1 = "FLEXCOMM7.RXD_SDA_MOSI" }, checked = true }
+PIO1_30 = { af = { 1 = "FLEXCOMM7.TXD_SCL_MISO" }, checked = true }
 RESETN = { functions = ["RESETN"], port = false, checked = true }
 USB0_DM = { functions = ["USB0_DM"], port = false, checked = true }
 USB0_DP = { functions = ["USB0_DP"], port = false, checked = true }

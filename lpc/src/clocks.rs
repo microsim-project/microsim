@@ -11,13 +11,20 @@
 //! The registers are those of SYSCON, ANACTRL and the PMC. What they come to
 //! together is the [`Tree`], which the chip's peripherals share.
 //!
+//! FCCLKSEL and HSLSPICLKSEL select the function clock of each Flexcomm
+//! interface, which FLEXFRGnCTRL divides by a fraction but for the high-speed
+//! SPI. The fraction's clock has periods of one length here, the average: by
+//! section 33.7.2.1 it suppresses edges of its input "as evenly as is
+//! practical".
+//!
 //! A system clock above what the flash keeps up with, by FLASHTIM of FMCCR, or
 //! above what the chip is made for is a finding. After reset, FLASHTIM is 0,
 //! "for system clock rates up to 11 MHz" (table 113), at a clock of 12 MHz.
 //! That is not reported until the firmware makes it faster.
 //!
 //! Not modelled, and faults: a source that gives no clock, and stopping or
-//! resetting the divider of the system clock.
+//! resetting the divider of the system clock, the clock on the pin MCLK, and
+//! fractional dividers with a DIV other than 0xFF.
 // TODO: measure on hardware how long the FRO's outputs take to start and how
 // long a selection takes, which "is internally synchronized". Here both happen
 // at once. Also what CLOCKGENUPDATELOCKOUT does: by table 112 its reset value
@@ -26,12 +33,14 @@
 // TODO: the flash has no wait states here. Measure what FLASHTIM and the
 // buffers of the flash accelerator cost.
 
+use microsim_core::chip::OscillatorSource;
 use microsim_core::peripheral::BusCx;
 use microsim_core::sim::{Rate, Time};
 use microsim_core::{Finding, FindingKind};
 
 use crate::Shared;
 use crate::bus::{Modelled, Refused};
+use crate::pads::INTERFACES;
 use crate::pll::{Pll, Register};
 use crate::pmc::{PDEN_FRO32K, PDEN_PLL0, PDEN_PLL0_SSCG, PDEN_PLL1, PDRUNCFG0_RESET};
 
@@ -39,8 +48,15 @@ const MAINCLKSELA: u32 = 0x280;
 const MAINCLKSELB: u32 = 0x284;
 const PLL0CLKSEL: u32 = 0x290;
 const PLL1CLKSEL: u32 = 0x294;
+/// The first of eight.
+const FCCLKSEL: u32 = 0x2B0;
+const HSLSPICLKSEL: u32 = 0x2D0;
 const TRACECLKDIV: u32 = 0x308;
+/// The first of eight.
+const FLEXFRGCTRL: u32 = 0x320;
 const AHBCLKDIV: u32 = 0x380;
+const FROHFDIV: u32 = 0x388;
+const PLL0CLKDIV: u32 = 0x3C4;
 const FMCCR: u32 = 0x400;
 const PLL1CTRL: u32 = 0x560;
 const PLL1STAT: u32 = 0x564;
@@ -55,8 +71,20 @@ const PLL0SSCG0: u32 = 0x590;
 const PLL0SSCG1: u32 = 0x594;
 const CLOCK_CTRL: u32 = 0xA18;
 
-/// SEL of a clock source select register.
+/// SEL of a clock source select register, and its value for no clock.
 const SEL: u32 = 7;
+const NO_CLOCK: u32 = 7;
+/// SEL of FCCLKSEL for the clock on the pin MCLK.
+const MCLK: u32 = 5;
+/// The number of the high-speed SPI, whose clock has no fractional divider,
+/// among the Flexcomm interfaces.
+const HS_SPI: usize = INTERFACES - 1;
+/// FLEXFRGnCTRL (table 94): DIV, of which 0xFF gives a denominator of 256 and
+/// "all other values are not supported", and MULT.
+const FRG_DIV: u32 = 0xFF;
+const FRG_MULT_AT: u32 = 8;
+/// "The FRG maximum allowed output frequency is 100 MHz" (section 4.5.49).
+const FRG_MAX_HZ: u64 = 100_000_000;
 /// A divider (table 102): DIV, which divides by one more, RESET, HALT and
 /// REQFLAG, which only reads.
 const DIV: u32 = 0xFF;
@@ -115,8 +143,27 @@ pub(crate) const SYSCON_REGISTERS: &[Modelled] = &[
     Modelled { name: "MAINCLKSELB", offset: MAINCLKSELB, reset: Some(0) },
     Modelled { name: "PLL0CLKSEL", offset: PLL0CLKSEL, reset: Some(7) },
     Modelled { name: "PLL1CLKSEL", offset: PLL1CLKSEL, reset: Some(7) },
+    Modelled { name: "FCCLKSEL0", offset: FCCLKSEL, reset: Some(NO_CLOCK) },
+    Modelled { name: "FCCLKSEL1", offset: FCCLKSEL + 0x04, reset: Some(NO_CLOCK) },
+    Modelled { name: "FCCLKSEL2", offset: FCCLKSEL + 0x08, reset: Some(NO_CLOCK) },
+    Modelled { name: "FCCLKSEL3", offset: FCCLKSEL + 0x0C, reset: Some(NO_CLOCK) },
+    Modelled { name: "FCCLKSEL4", offset: FCCLKSEL + 0x10, reset: Some(NO_CLOCK) },
+    Modelled { name: "FCCLKSEL5", offset: FCCLKSEL + 0x14, reset: Some(NO_CLOCK) },
+    Modelled { name: "FCCLKSEL6", offset: FCCLKSEL + 0x18, reset: Some(NO_CLOCK) },
+    Modelled { name: "FCCLKSEL7", offset: FCCLKSEL + 0x1C, reset: Some(NO_CLOCK) },
+    Modelled { name: "HSLSPICLKSEL", offset: HSLSPICLKSEL, reset: Some(NO_CLOCK) },
+    Modelled { name: "FLEXFRG0CTRL", offset: FLEXFRGCTRL, reset: Some(FRG_DIV) },
+    Modelled { name: "FLEXFRG1CTRL", offset: FLEXFRGCTRL + 0x04, reset: Some(FRG_DIV) },
+    Modelled { name: "FLEXFRG2CTRL", offset: FLEXFRGCTRL + 0x08, reset: Some(FRG_DIV) },
+    Modelled { name: "FLEXFRG3CTRL", offset: FLEXFRGCTRL + 0x0C, reset: Some(FRG_DIV) },
+    Modelled { name: "FLEXFRG4CTRL", offset: FLEXFRGCTRL + 0x10, reset: Some(FRG_DIV) },
+    Modelled { name: "FLEXFRG5CTRL", offset: FLEXFRGCTRL + 0x14, reset: Some(FRG_DIV) },
+    Modelled { name: "FLEXFRG6CTRL", offset: FLEXFRGCTRL + 0x18, reset: Some(FRG_DIV) },
+    Modelled { name: "FLEXFRG7CTRL", offset: FLEXFRGCTRL + 0x1C, reset: Some(FRG_DIV) },
     Modelled { name: "TRACECLKDIV", offset: TRACECLKDIV, reset: Some(DIV_HALT) },
     Modelled { name: "AHBCLKDIV", offset: AHBCLKDIV, reset: Some(0) },
+    Modelled { name: "FROHFDIV", offset: FROHFDIV, reset: Some(DIV_HALT) },
+    Modelled { name: "PLL0CLKDIV", offset: PLL0CLKDIV, reset: Some(DIV_HALT) },
     Modelled { name: "FMCCR", offset: FMCCR, reset: Some(FMCCR_RESET) },
     Modelled { name: "PLL1CTRL", offset: PLL1CTRL, reset: Some(0) },
     Modelled { name: "PLL1STAT", offset: PLL1STAT, reset: Some(0) },
@@ -196,6 +243,12 @@ pub(crate) struct Tree {
     /// NXP's start-up code writes to it.
     trace_div: u32,
     ahb_div: u32,
+    fro_hf_div: u32,
+    pll0_div: u32,
+    /// FCCLKSEL0 to 7 and HSLSPICLKSEL.
+    flexcomm: [u32; INTERFACES],
+    /// FLEXFRG0CTRL to FLEXFRG7CTRL.
+    fractions: [u32; HS_SPI],
     fmccr: u32,
     clock_ctrl: u32,
     fro192m_ctrl: u32,
@@ -223,6 +276,10 @@ impl Tree {
             main_b: 0,
             trace_div: DIV_HALT,
             ahb_div: 0,
+            fro_hf_div: DIV_HALT,
+            pll0_div: DIV_HALT,
+            flexcomm: [NO_CLOCK; INTERFACES],
+            fractions: [FRG_DIV; HS_SPI],
             fmccr: FMCCR_RESET,
             clock_ctrl: 0,
             fro192m_ctrl: FRO192M_CTRL_RESET,
@@ -249,9 +306,15 @@ impl Tree {
             MAINCLKSELB => self.main_b,
             TRACECLKDIV => self.trace_div,
             AHBCLKDIV => self.ahb_div,
+            FROHFDIV => self.fro_hf_div,
+            PLL0CLKDIV => self.pll0_div,
             FMCCR => self.fmccr,
             CLOCK_CTRL => self.clock_ctrl,
-            _ => return None,
+            _ => match (word(offset, FCCLKSEL), word(offset, FLEXFRGCTRL)) {
+                (Some(interface), _) if interface < INTERFACES => self.flexcomm[interface],
+                (_, Some(interface)) if interface < HS_SPI => self.fractions[interface],
+                _ => return None,
+            },
         })
     }
 
@@ -267,9 +330,25 @@ impl Tree {
             MAINCLKSELB => (&mut self.main_b, SEL),
             TRACECLKDIV => (&mut self.trace_div, DIV | DIV_RESET | DIV_HALT),
             AHBCLKDIV => (&mut self.ahb_div, DIV | DIV_RESET | DIV_HALT),
+            FROHFDIV => (&mut self.fro_hf_div, DIV | DIV_RESET | DIV_HALT),
+            PLL0CLKDIV => (&mut self.pll0_div, DIV | DIV_RESET | DIV_HALT),
             FMCCR => (&mut self.fmccr, FMCCR_BITS),
             CLOCK_CTRL => (&mut self.clock_ctrl, CLOCK_CTRL_BITS),
-            _ => return None,
+            _ => match (word(offset, FCCLKSEL), word(offset, FLEXFRGCTRL)) {
+                (Some(interface), _) if interface < INTERFACES => {
+                    if interface != HS_SPI && value == MCLK {
+                        return Some(Err("a function clock from the pin MCLK"));
+                    }
+                    (&mut self.flexcomm[interface], SEL)
+                }
+                (_, Some(interface)) if interface < HS_SPI => {
+                    if value & DIV != FRG_DIV {
+                        return Some(Err("a DIV of FLEXFRGnCTRL other than 0xFF"));
+                    }
+                    (&mut self.fractions[interface], FRG_DIV | 0xFF << FRG_MULT_AT)
+                }
+                _ => return None,
+            },
         };
         *register = value;
         Some(if value & !bits == 0 { Ok(self) } else { Err(RESERVED) })
@@ -398,6 +477,59 @@ impl Tree {
         Ok(main.derived(main.nominal_hz / u64::from(self.ahb_div + 1)))
     }
 
+    /// The function clock of the Flexcomm interface `interface`, and the time
+    /// from which it runs, now or once its source is ready. None if it has
+    /// none.
+    pub fn flexcomm(&self, interface: usize, now: Time) -> Option<(Rate, Time)> {
+        use Source::*;
+        let (source, divider) = match self.flexcomm[interface] {
+            0 => (self.main_source().ok()?, 0),
+            1 => (Pll0, self.pll0_div),
+            2 => (Fro12m, 0),
+            3 => (FroHf, self.fro_hf_div),
+            4 => (Fro1m, 0),
+            6 => (Osc32k, 0),
+            _ => return None,
+        };
+        if divider & (DIV_RESET | DIV_HALT) != 0 {
+            return None;
+        }
+        let ready_at = match source {
+            Pll0 => self.pll0.ready_at(),
+            Pll1 => self.pll1.ready_at(),
+            ClkIn => self.main_crystal.map(|crystal| crystal.ready_at),
+            Osc32k if self.on_slow_crystal => self.slow_crystal.map(|crystal| crystal.ready_at),
+            _ => None,
+        };
+        let from = ready_at.map_or(now, |ready_at| ready_at.max(now));
+        let rate = self.rate(source, from).ok()?;
+        let divided = rate.nominal_hz / u64::from((divider & DIV) + 1);
+        let mult = self.fractions.get(interface).map_or(0, |fraction| fraction >> FRG_MULT_AT);
+        Some((rate.derived(divided * 256 / (256 + u64::from(mult))), from))
+    }
+
+    /// Have the function clocks of the Flexcomm interfaces, which were those of
+    /// `old`, run as this says.
+    fn flexcomms_set(&self, old: &Tree, cx: &mut BusCx) {
+        let now = cx.time();
+        let domains = cx.shared::<Shared>().function_clocks;
+        for (interface, domain) in domains.into_iter().enumerate() {
+            let (before, after) = (old.flexcomm(interface, now), self.flexcomm(interface, now));
+            if before == after {
+                continue;
+            }
+            let Some((rate, from)) = after else {
+                cx.oscillator_stop(domain);
+                continue;
+            };
+            if rate.nominal_hz > FRG_MAX_HZ {
+                speed_report(cx, "a function clock of a Flexcomm interface above 100 MHz");
+            }
+            let first = from + Time::from_ps(1_000_000_000_000 / rate.hz);
+            cx.oscillator_switch(domain, OscillatorSource::Own { hz: rate.hz, first });
+        }
+    }
+
     /// Whether the flash is read ahead, by FMCCR.
     pub fn prefetches(&self) -> bool {
         self.fmccr & PREFEN != 0
@@ -433,6 +565,7 @@ impl Tree {
         if self.dcdc_mv < dcdc_mv_needed(system.nominal_hz) && (faster || lower) {
             speed_report(cx, "a system clock too fast for the voltage of the DC-DC converter");
         }
+        self.flexcomms_set(&old, cx);
         cx.shared_mut::<Shared>().clocks = self;
         if before.0 != Ok(system) {
             cx.frequency_set(cx.cycle, system);
@@ -452,6 +585,11 @@ fn dcdc_mv_needed(hz: u64) -> u32 {
     } else {
         1050
     }
+}
+
+/// The number of the register at `offset` among those from `first` on.
+fn word(offset: u32, first: u32) -> Option<usize> {
+    offset.checked_sub(first).map(|offset| offset as usize / 4)
 }
 
 /// The PLL whose register is at `offset` of SYSCON, and which that is.
