@@ -12,21 +12,11 @@ use microsim_core::peripheral::{Allowed, Block, BusCx, MemoryRequest, Partition,
 
 use super::options::Options;
 use super::{PAGE, reg};
+use crate::gtzc::Verdict;
 
 /// FLASH_PRIVCFGR, section 7.9.32.
 pub const SPRIV: u32 = 1 << 0;
 pub const NSPRIV: u32 = 1 << 1;
-
-/// What becomes of an access.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Verdict {
-    /// It is made.
-    Open,
-    /// It reads 0 or changes nothing.
-    Denied,
-    /// The same, and it is an illegal access, of which the GTZC hears.
-    Illegal,
-}
 
 /// The registers of the protection, and what they come to with the option
 /// bytes.

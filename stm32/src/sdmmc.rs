@@ -68,6 +68,7 @@ use microsim_core::sim::net::{Drive, DriverId, Electrical, NetId};
 use microsim_core::{Finding, PeripheralFault};
 
 use crate::gate::{Gate, Hold};
+use crate::gtzc::{self, Source};
 use crate::{
     Context, Description, Direction, ModelledRegister, Names, PeripheralDescription, Shared,
     input_signal, late,
@@ -302,6 +303,7 @@ pub fn add(description: &PeripheralDescription, _chip: &Description, cx: &mut Co
         base: description.base,
         names: Names::new(description),
         gate: cx.gate(name),
+        source: gtzc::securable(name).expect("the TZSC has an SDMMC"),
         told: Hold::Idle,
         irq,
         pins,
@@ -396,6 +398,8 @@ pub struct Regs {
     base: u32,
     names: Names,
     gate: Gate,
+    /// Its place in the GTZC.
+    source: Source,
     /// What the gate was last told.
     told: Hold,
     irq: u32,

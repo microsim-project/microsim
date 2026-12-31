@@ -3,13 +3,12 @@
 //! RM is RM0456 rev 7.
 
 use microsim_asm::thumb_asm;
-use microsim_core::peripheral::Reset;
 use microsim_core::sim::Time;
 use microsim_loader::{EM_ARM, elf_parse};
 
 use super::*;
+use crate::CoreConfig;
 use crate::stm32u545::{Config, Standalone, device};
-use crate::{CoreConfig, flash};
 
 /// The program loops at `main`. The stubs after it load, store and set
 /// CONTROL.
@@ -29,55 +28,60 @@ const PROGRAM: &[u8] = thumb_asm!(
     "
 );
 /// Where the stubs are in the secure alias of the flash.
-const LOAD: u32 = 0x0C00_000C;
-const STORE: u32 = 0x0C00_0010;
-const CONTROL: u32 = 0x0C00_0014;
+pub const LOAD: u32 = 0x0C00_000C;
+pub const STORE: u32 = 0x0C00_0010;
+pub const CONTROL: u32 = 0x0C00_0014;
 /// What r2 holds before a load.
 const UNTOUCHED: u32 = 0xBAD0_BAD0;
 
-struct Bench {
-    mcu: Standalone,
+pub struct Bench {
+    pub mcu: Standalone,
+    pub has_trustzone: bool,
 }
 
 impl Bench {
-    fn of(config: Config) -> Bench {
+    pub fn of(config: Config) -> Bench {
+        let has_trustzone = is_on(device(), &config.options);
         let mut mcu = Standalone::new(config.skip_start_up()).unwrap();
         mcu.load(&elf_parse(PROGRAM, EM_ARM).unwrap()).unwrap();
-        Bench { mcu }
+        Bench { mcu, has_trustzone }
     }
 
     /// A chip with TrustZone on.
-    fn new() -> Bench {
+    pub fn new() -> Bench {
         Bench::of(with_trustzone())
     }
 
-    fn run(&mut self, pc: u32, r0: u32, r1: u32) -> Result<(), String> {
+    /// Run from `pc`, which is in the secure alias of the flash only with
+    /// TrustZone on.
+    pub fn run(&mut self, pc: u32, r0: u32, r1: u32) -> Result<(), String> {
+        let pc = if self.has_trustzone { pc } else { canonical(pc) };
         let cpu = &mut self.mcu.cpu;
         (cpu.pc, cpu.r[0], cpu.r[1], cpu.r[2]) = (pc, r0, r1, UNTOUCHED);
         let later = self.mcu.now() + Time::from_us(5);
         self.mcu.advance_to(later).map(|_| ()).map_err(|fault| fault.to_string())
     }
 
-    fn try_load(&mut self, addr: u32) -> Result<u32, String> {
+    pub fn try_load(&mut self, addr: u32) -> Result<u32, String> {
         self.run(LOAD, addr, 0).map(|()| self.mcu.cpu.r[2])
     }
 
-    fn try_store(&mut self, addr: u32, value: u32) -> Result<(), String> {
+    pub fn try_store(&mut self, addr: u32, value: u32) -> Result<(), String> {
         self.run(STORE, addr, value)
     }
 
     #[track_caller]
-    fn load(&mut self, addr: u32) -> u32 {
+    pub fn load(&mut self, addr: u32) -> u32 {
         self.try_load(addr).unwrap()
     }
 
     #[track_caller]
-    fn store(&mut self, addr: u32, value: u32) {
+    pub fn store(&mut self, addr: u32, value: u32) {
         self.try_store(addr, value).unwrap();
     }
 
     /// Have the SAU say that `first..=last` is Non-secure.
-    fn non_secure(&mut self, first: u32, last: u32) {
+    pub fn non_secure(&mut self, first: u32, last: u32) {
         self.store(0xE000_EDD8, 0);
         self.store(0xE000_EDDC, first);
         self.store(0xE000_EDE0, last & !0x1F | 1);
@@ -85,7 +89,7 @@ impl Bench {
     }
 
     /// Set RCC_AHB1ENR's BKPSRAMEN, RCC_AHB3ENR's PWREN and PWR_DBPR's DBP.
-    fn backup_sram_enable(&mut self) {
+    pub fn backup_sram_enable(&mut self) {
         for (offset, bit) in [(0x88, 28), (0x94, 2)] {
             let old = self.mcu.read(0x4602_0C00 + offset, Size::Word).unwrap();
             self.mcu.write(0x4602_0C00 + offset, Size::Word, old | 1 << bit).unwrap();
@@ -93,12 +97,20 @@ impl Bench {
         self.mcu.write(0x4602_0828, Size::Word, 1).unwrap();
     }
 
-    fn unprivileged(&mut self) {
+    pub fn unprivileged(&mut self) {
         self.run(CONTROL, 0, 1).unwrap();
+    }
+
+    /// Set RCC_AHB1ENR's GTZC1EN and RCC_AHB3ENR's GTZC2EN.
+    pub fn gtzc_enable(&mut self) {
+        for (offset, bit) in [(0x88, 24), (0x94, 12)] {
+            let old = self.mcu.read(0x4602_0C00 + offset, Size::Word).unwrap();
+            self.mcu.write(0x4602_0C00 + offset, Size::Word, old | 1 << bit).unwrap();
+        }
     }
 }
 
-fn with_trustzone() -> Config {
+pub fn with_trustzone() -> Config {
     Config::new(device()).option("TZEN", 1)
 }
 
@@ -296,6 +308,22 @@ fn a_trustzone_aware_peripheral_takes_trusted_accesses_alone() {
     }
 }
 
+/// RM section 13.3.19: "All GPIO registers can be read and written by
+/// privileged and unprivileged accesses". The others have nothing privileged
+/// after a reset.
+#[test]
+fn unprivileged_code_reaches_the_peripherals_with_trustzone_off() {
+    let mut b = Bench::of(Config::new(device()));
+    b.store(0x4602_0C94, 1 << 31 | 1 << 2);
+    b.store(0x4602_0C8C, 1 << 30 | 1);
+    b.unprivileged();
+    // GPIOA_ODR, RCC_CFGR1's MCOSEL and PWR_DBPR.
+    for (register, value) in [(0x4202_0014, 5), (0x4602_0C1C, 1 << 24), (0x4602_0828, 1)] {
+        b.store(register, value);
+        assert_eq!(b.load(register), value, "{register:#x}");
+    }
+}
+
 /// RM table 4: the TZSC says whether the registers of the ICACHE and DCACHE1
 /// are secure, which they are not after a reset.
 #[test]
@@ -335,85 +363,31 @@ fn the_registers_about_rights_fault_by_name() {
     }
 }
 
-/// What makes accesses of its own, or has a memory behind it, needs the GTZC.
+/// What makes accesses with rights of its own has no model.
 #[test]
-fn a_peripheral_that_needs_the_gtzc_faults_by_name() {
-    for (register, what) in [
-        (0x4002_0000, "a DMA with TrustZone on"),
-        (0x4602_5000, "a DMA with TrustZone on"),
-        (0x420C_8000, "SDMMC1 with TrustZone on"),
-        (0x420D_1400, "OCTOSPI1 with TrustZone on"),
-    ] {
+fn the_dmas_fault_by_name() {
+    for register in [0x4002_0000, 0x4602_5000] {
         for addr in [register, register + OFFSET] {
             let mut b = Bench::new();
+            let what = "a DMA with TrustZone on";
             assert!(b.try_load(addr).unwrap_err().contains(what), "{addr:#x}");
             assert!(b.try_store(addr, 0).unwrap_err().contains(what), "{addr:#x}");
         }
     }
 }
 
-/// RM section 5.4.6: after a reset the SRAMs, with the backup SRAM, are "secure
-/// and privileged by default". The GTZC, which can change that, has no model.
+/// Neither RM table 4 nor table 5 has the delay blocks.
 #[test]
-fn the_srams_take_trusted_accesses_alone() {
-    let what = "access to an SRAM, which the GTZC has to permit";
-    for addr in
-        [0x2000_0100, 0x2002_FFFC, 0x2003_0000, 0x2003_FFFC, 0x0A00_0100, 0x2800_0000, 0x4003_6400]
-    {
+fn a_delay_block_takes_trusted_accesses_alone() {
+    let what = "a delay block, of which no document says who may make it";
+    for register in [0x420C_F000, 0x420C_8400] {
+        let trusted = Bench::new().try_load(register + OFFSET).unwrap_err();
+        assert!(trusted.contains("clock disabled in RCC"), "{trusted}");
         let mut b = Bench::new();
-        b.backup_sram_enable();
-        b.store(addr, 5);
-        b.non_secure(0x0A00_0000, 0x4FFF_FFFF);
-        let secure = alias(addr).unwrap();
-        assert_eq!(b.load(secure), 5, "{secure:#x}");
-        let error = b.try_load(addr).unwrap_err();
-        assert!(error.contains(what), "{error}");
-        assert!(b.try_store(addr, 6).unwrap_err().contains(what));
-        assert_eq!(b.load(secure), 5);
+        b.non_secure(0x4000_0000, 0x4FFF_FFFF);
+        assert!(b.try_load(register).unwrap_err().contains(what), "{register:#x}");
+        let mut b = Bench::new();
         b.unprivileged();
-        assert!(b.try_load(secure).unwrap_err().contains(what), "{secure:#x}");
-        assert!(b.try_store(secure, 6).unwrap_err().contains(what));
+        assert!(b.try_load(register + OFFSET).unwrap_err().contains(what), "{register:#x}");
     }
-}
-
-/// The same goes for a fetch. SRAM4 is not on the C-bus (RM section 2.3.3).
-#[test]
-fn the_srams_run_trusted_code_alone() {
-    let mut b = Bench::new();
-    b.mcu.write(0x2000_0100, Size::Half, 0xE7FE).unwrap();
-    b.run(0x3000_0100, 0, 0).unwrap();
-    b.unprivileged();
-    let error = b.run(0x3000_0100, 0, 0).unwrap_err();
-    assert!(error.contains("a fetch from memory that refuses code"), "{error}");
-    let error = Bench::new().try_load(0x1200_0000).unwrap_err();
-    assert!(error.contains("0x12000000"), "{error}");
-}
-
-/// With its ECC on, SRAM2 is a model of its own, which takes the same accesses.
-#[test]
-fn sram2_with_ecc_takes_trusted_accesses_alone() {
-    let mut b = Bench::of(with_trustzone().option("SRAM2_ECC", 0));
-    for addr in [0x3003_0000, 0x0E03_0000] {
-        b.store(addr, 5);
-        assert_eq!([b.load(addr), b.load(canonical(addr))], [5; 2]);
-    }
-    b.non_secure(0x0A00_0000, 0x2FFF_FFFF);
-    assert_eq!(b.load(0x3003_0000), 5);
-    for addr in [0x2003_0000, 0x0A03_0000] {
-        assert!(b.try_load(addr).is_err(), "{addr:#x}");
-        assert!(b.try_store(addr, 0).is_err(), "{addr:#x}");
-    }
-    b.unprivileged();
-    assert!(b.try_load(0x3003_0000).is_err());
-}
-
-/// The rules hold after a reset too.
-#[test]
-fn a_reset_leaves_the_srams_secure() {
-    let mut b = Bench::new();
-    b.mcu.reset(Reset::Software).unwrap();
-    b.mcu.advance_to(b.mcu.now() + Time::from_ms(2)).unwrap();
-    b.non_secure(0x2000_0000, 0x2FFF_FFFF);
-    assert!(b.try_load(0x2000_0100).is_err());
-    assert_eq!(b.mcu.read(0x5002_2000 + flash::u5::reg::SECCR, Size::Word), Ok(1 << 31));
 }

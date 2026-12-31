@@ -83,6 +83,57 @@ fn the_idma_fetches_what_the_card_receives() {
     b.clean();
 }
 
+/// GTZC1_TZSC's SECCFGR3 and PRIVCFGR3, GTZC1_MPCBB1's SECCFGR0 and PRIVCFGR0,
+/// and SDMMC1's bit in the first two (sections 5.6.4, 5.6.7, 5.8.4 and 5.8.5).
+const SECCFGR3: u32 = 0x4003_2418;
+const PRIVCFGR3: u32 = 0x4003_2428;
+const BLOCKS_SECURE: u32 = 0x4003_2D00;
+const BLOCKS_PRIVILEGED: u32 = 0x4003_2E00;
+const SDMMC1_BIT: u32 = 1 << 17;
+/// Another super-block than that of [`READER`]'s mailbox.
+const PROTECTED: u32 = 0x2000_8000;
+
+/// Section 3.5.4: an SDMMC that the GTZC makes secure "automatically issues
+/// secure transactions", and one that it makes privileged privileged ones.
+/// Section 5.4.2: an illegal write is ignored, and a read gives 0.
+#[test]
+fn the_idma_has_the_rights_of_its_sdmmc() {
+    // Whether TrustZone is on, SECCFGR3 and PRIVCFGR3, whether the blocks are
+    // secure and privileged, and whether the IDMA reaches them.
+    for (trustzone, sec, privileged, blocks, reaches) in [
+        (0, 0, 0, [0, 0], true),
+        (0, 0, 0, [0, u32::MAX], false),
+        (0, 0, SDMMC1_BIT, [0, u32::MAX], true),
+        (1, 0, SDMMC1_BIT, [0, u32::MAX], true),
+        (1, 0, SDMMC1_BIT, [u32::MAX, u32::MAX], false),
+        (1, SDMMC1_BIT, 0, [u32::MAX, u32::MAX], false),
+        (1, SDMMC1_BIT, 0, [u32::MAX, 0], true),
+        (1, SDMMC1_BIT, SDMMC1_BIT, [u32::MAX, u32::MAX], true),
+    ] {
+        let alias = if trustzone == 1 { 0x1000_0000 } else { 0 };
+        for address in [PROTECTED, PROTECTED + alias] {
+            let mut b = bench_of(chip_with(READER, trustzone), WIDE_4);
+            // GTZC1EN.
+            b.or(0x4602_0C88, 1 << 24);
+            b.poke(SECCFGR3, sec).poke(PRIVCFGR3, privileged);
+            b.poke(BLOCKS_SECURE + 8, blocks[0]).poke(BLOCKS_PRIVILEGED + 8, blocks[1]);
+            let bytes = counted(32);
+            b.idma(address).transfer(32, 5 << 4 | DTDIR);
+            b.command(READ, short(17, 0).with(block_of(&bytes, 4, 6)));
+            assert_eq!(b.until(ENDS) & ENDS, DATAEND);
+            let expected = if reaches { bytes.clone() } else { vec![0; 32] };
+            assert_eq!(b.memory(PROTECTED, 32), expected);
+
+            b.memory_fill(PROTECTED, &bytes);
+            b.set(reg::ICR, STATIC);
+            b.card().block = 32;
+            b.idma(address).transfer(32, 5 << 4).command(WRITE, short(24, 0));
+            assert_eq!(b.until(ENDS) & ENDS, DATAEND);
+            assert_eq!(b.card().received, [expected]);
+        }
+    }
+}
+
 /// "Data are stored in burst in to memory whenever the FIFO contains the number
 /// of burst transfers", which is eight words.
 #[test]
@@ -160,9 +211,10 @@ fn a_failed_reception_is_stored_too() {
 /// memories, and not to a peripheral. "When reading or writing a reserved
 /// address space", an error stops the IDMA, and IDMATE "is set at the same time
 /// as the SDMMC transfer error flag".
+/// The last is the secure alias of SRAM1, with TrustZone off.
 #[test]
 fn an_address_without_memory_is_a_transfer_error() {
-    for address in [0x2800_0000, 0x4002_4000, 0x2004_0000] {
+    for address in [0x2800_0000, 0x4002_4000, 0x2004_0000, SRAM + 0x1000_0000] {
         let mut b = bench();
         b.idma(address).transfer(4, 2 << 4).command(WRITE, short(24, 0));
         assert_eq!(b.ended(), TXUNDERR | IDMATE | CMDREND | DPSMACT, "{address:#x}");

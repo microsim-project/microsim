@@ -15,7 +15,7 @@ use crate::memory_map::{MemoryMap, Unmodelled};
 use crate::{
     Constructor, Context, Description, Direction, Error, Family, Model, ModelledRegister,
     PeripheralDescription, adc, aes, backup_sram, comp, cordic, crc, crs, dac, dbg, dcache, dlyb,
-    dma, exti, fdcan, flash, fmac, gate, gpio, hash, hsi, i2c, icache, iwdg, lpgpio, lptim,
+    dma, exti, fdcan, flash, fmac, gate, gpio, gtzc, hash, hsi, i2c, icache, iwdg, lpgpio, lptim,
     octospi, opamp, otfdec, pka, pwr, ramcfg, rcc, reset, rng, rtc, saes, sdmmc, signature, spi,
     syscfg, tamp, timer, usart, usb, vrefbuf, wwdg,
 };
@@ -138,6 +138,12 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
         "fdcan" => (fdcan::add, fdcan::REGISTERS),
         "fmac" => (fmac::add, fmac::REGISTERS),
         "gpio" => (gpio::add, gpio::REGISTERS),
+        "gtzc1_mpcbb" => (gtzc::mpcbb::add, gtzc::mpcbb::REGISTERS_1),
+        "gtzc1_tzic" => (gtzc::tzic::add, gtzc::tzic::REGISTERS_1),
+        "gtzc1_tzsc" => (gtzc::tzsc::add, gtzc::tzsc::REGISTERS_1),
+        "gtzc2_mpcbb4" => (gtzc::mpcbb::add, gtzc::mpcbb::REGISTERS_2),
+        "gtzc2_tzic" => (gtzc::tzic::add, gtzc::tzic::REGISTERS_2),
+        "gtzc2_tzsc" => (gtzc::tzsc::add, gtzc::tzsc::REGISTERS_2),
         "lpdma" => (dma::u5::add, dma::u5::LPDMA_REGISTERS),
         "lpgpio" => (lpgpio::add, lpgpio::REGISTERS),
         "lptim" => (lptim::u5::add, lptim::u5::REGISTERS),
@@ -403,6 +409,8 @@ pub struct State {
     /// What keeps the U5's SRAMs from being reached, and their ECC: what
     /// RAMCFG, TAMP and the memories tell each other.
     pub srams: ramcfg::access::State,
+    /// Who reaches the peripherals and the memories: see [`gtzc`].
+    pub gtzc: gtzc::State,
 }
 
 impl State {
@@ -425,6 +433,7 @@ impl State {
             booster: pwr::u5::Booster::default(),
             srams_wait: false,
             srams: ramcfg::access::State::default(),
+            gtzc: gtzc::State::default(),
             hsi48_trim: crs::HSI48_TRIM_RESET,
         }
     }

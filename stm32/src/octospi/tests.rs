@@ -132,8 +132,16 @@ pub fn chip(elf: &[u8]) -> Standalone {
 
 /// The same of `device`.
 fn chip_of(device: &'static Description, elf: &[u8]) -> Standalone {
-    let config = Config::new(device).params(Param::Typical).skip_start_up();
-    let mut mcu = Standalone::new(config).unwrap();
+    built(Config::new(device), elf)
+}
+
+/// The chip with its option TZEN at `tzen`.
+pub fn chip_with(elf: &[u8], tzen: u32) -> Standalone {
+    built(Config::new(device()).option("TZEN", tzen), elf)
+}
+
+fn built(config: Config, elf: &[u8]) -> Standalone {
+    let mut mcu = Standalone::new(config.params(Param::Typical).skip_start_up()).unwrap();
     mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
     mcu
 }

@@ -89,6 +89,8 @@ mod factory;
 mod flash;
 mod front;
 #[cfg(feature = "stm32u5")]
+pub mod gtzc;
+#[cfg(feature = "stm32u5")]
 mod icache;
 #[cfg(feature = "stm32u5")]
 mod late;
@@ -2948,6 +2950,11 @@ fn describe<K>(
 /// Add the peripherals of `chip`, with their secure aliases while TrustZone is
 /// on.
 fn peripherals_add(chip: &Description, cx: &mut Context) {
+    // Only a U5 has a backup SRAM, and a GTZC.
+    #[cfg(feature = "stm32u5")]
+    if chip.backup_sram.is_some() {
+        cx.shared.u5.gtzc = gtzc::State::new(chip, cx.trustzone);
+    }
     for peripheral in &chip.peripherals {
         match model(chip.family, &peripheral.kind) {
             Some(model) => add(peripheral, &model, chip, cx),
@@ -2955,12 +2962,12 @@ fn peripherals_add(chip: &Description, cx: &mut Context) {
         }
         sources_place(peripheral, cx.builder);
         #[cfg(feature = "stm32u5")]
-        if cx.trustzone {
+        if chip.backup_sram.is_some() {
             trustzone::firewall_add(peripheral, cx);
         }
     }
     #[cfg(feature = "stm32u5")]
-    if cx.trustzone {
+    if chip.backup_sram.is_some() {
         trustzone::srams_add(chip, cx);
     }
 }

@@ -2,21 +2,21 @@
 # section 5.7.
 #
 # The registers, their offsets and their reset values are taken by script from
-# the manual, and unchecked until a model uses them.
+# the manual, and checked against it.
 
 # RM0456 rev 7 table 186.
 interrupts = ["GTZC"]
 
 [register]
-IER1 = { offset = 0x00, reset = 0x0000_0000 }
-IER2 = { offset = 0x04, reset = 0x0000_0000 }
-IER3 = { offset = 0x08, reset = 0x0000_0000 }
-IER4 = { offset = 0x0C, reset = 0x0000_0000 }
-SR1 = { offset = 0x10, reset = 0x0000_0000 }
-SR2 = { offset = 0x14, reset = 0x0000_0000 }
-SR3 = { offset = 0x18, reset = 0x0000_0000 }
-SR4 = { offset = 0x1C, reset = 0x0000_0000 }
-FCR1 = { offset = 0x20, reset = 0x0000_0000 }
-FCR2 = { offset = 0x24, reset = 0x0000_0000 }
-FCR3 = { offset = 0x28, reset = 0x0000_0000 }
-FCR4 = { offset = 0x2C, reset = 0x0000_0000 }
+IER1 = { offset = 0x00, reset = 0x0000_0000, checked = true }
+IER2 = { offset = 0x04, reset = 0x0000_0000, checked = true }
+IER3 = { offset = 0x08, reset = 0x0000_0000, checked = true }
+IER4 = { offset = 0x0C, reset = 0x0000_0000, checked = true }
+SR1 = { offset = 0x10, reset = 0x0000_0000, checked = true }
+SR2 = { offset = 0x14, reset = 0x0000_0000, checked = true }
+SR3 = { offset = 0x18, reset = 0x0000_0000, checked = true }
+SR4 = { offset = 0x1C, reset = 0x0000_0000, checked = true }
+FCR1 = { offset = 0x20, reset = 0x0000_0000, checked = true }
+FCR2 = { offset = 0x24, reset = 0x0000_0000, checked = true }
+FCR3 = { offset = 0x28, reset = 0x0000_0000, checked = true }
+FCR4 = { offset = 0x2C, reset = 0x0000_0000, checked = true }

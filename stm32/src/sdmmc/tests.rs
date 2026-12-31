@@ -13,7 +13,7 @@ use microsim_core::sim::net::Level;
 use microsim_core::sim::{TaskCx, Time};
 
 use super::*;
-use crate::octospi::tests::{READER, chip, what};
+use crate::octospi::tests::{READER, chip, chip_with, what};
 use crate::rcc::u5::tests::pass;
 use crate::stm32u545::Standalone;
 
@@ -242,7 +242,11 @@ struct Bench {
 
 /// The board as after a reset, with SDMMC1 clocked and on its pins.
 fn bare() -> Bench {
-    let mut mcu = chip(READER);
+    bare_of(chip(READER))
+}
+
+/// The same of the chip `mcu`.
+fn bare_of(mut mcu: Standalone) -> Bench {
     let pad = |pin| mcu.pad(pin).unwrap();
     let ck = pad("PC12");
     let cmd = pad("PD2");
@@ -281,7 +285,12 @@ fn bench() -> Bench {
 
 /// The same with `clkcr` in SDMMC_CLKCR, and the card on as many lines.
 fn bench_with(clkcr: u32) -> Bench {
-    let mut b = bare();
+    bench_of(chip(READER), clkcr)
+}
+
+/// The same of the chip `mcu`.
+fn bench_of(mcu: Standalone, clkcr: u32) -> Bench {
+    let mut b = bare_of(mcu);
     b.card().lines = match clkcr & WIDBUS {
         0 => 1,
         WIDE_4 => 4,

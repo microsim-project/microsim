@@ -15,8 +15,10 @@ use super::ecc::{self, Ecc};
 use crate::memory_map::{SRAM1_PAGE, SRAM2_PAGE_1};
 use crate::{Description, Shared};
 
-/// The indices of SRAM2 and the backup SRAM among RAMCFG's memories.
+/// The indices of the SRAMs and the backup SRAM among RAMCFG's memories.
+pub const SRAM1: usize = 0;
 pub const SRAM2: usize = 1;
+pub const SRAM4: usize = 3;
 pub const BACKUP: usize = 4;
 /// How many memories RAMCFG numbers, of which the STM32U545 has no third.
 pub const MEMORIES: usize = 5;
@@ -66,6 +68,22 @@ impl State {
     }
 }
 
+/// The base and the size of each region of each memory of `chip`.
+pub fn regions(chip: &Description) -> [Vec<(u32, u32)>; MEMORIES] {
+    let (sram1, size) = chip.ram;
+    let pages = (sram1..sram1 + size).step_by(SRAM1_PAGE as usize);
+    let pages = pages.map(|base| (base, SRAM1_PAGE.min(sram1 + size - base)));
+    let (sram2, size) = chip.sram2.expect("a U5 has SRAM2");
+    let page_1 = SRAM2_PAGE_1;
+    [
+        pages.collect(),
+        vec![(sram2, page_1), (sram2 + page_1, size - page_1)],
+        Vec::new(),
+        chip.sram4.into_iter().collect(),
+        chip.backup_sram.into_iter().collect(),
+    ]
+}
+
 /// Where the memories are.
 #[derive(Clone, Debug)]
 pub struct Banks {
@@ -76,20 +94,7 @@ pub struct Banks {
 impl Banks {
     /// The SRAMs of `chip`.
     pub fn new(chip: &Description) -> Banks {
-        let (sram1, size) = chip.ram;
-        let pages = (sram1..sram1 + size).step_by(SRAM1_PAGE as usize);
-        let pages = pages.map(|base| (base, SRAM1_PAGE.min(sram1 + size - base)));
-        let (sram2, size) = chip.sram2.expect("a U5 has SRAM2");
-        let page_1 = SRAM2_PAGE_1;
-        Banks {
-            regions: [
-                pages.collect(),
-                vec![(sram2, page_1), (sram2 + page_1, size - page_1)],
-                Vec::new(),
-                chip.sram4.into_iter().collect(),
-                chip.backup_sram.into_iter().collect(),
-            ],
-        }
+        Banks { regions: regions(chip) }
     }
 
     /// Erase `memory`, and keep it from being reached until the erase is over.

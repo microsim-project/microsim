@@ -1,0 +1,235 @@
+//! The block-based memory protection controllers: RM0456 rev 7 sections 5.8 and
+//! 5.11.
+//!
+//! GTZCy_MPCBBz_SECCFGRx and GTZCy_MPCBBz_PRIVCFGRx have a bit for each block
+//! of 512 bytes of an SRAM, with rules on who writes them as those of a TZSC.
+//! With TrustZone on, a reset sets them all.
+
+use microsim_core::PeripheralFault;
+use microsim_core::peripheral::{
+    BusCx, MemoryMapped, MemoryRequest, Partition, Peripheral, Reset, Size,
+};
+
+use super::{
+    BLOCK, RESERVED, Source, Sram, access_check, refused, source_of, trusted_passes, tzsc,
+};
+use crate::gate::Gate;
+use crate::ramcfg::access;
+use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared};
+
+const CR: u32 = 0x00;
+const CFGLOCKR1: u32 = 0x10;
+const SECCFGR0: u32 = 0x100;
+const PRIVCFGR0: u32 = 0x200;
+
+// GTZCy_MPCBBz_CR, section 5.8.1.
+const GLOCK: u32 = 1 << 0;
+const INVSECSTATE: u32 = 1 << 30;
+const SRWILADIS: u32 = 1 << 31;
+
+/// A register whose reset value goes by TZEN.
+const fn blocks(name: &'static str, offset: u32) -> ModelledRegister {
+    ModelledRegister { name, offset, reset: None }
+}
+
+/// The registers of MPCBB1. MPCBB2 has those of its first four super-blocks.
+pub const REGISTERS_1: &[ModelledRegister] = &[
+    tzsc::register("CR", CR),
+    tzsc::register("CFGLOCKR1", CFGLOCKR1),
+    blocks("SECCFGR0", SECCFGR0),
+    blocks("SECCFGR1", SECCFGR0 + 4),
+    blocks("SECCFGR2", SECCFGR0 + 8),
+    blocks("SECCFGR3", SECCFGR0 + 12),
+    blocks("SECCFGR4", SECCFGR0 + 16),
+    blocks("SECCFGR5", SECCFGR0 + 20),
+    blocks("SECCFGR6", SECCFGR0 + 24),
+    blocks("SECCFGR7", SECCFGR0 + 28),
+    blocks("SECCFGR8", SECCFGR0 + 32),
+    blocks("SECCFGR9", SECCFGR0 + 36),
+    blocks("SECCFGR10", SECCFGR0 + 40),
+    blocks("SECCFGR11", SECCFGR0 + 44),
+    blocks("PRIVCFGR0", PRIVCFGR0),
+    blocks("PRIVCFGR1", PRIVCFGR0 + 4),
+    blocks("PRIVCFGR2", PRIVCFGR0 + 8),
+    blocks("PRIVCFGR3", PRIVCFGR0 + 12),
+    blocks("PRIVCFGR4", PRIVCFGR0 + 16),
+    blocks("PRIVCFGR5", PRIVCFGR0 + 20),
+    blocks("PRIVCFGR6", PRIVCFGR0 + 24),
+    blocks("PRIVCFGR7", PRIVCFGR0 + 28),
+    blocks("PRIVCFGR8", PRIVCFGR0 + 32),
+    blocks("PRIVCFGR9", PRIVCFGR0 + 36),
+    blocks("PRIVCFGR10", PRIVCFGR0 + 40),
+    blocks("PRIVCFGR11", PRIVCFGR0 + 44),
+];
+
+pub const REGISTERS_2: &[ModelledRegister] = &[
+    tzsc::register("CR", CR),
+    tzsc::register("CFGLOCKR1", CFGLOCKR1),
+    blocks("SECCFGR0", SECCFGR0),
+    blocks("PRIVCFGR0", PRIVCFGR0),
+];
+
+/// The MPCBB of an SRAM.
+struct Mpcbb {
+    base: u32,
+    names: Names,
+    gate: Gate,
+    /// The place of its SRAM in [`super::State`].
+    sram: usize,
+    source: Source,
+    /// INVSECSTATE and GLOCK.
+    cr: u32,
+    /// CFGLOCKR1: a bit for each super-block.
+    locked: u32,
+    /// The base and the size of the regions of the SRAM, with the partition
+    /// that each has.
+    regions: Vec<((u32, u32), Option<Partition>)>,
+    is_told: bool,
+}
+
+pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    let (sram, memory) = match description.name.as_str() {
+        "GTZC1_MPCBB1" => (0, access::SRAM1),
+        "GTZC1_MPCBB2" => (1, access::SRAM2),
+        "GTZC2_MPCBB4" => (2, access::SRAM4),
+        name => panic!("{name} is no MPCBB that the model has"),
+    };
+    let regions = &access::regions(chip)[memory];
+    let mpcbb = Mpcbb {
+        base: description.base,
+        names: Names::new(description),
+        gate: cx.gate(&description.name),
+        sram,
+        source: source_of(&description.name),
+        cr: 0,
+        locked: 0,
+        regions: regions.iter().map(|&region| (region, None)).collect(),
+        is_told: false,
+    };
+    cx.add(description, mpcbb);
+}
+
+/// What a register of an MPCBB is.
+#[derive(Clone, Copy)]
+enum Register {
+    Control,
+    Lock,
+    /// SECCFGRx and PRIVCFGRx.
+    Secure(usize),
+    Privileged(usize),
+}
+
+impl Mpcbb {
+    fn find(&self, addr: u32, size: Size, cx: &mut BusCx) -> Result<Register, PeripheralFault> {
+        access_check(self.gate.is_on(cx), size)?;
+        let offset = addr - self.base;
+        let index = (offset % 0x100 / 4) as usize;
+        let has = index < self.super_blocks(cx);
+        match offset & !0xFF {
+            _ if offset == CR => Ok(Register::Control),
+            _ if offset == CFGLOCKR1 => Ok(Register::Lock),
+            SECCFGR0 if has => Ok(Register::Secure(index)),
+            PRIVCFGR0 if has => Ok(Register::Privileged(index)),
+            _ => Err(self.names.no_model(offset)),
+        }
+    }
+
+    fn super_blocks(&self, cx: &BusCx) -> usize {
+        cx.shared::<Shared>().u5.gtzc.srams[self.sram].secure.len()
+    }
+
+    /// Have the SRAM take the accesses that its blocks permit.
+    fn publish(&mut self, cx: &mut BusCx) {
+        self.is_told = true;
+        for ((base, size), told) in &mut self.regions {
+            let gtzc = &cx.shared::<Shared>().u5.gtzc;
+            let sram = &gtzc.srams[self.sram];
+            let rule = |addr| sram.rule(addr);
+            let partition = gtzc.partition((*base, *size), BLOCK, sram.is_lenient, rule);
+            if *told != partition {
+                told.clone_from(&partition);
+                cx.memory(MemoryRequest::Partition { addr: *base, partition });
+            }
+        }
+    }
+}
+
+impl MemoryMapped for Mpcbb {
+    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
+        let register = self.find(addr, size, cx)?;
+        let sram = &cx.shared::<Shared>().u5.gtzc.srams[self.sram];
+        let value = match register {
+            // "Any read is allowed."
+            Register::Secure(index) => return Ok(sram.secure[index]),
+            Register::Privileged(index) => return Ok(sram.privileged[index]),
+            Register::Control => self.cr | if sram.is_lenient { SRWILADIS } else { 0 },
+            Register::Lock => self.locked,
+        };
+        Ok(if trusted_passes(true, self.source, cx) { value } else { 0 })
+    }
+
+    fn write(
+        &mut self,
+        addr: u32,
+        size: Size,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
+        let register = self.find(addr, size, cx)?;
+        let rights = cx.rights();
+        let passes = match register {
+            Register::Privileged(_) => rights.privileged,
+            Register::Secure(_) => trusted_passes(false, self.source, cx),
+            Register::Control | Register::Lock => trusted_passes(true, self.source, cx),
+        };
+        if !passes {
+            return Ok(());
+        }
+        let super_blocks = self.super_blocks(cx);
+        let Sram { secure, privileged, is_lenient, .. } =
+            &mut cx.shared_mut::<Shared>().u5.gtzc.srams[self.sram];
+        match register {
+            Register::Control if value & !(GLOCK | INVSECSTATE | SRWILADIS) != 0 => {
+                return refused(RESERVED);
+            }
+            Register::Control if self.cr & GLOCK != 0 => {}
+            Register::Control => {
+                *is_lenient = value & SRWILADIS != 0;
+                self.cr = value & (GLOCK | INVSECSTATE);
+            }
+            Register::Lock if u64::from(value) >> super_blocks != 0 => return refused(RESERVED),
+            Register::Lock => self.locked |= value,
+            Register::Secure(index) | Register::Privileged(index)
+                if self.locked >> index & 1 != 0 => {}
+            Register::Secure(index) => {
+                let kept = if rights.privileged { 0 } else { privileged[index] };
+                secure[index] = secure[index] & kept | value & !kept;
+            }
+            Register::Privileged(index) => {
+                let kept = if rights.secure { 0 } else { secure[index] };
+                privileged[index] = privileged[index] & kept | value & !kept;
+            }
+        }
+        self.publish(cx);
+        Ok(())
+    }
+}
+
+impl Peripheral for Mpcbb {
+    fn poll(&mut self, cx: &mut BusCx) {
+        if !self.is_told {
+            self.publish(cx);
+        }
+    }
+
+    fn polled_when_shared_changes(&self) -> bool {
+        false
+    }
+
+    /// The chip puts back the state that the GTZCs share.
+    fn reset(&mut self, _: Reset, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        (self.cr, self.locked) = (0, 0);
+        self.publish(cx);
+        Ok(())
+    }
+}

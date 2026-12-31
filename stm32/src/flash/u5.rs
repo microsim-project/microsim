@@ -147,10 +147,11 @@ use microsim_core::sim::{Time, first};
 
 use self::areas::{Areas, BANKS, OTP, OTP_SIZE, OTP_START};
 use self::options::{Options, Refusal};
-use self::protection::{Protection, Verdict};
+use self::protection::Protection;
 use super::{KEYS, OPTION_KEYS};
 use crate::clocks::FlashLimits;
 use crate::gate::Gate;
+use crate::gtzc::{self, FLASH_MEMORY, FLASH_REGISTERS, Verdict};
 use crate::rcc::lanes;
 use crate::{
     Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, trustzone,
@@ -792,7 +793,7 @@ impl Regs {
         // effect and sets WRPERR.
         // TODO: measure on hardware whether it does without PG too, as here,
         // and what becomes of the words that were written before.
-        if self.verdict(addr, true, cx.rights()) != Verdict::Open {
+        if !gtzc::passes(self.verdict(addr, true, cx.rights()), FLASH_MEMORY, cx) {
             self.fail(by, WRPERR, cx);
             return Ok(());
         }
@@ -845,26 +846,25 @@ impl Regs {
         Ok(true)
     }
 
-    /// Why the erase of `pages` of the side `by`, where a bank stands for all
-    /// of its pages, does not start, if so: WRPERR.
-    fn is_erase_denied(&self, by: usize, pages: &[(usize, Option<u32>)], cx: &BusCx) -> bool {
+    /// Whether the erase of `pages` of the side `by`, where a bank stands for
+    /// all of its pages, does not start, which sets WRPERR: tables 68, 70, 73
+    /// and 74.
+    fn is_erase_denied(&self, by: usize, pages: &[(usize, Option<u32>)], cx: &mut BusCx) -> bool {
         // Whoever writes a register of a side, the operation is that side's.
         let rights = Rights { secure: by == SECURE, ..cx.rights() };
-        pages.iter().any(|&(bank, page)| {
-            let (protection, options) = (&self.protection, &self.options);
-            match page {
-                Some(page) => {
-                    protection.page(options, bank, page, rights) != Verdict::Open
-                        || options.is_protected(bank, page * PAGE)
-                }
-                // Section 7.6.1: "a software mass erase cannot be performed if
-                // one area is write-protected".
-                None => {
-                    protection.bank(options, bank, rights) != Verdict::Open
-                        || options.protected(bank) != 0
-                }
-            }
-        })
+        let (protection, options) = (&self.protection, &self.options);
+        let verdicts = pages.iter().map(|&(bank, page)| match page {
+            Some(page) => protection.page(options, bank, page, rights),
+            None => protection.bank(options, bank, rights),
+        });
+        let verdict = verdicts.max().unwrap_or(Verdict::Open);
+        // Section 7.6.1: "a software mass erase cannot be performed if one area
+        // is write-protected".
+        let is_protected = pages.iter().any(|&(bank, page)| match page {
+            Some(page) => options.is_protected(bank, page * PAGE),
+            None => options.protected(bank) != 0,
+        });
+        !gtzc::passes(verdict, FLASH_MEMORY, cx) || is_protected
     }
 
     /// STRT is set in the control register of the side `by`: start the erase
@@ -1142,11 +1142,11 @@ impl MemoryMapped for Regs {
         let is_memory = self.areas.at(addr) != 0;
         let offset = addr.wrapping_sub(self.base);
         // Tables 68, 72 and 73: a read that is not permitted gives 0.
-        let verdict = match is_memory {
-            true => self.verdict(addr, false, cx.rights()),
-            false => self.protection.register(offset & !3, cx.rights()),
+        let (verdict, source) = match is_memory {
+            true => (self.verdict(addr, false, cx.rights()), FLASH_MEMORY),
+            false => (self.protection.register(offset & !3, cx.rights()), FLASH_REGISTERS),
         };
-        if verdict != Verdict::Open {
+        if !gtzc::passes(verdict, source, cx) {
             self.gate_check(cx)?;
             return Ok(0);
         }
@@ -1192,7 +1192,8 @@ impl MemoryMapped for Regs {
         }
         self.gate_check(cx)?;
         let offset = addr - self.base;
-        if self.protection.register(offset & !3, cx.rights()) != Verdict::Open {
+        let verdict = self.protection.register(offset & !3, cx.rights());
+        if !gtzc::passes(verdict, FLASH_REGISTERS, cx) {
             return Ok(());
         }
         let access = Waiting { by: self.side(cx), addr, size, writes: true };

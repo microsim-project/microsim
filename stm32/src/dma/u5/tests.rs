@@ -304,6 +304,34 @@ fn a_memory_to_memory_channel_copies_the_block_and_is_disabled() {
     assert_eq!((dma.get(0, reg::SAR), dma.get(0, reg::DAR)), (SOURCE + 24, DESTINATION + 24));
 }
 
+/// A channel is unprivileged, as PRIVx is clear.
+///
+/// RM0456 rev 7 table 16, for an "Unprivileged DMA channel" and a privileged
+/// source or destination: "the transfer completes but the corresponding writes
+/// are ignored, and reads return zeros."
+#[test]
+fn a_channel_reads_0_from_privileged_memory_and_leaves_it_alone() {
+    let block: Vec<u8> = (1..=24).collect();
+    let copy = |protected: Option<u32>, expected: &[u8]| {
+        let mut b = Bench::new();
+        b.or(RCC + AHB1ENR, 1 << 24);
+        b.fill(SOURCE, &block).fill(DESTINATION, &[7; 24]);
+        if let Some(address) = protected {
+            // GTZC1_MPCBB1_PRIVCFGR0 (section 5.8.5).
+            b.set(0x4003_2E00, 1 << ((address - 0x2000_0000) / 512));
+        }
+        b.at(E);
+        b.gpdma().as_(0, WORDS, SWREQ).point(0, SOURCE, DESTINATION, 24).enable(0);
+        b.at(E + 100);
+        assert_eq!(b.gpdma().get(0, reg::SR), TCF | HTF | IDLEF);
+        assert_eq!(b.bytes(DESTINATION, 24), expected);
+    };
+    assert_ne!(SOURCE / 512, DESTINATION / 512);
+    copy(None, &block);
+    copy(Some(SOURCE), &[0; 24]);
+    copy(Some(DESTINATION), &[7; 24]);
+}
+
 /// Without SINC or DINC an address stays.
 ///
 /// RM0456 rev 7 section 17.8.10: "0: fixed burst".

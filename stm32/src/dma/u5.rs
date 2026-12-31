@@ -83,7 +83,7 @@
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers, Wait};
-use microsim_core::peripheral::{BusCx, BusError, MemoryMapped, Size};
+use microsim_core::peripheral::{BusCx, BusError, MemoryMapped, Rights, Size};
 use microsim_core::sim::first;
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 
@@ -106,6 +106,10 @@ mod channel;
 
 use arbiter::{Arbiter, Want};
 use channel::{Channel, Conditioned, Linked, Phase, Side, Trigger, size_of};
+
+/// The rights of a channel's accesses with PRIVx clear, which are unprivileged
+/// (table 16). With TrustZone off, whether they are Secure makes no difference.
+const RIGHTS: Rights = Rights { secure: true, privileged: false };
 
 pub mod reg {
     pub const SECCFGR: u32 = 0x00;
@@ -573,8 +577,10 @@ async fn behaviour(cx: Cx<Regs>) {
             let Some(due) = due else { return };
             let Some(beat) = due else { continue };
             let answer = match beat.value {
-                None => cx.bus_read(beat.addr, beat.size).await,
-                Some(value) => cx.bus_write(beat.addr, beat.size, value).await.map(|()| 0),
+                None => cx.bus_read_as(RIGHTS, beat.addr, beat.size).await,
+                Some(value) => {
+                    cx.bus_write_as(RIGHTS, beat.addr, beat.size, value).await.map(|()| 0)
+                }
             };
             let taken = cx.access(|regs, bus| {
                 let taken = regs.accessed(port, &beat, answer, bus.cycle);

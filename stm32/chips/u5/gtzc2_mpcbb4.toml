@@ -2,10 +2,10 @@
 # RM0456 rev 7 section 5.11.
 #
 # The registers, their offsets and their reset values are taken by script from
-# the manual, and unchecked until a model uses them.
+# the manual, and checked against it.
 
 [register]
-CR = { offset = 0x00, reset = 0x0000_0000 }
-CFGLOCKR1 = { offset = 0x10, reset = 0x0000_0000 }
-SECCFGR0 = { offset = 0x100, reset = 0xFFFF_FFFF }
-PRIVCFGR0 = { offset = 0x200, reset = 0xFFFF_FFFF }
+CR = { offset = 0x00, reset = 0x0000_0000, checked = true }
+CFGLOCKR1 = { offset = 0x10, reset = 0x0000_0000, checked = true }
+SECCFGR0 = { offset = 0x100, reset = 0xFFFF_FFFF, checked = true }
+PRIVCFGR0 = { offset = 0x200, reset = 0xFFFF_FFFF, checked = true }

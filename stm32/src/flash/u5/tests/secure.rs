@@ -55,7 +55,11 @@ impl Bench {
         b
     }
 
+    /// It clocks GTZC1 too, which hears of illegal accesses: RCC_AHB1ENR's
+    /// GTZC1EN.
     fn sau_set(&mut self) {
+        let enabled = self.mcu.read(0x4602_0C88, Size::Word).unwrap();
+        self.mcu.write(0x4602_0C88, Size::Word, enabled | 1 << 24).unwrap();
         for (region, first, last) in [(0, FLASH, 0x0BFF_FFFF), (1, BASE, BASE + 0xFFF)] {
             self.store(0xE000_EDD8, region)
                 .store(0xE000_EDDC, first)
@@ -136,6 +140,63 @@ impl Bench {
 
 /// Where the stubs in the flash are for Secure code.
 const IN_SECURE_FLASH: u32 = IN_FLASH + ALIAS;
+
+impl Bench {
+    /// The flags FLASH and FLASH_REG of GTZC1_TZIC_SR4, RM section 5.7.8, which
+    /// this clears.
+    fn events(&mut self) -> [bool; 2] {
+        let flags = self.mcu.read(0x4003_281C, Size::Word).unwrap();
+        self.mcu.write(0x4003_282C, Size::Word, flags).unwrap();
+        assert_eq!(flags & !0b110, 0);
+        [flags & 0b100 != 0, flags & 0b010 != 0]
+    }
+}
+
+/// RM tables 68 and 70 to 72: an access of the other state is an illegal one,
+/// and the TZIC hears of it. A write or an erase that write protection or hide
+/// protection refuses is not.
+#[test]
+fn the_tzic_hears_of_an_access_of_the_other_state() {
+    let mut b = Bench::trustzone(hiding().option("WRP1A_PSTRT", 21).option("WRP1A_PEND", 21));
+    let nscr = |page: u32| PER | page << 3 | STRT;
+    let (memory, registers, none) = ([true, false], [false, true], [false; 2]);
+    b.both(PG);
+    let hears = |b: &mut Bench, expected, what: &str| {
+        assert_eq!(b.events(), expected, "{what}");
+        b.flags_clear();
+    };
+    b.load(CLOSED);
+    hears(&mut b, memory, "a Non-secure read of a secure page");
+    b.load(OPEN + ALIAS);
+    hears(&mut b, memory, "a Secure read of another page");
+    b.load(OPEN);
+    b.load(CLOSED + ALIAS);
+    hears(&mut b, none, "reads of their own pages");
+    b.store(CLOSED, 0);
+    hears(&mut b, memory, "a write");
+    b.load(BASE + reg::SECSR);
+    hears(&mut b, registers, "a read of a secure register");
+    b.store(BASE + reg::SECCR, 0);
+    hears(&mut b, registers, "a write to one");
+    b.load(BASE + reg::NSSR);
+    hears(&mut b, none, "a read of another register");
+    b.controls(0).store(BASE + reg::NSCR, nscr(8));
+    hears(&mut b, memory, "an erase of a secure page");
+    b.store(BASE + reg::NSCR, nscr(21));
+    assert_eq!(b.flags(), [WRPERR, 0]);
+    hears(&mut b, none, "an erase of a protected page");
+    b.store(SECURE_BASE + reg::SECCR, MER1 | STRT);
+    hears(&mut b, memory, "a mass erase of pages of both states");
+    b.store(SECURE_BASE + reg::SECHDPCR, 0b11).load(CLOSED + ALIAS);
+    b.store(SECURE_BASE + reg::SECCR, nscr(8));
+    assert_eq!(b.flags(), [0, WRPERR]);
+    hears(&mut b, none, "accesses to a hidden page");
+    // Unprivileged code is silent. The blocks of SRAM1 take it.
+    b.store(0x5003_2E00, 0);
+    b.store(BASE + reg::PRIVBB1R1, 1 << 20).unprivileged(IN_RAM);
+    b.load(OPEN);
+    hears(&mut b, none, "an unprivileged read of a privileged page");
+}
 
 // ---- pages ----
 

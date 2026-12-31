@@ -8,6 +8,7 @@ use microsim_core::peripheral::task::Cx;
 
 use super::bus::when;
 use super::{ABR, FIFO, FIFORST, IDMABNDT, IDMABTC, IDMALA, Regs, ULA, ULS, Work, undefined};
+use crate::{Shared, trustzone};
 
 /// "The IDMA is enabled by the IDMAEN bit and supports burst transfers of 8
 /// beats."
@@ -256,15 +257,23 @@ pub(super) async fn run(cx: &Cx<Regs>) {
     }
 }
 
+/// The address outside the secure aliases, which a chip with TrustZone on has.
+fn target_of(address: u32, cx: &Cx<Regs>) -> u32 {
+    let has_aliases = cx.access(|_, bus| bus.shared::<Shared>().u5.gtzc.has_trustzone());
+    if has_aliases { trustzone::canonical(address) } else { address }
+}
+
 /// Make an access. Returns what was read, or `None` for "a reserved address
 /// space".
 async fn access(cx: &Cx<Regs>, &Beat { address, size, value }: &Beat) -> Option<u32> {
-    if !TARGETS.iter().any(|target| target.contains(&address)) {
+    if !TARGETS.iter().any(|target| target.contains(&target_of(address, cx))) {
         return None;
     }
+    // Section 3.5.4: the GTZC gives them their rights.
+    let rights = cx.access(|regs, bus| bus.shared::<Shared>().u5.gtzc.master(regs.source));
     match value {
-        Some(value) => cx.bus_write(address, size, value).await.ok().map(|()| 0),
-        None => cx.bus_read(address, size).await.ok(),
+        Some(value) => cx.bus_write_as(rights, address, size, value).await.ok().map(|()| 0),
+        None => cx.bus_read_as(rights, address, size).await.ok(),
     }
 }
 

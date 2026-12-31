@@ -206,9 +206,15 @@ What changes for users of `microsim-stm32`.
   TrustZone on. The core starts in Secure state at SECBOOTADD0, the memories and
   peripherals have their secure aliases, and the flash has its secure pages, by
   watermark and by block, hide protection, BOOT_LOCK and the registers and the
-  interrupt of secure code. The GTZC has no model yet, so the SRAMs take Secure
-  and privileged accesses alone, as after a reset, and so do the peripherals
-  that are TrustZone-aware. The DMAs, SDMMC1 and OCTOSPI1 are a fault.
+  interrupt of secure code. The peripherals that are TrustZone-aware take Secure
+  and privileged accesses alone, and the DMAs are a fault.
+- STM32U545: the GTZC, with TrustZone on or off. Its TZSCs close peripherals,
+  the memory of OCTOSPI1 and the backup SRAM to Non-secure or unprivileged
+  accesses, its MPCBBs close blocks of the SRAMs, and its TZICs keep the illegal
+  accesses and raise their interrupt. SDMMC1's DMA has the rights of SDMMC1. An
+  illegal access while the TZIC has no clock is a fault.
+- STM32U545: the accesses of the DMAs are unprivileged, so memory that the GTZC
+  or the flash keeps for privileged code reads as 0 to them.
 - STM32U545: FLASH_PRIVBB1R1, FLASH_PRIVBB2R1 and FLASH_PRIVCFGR close pages and
   the flash's registers to unprivileged code, where they were a fault.
 - STM32U545: OPAMP1, the operational amplifier, as a follower, with its

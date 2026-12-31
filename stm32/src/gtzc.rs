@@ -1,0 +1,483 @@
+//! The global TrustZone controllers of the STM32U5: RM0456 rev 7 chapter 5.
+//!
+//! GTZC1 and GTZC2 say who reaches the peripherals and the memories, which the
+//! chip asks through [`State`]:
+//!
+//! - a TZSC ([`tzsc`]) makes each securable peripheral secure or privileged,
+//!   and has watermarks for the memory of OCTOSPI1 and the backup SRAM
+//! - an MPCBB ([`mpcbb`]) does the same for each block of 512 bytes of an SRAM
+//! - a TZIC ([`tzic`]) has a flag and an interrupt for each illegal access
+//!
+//! What is secure takes Secure accesses alone. An SRAM block or a part of a
+//! watermarked memory that is not secure takes Non-secure ones alone, unless
+//! SRWILADIS of the MPCBB lets Secure data accesses through. Any other access
+//! is illegal: it reads 0 or changes nothing, and the TZIC hears of it. The
+//! same becomes of an unprivileged access to what is privileged, but without a
+//! word to the TZIC (section 5.4.2). A fetch that an SRAM refuses stops the
+//! run.
+//!
+//! With TrustZone off, nothing is secure and what is privileged works the same
+//! (section 3.5.7). The TZIC and the watermarks then do nothing: section 5.4.6
+//! has the second "not accessible".
+//!
+//! # Not modelled
+//!
+//! A fault:
+//!
+//! - an illegal access while the TZIC has no clock. No document says whether
+//!   its flag is set
+//! - a halfword that the core may not read from the memory of OCTOSPI1. A fetch
+//!   looks the same to the model, and is a bus error on the chip
+//! - the registers of memories that the chip does not have, reserved bits, and
+//!   accesses to the registers narrower than a word
+//!
+//! INVSECSTATE of an MPCBB holds what is written and does nothing, as RCC has
+//! no secure registers in the model.
+// TODO: measure on hardware:
+//
+// - whether a write that a rule cuts to some of its bits is an illegal access,
+//   which it is not here
+// - whether SRLOCK of one sub-region locks the other, which it does not here
+// - whether a watermark register reads the length after its saturation, as here
+
+use std::ops::Range;
+
+use microsim_core::PeripheralFault;
+use microsim_core::peripheral::{Allowed, Block, BusCx, Partition, Rights, Signal, Size};
+
+use crate::{Description, Shared};
+
+pub mod mpcbb;
+pub mod tzic;
+pub mod tzsc;
+
+/// What becomes of an access.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Verdict {
+    /// It is made.
+    Open,
+    /// It reads 0 or changes nothing.
+    Denied,
+    /// The same, and it is an illegal access, of which the TZIC hears.
+    Illegal,
+}
+
+// ---- the sources ----
+
+/// What an illegal access was to: a bit of a register of a TZIC.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Source {
+    /// Which of IER1 to IER4 of GTZC1's TZIC, from 0, or IER1 or IER2 of
+    /// GTZC2's, from [`GTZC2`].
+    register: usize,
+    bit: u32,
+}
+
+/// The number of the first register of GTZC2's TZIC, after the four of GTZC1's.
+pub(crate) const GTZC2: usize = 4;
+/// The registers of both TZICs.
+const REGISTERS: usize = 6;
+
+const fn source(register: usize, bit: u32) -> Source {
+    Source { register, bit }
+}
+
+pub(crate) const FLASH_REGISTERS: Source = source(3, 1);
+pub(crate) const FLASH_MEMORY: Source = source(3, 2);
+const OCTOSPI1_MEMORY: Source = source(3, 16);
+const BACKUP_SRAM: Source = source(3, 18);
+const SRAM1: Source = source(3, 24);
+const SRAM2: Source = source(3, 26);
+const SRAM4: Source = source(5, 24);
+
+/// The sources, each with the peripheral that a chip has it with: sections
+/// 5.7.1 to 5.7.4, 5.10.1 and 5.10.2. A peripheral's registers come before the
+/// memory that is behind it. The registers 1 to 3 of GTZC1, and 1 of GTZC2,
+/// have the securable peripherals, in the order of the TZSC (sections 5.6.2 to
+/// 5.6.4 and 5.9.2).
+const SOURCES: &[(&str, Source)] = &[
+    ("TIM2", source(0, 0)),
+    ("TIM3", source(0, 1)),
+    ("TIM4", source(0, 2)),
+    ("TIM5", source(0, 3)),
+    ("TIM6", source(0, 4)),
+    ("TIM7", source(0, 5)),
+    ("WWDG", source(0, 6)),
+    ("IWDG", source(0, 7)),
+    ("SPI2", source(0, 8)),
+    ("USART3", source(0, 10)),
+    ("UART4", source(0, 11)),
+    ("UART5", source(0, 12)),
+    ("I2C1", source(0, 13)),
+    ("I2C2", source(0, 14)),
+    ("CRS", source(0, 15)),
+    ("I2C4", source(0, 16)),
+    ("LPTIM2", source(0, 17)),
+    ("FDCAN1", source(0, 18)),
+    ("TIM1", source(1, 0)),
+    ("SPI1", source(1, 1)),
+    ("TIM8", source(1, 2)),
+    ("USART1", source(1, 3)),
+    ("TIM15", source(1, 4)),
+    ("TIM16", source(1, 5)),
+    ("TIM17", source(1, 6)),
+    ("SAI1", source(1, 7)),
+    ("USB", source(1, 9)),
+    ("MDF1", source(2, 0)),
+    ("CORDIC", source(2, 1)),
+    ("FMAC", source(2, 2)),
+    ("CRC", source(2, 3)),
+    ("TSC", source(2, 4)),
+    ("ICACHE", source(2, 6)),
+    ("DCACHE1", source(2, 7)),
+    ("ADC1", source(2, 8)),
+    ("ADC12", source(2, 8)),
+    ("DCMI", source(2, 9)),
+    ("PSSI", source(2, 9)),
+    ("AES", source(2, 11)),
+    ("HASH", source(2, 12)),
+    ("RNG", source(2, 13)),
+    ("PKA", source(2, 14)),
+    ("SAES", source(2, 15)),
+    ("SDMMC1", source(2, 17)),
+    ("OCTOSPI1", source(2, 20)),
+    ("OCTOSPI1", OCTOSPI1_MEMORY),
+    ("RAMCFG", source(2, 22)),
+    ("GPDMA1", source(3, 0)),
+    ("FLASH", FLASH_REGISTERS),
+    ("FLASH", FLASH_MEMORY),
+    ("OTFDEC1", source(3, 3)),
+    ("GTZC1_TZSC", source(3, 14)),
+    ("GTZC1_TZSC", BACKUP_SRAM),
+    ("GTZC1_TZIC", source(3, 15)),
+    ("GTZC1_MPCBB1", source(3, 25)),
+    ("GTZC1_MPCBB1", SRAM1),
+    ("GTZC1_MPCBB2", source(3, 27)),
+    ("GTZC1_MPCBB2", SRAM2),
+    ("SPI3", source(4, 0)),
+    ("LPUART1", source(4, 1)),
+    ("I2C3", source(4, 2)),
+    ("LPTIM1", source(4, 3)),
+    ("LPTIM3", source(4, 4)),
+    ("LPTIM4", source(4, 5)),
+    ("OPAMP", source(4, 6)),
+    ("COMP", source(4, 7)),
+    ("ADC4", source(4, 8)),
+    ("VREFBUF", source(4, 9)),
+    ("DAC1", source(4, 11)),
+    ("ADF1", source(4, 12)),
+    ("SYSCFG", source(5, 0)),
+    ("RTC", source(5, 1)),
+    ("TAMP", source(5, 2)),
+    ("PWR", source(5, 3)),
+    ("RCC", source(5, 4)),
+    ("LPDMA1", source(5, 5)),
+    ("EXTI", source(5, 6)),
+    ("GTZC2_TZSC", source(5, 14)),
+    ("GTZC2_TZIC", source(5, 15)),
+    ("GTZC2_MPCBB4", source(5, 25)),
+    ("GTZC2_MPCBB4", SRAM4),
+];
+
+/// The bits of each register that some chip of the series has. The manual has
+/// the others as reserved, and those of peripherals that a chip lacks too, but
+/// ST's HAL sets these all with GTZC_PERIPH_ALL.
+const DOCUMENTED: [u32; REGISTERS] =
+    [0x00EF_FFFF, 0x0000_0FFF, 0x1FFF_FFFF, 0xFFDF_C01F, 0x0000_1BFF, 0x0300_C07F];
+
+/// The source that the registers of the peripheral `name` are.
+///
+/// # Panics
+///
+/// If they are none.
+fn source_of(name: &str) -> Source {
+    let found = SOURCES.iter().find(|(of, _)| *of == name);
+    found.unwrap_or_else(|| panic!("{name} is no source of a TZIC")).1
+}
+
+/// The source of the peripheral `name`, if a TZSC makes it secure.
+pub(crate) fn securable(name: &str) -> Option<Source> {
+    let found = SOURCES.iter().find(|(of, _)| *of == name).map(|&(_, source)| source);
+    found.filter(|source| matches!(source.register, 0..=2 | GTZC2))
+}
+
+// ---- the memories ----
+
+/// Who a block of a memory is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Rule {
+    secure: bool,
+    privileged: bool,
+}
+
+/// The bytes of a block of an SRAM, and of a super-block.
+const BLOCK: u32 = 0x200;
+const SUPER_BLOCK: u32 = 32 * BLOCK;
+
+/// An SRAM behind an MPCBB, with a bit for each block, 32 in a word.
+#[derive(Clone, Debug, Default)]
+struct Sram {
+    base: u32,
+    secure: Vec<u32>,
+    privileged: Vec<u32>,
+    /// SRWILADIS: the blocks that are not secure take Secure data accesses too.
+    is_lenient: bool,
+}
+
+impl Sram {
+    fn new(base: u32, size: u32, is_trusted: bool) -> Sram {
+        let blocks = vec![if is_trusted { u32::MAX } else { 0 }; (size / SUPER_BLOCK) as usize];
+        Sram { base, secure: blocks.clone(), privileged: blocks, is_lenient: false }
+    }
+
+    /// The end of the memory.
+    fn end(&self) -> u32 {
+        self.base + self.secure.len() as u32 * SUPER_BLOCK
+    }
+
+    fn rule(&self, addr: u32) -> Rule {
+        let block = (addr - self.base) / BLOCK;
+        let has = |blocks: &[u32]| blocks[block as usize / 32] >> (block % 32) & 1 != 0;
+        Rule { secure: has(&self.secure), privileged: has(&self.privileged) }
+    }
+}
+
+/// The SRAMs with an MPCBB, by their place in [`State`].
+const SRAMS: [Source; 3] = [SRAM1, SRAM2, SRAM4];
+
+/// A part of a watermarked memory.
+#[derive(Clone, Copy, Debug, Default)]
+struct SubRegion {
+    /// GTZC1_TZSC_MPCWMxzCFGR.
+    config: u32,
+    /// START and LENGTH, in units of the memory.
+    start: u32,
+    length: u32,
+}
+
+/// A memory that MPCWMx of GTZC1's TZSC has in up to two parts.
+#[derive(Clone, Copy, Debug)]
+struct Watermarked {
+    source: Source,
+    base: u32,
+    size: u32,
+    /// What START and LENGTH count: table 31.
+    unit: u32,
+    parts: [SubRegion; 2],
+}
+
+/// The watermarked memories, by their place in [`State`].
+const OCTOSPI1_WATERMARKS: usize = 0;
+const BACKUP_WATERMARKS: usize = 1;
+
+impl Watermarked {
+    /// Tables 36 and 37: where two parts overlap, one that is not secure or not
+    /// privileged wins. Outside them, the memory is "secure-privileged".
+    fn rule(&self, addr: u32) -> Rule {
+        let unit = (addr - self.base) / self.unit;
+        let mut rule = Rule { secure: true, privileged: true };
+        for SubRegion { config, start, length } in self.parts {
+            if config & tzsc::SREN != 0 && (start..start + length).contains(&unit) {
+                rule.secure &= config & tzsc::SEC != 0;
+                rule.privileged &= config & tzsc::PRIV != 0;
+            }
+        }
+        rule
+    }
+}
+
+/// What the GTZCs tell the rest of the chip.
+#[derive(Clone, Debug, Default)]
+pub struct State {
+    /// TZEN.
+    has_trustzone: bool,
+    /// The bits of the TZSCs' registers, in the places that they have in the
+    /// TZICs'.
+    secure: [u32; REGISTERS],
+    privileged: [u32; REGISTERS],
+    /// The bits that the chip has.
+    present: [u32; REGISTERS],
+    srams: [Sram; SRAMS.len()],
+    /// Where the C-bus has SRAM1, and SRAM2 behind it.
+    on_c_bus: Range<u32>,
+    watermarked: Vec<Watermarked>,
+    /// The addresses of the two TZICs.
+    tzics: [u32; 2],
+}
+
+impl State {
+    /// The GTZCs of `chip` as after a reset, with TrustZone on or not.
+    pub(crate) fn new(chip: &Description, has_trustzone: bool) -> State {
+        let mut present = [0; REGISTERS];
+        for (_, source) in SOURCES.iter().filter(|(name, _)| chip.peripheral(name).is_some()) {
+            present[source.register] |= 1 << source.bit;
+        }
+        let srams = [Some(chip.ram), chip.sram2, chip.sram4].map(|sram| {
+            let (base, size) = sram.expect("a U5 has SRAM1, SRAM2 and SRAM4");
+            Sram::new(base, size, has_trustzone)
+        });
+        let behind = srams[1].end() - srams[0].base;
+        let start = chip.family.memory_map.sram_alias.expect("a U5 has its SRAMs on the C-bus");
+        let on_c_bus = start..start + behind;
+        let (backup, backup_size) = chip.backup_sram.expect("a U5 has a backup SRAM");
+        let watermarked = [
+            (OCTOSPI1_MEMORY, crate::octospi::WINDOW, crate::octospi::WINDOW_SIZE, 0x2_0000),
+            (BACKUP_SRAM, backup, backup_size, 32),
+        ];
+        let watermarked = watermarked.map(|(source, base, size, unit)| Watermarked {
+            source,
+            base,
+            size,
+            unit,
+            parts: Default::default(),
+        });
+        let tzics = ["GTZC1_TZIC", "GTZC2_TZIC"]
+            .map(|name| chip.peripheral(name).expect("a U5 has two GTZCs").base);
+        State {
+            has_trustzone,
+            secure: [0; REGISTERS],
+            privileged: [0; REGISTERS],
+            present,
+            srams,
+            on_c_bus,
+            watermarked: watermarked.into(),
+            tzics,
+        }
+    }
+
+    /// Whether TrustZone is on.
+    pub(crate) fn has_trustzone(&self) -> bool {
+        self.has_trustzone
+    }
+
+    fn verdict(&self, rule: Rule, rights: Rights, is_lenient: bool) -> Verdict {
+        let is_wrong = rule.secure != rights.secure && !(is_lenient && rights.secure);
+        if self.has_trustzone && is_wrong {
+            Verdict::Illegal
+        } else if rule.privileged && !rights.privileged {
+            Verdict::Denied
+        } else {
+            Verdict::Open
+        }
+    }
+
+    /// What becomes of an access with `rights` to the registers of a peripheral
+    /// that a TZSC makes secure. One that is not takes Secure accesses too.
+    pub(crate) fn peripheral(&self, Source { register, bit }: Source, rights: Rights) -> Verdict {
+        let has = |bits: &[u32; REGISTERS]| bits[register] >> bit & 1 != 0;
+        let rule = Rule { secure: has(&self.secure), privileged: has(&self.privileged) };
+        self.verdict(rule, rights, !rule.secure)
+    }
+
+    /// The rights with which a peripheral that is a bus master makes its
+    /// accesses. Section 3.5.4: one that is secure "automatically issues secure
+    /// transactions", and one that is privileged privileged ones.
+    pub(crate) fn master(&self, Source { register, bit }: Source) -> Rights {
+        let has = |bits: &[u32; REGISTERS]| bits[register] >> bit & 1 != 0;
+        Rights {
+            secure: has(&self.secure) || !self.has_trustzone,
+            privileged: has(&self.privileged),
+        }
+    }
+
+    /// What becomes of a read or a write with `rights` at `addr`, outside the
+    /// secure aliases, and the memory's source, if it is in an SRAM or a
+    /// watermarked memory. The core splits an unaligned access.
+    pub(crate) fn memory(&self, addr: u32, rights: Rights) -> Option<(Source, Verdict)> {
+        let addr = match self.on_c_bus.contains(&addr) {
+            true => self.srams[0].base + (addr - self.on_c_bus.start),
+            false => addr,
+        };
+        for (sram, source) in self.srams.iter().zip(SRAMS) {
+            if (sram.base..sram.end()).contains(&addr) {
+                return Some((source, self.verdict(sram.rule(addr), rights, sram.is_lenient)));
+            }
+        }
+        let is_in =
+            |&&Watermarked { base, size, .. }: &&Watermarked| (base..base + size).contains(&addr);
+        let memory = self.watermarked.iter().find(is_in)?;
+        let verdict = match self.has_trustzone {
+            true => self.verdict(memory.rule(addr), rights, false),
+            false => Verdict::Open,
+        };
+        Some((memory.source, verdict))
+    }
+
+    /// The blocks of a memory's region of `size` at `base`, each of `bytes`,
+    /// whose rules `rule` gives, or None if they are all open.
+    fn partition(
+        &self,
+        (base, size): (u32, u32),
+        bytes: u32,
+        is_lenient: bool,
+        rule: impl Fn(u32) -> Rule,
+    ) -> Option<Partition> {
+        let blocks = (base..base + size).step_by(bytes as usize).map(|addr| {
+            let takes = |is_lenient| {
+                let verdict = |rights| self.verdict(rule(addr), rights, is_lenient);
+                Allowed::by(|rights| verdict(rights) == Verdict::Open)
+            };
+            Block { data: takes(is_lenient), code: takes(false) }
+        });
+        let blocks: Vec<_> = blocks.collect();
+        let all = Allowed::by(|_| true);
+        let is_open = blocks.iter().all(|&block| block == Block { data: all, code: all });
+        (!is_open).then_some(Partition { size: bytes, blocks })
+    }
+}
+
+/// Have the TZIC hear of an illegal access to `source`.
+pub(crate) fn raise(source: Source, cx: &mut BusCx) {
+    let Source { register, bit } = source;
+    let tzic = cx.shared::<Shared>().u5.gtzc.tzics[usize::from(register >= GTZC2)];
+    cx.peripheral_signal(tzic, Signal { number: register as u32, data: [bit, 0] });
+}
+
+/// Whether an access that has `verdict` is made. The TZIC hears of one that is
+/// illegal.
+pub(crate) fn passes(verdict: Verdict, source: Source, cx: &mut BusCx) -> bool {
+    if verdict == Verdict::Illegal {
+        raise(source, cx);
+    }
+    verdict == Verdict::Open
+}
+
+/// What an access to the registers of a GTZC that are for Secure and privileged
+/// code alone comes to, or for Secure code alone: see [`passes`].
+///
+/// "All secure registers in TrustZone-aware peripherals are RAZ/WI" with
+/// TrustZone off (section 3.5.7).
+fn trusted_passes(needs_privilege: bool, source: Source, cx: &mut BusCx) -> bool {
+    let rights = cx.rights();
+    let verdict = if !cx.shared::<Shared>().u5.gtzc.has_trustzone {
+        Verdict::Denied
+    } else if !rights.secure {
+        Verdict::Illegal
+    } else if needs_privilege && !rights.privileged {
+        Verdict::Denied
+    } else {
+        Verdict::Open
+    };
+    passes(verdict, source, cx)
+}
+
+fn refused<T>(what: &'static str) -> Result<T, PeripheralFault> {
+    Err(PeripheralFault::Unmodelled { what })
+}
+
+/// The registers of a GTZC take words alone (sections 5.6 to 5.11), and need
+/// its clock.
+fn access_check(is_clocked: bool, size: Size) -> Result<(), PeripheralFault> {
+    if !is_clocked {
+        return refused("a GTZC with its clock disabled in RCC");
+    }
+    if size != Size::Word {
+        return refused("an access to a GTZC narrower than a word");
+    }
+    Ok(())
+}
+
+const RESERVED: &str = "setting a reserved bit of a GTZC";
+
+#[cfg(test)]
+mod tests;

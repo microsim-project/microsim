@@ -2,9 +2,9 @@
 # section 5.9.
 #
 # The registers, their offsets and their reset values are taken by script from
-# the manual, and unchecked until a model uses them.
+# the manual, and checked against it.
 
 [register]
-CR = { offset = 0x00, reset = 0x0000_0000 }
-SECCFGR1 = { offset = 0x10, reset = 0x0000_0000 }
-PRIVCFGR1 = { offset = 0x20, reset = 0x0000_0000 }
+CR = { offset = 0x00, reset = 0x0000_0000, checked = true }
+SECCFGR1 = { offset = 0x10, reset = 0x0000_0000, checked = true }
+PRIVCFGR1 = { offset = 0x20, reset = 0x0000_0000, checked = true }
