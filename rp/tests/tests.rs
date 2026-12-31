@@ -18,6 +18,8 @@ mod rp2350_flash;
 #[cfg(feature = "rp2350")]
 mod rp2350_gpio;
 #[cfg(feature = "rp2350")]
+mod rp2350_i2c;
+#[cfg(feature = "rp2350")]
 mod rp2350_otp;
 #[cfg(feature = "rp2350")]
 mod rp2350_powman;

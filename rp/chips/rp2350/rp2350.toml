@@ -202,12 +202,14 @@ kind = "i2c"
 base = 0x4009_0000
 size = 0x1000
 interrupts = { IRQ = 36 }
+checked = true
 
 [peripheral.I2C1]
 kind = "i2c"
 base = 0x4009_8000
 size = 0x1000
 interrupts = { IRQ = 37 }
+checked = true
 
 [peripheral.ADC]
 kind = "adc"

@@ -302,6 +302,8 @@ fn only_the_peripherals_with_a_model_are_checked() {
         "ACCESSCTRL",
         "BOOTRAM",
         "CLOCKS",
+        "I2C0",
+        "I2C1",
         "IO_BANK0",
         "IO_QSPI",
         "OTP",

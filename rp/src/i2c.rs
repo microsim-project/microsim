@@ -280,9 +280,18 @@ impl Outputs {
 
     /// The net of SDA, for a pin whose role in table 280 is 0, or SCL, for
     /// 1.
-    pub(crate) fn of_role(&self, role: usize) -> NetId {
+    fn of_role(&self, role: usize) -> NetId {
         [self.sda, self.scl][role].0
     }
+}
+
+/// The net of the SDA or SCL that GPIO `pin` is with function 3, where
+/// `outputs` are the I2Cs' outputs.
+///
+/// Table 280: the pins are an I2C's SDA and SCL in turn, of I2C0 and I2C1 in
+/// turn. RP2350 datasheet, table 678: it goes on like that up to GPIO47.
+pub(crate) fn of_gpio(pin: usize, outputs: [Outputs; 2]) -> NetId {
+    outputs[pin / 2 % 2].of_role(pin % 2)
 }
 
 /// The counts of the speed IC_CON selects, in cycles of `ic_clk`, taken at

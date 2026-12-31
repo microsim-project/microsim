@@ -29,18 +29,18 @@
 //! can clock `clk_ref`, at the frequency that the parameter `fLPOSC` gives.
 //!
 //! The GPIOs of the part's package, [`GPIOS`], and the pins of the QSPI bank,
-//! [`QSPI`], with the SIO as their function, or for a GPIO an SPI, a UART or
-//! the PWM: the function select, the overrides of the output and the interrupts
-//! of IO_BANK0 and IO_QSPI, the pads with their isolation latches, and the
-//! SIO's registers for the pins. Every pad is isolated after reset, with the
-//! input of a GPIO's disabled, so the firmware sets both first (section 9.3).
-//! On revision A2 the inputs of the GPIOs leak (erratum RP2350-E9): a pin that
-//! only its pad's pull-down is to bring back to low is a finding when it is
-//! read. Other functions, the override of an input and that of an interrupt,
-//! bus keeper mode, the status registers, the USB controller's pins as GPIOs
-//! and the rest of the SIO have no model.
-//! VOLTAGE_SELECT selects a bank's input thresholds for 1.8 V, and doing so at
-//! a higher IOVDD is a finding.
+//! [`QSPI`], with the SIO as their function, or for a GPIO an SPI, a UART, an
+//! I2C or the PWM: the function select, the overrides of the output and the
+//! interrupts of IO_BANK0 and IO_QSPI, the pads with their isolation latches,
+//! and the SIO's registers for the pins. Every pad is isolated after reset,
+//! with the input of a GPIO's disabled, so the firmware sets both first
+//! (section 9.3). On revision A2 the inputs of the GPIOs leak (erratum
+//! RP2350-E9): a pin that only its pad's pull-down is to bring back to low is a
+//! finding when it is read. Other functions, the override of an input and that
+//! of an interrupt, bus keeper mode, the status registers, the USB controller's
+//! pins as GPIOs and the rest of the SIO have no model. VOLTAGE_SELECT selects
+//! a bank's input thresholds for 1.8 V, and doing so at a higher IOVDD is a
+//! finding.
 //!
 //! The pin RUN, the chip's external reset, and the watchdog with the resets
 //! that WDSEL of the power-on state machine selects, from the clock generators
@@ -55,6 +55,8 @@
 //!
 //! The SPIs, clocked by `clk_peri` too, as masters in the Motorola frame
 //! format. TX is released between the frames.
+//!
+//! The I2Cs, as masters with 7-bit addresses in standard and fast mode.
 //!
 //! The random number generator TRNG with raw samples, which follow from the
 //! simulation's seed, and the SHA-256 accelerator.
@@ -131,6 +133,7 @@ use crate::accessctrl::{self, Accessctrl};
 use crate::bootram::{self, BootRam};
 use crate::bus::{Block, Bus, Modelled, Names, Unmodelled, check};
 use crate::clocks::{self, Clocks};
+use crate::i2c::{self, I2c};
 use crate::io_bank::{self, IoBank};
 use crate::otp::{self, Otp};
 use crate::pads_bank0::{self, PadsBank0};
@@ -508,6 +511,7 @@ fn registers(kind: &str) -> Option<&'static [Modelled]> {
         "accessctrl" => accessctrl::REGISTERS,
         "bootram" => bootram::REGISTERS,
         "clocks" => clocks::variant::RP2350.registers,
+        "i2c" => i2c::REGISTERS,
         "io_bank0" => io_bank0::RP2350_REGISTERS,
         "io_qspi" => io_qspi::RP2350_REGISTERS,
         "otp" => otp::REGISTERS,
@@ -570,6 +574,8 @@ struct Outputs {
     uart_rx: [NetId; 2],
     /// The SPIs' SCK, CSn and TX, and their DREQs.
     spi: [spi::Outputs; 2],
+    /// The I2Cs' SCL and SDA, and their DREQs.
+    i2c: [i2c::Outputs; 2],
 }
 
 /// The peripherals of the clock domains that are not the chip's own.
@@ -585,7 +591,8 @@ impl Outputs {
         let uart = [0, 1].map(|index| uart::Outputs::new(sim, index));
         let uart_rx = ["UART0_RX", "UART1_RX"].map(|name| sim.net_add(name));
         let spi = [0, 1].map(|index| spi::Outputs::new(sim, index, spi::TX_RELEASED));
-        Outputs { xip, pwm: pwm::Outputs::new(sim), uart, uart_rx, spi }
+        let i2c = [0, 1].map(|index| i2c::Outputs::new(sim, index));
+        Outputs { xip, pwm: pwm::Outputs::new(sim), uart, uart_rx, spi, i2c }
     }
 }
 
@@ -639,24 +646,10 @@ impl Model<'_> {
                 self.on_bus(names, Rosc::new(&rosc::RP2350, freqa), builder);
             }
             "sha256" => self.on_bus(names, Sha256::default(), builder),
+            "i2c" | "spi" | "uart" => self.serial(names, builder, domains),
             // Its interrupts are of the parts without a model.
             "sio" => self.on_bus(names, Sio::new(&sio::RP2350, [0; 2]), builder),
-            "spi" => {
-                let index = usize::from(name != "SPI0");
-                let [interrupt] = self.interrupts();
-                let spi = Spi::new(index, interrupt, self.outputs.spi[index]);
-                let spi = Async::new(self.bus(names, spi), spi::run);
-                domains.peri.push(builder.peripheral(name, base, last, spi));
-            }
             "syscfg" => self.on_bus(names, Rp2350Syscfg::default(), builder),
-            "uart" => {
-                let index = usize::from(name != "UART0");
-                let Outputs { uart: outputs, uart_rx: rx, .. } = self.outputs;
-                let [interrupt] = self.interrupts();
-                let uart = Uart::new(index, interrupt, outputs[index], rx[index]);
-                let uart = Async::new(self.bus(names, uart), uart::run);
-                domains.peri.push(builder.peripheral(name, base, last, uart));
-            }
             "usbctrl_regs" => self.on_bus(names, UsbOff::default(), builder),
             "ticks" => self.on_bus(names, Ticks, builder),
             "timer" => {
@@ -677,6 +670,30 @@ impl Model<'_> {
             }
         }
         Ok(())
+    }
+
+    /// Add a UART, an SPI or an I2C, of which there are two each.
+    fn serial(&self, names: Names, builder: &mut Builder, domains: &mut Domains) {
+        let (name, (base, last)) = (&self.peripheral.name, self.range);
+        let (index, [interrupt]) = (usize::from(name.ends_with('1')), self.interrupts());
+        let Outputs { uart, uart_rx, spi, i2c, .. } = self.outputs;
+        match &self.peripheral.kind[..] {
+            "uart" => {
+                let uart = Uart::new(index, interrupt, uart[index], uart_rx[index]);
+                let uart = Async::new(self.bus(names, uart), uart::run);
+                domains.peri.push(builder.peripheral(name, base, last, uart));
+            }
+            "spi" => {
+                let spi = Spi::new(index, interrupt, spi[index]);
+                let spi = Async::new(self.bus(names, spi), spi::run);
+                domains.peri.push(builder.peripheral(name, base, last, spi));
+            }
+            _ => {
+                let i2c = I2c::new(index, interrupt, i2c[index]);
+                let i2c = Async::new(self.bus(names, i2c), i2c::run);
+                builder.peripheral(name, base, last, i2c);
+            }
+        }
     }
 
     /// Add the function select or the pads of a bank of pins.
@@ -821,6 +838,7 @@ fn banks_add(
             pad.pwm = Some(outputs.pwm.of_gpio(pin));
             pad.uart_aux = pad::Signal::of_gpio_aux(pin, tx);
             pad.spi = Some(pad::SpiSignal::of_gpio(pin, outputs.spi));
+            pad.i2c = Some(i2c::of_gpio(pin, outputs.i2c));
         }
         if of_qspi.is_some() { &mut on_qspi } else { &mut on_bank0 }.push(pad);
     }

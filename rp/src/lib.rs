@@ -273,9 +273,7 @@ impl Shared {
             let mut pad = pad::Pad::new(sim, named, characteristics, kind, signal);
             let pio = Some(pio.map(|outputs| outputs.nets(pin)));
             let (pwm, spi) = (Some(pwm.of_gpio(pin)), Some(pad::SpiSignal::of_gpio(pin, spi)));
-            // Table 280: the pins are an I2C's SDA and SCL in turn, of I2C0
-            // and I2C1 in turn.
-            let i2c = Some(i2c[pin / 2 % 2].of_role(pin % 2));
+            let i2c = Some(i2c::of_gpio(pin, i2c));
             let output = clocks::outputs::of_gpio(pin)
                 .map(|index| pad::ClockSignal::Out(index, clocks[index].net));
             let clock = output.or_else(|| clocks::inputs::of_gpio(pin).map(pad::ClockSignal::In));
