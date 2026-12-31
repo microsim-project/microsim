@@ -943,13 +943,17 @@ impl Memory {
     /// Read-While-Write section while self-programming has it closed:
     /// "the software might end up in an unknown state" (DS40002211A section
     /// 29.3.1).
+    #[expect(
+        clippy::unnecessary_lazy_evaluations,
+        reason = "dropping the fault of each fetch takes up to 4% of a benchmark's instructions"
+    )]
     fn core_word(&self, word_addr: u32) -> Result<u16, ComponentFault> {
         if self.spm.is_some_and(|spm| spm.closed && word_addr < spm.rww_words) {
             return Err(ComponentFault::Undefined {
                 what: "a read of the Read-While-Write section while RWWSB is set",
             });
         }
-        self.flash_word(word_addr).ok_or(ComponentFault::BadProgramAddress { word_addr })
+        self.flash_word(word_addr).ok_or_else(|| ComponentFault::BadProgramAddress { word_addr })
     }
 
     /// The boot lock bits `name`, BLB0 for the application section and BLB1

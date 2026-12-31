@@ -283,7 +283,7 @@ impl Cpu {
 
     #[expect(clippy::too_many_lines, reason = "one match over the AVR opcodes")]
     fn exec<B: Bus>(&mut self, bus: &mut B, op: u16, at: u32) -> Result<Cycles, B::Error> {
-        let invalid = ComponentFault::InvalidOpcode { pc: at, opcode: u32::from(op) };
+        let invalid = || ComponentFault::InvalidOpcode { pc: at, opcode: u32::from(op) };
         // Common operand fields.
         let d = usize::from((op >> 4) & 0x1F);
         let r = usize::from((op & 0x0F) | ((op >> 5) & 0x10));
@@ -296,7 +296,7 @@ impl Cpu {
                     if op == 0 {
                         Ok(1) // NOP
                     } else {
-                        Err(invalid.into())
+                        Err(invalid().into())
                     }
                 }
                 0x1 => {
@@ -307,7 +307,7 @@ impl Cpu {
                     self.r[d + 1] = self.r[r + 1];
                     Ok(1)
                 }
-                0x2 | 0x3 if !self.config.multiply => Err(invalid.into()),
+                0x2 | 0x3 if !self.config.multiply => Err(invalid().into()),
                 0x2 => {
                     // MULS
                     let a = i32::from(self.r[dh] as i8);
@@ -459,7 +459,7 @@ impl Cpu {
                             Ok(1)
                         }
                     }
-                    _ if op & 0x08 != 0 => Err(invalid.into()),
+                    _ if op & 0x08 != 0 => Err(invalid().into()),
                     4 => {
                         // BLD
                         if self.flag(flag::T) {
@@ -490,7 +490,7 @@ impl Cpu {
     /// Instructions whose top nibble is 9.
     #[expect(clippy::too_many_lines, reason = "one match over the AVR opcodes that start with 0x9")]
     fn exec_9<B: Bus>(&mut self, bus: &mut B, op: u16, at: u32) -> Result<Cycles, B::Error> {
-        let invalid = ComponentFault::InvalidOpcode { pc: at, opcode: u32::from(op) };
+        let invalid = || ComponentFault::InvalidOpcode { pc: at, opcode: u32::from(op) };
         let unsupported = |what| ComponentFault::Unsupported { pc: at, what };
         let d = usize::from((op >> 4) & 0x1F);
 
@@ -545,7 +545,7 @@ impl Cpu {
                     0xD => self.r[d] = self.load_post_inc(bus, X)?,
                     0xE => self.r[d] = self.load_pre_dec(bus, X)?,
                     0xF => self.r[d] = self.pop(bus)?,
-                    _ => return Err(invalid.into()),
+                    _ => return Err(invalid().into()),
                 }
                 Ok(2)
             }
@@ -569,7 +569,7 @@ impl Cpu {
                     0xD => self.store_post_inc(bus, X, value)?,
                     0xE => self.store_pre_dec(bus, X, value)?,
                     0xF => self.push(bus, value)?,
-                    _ => return Err(invalid.into()),
+                    _ => return Err(invalid().into()),
                 }
                 Ok(2)
             }
@@ -672,7 +672,7 @@ impl Cpu {
                         bus.spm(at, self.extended_z_byte(), self.reg16(0))?;
                         Ok(4)
                     }
-                    _ => Err(invalid.into()),
+                    _ => Err(invalid().into()),
                 },
                 // IJMP and ICALL jump to Z, and clear the bits above it:
                 // "PC ← Z" in DS40002211A chapter 34. EIJMP and EICALL jump
@@ -701,9 +701,9 @@ impl Cpu {
                         self.pc = self.extended_z();
                         Ok(4)
                     }
-                    _ => Err(invalid.into()),
+                    _ => Err(invalid().into()),
                 },
-                0xC..=0xF if !self.config.long_jumps => Err(invalid.into()),
+                0xC..=0xF if !self.config.long_jumps => Err(invalid().into()),
                 0xC..=0xF => {
                     // JMP / CALL
                     let high = u32::from(((op >> 3) & 0x3E) | (op & 1));
@@ -715,7 +715,7 @@ impl Cpu {
                     self.pc = target & self.config.pc_mask;
                     Ok(if call { self.with_pc_bytes(4) } else { 3 })
                 }
-                _ => Err(invalid.into()),
+                _ => Err(invalid().into()),
             },
             0x6 | 0x7 => {
                 // ADIW / SBIW
@@ -760,7 +760,7 @@ impl Cpu {
                     }
                 }
             }
-            _ if !self.config.multiply => Err(invalid.into()),
+            _ if !self.config.multiply => Err(invalid().into()),
             _ => {
                 // MUL
                 let r = usize::from((op & 0x0F) | ((op >> 5) & 0x10));
