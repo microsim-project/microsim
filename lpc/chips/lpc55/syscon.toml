@@ -1,7 +1,8 @@
 # The system configuration, SYSCON. UM11126 rev 2.8 table 38.
 #
 # Where the table and NXP's SVD give different reset values, the bit table of the
-# register decides: tables 64 to 71, 91 to 93, 95 to 111, 113 and 140. Those that
+# register decides: tables 64 to 71, 91 to 93, 95 to 111, 113, 140, 153 and 154,
+# the last two with the values of revision 1B. Those that
 # neither settles have the value of table 38, unchecked.
 
 [register]
@@ -123,5 +124,5 @@ SWD_ACCESS_CPU1 = { offset = 0xFB8, reset = 0x0000_0000, checked = true }
 KEY_BLOCK = { offset = 0xFBC, reset = 0x0000_0000 }                                                       # The SVD has 0x3CC3_5AA5.
 DEBUG_AUTH_BEACON = { offset = 0xFC0, reset = 0x0000_0000, checked = true }
 CPUCFG = { offset = 0xFD4, reset = 0x0000_0000 }                                                          # The SVD has 0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_X010.
-DEVICE_ID0 = { offset = 0xFF8, reset = 0x0000_0000, checked = true }
-DIEID = { offset = 0xFFC, reset = 0x0000_0000 }                                                           # The SVD has 0xXX04_26B0.
+DEVICE_ID0 = { offset = 0xFF8, reset = 0x5010_00C5, checked = true }
+DIEID = { offset = 0xFFC, reset = "0xXXXX_XXX1", checked = true }

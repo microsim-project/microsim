@@ -9,10 +9,14 @@
 //! is a fault, as the manual does not say what one does. SRAM 0 and SRAM X
 //! always have theirs.
 //!
+//! SWR_RESET resets the chip, if the PMC's RESETCTRL lets it. DEVICE_ID0 and
+//! DIEID name the silicon revision.
+//!
 //! The registers of the clocks are in [`crate::clocks`].
 //!
 //! Not modelled, and faults: turning the clocks of the flash and its controller
-//! off, or resetting them.
+//! off, or resetting them, and an SWR_RESET that RESETCTRL does not let
+//! through.
 // TODO: section 11.3 has the boot loader turn on the clock of the analog
 // control, which table 57 has off after reset. Measure what a program finds,
 // for the RAMs too.
@@ -27,9 +31,15 @@ use crate::bus::{Block, Modelled, Refused};
 const PRESETCTRL: u32 = 0x100;
 const PRESETCTRLSET: u32 = 0x120;
 const PRESETCTRLCLR: u32 = 0x140;
+const SWR_RESET: u32 = 0x160;
 const AHBCLKCTRL: u32 = 0x200;
 const AHBCLKCTRLSET: u32 = 0x220;
 const AHBCLKCTRLCLR: u32 = 0x240;
+const DEVICE_ID0: u32 = 0xFF8;
+const DIEID: u32 = 0xFFC;
+
+/// "Write 0x5A00_0001 to generate a software reset" (table 54).
+const SWR_RESET_KEY: u32 = 0x5A00_0001;
 
 /// The bits of AHBCLKCTRL0 to 2 (tables 55 to 57).
 const CLOCKS: [u32; 3] = [0x0CFF_E9FA, 0x0E47_FC07, 0x79FF_A1FE];
@@ -60,6 +70,7 @@ pub(crate) const REGISTERS: &[Modelled] = &[
     Modelled { name: "PRESETCTRLCLR0", offset: 0x140, reset: None },
     Modelled { name: "PRESETCTRLCLR1", offset: 0x144, reset: None },
     Modelled { name: "PRESETCTRLCLR2", offset: 0x148, reset: None },
+    Modelled { name: "SWR_RESET", offset: SWR_RESET, reset: Some(0) },
     Modelled { name: "AHBCLKCTRL0", offset: 0x200, reset: Some(CLOCKS_RESET[0]) },
     Modelled { name: "AHBCLKCTRL1", offset: 0x204, reset: Some(0) },
     Modelled { name: "AHBCLKCTRL2", offset: 0x208, reset: Some(0) },
@@ -69,7 +80,26 @@ pub(crate) const REGISTERS: &[Modelled] = &[
     Modelled { name: "AHBCLKCTRLCLR0", offset: 0x240, reset: None },
     Modelled { name: "AHBCLKCTRLCLR1", offset: 0x244, reset: None },
     Modelled { name: "AHBCLKCTRLCLR2", offset: 0x248, reset: None },
+    Modelled { name: "DEVICE_ID0", offset: DEVICE_ID0, reset: Some(REVISION_1B.device_id0) },
+    Modelled { name: "DIEID", offset: DIEID, reset: Some(REVISION_1B.number) },
 ];
+
+/// What differs between the silicon revisions of the LPC55S69.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Silicon {
+    /// REV_ID of DIEID (table 154). The rest of the register "is undefined",
+    /// and is 0 here.
+    pub number: u32,
+    /// DEVICE_ID0 (table 153).
+    pub device_id0: u32,
+    /// The highest system clock, in hertz (data sheet section 3).
+    pub max_hz: u64,
+}
+
+pub(crate) const REVISION_0A: Silicon =
+    Silicon { number: 0, device_id0: 0x0500_0000, max_hz: 100_000_000 };
+pub(crate) const REVISION_1B: Silicon =
+    Silicon { number: 1, device_id0: 0x5010_00C5, max_hz: 150_000_000 };
 
 /// The clock enable of a peripheral: a bit of an AHBCLKCTRL register.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -143,6 +173,7 @@ pub(crate) struct Syscon {
     /// the bit and the base address.
     resets: Vec<(usize, u32, u32)>,
     rams: Vec<Ram>,
+    silicon: Silicon,
 }
 
 /// One of the [`RAMS`].
@@ -155,8 +186,8 @@ struct Ram {
 }
 
 impl Syscon {
-    /// That of `chip`.
-    pub fn new(chip: &Chip) -> Result<Syscon, String> {
+    /// That of `chip`, of the revision `silicon`.
+    pub fn new(chip: &Chip, silicon: Silicon) -> Result<Syscon, String> {
         let mut resets = Vec::new();
         for peripheral in &chip.peripherals {
             if let (Some(gate), Some(base)) = (Gate::of(peripheral), peripheral.base) {
@@ -170,7 +201,7 @@ impl Syscon {
             Ok(Ram { start: ram.start, register, mask, refuses: None })
         });
         let rams = rams.collect::<Result<_, String>>()?;
-        Ok(Syscon { resets, rams })
+        Ok(Syscon { resets, rams, silicon })
     }
 
     /// Have the clocks and the resets be `new`.
@@ -223,6 +254,12 @@ impl Block for Syscon {
         if let Some(index) = index(offset, AHBCLKCTRL) {
             return Ok(gates.clocks[index]);
         }
+        match offset {
+            DEVICE_ID0 => return Ok(self.silicon.device_id0),
+            DIEID => return Ok(self.silicon.number),
+            SWR_RESET => return Ok(0),
+            _ => {}
+        }
         let write_only = [PRESETCTRLSET, PRESETCTRLCLR, AHBCLKCTRLSET, AHBCLKCTRLCLR];
         if write_only.iter().any(|&first| index(offset, first).is_some()) {
             return Err(Refused::Unmodelled("a read of a register that is only written"));
@@ -231,7 +268,23 @@ impl Block for Syscon {
     }
 
     fn write(&mut self, offset: u32, value: u32, cx: &mut BusCx) -> Result<(), Refused> {
-        let Shared { mut gates, clocks, .. } = *cx.shared::<Shared>();
+        let Shared { mut gates, clocks, software_reset, .. } = *cx.shared::<Shared>();
+        match offset {
+            DEVICE_ID0 | DIEID => {
+                return Err(Refused::Unmodelled("a write to a register that is only read"));
+            }
+            SWR_RESET if value != SWR_RESET_KEY => return Ok(()),
+            SWR_RESET if !software_reset => {
+                return Err(Refused::Unmodelled(
+                    "a software reset while SWRRESETENABLE of the PMC's RESETCTRL is 0",
+                ));
+            }
+            SWR_RESET => {
+                cx.hold_in_reset(Reset::Software);
+                return Ok(());
+            }
+            _ => {}
+        }
         if let Some(clocks) = clocks.written(offset, value) {
             return clocks.map_err(Refused::Unmodelled)?.set(cx);
         }

@@ -15,3 +15,6 @@ What changes for users of `microsim-lpc`.
   internal ones are parameters. A system clock too fast for the flash's access
   time or the chip is a finding. `Config::pll_lock_fails` has the lock bits of
   the PLLs stay 0, as erratum PLL.1 describes.
+- LPC55S69: SYSCON's software reset and the cause of the last reset, which the
+  PMC shows. `Config::revision` builds the chip as silicon revision 0A or 1B, of
+  which 0A runs at up to 100 MHz.

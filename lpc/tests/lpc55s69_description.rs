@@ -120,8 +120,10 @@ fn the_lpc55s69_matches_nxps_svd_but_for_known_differences() {
 }
 
 /// The registers whose bit tables in the manual decide against the SVD: FMCCR,
-/// table 113, and CLOCK_CTRL, table 140, of which bit 0 is undefined.
-const NOT_AS_IN_THE_SVD: [&str; 2] = ["SYSCON.FMCCR", "SYSCON.CLOCK_CTRL"];
+/// table 113, CLOCK_CTRL, table 140, of which bit 0 is undefined, DEVICE_ID0,
+/// table 153, and DIEID, table 154.
+const NOT_AS_IN_THE_SVD: [&str; 4] =
+    ["SYSCON.FMCCR", "SYSCON.CLOCK_CTRL", "SYSCON.DEVICE_ID0", "SYSCON.DIEID"];
 
 /// A checked register has a reset value on which the manual and the SVD agree,
 /// but for those.

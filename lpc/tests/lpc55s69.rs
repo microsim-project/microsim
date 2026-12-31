@@ -233,10 +233,11 @@ fn an_image_that_the_boot_rom_does_not_start_is_a_fault() {
 }
 
 /// A reset by SYSRESETREQ starts the image again. The RAM, which it leaves as
-/// it is, counts them here.
+/// it is, counts them here. Section 13.4.13: SYSTEMRESET of AOREG1, "a System
+/// Reset requested by the ARM CPU".
 #[test]
 fn a_software_reset_starts_the_program_again() {
-    let (mcu, stop) = run(thumb_asm!(
+    let (mut mcu, stop) = run(thumb_asm!(
         cpu = "cortex-m33",
         base = "0x0",
         "
@@ -259,6 +260,7 @@ fn a_software_reset_starts_the_program_again() {
     ));
     assert_eq!(stop, Ok(Stop::Deadline));
     assert_eq!(word(&mcu, 0x2000_0000), 3);
+    assert_eq!(mcu.read(0x4002_0084, Size::Word).unwrap(), 1 << 7);
 }
 
 /// Section 4.5 gives MAINCLKSELA's reset value, FRO 12 MHz, as the one that a

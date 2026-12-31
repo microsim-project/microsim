@@ -29,6 +29,8 @@ const SECURE: u32 = 1 << 28;
 struct Shared {
     gates: syscon::Gates,
     clocks: clocks::Tree,
+    /// SWR_RESET resets the chip, by SWRRESETENABLE of the PMC.
+    software_reset: bool,
     /// The highest frequency of the system clock that the chip is made for.
     max_hz: u64,
 }

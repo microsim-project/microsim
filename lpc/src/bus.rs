@@ -135,6 +135,12 @@ pub(crate) trait Block: Send + 'static {
     /// Or say what about that has no model.
     fn reset_alone(&mut self, cx: &mut BusCx) -> Result<(), &'static str>;
 
+    /// The core asks for a reset. Whether the peripheral sees to it. See
+    /// [`Peripheral::reset_requested`].
+    fn reset_requested(&mut self, _cx: &mut BusCx) -> bool {
+        false
+    }
+
     /// Do whatever is due at `cx.cycle`. See [`Peripheral::poll`].
     fn poll(&mut self, _cx: &mut BusCx) {}
 
@@ -212,6 +218,10 @@ impl<B: Block> Peripheral for Bus<B> {
         self.block.interrupts(cycle)
     }
 
+    fn reset_requested(&mut self, cx: &mut BusCx) -> bool {
+        self.block.reset_requested(cx)
+    }
+
     fn reset(&mut self, cause: Reset, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         self.block.reset(cause, cx);
         Ok(())
@@ -227,6 +237,10 @@ impl<B: Block> Peripheral for Bus<B> {
 impl<B: Block> Registers for Bus<B> {
     fn interrupts(&self, cycle: u64) -> u64 {
         self.block.interrupts(cycle)
+    }
+
+    fn reset_requested(&mut self, cx: &mut BusCx) -> bool {
+        self.block.reset_requested(cx)
     }
 }
 

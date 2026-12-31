@@ -10,13 +10,19 @@
 //!
 //! STATUSCLK shows whether the 32 kHz crystal oscillator runs.
 //!
+//! AOREG1 has the cause of the last reset, which the boot ROM puts there. A
+//! reset that the core asks for through AIRCR.SYSRESETREQ and one through
+//! SYSCON's SWR_RESET have a flag each. RESETCTRL lets the latter through.
+//!
 //! Not modelled, and faults: a clock on the pins of an oscillator in place of a
 //! crystal, the dividers of the RTC's clocks, the regulators, the brown-out
-//! detectors, the comparator and the low-power modes. The other analog blocks
-//! that PDRUNCFG0 powers up have no model, so that powering one changes nothing
-//! here.
+//! detectors with their resets, the comparator and the low-power modes. The
+//! other analog blocks that PDRUNCFG0 powers up have no model, so that powering
+//! one changes nothing here.
 // TODO: the documents do not say how long a crystal takes to start. One that
 // gives no time of its own takes `MAIN_START` or `SLOW_START`. Measure both.
+// TODO: tables 297 and 311 leave the watchdog out of the resets that reset
+// RESETCTRL and PDRUNCFG0. Here it does too. Measure that with the WWDT.
 
 use microsim_core::chip::oscillator::{Pins, crystal_circuit};
 use microsim_core::peripheral::{BusCx, Reset};
@@ -26,11 +32,24 @@ use crate::Shared;
 use crate::bus::{Block, Modelled, Refused};
 use crate::clocks::Crystal;
 
+const RESETCTRL: u32 = 0x08;
 const STATUSCLK: u32 = 0x74;
+const AOREG1: u32 = 0x84;
 const RTCOSC32K: u32 = 0x98;
 const PDRUNCFG0: u32 = 0xB8;
 const PDRUNCFGSET0: u32 = 0xC0;
 const PDRUNCFGCLR0: u32 = 0xC8;
+
+/// RESETCTRL (table 297). Bits 0 to 2 let resets through that have no model.
+const SWRRESETENABLE: u32 = 1 << 3;
+
+/// The flags of AOREG1 (section 13.4.13).
+const POR: u32 = 1 << 4;
+const PADRESET: u32 = 1 << 5;
+const BODRESET: u32 = 1 << 6;
+const SYSTEMRESET: u32 = 1 << 7;
+const WDTRESET: u32 = 1 << 8;
+const SWRRESET: u32 = 1 << 9;
 
 /// STATUSCLK (table 307). Bit 1 is reserved and reads as 1 after reset.
 const XTAL32KOK: u32 = 1;
@@ -64,7 +83,10 @@ const SLOW_START: Time = Time::from_us(500_000);
 
 /// The registers the model implements. The others are faults.
 pub(crate) const REGISTERS: &[Modelled] = &[
+    Modelled { name: "RESETCTRL", offset: RESETCTRL, reset: Some(0) },
     Modelled { name: "STATUSCLK", offset: STATUSCLK, reset: Some(STATUSCLK_RESET) },
+    // What the boot ROM leaves in it.
+    Modelled { name: "AOREG1", offset: AOREG1, reset: None },
     Modelled { name: "RTCOSC32K", offset: RTCOSC32K, reset: Some(RTCOSC32K_RESET) },
     Modelled { name: "PDRUNCFG0", offset: PDRUNCFG0, reset: Some(PDRUNCFG0_RESET) },
     Modelled { name: "PDRUNCFGSET0", offset: PDRUNCFGSET0, reset: None },
@@ -77,7 +99,12 @@ pub(crate) struct Pmc {
     /// them.
     main: Option<Pins>,
     slow: Option<Pins>,
+    resetctrl: u32,
     pdruncfg0: u32,
+    /// The flag of the last reset in AOREG1, if that was one of the chip's.
+    cause: Option<u32>,
+    /// The core asked for the reset that comes.
+    core_asked: bool,
     /// What a power-on reset alone resets.
     kept: Kept,
 }
@@ -97,7 +124,15 @@ impl Pmc {
     /// The controller of a chip with the main crystal between the pins `main`
     /// and the one of 32 kHz between `slow`.
     pub fn new(main: Option<Pins>, slow: Option<Pins>) -> Pmc {
-        Pmc { main, slow, pdruncfg0: PDRUNCFG0_RESET, kept: Kept::RESET }
+        Pmc {
+            main,
+            slow,
+            resetctrl: 0,
+            pdruncfg0: PDRUNCFG0_RESET,
+            cause: Some(POR),
+            core_asked: false,
+            kept: Kept::RESET,
+        }
     }
 
     /// Have PDRUNCFG0 be `value`: power blocks up and down.
@@ -174,6 +209,10 @@ impl Block for Pmc {
                 let ok = if runs { XTAL32KOK } else { 0 };
                 Ok(STATUSCLK_RESET & !XTAL32KOSCFAILURE | failure | ok)
             }
+            RESETCTRL => Ok(self.resetctrl),
+            AOREG1 => self
+                .cause
+                .ok_or(Refused::Unmodelled("AOREG1 after a reset the LPC55S69 cannot have")),
             RTCOSC32K => Ok(self.kept.rtcosc32k),
             PDRUNCFG0 => Ok(self.pdruncfg0),
             PDRUNCFGSET0 | PDRUNCFGCLR0 => {
@@ -185,6 +224,17 @@ impl Block for Pmc {
 
     fn write(&mut self, offset: u32, value: u32, cx: &mut BusCx) -> Result<(), Refused> {
         match offset {
+            RESETCTRL if value & !SWRRESETENABLE != 0 => Err(Refused::Unmodelled(
+                "a reset by a brown-out detector or from deep power-down, or a reserved bit",
+            )),
+            RESETCTRL => {
+                self.resetctrl = value;
+                cx.shared_mut::<Shared>().software_reset = value != 0;
+                Ok(())
+            }
+            // "Though it is readable and writable, it can not be modified by
+            // any application."
+            AOREG1 => Err(Refused::Unmodelled("a write to the boot ROM's AOREG1")),
             STATUSCLK => {
                 self.kept.failure &= value & XTAL32KOSCFAILURE == 0;
                 Ok(())
@@ -214,8 +264,25 @@ impl Block for Pmc {
         if matches!(cause, Reset::PowerOn | Reset::BrownOut) {
             self.kept = Kept::RESET;
         }
+        self.cause = match cause {
+            Reset::PowerOn => Some(POR),
+            Reset::External => Some(PADRESET),
+            Reset::BrownOut => Some(BODRESET),
+            Reset::Watchdog => Some(WDTRESET),
+            Reset::Software if self.core_asked => Some(SYSTEMRESET),
+            Reset::Software => Some(SWRRESET),
+            _ => None,
+        };
+        self.core_asked = false;
+        self.resetctrl = 0;
         self.pdruncfg0 = PDRUNCFG0_RESET;
         cx.shared_mut::<Shared>().clocks.on_slow_crystal = self.kept.rtcosc32k & SEL != 0;
+    }
+
+    fn reset_requested(&mut self, cx: &mut BusCx) -> bool {
+        self.core_asked = true;
+        cx.hold_in_reset(Reset::Software);
+        true
     }
 
     fn reset_alone(&mut self, _: &mut BusCx) -> Result<(), &'static str> {

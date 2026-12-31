@@ -9,6 +9,9 @@
 //! peripherals are at a Non-secure address and at the Secure one 0x1000_0000
 //! above (UM11126 section 2.1.3).
 //!
+//! The silicon revision is 1B, or 0A by [`Config::revision`], which SYSCON
+//! shows and which decides the fastest system clock.
+//!
 //! SYSCON has its clock enables and its peripheral resets. A peripheral or a
 //! RAM is a fault to use while its clock is off or it is held in reset. After
 //! reset only SRAM 0 and SRAM X have a clock among the RAMs.
@@ -20,10 +23,14 @@
 //! SYSCON.
 //!
 //! The clocks are the internal oscillators, FRO 96 MHz, 12 MHz, 1 MHz and 32
-//! kHz, the two crystal oscillators, the selection of the main clock and its
-//! divider. The frequencies of the first are parameters, `fFRO_HF`, `fFRO_1M`
-//! and `fFRO_32K`, for [`Config::param`]. A system clock
-//! too fast for the flash's access time, or above 150 MHz, is a finding.
+//! kHz, the two crystal oscillators, the two PLLs, the selection of the main
+//! clock and its divider. The frequencies of the first are parameters,
+//! `fFRO_HF`, `fFRO_1M` and `fFRO_32K`, for [`Config::param`]. A system clock
+//! too fast for the flash's access time or for the silicon revision is a
+//! finding.
+//!
+//! The PMC powers the oscillators and the PLLs up and has the cause of the last
+//! reset.
 //!
 //! The boot ROM's work is not modelled but for its choice of how to start the
 //! image. A plain image starts, in Secure state or, if its type says that it is
@@ -55,7 +62,7 @@ use microsim_core::chip::oscillator::Pins;
 use microsim_core::chip::{BuildError, NoSuchPad, SupplyPin, Wiring};
 pub use microsim_core::param::Param;
 use microsim_core::param::{Parameter, Params};
-use microsim_core::part::SetupError;
+use microsim_core::part::{Item, SetupError};
 use microsim_core::peripheral::PeripheralId;
 pub use microsim_core::sim::Stop;
 use microsim_core::sim::net::NetId;
@@ -67,7 +74,7 @@ use crate::bus::{self, Block, Bus, Names, Unmodelled};
 use crate::clocks::{self, Fros, Tree};
 use crate::groups::{Area, Group, groups};
 use crate::pmc::{self, Pmc};
-use crate::syscon::{self, Gates, Syscon};
+use crate::syscon::{self, Gates, Silicon, Syscon};
 use crate::{SECURE, Shared, boot};
 
 /// An LPC55S69 in a simulation.
@@ -132,8 +139,8 @@ const CHIP: &str = include_str!("../chips/lpc55/lpc55s69.toml");
 /// (UM11126 sections 4.5.3 and 4.5.4).
 const SYST_CALIB: u32 = 0;
 
-/// The highest system clock of revision 1B, in hertz (data sheet table 14).
-const MAX_HZ: u64 = 150_000_000;
+/// The package of revision 0A (errata sheet section 1).
+const PACKAGE_0A: &str = "HLQFP100";
 
 /// The RAMs, by their names in the description.
 const RAMS: [&str; 7] = ["sramx", "sram0", "sram1", "sram2", "sram3", "sram4", "usb_sram"];
@@ -162,6 +169,8 @@ pub struct Config {
     pub device: &'static Chip,
     /// The part, which decides the package.
     part: Option<String>,
+    /// The number of the silicon revision.
+    revision: u32,
     trust_zone: bool,
     pll_lock_fails: bool,
     params: Params,
@@ -172,7 +181,8 @@ impl Config {
     /// until it is given its part.
     pub fn new(device: &'static Chip) -> Config {
         let params = Params::default();
-        Config { device, part: None, trust_zone: true, pll_lock_fails: false, params }
+        let revision = syscon::REVISION_1B.number;
+        Config { device, part: None, revision, trust_zone: true, pll_lock_fails: false, params }
     }
 
     /// The part, such as `LPC55S69JBD100`. Building the chip fails if the
@@ -180,6 +190,20 @@ impl Config {
     pub fn part(mut self, part: &str) -> Config {
         self.part = Some(part.to_owned());
         self
+    }
+
+    /// The silicon revision `name`, as the chip is marked: `"0A"` or `"1B"`,
+    /// which it is without this. Revision 0A runs at up to 100 MHz. Building it
+    /// fails for a part that never came as one, which is all but the
+    /// LPC55S69JBD100.
+    pub fn revision(mut self, name: &str) -> Result<Config, SetupError> {
+        let Chip { name: chip, revisions, .. } = self.device;
+        let revision = revisions.iter().find(|revision| revision.name == name);
+        let known = revisions.iter().map(|revision| &revision.name[..]);
+        let revision =
+            revision.ok_or_else(|| SetupError::unknown(chip, Item::Revision, name, known))?;
+        self.revision = revision.number;
+        Ok(self)
     }
 
     /// Whether the chip starts a TrustZone enabled image, in Secure state, or a
@@ -239,6 +263,17 @@ impl Config {
         self.device.part(name).ok_or_else(|| format!("it has no part {name}"))
     }
 
+    /// What the silicon revision decides, for `part`.
+    fn silicon(&self, part: &Part) -> Result<Silicon, String> {
+        let revisions = [syscon::REVISION_0A, syscon::REVISION_1B];
+        let silicon = revisions.into_iter().find(|silicon| silicon.number == self.revision);
+        let silicon = silicon.ok_or("its description has a revision without a model")?;
+        if silicon.number == syscon::REVISION_0A.number && part.package != PACKAGE_0A {
+            return Err(format!("there is no {} of revision 0A", part.name));
+        }
+        Ok(silicon)
+    }
+
     /// How CPU0 is configured, with its vector table at `flash`.
     fn core_config(&self, core: &Armv8mCore, flash: u32) -> Result<v8m::Config, String> {
         let security = core.security.ok_or("its core has no Security Extension")?;
@@ -292,6 +327,7 @@ impl Config {
         let chip = self.device;
         let refused = |why| BuildError::Config { chip: chip.name.clone(), why };
         let part = self.part_find().map_err(refused)?;
+        let silicon = self.silicon(part).map_err(refused)?;
         let pads = pads_wire(sim, chip, part, wiring)?;
         let Core::Armv8m(core) = &chip.core else {
             return Err(refused("its description does not have an ARMv8-M core".into()));
@@ -328,7 +364,7 @@ impl Config {
                     for registers in [syscon::REGISTERS, clocks::SYSCON_REGISTERS] {
                         bus::check(chip, "SYSCON", registers).map_err(refused)?;
                     }
-                    let syscon = Syscon::new(chip).map_err(refused)?;
+                    let syscon = Syscon::new(chip, silicon).map_err(refused)?;
                     self.group_add(&mut builder, &group, syscon)
                 }
                 "ANACTRL" => {
@@ -359,7 +395,8 @@ impl Config {
             }
             false => secure_refuse(&mut builder),
         }
-        builder.shared(Shared { gates: Gates::RESET, clocks: tree, max_hz: MAX_HZ });
+        let max_hz = silicon.max_hz;
+        builder.shared(Shared { gates: Gates::RESET, clocks: tree, software_reset: false, max_hz });
         builder.unmapped("BOOT", boot::new(flash, self.trust_zone));
         Ok(builder)
     }

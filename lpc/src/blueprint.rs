@@ -50,6 +50,11 @@ impl Blueprint for Lpc {
         Err(SetupError::unknown(&self.0.device.name, Item::Fuse, name, [""; 0]))
     }
 
+    fn revision(&mut self, name: &str) -> Result<(), SetupError> {
+        self.0 = self.0.clone().revision(name)?;
+        Ok(())
+    }
+
     fn param(
         &mut self,
         symbol: &str,

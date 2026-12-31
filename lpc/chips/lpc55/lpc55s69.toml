@@ -21,6 +21,12 @@ signals = [
   "XTAL32M_P",
 ]
 
+# REV_ID of SYSCON's DIEID: UM11126 table 154. This is 1B. Errata sheet section
+# 1: 0A only comes in the HLQFP100.
+[revisions]
+"0A" = 0
+"1B" = 1
+
 # CPU0. UM11126 section 1.2: a Cortex-M33 r0p3 with the FPU, the DSP
 # instructions, the MPU and TrustZone. Section 3.2: "Eight programmable
 # interrupt priority levels", and table 8: interrupts up to 59. Section

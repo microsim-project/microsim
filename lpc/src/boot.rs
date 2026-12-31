@@ -7,12 +7,11 @@
 //! runs at once, and its header is read then. What the ROM would not start, or
 //! would start otherwise than the chip is built, stops the run.
 //!
-//! A reset by the program, through AIRCR.SYSRESETREQ, is one of the whole chip,
-//! and takes a cycle.
+//! A reset by the program is one of the whole chip, and takes a cycle.
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
-use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
+use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 
 use crate::SECURE;
 
@@ -57,12 +56,7 @@ impl MemoryMapped for Boot {
     }
 }
 
-impl Registers for Boot {
-    fn reset_requested(&mut self, bus: &mut BusCx) -> bool {
-        bus.hold_in_reset(Reset::Software);
-        true
-    }
-}
+impl Registers for Boot {}
 
 /// The boot of a chip whose flash is at `flash`.
 pub(crate) fn new(flash: u32, trust_zone: bool) -> Async<Boot> {
