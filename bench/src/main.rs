@@ -33,6 +33,7 @@
     reason = "a benchmark measures wall time and prints what it measured"
 )]
 
+mod adc;
 mod args;
 mod benchmark;
 mod boards;
@@ -69,6 +70,7 @@ fn benchmarks() -> Vec<Benchmark> {
         usb::BENCHMARKS,
         can::BENCHMARKS,
         timer::BENCHMARKS,
+        adc::BENCHMARKS,
     ]
     .concat()
 }
