@@ -553,7 +553,8 @@ fn a_chip_with_bootrst_programmed_runs_the_boot_loader_after_every_reset() {
 
 /// avr-gcc links the `.fuse`, `.lock` and `.signature` sections at
 /// 0x820000, 0x830000 and 0x840000, where avr-ld's linker scripts have
-/// their regions.
+/// their regions. avr-libc's `<avr/signature.h>` stores the signature in the
+/// order that this has.
 #[test]
 fn an_elf_file_for_the_chip_as_it_is_built_loads() {
     let elf = microsim_asm::avr_asm!(
@@ -563,7 +564,7 @@ fn an_elf_file_for_the_chip_as_it_is_built_loads() {
             .section .lock, \"a\", @progbits
             .byte 0xFC
             .section .signature, \"a\", @progbits
-            .byte 0x1E, 0x95, 0x0F
+            .byte SIGNATURE_2, SIGNATURE_1, SIGNATURE_0
             .text
             ldi r16, 1
             rjmp .-2
@@ -624,16 +625,16 @@ fn a_refused_program_leaves_flash_as_it_was() {
 /// refused.
 #[test]
 fn an_elf_file_for_another_chip_is_refused() {
-    assert_eq!(load(segment(0x84_0000, &[0x1E, 0x95, 0x0F])), Ok(()));
+    assert_eq!(load(segment(0x84_0000, &[0x0F, 0x95, 0x1E])), Ok(()));
     assert_eq!(
-        load(segment(0x84_0000, &[0x1E, 0x94, 0x0B])),
+        load(segment(0x84_0000, &[0x0B, 0x94, 0x1E])),
         Err(LoadError::Refused(
-            "the ELF file is for the chip with the signature 1E 94 0B at byte 0, not the \
-             ATmega328P, whose signature is 1E 95 0F"
+            "the ELF file's .signature section has 0B 94 1E from byte 0, not 0F 95 1E, the \
+             signature of the ATmega328P with its last byte first"
                 .into()
         ))
     );
-    assert!(load(segment(0x84_0000, &[0x1E, 0x95, 0x0F, 0x00])).is_err());
+    assert!(load(segment(0x84_0000, &[0x0F, 0x95, 0x1E, 0x00])).is_err());
 }
 
 /// DS40002061B section 27.5: the lock bits LB do "not control reading nor
@@ -689,7 +690,7 @@ fn an_image_checks_its_sections_as_loading_does() {
     use crate::chip::{Avr, Image};
     let device = atmega328p::device();
     let image = |extra: Segment| Image::new(device, &[segment(0, &[0x01, 0xE0]), extra]);
-    assert!(matches!(image(segment(0x84_0000, &[0x1E, 0x94, 0x0B])), Err(LoadError::Refused(_))));
+    assert!(matches!(image(segment(0x84_0000, &[0x0B, 0x94, 0x1E])), Err(LoadError::Refused(_))));
     let locks = segment(0x83_0000, &[0xF3]);
     let without = Image::new(without_self_programming(), std::slice::from_ref(&locks));
     assert!(matches!(without, Err(LoadError::Refused(_))));

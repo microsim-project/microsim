@@ -770,7 +770,9 @@ impl Image {
                     fuses::locks_check(device, offset, data)?;
                     locks_write(&mut locks, offset, data);
                 }
-                Place::Signature(offset) => fuses::signature_check(device, offset, data)?,
+                Place::Signature(offset) => {
+                    fuses::signature_check(&device.name, &device.signature, offset, data)?;
+                }
             }
         }
         Ok(Image { device, flash: flash.into(), eeprom, fuses, locks })
@@ -1128,7 +1130,14 @@ impl chip::Memory for Memory {
                 Place::Flash(_) | Place::Eeprom(_) => {}
                 Place::Fuses(offset) => fuses::fuses_check(self.device, &self.fuses, offset, data)?,
                 Place::Locks(offset) => fuses::locks_check(self.device, offset, data)?,
-                Place::Signature(offset) => fuses::signature_check(self.device, offset, data)?,
+                Place::Signature(offset) => {
+                    fuses::signature_check(
+                        &self.device.name,
+                        &self.device.signature,
+                        offset,
+                        data,
+                    )?;
+                }
             }
         }
         self.locks = shipped_locks(self.device);

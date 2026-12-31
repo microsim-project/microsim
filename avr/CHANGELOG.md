@@ -127,6 +127,9 @@ What changes for users of `microsim-avr`.
   the ATtiny85's PLL and the times of EEPROM and flash writes follow. A step of
   more than 2 % is a `FindingKind::ClockStep`, and a write that starts above 8.8
   MHz a `FindingKind::ClockFrequency`. A write that changed OSCCAL faulted before.
+- An ELF file with the signature section of avr-libc's `<avr/signature.h>` loads.
+  Its bytes, which are the last first, were compared in the other order, so that
+  it was refused.
 
 ## 0.2.0
 
