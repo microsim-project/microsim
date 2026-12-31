@@ -1,30 +1,27 @@
-//! A clock that the board drives into a pin, which a peripheral counts:
-//! UCLKI of the MSP430FR2433's I2C master, and the rises at Timer_A's TACLK
-//! and INCLK and at the UARTs' UCLK.
+//! The rising edges at a pin, which a peripheral counts, whatever the pin
+//! reads: the rises at Timer_A's TACLK and INCLK, at the UARTs' UCLK and at
+//! UCLKI of the MSP430FR2433's I2C master.
 //!
-//! The clock is the one that the pin reads from its net, as the board's
-//! [`Drive::Clock`](microsim_core::sim::net::Drive::Clock) gives it, with its
-//! frequency and its rising edges. Nothing happens at each of those. Such a
-//! clock has a duty cycle of 50 %, within the 50 % ± 10 % that SLASE59F tables
-//! 5-13 and 5-14 ask for. A pin that carries no clock, or one that is not a
-//! whole number of hertz, faults, and so does a change of the clock while the
-//! peripheral counts it. A clock faster than the chip allows is a finding, as
-//! is one whose levels are not sure to reach the pin's thresholds.
-//!
-//! Timer_A and the UARTs count [`Rises`] instead, whatever the pin reads, as
-//! [`Counted`] has them with the clocks of the clock module. Their pulses and
-//! clocks are checked against the same limit. A UART's half periods, at which
-//! it samples in low-frequency mode, are from a rise to the next fall and from
-//! there to the next rise.
+//! A pin may read a clock, as the board's
+//! [`Drive::Clock`](microsim_core::sim::net::Drive::Clock) gives it, whose
+//! edges follow from its frequency, with a duty cycle of 50 %, within the
+//! 50 % ± 10 % that SLASE59F tables 5-13 and 5-14 ask for. It may read levels
+//! that change at any time too, such as the pulses of a flow meter, and a clock
+//! that changes. [`Rises`] counts them all, and [`Counted`] has them with the
+//! clocks of the clock module. A pulse shorter than 40 % of a period of the
+//! fastest clock that the chip allows is a finding, as is a clock faster than
+//! that, and a level that is not sure to reach the pin's thresholds. A UART's
+//! half periods, at which it samples in low-frequency mode, are from a rise to
+//! the next fall and from there to the next rise.
 
 use std::iter::successors;
 
+use microsim_core::Finding;
 use microsim_core::chip::SpeedGrade;
 use microsim_core::chip::oscillator::external_clock;
 use microsim_core::sim::Time;
 use microsim_core::sim::net::{Level, Nets, Rails, Square, Wave};
 use microsim_core::units::Frequency;
-use microsim_core::{Finding, PeripheralFault};
 
 use crate::bcs::Tick;
 use crate::port::Pin;
@@ -60,32 +57,6 @@ impl Limit {
         let hz = 400_000_000_000 / duration.as_ps().max(1);
         self.exceeded(Frequency::from_hz(hz), nets)
     }
-}
-
-/// What faults a peripheral that counts a pin that carries no clock.
-pub const NO_CLOCK: PeripheralFault =
-    PeripheralFault::Unmodelled { what: "counting a pin that carries no clock" };
-
-/// The clock that `pin` carries now, which a peripheral that `by` names
-/// starts to count at `time`, and a finding if it is faster than `limit`
-/// allows or the pin is not sure to see it.
-pub fn clock(
-    nets: &Nets,
-    pin: Pin,
-    limit: &Limit,
-    (time, by): (Time, &'static str),
-) -> Result<(Tick, Option<Finding<()>>), PeripheralFault> {
-    let external = external_clock(nets, pin.input).ok_or(NO_CLOCK)?;
-    let Some(hz) = external.clock.hz() else {
-        return Err(PeripheralFault::Unmodelled {
-            what: "counting a clock at a pin that is not a whole number of hertz",
-        });
-    };
-    let finding = match limit.exceeded(Frequency::from_hz(hz), nets) {
-        true => Some(Finding::clock_frequency(pin.net, time, by)),
-        false => external.levels_check(pin.net, time, by),
-    };
-    Ok((Tick::new(hz, external.clock.from()), finding))
 }
 
 /// The clock that `pin` carries now, if it carries one.

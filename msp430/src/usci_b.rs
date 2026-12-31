@@ -48,6 +48,7 @@ use microsim_desc::{Chip, Peripheral as Description};
 
 use crate::bcs::{CLOCK_CHANGED, Counting, Line};
 use crate::i2c::{self, I2c, Registers as I2cRegisters};
+use crate::pin_clock::Counted;
 use crate::port::Pins;
 use crate::sfr::{IE2, IFG2, Shared};
 use crate::spi::{Drivers, Family, Registers as SpiRegisters, Signal, Signals, Spi, ctl0, stat};
@@ -409,7 +410,10 @@ impl Regs {
 
     fn catch_up(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         match (self.enabled(), self.i2c_mode()) {
-            (true, true) => self.with_i2c(cx, I2c::catch_up::<Shared>),
+            (true, true) => {
+                let to = cx.time();
+                self.with_i2c(cx, |i2c, regs, cx| i2c.catch_up::<Shared>(regs, cx, to))
+            }
             (true, false) => self.with_spi(cx, Spi::catch_up::<Shared>),
             (false, _) => Ok(()),
         }
@@ -483,7 +487,10 @@ impl Regs {
         let base = self.base();
         cx.shared_mut::<Shared>().clocks.follow(&self.name, line, base);
         match self.i2c_mode() {
-            true => self.with_i2c(cx, |i2c, regs, cx| i2c.start(regs, clock, cx)),
+            true => {
+                let clock = clock.map(Counted::Line);
+                self.with_i2c(cx, |i2c, regs, cx| i2c.start(regs, clock, cx));
+            }
             false => self.with_spi(cx, |spi, regs, cx| spi.start(regs, clock, cx)),
         }
     }
@@ -712,7 +719,7 @@ impl Registers for Regs {
             self.i2c_view(cx, |i2c, regs| i2c.check::<Shared>(regs, clock, cx))?;
         }
         self.spi.retime(clock, true);
-        self.i2c.retime(clock, true);
+        self.i2c.retime(clock.map(Counted::Line), true);
         Ok(())
     }
 

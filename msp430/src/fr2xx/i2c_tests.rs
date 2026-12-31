@@ -26,7 +26,7 @@ use crate::i2c::tests::{
     controlled_on, decoded_on, with_acknowledger_on, with_controller_on, with_pcf8574_on,
     with_target_on,
 };
-use crate::usci_a::tests::{spans, transitions};
+use crate::usci_a::tests::{pulses, spans, transitions};
 
 /// SCL and SDA: the pins that eUSCI_B0 has them on.
 const LINES: (&str, &str) = ("P1.3", "P1.2");
@@ -1125,19 +1125,93 @@ fn a_clock_at_uclki_above_feusci_is_a_finding() {
     assert_eq!((kind, by), (FindingKind::ClockFrequency, "eUSCI_B's UCLKI"));
 }
 
-/// SLAU445I does not say what a master does when UCLKI changes while it
-/// counts it: a change from 4 MHz to 2 MHz faults, while it addresses and
-/// after.
+/// A change of the clock at UCLKI is followed, as the master counts its
+/// rises: from 4 MHz to 2 MHz while it addresses, after which the halves of
+/// SCL are 20 cycles of the new clock, 10 µs.
 #[test]
-fn a_change_of_the_clock_at_uclki_while_counting_faults() {
-    for at in [Time::from_us(80), Time::from_ms(2)] {
-        let (mut mcu, driver) = on_uclki(ADDRESSES_ON_UCLKI, 4_000_000);
-        let slower = Drive::Clock(Square::new(Frequency::from_hz(2_000_000), at));
-        mcu.driver_schedule(driver, slower, at);
-        let what = "a change of the clock at UCBxCLK while eUSCI_B counts it";
-        let fault = fault_by(&mut mcu, at + Time::from_ms(1));
-        assert_eq!(fault, PeripheralFault::Unmodelled { what });
+fn a_change_of_the_clock_at_uclki_is_followed() {
+    let (mut mcu, driver) = on_uclki(ADDRESSES_ON_UCLKI, 4_000_000);
+    let at = Time::from_us(80);
+    mcu.driver_schedule(driver, Drive::Clock(Square::new(Frequency::from_hz(2_000_000), at)), at);
+    run_to(&mut mcu, Time::from_ms(1));
+    assert_eq!(decoded(&mcu), ["S", "40-", "P"]);
+    let scl = transitions(&mcu, LINES.0);
+    let after: Vec<Time> = scl.into_iter().filter(|&t| t > at + Time::from_us(20)).collect();
+    assert!(after.len() > 4, "{after:?}");
+    for pair in after[..4].windows(2) {
+        assert!(((pair[1] - pair[0]).as_ps() as f64 - 10e6).abs() < 1e3, "{after:?}");
     }
+    assert!(mcu.sim.findings().is_empty(), "{:?}", mcu.sim.findings());
+}
+
+/// [`board`] with `elf` and a driver on the board at P1.1, UCB0CLK, which
+/// it gives too.
+fn with_uclki_driver(elf: &[u8]) -> (Standalone, DriverId) {
+    let mut mcu = board(elf);
+    let net = mcu.pad("P1.1").unwrap();
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
+    let driver = mcu.nets_mut().driver_add(net, bench, Electrical::PLACEHOLDER);
+    (mcu, driver)
+}
+
+/// UCLKI is the rises at UCB0CLK, which need not be a clock's: with uneven
+/// pulses each half of SCL is 20 of them, about 20 µs, and the master pulls
+/// SCL low at their rises, between MCLK's edges, in LPM3 too.
+#[test]
+fn a_master_on_uclki_times_scl_from_pulses_at_ucb0clk() {
+    let (mut mcu, driver) = with_uclki_driver(ADDRESSES_ON_UCLKI);
+    let rises =
+        pulses(&mut mcu, driver, (Time::from_ns(1_123), Time::from_ms(2)), Time::from_ns(200));
+    run_to(&mut mcu, Time::from_ms(2));
+    assert_eq!(decoded(&mcu), ["S", "40-", "P"]);
+    let history = mcu.nets().history(mcu.pad(LINES.0).unwrap());
+    let falls =
+        history.windows(2).filter(|pair| pair[0].1 == Level::High && pair[1].1 == Level::Low);
+    let falls: Vec<Time> = falls.map(|pair| pair[1].0).collect();
+    assert_eq!(falls.len(), 10, "{falls:?}");
+    assert!(falls.iter().all(|t| rises.binary_search(t).is_ok()), "{falls:?}");
+    assert!(mcu.sim.findings().is_empty(), "{:?}", mcu.sim.findings());
+}
+
+/// A pulse at UCLKI shorter than 40 % of a period of feUSCI, 16 MHz, 25 ns, is
+/// a finding, as the 50 % ± 10 % duty cycle of SLASE59F table 5-19 allows no
+/// less.
+#[test]
+fn a_pulse_at_uclki_shorter_than_feusci_allows_is_a_finding() {
+    let (mut mcu, driver) = with_uclki_driver(ADDRESSES_ON_UCLKI);
+    pulses(&mut mcu, driver, (Time::from_us(50), Time::from_us(60)), Time::from_ns(20));
+    let fault = of_u1(mcu.advance_to(Time::from_us(100)).unwrap_err());
+    let ComponentFault::Finding { kind, by, .. } = fault else { panic!("{fault:?}") };
+    assert_eq!((kind, by), (FindingKind::PulseDuration, "eUSCI_B's UCLKI"));
+}
+
+/// fSCL is 400 kHz at most, SLASE59F table 5-19: pulses at 2 MHz, within
+/// feUSCI, give a period of SCL of 2 µs with UCBRx = 4, which is a finding.
+#[test]
+fn an_scl_that_uclkis_pulses_make_faster_than_fscl_is_a_finding() {
+    let (mut mcu, driver) = with_uclki_driver(msp430_asm!(
+        cpu = "msp430x",
+        base = "0xc400",
+        "mov #0x5a80, &0x01cc
+         bis.b #0x0e, &0x020a
+         bic #1, &0x0130
+         mov #0x0f01, &0x0540
+         mov #4, &0x0546
+         mov #0x20, &0x0560
+         bic #1, &0x0540
+         bis #0x16, &0x0540
+         jmp ."
+    ));
+    mcu.drive(driver, Drive::Low);
+    for k in 0..200 {
+        let at = Time::from_us(50) + Time::from_ns(500 * k);
+        mcu.driver_schedule(driver, Drive::High, at);
+        mcu.driver_schedule(driver, Drive::Low, at + Time::from_ns(200));
+    }
+    let fault = of_u1(mcu.advance_to(Time::from_us(200)).unwrap_err());
+    let ComponentFault::Finding { kind, by, .. } = fault else { panic!("{fault:?}") };
+    assert_eq!((kind, by), (FindingKind::ClockFrequency, "an I2C master's SCL"));
 }
 
 /// UCLKI at P1.1 reaches eUSCI_B0 only while P1SEL0.1 gives the pin to it,

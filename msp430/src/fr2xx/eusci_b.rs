@@ -9,10 +9,13 @@
 //!
 //! UCSSELx selects BRCLK for a master: 10b and 11b select SMCLK, SLASE59F
 //! table 6-7, which the module counts in a clock domain of its own, 01b
-//! MODCLK, which runs at fMODOSC, and 00b in I2C mode UCLKI, a clock that the
-//! board drives at UCBxCLK while its port gives the pin to the module (see
-//! [`crate::pin_clock`]). A UCLKI above feUSCI, 16 MHz in table 5-19, is a
-//! finding, and no low-power mode stops it. A
+//! MODCLK, which runs at fMODOSC, and 00b in I2C mode UCLKI, the rising edges
+//! at UCBxCLK while its port gives the pin to the module, of a clock or of
+//! pulses that the board drives there (see [`crate::pin_clock::Rises`]). A
+//! UCLKI above feUSCI, 16 MHz in table 5-19, is a finding, as is a pulse
+//! shorter than such a clock's, or a period of SCL that UCLKI's pulses make
+//! shorter than fSCL allows. No low-power mode stops it. While UCBxCLK carries
+//! pulses, SCL and SDA change at their rises, between MCLK's edges. A
 //! character that the master shifts on SMCLK from the DCO before the FLL has
 //! locked is a finding, as its time is not known: see [`crate::fr2xx::cs`].
 //! In a low-power mode the master requests its clock while it is busy,
@@ -73,16 +76,14 @@
 //!
 //! # Not modelled
 //!
-//! A fault: a UCBxCLK that carries no clock or whose clock changes while an
-//! I2C master counts it, UCSTEM,
-//! the slave enable that a 4-pin SPI master drives, and what [`crate::i2c`]
-//! gives. What SLAU445I leaves unsettled faults too: UCETXINT in master mode or
-//! with UCBxI2COA1 to UCBxI2COA3 enabled, which table 24-5 rules out, UCSWACK
-//! with a 10-bit own address or for the general call, UCTXACK set while no
-//! address waits for it, a clock low time-out while a slave takes an address,
-//! or that counts MODCLK through LPM3 or LPM4, which SLASE59F table 6-1 has it
-//! off in, as does a master on MODCLK that is busy then, with MODOSCREQEN,
-//! which would grant its request, without a model, a change of the
+//! A fault: UCSTEM, the slave enable that a 4-pin SPI master drives, and what
+//! [`crate::i2c`] gives. What SLAU445I leaves unsettled faults too: UCETXINT in
+//! master mode or with UCBxI2COA1 to UCBxI2COA3 enabled, which table 24-5 rules
+//! out, UCSWACK with a 10-bit own address or for the general call, UCTXACK set
+//! while no address waits for it, a clock low time-out while a slave takes an
+//! address, or that counts MODCLK through LPM3 or LPM4, which SLASE59F table
+//! 6-1 has it off in, as does a master on MODCLK that is busy then, with
+//! MODOSCREQEN, which would grant its request, without a model, a change of the
 //! configuration while UCSWRST is clear, which sections 23.3.1 and 24.3.1 say
 //! to make with it set, a write to UCBxTXBUF in reset, a write to UCBxSTATW in
 //! I2C mode, which table 24-3 makes read-only, and clearing UCSWRST after
@@ -104,7 +105,7 @@ use super::sys::Shared;
 use super::{lane_read, lane_write};
 use crate::bcs::{self, CLOCK_CHANGED, Counting, Tick};
 use crate::i2c::{self, I2c, Registers as I2cRegisters, ctlw1, flags};
-use crate::pin_clock::{self, Limit};
+use crate::pin_clock::{Counted, Limit, Rises};
 use crate::port::{Pin, Pins, Shared as _};
 use crate::spi::{Drivers, Family, Registers as SpiRegisters, Signal, Signals, Spi, ctl0, stat};
 use crate::timer_a::Shared as _;
@@ -258,7 +259,10 @@ pub struct Regs {
     /// The flags of UCBxIFG that hold no defined value.
     undefined: u16,
     /// BRCLK, while UCSWRST is clear in master mode.
-    clock: Option<Tick>,
+    clock: Option<Counted>,
+    /// The time up to which what UCBxCLK reads is checked, while the I2C
+    /// master counts it.
+    uclki_seen: Time,
     /// MODCLK, which an I2C master may count and the clock low time-out
     /// does, from when UCSWRST is first cleared.
     modclk: Option<Tick>,
@@ -320,6 +324,7 @@ pub fn new(
         ifg: TX,
         undefined: 0,
         clock: None,
+        uclki_seen: Time::ZERO,
         modclk: None,
         mode: 0,
         counting: Counting::default(),
@@ -327,7 +332,9 @@ pub fn new(
         spi: Spi::new(Signals::of(device, name, pins), false),
         i2c: I2c::new(["SCL", "SDA"].map(|signal| Signal::of(device, name, signal, pins))),
     };
-    Ok(Async::new(regs, move |cx| behaviour(cx, drivers, i2c_drivers)))
+    // The function runs at a change of UCBxCLK between the chip's edges, for
+    // a step of the I2C master at a rise of UCLKI while it carries pulses.
+    Ok(Async::new(regs, move |cx| behaviour(cx, drivers, i2c_drivers)).between_edges())
 }
 
 /// Keep the registers worked out and drive the outputs: again after a write,
@@ -335,12 +342,19 @@ pub fn new(
 /// that happens, and at a change of an input.
 async fn behaviour(cx: Cx<Regs>, drivers: Drivers, i2c_drivers: i2c::Drivers) {
     let (mut driven, mut i2c_driven) = (None, None);
+    let mut pulses = false;
     loop {
+        // Only the I2C master on UCLKI's pulses runs between the chip's edges.
+        if !pulses && cx.early() {
+            cx.edge().await;
+        }
         let (wake, outputs, i2c_outputs, inputs) = cx.access(|regs, bus| {
-            if let Err(fault) = regs.catch_up(bus).and_then(|()| regs.uclki_check(bus)) {
+            if let Err(fault) = regs.catch_up(bus) {
                 bus.fault(fault);
             }
-            regs.counting.follow(regs.clock, bus);
+            regs.uclki_check(bus);
+            regs.counting.follow(regs.clock.and_then(|clock| clock.tick(bus.nets)), bus);
+            pulses = regs.on_pulses();
             let uclki = regs.uclki_pin().map(|pin| pin.net);
             let (next, outputs, mut inputs) = regs.spi_view(|spi, spi_regs| {
                 (spi.next(spi_regs, bus), spi.outputs(spi_regs), spi.watched(spi_regs))
@@ -353,9 +367,16 @@ async fn behaviour(cx: Cx<Regs>, drivers: Drivers, i2c_drivers: i2c::Drivers) {
         });
         let (inputs, uclki) = inputs;
         drivers.drive(outputs, &mut driven, |driver, drive| cx.drive(driver, drive));
-        i2c_drivers.drive(i2c_outputs, &mut i2c_driven, |driver, drive| cx.drive(driver, drive));
+        i2c_drivers.drive(i2c_outputs, &mut i2c_driven, |driver, drive| match pulses {
+            true => cx.pass_on(driver, drive),
+            false => cx.drive(driver, drive),
+        });
         let waits = [cx.written(), cx.clock_changed()].into_iter();
-        let waits = waits.chain(wake.map(|cycle| cx.until(cycle)));
+        // Between the chip's edges, a step before the next edge waits for it.
+        let waits = waits.chain(wake.map(|cycle| match cycle <= cx.now() {
+            true => cx.edge(),
+            false => cx.until(cycle),
+        }));
         let waits = waits.chain(uclki.map(|net| cx.wave_changed(net)));
         first(waits.chain(inputs.into_iter().map(|net| cx.changed(net)))).await;
     }
@@ -402,9 +423,9 @@ impl Regs {
         }
     }
 
-    /// UCLKI, the clock at UCBxCLK, which its port has to give the module,
-    /// and a finding of it.
-    fn uclki(&self, cx: &BusCx) -> Result<(Tick, Option<Finding<()>>), PeripheralFault> {
+    /// UCLKI, the rises at UCBxCLK, which its port has to give the module,
+    /// and a finding of what it reads now.
+    fn uclki(&self, cx: &BusCx) -> Result<(Rises, Option<Finding<()>>), PeripheralFault> {
         let (Signal { name, pin }, limit) = &self.uclki;
         let Some(pin) = *pin else {
             return Err(PeripheralFault::Unmodelled {
@@ -416,7 +437,8 @@ impl Regs {
                 what: "eUSCI_B counting UCLKI at a pin that its port does not give to eUSCI_B",
             });
         }
-        pin_clock::clock(cx.nets, pin, limit, (cx.time(), BY_UCLKI))
+        let rises = Rises(pin);
+        Ok((rises, rises.check_at(cx.nets, limit, (cx.time(), BY_UCLKI))))
     }
 
     /// The pin of UCLKI, while the I2C master counts it.
@@ -424,16 +446,31 @@ impl Regs {
         self.uclki.0.pin.filter(|_| self.enabled() && self.on_uclki())
     }
 
-    /// Fault if the clock at UCBxCLK has changed while the I2C master counts
-    /// it, which SLAU445I says nothing of.
-    fn uclki_check(&self, cx: &BusCx) -> Result<(), PeripheralFault> {
-        let Some(pin) = self.uclki_pin() else { return Ok(()) };
-        match pin_clock::carried(cx.nets, pin) == self.clock {
-            true => Ok(()),
-            false => Err(PeripheralFault::Unmodelled {
-                what: "a change of the clock at UCBxCLK while eUSCI_B counts it",
-            }),
+    /// Report what is wrong with what UCBxCLK has read since it was last
+    /// looked at, while the I2C master counts it.
+    fn uclki_check(&mut self, cx: &mut BusCx) {
+        let Some(pin) = self.uclki_pin() else { return };
+        let (from, to) = (self.uclki_seen, self.now(cx));
+        if to <= from {
+            return;
         }
+        for finding in Rises(pin).check(cx.nets, &self.uclki.1, (from, to), BY_UCLKI) {
+            cx.report(finding);
+        }
+        self.uclki_seen = to;
+    }
+
+    /// Whether the I2C master counts UCLKI while it carries pulses, between
+    /// the chip's edges.
+    fn on_pulses(&self) -> bool {
+        self.uclki_pin().is_some() && self.counting.on_chip_clock()
+    }
+
+    /// The time up to which to work the module out: the moment being
+    /// processed while the I2C master counts UCLKI's pulses, as the function
+    /// runs between the chip's edges, and the edge otherwise.
+    fn now(&self, cx: &BusCx) -> Time {
+        if self.on_pulses() { cx.moment() } else { cx.time() }
     }
 
     /// What a master that needs BRCLK while the low-power mode stops it
@@ -573,8 +610,9 @@ impl Regs {
         if !self.enabled() {
             return Ok(());
         }
+        let to = self.now(cx);
         match self.i2c_mode() {
-            true => self.with_i2c(cx, I2c::catch_up::<Shared>)?,
+            true => self.with_i2c(cx, |i2c, regs, cx| i2c.catch_up::<Shared>(regs, cx, to))?,
             false => self.with_spi(cx, Spi::catch_up::<Shared>)?,
         }
         let known = self.on_modclk()
@@ -686,8 +724,9 @@ impl Regs {
                        held them reset in I2C mode, which SLAU445I section 24.3.1 does not settle",
             });
         }
+        // UCLKI's pulses are checked period by period, by the I2C module.
         let clock = match self.on_uclki() {
-            true => Some(self.uclki(cx)?.0),
+            true => Counted::Pin(self.uclki(cx)?.0).tick(cx.nets),
             false => self.master().then(|| self.brclk(cx).0),
         };
         self.i2c_view(|i2c, regs| i2c.check::<Shared>(regs, clock, cx))
@@ -706,13 +745,17 @@ impl Regs {
         let (master, base) = (self.master(), self.base());
         let (brclk, line) = match self.on_uclki() {
             true => {
-                let (tick, finding) = self.uclki(cx)?;
+                let (rises, finding) = self.uclki(cx)?;
                 if let Some(finding) = finding {
                     cx.report(finding);
                 }
-                (tick, None)
+                self.uclki_seen = cx.time();
+                (Counted::Pin(rises), None)
             }
-            false => self.brclk(cx),
+            false => {
+                let (tick, line) = self.brclk(cx);
+                (Counted::Line(tick), line)
+            }
         };
         let shared = cx.shared_mut::<Shared>();
         self.clock = master.then_some(brclk);
@@ -721,7 +764,10 @@ impl Regs {
         let clock = self.clock;
         match self.i2c_mode() {
             true => self.with_i2c(cx, |i2c, regs, cx| i2c.start(regs, clock, cx)),
-            false => self.with_spi(cx, |spi, regs, cx| spi.start(regs, clock, cx)),
+            false => {
+                let tick = clock.and_then(Counted::line);
+                self.with_spi(cx, |spi, regs, cx| spi.start(regs, tick, cx));
+            }
         }
         Ok(())
     }
@@ -974,7 +1020,9 @@ impl Registers for Regs {
         }
         self.catch_up(cx)?;
         let clock = Some(cx.shared::<Shared>().clocks.get(Line::Smclk));
-        if self.needs_clock() && (clock != self.clock || Regs::halted(cx, self.mode)) {
+        if self.needs_clock()
+            && (clock.map(Counted::Line) != self.clock || Regs::halted(cx, self.mode))
+        {
             return Err(PeripheralFault::Unmodelled {
                 what: "a change of SMCLK, or of whether it runs, while an eUSCI_B master \
                        transfers",
@@ -983,9 +1031,9 @@ impl Registers for Regs {
         if self.i2c_mode() {
             self.i2c_view(|i2c, regs| i2c.check::<Shared>(regs, clock, cx))?;
         }
-        self.clock = clock;
+        self.clock = clock.map(Counted::Line);
         self.spi.retime(clock, true);
-        self.i2c.retime(clock, true);
+        self.i2c.retime(self.clock, true);
         Ok(())
     }
 

@@ -57,6 +57,10 @@
 //! half, and a STOP pulls SDA low in the low half and lets it go after a
 //! high half. A START comes at least a high half after the last STOP.
 //!
+//! BRCLK may be the rises at eUSCI_B's UCLKI, which the board may drive with
+//! pulses at any time (see [`Counted`]). A period of SCL from one pull of the
+//! master to the next shorter than fSCL allows is then a finding.
+//!
 //! With UCMM set, a master that lets SDA go for a bit of the address or a
 //! character and finds it low has lost arbitration: it sets UCALIFG,
 //! clears UCMST and goes on as a slave, which may find its own address in
@@ -171,6 +175,7 @@ use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use microsim_core::{Finding, PeripheralFault};
 
 use crate::bcs::Tick;
+use crate::pin_clock::Counted;
 use crate::port::Shared;
 use crate::spi::{Family, Signal};
 
@@ -277,6 +282,9 @@ const SETUP: Time = Time::from_ns(250);
 
 /// The fastest SCL, SLAS735J's fSCL.
 const SCL_MAX_HZ: u64 = 400_000;
+
+/// What names SCL in a finding of a master whose BRCLK is a pin's pulses.
+const BY_SCL: &str = "an I2C master's SCL";
 
 /// What findings name as having noticed them.
 fn by(family: Family) -> &'static str {
@@ -553,6 +561,8 @@ struct Master {
     /// another device held SCL low after the master let it go: SLAZ440K
     /// USCI20's slave that stretches a NACK and then answers with an ACK.
     ack_late: bool,
+    /// When the master last pulled SCL low.
+    pulled: Option<Time>,
 }
 
 impl Master {
@@ -572,6 +582,7 @@ impl Master {
             plan: VecDeque::new(),
             nacked_10_bit: false,
             ack_late: false,
+            pulled: None,
         }
     }
 
@@ -606,7 +617,7 @@ pub struct I2c {
     /// Running: UCSWRST is clear in I2C mode.
     on: bool,
     /// BRCLK in master mode, unless it has no oscillator.
-    clock: Option<Tick>,
+    clock: Option<Counted>,
     /// For each line, the time up to which its changes have been seen, and
     /// whether there was one at that time.
     seen: [(Time, bool); 2],
@@ -829,7 +840,7 @@ impl I2c {
     }
 
     /// Start, as UCSWRST is cleared, with BRCLK `clock`.
-    pub fn start(&mut self, regs: &Registers, clock: Option<Tick>, cx: &BusCx) {
+    pub fn start(&mut self, regs: &Registers, clock: Option<Counted>, cx: &BusCx) {
         self.stop();
         self.on = true;
         self.clock = clock.filter(|_| regs.master());
@@ -838,7 +849,7 @@ impl I2c {
 
     /// Go on with BRCLK `clock`, as it changes between transfers, which a
     /// master counts and a slave, `master` false, has not.
-    pub fn retime(&mut self, clock: Option<Tick>, master: bool) {
+    pub fn retime(&mut self, clock: Option<Counted>, master: bool) {
         if self.on {
             self.clock = clock.filter(|_| master);
         }
@@ -886,7 +897,7 @@ impl I2c {
     // ---- time ----
 
     /// The time of the master's next step, if it is known yet.
-    fn next_master(&self, regs: &Registers) -> Option<Time> {
+    fn next_master(&self, regs: &Registers, cx: &BusCx) -> Option<Time> {
         let master = self.master.as_ref()?;
         let clock = self.clock.filter(|_| !regs.halted)?;
         if master.rising || master.stall.is_some() {
@@ -895,18 +906,22 @@ impl I2c {
         let (delay, _) = master.symbol.steps()[master.step];
         let half = regs.half();
         let mid = (half / 2).max(1);
+        let nth_after = |from: Time, n: u64| clock.nth_after(cx.nets, from, n);
         let after =
-            |n: u64| if n == 0 { master.reference } else { clock.nth_after(master.reference, n) };
-        Some(match delay {
-            Delay::First if self.busy => return None,
+            |n: u64| if n == 0 { Some(master.reference) } else { nth_after(master.reference, n) };
+        match delay {
+            Delay::First if self.busy => None,
             Delay::First => {
-                let free = self.stopped.map(|stopped| clock.nth_after(stopped, half));
-                after(1).max(free.unwrap_or(Time::ZERO))
+                let free = match self.stopped {
+                    Some(stopped) => nth_after(stopped, half)?,
+                    None => Time::ZERO,
+                };
+                Some(after(1)?.max(free))
             }
             Delay::Mid => after(mid),
             Delay::Rest => after(half - mid),
             Delay::High => after(half),
-        })
+        }
     }
 
     /// When the clock low time-out comes, if SCL stays low: UCCLTOx's MODCLK
@@ -937,23 +952,23 @@ impl I2c {
         let change = self.next_change(cx).map(|(time, _, _)| time);
         let step = self.steps.iter().map(|&(time, _, _)| time).min();
         let time_out = self.time_out_due(regs);
-        [self.next_master(regs), change, step, time_out].into_iter().flatten().min()
+        [self.next_master(regs, cx), change, step, time_out].into_iter().flatten().min()
     }
 
-    /// Work the module out up to `cx`'s time, each step in turn: changes of
-    /// the pins first, then the slave's steps, then the master's, then the
-    /// clock low time-out.
+    /// Work the module out up to `to`, each step in turn: changes of the pins
+    /// first, then the slave's steps, then the master's, then the clock low
+    /// time-out.
     pub fn catch_up<S: Shared>(
         &mut self,
         regs: &mut Registers,
         cx: &mut BusCx,
+        to: Time,
     ) -> Result<(), PeripheralFault> {
-        let to = cx.time();
         loop {
             let change = self.next_change(cx).filter(|&(time, _, _)| time <= to);
             let step = self.steps.iter().copied().filter(|&(time, _, _)| time <= to);
             let step = step.min_by_key(|&(time, _, _)| time);
-            let master = self.next_master(regs).filter(|&time| time <= to);
+            let master = self.next_master(regs, cx).filter(|&time| time <= to);
             let time_out = self.time_out_due(regs).filter(|&time| time <= to);
             let earliest = [change.map(|c| c.0), step.map(|s| s.0), master, time_out];
             let Some(time) = earliest.into_iter().flatten().min() else { return Ok(()) };
@@ -1517,7 +1532,14 @@ impl I2c {
                     }
                 }
             }
-            Act::Pull => self.pull[Line::Scl as usize] = true,
+            Act::Pull => {
+                let pulled = master.pulled.replace(time);
+                let scl = self.signals[Line::Scl as usize].pin.map(|pin| pin.net);
+                if let Some(finding) = scl_check(self.clock, scl, (pulled, time)) {
+                    cx.report(finding);
+                }
+                self.pull[Line::Scl as usize] = true;
+            }
             Act::Rise => {
                 master.rising = true;
                 self.pull[Line::Scl as usize] = false;
@@ -1623,7 +1645,8 @@ impl I2c {
     /// Report a repeated START made at `time` with an SCL that SLAZ440K
     /// USCI35 says can violate its setup and hold times.
     fn check_restart(&self, time: Time, regs: &Registers, cx: &mut BusCx) {
-        let (Some(clock), Some(pin)) = (self.clock, self.signals[Line::Scl as usize].pin) else {
+        let clock = self.clock.and_then(Counted::line);
+        let (Some(clock), Some(pin)) = (clock, self.signals[Line::Scl as usize].pin) else {
             return;
         };
         if regs.eusci() {
@@ -2113,3 +2136,18 @@ fn plan(regs: &Registers) -> VecDeque<Planned> {
 
 #[cfg(test)]
 pub(crate) mod tests;
+
+/// A finding if the period of SCL, on `scl`, from the master's pull at
+/// `pulled` to the next at `time` is shorter than fSCL allows, as the pulses
+/// of a pin that BRCLK `clock` counts may make it. A clock is checked as the
+/// module starts to count it.
+fn scl_check(
+    clock: Option<Counted>,
+    scl: Option<NetId>,
+    (pulled, time): (Option<Time>, Time),
+) -> Option<Finding<()>> {
+    clock?.pin()?;
+    let shortest = Time::from_ps(1_000_000_000_000 / SCL_MAX_HZ);
+    let scl = scl?;
+    (time - pulled? < shortest).then(|| Finding::clock_frequency(scl, time, BY_SCL))
+}

@@ -21,6 +21,9 @@ What changes for users of `microsim-msp430`.
   was a fault too. In low-frequency mode they sample at the falls between the
   rises. A pulse shorter than 40 % of a period of the fastest UCLK, and a bit
   shorter than BITCLK allows, are findings.
+- The MSP430FR2433's I2C master on UCLKI, UCSSELx 00b, counts its rising edges
+  as the UARTs count UCLK's. A period of SCL that UCLKI's pulses make shorter
+  than fSCL allows is a finding.
 - The MSP430G2553's pin oscillator, for capacitive touch, which was a fault:
   PxSEL2 without PxSEL makes a pin oscillate at a frequency that the capacitors
   from it to ground set, as a straight line of the period through the
