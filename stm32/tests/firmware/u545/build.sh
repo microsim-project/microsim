@@ -15,6 +15,18 @@ for name in blink echo; do
     $CC $LINK -DFAST -o $name-160mhz.elf $name.c
 done
 
+# A Secure and a Non-secure program, with the calls between them that GCC makes
+# of cmse_nonsecure_entry and cmse_nonsecure_call. The first one's link gives the
+# addresses of its gateways to the second one's.
+gateways=$(mktemp)
+HARD="arm-none-eabi-gcc -mcpu=cortex-m33 -mfloat-abi=hard -mthumb -Os -Wall -Wextra"
+HARD="$HARD -nostartfiles -nostdlib -Ltrustzone"
+$HARD -mcmse -T secure.ld -Wl,--cmse-implib,--out-implib="$gateways" \
+    -o trustzone-secure.elf trustzone/secure.c -lgcc
+$HARD -T nonsecure.ld -o trustzone-nonsecure.elf trustzone/nonsecure.c "$gateways"
+arm-none-eabi-strip trustzone-secure.elf trustzone-nonsecure.elf
+rm "$gateways"
+
 # Two programs with embassy-rs: one that uses the SPI, the I2C and a USART by
 # DMA, and a serial port over the USB. They hold no paths of this machine. The
 # crates that they link are under the Apache License 2.0, which LICENSE-APACHE of

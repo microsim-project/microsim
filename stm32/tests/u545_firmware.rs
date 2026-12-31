@@ -250,3 +250,56 @@ fn the_crs_trims_the_hsi48_for_the_usb() {
     shouts_over_usb(Param::Minimum);
     shouts_over_usb(Param::Maximum);
 }
+
+/// Two programs with TrustZone on: a Secure one in bank 1 of the flash, which
+/// keeps USART1, and a Non-secure one in bank 2, which the first one starts.
+/// GCC's `-mcmse` has made the calls between them.
+fn trustzone() -> Standalone {
+    let config = Config::new(device()).skip_start_up().params(Param::Typical);
+    // Without a page from its first to its last, bank 2 is Non-secure: RM0456
+    // rev 7 section 7.5.1.
+    let config = config.option("TZEN", 1).option("SECWM2_PSTRT", 1).option("SECWM2_PEND", 0);
+    let mut mcu = Standalone::new(config).unwrap();
+    let mut segments = Vec::new();
+    for state in ["secure", "nonsecure"] {
+        let path =
+            format!("{}/tests/firmware/u545/trustzone-{state}.elf", env!("CARGO_MANIFEST_DIR"));
+        segments.extend(elf_parse(&std::fs::read(path).unwrap(), EM_ARM).unwrap());
+    }
+    mcu.load(&segments).unwrap();
+    mcu
+}
+
+/// The Non-secure program calls the Secure one, with a text to send and with
+/// floating-point numbers, and the Secure one calls it back from the interrupt
+/// of a byte that has come in. All the while the interrupts of both arrive.
+///
+/// The Non-secure program does not reach USART1, by RM0456 rev 7 section 5.4.2,
+/// nor Secure memory, which is a SecureFault, nor has the Secure one read that
+/// for it.
+#[test]
+fn a_secure_and_a_non_secure_program_work_together() {
+    const HELLO: &[u8] = b"hello [denied]0 [fault] refused mean 50\n";
+    let mut mcu = trustzone();
+    let [pa5, pa9, pa10] = ["PA5", "PA9", "PA10"].map(|pad| mcu.pad(pad).unwrap());
+    let adapter = mcu.sim.component_add("adapter", None);
+    mcu.sim.rails_set(adapter, mcu.rails);
+    let mut adapter = SerialPort::new(&mut mcu.sim.build(adapter), pa10, pa9, 115_200);
+    let mut bench = mcu.sim.component_build("bench", None).on(mcu.rails);
+    let session = bench.spawn(|_| async move {
+        let mut received = adapter.bytes_receive(HELLO.len()).await;
+        adapter.send(b"are you there?").await;
+        received.extend(adapter.bytes_receive(14).await);
+        received
+    });
+    assert_eq!(mcu.run_until(Time::from_ms(50)), Ok(Stop::Deadline));
+    let received = mcu.sim.result_take(&session).expect("all bytes have come back");
+    let expected = [HELLO, b"ARE YOU THERE?"].concat();
+    assert_eq!(String::from_utf8_lossy(&received), String::from_utf8_lossy(&expected));
+
+    // PA5 changes every 5 ms, from TIM2.
+    let changes: Vec<_> =
+        mcu.nets().history(pa5).iter().map(|&(time, _)| time).filter(|&t| t > SET_UP).collect();
+    assert!(changes.len() >= 8, "{changes:?}");
+    assert_eq!(mcu.sim.findings(), []);
+}
