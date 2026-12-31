@@ -78,8 +78,8 @@ use microsim_core::sim::net::{Level, NetId};
 
 use super::{Line, Target};
 use crate::clocks::Apb;
-use crate::dmamux::{Progress, Serving};
-use crate::gate::{Gate, Hold};
+use crate::dmamux::{Progress, Serving, progress_tell};
+use crate::gate::{self, Gate, Hold};
 use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, dmamux};
 
 pub mod reg {
@@ -1078,25 +1078,17 @@ impl Regs {
             let mut streams = self.streams.iter().enumerate();
             let serving = streams.find(|(_, s)| s.enabled() && s.lines.contains(&index));
             line.drive_ready(serving.is_some_and(|(_, stream)| stream.ndtr() != 0), cx);
-            let fixed = &mut cx.shared_mut::<Shared>().dma.fixed;
-            let Some((x, stream)) = serving else {
-                fixed.remove(&line.signal);
-                continue;
-            };
-            let under_way = self.under_way.filter(|serving| serving.channel == x);
-            let progress = Progress { left: stream.ndtr(), serving: under_way, is_followed: false };
-            match fixed.get_mut(&line.signal) {
-                Some(known) => *known = progress,
-                None => {
-                    fixed.insert(line.signal.clone(), progress);
-                }
-            }
+            let progress = serving.map(|(x, stream)| {
+                let serving = self.under_way.filter(|serving| serving.channel == x);
+                Progress { left: stream.ndtr(), serving, is_followed: false }
+            });
+            progress_tell(&line.signal, progress, cx);
         }
         for stream in &self.streams {
             working |= stream.enabled() && stream.programmed != 0;
         }
         let hold = if working { Hold::Working("a DMA") } else { Hold::Idle };
-        cx.shared_mut::<Shared>().gates.hold_set(self.gate, hold);
+        gate::hold_tell(self.gate, hold, cx);
     }
 
     // ---- registers ----

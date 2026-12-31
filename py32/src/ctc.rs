@@ -41,7 +41,7 @@ use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim::net::{Cursor, Drive, DriverId, Edges, Electrical, Level, NetId, Nets};
 use microsim_core::sim::{Time, first};
 use microsim_core::{Finding, FindingKind, PeripheralFault};
-use microsim_stm32::gate::{Gate, Hold};
+use microsim_stm32::gate::{self, Gate, Hold};
 use microsim_stm32::{
     Context, Description, Direction, ModelledRegister, Names, PeripheralDescription, Shared,
 };
@@ -433,7 +433,7 @@ impl Regs {
             (self.reference, self.counter) = (None, None);
             Hold::Idle
         };
-        cx.shared_mut::<Shared>().gates.hold_set(self.gate, hold);
+        gate::hold_tell(self.gate, hold, cx);
         Ok(())
     }
 

@@ -235,7 +235,7 @@ use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Rails};
 use microsim_core::sim::{Measured, Time, first};
 use microsim_core::{Finding, FindingKind, PeripheralFault};
 use microsim_stm32::dmamux::ready_of;
-use microsim_stm32::gate::{Gate, Hold};
+use microsim_stm32::gate::{self, Gate, Hold};
 use microsim_stm32::timer::trigger_output_of;
 use microsim_stm32::{
     Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, Voltages,
@@ -1226,17 +1226,16 @@ impl Regs {
 
     /// Tell the gate what closing it does to the ADC from now on.
     fn tell_gate(&self, cx: &mut BusCx) {
-        let shared = cx.shared_mut::<Shared>();
         let hold = if self.aden && self.cfgr2 & CKMODE_HSI != 0 {
             Hold::Unstoppable("stopping the clock of an ADC that is on, on the HSI")
         } else if !self.adstart && self.calibrating.is_none() {
             Hold::Idle
-        } else if shared.clocks.apb_divider() > 1 {
+        } else if cx.shared::<Shared>().clocks.apb_divider() > 1 {
             Hold::Unstoppable("stopping the clock of a busy ADC with an APB prescaler above 1")
         } else {
             Hold::Working("an ADC")
         };
-        shared.gates.hold_set(self.gate, hold);
+        gate::hold_tell(self.gate, hold, cx);
     }
 
     // ---- conversions ----

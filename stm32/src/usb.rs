@@ -75,7 +75,7 @@ use microsim_core::units::Voltage;
 use microsim_core::{Finding, PeripheralFault};
 use microsim_proto::usb::{Connection, Pins};
 
-use crate::gate::{Gate, Hold};
+use crate::gate::{self, Gate, Hold};
 use crate::pwr::u5::USV_SET;
 use crate::{
     Context, Description, Direction, ModelledRegister, Names, PeripheralDescription, Shared, crs,
@@ -422,7 +422,7 @@ impl Regs {
             true => Hold::Unstoppable("stopping the clock of the USB while it is attached"),
             false => Hold::Idle,
         };
-        cx.shared_mut::<Shared>().gates.hold_set(self.gate, hold);
+        gate::hold_tell(self.gate, hold, cx);
         Ok(())
     }
 

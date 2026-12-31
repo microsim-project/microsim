@@ -226,7 +226,7 @@ use microsim_core::sim::net::{Drive, DriverId, Electrical, InputId, Level, NetId
 use microsim_core::sim::{Measured, Time, first};
 use microsim_core::units::Voltage;
 use microsim_core::{Finding, PeripheralFault};
-use microsim_stm32::gate::{Gate, Hold};
+use microsim_stm32::gate::{self, Gate, Hold};
 use microsim_stm32::{
     Context, Description, Direction, ModelledRegister, Names, PeripheralDescription, Shared,
 };
@@ -1843,7 +1843,7 @@ impl Regs {
             ),
             Some(Kernel::Pclk { .. }) => Hold::Working("a comparator"),
         };
-        cx.shared_mut::<Shared>().gates.hold_set(self.gate, hold);
+        gate::hold_tell(self.gate, hold, cx);
     }
 
     fn csr_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {

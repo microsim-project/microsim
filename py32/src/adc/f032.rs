@@ -113,7 +113,7 @@ use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim::net::{DriverId, Level, NetId, Rails};
 use microsim_core::sim::{Measured, Time, first};
 use microsim_core::{Finding, FindingKind, PeripheralFault};
-use microsim_stm32::gate::{Gate, Hold};
+use microsim_stm32::gate::{self, Gate, Hold};
 use microsim_stm32::timer::trigger_output_of;
 use microsim_stm32::{
     Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, Voltages,
@@ -679,9 +679,9 @@ impl Regs {
     /// closing it does.
     fn clocks_hold(&mut self, cx: &mut BusCx) {
         let is_busy = self.job.is_some() || self.calibrated_at.is_some();
-        let shared = cx.shared_mut::<Shared>();
         if is_busy != self.is_busy {
             self.is_busy = is_busy;
+            let shared = cx.shared_mut::<Shared>();
             shared.clocks.pclk_hold(is_busy);
             shared.clocks.sysclk_hold(is_busy);
         }
@@ -690,7 +690,7 @@ impl Regs {
         } else {
             Hold::Idle
         };
-        shared.gates.hold_set(self.gate, hold);
+        gate::hold_tell(self.gate, hold, cx);
     }
 
     // ---- what happens by itself ----

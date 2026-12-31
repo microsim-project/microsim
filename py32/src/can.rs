@@ -85,7 +85,7 @@ use microsim_core::{Finding, PeripheralFault};
 use microsim_proto::can::{
     BitTiming, Connection, Counters, ErrorKind, Fragment, Frame, Mode, Pins,
 };
-use microsim_stm32::gate::{Gate, Hold};
+use microsim_stm32::gate::{self, Gate, Hold};
 use microsim_stm32::{
     Context, Description, Direction, ModelledRegister, Names, PeripheralDescription, Shared,
 };
@@ -433,7 +433,7 @@ impl Regs {
     fn hold(&self, cx: &mut BusCx) {
         let what = "stopping the clock of a CAN controller whose RESET in CAN_MCR is clear";
         let hold = if self.reset { Hold::Idle } else { Hold::Unstoppable(what) };
-        cx.shared_mut::<Shared>().gates.hold_set(self.gate, hold);
+        gate::hold_tell(self.gate, hold, cx);
     }
 
     // ---- taking part ----

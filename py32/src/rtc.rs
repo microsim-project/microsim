@@ -108,7 +108,7 @@ use microsim_core::sim::net::{Drive, DriverId, Electrical, NetId};
 use microsim_core::sim::{Time, first};
 use microsim_core::{Finding, PeripheralFault};
 use microsim_stm32::exti::DirectLine;
-use microsim_stm32::gate::{Gate, Hold};
+use microsim_stm32::gate::{self, Gate, Hold};
 use microsim_stm32::oscillator::Oscillator;
 use microsim_stm32::rcc::RtcClock;
 use microsim_stm32::{
@@ -562,7 +562,7 @@ impl Regs {
         } else {
             Hold::Idle
         };
-        cx.shared_mut::<Shared>().gates.hold_set(self.gate, hold);
+        gate::hold_tell(self.gate, hold, cx);
     }
 
     /// What RTC_OUT has, as BKP_RTCCR selects it.

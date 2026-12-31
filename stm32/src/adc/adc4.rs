@@ -616,9 +616,10 @@ impl Regs {
         } else {
             Hold::Idle
         };
-        let shared = cx.shared_mut::<Shared>();
-        shared.gates.hold_set(self.gate, hold);
-        shared.adc1_samplings.is_heard = self.enabled;
+        gate::hold_tell(self.gate, hold, cx);
+        if cx.shared::<Shared>().adc1_samplings.is_heard != self.enabled {
+            cx.shared_mut::<Shared>().adc1_samplings.is_heard = self.enabled;
+        }
     }
 
     /// Ask for the clocks in Stop mode while there is something to do.

@@ -235,6 +235,25 @@ pub struct Progress {
     pub is_followed: bool,
 }
 
+/// Tell the peripherals what the DMA channel that serves the request `signal`
+/// has done, or None if none serves it, if they were told something else
+/// before: see [`Routes::fixed`].
+pub(crate) fn progress_tell(signal: &str, progress: Option<Progress>, cx: &mut BusCx) {
+    if cx.shared::<Shared>().dma.fixed.get(signal) == progress.as_ref() {
+        return;
+    }
+    let fixed = &mut cx.shared_mut::<Shared>().dma.fixed;
+    match (fixed.get_mut(signal), progress) {
+        (Some(known), Some(progress)) => *known = progress,
+        (None, Some(progress)) => {
+            fixed.insert(signal.to_owned(), progress);
+        }
+        (_, None) => {
+            fixed.remove(signal);
+        }
+    }
+}
+
 /// An item that a DMA channel is moving.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Serving {

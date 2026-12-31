@@ -92,9 +92,9 @@ use crate::adc::adc1;
 use crate::adc::adc4::AWD;
 use crate::clocks::Apb;
 use crate::comp::COMP1;
-use crate::dmamux::Progress;
+use crate::dmamux::{Progress, progress_tell};
 use crate::exti::Source;
-use crate::gate::{Gate, Hold, InStop};
+use crate::gate::{self, Gate, Hold, InStop};
 use crate::pwr::u5::stop::hclk_of;
 use crate::rcc::u5::kernels::autonomous;
 use crate::rtc::{ALARM_TRIGGERS, WAKE_UP};
@@ -1180,25 +1180,26 @@ impl Regs {
             if let Some(handshake) = &mut request.handshake {
                 handshake.drive_ready(serving.is_some(), cx);
             }
-            let fixed = &mut cx.shared_mut::<Shared>().dma.fixed;
-            if let Some((_, channel)) = serving {
-                // No peripheral with a request here asks for the item that is
-                // under way.
+            // No peripheral with a request here asks for the item that is under
+            // way.
+            let progress = serving.map(|(_, channel)| {
                 let is_followed = channel.brc > 0 || !channel.is_last();
-                let progress = Progress { left: channel.left(), serving: None, is_followed };
-                fixed.insert(request.signal.clone(), progress);
-            } else if request.published {
-                fixed.remove(&request.signal);
+                Progress { left: channel.left(), serving: None, is_followed }
+            });
+            if progress.is_some() || request.published {
+                progress_tell(&request.signal, progress, cx);
             }
             request.published = serving.is_some();
         }
         let selected = self.channels.iter().filter(|channel| channel.enabled());
         let selected = selected.filter_map(|channel| Some(channel.selected_trigger()?.0));
         let lines = selected.filter(|&id| id < self.exti_lines()).fold(0, |all, id| all | 1 << id);
-        cx.shared_mut::<Shared>().exti_triggers.insert(self.base, lines);
+        if cx.shared::<Shared>().exti_triggers.get(&self.base) != Some(&lines) {
+            cx.shared_mut::<Shared>().exti_triggers.insert(self.base, lines);
+        }
         let working = self.channels.iter().any(|channel| channel.enabled() && !channel.suspended);
         let hold = if working { Hold::Working("a DMA") } else { Hold::Idle };
-        cx.shared_mut::<Shared>().gates.hold_set(self.gate, hold);
+        gate::hold_tell(self.gate, hold, cx);
         self.clock_ask(working, cx);
     }
 

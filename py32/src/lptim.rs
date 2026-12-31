@@ -138,7 +138,7 @@ use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim::{Time, first};
 use microsim_core::{Finding, PeripheralFault};
 use microsim_stm32::exti::DirectLine;
-use microsim_stm32::gate::{Gate, Hold};
+use microsim_stm32::gate::{self, Gate, Hold};
 use microsim_stm32::{Context, ModelledRegister, Names, PeripheralDescription, Shared};
 
 use crate::Description;
@@ -562,7 +562,7 @@ impl Regs {
             Some(Kernel::Pclk { .. }) if self.next_event().is_none() => Hold::Idle,
             Some(Kernel::Pclk { .. }) => Hold::Working("an LPTIM"),
         };
-        cx.shared_mut::<Shared>().gates.hold_set(self.gate, hold);
+        gate::hold_tell(self.gate, hold, cx);
     }
 
     /// When to wake next: at the next event, and at the cycle after a flag

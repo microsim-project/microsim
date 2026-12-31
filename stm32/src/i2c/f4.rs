@@ -257,7 +257,7 @@ use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
 use microsim_core::{Finding, PeripheralFault};
 
 use crate::dmamux::{Requests, request_of};
-use crate::gate::{Gate, Hold};
+use crate::gate::{self, Gate, Hold};
 use crate::{
     Context, Description, Direction, ModelledRegister, Names, PeripheralDescription, Shared,
     input_signal,
@@ -924,7 +924,7 @@ impl Regs {
             cx.drive(driver, drive);
         }
         let hold = self.hold_of_gate();
-        cx.shared_mut::<Shared>().gates.hold_set(self.gate, hold);
+        gate::hold_tell(self.gate, hold, cx);
     }
 
     /// What closing the gate does to the I2C.

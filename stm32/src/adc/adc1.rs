@@ -123,7 +123,7 @@ use super::u5::{
 };
 use super::{code, hasty};
 use crate::dmamux::request_of;
-use crate::gate::{Gate, Hold};
+use crate::gate::{self, Gate, Hold};
 use crate::limits::{StartUp, Started};
 use crate::rcc::lanes;
 use crate::trigger::{self, Triggers};
@@ -735,7 +735,7 @@ impl Regs {
         } else {
             Hold::Idle
         };
-        cx.shared_mut::<Shared>().gates.hold_set(self.gate, hold);
+        gate::hold_tell(self.gate, hold, cx);
     }
 
     // ---- what happens by itself ----

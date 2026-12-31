@@ -105,8 +105,8 @@ use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Nets};
 
 use self::blocks::Blocks;
 use crate::clocks::{Apb, apb_of};
-use crate::dmamux::{Progress, Serving};
-use crate::gate::{Gate, Hold};
+use crate::dmamux::{Progress, Serving, progress_tell};
+use crate::gate::{self, Gate, Hold};
 use crate::{
     Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, dmamux, pwr,
 };
@@ -1149,9 +1149,12 @@ impl Regs {
     /// channel with items left serves the line. Tell the other peripherals how
     /// many items are left, too.
     fn drive_ready(&mut self, cx: &mut BusCx) {
-        if let Some(routes) = self.routes(cx) {
+        let left = self.channels.iter().map(|channel| channel.ndt);
+        if !cx.shared::<Shared>().dma.left.iter().copied().eq(left.clone())
+            && let Some(routes) = self.routes(cx)
+        {
             routes.left.clear();
-            routes.left.extend(self.channels.iter().map(|channel| channel.ndt));
+            routes.left.extend(left);
         }
         for (index, line) in self.lines.iter_mut().enumerate() {
             let serves = |channel: &Channel| channel.lines.contains(&index);
@@ -1167,22 +1170,14 @@ impl Regs {
         if !self.fixed {
             return;
         }
-        let fixed = &mut cx.shared_mut::<Shared>().dma.fixed;
         for (y, line) in self.lines.iter().enumerate() {
             let channels = self.channels.iter().enumerate();
             let serving = channels.clone().find(|(_, c)| c.enabled() && c.lines.contains(&y));
-            let Some((x, channel)) = serving else {
-                fixed.remove(&line.signal);
-                continue;
-            };
-            let under_way = self.under_way.filter(|serving| serving.channel == x);
-            let progress = Progress { left: channel.ndt, serving: under_way, is_followed: false };
-            match fixed.get_mut(&line.signal) {
-                Some(known) => *known = progress,
-                None => {
-                    fixed.insert(line.signal.clone(), progress);
-                }
-            }
+            let progress = serving.map(|(x, channel)| {
+                let serving = self.under_way.filter(|serving| serving.channel == x);
+                Progress { left: channel.ndt, serving, is_followed: false }
+            });
+            progress_tell(&line.signal, progress, cx);
         }
     }
 
@@ -1190,7 +1185,7 @@ impl Regs {
     fn tell_gate(&self, cx: &mut BusCx) {
         let working = self.channels.iter().any(|channel| channel.enabled() && channel.ndt != 0);
         let hold = if working { Hold::Working("a DMA") } else { Hold::Idle };
-        cx.shared_mut::<Shared>().gates.hold_set(self.gate, hold);
+        gate::hold_tell(self.gate, hold, cx);
     }
 
     /// Tell RCC and the DMAMUX which channels are enabled.
@@ -1198,7 +1193,9 @@ impl Regs {
         let enabled = self.channels.iter().enumerate().filter(|(_, channel)| channel.enabled());
         let enabled = enabled.fold(0, |bits, (x, _)| bits | 1 << x);
         // The DMAMUX keeps a channel's request line while it is enabled.
-        if let Some(routes) = self.routes(cx) {
+        if cx.shared::<Shared>().dma.enabled != enabled
+            && let Some(routes) = self.routes(cx)
+        {
             routes.enabled = enabled;
         }
         self.tell_gate(cx);

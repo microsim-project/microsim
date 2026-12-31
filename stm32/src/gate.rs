@@ -103,6 +103,16 @@ pub struct InStop {
     pub asks_bus: Option<Time>,
 }
 
+/// Tell `gate` that closing it does `hold` to the peripheral behind it from now
+/// on, if it was told something else before.
+///
+/// Borrowing what is shared to change it has other peripherals polled.
+pub fn hold_tell(gate: Gate, hold: Hold, cx: &mut BusCx) {
+    if cx.shared::<Shared>().gates.told(gate).is_some_and(|told| told != hold) {
+        cx.shared_mut::<Shared>().gates.hold_set(gate, hold);
+    }
+}
+
 /// Tell the gate that the peripheral behind it does `new` in Stop mode, if that
 /// is not what it was `told`.
 pub fn in_stop_tell(gate: Gate, told: &mut InStop, new: InStop, cx: &mut BusCx) {
@@ -256,6 +266,12 @@ impl Gates {
     /// PCLK's divider has changed: see [`Gates::opened`].
     pub fn pclk_changed(&mut self) {
         self.0.iter_mut().for_each(|state| state.opened = None);
+    }
+
+    /// What closing `gate` does to the peripheral behind it, as that last said,
+    /// if the gate can close.
+    fn told(&self, gate: Gate) -> Option<Hold> {
+        gate.0.map(|index| self.0[index].hold)
     }
 
     /// The peripheral behind `gate` starts or stops running. While it runs,
@@ -424,5 +440,46 @@ pub fn sysclk(hpre: u64, hclk_hz: u64, edge: Time) -> OscillatorSource {
         OscillatorSource::Chip
     } else {
         OscillatorSource::Phased { hz: hclk_hz * hpre, phase: edge, lead: None }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use microsim_arm::Config;
+    use microsim_arm::mcu::Builder;
+    use microsim_core::sim::{Clock, Sim};
+
+    use super::*;
+    use crate::{Context, Family, GateDescription};
+
+    /// Other peripherals are polled only when a gate is told something new.
+    #[test]
+    fn a_gate_that_is_told_what_it_knows_changes_nothing_shared() {
+        let mut sim = Sim::new();
+        let mut builder = Builder::new("TEST", Config::cortex_m0plus(), 1_000_000);
+        let gates =
+            [GateDescription { register: 0x34, bit: 0, peripheral: "I2C1".into(), reset: true }];
+        let mut chip = sim.component_build("U1", None);
+        let context = Context::new(
+            &mut chip,
+            &mut builder,
+            Family::C0,
+            &gates,
+            (crate::hsi::TEST, crate::lsi::TEST),
+        );
+        let gate = context.gate("I2C1");
+        let mut shared = context.shared;
+        let (clock, mut effects) = (Clock::new(1_000_000), vec![]);
+        let mut cx = BusCx::new(1, sim.nets(), &clock, &mut effects).with_shared(&mut shared);
+        let working = Hold::Working("an I2C controller");
+        for (hold, changes) in
+            [(Hold::Idle, false), (working, true), (working, false), (Hold::Idle, true)]
+        {
+            hold_tell(gate, hold, &mut cx);
+            assert_eq!(cx.shared_changed_take(), changes, "{hold:?}");
+            assert_eq!(cx.shared::<Shared>().gates.told(gate), Some(hold));
+        }
+        hold_tell(Gate::ALWAYS_ON, working, &mut cx);
+        assert!(!cx.shared_changed_take(), "it never closes");
     }
 }

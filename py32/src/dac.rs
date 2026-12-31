@@ -82,7 +82,7 @@ use microsim_core::units::Voltage;
 use microsim_core::{Finding, FindingKind, PeripheralFault};
 use microsim_stm32::dac::{MOST, Motion, Wave};
 use microsim_stm32::dmamux::acknowledge_of;
-use microsim_stm32::gate::{Gate, Hold};
+use microsim_stm32::gate::{self, Gate, Hold};
 use microsim_stm32::timer::trigger_output_of;
 use microsim_stm32::{
     Context, Description, ModelledRegister, Names, PeripheralDescription, Shared,
@@ -693,7 +693,7 @@ impl Regs {
         } else {
             Hold::Idle
         };
-        cx.shared_mut::<Shared>().gates.hold_set(self.gate, hold);
+        gate::hold_tell(self.gate, hold, cx);
         Ok(())
     }
 

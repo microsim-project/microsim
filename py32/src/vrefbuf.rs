@@ -15,10 +15,8 @@
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
 use microsim_core::sim::net::DriverId;
-use microsim_stm32::gate::{Gate, Hold};
-use microsim_stm32::{
-    Context, Description, ModelledRegister, Names, PeripheralDescription, Shared,
-};
+use microsim_stm32::gate::{self, Gate, Hold};
+use microsim_stm32::{Context, Description, ModelledRegister, Names, PeripheralDescription};
 
 use crate::adc::{INTERNAL, drive};
 
@@ -85,7 +83,7 @@ impl Regs {
         } else {
             Hold::Idle
         };
-        cx.shared_mut::<Shared>().gates.hold_set(self.gate, hold);
+        gate::hold_tell(self.gate, hold, cx);
     }
 
     /// The register of an access, unless it is refused.
