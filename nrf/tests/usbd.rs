@@ -16,6 +16,7 @@ use crate::chip::{Bus, crystal_place, idle, idle_of, level, usb_host, wait};
 
 mod bulk;
 mod control;
+mod iso;
 mod power;
 mod suspend;
 
@@ -52,6 +53,7 @@ const EPSTATUS: u32 = USBD + 0x468;
 const EPDATASTATUS: u32 = USBD + 0x46C;
 const USBADDR: u32 = USBD + 0x470;
 const BMREQUESTTYPE: u32 = USBD + 0x480;
+const FRAMECNTR: u32 = USBD + 0x520;
 const SIZE_EPOUT0: u32 = USBD + 0x4A0;
 const ENABLE: u32 = USBD + 0x500;
 const USBPULLUP: u32 = USBD + 0x504;

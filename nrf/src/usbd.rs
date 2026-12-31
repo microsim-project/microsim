@@ -42,6 +42,19 @@
 //! the document does not have it, and so is a buffer that is not aligned to 32
 //! bits (section 6.35.10).
 //!
+//! # Isochronous transfers
+//!
+//! Endpoint 8 has two buffers for each direction, which each SOF swaps: the bus
+//! has one while EasyDMA has the other. So an IN gets the data that was fetched
+//! in the frame before, or what ISOINCONFIG says if there is none, and
+//! SIZE.ISOOUT and STARTISOOUT are for the packet of the frame before. Nothing
+//! is acknowledged, and EPDATA does not come.
+//!
+//! FRAMECNTR counts the SOFs, as section 6.35.11 has it: "Every start of frame
+//! increments a free-running counter". TinyUSB's driver takes it for the frame
+//! number that the SOF brings, which has as many bits.
+// TODO: check on hardware which it is.
+//!
 //! # Suspend and resume
 //!
 //! SUSPEND of EVENTCAUSE tells of a bus that is idle for 3 ms, and RESUME of
@@ -54,7 +67,8 @@
 //! of DPDMVALUE from 5 ms after the bus went idle, for 5 ms. The document has
 //! 50 µs too, "depending on bus state", without saying for which. On a bus that
 //! is not suspended DPDMDRIVE is a fault. The host's signalling after it gives
-//! no RESUME, as the device has ended the suspend.
+//! no RESUME, as the device has ended the suspend. TinyUSB's driver says the
+//! same: "There is no Resume interrupt for remote wakeup".
 // TODO: check on hardware when Resume lasts 50 µs, and that a remote wake-up
 // gives no RESUME.
 //!
@@ -87,11 +101,12 @@
 //! of the workaround have no effect.
 //!
 //! By section 3.12, erratum 166, the buffers of the isochronous endpoints
-//! overlap without a workaround.
+//! overlap without a workaround. A transfer without it is a fault.
 //!
 //! # What has no model, and faults
 //!
-//! The isochronous endpoints, the frame counter, and driving J by DPDMDRIVE.
+//! ISOOUTCRC, for an isochronous packet with an error, and driving J by
+//! DPDMDRIVE.
 
 mod bus;
 
@@ -131,13 +146,16 @@ const DRIVE_K: Time = Time::from_ms(5);
 /// one for an active bus, of 2300 ohms, has no model.
 const PULL_UP: Electrical = Electrical { pull_up: 1200.0, ..Electrical::PLACEHOLDER };
 
-/// The size of the buffer of an endpoint.
+/// The size of the buffer of an endpoint that is not isochronous.
 const BUFFER: u32 = 64;
 
+/// The most that a packet of the isochronous endpoint has, with the buffer for
+/// one direction and split between both (section 6.35.11).
+const ISO_BUFFER: u32 = 1023;
+const ISO_BUFFER_HALF: u32 = 512;
+
 const STARTEPIN0: u32 = 0x004;
-const STARTISOIN: u32 = 0x024;
 const STARTEPOUT0: u32 = 0x028;
-const STARTISOOUT: u32 = 0x048;
 const EP0RCVOUT: u32 = 0x04C;
 const EP0STATUS: u32 = 0x050;
 const EP0STALL: u32 = 0x054;
@@ -150,7 +168,6 @@ const ENDEPIN0: u32 = 0x108;
 const EP0DATADONE: u32 = 0x128;
 const ENDISOIN: u32 = 0x12C;
 const ENDEPOUT0: u32 = 0x130;
-const ENDISOOUT: u32 = 0x150;
 const SOF: u32 = 0x154;
 const USBEVENT: u32 = 0x158;
 const EP0SETUP: u32 = 0x15C;
@@ -166,6 +183,7 @@ const BMREQUESTTYPE: u32 = 0x480;
 const WLENGTHH: u32 = 0x49C;
 const SIZE_EPOUT0: u32 = 0x4A0;
 const SIZE_EPOUT7: u32 = 0x4BC;
+const SIZE_ISOOUT: u32 = 0x4C0;
 const ENABLE: u32 = 0x500;
 const USBPULLUP: u32 = 0x504;
 const DPDMVALUE: u32 = 0x508;
@@ -174,6 +192,7 @@ const EPINEN: u32 = 0x510;
 const EPOUTEN: u32 = 0x514;
 const EPSTALL: u32 = 0x518;
 const ISOSPLIT: u32 = 0x51C;
+const FRAMECNTR: u32 = 0x520;
 const LOWPOWER: u32 = 0x52C;
 const ISOINCONFIG: u32 = 0x530;
 const EPIN0: u32 = 0x600;
@@ -213,10 +232,15 @@ const STALL: u32 = 1 << 8;
 const VALUE: u32 = 8;
 /// HalfIN of ISOSPLIT.
 const HALF_IN: u32 = 0x80;
+/// ZERO of SIZE.ISOOUT.
+const ZERO: u32 = 1 << 16;
+/// The bits of FRAMECNTR.
+const FRAMES: u32 = 0x7FF;
 
-/// How many endpoints there are for each direction, without the isochronous
-/// one.
-const ENDPOINTS: usize = 8;
+/// How many endpoints there are for each direction, with the isochronous one,
+/// which is the last.
+const ENDPOINTS: usize = 9;
+const ISO: usize = 8;
 
 /// What D+ and D- are on.
 #[derive(Clone, Copy)]
@@ -279,6 +303,9 @@ struct Endpoint {
     channel: Channel,
     /// The data that is in the buffer, for the host or for the RAM.
     data: Option<Vec<u8>>,
+    /// The other buffer of the isochronous endpoint, which the next SOF swaps
+    /// in.
+    next: Option<Vec<u8>>,
     /// The next OUT may write the buffer.
     is_open: bool,
     /// SIZE.EPOUT[n].
@@ -294,8 +321,10 @@ impl Endpoint {
         Endpoint {
             channel: Channel::default(),
             data: None,
+            next: None,
             is_open: false,
-            size: 0,
+            // SIZE.ISOOUT is the one register that resets to another value.
+            size: if number == ISO { ZERO } else { 0 },
             toggle: DataPid::Data0,
             is_enabled: number == 0,
             is_halted: false,
@@ -304,7 +333,7 @@ impl Endpoint {
 
     /// Forget the buffer, and go on with `toggle`.
     fn restart(&mut self, toggle: DataPid) {
-        (self.data, self.is_open, self.toggle) = (None, false, toggle);
+        (self.data, self.next, self.is_open, self.toggle) = (None, None, false, toggle);
     }
 }
 
@@ -370,6 +399,9 @@ pub(crate) struct Usbd {
     selected: Address,
     isosplit: u32,
     isoinconfig: u32,
+    /// Whether each write of the workaround for erratum 166 was made.
+    iso_buffers: [bool; 2],
+    frame: u32,
     address: u8,
     request: [u8; 8],
     stage: Stage,
@@ -399,6 +431,8 @@ impl Usbd {
             selected: Address::of(0),
             isosplit: 0,
             isoinconfig: 0,
+            iso_buffers: [false; 2],
+            frame: 0,
             address: 0,
             request: [0; 8],
             stage: Stage::Data,
@@ -502,6 +536,8 @@ impl Usbd {
             _ if !endpoint.is_enabled => Answer::Nothing,
             _ if endpoint.is_halted => Answer::Stall,
             _ if number == 0 => self.control_answer(is_in),
+            None if number == ISO && is_in && self.isoinconfig == 0 => Answer::Nothing,
+            None if number == ISO && is_in => Answer::Data(DataPid::Data0, Vec::new()),
             Some(data) if is_in => Answer::Data(endpoint.toggle, data.clone()),
             _ if endpoint.is_open => Answer::Data(endpoint.toggle, Vec::new()),
             _ => Answer::Nak,
@@ -569,6 +605,51 @@ impl Usbd {
         Ok(())
     }
 
+    /// A start of frame.
+    fn frame_start(&mut self, io: &mut Io) {
+        self.frame = (self.frame + 1) & FRAMES;
+        for endpoint in [&mut self.r#in[ISO], &mut self.out[ISO]] {
+            endpoint.data = endpoint.next.take();
+        }
+        self.out[ISO].size = match &self.out[ISO].data {
+            None => 0,
+            Some(data) if data.is_empty() => ZERO,
+            Some(data) => data.len() as u32,
+        };
+        io.event(SOF);
+    }
+
+    /// `data` has come for the isochronous endpoint.
+    fn iso_received(&mut self, data: Vec<u8>) -> Result<(), Refused> {
+        self.iso_check(data.len() as u32)?;
+        self.out[ISO].next = Some(data);
+        Ok(())
+    }
+
+    /// Whether the buffer of the isochronous endpoint has room for a packet of
+    /// `size`.
+    fn iso_check(&self, size: u32) -> Result<(), Refused> {
+        if self.iso_buffers != [true; 2] {
+            return Err(Refused::Undefined(
+                "an isochronous transfer of the USBD without the workaround for erratum 166, \
+                 without which the buffers overlap",
+            ));
+        }
+        let is_split = self.isosplit == HALF_IN;
+        if !is_split && self.r#in[ISO].is_enabled && self.out[ISO].is_enabled {
+            return Err(Refused::Undefined(
+                "an isochronous transfer of the USBD with both endpoints enabled, while ISOSPLIT \
+                 has the buffer for one",
+            ));
+        }
+        if size > if is_split { ISO_BUFFER_HALF } else { ISO_BUFFER } {
+            return Err(Refused::Undefined(
+                "an isochronous packet of the USBD that does not fit its buffer",
+            ));
+        }
+        Ok(())
+    }
+
     /// Start a transfer by EasyDMA for the endpoint `address`.
     fn transfer_start(&mut self, address: Address, io: &mut Io) -> Result<(), Refused> {
         if self.transfer.is_some() {
@@ -583,7 +664,9 @@ impl Usbd {
                  bits",
             ));
         }
-        let size = match &endpoint.data {
+        let is_iso = address.number == ISO;
+        let data = if is_iso && address.is_in { &endpoint.next } else { &endpoint.data };
+        let size = match data {
             Some(_) if address.is_in && address.number != 0 => {
                 return Err(Refused::Undefined(
                     "a transfer to an endpoint of the USBD before the host has taken the last data",
@@ -591,12 +674,17 @@ impl Usbd {
             }
             _ if address.is_in => buffer.size,
             Some(data) => buffer.size.min(data.len() as u32),
+            // Figure 211 has MAXCNT set to SIZE.ISOOUT.
+            None if is_iso && buffer.size == 0 => 0,
             None => {
                 return Err(Refused::Undefined(
                     "a transfer from an endpoint of the USBD that has received nothing",
                 ));
             }
         };
+        if is_iso {
+            self.iso_check(size)?;
+        }
         self.transfer = Some(Transfer { endpoint: address, address: buffer.address, size });
         self.epstatus |= address.bit();
         io.event(STARTED);
@@ -609,11 +697,20 @@ impl Usbd {
         let address = transfer.endpoint;
         let endpoint = self.endpoint(address);
         endpoint.channel.amount = transfer.size;
-        endpoint.data = address.is_in.then_some(data);
+        if address.number == ISO && address.is_in {
+            endpoint.next = Some(data);
+        } else {
+            endpoint.data = address.is_in.then_some(data);
+        }
         // Section 6.35.10.2: the endpoint accepts the next OUT then. Endpoint 0
         // needs EP0RCVOUT.
         endpoint.is_open = !address.is_in && address.number != 0;
-        io.event(if address.is_in { ENDEPIN0 } else { ENDEPOUT0 } + 4 * address.number as u32);
+        io.event(match (address.number, address.is_in) {
+            (ISO, true) => ENDISOIN,
+            (number, true) => ENDEPIN0 + 4 * number as u32,
+            // The one of the isochronous endpoint follows the others.
+            (number, false) => ENDEPOUT0 + 4 * number as u32,
+        });
     }
 
     /// The channel with the register at `offset`, and the register's offset in
@@ -637,7 +734,7 @@ impl Usbd {
     /// Write EPINEN or EPOUTEN.
     fn enabled_set(endpoints: &mut [Endpoint], value: u32) -> Result<(), Refused> {
         if value >> ENDPOINTS != 0 {
-            return Err(Refused::Unmodelled("an isochronous endpoint of the USBD"));
+            return Err(Refused::Undefined("a write of 1 to a reserved bit of EPINEN or EPOUTEN"));
         }
         for (n, endpoint) in endpoints.iter_mut().enumerate() {
             endpoint.is_enabled = value >> n & 1 != 0;
@@ -749,18 +846,14 @@ impl Model for Usbd {
     /// be done, and does not look at the value.
     const READS_TASKS: bool = true;
 
-    fn silent() -> Vec<u32> {
-        vec![ENDISOIN, ENDISOOUT]
-    }
-
     fn task(&mut self, task: u32, io: &mut Io) -> Result<(), Refused> {
         self.check()?;
         match task {
-            STARTEPIN0..STARTISOIN => {
+            STARTEPIN0..STARTEPOUT0 => {
                 let number = (task - STARTEPIN0) as usize / 4;
                 return self.transfer_start(Address { number, is_in: true }, io);
             }
-            STARTEPOUT0..STARTISOOUT => {
+            STARTEPOUT0..EP0RCVOUT => {
                 let number = (task - STARTEPOUT0) as usize / 4;
                 return self.transfer_start(Address { number, is_in: false }, io);
             }
@@ -812,7 +905,7 @@ impl Model for Usbd {
             EPDATASTATUS => self.epdatastatus,
             USBADDR => self.address.into(),
             BMREQUESTTYPE..=WLENGTHH => self.request[(offset - BMREQUESTTYPE) as usize / 4].into(),
-            SIZE_EPOUT0..=SIZE_EPOUT7 => self.out[(offset - SIZE_EPOUT0) as usize / 4].size,
+            SIZE_EPOUT0..=SIZE_ISOOUT => self.out[(offset - SIZE_EPOUT0) as usize / 4].size,
             HALTED_IN..0x440 => self.r#in[(offset - HALTED_IN) as usize / 4].is_halted.into(),
             HALTED_OUT..0x464 => self.out[(offset - HALTED_OUT) as usize / 4].is_halted.into(),
             DTOGGLE => self.toggle(),
@@ -822,6 +915,7 @@ impl Model for Usbd {
                 return Err(Refused::Undefined("a read of EPSTALL, which is write-only"));
             }
             ISOSPLIT => self.isosplit,
+            FRAMECNTR => self.frame,
             ISOINCONFIG => self.isoinconfig,
             DPDMVALUE => self.dpdmvalue,
             LOWPOWER => u32::from(self.lowpower == Power::Low),
@@ -870,11 +964,17 @@ impl Model for Usbd {
             ISOSPLIT if matches!(value, 0 | HALF_IN) => self.isosplit = value,
             ISOSPLIT => return Err(Refused::Undefined("a reserved value of ISOSPLIT")),
             TASKS_IN_DMA if matches!(value, 0 | TASKS_IN_DMA_ON) => {}
-            _ if ISO_BUFFERS.contains(&(offset, value)) => {}
+            _ if ISO_BUFFERS.contains(&(offset, value)) => {
+                self.iso_buffers[usize::from(offset != ISO_BUFFERS[0].0)] = true;
+            }
             EPIN0..CHANNELS_END => {
+                let is_iso = (offset - EPIN0) % (EPOUT0 - EPIN0) / CHANNEL == ISO as u32;
                 let (channel, register) = self.channel(offset)?;
-                if register == 4 && value > BUFFER {
-                    return Err(Refused::Undefined("a MAXCNT of the USBD above 64"));
+                let most = if is_iso { ISO_BUFFER } else { BUFFER };
+                if register == 4 && value > most {
+                    return Err(Refused::Undefined(
+                        "a MAXCNT of the USBD above 64, or above 1023 for an isochronous endpoint",
+                    ));
                 }
                 channel.write(register, value)?;
             }
@@ -908,21 +1008,30 @@ async fn transfers_run(cx: Cx) {
             cx.written().await;
             continue;
         };
-        let addresses = transfer.address..transfer.address + transfer.size;
-        let mut read = Vec::new();
+        let end = transfer.address + transfer.size;
+        let mut moved = data;
         if transfer.endpoint.is_in {
-            for address in addresses {
-                let byte = cx.bus_read(address, Size::Byte).await;
-                read.push(byte.expect("the buffer is in the RAM") as u8);
-            }
-        } else {
-            for (address, byte) in addresses.zip(data) {
-                let written = cx.bus_write(address, Size::Byte, byte.into()).await;
+            moved.clear();
+        }
+        let mut address = transfer.address;
+        while address < end {
+            // By words where it can.
+            let is_word = address.is_multiple_of(4) && end - address >= 4;
+            let (size, count) = if is_word { (Size::Word, 4) } else { (Size::Byte, 1) };
+            if transfer.endpoint.is_in {
+                let read = cx.bus_read(address, size).await.expect("the buffer is in the RAM");
+                moved.extend(&read.to_le_bytes()[..count]);
+            } else {
+                let first = (address - transfer.address) as usize;
+                let mut bytes = [0; 4];
+                bytes[..count].copy_from_slice(&moved[first..first + count]);
+                let written = cx.bus_write(address, size, u32::from_le_bytes(bytes)).await;
                 written.expect("the buffer is in the RAM");
             }
+            address += count as u32;
         }
         act(cx, |usbd, io| {
-            usbd.transfer_end(transfer, read, io);
+            usbd.transfer_end(transfer, moved, io);
             Ok(())
         });
     }

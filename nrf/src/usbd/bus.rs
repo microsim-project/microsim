@@ -10,7 +10,7 @@ use microsim_proto::usb::packet::{DataPid, HandshakePid, Packet, TokenPid};
 use microsim_proto::usb::{Event, LineState, Role, Transceiver};
 
 use super::{
-    Address, Answer, Cx, DRIVE_K, ENDPOINTS, IDLE_BEFORE_WAKE, RESUME, SOF, SUSPEND, USBRESET,
+    Address, Answer, Cx, DRIVE_K, ENDPOINTS, IDLE_BEFORE_WAKE, ISO, RESUME, SUSPEND, USBRESET,
     Wake, Wires, act,
 };
 use crate::Shared;
@@ -86,8 +86,8 @@ async fn listen(cx: Cx, wires: Wires) {
                 usbd.event(RESUME, io);
                 Ok(())
             }),
-            Event::Packet(Ok(Packet::Sof { .. })) => act(cx, |_, io| {
-                io.event(SOF);
+            Event::Packet(Ok(Packet::Sof { .. })) => act(cx, |usbd, io| {
+                usbd.frame_start(io);
                 Ok(())
             }),
             Event::Packet(Ok(Packet::Token { pid, address, endpoint })) => {
@@ -175,6 +175,8 @@ async fn transact(cx: Cx, bus: &mut Bus, pid: TokenPid, endpoint: u8) {
     let number = usize::from(endpoint);
     match pid {
         TokenPid::Setup if number == 0 => setup(cx, bus).await,
+        TokenPid::Out if number == ISO => iso_out(cx, bus).await,
+        TokenPid::In if number == ISO => iso_in(cx, bus).await,
         TokenPid::Out if number < ENDPOINTS => out(cx, bus, number).await,
         TokenPid::In if number < ENDPOINTS => r#in(cx, bus, number).await,
         // The device does not have the endpoint, or not for a SETUP.
@@ -222,6 +224,31 @@ async fn r#in(cx: Cx, bus: &mut Bus, number: usize) {
             Ok(())
         });
     }
+}
+
+/// Take the data of an isochronous OUT, which has no handshake (USB 2.0 section
+/// 8.5.5).
+async fn iso_out(cx: Cx, bus: &mut Bus) {
+    if !cx.regs(|block| block.model.out[ISO].is_enabled) {
+        return;
+    }
+    match bus.response_receive().await {
+        Some(Ok(Packet::Data { data, .. })) => act(cx, |usbd, _| usbd.iso_received(data)),
+        Some(Err(_)) => {
+            let what = "an isochronous packet with an error to the USBD";
+            cx.fault(PeripheralFault::Unmodelled { what });
+        }
+        _ => {}
+    }
+}
+
+/// Answer an isochronous IN, whose data goes once.
+async fn iso_in(cx: Cx, bus: &mut Bus) {
+    let address = Address { number: ISO, is_in: true };
+    let answer = cx.regs(|block| block.model.answer(address));
+    let Answer::Data(_, data) = answer else { return };
+    cx.regs(|block| block.model.r#in[ISO].data = None);
+    bus.send_next(&Packet::Data { pid: DataPid::Data0, data }).await;
 }
 
 /// How the device answers, after sending the answer if it is NAK or STALL.

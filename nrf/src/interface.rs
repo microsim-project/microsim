@@ -103,13 +103,6 @@ pub(crate) trait Model: Clone + Send + 'static {
         u32::MAX
     }
 
-    /// The events that the model never generates. Whoever waits for one gets a
-    /// fault: reading its register, enabling its interrupt, and connecting it
-    /// to a channel of the PPI.
-    fn silent() -> Vec<u32> {
-        Vec::new()
-    }
-
     /// Whether a task can be read, and reads as 0. The document only has them
     /// written.
     const READS_TASKS: bool = false;
@@ -217,8 +210,6 @@ struct Interface {
     irq: Option<u32>,
     /// The events that there are: bit n is the one with the nth register.
     events: u32,
-    /// Those of them that the model never generates.
-    silent: u32,
     /// Two events whose connections to the PPI are swapped, if any are.
     swapped: Option<[u32; 2]>,
     /// The bits that SHORTS has.
@@ -344,9 +335,7 @@ impl<M: Model> Block<M> {
         let shortcuts = M::SHORTS.iter().filter(|(_, event, _)| registers.name(*event).is_some());
         let shortcuts = shortcuts.fold(0, |bits, &(short, ..)| bits | 1 << short);
         let shortcuts = shortcuts & model.shortcuts();
-        let silent = M::silent().iter().fold(0, |bits, event| bits | event_bit(*event));
         let interface = Interface {
-            silent,
             swapped: None,
             ppi,
             irq: group.irq(),
@@ -366,12 +355,6 @@ impl<M: Model> Block<M> {
     pub fn with_swapped(mut self, events: [u32; 2]) -> Block<M> {
         self.interface.swapped = Some(events);
         self
-    }
-
-    /// The addresses of the events that the model never generates.
-    pub fn silent(&self) -> impl Iterator<Item = u32> + use<M> {
-        let base = self.interface.registers.base;
-        M::silent().into_iter().map(move |event| base + event)
     }
 
     /// Have the model do something, then the tasks that shortcuts triggered
@@ -457,7 +440,6 @@ impl<M: Model> Block<M> {
         Some(Ok(match offset {
             0..EVENTS if M::READS_TASKS => 0,
             0..EVENTS => return Some(Err(Refused::Undefined("a read of a task"))),
-            EVENTS..SHORTS if interface.silent & event_bit(offset) != 0 => return None,
             EVENTS..SHORTS => u32::from(interface.generated & event_bit(offset) != 0),
             SHORTS => interface.shorts,
             // "reading back the INTENSET or INTENCLR register returns the same
@@ -496,9 +478,6 @@ impl<M: Model> Block<M> {
             SHORTS => interface.shorts = value,
             INTEN | INTENSET if reserved => {
                 return Some(Err(Refused::Undefined("a write of 1 to a reserved bit of INTEN")));
-            }
-            INTEN | INTENSET if value & interface.silent != 0 => {
-                return Some(Err(Refused::Unmodelled("the interrupt of an event without a model")));
             }
             INTEN => interface.enabled = value,
             INTENSET => interface.enabled |= value,

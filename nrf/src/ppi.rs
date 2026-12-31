@@ -74,8 +74,6 @@ pub(crate) struct Events {
     /// Those that an enabled channel waits for. The peripherals tell the PPI of
     /// these alone.
     connected: BTreeSet<u32>,
-    /// Those that their peripherals' models never generate.
-    pub silent: BTreeSet<u32>,
 }
 
 /// Tell the PPI at `ppi` of the event at `address`, if a channel waits for it.
@@ -159,11 +157,7 @@ impl Ppi {
                 connected.insert(event);
             }
         }
-        let events = &io.bus.shared::<Shared>().events;
-        if !connected.is_disjoint(&events.silent) {
-            return Err(Refused::Unmodelled("a channel from an event without a model"));
-        }
-        if events.connected != connected {
+        if io.bus.shared::<Shared>().events.connected != connected {
             io.bus.shared_mut::<Shared>().events.connected = connected;
         }
         Ok(())

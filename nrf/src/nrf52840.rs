@@ -593,7 +593,6 @@ impl Parts<'_> {
         };
         builder.peripheral("ERRATA", errata::FIRST, errata::LAST, Errata::default());
         let usbd = Block::new(group, self.ppi, Usbd::new(self.ram, self.base("power")?, wires));
-        self.shared.events.silent.extend(usbd.silent());
         let usbd = Async::new(usbd, usbd::run);
         self.usbd = Some(builder.peripheral(&group.name(), group.first, group.last, usbd));
         Ok(())

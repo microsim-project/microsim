@@ -235,7 +235,7 @@ fn a_transfer_that_the_document_does_not_have_is_a_fault() {
 }
 
 /// Sections 6.35.13.97 and 6.35.13.100: nrfx writes both registers as it
-/// enables the USBD. The isochronous endpoints themselves have no model.
+/// enables the USBD.
 #[test]
 fn the_registers_of_the_isochronous_endpoints_hold_their_values() {
     let mut b = Bench::ready();
@@ -244,7 +244,7 @@ fn the_registers_of_the_isochronous_endpoints_hold_their_values() {
         assert_eq!(b.mcu.get(register), value);
         assert!(b.mcu.try_set(register, reserved).is_err());
     }
-    assert!(b.refused(EPINEN, 1 << 8).contains("isochronous"));
+    assert!(b.refused(EPINEN, 1 << 9).contains("reserved bit"));
 }
 
 /// nrfx's `nrf_usbd_task_trigger` reads the task back after it wrote it.
