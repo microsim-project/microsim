@@ -3,7 +3,7 @@
 use microsim_asm::thumb_asm;
 use microsim_core::peripheral::Reset;
 use microsim_core::sim::Time;
-use microsim_core::sim::net::{Drive, DriverId, Level};
+use microsim_core::sim::net::{Drive, DriverId, Level, SourceId};
 use microsim_core::units::Voltage;
 use microsim_loader::{EM_ARM, Segment, elf_parse};
 use microsim_nrf::nrf52840::Standalone;
@@ -15,10 +15,13 @@ const HFCLKSTART: u32 = POWER;
 const POFWARN: u32 = POWER + 0x108;
 const SLEEPENTER: u32 = POWER + 0x114;
 const SLEEPEXIT: u32 = POWER + 0x118;
+const USBDETECTED: u32 = POWER + 0x11C;
+const USBREMOVED: u32 = POWER + 0x120;
 const INTENSET: u32 = POWER + 0x304;
 const SYSTEMOFF: u32 = POWER + 0x500;
 const P0: u32 = 0x5000_0000;
 const RESETREAS: u32 = POWER + 0x400;
+const USBREGSTATUS: u32 = POWER + 0x438;
 const POFCON: u32 = POWER + 0x510;
 const GPREGRET: u32 = POWER + 0x51C;
 const GPREGRET2: u32 = POWER + 0x520;
@@ -167,10 +170,8 @@ fn the_ram_has_power_and_keeps_it() {
 
 #[test]
 fn what_power_has_no_model_for_is_a_fault() {
-    let text = idle().try_set(INTENSET, 1 << 7).unwrap_err().to_string();
+    let text = idle().try_set(INTENSET, 1 << 9).unwrap_err().to_string();
     assert!(text.contains("the interrupt of an event without a model"), "{text}");
-    let text = idle().try_get(POWER + 0x438).unwrap_err().to_string();
-    assert!(text.contains("USBREGSTATUS is not modelled yet"), "{text}");
 }
 
 /// Wakes from two WFIs with interrupts masked, 100 µs apart by TIMER4.
@@ -519,4 +520,95 @@ fn system_off_during_a_transfer_is_a_fault() {
 fn systemoff_takes_only_a_one() {
     assert!(idle().try_get(SYSTEMOFF).is_err());
     assert!(idle().try_set(SYSTEMOFF, 0).is_err());
+}
+
+/// A supply on VBUS of `mv`.
+fn vbus_place(mcu: &mut Standalone, mv: i64) -> SourceId {
+    let (vbus, gnd) = (mcu.pad("VBUS").unwrap(), mcu.rails.gnd);
+    mcu.sim.source_add(vbus, gnd, Voltage::from_mv(mv))
+}
+
+/// Which of USBDETECTED and USBREMOVED came since the last time, and
+/// USBREGSTATUS.
+fn usb(mcu: &mut Standalone) -> [u32; 3] {
+    wait(mcu, Time::from_us(1));
+    let events = [USBDETECTED, USBREMOVED].map(|event| {
+        let came = mcu.get(event);
+        mcu.set(event, 0);
+        came
+    });
+    [events[0], events[1], mcu.get(USBREGSTATUS)]
+}
+
+/// Section 5.3.8.7: a rising VBUS is reported by USBDETECTED at 4.0 V, and a
+/// falling one by USBREMOVED at 3.6 V. VBUSDETECT is bit 0 of USBREGSTATUS
+/// (section 5.3.7.13).
+#[test]
+fn the_events_tell_of_a_supply_on_vbus() {
+    let mut mcu = idle();
+    assert_eq!(usb(&mut mcu), [0, 0, 0]);
+    let supply = vbus_place(&mut mcu, 0);
+    for (mv, expected) in [
+        (3990, [0, 0, 0]),
+        (4010, [1, 0, 1]),
+        (3610, [0, 0, 1]),
+        (5000, [0, 0, 1]),
+        (3590, [0, 1, 0]),
+        (3990, [0, 0, 0]),
+        (5000, [1, 0, 1]),
+        (0, [0, 1, 0]),
+    ] {
+        mcu.sim.source_set(supply, Voltage::from_mv(mv));
+        assert_eq!(usb(&mut mcu), expected, "{mv} mV");
+    }
+}
+
+/// TinyUSB's driver for the nRF52840 looks at USBREGSTATUS as it starts: "USB
+/// power may already be ready at this time -> no event generated".
+#[test]
+fn a_supply_on_vbus_from_before_a_reset_gives_no_event() {
+    let mut mcu = idle();
+    vbus_place(&mut mcu, 5000);
+    assert_eq!(usb(&mut mcu), [1, 0, 1]);
+    mcu.reset(Reset::Software).unwrap();
+    assert_eq!(usb(&mut mcu), [0, 0, 1]);
+}
+
+/// The events have bits 7 and 8 of INTENSET (section 5.3.7.9), and POWER has
+/// interrupt 0.
+#[test]
+fn a_supply_on_vbus_requests_the_interrupt() {
+    let mut mcu = idle();
+    mcu.set(INTENSET, 1 << 7);
+    assert!(!mcu.requested(0));
+    let supply = vbus_place(&mut mcu, 5000);
+    assert!(mcu.requested(0));
+    mcu.set(USBDETECTED, 0);
+    mcu.sim.source_set(supply, Voltage::from_mv(0));
+    assert!(!mcu.requested(0));
+    mcu.set(INTENSET, 1 << 8);
+    assert!(mcu.requested(0));
+}
+
+/// Section 5.3.2: "When VBUS rises into its valid range while the device is in
+/// System OFF, the device resets and transitions to System ON mode. The
+/// RESETREAS register will have the VBUS bit set", which is bit 20.
+#[test]
+fn a_supply_on_vbus_wakes_the_chip_from_system_off() {
+    let mut mcu = idle();
+    let supply = vbus_place(&mut mcu, 5000);
+    assert_eq!(usb(&mut mcu), [1, 0, 1]);
+    mcu.set(SYSTEMOFF, 1);
+    wait(&mut mcu, Time::from_ms(1));
+    assert!(mcu.chip.held_in_reset());
+    mcu.sim.source_set(supply, Voltage::from_mv(0));
+    wait(&mut mcu, Time::from_ms(1));
+    assert!(mcu.chip.held_in_reset());
+    mcu.sim.source_set(supply, Voltage::from_mv(5000));
+    wait(&mut mcu, Time::from_us(16));
+    assert!(mcu.chip.held_in_reset());
+    wait(&mut mcu, Time::from_us(1));
+    assert!(!mcu.chip.held_in_reset());
+    assert_eq!(mcu.get(RESETREAS), 1 << 20);
+    assert_eq!(usb(&mut mcu), [0, 0, 1]);
 }

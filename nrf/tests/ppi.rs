@@ -247,11 +247,11 @@ fn a_reset_disconnects_the_channels() {
     assert_eq!(mcu.get(triggered(1, 0)), 0);
 }
 
-/// POWER's USBDETECTED, which nothing here generates.
+/// POWER's USBPWRRDY, which nothing here generates.
 #[test]
 fn a_channel_from_an_event_that_never_comes_is_a_fault() {
     let mut mcu = idle();
-    mcu.set(eep(0), 0x4000_011C);
+    mcu.set(eep(0), 0x4000_0124);
     let text = mcu.try_set(CHEN, 1).unwrap_err().to_string();
     assert!(text.contains("PPI: a channel from an event without a model"), "{text}");
 }

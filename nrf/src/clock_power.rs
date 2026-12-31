@@ -57,10 +57,11 @@ impl Model for ClockPower {
     }
 
     fn nets(&self, _: &BusCx) -> Vec<NetId> {
-        self.power.net().into_iter().collect()
+        self.power.nets()
     }
 
     fn wake(&mut self, io: &mut Io) -> Result<(), Refused> {
+        self.power.vbus_detect(io)?;
         self.supply_compare(io)
     }
 

@@ -64,7 +64,7 @@ use crate::interface::{self, Block, Model};
 use crate::lfclk::Lfclk;
 use crate::nvmc::{self, Area, Nvmc};
 use crate::pads::{self, Pads};
-use crate::power::{Comparator, Power};
+use crate::power::{Comparator, Detector, Power};
 use crate::ppi::{self, Ppi};
 use crate::pwm::{self, Pwm};
 use crate::rng::Rng;
@@ -150,6 +150,9 @@ const CHIP: &str = include_str!("../chips/nrf52/nrf52840.toml");
 /// and SKEW with a TENMS of 0, as no 10 ms value is known (DDI 0403E.e
 /// B3.3.6). No document of Nordic's gives the register.
 const SYST_CALIB: u32 = 0xC000_0000;
+
+/// The pads with a net besides those of the ports.
+const OTHERS: [&str; 3] = ["XC1", "XC2", "VBUS"];
 
 /// The size of the FICR, a peripheral's block of addresses.
 const FICR_SIZE: u32 = 0x1000;
@@ -385,7 +388,7 @@ impl Config {
         // The nets of the pads that the package has, on the board or not.
         let mut board = wiring.pads;
         let has_net = |pad: &&String| {
-            pad.starts_with("P0.") || pad.starts_with("P1.") || ["XC1", "XC2"].contains(&&pad[..])
+            pad.starts_with("P0.") || pad.starts_with("P1.") || OTHERS.contains(&&pad[..])
         };
         let pads = package.pins.iter().flat_map(|(_, pads)| pads).filter(has_net);
         let pads: BTreeMap<&str, NetId> = pads
@@ -417,8 +420,10 @@ impl Config {
         let reference = &Sim::component(sim, sim.component()).reference;
         let seed = draw(sim.seed(), reference, "RNG");
         let comparator = Comparator::new(sim, rails);
+        let detector = pads.get("VBUS").map(|vbus| Detector::new(sim, *vbus, rails));
         let mut parts = Parts {
             comparator,
+            detector,
             chip,
             ppi,
             pads,
@@ -448,6 +453,7 @@ struct Parts<'a> {
     pads: BTreeMap<&'a str, NetId>,
     rails: Rails,
     comparator: Comparator,
+    detector: Option<Detector>,
     flash: Area,
     ram: Area,
     /// What the FICR holds.
@@ -526,7 +532,7 @@ impl Parts<'_> {
         let hfxo = self.crystal("XC1", "XC2")?;
         let model = ClockPower::new(
             Clock::new(hfxo, self.crystal("P0.00", "P0.01")?),
-            Power::new(self.ram.0, self.comparator.clone()),
+            Power::new(self.ram.0, self.comparator.clone(), self.detector.clone()),
         );
         let block = Block::new(group, self.ppi, model);
         self.shared.events.silent.extend(block.silent());

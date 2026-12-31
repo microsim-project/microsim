@@ -21,8 +21,18 @@
 //! too, as in any other reset.
 //!
 //! The debug interface mode, in which the chip only emulates System OFF, has no
-//! model, and neither have the other sources that can wake it: the LPCOMP, the
-//! NFC and VBUS.
+//! model, and neither have the LPCOMP and the NFC, which can wake it too.
+//!
+//! # The USB supply
+//!
+//! VBUS is detected with the typical levels of section 5.3.8.7, which are
+//! 0.4 V apart. USBDETECTED and USBREMOVED tell of a change. A VBUS that is
+//! there when the chip leaves reset gives no event, as TinyUSB's driver has it,
+//! so that firmware has to look at USBREGSTATUS too. A VBUS that rises wakes
+//! the chip from System OFF as a DETECT signal does, and one that was there
+//! before does not. A VBUS on no net is one of 0 V.
+// TODO: check on hardware whether a VBUS that is there at power-on gives
+// USBDETECTED, and whether one that is there keeps the chip from System OFF.
 //!
 //! # The power-fail comparator
 //!
@@ -37,7 +47,7 @@
 //!
 //! # What has no model, and faults
 //!
-//! The USB supply, and switching a section of the RAM off.
+//! The regulator of the USB supply, and switching a section of the RAM off.
 
 use microsim_core::peripheral::{BusCx, MemoryRequest, Reset};
 use microsim_core::sim::net::{InputId, Level, NetId, Rails};
@@ -60,6 +70,7 @@ const FORCEPROTECT: u32 = 0x550;
 const DISABLE: u32 = 0x558;
 const DCDCEN: u32 = 0x578;
 const DCDCEN0: u32 = 0x580;
+const USBREGSTATUS: u32 = 0x438;
 const MAINREGSTATUS: u32 = 0x640;
 /// RAM[0].POWER. RAM[0].POWERSET and RAM[0].POWERCLR follow, and the other
 /// blocks, 0x10 apart.
@@ -70,14 +81,17 @@ const RAMS: usize = 9;
 const POFWARN: u32 = 0x108;
 const SLEEPENTER: u32 = 0x114;
 const SLEEPEXIT: u32 = 0x118;
-/// EVENTS_USBDETECTED, EVENTS_USBREMOVED and EVENTS_USBPWRRDY.
-pub(crate) const SILENT: [u32; 3] = [0x11C, 0x120, 0x124];
+const USBDETECTED: u32 = 0x11C;
+const USBREMOVED: u32 = 0x120;
+/// EVENTS_USBPWRRDY.
+pub(crate) const SILENT: [u32; 1] = [0x124];
 
 /// The bits of RESETREAS.
 const RESETPIN: u32 = 1 << 0;
 const DOG: u32 = 1 << 1;
 const SREQ: u32 = 1 << 2;
 const OFF: u32 = 1 << 16;
+const VBUS: u32 = 1 << 20;
 const REASONS: u32 = 0x001F_000F;
 
 /// POF, THRESHOLD and THRESHOLDVDDH of POFCON.
@@ -123,6 +137,30 @@ impl Comparator {
     }
 }
 
+/// VBUS,DETECT and VBUS,REMOVE in millivolts.
+const DETECT: i64 = 4000;
+const REMOVE: i64 = 3600;
+
+/// What detects the supply of the USB: whether VBUS is above the level at which
+/// it is detected, and that at which it is removed.
+#[derive(Clone)]
+pub(crate) struct Detector {
+    vbus: NetId,
+    detect: InputId,
+    remove: InputId,
+}
+
+impl Detector {
+    /// That of a chip with VBUS on the net `vbus`.
+    pub fn new(sim: &mut sim::Builder, vbus: NetId, rails: Rails) -> Detector {
+        let now = sim.now();
+        let [detect, remove] = [DETECT, REMOVE].map(|millivolts| {
+            sim.nets_mut().crossing_add(vbus, rails.gnd, Voltage::from_mv(millivolts), now)
+        });
+        Detector { vbus, detect, remove }
+    }
+}
+
 /// Where the chip stands in System OFF.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SystemOff {
@@ -143,6 +181,11 @@ pub(crate) struct Power {
     /// hysteresis since.
     is_below: bool,
     is_asleep: bool,
+    /// `None` if the package has no VBUS.
+    detector: Option<Detector>,
+    /// Whether VBUS is detected. `None` until the detector has looked after a
+    /// reset.
+    vbus: Option<bool>,
     off: SystemOff,
     /// The pins as they were when the chip went into System OFF.
     pins: Option<Pads>,
@@ -167,12 +210,14 @@ fn sections(block: usize) -> u32 {
 }
 
 impl Power {
-    pub fn new(ram_base: u32, comparator: Comparator) -> Power {
+    pub fn new(ram_base: u32, comparator: Comparator, detector: Option<Detector>) -> Power {
         Power {
             ram_base,
             comparator,
             is_below: false,
             is_asleep: false,
+            detector,
+            vbus: None,
             off: SystemOff::No,
             pins: None,
             resetreas: 0,
@@ -192,9 +237,31 @@ impl Power {
         }
     }
 
-    /// The net that the comparator waits for, if it is enabled.
-    pub fn net(&self) -> Option<NetId> {
-        (self.pofcon & POF != 0).then_some(self.comparator.vdd)
+    /// The nets that the comparator, if it is enabled, and the detector wait
+    /// for.
+    pub fn nets(&self) -> Vec<NetId> {
+        let vdd = (self.pofcon & POF != 0).then_some(self.comparator.vdd);
+        vdd.into_iter().chain(self.detector.as_ref().map(|detector| detector.vbus)).collect()
+    }
+
+    /// Look at VBUS.
+    pub fn vbus_detect(&mut self, io: &mut Io) -> Result<(), Refused> {
+        let Some(detector) = &self.detector else { return Ok(()) };
+        let was = self.vbus;
+        let input = if was == Some(true) { detector.remove } else { detector.detect };
+        let is = match io.bus.nets.reading_at(input, io.bus.time()) {
+            Level::High => true,
+            Level::Low | Level::Floating => false,
+            _ => return Err(Refused::Unmodelled("a VBUS of a voltage that nobody knows")),
+        };
+        self.vbus = Some(is);
+        match (was, is) {
+            (Some(false), true) if self.off != SystemOff::No => self.wake_up(VBUS, io.bus),
+            (Some(false), true) => io.event(USBDETECTED),
+            (Some(true), false) if self.off == SystemOff::No => io.event(USBREMOVED),
+            _ => {}
+        }
+        Ok(())
     }
 
     /// Compare the supply with the threshold. `has_hfclk` if something other
@@ -238,8 +305,13 @@ impl Power {
 
     /// A DETECT signal is high in System OFF.
     pub fn detected(&mut self, bus: &BusCx) {
+        self.wake_up(OFF, bus);
+    }
+
+    /// Wake up from System OFF, for `reason`.
+    fn wake_up(&mut self, reason: u32, bus: &BusCx) {
         if self.off == SystemOff::Asleep {
-            self.resetreas |= OFF;
+            self.resetreas |= reason;
             self.off = SystemOff::Waking(bus.clock.edge_at_or_after(bus.time() + OFF_TO_ON));
         }
     }
@@ -290,6 +362,8 @@ impl Power {
             }
             // Every block is on.
             RAMSTATUS => 0xF,
+            // The regulator is off, as the USBD has no model.
+            USBREGSTATUS => u32::from(self.vbus == Some(true)),
             POFCON => self.pofcon,
             GPREGRET => self.gpregret[0],
             GPREGRET2 => self.gpregret[1],
