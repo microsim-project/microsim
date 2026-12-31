@@ -5,6 +5,7 @@ members = [
   "avr",
   "bench",
   "board",
+  "ch32",
   "cli",
   "core",
   "desc",

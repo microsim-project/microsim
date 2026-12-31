@@ -1,0 +1,9 @@
+# A GPIO port. Manual section 7.3.1, table 7-15: "must be operated as words".
+
+[register]
+CFGLR = { offset = 0x00, reset = 0x4444_4444, checked = true }
+INDR = { offset = 0x08, reset = "0x0000_00XX", checked = true }
+OUTDR = { offset = 0x0C, reset = 0x0000_0000, checked = true }
+BSHR = { offset = 0x10, reset = 0x0000_0000, checked = true }
+BCR = { offset = 0x14, reset = 0x0000_0000, checked = true }
+LCKR = { offset = 0x18, reset = 0x0000_0000, checked = true }

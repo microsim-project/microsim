@@ -455,6 +455,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "microsim-ch32"
+version = "0.1.0"
+dependencies = [
+ "microsim-asm",
+ "microsim-core",
+ "microsim-desc",
+ "microsim-loader",
+ "microsim-riscv",
+ "microsim-stm32",
+ "microsim-svd",
+]
+
+[[package]]
 name = "microsim-cli"
 version = "0.3.0"
 dependencies = [

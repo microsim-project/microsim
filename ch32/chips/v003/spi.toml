@@ -1,0 +1,18 @@
+# The SPI. Manual section 14.3, table 14-2.
+
+# The manual names these registers R16_, for 16 bits, four bytes apart, and WCH's
+# SVD has 32 bits for each.
+widths = [16, 32]
+
+interrupts = ["global"]
+signals = { NSS = "inout", SCK = "inout", MISO = "inout", MOSI = "inout" }
+
+[register]
+CTLR1 = { offset = 0x00, reset = 0x0000_0000, checked = true }
+CTLR2 = { offset = 0x04, reset = 0x0000_0000, checked = true }
+STATR = { offset = 0x08, reset = 0x0000_0002, checked = true }
+DATAR = { offset = 0x0C, reset = 0x0000_0000, checked = true }
+CRCR = { offset = 0x10, reset = 0x0000_0007, checked = true }
+RCRCR = { offset = 0x14, reset = 0x0000_0000, checked = true }
+TCRCR = { offset = 0x18, reset = 0x0000_0000, checked = true }
+HSCR = { offset = 0x24, reset = 0x0000_0000, checked = true }

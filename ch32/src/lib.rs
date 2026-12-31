@@ -1,0 +1,41 @@
+//! WCH's CH32V microcontrollers for Microsim.
+//!
+//! A chip is built as `microsim-stm32` builds its own, from the [`Description`]
+//! of one of its parts, but around a QingKe core of `microsim-riscv`. RCC, the
+//! GPIO ports, AFIO, the flash's wait states and SysTick have models. A
+//! peripheral without one is still on the bus, and touching it stops the run
+//! with a fault naming the register.
+//!
+//! [`ch32v003`] has the CH32V003's parts and what it takes to use one:
+//!
+//! ```
+//! use microsim_ch32::ch32v003::*;
+//!
+//! let mcu = Standalone::new(Config::new(device())).unwrap();
+//! assert!(mcu.pad("PD6").is_ok());
+//! ```
+//!
+//! The core takes no interrupts yet, as the PFIC has no model.
+//!
+//! Sources: the CH32V003 Reference Manual V1.9 and the CH32V003 Datasheet V1.8.
+
+use microsim_desc::Chip;
+
+mod afio;
+pub mod blueprint;
+pub mod ch32v003;
+mod config;
+mod flash;
+mod gpio;
+mod rcc;
+#[cfg(test)]
+mod testing;
+mod v003;
+
+pub use config::Config;
+pub use microsim_riscv::qingke::{Mcu, Standalone};
+pub use microsim_stm32::{Description, Error, Param, Stop};
+
+/// The descriptions of the chips this crate models, for a registry of
+/// parts by name. Each has the chip's parts, by ordering code.
+pub const CHIPS: &[fn() -> Result<Chip, Error>] = &[v003::ch32v003];

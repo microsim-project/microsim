@@ -1,0 +1,16 @@
+# The CH32V003 series. CH32V003 Reference Manual V1.9.
+
+spaces = ["main"]
+registers_in = "main"
+register_size = 32
+
+# Where the manual says nothing of the accesses a peripheral's registers take,
+# words only: the narrowest choice. A kind that the manual says more of gives
+# its own widths.
+widths = [32]
+
+# Interrupts as the "No." column of the vector table counts them, table 6-1.
+interrupt_base = 0
+
+# R32_GPIOx_* registers, x = A, C and D. Section 7.3.1.
+port = "GPIO{port}"

@@ -1,0 +1,531 @@
+//! Reset and clock control: reference manual V1.9 chapter 3.
+//!
+//! The chip starts from the 24 MHz HSI with HCLK a third of it, 8 MHz.
+//! RCC_CFGR0's SW switches SYSCLK to the HSE or the PLL, which doubles the HSI
+//! or the HSE. "Switching between clock sources must occur only when the target
+//! clock source is ready" (section 3.3.5.1), so asking for one that is not is a
+//! fault, and SWS shows the new clock at once. HCLK is SYSCLK divided by HPRE,
+//! and the peripherals run from it.
+//!
+//! The HSE takes a crystal of 4 to 25 MHz (datasheet V1.8 table 3-10) between
+//! PA1 and PA2, which AFIO_PCFR1's PA1PA2_RM has to give it first: see
+//! [`crate::afio`].
+//!
+//! No document gives the time the PLL takes to lock. The model has
+//! [`PLL_LOCK`], so that firmware that does not wait for PLLRDY is found out.
+//!
+//! Not modelled, and a fault: the clock output MCO, the HSE's bypass, the clock
+//! security system, trimming the HSI, the interrupts for clocks that are ready,
+//! as the core takes none, stopping the SRAM's clock in Sleep mode, an HCLK
+//! that is not a whole number of hertz, turning off a clock that SYSCLK or the
+//! PLL runs from, switching an oscillator on again before its ready flag drops,
+//! accesses other than words, and reserved bits.
+//!
+//! HSICAL differs from chip to chip, and the model reads it as 0.
+
+use microsim_core::PeripheralFault;
+use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
+use microsim_core::sim::{Rate, Time};
+use microsim_stm32::crystal::Accepts;
+use microsim_stm32::gate::{self, Gate};
+use microsim_stm32::hsi::Hsi;
+use microsim_stm32::oscillator::{Oscillator, Requester};
+use microsim_stm32::peripheral_reset::{PeripheralResets, ResetRegister};
+use microsim_stm32::{
+    Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, Taken,
+};
+
+use crate::flash::sysclk_check;
+
+const CTLR: u32 = 0x00;
+const CFGR0: u32 = 0x04;
+const INTR: u32 = 0x08;
+const APB2PRSTR: u32 = 0x0C;
+const APB1PRSTR: u32 = 0x10;
+const AHBPCENR: u32 = 0x14;
+const APB2PCENR: u32 = 0x18;
+const APB1PCENR: u32 = 0x1C;
+const RSTSCKR: u32 = 0x24;
+
+// RCC_CTLR, section 3.4.1.
+const HSION: u32 = 1 << 0;
+const HSIRDY: u32 = 1 << 1;
+const HSITRIM: u32 = 0b1_1111 << 3;
+const HSICAL: u32 = 0xFF << 8;
+const HSEON: u32 = 1 << 16;
+const HSERDY: u32 = 1 << 17;
+const HSEBYP: u32 = 1 << 18;
+const CSSON: u32 = 1 << 19;
+const PLLON: u32 = 1 << 24;
+const PLLRDY: u32 = 1 << 25;
+const CTLR_BITS: u32 =
+    HSION | HSIRDY | HSITRIM | HSICAL | HSEON | HSERDY | HSEBYP | CSSON | PLLON | PLLRDY;
+/// HSITRIM at 16, "which can adjust the HSI to 24MHz ±1%".
+const HSITRIM_RESET: u32 = 16 << 3;
+
+// RCC_CFGR0, section 3.4.2.
+const SW: u32 = 0b11;
+const SWS: u32 = 0b11 << 2;
+const HPRE: u32 = 0b1111 << 4;
+const ADCPRE: u32 = 0b1_1111 << 11;
+const PLLSRC: u32 = 1 << 16;
+const MCO: u32 = 0b111 << 24;
+/// MCO's values that put no clock out have this bit clear.
+const MCO_ON: u32 = 0b100 << 24;
+/// SW's and SWS's values.
+const HSI: u32 = 0b00;
+const HSE: u32 = 0b01;
+const PLL: u32 = 0b10;
+const CFGR0_RESET: u32 = 0b0010 << 4;
+
+// RCC_INTR, section 3.4.3.
+/// PLLRDYIE, HSERDYIE, HSIRDYIE and LSIRDYIE.
+const READY_ENABLES: u32 = 0b1_1101 << 8;
+/// The flags, which are read-only.
+const FLAGS: u32 = 0b1_1101 | 1 << 7;
+/// CSSC, PLLRDYC, HSERDYC, HSIRDYC and LSIRDYC, and the reserved bit 17, which
+/// WCH's start-up code sets with them.
+const CLEARS: u32 = 0b1_1111 << 16 | 1 << 23;
+
+/// RCC_AHBPCENR's SRAMEN, section 3.4.6, which acts in Sleep mode only.
+const SRAMEN: u32 = 1 << 2;
+
+// RCC_RSTSCKR, section 3.4.9.
+const LSION: u32 = 1 << 0;
+const LSIRDY: u32 = 1 << 1;
+const RMVF: u32 = 1 << 24;
+const PINRSTF: u32 = 1 << 26;
+const PORRSTF: u32 = 1 << 27;
+const SFTRSTF: u32 = 1 << 28;
+const IWDGRSTF: u32 = 1 << 29;
+const WWDGRSTF: u32 = 1 << 30;
+const LPWRRSTF: u32 = 1 << 31;
+const RESET_FLAGS: u32 = PINRSTF | PORRSTF | SFTRSTF | IWDGRSTF | WWDGRSTF | LPWRRSTF;
+/// Section 3.4.9 has PINRSTF at 0 in its table of bits, but table 3-1 has the
+/// register reset to 0x0C00_0000.
+const POWER_ON_FLAGS: u32 = PORRSTF | PINRSTF;
+
+/// From PLLON, or the PLL's input being ready, to PLLRDY.
+// TODO: measure on hardware. No document gives it.
+const PLL_LOCK: Time = Time::from_us(100);
+
+/// The HSE's crystals and its start-up time: datasheet V1.8 table 3-10.
+const HSE_CRYSTAL: Accepts = Accepts {
+    hz: 4_000_000..=25_000_000,
+    name: "the HSE",
+    start_up: |_| Time::from_ms(2),
+    missing: "the HSE on a board without an HSE crystal (RCC_CTLR HSEON)",
+    driven: "the HSE while a GPIO port drives or pulls one of its pins (RCC_CTLR HSEON)",
+    refused: "a crystal outside the HSE's 4 to 25 MHz (RCC_CTLR HSEON)",
+};
+
+/// The peripheral reset registers, sections 3.4.4 and 3.4.5, whose bits are in
+/// the places of those of the clock enable registers.
+const RESETS: [ResetRegister; 2] = [
+    ResetRegister { offset: APB2PRSTR, enables: APB2PCENR, without: 0, ignored: 0, all: u32::MAX },
+    ResetRegister { offset: APB1PRSTR, enables: APB1PCENR, without: 0, ignored: 0, all: u32::MAX },
+];
+
+/// The registers the model implements. The other enable registers are the
+/// gates'.
+pub const REGISTERS: &[ModelledRegister] = &[
+    ModelledRegister { name: "CTLR", offset: CTLR, reset: Some(HSITRIM_RESET | HSIRDY | HSION) },
+    ModelledRegister { name: "CFGR0", offset: CFGR0, reset: Some(CFGR0_RESET) },
+    ModelledRegister { name: "INTR", offset: INTR, reset: Some(0) },
+    ModelledRegister { name: "APB2PRSTR", offset: APB2PRSTR, reset: Some(0) },
+    ModelledRegister { name: "APB1PRSTR", offset: APB1PRSTR, reset: Some(0) },
+    ModelledRegister { name: "AHBPCENR", offset: AHBPCENR, reset: Some(SRAMEN) },
+    ModelledRegister { name: "RSTSCKR", offset: RSTSCKR, reset: Some(POWER_ON_FLAGS) },
+];
+
+fn refused<T>(what: &'static str) -> Result<T, PeripheralFault> {
+    Err(PeripheralFault::Unmodelled { what })
+}
+
+/// Refuse an access other than of a word. Sections 7.3.1 and 7.3.2 rule it out
+/// for the ports and AFIO, and the manual says nothing of RCC and the flash
+/// interface.
+pub fn word_check(size: Size) -> Result<(), PeripheralFault> {
+    match size {
+        Size::Word => Ok(()),
+        _ => refused("a byte or half-word access to a register that takes words"),
+    }
+}
+
+/// The division factor of the AHB prescaler.
+fn hpre(cfgr0: u32) -> u64 {
+    match (cfgr0 & HPRE) >> 4 {
+        n @ 0..=7 => u64::from(n) + 1,
+        // 1000 to 1111 are 2, 4 and so on to 256, without a gap.
+        n => 1 << (n - 7),
+    }
+}
+
+/// The reset flags that a reset after `cause` sets.
+// TODO: measure on hardware whether the internal resets set PINRSTF too.
+fn flags(cause: Reset) -> u32 {
+    match cause {
+        Reset::PowerOn => POWER_ON_FLAGS,
+        Reset::External => PINRSTF,
+        Reset::Software => SFTRSTF,
+        Reset::Watchdog => IWDGRSTF,
+        Reset::WindowWatchdog => WWDGRSTF,
+        // Nothing on the chip asks for another.
+        _ => 0,
+    }
+}
+
+/// A clock enable register and the gates behind its bits.
+struct Enable {
+    offset: u32,
+    value: u32,
+    gates: Vec<(u32, Gate)>,
+}
+
+struct Rcc {
+    base: u32,
+    names: Names,
+    hsi: Hsi,
+    /// RCC_CTLR's HSION, HSEON and PLLON.
+    ctlr: u32,
+    /// RCC_CFGR0's HPRE, ADCPRE and PLLSRC.
+    cfgr0: u32,
+    /// The system clock in use, as SW and SWS show it.
+    sw: u32,
+    /// When the HSI is ready, while HSION is set.
+    hsi_ready_at: Option<Time>,
+    /// Until when HSIRDY stays set after HSION was last cleared.
+    hsi_ready_until: Time,
+    /// The HSE, once HSEON was set, with the crystal found then.
+    hse: Option<Oscillator>,
+    /// When PLLON was set, while it is.
+    pll_since: Option<Time>,
+    /// RCC_RSTSCKR but LSIRDY.
+    rstsckr: u32,
+    enables: Vec<Enable>,
+    resets: PeripheralResets,
+}
+
+/// Add RCC.
+pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    let enable = |offset| {
+        let gates = chip.gates.iter().filter(|gate| gate.register == offset);
+        let gates = gates.map(|gate| (1 << gate.bit, cx.gate(&gate.peripheral))).collect();
+        Enable { offset, value: 0, gates }
+    };
+    let mut rcc = Rcc {
+        base: description.base,
+        names: Names::new(description),
+        hsi: cx.hsi,
+        ctlr: HSION,
+        cfgr0: CFGR0_RESET,
+        sw: HSI,
+        hsi_ready_at: Some(Time::ZERO),
+        hsi_ready_until: Time::ZERO,
+        hse: None,
+        pll_since: None,
+        rstsckr: POWER_ON_FLAGS,
+        enables: [AHBPCENR, APB2PCENR, APB1PCENR].map(enable).into(),
+        resets: PeripheralResets::with(chip, &RESETS),
+    };
+    rcc.enables_reset();
+    let started = rcc.hclk(HSI, CFGR0_RESET).map(|rate| rate.nominal_hz);
+    assert_eq!(started, Ok(chip.reset_hz), "the chip starts at the reset clock");
+    cx.shared.hpre = hpre(CFGR0_RESET);
+    cx.add(description, rcc);
+}
+
+impl Rcc {
+    /// Every gate is closed after a reset, and SRAMEN is set.
+    fn enables_reset(&mut self) {
+        for enable in &mut self.enables {
+            enable.value = if enable.offset == AHBPCENR { SRAMEN } else { 0 };
+        }
+    }
+
+    /// The HSE's rate, while it has a crystal.
+    fn hse_rate(&self) -> Rate {
+        self.hse.as_ref().map_or(0, Oscillator::hz).into()
+    }
+
+    /// SYSCLK's rate with `sw` in use and `cfgr0`.
+    fn sysclk(&self, sw: u32, cfgr0: u32) -> Rate {
+        let input = match (sw, cfgr0 & PLLSRC) {
+            (HSI, _) | (PLL, 0) => self.hsi.rate,
+            _ => self.hse_rate(),
+        };
+        if sw == PLL { input.derived(2 * input.nominal_hz) } else { input }
+    }
+
+    /// HCLK's rate with `sw` in use and `cfgr0`.
+    fn hclk(&self, sw: u32, cfgr0: u32) -> Result<Rate, PeripheralFault> {
+        let (sysclk, divider) = (self.sysclk(sw, cfgr0), hpre(cfgr0));
+        if !sysclk.nominal_hz.is_multiple_of(divider) {
+            return refused("an HCLK frequency that is not a whole number of hertz");
+        }
+        Ok(sysclk.derived(sysclk.nominal_hz / divider))
+    }
+
+    fn hsi_ready(&self, now: Time) -> bool {
+        match self.hsi_ready_at {
+            Some(at) => now >= at,
+            None => now < self.hsi_ready_until,
+        }
+    }
+
+    fn hse_ready(&self, now: Time) -> bool {
+        self.hse.as_ref().is_some_and(|hse| hse.ready(now))
+    }
+
+    /// PLLRDY at `now`: once PLLON is set and the PLL's input is ready, after
+    /// [`PLL_LOCK`].
+    fn pll_ready(&self, now: Time) -> bool {
+        let input = match self.cfgr0 & PLLSRC {
+            0 => self.hsi_ready_at,
+            _ => self.hse.as_ref().and_then(Oscillator::ready_at),
+        };
+        self.pll_since.zip(input).is_some_and(|(since, at)| now >= since.max(at) + PLL_LOCK)
+    }
+
+    /// Whether SYSCLK or the PLL runs from `source`, the HSI or the HSE, with
+    /// PLLON as `ctlr` has it.
+    fn is_needed(&self, source: u32, ctlr: u32) -> bool {
+        let of_pll = if self.cfgr0 & PLLSRC == 0 { HSI } else { HSE };
+        self.sw == source || ctlr & PLLON != 0 && of_pll == source
+    }
+
+    fn register(&self, offset: u32, cx: &BusCx) -> Result<u32, PeripheralFault> {
+        let now = cx.clock.time_of_edge(cx.cycle);
+        let bit = |bit, set| if set { bit } else { 0 };
+        Ok(match offset {
+            CTLR => {
+                self.ctlr
+                    | HSITRIM_RESET
+                    | bit(HSIRDY, self.hsi_ready(now))
+                    | bit(HSERDY, self.hse_ready(now))
+                    | bit(PLLRDY, self.pll_ready(now))
+            }
+            CFGR0 => self.cfgr0 | self.sw << 2 | self.sw,
+            INTR => 0,
+            RSTSCKR => self.rstsckr | bit(LSIRDY, cx.shared::<Shared>().lsi.ready(now)),
+            _ => {
+                let enable = self.enables.iter().find(|enable| enable.offset == offset);
+                let value = enable.map(|enable| enable.value).or(self.resets.read(offset));
+                return value.ok_or_else(|| self.names.no_model(offset));
+            }
+        })
+    }
+
+    /// Take a new RCC_CTLR, section 3.4.1. Its ready flags and HSICAL are
+    /// read-only.
+    fn ctlr_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        if value & !CTLR_BITS != 0 {
+            return refused("setting a reserved bit in RCC_CTLR");
+        }
+        if value & CSSON != 0 {
+            return refused("the clock security system (RCC_CTLR CSSON)");
+        }
+        if value & HSEBYP != 0 {
+            return refused("the HSE bypass, a clock on PA1 (RCC_CTLR HSEBYP)");
+        }
+        if value & HSITRIM != HSITRIM_RESET {
+            return refused("trimming the HSI (RCC_CTLR HSITRIM)");
+        }
+        let ctlr = value & (HSION | HSEON | PLLON);
+        let (starts, stops) = (ctlr & !self.ctlr, self.ctlr & !ctlr);
+        if stops & PLLON != 0 && self.sw == PLL {
+            return refused("clearing PLLON while the PLL is SYSCLK");
+        }
+        if ctlr & HSION == 0 && self.is_needed(HSI, ctlr) {
+            return refused("HSION clear while SYSCLK or the PLL runs from the HSI");
+        }
+        if ctlr & HSEON == 0 && self.is_needed(HSE, ctlr) {
+            return refused("HSEON clear while SYSCLK or the PLL runs from the HSE");
+        }
+        let now = cx.clock.time_of_edge(cx.cycle);
+        if starts & HSION != 0 && self.hsi_ready(now) {
+            return refused("setting RCC_CTLR's HSION again before HSIRDY drops");
+        }
+        if starts & HSEON != 0 {
+            self.hse = Some(self.hse_find(now, cx)?);
+        }
+        if (starts | stops) & HSEON != 0
+            && let Some(hse) = &mut self.hse
+        {
+            hse.request(Requester::Rcc, ctlr & HSEON != 0, now);
+            // AFIO sees from it whether the HSE needs its pins.
+            cx.shared_mut::<Shared>().hse = self.hse.clone().filter(|_| ctlr & HSEON != 0);
+        }
+        if starts & HSION != 0 {
+            self.hsi_ready_at = Some(now + self.hsi.start_up);
+        } else if stops & HSION != 0 {
+            if self.hsi_ready(now) {
+                // "After the HSION bit is cleared to 0, it takes 6 HSI cycles
+                // for the bit to be cleared to 0."
+                let cycles = Time::from_ps(6_000_000_000_000 / self.hsi.rate.hz);
+                self.hsi_ready_until = now + cycles;
+            }
+            self.hsi_ready_at = None;
+        }
+        if starts & PLLON != 0 {
+            self.pll_since = Some(now);
+        } else if stops & PLLON != 0 {
+            self.pll_since = None;
+        }
+        self.ctlr = ctlr;
+        Ok(())
+    }
+
+    /// The HSE, off, with its crystal, for setting HSEON at `now`.
+    fn hse_find(&self, now: Time, cx: &mut BusCx) -> Result<Oscillator, PeripheralFault> {
+        if self.hse_ready(now) {
+            return refused("setting RCC_CTLR's HSEON again before HSERDY drops");
+        }
+        let shared = cx.shared::<Shared>();
+        // Section 7.3.2.1, PA1PA2_RM: "set to 1 when connected to an external
+        // crystal pin". WCH's start-up code sets it first.
+        if shared.inputs[&'A'].reserved[1] != Some(Taken::Hse) {
+            return refused("the HSE while PA1 and PA2 are GPIO pins (AFIO_PCFR1 PA1PA2_RM)");
+        }
+        let (hse, findings) = HSE_CRYSTAL.find(shared.hse_pins.as_ref(), cx.nets, now)?;
+        findings.into_iter().for_each(|finding| cx.report(finding));
+        Ok(hse)
+    }
+
+    /// Take a new RCC_CFGR0, section 3.4.2.
+    fn cfgr0_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        if value & !(SW | SWS | HPRE | ADCPRE | PLLSRC | MCO) != 0 {
+            return refused("setting a reserved bit in RCC_CFGR0");
+        }
+        if value & MCO_ON != 0 {
+            return refused("the clock output MCO (RCC_CFGR0 MCO)");
+        }
+        if (value ^ self.cfgr0) & PLLSRC != 0 && self.ctlr & PLLON != 0 {
+            return refused("a change of RCC_CFGR0's PLLSRC while PLLON is set");
+        }
+        let now = cx.clock.time_of_edge(cx.cycle);
+        let sw = value & SW;
+        let is_ready = match sw {
+            HSI => self.hsi_ready_at.is_some_and(|at| now >= at),
+            HSE => self.ctlr & HSEON != 0 && self.hse_ready(now),
+            PLL => self.pll_ready(now),
+            _ => return refused("SW = 11 in RCC_CFGR0, which is not available"),
+        };
+        if sw != self.sw && !is_ready {
+            return refused("a system clock that is not ready (RCC_CFGR0 SW)");
+        }
+        // MCO's low bits do nothing while its high one is clear.
+        let cfgr0 = value & (HPRE | ADCPRE | PLLSRC | MCO);
+        let (sysclk, hclk) = (self.sysclk(sw, cfgr0), self.hclk(sw, cfgr0)?);
+        let shared = cx.shared_mut::<Shared>();
+        sysclk_check(sysclk.nominal_hz, shared.clocks.flash_latency())?;
+        let changed = hclk != shared.clocks.rate();
+        shared.clocks.hclk_set(hclk)?;
+        shared.hpre = hpre(cfgr0);
+        if changed {
+            cx.frequency_set(cx.cycle, hclk);
+        }
+        (self.sw, self.cfgr0) = (sw, cfgr0);
+        Ok(())
+    }
+
+    /// Take a write to RCC_INTR, section 3.4.3, whose flags stay clear without
+    /// their enables.
+    fn intr_write(&mut self, value: u32) -> Result<(), PeripheralFault> {
+        if value & READY_ENABLES != 0 {
+            return refused("the interrupts for clocks that are ready (RCC_INTR)");
+        }
+        if value & !(FLAGS | CLEARS) != 0 {
+            return refused("setting a reserved bit in RCC_INTR");
+        }
+        Ok(())
+    }
+
+    /// Take a write to RCC_RSTSCKR, section 3.4.9. Its flags and LSIRDY are
+    /// read-only.
+    // TODO: measure on hardware whether RMVF stays set, and what that does. The
+    // manual has it as a bit that can be read and written. It reads 0 here.
+    fn rstsckr_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        if value & !(RESET_FLAGS | RMVF | LSIRDY | LSION) != 0 {
+            return refused("setting a reserved bit in RCC_RSTSCKR");
+        }
+        let now = cx.clock.time_of_edge(cx.cycle);
+        cx.shared_mut::<Shared>().lsi.request(Requester::Rcc, value & LSION != 0, now);
+        let flags = if value & RMVF != 0 { 0 } else { self.rstsckr & RESET_FLAGS };
+        self.rstsckr = flags | value & LSION;
+        Ok(())
+    }
+
+    /// Take a new value of the enable register at `offset`.
+    fn enable_write(
+        &mut self,
+        offset: u32,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
+        let Some(enable) = self.enables.iter_mut().find(|enable| enable.offset == offset) else {
+            return Err(self.names.no_model(offset));
+        };
+        let fixed = if offset == AHBPCENR { SRAMEN } else { 0 };
+        if value & fixed != fixed {
+            return refused("stopping the SRAM's clock in Sleep mode (RCC_AHBPCENR SRAMEN)");
+        }
+        if value & !enable.gates.iter().fold(fixed, |bits, (bit, _)| bits | bit) != 0 {
+            return refused("setting a reserved bit in an RCC clock enable register");
+        }
+        let gates = enable.gates.iter().map(|&(bit, gate)| (gate, value & bit != 0));
+        gate::switch(&gates.collect::<Vec<_>>(), cx)?;
+        enable.value = value;
+        Ok(())
+    }
+}
+
+impl MemoryMapped for Rcc {
+    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
+        word_check(size)?;
+        self.register(addr - self.base, cx)
+    }
+
+    fn write(
+        &mut self,
+        addr: u32,
+        size: Size,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
+        word_check(size)?;
+        match addr - self.base {
+            CTLR => self.ctlr_write(value, cx),
+            CFGR0 => self.cfgr0_write(value, cx),
+            INTR => self.intr_write(value),
+            offset @ (APB2PRSTR | APB1PRSTR) => self.resets.write(offset, value, cx),
+            RSTSCKR => self.rstsckr_write(value, cx),
+            offset => self.enable_write(offset, value, cx),
+        }
+    }
+}
+
+impl Peripheral for Rcc {
+    fn poll(&mut self, _: &mut BusCx) {}
+
+    fn polled_when_shared_changes(&self) -> bool {
+        false
+    }
+
+    /// The registers go back to their reset values, but for the reset flags
+    /// (section 3.2.2), which only a power reset clears. The clock and the
+    /// gates are shared, and the chip puts those back itself.
+    fn reset(&mut self, cause: Reset, _: &mut BusCx) -> Result<(), PeripheralFault> {
+        let old = if cause == Reset::PowerOn { 0 } else { self.rstsckr & RESET_FLAGS };
+        self.rstsckr = old | flags(cause);
+        (self.ctlr, self.cfgr0, self.sw) = (HSION, CFGR0_RESET, HSI);
+        (self.hsi_ready_at, self.hsi_ready_until) = (Some(Time::ZERO), Time::ZERO);
+        (self.hse, self.pll_since) = (None, None);
+        self.enables_reset();
+        self.resets.reset();
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests;

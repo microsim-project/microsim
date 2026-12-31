@@ -1,0 +1,10 @@
+# The extended configuration, which has the operational amplifier. Manual section
+# 17.2, table 17-1.
+
+# Datasheet table 2-1.
+signals = { OPP0 = "in", OPN0 = "in", OPP1 = "in", OPN1 = "in", OPO = "out" }
+
+[register]
+# The table of bits has LDOTRIM, bit 10, at 0, and table 17-1 and the register at
+# reset 0x400.
+CTR = { offset = 0x00, reset = 0x0000_0400, checked = true }

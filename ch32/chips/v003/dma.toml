@@ -1,0 +1,35 @@
+# The DMA controller. Manual section 8.3, table 8-3.
+
+interrupts = ["CH1", "CH2", "CH3", "CH4", "CH5", "CH6", "CH7"]
+
+[register]
+INTFR = { offset = 0x00, reset = 0x0000_0000, checked = true }
+INTFCR = { offset = 0x04, reset = 0x0000_0000, checked = true }
+CFGR1 = { offset = 0x08, reset = 0x0000_0000, checked = true }
+CNTR1 = { offset = 0x0C, reset = 0x0000_0000, checked = true }
+PADDR1 = { offset = 0x10, reset = 0x0000_0000, checked = true }
+MADDR1 = { offset = 0x14, reset = 0x0000_0000, checked = true }
+CFGR2 = { offset = 0x1C, reset = 0x0000_0000, checked = true }
+CNTR2 = { offset = 0x20, reset = 0x0000_0000, checked = true }
+PADDR2 = { offset = 0x24, reset = 0x0000_0000, checked = true }
+MADDR2 = { offset = 0x28, reset = 0x0000_0000, checked = true }
+CFGR3 = { offset = 0x30, reset = 0x0000_0000, checked = true }
+CNTR3 = { offset = 0x34, reset = 0x0000_0000, checked = true }
+PADDR3 = { offset = 0x38, reset = 0x0000_0000, checked = true }
+MADDR3 = { offset = 0x3C, reset = 0x0000_0000, checked = true }
+CFGR4 = { offset = 0x44, reset = 0x0000_0000, checked = true }
+CNTR4 = { offset = 0x48, reset = 0x0000_0000, checked = true }
+PADDR4 = { offset = 0x4C, reset = 0x0000_0000, checked = true }
+MADDR4 = { offset = 0x50, reset = 0x0000_0000, checked = true }
+CFGR5 = { offset = 0x58, reset = 0x0000_0000, checked = true }
+CNTR5 = { offset = 0x5C, reset = 0x0000_0000, checked = true }
+PADDR5 = { offset = 0x60, reset = 0x0000_0000, checked = true }
+MADDR5 = { offset = 0x64, reset = 0x0000_0000, checked = true }
+CFGR6 = { offset = 0x6C, reset = 0x0000_0000, checked = true }
+CNTR6 = { offset = 0x70, reset = 0x0000_0000, checked = true }
+PADDR6 = { offset = 0x74, reset = 0x0000_0000, checked = true }
+MADDR6 = { offset = 0x78, reset = 0x0000_0000, checked = true }
+CFGR7 = { offset = 0x80, reset = 0x0000_0000, checked = true }
+CNTR7 = { offset = 0x84, reset = 0x0000_0000, checked = true }
+PADDR7 = { offset = 0x88, reset = 0x0000_0000, checked = true }
+MADDR7 = { offset = 0x8C, reset = 0x0000_0000, checked = true }

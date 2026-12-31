@@ -1,0 +1,11 @@
+# The independent watchdog. Manual section 4.3, table 4-1.
+
+# The manual names these registers R16_, for 16 bits, four bytes apart, and WCH's
+# SVD has 32 bits for each.
+widths = [16, 32]
+
+[register]
+CTLR = { offset = 0x00, reset = 0x0000_0000, checked = true }
+PSCR = { offset = 0x04, reset = 0x0000_0000, checked = true }
+RLDR = { offset = 0x08, reset = 0x0000_0FFF, checked = true }
+STATR = { offset = 0x0C, reset = 0x0000_0000, checked = true }

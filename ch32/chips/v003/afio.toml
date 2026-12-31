@@ -1,0 +1,6 @@
+# The alternate functions of the pins. Manual section 7.3.2, table 7-16: "must be
+# operated as words".
+
+[register]
+PCFR1 = { offset = 0x04, reset = 0x0000_0000, checked = true }
+EXTICR = { offset = 0x08, reset = 0x0000_0000, checked = true }

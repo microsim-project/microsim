@@ -1,0 +1,129 @@
+//! The CH32V003 series, from its description files in `chips/v003`.
+//!
+//! The files cite their sources: the CH32V003 Reference Manual V1.9 and the
+//! CH32V003 Datasheet V1.8.
+
+use microsim_desc::Chip;
+use microsim_stm32::clocks::FlashLimits;
+use microsim_stm32::hsi::Symbols;
+use microsim_stm32::memory_map::{MemoryMap, Unmodelled};
+use microsim_stm32::reset::{NrstMode, Traits};
+use microsim_stm32::signature::UniqueId;
+use microsim_stm32::{Error, Family, Model};
+
+use crate::{afio, flash, gpio, rcc};
+
+/// The CH32V003's family.
+pub const FAMILY: Family = Family {
+    name: "CH32V003",
+    model,
+    // Reference manual V1.9 section 16.3.1: LATENCY 0 is for a SYSCLK of up to
+    // 24 MHz, and 1 for one of up to 48 MHz.
+    flash_limits: FlashLimits::new(&[&[24_000_000, 48_000_000]]),
+    // The chip has no LSE.
+    lse_signals: ["OSC32_IN", "OSC32_OUT"],
+    // Datasheet V1.8 table 2-1.
+    hse_signals: &[["OSCI", "OSCO"]],
+    // Reference manual V1.9 table 16-4.
+    watchdog_option: "IWDGSW",
+    modelled_options: &["DATA0", "DATA1"],
+    // Datasheet V1.8 table 3-11.
+    hsi: Symbols { hz: 24_000_000, frequency: "fHSI", start_up: "tSU(HSI)" },
+    msi: None,
+    // Datasheet V1.8 table 3-12.
+    lsi_start_up: "tSU(LSI)",
+    nrst_option: "RST_MODE",
+    nrst_mode,
+    // TODO: measure on hardware which pulses the pin filters. No document says.
+    nrst_pulse: None,
+    // Reference manual V1.9 figure 3-1 has no internal reset drive NRST.
+    //
+    // Datasheet V1.8 table 3-4 has "Other resets" take 300 us, which the reset
+    // logic does not follow: the chip runs at once after one.
+    // TODO: hold the chip in reset for that long.
+    // TODO: measure on hardware whether PD7 is a GPIO pin during the power-on
+    // reset if RST_MODE is 11.
+    reset: Traits { load_cycles: 0, shows_power_on: false, has_brown_out: false },
+    remaps: &[],
+    strengths: &[],
+    // Standby mode has no model.
+    stops: None,
+    freezes: |_| false,
+    lsco_over_port: false,
+    rtc_domain_output: None,
+    factory: &[],
+    // Reference manual V1.9 section 15.2.1: the size of the flash in Kbytes.
+    // TODO: check on hardware what the half-word after it reads. It is 0 here.
+    calibration: |device, _| vec![(0x1FFF_F7E0, device.flash.1 >> 10)],
+    // Section 15.2.2. The ID is made up.
+    unique_id: Some(UniqueId { address: 0x1FFF_F7E8, default: b"SIM000000001" }),
+    memory_map: MemoryMap {
+        sram_alias: None,
+        // Section 1.2, figure 1-2.
+        unmodelled: &[
+            Unmodelled {
+                name: "system memory",
+                ranges: &[(0x1FFF_F000, 0x1FFF_F77F)],
+                what: "the boot loader in the system memory",
+            },
+            Unmodelled {
+                name: "vendor bytes",
+                ranges: &[(0x1FFF_F7C0, 0x1FFF_F7DF)],
+                what: "the vendor's bytes, which no document describes",
+            },
+            Unmodelled {
+                name: "option bytes",
+                ranges: &[(0x1FFF_F800, 0x1FFF_F83F)],
+                what: "reading or programming the option bytes",
+            },
+        ],
+    },
+    temperature_sensor: false,
+};
+
+/// The model for a kind of peripheral of the series, if there is one.
+fn model(kind: &str) -> Option<Model> {
+    let (add, registers): (microsim_stm32::Constructor, _) = match kind {
+        "afio" => (afio::add, afio::REGISTERS),
+        "flash" => (flash::add, flash::REGISTERS),
+        "gpio" => (gpio::add, gpio::REGISTERS),
+        "rcc" => (rcc::add, rcc::REGISTERS),
+        _ => return None,
+    };
+    Some(Model { add, registers, signals: &[], optional: &[], unraised: &[] })
+}
+
+/// What RST_MODE makes of PD7: reference manual V1.9 table 16-4. The other
+/// values than 11 differ in how long the pin is ignored during the power-on
+/// reset.
+fn nrst_mode(value: u32) -> Result<NrstMode, String> {
+    Ok(if value == 0b11 { NrstMode::Gpio } else { NrstMode::Input })
+}
+
+/// The family file.
+const FILE: &str = include_str!("../chips/v003/family.toml");
+
+/// Every kind of peripheral in the series, by name.
+const KINDS: &[(&str, &str)] = &[
+    ("adc", include_str!("../chips/v003/adc.toml")),
+    ("afio", include_str!("../chips/v003/afio.toml")),
+    ("dma", include_str!("../chips/v003/dma.toml")),
+    ("exten", include_str!("../chips/v003/exten.toml")),
+    ("exti", include_str!("../chips/v003/exti.toml")),
+    ("flash", include_str!("../chips/v003/flash.toml")),
+    ("gpio", include_str!("../chips/v003/gpio.toml")),
+    ("i2c", include_str!("../chips/v003/i2c.toml")),
+    ("iwdg", include_str!("../chips/v003/iwdg.toml")),
+    ("pwr", include_str!("../chips/v003/pwr.toml")),
+    ("rcc", include_str!("../chips/v003/rcc.toml")),
+    ("spi", include_str!("../chips/v003/spi.toml")),
+    ("tim1", include_str!("../chips/v003/tim1.toml")),
+    ("tim2", include_str!("../chips/v003/tim2.toml")),
+    ("usart", include_str!("../chips/v003/usart.toml")),
+    ("wwdg", include_str!("../chips/v003/wwdg.toml")),
+];
+
+/// The CH32V003, as its description files give it.
+pub fn ch32v003() -> Result<Chip, Error> {
+    Ok(microsim_desc::load(FILE, KINDS, include_str!("../chips/v003/ch32v003.toml"))?)
+}

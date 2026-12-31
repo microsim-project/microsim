@@ -1,0 +1,18 @@
+# The I2C. Manual section 13.11, table 13-1.
+
+# The manual names these registers R16_, for 16 bits, four bytes apart, and WCH's
+# SVD has 32 bits for each.
+widths = [16, 32]
+
+interrupts = ["EV", "ER"]
+signals = { SCL = "inout", SDA = "inout" }
+
+[register]
+CTLR1 = { offset = 0x00, reset = 0x0000_0000, checked = true }
+CTLR2 = { offset = 0x04, reset = 0x0000_0000, checked = true }
+OADDR1 = { offset = 0x08, reset = 0x0000_0000, checked = true }
+OADDR2 = { offset = 0x0C, reset = 0x0000_0000, checked = true }
+DATAR = { offset = 0x10, reset = 0x0000_0000, checked = true }
+STAR1 = { offset = 0x14, reset = 0x0000_0000, checked = true }
+STAR2 = { offset = 0x18, reset = 0x0000_0000, checked = true }
+CKCFGR = { offset = 0x1C, reset = 0x0000_0000, checked = true }

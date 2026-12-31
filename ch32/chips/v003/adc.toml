@@ -1,0 +1,41 @@
+# The ADC of the CH32V003. Manual section 9.3, table 9-7.
+
+interrupts = ["global"]
+
+# The external triggers: datasheet table 2-1, by its names. AETR is the regular
+# channels' and AETR2 the injected ones' (tables 7-13 and 7-14).
+[signals]
+AIN0 = "in"
+AIN1 = "in"
+AIN2 = "in"
+AIN3 = "in"
+AIN4 = "in"
+AIN5 = "in"
+AIN6 = "in"
+AIN7 = "in"
+AETR = "in"
+AETR2 = "in"
+
+[register]
+STATR = { offset = 0x00, reset = 0x0000_0000, checked = true }
+# WCH's SVD has CTLR1 at 0. Section 9.3.2 has CALVOL at 01.
+CTLR1 = { offset = 0x04, reset = 0x0200_0000, checked = true }
+CTLR2 = { offset = 0x08, reset = 0x0000_0000, checked = true }
+SAMPTR1 = { offset = 0x0C, reset = 0x0000_0000, checked = true }
+SAMPTR2 = { offset = 0x10, reset = 0x0000_0000, checked = true }
+IOFR1 = { offset = 0x14, reset = 0x0000_0000, checked = true }
+IOFR2 = { offset = 0x18, reset = 0x0000_0000, checked = true }
+IOFR3 = { offset = 0x1C, reset = 0x0000_0000, checked = true }
+IOFR4 = { offset = 0x20, reset = 0x0000_0000, checked = true }
+WDHTR = { offset = 0x24, reset = 0x0000_03FF, checked = true }
+WDLTR = { offset = 0x28, reset = 0x0000_0000, checked = true }
+RSQR1 = { offset = 0x2C, reset = 0x0000_0000, checked = true }
+RSQR2 = { offset = 0x30, reset = 0x0000_0000, checked = true }
+RSQR3 = { offset = 0x34, reset = 0x0000_0000, checked = true }
+ISQR = { offset = 0x38, reset = 0x0000_0000, checked = true }
+IDATAR1 = { offset = 0x3C, reset = 0x0000_0000, checked = true }
+IDATAR2 = { offset = 0x40, reset = 0x0000_0000, checked = true }
+IDATAR3 = { offset = 0x44, reset = 0x0000_0000, checked = true }
+IDATAR4 = { offset = 0x48, reset = 0x0000_0000, checked = true }
+RDATAR = { offset = 0x4C, reset = 0x0000_0000, checked = true }
+DLYR = { offset = 0x50, reset = 0x0000_0000, checked = true }

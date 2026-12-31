@@ -1,0 +1,12 @@
+# The window watchdog. Manual section 5.3, table 5-1.
+
+# The manual names these registers R16_, for 16 bits, four bytes apart, and WCH's
+# SVD has 32 bits for each.
+widths = [16, 32]
+
+interrupts = ["global"]
+
+[register]
+CTLR = { offset = 0x00, reset = 0x0000_007F, checked = true }
+CFGR = { offset = 0x04, reset = 0x0000_007F, checked = true }
+STATR = { offset = 0x08, reset = 0x0000_0000, checked = true }

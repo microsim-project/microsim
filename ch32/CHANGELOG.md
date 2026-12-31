@@ -1,0 +1,9 @@
+# Changelog
+
+What changes for users of `microsim-ch32`.
+
+## 0.1.0 (unreleased)
+
+- CH32V003: runs firmware from the flash on a QingKe V2A core, with RCC, the GPIO
+  ports, AFIO, the flash's wait states and SysTick. Touching another peripheral
+  is a fault that names it and the register.

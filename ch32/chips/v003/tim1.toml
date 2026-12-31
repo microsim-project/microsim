@@ -1,0 +1,40 @@
+# The advanced-control timer. Manual section 10.4, table 10-3.
+
+# The manual names these registers R16_, for 16 bits, four bytes apart, and WCH's
+# SVD has 32 bits for each.
+widths = [16, 32]
+
+interrupts = ["BRK", "UP", "TRG", "CC"]
+
+[signals]
+CH1 = "inout"
+CH2 = "inout"
+CH3 = "inout"
+CH4 = "inout"
+CH1N = "out"
+CH2N = "out"
+CH3N = "out"
+ETR = "in"
+BKIN = "in"
+
+[register]
+CTLR1 = { offset = 0x00, reset = 0x0000_0000, checked = true }
+CTLR2 = { offset = 0x04, reset = 0x0000_0000, checked = true }
+SMCFGR = { offset = 0x08, reset = 0x0000_0000, checked = true }
+DMAINTENR = { offset = 0x0C, reset = 0x0000_0000, checked = true }
+INTFR = { offset = 0x10, reset = 0x0000_0000, checked = true }
+SWEVGR = { offset = 0x14, reset = 0x0000_0000, checked = true }
+CHCTLR1 = { offset = 0x18, reset = 0x0000_0000, checked = true }
+CHCTLR2 = { offset = 0x1C, reset = 0x0000_0000, checked = true }
+CCER = { offset = 0x20, reset = 0x0000_0000, checked = true }
+CNT = { offset = 0x24, reset = 0x0000_0000, checked = true }
+PSC = { offset = 0x28, reset = 0x0000_0000, checked = true }
+ATRLR = { offset = 0x2C, reset = 0x0000_FFFF, checked = true }
+RPTCR = { offset = 0x30, reset = 0x0000_0000, checked = true }
+CH1CVR = { offset = 0x34, reset = 0x0000_0000, checked = true }
+CH2CVR = { offset = 0x38, reset = 0x0000_0000, checked = true }
+CH3CVR = { offset = 0x3C, reset = 0x0000_0000, checked = true }
+CH4CVR = { offset = 0x40, reset = 0x0000_0000, checked = true }
+BDTR = { offset = 0x44, reset = 0x0000_0000, checked = true }
+DMACFGR = { offset = 0x48, reset = 0x0000_0000, checked = true }
+DMAADR = { offset = 0x4C, reset = 0x0000_0000, checked = true }

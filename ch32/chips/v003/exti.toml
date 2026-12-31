@@ -1,0 +1,11 @@
+# The external interrupts and events. Manual section 6.5.1, table 6-3.
+
+interrupts = ["EXTI7_0"]
+
+[register]
+INTENR = { offset = 0x00, reset = 0x0000_0000, checked = true }
+EVENR = { offset = 0x04, reset = 0x0000_0000, checked = true }
+RTENR = { offset = 0x08, reset = 0x0000_0000, checked = true }
+FTENR = { offset = 0x0C, reset = 0x0000_0000, checked = true }
+SWIEVR = { offset = 0x10, reset = 0x0000_0000, checked = true }
+INTFR = { offset = 0x14, reset = "0x0000_XXXX", checked = true }

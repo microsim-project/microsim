@@ -1,0 +1,526 @@
+# The CH32V003.
+#
+# "RM" is the CH32V003 Reference Manual V1.9 and "DS" the CH32V003 Datasheet
+# V1.8.
+name = "CH32V003"
+
+# Signals of no peripheral with registers: the HSE's pins, the reset pin and the
+# single wire of the debug interface, DS table 2-1.
+signals = ["NRST", "OSCI", "OSCO", "SWIO"]
+
+# RM section 3.4.2: RCC_CFGR0 resets to 0x20, the 24 MHz HSI divided by 3.
+[core.qingkev2a]
+reset_hz = 8_000_000
+checked = true
+
+# RM figure 1-2 and section 1.2.1.
+[memory]
+flash = { start = 0x0800_0000, size = 0x4000, checked = true }
+sram = { start = 0x2000_0000, size = 0x800, checked = true }
+
+# DS table 1-1 and chapter 4.
+[part]
+CH32V003A4M6 = { package = "SOP16", checked = true }
+CH32V003F4P6 = { package = "TSSOP20", checked = true }
+CH32V003F4U6 = { package = "QFN20", checked = true }
+CH32V003J4M6 = { package = "SOP8", checked = true }
+
+# What the pads carry: RM tables 7-8 to 7-14 and section 7.3.2.1, by the value of
+# the field of AFIO_PCFR1 that maps the signal. DS table 2-1 agrees.
+#
+# RM's section 7.3.2.1 gives ADC_ETRGINJ_RM the pins of ADC_ETRGREG_RM, PD3 and
+# PC2. Table 7-13 has PD1 and PA2, and so has DS table 2-1.
+[pad.PA1]
+af.0 = "TIM1.CH2"
+af.2 = "TIM1.CH2"
+functions = ["ADC1.AIN1", "EXTEN.OPN0", "OSCI"]
+checked = true
+
+[pad.PA2]
+af.0 = "TIM1.CH2N"
+af.1 = "ADC1.AETR2"
+af.2 = "TIM1.CH2N"
+functions = ["ADC1.AIN0", "EXTEN.OPP0", "OSCO"]
+checked = true
+
+[pad.PC0]
+af.0 = "TIM2.CH3"
+af.1 = ["TIM1.CH3", "SPI1.NSS"]
+af.2 = "TIM2.CH3"
+af.3 = "USART1.TX"
+checked = true
+
+[pad.PC1]
+af.0 = ["SPI1.NSS", "I2C1.SDA"]
+af.1 = ["TIM1.BKIN", "TIM2.CH4"]
+af.2 = ["TIM2.ETR", "TIM2.CH1"]
+af.3 = ["TIM1.BKIN", "TIM2.ETR", "TIM2.CH1", "USART1.RX"]
+checked = true
+
+[pad.PC2]
+af.0 = ["TIM1.BKIN", "USART1.RTS", "I2C1.SCL"]
+af.1 = ["TIM2.CH2", "USART1.RTS", "ADC1.AETR"]
+af.2 = "TIM1.BKIN"
+af.3 = "TIM1.ETR"
+checked = true
+
+[pad.PC3]
+af.0 = "TIM1.CH3"
+af.1 = ["TIM1.CH1N", "USART1.CTS"]
+af.2 = "TIM1.CH3"
+af.3 = "TIM1.CH1N"
+checked = true
+
+[pad.PC4]
+af.0 = "TIM1.CH4"
+af.1 = "TIM1.CH2N"
+af.2 = "TIM1.CH4"
+af.3 = "TIM1.CH1"
+functions = ["ADC1.AIN2", "RCC.MCO"]
+checked = true
+
+[pad.PC5]
+af.0 = ["TIM1.ETR", "SPI1.SCK"]
+af.1 = ["TIM1.ETR", "TIM2.ETR", "TIM2.CH1", "SPI1.SCK"]
+af.2 = "I2C1.SCL"
+af.3 = ["TIM1.CH3", "USART1.CK", "I2C1.SCL"]
+checked = true
+
+[pad.PC6]
+af.0 = "SPI1.MOSI"
+af.1 = ["TIM1.CH1", "SPI1.MOSI"]
+af.2 = ["USART1.CTS", "I2C1.SDA"]
+af.3 = ["TIM1.CH3N", "USART1.CTS", "I2C1.SDA"]
+checked = true
+
+[pad.PC7]
+af.0 = "SPI1.MISO"
+af.1 = ["TIM1.CH2", "SPI1.MISO"]
+af.2 = "USART1.RTS"
+af.3 = ["TIM1.CH2", "TIM2.CH2", "USART1.RTS"]
+checked = true
+
+[pad.PD0]
+af.0 = "TIM1.CH1N"
+af.1 = ["USART1.TX", "I2C1.SDA"]
+af.2 = "TIM1.CH1N"
+functions = ["EXTEN.OPN1"]
+checked = true
+
+[pad.PD1]
+af.0 = ["TIM1.CH3N", "ADC1.AETR2"]
+af.1 = ["TIM1.CH3N", "USART1.RX", "I2C1.SCL"]
+af.2 = "TIM1.CH3N"
+functions = ["SWIO"]
+checked = true
+
+[pad.PD2]
+af.0 = "TIM1.CH1"
+af.1 = "TIM2.CH3"
+af.2 = "TIM1.CH1"
+af.3 = "TIM1.CH2N"
+functions = ["ADC1.AIN3"]
+checked = true
+
+[pad.PD3]
+af.0 = ["TIM2.CH2", "USART1.CTS", "ADC1.AETR"]
+af.1 = "TIM1.CH4"
+af.2 = "TIM2.CH2"
+functions = ["ADC1.AIN4"]
+checked = true
+
+[pad.PD4]
+af.0 = ["TIM2.ETR", "TIM2.CH1", "USART1.CK"]
+af.2 = "TIM1.ETR"
+af.3 = "TIM1.CH4"
+functions = ["ADC1.AIN7", "EXTEN.OPO"]
+checked = true
+
+[pad.PD5]
+af.0 = "USART1.TX"
+af.2 = "USART1.RX"
+af.3 = "TIM2.CH4"
+functions = ["ADC1.AIN5"]
+checked = true
+
+[pad.PD6]
+af.0 = "USART1.RX"
+af.2 = "USART1.TX"
+af.3 = "TIM2.CH3"
+functions = ["ADC1.AIN6"]
+checked = true
+
+[pad.PD7]
+af.0 = "TIM2.CH4"
+af.1 = "USART1.CK"
+af.2 = ["TIM2.CH4", "USART1.CK"]
+functions = ["EXTEN.OPP1", "NRST"]
+checked = true
+
+# DS table 3-2: VDD is 2.7 V to 5.5 V, and 2.8 V at least for the ADC.
+[supply]
+VDD = { role = "positive", minimum = "2.7 V", maximum = "5.5 V", checked = true }
+VSS = { role = "ground", checked = true }
+
+# DS table 2-1: the pads and supplies on each pin of each package.
+[package.SOP8]
+count = 8
+checked = true
+
+[package.SOP8.pins]
+1 = ["PA1", "PD6"]
+2 = "VSS"
+3 = "PA2"
+4 = "VDD"
+5 = "PC1"
+6 = "PC2"
+7 = "PC4"
+8 = ["PD1", "PD4", "PD5"]
+
+[package.SOP16]
+count = 16
+checked = true
+
+[package.SOP16.pins]
+1 = "PC1"
+2 = "PC2"
+3 = "PC3"
+4 = "PC4"
+5 = "PC6"
+6 = "PC7"
+7 = "PD1"
+8 = "PD4"
+9 = "PD5"
+10 = "PD6"
+11 = "PD7"
+12 = "PA1"
+13 = "PA2"
+14 = "VSS"
+15 = "VDD"
+16 = "PC0"
+
+[package.TSSOP20]
+count = 20
+checked = true
+
+[package.TSSOP20.pins]
+1 = "PD4"
+2 = "PD5"
+3 = "PD6"
+4 = "PD7"
+5 = "PA1"
+6 = "PA2"
+7 = "VSS"
+8 = "PD0"
+9 = "VDD"
+10 = "PC0"
+11 = "PC1"
+12 = "PC2"
+13 = "PC3"
+14 = "PC4"
+15 = "PC5"
+16 = "PC6"
+17 = "PC7"
+18 = "PD1"
+19 = "PD2"
+20 = "PD3"
+
+# DS table 2-1 has pin 0 too, VSS: the exposed pad, which is left out.
+[package.QFN20]
+count = 20
+checked = true
+
+[package.QFN20.pins]
+1 = "PD7"
+2 = "PA1"
+3 = "PA2"
+4 = "VSS"
+5 = "PD0"
+6 = "VDD"
+7 = "PC0"
+8 = "PC1"
+9 = "PC2"
+10 = "PC3"
+11 = "PC4"
+12 = "PC5"
+13 = "PC6"
+14 = "PC7"
+15 = "PD1"
+16 = "PD2"
+17 = "PD3"
+18 = "PD4"
+19 = "PD5"
+20 = "PD6"
+
+# RM figure 1-2 for the addresses, chapter 3 for the clock enables and table 6-1
+# for the interrupts.
+[peripheral.ADC1]
+kind = "adc"
+base = 0x4001_2400
+size = 0x400
+interrupts = { global = 29 }
+gate = { register = "RCC.APB2PCENR", bit = 9 }
+checked = true
+
+[peripheral.AFIO]
+kind = "afio"
+base = 0x4001_0000
+size = 0x400
+gate = { register = "RCC.APB2PCENR", bit = 0 }
+checked = true
+
+[peripheral.DMA1]
+kind = "dma"
+base = 0x4002_0000
+size = 0x400
+interrupts = { CH1 = 22, CH2 = 23, CH3 = 24, CH4 = 25, CH5 = 26, CH6 = 27, CH7 = 28 }
+gate = { register = "RCC.AHBPCENR", bit = 0 }
+checked = true
+
+[peripheral.EXTEN]
+kind = "exten"
+base = 0x4002_3800
+size = 0x400
+checked = true
+
+[peripheral.EXTI]
+kind = "exti"
+base = 0x4001_0400
+size = 0x400
+interrupts = { EXTI7_0 = 20 }
+checked = true
+
+[peripheral.FLASH]
+kind = "flash"
+base = 0x4002_2000
+size = 0x400
+interrupts = { global = 18 }
+checked = true
+
+[peripheral.GPIOA]
+kind = "gpio"
+base = 0x4001_0800
+size = 0x400
+gate = { register = "RCC.APB2PCENR", bit = 2 }
+checked = true
+
+[peripheral.GPIOC]
+kind = "gpio"
+base = 0x4001_1000
+size = 0x400
+gate = { register = "RCC.APB2PCENR", bit = 4 }
+checked = true
+
+[peripheral.GPIOD]
+kind = "gpio"
+base = 0x4001_1400
+size = 0x400
+gate = { register = "RCC.APB2PCENR", bit = 5 }
+checked = true
+
+[peripheral.I2C1]
+kind = "i2c"
+base = 0x4000_5400
+size = 0x400
+interrupts = { EV = 30, ER = 31 }
+gate = { register = "RCC.APB1PCENR", bit = 21 }
+checked = true
+
+[peripheral.IWDG]
+kind = "iwdg"
+base = 0x4000_3000
+size = 0x400
+checked = true
+
+[peripheral.PWR]
+kind = "pwr"
+base = 0x4000_7000
+size = 0x400
+interrupts = { PVD = 17, AWU = 21 }
+gate = { register = "RCC.APB1PCENR", bit = 28 }
+checked = true
+
+[peripheral.RCC]
+kind = "rcc"
+base = 0x4002_1000
+size = 0x400
+interrupts = { global = 19 }
+checked = true
+
+[peripheral.SPI1]
+kind = "spi"
+base = 0x4001_3000
+size = 0x400
+interrupts = { global = 33 }
+gate = { register = "RCC.APB2PCENR", bit = 12 }
+checked = true
+
+[peripheral.TIM1]
+kind = "tim1"
+base = 0x4001_2C00
+size = 0x400
+interrupts = { BRK = 34, UP = 35, TRG = 36, CC = 37 }
+gate = { register = "RCC.APB2PCENR", bit = 11 }
+checked = true
+
+[peripheral.TIM2]
+kind = "tim2"
+base = 0x4000_0000
+size = 0x400
+interrupts = { global = 38 }
+gate = { register = "RCC.APB1PCENR", bit = 0 }
+checked = true
+
+[peripheral.USART1]
+kind = "usart"
+base = 0x4001_3800
+size = 0x400
+interrupts = { global = 32 }
+gate = { register = "RCC.APB2PCENR", bit = 14 }
+checked = true
+
+[peripheral.WWDG]
+kind = "wwdg"
+base = 0x4000_2C00
+size = 0x400
+interrupts = { global = 16 }
+gate = { register = "RCC.APB1PCENR", bit = 11 }
+checked = true
+
+# The option bytes: RM section 16.5, table 16-4. Each has its inverse in the byte
+# after it, which the chip checks.
+[fuse.RDPR]
+at = 0
+size = 8
+shipped = 0xA5
+fields = { RDP = "7:0" }
+checked = true
+
+# START_MODE selects the boot loader in the system memory or the user's flash,
+# and RST_MODE what PD7 is.
+[fuse.USER]
+at = 2
+size = 8
+shipped = 0xF7
+fields = { START_MODE = 5, RST_MODE = "4:3", STANDYRST = 2, IWDGSW = 0 }
+checked = true
+
+[fuse.DATA0]
+at = 4
+size = 8
+shipped = 0xFF
+fields = { DATA0 = "7:0" }
+checked = true
+
+[fuse.DATA1]
+at = 6
+size = 8
+shipped = 0xFF
+fields = { DATA1 = "7:0" }
+checked = true
+
+[fuse.WRPR0]
+at = 8
+size = 8
+shipped = 0xFF
+fields = { WRPR0 = "7:0" }
+checked = true
+
+[fuse.WRPR1]
+at = 10
+size = 8
+shipped = 0xFF
+fields = { WRPR1 = "7:0" }
+checked = true
+
+# DS table 3-17: VOL and VOH at 8 mA. DS table 3-1: 20 mA for any I/O and control
+# pin.
+[output.standard]
+max_sink = "20 mA"
+max_source = "20 mA"
+checked = true
+
+[[output.standard.levels]]
+vcc = 2.7
+low = { volts = 0.4, current = "8 mA" }
+high = { of_vcc = 1, volts = -0.4, current = "8 mA" }
+checked = true
+
+# DS table 3-16: VIL is 0.19 * (VDD - 2.7) + 0.65 V and VIH 0.22 * (VDD - 2.7) +
+# 1.55 V, for the FT pins too.
+[[thresholds]]
+vcc = 2.7
+low = { of_vcc = 0.19, volts = 0.137 }
+high = { of_vcc = 0.22, volts = 0.956 }
+checked = true
+
+# DS table 3-19: VIL(NRST) is 0.28 * (VDD - 1.8) + 0.6 V and VIH(NRST) 0.41 * (VDD
+# - 1.8) + 1.3 V.
+[[signal_thresholds.NRST]]
+vcc = 2.7
+low = { of_vcc = 0.28, volts = 0.096 }
+high = { of_vcc = 0.41, volts = 0.562 }
+checked = true
+
+# DS table 3-4: the power-on reset. "The user configuration bit RST_MODE can
+# increase the power-on reset delay", and RM table 16-4 has it at least 12 ms as
+# shipped, which is more than the typical value here.
+# TODO: measure on hardware how long it is with each RST_MODE.
+#
+# The table has 300 us for "Other resets".
+[parameter.tRSTTEMPO]
+type = "time"
+minimum = "1 ms"
+typical = "1.5 ms"
+maximum = "21 ms"
+checked = true
+
+# DS table 3-11: 24 MHz within -2.2 to 2.2 %.
+[parameter.fHSI]
+type = "frequency"
+minimum = "23.472 MHz"
+typical = "24 MHz"
+maximum = "24.528 MHz"
+conditions = "after calibration, TA = -40 to 85 C"
+checked = true
+
+[parameter."tSU(HSI)"]
+type = "time"
+typical = "10 us"
+checked = true
+
+# DS table 3-12.
+[parameter.fLSI]
+type = "frequency"
+minimum = "100 kHz"
+typical = "128 kHz"
+maximum = "150 kHz"
+checked = true
+
+[parameter."tSU(LSI)"]
+type = "time"
+typical = "80 us"
+checked = true
+
+# DS table 3-16.
+[parameter.RPU]
+type = "resistance"
+minimum = "35 kohm"
+typical = "45 kohm"
+maximum = "55 kohm"
+checked = true
+
+[parameter.RPD]
+type = "resistance"
+minimum = "35 kohm"
+typical = "45 kohm"
+maximum = "55 kohm"
+checked = true
+
+# DS table 3-19.
+[parameter."RPU(NRST)"]
+type = "resistance"
+minimum = "35 kohm"
+typical = "45 kohm"
+maximum = "55 kohm"
+checked = true
