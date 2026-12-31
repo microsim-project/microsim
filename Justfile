@@ -73,6 +73,6 @@ submodules:
 run *args:
   cargo run -p microsim-cli -- {{args}}
 
-# Run the benchmarks of one crate, such as `microsim-stm32`
-bench crate *args:
-  cargo bench -p {{crate}} {{args}}
+# Run the benchmarks, or those with a name in their names, such as `just bench rp2040 --save`
+bench *args:
+  cargo run --release --quiet -p microsim-bench -- {{args}}

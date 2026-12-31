@@ -36,9 +36,5 @@ microsim-svd.workspace = true
 name = "tests"
 path = "tests/tests.rs"
 
-[[bench]]
-name = "cores"
-harness = false
-
 [lints]
 workspace = true

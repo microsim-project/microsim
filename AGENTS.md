@@ -43,6 +43,8 @@ Only what the names do not say:
   in the crate of their family.
 - Crates that are not part of the product, such as those in `tools`, have
   `publish = false` in their `Cargo.toml`. Every other crate is published.
+- `bench` has the benchmarks of the cores, chips and peripherals, in one table
+  that `just bench` prints. The one of the Game of Life is with its example.
 - `resources` is a git submodule with the Microchip device packs. Some tests
   need it:
 
@@ -152,6 +154,20 @@ scripts/pre-commit.sh
 It checks TOML and Rust formatting, clippy with warnings denied, the docs, the
 tests and the dependencies with cargo-deny. CI runs the same checks, and builds
 with the oldest supported Rust, which is `rust-version` in `Cargo.toml`.
+
+## Benchmarks
+
+`just bench` measures how fast the simulator runs, in wall time and in host
+instructions, which valgrind counts. For a change that may cost speed, keep the
+results of the commit before it and compare:
+
+```sh
+just bench --save             # before, with nothing uncommitted
+just bench --against HEAD     # after
+```
+
+Go by the instructions, as wall time varies by a few percent. The results are in
+`bench/results`, which git ignores.
 
 ## Writing
 

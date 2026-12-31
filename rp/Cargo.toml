@@ -28,9 +28,5 @@ microsim-parts.workspace = true
 name = "tests"
 path = "tests/tests.rs"
 
-[[bench]]
-name = "rp2040"
-harness = false
-
 [lints]
 workspace = true

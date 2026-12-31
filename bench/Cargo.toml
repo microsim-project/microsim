@@ -1,0 +1,21 @@
+[package]
+name = "microsim-bench"
+description = "Benchmarks of Microsim's cores, chips and peripherals"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+license.workspace = true
+repository.workspace = true
+autotests = false
+
+[dependencies]
+microsim-arm.workspace = true
+microsim-asm.workspace = true
+microsim-core.workspace = true
+microsim-devices.workspace = true
+microsim-loader.workspace = true
+microsim-rp.workspace = true
+microsim-stm32.workspace = true
+
+[lints]
+workspace = true

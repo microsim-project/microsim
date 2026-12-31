@@ -1,37 +1,35 @@
-//! How fast the RP2040 runs, on work that is mostly its peripherals':
+//! The RP2040, on work that is mostly its peripherals'.
 //!
-//! - `toggle`: toggling GPIO0 through the SIO in a busy loop, a pin write every
-//!   few cycles.
-//! - `uart`: sending over UART0 without a pause, polling its flags.
-//! - `spi`: exchanging one word after the other over SPI0, polling its status.
-//!
-//! ```text
-//! cargo bench -p microsim-rp --bench rp2040              # all
-//! cargo bench -p microsim-rp --bench rp2040 -- toggle    # one
-//! ```
-//!
-//! Each runs several times, and the fastest run counts: the others were
-//! slowed by something else on the machine. The programs are in the boot ROM's
-//! place, so nothing runs from flash. The core has benchmarks of its own, those
-//! of `microsim-stm32`.
-
-#![expect(
-    clippy::disallowed_methods,
-    clippy::print_stdout,
-    reason = "a benchmark measures wall time and prints what it measured"
-)]
-
-use std::time::{Duration, Instant};
+//! The programs are in the boot ROM's place, so nothing runs from flash.
 
 use microsim_asm::thumb_asm;
 use microsim_core::sim::Time;
 use microsim_loader::{EM_ARM, elf_parse};
 use microsim_rp::rp2040::{Config, Standalone, Stop, device};
 
-const RUNS: usize = 5;
+use crate::benchmark::{Benchmark, Run, Work};
+
+// Each with a pin that shows it at work.
+pub const BENCHMARKS: &[Benchmark] = &[
+    Benchmark { name: "rp2040/toggle", prepare: || prepare(toggle(), "GPIO0") },
+    Benchmark { name: "rp2040/uart", prepare: || prepare(uart(), "GPIO0") },
+    Benchmark { name: "rp2040/spi", prepare: || prepare(spi(), "GPIO2") },
+];
 
 /// The simulated time of each run.
-const TIME: Time = Time::from_ms(50);
+const TIME: Time = Time::from_ms(10);
+
+/// The chip with the program in `elf`, to run for [`TIME`], in which `pin`
+/// changes all the time.
+fn prepare(elf: &[u8], pin: &'static str) -> Run {
+    let mut chip = Standalone::new(Config::new(device(), &rom(elf))).unwrap();
+    Box::new(move || {
+        assert_eq!(chip.run_until(TIME), Ok(Stop::Deadline));
+        let changes = chip.nets().history(chip.pad(pin).unwrap()).len();
+        assert!(changes > 1000, "{pin} changed only {changes} times");
+        Work::cycles(chip.cycles())
+    })
+}
 
 /// Toggles GPIO0 for ever.
 fn toggle() -> &'static [u8] {
@@ -128,37 +126,4 @@ fn rom(elf: &[u8]) -> Vec<u8> {
     rom[4..8].copy_from_slice(&0x0000_0101_u32.to_le_bytes());
     rom[0x100..0x100 + program.data.len()].copy_from_slice(&program.data);
     rom
-}
-
-/// Run `rom` for [`TIME`]. The cycles it ran, and how often `pin` changed.
-fn run(rom: &[u8], pin: &str) -> (u64, usize) {
-    let mut chip = Standalone::new(Config::new(device(), rom)).unwrap();
-    assert_eq!(chip.run_until(TIME), Ok(Stop::Deadline));
-    (chip.cycles(), chip.nets().history(chip.pad(pin).unwrap()).len())
-}
-
-fn main() {
-    // Each with a pin that shows it at work.
-    let benches =
-        [("toggle", toggle(), "GPIO0"), ("uart", uart(), "GPIO0"), ("spi", spi(), "GPIO2")];
-    // Names to run, as arguments. All of them if none. Cargo passes
-    // `--bench`.
-    let only: Vec<String> = std::env::args().skip(1).filter(|arg| arg != "--bench").collect();
-    println!("{:>8} {:>12} {:>14} {:>14}", "bench", "wall", "cycles", "M cycles/s");
-    for (name, elf, pin) in benches {
-        if !only.is_empty() && !only.iter().any(|wanted| wanted == name) {
-            continue;
-        }
-        let rom = rom(elf);
-        let (mut best, mut cycles) = (Duration::MAX, 0);
-        for _ in 0..RUNS {
-            let start = Instant::now();
-            let (ran, changes) = run(&rom, pin);
-            best = best.min(start.elapsed());
-            assert!(changes > 1000, "{name} changed {pin} only {changes} times");
-            cycles = ran;
-        }
-        let rate = cycles as f64 / best.as_secs_f64() / 1e6;
-        println!("{name:>8} {:>10.2}ms {cycles:>14} {rate:>14.1}", best.as_secs_f64() * 1e3);
-    }
 }

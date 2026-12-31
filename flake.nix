@@ -209,7 +209,9 @@
 
               # Text from the datasheets: pdftotext.
               pkgs.poppler-utils
-            ];
+            ]
+            # Counts the instructions of `just bench`.
+            ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.valgrind ];
             SIMAVR_TRACE = "${tools.simavr-trace}/bin/simavr-trace";
             UNICORN_TRACE = "${tools.unicorn-trace}/bin/unicorn-trace";
             HAZARD3_TRACE = "${tools.hazard3-trace}/bin/hazard3-trace";

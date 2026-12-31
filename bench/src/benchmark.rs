@@ -1,0 +1,79 @@
+//! What a benchmark is.
+
+use std::fmt;
+
+use microsim_loader::{EM_ARM, Segment, elf_parse};
+
+/// One line of the table.
+#[derive(Clone, Copy)]
+pub struct Benchmark {
+    /// The core or chip and the workload, such as `rp2040/spi`.
+    pub name: &'static str,
+    /// Does what is not measured, such as building the chip and loading its
+    /// firmware.
+    pub prepare: fn() -> Run,
+}
+
+/// What is measured: a run of the firmware, which checks that it did its work,
+/// so that a fast but wrong simulator does not get a good number.
+pub type Run = Box<dyn FnOnce() -> Work>;
+
+/// How much a run did, for its rate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Work {
+    pub amount: u64,
+    pub unit: Unit,
+}
+
+impl Work {
+    pub fn cycles(amount: u64) -> Self {
+        Work { amount, unit: Unit::Cycles }
+    }
+}
+
+/// What a run's work is counted in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unit {
+    /// Cycles of the simulated CPU.
+    Cycles,
+}
+
+impl Unit {
+    pub const ALL: [Self; 1] = [Self::Cycles];
+}
+
+impl fmt::Display for Unit {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.pad(match self {
+            Unit::Cycles => "cycles",
+        })
+    }
+}
+
+/// The ARM firmware at `path`, from the root of the repository.
+pub fn arm_firmware(path: &str) -> Vec<Segment> {
+    let path = format!("{}/../{path}", env!("CARGO_MANIFEST_DIR"));
+    let elf = std::fs::read(&path).unwrap_or_else(|error| panic!("{path}: {error}"));
+    elf_parse(&elf, EM_ARM).unwrap()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use crate::benchmarks;
+
+    #[test]
+    fn every_benchmark_does_its_work() {
+        for benchmark in benchmarks() {
+            let work = (benchmark.prepare)()();
+            assert!(work.amount > 0, "{} did nothing", benchmark.name);
+        }
+    }
+
+    #[test]
+    fn every_benchmark_has_a_name_of_its_own() {
+        let names: BTreeSet<_> = benchmarks().iter().map(|benchmark| benchmark.name).collect();
+        assert_eq!(names.len(), benchmarks().len());
+    }
+}

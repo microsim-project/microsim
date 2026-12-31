@@ -1,4 +1,5 @@
 /target
+/bench/results
 /tools/simavr-trace/simavr-trace
 /tools/unicorn-trace/unicorn-trace
 /tools/hazard3-trace/hazard3-trace

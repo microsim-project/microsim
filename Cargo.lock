@@ -417,6 +417,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "microsim-bench"
+version = "0.0.0"
+dependencies = [
+ "microsim-arm",
+ "microsim-asm",
+ "microsim-core",
+ "microsim-devices",
+ "microsim-loader",
+ "microsim-rp",
+ "microsim-stm32",
+]
+
+[[package]]
 name = "microsim-board"
 version = "0.3.0"
 dependencies = [

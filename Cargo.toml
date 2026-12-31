@@ -3,6 +3,7 @@ resolver = "3"
 members = [
   "arm",
   "avr",
+  "bench",
   "board",
   "cli",
   "core",
