@@ -12,7 +12,7 @@
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{BusCx, Signal};
 use microsim_core::sim::Time;
-use microsim_core::sim::net::{InputId, Level, NetId, Nets};
+use microsim_core::sim::net::{Drive, DriverId, InputId, Level, NetId, Nets};
 
 use super::divider::Divider;
 use super::vref::References;
@@ -61,11 +61,16 @@ pub struct Drives {
     pub sinks: bool,
     /// The pin is an input, whatever DIR says.
     pub is_input: bool,
+    /// The pin is an output, whatever DIR says.
+    pub is_output: bool,
+    /// The pin, which is an output, has a level that nobody knows.
+    pub is_unknown: bool,
 }
 
 impl Drives {
     /// An input, whatever DIR says.
-    pub const INPUT: Drives = Drives { value: None, sinks: false, is_input: true };
+    pub const INPUT: Drives =
+        Drives { value: None, sinks: false, is_input: true, is_output: false, is_unknown: false };
 
     /// `value` in place of OUT's, if there is one.
     pub fn of(value: Option<bool>) -> Drives {
@@ -99,9 +104,11 @@ pub enum Told {
 impl Told {
     fn signal(self) -> Signal {
         let (number, data) = match self {
-            Told::Drives(index, Drives { value, sinks, is_input }) => {
+            Told::Drives(index, Drives { value, sinks, is_input, is_output, is_unknown }) => {
                 let value = value.map_or(0, |value| 1 | u32::from(value) << 1);
-                (DRIVES, [index, value | u32::from(sinks) << 2 | u32::from(is_input) << 3])
+                let others = [sinks, is_input, is_output, is_unknown].into_iter().enumerate();
+                let others = others.map(|(at, set)| u32::from(set) << (at + 2)).sum::<u32>();
+                (DRIVES, [index, value | others])
             }
             Told::Direction(index, output) => (DIRECTION, [index, output.into()]),
             Told::Multiplexer(registers) => (MULTIPLEXER, [registers, 0]),
@@ -115,8 +122,9 @@ impl Told {
         match signal.number {
             DRIVES => {
                 let value = (second & 1 != 0).then_some(second & 2 != 0);
-                let (sinks, is_input) = (second & 4 != 0, second & 8 != 0);
-                Told::Drives(first, Drives { value, sinks, is_input })
+                let [sinks, is_input, is_output, is_unknown] =
+                    [2, 3, 4, 5].map(|at| second >> at & 1 != 0);
+                Told::Drives(first, Drives { value, sinks, is_input, is_output, is_unknown })
             }
             DIRECTION => Told::Direction(first, second != 0),
             _ => Told::Multiplexer(first),
@@ -144,7 +152,8 @@ impl Selection {
         let channel = || signal.trim_end_matches("_OUT").chars().last()?.to_digit(10);
         let bit = match peripheral {
             "EVSYS" => channel(),
-            "CCL" => channel().map(|n| 4 + n),
+            // The inputs are on one pad each.
+            "CCL" if signal.ends_with("_OUT") => channel().map(|n| 4 + n),
             "USART0" => Some(8),
             "SPI0" => Some(10),
             "TWI0" => Some(12),
@@ -165,19 +174,32 @@ impl Selection {
     }
 }
 
-/// A signal of a peripheral that is an output.
-#[derive(Clone, Debug)]
+/// A signal of a peripheral that is an output. The default is on no pin.
+#[derive(Clone, Debug, Default)]
 pub struct Output {
     /// The number of the signal.
     pub index: u32,
     /// The ports of its pads.
     pub ports: Vec<u16>,
+    /// What drives the net that the CCL has it from, for a peripheral that
+    /// gives it as it gives it to the pin.
+    pub inside: Option<DriverId>,
 }
 
 impl Output {
     /// Have the signal do `drives` to its pin.
     pub fn drive(&self, drives: Drives, cx: &mut BusCx) {
         self.tell(Told::Drives(self.index, drives), cx);
+        if let Some(driver) = self.inside {
+            cx.pass_on(
+                driver,
+                match drives.value {
+                    Some(true) => Drive::High,
+                    Some(false) => Drive::Low,
+                    None => Drive::Unknown,
+                },
+            );
+        }
     }
 
     /// Make the pin an output in the port's DIR, or an input.

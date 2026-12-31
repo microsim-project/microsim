@@ -48,7 +48,7 @@ use microsim_core::units::Voltage;
 use microsim_core::{Finding, FindingKind, PeripheralFault};
 
 use super::description::ModelledRegister;
-use super::events::{Generators, USED};
+use super::events::{Generators, HEARD, USED};
 use super::pins::{Drives, Output, Shared};
 use super::slpctrl::Mode;
 use super::vref::{Levels, References, Source, User};
@@ -121,6 +121,8 @@ pub struct Wires {
     pub dac: Option<NetId>,
     pub output: Output,
     pub generators: Generators,
+    /// The output for the CCL.
+    pub waveforms: Generators,
 }
 
 /// What the comparator compares: whether `net` is `volts` above `against`.
@@ -388,6 +390,7 @@ impl Regs {
     /// Give the output to its event and its pin.
     fn pass_on(&mut self, cx: &mut BusCx) {
         self.wires.generators.pass_on(self.output.into(), cx);
+        self.wires.waveforms.pass_on(self.output.into(), cx);
         let is_out = self.ctrla & OUTEN != 0 && self.is_running();
         let drives = Drives::of(is_out.then_some(self.output));
         if std::mem::replace(&mut self.driven, drives) != drives {
@@ -460,10 +463,13 @@ impl Registers for Regs {
         u64::from(is_due && self.intctrl & CMP != 0) << self.irq
     }
 
-    /// Which of its events a channel has, or that its reference is another.
+    /// Which of its events a channel has, whether the CCL has its output, or
+    /// that its reference is another.
     fn signal(&mut self, signal: Signal, _: &mut BusCx) -> Result<(), PeripheralFault> {
-        if signal.number == USED {
-            self.wires.generators.use_only(signal);
+        match signal.number {
+            USED => self.wires.generators.use_only(signal),
+            HEARD => self.wires.waveforms.use_only(signal),
+            _ => {}
         }
         Ok(())
     }
@@ -483,6 +489,7 @@ impl Registers for Regs {
 
     fn reset(&mut self, initial: &Self, _: Reset, cx: &mut BusCx) {
         self.wires.generators.drive(0, cx);
+        self.wires.waveforms.drive(0, cx);
         self.clone_from(initial);
     }
 }

@@ -40,7 +40,7 @@ use microsim_core::sim::net::NetId;
 
 use super::description::ModelledRegister;
 use super::divider::Divider;
-use super::events::{Generators, USED};
+use super::events::{Generators, HEARD, USED};
 use super::pins::{Drives, Output, Shared, TimerClock};
 use super::tcb;
 use super::temp::Temp;
@@ -180,6 +180,8 @@ pub struct Wires {
     pub event: NetId,
     /// OVF, HUNF and CMP0 to CMP2.
     pub generators: Generators,
+    /// WO0 to WO2 for the CCL, whether or not they are on their pins.
+    pub waveforms: Generators,
     /// Where the registers of the TCBs are.
     pub followers: Vec<u16>,
 }
@@ -579,7 +581,7 @@ impl Regs {
         let used = self.wires.generators.used() as u8;
         let used = used & 0b11 | (used >> 2) << CMP_SHIFT;
         let mut flags = self.intctrl & !self.intflags | used;
-        let outputs = self.enabled_outputs();
+        let outputs = self.enabled_outputs() | self.wires.waveforms.used() as u8;
         flags |= (outputs | outputs >> 4) << CMP_SHIFT;
         let is_still = self.action() == Action::HighLevel && !self.event;
         if flags == 0 && outputs == 0 && self.following == 0 || is_still {
@@ -605,6 +607,7 @@ impl Regs {
                 self.wires.outputs[output].drive(Drives::of(level), cx);
             }
         }
+        self.wires.waveforms.drive(self.waveforms.into(), cx);
         let (cycle, flags) = self.pulses;
         let flags = if cycle == cx.cycle { flags } else { 0 };
         let events = u32::from(flags & 0b11 | (flags >> CMP_SHIFT) << 2);
@@ -884,11 +887,13 @@ impl Registers for Regs {
 
     fn signal(&mut self, signal: Signal, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         self.catch_up(cx.cycle);
-        if signal.number == USED {
-            self.wires.generators.use_only(signal);
-        } else {
-            let [follower, follows] = signal.data;
-            self.following = self.following & !(1 << follower) | (follows as u8) << follower;
+        match signal.number {
+            USED => self.wires.generators.use_only(signal),
+            HEARD => self.wires.waveforms.use_only(signal),
+            _ => {
+                let [follower, follows] = signal.data;
+                self.following = self.following & !(1 << follower) | (follows as u8) << follower;
+            }
         }
         Ok(())
     }
@@ -905,6 +910,7 @@ impl Registers for Regs {
 
     fn reset(&mut self, initial: &Self, _: Reset, cx: &mut BusCx) {
         self.wires.generators.drive(0, cx);
+        self.wires.waveforms.drive(0, cx);
         self.clone_from(initial);
         self.counted = cx.cycle;
     }

@@ -57,6 +57,7 @@ use microsim_core::sim::{Clock, Time, first};
 use microsim_core::{Finding, PeripheralFault};
 
 use super::description::ModelledRegister;
+use super::events::SETUP;
 use super::pins::{self, Drives, Selection, Shared, Told};
 
 const DIR: u32 = 0x00;
@@ -226,8 +227,9 @@ pub struct Placed {
     pub irq: u32,
     /// Those that the package bonds.
     pub pins: [Option<Pin>; 8],
-    /// Where the registers of the event system are.
-    pub evsys: Option<u16>,
+    /// Where the registers of the event system and of the CCL are, which read
+    /// the pins.
+    pub readers: [Option<u16>; 2],
     /// What pin 0 is, and for how long after a reset its output stays off.
     pub pin_0: (Role, Time),
 }
@@ -348,11 +350,14 @@ impl Regs {
             if pin == 0 && self.placed.pin_0.0 != Role::Io {
                 return Drive::PullUp;
             }
-            let Drives { value, sinks, is_input } = self.overrides[pin];
+            let Drives { value, sinks, is_input, is_output, is_unknown } = self.overrides[pin];
             if sinks {
                 return Drive::Low;
             }
-            if self.dir & bit != 0 && !is_input {
+            if is_unknown {
+                return Drive::Unknown;
+            }
+            if (self.dir & bit != 0 || is_output) && !is_input {
                 let value = value.unwrap_or(self.out & bit != 0);
                 let high = value != (self.pinctrl[pin] & INVEN != 0);
                 return match high {
@@ -645,8 +650,8 @@ impl Regs {
         let number = self.placed.number;
         if cx.shared::<Shared>().ports[number] != setup {
             cx.shared_mut::<Shared>().ports[number] = setup;
-            if let Some(evsys) = self.placed.evsys {
-                cx.peripheral_signal(evsys.into(), Signal { number: 0, data: [0; 2] });
+            for reader in self.placed.readers.into_iter().flatten() {
+                cx.peripheral_signal(reader.into(), Signal { number: SETUP, data: [0; 2] });
             }
         }
     }

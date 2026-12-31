@@ -49,7 +49,7 @@ use microsim_core::{Finding, PeripheralFault};
 
 use super::description::ModelledRegister;
 use super::divider::Divider;
-use super::events::{Generators, USED};
+use super::events::{Generators, HEARD, USED};
 use super::pins::{Drives, Output, Shared};
 use super::slpctrl::Mode as SleepMode;
 use super::tca;
@@ -166,6 +166,8 @@ pub struct Wires {
     pub event: NetId,
     /// CAPT.
     pub generators: Generators,
+    /// WO for the CCL, whether or not it is on its pin.
+    pub waveforms: Generators,
     /// Where the registers of TCA0 are.
     pub tca: Option<u16>,
 }
@@ -543,8 +545,8 @@ impl Regs {
             return Some(now + 1);
         }
         let event = self.changes.front().map(|change| change.at);
-        let has_output =
-            self.ctrlb & CCMPEN != 0 && matches!(self.mode(), Mode::SingleShot | Mode::Pwm);
+        let is_shown = self.ctrlb & CCMPEN != 0 || self.wires.waveforms.used() != 0;
+        let has_output = is_shown && matches!(self.mode(), Mode::SingleShot | Mode::Pwm);
         let is_heard = self.wires.generators.used() != 0
             || has_output
             || self.intctrl != 0 && self.capt.is_none();
@@ -566,6 +568,7 @@ impl Regs {
         if driven.replace(value) != Some(value) {
             self.wires.output.drive(Drives::of(value), cx);
         }
+        self.wires.waveforms.pass_on(level.into(), cx);
         if !is_early {
             let is_high = self.pulsed == Some(cx.cycle);
             self.wires.generators.drive(is_high.into(), cx);
@@ -750,6 +753,7 @@ impl Registers for Regs {
         self.catch_up(cx.cycle);
         match signal.number {
             USED => self.wires.generators.use_only(signal),
+            HEARD => self.wires.waveforms.use_only(signal),
             CLOCK => {
                 self.clock_take(cx);
                 self.check()?;
@@ -790,6 +794,7 @@ impl Registers for Regs {
 
     fn reset(&mut self, initial: &Self, _: Reset, cx: &mut BusCx) {
         self.wires.generators.drive(0, cx);
+        self.wires.waveforms.drive(0, cx);
         self.clone_from(initial);
         self.counted = cx.cycle;
     }

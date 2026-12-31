@@ -251,10 +251,10 @@ fn a_user_without_a_model_faults() {
     for (at, user) in USERS.iter().enumerate() {
         let register = if at < 13 { ASYNCUSER0 + at as u32 } else { SYNCUSER0 + at as u32 - 13 };
         let result = bench().put(register, 1);
-        if ["ADC0", "ADC1", "TCA0", "TCB0", "TCB1", "EVOUT0", "EVOUT1", "EVOUT2"].contains(user) {
-            assert_eq!(result, Ok(()), "{user}");
-        } else {
+        if ["TCD0_EV0", "TCD0_EV1", "USART0"].contains(user) {
             assert_fault(&result.unwrap_err(), "EVSYS", "does not take them");
+        } else {
+            assert_eq!(result, Ok(()), "{user}");
         }
     }
 }

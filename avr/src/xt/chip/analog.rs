@@ -160,6 +160,7 @@ impl<'a> Analog<'a> {
             dac: self.dacs[number].map(|(net, _)| net),
             output: self.pads.output(&format!("{name}.OUT")),
             generators: events.generators([&event[..]]),
+            waveforms: events.waveform_generators([&format!("{name}.OUT")[..]]),
         };
         let irq = peripheral.interrupt("AC")?;
         Ok(ac::new(peripheral.base, irq, number, wires, self.values.dac, self.values.ac))

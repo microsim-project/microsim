@@ -83,7 +83,7 @@ use super::slpctrl::{Mode, Slpctrl};
 use super::storage::Storage;
 use super::unmodelled::Unmodelled;
 use super::usart::{self, Usart};
-use super::{evsys, rstctrl, rtc, spi, tca, tcb, twi, wdt};
+use super::{ccl, evsys, rstctrl, rtc, spi, tca, tcb, twi, wdt};
 use crate::reset;
 
 /// The electrical characteristics of the model's drivers on nets inside the
@@ -734,11 +734,17 @@ impl<'a> Pads<'a> {
     fn output(&self, name: &str) -> Output {
         let index = self.signals.iter().position(|&signal| signal == name);
         // One that the package has no pin for goes nowhere.
-        let Some(index) = index else { return Output { index: 0, ports: Vec::new() } };
+        let Some(index) = index else { return Output::default() };
         let places = self.input(name).places;
         let mut ports: Vec<_> = places.iter().map(|place| self.port_base(place.port)).collect();
         ports.dedup();
-        Output { index: index as u32, ports }
+        Output { index: index as u32, ports, inside: None }
+    }
+
+    /// The signal `name` as an output of a peripheral that the CCL can have
+    /// too.
+    fn waveform(&self, name: &str, events: &EventNets) -> Output {
+        Output { inside: events.waveform(name), ..self.output(name) }
     }
 
     /// The signal `name` as an input of a peripheral.
@@ -776,7 +782,7 @@ impl<'a> Pads<'a> {
             virtual_base,
             irq: peripheral.interrupt("PORT")?,
             pins: [None; 8],
-            evsys: device.peripheral("evsys").map(|evsys| evsys.base),
+            readers: ["evsys", "ccl"].map(|kind| Some(device.peripheral(kind)?.base)),
             pin_0: if number == 0 { pin_0 } else { (Role::Io, Time::ZERO) },
         };
         let mut functions = Vec::new();
@@ -811,6 +817,7 @@ impl<'a> Pads<'a> {
     ) -> Result<PeripheralId, String> {
         let name = &peripheral.name;
         Ok(match &peripheral.kind[..] {
+            "ccl" => peripherals.push(name, self.ccl(peripheral, events)?),
             "evsys" => peripherals.push(name, self.evsys(peripheral, events)),
             "rtc" => {
                 let irqs = [peripheral.interrupt("CNT")?, peripheral.interrupt("PIT")?];
@@ -818,16 +825,45 @@ impl<'a> Pads<'a> {
                 let hz = values.osculp32k.rate.hz;
                 peripherals.push(name, rtc::new(peripheral.base, irqs, hz, generators))
             }
-            "spi" => peripherals.push(name, self.spi(peripheral)?),
+            "spi" => peripherals.push(name, self.spi(peripheral, events)?),
             "tca" => peripherals.push(name, self.tca(peripheral, events)?),
             "tcb" => peripherals.push(name, self.tcb(peripheral, events)?),
             "twi" => peripherals.push(name, self.twi(peripheral)?),
             "usart" => {
                 let clock_start_up = values.osc20m.start_up;
-                peripherals.push(name, self.usart(peripheral, clock_start_up)?)
+                peripherals.push(name, self.usart(peripheral, events, clock_start_up)?)
             }
             _ => peripherals.push(name, Unmodelled::new(peripheral)),
         })
+    }
+
+    /// The CCL that `peripheral` describes.
+    fn ccl(
+        &self,
+        peripheral: &PeripheralDescription,
+        events: &EventNets,
+    ) -> Result<ccl::Ccl, String> {
+        let name = &peripheral.name;
+        let event = |lut, number| {
+            let user = format!("{name}_LUT{lut}EV{number}");
+            Ok::<_, String>(events.user(&user).ok_or_else(|| format!("{user} is no user"))?.0)
+        };
+        let lut = |lut| {
+            Ok::<_, String>(ccl::LutWires {
+                pins: std::array::from_fn(|pin| self.input(&format!("{name}.LUT{lut}_IN{pin}"))),
+                events: [event(lut, 0)?, event(lut, 1)?],
+                output: self.output(&format!("{name}.LUT{lut}_OUT")),
+            })
+        };
+        let sources = self.device.peripherals.iter();
+        let sources = sources.filter(|other| matches!(&other.kind[..], "ac" | "tca" | "tcb"));
+        let wires = ccl::Wires {
+            luts: [lut(0)?, lut(1)?],
+            waveforms: events.waveforms(),
+            sources: sources.map(|other| other.base).collect(),
+            generators: events.generators(["CCL_LUT0", "CCL_LUT1"]),
+        };
+        Ok(ccl::new(peripheral.base, wires))
     }
 
     /// The event system that `peripheral` describes.
@@ -844,8 +880,8 @@ impl<'a> Pads<'a> {
             None => evsys::User::Unmodelled,
         });
         let generators = self.device.peripherals.iter();
-        let generators =
-            generators.filter(|other| matches!(&other.kind[..], "ac" | "rtc" | "tca" | "tcb"));
+        let generators = generators
+            .filter(|other| matches!(&other.kind[..], "ac" | "ccl" | "rtc" | "tca" | "tcb"));
         let wires = evsys::Wires {
             pins,
             events: events.events(),
@@ -856,12 +892,16 @@ impl<'a> Pads<'a> {
     }
 
     /// The SPI that `peripheral` describes.
-    fn spi(&self, peripheral: &PeripheralDescription) -> Result<spi::Spi, String> {
+    fn spi(
+        &self,
+        peripheral: &PeripheralDescription,
+        events: &EventNets,
+    ) -> Result<spi::Spi, String> {
         let signal = |signal: &str| format!("{}.{signal}", peripheral.name);
         let wires = spi::Wires {
-            sck: self.output(&signal("SCK")),
+            sck: self.waveform(&signal("SCK"), events),
             sck_in: self.input(&signal("SCK")),
-            mosi: self.output(&signal("MOSI")),
+            mosi: self.waveform(&signal("MOSI"), events),
             mosi_in: self.input(&signal("MOSI")),
             miso: self.output(&signal("MISO")),
             miso_in: self.input(&signal("MISO")),
@@ -880,12 +920,14 @@ impl<'a> Pads<'a> {
         let name = &peripheral.name;
         let names =
             ["OVF_LUNF", "HUNF", "CMP0", "CMP1", "CMP2"].map(|event| format!("{name}_{event}"));
+        let waveforms = [0, 1, 2].map(|output| format!("{name}.WO{output}"));
         let (event, _) = events.user(name).ok_or_else(|| format!("{name} gets no events"))?;
         let followers = self.device.peripherals.iter().filter(|other| other.kind == "tcb");
         let wires = tca::Wires {
             outputs: std::array::from_fn(|output| self.output(&format!("{name}.WO{output}"))),
             event,
             generators: events.generators(names.iter().map(|name| &name[..])),
+            waveforms: events.waveform_generators(waveforms.iter().map(|name| &name[..])),
             followers: followers.map(|other| other.base).collect(),
         };
         let interrupts = tca::Interrupts {
@@ -914,6 +956,7 @@ impl<'a> Pads<'a> {
             output: self.output(&format!("{name}.WO")),
             event,
             generators: events.generators([&name[..]]),
+            waveforms: events.waveform_generators([&format!("{name}.WO")[..]]),
             tca: self.device.peripheral("tca").map(|tca| tca.base),
         };
         Ok(tcb::new(peripheral.base, number as u32, peripheral.interrupt("INT")?, wires))
@@ -939,14 +982,15 @@ impl<'a> Pads<'a> {
     fn usart(
         &self,
         peripheral: &PeripheralDescription,
+        events: &EventNets,
         clock_start_up: Time,
     ) -> Result<Usart, String> {
         let signal = |signal: &str| format!("{}.{signal}", peripheral.name);
         let wires = usart::Wires {
-            txd: self.output(&signal("TXD")),
+            txd: self.waveform(&signal("TXD"), events),
             txd_in: self.input(&signal("TXD")),
             rxd: self.input(&signal("RXD")),
-            xck: self.output(&signal("XCK")),
+            xck: self.waveform(&signal("XCK"), events),
             xck_in: self.input(&signal("XCK")),
             xdir: self.output(&signal("XDIR")),
         };

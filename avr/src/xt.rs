@@ -12,6 +12,7 @@ mod adc;
 pub mod bare;
 pub(crate) mod blueprint;
 mod bod;
+mod ccl;
 pub mod chip;
 mod clkctrl;
 pub mod cpu;
