@@ -1,14 +1,12 @@
 //! The data path of an SDMMC: section 31.5.4 of RM0456 rev 7.
 
-use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::Cx;
 use microsim_core::sim::net::Drive;
 use microsim_proto::sd::crc16;
 
 use super::bus::{d0, data_in, rising};
 use super::{
-    BUSYD0END, DABORT, DATAEND, DCRCFAIL, DTIMEOUT, FIFO, FIFORST, HWFC_EN, RXOVERR, Regs,
-    TXUNDERR, Work,
+    BUSYD0END, DABORT, DATAEND, DCRCFAIL, DTIMEOUT, FIFO, FIFORST, RXOVERR, Regs, TXUNDERR, Work,
 };
 
 /// The data timer starts "2 cycles after the data block end bit, or data read
@@ -59,7 +57,7 @@ async fn busy(cx: &Cx<Regs>, mut waited: u64) {
         }
         if waited >= timeout && !is_late {
             is_late = true;
-            cx.regs(|regs| regs.flags |= DTIMEOUT);
+            cx.regs(|regs| regs.transfer_flag(DTIMEOUT));
         }
     }
     cx.regs(|regs| regs.is_busy = false);
@@ -152,11 +150,11 @@ async fn receive(cx: &Cx<Regs>, block: u32) -> Result<u32, Halt> {
                 break;
             }
             if waited >= timeout {
-                cx.regs(|regs| regs.flags |= DTIMEOUT);
+                cx.regs(|regs| regs.transfer_flag(DTIMEOUT));
                 return Err(Halt::Failed);
             }
         }
-        cx.regs(|regs| regs.is_stalled = regs.fifo.len() == FIFO && regs.clkcr & HWFC_EN != 0);
+        cx.regs(|regs| regs.is_stalled = regs.fifo.len() == FIFO && regs.has_flow_control());
         let mut crcs = [0; 8];
         for left in (0..block).rev() {
             let mut byte = 0u32;
@@ -196,11 +194,11 @@ async fn receive(cx: &Cx<Regs>, block: u32) -> Result<u32, Halt> {
         rising().await;
         is_right &= data_in(cx) == all;
         if !is_right && cx.regs(|regs| regs.dcount > 0) {
-            cx.regs(|regs| regs.flags |= DCRCFAIL);
+            cx.regs(|regs| regs.transfer_flag(DCRCFAIL));
             return Err(Halt::Failed);
         }
     }
-    while cx.regs(|regs| !regs.fifo.is_empty() || regs.is_mastering()) {
+    while !cx.regs(|regs| regs.is_stored()) {
         rising().await;
     }
     Ok(if is_right { DATAEND } else { DCRCFAIL })
@@ -208,7 +206,7 @@ async fn receive(cx: &Cx<Regs>, block: u32) -> Result<u32, Halt> {
 
 /// Write a word to the receive FIFO, after which the block `goes_on` or not.
 fn fifo_put(cx: &Cx<Regs>, word: u32, goes_on: bool) -> Result<(), Halt> {
-    cx.access(|regs, bus| {
+    cx.regs(|regs| {
         if regs.dctrl & FIFORST != 0 {
             return Ok(());
         }
@@ -217,14 +215,11 @@ fn fifo_put(cx: &Cx<Regs>, word: u32, goes_on: bool) -> Result<(), Halt> {
             return Ok(());
         }
         if regs.fifo.len() == FIFO {
-            if regs.has_idma() {
-                bus.fault(PeripheralFault::Unmodelled { what: "an overrun of an SDMMC's IDMA" });
-            }
-            regs.flags |= RXOVERR;
+            regs.transfer_flag(RXOVERR);
             return Err(Halt::Failed);
         }
         regs.fifo.push_back(word);
-        regs.is_stalled = goes_on && regs.fifo.len() == FIFO && regs.clkcr & HWFC_EN != 0;
+        regs.is_stalled = goes_on && regs.fifo.len() == FIFO && regs.has_flow_control();
         Ok(())
     })
 }
@@ -275,6 +270,10 @@ async fn send(cx: &Cx<Regs>, block: u32) -> Result<u32, Halt> {
             if is_aborted(cx, BLOCKS) {
                 return Err(Halt::Aborted { resets: true });
             }
+            if waited >= 2 && cx.regs(|regs| regs.has_failed() && regs.fifo.is_empty()) {
+                cx.regs(|regs| regs.transfer_flag(TXUNDERR));
+                return Err(Halt::Failed);
+            }
         }
         block_send(cx, block, &mut shift).await?;
         let is_good = status(cx).await?;
@@ -287,7 +286,7 @@ async fn send(cx: &Cx<Regs>, block: u32) -> Result<u32, Halt> {
                 break;
             }
             if waited >= timeout {
-                cx.regs(|regs| regs.flags |= DTIMEOUT);
+                cx.regs(|regs| regs.transfer_flag(DTIMEOUT));
                 return Err(Halt::Failed);
             }
         }
@@ -296,7 +295,7 @@ async fn send(cx: &Cx<Regs>, block: u32) -> Result<u32, Halt> {
             if is_last {
                 return Ok(DCRCFAIL);
             }
-            cx.regs(|regs| regs.flags |= DCRCFAIL);
+            cx.regs(|regs| regs.transfer_flag(DCRCFAIL));
             return Err(Halt::Failed);
         }
     }
@@ -332,7 +331,7 @@ async fn block_send(cx: &Cx<Regs>, block: u32, shift: &mut Shift) -> Result<(), 
             crcs_take(&mut crcs, bits);
             if cycle == 0 && left > 0 && shift.needs_word() {
                 cx.regs(|regs| {
-                    regs.is_stalled = regs.fifo.is_empty() && regs.clkcr & HWFC_EN != 0;
+                    regs.is_stalled = regs.fifo.is_empty() && regs.has_flow_control();
                 });
             }
             rising().await;
@@ -356,11 +355,8 @@ async fn block_send(cx: &Cx<Regs>, block: u32, shift: &mut Shift) -> Result<(), 
 
 /// The FIFO is empty within a block. What is on the lines then, nobody says.
 fn underrun(cx: &Cx<Regs>) {
-    cx.access(|regs, bus| {
-        if regs.has_idma() {
-            bus.fault(PeripheralFault::Unmodelled { what: "an underrun of an SDMMC's IDMA" });
-        }
-        regs.flags |= TXUNDERR;
+    cx.regs(|regs| {
+        regs.transfer_flag(TXUNDERR);
         regs.is_over = true;
         let lines = regs.lines();
         regs.wanted.data[..lines].fill(Drive::Unknown);
@@ -378,7 +374,7 @@ async fn status(cx: &Cx<Regs>) -> Result<bool, Halt> {
             break;
         }
         if waited == STATUS {
-            cx.regs(|regs| regs.flags |= DTIMEOUT);
+            cx.regs(|regs| regs.transfer_flag(DTIMEOUT));
             return Err(Halt::Failed);
         }
     }

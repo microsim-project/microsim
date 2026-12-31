@@ -7,6 +7,12 @@ const WRITE: u32 = 24 | SHORT | CMDTRANS;
 const ENDS: u32 = DATAEND | DCRCFAIL | DTIMEOUT | TXUNDERR | RXOVERR | DABORT;
 
 impl Bench {
+    /// Wait for the end of a transfer, and return the flags but for those of
+    /// the FIFO.
+    fn ended(&mut self) -> u32 {
+        self.until(ENDS) & !(TXFIFOHE | TXFIFOE | RXFIFOHF | RXFIFOF)
+    }
+
     fn memory_fill(&mut self, address: u32, bytes: &[u8]) -> &mut Self {
         for (at, &byte) in (address..).zip(bytes) {
             self.mcu.write(at, Size::Byte, byte.into()).unwrap();
@@ -151,14 +157,22 @@ fn a_failed_reception_is_stored_too() {
 }
 
 /// Section 2.1.10: its bus goes to the flash, the SRAMs and the external
-/// memories, and not to a peripheral. IDMATE has no model.
+/// memories, and not to a peripheral. "When reading or writing a reserved
+/// address space", an error stops the IDMA, and IDMATE "is set at the same time
+/// as the SDMMC transfer error flag".
 #[test]
-fn the_idma_reaches_the_memories_alone() {
+fn an_address_without_memory_is_a_transfer_error() {
     for address in [0x2800_0000, 0x4002_4000, 0x2004_0000] {
         let mut b = bench();
         b.idma(address).transfer(4, 2 << 4).command(WRITE, short(24, 0));
-        let fault = b.stops(Time::from_us(100));
-        assert!(what(fault).contains("IDMATE"), "{address:#x}");
+        assert_eq!(b.ended(), TXUNDERR | IDMATE | CMDREND | DPSMACT, "{address:#x}");
+        b.command(12 | SHORT | CMDSTOP, short(12, 0));
+        assert_eq!(b.until(DABORT) & (IDMATE | DPSMACT), IDMATE);
+
+        let mut b = bench();
+        b.idma(address).transfer(128, 7 << 4 | DTDIR);
+        b.command(READ, short(17, 0).with(block_of(&counted(128), 1, 6)));
+        assert_eq!(b.ended(), RXOVERR | IDMATE | CMDREND | DPSMACT, "{address:#x}");
     }
 }
 
@@ -229,4 +243,241 @@ fn the_idma_reads_no_more_than_the_fifo_holds() {
         assert_eq!(b.card().received, [expected], "{count}");
         b.clean();
     }
+}
+
+/// Where the tests have the items of a linked list, and its buffers.
+const LIST: u32 = SRAM + 0x1000;
+const BUFFERS: [u32; 3] = [SRAM + 0x100, SRAM + 0x400, SRAM + 0x200];
+/// An item at the offset of a last SDMMC_IDMALAR, which has no next one.
+const NOT_LOADED: [(u32, &[u32]); 1] = [(0, &[ABR, BUFFERS[1]])];
+const LINKED: u32 = IDMAEN | IDMABMODE;
+
+impl Bench {
+    /// Program the first buffer and `lar`, and put `items` at their offsets.
+    fn linked(&mut self, size: u32, lar: u32, items: &[(u32, &[u32])]) -> &mut Self {
+        for &(offset, words) in items {
+            for (at, &word) in (LIST + offset..).step_by(4).zip(words) {
+                self.poke(at, word);
+            }
+        }
+        self.set(reg::IDMABAR, LIST).set(reg::IDMALAR, lar);
+        self.set(reg::IDMABASER, BUFFERS[0]).set(reg::IDMABSIZER, size);
+        self.set(reg::IDMACTRLR, LINKED)
+    }
+
+    /// Three buffers of 32, 64 and 64 bytes: "there is no restriction on mixing
+    /// both linked list item structures", of three words and of two.
+    fn three_buffers(&mut self) -> &mut Self {
+        let items: [(u32, &[u32]); 2] = [
+            (0x20, &[ULA | ABR | 0x40, BUFFERS[1], 64]),
+            // Without ULS in the item before, its third word is not a size.
+            (0x40, &[ABR, BUFFERS[2], 0xFFFF_FFFF]),
+        ];
+        self.linked(32, ULA | ULS | 0x20, &items)
+    }
+}
+
+/// "When the IDMA has finished transferring all the data of one linked list
+/// buffer, according IDMABSIZE, and when the linked list item ULA bit is set,
+/// the IDMA loads the new linked list item". Section 31.10.18: ABR "is not
+/// taken into account when starting the first linked list buffer".
+#[test]
+fn a_linked_list_stores_into_its_buffers() {
+    let mut b = bench_with(WIDE_4);
+    let bytes = counted(160);
+    b.memory_fill(SRAM, &[0xEE; 0x500]).three_buffers();
+    b.transfer(160, 5 << 4 | DTDIR);
+    let blocks: Vec<_> = bytes.chunks(32).flat_map(|block| block_of(block, 4, 6)).collect();
+    b.command(READ, short(17, 0).with(blocks));
+    assert_eq!(b.until(ENDS), DATAEND | IDMABTC | CMDREND);
+    assert_eq!(b.memory(BUFFERS[0], 33), [&bytes[..32], &[0xEE]].concat());
+    assert_eq!(b.memory(BUFFERS[1], 65), [&bytes[32..96], &[0xEE]].concat());
+    assert_eq!(b.memory(BUFFERS[2], 65), [&bytes[96..], &[0xEE]].concat());
+    let last = [reg::IDMALAR, reg::IDMABASER, reg::IDMABSIZER].map(|offset| b.get(offset));
+    assert_eq!(last, [ABR, BUFFERS[2], 64]);
+    b.clean();
+}
+
+/// The same to the card.
+#[test]
+fn a_linked_list_fetches_from_its_buffers() {
+    let mut b = bench_with(WIDE_4);
+    let bytes = counted(160);
+    b.card().block = 32;
+    let [first, second, third] = BUFFERS;
+    b.memory_fill(first, &bytes[..32]).memory_fill(second, &bytes[32..96]);
+    b.memory_fill(third, &bytes[96..]).three_buffers();
+    b.transfer(160, 5 << 4).command(WRITE, short(24, 0));
+    assert_eq!(b.until(ENDS), DATAEND | IDMABTC | CMDREND);
+    assert_eq!(b.card().received.concat(), bytes);
+    b.clean();
+}
+
+/// "Whenever a linked list buffer has been transfered and the current buffer
+/// ULA = 1, an end-of-linked-list-buffer-transfer-complete interrupt (IDMABTC)
+/// may be generated".
+#[test]
+fn idmabtc_tells_that_a_buffer_is_done() {
+    let mut b = bench();
+    let bytes = counted(96);
+    b.memory_fill(SRAM, &[0xEE; 0x500]);
+    let items: [(u32, &[u32]); 2] =
+        [(0x20, &[ULA | ABR | 0x40, BUFFERS[1]]), (0x40, &[ABR, BUFFERS[2]])];
+    b.linked(32, ULA | 0x20, &items).set(reg::MASKR, IDMABTC);
+    b.transfer(96, MULTIBYTE | DTDIR).command(READ, short(17, 0).with(block_of(&bytes, 1, 6)));
+    for (index, buffer) in BUFFERS[..2].iter().enumerate() {
+        assert!(!b.interrupt());
+        b.until(IDMABTC);
+        assert!(b.interrupt());
+        assert_eq!(b.memory(*buffer, 32), bytes[32 * index..][..32]);
+        assert_eq!(b.memory(BUFFERS[index + 1], 1), [0xEE]);
+        b.set(reg::ICR, IDMABTC);
+    }
+    // The last has ULA = 0.
+    assert_eq!(b.until(ENDS), DATAEND | CMDREND);
+    assert_eq!(b.memory(BUFFERS[2], 32), bytes[64..]);
+}
+
+/// "The linked list provides more buffer space than the data to transfer": that
+/// is no error, whether the last buffer is full or not. What the item after a
+/// full one has does not matter.
+#[test]
+fn a_linked_list_may_be_longer_than_the_data() {
+    for (count, flags) in [(64, IDMABTC), (50, 0)] {
+        let mut b = bench();
+        let bytes = counted(count);
+        b.linked(64, ULA | ULS | 0x20, &[(0x20, &[0, 0, 0])]);
+        b.transfer(count as u32, MULTIBYTE | DTDIR);
+        b.command(READ, short(17, 0).with(block_of(&bytes, 1, 6)));
+        assert_eq!(b.until(ENDS), DATAEND | CMDREND | flags, "{count}");
+        assert_eq!(b.memory(BUFFERS[0], count as u32), bytes);
+        b.clean();
+    }
+}
+
+/// "When there is no more linked list buffer space to store received SDMMC
+/// data", "subsequent IDMA transfers are disabled [...] and hardware flow
+/// control is disabled", which ends in an overrun. If the rest fits in the
+/// FIFO, "the IDMATE flag is set at the end of the SDMMC transfer".
+#[test]
+fn a_linked_list_too_short_for_what_comes_is_an_error() {
+    for (count, flow, end) in
+        [(128, 0, RXOVERR | DPSMACT), (128, HWFC_EN, RXOVERR | DPSMACT), (96, 0, DATAEND)]
+    {
+        let mut b = bench_with(flow);
+        let bytes = counted(count);
+        b.memory_fill(SRAM, &[0xEE; 0x500]).linked(32, 0, &NOT_LOADED);
+        b.transfer(count as u32, MULTIBYTE | DTDIR);
+        b.command(READ, short(17, 0).with(block_of(&bytes, 1, 6)));
+        assert_eq!(b.ended(), end | IDMATE | CMDREND, "{count} {flow}");
+        assert_eq!(b.memory(BUFFERS[0], 33), [&bytes[..32], &[0xEE]].concat());
+        if end & RXOVERR != 0 {
+            b.set(reg::ICR, STATIC).command(12 | SHORT | CMDSTOP, short(12, 0));
+            // The error has been told with RXOVERR.
+            assert_eq!(b.until(DABORT) & (IDMATE | DPSMACT), 0);
+        }
+    }
+}
+
+/// "When all linked list buffer data has been transfered and still more SDMMC
+/// data needs to be sent", within a block and after one.
+#[test]
+fn a_linked_list_too_short_for_what_goes_is_an_error() {
+    for (block, size, flow) in [(128, 7, 0), (128, 7, HWFC_EN), (32, 5, 0), (32, 5, HWFC_EN)] {
+        let mut b = bench_with(flow);
+        let bytes = counted(32);
+        b.card().block = block;
+        b.memory_fill(BUFFERS[0], &bytes).linked(32, 0, &NOT_LOADED);
+        b.transfer(128, size << 4).command(WRITE, short(24, 0));
+        assert_eq!(b.ended(), TXUNDERR | IDMATE | CMDREND | DPSMACT, "{block} {flow}");
+        assert_eq!(b.get(reg::DCNTR), 96);
+        if block == 32 {
+            assert_eq!(b.card().received, [bytes]);
+        }
+        b.command(12 | SHORT | CMDSTOP, short(12, 0));
+        assert_eq!(b.until(DABORT) & DPSMACT, 0);
+    }
+}
+
+/// "When ABR indicates that the new linked list buffer is not ready, an IDMA
+/// transfer error is generated", and so it is when the item is not in memory.
+#[test]
+fn an_item_that_is_not_ready_is_an_error() {
+    for (item, lar) in [(ULA, ULA | 0x20), (ABR, ULA | 0xFFFC)] {
+        let mut b = bench();
+        let bytes = counted(128);
+        b.memory_fill(SRAM, &[0xEE; 0x500]).linked(32, lar, &[(0x20, &[item, BUFFERS[1]])]);
+        if item == ABR {
+            // Beyond the last SRAM.
+            b.set(reg::IDMABAR, 0x2800_0000);
+        }
+        b.transfer(128, 7 << 4 | DTDIR);
+        b.command(READ, short(17, 0).with(block_of(&bytes, 1, 6)));
+        assert_eq!(b.ended(), RXOVERR | IDMATE | IDMABTC | CMDREND | DPSMACT);
+        assert_eq!(b.memory(BUFFERS[1], 1), [0xEE]);
+    }
+}
+
+/// "An IDMA transfer error is detected during a STOP_TRANSNMISSION command: the
+/// IDMATE flag is set at the same time as the DABORT flag."
+#[test]
+fn an_error_shows_with_an_abort() {
+    let mut b = bench();
+    b.linked(32, 0, &NOT_LOADED).transfer(512, 9 << 4 | DTDIR);
+    b.command(READ, short(17, 0).with(block_of(&counted(512), 1, 6))).until(CMDREND);
+    // The 32 bytes are stored, and the FIFO has room for 64 more.
+    while b.get(reg::DCNTR) > 512 - 40 {
+        b.cycles(1);
+    }
+    assert_eq!(b.star() & (ENDS | IDMATE), 0);
+    b.command(12 | SHORT | CMDSTOP, short(12, 0));
+    assert_eq!(b.until(ENDS) & (ENDS | IDMATE | DPSMACT), DABORT | IDMATE);
+}
+
+/// "The IDMA linked list is stopped and the FIFO is flushed/reset" by a
+/// transfer error. The model stores nothing after it.
+#[test]
+fn a_failed_reception_stops_a_linked_list() {
+    let mut data = block_of(&counted(16), 1, 6);
+    let (_, bits) = data[7 + 5].as_mut().unwrap();
+    *bits ^= 1;
+    for (cmdr, dctrl, state) in [(51, DTEN, 0), (READ, 0, DPSMACT)] {
+        let mut b = bench();
+        b.memory_fill(SRAM, &[0xEE; 0x500]).linked(32, 0, &NOT_LOADED);
+        b.transfer(32, 4 << 4 | DTDIR | dctrl);
+        b.command(cmdr | SHORT, short(cmdr as u8 & 0x3F, 0).with(data.clone())).until(DCRCFAIL);
+        b.cycles(20);
+        assert_eq!(b.star() & (ENDS | IDMATE | DPSMACT), DCRCFAIL | state);
+        assert_eq!(b.memory(BUFFERS[0], 1), [0xEE]);
+    }
+}
+
+/// Section 31.10.16: the size is IDMABNDT times 32 bytes, of which 0 makes no
+/// buffer.
+#[test]
+fn a_buffer_without_a_size_is_undefined() {
+    let mut b = bench();
+    b.linked(0, 0, &[]);
+    b.set(reg::DTIMER, 0xFFFF).set(reg::DLENR, 32);
+    assert!(b.refused(reg::DCTRL, 5 << 4 | DTDIR | DTEN).contains("IDMABNDT"));
+
+    let mut b = bench();
+    b.linked(32, ULA | ULS | 0x20, &[(0x20, &[ABR, BUFFERS[1], 0])]);
+    b.transfer(64, 6 << 4 | DTDIR);
+    b.command(READ, short(17, 0).with(block_of(&counted(64), 1, 6)));
+    assert!(what(b.stops(Time::from_ms(1))).contains("IDMABNDT"));
+}
+
+/// Table 286: an IDMA that is kept off the bus, here by a flash that is being
+/// erased, underruns the FIFO. That is no error of the IDMA.
+#[test]
+fn a_busy_bus_underruns_the_fifo() {
+    let mut b = bench();
+    b.card().block = 512;
+    b.poke(0x4002_2008, 0x4567_0123).poke(0x4002_2008, 0xCDEF_89AB);
+    b.idma(0x0804_0000).transfer(512, 9 << 4).command(WRITE, short(24, 0)).until(CMDREND);
+    b.cycles(100).poke(0x4002_2028, 1 << 1 | 1 << 3 | 1 << 11 | 1 << 16);
+    assert_eq!(b.ended(), TXUNDERR | CMDREND | DPSMACT);
+    b.command(12 | SHORT | CMDSTOP, short(12, 0));
+    assert_eq!(b.until(DABORT) & (IDMATE | DPSMACT), 0);
 }

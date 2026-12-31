@@ -1,5 +1,6 @@
 // Works an SD card with SDMMC1, CK on PC12, CMD on PD2 and D0 to D3 on PC8 to
-// PC11, at 24 MHz: polled, by DMA and by interrupt, and aborts a read.
+// PC11, at 24 MHz: polled, by DMA, with a linked list and by interrupt, and
+// aborts a read.
 #include "bench.h"
 
 #define BLOCKS 3
@@ -40,6 +41,20 @@ static void expect_same(void) {
     for (uint32_t i = 0; i < sizeof sent; i++)
         EXPECT(received[i] == sent[i]);
     await_transfer();
+}
+
+// A list of two buffers of `bytes`, of a block and of the rest.
+static SD_DMALinkedListTypeDef *list_of(uint8_t *bytes) {
+    static SD_DMALinkNodeTypeDef nodes[2];
+    static SD_DMALinkedListTypeDef list;
+    SD_DMALinkNodeConfTypeDef first = {(uint32_t)bytes, BLOCKSIZE};
+    SD_DMALinkNodeConfTypeDef rest = {(uint32_t)bytes + BLOCKSIZE, (BLOCKS - 1) * BLOCKSIZE};
+    list = (SD_DMALinkedListTypeDef){0};
+    TRY(HAL_SDEx_DMALinkedList_BuildNode(&nodes[0], &first));
+    TRY(HAL_SDEx_DMALinkedList_BuildNode(&nodes[1], &rest));
+    TRY(HAL_SDEx_DMALinkedList_InsertNode(&list, NULL, &nodes[0]));
+    TRY(HAL_SDEx_DMALinkedList_InsertNode(&list, &nodes[0], &nodes[1]));
+    return &list;
 }
 
 int main(void) {
@@ -96,6 +111,15 @@ int main(void) {
     AWAIT(is_received);
     expect_same();
     say("dma\n");
+
+    renew(4);
+    TRY(HAL_SDEx_DMALinkedList_WriteBlocks(&sd, list_of(sent), 40, BLOCKS));
+    AWAIT(is_sent);
+    await_transfer();
+    TRY(HAL_SDEx_DMALinkedList_ReadBlocks(&sd, list_of(received), 40, BLOCKS));
+    AWAIT(is_received);
+    expect_same();
+    say("linked\n");
 
     renew(3);
     TRY(HAL_SD_WriteBlocks_IT(&sd, sent, 30, BLOCKS));

@@ -344,14 +344,14 @@ fn the_sdmmc_works_a_card_polled_by_dma_and_by_interrupt<C: Core>(chip: &Chip<C>
         for line in ["type 1", "blocks 4211712", "width 2", "class 1", "first 77"] {
             console.expect(line).await;
         }
-        for line in ["polled", "dma", "interrupt", "aborted", "done"] {
+        for line in ["polled", "dma", "linked", "interrupt", "aborted", "done"] {
             console.expect(line).await;
         }
     });
     let findings: Vec<_> = b.mcu.sim.findings().iter().map(|finding| finding.by).collect();
     assert_eq!(findings, ["SDMMC_FIFOR with an empty FIFO"]);
     let byte = |seed: usize, n: usize| ((n * 7) ^ (n >> 8) ^ seed) as u8;
-    for (address, seed) in [(20, 2), (30, 3)] {
+    for (address, seed) in [(20, 2), (30, 3), (40, 4)] {
         let written: Vec<u8> =
             (address..address + 3).flat_map(|block| card.block(&mut b.mcu.sim, block)).collect();
         assert!(written.iter().enumerate().all(|(n, &have)| have == byte(seed, n)));

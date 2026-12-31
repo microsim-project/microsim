@@ -11,9 +11,10 @@
 //!
 //! The model has commands with every kind of response, the busy signal after
 //! one, and transfers of blocks and SDIO multibyte transfers on one, four or
-//! eight lines at single data rate, through the FIFO or with the IDMA and a
-//! single buffer. Hardware flow control stops SDMMC_CK while the FIFO cannot
-//! follow, and so does power saving while the bus is idle.
+//! eight lines at single data rate, through the FIFO or with the IDMA, which
+//! has a single buffer or a linked list of them. Hardware flow control stops
+//! SDMMC_CK while the FIFO cannot follow, and so does power saving while the
+//! bus is idle.
 //!
 //! CMD and D0 to D7 are at high impedance while the interface does not drive
 //! them, so a card needs its pull-up resistors: a line that floats as it is
@@ -29,6 +30,11 @@
 //!   empties the FIFO, if the block goes on
 //! - an end bit that is low is a CRC error
 //! - the IDMA takes a cycle of the kernel clock for each access
+//! - the IDMA loads an item of its linked list as soon as the buffer before it
+//!   is done, unless it has moved all data. SDMMC_IDMALAR, SDMMC_IDMABASER and
+//!   SDMMC_IDMABSIZER then read as the item has them.
+//! - an IDMA that fails between two blocks to the card is an underrun, once the
+//!   FIFO is empty
 //! - a read of the empty FIFO is a finding, and takes the word that comes next.
 //!   SD_FindSCR of ST's HAL reads two words as soon as there is one, and then
 //!   waits for DATAEND, which would never come if the second word stayed.
@@ -44,8 +50,7 @@
 //!   mode and commands that wait for the end of data
 //! - the interrupts, Read Wait and suspend of SDIO cards, and holding data with
 //!   DTHOLD
-//! - the direction signals for a voltage transceiver
-//! - the linked list of the IDMA, its errors, and an over- or underrun with it.
+//! - the direction signals for a voltage transceiver.
 //!
 //! What the manual rules out is a fault too, such as a change of a setting
 //! while the state machine that uses it is active. That "at least seven
@@ -98,6 +103,8 @@ pub mod reg {
     pub const IDMACTRLR: u32 = 0x50;
     pub const IDMABSIZER: u32 = 0x54;
     pub const IDMABASER: u32 = 0x58;
+    pub const IDMALAR: u32 = 0x64;
+    pub const IDMABAR: u32 = 0x68;
     /// SDMMC_FIFOR0. The other fifteen follow it.
     pub const FIFOR: u32 = 0x80;
 }
@@ -171,6 +178,8 @@ pub const TXFIFOE: u32 = 1 << 18;
 pub const RXFIFOE: u32 = 1 << 19;
 pub const BUSYD0: u32 = 1 << 20;
 pub const BUSYD0END: u32 = 1 << 21;
+pub const IDMATE: u32 = 1 << 27;
+pub const IDMABTC: u32 = 1 << 28;
 /// The bits of SDMMC_ICR: 28 to 21 and 11 to 0.
 const STATIC: u32 = 0x1FE0_0FFF;
 /// The bits of SDMMC_MASKR, section 31.10.13: without IDMATE, the hardware
@@ -182,6 +191,12 @@ pub const IDMAEN: u32 = 1 << 0;
 pub const IDMABMODE: u32 = 1 << 1;
 /// IDMABNDT of SDMMC_IDMABSIZER, for the linked list.
 const IDMABNDT: u32 = 0xFFF << 5;
+
+// SDMMC_IDMALAR, section 31.10.18.
+pub const ULA: u32 = 1 << 31;
+pub const ULS: u32 = 1 << 30;
+pub const ABR: u32 = 1 << 29;
+pub const IDMALA: u32 = 0xFFFC;
 
 /// The size of the FIFO in words.
 const FIFO: usize = 16;
@@ -230,6 +245,8 @@ pub const REGISTERS: &[ModelledRegister] = &[
     register("IDMACTRLR", reg::IDMACTRLR),
     register("IDMABSIZER", reg::IDMABSIZER),
     register("IDMABASER", reg::IDMABASER),
+    register("IDMALAR", reg::IDMALAR),
+    register("IDMABAR", reg::IDMABAR),
     register("FIFOR0", reg::FIFOR),
     register("FIFOR1", reg::FIFOR + 0x04),
     register("FIFOR2", reg::FIFOR + 0x08),
@@ -290,6 +307,8 @@ pub fn add(description: &PeripheralDescription, _chip: &Description, cx: &mut Co
         idmactrlr: 0,
         idmabsizer: 0,
         idmabaser: 0,
+        idmalar: 0,
+        idmabar: 0,
         fifo: VecDeque::new(),
         overread: 0,
         command: None,
@@ -382,6 +401,8 @@ pub struct Regs {
     idmactrlr: u32,
     idmabsizer: u32,
     idmabaser: u32,
+    idmalar: u32,
+    idmabar: u32,
     fifo: VecDeque<u32>,
     /// The words that were read before they came.
     overread: u32,
@@ -515,7 +536,12 @@ impl Regs {
         }
         let receives = self.dctrl & DTDIR != 0;
         if self.has_idma() {
-            self.idma = Some(Idma::new(self.idmabaser, self.dcount));
+            let is_list = self.idmactrlr & IDMABMODE != 0;
+            if is_list && self.idmabsizer == 0 {
+                return undefined("a buffer without a size for an SDMMC's IDMA (IDMABNDT)");
+            }
+            let buffer = is_list.then_some(self.idmabsizer);
+            self.idma = Some(Idma::new(self.idmabaser, self.dcount, buffer));
         }
         self.data_start(Work::Transfer { receives, block, by_dten });
         Ok(())
@@ -527,12 +553,26 @@ impl Regs {
         self.is_aborted = false;
     }
 
+    /// Set a flag that says how the transfer went. An error of the IDMA shows
+    /// with the first one after it.
+    fn transfer_flag(&mut self, flag: u32) {
+        self.flags |= flag;
+        if self.idma.as_mut().is_some_and(Idma::error_take) {
+            self.flags |= IDMATE;
+        }
+    }
+
+    /// Whether SDMMC_CK stops while the FIFO cannot follow.
+    fn has_flow_control(&self) -> bool {
+        self.clkcr & HWFC_EN != 0
+    }
+
     /// The data path is idle again, which sets `flag`.
     ///
     /// Section 31.10.9: DTEN "is cleared by hardware when data transfer
     /// completes", and FIFORST "when DPSM gets inactive".
     fn data_end(&mut self, flag: u32) {
-        self.flags |= flag;
+        self.transfer_flag(flag);
         self.data = None;
         self.is_aborted = false;
         self.is_stalled = false;
@@ -546,6 +586,9 @@ impl Regs {
     /// stored, or until the receive FIFO is half empty".
     fn may_go_on(&self) -> bool {
         match self.data {
+            // "On an IDMA linked list transfer error, the hardware flow control
+            // is disabled."
+            _ if self.has_failed() => true,
             Some(Work::Transfer { receives: true, .. }) => self.fifo.len() <= FIFO / 2,
             _ if self.dctrl & FIFORST != 0 => true,
             _ => {
@@ -762,13 +805,12 @@ impl Regs {
             reg::DLENR => (&mut self.dlenr, 0x1FF_FFFF),
             reg::IDMACTRLR => (&mut self.idmactrlr, IDMABMODE | IDMAEN),
             reg::IDMABSIZER => (&mut self.idmabsizer, IDMABNDT),
+            reg::IDMALAR => (&mut self.idmalar, ULA | ULS | ABR | IDMALA),
+            reg::IDMABAR => (&mut self.idmabar, !0b11),
             _ => (&mut self.idmabaser, !0b11),
         };
         if value & !bits != 0 {
             return refused(RESERVED);
-        }
-        if offset == reg::IDMACTRLR && value & IDMABMODE != 0 {
-            return refused("the linked list of an SDMMC's IDMA (SDMMC_IDMACTRLR IDMABMODE)");
         }
         let is_changed = std::mem::replace(register, value) != value;
         if is_changed && self.data.is_some() {
@@ -815,6 +857,8 @@ impl MemoryMapped for Regs {
             reg::IDMACTRLR => self.idmactrlr,
             reg::IDMABSIZER => self.idmabsizer,
             reg::IDMABASER => self.idmabaser,
+            reg::IDMALAR => self.idmalar,
+            reg::IDMABAR => self.idmabar,
             reg::FIFOR..=FIFO_LAST => self.fifo_read(cx)?,
             _ => return Err(self.names.no_model(offset)),
         })
@@ -844,9 +888,13 @@ impl MemoryMapped for Regs {
             reg::ICR => self.flags &= !value,
             reg::MASKR if value & !MASK != 0 => return refused(RESERVED),
             reg::MASKR => self.maskr = value,
-            reg::DTIMER | reg::DLENR | reg::IDMACTRLR | reg::IDMABSIZER | reg::IDMABASER => {
-                self.data_write(offset, value)?;
-            }
+            reg::DTIMER
+            | reg::DLENR
+            | reg::IDMACTRLR
+            | reg::IDMABSIZER
+            | reg::IDMABASER
+            | reg::IDMALAR
+            | reg::IDMABAR => self.data_write(offset, value)?,
             reg::FIFOR..=FIFO_LAST => self.fifo_write(value)?,
             _ => return Err(self.names.no_model(offset)),
         }

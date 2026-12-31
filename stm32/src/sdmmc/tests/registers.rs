@@ -51,9 +51,11 @@ fn registers_read_back() {
         (reg::DLENR, 0x1FF_FFFF),
         (reg::DCTRL, 0xFE),
         (reg::MASKR, MASK),
-        (reg::IDMACTRLR, IDMAEN),
+        (reg::IDMACTRLR, IDMAEN | IDMABMODE),
         (reg::IDMABSIZER, IDMABNDT),
         (reg::IDMABASER, !0b11),
+        (reg::IDMALAR, ULA | ULS | ABR | IDMALA),
+        (reg::IDMABAR, !0b11),
     ] {
         b.set(offset, bits);
         assert_eq!(b.get(offset), bits, "{offset:#x}");
@@ -77,6 +79,8 @@ fn registers_read_back() {
         (reg::IDMACTRLR, 1 << 2),
         (reg::IDMABSIZER, 1),
         (reg::IDMABASER, 1),
+        (reg::IDMALAR, 1 << 16),
+        (reg::IDMABAR, 1),
     ] {
         assert!(b.refused(offset, bit).contains("reserved"), "{offset:#x}");
     }
@@ -106,17 +110,14 @@ fn what_has_no_model_is_refused() {
         (reg::DCTRL, 1 << 10, "Read Wait"),
         (reg::DCTRL, SDIOEN, "SDIO"),
         (reg::DCTRL, BOOTACKEN, "boot acknowledgment"),
-        (reg::IDMACTRLR, IDMABMODE, "linked list"),
     ] {
         let refused = b.refused(offset, value);
         assert!(refused.contains(name), "{offset:#x} {value:#x}: {refused}");
     }
     b.set(reg::CLKCR, 1).set(reg::POWER, POWER_ON);
     assert!(b.refused(reg::CLKCR, 0).contains("CLKDIV 0"));
-    // The registers without a model.
-    for offset in [0x40, 0x64, 0x68] {
-        assert!(b.mcu.read(SDMMC1 + offset, Size::Word).is_err(), "{offset:#x}");
-    }
+    // SDMMC_ACKTIMER has no model.
+    assert!(b.mcu.read(SDMMC1 + 0x40, Size::Word).is_err());
 }
 
 /// What the manual rules out: sections 31.10.2 to 31.10.9.
@@ -160,6 +161,8 @@ fn what_the_manual_rules_out_is_undefined() {
         (reg::DCTRL, 3 << 4 | DTEN),
         (reg::IDMACTRLR, IDMAEN),
         (reg::IDMABASER, SRAM),
+        (reg::IDMALAR, ULA),
+        (reg::IDMABAR, SRAM),
         (reg::CLKCR, 2),
     ] {
         let mut b = bench();
