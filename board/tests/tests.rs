@@ -6,3 +6,4 @@ mod board_file;
 mod nucleo_g071rb;
 mod raspberry_pi_pico;
 mod td4;
+mod xiao_nrf52840;

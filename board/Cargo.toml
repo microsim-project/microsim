@@ -27,7 +27,14 @@ serde.workspace = true
 toml.workspace = true
 
 [dev-dependencies]
-microsim-registry = { workspace = true, features = ["avr", "rp", "stm32"] }
+microsim-devices.workspace = true
+microsim-proto.workspace = true
+microsim-registry = { workspace = true, features = [
+  "avr",
+  "nrf",
+  "rp",
+  "stm32",
+] }
 
 [[test]]
 name = "tests"

@@ -6,8 +6,8 @@
 //!
 //! The chips of a board have to be there: those of the Arduino Uno take the
 //! feature `avr` of `microsim-registry` or of `microsim`, those of the
-//! NUCLEO-G071RB the feature `stm32`, and those of the Raspberry Pi Pico the
-//! feature `rp`.
+//! NUCLEO-G071RB the feature `stm32`, those of the Raspberry Pi Pico the
+//! feature `rp`, and those of the XIAO nRF52840 the feature `nrf`.
 //!
 //! ```
 //! use microsim_board::{boards, load};
@@ -50,11 +50,20 @@ pub const RASPBERRY_PI_PICO: &str = include_str!("../boards/raspberry-pi-pico.to
 /// file lists what is left out.
 pub const NUCLEO_G071RB: &str = include_str!("../boards/nucleo-g071rb.toml");
 
+/// The Seeed Studio XIAO nRF52840, powered over USB.
+///
+/// The firmware is for the nRF52840, and starts at address 0 unless it brings a
+/// boot loader: there is none on the board. The pins `LED_RED`, `LED_GREEN` and
+/// `LED_BLUE` are low while the LED of that colour is on, and a low level on
+/// `RESET` presses the button. The end of the file lists what is left out.
+pub const XIAO_NRF52840: &str = include_str!("../boards/xiao-nrf52840.toml");
+
 /// Every board, by its name.
 pub const ALL: &[(&str, &str)] = &[
     ("arduino-uno-r3-sans-usb", ARDUINO_UNO_R3_SANS_USB),
     ("nucleo-g071rb", NUCLEO_G071RB),
     ("raspberry-pi-pico", RASPBERRY_PI_PICO),
+    ("xiao-nrf52840", XIAO_NRF52840),
 ];
 
 /// The board file of the board `name`, if Microsim has it.
