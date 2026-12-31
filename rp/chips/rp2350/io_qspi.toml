@@ -1,5 +1,8 @@
 # The registers of IO_QSPI. RP2350 datasheet, build f6dffdf503a8, section
 # 9.11.2.
+#
+# Those that are checked are checked against tables 850 to
+# 876.
 
 interrupts = ["IO_IRQ_QSPI", "IO_IRQ_QSPI_NS"]
 
@@ -9,27 +12,27 @@ USBPHY_DP_CTRL = { offset = 0x004, reset = 0x0000_001F }
 USBPHY_DM_STATUS = { offset = 0x008, reset = 0x0000_0000 }
 USBPHY_DM_CTRL = { offset = 0x00C, reset = 0x0000_001F }
 GPIO_QSPI_SCLK_STATUS = { offset = 0x010, reset = 0x0000_0000 }
-GPIO_QSPI_SCLK_CTRL = { offset = 0x014, reset = 0x0000_001F }
+GPIO_QSPI_SCLK_CTRL = { offset = 0x014, reset = 0x0000_001F, checked = true }
 GPIO_QSPI_SS_STATUS = { offset = 0x018, reset = 0x0000_0000 }
-GPIO_QSPI_SS_CTRL = { offset = 0x01C, reset = 0x0000_001F }
+GPIO_QSPI_SS_CTRL = { offset = 0x01C, reset = 0x0000_001F, checked = true }
 GPIO_QSPI_SD0_STATUS = { offset = 0x020, reset = 0x0000_0000 }
-GPIO_QSPI_SD0_CTRL = { offset = 0x024, reset = 0x0000_001F }
+GPIO_QSPI_SD0_CTRL = { offset = 0x024, reset = 0x0000_001F, checked = true }
 GPIO_QSPI_SD1_STATUS = { offset = 0x028, reset = 0x0000_0000 }
-GPIO_QSPI_SD1_CTRL = { offset = 0x02C, reset = 0x0000_001F }
+GPIO_QSPI_SD1_CTRL = { offset = 0x02C, reset = 0x0000_001F, checked = true }
 GPIO_QSPI_SD2_STATUS = { offset = 0x030, reset = 0x0000_0000 }
-GPIO_QSPI_SD2_CTRL = { offset = 0x034, reset = 0x0000_001F }
+GPIO_QSPI_SD2_CTRL = { offset = 0x034, reset = 0x0000_001F, checked = true }
 GPIO_QSPI_SD3_STATUS = { offset = 0x038, reset = 0x0000_0000 }
-GPIO_QSPI_SD3_CTRL = { offset = 0x03C, reset = 0x0000_001F }
-IRQSUMMARY_PROC0_SECURE = { offset = 0x200, reset = 0x0000_0000 }
-IRQSUMMARY_PROC0_NONSECURE = { offset = 0x204, reset = 0x0000_0000 }
+GPIO_QSPI_SD3_CTRL = { offset = 0x03C, reset = 0x0000_001F, checked = true }
+IRQSUMMARY_PROC0_SECURE = { offset = 0x200, reset = 0x0000_0000, checked = true }
+IRQSUMMARY_PROC0_NONSECURE = { offset = 0x204, reset = 0x0000_0000, checked = true }
 IRQSUMMARY_PROC1_SECURE = { offset = 0x208, reset = 0x0000_0000 }
 IRQSUMMARY_PROC1_NONSECURE = { offset = 0x20C, reset = 0x0000_0000 }
 IRQSUMMARY_DORMANT_WAKE_SECURE = { offset = 0x210, reset = 0x0000_0000 }
 IRQSUMMARY_DORMANT_WAKE_NONSECURE = { offset = 0x214, reset = 0x0000_0000 }
-INTR = { offset = 0x218, reset = 0x0000_0000 }
-PROC0_INTE = { offset = 0x21C, reset = 0x0000_0000 }
-PROC0_INTF = { offset = 0x220, reset = 0x0000_0000 }
-PROC0_INTS = { offset = 0x224, reset = 0x0000_0000 }
+INTR = { offset = 0x218, reset = 0x0000_0000, checked = true }
+PROC0_INTE = { offset = 0x21C, reset = 0x0000_0000, checked = true }
+PROC0_INTF = { offset = 0x220, reset = 0x0000_0000, checked = true }
+PROC0_INTS = { offset = 0x224, reset = 0x0000_0000, checked = true }
 PROC1_INTE = { offset = 0x228, reset = 0x0000_0000 }
 PROC1_INTF = { offset = 0x22C, reset = 0x0000_0000 }
 PROC1_INTS = { offset = 0x230, reset = 0x0000_0000 }

@@ -1,5 +1,5 @@
-//! The pad controls of the user bank, GPIO0 to GPIO29: RP2040 datasheet
-//! section 2.19.6.3.
+//! The pad controls of the user bank: RP2040 datasheet section 2.19.6.3, for
+//! GPIO0 to GPIO29, and section 9.11.3 of the RP2350's, for GPIO0 to GPIO47.
 //!
 //! The registers are those of the pads the peripherals share, see
 //! [`crate::pad`]. A write changes what the pin is driven to at once.
@@ -11,54 +11,82 @@ use microsim_core::peripheral::{BusCx, Reset};
 
 use crate::Shared;
 use crate::bus::{Block, Modelled, Refused};
-use crate::pad::{GPIO_RESET, GPIOS, Pad};
+use crate::pad::{self, GPIOS};
 use crate::voltage_select::{self, Bank, VOLTAGE_SELECT};
 
 /// GPIO0's register. The others follow, four bytes apart (table 344).
 const GPIO0: u32 = 0x004;
 
-/// The registers the model implements. The others are faults.
-pub(crate) const REGISTERS: &[Modelled] = &{
-    let mut registers =
-        [Modelled { name: "VOLTAGE_SELECT", offset: VOLTAGE_SELECT, reset: Some(0) };
-            1 + GPIOS.len()];
+/// How many pins the RP2040's bank has.
+const RP2040_PINS: usize = 30;
+
+/// The registers of the RP2040's that the model implements. The others are
+/// faults.
+pub(crate) const RP2040_REGISTERS: &[Modelled] = &{
+    let mut all = [voltage_select::REGISTER; 1 + RP2040_PINS];
+    let pads = registers::<RP2040_PINS>(&pad::RP2040);
     let mut pad = 0;
-    while pad < GPIOS.len() {
+    while pad < pads.len() {
+        all[1 + pad] = pads[pad];
+        pad += 1;
+    }
+    all
+};
+
+/// Those of the RP2350's.
+pub(crate) const RP2350_REGISTERS: &[Modelled] = &registers::<48>(&pad::RP2350);
+
+const fn registers<const PINS: usize>(variant: &pad::Variant) -> [Modelled; PINS] {
+    let mut registers = [Modelled { name: "", offset: 0, reset: None }; PINS];
+    let mut pad = 0;
+    while pad < PINS {
         let offset = GPIO0 + 4 * pad as u32;
-        registers[1 + pad] = Modelled { name: GPIOS[pad], offset, reset: Some(GPIO_RESET as u32) };
+        let reset = Some(variant.gpio_reset as u32);
+        registers[pad] = Modelled { name: GPIOS[pad], offset, reset };
         pad += 1;
     }
     registers
-};
+}
 
-#[derive(Default)]
-pub(crate) struct PadsBank0;
+pub(crate) struct PadsBank0 {
+    /// How many pads have a register, on the largest package.
+    pads: usize,
+}
 
-/// The place of the pad whose register is at `offset`.
-fn pad(offset: u32) -> Result<usize, Refused> {
-    let pad = (offset.checked_sub(GPIO0).ok_or(Refused::NoModel)? / 4) as usize;
-    if pad < GPIOS.len() { Ok(pad) } else { Err(Refused::NoModel) }
+impl PadsBank0 {
+    pub(crate) const RP2040: PadsBank0 = PadsBank0 { pads: RP2040_PINS };
+    pub(crate) const RP2350: PadsBank0 = PadsBank0 { pads: RP2350_REGISTERS.len() };
+
+    /// The place of the pad whose register is at `offset`.
+    fn pad(&self, offset: u32, cx: &BusCx) -> Result<usize, Refused> {
+        let pad = (offset.checked_sub(GPIO0).ok_or(Refused::NoModel)? / 4) as usize;
+        match pad {
+            _ if pad >= self.pads => Err(Refused::NoModel),
+            _ if pad >= cx.shared::<Shared>().bank0.len() => {
+                Err(Refused::Unmodelled("a pin that the chip's package does not have"))
+            }
+            _ => Ok(pad),
+        }
+    }
 }
 
 impl Block for PadsBank0 {
     fn read(&mut self, offset: u32, cx: &mut BusCx) -> Result<u32, Refused> {
-        if offset == VOLTAGE_SELECT {
+        if offset == VOLTAGE_SELECT && voltage_select::is_modelled(cx) {
             return Ok(voltage_select::read(Bank::Bank0, cx));
         }
-        Ok(u32::from(cx.shared::<Shared>().bank0[pad(offset)?].control))
+        Ok(cx.shared::<Shared>().bank0[self.pad(offset, cx)?].control())
     }
 
     fn write(&mut self, offset: u32, value: u32, cx: &mut BusCx) -> Result<(), Refused> {
-        if offset == VOLTAGE_SELECT {
+        if offset == VOLTAGE_SELECT && voltage_select::is_modelled(cx) {
             voltage_select::write(Bank::Bank0, value, cx);
             return Ok(());
         }
-        let pad = pad(offset)?;
-        let control = value as u8;
-        Pad::check(control)?;
-        let pad = &mut cx.shared_mut::<Shared>().bank0[pad];
-        pad.control = control;
-        let pad = *pad;
+        let index = self.pad(offset, cx)?;
+        let mut pad = cx.shared::<Shared>().bank0[index];
+        pad.control_set(value, cx.nets, cx.time())?;
+        cx.shared_mut::<Shared>().bank0[index] = pad;
         pad.settle(cx);
         Ok(())
     }
@@ -66,15 +94,12 @@ impl Block for PadsBank0 {
     /// The pads are the chip's, which resets them. See [`Shared::hold`].
     fn reset(&mut self) {}
 
-    /// Have the pads pull their pins as after reset.
+    /// Have the pads of both banks pull their pins as after reset.
     ///
-    /// The chip has reset the pads and what the SIO and IO_BANK0 give
+    /// The chip has reset the pads and what the SIO, IO_BANK0 and IO_QSPI give
     /// them before it resets the peripherals.
     fn chip_reset(&mut self, _: Reset, cx: &mut BusCx) {
-        for pin in 0..cx.shared::<Shared>().bank0.len() {
-            let pad = cx.shared::<Shared>().bank0[pin];
-            pad.settle(cx);
-        }
+        Shared::settle(cx);
     }
 }
 

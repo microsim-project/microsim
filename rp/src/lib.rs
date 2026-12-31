@@ -1,7 +1,8 @@
 //! Raspberry Pi's microcontrollers for Microsim.
 //!
 //! These are the RP2040, in [`rp2040`], and the RP2350 in [`rp2350`], of which
-//! only a core, the memories, the resets and the clocks have a model.
+//! only a core, the memories, the resets, the clocks and the GPIOs have a
+//! model.
 
 mod adc;
 pub mod blueprint;
@@ -14,6 +15,7 @@ mod dma;
 mod dreq;
 mod fixed;
 mod i2c;
+mod io_bank;
 mod io_bank0;
 mod io_qspi;
 #[cfg(test)]
@@ -104,8 +106,9 @@ struct Shared {
     /// When the RTC stops needing `clk_rtc`, or None while it is enabled:
     /// it needs it while it runs or a write is on its way to it.
     rtc_free_from: Option<Time>,
-    /// When RESETS last took IO_BANK0 out of reset.
+    /// When RESETS last took IO_BANK0 and IO_QSPI out of reset.
     bank0_released: Time,
+    qspi_released: Time,
     /// The UARTs that were enabled when their registers were last
     /// written, one bit each.
     uarts_enabled: u32,
@@ -184,6 +187,7 @@ impl Shared {
             timer_armed: false,
             rtc_free_from: Some(Time::ZERO),
             bank0_released: Time::ZERO,
+            qspi_released: Time::ZERO,
             uarts_enabled: 0,
             spis_enabled: 0,
             accesses: busctrl::Accesses::default(),
@@ -215,12 +219,14 @@ impl Shared {
         let qspi: [pad::Pad; 6] = std::array::from_fn(|pin| {
             let signal = pad::Signal::Xip(xip[pin]);
             let named = (pad::QSPI[pin], nets[pin]);
-            pad::Pad::new(sim, named, characteristics, pad::QSPI_RESET[pin], signal)
+            let kind = (&pad::RP2040, pad::RP2040.qspi_reset[pin]);
+            pad::Pad::new(sim, named, characteristics, kind, signal)
         });
         let bank0: [pad::Pad; 30] = std::array::from_fn(|pin| {
             let signal = pad::Signal::of_gpio(pin, uart.map(|outputs| outputs.txd.0));
             let named = (pad::GPIOS[pin], gpios[pin]);
-            let pad = pad::Pad::new(sim, named, characteristics, pad::GPIO_RESET, signal);
+            let kind = (&pad::RP2040, pad::RP2040.gpio_reset);
+            let mut pad = pad::Pad::new(sim, named, characteristics, kind, signal);
             let pio = Some(pio.map(|outputs| outputs.nets(pin)));
             let (pwm, spi) = (Some(pwm.of_gpio(pin)), Some(pad::SpiSignal::of_gpio(pin, spi)));
             // Table 280: the pins are an I2C's SDA and SCL in turn, of I2C0
@@ -229,7 +235,9 @@ impl Shared {
             let output = clocks::outputs::of_gpio(pin)
                 .map(|index| pad::ClockSignal::Out(index, clocks[index].net));
             let clock = output.or_else(|| clocks::inputs::of_gpio(pin).map(pad::ClockSignal::In));
-            pad::Pad { pio, pwm, spi, i2c, clock, ..pad }
+            (pad.pio, pad.pwm, pad.spi) = (pio, pwm, spi);
+            (pad.i2c, pad.clock) = (i2c, clock);
+            pad
         });
         let voltage_select = Some(voltage_select::Settings::new(sim, debug));
         Shared { voltage_select, ..Shared::new(common, Box::new(qspi), Box::new(bank0)) }
@@ -247,20 +255,17 @@ impl Shared {
             settings.bank0 &= !holds("PADS_BANK0");
             settings.qspi &= !holds("PADS_QSPI");
         }
-        for (pad, control) in self.qspi.iter_mut().zip(pad::QSPI_RESET) {
-            if holds("PADS_QSPI") {
-                pad.control = control;
-            }
-            if holds("IO_QSPI") {
-                pad.io = pad::IO_RESET;
-            }
-        }
-        for pad in &mut self.bank0 {
-            if holds("PADS_BANK0") {
-                pad.control = pad::GPIO_RESET;
-            }
-            if holds("IO_BANK0") {
-                pad.io = pad::IO_RESET;
+        for (pads, pads_held, io_held) in [
+            (&mut self.qspi, holds("PADS_QSPI"), holds("IO_QSPI")),
+            (&mut self.bank0, holds("PADS_BANK0"), holds("IO_BANK0")),
+        ] {
+            for pad in pads {
+                if pads_held {
+                    pad.control_reset();
+                }
+                if io_held {
+                    pad.io = pad::IO_RESET;
+                }
             }
         }
     }
@@ -294,6 +299,41 @@ fn oscillator_hz(
         0 => Err(format!("parameter {symbol}: an oscillator does not run at 0 Hz")),
         hz => Ok(hz),
     }
+}
+
+/// The characteristics of the digital pins of the chip being built, which
+/// `chip` describes, with the chip's `params`. The pins `pulled` have pulls.
+fn characteristics(
+    chip: &Chip,
+    params: &Params,
+    pulled: &[String],
+    sim: &sim::Builder,
+) -> Result<pad::Characteristics, String> {
+    if chip.thresholds.is_empty() {
+        return Err("its description gives no input thresholds".into());
+    }
+    if let Some(given) = chip.thresholds.iter().find(|given| !given.checked) {
+        return Err(format!("its thresholds from {} V are not checked", given.vcc));
+    }
+    let component = sim.component();
+    let outputs = chip.checked_outputs()?;
+    let pad_drivers = microsim_desc::PadDrivers::new(
+        ["RPU", "RPD"],
+        pulled,
+        &outputs,
+        &chip.parameters,
+        params,
+        sim,
+        component,
+    )?;
+    let xin_thresholds = xin_thresholds(chip)?;
+    let low = chip.alternative_thresholds.get("VOLTAGE_SELECT").map_or(&[][..], |low| &low[..]);
+    if low.iter().any(|given| !given.checked) {
+        return Err("its description needs checked thresholds of VOLTAGE_SELECT".into());
+    }
+    let low_thresholds = low.iter().map(microsim_desc::Thresholds::by_supply).collect();
+    let thresholds = chip.thresholds.iter().map(microsim_desc::Thresholds::by_supply).collect();
+    Ok(pad::Characteristics { thresholds, low_thresholds, xin_thresholds, pad_drivers })
 }
 
 /// The thresholds of XIN, by the supply voltage, for a clock on it.

@@ -1,55 +1,58 @@
 # The registers of PADS_BANK0. RP2350 datasheet, build f6dffdf503a8, section
 # 9.11.3.
+#
+# Those that are checked are checked against tables 883 to
+# 932.
 
 [register]
 VOLTAGE_SELECT = { offset = 0x00, reset = 0x0000_0000 }
-GPIO0 = { offset = 0x04, reset = 0x0000_0116 }
-GPIO1 = { offset = 0x08, reset = 0x0000_0116 }
-GPIO2 = { offset = 0x0C, reset = 0x0000_0116 }
-GPIO3 = { offset = 0x10, reset = 0x0000_0116 }
-GPIO4 = { offset = 0x14, reset = 0x0000_0116 }
-GPIO5 = { offset = 0x18, reset = 0x0000_0116 }
-GPIO6 = { offset = 0x1C, reset = 0x0000_0116 }
-GPIO7 = { offset = 0x20, reset = 0x0000_0116 }
-GPIO8 = { offset = 0x24, reset = 0x0000_0116 }
-GPIO9 = { offset = 0x28, reset = 0x0000_0116 }
-GPIO10 = { offset = 0x2C, reset = 0x0000_0116 }
-GPIO11 = { offset = 0x30, reset = 0x0000_0116 }
-GPIO12 = { offset = 0x34, reset = 0x0000_0116 }
-GPIO13 = { offset = 0x38, reset = 0x0000_0116 }
-GPIO14 = { offset = 0x3C, reset = 0x0000_0116 }
-GPIO15 = { offset = 0x40, reset = 0x0000_0116 }
-GPIO16 = { offset = 0x44, reset = 0x0000_0116 }
-GPIO17 = { offset = 0x48, reset = 0x0000_0116 }
-GPIO18 = { offset = 0x4C, reset = 0x0000_0116 }
-GPIO19 = { offset = 0x50, reset = 0x0000_0116 }
-GPIO20 = { offset = 0x54, reset = 0x0000_0116 }
-GPIO21 = { offset = 0x58, reset = 0x0000_0116 }
-GPIO22 = { offset = 0x5C, reset = 0x0000_0116 }
-GPIO23 = { offset = 0x60, reset = 0x0000_0116 }
-GPIO24 = { offset = 0x64, reset = 0x0000_0116 }
-GPIO25 = { offset = 0x68, reset = 0x0000_0116 }
-GPIO26 = { offset = 0x6C, reset = 0x0000_0116 }
-GPIO27 = { offset = 0x70, reset = 0x0000_0116 }
-GPIO28 = { offset = 0x74, reset = 0x0000_0116 }
-GPIO29 = { offset = 0x78, reset = 0x0000_0116 }
-GPIO30 = { offset = 0x7C, reset = 0x0000_0116 }
-GPIO31 = { offset = 0x80, reset = 0x0000_0116 }
-GPIO32 = { offset = 0x84, reset = 0x0000_0116 }
-GPIO33 = { offset = 0x88, reset = 0x0000_0116 }
-GPIO34 = { offset = 0x8C, reset = 0x0000_0116 }
-GPIO35 = { offset = 0x90, reset = 0x0000_0116 }
-GPIO36 = { offset = 0x94, reset = 0x0000_0116 }
-GPIO37 = { offset = 0x98, reset = 0x0000_0116 }
-GPIO38 = { offset = 0x9C, reset = 0x0000_0116 }
-GPIO39 = { offset = 0xA0, reset = 0x0000_0116 }
-GPIO40 = { offset = 0xA4, reset = 0x0000_0116 }
-GPIO41 = { offset = 0xA8, reset = 0x0000_0116 }
-GPIO42 = { offset = 0xAC, reset = 0x0000_0116 }
-GPIO43 = { offset = 0xB0, reset = 0x0000_0116 }
-GPIO44 = { offset = 0xB4, reset = 0x0000_0116 }
-GPIO45 = { offset = 0xB8, reset = 0x0000_0116 }
-GPIO46 = { offset = 0xBC, reset = 0x0000_0116 }
-GPIO47 = { offset = 0xC0, reset = 0x0000_0116 }
+GPIO0 = { offset = 0x04, reset = 0x0000_0116, checked = true }
+GPIO1 = { offset = 0x08, reset = 0x0000_0116, checked = true }
+GPIO2 = { offset = 0x0C, reset = 0x0000_0116, checked = true }
+GPIO3 = { offset = 0x10, reset = 0x0000_0116, checked = true }
+GPIO4 = { offset = 0x14, reset = 0x0000_0116, checked = true }
+GPIO5 = { offset = 0x18, reset = 0x0000_0116, checked = true }
+GPIO6 = { offset = 0x1C, reset = 0x0000_0116, checked = true }
+GPIO7 = { offset = 0x20, reset = 0x0000_0116, checked = true }
+GPIO8 = { offset = 0x24, reset = 0x0000_0116, checked = true }
+GPIO9 = { offset = 0x28, reset = 0x0000_0116, checked = true }
+GPIO10 = { offset = 0x2C, reset = 0x0000_0116, checked = true }
+GPIO11 = { offset = 0x30, reset = 0x0000_0116, checked = true }
+GPIO12 = { offset = 0x34, reset = 0x0000_0116, checked = true }
+GPIO13 = { offset = 0x38, reset = 0x0000_0116, checked = true }
+GPIO14 = { offset = 0x3C, reset = 0x0000_0116, checked = true }
+GPIO15 = { offset = 0x40, reset = 0x0000_0116, checked = true }
+GPIO16 = { offset = 0x44, reset = 0x0000_0116, checked = true }
+GPIO17 = { offset = 0x48, reset = 0x0000_0116, checked = true }
+GPIO18 = { offset = 0x4C, reset = 0x0000_0116, checked = true }
+GPIO19 = { offset = 0x50, reset = 0x0000_0116, checked = true }
+GPIO20 = { offset = 0x54, reset = 0x0000_0116, checked = true }
+GPIO21 = { offset = 0x58, reset = 0x0000_0116, checked = true }
+GPIO22 = { offset = 0x5C, reset = 0x0000_0116, checked = true }
+GPIO23 = { offset = 0x60, reset = 0x0000_0116, checked = true }
+GPIO24 = { offset = 0x64, reset = 0x0000_0116, checked = true }
+GPIO25 = { offset = 0x68, reset = 0x0000_0116, checked = true }
+GPIO26 = { offset = 0x6C, reset = 0x0000_0116, checked = true }
+GPIO27 = { offset = 0x70, reset = 0x0000_0116, checked = true }
+GPIO28 = { offset = 0x74, reset = 0x0000_0116, checked = true }
+GPIO29 = { offset = 0x78, reset = 0x0000_0116, checked = true }
+GPIO30 = { offset = 0x7C, reset = 0x0000_0116, checked = true }
+GPIO31 = { offset = 0x80, reset = 0x0000_0116, checked = true }
+GPIO32 = { offset = 0x84, reset = 0x0000_0116, checked = true }
+GPIO33 = { offset = 0x88, reset = 0x0000_0116, checked = true }
+GPIO34 = { offset = 0x8C, reset = 0x0000_0116, checked = true }
+GPIO35 = { offset = 0x90, reset = 0x0000_0116, checked = true }
+GPIO36 = { offset = 0x94, reset = 0x0000_0116, checked = true }
+GPIO37 = { offset = 0x98, reset = 0x0000_0116, checked = true }
+GPIO38 = { offset = 0x9C, reset = 0x0000_0116, checked = true }
+GPIO39 = { offset = 0xA0, reset = 0x0000_0116, checked = true }
+GPIO40 = { offset = 0xA4, reset = 0x0000_0116, checked = true }
+GPIO41 = { offset = 0xA8, reset = 0x0000_0116, checked = true }
+GPIO42 = { offset = 0xAC, reset = 0x0000_0116, checked = true }
+GPIO43 = { offset = 0xB0, reset = 0x0000_0116, checked = true }
+GPIO44 = { offset = 0xB4, reset = 0x0000_0116, checked = true }
+GPIO45 = { offset = 0xB8, reset = 0x0000_0116, checked = true }
+GPIO46 = { offset = 0xBC, reset = 0x0000_0116, checked = true }
+GPIO47 = { offset = 0xC0, reset = 0x0000_0116, checked = true }
 SWCLK = { offset = 0xC4, reset = 0x0000_005A }
 SWD = { offset = 0xC8, reset = 0x0000_005A }

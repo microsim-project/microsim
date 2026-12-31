@@ -529,7 +529,7 @@ mod tests {
             let resets = Bus { block: Resets::default(), names: names(RESETS), reset: None };
             builder.peripheral("RESETS", RESETS, RESETS + 4 * BLOCK - 1, resets);
             let nets = crate::pad::QSPI.map(|name| sim.net_add(name));
-            let gpios = crate::pad::GPIOS.map(|name| sim.net_add(name));
+            let gpios = crate::rp2040::GPIOS.map(|name| sim.net_add(name));
             let pio = [0, 1].map(|block| crate::pio::Outputs::new(sim, block));
             let pwm = crate::pwm::Outputs::new(sim);
             let spi = [0, 1].map(|index| crate::spi::Outputs::new(sim, index));

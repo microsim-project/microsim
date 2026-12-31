@@ -1,5 +1,7 @@
 //! The pads of the user bank and the QSPI bank, and what selects their
-//! function: RP2040 datasheet sections 2.19.2 and 2.19.4.
+//! function: RP2040 datasheet sections 2.19.2 and 2.19.4, and those of the
+//! RP2350, chapter 9 of its datasheet. Without another word, sections and
+//! tables are the RP2040's.
 //!
 //! A pad is the chip's side of a pin. Its control register, in PADS_BANK0
 //! or PADS_QSPI, enables its pulls and its input, and can disable its
@@ -45,8 +47,26 @@
 //! DRIVE in a pad's control selects what it drives its pin through: "Drive
 //! strength", 2, 4, 8 or 12 mA (table 346). A pad has a driver for each, of
 //! which one drives.
+//!
+//! # The RP2350
+//!
+//! Of the functions of its pins only the SIO has a model.
+//!
+//! Its pads have isolation latches (section 9.7): while ISO of a pad's control
+//! is set, as after reset, the output enable, the output level, the pulls, the
+//! input enable and the drive strength that reach the pad are those of when it
+//! was set. "The input signal from the pad back into the switched core domain
+//! is not isolated."
+//!
+//! On revision A2 a pin of the user bank whose input is enabled leaks (erratum
+//! RP2350-E9): once it was high, its pad's pull-down does not get it low again.
+//! The net goes low here all the same, but reading the pin, or having its
+//! interrupt enabled, is then a finding, unless something else drives it low. A
+//! resistor on the pin is taken to be the 8.2 kohm or less that overcome the
+//! leakage.
 // TODO: check on hardware what a pad with its input disabled reads as.
-// The datasheet does not say, so reading one is a fault.
+// The RP2040's datasheet does not say, so reading one is a fault. On the
+// RP2350 it reads as 0: see `Variant::disabled_is_low`.
 // TODO: check on hardware when a write reaches the pin. The model changes
 // the pin at the edge that ends the write.
 // TODO: check on hardware how old the level is that a read returns. The
@@ -68,7 +88,8 @@ use crate::spi;
 pub(crate) struct Characteristics {
     /// The input thresholds, each at a voltage of IOVDD.
     pub thresholds: Vec<(f64, Thresholds)>,
-    /// Those that VOLTAGE_SELECT selects for 1.8 V.
+    /// Those that VOLTAGE_SELECT selects for 1.8 V. The RP2350 has none here,
+    /// as its registers have no model.
     pub low_thresholds: Vec<(f64, Thresholds)>,
     /// Those of XIN for a clock that is driven into it, table 649.
     pub xin_thresholds: Vec<(f64, Thresholds)>,
@@ -84,36 +105,69 @@ pub(crate) struct Characteristics {
 pub(crate) const QSPI: [&str; 6] =
     ["QSPI_SCLK", "QSPI_SS", "QSPI_SD0", "QSPI_SD1", "QSPI_SD2", "QSPI_SD3"];
 
-/// The pads' controls after reset, in that order (tables 351 to 356). All
-/// have their input enabled, 4 mA drive and the Schmitt trigger. SCLK is
-/// pulled down, SS pulled up, and SD0 to SD3 have no pull.
-pub(crate) const QSPI_RESET: [u8; 6] = [0x56, 0x5A, 0x52, 0x52, 0x52, 0x52];
-
-/// The pins of the user bank, GPIO0 to GPIO29 (section 2.19.1).
-pub(crate) const GPIOS: [&str; 30] = [
+/// The pins of the user bank. The RP2040 has GPIO0 to GPIO29 (section 2.19.1),
+/// the RP2350A too, and the RP2350B all.
+pub(crate) const GPIOS: [&str; 48] = [
     "GPIO0", "GPIO1", "GPIO2", "GPIO3", "GPIO4", "GPIO5", "GPIO6", "GPIO7", "GPIO8", "GPIO9",
     "GPIO10", "GPIO11", "GPIO12", "GPIO13", "GPIO14", "GPIO15", "GPIO16", "GPIO17", "GPIO18",
     "GPIO19", "GPIO20", "GPIO21", "GPIO22", "GPIO23", "GPIO24", "GPIO25", "GPIO26", "GPIO27",
-    "GPIO28", "GPIO29",
+    "GPIO28", "GPIO29", "GPIO30", "GPIO31", "GPIO32", "GPIO33", "GPIO34", "GPIO35", "GPIO36",
+    "GPIO37", "GPIO38", "GPIO39", "GPIO40", "GPIO41", "GPIO42", "GPIO43", "GPIO44", "GPIO45",
+    "GPIO46", "GPIO47",
 ];
 
-/// The control of a pad of the user bank after reset (table 346): input
-/// enabled, 4 mA drive, pulled down, with the Schmitt trigger.
-pub(crate) const GPIO_RESET: u8 = 0x56;
+/// What differs between the pads of the chips, and between their registers.
+pub(crate) struct Variant {
+    /// The bits of a pad's control that are not reserved.
+    control: u16,
+    /// Where OUTOVER and OEOVER start in a pad's register in IO_BANK0 or
+    /// IO_QSPI. Each has two bits.
+    outover: u32,
+    oeover: u32,
+    /// The chip sees a pad whose input is disabled as low.
+    disabled_is_low: bool,
+    /// The controls of the QSPI bank's pads after reset, in the order of
+    /// [`QSPI`], and that of the user bank's.
+    pub qspi_reset: [u16; 6],
+    pub gpio_reset: u16,
+}
+
+pub(crate) static RP2040: Variant = Variant {
+    control: 0xFF,
+    outover: 8,
+    oeover: 12,
+    disabled_is_low: false,
+    // Tables 351 to 356: all have their input enabled, 4 mA drive and the
+    // Schmitt trigger. SCLK is pulled down, SS pulled up, and SD0 to SD3 have
+    // no pull.
+    qspi_reset: [0x56, 0x5A, 0x52, 0x52, 0x52, 0x52],
+    // Table 346: input enabled, 4 mA drive, pulled down, with the Schmitt
+    // trigger.
+    gpio_reset: 0x56,
+};
+
+pub(crate) static RP2350: Variant = Variant {
+    control: 0x1FF,
+    // Table 683.
+    outover: 12,
+    oeover: 14,
+    // Table 19 has GPIO_IN as 0 after reset, when every pad of the user bank
+    // has its input disabled, whatever is on the pins.
+    disabled_is_low: true,
+    // Section 9.3: SCK, SD0 and SD1 are pulled down, and SD2, SD3 and CSn up.
+    // Tables 937 to 942: isolated, input enabled, 4 mA, Schmitt trigger.
+    qspi_reset: [0x156, 0x15A, 0x156, 0x156, 0x15A, 0x15A],
+    // Table 885: isolated, input disabled, 4 mA, pulled down, Schmitt trigger.
+    gpio_reset: 0x116,
+};
 
 /// The pads' registers in IO_BANK0 and IO_QSPI after reset (tables 286,
-/// 329, 331 and 333 to 336): no function, and no override.
+/// 329, 331 and 333 to 336, and tables 683 and 856 of the RP2350): no function,
+/// and no override.
 pub(crate) const IO_RESET: u32 = FUNCSEL_NULL;
-
-/// The bits of a pad's register in IO_BANK0 or IO_QSPI that are not
-/// reserved: IRQOVER, INOVER, OEOVER, OUTOVER and FUNCSEL.
-pub(crate) const IO_BITS: u32 = IRQOVER | INOVER | 3 << OEOVER | 3 << OUTOVER | FUNCSEL;
 
 const IRQOVER: u32 = 3 << 28;
 const INOVER: u32 = 3 << 16;
-/// Where OEOVER and OUTOVER start. Each has two bits.
-const OEOVER: u32 = 12;
-const OUTOVER: u32 = 8;
 const FUNCSEL: u32 = 0x1F;
 /// The functions with a model, by their numbers in FUNCSEL. A pin of the
 /// QSPI bank has XIP, the SIO and none (table 282). One of the user bank
@@ -132,18 +186,21 @@ const FUNCSEL_PIO1: u32 = 7;
 const FUNCSEL_CLOCK: u32 = 8;
 const FUNCSEL_NULL: u32 = 31;
 
+/// ISO: "Pad isolation control. Remove this once the pad is configured by
+/// software" (RP2350 datasheet, table 885).
+const ISO: u16 = 1 << 8;
 /// OD: "Output disable. Has priority over output enable from peripherals".
-const OD: u8 = 1 << 7;
+const OD: u16 = 1 << 7;
 /// IE: "Input enable".
-const IE: u8 = 1 << 6;
+const IE: u16 = 1 << 6;
 /// Where DRIVE starts, which has two bits.
-const DRIVE: u8 = 4;
+const DRIVE: u16 = 4;
 /// The kinds of output of the chip's description that DRIVE selects.
 const STRENGTHS: [&str; 4] = ["drive_2mA", STANDARD, "drive_8mA", "drive_12mA"];
 /// PUE: "Pull up enable".
-const PUE: u8 = 1 << 3;
+const PUE: u16 = 1 << 3;
 /// PDE: "Pull down enable".
-const PDE: u8 = 1 << 2;
+const PDE: u16 = 1 << 2;
 
 /// The signal a pin has besides the SIO's.
 #[derive(Clone, Copy)]
@@ -157,6 +214,8 @@ pub(crate) enum Signal {
     /// A UART's CTS or RTS, for hardware flow control, which has no
     /// model.
     UartFlow,
+    /// None with a model.
+    None,
 }
 
 impl Signal {
@@ -244,6 +303,15 @@ pub(crate) fn input_add_switched(
     sim.nets_mut().input_add_switched(net, rails, sets, now)
 }
 
+/// What an isolated pad holds.
+#[derive(Clone, Copy)]
+struct Latch {
+    /// The pad's control as it was isolated.
+    control: u16,
+    /// What the pad did to its pin.
+    drive: Drive,
+}
+
 /// A pad, with the net of its pin.
 #[derive(Clone, Copy)]
 pub(crate) struct Pad {
@@ -252,9 +320,16 @@ pub(crate) struct Pad {
     pub drivers: [DriverId; 4],
     /// What the pad reads the pin as, whether or not its input is enabled.
     pub reads: InputId,
-    /// Bits 7 to 0 of the pad's control register. The others are
-    /// reserved.
-    pub control: u8,
+    variant: &'static Variant,
+    /// The pad's control register, and what it is after reset.
+    control: u16,
+    reset: u16,
+    /// What the pad has instead while ISO of its control is set.
+    latch: Option<Latch>,
+    /// When the pad's input was last enabled.
+    input_since: Time,
+    /// The pad's input leaks: erratum RP2350-E9.
+    pub leaks: bool,
     /// The pad's register in IO_BANK0 or IO_QSPI.
     pub io: u32,
     /// The SIO's output level and output enable for the pin.
@@ -280,13 +355,13 @@ pub(crate) struct Pad {
 
 impl Pad {
     /// The pad of the pin `name`, on `net`, with the pins' `characteristics`,
-    /// and `control` as its control register, as after reset, pulling its pin
+    /// and `reset` as its control register, as after reset, pulling its pin
     /// as that says.
     pub fn new(
         sim: &mut sim::Builder,
         (name, net): (&str, NetId),
         characteristics: &Characteristics,
-        control: u8,
+        (variant, reset): (&'static Variant, u16),
         signal: Signal,
     ) -> Pad {
         let drivers = STRENGTHS
@@ -294,11 +369,16 @@ impl Pad {
         let reads = input_add_switched(sim, net, characteristics);
         let (out, oe, pio, pwm, spi, i2c) = (false, false, None, None, None, None);
         let io = IO_RESET;
-        let pad = Pad {
+        let mut pad = Pad {
             net,
             drivers,
             reads,
-            control,
+            variant,
+            control: reset,
+            reset,
+            latch: None,
+            input_since: Time::ZERO,
+            leaks: false,
             io,
             out,
             oe,
@@ -309,6 +389,9 @@ impl Pad {
             clock: None,
             signal,
         };
+        if reset & ISO != 0 {
+            pad.latch = Some(Latch { control: reset, drive: pad.drive(sim.nets()) });
+        }
         let (drive, now) = (pad.drive(sim.nets()), sim.now());
         sim.nets_mut().drive(pad.driver(), drive, now);
         pad
@@ -316,15 +399,61 @@ impl Pad {
 
     /// The driver of the strength that the control selects.
     fn driver(&self) -> DriverId {
-        self.drivers[usize::from(self.control >> DRIVE & 3)]
+        self.drivers[usize::from(self.arrived() >> DRIVE & 3)]
     }
 
-    /// Whether the model has what a control register's value asks for.
-    pub fn check(control: u8) -> Result<(), Refused> {
-        match control & (PUE | PDE) == PUE | PDE {
-            true => Err(Refused::Unmodelled("a pad's bus keeper mode, with both pulls enabled")),
-            false => Ok(()),
+    /// The pad's control register.
+    pub fn control(&self) -> u32 {
+        self.control.into()
+    }
+
+    /// The control as it reaches the pad: what the latch holds, if it is
+    /// isolated.
+    fn arrived(&self) -> u16 {
+        self.latch.map_or(self.control, |latch| latch.control)
+    }
+
+    /// Take the write of `value` to the control register at `time`, if the
+    /// model has what it asks for.
+    pub fn control_set(&mut self, value: u32, nets: &Nets, time: Time) -> Result<(), Refused> {
+        let control = value as u16 & self.variant.control;
+        if control & (PUE | PDE) == PUE | PDE {
+            return Err(Refused::Unmodelled("a pad's bus keeper mode, with both pulls enabled"));
         }
+        let enabled = self.input_enabled();
+        match (self.latch, control & ISO != 0) {
+            // "The control signals currently presented to that pad are latched"
+            // (section 9.7), which does not say of a write that changes them
+            // too which ones those are.
+            (None, true) if (control ^ self.control) & !ISO != 0 => {
+                let what = "a write that isolates a pad and changes the rest of its control";
+                return Err(Refused::Unmodelled(what));
+            }
+            (None, true) => {
+                self.latch = Some(Latch { control: self.control, drive: self.drive(nets) });
+            }
+            (Some(_), false) => self.latch = None,
+            _ => {}
+        }
+        self.control = control;
+        if !enabled && self.input_enabled() {
+            self.input_since = time;
+        }
+        Ok(())
+    }
+
+    /// Reset the control register, as RESETS does. "The ISO control bits are
+    /// not reset by the PADS register block reset", which "has no effect on
+    /// isolated pads" (section 9.7).
+    pub fn control_reset(&mut self) {
+        self.control = self.reset & !ISO | self.control & ISO;
+    }
+
+    /// The bits of the pad's register in IO_BANK0 or IO_QSPI that are not
+    /// reserved: IRQOVER, INOVER, OEOVER, OUTOVER and FUNCSEL.
+    pub fn io_bits(&self) -> u32 {
+        let Variant { outover, oeover, .. } = self.variant;
+        IRQOVER | INOVER | 3 << oeover | 3 << outover | FUNCSEL
     }
 
     /// Whether the model has what a value of the pad's register in
@@ -339,12 +468,16 @@ impl Pad {
             | (FUNCSEL_XIP, Signal::Xip(_))
             | (FUNCSEL_UART, Signal::UartTx(_) | Signal::UartRx(_)) => {}
             (FUNCSEL_CLOCK, _) if self.clock.is_some() => {
-                if matches!(self.clock, Some(ClockSignal::Out(..))) && io >> OUTOVER & 3 == 1 {
+                let inverted = io >> self.variant.outover & 3 == 1;
+                if matches!(self.clock, Some(ClockSignal::Out(..))) && inverted {
                     return Err(Refused::Unmodelled("an inverted clock output (OUTOVER)"));
                 }
             }
             (_, Signal::Xip(_)) => {
                 return Err(Refused::Unmodelled("a function that the pin does not have"));
+            }
+            (_, Signal::None) => {
+                return Err(Refused::Unmodelled("a function of a pin other than the SIO"));
             }
             (FUNCSEL_UART, _) => {
                 return Err(Refused::Unmodelled("a pin for a UART's hardware flow control"));
@@ -365,7 +498,7 @@ impl Pad {
         }
     }
 
-    /// What the pad does to its pin.
+    /// What the pad does to its pin: what the latch holds, if it is isolated.
     ///
     /// The selected function gives an output level and an output enable,
     /// either of which the register in IO_QSPI can invert or force. With
@@ -374,6 +507,9 @@ impl Pad {
     /// be enabled, to set the output signal level when the output driver
     /// is disabled" (section 2.19.4).
     pub fn drive(&self, nets: &Nets) -> Drive {
+        if let Some(latch) = self.latch {
+            return latch.drive;
+        }
         // Without a function the output is not enabled, as the pins have
         // only their pulls in reset (table 637). No level is known for it.
         let (out, oe) = match (self.io & FUNCSEL, self.signal) {
@@ -417,13 +553,13 @@ impl Pad {
             (FUNCSEL_CLOCK, _) => (None, self.follows_clock().is_some()),
             _ => (None, false),
         };
-        let oe = match self.io >> OEOVER & 3 {
+        let oe = match self.io >> self.variant.oeover & 3 {
             0 => oe,
             1 => !oe,
             2 => false,
             _ => true,
         };
-        let out = match self.io >> OUTOVER & 3 {
+        let out = match self.io >> self.variant.outover & 3 {
             0 => out,
             1 => out.map(|out| !out),
             2 => Some(false),
@@ -535,7 +671,7 @@ impl Pad {
 
     /// Whether the pad's input is enabled.
     pub fn input_enabled(&self) -> bool {
-        self.control & IE != 0
+        self.arrived() & IE != 0
     }
 
     /// Have the pin driven as the control says, at the time being processed,
@@ -571,11 +707,19 @@ impl Pad {
     /// The level the chip saw on the pin at `time`, which is not in the
     /// future, read by `by` as [`Pad::input`] reads it.
     pub fn input_at(&self, by: &'static str, time: Time, cx: &mut BusCx) -> Result<bool, Refused> {
-        if self.control & IE == 0 {
-            return Err(Refused::Unmodelled("a read of a pin whose pad has its input disabled"));
+        if !self.input_enabled() {
+            return match self.variant.disabled_is_low {
+                true => Ok(false),
+                false => {
+                    Err(Refused::Unmodelled("a read of a pin whose pad has its input disabled"))
+                }
+            };
         }
         match cx.nets.reading_at(self.reads, time) {
             Level::High => return Ok(true),
+            Level::Low if self.leaks && self.is_held_by_leakage(time, cx.nets) => {
+                cx.report(Finding::unknown_input(self.net, time, by));
+            }
             Level::Low => {}
             Level::Floating => {
                 if cx.nets.component_count(self.net) > 1 {
@@ -587,6 +731,30 @@ impl Pad {
             }
         }
         Ok(false)
+    }
+
+    /// Whether the pin, which would be low at `time`, stays between the
+    /// thresholds by the leakage of the pad's input.
+    ///
+    /// RP2350 datasheet, erratum RP2350-E9: the "leakage will hold the pad at
+    /// around 2.2 V", which "the pad pull-down" "isn't strong enough" against.
+    /// It starts between VIL and VIH, and so when the pin comes down from high,
+    /// and ends when the input is disabled. A pin that nothing is connected to
+    /// is left alone, as in [`Pad::input`].
+    fn is_held_by_leakage(&self, time: Time, nets: &Nets) -> bool {
+        if self.drive(nets) != Drive::PullDown
+            || nets.component_count(self.net) < 2
+            || !nets.forcing(self.net).is_empty()
+            || nets.is_held(self.net)
+            || nets.elements_on(self.net).next().is_some()
+        {
+            return false;
+        }
+        let was_low = |level| level == Level::Low;
+        !was_low(nets.reading_at(self.reads, self.input_since))
+            || nets
+                .reading_changes_in(self.reads, self.input_since..=time)
+                .any(|change| !was_low(change.to))
     }
 }
 

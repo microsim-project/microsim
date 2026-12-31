@@ -144,13 +144,13 @@ fn a_peripheral_without_a_model_stops_the_run_with_its_register() {
         register: Some(register.into()),
         offset,
     };
-    let read = with(asm!("lui a0, 0x40028\nlw a1, 4(a0)")).run(100);
-    assert_eq!(in_peripheral(read), ("IO_BANK0".into(), no_model("GPIO0_CTRL", 4)));
-    let write = with(asm!("lui a0, 0xd0000\nsw a1, 0x10(a0)")).run(100);
-    assert_eq!(in_peripheral(write), ("SIO".into(), no_model("GPIO_OUT", 0x10)));
+    let read = with(asm!("lui a0, 0x40070\nlw a1, 4(a0)")).run(100);
+    assert_eq!(in_peripheral(read), ("UART0".into(), no_model("UARTRSR", 4)));
+    let write = with(asm!("lui a0, 0xd0000\nsw a1, 0x54(a0)")).run(100);
+    assert_eq!(in_peripheral(write), ("SIO".into(), no_model("FIFO_WR", 0x54)));
     // At the alias for the atomic clear.
-    let clear = with(asm!("lui a0, 0x4002b\nsw a1, 4(a0)")).run(100);
-    assert_eq!(in_peripheral(clear), ("IO_BANK0".into(), no_model("GPIO0_CTRL", 0x3004)));
+    let clear = with(asm!("lui a0, 0x40073\nsw a1, 4(a0)")).run(100);
+    assert_eq!(in_peripheral(clear), ("UART0".into(), no_model("UARTRSR", 0x3004)));
 }
 
 /// Every peripheral of the description but those with a model, which are
@@ -170,7 +170,7 @@ fn no_peripheral_without_a_model_answers() {
         assert_eq!(stopped, (peripheral.name.clone(), expected));
         checked += 1;
     }
-    assert!(checked > 32, "{checked}");
+    assert!(checked > 30, "{checked}");
 }
 
 /// Section 2.2: "Unmapped address ranges raise a bus error when accessed."
@@ -633,14 +633,4 @@ fn the_core_runs_on_an_external_supply() {
     let mut mcu = Standalone { sim, id, rails };
     mcu.load(&elf_parse(asm!("j ."), EM_RISCV).unwrap()).unwrap();
     assert_eq!(mcu.run(1_000), Ok(Stop::Halted));
-}
-
-/// No GPIO has a model.
-#[test]
-fn only_the_pads_of_the_crystal_can_be_wired() {
-    let mut sim = Sim::new();
-    let rails = sim.rails_add("VCC", "GND");
-    let net = sim.net_add("LED");
-    let built = Mcu::builder("U1", config()).rails(rails).pad("GPIO25", net).build(&mut sim);
-    assert!(matches!(built, Err(BuildError::NoSuchPad(pad)) if pad.pads == ["XIN", "XOUT"]));
 }

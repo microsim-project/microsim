@@ -298,7 +298,21 @@ fn only_the_peripherals_with_a_model_are_checked() {
     let checked = chip.peripherals.iter().filter(|peripheral| peripheral.checked);
     let mut checked: Vec<_> = checked.map(|peripheral| &peripheral.name[..]).collect();
     checked.sort_unstable();
-    let modelled =
-        ["BOOTRAM", "CLOCKS", "PLL_SYS", "PLL_USB", "PSM", "RESETS", "ROSC", "TICKS", "XOSC"];
+    let modelled = [
+        "BOOTRAM",
+        "CLOCKS",
+        "IO_BANK0",
+        "IO_QSPI",
+        "PADS_BANK0",
+        "PADS_QSPI",
+        "PLL_SYS",
+        "PLL_USB",
+        "PSM",
+        "RESETS",
+        "ROSC",
+        "SIO",
+        "TICKS",
+        "XOSC",
+    ];
     assert_eq!(checked, modelled);
 }

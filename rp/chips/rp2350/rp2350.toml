@@ -116,22 +116,26 @@ kind = "io_bank0"
 base = 0x4002_8000
 size = 0x1000
 interrupts = { IO_IRQ_BANK0 = 21, IO_IRQ_BANK0_NS = 22 }
+checked = true
 
 [peripheral.IO_QSPI]
 kind = "io_qspi"
 base = 0x4003_0000
 size = 0x1000
 interrupts = { IO_IRQ_QSPI = 23, IO_IRQ_QSPI_NS = 24 }
+checked = true
 
 [peripheral.PADS_BANK0]
 kind = "pads_bank0"
 base = 0x4003_8000
 size = 0x1000
+checked = true
 
 [peripheral.PADS_QSPI]
 kind = "pads_qspi"
 base = 0x4004_0000
 size = 0x1000
+checked = true
 
 [peripheral.XOSC]
 kind = "xosc"
@@ -349,6 +353,7 @@ kind = "sio"
 base = 0xD000_0000
 size = 0x1000
 interrupts = { IRQ_FIFO = 25, IRQ_BELL = 26, IRQ_FIFO_NS = 27, IRQ_BELL_NS = 28, IRQ_MTIMECMP = 29 }
+checked = true
 
 # Only the Cortex-M33s reach it (section 2.2.7), and it ends with its
 # registers.
@@ -576,20 +581,22 @@ checked = true
 
 # Table 1683: the pulls of the digital pins. It gives no typical value.
 #
-# Not checked, as this format has one range for every supply and the table has
-# three. At 2.5 V the pull-up is 42 to 123 kohm and the pull-down 49 to 180
+# This format has one range for every supply, and the table has three. These are
+# at 3.3 V. At 2.5 V the pull-up is 42 to 123 kohm and the pull-down 49 to 180
 # kohm, and at 1.8 V they are 32 to 106 kohm and 35 to 189 kohm.
 [parameter.RPU]
 type = "resistance"
 minimum = "32 kohm"
 maximum = "86 kohm"
 conditions = "IOVDD = 3.3 V"
+checked = true
 
 [parameter.RPD]
 type = "resistance"
 minimum = "36 kohm"
 maximum = "113 kohm"
 conditions = "IOVDD = 3.3 V"
+checked = true
 
 # The supplies. Table 1688 gives the ranges, and sections 6.1.1 to 6.1.7 say
 # what each is for. IOVDD and QSPI_IOVDD have two typical voltages, 1.8 V and

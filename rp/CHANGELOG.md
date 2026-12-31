@@ -57,9 +57,12 @@ What changes for users of `microsim-rp`.
   write-once bits and locks, the resets, the power-on state machine, the clock
   generators, the crystal, ring and low-power oscillators, the PLLs and the tick
   generators. Firmware brings the chip to 150 MHz from a crystal at XIN and
-  XOUT. `rp2350::Config::revision` chooses between A2, A3 and A4. No other
-  peripheral has a model yet, and touching one is a fault that names the
-  register.
+  XOUT. `rp2350::Config::revision` chooses between A2, A3 and A4. The GPIOs of
+  both packages and the QSPI bank's pins have the SIO as their function, with
+  the pads' isolation latches and the pins' interrupts. On an A2, an input that
+  only its pad's pull-down is to bring back to low is a finding, by erratum
+  RP2350-E9. No other peripheral has a model yet, and touching one is a fault
+  that names the register.
 - RP2040: a peripheral that RESETS puts into reset stops at once. Before, its
   interrupt could stay requested, the UART sent the rest of its character, and
   after a short reset the first transfer of a UART, an SPI or an I2C could come

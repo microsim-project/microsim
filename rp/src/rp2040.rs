@@ -78,7 +78,7 @@ use microsim_core::peripheral::task::Async;
 pub use microsim_core::sim::Stop;
 use microsim_core::sim::net::{Electrical, NetId};
 use microsim_core::sim::{self, Measured};
-use microsim_desc::{Chip, Core, Error, PadDrivers, Revision, Thresholds, param_set};
+use microsim_desc::{Chip, Core, Error, Revision, param_set};
 
 use crate::adc::{self, Adc};
 use crate::bus::{Block, Bus, Modelled, Names, Unmodelled, check};
@@ -89,9 +89,7 @@ use crate::dma::{self, Dma};
 use crate::dreq::Dreq;
 use crate::fixed::{self, FIXED};
 use crate::i2c::{self, I2c};
-use crate::io_bank0::{self, IoBank0};
-use crate::io_qspi::{self, IoQspi};
-use crate::pad::{self, Characteristics};
+use crate::io_bank::IoBank;
 use crate::pads_bank0::{self, PadsBank0};
 use crate::pads_qspi::{self, PadsQspi};
 use crate::pio::{self, Pio};
@@ -114,7 +112,7 @@ use crate::watchdog::{self, Watchdog};
 use crate::xip::Xip;
 use crate::xip_ctrl::{self, XipCtrl};
 use crate::xosc::{self, Xosc};
-use crate::{BLOCK, Common, Outputs, Shared, reset, voltage_select};
+use crate::{BLOCK, Common, Outputs, Shared, io_bank0, io_qspi, pad, reset, voltage_select};
 
 /// The electrical characteristics of the model's drivers on nets inside the
 /// chip.
@@ -201,7 +199,15 @@ pub fn device() -> &'static Chip {
 pub const PINS: [&str; 6] = pad::QSPI;
 
 /// The pins of the user bank, GPIO0 to GPIO29.
-pub const GPIOS: [&str; 30] = pad::GPIOS;
+pub const GPIOS: [&str; 30] = {
+    let mut gpios = [""; 30];
+    let mut gpio = 0;
+    while gpio < gpios.len() {
+        gpios[gpio] = pad::GPIOS[gpio];
+        gpio += 1;
+    }
+    gpios
+};
 
 /// The external reset (datasheet section 2.12.5).
 pub const RUN: &str = "RUN";
@@ -340,40 +346,6 @@ impl Config {
 fn pulled() -> Vec<String> {
     let fixed = FIXED.map(|pin| pin.name);
     PINS.into_iter().chain(GPIOS).chain([RUN]).chain(fixed).map(Into::into).collect()
-}
-
-/// The characteristics of the digital pins of the chip being built, which
-/// `chip` describes, with the chip's `params`.
-fn characteristics(
-    chip: &Chip,
-    params: &Params,
-    sim: &sim::Builder,
-) -> Result<Characteristics, String> {
-    if chip.thresholds.is_empty() {
-        return Err("its description gives no input thresholds".into());
-    }
-    if let Some(given) = chip.thresholds.iter().find(|given| !given.checked) {
-        return Err(format!("its thresholds from {} V are not checked", given.vcc));
-    }
-    let component = sim.component();
-    let outputs = chip.checked_outputs()?;
-    let pad_drivers = PadDrivers::new(
-        ["RPU", "RPD"],
-        &pulled(),
-        &outputs,
-        &chip.parameters,
-        params,
-        sim,
-        component,
-    )?;
-    let xin_thresholds = crate::xin_thresholds(chip)?;
-    let low = chip.alternative_thresholds.get("VOLTAGE_SELECT");
-    let Some(low) = low.filter(|low| low.iter().all(|given| given.checked)) else {
-        return Err("its description needs checked thresholds of VOLTAGE_SELECT".into());
-    };
-    let low_thresholds = low.iter().map(Thresholds::by_supply).collect();
-    let thresholds = chip.thresholds.iter().map(Thresholds::by_supply).collect();
-    Ok(Characteristics { thresholds, low_thresholds, xin_thresholds, pad_drivers })
 }
 
 fn error<T>(why: impl Into<String>) -> Result<T, BuildError> {
@@ -566,17 +538,30 @@ fn io_bank0_add(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
     let [interrupt] = rules.interrupts[..] else {
         panic!("the description of IO_BANK0 has one interrupt")
     };
-    let block = IoBank0::new([interrupt, CORE_1_LINES + interrupt]);
+    let block = IoBank::new(&io_bank0::RP2040, [1 << interrupt, 1 << (CORE_1_LINES + interrupt)]);
     let bank = Bus { block, names: rules.names, reset: rules.reset };
     let bank = Async::new(bank, move |cx| io_bank0::follow(cx, tx, rx, b)).between_edges();
     cx.builder.peripheral(name, range.0, range.1, bank);
+}
+
+/// Add IO_QSPI, whose interrupt has no model.
+fn io_qspi_add(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
+    let block = IoBank::new(&io_qspi::RP2040, [0; 2]);
+    let bank = Bus { block, names: rules.names, reset: rules.reset };
+    cx.builder.peripheral(name, range.0, range.1, bank);
+}
+
+fn pads_bank0_add(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
+    let pads = Bus { block: PadsBank0::RP2040, names: rules.names, reset: rules.reset };
+    cx.builder.peripheral(name, range.0, range.1, pads);
 }
 
 /// Add the SIO, with the interrupts of its FIFOs for each core.
 fn sio_add(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
     let interrupts =
         rules.interrupts[..].try_into().expect("the SIO's description has two interrupts");
-    let sio = Bus { block: Sio::new(interrupts), names: rules.names, reset: rules.reset };
+    let sio =
+        Bus { block: Sio::new(&sio::RP2040, interrupts), names: rules.names, reset: rules.reset };
     cx.builder.peripheral(name, range.0, range.1, sio);
 }
 
@@ -675,17 +660,17 @@ fn model(kind: &str) -> Option<Model> {
         "busctrl" => model(busctrl::REGISTERS, add::<Busctrl>),
         "clocks" => model(clocks::variant::RP2040.registers, clocks_add),
         "dma" => model(dma::REGISTERS, dma_add),
-        "io_bank0" => model(io_bank0::REGISTERS, io_bank0_add),
-        "io_qspi" => model(io_qspi::REGISTERS, add::<IoQspi>),
-        "pads_bank0" => model(pads_bank0::REGISTERS, add::<PadsBank0>),
-        "pads_qspi" => model(pads_qspi::REGISTERS, pads_qspi_add),
+        "io_bank0" => model(io_bank0::RP2040_REGISTERS, io_bank0_add),
+        "io_qspi" => model(io_qspi::RP2040_REGISTERS, io_qspi_add),
+        "pads_bank0" => model(pads_bank0::RP2040_REGISTERS, pads_bank0_add),
+        "pads_qspi" => model(pads_qspi::RP2040_REGISTERS, pads_qspi_add),
         "pio" => model(pio::REGISTERS, pio_add),
         "pll" => model(pll::REGISTERS, pll_add),
         "pwm" => model(pwm::REGISTERS, pwm_add),
         "psm" => model(psm::RP2040.registers, psm_add),
         "resets" => model(resets::RP2040_REGISTERS, resets_add),
         "rosc" => model(rosc::RP2040.registers, rosc_add),
-        "sio" => model(sio::REGISTERS, sio_add),
+        "sio" => model(sio::RP2040_REGISTERS, sio_add),
         "spi" => model(spi::REGISTERS, spi_add),
         "i2c" => model(i2c::REGISTERS, i2c_add),
         "xosc" => model(xosc::REGISTERS, xosc_add),
@@ -741,7 +726,11 @@ impl Describe for Config {
             ));
         }
         let chip_version = self.chip_version().or_else(error)?;
-        let characteristics = characteristics(chip, &self.params, sim).or_else(error)?;
+        let characteristics =
+            crate::characteristics(chip, &self.params, &pulled(), sim).or_else(error)?;
+        if characteristics.low_thresholds.is_empty() {
+            return error("its description needs checked thresholds of VOLTAGE_SELECT");
+        }
         let config = microsim_arm::Config {
             multiply_cycles: core.multiply_cycles,
             io_port: core.io_port,

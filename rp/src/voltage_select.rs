@@ -25,9 +25,14 @@ use microsim_core::units::Voltage;
 use microsim_core::{Finding, FindingKind, PeripheralFault, sim};
 
 use crate::Shared;
+use crate::bus::Modelled;
 
 /// VOLTAGE_SELECT in each bank's registers (tables 344 and 349).
 pub(crate) const VOLTAGE_SELECT: u32 = 0x000;
+
+/// The register, as the models of the banks have it.
+pub(crate) const REGISTER: Modelled =
+    Modelled { name: "VOLTAGE_SELECT", offset: VOLTAGE_SELECT, reset: Some(0) };
 
 /// The highest IOVDD that the setting for 1.8 V is for. The datasheet has only
 /// "a nominal 1.8 V". Its minimum of 1.62 V (table 655) is 10 % below that,
@@ -70,6 +75,11 @@ impl Settings {
         let over = sim.nets_mut().crossing_add(rails.vcc, rails.gnd, above, now);
         Settings { bank0: false, qspi: false, debug, iovdd: rails.vcc, over }
     }
+}
+
+/// Whether the chip has a model of its VOLTAGE_SELECTs.
+pub(crate) fn is_modelled(cx: &BusCx) -> bool {
+    cx.shared::<Shared>().voltage_select.is_some()
 }
 
 /// Read a bank's VOLTAGE_SELECT.

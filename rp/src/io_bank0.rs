@@ -1,8 +1,8 @@
-//! The function select and overrides of the user bank's pins: RP2040
-//! datasheet section 2.19.6.1.
+//! IO_BANK0, the user bank's pins: the registers of the RP2040's (datasheet
+//! section 2.19.6.1) and of the RP2350's (section 9.11.1 of its datasheet), and
+//! what passes between the RP2040's pins and its peripherals.
 //!
-//! The registers are those of the pads the peripherals share, see
-//! [`crate::pad`]. A write changes what the pin is driven to at once.
+//! The registers are in [`crate::io_bank`].
 //!
 //! An `async` function, [`follow`], passes the signals between the pins
 //! and the UARTs: a pin that is a UART's transmit data follows the UART's
@@ -16,31 +16,15 @@
 //! input is the logical OR of the pins with its B as their function, whose pads
 //! have their input enabled. With none, nothing drives it. A clock on one such
 //! pin goes to the B input whole too.
-//!
-//! The pins' interrupts are modelled (section 2.19.3): a pin's levels as they
-//! are, and its edges, which INTR holds until they are cleared. Each processor
-//! has enables, forces and a status of its own. The edges are those the pin's
-//! net has had since IO_BANK0 came out of reset, whether an interrupt is
-//! enabled or not. A pin that is neither high nor low counts as low.
-//!
-//! The status registers and the wake from dormant mode have no model.
-// TODO: check on hardware how long after a change of a pin the interrupt
-// is requested. The model has the level of the cycle the change falls
-// into, and requests the interrupt from the next, without the delay of
-// the synchroniser inputs have on the chip.
-// TODO: a pad whose input is disabled has its pin's edges all the same.
-// Reading them, or enabling an interrupt of the pin, is a fault while the
-// input is disabled, but not once it is enabled again.
-
-use std::ops::Bound;
 
 use microsim_core::peripheral::BusCx;
 use microsim_core::peripheral::task::{Cx, Wait};
+use microsim_core::sim::first;
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId, Wave};
-use microsim_core::sim::{Time, first};
 
-use crate::bus::{Block, Bus, Modelled, Refused};
-use crate::pad::{GPIOS, IO_BITS, IO_RESET, Pad};
+use crate::bus::{Bus, Modelled};
+use crate::io_bank::{FIRST_CTRL, Interrupts, IoBank, Variant};
+use crate::pad::{GPIOS, IO_RESET, Pad};
 use crate::{Shared, pwm};
 
 /// What reads the PWM's B inputs, for the findings of the pins.
@@ -54,10 +38,6 @@ const B_INPUTS: [&str; 8] = [
     "PWM6's B input",
     "PWM7's B input",
 ];
-
-/// GPIO0's control register. The others follow, eight bytes apart (table
-/// 284).
-const GPIO0_CTRL: u32 = 0x004;
 
 const NAMES: [&str; GPIOS.len()] = [
     "GPIO0_CTRL",
@@ -90,18 +70,63 @@ const NAMES: [&str; GPIOS.len()] = [
     "GPIO27_CTRL",
     "GPIO28_CTRL",
     "GPIO29_CTRL",
+    "GPIO30_CTRL",
+    "GPIO31_CTRL",
+    "GPIO32_CTRL",
+    "GPIO33_CTRL",
+    "GPIO34_CTRL",
+    "GPIO35_CTRL",
+    "GPIO36_CTRL",
+    "GPIO37_CTRL",
+    "GPIO38_CTRL",
+    "GPIO39_CTRL",
+    "GPIO40_CTRL",
+    "GPIO41_CTRL",
+    "GPIO42_CTRL",
+    "GPIO43_CTRL",
+    "GPIO44_CTRL",
+    "GPIO45_CTRL",
+    "GPIO46_CTRL",
+    "GPIO47_CTRL",
 ];
 
-/// INTR0, the raw interrupts of GPIO0 to GPIO7. INTR1 to INTR3 follow for
-/// the other pins, and then four registers each with processor 0's
-/// enables, its forces and its status, and then processor 1's (table 284).
-const INTR0: u32 = 0x0F0;
-const PROC0_INTE0: u32 = 0x100;
-const PROC0_INTF0: u32 = 0x110;
-const PROC1_INTE0: u32 = 0x130;
-const PROC1_INTS3: u32 = 0x15C;
+/// What sees the pins, for the findings of their interrupts.
+const BY: &str = "IO_BANK0's interrupts";
 
-const INTERRUPTS: [&str; 28] = [
+/// Table 284.
+pub(crate) static RP2040: Variant = Variant {
+    bank: |shared| (&shared.bank0, shared.bank0_released),
+    pad: |shared, pin| &mut shared.bank0[pin],
+    first_ctrl: FIRST_CTRL,
+    pads: 30,
+    interrupts: Some(Interrupts {
+        by: BY,
+        intr: 0x0F0,
+        pins: 30,
+        first_pin: 0,
+        processors: 2,
+        summary: None,
+    }),
+};
+
+/// RP2350 datasheet, table 681.
+pub(crate) static RP2350: Variant = Variant {
+    bank: |shared| (&shared.bank0, shared.bank0_released),
+    pad: |shared, pin| &mut shared.bank0[pin],
+    first_ctrl: FIRST_CTRL,
+    pads: 48,
+    interrupts: Some(Interrupts {
+        by: BY,
+        intr: 0x230,
+        pins: 48,
+        first_pin: 0,
+        processors: 1,
+        summary: Some(0x200),
+    }),
+};
+
+/// The names of the interrupt registers with a model, from INTR0 on.
+const RP2040_INTERRUPTS: [&str; 28] = [
     "INTR0",
     "INTR1",
     "INTR2",
@@ -131,176 +156,87 @@ const INTERRUPTS: [&str; 28] = [
     "PROC1_INTS2",
     "PROC1_INTS3",
 ];
+const RP2350_INTERRUPTS: [&str; 24] = [
+    "INTR0",
+    "INTR1",
+    "INTR2",
+    "INTR3",
+    "INTR4",
+    "INTR5",
+    "PROC0_INTE0",
+    "PROC0_INTE1",
+    "PROC0_INTE2",
+    "PROC0_INTE3",
+    "PROC0_INTE4",
+    "PROC0_INTE5",
+    "PROC0_INTF0",
+    "PROC0_INTF1",
+    "PROC0_INTF2",
+    "PROC0_INTF3",
+    "PROC0_INTF4",
+    "PROC0_INTF5",
+    "PROC0_INTS0",
+    "PROC0_INTS1",
+    "PROC0_INTS2",
+    "PROC0_INTS3",
+    "PROC0_INTS4",
+    "PROC0_INTS5",
+];
+const RP2350_SUMMARY: [&str; 4] = [
+    "IRQSUMMARY_PROC0_SECURE0",
+    "IRQSUMMARY_PROC0_SECURE1",
+    "IRQSUMMARY_PROC0_NONSECURE0",
+    "IRQSUMMARY_PROC0_NONSECURE1",
+];
 
-/// A pin's four bits in each of those registers (table 287), which the
-/// registers have for eight pins each, from the lowest bits on.
-const LEVEL_LOW: u32 = 1 << 0;
-const LEVEL_HIGH: u32 = 1 << 1;
-const EDGE_LOW: u32 = 1 << 2;
-const EDGE_HIGH: u32 = 1 << 3;
-const BOTH_EDGES: u32 = EDGE_LOW | EDGE_HIGH;
-/// The edges of eight pins.
-const EDGES: u32 = 0xCCCC_CCCC;
-/// The bits each of the four registers has: the last is for GPIO24 to
-/// GPIO29 (table 290).
-const BITS: [u32; 4] = [!0, !0, !0, 0x00FF_FFFF];
-
-/// The registers the model implements. The others are faults.
-pub(crate) const REGISTERS: &[Modelled] = &{
-    let mut registers =
-        [Modelled { name: "", offset: 0, reset: None }; NAMES.len() + INTERRUPTS.len()];
-    let mut pad = 0;
-    while pad < NAMES.len() {
-        let offset = GPIO0_CTRL + 8 * pad as u32;
-        registers[pad] = Modelled { name: NAMES[pad], offset, reset: Some(IO_RESET) };
-        pad += 1;
-    }
-    let mut register = 0;
-    while register < INTERRUPTS.len() {
-        // The raw interrupts and the status have the pins' levels.
-        let reset = if matches!(register, 0..4 | 12..16 | 24..) { None } else { Some(0) };
-        let offset = INTR0 + 4 * register as u32;
-        registers[NAMES.len() + register] = Modelled { name: INTERRUPTS[register], offset, reset };
-        register += 1;
-    }
+/// The registers of the RP2040's that the model implements. The others are
+/// faults.
+pub(crate) const RP2040_REGISTERS: &[Modelled] = &{
+    let mut registers = [Modelled { name: "", offset: 0, reset: None }; 30 + 28];
+    controls(&mut registers, 30);
+    interrupts(&mut registers, 30, (&RP2040_INTERRUPTS, 4), 0x0F0);
     registers
 };
 
-/// The interrupts of the pins for one processor.
-#[derive(Clone, Copy, Default)]
-struct Processor {
-    /// Its enables and forces.
-    inte: [u32; 4],
-    intf: [u32; 4],
-    /// Its status when the pins were last looked at, and what of it was
-    /// raised at the cycle `raised_at`.
-    ints: [u32; 4],
-    fresh: [u32; 4],
-    raised_at: u64,
-}
+/// Those of the RP2350's.
+pub(crate) const RP2350_REGISTERS: &[Modelled] = &{
+    let mut registers = [Modelled { name: "", offset: 0, reset: None }; 48 + 24 + 4];
+    controls(&mut registers, 48);
+    interrupts(&mut registers, 48, (&RP2350_INTERRUPTS, 6), 0x230);
+    interrupts(&mut registers, 48 + 24, (&RP2350_SUMMARY, 4), 0x200);
+    registers
+};
 
-impl Processor {
-    /// Work the status out anew from the `raw` interrupts, at `cycle`.
-    fn update(&mut self, raw: [u32; 4], cycle: u64) {
-        for (register, raw) in raw.into_iter().enumerate() {
-            let ints = raw & self.inte[register] | self.intf[register];
-            let new = ints & !self.ints[register];
-            if new != 0 && self.raised_at != cycle {
-                (self.fresh, self.raised_at) = ([0; 4], cycle);
-            }
-            self.fresh[register] |= new;
-            self.ints[register] = ints;
-        }
-    }
-
-    /// Whether the interrupt is requested at the clock edge `cycle`. One raised
-    /// at an edge is requested from the next.
-    ///
-    /// "All interrupts are ORed together per-bank per-destination"
-    /// (section 2.19.3).
-    fn is_requested(&self, cycle: u64) -> bool {
-        let fresh = if self.raised_at == cycle { self.fresh } else { [0; 4] };
-        (0..4).any(|register| self.ints[register] & !fresh[register] != 0)
+/// Put the control registers of the first `pins` pins into `registers`.
+const fn controls(registers: &mut [Modelled], pins: usize) {
+    let mut pin = 0;
+    while pin < pins {
+        let offset = FIRST_CTRL + 8 * pin as u32;
+        registers[pin] = Modelled { name: NAMES[pin], offset, reset: Some(IO_RESET) };
+        pin += 1;
     }
 }
 
-#[derive(Clone)]
-pub(crate) struct IoBank0 {
-    /// The numbers of its interrupt for processors 0 and 1, among the chip's
-    /// lines.
-    interrupts: [u32; 2],
-    /// The time up to which the pins' changes are in `levels` and
-    /// `edges`, if any are since IO_BANK0 came out of reset.
-    synced: Option<Time>,
-    /// Whether each pin was high then, one bit each.
-    levels: u32,
-    /// The edges that INTR0 to INTR3 hold.
-    edges: [u32; 4],
-    processors: [Processor; 2],
-    /// What a pin met that has no model.
-    failed: Option<&'static str>,
+/// Put the interrupt registers `names`, of which there are `each` of a kind,
+/// from the offset `first` on, into `registers` from the place `at` on.
+const fn interrupts(
+    registers: &mut [Modelled],
+    at: usize,
+    (names, each): (&[&'static str], usize),
+    first: u32,
+) {
+    let mut register = 0;
+    while register < names.len() {
+        let offset = first + 4 * register as u32;
+        // The enables and the forces are clear after reset. The others have the
+        // pins' levels.
+        let reset = if matches!(register / each % 3, 1 | 2) { Some(0) } else { None };
+        registers[at + register] = Modelled { name: names[register], offset, reset };
+        register += 1;
+    }
 }
 
-impl IoBank0 {
-    pub(crate) fn new(interrupts: [u32; 2]) -> IoBank0 {
-        IoBank0 {
-            interrupts,
-            synced: None,
-            levels: 0,
-            edges: [0; 4],
-            processors: Default::default(),
-            failed: None,
-        }
-    }
-
-    /// Take in what the pins have done up to this cycle.
-    ///
-    /// The edges come from the history of what the pads read, so that no pin
-    /// has to be watched for them. If RESETS has had IO_BANK0 in reset
-    /// since the pins were last looked at, they count from its release.
-    fn sync(&mut self, cx: &BusCx) {
-        let (now, shared) = (cx.time(), cx.shared::<Shared>());
-        let from = match self.synced {
-            Some(synced) if synced >= shared.bank0_released => synced,
-            _ => {
-                self.reset();
-                let released = shared.bank0_released;
-                let high = |pad: &Pad| cx.nets.reading_at(pad.reads, released) == Level::High;
-                let pins = shared.bank0.iter().enumerate();
-                self.levels =
-                    pins.fold(0, |levels, (pin, pad)| levels | u32::from(high(pad)) << pin);
-                shared.bank0_released
-            }
-        };
-        for (pin, pad) in shared.bank0.iter().enumerate() {
-            // A pin can change at `from` after it was looked at then. A change
-            // that was seen is to the level that is known.
-            let unseen = (Bound::Included(from), Bound::Included(now));
-            for change in cx.nets.reading_changes_in(pad.reads, unseen) {
-                // A clock has many edges, of which INTR holds one of each kind.
-                if self.edges[pin / 8] >> (4 * (pin % 8)) & BOTH_EDGES == BOTH_EDGES {
-                    let high = cx.nets.reading_at(pad.reads, now) == Level::High;
-                    self.levels = self.levels & !(1 << pin) | u32::from(high) << pin;
-                    break;
-                }
-                let high = change.to == Level::High;
-                if high != (self.levels >> pin & 1 != 0) {
-                    self.levels ^= 1 << pin;
-                    let edge = if high { EDGE_HIGH } else { EDGE_LOW };
-                    self.edges[pin / 8] |= edge << (4 * (pin % 8));
-                }
-            }
-        }
-        self.synced = Some(now);
-    }
-
-    /// The raw interrupts of the eight pins of INTR0 to INTR3: the edges
-    /// that are held, and the levels as they are.
-    ///
-    /// "The level interrupts are not latched", and "The edge interrupts
-    /// are stored in the INTR register" (section 2.19.3).
-    fn raw(&self, register: usize) -> u32 {
-        let levels = (0..8).fold(0, |levels, pin| {
-            let high = self.levels >> (8 * register + pin) & 1 != 0;
-            levels | (if high { LEVEL_HIGH } else { LEVEL_LOW }) << (4 * pin)
-        });
-        (self.edges[register] | levels) & BITS[register]
-    }
-
-    /// Work the processors' status out anew, at `cycle`.
-    fn update(&mut self, cycle: u64) {
-        let raw = [0, 1, 2, 3].map(|register| self.raw(register));
-        for processor in &mut self.processors {
-            processor.update(raw, cycle);
-        }
-    }
-
-    /// The interrupts that either processor has enabled.
-    fn inte(&self) -> [u32; 4] {
-        let [first, second] = &self.processors;
-        std::array::from_fn(|register| first.inte[register] | second.inte[register])
-    }
-
+impl IoBank {
     /// Have the pins, the UARTs' receive data, which `rx` drive, and the
     /// PWM's B inputs, which `b` drive, as the function selects say, and
     /// the interrupts as the pins are. Returns the nets to follow: the pins
@@ -314,20 +250,10 @@ impl IoBank0 {
     /// of a peripheral's output. The others are driven as they are to be:
     /// whatever changes a pad's registers or the SIO's levels settles the pad.
     fn route(&mut self, rx: [DriverId; 2], b: [DriverId; 8], cx: &mut BusCx) -> [Vec<NetId>; 2] {
-        // While no pin has an interrupt enabled, the edges can wait in the
-        // nets' history until a register is accessed.
-        let released = cx.shared::<Shared>().bank0_released;
-        let in_reset_since = self.synced.is_none_or(|synced| synced < released);
-        if in_reset_since || self.inte() != [0; 4] {
-            self.sync(cx);
-            self.update(cx.cycle);
-        }
-        let inte = self.inte();
-        let enabled = |pin: usize| inte[pin / 8] >> (4 * (pin % 8)) & 0xF != 0;
+        let enabled = self.refresh(cx);
         let pads = cx.shared::<Shared>().bank0.iter().enumerate();
-        let mut pins = pads.fold(0_u32, |pins, (pin, pad)| {
-            pins | u32::from(pad.has_inner_signal() || enabled(pin)) << pin
-        });
+        let mut pins =
+            pads.fold(enabled, |pins, (pin, pad)| pins | u64::from(pad.has_inner_signal()) << pin);
         let (mut levels, mut b_drives) = ([None; 2], [Drive::HighZ; 8]);
         let (mut inputs, mut clocks) = (Vec::new(), Vec::new());
         while pins != 0 {
@@ -362,19 +288,15 @@ impl IoBank0 {
                     (_, drive) => drive,
                 };
             }
-            if enabled(pin) {
+            if enabled >> pin & 1 != 0 {
                 inputs.push(pad.net);
-                // A pin that floats with something connected to it is a
-                // finding.
-                if pad.input("IO_BANK0's interrupts", cx).is_err() {
-                    self.failed = Some("an interrupt of a pad with its input disabled");
-                }
+                self.look(&pad, cx);
             }
             let Some(uart) = pad.receives_for() else { continue };
             inputs.push(pad.net);
             let by = ["UART0's receive data", "UART1's receive data"][uart];
             let level = pad.input(by, cx).unwrap_or_else(|_| {
-                self.failed = Some("a UART's receive data from a pad with its input disabled");
+                self.fail("a UART's receive data from a pad with its input disabled");
                 false
             });
             levels[uart] = Some(levels[uart].unwrap_or(false) | level);
@@ -420,7 +342,7 @@ fn b_input(pad: &Pad, slice: usize, cx: &mut BusCx) -> (Drive, bool) {
 /// UART on a `clk_peri` of its own change between the edges of the system
 /// clock.
 pub(crate) async fn follow(
-    cx: Cx<Bus<IoBank0>>,
+    cx: Cx<Bus<IoBank>>,
     tx: [NetId; 2],
     rx: [DriverId; 2],
     b: [DriverId; 8],
@@ -441,112 +363,6 @@ pub(crate) async fn follow(
         }
         waits.iter_mut().for_each(Wait::renew);
         first(&mut waits).await;
-    }
-}
-
-/// The place of the pad whose control register is at `offset`.
-fn pad(offset: u32) -> Result<usize, Refused> {
-    let from_first = offset.checked_sub(GPIO0_CTRL).ok_or(Refused::NoModel)?;
-    match (from_first % 8, (from_first / 8) as usize) {
-        (0, pad) if pad < NAMES.len() => Ok(pad),
-        _ => Err(Refused::NoModel),
-    }
-}
-
-/// The processor whose enables, forces or status the interrupt register at
-/// `offset` has, and the first register of the kind, as processor 0's. The raw
-/// interrupts are of neither.
-fn processor(offset: u32) -> (usize, u32) {
-    let first = offset & !0xC;
-    match first.checked_sub(PROC1_INTE0) {
-        Some(from_first) => (1, PROC0_INTE0 + from_first),
-        None => (0, first),
-    }
-}
-
-impl Block for IoBank0 {
-    fn read(&mut self, offset: u32, cx: &mut BusCx) -> Result<u32, Refused> {
-        if let Some(what) = self.failed {
-            return Err(Refused::Unmodelled(what));
-        }
-        if !(INTR0..=PROC1_INTS3).contains(&offset) {
-            return Ok(cx.shared::<Shared>().bank0[pad(offset)?].io);
-        }
-        self.sync(cx);
-        self.update(cx.cycle);
-        let register = (offset as usize / 4) % 4;
-        let (processor, kind) = processor(offset);
-        let own = &self.processors[processor];
-        match kind {
-            INTR0 => {
-                let pads = cx.shared::<Shared>().bank0.iter().skip(8 * register).take(8);
-                if pads.into_iter().any(|pad| !pad.input_enabled()) {
-                    let disabled = "a read of INTR for a pad with its input disabled";
-                    return Err(Refused::Unmodelled(disabled));
-                }
-                Ok(self.raw(register))
-            }
-            PROC0_INTE0 => Ok(own.inte[register]),
-            PROC0_INTF0 => Ok(own.intf[register]),
-            // "Interrupt status after masking & forcing" (table 299).
-            _ => Ok(own.ints[register]),
-        }
-    }
-
-    fn write(&mut self, offset: u32, value: u32, cx: &mut BusCx) -> Result<(), Refused> {
-        if let Some(what) = self.failed {
-            return Err(Refused::Unmodelled(what));
-        }
-        if (INTR0..=PROC1_INTS3).contains(&offset) {
-            self.sync(cx);
-            let register = (offset as usize / 4) % 4;
-            let (processor, kind) = processor(offset);
-            let own = &mut self.processors[processor];
-            match kind {
-                // The edges are cleared by a write of 1, and the levels
-                // are read-only (table 287).
-                INTR0 => self.edges[register] &= !(value & EDGES),
-                PROC0_INTE0 => own.inte[register] = value & BITS[register],
-                PROC0_INTF0 => own.intf[register] = value & BITS[register],
-                // Read-only in table 299, which does not say what a write
-                // does.
-                _ => return Err(Refused::Unmodelled("a write to a read-only register")),
-            }
-            self.update(cx.cycle);
-            return Ok(());
-        }
-        let pad = pad(offset)?;
-        let io = value & IO_BITS;
-        let shared = cx.shared::<Shared>();
-        shared.bank0[pad].io_check(io)?;
-        if let Some(index) = (Pad { io, ..shared.bank0[pad] }).clock_output() {
-            shared.clocks.output(index, cx.time(), 0).map_err(Refused::Unmodelled)?;
-        }
-        let pad = &mut cx.shared_mut::<Shared>().bank0[pad];
-        pad.io = io;
-        let pad = *pad;
-        pad.settle(cx);
-        Ok(())
-    }
-
-    /// The pads are the chip's, which resets them. See [`Shared::hold`].
-    fn clears(&self, offset: u32) -> u32 {
-        // INTR0 to INTR3.
-        match offset {
-            INTR0..PROC0_INTE0 => !0,
-            _ => 0,
-        }
-    }
-
-    fn reset(&mut self) {
-        *self = IoBank0::new(self.interrupts);
-    }
-
-    fn interrupts(&self, cycle: u64) -> u64 {
-        let line = |processor: usize| {
-            u64::from(self.processors[processor].is_requested(cycle)) << self.interrupts[processor]
-        };
-        line(0) | line(1)
     }
 }
 

@@ -19,9 +19,20 @@
 //! What gets the chip to its full speed: RESETS, the power-on state machine,
 //! the clock generators, the crystal and ring oscillators, both PLLs and the
 //! tick generators. Each has its limits in the documentation of its model. The
-//! crystal goes between the pads XIN and XOUT, the only two that can be wired.
-//! The low-power oscillator can clock `clk_ref`, at the frequency that the
-//! parameter `fLPOSC` gives.
+//! crystal goes between the pads XIN and XOUT. The low-power oscillator
+//! can clock `clk_ref`, at the frequency that the parameter `fLPOSC` gives.
+//!
+//! The GPIOs of the part's package, [`GPIOS`], and the pins of the QSPI bank,
+//! [`QSPI`], with the SIO as their function: the function select, the overrides
+//! of the output and the interrupts of IO_BANK0 and IO_QSPI, the pads with
+//! their isolation latches, and the SIO's registers for the pins. Every pad is
+//! isolated after reset, with the input of a GPIO's disabled, so the firmware
+//! sets both first (section 9.3). On revision A2 the inputs of the GPIOs leak
+//! (erratum RP2350-E9): a pin that only its pad's pull-down is to bring back to
+//! low is a finding when it is read. Other functions, the override of an input
+//! and that of an interrupt, bus keeper mode, VOLTAGE_SELECT, the status
+//! registers, the USB controller's pins as GPIOs and the rest of the SIO have
+//! no model.
 //!
 //! No other peripheral has a model yet: touching one stops the run with a fault
 //! that names the register. So does the use of the external memory, of the USB
@@ -51,6 +62,7 @@
 //! BOOTRAM takes one cycle, where the chip has three for a read and four for a
 //! write (section 4.3).
 
+use std::collections::BTreeMap;
 use std::ops::RangeInclusive;
 use std::sync::OnceLock;
 
@@ -58,8 +70,10 @@ use microsim_core::chip::{BuildError, NoSuchPad, SupplyPin, Wiring, oscillator};
 pub use microsim_core::param::Param;
 use microsim_core::param::{Parameter, Params};
 use microsim_core::part::SetupError;
+use microsim_core::peripheral::task::Async;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
 pub use microsim_core::sim::Stop;
+use microsim_core::sim::net::NetId;
 use microsim_core::{PeripheralFault, sim};
 use microsim_desc::{
     Chip, Core, Error, Hazard3Core, Part, Peripheral as Described, Revision, param_set,
@@ -71,14 +85,18 @@ pub use microsim_riscv::hazard3::mcu::{Mcu, Standalone};
 use crate::bootram::{self, BootRam};
 use crate::bus::{Block, Bus, Modelled, Names, Unmodelled, check};
 use crate::clocks::{self, Clocks};
+use crate::io_bank::{self, IoBank};
+use crate::pads_bank0::{self, PadsBank0};
+use crate::pads_qspi::{self, PadsQspi};
 use crate::pll::{self, Pll};
 use crate::psm::{self, Psm};
 use crate::regulator::{output_add, supply_net};
 use crate::resets::{self, Resets};
 use crate::rosc::{self, Rosc};
+use crate::sio::{self, Sio};
 use crate::ticks::{self, Ticks};
 use crate::xosc::{self, Xosc};
-use crate::{BLOCK, Common, Shared, pad};
+use crate::{BLOCK, Common, Shared, io_bank0, io_qspi, pad};
 
 /// The family file.
 const FAMILY: &str = include_str!("../chips/rp2350/family.toml");
@@ -157,7 +175,14 @@ const AREAS: [(&str, RangeInclusive<u32>, &str); 4] = [
     ("SIO_NONSEC", 0xD002_0000..=0xD002_0FFF, "the Non-secure SIO"),
 ];
 
-/// The pads of the crystal oscillator, which are the ones that can be wired.
+/// The pins of the user bank, GPIO0 to GPIO47. The RP2350A has those up to
+/// GPIO29.
+pub const GPIOS: [&str; 48] = pad::GPIOS;
+
+/// The pins of the QSPI bank.
+pub const QSPI: [&str; 6] = pad::QSPI;
+
+/// The pads of the crystal oscillator.
 const CRYSTAL: [&str; 2] = ["XIN", "XOUT"];
 
 /// CLK_SYS_CTRL after reset from revision A3 on: `clk_sys` runs from its
@@ -245,7 +270,7 @@ impl Config {
         force: bool,
     ) -> Result<Config, SetupError> {
         let Chip { name, parameters, .. } = self.device;
-        param_set(name, parameters, &[], &mut self.params, symbol, value, force)?;
+        param_set(name, parameters, &pulled(), &mut self.params, symbol, value, force)?;
         Ok(self)
     }
 
@@ -276,18 +301,13 @@ impl Config {
         Ok(config)
     }
 
-    /// The chip, with the pads that `wiring` names, those of [`CRYSTAL`], on
-    /// the board's nets. Fails if it has no such pad.
+    /// The chip, with the pads that `wiring` names on the board's nets. Fails
+    /// if its part has no such pad.
     fn layout(self, sim: &mut sim::Builder, wiring: Wiring) -> Result<Builder, BuildError> {
         let chip = self.device;
         let refused = |why| BuildError::Config { chip: chip.name.clone(), why };
         let part = self.part_find().map_err(refused)?;
-        let mut pads = wiring.pads;
-        let crystal = CRYSTAL.map(|name| pads.remove(name).unwrap_or_else(|| sim.net_add(name)));
-        if let Some(pad) = pads.into_keys().next() {
-            let pads = CRYSTAL.map(Into::into).to_vec();
-            return Err(BuildError::NoSuchPad(NoSuchPad { chip: part.name.clone(), pad, pads }));
-        }
+        let named = wire(sim, wiring.pads, chip, part)?;
         let Some(rails) = wiring.rails else { return Err(refused("it is on no rails".into())) };
         let Some(Core::Hazard3(core)) = &chip.alternative_core else {
             return Err(refused("its description does not have a Hazard3".into()));
@@ -298,9 +318,10 @@ impl Config {
         let from_a3 = revision.name != "A2";
         let hz = |symbol| crate::oscillator_hz(chip, &self.params, symbol, sim).map_err(refused);
         let (rosc_hz, lposc_hz) = (hz("fROSC")?, hz("fLPOSC")?);
-        let xin_thresholds = crate::xin_thresholds(chip).map_err(refused)?;
+        let characteristics =
+            crate::characteristics(chip, &self.params, &pulled(), sim).map_err(refused)?;
         let mut builder = Builder::new(&part.name, config, rosc_hz);
-        for (name, net) in CRYSTAL.into_iter().zip(crystal) {
+        for &(name, net) in &named {
             builder.pad(name, net);
         }
 
@@ -353,14 +374,17 @@ impl Config {
         }
         let sys_ctrl = if from_a3 { SYS_CTRL_FROM_A3 } else { 0 };
         let start = clocks::Start { rosc_hz, lposc_hz: Some(lposc_hz), sys_ctrl };
-        let [input, output] = crystal;
+        let [input, output] = [named[0].1, named[1].1];
         let pins = oscillator::Pins { input, output, ground: rails.gnd };
         let common = Common {
             resets: &resets::RP2350,
             clocks: clocks::Tree::new(&clocks::variant::RP2350, start),
-            crystal: (pins, pad::input_add(sim, input, &xin_thresholds)),
+            crystal: (pins, pad::input_add(sim, input, &characteristics.xin_thresholds)),
         };
-        shared_add(common, &mut builder);
+        // Erratum RP2350-E9 is fixed from revision A3 on.
+        let [on_qspi, on_bank0] =
+            banks_add(sim, &named[CRYSTAL.len()..], &characteristics, !from_a3);
+        shared_add(Shared::new(common, on_qspi, on_bank0), &mut builder);
         builder.starts_as_built();
         Ok(builder)
     }
@@ -387,10 +411,15 @@ fn registers(kind: &str) -> Option<&'static [Modelled]> {
     Some(match kind {
         "bootram" => bootram::REGISTERS,
         "clocks" => clocks::variant::RP2350.registers,
+        "io_bank0" => io_bank0::RP2350_REGISTERS,
+        "io_qspi" => io_qspi::RP2350_REGISTERS,
+        "pads_bank0" => pads_bank0::RP2350_REGISTERS,
+        "pads_qspi" => pads_qspi::RP2350_REGISTERS,
         "pll" => pll::REGISTERS,
         "psm" => psm::RP2350.registers,
         "resets" => resets::RP2350_REGISTERS,
         "rosc" => rosc::RP2350.registers,
+        "sio" => sio::RP2350_REGISTERS,
         "ticks" => ticks::REGISTERS,
         "xosc" => xosc::REGISTERS,
         _ => return None,
@@ -433,6 +462,10 @@ impl Model<'_> {
                 let wires = clocks::outputs::wires(sim);
                 self.on_bus(names, Clocks::new(&clocks::variant::RP2350, wires), builder);
             }
+            "io_bank0" => self.io_bank(names, &io_bank0::RP2350, builder),
+            "io_qspi" => self.io_bank(names, &io_qspi::RP2350, builder),
+            "pads_bank0" => self.on_bus(names, PadsBank0::RP2350, builder),
+            "pads_qspi" => self.on_bus(names, PadsQspi, builder),
             "pll" => self.on_bus(names, Pll::new(usize::from(name != "PLL_SYS")), builder),
             "psm" => self.on_bus(names, Psm::new(&psm::RP2350), builder),
             "resets" => self.on_bus(names, Resets::rp2350(resettable(chip)), builder),
@@ -440,6 +473,8 @@ impl Model<'_> {
                 let freqa = if from_a3 { rosc::RANDOM } else { 0 };
                 self.on_bus(names, Rosc::new(&rosc::RP2350, freqa), builder);
             }
+            // Its interrupts are of the parts without a model.
+            "sio" => self.on_bus(names, Sio::new(&sio::RP2350, [0; 2]), builder),
             "ticks" => self.on_bus(names, Ticks, builder),
             "xosc" => self.on_bus(names, Xosc::new(&xosc::RP2350), builder),
             _ => {
@@ -447,6 +482,16 @@ impl Model<'_> {
             }
         }
         Ok(())
+    }
+
+    /// Add a bank of pins, which has its Secure interrupt before the Non-secure
+    /// one. Processor 1, which has the same two, has no model.
+    fn io_bank(&self, names: Names, variant: &'static io_bank::Variant, builder: &mut Builder) {
+        let secure = self.peripheral.interrupts.first().map_or(0, |secure| 1 << secure.number);
+        let (name, (base, last)) = (&self.peripheral.name, self.range);
+        let block = IoBank::new(variant, [secure, 0]);
+        let bank = Bus { block, names, reset: resets::RP2350.bit(name) };
+        builder.peripheral(name, base, last, Async::new(bank, io_bank::watch).between_edges());
     }
 
     /// Add the peripheral with the registers `block`, called `names`.
@@ -457,11 +502,65 @@ impl Model<'_> {
     }
 }
 
-/// Have the peripherals of `builder` share `common`.
-fn shared_add(common: Common, builder: &mut Builder) {
-    // The GPIOs and the QSPI's pads have no model yet.
-    let shared = Shared::new(common, Box::default(), Box::default());
-    let rosc_hz = common.clocks.start.rosc_hz;
+/// The pins of the user bank that the package of `part` has.
+fn gpios(chip: &Chip, part: &Part) -> Vec<&'static str> {
+    let package = chip.packages.iter().find(|package| package.name == part.package);
+    let pads = package.iter().flat_map(|package| &package.pins).flat_map(|(_, pads)| pads);
+    let pads: Vec<&str> = pads.map(|pad| &pad[..]).collect();
+    GPIOS.into_iter().filter(|name| pads.contains(name)).collect()
+}
+
+/// The names of the pins that have pulls.
+fn pulled() -> Vec<String> {
+    GPIOS.into_iter().chain(QSPI).map(Into::into).collect()
+}
+
+/// The pins of `part` with a model and their nets: those that `pads` gives, and
+/// nets of their own for the others. First XIN and XOUT, then the QSPI bank's
+/// and the user bank's. Fails if `pads` has another.
+fn wire(
+    sim: &mut sim::Builder,
+    mut pads: BTreeMap<String, NetId>,
+    chip: &Chip,
+    part: &Part,
+) -> Result<Vec<(&'static str, NetId)>, BuildError> {
+    let names = CRYSTAL.into_iter().chain(QSPI).chain(gpios(chip, part));
+    let net = |name| (name, pads.remove(name).unwrap_or_else(|| sim.net_add(name)));
+    let named: Vec<_> = names.map(net).collect();
+    match pads.into_keys().next() {
+        None => Ok(named),
+        Some(pad) => {
+            let pads = named.iter().map(|&(name, _)| name.into()).collect();
+            Err(BuildError::NoSuchPad(NoSuchPad { chip: part.name.clone(), pad, pads }))
+        }
+    }
+}
+
+/// Add the pads of `named`, each a pin's name and its net: those of the QSPI
+/// bank, and those of the user bank, whose inputs leak if `leaks`. That
+/// "doesn't affect the QSPI pads" (section D.5.1).
+fn banks_add(
+    sim: &mut sim::Builder,
+    named: &[(&str, NetId)],
+    characteristics: &pad::Characteristics,
+    leaks: bool,
+) -> [Box<[pad::Pad]>; 2] {
+    let (mut on_qspi, mut on_bank0) = (Vec::new(), Vec::new());
+    for &named in named {
+        let of_qspi = QSPI.iter().position(|&name| name == named.0);
+        let reset = of_qspi.map_or(pad::RP2350.gpio_reset, |pin| pad::RP2350.qspi_reset[pin]);
+        let (kind, signal) = ((&pad::RP2350, reset), pad::Signal::None);
+        let mut pad = pad::Pad::new(sim, named, characteristics, kind, signal);
+        pad.leaks = leaks && of_qspi.is_none();
+        if of_qspi.is_some() { &mut on_qspi } else { &mut on_bank0 }.push(pad);
+    }
+    [on_qspi.into(), on_bank0.into()]
+}
+
+/// Have the peripherals of `builder` share `shared`, with the clock domains
+/// added.
+fn shared_add(shared: Shared, builder: &mut Builder) {
+    let rosc_hz = shared.clocks.start.rosc_hz;
     builder.shared_with(move |chip| {
         // These are off until the clock generators run them. No peripheral
         // with a model is in them yet.

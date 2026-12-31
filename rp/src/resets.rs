@@ -174,9 +174,12 @@ impl Block for Resets {
                 if is(released, "TIMER") {
                     shared.timer_zero = shared.clocks.tick_count(WATCHDOG_TICK, now);
                 }
-                // The pins' edges count from when IO_BANK0 leaves reset.
+                // The pins' edges count from when their bank leaves reset.
                 if is(released, "IO_BANK0") {
                     shared.bank0_released = now;
+                }
+                if is(released, "IO_QSPI") {
+                    shared.qspi_released = now;
                 }
                 // What a peripheral in reset no longer needs of the clocks.
                 if is(held, "TIMER") {

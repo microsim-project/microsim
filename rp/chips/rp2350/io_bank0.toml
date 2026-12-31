@@ -1,109 +1,112 @@
 # The registers of IO_BANK0. RP2350 datasheet, build f6dffdf503a8, section
 # 9.11.1.
+#
+# Those that are checked are checked against tables 681 to
+# 781 and 790 to 813.
 
 interrupts = ["IO_IRQ_BANK0", "IO_IRQ_BANK0_NS"]
 
 [register]
 GPIO0_STATUS = { offset = 0x000, reset = 0x0000_0000 }
-GPIO0_CTRL = { offset = 0x004, reset = 0x0000_001F }
+GPIO0_CTRL = { offset = 0x004, reset = 0x0000_001F, checked = true }
 GPIO1_STATUS = { offset = 0x008, reset = 0x0000_0000 }
-GPIO1_CTRL = { offset = 0x00C, reset = 0x0000_001F }
+GPIO1_CTRL = { offset = 0x00C, reset = 0x0000_001F, checked = true }
 GPIO2_STATUS = { offset = 0x010, reset = 0x0000_0000 }
-GPIO2_CTRL = { offset = 0x014, reset = 0x0000_001F }
+GPIO2_CTRL = { offset = 0x014, reset = 0x0000_001F, checked = true }
 GPIO3_STATUS = { offset = 0x018, reset = 0x0000_0000 }
-GPIO3_CTRL = { offset = 0x01C, reset = 0x0000_001F }
+GPIO3_CTRL = { offset = 0x01C, reset = 0x0000_001F, checked = true }
 GPIO4_STATUS = { offset = 0x020, reset = 0x0000_0000 }
-GPIO4_CTRL = { offset = 0x024, reset = 0x0000_001F }
+GPIO4_CTRL = { offset = 0x024, reset = 0x0000_001F, checked = true }
 GPIO5_STATUS = { offset = 0x028, reset = 0x0000_0000 }
-GPIO5_CTRL = { offset = 0x02C, reset = 0x0000_001F }
+GPIO5_CTRL = { offset = 0x02C, reset = 0x0000_001F, checked = true }
 GPIO6_STATUS = { offset = 0x030, reset = 0x0000_0000 }
-GPIO6_CTRL = { offset = 0x034, reset = 0x0000_001F }
+GPIO6_CTRL = { offset = 0x034, reset = 0x0000_001F, checked = true }
 GPIO7_STATUS = { offset = 0x038, reset = 0x0000_0000 }
-GPIO7_CTRL = { offset = 0x03C, reset = 0x0000_001F }
+GPIO7_CTRL = { offset = 0x03C, reset = 0x0000_001F, checked = true }
 GPIO8_STATUS = { offset = 0x040, reset = 0x0000_0000 }
-GPIO8_CTRL = { offset = 0x044, reset = 0x0000_001F }
+GPIO8_CTRL = { offset = 0x044, reset = 0x0000_001F, checked = true }
 GPIO9_STATUS = { offset = 0x048, reset = 0x0000_0000 }
-GPIO9_CTRL = { offset = 0x04C, reset = 0x0000_001F }
+GPIO9_CTRL = { offset = 0x04C, reset = 0x0000_001F, checked = true }
 GPIO10_STATUS = { offset = 0x050, reset = 0x0000_0000 }
-GPIO10_CTRL = { offset = 0x054, reset = 0x0000_001F }
+GPIO10_CTRL = { offset = 0x054, reset = 0x0000_001F, checked = true }
 GPIO11_STATUS = { offset = 0x058, reset = 0x0000_0000 }
-GPIO11_CTRL = { offset = 0x05C, reset = 0x0000_001F }
+GPIO11_CTRL = { offset = 0x05C, reset = 0x0000_001F, checked = true }
 GPIO12_STATUS = { offset = 0x060, reset = 0x0000_0000 }
-GPIO12_CTRL = { offset = 0x064, reset = 0x0000_001F }
+GPIO12_CTRL = { offset = 0x064, reset = 0x0000_001F, checked = true }
 GPIO13_STATUS = { offset = 0x068, reset = 0x0000_0000 }
-GPIO13_CTRL = { offset = 0x06C, reset = 0x0000_001F }
+GPIO13_CTRL = { offset = 0x06C, reset = 0x0000_001F, checked = true }
 GPIO14_STATUS = { offset = 0x070, reset = 0x0000_0000 }
-GPIO14_CTRL = { offset = 0x074, reset = 0x0000_001F }
+GPIO14_CTRL = { offset = 0x074, reset = 0x0000_001F, checked = true }
 GPIO15_STATUS = { offset = 0x078, reset = 0x0000_0000 }
-GPIO15_CTRL = { offset = 0x07C, reset = 0x0000_001F }
+GPIO15_CTRL = { offset = 0x07C, reset = 0x0000_001F, checked = true }
 GPIO16_STATUS = { offset = 0x080, reset = 0x0000_0000 }
-GPIO16_CTRL = { offset = 0x084, reset = 0x0000_001F }
+GPIO16_CTRL = { offset = 0x084, reset = 0x0000_001F, checked = true }
 GPIO17_STATUS = { offset = 0x088, reset = 0x0000_0000 }
-GPIO17_CTRL = { offset = 0x08C, reset = 0x0000_001F }
+GPIO17_CTRL = { offset = 0x08C, reset = 0x0000_001F, checked = true }
 GPIO18_STATUS = { offset = 0x090, reset = 0x0000_0000 }
-GPIO18_CTRL = { offset = 0x094, reset = 0x0000_001F }
+GPIO18_CTRL = { offset = 0x094, reset = 0x0000_001F, checked = true }
 GPIO19_STATUS = { offset = 0x098, reset = 0x0000_0000 }
-GPIO19_CTRL = { offset = 0x09C, reset = 0x0000_001F }
+GPIO19_CTRL = { offset = 0x09C, reset = 0x0000_001F, checked = true }
 GPIO20_STATUS = { offset = 0x0A0, reset = 0x0000_0000 }
-GPIO20_CTRL = { offset = 0x0A4, reset = 0x0000_001F }
+GPIO20_CTRL = { offset = 0x0A4, reset = 0x0000_001F, checked = true }
 GPIO21_STATUS = { offset = 0x0A8, reset = 0x0000_0000 }
-GPIO21_CTRL = { offset = 0x0AC, reset = 0x0000_001F }
+GPIO21_CTRL = { offset = 0x0AC, reset = 0x0000_001F, checked = true }
 GPIO22_STATUS = { offset = 0x0B0, reset = 0x0000_0000 }
-GPIO22_CTRL = { offset = 0x0B4, reset = 0x0000_001F }
+GPIO22_CTRL = { offset = 0x0B4, reset = 0x0000_001F, checked = true }
 GPIO23_STATUS = { offset = 0x0B8, reset = 0x0000_0000 }
-GPIO23_CTRL = { offset = 0x0BC, reset = 0x0000_001F }
+GPIO23_CTRL = { offset = 0x0BC, reset = 0x0000_001F, checked = true }
 GPIO24_STATUS = { offset = 0x0C0, reset = 0x0000_0000 }
-GPIO24_CTRL = { offset = 0x0C4, reset = 0x0000_001F }
+GPIO24_CTRL = { offset = 0x0C4, reset = 0x0000_001F, checked = true }
 GPIO25_STATUS = { offset = 0x0C8, reset = 0x0000_0000 }
-GPIO25_CTRL = { offset = 0x0CC, reset = 0x0000_001F }
+GPIO25_CTRL = { offset = 0x0CC, reset = 0x0000_001F, checked = true }
 GPIO26_STATUS = { offset = 0x0D0, reset = 0x0000_0000 }
-GPIO26_CTRL = { offset = 0x0D4, reset = 0x0000_001F }
+GPIO26_CTRL = { offset = 0x0D4, reset = 0x0000_001F, checked = true }
 GPIO27_STATUS = { offset = 0x0D8, reset = 0x0000_0000 }
-GPIO27_CTRL = { offset = 0x0DC, reset = 0x0000_001F }
+GPIO27_CTRL = { offset = 0x0DC, reset = 0x0000_001F, checked = true }
 GPIO28_STATUS = { offset = 0x0E0, reset = 0x0000_0000 }
-GPIO28_CTRL = { offset = 0x0E4, reset = 0x0000_001F }
+GPIO28_CTRL = { offset = 0x0E4, reset = 0x0000_001F, checked = true }
 GPIO29_STATUS = { offset = 0x0E8, reset = 0x0000_0000 }
-GPIO29_CTRL = { offset = 0x0EC, reset = 0x0000_001F }
+GPIO29_CTRL = { offset = 0x0EC, reset = 0x0000_001F, checked = true }
 GPIO30_STATUS = { offset = 0x0F0, reset = 0x0000_0000 }
-GPIO30_CTRL = { offset = 0x0F4, reset = 0x0000_001F }
+GPIO30_CTRL = { offset = 0x0F4, reset = 0x0000_001F, checked = true }
 GPIO31_STATUS = { offset = 0x0F8, reset = 0x0000_0000 }
-GPIO31_CTRL = { offset = 0x0FC, reset = 0x0000_001F }
+GPIO31_CTRL = { offset = 0x0FC, reset = 0x0000_001F, checked = true }
 GPIO32_STATUS = { offset = 0x100, reset = 0x0000_0000 }
-GPIO32_CTRL = { offset = 0x104, reset = 0x0000_001F }
+GPIO32_CTRL = { offset = 0x104, reset = 0x0000_001F, checked = true }
 GPIO33_STATUS = { offset = 0x108, reset = 0x0000_0000 }
-GPIO33_CTRL = { offset = 0x10C, reset = 0x0000_001F }
+GPIO33_CTRL = { offset = 0x10C, reset = 0x0000_001F, checked = true }
 GPIO34_STATUS = { offset = 0x110, reset = 0x0000_0000 }
-GPIO34_CTRL = { offset = 0x114, reset = 0x0000_001F }
+GPIO34_CTRL = { offset = 0x114, reset = 0x0000_001F, checked = true }
 GPIO35_STATUS = { offset = 0x118, reset = 0x0000_0000 }
-GPIO35_CTRL = { offset = 0x11C, reset = 0x0000_001F }
+GPIO35_CTRL = { offset = 0x11C, reset = 0x0000_001F, checked = true }
 GPIO36_STATUS = { offset = 0x120, reset = 0x0000_0000 }
-GPIO36_CTRL = { offset = 0x124, reset = 0x0000_001F }
+GPIO36_CTRL = { offset = 0x124, reset = 0x0000_001F, checked = true }
 GPIO37_STATUS = { offset = 0x128, reset = 0x0000_0000 }
-GPIO37_CTRL = { offset = 0x12C, reset = 0x0000_001F }
+GPIO37_CTRL = { offset = 0x12C, reset = 0x0000_001F, checked = true }
 GPIO38_STATUS = { offset = 0x130, reset = 0x0000_0000 }
-GPIO38_CTRL = { offset = 0x134, reset = 0x0000_001F }
+GPIO38_CTRL = { offset = 0x134, reset = 0x0000_001F, checked = true }
 GPIO39_STATUS = { offset = 0x138, reset = 0x0000_0000 }
-GPIO39_CTRL = { offset = 0x13C, reset = 0x0000_001F }
+GPIO39_CTRL = { offset = 0x13C, reset = 0x0000_001F, checked = true }
 GPIO40_STATUS = { offset = 0x140, reset = 0x0000_0000 }
-GPIO40_CTRL = { offset = 0x144, reset = 0x0000_001F }
+GPIO40_CTRL = { offset = 0x144, reset = 0x0000_001F, checked = true }
 GPIO41_STATUS = { offset = 0x148, reset = 0x0000_0000 }
-GPIO41_CTRL = { offset = 0x14C, reset = 0x0000_001F }
+GPIO41_CTRL = { offset = 0x14C, reset = 0x0000_001F, checked = true }
 GPIO42_STATUS = { offset = 0x150, reset = 0x0000_0000 }
-GPIO42_CTRL = { offset = 0x154, reset = 0x0000_001F }
+GPIO42_CTRL = { offset = 0x154, reset = 0x0000_001F, checked = true }
 GPIO43_STATUS = { offset = 0x158, reset = 0x0000_0000 }
-GPIO43_CTRL = { offset = 0x15C, reset = 0x0000_001F }
+GPIO43_CTRL = { offset = 0x15C, reset = 0x0000_001F, checked = true }
 GPIO44_STATUS = { offset = 0x160, reset = 0x0000_0000 }
-GPIO44_CTRL = { offset = 0x164, reset = 0x0000_001F }
+GPIO44_CTRL = { offset = 0x164, reset = 0x0000_001F, checked = true }
 GPIO45_STATUS = { offset = 0x168, reset = 0x0000_0000 }
-GPIO45_CTRL = { offset = 0x16C, reset = 0x0000_001F }
+GPIO45_CTRL = { offset = 0x16C, reset = 0x0000_001F, checked = true }
 GPIO46_STATUS = { offset = 0x170, reset = 0x0000_0000 }
-GPIO46_CTRL = { offset = 0x174, reset = 0x0000_001F }
+GPIO46_CTRL = { offset = 0x174, reset = 0x0000_001F, checked = true }
 GPIO47_STATUS = { offset = 0x178, reset = 0x0000_0000 }
-GPIO47_CTRL = { offset = 0x17C, reset = 0x0000_001F }
-IRQSUMMARY_PROC0_SECURE0 = { offset = 0x200, reset = 0x0000_0000 }
-IRQSUMMARY_PROC0_SECURE1 = { offset = 0x204, reset = 0x0000_0000 }
-IRQSUMMARY_PROC0_NONSECURE0 = { offset = 0x208, reset = 0x0000_0000 }
-IRQSUMMARY_PROC0_NONSECURE1 = { offset = 0x20C, reset = 0x0000_0000 }
+GPIO47_CTRL = { offset = 0x17C, reset = 0x0000_001F, checked = true }
+IRQSUMMARY_PROC0_SECURE0 = { offset = 0x200, reset = 0x0000_0000, checked = true }
+IRQSUMMARY_PROC0_SECURE1 = { offset = 0x204, reset = 0x0000_0000, checked = true }
+IRQSUMMARY_PROC0_NONSECURE0 = { offset = 0x208, reset = 0x0000_0000, checked = true }
+IRQSUMMARY_PROC0_NONSECURE1 = { offset = 0x20C, reset = 0x0000_0000, checked = true }
 IRQSUMMARY_PROC1_SECURE0 = { offset = 0x210, reset = 0x0000_0000 }
 IRQSUMMARY_PROC1_SECURE1 = { offset = 0x214, reset = 0x0000_0000 }
 IRQSUMMARY_PROC1_NONSECURE0 = { offset = 0x218, reset = 0x0000_0000 }
@@ -112,30 +115,30 @@ IRQSUMMARY_DORMANT_WAKE_SECURE0 = { offset = 0x220, reset = 0x0000_0000 }
 IRQSUMMARY_DORMANT_WAKE_SECURE1 = { offset = 0x224, reset = 0x0000_0000 }
 IRQSUMMARY_DORMANT_WAKE_NONSECURE0 = { offset = 0x228, reset = 0x0000_0000 }
 IRQSUMMARY_DORMANT_WAKE_NONSECURE1 = { offset = 0x22C, reset = 0x0000_0000 }
-INTR0 = { offset = 0x230, reset = 0x0000_0000 }
-INTR1 = { offset = 0x234, reset = 0x0000_0000 }
-INTR2 = { offset = 0x238, reset = 0x0000_0000 }
-INTR3 = { offset = 0x23C, reset = 0x0000_0000 }
-INTR4 = { offset = 0x240, reset = 0x0000_0000 }
-INTR5 = { offset = 0x244, reset = 0x0000_0000 }
-PROC0_INTE0 = { offset = 0x248, reset = 0x0000_0000 }
-PROC0_INTE1 = { offset = 0x24C, reset = 0x0000_0000 }
-PROC0_INTE2 = { offset = 0x250, reset = 0x0000_0000 }
-PROC0_INTE3 = { offset = 0x254, reset = 0x0000_0000 }
-PROC0_INTE4 = { offset = 0x258, reset = 0x0000_0000 }
-PROC0_INTE5 = { offset = 0x25C, reset = 0x0000_0000 }
-PROC0_INTF0 = { offset = 0x260, reset = 0x0000_0000 }
-PROC0_INTF1 = { offset = 0x264, reset = 0x0000_0000 }
-PROC0_INTF2 = { offset = 0x268, reset = 0x0000_0000 }
-PROC0_INTF3 = { offset = 0x26C, reset = 0x0000_0000 }
-PROC0_INTF4 = { offset = 0x270, reset = 0x0000_0000 }
-PROC0_INTF5 = { offset = 0x274, reset = 0x0000_0000 }
-PROC0_INTS0 = { offset = 0x278, reset = 0x0000_0000 }
-PROC0_INTS1 = { offset = 0x27C, reset = 0x0000_0000 }
-PROC0_INTS2 = { offset = 0x280, reset = 0x0000_0000 }
-PROC0_INTS3 = { offset = 0x284, reset = 0x0000_0000 }
-PROC0_INTS4 = { offset = 0x288, reset = 0x0000_0000 }
-PROC0_INTS5 = { offset = 0x28C, reset = 0x0000_0000 }
+INTR0 = { offset = 0x230, reset = 0x0000_0000, checked = true }
+INTR1 = { offset = 0x234, reset = 0x0000_0000, checked = true }
+INTR2 = { offset = 0x238, reset = 0x0000_0000, checked = true }
+INTR3 = { offset = 0x23C, reset = 0x0000_0000, checked = true }
+INTR4 = { offset = 0x240, reset = 0x0000_0000, checked = true }
+INTR5 = { offset = 0x244, reset = 0x0000_0000, checked = true }
+PROC0_INTE0 = { offset = 0x248, reset = 0x0000_0000, checked = true }
+PROC0_INTE1 = { offset = 0x24C, reset = 0x0000_0000, checked = true }
+PROC0_INTE2 = { offset = 0x250, reset = 0x0000_0000, checked = true }
+PROC0_INTE3 = { offset = 0x254, reset = 0x0000_0000, checked = true }
+PROC0_INTE4 = { offset = 0x258, reset = 0x0000_0000, checked = true }
+PROC0_INTE5 = { offset = 0x25C, reset = 0x0000_0000, checked = true }
+PROC0_INTF0 = { offset = 0x260, reset = 0x0000_0000, checked = true }
+PROC0_INTF1 = { offset = 0x264, reset = 0x0000_0000, checked = true }
+PROC0_INTF2 = { offset = 0x268, reset = 0x0000_0000, checked = true }
+PROC0_INTF3 = { offset = 0x26C, reset = 0x0000_0000, checked = true }
+PROC0_INTF4 = { offset = 0x270, reset = 0x0000_0000, checked = true }
+PROC0_INTF5 = { offset = 0x274, reset = 0x0000_0000, checked = true }
+PROC0_INTS0 = { offset = 0x278, reset = 0x0000_0000, checked = true }
+PROC0_INTS1 = { offset = 0x27C, reset = 0x0000_0000, checked = true }
+PROC0_INTS2 = { offset = 0x280, reset = 0x0000_0000, checked = true }
+PROC0_INTS3 = { offset = 0x284, reset = 0x0000_0000, checked = true }
+PROC0_INTS4 = { offset = 0x288, reset = 0x0000_0000, checked = true }
+PROC0_INTS5 = { offset = 0x28C, reset = 0x0000_0000, checked = true }
 PROC1_INTE0 = { offset = 0x290, reset = 0x0000_0000 }
 PROC1_INTE1 = { offset = 0x294, reset = 0x0000_0000 }
 PROC1_INTE2 = { offset = 0x298, reset = 0x0000_0000 }

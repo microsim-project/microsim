@@ -1,10 +1,11 @@
-//! The pad controls of the QSPI bank: RP2040 datasheet section 2.19.6.4.
+//! The pad controls of the QSPI bank: RP2040 datasheet section 2.19.6.4, and
+//! section 9.11.4 of the RP2350's.
 //!
 //! The controls are those of the pads the peripherals share, see
 //! [`crate::pad`]. A write changes the pin's pull at once.
 //!
-//! An `async` function, [`follow`], has the pins follow the outputs of the
-//! SSI.
+//! An `async` function, [`follow`], has the RP2040's pins follow the outputs of
+//! the SSI.
 //!
 //! VOLTAGE_SELECT is in [`crate::voltage_select`].
 
@@ -13,17 +14,17 @@ use microsim_core::peripheral::task::Cx;
 use microsim_core::sim::first;
 use microsim_core::sim::net::NetId;
 
-use crate::Shared;
 use crate::bus::{Block, Bus, Modelled, Refused};
-use crate::pad::{Pad, QSPI_RESET};
 use crate::voltage_select::{self, Bank, VOLTAGE_SELECT};
+use crate::{Shared, pad};
 
 /// The first pad's register. The others follow, four bytes apart (table
 /// 349).
 const FIRST: u32 = 0x004;
 
-/// The registers in the order of table 349, each with its pad's place in
-/// the order the peripherals share the pads in.
+/// The registers in the order of table 349, and of table 935 of the RP2350's
+/// datasheet, each with its pad's place in the order the peripherals share the
+/// pads in.
 const PADS: [(&str, usize); 6] = [
     ("GPIO_QSPI_SCLK", 0),
     ("GPIO_QSPI_SD0", 2),
@@ -33,20 +34,34 @@ const PADS: [(&str, usize); 6] = [
     ("GPIO_QSPI_SS", 1),
 ];
 
-/// The registers the model implements. The others are faults.
-pub(crate) const REGISTERS: &[Modelled] = &{
-    let mut registers =
-        [Modelled { name: "VOLTAGE_SELECT", offset: VOLTAGE_SELECT, reset: Some(0) };
-            1 + PADS.len()];
+/// The registers of the RP2040's that the model implements. The others are
+/// faults.
+pub(crate) const RP2040_REGISTERS: &[Modelled] = &{
+    let mut all = [voltage_select::REGISTER; 1 + PADS.len()];
+    let pads = registers(&pad::RP2040);
+    let mut pad = 0;
+    while pad < pads.len() {
+        all[1 + pad] = pads[pad];
+        pad += 1;
+    }
+    all
+};
+
+/// Those of the RP2350's.
+pub(crate) const RP2350_REGISTERS: &[Modelled] = &registers(&pad::RP2350);
+
+const fn registers(variant: &pad::Variant) -> [Modelled; PADS.len()] {
+    let mut registers = [Modelled { name: "", offset: 0, reset: None }; PADS.len()];
     let mut register = 0;
     while register < PADS.len() {
         let (name, pad) = PADS[register];
         let offset = FIRST + 4 * register as u32;
-        registers[1 + register] = Modelled { name, offset, reset: Some(QSPI_RESET[pad] as u32) };
+        let reset = Some(variant.qspi_reset[pad] as u32);
+        registers[register] = Modelled { name, offset, reset };
         register += 1;
     }
     registers
-};
+}
 
 #[derive(Clone, Default)]
 pub(crate) struct PadsQspi;
@@ -84,23 +99,21 @@ fn pad(offset: u32) -> Result<usize, Refused> {
 
 impl Block for PadsQspi {
     fn read(&mut self, offset: u32, cx: &mut BusCx) -> Result<u32, Refused> {
-        if offset == VOLTAGE_SELECT {
+        if offset == VOLTAGE_SELECT && voltage_select::is_modelled(cx) {
             return Ok(voltage_select::read(Bank::Qspi, cx));
         }
-        Ok(u32::from(cx.shared::<Shared>().qspi[pad(offset)?].control))
+        Ok(cx.shared::<Shared>().qspi[pad(offset)?].control())
     }
 
     fn write(&mut self, offset: u32, value: u32, cx: &mut BusCx) -> Result<(), Refused> {
-        if offset == VOLTAGE_SELECT {
+        if offset == VOLTAGE_SELECT && voltage_select::is_modelled(cx) {
             voltage_select::write(Bank::Qspi, value, cx);
             return Ok(());
         }
-        let pad = pad(offset)?;
-        let control = value as u8;
-        Pad::check(control)?;
-        let pad = &mut cx.shared_mut::<Shared>().qspi[pad];
-        pad.control = control;
-        let pad = *pad;
+        let index = pad(offset)?;
+        let mut pad = cx.shared::<Shared>().qspi[index];
+        pad.control_set(value, cx.nets, cx.time())?;
+        cx.shared_mut::<Shared>().qspi[index] = pad;
         pad.settle(cx);
         Ok(())
     }

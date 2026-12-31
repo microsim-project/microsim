@@ -1,21 +1,19 @@
-//! The function select and overrides of the QSPI bank's pins: RP2040
-//! datasheet section 2.19.6.2.
+//! IO_QSPI, the QSPI bank's pins: the registers of the RP2040's (datasheet
+//! section 2.19.6.2) and of the RP2350's (section 9.11.2 of its datasheet).
 //!
-//! The registers are those of the pads the peripherals share, see
-//! [`crate::pad`]. A write changes what the pin is driven to at once.
+//! The registers are in [`crate::io_bank`].
 //!
-//! The status registers and the pins' interrupts have no model.
+//! The RP2040's status registers and its pins' interrupts have no model. The
+//! RP2350 has the USB controller's DP and DM in this bank too, before the
+//! others. They have no model, so using their registers or their interrupts is
+//! a fault, and so is reading INTR, which has their levels.
 
-use microsim_core::peripheral::BusCx;
+use crate::bus::Modelled;
+use crate::io_bank::{FIRST_CTRL, Interrupts, Variant};
+use crate::pad::IO_RESET;
 
-use crate::Shared;
-use crate::bus::{Block, Modelled, Refused};
-use crate::pad::{IO_BITS, IO_RESET};
-
-/// The first pin's control register. The others follow, eight bytes
-/// apart, in the order the peripherals share the pads in (table 327).
-const FIRST: u32 = 0x004;
-
+/// The pins' control registers, in the order the peripherals share the pads in
+/// (table 327).
 const NAMES: [&str; 6] = [
     "GPIO_QSPI_SCLK_CTRL",
     "GPIO_QSPI_SS_CTRL",
@@ -25,48 +23,66 @@ const NAMES: [&str; 6] = [
     "GPIO_QSPI_SD3_CTRL",
 ];
 
-/// The registers the model implements. The others are faults.
-pub(crate) const REGISTERS: &[Modelled] = &{
-    let mut registers = [Modelled { name: "", offset: 0, reset: None }; NAMES.len()];
-    let mut pad = 0;
-    while pad < NAMES.len() {
-        let offset = FIRST + 8 * pad as u32;
-        registers[pad] = Modelled { name: NAMES[pad], offset, reset: Some(IO_RESET) };
-        pad += 1;
-    }
-    registers
+pub(crate) static RP2040: Variant = Variant {
+    bank: |shared| (&shared.qspi, shared.qspi_released),
+    pad: |shared, pin| &mut shared.qspi[pin],
+    first_ctrl: FIRST_CTRL,
+    pads: 6,
+    interrupts: None,
 };
 
-#[derive(Default)]
-pub(crate) struct IoQspi;
+/// Where the control register of the RP2350's SCLK is, after those of DP and DM
+/// (table 850 of its datasheet).
+const RP2350_FIRST: u32 = FIRST_CTRL + 2 * 8;
 
-/// The place of the pad whose control register is at `offset`.
-fn pad(offset: u32) -> Result<usize, Refused> {
-    let from_first = offset.checked_sub(FIRST).ok_or(Refused::NoModel)?;
-    match (from_first % 8, (from_first / 8) as usize) {
-        (0, pad) if pad < NAMES.len() => Ok(pad),
-        _ => Err(Refused::NoModel),
+pub(crate) static RP2350: Variant = Variant {
+    bank: |shared| (&shared.qspi, shared.qspi_released),
+    pad: |shared, pin| &mut shared.qspi[pin],
+    first_ctrl: RP2350_FIRST,
+    pads: 6,
+    interrupts: Some(Interrupts {
+        by: "IO_QSPI's interrupts",
+        intr: 0x218,
+        pins: 8,
+        first_pin: 2,
+        processors: 1,
+        summary: Some(0x200),
+    }),
+};
+
+/// The registers of the RP2040's that the model implements. The others are
+/// faults.
+pub(crate) const RP2040_REGISTERS: &[Modelled] = &controls(FIRST_CTRL);
+
+/// Those of the RP2350's.
+pub(crate) const RP2350_REGISTERS: &[Modelled] = &{
+    let [sclk, ss, sd0, sd1, sd2, sd3] = controls(RP2350_FIRST);
+    [
+        sclk,
+        ss,
+        sd0,
+        sd1,
+        sd2,
+        sd3,
+        Modelled { name: "IRQSUMMARY_PROC0_SECURE", offset: 0x200, reset: None },
+        Modelled { name: "IRQSUMMARY_PROC0_NONSECURE", offset: 0x204, reset: None },
+        Modelled { name: "INTR", offset: 0x218, reset: None },
+        Modelled { name: "PROC0_INTE", offset: 0x21C, reset: Some(0) },
+        Modelled { name: "PROC0_INTF", offset: 0x220, reset: Some(0) },
+        Modelled { name: "PROC0_INTS", offset: 0x224, reset: None },
+    ]
+};
+
+/// The pins' control registers, eight bytes apart from `first` on.
+const fn controls(first: u32) -> [Modelled; NAMES.len()] {
+    let mut registers = [Modelled { name: "", offset: 0, reset: None }; NAMES.len()];
+    let mut pin = 0;
+    while pin < NAMES.len() {
+        let offset = first + 8 * pin as u32;
+        registers[pin] = Modelled { name: NAMES[pin], offset, reset: Some(IO_RESET) };
+        pin += 1;
     }
-}
-
-impl Block for IoQspi {
-    fn read(&mut self, offset: u32, cx: &mut BusCx) -> Result<u32, Refused> {
-        Ok(cx.shared::<Shared>().qspi[pad(offset)?].io)
-    }
-
-    fn write(&mut self, offset: u32, value: u32, cx: &mut BusCx) -> Result<(), Refused> {
-        let pad = pad(offset)?;
-        let io = value & IO_BITS;
-        cx.shared::<Shared>().qspi[pad].io_check(io)?;
-        let pad = &mut cx.shared_mut::<Shared>().qspi[pad];
-        pad.io = io;
-        let pad = *pad;
-        pad.settle(cx);
-        Ok(())
-    }
-
-    /// The pads are the chip's, which resets them. See [`Shared::hold`].
-    fn reset(&mut self) {}
+    registers
 }
 
 #[cfg(test)]

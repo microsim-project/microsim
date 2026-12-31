@@ -1,5 +1,8 @@
 # The registers of the SIO. RP2350 datasheet, build f6dffdf503a8, section
 # 3.1.11.
+#
+# Those that are checked are checked against tables 17 to
+# 36.
 
 interrupts = [
   "IRQ_FIFO",
@@ -10,25 +13,25 @@ interrupts = [
 ]
 
 [register]
-CPUID = { offset = 0x000, reset = "0xXXXX_XXXX" }
-GPIO_IN = { offset = 0x004, reset = 0x0000_0000 }
-GPIO_HI_IN = { offset = 0x008, reset = 0x0000_0000 }
-GPIO_OUT = { offset = 0x010, reset = 0x0000_0000 }
-GPIO_HI_OUT = { offset = 0x014, reset = 0x0000_0000 }
-GPIO_OUT_SET = { offset = 0x018, reset = 0x0000_0000 }
-GPIO_HI_OUT_SET = { offset = 0x01C, reset = 0x0000_0000 }
-GPIO_OUT_CLR = { offset = 0x020, reset = 0x0000_0000 }
-GPIO_HI_OUT_CLR = { offset = 0x024, reset = 0x0000_0000 }
-GPIO_OUT_XOR = { offset = 0x028, reset = 0x0000_0000 }
-GPIO_HI_OUT_XOR = { offset = 0x02C, reset = 0x0000_0000 }
-GPIO_OE = { offset = 0x030, reset = 0x0000_0000 }
-GPIO_HI_OE = { offset = 0x034, reset = 0x0000_0000 }
-GPIO_OE_SET = { offset = 0x038, reset = 0x0000_0000 }
-GPIO_HI_OE_SET = { offset = 0x03C, reset = 0x0000_0000 }
-GPIO_OE_CLR = { offset = 0x040, reset = 0x0000_0000 }
-GPIO_HI_OE_CLR = { offset = 0x044, reset = 0x0000_0000 }
-GPIO_OE_XOR = { offset = 0x048, reset = 0x0000_0000 }
-GPIO_HI_OE_XOR = { offset = 0x04C, reset = 0x0000_0000 }
+CPUID = { offset = 0x000, reset = "0xXXXX_XXXX", checked = true }
+GPIO_IN = { offset = 0x004, reset = 0x0000_0000, checked = true }
+GPIO_HI_IN = { offset = 0x008, reset = 0x0000_0000, checked = true }
+GPIO_OUT = { offset = 0x010, reset = 0x0000_0000, checked = true }
+GPIO_HI_OUT = { offset = 0x014, reset = 0x0000_0000, checked = true }
+GPIO_OUT_SET = { offset = 0x018, reset = 0x0000_0000, checked = true }
+GPIO_HI_OUT_SET = { offset = 0x01C, reset = 0x0000_0000, checked = true }
+GPIO_OUT_CLR = { offset = 0x020, reset = 0x0000_0000, checked = true }
+GPIO_HI_OUT_CLR = { offset = 0x024, reset = 0x0000_0000, checked = true }
+GPIO_OUT_XOR = { offset = 0x028, reset = 0x0000_0000, checked = true }
+GPIO_HI_OUT_XOR = { offset = 0x02C, reset = 0x0000_0000, checked = true }
+GPIO_OE = { offset = 0x030, reset = 0x0000_0000, checked = true }
+GPIO_HI_OE = { offset = 0x034, reset = 0x0000_0000, checked = true }
+GPIO_OE_SET = { offset = 0x038, reset = 0x0000_0000, checked = true }
+GPIO_HI_OE_SET = { offset = 0x03C, reset = 0x0000_0000, checked = true }
+GPIO_OE_CLR = { offset = 0x040, reset = 0x0000_0000, checked = true }
+GPIO_HI_OE_CLR = { offset = 0x044, reset = 0x0000_0000, checked = true }
+GPIO_OE_XOR = { offset = 0x048, reset = 0x0000_0000, checked = true }
+GPIO_HI_OE_XOR = { offset = 0x04C, reset = 0x0000_0000, checked = true }
 FIFO_ST = { offset = 0x050, reset = 0x0000_0002 }
 FIFO_WR = { offset = 0x054, reset = 0x0000_0000 }
 FIFO_RD = { offset = 0x058, reset = "0xXXXX_XXXX" }
