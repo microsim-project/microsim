@@ -1,7 +1,6 @@
 # The OS event timer. UM11126 rev 2.8 table 588.
 #
-# Where the table and NXP's SVD give different reset values, it has the table's,
-# unchecked.
+# NXP's SVD has 0 as the reset value of the match registers.
 
 interrupts = ["global"]
 
@@ -10,6 +9,6 @@ EVTIMERL = { offset = 0x00, reset = 0x0000_0000, checked = true }
 EVTIMERH = { offset = 0x04, reset = 0x0000_0000, checked = true }
 CAPTURE_L = { offset = 0x08, reset = 0x0000_0000, checked = true }
 CAPTURE_H = { offset = 0x0C, reset = 0x0000_0000, checked = true }
-MATCH_L = { offset = 0x10, reset = 0xFFFF_FFFF }                                                      # The SVD has 0x0000_0000.
-MATCH_H = { offset = 0x14, reset = 0xFFFF_FFFF }                                                      # The SVD has 0x0000_0000.
+MATCH_L = { offset = 0x10, reset = 0xFFFF_FFFF, checked = true }
+MATCH_H = { offset = 0x14, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111_1111", checked = true }
 OSEVENT_CTRL = { offset = 0x1C, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_X000", checked = true }

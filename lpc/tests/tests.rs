@@ -12,6 +12,7 @@ mod lpc55s69;
 mod lpc55s69_description;
 mod mrt;
 mod oscillators;
+mod ostimer;
 mod pin_interrupts;
 mod pll;
 mod resets;

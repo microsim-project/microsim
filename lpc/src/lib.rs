@@ -20,6 +20,7 @@ mod inputs;
 mod iocon;
 pub mod lpc55s69;
 mod mrt;
+mod ostimer;
 mod pads;
 mod pfr;
 mod pint;

@@ -43,3 +43,4 @@ What changes for users of `microsim-lpc`.
 - LPC55S69: the micro-tick timer, UTICK, with its captures.
 - LPC55S69: the RTC, which counts on through a reset, with its alarm, wake-up
   timer, sub-second counter and backup registers.
+- LPC55S69: the OS event timer, but for its capture by SEV.

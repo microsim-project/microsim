@@ -56,7 +56,8 @@
 //! the GINTs have their interrupts. A board can wire them and the pads of the
 //! crystals, as nothing drives or reads the others.
 //!
-//! Of the timers, the CTIMERs, the MRT, UTICK and the RTC have a model.
+//! Of the timers, the CTIMERs, the MRT, UTICK, the RTC and the OS event timer
+//! have a model.
 //!
 //! # Timing
 //!
@@ -94,6 +95,7 @@ use crate::groups::{Area, Group, groups};
 use crate::inputmux::{self, Inputmux};
 use crate::iocon::{self, Iocon};
 use crate::mrt::{self, Mrt};
+use crate::ostimer::{self, Ostimer};
 use crate::pads::{self, INTERFACES, LINES, Line, Lines, Pads};
 use crate::pfr::Pfr;
 use crate::pint::{self, Pint};
@@ -511,7 +513,7 @@ impl Config {
                     bus::check(chip, "MRT0", mrt::REGISTERS)?;
                     self.group_add(builder, &group, Mrt::new(group.interrupt()?))
                 }
-                name if ["FLEXCOMM", "CTIMER", "UTICK", "RTC"]
+                name if ["FLEXCOMM", "CTIMER", "UTICK", "RTC", "OSTIMER"]
                     .iter()
                     .any(|kind| name.starts_with(kind)) =>
                 {
@@ -557,6 +559,11 @@ impl Config {
             bus::check(self.device, name, rtc::REGISTERS)?;
             let rtc = Rtc::new(group.interrupt()?);
             return Ok((Function::Rtc, self.group_add(builder, group, rtc)?));
+        }
+        if name == "OSTIMER" {
+            bus::check(self.device, name, ostimer::REGISTERS)?;
+            let timer = Ostimer::new(group.interrupt()?, 0);
+            return Ok((Function::Ostimer, self.group_add(builder, group, timer)?));
         }
         let number = number("FLEXCOMM", INTERFACES);
         let number = number.ok_or_else(|| format!("its {name} is one too many"))?;

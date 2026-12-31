@@ -9,9 +9,9 @@
 //! one without capacitors on the board is no finding.
 //!
 //! The 32 kHz FRO also runs while RTC_OSC_PD of the RTC's CTRL is 0, as after
-//! reset (table 311). By table 569 that bit powers the crystal oscillator too.
-//! Here PDEN_XTAL32K has to start that, and the RTC keeps it running, also
-//! through a reset.
+//! reset, or OSC32KPD of OSTIMER (table 311). By tables 310 and 569 these bits
+//! power the crystal oscillator too. Here PDEN_XTAL32K has to start that, and
+//! they keep it running, also through a reset.
 //!
 //! DCDC0 sets the voltage of the DC-DC converter, which limits the system
 //! clock, and LDOPMU that of the always-on domain, which does nothing here. Of
@@ -30,9 +30,10 @@
 //! no model, so that powering one changes nothing here.
 // TODO: the documents do not say how long a crystal takes to start. One that
 // gives no time of its own takes `MAIN_START` or `SLOW_START`. Measure both.
-// TODO: measure whether RTC_OSC_PD alone starts the 32 kHz crystal oscillator.
-// TODO: tables 297 and 311 leave the watchdog out of the resets that reset
-// RESETCTRL and PDRUNCFG0. Here it does too. Measure that with the WWDT.
+// TODO: measure whether RTC_OSC_PD or OSC32KPD alone starts the 32 kHz crystal
+// oscillator. TODO: tables 297 and 311 leave the watchdog out of the resets
+// that reset RESETCTRL and PDRUNCFG0. Here it does too. Measure that with the
+// WWDT.
 
 use microsim_core::chip::oscillator::{Pins, crystal_circuit};
 use microsim_core::peripheral::{BusCx, Reset};
@@ -40,7 +41,7 @@ use microsim_core::sim::Time;
 
 use crate::Shared;
 use crate::bus::{Block, Modelled, Refused};
-use crate::clocks::Crystal;
+use crate::clocks::{Crystal, RESERVED};
 
 const RESETCTRL: u32 = 0x08;
 const DCDC0: u32 = 0x10;
@@ -48,6 +49,7 @@ const LDOPMU: u32 = 0x1C;
 const STATUSCLK: u32 = 0x74;
 const AOREG1: u32 = 0x84;
 const RTCOSC32K: u32 = 0x98;
+const OSTIMER: u32 = 0x9C;
 const PDRUNCFG0: u32 = 0xB8;
 const PDRUNCFGSET0: u32 = 0xC0;
 const PDRUNCFGCLR0: u32 = 0xC8;
@@ -84,6 +86,13 @@ const STATUSCLK_RESET: u32 = 0x6;
 const SEL: u32 = 1;
 const RTCOSC32K_RESET: u32 = 0x03FF_0008;
 
+/// OSTIMER (table 310).
+pub(crate) const SOFTRESET: u32 = 1 << 0;
+pub(crate) const CLOCKENABLE: u32 = 1 << 1;
+const DPDWAKEUPENABLE: u32 = 1 << 2;
+pub(crate) const OSC32KPD: u32 = 1 << 3;
+pub(crate) const OSTIMER_RESET: u32 = OSC32KPD;
+
 /// PDRUNCFG0 (table 311). A block is powered up while its bit is 0.
 pub(crate) const PDEN_FRO32K: u32 = 1 << 6;
 pub(crate) const PDEN_XTAL32K: u32 = 1 << 7;
@@ -114,6 +123,7 @@ pub(crate) const REGISTERS: &[Modelled] = &[
     // What the boot ROM leaves in it.
     Modelled { name: "AOREG1", offset: AOREG1, reset: None },
     Modelled { name: "RTCOSC32K", offset: RTCOSC32K, reset: Some(RTCOSC32K_RESET) },
+    Modelled { name: "OSTIMER", offset: OSTIMER, reset: Some(OSTIMER_RESET) },
     Modelled { name: "PDRUNCFG0", offset: PDRUNCFG0, reset: Some(PDRUNCFG0_RESET) },
     Modelled { name: "PDRUNCFGSET0", offset: PDRUNCFGSET0, reset: None },
     Modelled { name: "PDRUNCFGCLR0", offset: PDRUNCFGCLR0, reset: None },
@@ -148,6 +158,8 @@ struct Kept {
     /// last. The RTC has it run through a reset.
     slow_crystal: Option<Crystal>,
     rtc_oscillator: bool,
+    /// OSTIMER.
+    ostimer: u32,
 }
 
 impl Kept {
@@ -156,6 +168,7 @@ impl Kept {
         failure: true,
         slow_crystal: None,
         rtc_oscillator: true,
+        ostimer: OSTIMER_RESET,
     };
 }
 
@@ -258,6 +271,7 @@ impl Block for Pmc {
                 .cause
                 .ok_or(Refused::Unmodelled("AOREG1 after a reset the LPC55S69 cannot have")),
             RTCOSC32K => Ok(self.kept.rtcosc32k),
+            OSTIMER => Ok(cx.shared::<Shared>().clocks.ostimer),
             PDRUNCFG0 => Ok(self.pdruncfg0),
             PDRUNCFGSET0 | PDRUNCFGCLR0 => {
                 Err(Refused::Unmodelled("a read of a register that is only written"))
@@ -316,6 +330,14 @@ impl Block for Pmc {
                 self.kept.rtcosc32k = value;
                 Ok(())
             }
+            OSTIMER if value & !(SOFTRESET | CLOCKENABLE | DPDWAKEUPENABLE | OSC32KPD) != 0 => {
+                Err(Refused::Unmodelled(RESERVED))
+            }
+            OSTIMER => {
+                let mut clocks = cx.shared::<Shared>().clocks;
+                clocks.ostimer = value;
+                clocks.set(cx)
+            }
             PDRUNCFG0 => self.power(value, cx),
             // "Writing ones to this register sets the corresponding bit or bits
             // in the PDRUNCFG0 register, if they are implemented."
@@ -325,8 +347,8 @@ impl Block for Pmc {
         }
     }
 
-    /// RTCOSC32K and STATUSCLK are "Reset by: PoR, Brown Out Detectors reset",
-    /// and PDRUNCFG0 by every reset.
+    /// RTCOSC32K, OSTIMER and STATUSCLK are "Reset by: PoR, Brown Out Detectors
+    /// reset", and PDRUNCFG0 by every reset.
     fn reset(&mut self, cause: Reset, cx: &mut BusCx) {
         match cause {
             Reset::PowerOn => self.kept = Kept::RESET,
@@ -353,6 +375,7 @@ impl Block for Pmc {
         clocks.on_slow_crystal = self.kept.rtcosc32k & SEL != 0;
         clocks.slow_crystal = self.kept.slow_crystal;
         clocks.rtc_oscillator = self.kept.rtc_oscillator;
+        clocks.ostimer = self.kept.ostimer;
         clocks.slow_crystal_settle();
         self.resumes = true;
     }
@@ -361,6 +384,7 @@ impl Block for Pmc {
         let clocks = cx.shared::<Shared>().clocks;
         (self.kept.slow_crystal, self.kept.rtc_oscillator) =
             (clocks.slow_crystal, clocks.rtc_oscillator);
+        self.kept.ostimer = clocks.ostimer;
         if std::mem::take(&mut self.resumes) {
             clocks.functions_resume(cx);
         }

@@ -43,7 +43,8 @@ use crate::bus::{Modelled, Refused};
 use crate::pads::{HIGH_SPEED, INTERFACES};
 use crate::pll::{Pll, Register};
 use crate::pmc::{
-    PDEN_FRO32K, PDEN_PLL0, PDEN_PLL0_SSCG, PDEN_PLL1, PDEN_XTAL32K, PDRUNCFG0_RESET,
+    CLOCKENABLE, OSC32KPD, OSTIMER_RESET, PDEN_FRO32K, PDEN_PLL0, PDEN_PLL0_SSCG, PDEN_PLL1,
+    PDEN_XTAL32K, PDRUNCFG0_RESET, SOFTRESET,
 };
 
 const MAINCLKSELA: u32 = 0x280;
@@ -242,12 +243,14 @@ pub(crate) enum Function {
     /// The micro-tick timer.
     Utick,
     Rtc,
+    /// The OS event timer.
+    Ostimer,
 }
 
 /// How many of them there are.
-pub(crate) const FUNCTIONS: usize = INTERFACES + TIMERS + 2;
+pub(crate) const FUNCTIONS: usize = INTERFACES + TIMERS + 3;
 /// Those that a reset does not stop.
-pub(crate) const ALWAYS_ON: [Function; 1] = [Function::Rtc];
+pub(crate) const ALWAYS_ON: [Function; 2] = [Function::Rtc, Function::Ostimer];
 /// The CTIMERs.
 pub(crate) const TIMERS: usize = 5;
 
@@ -259,6 +262,7 @@ impl Function {
             Function::Ctimer(timer) => INTERFACES + timer,
             Function::Utick => INTERFACES + TIMERS,
             Function::Rtc => INTERFACES + TIMERS + 1,
+            Function::Ostimer => INTERFACES + TIMERS + 2,
         }
     }
 
@@ -267,7 +271,8 @@ impl Function {
         (0..INTERFACES)
             .map(Function::Flexcomm)
             .chain(timers)
-            .chain([Function::Utick, Function::Rtc])
+            .chain([Function::Utick])
+            .chain(ALWAYS_ON)
     }
 }
 
@@ -314,6 +319,8 @@ pub(crate) struct Tree {
     pub on_slow_crystal: bool,
     /// The RTC has the oscillator of the 32 kHz clock run, by RTC_OSC_PD.
     pub rtc_oscillator: bool,
+    /// The register OSTIMER of the PMC.
+    pub ostimer: u32,
     /// What the DC-DC converter gives, in mV, by DCDC0 of the PMC.
     pub dcdc_mv: u32,
 }
@@ -343,6 +350,7 @@ impl Tree {
             slow_crystal: None,
             on_slow_crystal: false,
             rtc_oscillator: true,
+            ostimer: OSTIMER_RESET,
             dcdc_mv: DCDC_MV_RESET,
         }
     }
@@ -497,18 +505,25 @@ impl Tree {
                 Ok(crystal.ok_or(why)?.hz.into())
             }
             Source::Osc32k => on(
-                self.powered_down & PDEN_FRO32K == 0 || self.rtc_oscillator,
+                self.powered_down & PDEN_FRO32K == 0 || self.slow_oscillator_needed(),
                 self.fros.fro_32k,
-                "a clock from the 32 kHz FRO, which is off (PDRUNCFG0 and the RTC's CTRL)",
+                "a clock from the 32 kHz FRO, which is off (PDRUNCFG0, the PMC's OSTIMER and \
+                 the RTC's CTRL)",
             ),
         }
     }
 
+    /// Whether the RTC or the OS event timer has the oscillator of the 32 kHz
+    /// clock run, by RTC_OSC_PD and OSC32KPD.
+    fn slow_oscillator_needed(&self) -> bool {
+        self.rtc_oscillator || self.ostimer & OSC32KPD == 0
+    }
+
     /// Have the 32 kHz crystal oscillator stop if nothing powers it any more:
-    /// neither PDRUNCFG0, which has to start it, nor the RTC while it is the 32
-    /// kHz clock.
+    /// neither PDRUNCFG0, which has to start it, nor the RTC or the OS
+    /// event timer while it is the 32 kHz clock.
     pub fn slow_crystal_settle(&mut self) {
-        let is_held = self.on_slow_crystal && self.rtc_oscillator;
+        let is_held = self.on_slow_crystal && self.slow_oscillator_needed();
         if self.powered_down & PDEN_XTAL32K != 0 && !is_held {
             self.slow_crystal = None;
         }
@@ -578,7 +593,10 @@ impl Tree {
             Function::Utick if self.clock_ctrl & FRO1MHZ_UTICK_ENA == 0 => return None,
             Function::Utick => (Fro1mUngated, 0),
             Function::Rtc if !self.rtc_oscillator => return None,
-            Function::Rtc => (Osc32k, 0),
+            Function::Ostimer if self.ostimer & (SOFTRESET | CLOCKENABLE) != CLOCKENABLE => {
+                return None;
+            }
+            Function::Rtc | Function::Ostimer => (Osc32k, 0),
         })
     }
 
