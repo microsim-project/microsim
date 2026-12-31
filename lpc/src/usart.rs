@@ -44,8 +44,6 @@
 // USART is disabled. The manual says that only CFG can be written then, and
 // then has the program write BRG so. Here all can be.
 
-use std::collections::VecDeque;
-
 use microsim_core::peripheral::BusCx;
 use microsim_core::peripheral::task::Cx;
 use microsim_core::sim::net::{Drive, Level, NetId};
@@ -54,6 +52,7 @@ use microsim_core::{Finding, FindingKind, PeripheralFault};
 
 use crate::Shared;
 use crate::bus::{Bus, Modelled, Refused};
+use crate::fifos::{self, FIFOWR, Fifos, check};
 use crate::flexcomm::{Flexcomm, is_clocked};
 use crate::pads::{CTS, INTERFACES, LINES, Line, RTS, RXD, TXD, line_doubt};
 
@@ -66,18 +65,8 @@ const BRG: u32 = 0x020;
 const INTSTAT: u32 = 0x024;
 const OSR: u32 = 0x028;
 const ADDR: u32 = 0x02C;
-const FIFOCFG: u32 = 0xE00;
-const FIFOSTAT: u32 = 0xE04;
-const FIFOTRIG: u32 = 0xE08;
-const FIFOINTENSET: u32 = 0xE10;
-const FIFOINTENCLR: u32 = 0xE14;
-const FIFOINTSTAT: u32 = 0xE18;
-const FIFOWR: u32 = 0xE20;
-const FIFORD: u32 = 0xE30;
-const FIFORDNOPOP: u32 = 0xE40;
-const FIFOSIZE: u32 = 0xE48;
 
-/// The registers (table 631).
+/// The registers but those of the FIFOs (table 631).
 pub(crate) const REGISTERS: &[Modelled] = &[
     Modelled { name: "CFG", offset: CFG, reset: Some(0) },
     Modelled { name: "CTL", offset: CTL, reset: Some(0) },
@@ -88,16 +77,6 @@ pub(crate) const REGISTERS: &[Modelled] = &[
     Modelled { name: "INTSTAT", offset: INTSTAT, reset: Some(0) },
     Modelled { name: "OSR", offset: OSR, reset: Some(0xF) },
     Modelled { name: "ADDR", offset: ADDR, reset: Some(0) },
-    Modelled { name: "FIFOCFG", offset: FIFOCFG, reset: Some(0) },
-    Modelled { name: "FIFOSTAT", offset: FIFOSTAT, reset: Some(TXEMPTY | TXNOTFULL) },
-    Modelled { name: "FIFOTRIG", offset: FIFOTRIG, reset: Some(0) },
-    Modelled { name: "FIFOINTENSET", offset: FIFOINTENSET, reset: Some(0) },
-    Modelled { name: "FIFOINTENCLR", offset: FIFOINTENCLR, reset: Some(0) },
-    Modelled { name: "FIFOINTSTAT", offset: FIFOINTSTAT, reset: Some(0) },
-    Modelled { name: "FIFOWR", offset: FIFOWR, reset: None },
-    Modelled { name: "FIFORD", offset: FIFORD, reset: None },
-    Modelled { name: "FIFORDNOPOP", offset: FIFORDNOPOP, reset: None },
-    Modelled { name: "FIFOSIZE", offset: FIFOSIZE, reset: Some(DEPTH as u32) },
 ];
 
 /// What PID of the interface reads as with this function (table 631).
@@ -105,6 +84,9 @@ pub(crate) const ID: u32 = 0xE010_2100;
 
 /// "The size for the USART FIFO is 16 entries" (table 650).
 const DEPTH: usize = 16;
+/// SIZE of FIFOCFG, for 16 entries of 8 bits (table 641).
+const SIZE: u32 = 0;
+pub(crate) const FIFO_REGISTERS: &[Modelled] = &fifos::registers(DEPTH, SIZE);
 
 /// CFG (table 632).
 const ENABLE: u32 = 1 << 0;
@@ -162,44 +144,6 @@ const ABERR: u32 = 1 << 16;
 const LATCHED: u32 = DELTACTS | DELTARXBRK | START | FRAMERR | PARITYERR | RXNOISE | ABERR;
 const INTERRUPTS: u32 = LATCHED | TXIDLE | TXDISSTAT;
 
-/// FIFOCFG (table 641).
-const ENABLETX: u32 = 1 << 0;
-const ENABLERX: u32 = 1 << 1;
-/// SIZE, which reads as 0 and does not write.
-const SIZE: u32 = 3 << 4;
-const EMPTYTX: u32 = 1 << 16;
-const EMPTYRX: u32 = 1 << 17;
-const FIFOCFG_BITS: u32 = ENABLETX | ENABLERX | SIZE | EMPTYTX | EMPTYRX;
-const FIFOCFG_UNMODELLED: [(u32, &str); 2] = [
-    (3 << 12, "the DMA requests of a USART (DMATX, DMARX)"),
-    (3 << 14, "the wake-ups of a USART for the DMA (WAKETX, WAKERX)"),
-];
-
-/// FIFOSTAT (table 642), and the errors also in FIFOINTENSET, FIFOINTENCLR and
-/// FIFOINTSTAT.
-const TXERR: u32 = 1 << 0;
-const RXERR: u32 = 1 << 1;
-const PERINT: u32 = 1 << 3;
-const TXEMPTY: u32 = 1 << 4;
-const TXNOTFULL: u32 = 1 << 5;
-const RXNOTEMPTY: u32 = 1 << 6;
-const RXFULL: u32 = 1 << 7;
-const TXLVL_AT: u32 = 8;
-const RXLVL_AT: u32 = 16;
-
-/// FIFOTRIG (table 643): TXLVLENA and RXLVLENA, and the levels where FIFOSTAT
-/// has them.
-const TXLVLENA: u32 = 1 << 0;
-const RXLVLENA: u32 = 1 << 1;
-const LEVEL: u32 = 0xF;
-const FIFOTRIG_BITS: u32 = TXLVLENA | RXLVLENA | LEVEL << TXLVL_AT | LEVEL << RXLVL_AT;
-
-/// The interrupts of FIFOINTSTAT besides the errors (table 646).
-const TXLVL_INT: u32 = 1 << 2;
-const RXLVL_INT: u32 = 1 << 3;
-const PERINT_INT: u32 = 1 << 4;
-const FIFO_INTERRUPTS: u32 = TXERR | RXERR | TXLVL_INT | RXLVL_INT;
-
 /// "Maximum bit rates of 10 Mbit/s in asynchronous mode" (LPC55S6x rev 2.5
 /// section 7.15.4).
 const MAX_BAUD: u64 = 10_000_000;
@@ -226,15 +170,8 @@ pub(crate) struct Usart {
     brg: u32,
     osr: u32,
     addr: u32,
-    /// ENABLETX and ENABLERX of FIFOCFG.
-    fifocfg: u32,
-    fifotrig: u32,
-    fifointenset: u32,
-    /// TXERR and RXERR of FIFOSTAT.
-    errors: u32,
-    tx: VecDeque<u16>,
-    /// The received characters, with their flags as in FIFORD.
-    rx: VecDeque<u16>,
+    /// The received characters have their flags as in FIFORD.
+    fifos: Fifos<u16>,
     /// A character is on its way out, or in.
     sending: bool,
     receiving: bool,
@@ -244,18 +181,6 @@ pub(crate) struct Usart {
     is_break: bool,
     /// Counts how often the USART was turned on or off.
     pub epoch: u64,
-}
-
-/// Refuse a `value` with reserved bits, which are not in `bits`, or with those
-/// of `unmodelled`.
-fn check(value: u32, bits: u32, unmodelled: &[(u32, &'static str)]) -> Result<(), Refused> {
-    if let Some((_, what)) = unmodelled.iter().find(|(bits, _)| value & bits != 0) {
-        return Err(Refused::Unmodelled(what));
-    }
-    if value & !bits != 0 {
-        return Err(Refused::Unmodelled("setting a reserved bit"));
-    }
-    Ok(())
 }
 
 impl Usart {
@@ -270,12 +195,7 @@ impl Usart {
             brg: 0,
             osr: 0xF,
             addr: 0,
-            fifocfg: 0,
-            fifotrig: 0,
-            fifointenset: 0,
-            errors: 0,
-            tx: VecDeque::new(),
-            rx: VecDeque::new(),
+            fifos: Fifos::new(DEPTH, SIZE),
             sending: false,
             receiving: false,
             shifted: true,
@@ -359,14 +279,14 @@ impl Usart {
     /// the next character, if there is one.
     fn due(&self, cx: &BusCx) -> Option<u64> {
         let on = self.is_enabled() && self.ctl & TXDIS == 0;
-        let due = on && !self.tx.is_empty() && self.is_clear_to_send(cx);
+        let due = on && !self.fifos.tx.is_empty() && self.is_clear_to_send(cx);
         due.then(|| cx.next_edge())
     }
 
     /// Take the next character out of the transmit FIFO: its bits from the
     /// start bit on, how many they are, and the clocks that each lasts.
     fn send(&mut self, cx: &mut BusCx) -> Option<(u32, u32, u64)> {
-        let data = u32::from(self.tx.pop_front()?);
+        let data = u32::from(self.fifos.tx.pop_front()?);
         self.sending = true;
         self.baud_check(cx);
         let mut length = 1 + self.data_bits();
@@ -427,15 +347,7 @@ impl Usart {
         if self.ctl & ADDRDET != 0 && data >> (count - 1) == 0 {
             return Ok(());
         }
-        if self.fifocfg & ENABLERX == 0 {
-            return Err("a character for a receive FIFO that is not enabled (ENABLERX)");
-        }
-        if self.rx.len() == DEPTH {
-            self.errors |= RXERR;
-        } else {
-            self.rx.push_back((data | errors) as u16);
-        }
-        Ok(())
+        self.fifos.received(data | errors)
     }
 
     /// STAT.
@@ -453,7 +365,7 @@ impl Usart {
     /// transmitter is idle once it has sent the FIFO's characters.
     fn levels(&self) -> u32 {
         let on = self.is_enabled() && self.ctl & TXDIS == 0;
-        let idle = if self.sending || on && !self.tx.is_empty() { 0 } else { TXIDLE };
+        let idle = if self.sending || on && !self.fifos.tx.is_empty() { 0 } else { TXIDLE };
         let disabled = !self.sending && self.ctl & TXDIS != 0;
         idle | if disabled { TXDISSTAT } else { 0 }
     }
@@ -463,43 +375,13 @@ impl Usart {
         (self.flags | self.levels()) & self.intenset
     }
 
-    /// FIFOSTAT.
-    fn fifostat(&self) -> u32 {
-        let flag = |set: bool, flag: u32| if set { flag } else { 0 };
-        self.errors
-            | flag(self.intstat() != 0, PERINT)
-            | flag(self.tx.is_empty(), TXEMPTY)
-            | flag(self.tx.len() < DEPTH, TXNOTFULL)
-            | flag(!self.rx.is_empty(), RXNOTEMPTY)
-            | flag(self.rx.len() == DEPTH, RXFULL)
-            | (self.tx.len() as u32) << TXLVL_AT
-            | (self.rx.len() as u32) << RXLVL_AT
-    }
-
-    /// FIFOINTSTAT.
-    fn fifointstat(&self) -> u32 {
-        let level = |at: u32| (self.fifotrig >> at & LEVEL) as usize;
-        let mut pending = self.errors;
-        // "0 = generate an interrupt when the TX FIFO becomes empty."
-        if self.fifotrig & TXLVLENA != 0 && self.tx.len() <= level(TXLVL_AT) {
-            pending |= TXLVL_INT;
-        }
-        // "0 = generate an interrupt when the RX FIFO has one entry."
-        if self.fifotrig & RXLVLENA != 0 && self.rx.len() > level(RXLVL_AT) {
-            pending |= RXLVL_INT;
-        }
-        pending & self.fifointenset | if self.intstat() != 0 { PERINT_INT } else { 0 }
-    }
-
     /// Whether it requests its interrupt: "While Enable = 0, all USART
     /// interrupts and DMA transfers are disabled" (table 632).
     pub fn is_requesting(&self) -> bool {
-        self.is_enabled() && self.fifointstat() != 0
+        self.is_enabled() && self.fifos.pending(self.intstat() != 0) != 0
     }
 
     pub fn read(&mut self, offset: u32, cx: &mut BusCx) -> Result<u32, Refused> {
-        let refused = |what| Err(Refused::Unmodelled(what));
-        let empty = "a read of the receive FIFO of a USART while it is empty";
         match offset {
             CFG => Ok(self.cfg),
             CTL => Ok(self.ctl),
@@ -509,20 +391,8 @@ impl Usart {
             INTSTAT => Ok(self.intstat()),
             OSR => Ok(self.osr),
             ADDR => Ok(self.addr),
-            FIFOCFG => Ok(self.fifocfg),
-            FIFOSTAT => Ok(self.fifostat()),
-            FIFOTRIG => Ok(self.fifotrig),
-            // "The complete set of interrupt enables may also be read from this
-            // register as well as FIFOINTENSET" (section 33.6.14).
-            FIFOINTENSET | FIFOINTENCLR => Ok(self.fifointenset),
-            FIFOINTSTAT => Ok(self.fifointstat()),
-            FIFORD => self.rx.pop_front().map(u32::from).ok_or(Refused::Unmodelled(empty)),
-            FIFORDNOPOP => {
-                self.rx.front().copied().map(u32::from).ok_or(Refused::Unmodelled(empty))
-            }
-            FIFOSIZE => Ok(DEPTH as u32),
-            INTENCLR | FIFOWR => refused("a read of a register that is only written"),
-            _ => Err(Refused::NoModel),
+            INTENCLR => Err(Refused::Unmodelled("a read of a register that is only written")),
+            _ => self.fifos.read(offset, self.intstat() != 0, cx),
         }
     }
 
@@ -559,62 +429,19 @@ impl Usart {
                 check(value, 0xFF, &[])?;
                 self.addr = value;
             }
-            FIFOCFG => {
-                check(value, FIFOCFG_BITS, &FIFOCFG_UNMODELLED)?;
-                return self.fifos_configure(value);
-            }
-            FIFOSTAT => self.errors &= !(value & (TXERR | RXERR)),
-            FIFOTRIG => {
-                check(value, FIFOTRIG_BITS, &[])?;
-                self.fifotrig = value;
-            }
-            FIFOINTENSET => {
-                check(value, FIFO_INTERRUPTS, &[])?;
-                self.fifointenset |= value;
-            }
-            FIFOINTENCLR => {
-                check(value, FIFO_INTERRUPTS, &[])?;
-                self.fifointenset &= !value;
-            }
             FIFOWR => {
                 check(value, DATA, &[])?;
-                if self.fifocfg & ENABLETX == 0 {
-                    return refused(
-                        "a character for a transmit FIFO that is not enabled (ENABLETX)",
-                    );
-                }
-                if self.tx.len() == DEPTH {
-                    // "This could be an overflow caused by pushing data into a
-                    // full FIFO" (table 642).
-                    self.errors |= TXERR;
-                    return Ok(());
-                }
-                if self.tx.is_empty() {
+                let was_empty = self.fifos.tx.is_empty();
+                self.fifos.send(value as u16)?;
+                if was_empty {
                     self.clock_check(cx);
                 }
-                self.tx.push_back(value as u16);
             }
-            INTSTAT | FIFOINTSTAT | FIFORD | FIFORDNOPOP | FIFOSIZE => {
+            INTSTAT => {
                 return refused("a write to a register that is only read");
             }
-            _ => return Err(Refused::NoModel),
+            _ => return self.fifos.write(offset, value),
         }
-        Ok(())
-    }
-
-    /// Have FIFOCFG be `value`.
-    fn fifos_configure(&mut self, value: u32) -> Result<(), Refused> {
-        if value & EMPTYTX != 0 {
-            self.tx.clear();
-        }
-        if value & EMPTYRX != 0 {
-            self.rx.clear();
-        }
-        let off = |bit: u32| self.fifocfg & !value & bit != 0;
-        if off(ENABLETX) && !self.tx.is_empty() || off(ENABLERX) && !self.rx.is_empty() {
-            return Err(Refused::Unmodelled("turning a FIFO of a USART off that is not empty"));
-        }
-        self.fifocfg = value & (ENABLETX | ENABLERX);
         Ok(())
     }
 
@@ -694,7 +521,7 @@ fn rxd_look(cx: &Cx<Bus<Flexcomm>>) -> Option<bool> {
     usart(cx, |usart, cx| {
         let level = cx.nets.level(usart.rxd());
         let idle = usart.rxd_is_idle(level);
-        if idle.is_none() && level != Level::Floating && usart.fifocfg & ENABLERX != 0 {
+        if idle.is_none() && level != Level::Floating && usart.fifos.receives() {
             line_doubt(cx, usart.number, RXD, usart.name());
         }
         idle
@@ -709,13 +536,13 @@ async fn receive(cx: &Cx<Bus<Flexcomm>>) {
         let idle = rxd_look(cx);
         if !(marking && idle == Some(false)) {
             marking |= idle == Some(true);
-            let (rxd, fifos) = usart(cx, |usart, _| (usart.rxd(), usart.fifocfg));
+            let (rxd, receives) = usart(cx, |usart, _| (usart.rxd(), usart.fifos.receives()));
             // The level is looked at again only once it changes, so that what
             // is unclear about it is reported once.
             loop {
                 first([cx.changed(rxd), cx.written()]).await;
                 let same = usart(cx, |usart, cx| {
-                    let same = (usart.rxd(), usart.fifocfg) == (rxd, fifos);
+                    let same = (usart.rxd(), usart.fifos.receives()) == (rxd, receives);
                     same && usart.rxd_is_idle(cx.nets.level(rxd)) == idle
                 });
                 if !same {

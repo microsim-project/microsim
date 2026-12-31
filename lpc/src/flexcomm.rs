@@ -1,16 +1,17 @@
 //! The Flexcomm interfaces: UM11126 rev 2.8 chapter 31.
 //!
 //! An interface is one of several serial peripherals, which the program selects
-//! in PSELID. Of these the USART has a model, in [`crate::usart`]. An access to
-//! another register before a function is selected is a fault, as is the
-//! selection of one without a model. So is another function after a first, but
-//! for a reset of the interface in between, as NXP's drivers have it: the
-//! manual does not say what the registers hold then.
+//! in PSELID. Of these the USART has a model, in [`crate::usart`], and the SPI,
+//! in [`crate::spi`]. An access to another register before a function is
+//! selected is a fault, as is the selection of one without a model. So is
+//! another function after a first, but for a reset of the interface in between,
+//! as NXP's drivers have it: the manual does not say what the registers hold
+//! then.
 //!
 //! The interface is in the domain of its function clock (see
-//! [`crate::clocks`]). Its registers are on the clock of the bus, and work
-//! without it. The interrupt request is the level of the status that the
-//! registers show.
+//! [`crate::clocks`]), which ticks twice in a period of it for the SPI. Its
+//! registers are on the clock of the bus, and work without it. The interrupt
+//! request is the level of the status that the registers show.
 // TODO: turning the bus clock of an interface off, in AHBCLKCTRL, does not stop
 // what is on its lines here. The manual does not say what it does.
 
@@ -18,13 +19,14 @@ use std::pin::Pin;
 
 use microsim_core::Finding;
 use microsim_core::peripheral::task::Cx;
-use microsim_core::peripheral::{BusCx, Reset};
+use microsim_core::peripheral::{BusCx, Reset, Size};
 use microsim_core::sim::net::Drive;
 use microsim_core::sim::{first, join};
 
 use crate::Shared;
 use crate::bus::{Block, Bus, Modelled, Refused};
 use crate::pads::{LINES, Line};
+use crate::spi::{self, Spi};
 use crate::usart::{self, Usart};
 
 const PSELID: u32 = 0xFF8;
@@ -56,6 +58,12 @@ const I2S_RECEIVE: u32 = 5;
 pub(crate) const FUNCTIONS: [(&str, u32); 4] =
     [("USART", USART), ("SPI", SPI), ("I2C", I2C), ("I2S", I2S)];
 
+/// The registers that the models of the functions have.
+pub(crate) const REGISTERS_OF: [(&str, u32, [&[Modelled]; 2]); 2] = [
+    ("USART", USART, [usart::REGISTERS, usart::FIFO_REGISTERS]),
+    ("SPI", SPI, [spi::REGISTERS, spi::FIFO_REGISTERS]),
+];
+
 #[derive(Clone)]
 pub(crate) struct Flexcomm {
     /// The number of the interface.
@@ -68,6 +76,7 @@ pub(crate) struct Flexcomm {
     /// PERSEL and LOCK of PSELID.
     select: u32,
     pub usart: Usart,
+    pub spi: Spi,
 }
 
 impl Flexcomm {
@@ -75,8 +84,8 @@ impl Flexcomm {
     /// the interrupt `irq`.
     pub fn new(number: usize, irq: u32, functions: &[u32], lines: [Line; LINES.len()]) -> Flexcomm {
         let bits = functions.iter().map(|function| 1 << (PRESENT_AT + function - 1));
-        let usart = Usart::new(number, lines);
-        Flexcomm { number, irq, lines, present: bits.sum(), select: 0, usart }
+        let (usart, spi) = (Usart::new(number, lines), Spi::new(number, lines));
+        Flexcomm { number, irq, lines, present: bits.sum(), select: 0, usart, spi }
     }
 
     fn function(&self) -> u32 {
@@ -92,8 +101,7 @@ impl Flexcomm {
         }
         let function = value & PERSEL;
         let unmodelled = match function {
-            0 | USART => None,
-            SPI => Some("the SPI function of a Flexcomm interface"),
+            0 | USART | SPI => None,
             I2C => Some("the I2C function of a Flexcomm interface"),
             I2S | I2S_RECEIVE => Some("the I2S function of a Flexcomm interface"),
             _ => Some("a reserved PERSEL of PSELID"),
@@ -111,8 +119,10 @@ impl Flexcomm {
         }
         let selects = self.function() == 0 && function != 0;
         self.select = value & (PERSEL | LOCK);
-        if selects {
-            self.usart.start(cx);
+        match function {
+            USART if selects => self.usart.start(cx),
+            SPI if selects => self.clock_double(true, cx),
+            _ => {}
         }
         Ok(())
     }
@@ -123,8 +133,38 @@ impl Flexcomm {
         for line in &self.lines {
             cx.drive(line.out.1, Drive::HighZ);
         }
+        if self.function() == SPI {
+            self.clock_double(false, cx);
+        }
         self.select = 0;
         self.usart = Usart::new(self.number, self.lines);
+        self.spi = Spi::new(self.number, self.lines);
+    }
+
+    /// Have the interface's domain tick twice in a period of its function
+    /// clock, or not.
+    fn clock_double(&self, on: bool, cx: &mut BusCx) {
+        let shared = cx.shared_mut::<Shared>();
+        shared.doubled[self.number] = on;
+        let clocks = shared.clocks;
+        clocks.flexcomm_run(self.number, cx);
+    }
+
+    /// The selected function, and a number that changes as it is turned on or
+    /// off.
+    fn epoch(&self) -> (u32, u64) {
+        match self.function() {
+            SPI => (SPI, self.spi.epoch),
+            function => (function, self.usart.epoch),
+        }
+    }
+
+    /// The selected function's name, if it is using its clock.
+    fn at_work(&self) -> Option<&'static str> {
+        match self.function() {
+            SPI => self.spi.at_work(),
+            _ => self.usart.at_work(),
+        }
     }
 }
 
@@ -145,18 +185,24 @@ pub(crate) async fn run(cx: Cx<Bus<Flexcomm>>) {
 async fn functions(cx: &Cx<Bus<Flexcomm>>) {
     type Task<'a> = Pin<Box<dyn Future<Output = ()> + Send + 'a>>;
     loop {
-        let (epoch, runs) = cx.regs(|bus| (bus.block.usart.epoch, bus.block.usart.is_enabled()));
+        let (epoch, usart_runs, spi_runs) = cx.regs(|bus| {
+            let block = &bus.block;
+            (block.epoch(), block.usart.is_enabled(), block.spi.is_enabled())
+        });
         let over = async {
-            while cx.regs(|bus| bus.block.usart.epoch) == epoch {
+            while cx.regs(|bus| bus.block.epoch()) == epoch {
                 cx.written().await;
             }
         };
-        if runs {
-            let tasks: [Task; 2] = [Box::pin(usart::run(cx)), Box::pin(over)];
-            first(tasks).await;
-        } else {
-            over.await;
-        }
+        let task: Task = match epoch.0 {
+            USART if usart_runs => Box::pin(usart::run(cx)),
+            SPI if spi_runs => Box::pin(spi::run(cx)),
+            _ => {
+                over.await;
+                continue;
+            }
+        };
+        first([task, Box::pin(over)]).await;
     }
 }
 
@@ -169,7 +215,7 @@ async fn clock_watch(cx: &Cx<Bus<Flexcomm>>) {
             let now = cx.time();
             let clock = cx.shared::<Shared>().clocks.flexcomm(bus.block.number, now);
             let hz = clock.map(|(rate, _)| rate.hz);
-            if let Some(by) = bus.block.usart.at_work()
+            if let Some(by) = bus.block.at_work()
                 && last.is_some()
                 && hz != last
             {
@@ -191,8 +237,10 @@ impl Block for Flexcomm {
             // "This register is read-only and will read as 0 until a specific
             // Flexcomm Interface function is selected".
             (PID, 0) => Ok(0),
+            (PID, SPI) => Ok(spi::ID),
             (PID, _) => Ok(usart::ID),
             (_, 0) => Err(NOT_SELECTED),
+            (_, SPI) => self.spi.read(offset, cx),
             _ => self.usart.read(offset, cx),
         }
     }
@@ -202,7 +250,21 @@ impl Block for Flexcomm {
             (PSELID, _) => self.select(value, cx),
             (PID, _) => Err(Refused::Unmodelled("a write to a register that is only read")),
             (_, 0) => Err(NOT_SELECTED),
+            (_, SPI) => self.spi.write(offset, value, cx),
             _ => self.usart.write(offset, value, cx),
+        }
+    }
+
+    fn narrow_write(
+        &mut self,
+        offset: u32,
+        size: Size,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), Refused> {
+        match self.function() {
+            SPI => self.spi.narrow_write(offset, size, value, cx),
+            _ => Err(Refused::Unmodelled("a write of less than a word")),
         }
     }
 
@@ -216,7 +278,11 @@ impl Block for Flexcomm {
     }
 
     fn interrupts(&self, _: u64) -> u64 {
-        if self.usart.is_requesting() { 1 << self.irq } else { 0 }
+        let requests = match self.function() {
+            SPI => self.spi.is_requesting(),
+            _ => self.usart.is_requesting(),
+        };
+        if requests { 1 << self.irq } else { 0 }
     }
 }
 

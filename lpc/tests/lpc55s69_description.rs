@@ -126,10 +126,11 @@ const NOT_AS_IN_THE_SVD: [&str; 4] =
     ["SYSCON.FMCCR", "SYSCON.CLOCK_CTRL", "SYSCON.DEVICE_ID0", "SYSCON.DIEID"];
 
 /// The same of the Flexcomm interfaces, without the number: the ID in PSELID,
-/// table 599, the reset value of STAT, table 631, and "the size for the USART
-/// FIFO is 16 entries", table 650.
-const NOT_AS_IN_THE_SVD_OF_A_FLEXCOMM: [&str; 3] =
-    ["FLEXCOMM.PSELID", "USART.STAT", "USART.FIFOSIZE"];
+/// table 599, the reset value of STAT, table 631, "the size for the USART FIFO
+/// is 16 entries", table 650, and SIZE of FIFOCFG with 0x1 for an SPI, table
+/// 662.
+const NOT_AS_IN_THE_SVD_OF_A_FLEXCOMM: [&str; 4] =
+    ["FLEXCOMM.PSELID", "USART.STAT", "USART.FIFOSIZE", "SPI.FIFOCFG"];
 
 /// Whether the manual decides against the SVD for the register `name`: also for
 /// those of the GPIO that read the pins, table 344, for whose reset value the

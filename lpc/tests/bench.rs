@@ -2,7 +2,7 @@
 
 use microsim_core::peripheral::Size;
 use microsim_core::sim::Time;
-use microsim_core::sim::net::{Crystal, Drive, DriverId, Electrical, Element, Level};
+use microsim_core::sim::net::{Crystal, Drive, DriverId, Electrical, Element, Level, NetId};
 use microsim_core::units::Frequency;
 use microsim_core::{Fault, FindingKind};
 use microsim_loader::{EM_ARM, Segment, elf_parse};
@@ -65,13 +65,28 @@ impl Bench {
 
     /// A driver of the test bench on `pad`, which leaves it alone at first.
     pub fn driver_add(&mut self, pad: &str) -> DriverId {
-        let (net, rails) = (self.0.pad(pad).unwrap(), self.0.rails);
+        self.net_driver_add(self.0.pad(pad).unwrap())
+    }
+
+    /// The same on a net of the board.
+    pub fn net_driver_add(&mut self, net: NetId) -> DriverId {
+        let rails = self.0.rails;
         let mut part = self.0.sim.component_build("bench", None).on(rails);
         part.driver_add(net, Electrical::PLACEHOLDER)
     }
 
     pub fn drive(&mut self, driver: DriverId, drive: Drive) {
         self.0.sim.drive(driver, drive);
+    }
+
+    /// Have `driver` do each of `drives` at its time, which are in order.
+    pub fn drive_at(&mut self, driver: DriverId, drives: Vec<(Time, Drive)>) {
+        self.0.sim.component_build("schedule", None).spawn(move |cx| async move {
+            for (time, drive) in drives {
+                cx.until(time).await;
+                cx.drive(driver, drive);
+            }
+        });
     }
 
     pub fn level(&self, pad: &str) -> Level {

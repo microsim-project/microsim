@@ -51,10 +51,10 @@
 //!
 //! The pins of the ports are configured by IOCON and used by the GPIO and the
 //! Flexcomm interfaces, the only functions with a model yet. Of what an
-//! interface can be, that is the USART in asynchronous mode. PINT, with the
-//! pins that INPUTMUX selects, and the GINTs have their interrupts. A board can
-//! wire them and the pads of the crystals, as nothing drives or reads the
-//! others.
+//! interface can be, that is the USART in asynchronous mode and the SPI. PINT,
+//! with the pins that INPUTMUX selects, and the GINTs have their interrupts. A
+//! board can wire them and the pads of the crystals, as nothing drives or reads
+//! the others.
 //!
 //! # Timing
 //!
@@ -95,7 +95,7 @@ use crate::pfr::Pfr;
 use crate::pint::{self, Pint};
 use crate::pmc::{self, Pmc};
 use crate::syscon::{self, Gates, Silicon, Syscon};
-use crate::{SECURE, Shared, boot, usart};
+use crate::{SECURE, Shared, boot};
 
 /// An LPC55S69 in a simulation.
 pub type Mcu = microsim_core::chip::Machine<v8m::Cpu>;
@@ -426,6 +426,7 @@ impl Config {
                 gates: Gates::BOOTED,
                 clocks: tree,
                 function_clocks,
+                doubled: [false; INTERFACES],
                 pads,
                 pin_inputs: inputmux::RESET,
                 software_reset: false,
@@ -539,8 +540,12 @@ impl Config {
                 functions.push(function);
             }
         }
-        if functions.contains(&flexcomm::USART) {
-            bus::check(chip, &format!("USART{number}"), usart::REGISTERS)?;
+        for (kind, function, registers) in flexcomm::REGISTERS_OF {
+            if functions.contains(&function) {
+                for registers in registers {
+                    bus::check(chip, &format!("{kind}{number}"), registers)?;
+                }
+            }
         }
         // Its functions share the one interrupt.
         let Some(&irq) = group.interrupts().first() else {

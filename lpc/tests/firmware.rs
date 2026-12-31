@@ -3,6 +3,7 @@
 
 use microsim_core::sim::Time;
 use microsim_core::sim::net::{Drive, DriverId, Level};
+use microsim_parts::memory::w25q16jv::{self, Part, Timing};
 
 use crate::bench::Bench;
 
@@ -94,5 +95,30 @@ fn firmware_with_the_sdk_talks_over_a_usart() {
     }
     b.wait(Time::from_ms(1)).unwrap();
     assert_eq!(text(&b, from), "IBM");
+    assert_eq!(b.findings(), []);
+}
+
+/// `firmware/flash.c`: the SPI driver writes to a flash chip at 24 MHz, and
+/// reads from it by the interrupts of the FIFOs.
+#[test]
+fn firmware_with_the_sdk_writes_to_a_flash_chip() {
+    let mut b = Bench::running(include_bytes!("firmware/flash.elf"));
+    let pads = ["PIO1_1", "PIO1_2", "PIO0_26", "PIO1_3"];
+    let [cs, clk, di, r#do] = pads.map(|pad| b.0.pad(pad).unwrap());
+    let [wp, hold] = ["WP", "HOLD"].map(|name| b.0.sim.net_add(name));
+    for net in [cs, wp, hold] {
+        let pull = b.net_driver_add(net);
+        b.drive(pull, Drive::PullUp);
+    }
+    let pins = w25q16jv::Pins { cs, clk, di, r#do, wp, hold };
+    let rails = b.0.rails;
+    let mut board = b.0.sim.component_build("U2", Some("W25Q16JV")).on(rails);
+    w25q16jv::add(&mut board, pins, Part::Iq, Timing::MAX_3V0, &[]);
+    b.wait(Time::from_ms(10)).unwrap();
+    assert_eq!(text(&b, Time::ZERO), "EF4015 is the flash\r\n");
+    // Two periods of the function clock of 48 MHz. The first change is that of
+    // the pin, which had floated.
+    let edges: Vec<_> = b.0.sim.nets().changes_in(clk, Time::ZERO..).skip(1).take(3).collect();
+    assert!((edges[2].time - edges[0].time).as_ps().abs_diff(1_000_000 / 24) < 100);
     assert_eq!(b.findings(), []);
 }

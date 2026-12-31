@@ -28,5 +28,8 @@ What changes for users of `microsim-lpc`.
   and its pins, and the USART in asynchronous mode, with its FIFOs and interrupts.
   The other functions, the synchronous, 32 kHz, LIN and RS-485 modes, autobaud and
   the requests of the DMA are faults.
+- LPC55S69: the Flexcomm interfaces as SPIs, master and slave, with their FIFOs,
+  delays, stalls and interrupts, also the high-speed one. A clock above the limit
+  of the data sheet and a MISO that changes too late are findings.
 - LPC55S69: the pin interrupts and the pattern match of PINT, with the pins that
   INPUTMUX selects, and the group interrupts of GINT0 and GINT1.

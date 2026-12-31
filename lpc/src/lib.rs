@@ -7,6 +7,7 @@ pub mod blueprint;
 mod boot;
 mod bus;
 mod clocks;
+mod fifos;
 mod flash;
 mod flexcomm;
 mod gint;
@@ -20,6 +21,7 @@ mod pfr;
 mod pint;
 mod pll;
 mod pmc;
+mod spi;
 mod syscon;
 mod usart;
 
@@ -42,6 +44,8 @@ struct Shared {
     clocks: clocks::Tree,
     /// The domains of the Flexcomm interfaces' function clocks.
     function_clocks: [DomainId; pads::INTERFACES],
+    /// Those that tick twice in a period of the clock.
+    doubled: [bool; pads::INTERFACES],
     pads: pads::Pads,
     /// The pins of the pin interrupts.
     pin_inputs: inputmux::Selected,

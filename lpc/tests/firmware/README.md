@@ -1,11 +1,13 @@
 # Firmware with NXP's MCUXpresso SDK
 
 `blink.c` blinks a pin of an LPC55S69 and lights others by two buttons.
-`hello.c` greets over a USART and answers what comes in. They are built with the
-start-up code, the linker script and the drivers of NXP's [MCUXpresso
-SDK](https://github.com/nxp-mcuxpresso/mcuxsdk-core) and [its files for the
-LPC5500](https://github.com/nxp-mcuxpresso/mcux-devices-lpc), the submodules
-`vendor/mcuxsdk-core` and `vendor/mcux-devices-lpc`. `build.sh` builds them.
+`hello.c` greets over a USART and answers what comes in. `flash.c` writes to a
+flash chip on the high-speed SPI and reports over a USART what it reads back.
+They are built with the start-up code, the linker script and the drivers of
+NXP's [MCUXpresso SDK](https://github.com/nxp-mcuxpresso/mcuxsdk-core) and [its
+files for the LPC5500](https://github.com/nxp-mcuxpresso/mcux-devices-lpc), the
+submodules `vendor/mcuxsdk-core` and `vendor/mcux-devices-lpc`. `build.sh`
+builds them.
 
 The SDK is by Freescale Semiconductor, Inc. and NXP, under the BSD 3-Clause
 License in its `COPYING-BSD-3`, and the programs have parts of it.

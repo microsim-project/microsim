@@ -103,16 +103,22 @@ pub(crate) const fn iocon_reset(pin: usize) -> u32 {
 
 /// The Flexcomm interfaces, of which the last is the high-speed SPI.
 pub(crate) const INTERFACES: usize = 9;
+pub(crate) const HIGH_SPEED: usize = 8;
 
 /// The lines of a Flexcomm interface (table 597), as the description of its
 /// kind names them.
 pub(crate) const LINES: [&str; 7] =
     ["SCK", "RXD_SDA_MOSI", "TXD_SCL_MISO", "CTS_SDA_SSEL0", "RTS_SCL_SSEL1", "SSEL2", "SSEL3"];
-/// Their numbers.
+/// Their numbers, as the USART and the SPI call them. SSEL0 is the first slave
+/// select, with the others behind it.
 pub(crate) const RXD: usize = 1;
 pub(crate) const TXD: usize = 2;
 pub(crate) const CTS: usize = 3;
 pub(crate) const RTS: usize = 4;
+pub(crate) const SCK: usize = 0;
+pub(crate) const MOSI: usize = 1;
+pub(crate) const MISO: usize = 2;
+pub(crate) const SSEL0: usize = 3;
 
 /// A line of a Flexcomm interface, as nets inside the chip between it and the
 /// pin that has the line as its function.

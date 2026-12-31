@@ -40,7 +40,7 @@ use microsim_core::{Finding, FindingKind};
 
 use crate::Shared;
 use crate::bus::{Modelled, Refused};
-use crate::pads::INTERFACES;
+use crate::pads::{HIGH_SPEED, INTERFACES};
 use crate::pll::{Pll, Register};
 use crate::pmc::{PDEN_FRO32K, PDEN_PLL0, PDEN_PLL0_SSCG, PDEN_PLL1, PDRUNCFG0_RESET};
 
@@ -76,9 +76,6 @@ const SEL: u32 = 7;
 const NO_CLOCK: u32 = 7;
 /// SEL of FCCLKSEL for the clock on the pin MCLK.
 const MCLK: u32 = 5;
-/// The number of the high-speed SPI, whose clock has no fractional divider,
-/// among the Flexcomm interfaces.
-const HS_SPI: usize = INTERFACES - 1;
 /// FLEXFRGnCTRL (table 94): DIV, of which 0xFF gives a denominator of 256 and
 /// "all other values are not supported", and MULT.
 const FRG_DIV: u32 = 0xFF;
@@ -248,7 +245,7 @@ pub(crate) struct Tree {
     /// FCCLKSEL0 to 7 and HSLSPICLKSEL.
     flexcomm: [u32; INTERFACES],
     /// FLEXFRG0CTRL to FLEXFRG7CTRL.
-    fractions: [u32; HS_SPI],
+    fractions: [u32; HIGH_SPEED],
     fmccr: u32,
     clock_ctrl: u32,
     fro192m_ctrl: u32,
@@ -279,7 +276,7 @@ impl Tree {
             fro_hf_div: DIV_HALT,
             pll0_div: DIV_HALT,
             flexcomm: [NO_CLOCK; INTERFACES],
-            fractions: [FRG_DIV; HS_SPI],
+            fractions: [FRG_DIV; HIGH_SPEED],
             fmccr: FMCCR_RESET,
             clock_ctrl: 0,
             fro192m_ctrl: FRO192M_CTRL_RESET,
@@ -312,7 +309,7 @@ impl Tree {
             CLOCK_CTRL => self.clock_ctrl,
             _ => match (word(offset, FCCLKSEL), word(offset, FLEXFRGCTRL)) {
                 (Some(interface), _) if interface < INTERFACES => self.flexcomm[interface],
-                (_, Some(interface)) if interface < HS_SPI => self.fractions[interface],
+                (_, Some(interface)) if interface < HIGH_SPEED => self.fractions[interface],
                 _ => return None,
             },
         })
@@ -336,12 +333,12 @@ impl Tree {
             CLOCK_CTRL => (&mut self.clock_ctrl, CLOCK_CTRL_BITS),
             _ => match (word(offset, FCCLKSEL), word(offset, FLEXFRGCTRL)) {
                 (Some(interface), _) if interface < INTERFACES => {
-                    if interface != HS_SPI && value == MCLK {
+                    if interface != HIGH_SPEED && value == MCLK {
                         return Some(Err("a function clock from the pin MCLK"));
                     }
                     (&mut self.flexcomm[interface], SEL)
                 }
-                (_, Some(interface)) if interface < HS_SPI => {
+                (_, Some(interface)) if interface < HIGH_SPEED => {
                     if value & DIV != FRG_DIV {
                         return Some(Err("a DIV of FLEXFRGnCTRL other than 0xFF"));
                     }
@@ -512,22 +509,28 @@ impl Tree {
     /// `old`, run as this says.
     fn flexcomms_set(&self, old: &Tree, cx: &mut BusCx) {
         let now = cx.time();
-        let domains = cx.shared::<Shared>().function_clocks;
-        for (interface, domain) in domains.into_iter().enumerate() {
-            let (before, after) = (old.flexcomm(interface, now), self.flexcomm(interface, now));
-            if before == after {
-                continue;
+        for interface in 0..INTERFACES {
+            if old.flexcomm(interface, now) != self.flexcomm(interface, now) {
+                self.flexcomm_run(interface, cx);
             }
-            let Some((rate, from)) = after else {
-                cx.oscillator_stop(domain);
-                continue;
-            };
-            if rate.nominal_hz > FRG_MAX_HZ {
-                speed_report(cx, "a function clock of a Flexcomm interface above 100 MHz");
-            }
-            let first = from + Time::from_ps(1_000_000_000_000 / rate.hz);
-            cx.oscillator_switch(domain, OscillatorSource::Own { hz: rate.hz, first });
         }
+    }
+
+    /// Have the domain of the function clock of `interface` run as this says,
+    /// or stop.
+    pub fn flexcomm_run(&self, interface: usize, cx: &mut BusCx) {
+        let shared = cx.shared::<Shared>();
+        let (domain, doubled) = (shared.function_clocks[interface], shared.doubled[interface]);
+        let Some((rate, from)) = self.flexcomm(interface, cx.time()) else {
+            cx.oscillator_stop(domain);
+            return;
+        };
+        if rate.nominal_hz > FRG_MAX_HZ {
+            speed_report(cx, "a function clock of a Flexcomm interface above 100 MHz");
+        }
+        let hz = if doubled { 2 * rate.hz } else { rate.hz };
+        let first = from + Time::from_ps(1_000_000_000_000 / hz);
+        cx.oscillator_switch(domain, OscillatorSource::Own { hz, first });
     }
 
     /// Whether the flash is read ahead, by FMCCR.
