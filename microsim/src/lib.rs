@@ -20,8 +20,13 @@
 //! | `arm`     | `arm`       | the Cortex-M0+, Cortex-M4 and Cortex-M33 cores and a bare machine |
 //! | `riscv`   | `riscv`     | the Hazard3 and QingKe V2A cores              |
 //! | `stm8`    | `stm8`      | the STM8 core, a bare machine and STM8S chips |
-//! | `stm32`   | `stm32`     | STM32 chips (turns on `arm` as well)          |
-//! | `py32`    | `py32`      | Puya PY32 chips (turns on `stm32` as well)    |
+//! | `stm32`   | `stm32`     | every series of the STM32 (turns on `arm`)    |
+//! | `stm32c0` | `stm32`     | the STM32C031 (turns on `arm`) |
+//! | `stm32f3` | `stm32`     | the STM32F303 (turns on `arm`) |
+//! | `stm32f4` | `stm32`     | the STM32F411 (turns on `arm`) |
+//! | `stm32g0` | `stm32`     | the STM32G071 (turns on `arm`) |
+//! | `stm32u5` | `stm32`     | the STM32U535 and STM32U545 (turns on `arm`) |
+//! | `py32`    | `py32`      | Puya PY32 chips (turns on `arm`)              |
 //! | `ch32`    | `ch32`      | WCH CH32V chips: the CH32V003 (turns on `riscv`) |
 //! | `msp430`  | `msp430`    | the MSP430 core, a bare machine and two chips |
 //! | `rp`      | `rp`        | Raspberry Pi chips: the RP2040 and the RP2350 (turns on `arm` and `riscv`) |
@@ -34,8 +39,9 @@
 //! | `board`   | `board`     | boards built from board files or KiCad netlists (turns on `parts`) |
 //!
 //! `devices`, `parts`, `proto` and `board` are on by default. The architectures
-//! are not, so a build compiles only the chips it needs. `full` turns
-//! everything on.
+//! are not, so a build compiles only the chips it needs. For an STM32, prefer
+//! the feature of its series to `stm32`, as the models of the others take time
+//! to compile. `full` turns everything on.
 
 /// ARM Cortex-M0+, Cortex-M4 and Cortex-M33: the CPU cores and a bare machine
 /// with only flash and RAM. See [`microsim_arm`].
@@ -120,16 +126,23 @@ pub use microsim_rp as rp;
 /// [`microsim_stm8`].
 #[cfg(feature = "stm8")]
 pub use microsim_stm8 as stm8;
-/// STM32 microcontrollers. See [`microsim_stm32`].
-///
-/// ```
+/// STM32 microcontrollers, of the series whose features are on. See
+/// [`microsim_stm32`].
+#[cfg_attr(feature = "stm32c0", doc = "```")]
+#[cfg_attr(not(feature = "stm32c0"), doc = "```ignore")]
 /// use microsim::stm32::*;
 ///
 /// // An STM32C031 as it comes out of reset.
 /// let mcu = stm32c031::Standalone::new(stm32c031::device()).unwrap();
 /// assert!(mcu.pad("PA5").is_ok());
 /// ```
-#[cfg(feature = "stm32")]
+#[cfg(any(
+    feature = "stm32c0",
+    feature = "stm32f3",
+    feature = "stm32f4",
+    feature = "stm32g0",
+    feature = "stm32u5"
+))]
 pub use microsim_stm32 as stm32;
 /// Western Design Center's W65C02S: the CPU core, and a board around it
 /// with RAM, ROM, a W65C22 and a W65C51N. See [`microsim_wdc`].

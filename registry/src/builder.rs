@@ -59,7 +59,13 @@ fn blueprint(listing: &Listing) -> Result<Box<dyn Blueprint>, PartError> {
         #[cfg(feature = "avr")]
         registry::Family::Avr => microsim_avr::blueprint::blueprint(chip, listing.name())
             .map_err(|error| not_buildable(error.to_string())),
-        #[cfg(feature = "stm32")]
+        #[cfg(any(
+            feature = "stm32c0",
+            feature = "stm32f3",
+            feature = "stm32f4",
+            feature = "stm32g0",
+            feature = "stm32u5"
+        ))]
         registry::Family::Stm32 => microsim_stm32::blueprint::blueprint(chip, listing.name())
             .map_err(|error| not_buildable(error.to_string())),
         #[cfg(feature = "py32")]
@@ -86,7 +92,13 @@ fn blueprint(listing: &Listing) -> Result<Box<dyn Blueprint>, PartError> {
         registry::Family::Parts => unreachable!("only a chip has a chip's description"),
         #[cfg(not(all(
             feature = "avr",
-            feature = "stm32",
+            any(
+                feature = "stm32c0",
+                feature = "stm32f3",
+                feature = "stm32f4",
+                feature = "stm32g0",
+                feature = "stm32u5"
+            ),
             feature = "py32",
             feature = "ch32",
             feature = "stm8",

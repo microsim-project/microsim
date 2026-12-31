@@ -31,7 +31,13 @@ full = [
 ]
 avr = ["dep:microsim-avr"]
 stm8 = ["dep:microsim-stm8"]
-stm32 = ["dep:microsim-stm32"]
+# Every series of the STM32.
+stm32 = ["stm32c0", "stm32f3", "stm32f4", "stm32g0", "stm32u5"]
+stm32c0 = ["dep:microsim-stm32", "microsim-stm32/stm32c0"]
+stm32f3 = ["dep:microsim-stm32", "microsim-stm32/stm32f3"]
+stm32f4 = ["dep:microsim-stm32", "microsim-stm32/stm32f4"]
+stm32g0 = ["dep:microsim-stm32", "microsim-stm32/stm32g0"]
+stm32u5 = ["dep:microsim-stm32", "microsim-stm32/stm32u5"]
 py32 = ["dep:microsim-py32"]
 ch32 = ["dep:microsim-ch32"]
 msp430 = ["dep:microsim-msp430"]
@@ -52,7 +58,7 @@ microsim-nrf = { workspace = true, optional = true }
 microsim-parts = { workspace = true, optional = true }
 microsim-py32 = { workspace = true, optional = true }
 microsim-rp = { workspace = true, optional = true }
-microsim-stm32 = { workspace = true, optional = true, features = ["full"] }
+microsim-stm32 = { workspace = true, optional = true }
 microsim-stm8 = { workspace = true, optional = true }
 
 [[test]]

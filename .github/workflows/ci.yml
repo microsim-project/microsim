@@ -94,6 +94,9 @@ jobs:
       # Turning all features on also runs the façade's doctests.
       - run: cargo test --workspace --locked --no-fail-fast --all-features
       - run: cargo check -p microsim --locked --no-default-features
+      # One series of the STM32, and the PY32 alone.
+      - run: cargo check -p microsim --locked --no-default-features --features stm32f4
+      - run: cargo check -p microsim --locked --no-default-features --features py32
 
   msp430-support-files:
     name: MSP430 descriptions against TI's support files

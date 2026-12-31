@@ -78,6 +78,11 @@ check doctests cargo test --quiet --doc --workspace --locked --no-fail-fast --al
 
 # the façade builds without features too
 check features cargo check --quiet -p microsim --locked --no-default-features
+# and with one series of the STM32, or with the PY32 alone
+for feature in stm32f4 py32; do
+  check "$feature" cargo check --quiet -p microsim --locked --no-default-features \
+    --features "$feature"
+done
 
 # microsim-stm32 without a series, and with each alone, and their tests
 for series in "" stm32c0 stm32f3 stm32f4 stm32g0 stm32u5; do

@@ -90,7 +90,11 @@ impl Listing {
 /// List the checked parts of a family's chips.
 #[cfg(any(
     feature = "avr",
-    feature = "stm32",
+    feature = "stm32c0",
+    feature = "stm32f3",
+    feature = "stm32f4",
+    feature = "stm32g0",
+    feature = "stm32u5",
     feature = "py32",
     feature = "ch32",
     feature = "stm8",
@@ -167,7 +171,11 @@ pub fn parts() -> &'static [Listing] {
         #[cfg_attr(
             not(any(
                 feature = "avr",
-                feature = "stm32",
+                feature = "stm32c0",
+                feature = "stm32f3",
+                feature = "stm32f4",
+                feature = "stm32g0",
+                feature = "stm32u5",
                 feature = "py32",
                 feature = "ch32",
                 feature = "stm8",
@@ -182,7 +190,13 @@ pub fn parts() -> &'static [Listing] {
         let mut parts = Vec::new();
         #[cfg(feature = "avr")]
         list(&mut parts, Family::Avr, microsim_avr::CHIPS);
-        #[cfg(feature = "stm32")]
+        #[cfg(any(
+            feature = "stm32c0",
+            feature = "stm32f3",
+            feature = "stm32f4",
+            feature = "stm32g0",
+            feature = "stm32u5"
+        ))]
         list(&mut parts, Family::Stm32, microsim_stm32::CHIPS);
         #[cfg(feature = "py32")]
         list(&mut parts, Family::Py32, microsim_py32::CHIPS);

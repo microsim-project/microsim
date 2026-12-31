@@ -44,11 +44,41 @@ avr = ["dep:microsim-avr", "microsim-registry/avr"]
 arm = ["dep:microsim-arm"]
 riscv = ["dep:microsim-riscv"]
 stm8 = ["dep:microsim-stm8", "microsim-registry/stm8"]
-# STM32 chips are built from ARM cores, so this brings `arm` along.
-stm32 = ["arm", "dep:microsim-stm32", "microsim-registry/stm32"]
-# PY32 chips are built from ARM cores and share models with the STM32, so this
-# brings `stm32` along.
-py32 = ["stm32", "dep:microsim-py32", "microsim-registry/py32"]
+# Every series of the STM32.
+stm32 = ["stm32c0", "stm32f3", "stm32f4", "stm32g0", "stm32u5"]
+# STM32 chips are built from ARM cores, so each series brings `arm` along.
+stm32c0 = [
+  "arm",
+  "dep:microsim-stm32",
+  "microsim-stm32/stm32c0",
+  "microsim-registry/stm32c0",
+]
+stm32f3 = [
+  "arm",
+  "dep:microsim-stm32",
+  "microsim-stm32/stm32f3",
+  "microsim-registry/stm32f3",
+]
+stm32f4 = [
+  "arm",
+  "dep:microsim-stm32",
+  "microsim-stm32/stm32f4",
+  "microsim-registry/stm32f4",
+]
+stm32g0 = [
+  "arm",
+  "dep:microsim-stm32",
+  "microsim-stm32/stm32g0",
+  "microsim-registry/stm32g0",
+]
+stm32u5 = [
+  "arm",
+  "dep:microsim-stm32",
+  "microsim-stm32/stm32u5",
+  "microsim-registry/stm32u5",
+]
+# PY32 chips are built from ARM cores, so this brings `arm` along.
+py32 = ["arm", "dep:microsim-py32", "microsim-registry/py32"]
 # WCH chips are built from RISC-V cores, so this brings `riscv` along.
 ch32 = ["riscv", "dep:microsim-ch32", "microsim-registry/ch32"]
 msp430 = ["dep:microsim-msp430", "microsim-registry/msp430"]
@@ -74,7 +104,7 @@ microsim-avr = { workspace = true, optional = true }
 microsim-arm = { workspace = true, optional = true }
 microsim-riscv = { workspace = true, optional = true }
 microsim-stm8 = { workspace = true, optional = true }
-microsim-stm32 = { workspace = true, optional = true, features = ["full"] }
+microsim-stm32 = { workspace = true, optional = true }
 microsim-py32 = { workspace = true, optional = true }
 microsim-ch32 = { workspace = true, optional = true }
 microsim-msp430 = { workspace = true, optional = true }
