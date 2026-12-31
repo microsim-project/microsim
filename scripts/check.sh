@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# The checks of CI (.github/workflows/ci.yml), apart from the build with the
-# oldest supported Rust, `just semver` and `just publish-check`.
+# The checks of CI (.github/workflows/ci.yml), apart from the tests, the build with
+# the oldest supported Rust, `just semver` and `just publish-check`. Run the tests
+# of what you changed with `just test-crate`.
 #
 # Prints a line per check, and the output of a check only if it fails. Stops
 # at the first that does.
 set -euo pipefail
 
-# assemble nothing: the tests must build from the cache, as in CI
+# assemble nothing: clippy must build the tests from the cache, as in CI
 export MICROSIM_ASM=offline
 
 log="$(mktemp)"
@@ -70,11 +71,6 @@ check docs env RUSTDOCFLAGS="-D warnings" \
   cargo doc --quiet --workspace --no-deps --all-features --locked --exclude microsim-cli
 
 check book mdbook build
-
-# nextest does not run doctests
-check tests cargo nextest run --workspace --locked --no-fail-fast --all-features \
-  --cargo-quiet --show-progress none --status-level none --final-status-level fail
-check doctests cargo test --quiet --doc --workspace --locked --no-fail-fast --all-features
 
 # each feature alone, none and all of them. CI runs clippy on these, with the
 # tests

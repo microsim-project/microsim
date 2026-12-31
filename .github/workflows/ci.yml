@@ -1,7 +1,7 @@
 name: CI
 
-# What scripts/pre-commit.sh checks, the build with the oldest supported Rust,
-# and whether the crates can be published with the versions they have.
+# What scripts/check.sh checks, the tests, the build with the oldest supported
+# Rust, and whether the crates can be published with the versions they have.
 
 on:
   push:

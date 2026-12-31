@@ -168,12 +168,20 @@ model. Read what it says from the extract, never from memory.
 run:
 
 ```sh
-scripts/pre-commit.sh
+scripts/check.sh
 ```
 
 It checks TOML and Rust formatting, clippy with warnings denied, the docs, the
-book, the tests and the dependencies with cargo-deny. CI runs the same checks, and builds
-with the oldest supported Rust, which is `rust-version` in `Cargo.toml`.
+book, each feature alone and the dependencies with cargo-deny. It runs no tests.
+Run those of the modules that you touched yourself:
+
+```sh
+just test-crate microsim-stm32 spi::
+```
+
+CI runs the same checks and all the tests, and builds with the oldest supported
+Rust, which is `rust-version` in `Cargo.toml`. It also builds the Nix package,
+and runs the tests in the shell of `nix develop`, with the differential tests.
 
 ## Benchmarks
 

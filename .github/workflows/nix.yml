@@ -1,0 +1,49 @@
+name: Nix
+
+# Whether flake.nix still builds the `microsim` command, and whether its shell
+# has what the tests need, with the reference tracers of the differential tests,
+# which ci.yml does not run.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: nix build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: cachix/install-nix-action@v32.1.1
+      # With the tests of the CLI.
+      - run: nix build --print-build-logs
+      - run: ./result/bin/microsim --version
+
+  develop:
+    name: nix develop
+    runs-on: ubuntu-latest
+    steps:
+      # The ATDF pack tests and the Microchip reference core read the device
+      # family packs in the resources submodule.
+      - uses: actions/checkout@v7.0.1
+        with:
+          submodules: true
+      - uses: cachix/install-nix-action@v32.1.1
+      # Builds the shell, with the tracers, in a step of its own.
+      - run: nix develop --print-build-logs --command true
+      - run: nix develop --command cargo nextest run --workspace --all-features --locked --no-fail-fast
+      # The differential tests, which are #[ignore]d, are in modules named after
+      # their reference, such as simavr_diff.
+      - run: nix develop --command cargo nextest run --workspace --all-features --locked --no-fail-fast --run-ignored only -E 'test(/_diff::/)'

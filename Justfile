@@ -11,7 +11,7 @@ list:
 test *args:
   cargo test --workspace --all-features --locked --no-fail-fast {{args}}
 
-# Run the tests of one crate, such as `microsim-stm32`
+# Run the tests of one crate, such as `microsim-stm32`, or of one module, with its name after it
 test-crate crate *args:
   cargo test -p {{crate}} --all-features {{args}}
 
@@ -19,9 +19,9 @@ test-crate crate *args:
 test-all:
   cargo test --workspace --all-features --no-fail-fast -- --include-ignored
 
-# Run every check before handing over a change, as CI does
+# Run the checks of CI but for the tests, before handing over a change
 check:
-  scripts/pre-commit.sh
+  scripts/check.sh
 
 # Format the Rust and TOML files, with the nightly rustfmt that RUSTFMT names, as in `nix develop`,
 # or else rustup's nightly

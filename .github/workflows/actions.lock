@@ -14,6 +14,9 @@ workflows:
         - 'actions/upload-artifact@v7.0.2'
         - 'swatinem/rust-cache@v2.9.3'
         - 'taiki-e/install-action@v2.91.3'
+    '.github/workflows/nix.yml':
+        - 'actions/checkout@v7.0.1'
+        - 'cachix/install-nix-action@v32.1.1'
     '.github/workflows/pages.yml':
         - 'actions/checkout@v7.0.1'
         - 'actions/deploy-pages@v5.0.1'
@@ -47,6 +50,11 @@ dependencies:
         repo_id: 496012378
         uses:
             - 'actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a'
+    'cachix/install-nix-action@v32.1.1':
+        ref: 'v32.1.1'
+        commit: 'sha1-f0447bf06aa65bf41cbcb8dc59be1676534b620c'
+        owner_id: 36824654
+        repo_id: 212301524
     'embarkstudios/cargo-deny-action@v2.1.5':
         ref: 'v2.1.5'
         commit: 'sha1-bb119f768ea239e765aeaef5769558d4f21213aa'
