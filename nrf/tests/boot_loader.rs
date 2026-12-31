@@ -126,4 +126,9 @@ fn the_boot_loader_of_the_xiao_takes_a_uf2_file_and_starts_it() {
     assert_eq!(level(&mcu, BLUE), Level::Low);
     wait(&mut mcu, Time::from_ms(100));
     assert_eq!([level(&mcu, BLUE), level(&mcu, "D+")], [Level::Low, Level::Floating]);
+    // After a soft reset it does not wait.
+    mcu.reset(Reset::Software).unwrap();
+    assert_eq!(level(&mcu, BLUE), Level::Floating);
+    wait(&mut mcu, Time::from_ms(50));
+    assert_eq!(level(&mcu, BLUE), Level::Low);
 }

@@ -346,8 +346,13 @@ impl Clock {
             // in register LFCLKSTAT indicates LFCLK running state." The boot
             // loader of the XIAO nRF52840 does it before it starts the LFCLK,
             // in case the program that ran before has, so then it does nothing.
+            // After a soft reset it also does it while the LFRC starts, which
+            // it then takes back.
             LFCLKSTOP if self.lfclk.is_none() && self.lfclk_state(io.bus) == 0 => {}
-            LFCLKSTOP if self.lfclk_state(io.bus) == 0 => {
+            LFCLKSTOP
+                if self.lfclk_state(io.bus) == 0
+                    && self.lfclk.is_some_and(|lfclk| lfclk.source != Source::Rc) =>
+            {
                 return Err(Refused::Undefined("LFCLKSTOP before the LFCLK runs"));
             }
             LFCLKSTOP if self.timeout.is_some() => {

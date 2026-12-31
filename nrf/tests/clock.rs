@@ -216,7 +216,8 @@ fn a_stopped_lfclk_can_start_from_another_source() {
 /// STATE field in register LFCLKSTAT indicates LFCLK running state".
 #[test]
 fn the_lfclk_is_left_alone_as_the_document_says() {
-    let mut mcu = idle();
+    let mut mcu = with_crystal(XL, 32_768, None);
+    mcu.set(LFCLKSRC, 1);
     mcu.set(LFCLKSTART, 1);
     refuses(&mut mcu, LFCLKSTOP, 1, "LFCLKSTOP before the LFCLK runs");
     // Without a start before it does nothing, as Adafruit's boot loader shows.
@@ -231,6 +232,20 @@ fn the_lfclk_is_left_alone_as_the_document_says() {
         mcu.set(LFCLKSRC, source);
         refuses(&mut mcu, LFCLKSTART, 1, "an LFCLKSRC that table 8 says not to use");
     }
+}
+
+/// Section 5.4.2 does not allow it, but Adafruit's boot loader does it after
+/// each soft reset, and the programs behind it start.
+#[test]
+fn a_stop_takes_back_a_start_of_the_lfrc() {
+    let mut mcu = idle();
+    mcu.set(LFCLKSTART, 1);
+    mcu.set(LFCLKSTOP, 1);
+    wait(&mut mcu, Time::from_ms(3));
+    assert_eq!([mcu.get(LFCLKSTARTED), mcu.get(LFCLKRUN), mcu.get(LFCLKSTAT)], [0; 3]);
+    mcu.set(LFCLKSTART, 1);
+    comes_after(&mut mcu, LFCLKSTARTED, Time::from_us(1000));
+    assert_eq!(mcu.get(LFCLKSTAT), RUNNING);
 }
 
 /// A chip whose LFCLK runs from `source`, and whose HFXO runs.
