@@ -30,7 +30,7 @@ use microsim_core::sim::{self, Clock, Time, first};
 use microsim_core::{Finding, PeripheralFault};
 use microsim_desc::PadDrivers;
 
-use crate::pads::{NRESET, pin_change};
+use crate::pads::{NRESET, Reserved, pin_change};
 
 /// PSELRESET0, PSELRESET1 and NFCPINS of the UICR.
 const PSELRESET: [u32; 2] = [0x1000_1200, 0x1000_1204];
@@ -155,13 +155,11 @@ async fn uicr_load(cx: &Cx<Logic>) -> bool {
     }
     cx.access(|_, bus| {
         if has_pin {
-            let by = "the GPIO of P0.18, which PSELRESET makes the reset pin,";
-            pin_change(bus, NRESET_PIN as usize, |pin| pin.reserved = Some(by));
+            pin_change(bus, NRESET_PIN as usize, |pin| pin.reserved = Some(Reserved::Reset));
         }
         if nfc & NFC != 0 {
-            let by = "the GPIO of P0.09 and P0.10, which UICR.NFCPINS gives to the NFC antenna,";
             for pin in NFC_PINS {
-                pin_change(bus, pin, |pin| pin.reserved = Some(by));
+                pin_change(bus, pin, |pin| pin.reserved = Some(Reserved::Nfc));
             }
         }
     });

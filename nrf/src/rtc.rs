@@ -25,8 +25,9 @@
 //! firmware has to.
 // TODO: check on hardware whether a START starts the LFCLK.
 //!
-//! Reading the RTC's own registers is a fault until the LFCLK runs, as they
-//! have invalid values then (4413_679 v1.4 section 3.1, erratum 20).
+//! Reading the RTC's own registers is a finding until the LFCLK runs, as they
+//! have invalid values then (4413_679 v1.4 section 3.1, erratum 20). Here they
+//! read as if they were valid.
 //!
 //! # What has no model
 //!
@@ -35,6 +36,8 @@
 //! 3.19, erratum 179). Here it triggers them once.
 
 use std::collections::VecDeque;
+
+use microsim_core::Finding;
 
 use crate::Shared;
 use crate::interface::{Io, Model, Refused, event_bit};
@@ -252,7 +255,8 @@ impl Model for Rtc {
     fn read(&mut self, offset: u32, io: &mut Io) -> Result<u32, Refused> {
         let now = io.bus.cycle;
         if !lfclk(io).is_running(now) {
-            return Err(Refused::Undefined("a read of an RTC while the LFCLK does not run"));
+            let by = "a read of an RTC while the LFCLK does not run, erratum 20,";
+            io.bus.report(Finding::erratum(io.bus.time(), by));
         }
         Ok(match offset {
             EVTEN | EVTENSET | EVTENCLR => self.evten,

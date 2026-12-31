@@ -65,6 +65,7 @@ use crate::gpio::Gpio;
 use crate::gpiote::Gpiote;
 use crate::interface::{self, Block, Model};
 use crate::lfclk::Lfclk;
+use crate::mwu::Mwu;
 use crate::nvmc::{self, Area, Nvmc};
 use crate::pads::{self, Pads};
 use crate::power::{Comparator, Detector, Power};
@@ -635,6 +636,7 @@ impl Parts<'_> {
                     Gpio::new(port, self.base("gpiote")?, self.base("power")?),
                 );
             }
+            ["mwu"] => self.model_add(builder, group, Mwu),
             ["gpiote"] => self.model_add(builder, group, Gpiote::new()),
             ["uarte"] | ["uart", "uarte"] => {
                 let uarte = Uarte::new(self.ram, group.kinds().len() == 2);

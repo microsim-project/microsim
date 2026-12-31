@@ -1,6 +1,7 @@
 //! The RTCs. 4413_417 v1.11 section 6.22.
 
 use microsim_asm::thumb_asm;
+use microsim_core::FindingKind;
 use microsim_core::peripheral::Reset;
 use microsim_core::sim::Time;
 use microsim_nrf::nrf52840::Standalone;
@@ -368,11 +369,18 @@ fn the_counter_goes_on_as_the_crystal_takes_over() {
 /// 4413_679 v1.4 section 3.1, erratum 20: "RTC registers will not contain the
 /// correct/expected value if read", until the LFCLK runs.
 #[test]
-fn a_read_without_the_lfclk_is_a_fault() {
+fn a_read_without_the_lfclk_is_a_finding() {
     for register in [EVTEN, COUNTER, PRESCALER, CC] {
         let text = idle().try_get(RTC0 + register).unwrap_err().to_string();
-        assert!(text.contains("RTC0: a read of an RTC while the LFCLK does not run"), "{text}");
+        assert!(
+            text.contains("a read of an RTC while the LFCLK does not run, erratum 20"),
+            "{text}"
+        );
     }
+    // Firmware that does so may still work.
+    let mut mcu = idle();
+    mcu.sim.allow(FindingKind::Erratum);
+    assert_eq!([mcu.get(RTC0 + COUNTER), mcu.get(RTC0 + EVTEN)], [0, 0]);
 }
 
 /// Section 6.22.10.13 to 6.22.10.15. RTC0 has no CC\[3\].

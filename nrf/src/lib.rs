@@ -2,6 +2,7 @@
 //!
 //! So far this is the nRF52840, in [`nrf52840`].
 
+mod acl;
 pub mod blueprint;
 mod clock;
 mod clock_power;
@@ -14,6 +15,7 @@ mod gpio;
 mod gpiote;
 mod interface;
 mod lfclk;
+mod mwu;
 pub mod nrf52840;
 mod nvmc;
 mod pads;

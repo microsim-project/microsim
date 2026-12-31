@@ -219,7 +219,10 @@ fn the_lfclk_is_left_alone_as_the_document_says() {
     let mut mcu = idle();
     mcu.set(LFCLKSTART, 1);
     refuses(&mut mcu, LFCLKSTOP, 1, "LFCLKSTOP before the LFCLK runs");
+    // Without a start before it does nothing, as Adafruit's boot loader shows.
     let mut mcu = idle();
+    mcu.set(LFCLKSTOP, 1);
+    assert_eq!([mcu.get(LFCLKRUN), mcu.get(LFCLKSTAT)], [0, 0]);
     mcu.set(LFCLKSTART, 1);
     refuses(&mut mcu, LFCLKSRC, 1, "a write of LFCLKSRC while the LFCLK is started");
     // Table 8: "DO NOT USE".

@@ -76,11 +76,30 @@ pub(crate) struct Pin {
     /// The pin's bit in OUT.
     pub out: bool,
     /// What has the pin in place of the GPIO since the last reset.
-    pub reserved: Option<&'static str>,
+    pub reserved: Option<Reserved>,
     /// The level that a peripheral drives the pin to, in place of the GPIO.
     output: Option<bool>,
     /// How many peripherals have the pin as an input.
     inputs: u8,
+}
+
+/// What the UICR gives a pin to.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Reserved {
+    Reset,
+    Nfc,
+}
+
+impl Reserved {
+    /// The refusal to use the pin as another.
+    pub fn refused(self) -> Refused {
+        Refused::Unmodelled(match self {
+            Reserved::Reset => "the GPIO of P0.18, which PSELRESET makes the reset pin,",
+            Reserved::Nfc => {
+                "the GPIO of P0.09 and P0.10, which UICR.NFCPINS gives to the NFC antenna,"
+            }
+        })
+    }
 }
 
 /// What a peripheral does with a pin that it takes from the GPIO. PIN_CNF still
@@ -237,7 +256,7 @@ pub(crate) fn pin_take(bus: &mut BusCx, pin: usize, uses: Use) -> Result<(), Ref
     let taken = bus.shared::<Shared>().pads.pin(pin);
     let taken = taken.ok_or(Refused::Undefined("a pin that the ports do not have"))?;
     if let Some(by) = taken.reserved {
-        return Err(Refused::Unmodelled(by));
+        return Err(by.refused());
     }
     if taken.output.is_some() || uses != Use::Input && taken.inputs != 0 {
         return Err(Refused::Undefined("a pin that another peripheral uses"));

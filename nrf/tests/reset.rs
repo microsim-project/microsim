@@ -92,9 +92,18 @@ fn a_reset_pin_other_than_p0_18_is_a_fault() {
     let (mut mcu, _) = board([0x7FFF_FFD5; 2], Drive::HighZ);
     let text = mcu.run(10).unwrap_err().to_string();
     assert!(text.contains("a PSELRESET of another pin than P0.18"), "{text}");
+}
+
+/// The document does not say what its GPIO does. That it is an input is from
+/// Adafruit's boot loader, which starts a program only if the pin is high.
+#[test]
+fn the_gpio_of_the_reset_pin_is_only_an_input() {
     let (mut mcu, _) = board([P0_18; 2], Drive::HighZ);
     mcu.run(10).unwrap();
-    let text = mcu.try_set(0x5000_0748, 0).unwrap_err().to_string();
+    // PULL and SENSE of an input with a pull-up that waits for a low level.
+    mcu.set(0x5000_0748, 3 << 2 | 3 << 16);
+    assert_eq!(mcu.get(0x5000_0510), 1 << 18);
+    let text = mcu.try_set(0x5000_0748, 1).unwrap_err().to_string();
     assert!(text.contains("which PSELRESET makes the reset pin"), "{text}");
 }
 

@@ -127,6 +127,10 @@ model. Read what it says from the extract, never from memory.
 - The tests that run the RP2040's boot ROM are `#[ignore]`d too. The ROM's
   image is not in the repository, as parts of it may only be used on an RP2040.
   They need `RP2040_BOOTROM` to name the 16 kB image of a B2 chip.
+- So is the test that runs the boot loader of the XIAO nRF52840, whose image has
+  Nordic's SoftDevice in it. It needs `XIAO_NRF52840_BOOTLOADER` to name
+  `xiao_nrf52840_ble_bootloader-0.11.0_s140_7.3.0.hex` of the release 0.11.0 of
+  Adafruit's nRF52 boot loader.
 - So are the tests of the MSP430 descriptions against TI's msp430-gcc support
   files, and of the drafts made from them, which are not in the repository
   either. They need `MSP430_SUPPORT_FILES` to name the `include` directory of

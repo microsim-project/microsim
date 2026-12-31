@@ -18,6 +18,12 @@
 //! What is a fault: reserved values of PIN_CNF, and using a pin as a GPIO that
 //! the UICR gives to the NFC antenna or to the reset. "The GPIO function on
 //! those pins will also be disabled" (section 6.14.3).
+//!
+//! The document does not say what the GPIO of the reset pin does. Here it can
+//! be an input, which reads the pin. Adafruit's boot loader, which many boards
+//! come with, reads it so at each start, and would not start a program if it
+//! did not read as high. As an output it is a fault.
+// TODO: measure on hardware what the GPIO of the reset pin does.
 
 use std::ops::Bound;
 
@@ -28,7 +34,7 @@ use microsim_core::sim::net::{Level, NetId};
 
 use crate::Shared;
 use crate::interface::{DETECT, Io, Model, Refused};
-use crate::pads::{self, PORT, Pin, pin_change};
+use crate::pads::{self, PORT, Pin, Reserved, pin_change};
 
 const OUT: u32 = 0x504;
 const OUTSET: u32 = 0x508;
@@ -107,8 +113,9 @@ impl Gpio {
         }
         if let Some(by) = self.pins(bus)[n].reserved
             && cnf != pads::RESET
+            && (by != Reserved::Reset || cnf & pads::DIR != 0)
         {
-            return Err(Refused::Unmodelled(by));
+            return Err(by.refused());
         }
         pin_change(bus, self.port * PORT + n, |pin| pin.cnf = cnf);
         Ok(())

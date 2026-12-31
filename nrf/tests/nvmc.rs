@@ -255,9 +255,71 @@ fn what_the_nvmc_is_not_ready_for_is_a_fault() {
     refused(FROM_FLASH, &[(CONFIG, 3)], "a reserved value of CONFIG");
     refused(FROM_FLASH, &[ERASE, (NVMC + 0x514, 1)], "ERASEUICR is not modelled yet");
     refused(FROM_FLASH, &[ERASE, (NVMC + 0x518, PAGE)], "ERASEPAGEPARTIAL is not modelled yet");
-    refused(FROM_FLASH, &[(NVMC + 0x800, 0)], "ACL/NVMC: ACL0_ADDR is not modelled yet");
     refused(FROM_RAM, &[WRITE, (PAGE, 0), ERASE], "a write of CONFIG while the NVMC is busy");
     refused(FROM_RAM, &[ERASE, (ERASEPAGE, PAGE), (ERASEPAGE, PAGE)], "the NVMC is busy");
+}
+
+/// ADDR, SIZE and PERM of the ACL's last region. Section 6.3.1.
+const ACL: [u32; 3] = [NVMC + 0x870, NVMC + 0x874, NVMC + 0x878];
+/// Protects `PAGE` and the next from writes.
+const PROTECT: [(u32, u32); 3] = [(ACL[0], PAGE), (ACL[1], 0x2000), (ACL[2], 2)];
+
+/// Section 6.3, table 10: "Region can be executed and read, but not written to
+/// or erased."
+#[test]
+fn the_acl_protects_flash_from_writes_and_erases() {
+    let [addr, size, perm] = PROTECT;
+    let last = PAGE + 0x1FFC;
+    let why = "a write or an erase of flash that the ACL protects, a bus fault,";
+    refused(FROM_FLASH, &[addr, size, perm, WRITE, (PAGE, 0)], why);
+    refused(FROM_FLASH, &[perm, size, addr, WRITE, (last, 0)], why);
+    refused(FROM_FLASH, &[addr, size, perm, ERASE, (ERASEPAGE, PAGE + 0x1000)], why);
+    refused(FROM_FLASH, &[addr, size, perm, ERASE, (ERASEALL, 1)], why);
+    // The flash around it is not protected.
+    let mcu = wrote(&[addr, size, perm, WRITE, (PAGE - 4, 5), (PAGE + 0x2000, 6)]);
+    assert_eq!([word(&mcu, PAGE - 4), word(&mcu, PAGE + 0x2000)], [5, 6]);
+    // "The SIZE and PERM registers cannot be zero" for protection.
+    for writes in [[addr, size], [addr, perm], [size, perm]] {
+        let mcu = wrote(&[writes[0], writes[1], WRITE, (PAGE, 5)]);
+        assert_eq!(word(&mcu, PAGE), 5);
+    }
+}
+
+/// Section 6.3: "The ADDR, SIZE, and PERM registers can only be written once.
+/// All ACL configuration registers are cleared on reset". "Any subsequent write
+/// will be ignored."
+#[test]
+fn the_acl_keeps_its_first_values_until_a_reset() {
+    let mut mcu = idle();
+    for (register, value) in PROTECT {
+        mcu.set(register, value);
+        mcu.set(register, 0);
+    }
+    mcu.set(ACL[0], 0x3000);
+    mcu.set(ACL[1], 0x3000);
+    assert_eq!(ACL.map(|register| mcu.get(register)), [PAGE, 0x2000, 2]);
+    mcu.reset(Reset::External).unwrap();
+    assert_eq!(ACL.map(|register| mcu.get(register)), [0; 3]);
+    // "Writing a '0' has no effect", so SIZE and PERM can be written still.
+    for register in ACL {
+        mcu.set(register, 0);
+    }
+    mcu.set(ACL[1], 0x1000);
+    mcu.set(ACL[2], 2);
+    assert_eq!(ACL.map(|register| mcu.get(register)), [0, 0x1000, 2]);
+}
+
+/// Section 6.3: the size is "a multiple of the flash page size" and "limited to
+/// half the flash size", and the address is that of a page.
+#[test]
+fn a_region_that_the_acl_cannot_protect_is_a_fault() {
+    refused(FROM_FLASH, &[(ACL[0], PAGE + 4)], "that is not the address of a page");
+    refused(FROM_FLASH, &[(ACL[0], 0x10_0000)], "that is not the address of a page");
+    refused(FROM_FLASH, &[(ACL[1], 0x1004)], "not whole pages of half the flash");
+    refused(FROM_FLASH, &[(ACL[1], 0x8_1000)], "not whole pages of half the flash");
+    refused(FROM_FLASH, &[(ACL[0], 0xF_F000), (ACL[1], 0x2000)], "reaches beyond the flash");
+    refused(FROM_FLASH, &[(ACL[2], 1)], "a reserved bit of the ACL's PERM");
+    refused(FROM_FLASH, &[(ACL[2], 4)], "protection of the flash from reads by the ACL");
 }
 
 /// The document does not say what a page holds whose erase a reset cut short.

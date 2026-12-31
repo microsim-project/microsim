@@ -343,7 +343,10 @@ impl Clock {
             }
             LFCLKSTART => return self.lfclk_start(io),
             // "the LFCLKSTOP task can only be triggered after the STATE field
-            // in register LFCLKSTAT indicates LFCLK running state."
+            // in register LFCLKSTAT indicates LFCLK running state." The boot
+            // loader of the XIAO nRF52840 does it before it starts the LFCLK,
+            // in case the program that ran before has, so then it does nothing.
+            LFCLKSTOP if self.lfclk.is_none() && self.lfclk_state(io.bus) == 0 => {}
             LFCLKSTOP if self.lfclk_state(io.bus) == 0 => {
                 return Err(Refused::Undefined("LFCLKSTOP before the LFCLK runs"));
             }

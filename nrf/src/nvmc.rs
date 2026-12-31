@@ -16,8 +16,8 @@
 //! # What has no model, and faults
 //!
 //! The partial erase, whose page has undefined contents until it is complete,
-//! ERASEUICR, which the access port protection can block, the profiling of the
-//! cache, and the ACL, which shares the addresses.
+//! ERASEUICR, which the access port protection can block, and the profiling of
+//! the cache. The ACL, which shares the addresses, is in [`crate::acl`].
 //!
 //! # What is a fault
 //!
@@ -40,6 +40,7 @@ use microsim_core::peripheral::{BusCx, MemoryMapped, MemoryRequest, Reset, Size}
 use microsim_core::sim::Time;
 
 use crate::Shared;
+use crate::acl::Acl;
 use crate::unmodelled::Registers;
 
 const READY: u32 = 0x400;
@@ -110,6 +111,7 @@ pub(crate) struct Nvmc {
     /// How often the words were written since their last erase. Those that are
     /// not here were not, or only by whoever loaded them.
     writes: BTreeMap<u32, u32>,
+    acl: Acl,
 }
 
 fn undefined<T>(what: &'static str) -> Result<T, PeripheralFault> {
@@ -142,6 +144,7 @@ impl Nvmc {
             waiting: false,
             interrupted: false,
             writes: BTreeMap::new(),
+            acl: Acl::default(),
         }
     }
 
@@ -172,6 +175,7 @@ impl Nvmc {
         if self.config != WEN {
             return undefined("a write to the flash or the UICR without CONFIG.WEN");
         }
+        self.acl.check((address, 4), bus.cycle)?;
         let write = Some(Operation::Write { address, value });
         match (self.operation, self.next) {
             (None, _) => self.operation = write,
@@ -189,6 +193,11 @@ impl Nvmc {
         if self.operation.is_some() {
             return undefined("an erase while the NVMC is busy");
         }
+        let area = match operation {
+            Operation::ErasePage { address } => (address, PAGE),
+            _ => self.flash,
+        };
+        self.acl.check(area, bus.cycle)?;
         self.operation = Some(operation);
         Ok(())
     }
@@ -255,7 +264,10 @@ impl MemoryMapped for Nvmc {
             ERASEPAGE | ERASEALL | ERASEUICR => {
                 return undefined("a read of a register that starts an erase");
             }
-            _ => return Err(self.registers.no_model(address)),
+            offset => {
+                let read = self.acl.read(offset);
+                return read.ok_or_else(|| self.registers.no_model(address));
+            }
         })
     }
 
@@ -300,7 +312,10 @@ impl MemoryMapped for Nvmc {
                 Ok(())
             }
             IHIT | IMISS => undefined("a write of other than 0 to a counter of the cache"),
-            _ => Err(self.registers.no_model(address)),
+            offset => {
+                let write = self.acl.write(offset, value, self.flash, bus.cycle);
+                write.unwrap_or_else(|| Err(self.registers.no_model(address)))
+            }
         }
     }
 }
