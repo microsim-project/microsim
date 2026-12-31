@@ -18,6 +18,7 @@ use crate::tests::{config, crystal_add, release, rom_with};
 
 mod device;
 mod host;
+mod polls;
 mod registers;
 mod transfers;
 

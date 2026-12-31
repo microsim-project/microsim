@@ -11,8 +11,8 @@ use microsim_proto::usb::{Event, LineState, Role, Speed, Transceiver};
 use super::buffers::{Buffer, End};
 use super::bus::{Bus, Part, act, change, failed};
 use super::{
-    ACK_REC, Controller, DATA_SEQ_ERROR, NAK_REC, RX_TIMEOUT, STALL_REC, TRANS_COMPLETE, Transfer,
-    Usb, Wires,
+    ACK_REC, ADDRESS, Controller, DATA_SEQ_ERROR, ENDPOINT, ENDPOINT_SHIFT, NAK_REC, RX_TIMEOUT,
+    STALL_REC, TRANS_COMPLETE, Usb, Wires,
 };
 
 /// How long a line is high before the host takes that for a device: TDCNN,
@@ -106,10 +106,32 @@ async fn disconnected(cx: Cx<Controller>, wires: Wires) {
 enum Next {
     Frame,
     Reset,
-    /// A transaction of the transfer that firmware has started: of a SETUP, or
-    /// with a buffer.
-    Transaction(Option<Buffer>),
+    Transaction(Transaction),
     Event(Event),
+}
+
+/// A transaction that is due.
+#[derive(Clone, Copy)]
+enum Transaction {
+    /// The SETUP of the transfer that firmware has started.
+    Setup,
+    /// An IN or an OUT of that transfer.
+    Transfer(Buffer),
+    /// A poll of an interrupt endpoint, by its number from 1 to 15.
+    Poll(u8, Buffer),
+}
+
+impl Transaction {
+    fn buffer(self) -> Option<Buffer> {
+        match self {
+            Transaction::Setup => None,
+            Transaction::Transfer(buffer) | Transaction::Poll(_, buffer) => Some(buffer),
+        }
+    }
+
+    fn is_poll(self) -> bool {
+        matches!(self, Transaction::Poll(..))
+    }
 }
 
 /// Talk to the device at `speed`. Returns if a reset finds it gone.
@@ -131,6 +153,7 @@ async fn serve(cx: Cx<Controller>, wires: Wires, speed: Speed) {
                 act(cx, |usb| {
                     usb.resets_bus = false;
                     usb.suspended = false;
+                    usb.buffers.poll_end();
                 });
                 // The device's pull-up acts at once, if it is still there.
                 Context::delay(&cx, DISCONNECT).await;
@@ -139,8 +162,8 @@ async fn serve(cx: Cx<Controller>, wires: Wires, speed: Speed) {
                 }
                 frame = Context::now(&cx) + FRAME;
             }
-            Next::Transaction(buffer) => {
-                if let Err(fault) = transaction(cx, &mut bus, buffer).await {
+            Next::Transaction(due) => {
+                if let Err(fault) = transaction(cx, &mut bus, due).await {
                     cx.fault(fault);
                 }
                 let starts = cx.regs(|controller| controller.usb.block.starts_frames(speed));
@@ -161,7 +184,7 @@ async fn serve(cx: Cx<Controller>, wires: Wires, speed: Speed) {
 
 /// Wait for what the host does next, with the next frame due at `frame`.
 async fn next(cx: Cx<Controller>, bus: &mut Bus, speed: Speed, frame: Time) -> Next {
-    let (mut event, mut buffer) = (None, None);
+    let (mut event, mut due) = (None, None);
     let which = {
         let resets = async {
             loop {
@@ -173,7 +196,7 @@ async fn next(cx: Cx<Controller>, bus: &mut Bus, speed: Speed, frame: Time) -> N
             }
         };
         let hears = async { event = Some(bus.next_event().await) };
-        let starts = async { buffer = transaction_due(cx, speed, frame).await };
+        let starts = async { due = Some(transaction_due(cx, speed, frame).await) };
         let any: [Part; 4] = [
             Box::pin(resets),
             Box::pin(Context::until(&cx, frame)),
@@ -182,43 +205,32 @@ async fn next(cx: Cx<Controller>, bus: &mut Bus, speed: Speed, frame: Time) -> N
         ];
         first(any).await.0
     };
-    match (which, event) {
-        (0, _) => Next::Reset,
-        (2, _) => Next::Transaction(buffer),
-        (_, Some(event)) => Next::Event(event),
+    match (which, due, event) {
+        (0, ..) => Next::Reset,
+        (_, Some(due), _) => Next::Transaction(due),
+        (_, _, Some(event)) => Next::Event(event),
         _ => Next::Frame,
     }
 }
 
-/// Wait until a transaction can start, and return its buffer if it has one.
-async fn transaction_due(cx: Cx<Controller>, speed: Speed, frame: Time) -> Option<Buffer> {
+/// Wait until a transaction can start.
+async fn transaction_due(cx: Cx<Controller>, speed: Speed, frame: Time) -> Transaction {
     loop {
         let written = cx.written();
         let now = Context::now(&cx);
         let due = cx.regs(|controller| {
-            let usb = &controller.usb.block;
-            let Some(transfer) = usb.transfer else { return Ok(None) };
-            let buffer = match transfer {
-                Transfer { syncs: true, .. } => return Ok(None),
-                Transfer { setup: false, is_out: Some(is_out), .. } => {
-                    match usb.buffers.host_next(is_out, &controller.dpsram)? {
-                        None => return Ok(None),
-                        buffer => buffer,
-                    }
-                }
-                _ => None,
-            };
+            let Some((due, after)) = transaction_next(controller)? else { return Ok(None) };
             // "For longer Isochronous packet the software is responsible for
             // preventing a collision".
-            let is_long = buffer.is_some_and(|buffer| buffer.length() > 64);
-            let start = now.max(transfer.after);
+            let is_long = due.buffer().is_some_and(|buffer| buffer.length() > 64);
+            let start = now.max(after);
             let fits = start + speed.bits(transaction_bits(speed)) <= frame;
-            let clashes = usb.starts_frames(speed) && !is_long && !fits;
-            Ok((!clashes).then_some((start, buffer)))
+            let clashes = controller.usb.block.starts_frames(speed) && !is_long && !fits;
+            Ok((!clashes).then_some((start, due)))
         });
         match due {
             Err(fault) => cx.fault(fault),
-            Ok(Some((start, buffer))) if start <= now => return buffer,
+            Ok(Some((start, due))) if start <= now => return due,
             Ok(Some((start, _))) => {
                 let either: [Part; 2] = [Box::pin(written), Box::pin(Context::until(&cx, start))];
                 first(either).await;
@@ -230,23 +242,49 @@ async fn transaction_due(cx: Cx<Controller>, speed: Speed, frame: Time) -> Optio
     }
 }
 
-/// Send a SETUP, or do the IN or OUT of `buffer`: the phases of sections
+/// The next transaction, if there is one, and the time it has to wait for.
+fn transaction_next(
+    controller: &mut Controller,
+) -> Result<Option<(Transaction, Time)>, PeripheralFault> {
+    let usb = &mut controller.usb.block;
+    let (active, outs) = (usb.int_ep_ctrl, usb.polled_outs());
+    if let Some((slot, buffer)) = usb.buffers.poll_next(active, outs, &controller.dpsram)? {
+        return Ok(Some((Transaction::Poll(slot, buffer), Time::ZERO)));
+    }
+    let Some(transfer) = usb.transfer.filter(|transfer| !transfer.syncs) else { return Ok(None) };
+    let due = match transfer.is_out {
+        Some(is_out) if !transfer.setup => {
+            usb.buffers.host_next(is_out, &controller.dpsram)?.map(Transaction::Transfer)
+        }
+        _ => Some(Transaction::Setup),
+    };
+    Ok(due.map(|due| (due, transfer.after)))
+}
+
+/// Send a SETUP, or do an IN or an OUT: the phases of sections
 /// 4.1.2.9.1 to 4.1.2.9.3.
 async fn transaction(
     cx: Cx<Controller>,
     bus: &mut Bus,
-    buffer: Option<Buffer>,
+    due: Transaction,
 ) -> Result<(), PeripheralFault> {
-    let (address, endpoint, is_out, setup) = cx.regs(|controller| {
+    let (address, endpoint) = cx.regs(|controller| {
         let usb = &mut controller.usb.block;
-        let transfer = usb.transfer.as_mut().expect("the transfer is due");
-        transfer.runs = true;
-        let is_out = transfer.is_out == Some(true) || transfer.setup;
-        let setup: [u8; 8] = controller.dpsram[..8].try_into().expect("eight bytes");
-        (usb.address, usb.endpoint, is_out, setup)
+        if let Transaction::Poll(slot, _) = due {
+            usb.buffers.polled(slot);
+            let bits = usb.polled[usize::from(slot)];
+            return ((bits & ADDRESS) as u8, ((bits & ENDPOINT) >> ENDPOINT_SHIFT) as u8);
+        }
+        usb.transfer.as_mut().expect("the transfer is due").runs = true;
+        (usb.address, usb.endpoint)
     });
+    let buffer = due.buffer();
+    let is_out = buffer.is_none_or(|buffer| buffer.is_out());
     let (pid, packet) = match buffer {
-        None => (TokenPid::Setup, Some((DataPid::Data0, setup.to_vec()))),
+        None => {
+            let setup = cx.regs(|controller| controller.dpsram[..8].to_vec());
+            (TokenPid::Setup, Some((DataPid::Data0, setup)))
+        }
         Some(buffer) if is_out => {
             let data = cx.regs(|controller| buffer.data(&controller.dpsram));
             (TokenPid::Out, Some((buffer.pid(), data)))
@@ -257,13 +295,13 @@ async fn transaction(
     if let Some((pid, data)) = packet {
         bus.send_next(&Packet::Data { pid, data }).await;
         if buffer.is_some_and(|buffer| buffer.is_isochronous()) {
-            ends(cx, buffer, End::Sent, 0);
+            ends(cx, due, End::Sent, 0);
             return Ok(());
         }
     }
     match bus.response_receive().await {
         Some(Ok(Packet::Handshake(HandshakePid::Ack))) if is_out => {
-            ends(cx, buffer, End::Sent, ACK_REC);
+            ends(cx, due, End::Sent, ACK_REC);
         }
         Some(Ok(Packet::Data { pid, data })) if !is_out => {
             let Some(buffer) = buffer else { unreachable!("an IN has a buffer") };
@@ -275,23 +313,23 @@ async fn transaction(
                 bus.send_next(&Packet::Handshake(HandshakePid::Ack)).await;
                 // "Raise DATA SEQ ERROR if the data packet has wrong DATA PID."
                 if pid != buffer.pid() {
-                    again(cx, DATA_SEQ_ERROR, Time::ZERO);
+                    again(cx, due, DATA_SEQ_ERROR, Time::ZERO);
                     return Ok(());
                 }
             }
-            ends(cx, Some(buffer), End::Received(&data), 0);
+            ends(cx, due, End::Received(&data), 0);
         }
         Some(Ok(Packet::Handshake(HandshakePid::Nak))) => {
             let delay = cx.regs(|controller| controller.usb.block.nak_delay());
-            again(cx, NAK_REC, Context::now(&cx) + delay);
+            again(cx, due, NAK_REC, Context::now(&cx) + delay);
         }
         Some(Ok(Packet::Handshake(HandshakePid::Stall))) => {
-            ends(cx, buffer, End::Stalled, STALL_REC);
+            ends(cx, due, End::Stalled, STALL_REC);
         }
-        None => fails(cx, buffer, RX_TIMEOUT),
+        None => fails(cx, due, RX_TIMEOUT),
         Some(Err(error)) => {
             failed(cx, error);
-            fails(cx, buffer, 0);
+            fails(cx, due, 0);
         }
         Some(Ok(_)) => {
             let what = "an answer to the USB host that the transaction does not allow";
@@ -302,14 +340,19 @@ async fn transaction(
 }
 
 /// The transaction has ended, with `status` for SIE_STATUS.
-fn ends(cx: Cx<Controller>, buffer: Option<Buffer>, end: End, status: u32) {
+fn ends(cx: Cx<Controller>, due: Transaction, end: End, status: u32) {
     change(cx, |controller| {
         let usb = &mut controller.usb.block;
         usb.status_set(status);
+        if let Transaction::Poll(_, buffer) = due {
+            let is_last = usb.buffers.host_complete(buffer, end, &mut controller.dpsram);
+            usb.status_set(if is_last && end != End::Stalled { TRANS_COMPLETE } else { 0 });
+            return;
+        }
         // STOP_TRANS or a write of the registers may have ended it.
         let Some(transfer) = usb.transfer.as_mut() else { return };
         transfer.runs = false;
-        let is_last = match buffer {
+        let is_last = match due.buffer() {
             Some(buffer) => usb.buffers.host_complete(buffer, end, &mut controller.dpsram),
             // "A setup packet is sent when no data in or data out transaction
             // follows" (table 425).
@@ -327,22 +370,30 @@ fn ends(cx: Cx<Controller>, buffer: Option<Buffer>, end: End, status: u32) {
     });
 }
 
-/// The transaction has failed, which ends the transfer.
-fn fails(cx: Cx<Controller>, buffer: Option<Buffer>, status: u32) {
+/// The transaction has failed, which ends the transfer. The next poll of an
+/// interrupt endpoint tries it again.
+fn fails(cx: Cx<Controller>, due: Transaction, status: u32) {
     change(cx, |controller| {
         let usb = &mut controller.usb.block;
         usb.status_set(status);
-        if let Some(buffer) = buffer.filter(Buffer::completes_on_failure) {
+        if due.is_poll() {
+            return;
+        }
+        if let Some(buffer) = due.buffer().filter(Buffer::completes_on_failure) {
             usb.buffers.host_complete(buffer, End::Failed, &mut controller.dpsram);
         }
         usb.transfer = None;
     });
 }
 
-/// The transaction goes on the bus again, from `after` on.
-fn again(cx: Cx<Controller>, status: u32, after: Time) {
+/// The transaction goes on the bus again, from `after` on, or with the next
+/// poll of an interrupt endpoint.
+fn again(cx: Cx<Controller>, due: Transaction, status: u32, after: Time) {
     act(cx, |usb| {
         usb.status_set(status);
+        if due.is_poll() {
+            return;
+        }
         usb.transfer = usb.transfer.filter(|transfer| !transfer.stops);
         if let Some(transfer) = &mut usb.transfer {
             (transfer.runs, transfer.after) = (false, after);
@@ -376,7 +427,9 @@ async fn frame_start(cx: Cx<Controller>, bus: &mut Bus, wires: Wires, speed: Spe
     }
     // "The SOF Sync bit is used to delay the transaction until after the next
     // SOF."
-    act(cx, |usb| {
+    change(cx, |controller| {
+        let usb = &mut controller.usb.block;
+        usb.buffers.poll_frame(usb.int_ep_ctrl, &controller.dpsram);
         if let Some(transfer) = &mut usb.transfer {
             transfer.syncs = false;
         }

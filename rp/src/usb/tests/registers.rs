@@ -95,14 +95,14 @@ fn hubs_and_the_overrides_of_the_phy_are_not_modelled() {
         (SIE_CTRL, 1 << 17, "the weaker pull-up of the USB PHY (RPU_OPT)"),
         (SIE_CTRL, 1 << 26, "the direct drive of the USB pins (DIRECT_EN, DIRECT_DP, DIRECT_DM)"),
         (SIE_CTRL, 1 << 19, "a reserved bit of SIE_CTRL"),
+        (ADDR_ENDP1, 1 << 26, "a low-speed USB device behind a hub (INTEP_PREAMBLE)"),
+        (INT_EP_CTRL, 2, "INT_EP_CTRL, for the interrupt endpoints of host mode, while the USB"),
         (USB_PWR, 1, "the overrides in USB_PWR for host mode"),
     ] {
         let error = bench.refused(offset, value);
         assert!(error.contains(what), "{error}");
     }
-    for (offset, name) in [(0x04, "ADDR_ENDP1"), (0x54, "INT_EP_CTRL"), (0x84, "USBPHY_TRIM")] {
-        assert_eq!(bench.refused(offset, 1), format!("{NOT_YET}{name} is not modelled yet"));
-    }
+    assert_eq!(bench.refused(0x84, 1), format!("{NOT_YET}USBPHY_TRIM is not modelled yet"));
 }
 
 /// Tables 425, 427, 430 and 433 have these registers' bits as WC. A set or an

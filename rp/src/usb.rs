@@ -47,6 +47,11 @@
 //! packet of a transfer is in the wrong half of the buffer control register, as
 //! on the chip (erratum RP2040-E4).
 //!
+//! The interrupt endpoints of INT_EP_CTRL are polled after a start of frame, or
+//! after a keep-alive at low speed, before EPx has its turn. Each is polled in
+//! the first frame after firmware enables it, and then at its interval. One
+//! that has no time left in a frame has its turn in the next.
+//!
 //! The registers of the type WC have a bit cleared by a write of 1 to it. The
 //! alias for the atomic clear does that too, for the bits it names: the
 //! datasheet's example and TinyUSB clear them so.
@@ -62,51 +67,58 @@
 //!
 //! Not modelled, and a fault:
 //!
-//! - the interrupt endpoints that the host polls, and the registers for them
 //! - an isochronous transaction that is on the bus as a frame is to start
-//! - PREAMBLE_EN and VBUS_EN of SIE_CTRL, for a hub and to switch VBUS by a pin
+//! - PREAMBLE_EN of SIE_CTRL and INTEP_PREAMBLE of ADDR_ENDP1 to ADDR_ENDP15,
+//!   for a low-speed device behind a hub
+//! - VBUS_EN of SIE_CTRL, to switch VBUS by a pin
 //! - remote wakeup (RESUME of SIE_CTRL) while the bus is not suspended
 //! - the overrides and the trim of the PHY, its weaker pull-up (RPU_OPT) and
 //!   the direct drive of its pins
 //! - VBUS detection by a pin
 //! - another answer than an ACK to the data of an IN, such as a NAK
 // TODO: check on hardware: whether TRANSCEIVER_PD written in reset is set
-// after it, whether a reset of the bus clears the device's address (the
-// model: no, as TinyUSB does it), when CONNECTED is set (the model: as a
-// reset of the bus ends, by erratum RP2040-E5) and cleared (the model: as
-// the device detaches), whether SUSPENDED is cleared as the bus resumes (the
-// model: yes), what the controller answers to an OUT with the wrong data PID
-// (the model: ACK, and it drops the data, by USB 2.0 section 8.6.3), whether
-// it checks that PID while the buffer is not available (the model: no),
-// whether a STALL needs AVAILABLE for an OUT (the model: no, as TinyUSB does
-// not set it), whether an endpoint that is not enabled answers (the model:
-// no), for how long the device drives a remote wakeup (the model: 10 ms),
-// when RESUME of SIE_CTRL clears itself (the model: at once), and what it
-// does if the bus is not suspended, whether a hung controller sets a bit of
-// SIE_STATUS for the corrupted ACK or answers EP_ABORT (the model: neither),
-// in host mode whether the host resets a device by itself as it attaches
-// (the model: yes, as TinyUSB never sets RESET_BUS and a device answers
-// nothing before a reset), for how long it drives a reset (the model: 10 ms)
-// and whether RESET_BUS reads as 1 for that time (the model: no), how long
-// after a device attaches SPEED says so (the model: 2.5 µs), whether the
-// frame number of SOF_WR is that of the next frame (the model: yes), whether
-// a keep-alive counts as a frame (the model: no), and whether the host
-// drives the resume on after a remote wakeup (the model: no). Of the host's
-// transfers, whether the buffer selector goes back to buffer 0 with
-// START_TRANS (the model: yes, as erratum RP2040-E4 has the wrong half only
-// for transfers of several packets, and TinyUSB relies on it), whether it
-// does with bit 12 of the buffer control register (the model: no, as table
-// 417 has that for a device only), whether a buffer whose status went to the
-// wrong half is used again (the model: no), what follows RX_TIMEOUT, a CRC
-// error or a bit stuffing error (the model: the transfer ends), whether the
-// host acknowledges data with the wrong PID (the model: yes, and it tries
-// again, by USB 2.0 section 8.6.4) and what a STALL leaves in the buffer
-// control register (the model: STALL, without AVAILABLE and a length). Of an
-// isochronous endpoint, whether an IN has the data PID of its buffer control
-// register (the model: yes), whether an IN ends with a status phase (the
-// model: yes, though section 4.1.2.8.2 has it "go to idle", as its buffer
-// would never be free again otherwise), and whether data with an error uses
-// up the buffer (the model: no).
+// after it, whether a reset of the bus clears the device's address (the model:
+// no, as TinyUSB does it), when CONNECTED is set (the model: as a reset of the
+// bus ends, by erratum RP2040-E5) and cleared (the model: as the device
+// detaches), whether SUSPENDED is cleared as the bus resumes (the model: yes),
+// what the controller answers to an OUT with the wrong data PID (the model:
+// ACK, and it drops the data, by USB 2.0 section 8.6.3), whether it checks
+// that PID while the buffer is not available (the model: no), whether a STALL
+// needs AVAILABLE for an OUT (the model: no, as TinyUSB does not set it),
+// whether an endpoint that is not enabled answers (the model: no), for how
+// long the device drives a remote wakeup (the model: 10 ms), when RESUME of
+// SIE_CTRL clears itself (the model: at once), and what it does if the bus is
+// not suspended, whether a hung controller sets a bit of SIE_STATUS for the
+// corrupted ACK or answers EP_ABORT (the model: neither), in host mode whether
+// the host resets a device by itself as it attaches (the model: yes, as
+// TinyUSB never sets RESET_BUS and a device answers nothing before a reset),
+// for how long it drives a reset (the model: 10 ms) and whether RESET_BUS
+// reads as 1 for that time (the model: no), how long after a device attaches
+// SPEED says so (the model: 2.5 µs), whether the frame number of SOF_WR is
+// that of the next frame (the model: yes), whether a keep-alive counts as a
+// frame (the model: no), and whether the host drives the resume on after a
+// remote wakeup (the model: no). Of the host's transfers, whether the buffer
+// selector goes back to buffer 0 with START_TRANS (the model: yes, as erratum
+// RP2040-E4 has the wrong half only for transfers of several packets, and
+// TinyUSB relies on it), whether it does with bit 12 of the buffer control
+// register (the model: no, as table 417 has that for a device only), whether a
+// buffer whose status went to the wrong half is used again (the model: no),
+// what follows RX_TIMEOUT, a CRC error or a bit stuffing error (the model: the
+// transfer ends), whether the host acknowledges data with the wrong PID (the
+// model: yes, and it tries again, by USB 2.0 section 8.6.4) and what a STALL
+// leaves in the buffer control register (the model: STALL, without AVAILABLE
+// and a length). Of the interrupt endpoints that the host polls, whether they
+// are polled while a transfer of EPx goes on (the model: yes, between its
+// transactions and before them in a frame, though section 4.1.2.9 has it "when
+// there are no software controlled transactions taking place"), whether the
+// first poll is in the first frame (the model: yes), whether a poll without a
+// buffer counts for the interval (the model: yes), and whether a NAK sets
+// NAK_REC, a last buffer TRANS_COMPLETE and an error none but its own bit (the
+// model: yes). Of an isochronous endpoint, whether an IN has the data PID of
+// its buffer control register (the model: yes), whether an IN ends with a
+// status phase (the model: yes, though section 4.1.2.8.2 has it "go to idle",
+// as its buffer would never be free again otherwise), and whether data with an
+// error uses up the buffer (the model: no).
 
 use microsim_core::peripheral::task::Registers;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
@@ -129,11 +141,15 @@ use buffers::{BUFFER_CONTROLS, Buffers, Settling, word};
 pub(crate) use bus::run;
 
 const ADDR_ENDP: u32 = 0x00;
+/// The first and the last of ADDR_ENDP1 to ADDR_ENDP15.
+const ADDR_ENDP1: u32 = 0x04;
+const ADDR_ENDP15: u32 = 0x3C;
 const MAIN_CTRL: u32 = 0x40;
 const SOF_WR: u32 = 0x44;
 const SOF_RD: u32 = 0x48;
 const SIE_CTRL: u32 = 0x4C;
 const SIE_STATUS: u32 = 0x50;
+const INT_EP_CTRL: u32 = 0x54;
 const BUFF_STATUS: u32 = 0x58;
 const BUFF_CPU_SHOULD_HANDLE: u32 = 0x5C;
 const EP_ABORT: u32 = 0x60;
@@ -151,11 +167,27 @@ const INTS: u32 = 0x98;
 /// The registers the model implements. The others are faults.
 pub(crate) const REGISTERS: &[Modelled] = &[
     Modelled { name: "ADDR_ENDP", offset: ADDR_ENDP, reset: Some(0) },
+    Modelled { name: "ADDR_ENDP1", offset: 0x04, reset: Some(0) },
+    Modelled { name: "ADDR_ENDP2", offset: 0x08, reset: Some(0) },
+    Modelled { name: "ADDR_ENDP3", offset: 0x0C, reset: Some(0) },
+    Modelled { name: "ADDR_ENDP4", offset: 0x10, reset: Some(0) },
+    Modelled { name: "ADDR_ENDP5", offset: 0x14, reset: Some(0) },
+    Modelled { name: "ADDR_ENDP6", offset: 0x18, reset: Some(0) },
+    Modelled { name: "ADDR_ENDP7", offset: 0x1C, reset: Some(0) },
+    Modelled { name: "ADDR_ENDP8", offset: 0x20, reset: Some(0) },
+    Modelled { name: "ADDR_ENDP9", offset: 0x24, reset: Some(0) },
+    Modelled { name: "ADDR_ENDP10", offset: 0x28, reset: Some(0) },
+    Modelled { name: "ADDR_ENDP11", offset: 0x2C, reset: Some(0) },
+    Modelled { name: "ADDR_ENDP12", offset: 0x30, reset: Some(0) },
+    Modelled { name: "ADDR_ENDP13", offset: 0x34, reset: Some(0) },
+    Modelled { name: "ADDR_ENDP14", offset: 0x38, reset: Some(0) },
+    Modelled { name: "ADDR_ENDP15", offset: 0x3C, reset: Some(0) },
     Modelled { name: "MAIN_CTRL", offset: MAIN_CTRL, reset: Some(0) },
     Modelled { name: "SOF_WR", offset: SOF_WR, reset: None },
     Modelled { name: "SOF_RD", offset: SOF_RD, reset: Some(0) },
     Modelled { name: "SIE_CTRL", offset: SIE_CTRL, reset: Some(0) },
     Modelled { name: "SIE_STATUS", offset: SIE_STATUS, reset: Some(0) },
+    Modelled { name: "INT_EP_CTRL", offset: INT_EP_CTRL, reset: Some(0) },
     Modelled { name: "BUFF_STATUS", offset: BUFF_STATUS, reset: Some(0) },
     Modelled { name: "BUFF_CPU_SHOULD_HANDLE", offset: BUFF_CPU_SHOULD_HANDLE, reset: Some(0) },
     Modelled { name: "EP_ABORT", offset: EP_ABORT, reset: Some(0) },
@@ -178,6 +210,11 @@ const FRAME: u16 = 0x7FF;
 const ADDRESS: u32 = 0x7F;
 const ENDPOINT_SHIFT: u32 = 16;
 const ENDPOINT: u32 = 0xF << ENDPOINT_SHIFT;
+/// INTEP_DIR and INTEP_PREAMBLE of ADDR_ENDP1 to ADDR_ENDP15 (table 420).
+const INTEP_DIR: u32 = 1 << 25;
+const INTEP_PREAMBLE: u32 = 1 << 26;
+/// INT_EP_ACTIVE of INT_EP_CTRL (table 426).
+const INT_EP_ACTIVE: u32 = 0xFFFE;
 
 /// DELAY_FS and DELAY_LS of NAK_POLL (table 432).
 const NAK_DELAY: u32 = 0x3FF;
@@ -360,6 +397,10 @@ pub(crate) struct Usb {
     /// When firmware last changed a bit of SIE_CTRL other than START_TRANS.
     sie_changed_at: Time,
     nak_poll: u32,
+    /// ADDR_ENDP1 to ADDR_ENDP15, after a spare.
+    polled: [u32; 16],
+    /// INT_EP_CTRL.
+    int_ep_ctrl: u32,
     /// The transfer of the host that firmware has started.
     transfer: Option<Transfer>,
     /// SIE_CTRL was written while the controller was in reset, and not
@@ -425,6 +466,8 @@ impl Usb {
             sie_ctrl: 0,
             sie_changed_at: Time::ZERO,
             nak_poll: NAK_POLL_RESET,
+            polled: [0; 16],
+            int_ep_ctrl: 0,
             transfer: None,
             written_in_reset: false,
             muxing: 0,
@@ -491,7 +534,9 @@ impl Usb {
             ]
         } else {
             let what = "a bit of SIE_CTRL for host mode while the USB controller is a device";
-            [(self.sie_ctrl & HOST_BITS != 0, what), (false, "")]
+            let polls = "INT_EP_CTRL, for the interrupt endpoints of host mode, while the USB \
+                         controller is a device";
+            [(self.sie_ctrl & HOST_BITS != 0, what), (self.int_ep_ctrl != 0, polls)]
         };
         if let Some((_, what)) = modes.iter().find(|(is, _)| *is) {
             return Err(Refused::Unmodelled(what));
@@ -613,6 +658,7 @@ impl Usb {
         self.resets_bus = false;
         self.suspended = false;
         self.transfer = None;
+        self.buffers.poll_end();
         // "raised when a device is connected or disconnected (i.e. when
         // SIE_STATUS.SPEED changes)"
         self.latched |= INT_HOST_CONN_DIS;
@@ -643,6 +689,36 @@ impl Usb {
         self.frame = frame;
         self.frame_next = (frame + 1) & FRAME;
         self.latched |= INT_HOST_SOF;
+    }
+
+    /// Write SIE_CTRL, with what it does at once.
+    fn sie_ctrl_write(&mut self, value: u32, now: Time) -> Result<(), &'static str> {
+        let refused = SIE_CTRL_UNMODELLED.iter().find(|(bits, _)| value & bits != 0);
+        if let Some((_, what)) = refused {
+            return Err(what);
+        }
+        if value & WAKE != 0 {
+            if self.is_host() {
+                return Err("RESUME of SIE_CTRL in host mode");
+            }
+            if !self.suspended {
+                return Err("remote wakeup (RESUME) on a USB that is not suspended");
+            }
+            self.wakes = true;
+        }
+        if value & RESET_BUS != 0 {
+            if self.speed.is_none() {
+                return Err("a reset of the bus (RESET_BUS) without a USB device");
+            }
+            self.resets_bus = true;
+        }
+        let kept = value & !SELF_CLEARING;
+        if kept != self.sie_ctrl {
+            self.sie_changed_at = now;
+        }
+        self.transfer_control(value)?;
+        (self.sie_ctrl, self.written_in_reset) = (kept, false);
+        Ok(())
     }
 
     /// Take START_TRANS and STOP_TRANS as written to SIE_CTRL.
@@ -684,6 +760,13 @@ impl Usb {
         Ok(())
     }
 
+    /// The interrupt endpoints that are for an OUT, with the bits of
+    /// INT_EP_CTRL.
+    fn polled_outs(&self) -> u32 {
+        let slots = self.polled.iter().enumerate();
+        slots.filter(|(_, bits)| *bits & INTEP_DIR != 0).fold(0, |outs, (slot, _)| outs | 1 << slot)
+    }
+
     /// How long the host waits before it tries again after a NAK: "the wait
     /// time in microseconds" (table 418).
     fn nak_delay(&self) -> Time {
@@ -697,7 +780,11 @@ impl Usb {
         match self.role() {
             None => false,
             Some(Role::Device) => true,
-            Some(Role::Host) => register == BUFFER_CONTROLS.start && self.transfer.is_some(),
+            Some(Role::Host) if register == BUFFER_CONTROLS.start => self.transfer.is_some(),
+            Some(Role::Host) => {
+                let slot = (register - BUFFER_CONTROLS.start) / 8;
+                register.is_multiple_of(8) && self.int_ep_ctrl & 1 << slot != 0
+            }
         }
     }
 
@@ -803,6 +890,8 @@ impl Block for Usb {
             EP_ABORT => self.buffers.abort,
             EP_ABORT_DONE => self.buffers.abort_done,
             EP_STALL_ARM => self.buffers.stall_arm,
+            ADDR_ENDP1..=ADDR_ENDP15 => self.polled[offset as usize / 4],
+            INT_EP_CTRL => self.int_ep_ctrl,
             NAK_POLL => self.nak_poll,
             EP_STATUS_STALL_NAK => self.buffers.stall_nak,
             USB_MUXING => self.muxing,
@@ -826,38 +915,22 @@ impl Block for Usb {
                 new.address = (value & ADDRESS) as u8;
                 new.endpoint = ((value & ENDPOINT) >> ENDPOINT_SHIFT) as u8;
             }
+            ADDR_ENDP1..=ADDR_ENDP15 if value & INTEP_PREAMBLE != 0 => {
+                return unmodelled("a low-speed USB device behind a hub (INTEP_PREAMBLE)");
+            }
+            ADDR_ENDP1..=ADDR_ENDP15 => {
+                new.polled[offset as usize / 4] = value & (INTEP_DIR | ENDPOINT | ADDRESS);
+            }
+            INT_EP_CTRL => {
+                new.int_ep_ctrl = value & INT_EP_ACTIVE;
+                new.buffers.poll_added(new.int_ep_ctrl & !self.int_ep_ctrl);
+            }
             MAIN_CTRL if value & SIM_TIMING != 0 => {
                 return unmodelled("the USB controller with timings for simulation (SIM_TIMING)");
             }
             MAIN_CTRL => new.main_ctrl = value & (HOST_NDEVICE | CONTROLLER_EN),
             SOF_WR => new.frame_next = value as u16 & FRAME,
-            SIE_CTRL => {
-                let refused = SIE_CTRL_UNMODELLED.iter().find(|(bits, _)| value & bits != 0);
-                if let Some((_, what)) = refused {
-                    return unmodelled(what);
-                }
-                if value & WAKE != 0 {
-                    if self.is_host() {
-                        return unmodelled("RESUME of SIE_CTRL in host mode");
-                    }
-                    if !self.suspended {
-                        return unmodelled("remote wakeup (RESUME) on a USB that is not suspended");
-                    }
-                    new.wakes = true;
-                }
-                if value & RESET_BUS != 0 {
-                    if self.speed.is_none() {
-                        return unmodelled("a reset of the bus (RESET_BUS) without a USB device");
-                    }
-                    new.resets_bus = true;
-                }
-                let kept = value & !SELF_CLEARING;
-                if kept != self.sie_ctrl {
-                    new.sie_changed_at = cx.time();
-                }
-                new.transfer_control(value).or_else(unmodelled)?;
-                (new.sie_ctrl, new.written_in_reset) = (kept, false);
-            }
+            SIE_CTRL => new.sie_ctrl_write(value, cx.time()).or_else(unmodelled)?,
             SIE_STATUS => {
                 new.status &= !value;
                 // "Cleared by writing to SIE_STATUS.SUSPENDED", and to

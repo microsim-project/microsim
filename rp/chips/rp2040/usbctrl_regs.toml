@@ -7,27 +7,27 @@ interrupts = ["USBCTRL_IRQ"]
 
 [register]
 ADDR_ENDP = { offset = 0x00, reset = 0x0000_0000, checked = true }
-ADDR_ENDP1 = { offset = 0x04, reset = 0x0000_0000 }
-ADDR_ENDP2 = { offset = 0x08, reset = 0x0000_0000 }
-ADDR_ENDP3 = { offset = 0x0C, reset = 0x0000_0000 }
-ADDR_ENDP4 = { offset = 0x10, reset = 0x0000_0000 }
-ADDR_ENDP5 = { offset = 0x14, reset = 0x0000_0000 }
-ADDR_ENDP6 = { offset = 0x18, reset = 0x0000_0000 }
-ADDR_ENDP7 = { offset = 0x1C, reset = 0x0000_0000 }
-ADDR_ENDP8 = { offset = 0x20, reset = 0x0000_0000 }
-ADDR_ENDP9 = { offset = 0x24, reset = 0x0000_0000 }
-ADDR_ENDP10 = { offset = 0x28, reset = 0x0000_0000 }
-ADDR_ENDP11 = { offset = 0x2C, reset = 0x0000_0000 }
-ADDR_ENDP12 = { offset = 0x30, reset = 0x0000_0000 }
-ADDR_ENDP13 = { offset = 0x34, reset = 0x0000_0000 }
-ADDR_ENDP14 = { offset = 0x38, reset = 0x0000_0000 }
-ADDR_ENDP15 = { offset = 0x3C, reset = 0x0000_0000 }
+ADDR_ENDP1 = { offset = 0x04, reset = 0x0000_0000, checked = true }
+ADDR_ENDP2 = { offset = 0x08, reset = 0x0000_0000, checked = true }
+ADDR_ENDP3 = { offset = 0x0C, reset = 0x0000_0000, checked = true }
+ADDR_ENDP4 = { offset = 0x10, reset = 0x0000_0000, checked = true }
+ADDR_ENDP5 = { offset = 0x14, reset = 0x0000_0000, checked = true }
+ADDR_ENDP6 = { offset = 0x18, reset = 0x0000_0000, checked = true }
+ADDR_ENDP7 = { offset = 0x1C, reset = 0x0000_0000, checked = true }
+ADDR_ENDP8 = { offset = 0x20, reset = 0x0000_0000, checked = true }
+ADDR_ENDP9 = { offset = 0x24, reset = 0x0000_0000, checked = true }
+ADDR_ENDP10 = { offset = 0x28, reset = 0x0000_0000, checked = true }
+ADDR_ENDP11 = { offset = 0x2C, reset = 0x0000_0000, checked = true }
+ADDR_ENDP12 = { offset = 0x30, reset = 0x0000_0000, checked = true }
+ADDR_ENDP13 = { offset = 0x34, reset = 0x0000_0000, checked = true }
+ADDR_ENDP14 = { offset = 0x38, reset = 0x0000_0000, checked = true }
+ADDR_ENDP15 = { offset = 0x3C, reset = 0x0000_0000, checked = true }
 MAIN_CTRL = { offset = 0x40, reset = 0x0000_0000, checked = true }
 SOF_WR = { offset = 0x44, reset = 0x0000_0000, checked = true }
 SOF_RD = { offset = 0x48, reset = 0x0000_0000, checked = true }
 SIE_CTRL = { offset = 0x4C, reset = 0x0000_0000, checked = true }
 SIE_STATUS = { offset = 0x50, reset = 0x0000_0000, checked = true }
-INT_EP_CTRL = { offset = 0x54, reset = 0x0000_0000 }
+INT_EP_CTRL = { offset = 0x54, reset = 0x0000_0000, checked = true }
 BUFF_STATUS = { offset = 0x58, reset = 0x0000_0000, checked = true }
 BUFF_CPU_SHOULD_HANDLE = { offset = 0x5C, reset = 0x0000_0000, checked = true }
 EP_ABORT = { offset = 0x60, reset = 0x0000_0000, checked = true }

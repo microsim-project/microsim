@@ -9,24 +9,24 @@ use microsim_proto::usb::{Connection, Event, Role, Speed, Transceiver};
 use super::*;
 
 /// The EPx control and buffer control registers (table 415), and a buffer.
-const EPX_CTRL: u32 = 0x100;
-const EPX: u32 = 0x80;
-const BUFFER: u32 = 0x180;
+pub(super) const EPX_CTRL: u32 = 0x100;
+pub(super) const EPX: u32 = 0x80;
+pub(super) const BUFFER: u32 = 0x180;
 /// Endpoint control (table 416): enabled, with an interrupt per buffer.
-const BULK: u32 = 1 << 31 | 1 << 29 | 2 << 26 | BUFFER;
-const ISOCHRONOUS: u32 = 1 << 31 | 1 << 29 | 1 << 26 | BUFFER;
-const INTERRUPT: u32 = 1 << 31 | 1 << 29 | 3 << 26 | BUFFER;
-const DOUBLE: u32 = 1 << 30;
-const PER_TWO: u32 = 1 << 28;
+pub(super) const BULK: u32 = 1 << 31 | 1 << 29 | 2 << 26 | BUFFER;
+pub(super) const ISOCHRONOUS: u32 = 1 << 31 | 1 << 29 | 1 << 26 | BUFFER;
+pub(super) const INTERRUPT: u32 = 1 << 31 | 1 << 29 | 3 << 26 | BUFFER;
+pub(super) const DOUBLE: u32 = 1 << 30;
+pub(super) const PER_TWO: u32 = 1 << 28;
 
 /// SIE_CTRL between transfers.
-const HOST: u32 = PULLDOWN_EN | SOF_EN | KEEP_ALIVE_EN;
+pub(super) const HOST: u32 = PULLDOWN_EN | SOF_EN | KEEP_ALIVE_EN;
 
-const REQUEST: [u8; 8] = [0x80, 6, 0, 1, 0, 0, 0x40, 0];
+pub(super) const REQUEST: [u8; 8] = [0x80, 6, 0, 1, 0, 0, 0x40, 0];
 
 /// What the device answers to a token.
 #[derive(Clone)]
-enum Reply {
+pub(super) enum Reply {
     Handshake(HandshakePid),
     Data(DataPid, Vec<u8>),
     /// These bytes, from the PID on.
@@ -34,13 +34,13 @@ enum Reply {
     Nothing,
 }
 
-const ACK: Reply = Reply::Handshake(HandshakePid::Ack);
-const NAK: Reply = Reply::Handshake(HandshakePid::Nak);
-const STALLED: Reply = Reply::Handshake(HandshakePid::Stall);
+pub(super) const ACK: Reply = Reply::Handshake(HandshakePid::Ack);
+pub(super) const NAK: Reply = Reply::Handshake(HandshakePid::Nak);
+pub(super) const STALLED: Reply = Reply::Handshake(HandshakePid::Stall);
 
 /// What the device has heard.
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Heard {
+pub(super) enum Heard {
     Frame,
     /// A token to an address and an endpoint, with data unless it is an IN.
     Token(TokenPid, u8, u8, Option<(DataPid, Vec<u8>)>),
@@ -48,10 +48,10 @@ enum Heard {
     Handshake(Option<HandshakePid>),
 }
 
-type Log = Arc<Mutex<Vec<(Time, Heard)>>>;
+pub(super) type Log = Arc<Mutex<Vec<(Time, Heard)>>>;
 
 /// A host with a device that gives `replies` in turn, long after its reset.
-fn hosting(speed: Speed, replies: impl IntoIterator<Item = Reply>) -> (Bench, Log) {
+pub(super) fn hosting(speed: Speed, replies: impl IntoIterator<Item = Reply>) -> (Bench, Log) {
     let mut bench = Bench::unplugged();
     bench.set(USB_MUXING, TO_PHY | SOFTCON);
     bench.set(MAIN_CTRL, HOST_NDEVICE | CONTROLLER_EN);
@@ -115,27 +115,27 @@ fn hosting(speed: Speed, replies: impl IntoIterator<Item = Reply>) -> (Bench, Lo
 }
 
 /// What the device has heard but for frames.
-fn heard(log: &Log) -> Vec<Heard> {
+pub(super) fn heard(log: &Log) -> Vec<Heard> {
     let log = log.lock().unwrap();
     log.iter().map(|(_, heard)| heard.clone()).filter(|heard| *heard != Heard::Frame).collect()
 }
 
-fn data_in(pid: DataPid, data: &[u8]) -> Reply {
+pub(super) fn data_in(pid: DataPid, data: &[u8]) -> Reply {
     Reply::Data(pid, data.to_vec())
 }
 
-fn sent(pid: TokenPid, data: Option<(DataPid, &[u8])>) -> Heard {
+pub(super) fn sent(pid: TokenPid, data: Option<(DataPid, &[u8])>) -> Heard {
     Heard::Token(pid, 5, 2, data.map(|(pid, data)| (pid, data.to_vec())))
 }
 
-fn acked() -> Heard {
+pub(super) fn acked() -> Heard {
     Heard::Handshake(Some(HandshakePid::Ack))
 }
 
 impl Bench {
     /// Start a transfer with endpoint 2 of the device at address 5, as section
     /// 4.1.2.9 has it.
-    fn start(&mut self, flags: u32) {
+    pub(super) fn start(&mut self, flags: u32) {
         self.set(ADDR_ENDP, 2 << 16 | 5);
         self.set(SIE_CTRL, HOST | flags);
         self.wait(Time::from_ns(42));
@@ -143,7 +143,7 @@ impl Bench {
     }
 
     /// The bits of SIE_STATUS that a transaction sets, which it clears.
-    fn status(&mut self) -> u32 {
+    pub(super) fn status(&mut self) -> u32 {
         let status = self.get(SIE_STATUS) & LOSABLE;
         self.set(SIE_STATUS, status);
         status

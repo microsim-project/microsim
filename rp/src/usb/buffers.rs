@@ -21,6 +21,11 @@ const INT_2BUF: u32 = 1 << 28;
 const TYPE: u32 = 3 << 26;
 const ISOCHRONOUS: u32 = 1 << 26;
 const INTERRUPT: u32 = 3 << 26;
+/// In host mode, "The interval the host controller should poll this endpoint",
+/// in "ms - 1". Table 416 gives it the bits 25 to 16, and so does the Pico SDK.
+const INTERVAL_SHIFT: u32 = 16;
+const INTERVAL: u32 = 0x3FF << INTERVAL_SHIFT;
+// In device mode.
 const INT_STALL: u32 = 1 << 17;
 const INT_NAK: u32 = 1 << 16;
 const BASE: u32 = 0xFFC0;
@@ -114,6 +119,12 @@ impl Endpoint {
     /// Where its buffer control register is (table 415).
     fn buffer_control(self) -> usize {
         0x80 + 4 * self.index()
+    }
+
+    /// Where that is in host mode: one for each interrupt endpoint, for either
+    /// direction, and the first for EPx (table 415).
+    fn host_buffer_control(self) -> usize {
+        0x80 + 8 * usize::from(self.number)
     }
 
     /// Its endpoint control register. Endpoint 0 has none, and "the interrupt
@@ -219,6 +230,10 @@ impl Buffer {
         self.control & TYPE == ISOCHRONOUS
     }
 
+    pub fn is_out(&self) -> bool {
+        self.endpoint.is_out
+    }
+
     pub fn pid(&self) -> DataPid {
         if self.half & DATA1 != 0 { DataPid::Data1 } else { DataPid::Data0 }
     }
@@ -251,6 +266,13 @@ pub(super) struct Buffers {
     /// buffer control register does not show it: see
     /// [`Buffers::host_complete`].
     host_used: bool,
+    /// The interrupt endpoints that the host still has to poll in this frame,
+    /// with the bits of INT_EP_CTRL.
+    polls: u32,
+    /// The interrupt endpoint that had its turn last.
+    polled: u8,
+    /// For how many frames more each interrupt endpoint is not polled.
+    waits: [u16; 16],
     /// EP_STALL_ARM and EP_STATUS_STALL_NAK.
     pub stall_arm: u32,
     pub stall_nak: u32,
@@ -354,26 +376,111 @@ impl Buffers {
         self.host_used = false;
     }
 
-    /// The next buffer of EPx for a transaction, if it is there: for an OUT a
-    /// full one, and for an IN an empty one (sections 4.1.2.9.2 and 4.1.2.9.3).
+    /// Firmware has added `added` to the interrupt endpoints of INT_EP_CTRL.
+    /// The next frame polls them.
+    pub fn poll_added(&mut self, added: u32) {
+        for (slot, wait) in self.waits.iter_mut().enumerate() {
+            if added & 1 << slot != 0 {
+                *wait = 0;
+            }
+        }
+    }
+
+    /// A frame has started: "Interrupt endpoints are polled by the controller
+    /// once a SOF packet has been sent" (section 4.1.2.9.4). `active` is
+    /// INT_EP_CTRL.
+    pub fn poll_frame(&mut self, active: u32, dpsram: &[u8]) {
+        if self.polls == 0 {
+            self.polled = 0;
+        }
+        for (slot, wait) in self.waits.iter_mut().enumerate() {
+            if active & 1 << slot == 0 {
+                continue;
+            }
+            if *wait > 0 {
+                *wait -= 1;
+                continue;
+            }
+            self.polls |= 1 << slot;
+            let control = word(dpsram, 8 * slot);
+            // "Only applicable for interrupt endpoints."
+            if control & TYPE == INTERRUPT {
+                *wait = ((control & INTERVAL) >> INTERVAL_SHIFT) as u16;
+            }
+        }
+    }
+
+    /// Poll nothing more in this frame.
+    pub fn poll_end(&mut self) {
+        self.polls = 0;
+    }
+
+    /// The interrupt endpoint `slot` has had its turn in this frame.
+    pub fn polled(&mut self, slot: u8) {
+        self.polls &= !(1 << slot);
+        self.polled = slot;
+    }
+
+    /// The next interrupt endpoint to poll in this frame, with its buffer:
+    /// "The controller loops from 1 to 15", and "If not" one has an available
+    /// buffer, it "will move onto the next" (section 4.1.2.9.4). `active` is
+    /// INT_EP_CTRL, and `outs` has those that are for an OUT.
+    pub fn poll_next(
+        &mut self,
+        active: u32,
+        outs: u32,
+        dpsram: &[u8],
+    ) -> Result<Option<(u8, Buffer)>, PeripheralFault> {
+        self.polls &= active;
+        while self.polls != 0 {
+            // Those that had no time left in the last frame are next.
+            let rest = self.polls & !((2 << self.polled) - 1);
+            let slot = if rest != 0 { rest } else { self.polls }.trailing_zeros() as u8;
+            let endpoint = Endpoint { number: slot, is_out: outs & 1 << slot != 0 };
+            if let Some(buffer) = self.host_buffer(endpoint, dpsram)? {
+                return Ok(Some((slot, buffer)));
+            }
+            self.polled(slot);
+        }
+        Ok(None)
+    }
+
+    /// The next buffer of EPx for a transaction, if it is there.
     pub fn host_next(
         &self,
         is_out: bool,
         dpsram: &[u8],
     ) -> Result<Option<Buffer>, PeripheralFault> {
-        // "EPX is bit 0 & 1", and an OUT sets bit 0 too, as TinyUSB has it.
-        let endpoint = Endpoint { number: 0, is_out: false };
-        let control = word(dpsram, EPX_CONTROL);
+        if self.host_used {
+            Ok(None)
+        } else {
+            self.host_buffer(Endpoint { number: 0, is_out }, dpsram)
+        }
+    }
+
+    /// The next buffer of EPx, as endpoint 0, or of an interrupt endpoint: for
+    /// an OUT a full one, and for an IN an empty one (sections 4.1.2.9.2 and
+    /// 4.1.2.9.3).
+    fn host_buffer(
+        &self,
+        endpoint: Endpoint,
+        dpsram: &[u8],
+    ) -> Result<Option<Buffer>, PeripheralFault> {
+        let is_epx = endpoint.number == 0;
+        let at = if is_epx { EPX_CONTROL } else { 8 * usize::from(endpoint.number) };
+        let control = word(dpsram, at);
         if control & ENABLE == 0 {
             let what = "a USB transfer of the host without ENABLE in its endpoint control register";
             return Err(PeripheralFault::Unmodelled { what });
         }
         // "The buffer selector is not used when reading the buffer control
         // register" with a single buffer (section 4.1.2.9.2).
-        let select = usize::from(control & DOUBLE_BUFFERED != 0 && self.host_select);
-        let buffers = word(dpsram, endpoint.buffer_control());
+        // "Interrupt endpoints are only single buffered."
+        let double = is_epx && control & DOUBLE_BUFFERED != 0;
+        let select = usize::from(double && self.host_select);
+        let buffers = word(dpsram, endpoint.host_buffer_control());
         let half = (buffers >> (16 * select)) as u16;
-        if self.host_used || half & AVAILABLE == 0 || (half & FULL != 0) != is_out {
+        if half & AVAILABLE == 0 || (half & FULL != 0) != endpoint.is_out {
             return Ok(None);
         }
         let at = place(control, buffers, select, HOST_BUFFERS..dpsram.len())?;
@@ -383,11 +490,16 @@ impl Buffers {
     /// The host's transaction with `buffer` has ended as `end` says. Returns
     /// whether it was the last of the transfer.
     ///
-    /// The status goes to the half of the buffer control register that the
-    /// buffer selector names. That flips "in single buffered mode too", so that
-    /// it is the wrong half for every other packet of a transfer (erratum
+    /// For EPx, the status goes to the half of the buffer control register that
+    /// the buffer selector names. That flips "in single buffered mode too", so
+    /// that it is the wrong half for every other packet of a transfer (erratum
     /// RP2040-E4). The half that firmware has written stays as it is then, and
     /// the model does not take it for another buffer.
+    ///
+    /// An interrupt endpoint has its status in the lower half, and does not
+    /// flip the selector. But "the controller doesn't reset the buffer selector
+    /// to zero", so that BUFF_CPU_SHOULD_HANDLE can name buffer 1 (erratum
+    /// RP2040-E3).
     pub fn host_complete(&mut self, buffer: Buffer, end: End, dpsram: &mut [u8]) -> bool {
         let Buffer { endpoint, select, control, half, at } = buffer;
         let mut status = half & (LAST | DATA1);
@@ -400,21 +512,28 @@ impl Buffers {
             End::Stalled => STALL as u16,
             End::Failed => FULL,
         };
-        let status_select = usize::from(self.host_select);
-        let register = endpoint.buffer_control() + 2 * status_select;
+        let is_epx = endpoint.number == 0;
+        let selected = usize::from(self.host_select);
+        let status_select = if is_epx { selected } else { 0 };
+        let register = endpoint.host_buffer_control() + 2 * status_select;
         dpsram[register..register + 2].copy_from_slice(&status.to_le_bytes());
-        self.host_used = select != status_select;
+        if is_epx {
+            self.host_used = select != status_select;
+        }
         if end == End::Stalled {
             return true;
         }
-        self.host_select = !self.host_select;
+        // "EPX is bit 0 & 1", and an OUT sets bit 0 too, as TinyUSB has it. An
+        // interrupt endpoint has a bit for each direction.
+        let endpoint = Endpoint { is_out: endpoint.is_out && !is_epx, ..endpoint };
+        self.host_select ^= is_epx;
         // "The device can send a zero length packet to the host to indicate
         // that it has no more data", which "BUFF_DONE" tells.
         let is_empty = end == End::Received(&[]);
         let is_second = status_select == 1 || is_empty;
         let tells = control & INT_1BUF != 0 || control & INT_2BUF != 0 && is_second;
-        if tells && !self.completed.contains(&(endpoint, status_select)) {
-            self.completed.push((endpoint, status_select));
+        if tells && !self.completed.contains(&(endpoint, selected)) {
+            self.completed.push((endpoint, selected));
         }
         half & LAST != 0 || is_empty
     }
