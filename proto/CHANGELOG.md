@@ -6,6 +6,7 @@ What changes for users of `microsim-proto`.
 
 - Breaking: the noun comes first in the names of functions.
 - Breaking: uses `microsim-core` 0.3.0.
+- New: `sd` has the checksums of SD cards, `crc7` and `crc16`.
 - Needs Rust 1.95 or later. It was 1.91.
 - USB: low speed, 1.5 Mb/s. `Connection::with_speed` puts a connection on a bus
   at a `Speed`, `transaction::Host::connect` a host on such a connection, and

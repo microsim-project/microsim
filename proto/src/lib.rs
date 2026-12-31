@@ -6,6 +6,7 @@
 //! | [`can`]     | CAN: frames, bit timing, and a node                    |
 //! | [`i2c`]     | I²C: a target, and the registers behind one            |
 //! | [`onewire`] | 1-Wire: a target                                       |
+//! | [`sd`]      | SD cards: the checksums                                |
 //! | [`spi`]     | SPI: a target                                          |
 //! | [`usb`]     | USB: signalling, packets and transactions              |
 //!
@@ -18,6 +19,7 @@ pub mod can;
 mod context;
 pub mod i2c;
 pub mod onewire;
+pub mod sd;
 pub mod spi;
 pub mod usb;
 

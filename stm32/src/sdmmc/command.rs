@@ -2,6 +2,7 @@
 
 use microsim_core::peripheral::task::Cx;
 use microsim_core::sim::net::Drive;
+use microsim_proto::sd::crc7;
 
 use super::bus::{cmd, d0, rising};
 use super::{
@@ -51,15 +52,6 @@ pub(super) async fn path(cx: &Cx<Regs>) {
 fn token(index: u32, argument: u32) -> u64 {
     let content = 1 << 38 | u64::from(index) << 32 | u64::from(argument);
     content << 8 | u64::from(crc7(content.into(), 40)) << 1 | 1
-}
-
-/// The CRC of the lowest `count` bits of `bits`, the highest first: x7 + x3 +
-/// 1.
-fn crc7(bits: u128, count: u32) -> u8 {
-    (0..count).rev().fold(0, |crc, bit| {
-        let carry = crc >> 6 & 1 ^ (bits >> bit & 1) as u8;
-        (crc << 1 & 0x7F) ^ (carry * 0b1001)
-    })
 }
 
 /// The card has had the end bit of `command`.
@@ -147,12 +139,11 @@ fn busy_check(cx: &Cx<Regs>, waited: u64) {
 mod tests {
     use super::*;
 
-    /// The examples of the CRC7 in the SD specification that are widely quoted:
-    /// CMD0, CMD17 and the response to it.
+    /// CMD0 and CMD17, from section 4.5 of the SD Association's Physical Layer
+    /// Simplified Specification, version 9.10.
     #[test]
-    fn the_crc_of_a_command_is_right() {
+    fn a_command_ends_with_its_crc() {
         assert_eq!(token(0, 0), 0x4000_0000_0095);
         assert_eq!(token(17, 0) as u8 >> 1, 0b010_1010);
-        assert_eq!(crc7(0x11_0000_0900, 40), 0b011_0011);
     }
 }

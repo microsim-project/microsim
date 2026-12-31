@@ -3,6 +3,7 @@
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::Cx;
 use microsim_core::sim::net::Drive;
+use microsim_proto::sd::crc16;
 
 use super::bus::{d0, data_in, rising};
 use super::{
@@ -105,12 +106,6 @@ async fn halted(cx: &Cx<Regs>, halt: Halt, receives: bool, by_dten: bool) {
         rising().await;
     }
     cx.regs(|regs| regs.data_end(DABORT));
-}
-
-/// The CRC16 of a data line: x16 + x12 + x5 + 1.
-fn crc16(crc: u16, bit: bool) -> u16 {
-    let carry = crc >> 15 != u16::from(bit);
-    crc << 1 ^ if carry { 0x1021 } else { 0 }
 }
 
 /// Take the `bits` of all lines into their CRCs.
@@ -393,17 +388,4 @@ async fn status(cx: &Cx<Regs>) -> Result<bool, Halt> {
         token = token << 1 | u8::from(d0(cx));
     }
     Ok(token == 0b0101)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The CRC of 512 bytes of 0xFF on one line is 0x7FA1, which the SD
-    /// specification gives as its example.
-    #[test]
-    fn the_crc_of_a_block_is_right() {
-        let crc = (0..512 * 8).fold(0, |crc, _| crc16(crc, true));
-        assert_eq!(crc, 0x7FA1);
-    }
 }
