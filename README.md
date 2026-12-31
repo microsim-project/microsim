@@ -1,3 +1,5 @@
+<h1><img src="logo/banner.svg" alt="MicroSim logo" width="100%"></h1>
+
 # Microsim
 
 Microsim runs unmodified firmware (the same `.elf` you would flash) on an
