@@ -47,7 +47,7 @@ fn the_atmega328p_has_its_memories_and_every_model_where_the_model_has_it() {
     for planned in &device.models {
         match &planned.model {
             Model::Ac { .. } => panic!("the ATmega328P's comparator is the ADC's"),
-            Model::Ccp | Model::Remap { .. } | Model::Tocpm { .. } => {
+            Model::Ccp | Model::Remap { .. } | Model::Tocpm { .. } | Model::TwiSlave { .. } => {
                 panic!("the ATmega328P has no CCP")
             }
             Model::Portcr { .. } => panic!("the ATmega328P has no PORTCR"),

@@ -169,10 +169,10 @@ The chips that are currently implemented are:
   [ATtiny85][attiny85] without the ATtiny15's clock. The ATtiny48 and
   [ATtiny88][attiny88] without the TWI's arbitration and bus errors. The
   ATtiny261A, ATtiny461A and [ATtiny861A][attiny861a] without the hysteresis of
-  their comparator. The ATtiny441 and [ATtiny841][attiny841] without their TWI,
-  their USARTs' start frame detection, the hysteresis and the output pins of
-  their comparators, the temperature sensor, the sampled brown-out detector and
-  the pins' high drive.
+  their comparator. The ATtiny441 and [ATtiny841][attiny841] without their
+  TWI's collisions, their USARTs' start frame detection, the hysteresis and the
+  output pins of their comparators, the temperature sensor, the sampled
+  brown-out detector and the pins' high drive.
 - The [STM32C031][stm32c031], STM32G071 and STM32F303, in the `microsim-stm32`
   crate, and the STM32F411 and the STM32U545 with models of some of their
   peripherals, which the documentation of `stm32f411` and `stm32u545` lists.

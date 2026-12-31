@@ -142,7 +142,7 @@ fn the_models_have_the_atmega16u2s_vectors_and_pins() {
             Model::Xmem { .. } => panic!("the ATmega16U2 has no external memory interface"),
             Model::Twi { .. } => panic!("the ATmega16U2 has no TWI"),
             Model::Usi { .. } => panic!("the ATmega16U2 has no USI"),
-            Model::Ccp | Model::Remap { .. } | Model::Tocpm { .. } => {
+            Model::Ccp | Model::Remap { .. } | Model::Tocpm { .. } | Model::TwiSlave { .. } => {
                 panic!("the ATmega16U2 has no CCP")
             }
             Model::Portcr { .. } => panic!("the ATmega16U2 has no PORTCR"),

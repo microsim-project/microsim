@@ -33,7 +33,7 @@ use crate::sleep::Mode;
 use crate::system::{self, BodWakeUp, Control, System};
 use crate::{
     adc, clkcr, comparator, cpu, exint, fast_timer, gtccr, power, remap, spi, spm, timer8,
-    timer8_16, timer10, timer16, tocpm, twi, usart, usb, usi, wdt, xmem,
+    timer8_16, timer10, timer16, tocpm, twi, twi_slave, usart, usb, usi, wdt, xmem,
 };
 
 /// The first data-space address after the CPU's registers r0 to r31.
@@ -409,6 +409,14 @@ pub(crate) enum Model {
         /// Whether it has TWHSR.
         high_speed: bool,
     },
+    /// The TWI that is a slave only.
+    TwiSlave {
+        layout: Layout,
+        vector: u32,
+        /// The pins of SCL and SDA.
+        scl: Pin,
+        sda: Pin,
+    },
     Wdt {
         layout: Layout,
         kind: wdt::Kind,
@@ -633,7 +641,7 @@ type Plan = fn(&mut Planner, &desc::Peripheral) -> Result<(), Error>;
 
 /// The models, by the kind they model. The ports come first: other models
 /// take pins over.
-const MODELS: [(&str, Plan); 33] = [
+const MODELS: [(&str, Plan); 34] = [
     ("port", port_plan),
     ("jtag", jtag_plan),
     ("xmem", xmem_plan),
@@ -659,6 +667,7 @@ const MODELS: [(&str, Plan); 33] = [
     ("usart", usart_plan),
     ("spi", spi_plan),
     ("twi", twi_plan),
+    ("twi_slave", twi_slave_plan),
     ("usi", usi_plan),
     ("wdt", wdt_plan),
     ("usb_device", usb_plan),
@@ -1297,6 +1306,15 @@ fn twi_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), 
     let wake_aborts = peripheral.variant.as_deref() == Some("wake_aborts");
     let model = Model::Twi { layout, vector, scl: scl?, sda: sda?, wake_aborts, high_speed };
     planner.add(name, addresses, model);
+    Ok(())
+}
+
+fn twi_slave_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
+    let name = &peripheral.name;
+    let (layout, addresses) = planner.layout(peripheral, name, &twi_slave::REGISTERS)?;
+    let vector = planner.vector(peripheral, "TWI_SLAVE")?;
+    let [scl, sda] = ["SCL", "SDA"].map(|signal| planner.signal(peripheral, signal));
+    planner.add(name, addresses, Model::TwiSlave { layout, vector, scl: scl?, sda: sda? });
     Ok(())
 }
 

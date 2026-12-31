@@ -1,6 +1,7 @@
 //! The ATtiny841 at its pins, from doc8495H. The ADC and the comparators are in
 //! `adc/tests/attiny441.rs`, the output compare pin multiplexer in
-//! `tocpm/tests.rs` and REMAP in `remap/tests.rs`.
+//! `tocpm/tests.rs`, REMAP in `remap/tests.rs` and the TWI in
+//! `twi_slave/tests.rs`.
 
 use microsim_core::param::Param;
 use microsim_core::peripheral::Size;
@@ -311,6 +312,9 @@ fn the_models_have_the_attiny841s_vectors_and_pins() {
             Model::System { clkcr, clock_switch, .. } => {
                 assert_eq!((*clkcr, *clock_switch), (true, false));
             }
+            Model::TwiSlave { vector, scl, sda, .. } => {
+                assert_eq!((*vector, *scl, *sda), (29, pa(4), pa(6)));
+            }
             Model::Gpior { .. }
             | Model::Ccp
             | Model::Portcr { .. }
@@ -321,7 +325,7 @@ fn the_models_have_the_attiny841s_vectors_and_pins() {
     }
     let mut expected = Vec::from([
         "EXINT", "EEPROM", "ADC", "TC0", "TC1", "TC2", "TOCPM", "USART0", "USART1", "SPI", "WDT",
-        "SYSTEM", "GPIOR", "CCP", "PORTCR", "SPM", "GTCCR", "REMAP",
+        "SYSTEM", "GPIOR", "CCP", "PORTCR", "SPM", "GTCCR", "REMAP", "TWI",
     ]);
     names.sort_unstable();
     expected.sort_unstable();
@@ -1182,8 +1186,7 @@ fn prr_shuts_each_peripheral_down() {
         (0, 0x25),
     ];
     for (bit, _) in registers {
-        // The TWI has no model.
-        for (other, addr) in registers.into_iter().filter(|&(other, _)| other != 7) {
+        for (other, addr) in registers {
             let mut mcu = build_for(board(), |a| {
                 store(a, PRR, 1 << bit);
                 a.lds(20, addr).halt();
@@ -1267,7 +1270,7 @@ fn the_imprint_table_has_the_signature_and_osccal0s_calibration() {
     }
 }
 
-/// What has no model faults, naming the register: the TWI, the USARTs' start
+/// What has no model faults, naming the register: the USARTs' start
 /// frame detection, high drive, debugWIRE and the calibration of the 32 kHz
 /// oscillator and for the temperature.
 #[test]
@@ -1281,8 +1284,6 @@ fn registers_without_a_model_fault() {
         (0x77, "OSCCAL1"),
         (0x83, "UCSR0D"),
         (0x93, "UCSR1D"),
-        (0xA0, "TWSD"),
-        (0xA5, "TWSCRA"),
         (0x46, "a reserved I/O register"),
     ] {
         let Err(Fault::Component { fault: ComponentFault::Unmodelled { what }, .. }) =

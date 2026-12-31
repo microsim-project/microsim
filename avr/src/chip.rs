@@ -47,7 +47,7 @@ use super::sleep::{Asleep, Mode, Slept};
 use super::system::{Jtd, NO_CALIBRATION, System};
 use super::{
     Bus, ComponentFault, Cycles, adc, comparator, eeprom, exint, fast_timer, jtag, reset, spi, spm,
-    timer, timer8, timer10, timer16, twi, usart, usb, usi, wdt, xmem, xtal1,
+    timer, timer8, timer10, timer16, twi, twi_slave, usart, usb, usi, wdt, xmem, xtal1,
 };
 use crate::ccp::Ccp;
 use crate::clock_switch::Fused;
@@ -2229,23 +2229,31 @@ fn spi_pins(
     Some((first, alternative.as_ref().map(|pins| wires(pins.each_ref(), "_ALT"))))
 }
 
+/// The wires of whichever TWI the chip has.
+#[derive(Clone, Copy)]
+enum TwiWires {
+    Twi(twi::Wires),
+    Slave(twi_slave::Wires),
+}
+
 /// The TWI's wires: a net of the chip's own that says the TWI has SCL and
 /// SDA, and one for each that it pulls low or lets go. Both pins are then the
 /// TWI's whatever DDRx says, with their pull-ups as PORTx says (DS40002061B
 /// table 14-7).
 ///
 /// SCL and SDA are analog inputs in that table, so the TWI has inputs of its
-/// own, which DIDR0 does not disable.
+/// own, which DIDR0 does not disable. Those of a TWI that is a slave only have
+/// thresholds of their own, and there are two for each pin.
 fn twi_pins(
     device: &Device,
     sim: &mut Builder,
     pins: &mut BTreeMap<char, Pins>,
-) -> Option<twi::Wires> {
-    let Model::Twi { scl, sda, .. } =
-        &device.models.iter().find(|planned| matches!(planned.model, Model::Twi { .. }))?.model
-    else {
-        unreachable!("found above");
-    };
+) -> Option<TwiWires> {
+    let (scl, sda, is_slave) = device.models.iter().find_map(|planned| match &planned.model {
+        Model::Twi { scl, sda, .. } => Some((scl, sda, false)),
+        Model::TwiSlave { scl, sda, .. } => Some((scl, sda, true)),
+        _ => None,
+    })?;
     let net = |sim: &mut Builder, name: &str| {
         let net = sim.net_add(format!("TWI_{name}"));
         (net, sim.driver_add(net, INTERNAL))
@@ -2256,12 +2264,21 @@ fn twi_pins(
         let (value, driver) = net(sim, name);
         let port = pins.get_mut(&pin.port).expect("a pin is on a port");
         port.take_over(pin.bit, Takeover::Bus { enabled: enabled_net, value });
-        let (net, now) = (port.net(pin.bit), sim.now());
-        (driver, sim.nets_mut().input_add(net, rails, device.thresholds.clone(), now))
+        (driver, port.net(pin.bit))
     };
-    let (scl, scl_in) = wire(sim, scl, "SCL");
-    let (sda, sda_in) = wire(sim, sda, "SDA");
-    Some(twi::Wires { enabled, scl, sda, scl_in, sda_in })
+    let (scl, scl_net) = wire(sim, scl, "SCL");
+    let (sda, sda_net) = wire(sim, sda, "SDA");
+    let now = sim.now();
+    let mut input =
+        |net, thresholds: &[_]| sim.nets_mut().input_add(net, rails, thresholds.to_vec(), now);
+    Some(if is_slave {
+        let [scl_in, sda_in] = [scl_net, sda_net]
+            .map(|net| twi_slave::THRESHOLDS.map(|given| input(net, &given.always())));
+        TwiWires::Slave(twi_slave::Wires { enabled, scl, sda, scl_in, sda_in })
+    } else {
+        let [scl_in, sda_in] = [scl_net, sda_net].map(|net| input(net, &device.thresholds));
+        TwiWires::Twi(twi::Wires { enabled, scl, sda, scl_in, sda_in })
+    })
 }
 
 /// The USI's wires, if the chip has one, and those of Timer/Counter0, whose
@@ -2617,7 +2634,7 @@ struct Wiring<'a> {
     tocpm: Option<tocpm::Wires>,
     spi: Option<(spi::Wires, Option<spi::Wires>)>,
     /// See [`twi_pins`].
-    twi: Option<twi::Wires>,
+    twi: Option<TwiWires>,
     /// See [`usi_pins`].
     usi: Option<UsiPins>,
     /// Whether the WDTON fuse is programmed.
@@ -2779,6 +2796,7 @@ fn on_io_clock(model: &Model) -> bool {
         | Model::Spi { .. } => true,
         Model::Usb { .. }
         | Model::Twi { .. }
+        | Model::TwiSlave { .. }
         | Model::Usi { .. }
         | Model::Wdt { .. }
         | Model::Spm { .. }
@@ -3028,9 +3046,13 @@ fn model_add(
             peripherals.push(name, spi::placed(wires, layout.clone(), *vector))
         }
         Model::Twi { layout, vector, wake_aborts, high_speed, .. } => {
-            let wires = wiring.twi.expect("the TWI is wired");
+            let Some(TwiWires::Twi(wires)) = wiring.twi else { panic!("the TWI is wired") };
             let twi = twi::placed(wires, layout.clone(), *vector, *wake_aborts, *high_speed);
             peripherals.push(name, twi)
+        }
+        Model::TwiSlave { layout, vector, .. } => {
+            let Some(TwiWires::Slave(wires)) = wiring.twi else { panic!("the TWI is wired") };
+            peripherals.push(name, twi_slave::placed(wires, layout.clone(), *vector))
         }
         Model::Usi { layout, vectors, .. } => {
             let [wires, others] = wiring.usi.expect("the USI is wired").sets;
