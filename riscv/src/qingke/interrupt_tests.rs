@@ -464,6 +464,29 @@ fn intsyscr_has_two_bits() {
     assert_eq!(fault(asm!("csrrwi zero, 0x804, 4")), refused);
 }
 
+/// CH32V003RM V1.9, section 18.2.1: DBGMCU_CR's stop bits, 13, 12, 9 and 8, act
+/// in the debug state only. STANDBY and SLEEP, bits 2 and 0, act without it.
+#[test]
+fn dbgmcu_cr_keeps_its_stop_bits() {
+    let machine = run(asm!(
+        "
+        csrr a0, 0x7c0
+        li a1, 0x3300
+        csrw 0x7c0, a1
+        csrr a1, 0x7c0
+        j .
+        "
+    ));
+    assert_eq!((machine.cpu.x(A0), machine.cpu.x(A1)), (0, 0x3300));
+    for (elf, what) in [
+        (asm!("csrwi 0x7c0, 4"), "DBGMCU_CR's STANDBY or SLEEP"),
+        (asm!("csrwi 0x7c0, 1"), "DBGMCU_CR's STANDBY or SLEEP"),
+        (asm!("csrwi 0x7c0, 2"), "a reserved bit of DBGMCU_CR"),
+    ] {
+        assert_eq!(fault(elf), ComponentFault::Unsupported { pc: 0, what });
+    }
+}
+
 // ---- SysTick and the software interrupt ----
 
 /// SysTick's interrupt has number 12, and wakes the core at the comparison

@@ -12,6 +12,8 @@ mod addr {
     pub const MCAUSE: u16 = 0x342;
     pub const DCSR: u16 = 0x7B0;
     pub const DSCRATCH1: u16 = 0x7B3;
+    /// Only the chip's manual has it: CH32V003RM V1.9 section 18.2.1.
+    pub const DBGMCU_CR: u16 = 0x7C0;
     pub const INTSYSCR: u16 = 0x804;
     pub const MARCHID: u16 = 0xF12;
     pub const MIMPID: u16 = 0xF13;
@@ -41,6 +43,13 @@ pub const INTSYSCR_INESTEN: u32 = 1 << 1;
 /// EABIEN. Only the core's manual has it. CH32V003RM V1.9, section 6.5.3.1,
 /// has the bit as reserved, and neither says what it does.
 const INTSYSCR_EABIEN: u32 = 1 << 2;
+
+/// DBGMCU_CR's TIM2_STOP, TIM1_STOP, WWDG_STOP and IWDG_STOP, each of which
+/// stops a counter "when the core enters the debug state", where it never is
+/// here. CH32V003RM V1.9 section 18.2.1.
+const DBGMCU_STOPS: u32 = 0b11 << 12 | 0b11 << 8;
+/// Its STANDBY and SLEEP, which keep clocks on in those modes.
+const DBGMCU_CLOCKS: u32 = 1 << 2 | 1 << 0;
 
 /// misa: RV32, with the extensions C, E and X. Section 7.2, below table 7-7.
 const MISA_VALUE: u32 = 0x4080_0014;
@@ -85,6 +94,9 @@ pub struct Csrs {
     pub mepc: u32,
     pub mcause: u32,
     pub intsyscr: u32,
+    /// The stop bits of DBGMCU_CR.
+    // TODO: measure on hardware whether a system reset clears them, as here.
+    dbgmcu_cr: u32,
 }
 
 impl Csrs {
@@ -113,6 +125,7 @@ impl Csrs {
             MEPC => self.mepc,
             MCAUSE => self.mcause,
             INTSYSCR => self.intsyscr,
+            DBGMCU_CR => self.dbgmcu_cr,
             MARCHID => MARCHID_VALUE,
             MIMPID => MIMPID_VALUE,
             DCSR..=DSCRATCH1 => return Err(Refused::Unmodelled("a CSR of the debug mode")),
@@ -147,6 +160,13 @@ impl Csrs {
                 return Err(Refused::Unmodelled("INTSYSCR.EABIEN"));
             }
             INTSYSCR => self.intsyscr = value & (INTSYSCR_HWSTKEN | INTSYSCR_INESTEN),
+            DBGMCU_CR if value & DBGMCU_CLOCKS != 0 => {
+                return Err(Refused::Unmodelled("DBGMCU_CR's STANDBY or SLEEP"));
+            }
+            DBGMCU_CR if value & !DBGMCU_STOPS != 0 => {
+                return Err(Refused::Unmodelled("a reserved bit of DBGMCU_CR"));
+            }
+            DBGMCU_CR => self.dbgmcu_cr = value,
             // A CSR whose address has its top two bits set is read-only, and
             // writing it is illegal. RISC-V privileged architecture 20211203,
             // section 2.1.
