@@ -1,0 +1,221 @@
+//! PMC, the power management controller: UM11126 rev 2.8 chapter 13.
+//!
+//! PDRUNCFG0 powers the oscillators and the PLLs up, with a second register
+//! that sets its bits and a third that clears them, and RTCOSC32K selects the
+//! 32 kHz clock of the chip. What they come to is in [`crate::clocks`].
+//!
+//! A crystal oscillator that is powered up looks for its crystal on the board.
+//! The chip has load capacitors for it (data sheet sections 13.3 and 13.4), so
+//! one without capacitors on the board is no finding.
+//!
+//! STATUSCLK shows whether the 32 kHz crystal oscillator runs.
+//!
+//! Not modelled, and faults: a clock on the pins of an oscillator in place of a
+//! crystal, the dividers of the RTC's clocks, the regulators, the brown-out
+//! detectors, the comparator and the low-power modes. The other analog blocks
+//! that PDRUNCFG0 powers up have no model, so that powering one changes nothing
+//! here.
+// TODO: the documents do not say how long a crystal takes to start. One that
+// gives no time of its own takes `MAIN_START` or `SLOW_START`. Measure both.
+
+use microsim_core::chip::oscillator::{Pins, crystal_circuit};
+use microsim_core::peripheral::{BusCx, Reset};
+use microsim_core::sim::Time;
+
+use crate::Shared;
+use crate::bus::{Block, Modelled, Refused};
+use crate::clocks::Crystal;
+
+const STATUSCLK: u32 = 0x74;
+const RTCOSC32K: u32 = 0x98;
+const PDRUNCFG0: u32 = 0xB8;
+const PDRUNCFGSET0: u32 = 0xC0;
+const PDRUNCFGCLR0: u32 = 0xC8;
+
+/// STATUSCLK (table 307). Bit 1 is reserved and reads as 1 after reset.
+const XTAL32KOK: u32 = 1;
+const XTAL32KOSCFAILURE: u32 = 1 << 2;
+const STATUSCLK_RESET: u32 = 0x6;
+
+/// RTCOSC32K (table 309): SEL. The dividers are the RTC's.
+const SEL: u32 = 1;
+const RTCOSC32K_RESET: u32 = 0x03FF_0008;
+
+/// PDRUNCFG0 (table 311). A block is powered up while its bit is 0.
+pub(crate) const PDEN_FRO32K: u32 = 1 << 6;
+const PDEN_XTAL32K: u32 = 1 << 7;
+const PDEN_XTAL32M: u32 = 1 << 8;
+const PDEN_LDOXO32M: u32 = 1 << 20;
+/// The main crystal oscillator needs its regulator too.
+const MAIN: u32 = PDEN_XTAL32M | PDEN_LDOXO32M;
+/// Its value after reset, by table 295.
+pub(crate) const PDRUNCFG0_RESET: u32 = 0x00DE_FFC4;
+/// The bits of the blocks. The others are reserved.
+const PDEN: u32 = 0x00DC_3FC8;
+
+/// The frequencies of the main crystal (data sheet section 7.22.1).
+const MAIN_HZ: std::ops::RangeInclusive<u64> = 16_000_000..=32_000_000;
+const SLOW_HZ: u64 = 32_768;
+const MAIN_START: Time = Time::from_us(1_000);
+const SLOW_START: Time = Time::from_us(500_000);
+
+/// The registers the model implements. The others are faults.
+pub(crate) const REGISTERS: &[Modelled] = &[
+    Modelled { name: "STATUSCLK", offset: STATUSCLK, reset: Some(STATUSCLK_RESET) },
+    Modelled { name: "RTCOSC32K", offset: RTCOSC32K, reset: Some(RTCOSC32K_RESET) },
+    Modelled { name: "PDRUNCFG0", offset: PDRUNCFG0, reset: Some(PDRUNCFG0_RESET) },
+    Modelled { name: "PDRUNCFGSET0", offset: PDRUNCFGSET0, reset: None },
+    Modelled { name: "PDRUNCFGCLR0", offset: PDRUNCFGCLR0, reset: None },
+];
+
+/// The registers of the PMC.
+pub(crate) struct Pmc {
+    /// XTAL32M_P and XTAL32M_N, and XTAL32K_P and XTAL32K_N, if the package has
+    /// them.
+    main: Option<Pins>,
+    slow: Option<Pins>,
+    pdruncfg0: u32,
+    /// What a power-on reset alone resets.
+    kept: Kept,
+}
+
+#[derive(Clone, Copy)]
+struct Kept {
+    rtcosc32k: u32,
+    /// XTAL32KOSCFAILURE.
+    failure: bool,
+}
+
+impl Kept {
+    const RESET: Kept = Kept { rtcosc32k: RTCOSC32K_RESET, failure: true };
+}
+
+impl Pmc {
+    /// The controller of a chip with the main crystal between the pins `main`
+    /// and the one of 32 kHz between `slow`.
+    pub fn new(main: Option<Pins>, slow: Option<Pins>) -> Pmc {
+        Pmc { main, slow, pdruncfg0: PDRUNCFG0_RESET, kept: Kept::RESET }
+    }
+
+    /// Have PDRUNCFG0 be `value`: power blocks up and down.
+    fn power(&mut self, value: u32, cx: &mut BusCx) -> Result<(), Refused> {
+        if (value ^ PDRUNCFG0_RESET) & !PDEN != 0 {
+            return Err(Refused::Unmodelled("a change of a reserved bit of PDRUNCFG0"));
+        }
+        let mut clocks = cx.shared::<Shared>().clocks;
+        clocks.powered_down = value;
+        let changed = self.pdruncfg0 ^ value;
+        if changed & MAIN != 0 {
+            clocks.main_crystal = match value & MAIN {
+                0 => {
+                    let crystal = crystal_find(self.main, MAIN_START, MISSING_MAIN, cx)?;
+                    if !MAIN_HZ.contains(&crystal.hz) {
+                        return Err(Refused::Unmodelled(
+                            "a main crystal outside the 16 to 32 MHz of the data sheet",
+                        ));
+                    }
+                    Some(crystal)
+                }
+                _ => None,
+            };
+        }
+        if changed & PDEN_XTAL32K != 0 {
+            clocks.slow_crystal = match value & PDEN_XTAL32K {
+                0 => {
+                    let crystal = crystal_find(self.slow, SLOW_START, MISSING_SLOW, cx)?;
+                    if crystal.hz != SLOW_HZ {
+                        return Err(Refused::Unmodelled(
+                            "a crystal of the 32 kHz oscillator of other than 32.768 kHz",
+                        ));
+                    }
+                    Some(crystal)
+                }
+                _ => None,
+            };
+        }
+        clocks.set(cx)?;
+        self.pdruncfg0 = value;
+        Ok(())
+    }
+}
+
+const MISSING_MAIN: &str =
+    "the main crystal oscillator on a board without a crystal between XTAL32M_P and XTAL32M_N";
+const MISSING_SLOW: &str =
+    "the 32 kHz oscillator on a board without a crystal between XTAL32K_P and XTAL32K_N";
+
+/// The crystal between `pins`, which starts now and takes the time `start` if
+/// it gives none of its own, or the fault `missing`.
+fn crystal_find(
+    pins: Option<Pins>,
+    start: Time,
+    missing: &'static str,
+    cx: &BusCx,
+) -> Result<Crystal, Refused> {
+    let circuit = match pins {
+        Some(pins) => crystal_circuit(cx.nets, pins)?,
+        None => None,
+    };
+    let circuit = circuit.ok_or(Refused::Unmodelled(missing))?;
+    let ready_at = cx.time() + circuit.crystal.start_up.unwrap_or(start);
+    Ok(Crystal { hz: circuit.crystal.frequency.as_hz(), ready_at })
+}
+
+impl Block for Pmc {
+    fn read(&mut self, offset: u32, cx: &mut BusCx) -> Result<u32, Refused> {
+        match offset {
+            STATUSCLK => {
+                let runs = cx.shared::<Shared>().clocks.slow_crystal;
+                let runs = runs.is_some_and(|crystal| cx.time() >= crystal.ready_at);
+                let failure = if self.kept.failure { XTAL32KOSCFAILURE } else { 0 };
+                let ok = if runs { XTAL32KOK } else { 0 };
+                Ok(STATUSCLK_RESET & !XTAL32KOSCFAILURE | failure | ok)
+            }
+            RTCOSC32K => Ok(self.kept.rtcosc32k),
+            PDRUNCFG0 => Ok(self.pdruncfg0),
+            PDRUNCFGSET0 | PDRUNCFGCLR0 => {
+                Err(Refused::Unmodelled("a read of a register that is only written"))
+            }
+            _ => Err(Refused::NoModel),
+        }
+    }
+
+    fn write(&mut self, offset: u32, value: u32, cx: &mut BusCx) -> Result<(), Refused> {
+        match offset {
+            STATUSCLK => {
+                self.kept.failure &= value & XTAL32KOSCFAILURE == 0;
+                Ok(())
+            }
+            RTCOSC32K if (value ^ RTCOSC32K_RESET) & !SEL != 0 => {
+                Err(Refused::Unmodelled("a change of the dividers of the RTC's clocks"))
+            }
+            RTCOSC32K => {
+                let mut clocks = cx.shared::<Shared>().clocks;
+                clocks.on_slow_crystal = value & SEL != 0;
+                clocks.set(cx)?;
+                self.kept.rtcosc32k = value;
+                Ok(())
+            }
+            PDRUNCFG0 => self.power(value, cx),
+            // "Writing ones to this register sets the corresponding bit or bits
+            // in the PDRUNCFG0 register, if they are implemented."
+            PDRUNCFGSET0 => self.power(self.pdruncfg0 | value & PDEN, cx),
+            PDRUNCFGCLR0 => self.power(self.pdruncfg0 & !(value & PDEN), cx),
+            _ => Err(Refused::NoModel),
+        }
+    }
+
+    /// RTCOSC32K and STATUSCLK are "Reset by: PoR, Brown Out Detectors reset",
+    /// and PDRUNCFG0 by every reset.
+    fn reset(&mut self, cause: Reset, cx: &mut BusCx) {
+        if matches!(cause, Reset::PowerOn | Reset::BrownOut) {
+            self.kept = Kept::RESET;
+        }
+        self.pdruncfg0 = PDRUNCFG0_RESET;
+        cx.shared_mut::<Shared>().clocks.on_slow_crystal = self.kept.rtcosc32k & SEL != 0;
+    }
+
+    fn reset_alone(&mut self, _: &mut BusCx) -> Result<(), &'static str> {
+        unreachable!("nothing holds the PMC in reset")
+    }
+}

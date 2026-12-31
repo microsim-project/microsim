@@ -1155,3 +1155,12 @@ typical = "1 MHz"
 maximum = "1.15 MHz"
 conditions = "-40 to 105 C, VBAT_DCDC = 1.8 to 3.6 V"
 checked = true
+
+# Data sheet table 32.
+[parameter.fFRO_32K]
+type = "frequency"
+minimum = "32.11 kHz"
+typical = "32.768 kHz"
+maximum = "33.42 kHz"
+conditions = "-40 to 105 C, VBAT_DCDC = 1.8 to 3.6 V"
+checked = true

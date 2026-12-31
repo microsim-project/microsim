@@ -19,9 +19,10 @@
 //! CPU1 is not there: it is held in reset until firmware starts it through
 //! SYSCON.
 //!
-//! The clocks are the internal oscillators, FRO 96 MHz, 12 MHz and 1 MHz, the
-//! selection of the main clock and its divider. Their frequencies are
-//! parameters, `fFRO_HF` and `fFRO_1M`, for [`Config::param`]. A system clock
+//! The clocks are the internal oscillators, FRO 96 MHz, 12 MHz, 1 MHz and 32
+//! kHz, the two crystal oscillators, the selection of the main clock and its
+//! divider. The frequencies of the first are parameters, `fFRO_HF`, `fFRO_1M`
+//! and `fFRO_32K`, for [`Config::param`]. A system clock
 //! too fast for the flash's access time, or above 150 MHz, is a finding.
 //!
 //! The boot ROM's work is not modelled but for its choice of how to start the
@@ -35,7 +36,8 @@
 //! ROM left there. Erased flash reads as ones, where the chip has a hardware
 //! fault (UM11126 section 5.3).
 //!
-//! A board cannot wire the pads yet, as nothing drives or reads them.
+//! A board can only wire the pads of the crystals yet, as nothing drives or
+//! reads the others.
 //!
 //! # Timing
 //!
@@ -44,23 +46,27 @@
 //! This is not confirmed on hardware. The flash has no wait states here,
 //! whatever FLASHTIM of FMCCR is.
 
+use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 use microsim_arm::mcu::{Builder, Describe};
 use microsim_arm::v8m;
+use microsim_core::chip::oscillator::Pins;
 use microsim_core::chip::{BuildError, NoSuchPad, SupplyPin, Wiring};
 pub use microsim_core::param::Param;
 use microsim_core::param::{Parameter, Params};
 use microsim_core::part::SetupError;
 use microsim_core::peripheral::PeripheralId;
 pub use microsim_core::sim::Stop;
-use microsim_core::sim::{self, Rate};
+use microsim_core::sim::net::NetId;
+use microsim_core::sim::{self, Rate, Time};
 use microsim_desc::{Armv8mCore, Chip, Core, Error, Part, param_set};
 
 use crate::anactrl::{self, Anactrl};
 use crate::bus::{self, Block, Bus, Names, Unmodelled};
 use crate::clocks::{self, Fros, Tree};
 use crate::groups::{Area, Group, groups};
+use crate::pmc::{self, Pmc};
 use crate::syscon::{self, Gates, Syscon};
 use crate::{SECURE, Shared, boot};
 
@@ -263,33 +269,35 @@ impl Config {
         Ok(Fros {
             hf: rate("fFRO_HF", clocks::FRO_HF_HZ)?,
             slow: rate("fFRO_1M", clocks::FRO_1M_HZ)?,
+            fro_32k: rate("fFRO_32K", clocks::FRO_32K_HZ)?,
         })
     }
 
-    /// The chip. No pad of it can be wired.
+    /// The chip, with the pads that `wiring` names on the board's nets.
     fn layout(
         &self,
-        sim: &sim::Builder,
+        sim: &mut sim::Builder,
         wiring: Wiring,
     ) -> Result<Builder<v8m::Config>, BuildError> {
         let chip = self.device;
         let refused = |why| BuildError::Config { chip: chip.name.clone(), why };
         let part = self.part_find().map_err(refused)?;
-        if let Some(pad) = wiring.pads.into_keys().next() {
-            let pads = Vec::new();
-            return Err(BuildError::NoSuchPad(NoSuchPad { chip: part.name.clone(), pad, pads }));
-        }
+        let pads = pads_wire(sim, chip, part, wiring)?;
         let Core::Armv8m(core) = &chip.core else {
             return Err(refused("its description does not have an ARMv8-M core".into()));
         };
         let (flash, size) = memory(chip, "flash").map_err(refused)?;
         let config = self.core_config(core, flash).map_err(refused)?;
         let tree = Tree::new(self.fros(sim).map_err(refused)?);
-        if tree.system().map(|rate| rate.nominal_hz) != Ok(core.reset_hz) {
+        let system = tree.system(Time::ZERO).map_err(|why| refused(why.into()))?;
+        if system.nominal_hz != core.reset_hz {
             return Err(refused("its core does not start from the 12 MHz FRO".into()));
         }
-        let mut builder =
-            Builder::new(&part.name, config, tree.system().map_err(|why| refused(why.into()))?);
+        let mut builder = Builder::new(&part.name, config, system);
+        for (&pad, &net) in &pads {
+            builder.pad(pad, net);
+        }
+        let rails = sim.rails(sim.component()).expect("a chip is built on its rails");
         builder.memory("flash", flash, size, false, 0xFF);
         for name in RAMS {
             let (start, size) = memory(chip, name).map_err(refused)?;
@@ -314,6 +322,16 @@ impl Config {
                 "ANACTRL" => {
                     bus::check(chip, "ANACTRL", anactrl::REGISTERS).map_err(refused)?;
                     self.group_add(&mut builder, &group, Anactrl)
+                }
+                "PMC" => {
+                    bus::check(chip, "PMC", pmc::REGISTERS).map_err(refused)?;
+                    let pins = |input, output| {
+                        let (&input, &output) = pads.get(input).zip(pads.get(output))?;
+                        Some(Pins { input, output, ground: rails.gnd })
+                    };
+                    let main = pins("XTAL32M_P", "XTAL32M_N");
+                    let slow = pins("XTAL32K_P", "XTAL32K_N");
+                    self.group_add(&mut builder, &group, Pmc::new(main, slow))
                 }
                 _ => self.group_add(&mut builder, &group, Unmodelled),
             }
@@ -357,6 +375,30 @@ fn secure_refuse(builder: &mut Builder<v8m::Config>) {
     let area = Area("a Non-secure access to a Secure address");
     let id = builder.peripheral("SECURE", 0x1000_0000, 0x1FFF_FFFF, area);
     builder.claim(id, 0x3000_0000, 0x3FFF_FFFF).claim(id, 0x5000_0000, 0x5FFF_FFFF);
+}
+
+/// The nets of the pads that can be wired, those of the board or new ones.
+fn pads_wire(
+    sim: &mut sim::Builder,
+    chip: &'static Chip,
+    part: &Part,
+    wiring: Wiring,
+) -> Result<BTreeMap<&'static str, NetId>, BuildError> {
+    let mut board = wiring.pads;
+    let package = chip.packages.iter().find(|package| package.name == part.package);
+    let pads = package.into_iter().flat_map(|package| package.pins.iter());
+    let pads = pads.flat_map(|(_, pads)| pads).filter(|pad| pad.starts_with("XTAL"));
+    let pads: BTreeMap<&str, NetId> = pads
+        .map(|pad| (&pad[..], board.remove(pad).unwrap_or_else(|| sim.net_add(&pad[..]))))
+        .collect();
+    match board.into_keys().next() {
+        None => Ok(pads),
+        Some(pad) => Err(BuildError::NoSuchPad(NoSuchPad {
+            chip: part.name.clone(),
+            pad,
+            pads: pads.into_keys().map(str::to_owned).collect(),
+        })),
+    }
 }
 
 /// The start and the size of the memory `name` of `chip`.

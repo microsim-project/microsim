@@ -2,12 +2,15 @@
 
 use microsim_core::peripheral::Size;
 use microsim_core::sim::Time;
+use microsim_core::sim::net::{Crystal, Element};
+use microsim_core::units::Frequency;
 use microsim_core::{Fault, FindingKind};
 use microsim_loader::Segment;
 use microsim_lpc::lpc55s69::{Config, Param, Standalone, Stop, device};
 
 pub const SYSCON: u32 = 0x4000_0000;
 pub const ANACTRL: u32 = 0x4001_3000;
+pub const PMC: u32 = 0x4002_0000;
 
 /// An LPC55S69JBD100 with the typical values of its data sheet.
 pub fn config() -> Config {
@@ -42,6 +45,15 @@ impl Bench {
     /// What a write stops the run with.
     pub fn refusal(&mut self, addr: u32, value: u32) -> String {
         self.0.write(addr, Size::Word, value).unwrap_err().to_string()
+    }
+
+    /// Put a crystal of `hz` alone, which takes `start` to start, between the
+    /// pads `XTAL32M` or `XTAL32K` of the chip.
+    pub fn crystal_add(&mut self, pads: &str, hz: u64, start: Option<Time>) {
+        let ends = ["P", "N"].map(|end| self.0.pad(&format!("{pads}_{end}")).unwrap());
+        let crystal = Crystal { start_up: start, ..Crystal::new(Frequency::from_hz(hz)) };
+        let mut part = self.0.sim.component_build("Y1", None);
+        part.element_add(Element::Crystal { ends, crystal });
     }
 
     /// Run on for `time`.

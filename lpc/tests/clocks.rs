@@ -59,7 +59,7 @@ fn a_main_clock_without_a_source_is_a_fault() {
         (MAINCLKSELA, 8, "a reserved bit"),
         (MAINCLKSELB, 1, "PLL0"),
         (MAINCLKSELB, 2, "PLL1"),
-        (MAINCLKSELB, 3, "32 kHz"),
+        (MAINCLKSELB, 3, "the 32 kHz FRO, which is off"),
         (MAINCLKSELB, 4, "a source of the main clock that it does not have"),
         (AHBCLKDIV, 1 << 29, "stopping the system clock"),
         (AHBCLKDIV, 1 << 30, "stopping the system clock"),
@@ -163,6 +163,9 @@ fn the_fros_run_at_the_frequencies_of_the_data_sheet() {
     assert_eq!(hz_of("fFRO_1M", 1_150_000), (12_000_000, 1_150_000));
     assert!(config().param("fFRO_HF", hz(94_000_000)).is_err());
     assert!(config().param("fFRO_1M", hz(1_160_000)).is_err());
+    let limits = |value| config().param("fFRO_32K", hz(value));
+    assert!(limits(32_110).is_ok() && limits(33_420).is_ok());
+    assert!(limits(32_109).is_err() && limits(33_421).is_err());
 }
 
 /// Section 4.5: a reset brings the registers back, and with them the clock.

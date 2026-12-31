@@ -7,9 +7,10 @@
 
 use std::collections::BTreeMap;
 
-use microsim_core::PeripheralFault;
+use microsim_core::chip::oscillator::Unrecognised;
 use microsim_core::peripheral::task::Registers;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
+use microsim_core::{ComponentId, PeripheralFault};
 use microsim_desc::Chip;
 
 use crate::syscon::Gate;
@@ -94,6 +95,15 @@ pub(crate) enum Refused {
     NoModel,
     /// The access asks for something of the peripheral that has no model.
     Unmodelled(&'static str),
+    /// The component `part` of the board is `what`, which the peripheral cannot
+    /// work with. See [`PeripheralFault::Circuit`].
+    Circuit { part: ComponentId, what: &'static str },
+}
+
+impl From<Unrecognised> for Refused {
+    fn from(Unrecognised { component, why }: Unrecognised) -> Refused {
+        Refused::Circuit { part: component, what: why.what() }
+    }
 }
 
 /// The model of a peripheral's registers, by their offsets, as [`Bus`] shows
@@ -160,6 +170,7 @@ impl<B: Block> Bus<B> {
         match refused {
             Refused::NoModel => self.names.no_model(addr),
             Refused::Unmodelled(what) => PeripheralFault::Unmodelled { what },
+            Refused::Circuit { part, what } => PeripheralFault::Circuit { part, what },
         }
     }
 }
