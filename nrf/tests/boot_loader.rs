@@ -17,7 +17,7 @@ use microsim_devices::usb::msc::{Disk, DiskError};
 use microsim_loader::{EM_ARM, elf_parse, ihex_parse};
 use microsim_nrf::nrf52840::{Config, Standalone, device};
 
-use crate::chip::{crystal_place, level, usb_host, wait};
+use crate::chip::{Bus, crystal_place, level, usb_host, wait};
 
 /// The board with the boot loader, and no program.
 fn xiao() -> Standalone {
@@ -126,7 +126,9 @@ fn the_boot_loader_of_the_xiao_takes_a_uf2_file_and_starts_it() {
     assert_eq!(level(&mcu, BLUE), Level::Low);
     wait(&mut mcu, Time::from_ms(100));
     assert_eq!([level(&mcu, BLUE), level(&mcu, "D+")], [Level::Low, Level::Floating]);
-    // After a soft reset it does not wait.
+    // After a soft reset it does not wait, if the program has cleared the reset
+    // pin's bit in RESETREAS before.
+    mcu.set(0x4000_0400, 1);
     mcu.reset(Reset::Software).unwrap();
     assert_eq!(level(&mcu, BLUE), Level::Floating);
     wait(&mut mcu, Time::from_ms(50));
