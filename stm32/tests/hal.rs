@@ -13,7 +13,7 @@ use microsim_core::sim::{Stop, TaskCx, Time};
 use microsim_core::{ComponentId, FindingKind};
 use microsim_devices::serial::SerialPort;
 use microsim_loader::{EM_ARM, elf_parse};
-use microsim_parts::memory::{eeprom_24xx, w25q16jv};
+use microsim_parts::memory::{eeprom_24xx, sd_card, w25q16jv};
 use microsim_proto::spi;
 use microsim_stm32::{Config, Description, Param, stm32c031, stm32g071, stm32u535, stm32u545};
 
@@ -110,6 +110,7 @@ tests_on!(
     the_i2c_works_an_eeprom_polled_by_interrupt_and_by_dma,
     the_timers_make_and_measure_waves,
     stop_mode_ends_by_a_pin_and_the_rtc,
+    the_sdmmc_works_a_card_polled_by_dma_and_by_interrupt,
 );
 
 /// The other end of the console.
@@ -206,6 +207,24 @@ impl<C: Core> Board<C> {
         self.mcu.sim.rails_set(u2, self.mcu.rails);
         let (part, timing) = (w25q16jv::Part::Iq, w25q16jv::Timing::MAX_3V0);
         w25q16jv::add(&mut self.mcu.sim.build(u2), pins, part, timing, b"Microsim");
+    }
+
+    /// Put an SD card, which starts with "Microsim", with pull-ups on CMD and
+    /// DAT0 to DAT3.
+    fn card_add(&mut self, clk: &str, cmd: &str, dat: [&str; 4]) -> sd_card::SdCard {
+        let (clk, cmd, dat) = (self.pin(clk), self.pin(cmd), dat.map(|name| self.pin(name)));
+        for net in [cmd].into_iter().chain(dat) {
+            self.drive(net, Drive::PullUp);
+        }
+        let j1 = self.mcu.sim.component_add("J1", Some("SDHC"));
+        self.mcu.sim.rails_set(j1, self.mcu.rails);
+        let pins = sd_card::Pins { clk, cmd, dat };
+        // Fast, as CK runs meanwhile and that takes long to simulate.
+        let [access, program, erase, initialisation] = [20, 100, 1_000, 1_000].map(Time::from_us);
+        let timing =
+            sd_card::Timing { access, program, erase, initialisation, ..sd_card::Timing::TYPICAL };
+        let sim = &mut self.mcu.sim.build(j1);
+        sd_card::add(sim, pins, sd_card::SDHC_MIN, timing, b"Microsim")
     }
 
     /// Put a 24LC256 with pull-ups on SCL and SDA.
@@ -310,6 +329,36 @@ fn the_spi_reads_a_flash_polled_by_interrupt_by_dma_and_as_a_receiver<C: Core>(c
             console.expect(line).await;
         }
     });
+}
+
+/// HAL_SD_Init has the card in four-line mode, and the last read is in
+/// high-speed mode. HAL_SD_Init reads the second word of the SCR right after
+/// the first, when it is not in the FIFO yet (RM0456 rev 7 section 31.10.11,
+/// RXFIFOE). It ignores the value, so this allows that finding.
+fn the_sdmmc_works_a_card_polled_by_dma_and_by_interrupt<C: Core>(chip: &Chip<C>) {
+    let mut b = Board::new(chip, "sd");
+    let card = b.card_add("PC12", "PD2", ["PC8", "PC9", "PC10", "PC11"]);
+    b.mcu.sim.allow(FindingKind::UndefinedRegister);
+    b.run(Time::from_ms(80), |_, mut console| async move {
+        // Speed Class 2 has the code 1.
+        for line in ["type 1", "blocks 4211712", "width 2", "class 1", "first 77"] {
+            console.expect(line).await;
+        }
+        for line in ["polled", "dma", "interrupt", "aborted", "done"] {
+            console.expect(line).await;
+        }
+    });
+    let findings: Vec<_> = b.mcu.sim.findings().iter().map(|finding| finding.by).collect();
+    assert_eq!(findings, ["SDMMC_FIFOR with an empty FIFO"]);
+    let byte = |seed: usize, n: usize| ((n * 7) ^ (n >> 8) ^ seed) as u8;
+    for (address, seed) in [(20, 2), (30, 3)] {
+        let written: Vec<u8> =
+            (address..address + 3).flat_map(|block| card.block(&mut b.mcu.sim, block)).collect();
+        assert!(written.iter().enumerate().all(|(n, &have)| have == byte(seed, n)));
+    }
+    let erased = [10, 11].map(|block| card.block(&mut b.mcu.sim, block));
+    assert_eq!(erased, [[0; 512]; 2]);
+    assert_ne!(card.block(&mut b.mcu.sim, 12), [0; 512]);
 }
 
 /// NSS goes high between the bytes with NSSP, and before each byte in TI mode.

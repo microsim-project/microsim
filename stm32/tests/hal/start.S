@@ -110,7 +110,9 @@
     others 8
     handler TIM16_IRQHandler                @ 70
     handler TIM17_IRQHandler
-    others 54
+    others 6
+    handler SDMMC1_IRQHandler               @ 78
+    others 47
 #endif
 
     .text
