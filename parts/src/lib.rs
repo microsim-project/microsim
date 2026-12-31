@@ -28,6 +28,7 @@
 //! |             | [`memory::sd_card`]: SD cards, on the SD bus or on SPI                  |
 //! | [`io`]      | [`io::mcp23017`], [`io::mcp23s17`], [`io::pcf8574`]: I/O expanders.     |
 //! |             | [`io::pca9685`]: I²C PWM. [`io::um245r`]: USB parallel FIFO             |
+//! |             | [`io::fm6047`]: constant-current LED driver                             |
 //! | [`passive`] | [`passive::resistor`], [`passive::capacitor`], [`passive::crystal`]     |
 //! | [`rtc`]     | [`rtc::ds3231`]: I²C real-time clock                                    |
 //! | [`sensor`]  | [`sensor::ds18b20`]: 1-Wire thermometer                                 |
@@ -75,6 +76,8 @@ pub mod testing;
 
 /// The description of every part that has one, in the enabled groups.
 pub static DESCRIBED: &[&description::Description] = &[
+    #[cfg(feature = "io")]
+    &io::fm6047::FM6047,
     #[cfg(feature = "io")]
     &io::mcp23017::MCP23017,
     #[cfg(feature = "io")]

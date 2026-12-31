@@ -27,6 +27,9 @@ What changes for users of `microsim-parts`.
 - New: an SD card, SDSC, SDHC or SDXC, in SD and in SPI mode, with the default
   and the high speed, write protection and the lock with its password. CMD56, the
   security commands and UHS have no model.
+- New: the FM6047, a driver of 16 LEDs with a constant current each. Its soft
+  reset, the detection of open LEDs and its configuration, but for one value,
+  have no model.
 - Needs Rust 1.95 or later. It was 1.91.
 
 ## 0.2.0

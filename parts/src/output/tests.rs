@@ -111,6 +111,8 @@ fn each_logic_chip_is_at_worst_as_weak_as_its_datasheet_allows() {
 ///   INT 0.4 V at 1.6 mA.
 /// - PCA9685, revision 4 table 14: LEDn 0.5 V at 12 mA, and 1.6 V, 2.3 V and
 ///   4.0 V at 10 mA. SDA 0.4 V at 20 mA, and at 30 mA with 5 V.
+/// - FM6047, S&CIC1879 version 1.0: OUTn 0.25 V at 20 mA from page 1 and 45 mA
+///   from page 6, SDO 0.4 V from the rails at 1 mA from page 8.
 /// - UM245R, FT_000052 version 2.15 tables 5.3 and 5.4.
 /// - DS3231, 19-5170 revision 10: 0.4 V at 3 mA, and RST at 1 mA.
 /// - DS18B20, 19-7487 revision 6: 0.4 V at 4 mA.
@@ -150,6 +152,7 @@ fn each_other_part_is_at_worst_as_weak_as_its_datasheet_allows() {
         (&["PCA9685PW"], 2.5, &[[42.0, 70.0, 25.0], [20.0, NONE, ANY]]),
         (&["PCA9685PW"], 3.3, &[[42.0, 70.0, 25.0], [20.0, NONE, ANY]]),
         (&["PCA9685PW"], 5.0, &[[42.0, 50.0, 25.0], [13.0, NONE, ANY]]),
+        (&["FM6047"], 5.0, &[[13.0, NONE, 45.0], [400.0, 400.0, ANY]]),
         (&["UM245R"], 3.3, &[[250.0, 1100.0, 24.0]]),
         (&["UM245R"], 5.0, &[[300.0, 900.0, 24.0]]),
         (&["DS3231S#"], 3.3, &[[133.0, NONE, ANY], [400.0, NONE, ANY]]),
