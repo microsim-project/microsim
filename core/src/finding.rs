@@ -27,6 +27,10 @@ pub enum FindingKind {
     /// nobody knows, or shorted. On hardware it reads as 0 or 1, and the
     /// simulation cannot tell which.
     UnknownInput,
+    /// Firmware read a pin whose digital input is off, which reads the same
+    /// whatever the pin carries. On hardware it does so too, so this is most
+    /// likely a missing line of the pin's configuration.
+    InputDisabled,
     /// An input changed too soon before the clock edge that samples it, or
     /// before another input that depends on it: less than the set-up time
     /// its datasheet asks for. On hardware the part may take either level.
@@ -152,6 +156,7 @@ impl fmt::Display for FindingKind {
             FindingKind::IllegalInstruction => "ran an illegal instruction",
             FindingKind::StackOutsideRam => "used a stack outside RAM",
             FindingKind::Busy => "was given new work before it had finished the last",
+            FindingKind::InputDisabled => "read an input that is off",
             FindingKind::UnwrittenMemory => "read RAM that was never written",
             FindingKind::ClockStep => "changed its frequency by more at once than is allowed",
             FindingKind::UndefinedRegister => "read register bits that hold no defined value",

@@ -32,6 +32,8 @@ What changes for users of `microsim-core`.
 - `Nets::input_add_switched` registers an input with several sets of thresholds,
   which `Nets::input_switch` and `BusCx::input_switch` switch between. Breaking:
   `Effect` has the new variant `SwitchInput` for it.
+- `FindingKind` has the new variant `InputDisabled`, for a read of a pin whose
+  digital input is off.
 
 ## 0.2.0
 
