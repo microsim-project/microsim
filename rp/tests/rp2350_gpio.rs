@@ -45,6 +45,7 @@ const AFTER_RESET: u32 = 0x116;
 const IN_USE: u32 = 0x56;
 
 /// Functions of a pin (table 677).
+const FUNC_PWM: u32 = 4;
 const FUNC_SIO: u32 = 5;
 const NULL: u32 = 31;
 
@@ -334,7 +335,7 @@ fn a_setting_of_a_pad_without_a_model_stops_the_run() {
 #[test]
 fn a_function_without_a_model_stops_the_run() {
     for (bank, address, what, modelled) in [
-        ("IO_BANK0", ctrl(0), "a function of a pin other than the SIO", FUNC_SIO),
+        ("IO_BANK0", ctrl(0), "a function of a pin other than the SIO and PWM", FUNC_PWM),
         ("IO_QSPI", IO_QSPI + 0x14, "a function of a pin other than XIP and the SIO", 0),
     ] {
         for function in (0..32).filter(|function| ![FUNC_SIO, NULL, modelled].contains(function)) {

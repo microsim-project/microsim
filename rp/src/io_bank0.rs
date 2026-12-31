@@ -1,6 +1,6 @@
 //! IO_BANK0, the user bank's pins: the registers of the RP2040's (datasheet
 //! section 2.19.6.1) and of the RP2350's (section 9.11.1 of its datasheet), and
-//! what passes between the RP2040's pins and its peripherals.
+//! what passes between the pins and the peripherals.
 //!
 //! The registers are in [`crate::io_bank`].
 //!
@@ -28,7 +28,7 @@ use crate::pad::{GPIOS, IO_RESET, Pad};
 use crate::{Shared, pwm};
 
 /// What reads the PWM's B inputs, for the findings of the pins.
-const B_INPUTS: [&str; 8] = [
+const B_INPUTS: [&str; pwm::RP2350_SLICES] = [
     "PWM0's B input",
     "PWM1's B input",
     "PWM2's B input",
@@ -37,6 +37,10 @@ const B_INPUTS: [&str; 8] = [
     "PWM5's B input",
     "PWM6's B input",
     "PWM7's B input",
+    "PWM8's B input",
+    "PWM9's B input",
+    "PWM10's B input",
+    "PWM11's B input",
 ];
 
 const NAMES: [&str; GPIOS.len()] = [
@@ -89,6 +93,18 @@ const NAMES: [&str; GPIOS.len()] = [
     "GPIO46_CTRL",
     "GPIO47_CTRL",
 ];
+
+/// The nets inside the chip between the pins and the peripherals, but for the
+/// outputs that each pad has of its own.
+#[derive(Clone)]
+pub(crate) struct Wires {
+    /// The UARTs' transmit data.
+    pub tx: Vec<NetId>,
+    /// What drives their receive data.
+    pub rx: Vec<DriverId>,
+    /// What drives the PWM's B inputs.
+    pub b: Vec<DriverId>,
+}
 
 /// What sees the pins, for the findings of their interrupts.
 const BY: &str = "IO_BANK0's interrupts";
@@ -247,24 +263,25 @@ const fn interrupts(
 }
 
 impl IoBank {
-    /// Have the pins, the UARTs' receive data, which `rx` drive, and the
-    /// PWM's B inputs, which `b` drive, as the function selects say, and
-    /// the interrupts as the pins are. Returns the nets to follow: the pins
-    /// that are receive data or B inputs or have an interrupt enabled, and
-    /// the PIO blocks', the PWM's, the SPIs' and the I2Cs' outputs that pins
-    /// have. The second list has the clock outputs that pins have, and the pins
-    /// that are B inputs, whose edges are not to be followed one by one if they
-    /// carry a clock.
+    /// Have the pins, the UARTs' receive data and the PWM's B inputs, which
+    /// `wires` drive, as the function selects say, and the interrupts as the
+    /// pins are. Returns the nets to follow: the pins that are receive data or
+    /// B inputs or have an interrupt enabled, and the PIO blocks', the PWM's,
+    /// the SPIs' and the I2Cs' outputs that pins have. The second list has the
+    /// clock outputs that pins have, and the pins that are B inputs, whose
+    /// edges are not to be followed one by one if they carry a clock.
     ///
     /// Only the pins that need it are looked at, as this runs at every change
     /// of a peripheral's output. The others are driven as they are to be:
     /// whatever changes a pad's registers or the SIO's levels settles the pad.
-    fn route(&mut self, rx: [DriverId; 2], b: [DriverId; 8], cx: &mut BusCx) -> [Vec<NetId>; 2] {
+    fn route(&mut self, wires: &Wires, cx: &mut BusCx) -> [Vec<NetId>; 2] {
         let enabled = self.refresh(cx);
         let pads = cx.shared::<Shared>().bank0.iter().enumerate();
         let mut pins =
             pads.fold(enabled, |pins, (pin, pad)| pins | u64::from(pad.has_inner_signal()) << pin);
-        let (mut levels, mut b_drives) = ([None; 2], [Drive::HighZ; 8]);
+        let (mut levels, mut b_drives) = ([None; 2], [Drive::HighZ; B_INPUTS.len()]);
+        // The first pin that is each B input.
+        let mut b_pins = [None; B_INPUTS.len()];
         let (mut inputs, mut clocks) = (Vec::new(), Vec::new());
         while pins != 0 {
             let pin = pins.trailing_zeros() as usize;
@@ -288,7 +305,7 @@ impl IoBank {
                 b_drives[slice] = match (b_drives[slice], drive) {
                     // The OR of two clocks is none, so its edges are followed.
                     (Drive::Clock(_), Drive::Clock(_)) => {
-                        let other = cx.shared::<Shared>().bank0[pin - pwm::CHANNELS];
+                        let other = cx.shared::<Shared>().bank0[b_pins[slice].unwrap_or(pin)];
                         inputs.extend([other.net, pad.net]);
                         let mut high = |pad: Pad| pad.input(B_INPUTS[slice], cx) == Ok(true);
                         driven(high(other) | high(pad))
@@ -297,6 +314,7 @@ impl IoBank {
                     (clock @ Drive::Clock(_), Drive::Low) => clock,
                     (_, drive) => drive,
                 };
+                b_pins[slice].get_or_insert(pin);
             }
             if enabled >> pin & 1 != 0 {
                 inputs.push(pad.net);
@@ -312,7 +330,8 @@ impl IoBank {
             levels[uart] = Some(levels[uart].unwrap_or(false) | level);
         }
         let rx_drives = levels.map(|level| level.map_or(Drive::HighZ, driven));
-        for (driver, drive) in rx.into_iter().zip(rx_drives).chain(b.into_iter().zip(b_drives)) {
+        let (rx, b) = (wires.rx.iter().zip(rx_drives), wires.b.iter().zip(b_drives));
+        for (&driver, drive) in rx.chain(b) {
             if cx.nets.drive_of(driver) != drive {
                 cx.pass_on(driver, drive);
             }
@@ -343,27 +362,21 @@ fn b_input(pad: &Pad, slice: usize, cx: &mut BusCx) -> (Drive, bool) {
 
 /// Pass the signals between the pins, the UARTs, the PIO blocks and the
 /// PWM, and raise the pins' interrupts. Again whenever a register is
-/// written, a UART's output, one of the nets `tx`, changes, a PIO block's
-/// or the PWM's output that a pin has does, or a pin that is receive data,
-/// a B input or has an interrupt enabled does. `rx` drive the UARTs'
-/// receive data, and `b` the PWM's B inputs.
+/// written, a pad's input is enabled or disabled, a UART's output changes, a
+/// PIO block's or the PWM's output that a pin has does, or a pin that is
+/// receive data, a B input or has an interrupt enabled does.
 ///
 /// The signals pass with no clock, at the time they change: the bits of a
 /// UART on a `clk_peri` of its own change between the edges of the system
 /// clock.
-pub(crate) async fn follow(
-    cx: Cx<Bus<IoBank>>,
-    tx: [NetId; 2],
-    rx: [DriverId; 2],
-    b: [DriverId; 8],
-) {
+pub(crate) async fn follow(cx: Cx<Bus<IoBank>>, wires: Wires) {
     let mut waits = vec![cx.written()];
-    waits.extend(tx.map(|net| cx.changed(net)));
+    waits.extend(wires.tx.iter().map(|&net| cx.changed(net)));
     // Those for the inputs and the clocks come after these. Which nets those
     // are seldom changes, so their waits are kept until it does.
     let (always, mut followed) = (waits.len(), [Vec::new(), Vec::new()]);
     loop {
-        let nets = cx.access(|bank, bus| bank.block.route(rx, b, bus));
+        let nets = cx.access(|bank, bus| bank.block.route(&wires, bus));
         if nets != followed {
             let [inputs, clocks] = &nets;
             waits.truncate(always);

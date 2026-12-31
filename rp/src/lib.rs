@@ -203,7 +203,7 @@ struct Outputs {
     /// The PIO blocks' output levels and output enables.
     pio: [pio::Outputs; 2],
     /// The PWM's outputs.
-    pwm: pwm::Outputs,
+    pwm: pwm::Outputs<{ pwm::RP2040_SLICES }>,
     /// The SPIs' outputs.
     spi: [spi::Outputs; 2],
     /// The I2Cs' SCL and SDA.

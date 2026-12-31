@@ -385,7 +385,7 @@ struct Context<'a, 'b> {
     /// The outputs of PIO0 and PIO1 to the pads.
     pio: [pio::Outputs; 2],
     /// The PWM's outputs to the pads.
-    pwm: pwm::Outputs,
+    pwm: pwm::Outputs<{ pwm::RP2040_SLICES }>,
     /// The SPIs' outputs to the pads.
     spi: [spi::Outputs; 2],
     /// The I2Cs' SCL and SDA.
@@ -417,6 +417,8 @@ struct Context<'a, 'b> {
     /// The peripherals that RESETS can reset: the bit of each, as a mask, and
     /// its address.
     resettable: Vec<(u32, u32)>,
+    /// The address of IO_BANK0.
+    io_bank0: u32,
 }
 
 /// The registers `B` as they are after reset, on the bus.
@@ -539,15 +541,16 @@ fn i2c_add(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
 /// between its pins and the UARTs, the PWM and the SPIs, and the pins'
 /// interrupts.
 fn io_bank0_add(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
-    let tx = cx.uart.map(|outputs| outputs.txd.0);
-    let rx = cx.uart_rx.map(|net| cx.sim.driver_add(net, INTERNAL));
-    let b = cx.pwm.inputs.map(|net| cx.sim.driver_add(net, INTERNAL));
+    let mut drivers =
+        |nets: &[NetId]| nets.iter().map(|&net| cx.sim.driver_add(net, INTERNAL)).collect();
+    let (rx, b) = (drivers(&cx.uart_rx), drivers(&cx.pwm.inputs));
+    let wires = io_bank0::Wires { tx: cx.uart.map(|outputs| outputs.txd.0).into(), rx, b };
     let [interrupt] = rules.interrupts[..] else {
         panic!("the description of IO_BANK0 has one interrupt")
     };
     let block = IoBank::new(&io_bank0::RP2040, [1 << interrupt, 1 << (CORE_1_LINES + interrupt)]);
     let bank = Bus { block, names: rules.names, reset: rules.reset };
-    let bank = Async::new(bank, move |cx| io_bank0::follow(cx, tx, rx, b)).between_edges();
+    let bank = Async::new(bank, move |cx| io_bank0::follow(cx, wires.clone())).between_edges();
     cx.builder.peripheral(name, range.0, range.1, bank);
 }
 
@@ -559,7 +562,8 @@ fn io_qspi_add(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
 }
 
 fn pads_bank0_add(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
-    let pads = Bus { block: PadsBank0::RP2040, names: rules.names, reset: rules.reset };
+    let pads =
+        Bus { block: PadsBank0::rp2040(cx.io_bank0), names: rules.names, reset: rules.reset };
     cx.builder.peripheral(name, range.0, range.1, pads);
 }
 
@@ -584,10 +588,9 @@ fn pio_add(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
 
 /// Add the PWM, with its interrupt IRQ_WRAP.
 fn pwm_add(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
-    let [interrupt] = rules.interrupts[..] else {
-        panic!("the PWM's description has one interrupt")
-    };
-    let block = Pwm::new(interrupt, cx.pwm);
+    let interrupts =
+        rules.interrupts[..].try_into().expect("the PWM's description has one interrupt");
+    let block = Pwm::<_, 1>::new(interrupts, cx.pwm);
     let pwm = Bus { block, names: rules.names, reset: rules.reset };
     cx.builder.peripheral(name, range.0, range.1, Async::new(pwm, pwm::run));
 }
@@ -673,7 +676,7 @@ fn model(kind: &str) -> Option<Model> {
         "pads_qspi" => model(pads_qspi::RP2040_REGISTERS, pads_qspi_add),
         "pio" => model(pio::REGISTERS, pio_add),
         "pll" => model(pll::REGISTERS, pll_add),
-        "pwm" => model(pwm::REGISTERS, pwm_add),
+        "pwm" => model(pwm::RP2040_REGISTERS, pwm_add),
         "psm" => model(psm::REGISTERS, psm_add),
         "resets" => model(resets::REGISTERS, resets_add),
         "rosc" => model(rosc::RP2040.registers, rosc_add),
@@ -756,9 +759,11 @@ impl Describe for Config {
         let mut builder = Builder::new(&chip.name, config, rosc_hz);
         builder.rom("rom", rom_start, self.rom).memory("sram", sram_start, sram_size, true, 0);
         // The two have the same interrupts but IO_BANK0's (section 2.3.2).
-        let Some(io_bank0) = chip.peripheral("IO_BANK0").and_then(|bank| bank.interrupts.first())
-        else {
-            return error("its description has no interrupt of IO_BANK0");
+        let bank = chip
+            .peripheral("IO_BANK0")
+            .and_then(|bank| Some((bank.interrupts.first()?, bank.base?)));
+        let Some((io_bank0, io_bank0_base)) = bank else {
+            return error("its description has no address and interrupt of IO_BANK0");
         };
         builder.second_core(SecondCore {
             own: 1 << io_bank0.number,
@@ -816,6 +821,7 @@ impl Describe for Config {
             adc: (adc_supply, adc_dreq, self.temperature),
             on_clk_adc: None,
             resettable,
+            io_bank0: io_bank0_base,
         };
         for peripheral in &chip.peripherals {
             let Some(base) = peripheral.base else {

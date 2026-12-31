@@ -29,9 +29,10 @@
 //! can clock `clk_ref`, at the frequency that the parameter `fLPOSC` gives.
 //!
 //! The GPIOs of the part's package, [`GPIOS`], and the pins of the QSPI bank,
-//! [`QSPI`], with the SIO as their function: the function select, the overrides
-//! of the output and the interrupts of IO_BANK0 and IO_QSPI, the pads with
-//! their isolation latches, and the SIO's registers for the pins. Every pad is
+//! [`QSPI`], with the SIO as their function, or for a GPIO the PWM: the
+//! function select, the overrides of the output and the interrupts of IO_BANK0
+//! and IO_QSPI, the pads with their isolation latches, and the SIO's registers
+//! for the pins. Every pad is
 //! isolated after reset, with the input of a GPIO's disabled, so the firmware
 //! sets both first (section 9.3). On revision A2 the inputs of the GPIOs leak
 //! (erratum RP2350-E9): a pin that only its pad's pull-down is to bring back to
@@ -46,7 +47,8 @@
 //! and RESETS on.
 //!
 //! The timers TIMER0 and TIMER1, each on its own tick generator or on
-//! `clk_sys`.
+//! `clk_sys`. The PWM with its twelve slices, on the pins that have it as their
+//! function, and both of its interrupts.
 //!
 //! The random number generator TRNG with raw samples, which follow from the
 //! simulation's seed, and the SHA-256 accelerator.
@@ -130,6 +132,7 @@ use crate::pads_qspi::{self, PadsQspi};
 use crate::pll::{self, Pll};
 use crate::powman::{self, Powman};
 use crate::psm::{self, Psm};
+use crate::pwm::{self, Pwm};
 use crate::qmi::ctrl::XipCtrl;
 use crate::qmi::window::External;
 use crate::qmi::{self, Qmi};
@@ -409,7 +412,7 @@ impl Config {
         builder.memory("sram", *sram.start(), size(&sram), true, 0);
 
         // The addresses that something has, to find those that nothing has.
-        let xip = pad::QSPI.map(|name| sim.net_add(name.replace("QSPI", "XIP")));
+        let outputs = Outputs::new(sim);
         let mut claimed = areas_add(chip, &mut builder).map_err(refused)?;
         // The power-on state machine comes first, as a reset asks each in turn,
         // and what the others keep over the watchdog's is in its WDSEL.
@@ -428,7 +431,7 @@ impl Config {
             let last = base + (if peripheral.kind == "sio" { BLOCK } else { APB_SLOT } - 1);
             let (range, oscillators) = ((base, last), [rosc_hz, lposc_hz]);
             let gpios = gpios(chip, part).len();
-            let model = Model { chip, peripheral, range, from_a3, oscillators, gpios, xip };
+            let model = Model { chip, peripheral, range, from_a3, oscillators, gpios, outputs };
             model.add(sim, &mut builder)?;
             claimed.push(base..=last);
         }
@@ -453,7 +456,7 @@ impl Config {
         voltage_select::add(sim, &mut builder);
         // Erratum RP2350-E9 is fixed from revision A3 on.
         let [on_qspi, on_bank0] =
-            banks_add(sim, &named[CRYSTAL.len() + 1..], xip, &characteristics, !from_a3);
+            banks_add(sim, &named[CRYSTAL.len() + 1..], outputs, &characteristics, !from_a3);
         shared_add(Shared::new(common, on_qspi, on_bank0), &mut builder);
         builder.starts_as_built();
         Ok(builder)
@@ -505,6 +508,7 @@ fn registers(kind: &str) -> Option<&'static [Modelled]> {
         "pll" => pll::REGISTERS,
         "powman" => powman::REGISTERS,
         "psm" => psm::REGISTERS,
+        "pwm" => pwm::RP2350_REGISTERS,
         "qmi" => qmi::REGISTERS,
         "resets" => resets::REGISTERS,
         "rosc" => rosc::RP2350.registers,
@@ -541,8 +545,23 @@ struct Model<'a> {
     oscillators: [u64; 2],
     /// How many pins of the user bank its package has.
     gpios: usize,
-    /// The QMI's outputs for the QSPI bank's pads, in the order of [`QSPI`].
+    outputs: Outputs,
+}
+
+/// The outputs of peripherals that the pads follow, nets inside the chip.
+#[derive(Clone, Copy)]
+struct Outputs {
+    /// The QMI's for the QSPI bank's pads, in the order of [`QSPI`].
     xip: [NetId; 6],
+    /// The PWM's.
+    pwm: pwm::Outputs<{ pwm::RP2350_SLICES }>,
+}
+
+impl Outputs {
+    fn new(sim: &mut sim::Builder) -> Outputs {
+        let xip = pad::QSPI.map(|name| sim.net_add(name.replace("QSPI", "XIP")));
+        Outputs { xip, pwm: pwm::Outputs::new(sim) }
+    }
 }
 
 impl Model<'_> {
@@ -566,8 +585,7 @@ impl Model<'_> {
                 let wires = clocks::outputs::wires(sim);
                 self.on_bus(names, Clocks::new(&clocks::variant::RP2350, wires), builder);
             }
-            "io_bank0" => self.io_bank(names, &io_bank0::RP2350, builder),
-            "io_qspi" => self.io_bank(names, &io_qspi::RP2350, builder),
+            "io_bank0" | "io_qspi" | "pads_bank0" | "pads_qspi" => self.pins(names, sim, builder),
             "otp" => {
                 let reference = &Sim::component(sim, sim.component()).reference;
                 let (seed, gpios) = (sim.seed(), self.gpios);
@@ -576,15 +594,14 @@ impl Model<'_> {
                 let data = base + otp::DATA;
                 builder.claim(otp, data, data + (otp::DATA_SIZE - 1));
             }
-            "pads_bank0" => self.on_bus(names, PadsBank0::RP2350, builder),
-            "pads_qspi" => {
-                let (bus, xip) = (self.bus(names, PadsQspi), self.xip);
-                let pads = Async::new(bus, move |cx| pads_qspi::follow(cx, xip));
-                builder.peripheral(name, base, last, pads);
-            }
             "pll" => self.on_bus(names, Pll::new(usize::from(name != "PLL_SYS")), builder),
             "powman" => self.on_bus(names, Powman::default(), builder),
             "psm" => self.on_bus(names, Psm::new(&psm::RP2350), builder),
+            "pwm" => {
+                let pwm = Pwm::<_, 2>::new(self.interrupts(), self.outputs.pwm);
+                let pwm = Async::new(self.bus(names, pwm), pwm::run);
+                builder.peripheral(name, base, last, pwm);
+            }
             "qmi" => self.qmi(names, sim, builder)?,
             "resets" => self.on_bus(names, Resets::new(resettable(chip), true), builder),
             "rosc" => {
@@ -617,6 +634,35 @@ impl Model<'_> {
         Ok(())
     }
 
+    /// Add the function select or the pads of a bank of pins.
+    fn pins(&self, names: Names, sim: &mut sim::Builder, builder: &mut Builder) {
+        let (name, (base, last)) = (&self.peripheral.name, self.range);
+        match &self.peripheral.kind[..] {
+            "io_bank0" => {
+                let inputs = self.outputs.pwm.inputs;
+                let b = inputs.map(|net| sim.driver_add(net, INTERNAL)).into();
+                let wires = io_bank0::Wires { tx: Vec::new(), rx: Vec::new(), b };
+                let bank = self.io_bank(names, &io_bank0::RP2350);
+                let bank = Async::new(bank, move |cx| io_bank0::follow(cx, wires.clone()));
+                builder.peripheral(name, base, last, bank.between_edges());
+            }
+            "io_qspi" => {
+                let bank = Async::new(self.io_bank(names, &io_qspi::RP2350), io_bank::watch);
+                builder.peripheral(name, base, last, bank.between_edges());
+            }
+            "pads_bank0" => {
+                let bank = self.chip.peripheral("IO_BANK0").and_then(|bank| bank.base);
+                let bank = bank.expect("the description has an address of IO_BANK0");
+                self.on_bus(names, PadsBank0::rp2350(bank), builder);
+            }
+            _ => {
+                let (bus, xip) = (self.bus(names, PadsQspi), self.outputs.xip);
+                let pads = Async::new(bus, move |cx| pads_qspi::follow(cx, xip));
+                builder.peripheral(name, base, last, pads);
+            }
+        }
+    }
+
     /// The numbers of the peripheral's interrupts, of which its model has `N`.
     fn interrupts<const N: usize>(&self) -> [u32; N] {
         let numbers: Vec<u32> = self.peripheral.interrupts.iter().map(|one| one.number).collect();
@@ -625,14 +671,11 @@ impl Model<'_> {
         })
     }
 
-    /// Add a bank of pins, which has its Secure interrupt before the Non-secure
+    /// A bank of pins, which has its Secure interrupt before the Non-secure
     /// one. Processor 1, which has the same two, has no model.
-    fn io_bank(&self, names: Names, variant: &'static io_bank::Variant, builder: &mut Builder) {
+    fn io_bank(&self, names: Names, variant: &'static io_bank::Variant) -> Bus<IoBank> {
         let secure = self.peripheral.interrupts.first().map_or(0, |secure| 1 << secure.number);
-        let (name, (base, last)) = (&self.peripheral.name, self.range);
-        let block = IoBank::new(variant, [secure, 0]);
-        let bank = Bus { block, names, reset: resets::RP2350.bit(name) };
-        builder.peripheral(name, base, last, Async::new(bank, io_bank::watch).between_edges());
+        self.bus(names, IoBank::new(variant, [secure, 0]))
     }
 
     /// Add the QMI, which the external memory's windows are of too.
@@ -643,7 +686,7 @@ impl Model<'_> {
         builder: &mut Builder,
     ) -> Result<(), BuildError> {
         let (name, (base, last)) = (&self.peripheral.name, self.range);
-        let outputs = self.xip.map(|net| sim.driver_add(net, INTERNAL));
+        let outputs = self.outputs.xip.map(|net| sim.driver_add(net, INTERNAL));
         let external = External::new(self.bus(names, Qmi::default()));
         let external = Async::new(external, move |cx| qmi::run::run(cx, outputs));
         let id = builder.peripheral(name, base, last, external);
@@ -702,13 +745,13 @@ fn wire(
 }
 
 /// Add the pads of `named`, each a pin's name and its net: those of the QSPI
-/// bank, which follow the QMI's outputs `xip`, and those of the user bank,
-/// whose inputs leak if `leaks`. That "doesn't affect the QSPI pads" (section
-/// D.5.1).
+/// bank and those of the user bank, which follow the peripherals' `outputs`.
+/// The inputs of the latter leak if `leaks`. That "doesn't affect the QSPI
+/// pads" (section D.5.1).
 fn banks_add(
     sim: &mut sim::Builder,
     named: &[(&str, NetId)],
-    xip: [NetId; 6],
+    outputs: Outputs,
     characteristics: &pad::Characteristics,
     leaks: bool,
 ) -> [Box<[pad::Pad]>; 2] {
@@ -716,10 +759,13 @@ fn banks_add(
     for &named in named {
         let of_qspi = QSPI.iter().position(|&name| name == named.0);
         let reset = of_qspi.map_or(pad::RP2350.gpio_reset, |pin| pad::RP2350.qspi_reset[pin]);
-        let signal = of_qspi.map_or(pad::Signal::None, |pin| pad::Signal::Xip(xip[pin]));
+        let signal = of_qspi.map_or(pad::Signal::None, |pin| pad::Signal::Xip(outputs.xip[pin]));
         let kind = (&pad::RP2350, reset);
         let mut pad = pad::Pad::new(sim, named, characteristics, kind, signal);
-        pad.leaks = leaks && of_qspi.is_none();
+        if let Some(pin) = GPIOS.iter().position(|&name| name == named.0) {
+            pad.leaks = leaks;
+            pad.pwm = Some(outputs.pwm.of_gpio(pin));
+        }
         if of_qspi.is_some() { &mut on_qspi } else { &mut on_bank0 }.push(pad);
     }
     [on_qspi.into(), on_bank0.into()]

@@ -12,7 +12,7 @@
 //! VOLTAGE_SELECT is in [`crate::voltage_select`]. The pads of the debug port,
 //! SWCLK and SWD, have no model.
 
-use microsim_core::peripheral::{BusCx, Reset};
+use microsim_core::peripheral::{BusCx, Reset, Signal};
 
 use crate::Shared;
 use crate::bus::{Block, Modelled, Refused};
@@ -24,6 +24,9 @@ const GPIO0: u32 = 0x004;
 
 /// How many pins the RP2040's bank has.
 const RP2040_PINS: usize = 30;
+
+/// Tells IO_BANK0 that the input of a pad was enabled or disabled.
+pub(crate) const INPUTS_CHANGED: Signal = Signal { number: 0, data: [0; 2] };
 
 /// The registers of the RP2040's that the model implements. The others are
 /// faults.
@@ -50,13 +53,18 @@ pub(crate) struct PadsBank0 {
     pads: usize,
     /// What each has after reset.
     reset: u32,
+    /// The address of IO_BANK0, which passes the pins on to the peripherals.
+    io_bank0: u32,
 }
 
 impl PadsBank0 {
-    pub(crate) const RP2040: PadsBank0 =
-        PadsBank0 { pads: RP2040_PINS, reset: pad::RP2040.gpio_reset as u32 };
-    pub(crate) const RP2350: PadsBank0 =
-        PadsBank0 { pads: GPIOS.len(), reset: pad::RP2350.gpio_reset as u32 };
+    pub(crate) fn rp2040(io_bank0: u32) -> PadsBank0 {
+        PadsBank0 { pads: RP2040_PINS, reset: pad::RP2040.gpio_reset.into(), io_bank0 }
+    }
+
+    pub(crate) fn rp2350(io_bank0: u32) -> PadsBank0 {
+        PadsBank0 { pads: GPIOS.len(), reset: pad::RP2350.gpio_reset.into(), io_bank0 }
+    }
 
     /// The place of the pad whose register is at `offset`, or `None` if the
     /// package has no pin for it.
@@ -90,9 +98,13 @@ impl Block for PadsBank0 {
             return Err(Refused::Unmodelled("a pin that the chip's package does not have"));
         };
         let mut pad = cx.shared::<Shared>().bank0[index];
+        let enabled = pad.input_enabled();
         pad.control_set(value, cx.nets, cx.time())?;
         cx.shared_mut::<Shared>().bank0[index] = pad;
         pad.settle(cx);
+        if pad.has_inner_signal() && pad.input_enabled() != enabled {
+            cx.peripheral_signal(self.io_bank0, INPUTS_CHANGED);
+        }
         Ok(())
     }
 

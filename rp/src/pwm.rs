@@ -1,10 +1,15 @@
-//! The PWM: RP2040 datasheet section 4.5.
+//! The PWM: RP2040 datasheet section 4.5, and RP2350 datasheet section 12.5,
+//! which has the same slices.
+//!
+//! The RP2040 has eight, and the RP2350 twelve and a second interrupt line with
+//! enables and forces of its own. Without another word, sections and tables are
+//! the RP2040's.
 //!
 //! An async peripheral (see [`microsim_core::peripheral::task`]): the
 //! registers are [`Pwm`], and [`run`] wakes at the edges where an output
-//! changes or a wrap needs to be seen. Each of the 16 outputs, A and B of
-//! the eight slices, is a net inside the chip, which a pin with PWM as its
-//! function follows (table 536).
+//! changes or a wrap needs to be seen. Each output, A and B of each slice, is a
+//! net inside the chip, which a pin with PWM as its function follows (table
+//! 536).
 //!
 //! In the modes where the B pin is an input, the slice does not drive B,
 //! and a net inside the chip carries the input, which IO_BANK0 drives from
@@ -82,10 +87,10 @@ use crate::dreq::Pulse;
 /// Nothing outside the chip loads those nets, so the values do not matter.
 const INTERNAL: Electrical = Electrical::PLACEHOLDER;
 
-/// The slices, each with outputs A and B.
-const SLICES: usize = 8;
-/// The outputs, A and B of each slice in turn.
-pub(crate) const CHANNELS: usize = 2 * SLICES;
+/// The slices, each with outputs A and B, that the RP2040 has, and the RP2350
+/// (section 12.5 of its datasheet).
+pub(crate) const RP2040_SLICES: usize = 8;
+pub(crate) const RP2350_SLICES: usize = 12;
 
 /// The registers of slice 0. Those of the others follow, 0x14 bytes apart
 /// (table 537).
@@ -95,11 +100,13 @@ const CTR: u32 = 0x008;
 const CC: u32 = 0x00C;
 const TOP: u32 = 0x010;
 const SLICE_REGISTERS: u32 = 0x014;
-const EN: u32 = 0x0A0;
-const INTR: u32 = 0x0A4;
-const INTE: u32 = 0x0A8;
-const INTF: u32 = 0x0AC;
-const INTS: u32 = 0x0B0;
+
+/// The registers of the interrupt line 0. Those of the others follow (RP2350
+/// datasheet, table 1184).
+const INTE: u32 = 0x0;
+const INTF: u32 = 0x4;
+const INTS: u32 = 0x8;
+const LINE_REGISTERS: u32 = 0xC;
 
 // CSR (table 538).
 const CSR_EN: u32 = 1 << 0;
@@ -124,13 +131,26 @@ const DIV_BITS: u32 = 0xFFF;
 const DIV_RESET: u32 = 0x010;
 /// TOP resets to 0xffff (table 542).
 const TOP_RESET: u32 = 0xFFFF;
-/// A bit for each slice, in EN and the interrupt registers (tables 543 to
-/// 547).
-const SLICE_BITS: u32 = 0xFF;
+/// Where EN is with `slices` slices: after their registers (table 537, and
+/// table 1184 of the RP2350).
+const fn en(slices: usize) -> u32 {
+    slices as u32 * SLICE_REGISTERS
+}
 
-/// The registers the model implements.
-pub(crate) const REGISTERS: &[Modelled] = &{
-    const NAMES: [[&str; 5]; SLICES] = [
+/// The registers of the RP2040's that the model implements.
+pub(crate) const RP2040_REGISTERS: &[Modelled] =
+    &registers::<{ 5 * RP2040_SLICES + 5 }>(RP2040_SLICES, &["INTE", "INTF", "INTS"]);
+
+/// Those of the RP2350's.
+pub(crate) const RP2350_REGISTERS: &[Modelled] = &registers::<{ 5 * RP2350_SLICES + 8 }>(
+    RP2350_SLICES,
+    &["IRQ0_INTE", "IRQ0_INTF", "IRQ0_INTS", "IRQ1_INTE", "IRQ1_INTF", "IRQ1_INTS"],
+);
+
+/// The registers of `slices` slices, EN, INTR and those of the interrupt lines,
+/// `lines`: `COUNT` in all.
+const fn registers<const COUNT: usize>(slices: usize, lines: &[&'static str]) -> [Modelled; COUNT] {
+    const NAMES: [[&str; 5]; RP2350_SLICES] = [
         ["CH0_CSR", "CH0_DIV", "CH0_CTR", "CH0_CC", "CH0_TOP"],
         ["CH1_CSR", "CH1_DIV", "CH1_CTR", "CH1_CC", "CH1_TOP"],
         ["CH2_CSR", "CH2_DIV", "CH2_CTR", "CH2_CC", "CH2_TOP"],
@@ -139,47 +159,48 @@ pub(crate) const REGISTERS: &[Modelled] = &{
         ["CH5_CSR", "CH5_DIV", "CH5_CTR", "CH5_CC", "CH5_TOP"],
         ["CH6_CSR", "CH6_DIV", "CH6_CTR", "CH6_CC", "CH6_TOP"],
         ["CH7_CSR", "CH7_DIV", "CH7_CTR", "CH7_CC", "CH7_TOP"],
+        ["CH8_CSR", "CH8_DIV", "CH8_CTR", "CH8_CC", "CH8_TOP"],
+        ["CH9_CSR", "CH9_DIV", "CH9_CTR", "CH9_CC", "CH9_TOP"],
+        ["CH10_CSR", "CH10_DIV", "CH10_CTR", "CH10_CC", "CH10_TOP"],
+        ["CH11_CSR", "CH11_DIV", "CH11_CTR", "CH11_CC", "CH11_TOP"],
     ];
     const RESETS: [u32; 5] = [0, DIV_RESET, 0, 0, TOP_RESET];
-    const GLOBAL: [&str; 5] = ["EN", "INTR", "INTE", "INTF", "INTS"];
-    let mut registers = [Modelled { name: "", offset: 0, reset: None }; 5 * SLICES + 5];
+    let mut registers = [Modelled { name: "", offset: 0, reset: None }; COUNT];
     let mut index = 0;
-    while index < 5 * SLICES {
-        let (slice, register) = (index / 5, index % 5);
-        let offset = slice as u32 * SLICE_REGISTERS + 4 * register as u32;
-        let reset = Some(RESETS[register]);
-        registers[index] = Modelled { name: NAMES[slice][register], offset, reset };
-        index += 1;
-    }
-    while index < registers.len() {
-        let register = index - 5 * SLICES;
-        let offset = EN + 4 * register as u32;
-        registers[index] = Modelled { name: GLOBAL[register], offset, reset: Some(0) };
+    while index < COUNT {
+        let (name, reset) = match index.checked_sub(5 * slices) {
+            None => (NAMES[index / 5][index % 5], RESETS[index % 5]),
+            Some(0) => ("EN", 0),
+            Some(1) => ("INTR", 0),
+            Some(line) => (lines[line - 2], 0),
+        };
+        registers[index] = Modelled { name, offset: 4 * index as u32, reset: Some(reset) };
         index += 1;
     }
     registers
-};
+}
 
 /// The signals of the slices to and from the pads, nets inside the chip.
 #[derive(Clone, Copy)]
-pub(crate) struct Outputs {
+pub(crate) struct Outputs<const SLICES: usize> {
     /// A and B of each slice in turn, with the PWM's drivers on them.
-    nets: [(NetId, DriverId); CHANNELS],
+    nets: [[(NetId, DriverId); 2]; SLICES],
     /// The B input of each slice, which IO_BANK0 drives.
     pub inputs: [NetId; SLICES],
-    /// The DREQ of each slice's wraps, DREQ_PWM_WRAP0 to DREQ_PWM_WRAP7.
+    /// The DREQ of each slice's wraps, from DREQ_PWM_WRAP0 on.
     pub wraps: [Pulse; SLICES],
 }
 
-impl Outputs {
+impl<const SLICES: usize> Outputs<SLICES> {
     /// The outputs, low as after reset, the inputs and the DREQs.
-    pub(crate) fn new(sim: &mut sim::Builder) -> Outputs {
-        let nets = std::array::from_fn(|channel| {
-            let name = format!("PWM{}_{}", channel / 2, ["A", "B"][channel % 2]);
-            let net = sim.net_add(&name);
-            let driver = sim.driver_add(net, INTERNAL);
-            sim.drive(driver, Drive::Low);
-            (net, driver)
+    pub(crate) fn new(sim: &mut sim::Builder) -> Self {
+        let nets = std::array::from_fn(|slice| {
+            ["A", "B"].map(|channel| {
+                let net = sim.net_add(format!("PWM{slice}_{channel}"));
+                let driver = sim.driver_add(net, INTERNAL);
+                sim.drive(driver, Drive::Low);
+                (net, driver)
+            })
         });
         let inputs = std::array::from_fn(|slice| sim.net_add(format!("PWM{slice}_B_IN")));
         let wraps = std::array::from_fn(|slice| Pulse::new(sim, &format!("DREQ_PWM_WRAP{slice}")));
@@ -187,17 +208,14 @@ impl Outputs {
     }
 
     /// The net of the output that GPIO `pin` has with PWM as its function.
-    ///
-    /// Table 536: GPIO0 to GPIO15 have A and B of slices 0 to 7 in turn,
-    /// and GPIO16 to GPIO29 again from slice 0.
     pub(crate) fn of_gpio(&self, pin: usize) -> NetId {
-        self.nets[pin % CHANNELS].0
+        self.nets[slice_of_gpio(pin)][pin % 2].0
     }
 
     /// Drive the outputs to `levels`, a bit each, high for 1, and not
     /// those in `released`.
-    pub(crate) fn drive(&self, levels: u16, released: u16, cx: &mut BusCx) {
-        for (channel, &(_, driver)) in self.nets.iter().enumerate() {
+    pub(crate) fn drive(&self, levels: u32, released: u32, cx: &mut BusCx) {
+        for (channel, &(_, driver)) in self.nets.iter().flatten().enumerate() {
             let drive = match (released >> channel & 1, levels >> channel & 1) {
                 (1, _) => Drive::HighZ,
                 (_, 1) => Drive::High,
@@ -210,10 +228,22 @@ impl Outputs {
     }
 }
 
-/// The slice whose B input GPIO `pin` is, with PWM as its function (table
-/// 536): the odd pins.
+/// The slice that GPIO `pin` has with PWM as its function: its A if the pin is
+/// even, and its B if it is odd.
+///
+/// Table 536: GPIO0 to GPIO15 have slices 0 to 7 in turn, and GPIO16 to GPIO29
+/// again from slice 0. RP2350 datasheet, table 1183: GPIO32 to GPIO39 have
+/// slices 8 to 11, and so do GPIO40 to GPIO47.
+fn slice_of_gpio(pin: usize) -> usize {
+    match pin {
+        0..32 => pin % 16 / 2,
+        _ => 8 + pin % 8 / 2,
+    }
+}
+
+/// The slice whose B input GPIO `pin` is, with PWM as its function.
 pub(crate) fn b_input_of_gpio(pin: usize) -> Option<usize> {
-    (pin % 2 == 1).then_some(pin % CHANNELS / 2)
+    (pin % 2 == 1).then(|| slice_of_gpio(pin))
 }
 
 /// A phase adjustment that is due.
@@ -562,45 +592,60 @@ struct Next {
     waves: Vec<NetId>,
 }
 
+/// The PWM with `SLICES` slices and `LINES` interrupt lines.
 #[derive(Clone)]
-pub(crate) struct Pwm {
-    /// The number of its interrupt.
-    interrupt: u32,
-    outputs: Outputs,
+pub(crate) struct Pwm<const SLICES: usize, const LINES: usize> {
+    /// The numbers of its interrupts.
+    lines: [u32; LINES],
+    outputs: Outputs<SLICES>,
     slices: [Slice; SLICES],
     intr: u32,
-    inte: u32,
-    intf: u32,
+    /// The enables and the forces of each line.
+    inte: [u32; LINES],
+    intf: [u32; LINES],
     /// The levels the outputs are driven to, a bit each, and those not
     /// driven.
-    driven: (u16, u16),
+    driven: (u32, u32),
     /// The DREQs driven high, a bit each.
     pulsing: u32,
 }
 
-impl Pwm {
-    pub(crate) fn new(interrupt: u32, outputs: Outputs) -> Pwm {
+impl<const SLICES: usize, const LINES: usize> Pwm<SLICES, LINES> {
+    /// EN and INTR, and the first of the lines' registers.
+    const EN: u32 = en(SLICES);
+    const INTR: u32 = Self::EN + 4;
+    const FIRST_LINE: u32 = Self::EN + 8;
+
+    pub(crate) fn new(lines: [u32; LINES], outputs: Outputs<SLICES>) -> Self {
         Pwm {
-            interrupt,
+            lines,
             outputs,
             slices: [Slice::RESET; SLICES],
             intr: 0,
-            inte: 0,
-            intf: 0,
+            inte: [0; LINES],
+            intf: [0; LINES],
             driven: (0, 0),
             pulsing: 0,
         }
     }
 
+    /// The interrupt line whose register is at `offset`, and which of the
+    /// line's it is.
+    fn line_at(offset: u32) -> Option<(usize, u32)> {
+        let offset = offset.checked_sub(Self::FIRST_LINE)?;
+        let line = (offset / LINE_REGISTERS) as usize;
+        (line < LINES).then_some((line, offset % LINE_REGISTERS))
+    }
+
     /// The levels of the outputs, a bit each, and the outputs that are not
     /// driven: B of the slices whose B pin is an input.
-    fn levels(&self) -> (u16, u16) {
+    fn levels(&self) -> (u32, u32) {
         let (mut levels, mut released) = (0, 0);
         for (index, slice) in self.slices.iter().enumerate() {
             for channel in 0..2 {
-                levels |= u16::from(slice.level(channel)) << (2 * index + channel);
+                levels |= u32::from(slice.level(channel)) << (2 * index + channel);
             }
-            released |= u16::from(slice.b_is_input()) << (2 * index + 1);
+            released |= u32::from(slice.b_is_input()) << (2 * index + 1);
         }
         (levels & !released, released)
     }
@@ -708,8 +753,9 @@ impl Pwm {
     /// at the next edge.
     fn next(&self, cx: &BusCx) -> Next {
         let slices = self.slices.iter().enumerate();
+        let enabled = self.inte.iter().fold(0, |all, inte| all | inte);
         let wrap = |index: usize| {
-            (self.inte & !self.intr) & 1 << index != 0 || self.outputs.wraps[index].served(cx.nets)
+            (enabled & !self.intr) & 1 << index != 0 || self.outputs.wraps[index].served(cx.nets)
         };
         let next = slices.clone().filter_map(|(index, slice)| slice.next(wrap(index), cx.clock));
         let pulse_ends = (self.pulsing != 0).then_some(cx.cycle + 1);
@@ -810,13 +856,29 @@ impl Pwm {
         }
         Ok(())
     }
+
+    /// A write of `value` to EN.
+    ///
+    /// "For each channel, there is only one physical EN register bit, which can
+    /// be accessed through here or CHx_CSR" (table 537).
+    fn en_write(&mut self, value: u32, cx: &BusCx) -> Result<(), Refused> {
+        let starts = |(index, slice): (usize, &Slice)| value >> index & 1 != 0 && !slice.enabled();
+        let mut started = self.slices.iter().enumerate().filter(|&slice| starts(slice));
+        if started.any(|(_, slice)| slice.ctr > slice.latched_top) {
+            return Err(Refused::Unmodelled("a counter above TOP while the slice runs"));
+        }
+        for index in 0..SLICES {
+            self.set_enabled(index, value >> index & 1 != 0, cx)?;
+        }
+        Ok(())
+    }
 }
 
 /// Count, drive the outputs and the DREQs and raise the wrap interrupt.
 /// Again at the next edge where something changes, when a register is
 /// written, or when a B input that a slice counts or the DMA's use of a
 /// DREQ changes. A B input that nothing drives stops the run.
-pub(crate) async fn run(cx: Cx<Bus<Pwm>>) {
+pub(crate) async fn run<const SLICES: usize, const LINES: usize>(cx: Cx<Bus<Pwm<SLICES, LINES>>>) {
     loop {
         let next = cx.access(|pwm, bus| {
             if pwm.in_reset(bus) {
@@ -844,10 +906,10 @@ pub(crate) async fn run(cx: Cx<Bus<Pwm>>) {
     }
 }
 
-impl Block for Pwm {
+impl<const SLICES: usize, const LINES: usize> Block for Pwm<SLICES, LINES> {
     fn read(&mut self, offset: u32, cx: &mut BusCx) -> Result<u32, Refused> {
         self.catch_up(cx)?;
-        if offset < EN {
+        if offset < Self::EN {
             let slice = &self.slices[(offset / SLICE_REGISTERS) as usize];
             return match offset % SLICE_REGISTERS {
                 CSR => Ok(slice.csr | slice.adjust),
@@ -857,48 +919,44 @@ impl Block for Pwm {
                 _ => Ok(slice.top),
             };
         }
-        match offset {
-            EN => Ok(self.slices.iter().rev().fold(0, |en, slice| en << 1 | slice.csr & CSR_EN)),
-            INTR => Ok(self.intr),
-            INTE => Ok(self.inte),
-            INTF => Ok(self.intf),
-            // "Interrupt status after masking & forcing" (table 547).
-            INTS => Ok(self.intr & self.inte | self.intf),
+        if let Some((line, register)) = Self::line_at(offset) {
+            return Ok(match register {
+                INTE => self.inte[line],
+                INTF => self.intf[line],
+                // "Interrupt status after masking & forcing" (table 547).
+                INTS => self.intr & self.inte[line] | self.intf[line],
+                _ => return Err(Refused::NoModel),
+            });
+        }
+        match offset - Self::EN {
+            0 => Ok(self.slices.iter().rev().fold(0, |en, slice| en << 1 | slice.csr & CSR_EN)),
+            4 => Ok(self.intr),
             _ => Err(Refused::NoModel),
         }
     }
 
     fn write(&mut self, offset: u32, value: u32, cx: &mut BusCx) -> Result<(), Refused> {
         self.catch_up(cx)?;
-        if offset < EN {
+        if offset < Self::EN {
             let index = (offset / SLICE_REGISTERS) as usize;
             self.slice_write(index, offset % SLICE_REGISTERS, value, cx)?;
-        } else {
-            match offset {
-                // "For each channel, there is only one physical EN register
-                // bit, which can be accessed through here or CHx_CSR" (table
-                // 537).
-                EN => {
-                    let starts = |(index, slice): (usize, &Slice)| {
-                        value >> index & 1 != 0 && !slice.enabled()
-                    };
-                    let mut started = self.slices.iter().enumerate().filter(|&s| starts(s));
-                    if started.any(|(_, slice)| slice.ctr > slice.latched_top) {
-                        let what = "a counter above TOP while the slice runs";
-                        return Err(Refused::Unmodelled(what));
-                    }
-                    for index in 0..SLICES {
-                        self.set_enabled(index, value >> index & 1 != 0, cx)?;
-                    }
-                }
-                // Write 1 to clear (table 544).
-                INTR => self.intr &= !value,
-                INTE => self.inte = value & SLICE_BITS,
-                INTF => self.intf = value & SLICE_BITS,
+        } else if let Some((line, register)) = Self::line_at(offset) {
+            // A bit for each slice (tables 545 and 546).
+            let slices = value & ((1 << SLICES) - 1);
+            match register {
+                INTE => self.inte[line] = slices,
+                INTF => self.intf[line] = slices,
                 // Read-only in table 547, which does not say what a write does.
                 INTS => return Err(Refused::Unmodelled("a write to the read-only INTS")),
                 _ => return Err(Refused::NoModel),
             }
+        } else if offset == Self::EN {
+            self.en_write(value, cx)?;
+        } else if offset == Self::INTR {
+            // Write 1 to clear (table 544).
+            self.intr &= !value;
+        } else {
+            return Err(Refused::NoModel);
         }
         self.publish(cx);
         Ok(())
@@ -907,23 +965,22 @@ impl Block for Pwm {
     /// The outputs are driven low by RESETS when it puts the PWM into reset.
     fn clears(&self, offset: u32) -> u32 {
         match offset {
-            INTR => !0,
+            _ if offset == Self::INTR => !0,
             _ => 0,
         }
     }
 
     fn reset(&mut self) {
-        *self = Pwm::new(self.interrupt, self.outputs);
+        *self = Pwm::new(self.lines, self.outputs);
     }
 
     /// A wrap at one edge requests the interrupt from the next, as the
     /// timer's alarms do.
     fn interrupts(&self, cycle: u64) -> u64 {
-        let requested = (0..SLICES).any(|index| {
-            let bit = 1 << index;
-            self.intr & self.inte & bit != 0 && self.slices[index].wrapped_at < cycle
-                || self.intf & bit != 0
-        });
-        if requested { 1 << self.interrupt } else { 0 }
+        let wrapped = self.slices.iter().enumerate().filter(|(_, slice)| slice.wrapped_at < cycle);
+        let intr = self.intr & wrapped.fold(0, |all, (index, _)| all | 1 << index);
+        let requests = |line: usize| intr & self.inte[line] | self.intf[line];
+        let requested = (0..LINES).filter(|&line| requests(line) != 0);
+        requested.fold(0, |all, line| all | 1 << self.lines[line])
     }
 }

@@ -22,6 +22,8 @@ mod rp2350_otp;
 #[cfg(feature = "rp2350")]
 mod rp2350_powman;
 #[cfg(feature = "rp2350")]
+mod rp2350_pwm;
+#[cfg(feature = "rp2350")]
 mod rp2350_random;
 #[cfg(feature = "rp2350")]
 mod rp2350_timer;

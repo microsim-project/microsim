@@ -311,6 +311,7 @@ fn only_the_peripherals_with_a_model_are_checked() {
         "PLL_USB",
         "POWMAN",
         "PSM",
+        "PWM",
         "QMI",
         "RESETS",
         "ROSC",

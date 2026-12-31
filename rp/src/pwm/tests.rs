@@ -612,6 +612,47 @@ fn the_b_input_is_the_or_of_its_pins() {
     assert_eq!(read(&mut chip, slice(1, CTR)), 10);
 }
 
+/// A pad gives the B input its pin once its input is enabled, also after the
+/// function was selected, and no longer once RESETS or the firmware disables
+/// it.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f table 346: IE, bit 6 of a pad's control,
+/// is "Input enable". A pad resets with it set.
+#[test]
+fn a_pads_input_can_be_enabled_after_the_function() {
+    let (mut chip, host) = chip_with_host();
+    let pad = 0x4001_C010;
+    write(&mut chip, pad, 0x16);
+    function(&mut chip, 3, FUNCSEL_PWM);
+    write(&mut chip, pad, 0x56);
+    count_b(&mut chip, 1, 1);
+    let at = chip.cycles();
+    pulse(&mut chip, host, at + 10, at + 20);
+    run_to(&mut chip, at + 50);
+    assert_eq!(read(&mut chip, slice(1, CTR)), 10);
+    write(&mut chip, pad, 0x16);
+    let stopped = chip.advance_to(chip.time_of_cycle(chip.cycles() + 2));
+    let what = "a B input that no pin with its input enabled drives";
+    assert_eq!(stopped, Err(unmodelled(what)));
+}
+
+/// A reset of the pads by RESETS enables their inputs again.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f table 346: IE resets to 1.
+#[test]
+fn a_reset_of_the_pads_gives_the_b_input_its_pin() {
+    let (mut chip, host) = chip_with_host();
+    write(&mut chip, 0x4001_C010, 0x16);
+    // PADS_BANK0 is bit 8 (table 203), at the aliases that set and clear.
+    write(&mut chip, RESETS + 0x2000, 1 << 8);
+    write(&mut chip, RESETS + 0x3000, 1 << 8);
+    count_b(&mut chip, 1, 1);
+    let at = chip.cycles();
+    pulse(&mut chip, host, at + 10, at + 20);
+    run_to(&mut chip, at + 50);
+    assert_eq!(read(&mut chip, slice(1, CTR)), 10);
+}
+
 /// A slice that counts a B input that no pin drives is a fault.
 // The datasheet does not say what the slice sees without a pin.
 #[test]

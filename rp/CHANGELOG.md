@@ -72,7 +72,8 @@ What changes for users of `microsim-rp`.
   holds data. The QMI and the XIP cache read a flash on the QSPI bank's pins, as
   data or as code, and exchange bytes with it in direct mode. VOLTAGE_SELECT of
   both banks selects the input thresholds for 1.8 V. TIMER0 and TIMER1 count
-  ticks or the cycles of `clk_sys`, and raise their alarms. With Raspberry Pi's
+  ticks or the cycles of `clk_sys`, and raise their alarms. The PWM has its
+  twelve slices, with both interrupts. With Raspberry Pi's
   boot ROM the chip starts a RISC-V program of the Pico SDK from its flash. One
   for the Cortex-M33 stops the run, and so does BOOTSEL. No other peripheral has
   a model yet, and touching one is a fault that names the register.
@@ -80,6 +81,9 @@ What changes for users of `microsim-rp`.
   interrupt could stay requested, the UART sent the rest of its character, and
   after a short reset the first transfer of a UART, an SPI or an I2C could come
   late or be lost.
+- RP2040: a pin whose pad's input is enabled after PWM was selected as its
+  function reaches the slice's B input. Before, the slice did not see it until
+  IO_BANK0 was written or the pin of another function changed.
 - RP2040: SYSINFO's CHIP_ID reads as 0x20002927, as the Pico SDK expects. It was
   0x20002926, at which a debug build of `rp2040_chip_version` stops.
 - RP2040: `rp2040::Config::revision` builds the chip as revision B0, B1 or B2,

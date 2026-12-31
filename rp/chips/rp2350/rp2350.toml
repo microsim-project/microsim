@@ -216,6 +216,7 @@ kind = "pwm"
 base = 0x400A_8000
 size = 0x1000
 interrupts = { IRQ_WRAP_0 = 8, IRQ_WRAP_1 = 9 }
+checked = true
 
 [peripheral.TIMER0]
 kind = "timer"

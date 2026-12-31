@@ -19,6 +19,7 @@ use microsim_core::peripheral::BusCx;
 use microsim_core::sim::Time;
 
 use crate::bus::{Block, Modelled, Refused};
+use crate::pads_bank0::INPUTS_CHANGED;
 use crate::{Shared, voltage_select};
 
 const RESET: u32 = 0x000;
@@ -204,6 +205,10 @@ impl Block for Resets {
                 for &(_, base) in self.bases.iter().filter(|(bit, _)| held & bit != 0) {
                     cx.peripheral_reset(base, true);
                     cx.peripheral_reset(base, false);
+                }
+                if is(held, "PADS_BANK0") {
+                    let io_bank0 = self.bases.iter().find(|&&(bit, _)| is(bit, "IO_BANK0"));
+                    io_bank0.iter().for_each(|io| cx.peripheral_signal(io.1, INPUTS_CHANGED));
                 }
                 // Pads that are now in reset act as after reset.
                 Shared::settle(cx);

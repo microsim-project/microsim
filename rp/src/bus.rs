@@ -7,7 +7,7 @@ use microsim_core::chip::oscillator::Unrecognised;
 #[cfg(all(test, feature = "rp2040"))]
 use microsim_core::chip::{Wiring, oscillator::Pins};
 use microsim_core::peripheral::task::Registers;
-use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
+use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Signal, Size};
 use microsim_core::{ComponentId, PeripheralFault};
 use microsim_desc::Peripheral as Described;
 
@@ -452,6 +452,12 @@ impl<B: Block> Registers for Bus<B> {
         Self: Clone,
     {
         self.clone_from(initial);
+        Ok(())
+    }
+
+    /// Only IO_BANK0 gets one, and has nothing to do but look at the pins
+    /// again, as after a write: see [`crate::pads_bank0::INPUTS_CHANGED`].
+    fn signal(&mut self, _: Signal, _: &mut BusCx) -> Result<(), PeripheralFault> {
         Ok(())
     }
 }

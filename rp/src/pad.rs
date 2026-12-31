@@ -135,6 +135,8 @@ pub(crate) struct Variant {
     qspi_interrupts: bool,
     /// What a function of theirs other than XIP and the SIO is.
     qspi_function: &'static str,
+    /// What a function without a model of one of the user bank's is.
+    gpio_function: &'static str,
     pub gpio_reset: u16,
 }
 
@@ -149,6 +151,8 @@ pub(crate) static RP2040: Variant = Variant {
     qspi_reset: [0x56, 0x5A, 0x52, 0x52, 0x52, 0x52],
     qspi_interrupts: false,
     qspi_function: "a function that the pin does not have",
+    gpio_function: "a function of a pin other than the SIO, an SPI, a UART, an I2C, PWM, PIO and a \
+                    clock",
     // Table 346: input enabled, 4 mA drive, pulled down, with the Schmitt
     // trigger.
     gpio_reset: 0x56,
@@ -168,6 +172,7 @@ pub(crate) static RP2350: Variant = Variant {
     qspi_interrupts: true,
     // Table 679 has a UART and an I2C for some.
     qspi_function: "a function of a pin other than XIP and the SIO",
+    gpio_function: "a function of a pin other than the SIO and PWM",
     // Table 885: isolated, input disabled, 4 mA, pulled down, Schmitt trigger.
     gpio_reset: 0x116,
 };
@@ -472,12 +477,12 @@ impl Pad {
     pub fn io_check(&self, io: u32) -> Result<(), Refused> {
         match (io & FUNCSEL, self.signal) {
             (FUNCSEL_SIO | FUNCSEL_NULL, _)
-            | (
-                FUNCSEL_SPI | FUNCSEL_I2C | FUNCSEL_PWM | FUNCSEL_PIO0 | FUNCSEL_PIO1,
-                Signal::UartTx(_) | Signal::UartRx(_) | Signal::UartFlow,
-            )
             | (FUNCSEL_XIP, Signal::Xip(_))
             | (FUNCSEL_UART, Signal::UartTx(_) | Signal::UartRx(_)) => {}
+            (FUNCSEL_SPI, _) if self.spi.is_some() => {}
+            (FUNCSEL_I2C, _) if self.i2c.is_some() => {}
+            (FUNCSEL_PWM, _) if self.pwm.is_some() => {}
+            (FUNCSEL_PIO0 | FUNCSEL_PIO1, _) if self.pio.is_some() => {}
             (FUNCSEL_CLOCK, _) if self.clock.is_some() => {
                 let inverted = io >> self.variant.outover & 3 == 1;
                 if matches!(self.clock, Some(ClockSignal::Out(..))) && inverted {
@@ -487,18 +492,10 @@ impl Pad {
             (_, Signal::Xip(_)) => {
                 return Err(Refused::Unmodelled(self.variant.qspi_function));
             }
-            (_, Signal::None) => {
-                return Err(Refused::Unmodelled("a function of a pin other than the SIO"));
-            }
-            (FUNCSEL_UART, _) => {
+            (FUNCSEL_UART, Signal::UartFlow) => {
                 return Err(Refused::Unmodelled("a pin for a UART's hardware flow control"));
             }
-            _ => {
-                return Err(Refused::Unmodelled(
-                    "a function of a pin other than the SIO, an SPI, a UART, an I2C, PWM, PIO and \
-                     a clock",
-                ));
-            }
+            _ => return Err(Refused::Unmodelled(self.variant.gpio_function)),
         }
         if io & INOVER != 0 {
             return Err(Refused::Unmodelled("an override of a pin's input"));
