@@ -258,6 +258,11 @@ pub(super) struct Buffers {
     /// EP_ABORT and EP_ABORT_DONE.
     pub abort: u32,
     pub abort_done: u32,
+    /// The chip has erratum RP2040-E2.
+    pub aborts_stick: bool,
+    /// A token to an aborted endpoint has come, by which "the USB device
+    /// controller will reply with NAKs forever on all endpoints".
+    pub stuck: bool,
     /// The endpoint that a transaction is going on with.
     pub busy: Option<Endpoint>,
     /// Host mode's buffer selector is at buffer 1.
@@ -279,6 +284,11 @@ pub(super) struct Buffers {
 }
 
 impl Buffers {
+    /// The state after reset, of a chip that has erratum RP2040-E2 or not.
+    pub fn new(aborts_stick: bool) -> Buffers {
+        Buffers { aborts_stick, ..Buffers::default() }
+    }
+
     /// BUFF_STATUS.
     pub fn status(&self) -> u32 {
         self.completed.iter().fold(0, |status, (endpoint, _)| status | endpoint.bit())
@@ -343,7 +353,8 @@ impl Buffers {
         };
         // "A NAK will be sent for every access to the endpoint until this bit
         // is cleared" (table 418).
-        if self.abort & endpoint.bit() != 0 {
+        if self.stuck || self.abort & endpoint.bit() != 0 {
+            self.stuck |= self.aborts_stick;
             return nak(self);
         }
         let buffers = word(dpsram, endpoint.buffer_control());

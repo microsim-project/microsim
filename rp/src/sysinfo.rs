@@ -1,7 +1,7 @@
 //! The system information block: RP2040 datasheet section 2.20.
 //!
 //! CHIP_ID says which chip, and which revision of it, the firmware runs on.
-//! The model is of a B2 chip, the revision the datasheet's build describes.
+//! The datasheet gives the value of a B2 chip.
 //! RESETS holds SYSINFO in reset from power-up, as it does the other
 //! peripherals, and a read before it is released is a fault.
 //!
@@ -32,13 +32,23 @@ const B2: u32 = 0x2 << 28 | 0x0002 << 12 | 0x927;
 pub(crate) const REGISTERS: &[Modelled] =
     &[Modelled { name: "CHIP_ID", offset: CHIP_ID, reset: Some(B2) }];
 
-#[derive(Default)]
-pub(crate) struct Sysinfo;
+pub(crate) struct Sysinfo {
+    /// REVISION of CHIP_ID.
+    chip_version: u32,
+}
+
+impl Sysinfo {
+    /// The registers of a chip with `chip_version` in REVISION of CHIP_ID: "1
+    /// for B0/B1, 2 for B2" (`rp2040_chip_version` of the Pico SDK 2.3.1).
+    pub(crate) fn new(chip_version: u32) -> Sysinfo {
+        Sysinfo { chip_version }
+    }
+}
 
 impl Block for Sysinfo {
     fn read(&mut self, offset: u32, _: &mut BusCx) -> Result<u32, Refused> {
         match offset {
-            CHIP_ID => Ok(B2),
+            CHIP_ID => Ok(B2 & !(0xF << 28) | self.chip_version << 28),
             PLATFORM => {
                 Err(Refused::Unmodelled("a read of PLATFORM, on which the datasheet disagrees"))
             }
@@ -92,6 +102,20 @@ mod tests {
         let mut chip = crate::tests::chip();
         crate::tests::release(&mut chip, "SYSINFO");
         assert_eq!(chip.read(CHIP_ID, Size::Word), Ok(0x2000_2927));
+    }
+
+    /// CHIP_ID has the same revision on a B0 and a B1 chip.
+    ///
+    /// The Pico SDK 2.3.1, `rp2040_chip_version`: "the RP2040 chip revision
+    /// number (1 for B0/B1, 2 for B2)".
+    #[test]
+    fn chip_id_names_revision_1_on_a_b0_and_a_b1() {
+        for (revision, chip_id) in [("B0", 0x1000_2927), ("B1", 0x1000_2927), ("B2", 0x2000_2927)] {
+            let config = crate::tests::config(&crate::tests::rom()).revision(revision).unwrap();
+            let mut chip = microsim_arm::mcu::Standalone::new(config).unwrap();
+            crate::tests::release(&mut chip, "SYSINFO");
+            assert_eq!(chip.read(CHIP_ID, Size::Word), Ok(chip_id), "{revision}");
+        }
     }
 
     /// A narrow read of CHIP_ID picks its bytes out of the register.

@@ -1,5 +1,7 @@
 //! What the device does on the bus.
 
+use microsim_proto::usb::transaction;
+
 use super::*;
 
 /// Endpoint control (table 416): enabled, with an interrupt per buffer, and a
@@ -510,6 +512,148 @@ fn an_aborted_endpoint_sends_naks() {
     assert_eq!(bench.get(INTR) & 1 << 18, 0);
     bench.set(EP_ABORT, 0);
     assert_eq!(bench.r#in(&mut Pipe::new(0, 1)), Ok(vec![0; 3]));
+}
+
+/// Erratum RP2040-E2, on a B0 and a B1: "the USB device controller will reply
+/// with NAKs forever on all endpoints if a transaction is initiated for any
+/// endpoint with the EP_ABORT bit set". A reset of the controller ends that.
+#[test]
+fn a_token_to_an_aborted_endpoint_of_a_b0_or_b1_has_every_endpoint_send_naks() {
+    for revision in ["B0", "B1"] {
+        let mut bench = Bench::of_revision(revision);
+        bench.chip.sim.allow(FindingKind::Erratum);
+        bench.set_up();
+        let mut bench = bench.attach();
+        bench.put(EP1_IN_CTRL, BULK);
+        bench.arm(EP1_IN, FULL | AVAILABLE | 3);
+        bench.arm(EP0_IN, FULL | AVAILABLE | 3);
+        // An abort alone does no harm.
+        bench.set(EP_ABORT, EP1_IN_BIT);
+        bench.set(EP_ABORT, 0);
+        assert_eq!(bench.r#in(&mut Pipe::new(0, 1)), Ok(vec![0; 3]));
+        bench.arm(EP1_IN, FULL | AVAILABLE | DATA1 | 3);
+        bench.set(EP_ABORT, EP1_IN_BIT);
+        assert_eq!(bench.findings(FindingKind::Erratum), 0);
+        for _ in 0..2 {
+            assert_eq!(bench.r#in(&mut Pipe::new(0, 1)), Err(Failure::Nak));
+            bench.set(EP_ABORT, 0);
+            assert_eq!(bench.r#in(&mut Pipe::new(0, 0)), Err(Failure::Nak));
+        }
+        assert_eq!(bench.findings(FindingKind::Erratum), 1);
+        bench.chip.write(RESET + SET, Size::Word, USBCTRL).unwrap();
+        release(&mut bench.chip, "USBCTRL");
+        bench.set_up();
+        let mut bench = bench.attach();
+        assert_eq!(bench.r#in(&mut Pipe::new(0, 0)), Ok(vec![0; 3]));
+    }
+}
+
+/// Erratum RP2040-E2 has NAKs "on all endpoints", and section 4.1.2.8.1 that
+/// "The device controller MUST always accept a setup packet". Which it is, the
+/// datasheet does not say.
+#[test]
+fn a_setup_to_a_controller_that_sends_naks_has_no_model() {
+    let mut bench = Bench::of_revision("B1");
+    bench.chip.sim.allow(FindingKind::Erratum);
+    bench.set_up();
+    let mut bench = bench.attach();
+    bench.arm(EP0_IN, FULL | AVAILABLE | 3);
+    bench.set(EP_ABORT, 1);
+    assert_eq!(bench.r#in(&mut Pipe::new(0, 0)), Err(Failure::Nak));
+    let setup = async |mut host: Host| host.setup(&mut Pipe::new(0, 0), REQUEST).await;
+    let error = bench.try_run(setup).unwrap_err();
+    assert!(error.contains("RP2040-E2"), "{error}");
+}
+
+/// Have a host reset the device, and then send tokens to another one, a time
+/// `apart`, until `span` has passed. Returns the bench at the end of the reset.
+fn busy(revision: &str, apart: Time, span: Time) -> Bench {
+    let mut bench = Bench::of_revision(revision);
+    bench.chip.sim.allow(FindingKind::Erratum);
+    bench.set_up();
+    let [dp, dm] = bench.pads();
+    let rails = bench.chip.rails;
+    let mut j2 = bench.chip.sim.component_build("J2", None).on(rails);
+    let mut host = transaction::Host::new(&mut j2, Pins { dp, dm }, "a busy host");
+    j2.spawn(async move |cx| {
+        // The device has attached by then.
+        cx.delay(Time::from_ms(1)).await;
+        host.reset().await;
+        let end = cx.now() + span;
+        while cx.now() < end {
+            cx.delay(apart).await;
+            let token = Packet::Token { pid: TokenPid::Out, address: 9, endpoint: 1 };
+            host.bytes_send(&token.to_bytes()).await;
+        }
+    });
+    bench.set(SIE_CTRL + SET, PULLUP_EN);
+    while bench.get(SIE_STATUS) & BUS_RESET == 0 {
+        bench.wait(Time::from_us(10));
+    }
+    // SE0 is LINE_STATE 0.
+    while bench.get(SIE_STATUS) & 0xC == 0 {
+        bench.wait(Time::from_us(1));
+    }
+    bench
+}
+
+/// Erratum RP2040-E5, on a B0 and a B1: "The USB device controller requires 800
+/// μs of idle (J-state) after a bus reset before moving to the CONNECTED
+/// state."
+#[test]
+fn a_b0_or_b1_connects_after_800_us_of_idle_and_a_b2_at_once() {
+    for (revision, after) in [("B0", 800), ("B1", 800), ("B2", 0)] {
+        let mut bench = busy(revision, Time::from_ms(5), Time::from_ms(1));
+        if after > 0 {
+            bench.wait(Time::from_us(after - 10));
+            assert_eq!(bench.get(SIE_STATUS) & CONNECTED, 0, "{revision}");
+            bench.wait(Time::from_us(20));
+        }
+        assert_eq!(bench.get(SIE_STATUS) & CONNECTED, CONNECTED, "{revision}");
+        assert_eq!(bench.findings(FindingKind::Erratum), 0, "{revision}");
+    }
+}
+
+/// Erratum RP2040-E5: on a "very active" bus the device will "never exit RESET
+/// state and not connect". USB 2.0 table 7-14: a host leaves a device alone for
+/// TRSTRCY, 10 ms, after a reset, so that the wait does harm after that.
+#[test]
+fn a_b1_does_not_connect_while_the_bus_is_busy() {
+    let mut bench = busy("B1", Time::from_us(300), Time::from_ms(20));
+    bench.wait(Time::from_ms(9));
+    assert_eq!(bench.findings(FindingKind::Erratum), 0);
+    bench.wait(Time::from_ms(10));
+    assert_eq!(bench.get(SIE_STATUS) & CONNECTED, 0);
+    assert_eq!(bench.findings(FindingKind::Erratum), 1);
+    bench.wait(Time::from_ms(3));
+    assert_eq!(bench.get(SIE_STATUS) & CONNECTED, CONNECTED);
+    assert_eq!(bench.findings(FindingKind::Erratum), 1);
+    // It hears the host from then on.
+    bench.run(async |mut host| host.reset().await);
+    bench.wait(Time::from_ms(10));
+    bench.setup(REQUEST);
+
+    let mut bench = busy("B2", Time::from_us(300), Time::from_ms(20));
+    assert_eq!(bench.get(SIE_STATUS) & CONNECTED, CONNECTED);
+}
+
+/// Another reset of the bus counts while a B1 waits for the bus to idle
+/// (erratum RP2040-E5).
+#[test]
+fn a_reset_while_a_b1_waits_for_idle_is_a_reset() {
+    let mut bench = busy("B1", Time::from_us(300), Time::ZERO);
+    bench.wait(Time::from_us(400));
+    bench.set(SIE_STATUS, BUS_RESET);
+    let mut host = bench.host();
+    let mut part = bench.chip.sim.component_build("the test's script", None);
+    part.spawn(move |_| async move { host.reset().await });
+    bench.wait(Time::from_us(900));
+    assert_eq!(bench.get(SIE_STATUS) & (BUS_RESET | CONNECTED), BUS_RESET);
+    // The reset lasts for 50 ms.
+    bench.wait(Time::from_us(49_500));
+    assert_eq!(bench.get(SIE_STATUS) & (CONNECTED | 0xC), 1 << 2);
+    bench.wait(Time::from_ms(1));
+    assert_eq!(bench.get(SIE_STATUS) & CONNECTED, CONNECTED);
 }
 
 /// Table 418: EP_ABORT_DONE is set "when it is safe to modify the buffer

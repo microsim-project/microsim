@@ -8,6 +8,7 @@ use microsim_core::peripheral::task::Cx;
 use microsim_core::sim::net::Drive;
 use microsim_core::sim::{Time, first};
 use microsim_core::{Finding, PeripheralFault};
+use microsim_proto::Context;
 use microsim_proto::usb::packet::{DataPid, HandshakePid, Packet, PacketError, TokenPid};
 use microsim_proto::usb::{Event, LineState, Role, Transceiver};
 
@@ -24,6 +25,19 @@ pub(super) type Part<'a> = Pin<Box<dyn Future<Output = ()> + Send + 'a>>;
 /// but for no more than 15 ms" (section 7.1.7.7), and the RP2040 datasheet does
 /// not say.
 const WAKE: Time = Time::from_ms(10);
+
+/// How long a B0 or B1 chip has the bus idle after a reset before it is
+/// connected: "The USB device controller requires 800 μs of idle (J-state)
+/// after a bus reset before moving to the CONNECTED state", and until then
+/// "will not receive any packets from the host" (erratum RP2040-E5).
+const IDLE: Time = Time::from_us(800);
+
+/// How long SE0 lasts for a reset: TDETRST, from 2.5 µs (USB 2.0 table 7-14).
+const RESET_DETECT: Time = Time::from_ns(2500);
+
+/// How long a host leaves a device alone after a reset: TRSTRCY, 10 ms (USB 2.0
+/// table 7-14).
+const RECOVERY: Time = Time::from_ms(10);
 
 /// Take part in what happens on the bus, for as long as the device is attached
 /// to it or the controller is its host.
@@ -80,7 +94,7 @@ async fn listen(cx: Cx<Controller>, wires: Wires) {
             continue;
         };
         match event {
-            Event::Reset => {
+            Event::Reset => loop {
                 act(cx, |usb| {
                     usb.awake();
                     usb.status_set(BUS_RESET);
@@ -88,8 +102,12 @@ async fn listen(cx: Cx<Controller>, wires: Wires) {
                 while bus.line_state() == LineState::Se0 {
                     first([cx.changed(wires.pins.dp), cx.changed(wires.pins.dm)]).await;
                 }
-                act(cx, |usb| usb.status_set(CONNECTED));
-            }
+                let waits = cx.regs(|controller| controller.usb.block.chip_version == 1);
+                if !waits || idles(cx, wires, &bus).await {
+                    act(cx, |usb| usb.status_set(CONNECTED));
+                    break;
+                }
+            },
             Event::Suspend => act(cx, Usb::suspend),
             // The transceiver also says so of signalling that it has reported
             // as neither resume nor reset.
@@ -110,6 +128,35 @@ async fn listen(cx: Cx<Controller>, wires: Wires) {
             Event::Packet(Err(error)) => failed(cx, error),
             // Those belong to a transaction with another device.
             Event::Resume | Event::Packet(_) => {}
+        }
+    }
+}
+
+/// Wait after a reset of the bus until it was idle for [`IDLE`], by erratum
+/// RP2040-E5. Returns false if the host resets it again before that.
+async fn idles(cx: Cx<Controller>, wires: Wires, bus: &Bus) -> bool {
+    let (from, mut told) = (Context::now(&cx), false);
+    loop {
+        let state = bus.line_state();
+        let changes = first([cx.changed(wires.pins.dp), cx.changed(wires.pins.dm)]);
+        let changed = match state {
+            LineState::J => Context::within(&cx, IDLE, changes).await.is_some(),
+            LineState::Se0 => Context::within(&cx, RESET_DETECT, changes).await.is_some(),
+            LineState::K | LineState::Se1 => {
+                changes.await;
+                true
+            }
+        };
+        if !changed {
+            return state == LineState::J;
+        }
+        if !told && Context::now(&cx) > from + RECOVERY {
+            told = true;
+            cx.access(|_, bus| {
+                let by = "RP2040-E5, a USB bus without 800 µs of idle after its reset, for which \
+                          the USB device waits,";
+                bus.report(Finding::erratum(bus.time(), by));
+            });
         }
     }
 }
@@ -147,13 +194,28 @@ async fn transact(
             let what = "a SETUP to an endpoint of the USB device other than 0";
             return Err(PeripheralFault::Undefined { what });
         }
+        let sticks = cx.regs(|controller| {
+            let buffers = &controller.usb.block.buffers;
+            buffers.stuck || buffers.aborts_stick && buffers.abort & endpoint.bit() != 0
+        });
+        if sticks {
+            let what = "a SETUP to a USB device that erratum RP2040-E2 has sending NAKs";
+            return Err(PeripheralFault::Unmodelled { what });
+        }
         setup(cx, bus).await;
         return Ok(());
     }
-    let answer = cx.regs(|controller| {
+    let answer = cx.access(|controller, bus| {
         let usb = &mut controller.usb.block;
         usb.buffers.busy = Some(endpoint);
-        usb.buffers.answer(endpoint, usb.sie_ctrl, &controller.dpsram)
+        let stuck = usb.buffers.stuck;
+        let answer = usb.buffers.answer(endpoint, usb.sie_ctrl, &controller.dpsram);
+        if usb.buffers.stuck && !stuck {
+            let by = "RP2040-E2, a token to an aborted endpoint, after which every endpoint of \
+                      the USB device sends NAKs,";
+            bus.report(Finding::erratum(bus.time(), by));
+        }
+        answer
     })?;
     if answer == Answer::Nothing {
         return Ok(());

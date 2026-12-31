@@ -60,6 +60,11 @@ What changes for users of `microsim-rp`.
   late or be lost.
 - RP2040: SYSINFO's CHIP_ID reads as 0x20002927, as the Pico SDK expects. It was
   0x20002926, at which a debug build of `rp2040_chip_version` stops.
+- RP2040: `rp2040::Config::revision` builds the chip as revision B0, B1 or B2,
+  with that one's CHIP_ID and errata. On a B0 and a B1, aborting an endpoint of
+  the USB device can have all of them send NAKs (RP2040-E2), and the device
+  connects only once the bus was idle for 800 µs (RP2040-E5). Without it, the
+  chip is of the revision that its boot ROM is of, where it always was a B2.
 
 ## 0.2.0
 

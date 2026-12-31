@@ -673,11 +673,12 @@ fn an_stm32s_options_are_its_fuses() {
     assert_eq!(why.to_string(), "option NRST_MODE has 2 bits, too few for 0b100");
 }
 
-/// ES0418 rev 6 table 2.
+/// ES0418 rev 6 table 2, and appendix B of the RP2040 datasheet.
 #[test]
 fn a_part_is_of_a_revision_that_its_description_lists() {
     assert!(part("STM32G071RBT").unwrap().revision("Y").is_ok());
     assert!(part("ATtiny85-20PU").unwrap().revision("B").is_ok());
+    assert!(part("RP2040").unwrap().revision("B1").is_ok());
     let error = |name: &str| refused(part(name).unwrap().revision("Q")).to_string();
     assert_eq!(
         error("STM32G071RBT"),

@@ -30,6 +30,17 @@ multiply_cycles = 1
 io_port = [0xD000_0000, 0xDFFF_FFFF]
 reset_hz = 6_500_000
 
+# Section 2.8: "versions 1, 2 and 3 of the bootrom, which correspond to the B0,
+# B1 and B2 silicon revisions, respectively". The numbers are those versions,
+# which table 164 has at address 0x13, as CHIP_ID is the same on B0 and B1.
+#
+# Appendix B: only on B0 and B1 are RP2040-E2, E5 and E6, the last of which is
+# the boot ROM's to mend.
+[revisions]
+B0 = 1
+B1 = 2
+B2 = 3
+
 # Sections 2.6.1 and 2.6.2: "A 16 kB read-only memory (ROM) is at address
 # 0x00000000", and "264 kB of on-chip SRAM" "mapped to system addresses
 # starting at 0x20000000". The flash is not the chip's: it is a part on the

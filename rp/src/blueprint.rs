@@ -83,6 +83,12 @@ impl Blueprint for Rp2040 {
         self.config = self.config.clone().params(param);
     }
 
+    /// Without one, the chip is of the revision that its boot ROM is of.
+    fn revision(&mut self, name: &str) -> Result<(), SetupError> {
+        self.config = self.config.clone().revision(name)?;
+        Ok(())
+    }
+
     /// The boot ROM, whose image the builder gives.
     fn memory(&self, name: &str) -> Result<u32, SetupError> {
         match name {

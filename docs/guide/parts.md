@@ -186,6 +186,9 @@ another that the description lists. The STM32G071's lists B, Y and X. The model
 then has the errata of that revision, and DBG_IDCODE reads as it. The ATtiny85's
 lists B, which has no BODS, and C.
 
+The RP2040's lists B0, B1 and B2. Each has another version of the boot ROM, so
+that without `.revision` the chip is of the one that its boot ROM is of.
+
 ## Finding a part
 
 `microsim::registry` lists every part of the enabled families. A name that is

@@ -71,13 +71,13 @@ pub use microsim_arm::mcu::{Mcu, Standalone};
 use microsim_core::chip::{BuildError, NoSuchPad, SecondCore, SupplyPin, Wiring, oscillator};
 pub use microsim_core::param::Param;
 use microsim_core::param::{Parameter, Params};
-use microsim_core::part::SetupError;
+use microsim_core::part::{Item, SetupError};
 use microsim_core::peripheral::PeripheralId;
 use microsim_core::peripheral::task::Async;
 pub use microsim_core::sim::Stop;
 use microsim_core::sim::net::{Electrical, NetId};
 use microsim_core::sim::{self, Measured};
-use microsim_desc::{Chip, Core, Error, PadDrivers, Thresholds, param_set};
+use microsim_desc::{Chip, Core, Error, PadDrivers, Revision, Thresholds, param_set};
 
 use crate::adc::{self, Adc};
 use crate::bus::{Block, Bus, Modelled, Names, Unmodelled, check};
@@ -233,6 +233,8 @@ pub struct Config {
     rom: Vec<u8>,
     params: Params,
     temperature: Option<Measured<f64>>,
+    /// The silicon revision, if it is not that of the boot ROM.
+    revision: Option<&'static Revision>,
     /// Core 1 stays in reset until the power-on state machine lets it out of
     /// one, for tests with a ROM of their own that is for core 0 only.
     core_1_held: bool,
@@ -252,6 +254,7 @@ impl Config {
             rom: rom.to_vec(),
             params: Params::default(),
             temperature: None,
+            revision: None,
             core_1_held: false,
         }
     }
@@ -265,6 +268,46 @@ impl Config {
     /// The same chip with `rom` as its boot ROM.
     pub(crate) fn with_rom(self, rom: &[u8]) -> Config {
         Config { rom: rom.to_vec(), ..self }
+    }
+
+    /// Build the chip as its silicon revision `name`: `"B0"`, `"B1"` or `"B2"`.
+    /// SYSINFO's CHIP_ID and the errata are then that revision's.
+    ///
+    /// Without it, the chip is of the revision that its boot ROM is of, as each
+    /// has another version of Raspberry Pi's. With a ROM of your own it is a
+    /// B2. Building the chip with another revision's boot ROM fails.
+    pub fn revision(mut self, name: &str) -> Result<Config, SetupError> {
+        let Chip { name: chip, revisions, .. } = self.device;
+        let Some(revision) = revisions.iter().find(|revision| revision.name == name) else {
+            let known = revisions.iter().map(|revision| &revision.name[..]);
+            return Err(SetupError::unknown(chip, Item::Revision, name, known));
+        };
+        self.revision = Some(revision);
+        Ok(self)
+    }
+
+    /// REVISION of the chip's CHIP_ID, "1 for B0/B1, 2 for B2"
+    /// (`rp2040_chip_version` of the Pico SDK 2.3.1), or why the boot ROM is
+    /// not the chip's.
+    fn chip_version(&self) -> Result<u32, String> {
+        let revisions = &self.device.revisions;
+        // Table 164: "'M', 'u', 0x01" at 0x10, and the version at 0x13.
+        let of_rom = match self.rom.get(0x10..0x14) {
+            Some(&[b'M', b'u', 1, version]) => {
+                let of = revisions.iter().find(|revision| revision.number == version.into());
+                Some(of.ok_or(format!("its boot ROM is of version {version}, which no chip has"))?)
+            }
+            _ => None,
+        };
+        if let (Some(rom), Some(chip)) = (of_rom, self.revision)
+            && rom != chip
+        {
+            return Err(format!("its boot ROM is a {}'s, and the chip a {}", rom.name, chip.name));
+        }
+        let Some(revision) = self.revision.or(of_rom).or(revisions.last()) else {
+            return Err("its description lists no silicon revisions".into());
+        };
+        Ok(if revision.name == "B2" { 2 } else { 1 })
     }
 
     /// The temperature of the chip's die in °C, which its temperature sensor
@@ -418,6 +461,8 @@ struct Context<'a, 'b> {
     windows: [(u32, u32); 2],
     /// The voltage regulator's output.
     regulator: chip_reset::Output,
+    /// REVISION of CHIP_ID, by which the errata differ.
+    chip_version: u32,
     /// The peripherals that `clk_peri` clocks.
     on_clk_peri: Vec<PeripheralId>,
     /// The nets of [`USB`].
@@ -448,6 +493,13 @@ fn add<B: Block + Default>(cx: &mut Context, name: &str, range: (u32, u32), rule
 /// Add the clock generators.
 fn clocks_add(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
     let block = Clocks::new(cx.clocks);
+    let block = Bus { block, names: rules.names, reset: rules.reset };
+    cx.builder.peripheral(name, range.0, range.1, block);
+}
+
+/// Add the system information.
+fn sysinfo_add(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
+    let block = Sysinfo::new(cx.chip_version);
     let block = Bus { block, names: rules.names, reset: rules.reset };
     cx.builder.peripheral(name, range.0, range.1, block);
 }
@@ -585,7 +637,7 @@ fn usb_add(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
     let [interrupt] = rules.interrupts[..] else {
         panic!("the USB controller's description has one interrupt")
     };
-    let block = Usb::new(cx.sim, cx.usb, interrupt);
+    let block = Usb::new(cx.sim, cx.usb, interrupt, cx.chip_version);
     let usb = Bus { block, names: rules.names, reset: rules.reset };
     let (start, size) = cx.dpsram;
     let usb = Async::new(Controller::new(usb, start), usb::run);
@@ -656,7 +708,7 @@ fn model(kind: &str) -> Option<Model> {
         "timer" => model(timer::REGISTERS, timer_add),
         "rtc" => model(rtc::REGISTERS, rtc_add),
         "syscfg" => model(syscfg::REGISTERS, add::<Syscfg>),
-        "sysinfo" => model(sysinfo::REGISTERS, add::<Sysinfo>),
+        "sysinfo" => model(sysinfo::REGISTERS, sysinfo_add),
         "usbctrl_regs" => model(usb::REGISTERS, usb_add),
         "tbman" => model(tbman::REGISTERS, add::<Tbman>),
         "vreg_and_chip_reset" => model(chip_reset::REGISTERS, chip_reset_add),
@@ -703,6 +755,7 @@ impl Describe for Config {
                 self.rom.len()
             ));
         }
+        let chip_version = self.chip_version().or_else(error)?;
         let characteristics = characteristics(chip, &self.params, sim).or_else(error)?;
         let config = microsim_arm::Config {
             multiply_cycles: core.multiply_cycles,
@@ -778,6 +831,7 @@ impl Describe for Config {
             regulator,
             usb,
             dpsram,
+            chip_version,
             on_clk_peri: Vec::new(),
             on_clk_usb: None,
             adc: (adc_supply, adc_dreq, self.temperature),
@@ -1307,6 +1361,45 @@ mod tests {
         // XOSC's STARTUP and CTRL, tables 260 and 263.
         chip.write(0x4002_400C, Size::Word, 1).unwrap();
         assert_eq!(chip.write(0x4002_4000, Size::Word, 0xFAB_AA0), Ok(()));
+    }
+
+    /// [`rom`] marked as version `version` of Raspberry Pi's.
+    ///
+    /// RP2040-datasheet build 4c5ccacb2c2f table 164: "'M', 'u', 0x01" at 0x10,
+    /// and the "Bootrom version" at 0x13.
+    fn marked_rom(version: u8) -> Vec<u8> {
+        let mut rom = rom();
+        rom[0x10..0x14].copy_from_slice(&[b'M', b'u', 1, version]);
+        rom
+    }
+
+    /// Table 164: "versions 1, 2 and 3 of the bootrom, which correspond to
+    /// the B0, B1 and B2 silicon revisions, respectively". The Pico SDK 2.3.1
+    /// has REVISION of CHIP_ID as "1 for B0/B1, 2 for B2".
+    #[test]
+    fn a_chip_is_of_the_revision_of_its_boot_rom() {
+        for (version, chip_version) in [(1, 1), (2, 1), (3, 2)] {
+            assert_eq!(config(&marked_rom(version)).chip_version(), Ok(chip_version));
+        }
+        assert_eq!(config(&rom()).chip_version(), Ok(2));
+        assert_eq!(config(&rom()).revision("B1").unwrap().chip_version(), Ok(1));
+    }
+
+    /// The versions of section 2.8, as above.
+    #[test]
+    fn a_boot_rom_of_another_revision_is_refused() {
+        assert!(Standalone::new(config(&marked_rom(2)).revision("B1").unwrap()).is_ok());
+        let error = Standalone::new(config(&marked_rom(3)).revision("B1").unwrap()).err().unwrap();
+        assert!(error.to_string().contains("its boot ROM is a B2's, and the chip a B1"), "{error}");
+        let error = Standalone::new(config(&marked_rom(4))).err().unwrap();
+        assert!(error.to_string().contains("version 4, which no chip has"), "{error}");
+    }
+
+    /// Appendix B has the revisions "RP2040B0, RP2040B1, RP2040B2".
+    #[test]
+    fn a_revision_that_the_description_does_not_list_is_refused() {
+        let error = config(&rom()).revision("B3").err().unwrap();
+        assert_eq!(error.to_string(), "the RP2040 has no revision B3, only B0, B1, B2");
     }
 
     /// Only the registers that have a model are marked as checked against the

@@ -63,10 +63,17 @@
 //! lasts until the reset is released is not known: after one, the register
 //! faults until all of it is written.
 //!
-//! The model is of a B2 chip, which has errata RP2040-E2 and RP2040-E5 fixed.
+//! A B0 or B1 chip has two errata that a B2 has not. A token to an endpoint
+//! whose bit of EP_ABORT is set has every endpoint send NAKs until the
+//! controller is reset (RP2040-E2), which is a finding. After a reset of the
+//! bus the device is not connected, and hears nothing, until the bus was idle
+//! for 800 µs (RP2040-E5). That is a finding if it takes longer than a host has
+//! to leave the device alone. The Pico SDK's workaround for it, which forces
+//! the lines to idle through GPIO15, is a fault.
 //!
 //! Not modelled, and a fault:
 //!
+//! - a SETUP to a device that RP2040-E2 has sending NAKs
 //! - an isochronous transaction that is on the bus as a frame is to start
 //! - PREAMBLE_EN of SIE_CTRL and INTEP_PREAMBLE of ADDR_ENDP1 to ADDR_ENDP15,
 //!   for a low-speed device behind a hub
@@ -408,6 +415,9 @@ pub(crate) struct Usb {
     /// It has met erratum RP2040-E15, and "must be reset".
     hung: bool,
     buffers: Buffers,
+    /// REVISION of CHIP_ID: 1 for a B0 or B1, which have errata RP2040-E2 and
+    /// RP2040-E5, and 2 for a B2.
+    chip_version: u32,
     /// DEV_SOF, DEV_SUSPEND, DEV_CONN_DIS, HOST_SOF and HOST_CONN_DIS of INTR,
     /// which are bits of their own.
     latched: u32,
@@ -421,17 +431,22 @@ pub(crate) struct Usb {
 }
 
 impl Usb {
-    pub(crate) fn new(sim: &mut sim::Builder, [dp, dm]: [NetId; 2], interrupt: u32) -> Usb {
+    pub(crate) fn new(
+        sim: &mut sim::Builder,
+        [dp, dm]: [NetId; 2],
+        interrupt: u32,
+        chip_version: u32,
+    ) -> Usb {
         let pins = Pins { dp, dm };
         let connection = Connection::new(sim, pins, "the RP2040's USB controller");
         let pull_up = sim.driver_add(dp, PULL_UP);
         let pull_downs = [dp, dm].map(|net| sim.driver_add(net, PULL_DOWN));
         let wires = Wires { pins, connection, pull_up, pull_downs };
-        Usb::with(interrupt, wires)
+        Usb::with(interrupt, wires, chip_version)
     }
 
     /// The controller after reset.
-    fn with(interrupt: u32, wires: Wires) -> Usb {
+    fn with(interrupt: u32, wires: Wires, chip_version: u32) -> Usb {
         Usb {
             interrupt,
             wires,
@@ -455,7 +470,8 @@ impl Usb {
             suspended: false,
             wakes: false,
             hung: false,
-            buffers: Buffers::default(),
+            buffers: Buffers::new(chip_version == 1),
+            chip_version,
             latched: 0,
             inte: 0,
             intf: 0,
@@ -948,7 +964,7 @@ impl Block for Usb {
     fn reset(&mut self) {
         *self = Usb {
             written_in_reset: self.written_in_reset,
-            ..Usb::with(self.interrupt, self.wires)
+            ..Usb::with(self.interrupt, self.wires, self.chip_version)
         };
     }
 

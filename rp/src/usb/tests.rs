@@ -61,7 +61,15 @@ impl Bench {
     /// An RP2040 with its USB controller out of reset and clocked, and a host
     /// that has done nothing yet.
     fn new() -> Bench {
-        let mut bench = Bench::unplugged();
+        Bench::plugged(Bench::unplugged())
+    }
+
+    /// The same with an RP2040 of the silicon revision `name`.
+    fn of_revision(name: &str) -> Bench {
+        Bench::plugged(Bench::unplugged_of_revision(name))
+    }
+
+    fn plugged(mut bench: Bench) -> Bench {
         let [dp, dm] = bench.pads();
         let rails = bench.chip.rails;
         let mut j1 = bench.chip.sim.component_build("J1", None).on(rails);
@@ -76,8 +84,13 @@ impl Bench {
 
     /// The same with nothing on the bus.
     fn unplugged() -> Bench {
+        Bench::unplugged_of_revision("B2")
+    }
+
+    fn unplugged_of_revision(name: &str) -> Bench {
         // wfi, and a branch back to it.
-        let mut chip = Standalone::new(config(&rom_with(&[0x30, 0xBF, 0xFD, 0xE7]))).unwrap();
+        let config = config(&rom_with(&[0x30, 0xBF, 0xFD, 0xE7])).revision(name).unwrap();
+        let mut chip = Standalone::new(config).unwrap();
         crystal_add(&mut chip, Crystal::new(Frequency::from_mhz(12)));
         chip.write(0x4002_400C, Size::Word, 1).unwrap();
         chip.write(0x4002_4000, Size::Word, 0xFAB_AA0).unwrap();
@@ -122,13 +135,16 @@ impl Bench {
 
     /// The same with the device attached, and reset by the host.
     fn attached() -> Bench {
-        let mut bench = Bench::ready();
-        bench.set(SIE_CTRL + SET, PULLUP_EN);
-        bench.run(async |mut host| host.reset().await);
+        Bench::ready().attach()
+    }
+
+    fn attach(mut self) -> Bench {
+        self.set(SIE_CTRL + SET, PULLUP_EN);
+        self.run(async |mut host| host.reset().await);
         // The host leaves the device this long to recover.
-        bench.wait(Time::from_ms(10));
-        bench.status_clear();
-        bench
+        self.wait(Time::from_ms(10));
+        self.status_clear();
+        self
     }
 
     fn status_clear(&mut self) {
