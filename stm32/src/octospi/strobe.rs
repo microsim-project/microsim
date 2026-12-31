@@ -19,25 +19,33 @@ pub(super) struct Strobe {
     cursor: Cursor,
     /// DQS has risen, and the second byte of the two is to come.
     is_high: bool,
-    /// The setup and the hold time of the data after an edge of DQS.
+    /// From where and until where after an edge of DQS the data may not change.
     window: [Time; 2],
     taken: VecDeque<u8>,
 }
 
 impl Strobe {
-    /// Follow DQS from `time` on, in the voltage range `range`.
+    /// Follow DQS from `time` on, which the delay block delays by `delay`, in
+    /// the voltage range `range`.
     ///
     /// DS14216 rev 5 table 130: tsr(DQ) is -0.25 ns in range 1 and 0 in range
     /// 4, and thr(DQ) 1.25 ns and 1.75 ns. The table is for a delay block that
-    /// is on, and the model has no delay without it.
-    pub fn new(dqs: NetId, lines: [NetId; 8], range: usize, nets: &Nets, time: Time) -> Strobe {
+    /// is on, and does not say at which phase. The model takes phase 0.
+    pub fn new(
+        dqs: NetId,
+        lines: [NetId; 8],
+        range: usize,
+        delay: Time,
+        nets: &Nets,
+        time: Time,
+    ) -> Strobe {
         let window = if range == 4 { [0, 1_750] } else { [250, 1_250] };
         Strobe {
             dqs,
             lines,
             cursor: nets.cursor(dqs, time),
             is_high: false,
-            window: window.map(Time::from_ps),
+            window: window.map(|after| delay + Time::from_ps(after)),
             taken: VecDeque::new(),
         }
     }

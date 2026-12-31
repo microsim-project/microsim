@@ -13,10 +13,12 @@ use microsim_loader::{EM_ARM, elf_parse};
 use microsim_parts::memory::w25q16jv::{self, Flash, Part, SIZE};
 
 use super::*;
+use crate::dlyb::{self, DEN, LNG, LNGF, SEN, UNIT};
 use crate::rcc::u5::tests::pass;
 use crate::stm32u545::{Config, Param, Standalone, device};
 
 mod clocks;
+mod delay_block;
 mod hyperram;
 mod indirect;
 mod macronix;
@@ -38,6 +40,8 @@ const GPIOC: u32 = 0x4202_0800;
 const AHB2ENR1: u32 = 0x4602_0C8C;
 const AHB2ENR2: u32 = 0x4602_0C90;
 const OCTOSPI1EN: u32 = 1 << 4;
+/// Its delay block, table 6.
+pub const DLYBOS1: u32 = 0x420C_F000;
 /// OCTOSPI1's interrupt: section 22 table 186.
 const IRQ: u32 = 76;
 
@@ -236,7 +240,46 @@ fn finding(fault: Fault) -> (FindingKind, String) {
     }
 }
 
+/// A cycle of the line-length procedure of RM0456 rev 7 section 32.4.4 for the
+/// delay block at `block`, while its clock runs. Returns UNIT and the number of
+/// unit delays that span a period of the clock. The block is on after it, with
+/// its output off.
+pub fn line_measure(mcu: &mut Standalone, block: u32) -> (u32, u32) {
+    let (cr, cfgr) = (block + dlyb::reg::CR, block + dlyb::reg::CFGR);
+    mcu.write(cr, Size::Word, DEN).unwrap();
+    mcu.write(cr, Size::Word, DEN | SEN).unwrap();
+    for unit in 0..128 {
+        mcu.write(cfgr, Size::Word, unit << 8 | 12).unwrap();
+        let mut length = 0;
+        for _ in 0..100 {
+            length = mcu.read(cfgr, Size::Word).unwrap();
+            if length & LNGF != 0 {
+                break;
+            }
+            pass(mcu, Time::from_ns(10));
+        }
+        assert_ne!(length & LNGF, 0, "UNIT {unit}");
+        let length = (length & LNG) >> 16;
+        if length & 0x7FF != 0 && length & 0xC00 != 0xC00 {
+            return (unit, (length & 0x7FF).ilog2());
+        }
+    }
+    panic!("no length");
+}
+
 impl Bench {
+    /// Have the delay block span a period of CLK, and delay by its phase
+    /// `phase`, as firmware does before it uses a memory.
+    pub fn delay_set(&mut self, phase: u32) -> (u32, u32) {
+        let dcr1 = self.get(reg::DCR1);
+        self.set(reg::DCR1, dcr1 | FRCK);
+        let (unit, units) = line_measure(&mut self.mcu, DLYBOS1);
+        let cr = self.get(reg::CR);
+        self.set(reg::CR, cr | ABORT).complete().set(reg::DCR1, dcr1);
+        self.poke(DLYBOS1 + dlyb::reg::CFGR, unit << 8 | phase).poke(DLYBOS1, DEN);
+        (unit, units)
+    }
+
     pub fn poke(&mut self, addr: u32, value: u32) -> &mut Self {
         self.mcu.write(addr, Size::Word, value).unwrap();
         self
@@ -477,8 +520,6 @@ fn a_command_refuses_what_has_no_model() {
         let what = b.refused(reg::IR, 0x9F);
         assert!(what.contains(expected), "{offset:#x} {value:#x}: {what}");
     }
-    let mut b = bench();
-    assert!(b.refused(reg::DCR1, FRCK).contains("FRCK"));
 }
 
 /// The same for what only a combination of settings asks for. Section 28.7.15

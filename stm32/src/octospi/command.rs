@@ -8,10 +8,11 @@ use microsim_core::{Finding, PeripheralFault};
 
 use super::strobe::Strobe;
 use super::{
-    ABDTR, ABMODE, ABSIZE, ADDTR, ADMODE, ADSIZE, BY, CKMODE, CSHT, DCYC, DDTR, DHQC, DMM, DMODE,
-    DQSE, IDTR, IMODE, INDIRECT_WRITE, ISIZE, LM, MSEL, MTYP, POLLING, PRESCALER, Pins, Regs,
-    SSHIFT, Stop, TACC, TRWR, WZL, field, refused, reg, undefined,
+    ABDTR, ABMODE, ABSIZE, ADDTR, ADMODE, ADSIZE, BY, CKMODE, CSHT, DCYC, DDTR, DHQC, DLYBYP, DMM,
+    DMODE, DQSE, FRCK, IDTR, IMODE, INDIRECT_WRITE, ISIZE, LM, MSEL, MTYP, POLLING, PRESCALER,
+    Pins, Regs, SSHIFT, Stop, TACC, TRWR, WZL, field, refused, reg, undefined,
 };
+use crate::dlyb::Input;
 use crate::late::Delay;
 use crate::{Shared, supply};
 
@@ -257,19 +258,28 @@ impl Regs {
             3 => return refused("an OCTOSPI's Macronix RAM mode (OCTOSPI_DCR1 MTYP)"),
             _ => return refused("a reserved memory type (OCTOSPI_DCR1 MTYP)"),
         }
+        if self.get(reg::DCR1) & FRCK != 0 {
+            // Section 28.7.2: "No memory or other device access is possible".
+            return undefined("a command of an OCTOSPI with FRCK set (OCTOSPI_DCR1)");
+        }
+        self.prescaler_check()?;
         if self.cr & DMM != 0 {
             return refused("an OCTOSPI with two memories (OCTOSPI_CR DMM)");
         }
         if self.cr & MSEL != 0 {
             return refused("an OCTOSPI with a memory on IO4 to IO7 (OCTOSPI_CR MSEL)");
         }
-        if self.get(reg::DCR2) & PRESCALER == 0 {
-            return refused(
-                "an OCTOSPI's PRESCALER at 0, for a kernel clock whose high time the model does \
-                 not follow",
-            );
-        }
         Ok(())
+    }
+
+    pub(super) fn prescaler_check(&self) -> Result<(), PeripheralFault> {
+        if self.get(reg::DCR2) & PRESCALER != 0 {
+            return Ok(());
+        }
+        refused(
+            "an OCTOSPI's PRESCALER at 0, for a kernel clock whose high time the model does not \
+             follow",
+        )
     }
 }
 
@@ -361,6 +371,8 @@ pub(super) struct Wires<'a> {
     is_late: bool,
     /// The data of a read that DQS strobes.
     strobe: Option<Strobe>,
+    /// How much later the delay block has a read sampled.
+    sampling: Time,
 }
 
 impl<'a> Wires<'a> {
@@ -395,6 +407,7 @@ impl<'a> Wires<'a> {
                 is_stalled: false,
                 is_late: false,
                 strobe: None,
+                sampling: Time::ZERO,
             }
         })
     }
@@ -559,6 +572,13 @@ impl<'a> Wires<'a> {
         samples: std::ops::Range<usize>,
     ) -> Result<u32, Stopped> {
         self.fall(outputs).await?;
+        if self.sampling != Time::ZERO && !samples.is_empty() {
+            // Within the high phase, as `sampling_set` checks.
+            let time = self.time() + self.sampling;
+            self.rise();
+            self.cx.until(self.next).await;
+            return Ok(self.sample_at(time, samples));
+        }
         let sampled = if self.is_shifted { 0 } else { self.sample(samples.clone()) };
         self.rise();
         if self.is_shifted && !samples.is_empty() {
@@ -592,9 +612,14 @@ impl<'a> Wires<'a> {
     /// The levels of `lines`, the first the lowest bit. One that floats, or is
     /// at a level nobody knows, is a finding, and reads as 0 if it is allowed.
     fn sample(&self, lines: std::ops::Range<usize>) -> u32 {
+        self.sample_at(self.time(), lines)
+    }
+
+    /// The same at `time`, which is now or before.
+    fn sample_at(&self, time: Time, lines: std::ops::Range<usize>) -> u32 {
         (0..).zip(&self.pins.inputs[lines]).fold(0, |bits, (index, &net)| {
-            let level = self.cx.level(net);
-            if let Some(finding) = Finding::unclear_input(level, net, self.time(), BY) {
+            let level = self.cx.nets(|nets, _| nets.level_at(net, time));
+            if let Some(finding) = Finding::unclear_input(level, net, time, BY) {
                 self.cx.report(finding);
             }
             bits | u32::from(level == Level::High) << index
@@ -722,6 +747,9 @@ impl<'a> Wires<'a> {
         address: Option<u32>,
         instructs: bool,
     ) -> Result<(), Stopped> {
+        if format.reads {
+            self.sampling_set(format)?;
+        }
         if let Some(hyper) = format.hyper {
             let address = address.expect("a transaction on HyperBus has an address");
             return self.hyper_phases(hyper, format.reads, address).await;
@@ -742,12 +770,69 @@ impl<'a> Wires<'a> {
         Ok(())
     }
 
+    /// Take the delay of the delay block for a read of `format`.
+    ///
+    /// Section 28.7.2: without DLYBYP, "the internal sampling clock (called
+    /// feedback clock) or the DQS data strobe external signal is delayed by the
+    /// delay block".
+    fn sampling_set(&mut self, format: &Format) -> Result<(), Stopped> {
+        let is_bypassed = self.cx.regs(|regs| regs.get(reg::DCR1) & DLYBYP != 0);
+        let link = self.cx.access(|_, bus| bus.shared::<Shared>().delay_blocks.octospi1);
+        let delay = if is_bypassed { Some(Time::ZERO) } else { link.delay() };
+        let Some(delay) = delay else {
+            self.cx.fault(PeripheralFault::Undefined {
+                what: "an OCTOSPI's read with the output of its delay block off (DLYB_CR SEN)",
+            });
+            return Err(Stopped);
+        };
+        self.sampling = delay;
+        let [now, falls] = [0, self.high].map(|cycles| self.cx.now() + cycles);
+        let high = self.cx.nets(|_, clock| clock.time_of_edge(falls) - clock.time_of_edge(now));
+        let is_late = delay > high || self.is_shifted || format.is_double;
+        if delay != Time::ZERO && !format.has_strobe && is_late {
+            self.cx.fault(PeripheralFault::Unmodelled {
+                what: "an OCTOSPI's read without DQS that its delay block has sampled at the next \
+                       edge of CLK or beyond, at double transfer rate or with SSHIFT",
+            });
+            return Err(Stopped);
+        }
+        Ok(())
+    }
+
+    /// Have CLK run on for the delay block, with NCS high, until the interface
+    /// is stopped: section 28.7.2.
+    pub(super) async fn run_free(&mut self) -> Result<(), Stopped> {
+        self.frequency_check();
+        let [now, falls, end] = [0, self.high, self.period()].map(|cycles| self.cx.now() + cycles);
+        let [edge, falls, end] =
+            self.cx.nets(|_, clock| [now, falls, end].map(|cycle| clock.time_of_edge(cycle)));
+        let input = Input { edge, period: end - edge, high: falls - edge };
+        self.cx.access(|_, bus| {
+            bus.shared_mut::<Shared>().delay_blocks.octospi1.input = Some(input);
+        });
+        self.next = now;
+        while self.check().is_ok() {
+            self.cx.drive(self.pins.clk, Drive::High);
+            self.cx.until(self.next + self.high).await;
+            self.cx.drive(self.pins.clk, Drive::Low);
+            self.next += self.period();
+            self.cx.until(self.next).await;
+        }
+        self.cx.access(|regs, bus| {
+            bus.shared_mut::<Shared>().delay_blocks.octospi1.input = None;
+            regs.rest(bus);
+        });
+        Err(Stopped)
+    }
+
     /// Follow DQS from the end of the last cycle of CLK on.
     async fn strobe_begin(&mut self) {
         self.cx.until(self.next).await;
         let range = self.range();
         let (time, pins) = (self.time(), &self.pins);
-        let new = self.cx.nets(|nets, _| Strobe::new(pins.dqs_in, pins.inputs, range, nets, time));
+        let new = self.cx.nets(|nets, _| {
+            Strobe::new(pins.dqs_in, pins.inputs, range, self.sampling, nets, time)
+        });
         self.strobe = Some(new);
     }
 

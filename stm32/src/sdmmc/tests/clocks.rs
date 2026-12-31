@@ -3,6 +3,8 @@
 use microsim_core::FindingKind;
 
 use super::*;
+use crate::dlyb::LNGF;
+use crate::octospi::tests::line_measure;
 use crate::rcc::u5::hse_tests::range_set;
 use crate::rcc::u5::pll::{FROM_MSIS, PEN, QEN};
 use crate::rcc::u5::{HSI48ON, PLL1ON, PLL2ON, reg as rcc};
@@ -203,4 +205,18 @@ fn rcc_selects_the_kernel_clock() {
     let change = b.mcu.write(RCC + rcc::CCIPR1, Size::Word, 0b11 << 26).unwrap_err();
     assert!(what(change).contains("change of a kernel clock"));
     b.clocked(false).poke(RCC + rcc::CR, cr & !HSI48ON);
+}
+
+/// RM0456 rev 7 section 31.5.3 has SDMMC_CK at the input of the delay block,
+/// whose length sampler works while it runs. At 25 MHz twelve units of
+/// tinit + 64 × t∆ are longer than its period.
+#[test]
+fn the_delay_block_measures_sdmmc_ck() {
+    let mut b = bare();
+    b.pll1_start(50).set(reg::CLKCR, 2).set(reg::POWER, POWER_ON).pass(Time::from_us(10));
+    assert_eq!(line_measure(&mut b.mcu, DLYBSD1), (64, 10));
+    b.set(reg::CLKCR, 2 | PWRSAV).pass(Time::from_us(10));
+    assert_eq!(b.peek(DLYBSD1 + 4) & LNGF, 0, "it has stopped");
+    b.set(reg::CLKCR, 2).pass(Time::from_us(1));
+    assert_eq!(b.peek(DLYBSD1 + 4) & LNGF, LNGF);
 }

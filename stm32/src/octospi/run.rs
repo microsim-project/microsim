@@ -27,6 +27,7 @@ pub(super) async fn behaviour(cx: Cx<Regs>) {
                 polling(&mut wires, &format, address, bytes).await
             }
             Job::MemoryMapped => memory_mapped(&mut wires).await,
+            Job::FreeRunning => wires.run_free().await,
         };
         // A read of OCTOSPI_DR gets what there is, before an abort flushes it.
         cx.regs(|regs| regs.running = false);

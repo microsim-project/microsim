@@ -37,12 +37,6 @@ const DUMMIES: u32 = 4;
 const READ_LINEAR: u32 = 0x20;
 const WRITE_LINEAR: u32 = 0xA0;
 
-/// The chip's longest delays, but for tDQSQ. The data may come 0.6 ns after the
-/// strobe, and OCTOSPI1 needs them 0.25 ns before (DS14216 rev 5 table 130),
-/// which takes the delay block that the model does not have.
-// TODO: use the longest tDQSQ once the delay block has a model.
-const TIMING: Timing = Timing { strobe_to_data: Time::ZERO, ..Timing::STANDARD };
-
 struct Board {
     b: Bench,
     psram: Psram,
@@ -62,6 +56,10 @@ pub fn kernel_set(b: &mut Bench) {
 }
 
 /// The board with CLK at 50 MHz, after the PSRAM's Global Reset.
+///
+/// The data may come 0.6 ns after the strobe (table 29), and OCTOSPI1 needs
+/// them at 0.25 ns (DS14216 rev 5 table 130), so the delay block has DQS a unit
+/// later.
 fn psram(timing: Timing) -> Board {
     let mut b = bare(fast());
     let high = ["PC1", "PC2", "PC3", "PC0"].map(|pin| b.mcu.pad(pin).unwrap());
@@ -86,6 +84,7 @@ fn psram(timing: Timing) -> Board {
     b.pass(Time::from_us(150));
     b.mode(INDIRECT_WRITE).format(4 | 4 << 8 | 0b10 << 12, 0).set(reg::IR, 0xFF);
     b.set(reg::AR, 0).complete().pass(Time::from_us(2));
+    b.delay_set(1);
     Board { b, psram }
 }
 
@@ -120,7 +119,7 @@ impl Board {
 /// without a dummy cycle.
 #[test]
 fn the_registers_of_a_psram_are_read_and_written() {
-    let mut p = psram(TIMING);
+    let mut p = psram(Timing::STANDARD);
     assert_eq!(p.read(0x40, 0, 2), [0b01001, 0b01101]);
     assert_eq!(p.read(0x40, 2, 2), [0b1001_0011, 0b1110_0000]);
     p.command(INDIRECT_WRITE, 0xC0, 0, 8, 2);
@@ -133,7 +132,7 @@ fn the_registers_of_a_psram_are_read_and_written() {
 /// The PSRAM puts off each read of this test by another number of clocks.
 #[test]
 fn a_psram_holds_what_is_written_in_indirect_mode() {
-    let mut p = psram(TIMING);
+    let mut p = psram(Timing::STANDARD);
     for n in 0..12 {
         let address = 0x12_3450 + 16 * n;
         let bytes: Vec<u8> = (0..16).map(|at| (address + 7 * at) as u8).collect();
@@ -151,7 +150,7 @@ fn a_psram_holds_what_is_written_in_indirect_mode() {
 /// before tCEM, 8 µs, is over.
 #[test]
 fn the_core_reads_a_psram_in_its_window() {
-    let mut p = psram(TIMING);
+    let mut p = psram(Timing::STANDARD);
     let bytes: Vec<u8> = (0..128).map(|n: u8| n.wrapping_mul(5)).collect();
     for (chunk, address) in bytes.chunks(16).zip((0x40_0000..).step_by(16)) {
         p.write(address, chunk);
@@ -171,13 +170,24 @@ fn the_core_reads_a_psram_in_its_window() {
 }
 
 /// Table 29: tDQSQ is 0.6 ns at most. DS14216 rev 5 table 130: the data have to
-/// be there 0.25 ns before the strobe, without the delay block.
+/// be there 0.25 ns after the strobe, without the delay block.
 #[test]
 fn a_psram_with_the_longest_skew_needs_the_delay_block() {
     let mut p = psram(Timing::STANDARD);
-    p.write(0, &[0xFF, 0x00, 0xFF, 0x00]);
-    p.command(INDIRECT_READ, READ_LINEAR, DUMMIES, 0, 4);
-    let (kind, by) = finding(p.b.stops(Time::from_us(2)));
-    assert_eq!(kind, FindingKind::SetupTime);
-    assert_eq!(by, "the setup time of an OCTOSPI's data after DQS");
+    let bytes = [0xFF, 0x00, 0xFF, 0x00];
+    p.write(0, &bytes);
+    assert_eq!(p.read(READ_LINEAR, 0, 4), bytes);
+    let dcr1 = p.b.get(reg::DCR1);
+    // The block off, at phase 0, or bypassed (section 28.7.2 DLYBYP).
+    for (cr, cfgr, dcr1) in [(0, 1, dcr1), (DEN, 0, dcr1), (DEN, 1, dcr1 | DLYBYP)] {
+        let mut p = psram(Timing::STANDARD);
+        p.write(0, &bytes);
+        let unit = p.b.peek(DLYBOS1 + 4) & UNIT;
+        p.b.poke(DLYBOS1, SEN).poke(DLYBOS1 + 4, unit | cfgr).poke(DLYBOS1, cr);
+        p.b.set(reg::DCR1, dcr1);
+        p.command(INDIRECT_READ, READ_LINEAR, DUMMIES, 0, 4);
+        let (kind, by) = finding(p.b.stops(Time::from_us(2)));
+        assert_eq!(kind, FindingKind::SetupTime);
+        assert_eq!(by, "the setup time of an OCTOSPI's data after DQS");
+    }
 }

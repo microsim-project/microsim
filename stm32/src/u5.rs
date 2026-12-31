@@ -12,9 +12,9 @@ use microsim_desc::Chip;
 use crate::clocks::apb_of;
 use crate::{
     Constructor, Context, Description, Direction, Error, Model, ModelledRegister,
-    PeripheralDescription, adc, aes, comp, cordic, crc, crs, dac, dbg, dcache, dma, exti, fdcan,
-    flash, fmac, gpio, hash, i2c, icache, iwdg, lpgpio, lptim, octospi, opamp, otfdec, pka, pwr,
-    ramcfg, rcc, rng, rtc, saes, sdmmc, spi, syscfg, tamp, timer, usart, usb, vrefbuf, wwdg,
+    PeripheralDescription, adc, aes, comp, cordic, crc, crs, dac, dbg, dcache, dlyb, dma, exti,
+    fdcan, flash, fmac, gpio, hash, i2c, icache, iwdg, lpgpio, lptim, octospi, opamp, otfdec, pka,
+    pwr, ramcfg, rcc, rng, rtc, saes, sdmmc, spi, syscfg, tamp, timer, usart, usb, vrefbuf, wwdg,
 };
 
 /// The family file.
@@ -127,6 +127,7 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
         "dac" => (dac::u5::add, dac::u5::REGISTERS),
         "dbgmcu" => (dbg::u5::add, dbg::u5::REGISTERS),
         "dcache" => (dcache::add, dcache::REGISTERS),
+        "dlyb" => (dlyb::add, dlyb::REGISTERS),
         "exti" => (exti::u5::add, exti::u5::REGISTERS),
         "flash" => (flash::u5::add, flash::u5::REGISTERS),
         "gpdma" => (dma::u5::add, dma::u5::REGISTERS),

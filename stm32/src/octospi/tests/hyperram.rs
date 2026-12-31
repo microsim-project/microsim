@@ -29,11 +29,9 @@ const CR1: u32 = 0x1002;
 /// The HyperRAM's Configuration Register 0 with the variable latency.
 const VARIABLE: u16 = 0x8F27;
 
-/// The HyperRAM's longest delays, but for tDSS. OCTOSPI1 needs the data 0.25 ns
-/// before the strobe (DS14216 rev 5 table 130), which takes the delay block.
-// TODO: use the longest tDSS once the delay block has a model.
-const TIMING: Timing =
-    Timing { strobe_to_data: Time::ZERO, refresh: Refresh::Never, ..Timing::STANDARD };
+/// The HyperRAM's longest delays. Its tDSS takes the delay block, as with the
+/// PSRAM.
+const TIMING: Timing = Timing { refresh: Refresh::Never, ..Timing::STANDARD };
 
 struct Board {
     b: Bench,
@@ -64,6 +62,7 @@ fn hyperram(timing: Timing) -> Board {
     b.set(reg::HLCR, HLCR).set(reg::CCR, FORMAT).set(reg::TCR, DHQC);
     b.set(reg::WCCR, FORMAT);
     b.pass(Time::from_us(150));
+    b.delay_set(1);
     Board { b, ram, dqs }
 }
 

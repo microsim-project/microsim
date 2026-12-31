@@ -26,6 +26,11 @@
 //! has it. An abort that loses data is a fault. DQSE is needed in OCTOSPI_WCCR
 //! for any write, as section 2.3.1 of ES0587 rev 6 has it.
 //!
+//! The delay block DLYBOS1 delays DQS, or without it the interface's own
+//! sampling clock, unless DLYBYP is set: see [`crate::dlyb`]. FRCK has CLK run
+//! on for its calibration, until an abort. A command is a fault until FRCK is
+//! clear again.
+//!
 //! The time that the interface needs between a register write and NCS, the pins
 //! outside a command, and how it takes a read that skips bytes, are in no
 //! document. In the model NCS falls at the next cycle of the kernel clock, IO0
@@ -45,10 +50,11 @@
 //!   a read without DQS from a memory of type 1
 //! - two memories (DMM), and one on IO4 to IO7 (MSEL)
 //! - writes in the window to a region that OTFDEC1 decrypts
-//! - a free-running clock (FRCK)
 //! - PRESCALER at 0, as the model does not follow the high time of a kernel
 //!   clock
 //! - an undefined length (DLR at its most) without an address
+//! - a read without DQS whose sampling DLYBOS1 delays to the next edge of CLK
+//!   or beyond, at double transfer rate or with SSHIFT
 //! - accesses narrower than a word but for OCTOSPI_DR, and those not at its
 //!   lowest byte.
 //!
@@ -404,6 +410,8 @@ enum Job {
         bytes: u32,
     },
     MemoryMapped,
+    /// CLK runs on, with NCS high.
+    FreeRunning,
 }
 
 /// An access that the bus waits for.
@@ -855,11 +863,28 @@ impl Regs {
             return Ok(());
         }
         if offset == reg::DCR1 && value & FRCK != 0 {
-            return refused("an OCTOSPI's free-running clock (OCTOSPI_DCR1 FRCK)");
+            if !self.is_on() {
+                return undefined("an OCTOSPI's free-running clock (OCTOSPI_DCR1 FRCK) without EN");
+            }
+            if self.mode() == MEMORY_MAPPED {
+                return undefined(
+                    "an OCTOSPI's free-running clock (OCTOSPI_DCR1 FRCK) in memory-mapped mode",
+                );
+            }
+            self.prescaler_check()?;
         }
         self.stored[index] = value;
         match offset {
-            reg::DCR1 => self.rest(cx),
+            reg::DCR1 => {
+                self.rest(cx);
+                if value & FRCK != 0 {
+                    // Section 28.7.2: "Once the bit has been set to 1, the BSY
+                    // bit is set, the NCS signal remains set to 1 and the clock
+                    // is sent."
+                    (self.job, self.running) = (Some(Job::FreeRunning), true);
+                    cx.wake();
+                }
+            }
             reg::CCR => self.is_instruction_sent = false,
             reg::IR => return self.trigger(Trigger::Instruction, cx),
             reg::AR => {
@@ -1174,6 +1199,7 @@ impl Registers for Regs {
 
     fn reset_alone(&mut self, initial: &Self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         cx.shared_mut::<Shared>().gates.hold_set(self.gate, Hold::Idle);
+        cx.shared_mut::<Shared>().delay_blocks.octospi1.input = None;
         self.clone_from(initial);
         Ok(())
     }

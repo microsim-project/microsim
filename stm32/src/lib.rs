@@ -105,6 +105,7 @@ pub mod dac;
 pub mod dbg;
 #[doc(hidden)]
 pub mod dcache;
+pub mod dlyb;
 #[doc(hidden)]
 pub mod dma;
 #[doc(hidden)]
@@ -294,6 +295,8 @@ pub struct Shared {
     /// RTC_CR's TAMPTS: the RTC tells TAMP that a tamper event takes a
     /// timestamp.
     pub tampts: bool,
+    /// What the delay blocks of the U5 and their peripherals tell each other.
+    pub delay_blocks: dlyb::Links,
     /// The RTCCLK edges of the tamper events that take a timestamp, which TAMP
     /// tells the RTC of: see [`rtc::TAMPER_EVENT`].
     pub tamper_events: Vec<u64>,
@@ -514,6 +517,7 @@ impl Shared {
             rtc_outputs: [None; 2],
             rtc_prescaler: None,
             tampts: false,
+            delay_blocks: dlyb::Links::default(),
             tamper_events: Vec::new(),
             calendar_overflowed: None,
             dbp: false,

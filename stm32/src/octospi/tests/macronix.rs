@@ -19,11 +19,9 @@ const DTR: u32 = STR | IDTR | ADDTR | DDTR | DQSE;
 const NO_DATA: u32 = !(0b111 << 24 | DDTR | DQSE);
 const ALONE: u32 = 0xF | IDTR | 0b11 << 4;
 
-/// The chip's longest delays, but for tDQSQ, as with the PSRAM, and its typical
-/// times for a program and an erase: table 24.
-// TODO: use the longest tDQSQ once the delay block has a model.
+/// The chip's longest delays, and its typical times for a program and an erase:
+/// table 24.
 const TIMING: Timing = Timing {
-    strobe_to_data: Time::ZERO,
     cycles: mx25lm51245g::Cycles {
         program: Time::from_us(150),
         sector: Time::from_us(500),
@@ -45,6 +43,10 @@ fn image() -> Vec<u8> {
 
 /// The board with CLK at 50 MHz, with the flash in the SPI mode.
 fn board() -> Board {
+    board_of(TIMING)
+}
+
+fn board_of(timing: Timing) -> Board {
     let mut b = bare(fast());
     let high = ["PC1", "PC2", "PC3", "PC0"].map(|pin| b.mcu.pad(pin).unwrap());
     let pins = mx25lm51245g::Pins {
@@ -58,7 +60,7 @@ fn board() -> Board {
     let rails = b.mcu.rails;
     let u3 = b.mcu.sim.component_add("U3", Some("MX25LM51245G"));
     b.mcu.sim.rails_set(u3, rails);
-    let flash = mx25lm51245g::add(&mut b.mcu.sim.build(u3), pins, TIMING, &image());
+    let flash = mx25lm51245g::add(&mut b.mcu.sim.build(u3), pins, timing, &image());
     b.upper_connect();
     psram::kernel_set(&mut b);
     // 64 Mbytes, and NCS high for 60 ns: tSHSL is 40 ns after a write.
@@ -67,7 +69,8 @@ fn board() -> Board {
     Board { b, flash, format: 0 }
 }
 
-/// The same with the flash switched to the mode of `format`: section 9-3.
+/// The same with the flash switched to the mode of `format`: section 9-3. The
+/// one with DQS takes the delay block, as with the PSRAM: tDQSQ is 1 ns.
 fn octal(format: u32) -> Board {
     let mut m = board();
     m.b.instruct(0x06);
@@ -75,6 +78,9 @@ fn octal(format: u32) -> Board {
     m.b.mode(INDIRECT_WRITE).set(reg::DLR, 0).format(1 | 1 << 8 | 0b11 << 12 | 1 << 24, 0);
     m.b.set(reg::IR, 0x72).set(reg::AR, 0).data_send(&[value]).complete();
     m.format = format;
+    if format == DTR {
+        m.b.delay_set(1);
+    }
     m
 }
 
@@ -194,5 +200,36 @@ fn the_core_reads_an_octal_flash_in_its_window() {
         assert_eq!(m.b.reads(Size::Word, &[0, 4, 0x2020, 8]), expected);
         assert_eq!(m.b.reads(Size::Byte, &[3, 0x101]), [image[3], image[0x101]].map(u32::from));
         m.b.clean();
+    }
+}
+
+/// Section 28.7.2 of RM0456: without DLYBYP "the internal sampling clock" is
+/// delayed too. Data that come 11 ns after CLK falls, with 10 ns until it
+/// rises, are there for a sampling 1.69 ns later.
+#[test]
+fn the_delay_block_delays_the_sampling_without_dqs() {
+    const RDID: u32 = 0x9F;
+    let late = Timing { clock_to_output: Time::from_ns(11), ..TIMING };
+    let read = |m: &mut Board| {
+        m.b.mode(INDIRECT_READ).set(reg::DLR, 2).format(ccr(1, 0, 1), 0).set(reg::IR, RDID);
+        let bytes = m.b.data_take(3);
+        m.b.complete();
+        bytes
+    };
+    let id = [0xC2, 0x85, 0x3A];
+    assert_eq!(read(&mut board()), id);
+    let mut m = board_of(late);
+    m.b.mcu.sim.allow(FindingKind::UnknownInput);
+    assert_ne!(read(&mut m), id);
+    m.b.delay_set(1);
+    assert_eq!(read(&mut m), id);
+
+    let far = "sampled at the next edge of CLK or beyond, at double transfer rate or with SSHIFT";
+    for (phase, tcr) in [(6, 0), (1, SSHIFT)] {
+        let mut m = board();
+        m.b.delay_set(phase);
+        m.b.mode(INDIRECT_READ).set(reg::DLR, 2).format(ccr(1, 0, 1), tcr).set(reg::IR, RDID);
+        let refused = what(m.b.stops(Time::from_us(2)));
+        assert!(refused.ends_with(far), "{refused}");
     }
 }

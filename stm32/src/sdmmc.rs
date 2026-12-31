@@ -949,6 +949,7 @@ impl Registers for Regs {
 
     fn reset_alone(&mut self, initial: &Self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         cx.shared_mut::<Shared>().gates.hold_set(self.gate, Hold::Idle);
+        cx.shared_mut::<Shared>().delay_blocks.sdmmc1.input = None;
         self.clone_from(initial);
         Ok(())
     }

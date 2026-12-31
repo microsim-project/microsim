@@ -3824,6 +3824,21 @@ typical = "2.5 V"
 maximum = "2.507 V"
 checked = true
 
+# DS14216 rev 5 table 133: the delay blocks.
+[parameter."tinit(DLYB)"]
+type = "time"
+minimum = "350 ps"
+typical = "750 ps"
+maximum = "1550 ps"
+checked = true
+
+[parameter."tDELTA(DLYB)"]
+type = "time"
+minimum = "34 ps"
+typical = "41 ps"
+maximum = "51 ps"
+checked = true
+
 # DS14216 rev 5 table 117: the start-up time of VREFBUF, by its load capacitor.
 [parameter."tSTART(VREFBUF,0.5uF)"]
 type = "time"

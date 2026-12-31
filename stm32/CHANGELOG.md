@@ -245,6 +245,10 @@ What changes for users of `microsim-stm32`.
   and SDMMCSEL select its kernel clock. ST's HAL reads the empty FIFO when it
   asks a card for its SCR, which is a finding of the kind `UndefinedRegister`
   that has to be allowed.
+- STM32U545: the delay blocks have a model, with their length sampler. That of
+  OCTOSPI1 delays the sampling of a read, and FRCK in OCTOSPI_DCR1 has the clock
+  run on to calibrate it. That of SDMMC1 only measures SDMMC_CK, as SELCLKRX is
+  still a fault.
 - STM32U545: OTFDEC1 has a model, with standard encryption: it decrypts what is
   read through OCTOSPI1's window, and encrypts images for the external flash.
 - STM32U545: DCACHE1 has a model of its registers, flags and commands. It speeds

@@ -1,6 +1,7 @@
 //! Tests of what SDIO cards need: section 31.6.1.
 
 use super::*;
+use crate::dlyb::{LNGF, SEN};
 
 const READ: u32 = 53 | SHORT | CMDTRANS;
 const WRITE: u32 = 53 | SHORT | CMDTRANS;
@@ -300,6 +301,8 @@ fn read_wait_holds_the_card_without_a_clock() {
         let mut b = bench_with(width);
         let lines = if width == WIDE_4 { 4 } else { 8 };
         let bytes = counted(128);
+        b.poke(DLYBSD1, SEN).pass(Time::from_us(1));
+        assert_eq!(b.peek(DLYBSD1 + 4) & LNGF, LNGF);
         b.idma(SRAM).transfer(128, BLOCK_64 | DTDIR | SDIOEN | RWSTART | RWMOD);
         b.command(READ, short(53, 0).with(block_of(&bytes[..64], lines, 8)));
         while b.card().data_out.len() != 1 {
@@ -321,6 +324,7 @@ fn read_wait_holds_the_card_without_a_clock() {
         b.cycles(50);
         assert_eq!(b.rises(from), []);
         assert_eq!(b.card().commands.len(), 1);
+        assert_eq!(b.peek(DLYBSD1 + 4) & LNGF, 0, "nor has the delay block a clock");
 
         let dctrl = b.get(reg::DCTRL);
         b.card().data_out.extend(block_of(&bytes[64..], lines, 8));

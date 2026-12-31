@@ -16,8 +16,9 @@ use microsim_core::sim::Time;
 use microsim_core::sim::net::{Drive, Level, NetId};
 
 use super::{BY, CLKDIV, DISABLED, Line, NEGEDGE, PWRSAV, Regs, command, data, idma, sdio};
+use crate::dlyb::Input;
 use crate::late::Delay;
-use crate::supply;
+use crate::{Shared, supply};
 
 /// The idle cycles after which power saving stops SDMMC_CK, section 31.5.4.
 const IDLE: u32 = 8;
@@ -71,6 +72,8 @@ async fn clock(cx: &Cx<Regs>) {
     let ck = cx.regs(|regs| regs.pins.ck);
     let mut settings = None;
     let (mut cycles, mut idle) = (0, 0);
+    // Whether the delay block knows of SDMMC_CK as it is.
+    let mut is_told = false;
     // From an edge of the kernel clock, as the write may come between two.
     cx.until(cx.now() + 1).await;
     let mut rise = cx.now() + half(cx);
@@ -78,8 +81,12 @@ async fn clock(cx: &Cx<Regs>) {
         let clkcr = cx.regs(|regs| regs.clkcr);
         if settings.replace(clkcr) != Some(clkcr) {
             settings_take(cx, clkcr);
+            is_told = false;
         }
         let half = half(cx);
+        if !std::mem::replace(&mut is_told, true) {
+            delay_block_tell(cx, Some([rise, rise + half, rise + 2 * half]));
+        }
         cx.until(rise).await;
         cx.drive(ck, Drive::High);
         if cycles < DISABLED {
@@ -105,11 +112,15 @@ async fn clock(cx: &Cx<Regs>) {
         }
         rise += 2 * half;
         if cx.regs(|regs| regs.is_stalled) {
+            delay_block_tell(cx, None);
+            is_told = false;
             when(cx, Regs::may_go_on).await;
             cx.regs(|regs| regs.is_stalled = false);
             rise = rise.max(cx.now() + half);
         }
         if cx.regs(|regs| regs.is_paused) {
+            delay_block_tell(cx, None);
+            is_told = false;
             sdio::stopped(cx, |regs| !regs.is_paused).await;
             rise = rise.max(cx.now() + half);
         }
@@ -118,10 +129,23 @@ async fn clock(cx: &Cx<Regs>) {
         // phase."
         let is_awake = |regs: &Regs| regs.is_active() || regs.clkcr & PWRSAV == 0;
         if idle > IDLE && !cx.regs(|regs| is_awake(regs)) {
+            delay_block_tell(cx, None);
+            is_told = false;
             sdio::stopped(cx, is_awake).await;
             rise = rise.max(cx.now() + half);
         }
     }
+}
+
+/// Tell the delay block of SDMMC_CK, which rises, falls and rises again at the
+/// edges of the kernel clock in `cycle`, or that it stops. The block delays it
+/// for its length sampler alone, as nothing is received with it.
+fn delay_block_tell(cx: &Cx<Regs>, cycle: Option<[u64; 3]>) {
+    let input = cycle.map(|cycle| {
+        let [edge, falls, end] = cx.nets(|_, clock| cycle.map(|edge| clock.time_of_edge(edge)));
+        Input { edge, period: end - edge, high: falls - edge }
+    });
+    cx.access(|_, bus| bus.shared_mut::<Shared>().delay_blocks.sdmmc1.input = input);
 }
 
 /// How long SDMMC_CK is high, and low.

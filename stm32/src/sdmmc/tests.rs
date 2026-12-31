@@ -27,6 +27,7 @@ mod send;
 
 /// Tables 6 and 186.
 const SDMMC1: u32 = 0x420C_8000;
+const DLYBSD1: u32 = 0x420C_8400;
 const IRQ: u32 = 78;
 const GPIOB: u32 = 0x4202_0400;
 const GPIOC: u32 = 0x4202_0800;
