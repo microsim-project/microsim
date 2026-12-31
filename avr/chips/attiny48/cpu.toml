@@ -1,0 +1,39 @@
+# The registers the ATDF groups as the CPU's: the core's, the clock's, power
+# management's, the reset's and self-programming's. Doc8008H.
+
+# Section 7.2: firmware can turn off the brown-out detector in sleep, and the
+# chip then takes as long to wake as from a reset.
+variants = ["bod_sleep_as_reset"]
+
+# Table 9-1 has no vector for self-programming.
+interrupts = []
+
+# Table 10-5: CLKO is the divided system clock output, and XTAL1 the external
+# clock's input, which the datasheet calls CLKI. The chip has no crystal
+# oscillator.
+signals = { CLKO = "out", XTAL1 = "in" }
+
+[register]
+GPIOR0 = { reset = 0x00, checked = true } # 5.4.6
+GPIOR1 = { reset = 0x00, checked = true } # 5.4.5
+GPIOR2 = { reset = 0x00, checked = true } # 5.4.4
+SMCR = { reset = 0x00, checked = true }   # 7.4.1
+# 8.5.1: the flags say which reset it was.
+MCUSR = { reset = "0b0000_XXXX", checked = true }
+MCUCR = { reset = 0x00, checked = true }          # 7.4.2 and 10.4.1
+# 10.4.2: a bit for each port to disable its pull-ups, and one for
+# break-before-make switching.
+PORTCR = { reset = 0x00, fields = { BBMD = 7, BBMC = 6, BBMB = 5, BBMA = 4, PUDD = 3, PUDC = 2, PUDB = 1, PUDA = 0 }, checked = true }
+# 19.2.1: bit 5 is reserved, which is RSIG on other chips. The compatible RWWSB
+# always reads as zero.
+SPMCSR = { reset = 0x00, fields = { CTPB = 4, RFLB = 3, PGWRT = 2, PGERS = 1, SELFPRGEN = 0 }, checked = true }
+# 4.9.1: RAMEND, which each chip gives.
+SP = { size = 16, reset = "0xXXXX", checked = true }
+SREG = { reset = 0x00, checked = true }              # 4.9.2
+# 6.6.2: CLKPS is 0000 or 0011 as the CKDIV8 fuse is unprogrammed or
+# programmed.
+CLKPR = { reset = "0b0000_XXXX", checked = true }
+PRR = { reset = 0x00, checked = true }            # 7.4.3
+# 6.6.1: a calibration value for each device.
+OSCCAL = { reset = "0xXX", checked = true }
+DWDR = { reset = 0x00, checked = true }     # 18.6.1

@@ -9,6 +9,10 @@
 //! outputs with their forced compares, the external clock on pin Tn, and the
 //! interrupt flags. The timing is that of `timer.rs`.
 //!
+//! Timer/Counter0 of the ATtiny48 and 88 has no compare outputs and no PWM,
+//! only normal mode and CTC mode, which CTC0 selects next to the clock in its
+//! one control register, TCCR0A (doc8008H chapter 11).
+//!
 //! Timer/Counter2 is the same timer, with a prescaler of its own that has
 //! other divisions (table 18-9), no Tn, and ASSR for its asynchronous
 //! operation from TOSC1 (section 18.9): from a watch crystal between TOSC1
@@ -56,6 +60,10 @@ pub const ASSR: u16 = 0xB6;
 // Bits of TCCRnA and TCCRnB, sections 15.9.1 and 15.9.2.
 const COMB: u8 = 0b11 << 4;
 const WGM2: u8 = 1 << 3;
+
+/// CTC0 in TCCR0A of a timer that is [`Kind::CompareOnly`], doc8008H section
+/// 11.8.1.
+const CTC: u8 = 1 << 3;
 
 // Bits of ASSR, DS40002211A section 20.10.6. Each busy flag is that of a
 // register that waits for TOSC1, in this order from bit 4 down.
@@ -111,10 +119,37 @@ pub const REGISTERS: [ModelledRegister; 8] = [
     ModelledRegister { name: "ASSR", bytes: &[ASSR], reset: Some(0) },
 ];
 
-/// The registers of a timer, with ASSR where it has `asynchronous`
-/// operation.
-pub fn registers(asynchronous: bool) -> &'static [ModelledRegister] {
-    &REGISTERS[..if asynchronous { 8 } else { 7 }]
+/// The registers of a timer without PWM. Its TCCR0A has the clock where
+/// TCCRnB of the others does, and the model takes it for that.
+const COMPARE_ONLY_REGISTERS: [ModelledRegister; 6] = [
+    ModelledRegister { name: "TIFR{n}", bytes: &[TIFR0], reset: Some(0) },
+    ModelledRegister { name: "TCCR{n}A", bytes: &[TCCR0B], reset: Some(0) },
+    ModelledRegister { name: "TCNT{n}", bytes: &[TCNT0], reset: Some(0) },
+    ModelledRegister { name: "OCR{n}A", bytes: &[OCR0A], reset: Some(0) },
+    ModelledRegister { name: "OCR{n}B", bytes: &[OCR0B], reset: Some(0) },
+    ModelledRegister { name: "TIMSK{n}", bytes: &[TIMSK0], reset: Some(0) },
+];
+
+/// Which of the 8-bit timers one is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// Timer/Counter0, with PWM.
+    Pwm,
+    /// Timer/Counter2, with PWM, ASSR and a prescaler of its own.
+    Asynchronous,
+    /// Timer/Counter0 of the ATtiny48 and 88, without compare outputs or PWM.
+    CompareOnly,
+}
+
+impl Kind {
+    /// The registers of such a timer.
+    pub fn registers(self) -> &'static [ModelledRegister] {
+        match self {
+            Kind::Pwm => &REGISTERS[..7],
+            Kind::Asynchronous => &REGISTERS,
+            Kind::CompareOnly => &COMPARE_ONLY_REGISTERS,
+        }
+    }
 }
 
 /// The interrupt vector numbers of the timer on a device.
@@ -147,10 +182,9 @@ impl Vectors {
 pub struct Timer8 {
     /// The counter, its clock, flags and outputs.
     base: Timer,
-    /// WGMn2 and CSn2:0, the bits of TCCRnB that read back.
+    /// WGMn2 and CSn2:0, the bits of TCCRnB that read back, or CTC0 and CS02:0.
     tccrb: u8,
-    /// Whether it is Timer/Counter2.
-    asynchronous: bool,
+    kind: Kind,
     layout: Layout,
     vectors: Vectors,
     /// What Timer/Counter2 has for its oscillator.
@@ -184,24 +218,24 @@ impl Timer8 {
     /// A timer placed where a device has it.
     ///
     /// Its registers and vectors are where `layout` and `vectors` put them.
-    /// It is Timer/Counter2, with ASSR and its prescaler, where it has
-    /// `asynchronous` operation. It reads its external clock from `tn`,
-    /// where it has one, and drives its compare outputs through `outputs`.
+    /// It reads its external clock from `tn`, where it has one, and drives its
+    /// compare outputs through `outputs`.
     pub fn placed(
         layout: Layout,
         vectors: Vectors,
-        asynchronous: bool,
+        kind: Kind,
         tn: Option<InputId>,
         outputs: [Option<DriverId>; 2],
     ) -> Self {
         let [a, b] = outputs;
+        let asynchronous = kind == Kind::Asynchronous;
         let clocks = if asynchronous { &TIMER2_CLOCKS } else { &SYNCHRONOUS_CLOCKS };
         let base = Timer::new(0xFF, clocks, 2, false, tn, [a, b, None]);
         let base = if asynchronous { base.with_own_prescaler() } else { base };
         Timer8 {
             base,
             tccrb: 0,
-            asynchronous,
+            kind,
             layout,
             vectors,
             oscillator: OscillatorPins::Absent,
@@ -225,6 +259,11 @@ impl Timer8 {
         self
     }
 
+    /// Whether it is Timer/Counter2.
+    fn is_asynchronous(&self) -> bool {
+        self.kind == Kind::Asynchronous
+    }
+
     /// Whether AS2 clocks the timer from TOSC1.
     fn counts_tosc1(&self) -> bool {
         self.assr & AS2 != 0
@@ -240,7 +279,8 @@ impl Timer8 {
     /// or stops: Timer/Counter2's, which PRTIM2 stops, and a sleep mode that
     /// stops clkI/O.
     fn gate(&mut self, cx: &mut BusCx) {
-        let Some(domain) = cx.shared::<Shared>().timer2_clock.filter(|_| self.asynchronous) else {
+        let Some(domain) = cx.shared::<Shared>().timer2_clock.filter(|_| self.is_asynchronous())
+        else {
             return;
         };
         let asleep = match self.asleep {
@@ -571,7 +611,10 @@ impl Timer8 {
                                and TCCR2x are written (ASSR)",
                     });
                 }
-                let mode = Self::mode(self.base.tccra, tccrb)?;
+                let mode = match self.kind {
+                    Kind::CompareOnly => Mode::of_8_bits(if tccrb & CTC != 0 { 2 } else { 0 })?,
+                    _ => Self::mode(self.base.tccra, tccrb)?,
+                };
                 let starts = self.base.cs & CS == 0 && tccrb & CS != 0;
                 self.base.clock_select(tccrb & CS, cx)?;
                 if let Some(time) = latched.filter(|_| starts) {
@@ -579,7 +622,10 @@ impl Timer8 {
                 }
                 self.base.mode_set(mode, self.base.tccra);
                 self.tccrb = tccrb;
-                self.base.force(value.reverse_bits() & 0b11);
+                // A timer without outputs has no strobes either.
+                if self.kind != Kind::CompareOnly {
+                    self.base.force(value.reverse_bits() & 0b11);
+                }
             }
             TCNT0 => self.base.tcnt_write(u16::from(value)),
             OCR0A => self.base.ocr_write(0, u16::from(value)),
@@ -758,12 +804,12 @@ pub struct Wires {
 pub fn placed(
     layout: Layout,
     vectors: Vectors,
-    asynchronous: bool,
+    kind: Kind,
     wires: Wires,
     oscillator: OscillatorPins,
 ) -> Async<Timer8> {
     let Wires { tn, outputs, triggers, matches } = wires;
-    let mut timer = Timer8::placed(layout, vectors, asynchronous, tn, outputs);
+    let mut timer = Timer8::placed(layout, vectors, kind, tn, outputs);
     timer.base = timer.base.with_triggers(triggers).with_matches(matches);
     Async::new(timer.with_oscillator(oscillator), behaviour)
 }
@@ -857,7 +903,7 @@ impl Registers for Timer8 {
                 Some(mode) => self.fall_asleep(mode, cx)?,
                 None => self.wake(cx)?,
             }
-        } else if self.asynchronous
+        } else if self.is_asynchronous()
             && self.base.cs != 0
             && entered.is_some_and(sleep::Mode::runs_timer2)
         {
@@ -896,7 +942,7 @@ impl Registers for Timer8 {
     // TODO: measure on hardware when PSRASY resets an asynchronous prescaler.
     fn signal(&mut self, signal: Signal, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         self.catch_up(cx.cycle.max(self.base.synced), cx)?;
-        let async_only = self.asynchronous && self.counts_tosc1();
+        let async_only = self.is_asynchronous() && self.counts_tosc1();
         if async_only && [power::STOP, power::START].contains(&signal) {
             return Err(PeripheralFault::Undefined {
                 what: "PRTIM2 with Timer/Counter2 asynchronous (PRR, ASSR AS2)",
@@ -908,7 +954,7 @@ impl Registers for Timer8 {
                        reset after edges of TOSC1 (GTCCR, ASSR AS2)",
             });
         }
-        if self.asynchronous && [power::STOP, power::START].contains(&signal) {
+        if self.is_asynchronous() && [power::STOP, power::START].contains(&signal) {
             self.reduced = signal == power::STOP;
             self.gate(cx);
         }

@@ -160,7 +160,7 @@ fn the_models_have_the_attiny4313s_vectors_and_pins() {
         match &planned.model {
             Model::Exint { vectors, int, pcint, synchronous, general, .. } => {
                 let mut expected =
-                    exint::Vectors { int: [None; 8], pcint: [Some(11), Some(19), Some(20)] };
+                    exint::Vectors { int: [None; 8], pcint: [Some(11), Some(19), Some(20), None] };
                 (expected.int[0], expected.int[1]) = (Some(1), Some(2));
                 assert_eq!(*vectors, expected);
                 assert_eq!(int[..2], [Some(pin('D', 2)), Some(pin('D', 3))]);

@@ -51,7 +51,8 @@ fn bench(asynchronous: bool) -> Bench {
     let layout = Layout::as_on_the_atmega328p();
     let vectors = Vectors::as_on_the_atmega328p();
     let tn = (!asynchronous).then_some(t0_input);
-    let timer = Timer8::placed(layout, vectors, asynchronous, tn, drivers);
+    let kind = if asynchronous { Kind::Asynchronous } else { Kind::Pwm };
+    let timer = Timer8::placed(layout, vectors, kind, tn, drivers);
     let clock = Clock::new(16_000_000);
     Bench { sim, clock, timer, shared: Shared::default(), t0, outputs, findings: Vec::new() }
 }
@@ -350,7 +351,7 @@ fn the_function_waits_for_the_cycle_a_request_starts() {
     let mut timer = placed(
         Layout::as_on_the_atmega328p(),
         vectors,
-        false,
+        Kind::Pwm,
         Wires { tn: None, outputs: [None; 2], triggers: Vec::new(), matches: None },
         OscillatorPins::Absent,
     );

@@ -10,7 +10,7 @@ use super::*;
 use crate::device::{Model, Pin, SignalPin};
 use crate::spm::Sections;
 use crate::testing::{Board, WATCHDOG_HZ, elf_load_for, in_u1};
-use crate::{exint, timer16};
+use crate::{exint, timer8, timer16};
 
 /// An ATmega2560 on a 16 MHz crystal, undivided, with the JTAG interface
 /// off, so that PF7 to PF4 are the firmware's: the low power crystal
@@ -68,7 +68,7 @@ fn the_models_have_the_atmega2560s_vectors_and_pins() {
             Model::Exint { vectors, int, pcint, .. } => {
                 let expected = exint::Vectors {
                     int: [1, 2, 3, 4, 5, 6, 7, 8].map(Some),
-                    pcint: [9, 10, 11].map(Some),
+                    pcint: [Some(9), Some(10), Some(11), None],
                 };
                 assert_eq!(*vectors, expected);
                 let ports = ['D', 'D', 'D', 'D', 'E', 'E', 'E', 'E'];
@@ -105,14 +105,14 @@ fn the_models_have_the_atmega2560s_vectors_and_pins() {
             }
             // Tables 13-6, 13-12 and 13-21: OC0A on PB7, T0 on PD7 and OC0B
             // on PG5.
-            Model::Timer8 { vectors, asynchronous: false, t, outputs, .. } => {
+            Model::Timer8 { vectors, kind: timer8::Kind::Pwm, t, outputs, .. } => {
                 assert_eq!((vectors.compa, vectors.compb, vectors.ovf), (21, 22, 23));
                 assert_eq!(*t, Some(pin('D', 7)));
                 assert_eq!(*outputs, [Some(pin('B', 7)), Some(pin('G', 5))]);
             }
             // Table 14-1 has the vectors, and tables 13-6 and 13-24 OC2A on
             // PB4 and OC2B on PH6.
-            Model::Timer8 { vectors, asynchronous: true, t, outputs, .. } => {
+            Model::Timer8 { vectors, kind: timer8::Kind::Asynchronous, t, outputs, .. } => {
                 assert_eq!((vectors.compa, vectors.compb, vectors.ovf), (13, 14, 15));
                 assert_eq!(*t, None);
                 assert_eq!(*outputs, [Some(pin('B', 4)), Some(pin('H', 6))]);
@@ -147,6 +147,7 @@ fn the_models_have_the_atmega2560s_vectors_and_pins() {
             // 1. Tables 13-18 and 13-30: ADC0 to ADC7 on port F and ADC8 to
             // ADC15 on port K. Table 13-15: AIN0 on PE2 and AIN1 on PE3.
             Model::Ac { .. } => panic!("the ATmega2560's comparator is the ADC's"),
+            Model::Portcr { .. } => panic!("the ATmega2560 has no PORTCR"),
             Model::Adc { vector, inputs, comparator, ain0, ain1, .. } => {
                 let port = |channel: u8| if channel < 8 { 'F' } else { 'K' };
                 let channel = |n| Some(SignalPin::Port(pin(port(n), n % 8)));

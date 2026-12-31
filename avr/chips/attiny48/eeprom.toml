@@ -1,0 +1,11 @@
+# The EEPROM's registers. Doc8008H section 5.4.
+
+# Table 9-1.
+interrupts = ["EE_RDY"]
+
+[register]
+EECR = { reset = "0b00XX_00X0", checked = true } # 5.4.3
+EEDR = { reset = 0x00, checked = true }          # 5.4.2
+# 5.4.1: "The initial value of EEAR is undefined", for the 6 bits that 64 bytes
+# need. EEARH has none, and no address either.
+EEAR = { reset = "0b00XX_XXXX", checked = true }

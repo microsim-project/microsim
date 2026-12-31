@@ -1,6 +1,6 @@
 //! The external interrupts INT0 to INT7 and the pin change interrupts.
 //!
-//! The pin change interrupts come in groups of up to eight, PCINT0 to PCINT23,
+//! The pin change interrupts come in groups of up to eight, PCINT0 to PCINT31,
 //! of which a device has some. The ATmega328P has INT0 and INT1 and three
 //! groups (DS40002061B section 13), the ATmega32U4 INT0 to INT3, INT6 and one
 //! group (Atmel-7766J chapter 11). The sense control of INT0 to INT3 is in
@@ -13,7 +13,9 @@
 //! (DS40002269A section 9.3). The ATtiny25, 45 and 85 have them too, with one
 //! group of pin change interrupts, whose mask is PCMSK (doc2586Q section 9.3).
 //! The ATtiny2313A and 4313 have INT1 there too and three groups, of eight,
-//! three and seven pins (doc8246B section 9.3).
+//! three and seven pins (doc8246B section 9.3). The ATtiny48 and 88 have a
+//! fourth group, of four pins, and otherwise the ATmega328P's registers
+//! (doc8008H section 9.3).
 //!
 //! Each pin is read through the same synchroniser as PINx: what a PINx read
 //! in cycle k sees, the interrupt logic sees at edge k. From there:
@@ -105,6 +107,10 @@ pub const PCMSK2: u16 = 0x6D;
 /// Where the ATmega32U4 has EICRB. The ATmega328P has none, and nothing at
 /// this address.
 pub const EICRB: u16 = 0x6A;
+/// The mask of the fourth group. The ATtiny88 has it at 0x6A, where the
+/// ATmega32U4 has EICRB, so that the model knows it by an address at which
+/// neither has anything.
+pub const PCMSK3: u16 = 0x73;
 
 // Where DS40002269A chapter 22 has the ATtiny84A's. The ATmega328P has nothing
 // at these addresses.
@@ -117,9 +123,9 @@ const GENERAL_INT0: u8 = 6;
 /// The bits of PCIEx in GIMSK and of PCIFx in GIFR by group, on a chip with
 /// one group of pin change interrupts (doc2586Q sections 9.3.2 and 9.3.3), two
 /// (DS40002269A sections 9.3.2 and 9.3.3) and three (doc8246B sections 9.3.2
-/// and 9.3.3).
+/// and 9.3.3). No chip has GIMSK and four.
 const GENERAL_PCINT: [[u8; GROUPS]; GROUPS] =
-    [[1 << 5, 0, 0], [1 << 4, 1 << 5, 0], [1 << 5, 1 << 3, 1 << 4]];
+    [[1 << 5, 0, 0, 0], [1 << 4, 1 << 5, 0, 0], [1 << 5, 1 << 3, 1 << 4, 0], [0; GROUPS]];
 
 /// What the system registers tell the model as the program writes the sense
 /// control of INT0, and of INT1 above it, to MCUCR.
@@ -130,7 +136,7 @@ pub fn sense(isc: u8) -> Signal {
 /// INT0 to INT7.
 pub const INTS: usize = 8;
 /// The groups of pin change interrupts, eight pins each.
-pub const GROUPS: usize = 3;
+pub const GROUPS: usize = 4;
 
 /// The registers the model implements for a device with the interrupts
 /// `vectors` gives: EICRB only for INT4 to INT7, and PCICR, PCIFR and a
@@ -151,7 +157,8 @@ pub fn registers(vectors: &Vectors, general: bool) -> Vec<ModelledRegister> {
         registers.push(register("PCIFR", &[PCIFR]));
     }
     let first = if general && vectors.pcint[1].is_none() { "PCMSK" } else { "PCMSK0" };
-    let pcmsk = [(first, &[PCMSK0]), ("PCMSK1", &[PCMSK1]), ("PCMSK2", &[PCMSK2])];
+    let pcmsk =
+        [(first, &[PCMSK0]), ("PCMSK1", &[PCMSK1]), ("PCMSK2", &[PCMSK2]), ("PCMSK3", &[PCMSK3])];
     for (group, (name, address)) in pcmsk.into_iter().enumerate() {
         if vectors.pcint[group].is_some() {
             registers.push(register(name, address));
@@ -173,12 +180,12 @@ impl Default for Vectors {
     fn default() -> Self {
         let mut int = [None; INTS];
         (int[0], int[1]) = (Some(1), Some(2));
-        Vectors { int, pcint: [Some(3), Some(4), Some(5)] }
+        Vectors { int, pcint: [Some(3), Some(4), Some(5), None] }
     }
 }
 
 /// The nets of the pins: of INTn by n, which every INTn that has a vector
-/// needs, and of PCINT0 to PCINT23 by group and bit, where the device has
+/// needs, and of PCINT0 to PCINT31 by group and bit, where the device has
 /// them.
 #[derive(Clone, Copy, Debug)]
 pub struct Pins {
@@ -575,6 +582,7 @@ impl Exint {
             PCMSK0 => self.pcmsk[0],
             PCMSK1 => self.pcmsk[1],
             PCMSK2 => self.pcmsk[2],
+            PCMSK3 => self.pcmsk[3],
             _ => unreachable!("not an external interrupt register: {addr:#x}"),
         }
     }
@@ -602,6 +610,7 @@ impl Exint {
             PCMSK0 => self.pcmsk_write(0, value, cx),
             PCMSK1 => self.pcmsk_write(1, value, cx),
             PCMSK2 => self.pcmsk_write(2, value, cx),
+            PCMSK3 => self.pcmsk_write(3, value, cx),
             _ => unreachable!("not an external interrupt register: {addr:#x}"),
         }
         self.triggers_drive(cx.cycle, cx);

@@ -23,6 +23,9 @@ What changes for users of `microsim-avr`.
 - Adds the ATtiny25, ATtiny45 and ATtiny85, in `attiny25`, `attiny45` and
   `attiny85`, with the same peripherals and the PLL that clocks their
   Timer/Counter1 with up to 64 MHz.
+- Adds the ATtiny48 and ATtiny88, in `attiny48` and `attiny88`, with their ports
+  and PORTCR, external interrupts, EEPROM, Timer/Counter0 and 1, watchdog, ADC,
+  analog comparator, SPI, TWI with its high-speed mode, and self-programming.
 - `Config::revision` builds an ATtiny25, ATtiny45 or ATtiny85 as an older silicon
   revision, with its power-on reset and without BODS where that revision has
   none.

@@ -11,7 +11,7 @@ use crate::device::Device;
 use crate::testing::{Board, build_for, in_peripheral, in_u1};
 use crate::{
     atmega16u2, atmega32u4, atmega168p, atmega328p, atmega2560, attiny13a, attiny24a, attiny25,
-    attiny44a, attiny45, attiny84a, attiny85, attiny2313a, attiny4313,
+    attiny44a, attiny45, attiny48, attiny84a, attiny85, attiny88, attiny2313a, attiny4313,
 };
 
 /// OSCCAL in data memory on the ATmegas and on the ATtinys.
@@ -95,6 +95,18 @@ fn in_each_of_the_two_ranges_a_higher_value_gives_a_higher_frequency() {
 #[test]
 fn the_attiny84as_frequency_rises_over_both_ranges() {
     assert!(factor(attiny84a::device(), 0x7F, 0x80) > 1.0);
+}
+
+/// Doc8008H section 6.6.1: "A setting of 0x00 gives the lowest frequency and a
+/// setting of 0xFF gives the highest frequency", as in figures 23-57 and
+/// 23-114.
+#[test]
+fn the_attiny48s_and_attiny88s_frequencies_rise_all_the_way() {
+    for device in [attiny48::device(), attiny88::device()] {
+        for value in 0..0xFF {
+            assert!(factor(device, value, value + 1) > 1.0, "{} at {value:#x}", device.name);
+        }
+    }
 }
 
 /// Atmel-7766J section 6.5.1: "The calibration range is ±40% and linear

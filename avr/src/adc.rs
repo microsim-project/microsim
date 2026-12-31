@@ -64,6 +64,16 @@
 //! - VCC, or an internal reference of 1.1 V (table 14-2).
 //! - The trigger sources, and DIDR0, are the ATtiny25 family's (table 14-5).
 //!
+//! The ATtiny48 and 88 have the ATmega328P's by chapter 17 of doc8008H, with
+//! these differences:
+//!
+//! - ADC6 and ADC7 are port pins, with bits of DIDR0.
+//! - AVCC, or an internal reference of 1.1 V, which REFS0 clear selects (table
+//!   17-3). There is no AREF.
+//! - The internal reference, as VREF or as the input, needs 1 ms to settle, as
+//!   the ATtiny24A's does (table 17-4, note 2).
+//! - The temperature sensor's codes are the ATtiny24A's (table 17-2).
+//!
 //! What their datasheets do not say is as on the ATmega2560: when differential
 //! conversions start, which Microchip's simulator core for the ATtiny84A has as
 //! the ATmega2560 does, and the cycles of the chip's clock around a conversion.
@@ -384,6 +394,9 @@ pub enum Kind {
     /// bipolar mode and an input polarity reversal, and references of 1.1 V and
     /// 2.56 V (doc2586Q tables 17-3 and 17-4).
     Attiny25,
+    /// ADC0 to ADC7 and a temperature sensor, and a reference of 1.1 V besides
+    /// AVCC (doc8008H tables 17-3 and 17-4).
+    Attiny48,
 }
 
 impl Kind {
@@ -392,7 +405,7 @@ impl Kind {
         match self {
             Kind::Attiny13 | Kind::Attiny25 => 4,
             Kind::Atmega640 => 16,
-            Kind::Atmega48 | Kind::Attiny24 => 8,
+            Kind::Atmega48 | Kind::Attiny24 | Kind::Attiny48 => 8,
             Kind::Atmega16u4 => 14,
         }
     }
@@ -406,7 +419,7 @@ impl Kind {
     /// 24-6, Atmel-7766J table 24-6).
     pub fn sources(self) -> &'static [&'static str] {
         match self {
-            Kind::Atmega640 | Kind::Atmega48 | Kind::Attiny24 => &SOURCES[..7],
+            Kind::Atmega640 | Kind::Atmega48 | Kind::Attiny24 | Kind::Attiny48 => &SOURCES[..7],
             Kind::Atmega16u4 => &SOURCES,
             Kind::Attiny13 | Kind::Attiny25 => &SOURCES_25,
         }
@@ -417,7 +430,7 @@ impl Kind {
         match self {
             Kind::Atmega640 | Kind::Atmega16u4 => &REGISTERS,
             // Without DIDR2, the last.
-            Kind::Atmega48 | Kind::Attiny13 | Kind::Attiny24 | Kind::Attiny25 => &REGISTERS[..5],
+            _ => &REGISTERS[..5],
         }
     }
 
@@ -426,6 +439,7 @@ impl Kind {
         match self {
             Kind::Atmega640 | Kind::Atmega16u4 | Kind::Attiny24 | Kind::Attiny25 => 0xFF,
             Kind::Atmega48 => 0b1110_1111,
+            Kind::Attiny48 => REFS0 | ADLAR | MUX3_0,
             Kind::Attiny13 => REFS0 | ADLAR | 0b11,
         }
     }
@@ -434,7 +448,7 @@ impl Kind {
     fn adcsrb(self) -> u8 {
         match self {
             Kind::Atmega640 => ACME | MUX5 | ADTS,
-            Kind::Atmega48 | Kind::Attiny13 => ACME | ADTS,
+            Kind::Atmega48 | Kind::Attiny13 | Kind::Attiny48 => ACME | ADTS,
             Kind::Atmega16u4 => ADHSM_16U4 | ACME | MUX5_16U4 | ADTS_16U4,
             Kind::Attiny24 => 0xFF,
             Kind::Attiny25 => BIN | ACME | IPR_25 | ADTS,
@@ -445,8 +459,8 @@ impl Kind {
     fn mux5(self) -> u8 {
         match self {
             Kind::Atmega640 => MUX5,
-            Kind::Atmega48 | Kind::Attiny13 | Kind::Attiny24 | Kind::Attiny25 => 0,
             Kind::Atmega16u4 => MUX5_16U4,
+            _ => 0,
         }
     }
 
@@ -458,10 +472,15 @@ impl Kind {
         }
     }
 
-    /// Whether it is one with a bipolar mode, a reference that settles and a
-    /// long conversion after a change of REFS.
+    /// Whether it is one with a bipolar mode and a long conversion after a
+    /// change of REFS.
     pub fn is_bipolar(self) -> bool {
         matches!(self, Kind::Attiny24 | Kind::Attiny25)
+    }
+
+    /// Whether its internal reference has to settle once it is selected.
+    fn has_settling(self) -> bool {
+        self.is_bipolar() || self == Kind::Attiny48
     }
 
     /// The bits of ADMUX that select the reference.
@@ -882,10 +901,10 @@ fn differential_25(mux: u8, reversed: bool) -> Input {
     Input::Differential { positive, negative, gain: if mux & 1 == 0 { 1.0 } else { 20.0 } }
 }
 
-/// The ATtiny24A and ATtiny25 families' typical result for their temperature
-/// sensor at `celsius`: 230 at -40 °C, 300 at 25 °C and 370 at 85 °C
-/// (DS40002269A table 16-2, doc2586Q table 17-2). The voltage is in the middle
-/// of the code, against 1.1 V.
+/// The ATtiny24A, ATtiny25 and ATtiny48 families' typical result for their
+/// temperature sensor at `celsius`: 230 at -40 °C, 300 at 25 °C and 370 at 85
+/// °C (DS40002269A table 16-2, doc2586Q table 17-2, doc8008H table 17-2). The
+/// voltage is in the middle of the code, against 1.1 V.
 fn sensor_volts_24(celsius: f64) -> f64 {
     let above = celsius - 25.0;
     let code = 300.0 + above * 70.0 / if above < 0.0 { 65.0 } else { 60.0 };
@@ -956,7 +975,7 @@ impl Regs {
         }
         match (self.kind, self.admux >> REFS_SHIFT) {
             (Kind::Attiny13 | Kind::Attiny24 | Kind::Attiny25, 0) => Ok(Reference::Avcc),
-            (Kind::Attiny13, _) => internal(0),
+            (Kind::Attiny13, _) | (Kind::Attiny48, 0) => internal(0),
             (Kind::Attiny24 | Kind::Attiny25, 1) | (_, 0) => Ok(Reference::Aref),
             (_, 1) => Ok(Reference::Avcc),
             (_, refs) => internal(usize::from(refs & 1)),
@@ -970,6 +989,7 @@ impl Regs {
             && match self.kind {
                 Kind::Attiny24 => refs == REFS1 || self.admux & MUX5_0 == INTERNAL_24,
                 Kind::Attiny25 => refs & REFS1 != 0 || self.admux & MUX3_0 == BANDGAP_25,
+                Kind::Attiny48 => refs == 0 || self.admux & MUX3_0 == BANDGAP_48,
                 _ => false,
             }
     }
@@ -1115,7 +1135,7 @@ impl Regs {
     fn input(&self) -> Result<Input, PeripheralFault> {
         match self.kind {
             Kind::Atmega640 => self.input_640(),
-            Kind::Atmega48 => match self.admux & MUX3_0 {
+            Kind::Atmega48 | Kind::Attiny48 => match self.admux & MUX3_0 {
                 channel @ 0..=7 => Ok(Input::Pin(channel.into())),
                 TEMPERATURE_48 => Ok(Input::Temperature),
                 BANDGAP_48 => Ok(Input::Bandgap),
@@ -1269,7 +1289,7 @@ impl Regs {
         };
         let internal = matches!(latched.reference, Reference::Internal(_));
         // The ATtinys' has to settle for longer than tBG.
-        let settles = self.kind.is_bipolar();
+        let settles = self.kind.has_settling();
         if (internal || latched.input == Input::Bandgap) && !settles {
             self.bandgap_check("an ADC conversion with the bandgap reference within tBG", cx);
         }
@@ -1294,7 +1314,7 @@ impl Regs {
                     );
                 };
                 Some(match self.kind {
-                    Kind::Attiny24 | Kind::Attiny25 => sensor_volts_24(celsius),
+                    Kind::Attiny24 | Kind::Attiny25 | Kind::Attiny48 => sensor_volts_24(celsius),
                     _ => sensor_volts(celsius),
                 })
             }

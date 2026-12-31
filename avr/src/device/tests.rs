@@ -47,8 +47,11 @@ fn the_atmega328p_has_its_memories_and_every_model_where_the_model_has_it() {
     for planned in &device.models {
         match &planned.model {
             Model::Ac { .. } => panic!("the ATmega328P's comparator is the ADC's"),
+            Model::Portcr { .. } => panic!("the ATmega328P has no PORTCR"),
             Model::Usi { .. } => panic!("the ATmega328P has no USI"),
-            Model::FastTimer { .. } => panic!("the ATmega328P has no such timer"),
+            Model::FastTimer { .. } | Model::Timer8 { kind: timer8::Kind::CompareOnly, .. } => {
+                panic!("the ATmega328P has no such timer")
+            }
             // Table 12-6: ADC is vector 22 and ANALOG COMP 24, counted from 1.
             // Table 14-6: ADC0 to ADC5 are PC0 to PC5. Section 1.1.9: ADC6 and
             // ADC7 have pins of their own. Table 14-9: AIN0 on PD6 and AIN1
@@ -64,7 +67,7 @@ fn the_atmega328p_has_its_memories_and_every_model_where_the_model_has_it() {
                 assert_eq!((*comparator, *ain0, *ain1), (23, pd(6), Some(pd(7))));
             }
             // Table 14-9: T0 on PD4, OC0B on PD5 and OC0A on PD6.
-            Model::Timer8 { layout, vectors, asynchronous: false, t, outputs, tosc } => {
+            Model::Timer8 { layout, vectors, kind: timer8::Kind::Pwm, t, outputs, tosc } => {
                 assert_eq!(*tosc, None, "only Timer/Counter2 has TOSC1 and TOSC2");
                 let expected = timer8::Vectors::as_on_the_atmega328p();
                 assert_eq!((layout, vectors), (&Layout::default(), &expected));
@@ -74,7 +77,9 @@ fn the_atmega328p_has_its_memories_and_every_model_where_the_model_has_it() {
             // Table 12-6 has the vectors, and tables 14-3 and 14-9 OC2A on
             // PB3 and OC2B on PD3. Timer/Counter2 has no T pin. Table 14-3:
             // TOSC1 on PB6 and TOSC2 on PB7.
-            Model::Timer8 { vectors, asynchronous: true, t, outputs, tosc, .. } => {
+            Model::Timer8 {
+                vectors, kind: timer8::Kind::Asynchronous, t, outputs, tosc, ..
+            } => {
                 assert_eq!((vectors.compa, vectors.compb, vectors.ovf), (7, 8, 9));
                 let pin = |port, bit| Some(Pin { port, bit });
                 assert_eq!((*t, *outputs), (None, [pin('B', 3), pin('D', 3)]));
@@ -104,9 +109,9 @@ fn the_atmega328p_has_its_memories_and_every_model_where_the_model_has_it() {
             // Table 12-6: TWI is vector 25, counted from 1. Table 14-6: SDA
             // and SCL are PC4 and PC5.
             // DS40002061B section 22.5.4 has no abort.
-            Model::Twi { layout, vector, scl, sda, wake_aborts } => {
+            Model::Twi { layout, vector, scl, sda, wake_aborts, high_speed } => {
                 assert_eq!((layout, *vector), (&Layout::default(), 24));
-                assert!(!wake_aborts);
+                assert!(!wake_aborts && !high_speed);
                 let pc = |bit| Pin { port: 'C', bit };
                 assert_eq!([*sda, *scl], [pc(4), pc(5)]);
             }
@@ -469,8 +474,9 @@ fn two_models_cannot_claim_one_register() {
     let chip = chip(ATMEGA328P);
     let mut planner = Planner::new(&chip, PART).unwrap();
     let tc0 = peripheral(&chip, "TC0");
-    planner.layout(tc0, "TC0", timer8::registers(false)).unwrap();
-    let Err(Error::Unsupported(why)) = planner.layout(tc0, "another", timer8::registers(false))
+    planner.layout(tc0, "TC0", timer8::Kind::Pwm.registers()).unwrap();
+    let Err(Error::Unsupported(why)) =
+        planner.layout(tc0, "another", timer8::Kind::Pwm.registers())
     else {
         panic!("claimed twice");
     };

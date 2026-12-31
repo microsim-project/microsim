@@ -20,6 +20,7 @@ mod atmega48;
 mod attiny13;
 mod attiny24;
 mod attiny25;
+mod attiny48;
 mod capture;
 mod differential;
 mod triggers;

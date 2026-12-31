@@ -1,0 +1,17 @@
+# The 8-bit Timer/Counter0, which has two compare units but no outputs for them
+# and no PWM. Its one control register has the clock select and CTC0. Doc8008H
+# chapter 11.
+
+# Table 9-1: TIMER0_COMPA, TIMER0_COMPB and TIMER0_OVF.
+interrupts = ["COMPA", "COMPB", "OVF"]
+
+# Table 10-11: T is the datasheet's T0, the external counter input.
+signals = { T = "in" }
+
+[register]
+"TIFR{n}" = { reset = 0x00, checked = true }  # 11.8.6
+"TCCR{n}A" = { reset = 0x00, checked = true } # 11.8.1
+"TCNT{n}" = { reset = 0x00, checked = true }  # 11.8.2
+"OCR{n}A" = { reset = 0x00, checked = true }  # 11.8.3
+"OCR{n}B" = { reset = 0x00, checked = true }  # 11.8.4
+"TIMSK{n}" = { reset = 0x00, checked = true } # 11.8.5

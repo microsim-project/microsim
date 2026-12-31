@@ -64,7 +64,8 @@ fn the_models_have_the_atmega16u2s_vectors_and_pins() {
             // and PCINT8 to PCINT12 on PC6, PC5, PC4, PC2 and PD5.
             Model::Exint { vectors, int, pcint, .. } => {
                 let vector = [1, 2, 3, 4, 5, 6, 7, 8].map(Some);
-                let expected = exint::Vectors { int: vector, pcint: [Some(9), Some(10), None] };
+                let expected =
+                    exint::Vectors { int: vector, pcint: [Some(9), Some(10), None, None] };
                 assert_eq!(*vectors, expected);
                 let pins = [
                     ('D', 0),
@@ -139,6 +140,7 @@ fn the_models_have_the_atmega16u2s_vectors_and_pins() {
             Model::Xmem { .. } => panic!("the ATmega16U2 has no external memory interface"),
             Model::Twi { .. } => panic!("the ATmega16U2 has no TWI"),
             Model::Usi { .. } => panic!("the ATmega16U2 has no USI"),
+            Model::Portcr { .. } => panic!("the ATmega16U2 has no PORTCR"),
             Model::FastTimer { .. } => panic!("the ATmega16U2 has no such timer"),
             // Table 11-1: WDT is vector 14, counted from 1. Section 10.5.3:
             // WDTCKD has the early warning and the clock divider.

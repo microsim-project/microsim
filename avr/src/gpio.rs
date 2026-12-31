@@ -21,7 +21,9 @@
 //! same input synchroniser (see `exint`).
 //!
 //! PUD in MCUCR disables the pull-ups of all ports, through another net of the
-//! chip's own: see [`Pins::pull_ups_disable_by`].
+//! chip's own: see [`Pins::pull_ups_disable_by`]. On a chip with PORTCR, that
+//! disables them port by port as well, and has a port break before it makes:
+//! see [`Pins::break_before_make_by`] and `portcr.rs`.
 
 use std::iter;
 
@@ -99,6 +101,11 @@ pub struct Regs {
     /// For each pin that can be detached from the port without the port
     /// reading it, the net that is high while it is.
     unread: [Option<NetId>; 8],
+    /// The net that is high while the port breaks before it makes.
+    break_before_make: Option<NetId>,
+    /// The bits that the last write to DDRx made outputs with that net high,
+    /// and the cycle from which they drive.
+    opening: (u8, u64),
 }
 
 /// A port's side of its pins.
@@ -119,8 +126,10 @@ pub struct Pins {
     directions: [Option<DriverId>; 8],
     /// What each of those drivers was last asked to do.
     directions_driven: [Option<bool>; 8],
-    /// The net that is high while PUD disables the pull-ups.
-    pull_ups_disabled: Option<NetId>,
+    /// The nets that each disable the pull-ups while they are high.
+    pull_ups_disabled: Vec<NetId>,
+    /// The net that is high while the port breaks before it makes.
+    break_before_make: Option<NetId>,
 }
 
 pub type Port = Async<Regs>;
@@ -141,6 +150,8 @@ pub fn port(pins: Pins, base: u16) -> Port {
         nets: pins.nets,
         inputs: pins.inputs,
         unread,
+        break_before_make: pins.break_before_make,
+        opening: (0, 0),
     };
     Async::new(regs, move |cx| behaviour(cx, pins.clone()))
 }
@@ -162,17 +173,21 @@ pub(crate) fn sample_time(clock: &Clock, cycle: u64) -> Time {
 }
 
 /// Drive the pins as the registers, the takeovers and PUD say, and again
-/// whenever that can have changed: after a write, and when a takeover's
-/// net or PUD's changes.
+/// whenever that can have changed: after a write, when a takeover's net or
+/// PUD's changes, and when a pin that breaks before it makes is to drive.
 async fn behaviour(cx: Cx<Regs>, mut pins: Pins) {
     // Always the same nets, so the waits for them are kept.
     let taken = pins.takeovers.iter().flatten().copied().flat_map(Takeover::nets);
     let mut waits = vec![cx.written()];
-    waits.extend(taken.chain(pins.pull_ups_disabled).map(|net| cx.changed(net)));
+    waits.extend(taken.chain(pins.pull_ups_disabled.iter().copied()).map(|net| cx.changed(net)));
+    let kept = waits.len();
     loop {
-        let (ddr, port) = cx.regs(|regs| (regs.ddr, regs.port));
-        pins.drive(ddr, port, &cx);
+        let (ddr, port, (opening, until)) = cx.regs(|regs| (regs.ddr, regs.port, regs.opening));
+        let opens = opening != 0 && cx.now() < until;
+        pins.drive(ddr, port, if opens { opening } else { 0 }, &cx);
+        waits.truncate(kept);
         waits.iter_mut().for_each(Wait::renew);
+        waits.extend(opens.then(|| cx.until(until)));
         first(&mut waits).await;
     }
 }
@@ -217,14 +232,27 @@ impl Pins {
             takeovers: Default::default(),
             directions: [None; 8],
             directions_driven: [None; 8],
-            pull_ups_disabled: None,
+            pull_ups_disabled: Vec::new(),
+            break_before_make: None,
         }
     }
 
     /// Have no pull-ups while `net` is high, but for those that the JTAG
-    /// interface has on its pins. This is PUD, DS40002061B section 14.4.1.
+    /// interface has on its pins. This is PUD, DS40002061B section 14.4.1. With
+    /// several such nets, any of them does it.
     pub fn pull_ups_disable_by(&mut self, net: NetId) {
-        self.pull_ups_disabled = Some(net);
+        self.pull_ups_disabled.push(net);
+    }
+
+    /// Have a pin that a write to DDRx makes an output be tri-stated for a
+    /// cycle first, while `net` is high. This is BBMx, doc8008H section 10.2.3:
+    /// "an immediate tri-state period lasting one system clock cycle is
+    /// introduced". There is none from output to input.
+    ///
+    /// The model has it only for a pin that DDRx makes an output, and not for
+    /// one that a peripheral takes over, of which the datasheet says nothing.
+    pub fn break_before_make_by(&mut self, net: NetId) {
+        self.break_before_make = Some(net);
     }
 
     /// Let a peripheral take over a pin, besides any that already do.
@@ -264,15 +292,16 @@ impl Pins {
     }
 
     /// Ask for every pin whose drive has changed to be driven anew, at the
-    /// cycle being processed, and every direction that a peripheral needs.
+    /// cycle being processed, and every direction that a peripheral needs. The
+    /// outputs in `opening` do not drive yet.
     ///
     /// The takeovers that decide a pin's direction come first, then those
     /// that decide what an output drives: a pin forced to be an input
     /// drives no port value, as DDOE and PVOE combine in DS40002061B figure
     /// 14-5. A port value that is at a level nobody knows drives that.
-    fn drive(&mut self, ddr: u8, port: u8, cx: &Cx<Regs>) {
+    fn drive(&mut self, ddr: u8, port: u8, opening: u8, cx: &Cx<Regs>) {
         cx.nets(|nets, _| {
-            let disabled = self.pull_ups_disabled.is_some_and(|net| nets.level(net) == Level::High);
+            let disabled = self.pull_ups_disabled.iter().any(|&net| nets.level(net) == Level::High);
             for bit in (0..8).filter(|&bit| self.mask & (1 << bit) != 0) {
                 let mut output = ddr & (1 << bit) != 0;
                 let mut high = port & (1 << bit) != 0;
@@ -321,6 +350,7 @@ impl Pins {
                 let drive = match (taken, output, if output { high } else { pull_up }) {
                     (Some(Level::High), ..) => Drive::High,
                     (Some(Level::Low), ..) => Drive::Low,
+                    (_, true, _) if opening & (1 << bit) != 0 => Drive::HighZ,
                     (_, true, _) if unknown => Drive::Unknown,
                     (_, true, true) => Drive::High,
                     (_, true, false) => Drive::Low,
@@ -392,12 +422,17 @@ impl Regs {
         }
     }
 
-    fn set(&mut self, addr: u16, value: u8) {
+    fn set(&mut self, addr: u16, value: u8, cx: &BusCx) {
         let value = value & self.mask;
         match addr - self.base {
             // Writing 1 to a PINx bit toggles the PORTx bit.
             0 => self.port ^= value,
-            1 => self.ddr = value,
+            1 => {
+                let breaks =
+                    self.break_before_make.is_some_and(|net| cx.nets.level(net) == Level::High);
+                self.opening = (if breaks { value & !self.ddr } else { 0 }, cx.cycle + 1);
+                self.ddr = value;
+            }
             _ => self.port = value,
         }
     }
@@ -414,10 +449,10 @@ impl MemoryMapped for Regs {
         addr: u32,
         size: Size,
         value: u32,
-        _: &mut BusCx,
+        cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
         debug_assert_eq!(size, Size::Byte, "the AVR bus makes byte accesses only");
-        self.set(addr as u16, value as u8);
+        self.set(addr as u16, value as u8, cx);
         Ok(())
     }
 
@@ -428,15 +463,15 @@ impl MemoryMapped for Regs {
         addr: u32,
         bit: u8,
         value: bool,
-        _: &mut BusCx,
+        cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
         let (addr, mask) = (addr as u16, 1 << bit);
         let register = if addr - self.base == 1 { self.ddr } else { self.port };
         match (addr - self.base, value) {
-            (0, true) => self.set(addr, mask),
+            (0, true) => self.set(addr, mask, cx),
             (0, false) => {}
-            (_, true) => self.set(addr, register | mask),
-            (_, false) => self.set(addr, register & !mask),
+            (_, true) => self.set(addr, register | mask, cx),
+            (_, false) => self.set(addr, register & !mask, cx),
         }
         Ok(())
     }

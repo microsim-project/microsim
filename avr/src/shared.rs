@@ -16,6 +16,8 @@ pub struct Shared {
     /// starts: it runs from clkI/O or from its oscillator (DS40002211A section
     /// 20.9).
     pub timer2_clock: Option<DomainId>,
+    /// CLKPS: the clock source is divided by two to the power of it.
+    pub clkps: u8,
     /// The clock domain of the TWI, which the TWI itself stops and starts.
     pub twi_clock: Option<DomainId>,
     /// The clock Timer/Counter4 counts on, which the PLL's PLLTM selects.

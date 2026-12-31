@@ -1,0 +1,16 @@
+# The analog-to-digital converter, whose references are the internal 1.1 V and
+# AVCC. It has no AREF pin. Doc8008H chapter 17.
+
+# Table 9-1.
+interrupts = ["ADC"]
+
+# Tables 10-3 and 10-8: ADC0 to ADC7 are input channels.
+signals = { "ADC{i}" = "in" }
+
+[register]
+ADC = { size = 16, reset = 0x0000, checked = true } # 17.13.3
+ADCSRA = { reset = 0x00, checked = true }           # 17.13.2
+# 17.13.4, and 16.2.1, as its ACME bit is the comparator's.
+ADCSRB = { reset = 0x00, checked = true }
+ADMUX = { reset = 0x00, checked = true }  # 17.13.1
+DIDR0 = { reset = 0x00, checked = true }  # 17.13.5

@@ -112,6 +112,13 @@ impl Control {
         }
     }
 
+    /// The same without IVSEL and IVCE, as the ATtiny48 and 88 have it, which
+    /// have no boot loader section to move the vectors to: doc8008H sections
+    /// 7.5.2 and 10.4.1.
+    pub fn without_ivsel(self) -> Control {
+        Control { has_ivsel: false, ..self }
+    }
+
     /// The MCUCR of a chip without SMCR, with BODS and BODSE if it has a
     /// `bod_sleep`: DS40002269A sections 7.5.1, 9.3.1 and 10.3.1, and doc2586Q
     /// sections 7.5.1, 9.3.1 and 10.4.1.
@@ -778,6 +785,9 @@ impl System {
             }
             self.clkps = clkps;
             self.clkpce_until = None;
+            if cx.shared::<Shared>().clkps != clkps {
+                cx.shared_mut::<Shared>().clkps = clkps;
+            }
             self.retime(cx)?;
             if let Some((pll, _)) = &mut self.fast_pll {
                 pll.prescale(clkps, cx.cycle + 1, cx.clock);

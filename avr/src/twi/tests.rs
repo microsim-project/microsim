@@ -17,6 +17,7 @@ use crate::ComponentFault;
 use crate::atmega328p::{Standalone, Stop};
 use crate::testing::{elf_load, in_atmega328p, in_peripheral};
 
+mod attiny48;
 mod slave;
 mod sleep;
 

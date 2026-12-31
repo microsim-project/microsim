@@ -62,6 +62,7 @@ fn the_models_have_the_atmega32u4s_vectors_and_pins() {
             // Tables 10-3, 10-8, 10-11 and 10-13 have the pins. There is no
             // ADC2, ADC3 or AIN1.
             Model::Ac { .. } => panic!("the ATmega32U4's comparator is the ADC's"),
+            Model::Portcr { .. } => panic!("the ATmega32U4 has no PORTCR"),
             Model::Usi { .. } => panic!("the ATmega32U4 has no USI"),
             Model::FastTimer { .. } => panic!("the ATmega32U4 has no such timer"),
             Model::Adc { vector, kind, inputs, comparator, ain0, ain1, .. } => {
@@ -88,7 +89,7 @@ fn the_models_have_the_atmega32u4s_vectors_and_pins() {
                 assert_eq!((*ain0, *ain1), (pin('E', 6), None));
             }
             Model::Exint { vectors, int, pcint, .. } => {
-                let mut expected = exint::Vectors { int: [None; 8], pcint: [None; 3] };
+                let mut expected = exint::Vectors { int: [None; 8], pcint: [None; 4] };
                 for (n, vector) in [(0, 1), (1, 2), (2, 3), (3, 4), (6, 7)] {
                     expected.int[n] = Some(vector);
                 }

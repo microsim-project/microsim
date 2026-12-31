@@ -1,0 +1,21 @@
+# The 2-wire serial interface. Doc8008H chapter 15.
+
+# Section 15.6.4: "If another interrupt (e.g., INT0) occurs during TWI
+# Power-down address match and wakes up the CPU, the TWI aborts operation".
+variants = ["wake_aborts"]
+
+# Table 9-1.
+interrupts = ["TWI"]
+
+# Table 10-8: SDA and SCL are the bus's data and clock lines, which any device on
+# the bus drives.
+signals = { SDA = "inout", SCL = "inout" }
+
+[register]
+TWBR = { reset = 0x00, checked = true }  # 15.11.1
+TWSR = { reset = 0xF8, checked = true }  # 15.11.3
+TWAR = { reset = 0xFE, checked = true }  # 15.11.5
+TWDR = { reset = 0xFF, checked = true }  # 15.11.4
+TWCR = { reset = 0x00, checked = true }  # 15.11.2
+TWAMR = { reset = 0x00, checked = true } # 15.11.6
+TWHSR = { reset = 0x00, checked = true } # 15.11.7

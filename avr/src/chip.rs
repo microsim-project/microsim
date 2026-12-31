@@ -37,7 +37,7 @@ use microsim_loader::{LoadError, Segment};
 use microsim_proto::usb::{Connection, Pins as UsbPins};
 
 use super::cpu::{self, Cpu, Snapshot, flag};
-use super::device::{Device, FlowPins, Gated, Model, Pin, Planned, SignalPin};
+use super::device::{Device, FlowPins, Gated, Model, Pin, Planned, PortControl, SignalPin};
 pub use super::eeprom::Eeprom;
 use super::fuses::{self, Place, Selected};
 use super::gpio::{self, Pins, Takeover};
@@ -51,6 +51,7 @@ use super::{
 };
 use crate::clock_switch::Fused;
 use crate::fast_pll::{CpuSource, FastPll};
+use crate::portcr::Portcr;
 use crate::power::{self, Gate, Reduction};
 use crate::rc::RcOscillator;
 use crate::{Shared, Vectors, didr};
@@ -474,7 +475,9 @@ impl Config {
                 [reference("VINT1")?, reference("VINT2")?]
             }
             adc::Kind::Atmega48 | adc::Kind::Atmega16u4 => [None, reference("VINT")?],
-            adc::Kind::Attiny13 | adc::Kind::Attiny24 => [reference("VINT")?, None],
+            adc::Kind::Attiny13 | adc::Kind::Attiny24 | adc::Kind::Attiny48 => {
+                [reference("VINT")?, None]
+            }
         };
         Ok(Some(adc::References {
             internal,
@@ -1695,8 +1698,9 @@ struct ChipPins {
 }
 
 /// Put the chip's pins on the board's nets, or refuse a board that names a
-/// pin the chip does not have. `taken` are the port pins that are not their
-/// port's. The drivers of the ports' pins are `pad_drivers`.
+/// pin the part's package does not have. A pin of a port that the package
+/// leaves out is on a net of its own. `taken` are the port pins that are not
+/// their port's. The drivers of the ports' pins are `pad_drivers`.
 fn chip_pins(
     device: &Device,
     reset_pin: Option<SignalPin>,
@@ -1711,7 +1715,8 @@ fn chip_pins(
         let letter = planned.letter;
         let pin_nets = std::array::from_fn(|bit| {
             let name = format!("P{letter}{bit}");
-            let on_board = if planned.pins & 1 << bit != 0 { board.remove(&name) } else { None };
+            let has_pin = planned.packaged & 1 << bit != 0;
+            let on_board = if has_pin { board.remove(&name) } else { None };
             on_board.unwrap_or_else(|| sim.net_add(name))
         });
         for bit in (0..8).filter(|&bit| planned.pins & 1 << bit != 0) {
@@ -1777,10 +1782,20 @@ fn chip_pins(
         return Err(BuildError::NoSuchPad(NoSuchPad {
             chip: device.part.clone(),
             pad: name.clone(),
-            pads: names.keys().cloned().collect(),
+            pads: packaged(device, names).into_keys().collect(),
         }));
     }
     Ok(ChipPins { ports: pins, names, reset, xtal, xtal1, usb })
+}
+
+/// Those of the chip's pins `names` that the part's package has.
+fn packaged(device: &Device, mut names: BTreeMap<String, NetId>) -> BTreeMap<String, NetId> {
+    for planned in &device.ports {
+        for bit in (0..8).filter(|&bit| planned.packaged & 1 << bit == 0) {
+            names.remove(&format!("P{}{bit}", planned.letter));
+        }
+    }
+    names
 }
 
 /// Wire up the USB controller of `kind`, its registers and its side of the
@@ -2378,6 +2393,32 @@ fn xmem_pins(
     })
 }
 
+/// The bits of PORTCR, each with the driver of its net, which is high while it
+/// is set, if the chip has it.
+fn portcr_nets(
+    device: &Device,
+    sim: &mut Builder,
+    pins: &mut BTreeMap<char, Pins>,
+) -> Vec<(u8, DriverId)> {
+    let bits = device.models.iter().find_map(|planned| match &planned.model {
+        Model::Portcr { bits } => Some(&bits[..]),
+        _ => None,
+    });
+    let mut wire = |&(bit, control): &(u8, PortControl)| {
+        let (net, letter) = match control {
+            PortControl::PullUpDisable(letter) => (sim.net_add(format!("PUD{letter}")), letter),
+            PortControl::BreakBeforeMake(letter) => (sim.net_add(format!("BBM{letter}")), letter),
+        };
+        let port = pins.get_mut(&letter).expect("the port was planned");
+        match control {
+            PortControl::PullUpDisable(_) => port.pull_ups_disable_by(net),
+            PortControl::BreakBeforeMake(_) => port.break_before_make_by(net),
+        }
+        (bit, sim.driver_add(net, INTERNAL))
+    };
+    bits.unwrap_or_default().iter().map(&mut wire).collect()
+}
+
 /// What the models are wired to besides their registers, and the fuse that
 /// one takes.
 struct Wiring<'a> {
@@ -2394,6 +2435,8 @@ struct Wiring<'a> {
     usb: Option<(usb::Pads, usb::bus::Wires)>,
     /// The driver of the net that is high while PUD is set.
     pud: DriverId,
+    /// See [`portcr_nets`].
+    portcr: Vec<(u8, DriverId)>,
     /// The driver of the net that is high while the brown-out detector is off
     /// in sleep, if the fuses enable the detector.
     bod_off: Option<DriverId>,
@@ -2567,6 +2610,7 @@ fn on_io_clock(model: &Model) -> bool {
         | Model::System { .. }
         | Model::Gpior { .. }
         | Model::Gtccr { .. }
+        | Model::Portcr { .. }
         | Model::Exint { .. }
         | Model::Eeprom { .. }
         | Model::Ac { .. }
@@ -2648,11 +2692,12 @@ impl FromBoard {
 
 /// The chip of `peripherals`, with those that run from clkI/O in a clock
 /// domain for it, or in one under it that a power reduction register stops.
-/// `chip` puts it on its clock.
+/// `chip` puts it on its clock, whose prescaler starts at `clkps`.
 fn clocked(
     device: &Device,
     peripherals: Peripherals,
     map: AddressMap,
+    clkps: u8,
     chip: impl FnOnce(Io) -> Chip,
 ) -> Chip {
     let mut chip = chip(Io::new(peripherals, map));
@@ -2668,7 +2713,7 @@ fn clocked(
     for Planned { name, addresses, model } in &device.models {
         let gated = device.power.gated.iter().find(|gated| gated.name == *name);
         let mut domain = None;
-        if let Model::Timer8 { asynchronous: true, .. } = model {
+        if let Model::Timer8 { kind: timer8::Kind::Asynchronous, .. } = model {
             // It gates its clock itself, for PRR too.
             let own = chip.domain_add(DomainId::CHIP, true);
             let id = chip.io.peripherals.find(name).expect("the models were added");
@@ -2697,6 +2742,7 @@ fn clocked(
         _ => None,
     });
     let shared = Shared {
+        clkps,
         io_clock: Some(io_clock),
         timer2_clock,
         twi_clock,
@@ -2719,13 +2765,13 @@ fn model_add(
 ) -> PeripheralId {
     let name = &planned.name[..];
     match &planned.model {
-        Model::Timer8 { layout, vectors, asynchronous, t, .. } => {
+        Model::Timer8 { layout, vectors, kind, t, .. } => {
             let tn = t.as_ref().map(|pin| wiring.input(pin));
             let outputs = <[_; 2]>::try_from(&wiring.timer_outputs[name][..]).expect("two outputs");
             let triggers = wiring.triggers.of_timer(name);
             let matches = wiring.usi.filter(|_| name == "TC0").map(|(_, matches)| matches);
             let oscillator = match wiring.tosc {
-                _ if !*asynchronous => timer8::OscillatorPins::Absent,
+                _ if *kind != timer8::Kind::Asynchronous => timer8::OscillatorPins::Absent,
                 None => timer8::OscillatorPins::Absent,
                 Some(Tosc::Clock) => timer8::OscillatorPins::Clock,
                 Some(Tosc::Free { pins, nets, crystal, external }) => {
@@ -2741,7 +2787,7 @@ fn model_add(
             let timer = timer8::placed(
                 layout.clone(),
                 *vectors,
-                *asynchronous,
+                *kind,
                 timer8::Wires { tn, outputs, triggers, matches },
                 oscillator,
             );
@@ -2779,9 +2825,10 @@ fn model_add(
             let wires = wiring.spi.expect("the SPI is wired");
             peripherals.push(name, spi::placed(wires, layout.clone(), *vector))
         }
-        Model::Twi { layout, vector, wake_aborts, .. } => {
+        Model::Twi { layout, vector, wake_aborts, high_speed, .. } => {
             let wires = wiring.twi.expect("the TWI is wired");
-            peripherals.push(name, twi::placed(wires, layout.clone(), *vector, *wake_aborts))
+            let twi = twi::placed(wires, layout.clone(), *vector, *wake_aborts, *high_speed);
+            peripherals.push(name, twi)
         }
         Model::Usi { layout, vectors, .. } => {
             let (wires, _) = wiring.usi.expect("the USI is wired");
@@ -2829,6 +2876,7 @@ fn model_add(
         }
         Model::Gpior { layout } => peripherals.push(name, Gpior::placed(layout.clone())),
         Model::Gtccr { bits, timers } => peripherals.push(name, Gtccr::new(*bits, timers.clone())),
+        Model::Portcr { .. } => peripherals.push(name, Portcr::new(wiring.portcr.clone())),
         Model::Spm { layout, flash } => {
             let duration = wiring.spm_time.expect("the chip has tSPM");
             peripherals.push(name, spm::placed(layout.clone(), *flash, duration))
@@ -2958,6 +3006,7 @@ impl Core for Cpu {
         let jtag = jtag_pins(device, &fuses, sim, &mut pins);
         let pull_ups_disabled = sim.net_add("PUD");
         pins.values_mut().for_each(|port| port.pull_ups_disable_by(pull_ups_disabled));
+        let portcr = portcr_nets(device, sim, &mut pins);
         let brown_out = brown_out.map(|levels| (levels, sim.net_add("BOD OFF")));
         let xmem = xmem_pins(device, sim, &mut pins);
         let tosc = tosc_pins(device, &clock_pins, sim, &mut pins);
@@ -3000,6 +3049,7 @@ impl Core for Cpu {
             usb: usb_pads,
             jtag_enabled: jtag.map(|(_, driver, ..)| driver),
             pud: sim.driver_add(pull_ups_disabled, INTERNAL),
+            portcr,
             bod_off: brown_out.map(|(_, off)| sim.driver_add(off, INTERNAL)),
             calibration,
             xmem,
@@ -3048,7 +3098,7 @@ impl Core for Cpu {
         }
 
         let system = peripherals.find("SYSTEM").expect("the chip has its system registers");
-        let chip = clocked(device, peripherals, map, |io| match selected {
+        let chip = clocked(device, peripherals, map, clock.clkps, |io| match selected {
             Selected::Internal(_) => Chip::new(io, clock.rate()),
             _ => {
                 let board = FromBoard { selected, xtal, xtal1, system, reset, clkps: clock.clkps };
@@ -3077,7 +3127,7 @@ impl Core for Cpu {
         if let Some((_, driver, ..)) = jtag {
             sim.drive(driver, Drive::High);
         }
-        Ok(Machine::new(&device.part[..], Cpu::new(config), memory, chip, names))
+        Ok(Machine::new(&device.part[..], Cpu::new(config), memory, chip, packaged(device, names)))
     }
 
     fn now(&self) -> u64 {

@@ -2,8 +2,8 @@
 
 The AVR core of Microsim, and the megaAVR and tinyAVR chips built from it: the
 ATmega328P, ATmega168P, ATmega32U4, ATmega2560, ATmega16U2, ATtiny13A,
-ATtiny2313A, ATtiny4313, ATtiny24A, ATtiny44A, ATtiny84A, ATtiny25, ATtiny45 and
-ATtiny85.
+ATtiny2313A, ATtiny4313, ATtiny24A, ATtiny44A, ATtiny84A, ATtiny25, ATtiny45,
+ATtiny85, ATtiny48 and ATtiny88.
 
 This crate is part of [Microsim](https://github.com/microsim-project/microsim).
 To simulate a chip or a board, depend on

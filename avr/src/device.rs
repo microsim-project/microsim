@@ -270,8 +270,10 @@ pub(crate) struct PlannedPort {
     pub name: String,
     pub letter: char,
     pub pinx: u16,
-    /// Which bits have a pin on the part's package.
+    /// Which bits have a pad on the chip.
     pub pins: u8,
+    /// Which of them have a pin on the part's package.
+    pub packaged: u8,
 }
 
 /// A peripheral with a model, and the addresses it claims.
@@ -293,13 +295,21 @@ pub struct FlowPins {
     pub override_direction: bool,
 }
 
+/// What a bit of PORTCR does, to the port of a letter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PortControl {
+    /// PUDx.
+    PullUpDisable(char),
+    /// BBMx.
+    BreakBeforeMake(char),
+}
+
 #[derive(Debug)]
 pub(crate) enum Model {
     Timer8 {
         layout: Layout,
         vectors: timer8::Vectors,
-        /// Whether it is Timer/Counter2, with ASSR and its own prescaler.
-        asynchronous: bool,
+        kind: timer8::Kind,
         /// The external clock input, Tn, where the timer has one.
         t: Option<Pin>,
         /// The pins of the compare units' outputs, OCnA and OCnB, where
@@ -368,6 +378,8 @@ pub(crate) enum Model {
         /// Whether another interrupt that wakes the chip aborts the receiving
         /// of an address.
         wake_aborts: bool,
+        /// Whether it has TWHSR.
+        high_speed: bool,
     },
     Wdt {
         layout: Layout,
@@ -392,6 +404,10 @@ pub(crate) enum Model {
     },
     Gpior {
         layout: Layout,
+    },
+    /// PORTCR, by each bit it has as a mask.
+    Portcr {
+        bits: Vec<(u8, PortControl)>,
     },
     Gtccr {
         /// The bits it has.
@@ -503,8 +519,8 @@ fn unsupported<T>(why: impl Into<String>) -> Result<T, Error> {
 impl Device {
     /// The names of the port pins that the part's package has, such as `"PB5"`.
     pub(crate) fn pads(&self) -> Vec<String> {
-        let names = |&PlannedPort { letter, pins, .. }: &PlannedPort| {
-            let bits = (0..8).filter(move |bit| pins & 1 << bit != 0);
+        let names = |&PlannedPort { letter, packaged, .. }: &PlannedPort| {
+            let bits = (0..8).filter(move |bit| packaged & 1 << bit != 0);
             bits.map(move |bit| format!("P{letter}{bit}"))
         };
         self.ports.iter().flat_map(names).collect()
@@ -584,7 +600,7 @@ type Plan = fn(&mut Planner, &desc::Peripheral) -> Result<(), Error>;
 
 /// The models, by the kind they model. The ports come first: other models
 /// take pins over.
-const MODELS: [(&str, Plan); 26] = [
+const MODELS: [(&str, Plan); 28] = [
     ("port", port_plan),
     ("jtag", jtag_plan),
     ("xmem", xmem_plan),
@@ -594,9 +610,11 @@ const MODELS: [(&str, Plan); 26] = [
     ("adc_single_ended", adc_plan),
     ("adc_bipolar", adc_plan),
     ("adc_polarity", adc_plan),
+    ("adc_internal", adc_plan),
     ("ac", ac_plan),
     ("tc8", timer8_plan),
     ("tc8_async", timer8_async_plan),
+    ("tc8_compare", timer8_compare_plan),
     ("tc16", timer16_plan),
     ("tc10", timer10_plan),
     ("tc8_fast", fast_timer_plan),
@@ -626,8 +644,8 @@ fn port_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(),
     if registers != [pinx, pinx + 1, pinx + 2] {
         return unsupported(format!("{name}'s registers are not PINx, DDRx and PORTx in a row"));
     }
-    let mut pins = 0;
-    for pad in planner.chip.pads.iter().filter(|pad| planner.packaged.contains(&pad.name)) {
+    let (mut pins, mut packaged) = (0, 0);
+    for pad in &planner.chip.pads {
         let Some(port) = pad.port.as_ref().filter(|port| port.peripheral == *name) else {
             continue;
         };
@@ -638,8 +656,11 @@ fn port_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(),
             return unsupported(format!("pad {} is not checked", pad.name));
         }
         pins |= 1 << port.bit;
+        if planner.packaged.contains(&pad.name) {
+            packaged |= 1 << port.bit;
+        }
     }
-    planner.ports.push(PlannedPort { name: name.clone(), letter, pinx, pins });
+    planner.ports.push(PlannedPort { name: name.clone(), letter, pinx, pins, packaged });
     Ok(())
 }
 
@@ -660,7 +681,7 @@ fn jtag_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(),
 }
 
 /// The external interrupts INT0 to INT7 and the pin change interrupts in up
-/// to three groups of eight, those the description has vectors for.
+/// to four groups of eight, those the description has vectors for.
 fn exint_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
     let name = &peripheral.name;
     let has = |vector: &str| peripheral.interrupts.iter().any(|interrupt| interrupt.name == vector);
@@ -795,10 +816,10 @@ fn eeprom_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(
 /// ATmega48 family (DS40002061B chapter 24), which has no DIDR2, or that of the
 /// ATmega16U4/32U4 (Atmel-7766J chapter 24), whose comparator has no AIN1, or
 /// that of the ATtiny24A (DS40002269A chapter 16) or ATtiny25 (doc2586Q chapter
-/// 17) family or of the ATtiny13A (DS40002307A chapter 14). With it comes the
-/// analog comparator, the peripheral of kind `ac`, which shares its multiplexer
-/// (DS40002211A section 25.1, DS40002061B section 23.2, Atmel-7766J section
-/// 23.2).
+/// 17) family, of the ATtiny13A (DS40002307A chapter 14) or of the ATtiny48 and
+/// 88 (doc8008H chapter 17). With it comes the analog comparator, the
+/// peripheral of kind `ac`, which shares its multiplexer (DS40002211A section
+/// 25.1, DS40002061B section 23.2, Atmel-7766J section 23.2).
 fn adc_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
     let name = &peripheral.name;
     let chip = planner.chip;
@@ -811,6 +832,7 @@ fn adc_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), 
         ("adc_single_ended", ..) => adc::Kind::Attiny13,
         ("adc_bipolar", ..) => adc::Kind::Attiny24,
         ("adc_polarity", ..) => adc::Kind::Attiny25,
+        ("adc_internal", ..) => adc::Kind::Attiny48,
         (_, true, Some(_)) => adc::Kind::Atmega640,
         (_, true, None) => adc::Kind::Atmega16u4,
         (_, false, _) => adc::Kind::Atmega48,
@@ -880,21 +902,27 @@ fn ac_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), E
 
 /// An 8-bit timer.
 fn timer8_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
-    plan_8_bits(planner, peripheral, false)
+    plan_8_bits(planner, peripheral, timer8::Kind::Pwm)
 }
 
 /// Timer/Counter2, the 8-bit timer with asynchronous operation.
 fn timer8_async_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
-    plan_8_bits(planner, peripheral, true)
+    plan_8_bits(planner, peripheral, timer8::Kind::Asynchronous)
+}
+
+/// Timer/Counter0 of the ATtiny48 and 88, an 8-bit timer without compare
+/// outputs or PWM.
+fn timer8_compare_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
+    plan_8_bits(planner, peripheral, timer8::Kind::CompareOnly)
 }
 
 fn plan_8_bits(
     planner: &mut Planner,
     peripheral: &desc::Peripheral,
-    asynchronous: bool,
+    kind: timer8::Kind,
 ) -> Result<(), Error> {
     let name = &peripheral.name;
-    let registers = timer8::registers(asynchronous);
+    let registers = kind.registers();
     let flags = [
         (timer8::TOV, "TOV{n}", "TOIE{n}"),
         (timer8::OCFA, "OCF{n}A", "OCIE{n}A"),
@@ -915,7 +943,7 @@ fn plan_8_bits(
         [None, None] => None,
         _ => return unsupported(format!("{name} has one of TOSC1 and TOSC2 without the other")),
     };
-    let model = Model::Timer8 { layout, vectors, asynchronous, t, outputs, tosc };
+    let model = Model::Timer8 { layout, vectors, kind, t, outputs, tosc };
     planner.add(name, addresses, model);
     Ok(())
 }
@@ -1060,11 +1088,14 @@ fn usi_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), 
 
 fn twi_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
     let name = &peripheral.name;
-    let (layout, addresses) = planner.layout(peripheral, name, &twi::REGISTERS)?;
+    let high_speed = has_register(peripheral, twi::TWHSR_REGISTER.name);
+    let mut registers = twi::REGISTERS.to_vec();
+    registers.extend(high_speed.then_some(twi::TWHSR_REGISTER));
+    let (layout, addresses) = planner.layout(peripheral, name, &registers)?;
     let vector = planner.vector(peripheral, "TWI")?;
     let [scl, sda] = ["SCL", "SDA"].map(|signal| planner.signal(peripheral, signal));
     let wake_aborts = peripheral.variant.as_deref() == Some("wake_aborts");
-    let model = Model::Twi { layout, vector, scl: scl?, sda: sda?, wake_aborts };
+    let model = Model::Twi { layout, vector, scl: scl?, sda: sda?, wake_aborts, high_speed };
     planner.add(name, addresses, model);
     Ok(())
 }
@@ -1239,20 +1270,7 @@ fn cpu_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), 
     let fast_pll = fast_pll.is_some();
     let (layout, addresses) = planner.layout_of("SYSTEM", &parts)?;
     let pll = pll.map(|(_, kind)| kind);
-    let bod_sleep = bod_wake_up(peripheral);
-    let (control, exint) = if has("SMCR") {
-        (Control::atmega(bod_sleep), None)
-    } else if has("BODCR") {
-        let fields = &planner.register(peripheral, "MCUCR")?.fields;
-        let sm0 = fields.iter().find(|field| field.name == "SM0").map(desc::Field::mask);
-        let control = match sm0 {
-            Some(0x10) => Control::attiny2313(),
-            _ => Control::attiny_with_bodcr(),
-        };
-        (control, Some(general_exint(planner)?))
-    } else {
-        (Control::attiny(bod_sleep), Some(general_exint(planner)?))
-    };
+    let (control, exint) = control_plan(planner, peripheral)?;
     let model = Model::System { layout, clock_switch, pll, fast_pll, control, exint };
     planner.add("SYSTEM", addresses, model);
     // The calibration value, which the description leaves undefined.
@@ -1264,10 +1282,67 @@ fn cpu_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), 
         let (layout, addresses) = planner.layout(peripheral, "GPIOR", &Gpior::REGISTERS)?;
         planner.add("GPIOR", addresses, Model::Gpior { layout });
     }
+    if has("PORTCR") {
+        portcr_plan(planner, peripheral)?;
+    }
     if has("SPMCSR") {
         spm_plan(planner, peripheral)?;
     }
     Ok(())
+}
+
+/// PORTCR, whose fields say which ports each bit is for.
+fn portcr_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
+    let name = "PORTCR";
+    let register = planner.register(peripheral, name)?;
+    let mut bits = Vec::new();
+    for field in &register.fields {
+        let port = |prefix: &str| {
+            let letter = field.name.strip_prefix(prefix).and_then(single_char)?;
+            planner.ports.iter().any(|port| port.letter == letter).then_some(letter)
+        };
+        let control = port("PUD")
+            .map(PortControl::PullUpDisable)
+            .or_else(|| port("BBM").map(PortControl::BreakBeforeMake));
+        match control {
+            Some(control) if field.mask().is_power_of_two() => {
+                bits.push((field.mask() as u8, control));
+            }
+            _ => return unsupported(format!("PORTCR has a field {}", field.name)),
+        }
+    }
+    if bits.is_empty() {
+        return unsupported("the description does not say which bits PORTCR has");
+    }
+    let addresses = planner.claim(peripheral, name, &[(name.to_owned(), Some(0))])?;
+    planner.add(name, addresses, Model::Portcr { bits });
+    Ok(())
+}
+
+/// Which bits MCUCR has, and a register of the external interrupts where it has
+/// the sense control of INT0.
+fn control_plan(
+    planner: &Planner,
+    peripheral: &desc::Peripheral,
+) -> Result<(Control, Option<u16>), Error> {
+    let has = |name| has_register(peripheral, name);
+    let bod_sleep = bod_wake_up(peripheral);
+    if has("SMCR") {
+        let control = Control::atmega(bod_sleep);
+        let has_boot = !planner.boot_words.is_empty();
+        return Ok((if has_boot { control } else { control.without_ivsel() }, None));
+    }
+    let control = if has("BODCR") {
+        let fields = &planner.register(peripheral, "MCUCR")?.fields;
+        let sm0 = fields.iter().find(|field| field.name == "SM0").map(desc::Field::mask);
+        match sm0 {
+            Some(0x10) => Control::attiny2313(),
+            _ => Control::attiny_with_bodcr(),
+        }
+    } else {
+        Control::attiny(bod_sleep)
+    };
+    Ok((control, Some(general_exint(planner)?)))
 }
 
 /// Refuse a curve of the RC oscillator's frequency that does not reach over all
@@ -1350,7 +1425,7 @@ fn gtccr_plan(planner: &mut Planner) -> Result<(), Error> {
     for user in &by {
         let planned = planner.models.iter().find(|planned| planned.name == *user);
         match planned.map(|planned| (&planned.model, planned.addresses[0])) {
-            Some((Model::Timer8 { asynchronous: true, .. }, address)) => {
+            Some((Model::Timer8 { kind: timer8::Kind::Asynchronous, .. }, address)) => {
                 timers.asynchronous.push(address);
             }
             Some((Model::Timer8 { .. } | Model::Timer16 { .. }, address)) => {
@@ -2152,8 +2227,7 @@ impl<'a> Planner<'a> {
                 function.peripheral.as_ref() == Some(&peripheral.name) && function.signal == signal
             })
         };
-        let packaged = self.chip.pads.iter().filter(|pad| self.packaged.contains(&pad.name));
-        let pads: Vec<_> = packaged.filter(carries).collect();
+        let pads: Vec<_> = self.pads().filter(|pad| carries(pad)).collect();
         match pads[..] {
             [] => Ok(false),
             [pad] if !pad.checked => unsupported(format!("pad {} is not checked", pad.name)),
@@ -2165,12 +2239,20 @@ impl<'a> Planner<'a> {
         }
     }
 
-    /// The pins on the part's package that carry a peripheral's signal
+    /// The pads that a peripheral's signal can be on: those with a pin on the
+    /// part's package, and those of the ports, which the chip has in every
+    /// package.
+    fn pads(&self) -> impl Iterator<Item = &'a desc::Pad> {
+        let reachable = |pad: &&desc::Pad| pad.port.is_some() || self.packaged.contains(&pad.name);
+        self.chip.pads.iter().filter(reachable)
+    }
+
+    /// The port pins that carry a peripheral's signal
     /// `signal`, such as `"TXD"` or `"PCINT16"`, each on a port. Their pads
     /// have to be checked.
     fn pins_of(&self, peripheral: &desc::Peripheral, signal: &str) -> Result<Vec<Pin>, Error> {
         let mut pins = Vec::new();
-        for pad in self.chip.pads.iter().filter(|pad| self.packaged.contains(&pad.name)) {
+        for pad in self.pads() {
             let carries = pad.functions.iter().any(|function| {
                 function.peripheral.as_ref() == Some(&peripheral.name) && function.signal == signal
             });
@@ -2217,7 +2299,7 @@ impl<'a> Planner<'a> {
         group: &str,
     ) -> Result<Vec<(u32, Pin)>, Error> {
         let mut numbers = BTreeSet::new();
-        for pad in self.chip.pads.iter().filter(|pad| self.packaged.contains(&pad.name)) {
+        for pad in self.pads() {
             for function in &pad.functions {
                 if function.peripheral.as_ref() != Some(&peripheral.name) {
                     continue;
@@ -2383,8 +2465,7 @@ impl<'a> Planner<'a> {
                 .iter()
                 .any(|f| f.peripheral.as_deref() == peripheral && f.signal == signal)
         };
-        let packaged = self.chip.pads.iter().filter(|pad| self.packaged.contains(&pad.name));
-        let pads: Vec<_> = packaged.filter(carries).collect();
+        let pads: Vec<_> = self.pads().filter(|pad| carries(pad)).collect();
         let pad = match pads[..] {
             [] => return Ok(None),
             [pad] => pad,

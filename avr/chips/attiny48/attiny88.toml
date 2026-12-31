@@ -1,0 +1,810 @@
+# The ATtiny88. Doc8008H, and the AVR Instruction Set Manual DS40002198B.
+# Addresses are in data memory, as the register summary gives them in
+# brackets, chapter 24.
+
+name = "ATtiny88"
+
+# Table 10-8: PC6 is the RESET pin unless the RSTDISBL fuse is programmed.
+signals = ["RESET"]
+
+# DS40002198B table 5-1: AVRe has no multiply instructions, and doc8008H chapter
+# 25 lists none. Table 20-6: the signature bytes. Table 9-1: a vector is one
+# word. Table 21-1: pages of 32 words. Chapter 19: there is no boot loader
+# section.
+[core.avr]
+instruction_set = "AVRe"
+signature = [0x1E, 0x93, 0x11]
+vector_words = 1
+page_words = 32
+# Section 19.2.1: "any other combination [...] will have no effect".
+spm_ignores_other_commands = true
+checked = true
+
+# Table 6-1: the clock sources by CKSEL. Table 22-2: an external clock of up to
+# 12 MHz.
+[core.avr.clocks]
+cksel = ["external", "reserved", "rc", "rc_128k"]
+external_max_hz = 12_000_000
+# Figure 23-114: points read off the typical curve at 25 °C.
+rc_by_osccal = [
+  [
+    0,
+    3_980_000,
+  ],
+  [
+    16,
+    4_500_000,
+  ],
+  [
+    32,
+    4_990_000,
+  ],
+  [
+    48,
+    5_480_000,
+  ],
+  [
+    64,
+    5_970_000,
+  ],
+  [
+    80,
+    6_480_000,
+  ],
+  [
+    96,
+    7_030_000,
+  ],
+  [
+    112,
+    7_610_000,
+  ],
+  [
+    128,
+    8_230_000,
+  ],
+  [
+    144,
+    8_880_000,
+  ],
+  [
+    160,
+    9_540_000,
+  ],
+  [
+    176,
+    10_230_000,
+  ],
+  [
+    192,
+    10_970_000,
+  ],
+  [
+    208,
+    11_730_000,
+  ],
+  [
+    224,
+    12_530_000,
+  ],
+  [
+    240,
+    13_360_000,
+  ],
+  [
+    255,
+    14_120_000,
+  ],
+]
+
+# Tables 5-1 to 5-3. The text of section 5.1 has 4096 and 8192 words of flash for
+# the two chips, but tables 5-1 and 21-1 half of that.
+[memory]
+flash = { space = "prog", start = 0x0000, size = 0x2000, checked = true }
+sram = { space = "data", start = 0x0100, size = 0x0200, checked = true }
+eeprom = { space = "eeprom", start = 0x0000, size = 0x0040, checked = true }
+
+# Section 26.2, with the packages' drawing codes. The codes ending in R are the
+# same parts on tape and reel.
+[part]
+ATtiny88-MMU = { package = "28M1", checked = true }
+ATtiny88-MMH = { package = "28M1", checked = true }
+ATtiny88-PU = { package = "28P3", checked = true }
+ATtiny88-AU = { package = "32A", checked = true }
+ATtiny88-CCU = { package = "32CC1", checked = true }
+ATtiny88-MU = { package = "32M1-A", checked = true }
+
+# Interrupts by vector number, table 9-1. Those that wake the chip are in table
+# 7-1. Gates are the bits of PRR, section 7.4.3, which stop a peripheral's clock
+# when set and are clear after reset.
+
+# Section 10.4.5: port A has four pins, and PINA's other bits are 0.
+[peripheral.PORTA]
+kind = "port"
+n = "A"
+at = { PINA = 0x2C, DDRA = 0x2D, PORTA = 0x2E }
+reset = { PINA = "0b0000_XXXX" }
+checked = true
+
+[peripheral.PORTB]
+kind = "port"
+n = "B"
+at = { PINB = 0x23, DDRB = 0x24, PORTB = 0x25 }
+checked = true
+
+[peripheral.PORTC]
+kind = "port"
+n = "C"
+at = { PINC = 0x26, DDRC = 0x27, PORTC = 0x28 }
+checked = true
+
+[peripheral.PORTD]
+kind = "port"
+n = "D"
+at = { PIND = 0x29, DDRD = 0x2A, PORTD = 0x2B }
+checked = true
+
+[peripheral.EXINT]
+kind = "exint"
+variant = "synchronous_edges"
+checked = true
+
+[peripheral.EXINT.interrupts]
+INT0 = { number = 2, wakeup = ["adc", "down"] }
+INT1 = { number = 3, wakeup = ["adc", "down"] }
+PCINT0 = { number = 4, wakeup = ["adc", "down"] }
+PCINT1 = { number = 5, wakeup = ["adc", "down"] }
+PCINT2 = { number = 6, wakeup = ["adc", "down"] }
+PCINT3 = { number = 7, wakeup = ["adc", "down"] }
+
+[peripheral.EXINT.at]
+PCIFR = 0x3B
+EIFR = 0x3C
+EIMSK = 0x3D
+PCICR = 0x68
+EICRA = 0x69
+PCMSK3 = 0x6A
+PCMSK0 = 0x6B
+PCMSK1 = 0x6C
+PCMSK2 = 0x6D
+
+[peripheral.WDT]
+kind = "wdt"
+interrupts = { WDT = { number = 8, wakeup = ["adc", "down"] } }
+at = { WDTCSR = 0x60 }
+checked = true
+
+[peripheral.TC1]
+kind = "tc16"
+n = 1
+interrupts = { CAPT = 9, COMPA = 10, COMPB = 11, OVF = 12 }
+gate = { register = "CPU.PRR", bit = 3, off_when = 1, reset = true }
+checked = true
+
+[peripheral.TC1.at]
+TIFR1 = 0x36
+TIMSK1 = 0x6F
+TCCR1A = 0x80
+TCCR1B = 0x81
+TCCR1C = 0x82
+TCNT1 = 0x84
+ICR1 = 0x86
+OCR1A = 0x88
+OCR1B = 0x8A
+
+[peripheral.TC0]
+kind = "tc8_compare"
+n = 0
+interrupts = { COMPA = 13, COMPB = 14, OVF = 15 }
+gate = { register = "CPU.PRR", bit = 5, off_when = 1, reset = true }
+checked = true
+
+[peripheral.TC0.at]
+TIFR0 = 0x35
+TCCR0A = 0x45
+TCNT0 = 0x46
+OCR0A = 0x47
+OCR0B = 0x48
+TIMSK0 = 0x6E
+
+[peripheral.SPI]
+kind = "spi"
+interrupts = { STC = 16 }
+gate = { register = "CPU.PRR", bit = 2, off_when = 1, reset = true }
+at = { SPCR = 0x4C, SPSR = 0x4D, SPDR = 0x4E }
+checked = true
+
+[peripheral.ADC]
+kind = "adc_internal"
+interrupts = { ADC = { number = 17, wakeup = ["adc"] } }
+gate = { register = "CPU.PRR", bit = 0, off_when = 1, reset = true }
+at = { ADC = 0x78, ADCSRA = 0x7A, ADCSRB = 0x7B, ADMUX = 0x7C, DIDR0 = 0x7E }
+checked = true
+
+[peripheral.EEPROM]
+kind = "eeprom"
+interrupts = { EE_RDY = { number = 18, wakeup = ["adc"] } }
+at = { EECR = 0x3F, EEDR = 0x40, EEAR = 0x41 }
+checked = true
+
+[peripheral.AC]
+kind = "ac"
+interrupts = { ANA_COMP = 19 }
+at = { ACSR = 0x50, DIDR1 = 0x7F }
+checked = true
+
+[peripheral.TWI]
+kind = "twi"
+variant = "wake_aborts"
+interrupts = { TWI = { number = 20, wakeup = ["adc", "down"] } }
+gate = { register = "CPU.PRR", bit = 7, off_when = 1, reset = true }
+checked = true
+
+[peripheral.TWI.at]
+TWBR = 0xB8
+TWSR = 0xB9
+TWAR = 0xBA
+TWDR = 0xBB
+TWCR = 0xBC
+TWAMR = 0xBD
+TWHSR = 0xBE
+
+# Section 4.9.1 and table 5-2: SP starts at RAMEND, 0x02FF.
+[peripheral.CPU]
+kind = "cpu"
+variant = "bod_sleep_as_reset"
+reset = { SP = 0x02FF }
+checked = true
+
+[peripheral.CPU.at]
+PORTCR = 0x32
+GPIOR0 = 0x3E
+GPIOR1 = 0x4A
+GPIOR2 = 0x4B
+DWDR = 0x51
+SMCR = 0x53
+MCUSR = 0x54
+MCUCR = 0x55
+SPMCSR = 0x57
+SP = 0x5D
+SREG = 0x5F
+CLKPR = 0x61
+PRR = 0x64
+OSCCAL = 0x66
+
+# Section 13.4.1: GTCCR's TSM halts the two, and PSRSYNC resets the prescaler
+# that they share.
+[shared]
+GTCCR = { at = 0x43, reset = 0x00, bits = 0x81, by = [
+  "TC0",
+  "TC1",
+], checked = true }
+
+# Tables 10-3, 10-5, 10-8 and 10-11. Section 1.1.8: "the PD[3:0] output buffers
+# have high sink capabilities". Section 10.3.2 has what PB7 reads as "if PB7 is
+# used as a clock pin", but no clock source uses it.
+[pad]
+PA0 = { functions = ["ADC.ADC6", "EXINT.PCINT24"], checked = true }
+PA1 = { functions = ["ADC.ADC7", "EXINT.PCINT25"], checked = true }
+PA2 = { functions = ["EXINT.PCINT26"], checked = true }
+PA3 = { functions = ["EXINT.PCINT27"], checked = true }
+PB0 = { functions = ["TC1.ICP", "CPU.CLKO", "EXINT.PCINT0"], checked = true }
+PB1 = { functions = ["TC1.OCA", "EXINT.PCINT1"], checked = true }
+PB2 = { functions = ["SPI.SS", "TC1.OCB", "EXINT.PCINT2"], checked = true }
+PB3 = { functions = ["SPI.MOSI", "EXINT.PCINT3"], checked = true }
+PB4 = { functions = ["SPI.MISO", "EXINT.PCINT4"], checked = true }
+PB5 = { functions = ["SPI.SCK", "EXINT.PCINT5"], checked = true }
+PB6 = { functions = ["CPU.XTAL1", "EXINT.PCINT6"], checked = true }
+PB7 = { functions = ["EXINT.PCINT7"], checked = true }
+PC0 = { functions = ["ADC.ADC0", "EXINT.PCINT8"], checked = true }
+PC1 = { functions = ["ADC.ADC1", "EXINT.PCINT9"], checked = true }
+PC2 = { functions = ["ADC.ADC2", "EXINT.PCINT10"], checked = true }
+PC3 = { functions = ["ADC.ADC3", "EXINT.PCINT11"], checked = true }
+PC4 = { functions = ["ADC.ADC4", "TWI.SDA", "EXINT.PCINT12"], checked = true }
+PC5 = { functions = ["ADC.ADC5", "TWI.SCL", "EXINT.PCINT13"], checked = true }
+PC6 = { functions = [
+  "RESET",
+  "EXINT.PCINT14",
+], output = "reset", checked = true }
+PC7 = { functions = ["EXINT.PCINT15"], checked = true }
+PD0 = { functions = ["EXINT.PCINT16"], output = "high_sink", checked = true }
+PD1 = { functions = ["EXINT.PCINT17"], output = "high_sink", checked = true }
+PD2 = { functions = [
+  "EXINT.INT0",
+  "EXINT.PCINT18",
+], output = "high_sink", checked = true }
+PD3 = { functions = [
+  "EXINT.INT1",
+  "EXINT.PCINT19",
+], output = "high_sink", checked = true }
+PD4 = { functions = ["TC0.T", "EXINT.PCINT20"], checked = true }
+PD5 = { functions = ["TC1.T", "EXINT.PCINT21"], checked = true }
+PD6 = { functions = ["AC.AIN0", "EXINT.PCINT22"], checked = true }
+PD7 = { functions = ["AC.AIN1", "EXINT.PCINT23"], checked = true }
+
+# The supplies, sections 1.1.1 to 1.1.3. AVCC supplies the ADC and PC7,
+# PC5 to PC0, PA1 and PA0. It is modelled on VCC's net alone.
+#
+# VCC is 1.8 V to 5.5 V (section 26.2). The speed is that of section 22.3, linear
+# between 1.8 V and 2.7 V and between 2.7 V and 4.5 V. Table 22-2 has an external
+# clock of 2, 6 and 12 MHz at the three, but with periods of 250, 166 and 83 ns,
+# the first of which is 4 MHz.
+[supply]
+VCC = { role = "positive", minimum = "1.8 V", maximum = "5.5 V", speed = { "1.8 V" = "4 MHz", "2.7 V" = "8 MHz", "4.5 V" = "12 MHz" }, checked = true }
+AVCC = { role = "analog", checked = true }
+GND = { role = "ground", checked = true }
+
+# 32A: 32-lead TQFP, figure 1-1.
+[package.32A]
+count = 32
+checked = true
+
+[package.32A.pins]
+1 = "PD3"
+2 = "PD4"
+3 = "PA2"
+4 = "VCC"
+5 = "GND"
+6 = "PA3"
+7 = "PB6"
+8 = "PB7"
+9 = "PD5"
+10 = "PD6"
+11 = "PD7"
+12 = "PB0"
+13 = "PB1"
+14 = "PB2"
+15 = "PB3"
+16 = "PB4"
+17 = "PB5"
+18 = "AVCC"
+19 = "PA0"
+20 = "PC7"
+21 = "GND"
+22 = "PA1"
+23 = "PC0"
+24 = "PC1"
+25 = "PC2"
+26 = "PC3"
+27 = "PC4"
+28 = "PC5"
+29 = "PC6"
+30 = "PD0"
+31 = "PD1"
+32 = "PD2"
+
+# 32M1-A: 32-pad VQFN, figure 1-1, with the pins of the 32A. The note has the
+# bottom pad, which has no number, soldered to ground: it is not described as a
+# pin.
+[package.32M1-A]
+count = 32
+checked = true
+
+[package.32M1-A.pins]
+1 = "PD3"
+2 = "PD4"
+3 = "PA2"
+4 = "VCC"
+5 = "GND"
+6 = "PA3"
+7 = "PB6"
+8 = "PB7"
+9 = "PD5"
+10 = "PD6"
+11 = "PD7"
+12 = "PB0"
+13 = "PB1"
+14 = "PB2"
+15 = "PB3"
+16 = "PB4"
+17 = "PB5"
+18 = "AVCC"
+19 = "PA0"
+20 = "PC7"
+21 = "GND"
+22 = "PA1"
+23 = "PC0"
+24 = "PC1"
+25 = "PC2"
+26 = "PC3"
+27 = "PC4"
+28 = "PC5"
+29 = "PC6"
+30 = "PD0"
+31 = "PD1"
+32 = "PD2"
+
+# 28M1: 28-pad VQFN, figure 1-1. Its bottom pad is as the 32M1-A's.
+[package.28M1]
+count = 28
+checked = true
+
+[package.28M1.pins]
+1 = "PD3"
+2 = "PD4"
+3 = "VCC"
+4 = "GND"
+5 = "PB6"
+6 = "PB7"
+7 = "PD5"
+8 = "PD6"
+9 = "PD7"
+10 = "PB0"
+11 = "PB1"
+12 = "PB2"
+13 = "PB3"
+14 = "PB4"
+15 = "PB5"
+16 = "AVCC"
+17 = "PC7"
+18 = "GND"
+19 = "PC0"
+20 = "PC1"
+21 = "PC2"
+22 = "PC3"
+23 = "PC4"
+24 = "PC5"
+25 = "PC6"
+26 = "PD0"
+27 = "PD1"
+28 = "PD2"
+
+# 28P3: 28-lead PDIP, figure 1-1.
+[package.28P3]
+count = 28
+checked = true
+
+[package.28P3.pins]
+1 = "PC6"
+2 = "PD0"
+3 = "PD1"
+4 = "PD2"
+5 = "PD3"
+6 = "PD4"
+7 = "VCC"
+8 = "GND"
+9 = "PB6"
+10 = "PB7"
+11 = "PD5"
+12 = "PD6"
+13 = "PD7"
+14 = "PB0"
+15 = "PB1"
+16 = "PB2"
+17 = "PB3"
+18 = "PB4"
+19 = "PB5"
+20 = "AVCC"
+21 = "PC7"
+22 = "GND"
+23 = "PC0"
+24 = "PC1"
+25 = "PC2"
+26 = "PC3"
+27 = "PC4"
+28 = "PC5"
+
+# 32CC1: 32-ball UFBGA, table 1-1. C3, C4, D3 and D4 have no balls.
+[package.32CC1]
+count = 32
+checked = true
+
+[package.32CC1.pins]
+A1 = "PD2"
+A2 = "PD1"
+A3 = "PC6"
+A4 = "PC4"
+A5 = "PC2"
+A6 = "PC1"
+B1 = "PD3"
+B2 = "PD4"
+B3 = "PD0"
+B4 = "PC5"
+B5 = "PC3"
+B6 = "PC0"
+C1 = "GND"
+C2 = "PA2"
+C5 = "PA1"
+C6 = "GND"
+D1 = "VCC"
+D2 = "PA3"
+D5 = "PC7"
+D6 = "PA0"
+E1 = "PB6"
+E2 = "PD6"
+E3 = "PB0"
+E4 = "PB2"
+E5 = "AVCC"
+E6 = "PB5"
+F1 = "PB7"
+F2 = "PD5"
+F3 = "PD7"
+F4 = "PB1"
+F5 = "PB3"
+F6 = "PB4"
+
+# Section 20.2: the fuse bytes, tables 20-5, 20-4 and 20-3, with their default
+# values. A programmed fuse reads as 0.
+[fuse.LOW]
+at = 0
+shipped = 0x6E
+fields = { CKDIV8 = 7, CKOUT = 6, SUT = "5:4", CKSEL = "1:0" }
+checked = true
+
+[fuse.HIGH]
+at = 1
+shipped = 0xDF
+fields = { RSTDISBL = 7, DWEN = 6, SPIEN = 5, WDTON = 4, EESAVE = 3, BODLEVEL = "2:0" }
+checked = true
+
+[fuse.EXTENDED]
+at = 2
+shipped = 0xFF
+fields = { SELFPRGEN = 0 }
+checked = true
+
+# Table 20-1: the lock bits, with their default values. Table 20-2 groups them
+# into the modes of LB.
+[lock.LOCKBIT]
+at = 0
+shipped = 0xFF
+fields = { LB = "1:0" }
+checked = true
+
+# Section 22.2: VIL and VIH of the I/O pins. The pin is sure to read low up to
+# VIL and high from VIH.
+[[thresholds]]
+vcc = 1.8
+low = { of_vcc = 0.2 }
+high = { of_vcc = 0.7 }
+checked = true
+
+[[thresholds]]
+vcc = 2.4
+low = { of_vcc = 0.3 }
+high = { of_vcc = 0.6 }
+checked = true
+
+# Section 22.2: VIL and VIH of the RESET pin as reset.
+[[signal_thresholds.RESET]]
+vcc = 1.8
+low = { of_vcc = 0.2 }
+high = { of_vcc = 0.9 }
+checked = true
+
+# Section 22.2 gives the clock input no thresholds of its own, and so those of
+# the I/O pins. Figure 22-2 names VIL1 and VIH1 without values.
+[[signal_thresholds."CPU.XTAL1"]]
+vcc = 1.8
+low = { of_vcc = 0.2 }
+high = { of_vcc = 0.7 }
+checked = true
+
+[[signal_thresholds."CPU.XTAL1"]]
+vcc = 2.4
+low = { of_vcc = 0.3 }
+high = { of_vcc = 0.6 }
+checked = true
+
+# Section 22.2: VOL and VOH of the I/O pins but PD0 to PD3 and RESET. Section
+# 22.1: 40 mA for each I/O pin.
+[output.standard]
+max_sink = "40 mA"
+max_source = "40 mA"
+checked = true
+
+[[output.standard.levels]]
+vcc = 1.8
+low = { volts = 0.4, current = "2 mA" }
+high = { volts = 1.4, current = "2 mA" }
+checked = true
+
+[[output.standard.levels]]
+vcc = 3.0
+low = { volts = 0.5, current = "5 mA" }
+high = { volts = 2.5, current = "5 mA" }
+checked = true
+
+[[output.standard.levels]]
+vcc = 5.0
+low = { volts = 0.7, current = "10 mA" }
+high = { volts = 4.3, current = "10 mA" }
+checked = true
+
+# Section 22.2: VOL of the high sink pins, PD0 to PD3. Their VOH is that of the
+# others.
+[output.high_sink]
+max_sink = "40 mA"
+max_source = "40 mA"
+checked = true
+
+[[output.high_sink.levels]]
+vcc = 1.8
+low = { volts = 0.4, current = "4 mA" }
+high = { volts = 1.4, current = "2 mA" }
+checked = true
+
+[[output.high_sink.levels]]
+vcc = 3.0
+low = { volts = 0.5, current = "10 mA" }
+high = { volts = 2.5, current = "5 mA" }
+checked = true
+
+[[output.high_sink.levels]]
+vcc = 5.0
+low = { volts = 0.7, current = "20 mA" }
+high = { volts = 4.3, current = "10 mA" }
+checked = true
+
+# Section 22.2: VOL of PC6, the RESET pin, as an I/O pin. It has no limits for
+# VOH, only typical curves: these are points read off figures 23-94 to 23-96 at
+# 85 °C.
+[output.reset]
+max_sink = "40 mA"
+max_source = "40 mA"
+checked = true
+
+[[output.reset.levels]]
+vcc = 1.8
+low = { volts = 0.4, current = "0.4 mA" }
+high = { volts = 0.55, current = "0.5 mA" }
+checked = true
+
+[[output.reset.levels]]
+vcc = 3.0
+low = { volts = 0.5, current = "1 mA" }
+high = { volts = 1.2, current = "1 mA" }
+checked = true
+
+[[output.reset.levels]]
+vcc = 5.0
+low = { volts = 0.7, current = "2 mA" }
+high = { volts = 2.9, current = "1 mA" }
+checked = true
+
+# The calibrated internal RC oscillator's frequency, for which the datasheet has
+# no symbol. Table 22-1: 8.0 MHz, to 10 % with the factory's calibration.
+# User calibration, to 1 %, is with OSCCAL: rc_by_osccal.
+[parameter.fRC]
+type = "frequency"
+minimum = "7.2 MHz"
+typical = "8 MHz"
+maximum = "8.8 MHz"
+conditions = "VCC = 3 V, 25 C"
+checked = true
+
+# How long the EEPROM takes to erase and write a byte, to erase it only and to
+# write it only, for which the datasheet has no symbols. Section 5.4.3, table
+# 5-4: the programming mode bits select which.
+[parameter.tEEPROM]
+type = "time"
+typical = "3.4 ms"
+checked = true
+
+[parameter.tEEPROM_ERASE]
+type = "time"
+typical = "1.8 ms"
+checked = true
+
+[parameter.tEEPROM_WRITE]
+type = "time"
+typical = "1.8 ms"
+checked = true
+
+# How long a page erase or a page write by SPM takes, for which the datasheet
+# has no symbol. Table 19-1.
+[parameter.tSPM]
+type = "time"
+minimum = "3.7 ms"
+maximum = "4.5 ms"
+checked = true
+
+# The watchdog oscillator's frequency, for which the datasheet has no symbol.
+# Sections 6.2.3 and 8.4: 128 kHz.
+[parameter.fWDT]
+type = "frequency"
+typical = "128 kHz"
+checked = true
+
+# Table 22-3: the shortest pulse on RESET that is sure to reset the chip, at
+# 1.8 V. It is 700 ns at 3 V and 400 ns at 5 V.
+[parameter.tRST]
+type = "time"
+typical = "2 us"
+conditions = "VCC = 1.8 V"
+checked = true
+
+# Table 22-3: below which VCC the chip is in its power-on reset, as VCC rises and
+# as it falls.
+[parameter."VPOT(rising)"]
+type = "voltage"
+typical = "1.5 V"
+checked = true
+
+[parameter."VPOT(falling)"]
+type = "voltage"
+typical = "1.2 V"
+checked = true
+
+# Table 22-3: the brown-out detector's hysteresis, and for how long VCC has to
+# be too low for it.
+[parameter.VHYST]
+type = "voltage"
+typical = "50 mV"
+checked = true
+
+[parameter.tBOD]
+type = "time"
+typical = "2 us"
+checked = true
+
+# Table 22-4: the brown-out detector's level by BODLEVEL. The values without
+# one are reserved, but for 111, which disables the detector.
+[parameter."VBOT(110)"]
+type = "voltage"
+minimum = "1.7 V"
+typical = "1.8 V"
+maximum = "2.0 V"
+checked = true
+
+[parameter."VBOT(101)"]
+type = "voltage"
+minimum = "2.5 V"
+typical = "2.7 V"
+maximum = "2.9 V"
+checked = true
+
+[parameter."VBOT(100)"]
+type = "voltage"
+minimum = "4.1 V"
+typical = "4.3 V"
+maximum = "4.5 V"
+checked = true
+
+# Table 22-3: the bandgap reference, which the ADC and the analog comparator
+# call 1.1V (VBG).
+[parameter.VBG]
+type = "voltage"
+minimum = "1.0 V"
+typical = "1.1 V"
+maximum = "1.2 V"
+conditions = "VCC = 5 V, 25 C"
+checked = true
+
+# Table 22-3: how long the bandgap reference takes to start.
+[parameter.tBG]
+type = "time"
+typical = "40 us"
+maximum = "70 us"
+conditions = "VCC = 5 V, 25 C"
+checked = true
+
+# Table 22-5, tAPD: the analog comparator's propagation delay from saturation to
+# slight overdrive. It is 500 ns at 4.0 V. The datasheet gives no limits.
+[parameter.tACID]
+type = "time"
+typical = "750 ns"
+conditions = "VCC = 2.7 V"
+checked = true
+
+# Table 22-6: the ADC's internal reference.
+[parameter.VINT]
+type = "voltage"
+minimum = "1.0 V"
+typical = "1.1 V"
+maximum = "1.2 V"
+checked = true
+
+# Section 22.2: the pull-up of an I/O pin.
+[parameter.RPU]
+type = "resistance"
+minimum = "20 kohm"
+maximum = "50 kohm"
+checked = true
+
+# Section 22.2: the pull-up of RESET.
+[parameter.RRST]
+type = "resistance"
+minimum = "30 kohm"
+maximum = "60 kohm"
+checked = true

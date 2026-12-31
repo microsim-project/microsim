@@ -52,6 +52,16 @@
 //! it rises. Entering the handler does not clear it (section 22.9.2).
 //! Clearing TWEN releases both lines, and ends whatever the TWI was doing.
 //!
+//! # High-speed mode
+//!
+//! The ATtiny48 and 88 have the TWI by doc8008H chapter 15, and TWHS in TWHSR.
+//! It counts SCL's period in the chip's undivided clock, which "is exactly two
+//! times higher than the I/O clock" (section 15.11.7), so that the period is
+//! half as many cycles of the CPU's. An odd number of them makes SCL low for
+//! one more than high. With another CLKPS than 1 the TWI faults as it uses the
+//! bus. It does too as a master with TWBR below 10, which "must be 10, or
+//! higher" there (section 15.6.2).
+//!
 //! # Timing
 //!
 //! SCL's period is 16 + 2 × TWBR × the prescaler of TWPS cycles of the CPU's
@@ -151,6 +161,16 @@ pub const REGISTERS: [ModelledRegister; 6] = [
     ModelledRegister { name: "TWCR", bytes: &[TWCR], reset: Some(0x00) },
     ModelledRegister { name: "TWAMR", bytes: &[TWAMR], reset: Some(0x00) },
 ];
+
+/// TWHSR, which the ATtiny48 and 88 have, where doc8008H section 15.11.7 has
+/// it. The ATmega328P has nothing at this address.
+const TWHSR: u16 = 0xBE;
+pub const TWHSR_REGISTER: ModelledRegister =
+    ModelledRegister { name: "TWHSR", bytes: &[TWHSR], reset: Some(0x00) };
+/// TWI High Speed Enable. The other bits are reserved.
+const TWHS: u8 = 1;
+/// The least TWBR of a master on a chip with TWHSR.
+const LEAST_TWBR: u8 = 10;
 
 // TWCR's bits, section 22.9.2. Bit 1 is reserved, and reads as 0.
 pub const TWINT: u8 = 1 << 7;
@@ -302,14 +322,23 @@ pub struct Regs {
     woke: bool,
     /// The cycle of the TWI's last STOP.
     stopped_at: Option<u64>,
+    /// TWHS, on a chip with TWHSR.
+    twhs: Option<bool>,
 }
 
 pub type Twi = Async<Regs>;
 
 /// The TWI with its registers where `layout` has them, requesting `vector`,
 /// on `wires`. Whether another interrupt that wakes the chip aborts the
-/// receiving of an address is `wake_aborts`. Without, that faults.
-pub fn placed(wires: Wires, layout: Layout, vector: u32, wake_aborts: bool) -> Twi {
+/// receiving of an address is `wake_aborts`. Without, that faults. With
+/// `high_speed` it has TWHSR.
+pub fn placed(
+    wires: Wires,
+    layout: Layout,
+    vector: u32,
+    wake_aborts: bool,
+    high_speed: bool,
+) -> Twi {
     let regs = Regs {
         wires,
         layout,
@@ -334,6 +363,7 @@ pub fn placed(wires: Wires, layout: Layout, vector: u32, wake_aborts: bool) -> T
         aborted: false,
         woke: false,
         stopped_at: None,
+        twhs: high_speed.then_some(false),
     };
     Async::new(regs, behaviour)
 }
@@ -348,6 +378,10 @@ async fn behaviour(cx: Cx<Regs>) {
             continue;
         }
         if let Some(action) = cx.regs(|regs| regs.pending.take()) {
+            if let Err(fault) = cx.access(|regs, bus| regs.master_check(bus)) {
+                cx.fault(fault);
+                continue;
+            }
             cx.regs(|regs| regs.busy = true);
             let mut master = Master::new(&cx, wires, scl);
             // Clearing TWEN stops the master where it is, and has let the
@@ -364,6 +398,10 @@ async fn behaviour(cx: Cx<Regs>) {
         let (scl_high, sda_high) = cx.access(|regs, bus| regs.lines(bus));
         // Another device's START: SDA falls while SCL is high.
         if was_sda && scl_high && !sda_high {
+            if let Err(fault) = cx.access(|regs, bus| regs.high_speed_check(bus)) {
+                cx.fault(fault);
+                continue;
+            }
             // A fault or the clearing of TWEN ends the transfer, and the
             // latter has let the bus go.
             let _ = Slave::new(&cx, wires, nets).serve().await;
@@ -393,8 +431,9 @@ struct Master<'a> {
     cx: &'a Cx<Regs>,
     wires: Wires,
     scl: NetId,
-    /// Half of SCL's period, in cycles.
-    half: u64,
+    /// How long SCL is low and high in a period, in cycles.
+    low: u64,
+    high: u64,
     /// The cycle SCL fell at, or TWINT was cleared at, while the master
     /// holds it low.
     fell: u64,
@@ -402,8 +441,8 @@ struct Master<'a> {
 
 impl<'a> Master<'a> {
     fn new(cx: &'a Cx<Regs>, wires: Wires, scl: NetId) -> Master<'a> {
-        let half = cx.regs(|regs| regs.half_period());
-        Master { cx, wires, scl, half, fell: cx.now() }
+        let (low, high) = cx.regs(|regs| regs.period());
+        Master { cx, wires, scl, low, high, fell: cx.now() }
     }
 
     /// Wait until `cycle`, unless TWEN is cleared first.
@@ -455,7 +494,7 @@ impl<'a> Master<'a> {
     async fn clock(&mut self, out: Option<bool>, arbitration: bool) -> Result<bool, Stopped> {
         self.until(self.fell + 1).await?;
         self.sda(out.unwrap_or(true));
-        self.until(self.fell + self.half).await?;
+        self.until(self.fell + self.low).await?;
         let high = self.scl_release().await?;
         let bit = self.read(self.wires.sda_in) != Level::Low;
         if arbitration && out == Some(true) && !bit {
@@ -463,7 +502,7 @@ impl<'a> Master<'a> {
                 what: "losing arbitration on the bus (TWI status 0x38)",
             });
         }
-        self.until(high + self.half).await?;
+        self.until(high + self.high).await?;
         self.pull_scl();
         Ok(bit)
     }
@@ -507,7 +546,7 @@ impl<'a> Master<'a> {
     /// A START from an idle bus.
     async fn start(&mut self) -> Result<(), Stopped> {
         if let Some(stopped) = self.cx.regs(|regs| regs.stopped_at) {
-            self.until(stopped + self.half).await?;
+            self.until(stopped + self.low).await?;
         }
         if self.read(self.wires.scl_in) == Level::Low || self.read(self.wires.sda_in) == Level::Low
         {
@@ -517,7 +556,7 @@ impl<'a> Master<'a> {
         }
         self.sda(false);
         let at = self.cx.now();
-        self.until(at + self.half).await?;
+        self.until(at + self.high).await?;
         self.pull_scl();
         Ok(())
     }
@@ -525,16 +564,16 @@ impl<'a> Master<'a> {
     async fn repeated_start(&mut self) -> Result<(), Stopped> {
         self.until(self.fell + 1).await?;
         self.sda(true);
-        self.until(self.fell + self.half).await?;
+        self.until(self.fell + self.low).await?;
         let high = self.scl_release().await?;
-        self.until(high + self.half).await?;
+        self.until(high + self.high).await?;
         if self.read(self.wires.sda_in) == Level::Low {
             self.cx.fault(PeripheralFault::Unmodelled {
                 what: "losing arbitration on the bus (TWI status 0x38)",
             });
         }
         self.sda(false);
-        self.until(high + 2 * self.half).await?;
+        self.until(high + 2 * self.high).await?;
         self.pull_scl();
         Ok(())
     }
@@ -542,9 +581,9 @@ impl<'a> Master<'a> {
     async fn stop(&mut self) -> Result<(), Stopped> {
         self.until(self.fell + 1).await?;
         self.sda(false);
-        self.until(self.fell + self.half).await?;
+        self.until(self.fell + self.low).await?;
         let high = self.scl_release().await?;
-        self.until(high + self.half).await?;
+        self.until(high + self.high).await?;
         self.sda(true);
         let now = self.cx.now();
         self.cx.regs(|regs| {
@@ -903,11 +942,33 @@ impl Regs {
         self.control & TWEN != 0
     }
 
-    /// Half of SCL's period, in cycles of the CPU's clock: section 22.5.2
-    /// and table 22-7.
-    fn half_period(&self) -> u64 {
+    /// How long SCL is low and high in a period, in cycles of the CPU's clock:
+    /// section 22.5.2 and table 22-7, and doc8008H section 15.6.2 for TWHS.
+    fn period(&self) -> (u64, u64) {
         let prescaler = [1, 4, 16, 64][usize::from(self.twps)];
-        8 + u64::from(self.twbr) * prescaler
+        let half = 8 + u64::from(self.twbr) * prescaler;
+        if self.twhs == Some(true) { (half.div_ceil(2), half / 2) } else { (half, half) }
+    }
+
+    /// Whether the TWI can use the bus as master.
+    fn master_check(&self, cx: &BusCx) -> Result<(), PeripheralFault> {
+        if self.twhs.is_some() && self.twbr < LEAST_TWBR {
+            return Err(PeripheralFault::Undefined {
+                what: "the TWI as a master with TWBR below 10",
+            });
+        }
+        self.high_speed_check(cx)
+    }
+
+    /// Whether the TWI has the clock it needs for TWHS.
+    fn high_speed_check(&self, cx: &BusCx) -> Result<(), PeripheralFault> {
+        if self.twhs == Some(true) && cx.shared::<Shared>().clkps != 1 {
+            return Err(PeripheralFault::Undefined {
+                what: "the TWI's high-speed mode with a system clock that is not divided by two \
+                       (TWHSR TWHS, CLKPR)",
+            });
+        }
+        Ok(())
     }
 
     fn raise(&mut self, status: u8, cycle: u64) {
@@ -1125,6 +1186,7 @@ impl MemoryMapped for Regs {
             TWDR => self.twdr_read()?,
             TWCR => self.twcr(),
             TWAMR => self.twamr,
+            TWHSR => u8::from(self.twhs == Some(true)),
             _ => unreachable!("not a TWI register: {addr:#x}"),
         };
         Ok(u32::from(value))
@@ -1148,6 +1210,7 @@ impl MemoryMapped for Regs {
             TWCR => self.twcr_write(value, cx)?,
             // Bit 0 reads as 0.
             TWAMR => self.twamr = value & !1,
+            TWHSR => self.twhs = Some(value & TWHS != 0),
             _ => unreachable!("not a TWI register: {addr:#x}"),
         }
         Ok(())

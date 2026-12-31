@@ -157,7 +157,8 @@ fn the_models_have_the_attiny13as_vectors_and_pins() {
         names.push(&planned.name[..]);
         match &planned.model {
             Model::Exint { vectors, int, pcint, synchronous, general, .. } => {
-                let mut expected = exint::Vectors { int: [None; 8], pcint: [Some(2), None, None] };
+                let mut expected =
+                    exint::Vectors { int: [None; 8], pcint: [Some(2), None, None, None] };
                 expected.int[0] = Some(1);
                 assert_eq!(*vectors, expected);
                 assert_eq!(int[0], Some(pin(1)));
