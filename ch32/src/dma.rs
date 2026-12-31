@@ -9,8 +9,9 @@
 //! The manual does not give the cycles of a transfer. The model's are those of
 //! the STM32s'.
 //!
-//! The ports, AFIO, EXTI, the timers and the USART can be a transfer's source
-//! or destination. RCC, the flash's registers and the DMA's own are a fault.
+//! The ports, AFIO, EXTI, the timers, the USART, SPI1, I2C1 and the ADC can be
+//! a transfer's source or destination. RCC, the flash's registers and the DMA's
+//! own are a fault.
 // TODO: measure on hardware: the cycles of a transfer, whether a
 // memory-to-memory transfer really holds back other channels, whether a channel
 // can be enabled again with TEIF set, as the model has it, or without a new

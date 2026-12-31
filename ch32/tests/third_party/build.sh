@@ -21,6 +21,8 @@ for file in LICENSE ch32fun/ch32fun.c ch32fun/ch32fun.h ch32fun/ch32fun.ld \
     examples/dma_gpio/dma_gpio.c examples/dma_spi/dma_spi.c \
     examples/spi_slave/spi_slave.c examples/i2c_oled/i2c_oled.c examples/i2c_oled/bomb.h \
     examples/i2c_slave/i2c_slave.c examples/i2c_slave/i2c_slave.h extralibs/ssd1306.h \
+    examples/adc_polled/adc_polled.c examples/adc_injection/adc_injection.c \
+    examples/adc_fixed_fs/adc_fixed_fs.c examples/gpio_and_adc/gpio_and_adc.c \
     extralibs/ssd1306_i2c.h extralibs/font_8x8.h misc/libgcc.a; do
     [ -e "$SOURCE/$file" ] || curl -sSf --create-dirs -o "$SOURCE/$file" \
         "https://raw.githubusercontent.com/cnlohr/ch32fun/$COMMIT/$file"
@@ -79,5 +81,18 @@ build ch32fun-i2c-oled examples/i2c_oled/i2c_oled.c "FUNCONF_USE_DEBUGPRINTF 0" 
     "FUNCONF_USE_UARTPRINTF 1"
 # I2C1 as a target with three registers, the first of which PA2 shows.
 build ch32fun-i2c-slave examples/i2c_slave/i2c_slave.c "FUNCONF_USE_DEBUGPRINTF 0"
+# Each prints over USART1 what the ADC converts: PD4 by software, four pins with
+# a pull as an injected group without end, and four pins as ch32fun's
+# funAnalogRead() reads them.
+build ch32fun-adc-polled examples/adc_polled/adc_polled.c "FUNCONF_USE_DEBUGPRINTF 0" \
+    "FUNCONF_USE_UARTPRINTF 1"
+build ch32fun-adc-injection examples/adc_injection/adc_injection.c "FUNCONF_USE_DEBUGPRINTF 0" \
+    "FUNCONF_USE_UARTPRINTF 1"
+build ch32fun-gpio-and-adc examples/gpio_and_adc/gpio_and_adc.c "FUNCONF_USE_DEBUGPRINTF 0" \
+    "FUNCONF_USE_UARTPRINTF 1"
+# TIM1 has the ADC convert PC4 at 4.8 kHz, and the DMA stores the results, which
+# USART1 sends as they are.
+build ch32fun-adc-timer examples/adc_fixed_fs/adc_fixed_fs.c "FUNCONF_USE_DEBUGPRINTF 0" \
+    "FUNCONF_USE_UARTPRINTF 1"
 # The first as ch32fun builds it by default.
 build ch32fun-blink-debugprintf examples/blink/blink.c "FUNCONF_USE_DEBUGPRINTF 1"

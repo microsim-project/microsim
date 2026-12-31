@@ -419,6 +419,80 @@ fn ch32funs_i2c_target_example_has_registers() {
     assert_eq!(mcu.nets().level(led), Level::High);
 }
 
+/// A CH32V003 with a program at 5 V, which ADCCLK needs at 24 MHz: DS V1.8
+/// table 3-23. `volts` has what sources hold some pads at.
+fn chip_with_inputs(program: &str, volts: &[(&str, f64)]) -> Standalone {
+    let mut mcu = chip(program);
+    mcu.volts_set(5.0);
+    for &(pad, volts) in volts {
+        let (net, gnd) = (mcu.pad(pad).unwrap(), mcu.rails.gnd);
+        mcu.sim.source_add(net, gnd, volts);
+    }
+    mcu
+}
+
+/// The program converts PD4 by software after each blink of PD0, and prints the
+/// result: 1024 x 1.7 V / 5 V is 348.
+#[test]
+fn ch32funs_adc_example_prints_the_voltage_of_a_pin() {
+    let mut mcu = chip_with_inputs("ch32fun-adc-polled", &[("PD4", 1.7)]);
+    let received = adapter_add(&mut mcu, "PD6", "");
+    assert_eq!(mcu.run_until(Time::from_ms(450)), Ok(Stop::Deadline));
+    let text = text_of(&mut mcu, &received);
+    assert!(text.ends_with("looping...\n\rCount: 0 adc: 348\n\rCount: 1 adc: 348\n\r"), "{text:?}");
+}
+
+/// The ADC converts PA2, PA1, PC4 and PD2 without end as an injected group. The
+/// program pulls the first three high, and low a second later. PD2, an analog
+/// input, stays at 1024 x 3 V / 5 V, 614.
+#[test]
+fn ch32funs_injection_example_follows_the_pulls_of_its_pins() {
+    let mut mcu = chip_with_inputs("ch32fun-adc-injection", &[("PD2", 3.0)]);
+    // It calibrates and starts right after ADON.
+    mcu.sim.allow(FindingKind::SetupTime);
+    let received = adapter_add(&mut mcu, "PD6", "");
+    assert_eq!(mcu.run_until(Time::from_ms(1_100)), Ok(Stop::Deadline));
+    let text = text_of(&mut mcu, &received);
+    assert_eq!(text, "1: 1023 1023 1023 614\n0: 0 0 0 614\n");
+}
+
+/// The program drives its pins high, and a second later low, and reads them
+/// with the ADC and as inputs. PA2 has a pull, PC4 and PC1 are open drains, PD2
+/// is push-pull, and PA1 is an analog input, which reads as 0.
+/// The current of its pull-up leaves 10 mV on PC4 while that is low, which is 2
+/// steps of the ADC.
+#[test]
+fn ch32funs_gpio_and_adc_example_reads_its_pins_back() {
+    let mut mcu = chip_with_inputs("ch32fun-gpio-and-adc", &[("PA1", 3.0)]);
+    let open_drains = ["PC1", "PC4"].map(|pad| mcu.pad(pad).unwrap());
+    let mut board = mcu.sim.component_build("pull-ups", None).on(mcu.rails);
+    for net in open_drains {
+        let pull_up = board.driver_add(net, Electrical::PLACEHOLDER);
+        board.drive(pull_up, Drive::PullUp);
+    }
+    let received = adapter_add(&mut mcu, "PD6", "");
+    assert_eq!(mcu.run_until(Time::from_ms(2_050)), Ok(Stop::Deadline));
+    let text = text_of(&mut mcu, &received);
+    let high = "1: 1023 614 1023 1023\n   0 1 1 1 1\n\n";
+    assert_eq!(text, format!("{high}0: 0 614 2 0\n   0 0 0 0 0\n\n"));
+}
+
+/// TIM1's update triggers the ADC every 10 x 1001 cycles of 48 MHz, the DMA
+/// stores 128 results, and USART1 sends them: 1024 x 2 V / 5 V is 410.
+#[test]
+fn ch32funs_timer_example_samples_a_pin_at_a_fixed_rate() {
+    let mut mcu = chip_with_inputs("ch32fun-adc-timer", &[("PC4", 2.0)]);
+    let received = adapter_add(&mut mcu, "PD6", "");
+    // The buffer takes 27 ms to fill, and the bytes 22 ms to send.
+    assert_eq!(mcu.run_until(Time::from_ms(27)), Ok(Stop::Deadline));
+    let start = "Initializing ADC...\r\nCalibrating ADC...\r\nInitializing timer...\r\n";
+    assert_eq!(text_of(&mut mcu, &received), start);
+    assert_eq!(mcu.run_until(Time::from_ms(60)), Ok(Stop::Deadline));
+    let bytes = mcu.sim.with_state(&received, std::mem::take);
+    assert!(bytes.len() >= 256, "{}", bytes.len());
+    assert!(bytes[..256].chunks(2).all(|sample| sample == 410_u16.to_le_bytes()), "{bytes:?}");
+}
+
 /// By default ch32fun's start-up code sets up printing through the debug
 /// module.
 #[test]

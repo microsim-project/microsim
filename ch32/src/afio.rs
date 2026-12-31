@@ -6,8 +6,7 @@
 //! PA1PA2_RM is set. The ports leave such a pad alone: see [`crate::gpio`].
 //!
 //! A field for each peripheral selects one of its mappings to pins. The ports
-//! follow the fields on signals of their own (see [`REMAPS`]). The fields of
-//! the ADC's triggers are only kept.
+//! follow the fields on signals of their own (see [`REMAPS`]).
 //! AFIO_EXTICR gives each line of EXTI its port: see [`crate::exti`].
 //!
 //! Not modelled, and a fault: the values of SWCFG that are "Invalid", the value
@@ -40,23 +39,24 @@ pub const REGISTERS: &[ModelledRegister] = &[
 const PA1PA2_RM: u32 = 1 << 15;
 const SWCFG: u32 = 0b111 << 24;
 const SWCFG_OFF: u32 = 0b100 << 24;
-/// ADC_ETRGINJ_RM and ADC_ETRGREG_RM.
-const KEPT: u32 = 0b11 << 17;
 const TIM1_IREMAP: u32 = 1 << 23;
 
-/// The peripherals whose signals AFIO_PCFR1 maps to pins, with the bits of the
-/// field of each, the low one first: SPI1_RM, I2C1_RM and I2C1REMAP1,
-/// USART1_RM and USART1_RM1, TIM1_RM, and TIM2_RM.
-pub const REMAPS: [(&str, &[u32]); 5] = [
+/// The peripherals and the single signals that AFIO_PCFR1 maps to pins, with
+/// the bits of the field of each, the low one first: SPI1_RM, I2C1_RM and
+/// I2C1REMAP1, USART1_RM and USART1_RM1, TIM1_RM, TIM2_RM, ADC_ETRGINJ_RM and
+/// ADC_ETRGREG_RM.
+pub const REMAPS: [(&str, &[u32]); 7] = [
     ("SPI1", &[0]),
     ("I2C1", &[1, 22]),
     ("USART1", &[2, 21]),
     ("TIM1", &[6, 7]),
     ("TIM2", &[8, 9]),
+    ("ADC1_AETR2", &[17]),
+    ("ADC1_AETR", &[18]),
 ];
 
 /// The bits of all of [`REMAPS`].
-const REMAP_BITS: u32 = 0b111 | 0b1111 << 6 | 0b11 << 21;
+const REMAP_BITS: u32 = 0b111 | 0b1111 << 6 | 0b11 << 17 | 0b11 << 21;
 
 /// The signal that has bit `bit` of AFIO_PCFR1, one of [`REMAPS`].
 pub fn remap_signal(bit: u32) -> String {
@@ -147,7 +147,7 @@ impl Regs {
         if value & TIM1_IREMAP != 0 {
             return refused("the LSI on channel 1 of TIM1 (AFIO_PCFR1 TIM1_IREMAP)");
         }
-        if value & !(REMAP_BITS | KEPT | PA1PA2_RM | SWCFG) != 0 {
+        if value & !(REMAP_BITS | PA1PA2_RM | SWCFG) != 0 {
             return refused("setting a reserved bit in AFIO_PCFR1");
         }
         if value & SWCFG > SWCFG_OFF {

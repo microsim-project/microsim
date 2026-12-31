@@ -98,8 +98,8 @@ the access time of the flash controller. No other peripheral has a model yet.
 ### WCH CH32V, in `microsim-ch32`
 
 The [CH32V003][ch32v003], with its QingKe V2A core, a RISC-V core of WCH's own.
-RCC, the GPIO ports, AFIO, EXTI, the DMA, TIM1, TIM2, USART1, SPI1, I2C1, the
-IWDG, the WWDG, the flash's wait states, SysTick and the PFIC, the interrupt
+RCC, the GPIO ports, AFIO, EXTI, the DMA, TIM1, TIM2, USART1, SPI1, I2C1, ADC1,
+the IWDG, the WWDG, the flash's wait states, SysTick and the PFIC, the interrupt
 controller, have models. The core's cycle counts are provisional.
 
 ### Western Design Center, in `microsim-wdc`

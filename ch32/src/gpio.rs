@@ -247,8 +247,9 @@ fn pin_routes(routes: &[Route], letter: char, cx: &mut Context) -> Vec<PinRoute>
     for route in routes {
         let Some(pin) = route.pin.strip_prefix(&format!("P{letter}")) else { continue };
         let peripheral = route.signal.split('_').next().expect("a signal names its peripheral");
-        let bits = afio::REMAPS.iter().find(|(name, _)| *name == peripheral);
-        let (_, bits) = bits.expect("AFIO_PCFR1 maps each peripheral with a route");
+        let is_of = |name| name == peripheral || name == route.signal;
+        let bits = afio::REMAPS.iter().find(|(name, _)| is_of(*name));
+        let (_, bits) = bits.expect("AFIO_PCFR1 maps each signal with a route");
         let both = route.direction == Direction::Both;
         let input = match route.direction {
             Direction::In => Some(route.signal.clone()),

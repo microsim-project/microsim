@@ -17,6 +17,9 @@
 //! The clock security system, CSSON, watches the HSE and changes nothing here,
 //! as the crystal of the model does not fail.
 //!
+//! ADCPRE divides HCLK for the ADC, which follows it on the signals
+//! [`ADC_PRESCALER`].
+//!
 //! RCC_INTR has the interrupts for clocks that have become ready: see
 //! [`ready`].
 //!
@@ -32,6 +35,7 @@ use std::task::Waker;
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
+use microsim_core::sim::net::{Drive, DriverId, Electrical};
 use microsim_core::sim::{Rate, Time};
 use microsim_stm32::crystal::Accepts;
 use microsim_stm32::gate::{self, Gate};
@@ -87,6 +91,10 @@ const HSI: u32 = 0b00;
 const HSE: u32 = 0b01;
 const PLL: u32 = 0b10;
 const CFGR0_RESET: u32 = 0b0010 << 4;
+
+/// The signals with the bits of RCC_CFGR0's ADCPRE, the low one first.
+pub const ADC_PRESCALER: [&str; 5] =
+    ["RCC_ADCPRE0", "RCC_ADCPRE1", "RCC_ADCPRE2", "RCC_ADCPRE3", "RCC_ADCPRE4"];
 
 // RCC_INTR, section 3.4.3.
 /// PLLRDYIE, HSERDYIE, HSIRDYIE and LSIRDYIE.
@@ -206,6 +214,8 @@ struct Rcc {
     ctlr: u32,
     /// RCC_CFGR0's HPRE, ADCPRE and PLLSRC.
     cfgr0: u32,
+    /// The drivers of [`ADC_PRESCALER`].
+    adc_prescaler: [DriverId; 5],
     /// The system clock in use, as SW and SWS show it.
     sw: u32,
     /// When the HSI is ready, while HSION is set.
@@ -227,6 +237,11 @@ struct Rcc {
 
 /// Add RCC.
 pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    let adc_prescaler = ADC_PRESCALER.map(|signal| {
+        let net = cx.signal(signal);
+        // Nothing outside the chip loads the net.
+        cx.sim.driver_add(net, Electrical::PLACEHOLDER)
+    });
     let enable = |offset| {
         let gates = chip.gates.iter().filter(|gate| gate.register == offset);
         let gates = gates.map(|gate| (1 << gate.bit, cx.gate(&gate.peripheral))).collect();
@@ -239,6 +254,7 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         hsi: cx.hsi,
         ctlr: HSION,
         cfgr0: CFGR0_RESET,
+        adc_prescaler,
         sw: HSI,
         hsi_ready_at: Some(Time::ZERO),
         hsi_ready_until: Time::ZERO,
@@ -466,7 +482,16 @@ impl Rcc {
             cx.frequency_set(cx.cycle, hclk);
         }
         (self.sw, self.cfgr0) = (sw, cfgr0);
+        self.adc_tell(cx);
         Ok(())
+    }
+
+    /// Drive [`ADC_PRESCALER`] as RCC_CFGR0 has the bits.
+    fn adc_tell(&self, cx: &mut BusCx) {
+        for (bit, driver) in self.adc_prescaler.into_iter().enumerate() {
+            let is_set = self.cfgr0 >> (ADCPRE.trailing_zeros() as usize + bit) & 1 != 0;
+            cx.drive(driver, if is_set { Drive::High } else { Drive::Low });
+        }
     }
 
     /// Take a write to RCC_INTR, section 3.4.3.
@@ -568,10 +593,11 @@ impl Peripheral for Rcc {
     /// The registers go back to their reset values, but for the reset flags
     /// (section 3.2.2), which only a power reset clears. The clock and the
     /// gates are shared, and the chip puts those back itself.
-    fn reset(&mut self, cause: Reset, _: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn reset(&mut self, cause: Reset, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let old = if cause == Reset::PowerOn { 0 } else { self.rstsckr & RESET_FLAGS };
         self.rstsckr = old | flags(cause);
         (self.ctlr, self.cfgr0, self.sw) = (HSION, CFGR0_RESET, HSI);
+        self.adc_tell(cx);
         (self.hsi_ready_at, self.hsi_ready_until) = (Some(Time::ZERO), Time::ZERO);
         (self.hse, self.pll_since) = (None, None);
         self.ready.reset();

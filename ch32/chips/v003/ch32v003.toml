@@ -502,6 +502,21 @@ type = "time"
 typical = "80 us"
 checked = true
 
+# DS table 3-5: the internal reference voltage, the ADC's channel 8.
+[parameter.VREFINT]
+type = "voltage"
+minimum = "1.17 V"
+typical = "1.2 V"
+maximum = "1.23 V"
+conditions = "TA = -40 to 85 C"
+checked = true
+
+# DS table 3-23: the ADC's power-on time.
+[parameter.tSTAB]
+type = "time"
+typical = "7 us"
+checked = true
+
 # DS table 3-16.
 [parameter.RPU]
 type = "resistance"

@@ -312,7 +312,7 @@ fn the_clock_security_system_can_be_turned_on() {
     assert_eq!(read(&mut mcu, CTLR), CTLR_RESET | 1 << 19);
 }
 
-/// RM section 3.4.2: ADCPRE is kept for the ADC.
+/// RM section 3.4.2: ADCPRE can be read and written.
 #[test]
 fn adcpre_reads_back() {
     let mut mcu = chip();
