@@ -260,6 +260,31 @@ impl<B: Block> Bus<B> {
 
 impl<B: Block> MemoryMapped for Bus<B> {
     fn read(&mut self, address: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
+        let value = self.register_read(address, size, cx);
+        // It is complete, so a counter that it read did not have it yet.
+        cx.shared::<Shared>().accesses.count(address);
+        value
+    }
+
+    fn write(
+        &mut self,
+        address: u32,
+        size: Size,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
+        cx.shared::<Shared>().accesses.count(address);
+        self.register_write(address, size, value, cx)
+    }
+}
+
+impl<B: Block> Bus<B> {
+    fn register_read(
+        &mut self,
+        address: u32,
+        size: Size,
+        cx: &mut BusCx,
+    ) -> Result<u32, PeripheralFault> {
         if self.in_reset(cx) && !self.block.reads_in_reset() {
             let what = "a read while RESETS holds it in reset";
             return Err(PeripheralFault::Unmodelled { what });
@@ -280,7 +305,7 @@ impl<B: Block> MemoryMapped for Bus<B> {
         })
     }
 
-    fn write(
+    fn register_write(
         &mut self,
         address: u32,
         size: Size,

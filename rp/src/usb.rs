@@ -587,6 +587,7 @@ impl MemoryMapped for Controller {
             return self.usb.read(address, size, cx);
         };
         self.reset_check(cx)?;
+        cx.shared::<Shared>().accesses.count(address);
         let bytes = self.dpsram[span].iter().rev();
         Ok(bytes.fold(0, |value, &byte| value << 8 | u32::from(byte)))
     }
@@ -602,6 +603,7 @@ impl MemoryMapped for Controller {
             return self.usb.write(address, size, value, cx);
         };
         self.reset_check(cx)?;
+        cx.shared::<Shared>().accesses.count(address);
         for (byte, value) in self.dpsram[span].iter_mut().zip(value.to_le_bytes()) {
             *byte = value;
         }

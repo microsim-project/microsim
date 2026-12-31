@@ -156,10 +156,12 @@ base = 0x4002_C000
 size = 0x1000
 checked = true
 
+# Table 5 gives BUSCTRL_BASE, and section 2.1.2 the 4 kB.
 [peripheral.BUSCTRL]
 kind = "busctrl"
 base = 0x4003_0000
 size = 0x1000
+checked = true
 
 # Section 2.2.2 gives UART0_BASE and UART1_BASE, section 2.1.2 the 4 kB,
 # and table 81 the interrupts.

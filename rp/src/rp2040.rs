@@ -46,7 +46,9 @@
 //! The cores do not get in each other's way at the memories: on the chip an
 //! access "may have to wait longer due to contention from other system bus
 //! masters" (section 2.3.1), such as the other core when both are in the same
-//! bank of the SRAM. The chip here runs such code too fast.
+//! bank of the SRAM. The chip here runs such code too fast. The priorities that
+//! BUSCTRL gives the masters are held and decide nothing. Its counters count
+//! the accesses to the peripherals, but not to the memories.
 //!
 //! The other registers are on the bus without a model: touching one stops
 //! the run with a fault that names the register, at its plain address or
@@ -79,6 +81,7 @@ use microsim_desc::{Chip, Core, Error, PadDrivers, Thresholds, param_set};
 
 use crate::adc::{self, Adc};
 use crate::bus::{Block, Bus, Modelled, Names, Unmodelled, check};
+use crate::busctrl::{self, Busctrl};
 use crate::chip_reset::{self, ChipReset};
 use crate::clocks::{self, Clocks};
 use crate::dma::{self, Dma};
@@ -624,6 +627,7 @@ fn model(kind: &str) -> Option<Model> {
     let model = |registers, add| Some(Model { registers, add });
     match kind {
         "adc" => model(adc::REGISTERS, adc_add),
+        "busctrl" => model(busctrl::REGISTERS, add::<Busctrl>),
         "clocks" => model(clocks::REGISTERS, clocks_add),
         "dma" => model(dma::REGISTERS, dma_add),
         "io_bank0" => model(io_bank0::REGISTERS, io_bank0_add),

@@ -5,6 +5,7 @@
 mod adc;
 pub mod blueprint;
 mod bus;
+mod busctrl;
 mod chip_reset;
 mod clocks;
 mod dma;
@@ -61,6 +62,8 @@ const BLOCK: u32 = 0x1000;
 /// What the RP2040's peripherals share, owned by the chip.
 #[derive(Clone)]
 struct Shared {
+    /// How many accesses the ports of the bus have had.
+    accesses: busctrl::Accesses,
     /// The peripherals that RESETS holds in reset, by their bits in its
     /// RESET register.
     held: u32,
@@ -235,6 +238,7 @@ impl Shared {
             spi,
             i2c,
             uart,
+            accesses: busctrl::Accesses::default(),
             sio_held: false,
             sio_resets: 0,
             core_1_resets: 0,

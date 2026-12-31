@@ -33,6 +33,10 @@ What changes for users of `microsim-rp`.
 - RP2040: a core can go to deep sleep, with SLEEPDEEP set. It was a fault.
 - RP2040: a DMA channel that reads or writes the SIO gets a bus error, as on the
   chip, where only the processors reach the SIO. Before, the access worked.
+- RP2040: BUSCTRL is modelled: the priorities of the bus masters, which decide
+  nothing as the masters do not contend, and the performance counters of the
+  accesses to the APB and to the fast peripherals. Selecting another event is a
+  fault. Before, every access to it was.
 
 ## 0.2.0
 
