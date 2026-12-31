@@ -1250,7 +1250,9 @@ fn an_lpc55s69_is_built_for_the_type_of_its_image() {
             .memory("flash", &flash)
             .and_then(|part| part.rails(rails).build("U1", &mut sim))
             .unwrap_or_else(|error| panic!("{error}"));
-        assert_eq!(sim.run_until(Time::from_us(10)), Ok(Stop::Halted), "{kind:#x}");
+        // The 32 kHz clock, which runs from reset on, has its first edge
+        // before.
+        assert_eq!(sim.run_until(Time::from_ms(1)), Ok(Stop::Halted), "{kind:#x}");
         assert!(sim.cpu(u1.cpu().expect("a chip runs code")).cycles() > 0);
     }
     let error = refused(lpc().fuse("CMPA", 0));
