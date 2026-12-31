@@ -1,0 +1,34 @@
+#!/bin/sh
+# Rebuild the arithmetic program for the bare machines whose crates do not have
+# it themselves. Needs riscv32-none-elf-gcc and msp430-elf-gcc, both with
+# newlib, and SDCC.
+#
+# The MSP430's own CPU has none, as GCC's libraries are for the MSP430X only,
+# and the W65C02S has none, as cc65 does not take C99.
+set -eu
+cd "$(dirname "$0")"
+
+arith=../../firmware/arith.c
+
+# GCC's libraries are for a core with an FPU, which the RP2350's Hazard3 has
+# not: hence no floats, and no warning about the integer routines, which are the
+# same for both.
+riscv32-none-elf-gcc -march=rv32imac_zicsr_zba_zbb_zbs -mabi=ilp32 -O2 -Wall -Wextra \
+    -nostartfiles -T riscv.ld -Wl,--no-warn-mismatch -Wl,--no-warn-rwx-segments \
+    -DNO_FLOAT -DRESULTS_ADDRESS=0x20000000 -o arith-rv32.elf riscv.S "$arith"
+
+# With -ftree-ter, which -O1 and up turn on, GCC 14.4 miscompiles the 32-bit
+# arithmetic. GDB's simulator gets the same wrong results.
+msp430-elf-gcc -mcpu=msp430x -msmall -mhwmult=none -O2 -fno-tree-ter -Wall -Wextra \
+    --param=min-pagesize=0     -nostartfiles -T msp430.ld -Wl,--nmagic -Wl,--no-warn-rwx-segments \
+    -DRESULTS_ADDRESS=0x0200 -o arith-msp430x.elf msp430.S "$arith"
+
+# SDCC's floats do not round as the host's do. Its warning 110 is about code that
+# it optimised.
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+sdcc -mstm8 --std-c11 --opt-code-speed --disable-warning 110 -Dmain=arith \
+    -DNO_FLOAT -DRESULTS_ADDRESS=0x1000 -c -o "$work/arith.rel" "$arith"
+sdcc -mstm8 --std-c11 -c -o "$work/stm8.rel" stm8.c
+sdcc -mstm8 -o "$work/arith.ihx" "$work/stm8.rel" "$work/arith.rel"
+mv "$work/arith.ihx" arith-stm8.ihx

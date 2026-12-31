@@ -11,11 +11,16 @@ autotests = false
 [dependencies]
 microsim-arm.workspace = true
 microsim-asm.workspace = true
+microsim-avr.workspace = true
 microsim-core.workspace = true
 microsim-devices.workspace = true
 microsim-loader.workspace = true
+microsim-msp430.workspace = true
+microsim-riscv.workspace = true
 microsim-rp.workspace = true
 microsim-stm32.workspace = true
+microsim-stm8.workspace = true
+microsim-wdc.workspace = true
 
 [lints]
 workspace = true

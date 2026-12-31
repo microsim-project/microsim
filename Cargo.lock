@@ -422,11 +422,16 @@ version = "0.0.0"
 dependencies = [
  "microsim-arm",
  "microsim-asm",
+ "microsim-avr",
  "microsim-core",
  "microsim-devices",
  "microsim-loader",
+ "microsim-msp430",
+ "microsim-riscv",
  "microsim-rp",
  "microsim-stm32",
+ "microsim-stm8",
+ "microsim-wdc",
 ]
 
 [[package]]

@@ -50,7 +50,7 @@ use results::Results;
 
 /// Every benchmark, in the order of the table.
 fn benchmarks() -> Vec<Benchmark> {
-    [cores::BENCHMARKS, stm32c031::BENCHMARKS, rp2040::BENCHMARKS].concat()
+    [&cores::benchmarks()[..], stm32c031::BENCHMARKS, rp2040::BENCHMARKS].concat()
 }
 
 fn main() -> ExitCode {

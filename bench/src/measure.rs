@@ -12,6 +12,12 @@ use crate::results::{Measurement, Results};
 /// How often each benchmark runs for its wall time.
 const RUNS: usize = 10;
 
+/// How often it runs at least, however long that takes.
+const RUNS_LEAST: usize = 3;
+
+/// The time after which no run but the least is started.
+const TIME_LIMIT: Duration = Duration::from_millis(500);
+
 /// Measures `benchmarks`, only their wall times if `wall`.
 pub fn all(benchmarks: &[Benchmark], wall: bool) -> Result<Results, String> {
     // The wall times first and one after the other, with nothing beside them.
@@ -30,9 +36,11 @@ pub fn all(benchmarks: &[Benchmark], wall: bool) -> Result<Results, String> {
     Ok(Results(results))
 }
 
-/// The fastest of [`RUNS`] runs, and what each did.
+/// The fastest of the runs, and what each did.
 fn wall_time(benchmark: &Benchmark) -> (Duration, Work) {
+    let begin = Instant::now();
     (0..RUNS)
+        .take_while(|&run| run < RUNS_LEAST || begin.elapsed() < TIME_LIMIT)
         .map(|_| {
             let run = (benchmark.prepare)();
             let start = Instant::now();

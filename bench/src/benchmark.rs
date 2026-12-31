@@ -2,8 +2,6 @@
 
 use std::fmt;
 
-use microsim_loader::{EM_ARM, Segment, elf_parse};
-
 /// One line of the table.
 #[derive(Clone, Copy)]
 pub struct Benchmark {
@@ -50,11 +48,10 @@ impl fmt::Display for Unit {
     }
 }
 
-/// The ARM firmware at `path`, from the root of the repository.
-pub fn arm_firmware(path: &str) -> Vec<Segment> {
+/// The file at `path`, from the root of the repository.
+pub fn firmware(path: &str) -> Vec<u8> {
     let path = format!("{}/../{path}", env!("CARGO_MANIFEST_DIR"));
-    let elf = std::fs::read(&path).unwrap_or_else(|error| panic!("{path}: {error}"));
-    elf_parse(&elf, EM_ARM).unwrap()
+    std::fs::read(&path).unwrap_or_else(|error| panic!("{path}: {error}"))
 }
 
 #[cfg(test)]

@@ -2,9 +2,10 @@
 
 use microsim_core::sim::{Stop, Time};
 use microsim_devices::serial::SerialPort;
+use microsim_loader::{EM_ARM, elf_parse};
 use microsim_stm32::stm32c031::{Config, Standalone, device};
 
-use crate::benchmark::{Benchmark, Run, Work, arm_firmware};
+use crate::benchmark::{Benchmark, Run, Work, firmware};
 
 pub const BENCHMARKS: &[Benchmark] = &[
     Benchmark { name: "stm32c031/toggle", prepare: toggle },
@@ -16,7 +17,8 @@ pub const BENCHMARKS: &[Benchmark] = &[
 /// firmware, not the wait for tRSTTEMPO.
 fn chip(name: &str) -> Standalone {
     let mut mcu = Standalone::new(Config::new(device()).skip_start_up()).unwrap();
-    mcu.load(&arm_firmware(&format!("stm32/tests/firmware/{name}"))).unwrap();
+    let elf = firmware(&format!("stm32/tests/firmware/{name}"));
+    mcu.load(&elf_parse(&elf, EM_ARM).unwrap()).unwrap();
     mcu
 }
 

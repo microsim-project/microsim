@@ -1,6 +1,10 @@
-// Differential test program. The same source is compiled for the host, for
-// the ATmega328P and for the Cortex-M0+; all must produce the same result
-// bytes. Rebuild the expected results with `build.sh` next to this file.
+// Differential test program. The same source is compiled for the host and for
+// each CPU core; all must produce the same result bytes. Rebuild the expected
+// results with `build.sh` next to this file.
+//
+// Two macros are for targets that are not named below: RESULTS_ADDRESS is where
+// the results go, and NO_FLOAT leaves out the last two groups, which are of
+// floats.
 //
 // Each test group folds its values into a 32-bit hash and stores it in the
 // result buffer, so a mismatch points at a group.
@@ -24,7 +28,12 @@
 #define RESULTS ((volatile uint8_t *)0x20000000)
 #define PROGMEM
 #define pgm_read_byte(p) (*(const uint8_t *)(p))
+#elif defined(RESULTS_ADDRESS)
+#define RESULTS ((volatile uint8_t *)(RESULTS_ADDRESS))
+#define PROGMEM
+#define pgm_read_byte(p) (*(const uint8_t *)(p))
 #else
+#define HOST
 #include <stdio.h>
 #define PROGMEM
 #define pgm_read_byte(p) (*(const uint8_t *)(p))
@@ -133,6 +142,14 @@ static void test_int32(void) {
     }
 }
 
+// An arithmetic shift of 64 bits to the right. SDCC 4.6.0's own is wrong on the
+// STM8, where ucsim gets the same wrong results.
+#ifdef __SDCC
+#define SHIFT_SIGNED(value, by) ((value) >> 63 ? ~(~(value) >> (by)) : (value) >> (by))
+#else
+#define SHIFT_SIGNED(value, by) ((uint64_t)((int64_t)(value) >> (by)))
+#endif
+
 static void test_int64(void) {
     for (uint16_t i = 0; i < 60; i++) {
         uint64_t a = ((uint64_t)rng() << 32) | rng();
@@ -143,7 +160,7 @@ static void test_int64(void) {
         mix64(a * b);
         mix64(a >> (b & 63));
         mix64(a << (b & 63));
-        mix64((uint64_t)((int64_t)a >> (b & 63)));
+        mix64(SHIFT_SIGNED(a, b & 63));
         mix((a < b) | ((int64_t)a < (int64_t)b) << 1);
         if (b) {
             mix64(a / b);
@@ -270,6 +287,7 @@ static void test_bits(void) {
     }
 }
 
+#ifndef NO_FLOAT
 static void mix_float(float value) {
     uint32_t bits;
     memcpy(&bits, &value, sizeof bits);
@@ -296,6 +314,7 @@ static void test_float_mul_div(void) {
         mix_float(a / b);
     }
 }
+#endif
 
 int main(void) {
     hash = 2166136261u;
@@ -309,9 +328,11 @@ int main(void) {
     test_progmem();       finish_group();
     test_control_flow();  finish_group();
     test_bits();          finish_group();
+#ifndef NO_FLOAT
     test_float_basic();   finish_group();
     test_float_mul_div(); finish_group();
-#if !defined(__AVR__) && !defined(__ARM_ARCH)
+#endif
+#ifdef HOST
     fwrite(RESULTS, 1, GROUPS * 4, stdout);
 #endif
     return 0;
