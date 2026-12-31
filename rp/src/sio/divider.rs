@@ -43,7 +43,9 @@ const DIRTY: u32 = 1 << 1;
 /// "The divider calculates the quotient / and remainder % of this division
 /// over the next 8 cycles, and on the 9th cycle the results can be read"
 /// (section 2.3.1.5).
-const CYCLES: u64 = 9;
+///
+/// The first of the 8 begins at the edge at which the write takes effect.
+const CYCLES: u64 = 8;
 
 const STOPPED: &str = "a result of a calculation that a write to the other result stopped";
 
@@ -173,9 +175,9 @@ mod tests {
     const SIO: u32 = 0xD000_0000;
     const SRAM: u32 = 0x2000_0000;
 
-    /// A chip whose core does nothing.
+    /// A chip whose core sleeps, so that time passes one cycle at a time.
     fn chip() -> Standalone {
-        chip_running(&code(thumb_asm!("b .")))
+        chip_running(&code(thumb_asm!("wfi")))
     }
 
     fn write(chip: &mut Standalone, register: u32, value: u32) {
@@ -249,7 +251,7 @@ mod tests {
         write(&mut chip, UDIVIDEND, 100);
         write(&mut chip, UDIVISOR, 7);
         assert_eq!(read(&mut chip, CSR), DIRTY);
-        wait(&mut chip, 8);
+        wait(&mut chip, 7);
         assert_eq!(read(&mut chip, CSR), DIRTY);
         wait(&mut chip, 1);
         assert_eq!(read(&mut chip, CSR), DIRTY | READY);
@@ -265,7 +267,7 @@ mod tests {
         {
             let mut chip = chip();
             write(&mut chip, UDIVISOR, 7);
-            wait(&mut chip, 8);
+            wait(&mut chip, 7);
             let Err(Fault::Component { fault: ComponentFault::Finding { kind, by, .. }, .. }) =
                 chip.read(SIO + register, Size::Word)
             else {
@@ -284,7 +286,7 @@ mod tests {
         write(&mut chip, UDIVISOR, 7);
         wait(&mut chip, 5);
         write(&mut chip, UDIVIDEND, 50);
-        wait(&mut chip, 8);
+        wait(&mut chip, 7);
         assert_eq!(read(&mut chip, CSR) & READY, 0);
         wait(&mut chip, 1);
         assert_eq!((read(&mut chip, REMAINDER), read(&mut chip, QUOTIENT)), (1, 7));

@@ -17,6 +17,8 @@ What changes for users of `microsim-rp`.
   interrupt and DREQ_ADC. `rp2040::Config::temperature`, or the `Die` that is
   the handle of a part built by name, gives the chip's temperature. Before,
   touching the ADC was a fault.
+- RP2040: the SIO's divider has its results 8 cycles after the write of an
+  operand, and not 9, so that a fixed delay of 8 cycles is enough.
 
 ## 0.2.0
 
