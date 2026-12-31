@@ -1,0 +1,4 @@
+# The toolchain of galactic-unicorn-embassy, which uses unstable features.
+[toolchain]
+channel = "nightly-2025-12-25"
+targets = ["thumbv6m-none-eabi"]

@@ -159,7 +159,7 @@ fn pico_of(
 /// What a flash holds that firmware in `elf` was written to, from its
 /// start, where the XIP address window begins.
 fn flash_image(elf: &[u8]) -> Vec<u8> {
-    let mut image = vec![0xFF; 0x8000];
+    let mut image = vec![0xFF; 0x1_0000];
     for segment in elf_parse(elf, EM_ARM).unwrap() {
         let at = (segment.addr - 0x1000_0000) as usize;
         image[at..at + segment.data.len()].copy_from_slice(&segment.data);
@@ -653,4 +653,102 @@ fn firmware_written_with_the_pico_sdk_measures_voltages_and_the_temperature() {
     chip.sim.advance_to(Time::from_ms(50)).unwrap();
     let printed = chip.sim.result_take(&session).expect("the firmware printed its results");
     assert_eq!(String::from_utf8(printed).unwrap(), expected);
+}
+
+/// Whether `net` was high at `time`.
+fn was_high(chip: &Standalone, net: NetId, time: Time) -> bool {
+    let history = chip.nets().history(net);
+    history[history.partition_point(|&(at, _)| at <= time) - 1].1 == Level::High
+}
+
+/// Firmware written with pimoroni-unicorn-rs, a library for Pimoroni's Galactic
+/// Unicorn, drives the board's LED matrix, and shows a colour that comes over a
+/// UART.
+///
+/// The firmware is `firmware/unicorn/src/main.rs`. The library has a state
+/// machine of PIO0 shift the picture out, which the DMA feeds without an end,
+/// and a logger on the USB. The matrix has 11 rows of 53 LEDs. For each row the
+/// library sends 14 frames, in which each LED has one bit of its blue, its
+/// green and its red, the lowest first, and lights frame n for 2^n steps. The
+/// columns come from the right, and the rows from the bottom.
+///
+/// The light sensor's 1.0 V are 1241 of the ADC's 4096 steps in 3.3 V.
+#[test]
+#[ignore = "needs the RP2040's boot ROM"]
+fn firmware_written_with_pimoroni_unicorn_rs_shows_a_colour_from_the_uart() {
+    let mut sim = Sim::new();
+    let rails = sim.supply_add("VCC", "GND", 3.3);
+    let light = sim.net_add("LIGHT");
+    sim.source_add(light, rails.gnd, 1.0);
+    let image = flash_image(include_bytes!("firmware/unicorn.elf"));
+    let mut chip = pico_with(sim, &image, &[("GPIO28", light)], rails);
+
+    // The computer that powers the board. The model's levels take no side
+    // between two pulls, so it has only the pull-down of DM.
+    let [dp, dm] = rp2040::USB.map(|name| chip.pad(name).unwrap());
+    let mut j1 = chip.sim.component_build("J1", None).on(chip.rails);
+    let pull_down = j1.driver_add(dm, Electrical::PLACEHOLDER);
+    j1.drive(pull_down, Drive::PullDown);
+    let mut host = Host::new(&mut j1, usb::Pins { dp, dm }, "a USB host");
+    let computer = j1.spawn(|cx| async move {
+        while cx.level(dp) != Level::High {
+            cx.changed(dp).await;
+        }
+        host.enumerate(5).await.unwrap().strings.into_values().collect::<Vec<_>>()
+    });
+
+    let [tx, rx] = ["GPIO4", "GPIO5"].map(|name| chip.pad(name).unwrap());
+    let adapter = chip.sim.component_add("adapter", None);
+    chip.sim.rails_set(adapter, chip.rails);
+    let mut adapter = SerialPort::new(&mut chip.sim.build(adapter), rx, tx, 115_200);
+    let mut bench = chip.sim.component_build("bench", None).on(chip.rails);
+    let session = bench.spawn(|cx| async move {
+        assert_eq!(adapter.bytes_receive(6).await, b"ready\n");
+        adapter.send(b"88FF00").await;
+        let answer = adapter.bytes_receive(5).await;
+        let answered = cx.now();
+        // The matrix takes 3 ms for a picture. One may have begun before.
+        cx.delay(Time::from_ms(6)).await;
+        cx.stop();
+        (answer, answered)
+    });
+    assert_eq!(chip.sim.run_until(Time::from_ms(400)), Ok(Stop::Requested));
+    let strings = chip.sim.result_take(&computer).expect("the host found the logger");
+    assert_eq!(strings[..2], ["Embassy", "USB-serial logger"]);
+    let (answer, answered) = chip.sim.result_take(&session).expect("the firmware answered");
+    assert_eq!(answer, b"1241\n");
+
+    let [clock, data, latch] = ["GPIO13", "GPIO14", "GPIO15"].map(|name| chip.pad(name).unwrap());
+    let row_select = ["GPIO17", "GPIO18", "GPIO19", "GPIO20"].map(|name| chip.pad(name).unwrap());
+    let rises = |net| {
+        let history = chip.nets().history(net);
+        let from = history.partition_point(|&(time, _)| time < answered);
+        history[from..].iter().filter(|(_, level)| *level == Level::High).map(|&(time, _)| time)
+    };
+    // Each row's frames, by the row and the bits that were shifted in.
+    let mut clocks = rises(clock).peekable();
+    let frames: Vec<(usize, Vec<bool>)> = rises(latch)
+        .map(|time| {
+            let bits = std::iter::from_fn(|| clocks.next_if(|&clock| clock < time));
+            let bits = bits.map(|clock| was_high(&chip, data, clock)).collect();
+            let row = row_select
+                .iter()
+                .rev()
+                .fold(0, |row, &bit| row << 1 | usize::from(was_high(&chip, bit, time)));
+            (row, bits)
+        })
+        .collect();
+    let first = frames.windows(2).position(|pair| (pair[0].0, pair[1].0) == (10, 0)).unwrap() + 1;
+    let mut picture = [[0; 3 * 53]; 11];
+    for (index, (row, bits)) in frames[first..first + 11 * 14].iter().enumerate() {
+        assert_eq!((*row, bits.len()), (index / 14, 3 * 53));
+        for (value, &bit) in picture[*row].iter_mut().zip(bits) {
+            *value |= u32::from(bit) << (index % 14);
+        }
+    }
+    // The library scales 0x88 and 0xFF by its brightness, 255/256, to 135 and
+    // 254, for which its GAMMA_14BIT has these.
+    let mut expected = [[0; 3 * 53]; 11];
+    expected[10][3 * 52..].copy_from_slice(&[0, 16_242, 4_043]);
+    assert_eq!(picture, expected);
 }

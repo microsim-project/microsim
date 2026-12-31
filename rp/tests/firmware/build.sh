@@ -13,10 +13,24 @@ for program in blink echo button; do
     cp "../../../target/rp-firmware/thumbv6m-none-eabi/release/$program" "$program.elf"
 done
 
-# Six programs for the same board with the Pico SDK, one that divides and prints,
-# one that is a serial port over USB, one that measures with the ADC and prints,
-# one that runs both cores, one that is the host of a USB keyboard, and one that
-# the watchdog resets. The SDK is a submodule, and so is TinyUSB in the SDK.
+# A program for a Pimoroni Galactic Unicorn, which drives its LED matrix with the
+# crates of pimoroni-unicorn-rs. Cargo fetches these from the commit that
+# Cargo.toml names, and rustup the nightly toolchain that they need.
+(
+    cd unicorn
+    # The sources' paths are in the program, for its panics.
+    cargo --config "target.thumbv6m-none-eabi.rustflags = [
+        '--remap-path-prefix=$(pwd)=/source',
+        '--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo',
+    ]" build --release --locked --target-dir ../../../../target/rp-firmware
+)
+cp ../../../target/rp-firmware/thumbv6m-none-eabi/release/unicorn unicorn.elf
+
+# Six programs for a Raspberry Pi Pico with the Pico SDK, one that divides and
+# prints, one that is a serial port over USB, one that measures with the ADC and
+# prints, one that runs both cores, one that is the host of a USB keyboard, and
+# one that the watchdog resets. The SDK is a submodule, and so is TinyUSB in the
+# SDK.
 sdk="$(cd ../../../vendor/pico-sdk && pwd)"
 if [ ! -f "$sdk/pico_sdk_init.cmake" ]; then
     echo "fetch the Pico SDK: git submodule update --init vendor/pico-sdk" >&2
