@@ -19,7 +19,6 @@ use microsim_core::peripheral::BusCx;
 use microsim_core::sim::Time;
 
 use crate::bus::{Block, Modelled, Refused};
-use crate::clocks::WATCHDOG_TICK;
 use crate::{Shared, voltage_select};
 
 const RESET: u32 = 0x000;
@@ -165,9 +164,13 @@ impl Block for Resets {
                 let shared = cx.shared_mut::<Shared>();
                 let (held, released) = (value & !shared.held & bits.all(), shared.held & !value);
                 let is = |peripherals: u32, name| bits.has(peripherals, name);
-                // The timer counts from 0 once it is out of reset.
-                if is(released, "TIMER") {
-                    shared.timer_zero = shared.clocks.tick_count(WATCHDOG_TICK, now);
+                for timer in &mut shared.timers {
+                    if is(released, timer.name) {
+                        timer.release(&shared.clocks, now);
+                    }
+                    if is(held, timer.name) {
+                        timer.hold();
+                    }
                 }
                 // The pins' edges count from when their bank leaves reset.
                 if is(released, "IO_BANK0") {
@@ -177,9 +180,6 @@ impl Block for Resets {
                     shared.qspi_released = now;
                 }
                 // What a peripheral in reset no longer needs of the clocks.
-                if is(held, "TIMER") {
-                    shared.timer_armed = false;
-                }
                 if is(held, "RTC") {
                     shared.rtc_free_from = Some(Time::ZERO);
                 }

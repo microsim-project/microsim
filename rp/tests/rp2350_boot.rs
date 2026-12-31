@@ -54,14 +54,16 @@ fn run(mcu: &mut Standalone, ms: u64) -> Result<Stop, Fault> {
 }
 
 /// The boot ROM finds the image in the flash and starts it. The Pico SDK then
-/// sets the chip up, and `main` toggles the LED each millisecond.
+/// sets the chip up, and `main` toggles the LED and sleeps for a millisecond in
+/// turn, which the SDK does until an alarm of TIMER0. `sleep_ms` sleeps "at
+/// least" as long as asked, and the SDK needs some microseconds for it.
 fn assert_starts(rom: &[u8]) {
     let mut mcu = board(rom, &image(RISCV, EM_RISCV));
     run(&mut mcu, 28).unwrap();
     let led = mcu.nets().history(mcu.pad("GPIO25").unwrap());
     let rises: Vec<_> = led.iter().filter(|(_, to)| *to == Level::High).collect();
     let period = rises[1].0.as_ps() - rises[0].0.as_ps();
-    assert!((2_000_000_000..2_001_000_000).contains(&period), "{period}");
+    assert!((2_000_000_000..2_020_000_000).contains(&period), "{period}");
 }
 
 #[test]

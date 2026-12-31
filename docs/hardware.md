@@ -75,13 +75,14 @@ The [RP2350][rp2350], with the first of its [Hazard3][hazard3] cores, the SRAM,
 the boot RAM with its registers, the resets, the power-on state machine, the
 clocks with their oscillators and PLLs, the tick generators, and the GPIOs with
 their pad isolation and interrupts, which the SIO drives and reads. The QMI and
-the XIP cache read the external flash. It has the OTP, the TRNG, the SHA-256
-accelerator, the watchdog and what its boot ROM uses of the power manager too.
+the XIP cache read the external flash. It has the two timers, the OTP, the TRNG,
+the SHA-256 accelerator, the watchdog and what its boot ROM uses of the power
+manager too.
 
 It needs an image of its boot ROM, which Raspberry Pi has in the [releases of
 pico-bootrom-rp2350][rp2350-rom] as `bootrom-combined.bin`, or a program in its
 place. The boot ROM starts a RISC-V program from the flash. No other peripheral
-has a model yet, such as the timers and the UARTs, and neither have the second
+has a model yet, such as the UARTs and the PWM, and neither have the second
 core and the Cortex-M33s.
 
 ### Nordic, in `microsim-nrf`

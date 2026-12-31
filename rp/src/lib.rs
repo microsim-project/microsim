@@ -71,7 +71,6 @@ mod sysinfo;
 #[cfg(feature = "rp2040")]
 mod tbman;
 mod ticks;
-#[cfg(feature = "rp2040")]
 mod timer;
 #[cfg(feature = "rp2350")]
 mod trng;
@@ -141,11 +140,8 @@ struct Shared {
     /// The clock domain of `clk_peri`, which the UARTs and the SPIs are in.
     /// The clock generators run it.
     clk_peri: DomainId,
-    /// The tick generator's count at which the timer's time was 0.
-    timer_zero: u64,
-    /// An alarm of the timer was armed when its registers were last
-    /// written.
-    timer_armed: bool,
+    /// What each timer counts.
+    timers: Box<[timer::Counter]>,
     /// When the RTC stops needing `clk_rtc`, or None while it is enabled:
     /// it needs it while it runs or a write is on its way to it.
     rtc_free_from: Option<Time>,
@@ -185,13 +181,14 @@ struct Shared {
 }
 
 /// What is shared after reset between the peripherals that every chip has.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Common {
     resets: &'static resets::Bits,
     clocks: clocks::Tree,
     /// The nets of XIN and XOUT, and what XIN reads.
     crystal: (oscillator::Pins, InputId),
     voltage_select: voltage_select::Settings,
+    timers: Box<[timer::Counter]>,
 }
 
 /// The outputs of peripherals that the pads follow, nets inside the chip.
@@ -219,7 +216,7 @@ impl Shared {
     /// The state after reset with the pads `qspi` and `bank0`. The clock
     /// domains are for the chip to add.
     fn new(common: Common, qspi: Box<[pad::Pad]>, bank0: Box<[pad::Pad]>) -> Shared {
-        let Common { resets, clocks, crystal: (crystal, xin), voltage_select } = common;
+        let Common { resets, clocks, crystal: (crystal, xin), voltage_select, timers } = common;
         Shared {
             held: resets.all(),
             resets,
@@ -230,8 +227,7 @@ impl Shared {
             crystal,
             xin,
             clk_peri: DomainId::CHIP,
-            timer_zero: 0,
-            timer_armed: false,
+            timers,
             rtc_free_from: Some(Time::ZERO),
             bank0_released: Time::ZERO,
             qspi_released: Time::ZERO,

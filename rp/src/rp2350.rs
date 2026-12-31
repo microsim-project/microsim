@@ -45,6 +45,9 @@
 //! that WDSEL of the power-on state machine selects, from the clock generators
 //! and RESETS on.
 //!
+//! The timers TIMER0 and TIMER1, each on its own tick generator or on
+//! `clk_sys`.
+//!
 //! The random number generator TRNG with raw samples, which follow from the
 //! simulation's seed, and the SHA-256 accelerator.
 //!
@@ -137,6 +140,7 @@ use crate::sha256::{self, Sha256};
 use crate::sio::{self, Sio};
 use crate::syscfg::{self, Rp2350Syscfg};
 use crate::ticks::{self, Ticks};
+use crate::timer::{self, Timer};
 use crate::trng::{self, Trng};
 use crate::usb_off::{self, UsbOff};
 use crate::usb_ram::UsbRam;
@@ -442,6 +446,7 @@ impl Config {
             clocks: clocks::Tree::new(&clocks::variant::RP2350, start),
             crystal: (pins, pad::input_add(sim, input, &characteristics.xin_thresholds)),
             voltage_select: voltage_select::Settings::new(sim, None),
+            timers: timer::RP2350.counters(),
         };
         let (_, run) = named[CRYSTAL.len()];
         reset::add(sim, &mut builder, run, &characteristics);
@@ -507,6 +512,7 @@ fn registers(kind: &str) -> Option<&'static [Modelled]> {
         "sio" => sio::RP2350_REGISTERS,
         "syscfg" => syscfg::RP2350_REGISTERS,
         "ticks" => ticks::REGISTERS,
+        "timer" => timer::RP2350.registers,
         "trng" => trng::REGISTERS,
         "watchdog" => watchdog::RP2350.registers,
         "usbctrl_regs" => usb_off::REGISTERS,
@@ -591,6 +597,12 @@ impl Model<'_> {
             "syscfg" => self.on_bus(names, Rp2350Syscfg::default(), builder),
             "usbctrl_regs" => self.on_bus(names, UsbOff::default(), builder),
             "ticks" => self.on_bus(names, Ticks, builder),
+            "timer" => {
+                let index = usize::from(name != "TIMER0");
+                let timer = Timer::new(&timer::RP2350, index, self.interrupts());
+                let timer = Async::new(self.bus(names, timer), timer::run);
+                builder.peripheral(name, base, last, timer);
+            }
             "trng" => {
                 let reference = &Sim::component(sim, sim.component()).reference;
                 self.on_bus(names, Trng::new(sim.seed(), reference), builder);
@@ -603,6 +615,14 @@ impl Model<'_> {
             }
         }
         Ok(())
+    }
+
+    /// The numbers of the peripheral's interrupts, of which its model has `N`.
+    fn interrupts<const N: usize>(&self) -> [u32; N] {
+        let numbers: Vec<u32> = self.peripheral.interrupts.iter().map(|one| one.number).collect();
+        numbers.try_into().unwrap_or_else(|numbers: Vec<_>| {
+            panic!("the description of {} has {} interrupts", self.peripheral.name, numbers.len())
+        })
     }
 
     /// Add a bank of pins, which has its Secure interrupt before the Non-secure

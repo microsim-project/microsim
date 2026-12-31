@@ -318,6 +318,8 @@ fn only_the_peripherals_with_a_model_are_checked() {
         "SIO",
         "SYSCFG",
         "TICKS",
+        "TIMER0",
+        "TIMER1",
         "TRNG",
         "USBCTRL_REGS",
         "WATCHDOG",

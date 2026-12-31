@@ -486,7 +486,7 @@ fn chip_reset_add(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules)
 fn timer_add(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
     let interrupts: [u32; 4] =
         rules.interrupts[..].try_into().expect("the timer's description has four interrupts");
-    let block = Timer::new(interrupts);
+    let block = Timer::new(&timer::RP2040, 0, interrupts);
     let timer = Bus { block, names: rules.names, reset: rules.reset };
     cx.builder.peripheral(name, range.0, range.1, Async::new(timer, timer::run));
 }
@@ -682,7 +682,7 @@ fn model(kind: &str) -> Option<Model> {
         "i2c" => model(i2c::REGISTERS, i2c_add),
         "xosc" => model(xosc::REGISTERS, xosc_add),
         "uart" => model(uart::REGISTERS, uart_add),
-        "timer" => model(timer::REGISTERS, timer_add),
+        "timer" => model(timer::RP2040.registers, timer_add),
         "rtc" => model(rtc::REGISTERS, rtc_add),
         "syscfg" => model(syscfg::REGISTERS, add::<Syscfg>),
         "sysinfo" => model(sysinfo::REGISTERS, sysinfo_add),
@@ -868,7 +868,8 @@ impl Describe for Config {
         let xin = pad::input_add(sim, input, &characteristics.xin_thresholds);
         let voltage_select = voltage_select::Settings::new(sim, Some(debug));
         let crystal = (crystal, xin);
-        let common = Common { resets: &resets::RP2040, clocks, crystal, voltage_select };
+        let timers = timer::RP2040.counters();
+        let common = Common { resets: &resets::RP2040, clocks, crystal, voltage_select, timers };
         let pads = (nets, gpios);
         let shared = Shared::rp2040(sim, pads, &characteristics, outputs, common);
         // clk_peri is off after reset, and its frequency is its source's.

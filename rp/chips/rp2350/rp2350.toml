@@ -222,12 +222,14 @@ kind = "timer"
 base = 0x400B_0000
 size = 0x1000
 interrupts = { IRQ_0 = 0, IRQ_1 = 1, IRQ_2 = 2, IRQ_3 = 3 }
+checked = true
 
 [peripheral.TIMER1]
 kind = "timer"
 base = 0x400B_8000
 size = 0x1000
 interrupts = { IRQ_0 = 4, IRQ_1 = 5, IRQ_2 = 6, IRQ_3 = 7 }
+checked = true
 
 [peripheral.HSTX_CTRL]
 kind = "hstx_ctrl"

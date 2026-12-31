@@ -1,8 +1,10 @@
-//! The timer: RP2040 datasheet section 4.6.
+//! The timers: RP2040 datasheet section 4.6 and RP2350 datasheet section
+//! 12.8. Tables without a chip are those of the RP2040's.
 //!
-//! The timer has "A single 64-bit counter, incrementing once per
-//! microsecond", or rather once per tick of the watchdog's tick
-//! generator, which firmware sets to a microsecond. The counter starts
+//! A timer has "A single 64-bit counter, incrementing once per
+//! microsecond", or rather once per tick of a tick generator, which
+//! firmware sets to a microsecond. That is the watchdog's on the RP2040, and
+//! one of its own for each of the RP2350's two. The counter starts
 //! at 0 when the reset controller lets the timer out of reset. It reads
 //! through TIMERAWH and TIMERAWL, or through TIMELR, which latches the
 //! high half for TIMEHR.
@@ -15,17 +17,22 @@
 //! as it is then. So the clocks cannot change that or the system clock
 //! while an alarm is armed, see [`Tree::set`](crate::clocks::Tree::set).
 //!
+//! The RP2350's also have SOURCE, to "ignore the tick and count clk_sys cycles
+//! instead", and LOCKED, "to disable write access to timer". The alarms of a
+//! timer that counts cycles do not mind a change of the clocks.
+//!
 //! Not modelled, and faults: the timer on a tick generator whose setting
-//! the datasheet does not define, and pausing the timer. DBGPAUSE holds
-//! its value, as nothing here debugs the cores.
+//! the datasheet does not define, pausing the timer, and a write to a locked
+//! one, as the datasheet does not say whether the bus answers it with an error.
+//! DBGPAUSE holds its value, as nothing here debugs the cores.
 
 use microsim_core::peripheral::BusCx;
 use microsim_core::peripheral::task::Cx;
-use microsim_core::sim::first;
+use microsim_core::sim::{Time, first};
 
 use crate::Shared;
 use crate::bus::{Block, Bus, Modelled, Refused};
-use crate::clocks::WATCHDOG_TICK;
+use crate::clocks::Tree;
 
 const TIMEHW: u32 = 0x00;
 const TIMELW: u32 = 0x04;
@@ -44,14 +51,111 @@ const INTE: u32 = 0x38;
 const INTF: u32 = 0x3C;
 const INTS: u32 = 0x40;
 
+/// The RP2350's LOCKED and SOURCE, which are where the RP2040 has INTR and
+/// INTE. The interrupt registers follow, [`MOVED`] bytes further on (RP2350
+/// table 1338).
+const LOCKED: u32 = 0x34;
+const SOURCE: u32 = 0x38;
+const MOVED: u32 = 8;
+
 /// The alarms' bits in ARMED and in the interrupt registers.
 const ALARMS: u32 = 0xF;
 /// DBGPAUSE (table 560): DBG1 and DBG0, in bits 2 and 1, which reset to
 /// 1.
 const DBG: u32 = 0b110;
 
-/// The registers the model implements.
-pub(crate) const REGISTERS: &[Modelled] = &[
+/// What the timers of a chip have of their own.
+pub(crate) struct Variant {
+    /// The registers the model implements.
+    pub registers: &'static [Modelled],
+    /// The name of each timer in RESETS, and its tick generator.
+    clocks: &'static [(&'static str, usize)],
+    /// They have LOCKED and SOURCE.
+    locks: bool,
+    /// The reserved bits of DBGPAUSE that read as 1.
+    dbgpause: u32,
+}
+
+#[cfg(feature = "rp2040")]
+pub(crate) const RP2040: Variant = Variant {
+    registers: REGISTERS,
+    clocks: &[("TIMER", crate::clocks::WATCHDOG_TICK)],
+    locks: false,
+    dbgpause: 0,
+};
+
+/// RP2350 table 1350 has bit 0 of DBGPAUSE as reserved, without a value. Its
+/// SVD has it as 1.
+#[cfg(feature = "rp2350")]
+pub(crate) const RP2350: Variant = Variant {
+    registers: RP2350_REGISTERS,
+    clocks: &[("TIMER0", crate::ticks::TIMER0), ("TIMER1", crate::ticks::TIMER0 + 1)],
+    locks: true,
+    dbgpause: 1,
+};
+
+impl Variant {
+    /// What the timers count, as after reset.
+    pub(crate) fn counters(&self) -> Box<[Counter]> {
+        let counter = |&(name, generator)| Counter {
+            name,
+            generator,
+            zero: 0,
+            of_clk_sys: false,
+            armed: false,
+        };
+        self.clocks.iter().map(counter).collect()
+    }
+
+    /// The RP2040's offset of the register at `offset`, which is not LOCKED or
+    /// SOURCE.
+    fn offset(&self, offset: u32) -> u32 {
+        if self.locks && offset >= INTR + MOVED { offset - MOVED } else { offset }
+    }
+}
+
+/// What a timer counts: a part of the [`Shared`] state, as the clocks depend on
+/// it.
+#[derive(Clone, Copy)]
+pub(crate) struct Counter {
+    /// The timer's name in RESETS.
+    pub name: &'static str,
+    /// Its tick generator.
+    pub generator: usize,
+    /// What it counts was at this count when its time was 0.
+    zero: u64,
+    /// It counts cycles of `clk_sys` in place of ticks.
+    of_clk_sys: bool,
+    /// An alarm was armed when its registers were last written.
+    armed: bool,
+}
+
+impl Counter {
+    /// Whether an alarm waits for a time worked out from the clocks.
+    pub(crate) fn needs_clocks(&self) -> bool {
+        self.armed && !self.of_clk_sys
+    }
+
+    /// How far what it counts has come by `now`, at the cycle `cycle` of
+    /// `clk_sys`.
+    fn raw(&self, clocks: &Tree, cycle: u64, now: Time) -> u64 {
+        if self.of_clk_sys { cycle } else { clocks.tick_count(self.generator, now) }
+    }
+
+    /// RESETS takes the timer out of reset: it counts from 0.
+    pub(crate) fn release(&mut self, clocks: &Tree, now: Time) {
+        self.zero = clocks.tick_count(self.generator, now);
+    }
+
+    /// RESETS puts the timer into reset.
+    pub(crate) fn hold(&mut self) {
+        (self.of_clk_sys, self.armed) = (false, false);
+    }
+}
+
+/// The registers that the model of the RP2040's implements.
+#[cfg(feature = "rp2040")]
+const REGISTERS: &[Modelled] = &[
     Modelled { name: "TIMEHW", offset: TIMEHW, reset: Some(0) },
     Modelled { name: "TIMELW", offset: TIMELW, reset: Some(0) },
     Modelled { name: "TIMEHR", offset: TIMEHR, reset: Some(0) },
@@ -71,8 +175,35 @@ pub(crate) const REGISTERS: &[Modelled] = &[
     Modelled { name: "INTS", offset: INTS, reset: Some(0) },
 ];
 
+/// Those of the RP2350's (table 1338).
+#[cfg(feature = "rp2350")]
+const RP2350_REGISTERS: &[Modelled] = &[
+    Modelled { name: "TIMEHW", offset: TIMEHW, reset: Some(0) },
+    Modelled { name: "TIMELW", offset: TIMELW, reset: Some(0) },
+    Modelled { name: "TIMEHR", offset: TIMEHR, reset: Some(0) },
+    Modelled { name: "TIMELR", offset: TIMELR, reset: Some(0) },
+    Modelled { name: "ALARM0", offset: ALARM0, reset: Some(0) },
+    Modelled { name: "ALARM1", offset: ALARM0 + 4, reset: Some(0) },
+    Modelled { name: "ALARM2", offset: ALARM0 + 8, reset: Some(0) },
+    Modelled { name: "ALARM3", offset: ALARM3, reset: Some(0) },
+    Modelled { name: "ARMED", offset: ARMED, reset: Some(0) },
+    Modelled { name: "TIMERAWH", offset: TIMERAWH, reset: Some(0) },
+    Modelled { name: "TIMERAWL", offset: TIMERAWL, reset: Some(0) },
+    Modelled { name: "DBGPAUSE", offset: DBGPAUSE, reset: Some(DBG | 1) },
+    Modelled { name: "PAUSE", offset: PAUSE, reset: Some(0) },
+    Modelled { name: "LOCKED", offset: LOCKED, reset: Some(0) },
+    Modelled { name: "SOURCE", offset: SOURCE, reset: Some(0) },
+    Modelled { name: "INTR", offset: INTR + MOVED, reset: Some(0) },
+    Modelled { name: "INTE", offset: INTE + MOVED, reset: Some(0) },
+    Modelled { name: "INTF", offset: INTF + MOVED, reset: Some(0) },
+    Modelled { name: "INTS", offset: INTS + MOVED, reset: Some(0) },
+];
+
 #[derive(Clone)]
 pub(crate) struct Timer {
+    variant: &'static Variant,
+    /// Which timer of the chip it is.
+    index: usize,
     /// The number of each alarm's interrupt.
     interrupts: [u32; 4],
     /// What was written to TIMELW, for the write to TIMEHW.
@@ -89,13 +220,16 @@ pub(crate) struct Timer {
     inte: u32,
     intf: u32,
     dbgpause: u32,
+    locked: bool,
 }
 
 impl Timer {
-    /// The timer as after reset, with `interrupts` as the numbers of its
-    /// alarms' interrupts.
-    pub(crate) fn new(interrupts: [u32; 4]) -> Timer {
+    /// The timer `index` of the chip as after reset, with `interrupts` as the
+    /// numbers of its alarms' interrupts.
+    pub(crate) fn new(variant: &'static Variant, index: usize, interrupts: [u32; 4]) -> Timer {
         Timer {
+            variant,
+            index,
             interrupts,
             low: 0,
             latched: 0,
@@ -107,16 +241,26 @@ impl Timer {
             inte: 0,
             intf: 0,
             dbgpause: DBG,
+            locked: false,
         }
     }
 
     /// The 64-bit counter at `cx.cycle`.
     fn time(&self, cx: &BusCx) -> Result<u64, Refused> {
         let (shared, now) = (cx.shared::<Shared>(), cx.clock.time_of_edge(cx.cycle));
-        if !shared.clocks.tick_defined(WATCHDOG_TICK, now) {
+        let counter = shared.timers[self.index];
+        if !counter.of_clk_sys && !shared.clocks.tick_defined(counter.generator, now) {
             return Err(Refused::Unmodelled("the timer on a tick generator with CYCLES of 0"));
         }
-        Ok(shared.clocks.tick_count(WATCHDOG_TICK, now).wrapping_sub(shared.timer_zero))
+        Ok(counter.raw(&shared.clocks, cx.cycle, now).wrapping_sub(counter.zero))
+    }
+
+    /// Set the counter to `time`.
+    fn time_set(&self, time: u64, cx: &mut BusCx) {
+        let (cycle, now) = (cx.cycle, cx.clock.time_of_edge(cx.cycle));
+        let shared = cx.shared_mut::<Shared>();
+        let counter = &mut shared.timers[self.index];
+        counter.zero = counter.raw(&shared.clocks, cycle, now).wrapping_sub(time);
     }
 
     /// How many ticks after `since` the alarm `index` matches: "the alarm
@@ -145,17 +289,33 @@ impl Timer {
         let (shared, now) = (cx.shared::<Shared>(), cx.clock.time_of_edge(cx.cycle));
         let armed = (0..4).filter(|index| self.armed & 1 << index != 0);
         let time = armed.map(|index| self.since[index] + self.ahead(index)).min()?;
-        let at =
-            shared.clocks.time_of_tick(WATCHDOG_TICK, time.wrapping_add(shared.timer_zero), now)?;
+        let counter = shared.timers[self.index];
+        let count = time.wrapping_add(counter.zero);
+        if counter.of_clk_sys {
+            return Some(count);
+        }
+        let at = shared.clocks.time_of_tick(counter.generator, count, now)?;
         Some(cx.clock.edge_at_or_after(at))
     }
 
     /// Tell the clocks whether an alarm is armed.
     fn share(&self, cx: &mut BusCx) {
         let armed = self.armed != 0;
-        if cx.shared::<Shared>().timer_armed != armed {
-            cx.shared_mut::<Shared>().timer_armed = armed;
+        if cx.shared::<Shared>().timers[self.index].armed != armed {
+            cx.shared_mut::<Shared>().timers[self.index].armed = armed;
         }
+    }
+
+    /// Have the counter go on from its time with what SOURCE, written as
+    /// `value`, selects (RP2350 table 1353).
+    fn source_set(&mut self, value: u32, cx: &mut BusCx) -> Result<(), Refused> {
+        let of_clk_sys = value & 1 != 0;
+        if cx.shared::<Shared>().timers[self.index].of_clk_sys != of_clk_sys {
+            let time = self.time(cx)?;
+            cx.shared_mut::<Shared>().timers[self.index].of_clk_sys = of_clk_sys;
+            self.time_set(time, cx);
+        }
+        Ok(())
     }
 }
 
@@ -180,6 +340,13 @@ impl Block for Timer {
     fn read(&mut self, offset: u32, cx: &mut BusCx) -> Result<u32, Refused> {
         self.fire(cx);
         match offset {
+            LOCKED if self.variant.locks => return Ok(self.locked.into()),
+            SOURCE if self.variant.locks => {
+                return Ok(cx.shared::<Shared>().timers[self.index].of_clk_sys.into());
+            }
+            _ => {}
+        }
+        match self.variant.offset(offset) {
             // Type WF in tables 549 and 550, which do not say what a read
             // gives.
             TIMEHW | TIMELW => Err(Refused::Unmodelled("a read of a write-only register")),
@@ -195,7 +362,7 @@ impl Block for Timer {
             ARMED => Ok(self.armed),
             TIMERAWH => Ok((self.time(cx)? >> 32) as u32),
             TIMERAWL => Ok(self.time(cx)? as u32),
-            DBGPAUSE => Ok(self.dbgpause),
+            DBGPAUSE => Ok(self.dbgpause | self.variant.dbgpause),
             PAUSE => Ok(0),
             INTR => Ok(self.intr),
             INTE => Ok(self.inte),
@@ -207,15 +374,27 @@ impl Block for Timer {
 
     fn write(&mut self, offset: u32, value: u32, cx: &mut BusCx) -> Result<(), Refused> {
         self.fire(cx);
-        match offset {
+        if self.variant.locks && offset == LOCKED {
+            // "Once set, cannot be cleared (without a reset)" (RP2350 table
+            // 1352).
+            self.locked |= value & 1 != 0;
+            return Ok(());
+        }
+        if self.locked {
+            return Err(Refused::Unmodelled("a write to a timer that is locked"));
+        }
+        if self.variant.locks && offset == SOURCE {
+            self.source_set(value, cx)?;
+            self.share(cx);
+            return Ok(());
+        }
+        match self.variant.offset(offset) {
             // "writes do not get copied to time until timehw is written"
             // (table 548).
             TIMELW => self.low = value,
             TIMEHW => {
                 let time = u64::from(value) << 32 | u64::from(self.low);
-                let now = cx.clock.time_of_edge(cx.cycle);
-                let shared = cx.shared_mut::<Shared>();
-                shared.timer_zero = shared.clocks.tick_count(WATCHDOG_TICK, now).wrapping_sub(time);
+                self.time_set(time, cx);
                 self.since = [time; 4];
             }
             // "Writing the time to the ALARM register sets the ARMED bit
@@ -247,14 +426,17 @@ impl Block for Timer {
     }
 
     fn clears(&self, offset: u32) -> u32 {
-        match offset {
+        if self.variant.locks && offset == LOCKED {
+            return 0;
+        }
+        match self.variant.offset(offset) {
             ARMED | INTR => !0,
             _ => 0,
         }
     }
 
     fn reset(&mut self) {
-        *self = Timer::new(self.interrupts);
+        *self = Timer::new(self.variant, self.index, self.interrupts);
     }
 
     /// An alarm that fires at one clock edge requests its interrupt from

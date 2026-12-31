@@ -71,11 +71,11 @@ What changes for users of `microsim-rp`.
   reset, its scratch registers and the boot vector, and the USB controller's RAM
   holds data. The QMI and the XIP cache read a flash on the QSPI bank's pins, as
   data or as code, and exchange bytes with it in direct mode. VOLTAGE_SELECT of
-  both banks selects the input thresholds for 1.8 V. With Raspberry Pi's boot
-  ROM the chip starts a RISC-V program of the Pico SDK from its flash. One for
-  the Cortex-M33 stops the run, and so does BOOTSEL. No other peripheral has a
-  model yet, and touching one is a fault that names the register. The timers are
-  among these, which much of the Pico SDK needs.
+  both banks selects the input thresholds for 1.8 V. TIMER0 and TIMER1 count
+  ticks or the cycles of `clk_sys`, and raise their alarms. With Raspberry Pi's
+  boot ROM the chip starts a RISC-V program of the Pico SDK from its flash. One
+  for the Cortex-M33 stops the run, and so does BOOTSEL. No other peripheral has
+  a model yet, and touching one is a fault that names the register.
 - RP2040: a peripheral that RESETS puts into reset stops at once. Before, its
   interrupt could stay requested, the UART sent the rest of its character, and
   after a short reset the first transfer of a UART, an SPI or an I2C could come

@@ -686,16 +686,18 @@ impl Tree {
     pub(crate) fn set(mut self, cx: &mut BusCx) -> Result<(), Refused> {
         let now = cx.clock.time_of_edge(cx.cycle);
         let shared = cx.shared::<Shared>();
-        let (old, armed) = (shared.clocks, shared.timer_armed);
+        let old = shared.clocks;
+        let waits = shared.timers.iter().filter(|timer| timer.needs_clocks());
+        let armed = waits.fold(0, |armed, timer| armed | 1_u32 << timer.generator);
         let (uarts, spis) = (shared.uarts_enabled, shared.spis_enabled);
         let (usb_attached, adc_enabled) = (shared.usb_attached, shared.adc_enabled);
         let rtc = shared.rtc_free_from.is_none_or(|free| now < free);
-        let mut tick_changes = false;
+        let mut tick_changes = 0;
         for which in 0..TICKERS {
             if old.ticking(which, now) != self.ticking(which, now) {
                 let ticker = &mut self.tickers[which];
                 (ticker.ticks, ticker.at) = (old.tick_count(which, now), now);
-                tick_changes = true;
+                tick_changes |= 1 << which;
             }
         }
         self.pins_find(cx).map_err(Refused::Unmodelled)?;
@@ -722,7 +724,7 @@ impl Tree {
         }
         // The timer's wait for its next alarm is for a cycle of the
         // system clock, worked out from both.
-        if armed && (tick_changes || sys_changes) {
+        if armed & tick_changes != 0 || armed != 0 && sys_changes {
             return Err(Refused::Unmodelled(
                 "a change of the system clock or the tick while an alarm of the timer is armed",
             ));
