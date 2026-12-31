@@ -4,18 +4,24 @@ use std::pin::Pin;
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::Cx;
-use microsim_core::sim::first;
 use microsim_core::sim::net::{Drive, Level};
+use microsim_core::sim::{Time, first};
 use microsim_proto::usb::packet::{DataPid, HandshakePid, Packet, PacketError, TokenPid};
 use microsim_proto::usb::{Event, LineState, Role, Transceiver};
 
 use super::buffers::{Answer, Endpoint};
 use super::{
     ACK_REC, BIT_STUFF_ERROR, BUS_RESET, CONNECTED, CRC_ERROR, Controller, DATA_SEQ_ERROR, LOSABLE,
-    RESUME, RX_TIMEOUT, SETUP_REC, SUSPENDED, TRANS_COMPLETE, Usb, Wires, sys_check,
+    RESUME, RX_TIMEOUT, SETUP_REC, TRANS_COMPLETE, Usb, Wires, sys_check,
 };
 
 type Bus = Transceiver<Cx<Controller>>;
+type Part<'a> = Pin<Box<dyn Future<Output = ()> + Send + 'a>>;
+
+/// How long the device signals a remote wakeup. USB 2.0 has it "at least 1 ms
+/// but for no more than 15 ms" (section 7.1.7.7), and the RP2040 datasheet does
+/// not say.
+const WAKE: Time = Time::from_ms(10);
 
 /// Take part in what happens on the bus, for as long as the device is attached
 /// to it.
@@ -24,8 +30,7 @@ pub(crate) async fn run(cx: Cx<Controller>) {
     loop {
         attached(cx, wires, true).await;
         cx.drive(wires.pull_up, Drive::PullUp);
-        let either: [Pin<Box<dyn Future<Output = ()> + Send>>; 2] =
-            [Box::pin(attached(cx, wires, false)), Box::pin(listen(cx, wires))];
+        let either: [Part; 2] = [Box::pin(attached(cx, wires, false)), Box::pin(listen(cx, wires))];
         first(either).await;
         cx.drive(wires.pull_up, Drive::HighZ);
         wires.connection.release(&cx);
@@ -57,7 +62,13 @@ async fn listen(cx: Cx<Controller>, wires: Wires) {
     cx.clocks(1).await;
     let mut bus = Transceiver::connect(cx, wires.connection, Role::Device);
     loop {
-        match bus.next_event().await {
+        let Some(event) = next_event(cx, &mut bus).await else {
+            act(cx, Usb::awake);
+            bus.resume_send(WAKE).await;
+            act(cx, |usb| usb.wakes = false);
+            continue;
+        };
+        match event {
             Event::Reset => {
                 act(cx, |usb| {
                     usb.awake();
@@ -68,7 +79,7 @@ async fn listen(cx: Cx<Controller>, wires: Wires) {
                 }
                 act(cx, |usb| usb.status_set(CONNECTED));
             }
-            Event::Suspend => act(cx, |usb| usb.status_set(SUSPENDED)),
+            Event::Suspend => act(cx, Usb::suspend),
             // The transceiver also says so of signalling that it has reported
             // as neither resume nor reset.
             Event::Resume if bus.line_state() == LineState::K => act(cx, |usb| {
@@ -90,6 +101,27 @@ async fn listen(cx: Cx<Controller>, wires: Wires) {
             Event::Resume | Event::Packet(_) => {}
         }
     }
+}
+
+/// Wait for the next event on the bus, or, with `None`, for firmware to wake
+/// the host.
+async fn next_event(cx: Cx<Controller>, bus: &mut Bus) -> Option<Event> {
+    let mut event = None;
+    {
+        let hears = async { event = Some(bus.next_event().await) };
+        let wakes = async {
+            loop {
+                let written = cx.written();
+                if cx.regs(|controller| controller.usb.block.wakes) {
+                    return;
+                }
+                written.await;
+            }
+        };
+        let either: [Part; 2] = [Box::pin(hears), Box::pin(wakes)];
+        first(either).await;
+    }
+    event
 }
 
 /// Take part in the transaction that a token to `endpoint` starts.

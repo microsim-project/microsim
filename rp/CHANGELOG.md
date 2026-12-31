@@ -41,8 +41,8 @@ What changes for users of `microsim-rp`.
   bits next to it, or less than a cycle of `clk_usb` after them, is a finding of
   the kind `SetupTime`, as the controller may see it first. The example in the
   datasheet does so. The Pico SDK's `stdio_usb` and TinyUSB do not.
-- RP2040: the USB device's isochronous endpoints are modelled. They were a
-  fault.
+- RP2040: the USB device's isochronous endpoints and its remote wakeup are
+  modelled. They were faults.
 
 ## 0.2.0
 

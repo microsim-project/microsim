@@ -94,6 +94,39 @@ fn the_device_suspends_and_resumes_with_the_bus() {
     assert_eq!(bench.get(INTR) & 1 << 15, 0);
 }
 
+/// Table 424: with RESUME the "Device can initiate its own resume after
+/// suspend". USB 2.0 section 7.1.7.7: it drives K for 1 to 15 ms, after which
+/// the host does. TinyUSB: the "RESUME interrupt is not triggered if we are the
+/// one initiate", and frames tell it that the bus is ready
+/// (`dcd_remote_wakeup`).
+#[test]
+fn a_remote_wakeup_resumes_the_bus() {
+    let mut bench = Bench::attached();
+    bench.run(async |mut host| host.suspend().await);
+    bench.wait(Time::from_ms(6));
+    // Firmware may have cleared it by then.
+    bench.set(SIE_STATUS, SUSPENDED);
+    bench.get(SOF_RD);
+    let sie_ctrl = bench.get(SIE_CTRL);
+    bench.set(SIE_CTRL + SET, 1 << 12);
+    assert_eq!(bench.get(SIE_CTRL), sie_ctrl);
+    bench.wait(Time::from_us(1));
+    assert_eq!(bench.get(SIE_STATUS) & 0xC, 1 << 3);
+    bench.run(async |mut host| host.resumed().await);
+    bench.wait(Time::from_ms(2));
+    assert_eq!(bench.get(SIE_STATUS) & (SUSPENDED | RESUME), 0);
+    assert_eq!(bench.get(INTR) & (1 << 15 | 1 << 17), 1 << 17);
+    assert!(bench.refused(SIE_CTRL + SET, 1 << 12).contains("not suspended"));
+    // It suspends and wakes again.
+    bench.run(async |mut host| host.suspend().await);
+    bench.wait(Time::from_ms(6));
+    assert_eq!(bench.get(SIE_STATUS) & SUSPENDED, SUSPENDED);
+    bench.set(SIE_CTRL + SET, 1 << 12);
+    bench.wait(Time::from_us(1));
+    assert_eq!(bench.get(SIE_STATUS) & SUSPENDED, 0);
+    bench.run(async |mut host| host.resumed().await);
+}
+
 /// Section 4.1.2.8.1: "the setup packet will be put into the setup packet
 /// buffer at DPSRAM offset 0x0", and "SIE_STATUS.SETUP_REC is set". The
 /// controller "MUST always accept a setup packet".

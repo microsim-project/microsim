@@ -21,6 +21,11 @@
 //! SOFTCON of USB_MUXING, and say that VBUS is there with the override in
 //! USB_PWR, as the Pico SDK, TinyUSB and the datasheet's example do.
 //!
+//! RESUME of SIE_CTRL wakes a suspended host: the device drives K for 10 ms.
+//! The datasheet does not say for how long, and USB 2.0 has 1 to 15 ms (section
+//! 7.1.7.7). As TinyUSB says in `dcd_remote_wakeup`, the RESUME of SIE_STATUS
+//! is not set when the device has initiated the resume itself.
+//!
 //! The registers of the type WC have a bit cleared by a write of 1 to it. The
 //! alias for the atomic clear does that too, for the bits it names: the
 //! datasheet's example and TinyUSB clear them so.
@@ -37,8 +42,7 @@
 //! Not modelled, and a fault:
 //!
 //! - host mode, and the registers that only it has
-//! - remote wakeup (RESUME of SIE_CTRL), as the datasheet does not say for how
-//!   long the device signals it
+//! - remote wakeup (RESUME of SIE_CTRL) while the bus is not suspended
 //! - the overrides and the trim of the PHY, its weaker pull-up (RPU_OPT) and
 //!   the direct drive of its pins
 //! - VBUS detection by a pin
@@ -53,12 +57,14 @@
 // drops the data, by USB 2.0 section 8.6.3), whether it checks that PID while
 // the buffer is not available (the model: no), whether a STALL needs AVAILABLE
 // for an OUT (the model: no, as TinyUSB does not set it), whether an endpoint
-// that is not enabled answers (the model: no), and of an isochronous endpoint,
-// whether an IN has the data PID of its buffer control register (the model:
-// yes), whether an IN ends with a status phase (the model: yes, though section
-// 4.1.2.8.2 has it "go to idle", as its buffer would never be free again
-// otherwise), and whether data with an error uses up the buffer (the model:
-// no).
+// that is not enabled answers (the model: no), for how long the device drives
+// a remote wakeup (the model: 10 ms), when RESUME of SIE_CTRL clears itself
+// (the model: at once), and what it does if the bus is not suspended, and of an
+// isochronous endpoint, whether an IN has the data PID of its buffer control
+// register (the model: yes), whether an IN ends with a status phase (the model:
+// yes, though section 4.1.2.8.2 has it "go to idle", as its buffer would never
+// be free again otherwise), and whether data with an error uses up the buffer
+// (the model: no).
 
 use microsim_core::peripheral::task::Registers;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
@@ -134,18 +140,20 @@ const EP0_INT_2BUF: u32 = 1 << 28;
 const EP0_INT_NAK: u32 = 1 << 27;
 const TRANSCEIVER_PD: u32 = 1 << 18;
 const PULLUP_EN: u32 = 1 << 16;
+/// It clears itself, and so is not in what the model keeps.
+const WAKE: u32 = 1 << 12;
 const SIE_CTRL_BITS: u32 = EP0_INT_STALL
     | EP0_DOUBLE_BUF
     | EP0_INT_1BUF
     | EP0_INT_2BUF
     | EP0_INT_NAK
     | TRANSCEIVER_PD
-    | PULLUP_EN;
+    | PULLUP_EN
+    | WAKE;
 /// What the rest of SIE_CTRL is, for the fault.
-const SIE_CTRL_UNMODELLED: [(u32, &str); 5] = [
+const SIE_CTRL_UNMODELLED: [(u32, &str); 4] = [
     (7 << 24, "the direct drive of the USB pins (DIRECT_EN, DIRECT_DP, DIRECT_DM)"),
     (1 << 17, "the weaker pull-up of the USB PHY (RPU_OPT)"),
-    (1 << 12, "remote wakeup by the USB device (RESUME)"),
     (0xAF5F, "a bit of SIE_CTRL for host mode"),
     (!SIE_CTRL_BITS, "a reserved bit of SIE_CTRL"),
 ];
@@ -240,6 +248,11 @@ pub(crate) struct Usb {
     /// The bits of SIE_STATUS of the type WC.
     status: u32,
     frame: u16,
+    /// The bus is suspended, whatever firmware has cleared of SIE_STATUS.
+    suspended: bool,
+    /// Firmware has set RESUME of SIE_CTRL, and the device is to wake the host
+    /// or does.
+    wakes: bool,
     buffers: Buffers,
     /// DEV_SOF, DEV_SUSPEND and DEV_CONN_DIS of INTR, which are bits of their
     /// own.
@@ -282,6 +295,8 @@ impl Usb {
             pwr: 0,
             status: 0,
             frame: 0,
+            suspended: false,
+            wakes: false,
             buffers: Buffers::default(),
             latched: 0,
             inte: 0,
@@ -353,8 +368,14 @@ impl Usb {
         }
     }
 
+    fn suspend(&mut self) {
+        self.suspended = true;
+        self.status_set(SUSPENDED);
+    }
+
     /// The bus has resumed, or been reset, and is not suspended any more.
     fn awake(&mut self) {
+        self.suspended = false;
         if self.status & SUSPENDED != 0 {
             self.status &= !SUSPENDED;
             self.latched |= INT_DEV_SUSPEND;
@@ -362,6 +383,7 @@ impl Usb {
     }
 
     fn detached(&mut self) {
+        (self.suspended, self.wakes) = (false, false);
         if self.status & CONNECTED != 0 {
             self.status &= !CONNECTED;
             self.latched |= INT_DEV_CONN_DIS;
@@ -492,7 +514,13 @@ impl Block for Usb {
                 if let Some((_, what)) = refused {
                     return unmodelled(what);
                 }
-                (new.sie_ctrl, new.written_in_reset) = (value, false);
+                if value & WAKE != 0 {
+                    if !self.suspended {
+                        return unmodelled("remote wakeup (RESUME) on a USB that is not suspended");
+                    }
+                    new.wakes = true;
+                }
+                (new.sie_ctrl, new.written_in_reset) = (value & !WAKE, false);
             }
             SIE_STATUS => {
                 new.status &= !value;

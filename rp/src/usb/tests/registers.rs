@@ -84,7 +84,7 @@ fn host_mode_and_the_overrides_of_the_phy_are_not_modelled() {
         (ADDR_ENDP, 1 << 16, "ENDPOINT of ADDR_ENDP, for host mode"),
         (SIE_CTRL, 1, "a bit of SIE_CTRL for host mode"),
         (SIE_CTRL, 1 << 15, "a bit of SIE_CTRL for host mode"),
-        (SIE_CTRL, 1 << 12, "remote wakeup by the USB device (RESUME)"),
+        (SIE_CTRL, 1 << 12, "remote wakeup (RESUME) on a USB that is not suspended"),
         (SIE_CTRL, 1 << 17, "the weaker pull-up of the USB PHY (RPU_OPT)"),
         (SIE_CTRL, 1 << 26, "the direct drive of the USB pins (DIRECT_EN, DIRECT_DP, DIRECT_DM)"),
         (SIE_CTRL, 1 << 19, "a reserved bit of SIE_CTRL"),
