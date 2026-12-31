@@ -148,13 +148,16 @@ const COMPARATOR: usize = FIRST_TICK_CAPTURE + TICK_CAPTURES;
 const FIRST_PLU_OUTPUT: usize = COMPARATOR + 1;
 const FIRST_PLU_INPUT: usize = FIRST_PLU_OUTPUT + PLU_OUTPUTS;
 const PLU_CLKIN: usize = FIRST_PLU_INPUT + PLU_INPUTS;
-const LINE_COUNT: usize = PLU_CLKIN + 1;
+const USB0_VBUS: usize = PLU_CLKIN + 1;
+const LINE_COUNT: usize = USB0_VBUS + 1;
 
 impl LineId {
     /// CMP0_OUT, the output of the comparator.
     pub const COMPARATOR: LineId = LineId(COMPARATOR as u8);
     /// The clock of the PLU's flip-flops.
     pub const PLU_CLKIN: LineId = LineId(PLU_CLKIN as u8);
+    /// Where the USB sees the supply of its host.
+    pub const USB0_VBUS: LineId = LineId(USB0_VBUS as u8);
 
     /// The line `line` of [`LINES`] of the interface `interface`.
     pub fn flexcomm(interface: usize, line: usize) -> LineId {
@@ -201,6 +204,7 @@ impl LineId {
             FIRST_PLU_OUTPUT..FIRST_PLU_INPUT => format!("PLU_OUT{}", number - FIRST_PLU_OUTPUT),
             FIRST_PLU_INPUT..PLU_CLKIN => format!("PLU_IN{}", number - FIRST_PLU_INPUT),
             PLU_CLKIN => "PLU_CLKIN".into(),
+            USB0_VBUS => "USB0_VBUS".into(),
             _ => format!("UTICK_CAP{}", number - FIRST_TICK_CAPTURE),
         }
     }
@@ -231,6 +235,9 @@ impl LineId {
         }
         if (peripheral, signal) == ("PMC", "CMP0_OUT") {
             return Some(LineId::COMPARATOR);
+        }
+        if (peripheral, signal) == ("USB0", "VBUS") {
+            return Some(LineId::USB0_VBUS);
         }
         if peripheral == "PLU" {
             let output = number(signal, "OUT", PLU_OUTPUTS).map(LineId::plu_output);

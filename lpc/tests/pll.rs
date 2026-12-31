@@ -22,23 +22,23 @@ const BYPASSPOSTDIV2: u32 = 1 << 16;
 const LIMUPOFF: u32 = 1 << 17;
 const BYPASSPREDIV: u32 = 1 << 19;
 const BYPASSPOSTDIV: u32 = 1 << 20;
-const CLKEN: u32 = 1 << 21;
+pub const CLKEN: u32 = 1 << 21;
 const SEL_EXT: u32 = 1 << 28;
 
 /// The registers of a PLL, its value in MAINCLKSELB and its bits in PDRUNCFG0.
 #[derive(Clone, Copy)]
-struct Pll {
+pub struct Pll {
     source: u32,
     ctrl: u32,
     stat: u32,
     ndec: u32,
     pdec: u32,
     main: u32,
-    power: u32,
+    pub power: u32,
 }
 
 /// Tables 74, 121 to 126 and 311.
-const PLL0: Pll = Pll {
+pub const PLL0: Pll = Pll {
     source: SYSCON + 0x290,
     ctrl: SYSCON + 0x580,
     stat: SYSCON + 0x584,
@@ -50,7 +50,7 @@ const PLL0: Pll = Pll {
 const PLL0SSCG0: u32 = SYSCON + 0x590;
 const PLL0SSCG1: u32 = SYSCON + 0x594;
 /// Tables 75, 130 to 134 and 311.
-const PLL1: Pll = Pll {
+pub const PLL1: Pll = Pll {
     source: SYSCON + 0x294,
     ctrl: SYSCON + 0x560,
     stat: SYSCON + 0x564,
@@ -62,12 +62,12 @@ const PLL1: Pll = Pll {
 const PLL1MDEC: u32 = SYSCON + 0x56C;
 
 /// SELI and SELP by section 4.6.6.3.2, worked out by hand.
-const fn bandwidth(seli: u32, selp: u32) -> u32 {
+pub const fn bandwidth(seli: u32, selp: u32) -> u32 {
     seli << 4 | selp << 10
 }
 
 /// Set `pll` up on source `source` with the dividers and `ctrl`, powered down.
-fn configure(b: &mut Bench, pll: Pll, source: u32, (n, m, p): (u32, u32, u32), ctrl: u32) {
+pub fn configure(b: &mut Bench, pll: Pll, source: u32, (n, m, p): (u32, u32, u32), ctrl: u32) {
     b.write(pll.source, source);
     b.write(pll.ctrl, ctrl);
     b.write(pll.ndec, n);

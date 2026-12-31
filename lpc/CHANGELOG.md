@@ -68,6 +68,11 @@ What changes for users of `microsim-lpc`.
   input without a clear level is a finding.
 - LPC55S69: the CRC engine, with its three polynomials and the time that a
   calculation takes.
+- LPC55S69: USB0 as a full-speed device, with double buffering, isochronous
+  endpoints, suspend, remote wake-up and the adjustment of the FRO to the clock
+  of the host. A clock that is too far off and a change of the endpoint list
+  during a packet are findings. The host controller and link power management are
+  faults.
 - LPC55S69: the MRT, but for its one-shot stall mode.
 - LPC55S69: the micro-tick timer, UTICK, with its captures.
 - LPC55S69: the RTC, which counts on through a reset, with its alarm, wake-up

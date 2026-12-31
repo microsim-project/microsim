@@ -26,5 +26,6 @@ mod rom_api;
 mod rtc;
 mod spi;
 mod usart;
+mod usb;
 mod utick;
 mod wwdt;

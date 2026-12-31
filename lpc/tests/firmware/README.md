@@ -8,7 +8,8 @@ measures a pulse and answers with a longer one. `meter.c` measures two voltages
 with the ADC, a timer and a DMA. `logic.c` has logic in the PLU, the interrupts
 of it and of the comparator, and a sum of the CRC engine. `update.c` counts its
 starts in the flash, with the functions of the boot ROM. `watch.c` runs the
-low-power timers and feeds the watchdog until an alarm of the RTC.
+low-power timers and feeds the watchdog until an alarm of the RTC. `serial` has
+a serial port over USB, with TinyUSB, and a README of its own.
 
 They are built with the start-up code, the linker script and the drivers of
 NXP's [MCUXpresso SDK](https://github.com/nxp-mcuxpresso/mcuxsdk-core) and [its

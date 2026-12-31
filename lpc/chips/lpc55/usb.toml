@@ -2,6 +2,9 @@
 
 interrupts = ["global", "NEEDCLK"]
 
+[signals]
+VBUS = "in"
+
 [register]
 DEVCMDSTAT = { offset = 0x00, reset = "0bXXX0_X000_XXX0_0X00_0000_1X00_0000_0000", checked = true }
 INFO = { offset = 0x04, reset = "0bXXXX_XXXX_XXXX_XXXX_X000_0000_0000_0000", checked = true }

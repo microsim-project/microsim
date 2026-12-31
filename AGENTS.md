@@ -79,7 +79,8 @@ Only what the names do not say:
   `stm32/tests/firmware/u545/build.sh` builds a serial port over USB. From
   Nordic's nrfx, `nrf/tests/firmware/build.sh` builds the nRF52840's programs,
   one of them with TinyUSB, and from the two parts of NXP's MCUXpresso SDK,
-  `lpc/tests/firmware/build.sh` builds the LPC55S69's:
+  `lpc/tests/firmware/build.sh` builds the LPC55S69's, one of them with TinyUSB
+  too:
 
   ```sh
   git submodule update --init vendor

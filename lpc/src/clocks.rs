@@ -53,6 +53,7 @@ const MAINCLKSELB: u32 = 0x284;
 const PLL0CLKSEL: u32 = 0x290;
 const ADCCLKSEL: u32 = 0x2A4;
 const PLL1CLKSEL: u32 = 0x294;
+const USB0CLKSEL: u32 = 0x2A8;
 /// The first of eight.
 const CTIMERCLKSEL: u32 = 0x26C;
 const FCCLKSEL: u32 = 0x2B0;
@@ -64,6 +65,7 @@ const AHBCLKDIV: u32 = 0x380;
 const FROHFDIV: u32 = 0x388;
 const WDTCLKDIV: u32 = 0x38C;
 const ADCCLKDIV: u32 = 0x394;
+const USB0CLKDIV: u32 = 0x398;
 const PLL0CLKDIV: u32 = 0x3C4;
 const FMCCR: u32 = 0x400;
 const PLL1CTRL: u32 = 0x560;
@@ -136,6 +138,13 @@ const FRO1MHZ_UTICK_ENA: u32 = 1 << 2;
 /// FRO192M_CTRL (table 279). Its reset value is that of table 275.
 const ENA_12MHZCLK: u32 = 1 << 14;
 const ENA_96MHZCLK: u32 = 1 << 30;
+const USBCLKADJ: u32 = 1 << 24;
+const DAC_TRIM_AT: u32 = 16;
+const DAC_TRIM: u32 = 0xFF << DAC_TRIM_AT;
+const DAC_TRIM_RESET: u32 = FRO192M_CTRL_RESET & DAC_TRIM;
+/// "A single step of the DAC_TRIM is roughly equivalent to 0.1% of the selected
+/// FRO frequency": this many of them are all of it.
+const TRIM_STEPS: u64 = 1000;
 /// "Writing zero prevents the Flash from working."
 const FLASH_CLOCK: u32 = 1 << 15;
 pub(crate) const FRO192M_CTRL_RESET: u32 = 0x0080_D01A;
@@ -160,6 +169,7 @@ pub(crate) const SYSCON_REGISTERS: &[Modelled] = &[
     Modelled { name: "CTIMERCLKSEL3", offset: CTIMERCLKSEL + 0x0C, reset: Some(NO_CLOCK) },
     Modelled { name: "CTIMERCLKSEL4", offset: CTIMERCLKSEL + 0x10, reset: Some(NO_CLOCK) },
     Modelled { name: "ADCCLKSEL", offset: ADCCLKSEL, reset: Some(NO_CLOCK) },
+    Modelled { name: "USB0CLKSEL", offset: USB0CLKSEL, reset: Some(NO_CLOCK) },
     Modelled { name: "FCCLKSEL0", offset: FCCLKSEL, reset: Some(NO_CLOCK) },
     Modelled { name: "FCCLKSEL1", offset: FCCLKSEL + 0x04, reset: Some(NO_CLOCK) },
     Modelled { name: "FCCLKSEL2", offset: FCCLKSEL + 0x08, reset: Some(NO_CLOCK) },
@@ -182,6 +192,7 @@ pub(crate) const SYSCON_REGISTERS: &[Modelled] = &[
     Modelled { name: "FROHFDIV", offset: FROHFDIV, reset: Some(DIV_HALT) },
     Modelled { name: "WDTCLKDIV", offset: WDTCLKDIV, reset: Some(DIV_HALT) },
     Modelled { name: "ADCCLKDIV", offset: ADCCLKDIV, reset: Some(DIV_HALT) },
+    Modelled { name: "USB0CLKDIV", offset: USB0CLKDIV, reset: Some(DIV_HALT) },
     Modelled { name: "PLL0CLKDIV", offset: PLL0CLKDIV, reset: Some(DIV_HALT) },
     Modelled { name: "FMCCR", offset: FMCCR, reset: Some(FMCCR_RESET) },
     Modelled { name: "PLL1CTRL", offset: PLL1CTRL, reset: Some(0) },
@@ -197,6 +208,13 @@ pub(crate) const SYSCON_REGISTERS: &[Modelled] = &[
     Modelled { name: "PLL0SSCG1", offset: PLL0SSCG1, reset: Some(0) },
     Modelled { name: "CLOCK_CTRL", offset: CLOCK_CTRL, reset: Some(0) },
 ];
+
+/// What the USB needs (section 40.4.7).
+pub(crate) const USB_HZ: u64 = 48_000_000;
+/// How far from that a clock may be for the USB to hear its host, as a part of
+/// the frequency. A receiver finds its place again at each edge, which bit
+/// stuffing has at least every seventh bit, so this is half a bit in seven.
+const USB_HEARS: u64 = 14;
 
 /// The nominal frequency of the FRO's fast output.
 pub(crate) const FRO_HF_HZ: u64 = 96_000_000;
@@ -238,13 +256,6 @@ pub(crate) struct Fros {
     pub fro_32k: Rate,
 }
 
-impl Fros {
-    /// The 12 MHz output, which the chip starts from.
-    pub fn fro_12m(&self) -> Rate {
-        self.hf.derived(FRO_HF_HZ / FRO_12M_DIVIDER)
-    }
-}
-
 /// What has a function clock, and so a domain of its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Function {
@@ -260,10 +271,11 @@ pub(crate) enum Function {
     /// The watchdog.
     Wwdt,
     Adc,
+    Usb0,
 }
 
 /// How many of them there are.
-pub(crate) const FUNCTIONS: usize = INTERFACES + TIMERS + 5;
+pub(crate) const FUNCTIONS: usize = INTERFACES + TIMERS + 6;
 /// Those that a reset does not stop.
 pub(crate) const ALWAYS_ON: [Function; 2] = [Function::Rtc, Function::Ostimer];
 /// The CTIMERs.
@@ -280,6 +292,7 @@ impl Function {
             Function::Ostimer => INTERFACES + TIMERS + 2,
             Function::Wwdt => INTERFACES + TIMERS + 3,
             Function::Adc => INTERFACES + TIMERS + 4,
+            Function::Usb0 => INTERFACES + TIMERS + 5,
         }
     }
 
@@ -290,7 +303,7 @@ impl Function {
             .chain(timers)
             .chain([Function::Utick])
             .chain(ALWAYS_ON)
-            .chain([Function::Wwdt, Function::Adc])
+            .chain([Function::Wwdt, Function::Adc, Function::Usb0])
     }
 }
 
@@ -318,6 +331,8 @@ pub(crate) struct Tree {
     pll0_div: u32,
     adc_select: u32,
     adc_div: u32,
+    usb0_select: u32,
+    usb0_div: u32,
     /// FCCLKSEL0 to 7 and HSLSPICLKSEL.
     flexcomm: [u32; INTERFACES],
     /// CTIMERCLKSEL0 to 4.
@@ -360,6 +375,8 @@ impl Tree {
             pll0_div: DIV_HALT,
             adc_select: NO_CLOCK,
             adc_div: DIV_HALT,
+            usb0_select: NO_CLOCK,
+            usb0_div: DIV_HALT,
             flexcomm: [NO_CLOCK; INTERFACES],
             timers: [NO_CLOCK; TIMERS],
             fractions: [FRG_DIV; HIGH_SPEED],
@@ -396,6 +413,8 @@ impl Tree {
             PLL0CLKDIV => self.pll0_div,
             ADCCLKSEL => self.adc_select,
             ADCCLKDIV => self.adc_div,
+            USB0CLKSEL => self.usb0_select,
+            USB0CLKDIV => self.usb0_div,
             FMCCR => self.fmccr,
             CLOCK_CTRL => self.clock_ctrl,
             _ => {
@@ -430,6 +449,8 @@ impl Tree {
             ADCCLKSEL if value == 3 => return Some(Err("the reserved source of ADCCLKSEL")),
             ADCCLKSEL => (&mut self.adc_select, SEL),
             ADCCLKDIV => (&mut self.adc_div, ADC_DIV | DIV_RESET | DIV_HALT),
+            USB0CLKSEL => (&mut self.usb0_select, SEL),
+            USB0CLKDIV => (&mut self.usb0_div, DIV | DIV_RESET | DIV_HALT),
             FMCCR => (&mut self.fmccr, FMCCR_BITS),
             CLOCK_CTRL => (&mut self.clock_ctrl, CLOCK_CTRL_BITS),
             _ => match [CTIMERCLKSEL, FCCLKSEL, FLEXFRGCTRL].map(|first| word(offset, first)) {
@@ -468,10 +489,45 @@ impl Tree {
         if value & FLASH_CLOCK == 0 {
             return Err("an FRO192M_CTRL with bit 15 clear, which stops the flash");
         }
-        if (value ^ FRO192M_CTRL_RESET) & !(ENA_12MHZCLK | ENA_96MHZCLK) != 0 {
-            return Err("a change of FRO192M_CTRL but of ENA_12MHZCLK and ENA_96MHZCLK");
+        let modelled = ENA_12MHZCLK | ENA_96MHZCLK | USBCLKADJ | DAC_TRIM;
+        if (value ^ FRO192M_CTRL_RESET) & !modelled != 0 {
+            return Err("a change of FRO192M_CTRL but of its enables, USBCLKADJ and DAC_TRIM");
         }
-        Ok(Tree { fro192m_ctrl: value, ..self })
+        let current = self.fro192m_ctrl & DAC_TRIM;
+        // "If USBCLKADJ = 1, this field is read-only".
+        let trim = if value & USBCLKADJ != 0 { current } else { value & DAC_TRIM };
+        if trim != current && trim != DAC_TRIM_RESET {
+            return Err("a DAC_TRIM of FRO192M_CTRL that is neither its own nor that after reset");
+        }
+        Ok(Tree { fro192m_ctrl: value & !DAC_TRIM | trim, ..self })
+    }
+
+    /// The FRO's fast output, as DAC_TRIM has it.
+    fn fro_hf(&self) -> Rate {
+        let steps = u64::from((self.fro192m_ctrl & DAC_TRIM) >> DAC_TRIM_AT);
+        let reset = u64::from(DAC_TRIM_RESET >> DAC_TRIM_AT);
+        let hz = self.fros.hf.hz * (TRIM_STEPS + steps - reset) / TRIM_STEPS;
+        Rate { hz, ..self.fros.hf }
+    }
+
+    /// The clocks after the USB has compared the FRO with two starts of a frame
+    /// that its host sent, a millisecond apart, if that changes them.
+    ///
+    /// "If this bit is set and the USB peripheral is enabled to full-speed
+    /// device mode, the USB block will provide FRO clock adjustments to lock it
+    /// to the host clock using the SOF packets" (table 279). The host's clock
+    /// is exact here.
+    // TODO: measure on hardware how many frames that takes. Here it is one.
+    pub fn adjusted(self) -> Option<Tree> {
+        if self.fro192m_ctrl & USBCLKADJ == 0 {
+            return None;
+        }
+        let reset = u64::from(DAC_TRIM_RESET >> DAC_TRIM_AT);
+        let hz = self.fros.hf.hz;
+        let parts = (FRO_HF_HZ * TRIM_STEPS + hz / 2) / hz;
+        let steps = (parts + reset).saturating_sub(TRIM_STEPS).min(0xFF) as u32;
+        let fro192m_ctrl = self.fro192m_ctrl & !DAC_TRIM | steps << DAC_TRIM_AT;
+        (fro192m_ctrl != self.fro192m_ctrl).then_some(Tree { fro192m_ctrl, ..self })
     }
 
     /// XO32M_CTRL of ANACTRL.
@@ -505,12 +561,12 @@ impl Tree {
         match source {
             Source::Fro12m => on(
                 self.fro192m_ctrl & ENA_12MHZCLK != 0,
-                self.fros.fro_12m(),
+                self.fro_hf().derived(FRO_HF_HZ / FRO_12M_DIVIDER),
                 "a clock from the 12 MHz FRO, which is off (FRO192M_CTRL)",
             ),
             Source::FroHf => on(
                 self.fro192m_ctrl & ENA_96MHZCLK != 0,
-                self.fros.hf,
+                self.fro_hf(),
                 "a clock from the 96 MHz FRO, which is off (FRO192M_CTRL)",
             ),
             Source::Fro1m => on(
@@ -640,6 +696,13 @@ impl Tree {
                 2 => (FroHf, self.adc_div),
                 _ => return None,
             },
+            Function::Usb0 => match self.usb0_select {
+                0 => (self.main_source().ok()?, self.usb0_div),
+                1 => (Pll0, self.usb0_div),
+                3 => (FroHf, self.usb0_div),
+                5 => (Pll1, self.usb0_div),
+                _ => return None,
+            },
         })
     }
 
@@ -669,11 +732,29 @@ impl Tree {
         Some((rate.derived(divided * 256 / (256 + u64::from(mult))), from))
     }
 
+    /// How the domain of `function` ticks, and from when. That of the USB is at
+    /// 48 MHz if its clock is near that, as its bits have to be on the edges,
+    /// and does not tick otherwise.
+    fn domain(&self, function: Function, now: Time) -> Option<(Rate, Time)> {
+        let (rate, from) = self.function(function, now)?;
+        if function != Function::Usb0 {
+            return Some((rate, from));
+        }
+        let is_near = rate.hz.abs_diff(USB_HZ) <= USB_HZ / USB_HEARS;
+        is_near.then_some((USB_HZ.into(), from))
+    }
+
+    /// How far the clock of the USB is from 48 MHz, in hertz, if it is near.
+    pub fn usb0_deviation(&self, now: Time) -> Option<u64> {
+        self.domain(Function::Usb0, now).filter(|&(_, from)| from <= now)?;
+        Some(self.function(Function::Usb0, now)?.0.hz.abs_diff(USB_HZ))
+    }
+
     /// Have the function clocks, which were those of `old`, run as this says.
     fn functions_set(&self, old: &Tree, cx: &mut BusCx) {
         let now = cx.time();
         for function in Function::all() {
-            if old.function(function, now) != self.function(function, now) {
+            if old.domain(function, now) != self.domain(function, now) {
                 self.function_run(function, cx);
             }
         }
@@ -688,7 +769,7 @@ impl Tree {
             _ => None,
         };
         let doubled = interface.is_some_and(|interface| shared.doubled[interface]);
-        let Some((rate, from)) = self.function(function, cx.time()) else {
+        let Some((rate, from)) = self.domain(function, cx.time()) else {
             cx.oscillator_stop(domain);
             return;
         };

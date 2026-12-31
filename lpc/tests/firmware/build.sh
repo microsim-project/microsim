@@ -5,6 +5,7 @@
 #
 # The start-up code, the linker script and the drivers are those of NXP's
 # MCUXpresso SDK, which has the BSD 3-Clause licence and is two submodules.
+# TinyUSB is a submodule of the Pico SDK, or in the folder that TINYUSB names.
 set -eu
 cd "$(dirname "$0")"
 
@@ -15,11 +16,18 @@ if [ ! -d "$devices/LPC55S69" ] || [ ! -d "$sdk/drivers" ]; then
     echo "git submodule update --init vendor/mcux-devices-lpc vendor/mcuxsdk-core" >&2
     exit 1
 fi
+tinyusb=${TINYUSB:-../../../vendor/pico-sdk/lib/tinyusb}
+if [ ! -d "$tinyusb/src" ]; then
+    echo "fetch TinyUSB: git submodule update --init vendor/pico-sdk" >&2
+    echo "and git -C vendor/pico-sdk submodule update --init lib/tinyusb" >&2
+    exit 1
+fi
 chip=$devices/LPC55S69
 drivers=$sdk/drivers
 build=../../../target/tmp/mcux-build
 cmsis=$build/cmsis
-mkdir -p "$cmsis" "$build/objects/logic" "$build/objects/meter" "$build/objects/update"
+mkdir -p "$cmsis" "$build/objects/logic" "$build/objects/meter" "$build/objects/update" \
+    "$build/objects/serial"
 
 # The core's headers, of CMSIS 5.9.0.
 cmsis_commit=2b7495b8535bdcb306dac29b9ded4cfb679d7e5c
@@ -82,11 +90,21 @@ done
 
 compile "$build/objects/update" "$drivers"/iap1/fsl_iap.c
 
-for program in blink eeprom flash hello logic meter timers update watch; do
+# A serial port over USB, with TinyUSB. The program is in a directory of its
+# own, with TinyUSB's configuration.
+cc="$cc -Iserial -isystem $tinyusb/src"
+for source in src/tusb.c src/common/tusb_fifo.c src/device/usbd.c src/device/usbd_control.c \
+    src/class/cdc/cdc_device.c src/portable/nxp/lpc_ip3511/dcd_lpc_ip3511.c; do
+    compile "$build/objects/serial" "$tinyusb/$source"
+done
+
+for program in blink eeprom flash hello logic meter serial timers update watch; do
+    source=$program.c
+    [ ! -d "$program" ] || source=$program/$program.c
     extra=
     [ ! -d "$build/objects/$program" ] || extra=$(echo "$build/objects/$program"/*.o)
     $cc -Wall -Wextra -nostartfiles -nostdlib -s \
         -T "$chip/gcc/LPC55S69_cm33_core0_flash.ld" \
         -Wl,--gc-sections,--nmagic,--no-warn-rwx-segments \
-        -o "$program.elf" "$program.c" "$build"/objects/*.o $extra -lc_nano -lgcc
+        -o "$program.elf" "$source" "$build"/objects/*.o $extra -lc_nano -lgcc
 done

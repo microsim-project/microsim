@@ -4,10 +4,12 @@
 use microsim_core::sim::Time;
 use microsim_core::sim::net::{Drive, DriverId, Level};
 use microsim_core::units::Voltage;
+use microsim_devices::usb::cdc::{AcmPort, LineCoding};
+use microsim_lpc::lpc55s69::Config;
 use microsim_parts::memory::eeprom_24xx::{self, Size};
 use microsim_parts::memory::w25q16jv::{self, Part, Timing};
 
-use crate::bench::{Bench, PMC, SYSCON};
+use crate::bench::{Bench, PMC, SYSCON, config};
 
 /// Pressing the button `button` for 10 ms.
 fn press(b: &mut Bench, button: DriverId) {
@@ -281,5 +283,41 @@ fn firmware_with_the_sdk_runs_the_low_power_timers() {
     let (toggles, _) = edges(&b, "PIO1_6");
     b.wait(Time::from_ms(100)).unwrap();
     assert_eq!(edges(&b, "PIO1_6").0, toggles);
+    assert_eq!(b.findings(), []);
+}
+
+/// Have a host enumerate the serial port `firmware/serial/serial.c` on a chip
+/// of `config`, twice, and send it text: what comes back, and the port's name.
+fn serial_port(config: Config) -> (Bench, Vec<String>) {
+    let mut b = Bench::running_with(config, include_bytes!("firmware/serial.elf"));
+    let (mut host, _) = b.usb_host();
+    let mut script = b.0.sim.component_build("the host's script", None);
+    let mut port = AcmPort::new(&mut script, &host);
+    let task = script.spawn(|cx| async move {
+        cx.delay(Time::from_ms(5)).await;
+        let mut texts = Vec::new();
+        for text in ["hello, usb! ".repeat(12), "and again".to_owned()] {
+            let found = host.enumerate(5).await.unwrap();
+            assert_eq!((found.device.vendor, found.device.product), (0xCAFE, 0x5569));
+            port.open(&found, LineCoding::new(115_200)).await.unwrap();
+            port.send(text.as_bytes()).await;
+            let echo = port.bytes_receive(text.len()).await;
+            port.close().await.unwrap();
+            texts.extend([found.strings[&2].clone(), String::from_utf8(echo).unwrap()]);
+        }
+        texts
+    });
+    b.wait(Time::from_ms(300)).unwrap();
+    let texts = b.0.sim.result_take(&task).expect("the host is done");
+    (b, texts)
+}
+
+/// `firmware/serial/serial.c`: TinyUSB's driver of USB0 enumerates and echoes
+/// on a serial port, from the FRO.
+#[test]
+fn firmware_with_tinyusb_is_a_serial_port_on_usb0() {
+    let (b, texts) = serial_port(config());
+    let name = "LPC55S69 serial port";
+    assert_eq!(texts, [name, &"HELLO, USB! ".repeat(12), name, "AND AGAIN"]);
     assert_eq!(b.findings(), []);
 }

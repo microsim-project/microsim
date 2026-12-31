@@ -66,7 +66,8 @@ fn a_main_clock_without_a_source_is_a_fault() {
         // The clock that runs the system.
         (FRO192M_CTRL, 0x0080_D01A & !ENA_12MHZCLK, "the 12 MHz FRO, which is off"),
         (FRO192M_CTRL, 0x0080_501A, "stops the flash"),
-        (FRO192M_CTRL, 0x0081_D01A, "a change of FRO192M_CTRL"),
+        (FRO192M_CTRL, 0x0080_D01B, "a change of FRO192M_CTRL"),
+        (FRO192M_CTRL, 0x0081_D01A, "a DAC_TRIM of FRO192M_CTRL"),
     ] {
         let fault = bench().refusal(addr, value);
         assert!(fault.contains(what), "{addr:#x} {value:#x}: {fault}");
