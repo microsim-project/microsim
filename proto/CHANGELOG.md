@@ -10,6 +10,9 @@ What changes for users of `microsim-proto`.
 - USB: low speed, 1.5 Mb/s. `Connection::with_speed` puts a connection on a bus
   at a `Speed`, `transaction::Host::connect` a host on such a connection, and
   `Transceiver::keep_alive_send` sends the keep-alive of a low-speed bus.
+- USB: a line that a host pulls down and a device up is read by its voltage, so
+  that a board can have both pull-downs of a host. The level was unknown, which
+  was a finding. `Connection::levels` gives what a receiver reads of the lines.
 - `can::Host` has `signals_errors`, for a node that takes an error as a protocol
   exception instead of signalling it, and `damaged`, which hears what arrived of
   a frame before its error, as a `can::Fragment`.

@@ -12,8 +12,12 @@
 //! The bus is two lines, D+ and D−. A [`Transceiver`] drives them push-pull
 //! while it sends a packet, and lets go of them between packets. Then the
 //! pull-up of the device, on D+ at full speed and on D− at low speed, and the
-//! pull-down of the host on the other line hold the bus in its idle state, J.
-//! The pulls are the board's to add, as [`Pins`] says.
+//! pull-downs of the host hold the bus in its idle state, J. The pulls are the
+//! board's to add, as [`Pins`] says.
+//!
+//! A line that the host pulls down and the device up is read by its voltage. So
+//! the pulls need their resistances then, and the board a source of its supply.
+//! Without those, leave the host's pull-down of that line out.
 //!
 //! A packet starts with the bus leaving idle for K, the first bit of SYNC,
 //! and ends with two bit times of SE0 and one of J: the end of packet, EOP
@@ -88,11 +92,13 @@
 //! with the PRE packets that reach low-speed devices behind them.
 
 use std::iter;
-use std::ops::Bound;
+use std::ops::{Bound, RangeBounds};
 use std::pin::pin;
 
 use microsim_core::Finding;
-use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
+use microsim_core::sim::net::{
+    Drive, DriverId, Electrical, InputId, Level, NetId, Nets, Threshold, Thresholds,
+};
 use microsim_core::sim::{Builder, Clock, TaskCx, Time, first};
 use packet::{Packet, PacketError, Symbol};
 
@@ -101,6 +107,10 @@ use crate::Context;
 /// The electrical characteristics of a transceiver's drivers on D+ and D-.
 // TODO: the values from USB 2.0 section 7.1.1.1.
 const ELECTRICAL: Electrical = Electrical::PLACEHOLDER;
+
+/// What a receiver takes for low and high, VIL and VIH (section 7.1.4.1).
+const THRESHOLDS: Thresholds =
+    Thresholds { low: Threshold::volts(0.8), high: Threshold::volts(2.0) };
 
 pub mod packet;
 pub mod transaction;
@@ -299,13 +309,53 @@ pub struct Pins {
     pub dm: NetId,
 }
 
-/// The drivers that connect a transceiver to the bus, for
+/// D+ or D−, as a receiver sees it.
+#[derive(Clone, Copy, Debug)]
+struct Line {
+    net: NetId,
+    /// What reads the voltage where the level of the net does not say enough:
+    /// where a host pulls a line down that a device pulls up.
+    input: InputId,
+}
+
+impl Line {
+    /// The level at `time`.
+    fn level_at(self, nets: &Nets, time: Time) -> Level {
+        match nets.level_at(self.net, time) {
+            Level::Unknown => nets.reading_at(self.input, time),
+            level => level,
+        }
+    }
+
+    /// The level just before `time`.
+    fn level_before(self, nets: &Nets, time: Time) -> Level {
+        match nets.level_before(self.net, time) {
+            Level::Unknown => nets.reading_before(self.input, time),
+            level => level,
+        }
+    }
+
+    /// When the level changed in `range`, oldest first.
+    fn changes_in(
+        self,
+        nets: &Nets,
+        range: impl RangeBounds<Time>,
+    ) -> impl DoubleEndedIterator<Item = Time> + '_ {
+        nets.changes_in(self.net, range)
+            .map(|change| change.time)
+            .filter(move |&time| self.level_at(nets, time) != self.level_before(nets, time))
+    }
+}
+
+/// The drivers and receivers that connect a transceiver to the bus, for
 /// [`Transceiver::connect`].
 ///
 /// A chip makes it as it is built, before its peripherals run.
 #[derive(Clone, Copy, Debug)]
 pub struct Connection {
     pins: Pins,
+    /// D+ and D−.
+    lines: [Line; 2],
     by: &'static str,
     dp: DriverId,
     dm: DriverId,
@@ -318,20 +368,33 @@ pub struct Connection {
 }
 
 impl Connection {
-    /// Add the drivers. `by` names the transceiver in findings, such as "a USB
-    /// host".
+    /// Add the drivers and receivers. `by` names the transceiver in findings,
+    /// such as "a USB host".
     pub fn new(sim: &mut Builder, pins: Pins, by: &'static str) -> Connection {
         let mut driver = |net| sim.driver_add(net, ELECTRICAL);
         let (dp, dm) = (driver(pins.dp), driver(pins.dm));
         let (dp_resume, dm_resume) = (driver(pins.dp), driver(pins.dm));
         sim.push_pull(dp, by);
         sim.push_pull(dm, by);
-        Connection { pins, by, dp, dm, dp_resume, dm_resume, speed: Speed::Full }
+        let rails = sim.rails(sim.component()).expect("a driver was added, which needs rails");
+        let now = sim.now();
+        let lines = [pins.dp, pins.dm].map(|net| {
+            let thresholds = THRESHOLDS.always().to_vec();
+            Line { net, input: sim.nets_mut().input_add(net, rails, thresholds, now) }
+        });
+        Connection { pins, lines, by, dp, dm, dp_resume, dm_resume, speed: Speed::Full }
     }
 
     /// The same connection to a bus at `speed`, which is full speed otherwise.
     pub fn with_speed(self, speed: Speed) -> Connection {
         Connection { speed, ..self }
+    }
+
+    /// The levels of D+ and D− at `time`, as a receiver sees them. A line that
+    /// is pulled both ways is at the level that its voltage is, if the
+    /// component's rails have a source.
+    pub fn levels(&self, nets: &Nets, time: Time) -> [Level; 2] {
+        self.lines.map(|line| line.level_at(nets, time))
     }
 
     /// Let go of the bus, for when a [`Transceiver`] was dropped while it sent
@@ -519,27 +582,28 @@ impl<C: Context> Transceiver<C> {
         self.cx.drive(self.connection.dm_resume, Drive::HighZ);
     }
 
-    /// Whether `net` is high now. One that floats, or whose level nobody
+    /// Whether `line` is high now. One that floats, or whose level nobody
     /// knows, reads as low and is a finding.
-    fn is_high(&self, net: NetId) -> bool {
-        let level = self.cx.level(net);
+    fn is_high(&self, line: Line) -> bool {
+        let now = self.cx.now();
+        let level = self.cx.nets(|nets| line.level_at(nets, now));
         let by = self.connection.by;
-        if let Some(finding) = Finding::unclear_input(level, net, self.cx.now(), by) {
+        if let Some(finding) = Finding::unclear_input(level, line.net, now, by) {
             self.cx.report(finding);
         }
         level == Level::High
     }
 
-    /// When the level of `net` last changed.
-    fn changed_at(&self, net: NetId) -> Time {
+    /// When the level of `line` last changed, or zero.
+    fn changed_at(&self, line: Line) -> Time {
         let now = self.cx.now();
-        self.cx.nets(|nets| nets.stretch_at(net, now).0)
+        self.cx.nets(|nets| line.changes_in(nets, ..=now).next_back()).unwrap_or(Time::ZERO)
     }
 
     /// The state of the bus now. A line that floats, or whose level nobody
     /// knows, reads as low and is a finding.
     pub fn line_state(&self) -> LineState {
-        let (dp, dm) = (self.is_high(self.pins.dp), self.is_high(self.pins.dm));
+        let [dp, dm] = self.connection.lines.map(|line| self.is_high(line));
         LineState::of(self.connection.speed, dp, dm)
     }
 
@@ -783,7 +847,7 @@ impl<C: Context> Transceiver<C> {
     /// last is a finding.
     async fn start_of_packet(&mut self) -> Start {
         let mut was = self.line_state();
-        let (dp_since, dm_since) = (self.changed_at(self.pins.dp), self.changed_at(self.pins.dm));
+        let [dp_since, dm_since] = self.connection.lines.map(|line| self.changed_at(line));
         let mut since = dp_since.max(dm_since);
         if was != LineState::Se0
             && let Some(start) = self.reset.take()
@@ -899,14 +963,14 @@ impl<C: Context> Transceiver<C> {
     /// When the bus left the SE0 that started at `since`: when D+ or D−
     /// first went to anything but low after it.
     fn end_of_se0(&self, since: Time) -> Time {
-        let left = |net| {
+        let left = |line: Line| {
             self.cx.nets(|nets| {
                 let after = (Bound::Excluded(since), Bound::Unbounded);
-                nets.changes_in(net, after).find(|change| change.to != Level::Low).map(|c| c.time)
+                line.changes_in(nets, after).find(|&time| line.level_at(nets, time) != Level::Low)
             })
         };
-        let (dp, dm) = (left(self.pins.dp), left(self.pins.dm));
-        dp.into_iter().chain(dm).min().expect("the bus has left SE0")
+        let left = self.connection.lines.into_iter().filter_map(left).min();
+        left.expect("the bus has left SE0")
     }
 
     /// Check that a reset from `since` to `end` lasted as long as section
@@ -942,28 +1006,24 @@ impl<C: Context> Transceiver<C> {
 
     /// The first time after `after` that D+ or D− changed, if one has.
     fn next_change(&self, after: Time) -> Option<Time> {
-        let next = |net| {
-            self.cx.nets(|nets| {
-                let after = (Bound::Excluded(after), Bound::Unbounded);
-                nets.changes_in(net, after).next().map(|change| change.time)
-            })
+        let next = |line: Line| {
+            let after = (Bound::Excluded(after), Bound::Unbounded);
+            self.cx.nets(|nets| line.changes_in(nets, after).next())
         };
-        next(self.pins.dp).into_iter().chain(next(self.pins.dm)).min()
+        self.connection.lines.into_iter().filter_map(next).min()
     }
 
     /// The last time before `before` that D+ or D− changed, or zero.
     fn last_change_before(&self, before: Time) -> Time {
-        let last = |net| {
-            self.cx
-                .nets(|nets| nets.changes_in(net, ..before).next_back().map(|change| change.time))
-        };
-        last(self.pins.dp).into_iter().chain(last(self.pins.dm)).max().unwrap_or(Time::ZERO)
+        let last = |line: Line| self.cx.nets(|nets| line.changes_in(nets, ..before).next_back());
+        self.connection.lines.into_iter().filter_map(last).max().unwrap_or(Time::ZERO)
     }
 
     /// The state of the bus at `at`, from the history of its lines.
     fn state_at(&self, at: Time) -> LineState {
-        let high = |net| self.cx.nets(|nets| nets.level_at(net, at)) == Level::High;
-        LineState::of(self.connection.speed, high(self.pins.dp), high(self.pins.dm))
+        let levels = self.cx.nets(|nets| self.connection.levels(nets, at));
+        let [dp, dm] = levels.map(|level| level == Level::High);
+        LineState::of(self.connection.speed, dp, dm)
     }
 
     /// Wait for D+ or D− to change, and return when and the state after.

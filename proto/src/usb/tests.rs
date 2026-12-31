@@ -7,7 +7,7 @@ use microsim_core::sim::{Clock, Sim, Stop, Task, TaskCx, Time};
 use microsim_core::{Component, ComponentFault, ComponentId, Fault, Finding, FindingKind};
 
 use super::packet::{DataPid, HandshakePid, Packet, PacketError, Pid, Symbol, TokenPid, encode};
-use super::{BIT_RATE, Connection, Event, LineState, Pins, RESET, Role, Transceiver};
+use super::{BIT_RATE, Connection, Event, LineState, Pins, RESET, Role, SUSPEND, Transceiver};
 use crate::Context;
 
 mod low_speed;
@@ -16,9 +16,9 @@ mod low_speed;
 const START: Time = Time::from_us(10);
 
 /// The bus with the pulls that hold it idle: the device's on D+ and the
-/// host's on D−. The host's pull-down on D+ is left out, as a net cannot
-/// yet resolve it against the stronger pull-up. The pulls are the bench's,
-/// which it returns too.
+/// host's on D−. The host's pull-down on D+ is left out, as these boards have
+/// no source, without which no voltage says which pull is the stronger. The
+/// pulls are the bench's, which it returns too.
 fn bus(sim: &mut Sim, rails: Rails) -> (Pins, ComponentId) {
     let pins = Pins { dp: sim.net_add("D+"), dm: sim.net_add("D-") };
     let bench = sim.component_add("bench", None);
@@ -113,6 +113,65 @@ fn across(packets: &[Vec<u8>]) -> Vec<Result<Packet, PacketError>> {
     host(&mut sim, bench, pins, packets.to_vec(), rails);
     let device = device(&mut sim, bench, pins, packets.len(), rails);
     finish(&mut sim, &device)
+}
+
+/// A bus on 3.3 V with both pull-downs of a host, and, with `device`, the
+/// pull-up of a device on D+.
+fn bus_pulled_down(sim: &mut Sim, device: bool) -> (Pins, ComponentId, Rails) {
+    let rails = sim.supply_add("VCC", "GND", 3.3);
+    let pins = Pins { dp: sim.net_add("D+"), dm: sim.net_add("D-") };
+    let bench = sim.component_add("bench", None);
+    sim.rails_set(bench, rails);
+    let mut builder = sim.build(bench);
+    let pulls = Electrical { pull_up: 1_500.0, pull_down: 15_000.0, ..Electrical::PLACEHOLDER };
+    for net in [pins.dp, pins.dm] {
+        let driver = builder.driver_add(net, pulls);
+        builder.drive(driver, Drive::PullDown);
+    }
+    if device {
+        let driver = builder.driver_add(pins.dp, pulls);
+        builder.drive(driver, Drive::PullUp);
+    }
+    (pins, bench, rails)
+}
+
+/// Section 7.1.5.1: the host pulls both lines down with 15 kΩ, and the device
+/// one of them up with 1.5 kΩ. That line is at 3.0 V then, above the 2.0 V of
+/// VIH (section 7.1.4.1).
+#[test]
+fn a_device_pulls_a_line_up_against_the_pull_down_of_the_host() {
+    let mut sim = Sim::new();
+    let (pins, bench, rails) = bus_pulled_down(&mut sim, true);
+    // Two packets with the least gap between them, after which the bus is idle
+    // for long enough to suspend.
+    let packets = vec![setup().to_bytes(), Packet::Sof { frame: 5 }.to_bytes()];
+    host(&mut sim, bench, pins, packets, rails);
+    let mut device = transceiver(&mut sim, pins, Role::Device, "a USB device", rails);
+    let heard = sim.build(bench).spawn(async move |cx| {
+        let mut heard = Vec::new();
+        for _ in 0..3 {
+            heard.push(device.next_event().await);
+        }
+        (heard, cx.now() - device.last_end().unwrap())
+    });
+    let (heard, idle) = finish_at(&mut sim, &heard, Time::from_ms(4));
+    let packets = [setup(), Packet::Sof { frame: 5 }].map(|packet| Event::Packet(Ok(packet)));
+    assert_eq!(heard, [&packets[..], &[Event::Suspend]].concat());
+    // The J of the EOP and the idle state after it are one.
+    assert_eq!(idle, SUSPEND);
+}
+
+/// Without a device both lines are low, which is SE0 (section 7.1.7.3).
+#[test]
+fn a_bus_without_a_device_is_at_se0() {
+    let mut sim = Sim::new();
+    let (pins, bench, rails) = bus_pulled_down(&mut sim, false);
+    let device = transceiver(&mut sim, pins, Role::Device, "a USB listener", rails);
+    let state = sim.build(bench).spawn(async move |cx| {
+        cx.until(START).await;
+        device.line_state()
+    });
+    assert_eq!(finish(&mut sim, &state), LineState::Se0);
 }
 
 /// The finding that receiving what `transmit` sends stops with: what it is
