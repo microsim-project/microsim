@@ -2,5 +2,6 @@
 //! has on it.
 
 pub mod can;
+pub mod led_matrix;
 pub mod serial;
 pub mod usb;

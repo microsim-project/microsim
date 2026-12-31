@@ -13,6 +13,8 @@ What changes for users of `microsim-devices`.
   `Disk` reads and writes blocks, and sends other SCSI commands.
 - `CanNode` takes part in CAN FD, with `CanNode::flexible` for two bit rates and
   `CanNode::with_flexible` for a bit timing.
+- Adds `led_matrix::LedMatrix`, which works out from the nets of a matrix of
+  LEDs how long each was lit, over a window or picture by picture.
 
 ## 0.2.0
 

@@ -60,8 +60,8 @@ The `microsim-parts` crate has models of real parts, held to their datasheets,
 and the [gates][gate], [buffers][buffer] and [decoders][decoder] that they are
 made of. The parts include [74-series][7400] and [4000-series][4000] logic
 chips, memories, I/O expanders, a [PWM controller][pwm], a [real-time
-clock][rtc], a clock oscillator and a temperature sensor, each group behind a
-feature. If the parts are driven in a way that violates the
+clock][rtc], a clock oscillator, a temperature sensor and a transistor, each group
+behind a feature. If the parts are driven in a way that violates the
 specification, they generate findings.
 
 The `microsim-netlist` crate reads the netlists that boards are built from:
@@ -84,8 +84,9 @@ component the catalogue does not know, or a chip whose supply pins are not on
 the supply, is an error. Components such as LEDs are left out by name, with a
 reason.
 
-The `microsim-devices` crate has test equipment, for example serial ports. It
-is idealised and designed to be driven by a test.
+The `microsim-devices` crate has test equipment, for example serial ports, or a
+monitor that tells how long each LED of a matrix was lit. It is idealised and
+designed to be driven by a test.
 
 ## Chips
 
