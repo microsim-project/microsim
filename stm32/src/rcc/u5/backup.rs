@@ -4,7 +4,8 @@
 //! The register is in the backup domain. PWR_DBPR's DBP lets writes through,
 //! and "Any internal or external reset does not have any effect" on it. The LSE
 //! and the LSI run on over such a reset. BDRST resets it, but for LSESYSEN,
-//! LSCOEN and LSCOSEL, which a power-on reset clears.
+//! LSCOEN and LSCOSEL, which a power-on reset clears. It erases the backup SRAM
+//! too.
 //!
 //! The independent watchdog has the LSI run without LSION (section 11.4.16),
 //! and so does the RTC with the LSI as its clock: LSIRDY "is set when the LSI
@@ -54,6 +55,7 @@ use super::{RESERVED, refused};
 use crate::bypass::{self, Bypass};
 use crate::crystal::{self, Accepts};
 use crate::oscillator::{Oscillator, Requester};
+use crate::pwr::u5::standby;
 use crate::rcc::lsco::lsco_pin_give;
 use crate::rcc::{RTC_DOMAIN_RESET, RtcClock, RtcDomain};
 use crate::{Context, Shared};
@@ -374,6 +376,10 @@ impl Backup {
         if starts & BDRST != 0 {
             (self.reset_at, self.failed) = (now, false);
             shared.lse_tamper = false;
+            // PWR_BDCR1's BREN is clear now, so that LPMS may select Shutdown.
+            if shared.standby.is_some() {
+                shared.standby = standby::mode(shared.lpms, false);
+            }
         }
         let on_lsi = rtc_clock(self.bdcr) == Some(RtcClock::Lsi);
         lsi_request(&mut shared.lsi, Requester::Rtc, on_lsi, now);

@@ -229,6 +229,9 @@ What changes for users of `microsim-stm32`.
   loop-back modes, the transceiver delay compensation, the timestamp and timeout
   counters and its interrupts. FDCAN1SEL selects its kernel clock.
 - STM32U545: the system memory has TS_CAL1, TS_CAL2 and VREFINT_CAL.
+- STM32U545: the backup SRAM, which takes writes with DBP set. A backup domain
+  reset erases it, and Standby keeps it with PWR_BDCR1's BREN or PWR_CR1's RRSB1
+  or RRSB2. With BREN set, LPMS selects Standby where it would select Shutdown.
 - STM32C031, STM32G071, STM32F303 and STM32U545: ADDRCF clears an I2C's START.
 - STM32F411: RCC and PWR behave as measured on a chip. PWR_CSR's VOSRDY rises
   20.8 µs after PLLON, no longer with PLLRDY. PWR takes half-words and bytes,

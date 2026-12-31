@@ -25,7 +25,10 @@
 // rev 5 does not say. The model takes the time from range 2 to range 1, from
 // when both the voltage and that clock are there.
 //!
-//! DBP lifts the write protection of the backup domain: see [`Shared::dbp`].
+//! DBP lifts the write protection of the backup domain: see [`Shared::dbp`]. It
+//! does not protect PWR_BDCR1, against section 10.10.9 (ES0587 rev 6 section
+//! 2.2.8). BREN there keeps the backup SRAM in Standby mode, and changes only
+//! on the LDO. A backup domain reset clears it.
 //! PWR_CR1's LPMS selects what deep sleep is: see [`stop`] and [`standby`].
 //! ULPMEN, for the power that Standby mode takes, is kept. PWR_SR has
 //! STOPF and SBF, which CSSF clears.
@@ -67,7 +70,7 @@
 //! regulator while the last change goes on, switching off the power of an SRAM,
 //! privileged access only (NSPRIV), the PVD, the monitor of
 //! VDDIO2, the ICACHE's SRAM switched off in Stop mode (ICRAMPDS),
-//! the backup SRAM (BREN), the monitoring of the backup domain (MONEN) and
+//! the monitoring of the backup domain (MONEN) and
 //! charging VBAT (PWR_BDCR2), reserved bits, accesses with the clock disabled
 //! in RCC, byte and half-word accesses, of which section 10.10 says nothing,
 //! and the other registers.
@@ -363,6 +366,12 @@ pub struct Pwr {
     wake_up_times: [[stop::WakeUpTimes; 4]; 2],
     standby_times: standby::WakeUpTimes,
     srams: Vec<standby::Sram>,
+    /// The address and the size of the backup SRAM.
+    backup_sram: Option<(u32, u32)>,
+    /// PWR_BDCR1's BREN.
+    bren: bool,
+    /// When the backup domain was reset, as last seen.
+    backup_reset_at: Time,
     /// Where the chip stands with Standby or Shutdown, and which it is.
     standby: Standby,
     shutdown: bool,
@@ -417,6 +426,9 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         wake_up_times: stop::WakeUpTimes::new(cx),
         standby_times: standby::WakeUpTimes::new(cx),
         srams: standby::srams(chip),
+        backup_sram: chip.backup_sram,
+        bren: false,
+        backup_reset_at: Time::ZERO,
         standby: Standby::No,
         shutdown: false,
         requests: false,
@@ -594,8 +606,35 @@ impl Pwr {
         }
         self.cr1 = value;
         let shared = cx.shared_mut::<Shared>();
-        (shared.standby, shared.lpms) = (standby::mode(value), value & LPMS);
+        (shared.standby, shared.lpms) = (standby::mode(value, self.bren), value & LPMS);
         self.stop_3_publish(cx);
+        Ok(())
+    }
+
+    /// Clear BREN if the backup domain was reset since the last look: "A backup
+    /// domain reset affects" PWR_BDCR1 (section 11.3.3).
+    fn bren_follow(&mut self, cx: &BusCx) {
+        let domain = &cx.shared::<Shared>().rtc;
+        let (held, reset_at) = (domain.held, domain.reset_at);
+        let seen = std::mem::replace(&mut self.backup_reset_at, reset_at);
+        if held || seen != reset_at {
+            self.bren = false;
+        }
+    }
+
+    /// Take a new BREN in PWR_BDCR1, section 10.10.9.
+    fn bren_write(&mut self, bren: bool, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        if bren != self.bren && self.smps {
+            return refused(
+                "a change of PWR_BDCR1's BREN on the SMPS, which takes one on \
+                 the LDO only (RM0456 rev 7 section 10.10.9)",
+            );
+        }
+        if bren && cx.shared::<Shared>().rtc.held {
+            return refused("setting PWR_BDCR1's BREN while RCC_BDCR's BDRST holds it in reset");
+        }
+        self.bren = bren;
+        cx.shared_mut::<Shared>().standby = standby::mode(self.cr1, bren);
         Ok(())
     }
 
@@ -694,6 +733,7 @@ impl Pwr {
 impl MemoryMapped for Pwr {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         let offset = self.check(addr, size, cx)?;
+        self.bren_follow(cx);
         self.wake_up.read(cx);
         let now = cx.clock.time_of_edge(cx.cycle);
         let shared = cx.shared_mut::<Shared>();
@@ -710,6 +750,7 @@ impl MemoryMapped for Pwr {
                     flag(BOOSTEN, booster.is_on()) | flag(BOOSTRDY, booster.is_ready(now));
                 self.vos | flag(VOSRDY, ready) | booster
             }
+            reg::BDCR1 => flag(BREN, self.bren),
             reg::DBPR => flag(DBP, shared.dbp),
             reg::SVMSR => {
                 let smps = self.smps != self.changes_regulator(now);
@@ -725,7 +766,7 @@ impl MemoryMapped for Pwr {
             reg::WUSR => self.wake_up.status(cx),
             reg::APCR => flag(APC, self.apc),
             reg::PUCRA..=reg::PDCRJ => self.pulls.value(offset - reg::PUCRA),
-            // PWR_BDCR1 and PWR_BDCR2, PWR_SECCFGR and PWR_PRIVCFGR, and
+            // PWR_BDCR2, PWR_SECCFGR and PWR_PRIVCFGR, and
             // PWR_WUSCR.
             _ => 0,
         })
@@ -739,6 +780,7 @@ impl MemoryMapped for Pwr {
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
         let offset = self.check(addr, size, cx)?;
+        self.bren_follow(cx);
         self.wake_up.read(cx);
         let now = cx.clock.time_of_edge(cx.cycle);
         cx.shared_mut::<Shared>().clocks.settle(now)?;
@@ -748,13 +790,11 @@ impl MemoryMapped for Pwr {
             reg::CR3 => self.cr3_write(value, cx),
             reg::SVMCR => self.svmcr_write(value, cx),
             reg::VOSR => self.vosr_write(value, cx),
-            reg::BDCR1 if value & BREN != 0 => {
-                refused("the backup SRAM, kept in Standby mode (PWR_BDCR1 BREN)")
-            }
             reg::BDCR1 if value & MONEN != 0 => {
                 refused("the monitoring of the backup domain (PWR_BDCR1 MONEN)")
             }
-            reg::BDCR1 if value != 0 => refused("setting a reserved bit of PWR_BDCR1"),
+            reg::BDCR1 if value & !BREN != 0 => refused("setting a reserved bit of PWR_BDCR1"),
+            reg::BDCR1 => self.bren_write(value & BREN != 0, cx),
             reg::BDCR2 if value & (VBE | VBRS) != 0 => {
                 refused("charging the battery on VBAT (PWR_BDCR2 VBE and VBRS)")
             }
@@ -822,10 +862,13 @@ impl Peripheral for Pwr {
 
     fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         match mode {
-            Some(_) => match standby::mode(self.cr1) {
-                Some(cause) => self.standby_enter(cause, cx),
-                None => self.stop_enter(cx),
-            },
+            Some(_) => {
+                self.bren_follow(cx);
+                match standby::mode(self.cr1, self.bren) {
+                    Some(cause) => self.standby_enter(cause, cx),
+                    None => self.stop_enter(cx),
+                }
+            }
             None => self.stop_wake(cx),
         }
     }
@@ -859,6 +902,8 @@ impl Peripheral for Pwr {
         cx.drive(self.asv, Drive::Low);
         cx.drive(self.usv, Drive::Low);
         self.regulator_at = Time::ZERO;
+        // Section 10.10.9: "System reset: not affected".
+        self.bren &= cause != Reset::PowerOn;
         if matches!(cause, Reset::PowerOn | Reset::Shutdown) {
             (self.fsten, self.sbf) = (false, false);
         }
@@ -867,7 +912,7 @@ impl Peripheral for Pwr {
             self.shutdown = cause == Reset::Shutdown;
             if !self.shutdown {
                 self.sbf = true;
-                cx.shared_mut::<Shared>().standby = standby::mode(self.cr1);
+                cx.shared_mut::<Shared>().standby = standby::mode(self.cr1, self.bren);
             }
             return Ok(());
         }

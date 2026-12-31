@@ -8,15 +8,16 @@
 //!
 //! In Standby, the LSI and the IWDG run on too. The SRAMs lose what they hold,
 //! but the pages of SRAM2 that PWR_CR1's RRSB1, for the first 8 Kbytes, and
-//! RRSB2, for the other 56, select. PWR_SR's SBF is set. PWR_CR1, PWR_CR3,
+//! RRSB2, for the other 56, select. Either keeps the backup SRAM too, as does
+//! PWR_BDCR1's BREN (section 10.10.9). PWR_SR's SBF is set. PWR_CR1, PWR_CR3,
 //! PWR_WUCRx, PWR_WUSR, PWR_APCR and the pull registers are kept, as their
 //! descriptions have it, each "not affected when exiting Standby mode".
 //! Section 10.7.10 disagrees: "All registers are reset after wake-up from
 //! Standby except for PWR control register 3".
 // TODO: measure on hardware which registers Standby keeps.
 //!
-//! Shutdown takes all SRAMs, and the registers as a power-on reset does. The
-//! pulls last until the wake-up.
+//! With BREN set, LPMS at 6 or 7 is Standby too. Shutdown takes all SRAMs, and
+//! the registers as a power-on reset does. The pulls last until the wake-up.
 //!
 //! A flag of PWR_WUSR wakes the chip, as do NRST and, from Standby, the IWDG.
 //! The chip runs the wake-up time after that. From Standby, the datasheet has
@@ -40,7 +41,7 @@ use microsim_core::sim::net::Drive;
 use super::stop::SRAM1_PAGE;
 use super::{LPMS, Pwr, RRSB, refused};
 use crate::pwr::Standby;
-use crate::{Context, Description, Shared};
+use crate::{Context, Description, Shared, backup_sram};
 
 /// The size of SRAM2's first page, which RRSB1 is for (section 10.10.1). RRSB2
 /// is for the rest.
@@ -116,8 +117,12 @@ pub fn srams(chip: &Description) -> Vec<Sram> {
 
 /// The reset that the mode `cr1` selects is left by, if it is Standby or
 /// Shutdown.
-pub fn mode(cr1: u32) -> Option<Reset> {
+///
+/// Section 10.7.11: "If BREN = 1, the Standby mode is entered instead of
+/// Shutdown mode."
+pub fn mode(cr1: u32, bren: bool) -> Option<Reset> {
     match cr1 & LPMS {
+        0b110 | 0b111 if bren => Some(Reset::Standby),
         0b100 | 0b101 => Some(Reset::Standby),
         0b110 | 0b111 => Some(Reset::Shutdown),
         _ => None,
@@ -159,6 +164,9 @@ impl Pwr {
             let kept = if self.shutdown { 0 } else { self.cr1 & RRSB };
             for sram in self.srams.iter().filter(|sram| kept & sram.standby_on == 0) {
                 cx.memory(MemoryRequest::PowerOff(sram.base));
+            }
+            if let Some(sram) = self.backup_sram.filter(|_| kept == 0 && !self.bren) {
+                backup_sram::erase(sram, cx);
             }
         }
         if self.standby != Standby::Asleep || self.wake_up.status(cx) == 0 {

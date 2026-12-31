@@ -19,11 +19,11 @@ pub struct MemoryMap {
 /// Something on the chip without a model: touching it stops the run, naming it.
 #[derive(Clone, Copy, Debug)]
 pub struct Unmodelled {
-    /// Such as `"BKPSRAM"`.
+    /// Such as `"system memory"`.
     pub name: &'static str,
     /// The first and last address of each block.
     pub ranges: &'static [(u32, u32)],
-    /// Such as `"the backup SRAM"`.
+    /// Such as `"the bootloader in the system memory"`.
     pub what: &'static str,
 }
 
@@ -46,11 +46,6 @@ impl MemoryMap {
                 name: "system memory",
                 ranges: &[(0x0BF9_0000, 0x0BF9_7FFF)],
                 what: "the bootloader in the system memory",
-            },
-            Unmodelled {
-                name: "BKPSRAM",
-                ranges: &[(0x4003_6400, 0x4003_6BFF)],
-                what: "the backup SRAM",
             },
             Unmodelled {
                 name: "secure alias",

@@ -55,6 +55,7 @@ pub mod stm32f411;
 pub mod stm32g071;
 pub mod stm32u545;
 
+mod backup_sram;
 mod factory;
 mod flash;
 mod icache;
@@ -260,6 +261,8 @@ pub struct Shared {
     /// How often a Stop mode switched off the SRAMs of the peripherals of the
     /// U5, by PWR_CR2's PRAMPDS.
     pub pram_losses: u32,
+    /// RCC_AHB1ENR's BKPSRAMEN on the U5: the backup SRAM has its clock.
+    pub backup_sram_clocked: bool,
     /// Whether the RTC needs RTCCLK's edges, while its calendar counts:
     /// RCC refuses to change RTCCLK then (see [`rtc`]).
     pub rtc_needs_clock: bool,
@@ -429,6 +432,20 @@ pub enum BootMemory {
     Sram,
 }
 
+impl LoadedOptions {
+    /// What holds before the flash has loaded the option bytes.
+    const UNLOADED: LoadedOptions = LoadedOptions {
+        nrst_mode: reset::NrstMode::Bidirectional,
+        hardware_watchdog: false,
+        watchdog_freezes: false,
+        brown_out: None,
+        nboot1: true,
+        boot: BootMemory::Flash,
+        boot_is_locked: false,
+        read_protected: false,
+    };
+}
+
 impl Shared {
     /// The clock tree as after reset, with HCLK at `hclk` and the flash
     /// limits of `family`, no gates, no ports, the LSI `lsi`, off, and no
@@ -463,6 +480,7 @@ impl Shared {
             adc_channels: [None; 2],
             rtc: rcc::RtcDomain::default(),
             pram_losses: 0,
+            backup_sram_clocked: true,
             rtc_needs_clock: false,
             tamp_needs_clock: false,
             lse_tamper: false,
@@ -503,16 +521,7 @@ impl Shared {
             nrst: None,
             booted_from: BootMemory::Flash,
             at_zero: BootMemory::Flash,
-            loaded: LoadedOptions {
-                nrst_mode: reset::NrstMode::Bidirectional,
-                hardware_watchdog: false,
-                watchdog_freezes: false,
-                brown_out: None,
-                nboot1: true,
-                boot: BootMemory::Flash,
-                boot_is_locked: false,
-                read_protected: false,
-            },
+            loaded: LoadedOptions::UNLOADED,
         }
     }
 
@@ -750,6 +759,9 @@ pub struct Description {
     /// SRAM4, a memory apart from the others, on a chip that has it.
     #[doc(hidden)]
     pub sram4: Option<(u32, u32)>,
+    /// The backup SRAM, on a chip whose model has it.
+    #[doc(hidden)]
+    pub backup_sram: Option<(u32, u32)>,
     #[doc(hidden)]
     pub peripherals: Vec<PeripheralDescription>,
     /// Every clock enable bit in RCC, whether or not its peripheral has a
@@ -1556,6 +1568,7 @@ impl Description {
             ccm: has("ccm").then(|| memory("ccm")).transpose()?,
             sram2: has("sram2").then(|| memory("sram2")).transpose()?,
             sram4: has("sram4").then(|| memory("sram4")).transpose()?,
+            backup_sram: has("bkpsram").then(|| memory("bkpsram")).transpose()?,
             gates: gates(family, chip, &peripherals)?,
             routes: routes(family, chip)?,
             nrst: nrst(chip, &pins)?,
@@ -2916,6 +2929,7 @@ fn describe<K>(
     cx.bonds = chip.bonds.clone();
     factory::add(&factory, &mut cx);
     memory_map::add(&chip.family.memory_map, &mut cx);
+    backup_sram::add(chip, &mut cx);
     cx.factory = factory;
     (cx.voltages, cx.times) = (values.voltages, values.times);
     (cx.frequencies, cx.ratios) = (values.frequencies, values.ratios);

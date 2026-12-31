@@ -5,8 +5,8 @@
 //! SRAMs need one above 16 MHz (table 47). SRAM1 or SRAM2 without it is a
 //! finding, once HCLK or the voltage range makes it one: "To correctly read
 //! data from SRAMs, the number of wait states must be correctly programmed"
-//! (section 6.3.4). The model does not check SRAM4, which firmware may leave
-//! unused, and WSC does not change how long an access takes.
+//! (section 6.3.4). The model does not check SRAM4 and the backup SRAM, which
+//! firmware may leave unused, and WSC does not change how long an access takes.
 // TODO: measure on hardware what the wait states cost, and model them with those
 // of the flash.
 //!

@@ -309,6 +309,107 @@ fn standby_keeps_the_pages_of_sram2_that_rrsb_selects() {
     }
 }
 
+/// The ends of the backup SRAM, table 6.
+const BACKUP_SRAM: [u32; 2] = [0x4003_6400, 0x4003_6BFC];
+const BREN: u32 = 1 << 0;
+const BDRST: u32 = 1 << 16;
+const LSION: u32 = 1 << 26;
+
+/// Standby keeps the backup SRAM with BREN, RRSB1 or RRSB2, and Shutdown never
+/// does. With BREN, LPMS does not select Shutdown. The Stop modes keep it.
+///
+/// RM0456 rev 7 section 10.10.1, on RRSB1 and RRSB2: "The backup SRAM is also
+/// retained when this bit is set." Section 10.7.11: "If BREN = 1, the Standby
+/// mode is entered instead of Shutdown mode."
+#[test]
+fn standby_keeps_the_backup_sram_with_bren_or_rrsb() {
+    for (lpms, rrsb, bren, sr, kept) in [
+        (4, 0, 0, SBF, false),
+        (4, RRSB1, 0, SBF, true),
+        (4, RRSB2, 0, SBF, true),
+        (4, 0, BREN, SBF, true),
+        (5, 0, BREN, SBF, true),
+        (6, 0, BREN, SBF, true),
+        (7, 0, BREN, SBF, true),
+        (6, 0, 0, 0, false),
+        (6, RRSB1 | RRSB2, 0, 0, false),
+    ] {
+        let mut b = bench();
+        b.set(PWR + pwr::DBPR, DBP).set(PWR + pwr::BDCR1, bren);
+        b.set(BACKUP_SRAM[0], 1).set(BACKUP_SRAM[1], 2);
+        b.set(PWR + pwr::CR1, rrsb).enter(lpms).press();
+        let mode = format!("LPMS {lpms}, RRSB {rrsb:#x}, BREN {bren}");
+        assert_eq!(b.read(PWR + pwr::SR), sr, "{mode}");
+        assert_eq!(b.read(PWR + pwr::BDCR1), bren, "{mode}");
+        let words = BACKUP_SRAM.map(|addr| b.read(addr));
+        assert_eq!(words, if kept { [1, 2] } else { [0, 0] }, "{mode}");
+    }
+    for lpms in 0..4 {
+        let mut b = bench();
+        b.set(PWR + pwr::DBPR, DBP).set(BACKUP_SRAM[0], 1).sleep(lpms).unwrap();
+        assert_eq!(b.read(BACKUP_SRAM[0]), 1, "LPMS {lpms}");
+    }
+}
+
+/// Without retention the backup SRAM is lost in the second Standby too, though
+/// the first kept it.
+#[test]
+fn bren_holds_over_standby_until_it_is_cleared() {
+    let mut b = bench();
+    b.set(PWR + pwr::DBPR, DBP).set(BACKUP_SRAM[0], 1).set(PWR + pwr::BDCR1, BREN);
+    b.enter(4).press();
+    assert_eq!(b.read(BACKUP_SRAM[0]), 1);
+    b.set(PWR + pwr::BDCR1, 0);
+    let pa0 = b.pa0;
+    b.mcu.drive(pa0, Drive::Low);
+    b.set(PWR + pwr::WUSCR, 1).enter(4).press();
+    assert_eq!(b.read(BACKUP_SRAM[0]), 0);
+}
+
+/// With BREN the LSI may run on where LPMS says Shutdown, whichever is written
+/// first, and in the next such Standby too.
+///
+/// RM0456 rev 7 section 10.7.11: "If BREN = 1, the Standby mode is entered
+/// instead of Shutdown mode."
+#[test]
+fn bren_has_the_lsi_run_on_where_lpms_selects_shutdown() {
+    for bren_first in [true, false] {
+        let mut b = bench();
+        b.set(PWR + pwr::DBPR, DBP).set(RCC + rcc::BDCR, LSION);
+        if bren_first {
+            b.set(PWR + pwr::BDCR1, BREN).modify(PWR + pwr::CR1, LPMS, 6);
+        } else {
+            b.modify(PWR + pwr::CR1, LPMS, 6).set(PWR + pwr::BDCR1, BREN);
+        }
+        b.set(GO, 1).after(Time::from_us(50)).press();
+        assert_eq!(b.read(PWR + pwr::SR), SBF);
+        let pa0 = b.pa0;
+        b.mcu.drive(pa0, Drive::Low);
+        b.set(PWR + pwr::WUSCR, 1).set(PWR + pwr::SR, CSSF);
+        assert_eq!(b.read(PWR + pwr::CR1) & LPMS, 6);
+        b.set(GO, 1).after(Time::from_us(50)).press();
+        assert_eq!(b.read(PWR + pwr::SR), SBF);
+    }
+}
+
+/// RM0456 rev 7 section 11.3.3: a backup domain reset affects PWR_BDCR1. The
+/// mode that LPMS selects goes back to Shutdown with it.
+#[test]
+fn a_backup_domain_reset_has_lpms_select_shutdown_again() {
+    let mut b = bench();
+    b.set(PWR + pwr::DBPR, DBP).set(PWR + pwr::BDCR1, BREN).modify(PWR + pwr::CR1, LPMS, 6);
+    b.set(RCC + rcc::BDCR, BDRST).set(RCC + rcc::BDCR, 0);
+    b.set(GO, 1).after(Time::from_us(50)).press();
+    assert_eq!(b.read(PWR + pwr::SR), 0);
+    assert_ne!(b.read(RCC + rcc::CSR) & BORRSTF, 0);
+
+    let mut b = bench();
+    b.set(PWR + pwr::DBPR, DBP).set(PWR + pwr::BDCR1, BREN).modify(PWR + pwr::CR1, LPMS, 6);
+    b.set(RCC + rcc::BDCR, BDRST).set(RCC + rcc::BDCR, LSION).set(GO, 1);
+    let lsi = "Shutdown mode with the LSI on (RCC_BDCR), which stops there";
+    assert_eq!(b.run(Time::from_us(50)), refusal_of("RCC", lsi));
+}
+
 /// PWR keeps the registers whose descriptions say so.
 ///
 /// Sources disagree. RM0456 rev 7 sections 10.10.1, 10.10.3, 10.10.6 to

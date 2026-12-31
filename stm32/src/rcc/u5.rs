@@ -142,7 +142,7 @@ use std::task::Waker;
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{
-    BusCx, MemoryMapped, Peripheral, Reset, Size, WaitFor, WaitRequest,
+    BusCx, MemoryMapped, MemoryRequest, Peripheral, Reset, Size, WaitFor, WaitRequest,
 };
 use microsim_core::sim::{Rate, Time};
 use microsim_core::units::{Frequency, Ratio};
@@ -162,8 +162,8 @@ use crate::oscillator::{Oscillator, Requester};
 use crate::peripheral_reset::{self, PeripheralResets};
 use crate::pwr::u5::booster_check;
 use crate::{
-    Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, crs, crystal,
-    ramcfg,
+    Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, backup_sram, crs,
+    crystal, ramcfg,
 };
 
 pub mod backup;
@@ -381,7 +381,7 @@ const MEMORY_CLOCKS: [MemoryClock; 4] = [
     MemoryClock { offset: reg::AHB3ENR, bit: 1 << 31 },
 ];
 
-/// The clock of the backup SRAM, which has no model, so that it may stop.
+/// The clock of the backup SRAM, which alone of these may stop.
 const BKPSRAMEN: u32 = 1 << 28;
 /// FLASHEN, which "can be disabled only when the flash memory is in power-down
 /// mode" (section 11.8.29).
@@ -735,6 +735,8 @@ pub struct Rcc {
     tree: Tree,
     /// RCC_CFGR1's SW: the system clock asked for.
     sw: u32,
+    /// The address and the size of the backup SRAM.
+    backup_sram: Option<(u32, u32)>,
     /// RCC_CFGR1's STOPWUCK and STOPKERWUCK.
     stop_wake_up: u32,
     /// RCC_CFGR1's MCOSEL and MCOPRE.
@@ -847,6 +849,7 @@ impl Rcc {
             locks: ["tLOCK", "tLOCK(fractional)"].map(|symbol| cx.time(symbol)),
             fracen_cleared: [Time::ZERO; 3],
             backup: Backup::new(cx),
+            backup_sram: chip.backup_sram,
             pc13: Pc13::new(chip, cx),
             cier: 0,
             cifr: 0,
@@ -1754,6 +1757,7 @@ impl Rcc {
             self.counted_check(Tree { cr: self.tree.cr & !MSIPLLEN, ..self.tree }, cx)?;
         }
         self.backup.write(value, used, cx)?;
+        self.backup_sram_follow(cx);
         self.rtc_hse_publish(cx);
         if ends { self.msi_pll_end(cx) } else { Ok(()) }
     }
@@ -2053,7 +2057,27 @@ impl Rcc {
         self.kernels.open(&gates, &self.ccipr, &ready, cx)?;
         gate::switch(&gates, cx)?;
         enable.value = value;
+        self.backup_sram_follow(cx);
         Ok(())
+    }
+
+    /// Close the backup SRAM while it has no clock or BDRST holds the backup
+    /// domain in reset, which erases it.
+    ///
+    /// Section 6.3.1: "BKPSRAM is also erased by hardware in case of a backup
+    /// domain reset."
+    fn backup_sram_follow(&mut self, cx: &mut BusCx) {
+        let Some(sram) = self.backup_sram else { return };
+        let mut enables = self.enables.iter().filter(|enable| enable.offset == reg::AHB1ENR);
+        let clocked = enables.any(|enable| enable.value & BKPSRAMEN != 0);
+        let held = cx.shared::<Shared>().rtc.held;
+        if held {
+            backup_sram::erase(sram, cx);
+        }
+        cx.shared_mut::<Shared>().backup_sram_clocked = clocked;
+        let is_open = clocked && !held;
+        let request = if is_open { MemoryRequest::Open } else { MemoryRequest::Close };
+        cx.memory(request(sram.0));
     }
 
     /// Write `value`, the bits that `mask` covers, to the register at `offset`.
@@ -2251,6 +2275,7 @@ impl Peripheral for Rcc {
         }
         if cause == Reset::PowerOn {
             self.backup.power_on(cx.clock.time_of_edge(cx.cycle));
+            self.backup_sram.into_iter().for_each(|sram| backup_sram::erase(sram, cx));
         }
         self.backup.resume(cx.shared_mut::<Shared>());
         lsco_pin_give(self.backup.lsco() & LSCOEN != 0, cx);
@@ -2281,6 +2306,7 @@ impl Peripheral for Rcc {
         self.counted_publish(cx.shared_mut::<Shared>());
         Kernels::reset(cx);
         self.reset_enables();
+        self.backup_sram_follow(cx);
         self.resets.reset();
         // The chip has put its clock back to range 4.
         self.switch(Tree { first_ranges: ranges, ..self.tree }, cx)

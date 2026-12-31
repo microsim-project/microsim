@@ -22,6 +22,8 @@ const RCC_AHB3ENR: u32 = RCC + 0x94;
 const RCC_BDCR: u32 = RCC + 0xF0;
 /// SRAM4EN, which is set after reset, and PWREN.
 const PWREN: u32 = 1 << 31 | 1 << 2;
+/// RCC_BDCR's BDRST, section 11.8.49.
+const BDRST: u32 = 1 << 16;
 /// MSIRGSEL, with MSIS in range 0, 48 MHz, and MSIK in range 4.
 const MSIS_48_MHZ: u32 = 4 << 24 | 1 << 23;
 /// The same with MSIS in range 4.
@@ -395,7 +397,6 @@ fn what_pwr_does_not_model_is_refused() {
         (reg::SVMCR, 1 << 4, "the PVD (PWR_SVMCR PVDE and PVDLS)"),
         (reg::SVMCR, IO2VMEN, "the monitor of VDDIO2, which the LQFP64 does not have (IO2VMEN)"),
         (reg::SVMCR, 1 << 31, "setting a reserved bit of PWR_SVMCR"),
-        (reg::BDCR1, 1, "the backup SRAM, kept in Standby mode (PWR_BDCR1 BREN)"),
         (reg::BDCR1, 1 << 4, "the monitoring of the backup domain (PWR_BDCR1 MONEN)"),
         (reg::BDCR1, 1 << 1, "setting a reserved bit of PWR_BDCR1"),
         (reg::BDCR2, 1 << 0, "charging the battery on VBAT (PWR_BDCR2 VBE and VBRS)"),
@@ -410,6 +411,53 @@ fn what_pwr_does_not_model_is_refused() {
     }
     let narrow = "a byte or half-word access to PWR, of which RM0456 says nothing";
     assert_eq!(chip().read(PWR, Size::Byte), refusal("PWR", narrow));
+}
+
+/// PWR_BDCR1 keeps BREN over a system reset, and a backup domain reset clears
+/// it, as does a power-on reset.
+///
+/// RM0456 rev 7 section 10.10.9: "Backup domain reset value: 0x0000 0000" and
+/// "System reset: not affected". The manual has DBP protect the register.
+/// ES0587 rev 6 section 2.2.8 has it that DBP does not.
+#[test]
+fn bren_is_in_the_backup_domain_and_dbp_does_not_protect_it() {
+    let mut mcu = chip();
+    assert_eq!(read(&mut mcu, reg::DBPR), 0);
+    write(&mut mcu, reg::BDCR1, BREN).unwrap();
+    assert_eq!(read(&mut mcu, reg::BDCR1), BREN);
+    mcu.reset(Reset::Software).unwrap();
+    mcu.write(RCC_AHB3ENR, Size::Word, PWREN).unwrap();
+    assert_eq!(read(&mut mcu, reg::BDCR1), BREN);
+
+    write(&mut mcu, reg::DBPR, DBP).unwrap();
+    mcu.write(RCC_BDCR, Size::Word, BDRST).unwrap();
+    assert_eq!(read(&mut mcu, reg::BDCR1), 0);
+    let held = "setting PWR_BDCR1's BREN while RCC_BDCR's BDRST holds it in reset";
+    assert_eq!(write(&mut mcu, reg::BDCR1, BREN), refusal("PWR", held));
+    mcu.write(RCC_BDCR, Size::Word, 0).unwrap();
+    write(&mut mcu, reg::BDCR1, BREN).unwrap();
+    assert_eq!(read(&mut mcu, reg::BDCR1), BREN);
+    mcu.reset(Reset::PowerOn).unwrap();
+    mcu.write(RCC_AHB3ENR, Size::Word, PWREN).unwrap();
+    assert_eq!(read(&mut mcu, reg::BDCR1), 0);
+}
+
+/// RM0456 rev 7 section 10.10.9: BREN "can be written only when the regulator
+/// is LDO".
+#[test]
+fn bren_changes_on_the_ldo_only() {
+    let mut mcu = chip();
+    let smps = "a change of PWR_BDCR1's BREN on the SMPS, which takes one on the LDO only \
+                (RM0456 rev 7 section 10.10.9)";
+    write(&mut mcu, reg::BDCR1, BREN).unwrap();
+    write(&mut mcu, reg::CR3, REGSEL).unwrap();
+    pass(&mut mcu, 100);
+    write(&mut mcu, reg::BDCR1, BREN).unwrap();
+    assert_eq!(write(&mut mcu, reg::BDCR1, 0), refusal("PWR", smps));
+    write(&mut mcu, reg::CR3, 0).unwrap();
+    pass(&mut mcu, 100);
+    write(&mut mcu, reg::BDCR1, 0).unwrap();
+    assert_eq!(read(&mut mcu, reg::BDCR1), 0);
 }
 
 /// PWR_CR2 keeps the bits of the SRAMs of peripherals without a model too, and

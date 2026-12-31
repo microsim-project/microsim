@@ -145,13 +145,14 @@ checked = true
 # 192 Kbytes from 0x2000_0000 with SRAM2 of 64 Kbytes right after it, and SRAM4
 # of 16 Kbytes from 0x2800_0000. DS14216 table 2: 512 Kbytes of flash.
 #
-# Not described: the BKPSRAM at 0x4003_6400, the system memory at 0x0BF9_0000
+# Not described: the system memory at 0x0BF9_0000
 # and the OTP area at 0x0BFA_0000, which stop the run when touched.
 [memory]
 flash = { start = 0x0800_0000, checked = true }
 sram = { start = 0x2000_0000, size = 0x3_0000, checked = true }
 sram2 = { start = 0x2003_0000, size = 0x1_0000, checked = true }
 sram4 = { start = 0x2800_0000, size = 0x4000, checked = true }
+bkpsram = { start = 0x4003_6400, size = 0x800, checked = true }
 
 # DS14216 table 2 and section 7: the RET6Q of the NUCLEO-U545RE-Q, E being 512
 # Kbytes and Q the pinout with the SMPS. A part name leaves out the temperature
