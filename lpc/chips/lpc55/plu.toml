@@ -2,163 +2,181 @@
 
 interrupts = ["global"]
 
+# Table 700.
+[signals]
+IN0 = "in"
+IN1 = "in"
+IN2 = "in"
+IN3 = "in"
+IN4 = "in"
+IN5 = "in"
+CLKIN = "in"
+OUT0 = "out"
+OUT1 = "out"
+OUT2 = "out"
+OUT3 = "out"
+OUT4 = "out"
+OUT5 = "out"
+OUT6 = "out"
+OUT7 = "out"
+
 [register]
-LUT0_INP0_MUX = { offset = 0x00, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT0_INP1_MUX = { offset = 0x04, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT0_INP2_MUX = { offset = 0x08, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT0_INP3_MUX = { offset = 0x0C, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT0_INP4_MUX = { offset = 0x10, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT1_INP0_MUX = { offset = 0x20, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT1_INP1_MUX = { offset = 0x24, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT1_INP2_MUX = { offset = 0x28, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT1_INP3_MUX = { offset = 0x2C, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT1_INP4_MUX = { offset = 0x30, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT2_INP0_MUX = { offset = 0x40, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT2_INP1_MUX = { offset = 0x44, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT2_INP2_MUX = { offset = 0x48, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT2_INP3_MUX = { offset = 0x4C, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT2_INP4_MUX = { offset = 0x50, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT3_INP0_MUX = { offset = 0x60, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT3_INP1_MUX = { offset = 0x64, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT3_INP2_MUX = { offset = 0x68, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT3_INP3_MUX = { offset = 0x6C, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT3_INP4_MUX = { offset = 0x70, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT4_INP0_MUX = { offset = 0x80, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT4_INP1_MUX = { offset = 0x84, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT4_INP2_MUX = { offset = 0x88, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT4_INP3_MUX = { offset = 0x8C, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT4_INP4_MUX = { offset = 0x90, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT5_INP0_MUX = { offset = 0xA0, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT5_INP1_MUX = { offset = 0xA4, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT5_INP2_MUX = { offset = 0xA8, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT5_INP3_MUX = { offset = 0xAC, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT5_INP4_MUX = { offset = 0xB0, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT6_INP0_MUX = { offset = 0xC0, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT6_INP1_MUX = { offset = 0xC4, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT6_INP2_MUX = { offset = 0xC8, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT6_INP3_MUX = { offset = 0xCC, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT6_INP4_MUX = { offset = 0xD0, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT7_INP0_MUX = { offset = 0xE0, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT7_INP1_MUX = { offset = 0xE4, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT7_INP2_MUX = { offset = 0xE8, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT7_INP3_MUX = { offset = 0xEC, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT7_INP4_MUX = { offset = 0xF0, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT8_INP0_MUX = { offset = 0x100, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT8_INP1_MUX = { offset = 0x104, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT8_INP2_MUX = { offset = 0x108, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT8_INP3_MUX = { offset = 0x10C, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT8_INP4_MUX = { offset = 0x110, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT9_INP0_MUX = { offset = 0x120, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT9_INP1_MUX = { offset = 0x124, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT9_INP2_MUX = { offset = 0x128, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT9_INP3_MUX = { offset = 0x12C, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT9_INP4_MUX = { offset = 0x130, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT10_INP0_MUX = { offset = 0x140, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT10_INP1_MUX = { offset = 0x144, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT10_INP2_MUX = { offset = 0x148, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT10_INP3_MUX = { offset = 0x14C, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT10_INP4_MUX = { offset = 0x150, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT11_INP0_MUX = { offset = 0x160, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT11_INP1_MUX = { offset = 0x164, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT11_INP2_MUX = { offset = 0x168, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT11_INP3_MUX = { offset = 0x16C, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT11_INP4_MUX = { offset = 0x170, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT12_INP0_MUX = { offset = 0x180, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT12_INP1_MUX = { offset = 0x184, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT12_INP2_MUX = { offset = 0x188, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT12_INP3_MUX = { offset = 0x18C, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT12_INP4_MUX = { offset = 0x190, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT13_INP0_MUX = { offset = 0x1A0, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT13_INP1_MUX = { offset = 0x1A4, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT13_INP2_MUX = { offset = 0x1A8, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT13_INP3_MUX = { offset = 0x1AC, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT13_INP4_MUX = { offset = 0x1B0, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT14_INP0_MUX = { offset = 0x1C0, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT14_INP1_MUX = { offset = 0x1C4, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT14_INP2_MUX = { offset = 0x1C8, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT14_INP3_MUX = { offset = 0x1CC, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT14_INP4_MUX = { offset = 0x1D0, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT15_INP0_MUX = { offset = 0x1E0, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT15_INP1_MUX = { offset = 0x1E4, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT15_INP2_MUX = { offset = 0x1E8, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT15_INP3_MUX = { offset = 0x1EC, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT15_INP4_MUX = { offset = 0x1F0, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT16_INP0_MUX = { offset = 0x200, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT16_INP1_MUX = { offset = 0x204, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT16_INP2_MUX = { offset = 0x208, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT16_INP3_MUX = { offset = 0x20C, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT16_INP4_MUX = { offset = 0x210, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT17_INP0_MUX = { offset = 0x220, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT17_INP1_MUX = { offset = 0x224, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT17_INP2_MUX = { offset = 0x228, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT17_INP3_MUX = { offset = 0x22C, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT17_INP4_MUX = { offset = 0x230, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT18_INP0_MUX = { offset = 0x240, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT18_INP1_MUX = { offset = 0x244, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT18_INP2_MUX = { offset = 0x248, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT18_INP3_MUX = { offset = 0x24C, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT18_INP4_MUX = { offset = 0x250, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT19_INP0_MUX = { offset = 0x260, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT19_INP1_MUX = { offset = 0x264, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT19_INP2_MUX = { offset = 0x268, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT19_INP3_MUX = { offset = 0x26C, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT19_INP4_MUX = { offset = 0x270, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT20_INP0_MUX = { offset = 0x280, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT20_INP1_MUX = { offset = 0x284, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT20_INP2_MUX = { offset = 0x288, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT20_INP3_MUX = { offset = 0x28C, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT20_INP4_MUX = { offset = 0x290, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT21_INP0_MUX = { offset = 0x2A0, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT21_INP1_MUX = { offset = 0x2A4, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT21_INP2_MUX = { offset = 0x2A8, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT21_INP3_MUX = { offset = 0x2AC, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT21_INP4_MUX = { offset = 0x2B0, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT22_INP0_MUX = { offset = 0x2C0, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT22_INP1_MUX = { offset = 0x2C4, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT22_INP2_MUX = { offset = 0x2C8, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT22_INP3_MUX = { offset = 0x2CC, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT22_INP4_MUX = { offset = 0x2D0, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT23_INP0_MUX = { offset = 0x2E0, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT23_INP1_MUX = { offset = 0x2E4, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT23_INP2_MUX = { offset = 0x2E8, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT23_INP3_MUX = { offset = 0x2EC, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT23_INP4_MUX = { offset = 0x2F0, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT24_INP0_MUX = { offset = 0x300, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT24_INP1_MUX = { offset = 0x304, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT24_INP2_MUX = { offset = 0x308, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT24_INP3_MUX = { offset = 0x30C, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT24_INP4_MUX = { offset = 0x310, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT25_INP0_MUX = { offset = 0x320, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT25_INP1_MUX = { offset = 0x324, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT25_INP2_MUX = { offset = 0x328, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT25_INP3_MUX = { offset = 0x32C, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT25_INP4_MUX = { offset = 0x330, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111" }
-LUT0_TRUTH = { offset = 0x800, reset = 0x0000_0000 }
-LUT1_TRUTH = { offset = 0x804, reset = 0x0000_0000 }
-LUT2_TRUTH = { offset = 0x808, reset = 0x0000_0000 }
-LUT3_TRUTH = { offset = 0x80C, reset = 0x0000_0000 }
-LUT4_TRUTH = { offset = 0x810, reset = 0x0000_0000 }
-LUT5_TRUTH = { offset = 0x814, reset = 0x0000_0000 }
-LUT6_TRUTH = { offset = 0x818, reset = 0x0000_0000 }
-LUT7_TRUTH = { offset = 0x81C, reset = 0x0000_0000 }
-LUT8_TRUTH = { offset = 0x820, reset = 0x0000_0000 }
-LUT9_TRUTH = { offset = 0x824, reset = 0x0000_0000 }
-LUT10_TRUTH = { offset = 0x828, reset = 0x0000_0000 }
-LUT11_TRUTH = { offset = 0x82C, reset = 0x0000_0000 }
-LUT12_TRUTH = { offset = 0x830, reset = 0x0000_0000 }
-LUT13_TRUTH = { offset = 0x834, reset = 0x0000_0000 }
-LUT14_TRUTH = { offset = 0x838, reset = 0x0000_0000 }
-LUT15_TRUTH = { offset = 0x83C, reset = 0x0000_0000 }
-LUT16_TRUTH = { offset = 0x840, reset = 0x0000_0000 }
-LUT17_TRUTH = { offset = 0x844, reset = 0x0000_0000 }
-LUT18_TRUTH = { offset = 0x848, reset = 0x0000_0000 }
-LUT19_TRUTH = { offset = 0x84C, reset = 0x0000_0000 }
-LUT20_TRUTH = { offset = 0x850, reset = 0x0000_0000 }
-LUT21_TRUTH = { offset = 0x854, reset = 0x0000_0000 }
-LUT22_TRUTH = { offset = 0x858, reset = 0x0000_0000 }
-LUT23_TRUTH = { offset = 0x85C, reset = 0x0000_0000 }
-LUT24_TRUTH = { offset = 0x860, reset = 0x0000_0000 }
-LUT25_TRUTH = { offset = 0x864, reset = 0x0000_0000 }
+LUT0_INP0_MUX = { offset = 0x00, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT0_INP1_MUX = { offset = 0x04, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT0_INP2_MUX = { offset = 0x08, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT0_INP3_MUX = { offset = 0x0C, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT0_INP4_MUX = { offset = 0x10, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT1_INP0_MUX = { offset = 0x20, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT1_INP1_MUX = { offset = 0x24, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT1_INP2_MUX = { offset = 0x28, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT1_INP3_MUX = { offset = 0x2C, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT1_INP4_MUX = { offset = 0x30, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT2_INP0_MUX = { offset = 0x40, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT2_INP1_MUX = { offset = 0x44, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT2_INP2_MUX = { offset = 0x48, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT2_INP3_MUX = { offset = 0x4C, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT2_INP4_MUX = { offset = 0x50, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT3_INP0_MUX = { offset = 0x60, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT3_INP1_MUX = { offset = 0x64, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT3_INP2_MUX = { offset = 0x68, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT3_INP3_MUX = { offset = 0x6C, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT3_INP4_MUX = { offset = 0x70, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT4_INP0_MUX = { offset = 0x80, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT4_INP1_MUX = { offset = 0x84, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT4_INP2_MUX = { offset = 0x88, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT4_INP3_MUX = { offset = 0x8C, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT4_INP4_MUX = { offset = 0x90, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT5_INP0_MUX = { offset = 0xA0, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT5_INP1_MUX = { offset = 0xA4, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT5_INP2_MUX = { offset = 0xA8, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT5_INP3_MUX = { offset = 0xAC, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT5_INP4_MUX = { offset = 0xB0, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT6_INP0_MUX = { offset = 0xC0, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT6_INP1_MUX = { offset = 0xC4, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT6_INP2_MUX = { offset = 0xC8, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT6_INP3_MUX = { offset = 0xCC, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT6_INP4_MUX = { offset = 0xD0, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT7_INP0_MUX = { offset = 0xE0, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT7_INP1_MUX = { offset = 0xE4, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT7_INP2_MUX = { offset = 0xE8, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT7_INP3_MUX = { offset = 0xEC, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT7_INP4_MUX = { offset = 0xF0, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT8_INP0_MUX = { offset = 0x100, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT8_INP1_MUX = { offset = 0x104, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT8_INP2_MUX = { offset = 0x108, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT8_INP3_MUX = { offset = 0x10C, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT8_INP4_MUX = { offset = 0x110, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT9_INP0_MUX = { offset = 0x120, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT9_INP1_MUX = { offset = 0x124, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT9_INP2_MUX = { offset = 0x128, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT9_INP3_MUX = { offset = 0x12C, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT9_INP4_MUX = { offset = 0x130, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT10_INP0_MUX = { offset = 0x140, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT10_INP1_MUX = { offset = 0x144, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT10_INP2_MUX = { offset = 0x148, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT10_INP3_MUX = { offset = 0x14C, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT10_INP4_MUX = { offset = 0x150, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT11_INP0_MUX = { offset = 0x160, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT11_INP1_MUX = { offset = 0x164, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT11_INP2_MUX = { offset = 0x168, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT11_INP3_MUX = { offset = 0x16C, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT11_INP4_MUX = { offset = 0x170, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT12_INP0_MUX = { offset = 0x180, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT12_INP1_MUX = { offset = 0x184, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT12_INP2_MUX = { offset = 0x188, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT12_INP3_MUX = { offset = 0x18C, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT12_INP4_MUX = { offset = 0x190, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT13_INP0_MUX = { offset = 0x1A0, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT13_INP1_MUX = { offset = 0x1A4, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT13_INP2_MUX = { offset = 0x1A8, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT13_INP3_MUX = { offset = 0x1AC, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT13_INP4_MUX = { offset = 0x1B0, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT14_INP0_MUX = { offset = 0x1C0, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT14_INP1_MUX = { offset = 0x1C4, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT14_INP2_MUX = { offset = 0x1C8, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT14_INP3_MUX = { offset = 0x1CC, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT14_INP4_MUX = { offset = 0x1D0, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT15_INP0_MUX = { offset = 0x1E0, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT15_INP1_MUX = { offset = 0x1E4, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT15_INP2_MUX = { offset = 0x1E8, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT15_INP3_MUX = { offset = 0x1EC, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT15_INP4_MUX = { offset = 0x1F0, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT16_INP0_MUX = { offset = 0x200, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT16_INP1_MUX = { offset = 0x204, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT16_INP2_MUX = { offset = 0x208, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT16_INP3_MUX = { offset = 0x20C, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT16_INP4_MUX = { offset = 0x210, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT17_INP0_MUX = { offset = 0x220, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT17_INP1_MUX = { offset = 0x224, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT17_INP2_MUX = { offset = 0x228, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT17_INP3_MUX = { offset = 0x22C, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT17_INP4_MUX = { offset = 0x230, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT18_INP0_MUX = { offset = 0x240, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT18_INP1_MUX = { offset = 0x244, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT18_INP2_MUX = { offset = 0x248, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT18_INP3_MUX = { offset = 0x24C, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT18_INP4_MUX = { offset = 0x250, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT19_INP0_MUX = { offset = 0x260, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT19_INP1_MUX = { offset = 0x264, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT19_INP2_MUX = { offset = 0x268, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT19_INP3_MUX = { offset = 0x26C, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT19_INP4_MUX = { offset = 0x270, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT20_INP0_MUX = { offset = 0x280, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT20_INP1_MUX = { offset = 0x284, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT20_INP2_MUX = { offset = 0x288, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT20_INP3_MUX = { offset = 0x28C, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT20_INP4_MUX = { offset = 0x290, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT21_INP0_MUX = { offset = 0x2A0, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT21_INP1_MUX = { offset = 0x2A4, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT21_INP2_MUX = { offset = 0x2A8, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT21_INP3_MUX = { offset = 0x2AC, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT21_INP4_MUX = { offset = 0x2B0, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT22_INP0_MUX = { offset = 0x2C0, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT22_INP1_MUX = { offset = 0x2C4, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT22_INP2_MUX = { offset = 0x2C8, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT22_INP3_MUX = { offset = 0x2CC, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT22_INP4_MUX = { offset = 0x2D0, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT23_INP0_MUX = { offset = 0x2E0, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT23_INP1_MUX = { offset = 0x2E4, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT23_INP2_MUX = { offset = 0x2E8, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT23_INP3_MUX = { offset = 0x2EC, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT23_INP4_MUX = { offset = 0x2F0, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT24_INP0_MUX = { offset = 0x300, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT24_INP1_MUX = { offset = 0x304, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT24_INP2_MUX = { offset = 0x308, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT24_INP3_MUX = { offset = 0x30C, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT24_INP4_MUX = { offset = 0x310, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT25_INP0_MUX = { offset = 0x320, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT25_INP1_MUX = { offset = 0x324, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT25_INP2_MUX = { offset = 0x328, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT25_INP3_MUX = { offset = 0x32C, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT25_INP4_MUX = { offset = 0x330, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX11_1111", checked = true }
+LUT0_TRUTH = { offset = 0x800, reset = 0x0000_0000, checked = true }
+LUT1_TRUTH = { offset = 0x804, reset = 0x0000_0000, checked = true }
+LUT2_TRUTH = { offset = 0x808, reset = 0x0000_0000, checked = true }
+LUT3_TRUTH = { offset = 0x80C, reset = 0x0000_0000, checked = true }
+LUT4_TRUTH = { offset = 0x810, reset = 0x0000_0000, checked = true }
+LUT5_TRUTH = { offset = 0x814, reset = 0x0000_0000, checked = true }
+LUT6_TRUTH = { offset = 0x818, reset = 0x0000_0000, checked = true }
+LUT7_TRUTH = { offset = 0x81C, reset = 0x0000_0000, checked = true }
+LUT8_TRUTH = { offset = 0x820, reset = 0x0000_0000, checked = true }
+LUT9_TRUTH = { offset = 0x824, reset = 0x0000_0000, checked = true }
+LUT10_TRUTH = { offset = 0x828, reset = 0x0000_0000, checked = true }
+LUT11_TRUTH = { offset = 0x82C, reset = 0x0000_0000, checked = true }
+LUT12_TRUTH = { offset = 0x830, reset = 0x0000_0000, checked = true }
+LUT13_TRUTH = { offset = 0x834, reset = 0x0000_0000, checked = true }
+LUT14_TRUTH = { offset = 0x838, reset = 0x0000_0000, checked = true }
+LUT15_TRUTH = { offset = 0x83C, reset = 0x0000_0000, checked = true }
+LUT16_TRUTH = { offset = 0x840, reset = 0x0000_0000, checked = true }
+LUT17_TRUTH = { offset = 0x844, reset = 0x0000_0000, checked = true }
+LUT18_TRUTH = { offset = 0x848, reset = 0x0000_0000, checked = true }
+LUT19_TRUTH = { offset = 0x84C, reset = 0x0000_0000, checked = true }
+LUT20_TRUTH = { offset = 0x850, reset = 0x0000_0000, checked = true }
+LUT21_TRUTH = { offset = 0x854, reset = 0x0000_0000, checked = true }
+LUT22_TRUTH = { offset = 0x858, reset = 0x0000_0000, checked = true }
+LUT23_TRUTH = { offset = 0x85C, reset = 0x0000_0000, checked = true }
+LUT24_TRUTH = { offset = 0x860, reset = 0x0000_0000, checked = true }
+LUT25_TRUTH = { offset = 0x864, reset = 0x0000_0000, checked = true }
 OUTPUTS = { offset = 0x900, reset = 0x0000_0000, checked = true }
 WAKEINT_CTRL = { offset = 0x904, reset = 0x0000_0000, checked = true }
 OUTPUT0_MUX = { offset = 0xC00, reset = 0x0000_001F, checked = true }

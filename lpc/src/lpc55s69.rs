@@ -49,11 +49,11 @@
 //! fault (UM11126 section 5.3).
 //!
 //! The pins of the ports are configured by IOCON and used by the GPIO, the
-//! Flexcomm interfaces, the CTIMERs and UTICK, the only functions with a model
-//! yet. Of what a Flexcomm interface can be, that is the USART in asynchronous
-//! mode, the SPI and the I2C. PINT, with the pins that INPUTMUX selects, and
-//! the GINTs have their interrupts. A board can wire them and the pads of the
-//! crystals, as nothing drives or reads the others.
+//! Flexcomm interfaces, the CTIMERs, UTICK, the comparator and the PLU, the
+//! only functions with a model yet. Of what a Flexcomm interface can be, that
+//! is the USART in asynchronous mode, the SPI and the I2C. PINT, with the pins
+//! that INPUTMUX selects, and the GINTs have their interrupts. A board can wire
+//! them and the pads of the crystals, as nothing drives or reads the others.
 //!
 //! Of the timers, the CTIMERs, the MRT, UTICK, the RTC, the OS event timer and
 //! the watchdog have a model.
@@ -63,6 +63,8 @@
 //! comparator.
 //!
 //! The comparator compares pins with each other and with its voltage ladder.
+//!
+//! The PLU has the logic that its LUTs and flip-flops are programmed with.
 //!
 //! The CRC engine calculates the sums of its three polynomials.
 //!
@@ -113,6 +115,7 @@ use crate::ostimer::{self, Ostimer};
 use crate::pads::{self, INTERFACES, Lines, Pads};
 use crate::pfr::Pfr;
 use crate::pint::{self, Pint};
+use crate::plu::{self, Plu};
 use crate::pmc::{self, Pmc};
 use crate::rtc::{self, Rtc};
 use crate::signals::Signals;
@@ -498,9 +501,8 @@ impl Config {
         for group in groups(&chip.peripherals)? {
             match &group.name()[..] {
                 "SYSCON" => {
-                    for registers in [syscon::REGISTERS, clocks::SYSCON_REGISTERS] {
-                        bus::check(chip, "SYSCON", registers)?;
-                    }
+                    let registers = [syscon::REGISTERS, clocks::SYSCON_REGISTERS];
+                    bus::check_all(chip, "SYSCON", &registers)?;
                     let syscon = Syscon::new(chip, silicon)?;
                     self.group_add(builder, &group, syscon)
                 }
@@ -532,9 +534,8 @@ impl Config {
                     self.group_add(builder, &group, Gpio)
                 }
                 "INPUTMUX" => {
-                    for registers in inputmux::DMA_REGISTERS.iter().chain([&inputmux::REGISTERS]) {
-                        bus::check(chip, "INPUTMUX", registers)?;
-                    }
+                    bus::check(chip, "INPUTMUX", inputmux::REGISTERS)?;
+                    bus::check_all(chip, "INPUTMUX", &inputmux::DMA_REGISTERS)?;
                     self.group_add(builder, &group, Inputmux(wiring.signals.dmas))
                 }
                 "PINT" => {
@@ -545,11 +546,10 @@ impl Config {
                 }
                 "DMA0" => self.dma_add(builder, &group, 0, wiring.signals),
                 "DMA1" => self.dma_add(builder, &group, 1, wiring.signals),
-                "CRC_ENGINE" => {
-                    bus::check(chip, "CRC_ENGINE", crc::REGISTERS)?;
-                    let names = Names::new(group.first, group.registers());
-                    let bus = Bus::new(Crc::new(), names, group.gate()?);
-                    self.peripheral_add(builder, &group, Async::new(bus, crc::run))
+                "CRC_ENGINE" => self.crc_add(builder, &group),
+                "PLU" => {
+                    bus::check_all(chip, "PLU", &plu::REGISTERS)?;
+                    self.group_add(builder, &group, Plu::new(group.interrupt()?, &wiring.lines))
                 }
                 name @ ("GINT0" | "GINT1") => {
                     bus::check(chip, name, gint::REGISTERS)?;
@@ -573,6 +573,18 @@ impl Config {
         }
         let ids: Vec<_> = functions.into_iter().map(|(_, id)| id).collect();
         ids.try_into().map_err(|_| "it has too few peripherals with a function clock".into())
+    }
+
+    /// Put the CRC engine, which `group` is, on the bus.
+    fn crc_add(
+        &self,
+        builder: &mut Builder<v8m::Config>,
+        group: &Group,
+    ) -> Result<PeripheralId, String> {
+        bus::check(self.device, "CRC_ENGINE", crc::REGISTERS)?;
+        let names = Names::new(group.first, group.registers());
+        let bus = Bus::new(Crc::new(), names, group.gate()?);
+        self.peripheral_add(builder, group, Async::new(bus, crc::run))
     }
 
     /// Put the DMA `number` on the bus, as the registers of `group`, with

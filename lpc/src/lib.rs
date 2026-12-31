@@ -29,6 +29,7 @@ mod pads;
 mod pfr;
 mod pint;
 mod pll;
+mod plu;
 mod pmc;
 mod rtc;
 mod signals;

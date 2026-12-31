@@ -19,7 +19,7 @@ chip=$devices/LPC55S69
 drivers=$sdk/drivers
 build=../../../target/tmp/mcux-build
 cmsis=$build/cmsis
-mkdir -p "$cmsis" "$build/objects/meter"
+mkdir -p "$cmsis" "$build/objects/logic" "$build/objects/meter"
 
 # The core's headers, of CMSIS 5.9.0.
 cmsis_commit=2b7495b8535bdcb306dac29b9ded4cfb679d7e5c
@@ -43,11 +43,11 @@ cc="arm-none-eabi-gcc -mcpu=cortex-m33 -mthumb -mfloat-abi=hard -mfpu=fpv5-sp-d1
     -ffunction-sections -fdata-sections -DCPU_LPC55S69JBD100_cm33_core0 -DNDEBUG
     -DMCUXPRESSO_SDK -D__STARTUP_CLEAR_BSS -D__START=main -I.
     -isystem $chip -isystem $chip/drivers -isystem $devices/periph -isystem $cmsis
-    -isystem $drivers/anactrl -isystem $drivers/common -isystem $drivers/ctimer -isystem $drivers/flexcomm
+    -isystem $drivers/anactrl -isystem $drivers/cmp_1 -isystem $drivers/common -isystem $drivers/ctimer -isystem $drivers/flexcomm
     -isystem $drivers/flexcomm/i2c -isystem $drivers/flexcomm/spi
     -isystem $drivers/flexcomm/usart -isystem $drivers/gint -isystem $drivers/inputmux
-    -isystem $drivers/lpadc -isystem $drivers/lpc_dma -isystem $drivers/lpc_gpio -isystem $drivers/lpc_iocon -isystem $drivers/mrt
-    -isystem $drivers/lpc_rtc -isystem $drivers/ostimer -isystem $drivers/pint
+    -isystem $drivers/lpadc -isystem $drivers/lpc_crc -isystem $drivers/lpc_dma -isystem $drivers/lpc_gpio -isystem $drivers/lpc_iocon -isystem $drivers/mrt
+    -isystem $drivers/lpc_rtc -isystem $drivers/ostimer -isystem $drivers/pint -isystem $drivers/plu
     -isystem $drivers/utick -isystem $drivers/wwdt"
 
 # The SDK is not free of warnings.
@@ -55,7 +55,7 @@ compile() {
     $cc -w -c -o "$1/$(basename "${2%.*}").o" "$2"
 }
 
-rm -f "$build"/objects/*.o "$build"/objects/meter/*.o
+rm -f "$build"/objects/*.o "$build"/objects/*/*.o
 for source in "$chip"/gcc/startup_LPC55S69_cm33_core0.S \
     "$chip"/system_LPC55S69_cm33_core0.c "$chip"/drivers/fsl_clock.c \
     "$chip"/drivers/fsl_power.c "$chip"/drivers/fsl_reset.c \
@@ -76,10 +76,13 @@ done
 for source in "$drivers"/lpadc/fsl_lpadc.c "$drivers"/lpc_dma/fsl_dma.c; do
     compile "$build/objects/meter" "$source"
 done
+for source in "$drivers"/cmp_1/fsl_cmp.c "$drivers"/lpc_crc/fsl_crc.c "$drivers"/plu/fsl_plu.c; do
+    compile "$build/objects/logic" "$source"
+done
 
-for program in blink eeprom flash hello meter timers watch; do
+for program in blink eeprom flash hello logic meter timers watch; do
     extra=
-    [ "$program" != meter ] || extra=$(echo "$build"/objects/meter/*.o)
+    [ ! -d "$build/objects/$program" ] || extra=$(echo "$build/objects/$program"/*.o)
     $cc -Wall -Wextra -nostartfiles -nostdlib -s \
         -T "$chip/gcc/LPC55S69_cm33_core0_flash.ld" \
         -Wl,--gc-sections,--nmagic,--no-warn-rwx-segments \

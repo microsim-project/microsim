@@ -225,8 +225,6 @@ impl Comparator {
     ) -> Comparator {
         let resting = (rails.gnd, rails.gnd, Voltage::from_volts(1));
         let (net, against, at) = resting;
-        let line = lines.line(LineId::COMPARATOR).out.1;
-        sim.drive(line, Drive::Low);
         Comparator {
             irq,
             rails,
@@ -236,7 +234,7 @@ impl Comparator {
             }),
             aimed: [resting; 3],
             aimed_at: Time::ZERO,
-            line,
+            line: lines.line(LineId::COMPARATOR).out.1,
             trigger: signals.trigger(Trigger::Comparator),
             state: State::default(),
         }

@@ -99,9 +99,9 @@ The [LPC55S69][lpc55s69], with the first of its Cortex-M33 cores, the flash, the
 RAM, the clocks and peripheral resets of SYSCON, the oscillators and PLLs, which
 the PMC powers up, the pins with IOCON and the GPIO, their interrupts in PINT
 and the GINTs, the Flexcomm interfaces as USARTs, SPIs and I2Cs, the DMAs, the
-ADC, the comparator, the CRC engine, the CTIMERs, the MRT, the micro-tick timer,
-the RTC, the OS event timer, the watchdog, and the access time of the flash
-controller. No other peripheral has a model yet.
+ADC, the comparator, the PLU, the CRC engine, the CTIMERs, the MRT, the
+micro-tick timer, the RTC, the OS event timer, the watchdog, and the access time
+of the flash controller. No other peripheral has a model yet.
 
 ### WCH CH32V, in `microsim-ch32`
 

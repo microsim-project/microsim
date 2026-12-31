@@ -5,11 +5,11 @@
 //! its function, the pin is driven as DIR and the output bit of its port say.
 //! The pins are in the chip's shared state.
 //!
-//! With a line of a Flexcomm interface or of a timer as its function, the pin
-//! follows two nets inside the chip, a [`Line`]: the peripheral drives the one
-//! that the pin does what, and reads the pin from the other. IOCON passes the
-//! levels on. "Match Output functionality can be selected on a number of pins
-//! in parallel" (table 537).
+//! With a line of a Flexcomm interface, a timer or the PLU as its function, the
+//! pin follows two nets inside the chip, a [`Line`]: the peripheral drives the
+//! one that the pin does what, and reads the pin from the other. IOCON passes
+//! the levels on. "Match Output functionality can be selected on a number of
+//! pins in parallel" (table 537).
 //!
 //! The digital input is off after reset but on four pins, and then reads as 0
 //! whatever the pin carries. Reading a pin so by its own register is a finding.
@@ -132,7 +132,12 @@ pub(crate) const CAPTURES: usize = 17;
 /// The inputs UTICK_CAP0 to UTICK_CAP3.
 const TICK_CAPTURES: usize = 4;
 
-/// A line of a Flexcomm interface or a timer, by its number among all of them.
+/// The primary inputs and outputs of the PLU.
+pub(crate) const PLU_INPUTS: usize = 6;
+pub(crate) const PLU_OUTPUTS: usize = 8;
+
+/// A line of a Flexcomm interface, a timer or the PLU, by its number among all
+/// of them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct LineId(u8);
 
@@ -140,11 +145,16 @@ const FIRST_MATCH: usize = INTERFACES * LINES.len();
 const FIRST_CAPTURE: usize = FIRST_MATCH + TIMERS * MATCHES;
 const FIRST_TICK_CAPTURE: usize = FIRST_CAPTURE + CAPTURES;
 const COMPARATOR: usize = FIRST_TICK_CAPTURE + TICK_CAPTURES;
-const LINE_COUNT: usize = COMPARATOR + 1;
+const FIRST_PLU_OUTPUT: usize = COMPARATOR + 1;
+const FIRST_PLU_INPUT: usize = FIRST_PLU_OUTPUT + PLU_OUTPUTS;
+const PLU_CLKIN: usize = FIRST_PLU_INPUT + PLU_INPUTS;
+const LINE_COUNT: usize = PLU_CLKIN + 1;
 
 impl LineId {
     /// CMP0_OUT, the output of the comparator.
     pub const COMPARATOR: LineId = LineId(COMPARATOR as u8);
+    /// The clock of the PLU's flip-flops.
+    pub const PLU_CLKIN: LineId = LineId(PLU_CLKIN as u8);
 
     /// The line `line` of [`LINES`] of the interface `interface`.
     pub fn flexcomm(interface: usize, line: usize) -> LineId {
@@ -166,6 +176,16 @@ impl LineId {
         LineId((FIRST_TICK_CAPTURE + input) as u8)
     }
 
+    /// PLU_OUT`output`.
+    pub fn plu_output(output: usize) -> LineId {
+        LineId((FIRST_PLU_OUTPUT + output) as u8)
+    }
+
+    /// PLU_IN`input`.
+    pub fn plu_input(input: usize) -> LineId {
+        LineId((FIRST_PLU_INPUT + input) as u8)
+    }
+
     fn name(self) -> String {
         let number = usize::from(self.0);
         match number {
@@ -178,13 +198,19 @@ impl LineId {
             }
             FIRST_CAPTURE..FIRST_TICK_CAPTURE => format!("CT_INP{}", number - FIRST_CAPTURE),
             COMPARATOR => "CMP0_OUT".into(),
+            FIRST_PLU_OUTPUT..FIRST_PLU_INPUT => format!("PLU_OUT{}", number - FIRST_PLU_OUTPUT),
+            FIRST_PLU_INPUT..PLU_CLKIN => format!("PLU_IN{}", number - FIRST_PLU_INPUT),
+            PLU_CLKIN => "PLU_CLKIN".into(),
             _ => format!("UTICK_CAP{}", number - FIRST_TICK_CAPTURE),
         }
     }
 
     /// Whether it is only driven, and so can be on many pins.
     fn is_output(self) -> bool {
-        self == LineId::COMPARATOR || (FIRST_MATCH..FIRST_CAPTURE).contains(&usize::from(self.0))
+        matches!(
+            usize::from(self.0),
+            FIRST_MATCH..FIRST_CAPTURE | COMPARATOR | FIRST_PLU_OUTPUT..FIRST_PLU_INPUT
+        )
     }
 
     /// The one that a chip's description has as `signal` of `peripheral`.
@@ -205,6 +231,12 @@ impl LineId {
         }
         if (peripheral, signal) == ("PMC", "CMP0_OUT") {
             return Some(LineId::COMPARATOR);
+        }
+        if peripheral == "PLU" {
+            let output = number(signal, "OUT", PLU_OUTPUTS).map(LineId::plu_output);
+            let input = || number(signal, "IN", PLU_INPUTS).map(LineId::plu_input);
+            let clock = || (signal == "CLKIN").then_some(LineId::PLU_CLKIN);
+            return output.or_else(input).or_else(clock);
         }
         let input = number(signal, "CT_INP", CAPTURES).filter(|_| peripheral == "INPUTMUX");
         input.map(LineId::capture)
@@ -235,14 +267,19 @@ impl Line {
 pub(crate) struct Lines([Line; LINE_COUNT]);
 
 impl Lines {
-    /// New nets for the lines, with nothing on them.
+    /// New nets for the lines. The outputs are low, and nothing is on the
+    /// others.
     pub fn new(sim: &mut sim::Builder) -> Lines {
         Lines(std::array::from_fn(|number| {
             let mut net = |way| {
                 let net = sim.net_add(format!("{}_{way}", LineId(number as u8).name()));
                 (net, sim.driver_add(net, Electrical::PLACEHOLDER))
             };
-            Line { out: net("OUT"), input: net("IN") }
+            let line = Line { out: net("OUT"), input: net("IN") };
+            if LineId(number as u8).is_output() {
+                sim.drive(line.out.1, Drive::Low);
+            }
+            line
         }))
     }
 
@@ -457,6 +494,11 @@ impl Pads {
 
     pub fn line(&self, id: LineId) -> Line {
         self.lines.line(id)
+    }
+
+    /// Whether a pin has the line `id`.
+    pub fn has_pin(&self, id: LineId) -> bool {
+        self.on_lines.iter().any(|&pin| self.pins[pin].line == Some(id))
     }
 
     /// The nets that a pin with a line, and the line, follow.

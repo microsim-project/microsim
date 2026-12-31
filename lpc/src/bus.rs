@@ -91,6 +91,11 @@ pub(crate) fn check(chip: &Chip, name: &str, registers: &[Modelled]) -> Result<(
     Ok(())
 }
 
+/// The same for the registers of several `tables`.
+pub(crate) fn check_all(chip: &Chip, name: &str, tables: &[&[Modelled]]) -> Result<(), String> {
+    tables.iter().try_for_each(|registers| check(chip, name, registers))
+}
+
 /// Why a block of registers refuses an access.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Refused {

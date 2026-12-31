@@ -79,7 +79,7 @@ impl Bench {
             "
                 .word 0x20010000, main
                 .fill 14, 4, 0
-                .rept 48
+                .rept 60
                 .word handler
                 .endr
                 .thumb_func

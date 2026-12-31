@@ -201,6 +201,37 @@ fn firmware_with_the_sdk_measures_voltages() {
     assert_eq!(b.findings(), []);
 }
 
+/// `firmware/logic.c`: the drivers of the PLU, the comparator and the CRC
+/// engine set them up, and two of them call the program back.
+#[test]
+fn firmware_with_the_sdk_uses_the_plu_the_comparator_and_the_crc_engine() {
+    let mut b = Bench::running(include_bytes!("firmware/logic.elf"));
+    let inputs = ["PIO1_31", "PIO1_30", "PIO0_17"].map(|pad| b.driver_add(pad));
+    for input in inputs {
+        b.drive(input, Drive::Low);
+    }
+    let analog = b.driver_add("PIO0_0");
+    b.drive(analog, Drive::Voltage(Voltage::from_mv(1000)));
+    b.wait(Time::from_ms(2)).unwrap();
+    // The check value of CRC-32.
+    assert_eq!(text(&b, Time::ZERO), "CBF43926\n");
+    for mv in [2000, 1700, 3000, 1000] {
+        b.drive(analog, Drive::Voltage(Voltage::from_mv(mv)));
+        b.wait(Time::from_us(20)).unwrap();
+        assert_eq!(b.level("PIO1_6") == Level::High, mv > 1850, "{mv} mV");
+    }
+    assert_eq!(b.level("PIO1_4"), Level::Low);
+    for bits in 0..8_u32 {
+        for (n, &input) in inputs.iter().enumerate() {
+            b.drive(input, if bits >> n & 1 != 0 { Drive::High } else { Drive::Low });
+        }
+        b.wait(Time::from_us(20)).unwrap();
+        assert_eq!(b.level("PIO0_27") == Level::High, bits.count_ones() % 2 == 1, "{bits:#b}");
+    }
+    assert_eq!(b.level("PIO1_4"), Level::High);
+    assert_eq!(b.findings(), []);
+}
+
 /// The times of the edges on `pad`, and that between two of them in the middle
 /// of the run, in nanoseconds.
 fn edges(b: &Bench, pad: &str) -> (usize, u64) {

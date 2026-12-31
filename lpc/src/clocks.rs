@@ -129,6 +129,7 @@ const FLASH_HZ: [u64; 12] = {
 /// The bits of CLOCK_CTRL (table 140). Bit 0 is reserved, but can be written.
 const CLOCK_CTRL_BITS: u32 = 0x3FF;
 const FRO1MHZ_CLK_ENA: u32 = 1 << 6;
+const PLU_DEGLITCH_CLK_ENA: u32 = 1 << 9;
 const CLKIN_ENA: u32 = 1 << 5;
 const FRO1MHZ_UTICK_ENA: u32 = 1 << 2;
 
@@ -486,6 +487,11 @@ impl Tree {
                         reserved bit of XO32M_CTRL");
         }
         Ok(Tree { xo32m_ctrl: value, ..self })
+    }
+
+    /// Whether the filter of the PLU has its clocks (table 140).
+    pub fn has_filter_clock(&self) -> bool {
+        self.clock_ctrl & PLU_DEGLITCH_CLK_ENA != 0
     }
 
     /// Whether the FRO gives either of its clocks.

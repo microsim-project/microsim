@@ -54,6 +54,9 @@ What changes for users of `microsim-lpc`.
 - LPC55S69: the comparator, with its voltage ladder, hysteresis, delays and
   interrupt. The CTIMERs can capture its output. Its filter is a fault. On
   revision 0A it has no hysteresis, as erratum CMP.1 describes.
+- LPC55S69: the PLU, the programmable logic, with its LUTs, flip-flops and
+  interrupt with the filter and the latch. Using an output that depends on an
+  input without a clear level is a finding.
 - LPC55S69: the CRC engine, with its three polynomials and the time that a
   calculation takes.
 - LPC55S69: the MRT, but for its one-shot stall mode.
