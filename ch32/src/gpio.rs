@@ -5,10 +5,15 @@
 //! or open-drain, of GPIOx_OUTDR or of a peripheral. An output has no pull
 //! (section 7.2.7). The three speeds of an output act alike.
 //!
-//! No peripheral drives a pin yet, so a pin with a "multiplexed function" is at
-//! an unknown level.
-// TODO: connect the peripherals, by AFIO_PCFR1's remap fields, once they have
-// models.
+//! A peripheral's signal is on the pin that AFIO_PCFR1 selects (sections 7.2.11
+//! and 7.3.2.1). An output of it drives the pin with a "multiplexed function",
+//! push-pull or open-drain. The manual does not say what the pin does if no
+//! peripheral drives it, or more than one, so it is at an unknown level then,
+//! or released if it is open-drain and nothing drives it. An input follows the
+//! pin in every mode but analog, as the "input driver" is on in all of figures
+//! 7-2 to 7-4. In analog mode what it sees is unknown.
+// TODO: measure on hardware what a pin does without a peripheral that drives it,
+// and with two of them.
 //!
 //! AFIO may give a pad to the debug interface or to the HSE, and the option
 //! bytes may make PD7 the reset pin. The port does not drive such a pad, and
@@ -22,15 +27,15 @@
 //! Every port has eight pins here. Those without a pad are on nets inside the
 //! chip.
 
-use microsim_core::peripheral::task::{Async, Cx, Registers};
+use microsim_core::peripheral::task::{Async, Cx, Registers, Wait};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim::first;
-use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Nets, Wave};
 use microsim_core::{Finding, PeripheralFault};
 use microsim_stm32::gate::Gate;
 use microsim_stm32::{
-    Context, Description, ModelledRegister, Names, PeripheralDescription, Pin, PortInputs, Shared,
-    Taken,
+    Context, Description, Direction, ModelledRegister, Names, PeripheralDescription, Pin,
+    PortInputs, Route, Shared, Taken, input_signal,
 };
 
 use crate::afio;
@@ -70,7 +75,8 @@ enum Mode {
     PushPull,
     OpenDrain,
     /// An output of a peripheral, push-pull or open-drain.
-    Multiplexed,
+    MultiplexedPushPull,
+    MultiplexedOpenDrain,
 }
 
 /// The mode of pin `pin`.
@@ -83,7 +89,8 @@ fn mode(cfglr: u32, pin: usize) -> Mode {
         (0, _) => Mode::Reserved,
         (_, 0b00) => Mode::PushPull,
         (_, 0b01) => Mode::OpenDrain,
-        _ => Mode::Multiplexed,
+        (_, 0b10) => Mode::MultiplexedPushPull,
+        _ => Mode::MultiplexedOpenDrain,
     }
 }
 
@@ -110,15 +117,45 @@ struct Regs {
     outdr: u32,
 }
 
+/// A peripheral's signal that one of the port's pins can carry.
+#[derive(Clone)]
+struct PinRoute {
+    pin: usize,
+    /// The nets of the peripheral's field of AFIO_PCFR1, the low bit first, and
+    /// the value that selects this pin.
+    field: Vec<NetId>,
+    value: u32,
+    /// The signal that drives the pin, for an output.
+    output: Option<NetId>,
+    /// For an input, the port's driver on the signal that follows the pin.
+    input: Option<DriverId>,
+    /// What that driver was last asked to do.
+    driven: Drive,
+}
+
+impl PinRoute {
+    /// Whether AFIO_PCFR1 has the signal on this pin.
+    fn is_mapped(&self, nets: &Nets) -> bool {
+        let bits = self.field.iter().enumerate();
+        self.value
+            == bits.fold(0, |value, (bit, &net)| {
+                value | u32::from(nets.level(net) == Level::High) << bit
+            })
+    }
+}
+
 /// A port's side of its pins.
 #[derive(Clone)]
 struct Pads {
+    /// The pins' nets and inputs.
+    pins: [Pin; PINS],
     drivers: [DriverId; PINS],
     /// What each driver was last asked to do.
     driven: [Drive; PINS],
     /// The nets that are high while something else has some of the pads, and
     /// those pads, one bit each.
     taken: Vec<(NetId, u16)>,
+    routes: Vec<PinRoute>,
 }
 
 /// Add a port, with a net per pin named like `PA1`.
@@ -135,6 +172,7 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         cx.builder.pad(name, net);
         cx.input(net, thresholds)
     });
+    let routes = pin_routes(&chip.routes, letter, cx);
     let drivers = std::array::from_fn(|pin| {
         cx.sim.driver_add(pins[pin].net, cx.pad_drivers.of(&format!("P{letter}{pin}")))
     });
@@ -172,46 +210,156 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         cfglr: CFGLR_RESET,
         outdr: 0,
     };
-    let pads = Pads { drivers, driven: [Drive::HighZ; PINS], taken };
+    let own = std::array::from_fn(|pin| pins[pin]);
+    let pads = Pads { pins: own, drivers, driven: [Drive::HighZ; PINS], taken, routes };
     let last = description.base + description.size - 1;
     // The paths through the port have no clock.
     let port = Async::new(regs, move |cx| behaviour(cx, pads.clone())).between_edges();
     cx.builder.peripheral(&description.name, description.base, last, port);
 }
 
-/// Drive the pins as the registers say, again after each write and whenever
-/// something takes a pad or lets go of it.
+/// The routes of the port with letter `letter`, with their signals' nets and
+/// the port's drivers on the input signals.
+fn pin_routes(routes: &[Route], letter: char, cx: &mut Context) -> Vec<PinRoute> {
+    let mut found = Vec::new();
+    for route in routes {
+        let Some(pin) = route.pin.strip_prefix(&format!("P{letter}")) else { continue };
+        let peripheral = route.signal.split('_').next().expect("a signal names its peripheral");
+        let bits = afio::REMAPS.iter().find(|(name, _)| *name == peripheral);
+        let (_, bits) = bits.expect("AFIO_PCFR1 maps each peripheral with a route");
+        let both = route.direction == Direction::Both;
+        let input = match route.direction {
+            Direction::In => Some(route.signal.clone()),
+            _ => both.then(|| input_signal(&route.signal)),
+        };
+        let input = input.map(|signal| cx.signal(&signal));
+        found.push(PinRoute {
+            pin: pin.parse().expect("a pad is named by its port and number"),
+            field: bits.iter().map(|&bit| cx.signal(&afio::remap_signal(bit))).collect(),
+            value: route.af.into(),
+            output: (both || route.direction == Direction::Out).then(|| cx.signal(&route.signal)),
+            input: input.map(|net| cx.sim.driver_add(net, Electrical::PLACEHOLDER)),
+            driven: Drive::HighZ,
+        });
+    }
+    found
+}
+
+/// Drive the pins and the peripherals' inputs as the registers say, again after
+/// each write and whenever something else changes that they follow.
 async fn behaviour(cx: Cx<Regs>, mut pads: Pads) {
+    // These always matter: a write, and what AFIO says.
+    let mut waits = vec![cx.written()];
+    waits.extend(pads.taken.iter().map(|&(net, _)| cx.changed(net)));
+    let mut fields: Vec<_> = pads.routes.iter().flat_map(|route| route.field.clone()).collect();
+    fields.sort_unstable();
+    fields.dedup();
+    waits.extend(fields.into_iter().map(|net| cx.changed(net)));
+    let always = waits.len();
+    // The signals and pins that are followed seldom change, so their waits are
+    // kept until they do.
+    let mut followed = None;
     loop {
         let (cfglr, outdr) = cx.regs(|regs| (regs.cfglr, regs.outdr));
-        let taken = pads.taken.iter().filter(|&&(net, _)| cx.level(net) == Level::High);
-        let taken = taken.fold(0, |all, (_, bits)| all | bits);
-        for (pin, driven) in pads.driven.iter_mut().enumerate() {
-            let drive = match taken >> pin & 1 {
-                0 => drive_of(cfglr, outdr, pin),
-                _ => Drive::HighZ,
-            };
-            if drive != *driven {
-                *driven = drive;
-                cx.pass_on(pads.drivers[pin], drive);
+        let mapped = cx.nets(|nets, _| {
+            let mapped: Vec<_> = pads.routes.iter().map(|route| route.is_mapped(nets)).collect();
+            pads.drive(cfglr, outdr, &mapped, nets, &cx);
+            mapped
+        });
+        let now = Some((cfglr, mapped));
+        if now != followed {
+            waits.truncate(always);
+            let (_, mapped) = now.as_ref().expect("it was just set");
+            for (route, _) in pads.routes.iter().zip(mapped).filter(|&(_, &mapped)| mapped) {
+                // An output's clock is passed on whole.
+                waits.extend(route.output.map(|net| cx.wave_changed(net)));
+                waits.extend(route.input.map(|_| cx.changed(pads.pins[route.pin].net)));
             }
+            followed = now;
         }
-        let changes = pads.taken.iter().map(|&(net, _)| cx.changed(net));
-        first(changes.chain([cx.written()]).collect::<Vec<_>>()).await;
+        waits.iter_mut().for_each(Wait::renew);
+        first(&mut waits).await;
     }
 }
 
-/// What the port drives pin `pin` with.
-fn drive_of(cfglr: u32, outdr: u32, pin: usize) -> Drive {
-    let high = outdr >> pin & 1 != 0;
-    match (mode(cfglr, pin), high) {
-        // Section 7.3.1.3: "1: Pull-up input; 0: Pull-down input."
-        (Mode::Pulled, true) => Drive::PullUp,
-        (Mode::Pulled, false) => Drive::PullDown,
-        (Mode::PushPull, true) => Drive::High,
-        (Mode::PushPull | Mode::OpenDrain, false) => Drive::Low,
-        (Mode::Multiplexed, _) => Drive::Unknown,
-        (Mode::Analog | Mode::Floating | Mode::Reserved | Mode::OpenDrain, _) => Drive::HighZ,
+impl Pads {
+    /// Drive every pin and every peripheral's input for which that has changed.
+    /// `mapped` says which routes AFIO_PCFR1 selects.
+    fn drive(&mut self, cfglr: u32, outdr: u32, mapped: &[bool], nets: &Nets, cx: &Cx<Regs>) {
+        let taken = self.taken.iter().filter(|&&(net, _)| nets.level(net) == Level::High);
+        let taken = taken.fold(0, |all, (_, bits)| all | bits);
+        for pin in 0..PINS {
+            let drive = match taken >> pin & 1 {
+                0 => self.drive_of(cfglr, outdr, pin, mapped, nets),
+                _ => Drive::HighZ,
+            };
+            if let (Drive::Clock(_), Mode::MultiplexedOpenDrain) = (drive, mode(cfglr, pin)) {
+                cx.fault(PeripheralFault::Unmodelled {
+                    what: "a clock output on an open-drain GPIO pin",
+                });
+            }
+            if drive != self.driven[pin] {
+                self.driven[pin] = drive;
+                cx.pass_on(self.drivers[pin], drive);
+            }
+        }
+        for (route, &mapped) in self.routes.iter_mut().zip(mapped) {
+            let Some(driver) = route.input else { continue };
+            let is_off = mode(cfglr, route.pin) == Mode::Analog || taken >> route.pin & 1 != 0;
+            let drive = match nets.reading(self.pins[route.pin].input) {
+                _ if !mapped => Drive::HighZ,
+                _ if is_off => Drive::Unknown,
+                Level::High => Drive::High,
+                Level::Low => Drive::Low,
+                Level::Floating => Drive::HighZ,
+                Level::Unknown | Level::Conflict => Drive::Unknown,
+            };
+            if drive != route.driven {
+                route.driven = drive;
+                cx.pass_on(driver, drive);
+            }
+        }
+    }
+
+    /// What the port drives pin `pin` with.
+    fn drive_of(&self, cfglr: u32, outdr: u32, pin: usize, mapped: &[bool], nets: &Nets) -> Drive {
+        let high = outdr >> pin & 1 != 0;
+        match (mode(cfglr, pin), high) {
+            // Section 7.3.1.3: "1: Pull-up input; 0: Pull-down input."
+            (Mode::Pulled, true) => Drive::PullUp,
+            (Mode::Pulled, false) => Drive::PullDown,
+            (Mode::PushPull, true) => Drive::High,
+            (Mode::PushPull | Mode::OpenDrain, false) => Drive::Low,
+            (Mode::MultiplexedPushPull, _) => match self.signal_of(pin, mapped, nets) {
+                Some(Wave::Clock { clock, .. }) => Drive::Clock(clock),
+                Some(Wave::Steady(Level::High)) => Drive::High,
+                Some(Wave::Steady(Level::Low)) => Drive::Low,
+                _ => Drive::Unknown,
+            },
+            (Mode::MultiplexedOpenDrain, _) => match self.signal_of(pin, mapped, nets) {
+                Some(Wave::Clock { clock, .. }) => Drive::Clock(clock),
+                Some(Wave::Steady(Level::High | Level::Floating)) => Drive::HighZ,
+                Some(Wave::Steady(Level::Low)) => Drive::Low,
+                _ => Drive::Unknown,
+            },
+            (Mode::Analog | Mode::Floating | Mode::Reserved | Mode::OpenDrain, _) => Drive::HighZ,
+        }
+    }
+
+    /// What the peripherals make of pin `pin`: the signal of the one that
+    /// drives it, a floating one if those that could do not, and None if two
+    /// drive it or none can.
+    fn signal_of(&self, pin: usize, mapped: &[bool], nets: &Nets) -> Option<Wave> {
+        let routes = self.routes.iter().zip(mapped);
+        let outputs = routes.filter(|&(route, &mapped)| mapped && route.pin == pin);
+        let waves = outputs.filter_map(|(route, _)| Some(nets.wave(route.output?)));
+        let (idle, driving): (Vec<_>, Vec<_>) =
+            waves.partition(|wave| matches!(wave, Wave::Steady(Level::Floating)));
+        match driving[..] {
+            [] => idle.first().copied(),
+            [wave] => Some(wave),
+            _ => None,
+        }
     }
 }
 
@@ -290,7 +438,8 @@ impl Regs {
         let inputs = inputs.expect("the port is in the shared state");
         inputs.analog = in_mode(self.cfglr, &[Mode::Analog]);
         inputs.input_mode = in_mode(self.cfglr, &[Mode::Floating, Mode::Pulled]);
-        inputs.alternate = in_mode(self.cfglr, &[Mode::Multiplexed]);
+        inputs.alternate =
+            in_mode(self.cfglr, &[Mode::MultiplexedPushPull, Mode::MultiplexedOpenDrain]);
     }
 
     /// Change the output data register to `outdr`.

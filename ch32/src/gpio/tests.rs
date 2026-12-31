@@ -115,10 +115,10 @@ fn reading_a_floating_input_of_the_board_is_a_finding() {
     ));
 }
 
-/// RM section 7.3.1.1: CNF 10 and 11 give an output to a peripheral, none of
-/// which has a model.
+/// RM section 7.3.1.1: CNF 10 and 11 give an output to a peripheral. The manual
+/// does not say what the pin does if none drives it.
 #[test]
-fn a_multiplexed_output_is_at_an_unknown_level() {
+fn a_multiplexed_output_that_no_peripheral_drives_is_at_an_unknown_level() {
     let mut mcu = chip();
     pins_set_up(&mut mcu, GPIOC, &[0], MULTIPLEXED);
     assert_eq!(level(&mcu, "PC0"), Level::Unknown);

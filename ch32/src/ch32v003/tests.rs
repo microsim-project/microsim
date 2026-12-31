@@ -55,7 +55,6 @@ fn a_peripheral_without_a_model_is_refused_by_name() {
         (0x4001_2400, "ADC1"),
         (0x4001_2C00, "TIM1"),
         (0x4001_3000, "SPI1"),
-        (0x4001_3800, "USART1"),
         (0x4002_0000, "DMA1"),
         (0x4002_3800, "EXTEN"),
     ] {

@@ -14,7 +14,8 @@ COMMIT=cf6a465fa8b0eb3c37e3a329a8041ba57f3ee455
 SOURCE=$(cd ../../.. && pwd)/target/tmp/ch32fun-$COMMIT
 for file in LICENSE ch32fun/ch32fun.c ch32fun/ch32fun.h ch32fun/ch32fun.ld \
     ch32fun/ch32v003hw.h examples/blink/blink.c \
-    examples/exti_pin_change_isr/exti_pin_change_isr.c misc/libgcc.a; do
+    examples/exti_pin_change_isr/exti_pin_change_isr.c \
+    examples/systick_irq/systick_irq.c misc/libgcc.a; do
     [ -e "$SOURCE/$file" ] || curl -sSf --create-dirs -o "$SOURCE/$file" \
         "https://raw.githubusercontent.com/cnlohr/ch32fun/$COMMIT/$file"
 done
@@ -42,5 +43,9 @@ build() {
 build ch32fun-blink examples/blink/blink.c "FUNCONF_USE_DEBUGPRINTF 0"
 # A pin's rising edge requests an interrupt, whose handler makes a pulse.
 build ch32fun-exti examples/exti_pin_change_isr/exti_pin_change_isr.c "FUNCONF_USE_DEBUGPRINTF 0"
+# Prints over USART1 how long 500 ms took, which it counts with SysTick's
+# interrupt.
+build ch32fun-systick examples/systick_irq/systick_irq.c "FUNCONF_USE_DEBUGPRINTF 0" \
+    "FUNCONF_USE_UARTPRINTF 1"
 # The first as ch32fun builds it by default.
 build ch32fun-blink-debugprintf examples/blink/blink.c "FUNCONF_USE_DEBUGPRINTF 1"

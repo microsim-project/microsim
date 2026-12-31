@@ -6,7 +6,9 @@
 //! PA1PA2_RM is set. The ports leave such a pad alone, and refuse to set it up
 //! otherwise: see [`crate::gpio`].
 //!
-//! The fields that map signals are kept, for when the peripherals have models.
+//! A field for each peripheral selects one of its mappings to pins. The ports
+//! follow the fields on signals of their own (see [`REMAPS`]). The fields of
+//! the ADC's triggers, and TIM1_IREMAP, are only kept.
 //! AFIO_EXTICR gives each line of EXTI its port: see [`crate::exti`].
 //!
 //! Not modelled, and a fault: the values of SWCFG that are "Invalid", the value
@@ -39,9 +41,27 @@ pub const REGISTERS: &[ModelledRegister] = &[
 const PA1PA2_RM: u32 = 1 << 15;
 const SWCFG: u32 = 0b111 << 24;
 const SWCFG_OFF: u32 = 0b100 << 24;
-/// SPI1_RM, I2C1_RM, USART1_RM, TIM1_RM, TIM2_RM, ADC_ETRGINJ_RM,
-/// ADC_ETRGREG_RM, USART1_RM1, I2C1_RM1 and TIM1_IREMAP.
-const REMAPS: u32 = 0b111 | 0b1111 << 6 | 0b11 << 17 | 0b111 << 21;
+/// ADC_ETRGINJ_RM, ADC_ETRGREG_RM and TIM1_IREMAP.
+const KEPT: u32 = 0b11 << 17 | 1 << 23;
+
+/// The peripherals whose signals AFIO_PCFR1 maps to pins, with the bits of the
+/// field of each, the low one first: SPI1_RM, I2C1_RM and I2C1REMAP1,
+/// USART1_RM and USART1_RM1, TIM1_RM, and TIM2_RM.
+pub const REMAPS: [(&str, &[u32]); 5] = [
+    ("SPI1", &[0]),
+    ("I2C1", &[1, 22]),
+    ("USART1", &[2, 21]),
+    ("TIM1", &[6, 7]),
+    ("TIM2", &[8, 9]),
+];
+
+/// The bits of all of [`REMAPS`].
+const REMAP_BITS: u32 = 0b111 | 0b1111 << 6 | 0b11 << 21;
+
+/// The signal that has bit `bit` of AFIO_PCFR1, one of [`REMAPS`].
+pub fn remap_signal(bit: u32) -> String {
+    format!("AFIO_PCFR1_{bit}")
+}
 
 /// The lines of EXTI that AFIO_EXTICR has a port for.
 const LINES: usize = 8;
@@ -65,6 +85,8 @@ struct Regs {
     exticr: u32,
     /// The drivers of the signals of [`TAKEN`].
     taken: [DriverId; 2],
+    /// The drivers of the signals of [`REMAPS`], with the bit that each has.
+    remaps: Vec<(DriverId, u32)>,
 }
 
 /// Whether the owner of the pads of each of [`TAKEN`] has them.
@@ -78,6 +100,12 @@ pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Contex
         let net = cx.signal(signal);
         cx.sim.driver_add(net, Electrical::PLACEHOLDER)
     });
+    let bits = REMAPS.iter().flat_map(|(_, bits)| *bits);
+    let remaps = bits.map(|&bit| {
+        let net = cx.signal(&remap_signal(bit));
+        (cx.sim.driver_add(net, Electrical::PLACEHOLDER), bit)
+    });
+    let remaps = remaps.collect();
     let regs = Regs {
         base: description.base,
         names: Names::new(description),
@@ -85,16 +113,22 @@ pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Contex
         pcfr1: 0,
         exticr: 0,
         taken,
+        remaps,
     };
     cx.add(description, Async::new(regs, behaviour));
 }
 
-/// Tell the ports which pads they do not have, after each write.
+/// Tell the ports which pads they do not have, and which signals the others
+/// carry, after each write.
 async fn behaviour(cx: Cx<Regs>) {
+    let remaps = cx.regs(|regs| regs.remaps.clone());
     loop {
         let (pcfr1, drivers) = cx.regs(|regs| (regs.pcfr1, regs.taken));
         for (driver, taken) in drivers.into_iter().zip(taken(pcfr1)) {
             cx.drive(driver, if taken { Drive::High } else { Drive::Low });
+        }
+        for &(driver, bit) in &remaps {
+            cx.drive(driver, if pcfr1 >> bit & 1 != 0 { Drive::High } else { Drive::Low });
         }
         cx.written().await;
     }
@@ -110,7 +144,7 @@ impl Regs {
 
     /// Take a new AFIO_PCFR1.
     fn pcfr1_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        if value & !(REMAPS | PA1PA2_RM | SWCFG) != 0 {
+        if value & !(REMAP_BITS | KEPT | PA1PA2_RM | SWCFG) != 0 {
             return refused("setting a reserved bit in AFIO_PCFR1");
         }
         if value & SWCFG > SWCFG_OFF {

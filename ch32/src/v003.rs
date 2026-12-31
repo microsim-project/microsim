@@ -11,7 +11,7 @@ use microsim_stm32::reset::{NrstMode, Traits};
 use microsim_stm32::signature::UniqueId;
 use microsim_stm32::{Error, Family, Model};
 
-use crate::{afio, exti, flash, gpio, rcc};
+use crate::{afio, exti, flash, gpio, rcc, usart};
 
 /// The CH32V003's family.
 pub const FAMILY: Family = Family {
@@ -99,9 +99,14 @@ fn model(kind: &str) -> Option<Model> {
         "flash" => (flash::add, flash::REGISTERS),
         "gpio" => (gpio::add, gpio::REGISTERS),
         "rcc" => (rcc::add, rcc::REGISTERS),
+        "usart" => (usart::add, usart::REGISTERS),
         _ => return None,
     };
-    Some(Model { add, registers, signals: &[], optional: &[], unraised: &[] })
+    let signals = match kind {
+        "usart" => usart::SIGNALS,
+        _ => &[],
+    };
+    Some(Model { add, registers, signals, optional: &[], unraised: &[] })
 }
 
 /// What RST_MODE makes of PD7: reference manual V1.9 table 16-4. The other

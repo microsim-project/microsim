@@ -4,6 +4,7 @@
 use microsim_ch32::ch32v003::{Config, Param, Standalone, device};
 use microsim_core::sim::net::{Drive, Electrical, Level};
 use microsim_core::sim::{Stop, Time};
+use microsim_devices::serial::SerialPort;
 use microsim_loader::{EM_RISCV, elf_parse};
 
 /// A CH32V003 with a program.
@@ -68,6 +69,31 @@ fn ch32funs_exti_example_answers_a_rising_edge_with_a_pulse() {
         assert!(late < Time::from_us(2), "{late} after the edge");
     }
     assert_eq!(history.last().unwrap().1, Level::Low);
+}
+
+/// USART1 sends on PD5 at 115200 baud what the program prints: how many of
+/// SysTick's interrupts, one a millisecond, its delays of 500 ms took.
+#[test]
+fn ch32funs_systick_example_prints_over_the_usart() {
+    let mut mcu = chip("ch32fun-systick");
+    let [rx, tx] = ["PD6", "PD5"].map(|pad| mcu.pad(pad).unwrap());
+    let received = mcu.sim.state(Vec::<u8>::new());
+    let rails = mcu.rails;
+    let mut adapter = mcu.sim.component_build("adapter", None).on(rails);
+    let mut port = SerialPort::new(&mut adapter, rx, tx, 115_200);
+    let mut bytes = received.clone();
+    adapter.spawn(|_| async move {
+        loop {
+            let frame = port.receive().await;
+            assert!(!frame.framing_error);
+            bytes.with(|bytes| bytes.push(frame.byte));
+        }
+    });
+    assert_eq!(mcu.run_until(Time::from_ms(700)), Ok(Stop::Deadline));
+    let text = String::from_utf8(mcu.sim.with_state(&received, std::mem::take)).unwrap();
+    let start = "\n\nsystick_irq example\ninitializing systick...done.\nBeginning Loop...\n";
+    let rest = text.strip_prefix(start).unwrap_or_else(|| panic!("{text:?}"));
+    assert!(rest.starts_with("\nMilliseconds taken:\t500\n"), "{rest:?}");
 }
 
 /// By default ch32fun's start-up code sets up printing through the debug
