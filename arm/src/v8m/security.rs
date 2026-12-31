@@ -1,32 +1,35 @@
-//! The Security Extension of the ARMv8-M architecture, for a core that stays
-//! in the Security state it starts in (DDI 0553B.z chapter B3 and section
-//! D1.2).
-//!
-//! What would take the core to the other state, or needs that state to have
-//! run, stops the run by name.
+//! The Security Extension of the ARMv8-M architecture (DDI 0553B.z chapter B3
+//! and section D1.2): which Security states a core has, the Security
+//! Attribution Unit, and what each address belongs to.
+
+use std::cell::Cell;
 
 use microsim_core::ComponentFault;
 
-/// Whether a core has the Security Extension, and the Security state it is in.
+use crate::faults::Violation;
+use crate::nvic::Set;
+
+/// Whether a core has the Security Extension, and the Security states that it
+/// can be in.
 #[derive(Clone, Copy, Debug, Default)]
 pub enum Security {
     /// The core does not have the extension.
     #[default]
     Absent,
-    /// The core is in Non-secure state, to which Secure software has left
+    /// The core stays in Non-secure state, to which Secure software has left
     /// everything: all memory (SAU_CTRL.ALLNS), all interrupts (NVIC_ITNSn),
     /// BusFault, HardFault and NMI (AIRCR.BFHFNMINS), and the FPU (NSACR).
     ///
     /// Reset enters this state too, as if that software had run already.
     NonSecure,
-    /// The core is in Secure state, as after reset.
+    /// The core has both states, and is in Secure state after reset.
     Secure {
         /// The regions of the Security Attribution Unit: 0, 4 or 8 (100230
         /// 0004-00 section B3.1).
         sau_regions: u32,
-        /// The region number that the chip's Implementation Defined
-        /// Attribution Unit gives an address, if any, which TT reports.
-        idau: fn(u32) -> Option<u8>,
+        /// What the chip's Implementation Defined Attribution Unit says of an
+        /// address, which is a multiple of 32.
+        idau: fn(u32) -> Idau,
     },
 }
 
@@ -35,12 +38,40 @@ impl Security {
     pub fn is_present(self) -> bool {
         !matches!(self, Security::Absent)
     }
+}
 
-    /// Whether the core is in Secure state.
-    #[inline]
-    pub fn is_secure(self) -> bool {
-        matches!(self, Security::Secure { .. })
-    }
+/// What an Implementation Defined Attribution Unit says of an address (DDI
+/// 0553B.z section E2.1.222, IDAUCheck()).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Idau {
+    pub attribute: Attribute,
+    /// The number of the region that the address is in, if any, which TT
+    /// reports.
+    pub region: Option<u8>,
+}
+
+/// The security attribute of an address.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Attribute {
+    /// Secure memory.
+    Secure,
+    /// Secure memory that Non-secure code may enter at an SG instruction.
+    NonSecureCallable,
+    NonSecure,
+    /// Neither: an access has the attribute of the state that the core is in.
+    Exempt,
+}
+
+/// What the SAU and the IDAU together say of an address (section E2.1.361,
+/// SAttributes).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Attribution {
+    pub non_secure: bool,
+    /// Whether Non-secure code may enter it.
+    pub callable: bool,
+    /// The region of the SAU and that of the IDAU, if any.
+    pub sau_region: Option<u8>,
+    pub idau_region: Option<u8>,
 }
 
 /// The offsets of the registers from the System Control Space's base.
@@ -72,6 +103,7 @@ const ALLNS: u32 = 1 << 1;
 /// SAU_RLAR's enable bit, and the bits of it and of SAU_RBAR that are RES0
 /// (sections D1.2.226 and D1.2.227).
 const REGION_ENABLE: u32 = 1 << 0;
+const REGION_CALLABLE: u32 = 1 << 1;
 const RLAR_RES0: u32 = 0x1C;
 const RBAR_RES0: u32 = 0x1F;
 
@@ -81,20 +113,20 @@ pub(super) fn is_secure_only(offset: u32) -> bool {
     matches!(offset, reg::NSACR | reg::SAU_CTRL..=reg::SFAR)
 }
 
-/// The registers and bits that only Secure software sees, and what it has
-/// written to the Non-secure instance of those that are banked.
+/// The registers and bits that belong to the Secure state alone.
 #[derive(Clone, Debug)]
 pub(super) struct SecureRegisters {
     fpu: bool,
-    /// AIRCR's PRIS and SYSRESETREQS, in their places. PRIS changes only the
-    /// priorities of Non-secure exceptions.
+    idau: fn(u32) -> Idau,
+    /// AIRCR's PRIS, BFHFNMINS and SYSRESETREQS, in their places.
     pub aircr: u32,
     /// SCR.SLEEPDEEPS: only Secure software may set SCR.SLEEPDEEP.
     pub sleep_deep_s: bool,
-    /// SHCSR.SECUREFAULTENA, and SecureFault's priority. Nothing raises the
-    /// exception here: what would stops the run.
+    /// SHCSR.SECUREFAULTENA.
     pub secure_fault_enabled: bool,
-    pub secure_fault_priority: u8,
+    /// NVIC_ITNSn: the external interrupts of the Non-secure state, by
+    /// exception number.
+    pub itns: Set,
     /// NSACR, UNKNOWN at reset.
     nsacr: u32,
     sau_ctrl: u32,
@@ -102,50 +134,129 @@ pub(super) struct SecureRegisters {
     /// SAU_RBAR and SAU_RLAR of each region. They are UNKNOWN at reset, and
     /// read as zero here.
     sau: Vec<[u32; 2]>,
+    /// SFSR. SFAR is where the Secure state's MMFAR is.
+    pub sfsr: u32,
+    /// The 32 bytes that the last fetch was from, by their number, for the
+    /// Secure state or not, and what that fetch found. Every halfword is
+    /// fetched, and to look each up anew takes an eighth more of the
+    /// simulator's instructions.
+    fetched: Cell<Option<(u32, bool, Attribution)>>,
 }
 
 impl SecureRegisters {
-    pub fn new(sau_regions: u32, fpu: bool) -> SecureRegisters {
+    pub fn new(sau_regions: u32, idau: fn(u32) -> Idau, fpu: bool) -> SecureRegisters {
         SecureRegisters {
             fpu,
+            idau,
             aircr: 0,
             sleep_deep_s: false,
             secure_fault_enabled: false,
-            secure_fault_priority: 0,
+            itns: Set::default(),
             nsacr: 0,
             sau_ctrl: 0,
             sau_rnr: 0,
             sau: vec![[0; 2]; sau_regions as usize],
+            sfsr: 0,
+            fetched: Cell::new(None),
         }
     }
 
-    /// Read the register at `offset`, for which [`is_secure_only`] holds.
-    pub fn read(&self, offset: u32) -> Result<u32, ComponentFault> {
+    /// AIRCR.PRIS: Non-secure exceptions have the lower half of the priorities.
+    pub fn pris(&self) -> bool {
+        self.aircr & aircr::PRIS != 0
+    }
+
+    /// AIRCR.BFHFNMINS: BusFault and NMI are Non-secure, and so may HardFault
+    /// be.
+    pub fn bfhfnmins(&self) -> bool {
+        self.aircr & aircr::BFHFNMINS != 0
+    }
+
+    /// Record in SFSR that `violation` happened.
+    pub fn record(&mut self, violation: Violation) {
+        self.sfsr |= violation.status();
+    }
+
+    /// Whom the address of a data access belongs to, made in Secure state or
+    /// not (section E2.1.366, SecurityCheck()).
+    pub fn attribution(&self, addr: u32, secure: bool) -> Attribution {
+        if is_exempt(addr) {
+            return Attribution { non_secure: !secure, ..Attribution::default() };
+        }
+        let idau = (self.idau)(addr & !0x1F);
+        if idau.attribute == Attribute::Exempt {
+            return Attribution { non_secure: !secure, ..Attribution::default() };
+        }
+        let sau = self.sau_attribution(addr);
+        let (non_secure, callable) = match idau.attribute {
+            Attribute::NonSecure | Attribute::Exempt => (sau.non_secure, sau.callable),
+            // It "reports more restrictive attributes" than the SAU.
+            Attribute::NonSecureCallable => (false, sau.non_secure || sau.callable),
+            Attribute::Secure => (false, false),
+        };
+        Attribution { non_secure, callable, idau_region: idau.region, ..sau }
+    }
+
+    /// As [`SecureRegisters::attribution`], for a fetch. "The 0xF0000000 ->
+    /// 0xFFFFFFFF is always Secure for instruction fetches", and what is
+    /// below it belongs to the state that the core is in.
+    #[inline]
+    pub fn fetch_attribution(&self, addr: u32, secure: bool) -> Attribution {
+        match self.fetched.get() {
+            Some((line, state, found)) if (line, state) == (addr >> 5, secure) => found,
+            _ => self.fetch_attribution_find(addr, secure),
+        }
+    }
+
+    #[inline(never)]
+    fn fetch_attribution_find(&self, addr: u32, secure: bool) -> Attribution {
+        let found = match addr >> 28 {
+            0xF => Attribution::default(),
+            0xE => Attribution { non_secure: !secure, ..Attribution::default() },
+            _ => self.attribution(addr, secure),
+        };
+        self.fetched.set(Some((addr >> 5, secure, found)));
+        found
+    }
+
+    /// What the SAU says of `addr`: an address in no region is Secure, and one
+    /// in several is Secure and in none.
+    fn sau_attribution(&self, addr: u32) -> Attribution {
+        let all = Attribution::default();
+        if self.sau_ctrl & ENABLE == 0 {
+            return Attribution { non_secure: self.sau_ctrl & ALLNS != 0, ..all };
+        }
+        let mut hits = (0..).zip(&self.sau).filter(|(_, [rbar, rlar])| {
+            rlar & REGION_ENABLE != 0 && (rbar & !0x1F..=rlar | 0x1F).contains(&addr)
+        });
+        let (Some((number, [_, rlar])), None) = (hits.next(), hits.next()) else { return all };
+        let callable = rlar & REGION_CALLABLE != 0;
+        Attribution { non_secure: !callable, callable, sau_region: Some(number), idau_region: None }
+    }
+
+    /// Read the register at `offset`, for which [`is_secure_only`] holds, but
+    /// for SFAR.
+    pub fn read(&self, offset: u32) -> u32 {
         let region = || self.sau.get(self.sau_rnr as usize).copied().unwrap_or_default();
-        Ok(match offset {
+        match offset {
             reg::NSACR => self.nsacr,
             reg::SAU_CTRL => self.sau_ctrl,
             reg::SAU_TYPE => self.sau.len() as u32,
             reg::SAU_RNR => self.sau_rnr,
             reg::SAU_RBAR => region()[0],
             reg::SAU_RLAR => region()[1],
-            // No SecureFault has set a bit.
-            reg::SFSR => 0,
-            _ => {
-                return Err(ComponentFault::Unmodelled {
-                    what: "the core's SFAR before a SecureFault sets it, as it is unknown at \
-                           reset",
-                });
-            }
-        })
+            reg::SFSR => self.sfsr,
+            _ => unreachable!("SFAR is with the faults"),
+        }
     }
 
-    /// Write the register at `offset`, for which [`is_secure_only`] holds, by
-    /// the instruction at `pc`.
+    /// Write the register at `offset`, for which [`is_secure_only`] holds, but
+    /// for SFAR, by the instruction at `pc`.
     pub fn write(&mut self, offset: u32, value: u32, pc: u32) -> Result<(), ComponentFault> {
         let unmodelled = |what| Err(ComponentFault::Unmodelled { what });
         let unpredictable = |what| Err(ComponentFault::Unpredictable { pc, what });
         let region = self.sau_rnr as usize;
+        self.fetched.set(None);
         match offset {
             reg::NSACR if !self.fpu => {}
             // "Programming with a different value than that used for CP10 is
@@ -175,48 +286,34 @@ impl SecureRegisters {
                 return unmodelled("SAU_RLAR's reserved bits");
             }
             reg::SAU_RLAR => self.sau[region][1] = value,
-            reg::SFAR => return unmodelled("the core's SFAR"),
-            // SAU_TYPE is read-only, and ones clear the bits of SFSR, which
-            // are clear.
+            // "Write-one-to-clear".
+            reg::SFSR => self.sfsr &= !value,
+            // SAU_TYPE is read-only.
             _ => {}
-        }
-        if self.has_non_secure_memory() {
-            return unmodelled(
-                "memory that the SAU makes Non-secure or Non-secure callable, as the core stays \
-                 in Secure state",
-            );
         }
         Ok(())
     }
-
-    /// Whether the SAU makes any memory other than Secure (section E2.1.366,
-    /// SecurityCheck()).
-    fn has_non_secure_memory(&self) -> bool {
-        if self.sau_ctrl & ENABLE != 0 {
-            self.sau.iter().any(|[_, rlar]| rlar & REGION_ENABLE != 0)
-        } else {
-            self.sau_ctrl & ALLNS != 0
-        }
-    }
 }
 
-/// The Non-secure instances of the special registers, which Secure software
-/// sets up for the Non-secure one (section B3.7). The masks are not here, as
-/// they would raise the priority that Secure code runs at.
+/// The special registers of the Security state that the core is not in (section
+/// B3.7).
 #[derive(Clone, Copy, Debug, Default)]
-pub(super) struct NonSecureBank {
+pub(super) struct SpecialRegisters {
     pub msp: u32,
     pub psp: u32,
     pub msplim: u32,
     pub psplim: u32,
-    /// CONTROL_NS.nPRIV and CONTROL_NS.SPSEL. FPCA is not banked.
+    pub primask: bool,
+    pub basepri: u8,
+    pub faultmask: bool,
+    /// CONTROL.nPRIV and CONTROL.SPSEL. FPCA is not banked.
     pub npriv: bool,
     pub spsel: bool,
 }
 
 /// Whether the address of a data access is one that no attribution unit
 /// gives a region number: the core's own registers (section E2.1.366).
-pub(super) fn is_exempt(addr: u32) -> bool {
+fn is_exempt(addr: u32) -> bool {
     matches!(
         addr,
         0xE000_0000..=0xE000_3FFF

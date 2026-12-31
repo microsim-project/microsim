@@ -20,6 +20,8 @@ pub mod exception {
     pub const MEM_MANAGE: u32 = 4;
     pub const BUS_FAULT: u32 = 5;
     pub const USAGE_FAULT: u32 = 6;
+    /// SecureFault, which only an ARMv8-M core with the Security Extension has.
+    pub const SECURE_FAULT: u32 = 7;
     pub const SVCALL: u32 = 11;
     pub const DEBUG_MONITOR: u32 = 12;
     pub const PENDSV: u32 = 14;
@@ -92,8 +94,8 @@ impl Set {
     }
 
     /// The members, from the lowest.
-    pub fn iter(&self) -> impl Iterator<Item = u32> + '_ {
-        self.0.iter().enumerate().flat_map(|(i, &word)| {
+    pub fn iter(self) -> impl Iterator<Item = u32> {
+        self.0.into_iter().enumerate().flat_map(|(i, word)| {
             let mut bits = word;
             std::iter::from_fn(move || {
                 let bit = (bits != 0).then(|| bits.trailing_zeros())?;
@@ -116,12 +118,12 @@ impl Set {
     }
 
     /// The 32 members from `start` on, as bits: bit i for `start + i`.
-    fn word(&self, start: u32) -> u32 {
+    pub(crate) fn word(&self, start: u32) -> u32 {
         (0..32).filter(|&i| start + i < 256 && self.contains(start + i)).map(|i| 1 << i).sum()
     }
 
     /// The set of `start + i` for each bit i of `bits`.
-    fn from_word(start: u32, bits: u32) -> Set {
+    pub(crate) fn from_word(start: u32, bits: u32) -> Set {
         let mut set = Set::default();
         for i in (0..32).filter(|&i| bits >> i & 1 != 0 && start + i < 256) {
             set.insert(start + i);
@@ -131,12 +133,22 @@ impl Set {
 
     /// The set of external interrupts 0 to `count` - 1.
     fn irqs(count: u32) -> Set {
+        Set::of(IRQ0..IRQ0 + count)
+    }
+
+    /// The set of `numbers`.
+    pub(crate) fn of(numbers: impl IntoIterator<Item = u32>) -> Set {
         let mut set = Set::default();
-        for n in IRQ0..IRQ0 + count {
+        for n in numbers {
             set.insert(n);
         }
         set
     }
+}
+
+/// The group priority of `priority` with AIRCR.PRIGROUP `prigroup`.
+pub(crate) fn group(priority: i32, prigroup: u32) -> i32 {
+    if priority < 0 { priority } else { priority & !((2 << prigroup) - 1) }
 }
 
 /// The core's priority masks, which raise its execution priority (DDI
@@ -153,6 +165,35 @@ pub struct Masks {
 /// rather than its active state.
 pub(crate) type StateBit = (u32, u32, bool);
 
+/// What the NVIC has of the system exceptions of a Security state that the
+/// core is not in, for an ARMv8-M core with both: see [`Nvic::bank_swap`].
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Bank {
+    pending: Set,
+    active: Set,
+    system_priority: [u8; 16],
+    pub(crate) prigroup: u32,
+    pub(crate) sev_on_pend: bool,
+}
+
+impl Bank {
+    pub(crate) fn pending(&self) -> Set {
+        self.pending
+    }
+
+    pub(crate) fn active(&self) -> Set {
+        self.active
+    }
+
+    pub(crate) fn priority(&self, number: u32) -> i32 {
+        i32::from(self.system_priority[number as usize])
+    }
+
+    pub(crate) fn set_pending(&mut self, number: u32) {
+        self.pending.insert(number);
+    }
+}
+
 /// The state of every exception, and what decides which is taken.
 #[derive(Clone, Debug)]
 pub struct Nvic {
@@ -160,6 +201,12 @@ pub struct Nvic {
     priority_bits: u32,
     /// The external interrupts the chip has, by exception number.
     irqs: Set,
+    /// Those of them that the registers show and change: all, but for the ones
+    /// of the Secure state while an ARMv8-M core is in the Non-secure one.
+    visible: Set,
+    /// The exceptions that are an event for WFE when they become pending: all
+    /// with SCR.SEVONPEND set.
+    events: Set,
     pending: Set,
     active: Set,
     /// The external interrupts that are enabled, by exception number.
@@ -174,7 +221,7 @@ pub struct Nvic {
     /// AIRCR.PRIGROUP, as written.
     pub(crate) prigroup: u32,
     /// SCR.SEVONPEND: an interrupt that becomes pending is an event for WFE.
-    pub(crate) sev_on_pend: bool,
+    sev_on_pend: bool,
 }
 
 impl Nvic {
@@ -189,6 +236,8 @@ impl Nvic {
             irq_count,
             priority_bits,
             irqs: Set::irqs(irq_count),
+            visible: Set::irqs(irq_count),
+            events: Set::default(),
             pending: Set::default(),
             active: Set::default(),
             enabled: Set::default(),
@@ -198,6 +247,48 @@ impl Nvic {
             prigroup: 0,
             sev_on_pend: false,
         }
+    }
+
+    // ---- the Security states ----
+
+    /// Change places with the `banked` system exceptions of the other Security
+    /// state, in `other`, and with its AIRCR.PRIGROUP and SCR.SEVONPEND. The
+    /// exceptions that the two states share stay.
+    pub(crate) fn bank_swap(&mut self, other: &mut Bank, banked: Set) {
+        for (own, other) in
+            [(&mut self.pending, &mut other.pending), (&mut self.active, &mut other.active)]
+        {
+            let kept = own.difference(banked);
+            let left = own.intersection(banked);
+            *own = kept.union(*other);
+            *other = left;
+        }
+        for n in banked.iter() {
+            let n = n as usize;
+            std::mem::swap(&mut self.system_priority[n], &mut other.system_priority[n]);
+        }
+        std::mem::swap(&mut self.prigroup, &mut other.prigroup);
+        std::mem::swap(&mut self.sev_on_pend, &mut other.sev_on_pend);
+    }
+
+    /// Show only `irqs` in the registers.
+    pub(crate) fn visible_set(&mut self, irqs: Set) {
+        self.visible = irqs;
+    }
+
+    /// The external interrupts the chip has, by exception number.
+    pub(crate) fn irqs(&self) -> Set {
+        self.irqs
+    }
+
+    /// The exceptions that are active.
+    pub(crate) fn active(&self) -> Set {
+        self.active
+    }
+
+    /// The exceptions that are pending and not disabled in NVIC_ISERn.
+    pub(crate) fn pending_and_enabled(&self) -> Set {
+        self.pending.difference(self.irqs.difference(self.enabled))
     }
 
     // ---- priorities ----
@@ -221,7 +312,7 @@ impl Nvic {
     /// binary point (DDI 0403E.e B1.5.4 table B1-7). The fixed priorities
     /// of NMI and HardFault are their own group.
     fn group(&self, priority: i32) -> i32 {
-        if priority < 0 { priority } else { priority & !((2 << self.prigroup) - 1) }
+        group(priority, self.prigroup)
     }
 
     /// The group priority of exception `number`, which decides whether it
@@ -251,19 +342,19 @@ impl Nvic {
     /// exceptions, and external interrupts that are enabled. The
     /// subpriority sorts those of a group, and ties go to the lower
     /// exception number (B1.5.4).
+    #[inline]
     pub fn most_urgent_pending(&self) -> Option<u32> {
         if self.pending.is_empty() {
             return None;
         }
-        let candidates = self.pending.difference(self.irqs.difference(self.enabled));
-        candidates.iter().min_by_key(|&n| (self.priority(n), n))
+        self.pending_and_enabled().iter().min_by_key(|&n| (self.priority(n), n))
     }
 
     /// The exception to take now, if its group priority preempts the
     /// execution priority.
     pub fn to_take(&self, masks: Masks) -> Option<u32> {
-        let execution = self.execution_priority(masks);
-        self.most_urgent_pending().filter(|&n| self.group_priority(n) < execution)
+        let number = self.most_urgent_pending()?;
+        (self.group_priority(number) < self.execution_priority(masks)).then_some(number)
     }
 
     // ---- exception state ----
@@ -338,17 +429,38 @@ impl Nvic {
         self.pend(self.lines.difference(self.active))
     }
 
-    /// Make the external interrupts in `irqs` pending, of those the chip
-    /// has. Returns whether that is an event for WFE.
+    /// Make the external interrupts in `irqs` pending, of those that the
+    /// registers show. Returns whether that is an event for WFE.
     fn pend_irqs(&mut self, irqs: Set) -> bool {
-        self.pend(irqs.intersection(self.irqs))
+        self.pend(irqs.intersection(self.visible))
     }
 
     /// Make `exceptions` pending. Returns whether that is an event for WFE.
     fn pend(&mut self, exceptions: Set) -> bool {
         let new = exceptions.difference(self.pending);
+        if new.is_empty() {
+            return false;
+        }
         self.pending = self.pending.union(new);
-        self.sev_on_pend && !new.is_empty()
+        !new.intersection(self.events).is_empty()
+    }
+
+    /// SCR.SEVONPEND.
+    pub(crate) fn sev_on_pend(&self) -> bool {
+        self.sev_on_pend
+    }
+
+    /// Write SCR.SEVONPEND, on a core with one Security state.
+    pub(crate) fn sev_on_pend_set(&mut self, set: bool) {
+        let events = if set { Set([u64::MAX; 4]) } else { Set::default() };
+        self.events_set(set, events);
+    }
+
+    /// Write SCR.SEVONPEND, of one of two Security states, with `events` the
+    /// exceptions that are now an event when they become pending.
+    pub(crate) fn events_set(&mut self, sev_on_pend: bool, events: Set) {
+        self.sev_on_pend = sev_on_pend;
+        self.events = events;
     }
 
     // ---- registers ----
@@ -372,6 +484,12 @@ impl Nvic {
         (n < implemented).then_some(4 * n as usize)
     }
 
+    /// Whether the registers show external interrupt `irq`. The priorities of
+    /// those that the chip does not have are RAZ/WI (B3.4.2).
+    fn shows(&self, irq: usize) -> bool {
+        self.visible.contains(IRQ0 + irq as u32)
+    }
+
     /// What ICTR reads as. INTLINESNUM is the interrupt lines in groups of
     /// 32, less one (B3.2.24).
     pub(crate) fn ictr(&self) -> u32 {
@@ -382,18 +500,24 @@ impl Nvic {
     /// base. `None` if the chip has none there.
     pub(crate) fn read(&self, offset: u32) -> Option<u32> {
         Some(match offset {
-            reg::ISER0..=reg::ICER15 => self.enabled.word(self.bank(offset, offset & !0x7F)?),
+            reg::ISER0..=reg::ICER15 => {
+                let start = self.bank(offset, offset & !0x7F)?;
+                self.enabled.intersection(self.visible).word(start)
+            }
             reg::ISPR0..=reg::ICPR15 => {
                 let start = self.bank(offset, offset & !0x7F)?;
-                self.pending.intersection(self.irqs).word(start)
+                self.pending.intersection(self.visible).word(start)
             }
             reg::IABR0..=reg::IABR15 => {
                 let start = self.bank(offset, reg::IABR0)?;
-                self.active.intersection(self.irqs).word(start)
+                self.active.intersection(self.visible).word(start)
             }
             reg::IPR0..=reg::IPR123 => {
                 let first = self.priorities(offset)?;
-                (0..4).map(|i| u32::from(self.irq_priority[first + i]) << (8 * i)).sum()
+                (0..4)
+                    .filter(|&i| self.shows(first + i))
+                    .map(|i| u32::from(self.irq_priority[first + i]) << (8 * i))
+                    .sum()
             }
             _ => return None,
         })
@@ -406,7 +530,8 @@ impl Nvic {
         match offset {
             reg::ISER0..=reg::ICPR15 => {
                 let first = offset & !0x7F;
-                let irqs = Set::from_word(self.bank(offset, first)?, value).intersection(self.irqs);
+                let irqs = Set::from_word(self.bank(offset, first)?, value);
+                let irqs = irqs.intersection(self.visible);
                 match first {
                     reg::ISER0 => self.enabled = self.enabled.union(irqs),
                     reg::ICER0 => self.enabled = self.enabled.difference(irqs),
@@ -426,9 +551,7 @@ impl Nvic {
             reg::IPR0..=reg::IPR123 => {
                 let first = self.priorities(offset)?;
                 for i in 0..4 {
-                    // The priorities of interrupts the chip does not have
-                    // are RAZ/WI (B3.4.2).
-                    if first + i < self.irq_count as usize {
+                    if self.shows(first + i) {
                         self.irq_priority[first + i] = self.priority_bits(value >> (8 * i));
                     }
                 }
@@ -494,6 +617,11 @@ impl Nvic {
     /// Read SHPR1, SHPR2 or SHPR3, `n` being 1 to 3 (B3.2.10 to B3.2.12).
     pub(crate) fn shpr_read(&self, n: u32) -> u32 {
         (0..4).map(|i| u32::from(self.system_priority[(4 * n + i) as usize]) << (8 * i)).sum()
+    }
+
+    /// Set the priority of system exception `number`.
+    pub(crate) fn system_priority_set(&mut self, number: u32, value: u32) {
+        self.system_priority[number as usize] = self.priority_bits(value);
     }
 
     /// Write SHPR1, SHPR2 or SHPR3, `n` being 1 to 3. The reserved fields

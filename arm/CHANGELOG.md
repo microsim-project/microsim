@@ -14,13 +14,17 @@ What changes for users of `microsim-arm`.
   stopped the run before. A reserved encoding, and an exclusive access to
   shareable memory, stop the run.
 - Breaking: `v8m::Config` has the new field `security`, with which an ARMv8-M
-  core has the Security Extension and is in Secure or in Non-secure state. It
-  stays there: a change of state, or what needs the other one, stops the run.
+  core has the Security Extension. It starts in Secure state, with the
+  registers, the SysTick, the MPU and the system exceptions of the Non-secure
+  state besides, or stays in Non-secure state. The SAU and the chip's
+  `v8m::Idau` tell what each address belongs to, and an access or a fetch that
+  they forbid raises a SecureFault. A change of state stops the run.
 - `v8m::cpu::cpuid` has the values of `v8m::Config::cpuid` for the Cortex-M33
   r0p3 and r0p4, which also selects the erratum that r0p4 fixes. An ARMv8-M core
   has ID_PFR0 and ID_PFR1.
-- Breaking: `v7m::scs::Fault` has new variants, `DataAccess`, `Stacking`,
-  `Unstacking` and `LazySave`, which only an ARMv8-M core with an MPU raises.
+- Breaking: `v7m::scs::Fault` has new variants, which only an ARMv8-M core
+  raises: `DataAccess`, `Stacking`, `Unstacking` and `LazySave`, with an MPU, and
+  `Secure`, with the Security Extension.
 - An ARMv8-M core with the FPU runs FPv5-SP's data processing, with VSEL,
   VMAXNM, VMINNM, VRINT and the VCVT with a rounding mode that it adds to
   FPv4-SP. It stopped the run before. The cycles are the Cortex-M4's, and

@@ -4,7 +4,8 @@
 //! arithmetic program is built for each, with the FPU for the M4 and the M33.
 
 use microsim_arm::bare::{BareCore, Machine, RAM_BASE, Stop};
-use microsim_arm::{v7m, v8m};
+use microsim_arm::v7m;
+use microsim_arm::v8m::{self, Attribute, Idau, Security};
 use microsim_asm::thumb_asm;
 use microsim_core::peripheral::Size;
 use microsim_loader::{EM_ARM, Segment, elf_parse};
@@ -28,6 +29,8 @@ pub const BENCHMARKS: &[Benchmark] = &[
     Benchmark { name: "cortex-m33/memory", prepare: || kernel(m33(), memory()) },
     Benchmark { name: "cortex-m33/branch", prepare: || kernel(m33(), branch()) },
     Benchmark { name: "cortex-m33/call", prepare: || kernel(m33(), call()) },
+    Benchmark { name: "cortex-m33-secure/alu", prepare: || kernel(m33_secure(), alu()) },
+    Benchmark { name: "cortex-m33-secure/memory", prepare: || kernel(m33_secure(), memory()) },
 ];
 
 fn m0plus() -> Machine {
@@ -40,6 +43,17 @@ fn m4() -> Machine<v7m::Cpu> {
 
 fn m33() -> Machine<v8m::Cpu> {
     Machine::cortex_m33()
+}
+
+/// A Cortex-M33 with both Security states, in Secure state, whose attribution
+/// units have something to say of each access.
+fn m33_secure() -> Machine<v8m::Cpu> {
+    let idau = |_| Idau { attribute: Attribute::NonSecure, region: None };
+    Machine::with_v8m_config(v8m::Config {
+        security: Security::Secure { sau_regions: 8, idau },
+        stop_on_hard_fault: true,
+        ..v8m::Config::cortex_m33()
+    })
 }
 
 /// The arithmetic program `name`, run to its end.

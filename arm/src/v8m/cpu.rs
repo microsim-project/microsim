@@ -1,9 +1,8 @@
 //! An ARMv8-M core with the Main Extension, as the Cortex-M33 implements
 //! it: the Thumb-2 instruction set and the ARMv8-M exception model.
 //!
-//! With the DSP extension and the floating-point extension, FPv5-SP. With the
-//! Security Extension, the core stays in the state that it starts in: see
-//! [`Security`].
+//! With the DSP extension, the floating-point extension, FPv5-SP, and the
+//! Security Extension: see [`Security`].
 //!
 //! Instruction semantics follow the ARMv8-M Architecture Reference Manual
 //! (DDI 0553B.z), and what it leaves to the implementation the Cortex-M33
@@ -27,11 +26,13 @@ mod protection;
 mod security;
 
 use super::mpu::is_device;
+use super::priority::{StateMasks, Target};
 use super::scs::{self, Scs};
-use super::security::{NonSecureBank, Security};
+use super::security::{Security, SpecialRegisters};
 use crate::deep_sleep::DeepSleep;
-use crate::faults::Fault;
+use crate::faults::{Fault, Violation};
 use crate::fp_flags::FpOutput;
+use crate::nvic::Masks;
 use crate::step::{self, Cx, Finished, Stepping, Waiting};
 use crate::thumb2::float::Timing;
 use crate::thumb2::it::ItState;
@@ -120,10 +121,10 @@ pub struct Config {
     pub dsp: bool,
     /// Whether the core has the floating-point extension, FPv5-SP.
     pub fpu: bool,
-    /// The regions of the MPU, which is that of the core's Security state: 0,
-    /// 4, 8, 12 or 16, where 0 is no MPU (100230 0004-00 section B3.1).
+    /// The regions of the MPU, of which each Security state has one: 0, 4, 8,
+    /// 12 or 16, where 0 is no MPU (100230 0004-00 section B3.1).
     pub mpu_regions: u32,
-    /// The Security Extension, and the state that the core is in.
+    /// The Security Extension, and the states that the core has.
     pub security: Security,
     /// Stop the run with [`ComponentFault::HardFault`] instead of running the
     /// HardFault handler, including for a fault that escalates to it. For
@@ -240,7 +241,7 @@ pub(crate) enum Trap {
     /// SVC: a supervisor call.
     Svc,
     /// Take this exception, for a fault that is recorded already.
-    Take(u32),
+    Take(Target),
     /// Run the instruction again, after the access it left, which takes
     /// these cycles: the lazy save of the floating-point state.
     Restart(Cycles),
@@ -268,7 +269,7 @@ enum Sleep {
 #[derive(Clone, Debug)]
 enum Slow {
     /// Take this exception.
-    Exception(u32),
+    Exception(Target),
     /// The bus left the instruction's fetch to whoever runs the core:
     /// fetch it and run it.
     Fetch,
@@ -319,9 +320,8 @@ pub struct Cpu {
     /// CONTROL.SFPA: the floating-point state is that of Secure code. Clear
     /// unless the core is in Secure state.
     pub(super) sfpa: bool,
-    /// The special registers of the Non-secure state, as Secure code left
-    /// them.
-    non_secure: NonSecureBank,
+    /// The special registers of the Security state that the core is not in.
+    other: SpecialRegisters,
     /// S0 to S31, the registers of the floating-point extension. D0 to D15
     /// are pairs of them: `S<2n>` is the low half of `D<n>`.
     pub s: [u32; 32],
@@ -395,7 +395,7 @@ impl Cpu {
             npriv: false,
             fpca: false,
             sfpa: false,
-            non_secure: NonSecureBank::default(),
+            other: SpecialRegisters::default(),
             s: [0; 32],
             fpscr: 0,
             fp_output: None,
@@ -465,12 +465,24 @@ impl Cpu {
     /// section E2.1.432, ViolatesSPLim()).
     fn below_limit(&self, sp: u32) -> bool {
         let limit = if self.uses_psp() { self.psplim } else { self.msplim };
-        sp < limit
-            && !(self.scs.stkofhfnmign() && self.scs.nvic.execution_priority(self.masks()) < 0)
+        self.limit_violated(sp, limit, self.is_secure())
+    }
+
+    /// Whether `sp` is below `limit`, that of a stack pointer of the Secure
+    /// state or the Non-secure one.
+    fn limit_violated(&self, sp: u32, limit: u32, secure: bool) -> bool {
+        sp < limit && !(self.scs.stkofhfnmign(secure) && self.asks_negative_priority(secure))
     }
 
     fn privileged(&self) -> bool {
         self.ipsr != 0 || !self.npriv
+    }
+
+    /// Whether the Secure state, or the Non-secure one, is privileged in the
+    /// mode that the core is in: each has its own CONTROL.nPRIV.
+    fn privileged_in(&self, secure: bool) -> bool {
+        let own = secure == self.is_secure();
+        self.ipsr != 0 || !(if own { self.npriv } else { self.other.npriv })
     }
 
     pub fn msp(&self) -> u32 {
@@ -513,8 +525,9 @@ impl Cpu {
 
     // ---- memory ----
 
-    /// The rules for where an instruction may access memory, but for the MPU's
-    /// permissions of a store, which has each of its words checked.
+    /// The rules for where an instruction may access memory, but for what the
+    /// MPU and the attribution units permit a store, which has each of its
+    /// words checked.
     ///
     /// "An unaligned or multi-word access that crosses a 0.5GB memory region
     /// boundary is UNPREDICTABLE" (DDI 0553B.z R_DNBD), and "Any unaligned
@@ -536,6 +549,10 @@ impl Cpu {
         }
         if unaligned && is_device(first) {
             return Err(self.raise(Raised::Unaligned, UNALIGNED_DEVICE));
+        }
+        if self.scs.is_restricted() && access.is_load() {
+            return protection::granules(first, last)
+                .try_for_each(|addr| self.security_check(addr));
         }
         Ok(())
     }
@@ -650,8 +667,12 @@ impl Cpu {
             }
             self.sleep = None;
         }
-        if let Some(number) = self.scs.nvic.to_take(self.masks()) {
-            self.slow = Some(Slow::Exception(number));
+        // Most steps have nothing pending, and to ask that first saves a tenth
+        // of the simulator's instructions.
+        if self.scs.has_pending()
+            && let Some(target) = self.scs.to_take(self.masks())
+        {
+            self.slow = Some(Slow::Exception(target));
             return None;
         }
         self.at = self.pc;
@@ -1000,7 +1021,7 @@ impl Cpu {
     /// 0553B.z sections C2.4.254 and D1.2.269).
     ///
     /// TTA and TTAT ask the Non-secure state's MPU. They are UNDEFINED outside
-    /// Secure state, where the fields about security are zero too.
+    /// Secure state.
     fn test_target(&mut self, op1: u32, op2: u32) -> Exec {
         let (n, d) = ((op1 & 0xF) as usize, (op2 >> 8 & 0xF) as usize);
         let alternate = op2 & 0x80 != 0;
@@ -1014,12 +1035,8 @@ impl Cpu {
             return Err(self.unpredictable("TT or TTT into SP or PC, or of PC"));
         }
         let addr = self.reg(n);
-        let response = match alternate {
-            false => self.tt_response(addr, op2 & 0x40 != 0)?,
-            // That MPU is off, as nothing can enable it.
-            true => protection::READABLE_AND_WRITABLE,
-        };
-        self.reg_set(d, response | self.tt_security(addr));
+        let response = self.tt_response(addr, op2 & 0x40 != 0, alternate)?;
+        self.reg_set(d, response | self.tt_security(addr, response));
         Ok(cycles::PLAIN)
     }
 
@@ -1329,6 +1346,9 @@ impl Thumb2 for Cpu {
     /// it, or one that the MPU does not permit, raises an IACCVIOL MemManage
     /// fault (DDI 0553B.z sections B8.1 and E2.1.48, CheckPermission()).
     fn check_fetch(&self, addr: u32) -> Result<(), Trap> {
+        if self.scs.both.is_some() {
+            self.security_fetch_check(addr)?;
+        }
         if self.mpu_is_on() {
             return self.mpu_fetch_check(addr);
         }
@@ -1354,7 +1374,10 @@ impl Thumb2 for Cpu {
             let (offset, non_secure) = self.ppb_access(addr, size, user)?;
             let value = match non_secure {
                 false => self.scs.read(offset, size, self.now + u64::from(cycle), self.ipsr)?,
-                true => self.scs.non_secure_read(offset)?,
+                true => {
+                    let cycle = self.now + u64::from(cycle);
+                    self.scs.non_secure_read(offset, size, cycle, self.ipsr)?
+                }
             };
             return Ok(Answer::Now(value));
         }
@@ -1370,6 +1393,9 @@ impl Thumb2 for Cpu {
         cycle: Cycles,
         user: bool,
     ) -> Result<Answer<(), B::Io>, Trap> {
+        if self.scs.is_restricted() {
+            self.security_check(addr)?;
+        }
         if self.mpu_is_on() {
             self.mpu_store_check(addr, user)?;
         }
@@ -1379,12 +1405,11 @@ impl Thumb2 for Cpu {
         }
         if (PPB_FIRST..=PPB_LAST).contains(&addr) {
             let (offset, non_secure) = self.ppb_access(addr, size, user)?;
-            if non_secure {
-                self.scs.non_secure_write(offset, value, self.at)?;
-                return Ok(Answer::Now(()));
-            }
             let now = self.now + u64::from(cycle);
-            let requests = self.scs.write(offset, size, value, now, self.at)?;
+            let requests = match non_secure {
+                false => self.scs.write(offset, size, value, now, self.at)?,
+                true => self.scs.non_secure_write(offset, size, value, now, self.at)?,
+            };
             self.event |= requests.event;
             self.reset_requested |= requests.reset;
             return Ok(Answer::Now(()));

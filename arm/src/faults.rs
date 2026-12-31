@@ -23,6 +23,10 @@ pub(crate) mod reg {
 /// SHCSR's enable bits: MEMFAULTENA, BUSFAULTENA and USGFAULTENA (DDI
 /// 0403E.e B3.2.13).
 const SHCSR_ENABLES: u32 = 0x7_0000;
+pub(crate) const BUSFAULTENA: u32 = 1 << 17;
+
+/// The bits of CFSR that are BFSR.
+pub(crate) const BFSR: u32 = 0xFF00;
 
 /// The bits of HFSR that the core sets: FORCED and DEBUGEVT (DDI 0403E.e
 /// B3.2.16). VECTTBL needs a bus error on a vector read, which stops the
@@ -91,14 +95,45 @@ pub enum Fault {
     /// MLSPERR: a lazy save of the floating-point state where the MPU does not
     /// permit it.
     LazySave,
+    /// SecureFault, which only an ARMv8-M core with the Security Extension
+    /// raises.
+    Secure(Violation),
     /// BKPT, which escalates to a HardFault with DEBUGEVT: without a
     /// debugger, DEMCR.MON_EN is clear and DebugMonitor is disabled.
     Breakpoint,
 }
 
+/// What raises a SecureFault, by its bit in SFSR (DDI 0553B.z section
+/// D1.2.232).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Violation {
+    /// INVEP: a branch from Non-secure code to Secure memory that is not a
+    /// valid entry to the Secure state.
+    InvalidEntry,
+    /// INVTRAN: a branch from Secure code to Non-secure memory that does not
+    /// change the state.
+    InvalidTransition,
+    /// AUVIOL: an access of Non-secure code to this address, which is Secure.
+    Access(u32),
+}
+
+impl Violation {
+    /// The bits the violation sets in SFSR.
+    pub(crate) fn status(self) -> u32 {
+        match self {
+            Violation::InvalidEntry => 1 << 0,
+            Violation::Access(_) => 1 << 3 | SFARVALID,
+            Violation::InvalidTransition => 1 << 4,
+        }
+    }
+}
+
+/// SFSR's bit that says that SFAR holds the address of the violation.
+pub(crate) const SFARVALID: u32 = 1 << 6;
+
 impl Fault {
     /// The exception that handles the fault, unless it escalates.
-    fn exception(self) -> u32 {
+    pub(crate) fn exception(self) -> u32 {
         match self {
             Fault::Undefined
             | Fault::InvalidState
@@ -113,11 +148,13 @@ impl Fault {
             | Fault::Stacking
             | Fault::Unstacking
             | Fault::LazySave => MEM_MANAGE,
+            Fault::Secure(_) => SECURE_FAULT,
             Fault::Breakpoint => DEBUG_MONITOR,
         }
     }
 
-    /// The bit the fault sets in CFSR, or for a breakpoint in HFSR.
+    /// The bit the fault sets in CFSR, or for a breakpoint in HFSR and for a
+    /// SecureFault in SFSR.
     fn status(self) -> u32 {
         match self {
             Fault::Undefined => cfsr::UNDEFINSTR,
@@ -133,6 +170,7 @@ impl Fault {
             Fault::Stacking => cfsr::MSTKERR,
             Fault::Unstacking => cfsr::MUNSTKERR,
             Fault::LazySave => cfsr::MLSPERR,
+            Fault::Secure(violation) => violation.status(),
             Fault::Breakpoint => hfsr::DEBUGEVT,
         }
     }
@@ -161,8 +199,7 @@ impl Faults {
     /// HFSR.FORCED (DDI 0403E.e B1.5.4, "Priority escalation").
     pub(crate) fn raise(&mut self, fault: Fault, nvic: &Nvic, masks: Masks) -> u32 {
         if fault == Fault::Breakpoint {
-            self.hfsr |= fault.status();
-            return HARD_FAULT;
+            return self.breakpoint();
         }
         let number = fault.exception();
         self.record(fault);
@@ -173,15 +210,39 @@ impl Faults {
         }
     }
 
+    /// A breakpoint escalates to HardFault, and sets HFSR.DEBUGEVT.
+    pub(crate) fn breakpoint(&mut self) -> u32 {
+        self.hfsr |= Fault::Breakpoint.status();
+        HARD_FAULT
+    }
+
     /// Set the bits of CFSR for `fault`, and its address.
     pub(crate) fn record(&mut self, fault: Fault) {
-        // MMFAR and BFAR are one register, so "the BFARVALID and MMFARVALID
-        // bits are mutually exclusive" (100166 0001-04 table 4-1).
         if let Fault::PreciseBusError(address) | Fault::DataAccess(address) = fault {
-            self.cfsr &= !(cfsr::MMARVALID | cfsr::BFARVALID);
-            self.address = Some(address);
+            self.address_record(address);
         }
         self.cfsr |= fault.status();
+    }
+
+    /// Set the fault address. MMFAR and BFAR are one register, so "the
+    /// BFARVALID and MMFARVALID bits are mutually exclusive" (100166 0001-04
+    /// table 4-1).
+    pub(crate) fn address_record(&mut self, address: u32) {
+        self.cfsr &= !(cfsr::MMARVALID | cfsr::BFARVALID);
+        self.address = Some(address);
+    }
+
+    /// Hand what belongs to BusFault and HardFault over to `other`, the faults
+    /// of the other Security state: SHCSR.BUSFAULTENA, BFSR and HFSR.
+    pub(crate) fn bus_faults_move(&mut self, other: &mut Faults) {
+        for (own, other, bits) in [
+            (&mut self.enables, &mut other.enables, BUSFAULTENA),
+            (&mut self.cfsr, &mut other.cfsr, BFSR),
+            (&mut self.hfsr, &mut other.hfsr, u32::MAX),
+        ] {
+            *other = *other & !bits | *own & bits;
+            *own &= !bits;
+        }
     }
 
     /// An exception that cannot be taken escalates to HardFault, and sets

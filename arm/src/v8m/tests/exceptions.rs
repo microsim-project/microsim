@@ -309,14 +309,14 @@ fn a_return_clears_faultmask_unless_from_nmi_or_hard_fault() {
     let mask = code(thumb_asm!(cpu = "cortex-m33", "cpsid f\n bx lr"));
     let mut m = machine_with_handlers(&svc(), &[(SVCALL, &mask)]);
     run_to(&mut m, MAIN + 2);
-    assert!(!m.cpu.masks().faultmask);
+    assert!(!m.cpu.masks().own.faultmask);
     let main = code(thumb_asm!(cpu = "cortex-m33", "str r3, [r2]\n nop"));
     let mut m = machine_with_handlers(&main, &[(NMI, &bx_lr())]);
     (m.cpu.r[2], m.cpu.r[3]) = (ICSR, 1 << 31);
     m.cpu.special_register_write(FAULTMASK, 1);
     run_to(&mut m, OWN_HANDLERS);
     run_to(&mut m, MAIN + 2);
-    assert!(m.cpu.masks().faultmask);
+    assert!(m.cpu.masks().own.faultmask);
 }
 
 /// Section C2.4.43: CPSID f sets FAULTMASK only "if [...]

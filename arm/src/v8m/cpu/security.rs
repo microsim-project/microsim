@@ -1,17 +1,25 @@
-//! The instructions of the Security Extension, and what others do because of
-//! it, on a core that stays in its Security state (DDI 0553B.z chapter B3).
+//! The Security states of the core: what each may access, the instructions of
+//! the Security Extension, and what others do because of it (DDI 0553B.z
+//! chapter B3).
 //!
-//! What would change the state stops the run by name.
+//! An instruction or an exception that would change the state stops the run by
+//! name.
+//
+// TODO: the transitions between the states.
 
-use super::super::security::{Security, is_exempt};
-use super::{Cpu, Exec, Trap, cycles, sysm};
+use super::protection::{R, RW};
+use super::{BELOW_LIMIT, Cpu, Exec, Fault, Trap, Violation, cycles, sysm};
 use crate::ComponentFault;
 use crate::thumb2::Thumb2;
 
-/// TT_RESP's fields that only Secure software sees: IRVALID, S, and where
-/// IREGION starts (section D1.2.269).
-const IRVALID: u32 = 1 << 23;
+/// TT_RESP's fields that only Secure software sees: SRVALID, NSR, NSRW, S and
+/// IRVALID, and where SREGION and IREGION start (section D1.2.269).
+const SRVALID: u32 = 1 << 17;
+const NSR: u32 = 1 << 20;
+const NSRW: u32 = 1 << 21;
 const S: u32 = 1 << 22;
+const IRVALID: u32 = 1 << 23;
+const SREGION: u32 = 8;
 const IREGION: u32 = 24;
 
 /// The payload that LR gets in a call from Secure to Non-secure code, with
@@ -21,8 +29,55 @@ const FNC_RETURN: u32 = 0xFEFF_FFFF;
 impl Cpu {
     /// Whether the core is in Secure state.
     #[inline]
-    pub(super) fn is_secure(&self) -> bool {
-        self.config.security.is_secure()
+    pub(in crate::v8m) fn is_secure(&self) -> bool {
+        self.scs.is_secure()
+    }
+
+    /// Go to the other Security state, of a core that has both.
+    // TODO: what changes the state, besides the tests.
+    #[cfg(test)]
+    pub(crate) fn security_state_change(&mut self) {
+        let other = &mut self.other;
+        std::mem::swap(&mut self.msp, &mut other.msp);
+        std::mem::swap(&mut self.psp, &mut other.psp);
+        std::mem::swap(&mut self.msplim, &mut other.msplim);
+        std::mem::swap(&mut self.psplim, &mut other.psplim);
+        std::mem::swap(&mut self.primask, &mut other.primask);
+        std::mem::swap(&mut self.basepri, &mut other.basepri);
+        std::mem::swap(&mut self.faultmask, &mut other.faultmask);
+        std::mem::swap(&mut self.npriv, &mut other.npriv);
+        std::mem::swap(&mut self.spsel, &mut other.spsel);
+        self.scs.state_change();
+    }
+
+    /// An access of Non-secure code to Secure memory at `addr` raises an AUVIOL
+    /// SecureFault (section E2.1.419, ValidateAddress()). Secure code may
+    /// access all memory.
+    pub(super) fn security_check(&self, addr: u32) -> Result<(), Trap> {
+        match self.scs.attribution(addr) {
+            Some(attribution) if !attribution.non_secure && !self.is_secure() => Err(Trap::Raise(
+                Fault::Secure(Violation::Access(addr)),
+                "an access to Secure memory from the Non-secure state",
+            )),
+            _ => Ok(()),
+        }
+    }
+
+    /// A fetch from memory of the other state raises a SecureFault: INVTRAN
+    /// from Non-secure memory in Secure state, and INVEP from Secure memory in
+    /// Non-secure state (section E2.1.419, ValidateAddress()).
+    pub(super) fn security_fetch_check(&self, addr: u32) -> Result<(), Trap> {
+        let Some(attribution) = self.scs.fetch_attribution(addr) else { return Ok(()) };
+        let (violation, why) = match (self.is_secure(), attribution.non_secure) {
+            (true, true) => {
+                (Violation::InvalidTransition, "a fetch from Non-secure memory in Secure state")
+            }
+            (false, false) => {
+                (Violation::InvalidEntry, "a fetch from Secure memory in Non-secure state")
+            }
+            _ => return Ok(()),
+        };
+        Err(Trap::Raise(Fault::Secure(violation), why))
     }
 
     /// Whether a branch to `addr` with BX, or with a load, returns from an
@@ -69,13 +124,22 @@ impl Cpu {
     }
 
     /// The fields of TT_RESP for `addr` that tell of its security, for any
-    /// Secure software (section E2.1.408, TTResp()).
-    ///
-    /// All memory is Secure, and so in no region of the SAU that is enabled.
-    pub(super) fn tt_security(&self, addr: u32) -> u32 {
-        let Security::Secure { idau, .. } = self.config.security else { return 0 };
-        let region = if is_exempt(addr) { None } else { idau(addr & !0x1F) };
-        S | region.map_or(0, |region| IRVALID | u32::from(region) << IREGION)
+    /// Secure software, where the other fields are `response` (section
+    /// E2.1.408, TTResp()).
+    pub(super) fn tt_security(&self, addr: u32, response: u32) -> u32 {
+        let Some(found) = self.scs.attribution(addr).filter(|_| self.is_secure()) else {
+            return 0;
+        };
+        let region = |region: Option<u8>, valid, first| {
+            region.map_or(0, |region| valid | u32::from(region) << first)
+        };
+        let of_non_secure = |permitted, bit| if response & permitted != 0 { bit } else { 0 };
+        region(found.sau_region, SRVALID, SREGION)
+            | region(found.idau_region, IRVALID, IREGION)
+            | match found.non_secure {
+                true => of_non_secure(R, NSR) | of_non_secure(RW, NSRW),
+                false => S,
+            }
     }
 
     /// VLSTM and VLLDM, which save and restore Secure floating-point state
@@ -102,63 +166,62 @@ impl Cpu {
     /// C2.4.125). From that state itself they are "RAZ/WI".
     pub(super) fn non_secure_register(&self, sysm: u32) -> Result<u32, Trap> {
         self.non_secure_register_check(sysm)?;
-        let bank = &self.non_secure;
+        let other = &self.other;
         Ok(match sysm {
             _ if !self.is_secure() => 0,
             sysm::CONTROL_NS => {
-                u32::from(bank.npriv) | u32::from(bank.spsel) << 1 | u32::from(self.fpca) << 2
+                u32::from(other.npriv) | u32::from(other.spsel) << 1 | u32::from(self.fpca) << 2
             }
-            sysm::SP_NS if self.uses_psp_ns() => bank.psp,
-            sysm::SP_NS => bank.msp,
+            sysm::SP_NS if self.uses_psp_ns() => other.psp,
+            sysm::SP_NS => other.msp,
             _ if !self.privileged() => 0,
-            sysm::MSP_NS => bank.msp,
-            sysm::PSP_NS => bank.psp,
-            sysm::MSPLIM_NS => bank.msplim,
-            sysm::PSPLIM_NS => bank.psplim,
-            // The masks, which cannot be set.
-            _ => 0,
+            sysm::MSP_NS => other.msp,
+            sysm::PSP_NS => other.psp,
+            sysm::MSPLIM_NS => other.msplim,
+            sysm::PSPLIM_NS => other.psplim,
+            sysm::PRIMASK_NS => u32::from(other.primask),
+            sysm::BASEPRI_NS => u32::from(other.basepri),
+            _ => u32::from(other.faultmask),
         })
     }
 
     /// Write `sysm`, a register of the Non-secure state, with MSR (section
     /// C2.4.126).
+    ///
+    /// SP_NS is subject to the check of its limit, and the STKOF UsageFault is
+    /// the Non-secure state's.
     pub(super) fn non_secure_register_write(&mut self, sysm: u32, value: u32) -> Result<(), Trap> {
         self.non_secure_register_check(sysm)?;
         if !self.is_secure() {
             return Ok(());
         }
-        let (on_psp, privileged) = (self.uses_psp_ns(), self.privileged());
-        let bank = &mut self.non_secure;
+        let privileged = self.privileged();
         match sysm {
             sysm::SP_NS => {
-                let (sp, limit) = if on_psp {
-                    (&mut bank.psp, bank.psplim)
-                } else {
-                    (&mut bank.msp, bank.msplim)
-                };
-                if value & !3 < limit {
-                    return Err(self.unsupported("SP_NS written with a value below its limit"));
+                let on_psp = self.uses_psp_ns();
+                let limit = if on_psp { self.other.psplim } else { self.other.msplim };
+                if self.limit_violated(value, limit, false) {
+                    let target = self.fault_handler_in(Fault::StackOverflow, false, BELOW_LIMIT)?;
+                    return Err(Trap::Take(target));
                 }
-                *sp = value & !3;
+                *(if on_psp { &mut self.other.psp } else { &mut self.other.msp }) = value & !3;
             }
             _ if !privileged => {}
-            sysm::MSP_NS => bank.msp = value & !3,
-            sysm::PSP_NS => bank.psp = value & !3,
-            sysm::MSPLIM_NS => bank.msplim = value & !7,
-            sysm::PSPLIM_NS => bank.psplim = value & !7,
-            sysm::CONTROL_NS => {
-                bank.npriv = value & 1 != 0;
-                bank.spsel = value & 2 != 0;
-                self.fpca = self.config.fpu && value & 4 != 0;
+            sysm::MSP_NS => self.other.msp = value & !3,
+            sysm::PSP_NS => self.other.psp = value & !3,
+            sysm::MSPLIM_NS => self.other.msplim = value & !7,
+            sysm::PSPLIM_NS => self.other.psplim = value & !7,
+            sysm::PRIMASK_NS => self.other.primask = value & 1 != 0,
+            sysm::BASEPRI_NS => self.other.basepri = self.scs.nvic.priority_bits(value),
+            sysm::FAULTMASK_NS => {
+                if self.faultmask_permits(value & 1 != 0) {
+                    self.other.faultmask = value & 1 != 0;
+                }
             }
-            // They raise the priority of Secure code too (section E2.1.128,
-            // ExecutionPriority()).
-            sysm::BASEPRI_NS if self.scs.nvic.priority_bits(value) == 0 => {}
-            sysm::PRIMASK_NS | sysm::FAULTMASK_NS if value & 1 == 0 => {}
             _ => {
-                return Err(
-                    self.unsupported("PRIMASK_NS, BASEPRI_NS or FAULTMASK_NS set by Secure code")
-                );
+                self.other.npriv = value & 1 != 0;
+                self.other.spsel = value & 2 != 0;
+                self.fpca = self.config.fpu && value & 4 != 0;
             }
         }
         Ok(())
@@ -167,7 +230,7 @@ impl Cpu {
     /// Whether the Non-secure state's stack pointer would be PSP_NS, in the
     /// mode that the core is in.
     fn uses_psp_ns(&self) -> bool {
-        self.non_secure.spsel && self.ipsr == 0
+        self.other.spsel && self.ipsr == 0
     }
 
     /// Whether MRS and MSR know `sysm`, which has bit 7 set.

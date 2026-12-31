@@ -4,7 +4,9 @@
 //!
 //! The registers are those of the Security state that the core is in, which
 //! without the Security Extension is the Non-secure one. Secure software also
-//! sees the Non-secure state's, from 0xE002_E000.
+//! sees the Non-secure state's, from 0xE002_E000. A core with both states has
+//! two of most registers, and some have bits that both states share, or that
+//! only one of them sees (DDI 0553B.z section D1.2).
 //!
 //! Any without a model faults when touched, naming the register (DDI 0553B.z
 //! section D1.1): debug, and most of the identification registers. So do the
@@ -16,9 +18,9 @@ use super::Config;
 use super::mpu::{self, Mpu};
 use super::security::{self, SecureRegisters, Security, aircr};
 use crate::Size;
-use crate::faults::{self, Fault, Faults};
+use crate::faults::{self, BFSR, BUSFAULTENA, Fault, Faults, SFARVALID, Violation};
 use crate::nvic::exception::*;
-use crate::nvic::{Masks, Nvic, StateBit, reg as nvic};
+use crate::nvic::{self as nvic_state, MAX_IRQS, Nvic, Set, StateBit, reg as nvic};
 use crate::systick::SysTick;
 
 /// Where the System Control Space starts and ends.
@@ -90,7 +92,11 @@ const SHCSR_READ_ONLY: [StateBit; 2] = [(5, NMI, false), (2, HARD_FAULT, false)]
 /// SECUREFAULTENA, and SECUREFAULTPENDED and SECUREFAULTACT, which are RAZ/WI
 /// from the Non-secure state.
 const SECUREFAULTENA: u32 = 1 << 19;
-const SECUREFAULT_STATE: u32 = 1 << 20 | 1 << 4;
+const SECUREFAULT_STATE: [StateBit; 2] = [(20, SECURE_FAULT, true), (4, SECURE_FAULT, false)];
+
+/// The system exceptions of which each Security state has its own (section
+/// B3.13). SysTick is one, as the core has two timers.
+pub(super) const BANKED: [u32; 6] = [HARD_FAULT, MEM_MANAGE, USAGE_FAULT, SVCALL, PENDSV, SYSTICK];
 
 /// Whether the register at `offset` takes accesses of `size`, on a core with
 /// or without the Security Extension.
@@ -109,6 +115,9 @@ pub fn takes(offset: u32, size: Size, security: Security) -> bool {
 fn mask(size: Size) -> u32 {
     u32::MAX >> (32 - 8 * size.bytes())
 }
+
+/// CFSR's BFARVALID.
+const BFARVALID: u32 = 1 << 15;
 
 /// CPACR's CP10 and CP11 fields (DDI 0553B.z section D1.2.14). Those of
 /// the other coprocessors, which the core does not have, are RAZ/WI.
@@ -140,6 +149,10 @@ const TS: u32 = 1 << 26;
 const SFRDY: u32 = 1 << 7;
 const S: u32 = 1 << 2;
 const FPCCR_SECURE: u32 = LSPENS | CLRONRETS | TS | SFRDY | S;
+/// Those that each Security state has.
+const FPCCR_BANKED: u32 = ASPEN | UFRDY | SPLIMVIOL | MMRDY | THREAD | USER | LSPACT;
+/// Those that are RAZ/WI from the Non-secure state with AIRCR.BFHFNMINS clear.
+const FPCCR_BUS_FAULT: u32 = BFRDY | HFRDY;
 /// FPDSCR's fields: AHP, DN, FZ and RMode (D1.2.102). FZ16 and LTPSIZE belong
 /// to extensions the core does not have.
 const FPDSCR_FIELDS: u32 = 0x07C0_0000;
@@ -284,72 +297,218 @@ pub struct Requests {
     pub reset: bool,
 }
 
-/// The System Control Space.
+/// The registers of which each Security state has its own, and those bits of
+/// others that each has (section D1.2). The rest is the same in both.
 #[derive(Clone, Debug)]
-pub struct Scs {
-    config: Config,
-    /// The exceptions' states and priorities.
-    pub nvic: Nvic,
-    pub vtor: u32,
-    pub sleep_on_exit: bool,
-    pub sleep_deep: bool,
+struct Bank {
+    vtor: u32,
+    sleep_on_exit: bool,
     /// CCR's bits that software can set, in their place.
     ccr: u32,
+    /// What belongs to BusFault and HardFault, which the states share, is with
+    /// the state that BusFault targets, and SFAR with the Secure one. The core
+    /// has "two physical fault address registers" (PM0264 rev 8 section
+    /// 2.6.3).
     faults: Faults,
     /// CPACR's CP10 and CP11 fields, in their place. DDI 0553B.z section
     /// D1.2.14 leaves them UNKNOWN at reset. Here they deny access, so that
     /// firmware that forgets to permit it finds out.
     cpacr: u32,
-    pub(super) mpu: Mpu,
+    mpu: Mpu,
+    /// FPCCR's bits in [`FPCCR_BANKED`].
     fpccr: u32,
     /// FPCAR and FPDSCR: where a lazy save goes, and what FPSCR starts from.
     /// Both are zero at reset (100230 0004-00 table B5-1).
     fpcar: u32,
     fpdscr: u32,
     systick: SysTick,
-    /// What only Secure software sees, if the core is in Secure state.
-    secure: Option<SecureRegisters>,
-    /// CPACR and VTOR of the Non-secure state, for a core in Secure state.
-    cpacr_ns: u32,
-    vtor_ns: u32,
+}
+
+impl Bank {
+    fn new(config: &Config) -> Bank {
+        Bank {
+            vtor: config.init_vtor,
+            sleep_on_exit: false,
+            ccr: 0,
+            faults: Faults::default(),
+            cpacr: 0,
+            mpu: Mpu::new(config.mpu_regions),
+            fpccr: ASPEN,
+            fpcar: 0,
+            fpdscr: 0,
+            systick: SysTick::new(config.systick_divider, config.systick_calib),
+        }
+    }
+}
+
+/// What a core with both Security states has besides.
+#[derive(Clone, Debug)]
+pub(super) struct Both {
+    /// The registers of the state that the core is not in, and its system
+    /// exceptions.
+    other: Bank,
+    pub(super) exceptions: nvic_state::Bank,
+    pub(super) registers: SecureRegisters,
+}
+
+/// The System Control Space.
+#[derive(Clone, Debug)]
+pub struct Scs {
+    config: Config,
+    /// The exceptions' states and priorities. Of the system exceptions that
+    /// each Security state has, they are the ones of the state that the core is
+    /// in.
+    pub nvic: Nvic,
+    /// The registers of the state that the core is in.
+    own: Bank,
+    pub sleep_deep: bool,
+    /// FPCCR's bits that are not in [`FPCCR_BANKED`].
+    fpccr: u32,
+    /// Whether the core is in Secure state.
+    secure: bool,
+    /// For a core with both Security states. Its registers are here as those
+    /// of the state it is in, so that nothing has to ask for the state until
+    /// it changes, and a core with one state pays nothing.
+    pub(super) both: Option<Box<Both>>,
 }
 
 impl Scs {
     pub fn new(config: Config) -> Scs {
-        let secure = match config.security {
-            Security::Secure { sau_regions, .. } => {
-                Some(SecureRegisters::new(sau_regions, config.fpu))
-            }
+        let both = match config.security {
+            Security::Secure { sau_regions, idau } => Some(Box::new(Both {
+                // VTOR_NS is UNKNOWN at reset (section D1.2.272), and zero
+                // here.
+                other: Bank { vtor: 0, ..Bank::new(&config) },
+                exceptions: nvic_state::Bank::default(),
+                registers: SecureRegisters::new(sau_regions, idau, config.fpu),
+            })),
             Security::Absent | Security::NonSecure => None,
         };
         Scs {
             config,
             nvic: Nvic::new(config.irq_count, config.priority_bits),
-            vtor: config.init_vtor,
-            sleep_on_exit: false,
+            own: Bank::new(&config),
             sleep_deep: false,
-            ccr: 0,
-            faults: Faults::default(),
-            cpacr: 0,
-            mpu: Mpu::new(config.mpu_regions),
-            fpccr: ASPEN | LSPEN | if secure.is_some() { S } else { 0 },
-            fpcar: 0,
-            fpdscr: 0,
-            systick: SysTick::new(config.systick_divider, config.systick_calib),
-            secure,
-            cpacr_ns: 0,
-            vtor_ns: 0,
+            fpccr: LSPEN | if both.is_some() { S } else { 0 },
+            secure: both.is_some(),
+            both,
         }
+    }
+
+    // ---- the Security states ----
+
+    /// Whether the core is in Secure state.
+    #[inline]
+    pub(super) fn is_secure(&self) -> bool {
+        self.secure
+    }
+
+    /// Whether software sees only what belongs to the Non-secure state, of a
+    /// core that has both.
+    #[inline]
+    pub(super) fn is_restricted(&self) -> bool {
+        self.both.is_some() && !self.secure
+    }
+
+    /// Go to the other Security state, of a core that has both.
+    pub(super) fn state_change(&mut self) {
+        let Some(both) = &mut self.both else { return };
+        std::mem::swap(&mut self.own, &mut both.other);
+        self.nvic.bank_swap(&mut both.exceptions, Set::of(BANKED));
+        self.secure = !self.secure;
+        self.irqs_show();
+    }
+
+    /// Show the external interrupts that software in this state may see: "all
+    /// others are RAZ/WI" (section D1.2.188 and those of the NVIC's registers).
+    fn irqs_show(&mut self) {
+        let Some(both) = &self.both else { return };
+        let irqs = if self.secure { self.nvic.irqs() } else { both.registers.itns };
+        self.nvic.visible_set(irqs);
+    }
+
+    /// Whether AIRCR.BFHFNMINS gives BusFault and NMI to the Non-secure state,
+    /// so that its software sees what belongs to them.
+    fn bfhfnmins(&self) -> bool {
+        self.both.as_ref().is_none_or(|both| both.registers.bfhfnmins())
+    }
+
+    /// Whether software sees what belongs to BusFault, HardFault and NMI.
+    fn shows_bus_fault(&self) -> bool {
+        self.secure || self.bfhfnmins()
+    }
+
+    /// The registers of the Secure state, or of the Non-secure one.
+    fn bank(&self, secure: bool) -> &Bank {
+        match &self.both {
+            Some(both) if secure != self.secure => &both.other,
+            _ => &self.own,
+        }
+    }
+
+    fn bank_mut(&mut self, secure: bool) -> &mut Bank {
+        match &mut self.both {
+            Some(both) if secure != self.secure => &mut both.other,
+            _ => &mut self.own,
+        }
+    }
+
+    /// The faults of the state that BusFault targets, with those that belong
+    /// to it and HardFault.
+    pub(super) fn bus_faults(&self) -> &Faults {
+        &self.bank(!self.bfhfnmins()).faults
+    }
+
+    pub(super) fn bus_faults_mut(&mut self) -> &mut Faults {
+        let secure = !self.bfhfnmins();
+        &mut self.bank_mut(secure).faults
+    }
+
+    /// The faults of the Secure state, or of the Non-secure one.
+    pub(super) fn faults(&self, secure: bool) -> &Faults {
+        &self.bank(secure).faults
+    }
+
+    /// The MPU of the Secure state, or of the Non-secure one.
+    pub(super) fn mpu(&self, secure: bool) -> &Mpu {
+        &self.bank(secure).mpu
+    }
+
+    /// The MPU of the state that the core is in.
+    #[inline]
+    pub(super) fn own_mpu(&self) -> &Mpu {
+        &self.own.mpu
+    }
+
+    /// VTOR of the Secure state, or of the Non-secure one.
+    pub(super) fn vtor(&self, secure: bool) -> u32 {
+        self.bank(secure).vtor
+    }
+
+    /// SCR.SLEEPONEXIT of the state that the core is in.
+    pub(super) fn sleep_on_exit(&self) -> bool {
+        self.own.sleep_on_exit
+    }
+
+    /// What the attribution units say of `addr`, for a data access or a fetch.
+    /// A core without the extension, or that stays in Non-secure state, does
+    /// not ask.
+    pub(super) fn attribution(&self, addr: u32) -> Option<security::Attribution> {
+        Some(self.both.as_ref()?.registers.attribution(addr, self.secure))
+    }
+
+    pub(super) fn fetch_attribution(&self, addr: u32) -> Option<security::Attribution> {
+        Some(self.both.as_ref()?.registers.fetch_attribution(addr, self.secure))
     }
 
     /// CPACR.CP10, which decides who may use the FPU.
     pub fn cp10(&self) -> u32 {
-        self.cpacr >> 20 & 3
+        self.own.cpacr >> 20 & 3
     }
 
     /// FPCCR.ASPEN: a floating-point instruction sets CONTROL.FPCA.
     pub(crate) fn aspen(&self) -> bool {
-        self.fpccr & ASPEN != 0
+        self.own.fpccr & ASPEN != 0
     }
 
     /// FPCCR.LSPEN: exception entry leaves the floating-point state to a
@@ -366,30 +525,30 @@ impl Scs {
 
     /// FPCCR.LSPACT: the lazy save is outstanding.
     pub(crate) fn lspact(&self) -> bool {
-        self.fpccr & LSPACT != 0
+        self.own.fpccr & LSPACT != 0
     }
 
     pub(crate) fn lspact_set(&mut self, active: bool) {
-        self.fpccr = self.fpccr & !LSPACT | if active { LSPACT } else { 0 };
+        self.own.fpccr = self.own.fpccr & !LSPACT | if active { LSPACT } else { 0 };
     }
 
     /// FPCCR.SPLIMVIOL: the lazy save would go below the stack limit.
     pub(crate) fn splimviol(&self) -> bool {
-        self.fpccr & SPLIMVIOL != 0
+        self.own.fpccr & SPLIMVIOL != 0
     }
 
     /// FPCCR.USER: the lazy save is to be made as unprivileged code.
     pub(crate) fn fpccr_user(&self) -> bool {
-        self.fpccr & USER != 0
+        self.own.fpccr & USER != 0
     }
 
     /// FPCAR: where the lazy save stores S0.
     pub(crate) fn fpcar(&self) -> u32 {
-        self.fpcar
+        self.own.fpcar
     }
 
     pub(crate) fn fpdscr(&self) -> u32 {
-        self.fpdscr
+        self.own.fpdscr
     }
 
     /// UpdateFPCCR(): exception entry leaves the floating-point state to a
@@ -407,27 +566,36 @@ impl Scs {
         thread: bool,
         priority: i32,
     ) {
-        self.fpcar = addr & !7;
-        let ready = |number| self.faults.enabled(number) && priority > self.nvic.priority(number);
-        let bits = [
+        let secure = self.secure;
+        let ready = |number, secure| {
+            let target = self.target(number, secure);
+            self.fault_enabled(target) && priority > self.priority(target)
+        };
+        let shared = [
+            (priority > -1, HFRDY),
+            (ready(BUS_FAULT, secure), BFRDY),
+            (ready(SECURE_FAULT, secure), SFRDY),
+            (secure, S),
+        ];
+        let banked = [
             (true, LSPACT),
             (violates, SPLIMVIOL),
             (!privileged, USER),
             (thread, THREAD),
-            (priority > -1, HFRDY),
-            (ready(BUS_FAULT), BFRDY),
-            (ready(MEM_MANAGE), MMRDY),
-            (ready(USAGE_FAULT), UFRDY),
-            (
-                self.secure.as_ref().is_some_and(|secure| {
-                    let of_fault = i32::from(secure.secure_fault_priority);
-                    secure.secure_fault_enabled && priority > of_fault
-                }),
-                SFRDY,
-            ),
+            (ready(MEM_MANAGE, secure), MMRDY),
+            (ready(USAGE_FAULT, secure), UFRDY),
         ];
-        let state = bits.iter().filter(|&&(set, _)| set).fold(0, |state, &(_, bit)| state | bit);
-        self.fpccr = self.fpccr & !(FPCCR_STATE | SFRDY) | state;
+        let other_ufrdy = ready(USAGE_FAULT, !secure);
+        let bits = |bits: &[(bool, u32)]| {
+            bits.iter().filter(|&&(set, _)| set).fold(0, |state, &(_, bit)| state | bit)
+        };
+        self.fpccr = self.fpccr & !(FPCCR_STATE | SFRDY | S) | bits(&shared);
+        self.own.fpccr = self.own.fpccr & ASPEN | bits(&banked);
+        self.own.fpcar = addr & !7;
+        if let Some(both) = &mut self.both {
+            let other = &mut both.other.fpccr;
+            *other = *other & !UFRDY | if other_ufrdy { UFRDY } else { 0 };
+        }
     }
 
     /// FPCCR.HFRDY: a HardFault could have been taken when exception entry left
@@ -438,23 +606,24 @@ impl Scs {
 
     /// FPCCR.MMRDY: as [`Scs::hfrdy`], for a MemManage fault.
     pub(crate) fn mmrdy(&self) -> bool {
-        self.fpccr & MMRDY != 0
+        self.own.fpccr & MMRDY != 0
     }
 
     /// CCR.UNALIGN_TRP.
     pub(crate) fn unalign_trp(&self) -> bool {
-        self.ccr & UNALIGN_TRP != 0
+        self.own.ccr & UNALIGN_TRP != 0
     }
 
     /// CCR.DIV_0_TRP.
     pub(crate) fn div_0_trp(&self) -> bool {
-        self.ccr & DIV_0_TRP != 0
+        self.own.ccr & DIV_0_TRP != 0
     }
 
-    /// CCR.STKOFHFNMIGN: the stack limits do not hold in the NMI and
-    /// HardFault handlers, or with FAULTMASK set.
-    pub(crate) fn stkofhfnmign(&self) -> bool {
-        self.ccr & STKOFHFNMIGN != 0
+    /// CCR.STKOFHFNMIGN of the Secure state, or of the Non-secure one: its
+    /// stack limits do not hold in its NMI and HardFault handlers, or with its
+    /// FAULTMASK set.
+    pub(super) fn stkofhfnmign(&self, secure: bool) -> bool {
+        self.bank(secure).ccr & STKOFHFNMIGN != 0
     }
 
     // ---- faults ----
@@ -463,55 +632,75 @@ impl Scs {
     /// STIR, and only with CCR.USERSETMPEND set (DDI 0553B.z section
     /// D1.2.9).
     pub(crate) fn unprivileged_may_access(&self, offset: u32) -> bool {
-        offset == reg::STIR && self.ccr & USERSETMPEND != 0
+        offset == reg::STIR && self.own.ccr & USERSETMPEND != 0
     }
 
-    /// Record that `fault` happened, and give the exception that handles
-    /// it, as [`Faults::raise`] does.
-    pub(crate) fn raise(&mut self, fault: Fault, masks: Masks) -> u32 {
-        self.faults.raise(fault, &self.nvic, masks)
-    }
-
-    /// Whether SHCSR enables the configurable fault exception `number`.
-    pub(crate) fn fault_enabled(&self, number: u32) -> bool {
-        self.faults.enabled(number)
-    }
-
-    /// Record that `fault` happened, as [`Faults::record`] does.
-    pub(crate) fn fault_record(&mut self, fault: Fault) {
-        self.faults.record(fault);
-    }
-
-    /// Escalate to HardFault, as [`Faults::escalate`] does.
-    pub(crate) fn escalate(&mut self) -> u32 {
-        self.faults.escalate()
+    /// Record that `fault` happened, for the Secure state or the Non-secure one
+    /// to handle.
+    ///
+    /// The Secure state's fault address register is SFAR too. DDI 0553B.z
+    /// section E2.1.419 has a fault replace the address of one before. PM0264
+    /// rev 8 section 2.6.3 has the first one stay until software clears its
+    /// valid bit, which no measurement confirms.
+    pub(super) fn fault_record(&mut self, fault: Fault, secure: bool) {
+        let faults = &mut self.bank_mut(secure).faults;
+        let address = match fault {
+            Fault::Secure(violation) => {
+                if let Violation::Access(addr) = violation {
+                    faults.address_record(addr);
+                }
+                if let Some(both) = &mut self.both {
+                    both.registers.record(violation);
+                }
+                return;
+            }
+            Fault::PreciseBusError(_) | Fault::DataAccess(_) => true,
+            _ => false,
+        };
+        faults.record(fault);
+        if let Some(both) = self.both.as_mut().filter(|_| address && secure) {
+            both.registers.sfsr &= !SFARVALID;
+        }
     }
 
     // ---- SysTick ----
 
     /// Bring SysTick up to `cycle`: reaching zero sets COUNTFLAG, and pends
-    /// the SysTick exception if TICKINT is set.
+    /// the SysTick exception if TICKINT is set. Each state has a timer, and
+    /// both count.
     pub(crate) fn sync(&mut self, cycle: u64) {
-        if self.systick.pends(cycle) {
+        if self.own.systick.pends(cycle) {
             self.nvic.set_pending(SYSTICK);
+        }
+        if let Some(both) = &mut self.both
+            && both.other.systick.pends(cycle)
+        {
+            both.exceptions.set_pending(SYSTICK);
         }
     }
 
     /// The next cycle at which SysTick will pend its exception, for a core
     /// that sleeps until then.
     pub(crate) fn next_event(&self) -> Option<u64> {
-        self.systick.next_event()
+        let other = self.both.as_ref().and_then(|both| both.other.systick.next_event());
+        self.own.systick.next_event().into_iter().chain(other).min()
     }
 
     /// Stop SysTick's clocks at `cycle`, as deep sleep does.
     pub(crate) fn systick_stop(&mut self, cycle: u64) {
         self.sync(cycle);
-        self.systick.stop(cycle);
+        self.systicks().for_each(|systick| systick.stop(cycle));
     }
 
     /// Start SysTick's clocks again at `cycle`.
     pub(crate) fn systick_start(&mut self, cycle: u64) {
-        self.systick.start(cycle);
+        self.systicks().for_each(|systick| systick.start(cycle));
+    }
+
+    /// The timer of each state.
+    fn systicks(&mut self) -> impl Iterator<Item = &mut SysTick> {
+        let other = self.both.iter_mut().map(|both| &mut both.other.systick);
+        std::iter::once(&mut self.own.systick).chain(other)
     }
 
     // ---- registers ----
@@ -553,67 +742,82 @@ impl Scs {
     /// Read a register. `ipsr` is the core's, for ICSR.
     fn word_read(&mut self, offset: u32, cycle: u64, ipsr: u32) -> Result<u32, ComponentFault> {
         self.sync(cycle);
-        if let Some(value) = self.systick.read(offset, cycle) {
+        if let Some(value) = self.own.systick.read(offset, cycle) {
             return Ok(value);
         }
-        let unmodelled = ComponentFault::Unmodelled { what: name(offset) };
+        let unmodelled = ComponentFault::Unmodelled { what: self.name(offset) };
         Ok(match offset {
+            // "RAZ/WI from Non-secure state" (section D1.2.188).
+            reg::ITNS0..=reg::ITNS15 => {
+                let first = IRQ0 + 8 * (offset - reg::ITNS0);
+                match self.both.as_ref().filter(|_| self.secure && first < IRQ0 + MAX_IRQS) {
+                    Some(both) => both.registers.itns.word(first),
+                    None => 0,
+                }
+            }
             reg::ICTR => self.nvic.ictr(),
-            // NVIC_ITNSn is RAZ/WI from the Non-secure state (D1.2.188), and in
-            // Secure state all interrupts are Secure. AFSR implemented (PM0264
-            // rev 8 table 59), and STIR's INTID "reads as zero" (D1.2.239).
-            reg::ACTLR | reg::CPPWR | reg::ITNS0..=reg::ITNS15 | reg::AFSR | reg::STIR => 0,
+            // AFSR is not implemented (PM0264 rev 8 table 59), and STIR's INTID
+            // "reads as zero" (D1.2.239).
+            reg::ACTLR | reg::CPPWR | reg::AFSR | reg::STIR => 0,
             nvic::ISER0..=nvic::IPR123 => self.nvic.read(offset).ok_or(unmodelled)?,
             reg::CPUID => self.config.cpuid,
             // PENDNMISET reads as "NMI exception pending" (D1.2.126).
-            reg::ICSR => u32::from(self.nvic.is_pending(NMI)) << 31 | self.nvic.icsr(ipsr),
-            reg::VTOR => self.vtor,
+            reg::ICSR => {
+                let nmi = self.shows_bus_fault() && self.nvic.is_pending(NMI);
+                u32::from(nmi) << 31 | self.icsr(ipsr)
+            }
+            reg::VTOR => self.own.vtor,
             // VECTKEYSTAT, and BFHFNMINS, which is RAO/WI without the
             // Security Extension (D1.2.3).
             reg::AIRCR => {
-                let secure = self.secure.as_ref().map(|secure| secure.aircr);
-                0xFA05_0000 | self.nvic.prigroup << 8 | secure.unwrap_or(aircr::BFHFNMINS)
+                let of_secure = match &self.both {
+                    Some(both) if self.secure => both.registers.aircr,
+                    Some(both) => both.registers.aircr & aircr::BFHFNMINS,
+                    None => aircr::BFHFNMINS,
+                };
+                0xFA05_0000 | self.nvic.prigroup << 8 | of_secure
             }
             reg::SCR => {
-                let sleep_deep_s = self.secure.as_ref().is_some_and(|secure| secure.sleep_deep_s);
-                u32::from(self.sleep_on_exit) << 1
-                    | u32::from(self.sleep_deep) << 2
-                    | u32::from(sleep_deep_s) << 3
-                    | u32::from(self.nvic.sev_on_pend) << 4
+                let sleep_deep_s = self.sleep_deep_s();
+                u32::from(self.own.sleep_on_exit) << 1
+                    | u32::from(self.sleep_deep && (self.secure || !sleep_deep_s)) << 2
+                    | u32::from(self.secure && sleep_deep_s) << 3
+                    | u32::from(self.nvic.sev_on_pend()) << 4
             }
-            reg::CCR => CCR_RES1 | self.ccr,
+            reg::CCR => CCR_RES1 | self.own.ccr,
             reg::SHPR1..=reg::SHPR3 => {
-                // PRI_7, SecureFault's (D1.2.234).
-                let secure = self.secure.as_ref().filter(|_| offset == reg::SHPR1);
-                self.nvic.shpr_read((offset - reg::SHPR1) / 4 + 1)
-                    | secure.map_or(0, |secure| u32::from(secure.secure_fault_priority) << 24)
+                self.nvic.shpr_read((offset - reg::SHPR1) / 4 + 1) & !self.shpr_hidden(offset)
             }
-            reg::SHCSR => {
-                let enabled =
-                    self.secure.as_ref().is_some_and(|secure| secure.secure_fault_enabled);
-                self.faults.enables()
-                    | if enabled { SECUREFAULTENA } else { 0 }
-                    | self.nvic.state(&SHCSR_STATE)
-                    | self.nvic.state(&SHCSR_READ_ONLY)
+            reg::SHCSR => self.shcsr_read(),
+            faults::reg::CFSR => {
+                let shared =
+                    if self.shows_bus_fault() { self.bus_faults().read(offset)? } else { 0 };
+                self.own.faults.read(offset)? & !BFSR | shared & BFSR
             }
-            faults::reg::CFSR | faults::reg::HFSR | faults::reg::MMFAR | faults::reg::BFAR => {
-                self.faults.read(offset)?
-            }
+            faults::reg::HFSR | faults::reg::BFAR if !self.shows_bus_fault() => 0,
+            faults::reg::HFSR | faults::reg::BFAR => self.bus_faults().read(offset)?,
+            faults::reg::MMFAR => self.own.faults.read(offset)?,
             reg::ID_PFR0 => ID_PFR0,
             reg::ID_PFR1 if self.config.security.is_present() => ID_PFR1 | ID_PFR1_SECURITY,
             reg::ID_PFR1 => ID_PFR1,
-            reg::CPACR => self.cpacr,
+            reg::CPACR => self.own.cpacr,
             _ if self.config.security.is_present() && security::is_secure_only(offset) => {
-                self.secure.as_ref().map_or(Ok(0), |secure| secure.read(offset))?
+                match self.both.as_ref().filter(|_| self.secure) {
+                    Some(_) if offset == security::reg::SFAR => {
+                        self.own.faults.read(faults::reg::MMFAR)?
+                    }
+                    Some(both) => both.registers.read(offset),
+                    None => 0,
+                }
             }
             mpu::reg::TYPE..=mpu::reg::RLAR_A3 | mpu::reg::MAIR0..=mpu::reg::MAIR1 => {
-                self.mpu.read(offset)
+                self.own.mpu.read(offset)
             }
             // Without the FPU, they read as zero.
             reg::FPCCR..=reg::MVFR2 if !self.config.fpu => 0,
-            reg::FPCCR => self.fpccr,
-            reg::FPCAR => self.fpcar,
-            reg::FPDSCR => self.fpdscr,
+            reg::FPCCR => self.own.fpccr | self.fpccr & self.fpccr_shown(),
+            reg::FPCAR => self.own.fpcar,
+            reg::FPDSCR => self.own.fpdscr,
             reg::MVFR0 => MVFR0,
             reg::MVFR1 => MVFR1,
             reg::MVFR2 => MVFR2,
@@ -631,128 +835,252 @@ impl Scs {
     ) -> Result<Requests, ComponentFault> {
         self.sync(cycle);
         let mut requests = Requests::default();
-        if self.systick.write(offset, value, cycle) {
+        if self.own.systick.write(offset, value, cycle) {
             return Ok(requests);
         }
+        let name = self.name(offset);
         let unmodelled = |what| Err(ComponentFault::Unmodelled { what });
         match offset {
             // They disable parts of the core that the model does not have, and
             // let the FPU lose its state while it sleeps.
-            reg::ACTLR | reg::CPPWR if value != 0 => return unmodelled(name(offset)),
-            reg::ITNS0..=reg::ITNS15 if self.secure.is_some() && self.has_irqs(offset, value) => {
-                return unmodelled(
-                    "an interrupt that NVIC_ITNSn gives to the Non-secure state, as the core stays \
-                     in Secure state",
-                );
-            }
+            reg::ACTLR | reg::CPPWR if value != 0 => return unmodelled(name),
+            reg::ITNS0..=reg::ITNS15 => self.itns_write(8 * (offset - reg::ITNS0), value),
             // Read-only, or RAZ/WI.
             reg::ICTR
             | reg::ACTLR
             | reg::CPPWR
-            | reg::ITNS0..=reg::ITNS15
             | reg::CPUID
             | reg::AFSR..=reg::ID_PFR1
             | reg::MVFR0..=reg::MVFR2 => {}
             nvic::ISER0..=nvic::IPR123 => {
                 let event = self.nvic.write(offset, value);
-                requests.event = event.ok_or(ComponentFault::Unmodelled { what: name(offset) })?;
+                requests.event = event.ok_or(ComponentFault::Unmodelled { what: name })?;
             }
             // PENDNMICLR and the bits as in ARMv7-M (D1.2.126).
             reg::ICSR => {
-                let bits = [(31, 30, NMI), (28, 27, PENDSV), (26, 25, SYSTICK)];
-                self.nvic.icsr_write(value, &bits, pc)?;
+                let bits = [(28, 27, PENDSV), (26, 25, SYSTICK), (31, 30, NMI)];
+                let shown = if self.shows_bus_fault() { 3 } else { 2 };
+                self.nvic.icsr_write(value, &bits[..shown], pc)?;
             }
             // TBLOFF is bits [31:7] (D1.2.272).
             reg::VTOR => {
                 self.nvic.vtor_check(value, pc)?;
-                self.vtor = value;
+                self.own.vtor = value;
             }
             reg::AIRCR => requests.reset = self.aircr_write(value, pc)?,
-            // SLEEPDEEPS is RAZ/WI from the Non-secure state (D1.2.230).
-            reg::SCR => {
-                if let Some(secure) = &mut self.secure {
-                    secure.sleep_deep_s = value & 8 != 0;
-                }
-                self.sleep_on_exit = value & 2 != 0;
-                self.sleep_deep = value & 4 != 0;
-                self.nvic.sev_on_pend = value & 16 != 0;
-            }
+            reg::SCR => self.scr_write(value),
             reg::CCR => self.ccr_write(value & !CCR_IGNORED)?,
             // PRI_12, DebugMonitor's priority (D1.2.236).
             reg::SHPR3 if value & 0xFF != 0 => return unmodelled("DebugMonitor (SHPR3 PRI_12)"),
             reg::SHPR1..=reg::SHPR3 => {
-                self.nvic.shpr_write((offset - reg::SHPR1) / 4 + 1, value);
-                if let Some(secure) = self.secure.as_mut().filter(|_| offset == reg::SHPR1) {
-                    secure.secure_fault_priority = self.nvic.priority_bits(value >> 24);
+                let n = (offset - reg::SHPR1) / 4 + 1;
+                let hidden = self.shpr_hidden(offset);
+                self.nvic.shpr_write(n, value & !hidden | self.nvic.shpr_read(n) & hidden);
+                // PRI_7, which only a core with the state has.
+                if self.secure && offset == reg::SHPR1 {
+                    self.nvic.system_priority_set(SECURE_FAULT, value >> 24);
                 }
             }
             reg::SHCSR => self.shcsr_write(value)?,
-            faults::reg::CFSR | faults::reg::HFSR | faults::reg::MMFAR | faults::reg::BFAR => {
-                self.faults.write(offset, value);
-            }
-            reg::CPACR => self.cpacr = self.cpacr_check(value, pc)?,
-            _ if self.config.security.is_present() && security::is_secure_only(offset) => {
-                if let Some(secure) = &mut self.secure {
-                    secure.write(offset, value, pc)?;
+            faults::reg::CFSR => {
+                self.own.faults.write(offset, value & !BFSR);
+                if self.shows_bus_fault() {
+                    self.bus_faults_mut().write(offset, value & BFSR);
                 }
             }
+            faults::reg::HFSR | faults::reg::BFAR => {
+                if self.shows_bus_fault() {
+                    self.bus_faults_mut().write(offset, value);
+                }
+            }
+            faults::reg::MMFAR => self.own.faults.write(offset, value),
+            reg::CPACR => self.own.cpacr = self.cpacr_check(value, pc)?,
+            _ if self.config.security.is_present() && security::is_secure_only(offset) => {
+                self.secure_write(offset, value, pc)?;
+            }
             mpu::reg::TYPE..=mpu::reg::RLAR_A3 | mpu::reg::MAIR0..=mpu::reg::MAIR1 => {
-                self.mpu.write(offset, value, pc)?;
+                self.own.mpu.write(offset, value, pc)?;
             }
             reg::FPCCR..=reg::FPDSCR if !self.config.fpu => {}
             reg::FPCCR => self.fpccr_write(value)?,
             // Bits [2:0] are RES0 (D1.2.99).
-            reg::FPCAR => self.fpcar = value & !7,
+            reg::FPCAR => self.own.fpcar = value & !7,
             reg::FPDSCR if value & !FPDSCR_FIELDS != 0 => {
                 return unmodelled("FPDSCR's reserved bits");
             }
-            reg::FPDSCR => self.fpdscr = value,
+            reg::FPDSCR => self.own.fpdscr = value,
             reg::STIR => requests.event = self.nvic.stir_write(value),
-            _ => return unmodelled(name(offset)),
+            _ => return unmodelled(name),
         }
         Ok(requests)
     }
 
+    /// Write the register at `offset`, one of the Secure state alone, which is
+    /// RAZ/WI from the other.
+    fn secure_write(&mut self, offset: u32, value: u32, pc: u32) -> Result<(), ComponentFault> {
+        let Some(both) = self.both.as_mut().filter(|_| self.secure) else { return Ok(()) };
+        if offset != security::reg::SFAR {
+            return both.registers.write(offset, value, pc);
+        }
+        self.own.faults.write(faults::reg::MMFAR, value);
+        Ok(())
+    }
+
+    /// Write SCR. SLEEPDEEPS is RAZ/WI from the Non-secure state (D1.2.230).
+    fn scr_write(&mut self, value: u32) {
+        if let Some(both) = self.both.as_mut().filter(|_| self.secure) {
+            both.registers.sleep_deep_s = value & 8 != 0;
+        }
+        self.own.sleep_on_exit = value & 2 != 0;
+        if self.secure || !self.sleep_deep_s() {
+            self.sleep_deep = value & 4 != 0;
+        }
+        self.events_update(value & 16 != 0);
+    }
+
+    /// What the register at `offset` is called, for a fault.
+    fn name(&self, offset: u32) -> &'static str {
+        if self.is_restricted() { non_secure_name(offset) } else { name(offset) }
+    }
+
+    /// What ICSR reads as, but for bit 31, NMI's.
+    fn icsr(&self, ipsr: u32) -> u32 {
+        const VECTPENDING_AND_RETTOBASE: u32 = 0x1FF << 12 | 1 << 11;
+        if self.both.is_none() {
+            return self.nvic.icsr(ipsr);
+        }
+        // VECTPENDING and RETTOBASE are of the exceptions of both states.
+        let pending = self.most_urgent_pending().map_or(0, |target| target.number);
+        self.nvic.icsr(ipsr) & !VECTPENDING_AND_RETTOBASE
+            | pending << 12
+            | u32::from(self.active_count() <= 1) << 11
+    }
+
+    /// SCR.SLEEPDEEPS.
+    fn sleep_deep_s(&self) -> bool {
+        self.both.as_ref().is_some_and(|both| both.registers.sleep_deep_s)
+    }
+
+    /// Write SCR.SEVONPEND, or keep it when the states of the interrupts
+    /// change: "whether an interrupt assigned to the same Security state as the
+    /// SEVONPEND bit" is an event when it becomes pending (section D1.2.230).
+    fn events_update(&mut self, sev_on_pend: bool) {
+        let Some(both) = &self.both else { return self.nvic.sev_on_pend_set(sev_on_pend) };
+        let other = both.exceptions.sev_on_pend;
+        let (secure, non_secure) =
+            if self.secure { (sev_on_pend, other) } else { (other, sev_on_pend) };
+        let itns = both.registers.itns;
+        let nmi = Set::of([NMI]);
+        let (mut of_secure, mut of_non_secure) = (self.nvic.irqs().difference(itns), itns);
+        let of_nmi = if self.bfhfnmins() { &mut of_non_secure } else { &mut of_secure };
+        *of_nmi = of_nmi.union(nmi);
+        let chosen = |sev, events| if sev { events } else { Set::default() };
+        let events = chosen(secure, of_secure).union(chosen(non_secure, of_non_secure));
+        self.nvic.events_set(sev_on_pend, events);
+    }
+
+    /// Write NVIC_ITNSn, whose bit 0 is of external interrupt `first`. The bits
+    /// of interrupts that the chip does not have are RES0.
+    fn itns_write(&mut self, first: u32, value: u32) {
+        let irqs = self.nvic.irqs();
+        let Some(both) = self.both.as_mut().filter(|_| self.secure) else { return };
+        let of_register = |bits| Set::from_word(IRQ0 + first, bits).intersection(irqs);
+        let itns = &mut both.registers.itns;
+        *itns = itns.difference(of_register(u32::MAX)).union(of_register(value));
+        self.events_update(self.nvic.sev_on_pend());
+    }
+
+    /// The bits of SHPR1 to SHPR3 at `offset` that are RAZ/WI from this state:
+    /// PRI_7, SecureFault's, and PRI_5, BusFault's (section D1.2.234).
+    fn shpr_hidden(&self, offset: u32) -> u32 {
+        let hidden = |field: u32, hidden| if hidden { 0xFF << field } else { 0 };
+        match offset {
+            reg::SHPR1 => hidden(24, !self.secure) | hidden(8, !self.shows_bus_fault()),
+            _ => 0,
+        }
+    }
+
+    /// The state bits of SHCSR that software in this state sees, of `bits`.
+    fn shcsr_shown(&self, bits: &'static [StateBit]) -> impl Iterator<Item = StateBit> + use<> {
+        let shown = self.shows_bus_fault();
+        // HARDFAULTACT is not among those that it hides.
+        let hidden = move |&(bit, _, _): &StateBit| shown || !matches!(bit, 21 | 14 | 5 | 1);
+        bits.iter().copied().filter(hidden)
+    }
+
+    /// Read SHCSR.
+    fn shcsr_read(&self) -> u32 {
+        let own = self.own.faults.enables() & !BUSFAULTENA;
+        let shared = if self.shows_bus_fault() { self.bus_faults().enables() } else { 0 };
+        let of_secure = match self.both.as_ref().filter(|_| self.secure) {
+            Some(both) if both.registers.secure_fault_enabled => SECUREFAULTENA,
+            _ => 0,
+        };
+        let secure_fault: &[StateBit] = if self.secure { &SECUREFAULT_STATE } else { &[] };
+        let bits = self.shcsr_shown(&SHCSR_STATE).chain(self.shcsr_shown(&SHCSR_READ_ONLY));
+        let bits: Vec<StateBit> = bits.chain(secure_fault.iter().copied()).collect();
+        own | shared & BUSFAULTENA | of_secure | self.nvic.state(&bits)
+    }
+
     /// Write SHCSR.
     fn shcsr_write(&mut self, value: u32) -> Result<(), ComponentFault> {
-        if let Some(secure) = &mut self.secure {
-            if value & SECUREFAULT_STATE != 0 {
-                let what = "SecureFault pending or active in SHCSR";
+        const BUS_FAULT_BITS: u32 = BUSFAULTENA | 1 << 14;
+        let of_bus_fault = if self.shows_bus_fault() { value & BUS_FAULT_BITS } else { 0 };
+        let shared = !self.bfhfnmins();
+        if shared == self.secure {
+            self.own.faults.write_enables(value & !BUS_FAULT_BITS | of_bus_fault)?;
+        } else {
+            self.own.faults.write_enables(value & !BUS_FAULT_BITS)?;
+            if self.shows_bus_fault() {
+                let faults = self.bus_faults_mut();
+                faults.write_enables(faults.enables() & !BUSFAULTENA | of_bus_fault)?;
+            }
+        }
+        if let Some(both) = self.both.as_mut().filter(|_| self.secure) {
+            let enabled = value & SECUREFAULTENA != 0;
+            if value & 1 << 20 != 0 && !enabled {
+                let what = "a SecureFault pending while disabled";
                 return Err(ComponentFault::Unmodelled { what });
             }
-            secure.secure_fault_enabled = value & SECUREFAULTENA != 0;
+            both.registers.secure_fault_enabled = enabled;
+            self.nvic.state_set(&SECUREFAULT_STATE, value);
         }
-        self.faults.write_enables(value)?;
-        self.nvic.state_set(&SHCSR_STATE, value);
+        let bits: Vec<StateBit> = self.shcsr_shown(&SHCSR_STATE).collect();
+        self.nvic.state_set(&bits, value);
         Ok(())
+    }
+
+    /// The bits of FPCCR outside [`FPCCR_BANKED`] that software in this state
+    /// sees.
+    fn fpccr_shown(&self) -> u32 {
+        !(if self.secure { 0 } else { FPCCR_SECURE }
+            | if self.shows_bus_fault() { 0 } else { FPCCR_BUS_FAULT })
     }
 
     /// Write FPCCR.
     fn fpccr_write(&mut self, value: u32) -> Result<(), ComponentFault> {
-        let what = if value & !(FPCCR_CONTROL | FPCCR_STATE | FPCCR_SECURE) != 0 {
-            "FPCCR's reserved bits"
-        } else if self.secure.is_none() {
-            self.fpccr = value & !FPCCR_SECURE;
-            return Ok(());
-        } else if value & TS != 0 {
-            "FPCCR.TS"
-        } else if value & S == 0 {
-            "FPCCR.S clear, for floating-point state of the Non-secure state"
-        } else {
-            self.fpccr = value;
-            return Ok(());
-        };
-        Err(ComponentFault::Unmodelled { what })
-    }
-
-    /// Whether NVIC_ITNSn at `offset` has a bit of `value` for an interrupt
-    /// that the chip has.
-    fn has_irqs(&self, offset: u32, value: u32) -> bool {
-        let first = 8 * (offset - reg::ITNS0);
-        match self.config.irq_count.saturating_sub(first) {
-            0 => false,
-            count => value << 32u32.saturating_sub(count) != 0,
+        let unmodelled = |what| Err(ComponentFault::Unmodelled { what });
+        if value & !(FPCCR_CONTROL | FPCCR_STATE | FPCCR_SECURE) != 0 {
+            return unmodelled("FPCCR's reserved bits");
         }
+        if self.secure && value & TS != 0 {
+            return unmodelled("FPCCR.TS");
+        }
+        if self.secure && value & S == 0 {
+            return unmodelled("FPCCR.S clear, for floating-point state of the Non-secure state");
+        }
+        let mut writable = self.fpccr_shown() & !FPCCR_BANKED;
+        if !self.secure {
+            // Secure software can lock LSPEN and CLRONRET (section D1.2.100).
+            for (lock, locked) in [(LSPENS, LSPEN), (CLRONRETS, CLRONRET)] {
+                if self.fpccr & lock != 0 {
+                    writable &= !locked;
+                }
+            }
+        }
+        self.own.fpccr = value & FPCCR_BANKED;
+        self.fpccr = self.fpccr & !writable | value & writable;
+        Ok(())
     }
 
     /// What CPACR keeps of `value`, written by the instruction at `pc`.
@@ -771,39 +1099,52 @@ impl Scs {
         Ok(value & CPACR_FPU)
     }
 
-    /// Read the Non-secure state's register at `offset`, as the other state
-    /// sees it from [`NON_SECURE_BASE`]. Non-secure software reads zero from
-    /// "the entire alias space" (100230 0004-00 section B2.1).
-    pub(crate) fn non_secure_read(&self, offset: u32) -> Result<u32, ComponentFault> {
-        match offset {
-            _ if self.secure.is_none() => Ok(0),
-            reg::CPACR => Ok(self.cpacr_ns),
-            reg::VTOR => Ok(self.vtor_ns),
-            _ => Err(ComponentFault::Unmodelled { what: non_secure_name(offset & !3) }),
+    /// Read `size` of the Non-secure state's register at `offset`, as Secure
+    /// software sees it from [`NON_SECURE_BASE`]. Non-secure software reads
+    /// zero from "the entire alias space" (100230 0004-00 section B2.1).
+    pub(crate) fn non_secure_read(
+        &mut self,
+        offset: u32,
+        size: Size,
+        cycle: u64,
+        ipsr: u32,
+    ) -> Result<u32, ComponentFault> {
+        if !self.secure {
+            return Ok(0);
         }
+        self.state_change();
+        let value = self.read(offset, size, cycle, ipsr);
+        self.state_change();
+        value
     }
 
-    /// Write the Non-secure state's register at `offset`, by the instruction
-    /// at `pc`. A write by Non-secure software is ignored.
-    ///
-    /// Those with a model only keep what Secure software writes, which changes
-    /// nothing while the core stays in Secure state. The others would.
+    /// Write `size` of the Non-secure state's register at `offset`, by the
+    /// instruction at `pc`. A write by Non-secure software is ignored.
     pub(crate) fn non_secure_write(
         &mut self,
         offset: u32,
+        size: Size,
         value: u32,
+        cycle: u64,
         pc: u32,
-    ) -> Result<(), ComponentFault> {
-        match offset {
-            _ if self.secure.is_none() => {}
-            reg::CPACR => self.cpacr_ns = self.cpacr_check(value, pc)?,
-            reg::VTOR => {
-                self.nvic.vtor_check(value, pc)?;
-                self.vtor_ns = value;
-            }
-            _ => return Err(ComponentFault::Unmodelled { what: non_secure_name(offset & !3) }),
+    ) -> Result<Requests, ComponentFault> {
+        if !self.secure {
+            return Ok(Requests::default());
         }
-        Ok(())
+        self.state_change();
+        let requests = self.write(offset, size, value, cycle, pc);
+        // Only from here can software clear NMIACT, if NMI is Non-secure, and
+        // HARDFAULTACT (section D1.2.233).
+        if offset == reg::SHCSR && requests.is_ok() {
+            if value & 1 << 5 == 0 && self.bfhfnmins() {
+                self.nvic.deactivate(NMI);
+            }
+            if value & 1 << 2 == 0 {
+                self.nvic.deactivate(HARD_FAULT);
+            }
+        }
+        self.state_change();
+        requests
     }
 
     /// Write CCR.
@@ -815,7 +1156,7 @@ impl Scs {
                        DIV_0_TRP and STKOFHFNMIGN",
             });
         }
-        self.ccr = value & modelled;
+        self.own.ccr = value & modelled;
         Ok(())
     }
 
@@ -836,16 +1177,46 @@ impl Scs {
                 what: "VECTCLRACTIVE written outside debug state",
             });
         }
-        if let Some(secure) = &mut self.secure {
-            // They would then target the Non-secure state.
-            if value & aircr::BFHFNMINS != 0 {
-                return Err(ComponentFault::Unmodelled {
-                    what: "AIRCR.BFHFNMINS set by Secure software",
-                });
-            }
-            secure.aircr = value & (aircr::PRIS | aircr::SYSRESETREQS);
+        if self.secure {
+            self.aircr_secure_write(value, pc)?;
         }
         self.nvic.prigroup = value >> 8 & 7;
-        Ok(value & 4 != 0)
+        let locked = self
+            .both
+            .as_ref()
+            .is_some_and(|both| !self.secure && both.registers.aircr & aircr::SYSRESETREQS != 0);
+        Ok(value & 4 != 0 && !locked)
+    }
+
+    /// Write the bits of AIRCR that belong to the Secure state.
+    fn aircr_secure_write(&mut self, value: u32, pc: u32) -> Result<(), ComponentFault> {
+        const BITS: u32 = aircr::PRIS | aircr::BFHFNMINS | aircr::SYSRESETREQS;
+        // "The effect of setting both BFHFNMINS and PRIS to 1 is
+        // UNPREDICTABLE."
+        if value & aircr::PRIS != 0 && value & aircr::BFHFNMINS != 0 {
+            return Err(ComponentFault::Unpredictable {
+                pc,
+                what: "AIRCR with both PRIS and BFHFNMINS set",
+            });
+        }
+        let moves = self.bfhfnmins() != (value & aircr::BFHFNMINS != 0);
+        // BFAR is another register from then on.
+        if moves && self.bus_faults().read(faults::reg::CFSR)? & BFARVALID != 0 {
+            return Err(ComponentFault::Unmodelled {
+                what: "AIRCR.BFHFNMINS changed while BFAR holds an address",
+            });
+        }
+        let to_non_secure = !self.bfhfnmins();
+        let Some(both) = &mut self.both else { return Ok(()) };
+        if moves {
+            let (secure, non_secure) = (&mut self.own.faults, &mut both.other.faults);
+            match to_non_secure {
+                true => secure.bus_faults_move(non_secure),
+                false => non_secure.bus_faults_move(secure),
+            }
+        }
+        both.registers.aircr = value & BITS;
+        self.events_update(self.nvic.sev_on_pend());
+        Ok(())
     }
 }

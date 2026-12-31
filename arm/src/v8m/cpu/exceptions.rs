@@ -6,10 +6,10 @@
 //! does. Entry to Non-secure state, of a core with the Security Extension,
 //! clears them.
 
-use super::{BELOW_LIMIT, Cpu, Exec, NZCVQ, Security, Sleep, Slow, Trap, cycles};
+use super::{BELOW_LIMIT, Cpu, Exec, Masks, NZCVQ, Sleep, Slow, StateMasks, Target, Trap, cycles};
 use crate::deep_sleep::{DEEP_SLEEP, DeepSleep, UNMODELLED};
 use crate::faults::Fault;
-use crate::nvic::{Masks, exception};
+use crate::nvic::exception;
 use crate::step::{Cx, Finished};
 use crate::thumb2::it::ItState;
 use crate::thumb2::{Thumb2, dsp, fetch, memory};
@@ -56,7 +56,7 @@ fn itstate(xpsr: u32) -> u8 {
 /// What an exception return does after it leaves the handler.
 enum Return {
     /// Go straight to the handler of this exception.
-    Chain(u32),
+    Chain(Target),
     /// Unstack the registers from here.
     Unstack(u32),
     /// The return fails an integrity check: raise an INVPC UsageFault, with
@@ -69,12 +69,12 @@ impl<Io> Cx<Cpu, Io> {
     pub(super) async fn finish(self) -> Finished {
         let slow = self.with(|cpu, _| cpu.slow.take().expect("begin left something to finish"));
         let cycles = match slow {
-            Slow::Exception(number) => {
+            Slow::Exception(target) => {
                 let pc = self.with(|cpu, _| {
                     cpu.at = cpu.pc;
                     cpu.pc
                 });
-                self.exception_take(number, pc).await?
+                self.exception_take(target, pc).await?
             }
             Slow::Fetch => {
                 let result = self.fetched().await;
@@ -114,49 +114,51 @@ impl<Io> Cx<Cpu, Io> {
             },
             Err(Trap::Fault(fault)) => Err(fault),
             Err(Trap::Raise(fault, why)) => {
-                let (number, at) =
-                    self.with(|cpu, _| cpu.fault_handler(fault, why).map(|n| (n, cpu.at)))?;
-                self.exception_take(number, at).await
+                let (target, at) =
+                    self.with(|cpu, _| cpu.fault_handler(fault, why).map(|t| (t, cpu.at)))?;
+                self.exception_take(target, at).await
             }
             Err(Trap::Svc) => {
-                let (number, pc) =
-                    self.with(|cpu, _| cpu.supervisor_call().map(|n| (n, cpu.pc)))?;
-                self.exception_take(number, pc).await
+                let (target, pc) =
+                    self.with(|cpu, _| cpu.supervisor_call().map(|t| (t, cpu.pc)))?;
+                self.exception_take(target, pc).await
             }
-            Err(Trap::Take(number)) => {
+            Err(Trap::Take(target)) => {
                 let at = self.with(|cpu, _| cpu.at);
-                self.exception_take(number, at).await
+                self.exception_take(target, at).await
             }
             Err(Trap::Restart(cycles)) => Ok(cycles),
         }
     }
 
-    /// Stack the registers, and enter the handler for exception `number`
+    /// Stack the registers, and enter the handler for exception `target`
     /// (DDI 0553B.z section E2.1.119, ExceptionEntry()). `return_address` is
     /// where the interrupted code carries on.
-    async fn exception_take(&self, number: u32, return_address: u32) -> Finished {
+    async fn exception_take(&self, target: Target, return_address: u32) -> Finished {
+        self.with(|cpu, _| cpu.target_check(target))?;
         let Frame { addr, words, len } = self.with(|cpu, _| cpu.exception_frame(return_address))?;
-        let number = match self.with(|cpu, _| cpu.frame_fault(addr, len as u32))? {
+        let target = match self.with(|cpu, _| cpu.frame_fault(addr, len as u32))? {
             Some((fault, why)) => {
-                self.with(|cpu, _| cpu.fault_on_entry(number, addr, fault, why))?
+                self.with(|cpu, _| cpu.fault_on_entry(target, addr, fault, why))?
             }
             None => {
                 for (i, &word) in (0..).zip(&words[..len]) {
                     self.write(addr + 4 * i, Size::Word, word, 1 + i).await?;
                 }
                 self.with(|cpu, _| cpu.stacked(addr, addr));
-                number
+                target
             }
         };
-        self.handler_enter(number).await?;
+        self.handler_enter(target).await?;
         Ok(if len > 8 { cycles::FP_ENTRY } else { cycles::ENTRY })
     }
 
     /// Switch to Handler mode and branch to the vector (section E2.1.122,
     /// ExceptionTaken()). The registers are already stacked, and LR is the
     /// EXC_RETURN value.
-    async fn handler_enter(&self, number: u32) -> Result<(), ComponentFault> {
-        let vector = self.with(|cpu, _| cpu.activate(number));
+    async fn handler_enter(&self, target: Target) -> Result<(), ComponentFault> {
+        self.with(|cpu, _| cpu.target_check(target))?;
+        let vector = self.with(|cpu, _| cpu.activate(target));
         let vector = self.read(vector, Size::Word, 9).await?;
         self.with(|cpu, _| {
             // A vector without bit 0 makes the handler's first instruction
@@ -186,12 +188,12 @@ impl<Io> Cx<Cpu, Io> {
         // The frame stays on the stack, and the fault's handler is entered "as
         // if it were a tail-chain" (section E2.1.196,
         // HandleExceptionTransitions()).
-        let number = self.with(|cpu, _| {
-            let number = cpu.fault_handler(fault, why)?;
+        let target = self.with(|cpu, _| {
+            let target = cpu.fault_handler(fault, why)?;
             cpu.lr = exc_return;
-            Ok::<_, ComponentFault>(number)
+            Ok::<_, ComponentFault>(target)
         })?;
-        self.handler_enter(number).await?;
+        self.handler_enter(target).await?;
         Ok(cycles::TAIL_CHAIN)
     }
 
@@ -277,7 +279,7 @@ impl Cpu {
     fn stacked(&mut self, frame: u32, sp: u32) {
         if self.fpca && self.scs.lspen() {
             let addr = frame.wrapping_add(FRAME_SIZE);
-            let priority = self.scs.nvic.execution_priority(self.masks());
+            let priority = self.scs.execution_priority(self.masks());
             let (privileged, thread) = (self.privileged(), self.ipsr == 0);
             let violates = self.below_limit(addr);
             self.scs.fpccr_update(addr, violates, privileged, thread, priority);
@@ -313,14 +315,14 @@ impl Cpu {
     /// the frame is below it: the architecture leaves it open whether what is
     /// above the limit would be stacked. The more urgent of the two exceptions
     /// is taken now, and the other left pending (section E2.1.103,
-    /// DerivedLateArrival()). Returns its number.
+    /// DerivedLateArrival()). Returns that one.
     fn fault_on_entry(
         &mut self,
-        original: u32,
+        original: Target,
         frame: u32,
         fault: Fault,
         why: &'static str,
-    ) -> Result<u32, ComponentFault> {
+    ) -> Result<Target, ComponentFault> {
         // Whether it escalates depends on the priority before the entry.
         let derived = self.fault_handler(fault, why)?;
         let sp = match fault {
@@ -329,16 +331,16 @@ impl Cpu {
             _ => frame,
         };
         self.stacked(frame, sp);
-        let nvic = &mut self.scs.nvic;
-        nvic.set_pending(original);
-        nvic.set_pending(derived);
-        let urgency = |&number: &u32| (nvic.priority(number), number);
+        self.scs.set_pending(original);
+        self.scs.set_pending(derived);
+        let urgency = |&target: &Target| self.scs.urgency(target);
         Ok([original, derived].into_iter().min_by_key(urgency).expect("there are two"))
     }
 
-    /// Switch to Handler mode for exception `number` (section E2.1.16,
+    /// Switch to Handler mode for exception `target` (section E2.1.16,
     /// ActivateException()). Returns the address of its vector.
-    fn activate(&mut self, number: u32) -> u32 {
+    fn activate(&mut self, target: Target) -> u32 {
+        let Target { number, secure } = target;
         self.exclusive = None;
         self.ipsr = number;
         self.spsel = false;
@@ -347,7 +349,7 @@ impl Cpu {
         self.itstate = ItState::default();
         // "Zero if the exception being [taken] does not target the Secure
         // state" (section B3.20, R_MRDS).
-        if matches!(self.config.security, Security::NonSecure) {
+        if self.config.security.is_present() && !secure {
             self.r[..4].fill(0);
             self.r[12] = 0;
             self.apsr = 0;
@@ -355,7 +357,7 @@ impl Cpu {
         self.scs.nvic.activate(number);
         self.event = true;
         self.sleep = None;
-        self.scs.vtor.wrapping_add(4 * number)
+        self.scs.vtor(secure).wrapping_add(4 * number)
     }
 
     // ---- return ----
@@ -378,7 +380,7 @@ impl Cpu {
         if exc_return & exc_return::STANDARD_FRAME == 0 && !self.config.fpu {
             return Err(self.unpredictable_fault("an EXC_RETURN with bit 4 clear without an FPU"));
         }
-        let inactive = !self.scs.nvic.is_active(self.ipsr);
+        let inactive = !self.scs.is_active(self.scs.target(self.ipsr, self.is_secure()));
         self.spsel = exc_return & exc_return::SPSEL != 0;
         self.deactivate();
         if inactive {
@@ -406,7 +408,7 @@ impl Cpu {
         // A line still high makes its interrupt pending again as the
         // handler returns.
         self.event |= self.scs.nvic.latch();
-        if let Some(next) = self.scs.nvic.to_take(self.masks()) {
+        if let Some(next) = self.scs.to_take(self.masks()) {
             return Ok(Return::Chain(next));
         }
         let frame =
@@ -422,8 +424,8 @@ impl Cpu {
     /// At a negative priority that is HardFault or NMI whatever IPSR says,
     /// and FAULTMASK stays as it is (section E2.1.91, DeActivate()).
     fn deactivate(&mut self) {
-        match self.scs.nvic.execution_priority(Masks::default()) {
-            -1 => self.scs.nvic.deactivate(exception::HARD_FAULT),
+        match self.scs.raw_execution_priority() {
+            -1 | -3 => self.scs.nvic.deactivate(exception::HARD_FAULT),
             -2 => self.scs.nvic.deactivate(exception::NMI),
             _ => {
                 self.scs.nvic.deactivate(self.ipsr);
@@ -522,7 +524,7 @@ impl Cpu {
         self.set_sp(self.sp().wrapping_add(size) | (xpsr >> 9 & 1) << 2);
         self.exclusive = None;
         self.event = true;
-        if self.ipsr == 0 && self.scs.sleep_on_exit && self.scs.nvic.active_count() == 0 {
+        if self.ipsr == 0 && self.scs.sleep_on_exit() && self.scs.active_count() == 0 {
             self.go_to_sleep(Sleep::Interrupt)?;
         }
         Ok(())
@@ -532,8 +534,9 @@ impl Cpu {
     /// has.
     fn has_exception(&self, number: u32) -> bool {
         match number {
-            // SecureFault, and the reserved ones.
-            7..=10 | 13 => false,
+            exception::SECURE_FAULT => self.scs.both.is_some(),
+            // The reserved ones.
+            8..=10 | 13 => false,
             _ => number < exception::IRQ0 + self.config.irq_count,
         }
     }
@@ -543,50 +546,90 @@ impl Cpu {
     /// The exception that handles `fault` (DDI 0553B.z section E2.1.78,
     /// CreateException()). Stops the run where that is a HardFault that
     /// cannot be taken.
-    fn fault_handler(&mut self, fault: Fault, why: &'static str) -> Result<u32, ComponentFault> {
-        let number = self.scs.raise(fault, self.masks());
-        if number == exception::HARD_FAULT {
-            self.can_take_hard_fault(why)?;
+    fn fault_handler(&mut self, fault: Fault, why: &'static str) -> Result<Target, ComponentFault> {
+        self.fault_handler_in(fault, self.is_secure(), why)
+    }
+
+    /// As [`Cpu::fault_handler`], for a fault of the Secure state or of the
+    /// Non-secure one.
+    pub(super) fn fault_handler_in(
+        &mut self,
+        fault: Fault,
+        secure: bool,
+        why: &'static str,
+    ) -> Result<Target, ComponentFault> {
+        let target = self.scs.raise(fault, secure, self.masks());
+        if target.number == exception::HARD_FAULT {
+            self.can_take_hard_fault(target, why)?;
         }
-        Ok(number)
+        Ok(target)
     }
 
     /// The exception that an SVC raises: SVCall, or HardFault where that
     /// cannot preempt what runs now.
-    fn supervisor_call(&mut self) -> Result<u32, ComponentFault> {
-        let masks = self.masks();
-        let nvic = &self.scs.nvic;
-        if nvic.group_priority(exception::SVCALL) < nvic.execution_priority(masks) {
-            return Ok(exception::SVCALL);
+    fn supervisor_call(&mut self) -> Result<Target, ComponentFault> {
+        let secure = self.is_secure();
+        let target = self.scs.target(exception::SVCALL, secure);
+        if self.scs.group_priority(target) < self.scs.execution_priority(self.masks()) {
+            return Ok(target);
         }
-        self.can_take_hard_fault("SVC where its priority cannot preempt")?;
-        Ok(self.scs.escalate())
+        let target = self.scs.escalate(secure);
+        self.can_take_hard_fault(target, "SVC where its priority cannot preempt")?;
+        Ok(target)
     }
 
-    /// Whether a HardFault for the instruction at `self.at` can be taken.
-    /// If not, the run stops.
-    fn can_take_hard_fault(&self, why: &'static str) -> Result<(), ComponentFault> {
+    /// Whether `target`, a HardFault for the instruction at `self.at`, can be
+    /// taken. If not, the run stops.
+    fn can_take_hard_fault(&self, target: Target, why: &'static str) -> Result<(), ComponentFault> {
         if self.config.stop_on_hard_fault {
             return Err(ComponentFault::HardFault { pc: self.at, why });
         }
-        // At priority -1 or higher, in the HardFault or NMI handler or with
-        // FAULTMASK set, no handler can run: lockup (section B3.33).
-        if self.scs.nvic.execution_priority(self.masks()) <= -1 {
+        // Where the HardFault is not more urgent than what runs, as in its own
+        // handler, NMI's or with FAULTMASK set, no handler can run: lockup
+        // (section B3.33).
+        if self.scs.execution_priority(self.masks()) <= self.scs.group_priority(target) {
             return Err(ComponentFault::Lockup { pc: self.at, why });
         }
         Ok(())
     }
 
     /// The priority masks, as the System Control Space takes them.
-    pub(crate) fn masks(&self) -> Masks {
-        Masks { primask: self.primask, basepri: self.basepri, faultmask: self.faultmask }
+    pub(in crate::v8m) fn masks(&self) -> StateMasks {
+        let other = &self.other;
+        StateMasks {
+            own: Masks { primask: self.primask, basepri: self.basepri, faultmask: self.faultmask },
+            other: Masks {
+                primask: other.primask,
+                basepri: other.basepri,
+                faultmask: other.faultmask,
+            },
+        }
+    }
+
+    /// Whether FAULTMASK can be `set`, or cleared. It cannot be set at a
+    /// priority of -1 or less, where it is left as it is (sections C2.4.43 and
+    /// C2.4.126).
+    pub(super) fn faultmask_permits(&self, set: bool) -> bool {
+        !set || self.scs.execution_priority(self.masks()) > -1
+    }
+
+    /// Whether the exception `target` is taken to the state that the core is
+    /// in.
+    // TODO: exceptions of the other state.
+    fn target_check(&self, target: Target) -> Result<(), ComponentFault> {
+        if target.secure == self.is_secure() {
+            return Ok(());
+        }
+        Err(ComponentFault::Unsupported {
+            pc: self.at,
+            what: "an exception that the other Security state handles",
+        })
     }
 
     /// Set or clear FAULTMASK, as CPS and MSR do once they find the core
-    /// privileged. It cannot be set at priority -1 or -2, where it is left
-    /// as it is (sections C2.4.43 and C2.4.126).
+    /// privileged.
     pub(super) fn faultmask_set(&mut self, set: bool) {
-        if !set || self.scs.nvic.execution_priority(self.masks()) > -1 {
+        if self.faultmask_permits(set) {
             self.faultmask = set;
         }
     }
@@ -622,7 +665,7 @@ impl Cpu {
         self.scs.sync(self.now);
         self.event |= self.scs.nvic.latch();
         match self.sleep {
-            None => self.scs.nvic.to_take(self.masks()).is_some(),
+            None => self.scs.to_take(self.masks()).is_some(),
             Some(_) => self.wakes(),
         }
     }
@@ -633,9 +676,11 @@ impl Cpu {
         match self.sleep {
             None => true,
             Some(Sleep::Interrupt) => {
-                self.scs.nvic.to_take(Masks { primask: false, ..self.masks() }).is_some()
+                let mut masks = self.masks();
+                (masks.own.primask, masks.other.primask) = (false, false);
+                self.scs.to_take(masks).is_some()
             }
-            Some(Sleep::Event) => self.event || self.scs.nvic.to_take(self.masks()).is_some(),
+            Some(Sleep::Event) => self.event || self.scs.to_take(self.masks()).is_some(),
         }
     }
 

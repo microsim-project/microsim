@@ -445,7 +445,7 @@ impl Scs {
             reg::SCR => {
                 u32::from(self.sleep_on_exit) << 1
                     | u32::from(self.sleep_deep) << 2
-                    | u32::from(self.nvic.sev_on_pend) << 4
+                    | u32::from(self.nvic.sev_on_pend()) << 4
             }
             reg::CCR => self.ccr(),
             reg::SHPR1..=reg::SHPR3 => self.nvic.shpr_read((offset - reg::SHPR1) / 4 + 1),
@@ -518,7 +518,7 @@ impl Scs {
             reg::SCR => {
                 self.sleep_on_exit = value & 2 != 0;
                 self.sleep_deep = value & 4 != 0;
-                self.nvic.sev_on_pend = value & 16 != 0;
+                self.nvic.sev_on_pend_set(value & 16 != 0);
             }
             reg::CCR if value & !CCR_MODELLED != CCR_RESET & !CCR_MODELLED => {
                 return Err(ComponentFault::Unmodelled {

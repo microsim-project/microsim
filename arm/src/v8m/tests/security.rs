@@ -1,13 +1,13 @@
-//! Unit tests of the Security Extension on a core that stays in one Security
-//! state: what each state sees, and what stops the run as it needs the other.
+//! Unit tests of the Security Extension: what each Security state sees, and
+//! what stops the run as it would change the state.
 //!
 //! Section numbers are those of DDI 0553B.z.
 
 use super::exceptions::*;
 use super::*;
 use crate::nvic::exception::*;
-use crate::v8m::Security;
 use crate::v8m::cpu::cpuid;
+use crate::v8m::{Attribute, Idau, Security};
 
 const NVIC_ITNS0: u32 = 0xE000_E380;
 const AIRCR: u32 = 0xE000_ED0C;
@@ -23,6 +23,8 @@ const SAU_RBAR: u32 = 0xE000_EDDC;
 const SAU_RLAR: u32 = 0xE000_EDE0;
 const SFSR: u32 = 0xE000_EDE4;
 const SFAR: u32 = 0xE000_EDE8;
+const CCR: u32 = 0xE000_ED14;
+const STKOF: u32 = 1 << 20;
 const FPCCR: u32 = 0xE000_EF34;
 const VTOR_NS: u32 = 0xE002_ED08;
 const CPACR_NS: u32 = 0xE002_ED88;
@@ -36,18 +38,24 @@ const SECURE_TO_THREAD: u32 = 0xFFFF_FFF9;
 const SECURE_TO_THREAD_WITH_FP: u32 = 0xFFFF_FFE9;
 const TO_THREAD_WITH_FP: u32 = 0xFFFF_FFA8;
 
-/// A core in Secure state, with an IDAU that numbers its regions by the upper
-/// four bits of the address, as the LPC55S69's does.
-const SECURE: Security = Security::Secure { sau_regions: 8, idau: |addr| Some((addr >> 28) as u8) };
+/// A core with both states, with an IDAU that numbers its regions by the upper
+/// four bits of the address, as the LPC55S69's does, and leaves it to the SAU
+/// what is Secure.
+pub(super) const SECURE: Security = Security::Secure {
+    sau_regions: 8,
+    idau: |addr| Idau { attribute: Attribute::NonSecure, region: Some((addr >> 28) as u8) },
+};
+/// What an IDAU without regions says.
+const NO_REGION: Idau = Idau { attribute: Attribute::NonSecure, region: None };
 
 const STATES: [Security; 3] = [Security::Absent, Security::NonSecure, SECURE];
 
-fn config(security: Security) -> Config {
+pub(super) fn config(security: Security) -> Config {
     Config { security, ..Config::cortex_m33() }
 }
 
 /// A machine in `security` that runs `main`, as [`machine_with_handlers`].
-fn machine_in(security: Security, main: &[u16], own: &[(u32, &[u16])]) -> M33 {
+pub(super) fn machine_in(security: Security, main: &[u16], own: &[(u32, &[u16])]) -> M33 {
     machine_with_handlers_and(config(security), main, own)
 }
 
@@ -78,6 +86,19 @@ fn write_in(security: Security, addr: u32, value: u32) -> Result<M33, ComponentF
 fn kept(addr: u32, value: u32) -> u32 {
     let mut m = write_in(SECURE, addr, value).unwrap();
     peek(&mut m, addr)
+}
+
+/// Read a register of the Non-secure state through its alias, without running
+/// an instruction. `addr` is that of the register itself.
+pub(super) fn peek_ns(m: &mut M33, addr: u32) -> u32 {
+    let cycle = m.cycles();
+    m.cpu.scs.non_secure_read(addr - scs::BASE, Size::Word, cycle, m.cpu.ipsr).unwrap()
+}
+
+/// As [`peek_ns`], to write the register.
+pub(super) fn poke_ns(m: &mut M33, addr: u32, value: u32) -> scs::Requests {
+    let cycle = m.cycles();
+    m.cpu.scs.non_secure_write(addr - scs::BASE, Size::Word, value, cycle, 0).unwrap()
 }
 
 fn unmodelled(what: &'static str) -> Option<ComponentFault> {
@@ -265,6 +286,7 @@ fn a_byte_access_to_a_register_of_the_secure_state_is_unpredictable() {
 /// Section D1.2.3: BFHFNMINS reads as zero after reset into Secure state,
 /// where PRIS and SYSRESETREQS keep what is written. In Non-secure state
 /// BFHFNMINS reads as Secure software left it, set, and the others are RAZ/WI.
+/// "The effect of setting both BFHFNMINS and PRIS to 1 is UNPREDICTABLE."
 #[test]
 fn aircr_has_the_bits_of_each_state() {
     for (security, reset, written) in [
@@ -278,8 +300,8 @@ fn aircr_has_the_bits_of_each_state() {
         assert_eq!(peek(&mut m, AIRCR), written);
         assert!(poke(&mut m, AIRCR, 0x05FA_0004).unwrap().reset);
     }
-    let what = "AIRCR.BFHFNMINS set by Secure software";
-    assert_eq!(write_in(SECURE, AIRCR, 0x05FA_2000).err(), unmodelled(what));
+    assert_eq!(kept(AIRCR, 0x05FA_2000), 0xFA05_2000);
+    assert!(is_unpredictable(&write_in(SECURE, AIRCR, 0x05FA_6000)));
 }
 
 /// Section D1.2.230: SLEEPDEEPS, bit 3, is RAZ/WI from Non-secure state.
@@ -303,9 +325,9 @@ fn secure_fault_is_enabled_and_has_a_priority_in_secure_state() {
         let mut m = write_in(security, SHPR1, 0xABCD_0000).unwrap();
         assert_eq!(peek(&mut m, SHPR1), priority | 0x00C0_0000);
     }
-    let what = "SecureFault pending or active in SHCSR";
-    for bit in [4, 20] {
-        assert_eq!(write_in(SECURE, SHCSR, 1 << bit).err(), unmodelled(what));
+    for (bit, kept) in [(4, 1 << 4), (20, 0)] {
+        let m = write_in(SECURE, SHCSR, 1 << bit | 1 << 19);
+        assert_eq!(peek(&mut m.unwrap(), SHCSR) & 1 << 4, kept);
         write_in(Security::NonSecure, SHCSR, 1 << bit).unwrap();
     }
 }
@@ -313,19 +335,16 @@ fn secure_fault_is_enabled_and_has_a_priority_in_secure_state() {
 /// Section D1.2.188: the bits of NVIC_ITNSn give interrupts to the Non-secure
 /// state. Those of interrupts that the chip does not have are RES0.
 #[test]
-fn an_interrupt_given_to_the_non_secure_state_stops_the_run() {
-    assert_eq!(read_in(SECURE, NVIC_ITNS0), Ok(0));
-    write_in(SECURE, NVIC_ITNS0, 0).unwrap();
-    let what = "an interrupt that NVIC_ITNSn gives to the Non-secure state, as the core stays in \
-                Secure state";
-    let config = Config { irq_count: 40, ..config(SECURE) };
-    let mut m = machine_with(config, &[]);
-    assert_eq!(poke(&mut m, NVIC_ITNS0, 1 << 31).err(), unmodelled(what));
-    assert_eq!(poke(&mut m, NVIC_ITNS0 + 4, 1 << 7).err(), unmodelled(what));
-    for addr in [NVIC_ITNS0 + 8, NVIC_ITNS0 + 0x3C] {
+fn itns_has_a_bit_for_each_interrupt_of_the_chip() {
+    let mut m = machine_with(Config { irq_count: 40, ..config(SECURE) }, &[]);
+    for (n, bits) in [(0, u32::MAX), (1, 0xFF), (2, 0), (15, 0)] {
+        let addr = NVIC_ITNS0 + 4 * n;
+        assert_eq!(peek(&mut m, addr), 0);
         poke(&mut m, addr, u32::MAX).unwrap();
+        assert_eq!(peek(&mut m, addr), bits);
     }
-    poke(&mut m, NVIC_ITNS0 + 4, 0xFFFF_FF00).unwrap();
+    poke(&mut m, NVIC_ITNS0, 1 << 31).unwrap();
+    assert_eq!((peek(&mut m, NVIC_ITNS0), peek(&mut m, NVIC_ITNS0 + 4)), (1 << 31, 0xFF));
 }
 
 /// Section D1.2.181: CP10 and CP11 of NSACR are to be the same, and are RAZ/WI
@@ -391,44 +410,20 @@ fn the_sau_keeps_its_regions_while_it_is_off() {
 /// so do SAU_RNR, SAU_RBAR and SAU_RLAR.
 #[test]
 fn an_sau_without_regions_cannot_be_enabled() {
-    let mut m = machine_in(Security::Secure { sau_regions: 0, idau: |_| None }, &[], &[]);
+    let mut m = machine_in(Security::Secure { sau_regions: 0, idau: |_| NO_REGION }, &[], &[]);
     for addr in [SAU_CTRL, SAU_TYPE, SAU_RNR, SAU_RBAR, SAU_RLAR] {
         poke(&mut m, addr, 1).unwrap();
         assert_eq!(peek(&mut m, addr), 0, "{addr:#x}");
     }
 }
 
-/// Section E2.1.366, SecurityCheck(): with the SAU on, all memory outside its
-/// regions is Secure, and with it off all is, unless ALLNS is set. An enabled
-/// region is Non-secure, or Non-secure callable.
+/// Section D1.2.232: SFSR has no bit set at reset, and SFAR "resets to an
+/// UNKNOWN value" (section D1.2.231), which faults here until it is written.
 #[test]
-fn memory_that_is_not_secure_stops_the_run() {
-    let what = "memory that the SAU makes Non-secure or Non-secure callable, as the core stays in \
-                Secure state";
-    let on = |rlar| {
-        let mut m = machine_in(SECURE, &[], &[]);
-        poke(&mut m, SAU_RNR, 3).unwrap();
-        poke(&mut m, SAU_RLAR, rlar).unwrap();
-        (poke(&mut m, SAU_CTRL, 1).err(), poke(&mut m, SAU_RLAR, 0xFE1).err())
-    };
-    // ENABLE, with and without NSC.
-    assert_eq!(on(0xFE1).0, unmodelled(what));
-    assert_eq!(on(0xFE3).0, unmodelled(what));
-    // A region that is off, and is then enabled.
-    assert_eq!(on(0xFE0), (None, unmodelled(what)));
-    assert_eq!(write_in(SECURE, SAU_CTRL, 2).err(), unmodelled(what));
-    // With ENABLE, ALLNS has no effect.
-    write_in(SECURE, SAU_CTRL, 3).unwrap();
-}
-
-/// SFSR has no bit set, as what would raise a SecureFault stops the run, and
-/// SFAR "resets to an UNKNOWN value" (section D1.2.231).
-#[test]
-fn sfsr_is_clear_and_sfar_is_unknown() {
+fn sfsr_is_clear_and_sfar_is_unknown_at_reset() {
     assert_eq!(kept(SFSR, 0xFF), 0);
-    for fault in [read_in(SECURE, SFAR).err(), write_in(SECURE, SFAR, 0).err()] {
-        assert!(matches!(fault, Some(ComponentFault::Unmodelled { .. })));
-    }
+    assert!(matches!(read_in(SECURE, SFAR), Err(ComponentFault::Unmodelled { .. })));
+    assert_eq!(kept(SFAR, 0x1234_5678), 0x1234_5678);
 }
 
 // ---- the Non-secure alias ----
@@ -449,8 +444,7 @@ fn the_non_secure_alias_reads_as_zero_from_the_non_secure_state() {
 }
 
 /// Section B8.3, R_CFPK: Secure software sees the Non-secure state's registers
-/// there, which are not its own. Those with a model keep what is written, and
-/// the others fault by name.
+/// there, which are not its own.
 #[test]
 fn secure_software_sets_up_the_registers_of_the_non_secure_state() {
     let code = code(thumb_asm!(cpu = "cortex-m33", "str r0, [r1]\n ldr r2, [r1]\n ldr r4, [r3]"));
@@ -466,15 +460,10 @@ fn secure_software_sets_up_the_registers_of_the_non_secure_state() {
     }
     assert!(is_unpredictable(&write_in(SECURE, CPACR_NS, 0x0030_0000)));
     assert!(is_unpredictable(&write_in(SECURE, VTOR_NS, 0x40)));
-    for (addr, what) in [
-        (0xE002_E010, "the core's SYST_CSR of the Non-secure state"),
-        (0xE002_ED0C, "the core's AIRCR of the Non-secure state"),
-        (0xE002_ED94, "the core's MPU_CTRL of the Non-secure state"),
-        (0xE002_E000, "a reserved address in the Non-secure System Control Space"),
-    ] {
-        assert_eq!(read_in(SECURE, addr).err(), unmodelled(what));
-        assert_eq!(write_in(SECURE, addr, 0).err(), unmodelled(what));
-    }
+    // A register without a model names itself.
+    let what = "the core's DEMCR of the Non-secure state";
+    assert_eq!(read_in(SECURE, 0xE002_EDFC).err(), unmodelled(what));
+    assert_eq!(write_in(SECURE, 0xE002_EDFC, 0).err(), unmodelled(what));
 }
 
 /// Section D1.2.14, for CPACR and its alias: "Unprivileged accesses generate a
@@ -553,32 +542,69 @@ fn a_non_secure_register_that_does_not_exist_is_unpredictable() {
     }
 }
 
-/// Section E2.1.128, ExecutionPriority(): the Non-secure masks raise the
-/// priority of Secure code too, which has no model.
+/// Sections C2.4.125 and C2.4.126: Secure software reads and writes the masks
+/// of the Non-secure state, which are not its own.
 #[test]
-fn the_masks_of_the_non_secure_state_can_only_be_clear() {
-    let masks: [&[u8]; 3] = [
-        thumb_asm!(cpu = "cortex-m33", "msr primask_ns, r0\n mrs r1, primask_ns"),
-        thumb_asm!(cpu = "cortex-m33", "msr basepri_ns, r0\n mrs r1, basepri_ns"),
-        thumb_asm!(cpu = "cortex-m33", "msr faultmask_ns, r0\n mrs r1, faultmask_ns"),
-    ];
-    let what = "PRIMASK_NS, BASEPRI_NS or FAULTMASK_NS set by Secure code";
-    for code in masks.map(code) {
-        let m = run_in(SECURE, &code, |m| m.cpu.r[1] = 9).unwrap();
-        assert_eq!(m.cpu.r[1], 0);
-        let fault = run_in(SECURE, &code, |m| m.cpu.r[0] = 0x11).err();
-        assert_eq!(fault, Some(ComponentFault::Unsupported { pc: CODE, what }));
-    }
+fn secure_software_sets_the_masks_of_the_non_secure_state() {
+    let code = code(thumb_asm!(
+        cpu = "cortex-m33",
+        "
+        msr basepri_ns, r0
+        msr primask_ns, r0
+        msr faultmask_ns, r0
+        mrs r1, basepri_ns
+        mrs r2, primask_ns
+        mrs r3, faultmask_ns
+        mrs r4, basepri
+        mrs r5, primask
+        mrs r6, faultmask
+        "
+    ));
+    let masks = |value| run_in(SECURE, &code, |m| m.cpu.r[0] = value).unwrap().cpu.r;
+    assert_eq!(masks(0x35)[1..7], [0x30, 1, 1, 0, 0, 0]);
+    assert_eq!(masks(0x44)[1..7], [0x40, 0, 0, 0, 0, 0]);
 }
 
-/// Section C2.4.126: MSR SP_NS "is subject to SP limit check".
+/// Section C2.4.126: FAULTMASK_NS too is only set "if ExecutionPriority() >
+/// -1".
 #[test]
-fn sp_ns_below_its_limit_stops_the_run() {
-    let code = code(thumb_asm!(cpu = "cortex-m33", "msr msplim_ns, r0\n msr sp_ns, r1"));
-    let run =
-        |sp| run_in(SECURE, &code, |m| (m.cpu.r[0], m.cpu.r[1]) = (0x2000_0100, sp)).map(|_| ());
-    assert_eq!(run(0x2000_0100), Ok(()));
-    assert!(matches!(run(0x2000_00FC), Err(ComponentFault::Unsupported { .. })));
+fn faultmask_ns_cannot_be_set_at_priority_minus_one() {
+    let main = code(thumb_asm!(
+        cpu = "cortex-m33",
+        "msr faultmask, r0\n msr faultmask_ns, r0\n mrs r1, faultmask_ns"
+    ));
+    let m = run_in(SECURE, &main, |m| m.cpu.r[..2].fill(1)).unwrap();
+    assert_eq!(m.cpu.r[1], 0);
+}
+
+/// Section C2.4.126: MSR SP_NS "is subject to SP limit check. If a STKOF
+/// UsageFault is generated then it can target either the Secure or Non-secure
+/// state". That of the Non-secure state is disabled here, and so escalates to
+/// the Secure HardFault.
+#[test]
+fn sp_ns_below_its_limit_overflows_the_stack_of_the_non_secure_state() {
+    let main = code(thumb_asm!(cpu = "cortex-m33", "msr msplim_ns, r0\n msr sp_ns, r1"));
+    let run = |sp, faultmask_ns, ccr| {
+        let mut m = machine_in(SECURE, &main, &[]);
+        poke_ns(&mut m, CCR, ccr);
+        m.cpu.r[..2].copy_from_slice(&[0x2000_0100, sp]);
+        m.cpu.security_state_change();
+        m.cpu.special_register_write(FAULTMASK, faultmask_ns);
+        m.cpu.security_state_change();
+        m.step().unwrap();
+        m.step().unwrap();
+        m
+    };
+    assert_eq!(run(0x2000_0100, 0, 0x201).cpu.pc, MAIN + 2 * main.len() as u32);
+    let mut m = run(0x2000_00FC, 0, 0x201);
+    assert_eq!((m.cpu.pc, m.cpu.is_secure()), (handler(HARD_FAULT), true));
+    assert_eq!((peek_ns(&mut m, CFSR), peek(&mut m, CFSR)), (STKOF, 0));
+    assert_eq!(peek(&mut m, HFSR), FORCED);
+    // CCR_NS.STKOFHFNMIGN lifts the limit at a negative priority that the
+    // Non-secure state asks for (section E2.1.432, ViolatesSPLim()).
+    assert_eq!(run(0x2000_00FC, 1, 0x601).cpu.pc, MAIN + 2 * main.len() as u32);
+    assert_eq!(run(0x2000_00FC, 1, 0x201).cpu.pc, handler(HARD_FAULT));
+    assert_eq!(run(0x2000_00FC, 0, 0x601).cpu.pc, handler(HARD_FAULT));
 }
 
 // ---- instructions ----
@@ -629,7 +655,7 @@ fn tt_tells_secure_software_of_the_security_of_an_address() {
         assert_eq!(response(Security::NonSecure, addr, 0), 0x000C_0000);
         assert_eq!(response(Security::NonSecure, addr, 1), 0);
     }
-    let without_idau = Security::Secure { sau_regions: 8, idau: |_| None };
+    let without_idau = Security::Secure { sau_regions: 8, idau: |_| NO_REGION };
     assert_eq!(response(without_idau, 0x1000_0000, 0), 0x004C_0000);
 }
 

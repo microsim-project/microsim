@@ -25,6 +25,7 @@ mod fp;
 mod fp_data_processing;
 mod mpu;
 mod security;
+mod states;
 
 /// A core that stops on a HardFault, for code without handlers.
 fn stopping() -> Config {
