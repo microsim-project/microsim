@@ -73,6 +73,9 @@ What changes for users of `microsim-lpc`.
   of the host. A clock that is too far off and a change of the endpoint list
   during a packet are findings. The host controller and link power management are
   faults.
+- LPC55S69: USB1 as a device at full speed, on USB1_DP, USB1_DM and USB1_VBUS,
+  and its PHY, whose PLL makes its clock from the main crystal. High speed is
+  not simulated.
 - LPC55S69: the MRT, but for its one-shot stall mode.
 - LPC55S69: the micro-tick timer, UTICK, with its captures.
 - LPC55S69: the RTC, which counts on through a reset, with its alarm, wake-up

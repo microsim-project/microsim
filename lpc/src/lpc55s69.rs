@@ -66,10 +66,11 @@
 //! Flexcomm interface can be, that is the USART in asynchronous mode, the SPI
 //! and the I2C. PINT, with the pins that INPUTMUX selects, and the GINTs have
 //! their interrupts. A board can wire them, the pads of the crystals and those
-//! of USB0, as nothing drives or reads the others.
+//! of the USB ports, as nothing drives or reads the others.
 //!
-//! USB0 is a full-speed device. Of its host controller there is only PORTMODE,
-//! which the device needs.
+//! USB0 and USB1 are devices. USB1, with its PHY, works at full speed, as on a
+//! full-speed host, as no high-speed one can be simulated. Of the host
+//! controllers there is only PORTMODE, which the devices need.
 //!
 //! Of the timers, the CTIMERs, the MRT, UTICK, the RTC, the OS event timer and
 //! the watchdog have a model.
@@ -138,7 +139,8 @@ use crate::rtc::{self, Rtc};
 use crate::signals::Signals;
 use crate::syscon::{self, Gates, Silicon, Syscon};
 use crate::usb::{self, Usb};
-use crate::usbfsh::{self, Usbfsh};
+use crate::usbhost::{self, Host};
+use crate::usbphy::{self, Usbphy};
 use crate::utick::{self, Utick};
 use crate::wwdt::{self, Wwdt};
 use crate::{SECURE, Shared, boot};
@@ -206,8 +208,8 @@ const CHIP: &str = include_str!("../chips/lpc55/lpc55s69.toml");
 const SYST_CALIB: u32 = 0;
 
 /// How the names of the peripherals with a function clock start.
-const FUNCTION_KINDS: [&str; 8] =
-    ["FLEXCOMM", "CTIMER", "UTICK", "RTC", "OSTIMER", "WWDT", "ADC", "USB0"];
+const FUNCTION_KINDS: [&str; 9] =
+    ["FLEXCOMM", "CTIMER", "UTICK", "RTC", "OSTIMER", "WWDT", "ADC", "USB0", "USBHSD"];
 
 /// What is between the flash for programs and the protected flash region.
 const RESERVED: &str = "the end of the flash, before the protected flash region,";
@@ -462,9 +464,8 @@ impl Config {
         let comparator = Comparator::new(sim, irq, rails, has_hysteresis, &lines, &signals);
         let names = Names::new(0, BTreeMap::new());
         builder.unmapped("CMP0", Bus::new(comparator, names, None));
-        let usb0 = pads.get("USB0_DP").zip(pads.get("USB0_DM"));
-        let usb0 = usb0.map(|(&dp, &dm)| usb::Wires::new(sim, dp, dm));
-        let wiring = Internal { pads: &pads, rails, lines, signals, usb0 };
+        let usb = usb_wires(sim, &pads, rails.gnd);
+        let wiring = Internal { pads: &pads, rails, lines, signals, usb };
         let added = self.peripherals_add(&mut builder, silicon, &wiring);
         let functions = added.map_err(refused)?;
         match self.trust_zone {
@@ -496,7 +497,7 @@ impl Config {
                 doubled: [false; INTERFACES],
                 pads,
                 aux_bias: anactrl::AUX_BIAS_RESET,
-                usb0_is_device: false,
+                ports: usbhost::Ports::RESET,
                 comparator: comparator::Registers::RESET,
                 pin_inputs: inputmux::RESET,
                 captures: inputmux::CAPTURES_RESET,
@@ -613,10 +614,7 @@ impl Config {
                     bus::check(chip, name, gint::REGISTERS)?;
                     self.group_add(builder, &group, Gint::new(group.interrupt()?))
                 }
-                "USBFSH" => {
-                    bus::check(chip, "USBFSH", usbfsh::REGISTERS)?;
-                    self.group_add(builder, &group, Usbfsh)
-                }
+                name @ ("USBFSH" | "USBHSH" | "USBPHY") => self.usb_part_add(builder, &group, name),
                 "MRT0" => {
                     bus::check(chip, "MRT0", mrt::REGISTERS)?;
                     self.group_add(builder, &group, Mrt::new(group.interrupt()?))
@@ -718,8 +716,8 @@ impl Config {
             let id = self.peripheral_add(builder, group, Async::new(bus, adc::run))?;
             return Ok((Function::Adc, id));
         }
-        if name == "USB0" {
-            return Ok((Function::Usb0, self.usb_add(builder, group, wiring)?));
+        if name == "USB0" || name == "USBHSD" {
+            return self.usb_add(builder, group, wiring);
         }
         let known = match name {
             "UTICK0" => Some((Function::Utick, utick::REGISTERS)),
@@ -745,24 +743,54 @@ impl Config {
         Ok((Function::Flexcomm(number), id))
     }
 
+    /// Put the USB host or the PHY `name`, which `group` is, on the bus.
+    fn usb_part_add(
+        &self,
+        builder: &mut Builder<v8m::Config>,
+        group: &Group,
+        name: &str,
+    ) -> Result<PeripheralId, String> {
+        let registers = match name {
+            "USBFSH" => usbhost::FULL_SPEED_REGISTERS,
+            "USBHSH" => usbhost::HIGH_SPEED_REGISTERS,
+            _ => usbphy::REGISTERS,
+        };
+        bus::check(self.device, name, registers)?;
+        match name {
+            "USBPHY" => self.group_add(builder, group, Usbphy::new()),
+            _ => self.group_add(builder, group, Host { is_high_speed: name == "USBHSH" }),
+        }
+    }
+
     /// Put the USB device controller, which `group` is, on the bus.
     fn usb_add(
         &self,
         builder: &mut Builder<v8m::Config>,
         group: &Group,
         wiring: &Internal,
-    ) -> Result<PeripheralId, String> {
-        bus::check(self.device, "USB0", usb::REGISTERS)?;
+    ) -> Result<(Function, PeripheralId), String> {
+        let is_first = group.name() == "USB0";
+        let kind = if is_first { &usb::USB0 } else { &usb::USB1 };
+        let name = if is_first { "USB0" } else { "USBHSD" };
+        bus::check(self.device, name, &kind.registers)?;
+        if is_first {
+            bus::check(self.device, name, usb::BUFFERS)?;
+        }
         let &[irq, _] = &group.interrupts()[..] else {
-            return Err("its USB0 does not have two interrupts".into());
+            return Err(format!("its {name} does not have two interrupts"));
         };
         let analog = self.device.peripheral("ANACTRL").and_then(|analog| analog.base);
         let analog = analog.ok_or("its ANACTRL has no base")?;
-        let gate = group.gate()?.ok_or("its USB0 has no clock enable")?;
-        let vbus = wiring.lines.line(LineId::USB0_VBUS).input.0;
-        let block = Usb::new(irq, analog, gate, vbus, wiring.usb0);
+        let gate = group.gate()?.ok_or_else(|| format!("its {name} has no clock enable"))?;
+        let line = wiring.lines.line(LineId::USB0_VBUS).input.0;
+        // A package without the pad has no USB1 to attach, by its wires.
+        let pad = wiring.pads.get("USB1_VBUS").copied().unwrap_or(wiring.rails.gnd);
+        let vbus = if is_first { line } else { pad };
+        let wires = wiring.usb[usize::from(!is_first)];
+        let block = Usb::new(kind, irq, analog, gate, vbus, wires);
         let bus = Bus::new(block, Names::new(group.first, group.registers()), Some(gate));
-        self.peripheral_add(builder, group, Async::new(bus, usb::run))
+        let id = self.peripheral_add(builder, group, Async::new(bus, usb::run))?;
+        Ok((kind.function, id))
     }
 
     /// Put the Flexcomm interface `number` on the bus, as the registers of
@@ -838,8 +866,23 @@ struct Internal<'a> {
     rails: Rails,
     lines: Lines,
     signals: Signals,
-    /// Where USB0 is on its bus, if the package has its pins.
-    usb0: Option<usb::Wires>,
+    /// Where USB0 and USB1 are on their buses, if the package has the pins.
+    usb: [Option<usb::Wires>; 2],
+}
+
+/// Where USB0 and USB1 are on their buses, if `pads` has theirs.
+fn usb_wires(
+    sim: &mut sim::Builder,
+    pads: &BTreeMap<&'static str, NetId>,
+    gnd: NetId,
+) -> [Option<usb::Wires>; 2] {
+    let mut wires = |dp, dm, name| {
+        let (&dp, &dm) = pads.get(dp).zip(pads.get(dm))?;
+        Some(usb::Wires::new(sim, dp, dm, name))
+    };
+    let usb0 = wires("USB0_DP", "USB0_DM", "USB0");
+    let usb1 = wires("USB1_DP", "USB1_DM", "USB1").zip(pads.get("USB1_VBUS"));
+    [usb0, usb1.map(|(wires, &vbus)| wires.supplied(sim, vbus, gnd))]
 }
 
 /// Have an access to a Secure address stop the run: on the chip it is a
@@ -860,9 +903,9 @@ fn pads_wire(
     let mut board = wiring.pads;
     let package = chip.packages.iter().find(|package| package.name == part.package);
     let pads = package.into_iter().flat_map(|package| package.pins.iter());
-    let pads = pads
-        .flat_map(|(_, pads)| pads)
-        .filter(|pad| ["PIO", "XTAL", "USB0_D"].iter().any(|kind| pad.starts_with(kind)));
+    let pads = pads.flat_map(|(_, pads)| pads).filter(|pad| {
+        ["PIO", "XTAL", "USB0_D", "USB1_D", "USB1_VBUS"].iter().any(|kind| pad.starts_with(kind))
+    });
     let pads: BTreeMap<&str, NetId> = pads
         .map(|pad| (&pad[..], board.remove(pad).unwrap_or_else(|| sim.net_add(&pad[..]))))
         .collect();

@@ -1,11 +1,13 @@
 //! USB0, with a USB host on USB0_DP and USB0_DM: UM11126 rev 2.8 chapter 40.
+//! What USB1 does differently is in [`high`], and its PHY in [`phy`].
 //!
 //! The tests use the registers and the endpoint list as a debugger would, while
 //! the core sleeps.
 
 use microsim_core::peripheral::Size;
 use microsim_core::sim::Time;
-use microsim_core::sim::net::{Drive, DriverId, Level};
+use microsim_core::sim::net::{Drive, DriverId, Level, SourceId};
+use microsim_core::units::Voltage;
 use microsim_core::{Fault, FindingKind};
 use microsim_devices::usb::{Exchange, Host};
 use microsim_proto::usb::packet::{DataPid, Packet, TokenPid};
@@ -16,6 +18,8 @@ use crate::bench::{ANACTRL, Bench, PMC, SYSCON, config};
 mod clock;
 mod control;
 mod endpoints;
+mod high;
+mod phy;
 mod registers;
 mod suspend;
 
@@ -99,10 +103,20 @@ fn word_of(number: u32, buffer: u32) -> u32 {
     LIST + 8 * number + 4 * buffer
 }
 
+/// What supplies the bus.
+#[derive(Clone, Copy)]
+enum Supply {
+    /// That of USB0, which a divider brings to the pin's voltage.
+    Pin(DriverId),
+    Source(SourceId),
+}
+
 struct Usb {
     b: Bench,
     host: Host,
-    vbus: DriverId,
+    supply: Supply,
+    /// How far the registers are from those of USB0.
+    offset: u32,
 }
 
 impl Usb {
@@ -113,7 +127,7 @@ impl Usb {
     }
 
     fn on(mut b: Bench) -> Usb {
-        let (host, vbus) = b.usb_host();
+        let (host, driver) = b.usb_host();
         // IOCON.
         b.write(AHBCLKCTRLSET0, 1 << 13);
         b.write(PIO0_22, 1 << 8 | 7);
@@ -132,7 +146,7 @@ impl Usb {
         b.write(EPLISTSTART, LIST);
         b.write(DATABUFSTART, PAGE);
         b.wait(Time::from_us(1)).unwrap();
-        Usb { b, host, vbus }
+        Usb { b, host, supply: Supply::Pin(driver), offset: 0 }
     }
 
     /// The same with the device attached, after a reset by the host, with the
@@ -142,12 +156,12 @@ impl Usb {
     }
 
     fn attach(mut self) -> Usb {
-        self.b.write(DEVCMDSTAT, ON);
+        self.write(DEVCMDSTAT, ON);
         self.run(async |mut host| host.reset().await);
         // The host leaves the device this long to recover.
         self.wait(Time::from_ms(10));
-        self.b.write(DEVCMDSTAT, ON | DRES_C | DSUS_C | DCON_C);
-        self.b.write(INTSTAT, !0);
+        self.write(DEVCMDSTAT, ON | DRES_C | DSUS_C | DCON_C);
+        self.write(INTSTAT, !0);
         self
     }
 
@@ -155,12 +169,34 @@ impl Usb {
         self.b.wait(time).unwrap();
     }
 
+    /// The address of the register that is at `addr` for USB0.
+    fn at(&self, addr: u32) -> u32 {
+        let is_own = (USB0..USB0 + 0x1000).contains(&addr);
+        addr + if is_own { self.offset } else { 0 }
+    }
+
     fn read(&mut self, addr: u32) -> u32 {
-        self.b.read(addr)
+        self.b.read(self.at(addr))
     }
 
     fn write(&mut self, addr: u32, value: u32) {
-        self.b.write(addr, value);
+        self.b.write(self.at(addr), value);
+    }
+
+    /// What a write stops the run with.
+    fn refusal(&mut self, addr: u32, value: u32) -> String {
+        self.b.refusal(self.at(addr), value)
+    }
+
+    /// Have the host supply the bus with `mv`, which USB0 only sees as low or
+    /// high.
+    fn supply_set(&mut self, mv: i64) {
+        match self.supply {
+            Supply::Pin(driver) => {
+                self.b.drive(driver, if mv > 0 { Drive::High } else { Drive::Low });
+            }
+            Supply::Source(source) => self.b.0.sim.source_set(source, Voltage::from_mv(mv)),
+        }
     }
 
     /// DEVCMDSTAT without what [`ON`] and the supply set.

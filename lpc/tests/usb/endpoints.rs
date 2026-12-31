@@ -39,13 +39,14 @@ fn an_in_sends_the_buffer_in_packets() {
 #[test]
 fn an_out_fills_the_buffer_until_a_short_packet() {
     let mut b = Usb::attached();
+    b.ram_put(BUFFER + 71, &[9]);
     b.write(word_of(OUT, 0), entry(ACTIVE, 200, BUFFER));
     let mut pipe = pipe();
     b.out(&mut pipe, &[1; 64]).unwrap();
     assert_eq!((b.read(word_of(OUT, 0)), b.interrupts()), (entry(ACTIVE, 136, BUFFER + 64), 0));
     b.out(&mut pipe, &[2; 7]).unwrap();
     assert_eq!((b.read(word_of(OUT, 0)), b.interrupts()), (entry(0, 129, BUFFER + 64), 1 << OUT));
-    assert_eq!(b.ram(BUFFER, 72), [&[1; 64][..], &[2; 7], &[0]].concat());
+    assert_eq!(b.ram(BUFFER, 72), [&[1; 64][..], &[2; 7], &[9]].concat());
     assert_eq!(b.out(&mut pipe, &[3]), Err(Failure::Nak));
     // A full packet that takes the last of the space ends it too.
     b.write(word_of(OUT, 0), entry(ACTIVE, 64, BUFFER));
@@ -356,7 +357,7 @@ fn a_transfer_that_the_manual_does_not_have_is_a_fault() {
         host.exchange(&[Exchange::Receive]).await
     });
     let fault = result.unwrap_err().to_string();
-    assert!(fault.contains("more than 64 bytes"), "{fault}");
+    assert!(fault.contains("longer than full speed"), "{fault}");
 
     let mut b = Usb::attached();
     b.write(EPLISTSTART, 0x7000_0000);

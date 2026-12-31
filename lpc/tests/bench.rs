@@ -3,8 +3,10 @@
 use microsim_asm::thumb_asm;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::Time;
-use microsim_core::sim::net::{Crystal, Drive, DriverId, Electrical, Element, Level, NetId};
-use microsim_core::units::Frequency;
+use microsim_core::sim::net::{
+    Crystal, Drive, DriverId, Electrical, Element, Level, NetId, SourceId,
+};
+use microsim_core::units::{Frequency, Voltage};
 use microsim_core::{Fault, FindingKind};
 use microsim_devices::usb::Host;
 use microsim_loader::{EM_ARM, Segment, elf_parse};
@@ -173,17 +175,29 @@ impl Bench {
     /// Put a host on USB0, which has done nothing yet, and return it with what
     /// drives its supply on PIO0_22, which is on.
     pub fn usb_host(&mut self) -> (Host, DriverId) {
-        let [dp, dm] = ["USB0_DP", "USB0_DM"].map(|pad| self.0.pad(pad).unwrap());
+        let host = self.host_on(["USB0_DP", "USB0_DM"]);
+        let vbus = self.driver_add("PIO0_22");
+        self.drive(vbus, Drive::High);
+        (host, vbus)
+    }
+
+    /// Put a full-speed host on USB1 and return it with its supply on
+    /// USB1_VBUS, of 5 V.
+    pub fn usb1_host(&mut self) -> (Host, SourceId) {
+        let host = self.host_on(["USB1_DP", "USB1_DM"]);
+        let (vbus, gnd) = (self.0.pad("USB1_VBUS").unwrap(), self.0.rails.gnd);
+        (host, self.0.sim.source_add(vbus, gnd, Voltage::from_mv(5000)))
+    }
+
+    fn host_on(&mut self, pads: [&str; 2]) -> Host {
+        let [dp, dm] = pads.map(|pad| self.0.pad(pad).unwrap());
         let rails = self.0.rails;
         let mut part = self.0.sim.component_build("J1", None).on(rails);
         // The levels take no side between two pulls, so the host has only the
         // pull-down of D-.
         let pull_down = part.driver_add(dm, Electrical::PLACEHOLDER);
         part.drive(pull_down, Drive::PullDown);
-        let host = Host::new(&mut part, Pins { dp, dm }, "a USB host");
-        let vbus = self.driver_add("PIO0_22");
-        self.drive(vbus, Drive::High);
-        (host, vbus)
+        Host::new(&mut part, Pins { dp, dm }, "a USB host")
     }
 
     pub fn level(&self, pad: &str) -> Level {

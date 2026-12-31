@@ -1,5 +1,6 @@
-/* A serial port over USB0, with TinyUSB, that echoes in upper case. The
- * controller has the FRO as its clock, which it adjusts to the host's. */
+/* A serial port over USB, with TinyUSB, that echoes in upper case. USB_PORT says
+ * over which: USB0 has the FRO as its clock, which it adjusts to the host's, and
+ * USB1 a crystal of 16 MHz. */
 
 #include <string.h>
 
@@ -7,6 +8,8 @@
 
 #include "../board.h"
 #include "tusb.h"
+
+#define CRYSTAL_HZ 16000000
 
 enum { NOTIFICATION = 0x81, OUT = 0x02, IN = 0x82 };
 
@@ -33,6 +36,12 @@ static const uint8_t configuration[] = {
     TUD_CONFIG_DESCRIPTOR(1, 2, 0, LENGTH, 0, 100),
     TUD_CDC_DESCRIPTOR(0, 0, NOTIFICATION, 8, OUT, IN, 64),
 };
+#if TUD_OPT_HIGH_SPEED
+static const uint8_t configuration_high[] = {
+    TUD_CONFIG_DESCRIPTOR(1, 2, 0, LENGTH, 0, 100),
+    TUD_CDC_DESCRIPTOR(0, 0, NOTIFICATION, 8, OUT, IN, 512),
+};
+#endif
 
 static const char *const strings[] = {"", "microsim", "LPC55S69 serial port", "5569"};
 
@@ -42,6 +51,9 @@ const uint8_t *tud_descriptor_device_cb(void) {
 
 const uint8_t *tud_descriptor_configuration_cb(uint8_t index) {
     (void)index;
+#if TUD_OPT_HIGH_SPEED
+    if (tud_speed_get() == TUSB_SPEED_HIGH) return configuration_high;
+#endif
     return configuration;
 }
 
@@ -60,11 +72,49 @@ const uint16_t *tud_descriptor_string_cb(uint8_t index, uint16_t language) {
     return descriptor;
 }
 
+/* As the board support of TinyUSB does it. */
+#if USB_PORT == 1
+void USB1_IRQHandler(void) {
+    tud_int_handler(1);
+}
+
+static void usb_init(void) {
+    POWER_DisablePD(kPDRUNCFG_PD_XTAL32M);
+    POWER_DisablePD(kPDRUNCFG_PD_LDOXO32M);
+    CLOCK_SetupExtClocking(CRYSTAL_HZ);
+
+    POWER_DisablePD(kPDRUNCFG_PD_USB1_PHY);
+    RESET_PeripheralReset(kUSB1H_RST_SHIFT_RSTn);
+    RESET_PeripheralReset(kUSB1D_RST_SHIFT_RSTn);
+    RESET_PeripheralReset(kUSB1_RST_SHIFT_RSTn);
+    RESET_PeripheralReset(kUSB1RAM_RST_SHIFT_RSTn);
+
+    CLOCK_EnableClock(kCLOCK_Usbh1);
+    USBHSH->PORTMODE = USBHSH_PORTMODE_SW_PDCOM_MASK;
+    USBHSH->PORTMODE |= USBHSH_PORTMODE_DEV_ENABLE_MASK;
+    CLOCK_DisableClock(kCLOCK_Usbh1);
+
+    CLOCK_EnableUsbhs0PhyPllClock(kCLOCK_UsbPhySrcExt, CRYSTAL_HZ);
+    CLOCK_EnableUsbhs0DeviceClock(kCLOCK_UsbSrcUnused, 0);
+    CLOCK_EnableClock(kCLOCK_UsbRam1);
+
+    USBPHY->CTRL |= USBPHY_CTRL_SET_ENUTMILEVEL2_MASK | USBPHY_CTRL_SET_ENUTMILEVEL3_MASK;
+    USBPHY->PWD = 0;
+    USBPHY->CTRL_SET = USBPHY_CTRL_SET_ENAUTOCLR_CLKGATE_MASK;
+    USBPHY->CTRL_SET = USBPHY_CTRL_SET_ENAUTOCLR_PHY_PWD_MASK;
+
+    /* The USB RAM as normal memory, without a cache, so that the core may make
+     * accesses there that are not aligned. */
+    ARM_MPU_SetMemAttr(0, 0x44);
+    ARM_MPU_SetRegion(0, ARM_MPU_RBAR(0x40100000, ARM_MPU_SH_NON, 0, 1, 1),
+                      ARM_MPU_RLAR(0x40104000, 0));
+    ARM_MPU_Enable(MPU_CTRL_PRIVDEFENA_Msk | MPU_CTRL_HFNMIENA_Msk);
+}
+#else
 void USB0_IRQHandler(void) {
     tud_int_handler(0);
 }
 
-/* As the board support of TinyUSB does it. */
 static void usb_init(void) {
     CLOCK_EnableClock(kCLOCK_Iocon);
     /* PIO0_22 is USB0_VBUS. */
@@ -81,6 +131,7 @@ static void usb_init(void) {
 
     CLOCK_EnableUsbfs0DeviceClock(kCLOCK_UsbfsSrcFro, CLOCK_GetFreq(kCLOCK_FroHf));
 }
+#endif
 
 static void echo(void) {
     while (tud_cdc_available() && tud_cdc_write_available()) {

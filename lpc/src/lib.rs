@@ -38,7 +38,8 @@ mod spi;
 mod syscon;
 mod usart;
 mod usb;
-mod usbfsh;
+mod usbhost;
+mod usbphy;
 mod utick;
 mod wwdt;
 
@@ -71,8 +72,8 @@ struct Shared {
     pads: pads::Pads,
     /// AUX_BIAS of ANACTRL.
     aux_bias: u32,
-    /// USB0 is a device, by PORTMODE of its host.
-    usb0_is_device: bool,
+    /// Whose the USB ports are.
+    ports: usbhost::Ports,
     comparator: comparator::Registers,
     /// The pins of the pin interrupts.
     pin_inputs: inputmux::Selected,

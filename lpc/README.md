@@ -7,7 +7,7 @@ image in Secure state or, if it is a TrustZone disabled one, in Non-secure state
 Of the peripherals, it has the clocks and the resets in SYSCON, the oscillators
 and PLLs with their controls in ANACTRL and the PMC, the pins with IOCON and the
 GPIO, their interrupts in PINT and the GINTs, the Flexcomm interfaces as USARTs,
-SPIs and I2Cs, the full-speed USB as a device, the DMAs, the ADC, the
+SPIs and I2Cs, both USB ports as devices at full speed, the DMAs, the ADC, the
 comparator, the PLU, the CRC engine, the CTIMERs, the MRT, the micro-tick timer,
 the RTC, the OS event timer, the watchdog and the flash controller, which erases
 and programs the flash. Another stops the run with a fault that names it and its

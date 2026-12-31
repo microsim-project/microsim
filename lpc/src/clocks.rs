@@ -45,8 +45,9 @@ use crate::pads::{HIGH_SPEED, INTERFACES};
 use crate::pll::{Pll, Register};
 use crate::pmc::{
     CLOCKENABLE, OSC32KPD, OSTIMER_RESET, PDEN_FRO32K, PDEN_PLL0, PDEN_PLL0_SSCG, PDEN_PLL1,
-    PDEN_XTAL32K, PDRUNCFG0_RESET, SOFTRESET,
+    PDEN_USBHSPHY, PDEN_XTAL32K, PDRUNCFG0_RESET, SOFTRESET,
 };
+use crate::usbphy::Phy;
 
 const MAINCLKSELA: u32 = 0x280;
 const MAINCLKSELB: u32 = 0x284;
@@ -272,10 +273,12 @@ pub(crate) enum Function {
     Wwdt,
     Adc,
     Usb0,
+    /// The high-speed port, clocked by its PHY.
+    Usb1,
 }
 
 /// How many of them there are.
-pub(crate) const FUNCTIONS: usize = INTERFACES + TIMERS + 6;
+pub(crate) const FUNCTIONS: usize = INTERFACES + TIMERS + 7;
 /// Those that a reset does not stop.
 pub(crate) const ALWAYS_ON: [Function; 2] = [Function::Rtc, Function::Ostimer];
 /// The CTIMERs.
@@ -293,6 +296,7 @@ impl Function {
             Function::Wwdt => INTERFACES + TIMERS + 3,
             Function::Adc => INTERFACES + TIMERS + 4,
             Function::Usb0 => INTERFACES + TIMERS + 5,
+            Function::Usb1 => INTERFACES + TIMERS + 6,
         }
     }
 
@@ -303,7 +307,7 @@ impl Function {
             .chain(timers)
             .chain([Function::Utick])
             .chain(ALWAYS_ON)
-            .chain([Function::Wwdt, Function::Adc, Function::Usb0])
+            .chain([Function::Wwdt, Function::Adc, Function::Usb0, Function::Usb1])
     }
 }
 
@@ -345,6 +349,8 @@ pub(crate) struct Tree {
     xo32m_ctrl: u32,
     pub pll0: Pll,
     pub pll1: Pll,
+    /// The PHY of USB1.
+    pub phy: Phy,
     /// PDRUNCFG0 of the PMC.
     pub powered_down: u32,
     /// The main crystal oscillator, if it is powered up.
@@ -386,6 +392,7 @@ impl Tree {
             xo32m_ctrl: XO32M_CTRL_RESET,
             pll0: Pll::new(true),
             pll1: Pll::new(false),
+            phy: Phy::RESET,
             powered_down: PDRUNCFG0_RESET,
             main_crystal: None,
             slow_crystal: None,
@@ -703,13 +710,36 @@ impl Tree {
                 5 => (Pll1, self.usb0_div),
                 _ => return None,
             },
+            Function::Usb1 => return None,
         })
+    }
+
+    /// The crystal, if the PHY of USB1 has it and the power for its PLL.
+    fn phy_crystal(&self) -> Option<Crystal> {
+        let has_clock = self.xo32m_ctrl & ENABLE_PLL_USB_OUT != 0;
+        let is_powered = self.powered_down & PDEN_USBHSPHY == 0;
+        self.main_crystal.filter(|_| has_clock && is_powered)
+    }
+
+    /// Whether the PLL of the PHY has locked.
+    pub fn phy_is_locked(&self, now: Time) -> bool {
+        self.phy.has_pll() && self.phy_crystal().is_some_and(|crystal| now >= crystal.ready_at)
+    }
+
+    /// The clock that the PHY has for USB1: a tenth of its PLL's (section
+    /// 44.6.18).
+    fn phy_clock(&self, now: Time) -> Option<(Rate, Time)> {
+        let (factor, crystal) = (self.phy.factor()?, self.phy_crystal()?);
+        Some(((crystal.hz * factor / 10).into(), crystal.ready_at.max(now)))
     }
 
     /// The function clock of `function`, and the time from which it runs, now
     /// or once its source is ready. None if it has none.
     pub fn function(&self, function: Function, now: Time) -> Option<(Rate, Time)> {
         use Source::*;
+        if function == Function::Usb1 {
+            return self.phy_clock(now);
+        }
         let (source, divider) = self.function_source(function)?;
         if divider & (DIV_RESET | DIV_HALT) != 0 {
             return None;
@@ -737,17 +767,18 @@ impl Tree {
     /// and does not tick otherwise.
     fn domain(&self, function: Function, now: Time) -> Option<(Rate, Time)> {
         let (rate, from) = self.function(function, now)?;
-        if function != Function::Usb0 {
+        if !matches!(function, Function::Usb0 | Function::Usb1) {
             return Some((rate, from));
         }
         let is_near = rate.hz.abs_diff(USB_HZ) <= USB_HZ / USB_HEARS;
         is_near.then_some((USB_HZ.into(), from))
     }
 
-    /// How far the clock of the USB is from 48 MHz, in hertz, if it is near.
-    pub fn usb0_deviation(&self, now: Time) -> Option<u64> {
-        self.domain(Function::Usb0, now).filter(|&(_, from)| from <= now)?;
-        Some(self.function(Function::Usb0, now)?.0.hz.abs_diff(USB_HZ))
+    /// How far the clock of the USB controller `function` is from 48 MHz, in
+    /// hertz, if it is near.
+    pub fn usb_deviation(&self, function: Function, now: Time) -> Option<u64> {
+        self.domain(function, now).filter(|&(_, from)| from <= now)?;
+        Some(self.function(function, now)?.0.hz.abs_diff(USB_HZ))
     }
 
     /// Have the function clocks, which were those of `old`, run as this says.

@@ -4,12 +4,12 @@
 use microsim_core::sim::Time;
 use microsim_core::sim::net::{Drive, DriverId, Level};
 use microsim_core::units::Voltage;
+use microsim_devices::usb::Host;
 use microsim_devices::usb::cdc::{AcmPort, LineCoding};
-use microsim_lpc::lpc55s69::Config;
 use microsim_parts::memory::eeprom_24xx::{self, Size};
 use microsim_parts::memory::w25q16jv::{self, Part, Timing};
 
-use crate::bench::{Bench, PMC, SYSCON, config};
+use crate::bench::{Bench, PMC, SYSCON};
 
 /// Pressing the button `button` for 10 ms.
 fn press(b: &mut Bench, button: DriverId) {
@@ -286,11 +286,9 @@ fn firmware_with_the_sdk_runs_the_low_power_timers() {
     assert_eq!(b.findings(), []);
 }
 
-/// Have a host enumerate the serial port `firmware/serial/serial.c` on a chip
-/// of `config`, twice, and send it text: what comes back, and the port's name.
-fn serial_port(config: Config) -> (Bench, Vec<String>) {
-    let mut b = Bench::running_with(config, include_bytes!("firmware/serial.elf"));
-    let (mut host, _) = b.usb_host();
+/// Have `host` enumerate the serial port `firmware/serial/serial.c` on `b`,
+/// twice, and send it text: what comes back, and the port's name.
+fn serial_port(mut b: Bench, mut host: Host) -> (Bench, Vec<String>) {
     let mut script = b.0.sim.component_build("the host's script", None);
     let mut port = AcmPort::new(&mut script, &host);
     let task = script.spawn(|cx| async move {
@@ -316,7 +314,21 @@ fn serial_port(config: Config) -> (Bench, Vec<String>) {
 /// on a serial port, from the FRO.
 #[test]
 fn firmware_with_tinyusb_is_a_serial_port_on_usb0() {
-    let (b, texts) = serial_port(config());
+    let mut b = Bench::running(include_bytes!("firmware/serial.elf"));
+    let (host, _) = b.usb_host();
+    let (b, texts) = serial_port(b, host);
+    let name = "LPC55S69 serial port";
+    assert_eq!(texts, [name, &"HELLO, USB! ".repeat(12), name, "AND AGAIN"]);
+    assert_eq!(b.findings(), []);
+}
+
+/// The same on USB1, whose PHY has a crystal of 16 MHz, on a full-speed host.
+#[test]
+fn firmware_with_tinyusb_is_a_serial_port_on_usb1() {
+    let mut b = Bench::running(include_bytes!("firmware/serial1.elf"));
+    b.crystal_add("XTAL32M", 16_000_000, Some(Time::from_us(300)));
+    let (host, _) = b.usb1_host();
+    let (b, texts) = serial_port(b, host);
     let name = "LPC55S69 serial port";
     assert_eq!(texts, [name, &"HELLO, USB! ".repeat(12), name, "AND AGAIN"]);
     assert_eq!(b.findings(), []);

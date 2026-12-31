@@ -161,10 +161,21 @@ fn the_32_khz_clock_comes_from_a_crystal_once_it_runs() {
     assert!(b.refusal(RTCOSC32K, dividers).contains("the 32 kHz FRO, which is off"));
 }
 
+/// Table 307: XTAL32KOK is "Not OK when read as '0'".
+/// `CLOCK_EnableUsbhs0PhyPllClock` of NXP's SDK powers the oscillator up on any
+/// board.
 #[test]
-fn a_32_khz_crystal_that_is_missing_or_another_is_a_fault() {
-    let fault = Bench::new().refusal(PDRUNCFGCLR0, PDEN_XTAL32K);
-    assert!(fault.contains("without a crystal between XTAL32K_P and XTAL32K_N"), "{fault}");
+fn the_32_khz_oscillator_does_not_run_without_a_crystal() {
+    let mut b = Bench::new();
+    b.write(PDRUNCFGCLR0, PDEN_XTAL32K);
+    b.wait(Time::from_ms(2000)).unwrap();
+    assert_eq!(b.read(STATUSCLK) & 1, 0);
+    b.write(RTCOSC32K, 0x03FF_0009);
+    assert!(b.refusal(MAINCLKSELB, 3).contains("the 32 kHz crystal oscillator"));
+}
+
+#[test]
+fn a_32_khz_crystal_of_another_frequency_is_a_fault() {
     let mut b = Bench::new();
     b.crystal_add("XTAL32K", 100_000, None);
     assert!(b.refusal(PDRUNCFGCLR0, PDEN_XTAL32K).contains("other than 32.768 kHz"));

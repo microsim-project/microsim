@@ -1,5 +1,5 @@
 //! The device's side of the bus: USB 2.0 chapter 8, and the endpoint list,
-//! UM11126 rev 2.8 section 40.8.
+//! UM11126 rev 2.8 sections 40.8 and 43.7.
 
 use std::pin::Pin;
 
@@ -11,32 +11,33 @@ use microsim_proto::Context;
 use microsim_proto::usb::packet::{DataPid, HandshakePid, Packet, PacketError, TokenPid};
 use microsim_proto::usb::{Event, Role, Transceiver};
 
-use super::{
-    DEV_ADDR, DRIVES_K, DSUS, DSUS_C, ENDPOINTS, Error, SETUP, State, Usb, Wires, clock_watch,
-};
+use super::{DEV_ADDR, DRIVES_K, DSUS, DSUS_C, Error, Kind, SETUP, State, Usb, Wires, clock_watch};
 use crate::bus::Bus;
 
 type Cx = task::Cx<Bus<Usb>>;
 type Line = Transceiver<Cx>;
 type Part<'a> = Pin<Box<dyn Future<Output = ()> + Send + 'a>>;
 
-/// A word of the endpoint list (figure 148 and table 763).
+/// A word of the endpoint list (figures 148 and 157, tables 763 and 830).
+/// NBytes and the offset are where [`Kind`] says.
 const ACTIVE: u32 = 1 << 31;
 const DISABLED: u32 = 1 << 30;
 const STALL: u32 = 1 << 29;
 const TOGGLE_RESET: u32 = 1 << 28;
 /// RF and TV: the rate feedback mode, or the value for the toggle.
 const TOGGLE_VALUE: u32 = 1 << 27;
-const ISOCHRONOUS: u32 = 1 << 26;
-const NBYTES_AT: u32 = 16;
-const NBYTES: u32 = 0x3FF;
-const OFFSET: u32 = 0xFFFF;
+/// T: isochronous, or a periodic endpoint of USB1.
+const PERIODIC: u32 = 1 << 26;
 /// The offset counts in these.
 const BLOCK: u32 = 64;
 /// Where the list has the offset of the buffer for a SETUP.
 const SETUP_BUFFER: u32 = 0x4;
 
-/// The most bytes of a packet, and of an isochronous one (table 748).
+/// What the controller of the erratum USB.5 stores at once, in bytes.
+const STORED: usize = 8;
+
+/// The most bytes of a packet, and of an isochronous one, at full speed (USB
+/// 2.0 sections 5.6.3, 5.7.3 and 5.8.3, and table 748).
 const MAX_PACKET: u32 = 64;
 const MAX_ISOCHRONOUS: u32 = 1023;
 
@@ -45,6 +46,10 @@ const MAX_ISOCHRONOUS: u32 = 1023;
 pub(crate) async fn run(cx: Cx) {
     let Some(wires) = cx.regs(|bus| bus.block.wires) else { return };
     join(attach(cx, wires), clock_watch(cx)).await;
+}
+
+fn kind(cx: Cx) -> &'static Kind {
+    state(cx, |state| state.kind)
 }
 
 /// Look at the state, and change it.
@@ -177,7 +182,7 @@ async fn skip(cx: Cx) {
             continue;
         }
         let number = skip.trailing_zeros() as usize;
-        let is_there = number < 2 * ENDPOINTS;
+        let is_there = number < 2 * kind(cx).endpoints;
         let done = if is_there { deactivate(cx, number).await } else { Ok(()) };
         if let Err(what) = done {
             return cx.fault(PeripheralFault::Unmodelled { what });
@@ -198,6 +203,7 @@ async fn deactivate(cx: Cx, number: usize) -> Result<(), &'static str> {
 /// The word of the buffer that an endpoint uses.
 #[derive(Clone, Copy)]
 struct Entry {
+    kind: &'static Kind,
     /// The endpoint's bit in the registers.
     number: usize,
     address: u32,
@@ -210,7 +216,7 @@ impl Entry {
     async fn read(cx: Cx, number: usize) -> Result<Entry, &'static str> {
         let address = state(cx, |state| {
             let buffer = state.in_use >> number & 1;
-            state.list + 8 * number as u32 + 4 * buffer
+            state.list() + 8 * number as u32 + 4 * buffer
         });
         let mut word = load(cx, address).await?;
         if let Some(done) = state(cx, |state| state.done.get(number).copied().flatten()) {
@@ -220,7 +226,7 @@ impl Entry {
                 state(cx, |state| state.done[number] = None);
             }
         }
-        Ok(Entry { number, address, word })
+        Ok(Entry { kind: kind(cx), number, address, word })
     }
 
     /// Endpoint 0 does not have the bit.
@@ -232,13 +238,28 @@ impl Entry {
         self.word & ACTIVE != 0
     }
 
+    /// It takes one packet for each buffer.
+    fn is_periodic(self) -> bool {
+        self.number >= 2 && self.word & PERIODIC != 0
+    }
+
     fn is_isochronous(self) -> bool {
-        self.number >= 2 && self.word & ISOCHRONOUS != 0
+        self.is_periodic() && !self.is_interrupt()
+    }
+
+    /// It is an interrupt endpoint of USB1 whose toggle alternates.
+    fn is_interrupt(self) -> bool {
+        self.kind.is_high_speed && self.is_periodic() && self.word & TOGGLE_VALUE != 0
+    }
+
+    /// "The data toggle is fixed to 0 for all data packets."
+    fn is_feedback(self) -> bool {
+        self.number >= 2 && !self.is_periodic() && self.word & TOGGLE_VALUE != 0
     }
 
     /// NBytes.
     fn left(self) -> u32 {
-        self.word >> NBYTES_AT & NBYTES
+        self.word >> self.kind.nbytes_at & self.kind.nbytes
     }
 
     fn buffer(self, cx: Cx) -> u32 {
@@ -248,27 +269,25 @@ impl Entry {
     /// The PID of the next packet's data, after the toggle is reset if the word
     /// says so.
     fn pid(self, cx: Cx) -> Result<DataPid, &'static str> {
-        let mode = self.word & (TOGGLE_RESET | TOGGLE_VALUE);
-        if self.number >= 2 {
-            if self.is_isochronous() && self.word & TOGGLE_VALUE != 0 {
-                return Err("an isochronous endpoint of USB0 with the RF bit set");
-            }
-            // "When the interrupt endpoint is in 'rate feedback mode', the TR
-            // bit must always be set to 0", and of a toggle value: "the toggle
-            // can only be reset to 0".
-            if mode == TOGGLE_RESET | TOGGLE_VALUE {
-                return Err("an endpoint of USB0 with both TR and RF set");
-            }
-            // "The data toggle is fixed to 0 for all data packets."
-            if self.is_isochronous() || mode == TOGGLE_VALUE {
-                return Ok(DataPid::Data0);
-            }
+        let has = |bit| self.word & bit != 0;
+        if self.is_isochronous() && has(TOGGLE_VALUE) {
+            return Err("an isochronous USB endpoint with the RF bit set");
         }
+        // "When the interrupt endpoint is in 'rate feedback mode', the TR bit
+        // must always be set to 0."
+        if self.is_feedback() && has(TOGGLE_RESET) {
+            return Err("a USB endpoint with both TR and RF set");
+        }
+        if !self.toggles() {
+            return Ok(DataPid::Data0);
+        }
+        // "For the other endpoints, the toggle can only be reset to 0."
+        let value = self.number < 2 && has(TOGGLE_VALUE);
         Ok(state(cx, |state| {
             let bit = 1 << self.number;
-            if mode & TOGGLE_RESET != 0 {
+            if has(TOGGLE_RESET) {
                 state.toggles &= !bit;
-                state.toggles |= if mode & TOGGLE_VALUE != 0 { bit } else { 0 };
+                state.toggles |= if value { bit } else { 0 };
             }
             if state.toggles & bit == 0 { DataPid::Data0 } else { DataPid::Data1 }
         }))
@@ -276,24 +295,26 @@ impl Entry {
 
     /// Whether the PID alternates.
     fn toggles(self) -> bool {
-        let is_feedback = self.word & (TOGGLE_RESET | TOGGLE_VALUE) == TOGGLE_VALUE;
-        !self.is_isochronous() && (self.number < 2 || !is_feedback)
+        !self.is_isochronous() && !self.is_feedback()
     }
 
     /// Account for a packet of `length` bytes that went through, which is the
     /// last for the buffer if it is `short`.
     async fn advance(self, cx: Cx, length: u32, is_short: bool) -> Result<(), &'static str> {
+        let Kind { is_high_speed, nbytes_at, nbytes, offset, .. } = *self.kind;
         let left = self.left() - length;
-        let offset = (self.word & OFFSET) + length / BLOCK;
+        // USB1 has "the rounded up integer value when the packet size is
+        // divided by 64".
+        let blocks = if is_high_speed { length.div_ceil(BLOCK) } else { length / BLOCK };
         let is_done = left == 0 || is_short;
-        let mut word = self.word & !(TOGGLE_RESET | NBYTES << NBYTES_AT | OFFSET);
-        word |= left << NBYTES_AT | offset & OFFSET;
+        let mut word = self.word & !(TOGGLE_RESET | nbytes << nbytes_at | offset);
+        word |= left << nbytes_at | (self.word + blocks) & offset;
         if is_done && self.number >= 2 {
             word &= !ACTIVE;
         }
         if load(cx, self.address).await? != self.word {
             let by = "a change of an active endpoint's word during a packet (UM11126 section \
-                      40.8.3), which USB0 overwrites";
+                      40.8.3), which the USB device overwrites";
             cx.report(Finding::busy(Context::now(&cx), by));
         }
         store(cx, self.address, word).await?;
@@ -316,12 +337,13 @@ impl Entry {
 }
 
 /// The address of the buffer whose offset `word` has: "Bits 21 to 6 of the
-/// buffer start address".
+/// buffer start address", and 16 to 6 for USB1.
 fn buffer(cx: Cx, word: u32) -> u32 {
-    state(cx, |state| state.buffers) | ((word & OFFSET) * BLOCK)
+    state(cx, |state| state.buffers() | ((word & state.kind.offset) * BLOCK))
 }
 
-const NO_MEMORY: &str = "an endpoint list or a buffer of USB0 at an address that it cannot access";
+const NO_MEMORY: &str =
+    "an endpoint list or a buffer of a USB device at an address that it cannot access";
 
 async fn load(cx: Cx, address: u32) -> Result<u32, &'static str> {
     cx.bus_read(address, Size::Word).await.map_err(|_| NO_MEMORY)
@@ -362,7 +384,7 @@ async fn transact(
     pid: TokenPid,
     endpoint: usize,
 ) -> Result<(), &'static str> {
-    if endpoint >= ENDPOINTS {
+    if endpoint >= kind(cx).endpoints {
         return Ok(());
     }
     cx.access(|bus, cx| bus.block.answer_check(cx))?;
@@ -381,9 +403,9 @@ async fn setup(cx: Cx, line: &mut Line) -> Result<(), &'static str> {
     // "In case the SETUP stage contains more than eight bytes, it will only
     // write the first eight bytes to memory."
     let Some(request) = data.first_chunk::<8>() else {
-        return Err("a SETUP to USB0 of less than eight bytes");
+        return Err("a USB SETUP of less than eight bytes");
     };
-    let word = load(cx, state(cx, |state| state.list + SETUP_BUFFER)).await?;
+    let word = load(cx, state(cx, |state| state.list() + SETUP_BUFFER)).await?;
     bytes_store(cx, buffer(cx, word), request).await?;
     handshake(line, HandshakePid::Ack).await;
     state(cx, |state| {
@@ -428,9 +450,12 @@ async fn ready(cx: Cx, line: &mut Line, number: usize) -> Result<Option<Entry>, 
     Ok(None)
 }
 
+const TOO_LONG: &str =
+    "a USB packet that is longer than full speed has for the type of its endpoint";
+
 /// Answer an OUT.
 async fn out(cx: Cx, line: &mut Line, number: usize) -> Result<(), &'static str> {
-    let Some((pid, data)) = data(cx, line).await else { return Ok(()) };
+    let Some((pid, mut data)) = data(cx, line).await else { return Ok(()) };
     let Some(entry) = ready(cx, line, number).await? else { return Ok(()) };
     let expected = entry.pid(cx)?;
     let is_isochronous = entry.is_isochronous();
@@ -443,18 +468,19 @@ async fn out(cx: Cx, line: &mut Line, number: usize) -> Result<(), &'static str>
     }
     let length = data.len() as u32;
     if length > entry.left() {
-        return Err("a packet to USB0 that is longer than NBytes");
+        return Err("a USB packet that is longer than NBytes");
     }
     if length > MAX_PACKET && !is_isochronous {
-        return Err(
-            "a packet of more than 64 bytes to an endpoint of USB0 that is not isochronous",
-        );
+        return Err(TOO_LONG);
+    }
+    if entry.kind.is_high_speed {
+        data.resize(data.len().next_multiple_of(STORED), 0);
     }
     bytes_store(cx, entry.buffer(cx), &data).await?;
     if !is_isochronous {
         handshake(line, HandshakePid::Ack).await;
     }
-    entry.advance(cx, length, is_isochronous || length < MAX_PACKET).await
+    entry.advance(cx, length, entry.is_periodic() || length < MAX_PACKET).await
 }
 
 /// Answer an IN.
@@ -463,6 +489,11 @@ async fn r#in(cx: Cx, line: &mut Line, number: usize) -> Result<(), &'static str
     let pid = entry.pid(cx)?;
     let is_isochronous = entry.is_isochronous();
     let most = if is_isochronous { MAX_ISOCHRONOUS } else { MAX_PACKET };
+    // By table 830 a periodic endpoint of USB1 has all of the buffer in a
+    // packet.
+    if entry.kind.is_high_speed && entry.is_periodic() && entry.left() > most {
+        return Err(TOO_LONG);
+    }
     let length = entry.left().min(most);
     let data = bytes_load(cx, entry.buffer(cx), length).await?;
     line.send_next(&Packet::Data { pid, data }).await;

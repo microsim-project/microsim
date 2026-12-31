@@ -89,7 +89,7 @@ fn what_has_no_model_is_a_fault() {
         (INTSETSTAT, 1 << 29, "reserved"),
         (INFO, 0, "only reads"),
         (EPTOGGLE, 0, "only reads"),
-        (PORTMODE, 1, "more than DEV_ENABLE"),
+        (PORTMODE, 1, "more than a device needs"),
     ] {
         let fault = Usb::ready().b.refusal(register, value);
         assert!(fault.contains(what), "{register:#x}: {fault}");
@@ -111,13 +111,13 @@ fn the_pull_up_needs_dcon_and_the_supply() {
     b.wait(Time::from_us(1));
     assert_ne!(b.b.level("USB0_DP"), Level::High);
 
-    b.b.drive(b.vbus, Drive::Low);
+    b.supply_set(0);
     b.wait(Time::from_ms(4));
     b.write(DEVCMDSTAT, ON);
     b.wait(Time::from_us(1));
     assert_eq!(b.read(DEVCMDSTAT), ON);
     assert_ne!(b.b.level("USB0_DP"), Level::High);
-    b.b.drive(b.vbus, Drive::High);
+    b.supply_set(5000);
     b.wait(Time::from_us(1));
     assert_eq!(b.read(DEVCMDSTAT), ON | VBUS_DEBOUNCED);
     assert_eq!(b.b.level("USB0_DP"), Level::High);
@@ -132,11 +132,11 @@ fn a_supply_that_is_low_for_3_ms_disconnects_the_device() {
     let mut b = Usb::ready();
     b.write(DEVCMDSTAT, ON);
     b.wait(Time::from_us(10));
-    b.b.drive(b.vbus, Drive::Low);
+    b.supply_set(0);
     b.wait(Time::from_us(2900));
-    b.b.drive(b.vbus, Drive::High);
+    b.supply_set(5000);
     b.wait(Time::from_us(10));
-    b.b.drive(b.vbus, Drive::Low);
+    b.supply_set(0);
     b.wait(Time::from_us(2990));
     assert_eq!(b.read(DEVCMDSTAT) & (DCON_C | VBUS_DEBOUNCED), VBUS_DEBOUNCED);
     assert_eq!(b.b.level("USB0_DP"), Level::High);

@@ -6,7 +6,8 @@
 //!
 //! A crystal oscillator that is powered up looks for its crystal on the board.
 //! The chip has load capacitors for it (data sheet sections 13.3 and 13.4), so
-//! one without capacitors on the board is no finding.
+//! one without capacitors on the board is no finding. The 32 kHz one does not
+//! run without a crystal. NXP's SDK powers it up on any board that uses USB1.
 //!
 //! The 32 kHz FRO also runs while RTC_OSC_PD of the RTC's CTRL is 0, as after
 //! reset, or OSC32KPD of OSTIMER (table 311). By tables 310 and 569 these bits
@@ -103,6 +104,8 @@ const PDEN_XTAL32M: u32 = 1 << 8;
 pub(crate) const PDEN_PLL0: u32 = 1 << 9;
 pub(crate) const PDEN_PLL1: u32 = 1 << 10;
 pub(crate) const PDEN_USBFSPHY: u32 = 1 << 11;
+/// The high-speed PHY, which needs its regulator too.
+pub(crate) const PDEN_USBHSPHY: u32 = 1 << 12 | 1 << 18;
 pub(crate) const PDEN_COMP: u32 = 1 << 13;
 pub(crate) const PDEN_AUXBIAS: u32 = 1 << 19;
 const PDEN_LDOXO32M: u32 = 1 << 20;
@@ -208,7 +211,8 @@ impl Pmc {
         if changed & MAIN != 0 {
             clocks.main_crystal = match value & MAIN {
                 0 => {
-                    let crystal = crystal_find(self.main, MAIN_START, MISSING_MAIN, cx)?;
+                    let crystal = crystal_find(self.main, MAIN_START, cx)?;
+                    let crystal = crystal.ok_or(Refused::Unmodelled(MISSING_MAIN))?;
                     if !MAIN_HZ.contains(&crystal.hz) {
                         return Err(Refused::Unmodelled(
                             "a main crystal outside the 16 to 32 MHz of the data sheet",
@@ -222,13 +226,13 @@ impl Pmc {
         if changed & PDEN_XTAL32K != 0 {
             clocks.slow_crystal = match value & PDEN_XTAL32K {
                 0 if clocks.slow_crystal.is_none() => {
-                    let crystal = crystal_find(self.slow, SLOW_START, MISSING_SLOW, cx)?;
-                    if crystal.hz != SLOW_HZ {
+                    let crystal = crystal_find(self.slow, SLOW_START, cx)?;
+                    if crystal.is_some_and(|crystal| crystal.hz != SLOW_HZ) {
                         return Err(Refused::Unmodelled(
                             "a crystal of the 32 kHz oscillator of other than 32.768 kHz",
                         ));
                     }
-                    Some(crystal)
+                    crystal
                 }
                 _ => clocks.slow_crystal,
             };
@@ -241,24 +245,18 @@ impl Pmc {
 
 const MISSING_MAIN: &str =
     "the main crystal oscillator on a board without a crystal between XTAL32M_P and XTAL32M_N";
-const MISSING_SLOW: &str =
-    "the 32 kHz oscillator on a board without a crystal between XTAL32K_P and XTAL32K_N";
 
 /// The crystal between `pins`, which starts now and takes the time `start` if
-/// it gives none of its own, or the fault `missing`.
-fn crystal_find(
-    pins: Option<Pins>,
-    start: Time,
-    missing: &'static str,
-    cx: &BusCx,
-) -> Result<Crystal, Refused> {
+/// it gives none of its own.
+fn crystal_find(pins: Option<Pins>, start: Time, cx: &BusCx) -> Result<Option<Crystal>, Refused> {
     let circuit = match pins {
         Some(pins) => crystal_circuit(cx.nets, pins)?,
         None => None,
     };
-    let circuit = circuit.ok_or(Refused::Unmodelled(missing))?;
-    let ready_at = cx.time() + circuit.crystal.start_up.unwrap_or(start);
-    Ok(Crystal { hz: circuit.crystal.frequency.as_hz(), ready_at })
+    Ok(circuit.map(|circuit| Crystal {
+        hz: circuit.crystal.frequency.as_hz(),
+        ready_at: cx.time() + circuit.crystal.start_up.unwrap_or(start),
+    }))
 }
 
 impl Block for Pmc {
