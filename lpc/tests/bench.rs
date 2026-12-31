@@ -1,0 +1,64 @@
+//! A chip that idles, whose registers a test reads and writes.
+
+use microsim_core::peripheral::Size;
+use microsim_core::sim::Time;
+use microsim_core::{Fault, FindingKind};
+use microsim_loader::Segment;
+use microsim_lpc::lpc55s69::{Config, Param, Standalone, Stop, device};
+
+pub const SYSCON: u32 = 0x4000_0000;
+pub const ANACTRL: u32 = 0x4001_3000;
+
+/// An LPC55S69JBD100 with the typical values of its data sheet.
+pub fn config() -> Config {
+    Config::new(device()).part("LPC55S69JBD100").params(Param::Typical)
+}
+
+/// A chip that runs "b .".
+pub struct Bench(pub Standalone);
+
+impl Bench {
+    pub fn new() -> Bench {
+        Bench::with(config())
+    }
+
+    pub fn with(config: Config) -> Bench {
+        let mut mcu = Standalone::new(config).unwrap();
+        let mut words = [0xE7FE_E7FE_u32; 0x20];
+        (words[0], words[1], words[9]) = (0x2001_0000, 0x41, 0);
+        let data = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        mcu.load(&[Segment { addr: 0, data }]).unwrap();
+        Bench(mcu)
+    }
+
+    pub fn read(&mut self, addr: u32) -> u32 {
+        self.0.read(addr, Size::Word).unwrap()
+    }
+
+    pub fn write(&mut self, addr: u32, value: u32) {
+        self.0.write(addr, Size::Word, value).unwrap();
+    }
+
+    /// What a write stops the run with.
+    pub fn refusal(&mut self, addr: u32, value: u32) -> String {
+        self.0.write(addr, Size::Word, value).unwrap_err().to_string()
+    }
+
+    /// Run on for `time`.
+    pub fn wait(&mut self, time: Time) -> Result<Stop, Fault> {
+        self.0.advance_to(self.0.now() + time)
+    }
+
+    /// The frequency of the system clock, in hertz.
+    pub fn hz(&mut self) -> u64 {
+        self.wait(Time::from_us(10)).unwrap();
+        let cycle = self.0.cycles() + 1;
+        let second = self.0.time_of_cycle(cycle + 1_000_000) - self.0.time_of_cycle(cycle);
+        (1_000_000 * 1_000_000_000_000 + u128::from(second.as_ps()) / 2)
+            .div_euclid(u128::from(second.as_ps())) as u64
+    }
+
+    pub fn findings(&self) -> Vec<(FindingKind, &'static str)> {
+        self.0.sim.findings().iter().map(|finding| (finding.kind, finding.by)).collect()
+    }
+}

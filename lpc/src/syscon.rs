@@ -9,6 +9,8 @@
 //! is a fault, as the manual does not say what one does. SRAM 0 and SRAM X
 //! always have theirs.
 //!
+//! The registers of the clocks are in [`crate::clocks`].
+//!
 //! Not modelled, and faults: turning the clocks of the flash and its controller
 //! off, or resetting them.
 // TODO: section 11.3 has the boot loader turn on the clock of the analog
@@ -211,7 +213,10 @@ fn index(offset: u32, first: u32) -> Option<usize> {
 
 impl Block for Syscon {
     fn read(&mut self, offset: u32, cx: &mut BusCx) -> Result<u32, Refused> {
-        let gates = cx.shared::<Shared>().gates;
+        let Shared { gates, clocks, .. } = cx.shared::<Shared>();
+        if let Some(value) = clocks.read(offset) {
+            return Ok(value);
+        }
         if let Some(index) = index(offset, PRESETCTRL) {
             return Ok(gates.held[index]);
         }
@@ -226,7 +231,10 @@ impl Block for Syscon {
     }
 
     fn write(&mut self, offset: u32, value: u32, cx: &mut BusCx) -> Result<(), Refused> {
-        let mut gates = cx.shared::<Shared>().gates;
+        let Shared { mut gates, clocks, .. } = *cx.shared::<Shared>();
+        if let Some(clocks) = clocks.written(offset, value) {
+            return clocks.map_err(Refused::Unmodelled)?.set(cx);
+        }
         if let Some(index) = index(offset, PRESETCTRL) {
             gates.held[index] = value;
         } else if let Some(index) = index(offset, PRESETCTRLSET) {
@@ -245,10 +253,9 @@ impl Block for Syscon {
         self.gates_set(gates, cx)
     }
 
-    /// The chip lets go of the peripherals itself.
-    fn reset(&mut self, _: Reset, cx: &mut BusCx) {
-        cx.shared_mut::<Shared>().gates = Gates::RESET;
-    }
+    /// The chip lets go of the peripherals and puts back what they share
+    /// itself.
+    fn reset(&mut self, _: Reset, _: &mut BusCx) {}
 
     /// Tell the RAMs whose clock or reset changed, which a poll can only do.
     fn poll(&mut self, cx: &mut BusCx) {
@@ -261,7 +268,7 @@ impl Block for Syscon {
         }
     }
 
-    fn reset_alone(&mut self, _: &mut BusCx) {
+    fn reset_alone(&mut self, _: &mut BusCx) -> Result<(), &'static str> {
         unreachable!("nothing holds SYSCON in reset")
     }
 }

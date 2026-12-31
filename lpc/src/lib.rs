@@ -2,9 +2,11 @@
 //!
 //! So far this is the LPC55S69, in [`lpc55s69`].
 
+mod anactrl;
 pub mod blueprint;
 mod boot;
 mod bus;
+mod clocks;
 mod groups;
 pub mod lpc55s69;
 mod syscon;
@@ -21,7 +23,10 @@ pub const CHIPS: &[fn() -> Result<Chip, Error>] = &[lpc55s69::description];
 const SECURE: u32 = 1 << 28;
 
 /// What the peripherals of a chip share.
-#[derive(Clone)]
+#[derive(Clone, Copy)]
 struct Shared {
     gates: syscon::Gates,
+    clocks: clocks::Tree,
+    /// The highest frequency of the system clock that the chip is made for.
+    max_hz: u64,
 }

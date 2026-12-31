@@ -1135,3 +1135,23 @@ N9 = "FB"
 N11 = "LX"
 N12 = "VSS_DCDC"
 N13 = "VBAT_DCDC"
+
+# The FRO's 96 MHz output, which the 12 MHz one is "divided down from" (data sheet
+# section 7.22.1). Data sheet table 29. Chips with a date code from 2041 on are
+# within 1 % from 0 to 85 C (table 30).
+[parameter.fFRO_HF]
+type = "frequency"
+minimum = "94.08 MHz"
+typical = "96 MHz"
+maximum = "97.92 MHz"
+conditions = "-40 to 105 C, VBAT_DCDC = 1.8 to 3.6 V"
+checked = true
+
+# Data sheet table 31.
+[parameter.fFRO_1M]
+type = "frequency"
+minimum = "0.85 MHz"
+typical = "1 MHz"
+maximum = "1.15 MHz"
+conditions = "-40 to 105 C, VBAT_DCDC = 1.8 to 3.6 V"
+checked = true

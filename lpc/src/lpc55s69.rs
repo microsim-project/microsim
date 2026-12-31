@@ -19,6 +19,11 @@
 //! CPU1 is not there: it is held in reset until firmware starts it through
 //! SYSCON.
 //!
+//! The clocks are the internal oscillators, FRO 96 MHz, 12 MHz and 1 MHz, the
+//! selection of the main clock and its divider. Their frequencies are
+//! parameters, `fFRO_HF` and `fFRO_1M`, for [`Config::param`]. A system clock
+//! too fast for the flash's access time, or above 150 MHz, is a finding.
+//!
 //! The boot ROM's work is not modelled but for its choice of how to start the
 //! image. A plain image starts, in Secure state or, if its type says that it is
 //! a TrustZone disabled one, in Non-secure state (UM11126 section 7.5.3.1).
@@ -36,21 +41,27 @@
 //!
 //! The core runs at the 12 MHz that UM11126 section 4.5 gives as the clock when
 //! the program starts. By section 6.4.1 the boot ROM sets it to 48 or 96 MHz.
-//! This is not confirmed on hardware. The flash has no wait states here.
+//! This is not confirmed on hardware. The flash has no wait states here,
+//! whatever FLASHTIM of FMCCR is.
 
 use std::sync::OnceLock;
 
 use microsim_arm::mcu::{Builder, Describe};
 use microsim_arm::v8m;
 use microsim_core::chip::{BuildError, NoSuchPad, SupplyPin, Wiring};
+pub use microsim_core::param::Param;
+use microsim_core::param::{Parameter, Params};
+use microsim_core::part::SetupError;
 use microsim_core::peripheral::PeripheralId;
-use microsim_core::sim;
 pub use microsim_core::sim::Stop;
-use microsim_desc::{Armv8mCore, Chip, Core, Error, Part};
+use microsim_core::sim::{self, Rate};
+use microsim_desc::{Armv8mCore, Chip, Core, Error, Part, param_set};
 
+use crate::anactrl::{self, Anactrl};
 use crate::bus::{self, Block, Bus, Names, Unmodelled};
+use crate::clocks::{self, Fros, Tree};
 use crate::groups::{Area, Group, groups};
-use crate::syscon::{self, Syscon};
+use crate::syscon::{self, Gates, Syscon};
 use crate::{SECURE, Shared, boot};
 
 /// An LPC55S69 in a simulation.
@@ -115,6 +126,9 @@ const CHIP: &str = include_str!("../chips/lpc55/lpc55s69.toml");
 /// (UM11126 sections 4.5.3 and 4.5.4).
 const SYST_CALIB: u32 = 0;
 
+/// The highest system clock of revision 1B, in hertz (data sheet table 14).
+const MAX_HZ: u64 = 150_000_000;
+
 /// The RAMs, by their names in the description.
 const RAMS: [&str; 7] = ["sramx", "sram0", "sram1", "sram2", "sram3", "sram4", "usb_sram"];
 
@@ -143,13 +157,14 @@ pub struct Config {
     /// The part, which decides the package.
     part: Option<String>,
     trust_zone: bool,
+    params: Params,
 }
 
 impl Config {
     /// The chip `device`, for a TrustZone enabled image. Building it fails
     /// until it is given its part.
     pub fn new(device: &'static Chip) -> Config {
-        Config { device, part: None, trust_zone: true }
+        Config { device, part: None, trust_zone: true, params: Params::default() }
     }
 
     /// The part, such as `LPC55S69JBD100`. Building the chip fails if the
@@ -166,6 +181,38 @@ impl Config {
     pub fn trust_zone(mut self, enabled: bool) -> Config {
         self.trust_zone = enabled;
         self
+    }
+
+    /// Set the parameter `symbol` of the chip's description, such as
+    /// `"fFRO_HF"`, to one of the data sheet's values or to a value of its own
+    /// within the data sheet's limits. See [`microsim_core::param`].
+    pub fn param(self, symbol: &str, value: impl Parameter) -> Result<Config, SetupError> {
+        self.param_set(symbol, &value, false)
+    }
+
+    /// Set the parameter `symbol` as [`Config::param`] does, but to a value
+    /// outside the data sheet's limits too, as of a chip out of its
+    /// specification.
+    pub fn param_force(self, symbol: &str, value: impl Parameter) -> Result<Config, SetupError> {
+        self.param_set(symbol, &value, true)
+    }
+
+    /// Choose which of its data sheet's values each parameter takes that is
+    /// not set by itself, in place of the simulation's choice.
+    pub fn params(mut self, param: Param) -> Config {
+        self.params.all(param);
+        self
+    }
+
+    pub(crate) fn param_set(
+        mut self,
+        symbol: &str,
+        value: &dyn Parameter,
+        force: bool,
+    ) -> Result<Config, SetupError> {
+        let (chip, params) = (self.device, &mut self.params);
+        param_set(&chip.name, &chip.parameters, &[], params, symbol, value, force)?;
+        Ok(self)
     }
 
     fn part_find(&self) -> Result<&'static Part, String> {
@@ -202,8 +249,29 @@ impl Config {
         })
     }
 
+    /// How fast the internal oscillators run.
+    fn fros(&self, sim: &sim::Builder) -> Result<Fros, String> {
+        let chip = self.device;
+        let rate = |symbol: &str, nominal_hz| {
+            let parameter = chip.parameters.iter().find(|parameter| parameter.symbol == symbol);
+            let parameter = parameter.filter(|parameter| parameter.checked);
+            let parameter =
+                parameter.ok_or_else(|| format!("its description has no checked {symbol}"))?;
+            let hz = parameter.frequency_in(&self.params, sim, sim.component())?.as_hz();
+            Ok::<_, String>(Rate { hz, nominal_hz })
+        };
+        Ok(Fros {
+            hf: rate("fFRO_HF", clocks::FRO_HF_HZ)?,
+            slow: rate("fFRO_1M", clocks::FRO_1M_HZ)?,
+        })
+    }
+
     /// The chip. No pad of it can be wired.
-    fn layout(&self, wiring: Wiring) -> Result<Builder<v8m::Config>, BuildError> {
+    fn layout(
+        &self,
+        sim: &sim::Builder,
+        wiring: Wiring,
+    ) -> Result<Builder<v8m::Config>, BuildError> {
         let chip = self.device;
         let refused = |why| BuildError::Config { chip: chip.name.clone(), why };
         let part = self.part_find().map_err(refused)?;
@@ -216,7 +284,12 @@ impl Config {
         };
         let (flash, size) = memory(chip, "flash").map_err(refused)?;
         let config = self.core_config(core, flash).map_err(refused)?;
-        let mut builder = Builder::new(&part.name, config, core.reset_hz);
+        let tree = Tree::new(self.fros(sim).map_err(refused)?);
+        if tree.system().map(|rate| rate.nominal_hz) != Ok(core.reset_hz) {
+            return Err(refused("its core does not start from the 12 MHz FRO".into()));
+        }
+        let mut builder =
+            Builder::new(&part.name, config, tree.system().map_err(|why| refused(why.into()))?);
         builder.memory("flash", flash, size, false, 0xFF);
         for name in RAMS {
             let (start, size) = memory(chip, name).map_err(refused)?;
@@ -232,9 +305,15 @@ impl Config {
         for group in groups(&chip.peripherals).map_err(refused)? {
             match &group.name()[..] {
                 "SYSCON" => {
-                    bus::check(chip, "SYSCON", syscon::REGISTERS).map_err(refused)?;
+                    for registers in [syscon::REGISTERS, clocks::SYSCON_REGISTERS] {
+                        bus::check(chip, "SYSCON", registers).map_err(refused)?;
+                    }
                     let syscon = Syscon::new(chip).map_err(refused)?;
                     self.group_add(&mut builder, &group, syscon)
+                }
+                "ANACTRL" => {
+                    bus::check(chip, "ANACTRL", anactrl::REGISTERS).map_err(refused)?;
+                    self.group_add(&mut builder, &group, Anactrl)
                 }
                 _ => self.group_add(&mut builder, &group, Unmodelled),
             }
@@ -250,7 +329,7 @@ impl Config {
             }
             false => secure_refuse(&mut builder),
         }
-        builder.shared(Shared { gates: syscon::Gates::RESET });
+        builder.shared(Shared { gates: Gates::RESET, clocks: tree, max_hz: MAX_HZ });
         builder.unmapped("BOOT", boot::new(flash, self.trust_zone));
         Ok(builder)
     }
@@ -302,9 +381,9 @@ impl Describe<v8m::Config> for Config {
 
     fn describe(
         self: Box<Self>,
-        _: &mut sim::Builder,
+        sim: &mut sim::Builder,
         wiring: Wiring,
     ) -> Result<Builder<v8m::Config>, BuildError> {
-        self.layout(wiring)
+        self.layout(sim, wiring)
     }
 }

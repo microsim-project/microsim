@@ -4,7 +4,7 @@ NXP's LPC microcontrollers for Microsim: the LPC55S69. So far it has the first
 of the chip's two Cortex-M33 cores, the flash and the RAM, and starts a plain
 image in Secure state or, if it is a TrustZone disabled one, in Non-secure state.
 
-Of the peripherals, it has the clock enables and the resets in SYSCON. Another
+Of the peripherals, it has the clocks and the resets in SYSCON. Another
 stops the run with a fault that names it and its register when the firmware
 touches it.
 

@@ -9,9 +9,7 @@ use microsim_core::sim::Time;
 use microsim_loader::{EM_ARM, Segment, elf_parse};
 use microsim_lpc::lpc55s69::{Config, Standalone, Stop, device};
 
-fn config() -> Config {
-    Config::new(device()).part("LPC55S69JBD100")
-}
+use crate::bench::config;
 
 /// A chip of `config` after it ran `program` for 100 µs.
 fn run_on(config: Config, program: &[u8]) -> (Standalone, Result<Stop, Fault>) {

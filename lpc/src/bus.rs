@@ -121,7 +121,9 @@ pub(crate) trait Block: Send + 'static {
 
     /// Return to the state after reset, as SYSCON holds the peripheral in
     /// reset.
-    fn reset_alone(&mut self, cx: &mut BusCx);
+    ///
+    /// Or say what about that has no model.
+    fn reset_alone(&mut self, cx: &mut BusCx) -> Result<(), &'static str>;
 
     /// Do whatever is due at `cx.cycle`. See [`Peripheral::poll`].
     fn poll(&mut self, _cx: &mut BusCx) {}
@@ -205,8 +207,7 @@ impl<B: Block> Peripheral for Bus<B> {
     }
 
     fn reset_alone(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        self.block.reset_alone(cx);
-        Ok(())
+        self.block.reset_alone(cx).map_err(|what| PeripheralFault::Unmodelled { what })
     }
 }
 
@@ -241,5 +242,7 @@ impl Block for Unmodelled {
 
     fn reset(&mut self, _: Reset, _: &mut BusCx) {}
 
-    fn reset_alone(&mut self, _: &mut BusCx) {}
+    fn reset_alone(&mut self, _: &mut BusCx) -> Result<(), &'static str> {
+        Ok(())
+    }
 }

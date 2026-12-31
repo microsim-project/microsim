@@ -1,7 +1,8 @@
 # The system configuration, SYSCON. UM11126 rev 2.8 table 38.
 #
-# Where the table and NXP's SVD give different reset values, it has the table's,
-# unchecked.
+# Where the table and NXP's SVD give different reset values, the bit table of the
+# register decides: tables 64 to 71, 91 to 93, 95 to 111, 113 and 140. Those that
+# neither settles have the value of table 38, unchecked.
 
 [register]
 MEMORYREMAP = { offset = 0x00, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX00", checked = true }
@@ -29,14 +30,14 @@ AHBCLKCTRLSET2 = { offset = 0x228, reset = 0x0000_0000, checked = true }
 AHBCLKCTRLCLR0 = { offset = 0x240, reset = 0x0000_0000, checked = true }
 AHBCLKCTRLCLR1 = { offset = 0x244, reset = 0x0000_0000, checked = true }
 AHBCLKCTRLCLR2 = { offset = 0x248, reset = 0x0000_0000, checked = true }
-SYSTICKCLKSEL0 = { offset = 0x260, reset = 0x0000_0000 }                                                  # The SVD has 0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_X111.
-SYSTICKCLKSEL1 = { offset = 0x264, reset = 0x0000_0000 }                                                  # The SVD has 0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_X111.
-TRACECLKSEL = { offset = 0x268, reset = 0x0000_0000 }                                                     # The SVD has 0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_X111.
-CTIMERCLKSEL0 = { offset = 0x26C, reset = 0x0000_0000 }                                                   # The SVD has 0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_X111.
-CTIMERCLKSEL1 = { offset = 0x270, reset = 0x0000_0000 }                                                   # The SVD has 0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_X111.
-CTIMERCLKSEL2 = { offset = 0x274, reset = 0x0000_0000 }                                                   # The SVD has 0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_X111.
-CTIMERCLKSEL3 = { offset = 0x278, reset = 0x0000_0000 }                                                   # The SVD has 0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_X111.
-CTIMERCLKSEL4 = { offset = 0x27C, reset = 0x0000_0000 }                                                   # The SVD has 0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_X111.
+SYSTICKCLKSEL0 = { offset = 0x260, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_X111", checked = true }
+SYSTICKCLKSEL1 = { offset = 0x264, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_X111", checked = true }
+TRACECLKSEL = { offset = 0x268, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_X111", checked = true }
+CTIMERCLKSEL0 = { offset = 0x26C, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_X111", checked = true }
+CTIMERCLKSEL1 = { offset = 0x270, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_X111", checked = true }
+CTIMERCLKSEL2 = { offset = 0x274, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_X111", checked = true }
+CTIMERCLKSEL3 = { offset = 0x278, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_X111", checked = true }
+CTIMERCLKSEL4 = { offset = 0x27C, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_X111", checked = true }
 MAINCLKSELA = { offset = 0x280, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_X000", checked = true }
 MAINCLKSELB = { offset = 0x284, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_X000", checked = true }
 CLKOUTSEL = { offset = 0x288, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_X111", checked = true }
@@ -56,29 +57,29 @@ HSLSPICLKSEL = { offset = 0x2D0, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_X
 MCLKCLKSEL = { offset = 0x2E0, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_X111", checked = true }
 SCTCLKSEL = { offset = 0x2F0, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_X111", checked = true }
 SDIOCLKSEL = { offset = 0x2F8, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_X111", checked = true }
-SYSTICKCLKDIV0 = { offset = 0x300, reset = 0x0400_0000 }                                                  # The SVD has 0b010X_XXXX_XXXX_XXXX_XXXX_XXXX_0000_0000.
-SYSTICKCLKDIV1 = { offset = 0x304, reset = 0x0400_0000 }                                                  # The SVD has 0b010X_XXXX_XXXX_XXXX_XXXX_XXXX_0000_0000.
-TRACECLKDIV = { offset = 0x308, reset = 0x0400_0000 }                                                     # The SVD has 0b010X_XXXX_XXXX_XXXX_XXXX_XXXX_0000_0000.
-FLEXFRG0CTRL = { offset = 0x320, reset = 0x0000_0000 }                                                    # The SVD has 0xXXXX_00FF.
-FLEXFRG1CTRL = { offset = 0x324, reset = 0x0000_0000 }                                                    # The SVD has 0xXXXX_00FF.
-FLEXFRG2CTRL = { offset = 0x328, reset = 0x0000_0000 }                                                    # The SVD has 0xXXXX_00FF.
-FLEXFRG3CTRL = { offset = 0x32C, reset = 0x0000_0000 }                                                    # The SVD has 0xXXXX_00FF.
-FLEXFRG4CTRL = { offset = 0x330, reset = 0x0000_0000 }                                                    # The SVD has 0xXXXX_00FF.
-FLEXFRG5CTRL = { offset = 0x334, reset = 0x0000_0000 }                                                    # The SVD has 0xXXXX_00FF.
-FLEXFRG6CTRL = { offset = 0x338, reset = 0x0000_0000 }                                                    # The SVD has 0xXXXX_00FF.
-FLEXFRG7CTRL = { offset = 0x33C, reset = 0x0000_0000 }                                                    # The SVD has 0xXXXX_00FF.
+SYSTICKCLKDIV0 = { offset = 0x300, reset = "0b010X_XXXX_XXXX_XXXX_XXXX_XXXX_0000_0000", checked = true }
+SYSTICKCLKDIV1 = { offset = 0x304, reset = "0b010X_XXXX_XXXX_XXXX_XXXX_XXXX_0000_0000", checked = true }
+TRACECLKDIV = { offset = 0x308, reset = "0b010X_XXXX_XXXX_XXXX_XXXX_XXXX_0000_0000", checked = true }
+FLEXFRG0CTRL = { offset = 0x320, reset = "0xXXXX_00FF", checked = true }
+FLEXFRG1CTRL = { offset = 0x324, reset = "0xXXXX_00FF", checked = true }
+FLEXFRG2CTRL = { offset = 0x328, reset = "0xXXXX_00FF", checked = true }
+FLEXFRG3CTRL = { offset = 0x32C, reset = "0xXXXX_00FF", checked = true }
+FLEXFRG4CTRL = { offset = 0x330, reset = "0xXXXX_00FF", checked = true }
+FLEXFRG5CTRL = { offset = 0x334, reset = "0xXXXX_00FF", checked = true }
+FLEXFRG6CTRL = { offset = 0x338, reset = "0xXXXX_00FF", checked = true }
+FLEXFRG7CTRL = { offset = 0x33C, reset = "0xXXXX_00FF", checked = true }
 AHBCLKDIV = { offset = 0x380, reset = "0b000X_XXXX_XXXX_XXXX_XXXX_XXXX_0000_0000", checked = true }
-CLKOUTDIV = { offset = 0x384, reset = 0x0400_0000 }                                                       # The SVD has 0b010X_XXXX_XXXX_XXXX_XXXX_XXXX_0000_0000.
-FROHFDIV = { offset = 0x388, reset = 0x0400_0000 }                                                        # The SVD has 0b010X_XXXX_XXXX_XXXX_XXXX_XXXX_0000_0000.
-WDTCLKDIV = { offset = 0x38C, reset = 0x0400_0000 }                                                       # The SVD has 0b010X_XXXX_XXXX_XXXX_XXXX_XXXX_XX00_0000.
-ADCCLKDIV = { offset = 0x394, reset = 0x0400_0000 }                                                       # The SVD has 0b010X_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_X000.
-USB0CLKDIV = { offset = 0x398, reset = 0x0400_0000 }                                                      # The SVD has 0b010X_XXXX_XXXX_XXXX_XXXX_XXXX_0000_0000.
-MCLKDIV = { offset = 0x3AC, reset = 0x0400_0000 }                                                         # The SVD has 0b010X_XXXX_XXXX_XXXX_XXXX_XXXX_0000_0000.
-SCTCLKDIV = { offset = 0x3B4, reset = 0x0400_0000 }                                                       # The SVD has 0b010X_XXXX_XXXX_XXXX_XXXX_XXXX_0000_0000.
-SDIOCLKDIV = { offset = 0x3BC, reset = 0x0400_0000 }                                                      # The SVD has 0b010X_XXXX_XXXX_XXXX_XXXX_XXXX_0000_0000.
-PLL0CLKDIV = { offset = 0x3C4, reset = 0x0400_0000 }                                                      # The SVD has 0b010X_XXXX_XXXX_XXXX_XXXX_XXXX_0000_0000.
+CLKOUTDIV = { offset = 0x384, reset = "0b010X_XXXX_XXXX_XXXX_XXXX_XXXX_0000_0000", checked = true }
+FROHFDIV = { offset = 0x388, reset = "0b010X_XXXX_XXXX_XXXX_XXXX_XXXX_0000_0000", checked = true }
+WDTCLKDIV = { offset = 0x38C, reset = "0b010X_XXXX_XXXX_XXXX_XXXX_XXXX_XX00_0000", checked = true }
+ADCCLKDIV = { offset = 0x394, reset = "0b010X_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_X000", checked = true }
+USB0CLKDIV = { offset = 0x398, reset = "0b010X_XXXX_XXXX_XXXX_XXXX_XXXX_0000_0000", checked = true }
+MCLKDIV = { offset = 0x3AC, reset = "0b010X_XXXX_XXXX_XXXX_XXXX_XXXX_0000_0000", checked = true }
+SCTCLKDIV = { offset = 0x3B4, reset = "0b010X_XXXX_XXXX_XXXX_XXXX_XXXX_0000_0000", checked = true }
+SDIOCLKDIV = { offset = 0x3BC, reset = "0b010X_XXXX_XXXX_XXXX_XXXX_XXXX_0000_0000", checked = true }
+PLL0CLKDIV = { offset = 0x3C4, reset = "0b010X_XXXX_XXXX_XXXX_XXXX_XXXX_0000_0000", checked = true }
 CLOCKGENUPDATELOCKOUT = { offset = 0x3FC, reset = 0x0000_0000, checked = true }
-FMCCR = { offset = 0x400, reset = 0x0000_0000 }                                                           # The SVD has 0x0000_2000.
+FMCCR = { offset = 0x400, reset = "0bXXXX_XXXX_XXXX_XXX0_0000_XXXX_X001_1010", checked = true }
 USB0NEEDCLKCTRL = { offset = 0x40C, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXX0_0000", checked = true }
 USB0NEEDCLKSTAT = { offset = 0x410, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX00", checked = true }
 FMCFLUSH = { offset = 0x41C, reset = 0x0000_0000, checked = true }
@@ -109,7 +110,7 @@ DICE_REG4 = { offset = 0x910, reset = 0x0000_0000, checked = true }
 DICE_REG5 = { offset = 0x914, reset = 0x0000_0000, checked = true }
 DICE_REG6 = { offset = 0x918, reset = 0x0000_0000, checked = true }
 DICE_REG7 = { offset = 0x91C, reset = 0x0000_0000, checked = true }
-CLOCK_CTRL = { offset = 0xA18, reset = 0x0000_0000 }                                                      # The SVD has 0bXXXX_XXXX_XXXX_XXXX_XXXX_XX00_0000_0001.
+CLOCK_CTRL = { offset = 0xA18, reset = "0b0000_0000_0000_0000_0000_0000_0000_000X", checked = true }
 COMP_INT_CTRL = { offset = 0xB10, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX00_0000", checked = true }
 COMP_INT_STATUS = { offset = 0xB14, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_X000", checked = true }
 AUTOCLKGATEOVERRIDE = { offset = 0xE04, reset = 0x0000_FFFF, checked = true }

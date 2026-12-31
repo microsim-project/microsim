@@ -8,7 +8,7 @@ use microsim_core::chip::{BuildError, Wiring};
 use microsim_core::param::{Param, Parameter};
 use microsim_core::part::{self, Blueprint, Item, Part, SetupError};
 use microsim_core::sim::Sim;
-use microsim_desc::{Chip, param_set};
+use microsim_desc::Chip;
 use microsim_loader::{EM_ARM, Segment};
 
 use crate::lpc55s69::Config;
@@ -50,20 +50,19 @@ impl Blueprint for Lpc {
         Err(SetupError::unknown(&self.0.device.name, Item::Fuse, name, [""; 0]))
     }
 
-    /// The description has no parameters yet, so that this always fails.
     fn param(
         &mut self,
         symbol: &str,
         value: &dyn Parameter,
         force: bool,
     ) -> Result<(), SetupError> {
-        let chip = self.0.device;
-        let params = &mut Default::default();
-        param_set(&chip.name, &chip.parameters, &[], params, symbol, value, force)
+        self.0 = self.0.clone().param_set(symbol, value, force)?;
+        Ok(())
     }
 
-    /// There is no parameter to choose a value of.
-    fn params(&mut self, _: Param) {}
+    fn params(&mut self, param: Param) {
+        self.0 = self.0.clone().params(param);
+    }
 
     fn memory(&self, name: &str) -> Result<u32, SetupError> {
         let device = self.0.device;

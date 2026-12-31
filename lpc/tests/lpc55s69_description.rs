@@ -119,7 +119,12 @@ fn the_lpc55s69_matches_nxps_svd_but_for_known_differences() {
     assert_eq!(found, expected);
 }
 
-/// A checked register has a reset value on which the manual and the SVD agree.
+/// The registers whose bit tables in the manual decide against the SVD: FMCCR,
+/// table 113, and CLOCK_CTRL, table 140, of which bit 0 is undefined.
+const NOT_AS_IN_THE_SVD: [&str; 2] = ["SYSCON.FMCCR", "SYSCON.CLOCK_CTRL"];
+
+/// A checked register has a reset value on which the manual and the SVD agree,
+/// but for those.
 #[test]
 fn checked_registers_reset_to_what_the_svd_says() {
     let svd = svd();
@@ -131,11 +136,8 @@ fn checked_registers_reset_to_what_the_svd_says() {
             if let Some(their) = found {
                 let reset = (register.reset.value, register.reset.defined);
                 let name = format!("{}.{}", ours.name, register.name);
-                assert_eq!(
-                    reset,
-                    (their.reset_value & their.reset_mask, their.reset_mask),
-                    "{name}"
-                );
+                let svd = (their.reset_value & their.reset_mask, their.reset_mask);
+                assert_eq!(reset == svd, !NOT_AS_IN_THE_SVD.contains(&&name[..]), "{name}");
             }
         }
     }
