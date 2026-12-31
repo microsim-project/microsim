@@ -1,4 +1,5 @@
-//! An SD memory card of high capacity, SDHC or SDXC, on the SD bus or on SPI.
+//! An SD memory card of standard or high capacity, SDSC, SDHC or SDXC, on the
+//! SD bus or on SPI.
 //!
 //! Written from the SD Association's Physical Layer Simplified Specification,
 //! version 9.10. It is not the model of a card that one can buy: what the
@@ -25,24 +26,31 @@
 //! # What is modelled
 //!
 //! - In SD mode, the states of table 4-35 with CMD0, CMD2 to CMD4, CMD6 to
-//!   CMD10, CMD12, CMD13, CMD15 to CMD18, CMD24, CMD25, CMD32, CMD33, CMD38 and
-//!   CMD55, and with ACMD6, ACMD13, ACMD22, ACMD23, ACMD41, ACMD42 and ACMD51.
-//!   Data goes over one line or four, at default speed or high speed.
+//!   CMD10, CMD12, CMD13, CMD15 to CMD18, CMD24, CMD25, CMD27 to CMD30, CMD32,
+//!   CMD33, CMD38, CMD42 and CMD55, and with ACMD6, ACMD13, ACMD22, ACMD23,
+//!   ACMD41, ACMD42 and ACMD51. Data goes over one line or four, at default
+//!   speed or high speed.
 //! - In SPI mode, the same but for CMD2 to CMD4, CMD7, CMD15 and ACMD6, which
 //!   it has not, and with CMD58 and CMD59.
 //! - The CRCs, the errors in the card status, R1 and R2, and the data error and
 //!   data response tokens.
 //! - Writes and erases that take time, for which the card holds DAT0 low.
+//! - The write protection of the whole card with CMD27, and the password lock
+//!   with CMD42, of a card without Card Ownership Protection. The card keeps
+//!   both without power.
+//! - The addresses in bytes of a card of standard capacity, its short blocks,
+//!   and the protection of groups of blocks with CMD28 to CMD30.
 //!
-//! CMD27, CMD42 and CMD56, the security commands and, in SPI mode, CMD1 after
-//! ACMD41, stop the run with [`ComponentFault::Unmodelled`], which names them.
-//! So does another card on the same CMD line. A command that is optional and
-//! that the registers say the card does not have, such as CMD23, is an illegal
-//! command, as on such a card.
+//! CMD56, whose data its maker defines, the security commands and, in SPI mode,
+//! CMD1 after ACMD41, stop the run with [`ComponentFault::Unmodelled`], which
+//! names them. So does another card on the same CMD line. A command that is
+//! optional and that the registers say the card does not have, such as CMD23,
+//! is an illegal command, as on such a card.
 //!
 //! # The card
 //!
-//! It is of version 3.0X, and its size is that of its CSD. A block that was
+//! It is of version 3.0X, and its size is that of its CSD. Up to [`SDSC_MAX`]
+//! it is of standard capacity. A block that was
 //! never written, or that was erased, reads as zeros
 //! (DATA_STAT_AFTER_ERASE is 0). In the CID the manufacturer is 0 and the
 //! product is "MICRO", which are nobody's. The serial number is that of
@@ -70,6 +78,10 @@
 //!   end of the busy, as embedded-sdmmc 0.8.2 does, gets a finding if its next
 //!   command comes too early. The card releases DO as soon as CS rises.
 //! - An erase takes as long for one block as for many.
+//! - A block that is protected gets the CRC status of a good one, and is an
+//!   error in the next response.
+//! - A CMD0 locks a card that has a password.
+//! - A CMD16 with 0 is an error of the block length.
 //! - A CMD0 in SPI mode leaves the option of CMD59 as it is.
 // TODO: measure on hardware: how long a card takes to answer in both modes, when
 // it releases DO, whether a byte of ones comes before the busy token after Stop
@@ -83,6 +95,8 @@
 //!   response or a block, a command other than CMD12 while the card reads, a
 //!   block after one that the card rejected, and a token that the write does
 //!   not take,
+//! - a CMD42 whose block is shorter than what it says, which "is undefined"
+//!   (section 4.3.7.2), and a CMD27 whose CSD has a wrong CRC7,
 //! - a reserved bus width in ACMD6, and a CMD12 that cuts the status of CMD6
 //!   short.
 //!
@@ -108,7 +122,7 @@
 //! [`ComponentFault::Undefined`]: microsim_core::ComponentFault::Undefined
 //! [`ComponentFault::Unmodelled`]: microsim_core::ComponentFault::Unmodelled
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use card::{Card, Stored};
 use microsim_core::Finding;
@@ -127,6 +141,8 @@ mod spi_mode;
 /// The size of a block in bytes.
 pub const BLOCK: usize = 512;
 
+/// The largest number of blocks of an SDSC card, 2028 MB: section 5.3.2.
+pub const SDSC_MAX: u32 = 4_153_344;
 /// The least number of blocks of an SDHC card: section 5.3.3.
 pub const SDHC_MIN: u32 = 4_211_712;
 /// The largest number of blocks of an SDHC card, 32 GB - 80 MB.
@@ -234,8 +250,10 @@ enum Mode {
 ///
 /// # Panics
 ///
-/// If there is no SDHC or SDXC card of `blocks`, which has to be a multiple of
-/// 1024, or if the image is larger.
+/// If there is no card of `blocks`, or if the image is larger. An SDHC or SDXC
+/// card has a multiple of 1024. An SDSC card has 1 to 4096 units of 4, 8, 16,
+/// 32, 64, 128, 256 or 512 blocks, or of twice as many blocks if it has more
+/// than 1 Gbyte.
 pub fn add(sim: &mut Builder, pins: Pins, blocks: u32, timing: Timing, image: &[u8]) -> SdCard {
     let serial_number = Params::default().identifier("PSN", 4, sim, sim.component());
     add_with_serial_number(sim, pins, blocks, timing, image, serial_number.value() as u32)
@@ -255,16 +273,24 @@ pub fn add_with_serial_number(
     image: &[u8],
     serial_number: u32,
 ) -> SdCard {
-    let is_size =
+    let is_high =
         (SDHC_MIN..=SDHC_MAX).contains(&blocks) || (SDXC_MIN..=SDXC_MAX).contains(&blocks);
     assert!(
-        is_size && blocks.is_multiple_of(registers::SIZE_STEP),
-        "there is no SDHC or SDXC card of {blocks} blocks"
+        is_high && blocks.is_multiple_of(registers::SIZE_STEP)
+            || registers::standard_size(blocks).is_some(),
+        "there is no SD card of {blocks} blocks"
     );
     let image: BTreeMap<u32, Box<[u8; BLOCK]>> =
         (0..).zip(image.chunks(BLOCK)).map(filled).collect();
     assert!(image.len() <= blocks as usize, "the image is larger than the card");
-    let stored = sim.state(Stored { blocks: image, count: blocks, writing_until: None });
+    let stored = sim.state(Stored {
+        blocks: image,
+        count: blocks,
+        flags: 0,
+        protected: BTreeSet::new(),
+        password: vec![],
+        writing_until: None,
+    });
     let writes = sim.signal();
 
     let pull_up = Electrical { pull_up: 50_000.0, ..Electrical::PLACEHOLDER };

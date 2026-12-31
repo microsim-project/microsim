@@ -232,11 +232,9 @@ fn acmd42_turns_the_pull_up_off() {
 /// Memory commands and security commands without a model.
 #[test]
 fn a_command_without_a_model_stops_the_run() {
-    for index in [27, 42, 56] {
-        let mut rig = Rig::selected();
-        rig.command(index, 0);
-        assert!(rig.unmodelled().starts_with(&format!("CMD{index} of an SD card")));
-    }
+    let mut rig = Rig::selected();
+    rig.command(56, 0);
+    assert!(rig.unmodelled().starts_with("CMD56 of an SD card"));
     for index in [18, 25, 26, 38, 43, 49] {
         let mut rig = Rig::selected();
         rig.r1(55, rig.address);

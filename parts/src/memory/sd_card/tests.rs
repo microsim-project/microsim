@@ -6,13 +6,17 @@ use microsim_core::sim::{Sim, Time};
 use microsim_core::{ComponentFault, Fault, FindingKind};
 use microsim_proto::sd::{crc7, crc16};
 
-use super::{BLOCK, Pins, SDHC_MIN, SDXC_MIN, SdCard, Timing, add, add_with_serial_number};
+use super::{
+    BLOCK, Pins, SDHC_MIN, SDSC_MAX, SDXC_MIN, SdCard, Timing, add, add_with_serial_number,
+};
 
 mod checks;
+mod protection;
 mod reads;
 mod registers;
 mod sd_mode;
 mod spi_mode;
+mod standard;
 mod writes;
 
 const fn ns(ns: u64) -> Time {
@@ -30,11 +34,17 @@ const HIGH_CAPACITY: u32 = 0x40FF_8000;
 
 /// The bits of the card status: table 4-42.
 const OUT_OF_RANGE: u32 = 1 << 31;
+const ADDRESS_ERROR: u32 = 1 << 30;
 const BLOCK_LEN_ERROR: u32 = 1 << 29;
 const ERASE_SEQ_ERROR: u32 = 1 << 28;
 const ERASE_PARAM: u32 = 1 << 27;
+const WP_VIOLATION: u32 = 1 << 26;
+const CARD_IS_LOCKED: u32 = 1 << 25;
+const LOCK_UNLOCK_FAILED: u32 = 1 << 24;
 const COM_CRC_ERROR: u32 = 1 << 23;
 const ILLEGAL_COMMAND: u32 = 1 << 22;
+const CSD_OVERWRITE: u32 = 1 << 16;
+const WP_ERASE_SKIP: u32 = 1 << 15;
 const ERASE_RESET: u32 = 1 << 13;
 const READY_FOR_DATA: u32 = 1 << 8;
 const APP_CMD: u32 = 1 << 5;
@@ -70,12 +80,15 @@ fn sealed(content: [u8; 5]) -> [u8; 6] {
     [index, a, b, c, d, crc7(bits, 40) << 1 | 1]
 }
 
-/// An SDHC card with an image of four blocks, and a host that clocks it.
+/// An SDHC or SDSC card with an image of four blocks, and a host that clocks
+/// it.
 ///
 /// Its board pulls CMD and the data lines up.
 struct Rig {
     sim: Sim,
     card: SdCard,
+    /// CCS, once the card is ready.
+    capacity: u32,
     pins: Pins,
     supply: SourceId,
     clk: DriverId,
@@ -131,6 +144,7 @@ impl Rig {
         Rig {
             sim,
             card,
+            capacity: if blocks > SDSC_MAX { 1 << 30 } else { 0 },
             pins,
             supply,
             clk,
@@ -151,9 +165,44 @@ impl Rig {
     /// A card that is ready for its first command.
     fn new() -> Rig {
         let mut rig = Rig::cold();
-        rig.wait(ms(1));
-        rig.clocks(74);
+        rig.warm_up();
         rig
+    }
+
+    fn warm_up(&mut self) {
+        self.half = ns(1250);
+        self.width = 1;
+        self.wait(ms(1));
+        self.clocks(74);
+    }
+
+    /// Take a card whose power just came on to the transfer state.
+    fn start(&mut self) {
+        self.warm_up();
+        self.identify();
+        self.command(7, self.address).unwrap();
+    }
+
+    /// Reset the card with CMD0, and take it to the transfer state again.
+    fn restart(&mut self) {
+        self.half = ns(1250);
+        self.command(0, 0);
+        self.start();
+    }
+
+    /// Turn the power off and on.
+    fn power_cycle(&mut self) {
+        self.sim.source_set(self.supply, 0.0);
+        self.wait(ms(10));
+        self.sim.source_set(self.supply, 3.3);
+    }
+
+    /// The CSD by CMD9, for which the card is not selected meanwhile.
+    fn csd(&mut self) -> Vec<u8> {
+        self.command(7, 0);
+        let csd = self.command(9, self.address).unwrap()[1..].to_vec();
+        self.command(7, self.address).unwrap();
+        csd
     }
 
     /// A card that has its address, in the stand-by state, and a clock of 25
@@ -344,7 +393,7 @@ impl Rig {
         assert_eq!(self.argument(8, CONDITION), CONDITION);
         assert_eq!(self.conditions(HIGH_CAPACITY), Some(0x00FF_8000));
         self.wait(Timing::TYPICAL.initialisation);
-        assert_eq!(self.conditions(HIGH_CAPACITY), Some(0xC0FF_8000));
+        assert_eq!(self.conditions(HIGH_CAPACITY), Some(0x80FF_8000 | self.capacity));
     }
 
     /// The initialisation and identification of figure 4-2.

@@ -8,8 +8,8 @@ use microsim_core::{ComponentFault, Finding};
 use microsim_proto::sd::{crc7, crc16};
 
 use super::card::status::*;
-use super::card::{Card, is_app_command, refusal};
-use super::{BLOCK, Lines, registers};
+use super::card::{Card, Refusal, is_app_command, is_for_locked, refusal};
+use super::{Lines, registers};
 
 /// What the card sends while it has nothing to say.
 const NOTHING: u8 = 0xFF;
@@ -22,13 +22,19 @@ const R1_ERASE_RESET: u8 = 1 << 1;
 const R1_ILLEGAL_COMMAND: u8 = 1 << 2;
 const R1_CRC_ERROR: u8 = 1 << 3;
 const R1_ERASE_SEQUENCE_ERROR: u8 = 1 << 4;
+const R1_ADDRESS_ERROR: u8 = 1 << 5;
 const R1_PARAMETER_ERROR: u8 = 1 << 6;
 
 /// The bits of the second byte of R2: figure 7-10. Its "out of range" is that
 /// of a data error token too, four bits lower.
+const R2_LOCKED: u8 = 1 << 0;
+const R2_ERASE_SKIP_OR_LOCK_FAILED: u8 = 1 << 1;
+const R2_WP_VIOLATION: u8 = 1 << 5;
 const R2_ERASE_PARAM: u8 = 1 << 6;
 const R2_OUT_OF_RANGE: u8 = 1 << 7;
 const ERROR_OUT_OF_RANGE: u8 = 1 << 3;
+/// "Error", for what has no bit of its own in the data error token.
+const ERROR: u8 = 1 << 0;
 
 /// Section 7.3.3.2.
 const START_BLOCK: u8 = 0xFE;
@@ -155,7 +161,8 @@ impl SpiMode {
                 }
                 // Section 7.3.4: an error that the host reads is cleared
                 // "regardless of the response format".
-                Some(Err(())) => return ERROR_OUT_OF_RANGE,
+                Some(Err(OUT_OF_RANGE)) => return ERROR_OUT_OF_RANGE,
+                Some(Err(_)) => return ERROR,
                 None => {}
             }
         }
@@ -179,7 +186,7 @@ impl SpiMode {
         }
         if let Some(block) = &mut self.block_in {
             block.push(byte);
-            if block.len() == BLOCK + 2 {
+            if block.len() == card.write_length() + 2 {
                 let block = self.block_in.take().unwrap_or_default();
                 self.block_take(card, &block);
             }
@@ -223,17 +230,13 @@ impl SpiMode {
 
     /// Take a block with its CRC, and answer with a data response token.
     fn block_take(&mut self, card: &mut Card, block: &[u8]) {
-        let (data, crc) = block.split_at(BLOCK);
+        let (data, crc) = block.split_at(block.len() - 2);
         let is_right = !self.has_crc || block_crc(data) == crc;
-        let data: Option<&[u8; BLOCK]> = data.try_into().ok().filter(|_| is_right);
-        let result = card.block_write(data);
+        let result = card.block_write(is_right.then_some(data));
         self.response.push_back(match result {
             Ok(()) => DATA_ACCEPTED,
-            Err(_) if !is_right => DATA_CRC_ERROR,
-            Err(errors) => {
-                self.errors |= errors;
-                DATA_WRITE_ERROR
-            }
+            Err(Refusal::WrongCrc) => DATA_CRC_ERROR,
+            Err(_) => DATA_WRITE_ERROR,
         });
     }
 
@@ -256,7 +259,8 @@ impl SpiMode {
             return self.respond(0, &[]);
         }
         let reset = card.sequence_check(index, is_app);
-        if !self.is_legal(card, index, is_app) {
+        if card.is_locked() && !is_for_locked(index, is_app) || !self.is_legal(card, index, is_app)
+        {
             return self.respond(reset | ILLEGAL_COMMAND, &[]);
         }
         let what = match index {
@@ -298,6 +302,7 @@ impl SpiMode {
             6 | 9 | 10 | 13 | 16..=18 | 24 | 25 | 27 | 32 | 33 | 38 | 42 | 55 | 56 | 58 | 59 => {
                 true
             }
+            28..=30 => !card.is_high_capacity(),
             _ => false,
         }
     }
@@ -332,21 +337,32 @@ impl SpiMode {
                 0
             }
             13 => {
-                rest = vec![self.errors_take()];
+                rest = vec![self.errors_take(card)];
                 0
             }
-            16 => card.length_check(argument),
+            16 => card.length_set(argument),
             17 | 18 => card.read_start(argument, index == 18),
             24 | 25 => card.write_start(argument, index == 25),
+            27 => {
+                card.csd_write_start();
+                0
+            }
+            28 | 29 => card.group_protect(argument, index == 28),
+            30 => card.protection_read(argument),
             32 => card.erase_from(argument),
             33 => card.erase_to(argument),
             38 => card.erase(),
+            42 => {
+                card.lock_start();
+                0
+            }
             55 => {
                 self.is_app = true;
                 0
             }
             58 => {
-                rest = registers::ocr(!self.is_idle).to_be_bytes().to_vec();
+                rest =
+                    registers::ocr(!self.is_idle, card.is_high_capacity()).to_be_bytes().to_vec();
                 0
             }
             _ => {
@@ -369,9 +385,9 @@ impl SpiMode {
         let mut rest = vec![];
         match index {
             13 => {
-                card.register_read(&registers::sd_status(1), card.timing.access);
+                card.register_read(&card.sd_status(1), card.timing.access);
                 // Table 7-4: its response is R2.
-                rest = vec![self.errors_take()];
+                rest = vec![self.errors_take(card)];
             }
             22 => card.written_read(),
             41 => self.is_idle = !card.initialise(argument >> 30 & 1 != 0),
@@ -384,10 +400,14 @@ impl SpiMode {
     }
 
     /// The second byte of R2, which clears the errors.
-    fn errors_take(&mut self) -> u8 {
-        let errors = std::mem::take(&mut self.errors);
+    fn errors_take(&mut self, card: &mut Card) -> u8 {
+        let errors = std::mem::take(&mut self.errors) | card.found_take();
         let bit = |error, bit| if errors & error != 0 { bit } else { 0 };
-        bit(OUT_OF_RANGE, R2_OUT_OF_RANGE) | bit(ERASE_PARAM, R2_ERASE_PARAM)
+        bit(OUT_OF_RANGE | CSD_OVERWRITE, R2_OUT_OF_RANGE)
+            | bit(ERASE_PARAM, R2_ERASE_PARAM)
+            | bit(WP_VIOLATION, R2_WP_VIOLATION)
+            | bit(WP_ERASE_SKIP | LOCK_UNLOCK_FAILED, R2_ERASE_SKIP_OR_LOCK_FAILED)
+            | if card.is_locked() { R2_LOCKED } else { 0 }
     }
 
     /// Respond with R1, which has `errors`, and `rest`.
@@ -398,6 +418,7 @@ impl SpiMode {
             | bit(ILLEGAL_COMMAND, R1_ILLEGAL_COMMAND)
             | bit(COM_CRC_ERROR, R1_CRC_ERROR)
             | bit(ERASE_SEQ_ERROR, R1_ERASE_SEQUENCE_ERROR)
+            | bit(ADDRESS_ERROR, R1_ADDRESS_ERROR)
             | bit(OUT_OF_RANGE | BLOCK_LEN_ERROR, R1_PARAMETER_ERROR);
         self.response = [NOTHING, r1].into();
         self.response.extend(rest);

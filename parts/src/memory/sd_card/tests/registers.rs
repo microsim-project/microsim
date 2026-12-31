@@ -35,7 +35,7 @@ fn two_cards_have_different_serial_numbers() {
 }
 
 /// The field of bits `high` to `low` of a register of 128 bits.
-fn field(register: &[u8], high: u32, low: u32) -> u32 {
+pub(super) fn field(register: &[u8], high: u32, low: u32) -> u32 {
     let bits = u128::from_be_bytes(register.try_into().unwrap());
     (bits >> low & ((1 << (high - low + 1)) - 1)) as u32
 }

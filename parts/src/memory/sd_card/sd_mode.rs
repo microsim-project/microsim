@@ -7,8 +7,8 @@ use microsim_core::ComponentFault;
 use microsim_proto::sd::{crc7, crc16};
 
 use super::card::status::*;
-use super::card::{Card, is_app_command, refusal};
-use super::{BLOCK, Lines, registers};
+use super::card::{Card, Refusal, is_app_command, is_for_locked, refusal};
+use super::{Lines, registers};
 
 /// How many clocks after the end of a command its response starts. The
 /// specification leaves the diagrams of section 4.12 out.
@@ -148,7 +148,7 @@ impl SdMode {
             match card.read_poll() {
                 Some(Ok(block)) => self.block_send(&block),
                 // Section 4.3.3: the card waits in the state for CMD12.
-                Some(Err(())) => self.errors |= OUT_OF_RANGE,
+                Some(Err(errors)) => self.errors |= errors,
                 None => {}
             }
         }
@@ -198,7 +198,7 @@ impl SdMode {
             return;
         };
         block.push(levels);
-        let length = 8 * BLOCK / self.width;
+        let length = 8 * card.write_length() / self.width;
         if block.len() < length + 16 + 1 {
             return;
         }
@@ -207,15 +207,12 @@ impl SdMode {
         let (bits, rest) = block.split_at(length);
         let (crcs, end) = rest.split_at(16);
         let is_right = lines_crc(bits, self.width) == crcs && end == [all];
-        let result = card.block_write(is_right.then(|| lines_join(bits, self.width)).as_ref());
-        if let Err(errors) = result {
-            self.errors |= errors;
-        }
+        let result = card.block_write(is_right.then(|| lines_join(bits, self.width)).as_deref());
         // Section 4.3.4. A block beyond the memory gets no CRC status.
-        let token = match (is_right, result) {
-            (true, Ok(())) => Some([0, 0, 1, 0, 1]),
-            (true, Err(_)) => None,
-            (false, _) => Some([0, 1, 0, 1, 1]),
+        let token = match result {
+            Ok(()) | Err(Refusal::Protected) => Some([0, 0, 1, 0, 1]),
+            Err(Refusal::OutOfRange) => None,
+            Err(Refusal::WrongCrc) => Some([0, 1, 0, 1, 1]),
         };
         if let Some(token) = token {
             self.data.extend([None; STATUS_GAP]);
@@ -267,9 +264,12 @@ impl SdMode {
             return false;
         }
         self.state_settle(card);
-        self.errors |= card.sequence_check(index, is_app);
+        self.errors |= card.found_take() | card.sequence_check(index, is_app);
         let is_app = is_app && is_app_command(index);
-        if !self.is_legal(index, is_app, is_addressed) {
+        let is_locked = card.is_locked();
+        if is_locked && !is_for_locked(index, is_app)
+            || !self.is_legal(card, index, is_app, is_addressed)
+        {
             // Section 4.6.1: it "shall not response and shall set the
             // ILLEGAL_COMMAND error bit".
             self.errors |= ILLEGAL_COMMAND;
@@ -280,7 +280,8 @@ impl SdMode {
             return false;
         }
         let ready = if card.is_busy() { 0 } else { READY_FOR_DATA };
-        let found = (self.state as u32) << 9 | ready;
+        let locked = if is_locked { CARD_IS_LOCKED } else { 0 };
+        let found = (self.state as u32) << 9 | ready | locked;
         let response = if is_app {
             self.app_command(card, lines, index, argument)
         } else {
@@ -292,7 +293,7 @@ impl SdMode {
 
     /// Whether table 4-35 has the command `index` in the state the card is in.
     /// The commands that are optional and that the card does not have are not.
-    fn is_legal(&self, index: u8, is_app: bool, is_addressed: bool) -> bool {
+    fn is_legal(&self, card: &Card, index: u8, is_app: bool, is_addressed: bool) -> bool {
         let state = self.state;
         if is_app {
             return state == if index == 41 { Idle } else { Transfer };
@@ -308,6 +309,7 @@ impl SdMode {
             13 | 15 => !self.is_identifying(),
             55 => !matches!(state, Ready | Identification),
             6 | 16..=18 | 24 | 25 | 27 | 32 | 33 | 38 | 42 | 56 => state == Transfer,
+            28..=30 => state == Transfer && !card.is_high_capacity(),
             _ => false,
         }
     }
@@ -364,30 +366,7 @@ impl SdMode {
                 *self = SdMode { state: Inactive, ..SdMode::new() };
                 Response::None
             }
-            16 => Response::Status(card.length_check(argument)),
-            17 | 18 => {
-                let errors = card.read_start(argument, index == 18);
-                if errors == 0 {
-                    self.state = SendingData;
-                }
-                Response::Status(errors)
-            }
-            24 | 25 => {
-                let errors = card.write_start(argument, index == 25);
-                if errors == 0 {
-                    self.state = ReceivingData;
-                }
-                Response::Status(errors)
-            }
-            32 => Response::Status(card.erase_from(argument)),
-            33 => Response::Status(card.erase_to(argument)),
-            38 => {
-                let errors = card.erase();
-                if errors == 0 {
-                    self.state = Programming;
-                }
-                Response::Status(errors)
-            }
+            16..=42 => Response::Status(self.data_command(card, index, argument)),
             55 => {
                 self.is_app = true;
                 Response::Status(0)
@@ -397,6 +376,34 @@ impl SdMode {
             // CMD13.
             _ => Response::Status(0),
         }
+    }
+
+    /// The commands for the data and what protects them, CMD16 to CMD42. The
+    /// error bits of the status.
+    fn data_command(&mut self, card: &mut Card, index: u8, argument: u32) -> u32 {
+        let (errors, next) = match index {
+            16 => return card.length_set(argument),
+            17 | 18 => (card.read_start(argument, index == 18), SendingData),
+            24 | 25 => (card.write_start(argument, index == 25), ReceivingData),
+            27 => {
+                card.csd_write_start();
+                (0, ReceivingData)
+            }
+            28 | 29 => (card.group_protect(argument, index == 28), Programming),
+            30 => (card.protection_read(argument), SendingData),
+            32 => return card.erase_from(argument),
+            33 => return card.erase_to(argument),
+            38 => (card.erase(), Programming),
+            // CMD42.
+            _ => {
+                card.lock_start();
+                (0, ReceivingData)
+            }
+        };
+        if errors == 0 {
+            self.state = next;
+        }
+        errors
     }
 
     fn app_command(
@@ -413,7 +420,7 @@ impl SdMode {
                 _ => card.undefined("a reserved bus width in ACMD6 of an SD card"),
             },
             13 => {
-                card.register_read(&registers::sd_status(self.width), card.timing.access);
+                card.register_read(&card.sd_status(self.width), card.timing.access);
                 self.state = SendingData;
             }
             22 => {
@@ -425,7 +432,7 @@ impl SdMode {
                 // "By setting the OCR to zero in the argument of ACMD41, the
                 // host can query" (section 4.2.2).
                 if window == 0 && !card.is_initialising() {
-                    return Response::Conditions(registers::ocr(false));
+                    return Response::Conditions(registers::ocr(false, false));
                 }
                 if window & registers::VOLTAGES == 0 && !card.is_initialising() {
                     self.state = Inactive;
@@ -435,7 +442,7 @@ impl SdMode {
                 if is_ready {
                     self.state = Ready;
                 }
-                return Response::Conditions(registers::ocr(is_ready));
+                return Response::Conditions(registers::ocr(is_ready, card.is_high_capacity()));
             }
             42 => lines.pull_up_set(argument & 1 != 0),
             51 => {
@@ -511,12 +518,9 @@ fn lines_split(bytes: &[u8], width: usize) -> Vec<u8> {
 }
 
 /// The block whose bits the lines had in each clock.
-fn lines_join(bits: &[u8], width: usize) -> [u8; BLOCK] {
-    let mut block = [0; BLOCK];
-    for (byte, clocks) in block.iter_mut().zip(bits.chunks(8 / width)) {
-        *byte = clocks.iter().fold(0, |byte, levels| byte << width | levels);
-    }
-    block
+fn lines_join(bits: &[u8], width: usize) -> Vec<u8> {
+    let byte = |clocks: &[u8]| clocks.iter().fold(0, |byte, levels| byte << width | levels);
+    bits.chunks(8 / width).map(byte).collect()
 }
 
 /// The levels of the lines in the 16 clocks of their CRCs after `bits`.

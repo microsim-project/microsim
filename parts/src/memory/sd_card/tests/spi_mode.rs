@@ -108,7 +108,7 @@ fn commands_of_sd_mode_are_illegal() {
 #[test]
 fn cmd59_turns_the_crc_on_and_off() {
     let mut rig = Rig::on_spi_ready();
-    let wrong = |index: u8| [0x40 | index, 0, 0, 0, 0, 0x55];
+    let wrong = |index: u8| [0x40 | index, 0, 0, 2, 0, 0x55];
     let block_send = |rig: &mut Rig| {
         rig.ask(24, 0);
         rig.exchange(0xFE);
@@ -444,13 +444,11 @@ fn a_wrong_token_stops_the_run() {
 /// the card has accepted valid ACMD41" (section 7.2.7).
 #[test]
 fn a_command_without_a_model_stops_the_run_over_spi() {
-    for index in [27, 42, 56] {
-        let mut rig = Rig::on_spi_ready();
-        for byte in token(index, 0) {
-            rig.exchange(byte);
-        }
-        assert!(rig.unmodelled().starts_with(&format!("CMD{index} of an SD card")));
+    let mut rig = Rig::on_spi_ready();
+    for byte in token(56, 0) {
+        rig.exchange(byte);
     }
+    assert!(rig.unmodelled().starts_with("CMD56 of an SD card"));
     let mut rig = Rig::on_spi();
     rig.ask_app(41, 1 << 30);
     for byte in token(1, 0) {
