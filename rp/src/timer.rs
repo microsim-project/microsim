@@ -25,6 +25,7 @@ use microsim_core::sim::first;
 
 use crate::Shared;
 use crate::bus::{Block, Bus, Modelled, Refused};
+use crate::clocks::WATCHDOG_TICK;
 
 const TIMEHW: u32 = 0x00;
 const TIMELW: u32 = 0x04;
@@ -112,10 +113,10 @@ impl Timer {
     /// The 64-bit counter at `cx.cycle`.
     fn time(&self, cx: &BusCx) -> Result<u64, Refused> {
         let (shared, now) = (cx.shared::<Shared>(), cx.clock.time_of_edge(cx.cycle));
-        if !shared.clocks.tick_defined(now) {
+        if !shared.clocks.tick_defined(WATCHDOG_TICK, now) {
             return Err(Refused::Unmodelled("the timer on a tick generator with CYCLES of 0"));
         }
-        Ok(shared.clocks.tick_count(now).wrapping_sub(shared.timer_zero))
+        Ok(shared.clocks.tick_count(WATCHDOG_TICK, now).wrapping_sub(shared.timer_zero))
     }
 
     /// How many ticks after `since` the alarm `index` matches: "the alarm
@@ -144,7 +145,8 @@ impl Timer {
         let (shared, now) = (cx.shared::<Shared>(), cx.clock.time_of_edge(cx.cycle));
         let armed = (0..4).filter(|index| self.armed & 1 << index != 0);
         let time = armed.map(|index| self.since[index] + self.ahead(index)).min()?;
-        let at = shared.clocks.time_of_tick(time.wrapping_add(shared.timer_zero), now)?;
+        let at =
+            shared.clocks.time_of_tick(WATCHDOG_TICK, time.wrapping_add(shared.timer_zero), now)?;
         Some(cx.clock.edge_at_or_after(at))
     }
 
@@ -213,7 +215,7 @@ impl Block for Timer {
                 let time = u64::from(value) << 32 | u64::from(self.low);
                 let now = cx.clock.time_of_edge(cx.cycle);
                 let shared = cx.shared_mut::<Shared>();
-                shared.timer_zero = shared.clocks.tick_count(now).wrapping_sub(time);
+                shared.timer_zero = shared.clocks.tick_count(WATCHDOG_TICK, now).wrapping_sub(time);
                 self.since = [time; 4];
             }
             // "Writing the time to the ALARM register sets the ARMED bit

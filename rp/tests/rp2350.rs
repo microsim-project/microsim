@@ -16,7 +16,7 @@ use microsim_rp::rp2350::{Config, Mcu, Param, Standalone, Stop, device};
 const ROM_SIZE: usize = 0x8000;
 /// The "RISC-V Entry Point" of section 5.4.1.
 const ENTRY: usize = 0x7DFC;
-const SRAM: u32 = 0x2000_0000;
+pub(crate) const SRAM: u32 = 0x2000_0000;
 
 const BOOTRAM: u32 = 0x400E_0000;
 const WRITE_ONCE0: u32 = BOOTRAM + 0x800;
@@ -25,9 +25,9 @@ const BOOTLOCK_STAT: u32 = BOOTRAM + 0x808;
 const BOOTLOCK0: u32 = BOOTRAM + 0x80C;
 
 /// The aliases for atomic access: table 2.
-const XOR: u32 = 0x1000;
-const SET: u32 = 0x2000;
-const CLR: u32 = 0x3000;
+pub(crate) const XOR: u32 = 0x1000;
+pub(crate) const SET: u32 = 0x2000;
+pub(crate) const CLR: u32 = 0x3000;
 
 const RA: usize = 1;
 const SP: usize = 2;
@@ -42,9 +42,10 @@ macro_rules! asm {
         microsim_asm::riscv_asm!(base = "0x20000000", $text)
     };
 }
+pub(crate) use asm;
 
 /// A ROM that jumps to the start of the SRAM.
-fn rom() -> Vec<u8> {
+pub(crate) fn rom() -> Vec<u8> {
     let mut rom = vec![0; ROM_SIZE];
     // lui t0, 0x20000 and jr t0.
     rom[ENTRY..ENTRY + 4].copy_from_slice(&0x2000_02B7_u32.to_le_bytes());
@@ -52,23 +53,23 @@ fn rom() -> Vec<u8> {
     rom
 }
 
-fn config() -> Config {
+pub(crate) fn config() -> Config {
     Config::new(device(), &rom()).part("RP2350A").params(Param::Typical)
 }
 
-fn chip() -> Standalone {
+pub(crate) fn chip() -> Standalone {
     Standalone::new(config()).unwrap()
 }
 
 /// The chip with `elf` in its SRAM.
-fn with(elf: &[u8]) -> Standalone {
+pub(crate) fn with(elf: &[u8]) -> Standalone {
     let mut mcu = chip();
     mcu.load(&elf_parse(elf, EM_RISCV).unwrap()).unwrap();
     mcu
 }
 
 /// The chip after it ran the program to its `j .`.
-fn run(elf: &[u8]) -> Standalone {
+pub(crate) fn run(elf: &[u8]) -> Standalone {
     let mut mcu = with(elf);
     assert_eq!(mcu.run(10_000), Ok(Stop::Halted));
     mcu
@@ -83,7 +84,9 @@ fn fault<T: std::fmt::Debug>(result: Result<T, Fault>) -> ComponentFault {
 }
 
 /// The peripheral that `result` stopped in, and why.
-fn in_peripheral<T: std::fmt::Debug>(result: Result<T, Fault>) -> (String, PeripheralFault) {
+pub(crate) fn in_peripheral<T: std::fmt::Debug>(
+    result: Result<T, Fault>,
+) -> (String, PeripheralFault) {
     match fault(result) {
         ComponentFault::Peripheral { peripheral, fault } => (peripheral, fault),
         other => panic!("not in a peripheral: {other:?}"),
@@ -91,7 +94,7 @@ fn in_peripheral<T: std::fmt::Debug>(result: Result<T, Fault>) -> (String, Perip
 }
 
 /// What `result` says is not modelled in a peripheral.
-fn unmodelled<T: std::fmt::Debug>(result: Result<T, Fault>) -> (String, &'static str) {
+pub(crate) fn unmodelled<T: std::fmt::Debug>(result: Result<T, Fault>) -> (String, &'static str) {
     match in_peripheral(result) {
         (peripheral, PeripheralFault::Unmodelled { what }) => (peripheral, what),
         other => panic!("not unmodelled: {other:?}"),
@@ -141,23 +144,23 @@ fn a_peripheral_without_a_model_stops_the_run_with_its_register() {
         register: Some(register.into()),
         offset,
     };
-    let read = with(asm!("lui a0, 0x40020\nlw a1, 8(a0)")).run(100);
-    assert_eq!(in_peripheral(read), ("RESETS".into(), no_model("RESET_DONE", 8)));
+    let read = with(asm!("lui a0, 0x40028\nlw a1, 4(a0)")).run(100);
+    assert_eq!(in_peripheral(read), ("IO_BANK0".into(), no_model("GPIO0_CTRL", 4)));
     let write = with(asm!("lui a0, 0xd0000\nsw a1, 0x10(a0)")).run(100);
     assert_eq!(in_peripheral(write), ("SIO".into(), no_model("GPIO_OUT", 0x10)));
     // At the alias for the atomic clear.
-    let clear = with(asm!("lui a0, 0x40023\nsw a1, 0(a0)")).run(100);
-    assert_eq!(in_peripheral(clear), ("RESETS".into(), no_model("RESET", 0x3000)));
+    let clear = with(asm!("lui a0, 0x4002b\nsw a1, 4(a0)")).run(100);
+    assert_eq!(in_peripheral(clear), ("IO_BANK0".into(), no_model("GPIO0_CTRL", 0x3004)));
 }
 
-/// Every peripheral of the description but BOOTRAM and the EPPB, which the
-/// Hazard3 does not reach.
+/// Every peripheral of the description but those with a model, which are
+/// checked, and the EPPB, which the Hazard3 does not reach.
 #[test]
 fn no_peripheral_without_a_model_answers() {
     let mut mcu = chip();
     let mut checked = 0;
     for peripheral in &device().peripherals {
-        if ["BOOTRAM", "EPPB"].contains(&&peripheral.name[..]) {
+        if peripheral.checked || peripheral.name == "EPPB" {
             continue;
         }
         let first = peripheral.registers.iter().find(|register| register.size == 32).unwrap();
@@ -167,7 +170,7 @@ fn no_peripheral_without_a_model_answers() {
         assert_eq!(stopped, (peripheral.name.clone(), expected));
         checked += 1;
     }
-    assert!(checked > 40, "{checked}");
+    assert!(checked > 32, "{checked}");
 }
 
 /// Section 2.2: "Unmapped address ranges raise a bus error when accessed."
@@ -581,7 +584,7 @@ fn a_reset_clears_the_boot_registers_and_keeps_the_boot_ram() {
 }
 
 /// Why the chip that `config` describes does not build.
-fn refused(config: Config) -> String {
+pub(crate) fn refused(config: Config) -> String {
     match Standalone::new(config) {
         Err(BuildError::Config { why, .. }) => why,
         Err(other) => panic!("another error: {other}"),
@@ -632,12 +635,12 @@ fn the_core_runs_on_an_external_supply() {
     assert_eq!(mcu.run(1_000), Ok(Stop::Halted));
 }
 
-/// No pad has a model.
+/// No GPIO has a model.
 #[test]
-fn a_pad_cannot_be_wired() {
+fn only_the_pads_of_the_crystal_can_be_wired() {
     let mut sim = Sim::new();
     let rails = sim.rails_add("VCC", "GND");
     let net = sim.net_add("LED");
     let built = Mcu::builder("U1", config()).rails(rails).pad("GPIO25", net).build(&mut sim);
-    assert!(matches!(built, Err(BuildError::NoSuchPad(pad)) if pad.pad == "GPIO25"));
+    assert!(matches!(built, Err(BuildError::NoSuchPad(pad)) if pad.pads == ["XIN", "XOUT"]));
 }

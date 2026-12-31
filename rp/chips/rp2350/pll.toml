@@ -1,13 +1,15 @@
 # The registers of PLL_SYS and PLL_USB. RP2350 datasheet, build f6dffdf503a8,
 # section 8.6.5.
+#
+# Those that are checked are checked against tables 669 to 672.
 
 interrupts = ["IRQ"]
 
 [register]
-CS = { offset = 0x00, reset = 0x0000_0001 }
-PWR = { offset = 0x04, reset = 0x0000_002D }
-FBDIV_INT = { offset = 0x08, reset = 0x0000_0000 }
-PRIM = { offset = 0x0C, reset = 0x0007_7000 }
+CS = { offset = 0x00, reset = 0x0000_0001, checked = true }
+PWR = { offset = 0x04, reset = 0x0000_002D, checked = true }
+FBDIV_INT = { offset = 0x08, reset = 0x0000_0000, checked = true }
+PRIM = { offset = 0x0C, reset = 0x0007_7000, checked = true }
 INTR = { offset = 0x10, reset = 0x0000_0000 }
 INTE = { offset = 0x14, reset = 0x0000_0000 }
 INTF = { offset = 0x18, reset = 0x0000_0000 }

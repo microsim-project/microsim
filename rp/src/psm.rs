@@ -1,4 +1,5 @@
-//! The power-on state machine: RP2040 datasheet section 2.13.
+//! The power-on state machine: RP2040 datasheet section 2.13, and RP2350
+//! datasheet section 7.4.
 //!
 //! The machine takes the chip's blocks out of reset one after the other
 //! at power-on, the processors last. Its registers "can be used to
@@ -22,11 +23,16 @@
 //! of the SIO before it. Without it the processor would reset itself,
 //! which has no model, like forcing off any other block.
 //!
+//! On the RP2350, FRCE_ON is "a development feature that does nothing in
+//! production devices" (section 7.4.2). So only PROC1, the last of the
+//! sequence, can be forced off there without a reset of the processor that does
+//! it.
+//!
 //! WDSEL chooses what a [watchdog](crate::watchdog) reset resets: each block
 //! that it selects, and "every peripheral after it in the power-on sequence"
 //! (section 2.13.4). The state machine itself is taken out of reset by the
 //! chip-level reset (section 2.13.1), so its registers keep what they hold over
-//! a watchdog reset.
+//! a watchdog reset. The RP2350's WDSEL has no model, as its watchdog has none.
 
 use microsim_core::peripheral::{BusCx, Reset};
 
@@ -38,44 +44,59 @@ const FRCE_OFF: u32 = 0x004;
 const WDSEL: u32 = 0x008;
 const DONE: u32 = 0x00C;
 
-/// The blocks of tables 198 to 201, one bit each, in the order of the
-/// sequence.
-const BLOCKS: u32 = 0x1_FFFF;
-/// The blocks that keep running over a watchdog reset that does not select
-/// them, the first of the sequence.
+/// The RP2040's blocks that keep running over a watchdog reset that does not
+/// select them, the first of the sequence.
 pub(crate) const ROSC: u32 = 1 << 0;
 pub(crate) const XOSC: u32 = 1 << 1;
 pub(crate) const CLOCKS: u32 = 1 << 2;
-const SIO: u32 = 1 << 14;
-const PROC1: u32 = 1 << 16;
 
-/// The registers the model implements. The others are faults.
-pub(crate) const REGISTERS: &[Modelled] = &[
-    Modelled { name: "FRCE_ON", offset: FRCE_ON, reset: Some(0) },
-    Modelled { name: "FRCE_OFF", offset: FRCE_OFF, reset: Some(0) },
-    Modelled { name: "WDSEL", offset: WDSEL, reset: Some(0) },
-    // Table 201 has a reset value of 0, which is the value before the
-    // sequence has run.
-    Modelled { name: "DONE", offset: DONE, reset: None },
-];
-
-#[derive(Default)]
-pub(crate) struct Psm {
-    on: u32,
-    off: u32,
-    wdsel: u32,
+/// The blocks that a chip's machine takes out of reset, one bit each, in the
+/// order of the sequence.
+pub(crate) struct Variant {
+    /// The registers the model implements. The others are faults.
+    pub(crate) registers: &'static [Modelled],
+    blocks: u32,
+    sio: u32,
+    proc1: u32,
+    /// The model has processor 1. If not, holding it in reset changes nothing.
+    core_1: bool,
+    /// WDSEL has a model.
+    wdsel: bool,
+    /// The fault of a write to FRCE_ON, if that does nothing.
+    no_frce_on: Option<&'static str>,
+    /// The blocks that can be held in reset here, and the fault of another.
+    can_hold: (u32, &'static str),
 }
 
-/// The blocks that a watchdog reset resets with `wdsel` in WDSEL.
-pub(crate) fn watchdog_resets(wdsel: u32) -> u32 {
-    Psm::in_reset(0, wdsel)
-}
+/// Tables 198 to 201.
+pub(crate) const RP2040: Variant = Variant {
+    registers: &[REGISTERS[0], REGISTERS[1], WDSEL_REGISTER, REGISTERS[2]],
+    blocks: 0x1_FFFF,
+    sio: 1 << 14,
+    proc1: 1 << 16,
+    core_1: true,
+    wdsel: true,
+    no_frce_on: None,
+    can_hold: (1 << 14 | 1 << 16, "a reset of a block other than the SIO and PROC1"),
+};
 
-impl Psm {
+/// The RP2350 datasheet's tables 562 to 565.
+pub(crate) const RP2350: Variant = Variant {
+    registers: &REGISTERS,
+    blocks: 0x1FF_FFFF,
+    sio: 1 << 21,
+    proc1: 1 << 24,
+    core_1: false,
+    wdsel: false,
+    no_frce_on: Some("FRCE_ON, which does nothing in production devices"),
+    can_hold: (1 << 24, "a reset of a block other than PROC1"),
+};
+
+impl Variant {
     /// The blocks that would be in reset with these overrides.
-    fn in_reset(on: u32, off: u32) -> u32 {
+    fn in_reset(&self, on: u32, off: u32) -> u32 {
         let mut held = 0;
-        for block in 0..17 {
+        for block in 0..self.blocks.count_ones() {
             let bit = 1 << block;
             let before = block > 0 && held & bit >> 1 != 0;
             if off & bit != 0 || before && on & bit == 0 {
@@ -84,27 +105,59 @@ impl Psm {
         }
         held
     }
+}
+
+/// The registers that the models of both chips implement.
+const REGISTERS: [Modelled; 3] = [
+    Modelled { name: "FRCE_ON", offset: FRCE_ON, reset: Some(0) },
+    Modelled { name: "FRCE_OFF", offset: FRCE_OFF, reset: Some(0) },
+    // Table 201 has a reset value of 0, which is the value before the
+    // sequence has run.
+    Modelled { name: "DONE", offset: DONE, reset: None },
+];
+const WDSEL_REGISTER: Modelled = Modelled { name: "WDSEL", offset: WDSEL, reset: Some(0) };
+
+pub(crate) struct Psm {
+    variant: &'static Variant,
+    on: u32,
+    off: u32,
+    wdsel: u32,
+}
+
+impl Psm {
+    pub(crate) fn new(variant: &'static Variant) -> Psm {
+        Psm { variant, on: 0, off: 0, wdsel: 0 }
+    }
+
+    /// The blocks that would be in reset with these overrides.
+    fn in_reset(&self, on: u32, off: u32) -> u32 {
+        self.variant.in_reset(on, off)
+    }
 
     /// Put the overrides in place, if the model has what they do.
     fn force(&mut self, on: u32, off: u32, cx: &mut BusCx) -> Result<(), Refused> {
-        let (on, off) = (on & BLOCKS, off & BLOCKS);
-        let held = Psm::in_reset(on, off);
-        if held & !(SIO | PROC1) != 0 {
-            return Err(Refused::Unmodelled("a reset of a block other than the SIO and PROC1"));
+        let Variant { blocks, sio, proc1, core_1, no_frce_on, can_hold, .. } = *self.variant;
+        let (on, off) = (on & blocks, off & blocks);
+        if let (Some(what), 1..) = (no_frce_on, on) {
+            return Err(Refused::Unmodelled(what));
         }
-        let before = Psm::in_reset(self.on, self.off);
-        if (before ^ held) & PROC1 != 0 {
-            cx.core_reset(1, held & PROC1 != 0);
-            cx.shared_mut::<Shared>().core_1_resets += u32::from(held & PROC1 != 0);
+        let held = self.in_reset(on, off);
+        if held & !can_hold.0 != 0 {
+            return Err(Refused::Unmodelled(can_hold.1));
+        }
+        let before = self.in_reset(self.on, self.off);
+        if core_1 && (before ^ held) & proc1 != 0 {
+            cx.core_reset(1, held & proc1 != 0);
+            cx.shared_mut::<Shared>().core_1_resets += u32::from(held & proc1 != 0);
         }
         (self.on, self.off) = (on, off);
         let shared = cx.shared_mut::<Shared>();
-        shared.sio_held = held & SIO != 0;
+        shared.sio_held = held & sio != 0;
         if shared.sio_held {
             shared.sio_resets += 1;
             // The SIO's output and output enable registers are 0 after
             // reset.
-            for pad in shared.qspi.iter_mut().chain(&mut shared.bank0) {
+            for pad in shared.qspi.iter_mut().chain(&mut shared.bank0[..]) {
                 (pad.out, pad.oe) = (false, false);
             }
             Shared::settle(cx);
@@ -118,8 +171,8 @@ impl Block for Psm {
         match offset {
             FRCE_ON => Ok(self.on),
             FRCE_OFF => Ok(self.off),
-            WDSEL => Ok(self.wdsel),
-            DONE => Ok(BLOCKS & !Psm::in_reset(self.on, self.off)),
+            WDSEL if self.variant.wdsel => Ok(self.wdsel),
+            DONE => Ok(self.variant.blocks & !self.in_reset(self.on, self.off)),
             _ => Err(Refused::NoModel),
         }
     }
@@ -128,9 +181,10 @@ impl Block for Psm {
         match offset {
             FRCE_ON => self.force(value, self.off, cx),
             FRCE_OFF => self.force(self.on, value, cx),
-            WDSEL => {
-                self.wdsel = value & BLOCKS;
-                cx.shared_mut::<Shared>().watchdog_resets = watchdog_resets(self.wdsel);
+            WDSEL if self.variant.wdsel => {
+                self.wdsel = value & self.variant.blocks;
+                let resets = self.variant.in_reset(0, self.wdsel);
+                cx.shared_mut::<Shared>().watchdog_resets = resets;
                 Ok(())
             }
             // Read-only in table 201, which does not say what a write does.
@@ -143,16 +197,17 @@ impl Block for Psm {
     fn reset(&mut self) {}
 
     fn chip_reset(&mut self, cause: Reset, cx: &mut BusCx) {
+        let Variant { sio, proc1, core_1, .. } = *self.variant;
         if cause == Reset::Watchdog {
             let shared = cx.shared_mut::<Shared>();
-            shared.watchdog_resets = watchdog_resets(self.wdsel);
-            shared.sio_held = Psm::in_reset(self.on, self.off) & SIO != 0;
+            shared.watchdog_resets = self.variant.in_reset(0, self.wdsel);
+            shared.sio_held = self.in_reset(self.on, self.off) & sio != 0;
             return;
         }
-        if Psm::in_reset(self.on, self.off) & PROC1 != 0 {
+        if core_1 && self.in_reset(self.on, self.off) & proc1 != 0 {
             cx.core_reset(1, false);
         }
-        *self = Psm::default();
+        *self = Psm::new(self.variant);
     }
 }
 
@@ -163,11 +218,13 @@ mod tests {
     use microsim_core::sim::net::Level;
     use microsim_core::{ComponentFault, Fault, PeripheralFault};
 
-    use super::{PROC1, SIO};
+    use super::RP2040;
     use crate::tests::{both_running, chip, in_u1, release};
 
     const PSM: u32 = 0x4001_0000;
+    const SIO: u32 = RP2040.sio;
     const PROC0: u32 = 1 << 15;
+    const PROC1: u32 = RP2040.proc1;
     const FRCE_ON: u32 = PSM;
     const FRCE_OFF: u32 = PSM + 0x4;
     const WDSEL: u32 = PSM + 0x8;

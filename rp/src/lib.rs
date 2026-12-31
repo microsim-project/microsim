@@ -1,7 +1,7 @@
 //! Raspberry Pi's microcontrollers for Microsim.
 //!
 //! These are the RP2040, in [`rp2040`], and the RP2350 in [`rp2350`], of which
-//! only a core and the memories have a model.
+//! only a core, the memories, the resets and the clocks have a model.
 
 mod adc;
 pub mod blueprint;
@@ -40,6 +40,7 @@ mod ssi;
 mod syscfg;
 mod sysinfo;
 mod tbman;
+mod ticks;
 mod timer;
 mod uart;
 mod usb;
@@ -51,10 +52,11 @@ mod xosc;
 
 use microsim_core::chip::{DomainId, oscillator};
 use microsim_core::param::Params;
+use microsim_core::part::{Item, SetupError};
 use microsim_core::peripheral::BusCx;
-use microsim_core::sim::net::{InputId, NetId};
+use microsim_core::sim::net::{InputId, NetId, Thresholds};
 use microsim_core::sim::{self, Time};
-use microsim_desc::{Chip, Error};
+use microsim_desc::{Chip, Error, Revision};
 
 /// The descriptions of the chips this crate models, as the registry of
 /// parts by name lists them. The RP2350 is not among them, as it cannot run
@@ -66,7 +68,10 @@ pub const CHIPS: &[fn() -> Result<Chip, Error>] = &[rp2040::description];
 /// address space".
 const BLOCK: u32 = 0x1000;
 
-/// What the RP2040's peripherals share, owned by the chip.
+/// What a chip's peripherals share, owned by the chip.
+///
+/// The RP2350 has only some of the peripherals, and leaves the rest as after
+/// reset.
 #[derive(Clone)]
 struct Shared {
     /// How many accesses the ports of the bus have had.
@@ -74,12 +79,14 @@ struct Shared {
     /// The peripherals that RESETS holds in reset, by their bits in its
     /// RESET register.
     held: u32,
+    /// The bits of the chip's RESETS.
+    resets: &'static resets::Bits,
     /// The pads of the QSPI bank, in the order of [`pad::QSPI`].
-    qspi: [pad::Pad; 6],
-    /// The pads of the user bank, GPIO0 to GPIO29.
-    bank0: [pad::Pad; 30],
-    /// The VOLTAGE_SELECT of each bank.
-    voltage_select: voltage_select::Settings,
+    qspi: Box<[pad::Pad]>,
+    /// The pads of the user bank, from GPIO0 on.
+    bank0: Box<[pad::Pad]>,
+    /// The VOLTAGE_SELECT of each bank. The RP2350's have no model.
+    voltage_select: Option<voltage_select::Settings>,
     /// The oscillators and the clock generators.
     clocks: clocks::Tree,
     /// The nets of XIN and XOUT.
@@ -129,6 +136,15 @@ struct Shared {
     cache: xip_ctrl::Cache,
 }
 
+/// What is shared after reset between the peripherals that every chip has.
+#[derive(Clone, Copy)]
+struct Common {
+    resets: &'static resets::Bits,
+    clocks: clocks::Tree,
+    /// The nets of XIN and XOUT, and what XIN reads.
+    crystal: (oscillator::Pins, InputId),
+}
+
 /// The outputs of peripherals that the pads follow, nets inside the chip.
 #[derive(Clone, Copy)]
 struct Outputs {
@@ -150,47 +166,17 @@ struct Outputs {
 }
 
 impl Shared {
-    /// The state after reset, with the QSPI bank's pads on `nets` and the
-    /// user bank's on `gpios`, pulling as after reset, with the pins'
-    /// `characteristics` and following `outputs`. The ring oscillator runs at
-    /// `rosc_hz` after reset, and XIN and XOUT are on `crystal`. SWCLK and SWD
-    /// read their pins as `debug`. The clock domains are for the chip to add.
-    fn new(
-        sim: &mut sim::Builder,
-        (nets, gpios): ([NetId; 6], [NetId; 30]),
-        characteristics: &pad::Characteristics,
-        outputs: Outputs,
-        rosc_hz: u64,
-        crystal: oscillator::Pins,
-        debug: [InputId; 2],
-    ) -> Shared {
-        let Outputs { xip, uart, pio, pwm, spi, i2c, clocks } = outputs;
-        let qspi = std::array::from_fn(|pin| {
-            let signal = pad::Signal::Xip(xip[pin]);
-            let named = (pad::QSPI[pin], nets[pin]);
-            pad::Pad::new(sim, named, characteristics, pad::QSPI_RESET[pin], signal)
-        });
-        let bank0 = std::array::from_fn(|pin| {
-            let signal = pad::Signal::of_gpio(pin, uart.map(|outputs| outputs.txd.0));
-            let named = (pad::GPIOS[pin], gpios[pin]);
-            let pad = pad::Pad::new(sim, named, characteristics, pad::GPIO_RESET, signal);
-            let pio = Some(pio.map(|outputs| outputs.nets(pin)));
-            let (pwm, spi) = (Some(pwm.of_gpio(pin)), Some(pad::SpiSignal::of_gpio(pin, spi)));
-            // Table 280: the pins are an I2C's SDA and SCL in turn, of I2C0
-            // and I2C1 in turn.
-            let i2c = Some(i2c[pin / 2 % 2].of_role(pin % 2));
-            let output = clocks::outputs::of_gpio(pin)
-                .map(|index| pad::ClockSignal::Out(index, clocks[index].net));
-            let clock = output.or_else(|| clocks::inputs::of_gpio(pin).map(pad::ClockSignal::In));
-            pad::Pad { pio, pwm, spi, i2c, clock, ..pad }
-        });
-        let xin = pad::input_add(sim, crystal.input, &characteristics.xin_thresholds);
+    /// The state after reset with the pads `qspi` and `bank0`. The clock
+    /// domains are for the chip to add.
+    fn new(common: Common, qspi: Box<[pad::Pad]>, bank0: Box<[pad::Pad]>) -> Shared {
+        let Common { resets, clocks, crystal: (crystal, xin) } = common;
         Shared {
-            held: resets::ALL,
+            held: resets.all(),
+            resets,
             qspi,
             bank0,
-            voltage_select: voltage_select::Settings::new(sim, debug),
-            clocks: clocks::Tree::new(rosc_hz),
+            voltage_select: None,
+            clocks,
             crystal,
             xin,
             clk_peri: DomainId::CHIP,
@@ -213,15 +199,54 @@ impl Shared {
         }
     }
 
+    /// The state of an RP2040 after reset, with the QSPI bank's pads on `nets`
+    /// and the user bank's on `gpios`, pulling as after reset, with the pins'
+    /// `characteristics` and following `outputs`. SWCLK and SWD read their pins
+    /// as `debug`.
+    fn rp2040(
+        sim: &mut sim::Builder,
+        (nets, gpios): ([NetId; 6], [NetId; 30]),
+        characteristics: &pad::Characteristics,
+        outputs: Outputs,
+        common: Common,
+        debug: [InputId; 2],
+    ) -> Shared {
+        let Outputs { xip, uart, pio, pwm, spi, i2c, clocks } = outputs;
+        let qspi: [pad::Pad; 6] = std::array::from_fn(|pin| {
+            let signal = pad::Signal::Xip(xip[pin]);
+            let named = (pad::QSPI[pin], nets[pin]);
+            pad::Pad::new(sim, named, characteristics, pad::QSPI_RESET[pin], signal)
+        });
+        let bank0: [pad::Pad; 30] = std::array::from_fn(|pin| {
+            let signal = pad::Signal::of_gpio(pin, uart.map(|outputs| outputs.txd.0));
+            let named = (pad::GPIOS[pin], gpios[pin]);
+            let pad = pad::Pad::new(sim, named, characteristics, pad::GPIO_RESET, signal);
+            let pio = Some(pio.map(|outputs| outputs.nets(pin)));
+            let (pwm, spi) = (Some(pwm.of_gpio(pin)), Some(pad::SpiSignal::of_gpio(pin, spi)));
+            // Table 280: the pins are an I2C's SDA and SCL in turn, of I2C0
+            // and I2C1 in turn.
+            let i2c = Some(i2c[pin / 2 % 2].of_role(pin % 2));
+            let output = clocks::outputs::of_gpio(pin)
+                .map(|index| pad::ClockSignal::Out(index, clocks[index].net));
+            let clock = output.or_else(|| clocks::inputs::of_gpio(pin).map(pad::ClockSignal::In));
+            pad::Pad { pio, pwm, spi, i2c, clock, ..pad }
+        });
+        let voltage_select = Some(voltage_select::Settings::new(sim, debug));
+        Shared { voltage_select, ..Shared::new(common, Box::new(qspi), Box::new(bank0)) }
+    }
+
     /// Have RESETS hold the peripherals `held` in reset, and no others.
     /// Pads have their control registers, their bank's VOLTAGE_SELECT and their
     /// registers in IO_BANK0 and IO_QSPI as after reset while those are held in
     /// reset.
     fn hold(&mut self, held: u32) {
-        let holds = |name| held & resets::bit(name).expect("RESETS has the pads") != 0;
+        let resets = self.resets;
+        let holds = |name| resets.has(held, name);
         self.held = held;
-        self.voltage_select.bank0 &= !holds("PADS_BANK0");
-        self.voltage_select.qspi &= !holds("PADS_QSPI");
+        if let Some(settings) = &mut self.voltage_select {
+            settings.bank0 &= !holds("PADS_BANK0");
+            settings.qspi &= !holds("PADS_QSPI");
+        }
         for (pad, control) in self.qspi.iter_mut().zip(pad::QSPI_RESET) {
             if holds("PADS_QSPI") {
                 pad.control = control;
@@ -242,26 +267,80 @@ impl Shared {
 
     /// Have every pin driven as its pad says.
     fn settle(cx: &mut BusCx) {
-        let shared = cx.shared::<Shared>();
-        let (qspi, bank0) = (shared.qspi, shared.bank0);
-        for pad in qspi.iter().chain(&bank0) {
+        for pin in 0..cx.shared::<Shared>().qspi.len() {
+            let pad = cx.shared::<Shared>().qspi[pin];
+            pad.settle(cx);
+        }
+        for pin in 0..cx.shared::<Shared>().bank0.len() {
+            let pad = cx.shared::<Shared>().bank0[pin];
             pad.settle(cx);
         }
     }
 }
 
-/// The frequency in Hz of the ring oscillator after reset, for the chip being
-/// built, which `chip` describes, with the chip's `params`: the parameter
-/// fROSC.
-fn rosc_hz(chip: &Chip, params: &Params, sim: &sim::Builder) -> Result<u64, String> {
-    let found = chip.parameters.iter().find(|parameter| parameter.symbol == "fROSC");
+/// The frequency in Hz of an oscillator after reset, for the chip being built,
+/// which `chip` describes, with the chip's `params`: the parameter `symbol`.
+fn oscillator_hz(
+    chip: &Chip,
+    params: &Params,
+    symbol: &str,
+    sim: &sim::Builder,
+) -> Result<u64, String> {
+    let found = chip.parameters.iter().find(|parameter| parameter.symbol == symbol);
     let Some(found) = found.filter(|parameter| parameter.frequency().is_some()) else {
-        return Err("its description needs a checked parameter fROSC, a frequency".into());
+        return Err(format!("its description needs a checked parameter {symbol}, a frequency"));
     };
     match found.frequency_in(params, sim, sim.component())?.as_hz() {
-        0 => Err("parameter fROSC: an oscillator does not run at 0 Hz".into()),
+        0 => Err(format!("parameter {symbol}: an oscillator does not run at 0 Hz")),
         hz => Ok(hz),
     }
+}
+
+/// The thresholds of XIN, by the supply voltage, for a clock on it.
+fn xin_thresholds(chip: &Chip) -> Result<Vec<(f64, Thresholds)>, String> {
+    let xin = chip.pads.iter().find(|pad| pad.name == "XIN");
+    let xin = xin.map_or(&[][..], |pad| &pad.thresholds);
+    if xin.is_empty() || xin.iter().any(|given| !given.checked) {
+        return Err("its description needs checked thresholds of XIN".into());
+    }
+    Ok(xin.iter().map(microsim_desc::Thresholds::by_supply).collect())
+}
+
+/// The silicon revision `name` of `chip`.
+fn revision(chip: &'static Chip, name: &str) -> Result<&'static Revision, SetupError> {
+    let Chip { name: chip, revisions, .. } = chip;
+    revisions.iter().find(|revision| revision.name == name).ok_or_else(|| {
+        let known = revisions.iter().map(|revision| &revision.name[..]);
+        SetupError::unknown(chip, Item::Revision, name, known)
+    })
+}
+
+/// The silicon revision that `chip` is built as: `asked`, or the one that `rom`
+/// is of, or else the last. Why the boot ROM is not the chip's, if it is not.
+///
+/// Raspberry Pi's has 'M', 'u' and `magic` at 0x10, and its version at 0x13,
+/// which is the revision's number.
+fn revision_built(
+    chip: &'static Chip,
+    asked: Option<&'static Revision>,
+    rom: &[u8],
+    magic: u8,
+) -> Result<&'static Revision, String> {
+    let revisions = &chip.revisions;
+    let of_rom = match rom.get(0x10..0x14) {
+        Some(&[b'M', b'u', given, version]) if given == magic => {
+            let of = revisions.iter().find(|revision| revision.number == version.into());
+            Some(of.ok_or(format!("its boot ROM is of version {version}, which no chip has"))?)
+        }
+        _ => None,
+    };
+    if let (Some(rom), Some(chip)) = (of_rom, asked)
+        && rom != chip
+    {
+        return Err(format!("its boot ROM is a {}'s, and the chip a {}", rom.name, chip.name));
+    }
+    let built = asked.or(of_rom).or(revisions.last());
+    built.ok_or("its description lists no silicon revisions".into())
 }
 
 #[cfg(test)]
@@ -366,7 +445,7 @@ mod tests {
 
     /// Deassert the reset of the peripheral called `name`.
     pub(crate) fn release(chip: &mut Standalone, name: &str) {
-        let bit = crate::resets::bit(name).expect("the reset controller has the peripheral");
+        let bit = crate::resets::RP2040.bit(name).expect("the reset controller has the peripheral");
         chip.write(0x4000_C000 + 0x3000, Size::Word, bit).unwrap();
     }
 
@@ -379,7 +458,7 @@ mod tests {
         };
         run(chip, 4);
         assert!(chip.cpu.scs.is_pending(IRQ0 + number), "{name}");
-        let bit = crate::resets::bit(name).expect("the reset controller has the peripheral");
+        let bit = crate::resets::RP2040.bit(name).expect("the reset controller has the peripheral");
         chip.write(0x4000_C000 + 0x2000, Size::Word, bit).unwrap();
         run(chip, 1);
         // NVIC_ICPR. The interrupt would be pending again if it were still

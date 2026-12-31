@@ -1,7 +1,7 @@
 # microsim-rp
 
 Raspberry Pi's microcontrollers for Microsim: the RP2040, and the RP2350, of
-which one Hazard3 core, the SRAM and the boot RAM are modelled.
+which one Hazard3 core, the memories, the resets and the clocks are modelled.
 
 A peripheral that is not modelled stops the run with a fault that names it when
 the firmware touches it.

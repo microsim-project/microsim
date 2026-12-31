@@ -404,9 +404,12 @@ impl Spi {
     /// (section 2.19.2).
     fn sample(&self, cx: &mut BusCx) -> Result<bool, &'static str> {
         let by = ["SPI0's receive data", "SPI1's receive data"][self.index];
-        let pads = cx.shared::<Shared>().bank0;
         let mut high = false;
-        for pad in pads.iter().filter(|pad| pad.receives_for_spi() == Some(self.index)) {
+        for pin in 0..cx.shared::<Shared>().bank0.len() {
+            let pad = cx.shared::<Shared>().bank0[pin];
+            if pad.receives_for_spi() != Some(self.index) {
+                continue;
+            }
             high |= pad
                 .input(by, cx)
                 .map_err(|_| "an SPI's receive data from a pad with its input disabled")?;

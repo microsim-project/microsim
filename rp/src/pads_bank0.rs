@@ -71,7 +71,8 @@ impl Block for PadsBank0 {
     /// The chip has reset the pads and what the SIO and IO_BANK0 give
     /// them before it resets the peripherals.
     fn chip_reset(&mut self, _: Reset, cx: &mut BusCx) {
-        for pad in cx.shared::<Shared>().bank0 {
+        for pin in 0..cx.shared::<Shared>().bank0.len() {
+            let pad = cx.shared::<Shared>().bank0[pin];
             pad.settle(cx);
         }
     }

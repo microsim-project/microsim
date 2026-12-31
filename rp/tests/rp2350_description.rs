@@ -293,9 +293,12 @@ fn the_supplies_are_in_the_ranges_of_table_1688() {
 
 /// Only what a model uses may be marked as checked.
 #[test]
-fn only_the_boot_ram_is_checked() {
+fn only_the_peripherals_with_a_model_are_checked() {
     let chip = description();
     let checked = chip.peripherals.iter().filter(|peripheral| peripheral.checked);
-    let checked: Vec<_> = checked.map(|peripheral| &peripheral.name[..]).collect();
-    assert_eq!(checked, ["BOOTRAM"]);
+    let mut checked: Vec<_> = checked.map(|peripheral| &peripheral.name[..]).collect();
+    checked.sort_unstable();
+    let modelled =
+        ["BOOTRAM", "CLOCKS", "PLL_SYS", "PLL_USB", "PSM", "RESETS", "ROSC", "TICKS", "XOSC"];
+    assert_eq!(checked, modelled);
 }

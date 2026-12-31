@@ -1,4 +1,6 @@
-//! The clocks block: RP2040 datasheet section 2.15.
+//! The clocks block: RP2040 datasheet section 2.15, and RP2350 datasheet
+//! section 8.1. What differs by the chip is in [`variant`]. Sections and tables
+//! are the RP2040's where nothing else is said.
 //!
 //! The reference clock and the system clock have their generators.
 //! `clk_ref` runs from the ring oscillator, the crystal oscillator or its
@@ -38,18 +40,19 @@
 //! see [`inputs`].
 //!
 //! Not modelled, and faults: a source that gives no clock, a `clk_sys` above
-//! the 133 MHz that the chip is made for, a fractional divisor, a change of an
-//! auxiliary source while it is selected or its generator enabled, which
-//! "will glitch" (table 224), the KILL, NUDGE and PHASE of a generator, and
-//! the resus circuit. The wake enable registers, WAKE_EN0 and WAKE_EN1, hold
-//! only every clock enabled, as after reset: nothing here can stop a
-//! peripheral's clock yet.
+//! the 133 MHz that the RP2040 is made for or the RP2350's 150 MHz, a
+//! fractional divisor, a change of an auxiliary source while it is selected or
+//! its generator enabled, which "will glitch" (table 224), the KILL, NUDGE and
+//! PHASE of a generator, and the resus circuit. The wake enable registers,
+//! WAKE_EN0 and WAKE_EN1, hold only every clock enabled, as after reset:
+//! nothing here can stop a peripheral's clock yet.
 // TODO: the glitchless multiplexer "does not switch instantaneously", and
 // SELECTED "may briefly show all-0s" (table 223). The datasheet does not
 // say for how long. The model switches at once.
 
 pub(crate) mod inputs;
 pub(crate) mod outputs;
+pub(crate) mod variant;
 
 use std::task::Waker;
 
@@ -59,11 +62,12 @@ use microsim_core::peripheral::task::Cx;
 use microsim_core::peripheral::{BusCx, Reset};
 use microsim_core::sim::Time;
 use microsim_core::sim::net::Square;
-use outputs::{DC50, Output, Wire};
+use outputs::{Output, Wire};
+use variant::Variant;
 
-use crate::bus::{Block, Bus, Modelled, Refused};
+use crate::bus::{Block, Bus, Refused};
 use crate::rtc::RtcClock;
-use crate::{Shared, psm, resets, spi, uart};
+use crate::{Shared, psm, spi, uart};
 
 const CLK_REF_CTRL: u32 = 0x030;
 const CLK_REF_DIV: u32 = 0x034;
@@ -79,15 +83,9 @@ const CLK_SYS_SELECTED: u32 = 0x044;
 const CLK_PERI_NO_DIV: u32 = 0x04C;
 /// A divisor of 1 in a generator's DIV.
 const DIV_1: u32 = 1 << 8;
-const CLK_SYS_RESUS_CTRL: u32 = 0x078;
-const WAKE_EN0: u32 = 0x0A0;
-const WAKE_EN1: u32 = 0x0A4;
 
 /// The clock enables of WAKE_EN0 (table 248): every bit.
 const WAKE_EN0_CLOCKS: u32 = 0xFFFF_FFFF;
-/// The clock enables of WAKE_EN1 (table 249): bits 14 to 0. The others
-/// are reserved.
-const WAKE_EN1_CLOCKS: u32 = 0x0000_7FFF;
 
 /// CLK_REF_CTRL (table 221): AUXSRC in bits 6 and 5, and SRC in bits 1
 /// and 0, where 0 is the ring oscillator, 1 the auxiliary source and 2
@@ -97,27 +95,10 @@ const REF_SRC: u32 = 3;
 const REF_SRC_ROSC: u32 = 0;
 const REF_SRC_AUX: u32 = 1;
 const REF_SRC_XOSC: u32 = 2;
-/// The auxiliary sources of `clk_ref`, by their numbers in AUXSRC.
-const REF_SOURCES: &[Source] = &[Source::PllUsb, Source::Pin(0), Source::Pin(1)];
-/// CLK_REF_DIV (table 222): INT in bits 9 and 8.
-const REF_INT: u32 = 3 << 8;
 /// CLK_SYS_CTRL (table 224): AUXSRC in bits 7 to 5, and SRC in bit 0, where 0
 /// is `clk_ref` and 1 the auxiliary source.
 const SYS_AUXSRC: u32 = 7 << 5;
 const SYS_SRC: u32 = 1;
-/// The auxiliary sources of `clk_sys`, by their numbers in AUXSRC.
-const SYS_SOURCES: &[Source] = {
-    use Source::*;
-    &[PllSys, PllUsb, Rosc, Xosc, Pin(0), Pin(1)]
-};
-/// The most that `clk_sys` may be: the chip's clock generators have
-/// "maximum frequencies", and "For the system PLL this is 133 MHz"
-/// (section 2.18.2).
-const SYS_MAX_HZ: u64 = 133_000_000;
-/// CLK_SYS_DIV (table 225) and CLK_RTC_DIV (table 236): INT in bits 31
-/// to 8, and FRAC below.
-const FRAC: u32 = 0xFF;
-
 /// The control register of a generator without a glitchless multiplexer
 /// (tables 209, 227, 229, 232 and 235): NUDGE in bit 20, PHASE in bits 17 and
 /// 16, ENABLE in bit 11, KILL in bit 10, and AUXSRC. `clk_peri` has no
@@ -136,7 +117,7 @@ enum Source {
     Sys,
     /// `clk_ref`.
     Ref,
-    /// The clock of the generator among [`GENERATORS`] at this place, which
+    /// The clock of the generator among the chip's at this place, which
     /// does not run from another of them.
     Clock(usize),
     PllSys,
@@ -145,6 +126,10 @@ enum Source {
     /// same frequency.
     Rosc,
     Xosc,
+    /// The low-power oscillator, which only the RP2350 has.
+    Lposc,
+    /// One without a model, and what it is.
+    Untold(&'static str),
     /// The clock on GPIN0 or GPIN1.
     Pin(usize),
 }
@@ -185,48 +170,7 @@ impl Rate {
     }
 }
 
-/// A generator of a clock for peripherals or for a pin. It has an auxiliary
-/// source and an enable, and no glitchless multiplexer.
-struct Generator {
-    /// The offset of its CTRL. DIV is 4 after it, if it has one, and
-    /// SELECTED 8.
-    ctrl: u32,
-    /// The bits of its CTRL and of its DIV that can be written.
-    ctrl_bits: u32,
-    div_bits: u32,
-    /// Its sources, by their numbers in AUXSRC.
-    sources: &'static [Source],
-}
-
-/// `clk_peri`, `clk_usb`, `clk_adc` and `clk_rtc`, and from [`OUTPUTS`] on
-/// `clk_gpout0` to `clk_gpout3`.
-///
-/// `clk_peri` has no divider. Those of `clk_usb` and `clk_adc` have an
-/// INT of two bits (tables 230 and 233).
-const GENERATORS: [Generator; 8] = {
-    const fn output(ctrl: u32) -> Generator {
-        Generator { ctrl, ctrl_bits: ALL | DC50, div_bits: 0xFFFF_FFFF, sources: FOR_PINS }
-    }
-    use Source::*;
-    const OTHERS: &[Source] = &[PllUsb, PllSys, Rosc, Xosc, Pin(0), Pin(1)];
-    const ALL: u32 = NUDGE | PHASE | ENABLE | KILL | AUXSRC;
-    let peri = &[Sys, PllSys, PllUsb, Rosc, Xosc, Pin(0), Pin(1)];
-    // Tables 209, 212, 215 and 218. The last two have the ring oscillator's
-    // phase-shifted output.
-    const FOR_PINS: &[Source] =
-        &[PllSys, Pin(0), Pin(1), PllUsb, Rosc, Xosc, Sys, Clock(1), Clock(2), Clock(3), Ref];
-    [
-        Generator { ctrl: 0x048, ctrl_bits: ENABLE | KILL | AUXSRC, div_bits: 0, sources: peri },
-        Generator { ctrl: 0x054, ctrl_bits: ALL, div_bits: 3 << 8, sources: OTHERS },
-        Generator { ctrl: 0x060, ctrl_bits: ALL, div_bits: 3 << 8, sources: OTHERS },
-        Generator { ctrl: 0x06C, ctrl_bits: ALL, div_bits: 0xFFFF_FFFF, sources: OTHERS },
-        output(0x000),
-        output(0x00C),
-        output(0x018),
-        output(0x024),
-    ]
-};
-/// The places of `clk_usb` and `clk_adc` among [`GENERATORS`].
+/// The places of `clk_usb` and `clk_adc` among a chip's generators.
 const CLK_USB: usize = 1;
 const CLK_ADC: usize = 2;
 
@@ -235,19 +179,19 @@ const CLK_ADC: usize = 2;
 /// (section 4.9.2).
 pub(crate) const USB_HZ: u64 = 48_000_000;
 
-/// The place of `clk_gpout0` among [`GENERATORS`].
+/// The place of `clk_gpout0` among a chip's generators.
 const OUTPUTS: usize = 4;
 
-/// The watchdog's TICK (table 571): ENABLE, "start / stop tick
-/// generation", in bit 9, and CYCLES, the "Total number of clk_tick
-/// cycles before the next tick", in bits 8 to 0.
-const TICK_ENABLE: u32 = 1 << 9;
-const TICK_CYCLES: u32 = 0x1FF;
+/// How many tick generators the chips have at most: the RP2350's six.
+const TICKERS: usize = 6;
+
+/// The RP2040's one tick generator, which its watchdog has.
+pub(crate) const WATCHDOG_TICK: usize = 0;
 
 /// Picoseconds in a second.
 const PS: u128 = 1_000_000_000_000;
 
-/// What the tick generator does: it divides `clk_ref` "to generate a tick
+/// What a tick generator does: it divides `clk_ref` "to generate a tick
 /// (nominally 1 μs)" for the watchdog and the timer (section 4.7.2).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tick {
@@ -260,6 +204,21 @@ enum Tick {
     Every { cycles: u64, ref_hz: u64 },
 }
 
+/// A tick generator: its enable, how many cycles of `clk_ref` it takes for a
+/// tick, and how many ticks it has made.
+#[derive(Clone, Copy)]
+pub(crate) struct Ticker {
+    pub(crate) enabled: bool,
+    pub(crate) cycles: u32,
+    /// How many ticks it had made at `at`, when it last changed how it ticks.
+    ticks: u64,
+    at: Time,
+}
+
+impl Ticker {
+    const OFF: Ticker = Ticker { enabled: false, cycles: 0, ticks: 0, at: Time::ZERO };
+}
+
 /// What `clk_peri` runs from.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Peri {
@@ -270,52 +229,10 @@ enum Peri {
     Own(u64, Option<Square>),
 }
 
-/// What an INT of a divider divides by: "0 -> divide by 2^16".
-fn divisor(int: u32) -> u64 {
-    if int == 0 { 1 << 16 } else { u64::from(int) }
-}
-
 /// CLK_SYS_RESUS_CTRL (table 238): TIMEOUT in bits 7 to 0. ENABLE, FRCE
 /// and CLEAR, bits 8, 12 and 16, are the resus circuit's.
 const RESUS_TIMEOUT: u32 = 0xFF;
 const RESUS: u32 = 1 << 16 | 1 << 12 | 1 << 8;
-
-/// The registers the model implements. The others are faults. The wake
-/// enables reset with every clock enabled (section 2.15.3.5).
-pub(crate) const REGISTERS: &[Modelled] = &[
-    Modelled { name: "CLK_GPOUT0_CTRL", offset: 0x000, reset: Some(0) },
-    Modelled { name: "CLK_GPOUT0_DIV", offset: 0x004, reset: Some(1 << 8) },
-    Modelled { name: "CLK_GPOUT0_SELECTED", offset: 0x008, reset: Some(1) },
-    Modelled { name: "CLK_GPOUT1_CTRL", offset: 0x00C, reset: Some(0) },
-    Modelled { name: "CLK_GPOUT1_DIV", offset: 0x010, reset: Some(1 << 8) },
-    Modelled { name: "CLK_GPOUT1_SELECTED", offset: 0x014, reset: Some(1) },
-    Modelled { name: "CLK_GPOUT2_CTRL", offset: 0x018, reset: Some(0) },
-    Modelled { name: "CLK_GPOUT2_DIV", offset: 0x01C, reset: Some(1 << 8) },
-    Modelled { name: "CLK_GPOUT2_SELECTED", offset: 0x020, reset: Some(1) },
-    Modelled { name: "CLK_GPOUT3_CTRL", offset: 0x024, reset: Some(0) },
-    Modelled { name: "CLK_GPOUT3_DIV", offset: 0x028, reset: Some(1 << 8) },
-    Modelled { name: "CLK_GPOUT3_SELECTED", offset: 0x02C, reset: Some(1) },
-    Modelled { name: "CLK_REF_CTRL", offset: CLK_REF_CTRL, reset: Some(0) },
-    Modelled { name: "CLK_REF_DIV", offset: CLK_REF_DIV, reset: Some(1 << 8) },
-    Modelled { name: "CLK_REF_SELECTED", offset: CLK_REF_SELECTED, reset: Some(1) },
-    Modelled { name: "CLK_SYS_CTRL", offset: CLK_SYS_CTRL, reset: Some(0) },
-    Modelled { name: "CLK_SYS_DIV", offset: CLK_SYS_DIV, reset: Some(1 << 8) },
-    Modelled { name: "CLK_SYS_SELECTED", offset: CLK_SYS_SELECTED, reset: Some(1) },
-    Modelled { name: "CLK_PERI_CTRL", offset: 0x048, reset: Some(0) },
-    Modelled { name: "CLK_PERI_SELECTED", offset: 0x050, reset: Some(1) },
-    Modelled { name: "CLK_USB_CTRL", offset: 0x054, reset: Some(0) },
-    Modelled { name: "CLK_USB_DIV", offset: 0x058, reset: Some(1 << 8) },
-    Modelled { name: "CLK_USB_SELECTED", offset: 0x05C, reset: Some(1) },
-    Modelled { name: "CLK_ADC_CTRL", offset: 0x060, reset: Some(0) },
-    Modelled { name: "CLK_ADC_DIV", offset: 0x064, reset: Some(1 << 8) },
-    Modelled { name: "CLK_ADC_SELECTED", offset: 0x068, reset: Some(1) },
-    Modelled { name: "CLK_RTC_CTRL", offset: 0x06C, reset: Some(0) },
-    Modelled { name: "CLK_RTC_DIV", offset: 0x070, reset: Some(1 << 8) },
-    Modelled { name: "CLK_RTC_SELECTED", offset: 0x074, reset: Some(1) },
-    Modelled { name: "CLK_SYS_RESUS_CTRL", offset: CLK_SYS_RESUS_CTRL, reset: Some(0xFF) },
-    Modelled { name: "WAKE_EN0", offset: WAKE_EN0, reset: Some(WAKE_EN0_CLOCKS) },
-    Modelled { name: "WAKE_EN1", offset: WAKE_EN1, reset: Some(WAKE_EN1_CLOCKS) },
-];
 
 /// What a PLL gives the clock generators.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -342,14 +259,25 @@ pub(crate) struct Xosc {
     pub(crate) on_clock: bool,
 }
 
+/// What the clocks of a chip are after its reset.
+#[derive(Clone, Copy)]
+pub(crate) struct Start {
+    /// The frequency of the ring oscillator's output, in hertz.
+    pub(crate) rosc_hz: u64,
+    /// The frequency of the low-power oscillator, in hertz, if the chip has
+    /// one.
+    pub(crate) lposc_hz: Option<u64>,
+    /// CLK_SYS_CTRL.
+    pub(crate) sys_ctrl: u32,
+}
+
 /// The chip's clocks: the frequencies of the oscillators and the PLLs,
 /// and the registers of the generators that choose among them and divide
 /// them.
 #[derive(Clone, Copy)]
 pub(crate) struct Tree {
-    /// The frequency of the ring oscillator's output after reset, in
-    /// hertz.
-    pub(crate) reset_rosc_hz: u64,
+    variant: &'static Variant,
+    pub(crate) start: Start,
     /// The frequency of the ring oscillator's output, in hertz.
     rosc_hz: u64,
     /// The crystal oscillator, if it is enabled.
@@ -362,37 +290,35 @@ pub(crate) struct Tree {
     ref_div: u32,
     sys_ctrl: u32,
     sys_div: u32,
-    /// CTRL and DIV of each of the [`GENERATORS`].
+    /// CTRL and DIV of each of the chip's generators.
     ctrl: [u32; 8],
     div: [u32; 8],
-    /// ENABLE and CYCLES of the watchdog's TICK.
-    tick: u32,
-    /// How many ticks the tick generator had made at `ticks_at`, when it
-    /// last changed how it ticks.
-    ticks: u64,
-    ticks_at: Time,
+    /// The tick generators: the RP2040's [`WATCHDOG_TICK`] alone, or the
+    /// RP2350's in the order of its TICKS.
+    pub(crate) tickers: [Ticker; TICKERS],
 }
 
 impl Tree {
-    /// As after reset, with the ring oscillator at `rosc_hz`: "clk_ref is
-    /// running from the ring oscillator with no divider. clk_sys is running
-    /// from clk_ref" (section 2.13.2).
-    pub(crate) fn new(rosc_hz: u64) -> Tree {
+    /// As after reset, as `start` has it: "clk_ref is running from the ring
+    /// oscillator with no divider. clk_sys is running from clk_ref" (section
+    /// 2.13.2), or on the RP2350 as its revision has it. No tick generator
+    /// runs.
+    pub(crate) fn new(variant: &'static Variant, start: Start) -> Tree {
+        let div_1 = 1 << variant.int_at;
         Tree {
-            reset_rosc_hz: rosc_hz,
-            rosc_hz,
+            variant,
+            start,
+            rosc_hz: start.rosc_hz,
             xosc: None,
             plls: [Pll::Off; 2],
             pins: [None; 3],
             ref_ctrl: 0,
-            ref_div: 1 << 8,
-            sys_ctrl: 0,
-            sys_div: 1 << 8,
+            ref_div: div_1,
+            sys_ctrl: start.sys_ctrl,
+            sys_div: div_1,
             ctrl: [0; 8],
-            div: [1 << 8; 8],
-            tick: TICK_ENABLE,
-            ticks: 0,
-            ticks_at: Time::ZERO,
+            div: [div_1; 8],
+            tickers: [Ticker::OFF; TICKERS],
         }
     }
 
@@ -412,13 +338,10 @@ impl Tree {
         self
     }
 
-    /// The tree with the PLLs off that RESETS holds in reset, going by
-    /// `held`, its RESET register.
-    pub(crate) fn without_plls(mut self, held: u32) -> Tree {
-        for (pll, name) in self.plls.iter_mut().zip(["PLL_SYS", "PLL_USB"]) {
-            if held & resets::bit(name).expect("RESETS has the PLLs") != 0 {
-                *pll = Pll::Off;
-            }
+    /// The tree with the PLLs off that are `held` in reset.
+    pub(crate) fn without_plls(mut self, held: [bool; 2]) -> Tree {
+        for (pll, _) in self.plls.iter_mut().zip(held).filter(|&(_, held)| held) {
+            *pll = Pll::Off;
         }
         self
     }
@@ -454,9 +377,9 @@ impl Tree {
     fn ref_source(&self) -> Result<Source, &'static str> {
         match self.ref_ctrl & REF_SRC {
             REF_SRC_ROSC => Ok(Source::Rosc),
-            REF_SRC_AUX => selected(REF_SOURCES, (self.ref_ctrl & REF_AUXSRC) >> 5),
+            REF_SRC_AUX => selected(self.variant.ref_sources, (self.ref_ctrl & REF_AUXSRC) >> 5),
             REF_SRC_XOSC => Ok(Source::Xosc),
-            _ => Err("an SRC of clk_ref that it does not have"),
+            _ => self.variant.ref_src_3.ok_or("an SRC of clk_ref that it does not have"),
         }
     }
 
@@ -464,13 +387,13 @@ impl Tree {
     fn sys_source(&self) -> Result<Source, &'static str> {
         match self.sys_ctrl & SYS_SRC {
             0 => Ok(Source::Ref),
-            _ => selected(SYS_SOURCES, (self.sys_ctrl & SYS_AUXSRC) >> 5),
+            _ => selected(self.variant.sys_sources, (self.sys_ctrl & SYS_AUXSRC) >> 5),
         }
     }
 
     /// Whether a generator that runs has a source that `is` it.
     fn runs_from(&self, is: impl Fn(Source) -> bool) -> bool {
-        let enabled = (0..GENERATORS.len()).filter(|&index| self.ctrl[index] & ENABLE != 0);
+        let enabled = (0..self.ctrl.len()).filter(|&index| self.ctrl[index] & ENABLE != 0);
         let sources = [self.ref_source(), self.sys_source()].into_iter();
         sources.chain(enabled.map(|index| self.aux(index))).flatten().any(is)
     }
@@ -495,6 +418,8 @@ impl Tree {
             Source::PllSys => pll(0),
             Source::PllUsb => pll(1),
             Source::Rosc => own(self.rosc_hz),
+            Source::Lposc => own(self.start.lposc_hz.ok_or("a clock from an LPOSC")?),
+            Source::Untold(what) => Err(what),
             Source::Xosc => self.xosc_rate(now),
             Source::Pin(index) => {
                 let clock = self.pins[index].ok_or(inputs::NO_CLOCK)?;
@@ -511,7 +436,7 @@ impl Tree {
 
     /// `clk_ref` at `now`, or what about the tree has no model.
     fn ref_rate(&self, now: Time) -> Result<Rate, &'static str> {
-        let divider = divisor((self.ref_div & REF_INT) >> 8);
+        let divider = self.variant.divisor(self.ref_div, self.variant.ref_int);
         Ok(self.rate(self.ref_source()?, now)?.divided_by(divider, false))
     }
 
@@ -519,10 +444,10 @@ impl Tree {
     /// the tree has no model.
     fn sys_rate(&self, now: Time) -> Result<Rate, &'static str> {
         let rate = self.rate(self.sys_source()?, now)?;
-        if self.sys_div & FRAC != 0 {
+        if self.sys_div & self.variant.frac() != 0 {
             return Err("a fractional divisor of clk_sys");
         }
-        let rate = rate.divided_by(divisor(self.sys_div >> 8), false);
+        let rate = rate.divided_by(self.variant.divisor(self.sys_div, !0), false);
         Ok(Rate { hz: rate.hz(), divider: 1, ..rate })
     }
 
@@ -533,12 +458,21 @@ impl Tree {
             return Err("a clock from a generator that is disabled");
         }
         let rate = self.rate(self.aux(index)?, now)?;
-        Ok(rate.divided_by(divisor(self.div[index] >> 8), false))
+        Ok(rate.divided_by(self.divisor(index), false))
+    }
+
+    /// What the generator `index` divides by. One without a divider passes its
+    /// source on.
+    fn divisor(&self, index: usize) -> u64 {
+        match self.variant.generators[index].div_bits {
+            0 => 1,
+            bits => self.variant.divisor(self.div[index], bits),
+        }
     }
 
     /// The source that AUXSRC of the generator `index` selects.
     fn aux(&self, index: usize) -> Result<Source, &'static str> {
-        selected(GENERATORS[index].sources, (self.ctrl[index] & AUXSRC) >> 5)
+        selected(self.variant.generators[index].sources, (self.ctrl[index] & AUXSRC) >> 5)
     }
 
     /// The frequency of `clk_ref` at `now`, in hertz, or what about the
@@ -547,41 +481,51 @@ impl Tree {
         self.ref_rate(now).map(Rate::hz)
     }
 
-    /// What the tick generator does at `now`.
-    fn ticking(&self, now: Time) -> Tick {
-        match (self.tick & TICK_ENABLE, u64::from(self.tick & TICK_CYCLES), self.ref_hz(now)) {
-            (0, ..) | (.., Ok(0) | Err(_)) => Tick::Stopped,
+    /// What the tick generator `which` does at `now`.
+    fn ticking(&self, which: usize, now: Time) -> Tick {
+        let Ticker { enabled, cycles, .. } = self.tickers[which];
+        match (enabled, u64::from(cycles), self.ref_hz(now)) {
+            (false, ..) | (.., Ok(0) | Err(_)) => Tick::Stopped,
             (_, 0, _) => Tick::Undefined,
             (_, cycles, Ok(ref_hz)) => Tick::Every { cycles, ref_hz },
         }
     }
 
-    /// Whether the datasheet says what the tick generator does with its
-    /// setting. It does not for an enabled one with CYCLES of 0, as after
-    /// reset.
-    pub(crate) fn tick_defined(&self, now: Time) -> bool {
-        self.ticking(now) != Tick::Undefined
+    /// Whether the datasheet says what the tick generator `which` does with its
+    /// setting. It does not for an enabled one with CYCLES of 0, as the
+    /// RP2040's is after reset.
+    pub(crate) fn tick_defined(&self, which: usize, now: Time) -> bool {
+        self.ticking(which, now) != Tick::Undefined
     }
 
-    /// How many ticks the generator has made by `now`.
-    pub(crate) fn tick_count(&self, now: Time) -> u64 {
-        let Tick::Every { cycles, ref_hz } = self.ticking(now) else { return self.ticks };
-        let elapsed = u128::from((now - self.ticks_at).as_ps());
-        self.ticks + (elapsed * u128::from(ref_hz) / (u128::from(cycles) * PS)) as u64
+    /// Whether the tick generator `which` makes ticks at `now`.
+    pub(crate) fn is_ticking(&self, which: usize, now: Time) -> bool {
+        matches!(self.ticking(which, now), Tick::Every { .. })
     }
 
-    /// When the generator makes the tick that brings its count to
+    /// How many ticks the generator `which` has made by `now`.
+    pub(crate) fn tick_count(&self, which: usize, now: Time) -> u64 {
+        let Ticker { ticks, at, .. } = self.tickers[which];
+        let Tick::Every { cycles, ref_hz } = self.ticking(which, now) else { return ticks };
+        let elapsed = u128::from((now - at).as_ps());
+        ticks + (elapsed * u128::from(ref_hz) / (u128::from(cycles) * PS)) as u64
+    }
+
+    /// When the generator `which` makes the tick that brings its count to
     /// `count`, if it runs and has not made it yet.
-    pub(crate) fn time_of_tick(&self, count: u64, now: Time) -> Option<Time> {
-        let Tick::Every { cycles, ref_hz } = self.ticking(now) else { return None };
-        let ahead = u128::from(count.checked_sub(self.ticks)?);
+    pub(crate) fn time_of_tick(&self, which: usize, count: u64, now: Time) -> Option<Time> {
+        let Ticker { ticks, at, .. } = self.tickers[which];
+        let Tick::Every { cycles, ref_hz } = self.ticking(which, now) else { return None };
+        let ahead = u128::from(count.checked_sub(ticks)?);
         let ps = (ahead * u128::from(cycles) * PS).div_ceil(u128::from(ref_hz));
-        Some(self.ticks_at + Time::from_ps(ps as u64))
+        Some(at + Time::from_ps(ps as u64))
     }
 
-    /// The tree with `tick` as ENABLE and CYCLES of the watchdog's TICK.
-    pub(crate) fn with_tick(self, tick: u32) -> Tree {
-        Tree { tick: tick & (TICK_ENABLE | TICK_CYCLES), ..self }
+    /// The tree with the tick generator `which` `enabled`, or not, and making a
+    /// tick of `cycles` cycles.
+    pub(crate) fn with_tick(mut self, which: usize, enabled: bool, cycles: u32) -> Tree {
+        self.tickers[which] = Ticker { enabled, cycles, ..self.tickers[which] };
+        self
     }
 
     /// What a watchdog reset at `now` leaves that resets the blocks `resets` of
@@ -595,7 +539,7 @@ impl Tree {
             return Err("a watchdog reset for which WDSEL of the PSM selects none of ROSC, XOSC \
                         and CLOCKS");
         }
-        let mut tree = Tree { tick: self.tick, ..Tree::new(self.reset_rosc_hz) };
+        let mut tree = Tree { tickers: self.tickers, ..Tree::new(self.variant, self.start) };
         if (self.ref_div, self.sys_div) != (tree.ref_div, tree.sys_div) {
             return Err("a watchdog reset while clk_ref or clk_sys has a divisor");
         }
@@ -709,19 +653,19 @@ impl Tree {
     pub(crate) fn rtc_clock(&self, now: Time) -> Option<RtcClock> {
         let source = self.aux(3).ok()?;
         let rate = (self.ctrl[3] & ENABLE != 0).then(|| self.rate(source, now).ok())??;
-        let div = divisor(self.div[3] >> 8);
+        let div = self.divisor(3);
         Some(RtcClock { src_hz: rate.hz(), div, on_pin: rate.on_pin })
     }
 
     /// Whether every generator that is enabled has a source that gives a
     /// clock at `now`, or what about one has no model.
     fn generators_check(&self, now: Time) -> Result<(), &'static str> {
-        for index in 0..GENERATORS.len() {
+        for index in 0..self.ctrl.len() {
             if self.ctrl[index] & ENABLE == 0 {
                 continue;
             }
             self.rate(self.aux(index)?, now)?;
-            if index < OUTPUTS && self.div[index] & FRAC != 0 {
+            if index < OUTPUTS && self.div[index] & self.variant.frac() != 0 {
                 return Err("a fractional divisor of clk_rtc");
             }
         }
@@ -738,9 +682,13 @@ impl Tree {
         let (uarts, spis) = (shared.uarts_enabled, shared.spis_enabled);
         let (usb_attached, adc_enabled) = (shared.usb_attached, shared.adc_enabled);
         let rtc = shared.rtc_free_from.is_none_or(|free| now < free);
-        let tick_changes = old.ticking(now) != self.ticking(now);
-        if tick_changes {
-            (self.ticks, self.ticks_at) = (old.tick_count(now), now);
+        let mut tick_changes = false;
+        for which in 0..TICKERS {
+            if old.ticking(which, now) != self.ticking(which, now) {
+                let ticker = &mut self.tickers[which];
+                (ticker.ticks, ticker.at) = (old.tick_count(which, now), now);
+                tick_changes = true;
+            }
         }
         self.pins_find(cx).map_err(Refused::Unmodelled)?;
         let shared = cx.shared::<Shared>();
@@ -755,8 +703,14 @@ impl Tree {
         if hz == 0 {
             return Err(Refused::Unmodelled("a clk_sys of less than 1 Hz"));
         }
-        if hz > SYS_MAX_HZ {
-            return Err(Refused::Unmodelled("a clk_sys of more than 133 MHz"));
+        let (max_hz, too_fast) = self.variant.sys_max;
+        if hz > max_hz {
+            return Err(Refused::Unmodelled(too_fast));
+        }
+        if let (Some(max_hz), Ok(ref_hz)) = (self.variant.ref_max_hz, self.ref_hz(now))
+            && ref_hz > max_hz
+        {
+            return Err(Refused::Unmodelled("a clk_ref of more than 25 MHz"));
         }
         // The timer's wait for its next alarm is for a cycle of the
         // system clock, worked out from both.
@@ -841,6 +795,7 @@ pub(crate) async fn peri_watch<B: Block>(
 /// The registers of CLOCKS that are not in the [`Tree`], and the clock
 /// outputs.
 pub(crate) struct Clocks {
+    variant: &'static Variant,
     resus_timeout: u32,
     outputs: [Output; 4],
     /// The chip's waker, for an output that waits for the end of a high half,
@@ -854,22 +809,12 @@ fn selected(sources: &[Source], auxsrc: u32) -> Result<Source, &'static str> {
     source.ok_or("an AUXSRC that the generator does not have")
 }
 
-/// The generator among [`GENERATORS`] that has a register at `offset`, and
-/// which of its registers that is: 0 for CTRL, 4 for DIV and 8 for
-/// SELECTED.
-fn generator(offset: u32) -> Option<(usize, u32)> {
-    let index = GENERATORS.iter().position(|generator| {
-        offset.checked_sub(generator.ctrl).is_some_and(|register| register < 12)
-    })?;
-    let register = offset - GENERATORS[index].ctrl;
-    (register != 4 || GENERATORS[index].div_bits != 0).then_some((index, register))
-}
-
 impl Clocks {
-    /// The clocks block as after reset, with its outputs on `wires`.
-    pub(crate) fn new(wires: [Wire; 4]) -> Clocks {
+    /// The clocks block of the chip that has `variant`, as after reset, with
+    /// its outputs on `wires`.
+    pub(crate) fn new(variant: &'static Variant, wires: [Wire; 4]) -> Clocks {
         let outputs = std::array::from_fn(|index| Output::new(index, wires[index]));
-        Clocks { resus_timeout: RESUS_TIMEOUT, outputs, waker: None }
+        Clocks { variant, resus_timeout: RESUS_TIMEOUT, outputs, waker: None }
     }
 
     /// Write a register of the generator `index`.
@@ -880,7 +825,8 @@ impl Clocks {
         cx: &mut BusCx,
     ) -> Result<(), Refused> {
         let unmodelled = |what| Err(Refused::Unmodelled(what));
-        let (mut tree, generator) = (cx.shared::<Shared>().clocks, &GENERATORS[index]);
+        let mut tree = cx.shared::<Shared>().clocks;
+        let generator = &tree.variant.generators[index];
         match register {
             0 => {
                 let (old, new) = (tree.ctrl[index], value & generator.ctrl_bits);
@@ -909,8 +855,9 @@ impl Clocks {
 impl Block for Clocks {
     fn read(&mut self, offset: u32, cx: &mut BusCx) -> Result<u32, Refused> {
         let tree = cx.shared::<Shared>().clocks;
-        if let Some((index, register)) = generator(offset) {
+        if let Some((index, register)) = self.variant.generator(offset) {
             return Ok(match register {
+                0 if tree.ctrl[index] & ENABLE != 0 => tree.ctrl[index] | self.variant.enabled,
                 0 => tree.ctrl[index],
                 4 => tree.div[index],
                 _ => 1,
@@ -925,14 +872,14 @@ impl Block for Clocks {
             CLK_SYS_CTRL => Ok(tree.sys_ctrl),
             CLK_SYS_DIV => Ok(tree.sys_div),
             CLK_SYS_SELECTED => Ok(1 << (tree.sys_ctrl & SYS_SRC)),
-            CLK_SYS_RESUS_CTRL => Ok(self.resus_timeout),
+            _ if offset == self.variant.resus_ctrl => Ok(self.resus_timeout),
             CLK_PERI_NO_DIV => Ok(0),
             // Every clock is enabled, as a write of anything else is
             // refused. The datasheet does not say what the reserved bits
             // of WAKE_EN1 read. They read 0 here, as in the reset value
             // that Raspberry Pi's SVD gives.
-            WAKE_EN0 => Ok(WAKE_EN0_CLOCKS),
-            WAKE_EN1 => Ok(WAKE_EN1_CLOCKS),
+            _ if offset == self.variant.wake_en0 => Ok(WAKE_EN0_CLOCKS),
+            _ if offset == self.variant.wake_en0 + 4 => Ok(self.variant.wake_en1_clocks),
             _ => Err(Refused::NoModel),
         }
     }
@@ -943,7 +890,7 @@ impl Block for Clocks {
             true => Ok(()),
             false => Err(Refused::Unmodelled("a clock disabled in wake mode (WAKE_EN0, WAKE_EN1)")),
         };
-        if let Some((index, register)) = generator(offset) {
+        if let Some((index, register)) = self.variant.generator(offset) {
             return Clocks::generator_write(index, register, value, cx);
         }
         let tree = cx.shared::<Shared>().clocks;
@@ -959,7 +906,7 @@ impl Block for Clocks {
                 }
                 Tree { ref_ctrl: new, ..tree }.set(cx)
             }
-            CLK_REF_DIV => Tree { ref_div: value & REF_INT, ..tree }.set(cx),
+            CLK_REF_DIV => Tree { ref_div: value & self.variant.ref_int, ..tree }.set(cx),
             CLK_SYS_CTRL => {
                 let new = value & (SYS_AUXSRC | SYS_SRC);
                 let aux_selected = tree.sys_ctrl & new & SYS_SRC != 0;
@@ -974,17 +921,17 @@ impl Block for Clocks {
             // Read-only in tables 223 and 226, which do not say what a
             // write does.
             CLK_REF_SELECTED | CLK_SYS_SELECTED => read_only,
-            CLK_SYS_RESUS_CTRL if value & RESUS != 0 => {
+            _ if offset == self.variant.resus_ctrl && value & RESUS != 0 => {
                 Err(Refused::Unmodelled("the resus circuit"))
             }
-            CLK_SYS_RESUS_CTRL => {
+            _ if offset == self.variant.resus_ctrl => {
                 self.resus_timeout = value & RESUS_TIMEOUT;
                 Ok(())
             }
             CLK_PERI_NO_DIV if value == DIV_1 => Ok(()),
             CLK_PERI_NO_DIV => Err(Refused::Unmodelled("a divisor for clk_peri, which has none")),
-            WAKE_EN0 => enabled(WAKE_EN0_CLOCKS),
-            WAKE_EN1 => enabled(WAKE_EN1_CLOCKS),
+            _ if offset == self.variant.wake_en0 => enabled(WAKE_EN0_CLOCKS),
+            _ if offset == self.variant.wake_en0 + 4 => enabled(self.variant.wake_en1_clocks),
             _ => Err(Refused::NoModel),
         }
     }

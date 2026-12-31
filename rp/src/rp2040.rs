@@ -72,7 +72,7 @@ pub use microsim_arm::mcu::{Mcu, Standalone};
 use microsim_core::chip::{BuildError, NoSuchPad, SecondCore, SupplyPin, Wiring, oscillator};
 pub use microsim_core::param::Param;
 use microsim_core::param::{Parameter, Params};
-use microsim_core::part::{Item, SetupError};
+use microsim_core::part::SetupError;
 use microsim_core::peripheral::PeripheralId;
 use microsim_core::peripheral::task::Async;
 pub use microsim_core::sim::Stop;
@@ -114,7 +114,7 @@ use crate::watchdog::{self, Watchdog};
 use crate::xip::Xip;
 use crate::xip_ctrl::{self, XipCtrl};
 use crate::xosc::{self, Xosc};
-use crate::{BLOCK, Outputs, Shared, reset, voltage_select};
+use crate::{BLOCK, Common, Outputs, Shared, reset, voltage_select};
 
 /// The electrical characteristics of the model's drivers on nets inside the
 /// chip.
@@ -278,12 +278,7 @@ impl Config {
     /// has another version of Raspberry Pi's. With a ROM of your own it is a
     /// B2. Building the chip with another revision's boot ROM fails.
     pub fn revision(mut self, name: &str) -> Result<Config, SetupError> {
-        let Chip { name: chip, revisions, .. } = self.device;
-        let Some(revision) = revisions.iter().find(|revision| revision.name == name) else {
-            let known = revisions.iter().map(|revision| &revision.name[..]);
-            return Err(SetupError::unknown(chip, Item::Revision, name, known));
-        };
-        self.revision = Some(revision);
+        self.revision = Some(crate::revision(self.device, name)?);
         Ok(self)
     }
 
@@ -291,23 +286,8 @@ impl Config {
     /// (`rp2040_chip_version` of the Pico SDK 2.3.1), or why the boot ROM is
     /// not the chip's.
     fn chip_version(&self) -> Result<u32, String> {
-        let revisions = &self.device.revisions;
         // Table 164: "'M', 'u', 0x01" at 0x10, and the version at 0x13.
-        let of_rom = match self.rom.get(0x10..0x14) {
-            Some(&[b'M', b'u', 1, version]) => {
-                let of = revisions.iter().find(|revision| revision.number == version.into());
-                Some(of.ok_or(format!("its boot ROM is of version {version}, which no chip has"))?)
-            }
-            _ => None,
-        };
-        if let (Some(rom), Some(chip)) = (of_rom, self.revision)
-            && rom != chip
-        {
-            return Err(format!("its boot ROM is a {}'s, and the chip a {}", rom.name, chip.name));
-        }
-        let Some(revision) = self.revision.or(of_rom).or(revisions.last()) else {
-            return Err("its description lists no silicon revisions".into());
-        };
+        let revision = crate::revision_built(self.device, self.revision, &self.rom, 1)?;
         Ok(if revision.name == "B2" { 2 } else { 1 })
     }
 
@@ -386,12 +366,7 @@ fn characteristics(
         sim,
         component,
     )?;
-    let xin = chip.pads.iter().find(|pad| pad.name == CRYSTAL[0]);
-    let xin = xin.map_or(&[][..], |pad| &pad.thresholds);
-    if xin.is_empty() || xin.iter().any(|given| !given.checked) {
-        return Err("its description needs checked thresholds of XIN".into());
-    }
-    let xin_thresholds = xin.iter().map(Thresholds::by_supply).collect();
+    let xin_thresholds = crate::xin_thresholds(chip)?;
     let low = chip.alternative_thresholds.get("VOLTAGE_SELECT");
     let Some(low) = low.filter(|low| low.iter().all(|given| given.checked)) else {
         return Err("its description needs checked thresholds of VOLTAGE_SELECT".into());
@@ -482,9 +457,27 @@ fn add<B: Block + Default>(cx: &mut Context, name: &str, range: (u32, u32), rule
     cx.builder.peripheral(name, range.0, range.1, bus::<B>(rules));
 }
 
+/// Add the power-on state machine.
+fn psm_add(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
+    let block = Bus { block: Psm::new(&psm::RP2040), names: rules.names, reset: rules.reset };
+    cx.builder.peripheral(name, range.0, range.1, block);
+}
+
+/// Add the ring oscillator.
+fn rosc_add(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
+    let block = Bus { block: Rosc::new(&rosc::RP2040, 0), names: rules.names, reset: rules.reset };
+    cx.builder.peripheral(name, range.0, range.1, block);
+}
+
+/// Add the crystal oscillator.
+fn xosc_add(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
+    let block = Bus { block: Xosc::new(&xosc::RP2040), names: rules.names, reset: rules.reset };
+    cx.builder.peripheral(name, range.0, range.1, block);
+}
+
 /// Add the clock generators.
 fn clocks_add(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
-    let block = Clocks::new(cx.clocks);
+    let block = Clocks::new(&clocks::variant::RP2040, cx.clocks);
     let block = Bus { block, names: rules.names, reset: rules.reset };
     cx.builder.peripheral(name, range.0, range.1, block);
 }
@@ -498,7 +491,7 @@ fn sysinfo_add(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
 
 /// Add the reset controller.
 fn resets_add(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
-    let block = Resets::new(std::mem::take(&mut cx.resettable));
+    let block = Resets::rp2040(std::mem::take(&mut cx.resettable));
     let block = Bus { block, names: rules.names, reset: rules.reset };
     cx.builder.peripheral(name, range.0, range.1, block);
 }
@@ -680,7 +673,7 @@ fn model(kind: &str) -> Option<Model> {
     match kind {
         "adc" => model(adc::REGISTERS, adc_add),
         "busctrl" => model(busctrl::REGISTERS, add::<Busctrl>),
-        "clocks" => model(clocks::REGISTERS, clocks_add),
+        "clocks" => model(clocks::variant::RP2040.registers, clocks_add),
         "dma" => model(dma::REGISTERS, dma_add),
         "io_bank0" => model(io_bank0::REGISTERS, io_bank0_add),
         "io_qspi" => model(io_qspi::REGISTERS, add::<IoQspi>),
@@ -689,13 +682,13 @@ fn model(kind: &str) -> Option<Model> {
         "pio" => model(pio::REGISTERS, pio_add),
         "pll" => model(pll::REGISTERS, pll_add),
         "pwm" => model(pwm::REGISTERS, pwm_add),
-        "psm" => model(psm::REGISTERS, add::<Psm>),
-        "resets" => model(resets::REGISTERS, resets_add),
-        "rosc" => model(rosc::REGISTERS, add::<Rosc>),
+        "psm" => model(psm::RP2040.registers, psm_add),
+        "resets" => model(resets::RP2040_REGISTERS, resets_add),
+        "rosc" => model(rosc::RP2040.registers, rosc_add),
         "sio" => model(sio::REGISTERS, sio_add),
         "spi" => model(spi::REGISTERS, spi_add),
         "i2c" => model(i2c::REGISTERS, i2c_add),
-        "xosc" => model(xosc::REGISTERS, add::<Xosc>),
+        "xosc" => model(xosc::REGISTERS, xosc_add),
         "uart" => model(uart::REGISTERS, uart_add),
         "timer" => model(timer::REGISTERS, timer_add),
         "rtc" => model(rtc::REGISTERS, rtc_add),
@@ -766,7 +759,7 @@ impl Describe for Config {
             // (section 2.4.2.8.4). Check on hardware how many.
             deep_sleep: true,
         };
-        let rosc_hz = crate::rosc_hz(chip, &self.params, sim).or_else(error)?;
+        let rosc_hz = crate::oscillator_hz(chip, &self.params, "fROSC", sim).or_else(error)?;
         let mut builder = Builder::new(&chip.name, config, rosc_hz);
         builder.rom("rom", rom_start, self.rom).memory("sram", sram_start, sram_size, true, 0);
         // The two have the same interrupts but IO_BANK0's (section 2.3.2).
@@ -805,8 +798,9 @@ impl Describe for Config {
         let usb = USB.map(|name| pins.remove(name).unwrap_or_else(|| sim.net_add(name)));
         let dpsram = memory("usb_dpsram")?;
         let resettable = chip.peripherals.iter().filter(|other| model(&other.kind).is_some());
-        let resettable =
-            resettable.filter_map(|other| resets::bit(&other.name).zip(other.base)).collect();
+        let resettable = resettable
+            .filter_map(|other| resets::RP2040.bit(&other.name).zip(other.base))
+            .collect();
         let mut cx = Context {
             builder,
             sim,
@@ -842,7 +836,7 @@ impl Describe for Config {
                 continue;
             };
             check(&chip.name, peripheral, base, model.registers)?;
-            let reset = resets::bit(name);
+            let reset = resets::RP2040.bit(name);
             let interrupts =
                 peripheral.interrupts.iter().map(|interrupt| interrupt.number).collect();
             (model.add)(&mut cx, name, (base, last), Rules { names, reset, interrupts });
@@ -874,8 +868,14 @@ impl Describe for Config {
         let [_, debug @ ..] =
             fixed.map(|(pin, net)| fixed::add(sim, &mut builder, pin, net, &characteristics));
         voltage_select::add(sim, &mut builder);
-        let shared =
-            Shared::new(sim, (nets, gpios), &characteristics, outputs, rosc_hz, crystal, debug);
+        let start = clocks::Start { rosc_hz, lposc_hz: None, sys_ctrl: 0 };
+        // The watchdog's tick generator is enabled, with no cycles.
+        let tree = clocks::Tree::new(&clocks::variant::RP2040, start);
+        let clocks = tree.with_tick(clocks::WATCHDOG_TICK, true, 0);
+        let xin = pad::input_add(sim, input, &characteristics.xin_thresholds);
+        let common = Common { resets: &resets::RP2040, clocks, crystal: (crystal, xin) };
+        let pads = (nets, gpios);
+        let shared = Shared::rp2040(sim, pads, &characteristics, outputs, common, debug);
         // clk_peri is off after reset, and its frequency is its source's.
         builder.shared_with(move |chip| {
             let clk_peri = chip.oscillator_add(rosc_hz, false);

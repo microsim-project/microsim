@@ -1,11 +1,13 @@
-//! The crystal oscillator: RP2040 datasheet section 2.16.
+//! The crystal oscillator: RP2040 datasheet section 2.16, and RP2350 datasheet
+//! section 8.2. Sections and tables are the RP2040's where nothing else is
+//! said.
 //!
 //! The crystal is a part of the board, between XIN and XOUT. "The XOSC is
 //! disabled on chip startup" (section 2.16.2). When the firmware enables it, it
 //! looks for the crystal with [`crystal_circuit`], and takes its frequency from
 //! it. A circuit that is not a crystal's faults, and so does a crystal outside
-//! [`CRYSTAL_HZ`], naming the part. What changes on the board while the
-//! oscillator is enabled is not looked at.
+//! the range that FREQ_RANGE selects, naming the part. What changes on the
+//! board while the oscillator is enabled is not looked at.
 //!
 //! STABLE of STATUS is set after the delay of STARTUP, counted in periods of
 //! the crystal. A real crystal takes its own time to start, "of the order of a
@@ -20,7 +22,7 @@
 //! While the oscillator is disabled, the clock is its output, up to 50 MHz, and
 //! STATUS stays 0. If the firmware enables the oscillator all the same, STABLE
 //! is set once the clock has made the periods of the delay. The clock has to be
-//! in [`CRYSTAL_HZ`] then, the range that CTRL selects. See
+//! in the range that CTRL selects then. See
 //! [`crate::clocks::inputs`].
 //!
 //! The reset values of CTRL and STARTUP are not defined, so reading one
@@ -34,12 +36,19 @@
 //! on, the SDK writes both again. STARTUP then has the same value already, and
 //! the oscillator stays stable.
 //!
+//! On the RP2350, "An invalid setting will retain the previous value" (table
+//! 631) of ENABLE and of FREQ_RANGE, and sets BADWRITE too. STATUS has the
+//! range there, and reading it before one is selected is a fault.
+//!
 //! Not modelled, and faults: enabling the oscillator on a board without a
 //! crystal or a clock, enabling or disabling it while something runs from it,
-//! an invalid FREQ_RANGE, the dormant mode and the counter.
+//! another range while it is enabled, an invalid FREQ_RANGE on the RP2040, the
+//! dormant mode and the counter.
 // TODO: check on hardware from when the delay counts if STARTUP is written with
 // the oscillator enabled, and that a write of the same value starts no new
 // delay.
+
+use std::ops::RangeInclusive;
 
 use microsim_core::chip::oscillator::crystal_circuit;
 use microsim_core::peripheral::{BusCx, Reset};
@@ -58,8 +67,8 @@ const STARTUP: u32 = 0x00C;
 /// DISABLE (table 260).
 const ENABLE: u32 = 0xFAB << 12;
 const DISABLE: u32 = 0xD1E << 12;
-/// FREQ_RANGE, bits 11 to 0 of CTRL: 0xaa0 (2720) is 1_15MHZ, and the
-/// others are reserved.
+/// FREQ_RANGE, bits 11 to 0 of CTRL: 0xaa0 (2720) is 1_15MHZ. The RP2350's
+/// other ranges follow.
 const RANGE_1_15MHZ: u32 = 0xAA0;
 
 /// STABLE: "Oscillator is running and stable" (table 261).
@@ -83,8 +92,50 @@ pub(crate) const REGISTERS: &[Modelled] = &[
     Modelled { name: "STARTUP", offset: STARTUP, reset: None },
 ];
 
-#[derive(Default)]
+/// The crystal oscillator of a chip.
+pub(crate) struct Variant {
+    /// The crystals of each FREQ_RANGE, from [`RANGE_1_15MHZ`] on.
+    ranges: &'static [RangeInclusive<u64>],
+    /// The faults of a crystal and of a clock on XIN outside the range.
+    outside: [&'static str; 2],
+    /// An invalid ENABLE or FREQ_RANGE leaves what is in force, and STATUS has
+    /// the range.
+    keeps_invalid: bool,
+}
+
+/// Table 260.
+pub(crate) static RP2040: Variant = Variant {
+    ranges: &[CRYSTAL_HZ],
+    outside: [
+        "a crystal outside the 1 to 15 MHz of the chip's datasheet",
+        "a clock on XIN outside 1 to 15 MHz with the crystal oscillator enabled",
+    ],
+    keeps_invalid: false,
+};
+
+/// The RP2350 datasheet's table 631. The names of the last two ranges go to 60
+/// and to 100 MHz, but the chip "supports 1 MHz to 50 MHz crystals" (section
+/// 8.2.1).
+pub(crate) static RP2350: Variant = Variant {
+    ranges: &[
+        1_000_000..=15_000_000,
+        10_000_000..=30_000_000,
+        25_000_000..=50_000_000,
+        40_000_000..=50_000_000,
+    ],
+    outside: [
+        "a crystal outside the range that FREQ_RANGE selects, or of more than 50 MHz",
+        "a clock on XIN outside the range that FREQ_RANGE selects, with the crystal oscillator \
+         enabled",
+    ],
+    keeps_invalid: true,
+};
+
 pub(crate) struct Xosc {
+    variant: &'static Variant,
+    /// The range in force, by its place among the chip's, once the firmware has
+    /// selected one.
+    range: Option<usize>,
     /// What the firmware wrote to CTRL, if it has.
     ctrl: Option<u32>,
     /// What the firmware wrote to STARTUP, if it has.
@@ -93,6 +144,127 @@ pub(crate) struct Xosc {
     awaits_startup: bool,
     /// BADWRITE.
     bad_write: bool,
+}
+
+impl Xosc {
+    pub(crate) fn new(variant: &'static Variant) -> Xosc {
+        Xosc {
+            variant,
+            range: None,
+            ctrl: None,
+            startup: None,
+            awaits_startup: false,
+            bad_write: false,
+        }
+    }
+
+    /// Take a write of CTRL.
+    fn control(&mut self, value: u32, cx: &mut BusCx) -> Result<(), Refused> {
+        let unmodelled = |what| Err(Refused::Unmodelled(what));
+        let code = (value & 0xFFF).wrapping_sub(RANGE_1_15MHZ) as usize;
+        let range = Some(code).filter(|&code| code < self.variant.ranges.len());
+        let enable = match value & 0x00FF_F000 {
+            ENABLE => Some(true),
+            DISABLE => Some(false),
+            _ => None,
+        };
+        if range.is_none() && !self.variant.keeps_invalid {
+            return unmodelled("an invalid FREQ_RANGE");
+        }
+        let enabled = cx.shared::<Shared>().clocks.xosc.is_some();
+        let range = range.or(self.range);
+        if (enabled || self.awaits_startup) && enable != Some(false) && range != self.range {
+            return unmodelled("another FREQ_RANGE while the crystal oscillator is enabled");
+        }
+        let before = std::mem::replace(&mut self.range, range);
+        let done = match enable {
+            Some(false) => self.disable(cx),
+            Some(true) => self.enable(true, cx),
+            None if self.variant.keeps_invalid => Ok(()),
+            None => self.enable(false, cx),
+        };
+        if done.is_err() {
+            self.range = before;
+            return done;
+        }
+        self.bad_write |= enable.is_none() || code >= self.variant.ranges.len();
+        self.ctrl = Some(value & 0x00FF_FFFF);
+        Ok(())
+    }
+
+    fn disable(&mut self, cx: &mut BusCx) -> Result<(), Refused> {
+        let unmodelled = |what| Err(Refused::Unmodelled(what));
+        let tree = cx.shared::<Shared>().clocks;
+        if tree.plls != [Pll::Off; 2] {
+            return unmodelled("disabling the crystal oscillator while a PLL runs from it");
+        }
+        if tree.runs_from_xosc() {
+            return unmodelled(
+                "disabling the crystal oscillator while a clock generator runs from it",
+            );
+        }
+        tree.with_xosc(None).set(cx)?;
+        self.awaits_startup = false;
+        Ok(())
+    }
+
+    /// Enable the oscillator if it is not, by a `valid` ENABLE or by another.
+    fn enable(&mut self, valid: bool, cx: &mut BusCx) -> Result<(), Refused> {
+        let unmodelled = |what| Err(Refused::Unmodelled(what));
+        let tree = cx.shared::<Shared>().clocks;
+        if tree.xosc.is_some() {
+            return Ok(());
+        }
+        if tree.plls != [Pll::Off; 2] || tree.runs_from_xosc() {
+            return unmodelled("enabling the crystal oscillator while the chip runs from XIN");
+        }
+        match self.startup {
+            Some(startup) => tree.with_xosc(Some(self.start(startup, cx)?)).set(cx)?,
+            None if valid => return unmodelled("the start-up delay before STARTUP is written"),
+            None => self.awaits_startup = true,
+        }
+        Ok(())
+    }
+
+    /// The oscillator, enabled now with `startup` in STARTUP, on the crystal
+    /// between XIN and XOUT or on the clock on XIN.
+    ///
+    /// A crystal without its load capacitors is a finding. Table 258 gives the
+    /// recommended crystal a load capacitance of 10 pF, and the chip's
+    /// datasheet gives the pins none. The schematic of the Raspberry Pi Pico,
+    /// figure 19 of its datasheet, has 15 pF at either end.
+    fn start(&self, startup: u32, cx: &mut BusCx) -> Result<clocks::Xosc, Refused> {
+        let Some(range) = self.range.map(|range| &self.variant.ranges[range]) else {
+            return Err(Refused::Unmodelled("the crystal oscillator before a FREQ_RANGE is set"));
+        };
+        let [crystal_outside, clock_outside] = self.variant.outside;
+        let pins = cx.shared::<Shared>().crystal;
+        let times = if startup & X4 != 0 { 4 } else { 1 };
+        let periods = u64::from(startup & DELAY) * 256 * times;
+        let now = cx.clock.time_of_edge(cx.cycle);
+        let Some(circuit) = crystal_circuit(cx.nets, pins)? else {
+            if cx.nets.reading_wave(cx.shared::<Shared>().xin).clock().is_none() {
+                let what = "the crystal oscillator on a board without a crystal";
+                return Err(Refused::Unmodelled(what));
+            }
+            let outside = clock_outside;
+            return on_clock(periods, now, (range, outside), cx).map_err(Refused::Unmodelled);
+        };
+        let refused = |what| Err(Refused::Circuit { part: circuit.component, what });
+        let hz = circuit.crystal.frequency.as_hz();
+        if !range.contains(&hz) {
+            return refused(crystal_outside);
+        }
+        // At most 2^24 periods, so the product fits.
+        let delay = Time::from_ps(periods * 1_000_000_000_000 / hz);
+        if circuit.crystal.start_up.is_some_and(|start_up| start_up > delay) {
+            return refused("a crystal that takes longer to start than the delay of STARTUP");
+        }
+        for finding in circuit.missing_capacitors(pins, now, "the crystal oscillator") {
+            cx.report(finding);
+        }
+        Ok(clocks::Xosc { stable_at: now + delay, hz, on_clock: false })
+    }
 }
 
 impl Block for Xosc {
@@ -104,7 +276,9 @@ impl Block for Xosc {
             STATUS if self.awaits_startup => Err(Refused::Unmodelled(
                 "the state of an oscillator enabled before STARTUP is written",
             )),
+            STATUS if self.variant.keeps_invalid && self.range.is_none() => Err(undefined),
             STATUS => {
+                let range = if self.variant.keeps_invalid { self.range } else { None };
                 let state = match cx.shared::<Shared>().clocks.xosc {
                     Some(xosc) if cx.clock.time_of_edge(cx.cycle) >= xosc.stable_at => {
                         STABLE | ENABLED
@@ -112,7 +286,8 @@ impl Block for Xosc {
                     Some(_) => ENABLED,
                     None => 0,
                 };
-                Ok(state | if self.bad_write { BADWRITE } else { 0 })
+                let bad_write = if self.bad_write { BADWRITE } else { 0 };
+                Ok(state | bad_write | range.unwrap_or(0) as u32)
             }
             STARTUP => self.startup.ok_or(undefined),
             _ => Err(Refused::NoModel),
@@ -123,42 +298,8 @@ impl Block for Xosc {
         let unmodelled = |what| Err(Refused::Unmodelled(what));
         let tree = cx.shared::<Shared>().clocks;
         match offset {
-            CTRL if value & 0xFFF != RANGE_1_15MHZ => unmodelled("an invalid FREQ_RANGE"),
-            CTRL if value & 0x00FF_F000 == DISABLE => {
-                if tree.plls != [Pll::Off; 2] {
-                    return unmodelled("disabling the crystal oscillator while a PLL runs from it");
-                }
-                if tree.runs_from_xosc() {
-                    return unmodelled(
-                        "disabling the crystal oscillator while a clock generator runs from it",
-                    );
-                }
-                tree.with_xosc(None).set(cx)?;
-                self.awaits_startup = false;
-                self.ctrl = Some(value & 0x00FF_FFFF);
-                Ok(())
-            }
-            CTRL => {
-                let valid = value & 0x00FF_F000 == ENABLE;
-                if tree.xosc.is_none() {
-                    if tree.plls != [Pll::Off; 2] || tree.runs_from_xosc() {
-                        return unmodelled(
-                            "enabling the crystal oscillator while the chip runs from XIN",
-                        );
-                    }
-                    match self.startup {
-                        Some(startup) => tree.with_xosc(Some(start(startup, cx)?)).set(cx)?,
-                        None if valid => {
-                            return unmodelled("the start-up delay before STARTUP is written");
-                        }
-                        None => self.awaits_startup = true,
-                    }
-                }
-                self.bad_write |= !valid;
-                self.ctrl = Some(value & 0x00FF_FFFF);
-                Ok(())
-            }
-            // The others are read-only.
+            CTRL => self.control(value, cx),
+            // The other bits are read-only.
             STATUS => {
                 self.bad_write &= value & BADWRITE == 0;
                 Ok(())
@@ -168,7 +309,7 @@ impl Block for Xosc {
             }
             STARTUP => {
                 if self.awaits_startup {
-                    tree.with_xosc(Some(start(value, cx)?)).set(cx)?;
+                    tree.with_xosc(Some(self.start(value, cx)?)).set(cx)?;
                     self.awaits_startup = false;
                 }
                 self.startup = Some(value & (X4 | DELAY));
@@ -192,52 +333,22 @@ impl Block for Xosc {
     fn chip_reset(&mut self, cause: Reset, cx: &mut BusCx) {
         let resets = cx.shared::<Shared>().watchdog_resets;
         if cause != Reset::Watchdog || resets & psm::XOSC != 0 {
-            *self = Xosc::default();
+            *self = Xosc::new(self.variant);
         }
     }
-}
-
-/// The oscillator, enabled now with `startup` in STARTUP, on the crystal
-/// between XIN and XOUT or on the clock on XIN.
-///
-/// A crystal without its load capacitors is a finding. Table 258 gives the
-/// recommended crystal a load capacitance of 10 pF, and the chip's datasheet
-/// gives the pins none. The schematic of the Raspberry Pi Pico, figure 19 of
-/// its datasheet, has 15 pF at either end.
-fn start(startup: u32, cx: &mut BusCx) -> Result<clocks::Xosc, Refused> {
-    let pins = cx.shared::<Shared>().crystal;
-    let times = if startup & X4 != 0 { 4 } else { 1 };
-    let periods = u64::from(startup & DELAY) * 256 * times;
-    let now = cx.clock.time_of_edge(cx.cycle);
-    let Some(circuit) = crystal_circuit(cx.nets, pins)? else {
-        if cx.nets.reading_wave(cx.shared::<Shared>().xin).clock().is_none() {
-            return Err(Refused::Unmodelled("the crystal oscillator on a board without a crystal"));
-        }
-        return on_clock(periods, now, cx).map_err(Refused::Unmodelled);
-    };
-    let refused = |what| Err(Refused::Circuit { part: circuit.component, what });
-    let hz = circuit.crystal.frequency.as_hz();
-    if !CRYSTAL_HZ.contains(&hz) {
-        return refused("a crystal outside the 1 to 15 MHz of the chip's datasheet");
-    }
-    // At most 2^24 periods, so the product fits.
-    let delay = Time::from_ps(periods * 1_000_000_000_000 / hz);
-    if circuit.crystal.start_up.is_some_and(|start_up| start_up > delay) {
-        return refused("a crystal that takes longer to start than the delay of STARTUP");
-    }
-    for finding in circuit.missing_capacitors(pins, now, "the crystal oscillator") {
-        cx.report(finding);
-    }
-    Ok(clocks::Xosc { stable_at: now + delay, hz, on_clock: false })
 }
 
 /// The oscillator, enabled at `now` on the clock on XIN, with a start-up delay
 /// of `periods`: it "specifies how many clock cycles must be seen" (section
 /// 2.16.3).
-fn on_clock(periods: u64, now: Time, cx: &BusCx) -> Result<clocks::Xosc, &'static str> {
+fn on_clock(
+    periods: u64,
+    now: Time,
+    (range, outside): (&RangeInclusive<u64>, &'static str),
+    cx: &BusCx,
+) -> Result<clocks::Xosc, &'static str> {
     let clock = inputs::on_xin(cx.shared::<Shared>(), cx.nets)?.clock;
-    let hz = clock.hz().filter(|hz| CRYSTAL_HZ.contains(hz));
-    let hz = hz.ok_or("a clock on XIN outside 1 to 15 MHz with the crystal oscillator enabled")?;
+    let hz = clock.hz().filter(|hz| range.contains(hz)).ok_or(outside)?;
     let seen = clock.rises().nth_after(now, periods.max(1));
     let stable_at = seen.ok_or("a clock on XIN whose edges are after all time")?;
     Ok(clocks::Xosc { stable_at, hz, on_clock: true })

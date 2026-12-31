@@ -10,7 +10,7 @@ use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
 
 use crate::BLOCK;
-use crate::bus::{Modelled, Names};
+use crate::bus::{Modelled, Names, UNREPLICATED};
 
 const WRITE_ONCE0: u32 = 0x800;
 const WRITE_ONCE1: u32 = 0x804;
@@ -82,7 +82,7 @@ impl MemoryMapped for BootRam {
     fn read(&mut self, address: u32, size: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
         let offset = self.names.offset(address) & !3;
         if offset >= 4 * BLOCK {
-            return unmodelled("an access without replicated data, at 0x4000 and up");
+            return unmodelled(UNREPLICATED);
         }
         if offset >= BLOCK {
             return unmodelled("a read at an alias for atomic access");
@@ -118,7 +118,7 @@ impl MemoryMapped for BootRam {
     ) -> Result<(), PeripheralFault> {
         let offset = self.names.offset(address) & !3;
         if offset >= 4 * BLOCK {
-            return unmodelled("an access without replicated data, at 0x4000 and up");
+            return unmodelled(UNREPLICATED);
         }
         let (alias, offset) = (offset / BLOCK, offset % BLOCK);
         let value = match size {

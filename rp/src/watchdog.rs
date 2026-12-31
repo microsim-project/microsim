@@ -41,7 +41,7 @@ use microsim_core::peripheral::{BusCx, Reset, WaitFor, WaitRequest};
 
 use crate::Shared;
 use crate::bus::{Block, Modelled, Refused};
-use crate::clocks::Tree;
+use crate::clocks::{Tree, WATCHDOG_TICK};
 
 const CTRL: u32 = 0x000;
 const LOAD: u32 = 0x004;
@@ -51,6 +51,11 @@ const REASON: u32 = 0x008;
 const SCRATCH0: u32 = 0x00C;
 
 const TICK: u32 = 0x02C;
+/// TICK (table 571): ENABLE, "start / stop tick generation", in bit 9, and
+/// CYCLES, the "Total number of clk_tick cycles before the next tick", in bits
+/// 8 to 0.
+const TICK_ENABLE: u32 = 1 << 9;
+const TICK_CYCLES: u32 = 0x1FF;
 
 /// TRIGGER: "Trigger a watchdog reset" (table 567).
 const TRIGGER: u32 = 1 << 31;
@@ -141,10 +146,10 @@ impl Watchdog {
             return Ok(self.count);
         }
         let (clocks, now) = (&cx.shared::<Shared>().clocks, cx.clock.time_of_edge(cx.cycle));
-        if !clocks.tick_defined(now) {
+        if !clocks.tick_defined(WATCHDOG_TICK, now) {
             return Err(Refused::Unmodelled(UNDEFINED));
         }
-        let ticks = clocks.tick_count(now) - self.since;
+        let ticks = clocks.tick_count(WATCHDOG_TICK, now) - self.since;
         Ok(u64::from(self.count).saturating_sub(ticks * u64::from(STEP)) as u32)
     }
 
@@ -154,7 +159,8 @@ impl Watchdog {
             return Err(Refused::Unmodelled("a watchdog that is enabled with its counter at 0"));
         }
         self.count = count;
-        self.since = cx.shared::<Shared>().clocks.tick_count(cx.clock.time_of_edge(cx.cycle));
+        let now = cx.clock.time_of_edge(cx.cycle);
+        self.since = cx.shared::<Shared>().clocks.tick_count(WATCHDOG_TICK, now);
         self.time(cx).map(drop)
     }
 
@@ -185,7 +191,7 @@ impl Watchdog {
         }
         let now = cx.clock.time_of_edge(cx.cycle);
         let tick = self.since + u64::from(self.count.div_ceil(STEP));
-        let at = cx.shared::<Shared>().clocks.time_of_tick(tick, now)?;
+        let at = cx.shared::<Shared>().clocks.time_of_tick(WATCHDOG_TICK, tick, now)?;
         Some(cx.clock.edge_at_or_after(at))
     }
 }
@@ -219,7 +225,9 @@ impl Block for Watchdog {
             LOAD => self.count_from(value & TIME, cx),
             REASON => Err(Refused::Unmodelled("a write to a read-only register")),
             TICK => {
-                cx.shared::<Shared>().clocks.with_tick(value).set(cx)?;
+                let (enabled, cycles) = (value & TICK_ENABLE != 0, value & TICK_CYCLES);
+                let clocks = &cx.shared::<Shared>().clocks;
+                clocks.with_tick(WATCHDOG_TICK, enabled, cycles).set(cx)?;
                 self.time(cx).map(drop)
             }
             _ => {

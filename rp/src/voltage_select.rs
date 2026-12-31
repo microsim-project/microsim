@@ -37,6 +37,9 @@ const MAXIMUM: Voltage = Voltage::from_mv(1980);
 /// What a finding of a higher IOVDD names.
 const BY: &str = "IOVDD with VOLTAGE_SELECT set for 1.8 V";
 
+/// Only the RP2040's models use the registers.
+const MODELLED: &str = "the RP2040 has its VOLTAGE_SELECTs";
+
 /// A bank of pads with a VOLTAGE_SELECT of its own.
 #[derive(Clone, Copy)]
 pub(crate) enum Bank {
@@ -71,7 +74,7 @@ impl Settings {
 
 /// Read a bank's VOLTAGE_SELECT.
 pub(crate) fn read(bank: Bank, cx: &BusCx) -> u32 {
-    let settings = &cx.shared::<Shared>().voltage_select;
+    let settings = cx.shared::<Shared>().voltage_select.as_ref().expect(MODELLED);
     match bank {
         Bank::Bank0 => settings.bank0.into(),
         Bank::Qspi => settings.qspi.into(),
@@ -81,7 +84,7 @@ pub(crate) fn read(bank: Bank, cx: &BusCx) -> u32 {
 /// Write a bank's VOLTAGE_SELECT, whose pads read by the new thresholds at
 /// once.
 pub(crate) fn write(bank: Bank, value: u32, cx: &mut BusCx) {
-    let settings = &mut cx.shared_mut::<Shared>().voltage_select;
+    let settings = cx.shared_mut::<Shared>().voltage_select.as_mut().expect(MODELLED);
     let low = value & 1 != 0;
     match bank {
         Bank::Bank0 => settings.bank0 = low,
@@ -91,13 +94,17 @@ pub(crate) fn write(bank: Bank, value: u32, cx: &mut BusCx) {
     check(cx);
 }
 
-/// Have every pad read by the thresholds that its bank's setting selects.
+/// Have every pad read by the thresholds that its bank's setting selects, if
+/// the chip has a model of it.
 pub(crate) fn settle(cx: &mut BusCx) {
-    let Shared { bank0, qspi, voltage_select: settings, .. } = *cx.shared::<Shared>();
+    let Shared { bank0, qspi, voltage_select: Some(settings), .. } = cx.shared::<Shared>() else {
+        return;
+    };
     let bank0 = bank0.iter().map(|pad| pad.reads).chain(settings.debug);
     let bank0 = bank0.map(|input| (input, settings.bank0));
     let qspi = qspi.iter().map(|pad| (pad.reads, settings.qspi));
-    for (input, low) in bank0.chain(qspi) {
+    let inputs: Vec<_> = bank0.chain(qspi).collect();
+    for (input, low) in inputs {
         if cx.nets.input_position(input) != usize::from(low) {
             cx.input_switch(input, low.into());
         }
@@ -106,7 +113,7 @@ pub(crate) fn settle(cx: &mut BusCx) {
 
 /// Report an IOVDD that is too high for a bank's setting.
 fn check(cx: &mut BusCx) {
-    let settings = cx.shared::<Shared>().voltage_select;
+    let settings = cx.shared::<Shared>().voltage_select.expect(MODELLED);
     if (settings.bank0 || settings.qspi) && cx.nets.reading(settings.over) == Level::High {
         let (net, time) = (Some(settings.iovdd), cx.time());
         cx.report(Finding { kind: FindingKind::SupplyRange, net, time, by: BY, component: () });
@@ -256,7 +263,7 @@ mod tests {
                 chip
             };
             let mut chip = selected();
-            let bit = crate::resets::bit(name).unwrap();
+            let bit = crate::resets::RP2040.bit(name).unwrap();
             chip.write(0x4000_C000 + 0x2000, Size::Word, bit).unwrap();
             release(&mut chip, name);
             assert_eq!(chip.read(bank, Size::Word), Ok(0));
@@ -271,7 +278,7 @@ mod tests {
             // The reset of one bank leaves the other's setting.
             let mut chip = selected();
             let other = if bank == BANK0 { "PADS_QSPI" } else { "PADS_BANK0" };
-            let bit = crate::resets::bit(other).unwrap();
+            let bit = crate::resets::RP2040.bit(other).unwrap();
             chip.write(0x4000_C000 + 0x2000, Size::Word, bit).unwrap();
             assert_eq!(chip.read(data, Size::Word), Ok(0), "{pin}");
         }

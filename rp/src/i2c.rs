@@ -587,10 +587,13 @@ impl I2c {
     /// The level the pins with the line `line` as their function have: the
     /// OR of them (section 2.19.2), or None if no pin has it.
     fn line(&self, line: NetId, cx: &mut BusCx) -> Result<Option<bool>, &'static str> {
-        let pads = cx.shared::<Shared>().bank0;
         let by = ["I2C0's SCL or SDA", "I2C1's SCL or SDA"][self.index];
         let mut level = None;
-        for pad in pads.iter().filter(|pad| pad.follows_i2c() == Some(line)) {
+        for pin in 0..cx.shared::<Shared>().bank0.len() {
+            let pad = cx.shared::<Shared>().bank0[pin];
+            if pad.follows_i2c() != Some(line) {
+                continue;
+            }
             let high = pad
                 .input(by, cx)
                 .map_err(|_| "an I2C's SCL or SDA from a pad with its input disabled")?;
@@ -601,7 +604,7 @@ impl I2c {
 
     /// The nets of the pins with the line `line` as their function.
     fn pins(&self, line: NetId, cx: &BusCx) -> Vec<NetId> {
-        let pads = cx.shared::<Shared>().bank0;
+        let pads = &cx.shared::<Shared>().bank0;
         pads.iter().filter(|pad| pad.follows_i2c() == Some(line)).map(|pad| pad.net).collect()
     }
 

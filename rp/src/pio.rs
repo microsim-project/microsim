@@ -471,7 +471,7 @@ impl Pio {
     /// The edge at which the block next changes its pins or its
     /// interrupts, if nothing else happens first, and the pins it reads
     /// until then. See [`Pio::advance`].
-    fn next_change(&self, nets: &Nets, clock: &Clock, pads: &[Pad; 30]) -> (Option<u64>, u32) {
+    fn next_change(&self, nets: &Nets, clock: &Clock, pads: &[Pad]) -> (Option<u64>, u32) {
         if self.failed.is_some() {
             return (None, 0);
         }
@@ -613,7 +613,7 @@ impl Pins for Sampled<'_, '_> {
 struct Lookahead<'a> {
     nets: &'a Nets,
     clock: &'a Clock,
-    pads: &'a [Pad; 30],
+    pads: &'a [Pad],
     read: u32,
 }
 
@@ -642,8 +642,8 @@ pub(crate) async fn run(cx: Cx<Bus<Pio>>) {
             }
             // A failure waits for the next access to the registers.
             let _ = pio.block.catch_up(bus);
-            let pads = bus.shared::<Shared>().bank0;
-            let (next, read) = pio.block.next_change(bus.nets, bus.clock, &pads);
+            let pads = &bus.shared::<Shared>().bank0;
+            let (next, read) = pio.block.next_change(bus.nets, bus.clock, pads);
             let inputs = (0..GPIOS).filter(|pin| read >> pin & 1 != 0);
             (next, inputs.map(|pin| pads[pin as usize].net).collect::<Vec<NetId>>())
         });

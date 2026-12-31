@@ -1,4 +1,5 @@
-//! The PLLs: RP2040 datasheet section 2.18.
+//! The PLLs: RP2040 datasheet section 2.18, and RP2350 datasheet section 8.6,
+//! which has the same limits. Sections and tables are the RP2040's.
 //!
 //! The chip has two, the system PLL and the USB PLL, with the same
 //! registers. A PLL multiplies its reference, which "is routed directly
@@ -13,6 +14,12 @@
 //! generators, through the [`Tree`](crate::clocks::Tree).
 // TODO: the datasheet does not say how long a PLL takes to lock. Here it
 // is locked at once.
+//!
+//! The RP2350's CS has LOCK_N too, "PLL is not locked", and four registers of
+//! an interrupt that it requests. As the PLL locks at once, LOCK_N reads 0, and
+//! the registers have no model.
+// TODO: check on hardware whether LOCK_N is set while the PLL is starting. Table
+// 669 of the RP2350's datasheet says that it "should never normally be set".
 //!
 //! Not modelled, and faults: starting a PLL before the crystal oscillator
 //! is stable, the bypass, a change of REFDIV or FBDIV while the VCO runs,

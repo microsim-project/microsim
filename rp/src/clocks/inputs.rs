@@ -57,11 +57,11 @@ pub(crate) fn of_gpio(pin: usize) -> Option<usize> {
     GPIOS.iter().position(|&gpio| gpio == pin)
 }
 
-/// The net of the clock input `index`.
-fn net(index: usize, shared: &Shared) -> NetId {
+/// The net of the clock input `index`, if the pin has a model.
+fn net(index: usize, shared: &Shared) -> Option<NetId> {
     match index {
-        XIN => shared.crystal.input,
-        _ => shared.bank0[GPIOS[index]].net,
+        XIN => Some(shared.crystal.input),
+        _ => shared.bank0.get(GPIOS[index]).map(|pad| pad.net),
     }
 }
 
@@ -85,7 +85,9 @@ fn find(index: usize, shared: &Shared, nets: &Nets) -> Result<ExternalClock, &'s
     if index == XIN {
         return on_xin(shared, nets);
     }
-    let pad = &shared.bank0[GPIOS[index]];
+    let Some(pad) = shared.bank0.get(GPIOS[index]) else {
+        return Err("a clock from GPIN0 or GPIN1");
+    };
     if pad.clock_input().is_none() {
         return Err("a clock from GPIN0 or GPIN1 while its pin has another function");
     }
@@ -130,7 +132,7 @@ impl Tree {
             } else if self.pins[index].is_none() {
                 let shared = cx.shared::<Shared>();
                 let external = find(index, shared, cx.nets)?;
-                let net = net(index, shared);
+                let net = net(index, shared).ok_or(NO_CLOCK)?;
                 self.pins[index] = Some(external.clock);
                 if let Some(finding) = external.levels_check(net, cx.time(), NAMES[index]) {
                     cx.report(finding);
@@ -148,7 +150,7 @@ pub(super) fn follow(waker: Option<&Waker>, cx: &mut BusCx) {
     for index in 0..NAMES.len() {
         let shared = cx.shared::<Shared>();
         let Some(clock) = shared.clocks.pins[index] else { continue };
-        let net = net(index, shared);
+        let Some(net) = net(index, shared) else { continue };
         if find(index, shared, cx.nets).map(|external| external.clock) != Ok(clock) {
             let what = match index {
                 XIN => "a change of the clock on XIN while the chip runs from it",

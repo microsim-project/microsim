@@ -1,4 +1,5 @@
-//! The reset controller: RP2040 datasheet section 2.14.
+//! The reset controller: RP2040 datasheet section 2.14, and RP2350 datasheet
+//! section 7.5.
 //!
 //! RESET has a bit for each peripheral that software can reset, and holds
 //! the peripheral in reset while the bit is set. "Every peripheral reset
@@ -12,21 +13,50 @@
 //!
 //! WDSEL picks peripherals for a [watchdog](crate::watchdog) reset to reset. It
 //! decides nothing here, as the watchdog resets that have a model reset them
-//! all, and it is reset with them.
+//! all, and it is reset with them. The RP2350's has no model.
 
 use microsim_core::peripheral::BusCx;
 use microsim_core::sim::Time;
 
 use crate::bus::{Block, Modelled, Refused};
+use crate::clocks::WATCHDOG_TICK;
 use crate::{Shared, voltage_select};
 
 const RESET: u32 = 0x000;
 const WDSEL: u32 = 0x004;
 const RESET_DONE: u32 = 0x008;
 
-/// The peripherals' bits in RESET and RESET_DONE (tables 203 and 205), by
-/// the name the reset controller has for each.
-pub(crate) const BITS: [&str; 25] = [
+/// The peripherals that a chip's reset controller can reset, by the name it
+/// has for each, in the order of their bits in RESET and RESET_DONE.
+pub(crate) struct Bits(&'static [&'static str]);
+
+impl Bits {
+    /// Every peripheral's bit.
+    pub(crate) const fn all(&self) -> u32 {
+        (1 << self.0.len()) - 1
+    }
+
+    /// The bit of the peripheral called `name` in the chip's description, as a
+    /// mask, if the reset controller can reset it.
+    pub(crate) fn bit(&self, name: &str) -> Option<u32> {
+        // The address map has these under other names than the reset
+        // controller.
+        let name = match name {
+            "USBCTRL_REGS" => "USBCTRL",
+            "HSTX_CTRL" | "HSTX_FIFO" => "HSTX",
+            _ => name,
+        };
+        self.0.iter().position(|&other| other == name).map(|bit| 1 << bit)
+    }
+
+    /// Whether `bits` has the bit of `name`. It has not if there is none.
+    pub(crate) fn has(&self, bits: u32, name: &str) -> bool {
+        self.bit(name).is_some_and(|bit| bits & bit != 0)
+    }
+}
+
+/// The RP2040's: tables 203 and 205.
+pub(crate) static RP2040: Bits = Bits(&[
     "ADC",
     "BUSCTRL",
     "DMA",
@@ -52,48 +82,79 @@ pub(crate) const BITS: [&str; 25] = [
     "UART0",
     "UART1",
     "USBCTRL",
-];
+]);
 
-/// Every peripheral's bit.
-pub(crate) const ALL: u32 = (1 << BITS.len()) - 1;
+/// The RP2350's: tables 567 and 569 of its datasheet.
+pub(crate) static RP2350: Bits = Bits(&[
+    "ADC",
+    "BUSCTRL",
+    "DMA",
+    "HSTX",
+    "I2C0",
+    "I2C1",
+    "IO_BANK0",
+    "IO_QSPI",
+    "JTAG",
+    "PADS_BANK0",
+    "PADS_QSPI",
+    "PIO0",
+    "PIO1",
+    "PIO2",
+    "PLL_SYS",
+    "PLL_USB",
+    "PWM",
+    "SHA256",
+    "SPI0",
+    "SPI1",
+    "SYSCFG",
+    "SYSINFO",
+    "TBMAN",
+    "TIMER0",
+    "TIMER1",
+    "TRNG",
+    "UART0",
+    "UART1",
+    "USBCTRL",
+]);
 
-/// The bit of the peripheral called `name` in the chip's description, as a
-/// mask, if the reset controller can reset it.
-pub(crate) fn bit(name: &str) -> Option<u32> {
-    // The USB controller's registers are the one block that the address
-    // map has under another name than the reset controller.
-    let name = if name == "USBCTRL_REGS" { "USBCTRL" } else { name };
-    BITS.iter().position(|&other| other == name).map(|bit| 1 << bit)
-}
-
-/// The registers the model implements. The others are faults.
-pub(crate) const REGISTERS: &[Modelled] = &[
-    Modelled { name: "RESET", offset: RESET, reset: Some(ALL) },
-    Modelled { name: "WDSEL", offset: WDSEL, reset: Some(0) },
+/// The registers the model implements on both chips. The others are faults.
+const REGISTERS: [Modelled; 2] = [
+    // Every peripheral's bit, as Bits::all has them.
+    Modelled { name: "RESET", offset: RESET, reset: None },
     Modelled { name: "RESET_DONE", offset: RESET_DONE, reset: Some(0) },
 ];
+pub(crate) const RP2350_REGISTERS: &[Modelled] = &REGISTERS;
+/// The RP2040 has WDSEL too.
+pub(crate) const RP2040_REGISTERS: &[Modelled] =
+    &[REGISTERS[0], Modelled { name: "WDSEL", offset: WDSEL, reset: Some(0) }, REGISTERS[1]];
 
 #[derive(Default)]
 pub(crate) struct Resets {
     /// The bit of each peripheral with a model, as a mask, and an address of
     /// it.
     bases: Vec<(u32, u32)>,
-    wdsel: u32,
+    /// WDSEL, if it has a model.
+    wdsel: Option<u32>,
 }
 
 impl Resets {
-    pub(crate) fn new(bases: Vec<(u32, u32)>) -> Resets {
-        Resets { bases, wdsel: 0 }
+    pub(crate) fn rp2040(bases: Vec<(u32, u32)>) -> Resets {
+        Resets { bases, wdsel: Some(0) }
+    }
+
+    pub(crate) fn rp2350(bases: Vec<(u32, u32)>) -> Resets {
+        Resets { bases, wdsel: None }
     }
 }
 
 impl Block for Resets {
     fn read(&mut self, offset: u32, cx: &mut BusCx) -> Result<u32, Refused> {
-        let held = cx.shared::<Shared>().held;
+        let shared = cx.shared::<Shared>();
+        let (held, all) = (shared.held, shared.resets.all());
         match offset {
             RESET => Ok(held),
-            WDSEL => Ok(self.wdsel),
-            RESET_DONE => Ok(!held & ALL),
+            WDSEL => self.wdsel.ok_or(Refused::NoModel),
+            RESET_DONE => Ok(!held & all),
             _ => Err(Refused::NoModel),
         }
     }
@@ -101,15 +162,17 @@ impl Block for Resets {
     fn write(&mut self, offset: u32, value: u32, cx: &mut BusCx) -> Result<(), Refused> {
         match offset {
             RESET => {
+                let bits = cx.shared::<Shared>().resets;
                 // A PLL in reset gives no clock.
-                cx.shared::<Shared>().clocks.without_plls(value).set(cx)?;
+                let plls = ["PLL_SYS", "PLL_USB"].map(|name| bits.has(value, name));
+                cx.shared::<Shared>().clocks.without_plls(plls).set(cx)?;
                 let now = cx.clock.time_of_edge(cx.cycle);
                 let shared = cx.shared_mut::<Shared>();
-                let (held, released) = (value & !shared.held & ALL, shared.held & !value);
-                let is = |bits: u32, name| bits & bit(name).expect("RESETS has it") != 0;
+                let (held, released) = (value & !shared.held & bits.all(), shared.held & !value);
+                let is = |peripherals: u32, name| bits.has(peripherals, name);
                 // The timer counts from 0 once it is out of reset.
                 if is(released, "TIMER") {
-                    shared.timer_zero = shared.clocks.tick_count(now);
+                    shared.timer_zero = shared.clocks.tick_count(WATCHDOG_TICK, now);
                 }
                 // The pins' edges count from when IO_BANK0 leaves reset.
                 if is(released, "IO_BANK0") {
@@ -136,7 +199,7 @@ impl Block for Resets {
                 if is(held, "ADC") {
                     shared.adc_enabled = false;
                 }
-                shared.hold(value & ALL);
+                shared.hold(value & bits.all());
                 // The chip resets each once the write is over. It is let go
                 // again at once, as its Bus says what an access does while
                 // RESETS holds it.
@@ -150,7 +213,8 @@ impl Block for Resets {
                 Ok(())
             }
             WDSEL => {
-                self.wdsel = value & ALL;
+                let wdsel = self.wdsel.as_mut().ok_or(Refused::NoModel)?;
+                *wdsel = value & cx.shared::<Shared>().resets.all();
                 Ok(())
             }
             // Read-only in table 205, which does not say what a write does.
@@ -161,7 +225,7 @@ impl Block for Resets {
 
     /// The peripherals' resets are the chip's, which sets them all.
     fn reset(&mut self) {
-        self.wdsel = 0;
+        self.wdsel = self.wdsel.map(|_| 0);
     }
 }
 
@@ -260,6 +324,7 @@ mod tests {
     /// them.
     #[test]
     fn each_peripheral_has_its_bit_of_the_reset_tables() {
+        let bit = |name| RP2040.bit(name);
         assert_eq!(bit("ADC"), Some(1 << 0));
         assert_eq!(bit("IO_QSPI"), Some(1 << 6));
         assert_eq!(bit("PADS_BANK0"), Some(1 << 8));
@@ -271,7 +336,7 @@ mod tests {
         // Each name but JTAG's, which has no registers, is a peripheral of
         // the chip's description.
         let chip = rp2040::device();
-        for name in BITS {
+        for &name in RP2040.0 {
             let described =
                 chip.peripherals.iter().any(|peripheral| bit(&peripheral.name) == bit(name));
             assert_eq!(described, name != "JTAG", "{name}");

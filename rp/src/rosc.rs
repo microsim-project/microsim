@@ -1,4 +1,6 @@
-//! The ring oscillator: RP2040 datasheet section 2.17.
+//! The ring oscillator: RP2040 datasheet section 2.17, and RP2350 datasheet
+//! section 8.3. Sections and tables are the RP2040's where nothing else is
+//! said.
 //!
 //! The oscillator clocks the chip from power-up. Its frequency after
 //! reset is the parameter fROSC of the chip's description: "During boot the
@@ -11,8 +13,8 @@
 //!
 //! Two of the three things that set the frequency are modelled:
 //!
-//! - The divider, DIV, which divides by 16 after reset. So the ring itself runs
-//!   at 16 times the frequency after reset.
+//! - The divider, DIV, which divides by 16 after reset, or on the RP2350 by 8.
+//!   So the ring itself runs at 16 or 8 times the frequency after reset.
 //! - The range, FREQ_RANGE of CTRL, which shortens the ring. "The behaviour has
 //!   not been fully characterised but the MEDIUM range will be approximately
 //!   1.33 times the LOW RANGE, the HIGH range will be 2 times the LOW range"
@@ -21,6 +23,12 @@
 //! The drive strengths of FREQA and FREQB are the third, and "will not
 //! have a linear effect on frequency". The datasheet has no numbers for
 //! them, so the registers hold only the default strength.
+//!
+//! The RP2350 can randomise the strength of two stages, and does so after reset
+//! from revision A3 on. That "will increase the frequency by up to 22% of the
+//! default" (section 8.3.6), from moment to moment. DS0_RANDOM and DS1_RANDOM
+//! hold what is written, and the frequency is steady all the same: it is
+//! fROSC's, which the datasheet gives "without randomisation".
 //!
 //! Not modelled, and faults: a drive strength other than the default, a
 //! range that is lower than the one before, where "the clock output will
@@ -37,8 +45,6 @@ use crate::{Shared, psm};
 const CTRL: u32 = 0x000;
 const FREQA: u32 = 0x004;
 const FREQB: u32 = 0x008;
-const DIV: u32 = 0x010;
-const STATUS: u32 = 0x018;
 
 /// ENABLE, bits 23 to 12 of CTRL: 0xfab (4011) is ENABLE (table 266).
 const ENABLE: u32 = 0xFAB << 12;
@@ -58,38 +64,79 @@ const PASS: u32 = 0x9696 << 16;
 /// The drive strengths, three bits for each of four stages.
 const DRIVE: u32 = 0x7777;
 
-/// DIV: "set to 0xaa0 + div" (table 270).
-const DIV_PASS: u32 = 0xAA0;
-/// "this register resets to div=16".
-const DIV_RESET: u32 = 16;
-
 /// STATUS (table 272): STABLE, "Oscillator is running and stable",
 /// DIV_RUNNING, "post-divider is running", and ENABLED. The last two
 /// transition "to 1 during chip startup".
 const RUNNING: u32 = 1 << 31 | 1 << 16 | 1 << 12;
 
-/// The registers the model implements. The others are faults.
-pub(crate) const REGISTERS: &[Modelled] = &[
-    Modelled { name: "CTRL", offset: CTRL, reset: Some(ENABLE | RANGE_RESET) },
-    Modelled { name: "FREQA", offset: FREQA, reset: Some(0) },
-    Modelled { name: "FREQB", offset: FREQB, reset: Some(0) },
-    Modelled { name: "DIV", offset: DIV, reset: Some(DIV_PASS + DIV_RESET) },
-    // As after start-up, not as table 272 has it for reset.
-    Modelled { name: "STATUS", offset: STATUS, reset: None },
-];
+/// The ring oscillator of a chip.
+pub(crate) struct Variant {
+    /// The registers the model implements. The others are faults.
+    pub(crate) registers: &'static [Modelled],
+    /// The offsets of DIV and STATUS.
+    div: u32,
+    status: u32,
+    /// What DIV has to be written with, plus the divisor.
+    div_pass: u32,
+    /// The highest divisor, which 0 stands for.
+    div_most: u32,
+    div_reset: u32,
+    /// DS0_RANDOM and DS1_RANDOM of FREQA, if it has them.
+    random: u32,
+}
+
+/// Tables 265 to 272: DIV is "set to 0xaa0 + div", and "this register resets to
+/// div=16" (table 270).
+pub(crate) static RP2040: Variant = Variant {
+    registers: &[
+        Modelled { name: "CTRL", offset: CTRL, reset: Some(ENABLE | RANGE_RESET) },
+        Modelled { name: "FREQA", offset: FREQA, reset: Some(0) },
+        Modelled { name: "FREQB", offset: FREQB, reset: Some(0) },
+        Modelled { name: "DIV", offset: 0x010, reset: Some(0xAA0 + 16) },
+        // As after start-up, not as table 272 has it for reset.
+        Modelled { name: "STATUS", offset: 0x018, reset: None },
+    ],
+    div: 0x010,
+    status: 0x018,
+    div_pass: 0xAA0,
+    div_most: 32,
+    div_reset: 16,
+    random: 0,
+};
+
+/// The RP2350 datasheet's tables 637 to 645.
+///
+/// They disagree with its text on the divider: "this register resets to div=32"
+/// (table 643), but "The default divisor is 8" (section 8.3.7), as section
+/// 8.3.2 and appendix C.2.2 have it too.
+pub(crate) static RP2350: Variant = Variant {
+    registers: &[
+        Modelled { name: "CTRL", offset: CTRL, reset: Some(ENABLE | RANGE_RESET) },
+        // It differs by the chip's revision (section 8.3.3).
+        Modelled { name: "FREQA", offset: FREQA, reset: None },
+        Modelled { name: "FREQB", offset: FREQB, reset: Some(0) },
+        Modelled { name: "DIV", offset: 0x014, reset: Some(0xAA00 + 8) },
+        Modelled { name: "STATUS", offset: 0x01C, reset: None },
+    ],
+    div: 0x014,
+    status: 0x01C,
+    div_pass: 0xAA00,
+    div_most: 256,
+    div_reset: 8,
+    random: RANDOM,
+};
+
+/// DS0_RANDOM and DS1_RANDOM of FREQA (the RP2350 datasheet's table 639).
+pub(crate) const RANDOM: u32 = 1 << 7 | 1 << 3;
 
 pub(crate) struct Rosc {
+    variant: &'static Variant,
+    freqa_reset: u32,
     range: u32,
     freqa: u32,
     freqb: u32,
     /// What the divider divides by.
     div: u32,
-}
-
-impl Default for Rosc {
-    fn default() -> Self {
-        Rosc { range: RANGE_RESET, freqa: 0, freqb: 0, div: DIV_RESET }
-    }
 }
 
 /// How far up a range is, and how many times the frequency of the LOW
@@ -104,13 +151,20 @@ fn range(code: u32) -> Option<(u32, (u64, u64))> {
 }
 
 impl Rosc {
+    /// The oscillator of the chip that has `variant`, as after reset, with
+    /// `freqa` in FREQA.
+    pub(crate) fn new(variant: &'static Variant, freqa: u32) -> Rosc {
+        let div = variant.div_reset;
+        Rosc { variant, freqa_reset: freqa, range: RANGE_RESET, freqa, freqb: 0, div }
+    }
+
     /// Take a new range and divider, and give the chip's clocks the
     /// frequency they come to. The ring oscillator's frequency after
-    /// reset is that of the lowest range divided by 16.
+    /// reset is that of the lowest range over the divider's reset value.
     fn retune(&mut self, code: u32, div: u32, cx: &mut BusCx) -> Result<(), Refused> {
         let (_, (times, over)) = range(code).expect("the range has a model");
         let tree = cx.shared::<Shared>().clocks;
-        let ring_hz = tree.reset_rosc_hz * u64::from(DIV_RESET);
+        let ring_hz = tree.start.rosc_hz * u64::from(self.variant.div_reset);
         tree.with_rosc(ring_hz * times / (over * u64::from(div))).set(cx)?;
         (self.range, self.div) = (code, div);
         Ok(())
@@ -123,14 +177,17 @@ impl Block for Rosc {
             CTRL => Ok(ENABLE | self.range),
             FREQA => Ok(self.freqa),
             FREQB => Ok(self.freqb),
-            DIV => Ok(DIV_PASS + self.div % 32),
-            STATUS => Ok(RUNNING),
+            _ if offset == self.variant.div => {
+                Ok(self.variant.div_pass + self.div % self.variant.div_most)
+            }
+            _ if offset == self.variant.status => Ok(RUNNING),
             _ => Err(Refused::NoModel),
         }
     }
 
     fn write(&mut self, offset: u32, value: u32, cx: &mut BusCx) -> Result<(), Refused> {
         let unmodelled = |what| Err(Refused::Unmodelled(what));
+        let random = if offset == FREQA { self.variant.random } else { 0 };
         match offset {
             CTRL if value & (0xFFF << 12) != ENABLE => {
                 unmodelled("a value of ENABLE other than the one that enables the oscillator")
@@ -148,7 +205,7 @@ impl Block for Rosc {
                 }
                 self.retune(code, self.div, cx)
             }
-            FREQA | FREQB if value & !DRIVE != PASS => {
+            FREQA | FREQB if value & !(DRIVE | random) != PASS => {
                 unmodelled("a write of the drive strengths without the password")
             }
             FREQA | FREQB if value & DRIVE != 0 => {
@@ -163,15 +220,19 @@ impl Block for Rosc {
                 Ok(())
             }
             // "div = 0 divides by 32", "div = 1-31 divides by div", and
-            // "any other value sets div=31" (table 270).
-            DIV => match value.wrapping_sub(DIV_PASS) {
-                0 => self.retune(self.range, 32, cx),
-                div @ 1..=31 => self.retune(self.range, div, cx),
-                _ => unmodelled("an invalid DIV"),
-            },
+            // "any other value sets div=31" (table 270). On the RP2350 they are
+            // 256, 1 to 255 and 256 (table 643).
+            _ if offset == self.variant.div => {
+                let most = self.variant.div_most;
+                match value.wrapping_sub(self.variant.div_pass) {
+                    0 => self.retune(self.range, most, cx),
+                    div if div < most => self.retune(self.range, div, cx),
+                    _ => unmodelled("an invalid DIV"),
+                }
+            }
             // The one bit a write could change is BADWRITE, which is
             // never set.
-            STATUS => Ok(()),
+            _ if offset == self.variant.status => Ok(()),
             _ => Err(Refused::NoModel),
         }
     }
@@ -183,7 +244,7 @@ impl Block for Rosc {
     fn chip_reset(&mut self, cause: Reset, cx: &mut BusCx) {
         let resets = cx.shared::<Shared>().watchdog_resets;
         if cause != Reset::Watchdog || resets & psm::ROSC != 0 {
-            *self = Rosc::default();
+            *self = Rosc::new(self.variant, self.freqa_reset);
         }
     }
 }

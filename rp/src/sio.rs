@@ -161,9 +161,10 @@ fn outputs(cx: &BusCx, hi: bool) -> (u32, u32) {
 }
 
 /// The levels of a bank's pins, one bit each, read by the register `by`.
-fn inputs(pads: &[Pad], by: &'static str, cx: &mut BusCx) -> Result<u32, Refused> {
+fn inputs(pads: fn(&Shared) -> &[Pad], by: &'static str, cx: &mut BusCx) -> Result<u32, Refused> {
     let mut value = 0;
-    for (bit, pad) in pads.iter().enumerate() {
+    for bit in 0..pads(cx.shared()).len() {
+        let pad = pads(cx.shared())[bit];
         value |= u32::from(pad.input(by, cx)?) << bit;
     }
     Ok(value)
@@ -232,16 +233,10 @@ impl Block for Sio {
             // from processor core 1" (table 18).
             CPUID => Ok(cx.core() as u32),
             // "Input value for GPIO0...29" (table 19).
-            GPIO_IN => {
-                let pads = cx.shared::<Shared>().bank0;
-                inputs(&pads, "the SIO's GPIO_IN", cx)
-            }
+            GPIO_IN => inputs(|shared| &shared.bank0, "the SIO's GPIO_IN", cx),
             // "Input value on QSPI IO in order 0..5: SCLK, SSn, SD0, SD1,
             // SD2, SD3" (table 20).
-            GPIO_HI_IN => {
-                let pads = cx.shared::<Shared>().qspi;
-                inputs(&pads, "the SIO's GPIO_HI_IN", cx)
-            }
+            GPIO_HI_IN => inputs(|shared| &shared.qspi, "the SIO's GPIO_HI_IN", cx),
             // "Reading back gives the last value written, NOT the input
             // value from the pins" (tables 21 and 29), and likewise
             // tables 25 and 33.

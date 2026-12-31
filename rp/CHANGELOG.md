@@ -53,9 +53,13 @@ What changes for users of `microsim-rp`.
 - RP2040: a corrupted ACK hangs the USB controller until RESETS resets it, and
   is a finding of the kind `Erratum` (RP2040-E15). It was a fault.
 - Adds the RP2350 with the first of its Hazard3 cores, in `rp2350`: the boot ROM,
-  whose image whoever builds the chip supplies, the SRAM, and the boot RAM with
-  its write-once bits and locks. No other peripheral has a model yet, and
-  touching one is a fault that names the register.
+  whose image whoever builds the chip supplies, the SRAM, the boot RAM with its
+  write-once bits and locks, the resets, the power-on state machine, the clock
+  generators, the crystal, ring and low-power oscillators, the PLLs and the tick
+  generators. Firmware brings the chip to 150 MHz from a crystal at XIN and
+  XOUT. `rp2350::Config::revision` chooses between A2, A3 and A4. No other
+  peripheral has a model yet, and touching one is a fault that names the
+  register.
 - RP2040: a peripheral that RESETS puts into reset stops at once. Before, its
   interrupt could stay requested, the UART sent the rest of its character, and
   after a short reset the first transfer of a UART, an SPI or an I2C could come

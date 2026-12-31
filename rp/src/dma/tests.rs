@@ -839,7 +839,8 @@ fn a_reset_stops_the_channels() {
     start(&mut chip, 0, FROM, TO, 100, COPY);
     write(&mut chip, INTE0, 1);
     at(&mut chip, START + 2);
-    chip.write(0x4000_C000 + 0x2000, Size::Word, crate::resets::bit("DMA").unwrap()).unwrap();
+    chip.write(0x4000_C000 + 0x2000, Size::Word, crate::resets::RP2040.bit("DMA").unwrap())
+        .unwrap();
     release(&mut chip, "DMA");
     assert_eq!(ch_read(&mut chip, 0, AL1_CTRL), 0);
     assert_eq!(ch_read(&mut chip, 0, TRANS_COUNT), 0);

@@ -1,4 +1,4 @@
-//! What every peripheral of an RP2040 has in common on the bus.
+//! What every peripheral of an RP2040 or an RP2350 has in common on the bus.
 
 use std::task::Waker;
 
@@ -12,6 +12,9 @@ use microsim_core::{ComponentId, PeripheralFault};
 use microsim_desc::Peripheral as Described;
 
 use crate::{BLOCK, Shared};
+
+/// The fault of an access to the RP2350's second copy of a peripheral.
+pub(crate) const UNREPLICATED: &str = "an access without replicated data, at 0x4000 and up";
 
 /// The names of a peripheral's registers, for the faults it raises. The
 /// chip names the peripheral.
@@ -209,8 +212,9 @@ pub(crate) trait Block: Send + 'static {
     }
 }
 
-/// A peripheral on the RP2040's bus: a [`Block`] with the rules that all
-/// of the chip's registers follow.
+/// A peripheral on the bus: a [`Block`] with the rules that all of the chip's
+/// registers follow. Sections are the RP2040's. Those of the RP2350 are
+/// sections 2.1.3 and 2.1.5.
 ///
 /// Registers "ignore the width of bus read/write accesses" (section
 /// 2.1.4). A narrow read picks its bytes out of the register. A narrow
@@ -224,6 +228,9 @@ pub(crate) trait Block: Send + 'static {
 /// say what a read there gives, so that is a fault. The change is made
 /// from what a read of the register gives. A bit that a write of 1 clears
 /// only has a model for the bitmask clear: see [`Block::clears`].
+///
+/// The RP2350 has all four once more from 0x4000 on, where narrow data is not
+/// replicated. That has no model.
 // TODO: UART, SPI, I2C and SSI have the aliases from "a bus interposer,
 // which translates upstream atomic writes into downstream read-modify-write
 // sequences" and "extends the access time by two system clock cycles".
@@ -296,6 +303,9 @@ impl<B: Block> Bus<B> {
             return Err(PeripheralFault::Unmodelled { what });
         }
         let offset = (address - self.names.base) & !3;
+        if offset >= 4 * BLOCK {
+            return Err(PeripheralFault::Unmodelled { what: UNREPLICATED });
+        }
         if offset >= BLOCK {
             return Err(PeripheralFault::Unmodelled {
                 what: "a read at an alias for atomic access",
@@ -324,6 +334,9 @@ impl<B: Block> Bus<B> {
             Size::Word => value,
         };
         let offset = (address - self.names.base) & !3;
+        if offset >= 4 * BLOCK {
+            return Err(PeripheralFault::Unmodelled { what: UNREPLICATED });
+        }
         let (alias, offset) = (offset / BLOCK, offset % BLOCK);
         let in_reset = self.in_reset(cx);
         let held = |bus: &mut Self, cx: &mut BusCx| {
@@ -438,9 +451,10 @@ mod tests {
     use microsim_desc::PadDrivers;
 
     use super::*;
-    use crate::clocks::outputs;
+    use crate::clocks::{Start, Tree, outputs, variant};
     use crate::pad::Characteristics;
-    use crate::resets::Resets;
+    use crate::resets::{self, Resets};
+    use crate::{Common, Outputs};
 
     const BASE: u32 = 0x4000_0000;
     const RESETS: u32 = 0x4000_C000;
@@ -522,7 +536,7 @@ mod tests {
             let i2c = [0, 1].map(|index| crate::i2c::Outputs::new(sim, index));
             let uart = [0, 1].map(|index| crate::uart::Outputs::new(sim, index));
             let clocks = outputs::wires(sim);
-            let outputs = crate::Outputs { xip: nets, uart, pio, pwm, spi, i2c, clocks };
+            let outputs = Outputs { xip: nets, uart, pio, pwm, spi, i2c, clocks };
             let [input, output, ground] = [nets[0]; 3];
             let crystal = Pins { input, output, ground };
             let pins = Characteristics {
@@ -532,8 +546,13 @@ mod tests {
                 pad_drivers: PadDrivers::default(),
             };
             let debug = [crate::pad::input_add(sim, nets[0], &[]); 2];
-            let mut shared =
-                Shared::new(sim, (nets, gpios), &pins, outputs, 6_500_000, crystal, debug);
+            let start = Start { rosc_hz: 6_500_000, lposc_hz: None, sys_ctrl: 0 };
+            let common = Common {
+                resets: &resets::RP2040,
+                clocks: Tree::new(&variant::RP2040, start),
+                crystal: (crystal, crate::pad::input_add(sim, input, &pins.xin_thresholds)),
+            };
+            let mut shared = Shared::rp2040(sim, (nets, gpios), &pins, outputs, common, debug);
             shared.held = u32::from(self.held);
             builder.shared(shared);
             Ok(builder)

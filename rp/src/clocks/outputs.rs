@@ -36,7 +36,7 @@ use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Square}
 use microsim_core::sim::{self, Time};
 use microsim_core::units::Frequency;
 
-use super::{ENABLE, FRAC, OUTPUTS, PS, Tree, divisor};
+use super::{ENABLE, OUTPUTS, PS, Tree};
 use crate::Shared;
 
 /// DC50: "Enables duty cycle correction for odd divisors" (table 209).
@@ -123,10 +123,10 @@ impl Tree {
         }
         let source = self.aux(OUTPUTS + index)?;
         let rate = self.rate(source, now)?;
-        if div & FRAC != 0 {
+        if div & self.variant.frac() != 0 {
             return Err("a fractional divisor of a clock output on a pin");
         }
-        let by = divisor(div >> 8);
+        let by = self.divisor(OUTPUTS + index);
         let output = rate.divided_by(by, ctrl & DC50 != 0);
         if !output.even {
             return Err("a clock output on a pin that is not high for half of its period, as an \
@@ -146,7 +146,7 @@ impl Tree {
     /// Whether the clock outputs that pins have as their function are ones that
     /// a pin can carry at `now`, or why one is not.
     pub(super) fn pins_check(&self, shared: &Shared, now: Time) -> Result<(), &'static str> {
-        for index in GPIOS.iter().filter_map(|&pin| shared.bank0[pin].clock_output()) {
+        for index in GPIOS.iter().filter_map(|&pin| shared.bank0.get(pin)?.clock_output()) {
             self.output(index, now, 0)?;
         }
         Ok(())

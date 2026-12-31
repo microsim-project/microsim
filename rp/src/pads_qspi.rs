@@ -58,7 +58,8 @@ pub(crate) struct PadsQspi;
 /// anew, whatever it was driven with before.
 pub(crate) async fn follow(cx: Cx<Bus<PadsQspi>>, xip: [NetId; 6]) {
     cx.access(|_, bus| {
-        for pad in bus.shared::<Shared>().qspi {
+        for pin in 0..xip.len() {
+            let pad = bus.shared::<Shared>().qspi[pin];
             for (driver, drive) in pad.drives(bus.nets) {
                 bus.drive(driver, drive);
             }
@@ -67,7 +68,8 @@ pub(crate) async fn follow(cx: Cx<Bus<PadsQspi>>, xip: [NetId; 6]) {
     loop {
         first(xip.map(|net| cx.changed(net))).await;
         cx.access(|_, bus| {
-            for pad in bus.shared::<Shared>().qspi {
+            for pin in 0..xip.len() {
+                let pad = bus.shared::<Shared>().qspi[pin];
                 pad.settle(bus);
             }
         });

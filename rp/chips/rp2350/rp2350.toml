@@ -40,6 +40,13 @@ interrupts = 52
 reset_hz = 11_000_000
 checked = true
 
+# Appendix C: the numbers are the version bytes of the boot ROM at 0x13, as
+# CHIP_ID is the same on A3 and A4.
+[revisions]
+A2 = 2
+A3 = 3
+A4 = 4
+
 # Section 4.1: "A 32 kB read-only memory (ROM) appears at address 0x00000000".
 # Section 4.2: "a total of 520 kB" of SRAM "starting at 0x20000000". Section
 # 4.3: the boot RAM is "a 1 kB (256 x 32-bit) SRAM", at BOOTRAM_BASE. Section
@@ -90,16 +97,19 @@ kind = "clocks"
 base = 0x4001_0000
 size = 0x1000
 interrupts = { IRQ = 30 }
+checked = true
 
 [peripheral.PSM]
 kind = "psm"
 base = 0x4001_8000
 size = 0x1000
+checked = true
 
 [peripheral.RESETS]
 kind = "resets"
 base = 0x4002_0000
 size = 0x1000
+checked = true
 
 [peripheral.IO_BANK0]
 kind = "io_bank0"
@@ -127,18 +137,21 @@ size = 0x1000
 kind = "xosc"
 base = 0x4004_8000
 size = 0x1000
+checked = true
 
 [peripheral.PLL_SYS]
 kind = "pll"
 base = 0x4005_0000
 size = 0x1000
 interrupts = { IRQ = 42 }
+checked = true
 
 [peripheral.PLL_USB]
 kind = "pll"
 base = 0x4005_8000
 size = 0x1000
 interrupts = { IRQ = 43 }
+checked = true
 
 [peripheral.ACCESSCTRL]
 kind = "accessctrl"
@@ -241,6 +254,7 @@ checked = true
 kind = "rosc"
 base = 0x400E_8000
 size = 0x1000
+checked = true
 
 # Table 13 has ROSC_BASE twice in place of this one, and section 12.12
 # gives it.
@@ -265,6 +279,7 @@ interrupts = { IRQ_POW = 44, IRQ_TIMER = 45 }
 kind = "ticks"
 base = 0x4010_8000
 size = 0x1000
+checked = true
 
 [peripheral.OTP]
 kind = "otp"
@@ -547,6 +562,16 @@ minimum = "4.6 MHz"
 typical = "11 MHz"
 maximum = "19.6 MHz"
 conditions = "without randomisation"
+checked = true
+
+# Table 648: the low-power oscillator's initial output frequency, F0.initial, as
+# nothing trims it. It gives 26.2144 kHz and 39.3216 kHz, which are rounded to
+# whole hertz within these.
+[parameter.fLPOSC]
+type = "frequency"
+minimum = "26.215 kHz"
+typical = "32.768 kHz"
+maximum = "39.321 kHz"
 checked = true
 
 # Table 1683: the pulls of the digital pins. It gives no typical value.

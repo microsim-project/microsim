@@ -13,11 +13,19 @@
 //! # What is modelled
 //!
 //! Core 0 as a Hazard3, the boot ROM, the SRAM, and BOOTRAM with its RAM,
-//! write-once bits and locks. No other peripheral has a model yet: touching one
-//! stops the run with a fault that names the register. So does the use of the
-//! external memory, of the USB controller's RAM, of the OTP and of the debug
-//! components. The Cortex-M33s are not there, and neither is core 1. A pad
-//! cannot be wired.
+//! write-once bits and locks. The Cortex-M33s are not there, and neither is
+//! core 1.
+//!
+//! What gets the chip to its full speed: RESETS, the power-on state machine,
+//! the clock generators, the crystal and ring oscillators, both PLLs and the
+//! tick generators. Each has its limits in the documentation of its model. The
+//! crystal goes between the pads XIN and XOUT, the only two that can be wired.
+//! The low-power oscillator can clock `clk_ref`, at the frequency that the
+//! parameter `fLPOSC` gives.
+//!
+//! No other peripheral has a model yet: touching one stops the run with a fault
+//! that names the register. So does the use of the external memory, of the USB
+//! controller's RAM, of the OTP and of the debug components.
 //!
 //! The core voltage regulator holds its output, VREG_LX, at 1.1 V, which is its
 //! average: the switching is not modelled. DVDD is on it unless the board
@@ -31,33 +39,46 @@
 //! ACCESSCTRL, which filters accesses, is as after reset: a program in U-mode
 //! reaches the memories. Its access to a peripheral stops the run.
 //!
+//! The chip is of the silicon revision that its boot ROM is of. See
+//! [`Config::revision`].
+//!
 //! The SRAM reads as zero after power-on, where the chip's holds anything.
 //!
 //! # Timing
 //!
 //! The core runs at the frequency of the ring oscillator after reset, the
-//! parameter `fROSC`. An access of BOOTRAM takes one cycle, where the chip has
-//! three for a read and four for a write (section 4.3).
+//! parameter `fROSC`, until the firmware chooses another clock. An access of
+//! BOOTRAM takes one cycle, where the chip has three for a read and four for a
+//! write (section 4.3).
 
 use std::ops::RangeInclusive;
 use std::sync::OnceLock;
 
-use microsim_core::chip::{BuildError, NoSuchPad, SupplyPin, Wiring};
+use microsim_core::chip::{BuildError, NoSuchPad, SupplyPin, Wiring, oscillator};
 pub use microsim_core::param::Param;
 use microsim_core::param::{Parameter, Params};
 use microsim_core::part::SetupError;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
 pub use microsim_core::sim::Stop;
 use microsim_core::{PeripheralFault, sim};
-use microsim_desc::{Chip, Core, Error, Hazard3Core, Part, param_set};
+use microsim_desc::{
+    Chip, Core, Error, Hazard3Core, Part, Peripheral as Described, Revision, param_set,
+};
 use microsim_riscv::hazard3;
 use microsim_riscv::hazard3::mcu::{Builder, Config as CoreConfig, Describe};
 pub use microsim_riscv::hazard3::mcu::{Mcu, Standalone};
 
-use crate::BLOCK;
 use crate::bootram::{self, BootRam};
-use crate::bus::{Names, Unmodelled, check};
+use crate::bus::{Block, Bus, Modelled, Names, Unmodelled, check};
+use crate::clocks::{self, Clocks};
+use crate::pll::{self, Pll};
+use crate::psm::{self, Psm};
 use crate::regulator::{output_add, supply_net};
+use crate::resets::{self, Resets};
+use crate::rosc::{self, Rosc};
+use crate::ticks::{self, Ticks};
+use crate::xosc::{self, Xosc};
+use crate::{BLOCK, Common, Shared, pad};
 
 /// The family file.
 const FAMILY: &str = include_str!("../chips/rp2350/family.toml");
@@ -136,6 +157,14 @@ const AREAS: [(&str, RangeInclusive<u32>, &str); 4] = [
     ("SIO_NONSEC", 0xD002_0000..=0xD002_0FFF, "the Non-secure SIO"),
 ];
 
+/// The pads of the crystal oscillator, which are the ones that can be wired.
+const CRYSTAL: [&str; 2] = ["XIN", "XOUT"];
+
+/// CLK_SYS_CTRL after reset from revision A3 on: `clk_sys` runs from its
+/// auxiliary source, the ring oscillator (table 591). On A2 it is 0, and
+/// `clk_sys` runs from `clk_ref` (section 8.1.1).
+const SYS_CTRL_FROM_A3: u32 = 0x41;
+
 /// The RP2350, as its description files give it, with the parts RP2350A and
 /// RP2350B.
 ///
@@ -159,6 +188,7 @@ pub struct Config {
     /// The part, which decides the package.
     part: Option<String>,
     rom: Vec<u8>,
+    revision: Option<&'static Revision>,
     params: Params,
 }
 
@@ -166,7 +196,7 @@ impl Config {
     /// The chip `device` with `rom` as its boot ROM, and its parameters as the
     /// simulation chooses them. Building it fails until it is given its part.
     pub fn new(device: &'static Chip, rom: &[u8]) -> Config {
-        Config { device, part: None, rom: rom.to_vec(), params: Params::default() }
+        Config { device, part: None, rom: rom.to_vec(), revision: None, params: Params::default() }
     }
 
     /// The part, `RP2350A` or `RP2350B`. Building the chip fails if the
@@ -174,6 +204,17 @@ impl Config {
     pub fn part(mut self, part: &str) -> Config {
         self.part = Some(part.to_owned());
         self
+    }
+
+    /// Build the chip as its silicon revision `name`: `"A2"`, `"A3"` or `"A4"`.
+    /// What the clocks are after reset is then that revision's.
+    ///
+    /// Without it, the chip is of the revision that its boot ROM is of, as each
+    /// has another version of Raspberry Pi's. With a ROM of your own it is an
+    /// A4. Building the chip with another revision's boot ROM fails.
+    pub fn revision(mut self, name: &str) -> Result<Config, SetupError> {
+        self.revision = Some(crate::revision(self.device, name)?);
+        Ok(self)
     }
 
     /// Set the parameter `symbol` of the chip's description, such as `"fROSC"`,
@@ -235,21 +276,33 @@ impl Config {
         Ok(config)
     }
 
-    /// The chip. No pad of it can be wired.
-    fn layout(self, sim: &mut sim::Builder, wiring: &Wiring) -> Result<Builder, BuildError> {
+    /// The chip, with the pads that `wiring` names, those of [`CRYSTAL`], on
+    /// the board's nets. Fails if it has no such pad.
+    fn layout(self, sim: &mut sim::Builder, wiring: Wiring) -> Result<Builder, BuildError> {
         let chip = self.device;
         let refused = |why| BuildError::Config { chip: chip.name.clone(), why };
         let part = self.part_find().map_err(refused)?;
-        if let Some(pad) = wiring.pads.keys().next().cloned() {
-            let pads = Vec::new();
+        let mut pads = wiring.pads;
+        let crystal = CRYSTAL.map(|name| pads.remove(name).unwrap_or_else(|| sim.net_add(name)));
+        if let Some(pad) = pads.into_keys().next() {
+            let pads = CRYSTAL.map(Into::into).to_vec();
             return Err(BuildError::NoSuchPad(NoSuchPad { chip: part.name.clone(), pad, pads }));
         }
+        let Some(rails) = wiring.rails else { return Err(refused("it is on no rails".into())) };
         let Some(Core::Hazard3(core)) = &chip.alternative_core else {
             return Err(refused("its description does not have a Hazard3".into()));
         };
         let config = self.core_config(core).map_err(refused)?;
-        let rosc_hz = crate::rosc_hz(chip, &self.params, sim).map_err(refused)?;
+        // Table 464: "'M', 'u', 0x02" at 0x10, and the version at 0x13.
+        let revision = crate::revision_built(chip, self.revision, &self.rom, 2).map_err(refused)?;
+        let from_a3 = revision.name != "A2";
+        let hz = |symbol| crate::oscillator_hz(chip, &self.params, symbol, sim).map_err(refused);
+        let (rosc_hz, lposc_hz) = (hz("fROSC")?, hz("fLPOSC")?);
+        let xin_thresholds = crate::xin_thresholds(chip).map_err(refused)?;
         let mut builder = Builder::new(&part.name, config, rosc_hz);
+        for (name, net) in CRYSTAL.into_iter().zip(crystal) {
+            builder.pad(name, net);
+        }
 
         // Section 6.3: the regulator "will power up as soon as its supplies are
         // available", with 1.1 V.
@@ -284,18 +337,13 @@ impl Config {
             if peripheral.kind == "eppb" {
                 continue;
             }
-            let name = &peripheral.name;
-            let base = peripheral.base.ok_or_else(|| refused(format!("its {name} has no base")))?;
+            let base = peripheral
+                .base
+                .ok_or_else(|| refused(format!("its {} has no base", peripheral.name)))?;
             // Section 2.1.3: the SIO does not support atomic access.
             let last = base + (if peripheral.kind == "sio" { BLOCK } else { APB_SLOT } - 1);
-            let names = Names::new(peripheral, base);
-            if peripheral.kind == "bootram" {
-                check(&chip.name, peripheral, base, bootram::REGISTERS)?;
-                let ram = memory(chip, "boot_ram").map_err(refused)?;
-                builder.peripheral(name, base, last, BootRam::new(names, size(&ram)));
-            } else {
-                builder.peripheral(name, base, last, Unmodelled(names));
-            }
+            let model = Model { chip, peripheral, range: (base, last), from_a3 };
+            model.add(sim, &mut builder)?;
             claimed.push(base..=last);
         }
         let what = "an address that the datasheet does not describe";
@@ -303,6 +351,16 @@ impl Config {
         for gap in UNSIZED.iter().flat_map(|window| gaps(window, &claimed)) {
             builder.claim(undescribed, *gap.start(), *gap.end());
         }
+        let sys_ctrl = if from_a3 { SYS_CTRL_FROM_A3 } else { 0 };
+        let start = clocks::Start { rosc_hz, lposc_hz: Some(lposc_hz), sys_ctrl };
+        let [input, output] = crystal;
+        let pins = oscillator::Pins { input, output, ground: rails.gnd };
+        let common = Common {
+            resets: &resets::RP2350,
+            clocks: clocks::Tree::new(&clocks::variant::RP2350, start),
+            crystal: (pins, pad::input_add(sim, input, &xin_thresholds)),
+        };
+        shared_add(common, &mut builder);
         builder.starts_as_built();
         Ok(builder)
     }
@@ -319,8 +377,98 @@ impl Describe for Config {
         sim: &mut sim::Builder,
         wiring: Wiring,
     ) -> Result<Builder, BuildError> {
-        self.layout(sim, &wiring)
+        self.layout(sim, wiring)
     }
+}
+
+/// The registers that the model of a kind of peripheral implements, if it has
+/// one.
+fn registers(kind: &str) -> Option<&'static [Modelled]> {
+    Some(match kind {
+        "bootram" => bootram::REGISTERS,
+        "clocks" => clocks::variant::RP2350.registers,
+        "pll" => pll::REGISTERS,
+        "psm" => psm::RP2350.registers,
+        "resets" => resets::RP2350_REGISTERS,
+        "rosc" => rosc::RP2350.registers,
+        "ticks" => ticks::REGISTERS,
+        "xosc" => xosc::REGISTERS,
+        _ => return None,
+    })
+}
+
+/// The peripherals of `chip` with a model that RESETS can reset: the bit of
+/// each, as a mask, and its address.
+fn resettable(chip: &Chip) -> Vec<(u32, u32)> {
+    let modelled = chip.peripherals.iter().filter(|other| registers(&other.kind).is_some());
+    modelled.filter_map(|other| resets::RP2350.bit(&other.name).zip(other.base)).collect()
+}
+
+/// What the model of a peripheral of the description is made with.
+struct Model<'a> {
+    chip: &'a Chip,
+    peripheral: &'a Described,
+    /// The first and the last of its addresses.
+    range: (u32, u32),
+    /// The chip is of revision A3 or a later one.
+    from_a3: bool,
+}
+
+impl Model<'_> {
+    /// Add the peripheral's model to the chip, or the faults of one without.
+    fn add(&self, sim: &mut sim::Builder, builder: &mut Builder) -> Result<(), BuildError> {
+        let Model { chip, peripheral, range: (base, last), from_a3 } = *self;
+        let name = &peripheral.name;
+        let names = Names::new(peripheral, base);
+        if let Some(registers) = registers(&peripheral.kind) {
+            check(&chip.name, peripheral, base, registers)?;
+        }
+        match &peripheral.kind[..] {
+            "bootram" => {
+                let ram = memory(chip, "boot_ram")
+                    .map_err(|why| BuildError::Config { chip: chip.name.clone(), why })?;
+                builder.peripheral(name, base, last, BootRam::new(names, size(&ram)));
+            }
+            "clocks" => {
+                let wires = clocks::outputs::wires(sim);
+                self.on_bus(names, Clocks::new(&clocks::variant::RP2350, wires), builder);
+            }
+            "pll" => self.on_bus(names, Pll::new(usize::from(name != "PLL_SYS")), builder),
+            "psm" => self.on_bus(names, Psm::new(&psm::RP2350), builder),
+            "resets" => self.on_bus(names, Resets::rp2350(resettable(chip)), builder),
+            "rosc" => {
+                let freqa = if from_a3 { rosc::RANDOM } else { 0 };
+                self.on_bus(names, Rosc::new(&rosc::RP2350, freqa), builder);
+            }
+            "ticks" => self.on_bus(names, Ticks, builder),
+            "xosc" => self.on_bus(names, Xosc::new(&xosc::RP2350), builder),
+            _ => {
+                builder.peripheral(name, base, last, Unmodelled(names));
+            }
+        }
+        Ok(())
+    }
+
+    /// Add the peripheral with the registers `block`, called `names`.
+    fn on_bus<B: Block>(&self, names: Names, block: B, builder: &mut Builder) {
+        let (name, (base, last)) = (&self.peripheral.name, self.range);
+        let bus = Bus { block, names, reset: resets::RP2350.bit(name) };
+        builder.peripheral(name, base, last, bus);
+    }
+}
+
+/// Have the peripherals of `builder` share `common`.
+fn shared_add(common: Common, builder: &mut Builder) {
+    // The GPIOs and the QSPI's pads have no model yet.
+    let shared = Shared::new(common, Box::default(), Box::default());
+    let rosc_hz = common.clocks.start.rosc_hz;
+    builder.shared_with(move |chip| {
+        // These are off until the clock generators run them. No peripheral
+        // with a model is in them yet.
+        let clk_peri = chip.oscillator_add(rosc_hz, false);
+        let [clk_usb, clk_adc] = [(); 2].map(|()| chip.oscillator_add(clocks::USB_HZ, false));
+        Shared { clk_peri, clk_usb, clk_adc, ..shared }
+    });
 }
 
 /// The addresses of the memory `name` of `chip`.
