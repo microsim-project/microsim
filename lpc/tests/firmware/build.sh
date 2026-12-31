@@ -47,7 +47,8 @@ cc="arm-none-eabi-gcc -mcpu=cortex-m33 -mthumb -mfloat-abi=hard -mfpu=fpv5-sp-d1
     -isystem $drivers/flexcomm/i2c -isystem $drivers/flexcomm/spi
     -isystem $drivers/flexcomm/usart -isystem $drivers/gint -isystem $drivers/inputmux
     -isystem $drivers/lpc_gpio -isystem $drivers/lpc_iocon -isystem $drivers/mrt
-    -isystem $drivers/pint"
+    -isystem $drivers/lpc_rtc -isystem $drivers/ostimer -isystem $drivers/pint
+    -isystem $drivers/utick -isystem $drivers/wwdt"
 
 # The SDK is not free of warnings.
 rm -f "$build"/objects/*.o
@@ -61,11 +62,13 @@ for source in "$chip"/gcc/startup_LPC55S69_cm33_core0.S \
     "$drivers"/flexcomm/usart/fsl_usart.c \
     "$drivers"/gint/fsl_gint.c "$drivers"/inputmux/fsl_inputmux.c \
     "$drivers"/lpc_gpio/fsl_gpio.c "$drivers"/mrt/fsl_mrt.c \
-    "$drivers"/pint/fsl_pint.c; do
+    "$drivers"/lpc_rtc/fsl_rtc.c "$drivers"/ostimer/fsl_ostimer.c \
+    "$drivers"/pint/fsl_pint.c "$drivers"/utick/fsl_utick.c \
+    "$drivers"/wwdt/fsl_wwdt.c; do
     $cc -w -c -o "$build/objects/$(basename "${source%.*}").o" "$source"
 done
 
-for program in blink eeprom flash hello timers; do
+for program in blink eeprom flash hello timers watch; do
     $cc -Wall -Wextra -nostartfiles -nostdlib -s \
         -T "$chip/gcc/LPC55S69_cm33_core0_flash.ld" \
         -Wl,--gc-sections,--nmagic,--no-warn-rwx-segments \

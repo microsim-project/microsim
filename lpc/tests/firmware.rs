@@ -185,3 +185,38 @@ fn firmware_with_the_sdk_measures_a_pulse_with_a_timer() {
     }
     assert_eq!(b.findings(), []);
 }
+
+/// The times of the edges on `pad`, and that between two of them in the middle
+/// of the run, in nanoseconds.
+fn edges(b: &Bench, pad: &str) -> (usize, u64) {
+    let changes = b.0.sim.nets().changes_in(b.0.pad(pad).unwrap(), Time::ZERO..);
+    let times: Vec<_> = changes.map(|change| change.time.as_ps() / 1000).collect();
+    let middle = times.len() / 2;
+    (times.len(), times[middle + 1] - times[middle])
+}
+
+/// `firmware/watch.c`: the drivers of UTICK, the OS event timer and the RTC
+/// call the program back in time, and that of the watchdog keeps it from
+/// resetting the chip until the alarm of the RTC.
+#[test]
+fn firmware_with_the_sdk_runs_the_low_power_timers() {
+    let mut b = Bench::running(include_bytes!("firmware/watch.elf"));
+    b.wait(Time::from_ms(1990)).unwrap();
+    for (pad, count, period) in [
+        ("PIO1_6", 3970..=3980, 500_000),
+        ("PIO1_4", 197..=199, 328 * 1_000_000 / 32_768 * 1000),
+        ("PIO1_7", 81..=82, 25 * 1_000_000 / 1024 * 1000),
+    ] {
+        let (edges, length) = edges(&b, pad);
+        assert!(count.contains(&edges), "{edges} on {pad}");
+        assert!(length.abs_diff(period) < 60_000, "{length} ns on {pad}");
+    }
+    assert_eq!(b.level("PIO1_5"), Level::Low);
+    b.wait(Time::from_ms(50)).unwrap();
+    assert_eq!(b.level("PIO1_5"), Level::High);
+    // The program does not start the timers again.
+    let (toggles, _) = edges(&b, "PIO1_6");
+    b.wait(Time::from_ms(100)).unwrap();
+    assert_eq!(edges(&b, "PIO1_6").0, toggles);
+    assert_eq!(b.findings(), []);
+}
