@@ -33,8 +33,8 @@ use crate::sleep::Mode;
 use crate::system::{self, BodWakeUp, Control, System};
 use crate::{
     adc, clkcr, clkcsr, comparator, cpu, exint, fast_timer, gtccr, lin, power, remap, spi, spm,
-    timer8, timer8_16, timer10, timer16, tocpm, twi, twi_slave, ulp_erratum, usart, usb, usi, wdt,
-    xmem,
+    timer8, timer8_16, timer10, timer16, tocpm, twi, twi_slave, ulp_erratum, usart, usb, usi, vlm,
+    wdt, xmem,
 };
 
 /// An instruction set that a CPU core runs, and what of the data space is that
@@ -517,6 +517,10 @@ pub(crate) enum Model {
         kind: wdt::Kind,
         vector: u32,
     },
+    /// The VCC level monitor.
+    Vlm {
+        vector: u32,
+    },
     System {
         layout: Layout,
         /// Whether the chip has a clock switch, whose registers the layout
@@ -750,7 +754,7 @@ type Plan = fn(&mut Planner, &desc::Peripheral) -> Result<(), Error>;
 
 /// The models, by the kind they model. The ports come first: other models
 /// take pins over.
-const MODELS: [(&str, Plan); 43] = [
+const MODELS: [(&str, Plan); 44] = [
     ("port", port_plan),
     ("jtag", jtag_plan),
     ("xmem", xmem_plan),
@@ -788,6 +792,7 @@ const MODELS: [(&str, Plan); 43] = [
     ("twi_slave", twi_slave_plan),
     ("usi", usi_plan),
     ("wdt", wdt_plan),
+    ("vlm", vlm_plan),
     ("usb_device", usb_plan),
     ("usb_controller", usb_controller_plan),
     ("pll", pll_plan),
@@ -1615,6 +1620,16 @@ fn wdt_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), 
     let (layout, addresses) = planner.layout(peripheral, name, &registers)?;
     let vector = planner.vector(peripheral, "WDT")?;
     planner.add(name, addresses, Model::Wdt { layout, kind, vector });
+    Ok(())
+}
+
+/// The VCC level monitor of the ATtiny10's family (DS40002060A section 9.2.2),
+/// whose one register is wherever the description has it.
+fn vlm_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
+    let name = &peripheral.name;
+    let (_, addresses) = planner.layout(peripheral, name, &vlm::REGISTERS)?;
+    let vector = planner.vector(peripheral, "VLM")?;
+    planner.add(name, addresses, Model::Vlm { vector });
     Ok(())
 }
 

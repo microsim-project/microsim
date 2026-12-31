@@ -147,6 +147,7 @@ fn the_models_have_the_atmega16u2s_vectors_and_pins() {
                 panic!("the ATmega16U2 has no CCP")
             }
             Model::Portcr { .. } => panic!("the ATmega16U2 has no PORTCR"),
+            Model::Vlm { .. } => panic!("the ATmega16U2 has no VCC level monitor"),
             Model::FastTimer { .. } => panic!("the ATmega16U2 has no such timer"),
             // Table 11-1: WDT is vector 14, counted from 1. Section 10.5.3:
             // WDTCKD has the early warning and the clock divider.

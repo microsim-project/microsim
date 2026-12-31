@@ -14,6 +14,7 @@ use crate::testing::{Board, in_u1, reduced_build_for, run_to_halt, step_to};
 use crate::{adc, attiny4, attiny4_family as family, attiny5, attiny9, exint, timer16, wdt};
 
 mod comparator;
+mod vlm;
 
 // The registers' addresses in the I/O space, which is data memory too, chapter
 // 19.
@@ -234,6 +235,9 @@ fn the_models_have_the_attiny10s_vectors_and_pins() {
 
     let Model::Wdt { vector, kind, .. } = model("WDT") else { panic!() };
     assert_eq!((*vector, *kind), (8, wdt::Kind::ProtectedDisable));
+
+    let Model::Vlm { vector } = model("VLM") else { panic!() };
+    assert_eq!(*vector, 9);
 
     let Model::Adc { vector, comparator, inputs, ain, kind, .. } = model("ADC") else { panic!() };
     assert_eq!((*vector, *comparator, *kind), (10, 7, adc::Kind::Attiny10));

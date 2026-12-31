@@ -68,6 +68,7 @@ mod window;
 
 pub(crate) use brown_out::{Detector, Levels};
 pub(crate) use power_on::PowerOn;
+use window::Window;
 
 /// What a finding of the RESET pin names as having noticed it.
 const BY: &str = "the RESET pin";
@@ -98,6 +99,9 @@ pub(crate) struct Logic {
     brown_out: Option<Detector>,
     /// The net of the external clock, if the start-up time counts one.
     external: Option<NetId>,
+    /// The level of the VCC level monitor below which VCC holds the chip in
+    /// reset, after a reset by it.
+    held_below: Option<Window>,
 }
 
 /// How long a chip stays in reset after a reset, as SUT and CKSEL select
@@ -239,7 +243,17 @@ pub(crate) fn logic(
 ) -> Async<Logic> {
     let start_up = start_up.into();
     Async::new(
-        Logic { pin, shortest_pulse, start_up, power_on, hwb, supply, brown_out, external: None },
+        Logic {
+            pin,
+            shortest_pulse,
+            start_up,
+            power_on,
+            hwb,
+            supply,
+            brown_out,
+            external: None,
+            held_below: None,
+        },
         behaviour,
     )
 }
@@ -267,7 +281,12 @@ impl MemoryMapped for Logic {
 
 /// The reset logic has no registers, so the chip never maps an address to
 /// it.
-impl Registers for Logic {}
+impl Registers for Logic {
+    /// A reset leaves the level that it waits for.
+    fn reset(&mut self, initial: &Self, _: Reset, _: &mut BusCx) {
+        *self = Logic { held_below: self.held_below, ..initial.clone() };
+    }
+}
 
 /// What is to be done.
 #[derive(Debug, PartialEq, Eq)]
@@ -408,9 +427,12 @@ async fn behaviour(cx: Cx<Logic>) {
         // Another reset may have hidden a drop since the cycle before.
         Some(_) => (cx.powered_at(), time(cx.now().saturating_sub(1)).max(cx.powered_at())),
     };
-    let parts: [Part<'_>; 2] =
-        [Box::pin(supply.watch(&cx, since)), Box::pin(supplied(&cx, powered))];
-    // A reset ends the other part, which would let the chip go, and starts both
+    let parts: [Part<'_>; 3] = [
+        Box::pin(supply.watch(&cx, since)),
+        Box::pin(supply.monitor(&cx)),
+        Box::pin(supplied(&cx, powered)),
+    ];
+    // A reset ends the other parts, which would let the chip go, and starts all
     // again.
     first(parts).await;
 }

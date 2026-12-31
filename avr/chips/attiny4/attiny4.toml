@@ -388,6 +388,47 @@ typical = "750 ns"
 conditions = "VCC = 2.7 V"
 checked = true
 
+# Table 17-6: the trigger levels of the VCC level monitor.
+[parameter.VLM1L]
+type = "voltage"
+minimum = "1.1 V"
+typical = "1.4 V"
+maximum = "1.6 V"
+checked = true
+
+[parameter.VLM1H]
+type = "voltage"
+minimum = "1.4 V"
+typical = "1.6 V"
+maximum = "1.8 V"
+checked = true
+
+[parameter.VLM2]
+type = "voltage"
+minimum = "2.0 V"
+typical = "2.5 V"
+maximum = "2.7 V"
+checked = true
+
+[parameter.VLM3]
+type = "voltage"
+minimum = "3.2 V"
+typical = "3.7 V"
+maximum = "4.5 V"
+checked = true
+
+# Table 17-6: how long the monitor takes to settle, for which the datasheet has no
+# symbol, for VLM1L and VLM1H, and for VLM2 and VLM3.
+[parameter.tVLM1]
+type = "time"
+typical = "50 us"
+checked = true
+
+[parameter.tVLM2]
+type = "time"
+typical = "5 us"
+checked = true
+
 # Table 17-1: the pull-up of an I/O pin.
 [parameter.RPU]
 type = "resistance"

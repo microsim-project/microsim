@@ -18,9 +18,9 @@ What changes for users of `microsim-avr`.
 - Adds the reduced core, AVRrc, as `ReducedCpu`, and the chips with it, the
   ATtiny4, ATtiny5, ATtiny9 and ATtiny10, in `attiny4`, `attiny5`, `attiny9` and
   `attiny10`, with their port, external interrupts, 16-bit Timer/Counter0,
-  watchdog, analog comparator, clock switching with CLKMSR, configuration change
-  protection, and the non-volatile memories in data memory. The ATtiny5 and
-  ATtiny10 have their ADC of 8 bits too.
+  watchdog, analog comparator, VCC level monitor, clock switching with CLKMSR,
+  configuration change protection, and the non-volatile memories in data memory.
+  The ATtiny5 and ATtiny10 have their ADC of 8 bits too.
 - Adds the ATtiny13A, in `attiny13a`, with its port, external interrupts, EEPROM,
   Timer/Counter0, watchdog, ADC, analog comparator and self-programming. A write
   of its EEPROM below 1.9 V, which its errata say might fail, is a finding.

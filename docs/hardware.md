@@ -17,7 +17,7 @@ known.
 | [ATmega32U4][atmega32u4] | the ADC's temperature sensor, the TWI's arbitration and bus errors |
 | [ATmega2560][atmega2560] | timer 2's asynchronous operation, the TWI's arbitration and bus errors |
 | [ATmega16U2][atmega16u2] | the comparator's digital input disable, the watchdog's clock dividers above 7, the unique serial number, direct drive and reading of D+ and D- |
-| ATtiny4, ATtiny5, ATtiny9, [ATtiny10][attiny10] | the VCC level monitor |
+| ATtiny4, ATtiny5, ATtiny9, [ATtiny10][attiny10] | |
 | [ATtiny13A][attiny13a] | |
 | ATtiny2313A, [ATtiny4313][attiny4313] | |
 | ATtiny24A, ATtiny44A, [ATtiny84A][attiny84a] | |

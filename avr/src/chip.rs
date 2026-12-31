@@ -49,7 +49,7 @@ use super::sleep::{Asleep, Mode, Slept};
 use super::system::{Jtd, NO_CALIBRATION, System};
 use super::{
     Bus, ComponentFault, Cycles, adc, comparator, eeprom, exint, fast_timer, jtag, lin, reset, spi,
-    spm, timer, timer8, timer10, timer16, twi, twi_slave, usart, usb, usi, wdt, xmem, xtal1,
+    spm, timer, timer8, timer10, timer16, twi, twi_slave, usart, usb, usi, vlm, wdt, xmem, xtal1,
 };
 use crate::ccp::Ccp;
 use crate::clock_switch::Fused;
@@ -589,6 +589,23 @@ impl Config {
                 .into());
         }
         Ok(modes)
+    }
+
+    /// The levels of the VCC level monitor, in volts, and how long each takes
+    /// to settle, if the chip has one: its description's checked parameters
+    /// VLM1L, VLM1H, VLM2 and VLM3, and tVLM1 and tVLM2.
+    fn vlm_levels(&self, sim: &Builder) -> Result<Option<[(f64, Time); 4]>, String> {
+        if !self.device.models.iter().any(|planned| matches!(planned.model, Model::Vlm { .. })) {
+            return Ok(None);
+        }
+        let level = |symbol| self.reference(symbol, sim);
+        let (resets, flags) = (self.time("tVLM1", sim)?, self.time("tVLM2", sim)?);
+        Ok(Some([
+            (level("VLM1L")?, resets),
+            (level("VLM1H")?, resets),
+            (level("VLM2")?, flags),
+            (level("VLM3")?, flags),
+        ]))
     }
 
     /// What the brown-out detector goes by, if BODLEVEL enables it: its
@@ -2285,6 +2302,25 @@ fn comparator_wires(
     (comparator::Wires { crossing, gnd }, inputs)
 }
 
+/// What the VCC level monitor compares VCC with, each of `levels` a voltage and
+/// how long it takes to settle, and the nets that tell the reset logic of those
+/// that reset the chip, with their voltages.
+fn vlm_wires(
+    levels: [(f64, Time); 4],
+    sim: &mut Builder,
+) -> (vlm::Wires, [(NetId, f64); vlm::RESETS]) {
+    let rails = sim.rails(sim.component()).expect("a chip is built on its rails");
+    let now = sim.now();
+    let triggers = levels.map(|(volts, settling)| {
+        let input = sim.nets_mut().crossing_add(rails.vcc, rails.gnd, volts, now);
+        vlm::Trigger { input, settling }
+    });
+    let nets = ["VLM1L", "VLM1H"].map(|name| sim.net_add(name));
+    let resets = nets.map(|net| sim.driver_add(net, INTERNAL));
+    let monitored = std::array::from_fn(|index| (nets[index], levels[index].0));
+    (vlm::Wires { vcc: rails.vcc, triggers, resets }, monitored)
+}
+
 /// Such as `PB5`.
 fn port_pin_name(pin: &Pin) -> String {
     format!("P{}{}", pin.port, pin.bit)
@@ -2873,6 +2909,8 @@ struct Wiring<'a> {
     usb: Option<(usb::Pads, usb::bus::Wires)>,
     /// The driver of the net that is high while PUD is set.
     pud: DriverId,
+    /// See [`vlm_wires`].
+    vlm: Option<vlm::Wires>,
     /// See [`portcr_nets`].
     portcr: Vec<(u8, DriverId)>,
     /// The driver of the net that is high while the brown-out detector is off
@@ -3068,6 +3106,7 @@ fn on_io_clock(model: &Model) -> bool {
         | Model::TwiSlave { .. }
         | Model::Usi { .. }
         | Model::Wdt { .. }
+        | Model::Vlm { .. }
         | Model::Spm { .. }
         | Model::System { .. }
         | Model::Gpior { .. }
@@ -3344,6 +3383,10 @@ fn model_add(
             let wdt = wdt::placed(layout.clone(), *kind, *vector, hz, always_on, trigger);
             peripherals.push(name, wdt)
         }
+        Model::Vlm { vector } => {
+            let wires = wiring.vlm.expect("the monitor is wired");
+            peripherals.push(name, vlm::placed(*vector, wires))
+        }
         Model::Usart { layout, vectors, start, .. } => {
             let wires = wiring.usarts[name];
             peripherals.push(name, usart::placed(wires, layout.clone(), *vectors, *start))
@@ -3512,6 +3555,7 @@ impl<S: InstructionSet> Core for AvrCpu<S> {
         let eeprom_least_voltage = config.eeprom_least_voltage(sim).map_err(refused)?;
         let shortest_reset = config.time("tRST", sim).map_err(refused)?;
         let brown_out = config.brown_out(sim).map_err(refused)?;
+        let vlm_levels = config.vlm_levels(sim).map_err(refused)?;
         let is_bod_off_in_sleep = config.bod_modes().map_err(refused)? == [true, false];
         let vpot = ["VPOT(falling)", "VPOT(rising)"].map(|symbol| config.reference(symbol, sim));
         let [vpot_falling, vpot_rising] = vpot.map(|volts| volts.map_err(refused));
@@ -3642,6 +3686,7 @@ impl<S: InstructionSet> Core for AvrCpu<S> {
         let (adc, triggers) = adc.unzip();
         let triggers = triggers.unwrap_or_default();
         let rails = sim.rails(sim.component()).expect("a chip is built on its rails");
+        let (vlm, monitored) = vlm_levels.map(|levels| vlm_wires(levels, sim)).unzip();
         let wiring = Wiring {
             rails,
             pin_inputs,
@@ -3654,6 +3699,7 @@ impl<S: InstructionSet> Core for AvrCpu<S> {
             usb: usb_pads,
             jtag_enabled: jtag.map(|(_, driver, ..)| driver),
             pud: sim.driver_add(pull_ups_disabled, INTERNAL),
+            vlm,
             portcr,
             bod_off: brown_out.map(|(_, off)| sim.driver_add(off, INTERNAL)),
             is_bod_off_in_sleep,
@@ -3684,7 +3730,10 @@ impl<S: InstructionSet> Core for AvrCpu<S> {
             reset::Hwb { input: wiring.input(&pin), boot: fuses::boot_reset(device, &fuses) }
         });
         let brown_out = brown_out.map(|(levels, off)| reset::Detector::new(sim, levels, off));
-        let supply = reset::PowerOn::new(sim, vpot_falling?, vpot_rising?);
+        let mut supply = reset::PowerOn::new(sim, vpot_falling?, vpot_rising?);
+        if let Some(monitored) = monitored {
+            supply = supply.with_monitor(sim, monitored);
+        }
         let logic =
             reset::logic(reset_input, shortest_reset, delay, power_on, hwb, supply, brown_out);
         let reset = peripherals.push("RESET", logic);

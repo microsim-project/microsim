@@ -66,6 +66,7 @@ fn the_models_have_the_atmega32u4s_vectors_and_pins() {
                 panic!("the ATmega32U4 has no CCP")
             }
             Model::Portcr { .. } => panic!("the ATmega32U4 has no PORTCR"),
+            Model::Vlm { .. } => panic!("the ATmega32U4 has no VCC level monitor"),
             Model::Usi { .. } => panic!("the ATmega32U4 has no USI"),
             Model::Lin { .. } => panic!("the ATmega32U4 has no LIN controller"),
             Model::FastTimer { .. } | Model::Timer8Or16 { .. } => {

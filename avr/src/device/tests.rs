@@ -51,6 +51,7 @@ fn the_atmega328p_has_its_memories_and_every_model_where_the_model_has_it() {
                 panic!("the ATmega328P has no CCP")
             }
             Model::Portcr { .. } => panic!("the ATmega328P has no PORTCR"),
+            Model::Vlm { .. } => panic!("the ATmega328P has no VCC level monitor"),
             Model::Usi { .. } => panic!("the ATmega328P has no USI"),
             Model::Lin { .. } => panic!("the ATmega328P has no LIN controller"),
             Model::FastTimer { .. }
