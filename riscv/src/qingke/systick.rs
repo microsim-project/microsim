@@ -1,14 +1,16 @@
 //! SysTick, the QingKe V2A's system timer: a 32-bit counter that counts up.
 //!
 //! QingKeV2_Processor_Manual V1.3, chapter 4, and CH32V003RM V1.9, section
-//! 6.5.4. Its interrupts are not modelled yet, and firmware that turns them on
-//! stops the run.
+//! 6.5.4. It requests its interrupt while STIE and CNTIF are set, and the
+//! software interrupt while SWIE is.
 //
 // It lives in the core rather than as a peripheral on the chip's bus, as its
 // interrupts go to the core's own interrupt controller and it is plain
 // arithmetic on the core's cycle count.
 
 use microsim_core::ComponentFault;
+
+use super::pfic;
 
 /// The registers' addresses. Table 4-1.
 const STK_CTLR: u32 = 0xE000_F000;
@@ -42,6 +44,9 @@ pub(super) struct SysTick {
     anchor: u64,
     /// CNTIF, as of cycle `anchor`.
     reached: bool,
+    /// The cycle at which CNTIF is set next, if it is clear and the counter
+    /// runs.
+    due: Option<u64>,
 }
 
 impl SysTick {
@@ -66,18 +71,45 @@ impl SysTick {
     ) -> Result<(), ComponentFault> {
         self.sync(cycle);
         match addr {
-            STK_CTLR if value & (STIE | SWIE) != 0 => {
-                return Err(ComponentFault::Unmodelled { what: "SysTick's interrupts" });
-            }
             // The other bits are read-only.
-            STK_CTLR => self.control = value & (STE | STCLK | STRE),
+            STK_CTLR => self.control = value & (STE | STIE | STCLK | STRE | SWIE),
             // "write 0 clear, write 1 invalid".
             STK_SR => self.reached &= value & 1 != 0,
             STK_CNTR => self.count = value,
             STK_CMPR => self.compare = value,
             _ => return Err(NO_REGISTER),
         }
+        self.due = self.due_find();
         Ok(())
+    }
+
+    /// The interrupts that SysTick requests at `cycle`, bit n for number n: its
+    /// own and the software interrupt.
+    pub(super) fn requests(&self, cycle: u64) -> u64 {
+        if self.control & (STIE | SWIE) == 0 {
+            return 0;
+        }
+        let reached = self.reached || self.due.is_some_and(|due| due <= cycle);
+        u64::from(self.control & STIE != 0 && reached) << pfic::SYSTICK
+            | u64::from(self.control & SWIE != 0) << pfic::SOFTWARE
+    }
+
+    /// The cycle at which it requests its interrupt next, if it will.
+    pub(super) fn next_event(&self) -> Option<u64> {
+        self.due.filter(|_| self.control & STIE != 0)
+    }
+
+    /// The cycle at which CNTIF is set next, with the count as of `anchor`.
+    fn due_find(&self) -> Option<u64> {
+        if self.control & STE == 0 || self.reached {
+            return None;
+        }
+        let ticks = self.ticks_to_reach();
+        Some(if self.control & STCLK != 0 {
+            self.anchor + ticks
+        } else {
+            (self.anchor / DIVIDER + ticks) * DIVIDER
+        })
     }
 
     /// Bring the count and CNTIF up to `cycle`.
@@ -111,16 +143,20 @@ impl SysTick {
         ((ticks - first - 1) % (u64::from(self.compare) + 1)) as u32
     }
 
-    /// Whether the count has come to the comparison value, within `ticks` or
-    /// before.
-    fn reached_after(&self, ticks: u64) -> bool {
-        let first = match self.ticks_to_compare() {
-            // It is there already, and takes a round to come back.
+    /// The ticks until the count comes to the comparison value. If it is there
+    /// already, it takes a round to come back.
+    fn ticks_to_reach(&self) -> u64 {
+        match self.ticks_to_compare() {
             0 if self.control & STRE != 0 => u64::from(self.compare) + 1,
             0 => ALL,
             first => first,
-        };
-        self.reached || ticks >= first
+        }
+    }
+
+    /// Whether the count has come to the comparison value, within `ticks` or
+    /// before.
+    fn reached_after(&self, ticks: u64) -> bool {
+        self.reached || ticks >= self.ticks_to_reach()
     }
 }
 
@@ -203,15 +239,59 @@ mod tests {
     #[test]
     fn the_reserved_bits_of_stk_ctlr_read_as_zero() {
         let mut systick = SysTick::default();
-        systick.write(STK_CTLR, 0x7FFF_FFFD, 0).unwrap();
-        assert_eq!(systick.read(STK_CTLR, 1), Ok(STE | STCLK | STRE));
+        systick.write(STK_CTLR, u32::MAX, 0).unwrap();
+        assert_eq!(systick.read(STK_CTLR, 1), Ok(STE | STIE | STCLK | STRE | SWIE));
     }
 
+    /// The interrupt is requested from the cycle at which CNTIF is set until
+    /// software clears it, and only with STIE.
+    ///
+    /// QingKeV2_Processor_Manual V1.3, tables 4-2 and 4-3.
     #[test]
-    fn its_interrupts_are_not_modelled() {
-        let refused = Err(ComponentFault::Unmodelled { what: "SysTick's interrupts" });
-        assert_eq!(SysTick::default().write(STK_CTLR, STIE, 0), refused);
-        assert_eq!(SysTick::default().write(STK_CTLR, SWIE, 0), refused);
+    fn it_requests_its_interrupt_while_cntif_is_set() {
+        for (clock, due) in [(STCLK, 13), (0, 80)] {
+            let mut systick = SysTick::default();
+            systick.write(STK_CMPR, 10, 3).unwrap();
+            systick.write(STK_CTLR, STE | clock, 3).unwrap();
+            assert_eq!((systick.next_event(), systick.requests(due)), (None, 0));
+            systick.write(STK_CTLR, STE | STIE | clock, 3).unwrap();
+            assert_eq!(systick.next_event(), Some(due));
+            assert_eq!(systick.requests(due - 1), 0);
+            assert_eq!(systick.requests(due), 1 << 12);
+            assert_eq!(systick.read(STK_SR, due), Ok(1));
+            assert_eq!(systick.requests(due + 1), 1 << 12);
+            systick.write(STK_SR, 0, due + 5).unwrap();
+            assert_eq!(systick.requests(due + 5), 0);
+        }
+    }
+
+    /// With STRE the count is at the comparison value once in each round.
+    ///
+    /// QingKeV2_Processor_Manual V1.3, table 4-2: "1: Count up to the
+    /// comparison value and start counting from 0 again".
+    #[test]
+    fn with_stre_the_interrupt_comes_every_round() {
+        let mut systick = SysTick::default();
+        systick.write(STK_CMPR, 9, 0).unwrap();
+        systick.write(STK_CTLR, STE | STIE | STCLK | STRE, 0).unwrap();
+        assert_eq!(systick.next_event(), Some(9));
+        systick.write(STK_SR, 0, 9).unwrap();
+        assert_eq!(systick.next_event(), Some(19));
+        systick.write(STK_SR, 0, 21).unwrap();
+        assert_eq!(systick.next_event(), Some(29));
+    }
+
+    /// QingKeV2_Processor_Manual V1.3, table 4-2: "After entering software
+    /// interrupt, software clear 0 is required, otherwise it is continuously
+    /// triggered."
+    #[test]
+    fn swie_requests_the_software_interrupt_until_it_is_cleared() {
+        let mut systick = SysTick::default();
+        systick.write(STK_CTLR, SWIE, 0).unwrap();
+        assert_eq!(systick.read(STK_CTLR, 1), Ok(SWIE));
+        assert_eq!(systick.requests(1000), 1 << 14);
+        systick.write(STK_CTLR, 0, 1000).unwrap();
+        assert_eq!(systick.requests(1000), 0);
     }
 
     /// Table 4-1 has no register at 0xE000F00C.

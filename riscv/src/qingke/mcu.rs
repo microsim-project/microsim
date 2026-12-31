@@ -8,8 +8,8 @@
 //! chip's nets to.
 //!
 //! Running the chip in a simulation is [`microsim_core::chip`]'s part, the same
-//! for every core. The core takes no interrupts yet: a request of a peripheral
-//! has no effect, as nothing can enable one.
+//! for every core. A peripheral requests the interrupt with number n of the
+//! vector table on line n, and 2 is the NMI.
 
 pub use microsim_core::chip::layout::{Layout, Memory};
 use microsim_core::chip::{
@@ -151,6 +151,9 @@ impl Core for Cpu {
         if layout.memories().peek(vector, Size::Half).is_none() {
             return refuse(format!("the core starts at {vector:#010x}, where there is no memory"));
         }
+        if !(16..=64).contains(&config.vectors) {
+            return refuse("the vector table of a QingKe V2A has 16 to 64 entries".into());
+        }
         if layout.has_second_core() {
             return refuse("a second core is not modelled for a QingKe V2A".into());
         }
@@ -170,11 +173,16 @@ impl Core for Cpu {
 
     fn advance(
         &mut self,
-        _: &Lines,
+        lines: &Lines,
         mem: &mut Memory,
         chip: &Chip,
     ) -> Result<Step, ComponentFault> {
-        let (at, start) = (self.pc, Cpu::now(self));
+        if self.reset_request_take() {
+            let what = "a system reset request (PFIC_CFGR.RESETSYS or PFIC_SCTLR.SYSRESET)";
+            return Ok(Step::Waiting(Cpu::now(self), Request::Reset(what)));
+        }
+        self.lines_set(lines.low());
+        let (at, nesting, start) = (self.pc, self.nesting(), Cpu::now(self));
         match self.begin(&mut InstructionBus { mem, chip, start })? {
             Progress::Asleep => Ok(Step::Idle(1)),
             Progress::Waiting((cycle, access)) => Ok(Step::Waiting(cycle, Request::Access(access))),
@@ -184,7 +192,9 @@ impl Core for Cpu {
             // Its repetitions can be skipped, as long as the skipping stops
             // where one of them would have ended anyway.
             Progress::Done(cycles)
-                if self.pc == at && mem.fetch(at, Size::Half).is_some_and(is_direct_jump) =>
+                if self.pc == at
+                    && self.nesting() == nesting
+                    && mem.fetch(at, Size::Half).is_some_and(is_direct_jump) =>
             {
                 Ok(Step::Idle(u64::from(cycles)))
             }
@@ -201,9 +211,20 @@ impl Core for Cpu {
         Cpu::resume(self, answer).map(|_| Step::Running)
     }
 
-    /// Nothing wakes the core without the PFIC, which is not modelled.
-    fn has_work(&mut self, _: &Lines) -> bool {
-        false
+    /// An event from outside the core, for WFI with PFIC_SCTLR.WFITOWFE set.
+    /// QingKeV2_Processor_Manual V1.3, section 5.2.
+    fn event_receive(&mut self) {
+        Cpu::event_receive(self);
+    }
+
+    fn has_work(&mut self, lines: &Lines) -> bool {
+        self.lines_set(lines.low());
+        Cpu::has_work(self)
+    }
+
+    /// SysTick.
+    fn next_event(&self) -> Option<u64> {
+        Cpu::next_event(self)
     }
 
     fn skip_until(&mut self, cycle: u64) {

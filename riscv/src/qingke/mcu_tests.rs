@@ -1,6 +1,7 @@
-//! The generic chip in a simulation, with two test peripherals: an LED register
-//! that drives a net, and one that answers slowly. The clock runs at 1 MHz, so
-//! a cycle is a microsecond. The cycles are the core's provisional ones.
+//! The generic chip in a simulation, with test peripherals: an LED register
+//! that drives a net, one that answers slowly, and a timer. The clock runs at 1
+//! MHz, so a cycle is a microsecond. The cycles are the core's provisional
+//! ones.
 
 use microsim_core::chip::{BuildError, SecondCore, Wiring};
 use microsim_core::peripheral::task::{Async, Cx, Registers};
@@ -17,6 +18,7 @@ const FLASH: u32 = 0x0800_0000;
 const RAM: u32 = 0x2000_0000;
 const LED: u32 = 0x4000_0000;
 const SLOW: u32 = 0x4000_3000;
+const TIMER: u32 = 0x4000_4000;
 
 const A1: usize = 11;
 const A2: usize = 12;
@@ -100,6 +102,46 @@ async fn answer_slowly(cx: Cx<SlowRegs>) {
     }
 }
 
+/// A timer that sends an event the written number of cycles after the write,
+/// and requests interrupt 16 until the next write.
+#[derive(Clone, Default)]
+struct TimerRegs {
+    cycles: u64,
+    flag: bool,
+}
+
+impl MemoryMapped for TimerRegs {
+    fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
+        Ok(0)
+    }
+
+    fn write(&mut self, _: u32, _: Size, value: u32, _: &mut BusCx) -> Result<(), PeripheralFault> {
+        *self = TimerRegs { cycles: value.into(), flag: false };
+        Ok(())
+    }
+}
+
+impl Registers for TimerRegs {
+    fn interrupts(&self, _: u64) -> u64 {
+        u64::from(self.flag) << 16
+    }
+}
+
+async fn time(cx: Cx<TimerRegs>) {
+    loop {
+        let cycles = cx.regs(|regs| std::mem::take(&mut regs.cycles));
+        if cycles == 0 {
+            cx.written().await;
+            continue;
+        }
+        cx.clocks(cycles).await;
+        cx.access(|regs, bus| {
+            regs.flag = true;
+            bus.event_send();
+        });
+    }
+}
+
 /// Something that has work to do every 1,000,003 cycles, so that the chip never
 /// halts.
 async fn tick(cx: Cx<SlowRegs>) {
@@ -110,7 +152,7 @@ async fn tick(cx: Cx<SlowRegs>) {
 
 /// A chip without peripherals.
 fn plain() -> Builder {
-    let mut builder = Builder::new("TEST", Config { reset_vector: 0 }, 1_000_000);
+    let mut builder = Builder::new("TEST", Config { reset_vector: 0, vectors: 39 }, 1_000_000);
     builder
         .memory("flash", FLASH, 0x1000, false, 0xFF)
         .alias(0, "flash")
@@ -135,6 +177,7 @@ fn chip_with(elf: &[u8], ticks: bool) -> (Standalone, NetId) {
         let driver = sim.driver_add(net, Electrical::PLACEHOLDER);
         builder.peripheral("LED", LED, LED + 3, Led { driver, value: 0 });
         builder.peripheral("SLOW", SLOW, SLOW + 3, Async::new(SlowRegs, answer_slowly));
+        builder.peripheral("TIMER", TIMER, TIMER + 3, Async::new(TimerRegs::default(), time));
         if ticks {
             builder.unmapped("TICK", Async::new(SlowRegs, tick));
         }
@@ -262,6 +305,129 @@ fn systick_counts_while_a_peripheral_keeps_the_core_waiting() {
     assert_eq!((mcu.cpu.x(A2), mcu.cpu.x(A1)), (31, 28));
 }
 
+// ---- interrupts and sleep ----
+
+/// The timer's interrupt wakes the core, which runs its handler, and reaches it
+/// in a loop that changes nothing.
+#[test]
+fn a_peripherals_interrupt_reaches_a_core_that_sleeps_or_spins() {
+    let sleeping = asm!(
+        "
+        lui a0, 0xe000e
+        lui a3, 0x40004
+        la a1, handler
+        csrw mtvec, a1
+        lui a1, 0x10
+        sw a1, 0x100(a0)
+        csrsi mstatus, 8
+        li a1, 1000
+        sw a1, 0(a3)
+        wfi
+        j .
+        .balign 4
+        handler:
+        sw zero, 0(a3)
+        csrr a2, mcause
+        lui a0, 0x40000
+        li a1, 1
+        sw a1, 0(a0)
+        mret
+        "
+    );
+    let spinning = asm!(
+        "
+        lui a0, 0xe000e
+        lui a3, 0x40004
+        la a1, handler
+        csrw mtvec, a1
+        lui a1, 0x10
+        sw a1, 0x100(a0)
+        csrsi mstatus, 8
+        li a1, 1000
+        sw a1, 0(a3)
+        j .
+        .balign 4
+        handler:
+        sw zero, 0(a3)
+        csrr a2, mcause
+        lui a0, 0x40000
+        li a1, 1
+        sw a1, 0(a0)
+        mret
+        "
+    );
+    for (elf, name) in [(sleeping, "sleeping"), (spinning, "spinning")] {
+        let (mut mcu, led) = chip(elf);
+        assert_eq!(mcu.run_until(us(10_000)), Ok(Stop::Halted), "{name}");
+        assert_eq!(mcu.cpu.x(A2), 0x8000_0010, "{name}");
+        assert_eq!(mcu.cpu.nesting(), 0, "{name}");
+        let history = mcu.nets().history(led);
+        let (rise, _) = history.iter().find(|&&(_, level)| level == Level::High).unwrap();
+        assert!((us(1_010)..us(1_035)).contains(rise), "{name}: {rise:?}");
+    }
+}
+
+/// QingKeV2_Processor_Manual V1.3, section 5.2: an event ends WFI with
+/// WFITOWFE, "when there is no need to configure the interrupt controller".
+#[test]
+fn a_peripherals_event_ends_a_wait_for_one() {
+    let (mut mcu, _) = chip(asm!(
+        "
+        lui a0, 0xe000f
+        lui a3, 0x40004
+        li a1, 8
+        sw a1, -0x2f0(a0)
+        li a1, 5
+        sw a1, 0(a0)
+        li a1, 1000
+        sw a1, 0(a3)
+        wfi
+        lw a2, 8(a0)
+        j .
+        "
+    ));
+    assert_eq!(mcu.run_until(us(10_000)), Ok(Stop::Halted));
+    assert!((1_000..1_010).contains(&mcu.cpu.x(A2)), "{}", mcu.cpu.x(A2));
+}
+
+/// The core wakes for SysTick by itself, with nothing else to wake the chip.
+#[test]
+fn systick_wakes_a_chip_that_sleeps() {
+    let (mut mcu, _) = chip(asm!(
+        "
+        lui a0, 0xe000e
+        lui a4, 0xe000f
+        lui a1, 0x1
+        sw a1, 0x100(a0)
+        lui a1, 0x10
+        sw a1, 0x10(a4)
+        li a1, 7
+        sw a1, 0(a4)
+        wfi
+        lw a2, 8(a4)
+        j .
+        "
+    ));
+    assert_eq!(mcu.run_until(us(1_000_000)), Ok(Stop::Halted));
+    assert_eq!(mcu.cpu.x(A2), 0x1_0001);
+}
+
+/// Something on the chip has to serve the request for a reset, as the reset
+/// logic of a real chip does.
+#[test]
+fn a_reset_request_that_nothing_serves_stops_the_run() {
+    let (mut mcu, _) = chip(asm!(
+        "
+        lui a0, 0xe000e
+        li a1, 0xbeef0080
+        sw a1, 0x48(a0)
+        j .
+        "
+    ));
+    let what = "a system reset request (PFIC_CFGR.RESETSYS or PFIC_SCTLR.SYSRESET)";
+    assert_eq!(mcu.run(10), Err(in_u1(ComponentFault::Unmodelled { what })));
+}
+
 #[test]
 fn an_illegal_instruction_stops_the_run() {
     let (mut mcu, _) = chip(asm!(".half 0"));
@@ -304,9 +470,16 @@ fn refused(builder: Builder) -> String {
 
 #[test]
 fn a_chip_without_memory_at_the_reset_vector_is_refused() {
-    let mut builder = Builder::new("TEST", Config { reset_vector: 0 }, 1_000_000);
+    let mut builder = Builder::new("TEST", Config { reset_vector: 0, vectors: 39 }, 1_000_000);
     builder.memory("flash", FLASH, 0x1000, false, 0xFF);
     assert_eq!(refused(builder), "the core starts at 0x00000000, where there is no memory");
+}
+
+#[test]
+fn a_vector_table_without_the_cores_own_entries_is_refused() {
+    let mut builder = Builder::new("TEST", Config { reset_vector: 0, vectors: 15 }, 1_000_000);
+    builder.memory("flash", 0, 0x1000, false, 0xFF);
+    assert_eq!(refused(builder), "the vector table of a QingKe V2A has 16 to 64 entries");
 }
 
 #[test]

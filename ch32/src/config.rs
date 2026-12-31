@@ -85,8 +85,8 @@ impl Describe for Config {
         }
         // Reference manual V1.9 figure 1-2: address 0 is an alias of the flash.
         // Table 6-1 has nothing but a dash there. The QingKe V2 manual has the
-        // core start at address 0.
-        self.0.with_core(sim, wiring, qingke::Config { reset_vector: 0 })
+        // core start at address 0. Table 6-1 ends with number 38.
+        self.0.with_core(sim, wiring, qingke::Config { reset_vector: 0, vectors: 39 })
     }
 
     fn supplies(&self) -> Vec<SupplyPin> {

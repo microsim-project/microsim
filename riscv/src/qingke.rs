@@ -11,8 +11,11 @@ mod compressed;
 pub mod cpu;
 mod csr;
 pub mod mcu;
+mod pfic;
 mod systick;
 
+#[cfg(test)]
+mod interrupt_tests;
 #[cfg(test)]
 mod mcu_tests;
 #[cfg(test)]

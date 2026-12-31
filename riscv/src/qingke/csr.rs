@@ -27,8 +27,20 @@ pub const MSTATUS_MPIE: u32 = 1 << 7;
 /// Sections 1.3 and 7.2 say that it is always 0b11. Table 7-5 gives it a reset
 /// value of 0. No test on hardware settles it yet.
 const MSTATUS_MPP: u32 = 0b11 << 11;
-/// MPOP and MPPOP, whether an interrupt's return takes registers off the stack.
-const MSTATUS_POP: u32 = 0b11 << 23;
+/// Whether the return from the running handler takes registers off the stack,
+/// and whether that from the handler it interrupted does.
+pub const MSTATUS_MPOP: u32 = 1 << 23;
+pub const MSTATUS_MPPOP: u32 = 1 << 24;
+const MSTATUS_POP: u32 = MSTATUS_MPOP | MSTATUS_MPPOP;
+
+// The fields of INTSYSCR. Section 3.2.
+/// HWSTKEN: the hardware saves registers as it enters a handler.
+pub const INTSYSCR_HWSTKEN: u32 = 1 << 0;
+/// INESTEN: an interrupt can interrupt the handler of another.
+pub const INTSYSCR_INESTEN: u32 = 1 << 1;
+/// EABIEN. Only the core's manual has it. CH32V003RM V1.9, section 6.5.3.1,
+/// has the bit as reserved, and neither says what it does.
+const INTSYSCR_EABIEN: u32 = 1 << 2;
 
 /// misa: RV32, with the extensions C, E and X. Section 7.2, below table 7-7.
 const MISA_VALUE: u32 = 0x4080_0014;
@@ -66,12 +78,13 @@ pub enum Refused {
 /// The state of the CSRs.
 #[derive(Clone, Debug, Default)]
 pub struct Csrs {
-    /// MIE and MPIE. The other fields do not change.
+    /// MIE, MPIE, MPOP and MPPOP. MPP does not change.
     pub mstatus: u32,
     pub mtvec: u32,
     mscratch: u32,
     pub mepc: u32,
     pub mcause: u32,
+    pub intsyscr: u32,
 }
 
 impl Csrs {
@@ -99,7 +112,7 @@ impl Csrs {
             MSCRATCH => self.mscratch,
             MEPC => self.mepc,
             MCAUSE => self.mcause,
-            INTSYSCR => 0,
+            INTSYSCR => self.intsyscr,
             MARCHID => MARCHID_VALUE,
             MIMPID => MIMPID_VALUE,
             DCSR..=DSCRATCH1 => return Err(Refused::Unmodelled("a CSR of the debug mode")),
@@ -109,10 +122,12 @@ impl Csrs {
 
     fn write(&mut self, addr: u16, value: u32) -> Result<(), Refused> {
         match addr {
-            MSTATUS if value & MSTATUS_POP != 0 => {
-                return Err(Refused::Unmodelled("mstatus.MPOP and MPPOP"));
+            MSTATUS if (value ^ self.mstatus) & MSTATUS_POP != 0 => {
+                return Err(Refused::Unmodelled("a change of mstatus.MPOP or MPPOP"));
             }
-            MSTATUS => self.mstatus = value & (MSTATUS_MIE | MSTATUS_MPIE),
+            MSTATUS => {
+                self.mstatus = value & (MSTATUS_MIE | MSTATUS_MPIE | MSTATUS_POP);
+            }
             // Table 7-1 has misa writable, and table 7-6 its fields read-only.
             MISA => {}
             MTVEC => {
@@ -128,8 +143,10 @@ impl Csrs {
             // architecture 20211203, section 3.1.14.
             MEPC => self.mepc = value & !1,
             MCAUSE => self.mcause = value,
-            INTSYSCR if value == 0 => {}
-            INTSYSCR => return Err(Refused::Unmodelled("a setting of INTSYSCR")),
+            INTSYSCR if value & INTSYSCR_EABIEN != 0 => {
+                return Err(Refused::Unmodelled("INTSYSCR.EABIEN"));
+            }
+            INTSYSCR => self.intsyscr = value & (INTSYSCR_HWSTKEN | INTSYSCR_INESTEN),
             // A CSR whose address has its top two bits set is read-only, and
             // writing it is illegal. RISC-V privileged architecture 20211203,
             // section 2.1.

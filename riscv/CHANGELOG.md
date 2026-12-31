@@ -8,7 +8,8 @@ What changes for users of `microsim-riscv`.
   such as `hazard3::Cpu` for `Cpu`.
 - The QingKe V2A core of the CH32V003 and a bare machine, in the module `qingke`.
   It runs RV32EC and WCH's own XW. Its cycle counts are provisional. SysTick
-  counts, without its interrupts.
+  and the PFIC, the interrupt controller, are part of it, with nesting, the
+  hardware's saving of registers and the handlers without a vector table.
 - `hazard3::mcu`, a microcontroller with a Hazard3 core, of which chips are
   built.
 - Breaking: the Hazard3 takes a bus error as an access fault exception, as on the

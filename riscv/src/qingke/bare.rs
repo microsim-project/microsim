@@ -21,6 +21,8 @@ pub const FLASH_BASE: u32 = 0x0800_0000;
 pub const FLASH_SIZE: u32 = 16 * 1024;
 pub const RAM_BASE: u32 = 0x2000_0000;
 pub const RAM_SIZE: u32 = 2 * 1024;
+/// The entries in the vector table of the CH32V003. CH32V003RM V1.9, table 6-1.
+pub const VECTORS: u32 = 39;
 
 /// Which memory an access lands in, and the offset into it.
 enum Place {
@@ -115,7 +117,7 @@ pub enum Stop {
     Halted,
     /// The instruction limit was reached first.
     Limit,
-    /// The core sleeps in WFI, and nothing on a bare machine wakes it.
+    /// The core sleeps in WFI, and SysTick does not wake it.
     Asleep,
 }
 
@@ -134,7 +136,7 @@ pub struct Machine {
 impl Machine {
     /// A machine whose core starts at address 0, with erased flash.
     pub fn new() -> Self {
-        let config = Config { reset_vector: BOOT_BASE };
+        let config = Config { reset_vector: BOOT_BASE, vectors: VECTORS };
         Machine { cpu: Cpu::new(config), mem: Memory::new(), allow_illegal: false }
     }
 
@@ -164,9 +166,15 @@ impl Machine {
         self.cpu.reset();
     }
 
-    /// Execute one instruction. Returns the cycles it took: 0 if the core is
-    /// asleep.
+    /// Take an interrupt, or execute one instruction. Returns the cycles it
+    /// took: 0 if the core is asleep.
+    ///
+    /// A program that asks for a system reset gets one before its next
+    /// instruction.
     pub fn step(&mut self) -> Result<Cycles, ComponentFault> {
+        if self.cpu.reset_request_take() {
+            self.reset();
+        }
         match self.cpu.step(&mut self.mem)? {
             Progress::Done(cycles) => Ok(cycles),
             Progress::Asleep => Ok(0),
@@ -178,16 +186,25 @@ impl Machine {
         }
     }
 
-    /// Run until the program halts, the core falls asleep, or `max_steps`
-    /// instructions have run.
+    /// Run until the program halts, the core sleeps with nothing to wake it, or
+    /// `max_steps` instructions have run.
+    ///
+    /// A program halts where an instruction jumps to itself, also if SysTick
+    /// would interrupt it later.
     pub fn run(&mut self, max_steps: u64) -> Result<Stop, ComponentFault> {
         for _ in 0..max_steps {
-            let at = self.cpu.pc;
-            self.step()?;
+            let place = (self.cpu.pc, self.cpu.nesting());
+            let cycles = self.step()?;
             if self.cpu.sleeping() {
-                return Ok(Stop::Asleep);
+                // It fell asleep in this step, and may wake in the next.
+                if cycles != 0 {
+                    continue;
+                }
+                let Some(event) = self.cpu.next_event() else { return Ok(Stop::Asleep) };
+                self.cpu.skip_until(event);
+                continue;
             }
-            if self.cpu.pc == at {
+            if (self.cpu.pc, self.cpu.nesting()) == place {
                 return Ok(Stop::Halted);
             }
         }

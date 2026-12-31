@@ -282,6 +282,27 @@ fn rstsckr_says_why_the_chip_was_reset() {
     }
 }
 
+/// RM sections 6.5.2.6 and 3.4.9: the program resets the chip with RESETSYS in
+/// PFIC_CFGR and its key, and finds SFTRSTF set. PORRSTF was cleared.
+#[test]
+fn the_program_can_reset_the_chip() {
+    let mut mcu = run(asm!(
+        "
+        li a0, 0x40021000
+        lw a1, 0x24(a0)
+        slli a2, a1, 3
+        bltz a2, .
+        lui a2, 0x1000
+        sw a2, 0x24(a0)
+        lui a0, 0xe000e
+        li a1, 0xbeef0080
+        sw a1, 0x48(a0)
+        j .
+        "
+    ));
+    assert_eq!(read(&mut mcu, RSTSCKR) & 0b11 << 27, 0b10 << 27);
+}
+
 /// A reset puts the clock back to 8 MHz: RM section 3.4.2.
 #[test]
 fn a_reset_puts_the_clocks_back() {

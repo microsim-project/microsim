@@ -552,25 +552,12 @@ fn a_csr_the_manual_does_not_list_stops_the_run() {
     assert_eq!(fault(asm!("csrrs a0, mhartid, zero")), expected);
 }
 
-/// INTSYSCR turns on interrupt nesting and the hardware's saving of
-/// registers. QingKeV2_Processor_Manual V1.3, section 3.2.
+/// QingKeV2_Processor_Manual V1.3, chapter 6.
 #[test]
-fn what_is_not_modelled_stops_the_run() {
-    let unsupported = |what| ComponentFault::Unsupported { pc: 0, what };
-    assert_eq!(fault(asm!("csrrwi zero, 0x804, 3")), unsupported("a setting of INTSYSCR"));
-    assert_eq!(fault(asm!("csrrs a0, 0x7b0, zero")), unsupported("a CSR of the debug mode"));
-}
-
-/// QingKeV2_Processor_Manual V1.3, table 3-2.
-#[test]
-fn the_pfic_is_not_modelled() {
-    let elf = asm!(
-        "
-        lui a0, 0xe000e
-        sw a0, 0x100(a0)
-        "
-    );
-    assert_eq!(fault(elf), ComponentFault::Unmodelled { what: "the PFIC" });
+fn a_csr_of_the_debug_mode_stops_the_run() {
+    let what = "a CSR of the debug mode";
+    let expected = ComponentFault::Unsupported { pc: 0, what };
+    assert_eq!(fault(asm!("csrrs a0, 0x7b0, zero")), expected);
 }
 
 /// STCLK and STE count the core's cycles. The count starts at the end of the
@@ -708,7 +695,7 @@ impl Bus for Waiting {
 
 #[test]
 fn a_load_waits_for_its_value() {
-    let mut cpu = Cpu::new(Config { reset_vector: 0 });
+    let mut cpu = Cpu::new(Config { reset_vector: 0, vectors: 39 });
     cpu.set_x(A0, 0x4000_0000);
     // lb a1, 1(a0)
     let mut bus = Waiting { op: 0x0015_0583 };
@@ -720,7 +707,7 @@ fn a_load_waits_for_its_value() {
 
 #[test]
 fn a_store_waits_until_it_is_done() {
-    let mut cpu = Cpu::new(Config { reset_vector: 0 });
+    let mut cpu = Cpu::new(Config { reset_vector: 0, vectors: 39 });
     cpu.set_x(A0, 0x4000_0000);
     // sw a0, 0(a0)
     let mut bus = Waiting { op: 0x00A5_2023 };

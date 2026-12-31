@@ -6,16 +6,22 @@
 //! adds 16-bit loads and stores of bytes and halfwords.
 //!
 //! The core is always in M-mode and has no PMP (section 1.3). It takes
-//! exceptions as traps (chapter 2). An illegal instruction traps too, but the
-//! core reports it, as firmware that runs one has almost always gone astray.
-//! An access the bus fails stops the run, and so does what is not modelled yet:
-//! the interrupt controller, the interrupts of SysTick, the hardware's saving
-//! of registers and the debug mode.
+//! exceptions and interrupts as traps (chapters 2 and 3), with up to 2 levels
+//! of handlers. An illegal instruction traps too, but the core reports it, as
+//! firmware that runs one has almost always gone astray. An access the bus
+//! fails stops the run, and so does what is not modelled: deep sleep and the
+//! debug mode.
+//!
+//! An interrupt is taken between two instructions. A handler that returns with
+//! another interrupt pending is followed by that one's handler, before the
+//! interrupted program goes on. The hardware then leaves out the restoring and
+//! saving of registers in between (section 3.6). Here it takes its cycles.
 //!
 //! **The cycle counts are provisional.** The manual only says that the pipeline
 //! has 2 stages and static branch prediction (table 1-1), and gives no cycles.
 //! Here an instruction takes one, one more for an access to data, and one more
-//! if it jumps. No test on hardware settles them yet.
+//! if it jumps. Entering a handler takes as long as a jump, and saving or
+//! restoring registers one more for each. No test on hardware settles them yet.
 
 use std::convert::Infallible;
 use std::ops::RangeInclusive;
@@ -24,7 +30,11 @@ use microsim_core::ComponentFault;
 
 use super::Bus;
 use super::compressed::expand;
-use super::csr::{Csrs, MSTATUS_MIE, MSTATUS_MPIE, Refused, Update};
+use super::csr::{
+    Csrs, INTSYSCR_HWSTKEN, INTSYSCR_INESTEN, MSTATUS_MIE, MSTATUS_MPIE, MSTATUS_MPOP,
+    MSTATUS_MPPOP, Refused, Update,
+};
+use super::pfic::{self, Pfic};
 use super::systick::SysTick;
 use crate::encoding::{funct3, imm_b, imm_i, imm_j, imm_s, imm_u, opcode, rd, rs1, rs2};
 use crate::{Answer, Cycles, Progress, Size, alu};
@@ -34,6 +44,9 @@ use crate::{Answer, Cycles, Progress, Size, alu};
 pub struct Config {
     /// The address of the first instruction after reset.
     pub reset_vector: u32,
+    /// The number of entries in the vector table: 16 for the core's own, and
+    /// one for each interrupt from outside it. At most 64.
+    pub vectors: u32,
 }
 
 /// An exception that an instruction raises. The causes are those of table 2-1.
@@ -46,16 +59,22 @@ enum Exception {
     MachineCall = 11,
 }
 
-/// The number of the exceptions' entry in the vector table, which they share.
-/// Table 3-1.
-const EXCEPTION_VECTOR: u32 = 3;
+/// The bit of mcause that tells an interrupt from an exception. Section 2.2.
+const INTERRUPT: u32 = 1 << 31;
 
 /// The addresses of the PFIC's registers and of SysTick's, which are in the
 /// core. Tables 3-2 and 4-1.
 const PFIC: RangeInclusive<u32> = 0xE000_E000..=0xE000_EFFF;
 const SYSTICK: RangeInclusive<u32> = 0xE000_F000..=0xE000_FFFF;
 
-const PFIC_UNMODELLED: ComponentFault = ComponentFault::Unmodelled { what: "the PFIC" };
+/// The registers that the hardware saves as it enters a handler, from the top
+/// of the stack down, and by how much the stack pointer moves. Table 3-3.
+const SAVED: [usize; 10] = [1, 5, 6, 7, 10, 11, 12, 13, 14, 15];
+const SAVED_BYTES: u32 = 48;
+const SP: usize = 2;
+
+const STACK_ELSEWHERE: ComponentFault =
+    ComponentFault::Unmodelled { what: "a stack for the hardware's saving that is not in memory" };
 
 /// Why an instruction did not finish.
 enum Trap {
@@ -87,6 +106,15 @@ const ACCESS: Cycles = 2;
 /// The cycles of an instruction that jumps.
 const JUMP: Cycles = 2;
 
+/// What a sleeping core waits for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Sleep {
+    /// WFI: an interrupt.
+    Interrupt,
+    /// WFI with PFIC_SCTLR.WFITOWFE set: an event, or an interrupt.
+    Event,
+}
+
 /// A QingKe V2A core.
 #[derive(Clone, Debug)]
 pub struct Cpu {
@@ -101,10 +129,15 @@ pub struct Cpu {
     at: u32,
     /// The access of an instruction that waits for it.
     pending: Option<Pending>,
-    /// WFI put the core to sleep.
-    asleep: bool,
+    /// The core sleeps.
+    sleep: Option<Sleep>,
     csrs: Csrs,
     systick: SysTick,
+    pfic: Pfic,
+    /// The request lines of the interrupts from outside the core.
+    lines: u64,
+    /// The program asked for a system reset.
+    reset_requested: bool,
 }
 
 impl Cpu {
@@ -119,9 +152,12 @@ impl Cpu {
             now: 0,
             at: config.reset_vector,
             pending: None,
-            asleep: false,
+            sleep: None,
             csrs: Csrs::default(),
             systick: SysTick::default(),
+            pfic: Pfic::new(config.vectors),
+            lines: 0,
+            reset_requested: false,
         }
     }
 
@@ -149,7 +185,48 @@ impl Cpu {
 
     /// Whether the core sleeps in WFI.
     pub fn sleeping(&self) -> bool {
-        self.asleep
+        self.sleep.is_some()
+    }
+
+    /// How many handlers are active: 0 to 2.
+    pub fn nesting(&self) -> usize {
+        self.pfic.depth()
+    }
+
+    /// Set the interrupt request lines from outside the core, bit n for the
+    /// interrupt with number n in the vector table. A line that is high keeps
+    /// its interrupt pending.
+    pub fn lines_set(&mut self, lines: u64) {
+        self.lines = lines;
+    }
+
+    /// Set the event that a wait for one takes, as an event from outside the
+    /// core does.
+    pub fn event_receive(&mut self) {
+        self.pfic.event_set();
+    }
+
+    /// Whether the program asked for a system reset since this was last asked,
+    /// with PFIC_CFGR or PFIC_SCTLR.
+    pub fn reset_request_take(&mut self) -> bool {
+        std::mem::take(&mut self.reset_requested)
+    }
+
+    /// The next cycle at which the core itself has something to do while it
+    /// sleeps: SysTick coming to its comparison value.
+    pub fn next_event(&self) -> Option<u64> {
+        self.systick.next_event().filter(|&cycle| cycle > self.now)
+    }
+
+    /// Whether the core would do anything at the current cycle but go on: take
+    /// an interrupt, or wake up. Changes nothing the program can see.
+    pub fn has_work(&mut self) -> bool {
+        self.requests_sync();
+        // A fault is for the next step to report.
+        match self.sleep {
+            None => self.interrupt_to_take().map_or(true, |number| number.is_some()),
+            Some(sleep) => self.wakes(sleep).unwrap_or(true),
+        }
     }
 
     /// Let time pass up to `cycle` without executing anything. Only right
@@ -159,7 +236,8 @@ impl Cpu {
         self.now = self.now.max(cycle);
     }
 
-    /// Execute one instruction on a bus that does every access at once.
+    /// Take an interrupt, or execute one instruction, on a bus that does every
+    /// access at once.
     pub fn step(
         &mut self,
         bus: &mut impl Bus<Io = Infallible>,
@@ -167,15 +245,26 @@ impl Cpu {
         self.begin(bus)
     }
 
-    /// Execute one instruction, up to an access the bus leaves to whoever
-    /// runs the core.
+    /// Take an interrupt, or execute one instruction, up to an access the bus
+    /// leaves to whoever runs the core.
     ///
     /// [`Cpu::resume`] then finishes it. Panics while an instruction
     /// waits.
     pub fn begin<B: Bus>(&mut self, bus: &mut B) -> Result<Progress<B::Io>, ComponentFault> {
         assert!(self.pending.is_none(), "an instruction waits for its access");
-        if self.asleep {
-            return Ok(Progress::Asleep);
+        self.requests_sync();
+        if let Some(sleep) = self.sleep {
+            if !self.wakes(sleep)? {
+                return Ok(Progress::Asleep);
+            }
+            if sleep == Sleep::Event {
+                self.pfic.event_take();
+            }
+            self.sleep = None;
+        }
+        if let Some(number) = self.interrupt_to_take()? {
+            let cycles = self.trap_enter(bus, number, INTERRUPT | number, self.pc)?;
+            return Ok(Progress::Done(self.finish(cycles)));
         }
         self.at = self.pc;
         let low = bus.fetch(self.at)?;
@@ -197,8 +286,8 @@ impl Cpu {
             Ok(progress) => Ok(progress),
             Err(Trap::Fault(fault)) => Err(fault),
             Err(Trap::Exception(exception)) => {
-                self.trap_take(bus, exception)?;
-                let cycles = self.finish(JUMP);
+                let cycles = self.trap_enter(bus, pfic::EXCEPTION, exception as u32, self.at)?;
+                let cycles = self.finish(cycles);
                 Ok(match exception {
                     Exception::IllegalInstruction => {
                         Progress::Illegal { pc: self.at, opcode, cycles }
@@ -294,29 +383,27 @@ impl Cpu {
             // 20191213, section 2.7 and chapter 3, has implementations ignore
             // the fields that are not used.
             opcode::MISC_MEM if funct3(op) <= 1 => {}
-            opcode::SYSTEM => return self.system(op, rd, rs1),
+            opcode::SYSTEM => return self.system(bus, op, rd, rs1),
             _ => return Err(ILLEGAL),
         }
         Ok(Progress::Done(BASE))
     }
 
     /// Run an instruction with the major opcode SYSTEM.
-    fn system<Io>(&mut self, op: u32, rd: usize, value: u32) -> Result<Progress<Io>, Trap> {
+    fn system<B: Bus>(
+        &mut self,
+        bus: &mut B,
+        op: u32,
+        rd: usize,
+        value: u32,
+    ) -> Result<Progress<B::Io>, Trap> {
         match op {
             0x0000_0073 => return Err(Trap::Exception(Exception::MachineCall)),
             0x0010_0073 => return Err(Trap::Exception(Exception::Breakpoint)),
-            // MRET. "MIE is restored to MPIE" (section 2.4). The manual does
-            // not say what MPIE becomes: 1, by the RISC-V privileged
-            // architecture 20211203, section 3.1.6.1.
-            0x3020_0073 => {
-                let enabled = self.csrs.mstatus & MSTATUS_MPIE != 0;
-                self.csrs.mstatus = MSTATUS_MPIE | if enabled { MSTATUS_MIE } else { 0 };
-                self.pc = self.csrs.mepc;
-                return Ok(Progress::Done(JUMP));
-            }
+            0x3020_0073 => return Ok(Progress::Done(self.trap_return(bus)?)),
             // WFI. Section 5.1.
             0x1050_0073 => {
-                self.asleep = true;
+                self.sleep_enter()?;
                 return Ok(Progress::Done(BASE));
             }
             _ => {}
@@ -355,7 +442,7 @@ impl Cpu {
             return self.systick.read(addr, cycle).map(Some);
         }
         if PFIC.contains(&addr) {
-            return Err(PFIC_UNMODELLED);
+            return self.pfic.read(addr, size).map(Some);
         }
         Ok(None)
     }
@@ -369,41 +456,192 @@ impl Cpu {
             return Ok(true);
         }
         if PFIC.contains(&addr) {
-            return Err(PFIC_UNMODELLED);
+            // The instruction completes, and the chip is asked for the reset
+            // before the next one.
+            self.reset_requested |= self.pfic.write(addr, size, value)?;
+            return Ok(true);
         }
         Ok(false)
     }
 
-    /// Enter the handler of `exception`, which the instruction at `at` raised.
+    // ---- interrupts and sleep ----
+
+    /// Bring the requests for interrupts up to the current cycle.
+    fn requests_sync(&mut self) {
+        self.pfic.lines_set(self.lines | self.systick.requests(self.now));
+    }
+
+    fn nests(&self) -> bool {
+        self.csrs.intsyscr & INTSYSCR_INESTEN != 0
+    }
+
+    fn interrupt_to_take(&self) -> Result<Option<u32>, ComponentFault> {
+        self.pfic.to_take(self.csrs.mstatus & MSTATUS_MIE != 0, self.nests())
+    }
+
+    /// Whether something ends `sleep`.
     ///
-    /// Section 2.2. "The MIE will not be cleared before entering the last
-    /// level": nesting is not modelled, so every level is the last.
-    fn trap_take<B: Bus>(
+    /// Section 5.2 has WFI end with "the interrupt source responded by the
+    /// interrupt controller", and does not say what mstatus.MIE does to that.
+    /// By the RISC-V privileged architecture 20211203, section 3.3.3, WFI "must
+    /// be unaffected by the global interrupt bits in mstatus".
+    // TODO: check on hardware that WFI ends with mstatus.MIE clear.
+    fn wakes(&self, sleep: Sleep) -> Result<bool, ComponentFault> {
+        Ok(match sleep {
+            Sleep::Interrupt => self.pfic.to_take(true, self.nests())?.is_some(),
+            Sleep::Event => self.pfic.has_event() || self.interrupt_to_take()?.is_some(),
+        })
+    }
+
+    /// Go to sleep, as WFI does, unless an event has come already that ends it.
+    /// Section 5.1, and CH32V003RM V1.9, section 6.5.2.22.
+    fn sleep_enter(&mut self) -> Result<(), ComponentFault> {
+        if self.pfic.sleeps_deeply() {
+            let what = "deep sleep (PFIC_SCTLR.SLEEPDEEP)";
+            return Err(ComponentFault::Unmodelled { what });
+        }
+        if self.pfic.waits_for_event() {
+            self.sleep = (!self.pfic.event_take()).then_some(Sleep::Event);
+            return Ok(());
+        }
+        if self.pfic.depth() > usize::from(self.nests()) {
+            // Neither document says whether an interrupt ends it that cannot
+            // interrupt the handler.
+            let what = "WFI in a handler that no interrupt can interrupt";
+            return Err(ComponentFault::Unmodelled { what });
+        }
+        self.sleep = Some(Sleep::Interrupt);
+        Ok(())
+    }
+
+    /// Enter the handler of the exception or interrupt with `number` in the
+    /// vector table, to return to `mepc`. Returns the cycles that takes.
+    fn trap_enter<B: Bus>(
         &mut self,
         bus: &mut B,
-        exception: Exception,
-    ) -> Result<(), ComponentFault> {
+        number: u32,
+        mcause: u32,
+        mepc: u32,
+    ) -> Result<Cycles, ComponentFault> {
+        let stacks = self.csrs.intsyscr & INTSYSCR_HWSTKEN != 0;
+        self.pfic.enter(number, stacks)?;
+        let mut cycles = JUMP;
+        if stacks {
+            self.registers_save(bus)?;
+            cycles += SAVED.len() as Cycles;
+        }
+        self.pc = self.handler(bus, number)?;
+        let old = self.csrs.mstatus;
+        // "The MIE will not be cleared before entering the last level of
+        // exceptions and interrupts". Section 2.2.
+        let last = self.pfic.depth() > usize::from(self.nests());
+        let kept = if last { 0 } else { old & MSTATUS_MIE };
+        let previous = if old & MSTATUS_MIE != 0 { MSTATUS_MPIE } else { 0 };
+        self.csrs.mstatus = kept | previous | self.stacked_flags();
+        self.csrs.mepc = mepc;
+        self.csrs.mcause = mcause;
+        Ok(cycles)
+    }
+
+    /// Return from a handler, as MRET does. Returns the cycles that takes.
+    ///
+    /// "MIE is restored to MPIE" (section 2.4). The manual does not say what
+    /// MPIE becomes: 1, by the RISC-V privileged architecture 20211203, section
+    /// 3.1.6.1. Outside a handler, as firmware that starts its main program
+    /// with MRET does, there is nothing to restore.
+    fn trap_return<B: Bus>(&mut self, bus: &mut B) -> Result<Cycles, ComponentFault> {
+        let enabled = self.csrs.mstatus & MSTATUS_MPIE != 0;
+        let left = self.pfic.leave();
+        self.csrs.mstatus =
+            MSTATUS_MPIE | if enabled { MSTATUS_MIE } else { 0 } | self.stacked_flags();
+        self.pc = self.csrs.mepc;
+        let mut cycles = JUMP;
+        if left == Some(true) {
+            self.registers_restore(bus)?;
+            cycles += SAVED.len() as Cycles;
+        }
+        if left.is_some() && self.pfic.depth() == 0 && self.pfic.sleeps_on_exit() {
+            if self.pfic.waits_for_event() {
+                let what = "PFIC_SCTLR's SLEEPONEXIT together with WFITOWFE";
+                return Err(ComponentFault::Unmodelled { what });
+            }
+            self.sleep_enter()?;
+        }
+        Ok(cycles)
+    }
+
+    /// MPOP and MPPOP for the handlers that are active.
+    ///
+    /// The manual does not say what MPPOP is with fewer than two handlers. Here
+    /// it is 0 then. Section 7.2, below table 7-5.
+    fn stacked_flags(&self) -> u32 {
+        let (running, interrupted) = self.pfic.stacked();
+        let flag = |set, bit| if set { bit } else { 0 };
+        flag(running, MSTATUS_MPOP) | flag(interrupted, MSTATUS_MPPOP)
+    }
+
+    /// The address of the handler for `number`. Sections 2.2 and 3.5.
+    fn handler<B: Bus>(&self, bus: &mut B, number: u32) -> Result<u32, ComponentFault> {
+        if let Some(handler) = self.pfic.vtf(number) {
+            if number != pfic::EXCEPTION {
+                return Ok(handler);
+            }
+            // Section 3.5 has them for interrupts only.
+            let what = "a VTF channel for the exceptions";
+            return Err(ComponentFault::Unmodelled { what });
+        }
         let mtvec = self.csrs.mtvec;
         // MODE0 offsets the entry by the vector's number.
-        let entry = (mtvec & !3) + if mtvec & 1 != 0 { 4 * EXCEPTION_VECTOR } else { 0 };
+        let entry = (mtvec & !3) + if mtvec & 1 != 0 { 4 * number } else { 0 };
+        if mtvec & 2 == 0 {
+            return Ok(entry);
+        }
         // MODE1 has the handler's address at the entry, not an instruction.
-        let handler = if mtvec & 2 == 0 {
-            entry
-        } else {
-            match bus.read(entry, Size::Word, 0)? {
-                Answer::Now(handler) => handler & !1,
-                Answer::Io(_) => {
-                    let what = "a vector table that is not in memory";
-                    return Err(ComponentFault::Unmodelled { what });
-                }
+        match bus.read(entry, Size::Word, 0)? {
+            Answer::Now(handler) => Ok(handler & !1),
+            Answer::Io(_) => {
+                let what = "a vector table that is not in memory";
+                Err(ComponentFault::Unmodelled { what })
             }
-        };
-        let enabled = self.csrs.mstatus & MSTATUS_MIE != 0;
-        self.csrs.mstatus = if enabled { MSTATUS_MPIE } else { 0 };
-        self.csrs.mepc = self.at;
-        self.csrs.mcause = exception as u32;
-        self.pc = handler;
+        }
+    }
+
+    /// Save registers on the stack, as the hardware does. Section 3.4 and table
+    /// 3-3.
+    fn registers_save<B: Bus>(&mut self, bus: &mut B) -> Result<(), ComponentFault> {
+        let top = self.stack_pointer()?;
+        for (i, n) in SAVED.into_iter().enumerate() {
+            let addr = top.wrapping_sub(4 * (i as u32 + 1));
+            if let Answer::Io(_) = bus.write(addr, Size::Word, self.x[n], 0)? {
+                return Err(STACK_ELSEWHERE);
+            }
+        }
+        self.x[SP] = top.wrapping_sub(SAVED_BYTES);
         Ok(())
+    }
+
+    /// Take the registers that [`Cpu::registers_save`] saved off the stack.
+    fn registers_restore<B: Bus>(&mut self, bus: &mut B) -> Result<(), ComponentFault> {
+        let top = self.stack_pointer()?.wrapping_add(SAVED_BYTES);
+        for (i, n) in SAVED.into_iter().enumerate() {
+            let addr = top.wrapping_sub(4 * (i as u32 + 1));
+            let Answer::Now(value) = bus.read(addr, Size::Word, 0)? else {
+                return Err(STACK_ELSEWHERE);
+            };
+            self.x[n] = value;
+        }
+        self.x[SP] = top;
+        Ok(())
+    }
+
+    /// The stack pointer, for the hardware's saving of registers.
+    fn stack_pointer(&self) -> Result<u32, ComponentFault> {
+        let sp = self.x[SP];
+        if sp.is_multiple_of(4) {
+            return Ok(sp);
+        }
+        let what = "a stack pointer that is not a multiple of 4, with HWSTKEN set";
+        Err(ComponentFault::Unpredictable { pc: self.at, what })
     }
 }
 

@@ -2,8 +2,8 @@
 //!
 //! A chip is built as `microsim-stm32` builds its own, from the [`Description`]
 //! of one of its parts, but around a QingKe core of `microsim-riscv`. RCC, the
-//! GPIO ports, AFIO, the flash's wait states and SysTick have models. A
-//! peripheral without one is still on the bus, and touching it stops the run
+//! GPIO ports, AFIO, the flash's wait states, SysTick and the PFIC have models.
+//! A peripheral without one is still on the bus, and touching it stops the run
 //! with a fault naming the register.
 //!
 //! [`ch32v003`] has the CH32V003's parts and what it takes to use one:
@@ -14,8 +14,6 @@
 //! let mcu = Standalone::new(Config::new(device())).unwrap();
 //! assert!(mcu.pad("PD6").is_ok());
 //! ```
-//!
-//! The core takes no interrupts yet, as the PFIC has no model.
 //!
 //! Sources: the CH32V003 Reference Manual V1.9 and the CH32V003 Datasheet V1.8.
 

@@ -4,10 +4,10 @@
 use microsim_core::chip::oscillator::{self, Pins};
 use microsim_core::param::Param;
 use microsim_core::peripheral::Size;
-use microsim_core::sim::Time;
 use microsim_core::sim::net::{Crystal, DriverId, Electrical, Level};
+use microsim_core::sim::{Stop, Time};
 use microsim_core::units::{Capacitance, Frequency};
-use microsim_loader::Segment;
+use microsim_loader::{EM_RISCV, Segment, elf_parse};
 
 use crate::ch32v003::{Config, Standalone, device};
 
@@ -41,6 +41,32 @@ pub fn bare(config: Config) -> Standalone {
     // nop, and a jump back to it.
     let data = [0x0000_0013_u32, 0xFFDF_F06F].iter().flat_map(|word| word.to_le_bytes()).collect();
     mcu.load(&[Segment { addr: 0, data }]).unwrap();
+    mcu
+}
+
+/// Assemble a program for the chip.
+macro_rules! asm {
+    ($text:literal) => {
+        microsim_asm::riscv_asm!(march = "rv32ec_zicsr_zifencei", $text)
+    };
+}
+pub(crate) use asm;
+
+/// The chip as [`bare`] has it, with the program `elf`, which runs until it
+/// jumps to itself or sleeps with nothing to wake it.
+#[track_caller]
+pub fn run(elf: &[u8]) -> Standalone {
+    let mut mcu = loaded(elf);
+    let until = mcu.now() + Time::from_ms(100);
+    assert_eq!(mcu.run_until(until), Ok(Stop::Halted));
+    mcu
+}
+
+/// The chip as [`bare`] has it, with the program `elf`, which has not started.
+#[track_caller]
+pub fn loaded(elf: &[u8]) -> Standalone {
+    let mut mcu = bare(Config::new(device()));
+    mcu.load(&elf_parse(elf, EM_RISCV).unwrap()).unwrap();
     mcu
 }
 
