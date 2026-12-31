@@ -235,6 +235,7 @@ size = 0x1000
 kind = "bootram"
 base = 0x400E_0000
 size = 0x1000
+checked = true
 
 [peripheral.ROSC]
 kind = "rosc"

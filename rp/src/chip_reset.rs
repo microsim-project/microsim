@@ -15,9 +15,10 @@ use std::collections::BTreeMap;
 use microsim_core::chip::SupplyPin;
 use microsim_core::peripheral::{BusCx, Reset};
 use microsim_core::sim;
-use microsim_core::sim::net::{Drive, DriverId, Electrical, NetId, Rails};
+use microsim_core::sim::net::{Drive, DriverId, NetId};
 
 use crate::bus::{Block, Modelled, Refused};
+use crate::regulator::{output_add, supply_net};
 
 const VREG: u32 = 0x000;
 const CHIP_RESET: u32 = 0x008;
@@ -30,13 +31,6 @@ const VSEL: u32 = 0xF << 4;
 const HIZ: u32 = 1 << 1;
 const EN: u32 = 1 << 0;
 const VREG_WRITABLE: u32 = VSEL | HIZ | EN;
-
-/// The output voltage after reset, in volts (section 2.10.3).
-const VOLTS: f64 = 1.1;
-
-/// The electrical characteristics of the regulator's output.
-// TODO: the values from the datasheet.
-const OUTPUT: Electrical = Electrical::PLACEHOLDER;
 
 /// VREG after reset: a VSEL of 1011, "1.10V (default)", and EN (table
 /// 190).
@@ -73,23 +67,14 @@ impl Output {
         supplies: &[SupplyPin],
         wired: &BTreeMap<String, NetId>,
     ) -> Self {
-        let net = |name| {
-            let pin = supplies.iter().find(|supply| supply.name == name)?;
-            wired.get(&pin.pin).copied()
-        };
-        let Some(vout) = net("VREG_VOUT") else {
+        let Some(vout) = supply_net(supplies, wired, "VREG_VOUT") else {
             return Output { driver: None, supplies_core: false };
         };
-        let Rails { gnd, .. } = sim.rails(sim.component()).expect("a chip is built on its rails");
-        // What the output drives high from: a net inside the chip.
-        let regulated = sim.net_add("VREG");
-        sim.source_add(regulated, gnd, VOLTS);
-        let rails = Rails { vcc: regulated, gnd };
-        let (component, now) = (sim.component(), sim.now());
-        let nets = sim.nets_mut();
-        let driver = nets.driver_add_on(vout, component, rails, OUTPUT);
-        nets.drive(driver, Drive::High, now);
-        Output { driver: Some(driver), supplies_core: net("DVDD") == Some(vout) }
+        let driver = output_add(sim, vout);
+        Output {
+            driver: Some(driver),
+            supplies_core: supply_net(supplies, wired, "DVDD") == Some(vout),
+        }
     }
 }
 

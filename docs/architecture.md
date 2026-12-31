@@ -117,9 +117,11 @@ are in the crate of their family.
   [Cortex-M33][cortex-m33], another, for the STM32U535 and the STM32U545. What
   the two run alike is shared as functions.
 - `microsim-riscv` (`riscv`) has [RISC-V][riscv] cores, each in a module of its
-  own with a bare machine with only flash and RAM: the [Hazard3][hazard3] of the
-  [RP2350][rp2350] in `hazard3`, and the QingKe V2A in `qingke`, which also has
-  the machine that `microsim-ch32` builds the [CH32V003][ch32v003] on. What they run alike is shared as functions.
+  own with a bare machine with only flash and RAM: the [Hazard3][hazard3] in
+  `hazard3`, and the QingKe V2A in `qingke`. Each also has the microcontroller
+  that a chip is built on: the [RP2350][rp2350] in `microsim-rp`, and the
+  [CH32V003][ch32v003] in `microsim-ch32`. What the cores run alike is shared as
+  functions.
 - `microsim-stm8` (`stm8`) has the [STM8][stm8] core, a bare machine, and its
   chips.
 - `microsim-msp430` (`msp430`) has the [MSP430][msp430] core, a bare machine,

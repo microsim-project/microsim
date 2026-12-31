@@ -24,7 +24,7 @@
 //! | `py32`    | `py32`      | Puya PY32 chips (turns on `stm32` as well)    |
 //! | `ch32`    | `ch32`      | WCH CH32V chips: the CH32V003 (turns on `riscv`) |
 //! | `msp430`  | `msp430`    | the MSP430 core, a bare machine and two chips |
-//! | `rp`      | `rp`        | Raspberry Pi chips: the RP2040 (turns on `arm`) |
+//! | `rp`      | `rp`        | Raspberry Pi chips: the RP2040 and the RP2350 (turns on `arm` and `riscv`) |
 //! | `lpc`     | `lpc`       | NXP LPC chips: the LPC55S69 (turns on `arm`)  |
 //! | `nrf`     | `nrf`       | Nordic chips: the nRF52840 (turns on `arm`)   |
 //! | `wdc`     | `wdc`       | the W65C02S core and a board with a W65C22 and a W65C51N |

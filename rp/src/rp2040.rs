@@ -395,20 +395,6 @@ fn characteristics(
     Ok(Characteristics { thresholds, xin_thresholds, pad_drivers })
 }
 
-/// The frequency in Hz of the ring oscillator after reset, for the chip being
-/// built, which `chip` describes, with the chip's `params`: the parameter
-/// fROSC.
-fn rosc_hz(chip: &Chip, params: &Params, sim: &sim::Builder) -> Result<u64, String> {
-    let found = chip.parameters.iter().find(|parameter| parameter.symbol == "fROSC");
-    let Some(found) = found.filter(|parameter| parameter.frequency().is_some()) else {
-        return Err("its description needs a checked parameter fROSC, a frequency".into());
-    };
-    match found.frequency_in(params, sim, sim.component())?.as_hz() {
-        0 => Err("parameter fROSC: an oscillator does not run at 0 Hz".into()),
-        hz => Ok(hz),
-    }
-}
-
 fn error<T>(why: impl Into<String>) -> Result<T, BuildError> {
     Err(BuildError::Config { chip: "RP2040".into(), why: why.into() })
 }
@@ -774,7 +760,7 @@ impl Describe for Config {
             // (section 2.4.2.8.4). Check on hardware how many.
             deep_sleep: true,
         };
-        let rosc_hz = rosc_hz(chip, &self.params, sim).or_else(error)?;
+        let rosc_hz = crate::rosc_hz(chip, &self.params, sim).or_else(error)?;
         let mut builder = Builder::new(&chip.name, config, rosc_hz);
         builder.rom("rom", rom_start, self.rom).memory("sram", sram_start, sram_size, true, 0);
         // The two have the same interrupts but IO_BANK0's (section 2.3.2).
@@ -849,7 +835,7 @@ impl Describe for Config {
                 cx.builder.peripheral(name, base, last, Unmodelled(names));
                 continue;
             };
-            check(peripheral, base, model.registers)?;
+            check(&chip.name, peripheral, base, model.registers)?;
             let reset = resets::bit(name);
             let interrupts =
                 peripheral.interrupts.iter().map(|interrupt| interrupt.number).collect();

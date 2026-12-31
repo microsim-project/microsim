@@ -1,12 +1,12 @@
 [package]
 name = "microsim-rp"
-description = "Raspberry Pi microcontrollers for Microsim: the RP2040"
+description = "Raspberry Pi microcontrollers for Microsim: the RP2040 and the RP2350"
 version = "0.3.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-keywords = ["rp2040", "raspberry-pi", "pico", "emulator", "microsim"]
+keywords = ["rp2040", "rp2350", "pico", "emulator", "microsim"]
 categories = ["embedded", "emulators", "simulation"]
 exclude.workspace = true
 # The tests are one binary, tests/tests.rs.
@@ -18,6 +18,7 @@ microsim-desc.workspace = true
 microsim-core.workspace = true
 microsim-loader.workspace = true
 microsim-proto.workspace = true
+microsim-riscv.workspace = true
 
 [dev-dependencies]
 microsim-asm.workspace = true

@@ -1,14 +1,14 @@
 # The registers of BOOTRAM. RP2350 datasheet, build f6dffdf503a8, section 4.3.1.
 
 [register]
-WRITE_ONCE0 = { offset = 0x800, reset = 0x0000_0000 }
-WRITE_ONCE1 = { offset = 0x804, reset = 0x0000_0000 }
-BOOTLOCK_STAT = { offset = 0x808, reset = 0x0000_00FF }
-BOOTLOCK0 = { offset = 0x80C, reset = 0x0000_0000 }
-BOOTLOCK1 = { offset = 0x810, reset = 0x0000_0000 }
-BOOTLOCK2 = { offset = 0x814, reset = 0x0000_0000 }
-BOOTLOCK3 = { offset = 0x818, reset = 0x0000_0000 }
-BOOTLOCK4 = { offset = 0x81C, reset = 0x0000_0000 }
-BOOTLOCK5 = { offset = 0x820, reset = 0x0000_0000 }
-BOOTLOCK6 = { offset = 0x824, reset = 0x0000_0000 }
-BOOTLOCK7 = { offset = 0x828, reset = 0x0000_0000 }
+WRITE_ONCE0 = { offset = 0x800, reset = 0x0000_0000, checked = true }
+WRITE_ONCE1 = { offset = 0x804, reset = 0x0000_0000, checked = true }
+BOOTLOCK_STAT = { offset = 0x808, reset = 0x0000_00FF, checked = true }
+BOOTLOCK0 = { offset = 0x80C, reset = 0x0000_0000, checked = true }
+BOOTLOCK1 = { offset = 0x810, reset = 0x0000_0000, checked = true }
+BOOTLOCK2 = { offset = 0x814, reset = 0x0000_0000, checked = true }
+BOOTLOCK3 = { offset = 0x818, reset = 0x0000_0000, checked = true }
+BOOTLOCK4 = { offset = 0x81C, reset = 0x0000_0000, checked = true }
+BOOTLOCK5 = { offset = 0x820, reset = 0x0000_0000, checked = true }
+BOOTLOCK6 = { offset = 0x824, reset = 0x0000_0000, checked = true }
+BOOTLOCK7 = { offset = 0x828, reset = 0x0000_0000, checked = true }

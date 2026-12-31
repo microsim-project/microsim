@@ -52,8 +52,9 @@ py32 = ["stm32", "dep:microsim-py32", "microsim-registry/py32"]
 # WCH chips are built from RISC-V cores, so this brings `riscv` along.
 ch32 = ["riscv", "dep:microsim-ch32", "microsim-registry/ch32"]
 msp430 = ["dep:microsim-msp430", "microsim-registry/msp430"]
-# Raspberry Pi chips are built from ARM cores, so this brings `arm` along.
-rp = ["arm", "dep:microsim-rp", "microsim-registry/rp"]
+# Raspberry Pi chips are built from ARM and RISC-V cores, so this brings `arm`
+# and `riscv` along.
+rp = ["arm", "riscv", "dep:microsim-rp", "microsim-registry/rp"]
 # Nordic chips are built from ARM cores, so this brings `arm` along.
 lpc = ["arm", "dep:microsim-lpc", "microsim-registry/lpc"]
 nrf = ["arm", "dep:microsim-nrf", "microsim-registry/nrf"]

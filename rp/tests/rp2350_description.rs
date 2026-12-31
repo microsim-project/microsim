@@ -291,10 +291,11 @@ fn the_supplies_are_in_the_ranges_of_table_1688() {
     assert_eq!(ranges, given);
 }
 
-/// Nothing has a model, so no peripheral may be marked as checked. What a model
-/// starts to use is.
+/// Only what a model uses may be marked as checked.
 #[test]
-fn no_peripheral_is_checked() {
+fn only_the_boot_ram_is_checked() {
     let chip = description();
-    assert!(chip.peripherals.iter().all(|peripheral| !peripheral.checked));
+    let checked = chip.peripherals.iter().filter(|peripheral| peripheral.checked);
+    let checked: Vec<_> = checked.map(|peripheral| &peripheral.name[..]).collect();
+    assert_eq!(checked, ["BOOTRAM"]);
 }

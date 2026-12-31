@@ -69,6 +69,11 @@ The [MSP430G2553 and MSP430FR2433][msp430].
 The [RP2040][rp2040], with both of its Cortex-M0+ cores. It starts in its boot
 ROM, whose image is not part of Microsim: whoever builds the chip supplies it.
 
+The [RP2350][rp2350], with the first of its [Hazard3][hazard3] cores, the SRAM
+and the boot RAM with its registers. It needs an image of its boot ROM too, or a
+program in its place. No other peripheral has a model yet, and neither have the
+external flash, the second core and the Cortex-M33s.
+
 ### Nordic, in `microsim-nrf`
 
 The [nRF52840][nrf52840], a Cortex-M4, with these peripherals: the CLOCK, the
@@ -95,9 +100,8 @@ A single-board computer with a [W65C02S][w65c02s], [W65C22s][w65c22] and
 
 ## Cores without a chip
 
-`microsim-riscv` has the [Hazard3][hazard3] core of the [RP2350][rp2350], on a
-bare machine with only flash and RAM. The RP2350 itself is described, but not
-modelled.
+`microsim-riscv` has the Hazard3 core of the RP2350 on a bare machine with only
+flash and RAM.
 
 It also has the QingKe V2A core of the CH32V003 on a bare machine of its own. It
 runs RV32EC and XW, WCH's own 16-bit loads and stores. Its interrupt controller

@@ -1,10 +1,11 @@
 //! Raspberry Pi's microcontrollers for Microsim.
 //!
-//! This is the RP2040, in [`rp2040`]. [`rp2350`] has the description of the
-//! RP2350, which has no model.
+//! These are the RP2040, in [`rp2040`], and the RP2350 in [`rp2350`], of which
+//! only a core and the memories have a model.
 
 mod adc;
 pub mod blueprint;
+mod bootram;
 mod bus;
 mod busctrl;
 mod chip_reset;
@@ -26,6 +27,7 @@ mod psm;
 #[cfg(test)]
 mod pull_tests;
 mod pwm;
+mod regulator;
 mod reset;
 mod resets;
 mod rosc;
@@ -47,13 +49,15 @@ mod xip_ctrl;
 mod xosc;
 
 use microsim_core::chip::{DomainId, oscillator};
+use microsim_core::param::Params;
 use microsim_core::peripheral::BusCx;
 use microsim_core::sim::net::{InputId, NetId};
 use microsim_core::sim::{self, Time};
 use microsim_desc::{Chip, Error};
 
 /// The descriptions of the chips this crate models, as the registry of
-/// parts by name lists them.
+/// parts by name lists them. The RP2350 is not among them, as it cannot run
+/// firmware from an external flash yet.
 pub const CHIPS: &[fn() -> Result<Chip, Error>] = &[rp2040::description];
 
 /// The address space each peripheral's registers have (RP2040 datasheet
@@ -232,6 +236,20 @@ impl Shared {
         for pad in qspi.iter().chain(&bank0) {
             pad.settle(cx);
         }
+    }
+}
+
+/// The frequency in Hz of the ring oscillator after reset, for the chip being
+/// built, which `chip` describes, with the chip's `params`: the parameter
+/// fROSC.
+fn rosc_hz(chip: &Chip, params: &Params, sim: &sim::Builder) -> Result<u64, String> {
+    let found = chip.parameters.iter().find(|parameter| parameter.symbol == "fROSC");
+    let Some(found) = found.filter(|parameter| parameter.frequency().is_some()) else {
+        return Err("its description needs a checked parameter fROSC, a frequency".into());
+    };
+    match found.frequency_in(params, sim, sim.component())?.as_hz() {
+        0 => Err("parameter fROSC: an oscillator does not run at 0 Hz".into()),
+        hz => Ok(hz),
     }
 }
 

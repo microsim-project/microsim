@@ -32,11 +32,16 @@ impl Names {
         Names { base, registers }
     }
 
+    /// The offset of `address` from the peripheral's base.
+    pub(crate) fn offset(&self, address: u32) -> u32 {
+        address - self.base
+    }
+
     /// The fault for an access at `address` that has no model, naming the
     /// register the description has there. At an alias for atomic access
     /// it names the register the alias is of.
     pub(crate) fn no_model(&self, address: u32) -> PeripheralFault {
-        let offset = address - self.base;
+        let offset = self.offset(address);
         let register = self
             .registers
             .iter()
@@ -58,16 +63,17 @@ pub(crate) struct Modelled {
     pub reset: Option<u32>,
 }
 
-/// Check that the description of `peripheral`, at `base`, has each of a
-/// model's `registers` as the model has it, and checked against the
+/// Check that the description of `peripheral`, at `base` of `chip`, has each
+/// of a model's `registers` as the model has it, and checked against the
 /// datasheet.
 pub(crate) fn check(
+    chip: &str,
     peripheral: &Described,
     base: u32,
     registers: &[Modelled],
 ) -> Result<(), BuildError> {
     let name = &peripheral.name;
-    let error = |why: String| Err(BuildError::Config { chip: "RP2040".into(), why });
+    let error = |why: String| Err(BuildError::Config { chip: chip.into(), why });
     if !peripheral.checked {
         return error(format!("{name} has a model, but its description is not checked"));
     }
