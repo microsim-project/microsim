@@ -420,10 +420,8 @@ struct Context<'a, 'b> {
     regulator: chip_reset::Output,
     /// The peripherals that `clk_peri` clocks.
     on_clk_peri: Vec<PeripheralId>,
-    /// The nets of [`USB`], and what tells the USB controller that it is held
-    /// in reset.
+    /// The nets of [`USB`].
     usb: [NetId; 2],
-    usb_held: usb::Held,
     /// The start and the size of the USB controller's DPSRAM.
     dpsram: (u32, u32),
     /// The peripheral that `clk_usb` clocks, once it is added.
@@ -432,6 +430,9 @@ struct Context<'a, 'b> {
     adc: (adc::Supply, Dreq, Option<Measured<f64>>),
     /// The peripheral that `clk_adc` clocks, once it is added.
     on_clk_adc: Option<PeripheralId>,
+    /// The peripherals that RESETS can reset: the bit of each, as a mask, and
+    /// its address.
+    resettable: Vec<(u32, u32)>,
 }
 
 /// The registers `B` as they are after reset, on the bus.
@@ -447,6 +448,13 @@ fn add<B: Block + Default>(cx: &mut Context, name: &str, range: (u32, u32), rule
 /// Add the clock generators.
 fn clocks_add(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
     let block = Clocks::new(cx.clocks);
+    let block = Bus { block, names: rules.names, reset: rules.reset };
+    cx.builder.peripheral(name, range.0, range.1, block);
+}
+
+/// Add the reset controller.
+fn resets_add(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
+    let block = Resets::new(std::mem::take(&mut cx.resettable));
     let block = Bus { block, names: rules.names, reset: rules.reset };
     cx.builder.peripheral(name, range.0, range.1, block);
 }
@@ -577,7 +585,7 @@ fn usb_add(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
     let [interrupt] = rules.interrupts[..] else {
         panic!("the USB controller's description has one interrupt")
     };
-    let block = Usb::new(cx.sim, cx.usb, cx.usb_held, interrupt);
+    let block = Usb::new(cx.sim, cx.usb, interrupt);
     let usb = Bus { block, names: rules.names, reset: rules.reset };
     let (start, size) = cx.dpsram;
     let usb = Async::new(Controller::new(usb, start), usb::run);
@@ -638,7 +646,7 @@ fn model(kind: &str) -> Option<Model> {
         "pll" => model(pll::REGISTERS, pll_add),
         "pwm" => model(pwm::REGISTERS, pwm_add),
         "psm" => model(psm::REGISTERS, add::<Psm>),
-        "resets" => model(resets::REGISTERS, add::<Resets>),
+        "resets" => model(resets::REGISTERS, resets_add),
         "rosc" => model(rosc::REGISTERS, add::<Rosc>),
         "sio" => model(sio::REGISTERS, sio_add),
         "spi" => model(spi::REGISTERS, spi_add),
@@ -750,8 +758,10 @@ impl Describe for Config {
         // The USB controller drives its pins, so it needs their nets first.
         let mut pins = wiring.pads;
         let usb = USB.map(|name| pins.remove(name).unwrap_or_else(|| sim.net_add(name)));
-        let usb_held = usb::Held::new(sim);
         let dpsram = memory("usb_dpsram")?;
+        let resettable = chip.peripherals.iter().filter(|other| model(&other.kind).is_some());
+        let resettable =
+            resettable.filter_map(|other| resets::bit(&other.name).zip(other.base)).collect();
         let mut cx = Context {
             builder,
             sim,
@@ -767,12 +777,12 @@ impl Describe for Config {
             windows,
             regulator,
             usb,
-            usb_held,
             dpsram,
             on_clk_peri: Vec::new(),
             on_clk_usb: None,
             adc: (adc_supply, adc_dreq, self.temperature),
             on_clk_adc: None,
+            resettable,
         };
         for peripheral in &chip.peripherals {
             let Some(base) = peripheral.base else {
@@ -813,8 +823,7 @@ impl Describe for Config {
                 pads: pins,
             }));
         }
-        let outputs =
-            Outputs { xip, uart, pio, pwm, spi, i2c, clocks, usb: usb_held, adc: adc_dreq };
+        let outputs = Outputs { xip, uart, pio, pwm, spi, i2c, clocks };
         let shared = Shared::new(sim, nets, gpios, &characteristics, outputs, rosc_hz, crystal);
         // clk_peri is off after reset, and its frequency is its source's.
         builder.shared_with(move |chip| {

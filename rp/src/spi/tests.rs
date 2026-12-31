@@ -624,6 +624,36 @@ fn a_reset_ends_a_frame() {
     assert_eq!(read(&mut chip, SPI0 + SR), TNF | TFE);
 }
 
+/// A frame after a reset that ended another is sent as the first one was, at
+/// once.
+#[test]
+fn a_frame_after_a_reset_waits_for_none_before_it() {
+    let mut chip = chip();
+    enable(&mut chip, BITS8);
+    let at = send(&mut chip, 0xA5);
+    let first = waves(&mut chip, at, 50);
+    // At each half of a bit, and in the time between frames.
+    for ahead in 1..2 * HALF * 11 {
+        let at = send(&mut chip, 0xFF);
+        run_to(&mut chip, at + ahead);
+        write(&mut chip, RESETS + 0x2000, 1 << 16);
+        run_to(&mut chip, at + ahead + 1);
+        release(&mut chip, "SPI0");
+        enable(&mut chip, BITS8);
+        let at = send(&mut chip, 0xA5);
+        assert_eq!(waves(&mut chip, at, 50), first, "{ahead}");
+    }
+}
+
+/// Table 81: SPI0_IRQ is 18.
+#[test]
+fn an_spi_in_reset_requests_no_interrupt() {
+    let mut chip = chip();
+    enable(&mut chip, BITS8);
+    write(&mut chip, SPI0 + IMSC, TX);
+    crate::tests::assert_drops_its_interrupt(&mut chip, "SPI0", IRQ);
+}
+
 /// Slave mode, loopback and the frame formats other than Motorola's fault.
 ///
 /// RP2040-datasheet build 4c5ccacb2c2f table 519: MS is bit 2 and LBM bit

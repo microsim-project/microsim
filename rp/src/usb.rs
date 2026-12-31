@@ -123,7 +123,7 @@
 use microsim_core::peripheral::task::Registers;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
 use microsim_core::sim::Time;
-use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
+use microsim_core::sim::net::{DriverId, Electrical, Level, NetId};
 use microsim_core::{Finding, FindingKind, PeripheralFault, sim};
 use microsim_proto::usb::{Connection, Pins, Role, Speed};
 
@@ -341,22 +341,6 @@ const PULL_UP: Electrical = Electrical { pull_up: 1200.0, ..Electrical::PLACEHOL
 /// The pull-downs on DP and DM: RPD of USB 2.0 table 7-7.
 const PULL_DOWN: Electrical = Electrical { pull_down: 15_000.0, ..Electrical::PLACEHOLDER };
 
-/// What tells the controller that RESETS holds it in reset: a net inside the
-/// chip, which is high then.
-#[derive(Clone, Copy)]
-pub(crate) struct Held(NetId, DriverId);
-
-impl Held {
-    pub(crate) fn new(sim: &mut sim::Builder) -> Held {
-        let net = sim.net_add("USBCTRL_RESET");
-        Held(net, sim.driver_add(net, Electrical::PLACEHOLDER))
-    }
-
-    pub(crate) fn drive(self, held: bool, cx: &mut BusCx) {
-        cx.drive(self.1, if held { Drive::High } else { Drive::Low });
-    }
-}
-
 /// What the controller is wired to.
 #[derive(Clone, Copy)]
 struct Wires {
@@ -365,7 +349,6 @@ struct Wires {
     pull_up: DriverId,
     /// Those on DP and DM.
     pull_downs: [DriverId; 2],
-    held: Held,
 }
 
 /// What START_TRANS has started.
@@ -435,23 +418,15 @@ pub(crate) struct Usb {
     ints: u32,
     fresh: u32,
     raised_at: u64,
-    /// How often RESETS had put the controller into reset when the registers
-    /// were last looked at.
-    resets: u32,
 }
 
 impl Usb {
-    pub(crate) fn new(
-        sim: &mut sim::Builder,
-        [dp, dm]: [NetId; 2],
-        held: Held,
-        interrupt: u32,
-    ) -> Usb {
+    pub(crate) fn new(sim: &mut sim::Builder, [dp, dm]: [NetId; 2], interrupt: u32) -> Usb {
         let pins = Pins { dp, dm };
         let connection = Connection::new(sim, pins, "the RP2040's USB controller");
         let pull_up = sim.driver_add(dp, PULL_UP);
         let pull_downs = [dp, dm].map(|net| sim.driver_add(net, PULL_DOWN));
-        let wires = Wires { pins, connection, pull_up, pull_downs, held };
+        let wires = Wires { pins, connection, pull_up, pull_downs };
         Usb::with(interrupt, wires)
     }
 
@@ -487,17 +462,6 @@ impl Usb {
             ints: 0,
             fresh: 0,
             raised_at: 0,
-            resets: 0,
-        }
-    }
-
-    /// Reset the registers if RESETS has put the controller into reset since
-    /// they were last looked at.
-    fn sync(&mut self, cx: &BusCx) {
-        let resets = cx.shared::<Shared>().usb_resets;
-        if resets != self.resets {
-            self.reset();
-            (self.written_in_reset, self.resets) = (false, resets);
         }
     }
 
@@ -871,7 +835,6 @@ fn sys_check(cx: &mut BusCx) {
 
 impl Block for Usb {
     fn read(&mut self, offset: u32, cx: &mut BusCx) -> Result<u32, Refused> {
-        self.sync(cx);
         let value = match offset {
             SIE_CTRL if self.written_in_reset => {
                 return Err(Refused::Unmodelled("what SIE_CTRL holds after a write in reset"));
@@ -907,7 +870,6 @@ impl Block for Usb {
     }
 
     fn write(&mut self, offset: u32, value: u32, cx: &mut BusCx) -> Result<(), Refused> {
-        self.sync(cx);
         let unmodelled = |what| Err(Refused::Unmodelled(what));
         let mut new = self.clone();
         match offset {
@@ -986,7 +948,6 @@ impl Block for Usb {
     fn reset(&mut self) {
         *self = Usb {
             written_in_reset: self.written_in_reset,
-            resets: self.resets,
             ..Usb::with(self.interrupt, self.wires)
         };
     }
@@ -1060,7 +1021,6 @@ impl Controller {
         if !self.settling.is_early(register, old, new, now, period) {
             return;
         }
-        self.usb.block.sync(cx);
         if self.usb.block.is_reading(register) && !cx.shared::<Shared>().clocks.usb_is_as_sys(now) {
             let by = "AVAILABLE of a USB buffer control register, set less than a clk_usb cycle \
                       after the bits next to it,";
@@ -1113,6 +1073,12 @@ impl Registers for Controller {
     }
 
     /// The DPSRAM keeps what it holds, as an SRAM has no reset.
+    fn reset_alone(&mut self, initial: &Controller, _: &mut BusCx) -> Result<(), PeripheralFault> {
+        self.usb.clone_from(&initial.usb);
+        Ok(())
+    }
+
+    /// The DPSRAM keeps what it holds, but for a loss of power.
     fn reset(&mut self, initial: &Controller, cause: Reset, _: &mut BusCx) {
         self.usb.clone_from(&initial.usb);
         if cause == Reset::PowerOn {

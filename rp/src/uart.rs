@@ -175,19 +175,15 @@ pub(crate) struct Outputs {
 }
 
 impl Outputs {
-    /// The outputs of UART `index`, and its DREQs, with no characters.
+    /// The outputs of UART `index`, marking as after reset, and its DREQs,
+    /// with no characters.
     pub(crate) fn new(sim: &mut sim::Builder, index: usize) -> Outputs {
         let net = sim.net_add(format!("UART{index}_TX"));
         let txd = (net, sim.driver_add(net, INTERNAL));
+        // The marking state.
+        sim.drive(txd.1, Drive::High);
         let dreqs = ["TX", "RX"].map(|fifo| Dreq::new(sim, &format!("DREQ_UART{index}_{fifo}"), 0));
         Outputs { txd, dreqs }
-    }
-
-    /// Have the DREQs carry no characters, as after reset.
-    pub(crate) fn quiet(&self, cx: &mut BusCx) {
-        for dreq in &self.dreqs {
-            dreq.quiet(cx);
-        }
     }
 }
 
@@ -215,8 +211,6 @@ struct Frame {
     start: u64,
     /// The baud rate divisor, in 64ths.
     divisor: u32,
-    /// How often RESETS had put the UART into reset.
-    resets: u32,
 }
 
 #[derive(Clone)]
@@ -258,9 +252,6 @@ pub(crate) struct Uart {
     overrun: bool,
     /// The cycle at which the receive timeout ends.
     timeout_at: Option<u64>,
-    /// How often RESETS had put the UART into reset when the registers
-    /// were last looked at.
-    resets: u32,
     /// What the UART met on the line that has no model.
     failed: Option<&'static str>,
 }
@@ -290,21 +281,8 @@ impl Uart {
             receiving: false,
             overrun: false,
             timeout_at: None,
-            resets: 0,
             failed: None,
         }
-    }
-
-    /// Reset the registers if RESETS has put the UART into reset since
-    /// they were last looked at, and say whether it has.
-    fn sync(&mut self, cx: &BusCx) -> bool {
-        let resets = cx.shared::<Shared>().uart_resets[self.index];
-        let reset = resets != self.resets;
-        if reset {
-            self.reset();
-            self.resets = resets;
-        }
-        reset
     }
 
     /// Tell the clocks whether the UART is enabled.
@@ -408,13 +386,12 @@ impl Uart {
 
     /// The character that begins on the line at this cycle.
     fn frame(&self, cx: &BusCx) -> Frame {
-        Frame { start: cx.cycle, divisor: self.divisor, resets: self.resets }
+        Frame { start: cx.cycle, divisor: self.divisor }
     }
 
     /// The edge of `clk_peri` at which the next character of the transmit
     /// FIFO can begin, if the transmitter is enabled and has one.
     fn due(&mut self, cx: &BusCx) -> Option<u64> {
-        self.sync(cx);
         self.sending = false;
         let enabled = self.cr & (UARTEN | TXE) == UARTEN | TXE;
         (enabled && !self.tx.is_empty()).then(|| cx.next_edge())
@@ -423,7 +400,6 @@ impl Uart {
     /// Take the next character out of the transmit FIFO, if the
     /// transmitter is enabled and has one.
     fn send(&mut self, cx: &mut BusCx) -> Option<(u8, Frame)> {
-        self.sync(cx);
         if self.cr & (UARTEN | TXE) != UARTEN | TXE {
             return None;
         }
@@ -441,7 +417,6 @@ impl Uart {
     /// Whether the receiver is enabled, and the cycle its timeout ends
     /// at. A timeout that has ended raises its interrupt.
     fn listen(&mut self, cx: &BusCx) -> (bool, Option<u64>) {
-        self.sync(cx);
         if self.timeout_at.is_some_and(|at| at <= cx.cycle) {
             self.timeout_at = None;
             if !self.rx.is_empty() {
@@ -460,9 +435,6 @@ impl Uart {
     /// Take in the character `data` of `frame`, at the sample of its stop
     /// bit, which was high or not.
     fn received(&mut self, frame: Frame, data: u8, stop: bool, cx: &mut BusCx) {
-        if self.sync(cx) || frame.resets != self.resets {
-            return;
-        }
         self.receiving = false;
         if !stop && data == 0 {
             self.failed = Some("a break on the receive data");
@@ -509,8 +481,7 @@ fn edge(frame: Frame, periods: u64) -> u64 {
 /// Send and receive characters, for as long as the chip runs.
 pub(crate) async fn run(cx: Cx<Bus<Uart>>) {
     // The clock first, to go by the characters that were on the line before.
-    let watch = clocks::peri_watch(&cx, |uart: &mut Uart, bus| {
-        uart.sync(bus);
+    let watch = clocks::peri_watch(&cx, |uart: &Uart| {
         (uart.sending || uart.receiving).then(|| uart.name())
     });
     join(watch, join(transmit(&cx), receive(&cx))).await;
@@ -521,8 +492,6 @@ pub(crate) async fn run(cx: Cx<Bus<Uart>>) {
 /// 4.2.2.6).
 async fn transmit(cx: &Cx<Bus<Uart>>) {
     let txd = cx.regs(|uart| uart.block.outputs.txd.1);
-    // The marking state.
-    cx.drive(txd, Drive::High);
     loop {
         let Some(due) = cx.access(|uart, bus| uart.block.due(bus)) else {
             cx.written().await;
@@ -604,7 +573,6 @@ async fn receive(cx: &Cx<Bus<Uart>>) {
 
 impl Block for Uart {
     fn read(&mut self, offset: u32, cx: &mut BusCx) -> Result<u32, Refused> {
-        self.sync(cx);
         if let Some(what) = self.failed {
             return Err(Refused::Unmodelled(what));
         }
@@ -660,7 +628,6 @@ impl Block for Uart {
     }
 
     fn write(&mut self, offset: u32, value: u32, cx: &mut BusCx) -> Result<(), Refused> {
-        self.sync(cx);
         if let Some(what) = self.failed {
             return Err(Refused::Unmodelled(what));
         }
@@ -732,16 +699,7 @@ impl Block for Uart {
     }
 
     fn reset(&mut self) {
-        *self = Uart {
-            resets: self.resets,
-            ..Uart::new(self.index, self.interrupt, self.outputs, self.rxd)
-        };
-    }
-
-    /// The DREQs have no characters, as after reset.
-    fn chip_reset(&mut self, _: microsim_core::peripheral::Reset, cx: &mut BusCx) {
-        self.reset();
-        self.outputs.quiet(cx);
+        *self = Uart::new(self.index, self.interrupt, self.outputs, self.rxd);
     }
 
     /// An interrupt raised at one edge of `clk_peri` is requested from the
@@ -1604,6 +1562,90 @@ mod tests {
         chip.write(CLK_PERI_CTRL, Size::Word, 0).unwrap();
         run(&mut chip, BIT);
         assert_eq!(findings(&chip), []);
+    }
+
+    /// Put UART0 into reset and out of it.
+    fn reset_quickly(chip: &mut Standalone) {
+        // RESETS' RESET, setting: UART0 is bit 22 (table 203).
+        chip.write(0x4000_E000, Size::Word, 1 << 22).unwrap();
+        run(chip, 1);
+        release(chip, "UART0");
+    }
+
+    /// A reset ends the character that the UART sends: the line marks from then
+    /// on.
+    ///
+    /// Section 2.14.1: a peripheral in reset is as after reset, and the
+    /// transmit data is high while the UART is idle (section 4.2.2.6).
+    #[test]
+    fn a_reset_ends_the_character_on_the_line() {
+        let (mut chip, _) = enabled();
+        write(&mut chip, DR, 0x55);
+        // In the start bit.
+        run(&mut chip, BIT / 2);
+        let reset = chip.cycles();
+        reset_quickly(&mut chip);
+        run(&mut chip, 12 * BIT);
+        let levels = levels_from(&chip, "GPIO0", reset);
+        assert_eq!(levels, [(levels[0].0, Level::High)]);
+        assert!(levels[0].0 <= 1, "{levels:?}");
+    }
+
+    /// A character that is written after a reset ended another is sent as the
+    /// first one was, at once.
+    #[test]
+    fn a_character_after_a_reset_waits_for_none_before_it() {
+        let (mut chip, _) = enabled();
+        let sent = |chip: &mut Standalone| {
+            let start = chip.cycles();
+            write(chip, DR, 0x55);
+            run(chip, 11 * BIT);
+            levels_from(chip, "GPIO0", start)
+        };
+        let first = sent(&mut chip);
+        write(&mut chip, DR, 0);
+        run(&mut chip, BIT / 2);
+        reset_quickly(&mut chip);
+        for (register, value) in [(IBRD, 4), (LCR_H, FORMAT), (CR, ENABLED)] {
+            write(&mut chip, register, value);
+        }
+        run(&mut chip, 1);
+        assert_eq!(sent(&mut chip), first);
+    }
+
+    /// A character that the UART received while it was put into reset is lost,
+    /// and one after the reset is not.
+    #[test]
+    fn a_reset_ends_the_character_that_is_received() {
+        let (mut chip, host) = enabled();
+        // A start bit, that is over before the next character.
+        let start = chip.cycles() + 2;
+        chip.driver_schedule(host, Drive::Low, chip.time_of_cycle(start));
+        chip.driver_schedule(host, Drive::High, chip.time_of_cycle(start + BIT));
+        run(&mut chip, BIT + 8);
+        reset_quickly(&mut chip);
+        for (register, value) in [(IBRD, 4), (LCR_H, FORMAT), (CR, ENABLED)] {
+            write(&mut chip, register, value);
+        }
+        run(&mut chip, 2);
+        send(&mut chip, host, 0x5A, true);
+        assert_eq!(read(&mut chip, DR), 0x5A);
+        assert_eq!(read(&mut chip, FR) & RXFE, RXFE);
+    }
+
+    /// Table 81: UART0_IRQ is 20.
+    #[test]
+    fn a_uart_in_reset_requests_no_interrupt() {
+        let (mut chip, _) = enabled();
+        write(&mut chip, IMSC, TX);
+        // The transmit interrupt comes as the FIFO falls to 4 characters: with
+        // the second, as the first left it at once.
+        write(&mut chip, IFLS, 0);
+        for _ in 0..6 {
+            write(&mut chip, DR, 0x55);
+        }
+        run(&mut chip, 11 * BIT);
+        crate::tests::assert_drops_its_interrupt(&mut chip, "UART0", 20);
     }
 
     /// A character waits while `clk_peri` is stopped, which is a finding, and

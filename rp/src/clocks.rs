@@ -793,7 +793,7 @@ pub(crate) fn needs_peri(cx: &mut BusCx, by: &'static str) {
 /// the line.
 pub(crate) async fn peri_watch<B: Block>(
     cx: &Cx<Bus<B>>,
-    at_work: impl Fn(&mut B, &BusCx) -> Option<&'static str>,
+    at_work: impl Fn(&B) -> Option<&'static str>,
 ) {
     // The frequency that clk_peri runs at, and that it last ran at.
     let (mut hz, mut last) = (None, None);
@@ -801,7 +801,7 @@ pub(crate) async fn peri_watch<B: Block>(
         cx.access(|bus, cx| {
             let now = cx.time();
             let new = cx.shared::<Shared>().clocks.peri_hz(now);
-            if let Some(by) = at_work(&mut bus.block, cx) {
+            if let Some(by) = at_work(&bus.block) {
                 if new.is_none() && hz.is_some() {
                     cx.report(Finding::clock_stopped(now, by));
                 } else if new.is_some() && last.is_some() && new != last {

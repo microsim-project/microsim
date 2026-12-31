@@ -5,7 +5,7 @@ use std::future::pending;
 use std::pin::Pin;
 
 use microsim_core::peripheral::task::Cx;
-use microsim_core::sim::net::{Drive, Level};
+use microsim_core::sim::net::Drive;
 use microsim_core::sim::{Time, first};
 use microsim_core::{Finding, PeripheralFault};
 use microsim_proto::usb::packet::{DataPid, HandshakePid, Packet, PacketError, TokenPid};
@@ -31,7 +31,7 @@ pub(crate) async fn run(cx: Cx<Controller>) {
     let wires = cx.regs(|controller| controller.usb.block.wires);
     let mut role = None;
     loop {
-        role = role_other(cx, wires, role).await;
+        role = role_other(cx, role).await;
         let acts: Part = match role {
             None => continue,
             Some(Role::Device) => {
@@ -40,7 +40,7 @@ pub(crate) async fn run(cx: Cx<Controller>) {
             }
             Some(Role::Host) => Box::pin(host::run(cx, wires)),
         };
-        let ends = async { _ = role_other(cx, wires, role).await };
+        let ends = async { _ = role_other(cx, role).await };
         let either: [Part; 2] = [Box::pin(ends), acts];
         first(either).await;
         for driver in wires.pull_downs.into_iter().chain([wires.pull_up]) {
@@ -54,20 +54,14 @@ pub(crate) async fn run(cx: Cx<Controller>) {
     }
 }
 
-/// Wait for another role on the bus than `role`, and return it. RESETS can end
-/// one too.
-async fn role_other(cx: Cx<Controller>, wires: Wires, role: Option<Role>) -> Option<Role> {
+/// Wait for another role on the bus than `role`, and return it.
+async fn role_other(cx: Cx<Controller>, role: Option<Role>) -> Option<Role> {
     loop {
-        let changes = [cx.written(), cx.changed(wires.held.0)];
-        let is = cx.access(|controller, bus| {
-            controller.usb.block.sync(bus);
-            controller.usb.block.role()
-        });
-        let is = is.filter(|_| cx.level(wires.held.0) != Level::High);
+        let is = cx.regs(|controller| controller.usb.block.role());
         if is != role {
             return is;
         }
-        first(changes).await;
+        cx.written().await;
     }
 }
 
@@ -303,7 +297,6 @@ pub(super) fn act(cx: Cx<Controller>, act: impl FnOnce(&mut Usb)) {
 /// interrupts follow.
 pub(super) fn change(cx: Cx<Controller>, change: impl FnOnce(&mut Controller)) {
     cx.access(|controller, bus| {
-        controller.usb.block.sync(bus);
         let before = controller.usb.block.losable();
         change(controller);
         let usb = &mut controller.usb.block;

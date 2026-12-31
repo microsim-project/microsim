@@ -13,6 +13,7 @@
 //! WDSEL, which picks what the watchdog resets, has no model.
 
 use microsim_core::peripheral::BusCx;
+use microsim_core::sim::Time;
 
 use crate::Shared;
 use crate::bus::{Block, Modelled, Refused};
@@ -69,7 +70,17 @@ pub(crate) const REGISTERS: &[Modelled] = &[
 ];
 
 #[derive(Default)]
-pub(crate) struct Resets;
+pub(crate) struct Resets {
+    /// The bit of each peripheral with a model, as a mask, and an address of
+    /// it.
+    bases: Vec<(u32, u32)>,
+}
+
+impl Resets {
+    pub(crate) fn new(bases: Vec<(u32, u32)>) -> Resets {
+        Resets { bases }
+    }
+}
 
 impl Block for Resets {
     fn read(&mut self, offset: u32, cx: &mut BusCx) -> Result<u32, Refused> {
@@ -81,111 +92,51 @@ impl Block for Resets {
         }
     }
 
-    #[expect(clippy::too_many_lines, reason = "what a reset does to each peripheral, one by one")]
     fn write(&mut self, offset: u32, value: u32, cx: &mut BusCx) -> Result<(), Refused> {
         match offset {
             RESET => {
                 // A PLL in reset gives no clock.
                 cx.shared::<Shared>().clocks.without_plls(value).set(cx)?;
                 let now = cx.clock.time_of_edge(cx.cycle);
-                let timer = bit("TIMER").expect("RESETS has the timer");
                 let shared = cx.shared_mut::<Shared>();
+                let (held, released) = (value & !shared.held & ALL, shared.held & !value);
+                let is = |bits: u32, name| bits & bit(name).expect("RESETS has it") != 0;
                 // The timer counts from 0 once it is out of reset.
-                if shared.held & !value & timer != 0 {
+                if is(released, "TIMER") {
                     shared.timer_zero = shared.clocks.tick_count(now);
                 }
-                if !shared.held & value & timer != 0 {
-                    shared.timer_armed = false;
-                    shared.timer_resets += 1;
-                }
-                // The RTC in reset needs no clock.
-                if !shared.held & value & bit("RTC").expect("RESETS has the RTC") != 0 {
-                    shared.rtc_resets += 1;
-                    shared.rtc_free_from = Some(microsim_core::sim::Time::ZERO);
-                }
-                // A UART in reset requests no DMA transfers.
-                let mut quiet_uarts = Vec::new();
-                for (uart, name) in ["UART0", "UART1"].into_iter().enumerate() {
-                    if !shared.held & value & bit(name).expect("RESETS has the UARTs") != 0 {
-                        shared.uarts_enabled &= !(1 << uart);
-                        shared.uart_resets[uart] += 1;
-                        quiet_uarts.push(shared.uart[uart]);
-                    }
-                }
-                // A PIO block in reset drives nothing.
-                let (mut quiet, mut quiet_spis) = (Vec::new(), Vec::new());
-                for (pio, name) in ["PIO0", "PIO1"].into_iter().enumerate() {
-                    if !shared.held & value & bit(name).expect("RESETS has the PIO blocks") != 0 {
-                        shared.pio_resets[pio] += 1;
-                        quiet.push(shared.pio[pio]);
-                    }
-                }
-                // An SPI in reset has its outputs idle, as after reset.
-                for (spi, name) in ["SPI0", "SPI1"].into_iter().enumerate() {
-                    if !shared.held & value & bit(name).expect("RESETS has the SPIs") != 0 {
-                        shared.spis_enabled &= !(1 << spi);
-                        shared.spi_resets[spi] += 1;
-                        quiet_spis.push(shared.spi[spi]);
-                    }
-                }
-                // An I2C in reset releases its lines, as after reset.
-                let mut quiet_i2cs = Vec::new();
-                for (i2c, name) in ["I2C0", "I2C1"].into_iter().enumerate() {
-                    if !shared.held & value & bit(name).expect("RESETS has the I2Cs") != 0 {
-                        shared.i2c_resets[i2c] += 1;
-                        quiet_i2cs.push(shared.i2c[i2c]);
-                    }
-                }
-                if !shared.held & value & bit("DMA").expect("RESETS has the DMA") != 0 {
-                    shared.dma_resets += 1;
-                }
-                // The PWM in reset has its outputs and DREQs low, as after
-                // reset.
-                let pwm = (!shared.held & value & bit("PWM").expect("RESETS has the PWM") != 0)
-                    .then(|| {
-                        shared.pwm_resets += 1;
-                        shared.pwm
-                    });
-                let usb = bit("USBCTRL").expect("RESETS has the USB controller");
-                if !shared.held & value & usb != 0 {
-                    shared.usb_attached = false;
-                    shared.usb_resets += 1;
-                }
-                let usb_held = (shared.held ^ value) & usb != 0;
-                let usb_held = usb_held.then_some((shared.usb, value & usb != 0));
-                // The ADC in reset requests no DMA transfers, and needs no
-                // clock.
-                let adc = (!shared.held & value & bit("ADC").expect("RESETS has the ADC") != 0)
-                    .then(|| {
-                        shared.adc_enabled = false;
-                        shared.adc_resets += 1;
-                        shared.adc
-                    });
                 // The pins' edges count from when IO_BANK0 leaves reset.
-                if shared.held & !value & bit("IO_BANK0").expect("RESETS has IO_BANK0") != 0 {
+                if is(released, "IO_BANK0") {
                     shared.bank0_released = now;
                 }
+                // What a peripheral in reset no longer needs of the clocks.
+                if is(held, "TIMER") {
+                    shared.timer_armed = false;
+                }
+                if is(held, "RTC") {
+                    shared.rtc_free_from = Some(Time::ZERO);
+                }
+                for index in 0..2 {
+                    if is(held, ["UART0", "UART1"][index]) {
+                        shared.uarts_enabled &= !(1 << index);
+                    }
+                    if is(held, ["SPI0", "SPI1"][index]) {
+                        shared.spis_enabled &= !(1 << index);
+                    }
+                }
+                if is(held, "USBCTRL") {
+                    shared.usb_attached = false;
+                }
+                if is(held, "ADC") {
+                    shared.adc_enabled = false;
+                }
                 shared.hold(value & ALL);
-                for outputs in quiet {
-                    outputs.drive(0, 0, cx);
-                }
-                if let Some(pwm) = pwm {
-                    pwm.quiet(cx);
-                }
-                for outputs in quiet_spis {
-                    outputs.quiet(cx);
-                }
-                for outputs in quiet_uarts {
-                    outputs.quiet(cx);
-                }
-                for outputs in quiet_i2cs {
-                    outputs.quiet(cx);
-                }
-                if let Some(adc) = adc {
-                    adc.quiet(cx);
-                }
-                if let Some((net, held)) = usb_held {
-                    net.drive(held, cx);
+                // The chip resets each once the write is over. It is let go
+                // again at once, as its Bus says what an access does while
+                // RESETS holds it.
+                for &(_, base) in self.bases.iter().filter(|(bit, _)| held & bit != 0) {
+                    cx.peripheral_reset(base, true);
+                    cx.peripheral_reset(base, false);
                 }
                 // Pads that are now in reset act as after reset.
                 Shared::settle(cx);
@@ -319,6 +270,32 @@ mod tests {
         );
         crate::tests::release(&mut chip, "SYSCFG");
         assert_eq!(chip.read(0x4000_4000, Size::Word), Ok(0));
+    }
+
+    /// A peripheral in reset requests no interrupt, from the cycle it is put
+    /// into reset at.
+    ///
+    /// Section 2.14.1: a peripheral in reset is as after reset, where no
+    /// interrupt of any is enabled. Table 81 has the interrupts' numbers.
+    #[test]
+    fn a_peripheral_in_reset_requests_no_interrupt() {
+        // Each with a register that forces its first interrupt, which comes
+        // after the one that enables it, and that interrupt's number.
+        for (name, forces, number) in [
+            ("TIMER", 0x4005_403C, 0),
+            ("PWM", 0x4005_00AC, 4),
+            ("PIO0", 0x5020_0130, 7),
+            ("DMA", 0x5000_0408, 11),
+            ("ADC", 0x4004_C01C, 22),
+            ("RTC", 0x4005_C028, 25),
+        ] {
+            // wfi, and a branch back to it.
+            let mut chip = crate::tests::chip_running(&[0x30, 0xBF, 0xFD, 0xE7]);
+            crate::tests::release(&mut chip, name);
+            chip.write(forces - 4, Size::Word, 1).unwrap();
+            chip.write(forces, Size::Word, 1).unwrap();
+            crate::tests::assert_drops_its_interrupt(&mut chip, name, number);
+        }
     }
 
     /// A PLL in reset is powered down, and a reset of the PLL that the system

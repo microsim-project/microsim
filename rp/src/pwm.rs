@@ -73,7 +73,6 @@ use microsim_core::sim::net::{Drive, DriverId, Edges, Electrical, Level, NetId, 
 use microsim_core::sim::{Clock, first};
 use microsim_core::{PeripheralFault, sim};
 
-use crate::Shared;
 use crate::bus::{Block, Bus, Modelled, Refused};
 use crate::dreq::Pulse;
 
@@ -206,16 +205,6 @@ impl Outputs {
             };
             if cx.nets.drive_of(driver) != drive {
                 cx.drive(driver, drive);
-            }
-        }
-    }
-
-    /// Drive the outputs and the DREQs low, as after reset.
-    pub(crate) fn quiet(&self, cx: &mut BusCx) {
-        self.drive(0, 0, cx);
-        for wrap in &self.wraps {
-            if wrap.high(cx.nets) {
-                wrap.drive(false, cx);
             }
         }
     }
@@ -587,9 +576,6 @@ pub(crate) struct Pwm {
     driven: (u16, u16),
     /// The DREQs driven high, a bit each.
     pulsing: u32,
-    /// How often RESETS had put the PWM into reset when the registers were
-    /// last looked at.
-    resets: u32,
 }
 
 impl Pwm {
@@ -603,7 +589,6 @@ impl Pwm {
             intf: 0,
             driven: (0, 0),
             pulsing: 0,
-            resets: 0,
         }
     }
 
@@ -667,11 +652,6 @@ impl Pwm {
     /// counters say. A slice that wraps sets its bit in INTR. Fails if a
     /// slice counts a B input that nothing drives.
     fn catch_up(&mut self, cx: &mut BusCx) -> Result<(), Refused> {
-        let resets = cx.shared::<Shared>().pwm_resets;
-        if resets != self.resets {
-            self.reset();
-            self.resets = resets;
-        }
         for index in 0..SLICES {
             while let Some((edge, adjust)) = self.slices[index].adjustment(cx.clock)
                 && edge <= cx.cycle
@@ -933,7 +913,7 @@ impl Block for Pwm {
     }
 
     fn reset(&mut self) {
-        *self = Pwm { resets: self.resets, ..Pwm::new(self.interrupt, self.outputs) };
+        *self = Pwm::new(self.interrupt, self.outputs);
     }
 
     /// A wrap at one edge requests the interrupt from the next, as the

@@ -65,8 +65,6 @@
 // empty, what INTR reads with THRESH 0 and an empty FIFO (the model: 0, its
 // reset value, though the level is not below the threshold), and what the
 // DREQ does with a THRESH other than 1.
-// TODO: an interrupt stays requested while RESETS holds the ADC in reset,
-// until the ADC is next accessed.
 
 use std::collections::{BTreeMap, VecDeque};
 
@@ -219,9 +217,6 @@ pub(crate) struct Adc {
     pace: u64,
     /// The edge at which the FIFO last reached the threshold.
     raised_at: Option<u64>,
-    /// How often RESETS had put the ADC into reset when the registers were
-    /// last looked at.
-    resets: u32,
 }
 
 impl Adc {
@@ -250,17 +245,6 @@ impl Adc {
             converting: None,
             pace: 0,
             raised_at: None,
-            resets: 0,
-        }
-    }
-
-    /// Reset the registers if RESETS has put the ADC into reset since they were
-    /// last looked at.
-    fn sync(&mut self, cx: &BusCx) {
-        let resets = cx.shared::<Shared>().adc_resets;
-        if resets != self.resets {
-            self.reset();
-            self.resets = resets;
         }
     }
 
@@ -299,7 +283,6 @@ impl Adc {
 
     /// The edge at which the next conversion begins, if one is to.
     fn due(&mut self, cx: &BusCx) -> Option<u64> {
-        self.sync(cx);
         let free_running = self.cs & (EN | START_MANY) == EN | START_MANY;
         self.starting.or_else(|| free_running.then(|| self.trigger(cx.next_edge())))
     }
@@ -352,7 +335,6 @@ impl Adc {
 
     /// End the conversion under way, unless a write has.
     fn finish(&mut self, cx: &mut BusCx) {
-        self.sync(cx);
         let Some(code) = self.converting.take() else { return };
         self.result = code;
         // "AINSEL will be updated after each conversion with the
@@ -479,7 +461,6 @@ pub(crate) async fn run(cx: Cx<Bus<Adc>>) {
 
 impl Block for Adc {
     fn read(&mut self, offset: u32, cx: &mut BusCx) -> Result<u32, Refused> {
-        self.sync(cx);
         let flag = |set: bool, flag: u32| if set { flag } else { 0 };
         match offset {
             CS => Ok(self.cs | flag(self.ready(cx), READY)),
@@ -503,7 +484,6 @@ impl Block for Adc {
     }
 
     fn write(&mut self, offset: u32, value: u32, cx: &mut BusCx) -> Result<(), Refused> {
-        self.sync(cx);
         match offset {
             CS => self.control(value, cx)?,
             FCS => {
@@ -543,14 +523,7 @@ impl Block for Adc {
     }
 
     fn reset(&mut self) {
-        let new = Adc::new(self.interrupt, self.supply, self.temperature.clone(), self.dreq);
-        *self = Adc { resets: self.resets, ..new };
-    }
-
-    /// The DREQ has no samples, as after reset.
-    fn chip_reset(&mut self, _: microsim_core::peripheral::Reset, cx: &mut BusCx) {
-        self.reset();
-        self.dreq.quiet(cx);
+        *self = Adc::new(self.interrupt, self.supply, self.temperature.clone(), self.dreq);
     }
 
     /// The FIFO's interrupt, from the edge after the one it rose at.

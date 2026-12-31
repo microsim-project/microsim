@@ -301,9 +301,6 @@ pub(crate) struct Rtc {
     /// INTR.
     intr: u32,
     requests: Requests,
-    /// How often RESETS had put the RTC into reset when the registers
-    /// were last looked at.
-    resets: u32,
 }
 
 impl Rtc {
@@ -329,16 +326,6 @@ impl Rtc {
             latched: None,
             intr: 0,
             requests: Requests::default(),
-            resets: 0,
-        }
-    }
-
-    /// Reset the registers if RESETS has put the RTC into reset since they
-    /// were last looked at.
-    fn sync(&mut self, cx: &BusCx) {
-        let resets = cx.shared::<Shared>().rtc_resets;
-        if resets != self.resets {
-            *self = Rtc { resets, ..Rtc::new(self.interrupt) };
         }
     }
 
@@ -401,7 +388,6 @@ impl Rtc {
     /// Work the RTC out up to `cx.cycle`, and have INTR and the interrupt
     /// follow it.
     fn settle(&mut self, cx: &mut BusCx) -> Result<(), &'static str> {
-        self.sync(cx);
         let until = cx.clock.time_of_edge(cx.cycle);
         while let Some(&(at, crossing)) = self.crossing.front() {
             if at > until {
@@ -600,13 +586,7 @@ impl Block for Rtc {
     }
 
     fn reset(&mut self) {
-        *self = Rtc { resets: self.resets, ..Rtc::new(self.interrupt) };
-    }
-
-    /// The RTC needs no clock, as after reset.
-    fn chip_reset(&mut self, _: microsim_core::peripheral::Reset, cx: &mut BusCx) {
-        self.reset();
-        self.share(cx);
+        *self = Rtc::new(self.interrupt);
     }
 
     /// An interrupt raised at one clock edge is requested from the next.

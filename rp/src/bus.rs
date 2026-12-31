@@ -370,6 +370,12 @@ impl<B: Block> Peripheral for Bus<B> {
         self.block.chip_reset(cause, cx);
         Ok(())
     }
+
+    /// RESETS puts it into reset.
+    fn reset_alone(&mut self, _: &mut BusCx) -> Result<(), PeripheralFault> {
+        self.block.reset();
+        Ok(())
+    }
 }
 
 /// So that a block with a function that runs alongside it can be an
@@ -377,6 +383,15 @@ impl<B: Block> Peripheral for Bus<B> {
 impl<B: Block> Registers for Bus<B> {
     fn interrupts(&self, cycle: u64) -> u64 {
         self.block.interrupts(cycle)
+    }
+
+    /// RESETS puts it into reset.
+    fn reset_alone(&mut self, initial: &Self, _: &mut BusCx) -> Result<(), PeripheralFault>
+    where
+        Self: Clone,
+    {
+        self.clone_from(initial);
+        Ok(())
     }
 }
 
@@ -491,7 +506,7 @@ mod tests {
             builder.memory("ram", 0, 0x100, true, 0);
             let plain = Bus { block: Plain::default(), names: names(BASE), reset: Some(1) };
             builder.peripheral("PLAIN", BASE, BASE + 4 * BLOCK - 1, plain);
-            let resets = Bus { block: Resets, names: names(RESETS), reset: None };
+            let resets = Bus { block: Resets::default(), names: names(RESETS), reset: None };
             builder.peripheral("RESETS", RESETS, RESETS + 4 * BLOCK - 1, resets);
             let nets = crate::pad::QSPI.map(|name| sim.net_add(name));
             let gpios = crate::pad::GPIOS.map(|name| sim.net_add(name));
@@ -501,9 +516,7 @@ mod tests {
             let i2c = [0, 1].map(|index| crate::i2c::Outputs::new(sim, index));
             let uart = [0, 1].map(|index| crate::uart::Outputs::new(sim, index));
             let clocks = outputs::wires(sim);
-            let usb = crate::usb::Held::new(sim);
-            let adc = crate::adc::dreq(sim);
-            let outputs = crate::Outputs { xip: nets, uart, pio, pwm, spi, i2c, clocks, usb, adc };
+            let outputs = crate::Outputs { xip: nets, uart, pio, pwm, spi, i2c, clocks };
             let [input, output, ground] = [nets[0]; 3];
             let crystal = Pins { input, output, ground };
             let pins = Characteristics {

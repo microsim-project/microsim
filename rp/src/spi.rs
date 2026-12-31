@@ -203,22 +203,6 @@ impl Outputs {
     pub(crate) fn of_role(&self, role: usize) -> NetId {
         [self.csn, self.sck, self.tx][role - 1].0
     }
-
-    /// Drive the outputs idle, as after reset: SCK low, CSn high and TX
-    /// low (section 4.4.3.10). The DREQs have no words.
-    pub(crate) fn quiet(&self, cx: &mut BusCx) {
-        for ((_, driver), high) in [(self.sck, false), (self.csn, true), (self.tx, false)] {
-            let drive = if high { Drive::High } else { Drive::Low };
-            if cx.nets.drive_of(driver) != drive {
-                cx.drive(driver, drive);
-            }
-        }
-        for dreq in &self.dreqs {
-            if dreq.words(cx.nets) != 0 {
-                dreq.offer(0, cx);
-            }
-        }
-    }
 }
 
 /// A frame on the line, and what its halves are counted with.
@@ -234,8 +218,6 @@ struct Frame {
     bits: u32,
     sph: bool,
     spo: bool,
-    /// How often RESETS had put the SPI into reset.
-    resets: u32,
 }
 
 /// The cycle of `clk_peri` that is `halves` halves of a bit from the start of
@@ -270,9 +252,6 @@ pub(crate) struct Spi {
     sending: bool,
     /// The cycle at which the receive timeout ends.
     timeout_at: Option<u64>,
-    /// How often RESETS had put the SPI into reset when the registers
-    /// were last looked at.
-    resets: u32,
 }
 
 impl Spi {
@@ -294,20 +273,7 @@ impl Spi {
             offered: [0; 2],
             sending: false,
             timeout_at: None,
-            resets: 0,
         }
-    }
-
-    /// Reset the registers if RESETS has put the SPI into reset since
-    /// they were last looked at, and say whether it has.
-    fn sync(&mut self, cx: &BusCx) -> bool {
-        let resets = cx.shared::<Shared>().spi_resets[self.index];
-        let reset = resets != self.resets;
-        if reset {
-            self.reset();
-            self.resets = resets;
-        }
-        reset
     }
 
     /// Tell the clocks whether the SPI is enabled.
@@ -412,14 +378,12 @@ impl Spi {
     /// The edge of `clk_peri` at which the frame of the next word of the
     /// transmit FIFO can start, if the SPI is enabled and has one.
     fn due(&mut self, cx: &BusCx) -> Option<u64> {
-        self.sync(cx);
         (self.cr1 & SSE != 0 && !self.tx.is_empty()).then(|| cx.next_edge())
     }
 
     /// The frame of the next word of the transmit FIFO, starting at this
     /// cycle, if the SPI is enabled and has one.
     fn next(&mut self, cx: &mut BusCx) -> Option<Frame> {
-        self.sync(cx);
         if self.cr1 & SSE == 0 {
             return None;
         }
@@ -433,14 +397,7 @@ impl Spi {
             bits: (self.cr0 & DSS) + 1,
             sph: self.cr0 & SPH != 0,
             spo: self.cr0 & SPO != 0,
-            resets: self.resets,
         })
-    }
-
-    /// Whether a frame begun with `resets` is still on the line: RESETS
-    /// has not put the SPI into reset since.
-    fn stands(&mut self, resets: u32, cx: &BusCx) -> bool {
-        !self.sync(cx) && self.resets == resets
     }
 
     /// The level of RX: the OR of the pins with it as their function
@@ -481,7 +438,6 @@ impl Spi {
     /// The cycle the receive timeout ends at. A timeout that has ended
     /// raises its interrupt, if the receive FIFO is not empty.
     fn idle(&mut self, cx: &BusCx) -> Option<u64> {
-        self.sync(cx);
         if self.timeout_at.is_some_and(|at| at <= cx.cycle) {
             self.timeout_at = None;
             if !self.rx.is_empty() {
@@ -513,10 +469,7 @@ fn set(cx: &Cx<Bus<Spi>>, (_, driver): (NetId, DriverId), high: bool) {
 /// the chip runs.
 pub(crate) async fn run(cx: Cx<Bus<Spi>>) {
     // The clock first, to go by the frame that was on the line before.
-    let watch = clocks::peri_watch(&cx, |spi: &mut Spi, bus| {
-        spi.sync(bus);
-        spi.sending.then(|| spi.name())
-    });
+    let watch = clocks::peri_watch(&cx, |spi: &Spi| spi.sending.then(|| spi.name()));
     join(watch, transfer(&cx)).await;
 }
 
@@ -541,32 +494,24 @@ async fn transfer(cx: &Cx<Bus<Spi>>) {
 }
 
 /// Send the frame `frame`, and with SPH 1 those that follow it at once,
-/// and wait out the time between frames. Returns early if RESETS puts the
-/// SPI into reset, which quiets the outputs.
+/// and wait out the time between frames.
 async fn send(cx: &Cx<Bus<Spi>>, mut frame: Frame) {
     let outputs = cx.regs(|spi| spi.block.outputs);
-    let until = async |frame: &Frame, halves: u64| {
-        cx.until(edge(frame, halves)).await;
-        cx.access(|spi, bus| spi.block.stands(frame.resets, bus))
-    };
+    let until = async |frame: &Frame, halves: u64| cx.until(edge(frame, halves)).await;
     set(cx, outputs.csn, false);
     loop {
         let (bits, active) = (frame.bits, !frame.spo);
         let mut data = 0;
         for bit in 0..bits {
             let halves = 2 * u64::from(bit);
-            if !until(&frame, halves + 1).await {
-                return;
-            }
+            until(&frame, halves + 1).await;
             // "The data is now captured on the rising and propagated on
             // the falling edges" with SPO 0 and SPH 0, and the other way
             // round with SPH 1 (sections 4.4.3.10 and 4.4.3.11). SPO
             // inverts SCK (sections 4.4.3.12 and 4.4.3.13).
             set(cx, outputs.tx, frame.data >> (bits - 1 - bit) & 1 != 0);
             set(cx, outputs.sck, active == frame.sph);
-            if !until(&frame, halves + 2).await {
-                return;
-            }
+            until(&frame, halves + 2).await;
             set(cx, outputs.sck, active != frame.sph);
             let high = cx.access(|spi, bus| {
                 spi.block.sample(bus).unwrap_or_else(|what| {
@@ -588,17 +533,15 @@ async fn send(cx: &Cx<Bus<Spi>>, mut frame: Frame) {
             frame = next;
             continue;
         }
-        if !frame.sph && !until(&frame, last + 1).await {
-            return;
+        if !frame.sph {
+            until(&frame, last + 1).await;
         }
         set(cx, outputs.sck, frame.spo);
         // "the SSPFSSOUT line is returned to its idle HIGH state one
         // SSPCLKOUT period after the last bit has been captured", and
         // "the transmit data line SSPTXD is arbitrarily forced LOW"
         // (section 4.4.3.10).
-        if !until(&frame, last + 2).await {
-            return;
-        }
+        until(&frame, last + 2).await;
         set(cx, outputs.csn, true);
         set(cx, outputs.tx, false);
         cx.regs(|spi| spi.block.ended(&frame));
@@ -612,7 +555,6 @@ async fn send(cx: &Cx<Bus<Spi>>, mut frame: Frame) {
 
 impl Block for Spi {
     fn read(&mut self, offset: u32, cx: &mut BusCx) -> Result<u32, Refused> {
-        self.sync(cx);
         match offset {
             SSPCR0 => Ok(self.cr0),
             SSPCR1 => Ok(self.cr1),
@@ -657,7 +599,6 @@ impl Block for Spi {
     }
 
     fn write(&mut self, offset: u32, value: u32, cx: &mut BusCx) -> Result<(), Refused> {
-        self.sync(cx);
         let on_the_line = |changes: bool| match changes && self.sending {
             true => Err(Refused::Unmodelled(
                 "a change of the format or the bit rate while a frame is on the line",
@@ -731,13 +672,7 @@ impl Block for Spi {
     }
 
     fn reset(&mut self) {
-        *self = Spi { resets: self.resets, ..Spi::new(self.index, self.interrupt, self.outputs) };
-    }
-
-    /// The outputs are idle and the DREQs have no words, as after reset.
-    fn chip_reset(&mut self, _: microsim_core::peripheral::Reset, cx: &mut BusCx) {
-        self.reset();
-        self.outputs.quiet(cx);
+        *self = Spi::new(self.index, self.interrupt, self.outputs);
     }
 
     /// An interrupt raised at one edge of `clk_peri` is requested from the

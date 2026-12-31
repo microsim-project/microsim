@@ -87,10 +87,6 @@ struct Shared {
     /// An alarm of the timer was armed when its registers were last
     /// written.
     timer_armed: bool,
-    /// How often RESETS has put the timer into reset.
-    timer_resets: u32,
-    /// How often RESETS has put the RTC into reset.
-    rtc_resets: u32,
     /// When the RTC stops needing `clk_rtc`, or None while it is enabled:
     /// it needs it while it runs or a write is on its way to it.
     rtc_free_from: Option<Time>,
@@ -99,31 +95,9 @@ struct Shared {
     /// The UARTs that were enabled when their registers were last
     /// written, one bit each.
     uarts_enabled: u32,
-    /// How often RESETS has put each UART into reset.
-    uart_resets: [u32; 2],
-    /// The UARTs' transmit data and DREQs.
-    uart: [uart::Outputs; 2],
-    /// How often RESETS has put PIO0 and PIO1 into reset.
-    pio_resets: [u32; 2],
-    /// How often RESETS has put the DMA into reset.
-    dma_resets: u32,
-    /// How often RESETS has put the PWM into reset.
-    pwm_resets: u32,
     /// The SPIs that were enabled when their registers were last
     /// written, one bit each.
     spis_enabled: u32,
-    /// How often RESETS has put each SPI into reset.
-    spi_resets: [u32; 2],
-    /// How often RESETS has put each I2C into reset.
-    i2c_resets: [u32; 2],
-    /// The outputs of PIO0 and PIO1 to the user bank's pads.
-    pio: [pio::Outputs; 2],
-    /// The PWM's outputs to the user bank's pads.
-    pwm: pwm::Outputs,
-    /// The SPIs' outputs to the user bank's pads.
-    spi: [spi::Outputs; 2],
-    /// The I2Cs' outputs to the user bank's pads.
-    i2c: [i2c::Outputs; 2],
     /// The power-on state machine holds the SIO in reset.
     sio_held: bool,
     /// How often it has put the SIO into reset.
@@ -136,19 +110,11 @@ struct Shared {
     /// The USB device was attached to the bus when its registers were last
     /// written.
     usb_attached: bool,
-    /// How often RESETS has put the USB controller into reset.
-    usb_resets: u32,
-    /// What tells the USB controller that it is held in reset.
-    usb: usb::Held,
     /// The clock domain of the ADC, which the clock generators run while
     /// `clk_adc` is at 48 MHz.
     clk_adc: DomainId,
     /// The ADC was enabled when its registers were last written.
     adc_enabled: bool,
-    /// How often RESETS has put the ADC into reset.
-    adc_resets: u32,
-    /// DREQ_ADC.
-    adc: dreq::Dreq,
     /// What XIP_CTRL has for the XIP cache.
     cache: xip_ctrl::Cache,
 }
@@ -171,10 +137,6 @@ struct Outputs {
     i2c: [i2c::Outputs; 2],
     /// The clock outputs.
     clocks: [clocks::outputs::Wire; 4],
-    /// What tells the USB controller that it is held in reset.
-    usb: usb::Held,
-    /// DREQ_ADC.
-    adc: dreq::Dreq,
 }
 
 impl Shared {
@@ -192,7 +154,7 @@ impl Shared {
         rosc_hz: u64,
         crystal: oscillator::Pins,
     ) -> Shared {
-        let Outputs { xip, uart, pio, pwm, spi, i2c, clocks, usb, adc } = outputs;
+        let Outputs { xip, uart, pio, pwm, spi, i2c, clocks } = outputs;
         let qspi = std::array::from_fn(|pin| {
             let signal = pad::Signal::Xip(xip[pin]);
             let named = (pad::QSPI[pin], nets[pin]);
@@ -223,35 +185,18 @@ impl Shared {
             clk_peri: DomainId::CHIP,
             timer_zero: 0,
             timer_armed: false,
-            timer_resets: 0,
-            rtc_resets: 0,
             rtc_free_from: Some(Time::ZERO),
             bank0_released: Time::ZERO,
             uarts_enabled: 0,
-            uart_resets: [0; 2],
-            pio_resets: [0; 2],
-            dma_resets: 0,
-            pwm_resets: 0,
             spis_enabled: 0,
-            spi_resets: [0; 2],
-            i2c_resets: [0; 2],
-            pio,
-            pwm,
-            spi,
-            i2c,
-            uart,
             accesses: busctrl::Accesses::default(),
             sio_held: false,
             sio_resets: 0,
             core_1_resets: 0,
             clk_usb: DomainId::CHIP,
             usb_attached: false,
-            usb_resets: 0,
-            usb,
             clk_adc: DomainId::CHIP,
             adc_enabled: false,
-            adc_resets: 0,
-            adc,
             cache: xip_ctrl::Cache::default(),
         }
     }
@@ -293,6 +238,7 @@ impl Shared {
 #[cfg(test)]
 mod tests {
     use microsim_arm::mcu::Standalone;
+    use microsim_arm::scs::exception::IRQ0;
     use microsim_core::chip::oscillator::{self, Pins};
     use microsim_core::param::Param;
     use microsim_core::peripheral::Size;
@@ -393,6 +339,26 @@ mod tests {
     pub(crate) fn release(chip: &mut Standalone, name: &str) {
         let bit = crate::resets::bit(name).expect("the reset controller has the peripheral");
         chip.write(0x4000_C000 + 0x3000, Size::Word, bit).unwrap();
+    }
+
+    /// Assert that the peripheral called `name` requests the interrupt
+    /// `number`, and no longer does once RESETS has put it into reset.
+    pub(crate) fn assert_drops_its_interrupt(chip: &mut Standalone, name: &str, number: u32) {
+        let run = |chip: &mut Standalone, cycles| {
+            let to = chip.time_of_cycle(chip.cycles() + cycles);
+            chip.advance_to(to).unwrap();
+        };
+        run(chip, 4);
+        assert!(chip.cpu.scs.is_pending(IRQ0 + number), "{name}");
+        let bit = crate::resets::bit(name).expect("the reset controller has the peripheral");
+        chip.write(0x4000_C000 + 0x2000, Size::Word, bit).unwrap();
+        run(chip, 1);
+        // NVIC_ICPR. The interrupt would be pending again if it were still
+        // requested.
+        let cycle = chip.cycles();
+        chip.cpu.scs.write(0x280, 1 << number, cycle, 0).unwrap();
+        run(chip, 4);
+        assert!(!chip.cpu.scs.is_pending(IRQ0 + number), "{name}");
     }
 
     /// A boot ROM image with a vector table and nothing else: the stack at

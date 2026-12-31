@@ -18,8 +18,6 @@
 //! Not modelled, and faults: the timer on a tick generator whose setting
 //! the datasheet does not define, and pausing the timer. DBGPAUSE holds
 //! its value, as nothing here debugs the cores.
-// TODO: a pending interrupt stays requested when the reset controller
-// puts the timer into reset, until the next access to the timer.
 
 use microsim_core::peripheral::BusCx;
 use microsim_core::peripheral::task::Cx;
@@ -90,9 +88,6 @@ pub(crate) struct Timer {
     inte: u32,
     intf: u32,
     dbgpause: u32,
-    /// How often RESETS had put the timer into reset when this last
-    /// looked. A reset may come and go between two accesses.
-    resets: u32,
 }
 
 impl Timer {
@@ -111,7 +106,6 @@ impl Timer {
             inte: 0,
             intf: 0,
             dbgpause: DBG,
-            resets: 0,
         }
     }
 
@@ -131,13 +125,8 @@ impl Timer {
     }
 
     /// Fire the armed alarms that have matched by `cx.cycle`: "The alarm
-    /// will disarm itself once it fires". A timer that has been in reset
-    /// is as after reset first.
+    /// will disarm itself once it fires".
     fn fire(&mut self, cx: &BusCx) {
-        let resets = cx.shared::<Shared>().timer_resets;
-        if resets != self.resets {
-            *self = Timer { resets, ..Timer::new(self.interrupts) };
-        }
         let Ok(time) = self.time(cx) else { return };
         for index in 0..4 {
             let bit = 1 << index;
@@ -263,7 +252,7 @@ impl Block for Timer {
     }
 
     fn reset(&mut self) {
-        *self = Timer { resets: self.resets, ..Timer::new(self.interrupts) };
+        *self = Timer::new(self.interrupts);
     }
 
     /// An alarm that fires at one clock edge requests its interrupt from

@@ -7,7 +7,7 @@
 
 use microsim_arm::mcu::Standalone;
 use microsim_core::sim::Time;
-use microsim_core::sim::net::Crystal;
+use microsim_core::sim::net::{Crystal, Drive};
 use microsim_core::units::Frequency;
 use microsim_devices::usb::{Exchange, Host};
 use microsim_proto::usb::packet::{DataPid, HandshakePid, Packet, TokenPid};

@@ -246,6 +246,14 @@ fn a_reset_by_resets_detaches_the_device() {
     bench.chip.write(CLK_USB_CTRL, Size::Word, 0).unwrap();
 }
 
+/// Table 81: USBCTRL_IRQ is 5.
+#[test]
+fn a_controller_in_reset_requests_no_interrupt() {
+    let mut bench = Bench::unplugged();
+    bench.set(INTF, 1);
+    crate::tests::assert_drops_its_interrupt(&mut bench.chip, "USBCTRL", 5);
+}
+
 /// Section 2.12.5: RUN low resets the chip.
 #[test]
 fn a_reset_of_the_chip_detaches_the_device() {

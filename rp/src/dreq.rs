@@ -88,13 +88,6 @@ impl Dreq {
         }
     }
 
-    /// Have the DREQ carry no words, as after reset.
-    pub(crate) fn quiet(&self, cx: &mut BusCx) {
-        if self.words(cx.nets) != 0 {
-            self.offer(0, cx);
-        }
-    }
-
     /// For the DMA: the words just before the clock edge `edge`, as a
     /// flip-flop samples them. What the block drives at an edge is seen at
     /// the next.

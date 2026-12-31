@@ -909,6 +909,47 @@ fn a_reset_releases_the_bus() {
     assert_eq!(read(&mut chip, I2C0 + CON), 0x65);
 }
 
+/// A transfer after a reset that ended another goes as one with no other before
+/// it, once the bus has been free.
+#[test]
+fn a_transfer_after_a_reset_waits_for_none_before_it() {
+    let bit = 1 << 3;
+    let mut starts = Vec::new();
+    for ends_another in [false, true] {
+        let mut chip = chip();
+        enable(&mut chip, MASTER, PCF);
+        if ends_another {
+            let from = send(&mut chip, &[STOP]);
+            // In the high time of SCL, with SDA low.
+            run_to(&mut chip, from + 3 * (LOW + HIGH) + LOW + 4);
+        }
+        write(&mut chip, RESETS + 0x2000, bit);
+        let at = chip.cycles();
+        run_to(&mut chip, at + 1);
+        write(&mut chip, RESETS + 0x3000, bit);
+        enable(&mut chip, MASTER, PCF);
+        // The lines are high from here on, so only the old transfer could hold
+        // up the new one.
+        run_to(&mut chip, at + 4);
+        let from = send(&mut chip, &[STOP]);
+        run_to(&mut chip, from + 3 * (LOW + HIGH));
+        let relative = |pin| -> Vec<_> {
+            edges(&chip, pin, from).into_iter().map(|(at, level)| (at - from, level)).collect()
+        };
+        starts.push([relative(0), relative(1)]);
+    }
+    assert_eq!(starts[0], starts[1]);
+}
+
+/// Table 81: I2C0_IRQ is 23.
+#[test]
+fn an_i2c_in_reset_requests_no_interrupt() {
+    let mut chip = chip();
+    write(&mut chip, I2C0 + INTR_MASK, TX_EMPTY);
+    enable(&mut chip, MASTER, PCF);
+    crate::tests::assert_drops_its_interrupt(&mut chip, "I2C0", IRQ);
+}
+
 /// Enabling the I2C with what the model lacks faults.
 ///
 /// RP2040-datasheet build 4c5ccacb2c2f table 474: MASTER_MODE and

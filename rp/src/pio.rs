@@ -59,9 +59,6 @@
 //! read. A state machine that waits in the same state, such as a stalled
 //! PULL, is skipped over rather than executed for every cycle, and so are
 //! the cycles in which no divider pulses.
-// TODO: an interrupt stays requested, and the DREQs keep their words, when
-// the reset controller puts the block into reset, until the block is next
-// looked at.
 // TODO: check on hardware at which cycle a word written to a TX FIFO, a
 // read of an RX FIFO, a write of IRQ and an instruction written to
 // SMx_INSTR reach the state machines. The model has them at the cycle of
@@ -317,9 +314,6 @@ pub(crate) struct Pio {
     requests: Requests,
     /// The next cycle the state machines execute.
     cycle: u64,
-    /// How often RESETS had put the block into reset when the registers
-    /// were last looked at.
-    resets: u32,
     /// What a state machine met that has no model.
     failed: Option<&'static str>,
 }
@@ -353,7 +347,6 @@ impl Pio {
             intf: [0; 2],
             requests: Requests::default(),
             cycle: 0,
-            resets: 0,
             failed: None,
         }
     }
@@ -363,21 +356,10 @@ impl Pio {
         ["PIO0", "PIO1"][self.index]
     }
 
-    /// Reset the registers if RESETS has put the block into reset since
-    /// they were last looked at.
-    fn sync(&mut self, cx: &BusCx) {
-        let resets = cx.shared::<Shared>().pio_resets[self.index];
-        if resets != self.resets {
-            self.reset();
-            self.resets = resets;
-        }
-    }
-
     /// Execute the cycles before `cx.cycle`, and have the pins driven as
     /// the block says. Fails if a state machine met something without a
     /// model, then or before.
     fn catch_up(&mut self, cx: &mut BusCx) -> Result<(), Refused> {
-        self.sync(cx);
         let until = cx.cycle;
         let mut pins = Sampled { by: self.name(), cx: &mut *cx, failed: None };
         self.advance(until, &mut pins);
@@ -838,18 +820,12 @@ impl Block for Pio {
 
     fn reset(&mut self) {
         *self = Pio {
-            resets: self.resets,
             offered: self.offered,
             cycle: self.cycle,
             dividers: [Divider::restarted(self.cycle); 4],
             requests: self.requests,
             ..Pio::new(self.index, self.outputs, self.dreqs, self.interrupts)
         };
-    }
-
-    fn chip_reset(&mut self, _: microsim_core::peripheral::Reset, cx: &mut BusCx) {
-        self.reset();
-        self.publish(cx);
     }
 
     fn interrupts(&self, cycle: u64) -> u64 {

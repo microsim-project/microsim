@@ -283,20 +283,6 @@ impl Outputs {
     pub(crate) fn of_role(&self, role: usize) -> NetId {
         [self.sda, self.scl][role].0
     }
-
-    /// Release both lines, as after reset. The DREQs have no words.
-    pub(crate) fn quiet(&self, cx: &mut BusCx) {
-        for (_, driver) in [self.scl, self.sda] {
-            if cx.nets.drive_of(driver) != Drive::High {
-                cx.drive(driver, Drive::High);
-            }
-        }
-        for dreq in &self.dreqs {
-            if dreq.words(cx.nets) != 0 {
-                dreq.offer(0, cx);
-            }
-        }
-    }
 }
 
 /// The counts of the speed IC_CON selects, in cycles of `ic_clk`, taken at
@@ -315,9 +301,6 @@ struct Counts {
     /// The address of the target, from IC_TAR.
     address: u8,
 }
-
-/// Why a transfer ended early: RESETS put the I2C into reset.
-struct Reset;
 
 #[derive(Clone)]
 pub(crate) struct I2c {
@@ -370,9 +353,6 @@ pub(crate) struct I2c {
     done: bool,
     /// The next byte received is the first after an address.
     first: bool,
-    /// How often RESETS had put the I2C into reset when the registers
-    /// were last looked at.
-    resets: u32,
 }
 
 impl I2c {
@@ -412,20 +392,7 @@ impl I2c {
             holding: false,
             done: true,
             first: false,
-            resets: 0,
         }
-    }
-
-    /// Reset the registers if RESETS has put the I2C into reset since
-    /// they were last looked at, and say whether it has.
-    fn sync(&mut self, cx: &BusCx) -> bool {
-        let resets = cx.shared::<Shared>().i2c_resets[self.index];
-        let reset = resets != self.resets;
-        if reset {
-            self.reset();
-            self.resets = resets;
-        }
-        reset
     }
 
     fn enabled(&self) -> bool {
@@ -558,7 +525,6 @@ impl I2c {
     /// Take the next command out of the transmit FIFO, if the I2C is
     /// enabled and has one.
     fn pop(&mut self, cx: &mut BusCx) -> Option<u16> {
-        self.sync(cx);
         if !self.enabled() || self.flushed {
             return None;
         }
@@ -665,24 +631,11 @@ struct Master<'a> {
     cx: &'a Cx<Bus<I2c>>,
     outputs: Outputs,
     counts: Counts,
-    /// How often RESETS had put the I2C into reset when the transfer began.
-    resets: u32,
     /// The cycle SCL last fell at.
     fall: u64,
 }
 
 impl Master<'_> {
-    /// Wait until the edge `cycle`. An error if RESETS has put the I2C into
-    /// reset since the transfer began.
-    async fn at(&self, cycle: u64) -> Result<(), Reset> {
-        self.cx.until(cycle).await;
-        let resets = self.resets;
-        match self.cx.access(|i2c, bus| !i2c.block.sync(bus) && i2c.block.resets == resets) {
-            true => Ok(()),
-            false => Err(Reset),
-        }
-    }
-
     fn now(&self) -> u64 {
         self.cx.now()
     }
@@ -713,18 +666,17 @@ impl Master<'_> {
     }
 
     /// Release SCL and wait until it is high: the cycle it rose at.
-    async fn scl_release(&self) -> Result<u64, Reset> {
+    async fn scl_release(&self) -> u64 {
         self.set(self.outputs.scl, true);
         loop {
             if self.level(self.outputs.scl) {
-                return Ok(self.now());
+                return self.now();
             }
             // A device that holds SCL low stretches the clock (section
             // 4.3.9).
             let pins = self.cx.access(|i2c, bus| i2c.block.pins(self.outputs.scl.0, bus));
             let waits: Vec<_> = pins.into_iter().map(|net| self.cx.changed(net)).collect();
             first(waits).await;
-            self.at(self.now()).await?;
         }
     }
 
@@ -733,96 +685,92 @@ impl Master<'_> {
     /// samples SDA at the end of the high period, and SCL falls. Returns
     /// what it sampled, or None if it lost arbitration: with `arbitrates`,
     /// SDA released and read low. Then SCL stays released.
-    async fn clock(&mut self, sda: bool, arbitrates: bool) -> Result<Option<bool>, Reset> {
+    async fn clock(&mut self, sda: bool, arbitrates: bool) -> Option<bool> {
         let Counts { hcnt, lcnt, spklen, hold, .. } = self.counts;
-        self.at(self.fall + hold).await?;
+        self.cx.until(self.fall + hold).await;
         self.set(self.outputs.sda, sda);
-        self.at(self.fall + lcnt + 1).await?;
-        let rose = self.scl_release().await?;
+        self.cx.until(self.fall + lcnt + 1).await;
+        let rose = self.scl_release().await;
         let end = rose + hcnt + spklen + 7;
-        self.at(end).await?;
+        self.cx.until(end).await;
         let level = self.level(self.outputs.sda);
         if arbitrates && sda && !level {
-            return Ok(None);
+            return None;
         }
         self.set(self.outputs.scl, false);
         self.fall = end;
-        Ok(Some(level))
+        Some(level)
     }
 
     /// Send the byte `byte`, MSB first, and take its acknowledge. Whether
     /// it was acknowledged, or None if arbitration was lost.
-    async fn send(&mut self, byte: u8) -> Result<Option<bool>, Reset> {
+    async fn send(&mut self, byte: u8) -> Option<bool> {
         for bit in (0..8).rev() {
             // Arbitration is lost "if what is on the data bus is not what
             // is supposed to be transmitted" (table 503, ARB_LOST).
-            if self.clock(byte >> bit & 1 != 0, true).await?.is_none() {
-                return Ok(None);
-            }
+            self.clock(byte >> bit & 1 != 0, true).await?;
         }
-        Ok(self.clock(true, false).await?.map(|level| !level))
+        self.clock(true, false).await.map(|level| !level)
     }
 
     /// Receive a byte, MSB first, with SDA released, up to its acknowledge.
-    async fn receive(&mut self) -> Result<u8, Reset> {
+    async fn receive(&mut self) -> u8 {
         let mut byte = 0;
         for _ in 0..8 {
-            let level = self.clock(true, false).await?.expect("no arbitration");
+            let level = self.clock(true, false).await.expect("no arbitration");
             byte = byte << 1 | u8::from(level);
         }
-        Ok(byte)
+        byte
     }
 
     /// A START: SDA falls with SCL high, and SCL a tHD;STA later (table
     /// 470).
-    async fn start(&mut self, at: u64) -> Result<(), Reset> {
-        self.at(at).await?;
+    async fn start(&mut self, at: u64) {
+        self.cx.until(at).await;
         self.set(self.outputs.sda, false);
         self.raise(START_DET);
         self.fall = at + self.counts.hcnt;
-        self.at(self.fall).await?;
+        self.cx.until(self.fall).await;
         self.set(self.outputs.scl, false);
-        Ok(())
     }
 
     /// A repeated START, from SCL low: SDA and then SCL are released, SDA
     /// falls a tSU;STA after SCL rose, and SCL a tHD;STA later (table 470).
-    async fn restart(&mut self) -> Result<(), Reset> {
+    async fn restart(&mut self) {
         let Counts { lcnt, hold, su_sta, hcnt, .. } = self.counts;
-        self.at(self.fall + hold).await?;
+        self.cx.until(self.fall + hold).await;
         self.set(self.outputs.sda, true);
-        self.at(self.fall + lcnt + 1).await?;
-        let rose = self.scl_release().await?;
-        self.at(rose + su_sta).await?;
+        self.cx.until(self.fall + lcnt + 1).await;
+        let rose = self.scl_release().await;
+        self.cx.until(rose + su_sta).await;
         self.set(self.outputs.sda, false);
         self.raise(START_DET);
         self.fall = rose + su_sta + hcnt;
-        self.at(self.fall).await?;
+        self.cx.until(self.fall).await;
         self.set(self.outputs.scl, false);
-        Ok(())
     }
 
     /// A STOP, from SCL low: SDA falls, SCL is released, and SDA rises a
     /// tSU;STO after SCL rose (table 470). Returns the cycle the bus is
     /// free from, a tBUF later.
-    async fn stop(&mut self) -> Result<u64, Reset> {
+    async fn stop(&mut self) -> u64 {
         let Counts { hcnt, lcnt, hold, .. } = self.counts;
-        self.at(self.fall + hold).await?;
+        self.cx.until(self.fall + hold).await;
         self.set(self.outputs.sda, false);
-        self.at(self.fall + lcnt + 1).await?;
-        let rose = self.scl_release().await?;
-        self.at(rose + hcnt).await?;
+        self.cx.until(self.fall + lcnt + 1).await;
+        let rose = self.scl_release().await;
+        self.cx.until(rose + hcnt).await;
         self.set(self.outputs.sda, true);
         self.cx.access(|i2c, bus| {
             i2c.block.raise(STOP_DET, bus.cycle);
             i2c.block.idle(bus);
         });
-        Ok(rose + hcnt + lcnt)
+        rose + hcnt + lcnt
     }
 
     /// Wait for the next command, holding SCL low. The low period counts
     /// again from when it comes, if the master had to wait.
-    async fn next(&mut self) -> Result<u16, Reset> {
+    async fn next(&mut self) -> u16 {
         loop {
             let command = self.cx.access(|i2c, bus| {
                 let command = i2c.block.pop(bus);
@@ -831,10 +779,9 @@ impl Master<'_> {
             });
             if let Some(command) = command {
                 self.fall = self.fall.max(self.now());
-                return Ok(command);
+                return command;
             }
             self.cx.written().await;
-            self.at(self.now()).await?;
         }
     }
 
@@ -850,16 +797,16 @@ impl Master<'_> {
 
     /// A transfer that begins with `command`, from a START at `at` to the
     /// STOP or the abort. Returns the cycle the bus is free from.
-    async fn transfer(&mut self, mut command: u16, at: u64) -> Result<u64, Reset> {
-        self.start(at).await?;
+    async fn transfer(&mut self, mut command: u16, at: u64) -> u64 {
+        self.start(at).await;
         loop {
             // The address, with R/W.
             let read = command & CMD != 0;
             let address = self.counts.address << 1 | u8::from(read);
-            match self.send(address).await? {
+            match self.send(address).await {
                 None => {
                     self.lost();
-                    return Ok(self.now());
+                    return self.now();
                 }
                 Some(false) => {
                     self.cx.access(|i2c, bus| i2c.block.abort(ABRT_7B_ADDR_NOACK, bus));
@@ -871,7 +818,7 @@ impl Master<'_> {
             // The data, while the direction holds.
             let next = loop {
                 if command & CMD != 0 {
-                    let byte = self.receive().await?;
+                    let byte = self.receive().await;
                     self.cx.access(|i2c, bus| {
                         i2c.block.received(byte, bus);
                         i2c.block.finished(bus);
@@ -880,23 +827,23 @@ impl Master<'_> {
                     // when operating as receiver" (figure 81), and before
                     // a STOP.
                     if command & STOP != 0 {
-                        self.clock(true, false).await?;
+                        self.clock(true, false).await;
                         return self.stop().await;
                     }
-                    let next = self.next().await?;
+                    let next = self.next().await;
                     let more = next & (CMD | RESTART) == CMD;
-                    self.clock(!more, false).await?;
+                    self.clock(!more, false).await;
                     if !more {
                         break next;
                     }
                     command = next;
                 } else {
-                    let acked = self.send(command as u8).await?;
+                    let acked = self.send(command as u8).await;
                     self.cx.access(|i2c, bus| i2c.block.finished(bus));
                     match acked {
                         None => {
                             self.lost();
-                            return Ok(self.now());
+                            return self.now();
                         }
                         Some(false) => {
                             let source = ABRT_TXDATA_NOACK;
@@ -908,7 +855,7 @@ impl Master<'_> {
                     if command & STOP != 0 {
                         return self.stop().await;
                     }
-                    let next = self.next().await?;
+                    let next = self.next().await;
                     if next & (CMD | RESTART) != 0 {
                         break next;
                     }
@@ -921,14 +868,14 @@ impl Master<'_> {
             // issued instead" (table 477).
             command = next;
             if self.counts.restart_en {
-                self.restart().await?;
+                self.restart().await;
             } else {
-                let free = self.stop().await?;
+                let free = self.stop().await;
                 self.cx.access(|i2c, bus| {
                     (i2c.block.active, i2c.block.done) = (true, false);
                     i2c.block.update(bus);
                 });
-                self.start(free.max(self.now())).await?;
+                self.start(free.max(self.now())).await;
             }
         }
     }
@@ -945,21 +892,18 @@ pub(crate) async fn run(cx: Cx<Bus<I2c>>) {
             cx.written().await;
             continue;
         };
-        let (counts, resets, checked) = cx.access(|i2c, bus| {
+        let (counts, checked) = cx.access(|i2c, bus| {
             let i2c = &mut i2c.block;
             let checked = bus_check(i2c, bus);
-            (i2c.counts(), i2c.resets, checked)
+            (i2c.counts(), checked)
         });
         if let Err(what) = checked {
             cx.fault(PeripheralFault::Unmodelled { what });
             return;
         }
-        let mut master = Master { cx: &cx, outputs, counts, resets, fall: 0 };
+        let mut master = Master { cx: &cx, outputs, counts, fall: 0 };
         let at = free.max(cx.now());
-        match master.transfer(command, at).await {
-            Ok(cycle) => free = cycle,
-            Err(Reset) => free = cx.now(),
-        }
+        free = master.transfer(command, at).await;
     }
 }
 
@@ -983,7 +927,6 @@ fn bus_check(i2c: &mut I2c, bus: &mut BusCx) -> Result<(), &'static str> {
 
 impl Block for I2c {
     fn read(&mut self, offset: u32, cx: &mut BusCx) -> Result<u32, Refused> {
-        self.sync(cx);
         if let Some(bits) = I2c::clears(offset) {
             // "Read this register to clear" the interrupt (tables 487 to
             // 497 and 512), and IC_TX_ABRT_SOURCE with TX_ABRT.
@@ -1055,7 +998,6 @@ impl Block for I2c {
 
     #[expect(clippy::too_many_lines, reason = "one match over the I2C controller's registers")]
     fn write(&mut self, offset: u32, value: u32, cx: &mut BusCx) -> Result<(), Refused> {
-        self.sync(cx);
         // Those that "can be written only when the I2C interface is
         // disabled", where "Writes at other times have no effect" (tables
         // 474 to 481, 502, 508 and 511).
@@ -1165,13 +1107,7 @@ impl Block for I2c {
     }
 
     fn reset(&mut self) {
-        *self = I2c { resets: self.resets, ..I2c::new(self.index, self.interrupt, self.outputs) };
-    }
-
-    /// The lines are released, as after reset.
-    fn chip_reset(&mut self, _: microsim_core::peripheral::Reset, cx: &mut BusCx) {
-        self.reset();
-        self.outputs.quiet(cx);
+        *self = I2c::new(self.index, self.interrupt, self.outputs);
     }
 
     /// An interrupt raised at one clock edge is requested from the next:

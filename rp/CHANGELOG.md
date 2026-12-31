@@ -54,6 +54,10 @@ What changes for users of `microsim-rp`.
   is a finding of the kind `Erratum` (RP2040-E15). It was a fault.
 - Adds the description of the RP2350, `rp2350::description`. No chip can be built
   from it, as none of its peripherals has a model.
+- RP2040: a peripheral that RESETS puts into reset stops at once. Before, its
+  interrupt could stay requested, the UART sent the rest of its character, and
+  after a short reset the first transfer of a UART, an SPI or an I2C could come
+  late or be lost.
 
 ## 0.2.0
 

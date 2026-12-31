@@ -46,8 +46,6 @@
 // requests, whether a channel counts a timer's requests while it is not
 // busy, and what DBG_CTDREQ reads for a permanent request. Recorded with
 // the other questions about the RP2040's hardware.
-// TODO: an interrupt stays requested while RESETS holds the DMA in reset,
-// until the DMA is next accessed or transfers.
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::Cx;
@@ -55,7 +53,6 @@ use microsim_core::peripheral::{BusCx, BusError, Size};
 use microsim_core::sim::first;
 use microsim_core::sim::net::NetId;
 
-use crate::Shared;
 use crate::bus::{Block, Bus, Modelled, Refused, Requests};
 use crate::dreq::{Dreq, Pulse};
 
@@ -502,9 +499,6 @@ pub(crate) struct Dma {
     /// The cycle of the last step, which issues a transfer and writes the
     /// one before.
     stepped: Option<u64>,
-    /// How often RESETS had put the DMA into reset when the registers were
-    /// last looked at.
-    resets: u32,
 }
 
 impl Dma {
@@ -537,21 +531,7 @@ impl Dma {
             last_low: CHANNELS - 1,
             reading: None,
             stepped: None,
-            resets: 0,
         }
-    }
-
-    /// Reset the registers if RESETS has put the DMA into reset since they
-    /// were last looked at. Whether it did.
-    fn sync(&mut self, cx: &BusCx) -> bool {
-        let resets = cx.shared::<Shared>().dma_resets;
-        if resets == self.resets {
-            return false;
-        }
-        self.reset();
-        self.resets = resets;
-        self.request(cx.cycle);
-        true
     }
 
     /// Count the requests of the pacing timers that busy channels are
@@ -925,14 +905,12 @@ impl Dma {
 
 impl Block for Dma {
     fn read(&mut self, offset: u32, cx: &mut BusCx) -> Result<u32, Refused> {
-        self.sync(cx);
         let read = self.register_read(offset, cx);
         self.serve(cx);
         read
     }
 
     fn write(&mut self, offset: u32, value: u32, cx: &mut BusCx) -> Result<(), Refused> {
-        self.sync(cx);
         let written = self.register_write(offset, value, cx.cycle);
         self.request(cx.cycle);
         self.serve(cx);
@@ -957,7 +935,7 @@ impl Block for Dma {
 
     fn reset(&mut self) {
         let new = Dma::new(self.interrupts, self.dreqs, self.wraps);
-        *self = Dma { resets: self.resets, requests: self.requests, served: self.served, ..new };
+        *self = Dma { requests: self.requests, served: self.served, ..new };
     }
 
     fn interrupts(&self, cycle: u64) -> u64 {
@@ -1066,12 +1044,8 @@ impl Dma {
 pub(crate) async fn run(cx: Cx<Bus<Dma>>) {
     loop {
         let (work, stepped, (nets, next)) = cx.access(|dma, bus| {
-            let live = live(dma, bus);
-            dma.block.serve(bus);
             let dma = &mut dma.block;
-            if !live {
-                return (false, None, (Vec::new(), None));
-            }
+            dma.serve(bus);
             if dma.reading.is_some() || dma.requesting(bus) != 0 {
                 return (true, dma.stepped, (Vec::new(), None));
             }
@@ -1115,9 +1089,6 @@ async fn step(cx: &Cx<Bus<Dma>>) -> Result<(), &'static str> {
             false => cx.bus_write(reading.addr, reading.size, reading.value).await,
         };
         cx.access(|dma, bus| {
-            if !live(dma, bus) {
-                return Ok(());
-            }
             let done = dma.block.written(reading, written, bus.cycle);
             dma.block.request(bus.cycle);
             dma.block.serve(bus);
@@ -1125,35 +1096,22 @@ async fn step(cx: &Cx<Bus<Dma>>) -> Result<(), &'static str> {
         })
         .map_err(unmodelled)?;
     }
-    let issued = cx.access(|dma, bus| if live(dma, bus) { dma.block.issue(bus) } else { Ok(None) });
+    let issued = cx.access(|dma, bus| dma.block.issue(bus));
     if let Some(issued) = issued.map_err(unmodelled)? {
         let read = match on_io_port(issued.read) {
             true => Err(BusError { addr: issued.read }),
             false => cx.bus_read(issued.read, issued.size).await,
         };
         cx.access(|dma, bus| {
-            if live(dma, bus) {
-                dma.block.read_done(issued, read);
-                // The read can have waited for its answer, as one of the flash
-                // does. The write comes a cycle after it.
-                dma.block.stepped = Some(bus.cycle);
-                dma.block.request(bus.cycle);
-                dma.block.serve(bus);
-            }
+            dma.block.read_done(issued, read);
+            // The read can have waited for its answer, as one of the flash
+            // does. The write comes a cycle after it.
+            dma.block.stepped = Some(bus.cycle);
+            dma.block.request(bus.cycle);
+            dma.block.serve(bus);
         });
     }
     Ok(())
-}
-
-/// Whether the DMA is out of reset, and has not been in reset since it was
-/// last looked at: a transfer in progress then goes on. A reset is seen to,
-/// and drops the interrupts from the next edge.
-fn live(dma: &mut Bus<Dma>, bus: &BusCx) -> bool {
-    if dma.in_reset(bus) {
-        dma.block.request(bus.cycle);
-        return false;
-    }
-    !dma.block.sync(bus)
 }
 
 /// What a refusal of the DMA's own says has no model.
