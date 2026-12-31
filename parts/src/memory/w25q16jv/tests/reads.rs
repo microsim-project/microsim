@@ -3,62 +3,6 @@
 use super::writes::{acted, faulted};
 use super::*;
 
-impl Wide {
-    /// One clock with two bits on IO1 and IO0, or none. What they show.
-    async fn dual_clock(self, bits: Option<u8>) -> [Level; 2] {
-        let Controller { cx, clk, half, .. } = self.controller;
-        for (n, driver) in self.io[..2].iter().enumerate() {
-            let drive = match bits {
-                Some(bits) if bits >> n & 1 != 0 => Drive::High,
-                Some(_) => Drive::Low,
-                None => Drive::HighZ,
-            };
-            cx.drive(*driver, drive);
-        }
-        cx.delay(half).await;
-        cx.drive(clk, Drive::High);
-        let levels = [self.nets[0], self.nets[1]].map(|net| cx.level(net));
-        cx.delay(half).await;
-        cx.drive(clk, Drive::Low);
-        levels
-    }
-
-    async fn dual_send(self, bytes: &[u8]) {
-        for byte in bytes {
-            for shift in [6, 4, 2, 0] {
-                self.dual_clock(Some(byte >> shift & 0b11)).await;
-            }
-        }
-    }
-
-    async fn dual_receive(self) -> Option<u8> {
-        let mut byte = 0;
-        for _ in 0..4 {
-            let [io0, io1] = self.dual_clock(None).await;
-            byte = byte << 2 | u8::from(io1.bit()?) << 1 | u8::from(io0.bit()?);
-        }
-        Some(byte)
-    }
-
-    /// End an instruction whose answer came on more lines, with /WP and /HOLD
-    /// high.
-    async fn released(self) {
-        self.controller.deselect().await;
-        for io in [2, 3] {
-            self.controller.cx.drive(self.io[io], Drive::High);
-        }
-    }
-
-    /// A Fast Read Quad I/O of `count` bytes at `address`.
-    async fn quad_read_whole(self, address: u32, count: usize) -> Vec<Option<u8>> {
-        self.controller.select().await;
-        self.controller.send(&[0xEB]).await;
-        let (_, data) = self.quad_read(address, 0xF0, count).await;
-        self.released().await;
-        data
-    }
-}
-
 /// Pages 27 to 30: the fast reads give what Read Data does, after eight dummy
 /// clocks, or after the mode bits with the address on two lines.
 #[test]

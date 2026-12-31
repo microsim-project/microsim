@@ -102,6 +102,8 @@ fn each_logic_chip_is_at_worst_as_weak_as_its_datasheet_allows() {
 /// - 74F189, DS009493: 0.5 V at 24 mA.
 /// - W25Q16JV, revision H section 10.4: 0.2 V below and above the rails at 0.1
 ///   mA.
+/// - P25Q16H, version 2.1 table 5-2: 0.2 V below and above the rails at 0.1 mA,
+///   and 5 mA from section 5.1.
 /// - 24XX, table 1-1 of the data sheets: 0.4 V at 3 mA with 2.5 V up to 16
 ///   Kbit. Above, that is at 4.5 V, and it is 2.1 mA at 2.5 V.
 /// - MCP23017 and MCP23S17, DS20001952D section 1.1: D080 and D090.
@@ -121,6 +123,7 @@ fn each_other_part_is_at_worst_as_weak_as_its_datasheet_allows() {
         (&["AS6C62256-55PCN"], 3.3, &[[200.0, 300.0, 50.0]]),
         (&["74F189PC"], 5.0, &[[21.0, NONE, ANY]]),
         (&["W25Q16JVSNIQ"], 3.3, &[[2000.0, 2000.0, ANY]]),
+        (&["P25Q16H-UXH-IR"], 3.3, &[[2000.0, 2000.0, 5.0]]),
         (&["24AA01-I/P", "24LC16B-I/P"], 3.3, &[[133.0, NONE, ANY]]),
         (&["24AA32A-I/P", "24LC256-I/P"], 3.3, &[[190.0, NONE, ANY]]),
         (&["24AA32A-I/P", "24LC256-I/P"], 5.0, &[[133.0, NONE, ANY]]),

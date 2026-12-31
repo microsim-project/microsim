@@ -14,6 +14,7 @@ What changes for users of `microsim-parts`.
   security registers, with their times and what protects them, reads on two and
   four data lines, wraps bursts, powers down and resets. Read SFDP Register and
   Erase / Program Suspend have no model.
+- Adds the P25Q16H, a serial flash memory of 16 Mbit.
 - Needs Rust 1.95 or later. It was 1.91.
 
 ## 0.2.0

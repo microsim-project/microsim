@@ -1,0 +1,36 @@
+//! The Serial Flash Discoverable Parameters that Read SFDP (5Ah) gives: the
+//! tables of figure 10-44.
+
+/// The signature and the headers of the two parameter tables, from 00h.
+const HEADERS: [u8; 0x18] = [
+    0x53, 0x46, 0x44, 0x50, 0x00, 0x01, 0x01, 0xFF, // The signature, 1.0, 2 tables.
+    0x00, 0x00, 0x01, 0x09, 0x30, 0x00, 0x00, 0xFF, // JEDEC's, 9 words from 30h.
+    0x85, 0x00, 0x01, 0x03, 0x60, 0x00, 0x00, 0xFF, // Puya's, 3 words from 60h.
+];
+
+/// Parameter table 0, JEDEC's, from 30h.
+const JEDEC: [u8; 0x24] = [
+    0xE5, 0x20, 0xF1, 0xFF, // 4 Kbyte erase, and the fast reads there are.
+    0xFF, 0xFF, 0xFF, 0x00, // 16 Mbit.
+    0x44, 0xEB, 0x08, 0x6B, // The fast reads on four lines.
+    0x08, 0x3B, 0x80, 0xBB, // Those on two.
+    0xEE, 0xFF, 0xFF, 0xFF, // No reads with the code on more lines.
+    0xFF, 0xFF, 0x00, 0xFF, //
+    0xFF, 0xFF, 0x00, 0xFF, //
+    0x0C, 0x20, 0x0F, 0x52, // The erases, by their size as a power of two.
+    0x10, 0xD8, 0x08, 0x81, //
+];
+
+/// Parameter table 1, Puya's, from 60h.
+const PUYA: [u8; 0x0C] = [
+    0x00, 0x36, 0x00, 0x23, // 3.6 V and 2.3 V.
+    0x9E, 0xF9, 0x77, 0x64, // Hold, power-down, reset, suspend and wrap.
+    0xFC, 0xCB, 0xFF, 0xFF, // No individual locks.
+];
+
+/// The byte at `address`, if the datasheet has it.
+pub fn byte(address: usize) -> Option<u8> {
+    [(0, &HEADERS[..]), (0x30, &JEDEC), (0x60, &PUYA)]
+        .into_iter()
+        .find_map(|(start, table)| table.get(address.checked_sub(start)?).copied())
+}

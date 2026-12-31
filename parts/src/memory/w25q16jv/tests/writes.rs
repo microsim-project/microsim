@@ -41,52 +41,6 @@ where
     (sim, flash, task)
 }
 
-impl Wide {
-    /// One instruction without an answer.
-    pub async fn tell(self, bytes: &[u8]) {
-        self.controller.ask(bytes, 0).await;
-    }
-
-    /// `bytes` after a Write Enable (06h).
-    pub async fn write(self, bytes: &[u8]) {
-        self.tell(&[0x06]).await;
-        self.tell(bytes).await;
-    }
-
-    /// `bytes` after a Write Enable (06h), and until the chip is no longer
-    /// busy.
-    pub async fn written(self, bytes: &[u8]) {
-        self.write(bytes).await;
-        self.ready().await;
-    }
-
-    /// Wait until BUSY is clear.
-    pub async fn ready(self) {
-        while self.status().await & BUSY != 0 {
-            self.controller.cx.delay(Time::from_ms(1)).await;
-        }
-    }
-
-    /// One byte that the chip answers `bytes` with.
-    pub async fn byte(self, bytes: &[u8]) -> Option<u8> {
-        self.controller.ask(bytes, 1).await[0]
-    }
-
-    /// Status Register-1.
-    pub async fn status(self) -> u8 {
-        self.byte(&[0x05]).await.expect("it is always read")
-    }
-
-    /// `clocks` clocks with the bits of `bytes` on DI, in one instruction.
-    async fn clocked(self, bytes: &[u8], clocks: usize) {
-        self.controller.select().await;
-        for clock in 0..clocks {
-            self.controller.clock(bytes[clock / 8] >> (7 - clock % 8) & 1 != 0).await;
-        }
-        self.controller.deselect().await;
-    }
-}
-
 /// The image of the benches with `change` applied.
 fn changed(change: impl FnOnce(&mut [u8])) -> Vec<u8> {
     let mut memory: Vec<u8> = (0..1024).map(image_byte).collect();

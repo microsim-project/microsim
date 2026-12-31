@@ -16,7 +16,8 @@
 //! |-------------|-------------------------------------------------------------------------|
 //! | [`clock`]   | [`clock::oscillator`]: a clock from outside                             |
 //! | [`logic`]   | 74-series and 4000-series logic chips, such as [`logic::hc595`]         |
-//! | [`memory`]  | [`memory::w25q16jv`]: serial flash. [`memory::eeprom_24xx`]: I²C EEPROMs |
+//! | [`memory`]  | [`memory::p25q16h`], [`memory::w25q16jv`]: serial flash                 |
+//! |             | [`memory::eeprom_24xx`]: I²C EEPROMs                                    |
 //! |             | [`memory::at28c16`], [`memory::at28c256`]: parallel EEPROMs             |
 //! |             | [`memory::f189`]: 16 × 4 RAM                                            |
 //! |             | [`memory::as6c62256`]: 32K × 8 static RAM                               |
@@ -252,6 +253,8 @@ pub static DESCRIBED: &[&description::Description] = &[
     &memory::m27c322::M27C322_80,
     #[cfg(feature = "memory")]
     &memory::m27c322::M27C322_100,
+    #[cfg(feature = "memory")]
+    &memory::p25q16h::P25Q16H,
     #[cfg(feature = "memory")]
     &memory::w25q16jv::W25Q16JV_Q,
     #[cfg(feature = "memory")]

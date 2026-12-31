@@ -9,6 +9,7 @@ use microsim_core::sim::task::Signal;
 use microsim_core::sim::{State, TaskCx, Time};
 use microsim_proto::spi::{Clock, Deselected, Target};
 
+use super::super::serial_nor::{Bus, Lines, program};
 use super::protection::{BLOCK, Locks, SECTOR, is_protected};
 use super::{Cycles, PAGE, Part, QUAD_ENABLE, READ_CLOCK, SIZE, Stored, WRITE_DESELECT};
 
@@ -40,14 +41,6 @@ const MODE_BITS: &str = "what a W25Q16JV does with mode bits that are neither Fx
 const NOT_FXH: &str = "what a W25Q16JV does with mode bits other than Fxh in an instruction that \
                        has no continuous read";
 
-/// The data lines of a part of an instruction.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Lines {
-    One,
-    Two,
-    Four,
-}
-
 /// What the chip is busy with.
 #[derive(Clone, Copy)]
 struct Write {
@@ -59,7 +52,7 @@ struct Write {
 /// The chip while it has power.
 pub struct Chip {
     cx: TaskCx,
-    spi: Target,
+    bus: Bus,
     wp: In,
     hold: In,
     part: Part,
@@ -103,7 +96,7 @@ impl Chip {
         let none = Clock { high: Time::ZERO, low: Time::ZERO };
         Chip {
             cx,
-            spi,
+            bus: Bus { spi },
             wp,
             hold,
             part,
@@ -137,7 +130,7 @@ impl Chip {
         }
         self.status = self.stored.get(|stored| stored.status);
         loop {
-            self.spi.select().await;
+            self.bus.spi.select().await;
             if !self.is_quad() && self.hold.sample() == Some(false) {
                 self.cx.fault(ComponentFault::Unmodelled { what: "the W25Q16JV's /HOLD" });
             }
@@ -172,16 +165,19 @@ impl Chip {
         let was_reset_enabled = std::mem::take(&mut self.is_reset_enabled);
         if self.is_continuous {
             self.read_continued().await?;
-            return Err(self.spi.ignore().await);
+            return Err(self.bus.spi.ignore().await);
         }
-        let code = self.spi.receive().await?;
+        let code = self.bus.spi.receive().await?;
         if self.is_down && code != 0xAB || self.is_busy() && !self.is_taken_busy(code) {
-            return Err(self.spi.ignore().await);
+            return Err(self.bus.spi.ignore().await);
         }
+        // Page 19: "all instructions that Write, Program or Erase must complete
+        // on a byte boundary (/CS driven high after a full 8-bits have been
+        // clocked) otherwise the instruction will be ignored."
         match code {
-            0x06 => self.is_write_enabled |= self.ends_after(8).await,
-            0x04 => self.is_write_enabled &= !self.ends_after(8).await,
-            0x50 => self.is_volatile_enabled |= self.ends_after(8).await,
+            0x06 => self.is_write_enabled |= self.bus.ends_after(8).await,
+            0x04 => self.is_write_enabled &= !self.bus.ends_after(8).await,
+            0x50 => self.is_volatile_enabled |= self.bus.ends_after(8).await,
             0x05 => self.status_read(0).await?,
             0x35 => self.status_read(1).await?,
             0x15 => self.status_read(2).await?,
@@ -206,8 +202,8 @@ impl Chip {
             0x98 => self.locks_set(Locks::NONE).await,
             0x9F | 0x90 | 0x92 | 0x94 | 0x4B => self.id_read(code).await?,
             0xAB => self.release().await,
-            0xB9 => self.is_down |= self.ends_after(8).await,
-            0x66 => self.is_reset_enabled = self.ends_after(8).await,
+            0xB9 => self.is_down |= self.bus.ends_after(8).await,
+            0x66 => self.is_reset_enabled = self.bus.ends_after(8).await,
             0x99 => self.reset(was_reset_enabled).await,
             // Page 39: accepted only while such an operation goes on.
             0x75 if self.write.is_some_and(|write| write.can_suspend) => {
@@ -223,7 +219,7 @@ impl Chip {
             0x75 | 0x7A | 0xFF => {}
             _ => self.undefined("what a W25Q16JV does with a code that is not an instruction"),
         }
-        Err(self.spi.ignore().await)
+        Err(self.bus.spi.ignore().await)
     }
 
     /// Whether the chip takes the instruction `code` while it is busy.
@@ -234,50 +230,6 @@ impl Chip {
     /// on-going internal operations".
     fn is_taken_busy(&self, code: u8) -> bool {
         matches!(code, 0x05 | 0x35 | 0x15 | 0x75 | 0x66 | 0x99)
-    }
-
-    /// Whether /CS rises after `clocks` clocks of the instruction.
-    ///
-    /// Page 19: "all instructions that Write, Program or Erase must complete on
-    /// a byte boundary (/CS driven high after a full 8-bits have been clocked)
-    /// otherwise the instruction will be ignored."
-    async fn ends_after(&mut self, clocks: u64) -> bool {
-        self.spi.ignore().await;
-        self.spi.clocks() == clocks
-    }
-
-    /// An address of three bytes.
-    async fn address(&mut self, lines: Lines) -> Result<usize, Deselected> {
-        let mut address = 0;
-        for _ in 0..3 {
-            address = address << 8 | usize::from(self.receive(lines).await?);
-        }
-        Ok(address)
-    }
-
-    async fn receive(&mut self, lines: Lines) -> Result<u8, Deselected> {
-        match lines {
-            Lines::One => self.spi.receive().await,
-            Lines::Two => self.spi.dual_receive().await,
-            Lines::Four => self.spi.quad_receive().await,
-        }
-    }
-
-    async fn send(&mut self, byte: u8, lines: Lines) -> Result<(), Deselected> {
-        match lines {
-            Lines::One => self.spi.send(byte).await,
-            Lines::Two => self.spi.dual_send(byte).await,
-            Lines::Four => self.spi.quad_send(byte).await,
-        }
-    }
-
-    /// Drive `lines` to a level nobody knows from here on.
-    async fn send_unknown(&mut self, lines: Lines) -> Result<(), Deselected> {
-        match lines {
-            Lines::One => self.spi.transmit(0, 0xFF).await,
-            Lines::Two => self.spi.dual_send_unknown().await,
-            Lines::Four => self.spi.quad_send_unknown().await,
-        }
     }
 
     // ---- the status registers ----
@@ -297,7 +249,7 @@ impl Chip {
                 }
                 (status, 0, ())
             };
-            self.spi.transmit_loaded(load, |()| {}).await?;
+            self.bus.spi.transmit_loaded(load, |()| {}).await?;
         }
     }
 
@@ -309,7 +261,7 @@ impl Chip {
         // QE at 1 the pin is IO2 (page 7).
         let is_locked = self.status[1] & SRL != 0
             || self.status[0] & SRP != 0 && !self.is_quad() && self.wp.sample() == Some(false);
-        let (bytes, is_whole) = self.data(Lines::One).await;
+        let (bytes, is_whole) = self.bus.data(Lines::One).await;
         let is_volatile = std::mem::take(&mut self.is_volatile_enabled);
         if !is_whole || is_locked || !self.is_write_enabled && !is_volatile {
             return;
@@ -335,7 +287,7 @@ impl Chip {
             if (status[1] ^ self.status[1]) & ALL_LB != 0 {
                 return self.undefined("setting a W25Q16JV's LB3 to LB1 as volatile bits");
             }
-            self.spi.deselect_set(self.write_deselect, WRITE_DESELECT);
+            self.bus.spi.deselect_set(self.write_deselect, WRITE_DESELECT);
         } else {
             self.write_begin(self.cycles.status, false);
             // Page 13: "When SRL =1 , a power-down, power-up cycle will change
@@ -355,13 +307,13 @@ impl Chip {
     async fn read(&mut self, code: u8) -> Result<(), Deselected> {
         let (address, dummies, lines) = match code {
             0x03 => {
-                self.spi.retime(self.read_clock, &READ_CLOCK);
-                (self.address(Lines::One).await?, 0, Lines::One)
+                self.bus.spi.retime(self.read_clock, &READ_CLOCK);
+                (self.bus.address(Lines::One).await?, 0, Lines::One)
             }
-            0x0B => (self.address(Lines::One).await?, 8, Lines::One),
-            0x3B => (self.address(Lines::One).await?, 8, Lines::Two),
+            0x0B => (self.bus.address(Lines::One).await?, 8, Lines::One),
+            0x3B => (self.bus.address(Lines::One).await?, 8, Lines::Two),
             0xBB => {
-                let address = self.address(Lines::Two).await?;
+                let address = self.bus.address(Lines::Two).await?;
                 self.mode_check(Lines::Two).await?;
                 (address, 0, Lines::Two)
             }
@@ -370,10 +322,10 @@ impl Chip {
                 self.undefined(NOT_QUAD);
                 return Ok(());
             }
-            0x6B => (self.address(Lines::One).await?, 8, Lines::Four),
+            0x6B => (self.bus.address(Lines::One).await?, 8, Lines::Four),
             _ => (self.quad_address().await?, 4, Lines::Four),
         };
-        self.spi.skip(dummies).await?;
+        self.bus.spi.skip(dummies).await?;
         let wrap = self.wrap.filter(|_| code == 0xEB);
         self.data_send(address, lines, wrap).await
     }
@@ -382,8 +334,8 @@ impl Chip {
     /// the chip is in continuous read from here on: see the module's
     /// documentation.
     async fn quad_address(&mut self) -> Result<usize, Deselected> {
-        let address = self.address(Lines::Four).await?;
-        self.is_continuous = match self.spi.quad_receive().await? >> 4 {
+        let address = self.bus.address(Lines::Four).await?;
+        self.is_continuous = match self.bus.spi.quad_receive().await? >> 4 {
             0xF => false,
             0xA => true,
             _ => {
@@ -406,13 +358,13 @@ impl Chip {
                 return Err(deselected);
             }
         };
-        self.spi.skip(4).await?;
+        self.bus.spi.skip(4).await?;
         self.data_send(address, Lines::Four, self.wrap).await
     }
 
     /// Mode bits, of which the datasheet has only Fxh.
     async fn mode_check(&mut self, lines: Lines) -> Result<(), Deselected> {
-        if self.receive(lines).await? >> 4 != 0xF {
+        if self.bus.receive(lines).await? >> 4 != 0xF {
             self.undefined(NOT_FXH);
         }
         Ok(())
@@ -427,7 +379,7 @@ impl Chip {
         wrap: Option<usize>,
     ) -> Result<(), Deselected> {
         while let Some(byte) = self.stored.get(|stored| stored.memory.get(address).copied()) {
-            self.send(byte, lines).await?;
+            self.bus.send(byte, lines).await?;
             address = match wrap {
                 Some(section) => address & !(section - 1) | (address + 1) & (section - 1),
                 None => address + 1,
@@ -435,7 +387,7 @@ impl Chip {
         }
         // The datasheet has no address above the memory's last, and does not
         // say that addresses wrap.
-        self.send_unknown(lines).await
+        self.bus.send_unknown(lines).await
     }
 
     /// "Set Burst with Wrap (77h)", page 32: 24 dummy bits, and W7 to W0.
@@ -443,9 +395,9 @@ impl Chip {
         if !self.is_quad() {
             self.undefined(NOT_QUAD);
         }
-        self.address(Lines::Four).await?;
-        let bits = self.spi.quad_receive().await?;
-        if self.ends_after(16).await {
+        self.bus.address(Lines::Four).await?;
+        let bits = self.bus.spi.quad_receive().await?;
+        if self.bus.ends_after(16).await {
             self.wrap = (bits & 1 << 4 == 0).then_some(8 << (bits >> 5 & 0b11));
         }
         Ok(())
@@ -453,27 +405,13 @@ impl Chip {
 
     // ---- programming and erasing ----
 
-    /// The bytes until /CS rises, and whether the last is whole.
-    async fn data(&mut self, lines: Lines) -> (Vec<u8>, bool) {
-        let (mut bytes, from) = (Vec::new(), self.spi.clocks());
-        while let Ok(byte) = self.receive(lines).await {
-            bytes.push(byte);
-        }
-        let per_byte = match lines {
-            Lines::One => 8,
-            Lines::Two => 4,
-            Lines::Four => 2,
-        };
-        (bytes, (self.spi.clocks() - from).is_multiple_of(per_byte))
-    }
-
     /// Begin a write that takes `time`.
     fn write_begin(&mut self, time: Time, can_suspend: bool) {
         let until = self.cx.now() + time;
         self.write = Some(Write { until, can_suspend });
         self.stored.with(|stored| stored.writing_until = Some(until));
         self.writes.raise();
-        self.spi.deselect_set(self.write_deselect, WRITE_DESELECT);
+        self.bus.spi.deselect_set(self.write_deselect, WRITE_DESELECT);
     }
 
     /// The data of a program at `address`, by its place in the page. `None` if
@@ -483,7 +421,7 @@ impl Chip {
     /// device the addressing will wrap to the beginning of the page and
     /// overwrite previously sent data."
     async fn page(&mut self, address: usize, lines: Lines) -> Option<[u8; PAGE]> {
-        let (bytes, is_whole) = self.data(lines).await;
+        let (bytes, is_whole) = self.bus.data(lines).await;
         if !self.is_write_enabled || !is_whole {
             return None;
         }
@@ -514,7 +452,7 @@ impl Chip {
         if lines == Lines::Four && !self.is_quad() {
             self.undefined(NOT_QUAD);
         }
-        let address = self.address(Lines::One).await?;
+        let address = self.bus.address(Lines::One).await?;
         let Some(page) = self.page(address, lines).await else { return Ok(()) };
         let start = address & !(PAGE - 1);
         if self.is_open(start..start + PAGE) {
@@ -526,8 +464,11 @@ impl Chip {
 
     /// The erases of a sector or a block of `size` bytes, pages 35 to 37.
     async fn erase(&mut self, size: usize, time: Time) -> Result<(), Deselected> {
-        let start = self.address(Lines::One).await? & !(size - 1);
-        if self.ends_after(32).await && self.is_write_enabled && self.is_open(start..start + size) {
+        let start = self.bus.address(Lines::One).await? & !(size - 1);
+        if self.bus.ends_after(32).await
+            && self.is_write_enabled
+            && self.is_open(start..start + size)
+        {
             self.stored.with(|stored| stored.memory[start..start + size].fill(0xFF));
             self.write_begin(time, true);
         }
@@ -536,7 +477,7 @@ impl Chip {
 
     /// "Chip Erase (C7h / 60h)", page 38.
     async fn chip_erase(&mut self) {
-        if self.ends_after(8).await && self.is_write_enabled && self.is_open(0..SIZE) {
+        if self.bus.ends_after(8).await && self.is_write_enabled && self.is_open(0..SIZE) {
             self.stored.with(|stored| stored.memory.fill(0xFF));
             self.write_begin(self.cycles.chip, false);
         }
@@ -547,12 +488,12 @@ impl Chip {
     /// The address of a security register: which it is, and the byte in it. See
     /// note 5 on page 21.
     async fn security_address(&mut self) -> Result<(usize, usize), Deselected> {
-        let address = self.address(Lines::One).await?;
+        let address = self.bus.address(Lines::One).await?;
         match address >> 8 {
             page @ (0x10 | 0x20 | 0x30) => Ok(((page >> 4) - 1, address % PAGE)),
             _ => {
                 self.undefined("a security register of a W25Q16JV at an address without one");
-                Err(self.spi.ignore().await)
+                Err(self.bus.spi.ignore().await)
             }
         }
     }
@@ -560,7 +501,7 @@ impl Chip {
     /// "Erase Security Registers (44h)", page 49.
     async fn security_erase(&mut self) -> Result<(), Deselected> {
         let (which, _) = self.security_address().await?;
-        let is_whole = self.ends_after(32).await;
+        let is_whole = self.bus.ends_after(32).await;
         if is_whole && self.is_write_enabled && self.status[1] & LB[which] == 0 {
             self.stored.with(|stored| stored.security[which].fill(0xFF));
             self.write_begin(self.cycles.sector, false);
@@ -583,10 +524,10 @@ impl Chip {
     /// register.
     async fn security_read(&mut self) -> Result<(), Deselected> {
         let (which, start) = self.security_address().await?;
-        self.spi.skip(8).await?;
+        self.bus.spi.skip(8).await?;
         for place in start.. {
             let byte = self.stored.get(|stored| stored.security[which][place % PAGE]);
-            self.spi.send(byte).await?;
+            self.bus.spi.send(byte).await?;
         }
         Ok(())
     }
@@ -596,8 +537,8 @@ impl Chip {
     /// "Individual Block/Sector Lock (36h)" and "Unlock (39h)", pages 52 and
     /// 53.
     async fn lock_set(&mut self, locked: bool) -> Result<(), Deselected> {
-        let address = self.address(Lines::One).await?;
-        if self.ends_after(32).await && self.is_write_enabled && self.is_there(address) {
+        let address = self.bus.address(Lines::One).await?;
+        if self.bus.ends_after(32).await && self.is_write_enabled && self.is_there(address) {
             self.locks.set(address, locked);
         }
         Ok(())
@@ -605,11 +546,11 @@ impl Chip {
 
     /// "Read Block/Sector Lock (3Dh)", page 54.
     async fn lock_read(&mut self) -> Result<(), Deselected> {
-        let address = self.address(Lines::One).await?;
+        let address = self.bus.address(Lines::One).await?;
         if self.is_there(address) {
-            self.spi.send(u8::from(self.locks.get(address))).await?;
+            self.bus.spi.send(u8::from(self.locks.get(address))).await?;
         }
-        self.send_unknown(Lines::One).await
+        self.bus.send_unknown(Lines::One).await
     }
 
     fn is_there(&self, address: usize) -> bool {
@@ -621,7 +562,7 @@ impl Chip {
 
     /// "Global Block/Sector Lock (7Eh)" and "Unlock (98h)", page 55.
     async fn locks_set(&mut self, locks: Locks) {
-        if self.ends_after(8).await && self.is_write_enabled {
+        if self.bus.ends_after(8).await && self.is_write_enabled {
             self.locks = locks;
         }
     }
@@ -639,21 +580,21 @@ impl Chip {
             0x9F => {
                 let [memory_type, capacity] = self.part.device_id();
                 for byte in [MANUFACTURER, memory_type, capacity] {
-                    self.spi.send(byte).await?;
+                    self.bus.spi.send(byte).await?;
                 }
             }
             // "followed by a four bytes of dummy clocks. After which, the
             // 64-bit ID is shifted out", UID63 first (table 1, page 20).
             0x4B => {
-                self.spi.skip(32).await?;
+                self.bus.spi.skip(32).await?;
                 for byte in self.id.to_be_bytes() {
-                    self.spi.send(byte).await?;
+                    self.bus.spi.send(byte).await?;
                 }
             }
             0x94 if !self.is_quad() => self.undefined(NOT_QUAD),
             _ => {
                 // Table 1 on page 20 has the upper two bytes as dummies.
-                if self.address(lines).await? & 0xFF != 0 {
+                if self.bus.address(lines).await? & 0xFF != 0 {
                     self.undefined(
                         "a Manufacturer/Device ID of a W25Q16JV at another address than 0",
                     );
@@ -662,19 +603,19 @@ impl Chip {
                     self.mode_check(lines).await?;
                 }
                 if lines == Lines::Four {
-                    self.spi.skip(4).await?;
+                    self.bus.spi.skip(4).await?;
                 }
                 // Pages 44 and 45: those on more lines "can be read
                 // continuously, alternating from one to the other".
                 let times = if lines == Lines::One { 1 } else { usize::MAX };
                 for _ in 0..times {
-                    self.send(MANUFACTURER, lines).await?;
-                    self.send(DEVICE, lines).await?;
+                    self.bus.send(MANUFACTURER, lines).await?;
+                    self.bus.send(DEVICE, lines).await?;
                 }
             }
         }
         // Note 2 on page 21, about answers that repeat, is on none of these.
-        self.send_unknown(lines).await
+        self.bus.send_unknown(lines).await
     }
 
     // ---- power-down and reset ----
@@ -691,11 +632,11 @@ impl Chip {
     /// Three dummy bytes, and the device ID until /CS rises. Whether that was
     /// read.
     async fn id_send(&mut self) -> bool {
-        if self.spi.skip(24).await.is_err() {
+        if self.bus.spi.skip(24).await.is_err() {
             return false;
         }
         for byte in iter::repeat(DEVICE) {
-            if self.spi.send(byte).await.is_err() {
+            if self.bus.spi.send(byte).await.is_err() {
                 break;
             }
         }
@@ -704,7 +645,7 @@ impl Chip {
 
     /// "Enable Reset (66h) and Reset Device (99h)", page 56.
     async fn reset(&mut self, is_enabled: bool) {
-        if !self.ends_after(8).await || !is_enabled {
+        if !self.bus.ends_after(8).await || !is_enabled {
             return;
         }
         if self.is_busy() {
@@ -717,12 +658,5 @@ impl Chip {
         (self.is_write_enabled, self.is_volatile_enabled) = (false, false);
         (self.wrap, self.locks) = (None, Locks::ALL);
         self.deaf_until = self.cx.now() + self.cycles.reset;
-    }
-}
-
-/// Program `page` into `memory`: clear the bits that it has as 0.
-fn program(memory: &mut [u8], page: &[u8; PAGE]) {
-    for (byte, new) in memory.iter_mut().zip(page) {
-        *byte &= new;
     }
 }

@@ -5,12 +5,13 @@ use std::collections::BTreeSet;
 
 use microsim_core::chip::Wiring;
 use microsim_core::param::{Param, Parameters};
-use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Rails};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, Rails};
 use microsim_core::sim::{Sim, Stop, Task, Time};
 use microsim_core::{Component, ComponentFault, ComponentId, Fault, FindingKind};
 use microsim_proto::spi;
 use microsim_proto::spi::testing::{Controller, HALF};
 
+use super::super::serial_nor::testing::Wide;
 use super::{Flash, PARAMETERS, Part, Pins, SIZE, Timing, W25Q16JV_M, W25Q16JV_Q, add, pinout};
 use crate::description::testing::Bench;
 
@@ -25,18 +26,6 @@ const fn ns(ns: u64) -> Time {
 /// The byte at each address of the image the benches use.
 fn image_byte(address: usize) -> u8 {
     (address * 7 + 3) as u8
-}
-
-/// A controller that can use all four data lines: IO0 to IO3, which are
-/// DI, DO, /WP and /HOLD.
-#[derive(Clone, Copy)]
-struct Wide {
-    /// The bench's component, which holds its drivers and tasks.
-    bench: ComponentId,
-    controller: Controller,
-    /// The controller's drivers on IO0 to IO3.
-    io: [DriverId; 4],
-    nets: [NetId; 4],
 }
 
 /// One W25Q16JV with a 1024-byte image, and a controller in SPI mode 0
@@ -64,14 +53,7 @@ fn flash_bench(sim: &mut Sim, part: Part, rails: Rails) -> (Wide, Flash) {
     let bus = spi::Pins { cs: pins.cs, clk: pins.clk, di: pins.di, r#do: pins.r#do };
     let bench = sim.component_add("bench", None);
     sim.rails_set(bench, rails);
-    let controller = Controller::on(&mut sim.build(bench), bus);
-    let [r#do, wp, hold] = [pins.r#do, pins.wp, pins.hold]
-        .map(|net| sim.build(bench).driver_add(net, Electrical::PLACEHOLDER));
-    for driver in [hold, wp] {
-        sim.drive(driver, Drive::High);
-    }
-    let nets = [pins.di, pins.r#do, pins.wp, pins.hold];
-    (Wide { bench, controller, io: [controller.di, r#do, wp, hold], nets }, flash)
+    (Wide::on(sim, bench, bus, [pins.wp, pins.hold]), flash)
 }
 
 /// One W25Q16JV as [`wide_bench`] has it, with its controller and a
@@ -79,75 +61,6 @@ fn flash_bench(sim: &mut Sim, part: Part, rails: Rails) -> (Wide, Flash) {
 fn bench_with_hold(sim: &mut Sim, part: Part, rails: Rails) -> (ComponentId, Controller, DriverId) {
     let wide = wide_bench(sim, part, rails);
     (wide.bench, wide.controller, wide.io[3])
-}
-
-impl Wide {
-    /// One clock cycle with four bits on IO3 to IO0, or with none of them
-    /// driven. Returns what IO0 to IO3 show at the rising edge.
-    async fn quad_clock(self, bits: Option<u8>) -> [Level; 4] {
-        let Controller { cx, clk, half, mode_3, .. } = self.controller;
-        if mode_3 {
-            cx.drive(clk, Drive::Low);
-        }
-        for (n, driver) in self.io.into_iter().enumerate() {
-            let drive = match bits {
-                Some(bits) if bits >> n & 1 != 0 => Drive::High,
-                Some(_) => Drive::Low,
-                None => Drive::HighZ,
-            };
-            cx.drive(driver, drive);
-        }
-        cx.delay(half).await;
-        cx.drive(clk, Drive::High);
-        let levels = self.nets.map(|net| cx.level(net));
-        cx.delay(half).await;
-        if !mode_3 {
-            cx.drive(clk, Drive::Low);
-        }
-        levels
-    }
-
-    /// Send bytes on IO3 to IO0, four bits per clock.
-    async fn quad_send(self, bytes: &[u8]) {
-        for byte in bytes {
-            self.quad_clock(Some(byte >> 4)).await;
-            self.quad_clock(Some(byte & 0xF)).await;
-        }
-    }
-
-    /// The next byte on IO3 to IO0, or `None` if one of them is not a
-    /// plain 0 or 1.
-    async fn quad_receive(self) -> Option<u8> {
-        let mut byte = 0;
-        for _ in 0..2 {
-            for level in self.quad_clock(None).await.into_iter().rev() {
-                byte = byte << 1 | u8::from(level.bit()?);
-            }
-        }
-        Some(byte)
-    }
-
-    /// The rest of a Fast Read Quad I/O after its code, if it has one:
-    /// the address and mode bits, the four dummy clocks and `count` bytes
-    /// of data. Returns the pins during each dummy clock, and the data.
-    async fn quad_read(
-        self,
-        address: u32,
-        mode: u8,
-        count: usize,
-    ) -> ([[Level; 4]; 4], Vec<Option<u8>>) {
-        let [_, high, middle, low] = address.to_be_bytes();
-        self.quad_send(&[high, middle, low, mode]).await;
-        let mut dummies = [[Level::Low; 4]; 4];
-        for dummy in &mut dummies {
-            *dummy = self.quad_clock(None).await;
-        }
-        let mut data = Vec::new();
-        for _ in 0..count {
-            data.push(self.quad_receive().await);
-        }
-        (dummies, data)
-    }
 }
 
 /// One W25Q16JV as [`bench_with_hold`] has it: the bench and its controller.
