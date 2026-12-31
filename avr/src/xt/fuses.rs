@@ -11,9 +11,9 @@ use microsim_core::sim::Time;
 use microsim_desc::Field;
 use microsim_loader::LoadError;
 
-use super::bod;
 use super::description::Description;
 use super::port::Role;
+use super::{bod, wdt};
 
 /// The bytes in a block of flash, in which BOOTEND counts. Section 6.10.4.8.
 const BLOCK: u32 = 256;
@@ -74,6 +74,8 @@ pub struct Selected {
     /// SUT, which starting up takes on top of tWAKEUP.
     pub start_up: Time,
     pub pin_0: Role,
+    /// WDTCFG, which WDT.CTRLA starts from.
+    pub watchdog: u8,
     /// The detector's modes and level, with its start-up time left at 0.
     pub detector: bod::Settings,
     /// Where the application section starts, in words.
@@ -91,13 +93,12 @@ impl Selected {
         };
         let unmodelled = |what: &str| Err(format!("{what} is not modelled yet"));
         let reserved = |name: &str, value: u8| Err(format!("{name} = {value} is reserved"));
-        for (name, what) in [
-            ("WDTCFG", "a watchdog that the fuses start (WDTCFG)"),
-            ("TCD0CFG", "TCD0's outputs as the fuses set them (TCD0CFG)"),
-        ] {
-            if value(name)? != 0 {
-                return unmodelled(what);
-            }
+        let watchdog = value("WDTCFG")?;
+        if wdt::is_reserved(watchdog) {
+            return reserved("WDTCFG", watchdog);
+        }
+        if value("TCD0CFG")? != 0 {
+            return unmodelled("TCD0's outputs as the fuses set them (TCD0CFG)");
         }
         if value("CRCSRC")? != 3 {
             return unmodelled("a check of the flash before the program starts (CRCSRC)");
@@ -127,6 +128,7 @@ impl Selected {
             mhz,
             start_up: Time::from_ms(start_up),
             pin_0,
+            watchdog,
             detector: bod::Settings { sampfreq, ..detector },
             application: u32::from(value("BOOTEND")?) * BLOCK / 2,
         })

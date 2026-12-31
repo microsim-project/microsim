@@ -220,9 +220,9 @@ fn a_fuse_is_set_by_its_name_or_with_its_byte() {
 
 #[test]
 fn a_peripheral_without_a_model_faults_naming_its_register() {
-    let mut mcu = Bench::new(avr_asm!(mcu = "attiny1614", "sts RTC_PER, r16\n rjmp .-2"));
-    let fault = PeripheralFault::NoModel { register: Some("PER".into()), offset: 0x0A };
-    assert_eq!(mcu.fault(), named("RTC", fault));
+    let mut mcu = Bench::new(avr_asm!(mcu = "attiny1614", "sts TCD0_CTRLC, r16\n rjmp .-2"));
+    let fault = PeripheralFault::NoModel { register: Some("CTRLC".into()), offset: 0x02 };
+    assert_eq!(mcu.fault(), named("TCD0", fault));
 }
 
 /// Section 6.8: the general purpose I/O registers hold what is written to them.
@@ -637,7 +637,7 @@ fn a_brown_out_resets_the_chip() {
 #[test]
 fn a_chip_whose_fuses_cannot_run_is_not_built() {
     for (fuse, value, why) in [
-        ("WDTCFG", 0x05, "watchdog"),
+        ("WDTCFG", 0x0C, "reserved"),
         ("CRCSRC", 0, "check of the flash"),
         ("TCD0CFG", 0x10, "TCD0"),
         ("FREQSEL", 0, "reserved"),

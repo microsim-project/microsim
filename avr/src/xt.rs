@@ -20,11 +20,15 @@ mod identity;
 mod memory;
 mod port;
 mod rstctrl;
+mod rtc;
 mod slpctrl;
 mod storage;
+mod temp;
 #[cfg(test)]
 pub(crate) mod testing;
+mod ulp;
 mod unmodelled;
+mod wdt;
 
 pub use cpu::{Access, Answer, Bus, Config, Cpu, Protection, Step};
 pub use description::Description;

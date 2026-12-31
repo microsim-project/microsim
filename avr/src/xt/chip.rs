@@ -71,10 +71,10 @@ use super::fuses::{self, Selected};
 use super::identity::{Identity, SERIAL_NUMBER};
 pub use super::memory::Memory;
 use super::port::{self, Role};
-use super::rstctrl;
 use super::slpctrl::{Mode, Slpctrl};
 use super::storage::Storage;
 use super::unmodelled::Unmodelled;
+use super::{rstctrl, rtc, wdt};
 use crate::reset;
 
 /// The electrical characteristics of the model's drivers on nets inside the
@@ -394,6 +394,7 @@ pub struct Processor {
     slpctrl: PeripheralId,
     clkctrl: PeripheralId,
     bod: PeripheralId,
+    wdt: PeripheralId,
     /// CPUINT as it was when the core became idle.
     vectors: Cpuint,
     /// Where the application section starts, in words.
@@ -549,9 +550,10 @@ impl Processor {
                     self.entering = mode.map_err(|fault| named("SLPCTRL", fault))?;
                     self.entering.is_some().into()
                 }
-                // The watchdog is off: the fuses that start it are refused, and
-                // its registers fault.
-                Access::WatchdogRestart => 0,
+                Access::WatchdogRestart => {
+                    self.waiting = Some(Waiting::Instruction);
+                    return Ok(CoreStep::Waiting(at, Request::Signal(self.wdt, wdt::RESTART)));
+                }
             };
             step = self.cpu.resume(mem, Ok(answer))?;
         }
@@ -692,7 +694,7 @@ impl Core for Processor {
             found.ok_or_else(|| refuse(format!("it needs a peripheral of the kind {kind}")))
         };
         let (cpuint, slpctrl) = (id("cpuint")?, id("slpctrl")?);
-        let (clkctrl, bod) = (id("clkctrl")?, id("bod")?);
+        let (clkctrl, bod, wdt) = (id("clkctrl")?, id("bod")?, id("wdt")?);
         let sram = device.memories.sram;
         let cpu = Cpu::new(cpu::Config {
             pc_mask: u32::from(device.memories.flash.size) / 2 - 1,
@@ -710,6 +712,7 @@ impl Core for Processor {
             slpctrl,
             clkctrl,
             bod,
+            wdt,
             application: start.application,
             vector_words: device.vector_words,
             wake_standby: device.wake_lines("standby"),
@@ -863,12 +866,20 @@ fn peripherals(
             }
             "portmux" => peripherals.push(name, Storage::portmux(*base)),
             "rstctrl" => peripherals.push(name, rstctrl::new(*base)),
+            "rtc" => {
+                let irqs = [peripheral.interrupt("CNT")?, peripheral.interrupt("PIT")?];
+                peripherals.push(name, rtc::new(*base, irqs, values.osculp32k.rate.hz))
+            }
             "sigrow" => {
                 let row = Identity::sigrow(peripheral, device.signature, *serial);
                 peripherals.push(name, row)
             }
             "slpctrl" => peripherals.push(name, Slpctrl::new()),
             "syscfg" => peripherals.push(name, Identity::syscfg(peripheral, *revision)),
+            "wdt" => {
+                let hz = values.osculp32k.rate.hz;
+                peripherals.push(name, wdt::new(*base, hz, selected.watchdog))
+            }
             _ => peripherals.push(name, Unmodelled::new(peripheral)),
         };
         map.claim((*base).into(), peripheral.last(), id);
@@ -892,7 +903,8 @@ fn peripherals(
 }
 
 /// The registers of `device` that CCP protects for a change with the signature
-/// IOREG, of those with a model. DS40002204A tables 10-2, 12-2, 13-3 and 17-2.
+/// IOREG, of those with a model. DS40002204A tables 10-2, 12-2, 13-3, 17-2
+/// and 19-1.
 fn protected(device: &Description) -> Protected {
     let base = |kind: &str| device.peripheral(kind).map(|peripheral| peripheral.base);
     let clkctrl = base("clkctrl").into_iter();
@@ -900,6 +912,7 @@ fn protected(device: &Description) -> Protected {
         .flat_map(|base| clkctrl::PROTECTED.map(|offset| base + offset as u16))
         .chain(base("rstctrl").map(|base| base + rstctrl::SWRR))
         .chain(base("bod").map(|base| base + bod::CTRLA as u16))
+        .chain(base("wdt").into_iter().flat_map(|base| wdt::PROTECTED.map(|at| base + at as u16)))
         .chain(base("cpuint"))
         .collect();
     let end = addresses.iter().max().map_or(0, |last| last + 1);

@@ -5,7 +5,7 @@ use microsim_core::chip::SupplyPin;
 use microsim_core::sim::net::Thresholds;
 use microsim_desc::{Chip, Core, Fuse, Interrupt, Outputs, Parameter, Part, Register};
 
-use super::{bod, clkctrl, cpuint, identity, port, rstctrl, slpctrl, storage};
+use super::{bod, clkctrl, cpuint, identity, port, rstctrl, rtc, slpctrl, storage, wdt};
 use crate::device::Error;
 
 /// The instruction set of the chips that this describes, as a description
@@ -146,10 +146,12 @@ pub fn model(kind: &str) -> Option<&'static [ModelledRegister]> {
         "port" => port::REGISTERS,
         "portmux" => storage::PORTMUX,
         "rstctrl" => rstctrl::REGISTERS,
+        "rtc" => rtc::REGISTERS,
         "sigrow" => identity::SIGROW,
         "slpctrl" => slpctrl::REGISTERS,
         "syscfg" => identity::SYSCFG,
         "vport" => port::VPORT_REGISTERS,
+        "wdt" => wdt::REGISTERS,
         _ => return None,
     })
 }

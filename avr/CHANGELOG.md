@@ -68,8 +68,9 @@ What changes for users of `microsim-avr`.
   programs on.
 - Adds the ATtiny1614, in `attiny1614`, the first of the tinyAVR 1-series, with
   its ports, port multiplexer, clock, reset, sleep and interrupt controllers,
-  brown-out detector with the voltage level monitor, signature row and fuses.
-  Its other peripherals fault when the firmware touches them.
+  brown-out detector with the voltage level monitor, watchdog, real-time counter
+  with the periodic interrupt timer, signature row and fuses. Its other
+  peripherals fault when the firmware touches them.
 - `Config::revision` builds an ATtiny25, ATtiny45 or ATtiny85 as an older silicon
   revision, with its power-on reset and without BODS where that revision has
   none.
