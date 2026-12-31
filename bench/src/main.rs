@@ -40,6 +40,7 @@ mod cores;
 mod measure;
 mod results;
 mod rp2040;
+mod spi;
 mod stm32c031;
 mod table;
 mod uart;
@@ -57,6 +58,7 @@ fn benchmarks() -> Vec<Benchmark> {
         &cores::benchmarks()[..],
         stm32c031::BENCHMARKS,
         rp2040::BENCHMARKS,
+        spi::BENCHMARKS,
         uart::BENCHMARKS,
         usb::BENCHMARKS,
     ]

@@ -1,68 +1,32 @@
-//! SPI1 reading the W25Q16JV, a flash.
+//! The STM32C031's SPI1.
 //!
-//! SPI1 is on PA5 (SCK), PA6 (MISO) and PA7 (MOSI), with AF0, and PA4 is the
-//! flash's /CS. SCK is PCLK / 4, 3 MHz, so a byte takes 32 cycles. Both
-//! programs read [`LENGTH`] bytes with Read Data (03h) into RAM.
+//! It is on PA5 (SCK), PA6 (MISO) and PA7 (MOSI), with AF0, and PA4 is the
+//! flash's /CS. SCK is PCLK / 4, 3 MHz.
 
 use microsim_asm::thumb_asm;
-use microsim_core::peripheral::Size;
-use microsim_core::sim::net::{Drive, Electrical};
-use microsim_core::sim::{Stop, Time};
 use microsim_loader::{EM_ARM, elf_parse};
-use microsim_parts::memory::w25q16jv::{self, Part, Pins};
 use microsim_stm32::stm32c031::{Config, Standalone, device};
 
-use crate::benchmark::{Run, Work};
+use super::{Buffer, Pins, read};
+use crate::benchmark::Run;
 
-/// The bytes to read, of which the programs have the number too.
-const LENGTH: usize = 1024;
+const PINS: Pins = Pins { cs: "PA4", clk: "PA5", di: "PA7", r#do: "PA6" };
+const BUFFER: Buffer = Buffer { address: 0x2000_0400, size: 1024 };
 
-/// Where the programs put them.
-const BUFFER: u32 = 0x2000_0400;
-
-/// The flash read with the core polling SPI1's status.
+/// The core polls the SPI's status.
 pub fn polled() -> Run {
-    read(POLLED)
+    run(POLLED)
 }
 
-/// The flash read by two channels of the DMA, with the core asleep.
+/// Two channels of the DMA, with the core asleep.
 pub fn dma() -> Run {
-    read(DMA)
+    run(DMA)
 }
 
-/// The program in `elf`, run to its end on a board with the flash.
-fn read(elf: &[u8]) -> Run {
-    // Not a pattern that repeats after 256 bytes.
-    let image: Vec<u8> = (0..LENGTH).map(|n| (n * 7 + n / 256) as u8).collect();
-    let mut mcu = board(&image);
-    mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
-    Box::new(move || {
-        assert_eq!(mcu.run_until(Time::from_ms(100)), Ok(Stop::Halted));
-        let read: Vec<_> =
-            (0..LENGTH as u32).map(|n| mcu.read(BUFFER + n, Size::Byte).unwrap() as u8).collect();
-        assert!(read == image, "the bytes in RAM are not those of the flash");
-        Work::bytes(LENGTH as u64)
-    })
-}
-
-/// A chip with the flash, which holds `image`, on SPI1.
-fn board(image: &[u8]) -> Standalone {
+fn run(elf: &[u8]) -> Run {
     let mut mcu = Standalone::new(Config::new(device()).skip_start_up()).unwrap();
-    let [cs, clk, r#do, di] = ["PA4", "PA5", "PA6", "PA7"].map(|pin| mcu.pad(pin).unwrap());
-    let (sim, rails) = (&mut mcu.sim, mcu.rails);
-    let (wp, hold) = (sim.net_add("WP"), sim.net_add("HOLD"));
-    let resistors = sim.component_add("resistors", None);
-    sim.rails_set(resistors, rails);
-    // DO floats while /CS is high.
-    for net in [cs, r#do, wp, hold] {
-        let driver = sim.build(resistors).driver_add(net, Electrical::PLACEHOLDER);
-        sim.drive(driver, Drive::PullUp);
-    }
-    let flash = sim.component_add("U2", Some("W25Q16JV"));
-    sim.rails_set(flash, rails);
-    let pins = Pins { cs, clk, di, r#do, wp, hold };
-    w25q16jv::add(&mut sim.build(flash), pins, Part::Iq, w25q16jv::Timing::MAX_3V0, image);
-    mcu
+    mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
+    read(mcu, PINS, BUFFER)
 }
 
 const POLLED: &[u8] = thumb_asm!(
