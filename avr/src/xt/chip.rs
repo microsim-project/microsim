@@ -81,7 +81,7 @@ use super::slpctrl::{Mode, Slpctrl};
 use super::storage::Storage;
 use super::unmodelled::Unmodelled;
 use super::usart::{self, Usart};
-use super::{evsys, rstctrl, rtc, spi, tca, tcb, wdt};
+use super::{evsys, rstctrl, rtc, spi, tca, tcb, twi, wdt};
 use crate::reset;
 
 /// The electrical characteristics of the model's drivers on nets inside the
@@ -786,6 +786,7 @@ impl<'a> Pads<'a> {
             "spi" => peripherals.push(name, self.spi(peripheral)?),
             "tca" => peripherals.push(name, self.tca(peripheral, events)?),
             "tcb" => peripherals.push(name, self.tcb(peripheral, events)?),
+            "twi" => peripherals.push(name, self.twi(peripheral)?),
             "usart" => {
                 let clock_start_up = values.osc20m.start_up;
                 peripherals.push(name, self.usart(peripheral, clock_start_up)?)
@@ -881,6 +882,22 @@ impl<'a> Pads<'a> {
             tca: self.device.peripheral("tca").map(|tca| tca.base),
         };
         Ok(tcb::new(peripheral.base, number as u32, peripheral.interrupt("INT")?, wires))
+    }
+
+    /// The TWI that `peripheral` describes.
+    fn twi(&self, peripheral: &PeripheralDescription) -> Result<twi::Twi, String> {
+        let signal = |signal: &str| format!("{}.{signal}", peripheral.name);
+        let wires = twi::Wires {
+            scl: self.output(&signal("SCL")),
+            scl_in: self.input(&signal("SCL")),
+            sda: self.output(&signal("SDA")),
+            sda_in: self.input(&signal("SDA")),
+        };
+        let interrupts = twi::Interrupts {
+            slave: peripheral.interrupt("TWIS")?,
+            master: peripheral.interrupt("TWIM")?,
+        };
+        Ok(twi::new(peripheral.base, interrupts, wires))
     }
 
     /// The USART that `peripheral` describes.

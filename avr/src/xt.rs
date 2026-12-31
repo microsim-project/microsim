@@ -34,6 +34,7 @@ mod tcb;
 mod temp;
 #[cfg(test)]
 pub(crate) mod testing;
+mod twi;
 mod ulp;
 mod unmodelled;
 mod usart;

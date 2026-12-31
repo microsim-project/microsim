@@ -7,7 +7,7 @@ use microsim_desc::{Chip, Core, Fuse, Interrupt, Outputs, Parameter, Part, Regis
 
 use super::{
     bod, clkctrl, cpuint, evsys, identity, nvmctrl, port, rstctrl, rtc, slpctrl, spi, storage, tca,
-    tcb, usart, wdt,
+    tcb, twi, usart, wdt,
 };
 use crate::device::Error;
 
@@ -163,6 +163,7 @@ pub fn model(kind: &str) -> Option<&'static [ModelledRegister]> {
         "syscfg" => identity::SYSCFG,
         "tca" => tca::REGISTERS,
         "tcb" => tcb::REGISTERS,
+        "twi" => twi::REGISTERS,
         "usart" => usart::REGISTERS,
         "vport" => port::VPORT_REGISTERS,
         "wdt" => wdt::REGISTERS,
