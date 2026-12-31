@@ -16,7 +16,9 @@ for file in LICENSE ch32fun/ch32fun.c ch32fun/ch32fun.h ch32fun/ch32fun.ld \
     ch32fun/ch32v003hw.h examples/blink/blink.c \
     examples/exti_pin_change_isr/exti_pin_change_isr.c \
     examples/systick_irq/systick_irq.c examples/tim1_pwm/tim1_pwm.c \
-    examples/tim2_encoder/tim2_encoder.c misc/libgcc.a; do
+    examples/tim2_encoder/tim2_encoder.c examples/uart_tx_dma/uart_tx_dma.c \
+    examples/usart_dma_rx_circular/usart_dma_rx_circular.c \
+    examples/dma_gpio/dma_gpio.c misc/libgcc.a; do
     [ -e "$SOURCE/$file" ] || curl -sSf --create-dirs -o "$SOURCE/$file" \
         "https://raw.githubusercontent.com/cnlohr/ch32fun/$COMMIT/$file"
 done
@@ -54,5 +56,14 @@ build ch32fun-tim1-pwm examples/tim1_pwm/tim1_pwm.c "FUNCONF_USE_DEBUGPRINTF 0" 
 # Prints over USART1 how far an encoder at TIM2 turned.
 build ch32fun-tim2-encoder examples/tim2_encoder/tim2_encoder.c "FUNCONF_USE_DEBUGPRINTF 0" \
     "FUNCONF_USE_UARTPRINTF 1"
+# The DMA sends "Hello World!" through USART1 each second.
+build ch32fun-uart-tx-dma examples/uart_tx_dma/uart_tx_dma.c "FUNCONF_USE_DEBUGPRINTF 0"
+# The DMA stores the commands that USART1 receives, in circular mode.
+build ch32fun-uart-rx-dma examples/usart_dma_rx_circular/usart_dma_rx_circular.c \
+    "FUNCONF_USE_DEBUGPRINTF 0" "FUNCONF_USE_UARTPRINTF 1"
+# TIM1 has the DMA write a byte to port C at 4 MHz, from a buffer whose halves
+# the interrupts at half and at the end fill.
+build ch32fun-dma-gpio examples/dma_gpio/dma_gpio.c "FUNCONF_USE_DEBUGPRINTF 0" \
+    "FUNCONF_USE_UARTPRINTF 0" "FUNCONF_USE_USBPRINTF 0" "FUNCONF_NULL_PRINTF 1"
 # The first as ch32fun builds it by default.
 build ch32fun-blink-debugprintf examples/blink/blink.c "FUNCONF_USE_DEBUGPRINTF 1"

@@ -11,7 +11,7 @@ use microsim_stm32::reset::{NrstMode, Traits};
 use microsim_stm32::signature::UniqueId;
 use microsim_stm32::{Error, Family, Model};
 
-use crate::{afio, exti, flash, gpio, rcc, timer, usart};
+use crate::{afio, dma, exti, flash, gpio, rcc, timer, usart};
 
 /// The CH32V003's family.
 pub const FAMILY: Family = Family {
@@ -95,6 +95,7 @@ pub const FAMILY: Family = Family {
 fn model(kind: &str) -> Option<Model> {
     let (add, registers): (microsim_stm32::Constructor, _) = match kind {
         "afio" => (afio::add, afio::REGISTERS),
+        "dma" => (dma::add, dma::REGISTERS),
         "exti" => (exti::add, exti::REGISTERS),
         "flash" => (flash::add, flash::REGISTERS),
         "gpio" => (gpio::add, gpio::REGISTERS),

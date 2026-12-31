@@ -353,13 +353,32 @@ pub fn f3_add(description: &PeripheralDescription, chip: &Description, cx: &mut 
         "DMA2" => F3_DMA2_REQUESTS.as_slice(),
         name => panic!("the STM32F3 has no {name}"),
     };
+    add_fixed(description, chip, cx, requests, Traits::STM32F3);
+}
+
+/// Add a DMA whose channels each serve fixed requests, without a DMAMUX.
+///
+/// `requests` has the peripheral and the name of each request that a channel
+/// ORs, from channel 1. Those of a peripheral that the chip does not have are
+/// left out.
+///
+/// # Panics
+///
+/// If the interrupts are not those of all channels, in order.
+pub fn add_fixed(
+    description: &PeripheralDescription,
+    chip: &Description,
+    cx: &mut Context,
+    requests: &[&[(&str, &str)]],
+    traits: Traits,
+) {
     let has = |peripheral| chip.peripheral(peripheral).is_some();
     let lines = (0..).zip(requests).flat_map(|(x, &row)| {
         let row = row.iter().filter(move |&&(peripheral, _)| has(peripheral));
         row.map(move |&(peripheral, request)| (x, dmamux::request_of(peripheral, request)))
     });
     let lines: Vec<_> = lines.collect();
-    add_routed(description, chip, cx, lines.into_iter(), Traits::STM32F3, true);
+    add_routed(description, chip, cx, lines.into_iter(), traits, true);
 }
 
 /// Add a DMA that serves `lines`: the number of each, which
@@ -414,7 +433,8 @@ fn interrupts_of(description: &PeripheralDescription) -> Vec<(u32, Range<usize>)
         (irq, first..next)
     });
     let interrupts = interrupts.collect();
-    let channels = (1..).take_while(|x| description.register(&format!("CCR{x}")).is_some());
+    let has = |offset| description.registers.iter().any(|r| r.address == description.base + offset);
+    let channels = (0..).take_while(|x| has(reg::CCR + reg::STRIDE * x));
     assert_eq!(channels.count(), next, "the interrupts of a DMA are those of its channels");
     interrupts
 }

@@ -71,15 +71,20 @@ fn ch32funs_exti_example_answers_a_rising_edge_with_a_pulse() {
     assert_eq!(history.last().unwrap().1, Level::Low);
 }
 
-/// Add an adapter for USART1 at 115200 baud on PD6 and PD5. Returns what it
-/// receives.
-fn adapter_add(mcu: &mut Standalone) -> State<Vec<u8>> {
-    let [rx, tx] = ["PD6", "PD5"].map(|pad| mcu.pad(pad).unwrap());
+/// Add an adapter at 115200 baud that sends `text` to `rx` after 10 ms. Returns
+/// what it receives from PD5, USART1's TX.
+fn adapter_add(mcu: &mut Standalone, rx: &str, text: &'static str) -> State<Vec<u8>> {
+    let [rx, tx] = [rx, "PD5"].map(|pad| mcu.pad(pad).unwrap());
     let received = mcu.sim.state(Vec::<u8>::new());
     let rails = mcu.rails;
     let mut adapter = mcu.sim.component_build("adapter", None).on(rails);
     let mut port = SerialPort::new(&mut adapter, rx, tx, 115_200);
     let mut bytes = received.clone();
+    let sender = port.clone();
+    adapter.spawn(|cx| async move {
+        cx.delay(Time::from_ms(10)).await;
+        sender.send(text.as_bytes()).await;
+    });
     adapter.spawn(|_| async move {
         loop {
             let frame = port.receive().await;
@@ -99,7 +104,7 @@ fn text_of(mcu: &mut Standalone, received: &State<Vec<u8>>) -> String {
 #[test]
 fn ch32funs_systick_example_prints_over_the_usart() {
     let mut mcu = chip("ch32fun-systick");
-    let received = adapter_add(&mut mcu);
+    let received = adapter_add(&mut mcu, "PD6", "");
     assert_eq!(mcu.run_until(Time::from_ms(700)), Ok(Stop::Deadline));
     let text = text_of(&mut mcu, &received);
     let start = "\n\nsystick_irq example\ninitializing systick...done.\nBeginning Loop...\n";
@@ -135,7 +140,7 @@ fn ch32funs_tim1_example_makes_pwm_whose_duty_changes() {
 #[test]
 fn ch32funs_encoder_example_prints_the_turns_of_an_encoder() {
     let mut mcu = chip("ch32fun-tim2-encoder");
-    let received = adapter_add(&mut mcu);
+    let received = adapter_add(&mut mcu, "PD6", "");
     let bench = mcu.sim.component_add("encoder", None);
     mcu.sim.rails_set(bench, mcu.rails);
     let [a, b] = ["PC5", "PC2"].map(|pad| {
@@ -151,6 +156,59 @@ fn ch32funs_encoder_example_prints_the_turns_of_an_encoder() {
     assert_eq!(mcu.run_until(Time::from_ms(300)), Ok(Stop::Deadline));
     let text = text_of(&mut mcu, &received);
     assert_eq!(text, "Position relative=4 absolute=36867 delta=4\n");
+}
+
+/// The DMA writes the bytes of a string to USART1's data register, each time
+/// that it is empty, and its interrupt toggles PD6.
+#[test]
+fn ch32funs_dma_example_sends_a_string_through_the_usart() {
+    let mut mcu = chip("ch32fun-uart-tx-dma");
+    let received = adapter_add(&mut mcu, "PC0", "");
+    assert_eq!(mcu.run_until(Time::from_ms(20)), Ok(Stop::Deadline));
+    assert_eq!(text_of(&mut mcu, &received), "Hello World!\r\n");
+    let led = mcu.nets().history(mcu.pad("PD6").unwrap());
+    let levels: Vec<Level> = led.iter().map(|&(_, level)| level).collect();
+    assert!(levels.ends_with(&[Level::High, Level::Low]), "{levels:?}");
+}
+
+/// The DMA stores what USART1 receives in a buffer that it goes round, and the
+/// program toggles PC7 for one command and refuses the others.
+#[test]
+fn ch32funs_circular_dma_example_answers_commands() {
+    let mut mcu = chip("ch32fun-uart-rx-dma");
+    let received = adapter_add(&mut mcu, "PD6", "toggle\r\nblink\r\ntoggle\r\n");
+    assert_eq!(mcu.run_until(Time::from_ms(20)), Ok(Stop::Deadline));
+    let text = text_of(&mut mcu, &received);
+    assert_eq!(text, "Horay!\r\nInvalid cmd: blink\r\n\r\nHoray!\r\n");
+    let led = mcu.nets().history(mcu.pad("PC7").unwrap());
+    let levels: Vec<Level> = led.iter().map(|&(_, level)| level).collect();
+    assert_eq!(levels, [Level::Floating, Level::Low, Level::High, Level::Low]);
+}
+
+/// TIM1 has the DMA write a byte to port C every 12 cycles of 48 MHz. The
+/// program fills one half of the buffer while the DMA sends the other, once
+/// with 0x55 and 0xAA in turn, and once with zeros.
+#[test]
+fn ch32funs_dma_example_writes_a_pattern_to_a_port() {
+    let mut mcu = chip("ch32fun-dma-gpio");
+    assert_eq!(mcu.run_until(Time::from_ms(5)), Ok(Stop::Deadline));
+    let history = mcu.nets().history(mcu.pad("PC0").unwrap());
+    // How many times PC0 keeps its level for as long, in ns.
+    let mut runs: Vec<(u64, usize)> = Vec::new();
+    for pair in history.windows(2) {
+        let width = ((pair[1].0 - pair[0].0).as_ps() + 500) / 1000;
+        match runs.last_mut() {
+            Some((last, times)) if *last == width => *times += 1,
+            _ => runs.push((width, 1)),
+        }
+    }
+    let [_, _, (250, 2047), ref frames @ ..] = runs[..] else { panic!("{runs:?}") };
+    // The run ends within the last.
+    let whole = (frames.len() - 1) / 2;
+    assert!(whole > 2, "{runs:?}");
+    for pair in frames.chunks(2).take(whole) {
+        assert_eq!(pair, [(1025 * 250, 1), (250, 1023)], "{runs:?}");
+    }
 }
 
 /// By default ch32fun's start-up code sets up printing through the debug
