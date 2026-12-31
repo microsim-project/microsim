@@ -635,7 +635,7 @@ impl Parts<'_> {
             ["fpu"] => {
                 let irq = group.irq().ok_or("its FPU has no interrupt")?;
                 let id = builder.peripheral(&name, first, last, Fpu::new(registers, irq));
-                builder.hears_fp_flags(id);
+                builder.hears_core(id);
             }
             // The SWI that shares its ID is only the interrupt.
             ["egu"] | ["egu", "swi"] => {

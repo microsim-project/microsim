@@ -66,7 +66,7 @@ where
     let hearer = Hearer(heard.clone());
     let described = Described(move |_: &mut sim::Builder| {
         let hearer = builder.peripheral("HEARER", HEARER, HEARER + 3, Async::new(hearer, idle));
-        builder.hears_fp_flags(hearer);
+        builder.hears_core(hearer);
         builder
     });
     let described: Box<dyn Describe<K>> = Box::new(described);

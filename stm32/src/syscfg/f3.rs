@@ -150,7 +150,7 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
     let (ccm, _) = chip.ccm.expect("the STM32F3 has CCM SRAM");
     let syscfg = Syscfg::new(description, ccm, cx);
     let id = cx.add(description, syscfg);
-    cx.builder.hears_fp_flags(id);
+    cx.builder.hears_core(id);
 }
 
 /// SYSCFG refusing something it does not model.

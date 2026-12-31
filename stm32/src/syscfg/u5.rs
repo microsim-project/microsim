@@ -185,7 +185,7 @@ pub fn add(description: &PeripheralDescription, _chip: &Description, cx: &mut Co
     let base = description.base;
     let syscfg = Syscfg { base, names, gate, fast, switches, pvd_lock, setup: RESET, fp_flags: 0 };
     let id = cx.add(description, syscfg);
-    cx.builder.hears_fp_flags(id);
+    cx.builder.hears_core(id);
 }
 
 /// SYSCFG refusing something it does not model.

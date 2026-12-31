@@ -21,6 +21,8 @@ What changes for users of `microsim-core`.
 - Breaking: `Step` has the new variant `Paused`, with which an instruction of
   several accesses lets the other core go in between, and `sim::Cpu::step` takes
   the time until which nothing else happens.
+- `chip::layout` has `Layout`, `Memory` and `Builder`, with which a chip of any
+  core is put together. They were in `microsim-arm`.
 - `FindingKind` has the new variant `ClockStep`, for a clock that changes its
   frequency by more at once than the core allows.
 

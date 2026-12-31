@@ -1,0 +1,713 @@
+//! What a chip with a 32-bit address space has around its core, whichever core
+//! that is.
+//!
+//! A chip crate describes its chip with a [`Builder`]: the config of its core,
+//! and a [`Layout`] of memory regions and aliases, peripherals at address
+//! ranges, and the pins they drive. The crate of the core makes the core from
+//! its config, and [`Layout::machine`] puts the chip together around it.
+//!
+//! The core reaches its memories through [`Memory`], and leaves an access that
+//! finds none there to the peripherals.
+
+use std::any::Any;
+use std::collections::BTreeMap;
+use std::ops::{Deref, DerefMut};
+
+use microsim_loader::{LoadError, Segment};
+
+use super::{Chip, Core, Io, Machine, SecondCore, SharedState};
+use crate::fault::ComponentFault;
+use crate::peripheral::{
+    AddressMap, Guard, MemoryRequest, Peripheral, PeripheralId, Peripherals, Size,
+};
+use crate::sim::Rate;
+use crate::sim::net::NetId;
+
+/// A block of memory: flash, RAM, or anything else that is plain bytes.
+struct Region {
+    name: &'static str,
+    base: u32,
+    data: Vec<u8>,
+    writes: Writes,
+    /// The banks that a peripheral which programs the region keeps the core
+    /// from reading, a bit for each.
+    closed: u32,
+    /// The size of a bank, or more if the region has none.
+    bank: usize,
+    /// Bus masters reach the region, and not only the core.
+    masters: bool,
+    /// What a writable region is filled with at power-on.
+    fill: u8,
+}
+
+impl Region {
+    /// Whether an access of `size` at `offset` reaches a bank that is closed.
+    fn is_closed(&self, offset: usize, size: Size) -> bool {
+        let last = offset + size.bytes() as usize - 1;
+        [offset, last].iter().any(|offset| self.closed & 1 << (offset / self.bank) != 0)
+    }
+
+    /// The little-endian value at `offset`.
+    fn value(&self, offset: usize, size: Size) -> u32 {
+        let bytes = &self.data[offset..offset + size.bytes() as usize];
+        bytes.iter().rev().fold(0, |value, &byte| value << 8 | u32::from(byte))
+    }
+}
+
+/// What a write by the core does to a region.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Writes {
+    /// RAM.
+    Stored,
+    /// A ROM that takes writes without effect.
+    Ignored,
+    /// Flash, which is written by loading firmware. Programming it is not
+    /// modelled.
+    Unmodelled,
+    /// Flash that a peripheral programs, which gets the write.
+    Programmed,
+}
+
+/// The chip's memories.
+#[derive(Default)]
+pub struct Memory {
+    regions: Vec<Region>,
+    /// Another address range that shows a region: base, the region, and the
+    /// offset in it that the range starts with.
+    aliases: Vec<(u32, usize, usize)>,
+    /// Whether an alias has come to show another region.
+    remapped: bool,
+    /// The guards of the regions that have one, by the region.
+    guards: Vec<(usize, Guard)>,
+    /// The regions that must not run code, and what a fetch faults with.
+    codeless: Vec<(usize, &'static str)>,
+    /// Where the core last fetched an instruction from. No chip with two cores
+    /// has a [`Guard`], which this is for.
+    code: u32,
+}
+
+impl Memory {
+    /// Whether the guard of the memory at `addr` lets an access through that
+    /// code at `code` makes, or a bus master, which runs none. It `writes`, or
+    /// reads.
+    fn check(
+        &self,
+        addr: u32,
+        size: Size,
+        code: Option<u32>,
+        writes: bool,
+    ) -> Result<(), ComponentFault> {
+        if self.guards.is_empty() {
+            return Ok(());
+        }
+        let Some((region, offset)) = self.locate(addr, size) else { return Ok(()) };
+        let Some((_, guard)) = self.guards.iter().find(|&&(guarded, _)| guarded == region) else {
+            return Ok(());
+        };
+        let code = code.and_then(|code| self.locate(code, Size::Half));
+        let code = code.filter(|&(running, _)| running == region).map(|(_, offset)| offset);
+        let base = self.regions[region].base;
+        let private = guard.private.is_some_and(|(first, last)| {
+            let area = (first - base) as usize..=(last - base) as usize;
+            let reaches = offset <= *area.end() && offset + size.bytes() as usize > *area.start();
+            reaches && !code.is_some_and(|code| area.contains(&code))
+        });
+        let read_only = writes
+            && guard.read_only.iter().any(|&(first, last)| {
+                offset <= (last - base) as usize
+                    && offset + size.bytes() as usize > (first - base) as usize
+            });
+        if private || guard.own_code && code.is_none() || read_only {
+            return Err(ComponentFault::Unmodelled { what: guard.what });
+        }
+        Ok(())
+    }
+
+    /// Have the core fetch an instruction from `addr`, which decides what a
+    /// guarded memory lets its next accesses do. A fault if the memory there
+    /// must not run code.
+    #[inline]
+    pub fn code_enter(&mut self, addr: u32) -> Result<(), ComponentFault> {
+        self.check_code(addr)?;
+        self.code = addr;
+        Ok(())
+    }
+
+    /// Whether the guard of the memory at `addr` lets the code that runs make
+    /// an access, which `writes` or reads. A fault if not.
+    #[inline]
+    pub fn access_check(&self, addr: u32, size: Size, writes: bool) -> Result<(), ComponentFault> {
+        self.check(addr, size, Some(self.code), writes)
+    }
+
+    /// Whether the memory at `addr` runs code, if there is any.
+    fn check_code(&self, addr: u32) -> Result<(), ComponentFault> {
+        if self.codeless.is_empty() {
+            return Ok(());
+        }
+        let region = self.locate(addr, Size::Half).map(|(region, _)| region);
+        match self.codeless.iter().find(|&&(codeless, _)| Some(codeless) == region) {
+            Some(&(_, what)) => Err(ComponentFault::Undefined { what }),
+            None => Ok(()),
+        }
+    }
+
+    /// Whether an access of a bus master at `addr` reaches memory, if there is
+    /// any.
+    fn masters_reach(&self, addr: u32, size: Size) -> bool {
+        self.locate(addr, size).is_none_or(|(region, _)| self.regions[region].masters)
+    }
+
+    /// The region and offset an access of `size` at `addr` lands in.
+    fn locate(&self, addr: u32, size: Size) -> Option<(usize, usize)> {
+        let inside = |base: u32, region: &Region, from: usize| {
+            let offset = addr.checked_sub(base)? as usize + from;
+            (offset + size.bytes() as usize <= region.data.len()).then_some(offset)
+        };
+        let direct = self
+            .regions
+            .iter()
+            .enumerate()
+            .find_map(|(i, region)| Some((i, inside(region.base, region, 0)?)));
+        direct.or_else(|| {
+            let mut aliases = self.aliases.iter();
+            aliases.find_map(|&(base, i, from)| Some((i, inside(base, &self.regions[i], from)?)))
+        })
+    }
+
+    /// Read without side effects, for tests and debuggers.
+    pub fn peek(&self, addr: u32, size: Size) -> Option<u32> {
+        let (region, offset) = self.locate(addr, size)?;
+        Some(self.regions[region].value(offset, size))
+    }
+
+    /// Read by the core or a bus master. `None` if no memory is there, or if
+    /// it is closed: then the peripheral that programs it gets the access.
+    #[inline]
+    pub fn fetch(&self, addr: u32, size: Size) -> Option<u32> {
+        let (region, offset) = self.locate(addr, size)?;
+        let region = &self.regions[region];
+        if region.closed != 0 && region.is_closed(offset, size) {
+            return None;
+        }
+        Some(region.value(offset, size))
+    }
+
+    /// Write by the core. `None` if no memory is there, or if a peripheral
+    /// programs it.
+    #[inline]
+    pub fn store(
+        &mut self,
+        addr: u32,
+        size: Size,
+        value: u32,
+    ) -> Option<Result<(), ComponentFault>> {
+        let (region, offset) = self.locate(addr, size)?;
+        let region = &mut self.regions[region];
+        match region.writes {
+            Writes::Stored => {}
+            Writes::Ignored => return Some(Ok(())),
+            Writes::Programmed => return None,
+            Writes::Unmodelled => {
+                return Some(Err(ComponentFault::Unmodelled { what: "writing to flash" }));
+            }
+        }
+        for (i, byte) in region.data[offset..offset + size.bytes() as usize].iter_mut().enumerate()
+        {
+            *byte = (value >> (8 * i)) as u8;
+        }
+        Some(Ok(()))
+    }
+
+    /// Put firmware into memory, flash included. Of a segment that does not
+    /// fit, the start may be there.
+    pub fn load(&mut self, segments: &[Segment]) -> Result<(), LoadError> {
+        for segment in segments {
+            let (mut addr, mut data) = (segment.addr, &segment.data[..]);
+            // A segment may go on from one region into the next.
+            while !data.is_empty() {
+                let mut regions = self.regions.iter_mut();
+                let target = regions.find_map(|region| {
+                    let start = addr.checked_sub(region.base)? as usize;
+                    region.data.get_mut(start..).filter(|target| !target.is_empty())
+                });
+                let Some(target) = target else {
+                    let len = segment.data.len();
+                    return Err(LoadError::OutOfRange { addr: segment.addr, len });
+                };
+                let (here, rest) = data.split_at(data.len().min(target.len()));
+                target[..here.len()].copy_from_slice(here);
+                (addr, data) = (addr.wrapping_add(here.len() as u32), rest);
+            }
+        }
+        Ok(())
+    }
+
+    /// The contents of a region, by name.
+    pub fn region(&self, name: &str) -> Option<&[u8]> {
+        self.regions.iter().find(|region| region.name == name).map(|region| &region.data[..])
+    }
+}
+
+impl super::Memory for Memory {
+    fn load(&mut self, segments: &[Segment], _: &mut Io) -> Result<(), LoadError> {
+        Memory::load(self, segments)
+    }
+
+    fn debug_read(&self, addr: u32, size: Size) -> Option<u32> {
+        self.peek(addr, size)
+    }
+
+    fn debug_write(
+        &mut self,
+        addr: u32,
+        size: Size,
+        value: u32,
+    ) -> Option<Result<(), ComponentFault>> {
+        self.store(addr, size, value)
+    }
+
+    /// Memory that the core writes as it likes is RAM, and loses what it holds.
+    fn power_off(&mut self) {
+        let ram = self.regions.iter_mut().filter(|region| region.writes == Writes::Stored);
+        ram.for_each(|region| region.data.fill(region.fill));
+    }
+
+    /// A bus master reads as the core does, but finds nothing in a region
+    /// that only the core reaches.
+    fn master_read(&mut self, addr: u32, size: Size) -> Option<Result<u32, ComponentFault>> {
+        if !self.masters_reach(addr, size) {
+            return None;
+        }
+        if let Err(fault) = self.check(addr, size, None, false) {
+            return Some(Err(fault));
+        }
+        self.fetch(addr, size).map(Ok)
+    }
+
+    /// A bus master writes as the core does, but finds nothing in a region
+    /// that only the core reaches.
+    fn master_write(
+        &mut self,
+        addr: u32,
+        size: Size,
+        value: u32,
+    ) -> Option<Result<(), ComponentFault>> {
+        if !self.masters_reach(addr, size) {
+            return None;
+        }
+        if let Err(fault) = self.check(addr, size, None, true) {
+            return Some(Err(fault));
+        }
+        self.store(addr, size, value)
+    }
+
+    fn remapped_take(&mut self) -> bool {
+        std::mem::take(&mut self.remapped)
+    }
+
+    /// Only a region that [`Layout::programs`] gave a peripheral takes
+    /// requests, but that a writable one can lose its supply, any can have a
+    /// guard or be forbidden to run code, and any can be shown where
+    /// [`Layout::alias`] shows one.
+    fn request(&mut self, request: MemoryRequest) -> Result<(), ComponentFault> {
+        if let MemoryRequest::Guard { addr, guard } = request {
+            let (index, _) =
+                self.locate(addr, Size::Byte).ok_or(ComponentFault::BadDataAddress { addr })?;
+            self.guards.retain(|&(guarded, _)| guarded != index);
+            self.guards.extend(guard.map(|guard| (index, guard)));
+            return Ok(());
+        }
+        if let MemoryRequest::ForbidCode { addr, what } = request {
+            let (index, _) =
+                self.locate(addr, Size::Byte).ok_or(ComponentFault::BadDataAddress { addr })?;
+            self.codeless.retain(|&(codeless, _)| codeless != index);
+            self.codeless.extend(what.map(|what| (index, what)));
+            return Ok(());
+        }
+        if let MemoryRequest::PowerOff(addr) = request {
+            let stored = |region: &Region| region.writes == Writes::Stored;
+            let found = self.locate(addr, Size::Byte).map(|(region, _)| &mut self.regions[region]);
+            let region = found.filter(|region| stored(region));
+            let region = region.ok_or(ComponentFault::BadDataAddress { addr })?;
+            region.data.fill(region.fill);
+            return Ok(());
+        }
+        if let MemoryRequest::PowerOffPart { addr, len } = request {
+            let found = self.locate(addr, Size::Byte);
+            let found = found.map(|(region, offset)| (&mut self.regions[region], offset));
+            let found = found.filter(|(region, _)| region.writes == Writes::Stored);
+            let (region, offset) = found.ok_or(ComponentFault::BadDataAddress { addr })?;
+            let part = region.data.get_mut(offset..offset + len as usize);
+            part.ok_or(ComponentFault::BadDataAddress { addr })?.fill(region.fill);
+            return Ok(());
+        }
+        if let MemoryRequest::Show { at, addr } = request {
+            let found = self.locate(addr, Size::Byte);
+            let to = found.ok_or(ComponentFault::BadDataAddress { addr })?;
+            let alias = self.aliases.iter_mut().find(|&&mut (base, ..)| base == at);
+            let (_, region, from) = alias.ok_or(ComponentFault::BadDataAddress { addr: at })?;
+            self.remapped |= (*region, *from) != to;
+            (*region, *from) = to;
+            return Ok(());
+        }
+        let (MemoryRequest::Close(addr)
+        | MemoryRequest::Open(addr)
+        | MemoryRequest::Program { addr, .. }
+        | MemoryRequest::Erase { addr, .. }
+        | MemoryRequest::Guard { addr, .. }
+        | MemoryRequest::ForbidCode { addr, .. }
+        | MemoryRequest::Show { addr, .. }
+        | MemoryRequest::PowerOffPart { addr, .. }
+        | MemoryRequest::PowerOff(addr)) = request;
+        let (index, offset) = self
+            .locate(addr, Size::Byte)
+            .filter(|&(region, _)| self.regions[region].writes == Writes::Programmed)
+            .ok_or(ComponentFault::BadDataAddress { addr })?;
+        let region = &mut self.regions[index];
+        match request {
+            MemoryRequest::Close(_) => region.closed |= 1 << (offset / region.bank),
+            MemoryRequest::Open(_) => region.closed &= !(1 << (offset / region.bank)),
+            MemoryRequest::Program { data, .. } => region
+                .data
+                .get_mut(offset..offset + data.len())
+                .ok_or(ComponentFault::BadDataAddress { addr })?
+                .copy_from_slice(&data),
+            // Flash erases to all ones.
+            MemoryRequest::Erase { len, .. } => region
+                .data
+                .get_mut(offset..offset + len as usize)
+                .ok_or(ComponentFault::BadDataAddress { addr })?
+                .fill(0xFF),
+            MemoryRequest::PowerOff(_)
+            | MemoryRequest::PowerOffPart { .. }
+            | MemoryRequest::Show { .. }
+            | MemoryRequest::Guard { .. }
+            | MemoryRequest::ForbidCode { .. } => {
+                unreachable!("they are served above")
+            }
+        }
+        Ok(())
+    }
+}
+
+/// What a chip has around its core, whichever core that is: its memories,
+/// its peripherals and its pins. A vendor's peripheral models add
+/// themselves to it.
+pub struct Layout {
+    name: String,
+    rate: Rate,
+    mem: Memory,
+    peripherals: Peripherals,
+    map: AddressMap,
+    pins: BTreeMap<String, NetId>,
+    shared: Box<dyn FnOnce(&mut Chip) -> SharedState + Send>,
+    /// The core starts from reset as the chip is built.
+    starts: bool,
+    /// The second core, if the chip has one.
+    second: Option<SecondCore>,
+    /// The peripheral that hears the core's outputs.
+    hearer: Option<PeripheralId>,
+}
+
+impl Layout {
+    /// Have the peripherals share `state`, which a reset puts back as it is
+    /// now. See [`BusCx::shared`].
+    ///
+    /// [`BusCx::shared`]: crate::peripheral::BusCx::shared
+    pub fn shared(&mut self, state: impl Any + Send + Clone) -> &mut Self {
+        self.shared_with(|_| state)
+    }
+
+    /// Have the peripherals share what `state` returns, as with
+    /// [`Layout::shared`]: for a state that names the clock domains that it
+    /// adds to the chip.
+    pub fn shared_with<T: Any + Send + Clone>(
+        &mut self,
+        state: impl FnOnce(&mut Chip) -> T + Send + 'static,
+    ) -> &mut Self {
+        self.shared = Box::new(|chip| SharedState::new(state(chip)));
+        self
+    }
+
+    /// The rate of the chip's clock after reset.
+    pub fn rate(&self) -> Rate {
+        self.rate
+    }
+
+    /// Add a memory region of `size` bytes, filled with `fill`. Only
+    /// writable regions can be written by the core.
+    pub fn memory(
+        &mut self,
+        name: &'static str,
+        base: u32,
+        size: u32,
+        writable: bool,
+        fill: u8,
+    ) -> &mut Self {
+        let writes = if writable { Writes::Stored } else { Writes::Unmodelled };
+        let data = vec![fill; size as usize];
+        let region =
+            Region { name, base, data, writes, closed: 0, bank: usize::MAX, masters: true, fill };
+        self.mem.regions.push(region);
+        self
+    }
+
+    /// Add RAM of `size` bytes that only the core reaches, filled with `fill`,
+    /// such as the CCM SRAM of an STM32F3. A bus master finds nothing there.
+    pub fn core_ram(&mut self, name: &'static str, base: u32, size: u32, fill: u8) -> &mut Self {
+        let data = vec![fill; size as usize];
+        let writes = Writes::Stored;
+        let region =
+            Region { name, base, data, writes, closed: 0, bank: usize::MAX, masters: false, fill };
+        self.mem.regions.push(region);
+        self
+    }
+
+    /// Add a read-only memory that holds `contents`. A write by the core
+    /// has no effect and is no fault.
+    pub fn rom(&mut self, name: &'static str, base: u32, contents: Vec<u8>) -> &mut Self {
+        let writes = Writes::Ignored;
+        self.mem.regions.push(Region {
+            name,
+            base,
+            data: contents,
+            writes,
+            closed: 0,
+            bank: usize::MAX,
+            masters: true,
+            fill: 0,
+        });
+        self
+    }
+
+    /// Show the region called `name` at `base` too, such as flash at
+    /// address 0 for the vector table.
+    pub fn alias(&mut self, base: u32, name: &str) -> &mut Self {
+        let region = self.region(name);
+        self.mem.aliases.push((base, region, 0));
+        self
+    }
+
+    /// Add a peripheral with the addresses `first..=last`.
+    pub fn peripheral(
+        &mut self,
+        name: &str,
+        first: u32,
+        last: u32,
+        peripheral: impl Peripheral,
+    ) -> PeripheralId {
+        let id = self.peripherals.push(name, peripheral);
+        self.map.claim(first, last, id);
+        id
+    }
+
+    /// Have `peripheral` program the region called `name`, as a flash
+    /// controller does, with [`BusCx::memory`].
+    ///
+    /// The peripheral gets the writes to the region's addresses, and to those
+    /// of its aliases, and while it has the region closed the reads too. It
+    /// can answer the core later, with [`BusCx::defer`]. An alias that is
+    /// added after this is not covered.
+    ///
+    /// [`BusCx::memory`]: crate::peripheral::BusCx::memory
+    /// [`BusCx::defer`]: crate::peripheral::BusCx::defer
+    pub fn programs(&mut self, peripheral: PeripheralId, name: &str) -> &mut Self {
+        self.programs_in_banks(peripheral, name, 1)
+    }
+
+    /// Have `peripheral` program the region called `name`, as with
+    /// [`Self::programs`], where the region has `banks` banks of the same size.
+    ///
+    /// [`MemoryRequest::Close`] and [`MemoryRequest::Open`] close and open the
+    /// bank at their address, and the others read on.
+    pub fn programs_in_banks(
+        &mut self,
+        peripheral: PeripheralId,
+        name: &str,
+        banks: usize,
+    ) -> &mut Self {
+        let index = self.region(name);
+        let region = &mut self.mem.regions[index];
+        assert!((1..=32).contains(&banks) && region.data.len().is_multiple_of(banks));
+        region.writes = Writes::Programmed;
+        region.bank = region.data.len() / banks;
+        let (base, size) = (region.base, region.data.len() as u32);
+        let aliases = self.mem.aliases.iter().filter(|&&(_, shown, _)| shown == index);
+        for first in std::iter::once(base).chain(aliases.map(|&(base, ..)| base)) {
+            self.map.claim(first, first + (size - 1), peripheral);
+        }
+        self
+    }
+
+    /// The index of the region called `name`.
+    fn region(&self, name: &str) -> usize {
+        let found = self.mem.regions.iter().position(|region| region.name == name);
+        found.expect("the region exists")
+    }
+
+    /// Add a peripheral with no addresses, such as the chip's reset logic,
+    /// which the core never reaches.
+    pub fn unmapped(&mut self, name: &str, peripheral: impl Peripheral) -> PeripheralId {
+        self.peripherals.push(name, peripheral)
+    }
+
+    /// Have the lines of `peripheral` start at the chip's line `first`: see
+    /// [`Peripherals::lines_place`].
+    pub fn lines_place(&mut self, peripheral: PeripheralId, first: u32) -> &mut Self {
+        self.peripherals.lines_place(peripheral, first);
+        self
+    }
+
+    /// Have the sources of `peripheral` that request interrupt `line` start at
+    /// bit `bit` of the line's: see [`Peripherals::sources_place`].
+    pub fn sources_place(&mut self, peripheral: PeripheralId, line: u32, bit: u32) -> &mut Self {
+        self.peripherals.sources_place(peripheral, line, bit);
+        self
+    }
+
+    /// Give a peripheral the addresses `first..=last` too.
+    pub fn claim(&mut self, peripheral: PeripheralId, first: u32, last: u32) -> &mut Self {
+        self.map.claim(first, last, peripheral);
+        self
+    }
+
+    /// Put what `wrap` makes of a peripheral in its place, such as one that
+    /// refuses some of its accesses.
+    pub fn wrap<P: Peripheral>(
+        &mut self,
+        peripheral: PeripheralId,
+        wrap: impl FnOnce(Box<dyn Peripheral>) -> P,
+    ) -> &mut Self {
+        self.peripherals.wrap(peripheral, wrap);
+        self
+    }
+
+    /// The peripheral called `name`, if it was added.
+    pub fn find(&self, name: &str) -> Option<PeripheralId> {
+        self.peripherals.find(name)
+    }
+
+    /// Have the core start from reset as the chip is built, for a chip
+    /// whose memory holds its first code from the start, such as a boot
+    /// ROM. Another chip starts once firmware is loaded with
+    /// [`Machine::load`].
+    pub fn starts_as_built(&mut self) -> &mut Self {
+        self.starts = true;
+        self
+    }
+
+    /// Give the chip a second core like the first, as `second` has it, which
+    /// reaches the same memory and peripherals. The chip does not build if its
+    /// core is not modelled as one of two.
+    pub fn second_core(&mut self, second: SecondCore) -> &mut Self {
+        self.second = Some(second);
+        self
+    }
+
+    /// Have `peripheral` hear what the core outputs to the chip, as the crate
+    /// of the core says, such as the flags of an Arm core's FPU. The chip does
+    /// not build if its core has no such outputs.
+    pub fn hears_core(&mut self, peripheral: PeripheralId) -> &mut Self {
+        self.hearer = Some(peripheral);
+        self
+    }
+
+    /// Name the pad that a net is on, such as `"PA5"`.
+    pub fn pad(&mut self, name: impl Into<String>, net: NetId) -> &mut Self {
+        self.pins.insert(name.into(), net);
+        self
+    }
+
+    /// The chip's name.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The memories added so far.
+    pub fn memories(&self) -> &Memory {
+        &self.mem
+    }
+
+    /// Whether the chip has a second core: see [`Layout::second_core`].
+    pub fn has_second_core(&self) -> bool {
+        self.second.is_some()
+    }
+
+    /// The peripheral that hears the core's outputs, if one does: see
+    /// [`Layout::hears_core`].
+    pub fn core_hearer(&self) -> Option<PeripheralId> {
+        self.hearer
+    }
+
+    /// Put the chip together around `core`, for the crate of the core.
+    ///
+    /// `second` is the second core. Panics unless there is one just when
+    /// [`Layout::has_second_core`] says so.
+    pub fn machine<C: Core<Memory = Memory>>(self, core: C, second: Option<C>) -> Machine<C> {
+        assert_eq!(self.second.is_some(), second.is_some(), "the cores are those of the layout");
+        let mut chip = Chip::new(Io::new(self.peripherals, self.map), self.rate);
+        let shared = (self.shared)(&mut chip);
+        let chip = chip.with_shared(shared);
+        let mut machine = Machine::new(self.name, core, self.mem, chip, self.pins);
+        if let Some((core, second)) = second.zip(self.second) {
+            machine = machine.with_second_core(core, second);
+        }
+        if self.starts {
+            machine.core_reset();
+        }
+        machine
+    }
+}
+
+/// Describes a chip, to add it to a simulation: its [`Layout`], and the
+/// config of its core, `K`.
+///
+/// It dereferences to its layout, so that what adds memories and
+/// peripherals does not depend on the core.
+pub struct Builder<K> {
+    config: K,
+    layout: Layout,
+}
+
+impl<K> Builder<K> {
+    /// A chip called `name`, such as `"STM32C031C6T"`, with a core
+    /// configured as `config`, clocked at `rate`.
+    pub fn new(name: impl Into<String>, config: K, rate: impl Into<Rate>) -> Self {
+        let layout = Layout {
+            name: name.into(),
+            rate: rate.into(),
+            mem: Memory::default(),
+            peripherals: Peripherals::new(),
+            map: AddressMap::new(),
+            pins: BTreeMap::new(),
+            shared: Box::new(|_| SharedState::default()),
+            starts: false,
+            second: None,
+            hearer: None,
+        };
+        Builder { config, layout }
+    }
+
+    /// The config of the core, and the layout around it.
+    pub fn into_parts(self) -> (K, Layout) {
+        (self.config, self.layout)
+    }
+}
+
+impl<K> Deref for Builder<K> {
+    type Target = Layout;
+
+    fn deref(&self) -> &Layout {
+        &self.layout
+    }
+}
+
+impl<K> DerefMut for Builder<K> {
+    fn deref_mut(&mut self) -> &mut Layout {
+        &mut self.layout
+    }
+}
+
+#[cfg(test)]
+mod tests;

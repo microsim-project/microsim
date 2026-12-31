@@ -5,13 +5,13 @@
 //! flags" (100166 0001-04 section 7.2.7), and so has the Cortex-M33 (100230
 //! 0004-00 section B5.2.4). A chip may make an interrupt of
 //! them, as the STM32F3's SYSCFG does with SYSCFG_CFGR1's FPU_IE. A chip has
-//! one peripheral hear them with [`Layout::hears_fp_flags`]. It is told with a
+//! one peripheral hear them with [`Layout::hears_core`]. It is told with a
 //! [`Signal`] of number [`FP_FLAGS`] whenever they change, between two
 //! instructions, with the flags in the first word of its data, at their bits
 //! of FPSCR. A core without an FPU whose flags a peripheral can hear does not
 //! build.
 //!
-//! [`Layout::hears_fp_flags`]: crate::mcu::Layout::hears_fp_flags
+//! [`Layout::hears_core`]: crate::mcu::Layout::hears_core
 
 use microsim_core::chip::{Request, Step};
 use microsim_core::peripheral::{PeripheralId, Signal};

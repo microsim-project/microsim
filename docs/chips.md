@@ -70,10 +70,11 @@ So a chip that is built runs as described.
   registers, vectors and pins, by their names in the description.
 
 A Cortex-M chip is a core from `arm`, the ARMv6-M, the ARMv7-M or the ARMv8-M
-one, with a vendor's peripherals put around it by `arm::mcu::Builder`. The
-builder holds the core's config and a `Layout` of memories, peripherals and
-pins, which is the same for each core, so that peripheral models do not depend
-on it. An AVR chip is built in the AVR crate. Both run in a simulation through
+one, with a vendor's peripherals put around it by `core::chip::layout::Builder`,
+which `arm::mcu` re-exports. The builder holds the core's config and a `Layout`
+of memories, peripherals and pins, which is the same for each core, so that
+peripheral models do not depend on it. A core of another architecture with 32-bit
+addresses can use it too. An AVR chip is built in the AVR crate. Both run in a simulation through
 `core::chip::Machine`, the same for every core.
 
 A `Machine` has one core, or two that share its memory and peripherals, as on

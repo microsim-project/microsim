@@ -2,8 +2,8 @@
 //! core, its memory, and the peripherals around it, whatever the core.
 //!
 //! A CPU crate implements [`Core`] for its core and [`Memory`] for the
-//! memory the core reaches directly. [`Machine`] does the rest, the same
-//! for every chip:
+//! memory the core reaches directly, or takes that of [`layout`], which also
+//! places the peripherals. [`Machine`] does the rest, the same for every chip:
 //!
 //! - It owns the chip's clock. Peripherals count its cycles, or those of a
 //!   clock domain gated from it (see [`domain`]). What they wait for, and what
@@ -49,6 +49,7 @@ use crate::units::Frequency;
 mod die;
 pub mod domain;
 mod io;
+pub mod layout;
 mod machine;
 pub mod oscillator;
 mod outage;
