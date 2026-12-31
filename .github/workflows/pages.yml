@@ -1,0 +1,49 @@
+name: Pages
+
+# Publishes the book of docs/ at https://microsim-project.github.io/microsim/.
+# The repository's settings have GitHub Actions as the source of its Pages.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One deployment at a time. One that has started is finished, and of those that
+# wait only the newest runs.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      # The version that the book job of ci.yml has. Change the two together.
+      - uses: taiki-e/install-action@v2.91.3
+        with:
+          tool: mdbook@0.5.3
+      - run: mdbook build
+      - uses: actions/upload-pages-artifact@v5.0.1
+        with:
+          path: target/book
+
+  deploy:
+    name: deploy
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/deploy-pages@v5.0.1
+        id: deployment

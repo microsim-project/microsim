@@ -89,7 +89,10 @@ hardware](docs/hardware.md) has the detail.
 - **Analog simulation** of the circuits around the chip.
 - **A web UI** (WASM) with live pin and peripheral views.
 
-See [docs](docs/README.md) for a guide and the design.
+The [book][book] has a guide and the design. Its source is in
+[docs](docs/README.md).
+
+[book]: https://microsim-project.github.io/microsim/
 
 ## Using it
 

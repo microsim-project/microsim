@@ -48,7 +48,8 @@ Only what the names do not say:
 - `docs` is also a book, which `just book` builds with mdBook from `book.toml`.
   A new page needs a line in `docs/SUMMARY.md`. The examples in `docs/guide` are
   doctests of `microsim`, which names each page in its `lib.rs`. `docs/theme` has
-  the book's colours, and the script that draws its Mermaid diagrams.
+  the book's colours, and the script that draws its Mermaid diagrams. A push to
+  `main` publishes it at <https://microsim-project.github.io/microsim/>.
 - `resources` is a git submodule with the Microchip device packs. Some tests
   need it:
 

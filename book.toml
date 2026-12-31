@@ -16,6 +16,8 @@ create-missing = false
 theme = "docs/theme"
 default-theme = "light"
 preferred-dark-theme = "coal"
+# Where GitHub Pages serves it, for the links of the page for a missing address.
+site-url = "/microsim/"
 additional-css = ["docs/theme/microsim.css"]
 additional-js = ["docs/theme/diagrams.js"]
 git-repository-url = "https://github.com/microsim-project/microsim"
