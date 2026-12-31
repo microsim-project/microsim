@@ -18,6 +18,7 @@ pub(crate) mod description;
 mod fuses;
 mod identity;
 mod memory;
+mod nvmctrl;
 mod port;
 mod rstctrl;
 mod rtc;

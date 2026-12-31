@@ -5,7 +5,7 @@ use microsim_core::chip::SupplyPin;
 use microsim_core::sim::net::Thresholds;
 use microsim_desc::{Chip, Core, Fuse, Interrupt, Outputs, Parameter, Part, Register};
 
-use super::{bod, clkctrl, cpuint, identity, port, rstctrl, rtc, slpctrl, storage, wdt};
+use super::{bod, clkctrl, cpuint, identity, nvmctrl, port, rstctrl, rtc, slpctrl, storage, wdt};
 use crate::device::Error;
 
 /// The instruction set of the chips that this describes, as a description
@@ -23,6 +23,8 @@ pub struct Description {
     pub(crate) signature: [u8; 3],
     /// The words that a vector takes in the vector table.
     pub(crate) vector_words: u32,
+    /// The bytes in a page of flash.
+    pub(crate) page: u16,
     pub(crate) memories: Memories,
     /// In the order of the description's.
     pub(crate) peripherals: Vec<PeripheralDescription>,
@@ -143,6 +145,7 @@ pub fn model(kind: &str) -> Option<&'static [ModelledRegister]> {
         "cpu" => super::cpu::REGISTERS,
         "cpuint" => cpuint::REGISTERS,
         "gpio" => storage::GPIOR,
+        "nvmctrl" => nvmctrl::REGISTERS,
         "port" => port::REGISTERS,
         "portmux" => storage::PORTMUX,
         "rstctrl" => rstctrl::REGISTERS,
@@ -176,6 +179,10 @@ impl Description {
         let Ok(signature) = core.signature[..].try_into() else {
             return error(format!("{name}'s signature is not three bytes"));
         };
+        let page = core.page_words.and_then(|words| u16::try_from(words * 2).ok());
+        let Some(page) = page.filter(|page| page.is_power_of_two()) else {
+            return error(format!("{name} needs the size of a page of flash"));
+        };
         let Some(part) = chip.part(part) else {
             return error(format!("{name} has no part {part}"));
         };
@@ -207,6 +214,7 @@ impl Description {
             chip: name.clone(),
             signature,
             vector_words: core.vector_words,
+            page,
             memories,
             peripherals: peripherals(chip)?,
             pads: pads(chip, &part.package)?,

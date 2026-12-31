@@ -112,18 +112,10 @@ fn a_read_of_a_reserved_fuse_faults() {
 }
 
 /// Section 6.10.3: the fuses "can only be programmed or cleared by the UPDI".
-/// Flash and EEPROM take NVMCTRL's page buffer, which is not modelled.
 #[test]
-fn a_write_to_a_nonvolatile_memory_faults() {
+fn a_write_to_a_fuse_faults() {
     let mut fuse = Bench::new(avr_asm!(mcu = "attiny1614", "sts 0x1280, r16\n rjmp .-2"));
     assert!(matches!(fuse.fault(), ComponentFault::Undefined { .. }));
-    for program in [
-        avr_asm!(mcu = "attiny1614", "sts 0x8000, r16\n rjmp .-2"),
-        avr_asm!(mcu = "attiny1614", "sts 0x1400, r16\n rjmp .-2"),
-        avr_asm!(mcu = "attiny1614", "sts 0x1300, r16\n rjmp .-2"),
-    ] {
-        assert!(matches!(Bench::new(program).fault(), ComponentFault::Unmodelled { .. }));
-    }
 }
 
 /// Where avr-gcc links the sections. The signature is that of section 6.10.2.1

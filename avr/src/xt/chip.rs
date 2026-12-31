@@ -28,6 +28,9 @@
 //! 13.3.2.3). With ACTIVE of BOD at 3, the chip waits for the brown-out
 //! detector to start too, unless it was on.
 //!
+//! While the EEPROM is written the clock runs on, and stops once that is over
+//! (section 9.3.5).
+//!
 //! The chip's clock is taken to run on while it sleeps, as only the peripherals
 //! see it stop, which the core tells them.
 //!
@@ -66,10 +69,11 @@ use super::bod::{self, Bod};
 use super::clkctrl::{self, Clkctrl, Oscillator};
 use super::cpu::{self, Access, Cpu, Protection, Step};
 use super::cpuint::{self, Cpuint, Interrupt, Level};
-use super::description::{Description, PeripheralDescription};
+use super::description::{Description, Memories, PeripheralDescription};
 use super::fuses::{self, Selected};
 use super::identity::{Identity, SERIAL_NUMBER};
 pub use super::memory::Memory;
+use super::nvmctrl::{self, Nvmctrl};
 use super::port::{self, Role};
 use super::slpctrl::{Mode, Slpctrl};
 use super::storage::Storage;
@@ -289,6 +293,7 @@ struct Values {
     /// The voltage monitor's levels in volts, by VLMLVL.
     monitor: [f64; bod::MONITOR_LEVELS],
     detector_start_up: Time,
+    nvm: nvmctrl::Times,
 }
 
 impl Values {
@@ -341,6 +346,12 @@ impl Values {
             detector: is_enabled.then_some(levels),
             monitor,
             detector_start_up: time("tSTART(BOD)")?,
+            nvm: nvmctrl::Times {
+                write: time("tPROG(WP)")?,
+                erase: time("tPROG(ER)")?,
+                erase_write: time("tPROG(ERWP)")?,
+                eeprom_erase: time("tPROG(EEER)")?,
+            },
         })
     }
 }
@@ -353,6 +364,12 @@ enum Waiting {
     /// The finding of a read of SRAM at the address that nothing has written:
     /// the instruction carries on with what the SRAM holds.
     Unwritten(u16),
+    /// NVMCTRL ending what it does to the EEPROM or the user row: the
+    /// instruction carries on with what they hold at the address.
+    Eeprom(u16),
+    /// NVMCTRL hearing where the instruction is, which then writes the value to
+    /// the address at the cycle.
+    Located(u64, u16, u8),
     /// The peripherals, or CPUINT, hearing something from the core.
     Told,
     /// The peripherals hearing that the chip sleeps.
@@ -362,6 +379,9 @@ enum Waiting {
 /// Where the chip stands in a sleep mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Sleep {
+    /// NVMCTRL still writes the EEPROM, so that the clock runs, up to the
+    /// cycle.
+    Writing(Mode, u64),
     Asleep(Mode),
     /// An interrupt has woken it, and the main clock runs from the cycle. The
     /// brown-out detector does from the other.
@@ -376,6 +396,8 @@ struct Protected {
     addresses: Vec<u16>,
     /// CPUINT.CTRLA, of which it protects some bits alone.
     vectors: u16,
+    /// NVMCTRL.CTRLA, which takes a signature of its own.
+    commands: u16,
     /// Every address is below this.
     end: u16,
 }
@@ -395,6 +417,9 @@ pub struct Processor {
     clkctrl: PeripheralId,
     bod: PeripheralId,
     wdt: PeripheralId,
+    nvmctrl: PeripheralId,
+    /// The boot section gets locked once the program leaves it.
+    boot_locks: bool,
     /// CPUINT as it was when the core became idle.
     vectors: Cpuint,
     /// Where the application section starts, in words.
@@ -448,16 +473,24 @@ impl Processor {
         chip: &Chip,
     ) -> Result<Option<CoreStep>, ComponentFault> {
         let now = self.cpu.cycles;
+        if let Sleep::Writing(mode, _) | Sleep::Asleep(mode) = sleep {
+            let waking = lines & self.wake(mode);
+            let cpuint = chip.io.peripherals.typed(self.cpuint);
+            if waking != 0 && self.takes(waking, cpuint).is_none() {
+                return Err(ComponentFault::Unmodelled {
+                    what: "a wake-up by an interrupt that the CPU cannot take, as its I is clear \
+                           or its level is not above the one that is executing,",
+                });
+            }
+        }
         match sleep {
+            Sleep::Writing(mode, _) if lines & self.wake(mode) != 0 => {
+                self.sleep = Some(Sleep::Resuming(now + WAKE_UP_CYCLES));
+            }
+            Sleep::Writing(mode, over) if now >= over => return Ok(Some(self.stop(mode))),
             Sleep::Asleep(mode) if lines & self.wake(mode) == 0 => {}
             Sleep::Asleep(mode) => {
                 let peripherals = &chip.io.peripherals;
-                if self.takes(lines & self.wake(mode), peripherals.typed(self.cpuint)).is_none() {
-                    return Err(ComponentFault::Unmodelled {
-                        what: "a wake-up by an interrupt that the CPU cannot take, as its I is \
-                               clear or its level is not above the one that is executing,",
-                    });
-                }
                 self.sleep = Some(match mode {
                     Mode::Idle => Sleep::Resuming(now + WAKE_UP_CYCLES),
                     Mode::Standby | Mode::PowerDown => {
@@ -479,9 +512,16 @@ impl Processor {
                 self.cpu.sleeping = false;
                 return Ok(None);
             }
-            Sleep::Starting(..) | Sleep::Resuming(_) => {}
+            Sleep::Writing(..) | Sleep::Starting(..) | Sleep::Resuming(_) => {}
         }
         Ok(Some(self.idle(1, chip)))
+    }
+
+    /// Have the main clock stop in the sleep mode `mode`.
+    fn stop(&mut self, mode: Mode) -> CoreStep {
+        self.sleep = Some(Sleep::Asleep(mode));
+        self.waiting = Some(Waiting::FellAsleep);
+        CoreStep::Waiting(self.cpu.cycles, Request::Sleep(Some(mode.code())))
     }
 
     /// What a write of `value` to `addr` puts there, if CCP protects it. None
@@ -497,7 +537,8 @@ impl Processor {
             old & cpuint::PROTECTED | value & !cpuint::PROTECTED
         });
         match self.cpu.protection() {
-            Protection::IoRegisters => Ok(Some(value)),
+            Protection::IoRegisters if addr != protected.commands => Ok(Some(value)),
+            Protection::SelfProgramming if addr == protected.commands => Ok(Some(value)),
             Protection::Doubtful if kept != Some(value) => Err(ComponentFault::Unmodelled {
                 what: "a write of a protected register after one of SRAM, which DS40002204A \
                        section 8.5.7.1 has end the protected change and Microchip's simulator \
@@ -516,7 +557,7 @@ impl Processor {
     ) -> Result<CoreStep, ComponentFault> {
         loop {
             let (cycle, access) = match step {
-                Step::Ran(_) => return Ok(self.ran()),
+                Step::Ran(_) => return Ok(self.ran(chip)),
                 Step::Waiting { cycle, access } => (cycle, access),
             };
             let at = self.cpu.cycles + u64::from(cycle);
@@ -526,6 +567,11 @@ impl Processor {
                     let report = Request::Report(FindingKind::UnwrittenMemory, BY);
                     return Ok(CoreStep::Waiting(at, report));
                 }
+                Access::Read(addr) if mem.is_eeprom(addr) => {
+                    self.waiting = Some(Waiting::Eeprom(addr));
+                    let read = IoAccess::Read(addr.into(), Size::Byte);
+                    return Ok(CoreStep::Waiting(at, Request::Access(read)));
+                }
                 Access::Read(addr) => {
                     self.waiting = Some(Waiting::Instruction);
                     let read = IoAccess::Read(addr.into(), Size::Byte);
@@ -533,6 +579,11 @@ impl Processor {
                 }
                 // A write takes effect at the end of its cycle.
                 Access::Write(addr, value) => match self.protect(addr, value, chip)? {
+                    Some(value) if self.is_located(addr) => {
+                        self.waiting = Some(Waiting::Located(at + 1, addr, value));
+                        let here = nvmctrl::located(self.cpu.at());
+                        return Ok(CoreStep::Waiting(at, Request::Signal(self.nvmctrl, here)));
+                    }
                     Some(value) => {
                         self.waiting = Some(Waiting::Instruction);
                         let write = IoAccess::Write(addr.into(), Size::Byte, value.into());
@@ -559,14 +610,25 @@ impl Processor {
         }
     }
 
+    /// Whether NVMCTRL has to know where the code is that writes to `addr`.
+    fn is_located(&self, addr: u16) -> bool {
+        let commands = self.protected.commands;
+        addr == commands || addr == commands + nvmctrl::CTRLB as u16
+    }
+
     /// What an instruction that is over comes to.
-    fn ran(&mut self) -> CoreStep {
+    fn ran(&mut self, chip: &Chip) -> CoreStep {
         if let Some(mode) = self.entering.take() {
-            self.sleep = Some(Sleep::Asleep(mode));
-            if mode != Mode::Idle {
-                self.waiting = Some(Waiting::FellAsleep);
-                return CoreStep::Waiting(self.cpu.cycles, Request::Sleep(Some(mode.code())));
+            if mode == Mode::Idle {
+                self.sleep = Some(Sleep::Asleep(mode));
+                return self.tell(Request::Signal(self.nvmctrl, nvmctrl::SLEPT));
             }
+            let nvmctrl = chip.io.peripherals.typed::<Nvmctrl>(self.nvmctrl);
+            let Some(over) = nvmctrl.regs(nvmctrl::Regs::busy_until) else {
+                return self.stop(mode);
+            };
+            self.sleep = Some(Sleep::Writing(mode, chip.clock().edge_at_or_after(over)));
+            return self.idle(1, chip);
         }
         if self.cpu.returned() {
             return self.tell(Request::Signal(self.cpuint, cpuint::RETI));
@@ -695,6 +757,7 @@ impl Core for Processor {
         };
         let (cpuint, slpctrl) = (id("cpuint")?, id("slpctrl")?);
         let (clkctrl, bod, wdt) = (id("clkctrl")?, id("bod")?, id("wdt")?);
+        let nvmctrl = id("nvmctrl")?;
         let sram = device.memories.sram;
         let cpu = Cpu::new(cpu::Config {
             pc_mask: u32::from(device.memories.flash.size) / 2 - 1,
@@ -713,6 +776,8 @@ impl Core for Processor {
             clkctrl,
             bod,
             wdt,
+            nvmctrl,
+            boot_locks: false,
             application: start.application,
             vector_words: device.vector_words,
             wake_standby: device.wake_lines("standby"),
@@ -727,7 +792,9 @@ impl Core for Processor {
         self.cpu.cycles
     }
 
-    fn reset(&mut self, _: &mut Memory) {
+    fn reset(&mut self, mem: &mut Memory) {
+        mem.reset();
+        self.boot_locks = false;
         (self.waiting, self.sleep, self.entering) = (None, None, None);
         self.cpu.reset();
     }
@@ -760,6 +827,10 @@ impl Core for Processor {
             }
         }
         let (pc, sp) = (self.cpu.pc, self.cpu.sp);
+        if self.boot_locks && pc >= self.application {
+            self.boot_locks = false;
+            mem.boot_lock(self.application);
+        }
         let step = self.cpu.step(mem)?;
         // An instruction that jumps to itself and touches nothing changes
         // nothing, so its repetitions can be skipped until an interrupt.
@@ -782,6 +853,17 @@ impl Core for Processor {
             Waiting::Told => return answer.map(|_| CoreStep::Running),
             Waiting::FellAsleep => return answer.map(|_| self.idle(1, chip)),
             Waiting::Instruction => answer.map(|value| value as u8),
+            Waiting::Located(at, addr, value) => {
+                answer?;
+                let is_lock = addr != self.protected.commands && value & nvmctrl::BOOTLOCK != 0;
+                self.boot_locks |= is_lock && self.cpu.at() < self.application;
+                self.waiting = Some(Waiting::Instruction);
+                let write = IoAccess::Write(addr.into(), Size::Byte, value.into());
+                return Ok(CoreStep::Waiting(at, Request::Access(write)));
+            }
+            Waiting::Eeprom(addr) => {
+                answer.map(|_| mem.peek(addr).expect("it is the EEPROM or the user row"))
+            }
             Waiting::Unwritten(addr) => Ok(mem.peek(addr).expect("it is SRAM")),
         };
         let step = self.cpu.resume(mem, answer)?;
@@ -791,6 +873,9 @@ impl Core for Processor {
     fn has_work(&mut self, lines: &Lines) -> bool {
         let lines = lines.low();
         match self.sleep {
+            Some(Sleep::Writing(mode, over)) => {
+                lines & self.wake(mode) != 0 || self.cpu.cycles >= over
+            }
             Some(Sleep::Asleep(mode)) => lines & self.wake(mode) != 0,
             Some(Sleep::Starting(at, _) | Sleep::Resuming(at)) => self.cpu.cycles >= at,
             None => self.takes(lines, &self.vectors).is_some(),
@@ -800,7 +885,7 @@ impl Core for Processor {
     /// The end of a part of a wake-up.
     fn next_event(&self) -> Option<u64> {
         match self.sleep {
-            Some(Sleep::Starting(at, _) | Sleep::Resuming(at)) => Some(at),
+            Some(Sleep::Writing(_, at) | Sleep::Starting(at, _) | Sleep::Resuming(at)) => Some(at),
             Some(Sleep::Asleep(_)) | None => None,
         }
     }
@@ -856,6 +941,13 @@ fn peripherals(
             }
             "cpuint" => peripherals.push(name, Cpuint::new(*base)),
             "gpio" => peripherals.push(name, Storage::gpior(*base)),
+            "nvmctrl" => {
+                let irq = peripheral.interrupt("EE")?;
+                let registers = nvmctrl::new(*base, irq, device, selected.sections, values.nvm);
+                let id = peripherals.push(name, registers);
+                claim_memories(&mut map, &device.memories, id);
+                id
+            }
             "port" => {
                 let pin_0 = (selected.pin_0, pin_0_off);
                 let (port, virtual_base) =
@@ -902,8 +994,18 @@ fn peripherals(
     Ok((peripherals, map, Start { rate, application: selected.application }))
 }
 
+/// Have the stores to the non-volatile memories go to the peripheral `id`,
+/// which has their page buffer.
+fn claim_memories(map: &mut AddressMap, memories: &Memories, id: PeripheralId) {
+    for memory in [memories.flash, memories.eeprom, memories.user_row] {
+        let start = u32::from(memory.start);
+        map.claim(start, start + u32::from(memory.size) - 1, id);
+    }
+}
+
 /// The registers of `device` that CCP protects for a change with the signature
-/// IOREG, of those with a model. DS40002204A tables 10-2, 12-2, 13-3, 17-2
+/// IOREG, of those with a model, and NVMCTRL.CTRLA, which it protects for one
+/// with the signature SPM. DS40002204A tables 9-3, 10-2, 12-2, 13-3, 17-2
 /// and 19-1.
 fn protected(device: &Description) -> Protected {
     let base = |kind: &str| device.peripheral(kind).map(|peripheral| peripheral.base);
@@ -914,9 +1016,15 @@ fn protected(device: &Description) -> Protected {
         .chain(base("bod").map(|base| base + bod::CTRLA as u16))
         .chain(base("wdt").into_iter().flat_map(|base| wdt::PROTECTED.map(|at| base + at as u16)))
         .chain(base("cpuint"))
+        .chain(base("nvmctrl"))
         .collect();
     let end = addresses.iter().max().map_or(0, |last| last + 1);
-    Protected { addresses, vectors: base("cpuint").unwrap_or(0), end }
+    Protected {
+        addresses,
+        vectors: base("cpuint").unwrap_or(0),
+        commands: base("nvmctrl").unwrap_or(0),
+        end,
+    }
 }
 
 #[cfg(test)]

@@ -4,14 +4,14 @@
 //! A fuse bit is 1 where the datasheet says so, and not the other way round as
 //! on the classic AVRs. The bits that no fuse has are not looked at.
 //!
-//! EESAVE and the lock bits concern a programmer alone, and APPEND and BOOTEND
-//! the sections of flash that the program may write.
+//! EESAVE and the lock bits concern a programmer alone.
 
 use microsim_core::sim::Time;
 use microsim_desc::Field;
 use microsim_loader::LoadError;
 
 use super::description::Description;
+use super::nvmctrl::Sections;
 use super::port::Role;
 use super::{bod, wdt};
 
@@ -80,6 +80,8 @@ pub struct Selected {
     pub detector: bod::Settings,
     /// Where the application section starts, in words.
     pub application: u32,
+    /// Where the sections of flash end.
+    pub sections: Sections,
 }
 
 impl Selected {
@@ -131,7 +133,24 @@ impl Selected {
             watchdog,
             detector: bod::Settings { sampfreq, ..detector },
             application: u32::from(value("BOOTEND")?) * BLOCK / 2,
+            sections: sections(device, value("BOOTEND")?, value("APPEND")?)?,
         })
+    }
+}
+
+/// The sections of flash with BOOTEND and APPEND. Table 9-1.
+fn sections(device: &Description, boot: u8, code: u8) -> Result<Sections, String> {
+    let flash = u32::from(device.memories.flash.size);
+    let [boot, code] = [boot, code].map(|blocks| u32::from(blocks) * BLOCK);
+    if boot.max(code) > flash {
+        return Err("a section of flash ends past it (BOOTEND, APPEND)".to_owned());
+    }
+    match (boot, code) {
+        (0, 0) => Ok(Sections { boot: flash, code: flash }),
+        (0, _) => Err("APPEND without BOOTEND is not described".to_owned()),
+        (_, 0) => Ok(Sections { boot, code: flash }),
+        _ if code < boot => Err("APPEND has to be 0 or no less than BOOTEND".to_owned()),
+        _ => Ok(Sections { boot, code }),
     }
 }
 

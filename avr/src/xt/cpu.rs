@@ -311,6 +311,11 @@ impl Cpu {
         }
     }
 
+    /// The word address of the instruction in progress, or of the last one.
+    pub fn at(&self) -> u32 {
+        self.at
+    }
+
     /// Whether the last instruction was RETI.
     pub fn returned(&self) -> bool {
         self.op == RETI

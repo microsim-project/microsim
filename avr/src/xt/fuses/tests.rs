@@ -22,10 +22,27 @@ fn a_shipped_chip_has_the_defaults() {
     assert_eq!(shipped.detector.active, bod::Active::Disabled);
 }
 
-/// Section 6.10.4.8: BOOTEND counts blocks of 256 bytes.
+/// Section 6.10.4.8 and table 9-1: BOOTEND and APPEND count blocks of 256
+/// bytes. With both at 0, all of flash is the boot section. With APPEND at 0,
+/// there is no section for data.
 #[test]
-fn bootend_counts_blocks_of_256_bytes() {
+fn the_fuses_divide_flash_into_sections() {
+    let sections = |bootend, append| {
+        let mut bytes: Vec<u8> =
+            attiny1614::device().fuses.iter().map(|fuse| fuse.shipped as u8).collect();
+        for (name, value) in [("BOOTEND", bootend), ("APPEND", append)] {
+            bytes[place(attiny1614::device(), name).unwrap().0] = value;
+        }
+        Selected::of(attiny1614::device(), &bytes).map(|selected| selected.sections)
+    };
+    assert_eq!(sections(0, 0), Ok(Sections { boot: 0x4000, code: 0x4000 }));
+    assert_eq!(sections(4, 0), Ok(Sections { boot: 0x400, code: 0x4000 }));
+    assert_eq!(sections(4, 8), Ok(Sections { boot: 0x400, code: 0x800 }));
+    assert_eq!(sections(4, 4), Ok(Sections { boot: 0x400, code: 0x400 }));
     assert_eq!(selected("BOOTEND", 3).application, 3 * 128);
+    for (bootend, append) in [(0, 4), (4, 3), (0x41, 0), (4, 0x41)] {
+        assert!(sections(bootend, append).is_err(), "{bootend}, {append}");
+    }
 }
 
 /// Section 6.10.4.2: LVL, ACTIVE and SLEEP.

@@ -6,12 +6,18 @@
 //! user row. The program reads the fuses at their addresses, and the lock byte
 //! after them. A read of a reserved one faults.
 //!
-//! Writing flash, the EEPROM or the user row takes NVMCTRL, which is not
-//! modelled, so it faults. The program cannot write the fuses.
+//! A store to flash, the EEPROM or the user row goes to the page buffer of
+//! NVMCTRL, which then has these memories erased and programmed. While it does
+//! that to the EEPROM or the user row, a load from them waits: both close. The
+//! program cannot write the fuses.
+//!
+//! With BOOTLOCK set, "a read from the boot section will return '0'", and a
+//! fetch too (section 9.5.2). So the memory then holds zeros there, and what it
+//! held comes back with a reset.
 
 use microsim_core::ComponentFault;
 use microsim_core::chip::{Io, Memory as CoreMemory};
-use microsim_core::peripheral::Size;
+use microsim_core::peripheral::{MemoryRequest, Size};
 use microsim_loader::{LoadError, Segment};
 
 use super::cpu::{Answer, Bus};
@@ -37,6 +43,10 @@ pub struct Memory {
     /// The fuses and the lock byte by their addresses, but for the reserved
     /// ones.
     fuses: Vec<Option<u8>>,
+    /// The EEPROM and the user row are erased or programmed.
+    closed: bool,
+    /// What the boot section holds while it is locked.
+    locked: Vec<u16>,
 }
 
 impl Memory {
@@ -57,6 +67,8 @@ impl Memory {
             eeprom: vec![0xFF; memories.eeprom.size.into()],
             user_row: vec![0xFF; memories.user_row.size.into()],
             fuses: bytes,
+            closed: false,
+            locked: Vec::new(),
         }
     }
 
@@ -83,6 +95,38 @@ impl Memory {
     /// Whether `addr` is in SRAM.
     pub(super) fn is_sram(&self, addr: u16) -> bool {
         self.device.memories.sram.offset(addr).is_some()
+    }
+
+    /// Whether `addr` is in the EEPROM or the user row.
+    pub(super) fn is_eeprom(&self, addr: u16) -> bool {
+        let memories = &self.device.memories;
+        memories.eeprom.offset(addr).or_else(|| memories.user_row.offset(addr)).is_some()
+    }
+
+    /// Have the first `words` words of flash, the boot section, read as 0.
+    pub(super) fn boot_lock(&mut self, words: u32) {
+        if self.locked.is_empty() {
+            let boot = &mut self.flash[..words as usize];
+            self.locked = boot.to_vec();
+            boot.fill(0);
+        }
+    }
+
+    /// Undo what NVMCTRL's registers have done: the chip is reset.
+    pub(super) fn reset(&mut self) {
+        self.closed = false;
+        let locked = std::mem::take(&mut self.locked);
+        self.flash[..locked.len()].copy_from_slice(&locked);
+    }
+
+    /// The `len` bytes of the EEPROM or the user row at `addr`.
+    fn eeprom_bytes(&mut self, addr: u16, len: usize) -> Option<&mut [u8]> {
+        let memories = &self.device.memories;
+        let (memory, offset) = match memories.eeprom.offset(addr) {
+            Some(offset) => (&mut self.eeprom, offset),
+            None => (&mut self.user_row, memories.user_row.offset(addr)?),
+        };
+        memory.get_mut(offset..offset + len)
     }
 
     /// Put `data` into flash from the byte address `start`.
@@ -118,6 +162,8 @@ impl Bus for Memory {
             return Ok(Answer::Now(self.flash_byte(offset)));
         }
         match self.peek(addr) {
+            // NVMCTRL answers once it is done.
+            Some(_) if self.closed && self.is_eeprom(addr) => Ok(Answer::Io),
             Some(value) => Ok(Answer::Now(value)),
             None if memories.fuses.offset(addr).is_some() => {
                 Err(ComponentFault::Undefined { what: "a read of a reserved fuse" })
@@ -137,12 +183,6 @@ impl Bus for Memory {
             // DS40002204A section 6.10.3: the fuses "can be read by the CPU
             // or the UPDI, but can only be programmed or cleared by the UPDI".
             return Err(ComponentFault::Undefined { what: "a write to a fuse by the program" });
-        }
-        let programmable = [memories.flash, memories.eeprom, memories.user_row];
-        if programmable.iter().any(|memory| memory.offset(addr).is_some()) {
-            return Err(ComponentFault::Unmodelled {
-                what: "a write to flash, the EEPROM or the user row, which takes NVMCTRL,",
-            });
         }
         Ok(Answer::Io)
     }
@@ -221,6 +261,42 @@ impl CoreMemory for Memory {
             (self.sram[offset], self.written[offset]) = (byte, true);
         }
         Some(Ok(()))
+    }
+
+    fn request(&mut self, request: MemoryRequest) -> Result<(), ComponentFault> {
+        let flash = self.device.memories.flash;
+        match request {
+            MemoryRequest::Close(_) => self.closed = true,
+            MemoryRequest::Open(_) => self.closed = false,
+            MemoryRequest::Erase { addr, len } => {
+                if let Some(offset) = flash.offset(addr as u16) {
+                    self.flash[offset / 2..(offset + len as usize) / 2].fill(0xFFFF);
+                } else if let Some(bytes) = self.eeprom_bytes(addr as u16, len as usize) {
+                    bytes.fill(0xFF);
+                }
+            }
+            MemoryRequest::Program { addr, data } => {
+                let undefined = Err(ComponentFault::Undefined {
+                    what: "a write of a page that is not erased, which corrupts it",
+                });
+                if let Some(offset) = flash.offset(addr as u16) {
+                    let page = &mut self.flash[offset / 2..(offset + data.len()) / 2];
+                    if page.iter().any(|&word| word != 0xFFFF) {
+                        return undefined;
+                    }
+                    for (word, bytes) in page.iter_mut().zip(data.chunks(2)) {
+                        *word = u16::from_le_bytes([bytes[0], bytes[1]]);
+                    }
+                } else if let Some(bytes) = self.eeprom_bytes(addr as u16, data.len()) {
+                    if bytes.iter().any(|&byte| byte != 0xFF) {
+                        return undefined;
+                    }
+                    bytes.copy_from_slice(&data);
+                }
+            }
+            _ => return Err(ComponentFault::Unmodelled { what: "a request to this memory" }),
+        }
+        Ok(())
     }
 
     /// Nothing has written SRAM. The other memories keep what they hold.

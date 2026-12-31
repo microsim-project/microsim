@@ -630,3 +630,25 @@ checked = true
 type = "ratio"
 typical = "25 %"
 checked = true
+
+# Table 36-38: how long the operations on a page of flash or of the EEPROM and
+# the erasure of the EEPROM take.
+[parameter."tPROG(WP)"]
+type = "time"
+typical = "2 ms"
+checked = true
+
+[parameter."tPROG(ER)"]
+type = "time"
+typical = "2 ms"
+checked = true
+
+[parameter."tPROG(ERWP)"]
+type = "time"
+typical = "4 ms"
+checked = true
+
+[parameter."tPROG(EEER)"]
+type = "time"
+typical = "4 ms"
+checked = true
