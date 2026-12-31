@@ -9,7 +9,8 @@ fn resets() -> impl Iterator<Item = (&'static Modelled, u32)> {
     REGISTERS.iter().filter_map(|register| Some((register, register.reset?)))
 }
 
-/// Tables 419 to 442: every register of the model resets to 0, but NAK_POLL.
+/// Tables 419 to 442: every register of the model resets to 0, but NAK_POLL
+/// and USBPHY_TRIM.
 #[test]
 fn the_registers_have_their_reset_values() {
     let mut bench = Bench::new();
@@ -32,6 +33,7 @@ fn the_registers_hold_what_is_written() {
         (EP_STALL_ARM, 3),
         (USB_MUXING, 0xF),
         (USB_PWR, 0xC),
+        (USBPHY_TRIM, 0x1F1F),
         (INTE, 0xF_FFFF),
         (INTF, 0xF_FFFF),
     ] {
@@ -96,13 +98,77 @@ fn hubs_and_the_overrides_of_the_phy_are_not_modelled() {
         (SIE_CTRL, 1 << 26, "the direct drive of the USB pins (DIRECT_EN, DIRECT_DP, DIRECT_DM)"),
         (SIE_CTRL, 1 << 19, "a reserved bit of SIE_CTRL"),
         (ADDR_ENDP1, 1 << 26, "a low-speed USB device behind a hub (INTEP_PREAMBLE)"),
-        (INT_EP_CTRL, 2, "INT_EP_CTRL, for the interrupt endpoints of host mode, while the USB"),
         (USB_PWR, 1, "the overrides in USB_PWR for host mode"),
+        (USBPHY_DIRECT_OVERRIDE, 1 << 2, "the direct control of the USB PHY"),
+        (USBPHY_DIRECT_OVERRIDE, 1 << 15, "the direct control of the USB PHY"),
     ] {
         let error = bench.refused(offset, value);
         assert!(error.contains(what), "{error}");
     }
-    assert_eq!(bench.refused(0x84, 1), format!("{NOT_YET}USBPHY_TRIM is not modelled yet"));
+    let error = bench.chip.read(REGS + USBPHY_DIRECT, Size::Word).unwrap_err().to_string();
+    assert!(error.contains("a read of the USB PHY's pins (USBPHY_DIRECT)"), "{error}");
+}
+
+/// Table 436 has USBPHY_DIRECT for use "in conjunction with
+/// usbphy_direct_override", whose bits are the "Override enable for each
+/// control" (table 437).
+#[test]
+fn the_direct_control_of_the_phy_does_nothing_without_an_override() {
+    let mut bench = Bench::ready();
+    let [dp, dm] = bench.pads();
+    // TX_DP and TX_DP_OE, and DP_PULLUP_EN.
+    bench.set(USBPHY_DIRECT, 1 << 10 | 1 << 8 | 1 << 1);
+    bench.wait(Time::from_us(1));
+    let nets = bench.chip.sim.nets();
+    assert_eq!([dp, dm].map(|net| nets.level(net)), [Level::Low; 2]);
+    assert_eq!(bench.get(USBPHY_DIRECT_OVERRIDE), 0);
+}
+
+/// Embassy's driver for a device, `Driver::new` in `usb.rs` of embassy-rp
+/// 0.9.0, writes 0 to the 39 words from ADDR_ENDP to INTS. Table 418 has no
+/// register at one of them, 0x88.
+#[test]
+fn every_register_up_to_ints_can_be_zeroed() {
+    let mut bench = Bench::new();
+    for offset in (0..0x9C).step_by(4) {
+        bench.set(offset, 0);
+    }
+    assert_eq!(bench.get(USBPHY_TRIM), 0);
+    bench.set_up();
+    let mut bench = bench.attach();
+    assert_eq!(bench.get(SIE_STATUS) >> 2 & 3, 1, "the bus is idle, with DP high");
+    let error = bench.refused(0x88, 1);
+    assert_eq!(
+        error,
+        format!("{NOT_YET}offset 0x88, where it has no register, is not modelled yet")
+    );
+}
+
+/// Table 426 has INT_EP_ACTIVE for the host only. Embassy's driver for a device
+/// sets all of it, in `start` of embassy-rp 0.9.0, and works on the chip.
+#[test]
+fn a_device_ignores_the_interrupt_endpoints_of_the_host() {
+    let mut bench = Bench::ready();
+    bench.set(INT_EP_CTRL, 0xFFFE);
+    let mut bench = bench.attach();
+    assert_eq!(bench.get(INT_EP_CTRL), 0xFFFE);
+    bench.wait(Time::from_ms(1));
+    assert_eq!(bench.get(SIE_STATUS) >> 2 & 3, 1, "the bus is idle, with DP high");
+}
+
+/// Table 438: USBPHY_TRIM is the "pulldown resistor trim control", and only a
+/// host has the pull-downs.
+#[test]
+fn a_host_with_trimmed_pull_downs_is_not_modelled() {
+    let mut bench = Bench::unplugged();
+    bench.set(USB_MUXING, TO_PHY | SOFTCON);
+    bench.set(MAIN_CTRL, HOST_NDEVICE | CONTROLLER_EN);
+    bench.set(USBPHY_TRIM, 0x1F1E);
+    let error = bench.refused(SIE_CTRL, PULLDOWN_EN);
+    let what = "a USB host with other pull-downs than after reset (USBPHY_TRIM)";
+    assert!(error.contains(what), "{error}");
+    bench.set(USBPHY_TRIM, 0x1F1F);
+    bench.set(SIE_CTRL, PULLDOWN_EN);
 }
 
 /// Tables 425, 427, 430 and 433 have these registers' bits as WC. A set or an

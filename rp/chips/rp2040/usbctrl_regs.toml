@@ -37,9 +37,9 @@ NAK_POLL = { offset = 0x6C, reset = 0x0010_0010, checked = true }
 EP_STATUS_STALL_NAK = { offset = 0x70, reset = 0x0000_0000, checked = true }
 USB_MUXING = { offset = 0x74, reset = 0x0000_0000, checked = true }
 USB_PWR = { offset = 0x78, reset = 0x0000_0000, checked = true }
-USBPHY_DIRECT = { offset = 0x7C, reset = 0x0000_0000 }
-USBPHY_DIRECT_OVERRIDE = { offset = 0x80, reset = 0x0000_0000 }
-USBPHY_TRIM = { offset = 0x84, reset = 0x0000_1F1F }
+USBPHY_DIRECT = { offset = 0x7C, reset = 0x0000_0000, checked = true }
+USBPHY_DIRECT_OVERRIDE = { offset = 0x80, reset = 0x0000_0000, checked = true }
+USBPHY_TRIM = { offset = 0x84, reset = 0x0000_1F1F, checked = true }
 INTR = { offset = 0x8C, reset = 0x0000_0000, checked = true }
 INTE = { offset = 0x90, reset = 0x0000_0000, checked = true }
 INTF = { offset = 0x94, reset = 0x0000_0000, checked = true }

@@ -92,6 +92,10 @@ What changes for users of `microsim-rp`.
   IOVDD is a finding. With the default ones a pin that is not at a rail is a
   finding below 2.5 V. Before, the chip stopped at its RUN pin, and every access
   to these registers was a fault.
+- RP2040: firmware with embassy-rp's USB device driver runs. The driver writes 0
+  to the registers of the USB PHY, which can be written as long as no bit of
+  USBPHY_DIRECT_OVERRIDE is set, and sets INT_EP_CTRL, which a device ignores.
+  Both were faults.
 
 ## 0.2.0
 

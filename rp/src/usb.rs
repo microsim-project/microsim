@@ -52,6 +52,13 @@
 //! the first frame after firmware enables it, and then at its interval. One
 //! that has no time left in a frame has its turn in the next.
 //!
+//! A device ignores INT_EP_CTRL, which table 426 has for the host alone: every
+//! device with embassy-rp sets all of it. Before that, embassy-rp writes 0 to
+//! every word up to INTS. So the registers of the PHY can be written as long as
+//! USBPHY_DIRECT_OVERRIDE stays 0, without which USBPHY_DIRECT does nothing.
+//! The trim of the pull-downs is kept, and is a fault for a host, which has
+//! them on. Offset 0x88, where table 418 has no register, takes a 0 too.
+//!
 //! The registers of the type WC have a bit cleared by a write of 1 to it. The
 //! alias for the atomic clear does that too, for the bits it names: the
 //! datasheet's example and TinyUSB clear them so.
@@ -79,8 +86,8 @@
 //!   for a low-speed device behind a hub
 //! - VBUS_EN of SIE_CTRL, to switch VBUS by a pin
 //! - remote wakeup (RESUME of SIE_CTRL) while the bus is not suspended
-//! - the overrides and the trim of the PHY, its weaker pull-up (RPU_OPT) and
-//!   the direct drive of its pins
+//! - the overrides of the PHY, a read of its pins in USBPHY_DIRECT, its weaker
+//!   pull-up (RPU_OPT) and the direct drive of its pins
 //! - VBUS detection by a pin
 //! - another answer than an ACK to the data of an IN, such as a NAK
 // TODO: check on hardware: whether TRANSCEIVER_PD written in reset is set
@@ -166,6 +173,11 @@ const NAK_POLL: u32 = 0x6C;
 const EP_STATUS_STALL_NAK: u32 = 0x70;
 const USB_MUXING: u32 = 0x74;
 const USB_PWR: u32 = 0x78;
+const USBPHY_DIRECT: u32 = 0x7C;
+const USBPHY_DIRECT_OVERRIDE: u32 = 0x80;
+const USBPHY_TRIM: u32 = 0x84;
+/// Between USBPHY_TRIM and INTR, where table 418 has no register.
+const NO_REGISTER: u32 = 0x88;
 const INTR: u32 = 0x8C;
 const INTE: u32 = 0x90;
 const INTF: u32 = 0x94;
@@ -204,6 +216,9 @@ pub(crate) const REGISTERS: &[Modelled] = &[
     Modelled { name: "EP_STATUS_STALL_NAK", offset: EP_STATUS_STALL_NAK, reset: Some(0) },
     Modelled { name: "USB_MUXING", offset: USB_MUXING, reset: Some(0) },
     Modelled { name: "USB_PWR", offset: USB_PWR, reset: Some(0) },
+    Modelled { name: "USBPHY_DIRECT", offset: USBPHY_DIRECT, reset: None },
+    Modelled { name: "USBPHY_DIRECT_OVERRIDE", offset: USBPHY_DIRECT_OVERRIDE, reset: Some(0) },
+    Modelled { name: "USBPHY_TRIM", offset: USBPHY_TRIM, reset: Some(TRIM_RESET) },
     Modelled { name: "INTR", offset: INTR, reset: Some(0) },
     Modelled { name: "INTE", offset: INTE, reset: Some(0) },
     Modelled { name: "INTF", offset: INTF, reset: Some(0) },
@@ -312,6 +327,12 @@ const TO_PHY: u32 = 1 << 0;
 const VBUS_DETECT_OVERRIDE_EN: u32 = 1 << 3;
 const VBUS_DETECT: u32 = 1 << 2;
 
+/// The enables of USBPHY_DIRECT_OVERRIDE (table 437).
+const OVERRIDES: u32 = 0x9FFF;
+/// DM_PULLDN_TRIM and DP_PULLDN_TRIM of USBPHY_TRIM (table 438).
+const TRIM: u32 = 0x1F1F;
+const TRIM_RESET: u32 = 0x1F1F;
+
 // INTR, INTE, INTF and INTS (tables 439 to 442).
 const INT_EP_STALL_NAK: u32 = 1 << 19;
 const INT_ABORT_DONE: u32 = 1 << 18;
@@ -398,6 +419,8 @@ pub(crate) struct Usb {
     written_in_reset: bool,
     muxing: u32,
     pwr: u32,
+    /// USBPHY_TRIM.
+    trim: u32,
     /// The bits of SIE_STATUS of the type WC.
     status: u32,
     /// The number of the last frame, and in host mode that of the next.
@@ -462,6 +485,7 @@ impl Usb {
             written_in_reset: false,
             muxing: 0,
             pwr: 0,
+            trim: TRIM_RESET,
             status: 0,
             frame: 0,
             frame_next: 0,
@@ -503,9 +527,9 @@ impl Usb {
     /// Whether the model has the controller as it is set up, which it only
     /// needs while it is on the bus.
     fn check(&self, cx: &BusCx) -> Result<(), Refused> {
-        let modes = if self.is_host() {
+        let modes: &[(bool, &str)] = if self.is_host() {
             let without = self.sie_ctrl & PULLDOWN_EN == 0;
-            [
+            &[
                 (self.is_attached(), "the pull-up of a USB device (PULLUP_EN) in host mode"),
                 (
                     without && self.sie_ctrl & HOST_BITS != 0,
@@ -514,9 +538,7 @@ impl Usb {
             ]
         } else {
             let what = "a bit of SIE_CTRL for host mode while the USB controller is a device";
-            let polls = "INT_EP_CTRL, for the interrupt endpoints of host mode, while the USB \
-                         controller is a device";
-            [(self.sie_ctrl & HOST_BITS != 0, what), (self.int_ep_ctrl != 0, polls)]
+            &[(self.sie_ctrl & HOST_BITS != 0, what)]
         };
         if let Some((_, what)) = modes.iter().find(|(is, _)| *is) {
             return Err(Refused::Unmodelled(what));
@@ -525,6 +547,11 @@ impl Usb {
         let vbus = VBUS_DETECT_OVERRIDE_EN | VBUS_DETECT;
         let runs = cx.shared::<Shared>().clocks.usb_runs(cx.time());
         let checks = [
+            (
+                role == Role::Host && self.trim != TRIM_RESET,
+                "",
+                "a USB host with other pull-downs than after reset (USBPHY_TRIM)",
+            ),
             (
                 self.main_ctrl & CONTROLLER_EN == 0,
                 "a USB device attached with the controller disabled (CONTROLLER_EN)",
@@ -875,6 +902,12 @@ impl Block for Usb {
             EP_STATUS_STALL_NAK => self.buffers.stall_nak,
             USB_MUXING => self.muxing,
             USB_PWR => self.pwr,
+            USBPHY_DIRECT => {
+                return Err(Refused::Unmodelled("a read of the USB PHY's pins (USBPHY_DIRECT)"));
+            }
+            // A write that sets one is a fault.
+            USBPHY_DIRECT_OVERRIDE => 0,
+            USBPHY_TRIM => self.trim,
             INTR => self.raw(),
             INTE => self.inte,
             INTF => self.intf,
@@ -938,9 +971,18 @@ impl Block for Usb {
                 return unmodelled("the overrides in USB_PWR for host mode");
             }
             USB_PWR => new.pwr = value,
+            USBPHY_DIRECT_OVERRIDE if value & OVERRIDES != 0 => {
+                return unmodelled("the direct control of the USB PHY (USBPHY_DIRECT_OVERRIDE)");
+            }
+            // USBPHY_DIRECT does nothing without an override.
+            USBPHY_DIRECT | USBPHY_DIRECT_OVERRIDE => {}
+            USBPHY_TRIM => new.trim = value & TRIM,
+            // embassy-rp zeroes everything up to INTS, and works on the chip.
+            NO_REGISTER if value == 0 => {}
             INTE => new.inte = value & INTERRUPTS,
             INTF => new.intf = value & INTERRUPTS,
             // Read-only: writes "are ignored" (appendix A.1.2).
+            #[expect(clippy::match_same_arms, reason = "each is ignored for its own reason")]
             SOF_RD | BUFF_CPU_SHOULD_HANDLE | INTR | INTS => {}
             _ => return Err(Refused::NoModel),
         }
