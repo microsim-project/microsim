@@ -1,0 +1,12 @@
+# The analog comparator, whose AIN0 is its negative input and AIN1 its positive
+# one. DS40002167A chapter 18.
+
+# Table 7-1.
+interrupts = ["ANA_COMP"]
+
+# Table 9-3.
+signals = { "AIN{i}" = "in" }
+
+[register]
+# 18.2.2: ACO, the comparator's output, is N/A after reset.
+ACSR = { reset = "0b00X0_0000", checked = true }

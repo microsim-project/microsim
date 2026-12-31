@@ -50,11 +50,18 @@ What changes for users of `microsim-avr`.
   slave, clock switching with CLKSR, configuration change protection, and
   self-programming. A read of PB3 while the ultra low power oscillator is off,
   which its errata say is not reliable, is a finding.
+- Adds the ATtiny87 and ATtiny167, in `attiny87` and `attiny167`, with their
+  ports and PORTCR, external interrupts, EEPROM, Timer/Counter0, which can run
+  asynchronously from XTAL1, Timer/Counter1 with the eight outputs of TCCR1D,
+  watchdog, ADC with its differential channels, analog comparator, SPI, USI on
+  either set of pins, and self-programming.
 - `Config::revision` builds an ATtiny25, ATtiny45 or ATtiny85 as an older silicon
   revision, with its power-on reset and without BODS where that revision has
   none.
 - Breaking: `cpu::Config` has `long_jumps`, whether the core has JMP and CALL, and
   `sph`, whether the stack pointer has a high byte.
+- The faults of Timer/Counter2 name its registers with an n, such as TCCRnB, as
+  they are those of the ATtiny87's and 167's Timer/Counter0 too.
 - `Device::new` takes chips without a boot loader section, and eight more clock
   sources in `cksel`: `crystal`, `low_frequency_crystal_by_sut`, `pll`, `rc_4m`,
   `rc_4800k`, `rc_9600k`, `ulp`, and `attiny15`, which is refused as not

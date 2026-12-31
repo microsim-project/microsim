@@ -1,0 +1,19 @@
+# The 8-bit Timer/Counter0 with one compare unit, PWM and asynchronous
+# operation. DS40002167A chapter 10.
+
+# Table 7-1: TIMER0_COMPA and TIMER0_OVF.
+interrupts = ["COMPA", "OVF"]
+
+# Table 9-3: OCA is the datasheet's OC0A, the compare match output. Section
+# 10.10: XTAL1 and XTAL2 are the timer's oscillator pins, which section 10.9
+# calls TOSC1 as well.
+signals = { OCA = "out", TOSC1 = "in", TOSC2 = "out" }
+
+[register]
+"TIFR{n}" = { reset = 0x00, checked = true }  # 10.11.7
+"TIMSK{n}" = { reset = 0x00, checked = true } # 10.11.6
+"TCCR{n}A" = { reset = 0x00, checked = true } # 10.11.1
+"TCCR{n}B" = { reset = 0x00, checked = true } # 10.11.2
+"TCNT{n}" = { reset = 0x00, checked = true }  # 10.11.3
+"OCR{n}A" = { reset = 0x00, checked = true }  # 10.11.4
+ASSR = { reset = 0x00, checked = true }       # 10.11.5

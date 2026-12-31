@@ -903,7 +903,7 @@ impl Timer {
             }
             if events & TOP_UNCOMPARED != 0 {
                 undefined.get_or_insert(PeripheralFault::Undefined {
-                    what: "Timer/Counter2 reaching TOP in OCR2A while a write of OCR2A or TCNT2 \
+                    what: "the Timer/Counter reaching TOP in OCRnA while a write of OCRnA or TCNTn \
                            waits for TOSC1 (ASSR)",
                 });
             }
@@ -1020,8 +1020,8 @@ impl Timer {
                 (from, to) if from == to || to == ClockSelect::Stopped => {}
                 _ => {
                     return Err(PeripheralFault::Undefined {
-                        what: "a change of Timer/Counter2's clock from one division to another \
-                               (TCCR2B CS2)",
+                        what: "a change of the Timer/Counter's clock from one division to another \
+                               (TCCRnB CSn)",
                     });
                 }
             }

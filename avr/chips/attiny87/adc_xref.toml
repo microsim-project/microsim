@@ -1,0 +1,19 @@
+# The analog-to-digital converter with differential channels, a bipolar input
+# mode and a reference that it puts out, and the current source, which shares its
+# pin with an input. DS40002167A chapters 16 and 17.
+
+# Table 7-1.
+interrupts = ["ADC"]
+
+# Tables 9-3 and 9-6: ADC0 to ADC10 are the input channels, AREF an external
+# reference, XREF the internal one and ISRC the current source.
+signals = { "ADC{i}" = "in", AREF = "in", XREF = "out", ISRC = "out" }
+
+[register]
+ADC = { size = 16, reset = 0x0000, checked = true } # 17.11.3
+ADCSRA = { reset = 0x00, checked = true }           # 17.11.2
+ADCSRB = { reset = 0x00, checked = true }           # 17.11.4
+ADMUX = { reset = 0x00, checked = true }            # 17.11.1
+AMISCR = { reset = 0x00, checked = true }           # 16.3.1 and 17.11.7
+DIDR0 = { reset = 0x00, checked = true }            # 17.11.5
+DIDR1 = { reset = 0x00, checked = true }            # 17.11.6

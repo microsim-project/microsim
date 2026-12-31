@@ -74,7 +74,12 @@ pub enum Takeover {
     /// While `enabled` is high, an output pin only pulls low, while PORTx's bit
     /// is clear or `value` is low, and the pin has no pull-up. DDRx still
     /// decides whether it is an output. This is the two-wire mode of the USI,
-    /// in DS40002269A table 14-1. It comes before a [`Takeover::PortValue`].
+    /// in DS40002269A table 14-1.
+    ///
+    /// It comes before a [`Takeover::PortValue`] that was added before it. One
+    /// that was added after it and is driven has the value of the pin, and this
+    /// only when it is an output: PVOV is the other peripheral's and DDOV the
+    /// USI's in DS40002167A table 9-4 and doc8303H table 10-12.
     OpenDrain { enabled: NetId, value: NetId },
 }
 
@@ -348,6 +353,11 @@ impl Pins {
                     }
                 }
                 for &takeover in &self.takeovers[bit] {
+                    if let Takeover::OpenDrain { .. } = takeover
+                        && drain.is_some()
+                    {
+                        (high, unknown) = (false, false);
+                    }
                     let net = match takeover {
                         Takeover::Output(net) => {
                             forced |= !matches!(nets.level(net), Level::Floating);
@@ -365,7 +375,7 @@ impl Pins {
                     }
                 }
                 if let Some(low) = drain {
-                    (output, high, unknown) = (output && low, false, false);
+                    output &= low;
                 }
                 let opens = opening & (1 << bit) != 0 && !forced;
                 output |= forced;
@@ -385,6 +395,12 @@ impl Pins {
                 }
             }
         });
+        self.directions_drive(ddr, cx);
+    }
+
+    /// Tell the peripherals which follow it whether each pin is an output by
+    /// `ddr`.
+    fn directions_drive(&mut self, ddr: u8, cx: &Cx<Regs>) {
         for bit in 0..8 {
             let Some((_, driver)) = self.directions[bit] else { continue };
             let output = ddr & (1 << bit) != 0;
@@ -597,6 +613,54 @@ mod tests {
         assert_eq!(port.read(0x2B, Size::Byte, &mut cx), Ok(0b0101));
         port.bit_write(0x29, 0, false, &mut cx).unwrap();
         assert_eq!(port.read(0x2B, Size::Byte, &mut cx), Ok(0b0101), "clearing does nothing");
+    }
+
+    /// DS40002167A table 9-4: in the USI's two-wire mode DDOV has a pin drive
+    /// only while the USI or PORTxn is low, and PVOV has the level of the SPI
+    /// if that is on the pin too, and is low otherwise. A timer's output, which
+    /// is added before the USI, does not come into it: table 9-8.
+    #[test]
+    fn a_port_value_added_after_an_open_drain_has_the_level_of_the_pin() {
+        let mut sim = Sim::new();
+        let rails = sim.rails_add("VCC", "GND");
+        let u1 = sim.component_add("U1", None);
+        sim.rails_set(u1, rails);
+        let bench = sim.component_add("bench", None);
+        sim.rails_set(bench, rails);
+        let on = std::array::from_fn(|bit| sim.nets_mut().add(format!("PA{bit}")));
+        let nets = ["OC", "TWO_WIRE", "SDA", "MOSI"].map(|name| sim.nets_mut().add(name));
+        let drivers = nets.map(|net| sim.build(bench).driver_add(net, Electrical::PLACEHOLDER));
+        let [timer, enabled, value, spi] = nets;
+        let mut pins =
+            Pins::new(&mut sim.build(u1), on, 0xFF, 0, &CMOS, [Electrical::PLACEHOLDER; 8]);
+        pins.take_over(4, Takeover::PortValue(timer));
+        pins.take_over(4, Takeover::OpenDrain { enabled, value });
+        pins.take_over(4, Takeover::PortValue(spi));
+        let pa4 = pins.drivers[4];
+        let mut port = port(pins, 0x20, None);
+        let clock = Clock::new(16_000_000);
+        let mut effects = Vec::new();
+        let mut cx = BusCx::new(0, sim.nets(), &clock, &mut effects);
+        port.write(0x21, Size::Byte, 1 << 4, &mut cx).unwrap();
+        port.write(0x22, Size::Byte, 1 << 4, &mut cx).unwrap();
+        for (levels, expected) in [
+            // OC, TWO_WIRE, SDA and MOSI.
+            ([Drive::High, Drive::High, Drive::Low, Drive::HighZ], Drive::Low),
+            ([Drive::High, Drive::High, Drive::Low, Drive::High], Drive::High),
+            ([Drive::High, Drive::High, Drive::High, Drive::Low], Drive::HighZ),
+            ([Drive::Low, Drive::Low, Drive::Low, Drive::HighZ], Drive::Low),
+        ] {
+            for (driver, drive) in drivers.into_iter().zip(levels) {
+                sim.nets_mut().drive(driver, drive, Time::ZERO);
+            }
+            let mut effects = Vec::new();
+            port.poll(&mut BusCx::new(0, sim.nets(), &clock, &mut effects));
+            let mut drives = effects.into_iter().filter_map(|effect| match effect {
+                Effect::Drive { driver, drive, .. } if driver == pa4 => Some(drive),
+                _ => None,
+            });
+            assert_eq!(drives.next_back(), Some(expected), "{levels:?}");
+        }
     }
 
     /// DS40002061B table 14-2: with the port value overridden, an output

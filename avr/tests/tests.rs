@@ -25,6 +25,7 @@ mod attiny261a_description;
 mod attiny441_description;
 mod attiny48_description;
 mod attiny828_description;
+mod attiny87_description;
 mod attiny_usi;
 mod c_programs;
 #[path = "support/crystal.rs"]

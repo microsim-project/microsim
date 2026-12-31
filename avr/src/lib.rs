@@ -8,8 +8,8 @@
 //! `chips/attiny25`, the ATtiny2313A and ATtiny4313 in `chips/attiny2313a`, the
 //! ATtiny48 and ATtiny88 in `chips/attiny48`, the ATtiny261A, ATtiny461A and
 //! ATtiny861A in `chips/attiny261a`, the ATtiny441 and ATtiny841 in
-//! `chips/attiny441`, the ATtiny828 in `chips/attiny828`, and the ATtiny1634 in
-//! `chips/attiny1634`.
+//! `chips/attiny441`, the ATtiny828 in `chips/attiny828`, the ATtiny1634 in
+//! `chips/attiny1634`, and the ATtiny87 and ATtiny167 in `chips/attiny87`.
 //!
 //! Each ATmega has its ports, external interrupts, EEPROM, Timer/Counter0 and
 //! 1, USARTs, SPI, watchdog and self-programming of the flash modelled. The
@@ -33,8 +33,10 @@
 //! second analog comparator and a TWI that is a slave only. The ATtiny828 has
 //! one USART, two timers and an ADC with 28 channels besides that SPI and TWI,
 //! and a boot loader section. The ATtiny1634 has two USARTs, the USI and that
-//! TWI, and an ADC with 12 channels. The chips' other peripherals fault when
-//! the firmware touches them.
+//! TWI, and an ADC with 12 channels. The ATtiny87 and ATtiny167 have the SPI,
+//! the USI, an asynchronous Timer/Counter0 with one compare unit, a
+//! Timer/Counter1 with eight outputs, and an ADC with 11 channels. The chips'
+//! other peripherals fault when the firmware touches them.
 //!
 //! Each chip has a module, such as [`atmega328p`], with its parts and what
 //! it takes to use one:
@@ -58,6 +60,7 @@ mod atmega640;
 mod atmega8u2;
 pub mod attiny13a;
 pub mod attiny1634;
+pub mod attiny167;
 pub mod attiny2313a;
 mod attiny2313a_family;
 pub mod attiny24a;
@@ -79,6 +82,8 @@ pub mod attiny841;
 pub mod attiny84a;
 pub mod attiny85;
 pub mod attiny861a;
+pub mod attiny87;
+mod attiny87_family;
 pub mod attiny88;
 pub mod blueprint;
 mod ccp;
@@ -167,6 +172,8 @@ pub const CHIPS: &[fn() -> Result<microsim_desc::Chip, microsim_desc::Error>] = 
     attiny441_family::attiny841,
     attiny828::description,
     attiny1634::description,
+    attiny87_family::attiny87,
+    attiny87_family::attiny167,
 ];
 
 pub use cpu::{Cpu, Cycles};

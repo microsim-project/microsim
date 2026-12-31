@@ -1,0 +1,43 @@
+# The registers the ATDF groups as the CPU's: the core's, the clock's, power
+# management's, the reset's, self-programming's and debugWIRE's. DS40002167A.
+
+# Section 5.2: MCUCR has BODS and BODSE, with which firmware turns off the
+# brown-out detector in sleep, and the chip then takes approximately 60 us to
+# wake.
+variants = ["bod_sleep"]
+
+# Table 7-1 has no vector for self-programming.
+interrupts = []
+
+# Table 9-6: CLKO is the system clock output. XTAL1 is the input of the
+# oscillator's inverting amplifier, or of an external clock, which the datasheet
+# calls CLKI, and XTAL2 its output, section 4.2.4.
+signals = { CLKO = "out", XTAL1 = "in", XTAL2 = "out" }
+
+[register]
+GPIOR0 = { reset = 0x00, checked = true } # 3.5.6
+GPIOR1 = { reset = 0x00, checked = true } # 3.5.5
+GPIOR2 = { reset = 0x00, checked = true } # 3.5.4
+SMCR = { reset = 0x00, checked = true }   # 5.9.1
+# 6.1.7: the flags say which reset it was.
+MCUSR = { reset = "0b0000_XXXX", checked = true }
+MCUCR = { reset = 0x00, checked = true }          # 5.9.2 and 9.3.1
+# 9.3.2: a bit for each port to disable its pull-ups, and one for
+# break-before-make switching.
+PORTCR = { reset = 0x00, fields = { BBMB = 5, BBMA = 4, PUDB = 1, PUDA = 0 }, checked = true }
+# 20.2.1: bit 5 is SIGRD, which is RSIG on other chips. RWWSB "will always read
+# as zero".
+SPMCSR = { reset = 0x00, checked = true }
+# 2.5.1: the end of SRAM.
+SP = { size = 16, reset = "0xXXXX", checked = true }
+SREG = { reset = 0x00, checked = true }              # 2.3.1
+# 4.5.2: CLKPS is 0000 or 0011 as the CKDIV8 fuse is unprogrammed or
+# programmed.
+CLKPR = { reset = "0b0000_XXXX", checked = true }
+CLKCSR = { reset = 0x00, checked = true }         # 4.5.3
+# 4.5.4: CSUT, CSEL and COUT are as the SUT, CKSEL and CKOUT fuses.
+CLKSELR = { reset = "0b0XXX_XXXX", checked = true }
+PRR = { reset = 0x00, checked = true }              # 5.9.3
+# 4.5.1: a calibration value for each device.
+OSCCAL = { reset = "0xXX", checked = true }
+DWDR = { reset = 0x00, checked = true }     # 19.6.1

@@ -30,7 +30,7 @@ use microsim_loader::LoadError;
 
 use crate::device::{Device, Model};
 use crate::eeprom::ELF_ADDRESS;
-use crate::{clkcr, fast_pll};
+use crate::{adc, clkcr, fast_pll};
 
 /// A fuse byte as a description gives it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -694,11 +694,18 @@ pub(crate) fn delay(
         source,
         Source::Rc | Source::Rc9600k | Source::Rc4800k | Source::Rc4m | Source::Rc128k
     );
-    let time_out = if internal && programmed(device, bytes, "RSTDISBL") {
-        time_out.max(SHORT_TIME_OUT)
-    } else {
-        time_out
-    };
+    let without_reset = programmed(device, bytes, "RSTDISBL");
+    // DS40002167A table 4-9 has 4.1 ms more "if RSTDISBL fuse is set" for an
+    // external clock. Tables 4-4, 4-5 and 4-7 have the settings without a time
+    // "only available if RSTDISBL fuse is not set", and not what they are then.
+    if without_reset && time_out == NO_TIME_OUT && device.has_adc(adc::Kind::Attiny167) {
+        if source != Source::External {
+            let sut = setting(device, "SUT", sut);
+            return Err(format!("{sut} is not available with RSTDISBL programmed"));
+        }
+        return Ok(Delay { ck, source_hz, time_out: SHORT_TIME_OUT, watchdog_hz });
+    }
+    let time_out = if internal && without_reset { time_out.max(SHORT_TIME_OUT) } else { time_out };
     Ok(Delay { ck, source_hz, time_out, watchdog_hz })
 }
 

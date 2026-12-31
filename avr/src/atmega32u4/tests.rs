@@ -127,7 +127,7 @@ fn the_models_have_the_atmega32u4s_vectors_and_pins() {
             }
             // Tables 10-3 and 10-8: OC0A on PB7, OC0B on PD0 and T0 on PD7.
             Model::Timer8 { vectors, t, outputs, .. } => {
-                assert_eq!((vectors.compa, vectors.compb, vectors.ovf), (21, 22, 23));
+                assert_eq!((vectors.compa, vectors.compb, vectors.ovf), (21, Some(22), 23));
                 assert_eq!(*t, Some(pin('D', 7)));
                 assert_eq!(*outputs, [Some(pin('B', 7)), Some(pin('D', 0))]);
             }

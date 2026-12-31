@@ -473,9 +473,10 @@ impl Config {
         let Some(kind) = kind else { return Ok(None) };
         let reference = |symbol| self.reference(symbol, sim).map(Some);
         let internal = match kind {
-            adc::Kind::Atmega640 | adc::Kind::Attiny25 | adc::Kind::Attiny261 => {
-                [reference("VINT1")?, reference("VINT2")?, None]
-            }
+            adc::Kind::Atmega640
+            | adc::Kind::Attiny25
+            | adc::Kind::Attiny261
+            | adc::Kind::Attiny167 => [reference("VINT1")?, reference("VINT2")?, None],
             adc::Kind::Atmega48 | adc::Kind::Atmega16u4 => [None, reference("VINT")?, None],
             adc::Kind::Attiny13
             | adc::Kind::Attiny24
@@ -1040,6 +1041,12 @@ impl Memory {
             (spm::Row::Signature, 3) if self.device.clocks.has_4_mhz() => {
                 return Err(ComponentFault::Unmodelled {
                     what: "a read of the RC oscillator's calibration byte at 4 MHz",
+                });
+            }
+            // DS40002167A table 20-1.
+            (spm::Row::Signature, 3 | 5) if self.device.has_adc(adc::Kind::Attiny167) => {
+                return Err(ComponentFault::Unmodelled {
+                    what: "a read of the calibration data of the temperature sensor",
                 });
             }
             // Doc8371A table 92.
@@ -1915,7 +1922,8 @@ fn usb_wires(
 /// of their own in DIDR1 (doc8495H section 16.13.7). The ATtiny828 has eight
 /// channels in each, in order (doc8371A sections 15.13.6 to 15.13.9). The
 /// ATtiny1634 has AREF, AIN0 and AIN1 below ADC0 in DIDR0 (doc8303H sections
-/// 19.13.5 to 19.13.7).
+/// 19.13.5 to 19.13.7). The ATtiny167 has ADC8 to ADC10 in bits 4 to 6 of DIDR1
+/// (DS40002167A sections 17.11.5 and 17.11.6).
 fn disabled_by_didr(device: &Device) -> [[Option<Pin>; 8]; 4] {
     let mut pins = [[None; 8]; 4];
     for planned in &device.models {
@@ -1930,6 +1938,11 @@ fn disabled_by_didr(device: &Device) -> [[Option<Pin>; 8]; 4] {
                 if *kind == adc::Kind::Attiny261 {
                     pins[0] = [adc(0), adc(1), adc(2), *aref, adc(3), adc(4), adc(5), adc(6)];
                     pins[1][4..].copy_from_slice(&[adc(7), adc(8), adc(9), adc(10)]);
+                    continue;
+                }
+                if *kind == adc::Kind::Attiny167 {
+                    pins[0] = std::array::from_fn(adc);
+                    pins[1][4..7].copy_from_slice(&[adc(8), adc(9), adc(10)]);
                     continue;
                 }
                 if *kind == adc::Kind::Attiny441 {
@@ -2431,12 +2444,12 @@ fn timer_outputs<'a>(
 ) -> (BTreeMap<&'a str, Vec<Option<DriverId>>>, Option<tocpm::Wires>) {
     let mut timer_outputs = BTreeMap::new();
     let tocpm = device.models.iter().find_map(|planned| match &planned.model {
-        Model::Tocpm { pins, .. } => Some(pins),
+        Model::Tocpm { timers, pins, .. } => Some((timers, pins)),
         _ => None,
     });
-    let tocpm = tocpm.map(|channels| {
+    let tocpm = tocpm.map(|(timers, channels)| {
         let has = |timer: &&str| device.models.iter().any(|planned| planned.name == *timer);
-        let timers = ["TC0", "TC1", "TC2"].into_iter().filter(has);
+        let timers = timers.iter().copied().filter(has);
         let compares = timers.map(|timer| {
             let nets = ["A", "B"].map(|x| sim.net_add(format!("{timer}_OC{x}")));
             let mut drivers: Vec<_> =
@@ -2964,7 +2977,7 @@ fn clocked(
     for Planned { name, addresses, model } in &device.models {
         let gated = device.power.gated.iter().find(|gated| gated.name == *name);
         let mut domain = None;
-        if let Model::Timer8 { kind: timer8::Kind::Asynchronous, .. } = model {
+        if matches!(model, Model::Timer8 { kind, .. } if kind.is_asynchronous()) {
             // It gates its clock itself, for PRR too.
             let own = chip.domain_add(DomainId::CHIP, true);
             let id = chip.io.peripherals.find(name).expect("the models were added");
@@ -3029,7 +3042,7 @@ fn model_add(
             let triggers = wiring.triggers.of_timer(name, false);
             let matches = wiring.usi.filter(|_| name == "TC0").map(|usi| usi.matches);
             let oscillator = match wiring.tosc {
-                _ if *kind != timer8::Kind::Asynchronous => timer8::OscillatorPins::Absent,
+                _ if !kind.is_asynchronous() => timer8::OscillatorPins::Absent,
                 None => timer8::OscillatorPins::Absent,
                 Some(Tosc::Clock) => timer8::OscillatorPins::Clock,
                 Some(Tosc::Free { pins, nets, crystal, external }) => {
@@ -3310,18 +3323,21 @@ impl Core for Cpu {
         // 10-6). On the ATtiny828 the USART's come before the timers' (doc8371A
         // table 26). A USART comes before the USI, whose DO shares a pin with
         // TXD1 on the ATtiny1634 (doc8303H table 10-8). The last to take a pin
-        // over has it.
+        // over has it. Where a chip has the USI and the SPI, the SPI comes
+        // before it (DS40002167A tables 9-4 and 9-5).
         let after_usart = device.models.iter().find_map(|planned| match planned.model {
             Model::Tocpm { after_usart, .. } => Some(after_usart),
             _ => None,
         });
-        let is_spi_last = after_usart.is_none();
-        let spi = (!is_spi_last).then(|| spi_pins(device, sim, &mut pins)).flatten();
+        let has_usi = device.models.iter().any(|p| matches!(p.model, Model::Usi { .. }));
+        let mut spi = None;
+        if after_usart.is_some() && !has_usi {
+            spi = spi_pins(device, sim, &mut pins);
+        }
         let mut timers = None;
         if after_usart == Some(true) {
             timers = Some(timer_outputs(device, sim, &mut pins, &mut output_nets));
         }
-        let has_usi = device.models.iter().any(|p| matches!(p.model, Model::Usi { .. }));
         let usarts = (!has_usi).then(|| usart_pins(device, sim, &mut pins, &mut output_nets));
         let (timer_outputs, tocpm) =
             timers.unwrap_or_else(|| timer_outputs(device, sim, &mut pins, &mut output_nets));
@@ -3332,9 +3348,14 @@ impl Core for Cpu {
         let brown_out = brown_out.map(|levels| (levels, sim.net_add("BOD OFF")));
         let xmem = xmem_pins(device, sim, &mut pins);
         let tosc = tosc_pins(device, &clock_pins, sim, &mut pins);
-        let spi = if is_spi_last { spi_pins(device, sim, &mut pins) } else { spi };
+        if after_usart.is_none() && !has_usi {
+            spi = spi_pins(device, sim, &mut pins);
+        }
         let twi = twi_pins(device, sim, &mut pins);
         let usi = usi_pins(device, sim, &mut pins);
+        if has_usi {
+            spi = spi_pins(device, sim, &mut pins);
+        }
         let usarts = usarts.unwrap_or_else(|| usart_pins(device, sim, &mut pins, &mut output_nets));
         let captures = comparator_captures(device, sim);
         let aref_taken = aref_pin(device, sim, &mut pins);

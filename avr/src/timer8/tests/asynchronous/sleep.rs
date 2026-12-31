@@ -148,8 +148,8 @@ fn tcnt2_reads_as_before_sleep_until_the_next_rise_after_the_wake() {
 fn sleeping_again_within_a_cycle_of_tosc1_after_the_timer_woke_the_chip_faults() {
     let (mut mcu, _) = overflowing(false);
     write(&mut mcu, SMCR, ADC_NOISE_REDUCTION);
-    let what = "a sleep mode less than a cycle of TOSC1 after Timer/Counter2 woke the chip from \
-                one (ASSR AS2)";
+    let what = "a sleep mode less than a cycle of TOSC1 after the Timer/Counter woke the chip from \
+                one (ASSR ASn)";
     assert_eq!(mcu.run(200_000), Err(undefined(what)));
 }
 
@@ -162,8 +162,8 @@ fn sleeping_with_a_write_waiting_and_an_interrupt_enabled_faults() {
     let (mut mcu, _) = overflowing(true);
     write(&mut mcu, OCR2A, 0x40);
     write(&mut mcu, SMCR, POWER_SAVE);
-    let what = "a sleep mode that Timer/Counter2 is to wake the chip from while a write of it \
-                waits for TOSC1 (ASSR, TIMSK2)";
+    let what = "a sleep mode that the Timer/Counter is to wake the chip from while a write of it \
+                waits for TOSC1 (ASSR, TIMSKn)";
     assert_eq!(mcu.run(1000), Err(undefined(what)));
 }
 
@@ -174,8 +174,8 @@ fn sleeping_with_a_write_waiting_and_an_interrupt_enabled_faults() {
 fn power_down_with_an_interrupt_of_timer2_enabled_faults() {
     let (mut mcu, _) = overflowing(true);
     write(&mut mcu, SMCR, POWER_DOWN);
-    let what = "power-down or standby mode, which stop Timer/Counter2's oscillator, with its \
-                interrupts enabled or a write waiting for TOSC1 (ASSR AS2, TIMSK2)";
+    let what = "power-down or standby mode, which stop the Timer/Counter's oscillator, with its \
+                interrupts enabled or a write waiting for TOSC1 (ASSR ASn, TIMSKn)";
     assert_eq!(mcu.run(1000), Err(undefined(what)));
 }
 
@@ -193,7 +193,7 @@ fn timer2_counts_again_after_power_down_once_its_registers_are_written() {
     write(&mut mcu, EIMSK, 1);
     write(&mut mcu, SMCR, POWER_DOWN);
     mcu.run(1000).unwrap();
-    let what = "a read of a register of Timer/Counter2 that a switch of AS2 may have corrupted, \
+    let what = "a read of a register of the Timer/Counter that a switch of ASn may have corrupted, \
                 before it is written (ASSR)";
     assert_eq!(get(&mut mcu, TCNT2), Err(undefined(what)));
     mcu.drive(int0, Drive::Low);

@@ -52,7 +52,11 @@ fn the_atmega328p_has_its_memories_and_every_model_where_the_model_has_it() {
             }
             Model::Portcr { .. } => panic!("the ATmega328P has no PORTCR"),
             Model::Usi { .. } => panic!("the ATmega328P has no USI"),
-            Model::FastTimer { .. } | Model::Timer8 { kind: timer8::Kind::CompareOnly, .. } => {
+            Model::FastTimer { .. }
+            | Model::Timer8 {
+                kind: timer8::Kind::CompareOnly | timer8::Kind::AsynchronousOneUnit,
+                ..
+            } => {
                 panic!("the ATmega328P has no such timer")
             }
             // Table 12-6: ADC is vector 22 and ANALOG COMP 24, counted from 1.
@@ -84,7 +88,7 @@ fn the_atmega328p_has_its_memories_and_every_model_where_the_model_has_it() {
             Model::Timer8 {
                 vectors, kind: timer8::Kind::Asynchronous, t, outputs, tosc, ..
             } => {
-                assert_eq!((vectors.compa, vectors.compb, vectors.ovf), (7, 8, 9));
+                assert_eq!((vectors.compa, vectors.compb, vectors.ovf), (7, Some(8), 9));
                 let pin = |port, bit| Some(Pin { port, bit });
                 assert_eq!((*t, *outputs), (None, [pin('B', 3), pin('D', 3)]));
                 let pb = |bit| Pin { port: 'B', bit };

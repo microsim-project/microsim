@@ -1,0 +1,22 @@
+# The external interrupts. DS40002167A chapter 8.
+
+# Note 1 of table 5-1: only a level on INT0 or INT1 wakes the chip from the sleep
+# modes that stop the I/O clock, and section 8.1 has the "recognition of falling
+# or rising edge interrupts on INT0 or INT1" require that clock.
+variants = ["synchronous_edges"]
+
+# Table 7-1.
+interrupts = ["INT0", "INT1", "PCINT0", "PCINT1"]
+
+# Tables 9-3 and 9-6: INT0 and INT1 are the external interrupt inputs, and PCINT0
+# to PCINT15 pin change interrupt sources.
+signals = { "INT{i}" = "in", "PCINT{i}" = "in" }
+
+[register]
+PCIFR = { reset = 0x00, checked = true }  # 8.3.5
+EIFR = { reset = 0x00, checked = true }   # 8.3.3
+EIMSK = { reset = 0x00, checked = true }  # 8.3.2
+PCICR = { reset = 0x00, checked = true }  # 8.3.4
+EICRA = { reset = 0x00, checked = true }  # 8.3.1
+PCMSK0 = { reset = 0x00, checked = true } # 8.3.7
+PCMSK1 = { reset = 0x00, checked = true } # 8.3.6

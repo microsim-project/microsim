@@ -1,0 +1,8 @@
+# The watchdog timer. DS40002167A section 6.3.
+
+# Table 7-1.
+interrupts = ["WDT"]
+
+[register]
+# 6.3.3: WDE is X after reset, as WDRF in MCUSR overrides it.
+WDTCR = { reset = "0b0000_X000", checked = true }

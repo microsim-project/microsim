@@ -106,14 +106,14 @@ fn the_models_have_the_atmega2560s_vectors_and_pins() {
             // Tables 13-6, 13-12 and 13-21: OC0A on PB7, T0 on PD7 and OC0B
             // on PG5.
             Model::Timer8 { vectors, kind: timer8::Kind::Pwm, t, outputs, .. } => {
-                assert_eq!((vectors.compa, vectors.compb, vectors.ovf), (21, 22, 23));
+                assert_eq!((vectors.compa, vectors.compb, vectors.ovf), (21, Some(22), 23));
                 assert_eq!(*t, Some(pin('D', 7)));
                 assert_eq!(*outputs, [Some(pin('B', 7)), Some(pin('G', 5))]);
             }
             // Table 14-1 has the vectors, and tables 13-6 and 13-24 OC2A on
             // PB4 and OC2B on PH6.
             Model::Timer8 { vectors, kind: timer8::Kind::Asynchronous, t, outputs, .. } => {
-                assert_eq!((vectors.compa, vectors.compb, vectors.ovf), (13, 14, 15));
+                assert_eq!((vectors.compa, vectors.compb, vectors.ovf), (13, Some(14), 15));
                 assert_eq!(*t, None);
                 assert_eq!(*outputs, [Some(pin('B', 4)), Some(pin('H', 6))]);
             }

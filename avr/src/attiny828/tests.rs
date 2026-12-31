@@ -250,7 +250,7 @@ fn the_models_have_the_attiny828s_vectors_and_pins() {
                 assert!(!general);
             }
             Model::Timer8 { vectors, t, outputs, tosc, .. } => {
-                assert_eq!(*vectors, timer8::Vectors { compa: 12, compb: 13, ovf: 14 });
+                assert_eq!(*vectors, timer8::Vectors { compa: 12, compb: Some(13), ovf: 14 });
                 // The outputs go through the multiplexer.
                 assert_eq!((*t, *outputs, *tosc), (Some(pc(5)), [None; 2], None));
             }

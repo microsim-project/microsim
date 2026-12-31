@@ -8,6 +8,12 @@
 //! The ATtiny828 has two timers, and either output of both on every pin
 //! (doc8371A section 12.11.4).
 //!
+//! TCCR1D of the ATtiny87 and 167 does the same for the two outputs of
+//! Timer/Counter1, which have four pins each: OC1AU to OC1AX and OC1BU to OC1BX
+//! (DS40002167A section 12.11.4). There is nothing to select, and an enabled
+//! pin whose COM1x is 0 is the port's: "if either of the COM1A/B[1:0] bits are
+//! set and if OCnxi respective bit is set" (section 12.8.1).
+//!
 //! An async peripheral (see [`microsim_core::peripheral::task`]). Each timer
 //! drives OCnx on a net of the chip's own while COMnx connects it, and this
 //! passes the selected one on to the pin's port, whose value it overrides
@@ -15,10 +21,10 @@
 //!
 //! # Not modelled
 //!
-//! An enabled channel whose COMnx is 0 faults, once its pin is an output.
-//! Section 12.12.5 has the bits enable the channel "regardless if the output
-//! compare mode is selected, or not", but tables 11-2 to 11-7 and 12-2 to 12-4
-//! have "Normal port operation, OCnA disconnected" with COMnx at 0.
+//! An enabled channel of TOCPMCOE whose COMnx is 0 faults, once its pin is an
+//! output. Section 12.12.5 has the bits enable the channel "regardless if the
+//! output compare mode is selected, or not", but tables 11-2 to 11-7 and 12-2
+//! to 12-4 have "Normal port operation, OCnA disconnected" with COMnx at 0.
 // TODO: measure on hardware what such a pin has.
 
 use microsim_core::PeripheralFault;
@@ -47,11 +53,19 @@ pub const REGISTERS: [ModelledRegister; 3] = [
     ModelledRegister { name: "TOCPMSA1", bytes: &[TOCPMSA1], reset: Some(0) },
 ];
 
+/// The register of the ATtiny87 and 167.
+pub const TCCR1D_REGISTER: [ModelledRegister; 1] =
+    [ModelledRegister { name: "TCCR{n}D", bytes: &[TOCPMCOE], reset: Some(0) }];
+
+/// Their outputs, from bit 0 of TCCR1D on, as the description names them.
+pub const TCCR1D_OUTPUTS: [&str; CHANNELS] =
+    ["OCAU", "OCAV", "OCAW", "OCAX", "OCBU", "OCBV", "OCBW", "OCBX"];
+
 /// The nets the multiplexer connects.
 #[derive(Clone, Debug)]
 pub struct Wires {
-    /// OCnA and OCnB of each of the two or three timers, which it drives while
-    /// COMnx connects them.
+    /// OCnA and OCnB of each of the timers, which it drives while COMnx
+    /// connects them. With one timer it is TCCR1D's.
     pub compares: Vec<[NetId; 2]>,
     /// For each TOCCn, the driver of its pin's port value, and the net that is
     /// high while DDRx makes the pin an output.
@@ -82,7 +96,7 @@ async fn behaviour(cx: Cx<Regs>, wires: Wires) {
             let drive = match compare.map(|net| cx.level(net)) {
                 Some(Level::High) => Drive::High,
                 Some(Level::Low) => Drive::Low,
-                Some(_) if cx.level(output) == Level::High => {
+                Some(_) if wires.compares.len() > 1 && cx.level(output) == Level::High => {
                     cx.fault(PeripheralFault::Undefined {
                         what: "a pin with TOCCnOE set in TOCPMCOE while COMnx of its compare \
                                output is 0",
@@ -117,6 +131,7 @@ impl Regs {
         }
         let select = usize::from(self.select >> (2 * channel) & 0b11);
         Some(match wires.compares[..] {
+            [timer1] => timer1[channel / 4],
             // The table of doc8371A section 12.11.4: OC0A, OC0B, OC1A and OC1B.
             [timer0, timer1] => [timer0, timer1][select >> 1][select & 1],
             // Doc8495H table 12-7: 00 is Timer/Counter0, 01 Timer/Counter1, and

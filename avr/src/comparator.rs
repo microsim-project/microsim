@@ -57,6 +57,12 @@
 //! section 14.2). Their timers select ACO with bits of their own (see
 //! [`crate::edge_detector`]).
 //!
+//! The ATtiny87 and 167 have their inputs the other way round: AIN1 is the
+//! positive one, or with ACME set and ADEN clear a pin of the ADC's
+//! multiplexer, and AIN0 the negative one. In the place of ACBG, ACIRS puts a
+//! part of the ADC's 2.56 V reference on the negative input (DS40002167A
+//! section 18.1).
+//!
 //! Reading ACO is a finding where the datasheet does not say what it is: with
 //! the bandgap reference on both inputs, with a negative input that is not
 //! defined, or with the reference on the negative input and nothing to switch
@@ -185,18 +191,21 @@ pub struct Wires {
 }
 
 /// The negative input of a comparator, as the registers select it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Negative {
     Net(NetId),
     /// The bandgap reference, as on the ATmega32U4, which has no AIN1
     /// (Atmel-7766J table 23-2).
     Bandgap,
+    /// A voltage from the ADC's internal reference, as ACIRS of the ATtiny87
+    /// and 167 selects.
+    Reference(f64),
     /// One that the datasheet does not give.
     Unknown,
 }
 
 /// The inputs of a comparator, as the registers select them.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Inputs {
     /// The positive input without ACBG.
     pub positive: NetId,
@@ -272,7 +281,9 @@ pub struct Comparator {
     /// tACID, from a crossing to the synchroniser.
     delay: Time,
     acd: bool,
+    /// Bit 6 of ACSR, which is ACBG, or with `has_acirs` ACIRS.
     acbg: bool,
+    has_acirs: bool,
     aci: bool,
     acie: bool,
     acis: u8,
@@ -317,6 +328,7 @@ impl Comparator {
             delay,
             acd: false,
             acbg: false,
+            has_acirs: false,
             aci: false,
             acie: false,
             acis: TOGGLE,
@@ -349,6 +361,17 @@ impl Comparator {
     pub(crate) fn with_acme(mut self, has_acme: bool) -> Self {
         self.has_acme = has_acme;
         self
+    }
+
+    /// The comparator with ACIRS in the place of ACBG.
+    pub(crate) fn with_acirs(mut self, has_acirs: bool) -> Self {
+        self.has_acirs = has_acirs;
+        self
+    }
+
+    /// Whether ACIRS is set, on a chip that has it.
+    pub(crate) fn acirs(&self) -> bool {
+        self.has_acirs && self.acbg
     }
 
     /// The comparator with ACD set, as the ATtiny441's second resets to
@@ -440,12 +463,15 @@ impl Comparator {
         let Inputs { positive: net, negative } = inputs;
         let gnd = self.wires.gnd;
         let volts = self.bandgap.volts;
-        match (self.acbg, negative) {
+        match (self.acbg && !self.has_acirs, negative) {
             (true, Negative::Net(net)) => Some(Aim { net, against: gnd, volts, inverted: true }),
             (false, Negative::Net(against)) => {
                 Some(Aim { net, against, volts: 0.0, inverted: false })
             }
             (false, Negative::Bandgap) => Some(Aim { net, against: gnd, volts, inverted: false }),
+            (_, Negative::Reference(volts)) => {
+                Some(Aim { net, against: gnd, volts, inverted: false })
+            }
             (true, Negative::Bandgap) | (_, Negative::Unknown) => None,
         }
     }

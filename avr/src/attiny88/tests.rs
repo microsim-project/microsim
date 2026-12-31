@@ -169,7 +169,7 @@ fn the_models_have_the_attiny88s_vectors_and_pins() {
             }
             // Table 10-11: T0 is PD4. There are no compare outputs.
             Model::Timer8 { vectors, kind, t, outputs, tosc, .. } => {
-                assert_eq!((vectors.compa, vectors.compb, vectors.ovf), (12, 13, 14));
+                assert_eq!((vectors.compa, vectors.compb, vectors.ovf), (12, Some(13), 14));
                 assert_eq!((*kind, *t), (timer8::Kind::CompareOnly, Some(pin('D', 4))));
                 assert_eq!((*outputs, *tosc), ([None; 2], None));
             }

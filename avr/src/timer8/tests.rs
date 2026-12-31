@@ -164,7 +164,7 @@ fn flags_are_where_a_shared_register_has_them() {
     bench.write(TCCR0B, 1, 10).unwrap();
     assert_eq!(bench.read(TIFR0, 18), 1 << 4);
     assert_eq!(bench.read(TIFR0, 30), 1 << 4 | 1 << 3);
-    let compb = Vectors::as_on_the_atmega328p().compb;
+    let compb = Vectors::as_on_the_atmega328p().compb.expect("two units");
     assert_eq!(bench.timer.interrupts(30), 1 << compb);
     bench.write(TIFR0, 0b0110_1100, 31).unwrap();
     assert_eq!(bench.read(TIFR0, 32), 1 << 4);
@@ -321,7 +321,7 @@ fn an_interrupt_is_requested_from_the_cycle_after_its_flag() {
 /// nor when no request can come, as for OCR0B above OCR0A in CTC mode.
 #[test]
 fn the_timer_wakes_for_compare_interrupts_and_not_while_stopped() {
-    let compb = 1 << Vectors::as_on_the_atmega328p().compb;
+    let compb = 1 << Vectors::as_on_the_atmega328p().compb.expect("two units");
     let mut bench = tc0();
     bench.write(OCR0A, 100, 0).unwrap();
     bench.write(OCR0B, 40, 0).unwrap();
@@ -633,7 +633,7 @@ fn changing_timer2s_division_while_it_runs_is_undefined() {
     let mut bench = tc2();
     bench.write(TCCR0B, 7, 0).unwrap();
     assert_eq!(bench.write(TCCR0B, 7, 100), Ok(()));
-    let what = "a change of Timer/Counter2's clock from one division to another (TCCR2B CS2)";
+    let what = "a change of the Timer/Counter's clock from one division to another (TCCRnB CSn)";
     assert_eq!(bench.write(TCCR0B, 4, 200), Err(PeripheralFault::Undefined { what }));
     let mut bench = tc2();
     bench.write(TCCR0B, 7, 0).unwrap();
@@ -647,7 +647,8 @@ fn changing_timer2s_division_while_it_runs_is_undefined() {
 /// without its pins does not have.
 #[test]
 fn timer2_without_its_tosc_pins_faults_on_exclk_and_as2() {
-    let what = "Timer/Counter2's asynchronous operation from TOSC1 without its pins (EXCLK, AS2)";
+    let what =
+        "the Timer/Counter's asynchronous operation from TOSC1 without its pins (EXCLK, ASn)";
     let mut bench = tc2();
     bench.write(ASSR, 0x9F, 0).unwrap();
     assert_eq!(bench.read(ASSR, 0), 0);

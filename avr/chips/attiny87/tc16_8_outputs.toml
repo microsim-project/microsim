@@ -1,0 +1,32 @@
+# The 16-bit Timer/Counter1 with PWM, whose two compare units have four outputs
+# each. DS40002167A chapter 12.
+
+# Table 7-1: TIMER1_CAPT, TIMER1_COMPA, TIMER1_COMPB and TIMER1_OVF.
+interrupts = ["CAPT", "COMPA", "COMPB", "OVF"]
+
+# Tables 9-3 and 9-6: ICP is the datasheet's ICP1, the input capture input, T its
+# T1, the external counter input, and OCAU to OCBX its OC1AU to OC1BX, the
+# compare match outputs, each with an enable bit in TCCR1D.
+[signals]
+ICP = "in"
+T = "in"
+OCAU = "out"
+OCAV = "out"
+OCAW = "out"
+OCAX = "out"
+OCBU = "out"
+OCBV = "out"
+OCBW = "out"
+OCBX = "out"
+
+[register]
+"TIFR{n}" = { reset = 0x00, checked = true }              # 12.11.10
+"TIMSK{n}" = { reset = 0x00, checked = true }             # 12.11.9
+"TCCR{n}A" = { reset = 0x00, checked = true }             # 12.11.1
+"TCCR{n}B" = { reset = 0x00, checked = true }             # 12.11.2
+"TCCR{n}C" = { reset = 0x00, checked = true }             # 12.11.3
+"TCCR{n}D" = { reset = 0x00, checked = true }             # 12.11.4
+"TCNT{n}" = { size = 16, reset = 0x0000, checked = true } # 12.11.5
+"ICR{n}" = { size = 16, reset = 0x0000, checked = true }  # 12.11.8
+"OCR{n}A" = { size = 16, reset = 0x0000, checked = true } # 12.11.6
+"OCR{n}B" = { size = 16, reset = 0x0000, checked = true } # 12.11.7

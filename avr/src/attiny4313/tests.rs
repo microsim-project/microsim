@@ -174,7 +174,7 @@ fn the_models_have_the_attiny4313s_vectors_and_pins() {
                 assert_eq!((synchronous & 0b11, *general), (0b11, true));
             }
             Model::Timer8 { vectors, t, outputs, .. } => {
-                assert_eq!((vectors.compa, vectors.compb, vectors.ovf), (13, 14, 6));
+                assert_eq!((vectors.compa, vectors.compb, vectors.ovf), (13, Some(14), 6));
                 assert_eq!(*t, Some(pin('D', 4)));
                 assert_eq!(*outputs, [Some(pin('B', 2)), Some(pin('D', 5))]);
             }

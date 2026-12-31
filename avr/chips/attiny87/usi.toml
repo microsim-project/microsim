@@ -1,0 +1,27 @@
+# The universal serial interface, whose pins are on either port. DS40002167A
+# chapter 14.
+
+# Table 7-1.
+interrupts = ["USI_START", "USI_OVF"]
+
+# Tables 9-3 and 9-6: DI, DO and USCK are the three-wire mode's data input, data
+# output and clock, and SDA and SCL the two-wire mode's data and clock. Those
+# with _ALT are the pins that USIPOS selects, section 14.5.5.
+[signals]
+DI = "in"
+DO = "out"
+USCK = "inout"
+SDA = "inout"
+SCL = "inout"
+DI_ALT = "in"
+DO_ALT = "out"
+USCK_ALT = "inout"
+SDA_ALT = "inout"
+SCL_ALT = "inout"
+
+[register]
+USICR = { reset = 0x00, checked = true } # 14.5.4
+USISR = { reset = 0x00, checked = true } # 14.5.3
+USIDR = { reset = 0x00, checked = true } # 14.5.1
+USIBR = { reset = 0x00, checked = true } # 14.5.2
+USIPP = { reset = 0x00, checked = true } # 14.5.5

@@ -280,7 +280,7 @@ fn timer2_can_change_its_division_while_its_prescaler_is_held() {
         set(a, TC2.tccrb, 0b111);
         set(a, TC2.tccrb, 0b010);
     };
-    let what = "a change of Timer/Counter2's clock from one division to another (TCCR2B CS2)";
+    let what = "a change of the Timer/Counter's clock from one division to another (TCCRnB CSn)";
     let fault = in_peripheral("TC2", PeripheralFault::Undefined { what });
     assert_eq!(fault_of(mega328p(), change), fault);
     let first = first_count(&mega328p(), TC2.tcnt, |a| {

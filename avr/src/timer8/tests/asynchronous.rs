@@ -237,7 +237,8 @@ fn a_second_write_before_the_latch_faults() {
     let mut mcu = with_clock(WATCH_HZ);
     clock_select(&mut mcu);
     write(&mut mcu, OCR2A, 1);
-    let what = "a write of a register of Timer/Counter2 while its update busy flag is set (ASSR)";
+    let what =
+        "a write of a register of the Timer/Counter while its update busy flag is set (ASSR)";
     assert_eq!(set(&mut mcu, OCR2A, 2), Err(undefined(what)));
 }
 
@@ -342,7 +343,7 @@ fn a_watch_crystal_counts_timer2_with_as2() {
 fn a_register_that_a_switch_of_as2_may_have_corrupted_faults_until_written() {
     let mut mcu = with_clock(WATCH_HZ);
     clock_select(&mut mcu);
-    let what = "a read of a register of Timer/Counter2 that a switch of AS2 may have corrupted, \
+    let what = "a read of a register of the Timer/Counter that a switch of ASn may have corrupted, \
                 before it is written (ASSR)";
     assert_eq!(get(&mut mcu, OCR2A), Err(undefined(what)));
     write(&mut mcu, OCR2A, 7);
@@ -356,7 +357,7 @@ fn starting_timer2_before_its_registers_are_written_after_the_switch_faults() {
     let mut mcu = with_clock(WATCH_HZ);
     clock_select(&mut mcu);
     write(&mut mcu, TCCR2B, UNDIVIDED);
-    let what = "starting Timer/Counter2 after a switch of AS2 before TCNT2, OCR2x and TCCR2x are \
+    let what = "starting the Timer/Counter after a switch of ASn before TCNTn, OCRnx and TCCRnx are \
                 written (ASSR)";
     let mut fault = None;
     for _ in 0..2000 {
@@ -374,10 +375,10 @@ fn starting_timer2_before_its_registers_are_written_after_the_switch_faults() {
 fn tifr2_faults_after_the_switch_until_its_flags_are_cleared() {
     let mut mcu = with_clock(WATCH_HZ);
     clock_select(&mut mcu);
-    let what = "a read of TIFR2 after a switch of AS2, before its flags are cleared (ASSR)";
+    let what = "a read of TIFRn after a switch of ASn, before its flags are cleared (ASSR)";
     assert_eq!(get(&mut mcu, TIFR2), Err(undefined(what)));
-    let what = "enabling an interrupt of Timer/Counter2 after a switch of AS2, before its flag is \
-                cleared (ASSR, TIMSK2)";
+    let what = "enabling an interrupt of the Timer/Counter after a switch of ASn, before its flag is \
+                cleared (ASSR, TIMSKn)";
     assert_eq!(set(&mut mcu, TIMSK2, TOV2), Err(undefined(what)));
     write(&mut mcu, TIFR2, 0x07);
     assert_eq!(get(&mut mcu, TIFR2), Ok(0));
@@ -391,7 +392,8 @@ fn switching_as2_with_an_interrupt_enabled_faults() {
     let mut mcu = with_clock(WATCH_HZ);
     write(&mut mcu, TIMSK2, TOV2);
     write(&mut mcu, ASSR, EXCLK);
-    let what = "a switch of Timer/Counter2's clock with its interrupts enabled (ASSR AS2, TIMSK2)";
+    let what =
+        "a switch of the Timer/Counter's clock with its interrupts enabled (ASSR ASn, TIMSKn)";
     assert_eq!(set(&mut mcu, ASSR, EXCLK | AS2), Err(undefined(what)));
 }
 
@@ -400,7 +402,7 @@ fn switching_as2_with_an_interrupt_enabled_faults() {
 #[test]
 fn setting_exclk_together_with_as2_faults() {
     let mut mcu = with_clock(WATCH_HZ);
-    let what = "a change of EXCLK with AS2 set, or as it is set (ASSR)";
+    let what = "a change of EXCLK with ASn set, or as it is set (ASSR)";
     assert_eq!(set(&mut mcu, ASSR, EXCLK | AS2), Err(undefined(what)));
 }
 
@@ -410,8 +412,8 @@ fn setting_exclk_together_with_as2_faults() {
 fn a_clock_on_tosc1_of_a_quarter_of_the_cpus_faults() {
     let mut mcu = with_clock(4_000_000);
     write(&mut mcu, ASSR, EXCLK);
-    let what = "Timer/Counter2's oscillator with the CPU's clock not above four times its \
-                frequency (ASSR AS2)";
+    let what = "the Timer/Counter's oscillator with the CPU's clock not above four times its \
+                frequency (ASSR ASn)";
     assert_eq!(set(&mut mcu, ASSR, EXCLK | AS2), Err(undefined(what)));
 }
 
@@ -420,7 +422,7 @@ fn a_clock_on_tosc1_of_a_quarter_of_the_cpus_faults() {
 fn exclk_without_a_clock_on_tosc1_faults() {
     let mut mcu = chip(board());
     write(&mut mcu, ASSR, EXCLK);
-    let what = "Timer/Counter2's asynchronous operation without a clock on TOSC1 (ASSR EXCLK)";
+    let what = "the Timer/Counter's asynchronous operation without a clock on TOSC1 (ASSR EXCLK)";
     assert_eq!(set(&mut mcu, ASSR, EXCLK | AS2), Err(undefined(what)));
 }
 
@@ -428,8 +430,8 @@ fn exclk_without_a_clock_on_tosc1_faults() {
 #[test]
 fn as2_without_a_crystal_faults() {
     let mut mcu = chip(board());
-    let what = "Timer/Counter2's asynchronous operation without a crystal between TOSC1 and TOSC2 \
-                (ASSR AS2)";
+    let what = "the Timer/Counter's asynchronous operation without a crystal between TOSC1 and TOSC2 \
+                (ASSR ASn)";
     assert_eq!(set(&mut mcu, ASSR, AS2), Err(undefined(what)));
 }
 
@@ -469,7 +471,7 @@ fn as2_takes_pg3_and_pg4_from_the_port_and_ping_reads_them_as_0() {
 #[test]
 fn prtim2_with_timer2_asynchronous_faults() {
     let mut mcu = counting(0);
-    let what = "PRTIM2 with Timer/Counter2 asynchronous (PRR, ASSR AS2)";
+    let what = "PRTIMn with the Timer/Counter asynchronous (PRR, ASSR ASn)";
     write(&mut mcu, PRR0, 1 << 6);
     assert_eq!(mcu.step(), Err(undefined(what)));
 }
@@ -480,8 +482,8 @@ fn prtim2_with_timer2_asynchronous_faults() {
 #[test]
 fn psrasy_with_timer2_asynchronous_faults() {
     let mut mcu = counting(0);
-    let what = "PSRASY or TSM with Timer/Counter2 asynchronous, whose prescaler they reset after \
-                edges of TOSC1 (GTCCR, ASSR AS2)";
+    let what = "a prescaler reset or TSM with the Timer/Counter asynchronous, whose prescaler they reset after \
+                edges of TOSC1 (GTCCR, ASSR ASn)";
     write(&mut mcu, GTCCR, 1 << 1);
     assert_eq!(mcu.step(), Err(unmodelled(what)));
 }
@@ -492,7 +494,7 @@ fn psrasy_with_timer2_asynchronous_faults() {
 #[test]
 fn as2_on_an_atmega328p_that_runs_from_a_crystal_faults() {
     let mut mcu = chip(crate::testing::crystal(16_000_000));
-    let what = "Timer/Counter2's asynchronous operation on a chip that runs from XTAL1 and XTAL2, \
+    let what = "the Timer/Counter's asynchronous operation on a chip that runs from XTAL1 and XTAL2, \
                 which are TOSC1 and TOSC2 (ASSR, CKSEL)";
     let fault = in_u1("ATmega328P-AU", in_peripheral("TC2", PeripheralFault::Undefined { what }));
     assert_eq!(set(&mut mcu, ASSR, AS2), Err(fault));
@@ -533,7 +535,7 @@ fn reaching_top_in_ocr2a_while_a_write_of_it_waits_faults() {
     write(&mut mcu, TIFR2, 0x07);
     until(&mut mcu, TCNT2, |tcnt| tcnt == 4);
     write(&mut mcu, OCR2A, 0x40);
-    let what = "Timer/Counter2 reaching TOP in OCR2A while a write of OCR2A or TCNT2 waits for \
+    let what = "the Timer/Counter reaching TOP in OCRnA while a write of OCRnA or TCNTn waits for \
                 TOSC1 (ASSR)";
     let fault = (0..2000).find_map(|_| mcu.step().err());
     assert_eq!(fault, Some(undefined(what)));

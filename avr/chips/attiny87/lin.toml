@@ -1,0 +1,21 @@
+# The LIN controller, which is a UART as well. DS40002167A chapter 15.
+
+# Table 7-1: LIN_TC and LIN_ERR.
+interrupts = ["LIN_TC", "LIN_ERR"]
+
+# Table 9-3: TXD and RXD, which are TXLIN and RXLIN with a LIN command.
+signals = { TXD = "out", RXD = "in" }
+
+[register]
+LINCR = { reset = 0x00, checked = true }               # 15.6.1
+LINSIR = { reset = 0x00, checked = true }              # 15.6.2
+LINENIR = { reset = 0x00, checked = true }             # 15.6.3
+LINERR = { reset = 0x00, checked = true }              # 15.6.4
+LINBTR = { reset = 0x20, checked = true }              # 15.6.5
+LINBRR = { size = 16, reset = 0x0000, checked = true } # 15.6.6
+LINDLR = { reset = 0x00, checked = true }              # 15.6.7
+# Tables 15-2 and 15-5: LP1 is 1, as LINIDR's parity of an identifier of 0 has
+# it. Section 15.6.8 has an initial value of 0.
+LINIDR = { reset = 0x80, checked = true }
+LINSEL = { reset = 0x00, checked = true } # 15.6.9
+LINDAT = { reset = 0x00, checked = true } # 15.6.10

@@ -392,9 +392,11 @@ pub(crate) enum Model {
         /// Those that REMAP moves it to, where it can, in the same order.
         alternative: Option<[Pin; 4]>,
     },
-    /// The timers' output compare pin multiplexer, with TOCC0 on.
+    /// The timers' output compare pin multiplexer, with TOCC0 on, or TCCR1D.
     Tocpm {
         layout: Layout,
+        /// The timers whose outputs it has.
+        timers: &'static [&'static str],
         pins: [Pin; tocpm::CHANNELS],
         /// Whether the outputs of a USART come before the timers' on a pin that
         /// has both.
@@ -633,6 +635,13 @@ impl Device {
         fuses::find(self, name).is_some()
     }
 
+    /// Whether the chip has an ADC of `kind`.
+    pub(crate) fn has_adc(&self, kind: adc::Kind) -> bool {
+        self.models
+            .iter()
+            .any(|planned| matches!(planned.model, Model::Adc { kind: its, .. } if its == kind))
+    }
+
     /// Whether the chip has a watchdog with a model.
     pub(crate) fn has_watchdog(&self) -> bool {
         self.models.iter().any(|planned| matches!(planned.model, Model::Wdt { .. }))
@@ -652,7 +661,7 @@ type Plan = fn(&mut Planner, &desc::Peripheral) -> Result<(), Error>;
 
 /// The models, by the kind they model. The ports come first: other models
 /// take pins over.
-const MODELS: [(&str, Plan); 36] = [
+const MODELS: [(&str, Plan); 39] = [
     ("port", port_plan),
     ("jtag", jtag_plan),
     ("xmem", xmem_plan),
@@ -667,12 +676,15 @@ const MODELS: [(&str, Plan); 36] = [
     ("adc_two_comparators", adc_plan),
     ("adc_28_channels", adc_plan),
     ("adc_12_channels", adc_plan),
+    ("adc_xref", adc_plan),
     ("ac", ac_plan),
     ("tc8", timer8_plan),
     ("tc8_async", timer8_async_plan),
+    ("tc8_async_one_unit", timer8_one_unit_plan),
     ("tc8_compare", timer8_compare_plan),
     ("tc8_16", timer8_16_plan),
     ("tc16", timer16_plan),
+    ("tc16_8_outputs", timer16_8_outputs_plan),
     ("tc10", timer10_plan),
     ("tc10_protected", timer10_protected_plan),
     ("tc8_fast", fast_timer_plan),
@@ -918,6 +930,7 @@ fn adc_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), 
         ("adc_two_comparators", ..) => adc::Kind::Attiny441,
         ("adc_28_channels", ..) => adc::Kind::Attiny828,
         ("adc_12_channels", ..) => adc::Kind::Attiny1634,
+        ("adc_xref", ..) => adc::Kind::Attiny167,
         (_, true, 2..) => adc::Kind::Atmega640,
         (_, true, _) => adc::Kind::Atmega16u4,
         (_, false, _) => adc::Kind::Atmega48,
@@ -937,7 +950,8 @@ fn adc_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), 
         inputs.push(planner.pin_signal(Some(name), &signal)?);
     }
     let compares = match kind {
-        adc::Kind::Attiny13 | adc::Kind::Attiny24 | adc::Kind::Attiny25 => {
+        // Those of the ATtiny167 are in the ADC's DIDR0.
+        adc::Kind::Attiny13 | adc::Kind::Attiny24 | adc::Kind::Attiny25 | adc::Kind::Attiny167 => {
             &comparator::WITHOUT_DIDR1[..]
         }
         adc::Kind::Attiny261 => &comparator::WITH_ACSRB[..],
@@ -999,6 +1013,12 @@ fn timer8_async_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Re
     plan_8_bits(planner, peripheral, timer8::Kind::Asynchronous)
 }
 
+/// Timer/Counter0 of the ATtiny87 and 167, which has asynchronous operation and
+/// one compare unit.
+fn timer8_one_unit_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
+    plan_8_bits(planner, peripheral, timer8::Kind::AsynchronousOneUnit)
+}
+
 /// Timer/Counter0 of the ATtiny48 and 88, an 8-bit timer without compare
 /// outputs or PWM.
 fn timer8_compare_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
@@ -1017,10 +1037,14 @@ fn plan_8_bits(
         (timer8::OCFA, "OCF{n}A", "OCIE{n}A"),
         (timer8::OCFB, "OCF{n}B", "OCIE{n}B"),
     ];
-    let (layout, addresses) = planner.timer_layout(peripheral, registers, &flags)?;
-    let [compa, compb, ovf] =
-        timer8::Vectors::NAMES.map(|vector| planner.vector(peripheral, vector));
-    let vectors = timer8::Vectors { compa: compa?, compb: compb?, ovf: ovf? };
+    let flags = &flags[..=kind.units()];
+    let (layout, addresses) = planner.timer_layout(peripheral, registers, flags)?;
+    let has_two = kind.units() == 2;
+    let vectors = timer8::Vectors {
+        compa: planner.vector(peripheral, "COMPA")?,
+        compb: has_two.then(|| planner.vector(peripheral, "COMPB")).transpose()?,
+        ovf: planner.vector(peripheral, "OVF")?,
+    };
     let t = planner.optional_pin(peripheral, "T")?;
     let outputs =
         [planner.optional_pin(peripheral, "OCA")?, planner.optional_pin(peripheral, "OCB")?];
@@ -1072,6 +1096,23 @@ fn timer16_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<
         outputs[x] = planner.optional_pin(peripheral, signal)?;
     }
     planner.add(name, addresses, Model::Timer16 { layout, vectors, channels, icp, t, outputs });
+    Ok(())
+}
+
+/// Timer/Counter1 of the ATtiny87 and 167, whose two outputs have four pins
+/// each, with TCCR1D, which enables them.
+fn timer16_8_outputs_plan(
+    planner: &mut Planner,
+    peripheral: &desc::Peripheral,
+) -> Result<(), Error> {
+    timer16_plan(planner, peripheral)?;
+    let pins = tocpm::TCCR1D_OUTPUTS.map(|signal| planner.signal(peripheral, signal));
+    let pins: Vec<Pin> = pins.into_iter().collect::<Result<_, _>>()?;
+    let pins = pins.try_into().expect("eight outputs");
+    let register = tocpm::TCCR1D_REGISTER;
+    let (layout, addresses) = planner.timer_layout(peripheral, &register, &[])?;
+    let model = Model::Tocpm { layout, timers: &["TC1"], pins, after_usart: false };
+    planner.add(&format!("{} outputs", peripheral.name), addresses, model);
     Ok(())
 }
 
@@ -1243,7 +1284,8 @@ fn tocpm_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<()
     }
     let pins = std::array::from_fn(|channel| pins[channel].1);
     let after_usart = peripheral.variant.as_deref() == Some("after_usart");
-    planner.add(name, addresses, Model::Tocpm { layout, pins, after_usart });
+    let timers = &["TC0", "TC1", "TC2"];
+    planner.add(name, addresses, Model::Tocpm { layout, timers, pins, after_usart });
     Ok(())
 }
 
@@ -1731,7 +1773,7 @@ fn gtccr_plan(planner: &mut Planner) -> Result<(), Error> {
     for user in &by {
         let planned = planner.models.iter().find(|planned| planned.name == *user);
         match planned.map(|planned| (&planned.model, planned.addresses[0])) {
-            Some((Model::Timer8 { kind: timer8::Kind::Asynchronous, .. }, address)) => {
+            Some((Model::Timer8 { kind, .. }, address)) if kind.is_asynchronous() => {
                 timers.asynchronous.push(address);
             }
             Some((Model::Timer8 { .. } | Model::Timer16 { .. }, address)) => {

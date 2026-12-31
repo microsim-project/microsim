@@ -1,0 +1,7 @@
+# The I/O ports. DS40002167A chapter 9.
+
+[register]
+# 9.4.3 and 9.4.6: the pins' levels, N/A after reset.
+"PIN{n}" = { reset = "0xXX", checked = true }
+"DDR{n}" = { reset = 0x00, checked = true }   # 9.4.2 and 9.4.5
+"PORT{n}" = { reset = 0x00, checked = true }  # 9.4.1 and 9.4.4
