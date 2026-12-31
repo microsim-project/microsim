@@ -173,7 +173,7 @@ use microsim_desc::{Chip, Pad, Peripheral as Description, Register as RegisterDe
 use crate::bcs::{CLOCK_CHANGED, Counting, Line, Tick};
 use crate::fr2xx::cs::{self, csctl8};
 use crate::fr2xx::sys::{self, Depth, depth};
-use crate::pin_clock::{self, Limit, Rises};
+use crate::pin_clock::{Counted, Limit, Rises};
 use crate::port::{self, Pin, Pins};
 use crate::{reset, sfr};
 
@@ -472,45 +472,6 @@ impl Input {
 
     fn aclk(&self) -> bool {
         matches!(self.source, Source::Signal(Signal::Aclk))
-    }
-}
-
-/// What the timer counts the rising edges of.
-#[derive(Clone, Copy, Debug)]
-enum Counted {
-    /// ACLK or SMCLK, as the basic clock module gives it.
-    Line(Tick),
-    /// TACLK or INCLK, at a pin.
-    Pin(Rises),
-}
-
-impl Counted {
-    /// How many edges there are after `from` and up to `to`.
-    fn edges_between(self, nets: &Nets, from: Time, to: Time) -> u64 {
-        match self {
-            Counted::Line(tick) => tick.edges_between(from, to),
-            Counted::Pin(rises) => rises.between(nets, from, to),
-        }
-    }
-
-    /// The time of the `n`th edge after `from`, counting from 1, if it is
-    /// known by now.
-    fn nth_after(self, nets: &Nets, from: Time, n: u64) -> Option<Time> {
-        match self {
-            Counted::Line(tick) => Some(tick.nth_after(from, n)),
-            Counted::Pin(rises) => rises.nth_after(nets, from, n),
-        }
-    }
-
-    /// The clock that the timer's clock domain follows: the line, or the
-    /// clock that the pin reads now. A pin that reads levels leaves the
-    /// domain on the chip's clock, between whose edges the function runs at
-    /// each change of the pin.
-    fn tick(self, nets: &Nets) -> Option<Tick> {
-        match self {
-            Counted::Line(tick) => Some(tick),
-            Counted::Pin(Rises(pin)) => pin_clock::carried(nets, pin),
-        }
     }
 }
 

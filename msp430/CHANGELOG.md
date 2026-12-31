@@ -15,6 +15,12 @@ What changes for users of `microsim-msp430`.
   a fault, and a clock that changes while the timer counts it, which was a
   fault too. A pulse shorter than 40 % of a period of the fastest fTA allows is
   a finding, as is a pin that floats or whose level is not known.
+- The UARTs of USCI_A and eUSCI_A on UCLK, UCSSELx 00b, count its rising
+  edges, whatever the pin reads: pulses at any time, and a level, at which they
+  wait, which were a fault, and a clock that changes while they count it, which
+  was a fault too. In low-frequency mode they sample at the falls between the
+  rises. A pulse shorter than 40 % of a period of the fastest UCLK, and a bit
+  shorter than BITCLK allows, are findings.
 - The MSP430G2553's pin oscillator, for capacitive touch, which was a fault:
   PxSEL2 without PxSEL makes a pin oscillate at a frequency that the capacitors
   from it to ground set, as a straight line of the period through the

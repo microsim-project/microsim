@@ -1,6 +1,6 @@
-//! A clock that the board drives into a pin, which a peripheral counts: the
-//! UARTs' UCLK and UCLKI of the MSP430FR2433's I2C master, and the rises at
-//! Timer_A's TACLK and INCLK.
+//! A clock that the board drives into a pin, which a peripheral counts:
+//! UCLKI of the MSP430FR2433's I2C master, and the rises at Timer_A's TACLK
+//! and INCLK and at the UARTs' UCLK.
 //!
 //! The clock is the one that the pin reads from its net, as the board's
 //! [`Drive::Clock`](microsim_core::sim::net::Drive::Clock) gives it, with its
@@ -11,8 +11,11 @@
 //! peripheral counts it. A clock faster than the chip allows is a finding, as
 //! is one whose levels are not sure to reach the pin's thresholds.
 //!
-//! Timer_A counts [`Rises`] instead, whatever the pin reads. Its pulses and
-//! clocks are checked against the same limit.
+//! Timer_A and the UARTs count [`Rises`] instead, whatever the pin reads, as
+//! [`Counted`] has them with the clocks of the clock module. Their pulses and
+//! clocks are checked against the same limit. A UART's half periods, at which
+//! it samples in low-frequency mode, are from a rise to the next fall and from
+//! there to the next rise.
 
 use std::iter::successors;
 
@@ -96,60 +99,68 @@ const PS: Time = Time::from_ps(1);
 /// The rising edges at a pin, whatever it reads: a clock, whose edges follow
 /// from its frequency, or levels that change at any time, such as the
 /// pulses of a flow meter. A rise is a change to high from any other level.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rises(pub Pin);
 
+/// The edges at a pin to `level`, high or low: changes to it from any other
+/// level.
+#[derive(Clone, Copy, Debug)]
+struct To {
+    pin: Pin,
+    level: Level,
+}
+
 /// One wave that a pin reads, from after `after` until `end`, the start of
-/// the next, or [`Time::MAX`] for the last, and whether it starts with a rise
-/// at `after`.
+/// the next, or [`Time::MAX`] for the last, and whether it starts with an
+/// edge at `after`.
 struct Part {
     after: Time,
     end: Time,
     wave: Wave,
-    rise: bool,
+    edge: bool,
 }
 
-impl Rises {
+impl To {
     /// The waves that the pin reads after `from`, oldest first: the first
     /// is the one it reads at `from`, and the others start with a change.
     fn parts(self, nets: &Nets, from: Time) -> impl Iterator<Item = Part> + use<'_> {
-        let input = self.0.input;
+        let input = self.pin.input;
         let (range, wave) = nets.reading_wave_at(input, from);
-        let first = Part { after: from, end: range.end, wave, rise: false };
+        let first = Part { after: from, end: range.end, wave, edge: false };
         successors(Some(first), move |part| {
             let start = part.end;
             (start != Time::MAX).then(|| {
                 let (range, wave) = nets.reading_wave_at(input, start);
-                let rise = wave.at(start) == Level::High
-                    && nets.reading_before(input, start) != Level::High;
-                Part { after: start, end: range.end, wave, rise }
+                let edge =
+                    wave.at(start) == self.level && nets.reading_before(input, start) != self.level;
+                Part { after: start, end: range.end, wave, edge }
             })
         })
     }
 
     /// How many there are after `from` and up to `to`.
-    pub fn between(self, nets: &Nets, from: Time, to: Time) -> u64 {
+    fn between(self, nets: &Nets, from: Time, to: Time) -> u64 {
         let parts = self.parts(nets, from).take_while(|part| part.after <= to);
-        let rises = parts.map(|part| {
-            let within = part.wave.edges_to(Level::High);
+        let edges = parts.map(|part| {
+            let within = part.wave.edges_to(self.level);
             let within = within.map_or(0, |edges| edges.between(part.after, to.min(part.end - PS)));
-            u64::from(part.rise) + within
+            u64::from(part.edge) + within
         });
-        rises.sum()
+        edges.sum()
     }
 
     /// The time of the `n`th after `from`, counting from 1, if the pin has
     /// read it by now or reads a clock now that brings it.
-    pub fn nth_after(self, nets: &Nets, from: Time, n: u64) -> Option<Time> {
+    fn nth_after(self, nets: &Nets, from: Time, n: u64) -> Option<Time> {
         let mut left = n;
         for part in self.parts(nets, from) {
-            if part.rise {
+            if part.edge {
                 left -= 1;
                 if left == 0 {
                     return Some(part.after);
                 }
             }
-            let Some(edges) = part.wave.edges_to(Level::High) else { continue };
+            let Some(edges) = part.wave.edges_to(self.level) else { continue };
             let within = match part.end {
                 Time::MAX => u64::MAX,
                 end => edges.between(part.after, end - PS),
@@ -160,6 +171,34 @@ impl Rises {
             left -= within;
         }
         None
+    }
+}
+
+impl Rises {
+    fn to(self) -> To {
+        To { pin: self.0, level: Level::High }
+    }
+
+    fn parts(self, nets: &Nets, from: Time) -> impl Iterator<Item = Part> + use<'_> {
+        self.to().parts(nets, from)
+    }
+
+    /// How many there are after `from` and up to `to`.
+    pub fn between(self, nets: &Nets, from: Time, to: Time) -> u64 {
+        self.to().between(nets, from, to)
+    }
+
+    /// The time of the `n`th after `from`, counting from 1, if the pin has
+    /// read it by now or reads a clock now that brings it.
+    pub fn nth_after(self, nets: &Nets, from: Time, n: u64) -> Option<Time> {
+        self.to().nth_after(nets, from, n)
+    }
+
+    /// The time of the first fall after `from`, a change to low from any other
+    /// level, if the pin has read it by now or reads a clock now that brings
+    /// it.
+    pub fn fall_after(self, nets: &Nets, from: Time) -> Option<Time> {
+        To { pin: self.0, level: Level::Low }.nth_after(nets, from, 1)
     }
 
     /// The findings on what the pin reads at `time`, as a peripheral that
@@ -214,6 +253,89 @@ impl Rises {
                 let mut unclear = unclear.filter(|(read, driven)| read != driven);
                 unclear.next().and_then(|(read, _)| Finding::unclear_input(read, net, time, by))
             }
+        }
+    }
+}
+
+/// A clock that a peripheral counts the rising edges of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Counted {
+    /// A clock that the clock module gives, such as SMCLK.
+    Line(Tick),
+    /// What a pin reads, such as TACLK or UCLK.
+    Pin(Rises),
+}
+
+impl Counted {
+    /// How many edges there are after `from` and up to `to`.
+    pub fn edges_between(self, nets: &Nets, from: Time, to: Time) -> u64 {
+        match self {
+            Counted::Line(tick) => tick.edges_between(from, to),
+            Counted::Pin(rises) => rises.between(nets, from, to),
+        }
+    }
+
+    /// The time of the `n`th edge after `from`, counting from 1, if it is
+    /// known by now.
+    pub fn nth_after(self, nets: &Nets, from: Time, n: u64) -> Option<Time> {
+        match self {
+            Counted::Line(tick) => Some(tick.nth_after(from, n)),
+            Counted::Pin(rises) => rises.nth_after(nets, from, n),
+        }
+    }
+
+    /// The first edge at or after `time`, if it is known by now.
+    pub fn at_or_after(self, nets: &Nets, time: Time) -> Option<Time> {
+        match self {
+            Counted::Line(tick) => Some(tick.at_or_after(time)),
+            Counted::Pin(rises) => {
+                rises.nth_after(nets, Time::from_ps(time.as_ps().saturating_sub(1)), 1)
+            }
+        }
+    }
+
+    /// The time `halves` half periods after `from`, an edge, if it is known
+    /// by now: for a pin, the rise `halves / 2` after it, and for an odd
+    /// count the fall after that. A half period is from a rise to the next
+    /// fall, and from that fall to the next rise.
+    pub fn halves_after(self, nets: &Nets, from: Time, halves: u64) -> Option<Time> {
+        let rises = match self {
+            Counted::Line(tick) => return Some(tick.halves_after(from, halves)),
+            Counted::Pin(rises) => rises,
+        };
+        let rise = match halves / 2 {
+            0 => from,
+            n => rises.nth_after(nets, from, n)?,
+        };
+        match halves % 2 {
+            0 => Some(rise),
+            _ => rises.fall_after(nets, rise),
+        }
+    }
+
+    /// The clock that a peripheral's clock domain follows: the line, or the
+    /// clock that the pin reads now. A pin that reads levels leaves the
+    /// domain on the chip's clock.
+    pub fn tick(self, nets: &Nets) -> Option<Tick> {
+        match self {
+            Counted::Line(tick) => Some(tick),
+            Counted::Pin(Rises(pin)) => carried(nets, pin),
+        }
+    }
+
+    /// The line, if it is one.
+    pub fn line(self) -> Option<Tick> {
+        match self {
+            Counted::Line(tick) => Some(tick),
+            Counted::Pin(_) => None,
+        }
+    }
+
+    /// The pin, if it is one.
+    pub fn pin(self) -> Option<Rises> {
+        match self {
+            Counted::Line(_) => None,
+            Counted::Pin(rises) => Some(rises),
         }
     }
 }

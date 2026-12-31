@@ -16,6 +16,12 @@
 //! USCI, a UCBRx of 0 or 1 leaves the first stage out. SLAU144K sections
 //! 15.3.9 to 15.3.11, SLAU445I sections 22.3.9 to 22.3.12.
 //!
+//! BRCLK is a clock of the clock module or the rises at UCLK's pin, which
+//! the board may drive with pulses at any time (see [`Counted`]). A bit
+//! then lasts until the rise that ends it, and a bit shorter than BITCLK
+//! allows is a finding. Half a BRCLK is from a rise to the next fall, or from
+//! that fall to the next rise.
+//!
 //! # Transmitter
 //!
 //! A write to UCAxTXBUF clears UCTXIFG. The character moves to the shift
@@ -58,7 +64,7 @@ use microsim_core::sim::Time;
 use microsim_core::sim::net::{Changes, Drive, Level, NetId, Nets};
 use microsim_core::{Finding, PeripheralFault};
 
-use crate::bcs::Tick;
+use crate::pin_clock::{Counted, Rises};
 use crate::port::{self, Pin};
 
 /// UCAxCTL0's bits, eUSCI's UCAxCTLW0's high byte. SLAU144K section 15.4.1,
@@ -121,6 +127,9 @@ const UCBRF: [u16; 16] = [
 /// What findings name as having noticed them.
 const BY: &str = "a UART receiver";
 
+/// What names BITCLK in a finding.
+const BY_BITCLK: &str = "a UART's BITCLK";
+
 /// Which module's baud rate generator divides BRCLK.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Generator {
@@ -128,6 +137,17 @@ pub enum Generator {
     Usci,
     /// eUSCI's, SLAU445I section 22.3.9.
     Eusci,
+}
+
+impl Generator {
+    /// fmax,BITCLK, the most BITCLK may run at: 2 MHz in SLAS735J "USCI (UART
+    /// Mode)", and fBITCLK, 5 MHz in SLASE59F table 5-14.
+    pub fn bitclk_max(self) -> u64 {
+        match self {
+            Generator::Usci => 2_000_000,
+            Generator::Eusci => 5_000_000,
+        }
+    }
 }
 
 /// The registers of its module that the UART uses, as their bits are in
@@ -238,14 +258,15 @@ impl Registers<'_> {
         }
     }
 
-    /// When each bit of a frame that starts at `start` starts.
-    fn bit_starts(&self, clock: Tick, start: Time) -> Vec<Time> {
+    /// When each bit of a frame that starts at `start` starts, if that is
+    /// known by now.
+    fn bit_starts(&self, clock: Counted, start: Time, nets: &Nets) -> Option<Vec<Time>> {
         let mut starts = vec![start];
         for i in 0..self.frame_bits() - 1 {
             let last = starts[i];
-            starts.push(clock.nth_after(last, self.brclks(i)));
+            starts.push(clock.nth_after(nets, last, self.brclks(i))?);
         }
-        starts
+        Some(starts)
     }
 }
 
@@ -263,8 +284,9 @@ struct Sending {
 /// A character that the receiver is taking in.
 #[derive(Clone, Copy, Debug)]
 struct Receiving {
-    /// The edge of BRCLK that the start edge was synchronised to.
-    start: Time,
+    /// The start edge, which the start bit starts at the next edge of BRCLK
+    /// from.
+    fell: Time,
     /// The start bit's vote has found it low.
     started: bool,
 }
@@ -321,7 +343,7 @@ pub struct Uart {
     /// UCAxRXBUF holds a character that has not been read.
     unread: bool,
     /// BRCLK, unless it has no oscillator.
-    clock: Option<Tick>,
+    clock: Option<Counted>,
     /// Running: UCSWRST is clear in UART mode.
     on: bool,
 }
@@ -345,7 +367,7 @@ impl Uart {
     }
 
     /// Start at `now`, as UCSWRST is cleared, with BRCLK `clock`.
-    pub fn start(&mut self, clock: Option<Tick>, now: Time) {
+    pub fn start(&mut self, clock: Option<Counted>, now: Time) {
         self.stop();
         (self.on, self.clock, self.seen) = (true, clock, now);
     }
@@ -357,7 +379,7 @@ impl Uart {
     }
 
     /// Go on with BRCLK `clock`, as it changes between characters.
-    pub fn retime(&mut self, clock: Option<Tick>) {
+    pub fn retime(&mut self, clock: Option<Counted>) {
         if self.on {
             self.clock = clock;
         }
@@ -378,7 +400,7 @@ impl Uart {
     }
 
     /// BRCLK while it runs.
-    fn running(&self, regs: &Registers) -> Option<Tick> {
+    fn running(&self, regs: &Registers) -> Option<Counted> {
         self.clock.filter(|_| self.on && !regs.halted)
     }
 
@@ -398,25 +420,30 @@ impl Uart {
 
     /// The time of the next step, if it is known yet.
     pub fn next(&self, regs: &Registers, cx: &BusCx) -> Option<Time> {
-        [self.next_tx(regs), self.next_rx(regs, cx)].into_iter().flatten().min()
+        [self.next_tx(regs, cx.nets), self.next_rx(regs, cx)].into_iter().flatten().min()
     }
 
     // ---- transmitter ----
 
-    /// The time of the transmitter's next step: the next bit, or the
-    /// character in UCAxTXBUF going to the shift register.
-    fn next_tx(&self, regs: &Registers) -> Option<Time> {
+    /// The time of the transmitter's next step, if it is known by now: the
+    /// next bit, or the character in UCAxTXBUF going to the shift register.
+    fn next_tx(&self, regs: &Registers, nets: &Nets) -> Option<Time> {
         let clock = self.running(regs)?;
         match (&self.sending, self.pending) {
-            (Some(sending), _) => Some(clock.nth_after(sending.since, regs.brclks(sending.bit))),
-            (None, Some(written)) => Some(clock.nth_after(written, 1)),
+            (Some(sending), _) => clock.nth_after(nets, sending.since, regs.brclks(sending.bit)),
+            (None, Some(written)) => clock.nth_after(nets, written, 1),
             (None, None) => None,
         }
     }
 
     /// Take the transmitter's next step, at `time`.
-    fn step_tx(&mut self, time: Time, regs: &mut Registers) {
+    fn step_tx(&mut self, time: Time, regs: &mut Registers, cx: &mut BusCx) {
         if let Some(sending) = &mut self.sending {
+            if let Some(finding) =
+                self.clock.and_then(|clock| bit_check(clock, regs, (sending.since, time)))
+            {
+                cx.report(finding);
+            }
             sending.bit += 1;
             sending.since = time;
             if sending.bit < sending.bits.len() {
@@ -485,9 +512,11 @@ impl Uart {
     fn next_rx(&self, regs: &Registers, cx: &BusCx) -> Option<Time> {
         let clock = self.clock.filter(|_| self.on)?;
         if let Some(receiving) = self.receiving {
-            let starts = regs.bit_starts(clock, receiving.start);
+            let nets = cx.nets;
+            let start = clock.at_or_after(nets, receiving.fell)?;
+            let starts = regs.bit_starts(clock, start, nets)?;
             let i = if receiving.started { starts.len() - 1 } else { 0 };
-            return Some(clock.halves_after(starts[i], regs.samples(i)[2]));
+            return clock.halves_after(nets, starts[i], regs.samples(i)[2]);
         }
         match self.next_change(regs, cx)? {
             (time, _, Level::Low) => Some(time + regs.deglitch.1),
@@ -504,9 +533,11 @@ impl Uart {
     ) -> Result<(), PeripheralFault> {
         let clock = self.clock.expect("the receiver runs");
         let Some(receiving) = self.receiving else {
-            return self.start_edge::<S>(clock, regs, cx);
+            return self.start_edge::<S>(regs, cx);
         };
-        let starts = regs.bit_starts(clock, receiving.start);
+        let known = "the bits up to the step are known";
+        let start = clock.at_or_after(cx.nets, receiving.fell).expect(known);
+        let starts = regs.bit_starts(clock, start, cx.nets).expect(known);
         if !receiving.started {
             if self.vote(clock, starts[0], 0, regs, cx) {
                 self.receiving = None;
@@ -520,6 +551,12 @@ impl Uart {
         let votes = starts.iter().enumerate();
         let bits: Vec<bool> =
             votes.map(|(i, &start)| self.vote(clock, start, i, regs, cx)).collect();
+        let ends = starts.iter().skip(1).copied().chain([time]);
+        for bit in starts.iter().copied().zip(ends) {
+            if let Some(finding) = bit_check(clock, regs, bit) {
+                cx.report(finding);
+            }
+        }
         self.receiving = None;
         self.seen = time;
         self.received(&bits, regs);
@@ -530,7 +567,6 @@ impl Uart {
     /// longer than the deglitch time starts a character.
     fn start_edge<S: port::Shared>(
         &mut self,
-        clock: Tick,
         regs: &Registers,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
@@ -562,10 +598,7 @@ impl Uart {
                 cx.report(Finding::pulse_duration(net, at, BY));
                 self.seen = rise;
             }
-            _ => {
-                let start = clock.at_or_after(at);
-                self.receiving = Some(Receiving { start, started: false });
-            }
+            _ => self.receiving = Some(Receiving { fell: at, started: false }),
         }
         Ok(())
     }
@@ -573,11 +606,19 @@ impl Uart {
     /// The majority vote of the samples of bit `i` of a frame, which starts
     /// at `start`. A sample that has no level the receiver knows is a
     /// finding, and counts as low.
-    fn vote(&self, clock: Tick, start: Time, i: usize, regs: &Registers, cx: &mut BusCx) -> bool {
+    fn vote(
+        &self,
+        clock: Counted,
+        start: Time,
+        i: usize,
+        regs: &Registers,
+        cx: &mut BusCx,
+    ) -> bool {
         let rx = self.rx(regs).expect("the receiver runs");
         let net = rx.net();
         let highs = regs.samples(i).into_iter().filter(|&halves| {
-            let time = clock.halves_after(start, halves);
+            let time = clock.halves_after(cx.nets, start, halves);
+            let time = time.expect("the samples up to the step are known");
             let level = rx.level_at(cx.nets, time);
             if let Some(finding) = Finding::unclear_input(level, net, time, BY) {
                 cx.report(finding);
@@ -638,23 +679,32 @@ impl Uart {
         *regs.rxbuf
     }
 
-    /// Work the transmitter and the receiver out up to `cx`'s time, each
-    /// step in turn.
+    /// Work the transmitter and the receiver out up to `to`, each step in
+    /// turn.
     pub fn catch_up<S: port::Shared>(
         &mut self,
         regs: &mut Registers,
         cx: &mut BusCx,
+        to: Time,
     ) -> Result<(), PeripheralFault> {
-        let to = cx.time();
         loop {
-            let tx = self.next_tx(regs).filter(|&time| time <= to);
+            let tx = self.next_tx(regs, cx.nets).filter(|&time| time <= to);
             let rx = self.next_rx(regs, cx).filter(|&time| time <= to);
             match (tx, rx) {
                 (Some(tx), Some(rx)) if rx < tx => self.step_rx::<S>(rx, regs, cx)?,
-                (Some(tx), _) => self.step_tx(tx, regs),
+                (Some(tx), _) => self.step_tx(tx, regs, cx),
                 (None, Some(rx)) => self.step_rx::<S>(rx, regs, cx)?,
                 (None, None) => return Ok(()),
             }
         }
     }
+}
+
+/// A finding if the bit from `start` to `end` is shorter than BITCLK allows,
+/// as UCLK's pulses may make it. A clock is checked as the module starts to
+/// count it.
+fn bit_check(clock: Counted, regs: &Registers, (start, end): (Time, Time)) -> Option<Finding<()>> {
+    let Rises(pin) = clock.pin()?;
+    let shortest = Time::from_ps(1_000_000_000_000 / regs.generator.bitclk_max());
+    (end - start < shortest).then(|| Finding::clock_frequency(pin.net, end, BY_BITCLK))
 }

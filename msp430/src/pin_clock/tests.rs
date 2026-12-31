@@ -3,7 +3,7 @@ use microsim_core::sim::net::{Drive, DriverId, Electrical, Square, Threshold, Th
 use microsim_core::sim::{Sim, Stop, Time};
 use microsim_core::units::Frequency;
 
-use super::{Limit, Rises};
+use super::{Counted, Limit, Rises};
 use crate::port::Pin;
 
 const US: fn(u64) -> Time = Time::from_us;
@@ -72,6 +72,35 @@ fn the_nth_rise_is_found_across_levels_and_clocks() {
     assert_eq!(nth(13), Some(NS(30_500)));
     assert_eq!(nth(32), Some(US(40)));
     assert_eq!(nth(33), None, "the pin reads a level now");
+}
+
+/// A fall is a change to low: the pulse's end, the first clock's in its
+/// high half, and none where a level cuts the second's high half off, until
+/// the pin goes low.
+#[test]
+fn falls_are_found_across_levels_and_clocks() {
+    let (sim, rises) = waves();
+    let fall = |from| rises.fall_after(sim.nets(), from);
+    assert_eq!(fall(Time::ZERO), Some(US(11)));
+    assert_eq!(fall(US(11)), Some(NS(20_500)));
+    assert_eq!(fall(NS(40_100)), Some(US(50)));
+    assert_eq!(fall(US(50)), None, "the pin reads a level now");
+}
+
+/// The half periods of a pin are from a rise to the next fall and from
+/// there to the next rise, whatever the wave.
+#[test]
+fn halves_at_a_pin_go_from_rises_to_falls() {
+    let (sim, rises) = waves();
+    let halves = |from, n| Counted::Pin(rises).halves_after(sim.nets(), from, n);
+    assert_eq!(halves(US(10), 0), Some(US(10)));
+    assert_eq!(halves(US(10), 1), Some(US(11)));
+    assert_eq!(halves(US(10), 2), Some(US(20)));
+    assert_eq!(halves(US(10), 3), Some(NS(20_500)));
+    assert_eq!(halves(US(20), 4), Some(US(22)));
+    let at_or_after = |time| Counted::Pin(rises).at_or_after(sim.nets(), time);
+    assert_eq!(at_or_after(US(10)), Some(US(10)));
+    assert_eq!(at_or_after(NS(10_500)), Some(US(20)));
 }
 
 /// A clock that the pin reads now brings the rises after now.

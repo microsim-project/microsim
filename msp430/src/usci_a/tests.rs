@@ -1052,18 +1052,20 @@ fn a_clock_at_uclk_above_fsystem_is_a_finding() {
     assert_eq!((kind, by), (FindingKind::ClockFrequency, "USCI's UCLK"));
 }
 
-/// SLAU144K does not say what the UART does when UCLK changes while it
-/// counts it: a change from 1 MHz to 2 MHz faults, while it sends and after.
+/// A change of the clock at UCLK is followed, as the UART counts its rises:
+/// from 1 MHz to 2 MHz during the first character, whose bits are then 104 or
+/// 105 rises of the new clock, 52 or 52.5 µs, at its edges.
 #[test]
-fn a_change_of_the_clock_at_uclk_while_counting_faults() {
-    for at in [Time::from_us(500), Time::from_ms(10)] {
-        let (mut mcu, driver) = on_uclk(config(), PRINTS_FROM_UCLK, 1_000_000);
-        let faster = Drive::Clock(Square::new(Frequency::from_hz(2_000_000), at));
-        mcu.driver_schedule(driver, faster, at);
-        let fault = of_u1(mcu.advance_to(at + Time::from_ms(1)).unwrap_err());
-        let what = "a change of the clock at UCAxCLK while USCI counts it";
-        assert_eq!(fault, named("USCI_A0", PeripheralFault::Unmodelled { what }));
-    }
+fn a_change_of_the_clock_at_uclk_is_followed() {
+    let (mut mcu, driver) = on_uclk(config(), PRINTS_FROM_UCLK, 1_000_000);
+    let at = Time::from_us(500);
+    mcu.driver_schedule(driver, Drive::Clock(Square::new(Frequency::from_hz(2_000_000), at)), at);
+    run_to(&mut mcu, Time::from_ms(3));
+    let after: Vec<Time> = transitions(&mcu, "P1.2").into_iter().filter(|&t| t > at).collect();
+    assert!(after.iter().all(|t| (*t - at).as_ps().is_multiple_of(500_000)), "{after:?}");
+    let shortest = after.windows(2).map(|pair| pair[1] - pair[0]).min();
+    assert_eq!(shortest, Some(Time::from_us(52)), "{after:?}");
+    assert!(mcu.sim.findings().is_empty(), "{:?}", mcu.sim.findings());
 }
 
 /// UCLK at P1.4 reaches USCI only while P1SEL.4 and P1SEL2.4 give the pin to
@@ -1102,12 +1104,153 @@ fn a_bitclk_from_uclk_above_fmax_bitclk_faults() {
     assert_eq!(fault, named("USCI_A0", PeripheralFault::Undefined { what }));
 }
 
-/// A UCA0CLK that carries no clock, only a level, has no model.
+/// Pulses high for `high` at `driver` from `from` to `to`, a rise each 0.9
+/// µs and 1.1 µs in turn: 1 MHz on average, but no clock. Their rises.
+pub(crate) fn pulses<C: microsim_core::chip::Core>(
+    mcu: &mut microsim_core::chip::Standalone<C>,
+    driver: DriverId,
+    (from, to): (Time, Time),
+    high: Time,
+) -> Vec<Time> {
+    mcu.drive(driver, Drive::Low);
+    let mut rises = Vec::new();
+    let mut at = from;
+    while at < to {
+        rises.push(at);
+        mcu.driver_schedule(driver, Drive::High, at);
+        mcu.driver_schedule(driver, Drive::Low, at + high);
+        at += Time::from_ns(if rises.len() % 2 == 1 { 900 } else { 1100 });
+    }
+    rises
+}
+
+/// UCLK is the rises at UCA0CLK, which need not be a clock's: uneven pulses
+/// of 1 MHz on average give about 9600 Bd with UCBRx = 104, and TXD changes
+/// at their rises, between MCLK's edges.
 #[test]
-fn counting_a_level_at_uclk_faults() {
+fn the_uart_on_uclk_times_its_bits_from_pulses_at_uca0clk() {
+    let mut mcu = built(config(), PRINTS_FROM_UCLK);
+    let driver = bench(&mut mcu, "P1.4");
+    let rises =
+        pulses(&mut mcu, driver, (Time::from_ns(1_123), Time::from_ms(10)), Time::from_ns(200));
+    let port = adapter(&mut mcu, 9600);
+    assert_eq!(exchange(&mut mcu, port, b"", 4), b"UCLK");
+    let txd = transitions(&mcu, "P1.2");
+    assert!(!txd.is_empty());
+    assert!(txd.iter().all(|t| rises.binary_search(t).is_ok()), "{txd:?}");
+    assert!(mcu.sim.findings().is_empty(), "{:?}", mcu.sim.findings());
+}
+
+/// No low-power mode stops UCLK: the UART sends on in LPM4, where MCLK,
+/// SMCLK and ACLK are off, with each bit 104 of UCLK's pulses.
+#[test]
+fn the_uart_on_uclk_s_pulses_sends_in_lpm4() {
+    let mut mcu = built(
+        config(),
+        msp430_asm!(
+            "mov #0x5a80, &0x0120
+         bis.b #0x14, &0x0026
+         bis.b #0x14, &0x0041
+         mov.b #0x01, &0x0061
+         mov.b #104, &0x0062
+         bic.b #0x01, &0x0061
+         mov.b #0x55, &0x0067
+         bis #0x00f0, sr
+         jmp ."
+        ),
+    );
+    let driver = bench(&mut mcu, "P1.4");
+    let rises =
+        pulses(&mut mcu, driver, (Time::from_ns(1_123), Time::from_ms(2)), Time::from_ns(200));
+    run_to(&mut mcu, Time::from_ms(2));
+    let txd = transitions(&mcu, "P1.2");
+    assert_eq!(txd.len(), 10, "{txd:?}");
+    let index = |t: &Time| rises.binary_search(t).expect("at a rise");
+    assert!(txd.windows(2).all(|pair| index(&pair[1]) - index(&pair[0]) == 104), "{txd:?}");
+    assert!(mcu.sim.findings().is_empty(), "{:?}", mcu.sim.findings());
+}
+
+/// The receiver takes its samples at the rises and falls of UCLK's pulses,
+/// as half a BRCLK apart, and starts a character at the rise after the start
+/// edge. SLAU144K sections 15.3.9.1 and 15.3.12.
+#[test]
+fn the_receiver_on_uclk_samples_at_its_pulses() {
+    let mut mcu = built(
+        config(),
+        msp430_asm!(
+            "mov #0x5a80, &0x0120
+         bis.b #0x12, &0x0026
+         bis.b #0x12, &0x0041
+         mov.b #0x01, &0x0061
+         mov.b #104, &0x0062
+         mov.b #0x02, &0x0064
+         bic.b #0x01, &0x0061
+     wait:
+         bit.b #0x01, &0x0003
+         jz wait
+         mov.b &0x0066, r5
+         jmp ."
+        ),
+    );
+    let clock = bench(&mut mcu, "P1.4");
+    pulses(&mut mcu, clock, (Time::from_ns(1_123), Time::from_ms(4)), Time::from_ns(700));
+    let rxd = bench(&mut mcu, "P1.1");
+    send(&mut mcu, rxd, Time::from_ms(1), &frame(0xA5, None, true));
+    run_to(&mut mcu, Time::from_ms(3));
+    assert_eq!(r(&mcu, 5), 0xA5);
+    assert!(mcu.sim.findings().is_empty(), "{:?}", mcu.sim.findings());
+}
+
+/// UCLK that stays at a level has no rises: the UART waits for them, busy,
+/// with TXD high.
+#[test]
+fn the_uart_on_a_steady_uclk_waits_for_its_rises() {
     let mut mcu = built(config(), PRINTS_FROM_UCLK);
     bench(&mut mcu, "P1.4");
+    run_to(&mut mcu, Time::from_ms(2));
+    assert_eq!(transitions(&mcu, "P1.2"), []);
+    assert_eq!(read(&mut mcu, UCA0STAT) & 0x01, 0x01, "UCBUSY");
+    assert!(mcu.sim.findings().is_empty(), "{:?}", mcu.sim.findings());
+}
+
+/// A pulse at UCLK shorter than 40 % of a period of fSYSTEM, 16 MHz at 3 V,
+/// 25 ns, is a finding, as the 50 % ± 10 % duty cycle of a clock allows no
+/// less.
+#[test]
+fn a_pulse_at_uclk_shorter_than_fsystem_allows_is_a_finding() {
+    let mut mcu = built(config(), PRINTS_FROM_UCLK);
+    let driver = bench(&mut mcu, "P1.4");
+    pulses(&mut mcu, driver, (Time::from_us(50), Time::from_us(60)), Time::from_ns(20));
     let fault = of_u1(mcu.advance_to(Time::from_us(100)).unwrap_err());
-    let what = "counting a pin that carries no clock";
-    assert_eq!(fault, named("USCI_A0", PeripheralFault::Unmodelled { what }));
+    let ComponentFault::Finding { kind, by, .. } = fault else { panic!("{fault:?}") };
+    assert_eq!((kind, by), (FindingKind::PulseDuration, "USCI's UCLK"));
+}
+
+/// fmax,BITCLK is 2 MHz, SLAS735J "USCI (UART Mode)": pulses at 10 MHz, within
+/// fSYSTEM, give bits of 300 ns with UCBRx = 3, which is a finding.
+#[test]
+fn a_bit_that_uclks_pulses_make_shorter_than_fmax_bitclk_allows_is_a_finding() {
+    let mut mcu = built(
+        config(),
+        msp430_asm!(
+            "mov #0x5a80, &0x0120
+         bis.b #0x14, &0x0026
+         bis.b #0x14, &0x0041
+         mov.b #0x01, &0x0061
+         mov.b #3, &0x0062
+         bic.b #0x01, &0x0061
+         mov.b #0x55, &0x0067
+         jmp ."
+        ),
+    );
+    let driver = bench(&mut mcu, "P1.4");
+    mcu.drive(driver, Drive::Low);
+    for k in 0..100 {
+        let at = Time::from_us(50) + Time::from_ns(100 * k);
+        mcu.driver_schedule(driver, Drive::High, at);
+        mcu.driver_schedule(driver, Drive::Low, at + Time::from_ns(50));
+    }
+    let fault = of_u1(mcu.advance_to(Time::from_us(100)).unwrap_err());
+    let ComponentFault::Finding { kind, by, .. } = fault else { panic!("{fault:?}") };
+    assert_eq!((kind, by), (FindingKind::ClockFrequency, "a UART's BITCLK"));
 }
