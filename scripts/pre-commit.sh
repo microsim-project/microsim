@@ -70,6 +70,8 @@ check clippy cargo clippy --quiet --workspace --all-targets --all-features --loc
 check docs env RUSTDOCFLAGS="-D warnings" \
   cargo doc --quiet --workspace --no-deps --all-features --locked --exclude microsim-cli
 
+check book mdbook build
+
 # nextest does not run doctests
 check tests cargo nextest run --workspace --locked --no-fail-fast --all-features \
   --cargo-quiet --show-progress none --status-level none --final-status-level fail

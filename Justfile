@@ -37,6 +37,14 @@ clippy:
 doc *args:
   RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features {{args}}
 
+# Build the book of docs/ into target/book
+book *args:
+  mdbook build {{args}}
+
+# Serve the book of docs/ and rebuild it on a change, such as `just book-serve --open`
+book-serve *args:
+  mdbook serve {{args}}
+
 # Build with the oldest supported Rust
 msrv:
   cargo +{{msrv}} check --workspace --all-targets --all-features --locked

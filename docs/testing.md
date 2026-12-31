@@ -1,6 +1,6 @@
 # Testing
 
-[AGENTS.md](../AGENTS.md) has the rules for writing tests and the commands
+[AGENTS.md][agents] has the rules for writing tests and the commands
 that run them. This page is about what the tests are measured against.
 
 ## Hardware is the judge
@@ -94,3 +94,5 @@ tests build without the toolchain.
 
 Larger test firmware, in C, is checked in as ELF files next to its source and
 the `build.sh` that rebuilds it.
+
+[agents]: https://github.com/microsim-project/microsim/blob/main/AGENTS.md

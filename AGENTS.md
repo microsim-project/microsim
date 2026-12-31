@@ -45,6 +45,9 @@ Only what the names do not say:
   `publish = false` in their `Cargo.toml`. Every other crate is published.
 - `bench` has the benchmarks of the cores, chips and peripherals, in one table
   that `just bench` prints. The one of the Game of Life is with its example.
+- `docs` is also a book, which `just book` builds with mdBook from `book.toml`.
+  A new page needs a line in `docs/SUMMARY.md`. `docs/theme` has the book's
+  colours, and the script that draws its Mermaid diagrams.
 - `resources` is a git submodule with the Microchip device packs. Some tests
   need it:
 
@@ -157,7 +160,7 @@ scripts/pre-commit.sh
 ```
 
 It checks TOML and Rust formatting, clippy with warnings denied, the docs, the
-tests and the dependencies with cargo-deny. CI runs the same checks, and builds
+book, the tests and the dependencies with cargo-deny. CI runs the same checks, and builds
 with the oldest supported Rust, which is `rust-version` in `Cargo.toml`.
 
 ## Benchmarks

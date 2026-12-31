@@ -181,6 +181,8 @@
               pkgs.cargo-deny
               pkgs.cargo-nextest
               pkgs.cargo-semver-checks
+              # The book of docs/.
+              pkgs.mdbook
 
               # Test firmware: avr-gcc with avr-libc, arm-none-eabi-gcc
               # with newlib, riscv32-none-elf-gcc with newlib, cc65 for the

@@ -1,0 +1,26 @@
+# The book of docs/, which mdBook builds: `just book` or `just book-serve`.
+
+[book]
+title = "Microsim"
+description = "Runs unmodified firmware on simulated microcontrollers"
+authors = ["Patrick Elsen"]
+language = "en-GB"
+src = "docs"
+
+[build]
+build-dir = "target/book"
+# A page that SUMMARY.md names and that does not exist is an error.
+create-missing = false
+
+[output.html]
+theme = "docs/theme"
+default-theme = "light"
+preferred-dark-theme = "coal"
+additional-css = ["docs/theme/microsim.css"]
+additional-js = ["docs/theme/diagrams.js"]
+git-repository-url = "https://github.com/microsim-project/microsim"
+edit-url-template = "https://github.com/microsim-project/microsim/edit/main/{path}"
+
+# The examples need Microsim, which Rust's playground does not have.
+[output.html.playground]
+runnable = false

@@ -1,0 +1,141 @@
+/*
+ * Microsim's colours for mdBook, over its themes Light and Coal: the yellow
+ * #ffd021 and the ink #17160f of logo/. The other themes are hidden.
+ */
+
+/* Light, which is also the theme without JavaScript. */
+.light,
+html:not(.js) {
+    --bg: #ffffff;
+    --fg: #17160f;
+
+    --links: #7a5c00;
+    --inline-code-color: #17160f;
+    --icons: #6f6c5e;
+    --icons-hover: #17160f;
+
+    --theme-popup-bg: #ffffff;
+    --theme-popup-border: #d9d5c4;
+    --theme-hover: #f5f2e6;
+
+    --quote-bg: #fff9e0;
+    --quote-border: #ffd021;
+
+    --table-border-color: #e6e2d3;
+    --table-header-bg: #f1edde;
+    --table-alternate-bg: #faf8f0;
+
+    --searchbar-border-color: #b9b5a3;
+    --searchbar-bg: #ffffff;
+    --searchbar-shadow-color: #ffd021;
+    --searchresults-li-bg: #fff3bf;
+    --search-mark-bg: #ffd021;
+
+    --footnote-highlight: #ffd021;
+
+    --diagram-node: #fff3bf;
+    --diagram-border: #b38f00;
+    --diagram-line: #6f6c5e;
+    --diagram-group: #faf8f0;
+    --diagram-group-border: #d9d5c4;
+}
+
+.coal {
+    --bg: #1d1c15;
+    --fg: #dcd9cb;
+
+    --links: #ffd021;
+    --inline-code-color: #f0ead0;
+    --icons: #8f8b7a;
+    --icons-hover: #ffd021;
+
+    --theme-popup-bg: #17160f;
+    --theme-popup-border: #45422f;
+    --theme-hover: #2b291e;
+
+    --quote-bg: #28261b;
+    --quote-border: #ffd021;
+
+    --table-border-color: #38352a;
+    --table-header-bg: #343123;
+    --table-alternate-bg: #232219;
+
+    --searchbar-border-color: #5b5743;
+    --searchbar-bg: #28261b;
+    --searchbar-fg: #dcd9cb;
+    --searchbar-shadow-color: #ffd021;
+    --searchresults-header-fg: #a5a18f;
+    --searchresults-border-color: #5b5743;
+    --searchresults-li-bg: #343123;
+    --search-mark-bg: #7a6200;
+
+    --footnote-highlight: #ffd021;
+
+    --diagram-node: #38331b;
+    --diagram-border: #ffd021;
+    --diagram-line: #a5a18f;
+    --diagram-group: #232219;
+    --diagram-group-border: #45422f;
+}
+
+/* The sidebar is ink in both. */
+.light,
+.coal,
+html:not(.js) {
+    --sidebar-bg: #17160f;
+    --sidebar-fg: #dcd9cb;
+    --sidebar-non-existant: #757161;
+    --sidebar-active: #ffd021;
+    --sidebar-spacer: #38352a;
+    --sidebar-header-border-color: #ffd021;
+}
+
+/* The wordmark, above the table of contents. */
+.sidebar {
+    --wordmark-height: 64px;
+}
+
+.sidebar::before {
+    content: "";
+    position: absolute;
+    inset: 0 0 auto;
+    height: var(--wordmark-height);
+    background: url("../../theme/wordmark-yellow.svg") no-repeat 20px center / auto 24px;
+}
+
+.sidebar .sidebar-scrollbox,
+.sidebar .sidebar-iframe-outer {
+    top: var(--wordmark-height);
+}
+
+.sidebar .sidebar-iframe-outer {
+    height: calc(100% - var(--wordmark-height));
+}
+
+/* Links are close to the text in colour, so they are underlined too. */
+.content main a:not(.header) {
+    text-decoration: underline;
+    text-decoration-thickness: 1px;
+    text-underline-offset: 0.15em;
+}
+
+.content main blockquote {
+    border-block: 0;
+    border-inline-start: 4px solid var(--quote-border);
+}
+
+/* The themes that have no colours of ours. */
+#mdbook-theme-list li:has(#mdbook-theme-rust, #mdbook-theme-navy, #mdbook-theme-ayu) {
+    display: none;
+}
+
+.diagram {
+    margin-block: 1.5em;
+    overflow-x: auto;
+    text-align: center;
+}
+
+/* Coal's code is on a blue grey. */
+.coal .hljs {
+    background: #28261b;
+}
