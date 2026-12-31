@@ -114,6 +114,8 @@ const DIFFERENCES: &[&str] = &[
     // RM sections 9.3.2 and 9.3.7.
     "ADC1.CTLR1: reset 0x02000000/0xFFFFFFFF, SVD 0x00000000/0xFFFFFFFF",
     "ADC1.WDHTR: reset 0x000003FF/0xFFFFFFFF, SVD 0x00000000/0xFFFFFFFF",
+    // QingKeV2_Processor_Manual V1.3 table 6-6.
+    "DM: not in the SVD",
     // RM table 17-1, which has no EXTEN_KR.
     "EXTEN.CTR: reset 0x00000400/0xFFFFFFFF, SVD 0x00000040/0xFFFFFFFF",
     "EXTEN: SVD has EXTEND_KR at 0x4",

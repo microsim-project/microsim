@@ -3,6 +3,7 @@
 
 use microsim_ch32::ch32v003::{Config, Param, Standalone, device};
 use microsim_core::FindingKind;
+use microsim_core::peripheral::Size;
 use microsim_core::sim::net::{Drive, Electrical, Level};
 use microsim_core::sim::{State, Stop, Time};
 use microsim_devices::serial::SerialPort;
@@ -493,11 +494,49 @@ fn ch32funs_timer_example_samples_a_pin_at_a_fixed_rate() {
     assert!(bytes[..256].chunks(2).all(|sample| sample == 410_u16.to_le_bytes()), "{bytes:?}");
 }
 
-/// By default ch32fun's start-up code sets up printing through the debug
-/// module.
+/// The debug module's data registers, which ch32fun prints through by default.
+/// Bit 7 of DATA0 is set while they have text for the debugger. Bits 5:0 then
+/// have its length and 4, and the bytes after them the text.
+const DATA0: u32 = 0xE000_00F4;
+const DATA1: u32 = 0xE000_00F8;
+
+/// A debugger takes the text and clears DATA0, as ch32fun's minichlink does.
 #[test]
-fn printing_through_the_debug_module_is_refused_by_name() {
-    let mut mcu = chip("ch32fun-blink-debugprintf");
-    let fault = mcu.run_until(Time::from_ms(10)).unwrap_err().to_string();
-    assert!(fault.contains("the debug module's data registers"), "{fault}");
+fn ch32fun_prints_to_a_debugger_through_the_debug_module() {
+    let mut mcu = chip("ch32fun-systick-debugprintf");
+    let mut text = Vec::new();
+    for step in 1..=7_000 {
+        assert_eq!(mcu.run_until(Time::from_us(100 * step)), Ok(Stop::Deadline));
+        let [data0, data1] = [DATA0, DATA1].map(|data| mcu.read(data, Size::Word).unwrap());
+        if data0 & 0x80 != 0 {
+            let bytes = u64::from(data1) << 24 | u64::from(data0 >> 8);
+            let length = (data0 as usize & 0x3F).saturating_sub(4);
+            text.extend(&bytes.to_le_bytes()[..length]);
+            mcu.write(DATA0, Size::Word, 0).unwrap();
+        }
+    }
+    let text = String::from_utf8(text).unwrap();
+    let start = "\n\nsystick_irq example\ninitializing systick...done.\nBeginning Loop...\n";
+    let rest = text.strip_prefix(start).unwrap_or_else(|| panic!("{text:?}"));
+    assert!(rest.starts_with("\nMilliseconds taken:\t500\n"), "{rest:?}");
+}
+
+/// The first print gives up "after ~120ms", as ch32fun.c has it, or "around
+/// 200ms", as ch32fun.h has it, and says so in bit 6. Later ones return at
+/// once, so the pins then toggle every 250 ms.
+#[test]
+fn ch32fun_gives_up_printing_without_a_debugger() {
+    let mut mcu = chip("ch32fun-systick-debugprintf");
+    assert_eq!(mcu.run_until(Time::from_ms(1_200)), Ok(Stop::Deadline));
+    assert_eq!(mcu.read(DATA0, Size::Word).unwrap() & 0xC0, 0xC0);
+    let history = mcu.nets().history(mcu.pad("PD0").unwrap());
+    let rises: Vec<_> = history.iter().filter(|(_, level)| *level == Level::High).collect();
+    let [&(first, _), &(second, _), ..] = rises[..] else { panic!("{history:?}") };
+    // The program waits 100 ms before it prints.
+    let gave_up = first.as_ps() - Time::from_ms(100).as_ps();
+    let around = Time::from_ms(100).as_ps()..Time::from_ms(220).as_ps();
+    assert!(around.contains(&gave_up), "it gave up after {gave_up} ps");
+    let period = second.as_ps() - first.as_ps();
+    let around = Time::from_ms(500).as_ps()..Time::from_ms(502).as_ps();
+    assert!(around.contains(&period), "the pins have a period of {period} ps: {history:?}");
 }

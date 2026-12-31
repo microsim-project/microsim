@@ -269,6 +269,14 @@ size = 0x400
 gate = { register = "RCC.APB2PCENR", bit = 0 }
 checked = true
 
+# The registers that firmware reaches: QingKeV2_Processor_Manual V1.3 table 6-6,
+# hartinfo.
+[peripheral.DM]
+kind = "dm"
+base = 0xE000_00F4
+size = 0x8
+checked = true
+
 [peripheral.DMA1]
 kind = "dma"
 base = 0x4002_0000

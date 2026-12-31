@@ -11,7 +11,7 @@ use microsim_stm32::reset::{NrstMode, Traits};
 use microsim_stm32::signature::UniqueId;
 use microsim_stm32::{Error, Family, Model};
 
-use crate::{adc, afio, dma, exti, flash, gpio, i2c, iwdg, rcc, spi, timer, usart, wwdg};
+use crate::{adc, afio, dm, dma, exti, flash, gpio, i2c, iwdg, rcc, spi, timer, usart, wwdg};
 
 /// The CH32V003's family.
 pub const FAMILY: Family = Family {
@@ -76,15 +76,13 @@ pub const FAMILY: Family = Family {
                 ranges: &[(0x1FFF_F800, 0x1FFF_F83F)],
                 what: "reading or programming the option bytes",
             },
-            // DMDATA0 and DMDATA1 in ch32fun's ch32v003hw.h: data0 and data1 of
-            // the debug module. QingKeV2_Processor_Manual V1.3, tables 6-2, 6-3
-            // and 6-6, gives their use and address. It does not say what they
-            // do before a debugger activates the module.
-            // TODO: measure on hardware what they do without a debugger.
+            // DMSTATUS_SENTINEL in ch32fun's ch32v003hw.h, which it has read 0
+            // if a debugger is attached. No document has it.
+            // TODO: measure on hardware what it reads without one.
             Unmodelled {
-                name: "debug module",
-                ranges: &[(0xE000_00F4, 0xE000_00FB)],
-                what: "the debug module's data registers, which ch32fun prints through",
+                name: "debugger sentinel",
+                ranges: &[(0xE000_00FC, 0xE000_00FF)],
+                what: "the word that says whether a debugger is attached",
             },
         ],
     },
@@ -96,6 +94,7 @@ fn model(kind: &str) -> Option<Model> {
     let (add, registers): (microsim_stm32::Constructor, _) = match kind {
         "adc" => (adc::add, adc::REGISTERS),
         "afio" => (afio::add, afio::REGISTERS),
+        "dm" => (dm::add, dm::REGISTERS),
         "dma" => (dma::add, dma::REGISTERS),
         "exti" => (exti::add, exti::REGISTERS),
         "flash" => (flash::add, flash::REGISTERS),
@@ -136,6 +135,7 @@ const FILE: &str = include_str!("../chips/v003/family.toml");
 const KINDS: &[(&str, &str)] = &[
     ("adc", include_str!("../chips/v003/adc.toml")),
     ("afio", include_str!("../chips/v003/afio.toml")),
+    ("dm", include_str!("../chips/v003/dm.toml")),
     ("dma", include_str!("../chips/v003/dma.toml")),
     ("exten", include_str!("../chips/v003/exten.toml")),
     ("exti", include_str!("../chips/v003/exti.toml")),

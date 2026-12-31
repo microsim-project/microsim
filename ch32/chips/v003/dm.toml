@@ -1,0 +1,8 @@
+# The debug module's registers that are in the memory map.
+# QingKeV2_Processor_Manual V1.3 chapter 6.
+
+# Tables 6-2 and 6-3. The offsets are from the address that hartinfo gives,
+# table 6-6.
+[register]
+DATA0 = { offset = 0x00, reset = 0x0000_0000, checked = true }
+DATA1 = { offset = 0x04, reset = 0x0000_0000, checked = true }

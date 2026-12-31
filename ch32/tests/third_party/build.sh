@@ -47,14 +47,14 @@ build() {
     chmod a-x "$HERE/$program.elf"
 }
 # Four pins blinking at 2 Hz, at 48 MHz from the PLL. ch32fun prints through the
-# debug interface, which has no model, unless it is told not to.
+# debug module, which waits for a debugger, unless it is told not to.
 build ch32fun-blink examples/blink/blink.c "FUNCONF_USE_DEBUGPRINTF 0"
 # A pin's rising edge requests an interrupt, whose handler makes a pulse.
 build ch32fun-exti examples/exti_pin_change_isr/exti_pin_change_isr.c "FUNCONF_USE_DEBUGPRINTF 0"
 # Prints over USART1 how long 500 ms took, which it counts with SysTick's
 # interrupt.
-build ch32fun-systick examples/systick_irq/systick_irq.c "FUNCONF_USE_DEBUGPRINTF 0" \
-    "FUNCONF_USE_UARTPRINTF 1"
+build ch32fun-systick examples/systick_irq/systick_irq.c "FUNCONF_SYSTICK_USE_HCLK 1" \
+    "FUNCONF_USE_DEBUGPRINTF 0" "FUNCONF_USE_UARTPRINTF 1"
 # Makes PWM on two channels of TIM1, whose duty changes every 5 ms.
 build ch32fun-tim1-pwm examples/tim1_pwm/tim1_pwm.c "FUNCONF_USE_DEBUGPRINTF 0" \
     "FUNCONF_USE_UARTPRINTF 1"
@@ -94,5 +94,7 @@ build ch32fun-gpio-and-adc examples/gpio_and_adc/gpio_and_adc.c "FUNCONF_USE_DEB
 # USART1 sends as they are.
 build ch32fun-adc-timer examples/adc_fixed_fs/adc_fixed_fs.c "FUNCONF_USE_DEBUGPRINTF 0" \
     "FUNCONF_USE_UARTPRINTF 1"
-# The first as ch32fun builds it by default.
-build ch32fun-blink-debugprintf examples/blink/blink.c "FUNCONF_USE_DEBUGPRINTF 1"
+# The one with SysTick's interrupt, printing through the debug module, as ch32fun
+# does by default.
+build ch32fun-systick-debugprintf examples/systick_irq/systick_irq.c \
+    "FUNCONF_SYSTICK_USE_HCLK 1" "FUNCONF_USE_DEBUGPRINTF 1"
