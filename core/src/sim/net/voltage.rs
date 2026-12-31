@@ -113,6 +113,28 @@ enum Compare {
     Movable { against: NetId, volts: f64 },
 }
 
+/// The voltages that a leaf can move between without any input on it reading
+/// anything else, as long as nothing else changes.
+///
+/// Each of thousands of chips may pull an open-drain net low, which moves its
+/// voltage by a little each time. Having every input on it read again each time
+/// made the game of life's board of 1024 cells, whose BUSY each cell drives and
+/// has two inputs on, take five times the instructions for a step (`cargo
+/// bench -p microsim-life --bench board`).
+#[derive(Clone, Copy)]
+pub(super) struct Steady {
+    /// The net that the voltages are above.
+    domain: u32,
+    above: f64,
+    below: f64,
+}
+
+impl Steady {
+    fn has(&self, (domain, volts): Place) -> bool {
+        domain == self.domain && self.above < volts && volts < self.below
+    }
+}
+
 impl Nets {
     /// What an input on `rails` reads `net` as.
     ///
@@ -180,18 +202,11 @@ impl Nets {
             return Level::Floating;
         }
         match (potentials.volts_above(vcc, gnd), potentials.volts_above(at, gnd)) {
-            (Some(supply), Some(above)) => {
-                let applies = thresholds.iter().rev().find(|&&(from, _)| from <= supply + AGREE);
-                match applies {
-                    Some((_, thresholds)) if above <= thresholds.low.at(supply) + AGREE => {
-                        Level::Low
-                    }
-                    Some((_, thresholds)) if above >= thresholds.high.at(supply) - AGREE => {
-                        Level::High
-                    }
-                    _ => Level::Unknown,
-                }
-            }
+            (Some(supply), Some(above)) => match thresholds_at(thresholds, supply) {
+                Some(thresholds) if above <= thresholds.low.at(supply) + AGREE => Level::Low,
+                Some(thresholds) if above >= thresholds.high.at(supply) - AGREE => Level::High,
+                _ => Level::Unknown,
+            },
             (None, Some(0.0)) => Level::Low,
             (None, _) if potentials.volts_above(vcc, at) == Some(0.0) => Level::High,
             _ => Level::Unknown,
@@ -409,9 +424,9 @@ impl Nets {
         }
         let input = &mut self.inputs[crossing.0 as usize];
         input.compare = Compare::Movable { against, volts: volts.into().as_volts() };
-        self.nets[net.0 as usize].inputs.push(crossing.0);
+        self.input_put(net, crossing.0);
         if against != net {
-            self.nets[against.0 as usize].inputs.push(crossing.0);
+            self.input_put(against, crossing.0);
         }
         self.reread_these(&[crossing.0 as usize], time);
     }
@@ -439,15 +454,22 @@ impl Nets {
         if let Compare::Crossing { against, .. } | Compare::Movable { against, .. } = compare
             && against != net
         {
-            self.nets[against.0 as usize].inputs.push(index);
+            self.input_put(against, index);
         }
         let track = Track::new(time, reading);
         self.inputs.push(Input { net, aimed: self.now, compare, track });
-        self.nets[net.0 as usize].inputs.push(index);
+        self.input_put(net, index);
         if reading.clock().is_some() {
             self.starts_to_read_a_clock(net);
         }
         InputId(index)
+    }
+
+    /// Have the input at `index` read again when `net` changes.
+    fn input_put(&mut self, net: NetId, index: u32) {
+        let state = &mut self.nets[net.index()];
+        state.inputs.push(index);
+        state.steady = None;
     }
 
     /// Count that an input on `net` reads a clock that ran before it did. Who
@@ -593,6 +615,79 @@ impl Nets {
         self.inputs[input.0 as usize].track.changes_since(cursor, now)
     }
 
+    /// Whether every input on the leaf `net` reads the same with it at `to` as
+    /// with it at `from`, if only its voltage differs.
+    pub(super) fn is_steady(&mut self, net: NetId, from: Place, to: Place) -> bool {
+        if from == to {
+            return true;
+        }
+        let known = self.nets[net.index()].steady.filter(|steady| steady.has(from));
+        let steady = known.or_else(|| self.steady_around(net, from));
+        self.nets[net.index()].steady = steady;
+        steady.is_some_and(|steady| steady.has(to))
+    }
+
+    /// How far the leaf `net` can move from `place` until an input on it reads
+    /// anything else. `None` if `place` is where one does, or if another net's
+    /// input compares against `net` or a clock decides what one reads.
+    fn steady_around(&self, net: NetId, place: Place) -> Option<Steady> {
+        // An input changes within `AGREE` of its threshold.
+        const MARGIN: f64 = 2.0 * AGREE;
+        let potentials = self.potentials.get()?;
+        let (domain, volts) = place;
+        let mut steady = Steady { domain, above: f64::NEG_INFINITY, below: f64::INFINITY };
+        // An input changes at `above` volts above `base`.
+        let mut changes_at = |base: Place, above: f64| {
+            if base.0 != domain {
+                return;
+            }
+            let at = base.1 + above;
+            if at <= volts {
+                steady.above = steady.above.max(at + MARGIN);
+            }
+            if at >= volts {
+                steady.below = steady.below.min(at - MARGIN);
+            }
+        };
+        for &index in &self.nets[net.index()].inputs {
+            let input = &self.inputs[index as usize];
+            if input.net != net {
+                return None;
+            }
+            let (rails, thresholds) = match &input.compare {
+                Compare::Gated { enabled: false, .. } => continue,
+                Compare::Thresholds { rails, thresholds }
+                | Compare::Gated { rails, thresholds, .. } => (rails, thresholds),
+                Compare::Switched { rails, sets, position } => (rails, &sets[*position]),
+                Compare::Crossing { against, volts } | Compare::Movable { against, volts } => {
+                    if self.nets[against.index()].clock().is_some() {
+                        return None;
+                    }
+                    changes_at(potentials.at(*against), *volts);
+                    continue;
+                }
+            };
+            if [rails.vcc, rails.gnd].iter().any(|rail| self.nets[rail.index()].clock().is_some()) {
+                return None;
+            }
+            let [vcc, gnd] = [rails.vcc, rails.gnd].map(|rail| potentials.at(rail));
+            match potentials.volts_above(vcc, gnd) {
+                Some(supply) => {
+                    if let Some(thresholds) = thresholds_at(thresholds, supply) {
+                        changes_at(gnd, thresholds.low.at(supply));
+                        changes_at(gnd, thresholds.high.at(supply));
+                    }
+                }
+                // It is known only at a rail.
+                None => {
+                    changes_at(gnd, 0.0);
+                    changes_at(vcc, 0.0);
+                }
+            }
+        }
+        Some(steady).filter(|steady| steady.has(place))
+    }
+
     /// Read the inputs that [`Nets::reread`](Reread) names again, at `time`,
     /// after the drivers or the sources changed. Only those whose reading
     /// changed keep a new one, which counts as a change of their net: see
@@ -618,6 +713,7 @@ impl Nets {
         let mut inputs = std::mem::take(&mut self.inputs);
         for &index in which {
             let input = &mut inputs[index];
+            self.nets[input.net.index()].steady = None;
             let reading = if self.clocks == 0 {
                 Wave::Steady(self.compare_in(input.net, &input.compare, Half::High))
             } else {
@@ -781,6 +877,13 @@ impl Ties {
 /// Where a net is: the net its domain's voltages are kept against, and its
 /// voltage above that.
 pub(super) type Place = (u32, f64);
+
+/// Those of `thresholds` that apply at `supply` volts, if it is not below the
+/// lowest that they are given for.
+fn thresholds_at(thresholds: &[(f64, Thresholds)], supply: f64) -> Option<&Thresholds> {
+    let applies = thresholds.iter().rev().find(|&&(from, _)| from <= supply + AGREE);
+    applies.map(|(_, thresholds)| thresholds)
+}
 
 /// Whether two places are in two domains: nothing connects them.
 #[inline]
@@ -1125,10 +1228,11 @@ mod tests {
         Overcurrent, Rails, SourceId, Threshold, Thresholds, Unpowered, When,
     };
     use super::{Input, Potentials};
+    use crate::Voltage;
     use crate::finding::ComponentId;
     use crate::sim::Time;
-    use crate::sim::net::Element;
-    use crate::units::Resistance;
+    use crate::sim::net::{Element, Square, Wave};
+    use crate::units::{Frequency, Resistance};
 
     /// The component every driver of these tests belongs to.
     const BENCH: ComponentId = ComponentId(0);
@@ -1441,6 +1545,10 @@ mod tests {
                 [
                     nets.input_add(net, board, CMOS.to_vec(), Time::ZERO),
                     nets.crossing_add(net, board.gnd, 2.4, Time::ZERO),
+                    // Between where one low output and several hold a net that
+                    // is pulled high.
+                    nets.crossing_add(net, board.gnd, 0.02, Time::ZERO),
+                    nets.crossing_add(net, pins[0], 0.01, Time::ZERO),
                 ]
             })
             .collect();
@@ -1479,6 +1587,224 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A net that a pull-up of 10 kΩ and some outputs of 1 kΩ drive, on
+    /// a board at 5 V. The outputs hold it at 0.45 V when one is low, at 0.24 V
+    /// when two are and at 0.16 V when three are.
+    fn open_drain(nets: &mut Nets) -> (Rails, NetId, [DriverId; 3]) {
+        let board = rails(nets, "board");
+        nets.source_add(board.vcc, board.gnd, 5.0);
+        let net = nets.add("BUSY");
+        let pull = Electrical { pull_up: 10_000.0, ..Electrical::PLACEHOLDER };
+        let pull = nets.driver_add_on(net, BENCH, board, pull);
+        nets.drive(pull, Drive::PullUp, Time::ZERO);
+        let outputs = [(); 3].map(|()| nets.driver_add_on(net, BENCH, board, ohms(1_000.0)));
+        (board, net, outputs)
+    }
+
+    #[test]
+    fn outputs_that_pull_a_net_low_together_move_it_past_no_threshold() {
+        let mut nets = Nets::new();
+        let (board, net, [first, second, third]) = open_drain(&mut nets);
+        let input = nets.input_add(net, board, CMOS.to_vec(), Time::ZERO);
+        nets.drive(first, Drive::Low, Time::from_ns(1));
+        assert!(nets.nets[net.index()].steady.is_none());
+        for (output, drive, time) in
+            [(second, Drive::Low, 2), (third, Drive::Low, 3), (first, Drive::HighZ, 4)]
+        {
+            nets.drive(output, drive, Time::from_ns(time));
+            assert!(nets.nets[net.index()].steady.is_some(), "the inputs were not read again");
+            assert_eq!(nets.reading(input), Level::Low);
+        }
+        nets.drive(second, Drive::HighZ, Time::from_ns(5));
+        nets.drive(third, Drive::HighZ, Time::from_ns(6));
+        assert_eq!(nets.reading(input), Level::High);
+        let low = (Time::from_ns(1), Level::Low);
+        assert_eq!(nets.readings(input)[1..], [low, (Time::from_ns(6), Level::High)]);
+    }
+
+    #[test]
+    fn an_output_that_moves_a_low_net_past_a_comparator_s_voltage_changes_its_reading() {
+        let mut nets = Nets::new();
+        let (board, net, outputs) = open_drain(&mut nets);
+        let above = |nets: &mut Nets, volts: f64| {
+            nets.crossing_add_movable(net, board.gnd, volts, Time::ZERO)
+        };
+        let [high, middle, low] = [0.3, 0.2, 0.1].map(|volts| above(&mut nets, volts));
+        let read = |nets: &Nets| [high, middle, low].map(|input| nets.reading(input));
+        nets.drive(outputs[0], Drive::Low, Time::from_ns(1));
+        assert_eq!(read(&nets), [Level::High, Level::High, Level::High]);
+        nets.drive(outputs[1], Drive::Low, Time::from_ns(2));
+        assert_eq!(read(&nets), [Level::Low, Level::High, Level::High]);
+        nets.drive(outputs[2], Drive::Low, Time::from_ns(3));
+        assert_eq!(read(&nets), [Level::Low, Level::Low, Level::High]);
+        nets.drive(outputs[2], Drive::HighZ, Time::from_ns(4));
+        assert_eq!(read(&nets), [Level::Low, Level::High, Level::High]);
+    }
+
+    /// What the net may move by is worked out again after an input on it, or
+    /// one that compares against it, is added, moved or aimed.
+    #[test]
+    fn a_low_net_moves_past_a_comparator_that_was_added_moved_or_aimed_since() {
+        for change in 0..4 {
+            let mut nets = Nets::new();
+            let (board, net, outputs) = open_drain(&mut nets);
+            let crossing = nets.crossing_add_movable(net, board.gnd, 2.5, Time::ZERO);
+            let elsewhere = nets.crossing_add_movable(board.vcc, board.gnd, 2.5, Time::ZERO);
+            nets.drive(outputs[0], Drive::Low, Time::from_ns(1));
+            nets.drive(outputs[1], Drive::Low, Time::from_ns(2));
+            nets.drive(outputs[1], Drive::HighZ, Time::from_ns(3));
+            assert!(nets.nets[net.index()].steady.is_some());
+            let now = Time::from_ns(4);
+            let (input, before, after) = match change {
+                0 => {
+                    let added = nets.crossing_add(net, board.gnd, 0.3, now);
+                    (added, Level::High, Level::Low)
+                }
+                1 => {
+                    nets.crossing_move(crossing, 0.3, now);
+                    (crossing, Level::High, Level::Low)
+                }
+                2 => {
+                    nets.crossing_aim(elsewhere, net, board.gnd, 0.3, now);
+                    (elsewhere, Level::High, Level::Low)
+                }
+                _ => {
+                    // VCC is 4.55 V above it, and then 4.76 V.
+                    nets.crossing_aim(elsewhere, board.vcc, net, 4.6, now);
+                    (elsewhere, Level::Low, Level::High)
+                }
+            };
+            assert_eq!(nets.reading(input), before, "change {change}");
+            nets.drive(outputs[1], Drive::Low, Time::from_ns(5));
+            assert_eq!(nets.reading(input), after, "change {change}");
+        }
+    }
+
+    /// The voltage of an analog output is no level of its net, so that only the
+    /// reading of the input changes.
+    #[test]
+    fn a_voltage_that_moves_past_a_threshold_changes_what_an_input_reads() {
+        let mut nets = Nets::new();
+        let board = rails(&mut nets, "board");
+        nets.source_add(board.vcc, board.gnd, 5.0);
+        let net = nets.add("DAC");
+        let output = nets.driver_add_on(net, BENCH, board, Electrical::PLACEHOLDER);
+        let input = nets.input_add(net, board, CMOS.to_vec(), Time::ZERO);
+        let readings = [
+            (1.0, Level::Low),
+            (1.2, Level::Low),
+            (2.0, Level::Unknown),
+            (2.2, Level::Unknown),
+            (4.0, Level::High),
+            (3.8, Level::High),
+            (2.0, Level::Unknown),
+            (1.0, Level::Low),
+        ];
+        for (time, (volts, expected)) in (1..).zip(readings) {
+            nets.drive(output, Drive::Voltage(Voltage::from(volts)), Time::from_ns(time));
+            assert_eq!(nets.reading(input), expected, "{volts} V");
+        }
+    }
+
+    /// Without a source between its rails, an input reads a net low only at its
+    /// GND and high only at its VCC.
+    #[test]
+    fn a_voltage_that_leaves_a_rail_of_no_known_supply_is_unknown() {
+        for (from_vcc, at_the_rail) in [(false, Level::Low), (true, Level::High)] {
+            let mut nets = Nets::new();
+            let board = rails(&mut nets, "board");
+            let above = nets.add("ABOVE");
+            let rail = if from_vcc { board.vcc } else { board.gnd };
+            let net = nets.add("DAC");
+            let on = Rails { vcc: above, gnd: rail };
+            let output = nets.driver_add_on(net, BENCH, on, Electrical::PLACEHOLDER);
+            let input = nets.input_add(net, board, CMOS.to_vec(), Time::ZERO);
+            for (time, (volts, expected)) in
+                (1..).zip([(1.0, Level::Unknown), (0.0, at_the_rail), (1.0, Level::Unknown)])
+            {
+                nets.drive(output, Drive::Voltage(Voltage::from(volts)), Time::from_ns(time));
+                assert_eq!(nets.reading(input), expected, "{volts} V above {rail:?}");
+            }
+        }
+    }
+
+    /// Drivers without rails that force a net both ways give it no voltage, and
+    /// neither does one more that drives it to a level nobody knows, but then
+    /// a comparator reads it as unknown.
+    #[test]
+    fn a_comparator_on_a_shorted_net_reads_unknown_once_a_driver_drives_unknown() {
+        let mut nets = Nets::new();
+        let (net, gnd) = (nets.add("NET"), nets.add("GND"));
+        let drivers = [(); 3].map(|()| nets.driver_add(net, BENCH, Electrical::PLACEHOLDER));
+        let crossing = nets.crossing_add(net, gnd, 0.3, Time::ZERO);
+        nets.drive(drivers[0], Drive::Low, Time::from_ns(1));
+        nets.drive(drivers[1], Drive::High, Time::from_ns(2));
+        assert_eq!(nets.reading(crossing), Level::Floating);
+        nets.drive(drivers[2], Drive::Unknown, Time::from_ns(3));
+        assert_eq!(nets.reading(crossing), Level::Unknown);
+        nets.drive(drivers[2], Drive::HighZ, Time::from_ns(4));
+        assert_eq!(nets.reading(crossing), Level::Floating);
+    }
+
+    /// The clock's low half is at 2.5 V while one output drives the net high,
+    /// and at 3.3 V while two do. Its high half is at 5 V all along.
+    #[test]
+    fn a_second_output_moves_the_low_half_of_a_clock_past_a_comparator_s_voltage() {
+        let mut nets = Nets::new();
+        let (board, net, outputs) = open_drain(&mut nets);
+        let crossing = nets.crossing_add(net, board.gnd, 3.0, Time::ZERO);
+        let square = Square::new(Frequency::from_mhz(1), Time::ZERO);
+        nets.drive(outputs[0], Drive::Clock(square), Time::from_ns(1));
+        nets.drive(outputs[1], Drive::High, Time::from_ns(2));
+        assert_eq!(nets.reading_wave(crossing).clock(), Some(square));
+        nets.drive(outputs[2], Drive::High, Time::from_ns(3));
+        assert_eq!(nets.reading_wave(crossing), Wave::Steady(Level::High));
+    }
+
+    /// A low net against a net at 5 V in one half of the clock's period and at
+    /// GND in the other, where it matters by how much the low net moves. So it
+    /// does to an input that the clock supplies.
+    #[test]
+    fn a_low_net_moves_past_a_voltage_of_a_comparator_or_an_input_with_a_clock() {
+        for supplied in [false, true] {
+            let mut nets = Nets::new();
+            let (board, net, outputs) = open_drain(&mut nets);
+            let clocked = nets.add("CLK");
+            let clock = nets.driver_add_on(clocked, BENCH, board, Electrical::PLACEHOLDER);
+            let input = if supplied {
+                let rails = Rails { vcc: clocked, gnd: board.gnd };
+                let [low, high, far] = [0.3, 0.4, 2.0].map(Threshold::volts);
+                let without = Thresholds { low, high };
+                let with = Thresholds { low: far, high: far };
+                nets.input_add(net, rails, vec![(0.0, without), (4.0, with)], Time::ZERO)
+            } else {
+                nets.crossing_add(net, clocked, 0.3, Time::ZERO)
+            };
+            let square = Square::new(Frequency::from_mhz(1), Time::ZERO);
+            nets.drive(clock, Drive::Clock(square), Time::from_ns(1));
+            nets.drive(outputs[0], Drive::Low, Time::from_ns(2));
+            assert_eq!(nets.reading_wave(input).clock(), Some(square));
+            nets.drive(outputs[1], Drive::Low, Time::from_ns(3));
+            assert_eq!(nets.reading_wave(input), Wave::Steady(Level::Low));
+        }
+    }
+
+    #[test]
+    fn a_low_net_moves_past_a_threshold_that_an_input_was_switched_to_since() {
+        let mut nets = Nets::new();
+        let (board, net, outputs) = open_drain(&mut nets);
+        let (low, high) = (Threshold::volts(0.3), Threshold::volts(0.4));
+        let sets = vec![CMOS.to_vec(), Thresholds { low, high }.always().to_vec()];
+        let input = nets.input_add_switched(net, board, sets, Time::ZERO);
+        nets.drive(outputs[0], Drive::Low, Time::from_ns(1));
+        nets.drive(outputs[1], Drive::Low, Time::from_ns(2));
+        nets.drive(outputs[1], Drive::HighZ, Time::from_ns(3));
+        nets.input_switch(input, 1, Time::from_ns(4));
+        assert_eq!(nets.reading(input), Level::High);
+        nets.drive(outputs[1], Drive::Low, Time::from_ns(5));
+        assert_eq!(nets.reading(input), Level::Low);
     }
 
     /// SW is at 4.996 V, as 25 Ω to 5 V and 30 kΩ to GND divide the supply. As

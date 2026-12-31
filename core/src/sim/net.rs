@@ -62,7 +62,7 @@ pub use element::{Crystal, Element, ElementId};
 use group::Group;
 use track::Track;
 pub use track::{Change, Changes, Cursor};
-use voltage::{Input, Potentials, Ties};
+use voltage::{Input, Potentials, Steady, Ties};
 pub use voltage::{InputId, Threshold, Thresholds};
 use wave::Half;
 pub use wave::{Edges, Square, Wave};
@@ -558,6 +558,9 @@ struct Net {
     /// The inputs that read the net, or compare another net against it, by
     /// index.
     inputs: Vec<u32>,
+    /// How far its voltage can move until one of them reads anything else, if
+    /// that was worked out since one last read again.
+    steady: Option<Steady>,
     /// The nets its drivers connect it to, with a clock counted as high.
     tied: Ties,
     /// The elements on it, each once.
@@ -921,6 +924,17 @@ enum Reread {
     All,
 }
 
+impl Reread {
+    /// Have those on `nets` read again too.
+    fn add(&mut self, nets: &[NetId]) {
+        match self {
+            Reread::None => *self = Reread::On(nets.to_vec()),
+            Reread::On(others) => others.extend(nets),
+            Reread::All => {}
+        }
+    }
+}
+
 impl Nets {
     pub fn new() -> Self {
         Self::default()
@@ -995,6 +1009,7 @@ impl Nets {
             joined: 0,
             side: Side::default(),
             inputs: Vec::new(),
+            steady: None,
             tied: Ties::default(),
             elements: Vec::new(),
             unsolved: 0,
@@ -1420,9 +1435,10 @@ impl Nets {
     /// is on, changes the voltage of that net only, unless its drivers
     /// force it to several nets before or after, which may join domains:
     /// see [`Potentials::place`]. The voltages of the others stay, and only
-    /// its own inputs read again. With one that resistors connect to others,
-    /// that goes for its [`Group`]. A change on any other net may join or
-    /// part nets, and everything is worked out again.
+    /// its own inputs read again, unless it moves too little for any of them:
+    /// see [`Steady`]. With one that resistors connect to others, that goes
+    /// for its [`Group`], whose inputs always read again. A change on any other
+    /// net may join or part nets, and everything is worked out again.
     ///
     /// This keeps a change of a pin's level from costing as much as the
     /// whole board. Working everything out again on every change made the
@@ -1468,42 +1484,52 @@ impl Nets {
         }
         let net = &mut self.nets[net_id.0 as usize];
         let (group, networked) = (net.group, net.resistors > 0);
+        let mut keeps_wave = false;
         if group.is_none() {
-            net.track.note(net.wave(), time);
+            let wave = net.wave();
+            keeps_wave = wave == net.track.last().1;
+            net.track.note(wave, time);
         }
         if networked {
             self.spread(net_id, time);
         }
         let net = &self.nets[net_id.0 as usize];
-        let has_inputs = !net.inputs.is_empty();
         if let Some(group) = group {
             let group = &self.groups[group as usize];
             if let Some(mut potentials) = self.potentials.take() {
                 potentials.group_place(group, self);
                 self.potentials = OnceLock::from(potentials);
             }
-            match &mut self.reread {
-                Reread::None => self.reread = Reread::On(group.nets.clone()),
-                Reread::On(nets) => nets.extend(&group.nets),
-                Reread::All => {}
-            }
+            self.reread.add(&group.nets);
         } else if net.joined == 0 && !joins_before && !net.joins() {
-            if let Some(potentials) = self.potentials.get_mut() {
-                potentials.place(net_id, net);
-            }
-            if has_inputs {
-                match &mut self.reread {
-                    Reread::None => self.reread = Reread::On(vec![net_id]),
-                    Reread::On(nets) => nets.push(net_id),
-                    Reread::All => {}
-                }
-            }
+            // Whether only its voltage may have changed, for its inputs.
+            let keeps_level =
+                keeps_wave && net.clocking.is_none() && ![before, drive].contains(&Drive::Unknown);
+            self.leaf_place(net_id, keeps_level);
         } else {
             self.potentials.take();
             self.recheck.get_or_insert(time);
             if !self.inputs.is_empty() {
                 self.reread = Reread::All;
             }
+        }
+    }
+
+    /// Put the leaf `net` where its drivers put it now, and have its inputs
+    /// read again if they may read anything else. With `keeps_level`, only its
+    /// voltage has changed.
+    fn leaf_place(&mut self, net: NetId, keeps_level: bool) {
+        let state = &self.nets[net.index()];
+        let has_inputs = !state.inputs.is_empty();
+        let mut is_steady = false;
+        if let Some(potentials) = self.potentials.get_mut() {
+            let from = potentials.at(net);
+            potentials.place(net, state);
+            let to = potentials.at(net);
+            is_steady = keeps_level && has_inputs && self.is_steady(net, from, to);
+        }
+        if has_inputs && !is_steady {
+            self.reread.add(&[net]);
         }
     }
 
