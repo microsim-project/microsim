@@ -26,6 +26,11 @@
 //! 7.1.7.7). As TinyUSB says in `dcd_remote_wakeup`, the RESUME of SIE_STATUS
 //! is not set when the device has initiated the resume itself.
 //!
+//! The controller hangs if the ACK to the data of an IN is corrupted, or a
+//! start of frame is in its place (erratum RP2040-E15). That is a finding. A
+//! hung controller stays attached, but takes and sends nothing until RESETS
+//! resets it.
+//!
 //! The registers of the type WC have a bit cleared by a write of 1 to it. The
 //! alias for the atomic clear does that too, for the bits it names: the
 //! datasheet's example and TinyUSB clear them so.
@@ -46,8 +51,7 @@
 //! - the overrides and the trim of the PHY, its weaker pull-up (RPU_OPT) and
 //!   the direct drive of its pins
 //! - VBUS detection by a pin
-//! - an answer other than an ACK to the data of an IN, after which the
-//!   controller may hang (erratum RP2040-E15)
+//! - another answer than an ACK to the data of an IN, such as a NAK
 // TODO: check on hardware: whether TRANSCEIVER_PD written in reset is set after
 // it, whether a reset of the bus clears the device's address (the model: no, as
 // TinyUSB does it), when CONNECTED is set (the model: as a reset of the bus
@@ -59,7 +63,9 @@
 // for an OUT (the model: no, as TinyUSB does not set it), whether an endpoint
 // that is not enabled answers (the model: no), for how long the device drives
 // a remote wakeup (the model: 10 ms), when RESUME of SIE_CTRL clears itself
-// (the model: at once), and what it does if the bus is not suspended, and of an
+// (the model: at once), and what it does if the bus is not suspended, whether
+// a hung controller sets a bit of SIE_STATUS for the corrupted ACK or answers
+// EP_ABORT (the model: neither), and of an
 // isochronous endpoint, whether an IN has the data PID of its buffer control
 // register (the model: yes), whether an IN ends with a status phase (the model:
 // yes, though section 4.1.2.8.2 has it "go to idle", as its buffer would never
@@ -253,6 +259,8 @@ pub(crate) struct Usb {
     /// Firmware has set RESUME of SIE_CTRL, and the device is to wake the host
     /// or does.
     wakes: bool,
+    /// It has met erratum RP2040-E15, and "must be reset".
+    hung: bool,
     buffers: Buffers,
     /// DEV_SOF, DEV_SUSPEND and DEV_CONN_DIS of INTR, which are bits of their
     /// own.
@@ -297,6 +305,7 @@ impl Usb {
             frame: 0,
             suspended: false,
             wakes: false,
+            hung: false,
             buffers: Buffers::default(),
             latched: 0,
             inte: 0,

@@ -239,20 +239,62 @@ fn an_in_that_the_host_does_not_acknowledge_goes_again() {
     assert_eq!(bench.r#in(&mut Pipe::new(0, 0)), Ok(b"again".to_vec()));
 }
 
-/// Erratum RP2040-E15 has a controller that hangs after an error in the
-/// handshake of an IN.
-#[test]
-fn an_answer_to_an_in_other_than_an_ack_is_not_modelled() {
-    let mut bench = Bench::attached();
-    bench.arm(EP0_IN, FULL | AVAILABLE);
-    let steps = [
+/// What the host does to answer the data of an IN with `packet`.
+fn in_answered(packet: Vec<u8>) -> [Exchange; 4] {
+    [
         Exchange::Send(token(TokenPid::In, 0)),
         Exchange::Receive,
-        Exchange::Send(Packet::Handshake(HandshakePid::Nak).to_bytes()),
+        Exchange::Send(packet),
         Exchange::Receive,
-    ];
+    ]
+}
+
+/// Erratum RP2040-E15: "The USB Device controller enters an unrecoverable
+/// state" if the ACK to an IN is "corrupted and replaced by the propagated SOF
+/// packet", and "must be reset".
+#[test]
+fn a_corrupted_ack_hangs_the_controller_until_it_is_reset() {
+    // 0xD3 is not a PID, as its upper half is not the inverse of its lower.
+    for packet in [vec![0xD3], Packet::Sof { frame: 5 }.to_bytes()] {
+        let mut bench = Bench::attached();
+        bench.chip.sim.allow(FindingKind::Erratum);
+        bench.chip.sim.allow(FindingKind::Protocol);
+        bench.arm(EP0_IN, FULL | AVAILABLE);
+        let steps = in_answered(packet);
+        bench.run(async move |mut host| host.exchange(&steps).await);
+        assert_eq!(bench.findings(FindingKind::Erratum), 1);
+        assert_eq!(bench.word(EP0_IN), FULL | AVAILABLE);
+        // Neither a reset of the bus nor another attachment helps.
+        for attempt in 0..2 {
+            let host_setup = async |mut host: Host| {
+                host.reset().await;
+                host.setup(&mut Pipe::new(0, 0), REQUEST).await
+            };
+            assert_eq!(bench.run(host_setup), Err(Failure::Timeout), "{attempt}");
+            assert_eq!(bench.get(SIE_STATUS) & (BUS_RESET | SETUP_REC), 0);
+            bench.set(SIE_CTRL + CLEAR, PULLUP_EN);
+            bench.wait(Time::from_us(5));
+            bench.set(SIE_CTRL + SET, PULLUP_EN);
+        }
+        bench.chip.write(RESET + SET, Size::Word, USBCTRL).unwrap();
+        release(&mut bench.chip, "USBCTRL");
+        bench.set_up();
+        bench.set(SIE_CTRL + SET, PULLUP_EN);
+        bench.run(async |mut host| host.reset().await);
+        bench.wait(Time::from_ms(10));
+        bench.setup(REQUEST);
+        assert_eq!(bench.unload(0, 8), REQUEST);
+    }
+}
+
+/// USB 2.0 section 8.4.5: a host answers the data of an IN with an ACK alone.
+#[test]
+fn a_nak_to_the_data_of_an_in_is_undefined() {
+    let mut bench = Bench::attached();
+    bench.arm(EP0_IN, FULL | AVAILABLE);
+    let steps = in_answered(Packet::Handshake(HandshakePid::Nak).to_bytes());
     let error = bench.try_run(async move |mut host| host.exchange(&steps).await).unwrap_err();
-    assert!(error.contains("erratum RP2040-E15"), "{error}");
+    assert!(error.contains("an answer other than an ACK"), "{error}");
 }
 
 /// Section 4.1.2.8.3: with AVAILABLE set and FULL unset the data goes to the

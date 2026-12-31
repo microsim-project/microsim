@@ -1,11 +1,12 @@
 //! The device's side of the bus: RP2040 datasheet section 4.1.2.8.
 
+use std::future::pending;
 use std::pin::Pin;
 
-use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::Cx;
 use microsim_core::sim::net::{Drive, Level};
 use microsim_core::sim::{Time, first};
+use microsim_core::{Finding, PeripheralFault};
 use microsim_proto::usb::packet::{DataPid, HandshakePid, Packet, PacketError, TokenPid};
 use microsim_proto::usb::{Event, LineState, Role, Transceiver};
 
@@ -60,6 +61,9 @@ async fn attached(cx: Cx<Controller>, wires: Wires, wanted: bool) {
 async fn listen(cx: Cx<Controller>, wires: Wires) {
     // The pull-up acts from here on.
     cx.clocks(1).await;
+    if cx.regs(|controller| controller.usb.block.hung) {
+        return pending().await;
+    }
     let mut bus = Transceiver::connect(cx, wires.connection, Role::Device);
     loop {
         let Some(event) = next_event(cx, &mut bus).await else {
@@ -213,10 +217,19 @@ async fn r#in(cx: Cx<Controller>, bus: &mut Bus, answer: Answer) -> Result<(), P
         Some(Ok(Packet::Handshake(HandshakePid::Ack))) => complete(cx, answer, None, ACK_REC),
         // The buffer stays available, and goes again with the next IN.
         None => act(cx, |usb| usb.status_set(RX_TIMEOUT)),
-        Some(_) => {
-            let what = "an answer other than an ACK to the data of an IN, after which the USB \
-                        controller may hang (erratum RP2040-E15)";
-            return Err(PeripheralFault::Unmodelled { what });
+        // "This type of data corruption is not properly handled by the device
+        // state machine, and the device controller must be reset."
+        Some(Err(_) | Ok(Packet::Sof { .. })) => {
+            cx.access(|controller, bus| {
+                controller.usb.block.hung = true;
+                let by = "RP2040-E15, a corrupted ACK that hangs the USB controller,";
+                bus.report(Finding::erratum(bus.time(), by));
+            });
+            pending::<()>().await;
+        }
+        Some(Ok(_)) => {
+            let what = "an answer other than an ACK to the data of an IN of the USB device";
+            return Err(PeripheralFault::Undefined { what });
         }
     }
     Ok(())

@@ -89,11 +89,15 @@ impl Bench {
     /// The same with the controller set up, but not attached.
     fn ready() -> Bench {
         let mut bench = Bench::new();
-        bench.set(USB_MUXING, TO_PHY | SOFTCON);
-        bench.set(USB_PWR, VBUS_DETECT | VBUS_DETECT_OVERRIDE_EN);
-        bench.set(MAIN_CTRL, CONTROLLER_EN);
-        bench.set(SIE_CTRL, EP0_INT_1BUF);
+        bench.set_up();
         bench
+    }
+
+    fn set_up(&mut self) {
+        self.set(USB_MUXING, TO_PHY | SOFTCON);
+        self.set(USB_PWR, VBUS_DETECT | VBUS_DETECT_OVERRIDE_EN);
+        self.set(MAIN_CTRL, CONTROLLER_EN);
+        self.set(SIE_CTRL, EP0_INT_1BUF);
     }
 
     /// The same with the device attached, and reset by the host.
