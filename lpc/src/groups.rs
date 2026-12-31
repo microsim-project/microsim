@@ -49,6 +49,14 @@ impl Group<'_> {
         interrupts.map(|interrupt| interrupt.number).collect()
     }
 
+    /// The one interrupt that it has.
+    pub fn interrupt(&self) -> Result<u32, String> {
+        match self.interrupts()[..] {
+            [irq] => Ok(irq),
+            _ => Err(format!("its {} does not have one interrupt", self.name())),
+        }
+    }
+
     /// The clock enable that all of it is behind, if it has one.
     pub fn gate(&self) -> Result<Option<Gate>, String> {
         self.peripherals.iter().find_map(|peripheral| Gate::of(peripheral)).transpose()

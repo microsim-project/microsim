@@ -150,3 +150,38 @@ fn firmware_with_the_sdk_writes_to_an_eeprom() {
     assert_eq!(&memory[0x1238..][..expected.len()], expected.as_bytes());
     assert_eq!(b.findings(), []);
 }
+
+/// `firmware/timers.c`: the driver of the CTIMER gives a PWM signal and
+/// captures a pulse, and that of the MRT times one of twice the length.
+#[test]
+fn firmware_with_the_sdk_measures_a_pulse_with_a_timer() {
+    let mut b = Bench::running(include_bytes!("firmware/timers.elf"));
+    let input = b.driver_add("PIO0_1");
+    b.drive(input, Drive::Low);
+    b.wait(Time::from_ms(1)).unwrap();
+    // Its edges in a millisecond, of 50 us each.
+    let start = b.0.now();
+    b.wait(Time::from_ms(1)).unwrap();
+    let pwm = b.0.sim.nets().changes_in(b.0.pad("PIO0_0").unwrap(), start..);
+    let edges: Vec<_> = pwm.map(|change| (change.time, change.to)).collect();
+    assert!((39..=41).contains(&edges.len()), "{}", edges.len());
+    for pair in edges.windows(2) {
+        let length = (pair[1].0 - pair[0].0).as_ps() / 1000;
+        let expected = if pair[0].1 == Level::High { 12_500 } else { 37_500 };
+        assert!(length.abs_diff(expected) < 30, "{:?} for {length} ns", pair[0].1);
+    }
+    for length in [100, 730] {
+        let start = b.0.now();
+        b.drive(input, Drive::High);
+        b.wait(Time::from_us(length)).unwrap();
+        b.drive(input, Drive::Low);
+        b.wait(Time::from_ms(3)).unwrap();
+        let answer = b.0.sim.nets().changes_in(b.0.pad("PIO1_6").unwrap(), start..);
+        let [up, down] = answer.map(|change| change.time).collect::<Vec<_>>()[..] else {
+            panic!("it does not answer with a pulse");
+        };
+        let answer = (down - up).as_ps() / 1_000_000;
+        assert!(answer.abs_diff(2 * length) <= 4, "{answer} us for {length} us");
+    }
+    assert_eq!(b.findings(), []);
+}

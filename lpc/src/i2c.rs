@@ -44,9 +44,10 @@ use microsim_core::{Finding, FindingKind, PeripheralFault};
 
 use crate::Shared;
 use crate::bus::{Bus, Modelled, Refused};
+use crate::clocks::Function;
 use crate::fifos::check;
 use crate::flexcomm::{Flexcomm, is_clocked};
-use crate::pads::{CTS, INTERFACES, LINES, Line, RTS, RXD, TXD, line_doubt};
+use crate::pads::{CTS, INTERFACES, LINES, Line, LineId, RTS, RXD, TXD, line_doubt};
 
 const CFG: u32 = 0x800;
 const STAT: u32 = 0x804;
@@ -712,7 +713,7 @@ fn line_check(cx: &I2cCx, lines: [usize; 2], was_unclear: &mut bool) {
         let (line, level) = i2c.line(lines, cx);
         let is_unclear = i2c.cfg & (MSTEN | SLVEN) != 0 && level == Level::Unknown;
         if is_unclear && !*was_unclear {
-            line_doubt(cx, i2c.number, line, i2c.name());
+            line_doubt(cx, LineId::flexcomm(i2c.number, line), i2c.name());
         }
         *was_unclear = is_unclear;
         lines.iter().all(|&line| cx.nets.level(i2c.lines[line].input.0) != Level::Floating)
@@ -820,7 +821,7 @@ impl Clock<'_> {
         let (unit, (low, high)) = i2c(cx, |i2c, cx| {
             let time = cx.time();
             let (low, high) = i2c.times();
-            let clock = cx.shared::<Shared>().clocks.flexcomm(i2c.number, time);
+            let clock = cx.shared::<Shared>().clocks.function(Function::Flexcomm(i2c.number), time);
             if clock.is_some_and(|(rate, _)| rate.nominal_hz > MAX_HZ * (low + high)) {
                 let (kind, by) = (FindingKind::SpeedGrade, "an SCL of an I2C above 1 MHz");
                 cx.report(Finding { kind, net: None, time, by, component: () });

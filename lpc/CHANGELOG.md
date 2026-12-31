@@ -37,4 +37,6 @@ What changes for users of `microsim-lpc`.
   the requests of the DMA are faults.
 - LPC55S69: the pin interrupts and the pattern match of PINT, with the pins that
   INPUTMUX selects, and the group interrupts of GINT0 and GINT1.
+- LPC55S69: the CTIMERs, with their function clocks, matches, PWM and match
+  outputs, captures and counter mode. The requests of the DMA go nowhere.
 - LPC55S69: the MRT, but for its one-shot stall mode.

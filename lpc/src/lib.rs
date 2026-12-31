@@ -7,6 +7,7 @@ pub mod blueprint;
 mod boot;
 mod bus;
 mod clocks;
+mod ctimer;
 mod fifos;
 mod flash;
 mod flexcomm;
@@ -44,13 +45,16 @@ const SECURE: u32 = 1 << 28;
 struct Shared {
     gates: syscon::Gates,
     clocks: clocks::Tree,
-    /// The domains of the Flexcomm interfaces' function clocks.
-    function_clocks: [DomainId; pads::INTERFACES],
-    /// Those that tick twice in a period of the clock.
+    /// The domains of the function clocks, by [`clocks::Function::index`].
+    function_clocks: [DomainId; clocks::FUNCTIONS],
+    /// The Flexcomm interfaces whose domain ticks twice in a period of the
+    /// clock.
     doubled: [bool; pads::INTERFACES],
     pads: pads::Pads,
     /// The pins of the pin interrupts.
     pin_inputs: inputmux::Selected,
+    /// The capture inputs of the CTIMERs.
+    captures: inputmux::Captures,
     /// SWR_RESET resets the chip, by SWRRESETENABLE of the PMC.
     software_reset: bool,
     /// The highest frequency of the system clock that the chip is made for.

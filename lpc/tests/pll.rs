@@ -309,6 +309,24 @@ fn a_pll_whose_lock_bit_fails_is_stable_after_the_same_time() {
     }
 }
 
+/// Table 67: PLL0 is a source of a CTIMER, without PLL0CLKDIV, which is halted
+/// here, and up to the 150 MHz of the system clock.
+#[test]
+fn pll0_clocks_a_timer() {
+    const CTIMER0: u32 = 0x4000_8000;
+    let mut b = on_fro();
+    b.write(SYSCON + 0x224, 1 << 26);
+    b.write(SYSCON + 0x26C, 1);
+    // 12 MHz x 25 / 2.
+    configure(&mut b, PLL0, 0, (1, 25, 1), CLKEN | bandwidth(15, 7));
+    b.write(PDRUNCFGCLR0, PLL0.power);
+    b.wait(Time::from_us(600)).unwrap();
+    b.write(CTIMER0 + 0x04, 1);
+    b.wait(Time::from_us(100)).unwrap();
+    assert!(b.read(CTIMER0 + 0x08).abs_diff(15_000) < 30);
+    assert_eq!(b.findings(), []);
+}
+
 /// Section 4.6.6.2.2: "While in PLL power-down mode, the lock output will be
 /// low", and new divider values "will be used when the PLL power-down state is
 /// exited". Table 311: PDEN_PLL0_SSCG is PLL0's too.

@@ -49,6 +49,7 @@ const MAINCLKSELB: u32 = 0x284;
 const PLL0CLKSEL: u32 = 0x290;
 const PLL1CLKSEL: u32 = 0x294;
 /// The first of eight.
+const CTIMERCLKSEL: u32 = 0x26C;
 const FCCLKSEL: u32 = 0x2B0;
 const HSLSPICLKSEL: u32 = 0x2D0;
 const TRACECLKDIV: u32 = 0x308;
@@ -74,7 +75,7 @@ const CLOCK_CTRL: u32 = 0xA18;
 /// SEL of a clock source select register, and its value for no clock.
 const SEL: u32 = 7;
 const NO_CLOCK: u32 = 7;
-/// SEL of FCCLKSEL for the clock on the pin MCLK.
+/// SEL of FCCLKSEL and CTIMERCLKSEL for the clock on the pin MCLK.
 const MCLK: u32 = 5;
 /// FLEXFRGnCTRL (table 94): DIV, of which 0xFF gives a denominator of 256 and
 /// "all other values are not supported", and MULT.
@@ -140,6 +141,11 @@ pub(crate) const SYSCON_REGISTERS: &[Modelled] = &[
     Modelled { name: "MAINCLKSELB", offset: MAINCLKSELB, reset: Some(0) },
     Modelled { name: "PLL0CLKSEL", offset: PLL0CLKSEL, reset: Some(7) },
     Modelled { name: "PLL1CLKSEL", offset: PLL1CLKSEL, reset: Some(7) },
+    Modelled { name: "CTIMERCLKSEL0", offset: CTIMERCLKSEL, reset: Some(NO_CLOCK) },
+    Modelled { name: "CTIMERCLKSEL1", offset: CTIMERCLKSEL + 0x04, reset: Some(NO_CLOCK) },
+    Modelled { name: "CTIMERCLKSEL2", offset: CTIMERCLKSEL + 0x08, reset: Some(NO_CLOCK) },
+    Modelled { name: "CTIMERCLKSEL3", offset: CTIMERCLKSEL + 0x0C, reset: Some(NO_CLOCK) },
+    Modelled { name: "CTIMERCLKSEL4", offset: CTIMERCLKSEL + 0x10, reset: Some(NO_CLOCK) },
     Modelled { name: "FCCLKSEL0", offset: FCCLKSEL, reset: Some(NO_CLOCK) },
     Modelled { name: "FCCLKSEL1", offset: FCCLKSEL + 0x04, reset: Some(NO_CLOCK) },
     Modelled { name: "FCCLKSEL2", offset: FCCLKSEL + 0x08, reset: Some(NO_CLOCK) },
@@ -221,6 +227,35 @@ impl Fros {
     }
 }
 
+/// What has a function clock, and so a domain of its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Function {
+    /// A Flexcomm interface, by its number.
+    Flexcomm(usize),
+    /// A CTIMER.
+    Ctimer(usize),
+}
+
+/// How many of them there are.
+pub(crate) const FUNCTIONS: usize = INTERFACES + TIMERS;
+/// The CTIMERs.
+pub(crate) const TIMERS: usize = 5;
+
+impl Function {
+    /// Its number among all of them.
+    pub fn index(self) -> usize {
+        match self {
+            Function::Flexcomm(interface) => interface,
+            Function::Ctimer(timer) => INTERFACES + timer,
+        }
+    }
+
+    pub fn all() -> impl Iterator<Item = Function> {
+        let timers = (0..TIMERS).map(Function::Ctimer);
+        (0..INTERFACES).map(Function::Flexcomm).chain(timers)
+    }
+}
+
 /// A crystal oscillator that is powered up.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Crystal {
@@ -244,6 +279,8 @@ pub(crate) struct Tree {
     pll0_div: u32,
     /// FCCLKSEL0 to 7 and HSLSPICLKSEL.
     flexcomm: [u32; INTERFACES],
+    /// CTIMERCLKSEL0 to 4.
+    timers: [u32; TIMERS],
     /// FLEXFRG0CTRL to FLEXFRG7CTRL.
     fractions: [u32; HIGH_SPEED],
     fmccr: u32,
@@ -276,6 +313,7 @@ impl Tree {
             fro_hf_div: DIV_HALT,
             pll0_div: DIV_HALT,
             flexcomm: [NO_CLOCK; INTERFACES],
+            timers: [NO_CLOCK; TIMERS],
             fractions: [FRG_DIV; HIGH_SPEED],
             fmccr: FMCCR_RESET,
             clock_ctrl: 0,
@@ -307,11 +345,17 @@ impl Tree {
             PLL0CLKDIV => self.pll0_div,
             FMCCR => self.fmccr,
             CLOCK_CTRL => self.clock_ctrl,
-            _ => match (word(offset, FCCLKSEL), word(offset, FLEXFRGCTRL)) {
-                (Some(interface), _) if interface < INTERFACES => self.flexcomm[interface],
-                (_, Some(interface)) if interface < HIGH_SPEED => self.fractions[interface],
-                _ => return None,
-            },
+            _ => {
+                let registers: [(u32, &[u32]); 3] = [
+                    (CTIMERCLKSEL, &self.timers),
+                    (FCCLKSEL, &self.flexcomm),
+                    (FLEXFRGCTRL, &self.fractions),
+                ];
+                let mut found = registers
+                    .into_iter()
+                    .filter_map(|(first, registers)| registers.get(word(offset, first)?));
+                *found.next()?
+            }
         })
     }
 
@@ -331,14 +375,20 @@ impl Tree {
             PLL0CLKDIV => (&mut self.pll0_div, DIV | DIV_RESET | DIV_HALT),
             FMCCR => (&mut self.fmccr, FMCCR_BITS),
             CLOCK_CTRL => (&mut self.clock_ctrl, CLOCK_CTRL_BITS),
-            _ => match (word(offset, FCCLKSEL), word(offset, FLEXFRGCTRL)) {
-                (Some(interface), _) if interface < INTERFACES => {
+            _ => match [CTIMERCLKSEL, FCCLKSEL, FLEXFRGCTRL].map(|first| word(offset, first)) {
+                [Some(timer), ..] if timer < TIMERS => {
+                    if value == MCLK {
+                        return Some(Err("a function clock from the pin MCLK"));
+                    }
+                    (&mut self.timers[timer], SEL)
+                }
+                [_, Some(interface), _] if interface < INTERFACES => {
                     if interface != HIGH_SPEED && value == MCLK {
                         return Some(Err("a function clock from the pin MCLK"));
                     }
                     (&mut self.flexcomm[interface], SEL)
                 }
-                (_, Some(interface)) if interface < HIGH_SPEED => {
+                [.., Some(interface)] if interface < HIGH_SPEED => {
                     if value & DIV != FRG_DIV {
                         return Some(Err("a DIV of FLEXFRGnCTRL other than 0xFF"));
                     }
@@ -474,20 +524,36 @@ impl Tree {
         Ok(main.derived(main.nominal_hz / u64::from(self.ahb_div + 1)))
     }
 
-    /// The function clock of the Flexcomm interface `interface`, and the time
-    /// from which it runs, now or once its source is ready. None if it has
-    /// none.
-    pub fn flexcomm(&self, interface: usize, now: Time) -> Option<(Rate, Time)> {
+    /// The source of the clock of `function`, by the register that selects it,
+    /// and the divider behind it.
+    fn function_source(&self, function: Function) -> Option<(Source, u32)> {
         use Source::*;
-        let (source, divider) = match self.flexcomm[interface] {
-            0 => (self.main_source().ok()?, 0),
-            1 => (Pll0, self.pll0_div),
-            2 => (Fro12m, 0),
-            3 => (FroHf, self.fro_hf_div),
-            4 => (Fro1m, 0),
-            6 => (Osc32k, 0),
-            _ => return None,
-        };
+        Some(match function {
+            Function::Flexcomm(interface) => match self.flexcomm[interface] {
+                0 => (self.main_source().ok()?, 0),
+                1 => (Pll0, self.pll0_div),
+                2 => (Fro12m, 0),
+                3 => (FroHf, self.fro_hf_div),
+                4 => (Fro1m, 0),
+                6 => (Osc32k, 0),
+                _ => return None,
+            },
+            Function::Ctimer(timer) => match self.timers[timer] {
+                0 => (self.main_source().ok()?, 0),
+                1 => (Pll0, 0),
+                3 => (FroHf, 0),
+                4 => (Fro1m, 0),
+                6 => (Osc32k, 0),
+                _ => return None,
+            },
+        })
+    }
+
+    /// The function clock of `function`, and the time from which it runs, now
+    /// or once its source is ready. None if it has none.
+    pub fn function(&self, function: Function, now: Time) -> Option<(Rate, Time)> {
+        use Source::*;
+        let (source, divider) = self.function_source(function)?;
         if divider & (DIV_RESET | DIV_HALT) != 0 {
             return None;
         }
@@ -501,31 +567,38 @@ impl Tree {
         let from = ready_at.map_or(now, |ready_at| ready_at.max(now));
         let rate = self.rate(source, from).ok()?;
         let divided = rate.nominal_hz / u64::from((divider & DIV) + 1);
-        let mult = self.fractions.get(interface).map_or(0, |fraction| fraction >> FRG_MULT_AT);
+        let fraction = match function {
+            Function::Flexcomm(interface) => self.fractions.get(interface),
+            Function::Ctimer(_) => None,
+        };
+        let mult = fraction.map_or(0, |fraction| fraction >> FRG_MULT_AT);
         Some((rate.derived(divided * 256 / (256 + u64::from(mult))), from))
     }
 
-    /// Have the function clocks of the Flexcomm interfaces, which were those of
-    /// `old`, run as this says.
-    fn flexcomms_set(&self, old: &Tree, cx: &mut BusCx) {
+    /// Have the function clocks, which were those of `old`, run as this says.
+    fn functions_set(&self, old: &Tree, cx: &mut BusCx) {
         let now = cx.time();
-        for interface in 0..INTERFACES {
-            if old.flexcomm(interface, now) != self.flexcomm(interface, now) {
-                self.flexcomm_run(interface, cx);
+        for function in Function::all() {
+            if old.function(function, now) != self.function(function, now) {
+                self.function_run(function, cx);
             }
         }
     }
 
-    /// Have the domain of the function clock of `interface` run as this says,
-    /// or stop.
-    pub fn flexcomm_run(&self, interface: usize, cx: &mut BusCx) {
+    /// Have the domain of `function` run as this says, or stop.
+    pub fn function_run(&self, function: Function, cx: &mut BusCx) {
         let shared = cx.shared::<Shared>();
-        let (domain, doubled) = (shared.function_clocks[interface], shared.doubled[interface]);
-        let Some((rate, from)) = self.flexcomm(interface, cx.time()) else {
+        let domain = shared.function_clocks[function.index()];
+        let interface = match function {
+            Function::Flexcomm(interface) => Some(interface),
+            Function::Ctimer(_) => None,
+        };
+        let doubled = interface.is_some_and(|interface| shared.doubled[interface]);
+        let Some((rate, from)) = self.function(function, cx.time()) else {
             cx.oscillator_stop(domain);
             return;
         };
-        if rate.nominal_hz > FRG_MAX_HZ {
+        if interface.is_some() && rate.nominal_hz > FRG_MAX_HZ {
             speed_report(cx, "a function clock of a Flexcomm interface above 100 MHz");
         }
         let hz = if doubled { 2 * rate.hz } else { rate.hz };
@@ -568,13 +641,20 @@ impl Tree {
         if self.dcdc_mv < dcdc_mv_needed(system.nominal_hz) && (faster || lower) {
             speed_report(cx, "a system clock too fast for the voltage of the DC-DC converter");
         }
-        self.flexcomms_set(&old, cx);
+        self.functions_set(&old, cx);
         cx.shared_mut::<Shared>().clocks = self;
         if before.0 != Ok(system) {
             cx.frequency_set(cx.cycle, system);
         }
         Ok(())
     }
+}
+
+/// Whether `function` has its clock now.
+pub(crate) fn is_clocked(function: Function, cx: &BusCx) -> bool {
+    let now = cx.time();
+    let clock = cx.shared::<Shared>().clocks.function(function, now);
+    clock.is_some_and(|(_, from)| from <= now)
 }
 
 /// The least that the DC-DC converter has to give for a system clock of `hz`,

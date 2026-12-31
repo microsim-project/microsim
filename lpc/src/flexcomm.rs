@@ -25,6 +25,7 @@ use microsim_core::sim::{first, join};
 
 use crate::Shared;
 use crate::bus::{Block, Bus, Modelled, Refused};
+use crate::clocks::{self, Function};
 use crate::i2c::{self, I2c};
 use crate::pads::{LINES, Line};
 use crate::spi::{self, Spi};
@@ -158,7 +159,7 @@ impl Flexcomm {
         let shared = cx.shared_mut::<Shared>();
         shared.doubled[self.number] = on;
         let clocks = shared.clocks;
-        clocks.flexcomm_run(self.number, cx);
+        clocks.function_run(Function::Flexcomm(self.number), cx);
     }
 
     /// The selected function, and a number that changes as it is turned on or
@@ -184,9 +185,7 @@ impl Flexcomm {
 
 /// Whether the interface `number` has a function clock.
 pub(crate) fn is_clocked(number: usize, cx: &BusCx) -> bool {
-    let now = cx.time();
-    let clock = cx.shared::<Shared>().clocks.flexcomm(number, now);
-    clock.is_some_and(|(_, from)| from <= now)
+    clocks::is_clocked(Function::Flexcomm(number), cx)
 }
 
 /// Do what the selected function does over time, for as long as the chip runs.
@@ -228,7 +227,8 @@ async fn clock_watch(cx: &Cx<Bus<Flexcomm>>) {
     loop {
         cx.access(|bus, cx| {
             let now = cx.time();
-            let clock = cx.shared::<Shared>().clocks.flexcomm(bus.block.number, now);
+            let clock =
+                cx.shared::<Shared>().clocks.function(Function::Flexcomm(bus.block.number), now);
             let hz = clock.map(|(rate, _)| rate.hz);
             if let Some(by) = bus.block.at_work()
                 && last.is_some()

@@ -17,6 +17,7 @@ const CLOCKS: u32 = 1 << 11 | 1 << 13 | 3 << 14 | PINT_BIT | GINT_BIT;
 
 const PINTSEL0: u32 = 0x4000_60C0;
 const NO_PIN: u32 = 0x7F;
+const TIMER4CAPTSEL3: u32 = 0x4000_61CC;
 
 /// The registers of table 394.
 const PINT: u32 = 0x4000_4000;
@@ -87,13 +88,13 @@ fn pintsel_selects_no_pin_after_reset() {
     assert!(b.refusal(PINTSEL0, 64).contains("a pin number of 64 or more"));
 }
 
-/// Table 371: the timers' inputs, which have no model.
+/// Table 371: the inputs of the SCTimer, which have no model.
 #[test]
 fn another_input_of_inputmux_is_a_fault() {
     let mut b = Bench::new();
     b.write(AHBCLKCTRLSET0, CLOCKS);
-    let refusal = b.refusal(0x4000_6020, 1);
-    assert!(refusal.contains("INPUTMUX") && refusal.contains("TIMER0CAPTSEL0"), "{refusal}");
+    let refusal = b.refusal(0x4000_6000, 1);
+    assert!(refusal.contains("INPUTMUX") && refusal.contains("SCT0_INMUX0"), "{refusal}");
 }
 
 /// Section 19.6.8: "All edges are detected for all pins selected by the
@@ -346,11 +347,12 @@ fn a_pin_interrupt_without_its_clock_is_a_fault() {
 fn presetctrl_resets_pint_and_inputmux() {
     let (mut b, [pin]) = inputs([5]);
     b.write(IENR, 1);
+    b.write(TIMER4CAPTSEL3, 5);
     drive(&mut b, pin, Drive::High);
     b.write(PRESETCTRLSET0, PINT_BIT | 1 << 11);
     b.write(PRESETCTRLCLR0, PINT_BIT | 1 << 11);
     assert_eq!([IENR, RISE, FALL, IST].map(|register| b.read(register)), [0; 4]);
-    assert_eq!(b.read(PINTSEL0), NO_PIN);
+    assert_eq!([PINTSEL0, TIMER4CAPTSEL3].map(|register| b.read(register)), [NO_PIN, 0x1F]);
 }
 
 /// Tables 410 to 412: without COMB any one of the enabled pins, active by its

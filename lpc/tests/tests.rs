@@ -3,6 +3,7 @@
 
 mod bench;
 mod clocks;
+mod ctimer;
 mod firmware;
 mod flash_controller;
 mod gpio;

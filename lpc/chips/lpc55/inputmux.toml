@@ -3,6 +3,26 @@
 # Where the table and NXP's SVD give different reset values, it has the table's,
 # unchecked. PINTSEL7 has that of table 374 and the SVD, as table 371 has 0x1F.
 
+# Table 373: the inputs that a CTIMER can capture.
+[signals]
+CT_INP0 = "in"
+CT_INP1 = "in"
+CT_INP2 = "in"
+CT_INP3 = "in"
+CT_INP4 = "in"
+CT_INP5 = "in"
+CT_INP6 = "in"
+CT_INP7 = "in"
+CT_INP8 = "in"
+CT_INP9 = "in"
+CT_INP10 = "in"
+CT_INP11 = "in"
+CT_INP12 = "in"
+CT_INP13 = "in"
+CT_INP14 = "in"
+CT_INP15 = "in"
+CT_INP16 = "in"
+
 [register]
 SCT0_INMUX0 = { offset = 0x00, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXX1_1111", checked = true }
 SCT0_INMUX1 = { offset = 0x04, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXX1_1111", checked = true }

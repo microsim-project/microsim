@@ -58,9 +58,12 @@ use microsim_core::{Finding, FindingKind, PeripheralFault};
 
 use crate::Shared;
 use crate::bus::{Bus, Modelled, Refused};
+use crate::clocks::Function;
 use crate::fifos::{self, FIFOWR, Fifos, check};
 use crate::flexcomm::{Flexcomm, is_clocked};
-use crate::pads::{HIGH_SPEED, INTERFACES, LINES, Line, MISO, MOSI, SCK, SSEL0, line_doubt};
+use crate::pads::{
+    HIGH_SPEED, INTERFACES, LINES, Line, LineId, MISO, MOSI, SCK, SSEL0, line_doubt,
+};
 
 const CFG: u32 = 0x400;
 const DLY: u32 = 0x404;
@@ -320,7 +323,7 @@ impl Spi {
     /// Report an SCK that is too fast, as a master begins a frame.
     fn clock_check(&self, cx: &mut BusCx) {
         let time = cx.time();
-        let clock = cx.shared::<Shared>().clocks.flexcomm(self.number, time);
+        let clock = cx.shared::<Shared>().clocks.function(Function::Flexcomm(self.number), time);
         let max_hz = self.limits().master_hz;
         if clock.is_some_and(|(rate, _)| rate.nominal_hz > max_hz * u64::from(self.div + 1)) {
             cx.report(too_fast(time, self.number));
@@ -540,7 +543,7 @@ fn capture(cx: &SpiCx, net: NetId, line: usize) -> u32 {
                 cx.report(Finding::setup_time(net, time, "tDS, the data of an SPI to SCK"));
             }
             Level::High | Level::Low => {}
-            _ => line_doubt(cx, spi.number, line, spi.name()),
+            _ => line_doubt(cx, LineId::flexcomm(spi.number, line), spi.name()),
         }
         u32::from(level == Level::High)
     })
@@ -779,7 +782,7 @@ async fn slave(cx: &SpiCx) -> Result<(), &'static str> {
 impl Slave<'_> {
     /// Report what is unclear about the pin of `line`.
     fn doubt(&self, line: usize) {
-        spi(self.cx, |spi, cx| line_doubt(cx, spi.number, line, spi.name()));
+        spi(self.cx, |spi, cx| line_doubt(cx, LineId::flexcomm(spi.number, line), spi.name()));
     }
 
     /// Be selected or not, as `levels` say.

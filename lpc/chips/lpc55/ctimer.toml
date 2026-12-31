@@ -2,6 +2,13 @@
 
 interrupts = ["global"]
 
+# Table 537. INPUTMUX selects the capture inputs.
+[signals]
+MAT0 = "out"
+MAT1 = "out"
+MAT2 = "out"
+MAT3 = "out"
+
 [register]
 IR = { offset = 0x00, reset = "0xXXXX_XX00", checked = true }
 TCR = { offset = 0x04, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX00", checked = true }

@@ -52,9 +52,10 @@ use microsim_core::{Finding, FindingKind, PeripheralFault};
 
 use crate::Shared;
 use crate::bus::{Bus, Modelled, Refused};
+use crate::clocks::Function;
 use crate::fifos::{self, FIFOWR, Fifos, check};
 use crate::flexcomm::{Flexcomm, is_clocked};
-use crate::pads::{CTS, INTERFACES, LINES, Line, RTS, RXD, TXD, line_doubt};
+use crate::pads::{CTS, INTERFACES, LINES, Line, LineId, RTS, RXD, TXD, line_doubt};
 
 const CFG: u32 = 0x000;
 const CTL: u32 = 0x004;
@@ -312,7 +313,7 @@ impl Usart {
     /// Report a baud rate that the USART is not made for.
     fn baud_check(&self, cx: &mut BusCx) {
         let time = cx.time();
-        let clock = cx.shared::<Shared>().clocks.flexcomm(self.number, time);
+        let clock = cx.shared::<Shared>().clocks.function(Function::Flexcomm(self.number), time);
         if clock.is_some_and(|(rate, _)| rate.nominal_hz > MAX_BAUD * self.bit()) {
             let (kind, by) = (FindingKind::SpeedGrade, "a baud rate of a USART above 10 Mbit/s");
             cx.report(Finding { kind, net: None, time, by, component: () });
@@ -522,7 +523,7 @@ fn rxd_look(cx: &Cx<Bus<Flexcomm>>) -> Option<bool> {
         let level = cx.nets.level(usart.rxd());
         let idle = usart.rxd_is_idle(level);
         if idle.is_none() && level != Level::Floating && usart.fifos.receives() {
-            line_doubt(cx, usart.number, RXD, usart.name());
+            line_doubt(cx, LineId::flexcomm(usart.number, RXD), usart.name());
         }
         idle
     })
@@ -628,7 +629,7 @@ async fn cts_watch(cx: &Cx<Bus<Flexcomm>>) {
     loop {
         usart(cx, |usart, cx| {
             if usart.cfg & CTSEN != 0 && cx.nets.level(cts) == Level::Unknown {
-                line_doubt(cx, usart.number, CTS, usart.name());
+                line_doubt(cx, LineId::flexcomm(usart.number, CTS), usart.name());
             }
         });
         let before = cx.level(cts);
