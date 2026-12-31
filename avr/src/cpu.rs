@@ -1,5 +1,6 @@
 //! The AVR CPU cores of the ATmega and ATtiny chips: [`Cpu`], with the classic
-//! instruction set, AVRe or AVRe+.
+//! instruction set, AVRe or AVRe+, and `ReducedCpu`, with the reduced one,
+//! AVRrc.
 //!
 //! They are an [`AvrCpu`] each, which has what the cores share, with an
 //! [`InstructionSet`] of its own.
@@ -15,8 +16,12 @@ pub use crate::alu::{Cycles, flag};
 use crate::sleep::Asleep;
 
 mod classic;
+#[cfg(feature = "rc")]
+pub mod reduced;
 
 pub use classic::Classic;
+#[cfg(feature = "rc")]
+pub use reduced::Reduced;
 
 /// Data-space addresses of the registers that live inside a [`Classic`] core.
 pub const SPL: u16 = 0x5D;
@@ -65,6 +70,10 @@ pub struct Config {
 
 /// The core of the ATmega and ATtiny chips with the classic instruction set.
 pub type Cpu = AvrCpu<Classic>;
+
+/// The core of the ATtiny4, 5, 9 and 10, with the reduced instruction set.
+#[cfg(feature = "rc")]
+pub type ReducedCpu = AvrCpu<Reduced>;
 
 /// What a core does that not every [`AvrCpu`] does alike.
 ///
