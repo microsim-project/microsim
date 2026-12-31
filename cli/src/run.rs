@@ -19,8 +19,8 @@ use microsim::{Part, PartBuilder, PartError};
 /// nothing more to do or the time is up.
 #[derive(Debug, clap::Args)]
 pub struct Args {
-    /// The part to run on, by its ordering code, such as `ATmega328P-PU` or
-    /// `STM32C031C6T`.
+    /// The part to run on, by its ordering code, such as `ATmega328P-PU`,
+    /// `STM32C031C6T` or `nRF52840-QIAA-F`.
     #[arg(long, value_name = "PART")]
     chip: String,
 
@@ -81,14 +81,28 @@ pub fn run(args: &Args) -> Result<(), String> {
     let volts = if listing.family == Family::Avr { 5.0 } else { 3.3 };
     let rails = sim.supply_add("VCC", "GND", volts);
     let part = builder.rails(rails).build("U1", &mut sim).map_err(text)?;
-    if listing.family == Family::Avr {
-        let net = |signal| part.pad(pad(chip, signal)).map_err(|error| error.to_string());
-        let (input, output, ground) = (net("XTAL1")?, net("XTAL2")?, rails.gnd);
-        let crystal = Crystal::new(Frequency::from_hz(AVR_CLOCK_HZ));
-        let mut y1 = sim.component_build("Y1", None);
-        crystal_add(&mut y1, Pins { input, output, ground }, crystal, Capacitance::from_pf(22));
+    for (reference, [input, output], hz, pf) in crystals(listing.family) {
+        let net = |signal| pin(&part, pad(chip, signal));
+        let pins = Pins { input: net(input)?, output: net(output)?, ground: rails.gnd };
+        let crystal = Crystal::new(Frequency::from_hz(*hz));
+        let mut board = sim.component_build(*reference, None);
+        crystal_add(&mut board, pins, crystal, Capacitance::from_pf(*pf));
     }
     simulate(sim, rails, &part, (listing, chip), args)
+}
+
+/// The crystals on a part of `family`: the reference, the signals of the pins
+/// that it is between, its frequency in Hz and its load capacitors in pF.
+fn crystals(family: Family) -> &'static [(&'static str, [&'static str; 2], u64, u64)] {
+    match family {
+        Family::Avr => &[("Y1", ["XTAL1", "XTAL2"], AVR_CLOCK_HZ, 22)],
+        // A XIAO nRF52840 has crystals of these frequencies. XL1 and XL2 are on
+        // P0.00 and P0.01 (4413_417 v1.11 table 61).
+        Family::Nrf => {
+            &[("Y1", ["XC1", "XC2"], 32_000_000, 12), ("Y2", ["XL1", "XL2"], 32_768, 12)]
+        }
+        _ => &[],
+    }
 }
 
 /// The name of the pad of `chip` that carries `signal`.

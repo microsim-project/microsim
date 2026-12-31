@@ -59,7 +59,7 @@ for source in "$chip"/gcc_startup_nrf52840.S "$chip"/system_nrf52840.c \
     $cc -w -c -o "$build/objects/$(basename "${source%.*}").o" "$source"
 done
 
-for program in analog blink echo guard spi twi; do
+for program in analog blink echo guard hello spi twi; do
     # Without --nmagic the ELF headers would be in the first segment, before the
     # vectors.
     $cc -Wall -Wextra -nostartfiles -nostdlib -s -L "$bsp/mdk" -L "$bsp/mdk/common" \

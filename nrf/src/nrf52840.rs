@@ -186,7 +186,7 @@ impl Config {
             device,
             part: None,
             ficr: Vec::new(),
-            ficr_words: ficr::Words::new(),
+            ficr_words: ficr::UNDOCUMENTED.into(),
             temperature: None,
             params: Params::default(),
         }
@@ -209,12 +209,14 @@ impl Config {
     }
 
     /// Have the word at `offset` in the FICR, which the documents leave out,
-    /// hold `value`. Without it, reading the word is a fault. Building the chip
-    /// fails if the FICR has a register there, or no such word.
+    /// hold `value`. Building the chip fails if the FICR has a register there,
+    /// or no such word.
     ///
-    /// Nordic's start-up code and drivers read the words at 0x130 and 0x134 to
-    /// tell which errata apply. By the tables in `nrf52_erratas.h` of nrfx they
-    /// are 8 on an nRF52840 and 3 on its revision 3, which this chip is.
+    /// Without it, reading the word is a fault, but for those at 0x130 and
+    /// 0x134. Nordic's start-up code and drivers read them to tell which errata
+    /// apply. By the tables in `nrf52_erratas.h` of nrfx they are 8 on an
+    /// nRF52840 and 3 on its revision 3, which this chip is, and so they are
+    /// here. This is not confirmed on hardware.
     pub fn ficr_word(mut self, offset: u32, value: u32) -> Config {
         self.ficr_words.insert(offset, value);
         self

@@ -191,3 +191,21 @@ fn a_usart_on_several_pads_needs_its_pins_given() {
     let output = microsim(&[&args[..], &pins[..]].concat());
     assert!(output.status.success(), "{}", stderr(&output));
 }
+
+/// `hello.c` is built with Nordic's nrfx, whose start-up code reads words of
+/// the FICR that no document has. It prints once the 32 MHz and the 32.768 kHz
+/// crystal oscillate, the latter after 0.25 s (4413_417 v1.11 section 5.4.4.3).
+/// UARTE0 is on the pins of the firmware's choice, here TX and RX of a XIAO
+/// nRF52840.
+#[test]
+fn an_nrf52840_runs_firmware_built_with_nrfx() {
+    let hello = "../nrf/tests/firmware/hello.elf";
+    let args = ["run", "--chip", "nRF52840-QIAA-F", hello, "--uart", "1000000"];
+    let output = microsim(&[&args[..], &["--uart-pins", "P1.12,P1.11"]].concat());
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "Hello from the nRF52840!\n");
+
+    let output = microsim(&args);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stderr(&output).contains("give the pins with --uart-pins"), "{}", stderr(&output));
+}

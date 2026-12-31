@@ -14,9 +14,6 @@ use crate::two_wire::{eeprom_place, pull_up_place};
 
 /// The chip on a XIAO nRF52840, as far as the firmware needs it: with both
 /// crystals.
-///
-/// The words of the FICR that no document has are those from which nrfx tells
-/// an nRF52840 of revision 3.
 fn xiao(elf: &[u8], celsius: f64) -> Standalone {
     xiao_wired(elf, celsius, [])
 }
@@ -24,7 +21,6 @@ fn xiao(elf: &[u8], celsius: f64) -> Standalone {
 /// Such a chip, with a wire between the pads of each pair.
 fn xiao_wired<const N: usize>(elf: &[u8], celsius: f64, wires: [[&str; 2]; N]) -> Standalone {
     let config = Config::new(device()).part("nRF52840-QIAA-F").temperature(celsius);
-    let config = config.ficr_word(0x130, 8).ficr_word(0x134, 3);
     let wire = |sim: &mut Sim, _, chip| {
         wires.iter().fold(chip, |chip: MachineBuilder<_>, &[from, to]| {
             let net = sim.net_add(from);

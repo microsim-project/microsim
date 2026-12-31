@@ -14,9 +14,11 @@
 //! The calibration of the random number generator for NIST 800-90B, TRNG90B,
 //! has no contents, as no document gives any, so that reading it is a fault.
 //!
-//! So is reading a word that no document has. Nordic's start-up code and nrfx
-//! read two of them, at 0x130 and 0x134, to tell the chip and its revision. A
-//! test that runs such firmware gives them itself, with
+//! So is reading a word that no document has, but for two, at 0x130 and 0x134.
+//! Nordic's start-up code and nrfx read them to tell the chip and its revision,
+//! so that no firmware built with nrfx runs without them. They hold what
+//! `nrf52_erratas.h` of nrfx v4.7.1 has for revision 3 of the nRF52840, which
+//! is not confirmed on hardware. A test can choose them, and give others, with
 //! [`Config::ficr_word`](crate::nrf52840::Config::ficr_word).
 
 use std::collections::BTreeMap;
@@ -32,8 +34,11 @@ use crate::unmodelled::Registers;
 /// The registers' contents, by name.
 pub(crate) type Contents = BTreeMap<String, u32>;
 
-/// Words that no document has, which a test gives, by offset.
+/// Words that no document has, by offset.
 pub(crate) type Words = BTreeMap<u32, u32>;
+
+/// The words from which Nordic's code tells an nRF52840, and its revision 3.
+pub(crate) const UNDOCUMENTED: [(u32, u32); 2] = [(0x130, 8), (0x134, 3)];
 
 /// "Production tests done".
 const DONE: u32 = 0xBB42_319F;

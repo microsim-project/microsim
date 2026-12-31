@@ -5,6 +5,7 @@ What changes for users of `microsim-cli`.
 ## 0.3.0 (unreleased)
 
 - Needs Rust 1.95 or later. It was 1.91.
+- Runs firmware on the nRF52840, with a 32 MHz and a 32.768 kHz crystal.
 
 ## 0.2.0
 

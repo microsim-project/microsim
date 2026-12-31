@@ -64,15 +64,25 @@ fn a_word_of_the_ficr_without_contents_is_a_fault() {
     assert!(text.contains("a write to the FICR"), "{text}");
 }
 
-/// Nordic's code reads the words at 0x130 and 0x134, which neither 4413_417 nor
-/// 4413_679 has.
+/// Nordic's code tells the chip and its revision from the words at 0x130 and
+/// 0x134, which neither 4413_417 nor 4413_679 has. `nrf52_erratas.h` of nrfx
+/// v4.7.1 has 8 for the nRF52840 and 3 for its revision 3.
 #[test]
-fn a_word_that_no_document_has_is_a_fault_until_a_test_gives_it() {
-    assert!(idle().try_get(FICR + 0x130).is_err());
+fn the_ficr_tells_nordics_code_the_revision() {
+    let mut mcu = idle();
+    assert_eq!([mcu.get(FICR + 0x130), mcu.get(FICR + 0x134)], [8, 3]);
+    let config = Config::new(device()).part("nRF52840-QIAA-F").ficr_word(0x134, 2);
+    let mut mcu = Standalone::new(config).unwrap();
+    assert_eq!([mcu.get(FICR + 0x130), mcu.get(FICR + 0x134)], [8, 2]);
+}
+
+#[test]
+fn any_other_word_that_no_document_has_is_a_fault_until_a_test_gives_it() {
+    assert!(idle().try_get(FICR + 0x138).is_err());
     let config = || Config::new(device()).part("nRF52840-QIAA-F");
-    let mut mcu = Standalone::new(config().ficr_word(0x130, 8)).unwrap();
-    assert_eq!(mcu.get(FICR + 0x130), 8);
-    assert!(mcu.try_get(FICR + 0x134).is_err());
+    let mut mcu = Standalone::new(config().ficr_word(0x138, 5)).unwrap();
+    assert_eq!(mcu.get(FICR + 0x138), 5);
+    assert!(mcu.try_get(FICR + 0x13C).is_err());
 
     for (offset, why) in [
         (0x100, "its FICR has INFO_PART at 0x100"),
