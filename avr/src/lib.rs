@@ -105,6 +105,7 @@ mod gpior;
 mod gtccr;
 mod jtag;
 mod layout;
+mod lin;
 mod pll;
 mod portcr;
 mod power;

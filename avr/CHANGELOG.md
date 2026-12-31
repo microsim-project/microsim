@@ -54,7 +54,7 @@ What changes for users of `microsim-avr`.
   ports and PORTCR, external interrupts, EEPROM, Timer/Counter0, which can run
   asynchronously from XTAL1, Timer/Counter1 with the eight outputs of TCCR1D,
   watchdog, ADC with its differential channels, analog comparator, SPI, USI on
-  either set of pins, and self-programming.
+  either set of pins, LIN and UART controller, and self-programming.
 - `Config::revision` builds an ATtiny25, ATtiny45 or ATtiny85 as an older silicon
   revision, with its power-on reset and without BODS where that revision has
   none.

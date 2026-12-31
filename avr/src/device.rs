@@ -32,7 +32,7 @@ use crate::revision::chip_as;
 use crate::sleep::Mode;
 use crate::system::{self, BodWakeUp, Control, System};
 use crate::{
-    adc, clkcr, comparator, cpu, exint, fast_timer, gtccr, power, remap, spi, spm, timer8,
+    adc, clkcr, comparator, cpu, exint, fast_timer, gtccr, lin, power, remap, spi, spm, timer8,
     timer8_16, timer10, timer16, tocpm, twi, twi_slave, ulp_erratum, usart, usb, usi, wdt, xmem,
 };
 
@@ -392,6 +392,13 @@ pub(crate) enum Model {
         /// Those that REMAP moves it to, where it can, in the same order.
         alternative: Option<[Pin; 4]>,
     },
+    /// The LIN and UART controller.
+    Lin {
+        layout: Layout,
+        vectors: lin::Vectors,
+        txd: Pin,
+        rxd: Pin,
+    },
     /// The timers' output compare pin multiplexer, with TOCC0 on, or TCCR1D.
     Tocpm {
         layout: Layout,
@@ -661,7 +668,7 @@ type Plan = fn(&mut Planner, &desc::Peripheral) -> Result<(), Error>;
 
 /// The models, by the kind they model. The ports come first: other models
 /// take pins over.
-const MODELS: [(&str, Plan); 39] = [
+const MODELS: [(&str, Plan); 40] = [
     ("port", port_plan),
     ("jtag", jtag_plan),
     ("xmem", xmem_plan),
@@ -690,6 +697,7 @@ const MODELS: [(&str, Plan); 39] = [
     ("tc8_fast", fast_timer_plan),
     ("tocpm", tocpm_plan),
     ("usart", usart_plan),
+    ("lin", lin_plan),
     ("spi", spi_plan),
     ("twi", twi_plan),
     ("twi_slave", twi_slave_plan),
@@ -1250,6 +1258,19 @@ fn usart_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<()
     let (txd, rxd, xck) = (txd?, rxd?, xck?);
     let model = Model::Usart { layout, vectors, start, txd, rxd, alternative, xck, flow };
     planner.add(name, addresses, model);
+    Ok(())
+}
+
+/// The LIN and UART controller.
+fn lin_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
+    let name = &peripheral.name;
+    let (layout, addresses) = planner.layout(peripheral, name, &lin::REGISTERS)?;
+    let vectors = lin::Vectors {
+        complete: planner.vector(peripheral, "LIN_TC")?,
+        error: planner.vector(peripheral, "LIN_ERR")?,
+    };
+    let [txd, rxd] = ["TXD", "RXD"].map(|signal| planner.signal(peripheral, signal));
+    planner.add(name, addresses, Model::Lin { layout, vectors, txd: txd?, rxd: rxd? });
     Ok(())
 }
 

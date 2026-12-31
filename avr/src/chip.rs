@@ -46,8 +46,8 @@ use super::gtccr::Gtccr;
 use super::sleep::{Asleep, Mode, Slept};
 use super::system::{Jtd, NO_CALIBRATION, System};
 use super::{
-    Bus, ComponentFault, Cycles, adc, comparator, eeprom, exint, fast_timer, jtag, reset, spi, spm,
-    timer, timer8, timer10, timer16, twi, twi_slave, usart, usb, usi, wdt, xmem, xtal1,
+    Bus, ComponentFault, Cycles, adc, comparator, eeprom, exint, fast_timer, jtag, lin, reset, spi,
+    spm, timer, timer8, timer10, timer16, twi, twi_slave, usart, usb, usi, wdt, xmem, xtal1,
 };
 use crate::ccp::Ccp;
 use crate::clock_switch::Fused;
@@ -2240,6 +2240,31 @@ fn usart_pins<'a>(
     usarts
 }
 
+/// The wires of the LIN and UART controller, if the chip has one, and the port
+/// pins it takes over.
+fn lin_pins(
+    device: &Device,
+    sim: &mut Builder,
+    pins: &mut BTreeMap<char, Pins>,
+) -> Option<lin::Wires> {
+    let (txd, rxd) = device.models.iter().find_map(|planned| match &planned.model {
+        Model::Lin { txd, rxd, .. } => Some((txd, rxd)),
+        _ => None,
+    })?;
+    let mut port = |pin: &Pin, takeover| {
+        let port = pins.get_mut(&pin.port).expect("a pin is on a port");
+        port.take_over(pin.bit, takeover);
+        port.input(pin.bit)
+    };
+    let [txd_net, rxen_net, loopback_net] =
+        ["LIN_TXD", "LIN_RXEN", "LIN_LOOPBACK"].map(|name| sim.net_add(name));
+    port(txd, Takeover::Output(txd_net));
+    let rxd = port(rxd, Takeover::Input(rxen_net));
+    let [txd, rxen, loopback] =
+        [txd_net, rxen_net, loopback_net].map(|net| sim.driver_add(net, INTERNAL));
+    Some(lin::Wires { txd, rxen, rxd, loopback, loopback_net })
+}
+
 /// The wires of the SPI, if the chip has one, and the port pins it takes
 /// over.
 ///
@@ -2676,6 +2701,8 @@ struct Wiring<'a> {
     clock: [Option<InputId>; 2],
     /// See [`usart_pins`].
     usarts: BTreeMap<&'a str, (usart::Wires, Option<usart::Wires>)>,
+    /// See [`lin_pins`].
+    lin: Option<lin::Wires>,
     /// See [`timer_outputs`].
     timer_outputs: BTreeMap<&'a str, Vec<Option<DriverId>>>,
     /// The USB controller's pads, if the chip has one.
@@ -2859,6 +2886,7 @@ fn on_io_clock(model: &Model) -> bool {
         | Model::Timer10 { .. }
         | Model::FastTimer { .. }
         | Model::Usart { .. }
+        | Model::Lin { .. }
         | Model::Spi { .. } => true,
         Model::Usb { .. }
         | Model::Twi { .. }
@@ -3144,6 +3172,10 @@ fn model_add(
             let wires = wiring.usarts[name];
             peripherals.push(name, usart::placed(wires, layout.clone(), *vectors, *start))
         }
+        Model::Lin { layout, vectors, .. } => {
+            let wires = wiring.lin.expect("made with the ports");
+            peripherals.push(name, lin::placed(wires, layout.clone(), *vectors))
+        }
         Model::System { layout, clock_switch, clkcr, pll, fast_pll, control, exint } => {
             let modes = device.sleep_modes.iter().map(|&(mode, _)| mode).collect();
             let start_up = fuses::start_up(&fused.clocks, fused.cksel, fused.sut);
@@ -3357,6 +3389,7 @@ impl Core for Cpu {
             spi = spi_pins(device, sim, &mut pins);
         }
         let usarts = usarts.unwrap_or_else(|| usart_pins(device, sim, &mut pins, &mut output_nets));
+        let lin = lin_pins(device, sim, &mut pins);
         let captures = comparator_captures(device, sim);
         let aref_taken = aref_pin(device, sim, &mut pins);
 
@@ -3396,6 +3429,7 @@ impl Core for Cpu {
             pin_inputs,
             clock: clock_inputs,
             usarts,
+            lin,
             timer_outputs,
             tocpm,
             usb: usb_pads,

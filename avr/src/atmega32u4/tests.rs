@@ -67,6 +67,7 @@ fn the_models_have_the_atmega32u4s_vectors_and_pins() {
             }
             Model::Portcr { .. } => panic!("the ATmega32U4 has no PORTCR"),
             Model::Usi { .. } => panic!("the ATmega32U4 has no USI"),
+            Model::Lin { .. } => panic!("the ATmega32U4 has no LIN controller"),
             Model::FastTimer { .. } | Model::Timer8Or16 { .. } => {
                 panic!("the ATmega32U4 has no such timer")
             }

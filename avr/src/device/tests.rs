@@ -52,6 +52,7 @@ fn the_atmega328p_has_its_memories_and_every_model_where_the_model_has_it() {
             }
             Model::Portcr { .. } => panic!("the ATmega328P has no PORTCR"),
             Model::Usi { .. } => panic!("the ATmega328P has no USI"),
+            Model::Lin { .. } => panic!("the ATmega328P has no LIN controller"),
             Model::FastTimer { .. }
             | Model::Timer8 {
                 kind: timer8::Kind::CompareOnly | timer8::Kind::AsynchronousOneUnit,

@@ -46,6 +46,7 @@ const MCUCR: u16 = 0x55;
 const SPMCSR: u16 = 0x57;
 const WDTCR: u16 = 0x60;
 const PRR: u16 = 0x64;
+const LINCR: u16 = 0xC8;
 const OSCCAL: u16 = 0x66;
 const PCICR: u16 = 0x68;
 const EICRA: u16 = 0x69;
@@ -264,6 +265,10 @@ fn the_models_have_the_attiny167s_vectors_and_pins() {
                 let port_a = usi::Pins { data_in: pa(4), data_out: pa(2), usck: pa(5) };
                 assert_eq!(*pins, [port_b, port_a]);
             }
+            Model::Lin { vectors, txd, rxd, .. } => {
+                assert_eq!((vectors.complete, vectors.error), (12, 13));
+                assert_eq!([*txd, *rxd], [pa(1), pa(0)]);
+            }
             Model::Eeprom { vector, size, .. } => assert_eq!((*vector, *size), (16, 512)),
             Model::Wdt { vector, kind, .. } => {
                 assert_eq!((*vector, *kind), (5, wdt::Kind::Single));
@@ -303,6 +308,7 @@ fn the_models_have_the_attiny167s_vectors_and_pins() {
         "PORTCR",
         "SPM",
         "GTCCR",
+        "LIN",
     ]);
     names.sort_unstable();
     expected.sort_unstable();
@@ -1312,7 +1318,7 @@ fn bodlevel_selects_the_level_of_the_brown_out_detector() {
 /// "I/O registers can not be read or written" (section 5.7).
 #[test]
 fn prr_shuts_each_peripheral_down() {
-    let registers = [(4, SPCR), (3, TCNT1L), (2, TCNT0), (1, USISR), (0, ADCSRA)];
+    let registers = [(5, LINCR), (4, SPCR), (3, TCNT1L), (2, TCNT0), (1, USISR), (0, ADCSRA)];
     for (bit, _) in registers {
         for (other, addr) in registers {
             let mut mcu = build_for(board(), |a| {
@@ -1392,28 +1398,14 @@ fn the_signature_row_has_the_calibration_of_the_rc_oscillator() {
 
 // ---- what is not modelled ----
 
-/// What has no model faults, naming the register: the LIN/UART controller, the
-/// dynamic clock switch and debugWIRE.
+/// What has no model faults, naming the register: the dynamic clock switch and
+/// debugWIRE.
 #[test]
 fn registers_without_a_model_fault() {
     let mut mcu = board().build().unwrap();
-    for (address, name) in [
-        (0x51, "DWDR"),
-        (0x62, "CLKCSR"),
-        (0x63, "CLKSELR"),
-        (0xC8, "LINCR"),
-        (0xC9, "LINSIR"),
-        (0xCA, "LINENIR"),
-        (0xCB, "LINERR"),
-        (0xCC, "LINBTR"),
-        (0xCD, "LINBRRL"),
-        (0xCE, "LINBRRH"),
-        (0xCF, "LINDLR"),
-        (0xD0, "LINIDR"),
-        (0xD1, "LINSEL"),
-        (0xD2, "LINDAT"),
-        (0x49, "a reserved I/O register"),
-    ] {
+    for (address, name) in
+        [(0x51, "DWDR"), (0x62, "CLKCSR"), (0x63, "CLKSELR"), (0x49, "a reserved I/O register")]
+    {
         let Err(Fault::Component { fault: ComponentFault::Unmodelled { what }, .. }) =
             mcu.read(address, Size::Byte)
         else {

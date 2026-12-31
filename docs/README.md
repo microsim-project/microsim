@@ -176,9 +176,8 @@ The chips that are currently implemented are:
   its comparator, the sampled brown-out detector and the high drive of port C.
   The [ATtiny1634][attiny1634] without the collisions of its TWI, the hysteresis
   of its comparator, the sampled brown-out detector and the hardware for touch
-  sensing. The [ATtiny87 and 167][attiny167] without their LIN and UART
-  controller, the dynamic clock switch, the current source and the output of the
-  voltage reference.
+  sensing. The [ATtiny87 and 167][attiny167] without their dynamic clock switch,
+  the current source and the output of the voltage reference.
 - The [STM32C031][stm32c031], STM32G071 and STM32F303, in the `microsim-stm32`
   crate, and the STM32F411 and the STM32U545 with models of some of their
   peripherals, which the documentation of `stm32f411` and `stm32u545` lists.
