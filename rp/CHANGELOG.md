@@ -58,6 +58,8 @@ What changes for users of `microsim-rp`.
   interrupt could stay requested, the UART sent the rest of its character, and
   after a short reset the first transfer of a UART, an SPI or an I2C could come
   late or be lost.
+- RP2040: SYSINFO's CHIP_ID reads as 0x20002927, as the Pico SDK expects. It was
+  0x20002926, at which a debug build of `rp2040_chip_version` stops.
 
 ## 0.2.0
 

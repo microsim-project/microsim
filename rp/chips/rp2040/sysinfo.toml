@@ -2,10 +2,13 @@
 # From SYSINFO. CHIP_ID is checked against the RP2040 datasheet, build
 # 4c5ccacb2c2f, table 358: REVISION, bits 31 to 28, resets to 0x2, PART, bits
 # 27 to 12, to 0x0002 and MANUFACTURER, bits 11 to 0, to 0x926. The SVD has 0.
+# The value here has MANUFACTURER 0x927, as the Pico SDK 2.3.1 does: its
+# rp2040_chip_version() asserts that, and its sysinfo.h has the register reset
+# to 0x20002927.
 # PLATFORM and GITREF_RP2040 have no model: section 2.20.1 and table 359
 # disagree on PLATFORM, and table 360 gives GITREF_RP2040 no reset value.
 
 [register]
-CHIP_ID = { offset = 0x00, reset = 0x2000_2926, checked = true }
+CHIP_ID = { offset = 0x00, reset = 0x2000_2927, checked = true }
 PLATFORM = { offset = 0x04, reset = 0x0000_0000 }
 GITREF_RP2040 = { offset = 0x40, reset = 0x0000_0000 }

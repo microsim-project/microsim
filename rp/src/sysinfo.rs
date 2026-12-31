@@ -21,8 +21,12 @@ const PLATFORM: u32 = 0x004;
 const GITREF_RP2040: u32 = 0x040;
 
 /// CHIP_ID of a B2 chip (table 358): REVISION, bits 31 to 28, is 2, PART,
-/// bits 27 to 12, is 2, and MANUFACTURER, bits 11 to 0, is 0x926.
-const B2: u32 = 0x2 << 28 | 0x0002 << 12 | 0x926;
+/// bits 27 to 12, is 2, and MANUFACTURER, bits 11 to 0, is 0x927.
+///
+/// The datasheet has MANUFACTURER as 0x926. The Pico SDK 2.3.1 has 0x927, which
+/// its `rp2040_chip_version` asserts.
+// TODO: read it on hardware.
+const B2: u32 = 0x2 << 28 | 0x0002 << 12 | 0x927;
 
 /// The register the model implements. Reads of the others are faults.
 pub(crate) const REGISTERS: &[Modelled] =
@@ -81,12 +85,13 @@ mod tests {
     ///
     /// RP2040-datasheet build 4c5ccacb2c2f table 358: REVISION, bits 31 to 28,
     /// reads 0x2, PART, bits 27 to 12, 0x0002 and MANUFACTURER, bits 11 to 0,
-    /// 0x926.
+    /// 0x926. The Pico SDK 2.3.1 disagrees: `rp2040_chip_version` asserts that
+    /// MANUFACTURER is 0x927, so that a debug build stops on another value.
     #[test]
     fn chip_id_names_revision_2_of_part_2() {
         let mut chip = crate::tests::chip();
         crate::tests::release(&mut chip, "SYSINFO");
-        assert_eq!(chip.read(CHIP_ID, Size::Word), Ok(0x2000_2926));
+        assert_eq!(chip.read(CHIP_ID, Size::Word), Ok(0x2000_2927));
     }
 
     /// A narrow read of CHIP_ID picks its bytes out of the register.
@@ -98,7 +103,7 @@ mod tests {
         let mut chip = crate::tests::chip();
         crate::tests::release(&mut chip, "SYSINFO");
         assert_eq!(chip.read(CHIP_ID + 3, Size::Byte), Ok(0x20));
-        assert_eq!(chip.read(CHIP_ID, Size::Half), Ok(0x2926));
+        assert_eq!(chip.read(CHIP_ID, Size::Half), Ok(0x2927));
     }
 
     /// CHIP_ID is a fault while RESETS holds SYSINFO in reset, as it does from
