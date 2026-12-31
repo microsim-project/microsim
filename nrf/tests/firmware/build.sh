@@ -73,3 +73,18 @@ for program in analog blink echo guard hello spi twi usb; do
         -T "$chip/nrf52840_xxaa.ld" -Wl,--gc-sections,--nmagic,--no-warn-rwx-segments \
         -o "$program.elf" "$program.c" $objects "$build"/objects/*.o -lc_nano -lgcc
 done
+
+# A serial port over the USB, with TinyUSB.
+tinyusb=../../../vendor/pico-sdk/lib/tinyusb/src
+if [ ! -d "$tinyusb" ]; then
+    echo "fetch TinyUSB: git submodule update --init vendor/pico-sdk" >&2
+    echo "and git -C vendor/pico-sdk submodule update --init lib/tinyusb" >&2
+    exit 1
+fi
+$cc -Wall -Wextra -nostartfiles -s -Iserial -I"$tinyusb" \
+    -isystem "$nrfx/drivers/src" -L "$bsp/mdk" -L "$bsp/mdk/common" \
+    -T "$chip/nrf52840_xxaa.ld" -Wl,--gc-sections,--nmagic,--no-warn-rwx-segments \
+    --specs=nano.specs -o serial.elf serial/serial.c "$tinyusb/tusb.c" \
+    "$tinyusb/common/tusb_fifo.c" "$tinyusb/device/usbd.c" "$tinyusb/device/usbd_control.c" \
+    "$tinyusb/class/cdc/cdc_device.c" "$tinyusb/portable/nordic/nrf5x/dcd_nrf5x.c" \
+    "$build/objects/gcc_startup_nrf52840.o" "$build/objects/system_nrf52840.o"

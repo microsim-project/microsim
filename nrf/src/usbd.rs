@@ -756,9 +756,11 @@ impl Usbd {
             2 => DataPid::Data1,
             _ => return Err(Refused::Undefined("a reserved VALUE of DTOGGLE")),
         };
-        if address != self.selected {
+        // TinyUSB writes DATA0 without selecting the endpoint as it opens one.
+        // What that does is open, but for a toggle that is DATA0 already.
+        if address != self.selected && self.endpoint(address).toggle != toggle {
             return Err(Refused::Undefined(
-                "a data toggle written to DTOGGLE without selecting its endpoint first",
+                "a data toggle changed by DTOGGLE without selecting its endpoint first",
             ));
         }
         self.endpoint(address).toggle = toggle;
@@ -777,19 +779,18 @@ impl Usbd {
         if self.state != State::Ready {
             return Err(Refused::Undefined("a write to LOWPOWER before the USBD is ready"));
         }
-        self.lowpower = match self.lowpower {
-            Power::Low if is_low => Power::Low,
+        // TinyUSB's `tud_remote_wakeup` writes ForceNormal again if it is
+        // called while the host resumes. A write that changes nothing does
+        // nothing here. TODO: check on hardware that it does not give
+        // USBWUALLOWED again.
+        match self.lowpower {
+            _ if is_low => self.lowpower = Power::Low,
             Power::Low => {
                 let awake = io.bus.clock.edge_at_or_after(io.bus.time() + READY_AFTER);
-                Power::Waking(awake)
+                self.lowpower = Power::Waking(awake);
             }
-            _ if is_low => Power::Low,
-            _ => {
-                return Err(Refused::Undefined(
-                    "ForceNormal written to LOWPOWER while the USBD is not in low power mode",
-                ));
-            }
-        };
+            Power::Waking(_) | Power::Normal => {}
+        }
         Ok(())
     }
 

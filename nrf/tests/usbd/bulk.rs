@@ -198,7 +198,9 @@ fn dtoggle_reads_and_sets_the_data_toggle() {
     assert_eq!(b.mcu.get(DTOGGLE), n | DATA0);
     send(&mut b, &[2]);
     assert_eq!(b.r#in(&mut pipe()), Ok(vec![2]));
-    let fault = b.refused(DTOGGLE, u32::from(N) | DATA0);
+    // The toggle of the OUT endpoint is DATA0 already.
+    b.mcu.set(DTOGGLE, u32::from(N) | DATA0);
+    let fault = b.refused(DTOGGLE, u32::from(N) | DATA1);
     assert!(fault.contains("without selecting"), "{fault}");
     assert!(b.mcu.try_set(DTOGGLE, n | 3 << 8).is_err());
 }

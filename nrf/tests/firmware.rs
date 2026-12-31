@@ -6,11 +6,12 @@ use microsim_core::sim::net::{Drive, Level};
 use microsim_core::sim::{Sim, State, Time};
 use microsim_core::units::Voltage;
 use microsim_devices::serial::{Frame, SerialPort};
+use microsim_devices::usb::cdc::{AcmPort, LineCoding};
 use microsim_loader::{EM_ARM, elf_parse};
 use microsim_nrf::nrf52840::{Config, Standalone, Stop, device};
 use microsim_proto::usb::transaction::{Endpoint, Failure};
 
-use crate::chip::{bench, crystal_place, level, usb_host};
+use crate::chip::{bench, crystal_place, level, usb_host, wait};
 use crate::two_wire::{eeprom_place, pull_up_place};
 
 /// The chip on a XIAO nRF52840, as far as the firmware needs it: with both
@@ -195,6 +196,56 @@ fn firmware_with_nrfx_echoes_bulk_packets_over_usb() {
     assert_eq!([&strings[&1][..], &strings[&2]], ["nrf", "Echo"]);
     assert_eq!(echoes, [true; 5]);
     assert_eq!(level(&mcu, LED), Level::Low);
+    assert_eq!(mcu.sim.findings(), []);
+}
+
+/// `firmware/serial/serial.c`: TinyUSB's driver echoes on a serial port,
+/// enumerates, sleeps with the bus, and wakes the host with a button, twice.
+#[test]
+fn firmware_with_tinyusb_is_a_serial_port_that_wakes_the_host() {
+    let mut mcu = xiao(include_bytes!("firmware/serial.elf"), 25.0);
+    let button = bench(&mut mcu, "P1.11");
+    let (mut host, _) = usb_host(&mut mcu);
+    let mut script = mcu.sim.component_build("the host's script", None);
+    let mut port = AcmPort::new(&mut script, &host);
+    let task = script.spawn(|cx| async move {
+        cx.delay(Time::from_ms(5)).await;
+        let mut texts = Vec::new();
+        let mut names = Vec::new();
+        for text in ["hello, usb! ".repeat(12), "and again".to_owned()] {
+            let mut found = host.enumerate(5).await.unwrap();
+            port.open(&found, LineCoding::new(115_200)).await.unwrap();
+            port.send(text.as_bytes()).await;
+            texts.push(port.bytes_receive(text.len()).await);
+            port.close().await.unwrap();
+            // SET_FEATURE(DEVICE_REMOTE_WAKEUP) (USB 2.0 section 9.4.9).
+            let request = [0x00, 0x03, 1, 0, 0, 0, 0, 0];
+            host.control_write(&mut found.control, request, &[]).await.unwrap();
+            host.suspend().await;
+            cx.delay(Time::from_ms(10)).await;
+            host.resumed().await;
+            // TinyUSB sees the end of the suspend by the next frame.
+            cx.delay(Time::from_ms(10)).await;
+            names.push((found.device.vendor, found.device.product, found.strings[&2].clone()));
+        }
+        (names, texts)
+    });
+    wait(&mut mcu, Time::from_ms(1));
+    for _ in 0..2 {
+        assert_eq!(level(&mcu, LED), Level::Low);
+        while level(&mcu, LED) == Level::Low {
+            wait(&mut mcu, Time::from_ms(1));
+        }
+        wait(&mut mcu, Time::from_ms(20));
+        assert_eq!(level(&mcu, LED), Level::High);
+        mcu.sim.drive(button, Drive::Low);
+        wait(&mut mcu, Time::from_ms(40));
+        mcu.sim.drive(button, Drive::HighZ);
+    }
+    let (names, texts) = mcu.sim.result_take(&task).expect("the host is done");
+    let name = (0xCAFE, 0x5284, "nRF52840 serial port".to_owned());
+    assert_eq!(names, [name.clone(), name]);
+    assert_eq!(texts, ["HELLO, USB! ".repeat(12).as_bytes(), b"AND AGAIN"]);
     assert_eq!(mcu.sim.findings(), []);
 }
 

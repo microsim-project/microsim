@@ -85,6 +85,9 @@ fn leaving_low_power_mode_gives_usbwuallowed() {
     b.wait(Time::from_us(10));
     assert_eq!((b.took(USBEVENT), b.mcu.get(EVENTCAUSE)), (true, USBWUALLOWED));
     assert_eq!((b.mcu.get(LOWPOWER), b.mcu.get(USBADDR)), (0, 0));
+    b.mcu.set(LOWPOWER, 0);
+    b.wait(Time::from_us(10));
+    assert!(!b.took(USBEVENT));
 }
 
 /// Section 6.35.7.1: the HFXO "may be disabled by software during the USB
@@ -177,7 +180,6 @@ fn a_postponed_resume_ends_with_the_suspend() {
 #[test]
 fn a_wake_up_that_the_document_does_not_have_is_a_fault() {
     let mut b = suspended(false);
-    assert!(b.refused(LOWPOWER, 0).contains("not in low power mode"));
     assert!(b.refused(LOWPOWER, 2).contains("reserved value"));
     assert!(b.refused(DPDMVALUE, 3).contains("reserved value"));
     assert!(b.refused(DPDMDRIVE, 1).contains("without a state"));
