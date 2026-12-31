@@ -92,6 +92,11 @@ impl Memory {
         self.flash[offset / 2].to_le_bytes()[offset % 2]
     }
 
+    /// The first `words` words of flash, unless BOOTLOCK hides some of them.
+    pub(super) fn flash_start(&self, words: u32) -> Option<&[u16]> {
+        if self.locked.is_empty() { self.flash.get(..words as usize) } else { None }
+    }
+
     /// Whether `addr` is in SRAM.
     pub(super) fn is_sram(&self, addr: u16) -> bool {
         self.device.memories.sram.offset(addr).is_some()

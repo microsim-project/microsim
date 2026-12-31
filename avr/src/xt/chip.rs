@@ -70,6 +70,7 @@ use super::bod::{self, Bod};
 use super::clkctrl::{self, Clkctrl, Oscillator};
 use super::cpu::{self, Access, Cpu, Protection, Step};
 use super::cpuint::{self, Cpuint, Interrupt, Level};
+use super::crcscan::{self, Crcscan};
 use super::description::{Description, Memories, PeripheralDescription};
 use super::events::EventNets;
 use super::fuses::{self, Selected};
@@ -407,6 +408,8 @@ struct Protected {
     vectors: u16,
     /// NVMCTRL.CTRLA, which takes a signature of its own.
     commands: u16,
+    /// CRCSCAN.CTRLA, which it does not protect.
+    scans: u16,
     /// Every address is below this.
     end: u16,
 }
@@ -427,6 +430,9 @@ pub struct Processor {
     bod: PeripheralId,
     wdt: PeripheralId,
     nvmctrl: PeripheralId,
+    crcscan: PeripheralId,
+    /// CRCSCAN may have been asked for a scan.
+    scans: bool,
     /// The boot section gets locked once the program leaves it.
     boot_locks: bool,
     /// CPUINT as it was when the core became idle.
@@ -530,6 +536,25 @@ impl Processor {
         Ok(Some(self.idle(1, chip)))
     }
 
+    /// Begin the scan of flash that CRCSCAN has been asked for, once it is
+    /// time.
+    fn scan(&mut self, mem: &Memory, chip: &Chip) -> Result<Option<CoreStep>, ComponentFault> {
+        let begins = chip.io.peripherals.typed::<Crcscan>(self.crcscan).regs(crcscan::Regs::begins);
+        let Some((at, bytes)) = begins else {
+            self.scans = false;
+            return Ok(None);
+        };
+        if self.cpu.cycles < at {
+            return Ok(None);
+        }
+        self.scans = false;
+        let words = mem.flash_start(bytes / 2).ok_or(ComponentFault::Undefined {
+            what: "a scan by CRCSCAN while BOOTLOCK hides the boot section",
+        })?;
+        let is_ok = crcscan::checksum(words) == 0;
+        Ok(Some(self.tell(Request::Signal(self.crcscan, crcscan::begun(is_ok)))))
+    }
+
     /// Have the main clock stop in the sleep mode `mode`.
     fn stop(&mut self, mode: Mode) -> CoreStep {
         self.sleep = Some(Sleep::Asleep(mode));
@@ -598,6 +623,7 @@ impl Processor {
                         return Ok(CoreStep::Waiting(at, Request::Signal(self.nvmctrl, here)));
                     }
                     Some(value) => {
+                        self.scans |= addr == self.protected.scans && value & crcscan::ENABLE != 0;
                         self.waiting = Some(Waiting::Instruction);
                         let write = IoAccess::Write(addr.into(), Size::Byte, value.into());
                         return Ok(CoreStep::Waiting(at + 1, Request::Access(write)));
@@ -1012,7 +1038,7 @@ impl Core for Processor {
         };
         let (cpuint, slpctrl) = (id("cpuint")?, id("slpctrl")?);
         let (clkctrl, bod, wdt) = (id("clkctrl")?, id("bod")?, id("wdt")?);
-        let nvmctrl = id("nvmctrl")?;
+        let (nvmctrl, crcscan) = (id("nvmctrl")?, id("crcscan")?);
         let sram = device.memories.sram;
         let cpu = Cpu::new(cpu::Config {
             pc_mask: u32::from(device.memories.flash.size) / 2 - 1,
@@ -1032,6 +1058,8 @@ impl Core for Processor {
             bod,
             wdt,
             nvmctrl,
+            crcscan,
+            scans: false,
             boot_locks: false,
             application: start.application,
             vector_words: device.vector_words,
@@ -1050,7 +1078,7 @@ impl Core for Processor {
 
     fn reset(&mut self, mem: &mut Memory) {
         mem.reset();
-        self.boot_locks = false;
+        (self.boot_locks, self.scans) = (false, false);
         (self.waiting, self.sleep, self.entering) = (None, None, None);
         self.cpu.reset();
     }
@@ -1070,6 +1098,11 @@ impl Core for Processor {
         let lines = lines.low();
         if let Some(sleep) = self.sleep
             && let Some(step) = self.sleep_on(sleep, lines, chip)?
+        {
+            return Ok(step);
+        }
+        if self.scans
+            && let Some(step) = self.scan(mem, chip)?
         {
             return Ok(step);
         }
@@ -1095,6 +1128,7 @@ impl Core for Processor {
         if let Step::Ran(cycles) = step
             && (self.cpu.pc, self.cpu.sp) == (pc, sp)
             && self.cpu.is_settled()
+            && !self.scans
         {
             return Ok(self.idle(cycles.into(), chip));
         }
@@ -1205,6 +1239,7 @@ fn peripherals(
                 peripherals.push(name, clkctrl::new(*base, values.osc20m, values.osculp32k))
             }
             "cpuint" => peripherals.push(name, Cpuint::new(*base)),
+            "crcscan" => peripherals.push(name, crcscan::new(*base, device, selected.sections)),
             "gpio" => peripherals.push(name, Storage::gpior(*base)),
             "nvmctrl" => {
                 let irq = peripheral.interrupt("EE")?;
@@ -1286,6 +1321,7 @@ fn protected(device: &Description) -> Protected {
         addresses,
         vectors: base("cpuint").unwrap_or(0),
         commands: base("nvmctrl").unwrap_or(0),
+        scans: base("crcscan").unwrap_or(0) + crcscan::CTRLA as u16,
         end,
     }
 }

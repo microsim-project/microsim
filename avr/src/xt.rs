@@ -16,6 +16,7 @@ pub mod chip;
 mod clkctrl;
 pub mod cpu;
 mod cpuint;
+mod crcscan;
 mod dac;
 pub(crate) mod description;
 mod divider;
