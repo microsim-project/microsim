@@ -1232,7 +1232,7 @@ mod tests {
     use crate::finding::ComponentId;
     use crate::sim::Time;
     use crate::sim::net::{Element, Square, Wave};
-    use crate::units::{Frequency, Resistance};
+    use crate::units::{Capacitance, Frequency, Resistance};
 
     /// The component every driver of these tests belongs to.
     const BENCH: ComponentId = ComponentId(0);
@@ -1470,8 +1470,9 @@ mod tests {
         assert_eq!(nets.readings(input), [(Time::ZERO, Level::High)]);
     }
 
-    /// Make `net` the rail of a driver, put it on a source, or have a resistor
-    /// connect it to a pin, by `index`. The driver, if one was added.
+    /// Make `net` the rail of a driver, put it on a source, put a capacitor on
+    /// it, or have a resistor connect it to a pin, by `index`. The driver, if
+    /// one was added.
     fn grow(
         nets: &mut Nets,
         index: usize,
@@ -1485,6 +1486,11 @@ mod tests {
                 return Some(nets.driver_add_on(pins[2], BENCH, rails, Electrical::PLACEHOLDER));
             }
             1 => _ = nets.source_add(net, board.gnd, 2.0),
+            2 => {
+                let capacitance = Capacitance::from_pf(100);
+                let capacitor = Element::Capacitor { ends: [net, board.gnd], capacitance };
+                nets.element_add(BENCH, capacitor, nets.now);
+            }
             _ => {
                 let resistance = Resistance::from_ohms(100);
                 let resistor = Element::Resistor { ends: [net, pins[index % 3]], resistance };
@@ -1805,6 +1811,53 @@ mod tests {
         assert_eq!(nets.reading(input), Level::High);
         nets.drive(outputs[1], Drive::Low, Time::from_ns(5));
         assert_eq!(nets.reading(input), Level::Low);
+    }
+
+    /// A capacitor on a leaf leaves the voltages of all other nets as they were
+    /// worked out, and so does a resistor, whose leaf is at 2.5 V then.
+    #[test]
+    fn an_element_on_a_leaf_moves_only_that_leaf() {
+        for is_resistor in [false, true] {
+            let mut nets = Nets::new();
+            let (board, net, _) = open_drain(&mut nets);
+            let crossing = nets.crossing_add(net, board.gnd, 2.0, Time::ZERO);
+            let [above, below] = [4.0, 2.0].map(|volts| nets.crossing(net, board.gnd, volts));
+            assert_eq!([above, below], [Level::High; 2]);
+            let ends = [net, board.gnd];
+            nets.element_add(
+                BENCH,
+                if is_resistor {
+                    Element::Resistor { ends, resistance: Resistance::from_ohms(10_000) }
+                } else {
+                    Element::Capacitor { ends, capacitance: Capacitance::from_pf(100) }
+                },
+                Time::from_ns(1),
+            );
+            assert!(nets.potentials.get().is_some(), "the voltages were not worked out again");
+            let expected = is_resistor.then_some(2.5);
+            assert_eq!(nets.voltage(net, board.gnd), expected);
+            let expected = if is_resistor { Level::High } else { Level::Unknown };
+            assert_eq!(nets.reading(crossing), expected);
+        }
+    }
+
+    /// An output of each of two circuits drives the net high, which joins them
+    /// until an element that is not solved is on it.
+    #[test]
+    fn an_unsolved_element_on_a_net_that_joined_two_circuits_parts_them() {
+        let mut nets = Nets::new();
+        let (board, other) = (rails(&mut nets, "board"), rails(&mut nets, "other"));
+        nets.source_add(board.vcc, board.gnd, 5.0);
+        nets.source_add(other.vcc, other.gnd, 3.0);
+        let net = nets.add("NET");
+        for on in [board, other] {
+            driven_through(&mut nets, net, on, Drive::High);
+        }
+        assert!(nets.voltage(board.gnd, other.gnd).is_some());
+        let capacitance = Capacitance::from_pf(100);
+        let capacitor = Element::Capacitor { ends: [net, board.gnd], capacitance };
+        nets.element_add(BENCH, capacitor, Time::from_ns(1));
+        assert_eq!(nets.voltage(board.gnd, other.gnd), None);
     }
 
     /// SW is at 4.996 V, as 25 Ω to 5 V and 30 kΩ to GND divide the supply. As

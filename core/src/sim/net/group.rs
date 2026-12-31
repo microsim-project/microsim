@@ -6,6 +6,7 @@
 //! resistor to it ends there, as its voltage does not depend on the current.
 
 use std::collections::BTreeSet;
+use std::sync::OnceLock;
 
 use super::element::Element;
 use super::voltage::{Place, Potentials, UNKNOWN as UNKNOWN_DOMAIN, alone};
@@ -109,9 +110,48 @@ impl Nets {
                 None => self.put_right(net, wave),
             }
         }
-        self.invalidate();
-        if let Some(time) = time {
-            self.recheck.get_or_insert(time);
+        match time {
+            Some(time) => {
+                self.recheck.get_or_insert(time);
+                self.leaves_place(&affected);
+            }
+            None => self.invalidate(),
+        }
+    }
+
+    /// Put the leaves among `nets` where they are after an element on them was
+    /// added, with those that resistors connect to them, and have their inputs
+    /// read again.
+    ///
+    /// The other nets stay where they are, as nothing is kept against a leaf.
+    /// Working all of them out again for each element had a board take a time
+    /// to build that grows with the square of its size.
+    fn leaves_place(&mut self, nets: &BTreeSet<NetId>) {
+        // A leaf that joins several domains no longer does once it is not
+        // solved, or in a group.
+        if nets.iter().any(|net| self.nets[net.index()].joins()) {
+            self.invalidate();
+            return;
+        }
+        let groups: BTreeSet<u32> =
+            nets.iter().filter_map(|net| self.nets[net.index()].group).collect();
+        let alone = nets.iter().copied().filter(|net| {
+            let state = &self.nets[net.index()];
+            state.joined == 0 && state.group.is_none()
+        });
+        let alone: Vec<NetId> = alone.collect();
+        if let Some(mut potentials) = self.potentials.take() {
+            for &net in &alone {
+                potentials.place(net, &self.nets[net.index()]);
+            }
+            for &group in &groups {
+                potentials.group_place(&self.groups[group as usize], self);
+            }
+            self.potentials = OnceLock::from(potentials);
+        }
+        self.reread.add(&alone);
+        for group in groups {
+            self.reread.add(&self.groups[group as usize].nets);
         }
     }
 
