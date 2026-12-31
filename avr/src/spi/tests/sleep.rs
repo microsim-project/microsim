@@ -74,7 +74,7 @@ const HALF: Time = Time::from_us(2);
 /// It takes one sent to it after the wake.
 #[test]
 fn a_deselected_slave_sleeps_through_the_bytes_of_others() {
-    for mode in Mode::ALL {
+    for mode in Mode::ATMEGA328P {
         let (mut mcu, [ss, sck, mosi], _) = sleeper(mode, false);
         clock_in(&mut mcu, [sck, mosi], Time::from_us(100), HALF, SPE, 0xC3);
         to(&mut mcu, AWAKE);
@@ -92,7 +92,7 @@ fn a_deselected_slave_sleeps_through_the_bytes_of_others() {
 /// the chip nor sets SPIF. The next byte is as if it had not been.
 #[test]
 fn a_byte_sent_to_a_sleeping_slave_is_lost_and_a_finding() {
-    for mode in Mode::ALL {
+    for mode in Mode::ATMEGA328P {
         for selected in [true, false] {
             let (mut mcu, [ss, sck, mosi], miso) = sleeper(mode, selected);
             let start = Time::from_us(100);
@@ -145,7 +145,8 @@ fn a_slave_that_wakes_during_a_byte_is_out_of_step_with_the_master() {
 /// master waits. An edge that SCK has not yet gone back from is sampled then.
 #[test]
 fn a_byte_whose_clock_pauses_for_the_sleep_goes_on_after_it() {
-    for (mode, edge_in_sleep) in Mode::ALL.into_iter().flat_map(|m| [(m, false), (m, true)]) {
+    for (mode, edge_in_sleep) in Mode::ATMEGA328P.into_iter().flat_map(|m| [(m, false), (m, true)])
+    {
         let (mut mcu, [_, sck, mosi], miso) = sleeper(mode, true);
         let byte = 0xC3u8;
         // Three bits before the sleep, and the rest after it.

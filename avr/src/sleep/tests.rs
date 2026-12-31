@@ -99,7 +99,7 @@ fn a_crystals_start_up_adds_to_the_wake_up_from_power_down_and_power_save() {
     let mut slow = plain.clone();
     let start_up = Some(Time::from_us(2));
     slow.crystal = Some(Crystal { start_up, ..slow.crystal.expect("a crystal") });
-    for mode in Mode::ALL {
+    for mode in Mode::ATMEGA328P {
         let more = start_up_cycles(&slow, smcr(mode)) - start_up_cycles(&plain, smcr(mode));
         let stopped = matches!(mode, Mode::PowerDown | Mode::PowerSave);
         assert_eq!(more, if stopped { 32 } else { 0 }, "{mode:?}");
@@ -164,7 +164,7 @@ fn the_standby_modes_end_in_six_cycles_and_adc_noise_reduction_mode_at_once() {
 /// resumes execution from the instruction following SLEEP".
 #[test]
 fn the_cpu_goes_on_after_sleep_once_the_handler_returns() {
-    for mode in Mode::ALL {
+    for mode in Mode::ATMEGA328P {
         let mut mcu = sleeper(crystal(16_000_000), smcr(mode), |a| int0(a, 2));
         let pin = held_high(&mut mcu, "PD2");
         assert_eq!(mcu.run(1000), Ok(Stop::Halted), "nothing is left to happen");
@@ -232,7 +232,7 @@ fn a_timer_holds_its_count_while_clkio_is_stopped() {
         step_to(&mut mcu, HANDLER + 2);
         mcu.cpu.r[22]
     };
-    for mode in Mode::ALL {
+    for mode in Mode::ATMEGA328P {
         let held = count(smcr(mode), 1000);
         assert_eq!(count(smcr(mode), 1100), held, "{mode:?}");
         // The count starts with the STS of TCCR0B. LDI, STS, SEI and SLEEP
@@ -300,7 +300,7 @@ fn an_edge_wakes_the_chip_only_where_it_is_detected_asynchronously() {
     ];
     for (config, pin, eicr, n, wakes) in cases {
         for (sense, wakes) in [(0, true), (1, wakes), (2, wakes)] {
-            for mode in Mode::ALL {
+            for mode in Mode::ATMEGA328P {
                 let mut mcu = sleeper(config.clone(), smcr(mode), |a| {
                     // The pin rose from its level at power-on, which set INTFn.
                     a.ldi(16, sense).sts(eicr, 16).ldi(16, 1 << n);
@@ -373,7 +373,7 @@ fn flags_after_sleep(
 /// reduction mode does not clamp it.
 #[test]
 fn a_high_pin_of_an_interrupt_that_is_not_enabled_sets_its_flag_as_the_chip_wakes() {
-    for mode in Mode::ALL {
+    for mode in Mode::ATMEGA328P {
         for sense in 1..=3 {
             let config = crystal(16_000_000);
             let set_up = |a: &mut Asm| {
@@ -425,7 +425,7 @@ fn a_clamped_pin_sets_no_pin_change_flag() {
     let pcint18 = |a: &mut Asm| {
         a.ldi(16, 1 << 2).sts(exint::PCMSK2, 16);
     };
-    for mode in Mode::ALL {
+    for mode in Mode::ATMEGA328P {
         let flags = flags_after_sleep(crystal(16_000_000), mode, &["PD2"], pcint18);
         assert_eq!(flags, (0, 0), "{mode:?}");
     }
@@ -445,7 +445,7 @@ fn clamping_a_pin_sets_no_flag_that_needs_clkio() {
 /// A pin change wakes the chip from every mode, table 10-1.
 #[test]
 fn a_pin_change_wakes_the_chip() {
-    for mode in Mode::ALL {
+    for mode in Mode::ATMEGA328P {
         let mut mcu = sleeper(crystal(16_000_000), smcr(mode), |a| {
             a.ldi(16, 1).sts(exint::PCMSK0, 16).sts(exint::PCICR, 16);
         });
@@ -487,7 +487,7 @@ fn a_reset_wakes_the_chip_and_starts_its_clocks() {
 /// wakes. ADC noise reduction mode leaves the main clock running.
 #[test]
 fn a_low_supply_is_no_finding_while_the_clock_is_stopped() {
-    for mode in Mode::ALL {
+    for mode in Mode::ATMEGA328P {
         let mut mcu = sleeper(crystal(16_000_000), smcr(mode), |a| int0(a, 0));
         mcu.sim.allow(FindingKind::SpeedGrade);
         let pin = held_high(&mut mcu, "PD2");
@@ -589,7 +589,7 @@ fn adc_noise_reduction_mode_takes_a_pending_interrupt_at_once() {
 /// it.
 #[test]
 fn a_pending_interrupt_that_does_not_wake_the_chip_waits_for_one_that_does() {
-    for mode in Mode::ALL.into_iter().filter(|&mode| mode != Mode::AdcNoiseReduction) {
+    for mode in Mode::ATMEGA328P.into_iter().filter(|&mode| mode != Mode::AdcNoiseReduction) {
         let mut mcu = sleeper(mega328().1, smcr(mode), |a| {
             int0(a, 2);
             timer0_pending(a);
@@ -615,7 +615,7 @@ fn timer2_running_through_power_save_mode_is_unmodelled() {
         a.ldi(16, 1).sts(0xB1, 16);
     };
     let what = "the Timer/Counter running synchronously in power-save or extended standby mode";
-    for mode in Mode::ALL {
+    for mode in Mode::ATMEGA328P {
         if mode.runs_timer2() {
             assert_faults(mega328(), smcr(mode), unmodelled("TC2", what), start);
         } else {
@@ -668,7 +668,7 @@ fn tcnt0_after_the_wake(mcu: &mut Standalone, int0: DriverId) -> u32 {
 #[test]
 fn a_timer_sees_tn_again_as_the_chip_wakes() {
     let levels = [Drive::Low, Drive::High];
-    for mode in Mode::ALL {
+    for mode in Mode::ATMEGA328P {
         for (before, after) in levels.into_iter().flat_map(|b| levels.map(|a| (b, a))) {
             let pins = ["PD4", "PD2"];
             let (mut mcu, [t0, int0]) = counting_t0(crystal(16_000_000), pins, mode, before);

@@ -37,22 +37,35 @@ use crate::{
     xmem,
 };
 
-/// The first data-space address after the CPU's registers r0 to r31.
-const IO_START: u16 = 0x20;
+/// An instruction set that a CPU core runs, and what of the data space is that
+/// core's.
+#[derive(Debug)]
+struct Instructions {
+    /// Its name in DS40002198B table 5-1.
+    name: &'static str,
+    /// Whether it has the multiply instructions.
+    multiply: bool,
+    /// The first address of the I/O space, after the CPU's registers r0 to r31
+    /// where the data space has them.
+    io_start: u16,
+    /// The registers the CPU core handles itself, before the bus, at the
+    /// addresses the core has them (`cpu.rs`): SP and SREG. SP starts at the
+    /// end of SRAM, which [`cpu_plan`] checks.
+    registers: [ModelledRegister; 2],
+}
 
-/// The registers the CPU core handles itself, before the bus, at the
-/// addresses the core has them (`cpu.rs`). SP starts at the end of SRAM,
-/// which [`cpu_plan`] checks.
-const CORE_REGISTERS: [ModelledRegister; 2] =
-    [ModelledRegister { name: "SP", bytes: &[cpu::SPL, cpu::SPH], reset: None }, SREG_REGISTER];
+const fn sp(bytes: &'static [u16]) -> ModelledRegister {
+    ModelledRegister { name: "SP", bytes, reset: None }
+}
 
-/// The same on a chip whose stack pointer is SPL alone, DS40002269A section
+const fn sreg(bytes: &'static [u16]) -> ModelledRegister {
+    ModelledRegister { name: "SREG", bytes, reset: Some(0) }
+}
+
+/// SPL, which is all of the stack pointer on some chips: DS40002269A section
 /// 4.5.
-const SHORT_CORE_REGISTERS: [ModelledRegister; 2] =
-    [ModelledRegister { name: "SPL", bytes: &[cpu::SPL], reset: None }, SREG_REGISTER];
-
-const SREG_REGISTER: ModelledRegister =
-    ModelledRegister { name: "SREG", bytes: &[0x5F], reset: Some(0) };
+const SPL_REGISTER: ModelledRegister =
+    ModelledRegister { name: "SPL", bytes: &[cpu::SPL], reset: None };
 
 /// EIND, which the core has where the description does. DS40002211A section
 /// 7.6.2: it resets to 0.
@@ -72,10 +85,26 @@ const Z_WORDS: u32 = 0x8000;
 /// program memory, and those with a 22-bit PC up to 8 MB.
 const PC16_WORDS: u32 = 0x1_0000;
 
-/// The instruction sets the CPU core runs, as DS40002198B table 5-1 names
-/// them, and whether each has the multiply instructions. AVRe+ is AVRe
-/// with them.
-const INSTRUCTION_SETS: [(&str, bool); 2] = [("AVRe", false), ("AVRe+", true)];
+/// AVRe, which AVRe+ is with the multiply instructions.
+const AVRE: Instructions = Instructions {
+    name: "AVRe",
+    multiply: false,
+    io_start: 0x20,
+    registers: [sp(&[cpu::SPL, cpu::SPH]), sreg(&[cpu::SREG])],
+};
+
+/// The instruction sets the CPU cores run.
+const INSTRUCTION_SETS: &[Instructions] = &[
+    AVRE,
+    Instructions { name: "AVRe+", multiply: true, ..AVRE },
+    #[cfg(feature = "rc")]
+    Instructions {
+        name: "AVRrc",
+        multiply: false,
+        io_start: 0,
+        registers: [sp(&[cpu::reduced::SPL, cpu::reduced::SPH]), sreg(&[cpu::reduced::SREG])],
+    },
+];
 
 /// A megaAVR part that a chip can be built from.
 #[derive(Debug)]
@@ -92,14 +121,17 @@ pub struct Device {
     pub(crate) supplies: Vec<SupplyPin>,
     /// Flash size in 16-bit words.
     pub(crate) flash_words: u32,
-    /// Whether the core has the multiply instructions: AVRe+ does, AVRe does
-    /// not.
-    pub(crate) multiply: bool,
+    /// The instruction set, and what of the data space is the CPU core's.
+    instructions: &'static Instructions,
+    /// The first address of the I/O registers.
+    pub(crate) io_start: u16,
     /// The first address of SRAM. Everything below is registers and I/O.
     pub(crate) ram_start: u16,
     /// The last address of SRAM.
     pub(crate) ram_end: u16,
-    /// The name of each I/O register, by address from 0x20 up to SRAM.
+    /// The non-volatile memories that the data space has too, after SRAM.
+    pub(crate) mapped: Vec<Mapped>,
+    /// The name of each I/O register, by address from `io_start` up to SRAM.
     io_names: Vec<Option<String>>,
     /// The fuse bytes, by their addresses from 0.
     pub(crate) fuses: Vec<FuseByte>,
@@ -161,6 +193,40 @@ pub struct Device {
     pub(crate) needs_ulp: Option<(Pin, &'static str)>,
 }
 
+/// A non-volatile memory in the data space, which reads it there: DS40002060A
+/// section 6.1.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Mapped {
+    pub nvm: Nvm,
+    /// Its first address.
+    pub start: u16,
+    /// Its bytes.
+    pub size: u16,
+}
+
+/// The non-volatile memories that a data space may have.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Nvm {
+    Flash,
+    /// The lock bits, in the lowest byte.
+    Locks,
+    /// The fuses, in the lowest byte.
+    Configuration,
+    /// The RC oscillator's calibration, in the lowest byte.
+    Calibration,
+    /// The signature.
+    DeviceId,
+}
+
+/// The names of the memories in the descriptions.
+const MAPPED: [(&str, Nvm); 5] = [
+    ("mapped_flash", Nvm::Flash),
+    ("mapped_lock_bits", Nvm::Locks),
+    ("mapped_configuration", Nvm::Configuration),
+    ("mapped_calibration", Nvm::Calibration),
+    ("mapped_device_id", Nvm::DeviceId),
+];
+
 /// The peripherals whose clocks the power reduction registers stop, and what
 /// belongs to each.
 #[derive(Debug, Default)]
@@ -169,8 +235,10 @@ pub(crate) struct PowerReduction {
     /// Whether PRR has the bits PRE, through which firmware controls a boost
     /// converter.
     pub boost: bool,
-    /// For each byte of the I/O space from 0x20 up to SRAM, whose register it
-    /// is, as an index into `gated`.
+    /// The first address of the I/O space.
+    io_start: u16,
+    /// For each byte of the I/O space up to SRAM, whose register it is, as an
+    /// index into `gated`.
     registers: Vec<Option<u8>>,
     /// For each vector, whose it is, as an index into `gated`.
     vectors: Vec<Option<u8>>,
@@ -186,13 +254,14 @@ pub(crate) struct Gated {
 impl PowerReduction {
     /// Take the gates of the chip's peripherals from its description, which
     /// has the ones without a model too.
-    fn new(chip: &Chip, ram_start: u16) -> Result<Self, Error> {
+    fn new(chip: &Chip, io_start: u16, ram_start: u16) -> Result<Self, Error> {
         let mut power = PowerReduction {
             gated: Vec::new(),
             boost: chip.peripherals.iter().flat_map(|p| &p.registers).any(|register| {
                 register.name == "PRR" && register.fields.iter().any(|field| field.name == "PRE")
             }),
-            registers: vec![None; usize::from(ram_start - IO_START)],
+            io_start,
+            registers: vec![None; usize::from(ram_start - io_start)],
             vectors: vec![None; u64::BITS as usize],
         };
         for peripheral in &chip.peripherals {
@@ -209,7 +278,7 @@ impl PowerReduction {
             let index = Some(power.gated.len() as u8);
             power.gated.push(Gated { name: name.clone(), bit: first + gate.bit as u8 });
             for register in &peripheral.registers {
-                let start = (register.address - u32::from(IO_START)) as usize;
+                let start = (register.address - u32::from(io_start)) as usize;
                 power.registers[start..][..register.size as usize / 8].fill(index);
             }
             for interrupt in &peripheral.interrupts {
@@ -229,7 +298,7 @@ impl PowerReduction {
     /// The peripheral with the register at the data-space address `addr`, if
     /// its clock can be stopped.
     pub fn with_register(&self, addr: u16) -> Option<&Gated> {
-        let index = usize::from(addr.checked_sub(IO_START)?);
+        let index = usize::from(addr.checked_sub(self.io_start)?);
         self.registers.get(index)?.map(|index| &self.gated[usize::from(index)])
     }
 
@@ -620,6 +689,22 @@ impl Device {
         self.vector_words == 2
     }
 
+    /// The name of the instruction set, such as `"AVRe+"`.
+    pub(crate) fn instructions(&self) -> &'static str {
+        self.instructions.name
+    }
+
+    /// Whether the core has the multiply instructions: AVRe+ does, AVRe does
+    /// not.
+    pub(crate) fn multiply(&self) -> bool {
+        self.instructions.multiply
+    }
+
+    /// Whether the chip has an EEPROM.
+    pub(crate) fn has_eeprom(&self) -> bool {
+        self.models.iter().any(|planned| matches!(planned.model, Model::Eeprom { .. }))
+    }
+
     /// Whether the chip has the fuse `name`, such as `"JTAGEN"`.
     pub fn has_fuse(&self, name: &str) -> bool {
         fuses::find(self, name).is_some()
@@ -653,7 +738,7 @@ impl Device {
     /// one. A register of two bytes is named by its bytes, as in the
     /// datasheet's register summary: `UBRR0L` and `UBRR0H`.
     pub(crate) fn io_name(&self, addr: u16) -> Option<&str> {
-        let index = usize::from(addr.checked_sub(IO_START)?);
+        let index = usize::from(addr.checked_sub(self.io_start)?);
         self.io_names.get(index)?.as_deref()
     }
 }
@@ -785,7 +870,9 @@ fn exint_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<()
     if general && vectors.int[2..].iter().any(Option::is_some) {
         return unsupported(format!("{name} has GIMSK for more than INT0 and INT1"));
     }
-    let registers = exint::registers(&vectors, general);
+    // One group, with a mask of another name than where there are several.
+    let has_pcmsk = has_register(peripheral, "PCMSK");
+    let registers = exint::registers(&vectors, general, has_pcmsk);
     let (layout, addresses) = planner.layout(peripheral, name, &registers)?;
     let mut int = [None; exint::INTS];
     for (n, pin) in planner.signals(peripheral, "INT")? {
@@ -1488,6 +1575,9 @@ fn pll_plan_of(
 
 /// The watchdog. WDTCKD tells one with an early warning interrupt and a clock
 /// divider, as on the ATmega16U2.
+///
+/// With CCP, the variant `free_time_out` is one whose time-out changes without
+/// it while WDTON is unprogrammed, as on the ATtiny10.
 fn wdt_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
     let has_divider = peripheral.registers.iter().any(|register| register.name == "WDTCKD");
     let is_protected = planner
@@ -1497,6 +1587,9 @@ fn wdt_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), 
         .any(|other| other.kind == "cpu" && has_register(other, CCP));
     let kind = match (has_divider, is_protected) {
         (true, _) => wdt::Kind::EarlyWarning,
+        (false, true) if peripheral.variant.as_deref() == Some("free_time_out") => {
+            wdt::Kind::ProtectedDisable
+        }
         (false, true) => wdt::Kind::Protected,
         (false, false) => wdt::Kind::Single,
     };
@@ -1516,11 +1609,9 @@ fn wdt_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), 
 /// SP.
 fn core_registers_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
     planner.sph = !has_register(peripheral, "SPL");
-    let (sp, core, defined) = if planner.sph {
-        ("SP", CORE_REGISTERS, 0xFFFF)
-    } else {
-        ("SPL", SHORT_CORE_REGISTERS, 0xFF)
-    };
+    let [sp, sreg] = planner.instructions.registers;
+    let (sp, core, defined) =
+        if planner.sph { ("SP", [sp, sreg], 0xFFFF) } else { ("SPL", [SPL_REGISTER, sreg], 0xFF) };
     let (layout, _) = planner.layout(peripheral, "the CPU core", &core)?;
     if layout != Layout::as_on_the_atmega328p() {
         return unsupported("SP and SREG are not where the CPU core has them");
@@ -1541,7 +1632,17 @@ fn core_registers_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> 
 fn system_registers(cpu: &desc::Peripheral, osccal: &'static str) -> Vec<ModelledRegister> {
     let has = |name| has_register(cpu, name);
     let mut registers = System::REGISTERS.to_vec();
-    registers.iter_mut().filter(|r| r.name == "OSCCAL").for_each(|r| r.name = osccal);
+    // The ATtiny10 has no MCUCR, and names of its own for two others:
+    // DS40002060A sections 7.5.3 and 9.4.3.
+    registers.retain(|register| register.name != "MCUCR" || has("MCUCR") || !has("SMCR"));
+    for register in &mut registers {
+        register.name = match register.name {
+            "OSCCAL" => osccal,
+            "MCUSR" if has("RSTFLR") => "RSTFLR",
+            "CLKPR" if has("CLKPSR") => "CLKPSR",
+            name => name,
+        };
+    }
     if has("CLKCSR") {
         registers.extend(clkcsr::REGISTERS);
     }
@@ -1576,9 +1677,11 @@ fn cpu_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), 
         rampz_plan(planner, peripheral)?;
     }
     let clock_switch = has("CLKSEL0");
-    let clkcr = [clkcr::REGISTER, clkcr::CLKSR_REGISTER].into_iter().find(|r| has(r.name));
+    let clkcr = [clkcr::REGISTER, clkcr::CLKSR_REGISTER, clkcr::CLKMSR_REGISTER];
+    let clkcr = clkcr.into_iter().find(|register| has(register.name));
     let clkcr_kind = clkcr.map(|register| match register.name {
         "CLKSR" => clkcr::Kind::Clksr,
+        "CLKMSR" => clkcr::Kind::Clkmsr,
         _ => clkcr::Kind::Clkcr,
     });
     let clkcsr = has("CLKCSR");
@@ -1674,6 +1777,9 @@ fn control_plan(
 ) -> Result<(Control, Option<u16>), Error> {
     let has = |name| has_register(peripheral, name);
     let bod_sleep = bod_wake_up(peripheral);
+    if has("SMCR") && has(CCP) && !has("MCUCR") {
+        return Ok((Control::attiny10(), None));
+    }
     if has("SMCR") && has(CCP) {
         return Ok((Control::attiny828(), None));
     }
@@ -1997,9 +2103,9 @@ fn reset_check(
 }
 
 /// The name of each byte of the I/O space, which ends at `ram_start`, by its
-/// address from 0x20.
-fn io_names(chip: &Chip, ram_start: u16) -> Result<Vec<Option<String>>, Error> {
-    let mut io_names = vec![None; usize::from(ram_start - IO_START)];
+/// address from `io_start`.
+fn io_names(chip: &Chip, io_start: u16, ram_start: u16) -> Result<Vec<Option<String>>, Error> {
+    let mut io_names = vec![None; usize::from(ram_start - io_start)];
     let registers = chip
         .peripherals
         .iter()
@@ -2008,7 +2114,7 @@ fn io_names(chip: &Chip, ram_start: u16) -> Result<Vec<Option<String>>, Error> {
     for register in registers {
         let address = u16::try_from(register.address)
             .ok()
-            .filter(|&address| address >= IO_START)
+            .filter(|&address| address >= io_start)
             .filter(|&address| u32::from(address) + register.size / 8 <= u32::from(ram_start));
         let Some(address) = address else {
             return unsupported(format!("{} is not in the I/O range", register.name));
@@ -2019,7 +2125,7 @@ fn io_names(chip: &Chip, ram_start: u16) -> Result<Vec<Option<String>>, Error> {
             size => return unsupported(format!("{} has {size} bits", register.name)),
         };
         for (byte, name) in (address..).zip(names) {
-            io_names[usize::from(byte - IO_START)] = Some(name);
+            io_names[usize::from(byte - io_start)] = Some(name);
         }
     }
     Ok(io_names)
@@ -2028,6 +2134,8 @@ fn io_names(chip: &Chip, ram_start: u16) -> Result<Vec<Option<String>>, Error> {
 /// The fuse bytes as `part` is shipped, which have to be checked bytes at the
 /// addresses from 0, with the fuses the models need and no others than they
 /// know.
+/// A chip with CLKMSR selects its clock with that, and has none of the fuses
+/// that others need for it: DS40002060A section 7.2.5 and table 16-6.
 fn fuses(chip: &Chip, part: &desc::Part) -> Result<Vec<FuseByte>, Error> {
     let bytes = fuse_bytes("fuse", &chip.fuses_of(part))?;
     let of_bits = |width: u8| if width == 1 { "1 bit".into() } else { format!("{width} bits") };
@@ -2044,7 +2152,10 @@ fn fuses(chip: &Chip, part: &desc::Part) -> Result<Vec<FuseByte>, Error> {
     }
     for (name, widths, effect) in fuses::KNOWN {
         let has = bytes.iter().flat_map(|byte| &byte.fields).any(|field| field.name == name);
-        if effect == fuses::Effect::Needed && !has {
+        if effect == fuses::Effect::Clock && has == has_clkmsr(chip) {
+            if has {
+                return unsupported(format!("{} has CLKMSR, but a fuse {name}", chip.name));
+            }
             let width = of_bits(*widths.last().expect("a fuse has a width"));
             return unsupported(format!("{} has no fuse {name} of {width}", chip.name));
         }
@@ -2128,9 +2239,8 @@ fn checked(
     Ok(thresholds)
 }
 
-/// The chip's AVR core, and whether its instruction set has the multiply
-/// instructions.
-fn avr_core(chip: &Chip) -> Result<(&desc::AvrCore, bool), Error> {
+/// The chip's AVR core, and its instruction set.
+fn avr_core(chip: &Chip) -> Result<(&desc::AvrCore, &'static Instructions), Error> {
     let name = &chip.name;
     let core = match &chip.core {
         desc::Core::Avr(core) if !core.checked => {
@@ -2141,24 +2251,35 @@ fn avr_core(chip: &Chip) -> Result<(&desc::AvrCore, bool), Error> {
             return unsupported(format!("{name} is not an AVR"));
         }
     };
-    match INSTRUCTION_SETS.iter().find(|(set, _)| *set == core.instruction_set) {
-        Some(&(_, multiply)) => Ok((core, multiply)),
-        None => unsupported(format!(
-            "{name} runs {}, where the CPU core runs AVRe or AVRe+",
-            core.instruction_set
-        )),
+    if let Some(instructions) = INSTRUCTION_SETS.iter().find(|set| set.name == core.instruction_set)
+    {
+        return Ok((core, instructions));
     }
+    let known: Vec<_> = INSTRUCTION_SETS.iter().map(|set| set.name).collect();
+    unsupported(format!(
+        "{name} runs {}, where the CPU cores run {}",
+        core.instruction_set,
+        known.join(", ")
+    ))
 }
 
-/// The clock sources that the CKSEL fuses of the chip `name` select from, as
-/// its description gives them.
-fn clocks(name: &str, core: &desc::AvrCore, fuses: &[FuseByte]) -> Result<fuses::Clocks, Error> {
+/// Whether the chip has CLKMSR, which selects its clock in place of fuses.
+fn has_clkmsr(chip: &Chip) -> bool {
+    let mut cpus = chip.peripherals.iter().filter(|peripheral| peripheral.kind == "cpu");
+    cpus.any(|cpu| has_register(cpu, clkcr::CLKMSR_REGISTER.name))
+}
+
+/// The clock sources that the CKSEL fuses of the chip select from, or its
+/// CLKMSR, as its description gives them.
+fn clocks(chip: &Chip, core: &desc::AvrCore, fuses: &[FuseByte]) -> Result<fuses::Clocks, Error> {
+    let (name, has_clkmsr) = (&chip.name, has_clkmsr(chip));
     let Some(clocks) = &core.clocks else {
         return unsupported(format!("{name}'s core does not describe its clock sources"));
     };
     let mut sources = [fuses::Source::Reserved; 16];
     let cksel = fuses.iter().flat_map(|byte| &byte.fields).find(|field| field.name == "CKSEL");
-    if cksel.is_none_or(|field| clocks.cksel.len() != 1 << field.width) {
+    let width = if has_clkmsr { Some(clkcr::CLKMS_WIDTH) } else { cksel.map(|field| field.width) };
+    if width.is_none_or(|width| clocks.cksel.len() != 1 << width) {
         return unsupported(format!("CKSEL selects from {} clock sources", clocks.cksel.len()));
     }
     for (source, named) in sources.iter_mut().zip(&clocks.cksel) {
@@ -2196,6 +2317,7 @@ fn clocks(name: &str, core: &desc::AvrCore, fuses: &[FuseByte]) -> Result<fuses:
         low_frequency_ck: clocks.low_frequency_crystal_ck,
         rc_by_osccal: clocks.rc_by_osccal.clone().leak(),
         has_short_sut,
+        has_clkmsr,
     })
 }
 
@@ -2259,10 +2381,11 @@ struct Planner<'a> {
     claimed: BTreeMap<u16, String>,
     /// Who shares each address that several models have bits of.
     shared: BTreeMap<u16, Vec<String>>,
-    multiply: bool,
+    instructions: &'static Instructions,
     flash_words: u32,
     ram_start: u16,
     ram_end: u16,
+    mapped: Vec<Mapped>,
     io_names: Vec<Option<String>>,
     fuses: Vec<FuseByte>,
     locks: Vec<FuseByte>,
@@ -2289,7 +2412,7 @@ impl<'a> Planner<'a> {
     /// Work out the core, the memories and the registers' names.
     fn new(chip: &'a Chip, part: &str) -> Result<Self, Error> {
         let name = &chip.name;
-        let (core, multiply) = avr_core(chip)?;
+        let (core, instructions) = avr_core(chip)?;
         let Some(part) = chip.parts.iter().find(|p| p.name == part) else {
             return unsupported(format!("{name} has no part {part}"));
         };
@@ -2302,7 +2425,7 @@ impl<'a> Planner<'a> {
             return unsupported(format!("package {} is not checked", package.name));
         }
         let fuses = fuses(chip, part)?;
-        let clocks = clocks(name, core, &fuses)?;
+        let clocks = clocks(chip, core, &fuses)?;
         let packaged = package.pins.iter().flat_map(|(_, pads)| pads.iter().cloned()).collect();
 
         let mut planner = Planner {
@@ -2311,10 +2434,11 @@ impl<'a> Planner<'a> {
             packaged,
             claimed: BTreeMap::new(),
             shared: BTreeMap::new(),
-            multiply,
+            instructions,
             flash_words: 0,
             ram_start: 0,
             ram_end: 0,
+            mapped: Vec::new(),
             io_names: Vec::new(),
             fuses,
             locks: Vec::new(),
@@ -2340,15 +2464,36 @@ impl<'a> Planner<'a> {
         planner.flash_words = size / 2;
         let (start, size) = planner.memory("sram", "data")?;
         let end = u64::from(start) + u64::from(size) - 1;
-        if start < u32::from(IO_START) || end > 0xFFFF {
+        if start < u32::from(instructions.io_start) || end > 0xFFFF {
             return unsupported(format!("SRAM at {start:#x}..={end:#x}"));
         }
         (planner.ram_start, planner.ram_end) = (start as u16, end as u16);
 
-        planner.io_names = io_names(chip, planner.ram_start)?;
+        planner.mapped = planner.mapped()?;
+        planner.io_names = io_names(chip, instructions.io_start, planner.ram_start)?;
         planner.locks = fuse_bytes("lock", &chip.locks_of(part))?;
         planner.boot_words = boot_words(name, core, &planner.fuses, planner.flash_words)?;
         Ok(planner)
+    }
+
+    /// The non-volatile memories that the data space has, each after SRAM.
+    fn mapped(&self) -> Result<Vec<Mapped>, Error> {
+        let mut mapped = Vec::new();
+        for (name, nvm) in MAPPED {
+            if !self.chip.memories.iter().any(|memory| memory.name == name) {
+                continue;
+            }
+            let (start, size) = self.memory(name, "data")?;
+            let end = u64::from(start) + u64::from(size) - 1;
+            if start <= u32::from(self.ram_end) || end > 0xFFFF {
+                return unsupported(format!("{name} at {start:#x}..={end:#x}"));
+            }
+            if nvm == Nvm::Flash && size != self.flash_words * 2 {
+                return unsupported(format!("{name} of {size:#x} bytes, which is not the flash"));
+            }
+            mapped.push(Mapped { nvm, start: start as u16, size: size as u16 });
+        }
+        Ok(mapped)
     }
 
     /// The start and size of the memory `name` in the address space
@@ -2568,7 +2713,8 @@ impl<'a> Planner<'a> {
 
     fn take(&mut self, address: u16, by: &str) -> Result<(), Error> {
         if let Some(other) = self.claimed.insert(address, by.to_owned()) {
-            let name = self.io_names[usize::from(address - IO_START)].as_deref().unwrap_or("");
+            let name = &self.io_names[usize::from(address - self.instructions.io_start)];
+            let name = name.as_deref().unwrap_or("");
             return unsupported(format!("both {other} and {by} claim {name} at {address:#x}"));
         }
         Ok(())
@@ -2781,9 +2927,11 @@ impl<'a> Planner<'a> {
             older: Vec::new(),
             supplies: self.chip.supply_pins_of(self.part),
             flash_words: self.flash_words,
-            multiply: self.multiply,
+            instructions: self.instructions,
+            io_start: self.instructions.io_start,
             ram_start: self.ram_start,
             ram_end: self.ram_end,
+            mapped: self.mapped,
             io_names: self.io_names,
             fuses: self.fuses,
             locks: self.locks,
@@ -2809,7 +2957,7 @@ impl<'a> Planner<'a> {
             clocks: self.clocks,
             osccal_bits: self.osccal_bits,
             sleep_modes: sleep_modes(self.chip)?,
-            power: PowerReduction::new(self.chip, self.ram_start)?,
+            power: PowerReduction::new(self.chip, self.instructions.io_start, self.ram_start)?,
             needs_ulp: needs_ulp(self.chip)?,
         })
     }

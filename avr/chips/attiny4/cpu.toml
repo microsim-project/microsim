@@ -1,0 +1,28 @@
+# The registers the ATDF groups as the CPU's: the core's, the clock's, power
+# management's, the reset's and those of the non-volatile memory's controller,
+# and PORTCR. DS40002060A.
+
+# Table 10-1 has no vector for them.
+interrupts = []
+
+# Section 11.3.1: XTAL1 is the input of an external clock, which the datasheet
+# calls CLKI. There is no crystal oscillator, and so no XTAL2.
+signals = { XTAL1 = "in" }
+
+[register]
+# 11.4.1, which gives its address as 0x03 by mistake. Chapter 19 has 0x0C.
+PORTCR = { reset = 0x00, fields = { BBMB = 1 }, checked = true }
+# 16.7.2 and 16.7.1: for an external programmer only.
+NVMCSR = { reset = 0x00, checked = true }
+NVMCMD = { reset = 0x00, checked = true }
+PRR = { reset = 0x00, checked = true }      # 8.4.2
+CLKPSR = { reset = 0x03, checked = true }   # 7.5.3
+CLKMSR = { reset = 0x00, checked = true }   # 7.5.1
+OSCCAL = { reset = "0xXX", checked = true } # 7.5.2: the calibration byte
+SMCR = { reset = 0x00, checked = true }     # 8.4.1
+# 9.4.3: the flags say which reset it was.
+RSTFLR = { reset = "0b0000_X0XX", checked = true }
+CCP = { reset = 0x00, checked = true }             # 5.8.1
+# 5.8.2: RAMEND, which every chip of the family has at 0x5F (figure 6-1).
+SP = { size = 16, reset = 0x005F, checked = true }
+SREG = { reset = 0x00, checked = true }            # 5.8.3

@@ -1,0 +1,16 @@
+# The analog-to-digital converter of 8 bits, whose reference is VCC. DS40002060A
+# chapter 14.
+
+# Table 10-1.
+interrupts = ["ADC"]
+
+# Section 11.3.1: ADC0 to ADC3 are the input channels.
+signals = { "ADC{i}" = "in" }
+
+[register]
+ADCL = { reset = 0x00, checked = true }   # 14.12.4
+ADMUX = { reset = 0x00, checked = true }  # 14.12.1
+ADCSRB = { reset = 0x00, checked = true } # 14.12.3
+ADCSRA = { reset = 0x00, checked = true } # 14.12.2
+# 14.12.5, and 13.1.2, as its two lowest bits are the comparator's too.
+DIDR0 = { reset = 0x00, checked = true }

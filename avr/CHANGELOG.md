@@ -5,8 +5,9 @@ What changes for users of `microsim-avr`.
 ## 0.3.0 (unreleased)
 
 - Breaking: the chips need the feature of their core, `classic` for the ATmega
-  and ATtiny chips with the AVRe or AVRe+ core, and `xt` for the ATtiny1614,
-  ATtiny1616 and ATtiny1617. Neither is on by default.
+  and ATtiny chips with the AVRe or AVRe+ core, `rc` for the ATtiny4, ATtiny5,
+  ATtiny9 and ATtiny10, and `xt` for the ATtiny1614, ATtiny1616 and ATtiny1617.
+  None is on by default.
 - Breaking: the noun comes first in the names of functions.
 - Breaking: uses `microsim-core` 0.3.0, `microsim-desc` 0.3.0, `microsim-loader`
   0.3.0 and `microsim-proto` 0.3.0.
@@ -14,6 +15,11 @@ What changes for users of `microsim-avr`.
   its part's, such as `ATmega328P-PU`, not `ATmega328P`.
 - Breaking: the module `mega` is `chip`, and its trait `Mega` is `Avr`.
 - Needs Rust 1.95 or later. It was 1.91.
+- Adds the reduced core, AVRrc, as `ReducedCpu`, and the chips with it, the
+  ATtiny4, ATtiny5, ATtiny9 and ATtiny10, in `attiny4`, `attiny5`, `attiny9` and
+  `attiny10`, with their port, external interrupts, 16-bit Timer/Counter0,
+  watchdog, clock switching with CLKMSR, configuration change protection, and the
+  non-volatile memories in data memory.
 - Adds the ATtiny13A, in `attiny13a`, with its port, external interrupts, EEPROM,
   Timer/Counter0, watchdog, ADC, analog comparator and self-programming. A write
   of its EEPROM below 1.9 V, which its errata say might fail, is a finding.

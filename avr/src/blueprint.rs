@@ -15,17 +15,19 @@ mod classic;
 ///
 /// It is an error if the feature that has the chip's core is off.
 pub fn blueprint(chip: &Chip, part: &str) -> Result<Box<dyn Blueprint>, Error> {
-    let is_xt = matches!(&chip.core, Core::Avr(core) if core.instruction_set == "AVRxt");
-    match is_xt {
+    let feature = match &chip.core {
+        Core::Avr(core) if core.instruction_set == "AVRxt" => "xt",
+        Core::Avr(core) if core.instruction_set == "AVRrc" => "rc",
+        _ => "classic",
+    };
+    match feature {
         #[cfg(feature = "xt")]
-        true => xt::blueprint::blueprint(chip, part),
+        "xt" => xt::blueprint::blueprint(chip, part),
+        #[cfg(feature = "rc")]
+        "rc" => classic::blueprint(chip, part),
         #[cfg(feature = "classic")]
-        false => classic::blueprint(chip, part),
-        #[cfg(not(all(feature = "classic", feature = "xt")))]
-        _ => {
-            let feature = if is_xt { "xt" } else { "classic" };
-            Err(Error::Unsupported(format!("the {part} needs the feature {feature}")))
-        }
+        "classic" => classic::blueprint(chip, part),
+        _ => Err(Error::Unsupported(format!("the {part} needs the feature {feature}"))),
     }
 }
 

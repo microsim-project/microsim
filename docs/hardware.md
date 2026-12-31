@@ -17,6 +17,7 @@ known.
 | [ATmega32U4][atmega32u4] | the ADC's temperature sensor, the TWI's arbitration and bus errors |
 | [ATmega2560][atmega2560] | timer 2's asynchronous operation, the TWI's arbitration and bus errors |
 | [ATmega16U2][atmega16u2] | the comparator's digital input disable, the watchdog's clock dividers above 7, the unique serial number, direct drive and reading of D+ and D- |
+| ATtiny4, ATtiny5, ATtiny9, [ATtiny10][attiny10] | the ADC, the comparator, the VCC level monitor |
 | [ATtiny13A][attiny13a] | |
 | ATtiny2313A, [ATtiny4313][attiny4313] | |
 | ATtiny24A, ATtiny44A, [ATtiny84A][attiny84a] | |
@@ -138,6 +139,7 @@ These come with `microsim-board`, and other board files can use them by name:
 [atmega32u4]: https://www.microchip.com/en-us/product/atmega32u4
 [atmega2560]: https://www.microchip.com/en-us/product/atmega2560
 [atmega16u2]: https://www.microchip.com/en-us/product/atmega16u2
+[attiny10]: https://www.microchip.com/en-us/product/attiny10
 [attiny13a]: https://www.microchip.com/en-us/product/attiny13a
 [attiny4313]: https://www.microchip.com/en-us/product/attiny4313
 [attiny84a]: https://www.microchip.com/en-us/product/attiny84a

@@ -1,0 +1,23 @@
+# The 16-bit Timer/Counter0 with PWM. DS40002060A chapter 12.
+
+# Table 10-1: TIM0_CAPT, TIM0_OVF, TIM0_COMPA and TIM0_COMPB.
+interrupts = ["CAPT", "OVF", "COMPA", "COMPB"]
+
+# Section 11.3.1: ICP is the input capture input, OCA and OCB the datasheet's
+# OC0A and OC0B, the compare match outputs, and T its T0, the external counter
+# input.
+signals = { ICP = "in", OCA = "out", OCB = "out", T = "in" }
+
+[register]
+"ICR{n}" = { size = 16, reset = 0x0000, checked = true }  # 12.11.7
+"OCR{n}B" = { size = 16, reset = 0x0000, checked = true } # 12.11.6
+"OCR{n}A" = { size = 16, reset = 0x0000, checked = true } # 12.11.5
+"TCNT{n}" = { size = 16, reset = 0x0000, checked = true } # 12.11.4
+# 12.11.9 and 12.11.8.
+"TIFR{n}" = { reset = 0x00, fields = { "ICF{n}" = 5, "OCF{n}B" = 2, "OCF{n}A" = 1, "TOV{n}" = 0 }, checked = true }
+"TIMSK{n}" = { reset = 0x00, fields = { "ICIE{n}" = 5, "OCIE{n}B" = 2, "OCIE{n}A" = 1, "TOIE{n}" = 0 }, checked = true }
+"TCCR{n}C" = { reset = 0x00, checked = true }                                                                            # 12.11.3
+"TCCR{n}B" = { reset = 0x00, checked = true }                                                                            # 12.11.2
+"TCCR{n}A" = { reset = 0x00, checked = true }                                                                            # 12.11.1
+# 12.11.10: the prescaler is this timer's alone.
+GTCCR = { reset = 0x00, fields = { TSM = 7, PSR = 0 }, checked = true }

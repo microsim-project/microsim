@@ -1,0 +1,7 @@
+# The VCC level monitor. DS40002060A section 9.2.2.
+
+# Table 10-1.
+interrupts = ["VLM"]
+
+[register]
+VLMCSR = { reset = 0x00, checked = true } # 9.4.2

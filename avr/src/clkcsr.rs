@@ -416,6 +416,7 @@ mod tests {
                 source: rc,
                 rc,
                 ulp: None,
+                watchdog: Rate::from(128_000),
                 clocks,
                 external: None,
                 xtal1: None,

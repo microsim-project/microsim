@@ -1,0 +1,10 @@
+# The I/O port, whose pull-ups have a register of their own. DS40002060A chapter
+# 11.
+
+[register]
+# 11.4.5: the pins' levels, N/A after reset. A bit without a pin reads as 0,
+# which the chip gives.
+"PIN{n}" = { reset = "0xXX", checked = true }
+"DDR{n}" = { reset = 0x00, checked = true }   # 11.4.4
+"PORT{n}" = { reset = 0x00, checked = true }  # 11.4.3
+"PUE{n}" = { reset = 0x00, checked = true }   # 11.4.2

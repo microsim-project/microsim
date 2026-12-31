@@ -2,9 +2,9 @@
 
 Microchip's descriptions of the ATmega328P, 168P, 32U4, 2560 and 16U2, copied
 unchanged from the Microchip ATmega_DFP pack, version 3.6.299, and those of the
-ATtiny13A, 2313A, 4313, 24A, 44A, 84A, 25, 45, 85, 261A, 461A, 861A, 48, 88,
-441, 841, 828, 1614, 1616, 1617, 1634, 87, 167 and 43U from the ATtiny_DFP pack,
-version 3.4.278.
+ATtiny4, 5, 9, 10, 13A, 2313A, 4313, 24A, 44A, 84A, 25, 45, 85, 261A, 461A, 861A,
+48, 88, 441, 841, 828, 1614, 1616, 1617, 1634, 87, 167 and 43U from the
+ATtiny_DFP pack, version 3.4.278.
 The ATtiny861's is there for its pins, which that of the ATtiny861A leaves out.
 All are under the licence in `LICENSE.txt` (Apache-2.0).
 
@@ -16,7 +16,7 @@ are witnesses: `tests/atmega48_description.rs`,
 `tests/attiny25_description.rs`, `tests/attiny261a_description.rs`,
 `tests/attiny441_description.rs`, `tests/attiny48_description.rs`,
 `tests/attiny828_description.rs`, `tests/attiny1614_description.rs`,
-`tests/attiny1634_description.rs`,
+`tests/attiny1634_description.rs`, `tests/attiny4_description.rs`,
 `tests/attiny87_description.rs` and `tests/attiny43u_description.rs` check the
 descriptions against them, and list every difference with the section of the
 datasheet that decides it.

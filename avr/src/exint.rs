@@ -162,8 +162,9 @@ pub const GROUPS: usize = 4;
 /// The registers the model implements for a device with the interrupts
 /// `vectors` gives: EICRB only for INT4 to INT7, and PCICR, PCIFR and a
 /// PCMSKx for each group only where there are groups. With `general`, GIMSK and
-/// GIFR in place of all but the PCMSKx, and PCMSK where there is one group.
-pub fn registers(vectors: &Vectors, general: bool) -> Vec<ModelledRegister> {
+/// GIFR in place of all but the PCMSKx. With `has_pcmsk`, PCMSK in place of
+/// PCMSK0, on a chip with one group.
+pub fn registers(vectors: &Vectors, general: bool, has_pcmsk: bool) -> Vec<ModelledRegister> {
     let register = |name, address| ModelledRegister { name, bytes: address, reset: Some(0) };
     let mut registers = if general {
         vec![register("GIMSK", &[GIMSK]), register("GIFR", &[GIFR])]
@@ -184,7 +185,7 @@ pub fn registers(vectors: &Vectors, general: bool) -> Vec<ModelledRegister> {
         registers.push(ModelledRegister { reset, ..register("PCMSK1", &[PCMSK1]) });
         return registers;
     }
-    let first = if general && vectors.pcint[1].is_none() { "PCMSK" } else { "PCMSK0" };
+    let first = if has_pcmsk { "PCMSK" } else { "PCMSK0" };
     let pcmsk =
         [(first, &[PCMSK0]), ("PCMSK1", &[PCMSK1]), ("PCMSK2", &[PCMSK2]), ("PCMSK3", &[PCMSK3])];
     for (group, (name, address)) in pcmsk.into_iter().enumerate() {

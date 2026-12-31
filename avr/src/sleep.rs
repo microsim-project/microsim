@@ -63,11 +63,15 @@ pub(crate) enum Mode {
     PowerSave,
     Standby,
     ExtendedStandby,
+    /// The ATtiny10's standby mode, which needs no crystal, and from which the
+    /// chip wakes without a start-up time: DS40002060A sections 7.4.3 and
+    /// 8.1.4.
+    InstantStandby,
 }
 
 impl Mode {
-    /// The modes other than idle, those that stop clkI/O.
-    pub const ALL: [Mode; 5] = [
+    /// The ATmega328P's modes other than idle, DS40002061B table 10-2.
+    pub const ATMEGA328P: [Mode; 5] = [
         Mode::AdcNoiseReduction,
         Mode::PowerDown,
         Mode::PowerSave,
@@ -75,8 +79,19 @@ impl Mode {
         Mode::ExtendedStandby,
     ];
 
-    /// SM2:0 in SMCR, which select the mode: DS40002061B table 10-2. The
-    /// chip tells the peripherals the mode with it.
+    /// The modes of every chip other than idle, those that stop clkI/O.
+    pub const ALL: [Mode; 6] = [
+        Mode::AdcNoiseReduction,
+        Mode::PowerDown,
+        Mode::PowerSave,
+        Mode::Standby,
+        Mode::ExtendedStandby,
+        Mode::InstantStandby,
+    ];
+
+    /// SM2:0 in SMCR, which select the mode: DS40002061B table 10-2, and
+    /// DS40002060A table 8-2 for [`Mode::InstantStandby`]. The chip tells the
+    /// peripherals the mode with it.
     pub fn code(self) -> u32 {
         match self {
             Mode::Idle => 0b000,
@@ -85,6 +100,7 @@ impl Mode {
             Mode::PowerSave => 0b011,
             Mode::Standby => 0b110,
             Mode::ExtendedStandby => 0b111,
+            Mode::InstantStandby => 0b100,
         }
     }
 
@@ -103,6 +119,7 @@ impl Mode {
             Mode::PowerSave => "save",
             Mode::Standby => "standby",
             Mode::ExtendedStandby => "extended",
+            Mode::InstantStandby => "instant_standby",
         }
     }
 
@@ -120,6 +137,11 @@ impl Mode {
     /// Whether the mode keeps the oscillator of the main clock running, with
     /// that clock stopped.
     pub fn is_standby(self) -> bool {
+        matches!(self, Mode::Standby | Mode::ExtendedStandby | Mode::InstantStandby)
+    }
+
+    /// Whether the mode is for a crystal or resonator as the clock source.
+    pub fn needs_crystal(self) -> bool {
         matches!(self, Mode::Standby | Mode::ExtendedStandby)
     }
 

@@ -1,0 +1,26 @@
+# The ATtiny4, 5, 9 and 10. DS40002060A.
+
+# Chapter 6: the program memory, and the data memory, which has the I/O
+# registers, SRAM and all non-volatile memories. There is no EEPROM.
+spaces = ["prog", "data"]
+registers_in = "data"
+
+# Section 6.2 and figure 6-1: data memory is 8 bits wide. A 16-bit register is
+# two bytes, each accessed on its own.
+register_size = 8
+widths = [8]
+
+# Table 10-1 counts vectors from 1, for RESET.
+interrupt_base = 1
+
+# The sleep modes that only some interrupts wake the chip from, by the rows of
+# table 8-1. Every interrupt wakes it from idle mode. "adc" is ADC noise
+# reduction, "down" power-down, and "instant_standby" a standby mode that needs
+# no crystal and has no start-up time (section 7.4.3).
+sleep_modes = ["adc", "down", "instant_standby"]
+
+# Sections 11.4.3 to 11.4.5: PORTB, DDRB and PINB.
+port = "PORT{port}"
+
+# Sections 12.11.4 to 12.11.7 name a 16-bit register's bytes TCNT0L and TCNT0H.
+byte_names = ["L", "H"]

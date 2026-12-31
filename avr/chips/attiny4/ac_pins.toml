@@ -1,0 +1,18 @@
+# The analog comparator, which compares AIN0 with AIN1 alone. DS40002060A chapter
+# 13.
+
+# Section 13.1.2: DIDR0 is the comparator's on a chip without an ADC. On the
+# others the ADC has it, with the comparator's two bits in it.
+variants = ["alone", "with_adc"]
+
+# Table 10-1.
+interrupts = ["ANA_COMP"]
+
+# Section 11.3.1: AIN0 and AIN1 are the comparator's positive and negative
+# inputs.
+signals = { "AIN{i}" = "in" }
+
+[register]
+# 13.1.1: ACO, the comparator's output, is N/A after reset.
+ACSR = { reset = "0b00X0_0000", checked = true }
+DIDR0 = { reset = 0x00, variants = ["alone"], checked = true } # 13.1.2

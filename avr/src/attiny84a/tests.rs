@@ -120,7 +120,7 @@ fn every_part_of_the_attiny84a_is_built_from_its_description() {
 /// Chapter 23, the instruction set summary, has no multiply instructions.
 #[test]
 fn the_attiny84a_has_no_multiply_instructions() {
-    assert!(!device().multiply);
+    assert!(!device().multiply());
 }
 
 /// Chapter 23 has RJMP and RCALL, but neither JMP nor CALL.

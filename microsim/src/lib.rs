@@ -18,6 +18,7 @@
 //! |-----------|-------------|-----------------------------------------------|
 //! | `avr`     | `avr`       | the AVR cores and the ATmega and ATtiny chips |
 //! | `avr-classic` | `avr`   | of these, only the chips with the classic core |
+//! | `avr-rc`  | `avr`       | those, and the ATtiny4, ATtiny5, ATtiny9 and ATtiny10 |
 //! | `avr-xt`  | `avr`       | of these, only the ATtiny1614, ATtiny1616 and ATtiny1617 |
 //! | `arm`     | `arm`       | the Cortex-M0+, Cortex-M4 and Cortex-M33 cores and a bare machine |
 //! | `armv6m`  | `arm`       | of these, only the Cortex-M0+                 |

@@ -64,7 +64,9 @@ fn sleeper(smcr: u8, in_stop: bool) -> Standalone {
 /// gets a finding.
 #[test]
 fn a_master_at_work_holds_the_bus_through_a_sleep_and_is_a_finding() {
-    for (mode, in_stop) in Mode::ALL.into_iter().flat_map(|mode| [(mode, false), (mode, true)]) {
+    for (mode, in_stop) in
+        Mode::ATMEGA328P.into_iter().flat_map(|mode| [(mode, false), (mode, true)])
+    {
         let mut mcu = sleeper((mode.code() as u8) << 1 | 1, in_stop);
         mcu.sim.allow(FindingKind::ClockStopped);
         let log = target(&mut mcu, &[]);

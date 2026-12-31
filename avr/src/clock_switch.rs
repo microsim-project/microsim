@@ -86,6 +86,8 @@ pub(crate) struct Fused {
     /// The frequency of the ultra low power oscillator as the fuses select it,
     /// on a chip that has it.
     pub ulp: Option<Rate>,
+    /// The frequency of the watchdog oscillator, which the 128 kHz source is.
+    pub watchdog: Rate,
     pub clocks: Clocks,
     /// The clock on XTAL1, if it is that source.
     pub external: Option<Square>,

@@ -11,6 +11,8 @@ use microsim_desc::Chip;
 use microsim_loader::{EM_AVR, Segment};
 
 use super::fuse_clash;
+#[cfg(feature = "rc")]
+use crate::ReducedCpu;
 use crate::chip::Config;
 use crate::device::{Device, Error};
 use crate::eeprom::ELF_ADDRESS;
@@ -84,11 +86,12 @@ impl Blueprint for Avr {
 
     /// Flash, and the EEPROM where avr-gcc links its `.eeprom` section.
     fn memory(&self, name: &str) -> Result<u32, SetupError> {
+        let has_eeprom = self.config.device.has_eeprom();
         match name {
             "flash" => Ok(0),
-            "eeprom" => Ok(ELF_ADDRESS),
+            "eeprom" if has_eeprom => Ok(ELF_ADDRESS),
             _ => {
-                let known = ["flash", "eeprom"];
+                let known = ["flash"].into_iter().chain(has_eeprom.then_some("eeprom"));
                 Err(SetupError::unknown(&self.config.device.name, Item::Memory, name, known))
             }
         }
@@ -101,6 +104,10 @@ impl Blueprint for Avr {
         firmware: &[Segment],
         sim: &mut Sim,
     ) -> Result<Part, BuildError> {
+        #[cfg(feature = "rc")]
+        if ReducedCpu::runs(self.config.device) {
+            return part::place::<ReducedCpu>(self.config, reference, wiring, firmware, sim);
+        }
         part::place::<Cpu>(self.config, reference, wiring, firmware, sim)
     }
 }

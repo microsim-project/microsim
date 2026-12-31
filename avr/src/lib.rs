@@ -3,7 +3,8 @@
 //! with the crate, described in `chips/atmega48` from their datasheets, the
 //! ATmega32U4, described in `chips/atmega16u4`, the ATmega2560, described in
 //! `chips/atmega640`, and the ATmega16U2, described in `chips/atmega8u2`.
-//! The ATtiny13A is described in `chips/attiny13a`, the ATtiny24A, ATtiny44A
+//! The ATtiny4, ATtiny5, ATtiny9 and ATtiny10 are described in `chips/attiny4`,
+//! the ATtiny13A in `chips/attiny13a`, the ATtiny24A, ATtiny44A
 //! and ATtiny84A in `chips/attiny24a`, the ATtiny25, ATtiny45 and ATtiny85 in
 //! `chips/attiny25`, the ATtiny2313A and ATtiny4313 in `chips/attiny2313a`, the
 //! ATtiny48 and ATtiny88 in `chips/attiny48`, the ATtiny261A, ATtiny461A and
@@ -39,11 +40,13 @@
 //! the USI, an asynchronous Timer/Counter0 with one compare unit, a
 //! Timer/Counter1 with eight outputs, and an ADC with 11 channels. The
 //! ATtiny43U has what the ATtiny24A has, with a Timer/Counter1 of 8 bits, but
-//! not its boost converter: the board supplies VCC. The ATtiny1614,
-//! ATtiny1616 and ATtiny1617, of the tinyAVR 1-series, have another core and
-//! other peripherals than these, in [`xt`]. All of those are modelled but for
-//! the touch controller and UPDI. The chips' other peripherals fault when the
-//! firmware touches them.
+//! not its boost converter: the board supplies VCC. The ATtiny4, ATtiny5,
+//! ATtiny9 and ATtiny10 have the reduced core, `ReducedCpu`, with their port,
+//! external interrupts, a Timer/Counter0 of 16 bits and the watchdog. The
+//! ATtiny1614, ATtiny1616 and ATtiny1617, of the tinyAVR 1-series, have another
+//! core and other peripherals than these, in [`xt`]. All of those are modelled
+//! but for the touch controller and UPDI. The chips' other peripherals fault
+//! when the firmware touches them.
 //!
 //! The chips need the feature of their core: `classic` for the ATmega and
 //! ATtiny chips with the AVRe or AVRe+ core, and `xt` for the ATtiny1614,
@@ -58,6 +61,11 @@
 //! let mcu = Standalone::new(Config::new(device())).unwrap();
 //! assert!(mcu.pad("PB5").is_ok());
 //! ```
+//!
+//! The chips need the feature of their core: `classic` for the ATmega and
+//! ATtiny chips with the AVRe or AVRe+ core, `rc` for the ATtiny4, ATtiny5,
+//! ATtiny9 and ATtiny10, with the AVRrc core, and `xt` for the ATtiny1614,
+//! ATtiny1616 and ATtiny1617, with the AVRxt core. None is on by default.
 
 #![cfg_attr(
     not(all(feature = "classic", feature = "xt")),
@@ -85,6 +93,8 @@ mod atmega48;
 mod atmega640;
 #[cfg(feature = "classic")]
 mod atmega8u2;
+#[cfg(feature = "rc")]
+pub mod attiny10;
 #[cfg(feature = "classic")]
 pub mod attiny13a;
 #[cfg(feature = "xt")]
@@ -115,6 +125,8 @@ mod attiny25_family;
 pub mod attiny261a;
 #[cfg(feature = "classic")]
 mod attiny261a_family;
+#[cfg(feature = "rc")]
+pub mod attiny4;
 #[cfg(feature = "classic")]
 pub mod attiny4313;
 #[cfg(feature = "classic")]
@@ -133,6 +145,10 @@ pub mod attiny461a;
 pub mod attiny48;
 #[cfg(feature = "classic")]
 mod attiny48_family;
+#[cfg(feature = "rc")]
+mod attiny4_family;
+#[cfg(feature = "rc")]
+pub mod attiny5;
 #[cfg(feature = "classic")]
 pub mod attiny828;
 #[cfg(feature = "classic")]
@@ -149,6 +165,8 @@ pub mod attiny87;
 mod attiny87_family;
 #[cfg(feature = "classic")]
 pub mod attiny88;
+#[cfg(feature = "rc")]
+pub mod attiny9;
 pub mod blueprint;
 #[cfg(feature = "classic")]
 mod ccp;
@@ -326,6 +344,14 @@ pub const CHIPS: &[fn() -> Result<microsim_desc::Chip, microsim_desc::Error>] = 
     attiny87_family::attiny167,
     #[cfg(feature = "classic")]
     attiny43u::description,
+    #[cfg(feature = "rc")]
+    attiny4_family::attiny4,
+    #[cfg(feature = "rc")]
+    attiny4_family::attiny5,
+    #[cfg(feature = "rc")]
+    attiny4_family::attiny9,
+    #[cfg(feature = "rc")]
+    attiny4_family::attiny10,
 ];
 
 pub use alu::Cycles;

@@ -140,7 +140,7 @@ fn pin(port: char, bit: u8) -> Pin {
 /// instructions, JMP or CALL.
 #[test]
 fn the_attiny4313_has_no_multiply_instructions_jmp_or_call() {
-    assert!(!device().multiply);
+    assert!(!device().multiply());
     for opcode in [0x940C, 0x940E] {
         let mut mcu = build_for(board(), |a| {
             a.word(opcode).word(0);

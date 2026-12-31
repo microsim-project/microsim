@@ -443,10 +443,9 @@ fn a_chip_needs_its_clock_sources_described() {
 #[test]
 fn a_chip_needs_the_instruction_set_the_cpu_core_runs() {
     let text = altered("instruction_set = \"AVRe+\"", "instruction_set = \"AVRxt\"");
-    assert_eq!(
-        unsupported(&text, PART),
-        "ATmega328P runs AVRxt, where the CPU core runs AVRe or AVRe+"
-    );
+    let why = unsupported(&text, PART);
+    let expected = "ATmega328P runs AVRxt, where the CPU cores run AVRe, AVRe+";
+    assert!(why.starts_with(expected), "{why}");
 }
 
 /// DS40002061B section 7.5.1: the stack pointer starts at RAMEND, which the
@@ -509,7 +508,7 @@ fn reads_as_described_after_reset(
 ) {
     let ports = device.ports.iter().flat_map(|port| [port.pinx + 1, port.pinx + 2]);
     let models = device.models.iter().flat_map(|planned| planned.addresses.iter().copied());
-    let core = CORE_REGISTERS.iter().flat_map(|register| register.bytes.iter().copied());
+    let core = AVRE.registers.iter().flat_map(|register| register.bytes.iter().copied());
     let shared = chip.shared.iter().map(|shared| (&shared.register.name, &shared.register));
     let registers: Vec<(&String, &desc::Register)> = chip
         .peripherals

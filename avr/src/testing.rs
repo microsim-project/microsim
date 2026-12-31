@@ -1,8 +1,8 @@
 //! What the test modules share: chips with a program in their flash, and
 //! runs to a point in the program.
 
-use microsim_core::chip::BuildError;
 use microsim_core::chip::oscillator::{Pins, crystal_add};
+use microsim_core::chip::{self, BuildError, Machine};
 use microsim_core::param::{Param, Parameter};
 use microsim_core::part::SetupError;
 use microsim_core::sim::net::{
@@ -15,7 +15,12 @@ use microsim_loader::{EM_AVR, elf_parse, elf_symbol};
 use microsim_parts::clock::oscillator;
 
 use crate::asm::Asm;
+#[cfg(feature = "rc")]
+use crate::chip::reduced;
 use crate::chip::{Config, Mcu, Standalone, Stop};
+#[cfg(feature = "rc")]
+use crate::cpu::Reduced;
+use crate::cpu::{AvrCpu, Classic, InstructionSet};
 use crate::device::{Device, Pin, SignalPin};
 use crate::{atmega48, atmega328p};
 
@@ -141,10 +146,18 @@ impl Board {
 
     /// The chip as [`Board::build`] has it, in the simulation `sim`.
     pub fn build_in(self, sim: Sim) -> Result<Standalone, BuildError> {
+        self.core_build::<Classic>(sim)
+    }
+
+    /// The same with the core that runs the instruction set `S`.
+    pub fn core_build<S: InstructionSet>(
+        self,
+        sim: Sim,
+    ) -> Result<chip::Standalone<AvrCpu<S>>, BuildError> {
         let device = self.config.device;
         let aref = device.supplies.iter().find(|supply| supply.name == "AREF");
         let aref = aref.filter(|_| self.aref).map(|supply| supply.pin.clone());
-        let mut mcu = Standalone::within(sim, self.config, |sim, _, chip| match aref {
+        let mut mcu = chip::Standalone::within(sim, self.config, |sim, _, chip| match aref {
             Some(pin) => chip.supply(pin, sim.nets_mut().add("AREF")),
             None => chip,
         })?;
@@ -202,13 +215,18 @@ pub fn crystal_board(hz: u64) -> (Sim, Pins) {
 const LOAD: Capacitance = Capacitance::from_pf(22);
 
 /// The net of `pin` of the chip `id`, which carries `signal`.
-fn pin_net(sim: &Sim, id: Id<Mcu>, pin: SignalPin, signal: &str) -> NetId {
+fn pin_net<S: InstructionSet>(
+    sim: &Sim,
+    id: Id<Machine<AvrCpu<S>>>,
+    pin: SignalPin,
+    signal: &str,
+) -> NetId {
     let on_port = pin.on_port().map(|Pin { port, bit }| format!("P{port}{bit}"));
     sim.get(id).pad(on_port.as_deref().unwrap_or(signal)).unwrap()
 }
 
 /// XTAL1 and XTAL2 of the chip `id`.
-fn crystal_pins(sim: &Sim, id: Id<Mcu>, device: &Device) -> Pins {
+fn crystal_pins<S: InstructionSet>(sim: &Sim, id: Id<Machine<AvrCpu<S>>>, device: &Device) -> Pins {
     let xtal2 = device.xtal2.expect("the chip has a crystal oscillator");
     let input = pin_net(sim, id, device.xtal1, "XTAL1");
     let output = pin_net(sim, id, xtal2, "XTAL2");
@@ -342,6 +360,17 @@ pub fn build_for(config: impl Into<Board>, program: impl FnOnce(&mut Asm)) -> St
     with_flash(config, &flash(program))
 }
 
+/// The same with the reduced core.
+#[cfg(feature = "rc")]
+pub fn reduced_build_for(
+    config: impl Into<Board>,
+    program: impl FnOnce(&mut Asm),
+) -> reduced::Standalone {
+    let mut mcu = config.into().core_build::<Reduced>(Sim::new()).unwrap();
+    mcu.mem.flash_load(0, &flash(program)).unwrap();
+    mcu
+}
+
 /// An ATmega328P at 16 MHz with the program of an ELF file.
 pub fn elf_load(elf: &[u8]) -> Standalone {
     elf_load_for(crystal(16_000_000), elf)
@@ -381,7 +410,7 @@ pub fn label(elf: &[u8], name: &str) -> u16 {
 
 /// Run to the halt instruction and return the cycles used, including the
 /// two cycles of the halting jump itself.
-pub fn run_to_halt(mcu: &mut Standalone) -> u64 {
+pub fn run_to_halt<S: InstructionSet>(mcu: &mut chip::Standalone<AvrCpu<S>>) -> u64 {
     assert_eq!(mcu.run(100_000_000), Ok(Stop::Halted));
     mcu.cycles()
 }
@@ -389,7 +418,7 @@ pub fn run_to_halt(mcu: &mut Standalone) -> u64 {
 /// Step until the program counter is next at `pc`, a word address, and
 /// return the cycles then. At least one instruction runs, so a chip that is
 /// at `pc` already runs until it comes back.
-pub fn step_to(mcu: &mut Standalone, pc: u16) -> u64 {
+pub fn step_to<S: InstructionSet>(mcu: &mut chip::Standalone<AvrCpu<S>>, pc: u16) -> u64 {
     for _ in 0..100_000 {
         mcu.step().unwrap();
         if mcu.cpu.pc == u32::from(pc) {

@@ -36,6 +36,7 @@ fn fused(cksel: u8, sut: u8) -> Fused {
         source,
         rc,
         ulp: None,
+        watchdog: Rate::from(128_000),
         clocks,
         external: None,
         xtal1: None,

@@ -18,6 +18,9 @@
 //! (`clock_switch.rs`), which select the clock source, and the PLL's
 //! (`pll.rs`), which runs from it.
 //!
+//! The ATtiny10 has no MCUCR, and calls MCUSR RSTFLR and CLKPR CLKPSR
+//! (DS40002060A sections 9.4.3 and 7.5.3).
+//!
 //! The chip owns its clock: this works out what the new frequency is and
 //! from which edge, and asks for the change through [`BusCx`].
 
@@ -97,6 +100,8 @@ pub(crate) struct Control {
     /// ISC01 and ISC00, the sense control of INT0, and ISC11 and ISC10 where
     /// there is an INT1.
     isc: u8,
+    /// The flags of MCUSR but for USBRF.
+    reset_flags: u8,
 }
 
 impl Control {
@@ -117,6 +122,7 @@ impl Control {
             sm: [0, 0],
             modes: [Mode::Idle; 4],
             isc: 0,
+            reset_flags: MCUSR_FLAGS,
         }
     }
 
@@ -146,6 +152,7 @@ impl Control {
             // DS40002269A table 7-2.
             modes: [Mode::Idle, Mode::AdcNoiseReduction, Mode::PowerDown, Mode::Standby],
             isc: 0b11,
+            reset_flags: MCUSR_FLAGS,
         }
     }
 
@@ -178,6 +185,12 @@ impl Control {
     /// 9.3.1.
     pub fn attiny828() -> Control {
         Control { pud: 0, has_ccp: true, ..Control::atmega(None) }
+    }
+
+    /// The ATtiny10, which has no MCUCR, nor a brown-out detector and its flag:
+    /// DS40002060A sections 9.2 and 9.4.3.
+    pub fn attiny10() -> Control {
+        Control { has_ivsel: false, reset_flags: MCUSR_FLAGS & !MCUSR_BORF, ..Control::attiny828() }
     }
 
     /// The MCUCR of the ATtiny2313A and 4313, whose BODS and BODSE are in BODCR
@@ -233,7 +246,7 @@ pub const MCUSR_WDRF: u8 = 1 << 3;
 /// Atmel-7766J section 8.11 gives it the text of JTRF, a reset over JTAG, by
 /// mistake.
 pub const MCUSR_USBRF: u8 = 1 << 5;
-/// The flags that every chip has: PORF, EXTRF, BORF and WDRF.
+/// The flags of a chip with a brown-out detector: PORF, EXTRF, BORF and WDRF.
 const MCUSR_FLAGS: u8 = 0b1111;
 
 /// MCU control register.
@@ -440,7 +453,7 @@ impl System {
             clkcsr: None,
             pll: None,
             fast_pll: None,
-            modes: Mode::ALL.to_vec(),
+            modes: Mode::ATMEGA328P.to_vec(),
             control: Control::atmega(Some(BodWakeUp::Fixed)),
             exint: None,
             bodse_until: None,
@@ -641,7 +654,7 @@ impl System {
         // DS40002061B section 10.7: "When the SM2...0 bits are 110 and an
         // external crystal/resonator clock option is selected, the SLEEP
         // instruction makes the MCU enter Standby mode."
-        if mode.is_standby() && !self.start_up().crystal {
+        if mode.needs_crystal() && !self.start_up().crystal {
             return Err(PeripheralFault::Undefined {
                 what: "a standby mode without a crystal or resonator as the clock source",
             });
@@ -692,7 +705,7 @@ impl System {
     pub(crate) fn wake_up_time(&self, mode: Mode) -> Time {
         let start_up = self.start_up();
         let (ck, oscillating) = match mode {
-            Mode::Idle | Mode::AdcNoiseReduction => (0, Time::ZERO),
+            Mode::Idle | Mode::AdcNoiseReduction | Mode::InstantStandby => (0, Time::ZERO),
             Mode::PowerDown | Mode::PowerSave if start_up.crystal => {
                 (start_up.ck, self.crystal_start())
             }
@@ -1233,6 +1246,12 @@ impl System {
         Ok(found.map(|found| found.clock))
     }
 
+    /// The flags that MCUSR has on the chip.
+    fn mcusr_flags(&self, cx: &BusCx) -> u8 {
+        let usb = cx.shared::<Shared>().usb.is_present();
+        self.control.reset_flags | if usb { MCUSR_USBRF } else { 0 }
+    }
+
     /// MCUSR after a reset by `cause`, or a fault if the chip has none such.
     fn mcusr_after(&self, cause: Reset, cx: &BusCx) -> Result<u8, PeripheralFault> {
         Ok(match cause {
@@ -1265,7 +1284,7 @@ impl System {
                     what: "a software brownout or power-on reset, which an AVR cannot have",
                 });
             }
-            Reset::Usb if mcusr_flags(cx) & MCUSR_USBRF != 0 => self.mcusr | MCUSR_USBRF,
+            Reset::Usb if self.mcusr_flags(cx) & MCUSR_USBRF != 0 => self.mcusr | MCUSR_USBRF,
             _ => {
                 return Err(PeripheralFault::Unmodelled {
                     what: "a reset by a cause that the chip does not have",
@@ -1333,9 +1352,9 @@ impl MemoryMapped for System {
             SMCR => self.smcr = value & self.smcr_bits(),
             // Section 11.9.1 says how to clear a flag, by writing a zero,
             // and not what writing a one to a clear flag does.
-            MCUSR if value & mcusr_flags(cx) & !self.mcusr != 0 => {
+            MCUSR if value & self.mcusr_flags(cx) & !self.mcusr != 0 => {
                 return Err(PeripheralFault::Undefined {
-                    what: "writing a one to a clear reset flag in MCUSR",
+                    what: "writing a one to a clear reset flag",
                 });
             }
             MCUSR => {
@@ -1523,12 +1542,6 @@ fn share_fast_pll(pll: &FastPll, cx: &mut BusCx) {
     if cx.shared::<Shared>().fast_clock != fast_clock {
         cx.shared_mut::<Shared>().fast_clock = fast_clock;
     }
-}
-
-/// The flags that MCUSR has on the chip.
-fn mcusr_flags(cx: &BusCx) -> u8 {
-    let usb = cx.shared::<Shared>().usb.is_present();
-    MCUSR_FLAGS | if usb { MCUSR_USBRF } else { 0 }
 }
 
 #[cfg(test)]

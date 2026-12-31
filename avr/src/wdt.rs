@@ -59,7 +59,10 @@
 //!
 //! The ATtiny841's watchdog, doc8495H sections 8.4 and 8.5.2, runs from the
 //! chip's 32 kHz ultra low power oscillator, and has CCP in place of WDCE
-//! ([`Kind::Protected`], `ccp.rs`).
+//! ([`Kind::Protected`], `ccp.rs`). The ATtiny10's, DS40002060A sections 9.3
+//! and 9.4.1, has CCP too, but the 128 kHz oscillator, and with WDTON
+//! unprogrammed its time-out changes "without limitations"
+//! ([`Kind::ProtectedDisable`]).
 //!
 //! No simulator core has the ATmega16U2's watchdog. Where its datasheet leaves
 //! something open, the model does this:
@@ -131,6 +134,9 @@ pub enum Kind {
     /// The same with a 32 kHz oscillator, whose shortest time-out is of 512
     /// cycles, and with CCP in place of WDCE: the ATtiny841's.
     Protected,
+    /// As [`Kind::Single`], with CCP in place of WDCE, which only a write that
+    /// clears WDE needs while WDTON is unprogrammed: the ATtiny10's.
+    ProtectedDisable,
     /// It warns at the first time-out and interrupts or resets at the
     /// second, and has a clock divider: the ATmega16U2's.
     EarlyWarning,
@@ -142,7 +148,7 @@ impl Kind {
         const DIVIDER: ModelledRegister =
             ModelledRegister { name: "WDTCKD", bytes: &[WDTCKD], reset: Some(0) };
         match self {
-            Kind::Single | Kind::Protected => &[CONTROL],
+            Kind::Single | Kind::Protected | Kind::ProtectedDisable => &[CONTROL],
             Kind::EarlyWarning => &[CONTROL, DIVIDER],
         }
     }
@@ -156,7 +162,7 @@ impl Kind {
     /// which has not been measured. Nor have the ATmega16U2's.
     fn delays(self) -> (u64, u64) {
         match self {
-            Kind::Single | Kind::Protected => (1, 3),
+            Kind::Single | Kind::Protected | Kind::ProtectedDisable => (1, 3),
             Kind::EarlyWarning => (0, 0),
         }
     }
@@ -164,7 +170,7 @@ impl Kind {
     /// The time-outs from one interrupt or reset to the next.
     fn time_outs(self) -> u64 {
         match self {
-            Kind::Single | Kind::Protected => 1,
+            Kind::Single | Kind::Protected | Kind::ProtectedDisable => 1,
             Kind::EarlyWarning => 2,
         }
     }
@@ -173,9 +179,14 @@ impl Kind {
     /// doc8495H table 8-5. Each setting after it doubles them.
     fn shortest(self) -> u64 {
         match self {
-            Kind::Single | Kind::EarlyWarning => 2048,
+            Kind::Single | Kind::ProtectedDisable | Kind::EarlyWarning => 2048,
             Kind::Protected => 512,
         }
+    }
+
+    /// Whether CCP protects its register, in place of WDCE.
+    fn has_ccp(self) -> bool {
+        matches!(self, Kind::Protected | Kind::ProtectedDisable)
     }
 }
 
@@ -423,27 +434,32 @@ impl Regs {
 
     fn wdtcsr_write(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let wdp = value & WDP2_0 | if value & WDP3 != 0 { 0b1000 } else { 0 };
-        if self.kind == Kind::Protected && !ccp::is_open(cx) {
+        let is_open =
+            if self.kind.has_ccp() { ccp::is_open(cx) } else { self.change_enabled(cx.cycle) };
+        if self.kind == Kind::Protected && !is_open && wdp != self.wdp && !self.always_on {
             // Doc8495H contradicts itself on a chip with WDTON unprogrammed.
             // Table 8-3 has "No limitations" on how to change the time-out, and
             // section 8.5.2 the write of CCP first "to avoid unintentional
             // changes of these bits".
-            if wdp != self.wdp && !self.always_on {
-                return Err(PeripheralFault::Undefined {
-                    what: "a change of the watchdog's time-out without CCP (WDTCSR WDP3:0)",
-                });
-            }
-        } else if self.kind == Kind::Protected || self.change_enabled(cx.cycle) {
+            return Err(PeripheralFault::Undefined {
+                what: "a change of the watchdog's time-out without CCP (WDTCSR WDP3:0)",
+            });
+        }
+        // DS40002060A table 9-1: at safety level 1, "No limitations" on how to
+        // change the time-out.
+        if is_open || self.kind == Kind::ProtectedDisable && !self.always_on {
             if wdp > LAST_WDP {
                 return Err(PeripheralFault::Unmodelled {
                     what: "a reserved watchdog time-out (WDTCSR WDP3:0)",
                 });
             }
             self.wdp = wdp;
+        }
+        if is_open {
             self.wde = self.always_on || cx.shared::<Shared>().wdrf;
             self.wdce_until = None;
         }
-        if self.kind != Kind::Protected && value & (WDCE | WDE) == WDCE | WDE {
+        if !self.kind.has_ccp() && value & (WDCE | WDE) == WDCE | WDE {
             self.wdce_until = Some(cx.cycle + WDCE_CYCLES);
         }
         self.wde |= value & WDE != 0;

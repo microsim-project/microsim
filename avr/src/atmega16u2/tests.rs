@@ -41,7 +41,7 @@ fn every_part_of_the_atmega16u2_is_built_from_its_description() {
 /// and DS40002198B table 5-1 has AVRe without them.
 #[test]
 fn the_atmega16u2_has_no_multiply_instructions() {
-    assert!(!device().multiply);
+    assert!(!device().multiply());
 }
 
 /// Table 11-1 has the vectors, counted from 0 here as the core counts them,

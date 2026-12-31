@@ -30,8 +30,9 @@ full = [
   "parts",
 ]
 # Every AVR chip.
-avr = ["avr-classic", "avr-xt"]
+avr = ["avr-classic", "avr-rc", "avr-xt"]
 avr-classic = ["dep:microsim-avr", "microsim-avr/classic"]
+avr-rc = ["avr-classic", "microsim-avr/rc"]
 avr-xt = ["dep:microsim-avr", "microsim-avr/xt"]
 stm8 = ["dep:microsim-stm8"]
 # Every series of the STM32.

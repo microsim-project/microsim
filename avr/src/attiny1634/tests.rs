@@ -255,7 +255,7 @@ fn the_attiny1634_has_jmp_and_call_but_no_multiply_instructions() {
     });
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
     assert_eq!(mcu.cpu.r[20], 7);
-    assert!(!device().multiply);
+    assert!(!device().multiply());
     let mut mcu = build_for(board(), |a| {
         // MUL r0, r0.
         a.word(0x9C00);

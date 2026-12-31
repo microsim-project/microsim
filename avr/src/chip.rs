@@ -37,7 +37,9 @@ use microsim_loader::{LoadError, Segment};
 use microsim_proto::usb::{Connection, Pins as UsbPins};
 
 use super::cpu::{self, AvrCpu, Cpu, InstructionSet, Snapshot, flag};
-use super::device::{Device, FlowPins, Gated, Model, Pin, Planned, PortControl, SignalPin};
+use super::device::{
+    Device, FlowPins, Gated, Mapped, Model, Nvm, Pin, Planned, PortControl, SignalPin,
+};
 pub use super::eeprom::Eeprom;
 use super::fuses::{self, Place, Selected};
 use super::gpio::{self, Pins, Takeover};
@@ -74,6 +76,21 @@ pub type Mcu = Machine<Cpu>;
 
 /// A simulation with a single megaAVR chip in it.
 pub type Standalone = chip::Standalone<Cpu>;
+
+/// The same with the reduced core, AVRrc, of the ATtiny10 and its like.
+#[cfg(feature = "rc")]
+pub mod reduced {
+    use microsim_core::chip::{self, Machine};
+
+    use crate::ReducedCpu;
+
+    /// A chip with the reduced core: a device in a
+    /// [`Sim`](microsim_core::sim::Sim).
+    pub type Mcu = Machine<ReducedCpu>;
+
+    /// A simulation with a single such chip in it.
+    pub type Standalone = chip::Standalone<ReducedCpu>;
+}
 
 /// What a chip is built from: the device, its fuses and the clock the board
 /// may drive into it.
@@ -720,7 +737,7 @@ fn core_config(device: &Device, reset_vector: u32) -> cpu::Config {
         three_byte_pc: device.three_byte_pc(),
         eind_mask: device.eind_mask,
         rampz_mask: device.rampz_mask,
-        multiply: device.multiply,
+        multiply: device.multiply(),
         long_jumps: device.long_jumps(),
     }
 }
@@ -842,8 +859,8 @@ pub struct Memory {
     /// The unique serial number, for a chip that has one.
     unique_id: [u8; 10],
     /// Unmodelled I/O registers as plain memory, by data-space address
-    /// from 0x20, for comparing against simulators that model them that
-    /// way. `None`, the default, makes them faults.
+    /// from that of the first, for comparing against simulators that model them
+    /// that way. `None`, the default, makes them faults.
     plain_io: Option<Vec<u8>>,
     /// The external memory interface, which shows accesses to internal
     /// memory on its pins while it is on.
@@ -898,7 +915,7 @@ impl Memory {
     /// simulator that does the same: firmware that relies on this would
     /// work here and not on the chip.
     pub fn unmodelled_io_as_memory(&mut self) {
-        self.plain_io = Some(vec![0; usize::from(self.device.ram_start - 0x20)]);
+        self.plain_io = Some(vec![0; usize::from(self.device.ram_start - self.device.io_start)]);
     }
 
     /// Write bytes into flash at a byte address. The rest of flash keeps
@@ -1108,6 +1125,44 @@ impl Memory {
             .ok_or(ComponentFault::BadDataAddress { addr })
     }
 
+    /// The non-volatile memory that the data space has at `addr`, if any, and
+    /// where in it that is.
+    fn mapped_at(&self, addr: u16) -> Option<(Nvm, usize)> {
+        self.device.mapped.iter().find_map(|&Mapped { nvm, start, size }| {
+            let offset = addr.checked_sub(start).filter(|&offset| offset < size)?;
+            Some((nvm, usize::from(offset)))
+        })
+    }
+
+    /// The byte of non-volatile memory that the data space has at `addr`, if
+    /// any. DS40002060A sections 16.3.1 to 16.3.5: the high byte of the lock
+    /// bits', the configuration's and the calibration's word is reserved, and
+    /// so is the byte after the signature.
+    fn mapped(&self, addr: u16) -> Result<Option<u8>, ComponentFault> {
+        let Some((nvm, offset)) = self.mapped_at(addr) else { return Ok(None) };
+        let bytes = match nvm {
+            Nvm::Flash => {
+                let word = self.flash[offset / 2].to_le_bytes();
+                return Ok(Some(word[offset % 2]));
+            }
+            Nvm::Locks => &self.locks[..],
+            Nvm::Configuration => &self.fuses[..],
+            Nvm::Calibration => match &self.calibration {
+                Some(byte) => std::slice::from_ref(byte),
+                None if offset == 0 => {
+                    return Err(ComponentFault::Unmodelled { what: NO_CALIBRATION });
+                }
+                None => &[],
+            },
+            Nvm::DeviceId => &self.device.signature[..],
+        };
+        let reserved = "a read of a reserved byte of the non-volatile memory";
+        bytes
+            .get(offset)
+            .map(|&byte| Some(byte))
+            .ok_or(ComponentFault::Unmodelled { what: reserved })
+    }
+
     /// The SRAM bytes an access of `size` at `addr` covers, if all of them
     /// are SRAM.
     fn sram(&self, addr: u32, size: Size) -> Option<std::ops::Range<usize>> {
@@ -1224,14 +1279,14 @@ impl chip::Memory for Memory {
     fn unclaimed(&mut self, access: IoAccess) -> Result<u32, ComponentFault> {
         let addr = u16::try_from(access.addr())
             .ok()
-            .filter(|&addr| (0x20..self.device.ram_start).contains(&addr))
+            .filter(|&addr| (self.device.io_start..self.device.ram_start).contains(&addr))
             .ok_or(ComponentFault::BadDataAddress { addr: access.addr() })?;
         let Some(plain) = &mut self.plain_io else {
             return Err(ComponentFault::Unmodelled {
                 what: self.device.io_name(addr).unwrap_or("a reserved I/O register"),
             });
         };
-        let byte = &mut plain[usize::from(addr - 0x20)];
+        let byte = &mut plain[usize::from(addr - self.device.io_start)];
         match access {
             IoAccess::Read(..) => return Ok(u32::from(*byte)),
             IoAccess::Write(_, _, value) => *byte = value as u8,
@@ -1342,7 +1397,8 @@ struct InstructionBus<'a> {
     /// Its accesses to external memory so far.
     external: External,
     /// The cycles for which an SPM halted the CPU, until a page erase or
-    /// write in the No Read-While-Write section was over.
+    /// write in the No Read-While-Write section was over, or a read of the
+    /// non-volatile memory in the data space did.
     halted: u64,
     /// The sleep mode other than idle that it entered.
     slept: Option<Asleep>,
@@ -1465,6 +1521,12 @@ impl Bus for InstructionBus<'_> {
     fn read(&mut self, addr: u16, cycle: Cycles) -> Result<u8, Stopped> {
         let access = IoAccess::Read(u32::from(addr), Size::Byte);
         if addr > self.mem.device.ram_end {
+            if let Some(byte) = self.mem.mapped(addr)? {
+                // DS40002060A section 16.2: "The CPU execution is here delayed
+                // by one system clock cycle", as the memory has one read port.
+                self.halted += 1;
+                return Ok(byte);
+            }
             return self.external(access, cycle).map(|value| value as u8);
         }
         if addr >= self.mem.device.ram_start {
@@ -1478,6 +1540,14 @@ impl Bus for InstructionBus<'_> {
     fn write(&mut self, addr: u16, value: u8, cycle: Cycles) -> Result<(), Stopped> {
         let access = IoAccess::Write(u32::from(addr), Size::Byte, u32::from(value));
         if addr > self.mem.device.ram_end {
+            if self.mem.mapped_at(addr).is_some() {
+                // DS40002060A section 16.2: "Internal write or erase operations
+                // of the NVM will not be successful".
+                return Err(ComponentFault::Undefined {
+                    what: "a write to the non-volatile memory, which the program cannot make",
+                }
+                .into());
+            }
             return self.external(access, cycle).map(|_| ());
         }
         if addr >= self.mem.device.ram_start {
@@ -1603,6 +1673,11 @@ impl Bus for InstructionBus<'_> {
 }
 
 impl<S: InstructionSet> AvrCpu<S> {
+    /// Whether this core runs the instruction set of `device`.
+    pub(crate) fn runs(device: &Device) -> bool {
+        S::NAMES.contains(&device.instructions())
+    }
+
     /// Enter the handler for `entry`, or else execute one instruction.
     fn perform(&mut self, entry: Option<Entry>, bus: &mut InstructionBus) -> Result<(), Stopped> {
         let Some(Entry { vector, address }) = entry else {
@@ -3407,6 +3482,11 @@ impl<S: InstructionSet> Core for AvrCpu<S> {
         wiring: chip::Wiring,
     ) -> Result<Machine<Self>, BuildError> {
         let refused = |why| BuildError::Config { chip: config.device.part.clone(), why };
+        let instructions = config.device.instructions();
+        if !Self::runs(config.device) {
+            let runs = S::NAMES.join(" and ");
+            return Err(refused(format!("it runs {instructions}, and this core {runs}")));
+        }
         let Clocking { rc, watchdog_hz, selected, clock, delay } =
             config.clocking(sim).map_err(refused)?;
         let (pad_drivers, reset_electrical) =
@@ -3431,7 +3511,7 @@ impl<S: InstructionSet> Core for AvrCpu<S> {
 
         // The port pins that carry a clock, and RESET.
         let xtal = [Some(device.xtal1), device.xtal2].into_iter();
-        let cksel = fuses::value(device, &fuses, "CKSEL");
+        let cksel = fuses::cksel(device, &fuses);
         let used = device.clocks.sources[usize::from(cksel)].pins();
         let has_switch = device.changes_clock();
         // Where the source can change, the port has them in between.
@@ -3452,10 +3532,11 @@ impl<S: InstructionSet> Core for AvrCpu<S> {
         let switched = clocked_pins(device, used, sim, &mut pins);
         let mut fused = Fused {
             cksel,
-            sut: fuses::value(device, &fuses, "SUT"),
+            sut: fuses::sut(device, &fuses),
             source: clock.source,
             rc,
             ulp: fuses::ulp(device, &fuses, watchdog_hz),
+            watchdog: watchdog_hz.into(),
             clocks: device.clocks,
             external: None,
             xtal1,

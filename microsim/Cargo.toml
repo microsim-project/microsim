@@ -41,12 +41,13 @@ full = [
   "board",
 ]
 # Every AVR chip.
-avr = ["avr-classic", "avr-xt"]
+avr = ["avr-classic", "avr-rc", "avr-xt"]
 avr-classic = [
   "dep:microsim-avr",
   "microsim-avr/classic",
   "microsim-registry/avr-classic",
 ]
+avr-rc = ["avr-classic", "microsim-avr/rc", "microsim-registry/avr-rc"]
 avr-xt = ["dep:microsim-avr", "microsim-avr/xt", "microsim-registry/avr-xt"]
 # Every ARM architecture.
 arm = ["armv6m", "armv7m", "armv8m"]

@@ -126,7 +126,7 @@ fn every_part_of_the_attiny13a_is_built_from_its_description() {
 /// multiply instructions, JMP or CALL.
 #[test]
 fn the_attiny13a_has_no_multiply_instructions_jmp_or_call() {
-    assert!(!device().multiply);
+    assert!(!device().multiply());
     for opcode in [0x940C, 0x940E] {
         let mut mcu = build_for(board(), |a| {
             a.word(opcode).word(0);

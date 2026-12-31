@@ -1,6 +1,9 @@
 //! CLKCR, with which the ATtiny441 and 841 change their clock source while they
 //! run: doc8495H section 6.6.1. CLKSR of the ATtiny1634 is the same register,
 //! but that its SUT and CKOUT_IO are read-only (doc8303H section 6.5.1).
+//! CLKMSR of the ATtiny10 has nothing but the source, CLKMS: DS40002060A
+//! section 7.5.1. A write of it, with CCP, starts the source and has the system
+//! clock come from it at once, as the section gives no time for that.
 //!
 //! A write of CKSEL starts an oscillator, and OSCRDY is set once its start-up
 //! time from power-down is over (table 6-5). A write with CSTR set has the
@@ -49,12 +52,18 @@ pub(crate) const REGISTER: ModelledRegister =
 /// The ATtiny1634's name for it.
 pub(crate) const CLKSR_REGISTER: ModelledRegister = ModelledRegister { name: "CLKSR", ..REGISTER };
 
-/// Which of the two registers it is.
+/// The ATtiny10's register.
+pub(crate) const CLKMSR_REGISTER: ModelledRegister =
+    ModelledRegister { name: "CLKMSR", bytes: &[CLKCR], reset: Some(0) };
+
+/// Which of the registers it is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Kind {
     Clkcr,
     /// SUT is read-only, and stays as the fuse has it.
     Clksr,
+    /// CLKMS alone.
+    Clkmsr,
 }
 
 /// Oscillator Ready.
@@ -67,6 +76,10 @@ const CKOUTC: u8 = 1 << 5;
 const SUT: u8 = 1 << 4;
 /// Clock Select.
 const CKSEL: u8 = 0b1111;
+/// The bits of CLKMS, Clock Main Select, which CLKMSR has in place of all of
+/// those.
+pub(crate) const CLKMS_WIDTH: u8 = 2;
+const CLKMS: u8 = (1 << CLKMS_WIDTH) - 1;
 
 /// An oscillator that CKSEL has started and that is not the system clock yet.
 #[derive(Clone, Copy, Debug)]
@@ -178,6 +191,7 @@ impl Clkcr {
         match self.source_of(cksel) {
             Source::Rc => Some(self.rc),
             Source::Ulp => self.fused.ulp,
+            Source::Rc128k => Some(self.fused.watchdog),
             _ => None,
         }
     }
@@ -210,6 +224,9 @@ impl Clkcr {
         is_open: bool,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
+        if self.kind == Kind::Clkmsr {
+            return self.clkms_write(value & CLKMS, is_open, cx);
+        }
         let now = cx.time();
         let undefined = |what| Err(PeripheralFault::Undefined { what });
         // The section on CLKSR has CKOUT_IO enable the output, though its table
@@ -220,7 +237,7 @@ impl Clkcr {
             });
         }
         let value = match self.kind {
-            Kind::Clkcr => value,
+            Kind::Clkcr | Kind::Clkmsr => value,
             Kind::Clksr => value & !SUT | self.fused.sut << 4,
         };
         if !is_open {
@@ -250,6 +267,29 @@ impl Clkcr {
             self.selected = cksel;
         }
         self.on_xtal1 = self.on_xtal1.filter(|&(on, _)| on == self.selected || on == cksel);
+        Ok(())
+    }
+
+    /// Have the system clock come from the source that `clkms` selects, if
+    /// CLKMSR is open to a write.
+    fn clkms_write(
+        &mut self,
+        clkms: u8,
+        is_open: bool,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
+        if !is_open || clkms == self.selected {
+            return Ok(());
+        }
+        if self.source_of(clkms) == Source::Reserved {
+            return Err(PeripheralFault::Undefined {
+                what: "a reserved clock source (CLKMSR CLKMS)",
+            });
+        }
+        self.start(clkms, 0, cx)?;
+        self.started = None;
+        (self.written, self.selected) = (clkms, clkms);
+        self.on_xtal1 = self.on_xtal1.filter(|&(on, _)| on == clkms);
         Ok(())
     }
 

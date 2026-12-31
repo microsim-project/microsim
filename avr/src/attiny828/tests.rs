@@ -217,7 +217,7 @@ fn every_part_of_the_attiny828_is_built_from_its_description() {
 /// RJMP and RCALL, but neither JMP nor CALL.
 #[test]
 fn the_attiny828_has_no_multiply_instructions_and_neither_jmp_nor_call() {
-    assert!(!device().multiply);
+    assert!(!device().multiply());
     for opcode in [0x940C, 0x940E] {
         let mut mcu = build_for(board(), |a| {
             a.word(opcode).word(0);

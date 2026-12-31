@@ -748,6 +748,14 @@ fn a_part_is_of_a_revision_that_its_description_lists() {
     );
 }
 
+/// DS40002060A table 16-8 and section 16.3.3: the ATtiny10's configuration byte
+/// has RSTDISBL and no CKSEL.
+#[test]
+fn a_part_with_the_reduced_avr_core_is_built() {
+    assert!(part("ATtiny10-TSHR").unwrap().fuse("RSTDISBL", 0).is_ok());
+    assert!(part("ATtiny4-MAHR").unwrap().fuse("CKSEL", 0).is_err());
+}
+
 #[test]
 fn firmware_for_another_architecture_is_refused() {
     let arm = firmware("stm32/tests/firmware/blink.elf");

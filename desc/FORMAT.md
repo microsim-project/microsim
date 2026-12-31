@@ -239,7 +239,8 @@ reset_hz = 12_000_000
 # effect. Both are false unless given. spm_erase_pages is how many pages
 # self-programming erases at once, 1 unless given.
 # clocks, also optional, gives the clock source each value of the CKSEL fuses
-# selects, from 0, and the fastest clock that may be driven into XTAL1.
+# selects, from 0, and the fastest clock that may be driven into XTAL1. On a chip
+# with CLKMSR, which has no such fuses, cksel is by its bits CLKMS.
 # full_swing_crystal_hz gives the range of a crystal for the full swing crystal
 # oscillator, and low_frequency_crystal_ck how many cycles of the low-frequency
 # crystal oscillator the delay from reset takes, for chips that have them.

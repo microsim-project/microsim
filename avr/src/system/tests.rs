@@ -127,7 +127,7 @@ fn a_chip_without_usb_faults_on_a_reset_by_its_bus() {
 #[test]
 fn writing_a_one_to_a_clear_flag_is_undefined() {
     let mut mcu = chip();
-    let fault = PeripheralFault::Undefined { what: "writing a one to a clear reset flag in MCUSR" };
+    let fault = PeripheralFault::Undefined { what: "writing a one to a clear reset flag" };
     let fault = in_atmega328p(in_peripheral("SYSTEM", fault));
     assert_eq!(mcusr_write(&mut mcu, 0b0011), Err(fault));
     assert_eq!(mcusr(&mut mcu), 0b0001);

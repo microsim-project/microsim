@@ -64,8 +64,8 @@ impl FuseField {
 /// What the models make of a fuse.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Effect {
-    /// Modelled, and every chip has to have it.
-    Needed,
+    /// Modelled, and every chip has to have it but one with CLKMSR.
+    Clock,
     /// Modelled where a chip has it.
     Optional,
     /// Not modelled: the fuse is refused when programmed. The text says
@@ -80,9 +80,9 @@ pub(crate) enum Effect {
 /// and 17-4), and SUT has one on the ATtiny441 and 841 (doc8495H table 23-5)
 /// and on the ATtiny1634 (doc8303H table 22-5).
 pub(crate) const KNOWN: [(&str, &[u8], Effect); 19] = [
-    ("CKSEL", &[2, 4], Effect::Needed),
-    ("SUT", &[1, 2], Effect::Needed),
-    ("CKDIV8", &[1], Effect::Needed),
+    ("CKSEL", &[2, 4], Effect::Clock),
+    ("SUT", &[1, 2], Effect::Clock),
+    ("CKDIV8", &[1], Effect::Clock),
     ("BOOTRST", &[1], Effect::Optional),
     ("BOOTSZ", &[2], Effect::Optional),
     ("RSTDISBL", &[1], Effect::Optional),
@@ -121,6 +121,17 @@ pub(crate) fn place(device: &Device, name: &str) -> Option<(usize, FuseField)> {
 pub(crate) fn value(device: &Device, bytes: &[u8], name: &str) -> u8 {
     let (index, field) = find(device, name).expect("the device has the fuses the models need");
     (bytes[index] & field.mask()) >> field.bit
+}
+
+/// CKSEL, and what CLKMSR selects as the chip starts on one that has that in
+/// its place: 0, DS40002060A section 7.5.1.
+pub(crate) fn cksel(device: &Device, bytes: &[u8]) -> u8 {
+    if device.clocks.has_clkmsr { 0 } else { value(device, bytes, "CKSEL") }
+}
+
+/// SUT, or 0 on a chip without it.
+pub(crate) fn sut(device: &Device, bytes: &[u8]) -> u8 {
+    if device.clocks.has_clkmsr { 0 } else { value(device, bytes, "SUT") }
 }
 
 /// The fuse `name` with `value`, as the datasheets write them, such as `"CKSEL
@@ -202,6 +213,8 @@ pub(crate) struct Clocks {
     /// Whether SUT is a single bit, which selects a start-up time from
     /// power-down alone.
     pub has_short_sut: bool,
+    /// Whether CLKMSR selects from `sources`, and no fuses do.
+    pub has_clkmsr: bool,
 }
 
 impl Clocks {
@@ -442,7 +455,7 @@ pub(crate) fn clock_source(
     watchdog_hz: u64,
 ) -> Result<Selected, String> {
     unmodelled(device, bytes)?;
-    let cksel = value(device, bytes, "CKSEL");
+    let cksel = cksel(device, bytes);
     Ok(match device.clocks.sources[usize::from(cksel)] {
         Source::External => Selected::External { max_hz: device.clocks.external_max_hz },
         Source::Reserved => {
@@ -505,9 +518,11 @@ pub(crate) fn crystal_oscillator(clocks: &Clocks, cksel: u8) -> Option<CrystalOs
 }
 
 /// The prescaler's CLKPS bits after reset, DS40002061B section 9.12.2: 0011
-/// with CKDIV8 programmed, and 0000 without.
+/// with CKDIV8 programmed, and 0000 without. A chip without the fuse has 0011
+/// (DS40002060A section 7.5.3).
 pub(crate) fn initial_clkps(device: &Device, bytes: &[u8]) -> u8 {
-    if value(device, bytes, "CKDIV8") == 0 { 0b0011 } else { 0 }
+    let divided = device.clocks.has_clkmsr || programmed(device, bytes, "CKDIV8");
+    if divided { 0b0011 } else { 0 }
 }
 
 /// The low-frequency crystal oscillator, whose pins have the capacitance for a
@@ -573,6 +588,21 @@ const LONG_TIME_OUT: u64 = 8 * 1024;
 const SHORT_TIME_OUT_ULP: u64 = 128;
 const LONG_TIME_OUT_ULP: u64 = 2048;
 
+/// The cycles of the clock and of the 32 kHz oscillator in the start-up time of
+/// a chip whose watchdog oscillator that is. Doc8371A table 7, by SUT for every
+/// source, and note 5: "At least 4ms when reset is disabled", for the internal
+/// oscillators.
+fn ulp_start_up(device: &Device, bytes: &[u8], cksel: u8, sut: u8) -> (u64, u64) {
+    let internal = device.clocks.sources[usize::from(cksel)] != Source::External;
+    let time_out = match sut {
+        0b00 if internal && programmed(device, bytes, "RSTDISBL") => SHORT_TIME_OUT_ULP,
+        0b00 => NO_TIME_OUT,
+        0b01 => SHORT_TIME_OUT_ULP,
+        _ => LONG_TIME_OUT_ULP,
+    };
+    (20, time_out)
+}
+
 /// The start-up time after a reset that `bytes` select, for a clock source
 /// of `source_hz` and a watchdog oscillator of `watchdog_hz`, or why SUT does
 /// not select one.
@@ -582,7 +612,13 @@ pub(crate) fn delay(
     source_hz: u64,
     watchdog_hz: u64,
 ) -> Result<Delay, String> {
-    let (cksel, sut) = (value(device, bytes, "CKSEL"), value(device, bytes, "SUT"));
+    if device.clocks.has_clkmsr {
+        // DS40002060A table 7-1: 64 ms, 6 cycles of the oscillator, and 21 of
+        // the system clock, which divides it by 8.
+        let ck = 6 + (21 << initial_clkps(device, bytes));
+        return Ok(Delay { ck, source_hz, time_out: LONG_TIME_OUT, watchdog_hz });
+    }
+    let (cksel, sut) = (cksel(device, bytes), sut(device, bytes));
     let selected = setting(device, "CKSEL", cksel);
     let reserved = || format!("{} is reserved for {selected}", setting(device, "SUT", sut));
     if device.clocks.has_short_sut {
@@ -608,16 +644,8 @@ pub(crate) fn delay(
         return Ok(Delay { ck, source_hz, time_out: SHORT_TIME_OUT, watchdog_hz });
     }
     if device.clocks.has_ulp() {
-        // Doc8371A table 7, by SUT for every source, and note 5: "At least 4ms
-        // when reset is disabled", for the internal oscillators.
-        let internal = device.clocks.sources[usize::from(cksel)] != Source::External;
-        let time_out = match sut {
-            0b00 if internal && programmed(device, bytes, "RSTDISBL") => SHORT_TIME_OUT_ULP,
-            0b00 => NO_TIME_OUT,
-            0b01 => SHORT_TIME_OUT_ULP,
-            _ => LONG_TIME_OUT_ULP,
-        };
-        return Ok(Delay { ck: 20, source_hz, time_out, watchdog_hz });
+        let (ck, time_out) = ulp_start_up(device, bytes, cksel, sut);
+        return Ok(Delay { ck, source_hz, time_out, watchdog_hz });
     }
     let by_sut = |ck| match sut {
         0b00 => Ok((ck, NO_TIME_OUT)),

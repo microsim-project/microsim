@@ -294,6 +294,8 @@ fn package_name<'a>(chip: &Chip, atdf: &'a str) -> &'a str {
         "MLF10" => "10M1",
         "TSSOP8" => "8X",
         "UFBGA16" => "15CC1",
+        "SOT23-6" => "6ST1",
+        "UDFN8" => "8MA4",
         "QFN20" | "MLF20" => "20M1",
         "VQFN20" => "20M2",
         other => other,
