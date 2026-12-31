@@ -57,6 +57,7 @@ const TRAITS: Traits = Traits {
     // writes the whole register again before it enables it.
     // TODO: measure on hardware: what the other bits read then.
     rewrites_disabled: true,
+    clears_all: false,
     extra_pwr_cycles: |_, _| 0,
 };
 

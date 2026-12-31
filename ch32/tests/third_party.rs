@@ -2,6 +2,7 @@
 //! Rebuild them with `tests/third_party/build.sh`.
 
 use microsim_ch32::ch32v003::{Config, Param, Standalone, device};
+use microsim_core::FindingKind;
 use microsim_core::sim::net::{Drive, Electrical, Level};
 use microsim_core::sim::{State, Stop, Time};
 use microsim_devices::serial::SerialPort;
@@ -209,6 +210,83 @@ fn ch32funs_dma_example_writes_a_pattern_to_a_port() {
     for pair in frames.chunks(2).take(whole) {
         assert_eq!(pair, [(1025 * 250, 1), (250, 1023)], "{runs:?}");
     }
+}
+
+/// The DMA sends eight bytes on PC6 at 3 MHz, with the clock on PC5, while PC0
+/// is low, every 10,000 counts of SysTick at HCLK / 8.
+#[test]
+fn ch32funs_spi_example_sends_a_buffer_with_the_dma() {
+    let mut mcu = chip("ch32fun-spi-dma");
+    assert_eq!(mcu.run_until(Time::from_ms(6)), Ok(Stop::Deadline));
+    let [cs, sck, mosi] = ["PC0", "PC5", "PC6"].map(|pad| mcu.pad(pad).unwrap());
+    let nets = mcu.nets();
+    let edges = |net, to| {
+        let history = nets.history(net).iter().skip(1).filter(move |&&(_, level)| level == to);
+        history.map(|&(time, _)| time).collect::<Vec<Time>>()
+    };
+    let (falls, rises) = (edges(cs, Level::Low), edges(cs, Level::High));
+    // The program makes PC0 an output before it sets it.
+    let start = *falls.iter().find(|&&fall| fall > rises[0]).unwrap();
+    let end = *rises.iter().find(|&&rise| rise > start).unwrap();
+    let clocks = edges(sck, Level::High);
+    let clocks: Vec<Time> = clocks.into_iter().filter(|&t| t > start && t < end).collect();
+    assert_eq!(clocks.len(), 64);
+    let mut bytes = [0_u8; 8];
+    for (index, &time) in clocks.iter().enumerate() {
+        let bit = nets.level_before(mosi, time) == Level::High;
+        bytes[index / 8] = bytes[index / 8] << 1 | u8::from(bit);
+    }
+    assert_eq!(bytes, [0, 1, 2, 3, 4, 5, 6, 7]);
+    let bits = clocks[7] - clocks[0];
+    assert_eq!((bits.as_ps() + 500) / 1000, 7 * 1000 / 3);
+}
+
+/// A controller sends four bytes to the target, which answers with the first
+/// two of them, 0xBE and 0xEF, and prints both.
+#[test]
+fn ch32funs_spi_target_example_answers_a_controller() {
+    let mut mcu = chip("ch32fun-spi-slave");
+    let received = adapter_add(&mut mcu, "PD6", "");
+    let bench = mcu.sim.component_add("controller", None);
+    mcu.sim.rails_set(bench, mcu.rails);
+    let [cs, sck, mosi] = ["PC1", "PC5", "PC6"].map(|pad| {
+        let net = mcu.pad(pad).unwrap();
+        mcu.nets_mut().driver_add(net, bench, Electrical::PLACEHOLDER)
+    });
+    // The program polls PC1 with all of port C, also while the target has
+    // nothing to put on PC7, its MISO.
+    let miso = mcu.pad("PC7").unwrap();
+    mcu.sim.allow_on(FindingKind::UnknownInput, miso);
+    mcu.drive(cs, Drive::High);
+    mcu.drive(sck, Drive::Low);
+    mcu.drive(mosi, Drive::Low);
+    assert_eq!(mcu.run_until(Time::from_ms(10)), Ok(Stop::Deadline));
+    mcu.drive(cs, Drive::Low);
+    let half = Time::from_us(5);
+    let mut answer = Vec::new();
+    let mut time = Time::from_ms(10) + Time::from_us(100);
+    for byte in [0x12_u8, 0x34, 0x56, 0x78, 0, 0, 0, 0] {
+        let mut data = 0_u8;
+        for bit in (0..8).rev() {
+            mcu.drive(mosi, if byte >> bit & 1 != 0 { Drive::High } else { Drive::Low });
+            time += half;
+            assert_eq!(mcu.run_until(time), Ok(Stop::Deadline));
+            data = data << 1 | u8::from(mcu.nets().level(miso) == Level::High);
+            mcu.drive(sck, Drive::High);
+            time += half;
+            assert_eq!(mcu.run_until(time), Ok(Stop::Deadline));
+            mcu.drive(sck, Drive::Low);
+        }
+        answer.push(data);
+        // The target has to handle the byte before the next.
+        time += Time::from_us(50);
+        assert_eq!(mcu.run_until(time), Ok(Stop::Deadline));
+    }
+    mcu.drive(cs, Drive::High);
+    assert_eq!(mcu.run_until(Time::from_ms(25)), Ok(Stop::Deadline));
+    assert_eq!(answer[4..], [0x12, 0x34, 0xBE, 0xEF]);
+    let text = text_of(&mut mcu, &received);
+    assert_eq!(text, "--- init ---\nRX/MOSI(4): 12 34 56 78  |  TX/MISO(4): 12 34 BE EF\n");
 }
 
 /// By default ch32fun's start-up code sets up printing through the debug

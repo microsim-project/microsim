@@ -18,7 +18,8 @@ for file in LICENSE ch32fun/ch32fun.c ch32fun/ch32fun.h ch32fun/ch32fun.ld \
     examples/systick_irq/systick_irq.c examples/tim1_pwm/tim1_pwm.c \
     examples/tim2_encoder/tim2_encoder.c examples/uart_tx_dma/uart_tx_dma.c \
     examples/usart_dma_rx_circular/usart_dma_rx_circular.c \
-    examples/dma_gpio/dma_gpio.c misc/libgcc.a; do
+    examples/dma_gpio/dma_gpio.c examples/dma_spi/dma_spi.c \
+    examples/spi_slave/spi_slave.c misc/libgcc.a; do
     [ -e "$SOURCE/$file" ] || curl -sSf --create-dirs -o "$SOURCE/$file" \
         "https://raw.githubusercontent.com/cnlohr/ch32fun/$COMMIT/$file"
 done
@@ -65,5 +66,11 @@ build ch32fun-uart-rx-dma examples/usart_dma_rx_circular/usart_dma_rx_circular.c
 # the interrupts at half and at the end fill.
 build ch32fun-dma-gpio examples/dma_gpio/dma_gpio.c "FUNCONF_USE_DEBUGPRINTF 0" \
     "FUNCONF_USE_UARTPRINTF 0" "FUNCONF_USE_USBPRINTF 0" "FUNCONF_NULL_PRINTF 1"
+# The DMA sends eight bytes through SPI1, with PC0 as its chip select.
+build ch32fun-spi-dma examples/dma_spi/dma_spi.c "FUNCONF_USE_DEBUGPRINTF 0"
+# SPI1 as a target takes four bytes and answers with four, and USART1 prints
+# them.
+build ch32fun-spi-slave examples/spi_slave/spi_slave.c "FUNCONF_USE_DEBUGPRINTF 0" \
+    "FUNCONF_USE_UARTPRINTF 1"
 # The first as ch32fun builds it by default.
 build ch32fun-blink-debugprintf examples/blink/blink.c "FUNCONF_USE_DEBUGPRINTF 1"

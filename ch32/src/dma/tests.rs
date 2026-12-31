@@ -277,6 +277,19 @@ fn what_is_not_modelled_is_refused_by_name() {
     assert!(mcu.read(at(1, reg::CCR), Size::Byte).is_err());
 }
 
+/// RM section 8.3.2: bits 31:28 of DMA_INTFCR are reserved and read-only.
+/// ch32fun's example dma_spi clears every flag with all ones.
+#[test]
+fn all_ones_clear_every_flag() {
+    let mut mcu = dma();
+    channel(&mut mcu, 1, SOURCE, DESTINATION, 1, MEM2MEM);
+    wait(&mut mcu, Time::from_us(10));
+    assert_ne!(flags(&mut mcu, 1), 0);
+    set(&mut mcu, DMA1 + reg::IFCR, u32::MAX);
+    assert_eq!(flags(&mut mcu, 1), 0);
+    refused(&mut mcu, DMA1 + reg::IFCR, 1 << 28, "reserved");
+}
+
 /// RM section 3.4.6: DMA1EN in RCC_AHBPCENR enables the clock.
 #[test]
 fn a_dma_without_its_clock_is_a_fault() {

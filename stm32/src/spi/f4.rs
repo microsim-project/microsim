@@ -418,7 +418,12 @@ pub struct Traits {
     /// An NSS that rises in the middle of a target's frame ends the frame.
     pub nss_ends_frame: bool,
     /// Whether the write to SPI_CR1 that clears MODF does not set SPE and MSTR.
-    pub modf_blocks_its_clear: bool,
+    /// Setting them with it is a fault if that is not known.
+    pub modf_blocks_its_clear: Option<bool>,
+    /// A target may send and receive the LSB first.
+    pub target_lsb_first: bool,
+    /// With frames of 16 bits, the Tx and the Rx buffer take accesses by bytes.
+    pub takes_bytes_of_words: bool,
     /// The warnings of Puya's application note AN1034E V1.7 section 12 hold.
     pub has_an1034: bool,
     /// What Puya's application note AN1065 V1.6 section 8 says of a target with
@@ -481,7 +486,9 @@ const TRAITS: Traits = Traits {
     request: None,
     has_es0287: true,
     nss_ends_frame: true,
-    modf_blocks_its_clear: true,
+    modf_blocks_its_clear: Some(true),
+    target_lsb_first: true,
+    takes_bytes_of_words: true,
     has_an1034: false,
     has_an1065: false,
 };
@@ -1203,10 +1210,12 @@ impl Regs {
     /// of the DMA channel that serves the request `of`, if `bits` say that it
     /// moves an odd number of frames (section 27.3.9.6). On the STM32F4 any
     /// access is of a frame, with "only the LSB of the register" used for one
-    /// of 8 bits (RM0383 rev 4 section 20.5.4).
+    /// of 8 bits (RM0383 rev 4 section 20.5.4). One for a byte is a fault with
+    /// frames of 16 bits where the traits do not have it.
     fn access_bytes(&self, size: Size, of: usize, bits: u32, cx: &BusCx) -> usize {
         if self.is_buffered() {
-            return self.frame_bytes();
+            let refused = size == Size::Byte && !self.traits.takes_bytes_of_words;
+            return if refused { 1 } else { self.frame_bytes() };
         }
         let odd = self.packs_odd(bits) && self.is_last_item(of, cx);
         if size == Size::Byte || odd { 1 } else { 2 }
@@ -1433,6 +1442,9 @@ impl Regs {
             // PY32F040 Reference Manual V0.2 section 29.5.1: "This bit can only
             // be used in full duplex mode."
             "an SPI's CRC (CRCEN) with BIDIMODE or RXONLY set"
+        } else if !self.traits.target_lsb_first && value & (SPE | MSTR | LSBFIRST) == SPE | LSBFIRST
+        {
+            "an SPI target that shifts the LSB first (LSBFIRST)"
         } else if value & (CRCEN | LSBFIRST) == CRCEN | LSBFIRST {
             "an SPI's CRC (CRCEN) with LSBFIRST set"
         } else {
@@ -1499,7 +1511,13 @@ impl Regs {
         if self.modf {
             let clears = std::mem::take(&mut self.modf_seen);
             self.modf = !clears;
-            if !clears || self.traits.modf_blocks_its_clear {
+            let blocks = self.traits.modf_blocks_its_clear;
+            if clears && blocks.is_none() && value & (SPE | MSTR) != 0 {
+                return Err(PeripheralFault::Unmodelled {
+                    what: "setting SPE or MSTR in the write to SPI_CR1 that clears MODF",
+                });
+            }
+            if !clears || blocks == Some(true) {
                 // Section 27.3.11.1: "hardware does not allow the SPE and MSTR
                 // bits to be set while the MODF bit is set".
                 value &= !(SPE | MSTR);
@@ -1602,9 +1620,6 @@ impl Regs {
 
     fn cr2_write(&mut self, value: u32) -> Result<(), PeripheralFault> {
         let mut value = value;
-        if !self.traits.has_clrtxfifo && value & FRF != 0 && self.is_buffered() {
-            return Err(PeripheralFault::Unmodelled { what: "the SPI's TI mode (SPI_CR2 FRF)" });
-        }
         if self.traits.has_clrtxfifo && value & CLRTXFIFO != 0 {
             // PY32F002B-C Reference Manual V1.0 section 21.4.2: "Set by
             // software and reset by hardware", and "written only when SPI is
@@ -1615,6 +1630,9 @@ impl Regs {
         }
         if value & self.traits.cr2_reserved != 0 {
             return Err(PeripheralFault::Unmodelled { what: "a reserved bit of SPI_CR2" });
+        }
+        if !self.traits.has_clrtxfifo && value & FRF != 0 && self.is_buffered() {
+            return Err(PeripheralFault::Unmodelled { what: "the SPI's TI mode (SPI_CR2 FRF)" });
         }
         if self.traits.has_clrtxfifo && value & TI_MODE != 0 {
             return Err(PeripheralFault::Unmodelled { what: "the SPI's TI mode (SPI_CR2 FRF)" });

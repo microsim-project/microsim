@@ -9,9 +9,12 @@
 //! and 7.3.2.1). An output of it drives the pin with a "multiplexed function",
 //! push-pull or open-drain. The manual does not say what the pin does if no
 //! peripheral drives it, or more than one, so it is at an unknown level then,
-//! or released if it is open-drain and nothing drives it. An input follows the
-//! pin in every mode but analog, as the "input driver" is on in all of figures
-//! 7-2 to 7-4. In analog mode what it sees is unknown.
+//! or released if it is open-drain and nothing drives it. SPI1 is the
+//! exception: the pin floats when it lets go of its signal, as of MOSI with
+//! RXONLY (section 14.2.4) and of MISO after NSS rises, for which datasheet
+//! V1.8 table 3-22 has the "data output disable time". An input follows the pin
+//! in every mode but analog, as the "input driver" is on in all of figures 7-2
+//! to 7-4. In analog mode what it sees is unknown.
 // TODO: measure on hardware what a pin does without a peripheral that drives it,
 // and with two of them.
 //!
@@ -138,6 +141,8 @@ struct PinRoute {
     value: u32,
     /// The signal that drives the pin, for an output.
     output: Option<NetId>,
+    /// The peripheral lets the pin go when it does not drive that signal.
+    releases: bool,
     /// For an input, the port's driver on the signal that follows the pin.
     input: Option<DriverId>,
     /// What that driver was last asked to do.
@@ -254,6 +259,7 @@ fn pin_routes(routes: &[Route], letter: char, cx: &mut Context) -> Vec<PinRoute>
             pin: pin.parse().expect("a pad is named by its port and number"),
             field: bits.iter().map(|&bit| cx.signal(&afio::remap_signal(bit))).collect(),
             value: route.af.into(),
+            releases: peripheral.starts_with("SPI"),
             output: (both || route.direction == Direction::Out).then(|| cx.signal(&route.signal)),
             input: input.map(|net| cx.sim.driver_add(net, Electrical::PLACEHOLDER)),
             driven: Drive::HighZ,
@@ -360,6 +366,9 @@ impl Pads {
                 Some(Wave::Clock { clock, .. }) => Drive::Clock(clock),
                 Some(Wave::Steady(Level::High)) => Drive::High,
                 Some(Wave::Steady(Level::Low)) => Drive::Low,
+                Some(Wave::Steady(Level::Floating)) if self.is_released(pin, mapped) => {
+                    Drive::HighZ
+                }
                 _ => Drive::Unknown,
             },
             (Mode::MultiplexedOpenDrain, _) => match self.signal_of(pin, mapped, nets) {
@@ -370,6 +379,13 @@ impl Pads {
             },
             (Mode::Analog | Mode::Floating | Mode::Reserved | Mode::OpenDrain, _) => Drive::HighZ,
         }
+    }
+
+    /// Whether a peripheral that can drive pin `pin` lets go of it when it does
+    /// not.
+    fn is_released(&self, pin: usize, mapped: &[bool]) -> bool {
+        let mut routes = self.routes.iter().zip(mapped);
+        routes.any(|(route, &mapped)| mapped && route.pin == pin && route.releases)
     }
 
     /// What the peripherals make of pin `pin`: the signal of the one that

@@ -32,6 +32,9 @@ const TRAITS: Traits = Traits {
     alternates: false,
     error_locks: false,
     rewrites_disabled: false,
+    // Section 8.3.2 has bits 31:28 read-only. ch32fun's example dma_spi writes
+    // all ones.
+    clears_all: true,
     extra_pwr_cycles: |_, _| 0,
 };
 

@@ -129,7 +129,9 @@ const F030: Traits = Traits {
     request: Some(dma::request),
     has_es0287: false,
     nss_ends_frame: false,
-    modf_blocks_its_clear: false,
+    modf_blocks_its_clear: Some(false),
+    target_lsb_first: true,
+    takes_bytes_of_words: false,
     has_an1034: false,
     has_an1065: true,
 };

@@ -302,6 +302,9 @@ pub struct Traits {
     /// Whether a write to DMA_CCRx that clears EN may change its other bits
     /// too.
     pub rewrites_disabled: bool,
+    /// Whether DMA_IFCR takes a write of ones to all of its bits, which clears
+    /// every flag, though some are reserved.
+    pub clears_all: bool,
     /// The APB clock cycles that an access to PWR takes beyond a standard one,
     /// for the register's offset and whether it is a write.
     pub extra_pwr_cycles: fn(u32, bool) -> u64,
@@ -320,6 +323,7 @@ impl Traits {
         // TODO: section 11.6.3 has some of the bits read-only while EN is set,
         // and says of the others that they are not.
         rewrites_disabled: false,
+        clears_all: false,
         extra_pwr_cycles: pwr::extra_apb_cycles,
     };
 
@@ -335,6 +339,7 @@ impl Traits {
         // Section 13.4.6.
         error_locks: true,
         rewrites_disabled: false,
+        clears_all: false,
         // TODO: measure on hardware: the cycles of the DMA's accesses to PWR.
         extra_pwr_cycles: |_, _| 0,
     };
@@ -1039,7 +1044,8 @@ impl Regs {
 
     fn ifcr_write(&mut self, value: u32) -> Result<(), PeripheralFault> {
         let bits = (1 << (4 * self.channels.len())) - 1;
-        if value & !bits != 0 {
+        let clears_all = self.traits.clears_all && value == u32::MAX;
+        if value & !bits != 0 && !clears_all {
             return Err(PeripheralFault::Unmodelled {
                 what: "a bit of DMA_IFCR that is reserved, or for a channel the chip does not have",
             });
