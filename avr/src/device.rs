@@ -625,6 +625,18 @@ impl Device {
         fuses::find(self, name).is_some()
     }
 
+    /// Whether the chip can change its clock source while it runs.
+    pub(crate) fn changes_clock(&self) -> bool {
+        self.models.iter().any(|planned| {
+            matches!(
+                planned.model,
+                Model::System { clock_switch: true, .. }
+                    | Model::System { clkcr: Some(_), .. }
+                    | Model::System { clkcsr: true, .. }
+            )
+        })
+    }
+
     /// Whether the chip has an ADC of `kind`.
     pub(crate) fn has_adc(&self, kind: adc::Kind) -> bool {
         self.models

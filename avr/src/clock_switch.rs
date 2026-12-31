@@ -16,7 +16,7 @@
 //! at once. Nothing on the chip can tell.
 
 use microsim_core::chip::oscillator::{Pins, crystal_circuit};
-use microsim_core::sim::net::{InputId, Nets, Square};
+use microsim_core::sim::net::{InputId, NetId, Nets, Square};
 use microsim_core::sim::{Rate, Time};
 use microsim_core::{Finding, PeripheralFault};
 
@@ -93,6 +93,11 @@ pub(crate) struct Fused {
     pub xtal1: Option<InputId>,
     /// Where the board has a crystal, if it has one.
     pub xtal: Pins,
+    /// How long the crystal takes to oscillate, if it is that source.
+    pub crystal_start: Time,
+    /// The nets that are high while Timer/Counter0 has XTAL1, on a chip whose
+    /// timer can run from it.
+    pub timer: [Option<NetId>; 2],
 }
 
 /// The external clock or crystal oscillator, while it is enabled.
@@ -103,6 +108,8 @@ struct Ext {
     rate: Rate,
     /// The clock on XTAL1, if it is that.
     external: Option<Square>,
+    /// Which of XTAL1 and XTAL2 it has.
+    pins: [bool; 2],
 }
 
 /// The clock switch's registers and the oscillators it controls.
@@ -168,6 +175,7 @@ impl ClockSwitch {
                 from: Time::ZERO,
                 rate: fused.source,
                 external: fused.external,
+                pins: fused.clocks.sources[usize::from(fused.cksel)].pins(),
             }),
             findings: Vec::new(),
         }
@@ -189,6 +197,12 @@ impl ClockSwitch {
     /// The clock on XTAL1, while it is enabled.
     pub fn external(&self) -> Option<Square> {
         self.ext.and_then(|ext| ext.external)
+    }
+
+    /// Which of XTAL1 and XTAL2 the source that is enabled takes from the port.
+    /// Atmel-7799E does not say whether it does, or only once it is selected.
+    pub fn pins(&self) -> [bool; 2] {
+        self.ext.map_or([false; 2], |ext| ext.pins)
     }
 
     /// Whether the switch selects the RC oscillator.
@@ -463,7 +477,8 @@ impl ClockSwitch {
                 });
             }
         };
-        Ok(Ext { from: now + start_time(ck, hz), rate: hz.into(), external })
+        let pins = self.fused.clocks.sources[usize::from(excksel)].pins();
+        Ok(Ext { from: now + start_time(ck, hz), rate: hz.into(), external, pins })
     }
 }
 

@@ -17,6 +17,8 @@ use crate::spm::Sections;
 use crate::testing::{Board, build_for, in_peripheral, in_u1, step_to};
 use crate::{adc, exint, timer8, timer16, tocpm, usi, wdt};
 
+mod clock;
+
 // The registers' addresses in data memory, chapter 24.
 const DDRA: u16 = 0x21;
 const PORTA: u16 = 0x22;
@@ -1678,8 +1680,8 @@ fn a_reset_takes_the_clock_back_to_the_fuses() {
     assert_eq!((get(&mut mcu, CLKSELR), get(&mut mcu, CLKCSR)), (BY_RC, 0));
 }
 
-/// The model has no change to or from the sources on XTAL1, and not what
-/// commands 6 and 7 do. Tables 4-1, 4-4 and 4-5 reserve CSEL 0001 and CSUT 11.
+/// The model has not what commands 6 and 7 do. Tables 4-1, 4-4 and 4-5 reserve
+/// CSEL 0001 and CSUT 11.
 #[test]
 fn what_the_clock_switch_leaves_open_faults() {
     let result = |board: Board, clkselr: u8, value: u8| {
@@ -1693,20 +1695,6 @@ fn what_the_clock_switch_leaves_open_faults() {
     for clkselr in [0b0001, 0b11_0010, 0b11_0011] {
         assert_eq!(result(board(), clkselr, ENABLE), open(reserved), "{clkselr:#b}");
     }
-    let external = "a change of the clock source to or from one on XTAL1 (CLKCSR, CLKSELR CSEL)";
-    for csel in [0b0000, 0b0100, 0b1000, 0b1111] {
-        for value in [ENABLE, REQUEST, SWITCH] {
-            assert_eq!(result(board(), csel, value), unmodelled(external), "{csel:#b} {value}");
-        }
-    }
-    let clocked = || board().external_clock(8_000_000).fuse("CKSEL", 0);
-    assert_eq!(result(clocked(), BY_RC, SWITCH), unmodelled(external));
-    assert_eq!(result(clocked(), BY_RC, ENABLE), Ok(()));
-    // DS80000850A section 2.2.1.
-    let gain = "a change of the crystal oscillator's gain while it runs (CLKSELR CSEL)";
-    let fused = get(&mut idle(crystal()), CLKSELR);
-    assert_eq!(result(crystal(), fused ^ 0b0010, 0), unmodelled(gain));
-    assert_eq!(result(crystal(), fused ^ 0b1_0000, RECOVER), Ok(()));
     let reload = "the watchdog's automatic reload mode (CLKCSR CLKC)";
     assert_eq!(result(board(), BY_RC, 6), unmodelled(reload));
     let output = "the clock output (CLKCSR CLKC, CLKSELR COUT)";

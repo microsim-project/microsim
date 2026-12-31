@@ -1783,7 +1783,8 @@ struct ChipPins {
     /// The nets of XTAL1 and XTAL2, or of GND in place of an XTAL2 that the
     /// chip does not have, which only a crystal is looked for on.
     xtal: oscillator::Pins,
-    /// What reads XTAL1 as the input of a clock, unless a port has the pin.
+    /// What reads XTAL1 as the input of a clock, unless a port always has the
+    /// pin.
     xtal1: Option<InputId>,
     /// The USB controller's pads, if the chip has one.
     usb: Option<(usb::Pads, usb::bus::Wires)>,
@@ -1792,11 +1793,13 @@ struct ChipPins {
 /// Put the chip's pins on the board's nets, or refuse a board that names a
 /// pin the part's package does not have. A pin of a port that the package
 /// leaves out is on a net of its own. `taken` are the port pins that are not
-/// their port's. The drivers of the ports' pins are `pad_drivers`.
+/// their port's, and with `has_switch` the chip changes its clock while it
+/// runs. The drivers of the ports' pins are `pad_drivers`.
 fn chip_pins(
     device: &Device,
     reset_pin: Option<SignalPin>,
     taken: &[Pin],
+    has_switch: bool,
     mut board: BTreeMap<String, NetId>,
     pad_drivers: &PadDrivers,
     sim: &mut Builder,
@@ -1871,7 +1874,7 @@ fn chip_pins(
         (net, sim.nets_mut().input_add(net, rails, thresholds, now))
     });
     let free = device.xtal1.on_port().is_none_or(|pin| taken.contains(&pin));
-    let xtal1 = free.then(|| {
+    let xtal1 = (free || has_switch).then(|| {
         let (now, thresholds) = (sim.now(), device.xtal1_thresholds.clone());
         sim.nets_mut().input_add(xtal.input, rails, thresholds, now)
     });
@@ -2583,6 +2586,40 @@ fn jtag_pins(
     })
 }
 
+/// A port pin that a source of the chip's clock can take from its port.
+#[derive(Clone, Copy)]
+struct Clocked {
+    pin: Pin,
+    /// The net of the chip's own that is high while one has it, and its driver.
+    net: NetId,
+    driver: DriverId,
+    /// Whether the source that the fuses select has it.
+    at_reset: bool,
+}
+
+/// XTAL1 and XTAL2, where they are port pins on a chip that changes its clock
+/// source while it runs. `used` are those that the fuses' source has.
+fn clocked_pins(
+    device: &Device,
+    used: [bool; 2],
+    sim: &mut Builder,
+    pins: &mut BTreeMap<char, Pins>,
+) -> [Option<Clocked>; 2] {
+    if !device.changes_clock() {
+        return [None; 2];
+    }
+    let mut clocked = |pin: Option<SignalPin>, name, at_reset| {
+        let pin = pin.and_then(SignalPin::on_port)?;
+        let net = sim.net_add(name);
+        pins.get_mut(&pin.port).expect("a pin is on a port").clocked_by(pin.bit, net);
+        Some(Clocked { pin, net, driver: sim.driver_add(net, INTERNAL), at_reset })
+    };
+    [
+        clocked(Some(device.xtal1), "XTAL1 CLOCK", used[0]),
+        clocked(device.xtal2, "XTAL2 CLOCK", used[1]),
+    ]
+}
+
 /// Timer/Counter2's oscillator pins, where the chip has them, with nets of the
 /// chip's own that the timer drives to detach them from their port.
 ///
@@ -2618,8 +2655,9 @@ fn tosc_pins(
     port.take_over(tosc1.bit, detach(external, true));
     let port = pins.get_mut(&tosc2.port).expect("a pin is on a port");
     port.take_over(tosc2.bit, detach(crystal, false));
-    let [crystal, external] = [crystal, external].map(|net| sim.driver_add(net, INTERNAL));
-    Some(Tosc::Free { pins: tosc, nets, crystal, external })
+    let taken = [crystal, external];
+    let [crystal, external] = taken.map(|net| sim.driver_add(net, INTERNAL));
+    Some(Tosc::Free { pins: tosc, nets, crystal, external, taken, clocked: None })
 }
 
 /// The driver with which the ADC takes the pin of AREF from its port, if they
@@ -2734,6 +2772,8 @@ struct Wiring<'a> {
     /// The inputs of XTAL1 and XTAL2 as a pin change interrupt has them, where
     /// they are port pins that carry the clock the chip runs from.
     clock: [Option<InputId>; 2],
+    /// See [`clocked_pins`].
+    clocked: [Option<Clocked>; 2],
     /// See [`usart_pins`].
     usarts: BTreeMap<&'a str, (usart::Wires, Option<usart::Wires>)>,
     /// See [`lin_pins`].
@@ -2801,7 +2841,18 @@ struct Wiring<'a> {
 /// Timer/Counter2's oscillator pins, TOSC1 and TOSC2, before their inputs.
 enum Tosc {
     /// The pins, and the drivers of the nets that detach them from the port.
-    Free { pins: [Pin; 2], nets: oscillator::Pins, crystal: DriverId, external: DriverId },
+    /// `clocked` is the net that is high while a source of the chip's clock has
+    /// TOSC1, on a chip where it can.
+    Free {
+        pins: [Pin; 2],
+        nets: oscillator::Pins,
+        crystal: DriverId,
+        external: DriverId,
+        /// The nets that are high while the timer has the pins, as those that
+        /// `crystal` and `external` drive.
+        taken: [NetId; 2],
+        clocked: Option<NetId>,
+    },
     /// They are XTAL1 and XTAL2, which the chip's clock uses.
     Clock,
 }
@@ -2977,8 +3028,7 @@ impl FromBoard {
         })?;
         let peripherals = &mut cx.io.peripherals;
         let system = peripherals.typed_mut::<System>(self.system);
-        system.run_from(source_hz, external);
-        system.crystal_starts_in(start_up);
+        system.run_from(source_hz, external, start_up);
         let reset = peripherals.typed_mut::<Async<reset::Logic>>(self.reset);
         reset.rebuild(|logic| logic.run_from(source_hz));
         let hz = fuses::SystemClock { source: source_hz.into(), clkps: self.clkps }.rate().hz;
@@ -3108,13 +3158,14 @@ fn model_add(
                 _ if !kind.is_asynchronous() => timer8::OscillatorPins::Absent,
                 None => timer8::OscillatorPins::Absent,
                 Some(Tosc::Clock) => timer8::OscillatorPins::Clock,
-                Some(Tosc::Free { pins, nets, crystal, external }) => {
+                Some(Tosc::Free { pins, nets, crystal, external, clocked, .. }) => {
                     let tosc1 = wiring.input(&pins[0]);
                     timer8::OscillatorPins::Free(timer8::Oscillator {
                         nets,
                         tosc1,
                         crystal,
                         external,
+                        clocked,
                     })
                 }
             };
@@ -3223,6 +3274,8 @@ fn model_add(
                 .with_pud(wiring.pud)
                 .with_calibration(wiring.calibration)
                 .with_rc(RcOscillator::new(&fused, device.osccal_bits));
+            let clocked = wiring.clocked.map(|pin| pin.map(|pin| (pin.driver, pin.at_reset)));
+            let system = system.with_clocked(clocked);
             let system = if *clock_switch { system.with_clock_switch(fused) } else { system };
             let system = match clkcr {
                 Some(kind) => system.with_clkcr(*kind, fused),
@@ -3301,8 +3354,13 @@ fn model_add(
         }
         Model::Exint { layout, vectors, int, pcint, synchronous, .. } => {
             let int = int.map(|pin| pin.as_ref().map(|pin| wiring.input(pin)));
-            let mut pins =
-                exint::Pins { int, pcint: [[None; 8]; exint::GROUPS], clock: wiring.clock };
+            let clocked = wiring.clocked.map(|pin| pin.map(|pin| pin.net));
+            let mut pins = exint::Pins {
+                int,
+                pcint: [[None; 8]; exint::GROUPS],
+                clock: wiring.clock,
+                clocked,
+            };
             for (place, pin) in pcint {
                 pins.pcint[*place as usize / 8][*place as usize % 8] = Some(wiring.input(pin));
             }
@@ -3368,14 +3426,27 @@ impl Core for Cpu {
 
         // The port pins that carry a clock, and RESET.
         let xtal = [Some(device.xtal1), device.xtal2].into_iter();
-        let clock_pins = xtal.zip(fuses::clock_pins(device, &fuses)).filter(|&(_, used)| used);
+        let cksel = fuses::value(device, &fuses, "CKSEL");
+        let used = device.clocks.sources[usize::from(cksel)].pins();
+        let has_switch = device.changes_clock();
+        // Where the source can change, the port has them in between.
+        let clock_pins = xtal.zip(used).filter(|&(_, used)| used && !has_switch);
         let clock_pins = clock_pins.filter_map(|(pin, _)| pin?.on_port());
         let clock_pins: Vec<Pin> = clock_pins.collect();
         let taken = [clock_pins.clone(), Vec::from_iter(reset_pin.and_then(SignalPin::on_port))];
         let ChipPins { ports: mut pins, names, reset: reset_net, xtal, xtal1, usb: usb_pads } =
-            chip_pins(device, reset_pin, &taken.concat(), wiring.pads, &pad_drivers, sim)?;
-        let fused = Fused {
-            cksel: fuses::value(device, &fuses, "CKSEL"),
+            chip_pins(
+                device,
+                reset_pin,
+                &taken.concat(),
+                has_switch,
+                wiring.pads,
+                &pad_drivers,
+                sim,
+            )?;
+        let switched = clocked_pins(device, used, sim, &mut pins);
+        let mut fused = Fused {
+            cksel,
             sut: fuses::value(device, &fuses, "SUT"),
             source: clock.source,
             rc,
@@ -3384,6 +3455,8 @@ impl Core for Cpu {
             external: None,
             xtal1,
             xtal,
+            crystal_start: Time::ZERO,
+            timer: [None; 2],
         };
 
         let mut output_nets = OutputNets::new();
@@ -3416,7 +3489,14 @@ impl Core for Cpu {
         let portcr = portcr_nets(device, sim, &mut pins);
         let brown_out = brown_out.map(|levels| (levels, sim.net_add("BOD OFF")));
         let xmem = xmem_pins(device, sim, &mut pins);
-        let tosc = tosc_pins(device, &clock_pins, sim, &mut pins);
+        let mut tosc = tosc_pins(device, &clock_pins, sim, &mut pins);
+        if let (Some(Tosc::Free { pins: [tosc1, _], taken, clocked: by, .. }), true) =
+            (&mut tosc, has_switch)
+        {
+            assert_eq!(device.xtal1.on_port(), Some(*tosc1), "the timer runs from XTAL1");
+            *by = switched[0].map(|pin| pin.net);
+            fused.timer = taken.map(Some);
+        }
         if after_usart.is_none() && !has_usi {
             spi = spi_pins(device, sim, &mut pins);
         }
@@ -3445,7 +3525,8 @@ impl Core for Cpu {
 
         let from_xtal1 = matches!(selected, Selected::External { .. });
         let clock_inputs = [0, 1].map(|index| {
-            let pin: &Pin = clock_pins.get(index)?;
+            let pin =
+                clock_pins.get(index).copied().or(switched[index].map(|clocked| clocked.pin))?;
             pin_inputs[&pin.port][usize::from(pin.bit)]
         });
         let didr = disabled_by_didr(device).map(|pins| {
@@ -3465,6 +3546,7 @@ impl Core for Cpu {
             rails,
             pin_inputs,
             clock: clock_inputs,
+            clocked: switched,
             usarts,
             lin,
             timer_outputs,
@@ -3507,10 +3589,6 @@ impl Core for Cpu {
             reset::logic(reset_input, shortest_reset, delay, power_on, hwb, supply, brown_out);
         let reset = peripherals.push("RESET", logic);
         let pull_up = reset_net.map(|(net, _)| sim.driver_add(net, reset_electrical));
-        let has_switch = device
-            .models
-            .iter()
-            .any(|planned| matches!(planned.model, Model::System { clock_switch: true, .. }));
         if let Some(input) = xtal1.filter(|_| from_xtal1 || has_switch) {
             peripherals.push("XTAL1", xtal1::watch(input));
         }
@@ -3559,6 +3637,9 @@ impl Core for Cpu {
         }
         if let Some((_, driver, ..)) = jtag {
             sim.drive(driver, Drive::High);
+        }
+        for pin in switched.into_iter().flatten() {
+            sim.drive(pin.driver, if pin.at_reset { Drive::High } else { Drive::Low });
         }
         Ok(Machine::new(&device.part[..], Cpu::new(config), memory, chip, packaged(device, names)))
     }

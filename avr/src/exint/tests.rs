@@ -716,7 +716,7 @@ fn only_the_pins_with_an_enabled_interrupt_are_watched() {
     let mut int = [None; INTS];
     (int[0], int[1]) = (Some(pd2.1), Some(pd3.1));
     let (pd3, pb0, pb1) = (pd3.0, pb0.0, pb1.0);
-    let pins = Pins { int, pcint, clock: [None; 2] };
+    let pins = Pins { int, pcint, clock: [None; 2], clocked: [None; 2] };
     let mut exint =
         placed(pins, Layout::as_on_the_atmega328p(), Vectors::default(), 0, Triggers::default());
     let clock = Clock::new(16_000_000);
@@ -776,7 +776,7 @@ fn a_clock_on_int0_wakes_the_logic_only_for_its_edges() {
     nets.drive(driver, Drive::Clock(square), Time::ZERO);
     let mut int = [None; INTS];
     int[0] = Some(input);
-    let pins = Pins { int, pcint: [[None; 8]; GROUPS], clock: [None; 2] };
+    let pins = Pins { int, pcint: [[None; 8]; GROUPS], clock: [None; 2], clocked: [None; 2] };
     let mut vectors = Vectors { int: [None; INTS], pcint: [None; GROUPS] };
     vectors.int[0] = Some(1);
     let mut exint = Exint::placed(pins, Layout::as_on_the_atmega328p(), vectors);

@@ -8,9 +8,9 @@
 //! unintentional switching of clock source, a protected change sequence must be
 //! followed".
 //!
-//! The [`System`](crate::system::System) model holds it. The model changes
-//! between the oscillators on the chip, and faults where the change is to or
-//! from what XTAL1 and XTAL2 have, as the port loses or gets its pins then.
+//! The [`System`](crate::system::System) model holds it. A crystal or a clock on
+//! XTAL1 has to be on the board as CKSEL starts it. The oscillator that is
+//! neither the system clock nor what CKSEL has stops.
 //!
 //! The section leaves some things open, in which the model does this:
 //!
@@ -21,15 +21,23 @@
 //!   say what clocks the CPU until it is.
 //! - CKSEL reads what was last written to it, also before CSTR.
 //! - CSTR without CCP faults, and CKSEL without it stays as it is.
+//! - A source on XTAL1 has its pins from when CKSEL starts it. The sections
+//!   have them lost to the port once it is the system clock, but an oscillator
+//!   needs them to start.
+//! - A change from one source on XTAL1 to another faults, also of the settings
+//!   of the crystal that the chip runs from.
 // TODO: measure on hardware what the open points above do, and how long the
 // change of the clock takes.
 
 use microsim_core::PeripheralFault;
+use microsim_core::peripheral::BusCx;
+use microsim_core::sim::net::Square;
 use microsim_core::sim::{Rate, Time};
 
 use crate::clock_switch::{Fused, start_time};
 use crate::fuses::{self, Source, StartUp};
 use crate::layout::ModelledRegister;
+use crate::xtal1::OnXtal1;
 
 /// The address that the model knows it by. The ATmega328P has none, and a
 /// register that no other model of the system registers has there.
@@ -66,6 +74,8 @@ struct Started {
     /// From when it is ready.
     ready: Time,
     rate: Rate,
+    /// How long its crystal takes to oscillate, if it has one.
+    crystal_start: Time,
 }
 
 /// CLKCR.
@@ -81,13 +91,17 @@ pub(crate) struct Clkcr {
     rc: Rate,
     /// What the last write of CKSEL started.
     started: Option<Started>,
+    /// The source on XTAL1 that is on, if one is, with its CKSEL.
+    on_xtal1: Option<(u8, OnXtal1)>,
 }
 
 impl Clkcr {
     /// The register after a reset, with the clock the fuses select.
     pub fn new(kind: Kind, fused: Fused) -> Self {
         let written = fused.sut << 4 | fused.cksel;
-        Clkcr { kind, fused, written, selected: fused.cksel, rc: fused.rc, started: None }
+        let on_xtal1 = OnXtal1::of_fuses(&fused).map(|source| (fused.cksel, source));
+        let (selected, rc) = (fused.cksel, fused.rc);
+        Clkcr { kind, fused, written, selected, rc, started: None, on_xtal1 }
     }
 
     /// The register as after a reset, with what `fused` selects.
@@ -118,7 +132,36 @@ impl Clkcr {
 
     /// The frequency of the system clock's source.
     pub fn source(&self) -> Rate {
-        self.oscillator(self.selected).unwrap_or(self.fused.source)
+        self.oscillator(self.selected).unwrap_or_else(|| self.selected_on_xtal1().rate)
+    }
+
+    /// The system clock's source, which is not on the chip.
+    fn selected_on_xtal1(&self) -> OnXtal1 {
+        let on_xtal1 = self.on_xtal1.filter(|&(cksel, _)| cksel == self.selected);
+        on_xtal1.expect("the system clock's source is on").1
+    }
+
+    /// The clock from outside that is the system clock, if it is one.
+    pub fn external_selected(&self) -> Option<Square> {
+        let on_xtal1 = self.on_xtal1.filter(|&(cksel, _)| cksel == self.selected);
+        on_xtal1.and_then(|(_, source)| source.external)
+    }
+
+    /// The clock from outside that is on.
+    pub fn external(&self) -> Option<Square> {
+        self.on_xtal1.and_then(|(_, source)| source.external)
+    }
+
+    /// Which of XTAL1 and XTAL2 the port does not have.
+    pub fn pins(&self) -> [bool; 2] {
+        self.on_xtal1.map_or([false; 2], |(_, source)| source.pins)
+    }
+
+    /// How long the crystal that the system clock comes from takes to
+    /// oscillate, if it is one.
+    pub fn crystal_start(&self) -> Time {
+        let on_xtal1 = self.on_xtal1.filter(|&(cksel, _)| cksel == self.selected);
+        on_xtal1.map_or(Time::ZERO, |(_, source)| source.crystal_start)
     }
 
     /// The frequency of the oscillator on the chip that `cksel` selects, if it
@@ -151,9 +194,15 @@ impl Clkcr {
         self.written | if ready { OSCRDY } else { 0 }
     }
 
-    /// Write the register at `now`, with its protected bits open if `is_open`.
+    /// Write the register, with its protected bits open if `is_open`.
     /// The system clock may change, which [`Clkcr::source`] then gives.
-    pub fn write(&mut self, value: u8, is_open: bool, now: Time) -> Result<(), PeripheralFault> {
+    pub fn write(
+        &mut self,
+        value: u8,
+        is_open: bool,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
+        let now = cx.time();
         let undefined = |what| Err(PeripheralFault::Undefined { what });
         // The section on CLKSR has CKOUT_IO enable the output, though its table
         // has it read-only.
@@ -181,17 +230,7 @@ impl Clkcr {
             );
         }
         if cksel != self.written & CKSEL {
-            let (from, to) = (self.oscillator(self.selected), self.oscillator(cksel));
-            let (Some(_), Some(rate)) = (from, to) else {
-                return Err(PeripheralFault::Unmodelled {
-                    what: "a change of the clock source to or from one on XTAL1 (CLKCR or CLKSR, CKSEL)",
-                });
-            };
-            let start_up = fuses::start_up(&self.fused.clocks, cksel, sut);
-            // The oscillator of the system clock runs.
-            let wait =
-                if cksel == self.selected { Time::ZERO } else { start_time(start_up.ck, rate.hz) };
-            self.started = Some(Started { ready: now + wait, rate });
+            self.start(cksel, sut, cx)?;
         }
         self.written = value & (SUT | CKSEL);
         if value & CSTR != 0 && cksel != self.selected {
@@ -202,6 +241,37 @@ impl Clkcr {
             }
             self.selected = cksel;
         }
+        self.on_xtal1 = self.on_xtal1.filter(|&(on, _)| on == self.selected || on == cksel);
+        Ok(())
+    }
+
+    /// Start the source that `cksel` selects, with the start-up time of `sut`.
+    fn start(&mut self, cksel: u8, sut: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        let now = cx.time();
+        if cksel == self.selected {
+            // It runs.
+            let (rate, crystal_start) = (self.source(), self.crystal_start());
+            self.started = Some(Started { ready: now, rate, crystal_start });
+            return Ok(());
+        }
+        let from_xtal1 = self.source_of(self.selected).pins()[0];
+        if from_xtal1 && self.source_of(cksel).pins()[0] {
+            return Err(PeripheralFault::Unmodelled {
+                what: "a change from one clock source on XTAL1 to another (CLKCR or CLKSR, CKSEL)",
+            });
+        }
+        let on_xtal1 = OnXtal1::start(&self.fused, cksel, cx)?;
+        let (rate, crystal_start) = match (on_xtal1, self.oscillator(cksel)) {
+            (Some(source), _) => (source.rate, source.crystal_start),
+            (None, Some(rate)) => (rate, Time::ZERO),
+            (None, None) => unreachable!("the chip has the source, or XTAL1 does"),
+        };
+        if let Some(source) = on_xtal1 {
+            self.on_xtal1 = Some((cksel, source));
+        }
+        let start_up = fuses::start_up(&self.fused.clocks, cksel, sut);
+        let ready = now + crystal_start + start_time(start_up.ck, rate.hz);
+        self.started = Some(Started { ready, rate, crystal_start });
         Ok(())
     }
 
@@ -212,7 +282,8 @@ impl Clkcr {
         let cksel = self.written & CKSEL;
         if let Some(started) = self.started.as_mut().filter(|_| cksel != self.selected) {
             let start_up = fuses::start_up(&self.fused.clocks, cksel, (self.written & SUT) >> 4);
-            started.ready = woken + start_time(start_up.ck, started.rate.hz);
+            started.ready =
+                woken + started.crystal_start + start_time(start_up.ck, started.rate.hz);
         }
     }
 }

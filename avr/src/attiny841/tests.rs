@@ -17,6 +17,8 @@ use crate::spm::Sections;
 use crate::testing::{Board, build_for, in_peripheral, in_u1, step_to};
 use crate::{adc, clkcr, exint, timer8, timer16, usart, wdt};
 
+mod clock;
+
 // The registers' addresses in data memory, chapter 27.
 const GPIOR0: u16 = 0x33;
 const PINB: u16 = 0x36;
@@ -582,9 +584,6 @@ fn what_clkcr_leaves_open_faults() {
     assert_eq!(result(1 << 4 | ULP, true), open(reserved));
     let output = "the clock output (CLKCR CKOUTC, CLKSR CKOUT_IO)";
     assert_eq!(result(1 << 5 | RC, true), unmodelled(output));
-    let external = "a change of the clock source to or from one on XTAL1 (CLKCR or CLKSR, CKSEL)";
-    assert_eq!(result(0b0000, true), unmodelled(external));
-    assert_eq!(result(0b1111, true), unmodelled(external));
 }
 
 /// Section 6.6.1: "The SUT fuse is loaded to the SUT bit when the device is

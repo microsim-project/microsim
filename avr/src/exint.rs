@@ -95,7 +95,7 @@ use std::ops::Bound;
 use microsim_core::peripheral::task::{Async, Cx, Registers, Wait};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Signal, Size};
 use microsim_core::sim::first;
-use microsim_core::sim::net::{Drive, InputId, Level};
+use microsim_core::sim::net::{Drive, InputId, Level, NetId, Nets};
 use microsim_core::{Finding, PeripheralFault};
 
 use crate::adc::Trigger;
@@ -232,6 +232,9 @@ pub struct Pins {
     /// The inputs of XTAL1 and XTAL2, where they are port pins too and carry
     /// the clock that the chip runs from.
     pub clock: [Option<InputId>; 2],
+    /// The net that is high while each does, on a chip that changes its clock
+    /// while it runs. On another they always do.
+    pub clocked: [Option<NetId>; 2],
 }
 
 /// The records of INTn: the pin rose, the pin fell.
@@ -292,8 +295,8 @@ pub struct Exint {
     /// The bits of each PCMSKx that are pins of the device. The others are
     /// reserved.
     pcmsk_mask: [u8; GROUPS],
-    /// The bits of each PCMSKx whose pins carry the chip's clock.
-    clocked: [u8; GROUPS],
+    /// The bits of each PCMSKx that are XTAL1's, and those that are XTAL2's.
+    clocked: [[u8; GROUPS]; 2],
     /// Kept between uses to avoid allocating.
     edges: Vec<u64>,
     /// EICRA, and EICRB above it.
@@ -384,10 +387,12 @@ impl Exint {
         let joined = vectors.is_joined();
         let (general_pcie, general_pcif) =
             if joined { (JOINED_PCIE, JOINED_PCIF) } else { (general, general) };
-        let is_clock = |input: Option<InputId>| input.is_some() && pins.clock.contains(&input);
-        let clocked = pins.pcint.map(|inputs| {
-            let bits = inputs.iter().enumerate().filter(|&(_, &input)| is_clock(input));
-            bits.fold(0, |mask, (bit, _)| mask | 1 << bit)
+        let clocked = pins.clock.map(|clock| {
+            pins.pcint.map(|inputs| {
+                let is_clock = |input: Option<InputId>| input.is_some() && input == clock;
+                let bits = inputs.iter().enumerate().filter(|&(_, &input)| is_clock(input));
+                bits.fold(0, |mask, (bit, _)| mask | 1 << bit)
+            })
         });
         if joined {
             // PCMSK1 has them set from reset. The logic does not look at them,
@@ -454,9 +459,46 @@ impl Exint {
 
     /// Whether PCMSKx has a pin set of one of `groups` that carries the clock
     /// that the chip runs from.
-    fn is_clock_selected(&self, groups: u8) -> bool {
-        let mut groups = (0..GROUPS).filter(|group| groups & 1 << group != 0);
-        groups.any(|group| self.pcmsk[group] & self.clocked[group] != 0)
+    fn is_clock_selected(&self, groups: u8, nets: &Nets) -> bool {
+        let is_clocked = |net: Option<NetId>| net.is_none_or(|net| nets.level(net) == Level::High);
+        let clocked = self.clocked.iter().zip(self.pins.clocked);
+        clocked.filter(|&(_, net)| is_clocked(net)).any(|(bits, _)| {
+            let mut groups = (0..GROUPS).filter(|group| groups & 1 << group != 0);
+            groups.any(|group| self.pcmsk[group] & bits[group] != 0)
+        })
+    }
+
+    /// Fault if a pin change interrupt is enabled for a pin that carries the
+    /// clock that the chip runs from.
+    fn check_clock(&self, cx: &mut BusCx) {
+        if self.is_clock_selected(self.pcicr, cx.nets) {
+            // The synchroniser would sample the clock with itself.
+            cx.fault(PeripheralFault::Undefined {
+                what: "a pin change interrupt on the clock that the chip runs from (PCMSK)",
+            });
+        }
+    }
+
+    /// Report those of `inputs` whose level is not known. The logic looks at a
+    /// pin as it changes, and such a one, as a pin of a crystal, may never do
+    /// so.
+    fn check_levels(inputs: impl Iterator<Item = InputId>, cx: &mut BusCx) {
+        for input in inputs {
+            if cx.nets.reading_at(input, cx.time()) == Level::Unknown {
+                let net = cx.nets.input_net(input);
+                cx.report(Finding::unknown_input(net, cx.time(), "an external interrupt"));
+            }
+        }
+    }
+
+    /// A clock source has taken XTAL1 or XTAL2, or let them go.
+    fn clock_changed(&self, cx: &mut BusCx) {
+        self.check_clock(cx);
+        let clock = self.pins.clock.into_iter().zip(self.pins.clocked);
+        let is_high = |net: Option<NetId>| net.is_some_and(|net| cx.nets.level(net) == Level::High);
+        let on: Vec<_> = clock.filter(|&(_, net)| is_high(net)).map(|(input, _)| input).collect();
+        let clocked: Vec<_> = self.enabled().filter(|&input| on.contains(&Some(input))).collect();
+        Self::check_levels(clocked.into_iter(), cx);
     }
 
     /// Take the pins that PCMSKx has set from reset as they are, which is no
@@ -681,7 +723,7 @@ impl Exint {
             PCIFR => self.pcifr,
             GIMSK => self.eimsk << GENERAL_INT0 | general(self.pcicr, self.general_pcie),
             GIFR => {
-                if self.vectors.is_joined() && self.is_clock_selected(self.pcicr_mask) {
+                if self.vectors.is_joined() && self.is_clock_selected(self.pcicr_mask, cx.nets) {
                     let by = "PCIF (GIFR) with a pin of the chip's clock selected (PCMSK1)";
                     cx.report(Finding::undefined_register(cx.time(), by));
                 }
@@ -728,20 +770,8 @@ impl Exint {
             _ => unreachable!("not an external interrupt register: {addr:#x}"),
         }
         self.triggers_drive(cx.cycle, cx);
-        if self.is_clock_selected(self.pcicr) {
-            // The synchroniser would sample the clock with itself.
-            cx.fault(PeripheralFault::Undefined {
-                what: "a pin change interrupt on the clock that the chip runs from (PCMSK)",
-            });
-        }
-        // The logic looks at a pin as it changes, and one whose level is not
-        // known, such as a pin of a crystal, may never do so.
-        for input in self.enabled().filter(|input| !before.contains(input)) {
-            if cx.nets.reading_at(input, cx.time()) == Level::Unknown {
-                let net = cx.nets.input_net(input);
-                cx.report(Finding::unknown_input(net, cx.time(), "an external interrupt"));
-            }
-        }
+        self.check_clock(cx);
+        Self::check_levels(self.enabled().filter(|input| !before.contains(input)), cx);
     }
 
     /// Clear the flags INTFn whose bits `value` has set, as EIFR has them.
@@ -902,6 +932,8 @@ pub fn placed(
 /// benchmark's instructions.
 async fn behaviour(cx: Cx<Exint>) {
     cx.access(|exint, bus| exint.start(bus));
+    let clocked: Vec<_> = cx.regs(|exint| exint.pins.clocked.into_iter().flatten().collect());
+    let mut clocks: Vec<_> = clocked.iter().map(|&net| cx.changed(net)).collect();
     let (mut enabled, mut pins) = (Vec::new(), Vec::new());
     loop {
         // The pins that matter change only with a write, and a pin change
@@ -938,11 +970,13 @@ async fn behaviour(cx: Cx<Exint>) {
             }
             let reselected = enabled.len() + selected.len();
             let triggered = reselected + awaited.len();
+            let reclocked = triggered + clocked.len();
             let mut edge = wake.map(|cycle| cx.until(cycle));
             let waits = iter::once(&mut written)
                 .chain(&mut pins)
                 .chain(&mut selects)
                 .chain(&mut triggers)
+                .chain(&mut clocks)
                 .chain(&mut edge);
             match first(waits).await.0 {
                 0 => break,
@@ -954,6 +988,11 @@ async fn behaviour(cx: Cx<Exint>) {
                 pin if pin <= triggered => {
                     let index = pin - 1 - reselected;
                     triggers[index] = cx.changed(awaited[index]);
+                }
+                pin if pin <= reclocked => {
+                    let index = pin - 1 - triggered;
+                    clocks[index] = cx.changed(clocked[index]);
+                    cx.access(|exint, bus| exint.clock_changed(bus));
                 }
                 _ => {}
             }

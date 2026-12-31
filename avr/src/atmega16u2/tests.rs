@@ -415,3 +415,39 @@ fn reading_upoe_faults_as_unmodelled() {
     };
     assert_eq!(mcu.read(0xFB, Size::Byte), Err(in_atmega16u2(fault)));
 }
+
+/// Table 12-6: XTAL2 is PC0. With CKSEL for the external clock PC0 is the
+/// port's, and with a crystal it is the oscillator's until CLKSEL0 stops that,
+/// section 8.2.
+#[test]
+fn pc0_is_the_ports_while_the_crystal_oscillator_is_off() {
+    const PORTC: u32 = 0x28;
+    const CLKSEL0: u32 = 0xD0;
+    const RCE: u8 = 1 << 3;
+    const EXTE: u8 = 1 << 2;
+    const CLKS: u8 = 1 << 0;
+    let mut mcu = crate::testing::build_for(board(), |a| {
+        a.nop().rjmp(0);
+    });
+    let mut write = |addr, value: u8| {
+        mcu.write(addr, Size::Byte, value.into()).unwrap();
+        let end = mcu.now() + Time::from_us(10);
+        mcu.advance_to(end).unwrap();
+        let portc = mcu.read(PORTC, Size::Byte).unwrap();
+        (portc, mcu.chip.clock().hz())
+    };
+    assert_eq!(write(PORTC, 1), (0, 16_000_000));
+    assert_eq!(write(CLKSEL0, RCE | EXTE | CLKS), (0, 16_000_000));
+    assert_eq!(write(CLKSEL0, RCE | EXTE), (0, 8_000_000));
+    assert_eq!(write(CLKSEL0, RCE), (1, 8_000_000));
+    // It takes the pin again as it starts, but not with the pull-up on.
+    assert_eq!(write(PORTC, 0), (0, 8_000_000));
+    assert_eq!(write(CLKSEL0, RCE | EXTE), (0, 8_000_000));
+    assert_eq!(write(PORTC, 1), (0, 8_000_000));
+    assert_eq!(write(CLKSEL0, RCE), (1, 8_000_000));
+    let fault = mcu.write(CLKSEL0, Size::Byte, (RCE | EXTE).into()).unwrap_err();
+    assert!(
+        matches!(fault, Fault::Component { fault: ComponentFault::Circuit { .. }, .. }),
+        "{fault}"
+    );
+}

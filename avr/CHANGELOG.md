@@ -57,10 +57,11 @@ What changes for users of `microsim-avr`.
   ports and PORTCR, external interrupts, EEPROM, Timer/Counter0, which can run
   asynchronously from XTAL1, Timer/Counter1 with the eight outputs of TCCR1D,
   watchdog, ADC with its differential channels, analog comparator, SPI, USI on
-  either set of pins, LIN and UART controller, clock switching between the
-  oscillators on the chip with CLKCSR, and self-programming. The erratum of the
-  command that disables a clock source, which goes on until 0x80 is written to
-  CLKCSR, is modelled.
+  either set of pins, LIN and UART controller, clock switching with CLKCSR, and
+  self-programming. The erratum of the command that disables a clock source,
+  which goes on until 0x80 is written to CLKCSR, is modelled. A change of the
+  crystal oscillator's gain while the chip runs from it, which another erratum
+  has CLKSELR do, is a finding.
 - Adds the ATtiny43U, in `attiny43u`, with its ports, external interrupts,
   EEPROM, two 8-bit timers, watchdog, ADC with its channel for half of VBAT,
   analog comparator, USI and self-programming. Its boost converter is not
@@ -202,6 +203,9 @@ the peripherals.
 - ATmega32U4 and ATmega16U2: power-down and power-save mode with the PLL enabled
   is a `FindingKind::ClockStopped`, as the datasheets have firmware disable it
   first. The PLL then locks again after the wake. It faulted before.
+- ATmega8U2, ATmega16U2 and ATmega32U2: PC0, which is XTAL2, is the port's while
+  the clock switch has the crystal oscillator off. It was the oscillator's
+  whenever the fuses select a crystal, and the port's whenever they do not.
 - ATmega32U4 and ATmega16U2: a sleep mode that stops the main clock with both
   clock sources of the clock switch enabled stops both. The one that is not
   selected shows in CLKSTA again after its own start-up time. It faulted before.

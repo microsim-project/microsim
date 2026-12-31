@@ -354,6 +354,10 @@ pub struct System {
     external: Option<Square>,
     /// The clock switch, on a chip that has one.
     switch: Option<ClockSwitch>,
+    /// The drivers of the nets that are high while the clock source that is on
+    /// has XTAL1 and XTAL2, where they are port pins and the chip changes its
+    /// source while it runs, and whether each is high.
+    clocked: [Option<(DriverId, bool)>; 2],
     /// CLKCR, on a chip that has it, on which CCP protects it and CLKPR.
     clkcr: Option<Clkcr>,
     /// CLKCSR and CLKSELR, on a chip that has them.
@@ -431,6 +435,7 @@ impl System {
             jtd_written: None,
             external: None,
             switch: None,
+            clocked: [None; 2],
             clkcr: None,
             clkcsr: None,
             pll: None,
@@ -511,6 +516,13 @@ impl System {
         self
     }
 
+    /// The model of a chip that tells the ports with `clocked` whether a clock
+    /// source has XTAL1 and XTAL2, which has each now if it says so.
+    pub(crate) fn with_clocked(mut self, clocked: [Option<(DriverId, bool)>; 2]) -> Self {
+        self.clocked = clocked;
+        self
+    }
+
     /// The model of a chip with a clock switch, which starts as `fused`
     /// says.
     pub(crate) fn with_clock_switch(mut self, fused: Fused) -> Self {
@@ -522,26 +534,28 @@ impl System {
 
     /// Run from a clock source of `source_hz`, now and after each reset: the
     /// crystal that the chip found as it started, or the clock on XTAL1, which
-    /// is `external`.
-    pub(crate) fn run_from(&mut self, source_hz: u64, external: Option<Square>) {
+    /// is `external`. A crystal takes `crystal_start` to oscillate, as it does
+    /// again as the oscillator starts in power-down and power-save mode.
+    pub(crate) fn run_from(
+        &mut self,
+        source_hz: u64,
+        external: Option<Square>,
+        crystal_start: Time,
+    ) {
         let source = Rate::from(source_hz);
+        self.crystal_start = crystal_start;
         (self.clock.source, self.source) = (source, source);
         self.external = external;
         if let Some(switch) = &mut self.switch {
-            *switch = ClockSwitch::new(Fused { source, external, ..switch.fused() });
+            *switch = ClockSwitch::new(Fused { source, external, crystal_start, ..switch.fused() });
         }
         if let Some(clkcr) = &mut self.clkcr {
-            *clkcr = clkcr.with_fused(Fused { source, external, ..clkcr.fused() });
+            *clkcr = clkcr.with_fused(Fused { source, external, crystal_start, ..clkcr.fused() });
         }
         if let Some(clkcsr) = &mut self.clkcsr {
-            *clkcsr = clkcsr.with_fused(Fused { source, external, ..clkcsr.fused() });
+            *clkcsr =
+                clkcsr.with_fused(Fused { source, external, crystal_start, ..clkcsr.fused() });
         }
-    }
-
-    /// The model of a chip whose crystal takes `start_up` to oscillate, as
-    /// the oscillator starts again in power-down and power-save mode.
-    pub(crate) fn crystal_starts_in(&mut self, start_up: Time) {
-        self.crystal_start = start_up;
     }
 
     /// The model of a chip with a PLL, after
@@ -653,6 +667,16 @@ impl System {
         }
     }
 
+    /// How long the crystal that the system clock comes from takes to
+    /// oscillate.
+    fn crystal_start(&self) -> Time {
+        match (&self.clkcr, &self.clkcsr) {
+            (Some(clkcr), _) => clkcr.crystal_start(),
+            (_, Some(clkcsr)) => clkcsr.crystal_start(),
+            (None, None) => self.crystal_start,
+        }
+    }
+
     /// How long after a request that wakes the chip from `mode` its clocks
     /// run again.
     ///
@@ -670,7 +694,7 @@ impl System {
         let (ck, oscillating) = match mode {
             Mode::Idle | Mode::AdcNoiseReduction => (0, Time::ZERO),
             Mode::PowerDown | Mode::PowerSave if start_up.crystal => {
-                (start_up.ck, self.crystal_start)
+                (start_up.ck, self.crystal_start())
             }
             Mode::PowerDown | Mode::PowerSave => (start_up.ck, Time::ZERO),
             Mode::Standby | Mode::ExtendedStandby => (STANDBY_CK, Time::ZERO),
@@ -700,10 +724,38 @@ impl System {
     /// What watches the clock on XTAL1 hears through what the peripherals share
     /// whether the chip uses it.
     fn share_external_clock(&self, cx: &mut BusCx) {
-        let used = self.switch.as_ref().map_or(self.external, ClockSwitch::external);
+        let used = match (&self.switch, &self.clkcr, &self.clkcsr) {
+            (Some(switch), ..) => switch.external(),
+            (_, Some(clkcr), _) => clkcr.external(),
+            (.., Some(clkcsr)) => clkcsr.external(),
+            (None, None, None) => self.external,
+        };
         if cx.shared::<Shared>().external_clock != used {
             cx.shared_mut::<Shared>().external_clock = used;
         }
+    }
+
+    /// Tell the ports which of XTAL1 and XTAL2 the clock source that is on has.
+    fn clocked_drive(&mut self, cx: &mut BusCx) {
+        let pins = match (&self.switch, &self.clkcr, &self.clkcsr) {
+            (Some(switch), ..) => switch.pins(),
+            (_, Some(clkcr), _) => clkcr.pins(),
+            (.., Some(clkcsr)) => clkcsr.pins(),
+            (None, None, None) => return,
+        };
+        for (clocked, has_pin) in self.clocked.iter_mut().zip(pins) {
+            if let Some((driver, is_high)) = clocked.as_mut().filter(|(_, high)| *high != has_pin) {
+                *is_high = has_pin;
+                cx.drive(*driver, if has_pin { Drive::High } else { Drive::Low });
+            }
+        }
+    }
+
+    /// The clock on XTAL1 that is the system clock, if it is one, on a chip
+    /// with CLKCR or CLKCSR.
+    fn external_selected(&self) -> Option<Square> {
+        let clkcr = self.clkcr.as_ref().and_then(Clkcr::external_selected);
+        clkcr.or_else(|| self.clkcsr.as_ref().and_then(Clkcsr::external_selected))
     }
 
     /// The USARTs hear through what the peripherals share whether the chip runs
@@ -1045,20 +1097,22 @@ impl System {
             self.retime(cx)?;
         }
         self.share_external_clock(cx);
+        self.clocked_drive(cx);
         Ok(())
     }
 
-    /// Write CLKCR, and change to the oscillator it selects then, from the edge
+    /// Write CLKCR, and change to the source it selects then, from the edge
     /// after the write, as the clock prescaler does.
     fn clkcr_write(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        let external = self.external_selected();
         let clkcr = self.clkcr.as_mut().expect("only a chip with CLKCR has the register");
-        clkcr.write(value, ccp::is_open(cx), cx.time())?;
+        clkcr.write(value, ccp::is_open(cx), cx)?;
         let (source, needs_ulp) = (clkcr.source(), clkcr.needs_ulp());
         ulp_erratum::clock_note(needs_ulp, cx);
-        self.source_change(source, cx)
+        self.source_change(source, external, cx)
     }
 
-    /// Write CLKCSR or CLKSELR, and change to the oscillator that a command
+    /// Write CLKCSR or CLKSELR, and change to the source that a command
     /// selects, from the edge after the write.
     fn clkcsr_write(
         &mut self,
@@ -1066,19 +1120,33 @@ impl System {
         value: u8,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
+        let external = self.external_selected();
         let clkcsr = self.clkcsr.as_mut().expect("only a chip with CLKCSR has the registers");
-        clkcsr.write(addr, value, cx.cycle, cx.time())?;
+        clkcsr.write(addr, value, cx)?;
         let source = clkcsr.source();
-        self.source_change(source, cx)
+        self.source_change(source, external, cx)
     }
 
-    /// Have the system clock come from another oscillator on the chip, if
-    /// `source` is one, from the edge after the access.
-    fn source_change(&mut self, source: Rate, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        if source != self.source {
+    /// Have the system clock come from `source`, if that is another one, from
+    /// the edge after the access. `external` is the clock on XTAL1 that it came
+    /// from before.
+    fn source_change(
+        &mut self,
+        source: Rate,
+        external: Option<Square>,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
+        let to = self.external_selected().filter(|&to| Some(to) != external);
+        if let Some(to) = to {
+            // It has edges of its own, which the CPU's are to fall on.
+            self.source = source;
+            cx.clock_switch(cx.cycle + 1, self.divided()?, to.from());
+        } else if source != self.source {
             self.source = source;
             self.retime(cx)?;
         }
+        self.share_external_clock(cx);
+        self.clocked_drive(cx);
         Ok(())
     }
 
@@ -1095,6 +1163,47 @@ impl System {
     /// The clock switch, which a chip with its registers has.
     fn switch(&mut self) -> &mut ClockSwitch {
         self.switch.as_mut().expect("only a chip with a clock switch has its registers")
+    }
+
+    /// MCUSR after a reset by `cause`, or a fault if the chip has none such.
+    fn mcusr_after(&self, cause: Reset, cx: &BusCx) -> Result<u8, PeripheralFault> {
+        Ok(match cause {
+            Reset::PowerOn => MCUSR_PORF,
+            Reset::External => self.mcusr | MCUSR_EXTRF,
+            Reset::Software => {
+                return Err(PeripheralFault::Unmodelled {
+                    what: "a software reset, which an AVR cannot have",
+                });
+            }
+            Reset::Watchdog => self.mcusr | MCUSR_WDRF,
+            Reset::BrownOut => self.mcusr | MCUSR_BORF,
+            Reset::WindowWatchdog => {
+                return Err(PeripheralFault::Unmodelled {
+                    what: "a window watchdog reset, which an AVR cannot have",
+                });
+            }
+            Reset::OptionBytes => {
+                return Err(PeripheralFault::Unmodelled {
+                    what: "a reset to load option bytes, which an AVR cannot have",
+                });
+            }
+            Reset::Standby | Reset::Shutdown => {
+                return Err(PeripheralFault::Unmodelled {
+                    what: "a Standby or Shutdown mode, which an AVR does not have",
+                });
+            }
+            Reset::SoftwareBrownout | Reset::SoftwarePowerOn => {
+                return Err(PeripheralFault::Unmodelled {
+                    what: "a software brownout or power-on reset, which an AVR cannot have",
+                });
+            }
+            Reset::Usb if mcusr_flags(cx) & MCUSR_USBRF != 0 => self.mcusr | MCUSR_USBRF,
+            _ => {
+                return Err(PeripheralFault::Unmodelled {
+                    what: "a reset by a cause that the chip does not have",
+                });
+            }
+        })
     }
 }
 
@@ -1266,43 +1375,7 @@ impl Peripheral for System {
     /// interface again if JTAGEN is programmed. The clock switch starts
     /// again as the fuses select, and the PLL disabled.
     fn reset(&mut self, cause: Reset, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        let mcusr = match cause {
-            Reset::PowerOn => MCUSR_PORF,
-            Reset::External => self.mcusr | MCUSR_EXTRF,
-            Reset::Software => {
-                return Err(PeripheralFault::Unmodelled {
-                    what: "a software reset, which an AVR cannot have",
-                });
-            }
-            Reset::Watchdog => self.mcusr | MCUSR_WDRF,
-            Reset::BrownOut => self.mcusr | MCUSR_BORF,
-            Reset::WindowWatchdog => {
-                return Err(PeripheralFault::Unmodelled {
-                    what: "a window watchdog reset, which an AVR cannot have",
-                });
-            }
-            Reset::OptionBytes => {
-                return Err(PeripheralFault::Unmodelled {
-                    what: "a reset to load option bytes, which an AVR cannot have",
-                });
-            }
-            Reset::Standby | Reset::Shutdown => {
-                return Err(PeripheralFault::Unmodelled {
-                    what: "a Standby or Shutdown mode, which an AVR does not have",
-                });
-            }
-            Reset::SoftwareBrownout | Reset::SoftwarePowerOn => {
-                return Err(PeripheralFault::Unmodelled {
-                    what: "a software brownout or power-on reset, which an AVR cannot have",
-                });
-            }
-            Reset::Usb if mcusr_flags(cx) & MCUSR_USBRF != 0 => self.mcusr | MCUSR_USBRF,
-            _ => {
-                return Err(PeripheralFault::Unmodelled {
-                    what: "a reset by a cause that the chip does not have",
-                });
-            }
-        };
+        let mcusr = self.mcusr_after(cause, cx)?;
         self.pud_set(false, cx);
         self.bods_follow(None, cx);
         let (pud, bod_off) = (self.pud, self.bod_off);
@@ -1310,7 +1383,10 @@ impl Peripheral for System {
         let (external, crystal_start) = (self.external, self.crystal_start);
         let power = std::mem::take(&mut self.power).reset();
         let fast_pll = self.fast_pll.take();
-        let was_rc = switch.as_ref().is_some_and(ClockSwitch::selects_rc);
+        let clocked = self.clocked;
+        let has_select = self.clkcr.is_some() || self.clkcsr.is_some();
+        let was_other = switch.as_ref().is_some_and(ClockSwitch::selects_rc)
+            || has_select && self.external_selected().is_none();
         let (rc, clkcr, clkcsr) = (self.rc, self.clkcr, self.clkcsr);
         let is_bod_off_in_sleep = self.is_bod_off_in_sleep;
         if cx.shared::<Shared>().rc != Trim::default() {
@@ -1340,7 +1416,9 @@ impl Peripheral for System {
         }
         self.mcusr = mcusr;
         (self.external, self.crystal_start) = (external, crystal_start);
-        if let Some(external) = external.filter(|_| was_rc) {
+        self.clocked = clocked;
+        self.clocked_drive(cx);
+        if let Some(external) = external.filter(|_| was_other) {
             cx.clock_switch(cx.cycle + 1, self.divided()?, external.from());
         }
         self.share_external_clock(cx);

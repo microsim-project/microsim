@@ -40,7 +40,7 @@ use microsim_core::PeripheralFault;
 use microsim_core::chip::oscillator::{self, crystal_circuit, external_clock};
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Signal, Size};
-use microsim_core::sim::net::{Drive, DriverId, InputId, NetId, Square};
+use microsim_core::sim::net::{Drive, DriverId, InputId, Level, NetId, Square};
 use microsim_core::sim::{Time, first};
 
 use crate::adc::Trigger;
@@ -90,6 +90,9 @@ pub struct Oscillator {
     /// a crystal, and that of the one that detaches TOSC1 for a clock.
     pub crystal: DriverId,
     pub external: DriverId,
+    /// The net that is high while a source of the chip's clock has TOSC1, on a
+    /// chip where that is XTAL1.
+    pub clocked: Option<NetId>,
 }
 
 /// What a timer has for asynchronous operation.
@@ -696,7 +699,11 @@ impl Timer8 {
         let assr = value & (EXCLK | AS2);
         let oscillator = match self.oscillator {
             _ if assr == 0 && self.assr == 0 => return Ok(()),
-            OscillatorPins::Free(oscillator) => oscillator,
+            OscillatorPins::Free(oscillator)
+                if oscillator.clocked.is_none_or(|net| cx.nets.level(net) != Level::High) =>
+            {
+                oscillator
+            }
             OscillatorPins::Absent => {
                 return Err(PeripheralFault::Unmodelled {
                     what: "the Timer/Counter's asynchronous operation from TOSC1 without its pins \
@@ -705,11 +712,11 @@ impl Timer8 {
             }
             // DS40002167A section 10.11.5: "After setting AS0, if the switching
             // is available, AS0 remains to 1, else it is forced to 0."
-            OscillatorPins::Clock if self.kind == Kind::AsynchronousOneUnit => {
+            _ if self.kind == Kind::AsynchronousOneUnit => {
                 self.assr = assr & EXCLK;
                 return Ok(());
             }
-            OscillatorPins::Clock => {
+            OscillatorPins::Free(_) | OscillatorPins::Clock => {
                 return Err(PeripheralFault::Undefined {
                     what: "the Timer/Counter's asynchronous operation on a chip that runs from \
                            XTAL1 and XTAL2, which are TOSC1 and TOSC2 (ASSR, CKSEL)",

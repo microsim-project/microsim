@@ -27,6 +27,9 @@
 //! chip's own: see [`Pins::pull_ups_disable_by`]. On a chip with PORTCR, that
 //! disables them port by port as well, and has a port break before it makes:
 //! see [`Pins::break_before_make_by`] and `portcr.rs`.
+//!
+//! A clock source can take XTAL1 and XTAL2 from their port, and give them back,
+//! on a chip that changes its clock while it runs: see [`Pins::clocked_by`].
 
 use std::iter;
 
@@ -116,6 +119,8 @@ pub struct Regs {
     /// For each pin that can be detached from the port without the port
     /// reading it, the net that is high while it is.
     unread: [Option<NetId>; 8],
+    /// See [`Pins::clocked_by`].
+    clocked: [Option<NetId>; 8],
     /// The net that is high while the port breaks before it makes.
     break_before_make: Option<NetId>,
     /// The bits that the last write to DDRx made outputs with that net high,
@@ -143,6 +148,8 @@ pub struct Pins {
     directions_driven: [Option<bool>; 8],
     /// The nets that each disable the pull-ups while they are high.
     pull_ups_disabled: Vec<NetId>,
+    /// See [`Pins::clocked_by`].
+    clocked: [Option<NetId>; 8],
     /// The net that is high while the port breaks before it makes.
     break_before_make: Option<NetId>,
 }
@@ -167,6 +174,7 @@ pub fn port(pins: Pins, base: u16, pue: Option<u16>) -> Port {
         nets: pins.nets,
         inputs: pins.inputs,
         unread,
+        clocked: pins.clocked,
         break_before_make: pins.break_before_make,
         opening: (0, 0),
     };
@@ -196,7 +204,8 @@ async fn behaviour(cx: Cx<Regs>, mut pins: Pins) {
     // Always the same nets, so the waits for them are kept.
     let taken = pins.takeovers.iter().flatten().copied().flat_map(Takeover::nets);
     let mut waits = vec![cx.written()];
-    waits.extend(taken.chain(pins.pull_ups_disabled.iter().copied()).map(|net| cx.changed(net)));
+    let others = pins.pull_ups_disabled.iter().chain(pins.clocked.iter().flatten()).copied();
+    waits.extend(taken.chain(others).map(|net| cx.changed(net)));
     let kept = waits.len();
     loop {
         let (ddr, port, (opening, until)) = cx.regs(|regs| (regs.ddr, regs.port, regs.opening));
@@ -251,6 +260,7 @@ impl Pins {
             directions: [None; 8],
             directions_driven: [None; 8],
             pull_ups_disabled: Vec::new(),
+            clocked: [None; 8],
             break_before_make: None,
         }
     }
@@ -271,6 +281,18 @@ impl Pins {
     /// one that a peripheral takes over, of which the datasheet says nothing.
     pub fn break_before_make_by(&mut self, net: NetId) {
         self.break_before_make = Some(net);
+    }
+
+    /// Have the pin be a clock source's while `net` is high, whatever else
+    /// takes it over: the port neither drives nor pulls it, and its bits of the
+    /// port's registers read 0. DS40002167A section 9.3.4: "If PB4 is used as a
+    /// clock pin, DDB4, PORTB4 and PINB4 will all read 0."
+    ///
+    /// The registers keep what is written to them, and the port has the pin as
+    /// they say once it is back. The datasheets do not say so.
+    // TODO: measure on hardware what the registers have after that.
+    pub fn clocked_by(&mut self, bit: u8, net: NetId) {
+        self.clocked[usize::from(bit)] = Some(net);
     }
 
     /// Let a peripheral take over a pin, besides any that already do.
@@ -379,7 +401,10 @@ impl Pins {
                 }
                 let opens = opening & (1 << bit) != 0 && !forced;
                 output |= forced;
+                let is_clocked =
+                    self.clocked[bit].is_some_and(|net| nets.level(net) == Level::High);
                 let drive = match (taken, output, if output { high } else { pull_up }) {
+                    _ if is_clocked => Drive::HighZ,
                     (Some(Level::High), ..) => Drive::High,
                     (Some(Level::Low), ..) => Drive::Low,
                     (_, true, _) if opens => Drive::HighZ,
@@ -430,17 +455,15 @@ impl Regs {
     /// nobody knows reads as 0 and is always a finding.
     fn get(&self, addr: u16, cx: &mut BusCx) -> u8 {
         if let Some((_, pue)) = self.pue.filter(|&(address, _)| address == addr) {
-            return pue;
+            return pue & !self.clocked_bits(cx.nets);
         }
         match addr - self.base {
             0 => {
                 let sample = sample_time(cx.clock, cx.cycle);
                 let mut value = 0;
                 for bit in (0..8).filter(|&bit| self.mask & (1 << bit) != 0) {
-                    let unread = self.unread[bit];
-                    if unread
-                        .is_some_and(|enabled| cx.nets.level_at(enabled, sample) == Level::High)
-                    {
+                    let mut unread = self.unread[bit].into_iter().chain(self.clocked[bit]);
+                    if unread.any(|enabled| cx.nets.level_at(enabled, sample) == Level::High) {
                         continue;
                     }
                     let net = self.nets[bit];
@@ -461,9 +484,15 @@ impl Regs {
                 }
                 value
             }
-            1 => self.ddr,
-            _ => self.port,
+            1 => self.ddr & !self.clocked_bits(cx.nets),
+            _ => self.port & !self.clocked_bits(cx.nets),
         }
+    }
+
+    /// The bits of the pins that are a clock source's.
+    fn clocked_bits(&self, nets: &Nets) -> u8 {
+        let is_clocked = |net: Option<NetId>| net.is_some_and(|net| nets.level(net) == Level::High);
+        (0..8).filter(|&bit| is_clocked(self.clocked[bit])).fold(0, |bits, bit| bits | 1 << bit)
     }
 
     fn set(&mut self, addr: u16, value: u8, cx: &BusCx) {

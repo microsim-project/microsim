@@ -252,6 +252,30 @@ impl Clocks {
 }
 
 impl Source {
+    /// The oscillator's pins, XTAL1 and XTAL2, that the source takes from their
+    /// port, if they are port pins. DS40002061B section 14.3.1: "When used as a
+    /// clock pin, the pin can not be used as an I/O pin." A crystal takes both,
+    /// and an external clock XTAL1.
+    pub fn pins(self) -> [bool; 2] {
+        match self {
+            Source::LowFrequencyCrystal
+            | Source::LowFrequencyCrystalBySut
+            | Source::FullSwingCrystal
+            | Source::LowPowerCrystal
+            | Source::Crystal => [true, true],
+            Source::External => [true, false],
+            Source::Rc
+            | Source::Rc9600k
+            | Source::Rc4800k
+            | Source::Rc4m
+            | Source::Pll
+            | Source::Attiny15
+            | Source::Rc128k
+            | Source::Ulp
+            | Source::Reserved => [false, false],
+        }
+    }
+
     /// The source a description names, such as `"low_power_crystal"`.
     pub(crate) fn named(name: &str) -> Option<Source> {
         Some(match name {
@@ -441,27 +465,42 @@ pub(crate) fn clock_source(
                 return Err(format!("{} is reserved", setting(device, "ULPOSCSEL", ulposcsel)));
             }
         },
-        Source::LowFrequencyCrystal => Selected::Crystal(low_frequency_crystal(INTERNAL_LOAD)),
-        Source::LowFrequencyCrystalBySut => {
-            Selected::Crystal(low_frequency_crystal(INTERNAL_LOAD_BY_SUT))
+        source @ (Source::LowFrequencyCrystal
+        | Source::LowFrequencyCrystalBySut
+        | Source::FullSwingCrystal
+        | Source::LowPowerCrystal
+        | Source::Crystal) => {
+            let oscillator = crystal_oscillator(&device.clocks, cksel);
+            Selected::Crystal(
+                oscillator.unwrap_or_else(|| unreachable!("{source:?} has a crystal")),
+            )
         }
-        Source::FullSwingCrystal => Selected::Crystal(CrystalOscillator {
+    })
+}
+
+/// The crystal oscillator that `cksel` selects from `clocks`, if it does one.
+pub(crate) fn crystal_oscillator(clocks: &Clocks, cksel: u8) -> Option<CrystalOscillator> {
+    Some(match clocks.sources[usize::from(cksel)] {
+        Source::LowFrequencyCrystal => low_frequency_crystal(INTERNAL_LOAD),
+        Source::LowFrequencyCrystalBySut => low_frequency_crystal(INTERNAL_LOAD_BY_SUT),
+        Source::FullSwingCrystal => CrystalOscillator {
             name: "the full swing crystal oscillator",
-            range: device.clocks.full_swing_crystal_hz.expect("the planner checks it"),
+            range: clocks.full_swing_crystal_hz.expect("the planner checks it"),
             internal_load: None,
             missing: "running from the full swing crystal oscillator (CKSEL) without a crystal on \
                       XTAL1 and XTAL2",
             refused: "a crystal outside the range of the full swing crystal oscillator (CKSEL)",
-        }),
-        Source::LowPowerCrystal => Selected::Crystal(low_power_crystal(cksel)),
-        Source::Crystal => Selected::Crystal(CrystalOscillator {
+        },
+        Source::LowPowerCrystal => low_power_crystal(cksel),
+        Source::Crystal => CrystalOscillator {
             name: "the crystal oscillator",
-            range: crystal_range(cksel, device.clocks.external_max_hz),
+            range: crystal_range(cksel, clocks.external_max_hz),
             internal_load: None,
             missing: "running from the crystal oscillator (CKSEL) without a crystal on XTAL1 and \
                       XTAL2",
             refused: "a crystal outside the range of the crystal oscillator (CKSEL)",
-        }),
+        },
+        _ => return None,
     })
 }
 
@@ -469,30 +508,6 @@ pub(crate) fn clock_source(
 /// with CKDIV8 programmed, and 0000 without.
 pub(crate) fn initial_clkps(device: &Device, bytes: &[u8]) -> u8 {
     if value(device, bytes, "CKDIV8") == 0 { 0b0011 } else { 0 }
-}
-
-/// The oscillator's pins, XTAL1 and XTAL2, that `bytes` take from their port,
-/// if they are port pins. DS40002061B section 14.3.1: "When used as a clock
-/// pin, the pin can not be used as an I/O pin." A crystal takes both, and an
-/// external clock XTAL1.
-pub(crate) fn clock_pins(device: &Device, bytes: &[u8]) -> [bool; 2] {
-    match device.clocks.sources[usize::from(value(device, bytes, "CKSEL"))] {
-        Source::LowFrequencyCrystal
-        | Source::LowFrequencyCrystalBySut
-        | Source::FullSwingCrystal
-        | Source::LowPowerCrystal
-        | Source::Crystal => [true, true],
-        Source::External => [true, false],
-        Source::Rc
-        | Source::Rc9600k
-        | Source::Rc4800k
-        | Source::Rc4m
-        | Source::Pll
-        | Source::Attiny15
-        | Source::Rc128k
-        | Source::Ulp
-        | Source::Reserved => [false, false],
-    }
 }
 
 /// The low-frequency crystal oscillator, whose pins have the capacitance for a

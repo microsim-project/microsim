@@ -18,10 +18,12 @@ use microsim_core::chip::oscillator::external_clock;
 use microsim_core::fault::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
-use microsim_core::sim::Time;
-use microsim_core::sim::net::{InputId, Nets, Square};
+use microsim_core::sim::net::{InputId, Level, Nets, Square};
+use microsim_core::sim::{Rate, Time};
 
 use crate::Shared;
+use crate::clock_switch::Fused;
+use crate::fuses::{self, Source};
 
 /// What findings call the pin.
 pub(crate) const XTAL1: &str = "XTAL1";
@@ -57,6 +59,73 @@ pub(crate) fn find(
     }
     let finding = external.levels_check(nets.input_net(input), time, XTAL1);
     Ok(Some(Found { clock: external.clock, hz, finding }))
+}
+
+/// A clock source on XTAL1 that is on: a crystal, or a clock from outside.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct OnXtal1 {
+    pub rate: Rate,
+    /// The clock from outside, if it is that.
+    pub external: Option<Square>,
+    /// How long the crystal takes to oscillate, before its cycles are counted,
+    /// if it gives that.
+    pub crystal_start: Time,
+    /// Which of XTAL1 and XTAL2 it takes from the port.
+    pub pins: [bool; 2],
+}
+
+impl OnXtal1 {
+    /// The one that the fuses select, if CKSEL is that of one.
+    pub fn of_fuses(fused: &Fused) -> Option<OnXtal1> {
+        let Fused { source, external, crystal_start, .. } = *fused;
+        let pins = fused.clocks.sources[usize::from(fused.cksel)].pins();
+        pins[0].then_some(OnXtal1 { rate: source, external, crystal_start, pins })
+    }
+
+    /// Start the one that `cksel` selects, on the board as it is now. `None` if
+    /// that is not on XTAL1, and a fault if the board does not have it.
+    ///
+    /// The port has to let the pins go first. The datasheets have the chip take
+    /// them only once the source is "selected as system clock" (doc8303H table
+    /// 10-11), and an oscillator does not start on a pin that is driven.
+    pub fn start(
+        fused: &Fused,
+        cksel: u8,
+        cx: &mut BusCx,
+    ) -> Result<Option<OnXtal1>, PeripheralFault> {
+        let source = fused.clocks.sources[usize::from(cksel)];
+        let pins = source.pins();
+        if !pins[0] {
+            return Ok(None);
+        }
+        if fused.timer.iter().flatten().any(|&net| cx.nets.level(net) == Level::High) {
+            return Err(PeripheralFault::Undefined {
+                what: "starting a clock source on XTAL1 while Timer/Counter0 runs from the pin \
+                       (ASSR AS0)",
+            });
+        }
+        if source == Source::External {
+            let input = fused.xtal1.expect("a chip that changes its clock reads XTAL1");
+            let found = find(cx.nets, input, fused.clocks.external_max_hz, cx.time())?;
+            let Some(Found { clock, hz, finding }) = found else {
+                return Err(PeripheralFault::Undefined {
+                    what: "starting the external clock without one on XTAL1",
+                });
+            };
+            finding.into_iter().for_each(|finding| cx.report(finding));
+            let (rate, external) = (hz.into(), Some(clock));
+            return Ok(Some(OnXtal1 { rate, external, crystal_start: Time::ZERO, pins }));
+        }
+        let oscillator = fuses::crystal_oscillator(&fused.clocks, cksel);
+        let oscillator = oscillator.expect("the other sources on XTAL1 have a crystal");
+        let circuit = oscillator.find(cx.nets, fused.xtal)?;
+        for finding in oscillator.check_load(&circuit, fused.xtal, cx.time()) {
+            cx.report(finding);
+        }
+        let rate = circuit.crystal.frequency.as_hz().into();
+        let crystal_start = circuit.crystal.start_up.unwrap_or(Time::ZERO);
+        Ok(Some(OnXtal1 { rate, external: None, crystal_start, pins }))
+    }
 }
 
 /// Watches the clock on XTAL1 while the chip uses it, as

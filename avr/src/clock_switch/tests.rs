@@ -30,7 +30,19 @@ fn fused(cksel: u8, sut: u8) -> Fused {
     let source = if cksel == 0b0010 { rc } else { CRYSTAL_HZ.into() };
     let (_, xtal) = crystal_board(CRYSTAL_HZ);
     let clocks = atmega32u4::device().clocks;
-    Fused { cksel, sut, source, rc, ulp: None, clocks, external: None, xtal1: None, xtal }
+    Fused {
+        cksel,
+        sut,
+        source,
+        rc,
+        ulp: None,
+        clocks,
+        external: None,
+        xtal1: None,
+        xtal,
+        crystal_start: Time::ZERO,
+        timer: [None; 2],
+    }
 }
 
 /// A board without a chip, with a clock of `hz` on XTAL1, and what reads it.
