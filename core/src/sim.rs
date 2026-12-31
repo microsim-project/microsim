@@ -42,7 +42,6 @@
 //! time, so no other CPU sees it early.
 
 use std::any::Any;
-use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::future::Future;
 use std::marker::PhantomData;
@@ -81,6 +80,7 @@ use self::net::{
 use self::task::{Request, Scope, WaitId};
 use crate::fault::{ComponentFault, Fault, PeripheralFault};
 use crate::finding::{Component, ComponentId, Finding, FindingKind};
+use crate::map::HashMap;
 use crate::param::{Param, Params};
 use crate::units::Voltage;
 
@@ -210,10 +210,10 @@ impl Sim {
             scope: Scope::new(),
             watchers: Vec::new(),
             net_waits: Vec::new(),
-            wave_waits: HashMap::new(),
-            wave_watchers: HashMap::new(),
-            edges: HashMap::new(),
-            device_watches: HashMap::new(),
+            wave_waits: HashMap::default(),
+            wave_watchers: HashMap::default(),
+            edges: HashMap::default(),
+            device_watches: HashMap::default(),
             ready: Vec::new(),
             woken: Arc::default(),
             now: Time::ZERO,

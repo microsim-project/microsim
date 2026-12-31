@@ -9,7 +9,6 @@
 //! Nothing here knows about any particular chip.
 
 use std::any::Any;
-use std::collections::HashMap;
 use std::task::Waker;
 
 use crate::chip::domain::Oscillate;
@@ -17,6 +16,7 @@ use crate::chip::{DomainId, Domains, IoAccess, OscillatorSource};
 use crate::fault::PeripheralFault;
 use crate::finding::Finding;
 use crate::lines::Lines;
+use crate::map::HashMap;
 use crate::sim::net::{Drive, DriverId, InputId, NetId, Nets};
 use crate::sim::{Clock, ClockChange, Effect, Measured, Rate, States, Time};
 use crate::units::Voltage;

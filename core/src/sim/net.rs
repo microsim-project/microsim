@@ -42,13 +42,14 @@
 //! of a register that has not been loaded since power-up. HDLs call these Z
 //! and X.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::ops::{Range, RangeBounds};
 use std::sync::OnceLock;
 
 use super::Time;
 use crate::Voltage;
 use crate::finding::ComponentId;
+use crate::map::HashMap;
 
 mod element;
 mod group;

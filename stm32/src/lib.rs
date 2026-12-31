@@ -26,7 +26,7 @@
 //! revision 5), DocID026415 (STM32F303xD/E, revision 5), DS10314
 //! (STM32F411xC/E, revision 8) and DS14216 (STM32U545xx, revision 5).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::fmt;
 
 use microsim_arm::mcu::{Builder, Describe, Layout};
@@ -1989,13 +1989,13 @@ pub struct Context<'a, 'b> {
     pub shared: Shared,
     /// The chip's HSI.
     pub hsi: Hsi,
-    gates: HashMap<String, Gate>,
-    signals: HashMap<String, NetId>,
+    gates: BTreeMap<String, Gate>,
+    signals: BTreeMap<String, NetId>,
     /// The nets of the board that pins are on, by pin name, until a port
     /// takes them.
     board: BTreeMap<String, NetId>,
     /// The nets of the pins that ports have taken, by pin name.
-    pins: HashMap<String, NetId>,
+    pins: BTreeMap<String, NetId>,
     /// The pads that share a pin: see [`Description::bonds`].
     bonds: Vec<Vec<String>>,
     /// The factory words, by address: see [`factory`].
@@ -2048,7 +2048,7 @@ impl<'a, 'b> Context<'a, 'b> {
             .iter()
             .map(|gate| (gate.peripheral.clone(), shared.gates.add(gate.reset)))
             .collect();
-        let (signals, board, pins) = (HashMap::new(), BTreeMap::new(), HashMap::new());
+        let (signals, board, pins) = (BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
         Context {
             sim,
             builder,
