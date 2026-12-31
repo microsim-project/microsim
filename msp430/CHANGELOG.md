@@ -15,6 +15,13 @@ What changes for users of `microsim-msp430`.
   a fault, and a clock that changes while the timer counts it, which was a
   fault too. A pulse shorter than 40 % of a period of the fastest fTA allows is
   a finding, as is a pin that floats or whose level is not known.
+- The MSP430G2553's pin oscillator, for capacitive touch, which was a fault:
+  PxSEL2 without PxSEL makes a pin oscillate at a frequency that the capacitors
+  from it to ground set, as a straight line of the period through the
+  datasheet's typical values at 10 pF and 20 pF. Timer0_A3 counts it at INCLK
+  and captures it at CCI2B, and INCLK floats while no pin oscillates. A load
+  outside 10 pF to 100 pF, anything else on the pin, P2.6 and P2.7, and two
+  oscillators at once fault.
 
 ## 0.2.0
 

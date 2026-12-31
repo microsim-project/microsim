@@ -83,10 +83,13 @@
 //! leaves a byte write unsettled: it faults. They reset with a power-on
 //! reset only, table 12-3, and keep their values through a PUC.
 //!
+//! Timer0_A3's INCLK and CCI2B are the pin oscillators', a net that the
+//! ports drive with the clock of the one that runs (see [`crate::pin_osc`]),
+//! and that floats while none does.
+//!
 //! Not modelled, and a fault: a pin at TACLK or INCLK that its port does not
-//! give to the timer, an INCLK that no pin carries, such as the MSP430G2553's
-//! Timer0_A3's, from the pin oscillator, another internal signal as a capture
-//! input, such as Timer0_A3's CCI2B, the pin oscillator, a capture of the
+//! give to the timer, an INCLK that neither a pin nor a signal of the chip
+//! carries, another internal signal as a capture input, a capture of the
 //! falls of ACLK without a duty cycle, a switch of a capturing block to or
 //! from such an ACLK, a capture input whose pin its port does not give to the
 //! timer, captures that SCS synchronises to the clock, TACCR0 capturing while
@@ -809,8 +812,7 @@ impl<S: Shared> Regs<S> {
         let input = &self.clock_inputs[usize::from(self.ctl & ctl::TASSEL != 0)];
         let Some(pin) = input.pin() else {
             return Err(PeripheralFault::Unmodelled {
-                what: "Timer_A counting TACLK or INCLK that no pin of the package carries, such \
-                       as the MSP430G2553's pin oscillator",
+                what: "Timer_A counting TACLK or INCLK that no pin of the package carries",
             });
         };
         if !input.given::<S>(cx) {

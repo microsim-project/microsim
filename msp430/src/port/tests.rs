@@ -290,15 +290,13 @@ fn an_unbonded_input_floats_and_an_unbonded_output_reads_pxout() {
 }
 
 /// P1SEL.0 with P1DIR.0 set gives P1.0 to ACLK as an output, which has no
-/// model. P1SEL2.0 alone gives it to the pin oscillator, which has none
-/// either. SLAS735J table 16.
+/// model. SLAS735J table 16.
 #[test]
 fn selecting_a_function_without_a_model_faults() {
-    let unmodelled = |elf| matches!(port_fault(elf), PeripheralFault::Unmodelled { .. });
-    assert!(unmodelled(msp430_asm!(
+    let fault = port_fault(msp430_asm!(
         "mov #0x5a80, &0x0120\n bis.b #1, &0x0022\n bis.b #1, &0x0026\n jmp ."
-    )));
-    assert!(unmodelled(msp430_asm!("mov #0x5a80, &0x0120\n bis.b #1, &0x0041\n jmp .")));
+    ));
+    assert!(matches!(fault, PeripheralFault::Unmodelled { .. }), "{fault:?}");
 }
 
 /// P2.0 has no function with P2SEL and P2SEL2 both set. SLAS735J table 20.

@@ -67,10 +67,15 @@
 //! to 20): the port leaves the pin floating, sets no PxIFG for it, and its
 //! PxIN bit reads as 0.
 //!
+//! PxSEL2 without PxSEL selects a pin's oscillator, whatever PxDIR and
+//! PxREN say, SLAU144K section 8.2.6: the port leaves the pin to it, and
+//! while it runs drives a net of the chip's with its clock, which Timer0_A3
+//! reads. See [`crate::pin_osc`]. Two at once fault, as "only one pin
+//! oscillator should be enabled at a time".
+//!
 //! Not modelled, and a fault: an output with its pull resistor enabled,
-//! which SLAU144K section 8.2.2 does not settle, a pull resistor on a pin
-//! that a peripheral has or that is analog, and the pin oscillator, which
-//! PxSEL2 selects without PxSEL.
+//! which SLAU144K section 8.2.2 does not settle, and a pull resistor on a pin
+//! that a peripheral has or that is analog.
 //!
 //! # MSP430FR2xx
 //!
@@ -130,12 +135,14 @@ use std::sync::Arc;
 use microsim_core::chip::oscillator::{self, crystal_circuit};
 use microsim_core::peripheral::task::{Async, Cx, Registers, Wait};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
-use microsim_core::sim::net::{Drive, DriverId, InputId, Level, NetId};
+use microsim_core::sim::net::{Drive, DriverId, InputId, Level, NetId, Square};
 use microsim_core::sim::{Builder, Time, first};
+use microsim_core::units::Frequency;
 use microsim_core::{Finding, FindingKind, PeripheralFault};
 use microsim_desc::{Chip, Direction, PadDrivers, Peripheral as Description};
 
 use crate::fr2xx::sys::{self, Depth, depth};
+use crate::pin_osc::{self, Fit};
 use crate::pins::INTERNAL;
 use crate::sfr;
 
@@ -261,6 +268,19 @@ pub struct Functions {
     /// The net that makes a pin analog, high while it does, of each analog
     /// function by name, such as `ADC10.A3`.
     pub analog: BTreeMap<String, NetId>,
+    /// The pin oscillators, if the chip has them.
+    pub pin_oscillator: Option<PinOscillator>,
+}
+
+/// The pin oscillators of a chip: see [`crate::pin_osc`].
+#[derive(Clone, Debug)]
+pub struct PinOscillator {
+    /// The net that a running oscillator drives, which Timer0_A3 reads as
+    /// INCLK and CCI2B.
+    pub net: NetId,
+    /// Each pad that has an oscillator, by name, such as `P1.3`, with its
+    /// fit, if the datasheet gives one.
+    pub fits: BTreeMap<String, Option<Fit>>,
 }
 
 /// A function that PxSEL2 and PxSEL select for a pin.
@@ -399,6 +419,10 @@ pub struct Regs<S> {
     functions: Arc<[Vec<Function>; 8]>,
     /// Each pin's level as the function last saw it, to find edges.
     levels: [Option<bool>; 8],
+    /// The pins that have an oscillator, one bit each.
+    oscillators: u8,
+    /// The fit of each pin's oscillator, where the datasheet gives one.
+    fits: [Option<Fit>; 8],
     shared: PhantomData<fn() -> S>,
 }
 
@@ -464,13 +488,18 @@ pub fn new<S: Shared>(
         xout: 0,
         functions: Arc::default(),
         levels: [None; 8],
+        oscillators: 0,
+        fits: [None; 8],
         shared: PhantomData,
     };
     let drivers = regs.connect((device, name), (pins, functions, pad_drivers), sim);
+    let oscillator = functions.pin_oscillator.as_ref().filter(|_| regs.oscillators != 0);
+    let oscillator =
+        oscillator.map(|oscillator| (oscillator.net, sim.driver_add(oscillator.net, INTERNAL)));
     if regs.xin != 0 && regs.sel_reset != regs.xin {
         return Err(format!("{name}SEL does not give XIN and XOUT their pads after a PUC"));
     }
-    Ok(Async::new(regs, move |cx| behaviour::<S>(cx, drivers)).between_edges())
+    Ok(Async::new(regs, move |cx| behaviour::<S>(cx, drivers, oscillator)).between_edges())
 }
 
 impl<S> Regs<S> {
@@ -518,6 +547,11 @@ impl<S> Regs<S> {
             }
             let Some(&pin) = pins.get(&pad.name) else { continue };
             self.pins[bit] = Some(pin);
+            let fits = functions.pin_oscillator.as_ref().map(|oscillator| &oscillator.fits);
+            if let Some(&fit) = fits.and_then(|fits| fits.get(&pad.name)) {
+                self.oscillators |= 1 << bit;
+                self.fits[bit] = fit;
+            }
             drivers[bit] = Some(sim.driver_add(pin.net, pad_drivers.of(&pad.name)));
         }
         (self.functions, self.analog) = (Arc::new(selected), Arc::new(analog));
@@ -527,9 +561,19 @@ impl<S> Regs<S> {
 
 /// Drive the pins as the registers and the peripherals' outputs say, and
 /// set PxIFG on the edges at them: again after each write, and when a pin,
-/// an output or LOCKLPM5 changes.
-async fn behaviour<S: Shared>(cx: Cx<Regs<S>>, drivers: [Option<DriverId>; 8]) {
+/// an output or LOCKLPM5 changes. Drive the net of `oscillator` with the
+/// clock of a pin's oscillator while one runs.
+async fn behaviour<S: Shared>(
+    cx: Cx<Regs<S>>,
+    drivers: [Option<DriverId>; 8],
+    oscillator: Option<(NetId, DriverId)>,
+) {
     let mut driven = [Drive::HighZ; 8];
+    // The frequency of the pin's oscillator that runs.
+    let mut running = None;
+    if let Some((_, driver)) = oscillator {
+        cx.drive(driver, Drive::HighZ);
+    }
     // Whether the pins of XIN and XOUT may have been let go of at this cycle,
     // as a reset does, so that their nets do not show it yet.
     let mut let_go = cx.last_reset().is_some();
@@ -591,6 +635,9 @@ async fn behaviour<S: Shared>(cx: Cx<Regs<S>>, drivers: [Option<DriverId>; 8]) {
                 let_go |= cx.regs(|regs| regs.xin & 1 << pin != 0);
             }
         }
+        if let Some(oscillator) = oscillator {
+            oscillator_follow(&cx, oscillator, &mut running);
+        }
         cx.access(Regs::<S>::edges);
         if cx.access(|regs, bus| regs.crystal() && !bus.shared::<S>().xin()) {
             if std::mem::take(&mut let_go) {
@@ -604,7 +651,80 @@ async fn behaviour<S: Shared>(cx: Cx<Regs<S>>, drivers: [Option<DriverId>; 8]) {
     }
 }
 
+/// Drive the net of the pin oscillators with `driver` as the oscillator of a
+/// pin runs, at the frequency it has `running` at, or stops.
+fn oscillator_follow<S: Shared>(
+    cx: &Cx<Regs<S>>,
+    (net, driver): (NetId, DriverId),
+    running: &mut Option<Frequency>,
+) {
+    match cx.access(|regs, bus| regs.oscillation(bus)) {
+        Err(fault) => cx.fault(fault),
+        Ok(frequency) if frequency != *running => {
+            *running = frequency;
+            cx.pass_on(driver, oscillation(cx, net, frequency));
+        }
+        Ok(_) => {}
+    }
+}
+
+/// What the port drives the net of the pin oscillators, `net`, with, while the
+/// oscillator of one of its pins runs at `frequency`. It starts as the pin is
+/// selected, SLAU144K section 8.2.6, at a phase that is not given: the model
+/// has it rise then. Another oscillator that drives the
+/// net already faults, as "only one pin oscillator should be enabled at a
+/// time", since some of their outputs are "combined by a logical OR", and
+/// leaves the net to it.
+fn oscillation<S: Shared>(cx: &Cx<Regs<S>>, net: NetId, frequency: Option<Frequency>) -> Drive {
+    let Some(frequency) = frequency else { return Drive::HighZ };
+    if cx.access(|_, bus| !bus.nets.forcing(net).is_empty()) {
+        cx.fault(PeripheralFault::Undefined {
+            what: "a second pin oscillator, whose output SLAU144K section 8.2.6 says may be ORed \
+                   with the first's",
+        });
+        return Drive::HighZ;
+    }
+    Drive::Clock(Square::new(frequency, cx.access(|_, bus| bus.moment())))
+}
+
 impl<S: Shared> Regs<S> {
+    /// The pins whose oscillator PxSEL2 without PxSEL selects, one bit each.
+    /// SLAS735J tables 16 to 23.
+    fn oscillating(&self) -> u8 {
+        match self.select {
+            Select::Sel2 => self.sel2 & !self.sel & self.oscillators,
+            Select::Sel1 => 0,
+        }
+    }
+
+    /// The frequency of the pin's oscillator that runs, if one does, by the
+    /// load on its pin: see [`crate::pin_osc`].
+    fn oscillation(&self, cx: &BusCx) -> Result<Option<Frequency>, PeripheralFault> {
+        let pins = self.oscillating();
+        if pins == 0 {
+            return Ok(None);
+        }
+        let pin = pins.trailing_zeros() as usize;
+        let (Some(Pin { net, .. }), Some(fit)) = (self.pins[pin], self.fits[pin]) else {
+            return Err(PeripheralFault::Unmodelled {
+                what: "the pin oscillator of a pin for which the datasheet gives the frequency \
+                       at one load only, as SLAS735J does for P2.6 and P2.7",
+            });
+        };
+        if self.analog_pins(|net| cx.nets.level(net)) & pins != 0 {
+            return Err(PeripheralFault::Unmodelled {
+                what: "the pin oscillator of a pin that is analog, whose Schmitt trigger is \
+                       disabled",
+            });
+        }
+        if !cx.nets.driving(net).is_empty() {
+            return Err(PeripheralFault::Unmodelled {
+                what: "the pin oscillator of a pin that something else drives or pulls",
+            });
+        }
+        fit.frequency(pin_osc::load(cx.nets, net)?).map(Some)
+    }
+
     /// The pins that are analog, one bit each, where `level` is a net's.
     fn analog_pins(&self, level: impl Fn(NetId) -> Level) -> u8 {
         let analog = |pin: usize| self.analog[pin].iter().any(|&net| level(net) == Level::High);
@@ -887,9 +1007,12 @@ impl<S: Shared> Regs<S> {
             }
             let legacy = self.select == Select::Sel2;
             if legacy && self.sel & bit == 0 {
-                return Err(PeripheralFault::Unmodelled {
-                    what: "the pin oscillator, which PxSEL2 selects without PxSEL",
-                });
+                if self.oscillators & bit == 0 {
+                    return Err(PeripheralFault::Unmodelled {
+                        what: "PxSEL2 without PxSEL at a pin that has no pin oscillator",
+                    });
+                }
+                continue;
             }
             let mut selected = self.selected(pin).peekable();
             // PxSEL without PxSEL2 gives some pins no function with PxDIR
@@ -915,7 +1038,15 @@ impl<S: Shared> Regs<S> {
                 });
             }
         }
-        if self.ren & self.function() != 0 {
+        if self.oscillating().count_ones() > 1 {
+            return Err(PeripheralFault::Undefined {
+                what: "a second pin oscillator, whose output SLAU144K section 8.2.6 says may be \
+                       ORed with the first's",
+            });
+        }
+        // The oscillator overrides the pin's other settings, SLAU144K section
+        // 8.2.6, PxREN too.
+        if self.ren & self.function() & !self.oscillating() != 0 {
             return Err(PeripheralFault::Unmodelled {
                 what: "a pull resistor on a pin that a peripheral has (PxSEL and PxREN set)",
             });

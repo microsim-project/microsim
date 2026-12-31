@@ -453,14 +453,14 @@ fn switching_between_gnd_and_vcc_captures() {
     assert_eq!(r(&mcu, 7) & 0x0009, 0x0009);
 }
 
-/// A capture input that no pin carries and no model drives, such as
-/// Timer0_A3's CCI2B, the pin oscillator, is not modelled. SLAS735J table
-/// 12.
+/// A capture input that no pin of the package carries, such as Timer0_A3's
+/// CCI2A at P3.0, which the 20-pin package does not bond, is not modelled.
+/// SLAS735J table 12.
 #[test]
-fn capturing_an_internal_signal_faults() {
+fn capturing_an_input_that_no_pin_carries_faults() {
     assert!(unmodelled(msp430_asm!(
         "mov #0x5a80, &0x0120
-         mov #0x5100, &0x0166
+         mov #0x4100, &0x0166
          mov #0x0220, &0x0160
          jmp ."
     )));
@@ -1338,11 +1338,13 @@ fn timer1_counts_inclk_at_p37() {
     assert_eq!(counted(&mut mcu, 0x0190, Time::from_us(505), Time::from_us(1005)), 50);
 }
 
-/// Timer0_A3's INCLK is the pin oscillator, SLAS735J table 12, which has no
-/// model.
+/// Timer0_A3's INCLK is the pin oscillators', SLAS735J table 12, which
+/// floats while none runs: counting it is a finding.
 #[test]
-fn timer0s_inclk_faults() {
-    assert!(unmodelled(msp430_asm!("mov #0x5a80, &0x0120\n mov #0x0320, &0x0160\n jmp .")));
+fn timer0s_inclk_without_a_pin_oscillator_floats() {
+    let fault = fault(msp430_asm!("mov #0x5a80, &0x0120\n mov #0x0320, &0x0160\n jmp ."));
+    let ComponentFault::Finding { kind, net, .. } = fault else { panic!("{fault:?}") };
+    assert_eq!((kind, net.as_deref()), (FindingKind::FloatingInput, Some("PINOSC")));
 }
 
 /// In set mode, OUTx is set as the timer counts to TACCRx, SLAU144K section

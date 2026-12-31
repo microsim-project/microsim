@@ -83,7 +83,7 @@ use microsim_core::peripheral::task::Async;
 use microsim_core::peripheral::{AddressMap, MemoryRequest, PeripheralId, Peripherals, Size};
 use microsim_core::sim::net::{NetId, Rails};
 use microsim_core::sim::{Builder, Measured, Sim, Time};
-use microsim_core::units::Ratio;
+use microsim_core::units::{Frequency, Ratio};
 use microsim_core::{ComponentFault, ComponentId, FindingKind, Lines};
 use microsim_desc::{
     Chip as Description, Function, Pad, PadDrivers, Peripheral as PeripheralDescription,
@@ -94,13 +94,13 @@ use microsim_loader::{LoadError, Segment};
 use crate::bcs::{Bcs, Calibrated, Clocks, Dco, bcsctl1, mode};
 use crate::pin_clock::Limit;
 use crate::pins::{INTERNAL, nets, package, pad_drivers, pads, pin_nets, rst_pin};
-use crate::port::{Functions, Pin, Pins};
+use crate::port::{Functions, Pin, PinOscillator, Pins};
 use crate::sfr::{Owner, Sfr, Shared};
 use crate::tlv::{self, Adc10Calibration};
 use crate::unmodelled::Unmodelled;
 use crate::{
     Access, Answer, Bus, Cpu, Registers, Requests, Step, Width, adc10, comp_a, flag, flash, i2c,
-    port, reset, spi, timer_a, usci_a, usci_b, wdt,
+    pin_osc, port, reset, spi, timer_a, usci_a, usci_b, wdt,
 };
 
 /// An MSP430G2xx chip in a simulation.
@@ -581,9 +581,15 @@ fn oscillator_pins(device: &Description, pins: &Pins, ground: NetId) -> Option<o
 }
 
 /// The functions of the pins that models have: the outputs, each on a net
-/// of its own that the port of the pin drives the pin from, and the inputs.
-fn functions(device: &Description, sim: &mut Builder) -> Functions {
-    let mut functions = Functions::default();
+/// of its own that the port of the pin drives the pin from, the inputs, and
+/// the pin oscillators, with their frequencies as `params` choose them.
+fn functions(
+    device: &Description,
+    params: &Params,
+    sim: &mut Builder,
+) -> Result<Functions, String> {
+    let pin_oscillator = pin_oscillator(device, params, sim)?;
+    let mut functions = Functions { pin_oscillator, ..Functions::default() };
     for peripheral in device.peripherals.iter().filter(|p| p.kind == "timer_a3") {
         let name = &peripheral.name;
         for x in 0..timer_a::blocks(peripheral) {
@@ -621,7 +627,50 @@ fn functions(device: &Description, sim: &mut Builder) -> Functions {
         let output = format!("{name}.CAOUT");
         functions.outputs.insert(output.clone(), sim.net_add(output));
     }
-    functions
+    Ok(functions)
+}
+
+/// The pin oscillators of `device`: each pad of a port whose group has
+/// frequencies in the description, with its fit through them, as `params`
+/// choose them. SLAS735J, "Pin-Oscillator Frequency – Ports Px", names the
+/// groups P1.x, P2.x for P2.0 to P2.5, P2.6/7 and P3.x, and gives each at
+/// loads of 10 pF and 20 pF, such as `foP1.x(CL=10pF)`. A group with only one
+/// of them has no fit. None if the description has no group.
+fn pin_oscillator(
+    device: &Description,
+    params: &Params,
+    sim: &mut Builder,
+) -> Result<Option<PinOscillator>, String> {
+    let group = |pad: &str| {
+        let (port, bit) = pad.strip_prefix('P')?.split_once('.')?;
+        Some(match (port, bit) {
+            ("2", "6" | "7") => "P2.6/7".to_owned(),
+            _ => format!("P{port}.x"),
+        })
+    };
+    let component = sim.component();
+    let mut fits = BTreeMap::new();
+    for pad in device.every_pad().filter(|pad| pad.port.is_some()) {
+        let Some(group) = group(&pad.name) else { continue };
+        let symbols =
+            pin_osc::LOADS.map(|load| format!("fo{group}(CL={}pF)", load.as_af() / 1_000_000));
+        let given = symbols.each_ref().map(|symbol| device.parameter(symbol).is_some());
+        let fit = match given {
+            [false, false] => continue,
+            [true, true] => {
+                let at = |symbol| frequency(device, symbol, params, sim, component);
+                let [light, heavy] = [at(&symbols[0])?, at(&symbols[1])?];
+                Some(pin_osc::Fit::new([light, heavy].map(Frequency::from_hz)))
+            }
+            _ => None,
+        };
+        fits.insert(pad.name.clone(), fit);
+    }
+    if fits.is_empty() {
+        return Ok(None);
+    }
+    let net = sim.net_add("PINOSC".to_owned());
+    Ok(Some(PinOscillator { net, fits }))
 }
 
 /// The pads that carry the channels of the peripheral `name` of `device`,
@@ -807,9 +856,9 @@ fn segment_a_write(
 }
 
 /// The timer `peripheral` of `device`, which drives its outputs' nets in
-/// `functions` and reads the pins in `pins`. Timer0_A3's CCI0B is ACLK, and
-/// its CCI1B Comparator_A+'s CAOUT, read against `rails` by the ports'
-/// thresholds. SLAS735J table 12.
+/// `functions` and reads the pins in `pins`. Timer0_A3's CCI0B is ACLK, its
+/// CCI1B Comparator_A+'s CAOUT, and its INCLK and CCI2B the pin oscillators,
+/// read against `rails` by the ports' thresholds. SLAS735J table 12.
 fn new_timer(
     device: &Description,
     peripheral: &PeripheralDescription,
@@ -822,15 +871,23 @@ fn new_timer(
         .map(|x| sim.driver_add(functions.outputs[&format!("{name}.OUT{x}")], INTERNAL))
         .collect();
     let mut internal = BTreeMap::new();
-    let comparator = device.peripherals.iter().find(|p| p.kind == "comparator_a_plus");
-    let caout = comparator.and_then(|c| functions.outputs.get(&format!("{}.CAOUT", c.name)));
-    if let (Some(&net), Some("0")) = (caout, peripheral.n.as_deref()) {
+    let mut read = |net| {
         let thresholds = device.thresholds.iter().map(Thresholds::by_supply).collect();
         let now = sim.now();
         let input = sim.nets_mut().input_add(net, rails, thresholds, now);
-        internal.insert("CCI1B".to_owned(), timer_a::Signal::Output(Pin { net, input }));
+        timer_a::Signal::Output(Pin { net, input })
+    };
+    let comparator = device.peripherals.iter().find(|p| p.kind == "comparator_a_plus");
+    let caout = comparator.and_then(|c| functions.outputs.get(&format!("{}.CAOUT", c.name)));
+    let first = peripheral.n.as_deref() == Some("0");
+    if let Some(&net) = caout.filter(|_| first) {
+        internal.insert("CCI1B".to_owned(), read(net));
     }
-    if peripheral.n.as_deref() == Some("0") {
+    if let Some(oscillator) = functions.pin_oscillator.as_ref().filter(|_| first) {
+        let signal = read(oscillator.net);
+        internal.extend([("INCLK".to_owned(), signal), ("CCI2B".to_owned(), signal)]);
+    }
+    if first {
         internal.insert("CCI0B".to_owned(), timer_a::Signal::Aclk);
     }
     // SLAS735J, "Timer_A": fTA is at most fSYSTEM.
@@ -1256,7 +1313,7 @@ impl Core for Processor {
         let dco = dco_of(hz, &settings, &calibrated).map_err(refuse)?;
 
         let pad_drivers = pad_drivers(device, &params, sim).map_err(refuse)?;
-        let functions = functions(device, sim);
+        let functions = functions(device, &params, sim).map_err(refuse)?;
         let (mut peripherals, mut map) = (Peripherals::new(), AddressMap::new());
         let (mut shared, mut flash_id, mut adc10_id) = (None, None, None);
         for peripheral in &device.peripherals {

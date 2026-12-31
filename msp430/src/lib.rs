@@ -23,6 +23,7 @@ mod journal;
 pub mod msp430fr2433;
 pub mod msp430g2553;
 mod pin_clock;
+mod pin_osc;
 mod pins;
 mod port;
 mod reset;

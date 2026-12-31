@@ -582,3 +582,49 @@ typical = "35 kohm"
 maximum = "50 kohm"
 conditions = "VCC = 3 V"
 checked = true
+
+# SLAS735J, "Pin-Oscillator Frequency – Ports Px": the frequency of the pin
+# oscillator at two loads, typical only, for each group of pins. The load is
+# CL and, by note 1, a divider of two 50 kohm resistors. P2.6 and P2.7 have a
+# value at 20 pF only.
+[parameter."foP1.x(CL=10pF)"]
+type = "frequency"
+typical = "1400 kHz"
+conditions = "P1.y, CL = 10 pF, RL = 100 kohm, VCC = 3 V"
+checked = true
+
+[parameter."foP1.x(CL=20pF)"]
+type = "frequency"
+typical = "900 kHz"
+conditions = "P1.y, CL = 20 pF, RL = 100 kohm, VCC = 3 V"
+checked = true
+
+[parameter."foP2.x(CL=10pF)"]
+type = "frequency"
+typical = "1800 kHz"
+conditions = "P2.0 to P2.5, CL = 10 pF, RL = 100 kohm, VCC = 3 V"
+checked = true
+
+[parameter."foP2.x(CL=20pF)"]
+type = "frequency"
+typical = "1000 kHz"
+conditions = "P2.0 to P2.5, CL = 20 pF, RL = 100 kohm, VCC = 3 V"
+checked = true
+
+[parameter."foP2.6/7(CL=20pF)"]
+type = "frequency"
+typical = "700 kHz"
+conditions = "P2.6 and P2.7, CL = 20 pF, RL = 100 kohm, VCC = 3 V"
+checked = true
+
+[parameter."foP3.x(CL=10pF)"]
+type = "frequency"
+typical = "1800 kHz"
+conditions = "P3.y, CL = 10 pF, RL = 100 kohm, VCC = 3 V"
+checked = true
+
+[parameter."foP3.x(CL=20pF)"]
+type = "frequency"
+typical = "1000 kHz"
+conditions = "P3.y, CL = 20 pF, RL = 100 kohm, VCC = 3 V"
+checked = true
