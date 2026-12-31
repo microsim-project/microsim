@@ -6,8 +6,8 @@ use microsim_core::sim::net::Thresholds;
 use microsim_desc::{Chip, Core, Fuse, Interrupt, Outputs, Parameter, Part, Register};
 
 use super::{
-    bod, clkctrl, cpuint, evsys, identity, nvmctrl, port, rstctrl, rtc, slpctrl, spi, storage, tca,
-    tcb, twi, usart, wdt,
+    ac, adc, bod, clkctrl, cpuint, dac, evsys, identity, nvmctrl, port, rstctrl, rtc, slpctrl, spi,
+    storage, tca, tcb, twi, usart, vref, wdt,
 };
 use crate::device::Error;
 
@@ -146,10 +146,13 @@ pub struct ModelledRegister {
 /// The CPU's registers are the core's.
 pub fn model(kind: &str) -> Option<&'static [ModelledRegister]> {
     Some(match kind {
+        "ac" => ac::REGISTERS,
+        "adc" => adc::REGISTERS,
         "bod" => bod::REGISTERS,
         "clkctrl" => clkctrl::REGISTERS,
         "cpu" => super::cpu::REGISTERS,
         "cpuint" => cpuint::REGISTERS,
+        "dac" => dac::REGISTERS,
         "evsys" => evsys::REGISTERS,
         "gpio" => storage::GPIOR,
         "nvmctrl" => nvmctrl::REGISTERS,
@@ -166,6 +169,7 @@ pub fn model(kind: &str) -> Option<&'static [ModelledRegister]> {
         "twi" => twi::REGISTERS,
         "usart" => usart::REGISTERS,
         "vport" => port::VPORT_REGISTERS,
+        "vref" => vref::REGISTERS,
         "wdt" => wdt::REGISTERS,
         _ => return None,
     })

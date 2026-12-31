@@ -1,0 +1,202 @@
+//! The analogue peripherals of a chip: the voltage references, the DACs, the
+//! comparators and the ADCs, and what is between them.
+
+use microsim_core::ComponentId;
+use microsim_core::param::Params;
+use microsim_core::sim::net::{Drive, DriverId, NetId, Rails};
+use microsim_core::sim::{Builder, Sim, Time};
+use microsim_desc::PadDrivers;
+
+use super::super::vref::{LEVELS, Levels, Vref};
+use super::super::{ac, adc, dac};
+use super::{
+    Description, EventNets, INTERNAL, Pads, PeripheralDescription, PeripheralId, Peripherals,
+};
+
+/// The most DACs that a chip has.
+const DACS: usize = 3;
+
+/// What the parameters of the analogue peripherals come to.
+pub struct Values {
+    /// The references of the ADCs, and those of the DACs and comparators.
+    adc: Levels,
+    dac: Levels,
+    ac: ac::Parameters,
+}
+
+impl Values {
+    /// Those of `device`, the component `component` of `sim`, as `params`
+    /// choose its parameters. Or why its description does not give them.
+    pub fn of(
+        device: &Description,
+        params: &Params,
+        sim: &Sim,
+        component: ComponentId,
+    ) -> Result<Values, String> {
+        let time = |symbol: &str| device.parameter(symbol)?.time_in(params, sim, component);
+        let volts = |symbol: &str| {
+            let voltage = device.parameter(symbol)?.voltage_in(params, sim, component)?;
+            Ok::<_, String>(voltage.as_volts())
+        };
+        let start_up = time("tSTART(VREF)")?;
+        let mut supply = [0.0; LEVELS.len()];
+        for (level, least) in LEVELS.iter().zip(&mut supply) {
+            *least = volts(&format!("VDD{level}"))?;
+        }
+        let levels = |user: &str| {
+            let mut voltages = [0.0; LEVELS.len()];
+            for (level, voltage) in LEVELS.iter().zip(&mut voltages) {
+                *voltage = volts(&format!("{level}({user})"))?;
+            }
+            Ok::<_, String>(Levels { volts: voltages, supply, start_up })
+        };
+        let mut hysteresis = [[0.0; 4]; 2];
+        for (mode, hysteresis) in ["", ",LP"].into_iter().zip(&mut hysteresis) {
+            for (setting, hysteresis) in hysteresis.iter_mut().enumerate() {
+                *hysteresis = volts(&format!("VHYS(AC{setting}{mode})"))?;
+            }
+        }
+        let ac = ac::Parameters {
+            delay: [time("tPD(AC)")?, time("tPD(AC,LP)")?],
+            start_up: time("tSTART(AC)")?,
+            hysteresis,
+        };
+        Ok(Values { adc: levels("ADC")?, dac: levels("DAC")?, ac })
+    }
+}
+
+/// What connects the analogue peripherals.
+pub struct Analog<'a> {
+    pads: &'a Pads<'a>,
+    drivers: &'a PadDrivers,
+    values: &'a Values,
+    /// The outputs of the DACs on nets inside the chip.
+    dacs: [Option<(NetId, DriverId)>; DACS],
+}
+
+impl<'a> Analog<'a> {
+    /// Add the nets between the peripherals of the device that `pads` are of.
+    pub fn new(
+        pads: &'a Pads<'a>,
+        drivers: &'a PadDrivers,
+        values: &'a Values,
+        sim: &mut Builder,
+    ) -> Analog<'a> {
+        let dacs = std::array::from_fn(|number| {
+            let name = format!("DAC{number}");
+            pads.device.peripherals.iter().find(|other| other.name == name)?;
+            let net = sim.net_add(format!("{name}.OUT"));
+            Some((net, sim.driver_add(net, INTERNAL)))
+        });
+        Analog { pads, drivers, values, dacs }
+    }
+
+    /// The net of the pad that has the signal `signal` of `peripheral`.
+    fn pin(&self, peripheral: &PeripheralDescription, signal: &str) -> Option<NetId> {
+        self.pads.input(&format!("{}.{signal}", peripheral.name)).nets().next()
+    }
+
+    /// Add what `peripheral` describes to `peripherals`, if it is an analog
+    /// one.
+    pub fn peripheral(
+        &self,
+        peripheral: &PeripheralDescription,
+        events: &EventNets,
+        peripherals: &mut Peripherals,
+        sim: &mut Builder,
+    ) -> Result<Option<PeripheralId>, String> {
+        let name = &peripheral.name;
+        Ok(Some(match &peripheral.kind[..] {
+            "vref" => {
+                let others = self.pads.device.peripherals.iter();
+                let users = others.filter(|other| matches!(&other.kind[..], "dac" | "ac"));
+                let users = users.map(|user| user.base).collect();
+                peripherals.push(name, Vref::new(peripheral.base, users))
+            }
+            "dac" => peripherals.push(name, self.dac(peripheral, sim)?),
+            "ac" => peripherals.push(name, self.ac(peripheral, events, sim)?),
+            "adc" => peripherals.push(name, self.adc(peripheral, events, sim)?),
+            _ => return Ok(None),
+        }))
+    }
+
+    /// The DAC that `peripheral` describes.
+    fn dac(
+        &self,
+        peripheral: &PeripheralDescription,
+        sim: &mut Builder,
+    ) -> Result<dac::Dac, String> {
+        let number = number(peripheral)?;
+        let (_, inside) = self.dacs[number].expect("each DAC has a net");
+        let signal = format!("{}.OUT", peripheral.name);
+        let mut pads = self.pads.device.pads.iter();
+        let pad = pads.find(|pad| pad.functions.iter().any(|(name, _)| *name == signal));
+        let pin = pad.zip(self.pin(peripheral, "OUT"));
+        let pin = pin.map(|(pad, net)| sim.driver_add(net, self.drivers.of(&pad.name)));
+        let now = sim.now();
+        for driver in pin.into_iter().chain([inside]) {
+            sim.nets_mut().drive(driver, Drive::HighZ, now);
+        }
+        let wires = dac::Wires { inside, pin, rails: rails(sim) };
+        Ok(dac::new(peripheral.base, number, wires, self.values.dac))
+    }
+
+    /// The comparator that `peripheral` describes.
+    fn ac(
+        &self,
+        peripheral: &PeripheralDescription,
+        events: &EventNets,
+        sim: &mut Builder,
+    ) -> Result<ac::Ac, String> {
+        let number = number(peripheral)?;
+        let (name, rails) = (&peripheral.name, rails(sim));
+        let crossing = sim.nets_mut().crossing_add_movable(rails.gnd, rails.gnd, 1.0, Time::ZERO);
+        let event = format!("{name}_OUT");
+        let wires = ac::Wires {
+            crossing,
+            rails,
+            positive: std::array::from_fn(|pin| self.pin(peripheral, &format!("P{pin}"))),
+            negative: std::array::from_fn(|pin| self.pin(peripheral, &format!("N{pin}"))),
+            dac: self.dacs[number].map(|(net, _)| net),
+            output: self.pads.output(&format!("{name}.OUT")),
+            generators: events.generators([&event[..]]),
+        };
+        let irq = peripheral.interrupt("AC")?;
+        Ok(ac::new(peripheral.base, irq, number, wires, self.values.dac, self.values.ac))
+    }
+
+    /// The ADC that `peripheral` describes.
+    fn adc(
+        &self,
+        peripheral: &PeripheralDescription,
+        events: &EventNets,
+        sim: &mut Builder,
+    ) -> Result<adc::Adc, String> {
+        let name = &peripheral.name;
+        let (event, _) = events.user(name).ok_or_else(|| format!("{name} gets no events"))?;
+        let wires = adc::Wires {
+            rails: rails(sim),
+            pins: std::array::from_fn(|pin| self.pin(peripheral, &format!("AIN{pin}"))),
+            vrefa: self.pin(peripheral, "VREFA"),
+            dacs: self.dacs.map(|dac| dac.map(|(net, _)| net)),
+            event,
+        };
+        let interrupts = adc::Interrupts {
+            result: peripheral.interrupt("RESRDY")?,
+            window: peripheral.interrupt("WCOMP")?,
+        };
+        let number = number(peripheral)?;
+        Ok(adc::new(peripheral.base, number, interrupts, wires, self.values.adc))
+    }
+}
+
+/// The number that the name of `peripheral` ends with.
+fn number(peripheral: &PeripheralDescription) -> Result<usize, String> {
+    let number = peripheral.name.chars().last().and_then(|last| last.to_digit(10));
+    let number = number.map(|number| number as usize).filter(|&number| number < DACS);
+    number.ok_or_else(|| format!("{} has no number below {DACS}", peripheral.name))
+}
+
+fn rails(sim: &Builder) -> Rails {
+    sim.rails(sim.component()).expect("a chip is built on its rails")
+}

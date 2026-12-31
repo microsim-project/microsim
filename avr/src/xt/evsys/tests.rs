@@ -225,7 +225,8 @@ fn a_reserved_setting_faults() {
     {
         let mut mcu = bench();
         assert_fault(&mcu.put(register, last + 1).unwrap_err(), "EVSYS", "reserved event gen");
-        assert_fault(&mcu.put(register, last).unwrap_err(), "EVSYS", "without a model");
+        // TCD0_CMPBSET.
+        assert_fault(&mcu.put(register, 0x06).unwrap_err(), "EVSYS", "without a model");
     }
     let mut mcu = bench();
     for (register, value) in [(SYNCCH0, 0x16), (SYNCCH1, 7), (SYNCCH1, 0x11)] {
@@ -250,7 +251,7 @@ fn a_user_without_a_model_faults() {
     for (at, user) in USERS.iter().enumerate() {
         let register = if at < 13 { ASYNCUSER0 + at as u32 } else { SYNCUSER0 + at as u32 - 13 };
         let result = bench().put(register, 1);
-        if ["TCA0", "TCB0", "TCB1", "EVOUT0", "EVOUT1", "EVOUT2"].contains(user) {
+        if ["ADC0", "ADC1", "TCA0", "TCB0", "TCB1", "EVOUT0", "EVOUT1", "EVOUT2"].contains(user) {
             assert_eq!(result, Ok(()), "{user}");
         } else {
             assert_fault(&result.unwrap_err(), "EVSYS", "does not take them");

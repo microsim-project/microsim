@@ -7,6 +7,8 @@
 //! nothing in common with those of the classic ones either, so they are built
 //! apart from them.
 
+mod ac;
+mod adc;
 pub mod bare;
 pub(crate) mod blueprint;
 mod bod;
@@ -14,6 +16,7 @@ pub mod chip;
 mod clkctrl;
 pub mod cpu;
 mod cpuint;
+mod dac;
 pub(crate) mod description;
 mod divider;
 mod events;
@@ -38,6 +41,7 @@ mod twi;
 mod ulp;
 mod unmodelled;
 mod usart;
+mod vref;
 mod wdt;
 
 pub use cpu::{Access, Answer, Bus, Config, Cpu, Protection, Step};

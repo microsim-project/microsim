@@ -652,3 +652,183 @@ checked = true
 type = "time"
 typical = "4 ms"
 checked = true
+
+# Table 36-22 and section 29.3.1: how long a voltage reference takes to start,
+# and the least VDD for each of its levels.
+[parameter."tSTART(VREF)"]
+type = "time"
+typical = "25 us"
+maximum = "60 us"
+checked = true
+
+[parameter.VDDINT055V]
+type = "voltage"
+minimum = "1.8 V"
+checked = true
+
+[parameter.VDDINT11V]
+type = "voltage"
+minimum = "1.8 V"
+checked = true
+
+[parameter.VDDINT15V]
+type = "voltage"
+minimum = "1.9 V"
+checked = true
+
+[parameter.VDDINT25V]
+type = "voltage"
+minimum = "2.9 V"
+checked = true
+
+[parameter.VDDINT43V]
+type = "voltage"
+minimum = "4.75 V"
+checked = true
+
+# Tables 36-23 and 36-24: the references of the ADCs, and those of the DACs and
+# comparators, over the full range of VDD and temperature, which are within 5 %.
+[parameter."INT055V(ADC)"]
+type = "voltage"
+minimum = "522.5 mV"
+typical = "550 mV"
+maximum = "577.5 mV"
+checked = true
+
+[parameter."INT11V(ADC)"]
+type = "voltage"
+minimum = "1045 mV"
+typical = "1100 mV"
+maximum = "1155 mV"
+checked = true
+
+[parameter."INT15V(ADC)"]
+type = "voltage"
+minimum = "1425 mV"
+typical = "1500 mV"
+maximum = "1575 mV"
+checked = true
+
+[parameter."INT25V(ADC)"]
+type = "voltage"
+minimum = "2375 mV"
+typical = "2500 mV"
+maximum = "2625 mV"
+checked = true
+
+[parameter."INT43V(ADC)"]
+type = "voltage"
+minimum = "4085 mV"
+typical = "4300 mV"
+maximum = "4515 mV"
+checked = true
+
+[parameter."INT055V(DAC)"]
+type = "voltage"
+minimum = "522.5 mV"
+typical = "550 mV"
+maximum = "577.5 mV"
+checked = true
+
+[parameter."INT11V(DAC)"]
+type = "voltage"
+minimum = "1045 mV"
+typical = "1100 mV"
+maximum = "1155 mV"
+checked = true
+
+[parameter."INT15V(DAC)"]
+type = "voltage"
+minimum = "1425 mV"
+typical = "1500 mV"
+maximum = "1575 mV"
+checked = true
+
+[parameter."INT25V(DAC)"]
+type = "voltage"
+minimum = "2375 mV"
+typical = "2500 mV"
+maximum = "2625 mV"
+checked = true
+
+[parameter."INT43V(DAC)"]
+type = "voltage"
+minimum = "4085 mV"
+typical = "4300 mV"
+maximum = "4515 mV"
+checked = true
+
+# Table 36-32 and section 29.3.1: the start-up time of a comparator.
+[parameter."tSTART(AC)"]
+type = "time"
+typical = "1.3 us"
+maximum = "2.5 us"
+checked = true
+
+# Tables 36-32 and 36-33: its propagation delay, and its hysteresis by HYSMODE,
+# without and with the low-power mode.
+[parameter."tPD(AC)"]
+type = "time"
+typical = "50 ns"
+checked = true
+
+[parameter."tPD(AC,LP)"]
+type = "time"
+typical = "150 ns"
+checked = true
+
+[parameter."VHYS(AC0)"]
+type = "voltage"
+minimum = "0 mV"
+typical = "0 mV"
+maximum = "10 mV"
+checked = true
+
+[parameter."VHYS(AC1)"]
+type = "voltage"
+minimum = "0 mV"
+typical = "10 mV"
+maximum = "30 mV"
+checked = true
+
+[parameter."VHYS(AC2)"]
+type = "voltage"
+minimum = "10 mV"
+typical = "30 mV"
+maximum = "90 mV"
+checked = true
+
+[parameter."VHYS(AC3)"]
+type = "voltage"
+minimum = "20 mV"
+typical = "55 mV"
+maximum = "150 mV"
+checked = true
+
+[parameter."VHYS(AC0,LP)"]
+type = "voltage"
+minimum = "0 mV"
+typical = "0 mV"
+maximum = "10 mV"
+checked = true
+
+[parameter."VHYS(AC1,LP)"]
+type = "voltage"
+minimum = "0 mV"
+typical = "10 mV"
+maximum = "30 mV"
+checked = true
+
+[parameter."VHYS(AC2,LP)"]
+type = "voltage"
+minimum = "5 mV"
+typical = "30 mV"
+maximum = "90 mV"
+checked = true
+
+[parameter."VHYS(AC3,LP)"]
+type = "voltage"
+minimum = "12 mV"
+typical = "55 mV"
+maximum = "190 mV"
+checked = true

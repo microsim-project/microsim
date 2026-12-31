@@ -49,10 +49,10 @@ pub const EVENTS: [&str; 27] = [
 pub const USED: u32 = 0;
 
 /// The peripherals whose events are modelled, as the names of those start.
-const MODELLED: [&str; 4] = ["PIT", "RTC", "TCA0", "TCB"];
+const MODELLED: [&str; 7] = ["AC0", "AC1", "AC2", "PIT", "RTC", "TCA0", "TCB"];
 
 /// The users with a net of their own.
-const USERS: [&str; 3] = ["TCA0", "TCB0", "TCB1"];
+const USERS: [&str; 5] = ["TCA0", "TCB0", "TCB1", "ADC0", "ADC1"];
 
 /// The nets of the events of a chip, and those of what the users get.
 ///
@@ -141,13 +141,26 @@ impl Generators {
     /// Have the events `high` be high, of those that a channel has, and the
     /// others low.
     pub fn drive(&mut self, high: u32, cx: &mut BusCx) {
+        for (driver, drive) in self.changes(high) {
+            cx.drive(driver, drive);
+        }
+    }
+
+    /// The same between the edges of the clock, for events that have none.
+    pub fn pass_on(&mut self, high: u32, cx: &mut BusCx) {
+        for (driver, drive) in self.changes(high) {
+            cx.pass_on(driver, drive);
+        }
+    }
+
+    /// What changes as the events `high` are high.
+    fn changes(&mut self, high: u32) -> impl Iterator<Item = (DriverId, Drive)> {
         let high = high & self.used;
         let changed = std::mem::replace(&mut self.high, high) ^ high;
-        for (at, &(_, driver)) in self.events.iter().enumerate() {
-            if changed >> at & 1 != 0 {
-                cx.drive(driver, if high >> at & 1 != 0 { Drive::High } else { Drive::Low });
-            }
-        }
+        let changed = self.events.iter().enumerate().filter(move |(at, _)| changed >> at & 1 != 0);
+        changed.map(move |(at, &(_, driver))| {
+            (driver, if high >> at & 1 != 0 { Drive::High } else { Drive::Low })
+        })
     }
 
     /// Which events are high, as [`Generators::drive`] left them.

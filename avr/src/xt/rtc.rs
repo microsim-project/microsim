@@ -600,6 +600,7 @@ impl Registers for Regs {
     }
 
     fn reset(&mut self, initial: &Self, _: Reset, cx: &mut BusCx) {
+        self.generators.drive(0, cx);
         self.clone_from(initial);
         self.edge = self.clk_rtc.edge(cx);
     }

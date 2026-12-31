@@ -420,7 +420,7 @@ impl Regs {
                 Ok(high) => value |= u8::from(high) << pin,
                 Err(level) => {
                     let net = self.placed.pins[pin].expect("it has a level").net;
-                    if level == Level::Floating && cx.nets.driver_count(net) == 1 {
+                    if level == Level::Floating && cx.nets.component_count(net) == 1 {
                         continue;
                     }
                     if let Some(finding) = Finding::unclear_input(level, net, time, BY) {

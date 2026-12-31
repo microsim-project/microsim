@@ -15,6 +15,7 @@ use microsim_core::sim::Time;
 use microsim_core::sim::net::{InputId, Level, NetId, Nets};
 
 use super::divider::Divider;
+use super::vref::References;
 
 /// What the ports and the port multiplexer tell the peripherals.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -28,6 +29,8 @@ pub struct Shared {
     /// The peripherals that keep the main clock running in standby mode, one
     /// bit each.
     pub clock_users: u8,
+    /// The voltage references.
+    pub references: References,
 }
 
 /// CLK_TCA. DS40002204A figure 20-3.

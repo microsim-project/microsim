@@ -65,6 +65,7 @@ use microsim_core::sim::{Builder, Rate, Sim, Time};
 use microsim_core::{ComponentFault, ComponentId, Lines, PeripheralFault};
 use microsim_desc::{PadDrivers, param_set};
 
+use self::analog::Analog;
 use super::bod::{self, Bod};
 use super::clkctrl::{self, Clkctrl, Oscillator};
 use super::cpu::{self, Access, Cpu, Protection, Step};
@@ -297,6 +298,7 @@ struct Values {
     monitor: [f64; bod::MONITOR_LEVELS],
     detector_start_up: Time,
     nvm: nvmctrl::Times,
+    analog: analog::Values,
 }
 
 impl Values {
@@ -355,6 +357,7 @@ impl Values {
                 erase_write: time("tPROG(ERWP)")?,
                 eeprom_erase: time("tPROG(EEER)")?,
             },
+            analog: analog::Values::of(device, params, sim, component)?,
         })
     }
 }
@@ -772,7 +775,7 @@ impl<'a> Pads<'a> {
     }
 
     /// Add what `peripheral` describes to `peripherals`: one that has signals
-    /// on pins, or one without a model.
+    /// on pins or events, or one without a model.
     fn peripheral(
         &self,
         peripheral: &PeripheralDescription,
@@ -783,6 +786,12 @@ impl<'a> Pads<'a> {
         let name = &peripheral.name;
         Ok(match &peripheral.kind[..] {
             "evsys" => peripherals.push(name, self.evsys(peripheral, events)),
+            "rtc" => {
+                let irqs = [peripheral.interrupt("CNT")?, peripheral.interrupt("PIT")?];
+                let generators = events.generators(rtc::EVENTS);
+                let hz = values.osculp32k.rate.hz;
+                peripherals.push(name, rtc::new(peripheral.base, irqs, hz, generators))
+            }
             "spi" => peripherals.push(name, self.spi(peripheral)?),
             "tca" => peripherals.push(name, self.tca(peripheral, events)?),
             "tcb" => peripherals.push(name, self.tcb(peripheral, events)?),
@@ -810,7 +819,7 @@ impl<'a> Pads<'a> {
         });
         let generators = self.device.peripherals.iter();
         let generators =
-            generators.filter(|other| matches!(&other.kind[..], "rtc" | "tca" | "tcb"));
+            generators.filter(|other| matches!(&other.kind[..], "ac" | "rtc" | "tca" | "tcb"));
         let wires = evsys::Wires {
             pins,
             events: events.events(),
@@ -1174,6 +1183,7 @@ fn peripherals(
         PadDrivers::new(["RP", "RPD"], &pads, outputs, parameters, params, sim, component)?;
     let bonded = Pads::new(device, &drivers, pins, sim);
     let events = EventNets::new(sim);
+    let analog = Analog::new(&bonded, &drivers, &values.analog, sim);
     let pin_0_off = Time::from_ps(PIN_0_CYCLES * 1_000_000_000_000 / values.osculp32k.rate.hz);
 
     let (mut peripherals, mut map) = (Peripherals::new(), AddressMap::new());
@@ -1212,12 +1222,6 @@ fn peripherals(
             }
             "portmux" => peripherals.push(name, Storage::portmux(*base, device.port_bases())),
             "rstctrl" => peripherals.push(name, rstctrl::new(*base)),
-            "rtc" => {
-                let irqs = [peripheral.interrupt("CNT")?, peripheral.interrupt("PIT")?];
-                let generators = events.generators(rtc::EVENTS);
-                let hz = values.osculp32k.rate.hz;
-                peripherals.push(name, rtc::new(*base, irqs, hz, generators))
-            }
             "sigrow" => {
                 let row = Identity::sigrow(peripheral, device.signature, *serial);
                 peripherals.push(name, row)
@@ -1228,7 +1232,10 @@ fn peripherals(
                 let hz = values.osculp32k.rate.hz;
                 peripherals.push(name, wdt::new(*base, hz, selected.watchdog))
             }
-            _ => bonded.peripheral(peripheral, &values, &events, &mut peripherals)?,
+            _ => match analog.peripheral(peripheral, &events, &mut peripherals, sim)? {
+                Some(id) => id,
+                None => bonded.peripheral(peripheral, &values, &events, &mut peripherals)?,
+            },
         };
         map.claim((*base).into(), peripheral.last(), id);
     }
@@ -1283,5 +1290,6 @@ fn protected(device: &Description) -> Protected {
     }
 }
 
+mod analog;
 #[cfg(test)]
 mod tests;
