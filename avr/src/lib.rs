@@ -89,6 +89,7 @@ pub mod blueprint;
 mod ccp;
 pub mod chip;
 mod clkcr;
+mod clkcsr;
 mod clock_switch;
 mod comparator;
 pub mod cpu;

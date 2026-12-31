@@ -7,14 +7,14 @@ use microsim_core::peripheral::Size;
 use microsim_core::sim::Time;
 use microsim_core::sim::net::{Crystal, Drive, DriverId, Electrical, Element, Level};
 use microsim_core::units::{Capacitance, Frequency, Resistance};
-use microsim_core::{ComponentFault, Fault, FindingKind};
+use microsim_core::{ComponentFault, Fault, FindingKind, PeripheralFault};
 use microsim_parts::clock::oscillator;
 
 use super::*;
 use crate::asm::Asm;
 use crate::device::{Model, Pin, SignalPin};
 use crate::spm::Sections;
-use crate::testing::{Board, build_for, in_u1, step_to};
+use crate::testing::{Board, build_for, in_peripheral, in_u1, step_to};
 use crate::{adc, exint, timer8, timer16, tocpm, usi, wdt};
 
 // The registers' addresses in data memory, chapter 24.
@@ -1396,16 +1396,334 @@ fn the_signature_row_has_the_calibration_of_the_rc_oscillator() {
     }
 }
 
+// ---- the dynamic clock switch ----
+
+const CLKCSR: u16 = 0x62;
+const CLKSELR: u16 = 0x63;
+const CLKCCE: u8 = 1 << 7;
+const CLKRDY: u8 = 1 << 4;
+
+// The commands of table 4-11.
+const DISABLE: u8 = 1;
+const ENABLE: u8 = 2;
+const REQUEST: u8 = 3;
+const SWITCH: u8 = 4;
+const RECOVER: u8 = 5;
+
+fn undefined(what: &'static str) -> Fault {
+    in_attiny167(in_peripheral("SYSTEM", PeripheralFault::Undefined { what }))
+}
+
+/// CLKSELR for the RC oscillator and the watchdog oscillator (table 4-1), with
+/// a CSUT that is not reserved.
+const BY_RC: u8 = 0b10 << 4 | 0b0010;
+const BY_WATCHDOG: u8 = 0b10 << 4 | 0b0011;
+
+/// Command the clock switch, as section 4.5.3 has it.
+fn command(mcu: &mut Standalone, command: u8) -> Result<(), Fault> {
+    write(mcu, CLKCSR, CLKCCE)?;
+    write(mcu, CLKCSR, command)
+}
+
+/// Run for so long, and return CLKCSR.
+fn clkcsr_after(mcu: &mut Standalone, time: Time) -> u8 {
+    let end = mcu.now() + time;
+    mcu.advance_to(end).unwrap();
+    get(mcu, CLKCSR)
+}
+
+/// A chip that runs from the RC oscillator with the watchdog oscillator on too,
+/// and named by CLKSELR.
+fn both_oscillators() -> Standalone {
+    let mut mcu = idle(board());
+    set(&mut mcu, CLKSELR, BY_WATCHDOG);
+    command(&mut mcu, ENABLE).unwrap();
+    assert_eq!(clkcsr_after(&mut mcu, Time::from_us(50)), CLKRDY | ENABLE);
+    mcu
+}
+
+/// Section 4.3.2.1: CLKSELR starts as CKSEL, SUT and the inverted CKOUT.
+#[test]
+fn clkselr_starts_as_the_fuses() {
+    let read = |board: Board| {
+        let mut mcu = idle(board);
+        (get(&mut mcu, CLKSELR), get(&mut mcu, CLKCSR))
+    };
+    assert_eq!(read(board()), (BY_RC, 0));
+    assert_eq!(read(board().fuse("CKSEL", 0b0011).fuse("SUT", 0b01)), (0b01_0011, 0));
+    let mut mcu = idle(board());
+    set(&mut mcu, CLKSELR, 0xFF);
+    assert_eq!(get(&mut mcu, CLKSELR), 0x7F, "section 4.5.4: bit 7 is reserved");
+}
+
+/// Section 4.5.3: a command takes effect within 4 cycles of a write that sets
+/// CLKCCE alone, and with CLKCCE clear.
+#[test]
+fn a_command_needs_clkcce() {
+    let mut mcu = idle(board());
+    let recovered = |mcu: &mut Standalone| {
+        let clkselr = get(mcu, CLKSELR);
+        set(mcu, CLKSELR, BY_WATCHDOG);
+        clkselr == BY_RC
+    };
+    recovered(&mut mcu);
+    set(&mut mcu, CLKCSR, RECOVER);
+    assert!(!recovered(&mut mcu), "without CLKCCE");
+    set(&mut mcu, CLKCSR, CLKCCE | RECOVER);
+    set(&mut mcu, CLKCSR, RECOVER);
+    assert!(!recovered(&mut mcu), "with CLKCCE not alone");
+    set(&mut mcu, CLKCSR, CLKCCE);
+    set(&mut mcu, CLKCSR, CLKCCE | RECOVER);
+    assert!(!recovered(&mut mcu), "with CLKCCE set");
+    command(&mut mcu, RECOVER).unwrap();
+    assert!(recovered(&mut mcu));
+    assert_eq!(get(&mut mcu, CLKCSR), RECOVER);
+    set(&mut mcu, CLKCSR, RECOVER);
+    assert!(!recovered(&mut mcu), "a second command");
+
+    for (nops, is_late) in [(2, false), (3, true)] {
+        // STS writes in its second cycle.
+        let mut mcu = build_for(board(), |a| {
+            a.ldi(16, BY_WATCHDOG).sts(CLKSELR, 16).ldi(16, CLKCCE).ldi(17, RECOVER);
+            a.sts(CLKCSR, 16);
+            for _ in 0..nops {
+                a.nop();
+            }
+            a.sts(CLKCSR, 17).halt();
+        });
+        mcu.run(100).unwrap();
+        assert_eq!(get(&mut mcu, CLKSELR), if is_late { BY_WATCHDOG } else { BY_RC }, "{nops}");
+    }
+    let mut mcu = idle(board());
+    set(&mut mcu, CLKCSR, CLKCCE);
+    let start = mcu.cycles();
+    let mut last = 0;
+    while mcu.cycles() < start + 10 {
+        if get(&mut mcu, CLKCSR) & CLKCCE != 0 {
+            last = mcu.cycles() - start;
+            // "Rewriting the CLKCCE bit [does not] extend the time-out period."
+            set(&mut mcu, CLKCSR, CLKCCE);
+        }
+        mcu.step().unwrap();
+    }
+    assert!((2..4).contains(&last), "{last}");
+}
+
+/// Section 4.3.7: enable a source, wait for CLKRDY, switch to it, recover the
+/// source to see that it did, and disable the other. Section 4.3.5 has the
+/// count last as long as CSUT selects: 6 cycles in tables 4-4 and 4-5.
+#[test]
+fn the_clock_switch_changes_between_the_oscillators_on_the_chip() {
+    let mut mcu = idle(board());
+    set(&mut mcu, CLKSELR, BY_WATCHDOG);
+    command(&mut mcu, ENABLE).unwrap();
+    // 6 cycles of 128 kHz are 46.875 µs.
+    assert_eq!(clkcsr_after(&mut mcu, Time::from_us(46)), ENABLE);
+    assert_eq!(clkcsr_after(&mut mcu, Time::from_us(1)), CLKRDY | ENABLE);
+    assert_eq!(mcu.chip.clock().hz(), 8_000_000);
+    command(&mut mcu, SWITCH).unwrap();
+    clkcsr_after(&mut mcu, Time::from_us(100));
+    assert_eq!(mcu.chip.clock().hz(), 128_000);
+    // Section 4.3.6: CSUT and COUT stay as they are.
+    set(&mut mcu, CLKSELR, 0b0101_0000);
+    command(&mut mcu, RECOVER).unwrap();
+    assert_eq!(get(&mut mcu, CLKSELR), 0b0101_0011);
+
+    // The RC oscillator is still on. Once it is disabled it has to be enabled.
+    set(&mut mcu, CLKSELR, BY_RC);
+    command(&mut mcu, SWITCH).unwrap();
+    clkcsr_after(&mut mcu, Time::from_us(100));
+    assert_eq!(mcu.chip.clock().hz(), 8_000_000);
+    set(&mut mcu, CLKSELR, BY_WATCHDOG);
+    command(&mut mcu, DISABLE).unwrap();
+    let what = "a switch to a clock source that does not run (CLKCSR, CLKSELR)";
+    assert_eq!(command(&mut mcu, SWITCH), Err(undefined(what)));
+}
+
+/// Section 4.3.7: "First, the user (code) must make sure that the new clock
+/// source is operating."
+#[test]
+fn a_switch_to_a_source_that_has_not_started_faults() {
+    let what = "a switch to a clock source that does not run (CLKCSR, CLKSELR)";
+    let mut mcu = idle(board());
+    set(&mut mcu, CLKSELR, BY_WATCHDOG);
+    command(&mut mcu, ENABLE).unwrap();
+    assert_eq!(command(&mut mcu, SWITCH), Err(undefined(what)));
+
+    // To enable it again does not stop it.
+    let mut mcu = both_oscillators();
+    command(&mut mcu, ENABLE).unwrap();
+    command(&mut mcu, SWITCH).unwrap();
+
+    // One disabled during the count never gets ready.
+    let mut mcu = idle(board());
+    set(&mut mcu, CLKSELR, BY_WATCHDOG);
+    command(&mut mcu, ENABLE).unwrap();
+    command(&mut mcu, DISABLE).unwrap();
+    assert_eq!(clkcsr_after(&mut mcu, Time::from_ms(1)), DISABLE);
+}
+
+/// Section 4.2: "When the CPU wakes up from Power-down", the source starts up
+/// again. The RC oscillator does so in 6 cycles of 8 MHz.
+#[test]
+fn a_source_starts_again_after_power_down() {
+    let what = "a switch to a clock source that does not run (CLKCSR, CLKSELR)";
+    for (nops, result) in [(100, Err(undefined(what))), (400, Ok(()))] {
+        let mut mcu = build_for(board(), |a| {
+            a.rjmp(HANDLER);
+            while a.here() < HANDLER {
+                a.reti();
+            }
+            store(a, CLKSELR, BY_WATCHDOG);
+            store(a, CLKCSR, CLKCCE);
+            store(a, CLKCSR, ENABLE);
+            (0..500).for_each(|_| _ = a.nop());
+            // INT0 at a low level, and power-down mode.
+            store(a, EIMSK, 1);
+            store(a, SMCR, 0b101);
+            // sei, sleep
+            a.word(0x9478).word(0x9588);
+            (0..nops).for_each(|_| _ = a.nop());
+            store(a, CLKCSR, CLKCCE);
+            store(a, CLKCSR, SWITCH);
+            a.halt();
+        });
+        let int0 = driver(&mut mcu, "PB6", Drive::High);
+        mcu.advance_to(Time::from_ms(1)).unwrap();
+        mcu.drive(int0, Drive::Low);
+        let end = mcu.now() + Time::from_us(5);
+        let ran = mcu.advance_to(end).and_then(|_| {
+            mcu.drive(int0, Drive::High);
+            mcu.advance_to(Time::from_ms(3))
+        });
+        assert_eq!(ran.map(|_| ()), result, "{nops}");
+    }
+}
+
+/// Table 4-7: CSEL0 and CSUT 1 and 11 count 16K cycles of the crystal.
+#[test]
+fn a_request_counts_the_cycles_of_the_crystal() {
+    let mut mcu = idle(crystal().fuse("SUT", 0b11));
+    command(&mut mcu, REQUEST).unwrap();
+    assert_eq!(clkcsr_after(&mut mcu, Time::from_us(2_047)), REQUEST);
+    assert_eq!(clkcsr_after(&mut mcu, Time::from_us(2)), CLKRDY | REQUEST);
+}
+
+/// Section 4.3.3: "If the clock source indicated is currently the one that is
+/// used to drive the system clock, the command is not executed."
+#[test]
+fn the_system_clock_is_not_disabled() {
+    let mut mcu = idle(board());
+    command(&mut mcu, DISABLE).unwrap();
+    command(&mut mcu, REQUEST).unwrap();
+    assert_eq!(clkcsr_after(&mut mcu, Time::from_us(1)), CLKRDY | REQUEST);
+}
+
+/// Section 4.3.5: a request clears CLKRDY and counts again. Section 4.5.3 has
+/// it stay clear for a source without a clock.
+#[test]
+fn a_request_counts_the_cycles_of_a_source_that_is_on() {
+    let mut mcu = both_oscillators();
+    command(&mut mcu, REQUEST).unwrap();
+    assert_eq!(get(&mut mcu, CLKCSR), REQUEST);
+    assert_eq!(clkcsr_after(&mut mcu, Time::from_us(47)), CLKRDY | REQUEST);
+    command(&mut mcu, DISABLE).unwrap();
+    assert_eq!(get(&mut mcu, CLKCSR), CLKRDY | DISABLE, "until the next count");
+    command(&mut mcu, REQUEST).unwrap();
+    assert_eq!(clkcsr_after(&mut mcu, Time::from_ms(1)), REQUEST);
+}
+
+/// Section 4.3.5: "the CKSEL and CSUT fields should not be changed while the
+/// operation is running".
+#[test]
+fn a_change_of_clkselr_during_a_count_faults() {
+    let mut mcu = idle(board());
+    set(&mut mcu, CLKSELR, BY_WATCHDOG);
+    command(&mut mcu, ENABLE).unwrap();
+    set(&mut mcu, CLKSELR, BY_WATCHDOG);
+    let what = "a change of CLKSELR while the cycles of a clock source are counted";
+    assert_eq!(write(&mut mcu, CLKSELR, BY_RC), Err(undefined(what)));
+}
+
+/// DS80000850A section 2.2.2: the command to disable a source "remains running
+/// after disabling the targeted clock source", until 0x80 is written to CLKCSR.
+#[test]
+fn a_source_that_clkselr_names_after_a_disable_command_is_disabled_too() {
+    for has_workaround in [false, true] {
+        let mut mcu = both_oscillators();
+        set(&mut mcu, CLKSELR, BY_RC);
+        command(&mut mcu, DISABLE).unwrap();
+        if has_workaround {
+            set(&mut mcu, CLKCSR, CLKCCE);
+            assert_eq!(get(&mut mcu, CLKCSR) & 0b1111, 0);
+        }
+        set(&mut mcu, CLKSELR, BY_WATCHDOG);
+        assert_eq!(command(&mut mcu, SWITCH).is_ok(), has_workaround);
+    }
+}
+
+/// Section 4.3.2.1: a reset copies the fuses into CLKSELR.
+#[test]
+fn a_reset_takes_the_clock_back_to_the_fuses() {
+    let mut mcu = both_oscillators();
+    let reset = driver(&mut mcu, "PB7", Drive::High);
+    command(&mut mcu, SWITCH).unwrap();
+    clkcsr_after(&mut mcu, Time::from_us(100));
+    assert_eq!(mcu.chip.clock().hz(), 128_000);
+    mcu.drive(reset, Drive::Low);
+    clkcsr_after(&mut mcu, Time::from_us(100));
+    mcu.drive(reset, Drive::High);
+    clkcsr_after(&mut mcu, Time::from_ms(1));
+    assert_eq!(mcu.chip.clock().hz(), 8_000_000);
+    assert_eq!((get(&mut mcu, CLKSELR), get(&mut mcu, CLKCSR)), (BY_RC, 0));
+}
+
+/// The model has no change to or from the sources on XTAL1, and not what
+/// commands 6 and 7 do. Tables 4-1, 4-4 and 4-5 reserve CSEL 0001 and CSUT 11.
+#[test]
+fn what_the_clock_switch_leaves_open_faults() {
+    let result = |board: Board, clkselr: u8, value: u8| {
+        let mut mcu = idle(board);
+        write(&mut mcu, CLKSELR, clkselr).and_then(|()| command(&mut mcu, value))
+    };
+    let open = |what| Err(undefined(what));
+    let unmodelled =
+        |what| Err(in_attiny167(in_peripheral("SYSTEM", PeripheralFault::Unmodelled { what })));
+    let reserved = "a reserved clock source or start-up time (CLKSELR CSEL, CSUT)";
+    for clkselr in [0b0001, 0b11_0010, 0b11_0011] {
+        assert_eq!(result(board(), clkselr, ENABLE), open(reserved), "{clkselr:#b}");
+    }
+    let external = "a change of the clock source to or from one on XTAL1 (CLKCSR, CLKSELR CSEL)";
+    for csel in [0b0000, 0b0100, 0b1000, 0b1111] {
+        for value in [ENABLE, REQUEST, SWITCH] {
+            assert_eq!(result(board(), csel, value), unmodelled(external), "{csel:#b} {value}");
+        }
+    }
+    let clocked = || board().external_clock(8_000_000).fuse("CKSEL", 0);
+    assert_eq!(result(clocked(), BY_RC, SWITCH), unmodelled(external));
+    assert_eq!(result(clocked(), BY_RC, ENABLE), Ok(()));
+    // DS80000850A section 2.2.1.
+    let gain = "a change of the crystal oscillator's gain while it runs (CLKSELR CSEL)";
+    let fused = get(&mut idle(crystal()), CLKSELR);
+    assert_eq!(result(crystal(), fused ^ 0b0010, 0), unmodelled(gain));
+    assert_eq!(result(crystal(), fused ^ 0b1_0000, RECOVER), Ok(()));
+    let reload = "the watchdog's automatic reload mode (CLKCSR CLKC)";
+    assert_eq!(result(board(), BY_RC, 6), unmodelled(reload));
+    let output = "the clock output (CLKCSR CLKC, CLKSELR COUT)";
+    assert_eq!(result(board(), 1 << 6 | BY_RC, 7), unmodelled(output));
+    // Table 4-11: the clock output off, and no command.
+    for value in [7, 0, 8, 15] {
+        assert_eq!(result(board(), BY_RC, value), Ok(()));
+    }
+}
+
 // ---- what is not modelled ----
 
-/// What has no model faults, naming the register: the dynamic clock switch and
-/// debugWIRE.
+/// What has no model faults, naming the register: debugWIRE.
 #[test]
 fn registers_without_a_model_fault() {
     let mut mcu = board().build().unwrap();
-    for (address, name) in
-        [(0x51, "DWDR"), (0x62, "CLKCSR"), (0x63, "CLKSELR"), (0x49, "a reserved I/O register")]
-    {
+    for (address, name) in [(0x51, "DWDR"), (0x49, "a reserved I/O register")] {
         let Err(Fault::Component { fault: ComponentFault::Unmodelled { what }, .. }) =
             mcu.read(address, Size::Byte)
         else {

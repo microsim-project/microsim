@@ -32,8 +32,9 @@ use crate::revision::chip_as;
 use crate::sleep::Mode;
 use crate::system::{self, BodWakeUp, Control, System};
 use crate::{
-    adc, clkcr, comparator, cpu, exint, fast_timer, gtccr, lin, power, remap, spi, spm, timer8,
-    timer8_16, timer10, timer16, tocpm, twi, twi_slave, ulp_erratum, usart, usb, usi, wdt, xmem,
+    adc, clkcr, clkcsr, comparator, cpu, exint, fast_timer, gtccr, lin, power, remap, spi, spm,
+    timer8, timer8_16, timer10, timer16, tocpm, twi, twi_slave, ulp_erratum, usart, usb, usi, wdt,
+    xmem,
 };
 
 /// The first data-space address after the CPU's registers r0 to r31.
@@ -449,6 +450,8 @@ pub(crate) enum Model {
         /// Which of CLKCR and CLKSR the chip has, if one, which the layout has
         /// too.
         clkcr: Option<clkcr::Kind>,
+        /// Whether the chip has CLKCSR and CLKSELR, which the layout has then.
+        clkcsr: bool,
         /// Whether the chip has a PLL, whose registers the layout has too.
         pll: Option<pll::Kind>,
         /// Whether the chip has the ATtiny85's PLL, whose register the layout
@@ -1534,6 +1537,34 @@ fn core_registers_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> 
     Ok(())
 }
 
+/// The registers of `cpu` that our [`System`] model has, with OSCCAL as
+/// `osccal`, but for CLKCR and the PLL's.
+fn system_registers(cpu: &desc::Peripheral, osccal: &'static str) -> Vec<ModelledRegister> {
+    let has = |name| has_register(cpu, name);
+    let mut registers = System::REGISTERS.to_vec();
+    registers.iter_mut().filter(|r| r.name == "OSCCAL").for_each(|r| r.name = osccal);
+    if has("CLKCSR") {
+        registers.extend(clkcsr::REGISTERS);
+    }
+    for register in [system::SMCR_REGISTER, system::BODCR_REGISTER] {
+        if has(register.name) {
+            registers.push(register);
+        }
+    }
+    if has("PRR") {
+        registers.push(power::PRR_REGISTER);
+    } else {
+        registers.extend(power::PRR_REGISTERS);
+    }
+    if has("CLKSEL0") {
+        registers.extend(ClockSwitch::REGISTERS);
+        if has("RCCTRL") {
+            registers.push(ClockSwitch::RCCTRL);
+        }
+    }
+    registers
+}
+
 /// The CPU's registers are the core's own, and some that our [`System`] and
 /// [`Gpior`] models have. The system model has the PLL's too.
 fn cpu_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
@@ -1551,30 +1582,15 @@ fn cpu_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), 
         "CLKSR" => clkcr::Kind::Clksr,
         _ => clkcr::Kind::Clkcr,
     });
-    let mut registers = System::REGISTERS.to_vec();
+    let clkcsr = has("CLKCSR");
     // The ATtiny841's name for it, which has a calibration register for another
     // oscillator too (doc8495H section 6.6.3).
     let osccal = if has("OSCCAL0") { "OSCCAL0" } else { "OSCCAL" };
-    registers.iter_mut().filter(|r| r.name == "OSCCAL").for_each(|r| r.name = osccal);
-    registers.extend(clkcr);
-    for register in [system::SMCR_REGISTER, system::BODCR_REGISTER] {
-        if has(register.name) {
-            registers.push(register);
-        }
-    }
-    if has("PRR") {
-        registers.push(power::PRR_REGISTER);
-    } else {
-        registers.extend(power::PRR_REGISTERS);
-    }
-    if clock_switch {
-        registers.extend(ClockSwitch::REGISTERS);
-        if has("RCCTRL") {
-            registers.push(ClockSwitch::RCCTRL);
-        }
-    } else if has("RCCTRL") {
+    if has("RCCTRL") && !clock_switch {
         return unsupported("RCCTRL without the clock switch");
     }
+    let mut registers = system_registers(peripheral, osccal);
+    registers.extend(clkcr);
     let chip = planner.chip;
     let pll = planner.pll.as_ref().map(|(name, kind)| {
         let pll = chip.peripherals.iter().find(|p| &p.name == name).expect("the PLL was planned");
@@ -1597,8 +1613,9 @@ fn cpu_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), 
     let (layout, addresses) = planner.layout_of("SYSTEM", &parts)?;
     let pll = pll.map(|(_, kind)| kind);
     let (control, exint) = control_plan(planner, peripheral)?;
+    let clkcr = clkcr_kind;
     let model =
-        Model::System { layout, clock_switch, clkcr: clkcr_kind, pll, fast_pll, control, exint };
+        Model::System { layout, clock_switch, clkcr, clkcsr, pll, fast_pll, control, exint };
     planner.add("SYSTEM", addresses, model);
     // The calibration value, which the description leaves undefined.
     planner.osccal_bits = undefined_bits(planner.register(peripheral, osccal)?) as u8;

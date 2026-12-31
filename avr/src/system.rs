@@ -28,6 +28,7 @@ use microsim_core::{Finding, FindingKind, PeripheralFault};
 
 use super::{Shared, Vectors};
 use crate::clkcr::{self, CLKCR, Clkcr};
+use crate::clkcsr::{CLKCSR, CLKSELR, Clkcsr};
 use crate::clock_switch::{self, ClockSwitch, Fused};
 use crate::fast_pll::{self, FastPll};
 use crate::fuses::{StartUp, SystemClock};
@@ -355,6 +356,8 @@ pub struct System {
     switch: Option<ClockSwitch>,
     /// CLKCR, on a chip that has it, on which CCP protects it and CLKPR.
     clkcr: Option<Clkcr>,
+    /// CLKCSR and CLKSELR, on a chip that has them.
+    clkcsr: Option<Clkcsr>,
     /// The PLL, on a chip that has one, which has a clock switch too.
     pll: Option<Pll>,
     /// The ATtiny85's PLL, on a chip that has one, and the supply's nets.
@@ -429,6 +432,7 @@ impl System {
             external: None,
             switch: None,
             clkcr: None,
+            clkcsr: None,
             pll: None,
             fast_pll: None,
             modes: Mode::ALL.to_vec(),
@@ -500,6 +504,13 @@ impl System {
         self
     }
 
+    /// The model of a chip with CLKCSR, which starts as `fused` says, with a
+    /// watchdog oscillator of `watchdog`.
+    pub(crate) fn with_clkcsr(mut self, fused: Fused, watchdog: Rate) -> Self {
+        self.clkcsr = Some(Clkcsr::new(fused, watchdog));
+        self
+    }
+
     /// The model of a chip with a clock switch, which starts as `fused`
     /// says.
     pub(crate) fn with_clock_switch(mut self, fused: Fused) -> Self {
@@ -521,6 +532,9 @@ impl System {
         }
         if let Some(clkcr) = &mut self.clkcr {
             *clkcr = clkcr.with_fused(Fused { source, external, ..clkcr.fused() });
+        }
+        if let Some(clkcsr) = &mut self.clkcsr {
+            *clkcsr = clkcsr.with_fused(Fused { source, external, ..clkcsr.fused() });
         }
     }
 
@@ -631,10 +645,11 @@ impl System {
 
     /// The start-up time from power-down with the clock source selected now.
     fn start_up(&self) -> StartUp {
-        match (&self.switch, &self.clkcr) {
-            (Some(switch), _) => switch.start_up(),
-            (None, Some(clkcr)) => clkcr.start_up(),
-            (None, None) => self.start_up,
+        match (&self.switch, &self.clkcr, &self.clkcsr) {
+            (Some(switch), ..) => switch.start_up(),
+            (_, Some(clkcr), _) => clkcr.start_up(),
+            (.., Some(clkcsr)) => clkcsr.start_up(),
+            (None, None, None) => self.start_up,
         }
     }
 
@@ -915,10 +930,11 @@ impl System {
 
     /// Whether the system clock comes from the RC oscillator.
     fn runs_on_rc(&self) -> bool {
-        match (&self.switch, &self.clkcr) {
-            (Some(switch), _) => switch.selects_rc(),
-            (None, Some(clkcr)) => clkcr.selects_rc(),
-            (None, None) => self.rc.is_some_and(|rc| rc.is_system_clock),
+        match (&self.switch, &self.clkcr, &self.clkcsr) {
+            (Some(switch), ..) => switch.selects_rc(),
+            (_, Some(clkcr), _) => clkcr.selects_rc(),
+            (.., Some(clkcsr)) => clkcsr.selects_rc(),
+            (None, None, None) => self.rc.is_some_and(|rc| rc.is_system_clock),
         }
     }
 
@@ -970,14 +986,18 @@ impl System {
         if let Some(clkcr) = &mut self.clkcr {
             clkcr.rc_trim(after);
         }
+        if let Some(clkcsr) = &mut self.clkcsr {
+            clkcsr.rc_trim(after);
+        }
         if pll_input(self) != input {
             return unmodelled("a change of OSCCAL while the PLL runs on the RC oscillator");
         }
         if runs_on_rc {
-            self.source = match (&self.switch, &self.clkcr) {
-                (Some(switch), _) => switch.source(),
-                (None, Some(clkcr)) => clkcr.source(),
-                (None, None) => after.derived(self.clock.source.nominal_hz),
+            self.source = match (&self.switch, &self.clkcr, &self.clkcsr) {
+                (Some(switch), ..) => switch.source(),
+                (_, Some(clkcr), _) => clkcr.source(),
+                (.., Some(clkcsr)) => clkcsr.source(),
+                (None, None, None) => after.derived(self.clock.source.nominal_hz),
             };
             self.retime(cx)?;
         }
@@ -1035,6 +1055,26 @@ impl System {
         clkcr.write(value, ccp::is_open(cx), cx.time())?;
         let (source, needs_ulp) = (clkcr.source(), clkcr.needs_ulp());
         ulp_erratum::clock_note(needs_ulp, cx);
+        self.source_change(source, cx)
+    }
+
+    /// Write CLKCSR or CLKSELR, and change to the oscillator that a command
+    /// selects, from the edge after the write.
+    fn clkcsr_write(
+        &mut self,
+        addr: u16,
+        value: u8,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
+        let clkcsr = self.clkcsr.as_mut().expect("only a chip with CLKCSR has the registers");
+        clkcsr.write(addr, value, cx.cycle, cx.time())?;
+        let source = clkcsr.source();
+        self.source_change(source, cx)
+    }
+
+    /// Have the system clock come from another oscillator on the chip, if
+    /// `source` is one, from the edge after the access.
+    fn source_change(&mut self, source: Rate, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if source != self.source {
             self.source = source;
             self.retime(cx)?;
@@ -1042,8 +1082,10 @@ impl System {
         Ok(())
     }
 
-    /// Take CLKCR, `clkcr` before the reset, back to the fuses.
-    fn clkcr_reset(&mut self, clkcr: Option<Clkcr>, cx: &mut BusCx) {
+    /// Take CLKCR and CLKCSR, `clkcr` and `clkcsr` before the reset, back to
+    /// the fuses.
+    fn clock_select_reset(&mut self, clkcr: Option<Clkcr>, clkcsr: Option<Clkcsr>, cx: &mut BusCx) {
+        self.clkcsr = clkcsr.map(|clkcsr| clkcsr.with_fused(clkcsr.fused()));
         self.clkcr = clkcr.map(|clkcr| clkcr.with_fused(clkcr.fused()));
         if let Some(clkcr) = &self.clkcr {
             ulp_erratum::clock_note(clkcr.needs_ulp(), cx);
@@ -1080,6 +1122,10 @@ impl MemoryMapped for System {
             CLKCR => {
                 let clkcr = self.clkcr.as_ref().expect("only a chip with CLKCR has the register");
                 clkcr.read(cx.time())
+            }
+            addr @ (CLKCSR | CLKSELR) => {
+                let clkcsr = self.clkcsr.as_ref().expect("only a chip with CLKCSR has them");
+                clkcsr.read(addr, cx.cycle, cx.time())
             }
             addr @ (power::PRR0 | power::PRR1) => self.power.read(addr),
             pll::PLLCSR if let Some((pll, _)) = &mut self.fast_pll => {
@@ -1136,6 +1182,7 @@ impl MemoryMapped for System {
             | clock_switch::CLKSEL1
             | clock_switch::CLKSTA) => self.switch_write(addr, value, cx)?,
             CLKCR => self.clkcr_write(value, cx)?,
+            addr @ (CLKCSR | CLKSELR) => self.clkcsr_write(addr, value, cx)?,
             addr @ (power::PRR0 | power::PRR1) => self.power.write(addr, value, cx),
             pll::PLLCSR if let Some((pll, rails)) = &mut self.fast_pll => {
                 let vcc = cx.nets.voltage(rails.vcc, rails.gnd);
@@ -1196,6 +1243,9 @@ impl Peripheral for System {
             }
             if let Some(clkcr) = &mut self.clkcr {
                 clkcr.restart(woken);
+            }
+            if let Some(clkcsr) = &mut self.clkcsr {
+                clkcsr.restart(woken);
             }
         }
         if let Some(io) = cx.shared::<Shared>().io_clock {
@@ -1261,7 +1311,7 @@ impl Peripheral for System {
         let power = std::mem::take(&mut self.power).reset();
         let fast_pll = self.fast_pll.take();
         let was_rc = switch.as_ref().is_some_and(ClockSwitch::selects_rc);
-        let (rc, clkcr) = (self.rc, self.clkcr);
+        let (rc, clkcr, clkcsr) = (self.rc, self.clkcr, self.clkcsr);
         let is_bod_off_in_sleep = self.is_bod_off_in_sleep;
         if cx.shared::<Shared>().rc != Trim::default() {
             cx.shared_mut::<Shared>().rc = Trim::default();
@@ -1278,7 +1328,7 @@ impl Peripheral for System {
             .with_bod_off(bod_off)
             .with_bod_off_in_sleep(is_bod_off_in_sleep)
             .with_calibration(self.calibration);
-        self.clkcr_reset(clkcr, cx);
+        self.clock_select_reset(clkcr, clkcsr, cx);
         (self.jtd, self.pud, self.power, self.rc) = (jtd, pud, power, rc);
         self.switch = switch.map(|switch| ClockSwitch::new(switch.fused()));
         self.pll = pll.map(Pll::new);

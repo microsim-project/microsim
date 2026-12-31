@@ -3176,7 +3176,7 @@ fn model_add(
             let wires = wiring.lin.expect("made with the ports");
             peripherals.push(name, lin::placed(wires, layout.clone(), *vectors))
         }
-        Model::System { layout, clock_switch, clkcr, pll, fast_pll, control, exint } => {
+        Model::System { layout, clock_switch, clkcr, clkcsr, pll, fast_pll, control, exint } => {
             let modes = device.sleep_modes.iter().map(|&(mode, _)| mode).collect();
             let start_up = fuses::start_up(&fused.clocks, fused.cksel, fused.sut);
             let system = System::placed(clock, layout.clone())
@@ -3193,6 +3193,8 @@ fn model_add(
                 Some(kind) => system.with_clkcr(*kind, fused),
                 None => system,
             };
+            let system =
+                if *clkcsr { system.with_clkcsr(fused, wiring.watchdog_hz.into()) } else { system };
             let system = match pll {
                 Some(kind) => system.with_pll(*kind),
                 None => system,
