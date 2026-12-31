@@ -67,7 +67,9 @@ pub struct Io {
     /// The oscillators that are to start, each with the time of its first
     /// edge, when every peripheral in it is polled.
     oscillator_starts: Vec<(DomainId, Time)>,
-    /// The nets that waits are for.
+    /// The nets that waits are for, in the order of what is watched.
+    ///
+    /// A port waits for dozens of nets, so they are searched by halves.
     pub(super) watched: Vec<Watched>,
     /// The nets to watch no longer, which the chip takes after a poll and
     /// before what it is to watch.
@@ -128,6 +130,9 @@ pub struct Io {
     /// A wait for a cycle came or went, so `wake` has to be worked out
     /// again.
     timers_changed: bool,
+    /// Where a peripheral that is polled leaves what it waits for. Kept between
+    /// polls to avoid allocating.
+    waits: Vec<WaitRequest>,
     /// What peripherals asked of the memories they program in the poll in
     /// progress, in order.
     memory_requests: Vec<MemoryRequest>,
@@ -343,6 +348,7 @@ impl Io {
             woken: vec![0; words],
             requests_changed: true,
             timers_changed: true,
+            waits: Vec::new(),
             memory_requests: Vec::new(),
             accesses: Vec::new(),
             held: Vec::new(),
@@ -747,7 +753,12 @@ impl Io {
     /// Take in what the peripheral `id`, which was just polled, waits and asks
     /// for.
     fn waits_take(&mut self, id: PeripheralId, cx: &mut BusCx, watch: &mut Vec<Watch>) {
-        for request in cx.waits_take() {
+        // Most peripherals that are polled wait for nothing new.
+        if cx.waits_mut().is_empty() {
+            return;
+        }
+        let mut waits = cx.waits_take();
+        for request in waits.drain(..) {
             match request {
                 WaitRequest::Wait(wait, on, waker) => {
                     self.wait_for((id, wait), on, waker, cx, watch);
@@ -764,6 +775,7 @@ impl Io {
                 }
             }
         }
+        *cx.waits_mut() = waits;
     }
 
     /// Keep the wait `key` for `on`, with the waker it left. A cycle is one of
@@ -808,8 +820,8 @@ impl Io {
             WaitFor::Net(net) => Watch::Changes(net),
             WaitFor::Wave(net) => Watch::Wave(net),
         };
-        if let Some(watched) = self.watched.iter_mut().find(|watched| watched.on == on) {
-            watched.waits.retain(|&(left, _)| left != key);
+        if let Ok(index) = self.watched_find(on) {
+            self.watched[index].waits.retain(|&(left, _)| left != key);
         }
     }
 
@@ -1044,14 +1056,18 @@ impl Io {
     /// What the chip keeps for a net that a wait is for. The first time, the
     /// simulation is asked to tell the chip of its changes.
     fn watched(&mut self, on: Watch, cx: &BusCx, watch: &mut Vec<Watch>) -> &mut Watched {
-        let found = self.watched.iter().position(|watched| watched.on == on);
-        let index = found.unwrap_or_else(|| {
+        let index = self.watched_find(on).unwrap_or_else(|index| {
             let seen = count(on, cx.nets);
-            self.watched.push(Watched { on, seen, waits: Vec::new() });
+            self.watched.insert(index, Watched { on, seen, waits: Vec::new() });
             watch.push(on);
-            self.watched.len() - 1
+            index
         });
         &mut self.watched[index]
+    }
+
+    /// Where `on` is in `watched`, or where it would go.
+    fn watched_find(&self, on: Watch) -> Result<usize, usize> {
+        self.watched.binary_search_by_key(&on, |watched| watched.on)
     }
 
     /// The interrupt requests at the chip's edge `cycle`, asking every
@@ -1090,6 +1106,7 @@ impl Io {
         // A wake from here on is seen before this returns, so the
         // simulation need not be told of it.
         self.wakes_through.busy.store(true, Ordering::Release);
+        std::mem::swap(cx.waits_mut(), &mut self.waits);
         let (result, also) = act(self, cx);
         let frequency = cx.frequency_take();
         let mut halts = [0; CORES];
@@ -1097,6 +1114,7 @@ impl Io {
         let deferred = cx.deferred_take();
         let changed = self.reset_and_signal(cx) || frequency.is_some();
         self.poll(cx, if changed { Also::All } else { also }, watch, mem);
+        std::mem::swap(cx.waits_mut(), &mut self.waits);
         self.wakes_through.busy.store(false, Ordering::Release);
         // A wake from another thread may have come since the chip last
         // looked: pass it on.

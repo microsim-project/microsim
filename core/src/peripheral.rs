@@ -1079,6 +1079,11 @@ impl<'a> BusCx<'a> {
         std::mem::take(&mut self.waits)
     }
 
+    /// For the chip: where the waits of the peripheral that is polled go.
+    pub(crate) fn waits_mut(&mut self) -> &mut Vec<WaitRequest> {
+        &mut self.waits
+    }
+
     /// Ask something of a memory that this peripheral programs, from a poll.
     /// The chip does it at this cycle, before the bus accesses asked for at
     /// it, and stops the run if its memory cannot.

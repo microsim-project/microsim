@@ -161,7 +161,7 @@ impl DeviceCx<'_> {
 }
 
 /// What a device asks to be polled for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Watch {
     /// Each change of a net: see [`DeviceCx::watch`].
     Changes(NetId),
