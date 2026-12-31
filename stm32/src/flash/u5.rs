@@ -1,5 +1,4 @@
-//! The flash memory interface of the STM32U5: RM0456 rev 7 chapter 7, with
-//! TrustZone off.
+//! The flash memory interface of the STM32U5: RM0456 rev 7 chapter 7.
 //!
 //! An async peripheral, as that of the C0 and G0 in [`crate::flash`]: the
 //! registers are [`Regs`], which take the writes to the flash too, and the
@@ -86,9 +85,26 @@
 //!   can change at level 2, which sets OPTWERR
 //! - IWDG_SW: see [`crate::iwdg::u5`]
 //!
-//! The others have to stay as shipped. With TrustZone off the registers of the
-//! secure ones, FLASH_SECBOOTADD0R and the FLASH_SECWM registers, read 0 and
-//! ignore writes (section 7.5.1).
+//! - SECWM1_PSTRT to HDP2_PEND, the pages that are secure, and BOOT_LOCK, with
+//!   TrustZone on
+//!
+//! The others have to stay as shipped.
+//!
+//! # Protection by page
+//!
+//! A bit of FLASH_PRIVBB1R1 or FLASH_PRIVBB2R1 closes a page to unprivileged
+//! code, and NSPRIV in FLASH_PRIVCFGR the registers (sections 7.5.6 and 7.7).
+//! A read that is not permitted gives 0, and a write or an erase sets WRPERR.
+//!
+//! With TrustZone on (see [`crate::trustzone`]), a page is secure if the option
+//! bytes or FLASH_SECBB1R1 or FLASH_SECBB2R1 say so. Each Security state
+//! reaches the pages of its own alone. Secure code programs and erases with
+//! FLASH_SECKEYR, FLASH_SECCR and FLASH_SECSR, which request the interrupt
+//! FLASH_S. HDP1_ACCDIS and HDP2_ACCDIS in FLASH_SECHDPCR close the area under
+//! hide protection to all code until the next reset. With TrustZone off, the
+//! registers of secure code read 0 and ignore writes (section 7.5.1).
+// TODO: measure on hardware when the WRPERR of a page that the access is not
+// permitted to rises: the model has it at the first word.
 //!
 //! # Not modelled
 //!
@@ -104,8 +120,12 @@
 //! - programming another option than those above, and taking RDP back from
 //!   level 1 to level 0, which erases the flash, the SRAMs and more
 //! - the keys of RDP (FLASH_OEM1KEYR1 to FLASH_OEM2KEYR2)
-//! - the power-down in Sleep mode (SLEEP_PD), the protection of the flash by
-//!   privilege, and reserved bits
+//! - the power-down in Sleep mode (SLEEP_PD), and reserved bits
+//! - a fetch from a page that the code is not permitted to read, of which some
+//!   give 0 and others are a bus error (tables 68 and 73)
+//! - a write by one Security state while words of the other wait (WDW)
+//! - with TrustZone on, the readout protection of level 0.5, and firmware that
+//!   changes TZEN or SECBOOTADD0
 //! - a write to the flash by a debugger or a DMA, or with the flash interface's
 //!   clock off in RCC
 //! - a reset during an operation, after which the contents "are not guaranteed"
@@ -122,32 +142,50 @@
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Deferred, Registers};
-use microsim_core::peripheral::{BusCx, MemoryMapped, MemoryRequest, Reset, Size};
+use microsim_core::peripheral::{BusCx, MemoryMapped, MemoryRequest, Reset, Rights, Size};
 use microsim_core::sim::{Time, first};
 
 use self::areas::{Areas, BANKS, OTP, OTP_SIZE, OTP_START};
 use self::options::{Options, Refusal};
+use self::protection::{Protection, Verdict};
 use super::{KEYS, OPTION_KEYS};
 use crate::clocks::FlashLimits;
 use crate::gate::Gate;
 use crate::rcc::lanes;
-use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared};
+use crate::{
+    Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, trustzone,
+};
 
 mod areas;
 mod options;
+mod protection;
+
+/// The word of the option bytes that has SECBOOTADD0.
+pub use options::SECBOOTADD0R;
 
 pub mod reg {
     pub const ACR: u32 = 0x00;
     pub const NSKEYR: u32 = 0x08;
+    pub const SECKEYR: u32 = 0x0C;
     pub const OPTKEYR: u32 = 0x10;
     pub const PDKEY1R: u32 = 0x18;
     pub const PDKEY2R: u32 = 0x1C;
     pub const NSSR: u32 = 0x20;
+    pub const SECSR: u32 = 0x24;
     pub const NSCR: u32 = 0x28;
+    pub const SECCR: u32 = 0x2C;
     pub const ECCR: u32 = 0x30;
     pub const OPSR: u32 = 0x34;
     /// The first of the option registers.
     pub const OPTR: u32 = 0x40;
+    /// The first of each kind has the bits of all pages of the STM32U535 and
+    /// STM32U545.
+    pub const SECBB1R1: u32 = 0x80;
+    pub const SECBB2R1: u32 = 0xA0;
+    pub const SECHDPCR: u32 = 0xC0;
+    pub const PRIVCFGR: u32 = 0xC4;
+    pub const PRIVBB1R1: u32 = 0xD0;
+    pub const PRIVBB2R1: u32 = 0xF0;
 }
 
 /// Sections 7.9.5 and 7.9.6.
@@ -205,6 +243,14 @@ const CR_BITS: u32 =
 const SET_ONLY: u32 = LOCK | OPTLOCK;
 const CR_RESET: u32 = LOCK | OPTLOCK;
 
+// FLASH_SECSR and FLASH_SECCR, sections 7.9.8 and 7.9.10, have the bits of
+// FLASH_NSSR and FLASH_NSCR but for those of the options and of the power-down.
+pub const INV: u32 = 1 << 29;
+const SECCR_BITS: u32 = PG | ERASES | PNB | BKER | BWR | STRT | EOPIE | ERRIE | INV | LOCK;
+const SECCR_RESET: u32 = LOCK;
+/// The flags of FLASH_SECSR that writing 1 clears.
+const SECURE_CLEARED: u32 = CLEARED & !OPTWERR;
+
 // FLASH_ECCR, section 7.9.11.
 pub const ECCIE: u32 = 1 << 24;
 /// The bits that nothing sets, as no quad-word has an ECC error: ECCD and ECCC,
@@ -241,6 +287,15 @@ pub const REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "SECWM2R2", offset: 0x64, reset: None },
     ModelledRegister { name: "WRP2AR", offset: 0x68, reset: None },
     ModelledRegister { name: "WRP2BR", offset: 0x6C, reset: None },
+    ModelledRegister { name: "SECKEYR", offset: reg::SECKEYR, reset: Some(0) },
+    ModelledRegister { name: "SECSR", offset: reg::SECSR, reset: Some(0) },
+    ModelledRegister { name: "SECCR", offset: reg::SECCR, reset: Some(SECCR_RESET) },
+    ModelledRegister { name: "SECBB1R1", offset: reg::SECBB1R1, reset: Some(0) },
+    ModelledRegister { name: "SECBB2R1", offset: reg::SECBB2R1, reset: Some(0) },
+    ModelledRegister { name: "SECHDPCR", offset: reg::SECHDPCR, reset: Some(0) },
+    ModelledRegister { name: "PRIVCFGR", offset: reg::PRIVCFGR, reset: Some(0) },
+    ModelledRegister { name: "PRIVBB1R1", offset: reg::PRIVBB1R1, reset: Some(0) },
+    ModelledRegister { name: "PRIVBB2R1", offset: reg::PRIVBB2R1, reset: Some(0) },
 ];
 
 /// Which of the option registers is at `offset`, if one is.
@@ -259,18 +314,25 @@ pub fn options_check(chip: &Description, words: &[u32]) -> Result<(), String> {
     if options::is_beyond_bank(words, bank_pages(chip)) {
         return Err(format!("{} is not modelled", options::BEYOND_BANK));
     }
+    if trustzone::is_on(chip, words) {
+        let start = trustzone::alias(chip.flash.0).expect("the flash has a secure alias");
+        options::trustzone_check(words, start, bank_pages(chip))?;
+    }
     Ok(())
 }
 
 /// Add FLASH.
 pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
-    let mut named = description.interrupts.iter().zip(&description.interrupt_names);
-    let (&irq, _) = named.find(|(_, name)| *name == "global").expect("FLASH has an interrupt");
+    let irqs = ["global", "S"].map(|wanted| {
+        let mut named = description.interrupts.iter().zip(&description.interrupt_names);
+        let (&irq, _) = named.find(|(_, name)| *name == wanted).expect("FLASH has two interrupts");
+        irq
+    });
     let regs = Regs {
         base: description.base,
         names: Names::new(description),
         gate: cx.gate(&description.name),
-        irq,
+        irqs,
         flash: chip.flash,
         times: Times {
             quad: cx.time("tprog"),
@@ -283,15 +345,14 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         options: Options::new(&cx.options, &chip.options, bank_pages(chip)),
         acr: 0,
         eccr: 0,
-        cr: CR_RESET,
-        sr: 0,
-        raised_at: 0,
-        first_key: false,
+        sides: [Side::new(CR_RESET), Side::new(SECCR_RESET)],
+        protection: Protection::new(cx.trustzone, bank_pages(chip)),
         first_option_key: false,
         first_power_down_key: [false; 2],
         power_down_unlocked: [false; 2],
         buffer: None,
         operation: None,
+        by: NON_SECURE,
         end: None,
         waiting: None,
         interrupted: false,
@@ -308,6 +369,7 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
     // Section 7.3.2: "512 bytes OTP (one-time programmable) bytes for user
     // data".
     cx.builder.memory("OTP", OTP_START, OTP_SIZE, false, 0xFF);
+    cx.secure_alias("OTP", OTP_START);
     cx.builder.programs(id, "OTP");
 }
 
@@ -340,7 +402,8 @@ async fn behaviour(cx: Cx<Regs>) {
 /// Wait for a write of a register, or for the time that something is over.
 async fn wait(cx: &Cx<Regs>) {
     // A flag requests the interrupt from the cycle after it rose.
-    let request = cx.regs(|regs| regs.raised_at + 1);
+    let request = cx.regs(|regs| regs.sides.each_ref().map(|side| side.raised_at + 1));
+    let request = request.into_iter().max().unwrap_or(0);
     let request = (request > cx.now()).then(|| cx.until(request));
     let end = cx.regs(|regs| regs.end.into_iter().chain(regs.areas.next()).min());
     let end = end.map(|end| cx.nets(|_, clock| clock.edge_at_or_after(end)));
@@ -355,11 +418,12 @@ async fn refusal(cx: &Cx<Regs>, operation: &Operation) -> Option<u32> {
         return Some(WRPERR);
     }
     let is_otp = cx.regs(|regs| regs.areas.at(*addr) == OTP);
+    let rights = cx.regs(|regs| regs.own_rights());
     for (index, quad) in words.chunks(4).enumerate() {
         let mut erased = true;
         for word in 0..4 {
             let addr = addr + QUAD * index as u32 + 4 * word;
-            let old = cx.bus_read(addr, Size::Word).await.expect("the flash is open");
+            let old = cx.bus_read_as(rights, addr, Size::Word).await.expect("the flash is open");
             erased &= old == u32::MAX;
         }
         // Section 7.9.7: PROGERR is set when a quad-word "contains a value
@@ -385,7 +449,10 @@ async fn answer(cx: &Cx<Regs>) {
     let access = cx.deferred().await;
     let reads = access.write.is_none();
     let answer = if reads && cx.regs(|regs| regs.areas.at(access.addr) != 0) {
-        Ok(cx.bus_read(access.addr, access.size).await.expect("the flash is open"))
+        {
+            let read = cx.bus_read_as(access.rights, access.addr, access.size).await;
+            Ok(read.expect("the flash is open"))
+        }
     } else {
         cx.access(|regs, bus| regs.perform(&access, bus))
     };
@@ -419,9 +486,35 @@ struct Times {
     all: Time,
 }
 
+/// The registers that Secure code has of its own, and those that all code has.
+#[derive(Clone)]
+struct Side {
+    /// FLASH_NSCR or FLASH_SECCR.
+    cr: u32,
+    /// FLASH_NSSR or FLASH_SECSR, without BSY and WDW.
+    sr: u32,
+    /// The cycle at which a flag of `sr` last rose.
+    raised_at: u64,
+    /// The first key of the two was written.
+    first_key: bool,
+}
+
+/// The indices of the sides. What the Non-secure side does, it does to
+/// Non-secure pages, whoever writes its registers.
+const NON_SECURE: usize = 0;
+const SECURE: usize = 1;
+
+impl Side {
+    fn new(cr: u32) -> Side {
+        Side { cr, sr: 0, raised_at: 0, first_key: false }
+    }
+}
+
 /// The words that were written of a quad-word or a burst.
 #[derive(Clone)]
 struct Buffer {
+    /// The side whose registers it goes by.
+    by: usize,
     addr: u32,
     words: Vec<u32>,
     burst: bool,
@@ -433,7 +526,8 @@ pub struct Regs {
     base: u32,
     names: Names,
     gate: Gate,
-    irq: u32,
+    /// The interrupts of each side.
+    irqs: [u32; 2],
     /// Where the flash is, and its size.
     flash: (u32, u32),
     times: Times,
@@ -441,13 +535,9 @@ pub struct Regs {
     options: Options,
     acr: u32,
     eccr: u32,
-    cr: u32,
-    /// FLASH_NSSR without BSY and WDW.
-    sr: u32,
-    /// The cycle at which a flag of FLASH_NSSR last rose.
-    raised_at: u64,
+    sides: [Side; 2],
+    protection: Protection,
     /// The first key of the two was written.
-    first_key: bool,
     first_option_key: bool,
     /// The same of FLASH_PDKEY1R and FLASH_PDKEY2R, and whether both keys were.
     first_power_down_key: [bool; 2],
@@ -456,6 +546,8 @@ pub struct Regs {
     buffer: Option<Buffer>,
     /// The operation under way, from the write that started it.
     operation: Option<Operation>,
+    /// The side that started it.
+    by: usize,
     /// When it is over, once it has begun.
     end: Option<Time>,
     /// The access that was deferred.
@@ -467,6 +559,7 @@ pub struct Regs {
 /// An access that waits for the flash.
 #[derive(Clone, Copy)]
 struct Waiting {
+    by: usize,
     addr: u32,
     size: Size,
     writes: bool,
@@ -505,12 +598,34 @@ impl Regs {
         Ok(())
     }
 
-    /// FLASH_NSSR as it reads.
-    fn sr(&self) -> u32 {
+    /// The side that an access is for.
+    fn side(&self, cx: &BusCx) -> usize {
+        if self.protection.is_secure(cx.rights()) { SECURE } else { NON_SECURE }
+    }
+
+    /// The rights with which the operation under way reads the flash.
+    fn own_rights(&self) -> Rights {
+        Rights { secure: self.by == SECURE, privileged: true }
+    }
+
+    /// What becomes of an access to the flash at `addr`, by the rules on pages.
+    fn verdict(&self, addr: u32, writes: bool, rights: Rights) -> Verdict {
+        match self.bank_at(addr) {
+            Some((bank, offset)) => {
+                self.protection.page(&self.options, bank, offset / PAGE, rights)
+            }
+            None if writes => self.protection.otp_write(rights),
+            None => Verdict::Open,
+        }
+    }
+
+    /// FLASH_NSSR or FLASH_SECSR as it reads. BSY and WDW are set in both "by a
+    /// secure or nonsecure operation" (section 7.9.8).
+    fn sr(&self, by: usize) -> u32 {
         let busy = if self.is_busy() { BSY } else { 0 };
         let waits = if self.buffer.is_some() { WDW } else { 0 };
-        let down = self.areas.down() << PD1.trailing_zeros();
-        self.sr | busy | waits | down
+        let down = if by == SECURE { 0 } else { self.areas.down() << PD1.trailing_zeros() };
+        self.sides[by].sr | busy | waits | down
     }
 
     // ---- operations ----
@@ -550,8 +665,9 @@ impl Regs {
         }
     }
 
-    fn start(&mut self, operation: Operation) {
+    fn start(&mut self, by: usize, operation: Operation) {
         self.operation = Some(operation);
+        self.by = by;
     }
 
     /// Begin `operation`, with the banks it changes closed. Section 7.3.4: an
@@ -569,7 +685,7 @@ impl Regs {
     /// gives.
     fn refuse(&mut self, flag: u32, cx: &BusCx) {
         self.operation = None;
-        self.fail(flag, cx);
+        self.fail(self.by, flag, cx);
     }
 
     /// Do what is due: end the operation, and open the banks that are awake.
@@ -582,6 +698,7 @@ impl Regs {
             self.finish(operation, cx);
         }
         self.areas.close(self.changing(), cx);
+        self.protection.publish(&self.options, self.flash.0, cx);
     }
 
     /// Put the banks in power-down that FLASH_ACR requests, but one that is
@@ -620,40 +737,42 @@ impl Regs {
         }
         // Section 7.9.9: STRT "is cleared when BSY is cleared in FLASH_NSSR",
         // and so is OPTSTRT.
-        self.cr &= !(STRT | OPTSTRT);
+        let by = self.by;
+        self.sides[by].cr &= !(STRT | OPTSTRT);
         // Section 7.9.7: EOP "is set only if the nonsecure end of operation
         // interrupts are enabled".
-        if self.cr & EOPIE != 0 {
-            self.raise(EOP, cx);
+        if self.sides[by].cr & EOPIE != 0 {
+            self.raise(by, EOP, cx);
         }
     }
 
-    fn raise(&mut self, flags: u32, cx: &BusCx) {
-        self.sr |= flags;
-        self.raised_at = cx.cycle;
+    fn raise(&mut self, by: usize, flags: u32, cx: &BusCx) {
+        self.sides[by].sr |= flags;
+        self.sides[by].raised_at = cx.cycle;
     }
 
     /// An operation does not run, for the reason that `flag` gives.
-    fn error_raise(&mut self, flag: u32, cx: &BusCx) {
+    fn error_raise(&mut self, by: usize, flag: u32, cx: &BusCx) {
         // Section 7.9.7: OPERR "is set only if nonsecure error interrupts are
         // enabled".
-        let error = if self.cr & ERRIE != 0 { OPERR } else { 0 };
-        self.raise(flag | error, cx);
+        let error = if self.sides[by].cr & ERRIE != 0 { OPERR } else { 0 };
+        self.raise(by, flag | error, cx);
     }
 
     /// Programming does not run, for the reason that `flag` gives. "Any
     /// programming error flushes the write buffer" (section 7.3.9).
-    fn fail(&mut self, flag: u32, cx: &BusCx) {
-        self.error_raise(flag, cx);
+    fn fail(&mut self, by: usize, flag: u32, cx: &BusCx) {
+        self.error_raise(by, flag, cx);
         self.buffer = None;
     }
 
-    /// Whether an error of before, or the bits set in FLASH_NSCR `cr`, keep an
-    /// operation from starting (section 7.3.9).
-    fn is_out_of_sequence(&self, cr: u32) -> bool {
+    /// Whether an error of before, or the bits set in the control register of
+    /// the side `by`, keep an operation from starting (section 7.3.9).
+    fn is_out_of_sequence(&self, by: usize) -> bool {
+        let Side { cr, sr, .. } = self.sides[by];
         let programs = cr & PG != 0 && cr & ERASES != 0;
         let mixed = cr & PER != 0 && cr & (MER1 | MER2) != 0;
-        self.sr & ERRORS != 0 || programs || mixed
+        sr & ERRORS != 0 || programs || mixed
     }
 
     /// The core writes to the flash, or to the OTP area.
@@ -668,29 +787,44 @@ impl Regs {
             return unmodelled("a write to the flash by a debugger or a DMA");
         }
         self.gate_check(cx)?;
+        let by = self.side(cx);
+        // Tables 68, 71 and 73: a write that the page does not take has no
+        // effect and sets WRPERR.
+        // TODO: measure on hardware whether it does without PG too, as here,
+        // and what becomes of the words that were written before.
+        if self.verdict(addr, true, cx.rights()) != Verdict::Open {
+            self.fail(by, WRPERR, cx);
+            return Ok(());
+        }
         // Section 7.3.10: "the user software must ensure to not stall C-Bus
         // with multiple consecutive writes".
-        if self.is_kept(Waiting { addr, size, writes: true }) {
-            return self.defer(addr, size, true, cx).map(|_| ());
+        let access = Waiting { by, addr, size, writes: true };
+        if self.is_kept(access) {
+            return self.defer(access, cx).map(|_| ());
         }
-        if self.cr & PG == 0 || self.is_out_of_sequence(self.cr) {
-            self.fail(PGSERR, cx);
+        if self.sides[by].cr & PG == 0 || self.is_out_of_sequence(by) {
+            self.fail(by, PGSERR, cx);
         } else if size != Size::Word {
-            self.fail(SIZERR, cx);
-        } else if !self.word_take(addr, value)? {
-            self.fail(PGAERR, cx);
+            self.fail(by, SIZERR, cx);
+        } else if !self.word_take(by, addr, value)? {
+            self.fail(by, PGAERR, cx);
         }
         Ok(())
     }
 
     /// Take a word into the write buffer, and start programming once that is
     /// full. False if the word is not where the next has to be (section 7.3.7).
-    fn word_take(&mut self, addr: u32, value: u32) -> Result<bool, PeripheralFault> {
-        let burst = self.cr & BWR != 0;
+    fn word_take(&mut self, by: usize, addr: u32, value: u32) -> Result<bool, PeripheralFault> {
+        let burst = self.sides[by].cr & BWR != 0;
         let bytes = if burst { BURST } else { QUAD };
         let mut buffer = match self.buffer.take() {
             None if !addr.is_multiple_of(bytes) => return Ok(false),
-            None => Buffer { addr, words: Vec::new(), burst },
+            None => Buffer { by, addr, words: Vec::new(), burst },
+            Some(buffer) if buffer.by != by => {
+                return undefined(
+                    "a write to the flash by one Security state while words of the other wait (WDW)",
+                );
+            }
             Some(buffer) if buffer.burst != burst => {
                 return undefined("a change of FLASH_NSCR's BWR while FLASH_NSSR's WDW is set");
             }
@@ -704,63 +838,80 @@ impl Regs {
         }
         buffer.words.push(value);
         if 4 * buffer.words.len() as u32 == bytes {
-            self.start(Operation::Program { addr: buffer.addr, words: buffer.words });
+            self.start(by, Operation::Program { addr: buffer.addr, words: buffer.words });
         } else {
             self.buffer = Some(buffer);
         }
         Ok(true)
     }
 
-    /// STRT is set with FLASH_NSCR `cr`: start the erase that it selects.
-    fn erase(&mut self, cr: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        if self.is_out_of_sequence(cr) || cr & ERASES == 0 || self.buffer.is_some() {
-            self.error_raise(PGSERR, cx);
+    /// Why the erase of `pages` of the side `by`, where a bank stands for all
+    /// of its pages, does not start, if so: WRPERR.
+    fn is_erase_denied(&self, by: usize, pages: &[(usize, Option<u32>)], cx: &BusCx) -> bool {
+        // Whoever writes a register of a side, the operation is that side's.
+        let rights = Rights { secure: by == SECURE, ..cx.rights() };
+        pages.iter().any(|&(bank, page)| {
+            let (protection, options) = (&self.protection, &self.options);
+            match page {
+                Some(page) => {
+                    protection.page(options, bank, page, rights) != Verdict::Open
+                        || options.is_protected(bank, page * PAGE)
+                }
+                // Section 7.6.1: "a software mass erase cannot be performed if
+                // one area is write-protected".
+                None => {
+                    protection.bank(options, bank, rights) != Verdict::Open
+                        || options.protected(bank) != 0
+                }
+            }
+        })
+    }
+
+    /// STRT is set in the control register of the side `by`: start the erase
+    /// that it selects.
+    fn erase(&mut self, by: usize, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        let cr = self.sides[by].cr;
+        if self.is_out_of_sequence(by) || cr & ERASES == 0 || self.buffer.is_some() {
+            self.error_raise(by, PGSERR, cx);
             return Ok(());
         }
         let (start, bank) = (self.flash.0, self.flash.1 / 2);
-        let operation = match cr & ERASES {
+        let (operation, pages): (_, &[_]) = match cr & ERASES {
             PER => {
                 let offset = ((cr & PNB) >> 3) * PAGE;
                 if offset >= bank {
                     return unmodelled("a page beyond the bank in FLASH_NSCR's PNB");
                 }
-                let first = if cr & BKER != 0 { start + bank } else { start };
-                if self.is_protected(first + offset) {
-                    self.error_raise(WRPERR, cx);
-                    return Ok(());
-                }
-                Operation::Page { first: first + offset }
+                let index = usize::from(cr & BKER != 0);
+                let first = start + index as u32 * bank + offset;
+                (Operation::Page { first }, &[(index, Some(offset / PAGE))])
             }
-            // Section 7.6.1: "a software mass erase cannot be performed if one
-            // area is write-protected".
-            mass if mass & MER1 != 0 && self.options.protected(0) != 0
-                || mass & MER2 != 0 && self.options.protected(1) != 0 =>
-            {
-                self.error_raise(WRPERR, cx);
-                return Ok(());
-            }
-            MER1 => Operation::Bank { first: start },
-            MER2 => Operation::Bank { first: start + bank },
-            _ => Operation::All,
+            MER1 => (Operation::Bank { first: start }, &[(0, None)]),
+            MER2 => (Operation::Bank { first: start + bank }, &[(1, None)]),
+            _ => (Operation::All, &[(0, None), (1, None)]),
         };
-        self.start(operation);
-        self.cr |= STRT;
+        if self.is_erase_denied(by, pages, cx) {
+            self.error_raise(by, WRPERR, cx);
+            return Ok(());
+        }
+        self.start(by, operation);
+        self.sides[by].cr |= STRT;
         Ok(())
     }
 
     /// OPTSTRT is set: program the option bytes with what their registers hold,
     /// section 7.4.2.
     fn options_program(&mut self, cx: &BusCx) -> Result<(), PeripheralFault> {
-        if self.sr & ERRORS != 0 || self.buffer.is_some() {
-            self.error_raise(PGSERR, cx);
+        if self.sides[NON_SECURE].sr & ERRORS != 0 || self.buffer.is_some() {
+            self.error_raise(NON_SECURE, PGSERR, cx);
             return Ok(());
         }
-        match self.options.new_words() {
+        match self.options.new_words(self.protection.hidden()) {
             Ok(words) => {
-                self.start(Operation::Options(words));
-                self.cr |= OPTSTRT;
+                self.start(NON_SECURE, Operation::Options(words));
+                self.sides[NON_SECURE].cr |= OPTSTRT;
             }
-            Err(Refusal::Invalid) => self.error_raise(OPTWERR, cx),
+            Err(Refusal::Invalid) => self.error_raise(NON_SECURE, OPTWERR, cx),
             Err(Refusal::Fault(fault)) => return Err(fault),
         }
         Ok(())
@@ -791,23 +942,34 @@ impl Regs {
         Ok(())
     }
 
-    /// Take a key for FLASH_NSCR, section 7.3.5.
-    fn key_write(&mut self, size: Size, value: u32) -> Result<(), PeripheralFault> {
+    /// Take a key for the control register of the side `by`, section 7.3.5.
+    fn key_write(&mut self, by: usize, size: Size, value: u32) -> Result<(), PeripheralFault> {
+        let either = |non_secure, secure| if by == SECURE { secure } else { non_secure };
         if size != Size::Word {
-            return unmodelled("a write to FLASH_NSKEYR that is not a word");
+            return unmodelled(either(
+                "a write to FLASH_NSKEYR that is not a word",
+                "a write to FLASH_SECKEYR that is not a word",
+            ));
         }
-        if self.cr & LOCK == 0 {
-            return unmodelled("a key in FLASH_NSKEYR while FLASH_NSCR is not locked");
+        let side = &mut self.sides[by];
+        if side.cr & LOCK == 0 {
+            return unmodelled(either(
+                "a key in FLASH_NSKEYR while FLASH_NSCR is not locked",
+                "a key in FLASH_SECKEYR while FLASH_SECCR is not locked",
+            ));
         }
-        let second = std::mem::replace(&mut self.first_key, true);
+        let second = std::mem::replace(&mut side.first_key, true);
         if value != KEYS[usize::from(second)] {
             // "In the case of a wrong key sequence, a bus error is detected and
             // a HardFault interrupt is generated."
-            return unmodelled("a wrong key in FLASH_NSKEYR, which is a bus error,");
+            return unmodelled(either(
+                "a wrong key in FLASH_NSKEYR, which is a bus error,",
+                "a wrong key in FLASH_SECKEYR, which is a bus error,",
+            ));
         }
         if second {
-            self.first_key = false;
-            self.cr &= !LOCK;
+            side.first_key = false;
+            side.cr &= !LOCK;
         }
         Ok(())
     }
@@ -819,10 +981,10 @@ impl Regs {
         }
         // Section 7.9.9: "LOCK bit in FLASH_NSCR must be cleared before doing
         // the unlock sequence for OPTLOCK bit."
-        if self.cr & LOCK != 0 {
+        if self.sides[NON_SECURE].cr & LOCK != 0 {
             return undefined("a key in FLASH_OPTKEYR while FLASH_NSCR's LOCK is set");
         }
-        if self.cr & OPTLOCK == 0 {
+        if self.sides[NON_SECURE].cr & OPTLOCK == 0 {
             return unmodelled("a key in FLASH_OPTKEYR while FLASH_NSCR's OPTLOCK is clear");
         }
         let second = std::mem::replace(&mut self.first_option_key, true);
@@ -831,7 +993,7 @@ impl Regs {
         }
         if second {
             self.first_option_key = false;
-            self.cr &= !OPTLOCK;
+            self.sides[NON_SECURE].cr &= !OPTLOCK;
         }
         Ok(())
     }
@@ -863,7 +1025,8 @@ impl Regs {
     /// Write FLASH_NSCR, section 7.9.9. A write while it is locked does
     /// nothing.
     fn cr_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        if self.cr & LOCK != 0 {
+        let old = self.sides[NON_SECURE].cr;
+        if old & LOCK != 0 {
             return Ok(());
         }
         if value & !CR_BITS != 0 {
@@ -871,7 +1034,7 @@ impl Regs {
         }
         // Neither OPTSTRT nor OBL_LAUNCH can be written "if OPTLOCK bit is
         // set".
-        let options = if self.cr & OPTLOCK == 0 { value & (OPTSTRT | OBL_LAUNCH) } else { 0 };
+        let options = if old & OPTLOCK == 0 { value & (OPTSTRT | OBL_LAUNCH) } else { 0 };
         if options != 0 && value & (LOCK | OPTLOCK) != 0 {
             return undefined("FLASH_NSCR's OPTSTRT or OBL_LAUNCH in the write that locks it");
         }
@@ -881,12 +1044,12 @@ impl Regs {
         // Section 7.4.2: "If LOCK in FLASH_NSCR is set by software, OPTLOCK is
         // automatically set too."
         let lock = if value & LOCK != 0 { OPTLOCK } else { 0 };
-        self.cr = value & !(STRT | OPTSTRT | OBL_LAUNCH) | self.cr & SET_ONLY | lock;
+        self.sides[NON_SECURE].cr = value & !(STRT | OPTSTRT | OBL_LAUNCH) | old & SET_ONLY | lock;
         match (value & STRT != 0, options) {
             // Section 7.3.9: PGSERR "If STRT and OPTSTRT are set at the same
             // time".
-            (true, OPTSTRT) => self.error_raise(PGSERR, cx),
-            (true, _) => return self.erase(self.cr, cx),
+            (true, OPTSTRT) => self.error_raise(NON_SECURE, PGSERR, cx),
+            (true, _) => return self.erase(NON_SECURE, cx),
             (false, OPTSTRT) => return self.options_program(cx),
             (false, OBL_LAUNCH) => cx.hold_in_reset(Reset::OptionBytes),
             _ => {}
@@ -894,38 +1057,50 @@ impl Regs {
         Ok(())
     }
 
+    /// Write FLASH_SECCR, section 7.9.10. A write while it is locked does
+    /// nothing.
+    ///
+    /// INV changes what RCC takes for the security of the flash, for which its
+    /// model has no use while it refuses Non-secure accesses.
+    fn secure_cr_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        let old = self.sides[SECURE].cr;
+        if old & LOCK != 0 {
+            return Ok(());
+        }
+        if value & !SECCR_BITS != 0 {
+            return unmodelled("a reserved bit of FLASH_SECCR");
+        }
+        self.sides[SECURE].cr = value & !STRT;
+        if value & STRT != 0 { self.erase(SECURE, cx) } else { Ok(()) }
+    }
+
     /// Leave an access until nothing keeps it, and wake the banks that it
     /// needs.
-    fn defer(
-        &mut self,
-        addr: u32,
-        size: Size,
-        writes: bool,
-        cx: &mut BusCx,
-    ) -> Result<u32, PeripheralFault> {
+    fn defer(&mut self, access: Waiting, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
+        let Waiting { by, addr, size, writes } = access;
         cx.defer()?;
-        if !writes || self.takes_word(size) {
+        if !writes || self.takes_word(by, size) {
             let now = cx.clock.time_of_edge(cx.cycle);
             self.areas.wake(self.areas.at(addr), now);
         }
-        self.waiting = Some(Waiting { addr, size, writes });
+        self.waiting = Some(access);
         Ok(0)
     }
 
     /// Whether the flash takes a write of `size` into its buffer. Section
     /// 7.3.4: "a valid write access" wakes the bank.
-    fn takes_word(&self, size: Size) -> bool {
-        self.cr & PG != 0 && !self.is_out_of_sequence(self.cr) && size == Size::Word
+    fn takes_word(&self, by: usize, size: Size) -> bool {
+        self.sides[by].cr & PG != 0 && !self.is_out_of_sequence(by) && size == Size::Word
     }
 
     /// Whether something keeps `access` from being answered.
     fn is_kept(&self, access: Waiting) -> bool {
-        let Waiting { addr, size, writes } = access;
+        let Waiting { by, addr, size, writes } = access;
         let touched = self.areas.at(addr);
         if touched != 0 {
             let asleep = touched & self.areas.asleep() != 0;
             return if writes {
-                self.is_busy() || asleep && self.takes_word(size)
+                self.is_busy() || asleep && self.takes_word(by, size)
             } else {
                 asleep || touched & self.changing() != 0
             };
@@ -934,7 +1109,7 @@ impl Regs {
             // Section 7.9.9: "the write access is stalled until BSY bits are
             // reset", and a read has "no wait state when no flash memory
             // operation is ongoing".
-            reg::NSCR => self.is_busy(),
+            reg::NSCR | reg::SECCR => self.is_busy(),
             // Section 7.9.13: "no wait state when no option bytes modification
             // is ongoing".
             offset if option_index(offset).is_some() => {
@@ -964,24 +1139,42 @@ impl MemoryMapped for Regs {
     /// The flash's memory answers itself, but not from a bank that an operation
     /// has closed.
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
-        if self.areas.at(addr) != 0 || self.is_kept(Waiting { addr, size, writes: false }) {
-            return self.defer(addr, size, false, cx);
+        let is_memory = self.areas.at(addr) != 0;
+        let offset = addr.wrapping_sub(self.base);
+        // Tables 68, 72 and 73: a read that is not permitted gives 0.
+        let verdict = match is_memory {
+            true => self.verdict(addr, false, cx.rights()),
+            false => self.protection.register(offset & !3, cx.rights()),
+        };
+        if verdict != Verdict::Open {
+            self.gate_check(cx)?;
+            return Ok(0);
+        }
+        let access = Waiting { by: self.side(cx), addr, size, writes: false };
+        if is_memory || self.is_kept(access) {
+            return self.defer(access, cx);
         }
         self.gate_check(cx)?;
-        let offset = addr - self.base;
         let value = match offset & !3 {
             reg::ACR => self.acr,
             // The key registers are write-only. Their reset value is 0. No
             // reset has interrupted an operation, or the run would have
             // stopped.
-            reg::NSKEYR | reg::OPTKEYR | reg::PDKEY1R | reg::PDKEY2R | reg::OPSR => 0,
-            reg::NSSR => self.sr(),
-            reg::NSCR => self.cr,
+            reg::NSKEYR | reg::SECKEYR | reg::OPTKEYR | reg::PDKEY1R | reg::PDKEY2R | reg::OPSR => {
+                0
+            }
+            reg::NSSR => self.sr(NON_SECURE),
+            reg::SECSR => self.sr(SECURE),
+            reg::NSCR => self.sides[NON_SECURE].cr,
+            reg::SECCR => self.sides[SECURE].cr,
             reg::ECCR => self.eccr,
-            register => match option_index(register) {
-                Some(index) => self.options.read(index),
-                None => return Err(self.names.no_model(offset)),
-            },
+            register => {
+                let option = option_index(register).map(|index| self.options.read(index));
+                match option.or_else(|| self.protection.read(register)) {
+                    Some(value) => value,
+                    None => return Err(self.names.no_model(offset)),
+                }
+            }
         };
         let (mask, shift) = lanes(offset, size);
         Ok((value & mask) >> shift)
@@ -998,23 +1191,36 @@ impl MemoryMapped for Regs {
             return self.flash_write(addr, size, value, cx);
         }
         self.gate_check(cx)?;
-        if self.is_kept(Waiting { addr, size, writes: true }) {
-            return self.defer(addr, size, true, cx).map(|_| ());
-        }
         let offset = addr - self.base;
+        if self.protection.register(offset & !3, cx.rights()) != Verdict::Open {
+            return Ok(());
+        }
+        let access = Waiting { by: self.side(cx), addr, size, writes: true };
+        if self.is_kept(access) {
+            return self.defer(access, cx).map(|_| ());
+        }
         let (mask, shift) = lanes(offset, size);
         let written = value << shift & mask;
         match offset & !3 {
             reg::ACR => self.acr_write(self.acr & !mask | written, cx),
-            reg::NSKEYR => self.key_write(size, value),
+            reg::NSKEYR => self.key_write(NON_SECURE, size, value),
+            reg::SECKEYR => self.key_write(SECURE, size, value),
             reg::NSSR if written & !(CLEARED | READ_ONLY) != 0 => {
                 unmodelled("a reserved bit of FLASH_NSSR")
             }
             reg::NSSR => {
-                self.sr &= !written;
+                self.sides[NON_SECURE].sr &= !written;
                 Ok(())
             }
-            reg::NSCR => self.cr_write(self.cr & !mask | written, cx),
+            reg::SECSR if written & !(SECURE_CLEARED | BSY | WDW) != 0 => {
+                unmodelled("a reserved bit of FLASH_SECSR")
+            }
+            reg::SECSR => {
+                self.sides[SECURE].sr &= !written;
+                Ok(())
+            }
+            reg::NSCR => self.cr_write(self.sides[NON_SECURE].cr & !mask | written, cx),
+            reg::SECCR => self.secure_cr_write(self.sides[SECURE].cr & !mask | written, cx),
             reg::ECCR if written & !(ECCIE | ECC_ERROR) != 0 => {
                 unmodelled("a reserved bit of FLASH_ECCR")
             }
@@ -1028,11 +1234,15 @@ impl MemoryMapped for Regs {
             reg::OPSR => unmodelled("a write to FLASH_OPSR, which is read-only"),
             register => {
                 let Some(index) = option_index(register) else {
-                    return Err(self.names.no_model(offset));
+                    let Some(old) = self.protection.read(register) else {
+                        return Err(self.names.no_model(offset));
+                    };
+                    let value = old & !mask | written;
+                    return self.protection.write(register, value, cx.rights(), &self.options);
                 };
                 // Section 7.9.14: "This register can not be written if OPTLOCK
                 // bit is set."
-                if self.cr & OPTLOCK == 0 {
+                if self.sides[NON_SECURE].cr & OPTLOCK == 0 {
                     self.options.write(index, self.options.read(index) & !mask | written);
                 }
                 Ok(())
@@ -1044,9 +1254,12 @@ impl MemoryMapped for Regs {
 impl Registers for Regs {
     /// Section 7.8, table 78.
     fn interrupts(&self, cycle: u64) -> u64 {
-        let requests = |flag, enable| self.sr & flag != 0 && self.cr & enable != 0;
-        let requested = requests(EOP, EOPIE) || requests(OPERR, ERRIE);
-        if requested && self.raised_at < cycle { 1 << self.irq } else { 0 }
+        let sides = self.sides.iter().zip(self.irqs);
+        let requested = sides.filter(|(side, _)| {
+            let requests = |flag, enable| side.sr & flag != 0 && side.cr & enable != 0;
+            (requests(EOP, EOPIE) || requests(OPERR, ERRIE)) && side.raised_at < cycle
+        });
+        requested.fold(0, |lines, (_, irq)| lines | 1 << irq)
     }
 
     fn sleep(&mut self, mode: Option<u32>, _: &mut BusCx) -> Result<bool, PeripheralFault> {
@@ -1070,7 +1283,9 @@ impl Registers for Regs {
         self.options.reset(loads);
         let (options, mut areas) = (self.options.clone(), self.areas.clone());
         areas.reset();
-        *self = Regs { interrupted: self.is_busy(), options, areas, ..initial.clone() };
+        let mut protection = self.protection.clone();
+        protection.reset();
+        *self = Regs { interrupted: self.is_busy(), options, areas, protection, ..initial.clone() };
         let shared = cx.shared_mut::<Shared>();
         // The chip has put back those it was built with.
         shared.options_load(self.options.for_others(shared.loaded));

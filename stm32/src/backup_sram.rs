@@ -22,12 +22,13 @@ use crate::ramcfg::ecc::Sram;
 use crate::{Context, Description, Shared};
 
 /// The name of its region, and of its peripheral in faults.
-const NAME: &str = "BKPSRAM";
+pub(crate) const NAME: &str = "BKPSRAM";
 
 /// Add the backup SRAM, if `chip` has it.
 pub(crate) fn add(chip: &Description, cx: &mut Context) {
     let Some((base, size)) = chip.backup_sram else { return };
     cx.builder.memory(NAME, base, size, true, 0);
+    cx.secure_alias(NAME, base);
     Sram::add(NAME, BACKUP, &[(NAME, base, size)], 0, check, cx);
 }
 

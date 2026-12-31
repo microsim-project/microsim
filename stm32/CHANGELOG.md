@@ -202,6 +202,15 @@ What changes for users of `microsim-stm32`.
 - STM32U545: the ADCs and the DAC run from HCLK, SYSCLK, PLL2's output R, the
   HSE, the HSI16 or MSIK. An ADC on HCLK with HPRE, or on PLL2 with an odd
   PLL2R, is a fault, as the manual rules both out.
+- STM32U545: the option TZEN, which a test sets with `Config::option`, turns
+  TrustZone on. The core starts in Secure state at SECBOOTADD0, the memories and
+  peripherals have their secure aliases, and the flash has its secure pages, by
+  watermark and by block, hide protection, BOOT_LOCK and the registers and the
+  interrupt of secure code. The GTZC has no model yet, so the SRAMs take Secure
+  and privileged accesses alone, as after a reset, and so do the peripherals
+  that are TrustZone-aware. The DMAs, SDMMC1 and OCTOSPI1 are a fault.
+- STM32U545: FLASH_PRIVBB1R1, FLASH_PRIVBB2R1 and FLASH_PRIVCFGR close pages and
+  the flash's registers to unprivileged code, where they were a fault.
 - STM32U545: OPAMP1, the operational amplifier, as a follower, with its
   programmable gain or with a circuit outside, with its slew rate, bandwidth and
   calibration. Its positive input can be the DAC. On the supply of the analog

@@ -6,12 +6,11 @@
 //! model then does for all of them. [`add`] puts a guard in front of it that
 //! refuses what the chip lacks.
 
-use std::task::Waker;
-
 use microsim_core::PeripheralFault;
-use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Signal, Size};
+use microsim_core::peripheral::{BusCx, Peripheral, Size};
 
 use crate::apb::Word;
+use crate::front::{Filter, Front};
 use crate::{Context, Names, PeripheralDescription};
 
 /// What a chip lacks of a register that a model has.
@@ -34,12 +33,11 @@ pub enum Lack {
 pub fn add(description: &PeripheralDescription, lacks: &'static [(u32, Lack)], cx: &mut Context) {
     let id = cx.builder.find(&description.name).expect("the peripheral was added");
     let (base, names) = (description.base, Names::new(description));
-    cx.builder.wrap(id, |inner| Lacking { inner, base, names, lacks });
+    cx.builder.wrap(id, |inner| Front { inner, filter: Lacking { base, names, lacks } });
 }
 
 /// The guard in front of a model.
 struct Lacking {
-    inner: Box<dyn Peripheral>,
     base: u32,
     names: Names,
     lacks: &'static [(u32, Lack)],
@@ -57,10 +55,16 @@ impl Lacking {
     }
 }
 
-impl MemoryMapped for Lacking {
-    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
+impl Filter for Lacking {
+    fn read(
+        &mut self,
+        inner: &mut dyn Peripheral,
+        addr: u32,
+        size: Size,
+        cx: &mut BusCx,
+    ) -> Result<u32, PeripheralFault> {
         let lacked = self.lacked(addr)?;
-        let value = self.inner.read(addr, size, cx)?;
+        let value = inner.read(addr, size, cx)?;
         Ok(match lacked {
             Lack::Flags(flags) => value & !Word::of(addr, size).read(flags),
             _ => value,
@@ -69,6 +73,7 @@ impl MemoryMapped for Lacking {
 
     fn write(
         &mut self,
+        inner: &mut dyn Peripheral,
         addr: u32,
         size: Size,
         value: u32,
@@ -90,69 +95,13 @@ impl MemoryMapped for Lacking {
         if let Some(what) = what {
             return Err(PeripheralFault::Unmodelled { what });
         }
-        self.inner.write(addr, size, value, cx)
-    }
-}
-
-/// Everything but the accesses goes to the model. The lint has every method be
-/// here, as a default would answer for the model.
-#[deny(clippy::missing_trait_methods)]
-impl Peripheral for Lacking {
-    fn poll(&mut self, cx: &mut BusCx) {
-        self.inner.poll(cx);
-    }
-
-    fn polled_when_shared_changes(&self) -> bool {
-        self.inner.polled_when_shared_changes()
-    }
-
-    fn runs_between_edges(&self) -> bool {
-        self.inner.runs_between_edges()
-    }
-
-    fn interrupts(&self, cycle: u64) -> u64 {
-        self.inner.interrupts(cycle)
-    }
-
-    fn interrupt_sources(&self, line: u32, cycle: u64) -> u32 {
-        self.inner.interrupt_sources(line, cycle)
-    }
-
-    fn reads_interrupt_sources(&self) -> bool {
-        self.inner.reads_interrupt_sources()
-    }
-
-    fn acknowledge(&mut self, vector: u32, cx: &mut BusCx) {
-        self.inner.acknowledge(vector, cx);
-    }
-
-    fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        self.inner.sleep(mode, cx)
-    }
-
-    fn signal(&mut self, signal: Signal, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        self.inner.signal(signal, cx)
-    }
-
-    fn reset_requested(&mut self, cx: &mut BusCx) -> bool {
-        self.inner.reset_requested(cx)
-    }
-
-    fn waker_set(&mut self, waker: Waker) {
-        self.inner.waker_set(waker);
-    }
-
-    fn reset(&mut self, cause: Reset, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        self.inner.reset(cause, cx)
-    }
-
-    fn reset_alone(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        self.inner.reset_alone(cx)
+        inner.write(addr, size, value, cx)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use microsim_core::peripheral::MemoryMapped;
     use microsim_core::sim::{Clock, Sim};
 
     use super::*;
@@ -186,10 +135,15 @@ mod tests {
         }
     }
 
+    /// `inner` at 0x4000, on a chip that lacks `lacks`.
+    fn front(inner: Memory, names: Names, lacks: &'static [(u32, Lack)]) -> Front<Lacking> {
+        Front { inner: Box::new(inner), filter: Lacking { base: 0x4000, names, lacks } }
+    }
+
     #[test]
     fn a_model_that_ignores_what_the_peripherals_share_still_does() {
         let names = Names { registers: vec![] };
-        let guard = Lacking { inner: Box::new(Memory([0; 2])), base: 0x4000, names, lacks: &[] };
+        let guard = front(Memory([0; 2]), names, &[]);
         assert!(!guard.polled_when_shared_changes());
     }
 
@@ -200,8 +154,8 @@ mod tests {
     fn writing_a_lacked_value_of_a_field_is_refused_by_its_name() {
         const LACKS: &[(u32, Lack)] = &[(0, Lack::Values(&[(0xF0, 0xB0), (0xF00, 0)], "AF11"))];
         let names = Names { registers: vec![(0, 4, "CR".into())] };
-        let inner = Box::new(Memory([0; 2]));
-        let mut guard = Lacking { inner, base: 0x4000, names, lacks: LACKS };
+        let inner = Memory([0; 2]);
+        let mut guard = front(inner, names, LACKS);
         let (sim, clock, mut effects) = (Sim::new(), Clock::new(8_000_000), vec![]);
         let mut cx = BusCx::new(1, sim.nets(), &clock, &mut effects);
         for (addr, size, value) in
@@ -222,8 +176,8 @@ mod tests {
     #[test]
     fn setting_a_lacked_bit_is_refused_and_the_rest_reaches_the_model() {
         let names = Names { registers: vec![(0, 4, "CR".into())] };
-        let inner = Box::new(Memory([0; 2]));
-        let mut guard = Lacking { inner, base: 0x4000, names, lacks: &[(0, Lack::Bits(0x0100))] };
+        let inner = Memory([0; 2]);
+        let mut guard = front(inner, names, &[(0, Lack::Bits(0x0100))]);
         let (sim, clock, mut effects) = (Sim::new(), Clock::new(8_000_000), vec![]);
         let mut cx = BusCx::new(1, sim.nets(), &clock, &mut effects);
         for (addr, size, value) in
@@ -242,8 +196,8 @@ mod tests {
     #[test]
     fn a_lacked_flag_reads_as_0_and_may_be_written() {
         let names = Names { registers: vec![] };
-        let inner = Box::new(Memory([0x0301, 0]));
-        let mut guard = Lacking { inner, base: 0x4000, names, lacks: &[(0, Lack::Flags(0x0200))] };
+        let inner = Memory([0x0301, 0]);
+        let mut guard = front(inner, names, &[(0, Lack::Flags(0x0200))]);
         let (sim, clock, mut effects) = (Sim::new(), Clock::new(8_000_000), vec![]);
         let mut cx = BusCx::new(1, sim.nets(), &clock, &mut effects);
         assert_eq!(guard.read(0x4000, Size::Word, &mut cx), Ok(0x0101));
@@ -256,8 +210,8 @@ mod tests {
     #[test]
     fn a_lacked_register_is_neither_read_nor_written() {
         let names = Names { registers: vec![] };
-        let inner = Box::new(Memory([0; 2]));
-        let mut guard = Lacking { inner, base: 0x4000, names, lacks: &[(4, Lack::Register)] };
+        let inner = Memory([0; 2]);
+        let mut guard = front(inner, names, &[(4, Lack::Register)]);
         let (sim, clock, mut effects) = (Sim::new(), Clock::new(8_000_000), vec![]);
         let mut cx = BusCx::new(1, sim.nets(), &clock, &mut effects);
         let fault = PeripheralFault::NoModel { register: None, offset: 4 };

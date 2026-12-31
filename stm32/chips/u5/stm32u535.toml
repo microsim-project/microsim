@@ -2,8 +2,8 @@
 #
 # Every peripheral's base address and size are the non-secure ones of RM0456
 # table 6, its interrupts from table 186, and its gate from sections 11.8.29 to
-# 11.8.36. As shipped, TZEN is 0 and TrustZone is off. The secure aliases, each
-# 0x1000_0000 above, are left to ENG-1558.
+# 11.8.36. The secure aliases, each 0x1000_0000 above, are not described: the
+# module `trustzone` adds them while TZEN is set.
 #
 # It is the STM32U545 without AES, SAES, PKA and OTFDEC1, which DS14217 table 2
 # does not have, and with 128 to 512 Kbytes of flash.

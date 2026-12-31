@@ -60,7 +60,6 @@ pub const FAMILY: Family = Family {
     // Section 15.2.2. The ID is made up.
     unique_id: Some(UniqueId { address: 0x1FFF_F7E8, default: b"SIM000000001" }),
     memory_map: MemoryMap {
-        sram_alias: None,
         // Section 1.2, figure 1-2.
         unmodelled: &[
             Unmodelled {
@@ -82,6 +81,7 @@ pub const FAMILY: Family = Family {
                 what: "the word that says whether a debugger is attached",
             },
         ],
+        ..MemoryMap::PLAIN
     },
     memories_add: |_, _| {},
     options_check: |_, _| Ok(()),

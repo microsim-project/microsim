@@ -339,7 +339,7 @@ pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Contex
     let last = description.base + description.size - 1;
     let id = cx.builder.peripheral(name, description.base, last, Async::new(regs, bus::behaviour));
     let sram = description.base + reg::SRAM;
-    cx.builder.claim(id, sram, sram + memory::SIZE as u32 - 1);
+    cx.claim(id, sram, sram + memory::SIZE as u32 - 1);
 }
 
 impl Regs {

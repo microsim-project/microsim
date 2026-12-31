@@ -429,7 +429,7 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
     };
     let last = description.base + description.size - 1;
     let id = cx.builder.peripheral(name, description.base, last, Async::new(regs, bus::behaviour));
-    cx.builder.claim(id, RAM, RAM_LAST);
+    cx.claim(id, RAM, RAM_LAST);
 }
 
 impl Regs {

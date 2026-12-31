@@ -22,6 +22,9 @@ pub struct MemoryMap {
     pub sram_alias: Option<u32>,
     /// Memories and aliases without a model.
     pub unmodelled: &'static [Unmodelled],
+    /// Those besides, while TrustZone is off and while it is on, on a chip that
+    /// has it.
+    pub trustzone: [&'static [Unmodelled]; 2],
 }
 
 /// Something on the chip without a model: touching it stops the run, naming it.
@@ -37,12 +40,17 @@ pub struct Unmodelled {
 
 impl MemoryMap {
     /// Nothing else, or nothing that is known of.
-    pub const PLAIN: MemoryMap = MemoryMap { sram_alias: None, unmodelled: &[] };
+    pub const PLAIN: MemoryMap =
+        MemoryMap { sram_alias: None, unmodelled: &[], trustzone: [&[], &[]] };
 }
 
 /// Add what `map` has without a model.
 pub(crate) fn add(map: &MemoryMap, cx: &mut Context) {
-    for &Unmodelled { name, ranges, what } in map.unmodelled {
+    #[cfg(feature = "stm32u5")]
+    let others = map.trustzone[usize::from(cx.trustzone)];
+    #[cfg(not(feature = "stm32u5"))]
+    let others = &[];
+    for &Unmodelled { name, ranges, what } in map.unmodelled.iter().chain(others) {
         let (first, others) = ranges.split_first().expect("it has a block");
         let id = cx.builder.peripheral(name, first.0, first.1, Refusing(what));
         for &(first, last) in others {

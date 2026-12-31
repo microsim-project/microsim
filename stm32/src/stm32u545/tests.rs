@@ -152,12 +152,10 @@ fn a_memory_without_a_model_and_a_secure_alias_fault_by_name() {
     }
 }
 
-/// TrustZone, other boot addresses and a hardware window watchdog are not
-/// modelled.
+/// Other boot addresses and a hardware window watchdog are not modelled.
 #[test]
 fn options_that_are_not_modelled_are_refused() {
-    for (option, value) in [("TZEN", 1), ("NSBOOTADD0", 0x40_0000), ("NSWBOOT0", 0), ("WWDG_SW", 0)]
-    {
+    for (option, value) in [("NSBOOTADD0", 0x40_0000), ("NSWBOOT0", 0), ("WWDG_SW", 0)] {
         let why = refused(Config::new(device()).option(option, value));
         assert!(why.contains(option), "{why}");
     }
@@ -386,8 +384,8 @@ fn a_reset_puts_flash_acr_back() {
 }
 
 /// RM0456 rev 7 section 7.9.1: bits 31:15, 10, 9 and 7:4 are reserved, and bit
-/// 14 is for the power-down in Sleep mode. Section 7.9.3 has FLASH_SECKEYR at
-/// 0x0C.
+/// 14 is for the power-down in Sleep mode. Section 7.9.25 has FLASH_OEM1KEYR1
+/// at 0x70.
 #[test]
 fn what_flash_does_not_model_is_refused() {
     let mut mcu = running(LOAD);
@@ -397,9 +395,9 @@ fn what_flash_does_not_model_is_refused() {
     }
     let what = "the power-down of the flash in Sleep mode (FLASH_ACR SLEEP_PD)";
     assert_eq!(mcu.write(FLASH_ACR, Size::Word, 1 << 14), refuses("FLASH", what));
-    let fault = PeripheralFault::NoModel { register: Some("SECKEYR".into()), offset: 0xC };
+    let fault = PeripheralFault::NoModel { register: Some("OEM1KEYR1".into()), offset: 0x70 };
     let no_model = ComponentFault::Peripheral { peripheral: "FLASH".into(), fault };
-    assert_eq!(mcu.write(FLASH_ACR + 0xC, Size::Word, 0x4567_0123), Err(in_u1(no_model)));
+    assert_eq!(mcu.write(FLASH_ACR + 0x70, Size::Word, 0x4567_0123), Err(in_u1(no_model)));
 }
 
 /// RM0456 rev 7 table 6.

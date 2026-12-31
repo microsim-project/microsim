@@ -87,6 +87,7 @@ pub mod stm32u545;
 mod backup_sram;
 mod factory;
 mod flash;
+mod front;
 #[cfg(feature = "stm32u5")]
 mod icache;
 #[cfg(feature = "stm32u5")]
@@ -104,6 +105,8 @@ mod signal_interrupt;
 mod supply;
 mod tamp;
 mod trigger;
+#[cfg(feature = "stm32u5")]
+pub mod trustzone;
 
 // These are public for `microsim-py32`, whose chips share models with these,
 // and for tests. They are no part of the API, and may change in any release.
@@ -1951,6 +1954,9 @@ pub struct Context<'a, 'b> {
     /// The peripherals with a clock of their own, and its frequency: see
     /// [`Context::own_clock`].
     own_clocks: Vec<(String, u64)>,
+    /// TrustZone is on: see [`trustzone`].
+    #[cfg(feature = "stm32u5")]
+    pub trustzone: bool,
 }
 
 impl<'a, 'b> Context<'a, 'b> {
@@ -1993,6 +1999,8 @@ impl<'a, 'b> Context<'a, 'b> {
             options: Vec::new(),
             revision: None,
             own_clocks: Vec::new(),
+            #[cfg(feature = "stm32u5")]
+            trustzone: false,
         }
     }
 
@@ -2052,6 +2060,25 @@ impl<'a, 'b> Context<'a, 'b> {
             self.builder.claim(id, first, last);
         }
         id
+    }
+
+    /// Show the memory `name`, which starts at `base`, at its secure alias too
+    /// while TrustZone is on.
+    #[cfg(feature = "stm32u5")]
+    pub fn secure_alias(&mut self, name: &str, base: u32) {
+        if let Some(alias) = trustzone::alias(base).filter(|_| self.trustzone) {
+            self.builder.alias(alias, name);
+        }
+    }
+
+    /// Give the peripheral `id` the addresses `first..=last` too, and those of
+    /// their secure alias while TrustZone is on.
+    #[cfg(feature = "stm32u5")]
+    pub fn claim(&mut self, id: PeripheralId, first: u32, last: u32) {
+        self.builder.claim(id, first, last);
+        if let Some(alias) = trustzone::alias(first).filter(|_| self.trustzone) {
+            self.builder.claim(id, alias, alias + (last - first));
+        }
     }
 
     /// Have the peripheral `name`, which its model adds, count an oscillator of
@@ -2550,6 +2577,11 @@ impl Describe<v8m::Config> for Config {
         let CoreConfig::Armv8m(core) = self.device.core else {
             return Err(self.other_core());
         };
+        #[cfg(feature = "stm32u5")]
+        let core = match trustzone::is_on(self.device, &self.options) {
+            true => trustzone::core(core, self.options[flash::u5::SECBOOTADD0R]),
+            false => core,
+        };
         (*self).with_core(sim, wiring, core)
     }
 }
@@ -2862,6 +2894,11 @@ fn describe<K>(
     memories(chip, &mut builder);
     let board = bond(chip, board)?;
     let mut cx = Context::new(sim, &mut builder, chip.family, &chip.gates, (hsi, lsi));
+    #[cfg(feature = "stm32u5")]
+    if trustzone::is_on(chip, &words) {
+        cx.trustzone = true;
+        trustzone::memories_alias(chip, &mut cx);
+    }
     cx.board = board;
     cx.bonds = chip.bonds.clone();
     factory::add(&factory, &mut cx);
@@ -2874,13 +2911,7 @@ fn describe<K>(
     cx.options = words;
     (chip.family.memories_add)(chip, &mut cx);
     cx.revision = revision;
-    for peripheral in &chip.peripherals {
-        match model(chip.family, &peripheral.kind) {
-            Some(model) => add(peripheral, &model, chip, &mut cx),
-            None => Unmodelled::add(peripheral, &mut cx),
-        }
-        sources_place(peripheral, cx.builder);
-    }
+    peripherals_add(chip, &mut cx);
     cx.shared.nrst = chip.nrst.as_deref().and_then(gpio);
     // A flash that knows of the others has set them already.
     let loaded = cx.shared.loaded;
@@ -2912,6 +2943,26 @@ fn describe<K>(
     let from = reset::Sources { nrst, woken };
     reset::add(sim, &mut builder, traits, &from, nrst_mode, irhen, reset_times);
     Ok(builder)
+}
+
+/// Add the peripherals of `chip`, with their secure aliases while TrustZone is
+/// on.
+fn peripherals_add(chip: &Description, cx: &mut Context) {
+    for peripheral in &chip.peripherals {
+        match model(chip.family, &peripheral.kind) {
+            Some(model) => add(peripheral, &model, chip, cx),
+            None => Unmodelled::add(peripheral, cx),
+        }
+        sources_place(peripheral, cx.builder);
+        #[cfg(feature = "stm32u5")]
+        if cx.trustzone {
+            trustzone::firewall_add(peripheral, cx);
+        }
+    }
+    #[cfg(feature = "stm32u5")]
+    if cx.trustzone {
+        trustzone::srams_add(chip, cx);
+    }
 }
 
 /// Add the flash and the RAMs of `chip`, and their aliases.
@@ -3053,7 +3104,7 @@ fn register_runs(registers: &[Register]) -> Vec<(u32, u32)> {
 
 /// The names of a peripheral's registers, for the faults it raises.
 #[doc(hidden)]
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Names {
     /// The offset, size in bytes and name of each register.
     registers: Vec<(u32, u32, String)>,
@@ -3072,15 +3123,17 @@ impl Names {
         Names { registers }
     }
 
+    /// The name of the register that has `offset`, if one does.
+    pub fn at(&self, offset: u32) -> Option<&str> {
+        let mut registers = self.registers.iter();
+        let found = registers.find(|(start, size, _)| (*start..start + size).contains(&offset));
+        found.map(|(_, _, name)| &name[..])
+    }
+
     /// The fault for an access at `offset` that the model does not
     /// implement, naming the register the description has there.
     pub fn no_model(&self, offset: u32) -> PeripheralFault {
-        let register = self
-            .registers
-            .iter()
-            .find(|(start, size, _)| (*start..start + size).contains(&offset))
-            .map(|(_, _, name)| name.clone());
-        PeripheralFault::NoModel { register, offset }
+        PeripheralFault::NoModel { register: self.at(offset).map(Into::into), offset }
     }
 }
 

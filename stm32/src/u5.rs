@@ -112,11 +112,12 @@ type Extras = (&'static [ModelledRegister], &'static [(&'static str, Direction)]
 
 /// The model for a kind of peripheral of the series, if there is one.
 pub(crate) fn model(kind: &str) -> Option<Model> {
-    // The interrupts of secure code, which TrustZone, off, never requests
-    // (RM0456 rev 7 table 118), and those of EXTI lines without a model.
+    // The interrupts of secure code (RM0456 rev 7 table 118), which stops the
+    // run as it makes a part of these secure or enables them, and those of EXTI
+    // lines without a model.
     let unraised: &[_] = match kind {
         "exti" => exti::u5::UNRAISED,
-        "flash" | "rcc" | "rtc" => &["S"],
+        "rcc" | "rtc" => &["S"],
         _ => &[],
     };
     let (add, registers): (Constructor, _) = match kind {
@@ -264,7 +265,9 @@ impl MemoryMap {
                 ranges: &[(0x0BF9_0000, 0x0BF9_7FFF)],
                 what: "the bootloader in the system memory",
             },
-            Unmodelled {
+        ],
+        trustzone: [
+            &[Unmodelled {
                 name: "secure alias",
                 ranges: &[
                     (0x0C00_0000, 0x0FFF_FFFF),
@@ -272,7 +275,13 @@ impl MemoryMap {
                     (0x5000_0000, 0x5FFF_FFFF),
                 ],
                 what: "an address for secure code, with TrustZone off",
-            },
+            }],
+            // Table 51.
+            &[Unmodelled {
+                name: "RSS",
+                ranges: &[(0x0FF8_0000, 0x0FF8_7FFF)],
+                what: "the root security services (RSS)",
+            }],
         ],
     };
 }
@@ -303,6 +312,17 @@ impl Family {
             "WRP2B_PEND",
             "SRAM2_ECC",
             "BKPRAM_ECC",
+            "TZEN",
+            "SECBOOTADD0",
+            "BOOT_LOCK",
+            "SECWM1_PSTRT",
+            "SECWM1_PEND",
+            "HDP1EN",
+            "HDP1_PEND",
+            "SECWM2_PSTRT",
+            "SECWM2_PEND",
+            "HDP2EN",
+            "HDP2_PEND",
         ],
         // DS14216 rev 5 table 82.
         hsi: hsi::Symbols { hz: 16_000_000, frequency: "fHSI16", start_up: "tsu(HSI16)" },

@@ -14,6 +14,7 @@ use crate::stm32u545::{Config, Param, Standalone, device};
 mod options;
 mod otp;
 mod power_down;
+mod secure;
 
 const FLASH: u32 = 0x0800_0000;
 const BANK_2: u32 = 0x0804_0000;
@@ -24,12 +25,22 @@ const TARGET: u32 = FLASH + 8 * PAGE;
 const IRQ: u32 = 6;
 
 /// The stubs, each followed by `b .`: `str r1, [r0]`, `strh r1, [r0]`, `ldr r2,
-/// [r0]`, and `stmia r0!, {r1-r4}` as often as `r5` says.
-const STUBS: [&[u16]; 4] = [&[0x6001], &[0x8001], &[0x6802], &[0xC01E, 0x3D01, 0xD1FC]];
+/// [r0]`, `stmia r0!, {r1-r4}` as often as `r5` says, `msr control, r1`, and
+/// `cpsid i`, `wfi` and `movs r2, #1`.
+const STUBS: [&[u16]; 6] = [
+    &[0x6001],
+    &[0x8001],
+    &[0x6802],
+    &[0xC01E, 0x3D01, 0xD1FC],
+    &[0xF381, 0x8814],
+    &[0xB672, 0xBF30, 0x2201],
+];
 const STORE: usize = 0;
 const STORE_HALF: usize = 1;
 const LOAD: usize = 2;
 const PROGRAM: usize = 3;
+const CONTROL: usize = 4;
+const SLEEP: usize = 5;
 const LOOP: u16 = 0xE7FE;
 /// Where the stubs are in the RAM and in the flash.
 const IN_RAM: u32 = 0x2000_0800;

@@ -8,15 +8,16 @@
 //! DAC1, OPAMP1, the USB as a device, FDCAN1, SDMMC1, the delay blocks and
 //! VREFBUF have models.
 //! The other peripherals have none, and stop the run when touched, naming the
-//! register. So do the bootloader and the addresses for secure code.
+//! register. So does the bootloader.
 //!
 //! It has all the low-power modes: Sleep, Stop 0 to Stop 3, Standby and
 //! Shutdown. Its pin NRST resets it, and is low during a reset of its own (see
 //! [`crate::reset`]).
 //!
 //! Its core is a Cortex-M33, so it is built as a [`Mcu`], the ARMv8-M one.
-//! It has the MPU. TrustZone is off, as TZEN is 0 in the option bytes as
-//! shipped, and another value is refused.
+//! It has the MPU. TrustZone is off as shipped, and then the addresses for
+//! secure code are a fault. A test turns it on with the option TZEN: see
+//! [`crate::trustzone`].
 
 use std::sync::OnceLock;
 

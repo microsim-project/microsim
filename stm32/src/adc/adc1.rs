@@ -491,8 +491,10 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         changed_at: 0,
         user: User::default(),
     };
-    let last = base + reg::COMMON + description.size - 1;
-    cx.builder.peripheral(name, base, last, Async::new(regs, behaviour));
+    let size = description.size;
+    let id = cx.builder.peripheral(name, base, base + (size - 1), Async::new(regs, behaviour));
+    let common = base + reg::COMMON;
+    cx.claim(id, common, common + (size - 1));
 }
 
 /// Add the common registers, which are the ADC's.
