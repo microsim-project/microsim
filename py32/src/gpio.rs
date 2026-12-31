@@ -78,6 +78,69 @@ pub fn f031_add(description: &PeripheralDescription, chip: &Description, cx: &mu
     }
 }
 
+/// What the PY32F021 lacks of AFRL and AFRH, by port: the functions of I2C2 in
+/// tables 3-3 to 3-5 of PY32F021 Datasheet (Chinese) V0.5. Its table 1-1 has
+/// one I2C, and PY32F021 Reference Manual (Chinese) V0.5 chapter 8 no clock for
+/// another.
+// TODO: check on hardware whether I2C2 is there.
+const F021_LACKS: [(char, &[(u32, Lack)]); 3] = [
+    (
+        'A',
+        &[
+            (0x20, no_i2c2(&[function(2, 11), function(3, 11), function(7, 11)])),
+            (
+                0x24,
+                no_i2c2(&[
+                    function(8, 11),
+                    function(9, 11),
+                    function(10, 11),
+                    function(11, 11),
+                    function(12, 11),
+                ]),
+            ),
+        ],
+    ),
+    (
+        'B',
+        &[
+            (0x20, no_i2c2(&[function(6, 11), function(7, 11)])),
+            (0x24, no_i2c2(&[function(8, 5), function(8, 14), function(10, 11), function(11, 11)])),
+        ],
+    ),
+    (
+        'F',
+        &[(
+            0x20,
+            no_i2c2(&[
+                function(0, 11),
+                function(1, 11),
+                function(5, 11),
+                function(5, 12),
+                function(6, 11),
+                function(6, 12),
+            ]),
+        )],
+    ),
+];
+
+const fn no_i2c2(functions: &'static [(u32, u32)]) -> Lack {
+    Lack::Values(functions, "a pin function of I2C2 (GPIO AFRL or AFRH), which the PY32F021 lacks")
+}
+
+/// The field of `pin` in AFRL or AFRH, and its value for `function`.
+const fn function(pin: u32, function: u32) -> (u32, u32) {
+    let shift = 4 * (pin % 8);
+    (0xF << shift, function << shift)
+}
+
+/// Add a port of the PY32F021, which are the PY32F031's: PY32F021 Reference
+/// Manual (Chinese) V0.5 section 9.1.
+pub fn f021_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    f031_add(description, chip, cx);
+    let lacks = F021_LACKS.iter().find(|(letter, _)| description.name.ends_with(*letter));
+    lacking::add(description, lacks.expect("the chip has ports A, B and F").1, cx);
+}
+
 /// The PY32F032's registers that reset to something else than with SWD_MODE at
 /// 00, by port and by SWD_MODE at 01, 10 and 11: PY32F032 Reference Manual
 /// (Chinese) V0.3 sections 9.4.1, 9.4.3 and 9.4.4.

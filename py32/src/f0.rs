@@ -12,7 +12,9 @@
 //! PY32F071-E Datasheet V1.4 and the PY32F072-E Datasheet V1.2, the PY32F031
 //! Reference Manual V0.6 and the PY32F031 Datasheet V1.1, the PY32L020
 //! Reference Manual V1.3 and the PY32L020 Datasheet V2.0, the PY32F032
-//! Reference Manual (Chinese) V0.3 and the PY32F032 Datasheet V0.11.
+//! Reference Manual (Chinese) V0.3 and the PY32F032 Datasheet V0.11, the
+//! PY32F021 Reference Manual (Chinese) V0.5 and the PY32F021 Datasheet
+//! (Chinese) V0.5.
 
 use microsim_desc::Chip;
 use microsim_stm32::clocks::FlashLimits;
@@ -187,6 +189,11 @@ pub const F031_FAMILY: Family = Family {
     // Section 4.3 of the same has the PY32F030's layout of the unique ID.
     ..FAMILY
 };
+
+/// The PY32F021's family. Its options, the latencies, the strengths and the
+/// factory's words are the PY32F031's: PY32F021 Reference Manual (Chinese) V0.5
+/// sections 4.4.1, 4.4.2, 4.8.1 and 10.1.7.
+pub const F021_FAMILY: Family = F031_FAMILY;
 
 /// The PY32F032's family.
 pub const F032_FAMILY: Family = Family {
@@ -400,6 +407,7 @@ fn model(kind: &str) -> Option<Model> {
         "wwdg" => (wwdg::add, microsim_stm32::wwdg::REGISTERS, &[]),
         _ => f040_model(kind)
             .or_else(|| f031_model(kind))
+            .or_else(|| f021_model(kind))
             .or_else(|| f032_model(kind))
             .or_else(|| l020_model(kind))?,
     };
@@ -489,6 +497,18 @@ fn f031_model(kind: &str) -> Option<Parts> {
     })
 }
 
+/// The same for the kinds that only the PY32F021 has.
+fn f021_model(kind: &str) -> Option<Parts> {
+    Some(match kind {
+        "gpio_f021" => (gpio::f021_add, microsim_stm32::gpio::REGISTERS, &[]),
+        "opa_f021" => (opa::f021_add, opa::F031_REGISTERS, &[]),
+        "pwr_f021" => (pwr::f021_add, pwr::F031_REGISTERS, &[]),
+        "rcc_f021" => (rcc::f021_add, rcc::F040_REGISTERS, rcc::SIGNALS),
+        "syscfg_f021" => (syscfg::f040::f021_add, syscfg::f040::F031_REGISTERS, &[]),
+        _ => return None,
+    })
+}
+
 /// The same for the kinds that only the PY32F032 has.
 fn f032_model(kind: &str) -> Option<Parts> {
     Some(match kind {
@@ -544,8 +564,8 @@ const FILE: &str = include_str!("../chips/f0/family.toml");
 ///
 /// Those of the other chips that differ from the PY32F030's in bits alone have
 /// the same files, and so have those of the PY32F002B-C that differ from the
-/// PY32F002B's in them, and those of the PY32L020 that differ from the
-/// PY32F002B-C's.
+/// PY32F002B's in them, those of the PY32L020 that differ from the
+/// PY32F002B-C's, and those of the PY32F021 that differ from the PY32F031's.
 const KINDS: &[(&str, &str)] = &[
     ("adc", include_str!("../chips/f0/adc.toml")),
     ("adc_f002a", include_str!("../chips/f0/adc.toml")),
@@ -603,6 +623,7 @@ const KINDS: &[(&str, &str)] = &[
     ("flash_l020", include_str!("../chips/f0/flash_f002b.toml")),
     ("gpio", include_str!("../chips/f0/gpio.toml")),
     ("gpio_f002b", include_str!("../chips/f0/gpio.toml")),
+    ("gpio_f021", include_str!("../chips/f0/gpio.toml")),
     ("gpio_f031", include_str!("../chips/f0/gpio.toml")),
     ("gpio_f032", include_str!("../chips/f0/gpio_f032.toml")),
     ("gpio_f040", include_str!("../chips/f0/gpio.toml")),
@@ -627,6 +648,7 @@ const KINDS: &[(&str, &str)] = &[
     ("lpuart_f032", include_str!("../chips/f0/lpuart_f032.toml")),
     ("opa", include_str!("../chips/f0/opa.toml")),
     ("opa2_f032", include_str!("../chips/f0/opa2_f032.toml")),
+    ("opa_f021", include_str!("../chips/f0/opa_f031.toml")),
     ("opa_f031", include_str!("../chips/f0/opa_f031.toml")),
     ("opa_f032", include_str!("../chips/f0/opa_f032.toml")),
     ("opa_f07x", include_str!("../chips/f0/opa.toml")),
@@ -635,6 +657,7 @@ const KINDS: &[(&str, &str)] = &[
     ("pwr_f002a", include_str!("../chips/f0/pwr_f002a.toml")),
     ("pwr_f002b", include_str!("../chips/f0/pwr_f002b.toml")),
     ("pwr_f002b_c", include_str!("../chips/f0/pwr_f002b_c.toml")),
+    ("pwr_f021", include_str!("../chips/f0/pwr_f031.toml")),
     ("pwr_f031", include_str!("../chips/f0/pwr_f031.toml")),
     ("pwr_f032", include_str!("../chips/f0/pwr_f032.toml")),
     ("pwr_f040", include_str!("../chips/f0/pwr_f040.toml")),
@@ -644,6 +667,7 @@ const KINDS: &[(&str, &str)] = &[
     ("rcc_f002b", include_str!("../chips/f0/rcc_f002b.toml")),
     ("rcc_f002b_c", include_str!("../chips/f0/rcc_f002b_c.toml")),
     ("rcc_f003", include_str!("../chips/f0/rcc_f003.toml")),
+    ("rcc_f021", include_str!("../chips/f0/rcc_f031.toml")),
     ("rcc_f031", include_str!("../chips/f0/rcc_f031.toml")),
     ("rcc_f032", include_str!("../chips/f0/rcc_f032.toml")),
     ("rcc_f040", include_str!("../chips/f0/rcc_f040.toml")),
@@ -662,6 +686,7 @@ const KINDS: &[(&str, &str)] = &[
     ("syscfg_f002a", include_str!("../chips/f0/syscfg_f002a.toml")),
     ("syscfg_f002b", include_str!("../chips/f0/syscfg_f002b.toml")),
     ("syscfg_f002b_c", include_str!("../chips/f0/syscfg_f002b.toml")),
+    ("syscfg_f021", include_str!("../chips/f0/syscfg_f031.toml")),
     ("syscfg_f031", include_str!("../chips/f0/syscfg_f031.toml")),
     ("syscfg_f032", include_str!("../chips/f0/syscfg_f032.toml")),
     ("syscfg_f040", include_str!("../chips/f0/syscfg_f040.toml")),
@@ -732,6 +757,11 @@ pub fn py32f002b() -> Result<Chip, Error> {
 /// The PY32F002B-C, as its description files give it.
 pub fn py32f002b_c() -> Result<Chip, Error> {
     Ok(microsim_desc::load(FILE, KINDS, include_str!("../chips/f0/py32f002b_c.toml"))?)
+}
+
+/// The PY32F021, as its description files give it.
+pub fn py32f021() -> Result<Chip, Error> {
+    Ok(microsim_desc::load(FILE, KINDS, include_str!("../chips/f0/py32f021.toml"))?)
 }
 
 /// The PY32F031, as its description files give it.

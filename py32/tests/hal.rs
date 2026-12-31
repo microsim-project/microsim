@@ -18,8 +18,8 @@ use microsim_parts::memory::{eeprom_24xx, w25q16jv};
 use microsim_proto::can::{Frame, Id};
 use microsim_proto::{can, i2c, spi, usb};
 use microsim_py32::{
-    Config, Description, Param, Standalone, py32f002a, py32f002b, py32f003, py32f030, py32f031,
-    py32f032, py32f040, py32f040_e, py32f072, py32f072_e, py32l020,
+    Config, Description, Param, Standalone, py32f002a, py32f002b, py32f003, py32f021, py32f030,
+    py32f031, py32f032, py32f040, py32f040_e, py32f072, py32f072_e, py32l020,
 };
 
 /// The other end of the console.
@@ -96,6 +96,12 @@ impl Board {
 
     fn f031_wired(program: &str, wires: &[[&str; 2]]) -> Board {
         Board::wired(py32f031::device(), &format!("py32f031-{program}"), wires)
+    }
+
+    /// The PY32F021, on which the PY32F031's programs run. Puya has no firmware
+    /// package for it.
+    fn f021(program: &str) -> Board {
+        Board::new(py32f021::device(), &format!("py32f031-{program}"))
     }
 
     fn f032(program: &str) -> Board {
@@ -246,6 +252,11 @@ fn gpio_delays_and_external_interrupts() {
 }
 
 #[test]
+fn gpio_delays_and_external_interrupts_on_the_py32f021() {
+    edges_and_delays(Board::f021("gpio"));
+}
+
+#[test]
 fn gpio_delays_and_external_interrupts_on_the_py32f031() {
     edges_and_delays(Board::f031("gpio"));
 }
@@ -267,11 +278,13 @@ fn gpio_delays_and_external_interrupts_on_the_py32f040_e() {
 
 #[track_caller]
 fn edges_and_delays(mut b: Board) {
-    let pins = [b.pin("PB3"), b.pin("PA12")];
-    let [pb3, pa12] = pins.map(|net| b.drive(net, Drive::High));
+    let pb3 = b.pin("PB3");
+    let pb3 = b.drive(pb3, Drive::High);
+    // The PY32F021 has no pin for PA12: its four edges are all on PB3.
+    let other = b.mcu.pad("PA12").ok().map_or(pb3, |net| b.drive(net, Drive::High));
     b.run(Time::from_ms(50), move |cx, mut console| async move {
         console.expect("ready").await;
-        for driver in [pb3, pa12] {
+        for driver in [pb3, other] {
             for drive in [Drive::Low, Drive::High] {
                 cx.delay(Time::from_ms(1)).await;
                 cx.drive(driver, drive);
@@ -299,6 +312,11 @@ fn the_usart_echoes_polled_by_interrupt_and_by_dma() {
 #[test]
 fn the_py32f031s_usart_echoes_polled_by_interrupt_and_by_dma() {
     echo(Board::f031("uart"));
+}
+
+#[test]
+fn the_py32f021s_usart_echoes_polled_by_interrupt_and_by_dma() {
+    echo(Board::f021("uart"));
 }
 
 #[test]
@@ -341,6 +359,11 @@ fn the_py32f031s_spi_works_a_flash() {
 }
 
 #[test]
+fn the_py32f021s_spi_works_a_flash() {
+    work_a_flash(Board::f021("spi"));
+}
+
+#[test]
 fn the_py32f032s_spi_works_a_flash() {
     work_a_flash(Board::f032("spi"));
 }
@@ -375,6 +398,11 @@ fn the_i2c_works_an_eeprom_polled_by_interrupt_and_by_dma() {
 #[test]
 fn the_py32f031s_i2c_works_an_eeprom() {
     work_an_eeprom(Board::f031("i2c"));
+}
+
+#[test]
+fn the_py32f021s_i2c_works_an_eeprom() {
+    work_an_eeprom(Board::f021("i2c"));
 }
 
 #[test]
@@ -419,6 +447,11 @@ fn a_target_answers_on_both_buses() {
 #[test]
 fn the_py32f031_answers_on_both_buses() {
     ask_a_target(Board::f031("target"));
+}
+
+#[test]
+fn the_py32f021_answers_on_both_buses() {
+    ask_a_target(Board::f021("target"));
 }
 
 #[test]
@@ -499,6 +532,11 @@ fn the_py32f031s_timers_make_and_measure_waves() {
 }
 
 #[test]
+fn the_py32f021s_timers_make_and_measure_waves() {
+    make_and_measure_waves(Board::f021("timers"), 72.0);
+}
+
+#[test]
 fn the_py32f032s_timers_make_and_measure_waves() {
     make_and_measure_waves(Board::f032("timers"), 72.0);
 }
@@ -571,6 +609,11 @@ fn the_py32f031s_stop_mode_ends_by_a_pin_the_lptim_and_the_rtc() {
 }
 
 #[test]
+fn the_py32f021s_stop_mode_ends_by_a_pin_the_lptim_and_the_rtc() {
+    stop_and_wake(Board::f021("stop"));
+}
+
+#[test]
 fn the_py32f032s_stop_mode_ends_by_a_pin_the_lptim_and_the_rtc() {
     stop_and_wake(Board::f032("stop"));
 }
@@ -618,6 +661,11 @@ fn the_flash_is_programmed_and_then_protected() {
 #[test]
 fn the_py32f031s_flash_is_programmed_and_then_protected() {
     program_and_protect(Board::f031("storage"), 32);
+}
+
+#[test]
+fn the_py32f021s_flash_is_programmed_and_then_protected() {
+    program_and_protect(Board::f021("storage"), 32);
 }
 
 #[test]
@@ -796,7 +844,16 @@ fn measure_and_amplify(mut b: Board, vrefbuf: f64) {
 /// Manual V0.6 chapters 14 and 15.
 #[test]
 fn the_py32f031s_analogue_parts_measure_and_amplify() {
-    let mut b = Board::f031("measure");
+    analogue_parts_work(Board::f031("measure"));
+}
+
+#[test]
+fn the_py32f021s_analogue_parts_measure_and_amplify() {
+    analogue_parts_work(Board::f021("measure"));
+}
+
+#[track_caller]
+fn analogue_parts_work(mut b: Board) {
     b.supply("PA0", 0.825);
     b.supply("PA4", 1.25);
     b.supply("PB3", 2.0);
@@ -849,7 +906,16 @@ fn the_py32f031s_spi_and_i2c_work_with_each_other() {
 /// PY32F031 Reference Manual V0.6 section 31.3.2.
 #[test]
 fn the_py32f031s_coprocessors_calculate() {
-    let mut b = Board::f031("maths");
+    calculate(Board::f031("maths"));
+}
+
+#[test]
+fn the_py32f021s_coprocessors_calculate() {
+    calculate(Board::f021("maths"));
+}
+
+#[track_caller]
+fn calculate(mut b: Board) {
     // The HAL reads CORDIC_MOD after an overflow too, and nothing uses it.
     b.mcu.sim.allow(FindingKind::UndefinedRegister);
     b.run(Time::from_ms(30), |_, mut console| async move {

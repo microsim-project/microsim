@@ -157,6 +157,9 @@
 //!   (section 6.3.2, and AN1038 V1.6). Not to is a finding.
 //! - SYSCFGEN is as on the PY32F040-E (section 8.6.16).
 //!
+//! The PY32F021's (PY32F021 Reference Manual (Chinese) V0.5 chapter 8) is the
+//! PY32F031's without the LSE.
+//!
 //! The PY32F032's (PY32F032 Reference Manual (Chinese) V0.3 chapter 8) is the
 //! PY32F031's but for this:
 //!
@@ -946,6 +949,36 @@ const F031: Traits = Traits {
     ..F040
 };
 
+/// The PY32F021, which has no LSE: PY32F021 Reference Manual (Chinese) V0.5
+/// sections 8.6.1 to 8.6.19.
+///
+/// RCC_ECSCR still has bits 17:16 at 1 after reset, where the PY32F031 has
+/// LSE_DRIVER (section 8.6.5).
+const F021: Traits = Traits {
+    reserved: &[
+        (ICSCR, LSI_STARTUP),
+        (ECSCR, LSE_DRIVER | LSE_STARTUP),
+        (CIER, LSERDYF),
+        (CICR, LSERDYF | LSECSSC),
+        (BDCR, LSEON | LSEBYP | LSECSSON | LSCOEN | LSCOSEL),
+    ],
+    reserved_values: &[
+        (CFGR, SW, LSE),
+        (CFGR, MCOSEL, 0b0111 << 24),
+        (CCIPR, LPTIMSEL, LPTIM_LSE),
+        (BDCR, RTCSEL, RTCSEL_LSE),
+    ],
+    // PY32F021 Datasheet (Chinese) V0.5 table 5-12: 1.6 ms at 4 MHz and 0.3 ms
+    // at 32 MHz, with HSE_STARTUP at 00. The frequencies between them are on a
+    // line, as for the PY32F030.
+    hse_start_up: |hz| {
+        Time::from_ns(
+            1_600_000 - 1_300_000 * (hz.clamp(4_000_000, 32_000_000) - 4_000_000) / 28_000_000,
+        )
+    },
+    ..F031
+};
+
 /// The PY32F032: PY32F032 Reference Manual (Chinese) V0.3 sections 8.7.1 to
 /// 8.7.19.
 const F032: Traits = Traits {
@@ -1251,6 +1284,11 @@ pub fn f040_e_add(description: &PeripheralDescription, chip: &Description, cx: &
 /// Add the PY32F031's RCC.
 pub fn f031_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     add_with(F031, description, chip, cx);
+}
+
+/// Add the PY32F021's RCC.
+pub fn f021_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    add_with(F021, description, chip, cx);
 }
 
 /// Add the PY32F032's RCC.

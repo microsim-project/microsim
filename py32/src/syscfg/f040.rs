@@ -24,7 +24,9 @@
 //! SYSCFG_IOCFG has PA_EHS and PB_EHS, which have eight pads sink more (see
 //! [`F031_STRENGTHS`]), and the bits that make a pin one for I2C, which are
 //! kept. PA_ANA2EN to PF_ANA2EN connect a pad to the comparators and the LCD
-//! controller, on the signals of [`analog2_of`].
+//! controller, on the signals of [`analog2_of`]. The PY32F021's lacks the DMA's
+//! requests of the peripherals that the chip does not have (PY32F021 Reference
+//! Manual (Chinese) V0.5 section 10.1.3).
 //!
 //! The PY32F032's (PY32F032 Reference Manual (Chinese) V0.3 section 10.1) has
 //! no source of a timer to select, and the voltage detector as the only break
@@ -298,6 +300,9 @@ const F031: Traits = Traits {
     pull_ups: (PF_PU_IIC, "the pull-ups for I2C on PF5 and PF6 (SYSCFG_IOCFG PF_PU_IIC)"),
 };
 
+/// PY32F021 Reference Manual (Chinese) V0.5 section 10.1.
+const F021: Traits = Traits { request: |number, _, _| dma::f021_request(number), ..F031 };
+
 /// PY32F032 Reference Manual (Chinese) V0.3 section 10.1.
 const F032: Traits = Traits {
     breaks: F032_BREAKS,
@@ -409,6 +414,11 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
 /// Add the PY32F040-E's SYSCFG.
 pub fn e_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     add_with(Traits { filters: E_FILTERS, ..F040 }, true, description, chip, cx);
+}
+
+/// Add the PY32F021's SYSCFG.
+pub fn f021_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    add_with(F021, true, description, chip, cx);
 }
 
 /// Add the PY32F031's SYSCFG.
@@ -912,6 +922,22 @@ mod tests {
         for value in [0x003F_3F21, 0x003F_3F3E, 0x3F3F_3F3F] {
             assert!(mcu.write(SYSCFG + reg::CFGR3, Size::Word, value).is_err(), "{value:#x}");
         }
+    }
+
+    /// PY32F021 Reference Manual (Chinese) V0.5 section 10.1.3: 0 to 0x1B are
+    /// requests, 0x1C to 0x20, which are those of USART3, I2C2 and the LCD
+    /// controller on the PY32F031, are reserved, and so are the others.
+    #[test]
+    fn the_py32f021s_dma_requests_end_at_0x1b() {
+        let config = Config::new(crate::py32f021::device()).skip_start_up();
+        let mut mcu = Standalone::new(config).unwrap();
+        clock(&mut mcu);
+        let field = |number: u32| 0x003F_3F00 | number;
+        for number in 0..0x3F {
+            let written = mcu.write(SYSCFG + reg::CFGR3, Size::Word, field(number));
+            assert_eq!(written.is_ok(), number <= 0x1B, "{number:#x}");
+        }
+        assert_eq!(mcu.write(SYSCFG + reg::CFGR3, Size::Word, field(0x3F)), Ok(()));
     }
 
     /// A PY32F032 with SYSCFG clocked: PY32F032 Reference Manual (Chinese) V0.3

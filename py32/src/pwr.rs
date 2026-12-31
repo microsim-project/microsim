@@ -248,6 +248,14 @@ const F031: Traits = Traits {
 };
 const SRAM_RETV_CTRL: u32 = 1 << 18;
 
+/// PY32F021 Reference Manual (Chinese) V0.5 section 6.6.1.
+///
+/// PY32F021 Datasheet (Chinese) V0.5 table 5-10 has the chip wake in the
+/// PY32F031's 6.5 us and 10.2 us with the HSI at 24 MHz, but table 5-13 has the
+/// HSI start in 2 us and not in 1.9 us. The datasheet gives no time for another
+/// frequency, for which the model takes the PY32F031's.
+const F021: Traits = Traits { overlap: Time::from_ns(1_950), ..F031 };
+
 /// PY32F032 Reference Manual (Chinese) V0.3 section 6.4.1.
 ///
 /// PY32F032 Datasheet V0.11 table 5-13 has the chip wake in 15 us with the HSI
@@ -421,8 +429,10 @@ pub fn freezes(kind: &str) -> bool {
 
 /// `kind` without the name of the chip whose variant it is.
 fn common_kind(kind: &str) -> &str {
-    let suffixes =
-        ["_f002a", "_f002b", "_f002b_c", "_f031", "_f032", "_f040", "_f040_e", "_f07x_e", "_l020"];
+    let suffixes = [
+        "_f002a", "_f002b", "_f002b_c", "_f021", "_f031", "_f032", "_f040", "_f040_e", "_f07x_e",
+        "_l020",
+    ];
     suffixes.iter().find_map(|suffix| kind.strip_suffix(suffix)).unwrap_or(kind)
 }
 
@@ -455,6 +465,11 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
 /// Add the PY32F040's PWR.
 pub fn f040_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     add_with(F040, description, chip, cx);
+}
+
+/// Add the PY32F021's PWR.
+pub fn f021_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    add_with(F021, description, chip, cx);
 }
 
 /// Add the PY32F031's PWR.

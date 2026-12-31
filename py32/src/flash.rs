@@ -166,8 +166,9 @@
 //! During an operation the core waits for the flash, and code in the SRAM runs
 //! on. On the PY32F031 and the PY32F071-E the CPU "will stop functioning" then
 //! (PY32F031 Datasheet V1.1 table 5-20 note 2, PY32F071-E Datasheet V1.4 table
-//! 5-19 note 2), and the model faults. The other chips' documents do not say
-//! so.
+//! 5-19 note 2), and the model faults. It does so on the PY32F021 too, which is
+//! a PY32F031 with less in it. Its documents do not say so, nor do those of
+//! the other chips.
 // TODO: check on hardware which chips stop.
 //!
 //! # Not modelled
@@ -363,7 +364,7 @@ const F031_USER: UserPage =
     UserPage { address: 0x1FFF_0D00, program: UPG, erase: UPER, start: UPGSTRT, locked: USRLOCK };
 
 /// The chips whose CPU stops if it runs code from the SRAM during an operation.
-const STOPS_IN_SRAM: [&str; 2] = ["PY32F031", "PY32F071-E"];
+const STOPS_IN_SRAM: [&str; 3] = ["PY32F021", "PY32F031", "PY32F071-E"];
 
 /// The registers of the controller's timing, FLASH_TS0 to FLASH_PRETPE.
 const TIMING: [u32; 9] = [

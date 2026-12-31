@@ -464,6 +464,35 @@ fn port_f_of_the_py32f031_has_twelve_pins() {
     }
 }
 
+/// PY32F021 Datasheet (Chinese) V0.5 tables 3-3 to 3-5: the functions of I2C2,
+/// which the chip lacks by its table 1-1. Those of I2C1 beside them are there.
+#[test]
+fn the_pin_functions_of_the_py32f021_for_i2c2_are_refused() {
+    let mcu = || {
+        let config = Config::new(crate::py32f021::device()).skip_start_up();
+        let mut mcu = chip(config, IDLE);
+        mcu.write(0x4002_1034, Size::Word, 0b10_0011).unwrap(); // RCC_IOPENR
+        mcu
+    };
+    let select = |mcu: &mut Standalone, port: u32, pin: u32, function: u32| {
+        let register = 0x5000_0000 + 0x400 * port + 0x20 + 4 * (pin / 8);
+        mcu.write(register, Size::Word, function << (4 * (pin % 8)))
+    };
+    let (a, b, f) = (0, 1, 5);
+    let mut lacked = vec![(b, 8, 5), (b, 8, 14), (f, 5, 12), (f, 6, 12)];
+    lacked.extend([2, 3, 7, 8, 9, 10, 11, 12].map(|pin| (a, pin, 11)));
+    lacked.extend([6, 7, 10, 11].map(|pin| (b, pin, 11)));
+    lacked.extend([0, 1, 5, 6].map(|pin| (f, pin, 11)));
+    for (port, pin, function) in lacked {
+        let fault = select(&mut mcu(), port, pin, function).unwrap_err().to_string();
+        assert!(fault.contains("a pin function of I2C2"), "{port}, {pin}, {function}: {fault}");
+    }
+    // PB6 and PB7 as I2C1's SCL and SDA.
+    for pin in [6, 7] {
+        select(&mut mcu(), b, pin, 6).unwrap();
+    }
+}
+
 /// PY32F032 Reference Manual (Chinese) V0.3 section 9.3.1: SWD_MODE at 00 has
 /// SWDIO on PA13 and SWCLK on PA14, at 01 on PF1 and PF0, at 10 on PF1 and PA14
 /// and at 11 on PA13 and PF0. SWDIO has a pull-up, and SWCLK a pull-down.

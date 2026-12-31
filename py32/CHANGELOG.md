@@ -44,6 +44,9 @@ What changes for users of `microsim-py32`.
   them is a CORDIC unit for sines, arctangents and square roots, which the other
   chips lack. The documentation of the models says what differs from the other
   chips.
+- Adds the PY32F021, in `py32f021`, with the models of the PY32F031. It has no
+  LCD controller, LSE, I2C2 or USART3. Selecting one of the pin functions that
+  its datasheet has for I2C2 is a fault.
 - Adds the PY32F032, in `py32f032`, in its versions A and B, whose parts are
   told apart by the `-B` at the end.
 - Adds the PY32L020, in `py32l020`, with the models of the PY32F002B-C. Its HSI

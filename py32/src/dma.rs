@@ -152,6 +152,15 @@ pub(crate) fn f031_request(number: u32) -> Result<Option<u32>, ()> {
     }
 }
 
+/// The same on the PY32F021, which has none above 0x1B: PY32F021 Reference
+/// Manual (Chinese) V0.5 section 10.1.3.
+pub(crate) fn f021_request(number: u32) -> Result<Option<u32>, ()> {
+    match number {
+        0x1C..0x3F => Err(()),
+        _ => f031_request(number),
+    }
+}
+
 /// The PY32F032's by number: PY32F032 Reference Manual (Chinese) V0.3 section
 /// 10.1.3. The others are reserved.
 const F032_REQUESTS: [(u32, &str, &str); 30] = [

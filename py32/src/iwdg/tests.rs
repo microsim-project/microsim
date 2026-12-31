@@ -9,7 +9,8 @@ use super::*;
 use crate::py32f030::{Config, device};
 use crate::testing::{Bench, lsi_edge};
 use crate::{
-    py32f002a, py32f002b, py32f002b_c, py32f003, py32f031, py32f032, py32f040, py32f071, py32l020,
+    py32f002a, py32f002b, py32f002b_c, py32f003, py32f021, py32f031, py32f032, py32f040, py32f071,
+    py32l020,
 };
 
 const IWDG: u32 = 0x4000_3000;
@@ -54,7 +55,8 @@ fn a_hardware_watchdog_runs_from_reset() {
 /// RM section 8.6.19: LSION "is set by hardware when IWDG is enabled by
 /// hardware (via option byte)", and "cleared by software". A software watchdog
 /// leaves it. The manuals of the PY32F003, the PY32F002A, the PY32F002B, the
-/// PY32F002B-C, the PY32L020 and the PY32F032 (section 8.7.19) have the same.
+/// PY32F002B-C, the PY32L020, the PY32F021 and the PY32F032 (section 8.7.19)
+/// have the same.
 #[test]
 fn a_hardware_watchdog_sets_lsion_until_firmware_clears_it() {
     let chips = [
@@ -64,6 +66,7 @@ fn a_hardware_watchdog_sets_lsion_until_firmware_clears_it() {
         py32f002b::device(),
         py32f002b_c::device(),
         py32l020::device(),
+        py32f021::device(),
         py32f031::device(),
         py32f032::device(),
     ];

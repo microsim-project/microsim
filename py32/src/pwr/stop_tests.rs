@@ -418,6 +418,26 @@ fn the_py32f031_wakes_from_stop_in_the_datasheets_time() {
     }
 }
 
+/// PY32F021 Datasheet (Chinese) V0.5 table 5-10: with the HSI at 24 MHz, the
+/// chip wakes in 6.5 us with the main regulator and in 10.2 us with the
+/// low-power one.
+#[test]
+fn the_py32f021_wakes_from_stop_in_the_datasheets_time() {
+    for (cr1, ns) in [(0, 6_500), (LPR, 10_200)] {
+        // Its RCC_APBENR1 is the PY32F031's.
+        let apb1 = APB1 & !(1 << 1) | 1;
+        let mut b = with_clocks(Config::new(crate::py32f021::device()), apb1, F031_CR1_RESET);
+        let trim = b.read(0x1FFF_0F10);
+        b.modify(RCC_ICSCR, 0xFFFF, trim).set(PWR_CR1, F031_CR1_RESET | cr1);
+        b.stop().after(Time::from_ms(5));
+        let pressed = b.press();
+        b.after(Time::from_us(20));
+        let took = b.went("PA5", Level::Low) - pressed;
+        let expected = Time::from_ns(ns);
+        assert!((expected..=expected + REACTION).contains(&took), "{took}, {cr1:#x}");
+    }
+}
+
 /// PY32F031 Reference Manual V0.6 section 6.6.1: the hardware clears LPR and
 /// sets SRAM_RETV_CTRL as the chip wakes from Stop mode.
 #[test]

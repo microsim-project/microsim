@@ -265,11 +265,16 @@ fn a_power_reset_locks_the_user_data() {
 /// and after one, and an operation can be started from the flash.
 #[test]
 fn code_in_the_sram_cannot_run_during_an_operation() {
-    let mut rig = unlocked();
-    rig.stay_in_ram();
-    rig.set(reg::CR, PER);
-    let fault = rig.write_from(IN_RAM, TARGET).unwrap_err();
-    assert!(fault.contains("code in the SRAM while the flash"), "{fault}");
+    // The PY32F021's documents do not say so. Its flash is taken for the same.
+    for device in [py32f031::device(), crate::py32f021::device()] {
+        let mut rig = with(Config::new(device).params(Param::Typical));
+        rig.unlock();
+        rig.timing_set(1);
+        rig.stay_in_ram();
+        rig.set(reg::CR, PER);
+        let fault = rig.write_from(IN_RAM, TARGET).unwrap_err();
+        assert!(fault.contains("code in the SRAM while the flash"), "{fault}");
+    }
 
     let mut rig = unlocked();
     rig.stay_in_ram();

@@ -416,6 +416,12 @@ fn f031() -> Bench {
     b
 }
 
+fn f021() -> Bench {
+    let mut b = bench_of(Config::new(crate::py32f021::device()));
+    b.mcu.volts_set(VCC);
+    b
+}
+
 /// PY32F031 Reference Manual V0.6 figure 16-1 and Datasheet V1.1 table 3-2: the
 /// pins of the PY32F031's amplifiers. Its registers have the same bits by
 /// sections 16.4.1 and 16.4.2, OPA_OENR and OPA_CR.
@@ -445,6 +451,30 @@ fn an_output_of_the_py32f031_goes_down_to_0_2_v() {
     let source = b.source("PA9", 0.9);
     b.amplifier_enable(0).later(START + SETTLED).assert_volts("PA8", 0.2);
     b.turn(source, 1.1).later(SETTLED).assert_volts("PA8", 3.1);
+}
+
+/// PY32F021 Datasheet (Chinese) V0.5 table 5-26: VOUT is 0.1 V to VCC - 0.2 V.
+#[test]
+fn an_output_of_the_py32f021_goes_down_to_0_1_v() {
+    let mut b = f021();
+    b.source("PA10", 1.0);
+    let source = b.source("PA9", 0.9);
+    b.amplifier_enable(0).later(START + SETTLED).assert_volts("PA8", 0.1);
+    b.turn(source, 1.1).later(SETTLED).assert_volts("PA8", 3.1);
+}
+
+/// PY32F021 Datasheet (Chinese) V0.5 table 5-26, IO: at most 2.2 mA.
+#[test]
+fn an_output_of_the_py32f021_carries_2_2_ma() {
+    for (ohms, expected) in [(950, &[][..]), (870, &[FindingKind::Overcurrent][..])] {
+        let mut b = f021();
+        b.mcu.sim.allow(FindingKind::Overcurrent);
+        let (follow, load) = ([b.net("PA10"), b.net("PA8")], [b.net("PA8"), b.mcu.rails.gnd]);
+        b.source("PA9", 2.0);
+        b.resistor("R1", follow, 1_000).resistor("R2", load, ohms);
+        b.amplifier_enable(0).later(START + SETTLED).assert_volts("PA8", 2.0);
+        assert_eq!(b.seen(), expected, "{ohms} ohms");
+    }
 }
 
 /// PY32F031 Datasheet V1.1 table 5-31, SR: 8 V/µs. A step of 2 V takes two

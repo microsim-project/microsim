@@ -212,6 +212,9 @@ const F031: Traits = Traits {
     output: F031_OUTPUT,
     ..F07X_E
 };
+/// PY32F021 Datasheet (Chinese) V0.5 table 5-26: 0.1 V from GND, as section
+/// 16.2 of the PY32F021 Reference Manual (Chinese) V0.5 has it, and 2.2 mA.
+const F021: Traits = Traits { headroom: HEADROOM, output: OUTPUT, ..F031 };
 const F032: [Traits; 2] = [f032(0), f032(1)];
 
 const fn f032(which: usize) -> Traits {
@@ -242,6 +245,11 @@ pub fn f07x_add(description: &PeripheralDescription, _: &Description, cx: &mut C
 /// Add those of the PY32F071-E or the PY32F072-E.
 pub fn f07x_e_add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
     add_with(F07X_E, description, cx);
+}
+
+/// Add those of the PY32F021.
+pub fn f021_add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+    add_with(F021, description, cx);
 }
 
 /// Add those of the PY32F031.
