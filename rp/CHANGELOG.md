@@ -74,7 +74,8 @@ What changes for users of `microsim-rp`.
   both banks selects the input thresholds for 1.8 V. TIMER0 and TIMER1 count
   ticks or the cycles of `clk_sys`, and raise their alarms. The PWM has its
   twelve slices, with both interrupts, and the UARTs send and receive on all
-  their pins, so that `printf` of the Pico SDK works. With Raspberry Pi's boot
+  their pins, so that `printf` of the Pico SDK works. The SPIs are masters, and
+  release TX between frames, as the RP2040's do not. With Raspberry Pi's boot
   ROM the chip starts a RISC-V program of the Pico SDK from its flash. One for
   the Cortex-M33 stops the run, and so does BOOTSEL. No other peripheral has a
   model yet, and touching one is a fault that names the register.

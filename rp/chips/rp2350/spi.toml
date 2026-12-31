@@ -4,21 +4,21 @@
 interrupts = ["IRQ"]
 
 [register]
-SSPCR0 = { offset = 0x000, reset = 0x0000_0000 }
-SSPCR1 = { offset = 0x004, reset = 0x0000_0000 }
-SSPDR = { offset = 0x008, reset = "0x0000_XXXX" }
-SSPSR = { offset = 0x00C, reset = 0x0000_0003 }
-SSPCPSR = { offset = 0x010, reset = 0x0000_0000 }
-SSPIMSC = { offset = 0x014, reset = 0x0000_0000 }
-SSPRIS = { offset = 0x018, reset = 0x0000_0008 }
-SSPMIS = { offset = 0x01C, reset = 0x0000_0000 }
-SSPICR = { offset = 0x020, reset = 0x0000_0000 }
-SSPDMACR = { offset = 0x024, reset = 0x0000_0000 }
-SSPPERIPHID0 = { offset = 0xFE0, reset = 0x0000_0022 }
-SSPPERIPHID1 = { offset = 0xFE4, reset = 0x0000_0010 }
-SSPPERIPHID2 = { offset = 0xFE8, reset = 0x0000_0034 }
-SSPPERIPHID3 = { offset = 0xFEC, reset = 0x0000_0000 }
-SSPPCELLID0 = { offset = 0xFF0, reset = 0x0000_000D }
-SSPPCELLID1 = { offset = 0xFF4, reset = 0x0000_00F0 }
-SSPPCELLID2 = { offset = 0xFF8, reset = 0x0000_0005 }
-SSPPCELLID3 = { offset = 0xFFC, reset = 0x0000_00B1 }
+SSPCR0 = { offset = 0x000, reset = 0x0000_0000, checked = true }
+SSPCR1 = { offset = 0x004, reset = 0x0000_0000, checked = true }
+SSPDR = { offset = 0x008, reset = "0x0000_XXXX", checked = true }
+SSPSR = { offset = 0x00C, reset = 0x0000_0003, checked = true }
+SSPCPSR = { offset = 0x010, reset = 0x0000_0000, checked = true }
+SSPIMSC = { offset = 0x014, reset = 0x0000_0000, checked = true }
+SSPRIS = { offset = 0x018, reset = 0x0000_0008, checked = true }
+SSPMIS = { offset = 0x01C, reset = 0x0000_0000, checked = true }
+SSPICR = { offset = 0x020, reset = 0x0000_0000, checked = true }
+SSPDMACR = { offset = 0x024, reset = 0x0000_0000, checked = true }
+SSPPERIPHID0 = { offset = 0xFE0, reset = 0x0000_0022, checked = true }
+SSPPERIPHID1 = { offset = 0xFE4, reset = 0x0000_0010, checked = true }
+SSPPERIPHID2 = { offset = 0xFE8, reset = 0x0000_0034, checked = true }
+SSPPERIPHID3 = { offset = 0xFEC, reset = 0x0000_0000, checked = true }
+SSPPCELLID0 = { offset = 0xFF0, reset = 0x0000_000D, checked = true }
+SSPPCELLID1 = { offset = 0xFF4, reset = 0x0000_00F0, checked = true }
+SSPPCELLID2 = { offset = 0xFF8, reset = 0x0000_0005, checked = true }
+SSPPCELLID3 = { offset = 0xFFC, reset = 0x0000_00B1, checked = true }

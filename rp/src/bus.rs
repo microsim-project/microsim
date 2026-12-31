@@ -580,7 +580,8 @@ mod tests {
             let gpios = crate::rp2040::GPIOS.map(|name| sim.net_add(name));
             let pio = [0, 1].map(|block| crate::pio::Outputs::new(sim, block));
             let pwm = crate::pwm::Outputs::new(sim);
-            let spi = [0, 1].map(|index| crate::spi::Outputs::new(sim, index));
+            let spi =
+                [0, 1].map(|index| crate::spi::Outputs::new(sim, index, crate::spi::TX_DRIVEN));
             let i2c = [0, 1].map(|index| crate::i2c::Outputs::new(sim, index));
             let uart = [0, 1].map(|index| crate::uart::Outputs::new(sim, index));
             let clocks = outputs::wires(sim);

@@ -776,7 +776,7 @@ impl Describe for Config {
         let uart_rx = ["UART0_RX", "UART1_RX"].map(|name| sim.net_add(name));
         let pio = [0, 1].map(|block| pio::Outputs::new(sim, block));
         let pwm = pwm::Outputs::new(sim);
-        let spi = [0, 1].map(|index| spi::Outputs::new(sim, index));
+        let spi = [0, 1].map(|index| spi::Outputs::new(sim, index, spi::TX_DRIVEN));
         let i2c = [0, 1].map(|index| i2c::Outputs::new(sim, index));
         let clocks = clocks::outputs::wires(sim);
         let dreqs = [0, 1].map(|block| {

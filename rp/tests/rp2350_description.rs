@@ -317,6 +317,8 @@ fn only_the_peripherals_with_a_model_are_checked() {
         "ROSC",
         "SHA256",
         "SIO",
+        "SPI0",
+        "SPI1",
         "SYSCFG",
         "TICKS",
         "TIMER0",

@@ -172,7 +172,7 @@ pub(crate) static RP2350: Variant = Variant {
     qspi_interrupts: true,
     // Table 679 has a UART and an I2C for some.
     qspi_function: "a function of a pin other than XIP and the SIO",
-    gpio_function: "a function of a pin other than the SIO, a UART and PWM",
+    gpio_function: "a function of a pin other than the SIO, an SPI, a UART and PWM",
     // Table 885: isolated, input disabled, 4 mA, pulled down, Schmitt trigger.
     gpio_reset: 0x116,
 };
@@ -285,7 +285,8 @@ impl SpiSignal {
     /// SPIs' outputs.
     ///
     /// Table 280: the pins are an SPI's RX, CSn, SCK and TX in turn, and
-    /// GPIO0 to GPIO7 and GPIO16 to GPIO23 are SPI0's.
+    /// GPIO0 to GPIO7 and GPIO16 to GPIO23 are SPI0's. RP2350 datasheet, table
+    /// 678: it goes on like that up to GPIO47.
     pub fn of_gpio(pin: usize, outputs: [spi::Outputs; 2]) -> SpiSignal {
         let spi = pin / 8 % 2;
         match pin % 4 {

@@ -45,6 +45,7 @@ const AFTER_RESET: u32 = 0x116;
 const IN_USE: u32 = 0x56;
 
 /// Functions of a pin (table 677).
+const FUNC_SPI: u32 = 1;
 const FUNC_UART: u32 = 2;
 const FUNC_PWM: u32 = 4;
 const FUNC_SIO: u32 = 5;
@@ -345,8 +346,8 @@ fn a_function_without_a_model_stops_the_run() {
         (
             "IO_BANK0",
             ctrl(0),
-            "a function of a pin other than the SIO, a UART and PWM",
-            &[FUNC_UART, FUNC_PWM][..],
+            "a function of a pin other than the SIO, an SPI, a UART and PWM",
+            &[FUNC_SPI, FUNC_UART, FUNC_PWM][..],
         ),
         ("IO_QSPI", IO_QSPI + 0x14, "a function of a pin other than XIP and the SIO", &[0]),
     ] {

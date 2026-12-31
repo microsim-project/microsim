@@ -33,6 +33,10 @@
 //! and TX low. With SPH 1 a word in the transmit FIFO at the last capture
 //! follows at once, with CSn held low.
 //!
+//! The RP2040's TX is always driven, and low between frames. The RP2350's is
+//! released between them by nSSPOE, from CSn going high to it going low, but
+//! where another word follows.
+//!
 //! The SPI is in the clock domain of `clk_peri` (see [`crate::clocks`]),
 //! and counts its cycles. A frame starts at the first edge of `clk_peri` at
 //! or after the write that gives the transmit FIFO a word, or that enables
@@ -172,6 +176,20 @@ pub(crate) fn too_fast(peri: u64, sys: u64) -> bool {
 /// Why an SPI refuses clocks that are [`too_fast`].
 pub(crate) const TOO_FAST: &str = "a clk_peri faster than clk_sys";
 
+/// TX between the frames on the RP2040: "arbitrarily forced LOW", with nSSPOE
+/// "not connected to the pad" (section 4.4.3.10).
+#[cfg(feature = "rp2040")]
+pub(crate) const TX_DRIVEN: Drive = Drive::Low;
+
+/// TX between the frames on the RP2350, whose pad nSSPOE controls (RP2350
+/// datasheet, section 12.3.1). It "is forced HIGH" then, "making the transmit
+/// pad high impedance", for a master too (DDI0194H section 2.3.10).
+// TODO: measure on hardware: sections 12.3.4.10 to 12.3.4.14 of the RP2350's
+// datasheet say that nSSPOE is "not connected to the pad in RP2350", in the
+// words of the RP2040's.
+#[cfg(feature = "rp2350")]
+pub(crate) const TX_RELEASED: Drive = Drive::HighZ;
+
 /// An SPI's outputs to the pads, nets inside the chip with the SPI's
 /// drivers on them, and its DREQs.
 #[derive(Clone, Copy)]
@@ -179,23 +197,27 @@ pub(crate) struct Outputs {
     sck: (NetId, DriverId),
     csn: (NetId, DriverId),
     tx: (NetId, DriverId),
+    /// What TX is between frames.
+    tx_idle: Drive,
     /// DREQ_SPIn_TX and DREQ_SPIn_RX (table 120).
     pub dreqs: [Dreq; 2],
 }
 
 impl Outputs {
     /// The outputs of SPI `index`, idle as after reset, and its DREQs,
-    /// with no words.
-    pub(crate) fn new(sim: &mut sim::Builder, index: usize) -> Outputs {
-        let mut output = |name: &str, high: bool| {
+    /// with no words. `tx_idle` is what TX is between frames: see
+    /// [`TX_DRIVEN`] and [`TX_RELEASED`].
+    pub(crate) fn new(sim: &mut sim::Builder, index: usize, tx_idle: Drive) -> Outputs {
+        let mut output = |name: &str, idle: Drive| {
             let net = sim.net_add(format!("SPI{index}_{name}"));
             let driver = sim.driver_add(net, INTERNAL);
-            sim.drive(driver, if high { Drive::High } else { Drive::Low });
+            sim.drive(driver, idle);
             (net, driver)
         };
-        let (sck, csn, tx) = (output("SCK", false), output("CSN", true), output("TX", false));
+        let (sck, csn) = (output("SCK", Drive::Low), output("CSN", Drive::High));
+        let tx = output("TX", tx_idle);
         let dreqs = ["TX", "RX"].map(|fifo| Dreq::new(sim, &format!("DREQ_SPI{index}_{fifo}"), 0));
-        Outputs { sck, csn, tx, dreqs }
+        Outputs { sck, csn, tx, tx_idle, dreqs }
     }
 
     /// The net of SCK, CSn or TX, for the pin whose role in table 280 is
@@ -450,6 +472,14 @@ impl Spi {
         self.timeout_at
     }
 
+    /// Have TX as it is between frames.
+    fn tx_rest(&self, cx: &mut BusCx) {
+        let Outputs { tx: (_, driver), tx_idle, .. } = self.outputs;
+        if cx.nets.drive_of(driver) != tx_idle {
+            cx.drive(driver, tx_idle);
+        }
+    }
+
     /// Drive SCK idle, at the level SPO gives it, between frames.
     fn rest(&self, cx: &mut BusCx) {
         let (_, driver) = self.outputs.sck;
@@ -480,7 +510,10 @@ pub(crate) async fn run(cx: Cx<Bus<Spi>>) {
 async fn transfer(cx: &Cx<Bus<Spi>>) {
     loop {
         let Some(due) = cx.access(|spi, bus| spi.block.due(bus)) else {
-            let timeout = cx.access(|spi, bus| spi.block.idle(bus));
+            let timeout = cx.access(|spi, bus| {
+                spi.block.tx_rest(bus);
+                spi.block.idle(bus)
+            });
             let mut waits = vec![cx.written()];
             waits.extend(timeout.map(|cycle| cx.until(cycle)));
             first(waits).await;
@@ -502,6 +535,9 @@ async fn send(cx: &Cx<Bus<Spi>>, mut frame: Frame) {
     let outputs = cx.regs(|spi| spi.block.outputs);
     let until = async |frame: &Frame, halves: u64| cx.until(edge(frame, halves)).await;
     set(cx, outputs.csn, false);
+    // "The nSSPOE line is driven LOW, enabling the master SSPTXD output pad"
+    // (DDI0194H section 2.3.10).
+    set(cx, outputs.tx, false);
     loop {
         let (bits, active) = (frame.bits, !frame.spo);
         let mut data = 0;
@@ -546,8 +582,15 @@ async fn send(cx: &Cx<Bus<Spi>>, mut frame: Frame) {
         // (section 4.4.3.10).
         until(&frame, last + 2).await;
         set(cx, outputs.csn, true);
+        // It stays enabled through a continuous transfer (figure 99 of the
+        // RP2350's datasheet).
         set(cx, outputs.tx, false);
-        cx.regs(|spi| spi.block.ended(&frame));
+        cx.access(|spi, bus| {
+            if spi.block.tx.is_empty() {
+                spi.block.tx_rest(bus);
+            }
+            spi.block.ended(&frame);
+        });
         // With SPH 0 "the SSPFSSOUT signal must be pulsed HIGH between
         // each data word transfer" (section 4.4.3.10). For how long, the
         // datasheet does not say.

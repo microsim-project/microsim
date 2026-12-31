@@ -29,12 +29,12 @@
 //! can clock `clk_ref`, at the frequency that the parameter `fLPOSC` gives.
 //!
 //! The GPIOs of the part's package, [`GPIOS`], and the pins of the QSPI bank,
-//! [`QSPI`], with the SIO as their function, or for a GPIO a UART or the PWM:
-//! the function select, the overrides of the output and the interrupts of
-//! IO_BANK0 and IO_QSPI, the pads with their isolation latches, and the SIO's
-//! registers for the pins. Every pad is isolated after reset, with the input of
-//! a GPIO's disabled, so the firmware sets both first (section 9.3). On
-//! revision A2 the inputs of the GPIOs leak (erratum RP2350-E9): a pin that
+//! [`QSPI`], with the SIO as their function, or for a GPIO an SPI, a UART or
+//! the PWM: the function select, the overrides of the output and the interrupts
+//! of IO_BANK0 and IO_QSPI, the pads with their isolation latches, and the
+//! SIO's registers for the pins. Every pad is isolated after reset, with the
+//! input of a GPIO's disabled, so the firmware sets both first (section 9.3).
+//! On revision A2 the inputs of the GPIOs leak (erratum RP2350-E9): a pin that
 //! only its pad's pull-down is to bring back to low is a finding when it is
 //! read. Other functions, the override of an input and that of an interrupt,
 //! bus keeper mode, the status registers, the USB controller's pins as GPIOs
@@ -52,6 +52,9 @@
 //!
 //! The UARTs, clocked by `clk_peri`, on all their pins. Hardware flow control
 //! has no model.
+//!
+//! The SPIs, clocked by `clk_peri` too, as masters in the Motorola frame
+//! format. TX is released between the frames.
 //!
 //! The random number generator TRNG with raw samples, which follow from the
 //! simulation's seed, and the SHA-256 accelerator.
@@ -144,6 +147,7 @@ use crate::resets::{self, Resets};
 use crate::rosc::{self, Rosc};
 use crate::sha256::{self, Sha256};
 use crate::sio::{self, Sio};
+use crate::spi::{self, Spi};
 use crate::syscfg::{self, Rp2350Syscfg};
 use crate::ticks::{self, Ticks};
 use crate::timer::{self, Timer};
@@ -518,6 +522,7 @@ fn registers(kind: &str) -> Option<&'static [Modelled]> {
         "rosc" => rosc::RP2350.registers,
         "sha256" => sha256::REGISTERS,
         "sio" => sio::RP2350_REGISTERS,
+        "spi" => spi::REGISTERS,
         "syscfg" => syscfg::RP2350_REGISTERS,
         "ticks" => ticks::REGISTERS,
         "timer" => timer::RP2350.registers,
@@ -563,6 +568,8 @@ struct Outputs {
     /// The UARTs' transmit data and DREQs, and the nets of their receive data.
     uart: [uart::Outputs; 2],
     uart_rx: [NetId; 2],
+    /// The SPIs' SCK, CSn and TX, and their DREQs.
+    spi: [spi::Outputs; 2],
 }
 
 /// The peripherals of the clock domains that are not the chip's own.
@@ -577,7 +584,8 @@ impl Outputs {
         let xip = pad::QSPI.map(|name| sim.net_add(name.replace("QSPI", "XIP")));
         let uart = [0, 1].map(|index| uart::Outputs::new(sim, index));
         let uart_rx = ["UART0_RX", "UART1_RX"].map(|name| sim.net_add(name));
-        Outputs { xip, pwm: pwm::Outputs::new(sim), uart, uart_rx }
+        let spi = [0, 1].map(|index| spi::Outputs::new(sim, index, spi::TX_RELEASED));
+        Outputs { xip, pwm: pwm::Outputs::new(sim), uart, uart_rx, spi }
     }
 }
 
@@ -633,6 +641,13 @@ impl Model<'_> {
             "sha256" => self.on_bus(names, Sha256::default(), builder),
             // Its interrupts are of the parts without a model.
             "sio" => self.on_bus(names, Sio::new(&sio::RP2350, [0; 2]), builder),
+            "spi" => {
+                let index = usize::from(name != "SPI0");
+                let [interrupt] = self.interrupts();
+                let spi = Spi::new(index, interrupt, self.outputs.spi[index]);
+                let spi = Async::new(self.bus(names, spi), spi::run);
+                domains.peri.push(builder.peripheral(name, base, last, spi));
+            }
             "syscfg" => self.on_bus(names, Rp2350Syscfg::default(), builder),
             "uart" => {
                 let index = usize::from(name != "UART0");
@@ -805,6 +820,7 @@ fn banks_add(
             pad.leaks = leaks;
             pad.pwm = Some(outputs.pwm.of_gpio(pin));
             pad.uart_aux = pad::Signal::of_gpio_aux(pin, tx);
+            pad.spi = Some(pad::SpiSignal::of_gpio(pin, outputs.spi));
         }
         if of_qspi.is_some() { &mut on_qspi } else { &mut on_bank0 }.push(pad);
     }

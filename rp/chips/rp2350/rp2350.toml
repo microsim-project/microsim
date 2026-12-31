@@ -188,12 +188,14 @@ kind = "spi"
 base = 0x4008_0000
 size = 0x1000
 interrupts = { IRQ = 31 }
+checked = true
 
 [peripheral.SPI1]
 kind = "spi"
 base = 0x4008_8000
 size = 0x1000
 interrupts = { IRQ = 32 }
+checked = true
 
 [peripheral.I2C0]
 kind = "i2c"
