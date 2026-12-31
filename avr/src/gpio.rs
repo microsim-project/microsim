@@ -27,7 +27,7 @@ use std::iter;
 
 use microsim_core::Finding;
 use microsim_core::fault::PeripheralFault;
-use microsim_core::peripheral::task::{Async, Cx, Registers};
+use microsim_core::peripheral::task::{Async, Cx, Registers, Wait};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Signal, Size};
 use microsim_core::sim::net::{
     Drive, DriverId, Electricals, InputId, Level, NetId, Nets, Thresholds,
@@ -165,13 +165,15 @@ pub(crate) fn sample_time(clock: &Clock, cycle: u64) -> Time {
 /// whenever that can have changed: after a write, and when a takeover's
 /// net or PUD's changes.
 async fn behaviour(cx: Cx<Regs>, mut pins: Pins) {
+    // Always the same nets, so the waits for them are kept.
+    let taken = pins.takeovers.iter().flatten().copied().flat_map(Takeover::nets);
+    let mut waits = vec![cx.written()];
+    waits.extend(taken.chain(pins.pull_ups_disabled).map(|net| cx.changed(net)));
     loop {
         let (ddr, port) = cx.regs(|regs| (regs.ddr, regs.port));
         pins.drive(ddr, port, &cx);
-        let taken = pins.takeovers.iter().flatten().copied().flat_map(Takeover::nets);
-        let nets: Vec<NetId> = taken.chain(pins.pull_ups_disabled).collect();
-        let changed = nets.into_iter().map(|net| cx.changed(net));
-        first(iter::once(cx.written()).chain(changed)).await;
+        waits.iter_mut().for_each(Wait::renew);
+        first(&mut waits).await;
     }
 }
 
