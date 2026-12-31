@@ -100,6 +100,15 @@ pub(crate) struct Fused {
     pub timer: [Option<NetId>; 2],
 }
 
+impl Fused {
+    /// The clock on XTAL1 is now `to`, of `rate`.
+    pub fn external_replace(&mut self, to: Square, rate: Rate) {
+        if self.external.is_some() {
+            (self.external, self.source) = (Some(to), rate);
+        }
+    }
+}
+
 /// The external clock or crystal oscillator, while it is enabled.
 #[derive(Clone, Copy, Debug)]
 struct Ext {
@@ -197,6 +206,15 @@ impl ClockSwitch {
     /// The clock on XTAL1, while it is enabled.
     pub fn external(&self) -> Option<Square> {
         self.ext.and_then(|ext| ext.external)
+    }
+
+    /// The clock on XTAL1, which is the one the fuses select or the one that is
+    /// enabled, is now `to`, of `rate`.
+    pub fn external_replace(&mut self, to: Square, rate: Rate) {
+        self.fused.external_replace(to, rate);
+        if let Some(ext) = self.ext.as_mut().filter(|ext| ext.external.is_some()) {
+            (ext.external, ext.rate) = (Some(to), rate);
+        }
     }
 
     /// Which of XTAL1 and XTAL2 the source that is enabled takes from the port.

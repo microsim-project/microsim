@@ -38,7 +38,7 @@ use crate::power::{self, Reduction};
 use crate::rc::{RcOscillator, Trim};
 use crate::sleep::{self, Mode, Slept};
 use crate::usb::bus;
-use crate::{ccp, exint, ulp_erratum};
+use crate::{ccp, exint, ulp_erratum, xtal1};
 
 /// Sleep mode control register.
 pub const SMCR: u16 = 0x53;
@@ -751,9 +751,58 @@ impl System {
         }
     }
 
-    /// The clock on XTAL1 that is the system clock, if it is one, on a chip
-    /// with CLKCR or CLKCSR.
+    /// The clock on XTAL1 is now `to`, which the system clock goes on with if
+    /// it came from there.
+    fn external_change(&mut self, to: Square, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        let input = |system: &System| {
+            let pll = system.pll.as_ref().filter(|pll| pll.enabled())?;
+            system.switch.as_ref().map(|switch| pll.input(switch))
+        };
+        let before = input(self);
+        self.external_replace(to);
+        if input(self) != before {
+            return Err(PeripheralFault::Unmodelled {
+                what: "another clock on XTAL1 while the PLL runs from it",
+            });
+        }
+        if let Some(clock) = self.external_selected() {
+            // Half a cycle on, so that no edge is skipped or comes twice where
+            // the new clock's are a little early or late.
+            let at = clock.rise_at_or_after(cx.time() + clock.half_period());
+            let at = at.unwrap_or_else(|| cx.time());
+            cx.clock_synchronise(cx.cycle + 1, self.divided()?, at, at);
+        }
+        Ok(())
+    }
+
+    /// Have `to` in the place of the clock on XTAL1, wherever that is used.
+    fn external_replace(&mut self, to: Square) {
+        let rate = Rate::from(to.hz().expect("the watch refuses other clocks"));
+        if let Some(external) = &mut self.external {
+            *external = to;
+        }
+        if let Some(switch) = &mut self.switch {
+            switch.external_replace(to, rate);
+        }
+        if let Some(clkcr) = &mut self.clkcr {
+            clkcr.external_replace(to, rate);
+        }
+        if let Some(clkcsr) = &mut self.clkcsr {
+            clkcsr.external_replace(to, rate);
+        }
+        if self.external_selected().is_some() {
+            self.source = rate;
+        }
+    }
+
+    /// The clock on XTAL1 that is the system clock, if it is one.
     fn external_selected(&self) -> Option<Square> {
+        if let Some(switch) = &self.switch {
+            return switch.external().filter(|_| !switch.selects_rc());
+        }
+        if self.clkcr.is_none() && self.clkcsr.is_none() {
+            return self.external;
+        }
         let clkcr = self.clkcr.as_ref().and_then(Clkcr::external_selected);
         clkcr.or_else(|| self.clkcsr.as_ref().and_then(Clkcsr::external_selected))
     }
@@ -1165,6 +1214,25 @@ impl System {
         self.switch.as_mut().expect("only a chip with a clock switch has its registers")
     }
 
+    /// The clock that is on XTAL1 now, on a chip that changes its clock while
+    /// it runs and whose fuses select that one. `switch` is its clock switch,
+    /// if it has that.
+    fn external_found(
+        &self,
+        switch: Option<&ClockSwitch>,
+        cx: &BusCx,
+    ) -> Result<Option<Square>, PeripheralFault> {
+        let fused = match (switch, &self.clkcr, &self.clkcsr) {
+            (Some(switch), ..) => switch.fused(),
+            (_, Some(clkcr), _) => clkcr.fused(),
+            (.., Some(clkcsr)) => clkcsr.fused(),
+            (None, None, None) => return Ok(None),
+        };
+        let Some(input) = fused.xtal1.filter(|_| fused.external.is_some()) else { return Ok(None) };
+        let found = xtal1::find(cx.nets, input, fused.clocks.external_max_hz, cx.time())?;
+        Ok(found.map(|found| found.clock))
+    }
+
     /// MCUSR after a reset by `cause`, or a fault if the chip has none such.
     fn mcusr_after(&self, cause: Reset, cx: &BusCx) -> Result<u8, PeripheralFault> {
         Ok(match cause {
@@ -1315,6 +1383,12 @@ impl MemoryMapped for System {
 /// are worked out from the cycle when they are read.
 impl Peripheral for System {
     fn poll(&mut self, cx: &mut BusCx) {
+        if cx.shared::<Shared>().external_replaced.is_some()
+            && let Some(to) = cx.shared_mut::<Shared>().external_replaced.take()
+            && let Err(fault) = self.external_change(to, cx)
+        {
+            cx.fault(fault);
+        }
         // As the chip starts, with the clock that it found.
         self.share_external_clock(cx);
     }
@@ -1387,6 +1461,8 @@ impl Peripheral for System {
         let has_select = self.clkcr.is_some() || self.clkcsr.is_some();
         let was_other = switch.as_ref().is_some_and(ClockSwitch::selects_rc)
             || has_select && self.external_selected().is_none();
+        // It may have changed while the chip did not use it.
+        let replaced = self.external_found(switch.as_ref(), cx)?;
         let (rc, clkcr, clkcsr) = (self.rc, self.clkcr, self.clkcsr);
         let is_bod_off_in_sleep = self.is_bod_off_in_sleep;
         if cx.shared::<Shared>().rc != Trim::default() {
@@ -1418,7 +1494,10 @@ impl Peripheral for System {
         (self.external, self.crystal_start) = (external, crystal_start);
         self.clocked = clocked;
         self.clocked_drive(cx);
-        if let Some(external) = external.filter(|_| was_other) {
+        if let Some(to) = replaced.filter(|_| was_other) {
+            self.external_replace(to);
+        }
+        if let Some(external) = self.external.filter(|_| was_other) {
             cx.clock_switch(cx.cycle + 1, self.divided()?, external.from());
         }
         self.share_external_clock(cx);

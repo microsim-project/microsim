@@ -40,6 +40,10 @@
 //! which section 27.5.3 says is when it is "sampled", and a change before
 //! the chip is out of reset is a finding.
 //!
+//! The cycles of an external clock are counted as they come: a clock may change
+//! or stop during a reset (section 9.8). The chip stays in reset while there is
+//! none, which is a finding once nothing else holds it, as at power-on.
+//!
 //! The reset logic is not reset by a reset, but a reset starts the model
 //! again, as it does every `async` peripheral. So the model keeps nothing
 //! of its own: it works out from the time of power-on, the chip's last reset
@@ -55,7 +59,7 @@ use microsim_core::Finding;
 use microsim_core::fault::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
-use microsim_core::sim::net::{InputId, Level, Nets};
+use microsim_core::sim::net::{InputId, Level, NetId, Nets, Square};
 use microsim_core::sim::{Clock, Time, first};
 
 mod brown_out;
@@ -67,6 +71,9 @@ pub(crate) use power_on::PowerOn;
 
 /// What a finding of the RESET pin names as having noticed it.
 const BY: &str = "the RESET pin";
+
+/// What a finding of a missing external clock names as having noticed it.
+const BY_CLOCK: &str = "XTAL1";
 
 /// What a finding of the HWB pin names as having noticed it.
 const BY_HWB: &str = "the HWB pin";
@@ -89,6 +96,8 @@ pub(crate) struct Logic {
     /// What holds the chip in reset while VCC is below VPOT.
     supply: PowerOn,
     brown_out: Option<Detector>,
+    /// The net of the external clock, if the start-up time counts one.
+    external: Option<NetId>,
 }
 
 /// How long a chip stays in reset after a reset, as SUT and CKSEL select
@@ -156,6 +165,47 @@ impl StartUp {
     }
 }
 
+/// The frequency in hertz of the clock that `net` carries at `time`, 0 if it
+/// carries none, and until when it does.
+fn carried(nets: &Nets, net: NetId, time: Time) -> (u64, Time) {
+    let (span, wave) = nets.wave_at(net, time);
+    (wave.clock().and_then(Square::hz).unwrap_or(0), span.end)
+}
+
+/// When `delay` after `since` is over, with its cycles of the clock source
+/// those of the clock on `net`. `None` while that carries no clock.
+fn over_at(nets: &Nets, net: NetId, delay: Delay, since: Time) -> Option<Time> {
+    const PS_PER_SECOND: u128 = 1_000_000_000_000;
+    // Cycles times the picoseconds of a second, so that parts of one count.
+    let mut left = u128::from(delay.ck) * PS_PER_SECOND;
+    let mut time = since;
+    loop {
+        let (hz, end) = carried(nets, net, time);
+        let counted = u128::from((end - time).as_ps()) * u128::from(hz);
+        if counted >= left && hz > 0 {
+            time += Time::from_ps((left / u128::from(hz)) as u64);
+            break;
+        }
+        if end == Time::MAX {
+            return None;
+        }
+        left -= counted;
+        time = end;
+    }
+    let over = time + Delay { ck: 0, ..delay }.time();
+    // The clock it has now, which it needs an edge of.
+    let (mut hz, mut from) = (0, Time::ZERO);
+    let mut at = since;
+    while at < Time::MAX {
+        let (its, end) = carried(nets, net, at);
+        if hz == 0 {
+            from = at;
+        }
+        (hz, at) = (its, end);
+    }
+    (hz > 0).then(|| over.max(from))
+}
+
 impl From<Delay> for StartUp {
     fn from(delay: Delay) -> StartUp {
         StartUp::Counted(delay)
@@ -188,12 +238,17 @@ pub(crate) fn logic(
     brown_out: Option<Detector>,
 ) -> Async<Logic> {
     let start_up = start_up.into();
-    Async::new(Logic { pin, shortest_pulse, start_up, power_on, hwb, supply, brown_out }, behaviour)
+    Async::new(
+        Logic { pin, shortest_pulse, start_up, power_on, hwb, supply, brown_out, external: None },
+        behaviour,
+    )
 }
 
 impl Logic {
-    /// Count the start-up time in cycles of a clock source of `hz`.
-    pub fn run_from(&mut self, hz: u64) {
+    /// Count the start-up time in cycles of a clock source of `hz`, which is
+    /// the clock on the net `external` if that is given.
+    pub fn run_from(&mut self, hz: u64, external: Option<NetId>) {
+        self.external = external;
         if let StartUp::Counted(delay) = &mut self.start_up {
             delay.source_hz = hz;
         }
@@ -227,15 +282,17 @@ enum State {
     Running,
 }
 
-/// What is to be done at cycle `now` of `clock`, with `start_up` after each
-/// reset, after power-on at `power_on` if that is given, `inside` the cause
-/// of the last reset and when it ended, if it came from inside the chip and
-/// not at power-on, and `pin` what the RESET pin has read, newest first, if the
-/// chip has one. Also a level of RESET that nobody knows, with its time.
+/// What is to be done at cycle `now` of `clock`. `start_up` gives when a
+/// start-up time from a time on is over, if the chip has the clock to count it.
+/// One follows each reset, and power-on at `power_on` if that is given.
+/// `inside` is the cause of the last reset and when it ended, if it came from
+/// inside the chip and not at power-on, and `pin` what the RESET pin has read,
+/// newest first, if the chip has one. Also a level of RESET that nobody knows,
+/// with its time.
 fn state(
     pin: Option<impl Iterator<Item = (Time, Level)>>,
     clock: &Clock,
-    start_up: Time,
+    start_up: impl Fn(Time) -> Option<Time>,
     power_on: Option<Time>,
     inside: Option<(Reset, Time)>,
     now: u64,
@@ -270,7 +327,8 @@ fn state(
     let state = match since {
         Some((at, cause, pulse, rose)) => {
             // The chip is in reset for a cycle at least.
-            let release = clock.edge_at_or_after(at + start_up).max(clock.edge_at_or_after(at) + 1);
+            let over = start_up(at).map_or(u64::MAX, |over| clock.edge_at_or_after(over));
+            let release = over.max(clock.edge_at_or_after(at) + 1);
             if release > now {
                 State::Starting { cause, pulse, rose, release }
             } else {
@@ -383,8 +441,13 @@ type Part<'a> = Pin<Box<dyn Future<Output = ()> + Send + 'a>>;
 /// had its supply at `powered`, and `rose` is when VCC was high enough again
 /// after a brown-out reset, if the last reset was one.
 async fn reset(cx: &Cx<Logic>, powered: Time, rose: Option<Time>) {
-    let Logic { pin, shortest_pulse, start_up, power_on, hwb, .. } = cx.regs(|logic| logic.clone());
-    let (watchdog, start_up) = (start_up.watchdog_pulse(), start_up.time());
+    let Logic { pin, shortest_pulse, start_up, power_on, hwb, external, .. } =
+        cx.regs(|logic| logic.clone());
+    let watchdog = start_up.watchdog_pulse();
+    let over = |nets: &Nets, since: Time| match (start_up, external) {
+        (StartUp::Counted(delay), Some(net)) => over_at(nets, net, delay, since),
+        _ => Some(since + start_up.time()),
+    };
     let power_on = power_on.then_some(powered);
     let inside = match cx.last_reset() {
         Some((Reset::Watchdog, at)) => {
@@ -396,14 +459,21 @@ async fn reset(cx: &Cx<Logic>, powered: Time, rose: Option<Time>) {
         }
         _ => rose.map(|at| (Reset::BrownOut, at)),
     };
+    let time = |cycle| cx.nets(|_, clock| clock.time_of_edge(cycle));
     let net = pin.map(|input| cx.nets(|nets, _| nets.input_net(input)));
     let mut released = false;
+    // Whether the chip was held for its start-up time the last time round, and
+    // when RESET rose, if that ended the reset.
+    let mut starting = None;
+    let mut is_reported = false;
     loop {
         let changed = net.map(|net| cx.changed(net));
+        let clocks = external.map(|net| (cx.wave_changed(net), cx.clock_changed()));
         let now = cx.now();
         let (state, unclear) = cx.nets(|nets, clock| {
             let stretches = |input| nets.reading_stretches(input, clock.time_of_edge(now));
-            state(pin.map(stretches), clock, start_up, power_on, inside, now)
+            let over = |since| over(nets, since);
+            state(pin.map(stretches), clock, over, power_on, inside, now)
         });
         if let (Some(net), Some((level, at))) = (net, unclear)
             && let Some(finding) = Finding::unclear_input(level, net, at, BY)
@@ -427,35 +497,21 @@ async fn reset(cx: &Cx<Logic>, powered: Time, rose: Option<Time>) {
                 // Resets the chip at power-on, and if a pulse came and went
                 // unseen. The watchdog's reset holds it already.
                 cx.access(|_, bus| bus.hold_in_reset(cause));
-                let over = match changed {
-                    Some(changed) => first([cx.until(release), changed]).await.0 == 0,
-                    None => {
-                        cx.until(release).await;
-                        true
-                    }
-                };
-                if over {
-                    released = true;
-                    let Some(hwb) = hwb else {
-                        cx.access(|_, bus| bus.reset_release());
-                        continue;
-                    };
-                    let (start, finding) = cx.nets(|nets, clock| {
-                        boot(nets, hwb.input, rose, clock.time_of_edge(release))
-                    });
-                    if let Some(finding) = finding {
-                        cx.report(finding);
-                    }
-                    match start {
-                        Ok(Start::Application) => cx.access(|_, bus| bus.reset_release()),
-                        Ok(Start::BootLoader) => {
-                            cx.access(|_, bus| bus.reset_release_from(hwb.boot));
-                        }
-                        Err(fault) => cx.access(|_, bus| bus.fault(fault)),
-                    }
+                starting = Some(rose);
+                if release == u64::MAX && !is_reported {
+                    is_reported = true;
+                    let net = external.expect("only an external clock can be missing");
+                    cx.report(Finding::no_clock(net, time(now), BY_CLOCK));
                 }
+                let clocks = clocks.into_iter().flat_map(|(wave, clock)| [wave, clock]);
+                let until = (release < u64::MAX).then(|| cx.until(release));
+                first(until.into_iter().chain(changed).chain(clocks)).await;
             }
             State::Running => {
+                if let Some(rose) = starting.take() {
+                    released = true;
+                    release(cx, hwb, rose);
+                }
                 // A reset from outside the chip, such as a test's, ends the
                 // one that held it.
                 if !released && cx.running_since().is_none() {
@@ -467,6 +523,23 @@ async fn reset(cx: &Cx<Logic>, powered: Time, rose: Option<Time>) {
                 }
             }
         }
+    }
+}
+
+/// Let the chip go as its start-up time is over, from where `hwb` has it start,
+/// if it has that pin. `rose` is when RESET rose, if that ended the reset.
+fn release(cx: &Cx<Logic>, hwb: Option<Hwb>, rose: Option<Time>) {
+    let Some(hwb) = hwb else { return cx.access(|_, bus| bus.reset_release()) };
+    let now = cx.now();
+    let (start, finding) =
+        cx.nets(|nets, clock| boot(nets, hwb.input, rose, clock.time_of_edge(now)));
+    if let Some(finding) = finding {
+        cx.report(finding);
+    }
+    match start {
+        Ok(Start::Application) => cx.access(|_, bus| bus.reset_release()),
+        Ok(Start::BootLoader) => cx.access(|_, bus| bus.reset_release_from(hwb.boot)),
+        Err(fault) => cx.access(|_, bus| bus.fault(fault)),
     }
 }
 

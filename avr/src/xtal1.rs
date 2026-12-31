@@ -7,8 +7,11 @@
 //! "A variation in frequency of more than 2% from one clock cycle to the next
 //! can lead to unpredictable behavior. If changes of more than 2% is required,
 //! ensure that the MCU is kept in Reset during the changes." So a clock that
-//! stops or changes by more while the chip uses it is a fault. A smaller change
-//! and one during a reset are not modelled, and a fault too.
+//! stops or changes by more while the chip uses it is a fault. With a smaller
+//! change, and any during a reset, the chip carries on at the edges of the new
+//! clock. A cycle that the change itself makes shorter or longer counts too.
+//! The reset logic waits for a clock that stopped during a reset: see
+//! `reset.rs`.
 //!
 //! Atmel-7766J section 6.6, DS40002211A section 10.9 and Atmel-7799E section
 //! 8.7 say the same.
@@ -18,7 +21,7 @@ use microsim_core::chip::oscillator::external_clock;
 use microsim_core::fault::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
-use microsim_core::sim::net::{InputId, Level, Nets, Square};
+use microsim_core::sim::net::{InputId, Level, NetId, Nets, Square};
 use microsim_core::sim::{Rate, Time};
 
 use crate::Shared;
@@ -82,6 +85,13 @@ impl OnXtal1 {
         pins[0].then_some(OnXtal1 { rate: source, external, crystal_start, pins })
     }
 
+    /// The clock on XTAL1 is now `to`, of `rate`.
+    pub fn external_replace(&mut self, to: Square, rate: Rate) {
+        if self.external.is_some() {
+            (self.external, self.rate) = (Some(to), rate);
+        }
+    }
+
     /// Start the one that `cksel` selects, on the board as it is now. `None` if
     /// that is not on XTAL1, and a fault if the board does not have it.
     ///
@@ -133,10 +143,12 @@ impl OnXtal1 {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Watch {
     input: InputId,
+    /// The highest frequency of an external clock.
+    max_hz: u64,
 }
 
-pub(crate) fn watch(input: InputId) -> Async<Watch> {
-    Async::new(Watch { input }, behaviour)
+pub(crate) fn watch(input: InputId, max_hz: u64) -> Async<Watch> {
+    Async::new(Watch { input, max_hz }, behaviour)
 }
 
 impl MemoryMapped for Watch {
@@ -153,7 +165,7 @@ impl MemoryMapped for Watch {
 impl Registers for Watch {}
 
 async fn behaviour(cx: Cx<Watch>) {
-    let input = cx.regs(|watch| watch.input);
+    let Watch { input, max_hz } = cx.regs(|watch| *watch);
     let net = cx.nets(|nets, _| nets.input_net(input));
     let mut before = None;
     loop {
@@ -164,8 +176,24 @@ async fn behaviour(cx: Cx<Watch>) {
         });
         let clock = now.map(|external| external.clock);
         if let Some(used) = used.filter(|&used| clock != Some(used)) {
-            cx.fault(replaced(used, clock, held));
-            return;
+            let time = cx.nets(|_, clock| clock.time_of_edge(cx.now()));
+            let replaced = if held {
+                Ok(())
+            } else {
+                cx.nets(|nets, _| check_change(nets, net, used, clock, time))
+            };
+            let found = cx.nets(|nets, _| find(nets, input, max_hz, time));
+            match replaced.and(found) {
+                Ok(Some(Found { clock, .. })) => cx.access(|_, bus| {
+                    bus.shared_mut::<Shared>().external_replaced = Some(clock);
+                }),
+                // The reset logic waits for it.
+                Ok(None) => {}
+                Err(fault) => {
+                    cx.fault(fault);
+                    return;
+                }
+            }
         }
         // The levels may change with a supply. What they were as the chip
         // started to use the clock is reported then.
@@ -180,22 +208,69 @@ async fn behaviour(cx: Cx<Watch>) {
     }
 }
 
-/// The fault of the clock `from`, which the chip uses, becoming `to`, while the
-/// chip is `held` in reset or not.
-fn replaced(from: Square, to: Option<Square>, held: bool) -> PeripheralFault {
-    if held {
-        return PeripheralFault::Unmodelled {
-            what: "a change of the clock on XTAL1 during a reset",
+/// Fault if `net`, which carried the clock `from` that the chip runs from,
+/// carries `to` at `now` in a way that the chip may not follow.
+fn check_change(
+    nets: &Nets,
+    net: NetId,
+    from: Square,
+    to: Option<Square>,
+    now: Time,
+) -> Result<(), PeripheralFault> {
+    let undefined = |what| Err(PeripheralFault::Undefined { what });
+    let stopped = undefined("stopping the clock on XTAL1 outside a reset");
+    let Some(to) = to else { return stopped };
+    // The time from which the net carries it, whatever its levels.
+    let (mut since, mut before) = (now, Some(to));
+    while before == Some(to) && since > Time::ZERO {
+        let (span, wave) = nets.wave_at(net, since);
+        since = span.start;
+        before = if wave.clock() == Some(to) && since > Time::ZERO {
+            nets.wave_at(net, since - PS).1.clock()
+        } else {
+            wave.clock()
         };
     }
-    match to {
-        None => PeripheralFault::Undefined { what: "stopping the clock on XTAL1 outside a reset" },
-        Some(to) if beyond_2_percent(from, to) => PeripheralFault::Undefined {
-            what: "changing the clock on XTAL1 by more than 2 % outside a reset",
-        },
-        Some(_) => PeripheralFault::Unmodelled {
-            what: "another clock on XTAL1 while the chip runs from it",
-        },
+    if before != Some(from) {
+        return stopped;
+    }
+    if beyond_2_percent(from, to) || !is_steady(from, to, since) {
+        return undefined("changing the clock on XTAL1 by more than 2 % outside a reset");
+    }
+    Ok(())
+}
+
+const PS: Time = Time::from_ps(1);
+
+/// The time `by` before `time`, or 0.
+fn before(time: Time, by: Time) -> Time {
+    if time > by { time - by } else { Time::ZERO }
+}
+
+/// The last rising edge of `clock` up to `time`, if it had one.
+fn last_rise(clock: Square, time: Time) -> Option<Time> {
+    let period = clock.half_period() + clock.half_period();
+    let mut rise = clock.rise_at_or_after(before(time, period + PS + PS))?;
+    while let Some(next) = clock.rise_at_or_after(rise + PS).filter(|&next| next <= time) {
+        rise = next;
+    }
+    (rise <= time).then_some(rise)
+}
+
+/// Whether each cycle from the last of `from` to the first of `to`, which
+/// replaces it at `time`, is within 2 % of those of `from`.
+fn is_steady(from: Square, to: Square, time: Time) -> bool {
+    let Some(last) = last_rise(from, before(time, PS)) else { return true };
+    let Some(next) = to.rise_at_or_after(time + PS) else { return false };
+    let was_high = time - PS - last < from.half_period();
+    let is_high = last_rise(to, time).is_some_and(|rise| time - rise < to.half_period());
+    let period = (from.half_period() + from.half_period()).as_ps();
+    let is_cycle = |from: Time, to: Time| 100 * (to - from).as_ps().abs_diff(period) <= 2 * period;
+    if !was_high && is_high {
+        // The change is a rising edge itself.
+        is_cycle(last, time) && is_cycle(time, next)
+    } else {
+        is_cycle(last, next)
     }
 }
 

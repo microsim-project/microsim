@@ -203,6 +203,10 @@ the peripherals.
 - ATmega32U4 and ATmega16U2: power-down and power-save mode with the PLL enabled
   is a `FindingKind::ClockStopped`, as the datasheets have firmware disable it
   first. The PLL then locks again after the wake. It faulted before.
+- An external clock on XTAL1 may change by up to 2 % while the chip runs, and in
+  any way or stop during a reset. The chip carries on at the new clock's edges.
+  Both faulted before. A chip whose reset ends without the clock reports that,
+  and waits.
 - ATmega8U2, ATmega16U2 and ATmega32U2: PC0, which is XTAL2, is the port's while
   the clock switch has the crystal oscillator off. It was the oscillator's
   whenever the fuses select a crystal, and the port's whenever they do not.

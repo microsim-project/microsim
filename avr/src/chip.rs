@@ -3030,7 +3030,8 @@ impl FromBoard {
         let system = peripherals.typed_mut::<System>(self.system);
         system.run_from(source_hz, external, start_up);
         let reset = peripherals.typed_mut::<Async<reset::Logic>>(self.reset);
-        reset.rebuild(|logic| logic.run_from(source_hz));
+        let net = external.map(|_| self.xtal.input);
+        reset.rebuild(|logic| logic.run_from(source_hz, net));
         let hz = fuses::SystemClock { source: source_hz.into(), clkps: self.clkps }.rate().hz;
         Ok(BoardClock { hz, phase: external.map(Square::from) })
     }
@@ -3590,7 +3591,7 @@ impl Core for Cpu {
         let reset = peripherals.push("RESET", logic);
         let pull_up = reset_net.map(|(net, _)| sim.driver_add(net, reset_electrical));
         if let Some(input) = xtal1.filter(|_| from_xtal1 || has_switch) {
-            peripherals.push("XTAL1", xtal1::watch(input));
+            peripherals.push("XTAL1", xtal1::watch(input, device.clocks.external_max_hz));
         }
         if let Some((_, wires)) = wiring.usb {
             peripherals.push(USB_BUS, usb::bus::placed(wires));

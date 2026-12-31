@@ -56,16 +56,8 @@ fn clock(hz: u64, from: Time) -> Drive {
 }
 
 /// The fault of what watches XTAL1.
-fn faulted(fault: PeripheralFault) -> Result<Stop, Fault> {
-    Err(in_atmega328p(in_peripheral("XTAL1", fault)))
-}
-
 fn undefined(what: &'static str) -> Result<Stop, Fault> {
-    faulted(PeripheralFault::Undefined { what })
-}
-
-fn unmodelled(what: &'static str) -> Result<Stop, Fault> {
-    faulted(PeripheralFault::Unmodelled { what })
+    Err(in_atmega328p(in_peripheral("XTAL1", PeripheralFault::Undefined { what })))
 }
 
 /// The chip's edges are the rising edges of the clock, also of one that runs
@@ -158,27 +150,169 @@ fn a_change_of_more_than_2_percent_is_a_fault() {
     let stopped = undefined("stopping the clock on XTAL1 outside a reset");
     assert_eq!(change(Drive::Low), stopped);
     assert_eq!(change(Drive::HighZ), stopped);
-    // Within 2 %, and the same frequency from another edge.
-    let another = unmodelled("another clock on XTAL1 while the chip runs from it");
-    assert_eq!(change(clock(9_900_000, ns(1_000))), another);
-    assert_eq!(change(clock(10 * MHZ, ns(980))), another);
+    // The same frequency from another edge, which makes a cycle of 80 ns.
+    assert_eq!(change(clock(10 * MHZ, ns(980))), by_more);
+    // Within 2 %, but with a cycle of 130 ns in between.
+    assert_eq!(change(clock(9_900_000, ns(1_030))), by_more);
     // The same clock.
     assert_eq!(change(clock(10 * MHZ, Time::ZERO)), Ok(Stop::Deadline));
 }
 
-/// "If changes of more than 2% is required, ensure that the MCU is kept in
-/// Reset during the changes." That is allowed, but not modelled.
+/// The chip carries on at the edges of a clock that is up to 2 % faster or
+/// slower, with no cycle lost or gained, also where CLKPS divides it.
 #[test]
-fn a_change_during_a_reset_is_not_modelled() {
+fn the_chip_follows_a_change_of_up_to_2_percent() {
+    for hz in [9_850_000, 10_150_000] {
+        let (mut mcu, driver) = looping(board());
+        mcu.drive(driver, clock(10 * MHZ, Time::ZERO));
+        mcu.driver_schedule(driver, clock(hz, ns(1_000)), ns(1_000));
+        mcu.run_until(ns(20_000)).unwrap();
+        assert_eq!(mcu.chip.clock().hz(), hz);
+        // Edge 10 is where the clocks meet.
+        let expected = 1_000_000 + 100 * 1_000_000_000_000 / hz;
+        let edge = mcu.time_of_cycle(110).as_ps();
+        assert!(edge.abs_diff(expected) <= 1, "{hz}: {edge} {expected}");
+    }
+    // By 8. The change comes in the cycle from 800 ns.
+    let config = Board::new(atmega328p::device()).fuse("CKSEL", 0).skip_start_up();
+    let (mut mcu, driver) = looping(config);
+    mcu.drive(driver, clock(10 * MHZ, Time::ZERO));
+    mcu.driver_schedule(driver, clock(10_100_000, ns(1_000)), ns(1_000));
+    mcu.run_until(ns(20_000)).unwrap();
+    assert_eq!(mcu.chip.clock().hz(), 1_262_500);
+    let period = mcu.time_of_cycle(12) - mcu.time_of_cycle(11);
+    assert_eq!(period, Time::from_ps(792_079), "eight of 99.01 ns");
+}
+
+/// Several small changes, as a clock with a spread spectrum has them, each
+/// within 2 % of the one before.
+#[test]
+fn the_chip_follows_one_change_after_another() {
     let (mut mcu, driver) = looping(board());
     mcu.drive(driver, clock(10 * MHZ, Time::ZERO));
+    // Each from an edge of the one before: 100 cycles of each.
+    let mut at = Time::ZERO;
+    let mut hz = 10 * MHZ;
+    for _ in 0..5 {
+        at += Time::from_ps(100 * 1_000_000_000_000 / hz);
+        hz += 150_000;
+        mcu.driver_schedule(driver, clock(hz, at), at);
+    }
+    mcu.run_until(Time::from_us(60)).unwrap();
+    assert_eq!(mcu.chip.clock().hz(), 10_750_000);
+    let edge = mcu.time_of_cycle(500);
+    assert!(edge.as_ps().abs_diff(at.as_ps()) < 1_000, "{edge} {at}");
+}
+
+/// When PB5 rises, in ns after RESET does, on a chip with a clock of 1 MHz that
+/// `changes` replace at times in µs. RESET is low from 50 to 100 µs. Table
+/// 9-16: the start-up time is 14 CK, and two SBI take four cycles.
+fn starts_after(changes: &[(u64, Drive)]) -> (Result<u64, Fault>, usize) {
+    let board = Board::new(atmega328p::device()).fuse("CKSEL", 0b0000).unprogram("CKDIV8");
+    let (mut mcu, driver) = driven(board.fuse("SUT", 0b00), "PB6", 5.0, |p| {
+        p.sbi(0x04, 5).sbi(0x05, 5);
+        let top = p.here();
+        p.nop().rjmp(top);
+    });
+    mcu.sim.allow(FindingKind::NoClock);
+    mcu.drive(driver, clock(MHZ, Time::ZERO));
     let (reset, rails) = (mcu.pad("PC6").unwrap(), mcu.rails);
     let mut s1 = mcu.sim.component_build("S1", None).on(rails);
     let button = s1.driver_add(reset, Electrical::PLACEHOLDER);
-    mcu.driver_schedule(button, Drive::Low, ns(1_000));
-    mcu.driver_schedule(driver, clock(8 * MHZ, ns(5_000)), ns(5_000));
-    let during = unmodelled("a change of the clock on XTAL1 during a reset");
-    assert_eq!(mcu.run_until(ns(10_000)), during);
+    mcu.driver_schedule(button, Drive::Low, Time::from_us(50));
+    mcu.driver_schedule(button, Drive::HighZ, Time::from_us(100));
+    for &(at, drive) in changes {
+        mcu.driver_schedule(driver, drive, Time::from_us(at));
+    }
+    let result = mcu.advance_to(Time::from_us(500)).map(|_| {
+        let led = mcu.pad("PB5").unwrap();
+        let rise = mcu.nets().changes_in(led, ..).next_back().unwrap().time;
+        (rise.as_ps() / 1_000).saturating_sub(100_000)
+    });
+    (result, mcu.sim.findings().len())
+}
+
+fn clock_at(hz: u64, us: u64) -> (u64, Drive) {
+    (us, clock(hz, Time::from_us(us)))
+}
+
+/// "If changes of more than 2% is required, ensure that the MCU is kept in
+/// Reset during the changes." The start-up time is counted in cycles of the new
+/// clock.
+#[test]
+fn the_clock_may_change_during_a_reset() {
+    assert_eq!(starts_after(&[]), (Ok(18_000), 0));
+    assert_eq!(starts_after(&[clock_at(4 * MHZ, 70)]), (Ok(4_500), 0));
+    assert_eq!(starts_after(&[clock_at(500_000, 70)]), (Ok(36_000), 0));
+}
+
+/// The start-up time is part of the reset (figure 11-1), and counts the cycles
+/// of each clock that it has.
+#[test]
+fn the_clock_may_change_during_the_start_up_time() {
+    // 7 CK of 1 µs, and 7 with the four cycles of the program of 0.5 µs.
+    assert_eq!(starts_after(&[clock_at(2 * MHZ, 107)]), (Ok(12_500), 0));
+}
+
+/// A clock that stops during a reset is counted on once it returns.
+#[test]
+fn the_clock_may_stop_during_a_reset() {
+    let stop = |us| (us, Drive::Low);
+    assert_eq!(starts_after(&[stop(60), clock_at(2 * MHZ, 80)]), (Ok(9_000), 0));
+    // With nothing else to hold the chip, it is a finding.
+    assert_eq!(starts_after(&[stop(60), clock_at(2 * MHZ, 200)]), (Ok(109_000), 1));
+    assert_eq!(starts_after(&[stop(107), clock_at(MHZ, 150)]), (Ok(61_000), 1));
+}
+
+/// After the reset the rule for a chip that runs holds again.
+#[test]
+fn a_clock_that_changed_during_a_reset_may_not_change_after_it() {
+    let (result, _) = starts_after(&[clock_at(4 * MHZ, 70), clock_at(MHZ, 300)]);
+    let what = "changing the clock on XTAL1 by more than 2 % outside a reset";
+    assert_eq!(result.map(|_| Stop::Deadline), undefined(what));
+}
+
+/// The chip finds the clock again as a reset takes it back to the fuses, after
+/// the clock changed while the chip ran from its RC oscillator. Atmel-7766J
+/// section 6.7.
+#[test]
+fn a_reset_finds_a_clock_that_changed_while_it_was_not_used() {
+    let config = Board::new(atmega32u4::device()).fuse("CKSEL", 0).unprogram("CKDIV8");
+    let config = config.unprogram("JTAGEN").unprogram("HWBE").skip_start_up();
+    let (mut mcu, driver) = driven(config, "XTAL1", 5.0, |p| {
+        p.nop().rjmp(0);
+    });
+    mcu.drive(driver, clock(MHZ, Time::ZERO));
+    let (reset, rails) = (mcu.pad("RESET").unwrap(), mcu.rails);
+    let mut s1 = mcu.sim.component_build("S1", None).on(rails);
+    let button = s1.driver_add(reset, Electrical::PLACEHOLDER);
+    for (us, clksel0) in [(20, RCE | EXTE | CLKS), (50, RCE | EXTE), (100, RCE)] {
+        mcu.write(CLKSEL0.into(), Size::Byte, clksel0.into()).unwrap();
+        mcu.advance_to(Time::from_us(us)).unwrap();
+    }
+    assert_eq!(mcu.chip.clock().hz(), 8 * MHZ);
+    mcu.drive(driver, clock(4 * MHZ, Time::from_us(100)));
+    mcu.driver_schedule(button, Drive::Low, Time::from_us(200));
+    mcu.advance_to(Time::from_us(300)).unwrap();
+    assert_eq!(mcu.chip.clock().hz(), 4 * MHZ);
+}
+
+/// The model does not have the PLL lock again on a clock that changed.
+/// Atmel-7766J section 6.11.4: PLLE is bit 1 of PLLCSR, 0x49.
+#[test]
+fn a_change_of_the_clock_that_the_pll_runs_from_faults() {
+    let config = Board::new(atmega32u4::device()).fuse("CKSEL", 0).unprogram("CKDIV8");
+    let config = config.unprogram("JTAGEN").unprogram("HWBE").skip_start_up();
+    let (mut mcu, driver) = driven(config, "XTAL1", 5.0, |p| {
+        p.nop().rjmp(0);
+    });
+    mcu.drive(driver, clock(8 * MHZ, Time::ZERO));
+    mcu.run_until(ns(1_000)).unwrap();
+    mcu.write(0x49, Size::Byte, 1 << 1).unwrap();
+    mcu.driver_schedule(driver, clock(8_080_000, ns(2_000)), ns(2_000));
+    let what = "another clock on XTAL1 while the PLL runs from it";
+    let fault = in_peripheral("SYSTEM", PeripheralFault::Unmodelled { what });
+    assert_eq!(mcu.run_until(ns(3_000)), Err(in_u1("ATmega32U4-AU", fault)));
 }
 
 /// A clock of 3.3 V does not reach VIH1 at 5 V, so the chip may not see it.

@@ -37,6 +37,8 @@ pub struct Shared {
     pub rc_clock: bool,
     /// The clock on XTAL1, while the chip uses one.
     pub external_clock: Option<Square>,
+    /// The clock that has replaced that one, until the chip runs from it.
+    pub external_replaced: Option<Square>,
     /// The EEPROM is being written, which blocks SPM.
     pub eeprom_busy: bool,
     /// The writes of the EEPROM so far, each of which can lose what SPM's

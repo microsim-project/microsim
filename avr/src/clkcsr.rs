@@ -183,6 +183,14 @@ impl Clkcsr {
         self.all_on_xtal1().find_map(|source| source.external)
     }
 
+    /// The clock on XTAL1 is now `to`, of `rate`.
+    pub fn external_replace(&mut self, to: Square, rate: Rate) {
+        self.fused.external_replace(to, rate);
+        for source in self.enabled.iter_mut().flatten().filter_map(|on| on.on_xtal1.as_mut()) {
+            source.external_replace(to, rate);
+        }
+    }
+
     /// Which of XTAL1 and XTAL2 the port does not have.
     pub fn pins(&self) -> [bool; 2] {
         let mut pins = [false; 2];
