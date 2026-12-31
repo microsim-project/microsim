@@ -74,6 +74,9 @@ What changes for users of `microsim-rp`.
   every access to these registers was.
 - RP2040: a write to the XOSC's STARTUP of the value that it holds is no longer
   a fault while the oscillator is enabled.
+- RP2040: models the DMA's sniffer, with SNIFF_CTRL and SNIFF_DATA: CRC-32,
+  CRC-16-CCITT, parity and sum of what a channel reads. Before, a channel with
+  SNIFF_EN ran without it, and every access to these registers was a fault.
 
 ## 0.2.0
 

@@ -29,13 +29,16 @@
 //! it starts. So does a channel paced by the DREQ of a PWM slice's wraps, a
 //! pulse at each wrap.
 //!
+//! The sniffer is in [`sniffer`]: it sees what the channel it selects reads, if
+//! that has SNIFF_EN, as the read ends.
+//!
 //! The SIO is on the processors' own ports and not on the bus, so an access of
 //! the DMA to it is a bus error, as at an address that nothing has.
 //!
 //! What has no model faults: a channel paced by the DREQ of a peripheral
 //! other than a PIO block, an SPI, a UART, an I2C, the ADC and the PWM, two
 //! busy channels paced by the same DREQ, a pacing timer with Y 0 or X greater
-//! than Y, a write to DBG_CTDREQ, the sniffer and FIFO_LEVELS.
+//! than Y, a write to DBG_CTDREQ and FIFO_LEVELS.
 // TODO: check on hardware how many cycles pass from a trigger to the first
 // read and from a read to its write, whether a trigger in a cycle at which
 // the DMA has issued a transfer waits for the next, whether a channel that
@@ -52,9 +55,12 @@ use microsim_core::peripheral::task::Cx;
 use microsim_core::peripheral::{BusCx, BusError, Size};
 use microsim_core::sim::first;
 use microsim_core::sim::net::NetId;
+use sniffer::{Sniffer, bytes_swapped};
 
 use crate::bus::{Block, Bus, Modelled, Refused, Requests};
 use crate::dreq::{Dreq, Pulse};
+
+mod sniffer;
 
 #[cfg(test)]
 mod tests;
@@ -75,6 +81,8 @@ const INTS1: u32 = 0x41C;
 const TIMER: u32 = 0x420;
 const TIMERS: usize = 4;
 const MULTI_CHAN_TRIGGER: u32 = 0x430;
+const SNIFF_CTRL: u32 = 0x434;
+const SNIFF_DATA: u32 = 0x438;
 const CHAN_ABORT: u32 = 0x444;
 const N_CHANNELS: u32 = 0x448;
 /// The debug registers of channel n, DBG_CTDREQ and DBG_TCR, are at this
@@ -107,6 +115,7 @@ const INCR_WRITE: u32 = 1 << 5;
 const RING_SEL: u32 = 1 << 10;
 const IRQ_QUIET: u32 = 1 << 21;
 const BSWAP: u32 = 1 << 22;
+const SNIFF_EN: u32 = 1 << 23;
 const BUSY: u32 = 1 << 24;
 const WRITE_ERROR: u32 = 1 << 29;
 const READ_ERROR: u32 = 1 << 30;
@@ -241,12 +250,14 @@ const OTHER_REGISTERS: [Modelled; OTHERS] = [
     Modelled { name: "TIMER2", offset: TIMER + 8, reset: Some(0) },
     Modelled { name: "TIMER3", offset: TIMER + 12, reset: Some(0) },
     Modelled { name: "MULTI_CHAN_TRIGGER", offset: MULTI_CHAN_TRIGGER, reset: Some(0) },
+    Modelled { name: "SNIFF_CTRL", offset: SNIFF_CTRL, reset: Some(0) },
+    Modelled { name: "SNIFF_DATA", offset: SNIFF_DATA, reset: Some(0) },
     Modelled { name: "CHAN_ABORT", offset: CHAN_ABORT, reset: Some(0) },
     // "undef" in table 151: the model has 12.
     Modelled { name: "N_CHANNELS", offset: N_CHANNELS, reset: None },
 ];
 
-const OTHERS: usize = 14;
+const OTHERS: usize = 16;
 
 /// DBG_CTDREQ and DBG_TCR of the channels `$n`.
 macro_rules! debug_registers {
@@ -487,6 +498,7 @@ pub(crate) struct Dma {
     served: u64,
     timers: [Timer; TIMERS],
     requests: Requests,
+    sniffer: Sniffer,
     /// The high priority channels still to be served in this round of
     /// the scheduler, one bit each, and whether its one low priority
     /// channel has been.
@@ -526,6 +538,7 @@ impl Dma {
             served: 0,
             timers: [Timer::default(); TIMERS],
             requests: Requests::default(),
+            sniffer: Sniffer::default(),
             round: 0,
             low_served: false,
             last_low: CHANNELS - 1,
@@ -821,8 +834,9 @@ impl Dma {
     }
 
     /// The read of an issued transfer is over: what it read is to be
-    /// written at the next step, swapped if the channel has BSWAP.
-    fn read_done(&mut self, issued: Issued, read: Result<u32, BusError>) {
+    /// written at the next step, swapped if the channel has BSWAP. The
+    /// sniffer sees it so.
+    fn read_done(&mut self, issued: Issued, read: Result<u32, BusError>) -> Result<(), Refused> {
         let channel = &mut self.channels[issued.channel];
         let value = match read {
             Ok(value) => value,
@@ -831,16 +845,18 @@ impl Dma {
                 channel.in_flight -= 1;
                 channel.read_addr = issued.read;
                 self.halt(issued.channel, READ_ERROR);
-                return;
+                return Ok(());
             }
         };
-        let value = match (channel.ctrl & BSWAP != 0, issued.size) {
-            (true, Size::Half) => (value as u16).swap_bytes().into(),
-            (true, Size::Word) => value.swap_bytes(),
-            _ => value,
-        };
+        let sniffed = channel.ctrl & SNIFF_EN != 0;
+        let swapped = channel.ctrl & BSWAP != 0;
         let (channel, addr, size) = (issued.channel, issued.write, issued.size);
+        let value = if swapped { bytes_swapped(value, size) } else { value };
         self.reading = Some(Reading { channel, addr, size, value });
+        if sniffed && self.sniffer.is_on(channel) {
+            self.sniffer.observe(value, size)?;
+        }
+        Ok(())
     }
 
     /// A transfer has written at `cycle`: the last of a sequence completes
@@ -975,6 +991,8 @@ impl Dma {
                 reason = "the registers read 0 for different reasons"
             )]
             MULTI_CHAN_TRIGGER => Ok(0),
+            SNIFF_CTRL => Ok(self.sniffer.ctrl()),
+            SNIFF_DATA => Ok(self.sniffer.data()),
             // Erratum RP2040-E13: "the ABORT bit does not wait for these
             // in-flight transfers to complete before clearing".
             CHAN_ABORT => Ok(0),
@@ -1014,6 +1032,8 @@ impl Dma {
                     self.start(index, cycle)?;
                 }
             }
+            SNIFF_CTRL => self.sniffer.ctrl_write(value)?,
+            SNIFF_DATA => self.sniffer.data_write(value),
             CHAN_ABORT => {
                 for index in (0..CHANNELS).filter(|&index| value & channels & 1 << index != 0) {
                     self.abort(index);
@@ -1103,13 +1123,15 @@ async fn step(cx: &Cx<Bus<Dma>>) -> Result<(), &'static str> {
             false => cx.bus_read(issued.read, issued.size).await,
         };
         cx.access(|dma, bus| {
-            dma.block.read_done(issued, read);
+            let done = dma.block.read_done(issued, read);
             // The read can have waited for its answer, as one of the flash
             // does. The write comes a cycle after it.
             dma.block.stepped = Some(bus.cycle);
             dma.block.request(bus.cycle);
             dma.block.serve(bus);
-        });
+            done
+        })
+        .map_err(unmodelled)?;
     }
     Ok(())
 }

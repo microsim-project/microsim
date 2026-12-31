@@ -47,6 +47,7 @@ const TIMER0: u32 = 0x420;
 const TIMER1: u32 = 0x424;
 const MULTI_CHAN_TRIGGER: u32 = 0x430;
 const SNIFF_CTRL: u32 = 0x434;
+const SNIFF_DATA: u32 = 0x438;
 const CHAN_ABORT: u32 = 0x444;
 const N_CHANNELS: u32 = 0x448;
 const FIFO_LEVELS: u32 = 0x440;
@@ -64,6 +65,7 @@ const INCR_WRITE: u32 = 1 << 5;
 const RING_SEL: u32 = 1 << 10;
 const IRQ_QUIET: u32 = 1 << 21;
 const BSWAP: u32 = 1 << 22;
+const SNIFF_EN: u32 = 1 << 23;
 const BUSY: u32 = 1 << 24;
 const WRITE_ERROR: u32 = 1 << 29;
 const READ_ERROR: u32 = 1 << 30;
@@ -915,17 +917,248 @@ fn a_sequence_of_no_transfers_is_not_modelled() {
     assert_eq!(written, Err(unmodelled("starting a DMA channel with no transfers")));
 }
 
-/// The sniffer and FIFO_LEVELS have no model yet.
+/// FIFO_LEVELS has no model.
 #[test]
-fn the_sniffer_and_fifo_levels_are_not_modelled() {
+fn fifo_levels_is_not_modelled() {
     let mut chip = chip();
-    for (offset, register) in [(SNIFF_CTRL, "SNIFF_CTRL"), (FIFO_LEVELS, "FIFO_LEVELS")] {
-        let read = chip.read(DMA + offset, Size::Word);
-        let fault = ComponentFault::Peripheral {
-            peripheral: "DMA".into(),
-            fault: PeripheralFault::NoModel { register: Some(register.into()), offset },
-        };
-        assert_eq!(read, Err(in_u1(fault)));
+    let (register, offset) = (Some("FIFO_LEVELS".into()), FIFO_LEVELS);
+    let fault = ComponentFault::Peripheral {
+        peripheral: "DMA".into(),
+        fault: PeripheralFault::NoModel { register, offset },
+    };
+    assert_eq!(chip.read(DMA + offset, Size::Word), Err(in_u1(fault)));
+}
+
+// ---- the sniffer ----
+
+// The fields of SNIFF_CTRL (table 147).
+const SNIFFER_EN: u32 = 1 << 0;
+const SNIFFER_BSWAP: u32 = 1 << 9;
+const OUT_REV: u32 = 1 << 10;
+const OUT_INV: u32 = 1 << 11;
+const CRC32: u32 = 0 << 5;
+const CRC32R: u32 = 1 << 5;
+const CRC16: u32 = 2 << 5;
+const CRC16R: u32 = 3 << 5;
+const EVEN: u32 = 14 << 5;
+const SUM: u32 = 15 << 5;
+
+/// DMACH, the channel the sniffer observes.
+fn dmach(channel: u32) -> u32 {
+    channel << 1
+}
+
+/// Where the tests of the sniffer have their data.
+const DATA: u32 = SRAM + 0x1000;
+
+/// Copy `count` transfers from [`DATA`] through channel 0, with `ctrl` for
+/// the channel besides SNIFF_EN, and give SNIFF_DATA after them, from `seed`
+/// and with `sniff` for SNIFF_CTRL.
+fn sniffed(chip: &mut Standalone, count: u32, ctrl: u32, seed: u32, sniff: u32) -> u32 {
+    write(chip, SNIFF_DATA, seed);
+    write(chip, SNIFF_CTRL, SNIFFER_EN | dmach(0) | sniff);
+    start(chip, 0, DATA, TO, count, INCR_READ | INCR_WRITE | SNIFF_EN | ctrl);
+    // A cycle more, as the channel before can have written at this one.
+    let done = chip.cycles() + u64::from(count) + 1;
+    at(chip, done);
+    assert_eq!(ch_read(chip, 0, TRANS_COUNT), 0);
+    read(chip, SNIFF_DATA)
+}
+
+/// Put `bytes` at [`DATA`].
+fn data(chip: &mut Standalone, bytes: &[u8]) {
+    for (addr, &byte) in (DATA..).zip(bytes) {
+        chip.write(addr, Size::Byte, byte.into()).unwrap();
+    }
+}
+
+/// The sniffer calculates the published CRCs of "123456789", a byte a
+/// transfer.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f table 147: "Calculate a CRC-32
+/// (IEEE802.3 polynomial)", "Calculate a CRC-16-CCITT", and each "with bit
+/// reversed data". The check values are those of the catalogue of
+/// parametrised CRC algorithms: CRC-32/MPEG-2 and CRC-16/IBM-3740 take the
+/// bits from the highest, and CRC-32/ISO-HDLC and CRC-16/IBM-SDLC from the
+/// lowest and reverse and invert the result. The reversal is of all 32 bits,
+/// so that a CRC-16 ends up in the upper half.
+#[test]
+fn the_sniffer_calculates_the_published_crcs() {
+    let mut chip = chip();
+    data(&mut chip, b"123456789");
+    let reflected = OUT_REV | OUT_INV;
+    assert_eq!(sniffed(&mut chip, 9, SIZE_BYTE, !0, CRC32), 0x0376_E6E7);
+    assert_eq!(sniffed(&mut chip, 9, SIZE_BYTE, !0, CRC32R | reflected), 0xCBF4_3926);
+    assert_eq!(sniffed(&mut chip, 9, SIZE_BYTE, 0xFFFF, CRC16), 0x29B1);
+    assert_eq!(sniffed(&mut chip, 9, SIZE_BYTE, 0xFFFF, CRC16R | reflected) >> 16, 0x906E);
+}
+
+/// Halfwords and words give the CRC of their bytes in memory: with bit
+/// reversed data as they are, and otherwise with BSWAP of the sniffer, as
+/// the highest byte goes first.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f table 147, CALC and BSWAP. The
+/// datasheet does not say in which order the bits of a word are taken: the
+/// model extends that of a byte. The check value is of the 8 bytes "12345678",
+/// calculated with zlib for the reflected CRC.
+#[test]
+fn a_crc_of_words_is_that_of_their_bytes() {
+    let mut chip = chip();
+    data(&mut chip, b"12345678");
+    for (calc, swap) in [(CRC32R, 0), (CRC16R, 0), (CRC32, SNIFFER_BSWAP), (CRC16, SNIFFER_BSWAP)] {
+        let seed = if calc == CRC32 || calc == CRC32R { !0 } else { 0xFFFF };
+        let bytes = sniffed(&mut chip, 8, SIZE_BYTE, seed, calc);
+        assert_eq!(sniffed(&mut chip, 4, SIZE_HALFWORD, seed, calc | swap), bytes, "{calc:#x}");
+        assert_eq!(sniffed(&mut chip, 2, SIZE_WORD, seed, calc | swap), bytes, "{calc:#x}");
+    }
+    let crc = sniffed(&mut chip, 2, SIZE_WORD, !0, CRC32R | OUT_REV | OUT_INV);
+    assert_eq!(crc, 0x9AE0_DAAF);
+}
+
+/// The sniffer sees the data after the channel's BSWAP, which its own
+/// BSWAP undoes. The sniffer's does not change what is written.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f table 147: "if channel CTRL_BSWAP and
+/// SNIFF_CTRL_BSWAP are both enabled, their effects cancel from the sniffer's
+/// point of view". Section 2.5.5.2: "the data is not altered by this
+/// hardware, only observed".
+#[test]
+fn the_byte_swaps_of_the_channel_and_the_sniffer_cancel() {
+    let mut chip = chip();
+    fill(&mut chip, DATA, &[0x0102_0304]);
+    assert_eq!(sniffed(&mut chip, 1, SIZE_WORD, 0, SUM), 0x0102_0304);
+    assert_eq!(sniffed(&mut chip, 1, SIZE_WORD | BSWAP, 0, SUM), 0x0403_0201);
+    assert_eq!(sniffed(&mut chip, 1, SIZE_WORD | BSWAP, 0, SUM | SNIFFER_BSWAP), 0x0102_0304);
+    assert_eq!(sniffed(&mut chip, 1, SIZE_WORD, 0, SUM | SNIFFER_BSWAP), 0x0403_0201);
+    assert_eq!(words(&mut chip, TO, 1), [0x0102_0304]);
+    // One halfword, the lower: 0x0304.
+    assert_eq!(sniffed(&mut chip, 1, SIZE_HALFWORD, 0, SUM | SNIFFER_BSWAP), 0x0403);
+    assert_eq!(sniffed(&mut chip, 1, SIZE_BYTE, 0, SUM | SNIFFER_BSWAP), 0x04);
+}
+
+/// The sum is of 32 bits and wraps, from the seed.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f table 147, SUM: "addition with a 32
+/// bit accumulator".
+#[test]
+fn the_sniffer_adds_up_the_data() {
+    let mut chip = chip();
+    fill(&mut chip, DATA, &[0xFFFF_FFFF, 3]);
+    assert_eq!(sniffed(&mut chip, 2, SIZE_WORD, 0x10, SUM), 0x12);
+    assert_eq!(sniffed(&mut chip, 4, SIZE_BYTE, 0, SUM), 4 * 0xFF);
+}
+
+/// The parity is 1 if the data has an odd number of ones.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f table 147, EVEN: "XOR reduction over
+/// all data. == 1 if the total 1 population count is odd".
+#[test]
+fn the_sniffer_calculates_the_parity_of_the_data() {
+    let mut chip = chip();
+    fill(&mut chip, DATA, &[0x8000_0001, 0x0001_0000]);
+    assert_eq!(sniffed(&mut chip, 1, SIZE_WORD, 0, EVEN), 0);
+    assert_eq!(sniffed(&mut chip, 2, SIZE_WORD, 0, EVEN), 1);
+}
+
+/// OUT_REV and OUT_INV change how the result reads, and not the result.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f table 147: "If set, the result appears
+/// bit-reversed when read. This does not affect the way the checksum is
+/// calculated", and the same of the complement.
+#[test]
+fn the_output_options_change_only_how_the_result_reads() {
+    let mut chip = chip();
+    write(&mut chip, SNIFF_DATA, 0x8000_0010);
+    for (options, reads) in [
+        (OUT_REV, 0x0800_0001),
+        (OUT_INV, 0x7FFF_FFEF),
+        (OUT_REV | OUT_INV, 0xF7FF_FFFE),
+        (0, 0x8000_0010),
+    ] {
+        write(&mut chip, SNIFF_CTRL, options);
+        assert_eq!(read(&mut chip, SNIFF_DATA), reads, "{options:#x}");
+    }
+    // The seed is the result before them.
+    write(&mut chip, SNIFF_CTRL, OUT_INV);
+    write(&mut chip, SNIFF_DATA, 1);
+    assert_eq!(read(&mut chip, SNIFF_DATA), !1);
+}
+
+/// The sniffer sees a channel only with its EN, the channel's SNIFF_EN and
+/// the channel in DMACH.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f table 125, SNIFF_EN: "This only applies
+/// if the sniff hardware is enabled, and has this channel selected".
+#[test]
+fn the_sniffer_sees_only_the_channel_it_selects() {
+    let mut chip = chip();
+    fill(&mut chip, DATA, &[5]);
+    for (sniff, ctrl, sum) in [
+        (SNIFFER_EN | dmach(3), SNIFF_EN, 5),
+        (dmach(3), SNIFF_EN, 0),
+        (SNIFFER_EN | dmach(3), 0, 0),
+        (SNIFFER_EN | dmach(2), SNIFF_EN, 0),
+    ] {
+        write(&mut chip, SNIFF_DATA, 0);
+        write(&mut chip, SNIFF_CTRL, SUM | sniff);
+        start(&mut chip, 3, DATA, TO, 1, SIZE_WORD | ctrl);
+        let done = chip.cycles() + 2;
+        at(&mut chip, done);
+        assert_eq!(read(&mut chip, SNIFF_DATA), sum, "{sniff:#x} {ctrl:#x}");
+    }
+}
+
+/// SNIFF_CTRL holds its bits 11 to 0, and a reset of the DMA clears both
+/// registers.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f tables 147 and 148: bits 31 to 12 are
+/// reserved, and all others reset to 0.
+#[test]
+fn the_sniffers_registers_hold_their_bits_until_a_reset() {
+    let mut chip = chip();
+    write(&mut chip, SNIFF_CTRL, 0xFFFF_FFFE);
+    assert_eq!(read(&mut chip, SNIFF_CTRL), 0xFFE);
+    write(&mut chip, SNIFF_CTRL, SUM | dmach(11) | SNIFFER_EN);
+    assert_eq!(read(&mut chip, SNIFF_CTRL), 0x1F7);
+    write(&mut chip, SNIFF_DATA, 7);
+    // RESET, bit 2 through the alias that sets, and out of it again.
+    chip.write(0x4000_C000 + 0x2000, Size::Word, 1 << 2).unwrap();
+    release(&mut chip, "DMA");
+    assert_eq!(read(&mut chip, SNIFF_CTRL), 0);
+    assert_eq!(read(&mut chip, SNIFF_DATA), 0);
+}
+
+/// Enabling the sniffer with a CALC that is not listed, or for a channel
+/// that does not exist, faults.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f table 147 lists CALC 0 to 3, 14 and 15.
+/// Section 2.5: the DMA has 12 channels.
+#[test]
+fn a_reserved_setting_of_the_sniffer_is_not_modelled() {
+    let mut chip = chip();
+    for calc in 4..14 {
+        let written = chip.write(DMA + SNIFF_CTRL, Size::Word, SNIFFER_EN | calc << 5);
+        assert_eq!(written, Err(unmodelled("the DMA sniffer with a reserved CALC")), "{calc}");
+    }
+    let written = chip.write(DMA + SNIFF_CTRL, Size::Word, SNIFFER_EN | dmach(12));
+    assert_eq!(written, Err(unmodelled("sniffing a DMA channel the DMA does not have")));
+}
+
+/// A CRC-16 and a parity from a seed wider than they are fault: the
+/// datasheet does not say what the bits above them do.
+#[test]
+fn a_seed_wider_than_the_result_is_not_modelled() {
+    for (calc, seed, what) in [
+        (CRC16, 0x1_0000, "a CRC-16 of the DMA sniffer from a seed of more than 16 bits"),
+        (CRC16R, !0, "a CRC-16 of the DMA sniffer from a seed of more than 16 bits"),
+        (EVEN, 2, "a parity of the DMA sniffer from a seed of more than one bit"),
+    ] {
+        let mut chip = chip();
+        write(&mut chip, SNIFF_DATA, seed);
+        write(&mut chip, SNIFF_CTRL, SNIFFER_EN | calc);
+        start(&mut chip, 0, DATA, TO, 1, SIZE_WORD | SNIFF_EN);
+        let stopped = chip.advance_to(chip.time_of_cycle(START + 3));
+        assert_eq!(stopped, Err(unmodelled(what)));
     }
 }
 
