@@ -15,8 +15,8 @@ use crate::fault::{ComponentFault, PeripheralFault};
 use crate::finding::Finding;
 use crate::lines::Lines;
 use crate::peripheral::{
-    Accessor, AddressMap, BusCx, BusError, MemoryRequest, PeripheralId, PeripheralReset,
-    Peripherals, Reset, ResetRequest, Rights, Signal, Size, WaitFor, WaitRequest,
+    Accessor, AddressMap, BusCx, BusError, MemoryRequest, Peripheral, PeripheralId,
+    PeripheralReset, Peripherals, Reset, ResetRequest, Rights, Signal, Size, WaitFor, WaitRequest,
 };
 use crate::sim::{ClockChange, Time, Watch, WatchRequest};
 
@@ -127,8 +127,8 @@ pub struct Io {
     /// A wait for a cycle came or went, so `wake` has to be worked out
     /// again.
     timers_changed: bool,
-    /// Where a peripheral that is polled leaves what it waits for. Kept between
-    /// polls to avoid allocating.
+    /// Where a peripheral leaves what it waits for. Kept between polls to avoid
+    /// allocating.
     waits: Vec<WaitRequest>,
     /// What peripherals asked of the memories they program in the poll in
     /// progress, in order.
@@ -707,10 +707,39 @@ impl Io {
         self.requests[index] = Requests { polled, own: cx.cycle, now, next };
     }
 
-    /// Take in what the peripheral `id`, which was just polled, waits and asks
-    /// for.
+    /// Have the peripheral `id` do something other than a poll, with `cx` seen
+    /// from its domain, and take in what it waits and asks for.
+    fn enter<R>(
+        &mut self,
+        id: PeripheralId,
+        cx: &mut BusCx,
+        act: impl FnOnce(&mut dyn Peripheral, &mut BusCx) -> R,
+    ) -> R {
+        cx.enter(self.domains[id.index()]);
+        let result = act(self.peripherals.get_mut(id), cx);
+        if !cx.waits_mut().is_empty() {
+            self.waits_take_entered(id, cx);
+        }
+        cx.enter(DomainId::CHIP);
+        result
+    }
+
+    /// As [`Io::waits_take`], apart from the poll, as it is rare.
+    ///
+    /// That and what it calls are inlined into the poll, which the compiler did
+    /// not do of its own accord once they had this second caller. Toggling a
+    /// pin took 4% more host instructions then (`just bench rp2040/toggle`).
+    #[cold]
+    fn waits_take_entered(&mut self, id: PeripheralId, cx: &mut BusCx) {
+        self.waits_take(id, cx);
+    }
+
+    /// Take in what the peripheral `id`, which was just polled or entered,
+    /// waits and asks for. Each has numbers of its own for its waits, so this
+    /// comes before any other peripheral does something.
+    #[inline(always)]
     fn waits_take(&mut self, id: PeripheralId, cx: &mut BusCx) {
-        // Most peripherals that are polled wait for nothing new.
+        // Most peripherals wait for nothing new.
         if cx.waits_mut().is_empty() {
             return;
         }
@@ -737,6 +766,7 @@ impl Io {
 
     /// Keep the wait `key` for `on`, with the waker it left. A cycle is one of
     /// the domain that `cx` is seen from.
+    #[inline(always)]
     fn wait_for(&mut self, key: WaitKey, on: WaitFor, waker: Waker, cx: &BusCx) {
         match on {
             WaitFor::Cycle(cycle) => {
@@ -754,6 +784,7 @@ impl Io {
     }
 
     /// Forget the wait `key`, which was for `on`.
+    #[inline(always)]
     fn wait_cancel(&mut self, key: WaitKey, on: WaitFor) {
         let on = match on {
             WaitFor::Cycle(_) => {
@@ -1203,9 +1234,7 @@ impl Io {
         }
         let sources = self.reads_sources[id.index()].then(|| self.sources(id, cx.cycle));
         cx.interrupt_sources_set(sources);
-        cx.enter(self.domains[id.index()]);
-        let peripheral = self.peripherals.get_mut(id);
-        let result = match access {
+        let result = self.enter(id, cx, |peripheral, cx| match access {
             IoAccess::Read(addr, size) => peripheral.read(addr, size, cx).map(Some),
             IoAccess::Write(addr, size, value) => {
                 // A core passes the whole register that it stores a part of.
@@ -1214,8 +1243,7 @@ impl Io {
             IoAccess::WriteBit(addr, bit, value) => {
                 peripheral.bit_write(addr, bit, value, cx).map(|()| Some(0))
             }
-        };
-        cx.enter(DomainId::CHIP);
+        });
         cx.interrupt_sources_set(None);
         result.map_err(|fault| self.named(id, fault))
     }
@@ -1253,12 +1281,8 @@ impl Io {
     /// Offer every peripheral the core's request for a reset, until one
     /// takes it. Whether one did.
     pub(super) fn reset_requested(&mut self, cx: &mut BusCx) -> (bool, Also) {
-        let taken = self.peripherals.ids().any(|id| {
-            cx.enter(self.domains[id.index()]);
-            let taken = self.peripherals.get_mut(id).reset_requested(cx);
-            cx.enter(DomainId::CHIP);
-            taken
-        });
+        let mut ids = self.peripherals.ids();
+        let taken = ids.any(|id| self.enter(id, cx, Peripheral::reset_requested));
         (taken, Also::All)
     }
 
@@ -1270,10 +1294,8 @@ impl Io {
             // requested it.
             let own = vector.checked_sub(self.peripherals.first_line(id)).filter(|&own| own < 64);
             let Some(own) = own else { continue };
-            cx.enter(self.domains[id.index()]);
-            self.peripherals.get_mut(id).acknowledge(own, cx);
+            self.enter(id, cx, |peripheral, cx| peripheral.acknowledge(own, cx));
         }
-        cx.enter(DomainId::CHIP);
         ((), Also::All)
     }
 
@@ -1285,9 +1307,7 @@ impl Io {
         cx: &mut BusCx,
     ) -> (Result<(), ComponentFault>, Also) {
         for id in self.peripherals.ids() {
-            cx.enter(self.domains[id.index()]);
-            let slept = self.peripherals.get_mut(id).sleep(mode, cx);
-            cx.enter(DomainId::CHIP);
+            let slept = self.enter(id, cx, |peripheral, cx| peripheral.sleep(mode, cx));
             if let Err(fault) = slept {
                 return (Err(self.named(id, fault)), Also::All);
             }
@@ -1303,9 +1323,7 @@ impl Io {
         signal: Signal,
         cx: &mut BusCx,
     ) -> (Result<(), ComponentFault>, Also) {
-        cx.enter(self.domains[id.index()]);
-        let mut result = self.peripherals.get_mut(id).signal(signal, cx);
-        cx.enter(DomainId::CHIP);
+        let mut result = self.enter(id, cx, |peripheral, cx| peripheral.signal(signal, cx));
         // The instruction that gave the signal waits, as for an access.
         if cx.deferred() && result.is_ok() {
             if self.stalls(id) {
@@ -1373,9 +1391,7 @@ impl Io {
         self.clock_waits.retain(|waiting| waiting.wait.0 != id);
         self.running_waits.retain(|&((waiting, _), _)| waiting != id);
         self.timers_changed = true;
-        cx.enter(self.domains[id.index()]);
-        let reset = self.peripherals.get_mut(id).reset_alone(cx);
-        cx.enter(DomainId::CHIP);
+        let reset = self.enter(id, cx, Peripheral::reset_alone);
         if let Err(fault) = reset {
             let fault = self.named(id, fault);
             self.fault.get_or_insert(fault);
@@ -1405,9 +1421,7 @@ impl Io {
         self.requests_changed = true;
         for id in self.peripherals.ids() {
             mark(&mut self.fresh, id);
-            cx.enter(self.domains[id.index()]);
-            let reset = self.peripherals.get_mut(id).reset(cause, cx);
-            cx.enter(DomainId::CHIP);
+            let reset = self.enter(id, cx, |peripheral, cx| peripheral.reset(cause, cx));
             if let Err(fault) = reset {
                 return (Err(self.named(id, fault)), Also::All);
             }

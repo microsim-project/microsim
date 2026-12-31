@@ -1990,6 +1990,114 @@ fn an_early_access_is_a_finding_while_another_peripheral_settles_too() {
     assert_eq!(bench.findings_of_a_read(12, 0x30), 1);
 }
 
+/// A peripheral that asks for what `request` says whenever it is called, but
+/// not when it is polled.
+struct Outside {
+    request: Box<dyn Fn() -> WaitRequest + Send + Sync>,
+}
+
+impl Outside {
+    fn new(request: impl Fn() -> WaitRequest + Send + Sync + 'static) -> Outside {
+        Outside { request: Box::new(request) }
+    }
+
+    fn ask<R>(&self, cx: &mut BusCx, result: R) -> Result<R, PeripheralFault> {
+        cx.wait((self.request)());
+        Ok(result)
+    }
+}
+
+impl MemoryMapped for Outside {
+    fn read(&mut self, _: u32, _: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
+        self.ask(cx, 0)
+    }
+
+    fn write(&mut self, _: u32, _: Size, _: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        self.ask(cx, ())
+    }
+}
+
+impl Peripheral for Outside {
+    fn poll(&mut self, _: &mut BusCx) {}
+
+    fn interrupts(&self, _: u64) -> u64 {
+        1
+    }
+
+    fn acknowledge(&mut self, _: u32, cx: &mut BusCx) {
+        self.ask(cx, ()).unwrap();
+    }
+
+    fn sleep(&mut self, _: Option<u32>, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        self.ask(cx, ())
+    }
+
+    fn signal(&mut self, _: Signal, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        self.ask(cx, ())
+    }
+
+    fn reset_requested(&mut self, cx: &mut BusCx) -> bool {
+        self.ask(cx, true).unwrap()
+    }
+
+    fn reset(&mut self, _: Reset, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        self.ask(cx, ())
+    }
+
+    fn reset_alone(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        self.ask(cx, ())
+    }
+}
+
+/// The first peripheral is polled before the second after most of these. The
+/// shared write tells it to let the second out of reset, where it is not.
+#[test]
+fn a_wait_that_a_peripheral_leaves_outside_its_poll_is_its_own() {
+    type Act = fn(&mut Io, &mut BusCx, PeripheralId) -> Also;
+    let acts: [(&str, Act); 8] = [
+        ("read", |io, cx, _| io.access(IoAccess::Read(0x20, Size::Word), cx).1),
+        ("shared write", |io, cx, _| io.access(IoAccess::Write(0x50, Size::Word, 0x20), cx).1),
+        ("acknowledge", |io, cx, _| io.acknowledge(0, cx).1),
+        ("sleep", |io, cx, _| io.sleep(None, cx).1),
+        ("signal", |io, cx, id| {
+            _ = io.signal(id, SIGNAL, cx);
+            Also::All
+        }),
+        ("reset request", |io, cx, _| io.reset_requested(cx).1),
+        ("reset", |io, cx, _| io.reset(Reset::External, cx).1),
+        ("reset alone", |_, cx, _| {
+            cx.peripheral_reset(0x20, true);
+            Also::Nothing
+        }),
+    ];
+    for (name, act) in acts {
+        let mut bench = Bench::of(|net| {
+            let wait = move || WaitRequest::Wait(3, WaitFor::Net(net), Waker::noop().clone());
+            (ResetsAt, Outside::new(wait))
+        });
+        let second = bench.ids[1];
+        bench.at(5, |io, cx| ((), act(io, cx, second)));
+        let left: Vec<_> = bench.waits.0.iter().map(|wait| wait.wait).collect();
+        assert_eq!(left, [(second, 3)], "{name}");
+    }
+}
+
+/// Both number their waits from 1.
+#[test]
+fn a_wait_cancelled_outside_a_poll_leaves_that_of_another_peripheral() {
+    let mut bench = Bench::of(|_| {
+        let waits = |cx: Cx<Notes>| async move {
+            cx.until(10).await;
+            cx.regs(|notes| notes.done.push(("cycle", cx.now())));
+        };
+        let cancel = || WaitRequest::Cancel(1, WaitFor::Cycle(10));
+        (Async::new(Notes::default(), waits), Outside::new(cancel))
+    });
+    assert_eq!(bench.at(5, |io, cx| io.sleep(None, cx)), Ok(()));
+    bench.poll(10);
+    assert_eq!(bench.notes(|notes| notes.done.clone()), [("cycle", 10)]);
+}
+
 // ---- bus masters ----
 
 impl Bench {

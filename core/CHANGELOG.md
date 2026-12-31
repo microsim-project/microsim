@@ -51,6 +51,10 @@ What changes for users of `microsim-core`.
   A refused read or write goes to the peripheral that has the address, and a
   refused fetch faults. `chip::Memory::master_refused` tells this of a bus
   master's access.
+- What a peripheral asks with `BusCx::wait` from a register access, a signal, a
+  reset or the like, rather than from its poll, counts as its own. It counted as
+  that of the peripheral polled next, so that a `WaitRequest::Cancel` could end
+  another peripheral's wait.
 
 ## 0.2.0
 
