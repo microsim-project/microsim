@@ -64,10 +64,9 @@
 // without the input's synchroniser.
 
 use std::collections::BTreeMap;
-use std::iter;
 
 use microsim_core::chip::oscillator::crystal_circuit;
-use microsim_core::peripheral::task::{Async, Cx, Registers};
+use microsim_core::peripheral::task::{Async, Cx, Registers, Wait};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim::net::{
     Drive, DriverId, Electrical, InputId, Level, NetId, Thresholds, Wave,
@@ -264,6 +263,11 @@ pub fn new(
 async fn behaviour(cx: Cx<Regs>, mut pins: Pins) {
     // In the instant of a reset, the outputs are still as before it.
     let mut settled = false;
+    let mut waits = vec![cx.written()];
+    waits.extend(pins.outputs.iter().flatten().map(|&(_, net)| cx.wave_changed(net)));
+    // That for the pin of the interrupt comes after these. Which net that is
+    // seldom changes, so the waits are kept until it does.
+    let (always, mut followed) = (waits.len(), None);
     loop {
         // The outputs that their peripheral drives, which take their pins.
         let afr = cx.access(|_, bus| remap::afr(bus));
@@ -307,9 +311,14 @@ async fn behaviour(cx: Cx<Regs>, mut pins: Pins) {
                 cx.drive(line, drive);
             }
         }
-        let outputs = pins.outputs.iter().flatten().map(|&(_, net)| cx.wave_changed(net));
-        let interrupt = enabled.map(|(net, _)| cx.changed(net));
-        first(iter::once(cx.written()).chain(interrupt).chain(outputs)).await;
+        let interrupt = enabled.map(|(net, _)| net);
+        if interrupt != followed {
+            waits.truncate(always);
+            waits.extend(interrupt.map(|net| cx.changed(net)));
+            followed = interrupt;
+        }
+        waits.iter_mut().for_each(Wait::renew);
+        first(&mut waits).await;
         settled = true;
     }
 }
