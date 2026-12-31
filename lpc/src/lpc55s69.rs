@@ -58,6 +58,9 @@
 //! Of the timers, the CTIMERs, the MRT, UTICK, the RTC, the OS event timer and
 //! the watchdog have a model.
 //!
+//! The ADC converts the pins that have an analog input, VDDA and the 1 V
+//! reference, triggered by software, a pin interrupt or a CTIMER.
+//!
 //! The DMAs copy memory and serve the USARTs, SPIs and I2Cs, triggered by
 //! software, a pin interrupt, a CTIMER or each other.
 //!
@@ -81,10 +84,11 @@ use microsim_core::part::{Item, SetupError};
 use microsim_core::peripheral::task::Async;
 use microsim_core::peripheral::{Peripheral, PeripheralId};
 pub use microsim_core::sim::Stop;
-use microsim_core::sim::net::{self, NetId};
+use microsim_core::sim::net::{self, NetId, Rails};
 use microsim_core::sim::{self, Rate, Time};
 use microsim_desc::{Armv8mCore, Chip, Core, Error, PadDrivers, Part, Thresholds, param_set};
 
+use crate::adc::{self, Adc};
 use crate::anactrl::{self, Anactrl};
 use crate::bus::{self, Block, Bus, Names, Unmodelled};
 use crate::clocks::{self, FUNCTIONS, Fros, Function, Tree};
@@ -173,7 +177,7 @@ const CHIP: &str = include_str!("../chips/lpc55/lpc55s69.toml");
 const SYST_CALIB: u32 = 0;
 
 /// How the names of the peripherals with a function clock start.
-const FUNCTION_KINDS: [&str; 6] = ["FLEXCOMM", "CTIMER", "UTICK", "RTC", "OSTIMER", "WWDT"];
+const FUNCTION_KINDS: [&str; 7] = ["FLEXCOMM", "CTIMER", "UTICK", "RTC", "OSTIMER", "WWDT", "ADC"];
 
 /// The package of revision 0A (errata sheet section 1).
 const PACKAGE_0A: &str = "HLQFP100";
@@ -403,20 +407,10 @@ impl Config {
             let (start, size) = memory(chip, name).map_err(refused)?;
             builder.memory(name, start, size, true, 0);
         }
-        for (memory_name, name) in [("pfr", "PFR"), ("rom", "ROM")] {
-            let (start, size) = memory(chip, memory_name).map_err(refused)?;
-            let last = start + (size - 1);
-            let id = match name {
-                "PFR" => builder.peripheral(name, start, last, Pfr),
-                _ => builder.peripheral(name, start, last, Area("the boot ROM")),
-            };
-            if self.trust_zone {
-                builder.claim(id, start | SECURE, (start | SECURE) + (size - 1));
-            }
-        }
+        self.areas_add(&mut builder).map_err(refused)?;
         let lines = Lines::new(sim);
         let signals = Signals::new(sim, chip).map_err(refused)?;
-        let wiring = Internal { pads: &pads, ground: rails.gnd, lines, signals };
+        let wiring = Internal { pads: &pads, rails, lines, signals };
         let added = self.peripherals_add(&mut builder, silicon, &wiring);
         let functions = added.map_err(refused)?;
         match self.trust_zone {
@@ -431,7 +425,8 @@ impl Config {
         }
         let (thresholds, drivers) = self.characteristics(sim).map_err(refused)?;
         let pads = Pads::new(sim, chip, lines, &pads, (rails, &thresholds), &drivers);
-        let pads = pads.map_err(refused)?;
+        let mut pads = pads.map_err(refused)?;
+        pads.inverted_switches = silicon.inverted_switches;
         let max_hz = silicon.max_hz;
         builder.shared_with(move |chip| {
             // They are off after reset, and get their frequency as they start.
@@ -447,6 +442,7 @@ impl Config {
                 always_on_edges: [None; clocks::ALWAYS_ON.len()],
                 doubled: [false; INTERFACES],
                 pads,
+                aux_bias: anactrl::AUX_BIAS_RESET,
                 pin_inputs: inputmux::RESET,
                 captures: inputmux::CAPTURES_RESET,
                 dma_inputs: inputmux::DMA_RESET,
@@ -456,6 +452,22 @@ impl Config {
         });
         builder.unmapped("BOOT", boot::new(flash, self.trust_zone));
         Ok(builder)
+    }
+
+    /// Put the protected flash region and the boot ROM on the bus.
+    fn areas_add(&self, builder: &mut Builder<v8m::Config>) -> Result<(), String> {
+        for (memory_name, name) in [("pfr", "PFR"), ("rom", "ROM")] {
+            let (start, size) = memory(self.device, memory_name)?;
+            let last = start + (size - 1);
+            let id = match name {
+                "PFR" => builder.peripheral(name, start, last, Pfr),
+                _ => builder.peripheral(name, start, last, Area("the boot ROM")),
+            };
+            if self.trust_zone {
+                builder.claim(id, start | SECURE, (start | SECURE) + (size - 1));
+            }
+        }
+        Ok(())
     }
 
     /// Put the peripherals of the revision `silicon` on the bus and on the nets
@@ -487,7 +499,7 @@ impl Config {
                     let pins = |input, output| {
                         let (&input, &output) =
                             wiring.pads.get(input).zip(wiring.pads.get(output))?;
-                        Some(Pins { input, output, ground: wiring.ground })
+                        Some(Pins { input, output, ground: wiring.rails.gnd })
                     };
                     let main = pins("XTAL32M_P", "XTAL32M_N");
                     let slow = pins("XTAL32K_P", "XTAL32K_N");
@@ -528,7 +540,7 @@ impl Config {
                     self.group_add(builder, &group, Mrt::new(group.interrupt()?))
                 }
                 name if FUNCTION_KINDS.iter().any(|kind| name.starts_with(kind)) => {
-                    let (function, id) = self.function_add(builder, &group, wiring)?;
+                    let (function, id) = self.function_add(builder, &group, silicon, wiring)?;
                     functions.push((function, id));
                     Ok(id)
                 }
@@ -568,6 +580,7 @@ impl Config {
         &self,
         builder: &mut Builder<v8m::Config>,
         group: &Group,
+        silicon: Silicon,
         wiring: &Internal,
     ) -> Result<(Function, PeripheralId), String> {
         let name = group.names().next().map_or("", |name| name);
@@ -579,6 +592,17 @@ impl Config {
             bus::check(self.device, name, ctimer::REGISTERS)?;
             let timer = Ctimer::new(number, group.interrupt()?, &wiring.lines, &wiring.signals);
             return Ok((Function::Ctimer(number), self.group_add(builder, group, timer)?));
+        }
+        if name == "ADC0" {
+            for registers in adc::REGISTERS {
+                bus::check(self.device, name, registers)?;
+            }
+            let (lines, signals) = (&wiring.lines, &wiring.signals);
+            let irq = group.interrupt()?;
+            let block = Adc::new(irq, wiring.rails, silicon.has_adc2, lines, signals);
+            let bus = Bus::new(block, Names::new(group.first, group.registers()), group.gate()?);
+            let id = self.peripheral_add(builder, group, Async::new(bus, adc::run))?;
+            return Ok((Function::Adc, id));
         }
         let known = match name {
             "UTICK0" => Some((Function::Utick, utick::REGISTERS)),
@@ -674,7 +698,7 @@ impl Config {
 struct Internal<'a> {
     /// Those of the board.
     pads: &'a BTreeMap<&'static str, NetId>,
-    ground: NetId,
+    rails: Rails,
     lines: Lines,
     signals: Signals,
 }

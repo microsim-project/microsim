@@ -99,6 +99,7 @@ pub(crate) const PDEN_XTAL32K: u32 = 1 << 7;
 const PDEN_XTAL32M: u32 = 1 << 8;
 pub(crate) const PDEN_PLL0: u32 = 1 << 9;
 pub(crate) const PDEN_PLL1: u32 = 1 << 10;
+pub(crate) const PDEN_AUXBIAS: u32 = 1 << 19;
 const PDEN_LDOXO32M: u32 = 1 << 20;
 pub(crate) const PDEN_PLL0_SSCG: u32 = 1 << 23;
 /// The main crystal oscillator needs its regulator too.

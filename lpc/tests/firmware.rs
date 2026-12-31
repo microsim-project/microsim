@@ -3,6 +3,7 @@
 
 use microsim_core::sim::Time;
 use microsim_core::sim::net::{Drive, DriverId, Level};
+use microsim_core::units::Voltage;
 use microsim_parts::memory::eeprom_24xx::{self, Size};
 use microsim_parts::memory::w25q16jv::{self, Part, Timing};
 
@@ -183,6 +184,20 @@ fn firmware_with_the_sdk_measures_a_pulse_with_a_timer() {
         let answer = (down - up).as_ps() / 1_000_000;
         assert!(answer.abs_diff(2 * length) <= 4, "{answer} us for {length} us");
     }
+    assert_eq!(b.findings(), []);
+}
+
+/// `firmware/meter.c`: the driver of the ADC calibrates it, a CTIMER triggers
+/// its conversions and that of the DMA collects the results.
+#[test]
+fn firmware_with_the_sdk_measures_voltages() {
+    let mut b = Bench::running(include_bytes!("firmware/meter.elf"));
+    for (pad, mv) in [("PIO0_23", 900), ("PIO0_10", 2700)] {
+        let driver = b.driver_add(pad);
+        b.drive(driver, Drive::Voltage(Voltage::from_mv(mv)));
+    }
+    b.wait(Time::from_ms(15)).unwrap();
+    assert_eq!(text(&b, Time::ZERO), "4000 C000\n");
     assert_eq!(b.findings(), []);
 }
 

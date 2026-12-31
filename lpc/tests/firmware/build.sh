@@ -19,7 +19,7 @@ chip=$devices/LPC55S69
 drivers=$sdk/drivers
 build=../../../target/tmp/mcux-build
 cmsis=$build/cmsis
-mkdir -p "$cmsis" "$build/objects"
+mkdir -p "$cmsis" "$build/objects/meter"
 
 # The core's headers, of CMSIS 5.9.0.
 cmsis_commit=2b7495b8535bdcb306dac29b9ded4cfb679d7e5c
@@ -43,15 +43,19 @@ cc="arm-none-eabi-gcc -mcpu=cortex-m33 -mthumb -mfloat-abi=hard -mfpu=fpv5-sp-d1
     -ffunction-sections -fdata-sections -DCPU_LPC55S69JBD100_cm33_core0 -DNDEBUG
     -DMCUXPRESSO_SDK -D__STARTUP_CLEAR_BSS -D__START=main -I.
     -isystem $chip -isystem $chip/drivers -isystem $devices/periph -isystem $cmsis
-    -isystem $drivers/common -isystem $drivers/ctimer -isystem $drivers/flexcomm
+    -isystem $drivers/anactrl -isystem $drivers/common -isystem $drivers/ctimer -isystem $drivers/flexcomm
     -isystem $drivers/flexcomm/i2c -isystem $drivers/flexcomm/spi
     -isystem $drivers/flexcomm/usart -isystem $drivers/gint -isystem $drivers/inputmux
-    -isystem $drivers/lpc_gpio -isystem $drivers/lpc_iocon -isystem $drivers/mrt
+    -isystem $drivers/lpadc -isystem $drivers/lpc_dma -isystem $drivers/lpc_gpio -isystem $drivers/lpc_iocon -isystem $drivers/mrt
     -isystem $drivers/lpc_rtc -isystem $drivers/ostimer -isystem $drivers/pint
     -isystem $drivers/utick -isystem $drivers/wwdt"
 
 # The SDK is not free of warnings.
-rm -f "$build"/objects/*.o
+compile() {
+    $cc -w -c -o "$1/$(basename "${2%.*}").o" "$2"
+}
+
+rm -f "$build"/objects/*.o "$build"/objects/meter/*.o
 for source in "$chip"/gcc/startup_LPC55S69_cm33_core0.S \
     "$chip"/system_LPC55S69_cm33_core0.c "$chip"/drivers/fsl_clock.c \
     "$chip"/drivers/fsl_power.c "$chip"/drivers/fsl_reset.c \
@@ -65,12 +69,19 @@ for source in "$chip"/gcc/startup_LPC55S69_cm33_core0.S \
     "$drivers"/lpc_rtc/fsl_rtc.c "$drivers"/ostimer/fsl_ostimer.c \
     "$drivers"/pint/fsl_pint.c "$drivers"/utick/fsl_utick.c \
     "$drivers"/wwdt/fsl_wwdt.c; do
-    $cc -w -c -o "$build/objects/$(basename "${source%.*}").o" "$source"
+    compile "$build/objects" "$source"
 done
 
-for program in blink eeprom flash hello timers watch; do
+# The driver of the DMA has an interrupt handler that every program would get.
+for source in "$drivers"/lpadc/fsl_lpadc.c "$drivers"/lpc_dma/fsl_dma.c; do
+    compile "$build/objects/meter" "$source"
+done
+
+for program in blink eeprom flash hello meter timers watch; do
+    extra=
+    [ "$program" != meter ] || extra=$(echo "$build"/objects/meter/*.o)
     $cc -Wall -Wextra -nostartfiles -nostdlib -s \
         -T "$chip/gcc/LPC55S69_cm33_core0_flash.ld" \
         -Wl,--gc-sections,--nmagic,--no-warn-rwx-segments \
-        -o "$program.elf" "$program.c" "$build"/objects/*.o -lc_nano -lgcc
+        -o "$program.elf" "$program.c" "$build"/objects/*.o $extra -lc_nano -lgcc
 done

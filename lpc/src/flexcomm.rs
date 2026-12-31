@@ -20,7 +20,6 @@
 use std::future::poll_fn;
 use std::pin::{Pin, pin};
 
-use microsim_core::Finding;
 use microsim_core::peripheral::task::Cx;
 use microsim_core::peripheral::{BusCx, Reset, Size};
 use microsim_core::sim::net::Drive;
@@ -28,7 +27,7 @@ use microsim_core::sim::{first, join};
 
 use crate::Shared;
 use crate::bus::{Block, Bus, Modelled, Refused};
-use crate::clocks::{self, Function};
+use crate::clocks::{self, Function, clock_watch};
 use crate::i2c::{self, I2c};
 use crate::pads::{LINES, Line};
 use crate::signals::{Request, Signals, Wire};
@@ -252,7 +251,9 @@ pub(crate) fn is_clocked(number: usize, cx: &BusCx) -> bool {
 /// Do what the selected function does over time, for as long as the chip runs.
 pub(crate) async fn run(cx: Cx<Bus<Flexcomm>>) {
     // The requests to the DMAs follow whatever the function does.
-    let mut work = pin!(join(clock_watch(&cx), functions(&cx)));
+    let function = Function::Flexcomm(cx.regs(|bus| bus.block.number));
+    let clock = clock_watch(&cx, function, Flexcomm::at_work);
+    let mut work = pin!(join(clock, functions(&cx)));
     poll_fn(|context| {
         let done = work.as_mut().poll(context);
         cx.access(|bus, cx| bus.block.requests_drive(cx));
@@ -285,31 +286,6 @@ async fn functions(cx: &Cx<Bus<Flexcomm>>) {
             }
         };
         first([task, Box::pin(over)]).await;
-    }
-}
-
-/// Report each change of the function clock, and each stop, while there is a
-/// character on the line.
-async fn clock_watch(cx: &Cx<Bus<Flexcomm>>) {
-    let mut last = None;
-    loop {
-        cx.access(|bus, cx| {
-            let now = cx.time();
-            let clock =
-                cx.shared::<Shared>().clocks.function(Function::Flexcomm(bus.block.number), now);
-            let hz = clock.map(|(rate, _)| rate.hz);
-            if let Some(by) = bus.block.at_work()
-                && last.is_some()
-                && hz != last
-            {
-                cx.report(match hz {
-                    Some(_) => Finding::clock_changed(now, by),
-                    None => Finding::clock_stopped(now, by),
-                });
-            }
-            last = hz;
-        });
-        cx.clock_changed().await;
     }
 }
 

@@ -2,6 +2,7 @@
 //!
 //! So far this is the LPC55S69, in [`lpc55s69`].
 
+mod adc;
 mod anactrl;
 pub mod blueprint;
 mod boot;
@@ -62,6 +63,8 @@ struct Shared {
     /// clock.
     doubled: [bool; pads::INTERFACES],
     pads: pads::Pads,
+    /// AUX_BIAS of ANACTRL.
+    aux_bias: u32,
     /// The pins of the pin interrupts.
     pin_inputs: inputmux::Selected,
     /// The capture inputs of the CTIMERs.

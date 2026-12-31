@@ -44,6 +44,13 @@ What changes for users of `microsim-lpc`.
   CTIMERs. The FIFOs of the USARTs and SPIs and the data of the I2Cs request
   transfers. The triggers of the comparator, the SCTimer and the Hash-Crypt engine
   are faults.
+- LPC55S69: the ADC, with its calibration, sequences of commands, priorities,
+  averages, compares, FIFOs and DMA requests, triggered by software, pin
+  interrupts and CTIMERs. A conversion before the calibration and an input that
+  IOCON does not connect are findings. The temperature sensor and the other
+  triggers are faults. On revision 0A the analog switches of eight pins are
+  inverted, and an offset calibration needs accesses to end, as erratum ADC.2
+  describes.
 - LPC55S69: the MRT, but for its one-shot stall mode.
 - LPC55S69: the micro-tick timer, UTICK, with its captures.
 - LPC55S69: the RTC, which counts on through a reset, with its alarm, wake-up

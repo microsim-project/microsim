@@ -1,6 +1,7 @@
 //! The integration tests of `microsim-lpc`, as one binary. A file next to this
 //! one runs only if it is a module here.
 
+mod adc;
 mod bench;
 mod clocks;
 mod ctimer;

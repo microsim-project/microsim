@@ -21,8 +21,9 @@
 //! (MFIO) pins".
 //!
 //! Slew rate and the input filter change nothing here, as a net has no slopes
-//! and pulses as short as 50 ns pass. The analog switch, ASW, connects nothing,
-//! as the analog peripherals have no model.
+//! and pulses as short as 50 ns pass. The analog switch, ASW, connects a pin to
+//! the ADC while the pin's digital input is off. On revision 0A it is closed on
+//! some pins with ASW clear (table 337).
 //!
 //! Not modelled, and faults: the other functions, another line on two pins at
 //! once, as the manual does not say which of them it is read from, repeater
@@ -393,6 +394,8 @@ pub(crate) struct Pads {
     functions: Functions,
     /// The pins that have a line, by their numbers.
     on_lines: Vec<usize>,
+    /// See [`Silicon::inverted_switches`](crate::syscon::Silicon).
+    pub inverted_switches: &'static [usize],
 }
 
 impl Pads {
@@ -423,7 +426,7 @@ impl Pads {
         };
         let pins = NAMES.into_iter().enumerate().map(pin).collect();
         let (functions, on_lines) = (functions(chip)?, Vec::new());
-        Ok(Pads { pins, mask: [0; 2], lines, functions, on_lines })
+        Ok(Pads { pins, mask: [0; 2], lines, functions, on_lines, inverted_switches: &[] })
     }
 
     /// The pin with the number `pin`, counted through both ports.
@@ -502,6 +505,25 @@ pub(crate) fn lines_pass(cx: &mut BusCx) {
     for (driver, drive) in changes {
         cx.pass_on(driver, drive);
     }
+}
+
+/// The net of the pin `number`, for `by`, which takes it as an analog input.
+/// One that is not connected to it is a finding, and gives none.
+pub(crate) fn analog_input(
+    cx: &mut BusCx,
+    number: usize,
+    by: &'static str,
+) -> Result<Option<NetId>, &'static str> {
+    let pads = &cx.shared::<Shared>().pads;
+    let pin = pads.pins[number];
+    let pad = pin.pad.ok_or("an analog input that the package does not have")?;
+    let is_closed = (pin.iocon & ASW != 0) != pads.inverted_switches.contains(&number);
+    if is_closed && !pin.is_digital() {
+        return Ok(Some(pad.net));
+    }
+    let (kind, time) = (FindingKind::InputDisabled, cx.time());
+    cx.report(Finding { kind, net: Some(pad.net), time, by, component: () });
+    Ok(None)
 }
 
 /// Report what is unclear about the pin that has the line `id`, for `by`, which

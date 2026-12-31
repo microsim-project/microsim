@@ -99,12 +99,27 @@ pub(crate) struct Silicon {
     pub device_id0: u32,
     /// The highest system clock, in hertz (data sheet section 3).
     pub max_hz: u64,
+    /// The pins whose analog switch is closed with ASW clear, and open with it
+    /// set (table 337), counted through both ports.
+    pub inverted_switches: &'static [usize],
+    /// CALOFS of the ADC is not always cleared (erratum ADC.2).
+    pub has_adc2: bool,
 }
 
-pub(crate) const REVISION_0A: Silicon =
-    Silicon { number: 0, device_id0: 0x0500_0000, max_hz: 100_000_000 };
-pub(crate) const REVISION_1B: Silicon =
-    Silicon { number: 1, device_id0: 0x5010_00C5, max_hz: 150_000_000 };
+pub(crate) const REVISION_0A: Silicon = Silicon {
+    number: 0,
+    device_id0: 0x0500_0000,
+    max_hz: 100_000_000,
+    inverted_switches: &[9, 11, 12, 15, 18, 31, 32, 41],
+    has_adc2: true,
+};
+pub(crate) const REVISION_1B: Silicon = Silicon {
+    number: 1,
+    device_id0: 0x5010_00C5,
+    max_hz: 150_000_000,
+    inverted_switches: &[],
+    has_adc2: false,
+};
 
 /// The clock enable of a peripheral: a bit of an AHBCLKCTRL register.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

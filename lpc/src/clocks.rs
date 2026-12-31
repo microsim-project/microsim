@@ -35,11 +35,12 @@
 
 use microsim_core::chip::OscillatorSource;
 use microsim_core::peripheral::BusCx;
+use microsim_core::peripheral::task::Cx;
 use microsim_core::sim::{Rate, Time};
 use microsim_core::{Finding, FindingKind};
 
 use crate::Shared;
-use crate::bus::{Modelled, Refused};
+use crate::bus::{Block, Bus, Modelled, Refused};
 use crate::pads::{HIGH_SPEED, INTERFACES};
 use crate::pll::{Pll, Register};
 use crate::pmc::{
@@ -50,6 +51,7 @@ use crate::pmc::{
 const MAINCLKSELA: u32 = 0x280;
 const MAINCLKSELB: u32 = 0x284;
 const PLL0CLKSEL: u32 = 0x290;
+const ADCCLKSEL: u32 = 0x2A4;
 const PLL1CLKSEL: u32 = 0x294;
 /// The first of eight.
 const CTIMERCLKSEL: u32 = 0x26C;
@@ -61,6 +63,7 @@ const FLEXFRGCTRL: u32 = 0x320;
 const AHBCLKDIV: u32 = 0x380;
 const FROHFDIV: u32 = 0x388;
 const WDTCLKDIV: u32 = 0x38C;
+const ADCCLKDIV: u32 = 0x394;
 const PLL0CLKDIV: u32 = 0x3C4;
 const FMCCR: u32 = 0x400;
 const PLL1CTRL: u32 = 0x560;
@@ -92,6 +95,8 @@ const FRG_MAX_HZ: u64 = 100_000_000;
 const DIV: u32 = 0xFF;
 /// That of WDTCLKDIV (table 105).
 const WATCHDOG_DIV: u32 = 0x3F;
+/// That of ADCCLKDIV (table 106).
+const ADC_DIV: u32 = 7;
 const DIV_RESET: u32 = 1 << 29;
 const DIV_HALT: u32 = 1 << 30;
 
@@ -153,6 +158,7 @@ pub(crate) const SYSCON_REGISTERS: &[Modelled] = &[
     Modelled { name: "CTIMERCLKSEL2", offset: CTIMERCLKSEL + 0x08, reset: Some(NO_CLOCK) },
     Modelled { name: "CTIMERCLKSEL3", offset: CTIMERCLKSEL + 0x0C, reset: Some(NO_CLOCK) },
     Modelled { name: "CTIMERCLKSEL4", offset: CTIMERCLKSEL + 0x10, reset: Some(NO_CLOCK) },
+    Modelled { name: "ADCCLKSEL", offset: ADCCLKSEL, reset: Some(NO_CLOCK) },
     Modelled { name: "FCCLKSEL0", offset: FCCLKSEL, reset: Some(NO_CLOCK) },
     Modelled { name: "FCCLKSEL1", offset: FCCLKSEL + 0x04, reset: Some(NO_CLOCK) },
     Modelled { name: "FCCLKSEL2", offset: FCCLKSEL + 0x08, reset: Some(NO_CLOCK) },
@@ -174,6 +180,7 @@ pub(crate) const SYSCON_REGISTERS: &[Modelled] = &[
     Modelled { name: "AHBCLKDIV", offset: AHBCLKDIV, reset: Some(0) },
     Modelled { name: "FROHFDIV", offset: FROHFDIV, reset: Some(DIV_HALT) },
     Modelled { name: "WDTCLKDIV", offset: WDTCLKDIV, reset: Some(DIV_HALT) },
+    Modelled { name: "ADCCLKDIV", offset: ADCCLKDIV, reset: Some(DIV_HALT) },
     Modelled { name: "PLL0CLKDIV", offset: PLL0CLKDIV, reset: Some(DIV_HALT) },
     Modelled { name: "FMCCR", offset: FMCCR, reset: Some(FMCCR_RESET) },
     Modelled { name: "PLL1CTRL", offset: PLL1CTRL, reset: Some(0) },
@@ -251,10 +258,11 @@ pub(crate) enum Function {
     Ostimer,
     /// The watchdog.
     Wwdt,
+    Adc,
 }
 
 /// How many of them there are.
-pub(crate) const FUNCTIONS: usize = INTERFACES + TIMERS + 4;
+pub(crate) const FUNCTIONS: usize = INTERFACES + TIMERS + 5;
 /// Those that a reset does not stop.
 pub(crate) const ALWAYS_ON: [Function; 2] = [Function::Rtc, Function::Ostimer];
 /// The CTIMERs.
@@ -270,6 +278,7 @@ impl Function {
             Function::Rtc => INTERFACES + TIMERS + 1,
             Function::Ostimer => INTERFACES + TIMERS + 2,
             Function::Wwdt => INTERFACES + TIMERS + 3,
+            Function::Adc => INTERFACES + TIMERS + 4,
         }
     }
 
@@ -280,7 +289,7 @@ impl Function {
             .chain(timers)
             .chain([Function::Utick])
             .chain(ALWAYS_ON)
-            .chain([Function::Wwdt])
+            .chain([Function::Wwdt, Function::Adc])
     }
 }
 
@@ -306,6 +315,8 @@ pub(crate) struct Tree {
     fro_hf_div: u32,
     watchdog_div: u32,
     pll0_div: u32,
+    adc_select: u32,
+    adc_div: u32,
     /// FCCLKSEL0 to 7 and HSLSPICLKSEL.
     flexcomm: [u32; INTERFACES],
     /// CTIMERCLKSEL0 to 4.
@@ -346,6 +357,8 @@ impl Tree {
             fro_hf_div: DIV_HALT,
             watchdog_div: DIV_HALT,
             pll0_div: DIV_HALT,
+            adc_select: NO_CLOCK,
+            adc_div: DIV_HALT,
             flexcomm: [NO_CLOCK; INTERFACES],
             timers: [NO_CLOCK; TIMERS],
             fractions: [FRG_DIV; HIGH_SPEED],
@@ -380,6 +393,8 @@ impl Tree {
             FROHFDIV => self.fro_hf_div,
             WDTCLKDIV => self.watchdog_div,
             PLL0CLKDIV => self.pll0_div,
+            ADCCLKSEL => self.adc_select,
+            ADCCLKDIV => self.adc_div,
             FMCCR => self.fmccr,
             CLOCK_CTRL => self.clock_ctrl,
             _ => {
@@ -411,6 +426,9 @@ impl Tree {
             FROHFDIV => (&mut self.fro_hf_div, DIV | DIV_RESET | DIV_HALT),
             WDTCLKDIV => (&mut self.watchdog_div, WATCHDOG_DIV | DIV_RESET | DIV_HALT),
             PLL0CLKDIV => (&mut self.pll0_div, DIV | DIV_RESET | DIV_HALT),
+            ADCCLKSEL if value == 3 => return Some(Err("the reserved source of ADCCLKSEL")),
+            ADCCLKSEL => (&mut self.adc_select, SEL),
+            ADCCLKDIV => (&mut self.adc_div, ADC_DIV | DIV_RESET | DIV_HALT),
             FMCCR => (&mut self.fmccr, FMCCR_BITS),
             CLOCK_CTRL => (&mut self.clock_ctrl, CLOCK_CTRL_BITS),
             _ => match [CTIMERCLKSEL, FCCLKSEL, FLEXFRGCTRL].map(|first| word(offset, first)) {
@@ -610,6 +628,12 @@ impl Tree {
             }
             Function::Rtc | Function::Ostimer => (Osc32k, 0),
             Function::Wwdt => (Fro1mUngated, self.watchdog_div),
+            Function::Adc => match self.adc_select {
+                0 => (self.main_source().ok()?, self.adc_div),
+                1 => (Pll0, self.adc_div),
+                2 => (FroHf, self.adc_div),
+                _ => return None,
+            },
         })
     }
 
@@ -737,6 +761,34 @@ pub(crate) fn is_clocked(function: Function, cx: &BusCx) -> bool {
     let now = cx.time();
     let clock = cx.shared::<Shared>().clocks.function(function, now);
     clock.is_some_and(|(_, from)| from <= now)
+}
+
+/// Report each change of the clock of `function`, and each stop, while its
+/// peripheral is `at_work`, which says by what name.
+pub(crate) async fn clock_watch<B: Block>(
+    cx: &Cx<Bus<B>>,
+    function: Function,
+    at_work: impl Fn(&B) -> Option<&'static str>,
+) {
+    let mut last = None;
+    loop {
+        cx.access(|bus, cx| {
+            let now = cx.time();
+            let clock = cx.shared::<Shared>().clocks.function(function, now);
+            let hz = clock.map(|(rate, _)| rate.hz);
+            if let Some(by) = at_work(&bus.block)
+                && last.is_some()
+                && hz != last
+            {
+                cx.report(match hz {
+                    Some(_) => Finding::clock_changed(now, by),
+                    None => Finding::clock_stopped(now, by),
+                });
+            }
+            last = hz;
+        });
+        cx.clock_changed().await;
+    }
 }
 
 /// The least that the DC-DC converter has to give for a system clock of `hz`,
