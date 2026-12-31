@@ -135,8 +135,9 @@ pub struct Sim {
     net_waits: Vec<Vec<(WaitId, Waker)>>,
     /// The waits for each net's next change that is not an edge of a clock.
     wave_waits: HashMap<NetId, Vec<(WaitId, Waker)>>,
-    /// The devices to poll when what a net carries changes, by net.
-    wave_watchers: HashMap<NetId, Vec<DeviceId>>,
+    /// For each net, by index, the devices to poll when what it carries
+    /// changes.
+    wave_watchers: Vec<Vec<DeviceId>>,
     /// The events for the next edges.
     edges: HashMap<NetId, EventId>,
     /// Which devices watch which nets, and whether [`Sim::watch`] says so
@@ -211,7 +212,7 @@ impl Sim {
             watchers: Vec::new(),
             net_waits: Vec::new(),
             wave_waits: HashMap::default(),
-            wave_watchers: HashMap::default(),
+            wave_watchers: Vec::new(),
             edges: HashMap::default(),
             device_watches: HashMap::default(),
             ready: Vec::new(),
@@ -550,7 +551,10 @@ impl Sim {
             WatchRequest::Start(Watch::Changes(net)) => self.watch_changes(net, device),
             WatchRequest::Start(Watch::Wave(net)) => {
                 self.nets.watch(net);
-                let devices = self.wave_watchers.entry(net).or_default();
+                if self.wave_watchers.len() <= net.index() {
+                    self.wave_watchers.resize_with(net.index() + 1, Vec::new);
+                }
+                let devices = &mut self.wave_watchers[net.index()];
                 if !devices.contains(&device) {
                     devices.push(device);
                 }
@@ -587,8 +591,8 @@ impl Sim {
                 waker.wake();
             }
         }
-        if !edge && !self.wave_watchers.is_empty() {
-            for &device in self.wave_watchers.get(&net).into_iter().flatten() {
+        if !edge {
+            for &device in self.wave_watchers.get(net.index()).into_iter().flatten() {
                 batch.device_add(device);
             }
         }

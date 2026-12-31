@@ -532,6 +532,8 @@ struct Net {
     redriven: bool,
     /// Someone wants to be told when this net changes.
     watched: bool,
+    /// It has changed, and nobody was told yet: it is in [`Nets::changed`].
+    reported: bool,
     /// What the net has carried, from time zero on.
     track: Track,
     /// How often the wave has changed from one batch of drives to the next. A
@@ -989,6 +991,7 @@ impl Nets {
             touched: false,
             redriven: false,
             watched: false,
+            reported: false,
             track: Track::new(Time::ZERO, Wave::Steady(Level::Floating)),
             waves: 0,
             changes: 0,
@@ -1388,7 +1391,9 @@ impl Nets {
 
     /// Have [`Nets::change_take`] report `net`, if anyone wants to be told.
     fn report(&mut self, net: NetId) {
-        if self.nets[net.index()].watched {
+        // One edge changes the net, and then what each input on it reads.
+        let state = &mut self.nets[net.index()];
+        if state.watched && !std::mem::replace(&mut state.reported, true) {
             self.changed.push_back(net);
         }
     }
@@ -1651,10 +1656,13 @@ impl Nets {
         !self.changed.is_empty()
     }
 
-    /// The next watched net that changed, oldest first. A net can be
-    /// reported more than once; look at its history for what happened.
+    /// The next watched net that changed, in the order of their first changes.
+    /// A net that changed several times since it was last taken is there once.
+    /// Look at its history for what happened.
     pub fn change_take(&mut self) -> Option<NetId> {
-        self.changed.pop_front()
+        let net = self.changed.pop_front()?;
+        self.nets[net.index()].reported = false;
+        Some(net)
     }
 
     /// How often the net's level, or what an input on it reads, has
@@ -2381,8 +2389,30 @@ mod tests {
         nets.drive(watched_driver, Drive::Low, Time::from_ns(2));
         assert!(nets.has_changes());
         assert_eq!(nets.change_take(), Some(watched));
-        assert_eq!(nets.change_take(), Some(watched));
         assert_eq!(nets.change_take(), None);
+    }
+
+    /// An edge on a net is a change of its own level, and one of what each
+    /// input on it reads.
+    #[test]
+    fn a_net_is_reported_once_until_it_is_taken() {
+        let mut nets = Nets::new();
+        let [vcc, gnd, first, second] = ["VCC", "GND", "A", "B"].map(|name| nets.add(name));
+        nets.source_add(vcc, gnd, 5.0);
+        let rails = Rails { vcc, gnd };
+        let drivers = [first, second]
+            .map(|net| nets.driver_add_on(net, BENCH, rails, Electrical::PLACEHOLDER));
+        nets.crossing_add(first, gnd, 2.5, Time::ZERO);
+        nets.watch(first);
+        nets.watch(second);
+        let changes = nets.changes(first);
+        nets.drive(drivers[0], Drive::High, Time::from_ns(1));
+        assert_eq!(nets.changes(first), changes + 2);
+        nets.drive(drivers[1], Drive::High, Time::from_ns(2));
+        nets.drive(drivers[0], Drive::Low, Time::from_ns(3));
+        assert_eq!([(); 3].map(|()| nets.change_take()), [Some(first), Some(second), None]);
+        nets.drive(drivers[0], Drive::High, Time::from_ns(4));
+        assert_eq!([(); 2].map(|()| nets.change_take()), [Some(first), None]);
     }
 
     #[test]
