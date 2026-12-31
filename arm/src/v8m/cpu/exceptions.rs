@@ -1,11 +1,12 @@
 //! Exception entry and return, faults and lockup (DDI 0553B.z chapter B3),
-//! without the Security Extension.
+//! within one Security state.
 //!
 //! Exception entry leaves r0 to r3, r12 and APSR UNKNOWN (section E2.1.122,
 //! ExceptionTaken()). The model leaves them as they were, as an ARMv7-M core
-//! does.
+//! does. Entry to Non-secure state, of a core with the Security Extension,
+//! clears them.
 
-use super::{BELOW_LIMIT, Cpu, Exec, NZCVQ, Sleep, Slow, Trap, cycles};
+use super::{BELOW_LIMIT, Cpu, Exec, NZCVQ, Security, Sleep, Slow, Trap, cycles};
 use crate::deep_sleep::{DEEP_SLEEP, DeepSleep, UNMODELLED};
 use crate::faults::Fault;
 use crate::nvic::{Masks, exception};
@@ -14,14 +15,14 @@ use crate::thumb2::it::ItState;
 use crate::thumb2::{Thumb2, dsp, fetch, memory};
 use crate::{ComponentFault, Cycles, Size};
 
-/// The bits of an EXC_RETURN value, of those that change without the
-/// Security Extension (DDI 0553B.z section D1.2.96).
+/// The bits of an EXC_RETURN value (DDI 0553B.z section D1.2.96), but for
+/// those that [`Cpu::exc_return_state`] gives.
 mod exc_return {
-    /// PREFIX, bits \[23:7\], which are RES1, DCRS, and FType, which is set
-    /// for a frame without the floating-point state.
-    pub const FIXED: u32 = 0xFFFF_FFB0;
-    /// The bits that must be as in [`FIXED`]: all but Mode, SPSEL and FType,
-    /// and bits \[31:24\], which made it an EXC_RETURN value.
+    /// PREFIX, bits \[23:7\], which are RES1, and FType, which is set for a
+    /// frame without the floating-point state.
+    pub const FIXED: u32 = 0xFFFF_FF90;
+    /// The bits that must be as entry sets them: all but Mode, SPSEL and
+    /// FType, and bits \[31:24\], which made it an EXC_RETURN value.
     pub const CHECKED: u32 = 0x00FF_FFE3;
     /// FType.
     pub const STANDARD_FRAME: u32 = 1 << 4;
@@ -30,6 +31,9 @@ mod exc_return {
     /// SPSEL: what CONTROL.SPSEL was.
     pub const SPSEL: u32 = 1 << 2;
 }
+
+/// SFPA in the stacked xPSR: what CONTROL.SFPA was (section D1.2.221).
+const SFPA: u32 = 1 << 20;
 
 /// The bytes of a frame without the floating-point state, and with it.
 const FRAME_SIZE: u32 = 0x20;
@@ -243,10 +247,19 @@ impl Cpu {
         // xPSR, says whether that took a word of padding.
         let padded = sp & 4 != 0;
         let [r0, r1, r2, r3, ..] = self.r;
-        let xpsr = self.xpsr() | u32::from(padded) << 9;
+        let xpsr = self.xpsr() | u32::from(padded) << 9 | if self.sfpa { SFPA } else { 0 };
         let mut words = [0; 25];
         words[..8].copy_from_slice(&[r0, r1, r2, r3, self.r[12], self.lr, return_address, xpsr]);
         let addr = sp.wrapping_sub(size) & !4;
+        // Only software that writes CONTROL gets here with a lazy save
+        // outstanding. Without the extension that is no fault.
+        if self.fpca && self.scs.lspact() && self.config.security.is_present() {
+            return Err(ComponentFault::Unsupported {
+                pc: self.at,
+                what: "an exception entry with CONTROL.FPCA and FPCCR.LSPACT set, which raises an \
+                       LSERR SecureFault",
+            });
+        }
         // With lazy stacking, the state is saved later, if anything uses the
         // FPU.
         if !self.fpca || self.scs.lspen() {
@@ -272,6 +285,7 @@ impl Cpu {
         self.set_sp(sp);
         let frame_type = if self.fpca { exc_return::STANDARD_FRAME } else { 0 };
         self.lr = (exc_return::FIXED & !frame_type)
+            | self.exc_return_state()
             | if self.ipsr == 0 { exc_return::THREAD } else { 0 }
             | if self.spsel { exc_return::SPSEL } else { 0 };
     }
@@ -329,7 +343,15 @@ impl Cpu {
         self.ipsr = number;
         self.spsel = false;
         self.fpca = false;
+        self.sfpa = false;
         self.itstate = ItState::default();
+        // "Zero if the exception being [taken] does not target the Secure
+        // state" (section B3.20, R_MRDS).
+        if matches!(self.config.security, Security::NonSecure) {
+            self.r[..4].fill(0);
+            self.r[12] = 0;
+            self.apsr = 0;
+        }
         self.scs.nvic.activate(number);
         self.event = true;
         self.sleep = None;
@@ -345,9 +367,12 @@ impl Cpu {
     /// Unlike in ARMv7-M, a return to Thread mode may leave other
     /// exceptions active.
     fn handler_leave(&mut self, exc_return: u32) -> Result<Return, ComponentFault> {
-        if exc_return & exc_return::CHECKED != exc_return::FIXED & exc_return::CHECKED {
+        self.return_check(exc_return)?;
+        let expected = exc_return::FIXED | self.exc_return_state();
+        if (exc_return ^ expected) & exc_return::CHECKED != 0 {
             return Err(self.unpredictable_fault(
-                "an EXC_RETURN with a bit of [23:7] or bit 5 clear, or bit 6, 1 or 0 set",
+                "an EXC_RETURN with a bit of [23:7] clear or bit 1 set, or without the Security \
+                 Extension with bit 5 clear, or bit 6 or 0 set",
             ));
         }
         if exc_return & exc_return::STANDARD_FRAME == 0 && !self.config.fpu {
@@ -357,6 +382,10 @@ impl Cpu {
         self.spsel = exc_return & exc_return::SPSEL != 0;
         self.deactivate();
         if inactive {
+            if self.clears_fp_on_failed_return(exc_return) {
+                self.s[..16].fill(0);
+                self.fpscr = 0;
+            }
             return Ok(Return::Invalid("an exception return from an inactive handler"));
         }
         // "clear the scratch floating-point values left in the Floating-point
@@ -452,7 +481,7 @@ impl Cpu {
     /// Whether an exception return is to unstack the floating-point state:
     /// not if its lazy save never happened, as then it is still in the
     /// registers.
-    fn fp_to_unstack(&self, exc_return: u32) -> Result<bool, ComponentFault> {
+    pub(super) fn fp_to_unstack(&self, exc_return: u32) -> Result<bool, ComponentFault> {
         if exc_return & exc_return::STANDARD_FRAME != 0 || self.scs.lspact() {
             return Ok(false);
         }
@@ -479,6 +508,7 @@ impl Cpu {
             None => {}
         }
         self.fpca = extended;
+        self.sfpa = self.is_secure() && words[7] & SFPA != 0;
         self.r[..4].copy_from_slice(&[r0, r1, r2, r3]);
         self.r[12] = r12;
         self.lr = lr;

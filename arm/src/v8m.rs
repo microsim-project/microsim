@@ -7,11 +7,13 @@
 pub mod cpu;
 mod mpu;
 pub mod scs;
+mod security;
 
 #[cfg(test)]
 mod tests;
 
 pub use cpu::{Config, Cpu};
+pub use security::Security;
 
 /// A microcontroller with an ARMv8-M core: a device in a
 /// [`Sim`](microsim_core::sim::Sim), built as [`crate::mcu`] describes.

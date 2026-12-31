@@ -51,7 +51,8 @@ impl Cpu {
     /// With FPCCR.LSPACT set, the state of the code before is saved first.
     /// With FPCCR.ASPEN, the first instruction of a context sets CONTROL.FPCA
     /// and loads FPSCR from FPDSCR: all of it, and not only FPDSCR's fields as
-    /// ARMv7-M does.
+    /// ARMv7-M does. In Secure state it is also the first if CONTROL.SFPA is
+    /// clear, which it sets.
     pub(super) fn begin_fp(&mut self) -> Result<(), Trap> {
         if self.scs.lspact() {
             self.fp_context_check(!self.scs.fpccr_user())?;
@@ -62,9 +63,10 @@ impl Cpu {
             }
             self.scs.lspact_set(false);
         }
-        if self.scs.aspen() && !self.fpca {
+        if self.scs.aspen() && (!self.fpca || self.is_secure() && !self.sfpa) {
             self.fpscr = self.scs.fpdscr();
             self.fpca = true;
+            self.sfpa = self.is_secure();
         }
         Ok(())
     }

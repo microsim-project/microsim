@@ -16,6 +16,8 @@ use crate::thumb2::memory::Access;
 const MRVALID: u32 = 1 << 16;
 const R: u32 = 1 << 18;
 const RW: u32 = 1 << 19;
+/// TT_RESP for an address in no region that can be read and written.
+pub(super) const READABLE_AND_WRITABLE: u32 = R | RW;
 
 const NOT_PERMITTED: &str = "a data access that the MPU does not permit";
 
@@ -183,7 +185,7 @@ impl Cpu {
             return Ok(0);
         }
         if !self.mpu_is_on() {
-            return Ok(R | RW);
+            return Ok(READABLE_AND_WRITABLE);
         }
         let found = self.mpu_find(addr, !unprivileged)?;
         Ok(found.region.map_or(0, |region| MRVALID | region)

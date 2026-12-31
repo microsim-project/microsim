@@ -11,6 +11,12 @@ What changes for users of `microsim-arm`.
   stacking, unstacking and lazy saves, and TT and TTT report them. Enabling it
   stopped the run before. A reserved encoding, and an exclusive access to
   shareable memory, stop the run.
+- Breaking: `v8m::Config` has the new field `security`, with which an ARMv8-M
+  core has the Security Extension and is in Secure or in Non-secure state. It
+  stays there: a change of state, or what needs the other one, stops the run.
+- `v8m::cpu::cpuid` has the values of `v8m::Config::cpuid` for the Cortex-M33
+  r0p3 and r0p4, which also selects the erratum that r0p4 fixes. An ARMv8-M core
+  has ID_PFR0 and ID_PFR1.
 - Breaking: `v7m::scs::Fault` has new variants, `DataAccess`, `Stacking`,
   `Unstacking` and `LazySave`, which only an ARMv8-M core with an MPU raises.
 - An ARMv8-M core with the FPU runs FPv5-SP's data processing, with VSEL,

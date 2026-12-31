@@ -24,6 +24,7 @@ mod exceptions;
 mod fp;
 mod fp_data_processing;
 mod mpu;
+mod security;
 
 /// A core that stops on a HardFault, for code without handlers.
 fn stopping() -> Config {
@@ -249,7 +250,7 @@ fn registers_without_a_model_fault_by_name() {
                 | 0x380..=0x3BC
                 | 0x400..=0x41C
                 | 0xD00..=0xD2C
-                | 0xD34..=0xD3C
+                | 0xD34..=0xD44
                 | 0xD88
                 | 0xD90..=0xDB8
                 | 0xDC0

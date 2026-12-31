@@ -1,8 +1,9 @@
 //! An ARMv8-M core with the Main Extension, as the Cortex-M33 implements
-//! it, without the Security Extension: the Thumb-2 instruction set and the
-//! ARMv8-M exception model.
+//! it: the Thumb-2 instruction set and the ARMv8-M exception model.
 //!
-//! With the DSP extension and the floating-point extension, FPv5-SP.
+//! With the DSP extension and the floating-point extension, FPv5-SP. With the
+//! Security Extension, the core stays in the state that it starts in: see
+//! [`Security`].
 //!
 //! Instruction semantics follow the ARMv8-M Architecture Reference Manual
 //! (DDI 0553B.z), and what it leaves to the implementation the Cortex-M33
@@ -16,16 +17,18 @@
 //! Cycle counts are provisional. 100230 0004-00 gives none, and none are
 //! measured: see [`cycles`].
 //
-// TODO: the Security Extension.
+// TODO: the transitions between the Security states.
 
 use std::convert::Infallible;
 
 mod exceptions;
 mod fp;
 mod protection;
+mod security;
 
 use super::mpu::is_device;
 use super::scs::{self, Scs};
+use super::security::{NonSecureBank, Security};
 use crate::deep_sleep::DeepSleep;
 use crate::faults::Fault;
 use crate::fp_flags::FpOutput;
@@ -82,18 +85,31 @@ pub mod cycles {
     pub const PRESERVE: Cycles = 19;
 }
 
+/// What CPUID reads as (100230 0003-00 and 0004-00, both table B2-1).
+///
+/// The revisions differ in their errata: r0p3 clears the floating-point state
+/// on a return from an inactive handler (SDEN-756493 v14, erratum 937163), if
+/// it has the Security Extension.
+pub mod cpuid {
+    pub const CORTEX_M33_R0P3: u32 = 0x410F_D213;
+    pub const CORTEX_M33_R0P4: u32 = 0x410F_D214;
+}
+
 /// Options a chip vendor chooses when it builds an ARMv8-M core, and how
 /// the emulator should treat it.
 #[derive(Clone, Copy, Debug)]
 pub struct Config {
     /// External interrupts, 1 to [`MAX_IRQS`](crate::nvic::MAX_IRQS).
     pub irq_count: u32,
+    /// What CPUID reads as, which also selects the core's errata: see
+    /// [`cpuid`].
     pub cpuid: u32,
     /// Implemented bits of each priority, 3 to 8 (100230 0004-00 section
     /// A1.3).
     pub priority_bits: u32,
     /// The address of the vector table after reset, which the chip gives the
-    /// core on its INITNSVTOR input (PM0264 rev 8, "Vector table").
+    /// core on its INITNSVTOR input (PM0264 rev 8, "Vector table"), or
+    /// INITSVTOR for the Secure state.
     pub init_vtor: u32,
     /// SysTick's reference clock, as a divider of the core clock. `None`
     /// if the chip has none, so SysTick always counts the core clock.
@@ -104,9 +120,11 @@ pub struct Config {
     pub dsp: bool,
     /// Whether the core has the floating-point extension, FPv5-SP.
     pub fpu: bool,
-    /// The regions of the MPU: 0, 4, 8, 12 or 16, where 0 is no MPU (100230
-    /// 0004-00 section B3.1).
+    /// The regions of the MPU, which is that of the core's Security state: 0,
+    /// 4, 8, 12 or 16, where 0 is no MPU (100230 0004-00 section B3.1).
     pub mpu_regions: u32,
+    /// The Security Extension, and the state that the core is in.
+    pub security: Security,
     /// Stop the run with [`ComponentFault::HardFault`] instead of running the
     /// HardFault handler, including for a fault that escalates to it. For
     /// machines without a vector table, and for finding the cause of a
@@ -122,13 +140,14 @@ impl Config {
     /// A Cortex-M33 r0p4, as ST builds it into the STM32U5: CPUID
     /// 0x410F_D214 (100230 0004-00 table B2-1), 4 priority bits (RM0456 rev
     /// 7 section 22.1), the DSP extension, the FPU
-    /// and an MPU of 8 regions (section 3.7.1). Its vector table is at address
+    /// and an MPU of 8 regions (section 3.7.1). It is without the Security
+    /// Extension. Its vector table is at address
     /// 0, and it has 32 interrupts and no SysTick reference clock, until the
     /// chip says otherwise.
     pub fn cortex_m33() -> Config {
         Config {
             irq_count: 32,
-            cpuid: 0x410F_D214,
+            cpuid: cpuid::CORTEX_M33_R0P4,
             priority_bits: 4,
             init_vtor: 0,
             systick_divider: None,
@@ -137,6 +156,7 @@ impl Config {
             dsp: true,
             fpu: true,
             mpu_regions: 8,
+            security: Security::Absent,
             stop_on_hard_fault: false,
             deep_sleep: false,
         }
@@ -159,8 +179,18 @@ mod sysm {
     pub const BASEPRI_MAX: u32 = 18;
     pub const FAULTMASK: u32 = 19;
     pub const CONTROL: u32 = 20;
-    /// The registers of the Non-secure state, as the Secure one sees them.
+    /// The registers of the Non-secure state, as the Secure one sees them,
+    /// have this bit set.
     pub const NON_SECURE: u32 = 0x80;
+    pub const MSP_NS: u32 = NON_SECURE | MSP;
+    pub const PSP_NS: u32 = NON_SECURE | PSP;
+    pub const MSPLIM_NS: u32 = NON_SECURE | MSPLIM;
+    pub const PSPLIM_NS: u32 = NON_SECURE | PSPLIM;
+    pub const PRIMASK_NS: u32 = NON_SECURE | PRIMASK;
+    pub const BASEPRI_NS: u32 = NON_SECURE | BASEPRI;
+    pub const FAULTMASK_NS: u32 = NON_SECURE | FAULTMASK;
+    pub const CONTROL_NS: u32 = NON_SECURE | CONTROL;
+    pub const SP_NS: u32 = 0x98;
 }
 
 /// The N, Z, C, V and Q bits of APSR.
@@ -286,6 +316,12 @@ pub struct Cpu {
     npriv: bool,
     /// CONTROL.FPCA: the floating-point state belongs to the code running.
     fpca: bool,
+    /// CONTROL.SFPA: the floating-point state is that of Secure code. Clear
+    /// unless the core is in Secure state.
+    pub(super) sfpa: bool,
+    /// The special registers of the Non-secure state, as Secure code left
+    /// them.
+    non_secure: NonSecureBank,
     /// S0 to S31, the registers of the floating-point extension. D0 to D15
     /// are pairs of them: `S<2n>` is the low half of `D<n>`.
     pub s: [u32; 32],
@@ -358,6 +394,8 @@ impl Cpu {
             spsel: false,
             npriv: false,
             fpca: false,
+            sfpa: false,
+            non_secure: NonSecureBank::default(),
             s: [0; 32],
             fpscr: 0,
             fp_output: None,
@@ -443,9 +481,13 @@ impl Cpu {
         self.psp
     }
 
-    /// CONTROL: bit 0 nPRIV, bit 1 SPSEL, bit 2 FPCA.
+    /// CONTROL: bit 0 nPRIV, bit 1 SPSEL, bit 2 FPCA, and in Secure state
+    /// bit 3 SFPA.
     pub fn control(&self) -> u32 {
-        u32::from(self.npriv) | u32::from(self.spsel) << 1 | u32::from(self.fpca) << 2
+        u32::from(self.npriv)
+            | u32::from(self.spsel) << 1
+            | u32::from(self.fpca) << 2
+            | u32::from(self.sfpa) << 3
     }
 
     /// xPSR: the flags, the exception number, the T bit, and ITSTATE in
@@ -499,28 +541,32 @@ impl Cpu {
     }
 
     /// Check an access to the core's own registers. Returns the offset
-    /// into the System Control Space. `user` for an access made as
-    /// unprivileged code makes it.
-    fn ppb_access(&self, addr: u32, size: Size, user: bool) -> Result<u32, Trap> {
-        if !(scs::BASE..=scs::LAST).contains(&addr) {
+    /// into the System Control Space, and whether it is to the registers of
+    /// the Non-secure state, from [`scs::NON_SECURE_BASE`]. `user` for an
+    /// access made as unprivileged code makes it.
+    fn ppb_access(&self, addr: u32, size: Size, user: bool) -> Result<(u32, bool), Trap> {
+        let non_secure = self.config.security.is_present()
+            && (scs::NON_SECURE_BASE..=scs::NON_SECURE_LAST).contains(&addr);
+        if !non_secure && !(scs::BASE..=scs::LAST).contains(&addr) {
             return Err(NOTHING_ON_THE_PPB.into());
         }
-        let offset = addr - scs::BASE;
+        let offset = addr & 0xFFF;
         // CPACR, for one: "Privileged access permitted only. Unprivileged
         // accesses generate a fault" (DDI 0553B.z section D1.2.14). It is a
         // BusFault (section B8.2, R_NDML).
-        if (user || !self.privileged()) && !self.scs.unprivileged_may_access(offset) {
+        let may_access = !non_secure && self.scs.unprivileged_may_access(offset);
+        if (user || !self.privileged()) && !may_access {
             return Err(Trap::Raise(
                 Fault::PreciseBusError(addr),
                 "an unprivileged access to the System Control Space",
             ));
         }
-        if !scs::takes(offset, size) {
+        if !scs::takes(offset, size, self.config.security) {
             return Err(self.unpredictable(
                 "an access to a System Control Space register of a size it does not take",
             ));
         }
-        Ok(offset)
+        Ok((offset, non_secure))
     }
 
     /// Check an access to the external private peripheral bus, at `addr`:
@@ -767,9 +813,10 @@ impl Cpu {
     /// BX and BLX (DDI 0553B.z sections C2.4.27 and C2.4.29).
     fn branch_exchange(&mut self, op: u32) -> Exec {
         let m = (op >> 3 & 0xF) as usize;
-        if op & 4 != 0 {
-            // BXNS and BLXNS: "UNDEFINED if executed in Non-secure state, or
-            // if the Security Extension is not implemented".
+        // BXNS and BLXNS: "UNDEFINED if executed in Non-secure state, or if
+        // the Security Extension is not implemented".
+        let non_secure = op & 4 != 0;
+        if non_secure && !self.is_secure() {
             return Err(self.undefined());
         }
         if op & 3 != 0 {
@@ -779,6 +826,9 @@ impl Cpu {
             return Err(self.unpredictable("BX or BLX through SP or PC"));
         }
         let target = self.reg(m);
+        if non_secure {
+            self.non_secure_branch_check(target)?;
+        }
         if op & (1 << 7) != 0 {
             self.lr = self.pc | 1;
         }
@@ -826,7 +876,8 @@ impl Cpu {
         let class = op1 >> 4 & 0x7F;
         let plain = |()| cycles::PLAIN;
         match op1 >> 11 & 3 {
-            // Without the Security Extension, SG does nothing (C2.4.180).
+            // SG does nothing without the Security Extension, in Non-secure
+            // memory, or in Secure state (C2.4.180).
             0b01 if (op1, op2) == SG => Ok(cycles::PLAIN),
             0b01 if class >> 5 == 0b01 => integer::shifted_register(self, op1, op2).map(plain),
             0b01 if class & 0b110_0100 == 0 => {
@@ -948,11 +999,12 @@ impl Cpu {
     /// TT and TTT: what the MPU permits at an address, as TT_RESP (DDI
     /// 0553B.z sections C2.4.254 and D1.2.269).
     ///
-    /// TTA and TTAT are UNDEFINED outside Secure state, and the fields about
-    /// the Security Extension are zero.
+    /// TTA and TTAT ask the Non-secure state's MPU. They are UNDEFINED outside
+    /// Secure state, where the fields about security are zero too.
     fn test_target(&mut self, op1: u32, op2: u32) -> Exec {
         let (n, d) = ((op1 & 0xF) as usize, (op2 >> 8 & 0xF) as usize);
-        if op2 & 0x80 != 0 {
+        let alternate = op2 & 0x80 != 0;
+        if alternate && !self.is_secure() {
             return Err(self.undefined());
         }
         if op2 & 0x3F != 0 {
@@ -961,8 +1013,13 @@ impl Cpu {
         if d == SP || d == PC || n == PC {
             return Err(self.unpredictable("TT or TTT into SP or PC, or of PC"));
         }
-        let response = self.tt_response(self.reg(n), op2 & 0x40 != 0)?;
-        self.reg_set(d, response);
+        let addr = self.reg(n);
+        let response = match alternate {
+            false => self.tt_response(addr, op2 & 0x40 != 0)?,
+            // That MPU is off, as nothing can enable it.
+            true => protection::READABLE_AND_WRITABLE,
+        };
+        self.reg_set(d, response | self.tt_security(addr));
         Ok(cycles::PLAIN)
     }
 
@@ -1046,11 +1103,15 @@ impl Cpu {
             }
             // IPSR and EPSR cannot be written.
             sysm::IPSR..=sysm::IEPSR => {}
+            _ if sysm & sysm::NON_SECURE != 0 => self.non_secure_register_write(sysm, value)?,
             _ => {
                 self.special_register_check(sysm)?;
-                // Unprivileged writes are ignored.
+                // Unprivileged writes are ignored, but for SFPA.
                 if self.privileged() {
                     self.special_register_write(sysm, value);
+                }
+                if sysm == sysm::CONTROL {
+                    self.sfpa = self.is_secure() && self.config.fpu && value & 8 != 0;
                 }
             }
         }
@@ -1089,10 +1150,6 @@ impl Cpu {
     fn special_register_check(&self, sysm: u32) -> Result<(), Trap> {
         match sysm {
             sysm::MSP..=sysm::PSPLIM | sysm::PRIMASK..=sysm::CONTROL => Ok(()),
-            _ if sysm & sysm::NON_SECURE != 0 => {
-                Err(self
-                    .unsupported("a register of the Non-secure state, of the Security Extension"))
-            }
             _ => Err(self.unpredictable("MRS or MSR of an unknown register")),
         }
     }
@@ -1112,6 +1169,7 @@ impl Cpu {
                 let apsr = if sysm & 4 == 0 { self.apsr } else { 0 };
                 apsr | ipsr
             }
+            _ if sysm & sysm::NON_SECURE != 0 => self.non_secure_register(sysm)?,
             _ => {
                 self.special_register_check(sysm)?;
                 match sysm {
@@ -1146,10 +1204,10 @@ impl Cpu {
         if matches!(op, 0b00_0000 | 0b00_0001 | 0b11_0000..=0b11_1111) {
             return Err(self.undefined());
         }
-        // VLSTM and VLLDM are UNDEFINED outside Secure state, which comes
-        // before a NOCP UsageFault (I_GGMG).
+        // Whether VLSTM and VLLDM are UNDEFINED comes before a NOCP UsageFault
+        // (I_GGMG).
         if op1 & 0xFFA0 == 0xEC20 && op2 >> 8 & 0xF == 0b1010 {
-            return Err(self.undefined());
+            return self.lazy_state_call(op1, op2);
         }
         if !self.config.fpu || op2 >> 9 & 7 != 0b101 {
             return Err(Trap::Raise(
@@ -1258,7 +1316,8 @@ impl Thumb2 for Cpu {
     /// becomes the T bit: without it the next instruction raises an INVSTATE
     /// UsageFault.
     fn bx_write_pc(&mut self, addr: u32) {
-        if self.ipsr != 0 && addr >> 24 == 0xFF {
+        // Those that may be returns start with 0xFE or 0xFF.
+        if addr >> 25 == 0x7F && self.is_return(addr) {
             self.exc_return = Some(addr);
             return;
         }
@@ -1292,8 +1351,11 @@ impl Thumb2 for Cpu {
             return external_answer(bus.read(addr, size, cycle));
         }
         if (PPB_FIRST..=PPB_LAST).contains(&addr) {
-            let offset = self.ppb_access(addr, size, user)?;
-            let value = self.scs.read(offset, size, self.now + u64::from(cycle), self.ipsr)?;
+            let (offset, non_secure) = self.ppb_access(addr, size, user)?;
+            let value = match non_secure {
+                false => self.scs.read(offset, size, self.now + u64::from(cycle), self.ipsr)?,
+                true => self.scs.non_secure_read(offset)?,
+            };
             return Ok(Answer::Now(value));
         }
         Ok(bus.read(addr, size, cycle)?)
@@ -1316,7 +1378,11 @@ impl Thumb2 for Cpu {
             return external_answer(bus.write(addr, size, value, cycle));
         }
         if (PPB_FIRST..=PPB_LAST).contains(&addr) {
-            let offset = self.ppb_access(addr, size, user)?;
+            let (offset, non_secure) = self.ppb_access(addr, size, user)?;
+            if non_secure {
+                self.scs.non_secure_write(offset, value, self.at)?;
+                return Ok(Answer::Now(()));
+            }
             let now = self.now + u64::from(cycle);
             let requests = self.scs.write(offset, size, value, now, self.at)?;
             self.event |= requests.event;

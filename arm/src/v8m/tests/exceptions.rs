@@ -67,6 +67,15 @@ pub(super) fn handler(number: u32) -> u32 {
 /// reset. The handler of exception n is the code `own` gives for it, or
 /// else [`handler`]`(n)`.
 pub(super) fn machine_with_handlers(main: &[u16], own: &[(u32, &[u16])]) -> M33 {
+    machine_with_handlers_and(Config::cortex_m33(), main, own)
+}
+
+/// As [`machine_with_handlers`], with a core configured as `config`.
+pub(super) fn machine_with_handlers_and(
+    config: Config,
+    main: &[u16],
+    own: &[(u32, &[u16])],
+) -> M33 {
     let bytes = |code: &[u16]| code.iter().flat_map(|h| h.to_le_bytes()).collect::<Vec<u8>>();
     let mut vectors = vec![STACK_TOP, MAIN | 1];
     vectors.extend((2..48).map(|n| handler(n) | 1));
@@ -84,7 +93,7 @@ pub(super) fn machine_with_handlers(main: &[u16], own: &[(u32, &[u16])]) -> M33 
         addr: FLASH_BASE,
         data: vectors.iter().flat_map(|w| w.to_le_bytes()).collect(),
     });
-    let mut m = Machine::with_v8m_config(Config::cortex_m33());
+    let mut m = Machine::with_v8m_config(config);
     m.load(&segments).unwrap();
     m.reset().unwrap();
     m
