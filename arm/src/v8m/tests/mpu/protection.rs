@@ -67,7 +67,7 @@ fn word(m: &M33, addr: u32) -> u32 {
 }
 
 fn word_set(m: &mut M33, addr: u32, value: u32) {
-    let Answer::Now(()) = m.mem.write(addr, Size::Word, value, 0).unwrap();
+    let Answer::Now(()) = m.mem.write(addr, Size::Word, value, &all, 0).unwrap();
 }
 
 /// CFSR and MMFAR once `m` is in the MemManage handler.

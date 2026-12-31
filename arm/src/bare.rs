@@ -13,7 +13,7 @@ use microsim_loader::{LoadError, Segment};
 use crate::v7m;
 #[cfg(feature = "armv8m")]
 use crate::v8m;
-use crate::{Answer, Bus, Cycles, Size};
+use crate::{Answer, Bus, Cycles, Rights, Size};
 #[cfg(feature = "armv6m")]
 use crate::{Config, Cpu};
 
@@ -69,7 +69,11 @@ impl Bus for Memory {
     /// Everything is memory on a bare machine.
     type Io = Infallible;
 
-    fn fetch(&mut self, addr: u32) -> Result<Answer<u16, Infallible>, ComponentFault> {
+    fn fetch(
+        &mut self,
+        addr: u32,
+        _: &dyn Fn() -> Rights,
+    ) -> Result<Answer<u16, Infallible>, ComponentFault> {
         self.peek(addr, Size::Half)
             .map(|half| Answer::Now(half as u16))
             .ok_or(ComponentFault::BadProgramAddress { word_addr: addr })
@@ -79,6 +83,7 @@ impl Bus for Memory {
         &mut self,
         addr: u32,
         size: Size,
+        _: &dyn Fn() -> Rights,
         _: Cycles,
     ) -> Result<Answer<u32, Infallible>, ComponentFault> {
         self.peek(addr, size).map(Answer::Now).ok_or(ComponentFault::BadDataAddress { addr })
@@ -89,6 +94,7 @@ impl Bus for Memory {
         addr: u32,
         size: Size,
         value: u32,
+        _: &dyn Fn() -> Rights,
         _: Cycles,
     ) -> Result<Answer<(), Infallible>, ComponentFault> {
         self.store(addr, size, value).map(Answer::Now)

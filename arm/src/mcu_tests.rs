@@ -8,7 +8,8 @@ use microsim_asm::thumb_asm;
 use microsim_core::chip::{BuildError, Wiring};
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{
-    BusCx, Guard, MemoryMapped, MemoryRequest, PeekCx, Peripheral, Reset,
+    Allowed, Block, BusCx, Guard, MemoryMapped, MemoryRequest, Partition, PeekCx, Peripheral,
+    Reset, Rights,
 };
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
 use microsim_core::sim::{self, Sim, Stop, Time};
@@ -2480,6 +2481,161 @@ fn an_armv8m_cores_reset_request_restarts_the_program_once_the_chip_takes_it() {
         m33_chip(M33_RESETS_ITSELF_TWICE, false).run(1_000),
         Err(in_u1(ComponentFault::Unmodelled { what }))
     );
+}
+
+/// Keeps the rights of the accesses to it, and has the first 32 bytes of the
+/// RAM refuse Non-secure accesses and code while the bit of theirs is set in
+/// what is written to [`LED`]. It answers those that are refused, with 0x55.
+#[derive(Clone, Default)]
+struct BlockRegs(Arc<Mutex<Vec<(u32, Rights)>>>);
+
+impl MemoryMapped for BlockRegs {
+    fn read(&mut self, addr: u32, _: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
+        self.0.lock().unwrap().push((addr, cx.rights()));
+        Ok(0x55)
+    }
+
+    fn write(
+        &mut self,
+        addr: u32,
+        _: Size,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
+        self.0.lock().unwrap().push((addr, cx.rights()));
+        if addr == LED {
+            let unless = |refuses: bool| Allowed::by(|rights| rights.secure || !refuses);
+            let block = Block { data: unless(value & 1 != 0), code: unless(value & 2 != 0) };
+            let partition = Some(Partition { size: 32, blocks: vec![block] });
+            cx.memory(MemoryRequest::Partition { addr: RAM, partition });
+        }
+        Ok(())
+    }
+}
+
+impl Registers for BlockRegs {}
+
+/// Where [`BlockRegs`] answers without a memory.
+const BESIDE: u32 = RAM + 0x2000;
+
+/// A chip whose ARMv8-M core has no Secure state, with [`BlockRegs`].
+fn chip_in_blocks(elf: &[u8]) -> (v8m::Standalone, BlockRegs) {
+    let config = v8m::Config { init_vtor: FLASH, ..v8m::Config::cortex_m33() };
+    let mut builder = Builder::new("TEST", config, 1_000_000);
+    builder.memory("flash", FLASH, 0x1000, false, 0xFF).memory("ram", RAM, 0x1000, true, 0);
+    let regs = BlockRegs::default();
+    let blocks = Async::new(regs.clone(), async |_| ());
+    let id = builder.peripheral("BLOCKS", LED, LED + 3, blocks);
+    builder.claim(id, RAM, RAM + 0xFFF);
+    builder.claim(id, BESIDE, BESIDE + 0x1F);
+    let mut mcu = v8m::Standalone::new(builder).unwrap();
+    mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
+    (mcu, regs)
+}
+
+/// The peripheral that has the address answers an access that the memory
+/// refuses, and sees who makes it.
+#[test]
+fn an_access_that_a_memory_refuses_goes_to_the_peripheral_at_the_address() {
+    let elf = thumb_asm!(
+        cpu = "cortex-m33",
+        "
+            .word 0x20001000, main
+            .thumb_func
+        main:
+            ldr r0, =0x40000000
+            ldr r1, =0x20000000
+            movs r2, #7
+            str r2, [r1]
+            movs r3, #1
+            str r3, [r0] // refuse the data
+            ldr r4, [r1]
+            str r3, [r1, #4]
+            ldrt r5, [r1, #28]
+            str r2, [r1, #32]
+            ldr r6, [r1, #32]
+            movs r3, #0
+            msr control, r2 // to unprivileged code
+            isb
+            str r3, [r0] // and take it again
+            ldr r7, [r1]
+            b .
+        "
+    );
+    let (mut mcu, regs) = chip_in_blocks(elf);
+    assert_eq!(mcu.run(1_000), Ok(Stop::Halted));
+    let [r4, r5, r6, r7] = [4, 5, 6, 7].map(|n| mcu.cpu.r[n]);
+    assert_eq!((r4, r5, r6, r7), (0x55, 0x55, 7, 7));
+    assert_eq!(mcu.read(RAM + 4, Size::Word), Ok(0), "the peripheral took the write");
+    let privileged = Rights { secure: false, privileged: true };
+    let user = Rights { secure: false, privileged: false };
+    let expected = [
+        (LED, privileged),
+        (RAM, privileged),
+        (RAM + 4, privileged),
+        (RAM + 28, user),
+        (LED, user),
+    ];
+    assert_eq!(*regs.0.lock().unwrap(), expected);
+}
+
+/// A peripheral sees who reads it, and who fetches from it.
+#[test]
+fn a_peripheral_sees_the_rights_of_a_read_and_of_a_fetch() {
+    let elf = thumb_asm!(
+        cpu = "cortex-m33",
+        "
+            .word 0x20001000, main
+            .thumb_func
+        main:
+            ldr r0, =0x40000000
+            ldr r1, =0x20002001
+            movs r2, #1
+            ldr r3, [r0]
+            msr control, r2 // to unprivileged code
+            isb
+            ldr r3, [r0]
+            bx r1
+        "
+    );
+    let (mut mcu, regs) = chip_in_blocks(elf);
+    let _ = mcu.run(40);
+    let seen = regs.0.lock().unwrap();
+    let of = |privileged| Rights { secure: false, privileged };
+    assert_eq!(seen[..3], [(LED, of(true)), (LED, of(false)), (BESIDE, of(false))]);
+    assert!(seen[3..].iter().all(|&(_, rights)| rights == of(false)), "{seen:x?}");
+}
+
+/// The core's fetch from a memory that refuses it stops the run.
+#[test]
+fn a_fetch_that_a_memory_refuses_stops_the_run() {
+    let elf = thumb_asm!(
+        cpu = "cortex-m33",
+        "
+            .word 0x20001000, main
+            .thumb_func
+        main:
+            ldr r0, =0x40000000
+            ldr r1, =0x20000000
+            ldr r2, =0xE7FEE7FE // B .
+            str r2, [r1]
+            str r2, [r1, #32]
+            movs r3, #2
+            str r3, [r0]
+            ldr r4, [r1]
+            adds r1, #1
+            adds r1, r5
+            bx r1
+        "
+    );
+    let what = "a fetch from memory that refuses code of its state or privilege";
+    let refused = Err(in_u1(ComponentFault::Unmodelled { what }));
+    for (offset, expected) in [(0, refused), (32, Ok(Stop::Halted))] {
+        let (mut mcu, _) = chip_in_blocks(elf);
+        mcu.cpu.r[5] = offset;
+        assert_eq!(mcu.run(1_000), expected);
+        assert_eq!(mcu.cpu.r[4], 0xE7FE_E7FE, "data goes by its own rule");
+    }
 }
 
 /// The vector table of an ARMv8-M core is where the chip says, with memory

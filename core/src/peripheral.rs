@@ -21,7 +21,10 @@ use crate::sim::net::{Drive, DriverId, InputId, NetId, Nets};
 use crate::sim::{Clock, ClockChange, Effect, Measured, Rate, States, Time};
 use crate::units::Voltage;
 
+mod rights;
 pub mod task;
+
+pub use rights::{Allowed, Block, Partition, Rights};
 
 /// What a register write asks of the reset of the peripheral with the register
 /// at an address.
@@ -91,6 +94,8 @@ pub struct BusCx<'a> {
     deferred: bool,
     /// Who makes the access under way.
     accessor: Accessor,
+    /// See [`BusCx::rights`].
+    rights: Rights,
     /// See [`BusCx::last_reset`].
     last_reset: Option<(Reset, u64)>,
     /// See [`BusCx::running_since`].
@@ -185,6 +190,18 @@ pub enum MemoryRequest {
     /// the one it has. `None` lets every access through. Any peripheral may
     /// ask it, of any memory.
     Guard { addr: u32, guard: Option<Guard> },
+    /// Have the memory at this address take accesses block by block, by their
+    /// [`Rights`]. `None` lets every access through. Any peripheral may ask it,
+    /// of any memory.
+    ///
+    /// A read or a write that is refused, by the core or a bus master, goes to
+    /// the peripheral that has the address, whose answer is what the hardware
+    /// does with it. An address that no peripheral has is a bus error. A fetch
+    /// of the core's that is refused is a fault.
+    ///
+    /// The reads and writes of a test are let through, and what the peripheral
+    /// that programs the memory asks for by a [`MemoryRequest`].
+    Partition { addr: u32, partition: Option<Partition> },
     /// Have the core's fetches from the memory at this address fault with
     /// `what`, for a memory that must not run code for now. `None` lets the
     /// core fetch again. Any peripheral may ask it, of any memory. Reads and
@@ -233,7 +250,7 @@ pub enum WaitRequest {
     ///
     /// The answer is a value, or a [`BusError`]. An access that faults in
     /// any other way stops the run, and is not answered.
-    Access(u64, IoAccess, Waker),
+    Access(u64, IoAccess, Rights, Waker),
     /// The wait for an access is gone: its answer is not wanted.
     CancelAccess(u64),
     /// Nothing to wait for: ask something of a memory. See
@@ -290,6 +307,7 @@ impl<'a> BusCx<'a> {
             core: 0,
             deferred: false,
             accessor: Accessor::Core,
+            rights: Rights::ALL,
             last_reset: None,
             running_since: Some(0),
             powered: 0,
@@ -1141,6 +1159,17 @@ impl<'a> BusCx<'a> {
     /// or a debugger's.
     pub fn outside(&self) -> bool {
         self.accessor != Accessor::Core
+    }
+
+    /// What the access under way says of who makes it.
+    pub fn rights(&self) -> Rights {
+        self.rights
+    }
+
+    /// Have the accesses that follow come with `rights`. Returns those that
+    /// they came with. For the chip, and for a test of a peripheral alone.
+    pub fn rights_set(&mut self, rights: Rights) -> Rights {
+        std::mem::replace(&mut self.rights, rights)
     }
 
     /// For the chip: who makes the access under way. Returns who did.

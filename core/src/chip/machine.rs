@@ -13,7 +13,7 @@ use crate::fault::{ComponentFault, Fault};
 use crate::finding::Finding;
 use crate::lines::Lines;
 use crate::part::Part;
-use crate::peripheral::Reset;
+use crate::peripheral::{BusCx, Reset, Rights};
 use crate::sim::net::{NetId, Rails};
 use crate::sim::{Activity, Cpu, Device, DeviceCx, Id, Sim, Time};
 
@@ -751,7 +751,8 @@ impl<C: Core> Machine<C> {
             return Ok(None);
         }
         let answer = match request {
-            Request::Access(access) => self.access(cx, cycle, access),
+            Request::Access(access) => self.access(cx, cycle, access, Rights::ALL),
+            Request::AccessAs(access, rights) => self.access(cx, cycle, access, rights),
             Request::Acknowledge(vector) => {
                 self.chip.perform(cx, &mut self.mem, cycle, |io, bus| io.acknowledge(vector, bus));
                 Ok(0)
@@ -795,8 +796,15 @@ impl<C: Core> Machine<C> {
         cx: &mut DeviceCx,
         cycle: u64,
         access: IoAccess,
+        rights: Rights,
     ) -> Result<u32, ComponentFault> {
-        match self.chip.perform(cx, &mut self.mem, cycle, |io, bus| io.access(access, bus))? {
+        let make = |io: &mut Io, bus: &mut BusCx| {
+            let by = bus.rights_set(rights);
+            let made = io.access(access, bus);
+            bus.rights_set(by);
+            made
+        };
+        match self.chip.perform(cx, &mut self.mem, cycle, make)? {
             Some(value) => Ok(value),
             None => self.mem.unclaimed(access),
         }
@@ -810,7 +818,10 @@ impl<C: Core> Machine<C> {
     fn turn(&self, core: usize) -> Option<Turn> {
         let progress = self.progress(core);
         if let Some((cycle, request)) = progress.waiting {
-            let reads = matches!(request, Request::Access(IoAccess::Read(..)));
+            let reads = matches!(
+                request,
+                Request::Access(IoAccess::Read(..)) | Request::AccessAs(IoAccess::Read(..), _)
+            );
             return Some((cycle, if reads { Rank::Read } else { Rank::AtEdge }, core));
         }
         let cycle = match (progress.parked, progress.state) {

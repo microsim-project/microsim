@@ -17,7 +17,7 @@ use std::task::{Context, Poll, Waker};
 use microsim_core::ComponentFault;
 use microsim_core::sim::LoanMut;
 
-use crate::{Answer, Bus, Cycles, Size};
+use crate::{Answer, Bus, Cycles, Rights, Size};
 
 /// The ids of cores, of every kind, so that no two cores share one.
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
@@ -138,7 +138,18 @@ impl<C: Stepping, Io> Cx<C, Io> {
         size: Size,
         cycle: Cycles,
     ) -> Result<u32, ComponentFault> {
-        match self.with(|_, bus| bus.read(addr, size, cycle))? {
+        self.read_as(addr, size, |_| Rights::ALL, cycle).await
+    }
+
+    /// As [`Cx::read`], with the rights that `rights` finds if they matter.
+    pub(crate) async fn read_as(
+        &self,
+        addr: u32,
+        size: Size,
+        rights: impl Fn(&C) -> Rights,
+        cycle: Cycles,
+    ) -> Result<u32, ComponentFault> {
+        match self.with(|core, bus| bus.read(addr, size, &|| rights(core), cycle))? {
             Answer::Now(value) => Ok(value),
             Answer::Io(io) => self.ask(io).await,
         }
@@ -151,7 +162,19 @@ impl<C: Stepping, Io> Cx<C, Io> {
         value: u32,
         cycle: Cycles,
     ) -> Result<(), ComponentFault> {
-        match self.with(|_, bus| bus.write(addr, size, value, cycle))? {
+        self.write_as(addr, size, value, |_| Rights::ALL, cycle).await
+    }
+
+    /// As [`Cx::write`], with the rights that `rights` finds if they matter.
+    pub(crate) async fn write_as(
+        &self,
+        addr: u32,
+        size: Size,
+        value: u32,
+        rights: impl Fn(&C) -> Rights,
+        cycle: Cycles,
+    ) -> Result<(), ComponentFault> {
+        match self.with(|core, bus| bus.write(addr, size, value, &|| rights(core), cycle))? {
             Answer::Now(()) => Ok(()),
             Answer::Io(io) => self.ask(io).await.map(|_| ()),
         }
@@ -159,7 +182,16 @@ impl<C: Stepping, Io> Cx<C, Io> {
 
     /// Fetch one halfword of an instruction.
     pub(crate) async fn fetch(&self, addr: u32) -> Result<u16, ComponentFault> {
-        let io = match self.with(|_, bus| bus.fetch(addr))? {
+        self.fetch_as(addr, |_| Rights::ALL).await
+    }
+
+    /// As [`Cx::fetch`], with the rights that `rights` finds if they matter.
+    pub(crate) async fn fetch_as(
+        &self,
+        addr: u32,
+        rights: impl Fn(&C) -> Rights,
+    ) -> Result<u16, ComponentFault> {
+        let io = match self.with(|core, bus| bus.fetch(addr, &|| rights(core)))? {
             Answer::Now(half) => return Ok(half),
             Answer::Io(io) => io,
         };

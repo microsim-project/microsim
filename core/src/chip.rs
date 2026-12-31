@@ -40,7 +40,7 @@ use crate::fault::ComponentFault;
 use crate::finding::{Finding, FindingKind};
 use crate::lines::Lines;
 use crate::peripheral::{
-    BusCx, MemoryRequest, PeekCx, PeripheralId, Reset, ResetRequest, Signal, Size,
+    BusCx, MemoryRequest, PeekCx, PeripheralId, Reset, ResetRequest, Rights, Signal, Size,
 };
 use crate::sim::net::{NetId, Nets};
 use crate::sim::{Builder, Clock, ClockChange, DeviceCx, Rate, Time};
@@ -996,7 +996,11 @@ pub enum Step {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Request {
     /// An access to a peripheral. The answer is what a read reads.
+    ///
+    /// It has all [`Rights`]: see [`Request::AccessAs`].
     Access(IoAccess),
+    /// As [`Request::Access`], of a core that tells the chip who makes it.
+    AccessAs(IoAccess, Rights),
     /// The core has entered the handler for this vector: the peripherals
     /// are told, for those that clear their flag then. The answer is 0.
     Acknowledge(u32),
@@ -1157,6 +1161,13 @@ pub trait Memory: Send + 'static {
         _value: u32,
     ) -> Option<Result<(), ComponentFault>> {
         self.debug_read(addr, size).map(|_| Err(ComponentFault::Unmodelled { what: MASTER }))
+    }
+
+    /// Whether the memory refuses an access of a bus master's that has these
+    /// rights: see [`MemoryRequest::Partition`]. It goes to the peripherals
+    /// then.
+    fn master_refused(&self, _: IoAccess, _: Rights) -> bool {
+        false
     }
 
     /// The chip's supply was off: volatile memory holds what it did as the chip

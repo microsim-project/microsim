@@ -26,7 +26,7 @@ pub(crate) fn at_once<C: Thumb2>(
         if let Err(trap) = core.check_fetch(addr) {
             return Some(Err(trap));
         }
-        match Bus::fetch(bus, addr) {
+        match Bus::fetch(bus, addr, &|| core.fetch_rights(addr)) {
             Ok(Answer::Now(half)) => Some(Ok(half)),
             Ok(Answer::Io(_)) => None,
             Err(fault) => Some(Err(C::Trap::from(fault))),
@@ -46,11 +46,11 @@ pub(crate) fn at_once<C: Thumb2>(
 /// halfword to whoever runs the core.
 pub(crate) async fn slowly<C: Thumb2, Io>(cx: &Cx<C, Io>) -> Result<Instruction, C::Trap> {
     let at = cx.with(|core, _| core.check_fetch(core.at()).map(|()| core.at()))?;
-    let op = cx.fetch(at).await?;
+    let op = cx.fetch_as(at, |core| core.fetch_rights(at)).await?;
     if !wide(op) {
         return Ok((op, None));
     }
     let second = at.wrapping_add(2);
     cx.with(|core, _| core.check_fetch(second))?;
-    Ok((op, Some(cx.fetch(second).await?)))
+    Ok((op, Some(cx.fetch_as(second, |core| core.fetch_rights(second)).await?)))
 }

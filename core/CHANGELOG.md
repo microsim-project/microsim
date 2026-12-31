@@ -41,6 +41,16 @@ What changes for users of `microsim-core`.
   was sign-extended could be a fault for reserved bits.
 - A task's wait for a net that began at the instant of a scheduled drive of that
   net could miss the net's next change.
+- Breaking: an access has `peripheral::Rights`, whether it is Secure and whether
+  it is privileged, which `BusCx::rights` tells a peripheral. A core gives them
+  with the new `Request::AccessAs`, and a bus master with `Cx::bus_read_as` and
+  `Cx::bus_write_as`. All others have every right. `WaitRequest::Access` and
+  `task::Deferred` have a field for them.
+- Breaking: `MemoryRequest` has the new variant `Partition`, with which a
+  peripheral has each block of a memory take only the accesses with some rights.
+  A refused read or write goes to the peripheral that has the address, and a
+  refused fetch faults. `chip::Memory::master_refused` tells this of a bus
+  master's access.
 
 ## 0.2.0
 

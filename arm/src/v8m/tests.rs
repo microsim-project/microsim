@@ -12,7 +12,7 @@ use microsim_loader::{EM_ARM, Segment, elf_parse};
 
 use super::{Config, Cpu, cpu, scs};
 use crate::bare::{FLASH_BASE, Machine, RAM_BASE, RAM_SIZE, Stop};
-use crate::{Answer, Bus, Size};
+use crate::{Answer, Bus, Size, all};
 
 const STACK_TOP: u32 = RAM_BASE + RAM_SIZE;
 const CODE: u32 = FLASH_BASE + 8;
@@ -26,6 +26,7 @@ mod exceptions;
 mod fp;
 mod fp_data_processing;
 mod mpu;
+mod rights;
 mod security;
 mod states;
 
@@ -128,7 +129,7 @@ fn cpacr_set(machine: &mut M33, value: u32) {
 
 /// Set the first word of the RAM.
 fn ram_set(machine: &mut M33, value: u32) {
-    let Answer::Now(()) = machine.mem.write(RAM_BASE, Size::Word, value, 0).unwrap();
+    let Answer::Now(()) = machine.mem.write(RAM_BASE, Size::Word, value, &all, 0).unwrap();
 }
 
 /// Load the word at `addr`.

@@ -9,7 +9,7 @@ use super::exceptions::SFPA;
 use super::{BELOW_LIMIT, Cpu, Exec, FNC_RETURN, Fault, Thumb2, Transition, Trap, cycles};
 use crate::step::Cx;
 use crate::thumb2::it::ItState;
-use crate::{Cycles, Size};
+use crate::{Cycles, Rights};
 
 /// The bytes that a call puts on the Secure stack: the return address, and
 /// IPSR and CONTROL.SFPA as xPSR has them.
@@ -27,12 +27,13 @@ impl<Io> Cx<Cpu, Io> {
     /// The rest of BLXNS, after [`Cpu::non_secure_call`] found that it can be
     /// done: call the Non-secure function at `target`.
     pub(super) async fn non_secure_call(&self, target: u32) -> Result<(), Trap> {
-        let (frame, words) = self.with(|cpu, _| {
+        let (frame, words, code) = self.with(|cpu, _| {
             let sfpa = if cpu.sfpa { SFPA } else { 0 };
-            (cpu.sp().wrapping_sub(FRAME_SIZE), [cpu.pc | 1, cpu.ipsr | sfpa])
+            let words = [cpu.pc | 1, cpu.ipsr | sfpa];
+            (cpu.sp().wrapping_sub(FRAME_SIZE), words, cpu.own_rights(false))
         });
         for (i, word) in (0..).zip(words) {
-            self.write(frame + 4 * i, Size::Word, word, 1 + i).await?;
+            self.word_write(frame + 4 * i, word, code, 1 + i).await?;
         }
         self.with(|cpu, _| {
             cpu.set_sp(frame);
@@ -55,9 +56,10 @@ impl<Io> Cx<Cpu, Io> {
     pub(super) async fn function_return(&self, cycles: Cycles) -> Exec {
         let secure = true;
         let frame = self.with(|cpu, _| cpu.function_frame())?;
+        let code = self.with(|cpu, _| Rights { secure, privileged: cpu.privileged_in(secure) });
         let mut words = [0; 2];
         for (i, word) in (0..).zip(&mut words) {
-            *word = self.read(frame + 4 * i, Size::Word, 1 + i).await?;
+            *word = self.word_read(frame + 4 * i, code, 1 + i).await?;
         }
         let [pc, xpsr] = words;
         self.with(|cpu, _| {

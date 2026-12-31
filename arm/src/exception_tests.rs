@@ -11,7 +11,7 @@ use microsim_loader::{EM_ARM, elf_parse, elf_symbol};
 
 use crate::bare::{Machine, RAM_BASE, RAM_SIZE};
 use crate::scs::exception::*;
-use crate::{Bus, Config, Size};
+use crate::{Bus, Config, Size, all};
 
 const TOP: u32 = RAM_BASE + RAM_SIZE;
 
@@ -676,7 +676,7 @@ fn vtor_moves_the_vector_table() {
     );
     let mut m = machine(elf);
     let table = RAM_BASE + 0x400;
-    m.mem.write(table + 4 * SVCALL, Size::Word, label(elf, "moved") | 1, 0).unwrap();
+    m.mem.write(table + 4 * SVCALL, Size::Word, label(elf, "moved") | 1, &all, 0).unwrap();
     (m.cpu.r[0], m.cpu.r[1]) = (VTOR, table);
     steps(&mut m, 2);
     assert_eq!(m.cpu.pc, label(elf, "moved"));

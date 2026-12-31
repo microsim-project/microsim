@@ -27,7 +27,7 @@ pub(crate) mod memory;
 use self::memory::Access;
 use crate::alu::flag;
 use crate::step::Stepping;
-use crate::{Answer, Bus, Cycles, Size};
+use crate::{Answer, Bus, Cycles, Rights, Size};
 
 /// Register numbers with a special meaning.
 pub(crate) const SP: usize = 13;
@@ -111,6 +111,11 @@ pub(crate) trait Thumb2: Stepping {
 
     /// Whether an instruction may be fetched from `addr`.
     fn check_fetch(&self, addr: u32) -> Result<(), Self::Trap>;
+
+    /// The rights of a fetch from `addr`: all, unless the core tells its own.
+    fn fetch_rights(&self, _addr: u32) -> Rights {
+        Rights::ALL
+    }
 
     /// An aligned data read by an instruction, `user` if made as
     /// unprivileged code makes it.

@@ -15,7 +15,7 @@
 )]
 
 use microsim_core::ComponentFault;
-pub use microsim_core::peripheral::Size;
+pub use microsim_core::peripheral::{Rights, Size};
 
 mod alu;
 pub mod bare;
@@ -76,16 +76,24 @@ pub trait Bus {
     /// A fetch that is left to whoever runs the core is a read of a
     /// halfword. If it ends with [`ComponentFault::BadDataAddress`] for its
     /// address, the core reports [`ComponentFault::BadProgramAddress`].
-    fn fetch(&mut self, addr: u32) -> Result<Answer<u16, Self::Io>, ComponentFault>;
+    ///
+    /// `rights` gives those that the core makes the fetch with. A bus that has
+    /// no use for them does not ask, as finding them takes time.
+    fn fetch(
+        &mut self,
+        addr: u32,
+        rights: &dyn Fn() -> Rights,
+    ) -> Result<Answer<u16, Self::Io>, ComponentFault>;
 
     /// Read data, zero-extended to 32 bits.
     ///
     /// `cycle` says in which cycle of the instruction the access happens,
-    /// counting from zero.
+    /// counting from zero. `rights` is as for [`Bus::fetch`].
     fn read(
         &mut self,
         addr: u32,
         size: Size,
+        rights: &dyn Fn() -> Rights,
         cycle: Cycles,
     ) -> Result<Answer<u32, Self::Io>, ComponentFault>;
 
@@ -95,8 +103,14 @@ pub trait Bus {
         addr: u32,
         size: Size,
         value: u32,
+        rights: &dyn Fn() -> Rights,
         cycle: Cycles,
     ) -> Result<Answer<(), Self::Io>, ComponentFault>;
+}
+
+/// The rights of an access by a core that does not tell its own.
+fn all() -> Rights {
+    Rights::ALL
 }
 
 /// How a [`Bus`] answers an access.

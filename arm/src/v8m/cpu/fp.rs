@@ -7,7 +7,7 @@ use super::{Cpu, Exec, PPB_FIRST, PPB_LAST, Thumb2, Transition, Trap, Violation,
 use crate::faults::Fault;
 use crate::step::Cx;
 use crate::thumb2::memory::Access;
-use crate::{ComponentFault, Cycles, Size};
+use crate::{ComponentFault, Cycles, Rights};
 
 /// Whether code may use the FPU (section E2.1.242, IsCPEnabled()).
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -257,16 +257,17 @@ impl Cpu {
 
 impl<Io> Cx<Cpu, Io> {
     /// Read the floating-point state of the Security state that the core is in
-    /// from `addr`, from the cycle `cycle` of the instruction on.
+    /// from `addr`, as `code`, from the cycle `cycle` of the instruction on.
     pub(super) async fn fp_read(
         &self,
         addr: u32,
+        code: Rights,
         cycle: Cycles,
     ) -> Result<[u32; FP_WORDS], ComponentFault> {
         let (_, len) = self.with(|cpu, _| cpu.fp_words(cpu.is_secure()));
         let mut words = [0; FP_WORDS];
         for (i, word) in (0..).zip(&mut words[..len]).filter(|(i, _)| *i != FP_RESERVED as u32) {
-            *word = self.read(addr + 4 * i, Size::Word, cycle + i).await?;
+            *word = self.word_read(addr + 4 * i, code, cycle + i).await?;
         }
         Ok(words)
     }
@@ -275,9 +276,9 @@ impl<Io> Cx<Cpu, Io> {
     /// clear the registers. The architecture leaves them UNKNOWN with FPCCR.TS
     /// clear.
     pub(super) async fn fp_store(&self, addr: u32) -> Result<(), Trap> {
-        let (words, len) = self.with(|cpu, _| cpu.fp_words(true));
+        let ((words, len), code) = self.with(|cpu, _| (cpu.fp_words(true), cpu.own_rights(false)));
         for (i, word) in (0..).zip(words).take(len).filter(|&(i, _)| i != FP_RESERVED as u32) {
-            self.write(addr + 4 * i, Size::Word, word, 1 + i).await?;
+            self.word_write(addr + 4 * i, word, code, 1 + i).await?;
         }
         self.with(|cpu, _| {
             cpu.fp_registers_clear(true);
@@ -293,7 +294,8 @@ impl<Io> Cx<Cpu, Io> {
     /// registers of a VLLDM that an interrupt or a fault cuts short to a
     /// Non-secure handler.
     pub(super) async fn fp_load(&self, addr: u32) -> Result<(), Trap> {
-        let words = self.fp_read(addr, 1).await?;
+        let code = self.with(|cpu, _| cpu.own_rights(false));
+        let words = self.fp_read(addr, code, 1).await?;
         self.with(|cpu, _| {
             cpu.fp_words_set(&words, true);
             cpu.fpca = true;

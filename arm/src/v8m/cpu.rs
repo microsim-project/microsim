@@ -41,7 +41,7 @@ use crate::thumb2::memory::{Access, Split, Then};
 use crate::thumb2::{
     Effect, LR, PC, Raised, SP, Thumb2, basic, dsp, fetch, float, integer, it, load_store, memory,
 };
-use crate::{Answer, Bus, ComponentFault, Cycles, Size};
+use crate::{Answer, Bus, ComponentFault, Cycles, Rights, Size, all};
 
 /// How long instructions take, with no wait states.
 ///
@@ -452,10 +452,11 @@ impl Cpu {
         *self = Cpu { now, id, fp_output, ..Cpu::new(self.config) };
         // SysTick starts out disabled, counting from here.
         self.scs.sync(now);
-        let read = |bus: &mut dyn Bus<Io = Infallible>, addr| match bus.read(addr, Size::Word, 0)? {
-            Answer::Now(value) => Ok(value),
-            Answer::Io(never) => match never {},
-        };
+        let read =
+            |bus: &mut dyn Bus<Io = Infallible>, addr| match bus.read(addr, Size::Word, &all, 0)? {
+                Answer::Now(value) => Ok(value),
+                Answer::Io(never) => match never {},
+            };
         let table = self.config.init_vtor;
         self.msp = read(bus, table)? & !3;
         let entry = read(bus, table.wrapping_add(4))?;
@@ -1455,6 +1456,12 @@ impl Thumb2 for Cpu {
         Ok(())
     }
 
+    fn fetch_rights(&self, addr: u32) -> Rights {
+        let found = self.scs.fetch_attribution(addr);
+        let secure = found.map_or(self.is_secure(), |found| !found.non_secure);
+        Rights { secure, privileged: self.privileged() }
+    }
+
     fn load<B: Bus + ?Sized>(
         &mut self,
         bus: &mut B,
@@ -1463,9 +1470,11 @@ impl Thumb2 for Cpu {
         cycle: Cycles,
         user: bool,
     ) -> Result<Answer<u32, B::Io>, Trap> {
+        let cpu = &*self;
+        let rights = || cpu.access_rights(addr, cpu.own_rights(user));
         if (EXTERNAL_PPB_FIRST..=PPB_LAST).contains(&addr) {
             self.external_ppb_access(addr, user)?;
-            return external_answer(bus.read(addr, size, cycle));
+            return external_answer(bus.read(addr, size, &rights, cycle));
         }
         if (PPB_FIRST..=PPB_LAST).contains(&addr) {
             let (offset, non_secure) = self.ppb_access(addr, size, user)?;
@@ -1478,7 +1487,7 @@ impl Thumb2 for Cpu {
             };
             return Ok(Answer::Now(value));
         }
-        Ok(bus.read(addr, size, cycle)?)
+        Ok(bus.read(addr, size, &rights, cycle)?)
     }
 
     fn store<B: Bus + ?Sized>(
@@ -1490,6 +1499,8 @@ impl Thumb2 for Cpu {
         cycle: Cycles,
         user: bool,
     ) -> Result<Answer<(), B::Io>, Trap> {
+        let cpu = &*self;
+        let rights = || cpu.access_rights(addr, cpu.own_rights(user));
         if self.scs.is_restricted() {
             self.security_check(addr)?;
         }
@@ -1498,7 +1509,7 @@ impl Thumb2 for Cpu {
         }
         if (EXTERNAL_PPB_FIRST..=PPB_LAST).contains(&addr) {
             self.external_ppb_access(addr, user)?;
-            return external_answer(bus.write(addr, size, value, cycle));
+            return external_answer(bus.write(addr, size, value, &rights, cycle));
         }
         if (PPB_FIRST..=PPB_LAST).contains(&addr) {
             let (offset, non_secure) = self.ppb_access(addr, size, user)?;
@@ -1511,7 +1522,7 @@ impl Thumb2 for Cpu {
             self.reset_requested |= requests.reset;
             return Ok(Answer::Now(()));
         }
-        Ok(bus.write(addr, size, value, cycle)?)
+        Ok(bus.write(addr, size, value, &rights, cycle)?)
     }
 
     /// What permits it is checked before it starts, for the code that the state
@@ -1522,9 +1533,11 @@ impl Thumb2 for Cpu {
         addr: u32,
         value: u32,
         cycle: Cycles,
-        _: bool,
+        user: bool,
     ) -> Result<Answer<(), B::Io>, Trap> {
-        Ok(bus.write(addr, Size::Word, value, cycle)?)
+        let owner = Rights { secure: self.scs.fp_is_secure(), privileged: !user };
+        let rights = || self.access_rights(addr, owner);
+        Ok(bus.write(addr, Size::Word, value, &rights, cycle)?)
     }
 
     fn preserved(&mut self) {

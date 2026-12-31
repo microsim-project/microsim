@@ -11,7 +11,7 @@ use crate::lines::Lines;
 use crate::peripheral::task::{Async, Cx, Registers, Wait};
 use crate::peripheral::{
     AddressMap, BusError, MemoryMapped, MemoryRequest, Peripheral, PeripheralId, Peripherals,
-    Signal, WaitFor, WaitRequest,
+    Rights, Signal, WaitFor, WaitRequest,
 };
 use crate::sim::net::{Drive, DriverId, Electrical, Nets, Square};
 use crate::sim::{ClockChange, Effect, Watch, WatchRequest, first, join};
@@ -287,6 +287,8 @@ struct Ram {
     /// Has 0x23 read as 0x1234 for bus masters, though a peripheral has the
     /// address: a flash that has opened again.
     open: bool,
+    /// Refuses the accesses of bus masters that are not Secure.
+    secure: bool,
 }
 
 const RAM: u32 = 0x100;
@@ -340,6 +342,10 @@ impl Memory for Ram {
         value: u32,
     ) -> Option<Result<(), ComponentFault>> {
         self.debug_write(addr, size, value)
+    }
+
+    fn master_refused(&self, _: IoAccess, rights: Rights) -> bool {
+        self.secure && !rights.secure
     }
 }
 
@@ -501,7 +507,13 @@ impl Bench {
         let mut cx = BusCx::new(cycle, &self.nets, &self.clock, &mut effects)
             .with_shared(&mut self.shared)
             .with_running_since(self.running_since);
-        let performed = self.io.perform(&mut cx, &mut *self.mem, act);
+        let mut rights = Rights::ALL;
+        let performed = self.io.perform(&mut cx, &mut *self.mem, |io, cx| {
+            let done = act(io, cx);
+            rights = cx.rights();
+            done
+        });
+        assert_eq!(cx.rights(), rights, "the accesses that others make change nobody's rights");
         self.waits.arrange(&mut self.io.asks, &self.nets);
         performed
     }
@@ -2109,17 +2121,19 @@ fn a_memory_that_does_not_say_what_a_bus_masters_access_does_faults_only_where_i
 }
 
 /// Registers that answer a read three cycles later, with its address, and
-/// remember the cycle that each access came at. Writing [`HALT`] halts the
-/// core, and is not deferred.
+/// remember the cycle that each access came at, and its rights. Writing
+/// [`HALT`] halts the core, and is not deferred.
 #[derive(Clone, Default)]
 struct Slow {
     accesses: Vec<(u32, u64)>,
+    rights: Vec<Rights>,
 }
 
 impl MemoryMapped for Slow {
     fn read(&mut self, addr: u32, _: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         cx.defer()?;
         self.accesses.push((addr, cx.cycle));
+        self.rights.push(cx.rights());
         Ok(0)
     }
 
@@ -2131,6 +2145,7 @@ impl MemoryMapped for Slow {
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
         self.accesses.push((addr, cx.cycle));
+        self.rights.push(cx.rights());
         if value == HALT {
             cx.core_halt(2);
         }
@@ -2210,6 +2225,106 @@ impl Bench {
     /// Poll at `cycle`. What the core waits for reads, if it is answered.
     fn core_answer(&mut self, cycle: u64) -> Option<Result<u32, ComponentFault>> {
         self.performing(cycle, |_, _| ((), Also::Nothing)).asked().answers[0].take()
+    }
+}
+
+/// The rights of an access that is neither Secure nor privileged, and of those
+/// that are one of them.
+const NONE: Rights = Rights { secure: false, privileged: false };
+const SECURE: Rights = Rights { secure: true, privileged: false };
+const PRIVILEGED: Rights = Rights { secure: false, privileged: true };
+
+impl Bench {
+    /// The rights of the accesses that [`Slow`] had.
+    fn slow_rights(&self) -> Vec<Rights> {
+        self.io.peripherals.typed::<Async<Slow>>(self.ids[1]).regs(|slow| slow.rights.clone())
+    }
+}
+
+/// A bus master's access has the rights that it is given, or all.
+#[test]
+fn a_peripheral_sees_the_rights_of_a_bus_masters_access() {
+    let mut bench = Bench::with_slow(|cx| async move {
+        for rights in [NONE, SECURE, PRIVILEGED] {
+            note(&cx, cx.bus_write_as(rights, 0x20, Size::Word, 0).await.map(|()| 0));
+        }
+        note(&cx, cx.bus_write(0x20, Size::Word, 0).await.map(|()| 0));
+        note(&cx, cx.bus_read_as(PRIVILEGED, 0x20, Size::Word).await);
+        note(&cx, cx.bus_read(0x20, Size::Word).await);
+    });
+    bench.master_start(5);
+    bench.poll(8);
+    let all = Rights::ALL;
+    assert_eq!(bench.slow_rights(), [NONE, SECURE, PRIVILEGED, all, PRIVILEGED, all]);
+}
+
+/// The function that answers an access has its rights.
+#[test]
+fn a_deferred_access_has_its_rights() {
+    let slow = Async::new(Slow::default(), |cx: Cx<Slow>| async move {
+        loop {
+            let access = cx.deferred().await;
+            cx.clocks(3).await;
+            let bits = u32::from(access.rights.secure) | u32::from(access.rights.privileged) << 1;
+            cx.answer(access, Ok(bits));
+        }
+    });
+    let mut bench = Bench::with_master_and(slow, |cx| async move {
+        for rights in [NONE, SECURE, PRIVILEGED, Rights::ALL] {
+            note(&cx, cx.bus_read_as(rights, 0x20, Size::Word).await);
+        }
+    });
+    bench.master_start(5);
+    for cycle in [8, 11, 14, 17] {
+        bench.poll(cycle);
+    }
+    assert_eq!(bench.answers(), [(Ok(0), 8), (Ok(1), 11), (Ok(2), 14), (Ok(3), 17)]);
+}
+
+/// The accesses that wait for a peripheral that has one to answer keep their
+/// rights, those of the core and of a bus master, and change nobody else's.
+#[test]
+fn an_access_that_waits_keeps_its_rights() {
+    let mut bench = Bench::with_slow(|cx| async move {
+        note(&cx, cx.bus_read_as(SECURE, 0x20, Size::Word).await);
+    });
+    let performed = bench.performing(4, |io, cx| {
+        let by = cx.rights_set(NONE);
+        let made = io.access(READ_21, cx);
+        assert_eq!(cx.rights_set(by), NONE);
+        made
+    });
+    assert!(performed.deferred);
+    bench.master_start(5);
+    assert!(bench.core_answer(7).is_some());
+    assert_eq!(bench.slow_rights(), [NONE, SECURE]);
+
+    let mut bench = Bench::with_slow_read();
+    bench.master_start(5);
+    let performed = bench.performing(6, |io, cx| {
+        cx.rights_set(PRIVILEGED);
+        io.access(READ_21, cx)
+    });
+    assert!(performed.deferred);
+    bench.at(8, |_, cx| {
+        assert_eq!(cx.rights(), Rights::ALL);
+        ((), Also::Nothing)
+    });
+    assert_eq!(bench.slow_rights(), [Rights::ALL, PRIVILEGED]);
+}
+
+/// What the memory refuses goes to the peripheral at the address, or is a bus
+/// error where there is none.
+#[test]
+fn a_bus_masters_access_that_the_memory_refuses_goes_to_the_peripherals() {
+    for (rights, answer) in [(SECURE, Ok(0x5A)), (PRIVILEGED, Err(BusError { addr: RAM }))] {
+        let mut bench = Bench::with_master(move |cx| async move {
+            note(&cx, cx.bus_write_as(rights, RAM, Size::Byte, 0x5A).await.map(|()| 0x5A));
+            note(&cx, cx.bus_read_as(rights, RAM, Size::Byte).await);
+        });
+        bench.mem = Box::new(Ram { secure: true, ..Ram::default() });
+        assert_eq!(bench.master_start(5), None);
+        assert_eq!(bench.answers(), [(answer, 5), (answer, 5)]);
     }
 }
 
@@ -2457,7 +2572,12 @@ impl Peripheral for Late {
         match self.polls {
             2 => {
                 let waker = self.waker.clone().unwrap();
-                cx.wait(WaitRequest::Access(7, IoAccess::Read(RAM, Size::Byte), waker));
+                cx.wait(WaitRequest::Access(
+                    7,
+                    IoAccess::Read(RAM, Size::Byte),
+                    Rights::ALL,
+                    waker,
+                ));
             }
             4 => self.answer = cx.bus_answer(7),
             _ => {}

@@ -12,7 +12,7 @@ use super::{BELOW_LIMIT, Cpu, Fault, Target, cycles};
 use crate::step::{Cx, Finished};
 use crate::thumb2::Thumb2;
 use crate::thumb2::it::ItState;
-use crate::{ComponentFault, Size};
+use crate::{ComponentFault, Rights};
 
 /// The bytes of a frame without the floating-point state, of what S0 to S15 and
 /// FPSCR add, and of what S16 to S31 add to those.
@@ -59,8 +59,9 @@ impl<Io> Cx<Cpu, Io> {
             self.with(|cpu, _| cpu.stacking_fault(frame.addr, frame.len as u32, cpu.ipsr == 0))?;
         if denied.is_none() {
             let words = (0..).zip(&frame.words[..frame.len]);
+            let code = self.with(|cpu, _| cpu.own_rights(false));
             for (i, &word) in words.filter(|&(i, _)| i != 8 + FP_RESERVED as u32) {
-                self.write(frame.addr + 4 * i, Size::Word, word, 1 + i).await?;
+                self.word_write(frame.addr + 4 * i, word, code, 1 + i).await?;
             }
         }
         let (target, failed) = self.with(|cpu, _| {
@@ -96,8 +97,12 @@ impl<Io> Cx<Cpu, Io> {
                 derived = self.with(|cpu, _| cpu.callee_frame_fault(frame))?;
                 if derived.is_none() {
                     let words = self.with(|cpu, _| cpu.callee_words());
+                    let code = self.with(|cpu, _| {
+                        let thread = cpu.lr & exc_return::THREAD != 0;
+                        Rights { secure: true, privileged: cpu.privileged_as(true, thread) }
+                    });
                     for (i, word) in words {
-                        self.write(frame + 4 * i, Size::Word, word, 1 + i).await?;
+                        self.word_write(frame + 4 * i, word, code, 1 + i).await?;
                     }
                     cycles += cycles::CALLEE;
                 }
@@ -115,7 +120,9 @@ impl<Io> Cx<Cpu, Io> {
             chained = true;
         }
         let vector = self.with(|cpu, _| cpu.activate(target));
-        let vector = self.read(vector, Size::Word, 9).await?;
+        // As the handler, whose state the core is in.
+        let handler = self.with(|cpu, _| cpu.own_rights(false));
+        let vector = self.word_read(vector, handler, 9).await?;
         self.with(|cpu, _| {
             // A vector without bit 0 makes the handler's first instruction
             // raise an INVSTATE UsageFault.

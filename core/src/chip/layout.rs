@@ -15,10 +15,11 @@ use std::ops::{Deref, DerefMut};
 
 use microsim_loader::{LoadError, Segment};
 
-use super::{Chip, Core, Io, Machine, SecondCore, SharedState};
+use super::{Chip, Core, Io, IoAccess, Machine, SecondCore, SharedState};
 use crate::fault::ComponentFault;
 use crate::peripheral::{
-    AddressMap, Guard, MemoryRequest, Peripheral, PeripheralId, Peripherals, Size,
+    AddressMap, Allowed, Block, Guard, MemoryRequest, Partition, Peripheral, PeripheralId,
+    Peripherals, Rights, Size,
 };
 use crate::sim::Rate;
 use crate::sim::net::NetId;
@@ -79,6 +80,8 @@ pub struct Memory {
     remapped: bool,
     /// The guards of the regions that have one, by the region.
     guards: Vec<(usize, Guard)>,
+    /// The rules of the regions in blocks, by the region.
+    partitions: Vec<(usize, Partition)>,
     /// The regions that must not run code, and what a fetch faults with.
     codeless: Vec<(usize, &'static str)>,
     /// Where the core last fetched an instruction from. No chip with two cores
@@ -138,6 +141,51 @@ impl Memory {
     #[inline]
     pub fn access_check(&self, addr: u32, size: Size, writes: bool) -> Result<(), ComponentFault> {
         self.check(addr, size, Some(self.code), writes)
+    }
+
+    /// Whether the memory at `addr` refuses a read or a write of data with
+    /// `rights`, which then goes to the peripherals: see
+    /// [`MemoryRequest::Partition`].
+    #[inline]
+    pub fn refuses(&self, addr: u32, size: Size, rights: impl FnOnce() -> Rights) -> bool {
+        !self.partitions.is_empty() && !self.takes(addr, size, rights(), |block| block.data)
+    }
+
+    /// Whether the memory at `addr` lets the core fetch from it with `rights`.
+    /// A fault if not.
+    #[inline]
+    pub fn fetch_check(
+        &self,
+        addr: u32,
+        size: Size,
+        rights: impl FnOnce() -> Rights,
+    ) -> Result<(), ComponentFault> {
+        if self.partitions.is_empty() || self.takes(addr, size, rights(), |block| block.code) {
+            return Ok(());
+        }
+        let what = "a fetch from memory that refuses code of its state or privilege";
+        Err(ComponentFault::Unmodelled { what })
+    }
+
+    /// Whether the memory at `addr` takes an access with `rights`, if there is
+    /// any, by the rule of its blocks that `rule` picks.
+    #[cold]
+    fn takes(
+        &self,
+        addr: u32,
+        size: Size,
+        rights: Rights,
+        rule: impl Fn(&Block) -> Allowed,
+    ) -> bool {
+        let Some((region, offset)) = self.locate(addr, size) else { return true };
+        let found = self.partitions.iter().find(|&&(of, _)| of == region);
+        found.is_none_or(|(_, partition)| partition.takes(offset, size.bytes(), rights, rule))
+    }
+
+    /// The region at `addr`, for a peripheral that sets a rule for it.
+    fn region_at(&self, addr: u32) -> Result<usize, ComponentFault> {
+        let found = self.locate(addr, Size::Byte);
+        found.map(|(region, _)| region).ok_or(ComponentFault::BadDataAddress { addr })
     }
 
     /// Whether the memory at `addr` runs code, if there is any.
@@ -254,6 +302,13 @@ impl Memory {
     }
 }
 
+/// Have `rules`, which are by the region, give `region` the rule `rule` alone,
+/// or none.
+fn rule_set<T>(rules: &mut Vec<(usize, T)>, region: usize, rule: Option<T>) {
+    rules.retain(|&(of, _)| of != region);
+    rules.extend(rule.map(|rule| (region, rule)));
+}
+
 impl super::Memory for Memory {
     fn load(&mut self, segments: &[Segment], _: &mut Io) -> Result<(), LoadError> {
         Memory::load(self, segments)
@@ -307,27 +362,35 @@ impl super::Memory for Memory {
         self.store(addr, size, value)
     }
 
+    fn master_refused(&self, access: IoAccess, rights: Rights) -> bool {
+        let (IoAccess::Read(addr, size) | IoAccess::Write(addr, size, _)) = access else {
+            return false;
+        };
+        self.masters_reach(addr, size) && self.refuses(addr, size, || rights)
+    }
+
     fn remapped_take(&mut self) -> bool {
         std::mem::take(&mut self.remapped)
     }
 
     /// Only a region that [`Layout::programs`] gave a peripheral takes
     /// requests, but that a writable one can lose its supply, any can have a
-    /// guard or be forbidden to run code, and any can be shown where
-    /// [`Layout::alias`] shows one.
+    /// guard, be in blocks or be forbidden to run code, and any can be shown
+    /// where [`Layout::alias`] shows one.
     fn request(&mut self, request: MemoryRequest) -> Result<(), ComponentFault> {
         if let MemoryRequest::Guard { addr, guard } = request {
-            let (index, _) =
-                self.locate(addr, Size::Byte).ok_or(ComponentFault::BadDataAddress { addr })?;
-            self.guards.retain(|&(guarded, _)| guarded != index);
-            self.guards.extend(guard.map(|guard| (index, guard)));
+            let region = self.region_at(addr)?;
+            rule_set(&mut self.guards, region, guard);
+            return Ok(());
+        }
+        if let MemoryRequest::Partition { addr, partition } = request {
+            let region = self.region_at(addr)?;
+            rule_set(&mut self.partitions, region, partition);
             return Ok(());
         }
         if let MemoryRequest::ForbidCode { addr, what } = request {
-            let (index, _) =
-                self.locate(addr, Size::Byte).ok_or(ComponentFault::BadDataAddress { addr })?;
-            self.codeless.retain(|&(codeless, _)| codeless != index);
-            self.codeless.extend(what.map(|what| (index, what)));
+            let region = self.region_at(addr)?;
+            rule_set(&mut self.codeless, region, what);
             return Ok(());
         }
         if let MemoryRequest::PowerOff(addr) = request {
@@ -361,6 +424,7 @@ impl super::Memory for Memory {
         | MemoryRequest::Program { addr, .. }
         | MemoryRequest::Erase { addr, .. }
         | MemoryRequest::Guard { addr, .. }
+        | MemoryRequest::Partition { addr, .. }
         | MemoryRequest::ForbidCode { addr, .. }
         | MemoryRequest::Show { addr, .. }
         | MemoryRequest::PowerOffPart { addr, .. }
@@ -388,6 +452,7 @@ impl super::Memory for Memory {
             | MemoryRequest::PowerOffPart { .. }
             | MemoryRequest::Show { .. }
             | MemoryRequest::Guard { .. }
+            | MemoryRequest::Partition { .. }
             | MemoryRequest::ForbidCode { .. } => {
                 unreachable!("they are served above")
             }

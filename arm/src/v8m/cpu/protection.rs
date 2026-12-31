@@ -7,9 +7,10 @@
 
 use super::super::mpu::{Found, is_device};
 use super::{Cpu, Fault, Raised, Thumb2, Trap, UNALIGNED_DEVICE, Violation};
-use crate::ComponentFault;
 use crate::nvic::exception::{HARD_FAULT, MEM_MANAGE, SECURE_FAULT, USAGE_FAULT};
+use crate::step::Cx;
 use crate::thumb2::memory::Access;
+use crate::{ComponentFault, Cycles, Rights, Size};
 
 /// TT_RESP's MRVALID, R and RW, "Readable" and "Read and writable" (section
 /// D1.2.269).
@@ -25,6 +26,32 @@ pub(super) fn granules(first: u32, last: u32) -> impl Iterator<Item = u32> {
     (first >> 5..=last >> 5).map(move |granule| first.max(granule << 5))
 }
 
+impl<Io> Cx<Cpu, Io> {
+    /// Read a word of a stack frame, or of what else the core reads itself, as
+    /// code with the state and the privilege of `code` does.
+    pub(super) async fn word_read(
+        &self,
+        addr: u32,
+        code: Rights,
+        cycle: Cycles,
+    ) -> Result<u32, ComponentFault> {
+        let rights = move |cpu: &Cpu| cpu.access_rights(addr, code);
+        self.read_as(addr, Size::Word, rights, cycle).await
+    }
+
+    /// As [`Cx::word_read`], to write a word.
+    pub(super) async fn word_write(
+        &self,
+        addr: u32,
+        value: u32,
+        code: Rights,
+        cycle: Cycles,
+    ) -> Result<(), ComponentFault> {
+        let rights = move |cpu: &Cpu| cpu.access_rights(addr, code);
+        self.write_as(addr, Size::Word, value, rights, cycle).await
+    }
+}
+
 impl Cpu {
     /// Whether the execution priority that the Secure state or the Non-secure
     /// one asks for is negative (section E2.1.262, IsReqExcPriNeg()).
@@ -32,6 +59,22 @@ impl Cpu {
         let own = secure == self.is_secure();
         let faultmask = if own { self.faultmask } else { self.other.faultmask };
         self.scs.asks_negative_priority(secure, faultmask)
+    }
+
+    /// The state and the privilege of the code that runs, or without privilege
+    /// if `user`.
+    pub(super) fn own_rights(&self, user: bool) -> Rights {
+        Rights { secure: self.is_secure(), privileged: self.privileged() && !user }
+    }
+
+    /// What the bus sees of an access to `addr` by code with the state and the
+    /// privilege of `code`.
+    ///
+    /// Secure code makes a Non-secure access where the attribution units say
+    /// that the address is Non-secure (section B3.14, R_XSPQ).
+    pub(super) fn access_rights(&self, addr: u32, code: Rights) -> Rights {
+        let found = self.scs.attribution(addr, code.secure);
+        Rights { secure: code.secure && found.is_none_or(|found| !found.non_secure), ..code }
     }
 
     /// Whether the MPU's regions matter to an access made now.

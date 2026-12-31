@@ -76,3 +76,109 @@ fn only_code_in_a_private_area_reads_it() {
     let fault = ComponentFault::Unmodelled { what: "a read of protected flash" };
     assert_eq!(mem.access_check(FLASH, Size::Word, false), Err(fault));
 }
+
+const NONE: Rights = Rights { secure: false, privileged: false };
+const SECURE: Rights = Rights { secure: true, privileged: false };
+const PRIVILEGED: Rights = Rights { secure: false, privileged: true };
+
+/// Which accesses `mem` lets read and write data, and fetch, at `addr`: of
+/// those without rights, Secure, privileged, and both.
+fn taken(mem: &Memory, addr: u32, size: Size) -> ([bool; 4], [bool; 4]) {
+    let who = [NONE, SECURE, PRIVILEGED, Rights::ALL];
+    let what = "a fetch from memory that refuses code of its state or privilege";
+    let fetches = who.map(|rights| match mem.fetch_check(addr, size, || rights) {
+        Ok(()) => true,
+        Err(fault) => {
+            assert_eq!(fault, ComponentFault::Unmodelled { what });
+            false
+        }
+    });
+    (who.map(|rights| !mem.refuses(addr, size, || rights)), fetches)
+}
+
+/// The flash in blocks of 4 bytes: one for Secure data and privileged code,
+/// one that takes nothing, and one for Non-secure data and any code. The rest
+/// has no rules.
+fn partitioned() -> Memory {
+    let mut mem = memory(builder());
+    let block = |data, code| Block { data, code };
+    let nothing = Allowed::by(|_| false);
+    let blocks = vec![
+        block(Allowed::by(|rights| rights.secure), Allowed::by(|rights| rights.privileged)),
+        block(nothing, nothing),
+        block(Allowed::by(|rights| !rights.secure), Allowed::by(|_| true)),
+    ];
+    let partition = Some(Partition { size: 4, blocks });
+    mem.request(MemoryRequest::Partition { addr: FLASH + 6, partition }).unwrap();
+    mem
+}
+
+const ALL: [bool; 4] = [true; 4];
+
+#[test]
+fn a_block_takes_the_accesses_that_its_rules_allow() {
+    let mem = partitioned();
+    // The flash is at 0 too.
+    for base in [FLASH, 0] {
+        for (addr, size) in [(0, Size::Word), (3, Size::Byte)] {
+            let expected = ([false, true, false, true], [false, false, true, true]);
+            assert_eq!(taken(&mem, base + addr, size), expected);
+        }
+        assert_eq!(taken(&mem, base + 4, Size::Word), ([false; 4], [false; 4]));
+        let expected = ([true, false, true, false], ALL);
+        assert_eq!(taken(&mem, base + 8, Size::Word), expected);
+        assert_eq!(taken(&mem, base + 12, Size::Word), (ALL, ALL), "after the last block");
+    }
+    assert_eq!(taken(&mem, RAM, Size::Word), (ALL, ALL), "another memory");
+    assert_eq!(taken(&mem, FLASH + 14, Size::Word), (ALL, ALL), "no memory");
+}
+
+#[test]
+fn an_access_across_two_blocks_needs_both_to_take_it() {
+    let mem = partitioned();
+    assert_eq!(taken(&mem, FLASH + 2, Size::Word), ([false; 4], [false; 4]));
+    assert_eq!(taken(&mem, FLASH + 6, Size::Word), ([false; 4], [false; 4]));
+    assert_eq!(taken(&mem, FLASH + 10, Size::Word), ([true, false, true, false], ALL));
+}
+
+#[test]
+fn a_memory_is_partitioned_anew_or_not_at_all() {
+    let mut mem = partitioned();
+    let nothing = Allowed::by(|_| false);
+    let blocks = vec![Block { data: Allowed::by(|_| true), code: nothing }];
+    let partition = Some(Partition { size: 4, blocks });
+    mem.request(MemoryRequest::Partition { addr: FLASH, partition }).unwrap();
+    assert_eq!(taken(&mem, FLASH, Size::Word), (ALL, [false; 4]));
+    assert_eq!(taken(&mem, FLASH + 4, Size::Word), (ALL, ALL));
+    mem.request(MemoryRequest::Partition { addr: FLASH, partition: None }).unwrap();
+    assert_eq!(taken(&mem, FLASH, Size::Word), (ALL, ALL));
+}
+
+#[test]
+fn partitioning_where_there_is_no_memory_faults() {
+    let mut mem = memory(builder());
+    let request = MemoryRequest::Partition { addr: 0x1000_0000, partition: None };
+    let fault = ComponentFault::BadDataAddress { addr: 0x1000_0000 };
+    assert_eq!(mem.request(request), Err(fault));
+}
+
+/// A bus master is refused as the core is, but for the memory of the core
+/// alone, which it never reaches.
+#[test]
+fn a_block_refuses_bus_masters_too() {
+    let mut builder = builder();
+    builder.core_ram("ccm", 0x1000_0000, 16, 0);
+    let mut mem = memory(builder);
+    for addr in [RAM, 0x1000_0000] {
+        let secure = Allowed::by(|rights| rights.secure);
+        let blocks = vec![Block { data: secure, code: secure }];
+        let partition = Some(Partition { size: 4, blocks });
+        mem.request(MemoryRequest::Partition { addr, partition }).unwrap();
+    }
+    for addr in [RAM, 0x1000_0000, RAM + 4] {
+        for access in [IoAccess::Read(addr, Size::Word), IoAccess::Write(addr, Size::Word, 0)] {
+            assert!(!mem.master_refused(access, Rights::ALL));
+            assert_eq!(mem.master_refused(access, PRIVILEGED), addr == RAM);
+        }
+    }
+}

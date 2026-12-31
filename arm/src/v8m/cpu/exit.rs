@@ -8,7 +8,7 @@ use crate::nvic::exception;
 use crate::step::{Cx, Finished};
 use crate::thumb2::it::ItState;
 use crate::thumb2::{Thumb2, dsp};
-use crate::{ComponentFault, Cycles, Size};
+use crate::{ComponentFault, Cycles, Rights};
 
 /// ITSTATE of a stacked xPSR.
 fn itstate(xpsr: u32) -> u8 {
@@ -77,12 +77,13 @@ impl<Io> Cx<Cpu, Io> {
     /// fault that this raises instead.
     async fn unstack(&self, value: u32) -> Result<Result<Cycles, Derived>, ComponentFault> {
         let mut frame = self.with(|cpu, _| cpu.frame_to_unstack())?;
+        let code = self.with(|cpu, _| cpu.returned_to());
         let mut callee = None;
         if has_callee_frame(value) {
             if let Some(denied) = self.with(|cpu, _| cpu.unstack_check(frame, CALLEE_SIZE / 4))? {
                 return Ok(Err(denied));
             }
-            let signature = self.read(frame, Size::Word, 1).await?;
+            let signature = self.word_read(frame, code, 1).await?;
             if signature != SIGNATURE | u32::from(value & exc_return::STANDARD_FRAME != 0) {
                 return Ok(Err(Derived {
                     fault: Fault::Secure(Violation::InvalidSignature),
@@ -92,7 +93,7 @@ impl<Io> Cx<Cpu, Io> {
             }
             let mut registers = [0; 8];
             for (i, register) in (2..).zip(&mut registers) {
-                *register = self.read(frame + 4 * i, Size::Word, i).await?;
+                *register = self.word_read(frame + 4 * i, code, i).await?;
             }
             callee = Some(registers);
             frame += CALLEE_SIZE;
@@ -102,7 +103,7 @@ impl<Io> Cx<Cpu, Io> {
         }
         let mut words = [0; 8];
         for (i, word) in (0..).zip(&mut words) {
-            *word = self.read(frame + 4 * i, Size::Word, 1 + i).await?;
+            *word = self.word_read(frame + 4 * i, code, 1 + i).await?;
         }
         if let Some(invalid) = self.with(|cpu, _| cpu.check_unstack(words, value))? {
             return Ok(Err(invalid));
@@ -116,7 +117,7 @@ impl<Io> Cx<Cpu, Io> {
                 if let Some(denied) = self.with(|cpu, _| cpu.fp_unstack_check(frame))? {
                     return Ok(Err(denied));
                 }
-                fp = Some(self.fp_read(frame, 9).await?);
+                fp = Some(self.fp_read(frame, code, 9).await?);
             }
         }
         let cycles = if fp.is_some() { cycles::FP_RETURN } else { cycles::RETURN };
@@ -213,6 +214,13 @@ impl Cpu {
         Ok(frame)
     }
 
+    /// The state and the privilege of the code that is returned to, which
+    /// unstacks the frame.
+    fn returned_to(&self) -> Rights {
+        let secure = self.is_secure();
+        Rights { secure, privileged: self.privileged_as(secure, self.returns_to_thread()) }
+    }
+
     /// Whether the EXC_RETURN value in LR returns to Thread mode.
     fn returns_to_thread(&self) -> bool {
         self.lr & exc_return::THREAD != 0
@@ -242,8 +250,7 @@ impl Cpu {
     /// The fault of unstacking `words` words from `addr`, as the code returned
     /// to, if that is not permitted.
     fn unstack_check(&self, addr: u32, words: u32) -> Result<Option<Derived>, ComponentFault> {
-        let secure = self.is_secure();
-        let privileged = self.privileged_as(secure, self.returns_to_thread());
+        let Rights { secure, privileged } = self.returned_to();
         let fault = self.frame_check(Fault::Unstacking, addr, words, privileged, secure)?;
         let why = "an exception return from a stack that is not permitted";
         Ok(fault.map(|fault| Derived { fault, secure, why }))

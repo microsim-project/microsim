@@ -49,7 +49,7 @@ use crate::step::{self, Cx, Finished, Stepping, Waiting};
 use crate::thumb2::it::ItState;
 use crate::thumb2::memory::{Access, Split};
 use crate::thumb2::{Effect, LR, PC, Raised, SP, Thumb2, basic, dsp, fetch, integer, it, memory};
-use crate::{Answer, Bus, ComponentFault, Cycles, Size};
+use crate::{Answer, Bus, ComponentFault, Cycles, Size, all};
 
 /// From the request to the first instruction of the handler, with no wait
 /// states (100166 0001-04 section 3.9.2). A request the model sees only at
@@ -734,10 +734,11 @@ impl Cpu {
         *self = Cpu { now, id, fp_output, ..Cpu::new(self.config) };
         // SysTick starts out disabled, counting from here.
         self.scs.sync(now);
-        let read = |bus: &mut dyn Bus<Io = Infallible>, addr| match bus.read(addr, Size::Word, 0)? {
-            Answer::Now(value) => Ok(value),
-            Answer::Io(never) => match never {},
-        };
+        let read =
+            |bus: &mut dyn Bus<Io = Infallible>, addr| match bus.read(addr, Size::Word, &all, 0)? {
+                Answer::Now(value) => Ok(value),
+                Answer::Io(never) => match never {},
+            };
         self.msp = read(bus, 0)? & !3;
         let entry = read(bus, 4)?;
         // Without bit 0, the first instruction raises an INVSTATE UsageFault.
@@ -1942,14 +1943,14 @@ impl Thumb2 for Cpu {
         debug_assert!(addr.is_multiple_of(size.bytes()), "accesses are split into aligned parts");
         if is_vendor(addr) {
             self.vendor_access(addr, user)?;
-            return vendor_answer(bus.read(addr, size, cycle));
+            return vendor_answer(bus.read(addr, size, &all, cycle));
         }
         if (PPB_FIRST..=PPB_LAST).contains(&addr) {
             let offset = self.ppb_access(addr, size, user)?;
             let value = self.scs.read(offset, size, self.now + u64::from(cycle), self.ipsr)?;
             return Ok(Answer::Now(value));
         }
-        Ok(bus.read(addr, size, cycle)?)
+        Ok(bus.read(addr, size, &all, cycle)?)
     }
 
     /// A data write by an instruction: to the core's own registers, or
@@ -1966,7 +1967,7 @@ impl Thumb2 for Cpu {
         debug_assert!(addr.is_multiple_of(size.bytes()), "accesses are split into aligned parts");
         if is_vendor(addr) {
             self.vendor_access(addr, user)?;
-            return vendor_answer(bus.write(addr, size, value, cycle));
+            return vendor_answer(bus.write(addr, size, value, &all, cycle));
         }
         if (PPB_FIRST..=PPB_LAST).contains(&addr) {
             let offset = self.ppb_access(addr, size, user)?;
@@ -1995,7 +1996,7 @@ impl Thumb2 for Cpu {
             }
             return Ok(Answer::Now(()));
         }
-        Ok(bus.write(addr, size, value, cycle)?)
+        Ok(bus.write(addr, size, value, &all, cycle)?)
     }
 
     fn preserved(&mut self) {

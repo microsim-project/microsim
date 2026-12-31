@@ -21,7 +21,7 @@ use microsim_core::chip::{
     BuildError, Core, IoAccess, Machine, Request, Step, SupplyPin, Wiring, layout,
 };
 pub use microsim_core::chip::{Chip, Io};
-use microsim_core::peripheral::PeripheralId;
+use microsim_core::peripheral::{PeripheralId, Rights};
 use microsim_core::{ComponentFault, Lines, sim};
 
 use crate::deep_sleep::{self, DeepSleep};
@@ -49,7 +49,7 @@ pub type Standalone = microsim_core::chip::Standalone<Cpu>;
 #[derive(Clone, Copy)]
 enum IoRequest {
     /// An access to a peripheral, and the clock edge it happens at.
-    Access(u64, IoAccess),
+    Access(u64, IoAccess, Rights),
     /// An access to memory, before which the chip's other core goes first, up
     /// to this cycle.
     Pause(u64, IoAccess),
@@ -86,7 +86,8 @@ impl InstructionBus<'_> {
     }
 
     /// Make the access before which the instruction has paused, now that its
-    /// turn has come. A peripheral may have it all the same.
+    /// turn has come. A peripheral may have it all the same. No core that tells
+    /// its rights pauses.
     fn paused_access(
         &mut self,
         access: IoAccess,
@@ -96,12 +97,12 @@ impl InstructionBus<'_> {
                 Some(value) => Answer::Now(value),
                 None => match self.chip.peek(addr, size, self.start) {
                     Some(value) => Answer::Now(value),
-                    None => Answer::Io(IoRequest::Access(self.start, access)),
+                    None => Answer::Io(IoRequest::Access(self.start, access, Rights::ALL)),
                 },
             }),
             IoAccess::Write(addr, size, value) => match self.mem.store(addr, size, value) {
                 Some(result) => result.map(|()| Answer::Now(0)),
-                None => Ok(Answer::Io(IoRequest::Access(self.start + 1, access))),
+                None => Ok(Answer::Io(IoRequest::Access(self.start + 1, access, Rights::ALL))),
             },
             IoAccess::WriteBit(..) => unreachable!("an Arm core writes no single bits"),
         }
@@ -111,8 +112,13 @@ impl InstructionBus<'_> {
 impl Bus for InstructionBus<'_> {
     type Io = IoRequest;
 
-    fn fetch(&mut self, addr: u32) -> Result<Answer<u16, IoRequest>, ComponentFault> {
+    fn fetch(
+        &mut self,
+        addr: u32,
+        rights: &dyn Fn() -> Rights,
+    ) -> Result<Answer<u16, IoRequest>, ComponentFault> {
         self.mem.code_enter(addr)?;
+        self.mem.fetch_check(addr, Size::Half, rights)?;
         if let Some(half) = self.mem.fetch(addr, Size::Half) {
             return Ok(Answer::Now(half as u16));
         }
@@ -120,28 +126,32 @@ impl Bus for InstructionBus<'_> {
             return Ok(Answer::Now(half as u16));
         }
         // The fetch comes before the instruction's first cycle is over.
-        Ok(Answer::Io(IoRequest::Access(self.start, IoAccess::Read(addr, Size::Half))))
+        Ok(Answer::Io(IoRequest::Access(self.start, IoAccess::Read(addr, Size::Half), rights())))
     }
 
     fn read(
         &mut self,
         addr: u32,
         size: Size,
+        rights: &dyn Fn() -> Rights,
         cycle: Cycles,
     ) -> Result<Answer<u32, IoRequest>, ComponentFault> {
         self.mem.access_check(addr, size, false)?;
         let access = IoAccess::Read(addr, size);
+        let at = self.start + u64::from(cycle);
+        if self.mem.refuses(addr, size, rights) {
+            return Ok(Answer::Io(IoRequest::Access(at, access, rights())));
+        }
         if let Some(pause) = self.pause(cycle, access) {
             return Ok(Answer::Io(pause));
         }
         if let Some(value) = self.mem.fetch(addr, size) {
             return Ok(Answer::Now(value));
         }
-        let at = self.start + u64::from(cycle);
         if let Some(value) = self.chip.peek(addr, size, at) {
             return Ok(Answer::Now(value));
         }
-        Ok(Answer::Io(IoRequest::Access(at, access)))
+        Ok(Answer::Io(IoRequest::Access(at, access, rights())))
     }
 
     fn write(
@@ -149,19 +159,23 @@ impl Bus for InstructionBus<'_> {
         addr: u32,
         size: Size,
         value: u32,
+        rights: &dyn Fn() -> Rights,
         cycle: Cycles,
     ) -> Result<Answer<(), IoRequest>, ComponentFault> {
         self.mem.access_check(addr, size, true)?;
         let access = IoAccess::Write(addr, size, value);
+        // The write takes effect at the edge that ends its cycle.
+        let edge = self.start + u64::from(cycle) + 1;
+        if self.mem.refuses(addr, size, rights) {
+            return Ok(Answer::Io(IoRequest::Access(edge, access, rights())));
+        }
         if let Some(pause) = self.pause(cycle, access) {
             return Ok(Answer::Io(pause));
         }
         if let Some(result) = self.mem.store(addr, size, value) {
             return result.map(Answer::Now);
         }
-        // The write takes effect at the edge that ends its cycle.
-        let edge = self.start + u64::from(cycle) + 1;
-        Ok(Answer::Io(IoRequest::Access(edge, access)))
+        Ok(Answer::Io(IoRequest::Access(edge, access, rights())))
     }
 }
 
@@ -171,7 +185,11 @@ struct MemoryBus<'a>(&'a mut Memory);
 impl Bus for MemoryBus<'_> {
     type Io = Infallible;
 
-    fn fetch(&mut self, addr: u32) -> Result<Answer<u16, Infallible>, ComponentFault> {
+    fn fetch(
+        &mut self,
+        addr: u32,
+        _: &dyn Fn() -> Rights,
+    ) -> Result<Answer<u16, Infallible>, ComponentFault> {
         self.0
             .peek(addr, Size::Half)
             .map(|half| Answer::Now(half as u16))
@@ -182,6 +200,7 @@ impl Bus for MemoryBus<'_> {
         &mut self,
         addr: u32,
         size: Size,
+        _: &dyn Fn() -> Rights,
         _: Cycles,
     ) -> Result<Answer<u32, Infallible>, ComponentFault> {
         self.0.peek(addr, size).map(Answer::Now).ok_or(ComponentFault::BadDataAddress { addr })
@@ -192,6 +211,7 @@ impl Bus for MemoryBus<'_> {
         addr: u32,
         _: Size,
         _: u32,
+        _: &dyn Fn() -> Rights,
         _: Cycles,
     ) -> Result<Answer<(), Infallible>, ComponentFault> {
         Err(ComponentFault::BadDataAddress { addr })
@@ -644,7 +664,9 @@ fn resume<C: Cortex>(
 /// What the instruction in progress waits for.
 fn waiting<C: Cortex>(core: &mut C, request: IoRequest) -> Step {
     match request {
-        IoRequest::Access(cycle, access) => Step::Waiting(cycle, Request::Access(access)),
+        IoRequest::Access(cycle, access, rights) => {
+            Step::Waiting(cycle, Request::AccessAs(access, rights))
+        }
         IoRequest::Pause(cycle, access) => {
             let paused = core.paused().expect("only a core that shares its chip pauses");
             *paused = Some((cycle, access));

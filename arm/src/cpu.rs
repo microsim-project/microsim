@@ -26,7 +26,7 @@ use std::convert::Infallible;
 
 use microsim_core::chip::IoAccess;
 
-use super::{Answer, Bus, ComponentFault, Size};
+use super::{Answer, Bus, ComponentFault, Size, all};
 pub use crate::Cycles;
 pub use crate::alu::flag;
 use crate::alu::{add_with_carry, sign_extend};
@@ -457,10 +457,11 @@ impl Cpu {
         *self = Cpu { now, id, ..Cpu::new(self.config) };
         // SysTick starts out disabled, counting from here.
         self.scs.sync(now);
-        let read = |bus: &mut dyn Bus<Io = Infallible>, addr| match bus.read(addr, Size::Word, 0)? {
-            Answer::Now(value) => Ok(value),
-            Answer::Io(never) => match never {},
-        };
+        let read =
+            |bus: &mut dyn Bus<Io = Infallible>, addr| match bus.read(addr, Size::Word, &all, 0)? {
+                Answer::Now(value) => Ok(value),
+                Answer::Io(never) => match never {},
+            };
         self.msp = read(bus, 0)? & !3;
         let entry = read(bus, 4)?;
         // Without bit 0, the first instruction raises a HardFault.
@@ -625,7 +626,7 @@ impl Cpu {
             let value = self.scs.read(offset, self.now + u64::from(cycle), self.ipsr)?;
             return Ok(Answer::Now(value));
         }
-        Ok(bus.read(addr, size, cycle)?)
+        Ok(bus.read(addr, size, &all, cycle)?)
     }
 
     /// A data write by an instruction: to the core's own registers, or
@@ -651,7 +652,7 @@ impl Cpu {
             self.reset_requested |= requests.reset;
             return Ok(Answer::Now(()));
         }
-        Ok(bus.write(addr, size, value, cycle)?)
+        Ok(bus.write(addr, size, value, &all, cycle)?)
     }
 
     // ---- exceptions ----
@@ -1059,7 +1060,7 @@ impl Cpu {
         if self.on_io_port(self.at) {
             return Some(Err(ComponentFault::BadProgramAddress { word_addr: self.at }.into()));
         }
-        let fetch = |bus: &mut _, addr| match Bus::fetch(bus, addr) {
+        let fetch = |bus: &mut _, addr| match Bus::fetch(bus, addr, &all) {
             Ok(Answer::Now(half)) => Some(Ok(half)),
             Ok(Answer::Io(_)) => None,
             Err(fault) => Some(Err(fault)),

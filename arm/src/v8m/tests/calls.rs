@@ -51,12 +51,12 @@ const SG: [u16; 2] = [0xE97F, 0xE97F];
 pub(super) const NOP: u16 = 0xBF00;
 
 pub(super) fn word_put(m: &mut M33, addr: u32, value: u32) {
-    let Answer::Now(()) = m.mem.write(addr, Size::Word, value, 0).unwrap();
+    let Answer::Now(()) = m.mem.write(addr, Size::Word, value, &all, 0).unwrap();
 }
 
 pub(super) fn code_put(m: &mut M33, addr: u32, code: &[u16]) {
     for (addr, &halfword) in (addr..).step_by(2).zip(code) {
-        let Answer::Now(()) = m.mem.write(addr, Size::Half, halfword.into(), 0).unwrap();
+        let Answer::Now(()) = m.mem.write(addr, Size::Half, halfword.into(), &all, 0).unwrap();
     }
 }
 

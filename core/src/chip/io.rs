@@ -16,7 +16,7 @@ use crate::finding::Finding;
 use crate::lines::Lines;
 use crate::peripheral::{
     Accessor, AddressMap, BusCx, BusError, MemoryRequest, PeripheralId, PeripheralReset,
-    Peripherals, Reset, ResetRequest, Signal, Size, WaitFor, WaitRequest,
+    Peripherals, Reset, ResetRequest, Rights, Signal, Size, WaitFor, WaitRequest,
 };
 use crate::sim::{ClockChange, Time, Watch, WatchRequest};
 
@@ -89,7 +89,7 @@ pub struct Io {
     pending: Vec<(PeripheralId, Asker)>,
     /// The accesses to peripherals that have one to answer first, in the order
     /// they came.
-    queued: Vec<(PeripheralId, Asker, IoAccess)>,
+    queued: Vec<(PeripheralId, Asker, IoAccess, Rights)>,
     /// The cycles to halt each core for that its queued accesses asked for.
     halts: [u64; CORES],
     /// The peripherals not polled since power-on or their last reset, a bit
@@ -136,7 +136,7 @@ pub struct Io {
     /// The bus accesses that peripherals asked for in the poll in
     /// progress, in the order they asked, and those that were queued until
     /// now. See [`WaitRequest::Access`].
-    accesses: Vec<(Asker, IoAccess)>,
+    accesses: Vec<(Asker, IoAccess, Rights)>,
     /// The peripherals held in reset while the chip runs. See
     /// [`BusCx::peripheral_reset`].
     held: Vec<PeripheralId>,
@@ -721,8 +721,8 @@ impl Io {
                     self.wait_for((id, wait), on, waker, cx);
                 }
                 WaitRequest::Cancel(wait, on) => self.wait_cancel((id, wait), on),
-                WaitRequest::Access(wait, access, waker) => {
-                    self.accesses.push((Asker::Master((id, wait), Some(waker)), access));
+                WaitRequest::Access(wait, access, rights, waker) => {
+                    self.accesses.push((Asker::Master((id, wait), Some(waker)), access, rights));
                 }
                 WaitRequest::Memory(request) => self.memory_requests.push(request),
                 WaitRequest::CancelAccess(wait) => {
@@ -800,12 +800,15 @@ impl Io {
     /// are. On the RP2040 the bus fabric's arbiters give each master its
     /// turn (RP2040-datasheet build 4c5ccacb2c2f section 2.1.1).
     fn accesses_make(&mut self, cx: &mut BusCx, mem: &mut dyn Memory, due: &mut [u64]) {
-        for (asker, access) in std::mem::take(&mut self.accesses) {
+        for (asker, access, rights) in std::mem::take(&mut self.accesses) {
             if let Asker::Core(core) = asker {
+                let others = cx.rights_set(rights);
                 self.make_queued(core, access, cx, due);
+                cx.rights_set(others);
                 continue;
             }
             let in_memory = match access {
+                _ if mem.master_refused(access, rights) => None,
                 IoAccess::Read(addr, size) => mem.master_read(addr, size),
                 IoAccess::Write(addr, size, value) => {
                     mem.master_write(addr, size, value).map(|written| written.map(|()| 0))
@@ -822,14 +825,15 @@ impl Io {
                     let fault = self.named(id, PeripheralFault::Unmodelled { what });
                     self.fault.get_or_insert(fault);
                 } else {
-                    self.queued.push((id, asker, access));
+                    self.queued.push((id, asker, access, rights));
                 }
                 continue;
             }
             let answer = in_memory.unwrap_or_else(|| {
-                let by = cx.accessor_set(Accessor::Master);
+                let by = (cx.accessor_set(Accessor::Master), cx.rights_set(rights));
                 let (answer, also) = self.access_make(access, cx);
-                cx.accessor_set(by);
+                cx.accessor_set(by.0);
+                cx.rights_set(by.1);
                 if let Also::One(id) = also {
                     mark(due, id);
                 }
@@ -910,7 +914,7 @@ impl Io {
     /// Have the accesses made that are queued for the peripheral `id`.
     fn release_queued(&mut self, id: PeripheralId) {
         let queued = self.queued.extract_if(.., |(to, ..)| *to == id);
-        self.accesses.extend(queued.map(|(_, asker, access)| (asker, access)));
+        self.accesses.extend(queued.map(|(_, asker, access, rights)| (asker, access, rights)));
     }
 
     /// The peripheral `access` goes to, if it stalls the bus.
@@ -992,8 +996,8 @@ impl Io {
     /// Forget the waits for an access that `gone` says are gone. The accesses
     /// are made all the same.
     fn askers_forget(&mut self, gone: impl Fn(WaitKey) -> bool) {
-        self.accesses.iter_mut().for_each(|(asker, _)| asker.forget(&gone));
-        self.queued.iter_mut().for_each(|(_, asker, _)| asker.forget(&gone));
+        self.accesses.iter_mut().for_each(|(asker, ..)| asker.forget(&gone));
+        self.queued.iter_mut().for_each(|(_, asker, ..)| asker.forget(&gone));
         self.pending.iter_mut().for_each(|(_, asker)| asker.forget(&gone));
     }
 
@@ -1138,7 +1142,7 @@ impl Io {
             return self.access_make(access, cx);
         }
         if let Some(id) = self.stalled_by(access) {
-            self.queued.push((id, Asker::Core(cx.core()), access));
+            self.queued.push((id, Asker::Core(cx.core()), access, cx.rights()));
             cx.defer().expect("the core can wait");
             return (Ok(Some(0)), Also::Nothing);
         }
@@ -1238,7 +1242,7 @@ impl Io {
     /// If the access is still queued, it is not made.
     pub(super) fn answer_drop(&mut self, core: usize) {
         let its = |asker: &Asker| matches!(asker, Asker::Core(asked) if *asked == core);
-        self.queued.retain(|(_, asker, _)| !its(asker));
+        self.queued.retain(|(_, asker, ..)| !its(asker));
         for (_, asker) in &mut self.pending {
             if its(asker) {
                 *asker = Asker::Nobody;

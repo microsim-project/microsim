@@ -5,7 +5,7 @@ use std::ops::{Deref, DerefMut};
 use super::power::nominal;
 use super::{BuildError, Core, IoAccess, Machine, MachineBuilder, Memory};
 use crate::fault::Fault;
-use crate::peripheral::{Reset, Size};
+use crate::peripheral::{Reset, Rights, Size};
 use crate::sim::net::{Drive, DriverId, Nets, Rails};
 use crate::sim::{Cpu, Id, Sim, Stop, Time};
 use crate::units::Voltage;
@@ -195,7 +195,7 @@ impl<C: Core> Standalone<C> {
             cx.wake_at(time);
             // Only the core can wait for an answer.
             (machine.chip.outside, machine.chip.core) = (true, 0);
-            let value = machine.access(cx, cycle, access);
+            let value = machine.access(cx, cycle, access, Rights::ALL);
             machine.chip.outside = false;
             value
         });

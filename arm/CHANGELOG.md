@@ -28,6 +28,9 @@ What changes for users of `microsim-arm`.
 - An exception entry, a return or a lazy save on an ARMv8-M core that would move
   the floating-point state while CPACR or NSACR denies access raises a NOCP
   UsageFault.
+- Breaking: the methods of `Bus` have a parameter that tells whether the access
+  is Secure and privileged. An ARMv8-M core tells its chip's peripherals and
+  memories, and the accesses of the others have every right.
 - BLX to an EXC_RETURN value branches to that address on an ARMv8-M core, and no
   longer returns from the exception.
 - `v8m::cpu::cpuid` has the values of `v8m::Config::cpuid` for the Cortex-M33

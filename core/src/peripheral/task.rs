@@ -51,7 +51,8 @@ use std::task::{Context, Poll, Waker};
 use std::thread::LocalKey;
 
 use super::{
-    BusCx, BusError, MemoryMapped, PeekCx, Peripheral, Reset, Signal, Size, WaitFor, WaitRequest,
+    BusCx, BusError, MemoryMapped, PeekCx, Peripheral, Reset, Rights, Signal, Size, WaitFor,
+    WaitRequest,
 };
 use crate::chip::IoAccess;
 use crate::fault::PeripheralFault;
@@ -170,6 +171,8 @@ pub struct Deferred {
     pub size: Size,
     /// The value, if the access is a write.
     pub write: Option<u32>,
+    /// What the access says of who makes it.
+    pub rights: Rights,
 }
 
 // What a peripheral lends its function while it runs: its `Shared`, and
@@ -315,13 +318,34 @@ impl<R> Cx<R> {
     /// cycle being processed, and the wait is over at that cycle too. See
     /// [`WaitRequest::Access`].
     pub async fn bus_read(&self, addr: u32, size: Size) -> Result<u32, BusError> {
-        BusAccess { cx: self, access: IoAccess::Read(addr, size), wait: None }.await
+        self.bus_read_as(Rights::ALL, addr, size).await
+    }
+
+    /// As [`Cx::bus_read`], with these rights: see [`BusCx::rights`].
+    pub async fn bus_read_as(
+        &self,
+        rights: Rights,
+        addr: u32,
+        size: Size,
+    ) -> Result<u32, BusError> {
+        BusAccess { cx: self, access: IoAccess::Read(addr, size), rights, wait: None }.await
     }
 
     /// Write to the chip's bus, as [`Cx::bus_read`] reads.
     pub async fn bus_write(&self, addr: u32, size: Size, value: u32) -> Result<(), BusError> {
+        self.bus_write_as(Rights::ALL, addr, size, value).await
+    }
+
+    /// As [`Cx::bus_write`], with these rights: see [`BusCx::rights`].
+    pub async fn bus_write_as(
+        &self,
+        rights: Rights,
+        addr: u32,
+        size: Size,
+        value: u32,
+    ) -> Result<(), BusError> {
         let access = IoAccess::Write(addr, size, value);
-        BusAccess { cx: self, access, wait: None }.await.map(|_| ())
+        BusAccess { cx: self, access, rights, wait: None }.await.map(|_| ())
     }
 
     fn wait(&self, on: On) -> Wait<'_, R> {
@@ -588,6 +612,7 @@ impl<R> Drop for Wait<'_, R> {
 struct BusAccess<'a, R> {
     cx: &'a Cx<R>,
     access: IoAccess,
+    rights: Rights,
     /// The number of the wait, from when the access is asked for until it
     /// is answered.
     wait: Option<u64>,
@@ -603,7 +628,8 @@ impl<R> Future for BusAccess<'_, R> {
                 shared.next_wait += 1;
                 shared.next_wait
             });
-            let request = WaitRequest::Access(wait, this.access, context.waker().clone());
+            let waker = context.waker().clone();
+            let request = WaitRequest::Access(wait, this.access, this.rights, waker);
             this.cx.with_bus(|bus| bus.wait(request));
             this.wait = Some(wait);
             return Poll::Pending;
@@ -828,7 +854,8 @@ impl<R: Registers> MemoryMapped for Async<R> {
             let wake = cx.wake_take();
             let value = value?;
             if cx.deferred() {
-                this.shared.deferred = Some(Deferred { addr, size, write: None });
+                this.shared.deferred =
+                    Some(Deferred { addr, size, write: None, rights: cx.rights() });
             }
             if cx.deferred() || wake {
                 this.shared.wrote();
@@ -848,7 +875,8 @@ impl<R: Registers> MemoryMapped for Async<R> {
             // A refused write is no write: `written()` waiters stay asleep.
             this.shared.regs.write(addr, size, value, cx)?;
             if cx.deferred() {
-                this.shared.deferred = Some(Deferred { addr, size, write: Some(value) });
+                this.shared.deferred =
+                    Some(Deferred { addr, size, write: Some(value), rights: cx.rights() });
             }
             this.shared.wrote();
             Ok(())
