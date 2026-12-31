@@ -12,31 +12,32 @@
 //! [`Out`](microsim_core::pin::Out). They are grouped by what they are for,
 //! each group behind a feature of its name:
 //!
-//! | Group       | Parts                                                                   |
-//! |-------------|-------------------------------------------------------------------------|
-//! | [`clock`]   | [`clock::oscillator`]: a clock from outside                             |
-//! | [`logic`]   | 74-series and 4000-series logic chips, such as [`logic::hc595`]         |
-//! | [`memory`]  | [`memory::p25q16h`], [`memory::w25q16jv`]: serial flash                 |
-//! |             | [`memory::eeprom_24xx`]: I²C EEPROMs                                    |
-//! |             | [`memory::at28c16`], [`memory::at28c256`]: parallel EEPROMs             |
-//! |             | [`memory::f189`]: 16 × 4 RAM                                            |
-//! |             | [`memory::aps6408l`]: 64 Mbit pseudo-static RAM on eight lines          |
-//! |             | [`memory::as6c62256`]: 32K × 8 static RAM                               |
-//! |             | [`memory::at27c1024`], [`memory::m27c322`]: EPROMs                      |
-//! |             | [`memory::mx25lm51245g`]: 512 Mbit flash on one or eight lines          |
-//! |             | [`memory::w956x8mbya`]: 64 Mbit HyperRAM                                |
-//! |             | [`memory::sd_card`]: SD cards, on the SD bus or on SPI                  |
-//! | [`io`]      | [`io::mcp23017`], [`io::mcp23s17`], [`io::pcf8574`]: I/O expanders.     |
-//! |             | [`io::pca9685`]: I²C PWM. [`io::um245r`]: USB parallel FIFO             |
-//! |             | [`io::fm6047`]: constant-current LED driver                             |
-//! | [`passive`] | [`passive::resistor`], [`passive::capacitor`], [`passive::crystal`]     |
-//! | [`rtc`]     | [`rtc::ds3231`]: I²C real-time clock                                    |
-//! | [`sensor`]  | [`sensor::ds18b20`]: 1-Wire thermometer                                 |
+//! | Group        | Parts                                                                   |
+//! |--------------|-------------------------------------------------------------------------|
+//! | [`clock`]    | [`clock::oscillator`]: a clock from outside                             |
+//! | [`discrete`] | [`discrete::ssm3j372r`]: P-channel MOSFET                               |
+//! | [`logic`]    | 74-series and 4000-series logic chips, such as [`logic::hc595`]         |
+//! | [`memory`]   | [`memory::p25q16h`], [`memory::w25q16jv`]: serial flash                 |
+//! |              | [`memory::eeprom_24xx`]: I²C EEPROMs                                    |
+//! |              | [`memory::at28c16`], [`memory::at28c256`]: parallel EEPROMs             |
+//! |              | [`memory::f189`]: 16 × 4 RAM                                            |
+//! |              | [`memory::aps6408l`]: 64 Mbit pseudo-static RAM on eight lines          |
+//! |              | [`memory::as6c62256`]: 32K × 8 static RAM                               |
+//! |              | [`memory::at27c1024`], [`memory::m27c322`]: EPROMs                      |
+//! |              | [`memory::mx25lm51245g`]: 512 Mbit flash on one or eight lines          |
+//! |              | [`memory::w956x8mbya`]: 64 Mbit HyperRAM                                |
+//! |              | [`memory::sd_card`]: SD cards, on the SD bus or on SPI                  |
+//! | [`io`]       | [`io::mcp23017`], [`io::mcp23s17`], [`io::pcf8574`]: I/O expanders.     |
+//! |              | [`io::pca9685`]: I²C PWM. [`io::um245r`]: USB parallel FIFO             |
+//! |              | [`io::fm6047`]: constant-current LED driver                             |
+//! | [`passive`]  | [`passive::resistor`], [`passive::capacitor`], [`passive::crystal`]     |
+//! | [`rtc`]      | [`rtc::ds3231`]: I²C real-time clock                                    |
+//! | [`sensor`]   | [`sensor::ds18b20`]: 1-Wire thermometer                                 |
 //!
 //! A [`Description`](description::Description) has what a board needs to know
 //! of a part: its names, its pins, its supply, its parameters and whether it
 //! has contents. It places the part with its supplies checked. The parts of
-//! [`DESCRIBED`] have one, which are all but the passive ones.
+//! [`DESCRIBED`] have one, which are all but the passive and the discrete ones.
 //!
 //! Parts on a bus share its protocol, which is in `microsim-proto`:
 //! [`i2c`](microsim_proto::i2c) for I²C,
@@ -58,6 +59,8 @@ pub mod buffer;
 pub mod clock;
 pub mod decoder;
 pub mod description;
+#[cfg(feature = "discrete")]
+pub mod discrete;
 pub mod gate;
 #[cfg(feature = "io")]
 pub mod io;

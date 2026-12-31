@@ -108,7 +108,7 @@ pins, its supply and its parameters. A part placed from it is checked against
 its supply as a chip is (see [Chips](chips.md)). Without power, its outputs are
 released and its tasks end. They begin anew when the power returns, so what the
 part held is lost, unless it is a memory that keeps it. Every part has a
-description but the passive ones, which have no supply.
+description but the passive ones and the transistor, which have no supply.
 
 A memory is given its contents as a programmer writes them before the part goes
 on the board. Without them, it holds what its datasheet says it is shipped with.

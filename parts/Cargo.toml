@@ -13,9 +13,20 @@ exclude.workspace = true
 autotests = false
 
 [features]
-default = ["clock", "io", "logic", "memory", "passive", "rtc", "sensor"]
+default = [
+  "clock",
+  "discrete",
+  "io",
+  "logic",
+  "memory",
+  "passive",
+  "rtc",
+  "sensor",
+]
 # Clock sources, such as oscillators.
 clock = []
+# Discrete semiconductors, such as transistors.
+discrete = []
 # I/O expanders.
 io = []
 # 74-series and 4000-series logic chips.
