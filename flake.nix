@@ -232,6 +232,11 @@
             ];
             # cargo fmt runs the rustfmt that RUSTFMT names.
             RUSTFMT = "${rustfmt}/bin/rustfmt";
+            # Microchip's simulator, which tools/mchp loads, needs libstdc++. It
+            # is for Linux only.
+            LD_LIBRARY_PATH = pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux (
+              pkgs.lib.makeLibraryPath [ pkgs.stdenv.cc.cc.lib ]
+            );
           };
         }
       );
