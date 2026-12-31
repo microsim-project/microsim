@@ -30,6 +30,8 @@ What changes for users of `microsim-desc`.
   of the same name: the core that a chip with two architectures can run in place
   of its first.
 - `Core::checked` says whether a core's description is checked.
+- Breaking: `Core` has a new variant, `QingkeV2a`, for WCH's RISC-V core, and a
+  chip file a table `[core.qingkev2a]`.
 
 ## 0.2.0
 

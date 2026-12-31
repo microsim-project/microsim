@@ -305,6 +305,7 @@ pub enum Core {
     Msp430(Msp430Core),
     Msp430x(Msp430Core),
     Hazard3(Hazard3Core),
+    QingkeV2a(QingkeV2aCore),
 }
 
 impl Core {
@@ -319,6 +320,7 @@ impl Core {
             Core::Stm8(core) => core.checked,
             Core::Msp430(core) | Core::Msp430x(core) => core.checked,
             Core::Hazard3(core) => core.checked,
+            Core::QingkeV2a(core) => core.checked,
         }
     }
 }
@@ -512,6 +514,14 @@ pub struct Hazard3Core {
     pub checked: bool,
 }
 
+/// WCH's QingKe V2A, a RISC-V core.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QingkeV2aCore {
+    /// The core clock after reset.
+    pub reset_hz: u64,
+    pub checked: bool,
+}
+
 /// A range of memory in one of the family's address spaces.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Memory {
@@ -681,7 +691,8 @@ pub struct PortBit {
 pub struct Function {
     /// The alternate function number that selects it, where the family has
     /// them: on an STM32, the number in GPIOx_AFR. On an STM8, the AFR bit
-    /// of option byte OPT2 that moves it to this pad.
+    /// of option byte OPT2 that moves it to this pad. On a CH32V003, the value
+    /// of the field of AFIO_PCFR1 that maps it there.
     pub af: Option<u8>,
     /// None for a signal of the chip's own, which belongs to no peripheral.
     pub peripheral: Option<String>,
@@ -1601,6 +1612,9 @@ fn core(core: &file::Core) -> Result<Core, Error> {
         file::Core::Msp430(core) => Core::Msp430(Msp430Core { checked: core.checked }),
         file::Core::Msp430x(core) => Core::Msp430x(Msp430Core { checked: core.checked }),
         file::Core::Hazard3(core) => hazard3(core)?,
+        file::Core::QingkeV2a(core) => {
+            Core::QingkeV2a(QingkeV2aCore { reset_hz: core.reset_hz, checked: core.checked })
+        }
     })
 }
 

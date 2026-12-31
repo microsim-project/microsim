@@ -159,8 +159,8 @@ A = 0x1000
 Z = 0x1001
 
 # The core: [core.arm] for an ARMv6-M one, [core.armv7m], [core.armv8m],
-# [core.avr], [core.w65c02s], [core.stm8], [core.msp430], [core.msp430x] or
-# [core.hazard3].
+# [core.avr], [core.w65c02s], [core.stm8], [core.msp430], [core.msp430x],
+# [core.hazard3] or [core.qingkev2a].
 [core.arm]
 cpuid = 0x410C_C601
 priority_bits = 2
@@ -268,6 +268,10 @@ reset_hz = 12_000_000
 # mtvec = 0x7FFC
 # interrupts = 52
 # reset_hz = 11_000_000
+#
+# For a RISC-V core QingKe V2A by WCH:
+# [core.qingkev2a]
+# reset_hz = 8_000_000
 
 # Optional: the core that the chip can run in place of the first, given in the
 # same way, for a chip with two architectures. The RP2350 has a Hazard3 for each
@@ -336,15 +340,16 @@ checked = true
 GTCCR = { at = 0x43, reset = 0x00, bits = 0x83, by = ["TC0", "TC1", "TC2"], checked = true }
 
 # What each pad carries besides its port: for an STM32, by alternate function
-# number, for an MSP430, by PxSEL2 and PxSEL as a number, 1 for PxSEL alone, or
-# on the FR2xx by PxSEL1 and PxSEL0, and for an AVR, as a list. A function is PERIPHERAL.SIGNAL, or a signal of
-# the chip's own list. Where the manual gives one function two names, the
-# number has a list, as it has for an MSP430's input and output that PxDIR
-# chooses between. A pad that is no port's bit, such as the
-# ATmega328P's ADC6, says port = false. A pad that can only pull its pin low,
-# with no P-buffer and no pull-up, such as the STM8S103's PB4, says
-# open_drain = true. output names the pad's kind of output, given below, where it
-# is not "standard".
+# number, for a CH32V003, by the value of the field in AFIO_PCFR1 that maps the
+# signal there, for an MSP430, by PxSEL2 and PxSEL as a number, 1 for PxSEL
+# alone, or on the FR2xx by PxSEL1 and PxSEL0, and for an AVR, as a list. A
+# function is PERIPHERAL.SIGNAL, or a signal of the chip's own list. Where the
+# manual gives one function two names, the number has a list, as it has for an
+# MSP430's input and output that PxDIR chooses between. A pad that is no port's
+# bit, such as the ATmega328P's ADC6, says port = false. A pad that can only
+# pull its pin low, with no P-buffer and no pull-up, such as the STM8S103's PB4,
+# says open_drain = true. output names the pad's kind of output, given below,
+# where it is not "standard".
 [pad]
 PA2 = { af = { 0 = ["SPI1.MOSI", "SPI1.I2S_SD"], 1 = "USART2.TX" }, checked = true }
 PD0 = { functions = ["USART0.RXD", "EXINT.PCINT16"], checked = true }

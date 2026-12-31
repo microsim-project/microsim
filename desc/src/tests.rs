@@ -572,6 +572,17 @@ fn an_stm8_core_has_its_stack_pointer_after_reset() {
 }
 
 #[test]
+fn a_qingke_v2a_core_has_its_clock_after_reset() {
+    let arm_core =
+        &ARM_CHIP[ARM_CHIP.find("[core.arm]").unwrap()..ARM_CHIP.find("[memory]").unwrap()];
+    let text = with(ARM_CHIP, arm_core, "[core.qingkev2a]\nreset_hz = 8_000_000\n\n");
+    let chip = load(ARM_FAMILY, &arm_kinds(), &text).unwrap();
+    let core = QingkeV2aCore { reset_hz: 8_000_000, checked: false };
+    assert_eq!(chip.core, Core::QingkeV2a(core));
+    assert!(chip.unchecked().contains(&"core".to_owned()));
+}
+
+#[test]
 fn a_memory_is_in_the_only_space_unless_it_names_another() {
     let chip = arm();
     assert!(chip.memories.iter().all(|memory| memory.space == "main"));
