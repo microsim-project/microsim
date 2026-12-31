@@ -9,6 +9,8 @@ What changes for users of `microsim-devices`.
 - Needs Rust 1.95 or later. It was 1.91.
 - The USB host has low speed: `Host::low_speed` connects one to a bus with a
   low-speed device.
+- `CanNode` takes part in CAN FD, with `CanNode::flexible` for two bit rates and
+  `CanNode::with_flexible` for a bit timing.
 
 ## 0.2.0
 
