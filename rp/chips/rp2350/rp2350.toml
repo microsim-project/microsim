@@ -267,11 +267,13 @@ kind = "trng"
 base = 0x400F_0000
 size = 0x1000
 interrupts = { IRQ = 39 }
+checked = true
 
 [peripheral.SHA256]
 kind = "sha256"
 base = 0x400F_8000
 size = 0x1000
+checked = true
 
 [peripheral.POWMAN]
 kind = "powman"

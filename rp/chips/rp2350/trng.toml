@@ -1,27 +1,29 @@
 # The registers of TRNG. RP2350 datasheet, build f6dffdf503a8, section 12.12.5.
+#
+# Those that are checked are checked against tables 1373 to 1386.
 
 interrupts = ["IRQ"]
 
 [register]
-RNG_IMR = { offset = 0x100, reset = 0x0000_000F }
-RNG_ISR = { offset = 0x104, reset = 0x0000_0000 }
-RNG_ICR = { offset = 0x108, reset = 0x0000_0000 }
-TRNG_CONFIG = { offset = 0x10C, reset = 0x0000_0000 }
-TRNG_VALID = { offset = 0x110, reset = 0x0000_0000 }
-EHR_DATA0 = { offset = 0x114, reset = 0x0000_0000 }
-EHR_DATA1 = { offset = 0x118, reset = 0x0000_0000 }
-EHR_DATA2 = { offset = 0x11C, reset = 0x0000_0000 }
-EHR_DATA3 = { offset = 0x120, reset = 0x0000_0000 }
-EHR_DATA4 = { offset = 0x124, reset = 0x0000_0000 }
-EHR_DATA5 = { offset = 0x128, reset = 0x0000_0000 }
-RND_SOURCE_ENABLE = { offset = 0x12C, reset = 0x0000_0000 }
-SAMPLE_CNT1 = { offset = 0x130, reset = 0x0000_FFFF }
+RNG_IMR = { offset = 0x100, reset = 0x0000_000F, checked = true }
+RNG_ISR = { offset = 0x104, reset = 0x0000_0000, checked = true }
+RNG_ICR = { offset = 0x108, reset = 0x0000_0000, checked = true }
+TRNG_CONFIG = { offset = 0x10C, reset = 0x0000_0000, checked = true }
+TRNG_VALID = { offset = 0x110, reset = 0x0000_0000, checked = true }
+EHR_DATA0 = { offset = 0x114, reset = 0x0000_0000, checked = true }
+EHR_DATA1 = { offset = 0x118, reset = 0x0000_0000, checked = true }
+EHR_DATA2 = { offset = 0x11C, reset = 0x0000_0000, checked = true }
+EHR_DATA3 = { offset = 0x120, reset = 0x0000_0000, checked = true }
+EHR_DATA4 = { offset = 0x124, reset = 0x0000_0000, checked = true }
+EHR_DATA5 = { offset = 0x128, reset = 0x0000_0000, checked = true }
+RND_SOURCE_ENABLE = { offset = 0x12C, reset = 0x0000_0000, checked = true }
+SAMPLE_CNT1 = { offset = 0x130, reset = 0x0000_FFFF, checked = true }
 AUTOCORR_STATISTIC = { offset = 0x134, reset = 0x0000_0000 }
-TRNG_DEBUG_CONTROL = { offset = 0x138, reset = 0x0000_0000 }
-TRNG_SW_RESET = { offset = 0x140, reset = 0x0000_0000 }
+TRNG_DEBUG_CONTROL = { offset = 0x138, reset = 0x0000_0000, checked = true }
+TRNG_SW_RESET = { offset = 0x140, reset = 0x0000_0000, checked = true }
 RNG_DEBUG_EN_INPUT = { offset = 0x1B4, reset = 0x0000_0000 }
-TRNG_BUSY = { offset = 0x1B8, reset = 0x0000_0000 }
-RST_BITS_COUNTER = { offset = 0x1BC, reset = 0x0000_0000 }
+TRNG_BUSY = { offset = 0x1B8, reset = 0x0000_0000, checked = true }
+RST_BITS_COUNTER = { offset = 0x1BC, reset = 0x0000_0000, checked = true }
 RNG_VERSION = { offset = 0x1C0, reset = 0x0000_0000 }
 RNG_BIST_CNTR_0 = { offset = 0x1E0, reset = 0x0000_0000 }
 RNG_BIST_CNTR_1 = { offset = 0x1E4, reset = 0x0000_0000 }

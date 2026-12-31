@@ -13,3 +13,5 @@ mod rp2350_clocks;
 mod rp2350_description;
 #[cfg(feature = "rp2350")]
 mod rp2350_gpio;
+#[cfg(feature = "rp2350")]
+mod rp2350_random;

@@ -165,6 +165,19 @@ pub(crate) trait Block: Send + 'static {
 
     fn write(&mut self, offset: u32, value: u32, cx: &mut BusCx) -> Result<(), Refused>;
 
+    /// Take a write of a byte or a halfword to the register at `offset`, whose
+    /// lowest bits are `value`. None if the register ignores the width, as all
+    /// but a few do, and takes the data repeated across it.
+    fn write_narrow(
+        &mut self,
+        _offset: u32,
+        _value: u32,
+        _size: Size,
+        _cx: &mut BusCx,
+    ) -> Option<Result<(), Refused>> {
+        None
+    }
+
     /// The bits of the register at `offset` that a write of 1 clears (the
     /// type WC), or `!0` if no write changes the others. A write at the alias
     /// for the atomic clear clears those it names, and one at any alias keeps
@@ -366,7 +379,12 @@ impl<B: Block> Bus<B> {
                 }),
             };
         }
-        self.block.write(offset, new, cx).map_err(|refused| self.fault(address, refused))
+        let narrow = match alias == 0 && size != Size::Word {
+            true => self.block.write_narrow(offset, value, size, cx),
+            false => None,
+        };
+        let written = narrow.unwrap_or_else(|| self.block.write(offset, new, cx));
+        written.map_err(|refused| self.fault(address, refused))
     }
 }
 

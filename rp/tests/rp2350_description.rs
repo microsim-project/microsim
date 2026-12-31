@@ -310,8 +310,10 @@ fn only_the_peripherals_with_a_model_are_checked() {
         "PSM",
         "RESETS",
         "ROSC",
+        "SHA256",
         "SIO",
         "TICKS",
+        "TRNG",
         "XOSC",
     ];
     assert_eq!(checked, modelled);

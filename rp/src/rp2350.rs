@@ -34,6 +34,9 @@
 //! registers, the USB controller's pins as GPIOs and the rest of the SIO have
 //! no model.
 //!
+//! The random number generator TRNG with raw samples, which follow from the
+//! simulation's seed, and the SHA-256 accelerator.
+//!
 //! No other peripheral has a model yet: touching one stops the run with a fault
 //! that names the register. So does the use of the external memory, of the USB
 //! controller's RAM, of the OTP and of the debug components.
@@ -72,6 +75,7 @@ use microsim_core::param::{Parameter, Params};
 use microsim_core::part::SetupError;
 use microsim_core::peripheral::task::Async;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
+use microsim_core::sim::Sim;
 pub use microsim_core::sim::Stop;
 use microsim_core::sim::net::NetId;
 use microsim_core::{PeripheralFault, sim};
@@ -93,8 +97,10 @@ use crate::psm::{self, Psm};
 use crate::regulator::{output_add, supply_net};
 use crate::resets::{self, Resets};
 use crate::rosc::{self, Rosc};
+use crate::sha256::{self, Sha256};
 use crate::sio::{self, Sio};
 use crate::ticks::{self, Ticks};
+use crate::trng::{self, Trng};
 use crate::xosc::{self, Xosc};
 use crate::{BLOCK, Common, Shared, io_bank0, io_qspi, pad};
 
@@ -419,8 +425,10 @@ fn registers(kind: &str) -> Option<&'static [Modelled]> {
         "psm" => psm::RP2350.registers,
         "resets" => resets::RP2350_REGISTERS,
         "rosc" => rosc::RP2350.registers,
+        "sha256" => sha256::REGISTERS,
         "sio" => sio::RP2350_REGISTERS,
         "ticks" => ticks::REGISTERS,
+        "trng" => trng::REGISTERS,
         "xosc" => xosc::REGISTERS,
         _ => return None,
     })
@@ -473,9 +481,14 @@ impl Model<'_> {
                 let freqa = if from_a3 { rosc::RANDOM } else { 0 };
                 self.on_bus(names, Rosc::new(&rosc::RP2350, freqa), builder);
             }
+            "sha256" => self.on_bus(names, Sha256::default(), builder),
             // Its interrupts are of the parts without a model.
             "sio" => self.on_bus(names, Sio::new(&sio::RP2350, [0; 2]), builder),
             "ticks" => self.on_bus(names, Ticks, builder),
+            "trng" => {
+                let reference = &Sim::component(sim, sim.component()).reference;
+                self.on_bus(names, Trng::new(sim.seed(), reference), builder);
+            }
             "xosc" => self.on_bus(names, Xosc::new(&xosc::RP2350), builder),
             _ => {
                 builder.peripheral(name, base, last, Unmodelled(names));

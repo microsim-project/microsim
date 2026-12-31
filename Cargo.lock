@@ -656,6 +656,7 @@ dependencies = [
  "microsim-proto",
  "microsim-riscv",
  "microsim-svd",
+ "sha2",
 ]
 
 [[package]]

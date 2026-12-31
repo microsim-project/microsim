@@ -1,14 +1,16 @@
 # The registers of SHA256. RP2350 datasheet, build f6dffdf503a8, section
 # 12.13.5.
+#
+# Those that are checked are checked against tables 1390 to 1399.
 
 [register]
-CSR = { offset = 0x00, reset = 0x0000_1206 }
-WDATA = { offset = 0x04, reset = 0x0000_0000 }
-SUM0 = { offset = 0x08, reset = 0x0000_0000 }
-SUM1 = { offset = 0x0C, reset = 0x0000_0000 }
-SUM2 = { offset = 0x10, reset = 0x0000_0000 }
-SUM3 = { offset = 0x14, reset = 0x0000_0000 }
-SUM4 = { offset = 0x18, reset = 0x0000_0000 }
-SUM5 = { offset = 0x1C, reset = 0x0000_0000 }
-SUM6 = { offset = 0x20, reset = 0x0000_0000 }
-SUM7 = { offset = 0x24, reset = 0x0000_0000 }
+CSR = { offset = 0x00, reset = 0x0000_1206, checked = true }
+WDATA = { offset = 0x04, reset = 0x0000_0000, checked = true }
+SUM0 = { offset = 0x08, reset = 0x0000_0000, checked = true }
+SUM1 = { offset = 0x0C, reset = 0x0000_0000, checked = true }
+SUM2 = { offset = 0x10, reset = 0x0000_0000, checked = true }
+SUM3 = { offset = 0x14, reset = 0x0000_0000, checked = true }
+SUM4 = { offset = 0x18, reset = 0x0000_0000, checked = true }
+SUM5 = { offset = 0x1C, reset = 0x0000_0000, checked = true }
+SUM6 = { offset = 0x20, reset = 0x0000_0000, checked = true }
+SUM7 = { offset = 0x24, reset = 0x0000_0000, checked = true }

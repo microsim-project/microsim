@@ -51,6 +51,8 @@ pub mod rp2040;
 #[cfg(feature = "rp2350")]
 pub mod rp2350;
 mod rtc;
+#[cfg(feature = "rp2350")]
+mod sha256;
 mod sio;
 mod spi;
 #[cfg(feature = "rp2040")]
@@ -65,6 +67,8 @@ mod tbman;
 mod ticks;
 #[cfg(feature = "rp2040")]
 mod timer;
+#[cfg(feature = "rp2350")]
+mod trng;
 mod uart;
 #[cfg(feature = "rp2040")]
 mod usb;
