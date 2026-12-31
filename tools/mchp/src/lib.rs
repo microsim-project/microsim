@@ -1,17 +1,19 @@
 //! Microchip's simulator cores for the ATmega168P, the ATmega2560, the
-//! ATtiny24A, 44A and 84A, the ATtiny2313A and 4313 and the ATtiny1614, 1616
-//! and 1617, as references to compare Microsim against.
+//! ATtiny24A, 44A and 84A, the ATtiny2313A and 4313, the ATtiny4, 5, 9 and 10
+//! and the ATtiny1614, 1616 and 1617, as references to compare Microsim
+//! against.
 //!
 //! The cores are `libatmega168p.so` and `libatmega256.so` from Microchip's
-//! ATmega_DFP pack and `libattiny84a.so`, `libattiny4313.so` and
-//! `libattinyxc.so` from its ATtiny_DFP pack, in the `resources` submodule. The
-//! second models the ATmega1280, 2560 and 2561, by the name it is given, the
-//! third the first three ATtiny, the fourth the next two and the fifth the last
-//! three. Each is a Verilator or Carbon model, compiled from Microchip's
-//! hardware description of the chip, with a debugger's interface around it.
-//! They ship without a header. What this crate calls was worked out from the
-//! exported symbols and the machine code of the 168P's library and the
-//! ATtiny1614's, and checked by running programs on them.
+//! ATmega_DFP pack and `libattiny84a.so`, `libattiny4313.so`, `libattiny10.so`
+//! and `libattinyxc.so` from its ATtiny_DFP pack, in the `resources` submodule.
+//! The second models the ATmega1280, 2560 and 2561, by the name it is given,
+//! the third the first three ATtiny, the fourth the next two, the fifth the
+//! four after those and the sixth the last three. Each is a Verilator or Carbon
+//! model, compiled from Microchip's hardware description of the chip, with a
+//! debugger's interface around it. They ship without a header. What this crate
+//! calls was worked out from the exported symbols and the machine code of the
+//! 168P's library and the ATtiny1614's, and checked by running programs on
+//! them.
 //!
 //! The core's pins are not connected in this build: its pin map is empty.
 //! Inputs have to be written into the PINx registers, and outputs read from
@@ -55,9 +57,9 @@ enum Methods {
     /// Those of a model that is the chip: reset, step, getPC, getCycleCounter,
     /// peekMemoryByte and pokeMemoryByte.
     Chip([&'static str; 6]),
-    /// Those of a model of a chip with a core apart from it: `Model_device`'s
-    /// reset and getCore, and the core's step, peekReg, pokeReg, readMemory and
-    /// writeMemory.
+    /// Those of a model whose core is asked for its registers, as they are not
+    /// in the data space: the model's reset and getCore, and the core's step,
+    /// peekReg, pokeReg, readMemory and writeMemory.
     Core([&'static str; 7]),
 }
 
@@ -82,7 +84,7 @@ const ATMEGA256: &str = "ATmega_DFP/simulator/linux64/libatmega256.so";
 /// The copy of the ATmega2560's in `resources` has it patched to `$ORIGIN`. The
 /// ATtiny's have not: they take the `libcarbon5.so` that the ATmega2560's has
 /// loaded, which is the same file.
-const CORES: [Core; 5] = [
+const CORES: [Core; 6] = [
     Core {
         library: "ATmega_DFP/simulator/linux64/libatmega168p.so",
         after: None,
@@ -108,6 +110,22 @@ const CORES: [Core; 5] = [
         after: Some(ATMEGA256),
         devices: &["ATtiny2313A", "ATtiny4313"],
         methods: CARBON,
+    },
+    Core {
+        library: "ATtiny_DFP/simulator/linux64/libattiny10.so",
+        after: Some(ATMEGA256),
+        devices: &["ATtiny4", "ATtiny5", "ATtiny9", "ATtiny10"],
+        // The core is a base class of the model, whose methods have thunks
+        // that take it.
+        methods: Methods::Core([
+            "_ZN12Model_carbon5resetE9ResetType",
+            "_ZN12Model_carbon7getCoreEj",
+            "_ZThn8_N12Model_carbon4stepEm",
+            "_ZThn8_N12Model_carbon7peekRegEiPm",
+            "_ZThn8_N12Model_carbon7pokeRegEim",
+            "_ZThn8_N12Model_carbon10readMemoryEmmPh7Segment",
+            "_ZThn8_N12Model_carbon11writeMemoryEmmPKh7Segment",
+        ]),
     },
     Core {
         library: "ATtiny_DFP/simulator/linux64/libattinyxc.so",
@@ -297,8 +315,8 @@ fn load(core: &Core) -> Result<Functions, Error> {
 pub enum Space {
     /// Program memory, by byte address.
     Flash = 0,
-    /// The data space: the CPU registers, but on the ATtiny1614, the I/O
-    /// registers and SRAM.
+    /// The data space: the CPU registers, but on the ATtiny10 and the
+    /// ATtiny1614, the I/O registers and SRAM.
     Data = 1,
     Eeprom = 2,
 }
@@ -350,6 +368,11 @@ impl Model {
     /// A model of an ATtiny4313, held in reset until [`Model::reset`].
     pub fn attiny4313() -> Result<Model, Error> {
         Model::new("ATtiny4313")
+    }
+
+    /// A model of an ATtiny10, held in reset until [`Model::reset`].
+    pub fn attiny10() -> Result<Model, Error> {
+        Model::new("ATtiny10")
     }
 
     /// A model of an ATtiny1614, held in reset until [`Model::reset`].
@@ -495,7 +518,8 @@ impl Model {
         }
     }
 
-    /// The CPU registers r0 to r31.
+    /// The CPU registers r0 to r31. The ATtiny10's core, which has r16 to r31
+    /// alone, gives those as r0 to r15 too.
     pub fn registers(&self) -> [u8; 32] {
         std::array::from_fn(|r| match &self.functions.calls {
             Calls::Chip(_) => self.peek(Space::Data, r as u32),
