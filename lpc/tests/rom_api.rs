@@ -28,6 +28,11 @@ const VERIFY_ERASE: u32 = 4;
 const VERIFY_PROGRAM: u32 = 5;
 const GET_PROPERTY: u32 = 6;
 const FFR_INIT: u32 = 10;
+const FACTORY_PAGE_WRITE: u32 = 12;
+const GET_UUID: u32 = 13;
+const GET_CUSTOMER_DATA: u32 = 14;
+const KEYSTORE_WRITE: u32 = 15;
+const GET_INFIELD_DATA: u32 = 19;
 
 /// `FLASH_Read` of `fsl_iap.c`, which is not in the tree.
 const READ: u32 = 0x1300_7539;
@@ -41,6 +46,8 @@ const UNKNOWN_PROPERTY: u32 = 106;
 const ERASE_KEY_ERROR: u32 = 107;
 const ECC_ERROR: u32 = 116;
 const COMPARE_ERROR: u32 = 117;
+const BLANK_PAGE: u32 = 133;
+const SEALED: u32 = 137;
 
 /// "Must be set to kFLASH_ApiEraseKey" (table 255). `fsl_iap.h` has it as
 /// "lfek", but the manual's example as 0x6B65666B. The function has a single
@@ -57,9 +64,16 @@ const CALL: u32 = 0x2000_0000;
 const CONFIG: u32 = 0x2000_1000;
 const FROM: u32 = 0x2000_2000;
 const TO: u32 = 0x2000_4000;
+const PAGE_OF_ZEROS: u32 = 0x2000_6000;
+/// The registers of the flash controller.
+const FLASH: u32 = 0x4003_4000;
 
 /// Pages that the program of the bench is not in.
 const PAGE: u32 = 0x4_0000;
+/// The CFPA, with its scratch, ping and pong pages, and the CMPA (table 272 and
+/// figure 13).
+const CFPA: u32 = 0x9_DE00;
+const CMPA: u32 = 0x9_E400;
 const NOTHING: u32 = 0xFFFF_FFFF;
 
 /// A chip that calls the function whose address a test writes to CALL.
@@ -117,10 +131,15 @@ impl Bench {
         self.read(CALL + 28)
     }
 
+    /// The address of a function of the flash driver, by its word.
+    fn function(&mut self, function: u32) -> u32 {
+        let driver = self.read(DRIVER);
+        self.read(driver + 4 * function)
+    }
+
     /// Call a function of the flash driver, by its word.
     fn call(&mut self, function: u32, arguments: &[u32]) -> u32 {
-        let driver = self.read(DRIVER);
-        let address = self.read(driver + 4 * function);
+        let address = self.function(function);
         self.call_at(address, arguments)
     }
 
@@ -281,21 +300,14 @@ fn the_size_in_the_configuration_limits_the_range() {
 #[test]
 fn a_function_without_a_model_is_a_fault_that_names_it() {
     let names = [
-        "ffr_init",
-        "ffr_deinit",
-        "ffr_cust_factory_page_write",
-        "ffr_get_uuid",
-        "ffr_get_customer_data",
-        "ffr_keystore_write",
-        "ffr_keystore_get_ac",
-        "ffr_keystore_get_kc",
-        "ffr_infield_page_write",
-        "ffr_get_customer_infield_data",
+        (FFR_INIT + 1, "ffr_deinit"),
+        (FFR_INIT + 6, "ffr_keystore_get_ac"),
+        (FFR_INIT + 7, "ffr_keystore_get_kc"),
+        (FFR_INIT + 8, "ffr_infield_page_write"),
     ];
-    for (function, name) in (FFR_INIT..).zip(names) {
+    for (function, name) in names {
         let mut b = bench();
-        let driver = b.read(DRIVER);
-        let address = b.read(driver + 4 * function);
+        let address = b.function(function);
         let fault = b.call_fault(address, &[CONFIG]);
         assert!(fault.contains(name), "{name}: {fault}");
     }
@@ -323,19 +335,143 @@ fn what_the_manual_leaves_open_is_a_fault() {
     for (function, arguments, what) in [
         (ERASE, vec![CONFIG, PAGE, 0, KEY], "for no bytes"),
         (PROGRAM, vec![CONFIG, PAGE, FROM, 0], "for no bytes"),
+        (ERASE, vec![CONFIG, CFPA, 512, KEY], "for the end of the flash"),
+        (PROGRAM, vec![CONFIG, CMPA, FROM, 512], "for the end of the flash"),
+        (ERASE, vec![CONFIG, 0x9_D600, 1024, KEY], "for the end of the flash"),
+        (FACTORY_PAGE_WRITE, vec![CONFIG, FROM, 1], "seal_part"),
+        (GET_CUSTOMER_DATA, vec![CONFIG, TO, 0, 528], "more than a page"),
+        (GET_CUSTOMER_DATA, vec![CONFIG, TO, 512, 16], "more than a page"),
+        (GET_CUSTOMER_DATA, vec![CONFIG, TO, 4, 16], "whole words of 16 bytes"),
+        (GET_CUSTOMER_DATA, vec![CONFIG, TO, 0, 4], "whole words of 16 bytes"),
+        (GET_CUSTOMER_DATA, vec![CONFIG, TO, 0, 0], "whole words of 16 bytes"),
+        (GET_INFIELD_DATA, vec![CONFIG, TO, 496, 32], "more than a page"),
         (GET_PROPERTY, vec![CONFIG, 0, TO], "flash_get_property"),
         (GET_PROPERTY, vec![CONFIG, 0x31, TO], "flash_get_property"),
         (GET_PROPERTY, vec![CONFIG, 0x40, TO], "flash_get_property"),
     ] {
         let mut b = bench();
-        let driver = b.read(DRIVER);
-        let address = b.read(driver + 4 * function);
+        let address = b.function(function);
         let fault = b.call_fault(address, &arguments);
         assert!(fault.contains(what), "{fault}");
     }
     for (start, len) in [(PAGE + 4, 16), (PAGE, 4), (PAGE, 0)] {
         let fault = bench().call_fault(READ, &[CONFIG, start, TO, len]);
         assert!(fault.contains("whole words of 16 bytes"), "{fault}");
+    }
+}
+
+/// Section 10.2.2: "Page with higher version number is picked as active page by
+/// ROM". `fsl_iap.c` takes the pong page if both have the same, as this does.
+#[test]
+fn the_newer_page_of_the_cfpa_is_the_one_that_is_read() {
+    for (ping, pong, page) in [(0, 0, 2), (3, 2, 1), (2, 3, 2), (5, 5, 2)] {
+        let mut b = bench();
+        for (n, version) in [(1, ping), (2, pong)] {
+            let words = [0, version, 0, 0x100 * n];
+            let data = words.iter().flat_map(|word: &u32| word.to_le_bytes()).collect();
+            b.0.load(&[Segment { addr: CFPA + 512 * n, data }]).unwrap();
+        }
+        assert_eq!(b.call(FFR_INIT, &[CONFIG]), SUCCESS);
+        let newest = ping.max(pong);
+        assert_eq!((b.read(CONFIG + 32), b.read(CONFIG + 36)), (newest, page));
+        assert_eq!(b.call(GET_INFIELD_DATA, &[CONFIG, TO, 0, 512]), SUCCESS);
+        assert_eq!((b.read(TO + 4), b.read(TO + 12)), (newest, 0x100 * page));
+        // `fsl_iap.c` chooses the page itself by this field.
+        b.write(CONFIG + 36, 3 - page);
+        assert_eq!(b.call(GET_INFIELD_DATA, &[CONFIG, TO, 0, 16]), SUCCESS);
+        assert_eq!(b.read(TO + 12), 0x100 * (3 - page));
+        b.write(CONFIG + 36, 3);
+        let address = b.function(GET_INFIELD_DATA);
+        let fault = b.call_fault(address, &[CONFIG, TO, 0, 16]);
+        assert!(fault.contains("without a page chosen by ffr_init"), "{fault}");
+    }
+}
+
+/// Sections 9.3.3.3, 9.3.3.5 and 9.3.3.6.
+#[test]
+fn the_cmpa_and_the_key_store_are_written_and_read() {
+    let mut b = bench();
+    let data: Vec<u8> = (0..1536).map(|n| pattern(n) ^ 0x33).collect();
+    b.0.load(&[Segment { addr: FROM, data: data.clone() }]).unwrap();
+    // It has no digest.
+    b.0.load(&[Segment { addr: FROM + 0x1E0, data: vec![0; 32] }]).unwrap();
+    assert_eq!(b.call(FACTORY_PAGE_WRITE, &[CONFIG, FROM, 0]), SUCCESS);
+    b.0.load(&[Segment { addr: FROM, data: data.clone() }]).unwrap();
+    assert_eq!(b.call(KEYSTORE_WRITE, &[CONFIG, FROM]), SUCCESS);
+    assert_eq!(b.call(GET_CUSTOMER_DATA, &[CONFIG, TO, 16, 32]), SUCCESS);
+    for n in 0..32 {
+        let byte = b.0.read(TO + n, Size::Byte).unwrap();
+        assert_eq!(byte, data[16 + n as usize].into(), "{n}");
+    }
+    for n in 0..1536 {
+        let byte = b.0.read(CMPA + 512 + n, Size::Byte).unwrap();
+        assert_eq!(byte, data[n as usize].into(), "{n}");
+    }
+    // It leaves the CFPA as it was.
+    assert_eq!(b.read(CMPA - 4), 0);
+    // Both write again what is not sealed.
+    assert_eq!(b.call(FACTORY_PAGE_WRITE, &[CONFIG, PAGE_OF_ZEROS, 0]), SUCCESS);
+    assert_eq!(b.read(CMPA), 0);
+}
+
+/// `fsl_iap_ffr.h`: "A page is said to be sealed if the SHA256 value in the
+/// page has non-zero value", and table 260 for the error.
+#[test]
+fn a_sealed_cmpa_is_not_written() {
+    for addr in [CMPA + 0x1E0, CMPA + 0x1FF] {
+        let mut b = bench();
+        b.0.load(&[Segment { addr, data: vec![1] }]).unwrap();
+        assert_eq!(b.call(FACTORY_PAGE_WRITE, &[CONFIG, FROM, 0]), SEALED);
+        assert_eq!(b.call(KEYSTORE_WRITE, &[CONFIG, FROM]), SEALED);
+    }
+    let mut b = bench();
+    b.0.load(&[Segment { addr: CMPA + 0x1DF, data: vec![1] }]).unwrap();
+    assert_eq!(b.call(FACTORY_PAGE_WRITE, &[CONFIG, PAGE_OF_ZEROS, 0]), SUCCESS);
+}
+
+/// Table 260: "Blank page cannot be read".
+#[test]
+fn an_erased_page_of_the_region_is_not_read_but_written() {
+    let mut b = bench();
+    for page in [CFPA + 512, CMPA] {
+        b.write(FLASH + 0x10, page / 16);
+        b.write(FLASH + 0x14, page / 16);
+        b.write(FLASH, 4);
+        b.wait(Time::from_ms(3)).unwrap();
+    }
+    assert_eq!(b.call(GET_CUSTOMER_DATA, &[CONFIG, TO, 0, 16]), BLANK_PAGE);
+    assert_eq!(b.call(FFR_INIT, &[CONFIG]), BLANK_PAGE);
+    assert_eq!(b.call(FACTORY_PAGE_WRITE, &[CONFIG, PAGE_OF_ZEROS, 0]), SUCCESS);
+    assert_eq!(b.call(GET_CUSTOMER_DATA, &[CONFIG, TO, 0, 16]), SUCCESS);
+}
+
+/// Section 9.3.3.4.
+#[test]
+fn the_uuid_is_copied() {
+    let mut b = bench();
+    // To anywhere, as it is a uint8_t *.
+    assert_eq!(b.call(GET_UUID, &[CONFIG, TO + 1]), SUCCESS);
+    for n in 0..16 {
+        let byte = |b: &mut Bench, addr| b.0.read(addr, Size::Byte).unwrap();
+        assert_eq!(byte(&mut b, TO + 1 + n), byte(&mut b, 0x9_FC70 + n), "{n}");
+    }
+}
+
+/// `fsl_iap_ffr.h`: "An invalid argument is provided".
+#[test]
+fn a_null_pointer_is_an_invalid_argument_for_the_protected_region() {
+    let mut b = bench();
+    assert_eq!(b.call(FFR_INIT, &[0]), INVALID_ARGUMENT);
+    for (function, rest) in [
+        (FACTORY_PAGE_WRITE, [0, 0]),
+        (GET_UUID, [0, 0]),
+        (GET_CUSTOMER_DATA, [0, 16]),
+        (KEYSTORE_WRITE, [0, 0]),
+        (GET_INFIELD_DATA, [0, 16]),
+    ] {
+        let [offset, length] = rest;
+        assert_eq!(b.call(function, &[0, TO, offset, length]), INVALID_ARGUMENT, "{function}");
+        assert_eq!(b.call(function, &[CONFIG, 0, offset, length]), INVALID_ARGUMENT, "{function}");
     }
 }
 

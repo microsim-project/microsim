@@ -35,8 +35,10 @@
 //!
 //! - CMD_INIT and CMD_POWERDOWN, and the reset by EVENT
 //! - CMD_CHECKSUM, as the manual does not have its algorithm
-//! - commands on the pages from 0x9D800 on, which has the protected flash
-//!   region
+//! - commands on NXP's part of the protected flash region and on the pages from
+//!   0x9D800 to 0x9DDFF
+//! - an erase or a program of a page of the protected flash region that a
+//!   digest seals: see [`crate::pfr`]
 //!
 //! FMCCR's prefetch can read into an erased page and set ECC_ERR on the chip,
 //! which it does not here.
@@ -72,7 +74,7 @@ use microsim_core::sim::{Time, first};
 
 use crate::bus::{Block, Bus, Modelled, Refused, Requests};
 use crate::clocks::RESERVED;
-use crate::{SECURE, Shared};
+use crate::{SECURE, Shared, pfr};
 
 const CMD: u32 = 0x00;
 const EVENT: u32 = 0x04;
@@ -121,6 +123,15 @@ const READ_WITHOUT_ECC: u32 = 1 << 2;
 /// The counters of CMD_REPORT_ECC have 20 bits and saturate.
 const COUNT_MAX: u32 = 0xF_FFFF;
 
+/// The first address and the size of a memory.
+pub(crate) type Memory = (u32, u32);
+
+const OUTSIDE: PeripheralFault = PeripheralFault::Unmodelled {
+    what: "a flash command on the end of the flash, with NXP's part of the protected flash region,",
+};
+const SEALED: PeripheralFault = PeripheralFault::Unmodelled {
+    what: "a change of a page of the protected flash region that a digest seals",
+};
 const ERASED: PeripheralFault =
     PeripheralFault::Unmodelled { what: "a read of an erased page of the flash, a hard fault," };
 const DAMAGED: PeripheralFault = PeripheralFault::Undefined {
@@ -234,9 +245,9 @@ impl Outcome {
 #[derive(Clone)]
 pub(crate) struct Flash {
     irq: u32,
-    /// The size of the flash, from address 0, whose pages it erases and
-    /// programs.
-    size: u32,
+    /// The addresses of the flash and of the protected flash region that it
+    /// erases and programs.
+    memories: [Memory; 2],
     start: u32,
     stop: u32,
     /// None where undefined.
@@ -259,11 +270,12 @@ pub(crate) struct Flash {
 }
 
 impl Flash {
-    /// A controller of a flash of `size` that requests the interrupt `irq`.
-    pub fn new(irq: u32, size: u32) -> Flash {
+    /// A controller of a flash and its protected flash region that requests
+    /// the interrupt `irq`.
+    pub fn new(irq: u32, memories: [Memory; 2]) -> Flash {
         Flash {
             irq,
-            size,
+            memories,
             start: 0,
             stop: 0,
             data: [Some(0); 4],
@@ -326,20 +338,29 @@ impl Flash {
         Ok(words)
     }
 
+    /// The memory that has `addr`.
+    fn memory(&self, addr: u32) -> Option<Memory> {
+        let addr = addr & !SECURE;
+        self.memories.into_iter().find(|&(start, size)| (start..start + size).contains(&addr))
+    }
+
     /// The page of the word `address`, and whether its contents are undefined.
     fn page(&self, address: u32) -> Result<(u32, bool), PeripheralFault> {
         let page = address / WORDS;
-        if page >= self.size / PAGE {
-            return Err(PeripheralFault::Unmodelled {
-                what: "a flash command on the end of the flash, with the protected flash region,",
-            });
+        if self.memory(page * PAGE).is_none() {
+            return Err(OUTSIDE);
         }
         Ok((page, self.damaged.contains(&page)))
     }
 
     /// The page of STARTA and that of STOPA.
     fn pages(&self) -> Result<(u32, u32), PeripheralFault> {
-        Ok((self.page(self.start)?.0, self.page(self.stop)?.0))
+        let (from, to) = (self.page(self.start)?.0, self.page(self.stop)?.0);
+        // What is between the memories has no model.
+        if self.memory(from * PAGE) != self.memory(to * PAGE) {
+            return Err(OUTSIDE);
+        }
+        Ok((from, to))
     }
 
     /// CMD_SET_READ_MODE.
@@ -453,7 +474,7 @@ impl Block for Flash {
 
     fn reset(&mut self, _: Reset, _: &mut BusCx) {
         let damaged = std::mem::take(&mut self.damaged);
-        *self = Flash { damaged, ..Flash::new(self.irq, self.size) };
+        *self = Flash { damaged, ..Flash::new(self.irq, self.memories) };
     }
 
     /// The core may run from the flash, which the manual does not say more
@@ -473,11 +494,26 @@ fn system_hz(cx: &BusCx) -> Result<u64, Refused> {
 #[derive(Clone)]
 pub(crate) struct Controller(pub Bus<Flash>);
 
+impl Controller {
+    /// Have the reads of the flash wait.
+    fn close(&self, bus: &mut BusCx) {
+        for (start, _) in self.0.block.memories {
+            bus.memory(MemoryRequest::Close(start));
+        }
+    }
+
+    fn open(&self, bus: &mut BusCx) {
+        for (start, _) in self.0.block.memories {
+            bus.memory(MemoryRequest::Open(start));
+        }
+    }
+}
+
 impl MemoryMapped for Controller {
     /// The flash answers itself, but not during a command or in an erased page.
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         let flash = &mut self.0.block;
-        if addr & !SECURE >= flash.size {
+        if flash.memory(addr).is_none() {
             return self.0.read(addr, size, cx);
         }
         if flash.command.is_some() {
@@ -494,7 +530,7 @@ impl MemoryMapped for Controller {
         value: u32,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
-        if addr & !SECURE < self.0.block.size {
+        if self.0.block.memory(addr).is_some() {
             return Err(PeripheralFault::Unmodelled { what: "a write to the flash itself" });
         }
         self.0.write(addr, size, value, cx)
@@ -523,7 +559,7 @@ impl Registers for Controller {
 /// wait for their end.
 pub(crate) async fn run(cx: Cx<Controller>) {
     // It is still closed after a reset during a command.
-    cx.access(|_, bus| bus.memory(MemoryRequest::Open(0)));
+    cx.access(|flash, bus| flash.open(bus));
     loop {
         if let Some(command) = cx.regs(|flash| flash.0.block.command) {
             match perform(&cx, command).await {
@@ -544,7 +580,7 @@ pub(crate) async fn run(cx: Cx<Controller>) {
 /// Make the access that waited, for the core or a bus `master`.
 async fn answer(cx: &Cx<Controller>, master: bool) {
     let access = cx.deferred().await;
-    let answer = if access.addr & !SECURE < cx.regs(|flash| flash.0.block.size) {
+    let answer = if cx.regs(|flash| flash.0.block.memory(access.addr)).is_some() {
         let read = cx.bus_read(access.addr, access.size).await;
         read.or_else(|error| {
             cx.access(|flash, bus| Err(flash.0.block.erased_read(error.addr, master, bus)))
@@ -581,15 +617,32 @@ async fn perform(cx: &Cx<Controller>, command: Command) -> Result<Outcome, Perip
     };
     let wait_states = cx.regs(|flash| flash.0.block.wait_states);
     let clocks = 1 + outcome.reads * u64::from(1 + wait_states);
-    cx.access(|_, bus| bus.memory(MemoryRequest::Close(0)));
+    cx.access(|flash, bus| flash.close(bus));
     cx.clocks(clocks).await;
-    cx.access(|_, bus| bus.memory(MemoryRequest::Open(0)));
+    cx.access(|flash, bus| flash.open(bus));
     Ok(outcome)
 }
 
 /// Whether the page `page` is erased.
 async fn is_erased(cx: &Cx<Controller>, page: u32) -> bool {
     cx.bus_read(page * PAGE, Size::Word).await.is_err()
+}
+
+/// A fault if a digest seals the page `page`: section 9.3.3, "FFR write and
+/// flash erase commands to FFR regions are inhibited if a region has a SHA256
+/// hash digest field programmed".
+async fn seal_check(cx: &Cx<Controller>, page: u32) -> Result<(), PeripheralFault> {
+    let [_, (start, size)] = cx.regs(|flash| flash.0.block.memories);
+    let addr = page * PAGE;
+    if !(start..start + size).contains(&addr) {
+        return Ok(());
+    }
+    for word in pfr::seals(addr - start) {
+        if cx.bus_read(start + word, Size::Word).await.is_ok_and(|word| word != 0) {
+            return Err(SEALED);
+        }
+    }
+    Ok(())
 }
 
 /// CMD_READ_SINGLE_WORD. A margin makes no difference here.
@@ -659,8 +712,11 @@ async fn pages_erase(cx: &Cx<Controller>) -> Result<Outcome, PeripheralFault> {
     if from > to {
         return Ok(Outcome::error());
     }
+    for page in from..=to {
+        seal_check(cx, page).await?;
+    }
     cx.access(|flash, bus| {
-        bus.memory(MemoryRequest::Close(0));
+        flash.close(bus);
         bus.memory(MemoryRequest::Erase { addr: from * PAGE, len: (to - from + 1) * PAGE });
         flash.0.block.damaged.extend(from..=to);
     });
@@ -681,6 +737,7 @@ async fn page_program(cx: &Cx<Controller>) -> Result<Outcome, PeripheralFault> {
     if is_damaged || !is_erased(cx, page).await {
         return undefined("a program of a page of the flash that is not erased");
     }
+    seal_check(cx, page).await?;
     let mut data = Vec::with_capacity(PAGE as usize);
     for column in columns {
         let Some(words) = column else {
@@ -691,7 +748,7 @@ async fn page_program(cx: &Cx<Controller>) -> Result<Outcome, PeripheralFault> {
         data.extend(words.iter().flat_map(|word| word.to_le_bytes()));
     }
     cx.access(|flash, bus| {
-        bus.memory(MemoryRequest::Close(0));
+        flash.close(bus);
         flash.0.block.damaged.insert(page);
     });
     let is_done = change(cx, PROGRAM_TIME).await?;
@@ -722,6 +779,6 @@ async fn change(cx: &Cx<Controller>, time: Time) -> Result<bool, PeripheralFault
             });
         }
     }
-    cx.access(|_, bus| bus.memory(MemoryRequest::Open(0)));
+    cx.access(|flash, bus| flash.open(bus));
     Ok(cx.now() >= end)
 }

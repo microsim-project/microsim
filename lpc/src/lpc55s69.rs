@@ -22,8 +22,13 @@
 //! an erased one is a fault (UM11126 section 5.3).
 //!
 //! No other peripheral has a model yet. All are on the bus, and touching a
-//! register stops the run with a fault that names it. So does the use of the
-//! end of the flash, which has the protected flash region.
+//! register stops the run with a fault that names it. So does the use of NXP's
+//! part of the protected flash region, but for the UUID.
+//!
+//! The customer's part of that region, with the CFPA, the CMPA and the key
+//! store, can be erased and programmed as the flash can. It holds zeros at
+//! first, and what a test loads there. The boot takes the settings in it that
+//! change how the program starts for a fault.
 //! Of the latter, the trims that NXP's `POWER_SetVoltageForFreq` reads are
 //! those of a chip without any, for which it takes the voltages of an average
 //! one. CPU1 is not there: it is held in reset until firmware starts it through
@@ -41,7 +46,8 @@
 //!
 //! The boot ROM has the functions that erase, program, read and verify the
 //! flash, which NXP's `fsl_iap.c` calls, for a program in Secure state on
-//! revision 1B. They are not NXP's code, but do what UM11126 chapter 9 says. A
+//! revision 1B, and most of those for the protected flash region. They are not
+//! NXP's code, but do what UM11126 chapter 9 says. A
 //! call of another function is a fault that names it.
 //!
 //! Of the ROM's work before the program starts there is only its choice of how
@@ -119,7 +125,7 @@ use crate::iocon::{self, Iocon};
 use crate::mrt::{self, Mrt};
 use crate::ostimer::{self, Ostimer};
 use crate::pads::{self, INTERFACES, Lines, Pads};
-use crate::pfr::Pfr;
+use crate::pfr::{self, Nmpa};
 use crate::pint::{self, Pint};
 use crate::plu::{self, Plu};
 use crate::pmc::{self, Pmc};
@@ -196,6 +202,9 @@ const SYST_CALIB: u32 = 0;
 /// How the names of the peripherals with a function clock start.
 const FUNCTION_KINDS: [&str; 7] = ["FLEXCOMM", "CTIMER", "UTICK", "RTC", "OSTIMER", "WWDT", "ADC"];
 
+/// What is between the flash for programs and the protected flash region.
+const RESERVED: &str = "the end of the flash, before the protected flash region,";
+
 /// The package of revision 0A (errata sheet section 1).
 const PACKAGE_0A: &str = "HLQFP100";
 
@@ -223,6 +232,7 @@ pub struct Config {
     revision: u32,
     trust_zone: bool,
     pll_lock_fails: bool,
+    uuid: [u8; 16],
     params: Params,
 }
 
@@ -232,7 +242,15 @@ impl Config {
     pub fn new(device: &'static Chip) -> Config {
         let params = Params::default();
         let revision = syscon::REVISION_1B.number;
-        Config { device, part: None, revision, trust_zone: true, pll_lock_fails: false, params }
+        Config {
+            device,
+            part: None,
+            revision,
+            trust_zone: true,
+            pll_lock_fails: false,
+            uuid: pfr::UUID,
+            params,
+        }
     }
 
     /// The part, such as `LPC55S69JBD100`. Building the chip fails if the
@@ -254,6 +272,13 @@ impl Config {
             revision.ok_or_else(|| SetupError::unknown(chip, Item::Revision, name, known))?;
         self.revision = revision.number;
         Ok(self)
+    }
+
+    /// The chip's UUID, its bytes in the order of their addresses from
+    /// 0x9FC70 on. Without this it is the same in every chip.
+    pub fn uuid(mut self, uuid: [u8; 16]) -> Config {
+        self.uuid = uuid;
+        self
     }
 
     /// Whether the chip starts a TrustZone enabled image, in Secure state, or a
@@ -405,7 +430,8 @@ impl Config {
         let Core::Armv8m(core) = &chip.core else {
             return Err(refused("its description does not have an ARMv8-M core".into()));
         };
-        let (flash, size) = memory(chip, "flash").map_err(refused)?;
+        let (flash, _) = memory(chip, "flash").map_err(refused)?;
+        let (pfr, _) = memory(chip, "pfr").map_err(refused)?;
         let config = self.core_config(core, flash).map_err(refused)?;
         let mut tree = Tree::new(self.fros(sim).map_err(refused)?);
         tree.pll0.lock_fails = self.pll_lock_fails;
@@ -419,14 +445,7 @@ impl Config {
             builder.pad(pad, net);
         }
         let rails = sim.rails(sim.component()).expect("a chip is built on its rails");
-        builder.memory("flash", flash, size, false, 0xFF);
-        if self.trust_zone {
-            builder.alias(flash | SECURE, "flash");
-        }
-        for name in RAMS {
-            let (start, size) = memory(chip, name).map_err(refused)?;
-            builder.memory(name, start, size, true, 0);
-        }
+        self.memories_add(&mut builder).map_err(refused)?;
         self.areas_add(&mut builder).map_err(refused)?;
         let lines = Lines::new(sim);
         let signals = Signals::new(sim, chip).map_err(refused)?;
@@ -476,18 +495,36 @@ impl Config {
                 max_hz,
             }
         });
-        builder.unmapped("BOOT", boot::new(flash, self.trust_zone));
+        builder.unmapped("BOOT", boot::new(flash, pfr, self.trust_zone));
         Ok(builder)
     }
 
-    /// Put the protected flash region and the boot ROM on the bus.
+    /// Add the flash, its protected region and the RAMs.
+    fn memories_add(&self, builder: &mut Builder<v8m::Config>) -> Result<(), String> {
+        for name in ["flash", "pfr"] {
+            let (start, size) = memory(self.device, name)?;
+            builder.memory(name, start, size, false, 0xFF);
+            if self.trust_zone {
+                builder.alias(start | SECURE, name);
+            }
+        }
+        for name in RAMS {
+            let (start, size) = memory(self.device, name)?;
+            builder.memory(name, start, size, true, 0);
+        }
+        Ok(())
+    }
+
+    /// Put the end of the flash, but for the pages that the flash controller
+    /// programs, and the boot ROM on the bus.
     fn areas_add(&self, builder: &mut Builder<v8m::Config>) -> Result<(), String> {
-        for (memory_name, name) in [("pfr", "PFR"), ("rom", "ROM")] {
-            let (start, size) = memory(self.device, memory_name)?;
+        for name in ["reserved", "nmpa", "rom"] {
+            let (start, size) = memory(self.device, name)?;
             let last = start + (size - 1);
             let id = match name {
-                "PFR" => builder.peripheral(name, start, last, Pfr),
-                _ => builder.peripheral(name, start, last, Rom),
+                "rom" => builder.peripheral("ROM", start, last, Rom),
+                "nmpa" => builder.peripheral("NMPA", start, last, Nmpa { uuid: self.uuid }),
+                _ => builder.peripheral("the end of the flash", start, last, Area(RESERVED)),
             };
             if self.trust_zone {
                 builder.claim(id, start | SECURE, (start | SECURE) + (size - 1));
@@ -594,11 +631,15 @@ impl Config {
         group: &Group,
     ) -> Result<PeripheralId, String> {
         bus::check(self.device, "FLASH", flash::REGISTERS)?;
-        let (_, size) = memory(self.device, "flash")?;
+        let memories = [memory(self.device, "flash")?, memory(self.device, "pfr")?];
         let names = Names::new(group.first, group.registers());
-        let bus = Bus::new(Flash::new(group.interrupt()?, size), names, group.gate()?);
+        let bus = Bus::new(Flash::new(group.interrupt()?, memories), names, group.gate()?);
         let id = self.peripheral_add(builder, group, Async::new(Controller(bus), flash::run))?;
-        builder.programs(id, "flash").pages("flash", flash::PAGE as usize);
+        for name in ["flash", "pfr"] {
+            builder.programs(id, name).pages(name, flash::PAGE as usize);
+        }
+        let [_, (start, size)] = memories;
+        builder.contents(start, pfr::shipped(size));
         Ok(id)
     }
 

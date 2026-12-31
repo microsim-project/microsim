@@ -14,8 +14,8 @@ stops the run with a fault that names it and its register when the firmware
 touches it.
 
 The boot ROM is not NXP's. A stand-in at its addresses has the functions with
-which firmware erases, programs, reads and verifies the flash, as the manual
-describes them.
+which firmware erases, programs, reads and verifies the flash and reads and
+writes the protected flash region, as the manual describes them.
 
 This crate is part of [Microsim](https://github.com/microsim-project/microsim).
 To simulate a chip or a board, depend on

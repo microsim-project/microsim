@@ -17,6 +17,10 @@
 //! a sector is 0 in the configuration, as the manual has neither. Of several
 //! errors in a call, which one it returns is a choice of this model.
 //!
+//! `ffr_cust_factory_page_write` does not set CMPA_PROG_IN_PROGRESS of the
+//! CFPA, of which the manual has only the name. A read of an erased page of the
+//! CFPA or CMPA is the error 133, "Blank page cannot be read".
+//!
 //! The functions turn FMCCR's prefetch off for each command and then back on,
 //! as the controller needs it off. The manual does not say who does that, but
 //! NXP's SDK turns it on at the start and leaves it on for the calls.
@@ -24,11 +28,14 @@
 //! # What is a fault
 //!
 //! - a call of a function without a model, which the fault names: the start of
-//!   the boot loader, and the functions of the protected flash region, of the
-//!   boot loader's API and of the authentication of images
+//!   the boot loader, `ffr_deinit`, `ffr_infield_page_write` and the two that
+//!   read the key store, of whose layout the manual says little, and the
+//!   functions of the boot loader's API and of the authentication of images
+//! - `ffr_cust_factory_page_write` with `seal_part`, which needs a SHA-256
 //! - what the manual leaves open: an erase, a program or a verification of no
-//!   bytes, a read that is not of whole words of 16 bytes, and the properties
-//!   that only NXP's SDK has
+//!   bytes or of the protected flash region, a read that is not of whole words
+//!   of 16 bytes, one of the CFPA or CMPA that leaves the page, and the
+//!   properties that only NXP's SDK has
 //! - a read of the rest of the ROM, which has the versions and the copyright
 // TODO: measure on hardware:
 // - that the key of the manual's example, 0x6B65666B, does not erase
@@ -36,6 +43,9 @@
 // - the version of the flash driver and the sector size of flash_init
 // - which error comes first, for each pair of wrong arguments
 // - the calls that are left open above
+// - what flash_erase and flash_program return for the protected flash region
+//   (without a chip to lose, only by a wrong key)
+// - which page ffr_init picks of a ping and a pong page of the same version
 // - what flash_verify_program returns for an erased page, and whether
 //   flash_program checks that its pages are erased
 
@@ -54,18 +64,12 @@ const IMAGE: &[u8] = include_bytes!("../rom/rom.elf");
 const UNMODELLED: u32 = 0x0301_F000;
 
 /// Their names, in the order of `rom/rom.h`.
-const NAMES: [&str; 19] = [
+const NAMES: [&str; 17] = [
     "the boot ROM's runBootloader",
-    "the boot ROM's ffr_init",
     "the boot ROM's ffr_deinit",
-    "the boot ROM's ffr_cust_factory_page_write",
-    "the boot ROM's ffr_get_uuid",
-    "the boot ROM's ffr_get_customer_data",
-    "the boot ROM's ffr_keystore_write",
     "the boot ROM's ffr_keystore_get_ac",
     "the boot ROM's ffr_keystore_get_kc",
     "the boot ROM's ffr_infield_page_write",
-    "the boot ROM's ffr_get_customer_infield_data",
     "the boot ROM's iap_api_init",
     "the boot ROM's iap_api_deinit",
     "the boot ROM's iap_api_execute",
@@ -74,6 +78,10 @@ const NAMES: [&str; 19] = [
     "a property of the boot ROM's flash_get_property that the manual does not list",
     "a call of the boot ROM's flash driver for no bytes",
     "a read by the boot ROM's flash driver of other than whole words of 16 bytes",
+    "a call of the boot ROM's flash driver for the end of the flash, with the protected flash region,",
+    "the seal_part of the boot ROM's ffr_cust_factory_page_write",
+    "a read by the boot ROM of more than a page of the CFPA or CMPA",
+    "the boot ROM's ffr_get_customer_infield_data without a page chosen by ffr_init",
 ];
 
 /// Put the functions in the memory of the chip, at their Secure addresses,

@@ -225,6 +225,16 @@ fn a_blank_page_reads_as_nothing_until_firmware_is_loaded_into_it() {
 }
 
 #[test]
+fn a_page_that_the_factory_programs_is_not_blank() {
+    let mut builder = builder();
+    let id = builder.peripheral("programmer", 0x4000_0000, 0x4000_0003, Programmer);
+    builder.programs(id, "flash").pages("flash", 8).contents(FLASH + 8, vec![7; 8]);
+    let mem = memory(builder);
+    assert_eq!(mem.fetch(FLASH, Size::Word), None);
+    assert_eq!(mem.fetch(FLASH + 8, Size::Word), Some(0x0707_0707));
+}
+
+#[test]
 fn a_page_is_blank_after_its_erase_and_not_once_programmed() {
     let mut mem = paged();
     mem.load(&[Segment { addr: FLASH, data: vec![0; 16] }]).unwrap();

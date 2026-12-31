@@ -48,12 +48,16 @@ mpu_regions = 8
 security = { sau_regions = 8, mpu_regions = 8 }
 reset_hz = 12_000_000
 
-# UM11126 table 4. Of the 640 kB of flash, the first 630 kB are for programs:
-# the rest, with the protected flash region, has no model (pfr). The boot ROM
-# has none either.
+# UM11126 table 4. Of the 640 kB of flash, the first 630 kB are for programs.
+# Table 272 has the pages of the protected flash region that the customer
+# programs, which are the CFPA and the CMPA (pfr), and NXP's, the NMPA (nmpa),
+# which here goes on to the end of the flash. Nothing is said of what is before
+# them (reserved).
 [memory]
 flash = { start = 0x0000_0000, size = 0x9_D800, checked = true }
-pfr = { start = 0x0009_D800, size = 0x2800, checked = true }
+reserved = { start = 0x0009_D800, size = 0x600, checked = true }
+pfr = { start = 0x0009_DE00, size = 0xE00, checked = true }
+nmpa = { start = 0x0009_EC00, size = 0x1400, checked = true }
 rom = { start = 0x0300_0000, size = 0x2_0000, checked = true }
 sramx = { start = 0x0400_0000, size = 0x8000, checked = true }
 sram0 = { start = 0x2000_0000, size = 0x1_0000, checked = true }

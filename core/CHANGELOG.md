@@ -59,7 +59,8 @@ What changes for users of `microsim-core`.
   another peripheral's wait.
 - `Layout::pages` has a flash memory keep count of its blank pages, for a chip
   on which reading one is a fault. `BusCx::is_debugger` tells an access from
-  outside the chip.
+  outside the chip. `Layout::contents` gives a memory what the factory
+  programs into it.
 
 ## 0.2.0
 

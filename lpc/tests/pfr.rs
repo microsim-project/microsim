@@ -1,0 +1,151 @@
+//! The protected flash region, against the user manual, UM11126 rev 2.8
+//! chapter 10 and figure 13.
+
+use microsim_core::peripheral::Size;
+use microsim_core::sim::Time;
+use microsim_loader::Segment;
+
+use crate::bench::{Bench, PMC, SYSCON, config};
+
+/// The scratch, ping and pong pages of the CFPA, and the CMPA (table 272 and
+/// figure 13).
+const SCRATCH: u32 = 0x9_DE00;
+const PING: u32 = 0x9_E000;
+const PONG: u32 = 0x9_E200;
+const CMPA: u32 = 0x9_E400;
+const NMPA: u32 = 0x9_EC00;
+const UUID: u32 = 0x9_FC70;
+
+fn load(b: &mut Bench, addr: u32, word: u32) {
+    b.0.load(&[Segment { addr, data: word.to_le_bytes().to_vec() }]).unwrap();
+}
+
+/// What a chip with `words` in the region does at its start, if it is a fault.
+fn start_fault(words: &[(u32, u32)]) -> Option<String> {
+    let mut b = Bench::new();
+    for &(addr, word) in words {
+        load(&mut b, addr, word);
+    }
+    b.wait(Time::from_us(10)).err().map(|fault| fault.to_string())
+}
+
+/// Section 7.5.4.1.1: "Before the first use of the device CFPA and CMPA pages
+/// are cleared". Whether that means zeros is not confirmed on hardware.
+#[test]
+fn the_pages_of_a_new_chip_hold_zeros() {
+    let mut b = Bench::new();
+    for addr in (SCRATCH..NMPA).step_by(4) {
+        assert_eq!(b.read(addr), 0, "{addr:#x}");
+        assert_eq!(b.read(addr | 1 << 28), 0, "{addr:#x}");
+    }
+    assert_eq!(start_fault(&[]), None);
+}
+
+/// Figure 13 and tables 182 to 184, and `fsl_iap_ffr.h` for the boot speed.
+#[test]
+fn a_setting_that_changes_the_start_is_a_fault() {
+    for (addr, word, what) in [
+        (CMPA, 1 << 7, "boot speed"),
+        (CMPA, 1 << 8, "boot speed"),
+        (CMPA + 0x1C, 1 << 30, "secure boot"),
+        (CMPA + 0x1C, 1 << 31, "secure boot"),
+        (CMPA + 0x1C, 1 << 8, "TZM_IMAGE_TYPE"),
+        (CMPA + 0x1C, 1 << 9, "TZM_IMAGE_TYPE"),
+        (CMPA + 0x20, 1 << 18, "PRINCE"),
+        (CMPA + 0x24, 1, "PRINCE"),
+        (CMPA + 0x28, 1, "PRINCE"),
+        (CMPA + 0x2C, 1 << 31, "PRINCE"),
+        (CMPA + 0x38, 1, "remapped"),
+        (CMPA + 0x3C, 1, "remapped"),
+        (PING + 0x28, 1, "ENABLE_FA_MODE"),
+        (PONG + 0x28, 1, "ENABLE_FA_MODE"),
+        (PING + 0x2C, 1, "CMPA_PROG_IN_PROGRESS"),
+        (PONG + 0x2C, 1, "CMPA_PROG_IN_PROGRESS"),
+    ] {
+        let fault = start_fault(&[(addr, word)]).unwrap();
+        assert!(fault.contains("BOOT") && fault.contains(what), "{addr:#x}: {fault}");
+    }
+    for word in 0..8 {
+        let fault = start_fault(&[(CMPA + 0x1E0 + 4 * word, 1)]).unwrap();
+        assert!(fault.contains("a digest seals"), "{fault}");
+    }
+}
+
+/// Table 175: DEFAULT_ISP_MODE, bits 6 to 4 of the first word, is for in-system
+/// programming only. So is the USB ID. The other words of the CFPA are for
+/// signed images and for debugging.
+#[test]
+fn a_setting_that_does_not_change_the_start_has_no_effect() {
+    let words = [
+        (CMPA, 7 << 4),
+        (CMPA + 0x08, 0x1234_1FC9),
+        (CMPA + 0x1C, 0xFCFF),
+        (PING + 0x08, 1),
+        (PONG + 0x18, 5),
+        (CMPA + 0x200, 0x9594_0000),
+    ];
+    assert_eq!(start_fault(&words), None);
+}
+
+/// Section 10.2.2: "On subsequent boot, ROM checks if the scratch page is valid
+/// and has higher version", and copies it.
+#[test]
+fn a_start_with_a_new_version_in_the_scratch_page_is_a_fault() {
+    let versions = |scratch, ping, pong| {
+        start_fault(&[(SCRATCH + 4, scratch), (PING + 4, ping), (PONG + 4, pong)])
+    };
+    assert_eq!(versions(2, 2, 1), None);
+    assert_eq!(versions(2, 1, 2), None);
+    for (ping, pong) in [(2, 1), (1, 2), (2, 2)] {
+        let fault = versions(3, ping, pong).unwrap();
+        assert!(fault.contains("the update of the CFPA from its scratch page"), "{fault}");
+    }
+}
+
+/// The settings count at each start, not only at the first. The manual does not
+/// say what the ROM does with an erased page.
+#[test]
+fn a_reset_with_a_setting_or_an_erased_page_is_a_fault() {
+    for (page, what) in [(None, "boot speed"), (Some(CMPA), "erased"), (Some(PONG), "erased")] {
+        let mut b = Bench::new();
+        b.wait(Time::from_us(10)).unwrap();
+        match page {
+            None => load(&mut b, CMPA, 1 << 7),
+            Some(page) => {
+                b.write(0x4003_4010, page / 16);
+                b.write(0x4003_4014, page / 16);
+                b.write(0x4003_4000, 4);
+                b.wait(Time::from_ms(3)).unwrap();
+            }
+        }
+        b.write(PMC + 0x8, 1 << 3);
+        b.write(SYSCON + 0x160, 0x5A00_0001);
+        let fault = b.wait(Time::from_us(10)).unwrap_err().to_string();
+        assert!(fault.contains("BOOT") && fault.contains(what), "{fault}");
+    }
+}
+
+/// Section 47.8: "128-bit IETF RFC4122 compliant non-sequential Universally
+/// Unique Identifier", "from flash PFR region at register location 0x0009_FC70
+/// onwards".
+#[test]
+fn the_uuid_is_the_one_that_the_test_chose_or_a_random_one_by_its_version() {
+    let id: [u8; 16] = std::array::from_fn(|n| n as u8 + 1);
+    let mut b = Bench::with(config().uuid(id));
+    let words = [0, 4, 8, 12].map(|offset| b.read(UUID + offset));
+    assert_eq!(words, [0x0403_0201, 0x0807_0605, 0x0C0B_0A09, 0x100F_0E0D]);
+    assert_eq!(b.read(UUID | 1 << 28), 0x0403_0201);
+    assert_eq!(b.0.read(UUID + 5, Size::Byte), Ok(6));
+    assert_eq!(b.0.read(UUID + 14, Size::Half), Ok(0x100F));
+    for (addr, size) in [(UUID - 4, Size::Word), (UUID + 16, Size::Byte), (NMPA, Size::Word)] {
+        let fault = b.0.read(addr, size).unwrap_err().to_string();
+        assert!(fault.contains("NXP's part"), "{fault}");
+    }
+    assert!(b.0.write(UUID, Size::Word, 0).is_err());
+
+    let mut b = Bench::new();
+    // Version 4 is the random one, and variant 1 the one of the RFC.
+    let version = b.0.read(UUID + 6, Size::Byte).unwrap();
+    let variant = b.0.read(UUID + 8, Size::Byte).unwrap();
+    assert_eq!((version >> 4, variant >> 6), (4, 2), "{version:#x} {variant:#x}");
+}

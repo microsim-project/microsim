@@ -17,6 +17,7 @@ mod lpc55s69_description;
 mod mrt;
 mod oscillators;
 mod ostimer;
+mod pfr;
 mod pin_interrupts;
 mod pll;
 mod plu;

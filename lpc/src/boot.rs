@@ -5,7 +5,9 @@
 //! flash, whose words are in reserved slots of the vector table (table 177),
 //! and starts the image or goes into in-system programming. Here the program
 //! runs at once, and its header is read then. What the ROM would not start, or
-//! would start otherwise than the chip is built, stops the run.
+//! would start otherwise than the chip is built, stops the run. So do the
+//! settings of the protected flash region that change the start: see
+//! [`crate::pfr`].
 //!
 //! A reset by the program is one of the whole chip, and takes a cycle.
 
@@ -13,7 +15,7 @@ use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 
-use crate::SECURE;
+use crate::{SECURE, pfr};
 
 /// Offsets in the image: the first stack pointer, the reset vector and the
 /// type (table 177).
@@ -42,6 +44,8 @@ pub(crate) fn is_trust_zone_disabled(word: u32) -> bool {
 #[derive(Clone)]
 pub(crate) struct Boot {
     flash: u32,
+    /// Where the protected flash region is.
+    pfr: u32,
     /// The chip is built for a TrustZone enabled image.
     trust_zone: bool,
 }
@@ -58,19 +62,24 @@ impl MemoryMapped for Boot {
 
 impl Registers for Boot {}
 
-/// The boot of a chip whose flash is at `flash`.
-pub(crate) fn new(flash: u32, trust_zone: bool) -> Async<Boot> {
-    Async::new(Boot { flash, trust_zone }, run)
+/// The boot of a chip whose flash is at `flash` and its protected flash region
+/// at `pfr`.
+pub(crate) fn new(flash: u32, pfr: u32, trust_zone: bool) -> Async<Boot> {
+    Async::new(Boot { flash, pfr, trust_zone }, run)
 }
 
 async fn run(cx: Cx<Boot>) {
-    let (flash, trust_zone) = cx.regs(|boot| (boot.flash, boot.trust_zone));
+    let Boot { flash, pfr, trust_zone } = cx.regs(|boot| boot.clone());
     let mut header = [0; 3];
     for (word, offset) in header.iter_mut().zip([STACK, START, TYPE]) {
         // An erased page is a bus error.
         *word = cx.bus_read(flash + offset, Size::Word).await.unwrap_or(u32::MAX);
     }
-    if let Err(fault) = check(header, trust_zone) {
+    let mut settings = [None; pfr::SETTINGS.len()];
+    for (word, setting) in settings.iter_mut().zip(pfr::SETTINGS) {
+        *word = cx.bus_read(pfr + setting.offset, Size::Word).await.ok();
+    }
+    if let Err(fault) = check(header, trust_zone).and_then(|()| pfr::check(settings)) {
         cx.fault(fault);
         return;
     }

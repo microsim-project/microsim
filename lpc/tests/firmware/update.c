@@ -1,7 +1,8 @@
 /* Counts its starts in a page of the flash, with the functions of the boot ROM,
- * and reports how many were before over USART0, at 115200 baud on PIO0_30. */
+ * and reports how many were before, with the last byte of its UUID, over USART0, at 115200 baud on PIO0_30. */
 
 #include <fsl_iap.h>
+#include <fsl_iap_ffr.h>
 #include <fsl_usart.h>
 #include <string.h>
 
@@ -42,6 +43,10 @@ int main(void) {
     check(FLASH_Init(&flash));
     check(FLASH_GetProperty(&flash, kFLASH_PropertyPflashTotalSize, &size));
     report('K', size / 1024);
+    uint8_t uuid[16];
+    check(FFR_Init(&flash));
+    check(FFR_GetUUID(&flash, uuid));
+    report('U', uuid[15]);
 
     /* A read of an erased page would be a hard fault, but for the ROM's. */
     const status_t status = FLASH_Read(&flash, RECORD, (uint8_t *)page, PAGE);

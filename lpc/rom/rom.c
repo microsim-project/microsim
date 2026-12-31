@@ -53,10 +53,23 @@ enum {
     ERASE_KEY_ERROR = 107,
     ECC_ERROR = 116,
     COMPARE_ERROR = 117,
+    BLANK_PAGE = 133,
+    SEALED_REGION = 137,
 };
 
 /* "lfek", by `fsl_iap.h`. The example of UM11126 section 9.3.2 has 0x6B65666B. */
 #define ERASE_KEY 0x6B65666Cu
+
+/* Table 272, and figure 13 with the words of the pages. The flash for programs
+ * ends at END. */
+#define END 0x9D800u
+#define CFPA 0x9DE00u
+#define VERSION 0x04u
+#define CMPA 0x9E400u
+#define KEY_STORE 0x9E600u
+#define DIGEST 0x1E0u
+/* Section 47.8. */
+#define UUID ((const volatile uint8_t *)0x9FC70u)
 
 /* Section 9.3.2. The fields from the mode's on are the caller's. */
 typedef struct {
@@ -100,6 +113,9 @@ static status_t range_check(const config_t *config, uint32_t start, uint32_t len
     if (length == 0) {
         ((void (*)(void))EMPTY_RANGE)();
     }
+    if (start + length > END) {
+        ((void (*)(void))PROTECTED_RANGE)();
+    }
     return SUCCESS;
 }
 
@@ -115,7 +131,7 @@ static status_t flash_init(config_t *config) {
     config->page_size = PAGE;
     /* The manual does not have it. */
     config->sector_size = 0;
-    config->ffr_block_base = 0x9DE00;
+    config->ffr_block_base = CFPA;
     config->ffr_total_size = 17 * PAGE;
     config->ffr_page_size = PAGE;
     return SUCCESS;
@@ -140,15 +156,8 @@ static uint32_t word_load(const uint8_t *bytes) {
     return bytes[0] | bytes[1] << 8 | bytes[2] << 16 | (uint32_t)bytes[3] << 24;
 }
 
-static status_t flash_program(config_t *config, uint32_t start, const uint8_t *source,
-                              uint32_t length) {
-    const status_t status = range_check(config, start, length);
-    if (status != SUCCESS) {
-        return status;
-    }
-    if (source == NULL) {
-        return INVALID_ARGUMENT;
-    }
+/* Program whole pages. */
+static status_t pages_program(uint32_t start, const uint8_t *source, uint32_t length) {
     for (uint32_t address = start / WORD; address < (start + length) / WORD; address++) {
         FLASH->starta = address;
         for (int n = 0; n < 4; n++, source += 4) {
@@ -162,6 +171,18 @@ static status_t flash_program(config_t *config, uint32_t start, const uint8_t *s
         }
     }
     return SUCCESS;
+}
+
+static status_t flash_program(config_t *config, uint32_t start, const uint8_t *source,
+                              uint32_t length) {
+    const status_t status = range_check(config, start, length);
+    if (status != SUCCESS) {
+        return status;
+    }
+    if (source == NULL) {
+        return INVALID_ARGUMENT;
+    }
+    return pages_program(start, source, length);
 }
 
 /* Read the word of 16 bytes at `address`. */
@@ -178,17 +199,8 @@ static status_t word_read(uint32_t address, uint32_t data[4]) {
     return status & (FAIL | ERR) ? COMMAND_FAILURE : SUCCESS;
 }
 
-static status_t flash_read(config_t *config, uint32_t start, uint8_t *destination,
-                           uint32_t length) {
-    if (config == NULL || destination == NULL) {
-        return INVALID_ARGUMENT;
-    }
-    if ((start | length) % WORD != 0 || length == 0) {
-        ((void (*)(void))UNALIGNED_READ)();
-    }
-    if (length > config->total_size || start - config->block_base > config->total_size - length) {
-        return ADDRESS_ERROR;
-    }
+/* Read whole words. */
+static status_t words_read(uint32_t start, uint8_t *destination, uint32_t length) {
     for (uint32_t end = start + length; start < end; start += WORD) {
         uint32_t data[4];
         const status_t status = word_read(start, data);
@@ -200,6 +212,20 @@ static status_t flash_read(config_t *config, uint32_t start, uint8_t *destinatio
         }
     }
     return SUCCESS;
+}
+
+static status_t flash_read(config_t *config, uint32_t start, uint8_t *destination,
+                           uint32_t length) {
+    if (config == NULL || destination == NULL) {
+        return INVALID_ARGUMENT;
+    }
+    if ((start | length) % WORD != 0 || length == 0) {
+        ((void (*)(void))UNALIGNED_READ)();
+    }
+    if (length > config->total_size || start - config->block_base > config->total_size - length) {
+        return ADDRESS_ERROR;
+    }
+    return words_read(start, destination, length);
 }
 
 static status_t flash_verify_erase(config_t *config, uint32_t start, uint32_t length) {
@@ -285,6 +311,109 @@ static status_t flash_get_property(config_t *config, uint32_t property, uint32_t
     return SUCCESS;
 }
 
+/* Read `length` bytes at `offset` of the page `page` of the CFPA or CMPA. */
+static status_t ffr_page_read(uint32_t page, uint8_t *destination, uint32_t offset,
+                              uint32_t length) {
+    if ((offset | length) % WORD != 0 || length == 0) {
+        ((void (*)(void))UNALIGNED_READ)();
+    }
+    if (length > PAGE || offset > PAGE - length) {
+        ((void (*)(void))PAST_PAGE)();
+    }
+    const status_t status = words_read(page + offset, destination, length);
+    return status == ECC_ERROR ? BLANK_PAGE : status;
+}
+
+/* Choose the ping or the pong page: "Page with higher version number is picked as
+ * active page by ROM" (section 10.2.2). Of two with the same version it is the
+ * pong page, as in `FFR_Init` of `fsl_iap.c`. */
+static status_t ffr_init(config_t *config) {
+    if (config == NULL) {
+        return INVALID_ARGUMENT;
+    }
+    uint32_t versions[2];
+    for (uint32_t n = 0; n < 2; n++) {
+        uint32_t words[WORD / 4];
+        const status_t status =
+            ffr_page_read(CFPA + (1 + n) * PAGE, (uint8_t *)words, 0, sizeof words);
+        if (status != SUCCESS) {
+            return status;
+        }
+        versions[n] = words[VERSION / 4];
+    }
+    const uint32_t newest = versions[0] > versions[1] ? 0 : 1;
+    config->cfpa_page_version = versions[newest];
+    config->cfpa_page_offset = 1 + newest;
+    return SUCCESS;
+}
+
+static status_t ffr_get_uuid(config_t *config, uint8_t *uuid) {
+    if (config == NULL || uuid == NULL) {
+        return INVALID_ARGUMENT;
+    }
+    for (int n = 0; n < 16; n++) {
+        uuid[n] = UUID[n];
+    }
+    return SUCCESS;
+}
+
+static status_t ffr_get_customer_data(config_t *config, uint8_t *data, uint32_t offset,
+                                      uint32_t length) {
+    if (config == NULL || data == NULL) {
+        return INVALID_ARGUMENT;
+    }
+    return ffr_page_read(CMPA, data, offset, length);
+}
+
+static status_t ffr_get_customer_infield_data(config_t *config, uint8_t *data, uint32_t offset,
+                                              uint32_t length) {
+    if (config == NULL || data == NULL) {
+        return INVALID_ARGUMENT;
+    }
+    if (config->cfpa_page_offset > 2) {
+        ((void (*)(void))NO_INFIELD_PAGE)();
+    }
+    return ffr_page_read(CFPA + config->cfpa_page_offset * PAGE, data, offset, length);
+}
+
+/* Whether "the SHA256 value in the page has non-zero value" (`fsl_iap_ffr.h`). An
+ * erased page has none. */
+static int cmpa_is_sealed(void) {
+    uint32_t digest[8];
+    if (words_read(CMPA + DIGEST, (uint8_t *)digest, sizeof digest) != SUCCESS) {
+        return 0;
+    }
+    uint32_t bits = 0;
+    for (int n = 0; n < 8; n++) {
+        bits |= digest[n];
+    }
+    return bits != 0;
+}
+
+/* Erase and program pages of the CMPA. */
+static status_t cmpa_write(const config_t *config, uint32_t start, const uint8_t *source,
+                           uint32_t length) {
+    if (config == NULL || source == NULL) {
+        return INVALID_ARGUMENT;
+    }
+    if (cmpa_is_sealed()) {
+        return SEALED_REGION;
+    }
+    const status_t status = pages_command(ERASE_RANGE, start, length);
+    return status == SUCCESS ? pages_program(start, source, length) : status;
+}
+
+static status_t ffr_cust_factory_page_write(config_t *config, const uint8_t *data, _Bool seal) {
+    if (seal) {
+        ((void (*)(void))SEAL)();
+    }
+    return cmpa_write(config, CMPA, data, PAGE);
+}
+
+static status_t ffr_keystore_write(config_t *config, const uint8_t *key_store) {
+    return cmpa_write(config, KEY_STORE, key_store, 3 * PAGE);
+}
+
 /* The interface of the flash driver, without its version, which the manual does
  * not have: a read of it is a fault. */
 __attribute__((section(".driver"), used)) static const void *const driver[] = {
@@ -296,16 +425,16 @@ __attribute__((section(".driver"), used)) static const void *const driver[] = {
     flash_get_property,
 };
 __attribute__((section(".driver_ffr"), used)) static const void *const driver_ffr[] = {
-    FFR_INIT,
+    ffr_init,
     FFR_LOCK_ALL,
-    FFR_CUST_FACTORY_PAGE_WRITE,
-    FFR_GET_UUID,
-    FFR_GET_CUSTOMER_DATA,
-    FFR_KEYSTORE_WRITE,
+    ffr_cust_factory_page_write,
+    ffr_get_uuid,
+    ffr_get_customer_data,
+    ffr_keystore_write,
     FFR_KEYSTORE_GET_AC,
     FFR_KEYSTORE_GET_KC,
     FFR_INFIELD_PAGE_WRITE,
-    FFR_GET_CUSTOMER_INFIELD_DATA,
+    ffr_get_customer_infield_data,
 };
 __attribute__((section(".rodata.kb"))) static const void *const kb[] = {
     KB_INIT,

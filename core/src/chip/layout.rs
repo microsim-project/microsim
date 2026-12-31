@@ -662,6 +662,14 @@ impl Layout {
         self
     }
 
+    /// Have the memory at `base` hold `data` from the start, as what the
+    /// factory programs. It must be in one region.
+    pub fn contents(&mut self, base: u32, data: Vec<u8>) -> &mut Self {
+        let loaded = self.mem.load(&[Segment { addr: base, data }]);
+        loaded.expect("the region has room for its contents");
+        self
+    }
+
     /// The index of the region called `name`.
     fn region(&self, name: &str) -> usize {
         let found = self.mem.regions.iter().position(|region| region.name == name);

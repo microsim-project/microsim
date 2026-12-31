@@ -44,6 +44,9 @@ const WORDS: u32 = 32;
 /// A page that the program of the bench is not in.
 const PAGE: u32 = 0x100;
 
+/// The first page of the protected flash region (table 272).
+const CFPA: u32 = 0x9_DE00 / 512;
+
 const ERASED: &str = "a read of an erased page of the flash, a hard fault";
 const DAMAGED: &str = "whose erase or program was cut short";
 
@@ -654,6 +657,28 @@ fn a_dma_waits_for_the_end_of_an_erase() {
     assert_eq!(b.read(INT_STATUS), DONE | ECC_ERR);
 }
 
+/// The flash and the protected flash region have one controller: a read of
+/// either waits for a command on the other.
+#[test]
+fn a_read_waits_for_a_command_on_the_other_memory() {
+    for (erased, read) in [(CFPA, PAGE), (PAGE, CFPA)] {
+        let mut b = in_ram(thumb_asm!(cpu = "cortex-m33", base = "0x04000000", "b ."));
+        // The boot looks at the region too.
+        b.wait(CLOCK * 2).unwrap();
+        b.0.load(&[Segment { addr: read * 512, data: vec![7; 512] }]).unwrap();
+        b.dma_on();
+        b.descriptor_set(6, read * 512 + 0x20, TO, 0);
+        b.write(DMA0 + ENABLESET, 1 << 6);
+        range(&mut b, erased * WORDS, erased * WORDS);
+        start(&mut b, ERASE_RANGE);
+        b.write(DMA0 + xfercfg(6), NOW | DMA_WORDS);
+        b.wait(Time::from_ms(1)).unwrap();
+        assert_ne!(b.read(TO), 0x0707_0707);
+        b.wait(Time::from_ms(2)).unwrap();
+        assert_eq!((b.read(TO), b.read(INT_STATUS)), (0x0707_0707, DONE));
+    }
+}
+
 /// The core reads the page that it erases, and waits for the fault.
 #[test]
 fn a_read_that_waited_for_an_erase_is_a_fault() {
@@ -750,16 +775,89 @@ fn an_erase_with_a_clock_that_changes_is_a_fault() {
     assert!(fault.contains("a change of the system clock during a flash command"), "{fault}");
 }
 
-/// Table 4: the protected flash region is at the end of the flash.
+/// Table 272: the pages of the CFPA and the CMPA, up to 0x9EBFF.
+#[test]
+fn the_pages_of_the_customer_are_erased_and_programmed_as_the_flash_is() {
+    for page in [CFPA, CFPA + 6] {
+        let mut b = Bench::new();
+        range(&mut b, page * WORDS, page * WORDS);
+        start(&mut b, ERASE_RANGE);
+        b.wait(Time::from_ms(2) + CLOCK * 2).unwrap();
+        assert_eq!(b.read(INT_STATUS), DONE);
+        assert!(read_fault(&mut b, page * 512).contains(ERASED));
+        page_program(&mut b, page);
+        assert_eq!(b.read(page * 512 + 0x14), 0x101);
+        b.write(STARTA, page * WORDS + 2);
+        b.write(DATAW0, 0);
+        assert_eq!(run(&mut b, READ_SINGLE_WORD), DONE);
+        assert_eq!(data(&mut b), word(2));
+    }
+}
+
+/// Section 9.3.3: "FFR write and flash erase commands to FFR regions are
+/// inhibited if a region has a SHA256 hash digest field programmed into the
+/// last 32 bytes". Table 274: "CFPA updates are available through the
+/// scratchpad mechanism" then. The table has the CMPA open in "Tier 1
+/// development", where table 273 has it closed.
+#[test]
+fn a_change_of_a_page_that_a_digest_seals_is_a_fault() {
+    let sealed = |digest: u32, page: u32| {
+        let mut b = Bench::new();
+        // The boot does not start with it.
+        b.wait(CLOCK * 2).unwrap();
+        b.0.load(&[Segment { addr: (CFPA + digest) * 512 + 508, data: vec![0, 0, 0, 1] }]).unwrap();
+        range(&mut b, (CFPA + page) * WORDS, (CFPA + page) * WORDS);
+        start(&mut b, ERASE_RANGE);
+        match b.wait(Time::from_ms(3)) {
+            Ok(_) => false,
+            Err(fault) => {
+                let fault = fault.to_string();
+                assert!(fault.contains("that a digest seals"), "{fault}");
+                true
+            }
+        }
+    };
+    // The page with the digest: 1 and 2 are the ping and the pong page, and 3
+    // the CMPA page.
+    for (digest, pages) in [
+        (0, [0; 7]),
+        (1, [0, 1, 0, 0, 0, 0, 0]),
+        (2, [0, 0, 1, 0, 0, 0, 0]),
+        (3, [0, 1, 1, 1, 1, 1, 1]),
+        (6, [0; 7]),
+    ] {
+        for (page, is_sealed) in (0..).zip(pages) {
+            assert_eq!(sealed(digest, page), is_sealed == 1, "{digest} {page}");
+        }
+    }
+    // A page that was erased before.
+    let mut b = Bench::new();
+    range(&mut b, (CFPA + 1) * WORDS, (CFPA + 1) * WORDS);
+    assert_eq!(run(&mut b, ERASE_RANGE), DONE);
+    b.0.load(&[Segment { addr: (CFPA + 3) * 512 + 480, data: vec![1] }]).unwrap();
+    columns_write(&mut b);
+    b.write(STARTA, (CFPA + 1) * WORDS);
+    let fault = command_fault(&mut b, PROGRAM);
+    assert!(fault.contains("that a digest seals"), "{fault}");
+}
+
+/// Table 272: 0x9EC00 is the first address of the NMPA. The manual does not say
+/// what is between the 630 kB of flash of table 4 and the CFPA.
 #[test]
 fn a_command_on_the_end_of_the_flash_is_a_fault() {
     const END: u32 = 0x9_D800 / 16;
+    const NMPA: u32 = 0x9_EC00 / 16;
     for (command, from, to) in [
         (ERASE_RANGE, PAGE * WORDS, END),
         (BLANK_CHECK, END, END),
         (MARGIN_CHECK, END - 1, END),
         (READ_SINGLE_WORD, END, 0),
         (PROGRAM, END, 0),
+        (ERASE_RANGE, PAGE * WORDS, CFPA * WORDS),
+        (BLANK_CHECK, CFPA * WORDS - 1, CFPA * WORDS),
+        (ERASE_RANGE, NMPA - 1, NMPA),
+        (READ_SINGLE_WORD, NMPA, 0),
+        (PROGRAM, NMPA, 0),
     ] {
         let mut b = Bench::new();
         range(&mut b, from, to);
