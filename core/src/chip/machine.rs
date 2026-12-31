@@ -53,6 +53,9 @@ enum State {
     Paused(u64),
     /// Asleep, or in a loop that changes nothing.
     Idle,
+    /// Idle, but the chip was polled, so at this cycle the core looks whether
+    /// it has something to do.
+    Polled(u64),
     /// Held in reset alone. See [`BusCx::core_reset`].
     ///
     /// [`BusCx::core_reset`]: crate::peripheral::BusCx::core_reset
@@ -802,7 +805,7 @@ impl<C: Core> Machine<C> {
                 let (answered, _) = self.chip.for_cores[core].answer.as_ref()?;
                 parked.reached.max(*answered)
             }
-            (None, State::Paused(cycle)) => cycle,
+            (None, State::Paused(cycle) | State::Polled(cycle)) => cycle,
             (None, State::Running) => self.core(core).now(),
             (None, State::Idle | State::Held) => return None,
         };
@@ -845,14 +848,24 @@ impl<C: Core> Machine<C> {
     /// The core numbered `core` sees whether it has something to do at `cycle`,
     /// if it is idle.
     fn look(&mut self, core: usize, cycle: u64) {
-        let progress = self.progress(core);
-        let idle = progress.state == State::Idle;
-        if idle {
-            self.idle_skip(core, cycle);
-            let cpu = self.core(core);
-            let event = cpu.next_event().is_some_and(|event| event <= cpu.now());
-            if self.core_has_work(core) || event {
-                self.part(core).1.state = State::Running;
+        if !matches!(self.progress(core).state, State::Idle | State::Polled(_)) {
+            return;
+        }
+        self.idle_skip(core, cycle);
+        let cpu = self.core(core);
+        let event = cpu.next_event().is_some_and(|event| event <= cpu.now());
+        let runs = self.core_has_work(core) || event;
+        self.part(core).1.state = if runs { State::Running } else { State::Idle };
+    }
+
+    /// Have the cores that are idle look, at the edge `cycle`, whether a poll
+    /// of the chip gave them something to do. Until that edge it can still be
+    /// taken back.
+    fn polled(&mut self, cycle: u64) {
+        for core in [0, 1] {
+            let (cpu, progress) = self.part(core);
+            if progress.state == State::Idle {
+                progress.state = State::Polled(cycle.max(cpu.now()));
             }
         }
     }
@@ -902,7 +915,7 @@ impl<C: Core> Machine<C> {
             match progress.state {
                 _ if progress.parked.is_some() => _ = self.carry_on_parked(core)?,
                 State::Paused(_) => _ = self.core_resume(core, Ok(0))?,
-                State::Idle => self.look(core, cycle),
+                State::Idle | State::Polled(_) => self.look(core, cycle),
                 _ => _ = self.core_advance(core)?,
             }
         }
@@ -937,8 +950,7 @@ impl<C: Core> Device for Machine<C> {
         self.stood = None;
         if self.second.is_some() {
             let cycle = self.chip.clock().edge_at_or_after(cx.time);
-            self.look(0, cycle);
-            self.look(1, cycle);
+            self.polled(cycle);
         }
         // Polling a blocked core unblocks it, so what is due now needs no
         // wake: the core sees it when it runs.
@@ -1032,7 +1044,7 @@ impl<C: Core> Cpu for Machine<C> {
             // the answer says how long the instruction took.
             if let Some(parked) = &mut progress.parked {
                 parked.reached = parked.reached.max(target);
-            } else if !both || progress.state == State::Idle {
+            } else if !both || matches!(progress.state, State::Idle | State::Polled(_)) {
                 self.idle_skip(core, target);
             }
         }

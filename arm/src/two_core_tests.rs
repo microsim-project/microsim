@@ -2,12 +2,15 @@
 
 use microsim_asm::thumb_asm;
 use microsim_core::chip::{BuildError, SecondCore};
+use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset};
-use microsim_core::sim::{Stop, Time};
+use microsim_core::sim::net::{Drive, Electrical, Level, NetId};
+use microsim_core::sim::{Sim, Stop, Time};
 use microsim_core::{ComponentFault, PeripheralFault};
 use microsim_loader::{EM_ARM, elf_parse};
 
-use crate::mcu::{Builder, Standalone};
+use crate::mcu::{Builder, Mcu, Standalone};
+use crate::scs::exception::IRQ0;
 use crate::{Config, Size, v7m};
 
 const RAM: u32 = 0x2000_0000;
@@ -238,4 +241,75 @@ fn a_fault_of_the_second_core_stops_the_run() {
     let expected = PeripheralFault::NoModel { register: None, offset: 0 };
     let expected = ComponentFault::Peripheral { peripheral: "ID".into(), fault: expected };
     assert_eq!(fault, crate::mcu_tests::in_u1(expected));
+}
+
+/// A pin inside the chip that requests interrupt 0 while it is high.
+#[derive(Clone)]
+struct Pin {
+    net: NetId,
+    high: bool,
+}
+
+impl MemoryMapped for Pin {
+    fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
+        unreachable!("the pin has no address")
+    }
+
+    fn write(&mut self, _: u32, _: Size, _: u32, _: &mut BusCx) -> Result<(), PeripheralFault> {
+        unreachable!("the pin has no address")
+    }
+}
+
+impl Registers for Pin {
+    fn interrupts(&self, _: u64) -> u64 {
+        u64::from(self.high)
+    }
+}
+
+async fn pin(cx: Cx<Pin>) {
+    loop {
+        let net = cx.regs(|pin| pin.net);
+        cx.changed(net).await;
+        cx.access(|pin, bus| pin.high = bus.nets.level(net) == Level::High);
+    }
+}
+
+/// The sleeping cores see the lines as they are at an edge of the clock, as
+/// the only core of a chip does. A request that is over before the next edge
+/// is not pending in either NVIC.
+#[test]
+fn a_request_that_is_over_before_the_next_edge_is_not_pending() {
+    let wfi = thumb_asm!(
+        "
+            .word 0x20001000, main
+            .thumb_func
+        main:
+            wfi
+            b main
+        "
+    );
+    let mut sim = Sim::new();
+    let rails = sim.supply_add("VCC", "GND", 3.3);
+    let net = sim.net_add("REQUEST");
+    let bench =
+        sim.component_build("bench", None).on(rails).driver_add(net, Electrical::PLACEHOLDER);
+    sim.drive(bench, Drive::Low);
+    let mut builder = described(Builder::new("TEST", Config::cortex_m0plus(), 1_000_000_u64));
+    builder.unmapped("PIN", Async::new(Pin { net, high: false }, pin).between_edges());
+    let id = Mcu::builder("U1", builder)
+        .load(&elf_parse(wfi, EM_ARM).unwrap())
+        .rails(rails)
+        .build(&mut sim)
+        .unwrap();
+    let mut chip = Standalone { sim, id, rails };
+    let pending = |chip: &Standalone| [0, 1].map(|core| chip.core(core).scs.is_pending(IRQ0));
+
+    let ns = Time::from_ns;
+    chip.sim.driver_schedule(bench, Drive::High, ns(20_200));
+    chip.sim.driver_schedule(bench, Drive::Low, ns(20_700));
+    chip.sim.driver_schedule(bench, Drive::High, ns(30_200));
+    chip.advance_to(ns(30_000)).unwrap();
+    assert_eq!(pending(&chip), [false; 2]);
+    chip.advance_to(ns(33_000)).unwrap();
+    assert_eq!(pending(&chip), [true; 2]);
 }
