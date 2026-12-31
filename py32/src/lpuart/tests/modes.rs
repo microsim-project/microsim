@@ -1,7 +1,8 @@
 //! Tests of the modes that only Puya's LPUART has in the model.
 
 use microsim_stm32::usart::puya::{
-    ADDM7, CMF, CMIE, DATAINV, HDSEL, MME, MMRQ, MSBFIRST, RWU, RXINV, SBKF, SBKRQ, SWAP, TXINV,
+    ADDM7, CMF, CMIE, DATAINV, DDRE, DEM, DEP, HDSEL, MME, MMRQ, MSBFIRST, OVRDIS, RWU, RXINV,
+    SBKF, SBKRQ, SWAP, TXINV,
 };
 use microsim_stm32::usart::{BUSY, FE, IDLE, ORE, TC, WAKE};
 
@@ -142,7 +143,9 @@ fn the_modes_change_only_while_ue_is_clear() {
     for value in [SWAP, RXINV, TXINV, DATAINV, MSBFIRST] {
         assert!(on(RE, 0, 0).bench.refused(reg::CR2, value).contains("UE is set"));
     }
-    assert!(on(RE, 0, 0).bench.refused(reg::CR3, HDSEL).contains("UE is set"));
+    for value in [HDSEL, OVRDIS, DDRE, DEM, DEP] {
+        assert!(on(RE, 0, 0).bench.refused(reg::CR3, value).contains("UE is set"));
+    }
     let mut w = wired(Clock::Pclk);
     w.bench.set(reg::BRR, BRR_4).set(reg::CR2, MSBFIRST);
     assert!(w.bench.refused(reg::CR1, UE | RE | PCE).contains("MSBFIRST with PCE"));
@@ -401,4 +404,116 @@ fn stop_mode_in_mute_mode_is_refused() {
     w.bench.mcu.write(0x2000_0000, Size::Word, 1).unwrap();
     let end = w.now() + Time::from_us(100);
     assert!(w.bench.mcu.advance_to(end).unwrap_err().to_string().contains("mute mode"));
+}
+
+/// A cycle of PCLK.
+const CYCLE: Time = Time::from_ns(125);
+
+fn cycles(count: u64) -> Time {
+    Time::from_ps(CYCLE.as_ps() * count)
+}
+
+/// RM section 29.2.12.3: DE is active 1 + DEAT × P cycles before the start bit
+/// and 1 + DEDT × P after the last stop bit, or 1 + DEAT and 1 + DEDT with P,
+/// LPUART_BRR's bits 20 to 11, at 0. DEP has it active low.
+#[test]
+fn de_surrounds_what_is_sent() {
+    for (brr, dep, before, after) in [(0x400, 0, 4, 6), (0x1000, DEP, 7, 11)] {
+        let mut w = wired(Clock::Pclk);
+        w.bench.set(reg::BRR, brr).set(reg::CR3, DEM | dep);
+        assert_eq!(w.bench.mcu.nets().level(w.rts), Level::Floating);
+        w.bench.set(reg::CR1, UE | TE | 3 << 21 | 5 << 16);
+        let at_rest = if dep == 0 { Level::Low } else { Level::High };
+        w.after(bits(100));
+        w.bench.set(reg::TDR, 0x55);
+        let start = w.now();
+        w.after(cycles(before)).bench.set(reg::TDR, 0x55);
+        let bit = cycles(u64::from(brr) / 0x100);
+        w.after(Time::from_ps(bit.as_ps() * 25));
+        let sent = w.changes(start);
+        assert_eq!(sent.len(), 20);
+        assert_eq!(sent[0], start + cycles(before));
+        // The last change is the rise of the stop bit.
+        let end = sent[19] + bit;
+        let de = w.bench.mcu.nets().history(w.rts).iter().filter(|&&(time, _)| time >= start);
+        let active = if dep == 0 { Level::High } else { Level::Low };
+        let expected = [(start, active), (end + cycles(after), at_rest)];
+        assert_eq!(de.copied().collect::<Vec<_>>(), expected, "{brr:#x}");
+        assert_eq!(w.isr(TC), TC);
+    }
+}
+
+/// RM section 29.4.1, DEDT: data written during it "is sent only once both DEDT
+/// and DEAT are over".
+#[test]
+fn data_written_during_dedt_waits_for_dedt_and_deat() {
+    let mut w = wired(Clock::Pclk);
+    w.bench.set(reg::BRR, BRR_4).set(reg::CR3, DEM).set(reg::CR1, UE | TE | 3 << 21 | 31 << 16);
+    w.after(bits(30)).bench.set(reg::TDR, 0x55);
+    let end = w.now() + cycles(4) + bits(10);
+    w.after(cycles(4) + bits(10) + cycles(2));
+    assert_eq!(w.isr(TC), TC);
+    w.bench.set(reg::TDR, 0x55);
+    w.after(bits(30));
+    assert_eq!(w.changes(end)[0], end + cycles(32 + 4));
+}
+
+/// DE goes with a break as with data. No document says what it does with the
+/// flow control.
+#[test]
+fn de_goes_with_a_break_and_without_flow_control() {
+    let mut w = on(TE, 0, DEM);
+    assert_eq!(w.bench.mcu.nets().level(w.rts), Level::Low);
+    w.bench.set(reg::RQR, SBKRQ);
+    w.after(bits(5));
+    assert_eq!(w.bench.mcu.nets().level(w.rts), Level::High);
+    w.after(bits(10));
+    assert_eq!(w.bench.mcu.nets().level(w.rts), Level::Low);
+    for flow in [CTSE, RTSE] {
+        let mut w = wired(Clock::Pclk);
+        w.bench.set(reg::BRR, BRR_4).set(reg::CR3, DEM | flow);
+        assert!(w.bench.refused(reg::CR1, UE | TE).contains("DEM"));
+    }
+}
+
+/// RM section 29.4.3, OVRDIS: "RXNE=1, ORE=0, and the new data overwrites the
+/// contents of LPUART_RDR".
+#[test]
+fn ovrdis_keeps_the_last_word() {
+    for (cr3, flags, word) in [(0, RXNE | ORE, 0x31), (OVRDIS, RXNE, 0x42)] {
+        let mut w = on(RE, 0, cr3);
+        w.receives(0x31).receives(0x42);
+        assert_eq!(w.isr(RXNE | ERRORS), flags);
+        assert_eq!(w.bench.read(reg::RDR), word);
+        assert_eq!(w.isr(RXNE), 0);
+    }
+}
+
+/// RM section 29.4.3, DDRE: with it "both RXNE and the error flag are set", and
+/// "the DMA request is masked until the error flag is cleared". Without, RXNE
+/// stays clear.
+#[test]
+fn ddre_masks_the_dma_after_an_error() {
+    for (ddre, flags) in [(0, PE), (DDRE, PE | RXNE)] {
+        let mut w = wired(Clock::Pclk);
+        w.bench.or(0x4002_1038, 1).or(0x4002_1040, 1); // DMA, and SYSCFG
+        for (address, value) in [
+            (0x4001_0008, 0x3F << 16 | 0x3F << 8 | 13), // SYSCFG_CFGR3: channel 1
+            (0x4002_000C, 2),                           // DMA channel 1: LPUART_RDR
+            (0x4002_0010, LPUART1 + reg::RDR),
+            (0x4002_0014, 0x2000_0104),
+            (0x4002_0008, 1),
+        ] {
+            w.bench.mcu.write(address, Size::Word, value).unwrap();
+        }
+        w.bench.set(reg::BRR, BRR_4).set(reg::CR3, DMAR | ddre).set(reg::CR1, UE | RE | PCE);
+        w.after(bits(30)).receives(0x01);
+        assert_eq!(w.isr(RXNE | ERRORS), flags);
+        assert_eq!(w.bench.mcu.read(0x4002_000C, Size::Word), Ok(2), "nothing was read");
+        w.bench.set(reg::ICR, PE);
+        w.after(bits(1));
+        assert_eq!(w.isr(RXNE | ERRORS), 0);
+        let left = if ddre == 0 { 2 } else { 1 };
+        assert_eq!(w.bench.mcu.read(0x4002_000C, Size::Word), Ok(left));
+    }
 }

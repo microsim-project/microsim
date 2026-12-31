@@ -33,25 +33,41 @@
 //! IDLE is set as an idle frame ends on a line that is high as the receiver is
 //! enabled too, "not only after a frame" (section 29.2.8.1).
 //!
+//! Driver enable (section 29.2.12.3): with DEM, the pin of RTS has DE, which is
+//! active, high or low by DEP, from 1 + DEAT × P kernel cycles before the first
+//! start bit until 1 + DEDT × P after the last stop bit, where P is
+//! LPUART_BRR's bits 20 to 11, or 1 if they are 0. Data written after that stop
+//! bit waits until DE is inactive, and then for DEAT again (section 29.4.1).
+//! The model has TC set at the end of the last stop bit, and no DE for the idle
+//! frame of enabling the transmitter. DEM with RTSE or CTSE is a fault, as the
+//! manual does not say what they do together.
+//!
+//! Reception (section 29.4.3): with OVRDIS a word overwrites the one that
+//! waits, without ORE. With DMAR and DDRE a word with an error sets RXNE too,
+//! and the DMA is not asked for a word until PE, FE and NE are clear.
+//!
 //! The manual contradicts itself on TXOE_ALWAYS_ON, whose reset value is 0 in
 //! one place and 1 in another, so it is a fault.
 // TODO: measure on hardware: whether BUSY is set in mute mode (the model: no,
 // as "no reception status bit is set"), what CMF does with a word of nine bits
-// or a parity bit, and with an address, and whether a break clears TC.
+// or a parity bit, and with an address, whether a break clears TC, when DE
+// rises with an idle frame, and when TC is set with DEDT.
 
 use microsim_core::peripheral::BusCx;
 use microsim_core::sim::net::{Drive, Level, NetId, Nets};
 use microsim_core::sim::{Clock, Time};
 use microsim_core::{Finding, PeripheralFault};
 
-use super::{CTSE, Cx, Flag, M0, PCE, RXNE, Regs, STOP, Samples, UE, Variant, WAKE, sending};
+use super::{CTSE, Cx, Flag, M0, PCE, RTSE, RXNE, Regs, STOP, Samples, UE, Variant, WAKE, sending};
 
 // LPUART_CR1.
 pub const MME: u32 = 1 << 13;
 pub const CMIE: u32 = 1 << 14;
+pub const DEDT: u32 = 0x1F << 16;
+pub const DEAT: u32 = 0x1F << 21;
 /// The bits that Puya's LPUART_CR1 has beyond the others that the model
 /// supports.
-pub(super) const CR1_PUYA: u32 = MME | CMIE;
+pub(super) const CR1_PUYA: u32 = MME | CMIE | DEDT | DEAT;
 
 // LPUART_CR2.
 pub const SWAP: u32 = 1 << 15;
@@ -66,9 +82,13 @@ const CR2_MODELLED: u32 = STOP | SWAP | RXINV | TXINV | DATAINV | MSBFIRST | ADD
 
 // LPUART_CR3.
 pub const HDSEL: u32 = 1 << 3;
+pub const OVRDIS: u32 = 1 << 12;
+pub const DDRE: u32 = 1 << 13;
+pub const DEM: u32 = 1 << 14;
+pub const DEP: u32 = 1 << 15;
 /// The bits that Puya's LPUART_CR3 has beyond the others that the model
 /// supports, all of which change only while UE is clear.
-pub(super) const CR3_PUYA: u32 = HDSEL;
+pub(super) const CR3_PUYA: u32 = HDSEL | OVRDIS | DDRE | DEM | DEP;
 
 // LPUART_RQR.
 pub const SBKRQ: u32 = 1 << 1;
@@ -92,6 +112,8 @@ pub struct Modes {
     pub(super) quiet_from: Option<u64>,
     /// An idle frame was the last that was received.
     is_idle: bool,
+    /// DE is active.
+    pub(super) is_driving: bool,
 }
 
 impl Modes {
@@ -131,6 +153,30 @@ pub(super) async fn break_send(cx: &Cx<Regs>, epoch: u64, sent_bits: &mut u64) -
     Some(())
 }
 
+/// Make DE active, if it is not, and wait until the start bit may follow.
+pub(super) async fn driver_enable(cx: &Cx<Regs>, epoch: u64) -> Option<()> {
+    if cx.regs(|regs| regs.cr3 & DEM == 0 || regs.modes.is_driving) {
+        return Some(());
+    }
+    let cycles = cx.access(|regs, bus| {
+        (regs.tx_busy, regs.modes.is_driving) = (true, true);
+        regs.drive_requests(bus);
+        regs.driver_enable_time(DEAT)
+    });
+    sending(cx, epoch, cycles).await
+}
+
+/// Make DE inactive, after its time.
+pub(super) async fn driver_disable(cx: &Cx<Regs>, epoch: u64) -> Option<()> {
+    let cycles = cx.regs(|regs| regs.driver_enable_time(DEDT));
+    sending(cx, epoch, cycles).await?;
+    cx.access(|regs, bus| {
+        regs.modes.is_driving = false;
+        regs.drive_requests(bus);
+    });
+    Some(())
+}
+
 fn unmodelled(what: &'static str) -> PeripheralFault {
     PeripheralFault::Unmodelled { what }
 }
@@ -162,6 +208,28 @@ impl Regs {
     /// What drives TX's pin while the transmitter is on and sends no frame.
     pub(super) fn tx_at_rest(&self) -> Drive {
         if self.cr3 & HDSEL != 0 { Drive::HighZ } else { self.tx_drive(true) }
+    }
+
+    /// What DE's pin is driven with, with DEM.
+    pub(super) fn driver_enable_level(&self) -> Drive {
+        let is_active_high = self.cr3 & DEP == 0;
+        match (self.cr1 & UE != 0, self.modes.is_driving == is_active_high) {
+            (false, _) => Drive::HighZ,
+            (true, true) => Drive::High,
+            (true, false) => Drive::Low,
+        }
+    }
+
+    /// The cycles that DE is active before or after what is sent, by `field`,
+    /// DEAT or DEDT (section 29.2.12.3).
+    fn driver_enable_time(&self, field: u32) -> u64 {
+        let count = u64::from((self.cr1 & field) >> field.trailing_zeros());
+        (1 + count * u64::from(self.brr >> 11).max(1)) * self.apb_divider
+    }
+
+    /// Whether an error keeps the DMA from being asked to read LPUART_RDR.
+    pub(super) fn is_dma_masked(&self) -> bool {
+        self.cr3 & DDRE != 0 && (self.pe || self.fe || self.ne)
     }
 
     /// The bits of a word as the line has them, the first one lowest, from
@@ -197,9 +265,10 @@ impl Regs {
 
 /// What the transmitter and the receiver do.
 impl Regs {
-    /// A break follows, at `cycle`, which sets TC if a data frame was `sent`
-    /// and no data waits. Returns whether TC is still to be set.
-    pub(super) fn sent_before_break(&mut self, sent: bool, cycle: u64) -> bool {
+    /// The transmitter is about to do something else than sending data, at
+    /// `cycle`, which sets TC if a data frame was `sent` and no data waits.
+    /// Returns whether TC is still to be set.
+    pub(super) fn data_sent(&mut self, sent: bool, cycle: u64) -> bool {
         if sent && self.tx.is_empty() {
             self.tc = true;
             self.raise(Flag::Tc, cycle);
@@ -327,7 +396,9 @@ impl Regs {
         }
         let has_parity = cr1 & PCE != 0;
         let is_addressed = cr1 & (MME | WAKE) == MME | WAKE;
+        let flow = self.cr3 & (RTSE | CTSE) != 0;
         for (is_so, what) in [
+            (self.cr3 & DEM != 0 && flow, "LPUART driver enable (DEM) with RTSE or CTSE set"),
             (has_parity && self.cr2 & MSBFIRST != 0, "an LPUART's MSBFIRST with PCE set"),
             (
                 has_parity && is_addressed,
@@ -342,10 +413,11 @@ impl Regs {
                 return Err(unmodelled(what));
             }
         }
+        let locked = WAKE | DEAT | DEDT;
         self.while_disabled(
-            self.cr1 & WAKE,
-            cr1 & WAKE,
-            "changing LPUART_CR1's WAKE while UE is set",
+            self.cr1 & locked,
+            cr1 & locked,
+            "changing LPUART_CR1's WAKE, DEAT or DEDT while UE is set",
         )
     }
 }

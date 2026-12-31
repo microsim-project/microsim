@@ -200,9 +200,9 @@
 //! 0x400. RCC gives it PCLK, SYSCLK, the LSI or the LSE. With UESM, on the LSI
 //! or the LSE, it receives in Stop mode, where only RXNE wakes the chip,
 //! through a direct line of EXTI (table 29-5). Its half-duplex mode, inverted
-//! and swapped pins, MSB first, mute mode, character match and break characters
-//! are in [`puya`], and are not modelled for
-//! the others.
+//! and swapped pins, MSB first, mute mode, character match, break
+//! characters, driver enable, OVRDIS and DDRE are in [`puya`], and are not
+//! modelled for the others.
 //!
 //! Not modelled, and a fault when selected: oversampling by 8, one-bit
 //! sampling, the receiver timeout, character match, mute mode, break
@@ -674,14 +674,25 @@ async fn frames_send(cx: &Cx<Regs>, epoch: u64) -> Option<bool> {
     loop {
         if cx.regs(|regs| regs.modes.sbkf) {
             let now = cx.now();
-            sent = cx.regs(|regs| regs.sent_before_break(sent, now));
+            sent = cx.regs(|regs| regs.data_sent(sent, now));
+            puya::driver_enable(cx, epoch).await?;
             puya::break_send(cx, epoch, &mut sent_bits).await?;
             continue;
         }
         clear_to_send(cx).await;
         still_sending(cx, epoch)?;
+        if cx.regs(|regs| !regs.tx.is_empty()) {
+            puya::driver_enable(cx, epoch).await?;
+        }
         let Some((byte, timing)) = cx.regs(Regs::load_shifter) else {
             cx.drive(tx, cx.regs(|regs| regs.tx_at_rest()));
+            if cx.regs(|regs| regs.modes.is_driving) {
+                let now = cx.now();
+                sent = cx.regs(|regs| regs.data_sent(sent, now));
+                puya::driver_disable(cx, epoch).await?;
+                sent_bits = 0;
+                continue;
+            }
             return Some(sent);
         };
         cx.access(Regs::drive_requests);
@@ -1273,6 +1284,11 @@ impl Regs {
         if self.puya.is_some() && !self.word_taken(word, cycle) {
             return false;
         }
+        if self.rx.len() == self.rx_capacity() && self.cr3 & puya::OVRDIS != 0 {
+            // PY32F032 Reference Manual (Chinese) V0.3 section 29.4.3: "The new
+            // data overwrites the contents of LPUART_RDR".
+            self.rx.clear();
+        }
         if self.rx.len() == self.rx_capacity() {
             self.ore = true;
             self.raise(Flag::Ore, cycle);
@@ -1306,7 +1322,7 @@ impl Regs {
             // but RXNE is kept 0 preventing from overrun. As a consequence, the
             // DMA request is not asserted, so the erroneous data is not
             // transferred".
-            if self.cr3 & DMAR == 0 || !received.is_erroneous() {
+            if self.cr3 & DMAR == 0 || self.cr3 & puya::DDRE != 0 || !received.is_erroneous() {
                 // RM0444 rev 6 section 33.8.12: "When receiving with the parity
                 // enabled, the value read in the MSB bit is the received parity
                 // bit."
@@ -1327,6 +1343,7 @@ impl Regs {
     /// with their new drives: TXE with DMAT, and RXNE with DMAR.
     fn request_changes(&mut self) -> Vec<(DriverId, Drive)> {
         let (txe, rxne) = (self.levels & TXE != 0, self.levels & RXNE != 0);
+        let rxne = rxne && !self.is_dma_masked();
         self.requests.changes([txe && self.cr3 & DMAT != 0, rxne && self.cr3 & DMAR != 0])
     }
 
@@ -1890,6 +1907,9 @@ impl Regs {
     /// What RTS is: with RTSE and UE, low while the receiver is on and has
     /// room for a word, and high otherwise. Without, the port has the pin.
     fn rts(&self) -> Drive {
+        if self.cr3 & puya::DEM != 0 {
+            return self.driver_enable_level();
+        }
         let is_ready = self.receiver_on() && self.rx.len() < self.rx_capacity();
         match (self.cr1 & UE != 0 && self.cr3 & RTSE != 0, is_ready) {
             (false, _) => Drive::HighZ,
