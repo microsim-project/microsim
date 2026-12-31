@@ -170,12 +170,13 @@ impl Nets {
             return level;
         }
         let potentials = self.potentials.get_or_init(|| Potentials::of(self));
-        let between = |net, against| potentials.between(net, against, when);
-        if potentials.apart(net, rails.gnd, when) && potentials.apart(net, rails.vcc, when) {
+        // Every edge of a net reads each input on it, so each place is looked
+        // up only once.
+        let [at, vcc, gnd] = [net, rails.vcc, rails.gnd].map(|net| potentials.place_at(net, when));
+        if are_apart(at, gnd) && are_apart(at, vcc) {
             return Level::Floating;
         }
-        let above = between(net, rails.gnd);
-        match (between(rails.vcc, rails.gnd), above) {
+        match (potentials.volts_above(vcc, gnd), potentials.volts_above(at, gnd)) {
             (Some(supply), Some(above)) => {
                 let applies = thresholds.iter().rev().find(|&&(from, _)| from <= supply + AGREE);
                 match applies {
@@ -189,7 +190,7 @@ impl Nets {
                 }
             }
             (None, Some(0.0)) => Level::Low,
-            (None, _) if between(rails.vcc, net) == Some(0.0) => Level::High,
+            (None, _) if potentials.volts_above(vcc, at) == Some(0.0) => Level::High,
             _ => Level::Unknown,
         }
     }
@@ -724,6 +725,12 @@ impl Ties {
 /// voltage above that.
 pub(super) type Place = (u32, f64);
 
+/// Whether two places are in two domains: nothing connects them.
+#[inline]
+fn are_apart(first: Place, second: Place) -> bool {
+    first.0 != second.0 && first.0 != UNKNOWN && second.0 != UNKNOWN
+}
+
 /// The place of a net that nothing connects: a domain of its own.
 pub(super) fn alone(net: NetId) -> Place {
     (net.0, 0.0)
@@ -971,8 +978,14 @@ impl Potentials {
     /// The voltage of `net` above `against` at `when`, if they are in one
     /// domain whose sources and ties agree.
     pub(super) fn between(&self, net: NetId, against: NetId, when: When) -> Option<f64> {
-        let (base, volts) = self.place_at(net, when);
-        let (against_base, against_volts) = self.place_at(against, when);
+        self.volts_above(self.place_at(net, when), self.place_at(against, when))
+    }
+
+    /// How far a net at `place` is above one at `against`: see
+    /// [`Potentials::between`].
+    #[inline]
+    fn volts_above(&self, place: Place, against: Place) -> Option<f64> {
+        let ((base, volts), (against_base, against_volts)) = (place, against);
         let known = base == against_base && base != UNKNOWN && !self.shorted[base as usize];
         known.then_some(volts - against_volts)
     }
@@ -980,8 +993,7 @@ impl Potentials {
     /// Whether `net` and `other` are in two domains at `when`: nothing connects
     /// them.
     fn apart(&self, net: NetId, other: NetId, when: When) -> bool {
-        let domains = [net, other].map(|net| self.place_at(net, when).0);
-        domains[0] != domains[1] && !domains.contains(&UNKNOWN)
+        are_apart(self.place_at(net, when), self.place_at(other, when))
     }
 }
 
