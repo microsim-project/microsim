@@ -6,11 +6,18 @@
 //! Fast-mode Plus: repeated starts, clock stretching, arbitration, the four
 //! slave addresses with the qualifier, both time-outs and their interrupts.
 //!
-//! A fault when selected: the monitor, High-speed mode, the requests of the DMA
-//! and the automatic operation for it. So are commands in a state that the
-//! manual does not have them for, SLVNACK in the state to transmit, a line on
-//! two pins at once and a change of CLKDIV or MSTTIME while the master is at
-//! work.
+//! With MSTDMA or SLVDMA the DMA has the data: the state to receive or to
+//! transmit is a request to it, and no longer pending, and its read or write of
+//! the data goes on with the next byte. The automatic operation acknowledges an
+//! address, or ignores it, without the program. With AUTONACK that goes for all
+//! four addresses, by table 621, where table 627 only has the first. Table 627
+//! has SLVPENDING for an address that is acknowledged so. Table 619 has it go
+//! "without intervention", as here.
+//!
+//! A fault when selected: the monitor and High-speed mode. So are commands in a
+//! state that the manual does not have them for, SLVNACK in the state to
+//! transmit, a line on two pins at once and a change of CLKDIV or MSTTIME while
+//! the master is at work.
 //!
 //! # Timing model
 //!
@@ -32,7 +39,10 @@
 // how long the interface takes to see a line change, when MSTPENDING is set
 // after a stop, whether MSTSTART in the state to receive sends a NACK first, as
 // MSTSTOP does (the model: yes), and what MSTCONTINUE does in the idle state
-// (the model: clear the error flags, and a fault without one).
+// (the model: clear the error flags, and a fault without one). And of the
+// automatic operation: whether SLVPENDING shows for an address that is
+// acknowledged, and what AUTONACK does with the addresses 1 to 3. And what a
+// write of a byte to MSTDAT does without MSTDMA.
 
 use std::pin::Pin;
 
@@ -122,8 +132,7 @@ const MONITOR_INTERRUPTS: (u32, &str) =
 const MSTCONTINUE: u32 = 1 << 0;
 const MSTSTART: u32 = 1 << 1;
 const MSTSTOP: u32 = 1 << 2;
-const MSTCTL_UNMODELLED: [(u32, &str); 1] =
-    [(1 << 3, "the DMA requests of an I2C master (MSTDMA)")];
+const MSTDMA: u32 = 1 << 3;
 
 /// MSTTIME (table 617).
 const MSTSCLHIGH_AT: u32 = 4;
@@ -132,14 +141,14 @@ const MSTTIME_BITS: u32 = 0x77;
 /// SLVCTL (table 619).
 const SLVCONTINUE: u32 = 1 << 0;
 const SLVNACK: u32 = 1 << 1;
-const SLVCTL_UNMODELLED: [(u32, &str); 2] = [
-    (1 << 3, "the DMA requests of an I2C slave (SLVDMA)"),
-    (3 << 8, "the automatic operation of an I2C slave (AUTOACK, AUTOMATCHREAD)"),
-];
+const SLVDMA: u32 = 1 << 3;
+const AUTOACK: u32 = 1 << 8;
+const AUTOMATCHREAD: u32 = 1 << 9;
 
 /// SLVADRn (tables 621 and 622).
 const SADISABLE: u32 = 1 << 0;
-const AUTONACK: (u32, &str) = (1 << 15, "the automatic operation of an I2C slave (AUTONACK)");
+/// Only SLVADR0 has it.
+const AUTONACK: u32 = 1 << 15;
 /// SLVQUAL0 (table 623).
 const QUALMODE0: u32 = 1 << 0;
 
@@ -176,6 +185,8 @@ struct Master {
     /// What it waits for, or None while it is at work.
     pending: Option<MasterState>,
     command: Option<Command>,
+    /// MSTDMA.
+    dma: bool,
     /// MSTDAT as written, and as read.
     transmit: u8,
     received: u8,
@@ -189,11 +200,17 @@ impl Master {
         Master {
             pending: Some(MasterState::Idle),
             command: None,
+            dma: false,
             transmit: 0,
             received: 0,
             scl_low: false,
             sda_low: false,
         }
+    }
+
+    /// Whether it waits for the DMA.
+    fn is_for_dma(&self) -> bool {
+        self.dma && matches!(self.pending, Some(MasterState::Receive | MasterState::Transmit))
     }
 }
 
@@ -210,6 +227,8 @@ struct Slave {
     /// The state it is in, or was in last.
     state: SlaveState,
     is_pending: bool,
+    /// SLVDMA, AUTOACK and AUTOMATCHREAD of SLVCTL.
+    control: u32,
     /// Whether to acknowledge, once the program says so.
     answer: Option<bool>,
     /// The address that was matched.
@@ -227,6 +246,7 @@ impl Slave {
         Slave {
             state: SlaveState::Address,
             is_pending: false,
+            control: 0,
             answer: None,
             index: 0,
             is_selected: false,
@@ -236,6 +256,20 @@ impl Slave {
             sda_low: false,
         }
     }
+
+    /// Whether it waits for the DMA.
+    fn is_for_dma(&self) -> bool {
+        self.is_pending && self.control & SLVDMA != 0 && self.state != SlaveState::Address
+    }
+}
+
+/// What the automatic operation does with an address (table 627).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Automatic {
+    /// Nothing: the program has to answer.
+    Off,
+    Acknowledge,
+    Ignore,
 }
 
 #[derive(Clone)]
@@ -335,8 +369,11 @@ impl I2c {
         let slave = &self.slave;
         let flag = |set: bool, flag: u32| if set { flag } else { 0 };
         self.flags
-            | master.map_or(0, |state| MSTPENDING | (state as u32) << MSTSTATE_AT)
-            | flag(slave.is_pending, SLVPENDING)
+            | master.map_or(0, |state| (state as u32) << MSTSTATE_AT)
+            // "The MSTPENDING flag is not set when the DMA is handling an
+            // event", and SLVPENDING neither.
+            | flag(master.is_some() && !self.master.is_for_dma(), MSTPENDING)
+            | flag(slave.is_pending && !slave.is_for_dma(), SLVPENDING)
             | (slave.state as u32) << SLVSTATE_AT
             | flag(!slave.scl_low, SLVNOTSTR)
             | slave.index << SLVIDX_AT
@@ -350,6 +387,43 @@ impl I2c {
 
     pub fn is_requesting(&self) -> bool {
         self.intstat() != 0
+    }
+
+    /// Whether it requests a transfer of the DMA as a slave, and as a master.
+    pub fn dma_requests(&self) -> (bool, bool) {
+        (self.slave.is_for_dma(), self.master.is_for_dma())
+    }
+
+    /// Go on with the next byte, as the DMA has read or written one in the
+    /// `master` or in the slave: "acknowledges are handled implicitly" (section
+    /// 32.7.7).
+    fn dma_go_on(&mut self, master: bool, receives: bool, cx: &mut BusCx) {
+        if master {
+            let is_for_it = self.master.pending
+                == Some(if receives { MasterState::Receive } else { MasterState::Transmit });
+            if self.master.is_for_dma() && is_for_it {
+                (self.master.pending, self.master.command) = (None, Some(Command::Continue));
+                cx.wake();
+            }
+        } else {
+            let state = if receives { SlaveState::Receive } else { SlaveState::Transmit };
+            if self.slave.is_for_dma() && self.slave.state == state {
+                (self.slave.is_pending, self.slave.answer) = (false, Some(true));
+                cx.wake();
+            }
+        }
+    }
+
+    /// What the automatic operation does with `byte`, which has the slave
+    /// address `index`.
+    fn automatic(&mut self, byte: u8, index: u32) -> Automatic {
+        let control = self.slave.control;
+        let direction = control & AUTOMATCHREAD != 0;
+        if control & AUTOACK != 0 && index == 0 && direction == (byte & 1 != 0) {
+            self.slave.control = control & !AUTOACK | SLVDMA;
+            return Automatic::Acknowledge;
+        }
+        if self.addresses[0] & AUTONACK != 0 { Automatic::Ignore } else { Automatic::Off }
     }
 
     /// The number of the slave address that `byte` has in its upper 7 bits, if
@@ -388,7 +462,27 @@ impl I2c {
         }
     }
 
-    pub fn read(&mut self, offset: u32) -> Result<u32, Refused> {
+    /// Read less than a word, which only the data take.
+    pub fn narrow_read(&mut self, offset: u32, cx: &mut BusCx) -> Result<u32, Refused> {
+        match offset {
+            MSTDAT | SLVDAT => self.read(offset, cx),
+            _ => Err(Refused::Unmodelled("a read of less than a word")),
+        }
+    }
+
+    /// Write less than a word: the data, with MSTDMA or SLVDMA.
+    ///
+    /// Section 32.7.1 has "only word writes", but NXP's driver of the DMA,
+    /// `fsl_i2c_dma.c`, writes MSTDAT in bytes. So the program can not.
+    pub fn narrow_write(&mut self, offset: u32, value: u32, cx: &mut BusCx) -> Result<(), Refused> {
+        match offset {
+            MSTDAT if self.master.dma => self.write(offset, value, cx),
+            SLVDAT if self.slave.control & SLVDMA != 0 => self.write(offset, value, cx),
+            _ => Err(Refused::Unmodelled("a write of less than a word")),
+        }
+    }
+
+    pub fn read(&mut self, offset: u32, cx: &mut BusCx) -> Result<u32, Refused> {
         match offset {
             CFG => Ok(self.cfg),
             STAT => Ok(self.stat()),
@@ -397,10 +491,17 @@ impl I2c {
             CLKDIV => Ok(self.clkdiv),
             INTSTAT => Ok(self.intstat()),
             // The bits that start something are only written.
-            MSTCTL | SLVCTL => Ok(0),
+            MSTCTL => Ok(if self.master.dma { MSTDMA } else { 0 }),
+            SLVCTL => Ok(self.slave.control),
             MSTTIME => Ok(self.msttime),
-            MSTDAT => Ok(self.master.received.into()),
-            SLVDAT => Ok(self.slave.received.into()),
+            MSTDAT => {
+                self.dma_go_on(true, true, cx);
+                Ok(self.master.received.into())
+            }
+            SLVDAT => {
+                self.dma_go_on(false, true, cx);
+                Ok(self.slave.received.into())
+            }
             SLVADR0..=SLVADR3 => Ok(self.addresses[((offset - SLVADR0) / 4) as usize]),
             SLVQUAL0 => Ok(self.qualifier),
             INTENCLR => Err(Refused::Unmodelled("a read of a register that is only written")),
@@ -454,15 +555,17 @@ impl I2c {
                     ));
                 }
                 self.master.transmit = value as u8;
+                self.dma_go_on(true, false, cx);
             }
             SLVCTL => return self.slave_command(value, cx),
             SLVDAT => {
                 check(value, 0xFF, &[])?;
                 self.slave.transmit = value as u8;
+                self.dma_go_on(false, false, cx);
             }
             SLVADR0..=SLVADR3 => {
-                let automatic = if offset == SLVADR0 { &[AUTONACK][..] } else { &[] };
-                check(value, 0xFF, automatic)?;
+                let automatic = if offset == SLVADR0 { AUTONACK } else { 0 };
+                check(value, 0xFF | automatic, &[])?;
                 self.addresses[((offset - SLVADR0) / 4) as usize] = value;
             }
             SLVQUAL0 => {
@@ -495,8 +598,9 @@ impl I2c {
 
     /// Do what a write of `value` to MSTCTL asks for.
     fn master_command(&mut self, value: u32, cx: &mut BusCx) -> Result<(), Refused> {
-        check(value, MSTCONTINUE | MSTSTART | MSTSTOP, &MSTCTL_UNMODELLED)?;
-        let command = match value {
+        check(value, MSTCONTINUE | MSTSTART | MSTSTOP | MSTDMA, &[])?;
+        self.master.dma = value & MSTDMA != 0;
+        let command = match value & !MSTDMA {
             0 => return Ok(()),
             MSTCONTINUE => Command::Continue,
             MSTSTART => Command::Start,
@@ -533,8 +637,10 @@ impl I2c {
 
     /// Do what a write of `value` to SLVCTL asks for.
     fn slave_command(&mut self, value: u32, cx: &mut BusCx) -> Result<(), Refused> {
-        check(value, SLVCONTINUE | SLVNACK, &SLVCTL_UNMODELLED)?;
-        let acknowledges = match value {
+        const CONTROL: u32 = SLVDMA | AUTOACK | AUTOMATCHREAD;
+        check(value, SLVCONTINUE | SLVNACK | CONTROL, &[])?;
+        self.slave.control = value & CONTROL;
+        let acknowledges = match value & !CONTROL {
             0 => return Ok(()),
             SLVCONTINUE => true,
             SLVNACK => false,
@@ -999,7 +1105,14 @@ impl Target<'_> {
             let slave = &mut bus.block.i2c.slave;
             (slave.index, slave.received) = (index, address);
         });
-        let acknowledges = self.pend(SlaveState::Address, false).await;
+        let acknowledges = match cx.regs(|bus| bus.block.i2c.automatic(address, index)) {
+            Automatic::Off => self.pend(SlaveState::Address, false).await,
+            Automatic::Acknowledge => true,
+            Automatic::Ignore => {
+                cx.regs(|bus| bus.block.i2c.slave_select(false));
+                return Ok(());
+            }
+        };
         cx.regs(|bus| bus.block.i2c.slave_select(acknowledges));
         if !acknowledges {
             self.release().await;

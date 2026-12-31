@@ -7,6 +7,7 @@ use microsim_core::sim::Time;
 use microsim_core::sim::net::{Drive, DriverId, Level};
 
 use crate::bench::{ANACTRL, Bench, SYSCON};
+use crate::dma::{BYTES, DMA0, DSTINC, FROM, INTA, SRCINC, TO};
 
 const PRESETCTRLSET1: u32 = SYSCON + 0x124;
 const PRESETCTRLCLR1: u32 = SYSCON + 0x144;
@@ -603,6 +604,34 @@ fn a_reset_of_the_interface_releases_its_lines() {
     assert!(bit.abs_diff(10_000_000) < 1000, "{bit} ps");
 }
 
+/// Table 662: DMATX, "Generate a DMA request for the transmit function if the
+/// FIFO is not full", and DMARX, "if the FIFO is not empty". Unlike table 632
+/// of the USART, table 655 does not have ENABLE turn the requests off.
+#[test]
+fn the_dma_fills_and_empties_the_fifos() {
+    let mut b = disabled(MASTER | LOOP);
+    b.dma_on();
+    for n in 0..5 {
+        b.write(FROM + 4 * n, 0x0403_0201 + 0x0404_0404 * n);
+    }
+    b.0.write(FIFOWR + 2, Size::Half, (EIGHT | SSEL0) >> 16).unwrap();
+    // The channels of the requests of Flexcomm 0 (table 415).
+    let (rx, tx) = (4, 5);
+    b.requests_serve(tx, [FROM + 19, FIFOWR], BYTES | SRCINC, 20);
+    b.requests_serve(rx, [FIFORD, TO + 19], BYTES | DSTINC, 20);
+    b.wait(Time::from_us(10)).unwrap();
+    assert_eq!((b.transfers_left(tx), b.transfers_left(rx)), (20, 20));
+    b.write(FIFOCFG, 3 | 1 << 12 | 1 << 13);
+    b.wait(Time::from_us(10)).unwrap();
+    assert_eq!((b.transfers_left(tx), b.transfers_left(rx)), (12, 20));
+    b.write(CFG, MASTER | LOOP | ENABLE);
+    b.wait(halves(20 * 17)).unwrap();
+    assert_eq!(b.read(DMA0 + INTA), 1 << tx | 1 << rx);
+    for n in 0..5 {
+        assert_eq!(b.read(TO + 4 * n), 0x0403_0201 + 0x0404_0404 * n);
+    }
+}
+
 /// Table 652 and section 34.7.5: the slave selects of a master, and table 668
 /// and section 34.6.2, for what the model does not have.
 #[test]
@@ -627,7 +656,7 @@ fn what_the_manual_leaves_open_is_a_fault() {
         (&[(FIFOWR, frame), (FIFOCFG, 1), (FIFOWR, EIGHT | EOT | SSEL0)], "ENABLERX"),
         (&[(FIFOCFG, 2), (FIFOWR, frame)], "ENABLETX"),
         (&[(FIFORD, 0)], "only read"),
-        (&[(FIFOCFG, 1 << 12 | 3)], "DMATX"),
+        (&[(FIFOCFG, 1 << 14 | 3)], "WAKETX"),
         (&[(FIFOCFG, 1 << 15 | 3)], "WAKERX"),
         (&[(CFG, MASTER | ENABLE | 1 << 6)], "reserved bit"),
         (&[(DIV, 1 << 16)], "reserved bit"),

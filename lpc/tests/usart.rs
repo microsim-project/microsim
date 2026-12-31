@@ -8,11 +8,12 @@
 
 use microsim_asm::thumb_asm;
 use microsim_core::FindingKind;
-use microsim_core::peripheral::Reset;
+use microsim_core::peripheral::{Reset, Size};
 use microsim_core::sim::Time;
 use microsim_core::sim::net::{Drive, DriverId, Level};
 
 use crate::bench::{ANACTRL, Bench, PMC, SYSCON};
+use crate::dma::{BYTES, DMA0, DSTINC, FROM, HALVES, INTA, SRCINC, TO};
 
 const PRESETCTRLSET1: u32 = SYSCON + 0x124;
 const PRESETCTRLCLR1: u32 = SYSCON + 0x144;
@@ -366,7 +367,7 @@ fn received_characters_go_through_the_fifo() {
     assert_eq!((b.read(FIFORD), b.read(FIFORD)), (0xA5, 0));
     assert_eq!(b.read(FIFOSTAT), 0x30);
     assert_eq!(b.read(STAT) & (START | FRAMERR | RXNOISE), START);
-    assert!(b.0.read(FIFORD, microsim_core::peripheral::Size::Word).is_err());
+    assert!(b.0.read(FIFORD, Size::Word).is_err());
 }
 
 /// Table 632, PARITYSEL, and tables 634 and 648. Table 632, STOPLEN: "Only a
@@ -799,6 +800,100 @@ fn an_unclear_rxd_is_a_finding() {
     assert_eq!(b.findings(), [(FindingKind::InputDisabled, "USART0")], "{found}");
 }
 
+/// FIFOCFG with both FIFOs on (table 641).
+const FIFOS: u32 = 3;
+const DMATX: u32 = 1 << 12;
+const DMARX: u32 = 1 << 13;
+/// The channels of the requests of Flexcomm 0 (table 415).
+const RX_CHANNEL: u32 = 4;
+const TX_CHANNEL: u32 = 5;
+
+/// Table 641: DMATX, "Generate a DMA request for the transmit function if the
+/// FIFO is not full", and DMARX, "if the FIFO is not empty".
+#[test]
+fn the_dma_fills_and_empties_the_fifos() {
+    let (mut b, _) = usart(EIGHT | LOOP);
+    b.dma_on();
+    for n in 0..5 {
+        b.write(FROM + 4 * n, 0x0403_0201 + 0x0404_0404 * n);
+    }
+    b.requests_serve(TX_CHANNEL, [FROM + 19, FIFOWR], BYTES | SRCINC, 20);
+    b.requests_serve(RX_CHANNEL, [FIFORD, TO + 19], BYTES | DSTINC, 20);
+    b.wait(clocks(100)).unwrap();
+    assert_eq!((b.transfers_left(TX_CHANNEL), b.transfers_left(RX_CHANNEL)), (20, 20));
+    b.write(FIFOCFG, FIFOS | DMATX | DMARX);
+    assert_eq!(b.read(FIFOCFG), FIFOS | DMATX | DMARX);
+    // One goes on to the transmitter, and 16 fill the FIFO.
+    b.wait(clocks(100)).unwrap();
+    assert_eq!((b.transfers_left(TX_CHANNEL), b.transfers_left(RX_CHANNEL)), (3, 20));
+    b.wait(tenths(150)).unwrap();
+    assert_eq!((b.transfers_left(TX_CHANNEL), b.transfers_left(RX_CHANNEL)), (2, 19));
+    b.wait(tenths(2000)).unwrap();
+    assert_eq!(b.read(DMA0 + INTA), 1 << TX_CHANNEL | 1 << RX_CHANNEL);
+    for n in 0..5 {
+        assert_eq!(b.read(TO + 4 * n), 0x0403_0201 + 0x0404_0404 * n);
+    }
+}
+
+/// Table 632: "While Enable = 0, all USART interrupts and DMA transfers are
+/// disabled."
+#[test]
+fn a_disabled_usart_requests_nothing_of_the_dma() {
+    let (mut b, _) = usart(EIGHT);
+    b.dma_on();
+    b.write(CFG, EIGHT);
+    b.write(FIFOCFG, FIFOS | DMATX);
+    b.requests_serve(TX_CHANNEL, [FROM, FIFOWR], BYTES, 1);
+    b.wait(clocks(100)).unwrap();
+    assert_eq!(b.transfers_left(TX_CHANNEL), 1);
+    b.write(CFG, EIGHT | ENABLE);
+    b.wait(clocks(100)).unwrap();
+    assert_eq!(b.transfers_left(TX_CHANNEL), 0);
+}
+
+/// Table 598: a reset of the interface takes its requests back.
+#[test]
+fn a_reset_takes_the_requests_to_the_dma_back() {
+    let (mut b, _) = usart(EIGHT);
+    b.dma_on();
+    b.write(FIFOCFG, FIFOS | DMATX);
+    b.write(PRESETCTRLSET1, FC0_BIT);
+    b.write(PRESETCTRLCLR1, FC0_BIT);
+    b.requests_serve(TX_CHANNEL, [FROM, FIFOWR], BYTES, 1);
+    b.wait(clocks(100)).unwrap();
+    assert_eq!(b.transfers_left(TX_CHANNEL), 1);
+}
+
+/// Section 33.7.1: "Byte and halfword writes are not supported", but NXP's
+/// driver of the DMA, `fsl_usart_dma.c`, writes FIFOWR in bytes. They are for
+/// the DMA alone here.
+#[test]
+fn only_the_dma_writes_less_than_a_word() {
+    let (mut b, _) = usart(NINE | LOOP);
+    b.dma_on();
+    b.write(FROM, 0x01FE_0155);
+    b.write(FIFOCFG, FIFOS | DMATX | DMARX);
+    b.requests_serve(TX_CHANNEL, [FROM + 2, FIFOWR], HALVES | SRCINC, 2);
+    b.requests_serve(RX_CHANNEL, [FIFORD, TO + 2], HALVES | DSTINC, 2);
+    b.wait(tenths(300)).unwrap();
+    assert_eq!(b.read(TO), 0x01FE_0155);
+    // Without DMARX nothing takes the character away.
+    b.write(FIFOCFG, FIFOS);
+    b.requests_serve(RX_CHANNEL, [FIFORD, TO], HALVES, 1);
+    b.write(FIFOWR, 0x81);
+    b.wait(tenths(150)).unwrap();
+    assert_eq!(b.transfers_left(RX_CHANNEL), 1);
+    assert_eq!(b.0.read(FIFORD, Size::Byte).unwrap(), 0x81);
+    for register in [CFG, FIFORDNOPOP] {
+        let refusal = b.0.read(register, Size::Byte).unwrap_err().to_string();
+        assert!(refusal.contains("less than a word"), "{refusal}");
+    }
+    for register in [CFG, FIFOWR] {
+        let refusal = b.0.write(register, Size::Byte, 0).unwrap_err().to_string();
+        assert!(refusal.contains("less than a word"), "{refusal}");
+    }
+}
+
 /// Table 79: no clock is selected after reset.
 #[test]
 fn a_usart_without_a_function_clock_is_a_finding() {
@@ -830,7 +925,7 @@ fn what_the_usart_cannot_do_is_a_fault() {
         (CTL, 1 << 16, "AUTOBAUD"),
         (CTL, 1 << 8, "CLRCCONRX"),
         (OSR, 3, "below 5"),
-        (FIFOCFG, 1 << 12 | 3, "DMATX"),
+        (FIFOCFG, 1 << 14 | 3, "WAKETX"),
         (FIFOCFG, 1 << 15 | 3, "WAKERX"),
         (INTSTAT, 0, "only read"),
     ] {

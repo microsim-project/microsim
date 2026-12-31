@@ -58,8 +58,8 @@
 //! Of the timers, the CTIMERs, the MRT, UTICK, the RTC, the OS event timer and
 //! the watchdog have a model.
 //!
-//! The DMAs copy memory, triggered by software, a pin interrupt, a CTIMER or
-//! each other.
+//! The DMAs copy memory and serve the USARTs, SPIs and I2Cs, triggered by
+//! software, a pin interrupt, a CTIMER or each other.
 //!
 //! # Timing
 //!
@@ -99,7 +99,7 @@ use crate::inputmux::{self, Inputmux};
 use crate::iocon::{self, Iocon};
 use crate::mrt::{self, Mrt};
 use crate::ostimer::{self, Ostimer};
-use crate::pads::{self, INTERFACES, LINES, Line, Lines, Pads};
+use crate::pads::{self, INTERFACES, Lines, Pads};
 use crate::pfr::Pfr;
 use crate::pint::{self, Pint};
 use crate::pmc::{self, Pmc};
@@ -600,18 +600,18 @@ impl Config {
         }
         let number = number("FLEXCOMM", INTERFACES);
         let number = number.ok_or_else(|| format!("its {name} is one too many"))?;
-        let id = self.flexcomm_add(builder, group, number, wiring.lines.of_flexcomm(number))?;
+        let id = self.flexcomm_add(builder, group, number, wiring)?;
         Ok((Function::Flexcomm(number), id))
     }
 
     /// Put the Flexcomm interface `number` on the bus, as the registers of
-    /// `group`, with `lines`.
+    /// `group`, on the nets of `wiring`.
     fn flexcomm_add(
         &self,
         builder: &mut Builder<v8m::Config>,
         group: &Group,
         number: usize,
-        lines: [Line; LINES.len()],
+        wiring: &Internal,
     ) -> Result<PeripheralId, String> {
         let chip = self.device;
         let name = format!("FLEXCOMM{number}");
@@ -638,7 +638,8 @@ impl Config {
         let Some(&irq) = group.interrupts().first() else {
             return Err(format!("its {name} has no interrupt"));
         };
-        let block = Flexcomm::new(number, irq, &functions, lines);
+        let lines = wiring.lines.of_flexcomm(number);
+        let block = Flexcomm::new(number, irq, &functions, lines, &wiring.signals);
         let bus = Bus::new(block, Names::new(group.first, group.registers()), group.gate()?);
         self.peripheral_add(builder, group, Async::new(bus, flexcomm::run))
     }

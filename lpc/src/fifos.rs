@@ -4,13 +4,16 @@
 //! section 33.6.10 on for the USART, and section 34.6.9 on for the SPI. What an
 //! entry is differs, so FIFOWR is the function's.
 //!
-//! A fault: the requests and wake-ups of the DMA, a read of an empty receive
-//! FIFO, an entry for a FIFO that is not enabled, and turning one off that is
-//! not empty.
+//! With DMATX and DMARX a FIFO requests a transfer of the DMA for as long as it
+//! is not full, or not empty. The DMA reads and writes an entry in as many bits
+//! as the program has it use.
+//!
+//! A fault: the wake-ups for the DMA, a read of an empty receive FIFO, an entry
+//! for a FIFO that is not enabled, and turning one off that is not empty.
 
 use std::collections::VecDeque;
 
-use microsim_core::peripheral::BusCx;
+use microsim_core::peripheral::{BusCx, Size};
 
 use crate::bus::{Modelled, Refused};
 
@@ -21,7 +24,7 @@ const FIFOINTENSET: u32 = 0xE10;
 const FIFOINTENCLR: u32 = 0xE14;
 const FIFOINTSTAT: u32 = 0xE18;
 pub(crate) const FIFOWR: u32 = 0xE20;
-const FIFORD: u32 = 0xE30;
+pub(crate) const FIFORD: u32 = 0xE30;
 const FIFORDNOPOP: u32 = 0xE40;
 const FIFOSIZE: u32 = 0xE48;
 
@@ -32,11 +35,11 @@ const ENABLERX: u32 = 1 << 1;
 const SIZE_AT: u32 = 4;
 const EMPTYTX: u32 = 1 << 16;
 const EMPTYRX: u32 = 1 << 17;
-const FIFOCFG_BITS: u32 = ENABLETX | ENABLERX | 3 << SIZE_AT | EMPTYTX | EMPTYRX;
-const FIFOCFG_UNMODELLED: [(u32, &str); 2] = [
-    (3 << 12, "the DMA requests of a Flexcomm interface (DMATX, DMARX)"),
-    (3 << 14, "the wake-ups of a Flexcomm interface for the DMA (WAKETX, WAKERX)"),
-];
+const DMATX: u32 = 1 << 12;
+const DMARX: u32 = 1 << 13;
+const FIFOCFG_BITS: u32 = ENABLETX | ENABLERX | 3 << SIZE_AT | DMATX | DMARX | EMPTYTX | EMPTYRX;
+const FIFOCFG_UNMODELLED: [(u32, &str); 1] =
+    [(3 << 14, "the wake-ups of a Flexcomm interface for the DMA (WAKETX, WAKERX)")];
 
 /// FIFOSTAT (tables 642 and 663), and the errors also in FIFOINTENSET,
 /// FIFOINTENCLR and FIFOINTSTAT.
@@ -86,7 +89,7 @@ pub(crate) struct Fifos<T> {
     depth: usize,
     /// SIZE of FIFOCFG.
     size: u32,
-    /// ENABLETX and ENABLERX of FIFOCFG.
+    /// ENABLETX, ENABLERX, DMATX and DMARX of FIFOCFG.
     config: u32,
     trigger: u32,
     /// FIFOINTENSET.
@@ -146,6 +149,29 @@ impl<T> Fifos<T> {
             self.rx.push_back(entry);
         }
         Ok(())
+    }
+
+    /// Whether the FIFOs request a transfer of the DMA from the receive FIFO,
+    /// and one to the transmit FIFO: "if the FIFO is not empty", and "if the
+    /// FIFO is not full" (table 641).
+    pub fn dma_requests(&self) -> (bool, bool) {
+        let on = |bits: u32| self.config & bits == bits;
+        let receives = on(ENABLERX | DMARX) && !self.rx.is_empty();
+        (receives, on(ENABLETX | DMATX) && self.tx.len() < self.depth)
+    }
+
+    /// Whether DMATX is set.
+    pub fn is_dma_filled(&self) -> bool {
+        self.config & DMATX != 0
+    }
+
+    /// Read less than a word, which only FIFORD takes: the lowest bits of an
+    /// entry.
+    pub fn narrow_read(&mut self, offset: u32, size: Size, cx: &mut BusCx) -> Result<u32, Refused> {
+        match offset {
+            FIFORD => Ok(self.read(FIFORD, false, cx)? & narrow_mask(size)),
+            _ => Err(Refused::Unmodelled("a read of less than a word")),
+        }
     }
 
     /// FIFOSTAT, with the function requesting an interrupt by `own`.
@@ -244,9 +270,14 @@ impl<T> Fifos<T> {
                 "turning a FIFO of a Flexcomm interface off that is not empty",
             ));
         }
-        self.config = value & (ENABLETX | ENABLERX);
+        self.config = value & (ENABLETX | ENABLERX | DMATX | DMARX);
         Ok(())
     }
+}
+
+/// The bits of an access of `size`.
+pub(crate) fn narrow_mask(size: Size) -> u32 {
+    !0 >> (32 - 8 * size.bytes())
 }
 
 /// Refuse a `value` with reserved bits, which are not in `bits`, or with those

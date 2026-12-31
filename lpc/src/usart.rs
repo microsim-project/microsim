@@ -9,11 +9,11 @@
 //!
 //! A fault when selected: synchronous mode, the 32 kHz mode, LIN mode,
 //! autobaud, automatic address matching, RTS as the output enable of RS-485,
-//! flow control in loopback mode, and the requests and wake-ups of the DMA. So
-//! are a read of an empty receive FIFO, a character for a FIFO that is not
-//! enabled, and a change of CFG, BRG or OSR while a character is on the line,
-//! which the manual has the program avoid. When RTS changes is not in the
-//! manual, so that its pin has an unknown level.
+//! flow control in loopback mode, and the wake-ups for the DMA. So are a read
+//! of an empty receive FIFO, a character for a FIFO that is not enabled, and a
+//! change of CFG, BRG or OSR while a character is on the line, which the manual
+//! has the program avoid. When RTS changes is not in the manual, so that its
+//! pin has an unknown level.
 //!
 //! # Timing model
 //!
@@ -42,10 +42,11 @@
 // when RTS goes high, and what CTS reads as in loopback mode (the model: 0, as
 // of a receiver that is ready), and what a write but of CFG does while the
 // USART is disabled. The manual says that only CFG can be written then, and
-// then has the program write BRG so. Here all can be.
+// then has the program write BRG so. Here all can be. And what a write of a
+// byte to FIFOWR does without DMATX.
 
-use microsim_core::peripheral::BusCx;
 use microsim_core::peripheral::task::Cx;
+use microsim_core::peripheral::{BusCx, Size};
 use microsim_core::sim::net::{Drive, Level, NetId};
 use microsim_core::sim::{first, join};
 use microsim_core::{Finding, FindingKind, PeripheralFault};
@@ -380,6 +381,27 @@ impl Usart {
     /// interrupts and DMA transfers are disabled" (table 632).
     pub fn is_requesting(&self) -> bool {
         self.is_enabled() && self.fifos.pending(self.intstat() != 0) != 0
+    }
+
+    /// Whether it requests a transfer of the DMA to receive, and to transmit.
+    pub fn dma_requests(&self) -> (bool, bool) {
+        let (receives, transmits) = self.fifos.dma_requests();
+        (receives && self.is_enabled(), transmits && self.is_enabled())
+    }
+
+    pub fn narrow_read(&mut self, offset: u32, size: Size, cx: &mut BusCx) -> Result<u32, Refused> {
+        self.fifos.narrow_read(offset, size, cx)
+    }
+
+    /// Write less than a word: a character for FIFOWR with DMATX.
+    ///
+    /// Section 33.7.1 has "only word writes", but NXP's driver of the DMA,
+    /// `fsl_usart_dma.c`, writes FIFOWR in bytes. So the program can not.
+    pub fn narrow_write(&mut self, offset: u32, value: u32, cx: &mut BusCx) -> Result<(), Refused> {
+        match offset {
+            FIFOWR if self.fifos.is_dma_filled() => self.write(FIFOWR, value, cx),
+            _ => Err(Refused::Unmodelled("a write of less than a word")),
+        }
     }
 
     pub fn read(&mut self, offset: u32, cx: &mut BusCx) -> Result<u32, Refused> {

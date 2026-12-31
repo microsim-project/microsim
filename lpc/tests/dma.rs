@@ -114,6 +114,21 @@ impl Bench {
         }
     }
 
+    /// Have a request of the peripheral of `channel` of DMA0 make each of the
+    /// `count` transfers between these end addresses. INTA has the channel at
+    /// the end.
+    pub fn requests_serve(&mut self, channel: u32, ends: [u32; 2], xfercfg_value: u32, count: u32) {
+        self.descriptor_set(channel, ends[0], ends[1], 0);
+        self.write(DMA0 + cfg(channel), PERIPHREQEN);
+        self.write(DMA0 + ENABLESET, 1 << channel);
+        self.write(DMA0 + xfercfg(channel), NOW | SETINTA | xfercfg_value | transfers(count));
+    }
+
+    /// How many transfers `channel` of DMA0 still has to make.
+    pub fn transfers_left(&mut self, channel: u32) -> u32 {
+        (self.read(DMA0 + xfercfg(channel)) >> 16).wrapping_add(1) & 0x3FF
+    }
+
     /// Put a descriptor for a reload at `at`.
     fn linked_set(&mut self, at: u32, xfercfg: u32, source: u32, destination: u32, link: u32) {
         for (offset, value) in [(0, xfercfg), (4, source), (8, destination), (12, link)] {

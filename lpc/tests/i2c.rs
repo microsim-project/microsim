@@ -10,6 +10,7 @@ use microsim_core::sim::Time;
 use microsim_core::sim::net::{Drive, DriverId, Level};
 
 use crate::bench::{ANACTRL, Bench, SYSCON};
+use crate::dma::{BYTES, DMA0, DSTINC, FROM, INTA, SRCINC, TO};
 
 const PRESETCTRLSET1: u32 = SYSCON + 0x124;
 const PRESETCTRLCLR1: u32 = SYSCON + 0x144;
@@ -754,6 +755,227 @@ fn a_repeated_start_with_another_address_deselects_the_slave() {
     assert!(bus.bit(true));
 }
 
+/// Bit 3 of both control registers, and the channels of the requests of
+/// Flexcomm 0 (table 415).
+const DMA: u32 = 1 << 3;
+const SLAVE_CHANNEL: u32 = 4;
+const MASTER_CHANNEL: u32 = 5;
+
+/// Table 616, MSTDMA, and section 32.7.7.1: "DMA transfers data and eventually
+/// completes the transfer. Software causes a stop". Section 21.5.1: "The
+/// MSTPENDING flag is not set when the DMA is handling an event."
+#[test]
+fn the_dma_transmits_for_a_master() {
+    let mut bus = i2c(MSTEN);
+    bus.dma_on();
+    bus.write(INTENSET, MSTPENDING);
+    bus.write(FROM, 0x33_2211);
+    bus.addressed(WRITE);
+    assert_eq!((bus.stat(), bus.read(INTSTAT)), (TRANSMIT, MSTPENDING));
+    bus.requests_serve(MASTER_CHANNEL, [FROM + 2, MSTDAT], BYTES | SRCINC, 3);
+    bus.wait(us(5)).unwrap();
+    assert_eq!(bus.transfers_left(MASTER_CHANNEL), 3);
+    bus.write(MSTCTL, DMA);
+    assert_eq!(bus.read(MSTCTL), DMA);
+    for byte in [0x11, 0x22, 0x33] {
+        assert_eq!(bus.byte_taken(), byte);
+        bus.answer(false);
+        assert_eq!(bus.read(INTSTAT), 0);
+    }
+    assert_eq!(bus.read(DMA0 + INTA), 1 << MASTER_CHANNEL);
+    // The state shows, and is pending once the DMA has no part in it.
+    assert_eq!(bus.stat(), TRANSMIT & !MSTPENDING);
+    bus.write(MSTCTL, 0);
+    assert_eq!(bus.stat(), TRANSMIT);
+    bus.write(MSTCTL, STOP);
+    bus.wait(us(20)).unwrap();
+    assert_eq!((bus.stat(), bus.level(SDA)), (MSTPENDING, High));
+    assert_eq!(bus.findings(), []);
+}
+
+/// Section 32.7.7: "A received NACK (from a slave in master mode [...]) will
+/// cause DMA to stop and an interrupt to be generated."
+#[test]
+fn a_nack_stops_the_dma_of_a_master() {
+    let mut bus = i2c(MSTEN);
+    bus.dma_on();
+    bus.write(INTENSET, MSTPENDING);
+    bus.addressed(WRITE);
+    bus.requests_serve(MASTER_CHANNEL, [FROM + 2, MSTDAT], BYTES | SRCINC, 3);
+    bus.write(MSTCTL, DMA);
+    bus.byte_taken();
+    bus.answer(true);
+    bus.wait(us(20)).unwrap();
+    assert_eq!((bus.stat(), bus.read(INTSTAT)), (DATA_NACKED, MSTPENDING));
+    assert_eq!(bus.transfers_left(MASTER_CHANNEL), 2);
+}
+
+/// Table 616: with MSTDMA "the acknowledge is generated automatically", and it
+/// may be set as the master starts. It "would be cleared by software
+/// potentially at the same time as setting" MSTSTOP (section 32.6.9).
+#[test]
+fn the_dma_receives_for_a_master() {
+    let mut bus = i2c(MSTEN);
+    bus.dma_on();
+    bus.write(TO, 0);
+    bus.requests_serve(MASTER_CHANNEL, [MSTDAT, TO + 1], BYTES | DSTINC, 2);
+    bus.write(MSTDAT, READ);
+    bus.write(MSTCTL, START | DMA);
+    bus.until(SDA, Low);
+    assert_eq!(bus.byte_taken(), READ);
+    bus.answer(false);
+    for byte in [0xC5, 0x3A, 0x81] {
+        (0..8).rev().for_each(|n| _ = bus.answer(byte >> n & 1 != 0));
+        if byte != 0x81 {
+            assert!(!bus.answer(true), "a NACK of {byte:#x}");
+        }
+    }
+    // The last byte is the program's.
+    bus.wait(us(20)).unwrap();
+    assert_eq!((bus.read(TO), bus.stat()), (0x3AC5, RECEIVE & !MSTPENDING));
+    bus.write(MSTCTL, 0);
+    assert_eq!((bus.stat(), bus.read(MSTDAT)), (RECEIVE, 0x81));
+    bus.write(MSTCTL, STOP);
+    assert!(bus.answer(true));
+    assert_eq!(bus.findings(), []);
+}
+
+/// Table 619, SLVDMA, and section 32.7.7.4: "DMA completes. Software sets
+/// SLVNACK prior to receiving the final data byte."
+#[test]
+fn the_dma_receives_for_a_slave() {
+    let mut bus = slave();
+    bus.dma_on();
+    bus.write(TO, 0);
+    bus.requests_serve(SLAVE_CHANNEL, [SLVDAT, TO + 1], BYTES | DSTINC, 2);
+    bus.start();
+    assert!(bus.byte_given(WRITE, CONTINUE | DMA));
+    assert_eq!(bus.read(SLVCTL), DMA);
+    for byte in [0x9C, 0x47] {
+        bus.byte_put(byte);
+        assert_eq!(bus.read(STAT) & SLVPENDING, 0);
+        assert!(!bus.bit(true), "a NACK of {byte:#x}");
+    }
+    assert_eq!((bus.read(TO), bus.read(DMA0 + INTA)), (0x479C, 1 << SLAVE_CHANNEL));
+    bus.write(SLVCTL, 0);
+    assert!(!bus.byte_given(0x12, NACK));
+    assert_eq!(bus.read(SLVDAT), 0x12);
+    bus.stop();
+    assert_eq!(bus.findings(), []);
+}
+
+/// Section 32.7.7.3, and section 32.7.7: a NACK "from a master in slave mode"
+/// stops the DMA.
+#[test]
+fn the_dma_transmits_for_a_slave_until_a_nack() {
+    let mut bus = slave();
+    bus.dma_on();
+    bus.write(FROM, 0x33_E15A);
+    bus.requests_serve(SLAVE_CHANNEL, [FROM + 2, SLVDAT], BYTES | SRCINC, 3);
+    bus.start();
+    assert!(bus.byte_given(READ, CONTINUE | DMA));
+    for (byte, acknowledge) in [(0x5A, true), (0xE1, false)] {
+        bus.wait(us(1)).unwrap();
+        assert_eq!(bus.byte_got(acknowledge), byte);
+    }
+    assert_eq!(bus.read(STAT), SLV_TX | SLVNOTSTR | SLVDESEL | MSTPENDING);
+    assert_eq!(bus.transfers_left(SLAVE_CHANNEL), 1);
+    bus.stop();
+    assert_eq!(bus.findings(), []);
+}
+
+/// Section 32.7.7: "A repeated start sensed on the bus will similarly cause DMA
+/// to stop and an interrupt to be generated." Table 619: "SLVDMA can be cleared
+/// at any time".
+#[test]
+fn only_the_data_of_a_slave_is_for_the_dma() {
+    let mut bus = slave();
+    bus.start();
+    assert!(bus.byte_given(WRITE, CONTINUE | DMA));
+    // The DMA has no channel that would take it.
+    bus.byte_put(0x9C);
+    assert_eq!(bus.read(STAT) & (SLVPENDING | SLV_RX), SLV_RX);
+    bus.write(SLVCTL, 0);
+    assert_eq!(bus.read(STAT) & (SLVPENDING | SLV_RX), SLVPENDING | SLV_RX);
+    bus.write(SLVCTL, CONTINUE | DMA);
+    assert!(!bus.bit(true));
+    bus.start();
+    bus.byte_put(READ);
+    assert_eq!(bus.read(STAT) & (SLVPENDING | SLV_RX | SLV_TX), SLVPENDING);
+}
+
+/// SLVCTL (table 619) and SLVADR0 (table 621).
+const AUTOACK: u32 = 1 << 8;
+const AUTOMATCHREAD: u32 = 1 << 9;
+const AUTONACK: u32 = 1 << 15;
+
+/// Table 627. For the case of the acknowledge it has an interrupt of SLVPENDING
+/// too, where table 619 has the header "ACKed immediately; this is used with
+/// DMA to allow processing of the data without intervention". Here there is
+/// none for the address.
+#[test]
+fn the_automatic_operation_acknowledges_the_expected_direction() {
+    for (nack, control, header, pending, acknowledged) in [
+        (0, 0, WRITE, true, false),
+        (0, AUTOACK, READ, true, false),
+        (0, AUTOACK | AUTOMATCHREAD, WRITE, true, false),
+        (0, AUTOACK, WRITE, false, true),
+        (AUTONACK, AUTOACK, WRITE, false, true),
+        (AUTONACK, AUTOACK | AUTOMATCHREAD, READ, false, true),
+        (AUTONACK, 0, WRITE, false, false),
+        (AUTONACK, AUTOMATCHREAD, READ, false, false),
+        (AUTONACK, AUTOACK, READ, false, false),
+    ] {
+        let case = format!("{nack:#x}, {control:#x}, {header:#x}");
+        let mut bus = i2c(SLVEN);
+        bus.write(SLVADR0, WRITE | nack);
+        bus.write(SLVCTL, control);
+        bus.start();
+        bus.byte_put(header);
+        assert_eq!(bus.read(STAT) & SLVPENDING != 0, pending, "{case}");
+        // A pending slave stretches SCL, and has not answered.
+        if !pending {
+            assert_eq!(!bus.bit(true), acknowledged, "{case}");
+        }
+        let after = if acknowledged { control & !AUTOACK | DMA } else { control };
+        assert_eq!(bus.read(SLVCTL), after, "{case}");
+        assert_eq!(bus.read(STAT) & SLVSEL != 0, acknowledged, "{case}");
+    }
+}
+
+/// Section 32.7.8: automatic operation is "to be used primarily in conjunction
+/// with slave DMA".
+#[test]
+fn a_slave_receives_by_dma_without_the_program() {
+    let mut bus = slave();
+    bus.dma_on();
+    bus.write(TO, 0);
+    bus.requests_serve(SLAVE_CHANNEL, [SLVDAT, TO + 1], BYTES | DSTINC, 2);
+    bus.write(SLVCTL, AUTOACK);
+    bus.start();
+    for byte in [WRITE, 0x9C, 0x47] {
+        bus.byte_put(byte);
+        assert!(!bus.bit(true), "a NACK of {byte:#x}");
+    }
+    bus.stop();
+    assert_eq!(bus.read(TO), 0x479C);
+    assert_eq!(bus.findings(), []);
+}
+
+/// Table 621: with AUTONACK "All incoming addresses are ignored (NACKed),
+/// unless AUTOACK is set, it matches SLVADR0", where section 32.7.8 has its
+/// cases only for "an address matching SLVADR0". Table 619 has AUTOACK for
+/// SLVADR0 alone.
+#[test]
+fn the_automatic_operation_covers_the_other_addresses() {
+    let mut bus = slave();
+    bus.write(SLVADR1, 0x30 << 1);
+    bus.write(SLVCTL, AUTOACK);
+    assert_eq!(matched(&mut bus, 0x30), Some(1));
+    bus.write(SLVADR0, WRITE | AUTONACK);
+    assert_eq!(matched(&mut bus, 0x30), None);
+}
+
 /// Table 608: "when slave software decides to NACK a matched address".
 #[test]
 fn a_slave_can_refuse_its_address() {
@@ -1069,15 +1291,11 @@ fn what_is_not_modelled_is_a_fault() {
         (CFG, 1 << 4, "MONCLKSTR"),
         (CFG, 1 << 5, "HSCAPABLE"),
         (INTENSET, 1 << 16, "monitor"),
-        (MSTCTL, 1 << 3, "MSTDMA"),
         (MSTCTL, START | CONTINUE, "more than one"),
         (MSTCTL, CONTINUE, "MSTSTATE"),
         (MSTCTL, STOP, "MSTSTATE"),
-        (SLVCTL, 1 << 3, "SLVDMA"),
-        (SLVCTL, 1 << 8, "AUTOACK"),
-        (SLVCTL, 1 << 9, "AUTOMATCHREAD"),
         (SLVCTL, CONTINUE, "not pending"),
-        (SLVADR0, 1 << 15, "AUTONACK"),
+        (SLVADR1, 1 << 15, "reserved bit"),
         (INTSTAT, 0, "only read"),
         (MONRXDAT, 0, "I2C0"),
     ] {
@@ -1105,5 +1323,8 @@ fn what_is_not_modelled_is_a_fault() {
     bus.wait(us(1)).unwrap();
     assert!(bus.refusal(SLVCTL, NACK).contains("transmits"));
 
+    // NXP's driver of the DMA, `fsl_i2c_dma.c`, writes MSTDAT in bytes all the
+    // same, which is for the DMA alone here.
     assert!(i2c(MSTEN).b.0.write(MSTDAT, Size::Byte, 1).is_err());
+    assert!(i2c(SLVEN).b.0.write(SLVDAT, Size::Byte, 1).is_err());
 }

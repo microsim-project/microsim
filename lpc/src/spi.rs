@@ -9,8 +9,8 @@
 //! A fault: TXIGNORE of a master, or set with more than the control half of
 //! FIFOWR, a master's frame for no slave or for another one before the end of
 //! the transfer, a change of CFG, DLY or DIV during a transfer, and a slave
-//! select that ends within a frame. So are the requests and wake-ups of the
-//! DMA, a read of an empty receive FIFO, and data for a FIFO that is not
+//! select that ends within a frame. So are the wake-ups for the DMA,
+//! a read of an empty receive FIFO, and data for a FIFO that is not
 //! enabled.
 //!
 //! # Timing model
@@ -358,6 +358,15 @@ impl Spi {
 
     pub fn is_requesting(&self) -> bool {
         self.fifos.pending(self.intstat() != 0) != 0
+    }
+
+    /// Whether it requests a transfer of the DMA to receive, and to transmit.
+    pub fn dma_requests(&self) -> (bool, bool) {
+        self.fifos.dma_requests()
+    }
+
+    pub fn narrow_read(&mut self, offset: u32, size: Size, cx: &mut BusCx) -> Result<u32, Refused> {
+        self.fifos.narrow_read(offset, size, cx)
     }
 
     pub fn read(&mut self, offset: u32, cx: &mut BusCx) -> Result<u32, Refused> {

@@ -26,22 +26,23 @@ What changes for users of `microsim-lpc`.
   finding.
 - LPC55S69: the selection of a Flexcomm interface's function, its function clock
   and its pins, and the USART in asynchronous mode, with its FIFOs and interrupts.
-  The I2S, the synchronous, 32 kHz, LIN and RS-485 modes, autobaud and
-  the requests of the DMA are faults.
+  The I2S, the synchronous, 32 kHz, LIN and RS-485 modes and autobaud are
+  faults.
 - LPC55S69: the Flexcomm interfaces as SPIs, master and slave, with their FIFOs,
   delays, stalls and interrupts, also the high-speed one. A clock above the limit
   of the data sheet and a MISO that changes too late are findings.
 - LPC55S69: the Flexcomm interfaces as I2Cs, master and slave, up to Fast-mode
-  Plus, with clock stretching, arbitration, the qualified address, the time-outs
-  and the interrupts. The monitor, High-speed mode, the automatic operation and
-  the requests of the DMA are faults.
+  Plus, with clock stretching, arbitration, the qualified address, the time-outs,
+  the automatic operation and the interrupts. The monitor and High-speed mode are
+  faults.
 - LPC55S69: the pin interrupts and the pattern match of PINT, with the pins that
   INPUTMUX selects, and the group interrupts of GINT0 and GINT1.
 - LPC55S69: the CTIMERs, with their function clocks, matches, PWM and match
   outputs, captures and counter mode.
 - LPC55S69: the DMAs, DMA0 and DMA1, with linked descriptors, bursts, priorities
   and chained channels, and the triggers by software, pin interrupts and
-  CTIMERs. The triggers of the comparator, the SCTimer and the Hash-Crypt engine
+  CTIMERs. The FIFOs of the USARTs and SPIs and the data of the I2Cs request
+  transfers. The triggers of the comparator, the SCTimer and the Hash-Crypt engine
   are faults.
 - LPC55S69: the MRT, but for its one-shot stall mode.
 - LPC55S69: the micro-tick timer, UTICK, with its captures.
