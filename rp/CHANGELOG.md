@@ -40,7 +40,8 @@ What changes for users of `microsim-rp`.
 - RP2040: setting AVAILABLE in a USB buffer control register together with the
   bits next to it, or less than a cycle of `clk_usb` after them, is a finding of
   the kind `SetupTime`, as the controller may see it first. The example in the
-  datasheet does so. The Pico SDK's `stdio_usb` and TinyUSB do not.
+  datasheet does so. The Pico SDK's `stdio_usb` and TinyUSB as a device do not,
+  but TinyUSB as a host does for all endpoints but a device's endpoint 0.
 - RP2040: the USB device's isochronous endpoints and its remote wakeup are
   modelled. They were faults.
 - RP2040: the USB controller can be a host. It pulls the lines down, tells of a

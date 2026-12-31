@@ -2,3 +2,4 @@
 //! one runs only if it is a module here.
 
 mod boot_rom;
+mod keyboard;

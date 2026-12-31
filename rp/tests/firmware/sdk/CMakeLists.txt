@@ -22,8 +22,13 @@ target_link_libraries(measure pico_stdlib hardware_adc hardware_dma)
 add_executable(launch launch.c)
 target_link_libraries(launch pico_stdlib pico_multicore)
 
+add_executable(keys keys.c)
+target_include_directories(keys PRIVATE keys)
+target_link_libraries(keys pico_stdlib tinyusb_host)
+
 # No debugging information, which has the paths of the machine that built it.
 target_link_options(divide PRIVATE -Wl,--strip-debug)
 target_link_options(shout PRIVATE -Wl,--strip-debug)
 target_link_options(measure PRIVATE -Wl,--strip-debug)
 target_link_options(launch PRIVATE -Wl,--strip-debug)
+target_link_options(keys PRIVATE -Wl,--strip-debug)
