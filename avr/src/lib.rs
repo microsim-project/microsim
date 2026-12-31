@@ -330,7 +330,7 @@ pub const CHIPS: &[fn() -> Result<microsim_desc::Chip, microsim_desc::Error>] = 
 
 pub use alu::Cycles;
 #[cfg(feature = "classic")]
-pub use cpu::Cpu;
+pub use cpu::{AvrCpu, Cpu};
 #[cfg(feature = "classic")]
 pub use device::Device;
 pub use error::Error;

@@ -36,7 +36,7 @@ use microsim_desc::{PadDrivers, param_set};
 use microsim_loader::{LoadError, Segment};
 use microsim_proto::usb::{Connection, Pins as UsbPins};
 
-use super::cpu::{self, Cpu, Snapshot, flag};
+use super::cpu::{self, AvrCpu, Cpu, InstructionSet, Snapshot, flag};
 use super::device::{Device, FlowPins, Gated, Model, Pin, Planned, PortControl, SignalPin};
 pub use super::eeprom::Eeprom;
 use super::fuses::{self, Place, Selected};
@@ -694,7 +694,7 @@ const UNSEEN: u64 = 1;
 
 /// The cycles of the chip's clock that pass, as the CPU wakes from a mode that
 /// stops clkI/O, before clkI/O runs again. They are part of the cycles that
-/// waking adds to the response (`Cpu::perform`). An Elegoo Mega 2560
+/// waking adds to the response (`AvrCpu::perform`). An Elegoo Mega 2560
 /// (`tests/firmware/sleep.c`) counts 2 fewer cycles of clkI/O from SLEEP to
 /// the handler, from those modes, than the CPU takes.
 const CLOCKS_LATER: u64 = 2;
@@ -1602,7 +1602,7 @@ impl Bus for InstructionBus<'_> {
     }
 }
 
-impl Cpu {
+impl<S: InstructionSet> AvrCpu<S> {
     /// Enter the handler for `entry`, or else execute one instruction.
     fn perform(&mut self, entry: Option<Entry>, bus: &mut InstructionBus) -> Result<(), Stopped> {
         let Some(Entry { vector, address }) = entry else {
@@ -1611,7 +1611,7 @@ impl Cpu {
             return Ok(());
         };
         // An interrupt that wakes the CPU takes its response's cycles again
-        // (`Cpu::interrupt_cycles`), and the CPU sees its flag no earlier
+        // (`AvrCpu::interrupt_cycles`), and the CPU sees its flag no earlier
         // than the edge after the one that raised it: the cycle that
         // `UNSEEN` hides awake passes too. An Elegoo Mega 2560
         // (`tests/firmware/sleep.c`) enters a handler from idle mode 6 cycles
@@ -1750,7 +1750,7 @@ pub trait Avr {
     fn image_load(&mut self, image: &Image) -> Result<(), LoadError>;
 }
 
-impl Avr for Mcu {
+impl<S: InstructionSet> Avr for Machine<AvrCpu<S>> {
     fn eeprom(&self) -> &Eeprom {
         let peripherals = &self.chip.io.peripherals;
         let eeprom = peripherals.find("EEPROM").expect("the chip has an EEPROM");
@@ -3373,7 +3373,7 @@ fn model_add(
     }
 }
 
-impl Core for Cpu {
+impl<S: InstructionSet> Core for AvrCpu<S> {
     type Memory = Memory;
     type Config = Config;
 
@@ -3401,7 +3401,11 @@ impl Core for Cpu {
     /// ATmega16U2, reads as. The model has it read 0 too. Pins of their own are
     /// named `XTAL1` and `XTAL2`.
     #[expect(clippy::too_many_lines, reason = "builds the chip in one pass, each step once")]
-    fn build(sim: &mut Builder, config: Config, wiring: chip::Wiring) -> Result<Mcu, BuildError> {
+    fn build(
+        sim: &mut Builder,
+        config: Config,
+        wiring: chip::Wiring,
+    ) -> Result<Machine<Self>, BuildError> {
         let refused = |why| BuildError::Config { chip: config.device.part.clone(), why };
         let Clocking { rc, watchdog_hz, selected, clock, delay } =
             config.clocking(sim).map_err(refused)?;
@@ -3642,7 +3646,13 @@ impl Core for Cpu {
         for pin in switched.into_iter().flatten() {
             sim.drive(pin.driver, if pin.at_reset { Drive::High } else { Drive::Low });
         }
-        Ok(Machine::new(&device.part[..], Cpu::new(config), memory, chip, packaged(device, names)))
+        Ok(Machine::new(
+            &device.part[..],
+            AvrCpu::new(config),
+            memory,
+            chip,
+            packaged(device, names),
+        ))
     }
 
     fn now(&self) -> u64 {
@@ -3650,16 +3660,16 @@ impl Core for Cpu {
     }
 
     fn reset(&mut self, _: &mut Memory) {
-        Cpu::reset(self);
+        AvrCpu::reset(self);
     }
 
     fn power_on(&mut self, _: &mut Memory) {
-        Cpu::power_on(self);
+        AvrCpu::power_on(self);
     }
 
     /// A word address, as the boot loader reset is.
     fn start_from(&mut self, address: u32) {
-        Cpu::start_from(self, address);
+        AvrCpu::start_from(self, address);
     }
 
     fn advance(

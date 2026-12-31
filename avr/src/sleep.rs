@@ -38,7 +38,7 @@
 //! (sections 10.7 and 10.8), or 60 µs if BODS turned the brown-out detector off
 //! and that is longer (section 10.2). Then the CPU takes the interrupt, which
 //! takes its response and a cycle more than awake, as from idle mode, and
-//! clkI/O runs again 2 cycles into that (`Cpu::perform` in `chip.rs`). "If
+//! clkI/O runs again 2 cycles into that (`AvrCpu::perform` in `chip.rs`). "If
 //! the level disappears before the end of the Start-up Time, the MCU will
 //! still wake up, but no interrupt will be generated": it goes on after
 //! SLEEP.

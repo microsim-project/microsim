@@ -3,6 +3,8 @@
 //! the crate has one.
 
 use super::*;
+use crate::ComponentFault;
+use crate::alu::Z;
 
 /// Flash of the ATmega2560, in words. DS40002211A section 8.1.
 const FLASH_WORDS: u32 = 0x2_0000;
