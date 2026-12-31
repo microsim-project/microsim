@@ -12,6 +12,17 @@ exclude.workspace = true
 # The tests are one binary, tests/tests.rs.
 autotests = false
 
+[package.metadata.docs.rs]
+all-features = true
+
+[features]
+# The ARMv6-M core of the Cortex-M0+.
+armv6m = []
+# The ARMv7-M core of the Cortex-M4.
+armv7m = []
+# The ARMv8-M core of the Cortex-M33.
+armv8m = []
+
 [dependencies]
 microsim-core.workspace = true
 microsim-loader.workspace = true

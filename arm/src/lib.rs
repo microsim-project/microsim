@@ -5,36 +5,55 @@
 //!
 //! Each core includes its own registers at 0xE000_E000: the NVIC, SysTick
 //! and the System Control Block, in [`scs`], [`v7m::scs`] and [`v8m::scs`].
+//!
+//! Each architecture needs its feature: `armv6m`, `armv7m` or `armv8m`. None is
+//! on by default.
+
+#![cfg_attr(
+    not(all(feature = "armv6m", feature = "armv7m", feature = "armv8m")),
+    allow(dead_code, reason = "the shared modules have what only some of the cores use")
+)]
 
 use microsim_core::ComponentFault;
 pub use microsim_core::peripheral::Size;
 
 mod alu;
 pub mod bare;
+#[cfg(feature = "armv6m")]
 pub mod cpu;
 pub mod deep_sleep;
+#[cfg(any(feature = "armv7m", feature = "armv8m"))]
 mod faults;
 pub mod fp_flags;
 pub mod mcu;
 pub mod nvic;
+#[cfg(feature = "armv6m")]
 pub mod scs;
+#[cfg(any(feature = "armv7m", feature = "armv8m"))]
 mod softfloat;
 mod step;
 mod systick;
+#[cfg(any(feature = "armv7m", feature = "armv8m"))]
 mod thumb2;
+#[cfg(feature = "armv7m")]
 pub mod v7m;
+#[cfg(feature = "armv8m")]
 pub mod v8m;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "armv6m"))]
 mod exception_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "armv6m", feature = "armv7m", feature = "armv8m"))]
 mod mcu_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "armv6m"))]
 mod tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "armv6m", feature = "armv7m"))]
 mod two_core_tests;
 
-pub use cpu::{Config, Cpu, Cycles};
+#[cfg(feature = "armv6m")]
+pub use cpu::{Config, Cpu};
+
+/// CPU cycles taken by an instruction.
+pub type Cycles = u32;
 
 /// What the CPU core needs from the rest of the chip.
 ///

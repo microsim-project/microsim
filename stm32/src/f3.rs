@@ -227,7 +227,7 @@ mod tests {
     use microsim_core::chip::BuildError;
 
     use super::*;
-    use crate::{Config, CoreConfig, Description, Family, Standalone};
+    use crate::{Config, CoreConfig, Description, Family};
 
     /// A chip of the series with what a test needs: an ARMv7-M core, the
     /// memories, the option bytes, the oscillators' pins and their ports, and a
@@ -347,10 +347,11 @@ checked = true
     }
 
     /// A chip with an ARMv7-M core is not built around the ARMv6-M one.
+    #[cfg(feature = "armv6m")]
     #[test]
     fn a_chip_of_the_series_is_not_built_around_an_armv6m_core() {
         assert_eq!(
-            Standalone::new(sample()).err(),
+            crate::Standalone::new(sample()).err(),
             refusal("its core is ARMv7-M: build it as a v7m::Mcu")
         );
     }

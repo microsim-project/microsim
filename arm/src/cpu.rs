@@ -27,14 +27,12 @@ use std::convert::Infallible;
 use microsim_core::chip::IoAccess;
 
 use super::{Answer, Bus, ComponentFault, Size};
+pub use crate::Cycles;
 pub use crate::alu::flag;
 use crate::alu::{add_with_carry, sign_extend};
 use crate::deep_sleep::{self, DeepSleep};
 use crate::scs::{self, Scs, exception};
 use crate::step::{self, Cx, Finished, Slowly, Stepping, Waiting};
-
-/// CPU cycles taken by an instruction.
-pub type Cycles = u32;
 
 /// From the last instruction boundary to the first instruction of the
 /// handler. Cortex-M0+ TRM, with no wait states.

@@ -9,7 +9,7 @@ repository.workspace = true
 autotests = false
 
 [dependencies]
-microsim-arm.workspace = true
+microsim-arm = { workspace = true, features = ["armv6m", "armv7m", "armv8m"] }
 microsim-asm.workspace = true
 microsim-avr.workspace = true
 microsim-core.workspace = true

@@ -44,6 +44,8 @@ Only what the names do not say:
 - Each STM32 series has a feature in `stm32`, which `full` turns on too. A new
   series gets one, and a line in the README and in the checks. `registry` and
   `microsim` have a feature of the same name, which their `stm32` turns on.
+- Each ARM architecture has a feature in `arm`, which the crates of the chips turn
+  on for their cores. `microsim` has them too.
 - Crates that are not part of the product, such as those in `tools`, have
   `publish = false` in their `Cargo.toml`. Every other crate is published.
 - `bench` has the benchmarks of the cores, chips and peripherals, in one table
@@ -123,7 +125,7 @@ model. Read what it says from the extract, never from memory.
   it does not run. To run one file, name its module:
 
   ```sh
-  cargo test -p microsim-stm32 --test tests blink::
+  cargo test -p microsim-stm32 --all-features --test tests blink::
   ```
 - The differential tests against simavr, Unicorn, Hazard3's RTL, ucsim_stm8,
   GDB's MSP430 simulator and Microchip's simulator are `#[ignore]`d. `nix

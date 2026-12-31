@@ -44,9 +44,15 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use microsim_arm::mcu::{Builder, Describe, Layout};
+#[cfg(any(feature = "armv6m", feature = "armv7m", feature = "armv8m"))]
+use microsim_arm::mcu::Describe;
+use microsim_arm::mcu::{Builder, Layout};
+#[cfg(feature = "armv8m")]
 use microsim_arm::nvic::MAX_IRQS;
-use microsim_arm::{v7m, v8m};
+#[cfg(feature = "armv7m")]
+use microsim_arm::v7m;
+#[cfg(feature = "armv8m")]
+use microsim_arm::v8m;
 use microsim_core::chip::oscillator::Pins;
 use microsim_core::chip::{BuildError, DomainId, NoSuchPad, Supply, SupplyPin, Wiring};
 use microsim_core::param::{self, Params};
@@ -268,6 +274,7 @@ use gate::{Gate, Gates};
 use hsi::Hsi;
 use lsi::Lsi;
 use memory_map::MemoryMap;
+#[cfg(feature = "armv6m")]
 pub use microsim_arm::mcu::{Mcu, Standalone};
 pub use microsim_core::param::Param;
 pub use microsim_core::sim::Stop;
@@ -984,8 +991,11 @@ impl Description {
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug)]
 pub enum CoreConfig {
+    #[cfg(feature = "armv6m")]
     Armv6m(microsim_arm::Config),
+    #[cfg(feature = "armv7m")]
     Armv7m(v7m::Config),
+    #[cfg(feature = "armv8m")]
     Armv8m(v8m::Config),
     /// WCH's, for `microsim-ch32`.
     QingkeV2a,
@@ -995,8 +1005,11 @@ impl CoreConfig {
     /// Why a chip with this core is not built around another.
     fn other(self) -> &'static str {
         match self {
+            #[cfg(feature = "armv6m")]
             CoreConfig::Armv6m(_) => "its core is ARMv6-M: build it as an Mcu",
+            #[cfg(feature = "armv7m")]
             CoreConfig::Armv7m(_) => "its core is ARMv7-M: build it as a v7m::Mcu",
+            #[cfg(feature = "armv8m")]
             CoreConfig::Armv8m(_) => "its core is ARMv8-M: build it as a v8m::Mcu",
             CoreConfig::QingkeV2a => "its core is a QingKe V2A: build it with microsim-ch32",
         }
@@ -1518,8 +1531,13 @@ fn stops(family: Family, pwr: Option<&str>) -> Option<fn(&str) -> bool> {
 /// ARMv8-M core has its vector table at the start of the flash, `flash`, after
 /// reset: the U5's is at the address in the option NSBOOTADD0, which is that as
 /// shipped (RM0456 rev 7 table 25), and a config refuses another.
+#[cfg_attr(
+    not(all(feature = "armv6m", feature = "armv7m", feature = "armv8m")),
+    allow(unused_variables, reason = "only some of the cores use them")
+)]
 fn core_config(chip: &Chip, deep_sleep: bool, flash: u32) -> Result<(CoreConfig, u64), Error> {
     let config = match &chip.core {
+        #[cfg(feature = "armv6m")]
         Core::Arm(core) => (
             CoreConfig::Armv6m(microsim_arm::Config {
                 multiply_cycles: core.multiply_cycles,
@@ -1535,6 +1553,7 @@ fn core_config(chip: &Chip, deep_sleep: bool, flash: u32) -> Result<(CoreConfig,
             }),
             core.reset_hz,
         ),
+        #[cfg(feature = "armv7m")]
         Core::Armv7m(core) => (
             CoreConfig::Armv7m(v7m::Config {
                 irq_count: core.interrupts,
@@ -1552,12 +1571,14 @@ fn core_config(chip: &Chip, deep_sleep: bool, flash: u32) -> Result<(CoreConfig,
             }),
             core.reset_hz,
         ),
+        #[cfg(feature = "armv8m")]
         Core::Armv8m(core) if core.interrupts > MAX_IRQS => {
             return error(format!(
                 "{}'s core has {} interrupts, but its model takes up to {MAX_IRQS}",
                 chip.name, core.interrupts
             ));
         }
+        #[cfg(feature = "armv8m")]
         Core::Armv8m(core) => (
             CoreConfig::Armv8m(v8m::Config {
                 irq_count: core.interrupts,
@@ -2470,6 +2491,7 @@ impl From<&'static Description> for Config {
     }
 }
 
+#[cfg(feature = "armv6m")]
 impl Describe for Config {
     fn supplies(&self) -> Vec<SupplyPin> {
         self.device.supplies.clone()
@@ -2490,6 +2512,7 @@ impl Describe for Config {
     }
 }
 
+#[cfg(feature = "armv7m")]
 impl Describe<v7m::Config> for Config {
     fn supplies(&self) -> Vec<SupplyPin> {
         self.device.supplies.clone()
@@ -2510,6 +2533,7 @@ impl Describe<v7m::Config> for Config {
     }
 }
 
+#[cfg(feature = "armv8m")]
 impl Describe<v8m::Config> for Config {
     fn supplies(&self) -> Vec<SupplyPin> {
         self.device.supplies.clone()
@@ -2666,6 +2690,7 @@ fn pad_drivers(
     Ok((pad_drivers, nrst))
 }
 
+#[cfg(feature = "armv6m")]
 impl Describe for &'static Description {
     fn supplies(&self) -> Vec<SupplyPin> {
         self.supplies.clone()
@@ -2680,6 +2705,7 @@ impl Describe for &'static Description {
     }
 }
 
+#[cfg(feature = "armv7m")]
 impl Describe<v7m::Config> for &'static Description {
     fn supplies(&self) -> Vec<SupplyPin> {
         self.supplies.clone()
@@ -2694,6 +2720,7 @@ impl Describe<v7m::Config> for &'static Description {
     }
 }
 
+#[cfg(feature = "armv8m")]
 impl Describe<v8m::Config> for &'static Description {
     fn supplies(&self) -> Vec<SupplyPin> {
         self.supplies.clone()
@@ -2915,8 +2942,12 @@ fn memories<K>(chip: &Description, builder: &mut Builder<K>) {
     if let Some((ccm, ccm_size)) = chip.ccm {
         builder.core_ram("ccm", ccm, ccm_size, 0);
     }
-    if !matches!(chip.core, CoreConfig::Armv8m(_)) {
-        builder.alias(0, "flash");
+    match chip.core {
+        #[cfg(feature = "armv8m")]
+        CoreConfig::Armv8m(_) => {}
+        _ => {
+            builder.alias(0, "flash");
+        }
     }
     if let Some((base, size)) = chip.sram2 {
         let page_1 = memory_map::SRAM2_PAGE_1;
@@ -3450,6 +3481,7 @@ fLSI = { type = "frequency", typical = "32 kHz", checked = true }
     }
 
     /// A chip with an ARMv6-M core is not built around the ARMv7-M one.
+    #[cfg(feature = "armv7m")]
     #[test]
     fn a_chip_with_an_armv6m_core_is_not_built_around_an_armv7m_core() {
         let device: &'static Description = Box::leak(Box::new(sample(unchanged).unwrap()));

@@ -1,8 +1,8 @@
 //! Tests of RCC on the STM32F303xE, on its own: RM0316 rev 10 chapter 9 and
 //! DocID026415 rev 5.
 
-use microsim_arm::Config;
 use microsim_arm::mcu::Builder;
+use microsim_arm::v7m::Config;
 use microsim_core::sim::{Clock, Sim};
 
 use super::*;
@@ -49,7 +49,7 @@ fn bench_of(param: Param) -> Bench {
     let hz = device.reset_hz;
     let mut sim = Sim::new();
     let rails = sim.rails_add("VCC", "GND");
-    let mut builder = Builder::new("TEST", Config::cortex_m0plus(), hz);
+    let mut builder = Builder::new("TEST", Config::cortex_m4f(), hz);
     let mut chip = sim.component_build("U1", None).on(rails);
     let start_up = device.hsi_start_up.nearest(param, 0).unwrap();
     let hsi = Hsi { rate: device.family.hsi.hz.into(), start_up };

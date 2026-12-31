@@ -5,6 +5,9 @@ ARMv7-M core of the Cortex-M4 and the ARMv8-M core of the Cortex-M33, each with
 its NVIC, SysTick and System Control Block. The Cortex-M33 can have the Security
 Extension, and then stays in the Security state it starts in.
 
+Each architecture needs its feature, and none is on by default: `armv6m`,
+`armv7m` or `armv8m`.
+
 The crate also has a bare machine with only flash and RAM, for running programs
 without a chip around them. The chips are in crates of their own, such as
 `microsim-stm32`.

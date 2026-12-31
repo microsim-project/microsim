@@ -5,7 +5,12 @@ re-exports. The crates' own changelogs have the detail.
 
 ## 0.3.0 (unreleased)
 
-- Breaking: the feature `py32` no longer turns on `stm32`, only `arm`. Turn on
+- Each ARM architecture has a feature: `armv6m`, `armv7m` and `armv8m`. `arm`
+  turns on all of them, as before.
+- Breaking: the features of the chips turn on only the ARM architecture of their
+  cores, no longer `arm`. Turn on `arm` too to use the other cores of
+  `microsim::arm`.
+- Breaking: the feature `py32` no longer turns on `stm32`. Turn on
   `stm32` or the feature of a series too to use `microsim::stm32`.
 - Each series of the STM32 has a feature, which builds only its chips: `stm32c0`,
   `stm32f3`, `stm32f4`, `stm32g0` and `stm32u5`. `stm32` turns on all of them, as

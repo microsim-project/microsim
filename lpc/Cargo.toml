@@ -13,7 +13,7 @@ exclude.workspace = true
 autotests = false
 
 [dependencies]
-microsim-arm.workspace = true
+microsim-arm = { workspace = true, features = ["armv8m"] }
 microsim-core.workspace = true
 microsim-desc.workspace = true
 microsim-loader.workspace = true

@@ -164,6 +164,7 @@ fn options_that_are_not_modelled_are_refused() {
 }
 
 /// A chip with an ARMv8-M core is not built around another core.
+#[cfg(all(feature = "armv6m", feature = "armv7m"))]
 #[test]
 fn the_chip_is_built_around_its_own_core_only() {
     let why = "its core is ARMv8-M: build it as a v8m::Mcu";

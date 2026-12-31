@@ -71,5 +71,5 @@ pub(crate) fn heard<C: Cortex>(core: &mut C) -> bool {
     core.fp_output().is_some_and(|(output, _)| std::mem::take(&mut output.telling))
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "armv6m", feature = "armv7m", feature = "armv8m"))]
 mod tests;

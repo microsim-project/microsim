@@ -41,53 +41,59 @@ full = [
   "board",
 ]
 avr = ["dep:microsim-avr", "microsim-registry/avr"]
-arm = ["dep:microsim-arm"]
+# Every ARM architecture.
+arm = ["armv6m", "armv7m", "armv8m"]
+armv6m = ["dep:microsim-arm", "microsim-arm/armv6m"]
+armv7m = ["dep:microsim-arm", "microsim-arm/armv7m"]
+armv8m = ["dep:microsim-arm", "microsim-arm/armv8m"]
 riscv = ["dep:microsim-riscv"]
 stm8 = ["dep:microsim-stm8", "microsim-registry/stm8"]
 # Every series of the STM32.
 stm32 = ["stm32c0", "stm32f3", "stm32f4", "stm32g0", "stm32u5"]
-# STM32 chips are built from ARM cores, so each series brings `arm` along.
+# STM32 chips are built from ARM cores, so each series brings its architecture
+# along.
 stm32c0 = [
-  "arm",
+  "armv6m",
   "dep:microsim-stm32",
   "microsim-stm32/stm32c0",
   "microsim-registry/stm32c0",
 ]
 stm32f3 = [
-  "arm",
+  "armv7m",
   "dep:microsim-stm32",
   "microsim-stm32/stm32f3",
   "microsim-registry/stm32f3",
 ]
 stm32f4 = [
-  "arm",
+  "armv7m",
   "dep:microsim-stm32",
   "microsim-stm32/stm32f4",
   "microsim-registry/stm32f4",
 ]
 stm32g0 = [
-  "arm",
+  "armv6m",
   "dep:microsim-stm32",
   "microsim-stm32/stm32g0",
   "microsim-registry/stm32g0",
 ]
 stm32u5 = [
-  "arm",
+  "armv8m",
   "dep:microsim-stm32",
   "microsim-stm32/stm32u5",
   "microsim-registry/stm32u5",
 ]
-# PY32 chips are built from ARM cores, so this brings `arm` along.
-py32 = ["arm", "dep:microsim-py32", "microsim-registry/py32"]
+# PY32 chips are built from ARMv6-M cores, so this brings `armv6m` along.
+py32 = ["armv6m", "dep:microsim-py32", "microsim-registry/py32"]
 # WCH chips are built from RISC-V cores, so this brings `riscv` along.
 ch32 = ["riscv", "dep:microsim-ch32", "microsim-registry/ch32"]
 msp430 = ["dep:microsim-msp430", "microsim-registry/msp430"]
-# Raspberry Pi chips are built from ARM and RISC-V cores, so this brings `arm`
+# Raspberry Pi chips are built from ARM and RISC-V cores, so this brings `armv6m`
 # and `riscv` along.
-rp = ["arm", "riscv", "dep:microsim-rp", "microsim-registry/rp"]
-# Nordic chips are built from ARM cores, so this brings `arm` along.
-lpc = ["arm", "dep:microsim-lpc", "microsim-registry/lpc"]
-nrf = ["arm", "dep:microsim-nrf", "microsim-registry/nrf"]
+rp = ["armv6m", "riscv", "dep:microsim-rp", "microsim-registry/rp"]
+# NXP and Nordic chips are built from ARM cores, so these bring `armv8m` and
+# `armv7m` along.
+lpc = ["armv8m", "dep:microsim-lpc", "microsim-registry/lpc"]
+nrf = ["armv7m", "dep:microsim-nrf", "microsim-registry/nrf"]
 wdc = ["dep:microsim-wdc"]
 devices = ["dep:microsim-devices"]
 parts = ["dep:microsim-parts", "microsim-registry/parts"]

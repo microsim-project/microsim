@@ -1,8 +1,8 @@
 //! Tests of SYSCFG on the STM32F303xE, on its own: RM0316 rev 10 chapter 12.
 
-use microsim_arm::Config;
 use microsim_arm::fp_flags::{DZC, IDC, IOC, IXC, OFC, UFC};
 use microsim_arm::mcu::Builder;
+use microsim_arm::v7m::Config;
 use microsim_core::sim::{Clock, Sim};
 
 use super::*;
@@ -27,7 +27,7 @@ fn bench() -> Bench {
     let device = device();
     let mut sim = Sim::new();
     let rails = sim.rails_add("VCC", "GND");
-    let mut builder = Builder::new("TEST", Config::cortex_m0plus(), device.reset_hz);
+    let mut builder = Builder::new("TEST", Config::cortex_m4f(), device.reset_hz);
     let mut chip = sim.component_build("U1", None).on(rails);
     let oscillators = (crate::hsi::TEST, crate::lsi::TEST);
     let mut cx = Context::new(&mut chip, &mut builder, device.family, &device.gates, oscillators);

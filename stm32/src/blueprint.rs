@@ -4,10 +4,11 @@
 use std::collections::BTreeMap;
 use std::sync::{Mutex, PoisonError};
 
+#[cfg(feature = "armv6m")]
 use microsim_arm::Cpu;
 use microsim_core::chip::{BuildError, Die, Wiring};
 use microsim_core::param::{Param, Parameter};
-use microsim_core::part::{self, Blueprint, Handle, Item, Part, SetupError};
+use microsim_core::part::{Blueprint, Handle, Item, Part, SetupError};
 use microsim_core::sim::Sim;
 use microsim_desc::Chip;
 use microsim_loader::{EM_ARM, Segment};
@@ -17,18 +18,19 @@ use crate::{Config, Description, Error, Family};
 /// The part `part` of `chip`, such as `"STM32C031F4P"`, as it is shipped.
 /// `chip` is one of [`CHIPS`](crate::CHIPS).
 pub fn blueprint(chip: &Chip, part: &str) -> Result<Box<dyn Blueprint>, Error> {
-    blueprint_in(family(chip)?, chip, part)
+    let (family, place) = family(chip)?;
+    blueprint_with(family, chip, part, EM_ARM, place)
 }
 
 /// The part `part` of `chip`, a chip of `family`, as it is shipped: for a
 /// crate that defines a family of its own.
+#[cfg(feature = "armv6m")]
 #[doc(hidden)]
 pub fn blueprint_in(family: Family, chip: &Chip, part: &str) -> Result<Box<dyn Blueprint>, Error> {
-    let config = Config::new(description(family, chip, part)?);
-    Ok(Box::new(Stm32 { config, elf_machine: EM_ARM, place: part::place::<Cpu> }))
+    blueprint_with(family, chip, part, EM_ARM, microsim_core::part::place::<Cpu>)
 }
 
-/// [`blueprint_in`] for a family with another core than an ARMv6-M one: ELF
+/// `blueprint_in` for a family with another core than an ARMv6-M one: ELF
 /// files for it are for the machine `elf_machine`, and `place` places the part.
 #[doc(hidden)]
 pub fn blueprint_with(
@@ -42,17 +44,18 @@ pub fn blueprint_with(
     Ok(Box::new(Stm32 { config, elf_machine, place }))
 }
 
-/// Places a part in a simulation, as [`part::place`] does.
+/// Places a part in a simulation, as [`place`](microsim_core::part::place) does.
 #[doc(hidden)]
 pub type Place = fn(Config, &str, Wiring, &[Segment], &mut Sim) -> Result<Part, BuildError>;
 
-/// What a chip's description files do not give: its family.
-fn family(chip: &Chip) -> Result<Family, Error> {
+/// What a chip's description files do not give: its family, and what places it
+/// with its core.
+fn family(chip: &Chip) -> Result<(Family, Place), Error> {
     match &chip.name[..] {
         #[cfg(feature = "stm32c0")]
-        "STM32C031" => Ok(Family::C0),
+        "STM32C031" => Ok((Family::C0, microsim_core::part::place::<Cpu>)),
         #[cfg(feature = "stm32g0")]
-        "STM32G071" => Ok(Family::G0),
+        "STM32G071" => Ok((Family::G0, microsim_core::part::place::<Cpu>)),
         name => Err(Error { message: format!("the {name} is not a chip of this crate") }),
     }
 }

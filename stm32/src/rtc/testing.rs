@@ -2,11 +2,15 @@
 //! the registers of the STM32C0's: the bench, and values for the registers of
 //! all.
 
+#[cfg(feature = "armv6m")]
 use microsim_arm::mcu::Standalone;
 use microsim_asm::thumb_asm;
+#[cfg(feature = "armv6m")]
 use microsim_core::Fault;
+#[cfg(feature = "armv6m")]
 use microsim_core::sim::Stop;
 
+#[cfg(feature = "armv6m")]
 use super::*;
 
 pub(super) const RTC: u32 = 0x4000_2800;
@@ -41,6 +45,7 @@ pub(crate) const SLEEP: &[u8] = thumb_asm!(
     "
 );
 
+#[cfg(feature = "armv6m")]
 pub(crate) struct Bench {
     pub mcu: Standalone,
     /// The first edge of RTCCLK, and its period, in cycles.
@@ -51,6 +56,7 @@ pub(crate) struct Bench {
     pub counts_after: u64,
 }
 
+#[cfg(feature = "armv6m")]
 impl Bench {
     /// Enable the RTC's bus clock, which a reset disables.
     pub fn enable(&mut self) {

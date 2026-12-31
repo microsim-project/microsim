@@ -19,15 +19,16 @@ all-features = true
 # Every series.
 full = ["stm32c0", "stm32f3", "stm32f4", "stm32g0", "stm32u5"]
 # The STM32C0 series: the STM32C031.
-stm32c0 = []
+stm32c0 = ["armv6m"]
 # The STM32F3 series: the STM32F303.
-stm32f3 = []
+stm32f3 = ["armv7m"]
 # The STM32F4 series: the STM32F411.
-stm32f4 = []
+stm32f4 = ["armv7m"]
 # The STM32G0 series: the STM32G071.
-stm32g0 = []
+stm32g0 = ["armv6m"]
 # The STM32U5 series: the STM32U535 and the STM32U545.
 stm32u5 = [
+  "armv8m",
   "dep:aes",
   "dep:ghash",
   "dep:md-5",
@@ -36,6 +37,10 @@ stm32u5 = [
   "dep:sha1",
   "dep:sha2",
 ]
+# The cores, which the series turn on. `microsim-py32` turns on its own.
+armv6m = ["microsim-arm/armv6m"]
+armv7m = ["microsim-arm/armv7m"]
+armv8m = ["microsim-arm/armv8m"]
 
 [dependencies]
 microsim-desc.workspace = true

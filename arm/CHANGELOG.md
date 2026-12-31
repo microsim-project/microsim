@@ -4,6 +4,8 @@ What changes for users of `microsim-arm`.
 
 ## 0.3.0 (unreleased)
 
+- Breaking: each architecture needs its feature, and none is on by default:
+  `armv6m`, `armv7m` or `armv8m`.
 - Breaking: the noun comes first in the names of functions.
 - Breaking: uses `microsim-core` 0.3.0 and `microsim-loader` 0.3.0.
 - Needs Rust 1.95 or later. It was 1.91.

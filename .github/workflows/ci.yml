@@ -49,6 +49,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2.9.3
       # In tests, benches and examples too, with every feature.
       - run: cargo clippy --workspace --all-targets --all-features --locked -- -Dwarnings
+      # Without an architecture, and with each alone.
+      - run: |
+          for arch in "" armv6m armv7m armv8m; do
+            cargo clippy -p microsim-arm --all-targets --locked --features "$arch" -- -Dwarnings
+          done
       # Without a series, and with each alone.
       - run: |
           for series in "" stm32c0 stm32f3 stm32f4 stm32g0 stm32u5; do

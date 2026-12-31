@@ -1192,7 +1192,7 @@ mod g0_stop_tests;
 mod g0_tests;
 #[cfg(all(test, feature = "stm32c0", feature = "stm32g0"))]
 mod shutdown_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "armv6m"))]
 mod standby_testing;
 #[cfg(all(test, feature = "stm32c0"))]
 mod standby_tests;

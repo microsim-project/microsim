@@ -91,5 +91,5 @@ pub(crate) fn heard<C: Cortex>(core: &mut C) -> Option<Step> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "armv6m", feature = "armv7m", feature = "armv8m"))]
 mod tests;

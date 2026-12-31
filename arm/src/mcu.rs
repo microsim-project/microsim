@@ -18,7 +18,7 @@ use std::convert::Infallible;
 
 pub use microsim_core::chip::layout::{Layout, Memory};
 use microsim_core::chip::{
-    self, BuildError, Core, IoAccess, Machine, Request, Step, SupplyPin, Wiring, layout,
+    BuildError, Core, IoAccess, Machine, Request, Step, SupplyPin, Wiring, layout,
 };
 pub use microsim_core::chip::{Chip, Io};
 use microsim_core::peripheral::PeripheralId;
@@ -27,15 +27,23 @@ use microsim_core::{ComponentFault, Lines, sim};
 use crate::deep_sleep::{self, DeepSleep};
 use crate::fp_flags::{self, FpOutput};
 use crate::step::Slowly;
-use crate::{Answer, Bus, Config, Cpu, Cycles, Size, v7m, v8m};
+#[cfg(feature = "armv7m")]
+use crate::v7m;
+#[cfg(feature = "armv8m")]
+use crate::v8m;
+use crate::{Answer, Bus, Cycles, Size};
+#[cfg(feature = "armv6m")]
+use crate::{Config, Cpu};
 
 /// A Cortex-M0+ microcontroller: a device in a [`Sim`](sim::Sim). One with
 /// an ARMv7-M core is a [`v7m::Mcu`], and one with an ARMv8-M core a
 /// [`v8m::Mcu`].
+#[cfg(feature = "armv6m")]
 pub type Mcu = Machine<Cpu>;
 
 /// A simulation with a single Cortex-M0+ chip in it.
-pub type Standalone = chip::Standalone<Cpu>;
+#[cfg(feature = "armv6m")]
+pub type Standalone = microsim_core::chip::Standalone<Cpu>;
 
 /// An access that the instruction leaves to the chip.
 #[derive(Clone, Copy)]
@@ -190,9 +198,15 @@ impl Bus for MemoryBus<'_> {
     }
 }
 
+/// The config of the core that a [`Builder`] is for if it names none.
+#[cfg(feature = "armv6m")]
+type DefaultConfig = Config;
+#[cfg(not(feature = "armv6m"))]
+type DefaultConfig = Infallible;
+
 /// Describes a chip, to add it to a simulation: its [`Layout`], and the
 /// config of its core, `K`. See [`layout::Builder`].
-pub type Builder<K = Config> = layout::Builder<K>;
+pub type Builder<K = DefaultConfig> = layout::Builder<K>;
 
 /// What a chip is built from, such as a vendor's description of it, or a
 /// [`Builder`] itself, for a core whose config is `K`.
@@ -200,9 +214,9 @@ pub type Builder<K = Config> = layout::Builder<K>;
 /// That is [`Config`] for the ARMv6-M core, [`v7m::Config`] for the ARMv7-M
 /// one and [`v8m::Config`] for the ARMv8-M one.
 ///
-/// [`Standalone::new`](chip::Standalone::new) and [`Mcu::builder`] take
+/// [`Standalone::new`](microsim_core::chip::Standalone::new) and [`Mcu::builder`] take
 /// anything that implements it.
-pub trait Describe<K = Config>: Send + 'static {
+pub trait Describe<K = DefaultConfig>: Send + 'static {
     /// Describe the chip, adding the nets and drivers its peripherals need
     /// to its component, through `sim`, with its pins on the board's nets
     /// that `wiring` names.
@@ -218,18 +232,21 @@ pub trait Describe<K = Config>: Send + 'static {
     }
 }
 
+#[cfg(feature = "armv6m")]
 impl<D: Describe> From<D> for Box<dyn Describe> {
     fn from(describe: D) -> Self {
         Box::new(describe)
     }
 }
 
+#[cfg(feature = "armv7m")]
 impl<D: Describe<v7m::Config>> From<D> for Box<dyn Describe<v7m::Config>> {
     fn from(describe: D) -> Self {
         Box::new(describe)
     }
 }
 
+#[cfg(feature = "armv8m")]
 impl<D: Describe<v8m::Config>> From<D> for Box<dyn Describe<v8m::Config>> {
     fn from(describe: D) -> Self {
         Box::new(describe)
@@ -300,6 +317,7 @@ pub(crate) trait Cortex: Sized + Send + 'static {
         B::Io: 'static;
 }
 
+#[cfg(feature = "armv6m")]
 impl Cortex for Cpu {
     type Config = Config;
 
@@ -368,6 +386,7 @@ impl Cortex for Cpu {
     }
 }
 
+#[cfg(feature = "armv7m")]
 impl Cortex for v7m::Cpu {
     type Config = v7m::Config;
 
@@ -439,6 +458,7 @@ impl Cortex for v7m::Cpu {
     }
 }
 
+#[cfg(feature = "armv8m")]
 impl Cortex for v8m::Cpu {
     type Config = v8m::Config;
 
@@ -633,6 +653,7 @@ fn waiting<C: Cortex>(core: &mut C, request: IoRequest) -> Step {
     }
 }
 
+#[cfg(feature = "armv6m")]
 impl Core for Cpu {
     type Memory = Memory;
     type Config = Box<dyn Describe>;
@@ -703,6 +724,7 @@ impl Core for Cpu {
     }
 }
 
+#[cfg(feature = "armv7m")]
 impl Core for v7m::Cpu {
     type Memory = Memory;
     type Config = Box<dyn Describe<v7m::Config>>;
@@ -769,6 +791,7 @@ impl Core for v7m::Cpu {
     }
 }
 
+#[cfg(feature = "armv8m")]
 impl Core for v8m::Cpu {
     type Memory = Memory;
     type Config = Box<dyn Describe<v8m::Config>>;
@@ -844,6 +867,7 @@ pub const NMI_LINE: u32 = 32;
 /// DDI 0419E section B3.4: "The ARMv6-M NVIC architecture supports up to 32
 /// discrete interrupts, IRQ[31:0]". A chip whose peripherals request more
 /// is built wrong.
+#[cfg(feature = "armv6m")]
 fn nvic_lines(lines: &Lines) -> (u32, bool) {
     let nmi = 1 << NMI_LINE;
     let low = match lines.words() {
@@ -853,7 +877,7 @@ fn nvic_lines(lines: &Lines) -> (u32, bool) {
     low.expect("an ARMv6-M NVIC has no IRQ past IRQ31")
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "armv6m"))]
 mod tests {
     use super::*;
 

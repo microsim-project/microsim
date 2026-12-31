@@ -18,20 +18,23 @@
 //! |-----------|-------------|-----------------------------------------------|
 //! | `avr`     | `avr`       | the AVR core and the ATmega chips             |
 //! | `arm`     | `arm`       | the Cortex-M0+, Cortex-M4 and Cortex-M33 cores and a bare machine |
+//! | `armv6m`  | `arm`       | of these, only the Cortex-M0+                 |
+//! | `armv7m`  | `arm`       | of these, only the Cortex-M4                  |
+//! | `armv8m`  | `arm`       | of these, only the Cortex-M33                 |
 //! | `riscv`   | `riscv`     | the Hazard3 and QingKe V2A cores              |
 //! | `stm8`    | `stm8`      | the STM8 core, a bare machine and STM8S chips |
 //! | `stm32`   | `stm32`     | every series of the STM32 (turns on `arm`)    |
-//! | `stm32c0` | `stm32`     | the STM32C031 (turns on `arm`) |
-//! | `stm32f3` | `stm32`     | the STM32F303 (turns on `arm`) |
-//! | `stm32f4` | `stm32`     | the STM32F411 (turns on `arm`) |
-//! | `stm32g0` | `stm32`     | the STM32G071 (turns on `arm`) |
-//! | `stm32u5` | `stm32`     | the STM32U535 and STM32U545 (turns on `arm`) |
-//! | `py32`    | `py32`      | Puya PY32 chips (turns on `arm`)              |
+//! | `stm32c0` | `stm32`     | the STM32C031 (turns on `armv6m`) |
+//! | `stm32f3` | `stm32`     | the STM32F303 (turns on `armv7m`) |
+//! | `stm32f4` | `stm32`     | the STM32F411 (turns on `armv7m`) |
+//! | `stm32g0` | `stm32`     | the STM32G071 (turns on `armv6m`) |
+//! | `stm32u5` | `stm32`     | the STM32U535 and STM32U545 (turns on `armv8m`) |
+//! | `py32`    | `py32`      | Puya PY32 chips (turns on `armv6m`)              |
 //! | `ch32`    | `ch32`      | WCH CH32V chips: the CH32V003 (turns on `riscv`) |
 //! | `msp430`  | `msp430`    | the MSP430 core, a bare machine and two chips |
-//! | `rp`      | `rp`        | Raspberry Pi chips: the RP2040 and the RP2350 (turns on `arm` and `riscv`) |
-//! | `lpc`     | `lpc`       | NXP LPC chips: the LPC55S69 (turns on `arm`)  |
-//! | `nrf`     | `nrf`       | Nordic chips: the nRF52840 (turns on `arm`)   |
+//! | `rp`      | `rp`        | Raspberry Pi chips: the RP2040 and the RP2350 (turns on `armv6m` and `riscv`) |
+//! | `lpc`     | `lpc`       | NXP LPC chips: the LPC55S69 (turns on `armv8m`)  |
+//! | `nrf`     | `nrf`       | Nordic chips: the nRF52840 (turns on `armv7m`)   |
 //! | `wdc`     | `wdc`       | the W65C02S core and a board with a W65C22 and a W65C51N |
 //! | `devices` | `devices`   | things on the test bench, such as a serial port |
 //! | `parts`   | `parts`     | parts, such as the 74HC595 and the W25Q16JV flash |
@@ -43,9 +46,9 @@
 //! the feature of its series to `stm32`, as the models of the others take time
 //! to compile. `full` turns everything on.
 
-/// ARM Cortex-M0+, Cortex-M4 and Cortex-M33: the CPU cores and a bare machine
-/// with only flash and RAM. See [`microsim_arm`].
-#[cfg(feature = "arm")]
+/// ARM Cortex-M0+, Cortex-M4 and Cortex-M33: the CPU cores whose features are
+/// on, and a bare machine with only flash and RAM. See [`microsim_arm`].
+#[cfg(any(feature = "armv6m", feature = "armv7m", feature = "armv8m"))]
 pub use microsim_arm as arm;
 /// AVR: the CPU core, and chips built from their descriptions. See
 /// [`microsim_avr`].

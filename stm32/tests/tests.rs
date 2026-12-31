@@ -15,6 +15,7 @@ mod f303_echo;
 mod f411_description;
 #[cfg(feature = "stm32f4")]
 mod f411_firmware;
+#[cfg(feature = "armv6m")]
 mod family;
 #[cfg(feature = "stm32g0")]
 mod g071_description;

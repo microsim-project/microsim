@@ -7,7 +7,8 @@ What changes for users of `microsim-stm32`.
 - Breaking: each series needs its feature, and none is on by default: `stm32c0`,
   `stm32f3`, `stm32f4`, `stm32g0` or `stm32u5`. `full` turns on all of them.
   Without `stm32u5`, the crate does not depend on those that only its models use,
-  such as those for the AES and the PKA.
+  such as those for the AES and the PKA. `Mcu` and `Standalone` at the root are
+  there with `stm32c0` or `stm32g0`, whose chips they are for.
 - Breaking: the noun comes first in the names of functions.
 - Breaking: uses `microsim-arm` 0.3.0, `microsim-core` 0.3.0, `microsim-desc`
   0.3.0 and `microsim-loader` 0.3.0.

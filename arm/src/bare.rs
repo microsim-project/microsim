@@ -9,7 +9,13 @@ use std::convert::Infallible;
 use microsim_core::ComponentFault;
 use microsim_loader::{LoadError, Segment};
 
-use crate::{Answer, Bus, Config, Cpu, Cycles, Size, v7m, v8m};
+#[cfg(feature = "armv7m")]
+use crate::v7m;
+#[cfg(feature = "armv8m")]
+use crate::v8m;
+use crate::{Answer, Bus, Cycles, Size};
+#[cfg(feature = "armv6m")]
+use crate::{Config, Cpu};
 
 pub const FLASH_BASE: u32 = 0x0800_0000;
 pub const FLASH_SIZE: u32 = 32 * 1024;
@@ -129,6 +135,7 @@ pub trait BareCore {
     fn skip_until(&mut self, cycle: u64);
 }
 
+#[cfg(feature = "armv6m")]
 impl BareCore for Cpu {
     fn now(&self) -> u64 {
         Cpu::now(self)
@@ -159,6 +166,7 @@ impl BareCore for Cpu {
     }
 }
 
+#[cfg(feature = "armv7m")]
 impl BareCore for v7m::Cpu {
     fn now(&self) -> u64 {
         v7m::Cpu::now(self)
@@ -189,6 +197,7 @@ impl BareCore for v7m::Cpu {
     }
 }
 
+#[cfg(feature = "armv8m")]
 impl BareCore for v8m::Cpu {
     fn now(&self) -> u64 {
         v8m::Cpu::now(self)
@@ -219,11 +228,18 @@ impl BareCore for v8m::Cpu {
     }
 }
 
-pub struct Machine<C = Cpu> {
+/// The core of a [`Machine`] that names none.
+#[cfg(feature = "armv6m")]
+type DefaultCpu = Cpu;
+#[cfg(not(feature = "armv6m"))]
+type DefaultCpu = Infallible;
+
+pub struct Machine<C = DefaultCpu> {
     pub cpu: C,
     pub mem: Memory,
 }
 
+#[cfg(feature = "armv6m")]
 impl Machine {
     /// A machine with the fast multiplier, as ST builds the core in the
     /// STM32C0 (DS13867 rev 4 section 3.1: "a single-cycle multiplier"),
@@ -238,6 +254,7 @@ impl Machine {
     }
 }
 
+#[cfg(feature = "armv7m")]
 impl Machine<v7m::Cpu> {
     /// A machine with a Cortex-M4 as ST builds it into the STM32F303, that
     /// stops on a HardFault: test programs have no vector table beyond the
@@ -251,6 +268,7 @@ impl Machine<v7m::Cpu> {
     }
 }
 
+#[cfg(feature = "armv8m")]
 impl Machine<v8m::Cpu> {
     /// A machine with a Cortex-M33 as ST builds it into the STM32U5, that
     /// stops on a HardFault: test programs have no vector table beyond the
@@ -325,6 +343,7 @@ impl<C: BareCore> Machine<C> {
     }
 }
 
+#[cfg(feature = "armv6m")]
 impl Default for Machine {
     fn default() -> Self {
         Self::new()
