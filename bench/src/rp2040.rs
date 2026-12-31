@@ -12,7 +12,6 @@ use crate::benchmark::{Benchmark, Run, Work};
 // Each with a pin that shows it at work.
 pub const BENCHMARKS: &[Benchmark] = &[
     Benchmark { name: "rp2040/toggle", prepare: || prepare(toggle(), "GPIO0") },
-    Benchmark { name: "rp2040/uart", prepare: || prepare(uart(), "GPIO0") },
     Benchmark { name: "rp2040/spi", prepare: || prepare(spi(), "GPIO2") },
 ];
 
@@ -45,37 +44,6 @@ fn toggle() -> &'static [u8] {
             movs r1, #1
             str r1, [r0, #0x24]     @ GPIO_OE_SET
         1:  str r1, [r0, #0x1C]     @ GPIO_OUT_XOR
-            b 1b
-        "
-    )
-}
-
-/// Sends 0x55 over UART0 for ever, in bits of 64 cycles.
-fn uart() -> &'static [u8] {
-    thumb_asm!(
-        "
-            ldr r0, =0x4000F000     @ RESETS, clearing
-            ldr r1, =0x400120       @ UART0, IO_BANK0 and PADS_BANK0
-            str r1, [r0]
-            ldr r0, =0x40008000     @ CLOCKS
-            ldr r1, =0x800          @ ENABLE
-            str r1, [r0, #0x48]     @ CLK_PERI_CTRL
-            ldr r0, =0x40014000     @ IO_BANK0
-            movs r1, #2             @ a UART
-            str r1, [r0, #0x04]     @ GPIO0_CTRL
-            ldr r0, =0x40034000     @ UART0
-            movs r1, #4
-            str r1, [r0, #0x24]     @ UARTIBRD
-            movs r1, #0x70          @ 8 bits, with the FIFOs
-            str r1, [r0, #0x2C]     @ UARTLCR_H
-            ldr r1, =0x301          @ RXE, TXE and UARTEN
-            str r1, [r0, #0x30]     @ UARTCR
-            movs r1, #0x55
-            movs r2, #0x20          @ TXFF
-        1:  ldr r3, [r0, #0x18]     @ UARTFR
-            tst r3, r2
-            bne 1b
-            str r1, [r0]            @ UARTDR
             b 1b
         "
     )
@@ -142,7 +110,7 @@ fn code(elf: &[u8]) -> Vec<u8> {
 
 /// A boot ROM that starts the program in `elf` on core 0, with the stack at the
 /// top of the SRAM.
-fn rom(elf: &[u8]) -> Vec<u8> {
+pub fn rom(elf: &[u8]) -> Vec<u8> {
     let mut rom = vec![0; 0x4000];
     rom[..4].copy_from_slice(&0x2004_2000_u32.to_le_bytes());
     rom[4..8].copy_from_slice(&0x0000_0101_u32.to_le_bytes());

@@ -35,12 +35,15 @@
 
 mod args;
 mod benchmark;
+mod boards;
 mod cores;
 mod measure;
 mod results;
 mod rp2040;
 mod stm32c031;
 mod table;
+mod uart;
+mod usb;
 
 use std::process::ExitCode;
 
@@ -50,7 +53,14 @@ use results::Results;
 
 /// Every benchmark, in the order of the table.
 fn benchmarks() -> Vec<Benchmark> {
-    [&cores::benchmarks()[..], stm32c031::BENCHMARKS, rp2040::BENCHMARKS].concat()
+    [
+        &cores::benchmarks()[..],
+        stm32c031::BENCHMARKS,
+        rp2040::BENCHMARKS,
+        uart::BENCHMARKS,
+        usb::BENCHMARKS,
+    ]
+    .concat()
 }
 
 fn main() -> ExitCode {

@@ -2,6 +2,8 @@
 
 use std::fmt;
 
+use microsim_core::sim::{TaskCx, Time};
+
 /// One line of the table.
 #[derive(Clone, Copy)]
 pub struct Benchmark {
@@ -59,6 +61,14 @@ impl fmt::Display for Unit {
 pub fn firmware(path: &str) -> Vec<u8> {
     let path = format!("{}/../{path}", env!("CARGO_MANIFEST_DIR"));
     std::fs::read(&path).unwrap_or_else(|error| panic!("{path}: {error}"))
+}
+
+/// Ends the run in progress, which is the preparation, from a task that goes on
+/// in the run that is measured.
+pub async fn prepared(cx: &TaskCx) {
+    cx.stop();
+    // The run ends with this instant.
+    cx.delay(Time::from_us(1)).await;
 }
 
 #[cfg(test)]
