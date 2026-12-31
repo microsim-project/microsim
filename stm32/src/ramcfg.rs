@@ -7,27 +7,59 @@
 //! data from SRAMs, the number of wait states must be correctly programmed"
 //! (section 6.3.4). The model does not check SRAM4 and the backup SRAM, which
 //! firmware may leave unused, and WSC does not change how long an access takes.
-// TODO: measure on hardware what the wait states cost, and model them with those
-// of the flash.
 //!
-//! There are no ECC errors in the model, so that their flags in RAMCFG_MxISR
-//! stay clear, and clearing them does nothing. SRAMBUSY is set while a tamper
-//! has SRAM2 or the backup SRAM erased (see [`access`]). The erase keys are
-//! taken, but not an erase.
+//! SRAMER erases a memory, once the keys in RAMCFG_MxERKEYR have unlocked it,
+//! and does nothing without them. SRAMBUSY is set for as long as that takes, or
+//! an erase by a tamper. The guards of [`access`] keep the memory from being
+//! reached meanwhile, and the pages in RAMCFG_M2WPR1 and RAMCFG_M2WPR2 from
+//! being written.
+//!
+//! SRAM2 and the backup SRAM have the ECC of [`ecc`], which the options
+//! SRAM2_ECC and BKPRAM_ECC switch on at reset, and ECCE. Its errors set SEDC
+//! and DED, which RAMCFG_MxIER has request the interrupt or the NMI, and DED is
+//! a break of the timers with SYSCFG_CFGR2's SPL. "The associated ECC single
+//! error address RAMCFG_MxSEAR is updated only if the single error interrupt is
+//! enabled [...], and if the ALE bit is set" (section 6.3.2), and so is
+//! RAMCFG_MxDEAR with DEIE or ECCNMI (ES0587 rev 6 section 2.2.13).
+//!
+//! The flags themselves are set whether the interrupts are enabled or not, as
+//! section 6.3.2 has it. ES0587's title and workaround have it otherwise: "SRAM
+//! ECC error flags and addresses are updated only if interrupt is enabled".
 //!
 //! Not modelled, and a fault: accesses narrower than a word, of which chapter 6
-//! says nothing, accesses with the clock disabled in RCC, erasing an SRAM
-//! (SRAMER), the ECC (ECCE, ALE and RAMCFG_MxIER), the write protection of
-//! SRAM2 (RAMCFG_M2WPR1 and RAMCFG_M2WPR2), the registers of the SRAMs that the
-//! chip does not have, and reserved bits.
+//! says nothing, accesses with the clock disabled in RCC, SRAMER or a clear of
+//! ECCE without a new sequence of keys after the last, of which it does not say
+//! whether it takes one, an erase of the backup SRAM without its clock or DBP,
+//! or of an SRAM2 that TAMP blocks or that has protected pages, one while
+//! another runs, Stop mode during an erase, the ECC of SRAM2 on a chip built
+//! without SRAM2_ECC, the registers of the SRAMs that the chip does not have,
+//! and reserved bits.
+// TODO: measure on hardware:
+//
+// - what the wait states cost, and model them with those of the flash
+// - whether the keys unlock SRAMER and ECCE for more than one write
+// - whether RAMCFG_MxSEAR and RAMCFG_MxDEAR have an address or an offset
+// - whether SEDC and DED are set with SEIE and DEIE clear
 
-use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
+use std::task::Waker;
+
+use microsim_arm::nvic::NMI_LINE;
+use microsim_core::peripheral::{
+    BusCx, MemoryMapped, Peripheral, Reset, Size, WaitFor, WaitRequest,
+};
+use microsim_core::sim::net::{Drive, DriverId, Electrical};
 use microsim_core::{Finding, FindingKind, PeripheralFault};
 
+use self::access::{BACKUP, Guards, MEMORIES, SRAM2};
 use crate::gate::Gate;
-use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared};
+use crate::pwr::u5::monitor::BREAK_TIMERS;
+use crate::timer::internal_break_of;
+use crate::{
+    Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, signal_interrupt,
+};
 
 pub mod access;
+pub mod ecc;
 
 /// The offsets of a memory's registers from its first.
 const CR: u32 = 0x00;
@@ -50,6 +82,16 @@ const SRAMER: u32 = 1 << 8;
 const SRAMBUSY: u32 = 1 << 8;
 const ALE: u32 = 1 << 4;
 const ECCE: u32 = 1 << 0;
+// RAMCFG_MxIER, section 6.6.2.
+const ECCNMI: u32 = 1 << 3;
+const DEIE: u32 = 1 << 1;
+const SEIE: u32 = 1 << 0;
+// RAMCFG_MxISR and RAMCFG_MxICR, sections 6.6.3 and 6.6.6.
+const DED: u32 = 1 << 1;
+const SEDC: u32 = 1 << 0;
+/// The keys of RAMCFG_MxECCKEYR and RAMCFG_MxERKEYR, sections 6.6.9 and 6.6.10.
+const ECC_KEYS: [u32; 2] = [0xAE, 0x75];
+const ERASE_KEYS: [u32; 2] = [0xCA, 0x53];
 
 const fn register(name: &'static str, memory: u32, offset: u32) -> ModelledRegister {
     ModelledRegister { name, offset: STRIDE * (memory - 1) + offset, reset: Some(0) }
@@ -107,19 +149,113 @@ pub fn check(cx: &mut BusCx) {
     }
 }
 
+/// The write protection of SRAMER or ECCE.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Lock {
+    #[default]
+    Shut,
+    /// The first key has come.
+    Half,
+    Open,
+    /// It was open for a write that needed it.
+    Used,
+}
+
+impl Lock {
+    /// Take `value`, written to the key register whose keys are `keys`.
+    /// "Writing a wrong key reactivates the write protection."
+    fn key(&mut self, value: u32, keys: [u32; 2]) {
+        *self = match self {
+            Lock::Half if value == keys[1] => Lock::Open,
+            Lock::Half => Lock::Shut,
+            _ if value == keys[0] => Lock::Half,
+            _ => Lock::Shut,
+        };
+    }
+
+    /// Whether a write that needs the lock open takes effect.
+    fn open(&mut self) -> Result<bool, PeripheralFault> {
+        match self {
+            Lock::Shut | Lock::Half => Ok(false),
+            Lock::Open => {
+                *self = Lock::Used;
+                Ok(true)
+            }
+            Lock::Used => refused(
+                "a second write that the keys in RAMCFG_MxERKEYR or RAMCFG_MxECCKEYR unlock, \
+                 without new ones",
+            ),
+        }
+    }
+}
+
+/// The registers of one memory.
+#[derive(Clone, Copy, Debug, Default)]
+struct Registers {
+    /// WSC and ALE.
+    cr: u32,
+    ier: u32,
+    /// The cycle until which an erase by SRAMER runs.
+    erases_until: u64,
+    erase_lock: Lock,
+    ecc_lock: Lock,
+}
+
 /// The RAM configuration controller.
 pub struct Ramcfg {
     base: u32,
     names: Names,
     gate: Gate,
-    /// WSC of memories 1 to 5. The chip has no memory 3.
-    waits: [u32; 5],
+    irq: u32,
+    /// The registers of memories 1 to 5. The chip has no memory 3.
+    memories: [Registers; MEMORIES],
+    /// The pages of SRAM2 in RAMCFG_M2WPR1 and RAMCFG_M2WPR2.
+    protected: u64,
+    /// The memories whose ECC the option bytes switch on.
+    ecc_at_reset: [bool; MEMORIES],
+    guards: Guards,
+    requests: bool,
+    /// The driver of the NMI, and those of the timers' breaks, and whether they
+    /// are high.
+    nmi: DriverId,
+    breaks: [DriverId; BREAK_TIMERS.len()],
+    driven: [bool; 2],
+    waker: Option<Waker>,
+    /// The cycle that it waits for, the end of an erase.
+    wait: Option<u64>,
 }
 
-pub fn add(description: &PeripheralDescription, _chip: &Description, cx: &mut Context) {
-    let gate = cx.gate(&description.name);
-    let names = Names::new(description);
-    cx.add(description, Ramcfg { base: description.base, names, gate, waits: [0; 5] });
+pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    let &[irq] = description.interrupts.as_slice() else { panic!("RAMCFG has one interrupt") };
+    let ecc_at_reset = std::array::from_fn(|memory| ecc::is_on(memory, &cx.options));
+    for (ecc, on) in cx.shared.srams.ecc.iter_mut().zip(ecc_at_reset) {
+        ecc.on = on;
+    }
+    let nmi = cx.signal("RAMCFG_ECC_NMI");
+    signal_interrupt::add("RAMCFG_NMI", nmi, NMI_LINE, cx);
+    let nmi = cx.sim.driver_add(nmi, Electrical::PLACEHOLDER);
+    cx.sim.drive(nmi, Drive::Low);
+    let breaks = BREAK_TIMERS.map(|timer| {
+        let net = cx.signal(&internal_break_of(timer));
+        cx.sim.driver_add(net, Electrical::PLACEHOLDER)
+    });
+    let ramcfg = Ramcfg {
+        base: description.base,
+        names: Names::new(description),
+        gate: cx.gate(&description.name),
+        irq,
+        memories: Default::default(),
+        protected: 0,
+        ecc_at_reset,
+        guards: Guards::new(chip),
+        requests: false,
+        nmi,
+        breaks,
+        driven: [false; 2],
+        waker: None,
+        wait: None,
+    };
+    cx.add(description, ramcfg);
 }
 
 /// RAMCFG refusing something it does not model.
@@ -149,33 +285,129 @@ impl Ramcfg {
         value: u32,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
-        if value & SRAMER != 0 {
-            return refused("erasing an SRAM (RAMCFG_MxCR SRAMER)");
-        }
-        if value & (ALE | ECCE) != 0 {
-            return refused("the ECC of an SRAM (RAMCFG_MxCR ECCE and ALE)");
-        }
-        if value & !WSC != 0 {
+        let ecc = if memory == SRAM2 || memory == BACKUP { ALE | ECCE } else { 0 };
+        if value & !(WSC | SRAMER | ecc) != 0 {
             return refused("setting a reserved bit of RAMCFG_MxCR");
         }
-        self.waits[memory] = value;
-        self.publish(cx);
+        let was_on = cx.shared::<Shared>().srams.ecc[memory].on;
+        let on = value & ECCE != 0;
+        if on && !was_on && memory == SRAM2 && !self.has_sram2_ecc() {
+            return refused(
+                "the ECC of SRAM2 (RAMCFG_M2CR ECCE) on a chip built without the option SRAM2_ECC \
+                 at 0",
+            );
+        }
+        if on != was_on && (on || self.memories[memory].ecc_lock.open()?) {
+            cx.shared_mut::<Shared>().srams.ecc[memory].on = on;
+        }
+        self.memories[memory].cr = value & (WSC | ALE);
+        self.latches_publish(memory, cx);
+        self.waits_publish(cx);
+        // "rs": a write of what a read gave while the erase runs does nothing.
+        let runs = self.memories[memory].erases_until > cx.cycle;
+        if value & SRAMER != 0 && !runs && self.memories[memory].erase_lock.open()? {
+            self.erase(memory, cx)?;
+        }
         Ok(())
     }
 
-    fn publish(&self, cx: &mut BusCx) {
-        cx.shared_mut::<Shared>().srams_wait = self.waits[..2].iter().all(|&wsc| wsc != 0);
+    fn has_sram2_ecc(&self) -> bool {
+        self.ecc_at_reset[SRAM2]
+    }
+
+    /// Start the erase of `memory` that SRAMER asks for.
+    fn erase(&mut self, memory: usize, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        let shared = cx.shared::<Shared>();
+        if shared.srams.is_erasing(memory, cx.cycle) {
+            return refused("an erase of an SRAM by SRAMER while a tamper has it erased");
+        }
+        if shared.srams.blocked[memory] {
+            return refused("an erase of an SRAM by SRAMER while TAMP blocks it");
+        }
+        if memory == SRAM2 && self.protected != 0 {
+            return refused("an erase of SRAM2 by SRAMER with pages under write protection");
+        }
+        if memory == BACKUP && !(shared.backup_sram_clocked && shared.dbp && !shared.rtc.held) {
+            return refused(
+                "an erase of the backup SRAM by SRAMER without its clock, with PWR_DBPR's DBP \
+                 clear or while BDRST holds it in reset",
+            );
+        }
+        self.guards.banks.erase(memory, cx);
+        self.memories[memory].erases_until = cx.shared::<Shared>().srams.erasing[memory];
+        Ok(())
+    }
+
+    fn waits_publish(&self, cx: &mut BusCx) {
+        let waits = self.memories[..2].iter().all(|memory| memory.cr & WSC != 0);
+        cx.shared_mut::<Shared>().srams_wait = waits;
         check(cx);
+    }
+
+    /// Tell the ECC of `memory` whether RAMCFG_MxSEAR and RAMCFG_MxDEAR take
+    /// the address of an error.
+    fn latches_publish(&self, memory: usize, cx: &mut BusCx) {
+        let Registers { cr, ier, .. } = self.memories[memory];
+        let latches = [SEIE, DEIE | ECCNMI].map(|bits| cr & ALE != 0 && ier & bits != 0);
+        cx.shared_mut::<Shared>().srams.ecc[memory].latches = latches;
+    }
+
+    /// Request the interrupt and the NMI, and break the timers, as the flags of
+    /// the ECC have it.
+    fn errors_publish(&mut self, cx: &mut BusCx) {
+        let srams = &cx.shared::<Shared>().srams;
+        let (mut nmi, mut breaks) = (false, false);
+        self.requests = false;
+        for (ecc, Registers { ier, .. }) in srams.ecc.iter().zip(self.memories) {
+            let has_nmi = ier & ECCNMI != 0;
+            nmi |= ecc.double && has_nmi;
+            breaks |= ecc.double && srams.breaks_timers;
+            // "if ECCNMI is set, the RAMCFG maskable interrupt is not generated
+            // whatever DEIE bit value."
+            self.requests |=
+                ecc.single && ier & SEIE != 0 || ecc.double && ier & DEIE != 0 && !has_nmi;
+        }
+        let was = std::mem::replace(&mut self.driven, [nmi, breaks]);
+        if was[0] != nmi {
+            cx.drive(self.nmi, if nmi { Drive::High } else { Drive::Low });
+        }
+        if was[1] != breaks {
+            let drive = if breaks { Drive::High } else { Drive::PullDown };
+            self.breaks.iter().for_each(|&driver| cx.drive(driver, drive));
+        }
+    }
+
+    /// The registers go back to their reset values.
+    fn clear(&mut self, cx: &mut BusCx) {
+        self.memories = Default::default();
+        self.protected = 0;
+        for (ecc, on) in cx.shared_mut::<Shared>().srams.ecc.iter_mut().zip(self.ecc_at_reset) {
+            *ecc = ecc::Ecc { on, ..Default::default() };
+        }
+        self.waits_publish(cx);
     }
 }
 
 /// RAMCFG's registers take word accesses only.
 impl MemoryMapped for Ramcfg {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
-        Ok(match self.find(addr, size, cx)? {
-            (memory, CR) => self.waits[memory],
-            (memory, ISR) if cx.shared::<Shared>().srams.is_erasing(memory, cx.cycle) => SRAMBUSY,
-            // Write-only, or with nothing to show.
+        let (memory, register) = self.find(addr, size, cx)?;
+        let srams = &cx.shared::<Shared>().srams;
+        let ecc = srams.ecc[memory];
+        let bit = |is_set: bool, bit: u32| if is_set { bit } else { 0 };
+        let flags = bit(ecc.double, DED) | bit(ecc.single, SEDC);
+        let registers = &self.memories[memory];
+        Ok(match register {
+            CR => registers.cr | bit(ecc.on, ECCE) | bit(registers.erases_until > cx.cycle, SRAMER),
+            IER => registers.ier,
+            ISR => flags | bit(srams.is_erasing(memory, cx.cycle), SRAMBUSY),
+            // "Reading this flag returns the DED value."
+            ICR => flags,
+            SEAR => ecc.addresses[0],
+            DEAR => ecc.addresses[1],
+            WPR1 => self.protected as u32,
+            WPR2 => (self.protected >> 32) as u32,
+            // Write-only.
             _ => 0,
         })
     }
@@ -189,34 +421,83 @@ impl MemoryMapped for Ramcfg {
     ) -> Result<(), PeripheralFault> {
         let (memory, register) = self.find(addr, size, cx)?;
         match register {
-            CR => self.cr_write(memory, value, cx),
-            IER if value != 0 => refused("the interrupts of the ECC (RAMCFG_MxIER)"),
-            WPR1 | WPR2 if value != 0 => {
-                refused("write protection of SRAM2 (RAMCFG_M2WPR1 and RAMCFG_M2WPR2)")
+            CR => self.cr_write(memory, value, cx)?,
+            IER if value & !(ECCNMI | DEIE | SEIE) != 0 => {
+                return refused("setting a reserved bit of RAMCFG_MxIER");
             }
-            ICR if value & !0b11 != 0 => refused("setting a reserved bit of RAMCFG_MxICR"),
+            IER => {
+                // ECCNMI is "cleared only by a global RAMCFG reset".
+                let ier = &mut self.memories[memory].ier;
+                *ier = *ier & ECCNMI | value;
+                self.latches_publish(memory, cx);
+            }
+            // PxWP are too.
+            WPR1 => self.protected |= u64::from(value),
+            WPR2 => self.protected |= u64::from(value) << 32,
+            ICR if value & !(DED | SEDC) != 0 => {
+                return refused("setting a reserved bit of RAMCFG_MxICR");
+            }
+            ICR => {
+                let ecc = &mut cx.shared_mut::<Shared>().srams.ecc[memory];
+                ecc.double &= value & DED == 0;
+                ecc.single &= value & SEDC == 0;
+            }
             ECCKEYR | ERKEYR if value & !0xFF != 0 => {
-                refused("setting a reserved bit of a key register of RAMCFG")
+                return refused("setting a reserved bit of a key register of RAMCFG");
             }
-            // Read-only, or without an effect.
-            _ => Ok(()),
+            ECCKEYR => self.memories[memory].ecc_lock.key(value, ECC_KEYS),
+            ERKEYR => self.memories[memory].erase_lock.key(value, ERASE_KEYS),
+            // Read-only.
+            _ => {}
         }
+        Ok(())
     }
 }
 
-/// Nothing here changes over time.
+/// RAMCFG follows what TAMP and the ECC tell it, and the ends of the erases.
 impl Peripheral for Ramcfg {
-    fn poll(&mut self, _: &mut BusCx) {}
+    fn poll(&mut self, cx: &mut BusCx) {
+        self.guards.publish(self.protected, cx);
+        self.errors_publish(cx);
+        let erasing = cx.shared::<Shared>().srams.erasing;
+        let next = erasing.into_iter().filter(|&end| end > cx.cycle).min();
+        let Some(waker) = &self.waker else { return };
+        let old = std::mem::replace(&mut self.wait, next);
+        if old == next {
+            return;
+        }
+        if let Some(end) = old {
+            cx.wait(WaitRequest::Cancel(0, WaitFor::Cycle(end)));
+        }
+        if let Some(end) = next {
+            cx.wait(WaitRequest::Wait(0, WaitFor::Cycle(end), waker.clone()));
+        }
+    }
+
+    fn interrupts(&self, _: u64) -> u64 {
+        if self.requests { 1 << self.irq } else { 0 }
+    }
+
+    fn waker_set(&mut self, waker: Waker) {
+        self.waker = Some(waker);
+    }
+
+    /// No document has an erase go on without HCLK.
+    fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        let mut erasing = cx.shared::<Shared>().srams.erasing.into_iter();
+        if mode.is_some() && erasing.any(|end| end > cx.cycle) {
+            return refused("Stop, Standby or Shutdown mode while an SRAM is erased");
+        }
+        Ok(())
+    }
 
     fn reset(&mut self, _cause: Reset, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        self.waits = [0; 5];
-        self.publish(cx);
+        self.clear(cx);
         Ok(())
     }
 
     fn reset_alone(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        self.waits = [0; 5];
-        self.publish(cx);
+        self.clear(cx);
         Ok(())
     }
 }

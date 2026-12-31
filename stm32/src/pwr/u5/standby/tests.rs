@@ -351,6 +351,33 @@ fn standby_keeps_the_backup_sram_with_bren_or_rrsb() {
     }
 }
 
+/// SRAM2 and the backup SRAM with ECC keep their check bits with their content.
+/// RM0456 rev 7 section 6.3.2: a write of a byte reads the word first, which is
+/// a finding if the word has none.
+#[test]
+fn standby_loses_the_check_bits_of_an_sram_that_it_does_not_keep() {
+    for (rrsb, lost) in [(0, 3), (RRSB1, 1), (RRSB1 | RRSB2, 0)] {
+        let config = Config::new(device()).params(Param::Typical);
+        let config = config.option("SRAM2_ECC", 0).option("BKPRAM_ECC", 0);
+        let mut b = on(config);
+        b.mcu.sim.allow(FindingKind::UnwrittenMemory);
+        b.set(PWR + pwr::DBPR, DBP);
+        // The two pages of SRAM2.
+        let words = [0x2003_0000, 0x2003_FFFC, BACKUP_SRAM[0]];
+        for addr in words {
+            b.set(addr, 0x0101_0101);
+        }
+        b.set(PWR + pwr::CR1, rrsb).enter(4).press();
+        b.set(PWR + pwr::DBPR, DBP);
+        for addr in words {
+            b.after(Time::from_us(1)).mcu.write(addr, Size::Byte, 2).unwrap();
+        }
+        let findings = b.mcu.sim.findings();
+        let count = findings.iter().filter(|it| it.kind == FindingKind::UnwrittenMemory).count();
+        assert_eq!(count, lost, "RRSB {rrsb:#x}");
+    }
+}
+
 /// Without retention the backup SRAM is lost in the second Standby too, though
 /// the first kept it.
 #[test]

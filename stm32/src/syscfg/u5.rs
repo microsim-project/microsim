@@ -15,9 +15,10 @@
 // TODO: measure on hardware that the interrupt is a level here too.
 //!
 //! SYSCFG_CFGR2's lock bits are set by software and cleared by a system reset
-//! (section 15.3.6). A lockup ends the run with a fault in the model, and there
-//! are no ECC errors, so CLL, SPL and ECCL are only kept. PVDL locks the PVD
-//! and makes it a break of the timers: see `pwr::u5::monitor`.
+//! (section 15.3.6). A lockup ends the run with a fault in the model, and the
+//! flash has no ECC errors, so CLL and ECCL are only kept. SPL makes a double
+//! ECC error of an SRAM a break of the timers: see `crate::ramcfg`. PVDL
+//! locks the PVD and makes it one too: see `pwr::u5::monitor`.
 //!
 //! The I/O compensation cells are off after reset (section 15.3.8), so that
 //! SYSCFG_CCVR reads 0, and the codes that software gives them are only kept.
@@ -42,7 +43,7 @@ use crate::gate::Gate;
 use crate::pwr::u5::monitor::PVD_LOCK;
 use crate::strength::{Pads, Strength};
 use crate::syscfg::fpu_requests;
-use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription};
+use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared};
 
 /// The electrical characteristics of the model's drivers on nets inside the
 /// chip, which nothing outside loads.
@@ -79,6 +80,7 @@ const CORE_LOCKS: u32 = 0b11;
 
 /// CLL, SPL, PVDL and ECCL, section 15.3.6.
 const LOCKS: u32 = 0b1111;
+const SPL: u32 = 1 << 1;
 const PVDL: u32 = 1 << 2;
 
 /// EN1 and EN2, section 15.3.8.
@@ -232,6 +234,9 @@ impl Syscfg {
         }
         // Software can only set the locks.
         self.setup.cfgr2 |= value;
+        if value & SPL != 0 {
+            cx.shared_mut::<Shared>().srams.breaks_timers = true;
+        }
         if value & PVDL != 0 {
             cx.drive(self.pvd_lock, Drive::High);
         }

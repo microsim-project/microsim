@@ -1,16 +1,19 @@
 //! Which SRAMs of the STM32U5 may be reached: not one that is being erased, nor
-//! one that TAMP blocks.
+//! one that TAMP blocks, and no write to a page of SRAM2 under write
+//! protection.
 //!
 //! An access during an erase has "wait states [...] inserted on the AHB bus
 //! until the end of the erase operation" (RM0456 rev 7 section 6.3.5), and a
 //! blocked SRAM is "read-as-zero, write-ignored" (section 3.7.3). The model has
 //! neither: such an access is a fault, whether the core fetches, reads or
-//! writes, or a bus master does.
+//! writes, or a bus master does. So is a write to a protected page, of which
+//! section 6.3.3 does not say what becomes.
 
 use microsim_core::peripheral::{BusCx, Guard, MemoryRequest};
 
-use crate::pwr::u5::standby;
-use crate::{Description, Shared, backup_sram};
+use super::ecc::{self, Ecc};
+use crate::pwr::u5::{standby, stop};
+use crate::{Description, Shared};
 
 /// The indices of SRAM2 and the backup SRAM among RAMCFG's memories.
 pub const SRAM2: usize = 1;
@@ -18,18 +21,26 @@ pub const BACKUP: usize = 4;
 /// How many memories RAMCFG numbers, of which the STM32U545 has no third.
 pub const MEMORIES: usize = 5;
 
-/// What keeps the SRAMs from being reached, by RAMCFG's number less one.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Closed {
+/// The size of a page of SRAM2 that RAMCFG_M2WPR1 and RAMCFG_M2WPR2 protect.
+const PROTECTED_PAGE: u32 = 0x400;
+
+/// What keeps the SRAMs from being reached, and the ECC, by RAMCFG's number
+/// less one.
+#[derive(Clone, Debug, Default)]
+pub struct State {
     /// The cycle until which an erase runs.
     pub erasing: [u64; MEMORIES],
     /// TAMP blocks the memory.
     pub blocked: [bool; MEMORIES],
-    /// What an access faults with, as the memories were last told.
-    told: [Option<&'static str>; MEMORIES],
+    pub ecc: [Ecc; MEMORIES],
+    /// SYSCFG_CFGR2's SPL.
+    pub breaks_timers: bool,
+    /// The memories whose accesses go through a peripheral, from the first
+    /// address up to the last, which is not in it.
+    pub behind: Vec<(u32, u32)>,
 }
 
-impl Closed {
+impl State {
     /// SRAMBUSY of the memory at cycle `cycle`.
     pub fn is_erasing(&self, memory: usize, cycle: u64) -> bool {
         self.erasing[memory] > cycle
@@ -63,56 +74,97 @@ pub struct Banks {
 }
 
 impl Banks {
-    /// SRAM2 and the backup SRAM of `chip`.
+    /// The SRAMs of `chip`.
     pub fn new(chip: &Description) -> Banks {
-        let mut regions = [const { Vec::new() }; MEMORIES];
-        let (base, size) = chip.sram2.expect("a U5 has SRAM2");
+        let (sram1, size) = chip.ram;
+        let pages = (sram1..sram1 + size).step_by(stop::SRAM1_PAGE as usize);
+        let pages = pages.map(|base| (base, stop::SRAM1_PAGE.min(sram1 + size - base)));
+        let (sram2, size) = chip.sram2.expect("a U5 has SRAM2");
         let page_1 = standby::SRAM2_PAGE_1;
-        regions[SRAM2] = vec![(base, page_1), (base + page_1, size - page_1)];
-        regions[BACKUP].extend(chip.backup_sram);
-        Banks { regions }
+        Banks {
+            regions: [
+                pages.collect(),
+                vec![(sram2, page_1), (sram2 + page_1, size - page_1)],
+                Vec::new(),
+                chip.sram4.into_iter().collect(),
+                chip.backup_sram.into_iter().collect(),
+            ],
+        }
     }
 
     /// Erase `memory`, and keep it from being reached until the erase is over.
-    /// The cycle of its end.
     ///
     /// Section 6.3.5: "The total duration of each SRAM erase is N AHB clock
     /// cycles, where N is the size of the SRAM in 32-bit words." The content is
     /// gone at once, as nothing reads it meanwhile.
-    pub fn erase(&self, memory: usize, cx: &mut BusCx) -> u64 {
-        let mut bytes = 0;
-        for &(base, size) in &self.regions[memory] {
-            bytes += u64::from(size);
-            if memory == BACKUP {
-                backup_sram::erase((base, size), cx);
-            } else {
-                cx.memory(MemoryRequest::PowerOff(base));
-            }
-        }
-        let end = cx.cycle + bytes / 4;
+    pub fn erase(&self, memory: usize, cx: &mut BusCx) {
+        self.regions[memory].iter().for_each(|&(base, _)| ecc::erase(base, cx));
+        let bytes: u32 = self.regions[memory].iter().map(|&(_, size)| size).sum();
+        let end = cx.cycle + u64::from(bytes / 4);
         cx.shared_mut::<Shared>().srams.erasing[memory] = end;
-        end
     }
 
-    /// Tell the memories what keeps them from being reached now. With `again`,
-    /// also those that know, as after a reset, which leaves them as they are.
-    pub fn publish(&self, again: bool, cx: &mut BusCx) {
-        for (memory, regions) in self.regions.iter().enumerate() {
-            let cycle = cx.cycle;
-            let closed = &mut cx.shared_mut::<Shared>().srams;
-            let what = closed.what(memory, cycle);
-            if std::mem::replace(&mut closed.told[memory], what) == what && !again {
+    /// The guard of the region of `memory` at `base`, whose size is `size`,
+    /// while `what` closes the memory, or with the pages of SRAM2 that `pages`
+    /// has protected.
+    fn guard(
+        &self,
+        memory: usize,
+        (base, size): (u32, u32),
+        what: Option<&'static str>,
+        pages: u64,
+    ) -> Option<Guard> {
+        if let Some(what) = what {
+            return Some(Guard { private: None, own_code: true, read_only: Vec::new(), what });
+        }
+        if memory != SRAM2 || pages == 0 {
+            return None;
+        }
+        let (sram2, _) = self.regions[SRAM2][0];
+        let pages = (0..64).filter(|page| pages >> page & 1 != 0);
+        let pages = pages.map(|page| sram2 + page * PROTECTED_PAGE);
+        let pages = pages.filter(|page| (base..base + size).contains(page));
+        Some(Guard {
+            private: None,
+            own_code: false,
+            read_only: pages.map(|page| (page, page + PROTECTED_PAGE - 1)).collect(),
+            what: "a write to a page of SRAM2 under write protection (RAMCFG_M2WPR1 and \
+                   RAMCFG_M2WPR2)",
+        })
+    }
+}
+
+/// What RAMCFG tells the memories.
+#[derive(Clone, Debug)]
+pub struct Guards {
+    pub banks: Banks,
+    /// What it last told each, which outlasts a reset: what closes it, and the
+    /// protected pages.
+    told: [(Option<&'static str>, u64); MEMORIES],
+}
+
+impl Guards {
+    pub fn new(chip: &Description) -> Guards {
+        Guards { banks: Banks::new(chip), told: Default::default() }
+    }
+
+    /// Tell the memories what keeps them from being reached now, with the pages
+    /// of SRAM2 that `pages` has protected.
+    pub fn publish(&mut self, pages: u64, cx: &mut BusCx) {
+        let srams = &cx.shared::<Shared>().srams;
+        let now = std::array::from_fn(|memory| {
+            (srams.what(memory, cx.cycle), if memory == SRAM2 { pages } else { 0 })
+        });
+        let told = std::mem::replace(&mut self.told, now);
+        for (memory, regions) in self.banks.regions.iter().enumerate() {
+            if told[memory] == now[memory] {
                 continue;
             }
-            for &(addr, _) in regions {
-                let guard = what.map(|what| Guard {
-                    private: None,
-                    own_code: true,
-                    read_only: Vec::new(),
-                    what,
-                });
-                cx.memory(MemoryRequest::Guard { addr, guard });
-                cx.memory(MemoryRequest::ForbidCode { addr, what });
+            let (what, pages) = now[memory];
+            for &region in regions {
+                let guard = self.banks.guard(memory, region, what, pages);
+                cx.memory(MemoryRequest::Guard { addr: region.0, guard });
+                cx.memory(MemoryRequest::ForbidCode { addr: region.0, what });
             }
         }
     }

@@ -230,11 +230,6 @@ pub struct Regs {
     timed_out: bool,
     inputs: Inputs,
     banks: Banks,
-    /// The cycles at which the last erases of SRAM2 and the backup SRAM end.
-    erased_at: [u64; 2],
-    /// A reset of the chip has come since the memories were told of their
-    /// state.
-    was_reset: bool,
     /// The bases of the SAES, the AES, the HASH and the PKA.
     crypto: Vec<u32>,
     /// The nets of [`RTC_DOMAIN_RESET`] and [`CALENDAR_OVERFLOW`].
@@ -272,8 +267,6 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         timed_out: false,
         inputs,
         banks: Banks::new(chip),
-        erased_at: [0; 2],
-        was_reset: false,
         crypto: crypto.map(|peripheral| peripheral.base).collect(),
         nets: [cx.signal(RTC_DOMAIN_RESET), cx.signal(CALENDAR_OVERFLOW)],
         wakes,
@@ -284,7 +277,7 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
     cx.builder.peripheral(&description.name, description.base, last, Async::new(regs, behaviour));
 }
 
-/// Follow the tampers and the backup domain's resets, and end the erases.
+/// Follow the tampers and the backup domain's resets.
 async fn behaviour(cx: Cx<Regs>) {
     let [reset, overflow] = cx.regs(|regs| regs.nets);
     loop {
@@ -475,9 +468,9 @@ impl Regs {
     /// Erase the device secrets: `tamp_confirmed` of table 644.
     fn erase(&mut self, cx: &mut BusCx) {
         self.domain.erase();
-        self.erased_at[0] = self.banks.erase(SRAM2, cx);
+        self.banks.erase(SRAM2, cx);
         if self.domain.ercfgr & ERCFG0 != 0 {
-            self.erased_at[1] = self.banks.erase(BACKUP, cx);
+            self.banks.erase(BACKUP, cx);
         }
         let shared = cx.shared_mut::<Shared>();
         shared.dcache.erase();
@@ -493,12 +486,11 @@ impl Regs {
     }
 
     /// The cycle at which the next sample, precharge or flag of a tamper input
-    /// is due, or an erase ends.
+    /// is due.
     fn next_wake(&self, cx: &BusCx) -> Option<u64> {
         let edge = self.inputs.next_edge(&self.setup(cx));
         let time = edge.and_then(|edge| rtc::rtcclk(cx)?.edge(edge));
-        let erased = self.erased_at.into_iter().filter(|&cycle| cycle > cx.cycle);
-        erased.chain(time.map(|time| cx.clock.edge_at_or_after(time))).min()
+        time.map(|time| cx.clock.edge_at_or_after(time))
     }
 
     /// TAMP_MISR: the flags whose interrupt is enabled.
@@ -506,7 +498,7 @@ impl Regs {
         self.domain.sr & self.domain.ier
     }
 
-    /// Tell the SRAMs whether they may be reached, RCC whether internal tamper
+    /// Tell RAMCFG whether TAMP blocks the SRAMs, RCC whether internal tamper
     /// 3 is enabled, PWR of the interrupt request, and the RTC of a flag.
     fn publish(&mut self, cx: &mut BusCx) {
         let is_blocked = self.domain.is_blocked();
@@ -514,7 +506,6 @@ impl Regs {
         shared.lse_tamper = self.domain.cr1 & ITAMP3 != 0;
         shared.srams.blocked[SRAM2] = is_blocked;
         shared.srams.blocked[BACKUP] = is_blocked && self.domain.ercfgr & ERCFG0 != 0;
-        self.banks.publish(std::mem::take(&mut self.was_reset), cx);
         let (requests, flagged) = (self.misr() != 0, self.domain.sr != 0);
         for ((driver, high), on) in [(&mut self.wakes, requests), (&mut self.flags, flagged)] {
             if *high != on {
@@ -688,7 +679,6 @@ impl Registers for Regs {
         // Table 644: "IWDG reset when tamper flag is set".
         let is_timeout = self.domain.sr != 0 && self.domain.cr1 & ITAMP11 != 0;
         self.timed_out |= cause == Reset::Watchdog && is_timeout;
-        self.was_reset = true;
         // The function starts again, and has let go of the lines.
         self.inputs.reset();
         (self.wakes, self.event, self.flags) = (initial.wakes, initial.event, initial.flags);

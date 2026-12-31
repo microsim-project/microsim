@@ -34,14 +34,15 @@
 //! which stops there.
 
 use microsim_core::PeripheralFault;
-use microsim_core::peripheral::{BusCx, MemoryRequest, Reset};
+use microsim_core::peripheral::{BusCx, Reset};
 use microsim_core::sim::Time;
 use microsim_core::sim::net::Drive;
 
 use super::stop::SRAM1_PAGE;
 use super::{LPMS, Pwr, RRSB, refused};
 use crate::pwr::Standby;
-use crate::{Context, Description, Shared, backup_sram};
+use crate::ramcfg::ecc;
+use crate::{Context, Description, Shared};
 
 /// The size of SRAM2's first page, which RRSB1 is for (section 10.10.1). RRSB2
 /// is for the rest.
@@ -163,10 +164,10 @@ impl Pwr {
             self.standby = Standby::Asleep;
             let kept = if self.shutdown { 0 } else { self.cr1 & RRSB };
             for sram in self.srams.iter().filter(|sram| kept & sram.standby_on == 0) {
-                cx.memory(MemoryRequest::PowerOff(sram.base));
+                ecc::power_off(sram.base, cx);
             }
-            if let Some(sram) = self.backup_sram.filter(|_| kept == 0 && !self.bren) {
-                backup_sram::erase(sram, cx);
+            if let Some((base, _)) = self.backup_sram.filter(|_| kept == 0 && !self.bren) {
+                ecc::power_off(base, cx);
             }
         }
         if self.standby != Standby::Asleep || self.wake_up.status(cx) == 0 {

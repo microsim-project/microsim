@@ -2,6 +2,7 @@
 
 use microsim_asm::thumb_asm;
 use microsim_core::Fault;
+use microsim_core::peripheral::{Reset, Size};
 use microsim_core::sim::Time;
 use microsim_loader::{EM_ARM, elf_parse};
 

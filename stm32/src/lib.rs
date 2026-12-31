@@ -373,9 +373,9 @@ pub struct Shared {
     pub booster: pwr::u5::Booster,
     /// Whether SRAM1 and SRAM2 both have a wait state, on a chip with RAMCFG.
     pub srams_wait: bool,
-    /// What keeps the U5's SRAMs from being reached: TAMP tells RAMCFG and the
-    /// peripherals whose keys it blocks.
-    pub srams: ramcfg::access::Closed,
+    /// What keeps the U5's SRAMs from being reached, and their ECC: what
+    /// RAMCFG, TAMP and the memories tell each other.
+    pub srams: ramcfg::access::State,
     /// When the PLL was switched on, while it is, on a chip whose regulator
     /// changes its scale with it.
     pub pll_since: Option<Time>,
@@ -531,7 +531,7 @@ impl Shared {
             saes: saes::Sharing::default(),
             booster: pwr::u5::Booster::default(),
             srams_wait: false,
-            srams: ramcfg::access::Closed::default(),
+            srams: ramcfg::access::State::default(),
             pll_since: None,
             rails: None,
             woken_until: None,
@@ -1324,6 +1324,8 @@ impl Family {
             "WRP2B_UNLOCK",
             "WRP2B_PSTRT",
             "WRP2B_PEND",
+            "SRAM2_ECC",
+            "BKPRAM_ECC",
         ],
         // DS14216 rev 5 table 82.
         hsi: hsi::Symbols { hz: 16_000_000, frequency: "fHSI16", start_up: "tsu(HSI16)" },
@@ -2958,6 +2960,7 @@ fn describe<K>(
     cx.pad_drivers = pad_drivers;
     (cx.temperature, cx.vbat, cx.vdda) = (temperature, vbat, vdda);
     cx.options = words;
+    ramcfg::ecc::add(chip, &mut cx);
     cx.revision = revision;
     for peripheral in &chip.peripherals {
         match model(chip.family, &peripheral.kind) {

@@ -104,12 +104,9 @@ type Extras = (&'static [ModelledRegister], &'static [(&'static str, Direction)]
 pub(crate) fn model(kind: &str) -> Option<Model> {
     // The interrupts of secure code, which TrustZone, off, never requests
     // (RM0456 rev 7 table 118), and those of EXTI lines without a model.
-    //
-    // RAMCFG's is for ECC errors, of which there are none (table 49).
     let unraised: &[_] = match kind {
         "exti" => exti::u5::UNRAISED,
         "flash" | "rcc" | "rtc" => &["S"],
-        "ramcfg" => &["global"],
         _ => &[],
     };
     let (add, registers): (Constructor, _) = match kind {

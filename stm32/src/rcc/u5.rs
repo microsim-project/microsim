@@ -142,7 +142,7 @@ use std::task::Waker;
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{
-    BusCx, MemoryMapped, MemoryRequest, Peripheral, Reset, Size, WaitFor, WaitRequest,
+    BusCx, MemoryMapped, Peripheral, Reset, Size, WaitFor, WaitRequest,
 };
 use microsim_core::sim::{Rate, Time};
 use microsim_core::units::{Frequency, Ratio};
@@ -162,8 +162,8 @@ use crate::oscillator::{Oscillator, Requester};
 use crate::peripheral_reset::{self, PeripheralResets};
 use crate::pwr::u5::booster_check;
 use crate::{
-    Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, backup_sram, crs,
-    crystal, ramcfg,
+    Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, crs, crystal,
+    ramcfg,
 };
 
 pub mod backup;
@@ -2063,23 +2063,19 @@ impl Rcc {
         Ok(())
     }
 
-    /// Close the backup SRAM while it has no clock or BDRST holds the backup
-    /// domain in reset, which erases it.
+    /// Tell the backup SRAM whether it has its clock, and erase it while BDRST
+    /// holds the backup domain in reset.
     ///
     /// Section 6.3.1: "BKPSRAM is also erased by hardware in case of a backup
     /// domain reset."
     fn backup_sram_follow(&mut self, cx: &mut BusCx) {
-        let Some(sram) = self.backup_sram else { return };
+        let Some((base, _)) = self.backup_sram else { return };
         let mut enables = self.enables.iter().filter(|enable| enable.offset == reg::AHB1ENR);
         let clocked = enables.any(|enable| enable.value & BKPSRAMEN != 0);
-        let held = cx.shared::<Shared>().rtc.held;
-        if held {
-            backup_sram::erase(sram, cx);
+        if cx.shared::<Shared>().rtc.held {
+            ramcfg::ecc::erase(base, cx);
         }
         cx.shared_mut::<Shared>().backup_sram_clocked = clocked;
-        let is_open = clocked && !held;
-        let request = if is_open { MemoryRequest::Open } else { MemoryRequest::Close };
-        cx.memory(request(sram.0));
     }
 
     /// Write `value`, the bits that `mask` covers, to the register at `offset`.
@@ -2277,7 +2273,6 @@ impl Peripheral for Rcc {
         }
         if cause == Reset::PowerOn {
             self.backup.power_on(cx.clock.time_of_edge(cx.cycle));
-            self.backup_sram.into_iter().for_each(|sram| backup_sram::erase(sram, cx));
         }
         self.backup.resume(cx.shared_mut::<Shared>());
         lsco_pin_give(self.backup.lsco() & LSCOEN != 0, cx);

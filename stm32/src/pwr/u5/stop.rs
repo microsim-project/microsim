@@ -77,7 +77,7 @@
 use microsim_core::PeripheralFault;
 use microsim_core::chip::DomainId;
 use microsim_core::finding::Finding;
-use microsim_core::peripheral::{BusCx, MemoryRequest, WaitFor, WaitRequest};
+use microsim_core::peripheral::{BusCx, WaitFor, WaitRequest};
 use microsim_core::sim::Time;
 use microsim_core::sim::net::{Drive, DriverId, Electrical};
 
@@ -85,6 +85,7 @@ use super::{
     DC1RAMPDS, FLASHFWU, LPMS, PKARAMPDS, PRAMPDS, Pwr, SRAM_PDS, SRAM4FWU, SRDRUN, refused,
 };
 use crate::gate::{self, Gate, InStop};
+use crate::ramcfg::ecc;
 use crate::{Context, Description, Shared, ramcfg};
 
 /// LPMS of Stop 2 and Stop 3.
@@ -245,7 +246,7 @@ impl Pwr {
                 self.cr2 & sram.stop_off != 0
             };
             if is_off {
-                cx.memory(MemoryRequest::PowerOff(sram.base));
+                ecc::power_off(sram.base, cx);
             }
         }
         if self.cr2 & PRAMPDS != 0 {
