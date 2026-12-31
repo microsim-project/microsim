@@ -3,7 +3,9 @@
 
 mod arduino_uno;
 mod board_file;
+mod galactic_unicorn;
 mod nucleo_g071rb;
 mod raspberry_pi_pico;
+mod raspberry_pi_pico_w;
 mod td4;
 mod xiao_nrf52840;

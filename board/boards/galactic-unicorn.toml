@@ -1,0 +1,471 @@
+# Pimoroni's Galactic Unicorn (Pico W Aboard), PIM631, powered over USB: 53 by 11
+# RGB LEDs on a Raspberry Pi Pico W.
+#
+# Written from Pimoroni's schematic of 2022-11-08. The components have the
+# references that it gives them, and the nets their names.
+#
+# The RP2040 needs the image of its boot ROM, which is not part of Microsim:
+# give it to the loader as the memory "rom" of PICO1.U1.
+
+name = "galactic-unicorn"
+
+[firmware]
+component = "PICO1"
+
+# The supply of the LEDs, which comes from USB through D1, Q12 and R8. What they
+# take of the voltage is left out.
+[power.VLED]
+voltage = "5 V"
+reference = "GND"
+
+[pin]
+VBUS = "PICO1.VBUS"
+3V3 = "3V3"
+GND = "GND"
+RUN = "PICO1.RUN"
+# The buttons, which connect these to GND while they are pressed. The firmware
+# needs the pull-ups of the RP2040.
+SWA = "PICO1.GP0"
+SWB = "PICO1.GP1"
+SWC = "PICO1.GP3"
+SWD = "PICO1.GP6"
+SW_STANDBY = "PICO1.GP27"
+# The schematic and Pimoroni's software disagree on these four. The schematic has
+# the brightness up on GP7 and down on GP8, and the volume up on GP21 and down on
+# GP26. In the software GP7 and GP8 are the volume, and GP21 and GP26 the
+# brightness. So they have the names of the pins.
+# TODO: name them once the buttons were tried on a board.
+SW_GP7 = "PICO1.GP7"
+SW_GP8 = "PICO1.GP8"
+SW_GP21 = "PICO1.GP21"
+SW_GP26 = "PICO1.GP26"
+# The connectors J2 and J3.
+I2C_SDA = "PICO1.GP4"
+I2C_SCL = "PICO1.GP5"
+# The amplifier's inputs.
+I2S_DATA = "PICO1.GP9"
+I2S_BCLK = "PICO1.GP10"
+I2S_LRCLK = "PICO1.GP11"
+MUTE = "PICO1.GP22"
+# The voltage of the light sensor. It is dark unless something drives this.
+LIGHT_SENSE = "PICO1.GP28"
+# The rows of the matrix, from the bottom. The LEDs of a row have a supply while its
+# pin is low, through the transistors Q1 to Q11.
+C_LA00 = "U11.Y0"
+C_LA01 = "U11.Y1"
+C_LA02 = "U11.Y2"
+C_LA03 = "U11.Y3"
+C_LA04 = "U11.Y4"
+C_LA05 = "U11.Y5"
+C_LA06 = "U11.Y6"
+C_LA07 = "U11.Y7"
+C_LA08 = "U12.Y0"
+C_LA09 = "U12.Y1"
+C_LA10 = "U12.Y2"
+# The cathodes of the columns, from the left, each red, green and blue. One that is
+# low sinks the current of the LED in the row that is on.
+LCR00 = "U1.OUT0"
+LCG00 = "U1.OUT1"
+LCB00 = "U1.OUT2"
+LCR01 = "U1.OUT3"
+LCG01 = "U1.OUT4"
+LCB01 = "U1.OUT5"
+LCR02 = "U1.OUT6"
+LCG02 = "U1.OUT7"
+LCB02 = "U1.OUT8"
+LCR03 = "U1.OUT9"
+LCG03 = "U1.OUT10"
+LCB03 = "U1.OUT11"
+LCR04 = "U1.OUT12"
+LCG04 = "U1.OUT13"
+LCB04 = "U1.OUT14"
+LCR05 = "U1.OUT15"
+LCG05 = "U2.OUT0"
+LCB05 = "U2.OUT1"
+LCR06 = "U2.OUT2"
+LCG06 = "U2.OUT3"
+LCB06 = "U2.OUT4"
+LCR07 = "U2.OUT5"
+LCG07 = "U2.OUT6"
+LCB07 = "U2.OUT7"
+LCR08 = "U2.OUT8"
+LCG08 = "U2.OUT9"
+LCB08 = "U2.OUT10"
+LCR09 = "U2.OUT11"
+LCG09 = "U2.OUT12"
+LCB09 = "U2.OUT13"
+LCR10 = "U2.OUT14"
+LCG10 = "U2.OUT15"
+LCB10 = "U3.OUT0"
+LCR11 = "U3.OUT1"
+LCG11 = "U3.OUT2"
+LCB11 = "U3.OUT3"
+LCR12 = "U3.OUT4"
+LCG12 = "U3.OUT5"
+LCB12 = "U3.OUT6"
+LCR13 = "U3.OUT7"
+LCG13 = "U3.OUT8"
+LCB13 = "U3.OUT9"
+LCR14 = "U3.OUT10"
+LCG14 = "U3.OUT11"
+LCB14 = "U3.OUT12"
+LCR15 = "U3.OUT13"
+LCG15 = "U3.OUT14"
+LCB15 = "U3.OUT15"
+LCR16 = "U4.OUT0"
+LCG16 = "U4.OUT1"
+LCB16 = "U4.OUT2"
+LCR17 = "U4.OUT3"
+LCG17 = "U4.OUT4"
+LCB17 = "U4.OUT5"
+LCR18 = "U4.OUT6"
+LCG18 = "U4.OUT7"
+LCB18 = "U4.OUT8"
+LCR19 = "U4.OUT9"
+LCG19 = "U4.OUT10"
+LCB19 = "U4.OUT11"
+LCR20 = "U4.OUT12"
+LCG20 = "U4.OUT13"
+LCB20 = "U4.OUT14"
+LCR21 = "U4.OUT15"
+LCG21 = "U5.OUT0"
+LCB21 = "U5.OUT1"
+LCR22 = "U5.OUT2"
+LCG22 = "U5.OUT3"
+LCB22 = "U5.OUT4"
+LCR23 = "U5.OUT5"
+LCG23 = "U5.OUT6"
+LCB23 = "U5.OUT7"
+LCR24 = "U5.OUT8"
+LCG24 = "U5.OUT9"
+LCB24 = "U5.OUT10"
+LCR25 = "U5.OUT11"
+LCG25 = "U5.OUT12"
+LCB25 = "U5.OUT13"
+LCR26 = "U5.OUT14"
+LCG26 = "U5.OUT15"
+LCB26 = "U6.OUT0"
+LCR27 = "U6.OUT1"
+LCG27 = "U6.OUT2"
+LCB27 = "U6.OUT3"
+LCR28 = "U6.OUT4"
+LCG28 = "U6.OUT5"
+LCB28 = "U6.OUT6"
+LCR29 = "U6.OUT7"
+LCG29 = "U6.OUT8"
+LCB29 = "U6.OUT9"
+LCR30 = "U6.OUT10"
+LCG30 = "U6.OUT11"
+LCB30 = "U6.OUT12"
+LCR31 = "U6.OUT13"
+LCG31 = "U6.OUT14"
+LCB31 = "U6.OUT15"
+LCR32 = "U7.OUT0"
+LCG32 = "U7.OUT1"
+LCB32 = "U7.OUT2"
+LCR33 = "U7.OUT3"
+LCG33 = "U7.OUT4"
+LCB33 = "U7.OUT5"
+LCR34 = "U7.OUT6"
+LCG34 = "U7.OUT7"
+LCB34 = "U7.OUT8"
+LCR35 = "U7.OUT9"
+LCG35 = "U7.OUT10"
+LCB35 = "U7.OUT11"
+LCR36 = "U7.OUT12"
+LCG36 = "U7.OUT13"
+LCB36 = "U7.OUT14"
+LCR37 = "U7.OUT15"
+LCG37 = "U8.OUT0"
+LCB37 = "U8.OUT1"
+LCR38 = "U8.OUT2"
+LCG38 = "U8.OUT3"
+LCB38 = "U8.OUT4"
+LCR39 = "U8.OUT5"
+LCG39 = "U8.OUT6"
+LCB39 = "U8.OUT7"
+LCR40 = "U8.OUT8"
+LCG40 = "U8.OUT9"
+LCB40 = "U8.OUT10"
+LCR41 = "U8.OUT11"
+LCG41 = "U8.OUT12"
+LCB41 = "U8.OUT13"
+LCR42 = "U8.OUT14"
+LCG42 = "U8.OUT15"
+LCB42 = "U9.OUT0"
+LCR43 = "U9.OUT1"
+LCG43 = "U9.OUT2"
+LCB43 = "U9.OUT3"
+LCR44 = "U9.OUT4"
+LCG44 = "U9.OUT5"
+LCB44 = "U9.OUT6"
+LCR45 = "U9.OUT7"
+LCG45 = "U9.OUT8"
+LCB45 = "U9.OUT9"
+LCR46 = "U9.OUT10"
+LCG46 = "U9.OUT11"
+LCB46 = "U9.OUT12"
+LCR47 = "U9.OUT13"
+LCG47 = "U9.OUT14"
+LCB47 = "U9.OUT15"
+LCR48 = "U10.OUT0"
+LCG48 = "U10.OUT1"
+LCB48 = "U10.OUT2"
+LCR49 = "U10.OUT3"
+LCG49 = "U10.OUT4"
+LCB49 = "U10.OUT5"
+LCR50 = "U10.OUT6"
+LCG50 = "U10.OUT7"
+LCB50 = "U10.OUT8"
+LCR51 = "U10.OUT9"
+LCG51 = "U10.OUT10"
+LCB51 = "U10.OUT11"
+LCR52 = "U10.OUT12"
+LCG52 = "U10.OUT13"
+LCB52 = "U10.OUT14"
+
+[component.PICO1]
+board = "raspberry-pi-pico-w"
+
+[component.PICO1.pin]
+3V3 = "3V3"
+GND = "GND"
+GP13 = "LED_SCLK"
+GP14 = "LED_DATA"
+GP15 = "LED_LATCH"
+GP16 = "LED_BLANK"
+GP17 = "LA_CTRL_0"
+GP18 = "LA_CTRL_1"
+GP19 = "LA_CTRL_2"
+GP20 = "LA_CTRL_3"
+
+# The drivers of the columns. Each passes its data on to the next.
+[component.U1]
+part = "FM6047"
+
+[component.U1.pin]
+VDD = "3V3"
+GND = "GND"
+SDI = "LED_DATA"
+CLK = "LED_SCLK"
+LE = "LED_LATCH"
+OE = "LED_BLANK"
+REXT = "R1.1"
+
+[component.R1]
+resistor = "1.5 kohm"
+pin = { 2 = "GND" }
+
+[component.U2]
+part = "FM6047"
+
+[component.U2.pin]
+VDD = "3V3"
+GND = "GND"
+SDI = "U1.SDO"
+CLK = "LED_SCLK"
+LE = "LED_LATCH"
+OE = "LED_BLANK"
+REXT = "R24.1"
+
+[component.R24]
+resistor = "1.5 kohm"
+pin = { 2 = "GND" }
+
+[component.U3]
+part = "FM6047"
+
+[component.U3.pin]
+VDD = "3V3"
+GND = "GND"
+SDI = "U2.SDO"
+CLK = "LED_SCLK"
+LE = "LED_LATCH"
+OE = "LED_BLANK"
+REXT = "R25.1"
+
+[component.R25]
+resistor = "1.5 kohm"
+pin = { 2 = "GND" }
+
+[component.U4]
+part = "FM6047"
+
+[component.U4.pin]
+VDD = "3V3"
+GND = "GND"
+SDI = "U3.SDO"
+CLK = "LED_SCLK"
+LE = "LED_LATCH"
+OE = "LED_BLANK"
+REXT = "R13.1"
+
+[component.R13]
+resistor = "1.5 kohm"
+pin = { 2 = "GND" }
+
+[component.U5]
+part = "FM6047"
+
+[component.U5.pin]
+VDD = "3V3"
+GND = "GND"
+SDI = "U4.SDO"
+CLK = "LED_SCLK"
+LE = "LED_LATCH"
+OE = "LED_BLANK"
+SDO = "LED_CHAIN"
+REXT = "R15.1"
+
+[component.R15]
+resistor = "1.5 kohm"
+pin = { 2 = "GND" }
+
+[component.U6]
+part = "FM6047"
+
+[component.U6.pin]
+VDD = "3V3"
+GND = "GND"
+SDI = "LED_CHAIN"
+CLK = "LED_SCLK"
+LE = "LED_LATCH"
+OE = "LED_BLANK"
+REXT = "R6.1"
+
+[component.R6]
+resistor = "1.5 kohm"
+pin = { 2 = "GND" }
+
+[component.U7]
+part = "FM6047"
+
+[component.U7.pin]
+VDD = "3V3"
+GND = "GND"
+SDI = "U6.SDO"
+CLK = "LED_SCLK"
+LE = "LED_LATCH"
+OE = "LED_BLANK"
+REXT = "R11.1"
+
+[component.R11]
+resistor = "1.5 kohm"
+pin = { 2 = "GND" }
+
+[component.U8]
+part = "FM6047"
+
+[component.U8.pin]
+VDD = "3V3"
+GND = "GND"
+SDI = "U7.SDO"
+CLK = "LED_SCLK"
+LE = "LED_LATCH"
+OE = "LED_BLANK"
+REXT = "R12.1"
+
+[component.R12]
+resistor = "1.5 kohm"
+pin = { 2 = "GND" }
+
+[component.U9]
+part = "FM6047"
+
+[component.U9.pin]
+VDD = "3V3"
+GND = "GND"
+SDI = "U8.SDO"
+CLK = "LED_SCLK"
+LE = "LED_LATCH"
+OE = "LED_BLANK"
+REXT = "R16.1"
+
+[component.R16]
+resistor = "1.5 kohm"
+pin = { 2 = "GND" }
+
+[component.U10]
+part = "FM6047"
+
+[component.U10.pin]
+VDD = "3V3"
+GND = "GND"
+SDI = "U9.SDO"
+CLK = "LED_SCLK"
+LE = "LED_LATCH"
+OE = "LED_BLANK"
+REXT = "R17.1"
+
+[component.R17]
+resistor = "1.5 kohm"
+pin = { 2 = "GND" }
+
+# The decoder of the rows 0 to 7, which is on while LA_CTRL_3 is low.
+[component.U11]
+part = "SN74HCS138PW"
+
+[component.U11.pin]
+VCC = "VLED"
+GND = "GND"
+A0 = "LA_CTRL_0"
+A1 = "LA_CTRL_1"
+A2 = "LA_CTRL_2"
+G0 = "GND"
+G1 = "LA_CTRL_3"
+G2 = "VLED"
+
+# That of the rows 8 to 10, which is on while LA_CTRL_3 is high.
+[component.U12]
+part = "SN74HCS138PW"
+
+[component.U12.pin]
+VCC = "VLED"
+GND = "GND"
+A0 = "LA_CTRL_0"
+A1 = "LA_CTRL_1"
+A2 = "LA_CTRL_2"
+G0 = "GND"
+G1 = "GND"
+G2 = "LA_CTRL_3"
+
+[component.R3]
+resistor = "5.1 kohm"
+pin = { 1 = "PICO1.GP4", 2 = "3V3" }
+
+[component.R2]
+resistor = "5.1 kohm"
+pin = { 1 = "PICO1.GP5", 2 = "3V3" }
+
+# With R19, they select a row that is not there while the firmware does not drive
+# the rows.
+[component.R18]
+resistor = "5.1 kohm"
+pin = { 1 = "LA_CTRL_2", 2 = "3V3" }
+
+[component.R19]
+resistor = "5.1 kohm"
+pin = { 1 = "LA_CTRL_3", 2 = "3V3" }
+
+# With the phototransistor, it is the light sensor.
+[component.R9]
+resistor = "1 kohm"
+pin = { 1 = "PICO1.GP28", 2 = "GND" }
+
+[component.R7]
+resistor = "2 kohm"
+pin = { 1 = "PICO1.VBUS", 2 = "GND" }
+
+# Not simulated:
+#
+# - The LEDs, with Q1 to Q11, the transistors that switch their rows, and the
+#   resistors that pull the rows down.
+# - U15 and U16, buffers that take LA_CTRL_0 to LA_CTRL_3 from 3.3 V to VLED. The
+#   schematic does not name the part. Here U11 and U12 are on the pins of the
+#   Pico, so the delay of the buffers is missing.
+# - U111, the amplifier MAX98357A, with J1, R4 and R5, and the speaker.
+# - PHOTOTRANSISTOR1. A test drives LIGHT_SENSE instead.
+# - The power supply: D1, D2, Q12, R8 and CN1, the connector of a battery.
+# - The buttons, with the one on RUN. A press is a low level on the pin.
+# - J2 and J3, connectors for I2C.
+# - The capacitors, all of which decouple a supply.

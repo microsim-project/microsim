@@ -130,8 +130,10 @@ These come with `microsim-board`, and other board files can use them by name:
 | Name | Board |
 |---|---|
 | `arduino-uno-r3-sans-usb` | the Arduino Uno R3 without its USB bridge |
+| `galactic-unicorn` | Pimoroni's Galactic Unicorn without its LEDs and its amplifier |
 | `nucleo-g071rb` | the NUCLEO-G071RB without its ST-LINK |
 | `raspberry-pi-pico` | the Raspberry Pi Pico |
+| `raspberry-pi-pico-w` | the Raspberry Pi Pico W without its wireless chip |
 | `xiao-nrf52840` | the Seeed Studio XIAO nRF52840 |
 
 [atmega328p]: https://www.microchip.com/en-us/product/atmega328p

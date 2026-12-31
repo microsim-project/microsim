@@ -6,8 +6,9 @@
 //!
 //! The chips of a board have to be there: those of the Arduino Uno take the
 //! feature `avr` of `microsim-registry` or of `microsim`, those of the
-//! NUCLEO-G071RB the feature `stm32`, those of the Raspberry Pi Pico the
-//! feature `rp`, and those of the XIAO nRF52840 the feature `nrf`.
+//! NUCLEO-G071RB the feature `stm32`, those of the Raspberry Pi Pico, the Pico
+//! W and the Galactic Unicorn the feature `rp`, and those of the XIAO nRF52840
+//! the feature `nrf`.
 //!
 //! ```
 //! use microsim_board::{boards, load};
@@ -43,6 +44,25 @@ pub const ARDUINO_UNO_R3_SANS_USB: &str = include_str!("../boards/arduino-uno-r3
 /// ```
 pub const RASPBERRY_PI_PICO: &str = include_str!("../boards/raspberry-pi-pico.toml");
 
+/// The Raspberry Pi Pico W without its wireless chip, powered over USB.
+///
+/// The firmware and the boot ROM are given as for the [`RASPBERRY_PI_PICO`].
+/// The pins of the RP2040 that go to the wireless chip are open, and so the
+/// LED, which is on that chip, is not there. The end of the file lists what
+/// else is left out.
+pub const RASPBERRY_PI_PICO_W: &str = include_str!("../boards/raspberry-pi-pico-w.toml");
+
+/// Pimoroni's Galactic Unicorn, 53 by 11 RGB LEDs on a Raspberry Pi Pico W,
+/// powered over USB.
+///
+/// The firmware is for the RP2040 of the Pico W, whose boot ROM is given as the
+/// memory `"rom"` of `"PICO1.U1"`. The LEDs are not simulated. That of row 10,
+/// which is the top one, and column 0 is red while the pins `C_LA10` and
+/// `LCR00` are both low, and green and blue with `LCG00` and `LCB00`. A low
+/// level on a button's pin, such as `SWA`, presses it. The end of the file
+/// lists what is left out.
+pub const GALACTIC_UNICORN: &str = include_str!("../boards/galactic-unicorn.toml");
+
 /// The NUCLEO-G071RB without its ST-LINK.
 ///
 /// The firmware is for the STM32G071RB. The pin `LD4` is high while the green
@@ -61,8 +81,10 @@ pub const XIAO_NRF52840: &str = include_str!("../boards/xiao-nrf52840.toml");
 /// Every board, by its name.
 pub const ALL: &[(&str, &str)] = &[
     ("arduino-uno-r3-sans-usb", ARDUINO_UNO_R3_SANS_USB),
+    ("galactic-unicorn", GALACTIC_UNICORN),
     ("nucleo-g071rb", NUCLEO_G071RB),
     ("raspberry-pi-pico", RASPBERRY_PI_PICO),
+    ("raspberry-pi-pico-w", RASPBERRY_PI_PICO_W),
     ("xiao-nrf52840", XIAO_NRF52840),
 ];
 
