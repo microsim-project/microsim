@@ -1,47 +1,51 @@
 //! The table of results.
 
-use std::fmt::Write;
-
 use crate::results::{Measurement, Results};
 
-/// `results` as a table, with the change of each from `before`.
-pub fn table(results: &Results, before: Option<&Results>) -> String {
-    let mut table = String::new();
-    let mut row = |cells: [&str; 7]| {
-        let [name, wall, wall_change, rate, count, count_change, per_unit] = cells;
-        let line = if before.is_some() {
-            format!(
-                "{name:<22}{wall:>11}{wall_change:>9}{rate:>20}{count:>12}{count_change:>10}\
-                 {per_unit:>17}"
-            )
-        } else {
-            format!("{name:<22}{wall:>11}{rate:>20}{count:>12}{per_unit:>17}")
-        };
-        writeln!(table, "{line}").expect("a String takes anything");
-    };
-    row(["benchmark", "wall", "change", "rate", "host instr", "change", "instr per unit"]);
-    for result in &results.0 {
-        let Measurement { name, wall, work, instructions } = result;
-        let seconds = wall.as_secs_f64();
-        let old = before.and_then(|before| before.get(name));
-        // Work that is not the same makes the totals incomparable.
-        let old = old.filter(|old| old.work == *work);
+/// The table's head. `compared` adds the columns for the changes.
+pub fn head(compared: bool) -> String {
+    line(
+        ["benchmark", "wall", "change", "rate", "host instr", "change", "instr per unit"],
+        compared,
+    )
+}
 
-        let amount = work.amount as f64;
-        let unit = work.unit.to_string();
-        let count = instructions.map(|count| count as f64);
-        let old_count = old.and_then(|old| old.instructions).map(|count| count as f64);
-        row([
-            name,
-            &format!("{:.2} ms", seconds * 1e3),
-            &change(Some(seconds), old.map(|old| old.wall.as_secs_f64()), 1),
-            &rate(amount / seconds, &unit),
-            &count.map_or("-".into(), |count| format!("{:.2} M", count / 1e6)),
-            &change(count, old_count, 2),
-            &count.map_or("-".into(), |count| format!("{:.1}", count / amount)),
-        ]);
+/// The row of `result`, with its change from the one in `before`.
+pub fn row(result: &Measurement, before: Option<&Results>) -> String {
+    let Measurement { name, wall, work, instructions } = result;
+    let seconds = wall.as_secs_f64();
+    let old = before.and_then(|before| before.get(name));
+    // Work that is not the same makes the totals incomparable.
+    let old = old.filter(|old| old.work == *work);
+
+    let amount = work.amount as f64;
+    let unit = work.unit.to_string();
+    let count = instructions.map(|count| count as f64);
+    let old_count = old.and_then(|old| old.instructions).map(|count| count as f64);
+    let cells: [&str; 7] = [
+        name,
+        &format!("{:.2} ms", seconds * 1e3),
+        &change(Some(seconds), old.map(|old| old.wall.as_secs_f64()), 1),
+        &rate(amount / seconds, &unit),
+        &count.map_or("-".into(), |count| format!("{:.2} M", count / 1e6)),
+        &change(count, old_count, 2),
+        &count.map_or("-".into(), |count| format!("{:.1}", count / amount)),
+    ];
+    line(cells, before.is_some())
+}
+
+/// The cells in columns as wide as any row needs, as the rows are printed one
+/// by one.
+fn line(cells: [&str; 7], compared: bool) -> String {
+    let [name, wall, wall_change, rate, count, count_change, per_unit] = cells;
+    if compared {
+        format!(
+            "{name:<22}{wall:>11}{wall_change:>9}{rate:>20}{count:>12}{count_change:>10}\
+             {per_unit:>17}"
+        )
+    } else {
+        format!("{name:<22}{wall:>11}{rate:>20}{count:>12}{per_unit:>17}")
     }
-    table
 }
 
 /// `rate` per second, with the prefix that suits it.
@@ -62,7 +66,7 @@ fn change(new: Option<f64>, old: Option<f64>, digits: usize) -> String {
 mod tests {
     use std::time::Duration;
 
-    use super::table;
+    use super::{head, row};
     use crate::benchmark::Work;
     use crate::results::{Measurement, Results};
 
@@ -73,8 +77,8 @@ mod tests {
 
     /// The cells of the only result.
     fn cells(results: &Results, before: Option<&Results>) -> Vec<String> {
-        let table = table(results, before);
-        let row = table.lines().nth(1).unwrap();
+        let row = row(&results.0[0], before);
+        assert_eq!(row.len(), head(before.is_some()).len(), "{row}");
         row.split("  ").map(str::trim).filter(|cell| !cell.is_empty()).map(str::to_owned).collect()
     }
 

@@ -7,7 +7,6 @@ use std::time::{Duration, Instant};
 use std::{env, thread};
 
 use crate::benchmark::{Benchmark, Work};
-use crate::results::{Measurement, Results};
 
 /// How often each benchmark runs for its wall time.
 const RUNS: usize = 10;
@@ -18,26 +17,10 @@ const RUNS_LEAST: usize = 3;
 /// The time after which no run but the least is started.
 const TIME_LIMIT: Duration = Duration::from_millis(500);
 
-/// Measures `benchmarks`, only their wall times if `wall`.
-pub fn all(benchmarks: &[Benchmark], wall: bool) -> Result<Results, String> {
-    // The wall times first and one after the other, with nothing beside them.
-    let mut results: Vec<_> = benchmarks
-        .iter()
-        .map(|benchmark| {
-            let (wall, work) = wall_time(benchmark);
-            Measurement { name: benchmark.name.to_owned(), wall, work, instructions: None }
-        })
-        .collect();
-    if !wall {
-        for (result, count) in results.iter_mut().zip(instructions(benchmarks)?) {
-            result.instructions = Some(count);
-        }
-    }
-    Ok(Results(results))
-}
-
 /// The fastest of the runs, and what each did.
-fn wall_time(benchmark: &Benchmark) -> (Duration, Work) {
+///
+/// Nothing else should run beside it.
+pub fn wall_time(benchmark: &Benchmark) -> (Duration, Work) {
     let begin = Instant::now();
     (0..RUNS)
         .take_while(|&run| run < RUNS_LEAST || begin.elapsed() < TIME_LIMIT)
@@ -53,10 +36,14 @@ fn wall_time(benchmark: &Benchmark) -> (Duration, Work) {
 
 /// The host instructions that a run of each benchmark takes.
 ///
-/// Several are counted at once, as that changes no count.
-fn instructions(benchmarks: &[Benchmark]) -> Result<Vec<u64>, String> {
+/// Several are counted at once, as that changes no count. `progress` is told
+/// how many are done.
+pub fn instructions(
+    benchmarks: &[Benchmark],
+    progress: impl Fn(usize) + Sync,
+) -> Result<Vec<u64>, String> {
     let threads = thread::available_parallelism().map_or(1, usize::from).div_ceil(2);
-    let counts = Mutex::new(vec![Ok(0); benchmarks.len()]);
+    let counts = Mutex::new((0, vec![Ok(0); benchmarks.len()]));
     let next = Mutex::new(benchmarks.iter().enumerate());
     thread::scope(|scope| {
         for _ in 0..threads.min(benchmarks.len()) {
@@ -64,12 +51,15 @@ fn instructions(benchmarks: &[Benchmark]) -> Result<Vec<u64>, String> {
                 loop {
                     let Some((index, benchmark)) = next.lock().unwrap().next() else { break };
                     let count = run_instructions(benchmark.name);
-                    counts.lock().unwrap()[index] = count;
+                    let mut counts = counts.lock().unwrap();
+                    counts.0 += 1;
+                    counts.1[index] = count;
+                    progress(counts.0);
                 }
             });
         }
     });
-    counts.into_inner().unwrap().into_iter().collect()
+    counts.into_inner().unwrap().1.into_iter().collect()
 }
 
 /// The host instructions of one run of the benchmark `name`: those of a

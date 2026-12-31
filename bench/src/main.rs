@@ -46,11 +46,12 @@ mod table;
 mod uart;
 mod usb;
 
+use std::io::IsTerminal;
 use std::process::ExitCode;
 
 use args::{Args, Command};
 use benchmark::Benchmark;
-use results::Results;
+use results::{Measurement, Results};
 
 /// Every benchmark, in the order of the table.
 fn benchmarks() -> Vec<Benchmark> {
@@ -93,10 +94,41 @@ fn bench(args: &Args) -> Result<(), String> {
     // Before the benchmarks run, so that a wrong name does not cost a run.
     let before = args.against.as_deref().map(Results::of_revision).transpose()?;
 
-    let results = measure::all(&benchmarks, args.wall)?;
-    print!("{}", table::table(&results, before.as_ref()));
+    // The instructions first, which take a while but several at once. Each row
+    // can then be printed when its wall time is known.
+    let counts = if args.wall {
+        vec![None; benchmarks.len()]
+    } else {
+        instructions(&benchmarks)?.into_iter().map(Some).collect()
+    };
+    println!("{}", table::head(before.is_some()));
+    let mut results = Results(Vec::new());
+    for (benchmark, instructions) in benchmarks.iter().zip(counts) {
+        let (wall, work) = measure::wall_time(benchmark);
+        let result = Measurement { name: benchmark.name.to_owned(), wall, work, instructions };
+        println!("{}", table::row(&result, before.as_ref()));
+        results.0.push(result);
+    }
     if args.save {
         println!("\nSaved to {}", results.save()?.display());
     }
     Ok(())
+}
+
+/// The host instructions of each of `benchmarks`, with the progress on a
+/// terminal's last line.
+fn instructions(benchmarks: &[Benchmark]) -> Result<Vec<u64>, String> {
+    let is_shown = std::io::stderr().is_terminal();
+    let progress = |done| {
+        if is_shown {
+            eprint!("\rcounting instructions: {done} of {}", benchmarks.len());
+        }
+    };
+    progress(0);
+    let counts = measure::instructions(benchmarks, progress);
+    if is_shown {
+        // Erases the line.
+        eprint!("\r\x1b[K");
+    }
+    counts
 }
