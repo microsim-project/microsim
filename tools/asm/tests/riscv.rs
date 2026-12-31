@@ -100,3 +100,25 @@ fn the_default_is_the_rp2350s_set_of_extensions() {
     );
     assert_eq!(code(elf).len(), 4 + 4 + 2);
 }
+
+/// `base` is the address the program is linked at, which absolute addresses
+/// in it follow.
+#[test]
+fn a_program_is_linked_at_its_base() {
+    let elf = riscv_asm!(march = "rv32i", base = "0x08000000", "here: .word here");
+    let segments = elf_parse(elf, EM_RISCV).unwrap();
+    let flash: Vec<&Segment> = segments.iter().filter(|s| !s.data.is_empty()).collect();
+    assert_eq!(flash.len(), 1, "one segment of code");
+    assert_eq!(flash[0].addr, 0x0800_0000);
+    assert_eq!(flash[0].data, 0x0800_0000_u32.to_le_bytes());
+}
+
+/// RV32E takes the ABI ilp32e, without which GCC refuses it.
+///
+/// C.ADDI is the CI format `000 nzimm[5] rd nzimm[4:0] 01`. RISC-V
+/// unprivileged ISA 20191213, section 16.5.
+#[test]
+fn rv32e_assembles_with_its_own_abi() {
+    let elf = riscv_asm!(march = "rv32ec", "addi a5, a5, 1");
+    assert_eq!(halfwords(elf), [0x0785]);
+}

@@ -146,9 +146,9 @@ pub fn thumb_asm(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
     result.unwrap_or_else(Error::into_compile_error).into()
 }
 
-/// Where [`riscv_asm!`] links a program: the start of the bare RISC-V
-/// machine's flash.
-const RISCV_BASE: u32 = 0x0000_0000;
+/// Where [`riscv_asm!`] links a program unless it is told: the start of the
+/// bare RISC-V machine's flash.
+const RISCV_BASE: &str = "0x0";
 
 /// The extensions of the RP2350's Hazard3 cores, as GCC 14 and later name
 /// them.
@@ -163,9 +163,10 @@ const RP2350_MARCH: &str = "rv32ima_zicsr_zifencei_zba_zbb_zbs_zbkb_zca_zcb_zcmp
 ///
 /// Takes the assembly as a string, after an optional `march = "..."` that
 /// names the extensions, those of the RP2350's Hazard3 by default:
-/// `rv32ima_zicsr_zifencei_zba_zbb_zbs_zbkb_zca_zcb_zcmp`. The ABI is
-/// ilp32. Gives the ELF file as `&'static [u8]`, linked at 0x0000_0000
-/// without start files or libraries.
+/// `rv32ima_zicsr_zifencei_zba_zbb_zbs_zbkb_zca_zcb_zcmp`, and an optional
+/// `base = "..."`, the address to link it at, `0x0` by default. The ABI is
+/// ilp32, or ilp32e for RV32E, whose `march` starts with `rv32e`. Gives the ELF
+/// file as `&'static [u8]`, linked without start files or libraries.
 ///
 /// The assembly goes through the C preprocessor. In an operand, `.` is the
 /// address of the instruction: `j .` jumps to itself.
@@ -181,8 +182,10 @@ const RP2350_MARCH: &str = "rv32ima_zicsr_zifencei_zba_zbb_zbs_zbkb_zca_zcb_zcmp
 #[proc_macro]
 pub fn riscv_asm(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
     let input = syn::parse_macro_input!(input as Input);
-    let result = input.options("riscv_asm", &[("march", RP2350_MARCH)]).and_then(|options| {
-        let [march] = options;
+    let options = input.options("riscv_asm", &[("march", RP2350_MARCH), ("base", RISCV_BASE)]);
+    let result = options.and_then(|options| {
+        let [march, base] = options;
+        let abi = if march.starts_with("rv32e") { "ilp32e" } else { "ilp32" };
         let toolchain = Toolchain {
             name: "riscv_asm",
             gcc: "riscv32-none-elf-gcc",
@@ -190,7 +193,7 @@ pub fn riscv_asm(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
             also: &["riscv32-linux-gnu-gcc"],
             flags: vec![
                 format!("-march={march}"),
-                "-mabi=ilp32".into(),
+                format!("-mabi={abi}"),
                 "-mno-relax".into(),
                 // For the link only. gcc ignores them when it assembles.
                 "-Wl,--fatal-warnings".into(),
@@ -198,8 +201,8 @@ pub fn riscv_asm(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
                 "-Wl,--nmagic".into(),
                 // Linux toolchains add a build ID, in a segment of its own.
                 "-Wl,--build-id=none".into(),
-                format!("-Wl,-Ttext={RISCV_BASE:#x}"),
-                format!("-Wl,-e,{RISCV_BASE:#x}"),
+                format!("-Wl,-Ttext={base}"),
+                format!("-Wl,-e,{base}"),
             ],
             prelude: "",
             link: Link::Gcc,
