@@ -119,6 +119,7 @@ const FLASH_HZ: [u64; 12] = {
 const CLOCK_CTRL_BITS: u32 = 0x3FF;
 const FRO1MHZ_CLK_ENA: u32 = 1 << 6;
 const CLKIN_ENA: u32 = 1 << 5;
+const FRO1MHZ_UTICK_ENA: u32 = 1 << 2;
 
 /// FRO192M_CTRL (table 279). Its reset value is that of table 275.
 const ENA_12MHZCLK: u32 = 1 << 14;
@@ -197,6 +198,8 @@ pub(crate) const FRO_32K_HZ: u64 = 32_768;
 pub(crate) enum Source {
     Fro12m,
     Fro1m,
+    /// The 1 MHz FRO in front of the bits of CLOCK_CTRL, which is always on.
+    Fro1mUngated,
     FroHf,
     /// The main crystal oscillator.
     ClkIn,
@@ -234,10 +237,12 @@ pub(crate) enum Function {
     Flexcomm(usize),
     /// A CTIMER.
     Ctimer(usize),
+    /// The micro-tick timer.
+    Utick,
 }
 
 /// How many of them there are.
-pub(crate) const FUNCTIONS: usize = INTERFACES + TIMERS;
+pub(crate) const FUNCTIONS: usize = INTERFACES + TIMERS + 1;
 /// The CTIMERs.
 pub(crate) const TIMERS: usize = 5;
 
@@ -247,12 +252,13 @@ impl Function {
         match self {
             Function::Flexcomm(interface) => interface,
             Function::Ctimer(timer) => INTERFACES + timer,
+            Function::Utick => INTERFACES + TIMERS,
         }
     }
 
     pub fn all() -> impl Iterator<Item = Function> {
         let timers = (0..TIMERS).map(Function::Ctimer);
-        (0..INTERFACES).map(Function::Flexcomm).chain(timers)
+        (0..INTERFACES).map(Function::Flexcomm).chain(timers).chain([Function::Utick])
     }
 }
 
@@ -456,6 +462,7 @@ impl Tree {
                 self.fros.slow,
                 "a clock from the 1 MHz FRO, which is off (CLOCK_CTRL)",
             ),
+            Source::Fro1mUngated => Ok(self.fros.slow),
             Source::ClkIn => {
                 let crystal = self.main_crystal.filter(|crystal| now >= crystal.ready_at);
                 let crystal = crystal.ok_or(
@@ -546,6 +553,8 @@ impl Tree {
                 6 => (Osc32k, 0),
                 _ => return None,
             },
+            Function::Utick if self.clock_ctrl & FRO1MHZ_UTICK_ENA == 0 => return None,
+            Function::Utick => (Fro1mUngated, 0),
         })
     }
 
@@ -569,7 +578,7 @@ impl Tree {
         let divided = rate.nominal_hz / u64::from((divider & DIV) + 1);
         let fraction = match function {
             Function::Flexcomm(interface) => self.fractions.get(interface),
-            Function::Ctimer(_) => None,
+            _ => None,
         };
         let mult = fraction.map_or(0, |fraction| fraction >> FRG_MULT_AT);
         Some((rate.derived(divided * 256 / (256 + u64::from(mult))), from))
@@ -591,7 +600,7 @@ impl Tree {
         let domain = shared.function_clocks[function.index()];
         let interface = match function {
             Function::Flexcomm(interface) => Some(interface),
-            Function::Ctimer(_) => None,
+            _ => None,
         };
         let doubled = interface.is_some_and(|interface| shared.doubled[interface]);
         let Some((rate, from)) = self.function(function, cx.time()) else {

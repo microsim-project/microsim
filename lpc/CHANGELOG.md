@@ -40,3 +40,4 @@ What changes for users of `microsim-lpc`.
 - LPC55S69: the CTIMERs, with their function clocks, matches, PWM and match
   outputs, captures and counter mode. The requests of the DMA go nowhere.
 - LPC55S69: the MRT, but for its one-shot stall mode.
+- LPC55S69: the micro-tick timer, UTICK, with its captures.

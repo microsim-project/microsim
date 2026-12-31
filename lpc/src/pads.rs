@@ -128,13 +128,17 @@ pub(crate) const MATCHES: usize = 4;
 /// The inputs CT_INP0 to CT_INP16, of which INPUTMUX has the CTIMERs take some.
 pub(crate) const CAPTURES: usize = 17;
 
+/// The inputs UTICK_CAP0 to UTICK_CAP3.
+const TICK_CAPTURES: usize = 4;
+
 /// A line of a Flexcomm interface or a timer, by its number among all of them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct LineId(u8);
 
 const FIRST_MATCH: usize = INTERFACES * LINES.len();
 const FIRST_CAPTURE: usize = FIRST_MATCH + TIMERS * MATCHES;
-const LINE_COUNT: usize = FIRST_CAPTURE + CAPTURES;
+const FIRST_TICK_CAPTURE: usize = FIRST_CAPTURE + CAPTURES;
+const LINE_COUNT: usize = FIRST_TICK_CAPTURE + TICK_CAPTURES;
 
 impl LineId {
     /// The line `line` of [`LINES`] of the interface `interface`.
@@ -152,6 +156,11 @@ impl LineId {
         LineId((FIRST_CAPTURE + input) as u8)
     }
 
+    /// UTICK_CAP`input`.
+    pub const fn tick_capture(input: usize) -> LineId {
+        LineId((FIRST_TICK_CAPTURE + input) as u8)
+    }
+
     fn name(self) -> String {
         let number = usize::from(self.0);
         match number {
@@ -162,7 +171,8 @@ impl LineId {
                 let matching = number - FIRST_MATCH;
                 format!("CTIMER{}_MAT{}", matching / MATCHES, matching % MATCHES)
             }
-            _ => format!("CT_INP{}", number - FIRST_CAPTURE),
+            FIRST_CAPTURE..FIRST_TICK_CAPTURE => format!("CT_INP{}", number - FIRST_CAPTURE),
+            _ => format!("UTICK_CAP{}", number - FIRST_TICK_CAPTURE),
         }
     }
 
@@ -183,6 +193,9 @@ impl LineId {
         }
         if let Some(timer) = number(peripheral, "CTIMER", TIMERS) {
             return Some(LineId::matching(timer, number(signal, "MAT", MATCHES)?));
+        }
+        if peripheral == "UTICK0" {
+            return number(signal, "CAP", TICK_CAPTURES).map(LineId::tick_capture);
         }
         let input = number(signal, "CT_INP", CAPTURES).filter(|_| peripheral == "INPUTMUX");
         input.map(LineId::capture)

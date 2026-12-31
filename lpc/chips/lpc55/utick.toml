@@ -2,11 +2,17 @@
 
 interrupts = ["global"]
 
+[signals]
+CAP0 = "in"
+CAP1 = "in"
+CAP2 = "in"
+CAP3 = "in"
+
 [register]
 CTRL = { offset = 0x00, reset = 0x0000_0000, checked = true }
 STAT = { offset = 0x04, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX00", checked = true }
 CFG = { offset = 0x08, reset = "0xXXXX_X0X0", checked = true }
-CAPCLR = { offset = 0x0C, reset = "0xXXXX_XXXX" }
+CAPCLR = { offset = 0x0C, reset = "0xXXXX_XXXX", checked = true }
 CAP0 = { offset = 0x10, reset = 0x0000_0000, checked = true }
 CAP1 = { offset = 0x14, reset = 0x0000_0000, checked = true }
 CAP2 = { offset = 0x18, reset = 0x0000_0000, checked = true }

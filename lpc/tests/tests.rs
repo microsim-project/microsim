@@ -17,3 +17,4 @@ mod pll;
 mod resets;
 mod spi;
 mod usart;
+mod utick;

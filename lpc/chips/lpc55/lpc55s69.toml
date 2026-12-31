@@ -775,16 +775,16 @@ PIO0_9 = { af = { 1 = "FLEXCOMM3.SSEL2", 3 = "FLEXCOMM5.TXD_SCL_MISO" }, checked
 PIO0_10 = { af = { 1 = "FLEXCOMM6.SCK", 2 = "INPUTMUX.CT_INP10", 3 = "CTIMER2.MAT0", 4 = "FLEXCOMM1.TXD_SCL_MISO" }, checked = true }
 PIO0_11 = { af = { 1 = "FLEXCOMM6.RXD_SDA_MOSI", 2 = "CTIMER2.MAT2" }, checked = true }
 PIO0_12 = { af = { 1 = "FLEXCOMM3.TXD_SCL_MISO", 7 = "FLEXCOMM6.TXD_SCL_MISO" }, checked = true }
-PIO0_13 = { af = { 1 = "FLEXCOMM1.CTS_SDA_SSEL0", 3 = "INPUTMUX.CT_INP0", 5 = "FLEXCOMM1.RXD_SDA_MOSI" }, checked = true }
-PIO0_14 = { af = { 1 = "FLEXCOMM1.RTS_SCL_SSEL1", 3 = "INPUTMUX.CT_INP1", 6 = "FLEXCOMM1.TXD_SCL_MISO" }, checked = true }
-PIO0_15 = { af = { 1 = "FLEXCOMM6.CTS_SDA_SSEL0", 3 = "INPUTMUX.CT_INP16" }, checked = true }
+PIO0_13 = { af = { 1 = "FLEXCOMM1.CTS_SDA_SSEL0", 2 = "UTICK0.CAP0", 3 = "INPUTMUX.CT_INP0", 5 = "FLEXCOMM1.RXD_SDA_MOSI" }, checked = true }
+PIO0_14 = { af = { 1 = "FLEXCOMM1.RTS_SCL_SSEL1", 2 = "UTICK0.CAP1", 3 = "INPUTMUX.CT_INP1", 6 = "FLEXCOMM1.TXD_SCL_MISO" }, checked = true }
+PIO0_15 = { af = { 1 = "FLEXCOMM6.CTS_SDA_SSEL0", 2 = "UTICK0.CAP2", 3 = "INPUTMUX.CT_INP16" }, checked = true }
 PIO0_16 = { af = { 1 = "FLEXCOMM4.TXD_SCL_MISO", 3 = "INPUTMUX.CT_INP4" }, checked = true }
 PIO0_17 = { af = { 1 = "FLEXCOMM4.SSEL2" }, checked = true }
 PIO0_18 = { af = { 1 = "FLEXCOMM4.CTS_SDA_SSEL0", 3 = "CTIMER1.MAT0" }, checked = true }
-PIO0_19 = { af = { 1 = "FLEXCOMM4.RTS_SCL_SSEL1", 3 = "CTIMER0.MAT2", 7 = "FLEXCOMM7.TXD_SCL_MISO" }, checked = true }
+PIO0_19 = { af = { 1 = "FLEXCOMM4.RTS_SCL_SSEL1", 2 = "UTICK0.CAP0", 3 = "CTIMER0.MAT2", 7 = "FLEXCOMM7.TXD_SCL_MISO" }, checked = true }
 PIO0_20 = { af = { 1 = "FLEXCOMM3.CTS_SDA_SSEL0", 2 = "CTIMER1.MAT1", 3 = "INPUTMUX.CT_INP15", 7 = "FLEXCOMM7.RXD_SDA_MOSI", 8 = "FLEXCOMM8.CTS_SDA_SSEL0", 11 = "FLEXCOMM4.TXD_SCL_MISO" }, checked = true }
-PIO0_21 = { af = { 1 = "FLEXCOMM3.RTS_SCL_SSEL1", 3 = "CTIMER3.MAT3", 7 = "FLEXCOMM7.SCK" }, checked = true }
-PIO0_22 = { af = { 1 = "FLEXCOMM6.TXD_SCL_MISO", 3 = "INPUTMUX.CT_INP15" }, checked = true }
+PIO0_21 = { af = { 1 = "FLEXCOMM3.RTS_SCL_SSEL1", 2 = "UTICK0.CAP3", 3 = "CTIMER3.MAT3", 7 = "FLEXCOMM7.SCK" }, checked = true }
+PIO0_22 = { af = { 1 = "FLEXCOMM6.TXD_SCL_MISO", 2 = "UTICK0.CAP1", 3 = "INPUTMUX.CT_INP15" }, checked = true }
 PIO0_23 = { af = { 2 = "CTIMER1.MAT2", 3 = "CTIMER3.MAT3", 5 = "FLEXCOMM0.CTS_SDA_SSEL0" }, checked = true }
 PIO0_24 = { af = { 1 = "FLEXCOMM0.RXD_SDA_MOSI", 3 = "INPUTMUX.CT_INP8" }, checked = true }
 PIO0_25 = { af = { 1 = "FLEXCOMM0.TXD_SCL_MISO", 3 = "INPUTMUX.CT_INP9" }, checked = true }
@@ -808,8 +808,8 @@ PIO1_10 = { af = { 2 = "FLEXCOMM1.RXD_SDA_MOSI", 3 = "CTIMER1.MAT0" }, checked =
 PIO1_11 = { af = { 2 = "FLEXCOMM1.TXD_SCL_MISO", 3 = "INPUTMUX.CT_INP5" }, checked = true }
 PIO1_12 = { af = { 2 = "FLEXCOMM6.SCK", 3 = "CTIMER1.MAT1", 5 = "FLEXCOMM8.SSEL2" }, checked = true }
 PIO1_13 = { af = { 2 = "FLEXCOMM6.RXD_SDA_MOSI", 3 = "INPUTMUX.CT_INP6" }, checked = true }
-PIO1_14 = { af = { 3 = "CTIMER1.MAT2", 4 = "FLEXCOMM5.CTS_SDA_SSEL0" }, checked = true }
-PIO1_15 = { af = { 3 = "INPUTMUX.CT_INP7", 4 = "FLEXCOMM5.RTS_SCL_SSEL1", 5 = "FLEXCOMM4.RTS_SCL_SSEL1" }, checked = true }
+PIO1_14 = { af = { 2 = "UTICK0.CAP2", 3 = "CTIMER1.MAT2", 4 = "FLEXCOMM5.CTS_SDA_SSEL0" }, checked = true }
+PIO1_15 = { af = { 2 = "UTICK0.CAP3", 3 = "INPUTMUX.CT_INP7", 4 = "FLEXCOMM5.RTS_SCL_SSEL1", 5 = "FLEXCOMM4.RTS_SCL_SSEL1" }, checked = true }
 PIO1_16 = { af = { 2 = "FLEXCOMM6.TXD_SCL_MISO", 3 = "CTIMER1.MAT3" }, checked = true }
 PIO1_17 = { af = { 3 = "FLEXCOMM6.RTS_SCL_SSEL1" }, checked = true }
 PIO1_19 = { af = { 3 = "CTIMER3.MAT1", 5 = "FLEXCOMM4.SCK" }, checked = true }
@@ -818,8 +818,8 @@ PIO1_21 = { af = { 1 = "FLEXCOMM7.CTS_SDA_SSEL0", 3 = "CTIMER3.MAT2", 5 = "FLEXC
 PIO1_22 = { af = { 3 = "CTIMER2.MAT3", 5 = "FLEXCOMM4.SSEL3" }, checked = true }
 PIO1_23 = { af = { 1 = "FLEXCOMM2.SCK", 5 = "FLEXCOMM3.SSEL2" }, checked = true }
 PIO1_24 = { af = { 1 = "FLEXCOMM2.RXD_SDA_MOSI", 5 = "FLEXCOMM3.SSEL3" }, checked = true }
-PIO1_25 = { af = { 1 = "FLEXCOMM2.TXD_SCL_MISO" }, checked = true }
-PIO1_26 = { af = { 1 = "FLEXCOMM2.CTS_SDA_SSEL0", 3 = "INPUTMUX.CT_INP3", 5 = "FLEXCOMM8.SSEL3" }, checked = true }
+PIO1_25 = { af = { 1 = "FLEXCOMM2.TXD_SCL_MISO", 4 = "UTICK0.CAP0" }, checked = true }
+PIO1_26 = { af = { 1 = "FLEXCOMM2.CTS_SDA_SSEL0", 3 = "INPUTMUX.CT_INP3", 4 = "UTICK0.CAP1", 5 = "FLEXCOMM8.SSEL3" }, checked = true }
 PIO1_27 = { af = { 1 = "FLEXCOMM2.RTS_SCL_SSEL1", 3 = "CTIMER0.MAT3" }, checked = true }
 PIO1_28 = { af = { 1 = "FLEXCOMM7.SCK", 3 = "INPUTMUX.CT_INP2" }, checked = true }
 PIO1_29 = { af = { 1 = "FLEXCOMM7.RXD_SDA_MOSI" }, checked = true }

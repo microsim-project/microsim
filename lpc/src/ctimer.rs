@@ -37,12 +37,13 @@ use std::array::from_fn;
 
 use microsim_core::Finding;
 use microsim_core::peripheral::{BusCx, Reset, WaitFor};
-use microsim_core::sim::net::{Drive, Level};
+use microsim_core::sim::net::Drive;
 
 use crate::Shared;
 use crate::bus::{Block, Modelled, Refused};
 use crate::clocks::{Function, RESERVED, TIMERS, is_clocked};
-use crate::pads::{CAPTURES, Line, LineId, Lines, MATCHES, line_doubt};
+use crate::inputs::{INPUTS, Inputs};
+use crate::pads::{CAPTURES, Line, LineId, Lines, MATCHES};
 
 const IR: u32 = 0x00;
 const TCR: u32 = 0x04;
@@ -83,9 +84,6 @@ pub(crate) const REGISTERS: &[Modelled] = &[
     Modelled { name: "MSR2", offset: MSR0 + 0x8, reset: Some(0) },
     Modelled { name: "MSR3", offset: MSR0 + 0xC, reset: Some(0) },
 ];
-
-/// The capture inputs of a timer.
-pub(crate) const INPUTS: usize = 4;
 
 /// IR (table 539): the flags of the matches, and then of the captures.
 const FLAGS: u32 = 0xFF;
@@ -131,10 +129,7 @@ pub(crate) struct Ctimer {
     state: State,
     /// The outputs as the lines carry them.
     driven: Option<u32>,
-    /// The inputs that are used, one bit each.
-    used: u32,
-    /// Those of them whose level is not clear.
-    doubtful: u32,
+    inputs: Inputs,
 }
 
 /// The registers, and what the edges of the clock change.
@@ -459,49 +454,25 @@ impl Ctimer {
     pub fn new(number: usize, irq: u32, lines: &Lines) -> Ctimer {
         let outputs = from_fn(|channel| lines.line(LineId::matching(number, channel)));
         let state = State::new(0);
-        Ctimer { number, irq, outputs, state, driven: None, used: 0, doubtful: 0 }
+        Ctimer { number, irq, outputs, state, driven: None, inputs: Inputs::default() }
     }
 
     fn name(&self) -> &'static str {
         NAMES[self.number]
     }
 
-    /// The line that INPUTMUX selects as `input`, if it is one.
-    fn line(&self, input: usize, cx: &BusCx) -> Option<LineId> {
-        captured(cx.shared::<Shared>().captures[self.number][input])
+    /// The lines that INPUTMUX selects as the inputs, of those that are one.
+    fn lines(&self, cx: &BusCx) -> [Option<LineId>; INPUTS] {
+        cx.shared::<Shared>().captures[self.number].map(captured)
     }
 
     /// Take in the levels of the inputs that are used. One that was not used
     /// before has no edge.
     fn inputs_take(&mut self, cx: &mut BusCx) {
         let used = bits(|input| self.state.uses(input));
-        let mut doubtful = 0;
-        for input in (0..INPUTS).filter(|input| used >> input & 1 != 0) {
-            let bit = 1 << input;
-            let id = self.line(input, cx);
-            let net = id.map(|id| cx.shared::<Shared>().pads.line(id).input.0);
-            let level = net.map_or(Level::Low, |net| cx.nets.level(net));
-            match level {
-                Level::High => self.state.inputs |= bit,
-                Level::Low => self.state.inputs &= !bit,
-                _ => doubtful |= bit,
-            }
-            if self.used & bit == 0 {
-                self.state.sampled = self.state.sampled & !bit | self.state.inputs & bit;
-            }
-            if let (Some(id), Some(net)) = (id, net)
-                && doubtful & !self.doubtful & bit != 0
-            {
-                match level {
-                    // Without a pin.
-                    Level::Floating => {
-                        cx.report(Finding::floating_input(net, cx.moment(), self.name()));
-                    }
-                    _ => line_doubt(cx, id, self.name()),
-                }
-            }
-        }
-        (self.used, self.doubtful) = (used, doubtful);
+        let new = self.inputs.take(used, self.lines(cx), self.name(), cx);
+        self.state.inputs = self.inputs.high;
+        self.state.sampled = self.state.sampled & !new | self.state.inputs & new;
     }
 
     fn outputs_drive(&mut self, cx: &mut BusCx) {
@@ -538,7 +509,7 @@ impl Block for Ctimer {
     }
 
     fn reset(&mut self, _: Reset, cx: &mut BusCx) {
-        (self.state, self.used, self.doubtful) = (State::new(cx.cycle), 0, 0);
+        (self.state, self.inputs) = (State::new(cx.cycle), Inputs::default());
     }
 
     fn reset_alone(&mut self, cx: &mut BusCx) -> Result<(), &'static str> {
@@ -553,12 +524,9 @@ impl Block for Ctimer {
     }
 
     fn waits(&self, cx: &BusCx) -> Vec<WaitFor> {
-        let used = (0..INPUTS).filter(|input| self.used >> input & 1 != 0);
-        let lines = &cx.shared::<Shared>().pads;
-        let nets = used.filter_map(|input| Some(lines.line(self.line(input, cx)?).input.0));
         let event = self.state.edges_to_event().filter(|_| self.state.is_visible());
         let event = event.map(|edges| WaitFor::Cycle(self.state.cycle.saturating_add(edges)));
-        nets.map(WaitFor::Net).chain(event).collect()
+        self.inputs.waits(self.lines(cx), cx).into_iter().chain(event).collect()
     }
 
     fn interrupts(&self, _: u64) -> u64 {

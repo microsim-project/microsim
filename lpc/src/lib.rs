@@ -16,6 +16,7 @@ mod gpio;
 mod groups;
 mod i2c;
 mod inputmux;
+mod inputs;
 mod iocon;
 pub mod lpc55s69;
 mod mrt;
@@ -27,6 +28,7 @@ mod pmc;
 mod spi;
 mod syscon;
 mod usart;
+mod utick;
 
 use microsim_core::chip::DomainId;
 use microsim_desc::{Chip, Error};

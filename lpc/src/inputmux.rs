@@ -10,7 +10,7 @@ use microsim_core::peripheral::{BusCx, Reset};
 use crate::Shared;
 use crate::bus::{Block, Modelled, Refused};
 use crate::clocks::{RESERVED, TIMERS};
-use crate::ctimer::INPUTS;
+use crate::inputs::INPUTS;
 use crate::pads::NAMES;
 
 const PINTSEL: u32 = 0xC0;

@@ -50,13 +50,13 @@
 //! fault (UM11126 section 5.3).
 //!
 //! The pins of the ports are configured by IOCON and used by the GPIO, the
-//! Flexcomm interfaces and the CTIMERs, the only functions with a model yet. Of
-//! what a Flexcomm interface can be, that is the USART in asynchronous mode,
-//! the SPI and the I2C. PINT, with the pins that INPUTMUX selects, and the
-//! GINTs have their interrupts. A board can wire them and the pads of the
+//! Flexcomm interfaces, the CTIMERs and UTICK, the only functions with a model
+//! yet. Of what a Flexcomm interface can be, that is the USART in asynchronous
+//! mode, the SPI and the I2C. PINT, with the pins that INPUTMUX selects, and
+//! the GINTs have their interrupts. A board can wire them and the pads of the
 //! crystals, as nothing drives or reads the others.
 //!
-//! Of the timers, the CTIMERs and the MRT have a model.
+//! Of the timers, the CTIMERs, the MRT and UTICK have a model.
 //!
 //! # Timing
 //!
@@ -99,6 +99,7 @@ use crate::pfr::Pfr;
 use crate::pint::{self, Pint};
 use crate::pmc::{self, Pmc};
 use crate::syscon::{self, Gates, Silicon, Syscon};
+use crate::utick::{self, Utick};
 use crate::{SECURE, Shared, boot};
 
 /// An LPC55S69 in a simulation.
@@ -508,7 +509,10 @@ impl Config {
                     bus::check(chip, "MRT0", mrt::REGISTERS)?;
                     self.group_add(builder, &group, Mrt::new(group.interrupt()?))
                 }
-                name if name.starts_with("FLEXCOMM") || name.starts_with("CTIMER") => {
+                name if ["FLEXCOMM", "CTIMER", "UTICK"]
+                    .iter()
+                    .any(|kind| name.starts_with(kind)) =>
+                {
                     let (function, id) = self.function_add(builder, &group, lines)?;
                     functions.push((function, id));
                     Ok(id)
@@ -518,7 +522,7 @@ impl Config {
         }
         functions.sort_by_key(|(function, _)| function.index());
         if !functions.iter().map(|&(function, _)| function).eq(Function::all()) {
-            return Err("it does not have nine Flexcomm interfaces and five CTIMERs".into());
+            return Err("it does not have each peripheral with a function clock once".into());
         }
         let ids: Vec<_> = functions.into_iter().map(|(_, id)| id).collect();
         ids.try_into().map_err(|_| "it has too few peripherals with a function clock".into())
@@ -541,6 +545,11 @@ impl Config {
             bus::check(self.device, name, ctimer::REGISTERS)?;
             let timer = Ctimer::new(number, group.interrupt()?, lines);
             return Ok((Function::Ctimer(number), self.group_add(builder, group, timer)?));
+        }
+        if number("UTICK", 1).is_some() {
+            bus::check(self.device, name, utick::REGISTERS)?;
+            let timer = Utick::new(group.interrupt()?, 0);
+            return Ok((Function::Utick, self.group_add(builder, group, timer)?));
         }
         let number = number("FLEXCOMM", INTERFACES);
         let number = number.ok_or_else(|| format!("its {name} is one too many"))?;
