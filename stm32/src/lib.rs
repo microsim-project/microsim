@@ -1628,6 +1628,7 @@ fn core_config(chip: &Chip, deep_sleep: bool, flash: u32) -> Result<(CoreConfig,
         Core::Arm(core) => (
             CoreConfig::Armv6m(microsim_arm::Config {
                 multiply_cycles: core.multiply_cycles,
+                io_port: core.io_port,
                 irq_count: core.interrupts,
                 priority_bits: core.priority_bits,
                 vtor: core.vtor,

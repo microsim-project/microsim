@@ -313,10 +313,11 @@ impl Block for Sio {
 #[cfg(test)]
 mod tests {
     use microsim_arm::mcu::Standalone;
+    use microsim_asm::thumb_asm;
     use microsim_core::peripheral::Size;
     use microsim_core::{ComponentFault, PeripheralFault};
 
-    use crate::tests::in_u1;
+    use crate::tests::{chip_running, code, in_u1};
 
     const SIO: u32 = 0xD000_0000;
 
@@ -345,6 +346,32 @@ mod tests {
                 fault: PeripheralFault::Unmodelled { what: "a write to the read-only CPUID" }
             }))
         );
+    }
+
+    /// A load or store of the SIO takes one cycle, and one of the SRAM two.
+    ///
+    /// Section 2.3.1: "All IOPORT reads and writes (and therefore all SIO
+    /// accesses) take place in exactly one cycle, unlike the main AHB-Lite
+    /// system bus, where the Cortex-M0+ requires two cycles for a load or
+    /// store".
+    #[test]
+    fn an_access_to_the_sio_takes_one_cycle() {
+        let mut chip = chip_running(&code(thumb_asm!(
+            "
+                ldr r0, [r1]
+                str r0, [r1, #0x14]
+                ldr r0, [r2]
+                str r0, [r2]
+                b .
+            "
+        )));
+        (chip.cpu.r[1], chip.cpu.r[2]) = (SIO, 0x2000_0000);
+        let cycles = [(); 4].map(|()| {
+            let before = chip.cycles();
+            chip.step().unwrap();
+            chip.cycles() - before
+        });
+        assert_eq!(cycles, [1, 1, 2, 2]);
     }
 
     /// A spinlock is claimed by a read, which returns its bit, and released by

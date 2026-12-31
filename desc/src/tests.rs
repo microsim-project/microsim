@@ -55,6 +55,7 @@ priority_bits = 2
 interrupts = 32
 vtor = true
 multiply_cycles = 1
+io_port = [0x5000_0000, 0x5FFF_FFFF]
 systick = { divider = 8, calibration = 1000 }
 reset_hz = 12_000_000
 checked = true
@@ -333,6 +334,7 @@ fn the_core_is_as_the_chip_file_gives_it() {
     let Core::Arm(core) = arm().core else { panic!("not an Arm core") };
     assert_eq!(core.cpuid, 0x410C_C601);
     assert_eq!((core.priority_bits, core.interrupts, core.vtor), (2, 32, true));
+    assert_eq!(core.io_port, Some((0x5000_0000, 0x5FFF_FFFF)));
     assert_eq!(core.systick, Some(Systick { divider: 8, calibration: 1000 }));
     assert_eq!(core.reset_hz, 12_000_000);
     let Core::Avr(core) = avr().core else { panic!("not an AVR core") };
@@ -344,10 +346,17 @@ fn the_core_is_as_the_chip_file_gives_it() {
     assert_eq!(clocks.low_frequency_crystal_ck, None);
 }
 
+#[test]
+fn an_io_port_that_ends_before_its_start_is_refused() {
+    let message =
+        arm_error("io_port = [0x5000_0000, 0x5FFF_FFFF]", "io_port = [0x5000_0000, 0x4F]");
+    assert_eq!(message, "the core's I/O port ends at 0x0000004f, before its start at 0x50000000");
+}
+
 /// The Arm sample's core as an ARMv7-M one, with `fields` in its table.
 fn armv7m(fields: &str) -> Result<Chip, Error> {
     let core = "[core.arm]\ncpuid = 0x410C_C601\npriority_bits = 2\ninterrupts = 32\nvtor = \
-                true\nmultiply_cycles = 1\n";
+                true\nmultiply_cycles = 1\nio_port = [0x5000_0000, 0x5FFF_FFFF]\n";
     load(ARM_FAMILY, &arm_kinds(), &with(ARM_CHIP, core, &format!("[core.armv7m]\n{fields}")))
 }
 
@@ -403,7 +412,7 @@ const ARMV8M: &str = "cpuid = 0x410F_D214\npriority_bits = 4\ninterrupts = 141\n
 /// The Arm sample's core as an ARMv8-M one, with `fields` in its table.
 fn armv8m(fields: &str) -> Result<Chip, Error> {
     let core = "[core.arm]\ncpuid = 0x410C_C601\npriority_bits = 2\ninterrupts = 32\nvtor = \
-                true\nmultiply_cycles = 1\n";
+                true\nmultiply_cycles = 1\nio_port = [0x5000_0000, 0x5FFF_FFFF]\n";
     load(ARM_FAMILY, &arm_kinds(), &with(ARM_CHIP, core, &format!("[core.armv8m]\n{fields}")))
 }
 

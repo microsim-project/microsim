@@ -71,6 +71,10 @@ pub struct Config {
     /// core's clock: see [`crate::deep_sleep`]. Without it, going into deep
     /// sleep is a fault, as it has to be on a core with no chip around it.
     pub deep_sleep: bool,
+    /// The first and the last address of the single-cycle I/O port, if the
+    /// core has it: a load or store there takes one cycle and not two, and
+    /// the core cannot run code from there.
+    pub io_port: Option<(u32, u32)>,
 }
 
 impl Config {
@@ -89,6 +93,7 @@ impl Config {
             systick_calib: 0xC000_0000,
             stop_on_hard_fault: false,
             deep_sleep: false,
+            io_port: None,
         }
     }
 }
@@ -961,9 +966,9 @@ impl Cpu {
             Answer::Io(io) => Answer::Io(io),
         };
         match *access {
-            Access::Load { addr, size, .. } => self.load(bus, addr, size, 1),
+            Access::Load { addr, size, .. } => self.load(bus, addr, size, self.data_cycle(addr)),
             Access::Store { addr, size, value } => {
-                self.store(bus, addr, size, value, 1).map(written)
+                self.store(bus, addr, size, value, self.data_cycle(addr)).map(written)
             }
             Access::Multiple { load: true, addr, cycle, .. } => {
                 self.load(bus, addr, Size::Word, cycle)
@@ -1042,6 +1047,10 @@ impl Cpu {
     /// `None` if the bus leaves a halfword of it to whoever runs the
     /// core. Nothing has happened then.
     fn decode(&mut self, bus: &mut impl Bus) -> Option<Exec> {
+        // DDI 0484C section 2.2.2: "You cannot execute code from the I/O port."
+        if self.on_io_port(self.at) {
+            return Some(Err(ComponentFault::BadProgramAddress { word_addr: self.at }.into()));
+        }
         let fetch = |bus: &mut _, addr| match Bus::fetch(bus, addr) {
             Ok(Answer::Now(half)) => Some(Ok(half)),
             Ok(Answer::Io(_)) => None,
@@ -1086,6 +1095,26 @@ impl Cpu {
     fn leave(&mut self, bus: &mut (impl Bus + ?Sized), access: Access, cycles: Cycles) -> Exec {
         self.access = self.proceed(bus, access)?;
         Ok(cycles)
+    }
+
+    /// Leave the only access of an instruction, at `addr`, to the bus, as
+    /// [`Cpu::leave`] does.
+    fn leave_single(&mut self, bus: &mut (impl Bus + ?Sized), access: Access, addr: u32) -> Exec {
+        self.leave(bus, access, self.data_cycle(addr) + 1)
+    }
+
+    /// The cycle of its instruction in which a single load or store reaches
+    /// `addr`, which is the instruction's last.
+    ///
+    /// DDI 0484C table 3-1: an instruction takes "2 if to AHB interface or
+    /// SCS, 1 if to single-cycle I/O port".
+    fn data_cycle(&self, addr: u32) -> Cycles {
+        Cycles::from(!self.on_io_port(addr))
+    }
+
+    /// Whether `addr` is on the single-cycle I/O port.
+    fn on_io_port(&self, addr: u32) -> bool {
+        self.config.io_port.is_some_and(|(first, last)| (first..=last).contains(&addr))
     }
 
     #[expect(clippy::too_many_lines, reason = "one match over the 16-bit Thumb encodings")]
@@ -1159,7 +1188,8 @@ impl Cpu {
             // LDR (literal).
             0b01001 => {
                 let addr = (self.reg(PC) & !3).wrapping_add((op & 0xFF) * 4);
-                self.leave(bus, Access::Load { reg: low(8), addr, size: Size::Word, sign: None }, 2)
+                let access = Access::Load { reg: low(8), addr, size: Size::Word, sign: None };
+                self.leave_single(bus, access, addr)
             }
             // Loads and stores with a register offset.
             0b01010 | 0b01011 => {
@@ -1176,7 +1206,7 @@ impl Cpu {
                     6 => load(Size::Byte, None),
                     _ => load(Size::Half, Some(16)),
                 };
-                self.leave(bus, access, 2)
+                self.leave_single(bus, access, addr)
             }
             // Loads and stores with an immediate offset.
             0b01100..=0b10001 => {
@@ -1192,7 +1222,7 @@ impl Cpu {
                 } else {
                     Access::Store { addr, size, value: self.r[rd] }
                 };
-                self.leave(bus, access, 2)
+                self.leave_single(bus, access, addr)
             }
             // LDR and STR relative to SP.
             0b10010 | 0b10011 => {
@@ -1203,7 +1233,7 @@ impl Cpu {
                 } else {
                     Access::Store { addr, size: Size::Word, value: self.r[t] }
                 };
-                self.leave(bus, access, 2)
+                self.leave_single(bus, access, addr)
             }
             // ADR, and ADD Rd, SP, #imm.
             0b10100 => {

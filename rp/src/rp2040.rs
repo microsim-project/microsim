@@ -657,6 +657,7 @@ impl Describe for Config {
         let characteristics = characteristics(chip, &self.params, sim).or_else(error)?;
         let config = microsim_arm::Config {
             multiply_cycles: core.multiply_cycles,
+            io_port: core.io_port,
             irq_count: core.interrupts,
             priority_bits: core.priority_bits,
             vtor: core.vtor,

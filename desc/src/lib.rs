@@ -316,6 +316,9 @@ pub struct ArmCore {
     pub vtor: bool,
     /// The cycles a multiplication takes.
     pub multiply_cycles: u32,
+    /// The first and the last address of the single-cycle I/O port, if the
+    /// core has it.
+    pub io_port: Option<(u32, u32)>,
     pub systick: Option<Systick>,
     /// The core clock after reset.
     pub reset_hz: u64,
@@ -1460,6 +1463,20 @@ fn armv8m(core: &file::Armv8mCore) -> Result<Core, Error> {
     }))
 }
 
+/// The addresses of an ARMv6-M core's I/O port.
+fn io_port(core: &file::ArmCore) -> Result<Option<(u32, u32)>, Error> {
+    let port = core.io_port.map(|[first, last]| (first, last));
+    if let Some((first, last)) = port
+        && first > last
+    {
+        return invalid(
+            "the chip file",
+            format!("the core's I/O port ends at {last:#010x}, before its start at {first:#010x}"),
+        );
+    }
+    Ok(port)
+}
+
 impl Loader<'_> {
     fn chip(&self, chip: &file::Chip) -> Result<Chip, Error> {
         let core = match &chip.core {
@@ -1469,6 +1486,7 @@ impl Loader<'_> {
                 interrupts: core.interrupts,
                 vtor: core.vtor,
                 multiply_cycles: core.multiply_cycles,
+                io_port: io_port(core)?,
                 systick: core.systick.as_ref().map(|systick| Systick {
                     divider: systick.divider,
                     calibration: systick.calibration,

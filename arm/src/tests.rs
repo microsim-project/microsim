@@ -122,7 +122,7 @@ fn multiply_takes_the_configured_cycles() {
 /// Loads and stores take two cycles.
 ///
 /// DDI 0484C table 3-1: "2 if to AHB interface or SCS, 1 if to single-cycle I/O
-/// port". The model has no single-cycle I/O port.
+/// port". This core has no I/O port.
 #[test]
 fn loads_and_stores_take_two_cycles() {
     let code = code(thumb_asm!(
@@ -143,6 +143,51 @@ fn loads_and_stores_take_two_cycles() {
         m.cpu.set_sp(RAM_BASE + 0x100);
     };
     assert_eq!(cycles(&code, setup), [2; 8]);
+}
+
+/// Single loads and stores on the I/O port take one cycle, and those elsewhere
+/// two.
+///
+/// DDI 0484C table 3-1: "2 if to AHB interface or SCS, 1 if to single-cycle I/O
+/// port". LDM and STM have no such note, and take 1+N.
+#[test]
+fn loads_and_stores_on_the_io_port_take_one_cycle() {
+    let code = code(thumb_asm!(
+        "
+        str r0, [r1]
+        ldr r0, [r1]
+        strb r0, [r1]
+        ldrh r0, [r1]
+        ldrsh r0, [r1, r2]
+        ldr r0, [r3]
+        str r0, [r3]
+        ldm r1!, {r0, r4}
+        "
+    ));
+    let setup = |m: &mut Machine| {
+        let io_port = Some((RAM_BASE, RAM_BASE + 0xFF));
+        m.cpu = crate::Cpu::new(crate::Config { io_port, ..crate::Config::cortex_m0plus() });
+        m.reset().unwrap();
+        // The last addresses on the port, and the first after it.
+        (m.cpu.r[1], m.cpu.r[3]) = (RAM_BASE + 0xFC, RAM_BASE + 0x100);
+    };
+    assert_eq!(cycles(&code, setup), [1, 1, 1, 1, 1, 2, 2, 3]);
+}
+
+/// Running code on the I/O port faults.
+///
+/// DDI 0484C section 2.2.2: "You cannot execute code from the I/O port."
+#[test]
+fn code_does_not_run_from_the_io_port() {
+    let code = code(thumb_asm!("bx r1"));
+    let mut machine = machine(&code);
+    let io_port = Some((RAM_BASE, RAM_BASE + 0xFF));
+    machine.cpu = crate::Cpu::new(crate::Config { io_port, ..crate::Config::cortex_m0plus() });
+    machine.reset().unwrap();
+    machine.cpu.r[1] = RAM_BASE | 1;
+    machine.step().unwrap();
+    let fault = ComponentFault::BadProgramAddress { word_addr: RAM_BASE };
+    assert_eq!(machine.step(), Err(fault));
 }
 
 /// LDM, STM, PUSH and POP take one cycle plus one per register.

@@ -233,6 +233,7 @@ pub struct ArmCore {
     pub interrupts: u32,
     pub vtor: bool,
     pub multiply_cycles: u32,
+    pub io_port: Option<[u32; 2]>,
     pub systick: Option<Systick>,
     pub reset_hz: u64,
     #[serde(default)]

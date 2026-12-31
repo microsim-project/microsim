@@ -16,6 +16,8 @@ What changes for users of `microsim-desc`.
 - Breaking: `Register` has a new field, `fields`, and the registers of a kind and
   of `[shared]` a key of the same name: names for some of their bits.
 - Needs Rust 1.95 or later. It was 1.91.
+- Breaking: `ArmCore` has a new field, `io_port`, and `[core.arm]` a key of the
+  same name: the addresses of the core's single-cycle I/O port.
 
 ## 0.2.0
 

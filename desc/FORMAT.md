@@ -158,6 +158,9 @@ priority_bits = 2
 interrupts = 32
 vtor = true
 multiply_cycles = 1
+# The first and the last address of the single-cycle I/O port, if the core has
+# it.
+io_port = [0x5000_0000, 0x5FFF_FFFF]
 systick = { divider = 8, calibration = 1000 }
 reset_hz = 12_000_000
 

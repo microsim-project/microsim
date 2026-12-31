@@ -33,6 +33,9 @@ What changes for users of `microsim-arm`.
   SysTick stops for it. The mode they hear is the new `deep_sleep::SLEEP`.
 - A peripheral can have a part of a memory lose its supply, with the new
   `MemoryRequest::PowerOffPart`.
+- Breaking: `Config` has a new field, `io_port`: the addresses of a Cortex-M0+'s
+  single-cycle I/O port. A single load or store there takes one cycle, and code
+  does not run from there.
 
 ## 0.2.0
 
