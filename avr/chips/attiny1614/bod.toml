@@ -1,0 +1,13 @@
+# The brown-out detector and voltage level monitor. DS40002204A chapter 17.
+#
+# CTRLA and CTRLB are loaded from FUSE.BODCFG.
+
+interrupts = ["VLM"]
+
+[register]
+CTRLA = { offset = 0x00, reset = "0xXX", checked = true }  # 17.5.1
+CTRLB = { offset = 0x01, reset = "0xXX", checked = true }  # 17.5.2
+VLMCTRLA = { offset = 0x08, reset = 0x00, checked = true } # 17.5.3
+INTCTRL = { offset = 0x09, reset = 0x00, checked = true }  # 17.5.4
+INTFLAGS = { offset = 0x0A, reset = 0x00, checked = true } # 17.5.5
+STATUS = { offset = 0x0B, reset = 0x00, checked = true }   # 17.5.6

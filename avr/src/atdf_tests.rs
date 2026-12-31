@@ -1,14 +1,15 @@
 //! The ATDFs that come with the crate, Microchip's descriptions of the
 //! ATmega328P, 168P, 32U4, 2560 and 16U2 and of the ATtiny13A, 2313A, 4313,
 //! 24A, 44A, 84A, 25, 45, 85, 261A, 461A, 861A, 861, 48, 88, 441, 841, 828,
-//! 1634, 87, 167 and 43U.
+//! 1614, 1634, 87, 167 and 43U.
 //! They are the witnesses that `tests/atmega48_description.rs`,
 //! `tests/atmega16u4_description.rs`, `tests/atmega640_description.rs`,
 //! `tests/atmega8u2_description.rs`, `tests/attiny13a_description.rs`,
 //! `tests/attiny2313a_description.rs`, `tests/attiny24a_description.rs`,
 //! `tests/attiny25_description.rs`, `tests/attiny261a_description.rs`,
 //! `tests/attiny441_description.rs`, `tests/attiny48_description.rs`,
-//! `tests/attiny828_description.rs`, `tests/attiny1634_description.rs`,
+//! `tests/attiny828_description.rs`, `tests/attiny1614_description.rs`,
+//! `tests/attiny1634_description.rs`,
 //! `tests/attiny87_description.rs` and `tests/attiny43u_description.rs` check
 //! our descriptions against.
 
@@ -45,6 +46,7 @@ fn the_copies_are_the_packs() {
         ("atdf/ATtiny441.atdf", "ATtiny_DFP/atdf/ATtiny441.atdf"),
         ("atdf/ATtiny841.atdf", "ATtiny_DFP/atdf/ATtiny841.atdf"),
         ("atdf/ATtiny828.atdf", "ATtiny_DFP/atdf/ATtiny828.atdf"),
+        ("atdf/ATtiny1614.atdf", "ATtiny_DFP/atdf/ATtiny1614.atdf"),
         ("atdf/ATtiny1634.atdf", "ATtiny_DFP/atdf/ATtiny1634.atdf"),
         ("atdf/ATtiny87.atdf", "ATtiny_DFP/atdf/ATtiny87.atdf"),
         ("atdf/ATtiny167.atdf", "ATtiny_DFP/atdf/ATtiny167.atdf"),

@@ -1,0 +1,4 @@
+# The system configuration. DS40002204A section 7.3.
+
+[register]
+REVID = { offset = 0x01, reset = "0xXX", checked = true } # 7.3.2.1

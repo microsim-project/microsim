@@ -1,0 +1,23 @@
+# The analog to digital converter. DS40002204A chapter 30.
+
+interrupts = ["RESRDY", "WCOMP"]
+signals = { AIN0 = "in", AIN1 = "in", AIN2 = "in", AIN3 = "in", AIN4 = "in", AIN5 = "in", AIN6 = "in", AIN7 = "in", AIN8 = "in", AIN9 = "in", AIN10 = "in", AIN11 = "in", VREFA = "in" }
+
+[register]
+CTRLA = { offset = 0x00, reset = 0x00, checked = true }              # 30.5.1
+CTRLB = { offset = 0x01, reset = 0x00, checked = true }              # 30.5.2
+CTRLC = { offset = 0x02, reset = 0x00, checked = true }              # 30.5.3
+CTRLD = { offset = 0x03, reset = 0x00, checked = true }              # 30.5.4
+CTRLE = { offset = 0x04, reset = 0x00, checked = true }              # 30.5.5
+SAMPCTRL = { offset = 0x05, reset = 0x00, checked = true }           # 30.5.6
+MUXPOS = { offset = 0x06, reset = 0x00, checked = true }             # 30.5.7
+COMMAND = { offset = 0x08, reset = 0x00, checked = true }            # 30.5.8
+EVCTRL = { offset = 0x09, reset = 0x00, checked = true }             # 30.5.9
+INTCTRL = { offset = 0x0A, reset = 0x00, checked = true }            # 30.5.10
+INTFLAGS = { offset = 0x0B, reset = 0x00, checked = true }           # 30.5.11
+DBGCTRL = { offset = 0x0C, reset = 0x00, checked = true }            # 30.5.12
+TEMP = { offset = 0x0D, reset = 0x00, checked = true }               # 30.5.13
+RES = { offset = 0x10, size = 16, reset = 0x0000, checked = true }   # 30.5.14
+WINLT = { offset = 0x12, size = 16, reset = 0x0000, checked = true } # 30.5.15
+WINHT = { offset = 0x14, size = 16, reset = 0x0000, checked = true } # 30.5.16
+CALIB = { offset = 0x16, reset = 0x01, checked = true }              # 30.5.17

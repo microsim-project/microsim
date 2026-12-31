@@ -1,0 +1,15 @@
+# The configurable custom logic. DS40002204A chapter 28.
+
+signals = { LUT0_IN0 = "in", LUT0_IN1 = "in", LUT0_IN2 = "in", LUT0_OUT = "out", LUT1_IN0 = "in", LUT1_IN1 = "in", LUT1_IN2 = "in", LUT1_OUT = "out" }
+
+[register]
+CTRLA = { offset = 0x00, reset = 0x00, checked = true }     # 28.5.1
+SEQCTRL0 = { offset = 0x01, reset = 0x00, checked = true }  # 28.5.2
+LUT0CTRLA = { offset = 0x05, reset = 0x00, checked = true } # 28.5.3
+LUT0CTRLB = { offset = 0x06, reset = 0x00, checked = true } # 28.5.4
+LUT0CTRLC = { offset = 0x07, reset = 0x00, checked = true } # 28.5.5
+TRUTH0 = { offset = 0x08, reset = 0x00, checked = true }    # 28.5.6
+LUT1CTRLA = { offset = 0x09, reset = 0x00, checked = true } # 28.5.3
+LUT1CTRLB = { offset = 0x0A, reset = 0x00, checked = true } # 28.5.4
+LUT1CTRLC = { offset = 0x0B, reset = 0x00, checked = true } # 28.5.5
+TRUTH1 = { offset = 0x0C, reset = 0x00, checked = true }    # 28.5.6

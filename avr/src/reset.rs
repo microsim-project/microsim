@@ -25,7 +25,8 @@
 //! timer starts counting" (section 11.6).
 //!
 //! The end of a reset of the USB bus resets the chip while UDCON's RSTCPU is
-//! set (Atmel-7766J section 8.7). The start-up time follows from there.
+//! set (Atmel-7766J section 8.7). The start-up time follows from there, as it
+//! does from a software reset on the chips that have one.
 //!
 //! The brown-out detector resets the chip while VCC is too low, and the
 //! start-up time follows once VCC is above VBOT+ (section 11.5): see
@@ -84,12 +85,46 @@ pub(crate) struct Logic {
     /// than the minimum pulse width ... will generate a reset ... Shorter
     /// pulses are not ensured to generate a reset."
     shortest_pulse: Time,
-    delay: Delay,
+    start_up: StartUp,
     power_on: bool,
     hwb: Option<Hwb>,
     /// What holds the chip in reset while VCC is below VPOT.
     supply: PowerOn,
     brown_out: Option<Detector>,
+}
+
+/// How long the chip stays in reset after a reset.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum StartUp {
+    /// For cycles of its clocks.
+    Counted(Delay),
+    /// For a time.
+    Timed(Time),
+}
+
+impl StartUp {
+    fn time(self) -> Time {
+        match self {
+            StartUp::Counted(delay) => delay.time(),
+            StartUp::Timed(time) => time,
+        }
+    }
+
+    /// How long the pulse is with which the watchdog resets the chip, of "one
+    /// CK cycle duration" where the start-up time counts CK. DS40002204A has no
+    /// such pulse.
+    fn watchdog_pulse(self) -> Time {
+        match self {
+            StartUp::Counted(delay) => delay.clock_period(),
+            StartUp::Timed(_) => Time::ZERO,
+        }
+    }
+}
+
+impl From<Delay> for StartUp {
+    fn from(delay: Delay) -> StartUp {
+        StartUp::Counted(delay)
+    }
 }
 
 /// The HWB pin, while the HWBE fuse is programmed.
@@ -103,27 +138,30 @@ pub(crate) struct Hwb {
 }
 
 /// The reset logic, which holds the chip in reset while `pin`, the input
-/// of the RESET pin, reads low and for `delay` after it rises, and for `delay`
-/// after power-on if `power_on`. With `hwb`, that pin chooses where the chip
-/// starts after a reset on the RESET pin. A pulse on the pin shorter than
-/// `shortest_pulse` is a finding. `supply` and `brown_out` reset the chip
+/// of the RESET pin, reads low and for `start_up` after it rises, and for
+/// `start_up` after power-on if `power_on`. With `hwb`, that pin chooses where
+/// the chip starts after a reset on the RESET pin. A pulse on the pin shorter
+/// than `shortest_pulse` is a finding. `supply` and `brown_out` reset the chip
 /// while its supply is too low.
 pub(crate) fn logic(
     pin: Option<InputId>,
     shortest_pulse: Time,
-    delay: Delay,
+    start_up: impl Into<StartUp>,
     power_on: bool,
     hwb: Option<Hwb>,
     supply: PowerOn,
     brown_out: Option<Detector>,
 ) -> Async<Logic> {
-    Async::new(Logic { pin, shortest_pulse, delay, power_on, hwb, supply, brown_out }, behaviour)
+    let start_up = start_up.into();
+    Async::new(Logic { pin, shortest_pulse, start_up, power_on, hwb, supply, brown_out }, behaviour)
 }
 
 impl Logic {
     /// Count the start-up time in cycles of a clock source of `hz`.
     pub fn run_from(&mut self, hz: u64) {
-        self.delay.source_hz = hz;
+        if let StartUp::Counted(delay) = &mut self.start_up {
+            delay.source_hz = hz;
+        }
     }
 }
 
@@ -310,15 +348,17 @@ type Part<'a> = Pin<Box<dyn Future<Output = ()> + Send + 'a>>;
 /// had its supply at `powered`, and `rose` is when VCC was high enough again
 /// after a brown-out reset, if the last reset was one.
 async fn reset(cx: &Cx<Logic>, powered: Time, rose: Option<Time>) {
-    let Logic { pin, shortest_pulse, delay, power_on, hwb, .. } = cx.regs(|logic| logic.clone());
-    let start_up = delay.time();
+    let Logic { pin, shortest_pulse, start_up, power_on, hwb, .. } = cx.regs(|logic| logic.clone());
+    let (watchdog, start_up) = (start_up.watchdog_pulse(), start_up.time());
     let power_on = power_on.then_some(powered);
     let inside = match cx.last_reset() {
         Some((Reset::Watchdog, at)) => {
             let began = cx.nets(|_, clock| clock.time_of_edge(at));
-            Some((Reset::Watchdog, began + delay.clock_period()))
+            Some((Reset::Watchdog, began + watchdog))
         }
-        Some((Reset::Usb, at)) => Some((Reset::Usb, cx.nets(|_, clock| clock.time_of_edge(at)))),
+        Some((cause @ (Reset::Usb | Reset::Software), at)) => {
+            Some((cause, cx.nets(|_, clock| clock.time_of_edge(at))))
+        }
         _ => rose.map(|at| (Reset::BrownOut, at)),
     };
     let net = pin.map(|input| cx.nets(|nets, _| nets.input_net(input)));

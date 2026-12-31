@@ -1,0 +1,13 @@
+# The serial peripheral interface. DS40002204A chapter 25.
+#
+# INTFLAGS has other flags in buffer mode, section 25.5.5.
+
+interrupts = ["INT"]
+signals = { SCK = "inout", MOSI = "inout", MISO = "inout", SS = "in" }
+
+[register]
+CTRLA = { offset = 0x00, reset = 0x00, checked = true }    # 25.5.1
+CTRLB = { offset = 0x01, reset = 0x00, checked = true }    # 25.5.2
+INTCTRL = { offset = 0x02, reset = 0x00, checked = true }  # 25.5.3
+INTFLAGS = { offset = 0x03, reset = 0x00, checked = true } # 25.5.4
+DATA = { offset = 0x04, reset = 0x00, checked = true }     # 25.5.6

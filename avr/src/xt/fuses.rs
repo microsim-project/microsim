@@ -1,0 +1,188 @@
+//! The fuses of a tinyAVR 1-series chip: what they configure, and how an ELF
+//! file's go with them. DS40002204A section 6.10.4.
+//!
+//! A fuse bit is 1 where the datasheet says so, and not the other way round as
+//! on the classic AVRs. The bits that no fuse has are not looked at.
+//!
+//! EESAVE and the lock bits concern a programmer alone, and APPEND and BOOTEND
+//! the sections of flash that the program may write.
+
+use microsim_core::sim::Time;
+use microsim_desc::Field;
+use microsim_loader::LoadError;
+
+use super::bod;
+use super::description::Description;
+use super::port::Role;
+
+/// The bytes in a block of flash, in which BOOTEND counts. Section 6.10.4.8.
+const BLOCK: u32 = 256;
+
+/// Where avr-gcc links the `.eeprom`, `.fuse`, `.lock` and `.signature`
+/// sections, and has a region for the user row, by avr-ld's linker script
+/// `avrxmega3.xn`.
+pub const EEPROM_ADDRESS: u32 = 0x81_0000;
+const FUSE_ADDRESS: u32 = 0x82_0000;
+const LOCK_ADDRESS: u32 = 0x83_0000;
+const SIGNATURE_ADDRESS: u32 = 0x84_0000;
+const USER_ROW_ADDRESS: u32 = 0x85_0000;
+const USER_ROW_END: u32 = 0x86_0000;
+
+/// Where a segment of an ELF file goes, with the offset there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Place {
+    Flash(u32),
+    Eeprom(u32),
+    Fuses(u32),
+    Lock(u32),
+    Signature(u32),
+    UserRow(u32),
+}
+
+impl Place {
+    /// Where the segment of `len` bytes at `addr` goes.
+    pub fn of(addr: u32, len: usize) -> Result<Place, LoadError> {
+        Ok(match addr {
+            ..EEPROM_ADDRESS => Place::Flash(addr),
+            EEPROM_ADDRESS..FUSE_ADDRESS => Place::Eeprom(addr - EEPROM_ADDRESS),
+            FUSE_ADDRESS..LOCK_ADDRESS => Place::Fuses(addr - FUSE_ADDRESS),
+            LOCK_ADDRESS..SIGNATURE_ADDRESS => Place::Lock(addr - LOCK_ADDRESS),
+            SIGNATURE_ADDRESS..USER_ROW_ADDRESS => Place::Signature(addr - SIGNATURE_ADDRESS),
+            USER_ROW_ADDRESS..USER_ROW_END => Place::UserRow(addr - USER_ROW_ADDRESS),
+            _ => return Err(LoadError::OutOfRange { addr, len }),
+        })
+    }
+}
+
+/// Where what `name` sets is: a fuse, such as `"SUT"`, or all the bits of the
+/// fuse byte of that name, such as `"SYSCFG1"`. The index of the byte, and the
+/// bits.
+pub fn place(device: &Description, name: &str) -> Option<(usize, Field)> {
+    let whole = || Field { name: name.to_owned(), bit: 0, width: 8 };
+    device.fuses.iter().enumerate().find_map(|(index, byte)| {
+        let field = byte.fields.iter().find(|field| field.name == name).cloned();
+        let field = field.or_else(|| (byte.name == name).then(whole));
+        field.map(|field| (index, field))
+    })
+}
+
+/// What the fuses select.
+#[derive(Clone, Copy, Debug)]
+pub struct Selected {
+    /// The nominal frequency of OSC20M in MHz.
+    pub mhz: u64,
+    /// SUT, which starting up takes on top of tWAKEUP.
+    pub start_up: Time,
+    pub pin_0: Role,
+    /// The detector's modes and level, with its start-up time left at 0.
+    pub detector: bod::Settings,
+    /// Where the application section starts, in words.
+    pub application: u32,
+}
+
+impl Selected {
+    /// What the fuse bytes `bytes` of a `device` select, or why the chip would
+    /// not run as they ask.
+    pub fn of(device: &Description, bytes: &[u8]) -> Result<Selected, String> {
+        let value = |name: &str| {
+            let (index, field) = place(device, name)
+                .ok_or_else(|| format!("its description needs a fuse {name}"))?;
+            Ok::<u8, String>((u32::from(bytes[index]) & field.mask()).wrapping_shr(field.bit) as u8)
+        };
+        let unmodelled = |what: &str| Err(format!("{what} is not modelled yet"));
+        let reserved = |name: &str, value: u8| Err(format!("{name} = {value} is reserved"));
+        for (name, what) in [
+            ("WDTCFG", "a watchdog that the fuses start (WDTCFG)"),
+            ("TCD0CFG", "TCD0's outputs as the fuses set them (TCD0CFG)"),
+        ] {
+            if value(name)? != 0 {
+                return unmodelled(what);
+            }
+        }
+        if value("CRCSRC")? != 3 {
+            return unmodelled("a check of the flash before the program starts (CRCSRC)");
+        }
+        // DS80000886C section 2.2.1.
+        if value("OSCLOCK")? != 0 {
+            return Err("OSCLOCK = 1 has the chip not start: DS80000886C section 2.2.1".to_owned());
+        }
+        let mhz = match value("FREQSEL")? {
+            1 => 16,
+            2 => 20,
+            other => return reserved("FREQSEL", other),
+        };
+        let pin_0 = match value("RSTPINCFG")? {
+            0 => Role::Io,
+            1 => Role::Updi,
+            2 => Role::Reset,
+            other => return reserved("RSTPINCFG", other),
+        };
+        let start_up = match value("SUT")? {
+            0 => 0,
+            sut => 1 << (sut - 1),
+        };
+        let detector = detector(value("ACTIVE")?, value("SLEEP")?, value("LVL")?)?;
+        let sampfreq = value("SAMPFREQ")? << 4;
+        Ok(Selected {
+            mhz,
+            start_up: Time::from_ms(start_up),
+            pin_0,
+            detector: bod::Settings { sampfreq, ..detector },
+            application: u32::from(value("BOOTEND")?) * BLOCK / 2,
+        })
+    }
+}
+
+/// The brown-out detector with ACTIVE, SLEEP and LVL. Section 6.10.4.2.
+fn detector(active: u8, sleep: u8, level: u8) -> Result<bod::Settings, String> {
+    let active = match active {
+        0 => bod::Active::Disabled,
+        1 => bod::Active::Enabled,
+        3 => bod::Active::EnabledWithWait,
+        _ => return Err("a brown-out detector in sampled mode is not modelled yet".to_owned()),
+    };
+    let sleep = match sleep {
+        0 => false,
+        1 if active == bod::Active::Disabled => {
+            return Err(
+                "a brown-out detector that is on in sleep alone is not modelled yet".to_owned()
+            );
+        }
+        1 => true,
+        2 => return Err("a brown-out detector in sampled mode is not modelled yet".to_owned()),
+        _ => return Err(format!("SLEEP = {sleep} is reserved")),
+    };
+    if !matches!(level, 0 | 2 | 7) {
+        return Err(format!("LVL = {level} is reserved"));
+    }
+    Ok(bod::Settings { sampfreq: 0, active, sleep, level, start_up: Time::ZERO })
+}
+
+/// Check the fuse bytes `data` of an ELF file, from the address `offset`,
+/// against the bytes `bytes` that the chip was built with.
+pub fn check(
+    device: &Description,
+    bytes: &[u8],
+    offset: u32,
+    data: &[u8],
+) -> Result<(), LoadError> {
+    let end = offset as usize + data.len();
+    if end > usize::from(device.memories.fuses.size) {
+        return Err(LoadError::OutOfRange { addr: FUSE_ADDRESS + offset, len: data.len() });
+    }
+    for (fuse, ours) in device.fuses.iter().zip(bytes) {
+        let theirs = fuse.address.checked_sub(offset).and_then(|at| data.get(at as usize));
+        let defined = fuse.fields.iter().fold(0, |mask, field| mask | field.mask() as u8);
+        if let Some(theirs) = theirs.filter(|&theirs| (theirs ^ ours) & defined != 0) {
+            return Err(LoadError::Refused(format!(
+                "the ELF file's fuse {} is {theirs:#04X}, but the {}'s is {ours:#04X}: a chip \
+                 takes its fuses from its config",
+                fuse.name, device.name
+            )));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,910 @@
+//! A tinyAVR 1-series chip: the core, its memories and its peripherals, built
+//! from a [`Description`].
+//!
+//! # Peripherals
+//!
+//! Each peripheral of the description is on the bus at its registers. Those of
+//! a kind with a model work, and touching any other faults, naming the
+//! register. See the modules beside this one for what each does.
+//!
+//! A write to a register that CCP protects reaches it only while the program
+//! has enabled the change, and else "leaves the protected register unchanged"
+//! (DS40002204A section 10.3.5).
+//!
+//! # Interrupts
+//!
+//! The peripherals request the interrupt of vector n on line n. CPUINT chooses
+//! between them, and hears when the core enters a handler and when RETI returns
+//! from one. From the cycle in which a flag is set, the instruction in progress
+//! ends in one cycle at least, the program counter is pushed in two, and the
+//! JMP at the vector takes three (table 13-1).
+//!
+//! # Sleep
+//!
+//! SLEEP stops the core if SLPCTRL enables it. In standby and power-down mode
+//! the main clock stops too, and only the interrupts that table 11-1 lists wake
+//! the chip. A wake-up takes six cycles of the clock once that has started,
+//! which is five more than the one in which an instruction would end (section
+//! 13.3.2.3). With ACTIVE of BOD at 3, the chip waits for the brown-out
+//! detector to start too, unless it was on.
+//!
+//! The chip's clock is taken to run on while it sleeps, as only the peripherals
+//! see it stop, which the core tells them.
+//!
+//! Not settled: whether an interrupt request wakes the chip that the core
+//! cannot take, as I is clear. That faults, once there is such a request.
+// TODO: test on an ATtiny1614 whether it wakes with I clear.
+//!
+//! # Pins
+//!
+//! Each pad that the package bonds has a net, named like `PA3`. PA0 is on one
+//! net, whether it is the UPDI pin, the RESET pin or one of the port. A low
+//! level on the UPDI pin starts a communication, which is not modelled.
+//!
+//! # Clock and reset
+//!
+//! The chip starts from the 16/20 MHz oscillator divided by 6 (table 10-1). It
+//! stays in reset for tWAKEUP and the time that the fuse SUT adds, from when
+//! VDD is above VPOR, after every reset (table 36-6 and section 6.10.4.6).
+
+use std::collections::BTreeMap;
+
+use microsim_core::chip::{
+    BuildError, Chip, Core, Io, IoAccess, Machine, NoSuchPad, Request, Step as CoreStep, SupplyPin,
+    Wiring,
+};
+use microsim_core::finding::FindingKind;
+use microsim_core::param::{Param, Parameter, Params};
+use microsim_core::part::{Item, SetupError};
+use microsim_core::peripheral::{AddressMap, PeripheralId, Peripherals, Size};
+use microsim_core::sim::net::{Electrical, InputId, NetId, Thresholds};
+use microsim_core::sim::{Builder, Rate, Sim, Time};
+use microsim_core::{ComponentFault, ComponentId, Lines, PeripheralFault};
+use microsim_desc::{PadDrivers, param_set};
+
+use super::bod::{self, Bod};
+use super::clkctrl::{self, Clkctrl, Oscillator};
+use super::cpu::{self, Access, Cpu, Protection, Step};
+use super::cpuint::{self, Cpuint, Interrupt, Level};
+use super::description::{Description, PeripheralDescription};
+use super::fuses::{self, Selected};
+use super::identity::{Identity, SERIAL_NUMBER};
+pub use super::memory::Memory;
+use super::port::{self, Role};
+use super::rstctrl;
+use super::slpctrl::{Mode, Slpctrl};
+use super::storage::Storage;
+use super::unmodelled::Unmodelled;
+use crate::reset;
+
+/// The electrical characteristics of the model's drivers on nets inside the
+/// chip.
+///
+/// Nothing outside the chip loads those nets, so the values do not matter.
+const INTERNAL: Electrical = Electrical::PLACEHOLDER;
+
+/// What the core reports itself as, in findings.
+const BY: &str = "the AVRxt core";
+
+/// The serial number of a chip whose test chooses none, the same in every chip.
+///
+/// It is made up: DS40002204A section 6.10.2.2 gives its length and not what is
+/// in it.
+pub const SERIAL: [u8; SERIAL_NUMBER] = *b"SIM0000000";
+
+/// The nominal frequency of OSCULP32K. DS40002204A section 10.3.4.1.2.
+const ULP_HZ: u64 = 32_768;
+
+/// The cycles of OSCULP32K after a reset in which PA0 as a pin of the port
+/// drives nothing. DS40002204A section 6.10.4.5.
+const PIN_0_CYCLES: u64 = 768;
+
+/// How many more cycles the response to an interrupt takes from sleep, once the
+/// clock runs. DS40002204A section 13.3.2.3.
+const WAKE_UP_CYCLES: u64 = 5;
+
+/// A tinyAVR 1-series chip in a simulation.
+pub type Mcu = Machine<Processor>;
+
+/// A simulation with a single tinyAVR 1-series chip in it.
+pub type Standalone = microsim_core::chip::Standalone<Processor>;
+
+/// What a chip is built from: the part, its fuses, its silicon revision and the
+/// values of its parameters.
+///
+/// The fuses start as the chip is shipped. The methods change them by name, as
+/// the datasheet has them, with the bits as it writes them:
+///
+/// ```
+/// # use microsim_avr::attiny1614;
+/// # use microsim_avr::xt::chip::Config;
+/// // The oscillator at 16 MHz, and PA0 as the RESET pin.
+/// let config = Config::new(attiny1614::device()).fuse("FREQSEL", 1).fuse("RSTPINCFG", 2);
+/// assert_eq!(config.fuse_value("FREQSEL"), 1);
+/// ```
+///
+/// Building a chip whose fuses select what is not modelled fails.
+#[derive(Clone, Debug)]
+pub struct Config {
+    pub device: &'static Description,
+    /// The fuse bytes, in the order of the description's.
+    fuses: Vec<u8>,
+    params: Params,
+    skip_start_up: bool,
+    /// What SYSCFG.REVID reads.
+    revision: u8,
+    serial: [u8; SERIAL_NUMBER],
+}
+
+impl Config {
+    /// The part `device` as it is shipped, of its newest silicon revision, with
+    /// its parameters as the simulation chooses them.
+    pub fn new(device: &'static Description) -> Config {
+        let newest = device.revisions.last().expect("a description has revisions");
+        Config {
+            device,
+            fuses: device.fuses.iter().map(|fuse| fuse.shipped as u8).collect(),
+            params: Params::default(),
+            skip_start_up: false,
+            revision: newest.1,
+            serial: SERIAL,
+        }
+    }
+
+    /// Run the first instruction at power-on, without the start-up time, as
+    /// hardware never does: for tests that count cycles from power-on, and for
+    /// comparisons with simulators that start at once.
+    #[must_use]
+    pub fn skip_start_up(mut self) -> Config {
+        self.skip_start_up = true;
+        self
+    }
+
+    /// Build the chip as its silicon revision `name`, as SYSCFG.REVID reads,
+    /// such as `"B"`. Refused if the description does not list it.
+    pub fn revision(mut self, name: &str) -> Result<Config, SetupError> {
+        let revisions = &self.device.revisions;
+        let Some((_, number)) = revisions.iter().find(|(known, _)| known == name) else {
+            let known = revisions.iter().map(|(known, _)| &known[..]);
+            return Err(SetupError::unknown(&self.device.name, Item::Revision, name, known));
+        };
+        self.revision = *number;
+        Ok(self)
+    }
+
+    /// Set the chip's serial number to `id`, the bytes SERNUM0 to SERNUM9 of
+    /// the signature row. Without it the chip has [`SERIAL`]. Refused if `id`
+    /// is not ten bytes long.
+    pub fn unique_id(mut self, id: &[u8]) -> Result<Config, SetupError> {
+        self.serial = id.try_into().map_err(|_| SetupError::Bytes {
+            part: Some(self.device.name.clone()),
+            item: Item::UniqueId,
+            bytes: SERIAL_NUMBER,
+            given: id.len(),
+        })?;
+        Ok(self)
+    }
+
+    /// Set the parameter `symbol` of the chip's description, such as
+    /// `"tWAKEUP"`, to one of the datasheet's values or to a value of its own
+    /// within the datasheet's limits. See [`microsim_core::param`].
+    pub fn param(self, symbol: &str, value: impl Parameter) -> Result<Config, SetupError> {
+        self.param_set(symbol, &value, false)
+    }
+
+    /// Set the parameter `symbol` as [`Config::param`] does, but to a value
+    /// outside the datasheet's limits too, as of a chip out of its
+    /// specification.
+    pub fn param_force(self, symbol: &str, value: impl Parameter) -> Result<Config, SetupError> {
+        self.param_set(symbol, &value, true)
+    }
+
+    /// Choose which of its datasheet's values each parameter takes that is not
+    /// set by itself, in place of the simulation's choice.
+    #[must_use]
+    pub fn params(mut self, param: Param) -> Config {
+        self.params.all(param);
+        self
+    }
+
+    fn param_set(
+        mut self,
+        symbol: &str,
+        value: &dyn Parameter,
+        force: bool,
+    ) -> Result<Config, SetupError> {
+        let device = self.device;
+        let pads: Vec<_> = device.pads.iter().map(|pad| pad.name.clone()).collect();
+        param_set(&device.chip, &device.parameters, &pads, &mut self.params, symbol, value, force)?;
+        Ok(self)
+    }
+
+    /// Set the fuse `name`, such as `"SUT"`, or the whole fuse byte `name`,
+    /// such as `"SYSCFG1"`, to `value`.
+    ///
+    /// # Panics
+    ///
+    /// If the chip has no such fuse, or the value does not fit in it.
+    /// [`Config::fuse_set`] returns an error instead.
+    #[must_use]
+    #[track_caller]
+    pub fn fuse(mut self, name: &str, value: u8) -> Config {
+        if let Err(why) = self.fuse_set(name, value.into()) {
+            panic!("{why}");
+        }
+        self
+    }
+
+    /// Set the fuse `name` to `value`, as [`Config::fuse`] does, or say why
+    /// not.
+    pub fn fuse_set(&mut self, name: &str, value: u32) -> Result<(), SetupError> {
+        let device = self.device;
+        let Some((index, field)) = fuses::place(device, name) else {
+            let bytes = device.fuses.iter().map(|byte| &byte.name[..]);
+            let fields = device.fuses.iter().flat_map(|byte| &byte.fields);
+            let known = bytes.chain(fields.map(|field| &field.name[..]));
+            return Err(SetupError::unknown(&device.name, Item::Fuse, name, known));
+        };
+        let (mask, bits) = (field.mask(), field.width);
+        if value >> bits != 0 {
+            return Err(SetupError::Bits { item: Item::Fuse, name: name.to_owned(), bits, value });
+        }
+        self.fuses[index] = (u32::from(self.fuses[index]) & !mask | value << field.bit) as u8;
+        Ok(())
+    }
+
+    /// The value of the fuse `name`, such as `"SUT"`, or of the fuse byte
+    /// `name`.
+    ///
+    /// # Panics
+    ///
+    /// If the chip has no such fuse.
+    #[track_caller]
+    pub fn fuse_value(&self, name: &str) -> u8 {
+        let Some((index, field)) = fuses::place(self.device, name) else {
+            panic!("the {} has no fuse {name}", self.device.name);
+        };
+        ((u32::from(self.fuses[index]) & field.mask()) >> field.bit) as u8
+    }
+}
+
+impl From<&'static Description> for Config {
+    fn from(device: &'static Description) -> Config {
+        Config::new(device)
+    }
+}
+
+/// What the chip's parameters come to.
+struct Values {
+    osc20m: Oscillator,
+    osculp32k: Oscillator,
+    /// tWAKEUP.
+    wake_up: Time,
+    /// tRST.
+    shortest_reset: Time,
+    /// VPOR for the fall and the rise of VDD, in volts.
+    power_on: [f64; 2],
+    /// The brown-out detector's level, if it is enabled.
+    detector: Option<reset::Levels>,
+    /// The voltage monitor's levels in volts, by VLMLVL.
+    monitor: [f64; bod::MONITOR_LEVELS],
+    detector_start_up: Time,
+}
+
+impl Values {
+    /// Those of a `device` whose fuses select `selected`, the component
+    /// `component` of `sim`, as `params` choose its parameters. Or why its
+    /// description does not give them.
+    fn of(
+        device: &Description,
+        selected: &Selected,
+        params: &Params,
+        sim: &Sim,
+        component: ComponentId,
+    ) -> Result<Values, String> {
+        let time = |symbol: &str| device.parameter(symbol)?.time_in(params, sim, component);
+        let volts = |symbol: &str| {
+            let voltage = device.parameter(symbol)?.voltage_in(params, sim, component)?;
+            Ok::<_, String>(voltage.as_volts())
+        };
+        let oscillator = |frequency: &str, start_up: &str, nominal_hz| {
+            let hz = device.parameter(frequency)?.frequency_in(params, sim, component)?.as_hz();
+            if hz == 0 {
+                return Err(format!("parameter {frequency}: an oscillator does not run at 0 Hz"));
+            }
+            Ok(Oscillator { rate: Rate { hz, nominal_hz }, start_up: time(start_up)? })
+        };
+        let level = selected.detector.level;
+        let brown_out = volts(&format!("VBOD({level})"))?;
+        let mut monitor = [0.0; bod::MONITOR_LEVELS];
+        for (setting, monitor) in monitor.iter_mut().enumerate() {
+            let above = device.parameter(&format!("VVLM({setting})"))?;
+            let above = above.ratio_in(params, sim, component)?.as_fraction();
+            *monitor = brown_out * (1.0 + above);
+        }
+        let levels = reset::Levels {
+            vbot: brown_out,
+            hysteresis: volts(&format!("VHYS({level})"))?,
+            shortest_drop: time("tBOD")?,
+        };
+        let is_enabled = selected.detector.active != bod::Active::Disabled;
+        Ok(Values {
+            osc20m: oscillator(
+                &format!("fOSC20M({})", selected.mhz),
+                "tSTART(OSC20M)",
+                selected.mhz * 1_000_000,
+            )?,
+            osculp32k: oscillator("fOSCULP32K", "tSTART(OSCULP32K)", ULP_HZ)?,
+            wake_up: time("tWAKEUP")?,
+            shortest_reset: time("tRST")?,
+            power_on: [volts("VPOR(falling)")?, volts("VPOR(rising)")?],
+            detector: is_enabled.then_some(levels),
+            monitor,
+            detector_start_up: time("tSTART(BOD)")?,
+        })
+    }
+}
+
+/// What a step of the core waits for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Waiting {
+    /// The instruction does, with the answer.
+    Instruction,
+    /// The finding of a read of SRAM at the address that nothing has written:
+    /// the instruction carries on with what the SRAM holds.
+    Unwritten(u16),
+    /// The peripherals, or CPUINT, hearing something from the core.
+    Told,
+    /// The peripherals hearing that the chip sleeps.
+    FellAsleep,
+}
+
+/// Where the chip stands in a sleep mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Sleep {
+    Asleep(Mode),
+    /// An interrupt has woken it, and the main clock runs from the cycle. The
+    /// brown-out detector does from the other.
+    Starting(u64, u64),
+    /// The clock runs, and the core does from the cycle.
+    Resuming(u64),
+}
+
+/// The registers that CCP protects.
+#[derive(Clone, Debug)]
+struct Protected {
+    addresses: Vec<u16>,
+    /// CPUINT.CTRLA, of which it protects some bits alone.
+    vectors: u16,
+    /// Every address is below this.
+    end: u16,
+}
+
+/// The AVRxt core as the core of a [`Machine`], with what of the chip decides
+/// what it does next.
+#[derive(Clone, Debug)]
+pub struct Processor {
+    pub cpu: Cpu,
+    waiting: Option<Waiting>,
+    sleep: Option<Sleep>,
+    /// The mode that the SLEEP in progress enters.
+    entering: Option<Mode>,
+    protected: Protected,
+    cpuint: PeripheralId,
+    slpctrl: PeripheralId,
+    clkctrl: PeripheralId,
+    bod: PeripheralId,
+    /// CPUINT as it was when the core became idle.
+    vectors: Cpuint,
+    /// Where the application section starts, in words.
+    application: u32,
+    vector_words: u32,
+    /// The interrupt request lines that wake the chip from standby and from
+    /// power-down mode.
+    wake_standby: u64,
+    wake_power_down: u64,
+}
+
+impl Processor {
+    /// The interrupt request lines that wake the chip from `mode`.
+    fn wake(&self, mode: Mode) -> u64 {
+        match mode {
+            Mode::Idle => u64::MAX,
+            Mode::Standby => self.wake_standby,
+            Mode::PowerDown => self.wake_power_down,
+        }
+    }
+
+    /// The interrupt of `lines` that the core takes now, as `cpuint` chooses.
+    fn takes(&self, lines: u64, cpuint: &Cpuint) -> Option<Interrupt> {
+        let can = |interrupt: &Interrupt| match interrupt.level {
+            Level::NonMaskable => self.cpu.can_interrupt_non_maskable(),
+            Level::Normal | Level::High => self.cpu.can_interrupt(),
+        };
+        (lines != 0).then(|| cpuint.choose(lines)).flatten().filter(can)
+    }
+
+    /// The core has nothing to do before an interrupt, but for repeating a loop
+    /// of `cycles`.
+    fn idle(&mut self, cycles: u64, chip: &Chip) -> CoreStep {
+        self.vectors.clone_from(chip.io.peripherals.typed(self.cpuint));
+        CoreStep::Idle(cycles)
+    }
+
+    /// Tell the peripherals or CPUINT `request`, at the cycle that the core has
+    /// reached.
+    fn tell(&mut self, request: Request) -> CoreStep {
+        self.waiting = Some(Waiting::Told);
+        CoreStep::Waiting(self.cpu.cycles, request)
+    }
+
+    /// Go on sleeping or waking, given the interrupt requests `lines`. None
+    /// once the core runs again.
+    fn sleep_on(
+        &mut self,
+        sleep: Sleep,
+        lines: u64,
+        chip: &Chip,
+    ) -> Result<Option<CoreStep>, ComponentFault> {
+        let now = self.cpu.cycles;
+        match sleep {
+            Sleep::Asleep(mode) if lines & self.wake(mode) == 0 => {}
+            Sleep::Asleep(mode) => {
+                let peripherals = &chip.io.peripherals;
+                if self.takes(lines & self.wake(mode), peripherals.typed(self.cpuint)).is_none() {
+                    return Err(ComponentFault::Unmodelled {
+                        what: "a wake-up by an interrupt that the CPU cannot take, as its I is \
+                               clear or its level is not above the one that is executing,",
+                    });
+                }
+                self.sleep = Some(match mode {
+                    Mode::Idle => Sleep::Resuming(now + WAKE_UP_CYCLES),
+                    Mode::Standby | Mode::PowerDown => {
+                        let start_up =
+                            peripherals.typed::<Clkctrl>(self.clkctrl).regs(|r| r.start_up(mode));
+                        let detector = peripherals.typed::<Bod>(self.bod).regs(bod::Regs::wait);
+                        let clock = chip.clock();
+                        let after = |time| clock.edge_at_or_after(clock.time_of_edge(now) + time);
+                        Sleep::Starting(after(start_up), after(detector))
+                    }
+                });
+            }
+            Sleep::Starting(clock, detector) if now >= clock => {
+                self.sleep = Some(Sleep::Resuming((now + WAKE_UP_CYCLES).max(detector)));
+                return Ok(Some(self.tell(Request::Sleep(None))));
+            }
+            Sleep::Resuming(at) if now >= at => {
+                self.sleep = None;
+                self.cpu.sleeping = false;
+                return Ok(None);
+            }
+            Sleep::Starting(..) | Sleep::Resuming(_) => {}
+        }
+        Ok(Some(self.idle(1, chip)))
+    }
+
+    /// What a write of `value` to `addr` puts there, if CCP protects it. None
+    /// if that leaves the register unchanged.
+    fn protect(&self, addr: u16, value: u8, chip: &Chip) -> Result<Option<u8>, ComponentFault> {
+        let protected = &self.protected;
+        if addr >= protected.end || !protected.addresses.contains(&addr) {
+            return Ok(Some(value));
+        }
+        // What the register is left with without the change.
+        let kept = (addr == protected.vectors).then(|| {
+            let old = chip.io.peripherals.typed::<Cpuint>(self.cpuint).control();
+            old & cpuint::PROTECTED | value & !cpuint::PROTECTED
+        });
+        match self.cpu.protection() {
+            Protection::IoRegisters => Ok(Some(value)),
+            Protection::Doubtful if kept != Some(value) => Err(ComponentFault::Unmodelled {
+                what: "a write of a protected register after one of SRAM, which DS40002204A \
+                       section 8.5.7.1 has end the protected change and Microchip's simulator \
+                       does not,",
+            }),
+            _ => Ok(kept),
+        }
+    }
+
+    /// What `step` of the core comes to for the chip.
+    fn follow(
+        &mut self,
+        mut step: Step,
+        mem: &mut Memory,
+        chip: &Chip,
+    ) -> Result<CoreStep, ComponentFault> {
+        loop {
+            let (cycle, access) = match step {
+                Step::Ran(_) => return Ok(self.ran()),
+                Step::Waiting { cycle, access } => (cycle, access),
+            };
+            let at = self.cpu.cycles + u64::from(cycle);
+            let answer = match access {
+                Access::Read(addr) if mem.is_sram(addr) => {
+                    self.waiting = Some(Waiting::Unwritten(addr));
+                    let report = Request::Report(FindingKind::UnwrittenMemory, BY);
+                    return Ok(CoreStep::Waiting(at, report));
+                }
+                Access::Read(addr) => {
+                    self.waiting = Some(Waiting::Instruction);
+                    let read = IoAccess::Read(addr.into(), Size::Byte);
+                    return Ok(CoreStep::Waiting(at, Request::Access(read)));
+                }
+                // A write takes effect at the end of its cycle.
+                Access::Write(addr, value) => match self.protect(addr, value, chip)? {
+                    Some(value) => {
+                        self.waiting = Some(Waiting::Instruction);
+                        let write = IoAccess::Write(addr.into(), Size::Byte, value.into());
+                        return Ok(CoreStep::Waiting(at + 1, Request::Access(write)));
+                    }
+                    None => 0,
+                },
+                Access::WriteBit(addr, bit, value) => {
+                    self.waiting = Some(Waiting::Instruction);
+                    let write = IoAccess::WriteBit(addr.into(), bit, value);
+                    return Ok(CoreStep::Waiting(at + 1, Request::Access(write)));
+                }
+                Access::Sleep => {
+                    let mode = chip.io.peripherals.typed::<Slpctrl>(self.slpctrl).mode();
+                    self.entering = mode.map_err(|fault| named("SLPCTRL", fault))?;
+                    self.entering.is_some().into()
+                }
+                // The watchdog is off: the fuses that start it are refused, and
+                // its registers fault.
+                Access::WatchdogRestart => 0,
+            };
+            step = self.cpu.resume(mem, Ok(answer))?;
+        }
+    }
+
+    /// What an instruction that is over comes to.
+    fn ran(&mut self) -> CoreStep {
+        if let Some(mode) = self.entering.take() {
+            self.sleep = Some(Sleep::Asleep(mode));
+            if mode != Mode::Idle {
+                self.waiting = Some(Waiting::FellAsleep);
+                return CoreStep::Waiting(self.cpu.cycles, Request::Sleep(Some(mode.code())));
+            }
+        }
+        if self.cpu.returned() {
+            return self.tell(Request::Signal(self.cpuint, cpuint::RETI));
+        }
+        CoreStep::Running
+    }
+}
+
+/// `fault` as that of the peripheral `peripheral`.
+fn named(peripheral: &str, fault: PeripheralFault) -> ComponentFault {
+    ComponentFault::Peripheral { peripheral: peripheral.to_owned(), fault }
+}
+
+/// The input that reads the pin on `net` by `thresholds`, against the rails of
+/// the chip being built.
+fn input(sim: &mut Builder, net: NetId, thresholds: &[(f64, Thresholds)]) -> InputId {
+    let rails = sim.rails(sim.component()).expect("a chip is built on its rails");
+    let now = sim.now();
+    sim.nets_mut().input_add(net, rails, thresholds.to_vec(), now)
+}
+
+/// The port that `peripheral` describes, of a `device` whose PA0 is `pin_0`,
+/// with the nets of its pins from `pins`, driven as `drivers` say.
+fn new_port(
+    peripheral: &PeripheralDescription,
+    device: &Description,
+    pin_0: (Role, Time),
+    drivers: &PadDrivers,
+    pins: &BTreeMap<String, NetId>,
+    sim: &mut Builder,
+) -> Result<(port::Port, u16), String> {
+    let name = &peripheral.name;
+    let virtual_name = format!("V{name}");
+    let virtual_port = device.peripherals.iter().find(|other| other.name == virtual_name);
+    let virtual_base = virtual_port.ok_or_else(|| format!("{name} has no {virtual_name}"))?.base;
+    let mut placed = port::Placed {
+        base: peripheral.base,
+        virtual_base,
+        irq: peripheral.interrupt("PORT")?,
+        pins: [None; 8],
+        pin_0: if name == "PORTA" { pin_0 } else { (Role::Io, Time::ZERO) },
+    };
+    for pad in device.pads.iter().filter(|pad| pad.port == *name) {
+        let net = pins[&pad.name];
+        placed.pins[usize::from(pad.bit)] = Some(port::Pin {
+            net,
+            input: input(sim, net, &device.thresholds),
+            driver: sim.driver_add(net, drivers.of(&pad.name)),
+        });
+    }
+    let (port, drives) = port::new(placed);
+    let now = sim.now();
+    for (driver, drive) in drives {
+        sim.nets_mut().drive(driver, drive, now);
+    }
+    Ok((port, virtual_base))
+}
+
+/// The registers of the brown-out detector that `peripheral` describes, and the
+/// detector itself, if `values` have one.
+fn new_bod(
+    peripheral: &PeripheralDescription,
+    settings: bod::Settings,
+    values: &Values,
+    sim: &mut Builder,
+) -> Result<(Bod, Option<reset::Detector>), String> {
+    let irq = peripheral.interrupt("VLM")?;
+    let Some(levels) = values.detector else {
+        return Ok((bod::new(peripheral.base, irq, settings, None), None));
+    };
+    let off = sim.net_add(format!("{}.OFF", peripheral.name));
+    let rails = sim.rails(sim.component()).expect("a chip is built on its rails");
+    let now = sim.now();
+    let monitor =
+        values.monitor.map(|volts| sim.nets_mut().crossing_add(rails.vcc, rails.gnd, volts, now));
+    let wires = bod::Wires { monitor, off: sim.driver_add(off, INTERNAL) };
+    let registers = bod::new(peripheral.base, irq, settings, Some(wires));
+    Ok((registers, Some(reset::Detector::new(sim, levels, off))))
+}
+
+/// The nets of the pads of `device`, those that `wiring` puts on the board's
+/// and a new one for each other.
+fn pin_nets(
+    device: &Description,
+    wiring: Wiring,
+    sim: &mut Builder,
+) -> Result<BTreeMap<String, NetId>, BuildError> {
+    let mut pins = wiring.pads;
+    let names = || device.pads.iter().map(|pad| &pad.name);
+    if let Some(pad) = pins.keys().find(|&pin| names().all(|name| name != pin)) {
+        let mut pads: Vec<String> = names().cloned().collect();
+        pads.sort();
+        let (chip, pad) = (device.name.clone(), pad.clone());
+        return Err(BuildError::NoSuchPad(NoSuchPad { chip, pad, pads }));
+    }
+    for name in names() {
+        pins.entry(name.clone()).or_insert_with(|| sim.net_add(name));
+    }
+    Ok(pins)
+}
+
+impl Core for Processor {
+    type Memory = Memory;
+    type Config = Config;
+
+    fn supplies(config: &Config) -> Vec<SupplyPin> {
+        config.device.supplies.clone()
+    }
+
+    /// Every mode but idle.
+    fn stops_clock(mode: u32) -> bool {
+        mode != Mode::Idle.code()
+    }
+
+    /// The chip adds a net to `sim` for each pin that `wiring` does not put on
+    /// a net of the board, named like `PA3`.
+    fn build(sim: &mut Builder, config: Config, wiring: Wiring) -> Result<Mcu, BuildError> {
+        let device = config.device;
+        let refuse = |why: String| BuildError::Config { chip: device.name.clone(), why };
+        let pins = pin_nets(device, wiring, sim)?;
+        let (peripherals, map, start) = peripherals(sim, &config, &pins).map_err(refuse)?;
+        let id = |kind: &str| {
+            let name = device.peripheral(kind).map(|peripheral| &peripheral.name[..]);
+            let found = name.and_then(|name| peripherals.find(name));
+            found.ok_or_else(|| refuse(format!("it needs a peripheral of the kind {kind}")))
+        };
+        let (cpuint, slpctrl) = (id("cpuint")?, id("slpctrl")?);
+        let (clkctrl, bod) = (id("clkctrl")?, id("bod")?);
+        let sram = device.memories.sram;
+        let cpu = Cpu::new(cpu::Config {
+            pc_mask: u32::from(device.memories.flash.size) / 2 - 1,
+            ram_start: sram.start,
+            ram_end: sram.start + (sram.size - 1),
+        });
+        let processor = Processor {
+            cpu,
+            waiting: None,
+            sleep: None,
+            entering: None,
+            protected: protected(device),
+            vectors: peripherals.typed::<Cpuint>(cpuint).clone(),
+            cpuint,
+            slpctrl,
+            clkctrl,
+            bod,
+            application: start.application,
+            vector_words: device.vector_words,
+            wake_standby: device.wake_lines("standby"),
+            wake_power_down: device.wake_lines("power_down"),
+        };
+        let chip = Chip::new(Io::new(peripherals, map), start.rate);
+        let memory = Memory::new(device, &config.fuses);
+        Ok(Machine::new(device.name.clone(), processor, memory, chip, pins))
+    }
+
+    fn now(&self) -> u64 {
+        self.cpu.cycles
+    }
+
+    fn reset(&mut self, _: &mut Memory) {
+        (self.waiting, self.sleep, self.entering) = (None, None, None);
+        self.cpu.reset();
+    }
+
+    fn power_on(&mut self, mem: &mut Memory) {
+        self.reset(mem);
+        self.cpu.power_on();
+    }
+
+    fn advance(
+        &mut self,
+        lines: &Lines,
+        mem: &mut Memory,
+        chip: &Chip,
+    ) -> Result<CoreStep, ComponentFault> {
+        // The vectors are below 64.
+        let lines = lines.low();
+        if let Some(sleep) = self.sleep
+            && let Some(step) = self.sleep_on(sleep, lines, chip)?
+        {
+            return Ok(step);
+        }
+        if lines != 0 {
+            let cpuint = chip.io.peripherals.typed::<Cpuint>(self.cpuint);
+            if let Some(interrupt) = self.takes(lines, cpuint) {
+                let words = self.vector_words;
+                let vector = cpuint.vector_address(interrupt, self.application, words);
+                self.cpu.interrupt(mem, vector)?;
+                return Ok(self.tell(Request::Signal(self.cpuint, interrupt.entered())));
+            }
+        }
+        let (pc, sp) = (self.cpu.pc, self.cpu.sp);
+        let step = self.cpu.step(mem)?;
+        // An instruction that jumps to itself and touches nothing changes
+        // nothing, so its repetitions can be skipped until an interrupt.
+        if let Step::Ran(cycles) = step
+            && (self.cpu.pc, self.cpu.sp) == (pc, sp)
+            && self.cpu.is_settled()
+        {
+            return Ok(self.idle(cycles.into(), chip));
+        }
+        self.follow(step, mem, chip)
+    }
+
+    fn resume(
+        &mut self,
+        answer: Result<u32, ComponentFault>,
+        mem: &mut Memory,
+        chip: &Chip,
+    ) -> Result<CoreStep, ComponentFault> {
+        let answer = match self.waiting.take().expect("the core waits for the chip") {
+            Waiting::Told => return answer.map(|_| CoreStep::Running),
+            Waiting::FellAsleep => return answer.map(|_| self.idle(1, chip)),
+            Waiting::Instruction => answer.map(|value| value as u8),
+            Waiting::Unwritten(addr) => Ok(mem.peek(addr).expect("it is SRAM")),
+        };
+        let step = self.cpu.resume(mem, answer)?;
+        self.follow(step, mem, chip)
+    }
+
+    fn has_work(&mut self, lines: &Lines) -> bool {
+        let lines = lines.low();
+        match self.sleep {
+            Some(Sleep::Asleep(mode)) => lines & self.wake(mode) != 0,
+            Some(Sleep::Starting(at, _) | Sleep::Resuming(at)) => self.cpu.cycles >= at,
+            None => self.takes(lines, &self.vectors).is_some(),
+        }
+    }
+
+    /// The end of a part of a wake-up.
+    fn next_event(&self) -> Option<u64> {
+        match self.sleep {
+            Some(Sleep::Starting(at, _) | Sleep::Resuming(at)) => Some(at),
+            Some(Sleep::Asleep(_)) | None => None,
+        }
+    }
+
+    fn skip_until(&mut self, cycle: u64) {
+        self.cpu.cycles = self.cpu.cycles.max(cycle);
+    }
+}
+
+/// How the chip starts.
+struct Start {
+    /// CLK_PER after a reset.
+    rate: Rate,
+    /// Where the application section starts, in words.
+    application: u32,
+}
+
+/// The peripherals of the chip that `config` describes, with its pins on the
+/// nets `pins`, where they are on the bus, and how the chip starts. Or why it
+/// would not run.
+fn peripherals(
+    sim: &mut Builder,
+    config: &Config,
+    pins: &BTreeMap<String, NetId>,
+) -> Result<(Peripherals, AddressMap, Start), String> {
+    let Config { device, fuses, params, skip_start_up, revision, serial } = config;
+    let component = sim.component();
+    let selected = Selected::of(device, fuses)?;
+    let values = Values::of(device, &selected, params, sim, component)?;
+    let pads: Vec<_> = device.pads.iter().map(|pad| pad.name.clone()).collect();
+    let (outputs, parameters) = (&device.outputs, &device.parameters);
+    let drivers =
+        PadDrivers::new(["RP", "RPD"], &pads, outputs, parameters, params, sim, component)?;
+    let pin_0_off = Time::from_ps(PIN_0_CYCLES * 1_000_000_000_000 / values.osculp32k.rate.hz);
+
+    let (mut peripherals, mut map) = (Peripherals::new(), AddressMap::new());
+    let mut detector = None;
+    for peripheral in &device.peripherals {
+        let PeripheralDescription { name, base, .. } = peripheral;
+        let id = match &peripheral.kind[..] {
+            // The core has the CPU's registers, and a port those of its
+            // virtual port.
+            "cpu" | "vport" => continue,
+            "bod" => {
+                let start_up = values.detector_start_up;
+                let settings = bod::Settings { start_up, ..selected.detector };
+                let (registers, brown_out) = new_bod(peripheral, settings, &values, sim)?;
+                detector = brown_out;
+                peripherals.push(name, registers)
+            }
+            "clkctrl" => {
+                peripherals.push(name, clkctrl::new(*base, values.osc20m, values.osculp32k))
+            }
+            "cpuint" => peripherals.push(name, Cpuint::new(*base)),
+            "gpio" => peripherals.push(name, Storage::gpior(*base)),
+            "port" => {
+                let pin_0 = (selected.pin_0, pin_0_off);
+                let (port, virtual_base) =
+                    new_port(peripheral, device, pin_0, &drivers, pins, sim)?;
+                let id = peripherals.push(name, port);
+                map.claim(virtual_base.into(), u32::from(virtual_base) + 3, id);
+                id
+            }
+            "portmux" => peripherals.push(name, Storage::portmux(*base)),
+            "rstctrl" => peripherals.push(name, rstctrl::new(*base)),
+            "sigrow" => {
+                let row = Identity::sigrow(peripheral, device.signature, *serial);
+                peripherals.push(name, row)
+            }
+            "slpctrl" => peripherals.push(name, Slpctrl::new()),
+            "syscfg" => peripherals.push(name, Identity::syscfg(peripheral, *revision)),
+            _ => peripherals.push(name, Unmodelled::new(peripheral)),
+        };
+        map.claim((*base).into(), peripheral.last(), id);
+    }
+
+    let pin = pins.get("PA0").filter(|_| selected.pin_0 == Role::Reset);
+    let pin = pin.map(|&net| input(sim, net, &device.reset_thresholds));
+    let [falling, rising] = values.power_on;
+    let logic = reset::logic(
+        pin,
+        values.shortest_reset,
+        reset::StartUp::Timed(values.wake_up + selected.start_up),
+        !skip_start_up,
+        None,
+        reset::PowerOn::new(sim, falling, rising),
+        detector,
+    );
+    peripherals.push("RESET", logic);
+    let rate = clkctrl::reset_rate(values.osc20m.rate);
+    Ok((peripherals, map, Start { rate, application: selected.application }))
+}
+
+/// The registers of `device` that CCP protects for a change with the signature
+/// IOREG, of those with a model. DS40002204A tables 10-2, 12-2, 13-3 and 17-2.
+fn protected(device: &Description) -> Protected {
+    let base = |kind: &str| device.peripheral(kind).map(|peripheral| peripheral.base);
+    let clkctrl = base("clkctrl").into_iter();
+    let addresses: Vec<u16> = clkctrl
+        .flat_map(|base| clkctrl::PROTECTED.map(|offset| base + offset as u16))
+        .chain(base("rstctrl").map(|base| base + rstctrl::SWRR))
+        .chain(base("bod").map(|base| base + bod::CTRLA as u16))
+        .chain(base("cpuint"))
+        .collect();
+    let end = addresses.iter().max().map_or(0, |last| last + 1);
+    Protected { addresses, vectors: base("cpuint").unwrap_or(0), end }
+}
+
+#[cfg(test)]
+mod tests;

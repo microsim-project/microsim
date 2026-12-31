@@ -1,0 +1,8 @@
+# The reset controller. DS40002204A chapter 12.
+#
+# RSTFR has a flag for each source of a reset, and so what it resets to depends
+# on it.
+
+[register]
+RSTFR = { offset = 0x00, reset = "0xXX", checked = true } # 12.5.1
+SWRR = { offset = 0x01, reset = 0x00, checked = true }    # 12.5.2

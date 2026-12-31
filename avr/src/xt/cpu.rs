@@ -39,6 +39,7 @@
 
 use microsim_core::ComponentFault;
 
+use super::description::ModelledRegister;
 use crate::alu::{
     Alu, X, Y, Z, is_two_word, operand_bit, operand_d, operand_q, operand_r, sign_extend,
     undefined_load, undefined_store,
@@ -46,11 +47,19 @@ use crate::alu::{
 use crate::cpu::{Cycles, flag};
 
 /// Data-space addresses of the registers that live inside the core.
-/// DS40002204A section 8.6, with the CPU's registers from 0x30.
+/// DS40002204A section 8.7, with the CPU's registers from 0x30.
 pub const CCP: u16 = 0x34;
 pub const SPL: u16 = 0x3D;
 pub const SPH: u16 = 0x3E;
 pub const SREG: u16 = 0x3F;
+
+/// The registers that the core has, by their offsets from 0x30. DS40002204A
+/// section 8.7. SP starts at the end of SRAM.
+pub const REGISTERS: &[ModelledRegister] = &[
+    ModelledRegister { name: "CCP", offset: 0x4, reset: Some(0) },
+    ModelledRegister { name: "SP", offset: 0xD, reset: None },
+    ModelledRegister { name: "SREG", offset: 0xF, reset: Some(0) },
+];
 
 /// The addresses that IN and OUT reach. DS40002204A section 6.4.
 const IO_LOW: u16 = 0x40;
@@ -300,6 +309,18 @@ impl Cpu {
             Window { spm: true, .. } => Protection::SelfProgramming,
             Window { .. } => Protection::IoRegisters,
         }
+    }
+
+    /// Whether the last instruction was RETI.
+    pub fn returned(&self) -> bool {
+        self.op == RETI
+    }
+
+    /// Whether no time after a write of CCP or SPL, or after RETI or SEI, is
+    /// running out, so that repeating the last instruction changes nothing but
+    /// what that does.
+    pub(crate) fn is_settled(&self) -> bool {
+        self.ready && !self.attention && self.enabled == self.flag(flag::I)
     }
 
     /// Enter an interrupt's handler: push the program counter and go to the

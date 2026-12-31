@@ -1,0 +1,7 @@
+# The interrupt controller. DS40002204A chapter 13.
+
+[register]
+CTRLA = { offset = 0x00, reset = 0x00, checked = true }   # 13.5.1
+STATUS = { offset = 0x01, reset = 0x00, checked = true }  # 13.5.2
+LVL0PRI = { offset = 0x02, reset = 0x00, checked = true } # 13.5.3
+LVL1VEC = { offset = 0x03, reset = 0x00, checked = true } # 13.5.4

@@ -1,0 +1,4 @@
+# The sleep controller. DS40002204A chapter 11.
+
+[register]
+CTRLA = { offset = 0x00, reset = 0x00, checked = true } # 11.5.1

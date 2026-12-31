@@ -1,0 +1,7 @@
+# The port multiplexer. DS40002204A chapter 15.
+
+[register]
+CTRLA = { offset = 0x00, reset = 0x00, checked = true } # 15.3.1
+CTRLB = { offset = 0x01, reset = 0x00, checked = true } # 15.3.2
+CTRLC = { offset = 0x02, reset = 0x00, checked = true } # 15.3.3
+CTRLD = { offset = 0x03, reset = 0x00, checked = true } # 15.3.4

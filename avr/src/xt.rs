@@ -8,6 +8,23 @@
 //! apart from them.
 
 pub mod bare;
+pub(crate) mod blueprint;
+mod bod;
+pub mod chip;
+mod clkctrl;
 pub mod cpu;
+mod cpuint;
+pub(crate) mod description;
+mod fuses;
+mod identity;
+mod memory;
+mod port;
+mod rstctrl;
+mod slpctrl;
+mod storage;
+#[cfg(test)]
+pub(crate) mod testing;
+mod unmodelled;
 
 pub use cpu::{Access, Answer, Bus, Config, Cpu, Protection, Step};
+pub use description::Description;

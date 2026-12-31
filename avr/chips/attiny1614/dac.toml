@@ -1,0 +1,7 @@
+# The digital to analog converter. DS40002204A chapter 31.
+
+signals = { OUT = "out" }
+
+[register]
+CTRLA = { offset = 0x00, reset = 0x00, checked = true } # 31.5.1
+DATA = { offset = 0x01, reset = 0x00, checked = true }  # 31.5.2

@@ -28,6 +28,7 @@ known.
 | [ATtiny1634][attiny1634] | the TWI's collisions, the comparator's hysteresis, the sampled brown-out detector, the hardware for touch sensing |
 | [ATtiny87, ATtiny167][attiny167] | a clock switch to or from what is on XTAL1, the watchdog's clock monitoring, the current source, the output of the voltage reference |
 | [ATtiny43U][attiny43u] | the boost converter |
+| [ATtiny1614][attiny1614] | most peripherals, such as the timers and the USART |
 
 ### STMicroelectronics STM32, in `microsim-stm32`
 
@@ -134,6 +135,7 @@ These come with `microsim-board`, and other board files can use them by name:
 [attiny828]: https://www.microchip.com/en-us/product/attiny828
 [attiny1634]: https://www.microchip.com/en-us/product/attiny1634
 [attiny167]: https://www.microchip.com/en-us/product/attiny167
+[attiny1614]: https://www.microchip.com/en-us/product/attiny1614
 [attiny43u]: https://www.microchip.com/en-us/product/attiny43u
 [stm32c031]: https://www.st.com/en/microcontrollers-microprocessors/stm32c031c6.html
 [py32f0]: https://www.puyasemi.com/en/py32_series.html

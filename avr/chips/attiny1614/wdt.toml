@@ -1,0 +1,7 @@
+# The watchdog timer. DS40002204A chapter 19.
+#
+# CTRLA is loaded from FUSE.WDTCFG.
+
+[register]
+CTRLA = { offset = 0x00, reset = "0xXX", checked = true } # 19.5.1
+STATUS = { offset = 0x01, reset = 0x00, checked = true }  # 19.5.2

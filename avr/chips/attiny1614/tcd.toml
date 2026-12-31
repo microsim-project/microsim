@@ -1,0 +1,30 @@
+# Timer/Counter type D. DS40002204A chapter 22.
+
+interrupts = ["OVF", "TRIG"]
+signals = { WOA = "out", WOB = "out", WOC = "out", WOD = "out" }
+
+[register]
+CTRLA = { offset = 0x00, reset = 0x00, checked = true }                 # 22.5.1
+CTRLB = { offset = 0x01, reset = 0x00, checked = true }                 # 22.5.2
+CTRLC = { offset = 0x02, reset = 0x00, checked = true }                 # 22.5.3
+CTRLD = { offset = 0x03, reset = 0x00, checked = true }                 # 22.5.4
+CTRLE = { offset = 0x04, reset = 0x00, checked = true }                 # 22.5.5
+EVCTRLA = { offset = 0x08, reset = 0x00, checked = true }               # 22.5.6
+EVCTRLB = { offset = 0x09, reset = 0x00, checked = true }               # 22.5.7
+INTCTRL = { offset = 0x0C, reset = 0x00, checked = true }               # 22.5.8
+INTFLAGS = { offset = 0x0D, reset = 0x00, checked = true }              # 22.5.9
+STATUS = { offset = 0x0E, reset = 0x00, checked = true }                # 22.5.10
+INPUTCTRLA = { offset = 0x10, reset = 0x00, checked = true }            # 22.5.11
+INPUTCTRLB = { offset = 0x11, reset = 0x00, checked = true }            # 22.5.12
+FAULTCTRL = { offset = 0x12, reset = 0x00, checked = true }             # 22.5.13
+DLYCTRL = { offset = 0x14, reset = 0x00, checked = true }               # 22.5.14
+DLYVAL = { offset = 0x15, reset = 0x00, checked = true }                # 22.5.15
+DITCTRL = { offset = 0x18, reset = 0x00, checked = true }               # 22.5.16
+DITVAL = { offset = 0x19, reset = 0x00, checked = true }                # 22.5.17
+DBGCTRL = { offset = 0x1E, reset = 0x00, checked = true }               # 22.5.18
+CAPTUREA = { offset = 0x22, size = 16, reset = 0x0000, checked = true } # 22.5.19
+CAPTUREB = { offset = 0x24, size = 16, reset = 0x0000, checked = true } # 22.5.20
+CMPASET = { offset = 0x28, size = 16, reset = 0x0000, checked = true }  # 22.5.21
+CMPACLR = { offset = 0x2A, size = 16, reset = 0x0000, checked = true }  # 22.5.23
+CMPBSET = { offset = 0x2C, size = 16, reset = 0x0000, checked = true }  # 22.5.22
+CMPBCLR = { offset = 0x2E, size = 16, reset = 0x0000, checked = true }  # 22.5.24

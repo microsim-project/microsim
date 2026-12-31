@@ -679,6 +679,7 @@ fn a_part_is_of_a_revision_that_its_description_lists() {
     assert!(part("STM32G071RBT").unwrap().revision("Y").is_ok());
     assert!(part("ATtiny85-20PU").unwrap().revision("B").is_ok());
     assert!(part("RP2040").unwrap().revision("B1").is_ok());
+    assert!(part("ATtiny1614-SSN").unwrap().revision("A").is_ok());
     let error = |name: &str| refused(part(name).unwrap().revision("Q")).to_string();
     assert_eq!(
         error("STM32G071RBT"),

@@ -1,0 +1,23 @@
+# The tinyAVR 1-series with 16 KB of flash. DS40002204A.
+
+# Section 6.2: one space for data has the registers and every memory, the flash
+# from 0x8000. The CPU fetches from the flash by its offset.
+spaces = ["data"]
+registers_in = "data"
+
+# Section 8.5.6: a 16-bit register is two bytes, each accessed on its own.
+register_size = 8
+widths = [8]
+
+# Table 7-2 counts vectors from 0, for RESET.
+interrupt_base = 0
+
+# The sleep modes that only some interrupts wake the chip from, by the columns of
+# table 11-1. Every interrupt wakes it from idle mode.
+sleep_modes = ["standby", "power_down"]
+
+# Section 16.4.
+port = "PORT{port}"
+
+# Section 23.11 and others name a 16-bit register's bytes CNTL and CNTH.
+byte_names = ["L", "H"]

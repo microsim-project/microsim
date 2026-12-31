@@ -1,0 +1,24 @@
+# The signature row. DS40002204A section 6.10.2.
+#
+# What production programs has no value here.
+
+[register]
+DEVICEID0 = { offset = 0x00, reset = "0xXX", checked = true }  # 6.10.2.1
+DEVICEID1 = { offset = 0x01, reset = "0xXX", checked = true }  # 6.10.2.1
+DEVICEID2 = { offset = 0x02, reset = "0xXX", checked = true }  # 6.10.2.1
+SERNUM0 = { offset = 0x03, reset = "0xXX", checked = true }    # 6.10.2.2
+SERNUM1 = { offset = 0x04, reset = "0xXX", checked = true }    # 6.10.2.2
+SERNUM2 = { offset = 0x05, reset = "0xXX", checked = true }    # 6.10.2.2
+SERNUM3 = { offset = 0x06, reset = "0xXX", checked = true }    # 6.10.2.2
+SERNUM4 = { offset = 0x07, reset = "0xXX", checked = true }    # 6.10.2.2
+SERNUM5 = { offset = 0x08, reset = "0xXX", checked = true }    # 6.10.2.2
+SERNUM6 = { offset = 0x09, reset = "0xXX", checked = true }    # 6.10.2.2
+SERNUM7 = { offset = 0x0A, reset = "0xXX", checked = true }    # 6.10.2.2
+SERNUM8 = { offset = 0x0B, reset = "0xXX", checked = true }    # 6.10.2.2
+SERNUM9 = { offset = 0x0C, reset = "0xXX", checked = true }    # 6.10.2.2
+TEMPSENSE0 = { offset = 0x20, reset = "0xXX", checked = true } # 6.10.2.3
+TEMPSENSE1 = { offset = 0x21, reset = "0xXX", checked = true } # 6.10.2.3
+OSC16ERR3V = { offset = 0x22, reset = "0xXX", checked = true } # 6.10.2.4
+OSC16ERR5V = { offset = 0x23, reset = "0xXX", checked = true } # 6.10.2.5
+OSC20ERR3V = { offset = 0x24, reset = "0xXX", checked = true } # 6.10.2.6
+OSC20ERR5V = { offset = 0x25, reset = "0xXX", checked = true } # 6.10.2.7

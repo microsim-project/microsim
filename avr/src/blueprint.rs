@@ -8,16 +8,22 @@ use microsim_core::chip::{BuildError, Wiring};
 use microsim_core::param::{Param, Parameter};
 use microsim_core::part::{self, Blueprint, Item, Part, SetupError};
 use microsim_core::sim::Sim;
-use microsim_desc::Chip;
+use microsim_desc::{Chip, Core};
 use microsim_loader::{EM_AVR, Segment};
 
 use crate::chip::Config;
 use crate::device::{Device, Error};
 use crate::eeprom::ELF_ADDRESS;
-use crate::{Cpu, fuses};
+use crate::xt::description::INSTRUCTION_SET;
+use crate::{Cpu, fuses, xt};
 
 /// The part `part` of `chip`, such as `"ATmega328P-PU"`, as it is shipped.
 pub fn blueprint(chip: &Chip, part: &str) -> Result<Box<dyn Blueprint>, Error> {
+    if let Core::Avr(core) = &chip.core
+        && core.instruction_set == INSTRUCTION_SET
+    {
+        return xt::blueprint::blueprint(chip, part);
+    }
     Ok(Box::new(Avr { config: Config::new(device(chip, part)?), fuses: Vec::new() }))
 }
 
@@ -36,6 +42,26 @@ fn device(chip: &Chip, part: &str) -> Result<&'static Device, Error> {
     Ok(device)
 }
 
+/// Refuse to set the fuse or fuse byte `name` too if it has bits in common with
+/// another of those `set`, which `place` finds.
+pub(crate) fn fuse_clash(
+    set: &[String],
+    name: &str,
+    place: impl Fn(&str) -> Option<(usize, u32)>,
+) -> Result<(), SetupError> {
+    let place = |name: &str| place(name).expect("it was set");
+    let (index, mask) = place(name);
+    let shares = |other: &&String| {
+        let (at, bits) = place(other);
+        *other != name && at == index && bits & mask != 0
+    };
+    if let Some(other) = set.iter().find(shares) {
+        let why = format!("{name} and {other} have bits in common: only one can be set");
+        return Err(SetupError::unsupported(Item::Fuse, why));
+    }
+    Ok(())
+}
+
 struct Avr {
     config: Config,
     /// The names of the fuses and fuse bytes that were set.
@@ -52,19 +78,10 @@ impl Blueprint for Avr {
     /// say which counts.
     fn fuse(&mut self, name: &str, value: u32) -> Result<(), SetupError> {
         self.config.fuse_bits_set(name, value)?;
-        let place = |name: &str| {
-            let (index, field) = fuses::place(self.config.device, name).expect("it was set");
-            (index, field.mask())
-        };
-        let (index, mask) = place(name);
-        let shares = |other: &&String| {
-            let (at, bits) = place(other);
-            *other != name && at == index && bits & mask != 0
-        };
-        if let Some(other) = self.fuses.iter().find(shares) {
-            let why = format!("{name} and {other} have bits in common: only one can be set");
-            return Err(SetupError::unsupported(Item::Fuse, why));
-        }
+        let device = self.config.device;
+        let place =
+            |name: &str| fuses::place(device, name).map(|(byte, bits)| (byte, bits.mask().into()));
+        fuse_clash(&self.fuses, name, place)?;
         self.fuses.push(name.to_owned());
         Ok(())
     }

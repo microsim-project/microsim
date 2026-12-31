@@ -1,0 +1,52 @@
+//! The descriptions of the tinyAVR 1-series chips of DS40002204A that come
+//! with the crate, in the files of `chips/attiny1614`.
+
+use microsim_desc::{Chip, Error};
+
+const FAMILY: &str = include_str!("../chips/attiny1614/family.toml");
+
+/// Each kind of peripheral, by name, and its file.
+const KINDS: [(&str, &str); 28] = [
+    ("ac", include_str!("../chips/attiny1614/ac.toml")),
+    ("adc", include_str!("../chips/attiny1614/adc.toml")),
+    ("bod", include_str!("../chips/attiny1614/bod.toml")),
+    ("ccl", include_str!("../chips/attiny1614/ccl.toml")),
+    ("clkctrl", include_str!("../chips/attiny1614/clkctrl.toml")),
+    ("cpu", include_str!("../chips/attiny1614/cpu.toml")),
+    ("cpuint", include_str!("../chips/attiny1614/cpuint.toml")),
+    ("crcscan", include_str!("../chips/attiny1614/crcscan.toml")),
+    ("dac", include_str!("../chips/attiny1614/dac.toml")),
+    ("evsys", include_str!("../chips/attiny1614/evsys.toml")),
+    ("gpio", include_str!("../chips/attiny1614/gpio.toml")),
+    ("nvmctrl", include_str!("../chips/attiny1614/nvmctrl.toml")),
+    ("port", include_str!("../chips/attiny1614/port.toml")),
+    ("portmux", include_str!("../chips/attiny1614/portmux.toml")),
+    ("rstctrl", include_str!("../chips/attiny1614/rstctrl.toml")),
+    ("rtc", include_str!("../chips/attiny1614/rtc.toml")),
+    ("sigrow", include_str!("../chips/attiny1614/sigrow.toml")),
+    ("slpctrl", include_str!("../chips/attiny1614/slpctrl.toml")),
+    ("spi", include_str!("../chips/attiny1614/spi.toml")),
+    ("syscfg", include_str!("../chips/attiny1614/syscfg.toml")),
+    ("tca", include_str!("../chips/attiny1614/tca.toml")),
+    ("tcb", include_str!("../chips/attiny1614/tcb.toml")),
+    ("tcd", include_str!("../chips/attiny1614/tcd.toml")),
+    ("twi", include_str!("../chips/attiny1614/twi.toml")),
+    ("usart", include_str!("../chips/attiny1614/usart.toml")),
+    ("vport", include_str!("../chips/attiny1614/vport.toml")),
+    ("vref", include_str!("../chips/attiny1614/vref.toml")),
+    ("wdt", include_str!("../chips/attiny1614/wdt.toml")),
+];
+
+/// The chip file of the ATtiny1614.
+pub const ATTINY1614: &str = include_str!("../chips/attiny1614/attiny1614.toml");
+
+/// A chip of the family from the text of its chip file, such as
+/// [`ATTINY1614`] or an altered copy of it.
+pub fn chip(text: &str) -> Result<Chip, Error> {
+    microsim_desc::load(FAMILY, &KINDS, text)
+}
+
+/// The ATtiny1614's description.
+pub fn attiny1614() -> Result<Chip, Error> {
+    chip(ATTINY1614)
+}

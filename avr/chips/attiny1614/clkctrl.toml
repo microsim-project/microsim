@@ -1,0 +1,17 @@
+# The clock controller. DS40002204A chapter 10.
+#
+# MCLKLOCK and the calibration are loaded from FUSE.OSCCFG and what production
+# measured.
+
+signals = { EXTCLK = "in", CLKOUT = "out", TOSC1 = "in", TOSC2 = "inout" }
+
+[register]
+MCLKCTRLA = { offset = 0x00, reset = 0x00, checked = true }      # 10.5.1
+MCLKCTRLB = { offset = 0x01, reset = 0x11, checked = true }      # 10.5.2
+MCLKLOCK = { offset = 0x02, reset = "0xXX", checked = true }     # 10.5.3
+MCLKSTATUS = { offset = 0x03, reset = 0x00, checked = true }     # 10.5.4
+OSC20MCTRLA = { offset = 0x10, reset = 0x00, checked = true }    # 10.5.5
+OSC20MCALIBA = { offset = 0x11, reset = "0xXX", checked = true } # 10.5.6
+OSC20MCALIBB = { offset = 0x12, reset = "0xXX", checked = true } # 10.5.7
+OSC32KCTRLA = { offset = 0x18, reset = 0x00, checked = true }    # 10.5.8
+XOSC32KCTRLA = { offset = 0x1C, reset = 0x00, checked = true }   # 10.5.9

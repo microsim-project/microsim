@@ -66,6 +66,10 @@ What changes for users of `microsim-avr`.
   it stops.
 - Adds the AVRxt core of the newer tinyAVR, in `xt`, with a bare machine to run
   programs on.
+- Adds the ATtiny1614, in `attiny1614`, the first of the tinyAVR 1-series, with
+  its ports, port multiplexer, clock, reset, sleep and interrupt controllers,
+  brown-out detector with the voltage level monitor, signature row and fuses.
+  Its other peripherals fault when the firmware touches them.
 - `Config::revision` builds an ATtiny25, ATtiny45 or ATtiny85 as an older silicon
   revision, with its power-on reset and without BODS where that revision has
   none.

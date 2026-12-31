@@ -1,0 +1,10 @@
+# The analog comparator. DS40002204A chapter 29.
+
+interrupts = ["AC"]
+signals = { P0 = "in", P1 = "in", P2 = "in", P3 = "in", N0 = "in", N1 = "in", OUT = "out" }
+
+[register]
+CTRLA = { offset = 0x00, reset = 0x00, checked = true }    # 29.5.1
+MUXCTRLA = { offset = 0x02, reset = 0x00, checked = true } # 29.5.2
+INTCTRL = { offset = 0x06, reset = 0x00, checked = true }  # 29.5.3
+STATUS = { offset = 0x07, reset = 0x00, checked = true }   # 29.5.4

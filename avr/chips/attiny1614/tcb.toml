@@ -1,0 +1,16 @@
+# Timer/Counter type B. DS40002204A chapter 21.
+
+interrupts = ["INT"]
+signals = { WO = "out" }
+
+[register]
+CTRLA = { offset = 0x00, reset = 0x00, checked = true }             # 21.5.1
+CTRLB = { offset = 0x01, reset = 0x00, checked = true }             # 21.5.2
+EVCTRL = { offset = 0x04, reset = 0x00, checked = true }            # 21.5.3
+INTCTRL = { offset = 0x05, reset = 0x00, checked = true }           # 21.5.4
+INTFLAGS = { offset = 0x06, reset = 0x00, checked = true }          # 21.5.5
+STATUS = { offset = 0x07, reset = 0x00, checked = true }            # 21.5.6
+DBGCTRL = { offset = 0x08, reset = 0x00, checked = true }           # 21.5.7
+TEMP = { offset = 0x09, reset = 0x00, checked = true }              # 21.5.8
+CNT = { offset = 0x0A, size = 16, reset = 0x0000, checked = true }  # 21.5.9
+CCMP = { offset = 0x0C, size = 16, reset = 0x0000, checked = true } # 21.5.10

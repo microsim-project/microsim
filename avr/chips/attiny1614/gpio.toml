@@ -1,0 +1,7 @@
+# The general purpose I/O registers. DS40002204A section 6.8.
+
+[register]
+GPIOR0 = { offset = 0x00, reset = 0x00, checked = true } # 6.8.2.1
+GPIOR1 = { offset = 0x01, reset = 0x00, checked = true } # 6.8.2.1
+GPIOR2 = { offset = 0x02, reset = 0x00, checked = true } # 6.8.2.1
+GPIOR3 = { offset = 0x03, reset = 0x00, checked = true } # 6.8.2.1
