@@ -59,13 +59,18 @@ for source in "$chip"/gcc_startup_nrf52840.S "$chip"/system_nrf52840.c \
     $cc -w -c -o "$build/objects/$(basename "${source%.*}").o" "$source"
 done
 
-for program in analog blink echo guard hello spi twi usb; do
-    # The USBD's driver has the handler of its interrupt, by which it would be in
-    # every program.
+for program in analog blink echo guard hello qspi spi twi usb; do
+    # The drivers of the QSPI and the USBD have the handlers of their interrupts,
+    # by which they would be in every program.
+    case $program in
+    qspi) driver=nrfx_qspi ;;
+    usb) driver=nrfx_usbd ;;
+    *) driver= ;;
+    esac
     objects=
-    if [ "$program" = usb ]; then
-        $cc -w -c -o "$build/nrfx_usbd.o" "$nrfx/drivers/src/nrfx_usbd.c"
-        objects=$build/nrfx_usbd.o
+    if [ -n "$driver" ]; then
+        objects=$build/$driver.o
+        $cc -w -c -o "$objects" "$nrfx/drivers/src/$driver.c"
     fi
     # Without --nmagic the ELF headers would be in the first segment, before the
     # vectors.

@@ -148,7 +148,8 @@ fn image_byte(address: u32) -> u8 {
     (address * 7 + address / 256 + 3) as u8
 }
 
-fn flash_add(mcu: &mut Standalone, image: &[u8]) -> Flash {
+/// Put a P25Q16H with `image` on the pins of the QSPI.
+pub fn flash_add(mcu: &mut Standalone, image: &[u8]) -> Flash {
     let [cs, sclk, si, so, wp, hold] =
         [CSN, SCK, IO[0], IO[1], IO[2], IO[3]].map(|pad| mcu.pad(pad).unwrap());
     let pins = p25q16h::Pins { cs, sclk, si, so, wp, hold };

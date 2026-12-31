@@ -12,6 +12,7 @@ use microsim_nrf::nrf52840::{Config, Standalone, Stop, device};
 use microsim_proto::usb::transaction::{Endpoint, Failure};
 
 use crate::chip::{bench, crystal_place, level, usb_host, wait};
+use crate::qspi;
 use crate::two_wire::{eeprom_place, pull_up_place};
 
 /// The chip on a XIAO nRF52840, as far as the firmware needs it: with both
@@ -124,6 +125,29 @@ fn firmware_with_nrfx_talks_over_spi() {
     let received = adapter(&mut mcu, 1_000_000, b"");
     runs(&mut mcu, Time::from_ms(2));
     assert_eq!(text(&mut mcu, &received), "ready...\r\nHELLO---\r\nAGAIN---\r\n");
+    assert_eq!(mcu.sim.findings(), []);
+}
+
+/// `firmware/qspi.c`: the driver of the QSPI, with the flash of the XIAO
+/// nRF52840 on its pins. It sends custom instructions, erases, writes and reads
+/// on four lines at 32 MHz, and the CPU runs a function from the flash.
+///
+/// The driver takes the pins from the QSPI at each custom instruction, for
+/// erratum 215, and the board has nothing that keeps CS# high meanwhile. It has
+/// a pull-up here.
+#[test]
+fn firmware_with_nrfx_uses_the_flash_through_the_qspi() {
+    let mut mcu = xiao(include_bytes!("firmware/qspi.elf"), 25.0);
+    let received = adapter(&mut mcu, 1_000_000, b"");
+    pull_up_place(&mut mcu, "P0.25");
+    let flash = qspi::flash_add(&mut mcu, &[0x55; 0x3000]);
+    runs(&mut mcu, Time::from_ms(100));
+    assert_eq!(text(&mut mcu, &received), "856015\r\nsame\r\n5050\r\nffffffff\r\n");
+    let memory = flash.memory(&mut mcu.sim);
+    for (address, byte) in (0..0x3000).zip(memory) {
+        let is_erased = (0x1000..0x2000).contains(&address);
+        assert_eq!(byte, if is_erased { 0xFF } else { 0x55 }, "{address:#x}");
+    }
     assert_eq!(mcu.sim.findings(), []);
 }
 
