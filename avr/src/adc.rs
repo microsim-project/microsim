@@ -148,6 +148,19 @@
 // TODO: measure on an ATtiny167 whether CKADC2 synchronises differential
 // conversions, which DS40002167A does not name, and its temperature sensor.
 //!
+//! The ATtiny5 and 10 have one of 8 bits, by chapter 14 of DS40002060A:
+//!
+//! - ADC0 to ADC3 are all its channels (table 14-2), and VCC its only reference
+//!   (section 14.6.2).
+//! - The result is VIN · 256 / VCC, in ADCL alone (section 14.11), which a read
+//!   does not lock.
+//! - A conversion samples its input 3.5 cycles of the ADC's clock after it
+//!   starts, and the first 16.5 (table 14-1).
+//! - Trigger sources are Timer/Counter0's, its capture included, and the pin
+//!   change interrupt (table 14-4).
+//! - A clock of the ADC outside 50 to 200 kHz is a finding (table 17-8), and so
+//!   is a conversion with VCC below 2.5 V (section 14.1).
+//!
 //! What their datasheets do not say is as on the ATmega2560: when differential
 //! conversions start, which Microchip's simulator core for the ATtiny84A has as
 //! the ATmega2560 does, and the cycles of the chip's clock around a conversion.
@@ -507,6 +520,9 @@ const TIMING_441: Timing = Timing {
     synchronising: 2,
 };
 
+/// Those of the ATtiny5 and 10 (DS40002060A table 14-1).
+const TIMING_10: Timing = Timing { sample_halves: 7, first_sample_halves: 33, ..TIMING };
+
 /// How long conversions take.
 #[derive(Clone, Copy, Debug)]
 struct Timing {
@@ -559,6 +575,11 @@ const MAX_HZ: u64 = 1_000_000;
 /// maximum resolution" (Atmel-7766J section 24.4).
 const DIFFERENTIAL_HZ: std::ops::RangeInclusive<u64> = 50_000..=200_000;
 
+/// The clock and the supply of the ATtiny5 and 10's ADC (DS40002060A table
+/// 17-8 and section 14.1).
+const HZ_10: std::ops::RangeInclusive<u64> = 50_000..=200_000;
+const MIN_VCC_10: f64 = 2.5;
+
 /// What reads the pins and the result, in findings.
 const BY: &str = "the ADC";
 
@@ -609,13 +630,15 @@ pub enum Kind {
     /// ADC0 to ADC3, VBAT and a temperature sensor, and a reference of 1.1 V
     /// besides VCC (doc8048C tables 16-3 and 16-4).
     Attiny43,
+    /// ADC0 to ADC3 at 8 bits, against VCC (DS40002060A chapter 14).
+    Attiny10,
 }
 
 impl Kind {
     /// How many channels there are up to the last that is a pin.
     pub fn pins(self) -> usize {
         match self {
-            Kind::Attiny13 | Kind::Attiny25 | Kind::Attiny43 => 4,
+            Kind::Attiny13 | Kind::Attiny25 | Kind::Attiny43 | Kind::Attiny10 => 4,
             Kind::Atmega640 => 16,
             Kind::Atmega48 | Kind::Attiny24 | Kind::Attiny48 => 8,
             Kind::Atmega16u4 => 14,
@@ -646,6 +669,7 @@ impl Kind {
             Kind::Attiny441 => &SOURCES_441,
             Kind::Attiny167 => &SOURCES_167,
             Kind::Attiny43 => &SOURCES_43,
+            Kind::Attiny10 => &SOURCES_10,
         }
     }
 
@@ -657,6 +681,7 @@ impl Kind {
             Kind::Attiny828 => &REGISTERS_828,
             Kind::Attiny1634 => &REGISTERS_1634,
             Kind::Attiny167 => &REGISTERS_167,
+            Kind::Attiny10 => &REGISTERS_10,
             // Without DIDR2, the last.
             _ => &REGISTERS[..5],
         }
@@ -678,6 +703,7 @@ impl Kind {
             Kind::Attiny828 => MUX,
             Kind::Attiny1634 => REFS1 | REFS0 | MUX3_0,
             Kind::Attiny43 => REFS0 | MUX2_0,
+            Kind::Attiny10 => 0b11,
         }
     }
 
@@ -703,6 +729,7 @@ impl Kind {
             Kind::Attiny441 | Kind::Attiny828 | Kind::Attiny1634 => ADLAR_441 | ADTS,
             Kind::Attiny167 => BIN | ACME | ACIR_167 | ADTS,
             Kind::Attiny43 => ACME | ADLAR_24 | ADTS,
+            Kind::Attiny10 => ADTS,
         }
     }
 
@@ -755,7 +782,11 @@ impl Kind {
     }
 
     fn timing(self) -> Timing {
-        if self.has_admuxb() { TIMING_441 } else { TIMING }
+        match self {
+            Kind::Attiny441 | Kind::Attiny828 => TIMING_441,
+            Kind::Attiny10 => TIMING_10,
+            _ => TIMING,
+        }
     }
 
     /// Whether CKADC2 synchronises its differential conversions. Doc8495H and
@@ -786,6 +817,17 @@ const SOURCES_167: [&str; 7] = ["ACI", "INTF0", "OCF1A", "TOV1", "OCF1B", "ICF1"
 
 /// The auto trigger sources of the ATtiny43U (doc8048C table 16-6).
 const SOURCES_43: [&str; 7] = ["ACI", "INTF0", "OCF0A", "TOV0", "OCF1A", "TOV1", "OCF1B"];
+
+/// The auto trigger sources of the ATtiny5 and 10 (DS40002060A table 14-4).
+const SOURCES_10: [&str; 7] = ["ACI", "INTF0", "OCF0A", "TOV0", "OCF0B", "PCIF", "ICF0"];
+
+const REGISTERS_10: [ModelledRegister; 5] = [
+    ModelledRegister { name: "ADCL", bytes: &[ADCL], reset: Some(0) },
+    ModelledRegister { name: "ADCSRA", bytes: &[ADCSRA], reset: Some(0) },
+    ModelledRegister { name: "ADCSRB", bytes: &[ADCSRB], reset: Some(0) },
+    ModelledRegister { name: "ADMUX", bytes: &[ADMUX], reset: Some(0) },
+    ModelledRegister { name: "DIDR0", bytes: &[DIDR0], reset: Some(0) },
+];
 
 const REGISTERS_167: [ModelledRegister; 7] = [
     ModelledRegister { name: "ADC", bytes: &[ADCL, ADCH], reset: Some(0) },
@@ -905,7 +947,8 @@ pub struct References {
     /// are not reserved, or REFS 010 and 110 on a chip with REFS2, or REFS1:0
     /// 01 to 11 on the ATtiny441, or REFS 01 and 11 on the ATtiny167.
     pub internal: [Option<f64>; 3],
-    pub bandgap: Bandgap,
+    /// VBG, on a chip that has it.
+    pub bandgap: Option<Bandgap>,
     /// The temperature that the temperature sensor reads, in °C, if given.
     pub temperature: Option<Measured<f64>>,
     /// tACID.
@@ -1114,6 +1157,9 @@ async fn behaviour(cx: Cx<Regs>) {
         regs.didr.iter().for_each(|didr| didr.start(bus));
         if matches!(regs.kind, Kind::Attiny13 | Kind::Attiny25 | Kind::Attiny261) {
             didr::interrupts_undecided(bus);
+        }
+        if regs.kind == Kind::Attiny10 {
+            didr::external_interrupts_keep(bus);
         }
         regs.aref_take(bus);
         regs.divider_follow(bus);
@@ -1543,7 +1589,7 @@ impl Regs {
         }
         match (self.kind, self.admux >> REFS_SHIFT) {
             (kind, 0) if kind.has_refs_24() => Ok(Reference::Avcc),
-            (Kind::Attiny13 | Kind::Attiny43, 0) => Ok(Reference::Avcc),
+            (Kind::Attiny13 | Kind::Attiny43 | Kind::Attiny10, 0) => Ok(Reference::Avcc),
             (Kind::Attiny13 | Kind::Attiny43, _) | (Kind::Attiny48, 0) => internal(0),
             (_, 0) => Ok(Reference::Aref),
             (kind, 1) if kind.has_refs_24() => Ok(Reference::Aref),
@@ -1794,7 +1840,7 @@ impl Regs {
                 _ => undefined("an ADC conversion of a reserved channel (MUX3:0)"),
             },
             Kind::Atmega16u4 => self.input_16u4(),
-            Kind::Attiny13 => Ok(Input::Pin(usize::from(self.admux & 0b11))),
+            Kind::Attiny13 | Kind::Attiny10 => Ok(Input::Pin(usize::from(self.admux & 0b11))),
             Kind::Attiny24 => Ok(match self.admux & MUX5_0 {
                 channel @ 0..=7 => Input::Pin(channel.into()),
                 GROUND_24 => Input::Ground,
@@ -1931,6 +1977,11 @@ impl Regs {
                  (REFS)",
             );
         }
+        if self.kind == Kind::Attiny10 && self.vcc(cx)? < MIN_VCC_10 {
+            let (kind, time) = (FindingKind::SupplyRange, cx.time());
+            let (net, by) = (Some(self.wires.rails.vcc), "an ADC conversion, below 2.5 V");
+            cx.report(Finding { kind, net, time, by, component: () });
+        }
         let first = !self.initialised;
         if self.internal_since.is_some_and(|since| cx.time() < since + SETTLING) {
             let (kind, time) = (FindingKind::SetupTime, cx.time());
@@ -1953,6 +2004,9 @@ impl Regs {
         let hz = cx.clock.nominal_hz() / division;
         let high_speed = self.kind == Kind::Atmega16u4 && self.adcsrb & ADHSM_16U4 != 0;
         let by = match () {
+            () if self.kind == Kind::Attiny10 => {
+                (!HZ_10.contains(&hz)).then_some("the ADC's clock, outside 50 to 200 kHz")
+            }
             () if hz > MAX_HZ && !high_speed => Some("the ADC's clock, above 1000 kHz"),
             () if synchronised && !DIFFERENTIAL_HZ.contains(&hz) => {
                 Some("the ADC's clock for a differential channel, outside 50 to 200 kHz")
@@ -2021,7 +2075,7 @@ impl Regs {
                     _ => sensor_volts_24(celsius),
                 })
             }
-            Input::Bandgap => Some(references.bandgap.volts),
+            Input::Bandgap => references.bandgap.map(|bandgap| bandgap.volts),
             Input::Internal => references.internal[0],
             Input::Ground => Some(0.0),
             Input::Supply => Some(self.vcc(cx)?),
@@ -2031,7 +2085,9 @@ impl Regs {
                 self.voltage(battery.net, cx).map(|volts| volts / 2.0)
             }
         };
-        Ok(volts.map(|volts| code(volts, reference)))
+        // The 8 bits of the ATtiny10's are the highest of the others'.
+        let shift = if self.kind == Kind::Attiny10 { 2 } else { 0 };
+        Ok(volts.map(|volts| code(volts, reference) >> shift))
     }
 
     /// End a conversion with `code`, requesting the interrupt from the edge
@@ -2088,7 +2144,9 @@ impl Regs {
     /// Report a use of the bandgap reference by `by` before it has started,
     /// unless the brown-out detector keeps it on.
     fn bandgap_check(&self, by: &'static str, cx: &mut BusCx) {
-        self.references.bandgap.check(self.bandgap_since(cx), by, cx);
+        if let Some(bandgap) = self.references.bandgap {
+            bandgap.check(self.bandgap_since(cx), by, cx);
+        }
     }
 
     /// The result as ADCH and ADCL present it, as ADLAR has it.
@@ -2269,7 +2327,7 @@ impl Compares for Regs {
         }
         let (positive, negative) = self.acsrb.pins();
         if !self.acme() || self.aden {
-            let negative = ain.get(negative).copied().map_or(Negative::Bandgap, Negative::Net);
+            let negative = ain.get(negative).copied().map_or_else(|| self.bandgap(), Negative::Net);
             return Inputs { positive: ain[positive], negative };
         }
         let negative = match self.acsrb.positive() {
@@ -2286,6 +2344,12 @@ impl Compares for Regs {
 }
 
 impl Regs {
+    /// The bandgap reference on the comparator's negative input.
+    fn bandgap(&self) -> Negative {
+        let bandgap = self.references.bandgap;
+        bandgap.map_or(Negative::Unknown, |bandgap| Negative::Bandgap(bandgap.volts))
+    }
+
     /// The inputs of the ATtiny87 and 167's comparator (DS40002167A tables 18-1
     /// and 18-2). With a channel that is not a pin, which "doesn't make sense",
     /// nothing is known of them, nor with ACIRS and another reference than that
@@ -2334,7 +2398,8 @@ impl MemoryMapped for Regs {
         debug_assert_eq!(size, Size::Byte, "the AVR bus makes byte accesses only");
         Ok(u32::from(match self.layout.model(addr as u16) {
             ADCL => {
-                self.locked = true;
+                // There is no ADCH to unlock it with on the ATtiny10.
+                self.locked = self.kind != Kind::Attiny10;
                 self.data(cx) as u8
             }
             ADCH => {
@@ -2483,7 +2548,7 @@ impl Registers for Regs {
                     "a sleep mode that stops the ADC's clock with INT0 triggering it (ADTS)",
                 );
             }
-            let has_pcint = matches!(self.kind, Kind::Attiny13 | Kind::Attiny25);
+            let has_pcint = matches!(self.kind, Kind::Attiny13 | Kind::Attiny25 | Kind::Attiny10);
             let by_pcint = has_pcint && self.selection() == Some(BY_PCINT_25);
             if self.aden && by_pcint {
                 return undefined(

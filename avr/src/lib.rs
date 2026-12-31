@@ -42,7 +42,8 @@
 //! ATtiny43U has what the ATtiny24A has, with a Timer/Counter1 of 8 bits, but
 //! not its boost converter: the board supplies VCC. The ATtiny4, ATtiny5,
 //! ATtiny9 and ATtiny10 have the reduced core, `ReducedCpu`, with their port,
-//! external interrupts, a Timer/Counter0 of 16 bits and the watchdog. The
+//! external interrupts, a Timer/Counter0 of 16 bits, the watchdog and the
+//! analog comparator, and the ATtiny5 and ATtiny10 an ADC of 8 bits. The
 //! ATtiny1614, ATtiny1616 and ATtiny1617, of the tinyAVR 1-series, have another
 //! core and other peripherals than these, in [`xt`]. All of those are modelled
 //! but for the touch controller and UPDI. The chips' other peripherals fault

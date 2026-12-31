@@ -588,6 +588,8 @@ pub(crate) enum Model {
         /// where there are several.
         ain0: Pin,
         negatives: Vec<Pin>,
+        /// Whether ACBG selects a bandgap reference.
+        has_acbg: bool,
     },
     /// The ADC, with the analog comparator, which shares its multiplexer.
     Adc {
@@ -748,7 +750,7 @@ type Plan = fn(&mut Planner, &desc::Peripheral) -> Result<(), Error>;
 
 /// The models, by the kind they model. The ports come first: other models
 /// take pins over.
-const MODELS: [(&str, Plan); 41] = [
+const MODELS: [(&str, Plan); 43] = [
     ("port", port_plan),
     ("jtag", jtag_plan),
     ("xmem", xmem_plan),
@@ -765,7 +767,9 @@ const MODELS: [(&str, Plan); 41] = [
     ("adc_12_channels", adc_plan),
     ("adc_xref", adc_plan),
     ("adc_battery", adc_plan),
+    ("adc_8_bits", adc_plan),
     ("ac", ac_plan),
+    ("ac_pins", ac_plan),
     ("tc8", timer8_plan),
     ("tc8_async", timer8_async_plan),
     ("tc8_async_one_unit", timer8_one_unit_plan),
@@ -991,13 +995,15 @@ fn eeprom_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(
 /// ATmega16U4/32U4 (Atmel-7766J chapter 24), whose comparator has no AIN1, or
 /// that of the ATtiny24A (DS40002269A chapter 16) or ATtiny25 (doc2586Q chapter
 /// 17) family, of the ATtiny13A (DS40002307A chapter 14) or of the ATtiny48 and
-/// 88 (doc8008H chapter 17). With it comes the analog comparator, the
-/// peripheral of kind `ac`, which shares its multiplexer (DS40002211A section
-/// 25.1, DS40002061B section 23.2, Atmel-7766J section 23.2).
+/// 88 (doc8008H chapter 17), or that of the ATtiny5 and 10 (DS40002060A chapter
+/// 14). With it comes the analog comparator, the
+/// peripheral of kind `ac` or `ac_pins`, which shares its multiplexer
+/// (DS40002211A section 25.1, DS40002061B section 23.2, Atmel-7766J section
+/// 23.2).
 fn adc_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
     let name = &peripheral.name;
     let chip = planner.chip;
-    let Some(ac) = chip.peripherals.iter().find(|p| p.kind == "ac") else {
+    let Some(ac) = chip.peripherals.iter().find(|p| matches!(&p.kind[..], "ac" | "ac_pins")) else {
         return unsupported(format!("{} has no analog comparator for {name}", chip.name));
     };
     let two = peripheral.kind == "adc_two_comparators";
@@ -1023,6 +1029,7 @@ fn adc_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), 
         ("adc_12_channels", ..) => adc::Kind::Attiny1634,
         ("adc_xref", ..) => adc::Kind::Attiny167,
         ("adc_battery", ..) => adc::Kind::Attiny43,
+        ("adc_8_bits", ..) => adc::Kind::Attiny10,
         (_, true, 2..) => adc::Kind::Atmega640,
         (_, true, _) => adc::Kind::Atmega16u4,
         (_, false, _) => adc::Kind::Atmega48,
@@ -1047,6 +1054,7 @@ fn adc_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), 
         | adc::Kind::Attiny24
         | adc::Kind::Attiny25
         | adc::Kind::Attiny43
+        | adc::Kind::Attiny10
         | adc::Kind::Attiny167 => &comparator::WITHOUT_DIDR1[..],
         adc::Kind::Attiny261 => &comparator::WITH_ACSRB[..],
         adc::Kind::Attiny441 => &comparator::TWO[..],
@@ -1074,15 +1082,20 @@ fn adc_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), 
 
 /// The analog comparator of a chip without an ADC: that of the ATmega8U2
 /// family, whose ACMUX selects the negative input (Atmel-7799E section 22.2.2),
-/// or that of the ATtiny2313A, which has AIN1 alone (doc8246B chapter 17).
+/// or that of the ATtiny2313A, which has AIN1 alone (doc8246B chapter 17), or
+/// that of the ATtiny4 and 9, which has no bandgap reference (DS40002060A
+/// chapter 13).
 /// [`adc_plan`] takes one that shares the ADC's multiplexer.
 fn ac_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
     let name = &peripheral.name;
     if planner.chip.peripherals.iter().any(|other| other.kind.starts_with("adc")) {
         return Ok(());
     }
+    let has_acbg = peripheral.kind != "ac_pins";
     let (registers, expected) = if has_register(peripheral, "ACMUX") {
         (&comparator::REGISTERS[..], 0..7)
+    } else if !has_acbg {
+        (&comparator::WITH_DIDR0[..], 0..2)
     } else {
         (&comparator::WITHOUT_ACMUX[..], 0..2)
     };
@@ -1096,7 +1109,7 @@ fn ac_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), E
     let vector = planner.vector_of(peripheral, &["ANALOG_COMP", "ANA_COMP"])?;
     let ain0 = inputs[0].1;
     let negatives = inputs[1..].iter().map(|&(_, pin)| pin).collect();
-    planner.add(name, addresses, Model::Ac { layout, vector, ain0, negatives });
+    planner.add(name, addresses, Model::Ac { layout, vector, ain0, negatives, has_acbg });
     Ok(())
 }
 

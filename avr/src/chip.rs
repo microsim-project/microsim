@@ -504,11 +504,12 @@ impl Config {
             | adc::Kind::Attiny828
             | adc::Kind::Attiny1634 => [reference("VINT")?, None, None],
             adc::Kind::Attiny441 => [reference("VINT1")?, reference("VINT2")?, reference("VINT3")?],
+            adc::Kind::Attiny10 => [None; 3],
         };
         Ok(Some(adc::References {
             internal,
             temperature: self.temperature.clone(),
-            bandgap: self.bandgap(sim)?,
+            bandgap: (kind != adc::Kind::Attiny10).then(|| self.bandgap(sim)).transpose()?,
             comparator_delay: self.time("tACID", sim)?,
             boost_stop: match kind {
                 adc::Kind::Attiny43 => reference("VSTOP")?,
@@ -524,12 +525,13 @@ impl Config {
         sim: &Builder,
     ) -> Result<Option<comparator::Parameters>, String> {
         let mut models = self.device.models.iter();
-        let has = models.any(|planned| matches!(planned.model, Model::Ac { .. }));
-        let parameters = || {
-            let (bandgap, delay) = (self.bandgap(sim)?, self.time("tACID", sim)?);
-            Ok(comparator::Parameters { bandgap, delay })
-        };
-        has.then(parameters).transpose()
+        let has_acbg = models.find_map(|planned| match planned.model {
+            Model::Ac { has_acbg, .. } => Some(has_acbg),
+            _ => None,
+        });
+        let Some(has_acbg) = has_acbg else { return Ok(None) };
+        let bandgap = has_acbg.then(|| self.bandgap(sim)).transpose()?;
+        Ok(Some(comparator::Parameters { bandgap, delay: self.time("tACID", sim)? }))
     }
 
     /// The bandgap reference: its description's checked parameters VBG and
@@ -2024,7 +2026,8 @@ fn usb_wires(
 /// ATtiny1634 has AREF, AIN0 and AIN1 below ADC0 in DIDR0 (doc8303H sections
 /// 19.13.5 to 19.13.7). The ATtiny167 has ADC8 to ADC10 in bits 4 to 6 of DIDR1
 /// (DS40002167A sections 17.11.5 and 17.11.6). The ATtiny43U has AIN0 and AIN1
-/// above ADC3 in DIDR0 (doc8048C section 16.13.5).
+/// above ADC3 in DIDR0 (doc8048C section 16.13.5). The ATtiny10 has ADC0 to
+/// ADC3 alone (DS40002060A section 14.12.5).
 fn disabled_by_didr(device: &Device) -> [[Option<Pin>; 8]; 4] {
     let mut pins = [[None; 8]; 4];
     for planned in &device.models {
@@ -2034,6 +2037,10 @@ fn disabled_by_didr(device: &Device) -> [[Option<Pin>; 8]; 4] {
                 if matches!(kind, adc::Kind::Attiny13 | adc::Kind::Attiny25) {
                     let bits = [Some(ain[0]), Some(ain[1]), adc(1), adc(3), adc(2), adc(0)];
                     pins[0][..6].copy_from_slice(&bits);
+                    continue;
+                }
+                if *kind == adc::Kind::Attiny10 {
+                    pins[0][..4].copy_from_slice(&std::array::from_fn::<_, 4, _>(adc));
                     continue;
                 }
                 if *kind == adc::Kind::Attiny43 {
@@ -2180,7 +2187,8 @@ struct Capture {
 }
 
 /// The nets of [`Capture`] where the chip has a comparator and a timer that
-/// follows it: a 16-bit Timer/Counter1 (DS40002211A section 17.6.1), or the
+/// follows it: a 16-bit Timer/Counter1 (DS40002211A section 17.6.1), the
+/// ATtiny10's 16-bit Timer/Counter0 (DS40002060A section 13.1.1), or the
 /// ATtiny261A's timers, which have the choice of ACO in registers of their own
 /// (doc8197C sections 11.5.1 and 12.10.1). Timer/Counter2 of the ATtiny441 and
 /// 841 follows the second comparator (doc8495H section 15.1.1).
@@ -2196,12 +2204,13 @@ fn comparator_captures(device: &Device, sim: &mut Builder) -> [Option<Capture>; 
 /// The nets of the first comparator's capture.
 fn comparator_capture(device: &Device, sim: &mut Builder) -> Option<Capture> {
     let models = || device.models.iter();
-    let tc1 = models()
-        .any(|planned| planned.name == "TC1" && matches!(planned.model, Model::Timer16 { .. }));
+    let has_acic = models().any(|planned| {
+        matches!(&planned.name[..], "TC0" | "TC1") && matches!(planned.model, Model::Timer16 { .. })
+    });
     let own = models().any(|planned| matches!(planned.model, Model::Timer8Or16 { .. }));
     let comparator =
         models().any(|planned| matches!(planned.model, Model::Adc { .. } | Model::Ac { .. }));
-    ((tc1 || own) && comparator).then(|| capture_nets(tc1, "", sim))
+    ((has_acic || own) && comparator).then(|| capture_nets(has_acic, "", sim))
 }
 
 /// The nets of a capture, named with the comparator's `number`, with that of
@@ -2232,7 +2241,12 @@ impl Triggers {
     /// trigger the ADC, with what they are wired to.
     fn of_timer(&self, name: &str, is_10_bits: bool) -> Vec<(u8, adc::Trigger)> {
         let flags: &[(u8, &str)] = match name {
-            "TC0" => &[(timer::OCFA, "OCF0A"), (timer::OCFB, "OCF0B"), (timer::TOV, "TOV0")],
+            "TC0" => &[
+                (timer::OCFA, "OCF0A"),
+                (timer::OCFB, "OCF0B"),
+                (timer::TOV, "TOV0"),
+                (timer::ICF, "ICF0"),
+            ],
             "TC1" if is_10_bits => &[(timer10::TOV, "TOV1")],
             "TC1" => &[
                 (timer::OCFA, "OCF1A"),
@@ -3261,7 +3275,7 @@ fn model_add(
                 <[_; 3]>::try_from(&wiring.timer_outputs[name][..]).expect("three outputs");
             let triggers = wiring.triggers.of_timer(name, false);
             let comparator = match name {
-                "TC1" => wiring.captures[0],
+                "TC0" | "TC1" => wiring.captures[0],
                 "TC2" => wiring.captures[1],
                 _ => None,
             };

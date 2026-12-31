@@ -11,7 +11,9 @@ use super::*;
 use crate::asm::Asm;
 use crate::device::{Model, Pin, SignalPin};
 use crate::testing::{Board, in_u1, reduced_build_for, run_to_halt, step_to};
-use crate::{attiny4, attiny4_family as family, attiny5, attiny9, exint, timer16, wdt};
+use crate::{adc, attiny4, attiny4_family as family, attiny5, attiny9, exint, timer16, wdt};
+
+mod comparator;
 
 // The registers' addresses in the I/O space, which is data memory too, chapter
 // 19.
@@ -232,6 +234,11 @@ fn the_models_have_the_attiny10s_vectors_and_pins() {
 
     let Model::Wdt { vector, kind, .. } = model("WDT") else { panic!() };
     assert_eq!((*vector, *kind), (8, wdt::Kind::ProtectedDisable));
+
+    let Model::Adc { vector, comparator, inputs, ain, kind, .. } = model("ADC") else { panic!() };
+    assert_eq!((*vector, *comparator, *kind), (10, 7, adc::Kind::Attiny10));
+    let expected = [0, 1, 2, 3].map(|bit| Some(SignalPin::Port(pb(bit))));
+    assert_eq!((&inputs[..], &ain[..]), (&expected[..], &[pb(0), pb(1)][..]));
 
     assert_eq!(device.reset_pin, Some(SignalPin::Port(pb(3))));
     assert_eq!((device.xtal1, device.xtal2), (SignalPin::Port(pb(1)), None));

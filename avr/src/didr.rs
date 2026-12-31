@@ -34,6 +34,10 @@
 //! DS40002307A section 14.12.5 and tables 10-4 and 10-5 have the ATtiny13A so
 //! too, and doc8246B section 17.1.2 and table 10-7 the ATtiny2313A's AIN0 and
 //! AIN1.
+//!
+//! On the ATtiny4, 5, 9 and 10 an enabled INT0 keeps the input of PB2 on, as
+//! the pin change interrupts do: INT0 is in both DIEOE and DIEOV of DS40002060A
+//! table 11-4.
 // TODO: measure on an ATmega16U2, and on an ATtiny85, what the input reads with
 // both.
 
@@ -64,6 +68,8 @@ pub struct Inputs {
     receivers: Vec<InputId>,
     /// Whether it is not known that those interrupts keep a disabled input on.
     undecided: bool,
+    /// Whether an enabled external interrupt keeps its input on too.
+    external_keeps: bool,
 }
 
 impl Inputs {
@@ -71,13 +77,15 @@ impl Inputs {
     fn on(&self, input: InputId) -> bool {
         !self.disabled.contains(&input)
             || self.pin_changes.contains(&input)
+            || self.external_keeps && self.external.contains(&input)
             || self.usi.contains(&input)
             || self.receivers.contains(&input)
     }
 
-    /// Fault if an external interrupt is enabled on a disabled input.
+    /// Fault if an external interrupt is enabled on a disabled input, unless
+    /// it keeps it on.
     fn check(&self) -> Result<(), PeripheralFault> {
-        if self.disabled.iter().any(|input| self.external.contains(input)) {
+        if !self.external_keeps && self.disabled.iter().any(|input| self.external.contains(input)) {
             return Err(PeripheralFault::Undefined {
                 what: "an external interrupt on a pin whose digital input is disabled (DIDRn)",
             });
@@ -105,7 +113,10 @@ fn update(cx: &mut BusCx, change: impl FnOnce(&mut Inputs)) -> Result<(), Periph
     }
     let mut touched: Vec<InputId> = [&before, &after]
         .into_iter()
-        .flat_map(|inputs| [&inputs.disabled, &inputs.pin_changes, &inputs.usi, &inputs.receivers])
+        .flat_map(|inputs| {
+            let Inputs { disabled, external, pin_changes, usi, receivers, .. } = inputs;
+            [disabled, external, pin_changes, usi, receivers]
+        })
         .flatten()
         .copied()
         .collect();
@@ -157,6 +168,11 @@ pub(crate) fn receiver_enabled(
 /// be a fault.
 pub(crate) fn interrupts_undecided(cx: &mut BusCx) {
     cx.shared_mut::<Shared>().inputs.undecided = true;
+}
+
+/// Have an enabled external interrupt keep a disabled input on.
+pub(crate) fn external_interrupts_keep(cx: &mut BusCx) {
+    cx.shared_mut::<Shared>().inputs.external_keeps = true;
 }
 
 /// One DIDRn.

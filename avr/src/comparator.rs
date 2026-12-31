@@ -9,7 +9,9 @@
 //! table 23-2). The ATmega16U2 has no ADC. Its
 //! comparator is [`Regs`], a peripheral of its own, whose ACMUX selects AIN1 to
 //! AIN6 (Atmel-7799E table 22-2). So is the ATtiny2313A's, which has AIN1 alone
-//! and no ACMUX (doc8246B chapter 17). The sections below are DS40002211A's,
+//! and no ACMUX (doc8246B chapter 17), and that of the ATtiny4 and 9, which has
+//! no bandgap reference either: ACBG is a reserved bit (DS40002060A section
+//! 13.1.1). The sections below are DS40002211A's,
 //! and Atmel-7799E's section 22.2.1 and DS40002061B's section 23.3.2 say the
 //! same of ACSR.
 //!
@@ -174,6 +176,10 @@ pub const REGISTERS: [ModelledRegister; 3] = [
     DIDR1_REGISTER,
 ];
 
+/// Those of the ATtiny4 and 9, whose DIDR0 is the others' DIDR1.
+pub const WITH_DIDR0: [ModelledRegister; 2] =
+    [ACSR_REGISTER, ModelledRegister { name: "DIDR0", bytes: &[DIDR1], reset: Some(0) }];
+
 /// The registers of a comparator that compares AIN0 and AIN1 alone. Its DIDR is
 /// the others' DIDR1.
 pub const WITHOUT_ACMUX: [ModelledRegister; 2] =
@@ -194,9 +200,9 @@ pub struct Wires {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Negative {
     Net(NetId),
-    /// The bandgap reference, as on the ATmega32U4, which has no AIN1
-    /// (Atmel-7766J table 23-2).
-    Bandgap,
+    /// The bandgap reference, in volts, as on the ATmega32U4, which has no
+    /// AIN1 (Atmel-7766J table 23-2).
+    Bandgap(f64),
     /// A voltage from the ADC's internal reference, as ACIRS of the ATtiny87
     /// and 167 selects.
     Reference(f64),
@@ -257,7 +263,8 @@ pub struct Capture {
 /// The parameters of a comparator, as the chip's have them for the run.
 #[derive(Clone, Copy, Debug)]
 pub struct Parameters {
-    pub bandgap: Bandgap,
+    /// The reference that ACBG selects, if there is one.
+    pub bandgap: Option<Bandgap>,
     /// tACID, from a crossing of the inputs to the synchroniser.
     pub delay: Time,
 }
@@ -277,7 +284,8 @@ struct Aim {
 pub struct Comparator {
     vector: u32,
     wires: Wires,
-    bandgap: Bandgap,
+    /// The reference that ACBG selects. Without one the bit is reserved.
+    bandgap: Option<Bandgap>,
     /// tACID, from a crossing to the synchroniser.
     delay: Time,
     acd: bool,
@@ -320,7 +328,7 @@ pub struct Comparator {
 
 impl Comparator {
     /// The comparator as reset, with its interrupt at `vector`.
-    pub(crate) fn new(vector: u32, wires: Wires, bandgap: Bandgap, delay: Time) -> Self {
+    pub(crate) fn new(vector: u32, wires: Wires, bandgap: Option<Bandgap>, delay: Time) -> Self {
         Comparator {
             vector,
             wires,
@@ -462,17 +470,18 @@ impl Comparator {
         }
         let Inputs { positive: net, negative } = inputs;
         let gnd = self.wires.gnd;
-        let volts = self.bandgap.volts;
-        match (self.acbg && !self.has_acirs, negative) {
-            (true, Negative::Net(net)) => Some(Aim { net, against: gnd, volts, inverted: true }),
-            (false, Negative::Net(against)) => {
+        let positive = self.bandgap.filter(|_| self.acbg && !self.has_acirs);
+        match (positive, negative) {
+            (Some(Bandgap { volts, .. }), Negative::Net(net)) => {
+                Some(Aim { net, against: gnd, volts, inverted: true })
+            }
+            (None, Negative::Net(against)) => {
                 Some(Aim { net, against, volts: 0.0, inverted: false })
             }
-            (false, Negative::Bandgap) => Some(Aim { net, against: gnd, volts, inverted: false }),
-            (_, Negative::Reference(volts)) => {
+            (None, Negative::Bandgap(volts)) | (_, Negative::Reference(volts)) => {
                 Some(Aim { net, against: gnd, volts, inverted: false })
             }
-            (true, Negative::Bandgap) | (_, Negative::Unknown) => None,
+            (Some(_), Negative::Bandgap(_)) | (_, Negative::Unknown) => None,
         }
     }
 
@@ -590,16 +599,19 @@ impl Comparator {
     /// noise anyway.
     fn check(&self, inputs: Inputs, bandgap_since: Option<Time>, cx: &mut BusCx) {
         let undefined = |by| Finding::undefined_register(cx.time(), by);
-        let positive_only = !self.acbg && inputs.negative == Negative::Bandgap;
         if self.aim(inputs).is_none() {
             cx.report(undefined("the analog comparator's ACO without two inputs it can compare"));
-        } else if positive_only && bandgap_since.is_none() && !self.bandgap.always_on {
+            return;
+        }
+        let Some(bandgap) = self.bandgap else { return };
+        let positive_only = !self.acbg && matches!(inputs.negative, Negative::Bandgap(_));
+        if positive_only && bandgap_since.is_none() && !bandgap.always_on {
             if self.clear {
                 cx.report(undefined("the analog comparator's ACO with the bandgap reference off"));
             }
         } else if self.acbg || positive_only && self.clear {
             let by = "the analog comparator's ACO with the bandgap within tBG";
-            self.bandgap.check(bandgap_since, by, cx);
+            bandgap.check(bandgap_since, by, cx);
         }
     }
 
@@ -630,7 +642,7 @@ impl Comparator {
         if value & ACI != 0 {
             self.aci = false;
         }
-        let acbg = value & ACBG != 0;
+        let acbg = value & ACBG != 0 && (self.bandgap.is_some() || self.has_acirs);
         if acbg && !self.acbg {
             self.acbg_since = Some(cx.time());
         }
@@ -802,9 +814,10 @@ pub type Ac = Async<Regs>;
 ///
 /// Its interrupt is at `vector`, and it compares the first of `inputs`, AIN0,
 /// with one of the others, AIN1 on, as `parameters` have it. Timer/Counter1
-/// captures it through `capture`, where it can. DIDR1 disables `didr1`, and on
-/// a chip without ACMUX, which AIN1 alone tells, it is not known what an
-/// interrupt on such a pin sees (doc8246B section 17.1.2 and table 10-7).
+/// captures it through `capture`, where it can. DIDR1 disables `didr1`. On the
+/// ATtiny2313A, which AIN1 alone and a bandgap reference tell, it is not known
+/// what an interrupt on such a pin sees (doc8246B section 17.1.2 and table
+/// 10-7).
 pub fn placed(
     layout: Layout,
     vector: u32,
@@ -820,7 +833,9 @@ pub fn placed(
     let regs = Regs { layout, comparator, ain0, negatives, cmux: 0, didr1: Didr::new(didr1) };
     Async::new(regs, async |cx: Cx<Regs>| {
         cx.access(|regs, bus| {
-            if regs.negatives.len() == 1 {
+            if regs.comparator.bandgap.is_none() {
+                didr::external_interrupts_keep(bus);
+            } else if regs.negatives.len() == 1 {
                 didr::interrupts_undecided(bus);
             }
             regs.didr1.start(bus);

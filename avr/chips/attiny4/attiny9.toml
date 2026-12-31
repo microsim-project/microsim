@@ -380,6 +380,14 @@ typical = "1.3 V"
 maximum = "1.6 V"
 checked = true
 
+# Table 17-7: the analog comparator's propagation delay, there tAPD, from
+# saturation to a slight overdrive.
+[parameter.tACID]
+type = "time"
+typical = "750 ns"
+conditions = "VCC = 2.7 V"
+checked = true
+
 # Table 17-1: the pull-up of an I/O pin.
 [parameter.RPU]
 type = "resistance"
