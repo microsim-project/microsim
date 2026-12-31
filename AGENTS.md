@@ -50,8 +50,8 @@ Only what the names do not say:
   doctests of `microsim`, which names each page in its `lib.rs`. `docs/theme` has
   the book's colours, and the script that draws its Mermaid diagrams. A push to
   `main` publishes it at <https://microsim-project.github.io/microsim/>.
-- `resources` is a git submodule with the Microchip device packs. Some tests
-  need it:
+- `resources` is a git submodule with the Microchip device packs and SVDs of
+  other vendors. Some tests need it:
 
   ```sh
   git submodule update --init resources
@@ -64,8 +64,7 @@ Only what the names do not say:
   from which `avr/tests/firmware/build.sh` builds a sketch, the Leonardo's boot
   loader, the Uno's USB to serial firmware and two of LUFA's demos, and the
   Pico SDK, with which `rp/tests/firmware/build.sh` builds five programs, two
-  of them with TinyUSB, a submodule of the SDK. A test of `rp` reads the SDK's
-  SVD of the RP2350. With TinyUSB
+  of them with TinyUSB, a submodule of the SDK. With TinyUSB
   `stm32/tests/firmware/u545/build.sh` builds a serial port over USB. From
   Nordic's nrfx, `nrf/tests/firmware/build.sh` builds the nRF52840's programs,
   one of them with TinyUSB:

@@ -12,15 +12,15 @@ fn description() -> Chip {
     microsim_rp::rp2350::description().unwrap_or_else(|error| panic!("{error}"))
 }
 
-/// Raspberry Pi's SVD of the RP2350, which comes with the Pico SDK. Panics,
-/// saying how to fetch it, if the submodule is missing: a test that skips would
-/// pass without checking anything.
+/// Raspberry Pi's SVD of the RP2350, from the Pico SDK. Panics, saying how to
+/// fetch it, if the submodule is missing: a test that skips would pass without
+/// checking anything.
 fn svd() -> microsim_svd::Device {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../vendor/pico-sdk/src/rp2350/hardware_regs/RP2350.svd");
+        .join("../resources/raspberrypi/rp2350/svd/RP2350.svd");
     let xml = std::fs::read_to_string(&path).unwrap_or_else(|error| {
         panic!(
-            "cannot read {}: {error}. Fetch it with `git submodule update --init vendor/pico-sdk`",
+            "cannot read {}: {error}. Fetch it with `git submodule update --init resources`",
             path.display()
         )
     });
