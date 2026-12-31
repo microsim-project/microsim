@@ -182,6 +182,12 @@ impl Lines {
         }
     }
 
+    /// Lose the lines, as a confirmed tamper has them erased (section 64.4.2,
+    /// table 644).
+    pub fn erase(&mut self) {
+        self.sets.clear();
+    }
+
     /// Invalidate the lines whose address is in `first` to `last`.
     fn invalidate(&mut self, first: u32, last: u32) {
         for (index, set) in (0..).zip(&mut self.sets) {

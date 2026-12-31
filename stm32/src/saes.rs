@@ -54,7 +54,7 @@
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
-use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
+use microsim_core::peripheral::{BusCx, MemoryMapped, Signal, Size};
 use microsim_core::sim::net::{Drive, DriverId, Electrical, NetId, Square};
 use microsim_core::sim::{Time, first};
 
@@ -67,7 +67,9 @@ pub use crate::aes::{
 use crate::dmamux::Requests;
 use crate::gate::Gate;
 use crate::hash::swapped;
-use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, mco};
+use crate::{
+    Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, mco, tamp,
+};
 
 pub mod reg {
     pub use crate::aes::reg::{
@@ -200,7 +202,6 @@ impl Event {
 /// Add the SAES.
 pub fn add(description: &PeripheralDescription, _chip: &Description, cx: &mut Context) {
     let &[irq] = description.interrupts.as_slice() else { panic!("the SAES has one interrupt") };
-    let fetch = Work { kind: Kind::Fetch, left: FETCH_CYCLES };
     let regs = Regs {
         base: description.base,
         names: Names::new(description),
@@ -209,7 +210,7 @@ pub fn add(description: &PeripheralDescription, _chip: &Description, cx: &mut Co
         clock: cx.signal(mco::SAES),
         event: cx.signal(EVENT),
         rng_gate: cx.gate("RNG"),
-        state: State { work: Some(fetch), ..State::default() },
+        state: State::after_reset(),
         counted: Counted { clock: None, until: Time::ZERO },
     };
     let last = description.base + description.size - 1;
@@ -318,6 +319,12 @@ fn hardware_key(cr: u32) -> Key {
 }
 
 impl State {
+    /// The state after a reset, which starts with the fetch of a random number.
+    fn after_reset() -> State {
+        let fetch = Work { kind: Kind::Fetch, left: FETCH_CYCLES };
+        State { work: Some(fetch), ..State::default() }
+    }
+
     fn is_enabled(&self) -> bool {
         self.cr & EN != 0
     }
@@ -709,6 +716,14 @@ impl MemoryMapped for Regs {
     ) -> Result<(), PeripheralFault> {
         let offset = self.offset(addr, size)?;
         self.settle(cx);
+        // Table 644: the "hardware buses to SAES are blocked".
+        let is_blocked = cx.shared::<Shared>().srams.blocks_secrets(cx.cycle);
+        if offset == reg::CR && value & KEYSEL != 0 && is_blocked {
+            return refused(
+                "a hardware key in the SAES (SAES_CR KEYSEL) while TAMP blocks or erases the \
+                 device secrets",
+            );
+        }
         self.state.write(offset, value)
     }
 }
@@ -729,6 +744,15 @@ impl Registers for Regs {
 
     fn reset_alone(&mut self, initial: &Self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         self.state = initial.state.clone();
+        self.counted.until = cx.time();
+        Ok(())
+    }
+
+    /// TAMP erases what this holds: "automatically reset by RCC" (section
+    /// 3.7.3).
+    fn signal(&mut self, signal: Signal, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        assert_eq!(signal, tamp::u5::ERASE, "only TAMP signals the SAES");
+        self.state = State::after_reset();
         self.counted.until = cx.time();
         Ok(())
     }

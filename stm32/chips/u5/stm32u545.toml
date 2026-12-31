@@ -17,7 +17,7 @@ name = "STM32U545"
 # SRDSTOP, which tell of the low-power modes. Table 29 gives the core's EVENTOUT.
 # NRST is the reset pin, RM0456 section 11.3.2.
 # LSCO is the low-speed clock output of RCC, on the pin of table 27, which also
-# gives RTC_TS, RTC_OUT1 and RTC_OUT2.
+# gives RTC_TS, RTC_OUT1, RTC_OUT2 and TAMP_IN1 to TAMP_IN8.
 # WKUP1_0 is what WUSEL1 of PWR_WUCR3 selects as WKUP1 at 0, and so on: RM0456
 # table 97. DS14216 table 27 has WKUP1 to WKUP8 on the same pads.
 signals = [
@@ -115,6 +115,14 @@ signals = [
   "WKUP7_2",
   "WKUP8_1",
   "WKUP8_2",
+  "TAMP_IN1",
+  "TAMP_IN2",
+  "TAMP_IN3",
+  "TAMP_IN4",
+  "TAMP_IN5",
+  "TAMP_IN6",
+  "TAMP_IN7",
+  "TAMP_IN8",
 ]
 
 # ES0587 rev 6 table 2, the REV_ID of DBGMCU_IDCODE. RM0456 section 75.12.4
@@ -183,7 +191,7 @@ af.10 = "OCTOSPI1.NCS"
 af.13 = "RCC.AUDIOCLK"
 af.14 = "TIM2.ETR"
 af.15 = "EVENTOUT"
-functions = ["ADC1_IN5", "OPAMP1_VINP", "WKUP1_0"]
+functions = ["ADC1_IN5", "OPAMP1_VINP", "WKUP1_0", "TAMP_IN2"]
 checked = true
 
 [pad.PA1]
@@ -197,7 +205,7 @@ af.10 = "OCTOSPI1.DQS"
 af.11 = "LPGPIO1.P0"
 af.14 = "TIM15.CH1N"
 af.15 = "EVENTOUT"
-functions = ["ADC1_IN6", "OPAMP1_VINM", "WKUP3_1"]
+functions = ["ADC1_IN6", "OPAMP1_VINM", "WKUP3_1", "TAMP_IN5"]
 checked = true
 
 [pad.PA2]
@@ -653,7 +661,7 @@ af.3 = "SAI1.D3"
 af.4 = "PSSI.D15"
 af.7 = "USART3.RX"
 af.15 = "EVENTOUT"
-functions = ["ADC1_IN14", "ADC4_IN23", "COMP1_INP1", "WKUP5_0"]
+functions = ["ADC1_IN14", "ADC4_IN23", "COMP1_INP1", "WKUP5_0", "TAMP_IN4"]
 checked = true
 
 [pad.PC6]
@@ -746,7 +754,7 @@ checked = true
 [pad.PC13]
 af.15 = "EVENTOUT"
 output = "power_switch"
-functions = ["WKUP2_1", "RTC_TS", "RTC_OUT1"]
+functions = ["WKUP2_1", "RTC_TS", "RTC_OUT1", "TAMP_IN1"]
 checked = true
 
 [pad.PC14]
@@ -922,6 +930,7 @@ af.9 = "TSC.G7_IO2"
 af.11 = "LPGPIO1.P15"
 af.13 = "SAI1.SD_B"
 af.15 = "EVENTOUT"
+functions = ["TAMP_IN6"]
 checked = true
 
 [pad.PE4]
@@ -932,7 +941,7 @@ af.9 = "TSC.G7_IO3"
 af.10 = ["DCMI.D4", "PSSI.D4"]
 af.13 = "SAI1.FS_A"
 af.15 = "EVENTOUT"
-functions = ["WKUP1_2"]
+functions = ["WKUP1_2", "TAMP_IN7"]
 checked = true
 
 [pad.PE5]
@@ -943,7 +952,7 @@ af.9 = "TSC.G7_IO4"
 af.10 = ["DCMI.D6", "PSSI.D6"]
 af.13 = "SAI1.SCK_A"
 af.15 = "EVENTOUT"
-functions = ["WKUP2_2"]
+functions = ["WKUP2_2", "TAMP_IN8"]
 checked = true
 
 [pad.PE6]
@@ -953,7 +962,7 @@ af.3 = "SAI1.D1"
 af.10 = ["DCMI.D7", "PSSI.D7"]
 af.13 = "SAI1.SD_A"
 af.15 = "EVENTOUT"
-functions = ["WKUP3_0"]
+functions = ["WKUP3_0", "TAMP_IN3"]
 checked = true
 
 [pad.PE7]

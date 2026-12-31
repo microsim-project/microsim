@@ -15,7 +15,7 @@
 //!
 //! The flags of WKUP7 and WKUP8 with WUSELx at 3 are the interrupt requests of
 //! the RTC and of the TAMP: each stays set until "all internal wake-up source
-//! are cleared" (section 10.10.18). The model of the TAMP has no interrupts.
+//! are cleared" (section 10.10.18).
 //!
 //! Refused are the early interrupt of the IWDG, which is WKUP5's internal
 //! source, WKUP6's, which are the secure interrupts of the RTC, a polarity for
@@ -31,7 +31,7 @@ use microsim_core::sim::net::{Level, NetId};
 use super::refused;
 use crate::pwr::wake_up::WakeUpPins;
 use crate::pwr::{RTC_WAKES, TAMP_WAKES};
-use crate::{Context, Description, Pin};
+use crate::{Context, Description, InternalWakeUps, Pin};
 
 /// The bits of WUPENx, WUPPx, WUFx and CWUFx.
 const WKUP: u32 = 0xFF;
@@ -171,9 +171,11 @@ impl WakeUp {
         Ok(())
     }
 
-    /// Whether WKUP7 is enabled with the RTC as its source.
-    pub fn has_rtc(&self) -> bool {
-        self.enabled >> WKUP7 & 1 != 0 && self.selection(WKUP7) == INTERNAL
+    /// Whether WKUP7 is enabled with the RTC as its source, and WKUP8 with
+    /// TAMP.
+    pub fn internal(&self) -> InternalWakeUps {
+        let has = |bit| self.enabled >> bit & 1 != 0 && self.selection(bit) == INTERNAL;
+        InternalWakeUps { rtc: has(WKUP7), tamp: has(WKUP8) }
     }
 
     /// PWR_WUSR.

@@ -41,11 +41,11 @@
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
-use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
+use microsim_core::peripheral::{BusCx, MemoryMapped, Signal, Size};
 use microsim_core::sim::first;
 
 use crate::dmamux::{Progress, Requests, request_of};
-use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared};
+use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, tamp};
 
 pub mod algorithm;
 
@@ -420,6 +420,23 @@ impl Core {
 }
 
 impl Regs {
+    /// The registers after a reset.
+    fn after_reset(&self) -> Regs {
+        Regs {
+            cr: 0,
+            nblw: 0,
+            imr: 0,
+            status: DINIS,
+            is_dma_on: false,
+            core: Core::default(),
+            digest: [0; 8],
+            running: None,
+            dcal_waiting: None,
+            stalled: None,
+            ..self.clone()
+        }
+    }
+
     /// End the calculation whose time is over by `cx.cycle`, and begin with the
     /// last one that waited for it.
     fn settle(&mut self, cx: &mut BusCx) {
@@ -710,6 +727,17 @@ impl Registers for Regs {
 
     fn reset_alone(&mut self, initial: &Self, _: &mut BusCx) -> Result<(), PeripheralFault> {
         self.clone_from(initial);
+        Ok(())
+    }
+
+    /// TAMP erases what this holds: "automatically reset by RCC" (section
+    /// 3.7.3).
+    fn signal(&mut self, signal: Signal, _: &mut BusCx) -> Result<(), PeripheralFault> {
+        assert_eq!(signal, tamp::u5::ERASE, "only TAMP signals the HASH");
+        if self.stalled.is_some() {
+            return refused("a tamper while a write of HASH_DIN waits");
+        }
+        *self = self.after_reset();
         Ok(())
     }
 }

@@ -350,9 +350,9 @@ pub struct Shared {
     /// selects.
     pub lpms: u32,
     /// PWR_CR1's LPMS selects Stop 3 mode for deep sleep, which only PWR's
-    /// wake-up events end: whether the RTC is the source of one that is
-    /// enabled.
-    pub stop_3_with_rtc: Option<bool>,
+    /// wake-up events end: whether the RTC and TAMP are the sources of ones
+    /// that are enabled.
+    pub stop_3_with: Option<InternalWakeUps>,
     /// The mode that PWR_CR1's LPMS selects for deep sleep if it is Standby or
     /// Shutdown.
     ///
@@ -373,6 +373,9 @@ pub struct Shared {
     pub booster: pwr::u5::Booster,
     /// Whether SRAM1 and SRAM2 both have a wait state, on a chip with RAMCFG.
     pub srams_wait: bool,
+    /// What keeps the U5's SRAMs from being reached: TAMP tells RAMCFG and the
+    /// peripherals whose keys it blocks.
+    pub srams: ramcfg::access::Closed,
     /// When the PLL was switched on, while it is, on a chip whose regulator
     /// changes its scale with it.
     pub pll_since: Option<Time>,
@@ -404,6 +407,13 @@ pub struct Shared {
     /// now.
     pub booted_from: BootMemory,
     pub at_zero: BootMemory,
+}
+
+/// The peripherals whose interrupts are sources of PWR's wake-up events.
+#[derive(Clone, Copy, Debug)]
+pub struct InternalWakeUps {
+    pub rtc: bool,
+    pub tamp: bool,
 }
 
 /// What the option bytes in force say to peripherals other than the flash.
@@ -513,7 +523,7 @@ impl Shared {
             detector_locked: false,
             stopped: None,
             own_clocks: Vec::new(),
-            stop_3_with_rtc: None,
+            stop_3_with: None,
             standby: None,
             voltage_scale: 2,
             dcache: dcache::Lines::default(),
@@ -521,6 +531,7 @@ impl Shared {
             saes: saes::Sharing::default(),
             booster: pwr::u5::Booster::default(),
             srams_wait: false,
+            srams: ramcfg::access::Closed::default(),
             pll_since: None,
             rails: None,
             woken_until: None,
@@ -820,10 +831,10 @@ pub struct Description {
     /// The pad of the clock output LSCO, if the part's package has it.
     #[doc(hidden)]
     pub lsco: Option<String>,
-    /// The pads of TAMP's inputs TAMP_IN1 to TAMP_IN3, or of the RTC's
+    /// The pads of TAMP's inputs TAMP_IN1 to TAMP_IN8, or of the RTC's
     /// RTC_TAMP1 to RTC_TAMP3, each if the part's package has a pin for it.
     #[doc(hidden)]
-    pub tamper_inputs: [Option<String>; 3],
+    pub tamper_inputs: [Option<String>; tamp::MOST],
     /// The pad of the RTC's timestamp input RTC_TS, if the part's package has
     /// a pin for it.
     #[doc(hidden)]
@@ -1334,7 +1345,7 @@ impl Family {
         freezes: gate::freezes,
         // RM0456 rev 7 section 13.3.2.
         lsco_over_port: true,
-        rtc_domain_output: None,
+        rtc_domain_output: Some("power_switch"),
         factory: &[],
         calibration: signature::u5,
         unique_id: Some(signature::U5),
@@ -1927,15 +1938,14 @@ fn peripherals(family: Family, chip: &Chip) -> Result<Vec<PeripheralDescription>
     Ok(peripherals)
 }
 
-/// The pads of TAMP_IN1 to TAMP_IN3, or of an RTC with the tamper inputs,
+/// The pads of TAMP_IN1 to TAMP_IN8, or of an RTC with the tamper inputs,
 /// RTC_TAMP1 to RTC_TAMP3: see [`Description::tamper_inputs`].
-fn tamper_inputs(chip: &Chip, pins: &[String]) -> Result<[Option<String>; 3], Error> {
-    let names = [["TAMP_IN1", "RTC_TAMP1"], ["TAMP_IN2", "RTC_TAMP2"], ["TAMP_IN3", "RTC_TAMP3"]];
-    let mut inputs = [None, None, None];
-    for (input, [tamp, rtc]) in inputs.iter_mut().zip(names) {
-        *input = match pad_with(tamp, chip, pins)? {
+fn tamper_inputs(chip: &Chip, pins: &[String]) -> Result<[Option<String>; tamp::MOST], Error> {
+    let mut inputs = [const { None }; tamp::MOST];
+    for (number, input) in (1..).zip(&mut inputs) {
+        *input = match pad_with(&format!("TAMP_IN{number}"), chip, pins)? {
             Some(pad) => Some(pad),
-            None => pad_with(rtc, chip, pins)?,
+            None => pad_with(&format!("RTC_TAMP{number}"), chip, pins)?,
         };
     }
     Ok(inputs)

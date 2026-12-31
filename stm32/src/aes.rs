@@ -43,12 +43,12 @@
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
-use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
+use microsim_core::peripheral::{BusCx, MemoryMapped, Signal, Size};
 use microsim_core::sim::first;
 
 use crate::dmamux::Requests;
 use crate::hash::swapped;
-use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, saes};
+use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, saes, tamp};
 
 pub mod cipher;
 pub(crate) mod keys;
@@ -732,6 +732,14 @@ impl Registers for Regs {
 
     fn reset_alone(&mut self, initial: &Self, _: &mut BusCx) -> Result<(), PeripheralFault> {
         self.clone_from(initial);
+        Ok(())
+    }
+
+    /// TAMP erases what this holds: "automatically reset by RCC" (section
+    /// 3.7.3).
+    fn signal(&mut self, signal: Signal, _: &mut BusCx) -> Result<(), PeripheralFault> {
+        assert_eq!(signal, tamp::u5::ERASE, "only TAMP signals the AES");
+        self.state = State::default();
         Ok(())
     }
 }

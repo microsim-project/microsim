@@ -1,5 +1,5 @@
-//! The detection of the tamper inputs, which the STM32G0's TAMP and the RTC of
-//! the STM32F3 and the STM32F4 share.
+//! The detection of the tamper inputs, which the TAMP of the STM32G0 and the
+//! STM32U5 and the RTC of the STM32F3 and the STM32F4 share.
 //!
 //! The registers of each say what a [`Setup`] has, and take the flags and the
 //! timestamps that the detection gives: see [`crate::tamp`] and [`crate::rtc`].
@@ -30,9 +30,32 @@ const LATENCY: u64 = 3;
 /// still has. RM0444 rev 6 section 30.6.5.
 const PREDIV_A_RESET: u64 = 128;
 
-/// The signals by which the port of tamper inputs 1 to 3 learns that the
-/// detection has the pin, while they are high.
-pub const TAKEN: [&str; 3] = ["TAMP_IN1_TAKEN", "TAMP_IN2_TAKEN", "TAMP_IN3_TAKEN"];
+/// The most tamper inputs that a chip has.
+pub const MOST: usize = 8;
+
+/// The signals by which the port of each tamper input learns that the detection
+/// has the pin, while they are high.
+pub const TAKEN: [&str; MOST] = [
+    "TAMP_IN1_TAKEN",
+    "TAMP_IN2_TAKEN",
+    "TAMP_IN3_TAKEN",
+    "TAMP_IN4_TAKEN",
+    "TAMP_IN5_TAKEN",
+    "TAMP_IN6_TAKEN",
+    "TAMP_IN7_TAKEN",
+    "TAMP_IN8_TAKEN",
+];
+
+/// What TAMP's registers have for the tamper inputs, and nothing else.
+#[derive(Clone, Copy, Debug)]
+pub struct Control {
+    /// TAMPxE of TAMP_CR1.
+    pub cr1: u32,
+    /// TAMPxTRG, TAMPxMSK and TAMPxNOER of TAMP_CR2, from bits 24, 16 and 0.
+    pub cr2: u32,
+    /// TAMP_FLTCR.
+    pub fltcr: u32,
+}
 
 /// What the registers set the tamper inputs up as. Bit `i` of a mask is input
 /// `i + 1`'s.
@@ -151,12 +174,12 @@ struct Input {
 
 /// The tamper inputs by number, from 1, each if the part's package has its pin.
 #[derive(Clone, Copy, Debug, Default)]
-pub struct Inputs([Option<Input>; 3]);
+pub struct Inputs([Option<Input>; MOST]);
 
 impl Inputs {
     /// The inputs on the pads that `chip` gives them.
     pub fn new(chip: &Description, cx: &mut Context) -> Inputs {
-        let mut inputs = [None; 3];
+        let mut inputs = [None; MOST];
         for (bit, pad) in chip.tamper_inputs.iter().enumerate() {
             let Some(pad) = pad else { continue };
             let (pin, gpio) = rtc::pad_pin(pad, cx);
@@ -184,7 +207,7 @@ impl Inputs {
 
     /// The inputs that the package has a pin for, bit `i` for input `i + 1`.
     pub fn pinned(&self) -> u32 {
-        (0..3).filter(|&bit| self.0[bit].is_some()).fold(0, |bits, bit| bits | 1 << bit)
+        (0..MOST).filter(|&bit| self.0[bit].is_some()).fold(0, |bits, bit| bits | 1 << bit)
     }
 
     /// The nets of the pins of the inputs `bits`.
@@ -204,7 +227,58 @@ impl Inputs {
                 bits >> bit & 1 != 0 && cx.nets.reading_at(input.pin.input, now) == Level::High
             })
         };
-        (0..3).filter(high).fold(0, |bits, bit| bits | 1 << bit)
+        (0..MOST).filter(high).fold(0, |bits, bit| bits | 1 << bit)
+    }
+
+    /// Refuse a change of the inputs' setup from `was` to `new` that the model
+    /// does not have. `clocked` says that RTCCLK runs.
+    ///
+    /// RM0444 rev 6 section 31.6.1 has an input's detection "configured before
+    /// enabling the tamper detection". A change of TAMPxTRG in edge detection
+    /// is taken, as an STM32G071 has it (see [`crate::tamp`]).
+    pub fn change_check(
+        &self,
+        was: Control,
+        new: Control,
+        clocked: bool,
+    ) -> Result<(), PeripheralFault> {
+        let refuse = |what| Err(PeripheralFault::Unmodelled { what });
+        let on = new.cr1;
+        if on & !self.pinned() != 0 {
+            return refuse("a tamper input without a pin on the part's package (TAMP_CR1 TAMPxE)");
+        }
+        let filters = |control: Control| control.fltcr & TAMPFLT != 0;
+        let kept = was.cr1 & on;
+        let changes = (new.cr2 ^ was.cr2) & (kept << 24 | kept << 16 | kept) != 0;
+        if was.cr1 != 0 && new.fltcr != was.fltcr || filters(was) && filters(new) && changes {
+            return refuse(
+                "a change of TAMP_FLTCR, or of TAMP_CR2 for an input with filtering, while a \
+                 tamper input is enabled",
+            );
+        }
+        if on != 0 && filters(new) && !clocked {
+            return refuse("level detection with filtering of the tamper inputs without RTCCLK");
+        }
+        if !filters(new) && on & new.cr2 >> 16 != 0 {
+            return refuse(
+                "TAMP_CR2's TAMPxMSK in edge detection, which only level detection with \
+                 filtering has",
+            );
+        }
+        Ok(())
+    }
+
+    /// Refuse to enable the inputs `bits` on a pin that an output of the RTC
+    /// drives, which has priority (RM0444 rev 6 table 153, RM0456 rev 7 table
+    /// 635).
+    pub fn outputs_check(&self, bits: u32, cx: &BusCx) -> Result<(), PeripheralFault> {
+        let driven = rtc::output::driven_nets(cx.shared::<Shared>());
+        if self.nets(bits).any(|net| driven.contains(&net)) {
+            return Err(PeripheralFault::Unmodelled {
+                what: "a tamper input on a pin that an output of the RTC drives (TAMP_CR1 TAMPxE)",
+            });
+        }
+        Ok(())
     }
 
     /// Note that an RTC domain reset has dropped what was due.

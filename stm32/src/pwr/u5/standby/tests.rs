@@ -638,6 +638,40 @@ fn the_rtc_wakes_the_chip() {
     }
 }
 
+/// A tamper input wakes the chip through WKUP8, whose flag stays set until
+/// TAMP's is clear, and its tamper erases the backup registers.
+///
+/// RM0456 rev 7 tables 97, 106, 107 and 644.
+#[test]
+fn a_tamper_wakes_the_chip() {
+    const TAMP: u32 = 0x4600_7C00;
+    // TAMP_IN5, on PA1.
+    const TAMP5: u32 = 1 << 4;
+    for lpms in [4, 6] {
+        let mut b = bench();
+        let part = b.mcu.sim.component_add("tamper", None);
+        b.mcu.sim.rails_set(part, b.mcu.rails);
+        let net = b.mcu.pad("PA1").unwrap();
+        let pa1 = b.mcu.nets_mut().driver_add(net, part, Electrical::PLACEHOLDER);
+        b.mcu.drive(pa1, Drive::Low);
+        b.modify(RCC + APB3ENR, 0, RTCAPBEN).set(PWR + pwr::DBPR, DBP);
+        b.set(PWR + pwr::WUCR3, 0b11 << 14).set(PWR + pwr::WUCR1, 1 << 7);
+        b.set(TAMP + 0x100, 7).set(TAMP, TAMP5).set(TAMP + 0x2C, TAMP5);
+        b.enter(lpms).after(Time::from_ms(1));
+        assert!(b.off());
+        b.mcu.drive(pa1, Drive::High);
+        b.after(Time::from_ms(2));
+        assert!(!b.off());
+        b.clocked().modify(RCC + APB3ENR, 0, RTCAPBEN).set(PWR + pwr::DBPR, DBP);
+        assert_eq!(b.read(TAMP + 0x30), TAMP5);
+        if lpms == 4 {
+            assert_eq!(b.read(PWR + pwr::WUSR), 1 << 7);
+        }
+        b.set(TAMP + 0x3C, TAMP5).after(Time::from_us(10));
+        assert_eq!((b.read(PWR + pwr::WUSR), b.read(TAMP + 0x100)), (0, 0));
+    }
+}
+
 /// NRST ends both modes at once, as a system reset, which clears what Standby
 /// keeps.
 ///

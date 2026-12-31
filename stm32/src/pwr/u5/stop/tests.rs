@@ -788,6 +788,94 @@ fn stop_mode_with_a_flag_of_the_rtc_set_is_refused() {
     assert_eq!(b.sleep(0), refusal_of("RTC", what));
 }
 
+/// TAMP's base, and the bits of TAMP_IN5, PA1.
+const TAMP: u32 = 0x4600_7C00;
+const TAMP5: u32 = 1 << 4;
+const TAMP_IRQ: u32 = 1 << 4;
+
+/// [`bench`] with TAMP_IN5, PA1, low from outside, and its interrupt on. It is
+/// in potential mode, as a confirmed tamper has more to it.
+fn tamper_bench() -> (Bench, DriverId) {
+    let mut b = bench();
+    let part = b.mcu.sim.component_add("tamper", None);
+    b.mcu.sim.rails_set(part, b.mcu.rails);
+    let net = b.mcu.pad("PA1").unwrap();
+    let pa1 = b.mcu.nets_mut().driver_add(net, part, Electrical::PLACEHOLDER);
+    b.mcu.drive(pa1, Drive::Low);
+    b.modify(RCC + APB3ENR, 0, RTCAPBEN).set(PWR + pwr::DBPR, 1);
+    b.set(TAMP + 0x04, TAMP5).set(TAMP, TAMP5).set(TAMP + 0x2C, TAMP5).set(ISER, TAMP_IRQ);
+    (b, pa1)
+}
+
+/// Raise TAMP_IN5 with the chip in Stop mode, and expect it to wake and TAMP to
+/// have the flag.
+fn tamper(b: &mut Bench, pa1: DriverId) {
+    b.after(Time::from_us(100));
+    assert!(b.stopped());
+    b.mcu.drive(pa1, Drive::High);
+    b.after(Time::from_us(200));
+    assert!(!b.stopped());
+    assert_eq!(b.read(TAMP + 0x30), TAMP5);
+}
+
+/// A tamper input wakes the chip from Stop 0 to Stop 2, with no clock, if
+/// RTCAPBAMEN is set.
+///
+/// RM0456 rev 7 table 649, and section 11.8.45: "This bit must be set to allow
+/// the peripheral to wake up from Stop modes."
+#[test]
+fn a_tamper_wakes_the_chip_with_rtcapbamen() {
+    for lpms in 0..=2 {
+        let (mut b, pa1) = tamper_bench();
+        b.set(RCC + rcc::SRDAMR, RTCAPBAMEN).stop(lpms);
+        tamper(&mut b, pa1);
+        let what = "Stop mode with an interrupt of TAMP on and RCC_SRDAMR's RTCAPBAMEN clear, so \
+                    that it does not wake the chip";
+        // Internal tamper 5, the calendar's, would wake it too.
+        for bits in [TAMP5, 1 << 20] {
+            let (mut b, _) = tamper_bench();
+            b.set(RCC + rcc::SRDAMR, 0b111 << 11);
+            b.set(TAMP, bits).set(TAMP + 0x2C, bits);
+            assert_eq!(b.sleep(lpms), refusal_of("TAMP", what));
+        }
+        // Without its interrupt it is not to wake the chip.
+        let (mut b, _) = tamper_bench();
+        b.set(RCC + rcc::SRDAMR, 0b111 << 11).set(TAMP + 0x2C, 0).stop(lpms);
+    }
+}
+
+/// TAMP wakes the chip from Stop 3 as the source of WKUP8, for which
+/// RTCAPBAMEN does not matter.
+///
+/// RM0456 rev 7 tables 97 and 105.
+#[test]
+fn a_tamper_wakes_the_chip_from_stop_3_through_wkup8() {
+    for enabled in [1 << 7, 0] {
+        let (mut b, pa1) = tamper_bench();
+        b.set(ISER, 0).set(ISER2, S3WU_IRQ).set(PWR + pwr::CR1, 3);
+        b.set(PWR + pwr::WUCR3, 0b11 << 14).set(PWR + pwr::WUCR1, enabled).set(GO, 1);
+        if enabled == 0 {
+            let what = "Stop 3 mode with an interrupt of TAMP on and not as the source of WKUP8 \
+                        (PWR_WUCR1 and PWR_WUCR3), so that it does not wake the chip";
+            assert_eq!(b.run(Time::from_us(100)), refusal_of("TAMP", what));
+            continue;
+        }
+        tamper(&mut b, pa1);
+        assert_eq!(b.read(PWR + pwr::WUSR), 1 << 7);
+    }
+}
+
+/// As for the RTC: RM0456 rev 7 table 102.
+#[test]
+fn stop_mode_with_a_flag_of_tamp_set_is_refused() {
+    let (mut b, pa1) = tamper_bench();
+    b.set(RCC + rcc::SRDAMR, RTCAPBAMEN).set(ISER, 0);
+    b.mcu.drive(pa1, Drive::High);
+    let what = "Stop, Standby or Shutdown mode with a flag of TAMP and its interrupt enable set, \
+                which aborts the entry";
+    assert_eq!(b.after(Time::from_us(1)).sleep(0), refusal_of("TAMP", what));
+}
+
 /// The IWDG counts on in Stop mode, and resets the chip out of it.
 ///
 /// RM0456 rev 7 table 625, and DS14216 rev 5 table 126: 4096 steps of 4 periods

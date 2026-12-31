@@ -197,7 +197,7 @@ impl Rcc {
                 "a failure of the LSE while the RTC counts it, which the RTC's model cannot follow",
             );
         }
-        if self.is_stopped && shared.stop_3_with_rtc.is_some() {
+        if self.is_stopped && shared.stop_3_with.is_some() {
             return refused(
                 "a failure of the LSE in Stop 3 mode, after which RM0456 does not say what EXTI \
                  line 24 sees",

@@ -10,9 +10,10 @@
 // TODO: measure on hardware what the wait states cost, and model them with those
 // of the flash.
 //!
-//! There are no ECC errors in the model, so that the flags of RAMCFG_MxISR stay
-//! clear, and clearing them does nothing. The erase keys are taken, but not an
-//! erase.
+//! There are no ECC errors in the model, so that their flags in RAMCFG_MxISR
+//! stay clear, and clearing them does nothing. SRAMBUSY is set while a tamper
+//! has SRAM2 or the backup SRAM erased (see [`access`]). The erase keys are
+//! taken, but not an erase.
 //!
 //! Not modelled, and a fault: accesses narrower than a word, of which chapter 6
 //! says nothing, accesses with the clock disabled in RCC, erasing an SRAM
@@ -25,6 +26,8 @@ use microsim_core::{Finding, FindingKind, PeripheralFault};
 
 use crate::gate::Gate;
 use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared};
+
+pub mod access;
 
 /// The offsets of a memory's registers from its first.
 const CR: u32 = 0x00;
@@ -43,6 +46,8 @@ const STRIDE: u32 = 0x40;
 /// WSC, section 6.6.1.
 const WSC: u32 = 0b111 << 16;
 const SRAMER: u32 = 1 << 8;
+/// RAMCFG_MxISR's, section 6.6.3.
+const SRAMBUSY: u32 = 1 << 8;
 const ALE: u32 = 1 << 4;
 const ECCE: u32 = 1 << 0;
 
@@ -169,6 +174,7 @@ impl MemoryMapped for Ramcfg {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         Ok(match self.find(addr, size, cx)? {
             (memory, CR) => self.waits[memory],
+            (memory, ISR) if cx.shared::<Shared>().srams.is_erasing(memory, cx.cycle) => SRAMBUSY,
             // Write-only, or with nothing to show.
             _ => 0,
         })

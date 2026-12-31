@@ -6,6 +6,9 @@
 //! after the time of the manual's tables. It calculates with the big integers
 //! of `num-bigint`.
 //!
+//! A tamper resets the PKA, whose RAM then cannot be used until TAMP lets go of
+//! it (see `crate::tamp::u5`).
+//!
 //! After a reset the PKA clears its RAM, for 667 cycles in which it has its
 //! clock. INITOK rises a while after EN, once the RNG gives numbers and the
 //! SAES, if it has its clock, is not busy.
@@ -34,11 +37,11 @@
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
-use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
+use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Signal, Size};
 use microsim_core::sim::first;
 
 use crate::gate::{Gate, Hold};
-use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared};
+use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, tamp};
 
 mod curve;
 mod memory;
@@ -285,6 +288,15 @@ impl Regs {
         Ok(addr - self.base)
     }
 
+    /// Refuse what needs the RAM while TAMP blocks it: "PKA peripheral: reset,
+    /// with memory use blocked (meaning PKA not usable)" (section 3.7.3).
+    fn blocked_check(&self, cx: &BusCx) -> Result<(), PeripheralFault> {
+        if cx.shared::<Shared>().srams.blocks_secrets(cx.cycle) {
+            return refused("the use of the PKA while TAMP blocks or erases the device secrets");
+        }
+        Ok(())
+    }
+
     /// Put back all but the losses of the RAM, which a reset clears.
     fn put_back(&mut self, initial: &Self, cx: &mut BusCx) {
         self.clone_from(initial);
@@ -301,8 +313,10 @@ impl MemoryMapped for Regs {
             reg::CR => Ok(self.cr),
             reg::SR => Ok(self.status()),
             reg::CLRFR => Ok(0),
-            RAM.. if self.is_ram_open(offset) => self.memory.word(offset),
-            RAM.. => Ok(0),
+            RAM.. => {
+                self.blocked_check(cx)?;
+                if self.is_ram_open(offset) { self.memory.word(offset) } else { Ok(0) }
+            }
             _ => Err(self.names.no_model(offset)),
         }
     }
@@ -317,13 +331,22 @@ impl MemoryMapped for Regs {
         let offset = self.offset(addr, size)?;
         self.settle(cx);
         match offset {
-            reg::CR => self.cr_write(value, cx.cycle)?,
+            reg::CR => {
+                if value & EN != 0 {
+                    self.blocked_check(cx)?;
+                }
+                self.cr_write(value, cx.cycle)?;
+            }
             // Read-only.
             reg::SR => {}
             reg::CLRFR if value & !FLAGS != 0 => return refused("a reserved bit of PKA_CLRFR"),
             reg::CLRFR => self.flags &= !value,
-            RAM.. if self.is_ram_open(offset) => self.memory.word_write(offset, value),
-            RAM.. => {}
+            RAM.. => {
+                self.blocked_check(cx)?;
+                if self.is_ram_open(offset) {
+                    self.memory.word_write(offset, value);
+                }
+            }
             _ => return Err(self.names.no_model(offset)),
         }
         Ok(())
@@ -352,6 +375,22 @@ impl Registers for Regs {
         cx.shared_mut::<Shared>().gates.hold_set(self.gate, Hold::Idle);
         self.put_back(initial, cx);
         Ok(())
+    }
+
+    /// TAMP erases the RAM, and resets the rest (section 3.7.3).
+    fn signal(&mut self, signal: Signal, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        assert_eq!(signal, tamp::u5::ERASE, "only TAMP signals the PKA");
+        let initial = Regs {
+            cr: 0,
+            flags: 0,
+            initialization: None,
+            is_initialized: false,
+            memory: Memory::cleared(),
+            running: None,
+            told: Hold::Idle,
+            ..self.clone()
+        };
+        self.reset_alone(&initial, cx)
     }
 }
 

@@ -108,8 +108,8 @@
 // TODO: measure on hardware: whether DBP protects TAMP_SCR too, and whether a
 // write without it is ignored.
 //!
-//! The detection is in [`input`], which the RTC of the STM32F3 and the STM32F4
-//! shares for its own tamper inputs.
+//! The detection is in [`input`], which the STM32U5's TAMP shares (see [`u5`]),
+//! and the RTC of the STM32F3 and the STM32F4 for its own tamper inputs.
 // TODO: measure on hardware: whether PWR's pulls act on a pin that TAMP has, in
 // Standby and Shutdown (the model: they do).
 //!
@@ -118,8 +118,8 @@
 
 #[cfg(test)]
 pub use input::TAMPPUDIS;
-use input::{Found, Inputs, Setup};
-pub use input::{TAKEN, TAMPFLT};
+use input::{Control, Found, Inputs, Setup};
+pub use input::{MOST, TAKEN, TAMPFLT};
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
@@ -374,41 +374,13 @@ impl Regs {
     }
 
     /// Refuse a setup of the tamper inputs that the model does not have.
-    ///
-    /// Section 31.6.1 has an input's detection "configured before enabling the
-    /// tamper detection". A change of TAMPxTRG in edge detection is taken, as
-    /// the chip in the module's documentation has it.
     fn inputs_check(
         &self,
         (cr1, cr2, fltcr): (u32, u32, u32),
         clocked: bool,
     ) -> Result<(), PeripheralFault> {
-        let refuse = |what| Err(PeripheralFault::Unmodelled { what });
-        let on = cr1 & TAMP;
-        if on & !self.inputs.pinned() != 0 {
-            return refuse("a tamper input without a pin on the part's package (TAMP_CR1 TAMPxE)");
-        }
-        let was_on = self.cr1 & TAMP;
-        let filtering = fltcr & TAMPFLT != 0;
-        let changes = |bits: u32| (cr2 ^ self.cr2) & (bits << 24 | bits << 16 | bits) != 0;
-        if was_on != 0 && fltcr != self.fltcr
-            || self.filtering() && filtering && changes(was_on & on)
-        {
-            return refuse(
-                "a change of TAMP_FLTCR, or of TAMP_CR2 for an input with filtering, while a \
-                 tamper input is enabled",
-            );
-        }
-        if on != 0 && filtering && !clocked {
-            return refuse("level detection with filtering of the tamper inputs without RTCCLK");
-        }
-        if !filtering && on & cr2 >> 16 != 0 {
-            return refuse(
-                "TAMP_CR2's TAMPxMSK in edge detection, which only level detection with \
-                 filtering has",
-            );
-        }
-        Ok(())
+        let was = Control { cr1: self.cr1 & TAMP, cr2: self.cr2, fltcr: self.fltcr };
+        self.inputs.change_check(was, Control { cr1: cr1 & TAMP, cr2, fltcr }, clocked)
     }
 
     /// TAMP_MISR: the flags whose interrupt is enabled.
@@ -428,18 +400,6 @@ impl Regs {
                 cx.drive(*driver, if on { Drive::High } else { Drive::Low });
             }
         }
-    }
-
-    /// Refuse to enable a tamper input, by TAMP_CR1 `cr1`, on a pin that an
-    /// output of the RTC drives, which RM0444 rev 6 table 153 gives priority.
-    fn outputs_check(&self, cr1: u32, cx: &BusCx) -> Result<(), PeripheralFault> {
-        let driven = rtc::output::driven_nets(cx.shared::<Shared>());
-        if self.inputs.nets(cr1 & !self.cr1 & TAMP).any(|net| driven.contains(&net)) {
-            return Err(PeripheralFault::Unmodelled {
-                what: "a tamper input on a pin that an output of the RTC drives (TAMP_CR1 TAMPxE)",
-            });
-        }
-        Ok(())
     }
 
     fn check(&self, size: Size, cx: &BusCx) -> Result<(), PeripheralFault> {
@@ -556,7 +516,7 @@ impl MemoryMapped for Regs {
         let now = cx.time();
         let clocked = rtc::rtcclk(cx).is_some_and(|clock| clock.edge_at_or_before(now).is_some());
         if addr - self.base == reg::CR1 {
-            self.outputs_check(value, cx)?;
+            self.inputs.outputs_check(value & !self.cr1 & TAMP, cx)?;
         }
         self.register_write(addr - self.base, value, clocked)?;
         self.detect(cx)?;

@@ -7,6 +7,9 @@ use super::*;
 use crate::rcc::u5::tests as rcc;
 use crate::stm32u545::{PART, Standalone};
 
+mod inputs;
+mod secrets;
+
 /// RM0456 rev 7 table 6.
 const TAMP_BASE: u32 = 0x4600_7C00;
 /// PWR_DBPR, section 10.10.12, whose bit 0 is DBP.
@@ -152,12 +155,14 @@ fn the_monotonic_counter_counts_writes() {
 }
 
 /// RM0456 rev 7 section 64.7.16 and table 644: internal tamper 8 is the
-/// counter's overflow, at its maximum.
+/// counter's overflow, a write at its maximum, if ITAMP8E is set.
 #[test]
 fn the_monotonic_counter_stops_at_its_maximum() {
-    assert_eq!(count_next(u32::MAX - 1), Ok(u32::MAX));
-    let what = "a write to TAMP_COUNT1R at its maximum, which is internal tamper 8";
-    assert_eq!(count_next(u32::MAX), Err(PeripheralFault::Unmodelled { what }));
+    for (cr1, overflows) in [(0, false), (ITAMP8, true)] {
+        let mut domain = Domain { cr1, count: u32::MAX - 1, ..Domain::default() };
+        assert_eq!((domain.count(), domain.count), (false, u32::MAX));
+        assert_eq!((domain.count(), domain.count), (overflows, u32::MAX));
+    }
 }
 
 /// RM0456 rev 7 section 64.7.9: with BHKLOCK, "The backup registers from
@@ -199,12 +204,12 @@ fn the_protection_zones_let_all_through_without_trustzone() {
 }
 
 /// RM0456 rev 7 sections 64.7.1 to 64.7.4, 64.7.11 and 64.7.17: the setup of
-/// tampers that do not come up in the model is kept, and none sets a flag.
+/// tampers is kept, and none sets a flag by itself.
 #[test]
 fn the_setup_of_the_tampers_is_kept() {
     let mut mcu = chip();
     for (offset, value) in [
-        (reg::CR1, 0x05A7_0000),
+        (reg::CR1, 0x05B7_0000),
         (reg::CR2, 0xFF07_00FF),
         (reg::CR3, 0x1DF7),
         (reg::FLTCR, 0xFF),
@@ -235,22 +240,14 @@ fn a_masked_input_has_no_interrupt() {
 /// The parts of RM0456 rev 7 chapter 64 without a model.
 #[test]
 fn what_is_not_modelled_is_refused() {
-    let inputs = "the tamper inputs (TAMP_CR1 TAMPxE)";
-    let erase = "erasing or blocking the backup registers and SRAM2 (TAMP_CR2 BKERASE, BKBLOCK)";
-    let calendar = "internal tamper 5, the calendar's overflow (TAMP_CR1 ITAMP5E)";
     let watchdogs =
         "internal tampers 7, 12 and 13, ADC4's watchdogs (TAMP_CR1 ITAMP7E, 12E and 13E)";
     let mut mcu = chip();
     for (offset, value, what) in [
-        (reg::CR1, 1 << 0, inputs),
-        (reg::CR1, 1 << 7, inputs),
-        (reg::CR1, 1 << 20, calendar),
         (reg::CR1, 1 << 22, watchdogs),
         (reg::CR1, 1 << 27, watchdogs),
         (reg::CR1, 1 << 28, watchdogs),
         (reg::CR1, 1 << 19, RESERVED),
-        (reg::CR2, 1 << 23, erase),
-        (reg::CR2, 1 << 22, erase),
         (reg::CR2, 1 << 19, RESERVED),
         (reg::CR3, 1 << 3, RESERVED),
         (reg::FLTCR, 1 << 8, RESERVED),

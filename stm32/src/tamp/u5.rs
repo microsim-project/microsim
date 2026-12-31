@@ -13,30 +13,80 @@
 //! BKPRWSEC and BKPWSEC let every access through, and TAMPSEC and CNT1SEC
 //! cannot be written (section 64.7.9).
 //!
-//! Nothing in the model sets off an internal tamper, but the overflow of the
-//! calendar and the LSE's clock security system, on whose failure RCC faults
-//! with internal tamper 3 enabled, and ADC4's watchdogs, internal tampers 7, 12
-//! and 13, which cannot be enabled. The supply and the temperature have no
-//! monitors, the readout protection is off, and an IWDG reset is a tamper only
-//! with another flag set. So the enables of these are kept, and TAMP_SR reads
-//! as 0.
+//! The tamper inputs are on the pads that the chip's description gives them.
+//! The LQFP64 package has a pin for TAMP_IN1, TAMP_IN2 and TAMP_IN5, on PC13,
+//! PA0 and PA1 (DS14216 rev 5 table 27). Their edge detection and their level
+//! detection with filtering are those of the STM32G071, whose TAMP was measured
+//! (see [`crate::tamp`]): the manuals describe them in the same words, with the
+//! flag "two to three ck_apre clock cycles" after the event with filtering or
+//! RTC_CR's TAMPTS, also if the input is disabled meanwhile (ES0587 rev 6
+//! section 2.14.3). The caution of section 64.4.11, that an input which is high
+//! already "may be detected" as it is enabled for a rising edge, comes true
+//! outside the backup domain, on PA0 and PA1, and not on PC13.
 //!
-//! A tamper would do more than on the STM32G071: it erases SRAM2 and the
-//! caches' content, or blocks SRAM2, with the backup registers (table 644). Not
-//! modelled and a fault are thus the tamper inputs, passive and active,
-//! internal tamper 5 on the calendar's overflow, erasing and blocking by
-//! software (BKERASE and BKBLOCK), and the counter past its maximum. So are
-//! privileged access only (TAMP_PRIVCFGR), reserved bits, accesses narrower
-//! than a word, which section 64.7 rules out, accesses with RTCAPBEN clear or
-//! while BDRST holds the domain in reset, and writes with DBP clear.
-// TODO: measure on hardware: whether a write without DBP is ignored.
+//! Internal tamper 5 is the overflow of the RTC's calendar, 8 a write of
+//! TAMP_COUNT1R at its maximum, where it stays, and 11 a reset by the IWDG
+//! while a flag is set. Nothing in the model sets off the others that can be
+//! enabled, but the LSE's clock security system, on whose failure RCC faults
+//! with internal tamper 3 enabled. The supply and the temperature have no
+//! monitors, the readout protection is off, and what the cryptographic
+//! peripherals would report is a fault.
+//!
+//! A flag requests TAMP's interrupt with its bit in TAMP_IER, drives TAMPALRM
+//! with RTC_CR's TAMPOE, and is a source of PWR's WKUP8.
+//!
+//! # The device secrets
+//!
+//! A tamper in confirmed mode, TAMPxNOER at 0, erases them, and so does
+//! BKERASE (table 644): the backup registers with BHKLOCK, SRAM2, the backup
+//! SRAM if ERCFG0 is set, the lines of the DCACHE1, the keys of the OTFDEC1,
+//! and the SAES, the AES, the HASH and the PKA with its RAM, which are reset. A
+//! tamper in potential mode or BKBLOCK erases of these only the last four, and
+//! the ICACHE, whose content the model does not have.
+//!
+//! While any flag or BKBLOCK is set, "the device secrets access is not
+//! possible" (section 64.4.10): the backup registers read 0 and ignore writes.
+//! An access to SRAM2, or with ERCFG0 to the backup SRAM, is a fault then, as
+//! is the use of the PKA and of the hardware keys of the SAES. So is one while
+//! the erase runs, for as many cycles of HCLK as the memory has words (see
+//! [`crate::ramcfg::access`]). A stack in SRAM2 thus ends the run at a tamper.
+//!
+//! Not modelled, and a fault: active tamper detection, ADC4's watchdogs,
+//! internal tampers 7, 12 and 13, an internal tamper with TAMPTS, whose flag no
+//! document has the delay of, a change of TAMPxNOER or ITAMPxNOER while its
+//! flag is set, privileged access only (TAMP_PRIVCFGR), reserved bits, accesses
+//! narrower than a word, which section 64.7 rules out, accesses with RTCAPBEN
+//! clear or while BDRST holds the domain in reset, writes with DBP clear, and
+//! what [`crate::tamp`] refuses of the inputs. The triggers to the LPTIMs are
+//! theirs to refuse, and SYSCFG_MESR, which tells that an erase is over, is
+//! SYSCFG's.
+//!
+//! ES0587 rev 6 section 2.14.5, by which a switch to VBAT with a debugger sets
+//! ITAMP6F, cannot come up: the model has no VBAT mode.
+// TODO: measure on hardware:
+//
+// - the detection of the inputs, which is the STM32G071's here
+// - whether SRAM2 opens again as the erase of a confirmed tamper ends, or only
+//   as its flag is cleared, as here
+// - when ITAMP5F and ITAMP8F rise with TAMPTS
+// - whether a write without DBP is ignored
 
 use microsim_core::PeripheralFault;
-use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
-use microsim_core::sim::Time;
+use microsim_core::peripheral::task::{Async, Cx, Registers};
+use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Signal, Size};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, NetId};
+use microsim_core::sim::{Time, first};
 
+use super::input::{Control, Found, Inputs, Setup};
 use crate::gate::Gate;
-use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared};
+use crate::ramcfg::access::{BACKUP, Banks, SRAM2};
+use crate::rcc::RTC_DOMAIN_RESET;
+use crate::rcc::u5::RTCAPBAMEN;
+use crate::rtc::{self, CALENDAR_OVERFLOW};
+use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, pwr};
+
+/// What TAMP signals to the cryptographic peripherals to have them erased.
+pub const ERASE: Signal = Signal { number: 0, data: [0; 2] };
 
 pub mod reg {
     pub const CR1: u32 = 0x00;
@@ -72,6 +122,10 @@ pub const ITAMP: u32 = ITAMP_NOER << 16;
 pub const ITAMP3: u32 = 1 << 18;
 /// The bit of internal tamper 5, the calendar's overflow, there.
 pub const ITAMP5: u32 = 1 << 20;
+/// The bit of internal tamper 8, the overflow of TAMP_COUNT1R, there.
+pub const ITAMP8: u32 = 1 << 23;
+/// The bit of internal tamper 11, a reset by the IWDG with a flag set, there.
+pub const ITAMP11: u32 = 1 << 26;
 /// Those of internal tampers 7, 12 and 13, ADC4's watchdogs, there.
 pub const ITAMP_ADC4: u32 = 1 << 22 | 0b11 << 27;
 // TAMP_CR2, section 64.7.2.
@@ -96,6 +150,9 @@ const ZONE_MAX: u32 = 32;
 pub const ERCFG0: u32 = 1 << 0;
 /// The backup registers that BHKLOCK locks.
 const BOOT_KEY: usize = 8;
+
+/// What findings of the tamper inputs name.
+const BY: &str = "a tamper input of TAMP";
 
 const RESERVED: &str = "setting a reserved bit of a register of TAMP";
 
@@ -143,33 +200,105 @@ pub const REGISTERS: &[ModelledRegister] = &{
 
 /// The registers that the backup domain's reset resets.
 #[derive(Clone, Copy, Debug, Default)]
-struct Regs {
+struct Domain {
     cr1: u32,
     cr2: u32,
     cr3: u32,
     fltcr: u32,
     seccfgr: u32,
     ier: u32,
+    sr: u32,
     count: u32,
     ercfgr: u32,
     backup: [u32; 32],
 }
 
-/// TAMP.
-struct Tamp {
+/// TAMP's registers.
+#[derive(Clone)]
+pub struct Regs {
     base: u32,
     names: Names,
     gate: Gate,
-    regs: Regs,
+    irq: u32,
+    domain: Domain,
     /// The last reset of the backup domain seen.
     domain_reset_at: Time,
+    /// The last overflow of the calendar seen.
+    overflowed: Option<Time>,
+    /// The IWDG has reset the chip with a flag set and internal tamper 11
+    /// enabled.
+    timed_out: bool,
+    inputs: Inputs,
+    banks: Banks,
+    /// The cycles at which the last erases of SRAM2 and the backup SRAM end.
+    erased_at: [u64; 2],
+    /// A reset of the chip has come since the memories were told of their
+    /// state.
+    was_reset: bool,
+    /// The bases of the SAES, the AES, the HASH and the PKA.
+    crypto: Vec<u32>,
+    /// The nets of [`RTC_DOMAIN_RESET`] and [`CALENDAR_OVERFLOW`].
+    nets: [NetId; 2],
+    /// The driver of [`pwr::TAMP_WAKES`], and whether it drives it high.
+    wakes: (DriverId, bool),
+    /// The driver of [`rtc::TAMPER_EVENT`], and whether it drives it high.
+    event: (DriverId, bool),
+    /// The driver of [`rtc::output::TAMPER_FLAGS`], and whether it drives it
+    /// high.
+    flags: (DriverId, bool),
 }
 
-pub fn add(description: &PeripheralDescription, _chip: &Description, cx: &mut Context) {
-    let gate = cx.gate(&description.name);
-    let names = Names::new(description);
-    let (regs, domain_reset_at) = (Regs::default(), Time::ZERO);
-    cx.add(description, Tamp { base: description.base, names, gate, regs, domain_reset_at });
+/// Add TAMP.
+pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    let &[irq] = description.interrupts.as_slice() else { panic!("TAMP has one interrupt") };
+    let inputs = Inputs::new(chip, cx);
+    let crypto = ["SAES", "AES", "HASH", "PKA"];
+    let crypto = crypto.iter().filter_map(|name| chip.peripheral(name));
+    let mut driver = |name| {
+        let net = cx.signal(name);
+        (cx.sim.driver_add(net, Electrical::PLACEHOLDER), false)
+    };
+    let wakes = driver(pwr::TAMP_WAKES);
+    let event = driver(rtc::TAMPER_EVENT);
+    let flags = driver(rtc::output::TAMPER_FLAGS);
+    let regs = Regs {
+        base: description.base,
+        names: Names::new(description),
+        gate: cx.gate(&description.name),
+        irq,
+        domain: Domain::default(),
+        domain_reset_at: Time::ZERO,
+        overflowed: None,
+        timed_out: false,
+        inputs,
+        banks: Banks::new(chip),
+        erased_at: [0; 2],
+        was_reset: false,
+        crypto: crypto.map(|peripheral| peripheral.base).collect(),
+        nets: [cx.signal(RTC_DOMAIN_RESET), cx.signal(CALENDAR_OVERFLOW)],
+        wakes,
+        event,
+        flags,
+    };
+    let last = description.base + description.size - 1;
+    cx.builder.peripheral(&description.name, description.base, last, Async::new(regs, behaviour));
+}
+
+/// Follow the tampers and the backup domain's resets, and end the erases.
+async fn behaviour(cx: Cx<Regs>) {
+    let [reset, overflow] = cx.regs(|regs| regs.nets);
+    loop {
+        let (pins, wake) = cx.access(|regs, bus| {
+            if let Err(fault) = regs.catch_up(bus) {
+                bus.fault(fault);
+            }
+            regs.publish(bus);
+            (regs.inputs.watched(&regs.setup(bus)), regs.next_wake(bus))
+        });
+        let changes = [reset, overflow].into_iter().chain(pins).map(|net| cx.changed(net));
+        let waits = std::iter::once(cx.written()).chain(changes);
+        first(waits.chain(wake.map(|cycle| cx.until(cycle)))).await;
+    }
 }
 
 /// TAMP refusing something it does not model.
@@ -177,63 +306,68 @@ fn refused<T>(what: &'static str) -> Result<T, PeripheralFault> {
     Err(PeripheralFault::Unmodelled { what })
 }
 
-/// TAMP_COUNT1R after another write to it at `count`.
-///
-/// Section 64.7.16: it "does not roll-over and freezes upon reaching its
-/// maximum value", whose overflow is internal tamper 8.
-fn count_next(count: u32) -> Result<u32, PeripheralFault> {
-    match count.checked_add(1) {
-        Some(next) => Ok(next),
-        None => refused("a write to TAMP_COUNT1R at its maximum, which is internal tamper 8"),
-    }
-}
-
-impl Regs {
+impl Domain {
     /// Whether BHKLOCK keeps firmware from backup register `x`.
     fn is_locked(&self, x: usize) -> bool {
         self.seccfgr & BHKLOCK != 0 && x < BOOT_KEY
     }
 
-    fn cr1_write(&mut self, value: u32) -> Result<(), PeripheralFault> {
+    /// Whether a flag or BKBLOCK keeps firmware from the device secrets.
+    fn is_blocked(&self) -> bool {
+        self.sr != 0 || self.cr2 & BKBLOCK != 0
+    }
+
+    /// The tampers in potential mode, by the bits of their flags.
+    fn potential(&self) -> u32 {
+        self.cr3 << 16 | self.cr2 & TAMP
+    }
+
+    /// Lose the backup registers. BHKLOCK "is cleared by hardware following a
+    /// tamper event", and "It is also cleared with BKERASE command" (section
+    /// 64.4.8).
+    fn erase(&mut self) {
+        self.backup = [0; 32];
+        self.seccfgr &= !BHKLOCK;
+    }
+
+    /// Count a write to TAMP_COUNT1R. Returns whether it is internal tamper 8.
+    ///
+    /// Section 64.7.16: it "does not roll-over and freezes upon reaching its
+    /// maximum value".
+    fn count(&mut self) -> bool {
+        let next = self.count.checked_add(1);
+        self.count = next.unwrap_or(self.count);
+        next.is_none() && self.cr1 & ITAMP8 != 0
+    }
+
+    fn cr1_check(value: u32) -> Result<(), PeripheralFault> {
         if value & !(ITAMP | TAMP) != 0 {
             return refused(RESERVED);
-        }
-        if value & TAMP != 0 {
-            return refused("the tamper inputs (TAMP_CR1 TAMPxE)");
-        }
-        if value & ITAMP5 != 0 {
-            return refused("internal tamper 5, the calendar's overflow (TAMP_CR1 ITAMP5E)");
         }
         if value & ITAMP_ADC4 != 0 {
             return refused(
                 "internal tampers 7, 12 and 13, ADC4's watchdogs (TAMP_CR1 ITAMP7E, 12E and 13E)",
             );
         }
-        self.cr1 = value;
-        Ok(())
-    }
-
-    fn cr2_write(&mut self, value: u32) -> Result<(), PeripheralFault> {
-        if value & (BKERASE | BKBLOCK) != 0 {
-            return refused(
-                "erasing or blocking the backup registers and SRAM2 (TAMP_CR2 BKERASE, BKBLOCK)",
-            );
-        }
-        if value & !CR2_BITS != 0 {
-            return refused(RESERVED);
-        }
-        self.masks_check(value, self.ier)?;
-        self.cr2 = value;
         Ok(())
     }
 
     /// Section 64.4.11: "Setting TAMPxIE is not allowed when the corresponding
     /// TAMPxMSK is set."
-    fn masks_check(&self, cr2: u32, ier: u32) -> Result<(), PeripheralFault> {
+    fn masks_check(cr2: u32, ier: u32) -> Result<(), PeripheralFault> {
         if (cr2 & TAMPMSK) >> 16 & ier != 0 {
             return refused(
                 "TAMP_IER's TAMPxIE with TAMP_CR2's TAMPxMSK set, which is not allowed",
             );
+        }
+        Ok(())
+    }
+
+    /// Refuse another mode for a tamper whose flag is set.
+    fn modes_check(&self, cr2: u32, cr3: u32) -> Result<(), PeripheralFault> {
+        let new = Domain { cr2, cr3, ..*self };
+        if (self.potential() ^ new.potential()) & self.sr != 0 {
+            return refused("a change of TAMPxNOER or ITAMPxNOER while the tamper's flag is set");
         }
         Ok(())
     }
@@ -251,61 +385,151 @@ impl Regs {
         Ok(())
     }
 
-    fn write(&mut self, offset: u32, value: u32) -> Result<(), PeripheralFault> {
-        match offset {
-            reg::CR1 => self.cr1_write(value)?,
-            reg::CR2 => self.cr2_write(value)?,
-            reg::CR3 if value & !ITAMP_NOER != 0 => return refused(RESERVED),
-            reg::CR3 => self.cr3 = value,
-            reg::FLTCR if value & !FLTCR_BITS != 0 => return refused(RESERVED),
-            reg::FLTCR => self.fltcr = value,
-            reg::ATCR1 if value != ATCR1_RESET => {
-                return refused("active tamper detection (TAMP_ATCR1)");
-            }
-            reg::ATCR2 if value != 0 => return refused("active tamper detection (TAMP_ATCR2)"),
-            reg::ATSEEDR => return refused("active tamper detection (TAMP_ATSEEDR)"),
-            reg::SECCFGR => self.seccfgr_write(value)?,
-            reg::PRIVCFGR if value != 0 => {
-                return refused("privileged access only to TAMP (TAMP_PRIVCFGR)");
-            }
-            reg::IER | reg::SCR if value & !(ITAMP | TAMP) != 0 => return refused(RESERVED),
-            reg::IER => {
-                self.masks_check(self.cr2, value)?;
-                self.ier = value;
-            }
-            reg::COUNT1R => self.count = count_next(self.count)?,
-            reg::ERCFGR if value & !ERCFG0 != 0 => return refused(RESERVED),
-            reg::ERCFGR => self.ercfgr = value,
-            reg::BKP0R..=reg::BKP31R => {
-                let x = ((offset - reg::BKP0R) / 4) as usize;
-                if !self.is_locked(x) {
-                    self.backup[x] = value;
-                }
-            }
-            // Read-only, or with nothing to clear or change.
-            _ => {}
-        }
-        Ok(())
+    fn control(&self) -> Control {
+        Control { cr1: self.cr1 & TAMP, cr2: self.cr2 & CR2_BITS, fltcr: self.fltcr }
     }
 }
 
-impl Tamp {
-    /// Tell RCC whether internal tamper 3 is enabled.
-    fn publish(&self, cx: &mut BusCx) {
-        cx.shared_mut::<Shared>().lse_tamper = self.regs.cr1 & ITAMP3 != 0;
+impl Regs {
+    /// Catch up with RCC, the RTC and the pins.
+    fn catch_up(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        let shared = cx.shared::<Shared>();
+        let (reset_at, overflowed) = (shared.rtc.reset_at, shared.calendar_overflowed);
+        if reset_at != self.domain_reset_at {
+            self.domain_reset_at = reset_at;
+            self.domain = Domain::default();
+            self.inputs.domain_reset();
+        }
+        if std::mem::take(&mut self.timed_out) {
+            self.internal(ITAMP11, cx)?;
+        }
+        // The RTC says so again after a system reset.
+        if overflowed.is_some() && overflowed != self.overflowed {
+            self.overflowed = overflowed;
+            if self.domain.cr1 & ITAMP5 != 0 {
+                self.internal(ITAMP5, cx)?;
+            }
+        }
+        let setup = self.setup(cx);
+        let found = self.inputs.detect(&setup, self.domain.sr & TAMP, cx)?;
+        self.take(found, cx);
+        if setup.tampts && setup.fltcr & super::TAMPFLT != 0 && setup.enabled & setup.masked != 0 {
+            return refused(
+                "the timestamp, with RTC_CR's TAMPTS, of a tamper input with TAMPxMSK set",
+            );
+        }
+        let found = self.inputs.follow(&setup, self.domain.sr & TAMP, cx)?;
+        cx.shared_mut::<Shared>().tamp_needs_clock = self.inputs.needs_clock();
+        self.take(found, cx);
+        Ok(())
     }
 
-    /// Catch up with RCC, and give the offset of the register that `addr` has.
-    fn check(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
+    /// The setup of the tamper inputs.
+    fn setup(&self, cx: &BusCx) -> Setup {
+        let shared = cx.shared::<Shared>();
+        Setup {
+            enabled: self.domain.cr1 & TAMP,
+            trg: self.domain.cr2 >> 24,
+            masked: (self.domain.cr2 & TAMPMSK) >> 16,
+            fltcr: self.domain.fltcr,
+            tampts: shared.tampts,
+            at_enable: false,
+            prescaler: shared.rtc_prescaler,
+            by: BY,
+        }
+    }
+
+    /// Take the internal tamper `flag`, which is enabled.
+    fn internal(&mut self, flag: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        if cx.shared::<Shared>().tampts {
+            return refused("the timestamp, with RTC_CR's TAMPTS, of an internal tamper");
+        }
+        self.raise(flag, cx);
+        Ok(())
+    }
+
+    /// Raise the flags found, and tell the RTC of the tamper events that take a
+    /// timestamp.
+    fn take(&mut self, found: Found, cx: &mut BusCx) {
+        if found.flags != 0 {
+            self.raise(found.flags, cx);
+        }
+        for edge in found.stamps {
+            cx.shared_mut::<Shared>().tamper_events.push(edge);
+            let (driver, high) = &mut self.event;
+            *high = !*high;
+            cx.drive(*driver, if *high { Drive::High } else { Drive::Low });
+        }
+    }
+
+    /// Raise `flags`, and erase what their tampers erase.
+    fn raise(&mut self, flags: u32, cx: &mut BusCx) {
+        self.domain.sr |= flags;
+        if flags & !self.domain.potential() != 0 {
+            self.erase(cx);
+        } else {
+            self.crypto_erase(cx);
+        }
+    }
+
+    /// Erase the device secrets: `tamp_confirmed` of table 644.
+    fn erase(&mut self, cx: &mut BusCx) {
+        self.domain.erase();
+        self.erased_at[0] = self.banks.erase(SRAM2, cx);
+        if self.domain.ercfgr & ERCFG0 != 0 {
+            self.erased_at[1] = self.banks.erase(BACKUP, cx);
+        }
+        let shared = cx.shared_mut::<Shared>();
+        shared.dcache.erase();
+        shared.otfdec.keys_erase();
+        self.crypto_erase(cx);
+    }
+
+    /// Erase what `tamp_potential` of table 644 erases too.
+    fn crypto_erase(&self, cx: &mut BusCx) {
+        for &peripheral in &self.crypto {
+            cx.peripheral_signal(peripheral, ERASE);
+        }
+    }
+
+    /// The cycle at which the next sample, precharge or flag of a tamper input
+    /// is due, or an erase ends.
+    fn next_wake(&self, cx: &BusCx) -> Option<u64> {
+        let edge = self.inputs.next_edge(&self.setup(cx));
+        let time = edge.and_then(|edge| rtc::rtcclk(cx)?.edge(edge));
+        let erased = self.erased_at.into_iter().filter(|&cycle| cycle > cx.cycle);
+        erased.chain(time.map(|time| cx.clock.edge_at_or_after(time))).min()
+    }
+
+    /// TAMP_MISR: the flags whose interrupt is enabled.
+    fn misr(&self) -> u32 {
+        self.domain.sr & self.domain.ier
+    }
+
+    /// Tell the SRAMs whether they may be reached, RCC whether internal tamper
+    /// 3 is enabled, PWR of the interrupt request, and the RTC of a flag.
+    fn publish(&mut self, cx: &mut BusCx) {
+        let is_blocked = self.domain.is_blocked();
+        let shared = cx.shared_mut::<Shared>();
+        shared.lse_tamper = self.domain.cr1 & ITAMP3 != 0;
+        shared.srams.blocked[SRAM2] = is_blocked;
+        shared.srams.blocked[BACKUP] = is_blocked && self.domain.ercfgr & ERCFG0 != 0;
+        self.banks.publish(std::mem::take(&mut self.was_reset), cx);
+        let (requests, flagged) = (self.misr() != 0, self.domain.sr != 0);
+        for ((driver, high), on) in [(&mut self.wakes, requests), (&mut self.flags, flagged)] {
+            if *high != on {
+                *high = on;
+                cx.drive(*driver, if on { Drive::High } else { Drive::Low });
+            }
+        }
+    }
+
+    /// The offset of the register at `addr`, which an access of `size` reaches.
+    fn offset(&self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         if !self.gate.is_on(cx) {
             return refused("TAMP with its clock disabled in RCC_APB3ENR (RTCAPBEN)");
         }
-        let domain = cx.shared::<Shared>().rtc;
-        if domain.reset_at != self.domain_reset_at {
-            self.domain_reset_at = domain.reset_at;
-            self.regs = Regs::default();
-        }
-        if domain.held {
+        if cx.shared::<Shared>().rtc.held {
             return refused("an access to TAMP while RCC_BDCR's BDRST holds it in reset");
         }
         let offset = addr - self.base;
@@ -317,25 +541,112 @@ impl Tamp {
         }
         Ok(offset)
     }
-}
 
-impl MemoryMapped for Tamp {
-    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
-        let offset = self.check(addr, size, cx)?;
-        let regs = &self.regs;
-        Ok(match offset {
-            reg::CR1 => regs.cr1,
-            reg::CR2 => regs.cr2,
-            reg::CR3 => regs.cr3,
-            reg::FLTCR => regs.fltcr,
-            reg::ATCR1 => ATCR1_RESET,
-            reg::SECCFGR => regs.seccfgr,
-            reg::IER => regs.ier,
-            reg::COUNT1R => regs.count,
-            reg::ERCFGR => regs.ercfgr,
+    /// Refuse a new setup of the inputs that the model does not have.
+    fn inputs_check(&self, new: Domain, cx: &BusCx) -> Result<(), PeripheralFault> {
+        let now = cx.time();
+        let clocked = rtc::rtcclk(cx).is_some_and(|clock| clock.edge_at_or_before(now).is_some());
+        self.inputs.change_check(self.domain.control(), new.control(), clocked)
+    }
+
+    fn cr2_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        if value & !(CR2_BITS | BKERASE | BKBLOCK) != 0 {
+            return refused(RESERVED);
+        }
+        // "This bit is always read as 0."
+        let cr2 = value & !BKERASE;
+        Domain::masks_check(cr2, self.domain.ier)?;
+        self.domain.modes_check(cr2, self.domain.cr3)?;
+        self.inputs_check(Domain { cr2, ..self.domain }, cx)?;
+        let blocks = cr2 & !self.domain.cr2 & BKBLOCK != 0;
+        self.domain.cr2 = cr2;
+        if value & BKERASE != 0 {
+            self.erase(cx);
+        } else if blocks {
+            self.crypto_erase(cx);
+        }
+        Ok(())
+    }
+
+    fn register_write(
+        &mut self,
+        offset: u32,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
+        match offset {
+            reg::CR1 => {
+                Domain::cr1_check(value)?;
+                self.inputs_check(Domain { cr1: value, ..self.domain }, cx)?;
+                self.inputs.outputs_check(value & !self.domain.cr1 & TAMP, cx)?;
+                self.domain.cr1 = value;
+            }
+            reg::CR2 => self.cr2_write(value, cx)?,
+            reg::CR3 if value & !ITAMP_NOER != 0 => return refused(RESERVED),
+            reg::CR3 => {
+                self.domain.modes_check(self.domain.cr2, value)?;
+                self.domain.cr3 = value;
+            }
+            reg::FLTCR if value & !FLTCR_BITS != 0 => return refused(RESERVED),
+            reg::FLTCR => {
+                self.inputs_check(Domain { fltcr: value, ..self.domain }, cx)?;
+                self.domain.fltcr = value;
+            }
+            reg::ATCR1 if value != ATCR1_RESET => {
+                return refused("active tamper detection (TAMP_ATCR1)");
+            }
+            reg::ATCR2 if value != 0 => return refused("active tamper detection (TAMP_ATCR2)"),
+            reg::ATSEEDR => return refused("active tamper detection (TAMP_ATSEEDR)"),
+            reg::SECCFGR => self.domain.seccfgr_write(value)?,
+            reg::PRIVCFGR if value != 0 => {
+                return refused("privileged access only to TAMP (TAMP_PRIVCFGR)");
+            }
+            reg::IER | reg::SCR if value & !(ITAMP | TAMP) != 0 => return refused(RESERVED),
+            reg::IER => {
+                Domain::masks_check(self.domain.cr2, value)?;
+                self.domain.ier = value;
+            }
+            reg::SCR => self.domain.sr &= !value,
+            reg::COUNT1R => {
+                if self.domain.count() {
+                    self.internal(ITAMP8, cx)?;
+                }
+            }
+            reg::ERCFGR if value & !ERCFG0 != 0 => return refused(RESERVED),
+            reg::ERCFGR => self.domain.ercfgr = value,
             reg::BKP0R..=reg::BKP31R => {
                 let x = ((offset - reg::BKP0R) / 4) as usize;
-                if regs.is_locked(x) { 0 } else { regs.backup[x] }
+                if !self.domain.is_locked(x) && !self.domain.is_blocked() {
+                    self.domain.backup[x] = value;
+                }
+            }
+            // Read-only, or with nothing to change.
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+impl MemoryMapped for Regs {
+    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
+        let offset = self.offset(addr, size, cx)?;
+        self.catch_up(cx)?;
+        let domain = &self.domain;
+        Ok(match offset {
+            reg::CR1 => domain.cr1,
+            reg::CR2 => domain.cr2,
+            reg::CR3 => domain.cr3,
+            reg::FLTCR => domain.fltcr,
+            reg::ATCR1 => ATCR1_RESET,
+            reg::SECCFGR => domain.seccfgr,
+            reg::IER => domain.ier,
+            reg::SR => domain.sr,
+            reg::MISR => self.misr(),
+            reg::COUNT1R => domain.count,
+            reg::ERCFGR => domain.ercfgr,
+            reg::BKP0R..=reg::BKP31R => {
+                let x = ((offset - reg::BKP0R) / 4) as usize;
+                if domain.is_locked(x) || domain.is_blocked() { 0 } else { domain.backup[x] }
             }
             // Write-only, or with nothing to show.
             _ => 0,
@@ -349,27 +660,68 @@ impl MemoryMapped for Tamp {
         value: u32,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
-        let offset = self.check(addr, size, cx)?;
+        let offset = self.offset(addr, size, cx)?;
         if !cx.shared::<Shared>().dbp {
             return refused("a write to TAMP while PWR_DBPR's DBP is clear");
         }
-        self.regs.write(offset, value)?;
-        self.publish(cx);
-        Ok(())
+        self.catch_up(cx)?;
+        self.register_write(offset, value, cx)?;
+        self.catch_up(cx)
     }
 }
 
-/// Nothing here changes over time.
-impl Peripheral for Tamp {
-    fn poll(&mut self, _: &mut BusCx) {}
+impl Registers for Regs {
+    fn interrupts(&self, _: u64) -> u64 {
+        if self.misr() != 0 { 1 << self.irq } else { 0 }
+    }
 
-    /// Sections 64.7.1 to 64.7.18: "System reset: not affected".
-    fn reset(&mut self, cause: Reset, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    /// Sections 64.7.1 to 64.7.18: "System reset: not affected". Standby and
+    /// Shutdown leave the backup domain its supply.
+    fn reset(&mut self, initial: &Self, cause: Reset, _: &mut BusCx) {
         if cause == Reset::PowerOn {
-            self.regs = Regs::default();
+            // It gives back the pins as it follows them again.
+            let inputs = self.inputs;
+            self.clone_from(initial);
+            self.inputs = inputs;
+            self.inputs.domain_reset();
         }
-        self.publish(cx);
-        Ok(())
+        // Table 644: "IWDG reset when tamper flag is set".
+        let is_timeout = self.domain.sr != 0 && self.domain.cr1 & ITAMP11 != 0;
+        self.timed_out |= cause == Reset::Watchdog && is_timeout;
+        self.was_reset = true;
+        // The function starts again, and has let go of the lines.
+        self.inputs.reset();
+        (self.wakes, self.event, self.flags) = (initial.wakes, initial.event, initial.flags);
+    }
+
+    /// Refuse the modes that the chip would not go into, or not leave.
+    fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<bool, PeripheralFault> {
+        if mode.is_none() {
+            return Ok(false);
+        }
+        let shared = cx.shared::<Shared>();
+        let on = self.domain.cr1 & self.domain.ier & (ITAMP5 | TAMP) != 0;
+        let masked = match shared.stop_3_with {
+            _ if shared.standby.is_some() || !on => None,
+            Some(with) => (!with.tamp).then_some(
+                "Stop 3 mode with an interrupt of TAMP on and not as the source of WKUP8 \
+                 (PWR_WUCR1 and PWR_WUCR3), so that it does not wake the chip",
+            ),
+            None => (shared.srdamr & RTCAPBAMEN == 0).then_some(
+                "Stop mode with an interrupt of TAMP on and RCC_SRDAMR's RTCAPBAMEN clear, so \
+                 that it does not wake the chip",
+            ),
+        };
+        if let Some(what) = masked {
+            return refused(what);
+        }
+        if self.misr() != 0 {
+            return refused(
+                "Stop, Standby or Shutdown mode with a flag of TAMP and its interrupt enable set, \
+                 which aborts the entry",
+            );
+        }
+        Ok(false)
     }
 }
 

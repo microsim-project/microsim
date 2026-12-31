@@ -11,8 +11,7 @@
 //!
 //! Not modelled, and a fault: an access without its clock or while BDRST is
 //! set, a write with DBP clear, its ECC (the option BKPRAM_ECC) and its erase
-//! by RAMCFG. The tampers that would erase or block it are faults too: see
-//! [`crate::tamp::u5`].
+//! by RAMCFG. A tamper erases or blocks it: see [`crate::tamp::u5`].
 // TODO: measure on hardware: what a write without DBP does, how long the erase
 // by BDRST takes, and what the memory holds after Standby without retention.
 

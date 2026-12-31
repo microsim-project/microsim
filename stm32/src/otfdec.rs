@@ -212,6 +212,17 @@ pub struct Regions {
 }
 
 impl Regions {
+    /// Lose the keys and their CRCs, as a confirmed tamper has them erased.
+    ///
+    /// Section 3.9.3: "all OTFDEC keys are erased and encrypted regions are
+    /// read as zero until the OTFDEC is properly initialized again."
+    pub fn keys_erase(&mut self) {
+        for region in &mut self.regions {
+            (region.key, region.written) = ([0; 4], 0);
+            region.cfgr &= !KEYCRC;
+        }
+    }
+
     /// Whether ENC cuts the bus off from the OCTOSPI.
     pub fn encrypts(&self) -> bool {
         self.encrypts

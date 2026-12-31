@@ -138,6 +138,14 @@ fn a_read_of_what_has_changed_since_is_a_fault() {
     let clean: Invalidation = |b| b.range(CLEAN, 0x40, 0x4F);
     let before: Invalidation = |b| b.range(INVALIDATE, 0x00, 0x3F);
     let after: Invalidation = |b| b.range(INVALIDATE, 0x50, 0xFFF);
+    // RTCAPBEN, PWREN and DBP, and TAMP_CR2's BKERASE, which is as a tamper:
+    // table 644 has the DCACHE erased.
+    let tamper: Invalidation = |b| {
+        b.or(0x4602_0CA8, 1 << 21);
+        b.or(0x4602_0C94, 1 << 2);
+        b.mcu.write(0x4602_0828, Size::Word, 1).unwrap();
+        b.mcu.write(0x4600_7C04, Size::Word, 1 << 23).unwrap();
+    };
     for (index, (invalidate, is_stale)) in [
         (none, true),
         (full, false),
@@ -147,6 +155,7 @@ fn a_read_of_what_has_changed_since_is_a_fault() {
         (clean, true),
         (before, true),
         (after, true),
+        (tamper, false),
     ]
     .into_iter()
     .enumerate()

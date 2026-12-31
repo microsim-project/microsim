@@ -361,11 +361,11 @@ impl Pwr {
         self.requests = self.selects_stop_3() && self.wake_up.status(cx) != 0;
     }
 
-    /// Tell the RTC of Stop 3 mode, and whether its interrupt is one of the
-    /// events that end it.
+    /// Tell the RTC and TAMP of Stop 3 mode, and whether their interrupts are
+    /// among the events that end it.
     pub(super) fn stop_3_publish(&self, cx: &mut BusCx) {
-        let with_rtc = self.selects_stop_3().then(|| self.wake_up.has_rtc());
-        cx.shared_mut::<Shared>().stop_3_with_rtc = with_rtc;
+        let with = self.selects_stop_3().then(|| self.wake_up.internal());
+        cx.shared_mut::<Shared>().stop_3_with = with;
     }
 
     /// The domain of what Stop mode stops.

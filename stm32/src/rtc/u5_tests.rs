@@ -22,7 +22,7 @@ const RTC: u32 = 0x4600_7800;
 const PWR_DBPR: u32 = 0x4602_0828;
 /// RCC_AHB3ENR's PWREN, RCC_APB3ENR's RTCAPBEN and RCC_BDCR, sections 11.8.31,
 /// 11.8.36 and 11.8.49.
-pub(super) const RCC: u32 = 0x4602_0C00;
+pub(crate) const RCC: u32 = 0x4602_0C00;
 const AHB3ENR: u32 = RCC + 0x94;
 const PWREN: u32 = 1 << 2;
 const APB3ENR: u32 = RCC + 0xA8;
@@ -36,7 +36,7 @@ const BDRST: u32 = 1 << 16;
 const LSIRDY: u32 = 1 << 27;
 
 /// The vector RTC, RM0456 rev 7 table 186, and RTC_S.
-pub(super) const IRQ: u32 = 2;
+pub(crate) const IRQ: u32 = 2;
 const IRQ_S: u32 = 3;
 
 /// The LSE's start-up, in picoseconds.
@@ -45,7 +45,7 @@ const LSE_READY: u64 = 1_000_000_000;
 const CYCLE: u64 = 250_000;
 
 /// The RTC refusing something it does not model.
-pub(super) fn refused<T>(what: &'static str) -> Result<T, Fault> {
+pub(crate) fn refused<T>(what: &'static str) -> Result<T, Fault> {
     refused_by("RTC", what)
 }
 
@@ -59,13 +59,13 @@ fn refused_by<T>(peripheral: &str, what: &'static str) -> Result<T, Fault> {
     })
 }
 
-pub(super) struct Bench {
-    pub(super) mcu: Standalone,
+pub(crate) struct Bench {
+    pub(crate) mcu: Standalone,
 }
 
 /// A U545 sleeping in a WFI loop, with DBP set and the LSE as RTCCLK from cycle
 /// 0.
-pub(super) fn bench() -> Bench {
+pub(crate) fn bench() -> Bench {
     let mut b = unclocked();
     crystal_place(&mut b.mcu, ["PC14", "PC15"], LSE_HZ, Time::from_ms(1));
     b.mcu.write(BDCR, Size::Word, FROM_LSE).unwrap();
@@ -73,7 +73,7 @@ pub(super) fn bench() -> Bench {
 }
 
 /// As [`bench`], but without RTCCLK.
-pub(super) fn unclocked() -> Bench {
+pub(crate) fn unclocked() -> Bench {
     let elf = microsim_asm::thumb_asm!(
         cpu = "cortex-m33",
         "
@@ -95,7 +95,7 @@ pub(super) fn unclocked() -> Bench {
 impl Bench {
     /// Enable the clocks of PWR and the RTC and set DBP, which a system reset
     /// undoes.
-    pub(super) fn enable(&mut self) {
+    pub(crate) fn enable(&mut self) {
         for (register, bit) in [(AHB3ENR, PWREN), (APB3ENR, RTCAPBEN)] {
             let old = self.mcu.read(register, Size::Word).unwrap();
             self.mcu.write(register, Size::Word, old | bit).unwrap();
@@ -104,21 +104,21 @@ impl Bench {
     }
 
     /// Set `bits` of the register at `addr`.
-    pub(super) fn modify(&mut self, addr: u32, bits: u32) -> &mut Self {
+    pub(crate) fn modify(&mut self, addr: u32, bits: u32) -> &mut Self {
         let old = self.mcu.read(addr, Size::Word).unwrap();
         self.mcu.write(addr, Size::Word, old | bits).unwrap();
         self
     }
 
     /// Let `time` pass.
-    pub(super) fn after(&mut self, time: Time) -> &mut Self {
+    pub(crate) fn after(&mut self, time: Time) -> &mut Self {
         let until = self.mcu.sim.now() + time;
         assert_eq!(self.mcu.advance_to(until), Ok(Stop::Deadline));
         self
     }
 
     /// Let the chip run up to `cycle`.
-    pub(super) fn at(&mut self, cycle: u64) -> &mut Self {
+    pub(crate) fn at(&mut self, cycle: u64) -> &mut Self {
         let time = self.mcu.time_of_cycle(cycle);
         assert_eq!(self.mcu.advance_to(time), Ok(Stop::Deadline));
         assert_eq!(self.mcu.cycles(), cycle, "the core sleeps, so it is exactly there");
@@ -126,48 +126,48 @@ impl Bench {
     }
 
     /// Let the chip run up to the LSE's edge `k`.
-    pub(super) fn at_edge(&mut self, k: u64) -> &mut Self {
+    pub(crate) fn at_edge(&mut self, k: u64) -> &mut Self {
         self.at(self.edge(k))
     }
 
-    pub(super) fn read(&mut self, offset: u32) -> Result<u32, Fault> {
+    pub(crate) fn read(&mut self, offset: u32) -> Result<u32, Fault> {
         self.mcu.read(RTC + offset, Size::Word)
     }
 
-    pub(super) fn write(&mut self, offset: u32, value: u32) -> Result<(), Fault> {
+    pub(crate) fn write(&mut self, offset: u32, value: u32) -> Result<(), Fault> {
         self.mcu.write(RTC + offset, Size::Word, value)
     }
 
-    pub(super) fn set(&mut self, offset: u32, value: u32) -> &mut Self {
+    pub(crate) fn set(&mut self, offset: u32, value: u32) -> &mut Self {
         self.write(offset, value).unwrap();
         self
     }
 
-    pub(super) fn icsr(&mut self) -> u32 {
+    pub(crate) fn icsr(&mut self) -> u32 {
         self.read(reg::ICSR).unwrap()
     }
 
-    pub(super) fn sr(&mut self) -> u32 {
+    pub(crate) fn sr(&mut self) -> u32 {
         self.read(reg::SR).unwrap()
     }
 
     /// RTC_TR and RTC_DR, read as firmware does.
-    pub(super) fn time(&mut self) -> (u32, u32) {
+    pub(crate) fn time(&mut self) -> (u32, u32) {
         (self.read(reg::TR).unwrap(), self.read(reg::DR).unwrap())
     }
 
-    pub(super) fn unlock(&mut self) -> &mut Self {
+    pub(crate) fn unlock(&mut self) -> &mut Self {
         self.set(reg::WPR, KEY1).set(reg::WPR, KEY2)
     }
 
     /// The first cycle at or after the LSE's edge `k`.
-    pub(super) fn edge(&self, k: u64) -> u64 {
+    pub(crate) fn edge(&self, k: u64) -> u64 {
         let ps = u128::from(k) * 1_000_000_000_000 / u128::from(LSE_HZ);
         (LSE_READY + ps as u64).div_ceil(CYCLE)
     }
 
     /// The first LSE edge after the cycle the chip is at.
-    pub(super) fn next_edge(&self) -> u64 {
+    pub(crate) fn next_edge(&self) -> u64 {
         let ps = self.mcu.cycles() * CYCLE;
         let mut k = (u128::from(ps.saturating_sub(LSE_READY)) * u128::from(LSE_HZ)
             / 1_000_000_000_000) as u64;
@@ -179,7 +179,7 @@ impl Bench {
 
     /// Unlock the registers, set INIT, and run to INITF: the second RTCCLK
     /// edge after the write.
-    pub(super) fn init_enter(&mut self) -> &mut Self {
+    pub(crate) fn init_enter(&mut self) -> &mut Self {
         self.unlock().set(reg::ICSR, INIT);
         let initf = self.next_edge() + 1;
         self.at(self.edge(initf))
@@ -187,7 +187,7 @@ impl Bench {
 
     /// Set the calendar with RTC_PRER `prer` and leave initialisation mode. The
     /// edge from which the calendar counts: the fourth after INIT is cleared.
-    pub(super) fn start(&mut self, prer: u32, time: u32, date: u32) -> u64 {
+    pub(crate) fn start(&mut self, prer: u32, time: u32, date: u32) -> u64 {
         self.init_enter().set(reg::PRER, prer);
         self.set(reg::TR, time).set(reg::DR, date);
         let from = self.next_edge() + 3;
@@ -196,7 +196,7 @@ impl Bench {
     }
 
     /// Whether the core sees interrupt `irq` requested.
-    pub(super) fn requests(&self, irq: u32) -> bool {
+    pub(crate) fn requests(&self, irq: u32) -> bool {
         self.mcu.chip.io.interrupts(self.mcu.cycles()).low() >> irq & 1 != 0
     }
 }

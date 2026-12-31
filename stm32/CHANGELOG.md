@@ -33,9 +33,11 @@ What changes for users of `microsim-stm32`.
 - STM32U545: the RTC has its calendar, both alarms, the wakeup timer and its
   interrupt, on the LSE or the LSI, which RTCSEL and RTCEN in RCC_BDCR give it.
   Binary mode, calibration, the timestamp and the outputs are faults.
-- STM32U545: TAMP has its 32 backup registers, the monotonic counter and the
-  setup of its tampers. The tamper inputs, internal tamper 5, BKERASE and
-  BKBLOCK are faults, as a tamper erases SRAM2 too.
+- STM32U545: TAMP has its 32 backup registers, the monotonic counter, the tamper
+  inputs with edge detection and filtering, and internal tampers 5, 8 and 11. A
+  tamper, BKERASE or BKBLOCK erases or blocks the backup registers, SRAM2, the
+  backup SRAM and the cryptographic peripherals, and wakes the chip. An access
+  to a blocked SRAM is a fault.
 - STM32U545: deep sleep is Stop 0 to Stop 3, by PWR_CR1's LPMS, where
   it stopped the run before. The lines of EXTI wake the chip, and so does the
   RTC with RTCAPBAMEN set in RCC_SRDAMR, on MSIS or the HSI16. PWR_CR3's FSTEN
