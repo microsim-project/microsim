@@ -7,11 +7,12 @@
 //! software" (section 2.13.3). The chip here starts with the sequence
 //! over.
 //!
-//! One override is modelled, the one that firmware uses to reset the SIO
-//! at start-up: FRCE_OFF with SIO, and with or without PROC1, while
-//! FRCE_ON has PROC0. The SIO's registers then return to their reset
-//! values, which releases its spinlocks. Processor 1 has no model, so its reset
-//! does nothing here.
+//! Two overrides are modelled. FRCE_OFF with PROC1 holds processor 1 alone in
+//! reset, and it starts in the boot ROM once the bit is clear again. That is
+//! how firmware gets it back to where it waits to be launched (section 2.8.2).
+//! FRCE_OFF with SIO, and with or without PROC1, while FRCE_ON has PROC0, is
+//! what firmware uses to reset the SIO at start-up. The SIO's registers then
+//! return to their reset values, which releases its spinlocks.
 //!
 //! The datasheet does not say how the overrides combine. The model takes
 //! Raspberry Pi's word as embassy-rp's start-up code quotes it: a block
@@ -74,6 +75,11 @@ impl Psm {
         if held & !(SIO | PROC1) != 0 {
             return Err(Refused::Unmodelled("a reset of a block other than the SIO and PROC1"));
         }
+        let before = Psm::in_reset(self.on, self.off);
+        if (before ^ held) & PROC1 != 0 {
+            cx.core_reset(1, held & PROC1 != 0);
+            cx.shared_mut::<Shared>().core_1_resets += u32::from(held & PROC1 != 0);
+        }
         (self.on, self.off) = (on, off);
         let shared = cx.shared_mut::<Shared>();
         shared.sio_held = held & SIO != 0;
@@ -113,19 +119,23 @@ impl Block for Psm {
     /// RESETS has no reset for the power-on state machine.
     fn reset(&mut self) {}
 
-    fn chip_reset(&mut self, _: microsim_core::peripheral::Reset, _: &mut BusCx) {
+    fn chip_reset(&mut self, _: microsim_core::peripheral::Reset, cx: &mut BusCx) {
+        if Psm::in_reset(self.on, self.off) & PROC1 != 0 {
+            cx.core_reset(1, false);
+        }
         *self = Psm::default();
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use microsim_arm::mcu::Standalone;
     use microsim_core::peripheral::Size;
     use microsim_core::sim::net::Level;
     use microsim_core::{ComponentFault, Fault, PeripheralFault};
 
     use super::{PROC1, SIO};
-    use crate::tests::{chip, in_u1, release};
+    use crate::tests::{both_running, chip, in_u1, release};
 
     const PSM: u32 = 0x4001_0000;
     const PROC0: u32 = 1 << 15;
@@ -225,9 +235,53 @@ mod tests {
         assert_eq!(chip.write(FRCE_OFF, Size::Word, SIO), Err(unmodelled("PSM", what)));
         assert_eq!(chip.write(FRCE_OFF, Size::Word, 1 << 12), Err(unmodelled("PSM", what)));
         assert_eq!(chip.read(FRCE_OFF, Size::Word), Ok(0));
-        // Processor 1 has no model, so its reset alone changes nothing.
+    }
+
+    /// Forcing processor 1 off holds it alone in reset, and it starts from the
+    /// boot ROM again when it is let out.
+    ///
+    /// Table 199: PROC1 is bit 16 of FRCE_OFF, "Force into reset (i.e. power it
+    /// off)". Table 201: DONE has its bit too. Section 2.8.2 has
+    /// processor 1 reset "either by system reset, or explicitly resetting just
+    /// processor core 1".
+    #[test]
+    fn forcing_processor_1_off_resets_it_alone() {
+        // Each counts in r7 for ever.
+        let mut chip = both_running(&[0x01, 0x37, 0xFD, 0xE7]);
+        chip.run(300).unwrap();
+        let counted = |chip: &Standalone| [0, 1].map(|core| chip.core(core).r[7]);
+        let [first, second] = counted(&chip);
+        assert_eq!(first, second);
+        assert!(first > 50);
+
         chip.write(FRCE_OFF, Size::Word, PROC1).unwrap();
         assert_eq!(chip.read(DONE, Size::Word), Ok(0xFFFF));
+        chip.run(300).unwrap();
+        assert!(counted(&chip)[0] > first + 50);
+        let held = counted(&chip)[1];
+        chip.run(300).unwrap();
+        assert_eq!(counted(&chip)[1], held);
+
+        chip.core_mut(1).r[7] = 0;
+        chip.write(FRCE_OFF, Size::Word, 0).unwrap();
+        assert_eq!(chip.read(DONE, Size::Word), Ok(0x1_FFFF));
+        chip.run(300).unwrap();
+        assert!((50..=first).contains(&counted(&chip)[1]));
+    }
+
+    /// A reset of the chip lets processor 1 out of the reset that FRCE_OFF
+    /// holds it in.
+    ///
+    /// Table 199: PROC1 of FRCE_OFF resets to 0.
+    #[test]
+    fn a_reset_of_the_chip_lets_processor_1_out() {
+        let mut chip = both_running(&[0x01, 0x37, 0xFD, 0xE7]);
+        chip.write(FRCE_OFF, Size::Word, PROC1).unwrap();
+        chip.run(30).unwrap();
+        chip.reset(microsim_core::peripheral::Reset::External).unwrap();
+        chip.core_mut(1).r[7] = 0;
+        chip.run(300).unwrap();
+        assert!(chip.core(1).r[7] > 50);
     }
 
     /// A read of WDSEL and a write to DONE are faults.

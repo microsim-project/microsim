@@ -17,14 +17,13 @@
 //! have their input enabled. With none, nothing drives it. A clock on one such
 //! pin goes to the B input whole too.
 //!
-//! The pins' interrupts for processor 0 are modelled (section 2.19.3):
-//! a pin's levels as they are, and its edges, which INTR holds until they
-//! are cleared. The edges are those the pin's net has had since IO_BANK0
-//! came out of reset, whether an interrupt is enabled or not. A pin that
-//! is neither high nor low counts as low.
+//! The pins' interrupts are modelled (section 2.19.3): a pin's levels as they
+//! are, and its edges, which INTR holds until they are cleared. Each processor
+//! has enables, forces and a status of its own. The edges are those the pin's
+//! net has had since IO_BANK0 came out of reset, whether an interrupt is
+//! enabled or not. A pin that is neither high nor low counts as low.
 //!
-//! The status registers, the interrupts for processor 1 and the wake from
-//! dormant mode have no model.
+//! The status registers and the wake from dormant mode have no model.
 // TODO: check on hardware how long after a change of a pin the interrupt
 // is requested. The model has the level of the cycle the change falls
 // into, and requests the interrupt from the next, without the delay of
@@ -95,13 +94,14 @@ const NAMES: [&str; GPIOS.len()] = [
 
 /// INTR0, the raw interrupts of GPIO0 to GPIO7. INTR1 to INTR3 follow for
 /// the other pins, and then four registers each with processor 0's
-/// enables, its forces and its status (table 284).
+/// enables, its forces and its status, and then processor 1's (table 284).
 const INTR0: u32 = 0x0F0;
 const PROC0_INTE0: u32 = 0x100;
 const PROC0_INTF0: u32 = 0x110;
-const PROC0_INTS3: u32 = 0x12C;
+const PROC1_INTE0: u32 = 0x130;
+const PROC1_INTS3: u32 = 0x15C;
 
-const INTERRUPTS: [&str; 16] = [
+const INTERRUPTS: [&str; 28] = [
     "INTR0",
     "INTR1",
     "INTR2",
@@ -118,6 +118,18 @@ const INTERRUPTS: [&str; 16] = [
     "PROC0_INTS1",
     "PROC0_INTS2",
     "PROC0_INTS3",
+    "PROC1_INTE0",
+    "PROC1_INTE1",
+    "PROC1_INTE2",
+    "PROC1_INTE3",
+    "PROC1_INTF0",
+    "PROC1_INTF1",
+    "PROC1_INTF2",
+    "PROC1_INTF3",
+    "PROC1_INTS0",
+    "PROC1_INTS1",
+    "PROC1_INTS2",
+    "PROC1_INTS3",
 ];
 
 /// A pin's four bits in each of those registers (table 287), which the
@@ -146,7 +158,7 @@ pub(crate) const REGISTERS: &[Modelled] = &{
     let mut register = 0;
     while register < INTERRUPTS.len() {
         // The raw interrupts and the status have the pins' levels.
-        let reset = if register < 4 || register >= 12 { None } else { Some(0) };
+        let reset = if matches!(register, 0..4 | 12..16 | 24..) { None } else { Some(0) };
         let offset = INTR0 + 4 * register as u32;
         registers[NAMES.len() + register] = Modelled { name: INTERRUPTS[register], offset, reset };
         register += 1;
@@ -154,18 +166,10 @@ pub(crate) const REGISTERS: &[Modelled] = &{
     registers
 };
 
-#[derive(Clone)]
-pub(crate) struct IoBank0 {
-    /// The number of its interrupt for processor 0.
-    interrupt: u32,
-    /// The time up to which the pins' changes are in `levels` and
-    /// `edges`, if any are since IO_BANK0 came out of reset.
-    synced: Option<Time>,
-    /// Whether each pin was high then, one bit each.
-    levels: u32,
-    /// The edges that INTR0 to INTR3 hold.
-    edges: [u32; 4],
-    /// Processor 0's enables and forces.
+/// The interrupts of the pins for one processor.
+#[derive(Clone, Copy, Default)]
+struct Processor {
+    /// Its enables and forces.
     inte: [u32; 4],
     intf: [u32; 4],
     /// Its status when the pins were last looked at, and what of it was
@@ -173,22 +177,58 @@ pub(crate) struct IoBank0 {
     ints: [u32; 4],
     fresh: [u32; 4],
     raised_at: u64,
+}
+
+impl Processor {
+    /// Work the status out anew from the `raw` interrupts, at `cycle`.
+    fn update(&mut self, raw: [u32; 4], cycle: u64) {
+        for (register, raw) in raw.into_iter().enumerate() {
+            let ints = raw & self.inte[register] | self.intf[register];
+            let new = ints & !self.ints[register];
+            if new != 0 && self.raised_at != cycle {
+                (self.fresh, self.raised_at) = ([0; 4], cycle);
+            }
+            self.fresh[register] |= new;
+            self.ints[register] = ints;
+        }
+    }
+
+    /// Whether the interrupt is requested at the clock edge `cycle`. One raised
+    /// at an edge is requested from the next.
+    ///
+    /// "All interrupts are ORed together per-bank per-destination"
+    /// (section 2.19.3).
+    fn is_requested(&self, cycle: u64) -> bool {
+        let fresh = if self.raised_at == cycle { self.fresh } else { [0; 4] };
+        (0..4).any(|register| self.ints[register] & !fresh[register] != 0)
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct IoBank0 {
+    /// The numbers of its interrupt for processors 0 and 1, among the chip's
+    /// lines.
+    interrupts: [u32; 2],
+    /// The time up to which the pins' changes are in `levels` and
+    /// `edges`, if any are since IO_BANK0 came out of reset.
+    synced: Option<Time>,
+    /// Whether each pin was high then, one bit each.
+    levels: u32,
+    /// The edges that INTR0 to INTR3 hold.
+    edges: [u32; 4],
+    processors: [Processor; 2],
     /// What a pin met that has no model.
     failed: Option<&'static str>,
 }
 
 impl IoBank0 {
-    pub(crate) fn new(interrupt: u32) -> IoBank0 {
+    pub(crate) fn new(interrupts: [u32; 2]) -> IoBank0 {
         IoBank0 {
-            interrupt,
+            interrupts,
             synced: None,
             levels: 0,
             edges: [0; 4],
-            inte: [0; 4],
-            intf: [0; 4],
-            ints: [0; 4],
-            fresh: [0; 4],
-            raised_at: 0,
+            processors: Default::default(),
             failed: None,
         }
     }
@@ -247,22 +287,18 @@ impl IoBank0 {
         (self.edges[register] | levels) & BITS[register]
     }
 
-    /// Work processor 0's status out anew, at `cycle`.
+    /// Work the processors' status out anew, at `cycle`.
     fn update(&mut self, cycle: u64) {
-        for register in 0..4 {
-            let ints = self.raw(register) & self.inte[register] | self.intf[register];
-            let new = ints & !self.ints[register];
-            if new != 0 && self.raised_at != cycle {
-                (self.fresh, self.raised_at) = ([0; 4], cycle);
-            }
-            self.fresh[register] |= new;
-            self.ints[register] = ints;
+        let raw = [0, 1, 2, 3].map(|register| self.raw(register));
+        for processor in &mut self.processors {
+            processor.update(raw, cycle);
         }
     }
 
-    /// Whether GPIO `pin` has an interrupt enabled.
-    fn enabled(&self, pin: usize) -> bool {
-        self.inte[pin / 8] >> (4 * (pin % 8)) & 0xF != 0
+    /// The interrupts that either processor has enabled.
+    fn inte(&self) -> [u32; 4] {
+        let [first, second] = &self.processors;
+        std::array::from_fn(|register| first.inte[register] | second.inte[register])
     }
 
     /// Have the pins, the UARTs' receive data, which `rx` drive, and the
@@ -282,13 +318,15 @@ impl IoBank0 {
         // nets' history until a register is accessed.
         let released = cx.shared::<Shared>().bank0_released;
         let in_reset_since = self.synced.is_none_or(|synced| synced < released);
-        if in_reset_since || self.inte != [0; 4] {
+        if in_reset_since || self.inte() != [0; 4] {
             self.sync(cx);
             self.update(cx.cycle);
         }
+        let inte = self.inte();
+        let enabled = |pin: usize| inte[pin / 8] >> (4 * (pin % 8)) & 0xF != 0;
         let pads = cx.shared::<Shared>().bank0.iter().enumerate();
         let mut pins = pads.fold(0_u32, |pins, (pin, pad)| {
-            pins | u32::from(pad.has_inner_signal() || self.enabled(pin)) << pin
+            pins | u32::from(pad.has_inner_signal() || enabled(pin)) << pin
         });
         let (mut levels, mut b_drives) = ([None; 2], [Drive::HighZ; 8]);
         let (mut inputs, mut clocks) = (Vec::new(), Vec::new());
@@ -324,7 +362,7 @@ impl IoBank0 {
                     (_, drive) => drive,
                 };
             }
-            if self.enabled(pin) {
+            if enabled(pin) {
                 inputs.push(pad.net);
                 // A pin that floats with something connected to it is a
                 // finding.
@@ -415,18 +453,31 @@ fn pad(offset: u32) -> Result<usize, Refused> {
     }
 }
 
+/// The processor whose enables, forces or status the interrupt register at
+/// `offset` has, and the first register of the kind, as processor 0's. The raw
+/// interrupts are of neither.
+fn processor(offset: u32) -> (usize, u32) {
+    let first = offset & !0xC;
+    match first.checked_sub(PROC1_INTE0) {
+        Some(from_first) => (1, PROC0_INTE0 + from_first),
+        None => (0, first),
+    }
+}
+
 impl Block for IoBank0 {
     fn read(&mut self, offset: u32, cx: &mut BusCx) -> Result<u32, Refused> {
         if let Some(what) = self.failed {
             return Err(Refused::Unmodelled(what));
         }
-        if !(INTR0..=PROC0_INTS3).contains(&offset) {
+        if !(INTR0..=PROC1_INTS3).contains(&offset) {
             return Ok(cx.shared::<Shared>().bank0[pad(offset)?].io);
         }
         self.sync(cx);
         self.update(cx.cycle);
         let register = (offset as usize / 4) % 4;
-        match offset & !0xC {
+        let (processor, kind) = processor(offset);
+        let own = &self.processors[processor];
+        match kind {
             INTR0 => {
                 let pads = cx.shared::<Shared>().bank0.iter().skip(8 * register).take(8);
                 if pads.into_iter().any(|pad| !pad.input_enabled()) {
@@ -435,10 +486,10 @@ impl Block for IoBank0 {
                 }
                 Ok(self.raw(register))
             }
-            PROC0_INTE0 => Ok(self.inte[register]),
-            PROC0_INTF0 => Ok(self.intf[register]),
+            PROC0_INTE0 => Ok(own.inte[register]),
+            PROC0_INTF0 => Ok(own.intf[register]),
             // "Interrupt status after masking & forcing" (table 299).
-            _ => Ok(self.ints[register]),
+            _ => Ok(own.ints[register]),
         }
     }
 
@@ -446,15 +497,17 @@ impl Block for IoBank0 {
         if let Some(what) = self.failed {
             return Err(Refused::Unmodelled(what));
         }
-        if (INTR0..=PROC0_INTS3).contains(&offset) {
+        if (INTR0..=PROC1_INTS3).contains(&offset) {
             self.sync(cx);
             let register = (offset as usize / 4) % 4;
-            match offset & !0xC {
+            let (processor, kind) = processor(offset);
+            let own = &mut self.processors[processor];
+            match kind {
                 // The edges are cleared by a write of 1, and the levels
                 // are read-only (table 287).
                 INTR0 => self.edges[register] &= !(value & EDGES),
-                PROC0_INTE0 => self.inte[register] = value & BITS[register],
-                PROC0_INTF0 => self.intf[register] = value & BITS[register],
+                PROC0_INTE0 => own.inte[register] = value & BITS[register],
+                PROC0_INTF0 => own.intf[register] = value & BITS[register],
                 // Read-only in table 299, which does not say what a write
                 // does.
                 _ => return Err(Refused::Unmodelled("a write to a read-only register")),
@@ -486,17 +539,14 @@ impl Block for IoBank0 {
     }
 
     fn reset(&mut self) {
-        *self = IoBank0::new(self.interrupt);
+        *self = IoBank0::new(self.interrupts);
     }
 
-    /// An interrupt raised at one clock edge is requested from the next.
-    ///
-    /// "All interrupts are ORed together per-bank per-destination"
-    /// (section 2.19.3).
     fn interrupts(&self, cycle: u64) -> u64 {
-        let fresh = if self.raised_at == cycle { self.fresh } else { [0; 4] };
-        let requested = (0..4).any(|register| self.ints[register] & !fresh[register] != 0);
-        if requested { 1 << self.interrupt } else { 0 }
+        let line = |processor: usize| {
+            u64::from(self.processors[processor].is_requested(cycle)) << self.interrupts[processor]
+        };
+        line(0) | line(1)
     }
 }
 
@@ -835,17 +885,15 @@ mod tests {
         );
     }
 
-    /// The pins' status registers and the interrupt registers of processor 1
-    /// and of the wake from dormant mode fault, naming the register.
+    /// The pins' status registers and the interrupt registers of the wake from
+    /// dormant mode fault, naming the register.
     ///
     /// Table 284: each pin's status register is before its control register,
-    /// PROC1_INTE0 is at 0x130 and DORMANT_WAKE_INTE0 at 0x160.
+    /// and DORMANT_WAKE_INTE0 is at 0x160.
     #[test]
     fn the_status_registers_and_the_other_interrupt_registers_have_no_model() {
         let mut chip = chip();
-        for (offset, name) in
-            [(0x00, "GPIO0_STATUS"), (0x130, "PROC1_INTE0"), (0x160, "DORMANT_WAKE_INTE0")]
-        {
+        for (offset, name) in [(0x00, "GPIO0_STATUS"), (0x160, "DORMANT_WAKE_INTE0")] {
             let register = Some(name.into());
             assert_eq!(
                 chip.read(IO_BANK0 + offset, Size::Word),
@@ -867,6 +915,7 @@ mod interrupt_tests {
     use microsim_core::sim::{Sim, Time};
     use microsim_core::{ComponentFault, Fault, FindingKind, PeripheralFault};
 
+    use crate::rp2040::{Config, device};
     use crate::tests::{config, in_u1, release, rom_with};
 
     const IO_BANK0: u32 = 0x4001_4000;
@@ -894,19 +943,23 @@ mod interrupt_tests {
     /// A chip whose ROM loops, so that time passes, with a host on GPIO15 that
     /// drives it high, and the user bank's pads out of reset.
     fn chip() -> (Standalone, DriverId) {
+        chip_with(config(&rom_loop()))
+    }
+
+    /// The image of a ROM with a nop, and a branch back to it.
+    fn rom_loop() -> Vec<u8> {
+        rom_with(&[0xC0, 0x46, 0xFD, 0xE7])
+    }
+
+    fn chip_with(config: Config) -> (Standalone, DriverId) {
         let mut sim = Sim::new();
         let rails = sim.supply_add("VCC", "GND", 3.3);
         let wire = sim.net_add("HOST");
         let host =
             sim.component_build("bench", None).on(rails).driver_add(wire, Electrical::PLACEHOLDER);
         sim.drive(host, Drive::High);
-        // nop, and a branch back to it.
-        let rom = rom_with(&[0xC0, 0x46, 0xFD, 0xE7]);
-        let id = Mcu::builder("U1", config(&rom))
-            .pad("GPIO15", wire)
-            .rails(rails)
-            .build(&mut sim)
-            .unwrap();
+        let id =
+            Mcu::builder("U1", config).pad("GPIO15", wire).rails(rails).build(&mut sim).unwrap();
         let mut chip = Standalone { sim, id, rails };
         release(&mut chip, "IO_BANK0");
         release(&mut chip, "PADS_BANK0");
@@ -1054,6 +1107,37 @@ mod interrupt_tests {
         drive(&mut chip, host, Drive::Low);
         assert!(chip.cpu.scs.is_pending(IRQ0 + 13));
         assert_eq!(read(&mut chip, INTS1), EDGE_LOW);
+    }
+
+    /// Each processor has enables, forces and a status of its own, and the
+    /// bank's interrupt 13 is another for each.
+    ///
+    /// Section 2.19.3: "There are enable, status, and force registers for three
+    /// interrupt destinations: proc 0, proc 1, and dormant_wake". Section
+    /// 2.3.2: "there is one GPIO interrupt per bank, per core. These are
+    /// completely independent". Table 284: PROC1_INTE1 is at 0x134, PROC1_INTF1
+    /// at 0x144 and PROC1_INTS1 at 0x154. Tables 304, 308 and 312 have the same
+    /// bits as processor 0's.
+    #[test]
+    fn each_processor_has_the_pins_interrupts_it_enables() {
+        let own = |processor: u32| [INTE1, INTF1, INTS1].map(|at| at + 0x30 * processor);
+        for processor in [0, 1] {
+            let (mut chip, host) = chip_with(Config::new(device(), &rom_loop()));
+            let pending =
+                |chip: &Standalone| [0, 1].map(|core| chip.core(core).scs.is_pending(IRQ0 + 13));
+            let ([inte, intf, ints], [_, _, other]) = (own(processor), own(1 - processor));
+
+            chip.write(inte, Size::Word, EDGE_LOW).unwrap();
+            chip.run(4).unwrap();
+            assert_eq!(pending(&chip), [false; 2]);
+            drive(&mut chip, host, Drive::Low);
+            assert_eq!([ints, other].map(|at| read(&mut chip, at)), [EDGE_LOW, 0]);
+            assert_eq!(pending(&chip), [processor == 0, processor == 1]);
+
+            chip.write(intf, Size::Word, 1).unwrap();
+            assert_eq!(read(&mut chip, intf), 1);
+            assert_eq!([ints, other].map(|at| read(&mut chip, at)), [EDGE_LOW | 1, 0]);
+        }
     }
 
     /// A level interrupt is over when the pin leaves the level.

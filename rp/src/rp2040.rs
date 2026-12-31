@@ -14,14 +14,14 @@
 //!
 //! # What is modelled
 //!
-//! The core, the memories, and of the peripherals what the boot ROM's
-//! first instructions touch: the SIO's CPUID, the cause of the last reset,
+//! Both cores, the memories, and of the peripherals what the boot ROM's
+//! first instructions touch: the SIO, the cause of the last reset,
 //! the reset controller, the pad controls, the watchdog's scratch
 //! registers, the testbench manager's platform, the power-on state
-//! machine's reset of the SIO, the ring oscillator's range and divider,
-//! the start of the crystal oscillator, the PLLs, the clock generators,
-//! the watchdog's tick generator, the timer, and the clocks' wake enables
-//! and the NMI masks, both only as they are after reset. The pins
+//! machine's reset of the SIO and of core 1, the ring oscillator's range and
+//! divider, the start of the crystal oscillator, the PLLs, the clock
+//! generators, the watchdog's tick generator, the timer, and the clocks' wake
+//! enables and the NMI masks, both only as they are after reset. The pins
 //! of the user bank, [`GPIOS`], and of the QSPI bank, [`PINS`], have their
 //! pulls, and the SIO drives and reads them. A low level on [`RUN`] resets
 //! the chip and holds it in reset. TESTEN and the debug pins, SWCLK and SWD,
@@ -38,6 +38,15 @@
 //! runs the code there. The USB controller is a full-speed device on the pins
 //! of [`USB`]. The ADC converts the voltages of GPIO26 to GPIO29 and of the
 //! temperature sensor.
+//!
+//! Core 1 runs from reset too. The boot ROM has it sleep until core 0 launches
+//! it through the FIFOs of the SIO (section 2.8.2). [`Mcu::core`] gives it by
+//! its number, and `cpu` is core 0.
+//!
+//! The cores do not get in each other's way at the memories: on the chip an
+//! access "may have to wait longer due to contention from other system bus
+//! masters" (section 2.3.1), such as the other core when both are in the same
+//! bank of the SRAM. The chip here runs such code too fast.
 //!
 //! The other registers are on the bus without a model: touching one stops
 //! the run with a fault that names the register, at its plain address or
@@ -57,7 +66,7 @@ use std::sync::OnceLock;
 
 use microsim_arm::mcu::{Builder, Describe};
 pub use microsim_arm::mcu::{Mcu, Standalone};
-use microsim_core::chip::{BuildError, NoSuchPad, SupplyPin, Wiring, oscillator};
+use microsim_core::chip::{BuildError, NoSuchPad, SecondCore, SupplyPin, Wiring, oscillator};
 pub use microsim_core::param::Param;
 use microsim_core::param::{Parameter, Params};
 use microsim_core::part::SetupError;
@@ -221,13 +230,33 @@ pub struct Config {
     rom: Vec<u8>,
     params: Params,
     temperature: Option<Measured<f64>>,
+    /// Core 1 stays in reset until the power-on state machine lets it out of
+    /// one, for tests with a ROM of their own that is for core 0 only.
+    core_1_held: bool,
 }
+
+/// Where the interrupt lines start that core 1 has for itself: IO_BANK0's, as
+/// its interrupt has other pins for each core. They come after the chip's 26
+/// interrupts and the 32 lines a core has at most.
+pub(crate) const CORE_1_LINES: u32 = 40;
 
 impl Config {
     /// The part `device` with `rom` as its boot ROM, and its parameters as the
     /// simulation chooses them.
     pub fn new(device: &'static Chip, rom: &[u8]) -> Config {
-        Config { device, rom: rom.to_vec(), params: Params::default(), temperature: None }
+        Config {
+            device,
+            rom: rom.to_vec(),
+            params: Params::default(),
+            temperature: None,
+            core_1_held: false,
+        }
+    }
+
+    /// The same chip with core 1 in reset.
+    #[cfg(test)]
+    pub(crate) fn core_1_held(self) -> Config {
+        Config { core_1_held: true, ..self }
     }
 
     /// The same chip with `rom` as its boot ROM.
@@ -489,10 +518,18 @@ fn io_bank0_add(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
     let [interrupt] = rules.interrupts[..] else {
         panic!("the description of IO_BANK0 has one interrupt")
     };
-    let block = IoBank0::new(interrupt);
+    let block = IoBank0::new([interrupt, CORE_1_LINES + interrupt]);
     let bank = Bus { block, names: rules.names, reset: rules.reset };
     let bank = Async::new(bank, move |cx| io_bank0::follow(cx, tx, rx, b)).between_edges();
     cx.builder.peripheral(name, range.0, range.1, bank);
+}
+
+/// Add the SIO, with the interrupts of its FIFOs for each core.
+fn sio_add(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
+    let interrupts =
+        rules.interrupts[..].try_into().expect("the SIO's description has two interrupts");
+    let sio = Bus { block: Sio::new(interrupts), names: rules.names, reset: rules.reset };
+    cx.builder.peripheral(name, range.0, range.1, sio);
 }
 
 /// Add a PIO block, PIO0 or else PIO1, with its interrupts IRQ_0 and IRQ_1.
@@ -599,7 +636,7 @@ fn model(kind: &str) -> Option<Model> {
         "psm" => model(psm::REGISTERS, add::<Psm>),
         "resets" => model(resets::REGISTERS, add::<Resets>),
         "rosc" => model(rosc::REGISTERS, add::<Rosc>),
-        "sio" => model(sio::REGISTERS, add::<Sio>),
+        "sio" => model(sio::REGISTERS, sio_add),
         "spi" => model(spi::REGISTERS, spi_add),
         "i2c" => model(i2c::REGISTERS, i2c_add),
         "xosc" => model(xosc::REGISTERS, add::<Xosc>),
@@ -665,11 +702,26 @@ impl Describe for Config {
             systick_divider: core.systick.map(|systick| systick.divider),
             systick_calib: core.systick.map_or(0, |systick| systick.calibration),
             stop_on_hard_fault: false,
-            deep_sleep: false,
+            // What sleeps with a core in deep sleep is what the clocks' sleep
+            // enables say, which have a model only as after reset, when nothing
+            // does.
+            // TODO: "It can take a few cycles to wake from a DEEPSLEEP state"
+            // (section 2.4.2.8.4). Check on hardware how many.
+            deep_sleep: true,
         };
         let rosc_hz = rosc_hz(chip, &self.params, sim).or_else(error)?;
         let mut builder = Builder::new(&chip.name, config, rosc_hz);
         builder.rom("rom", rom_start, self.rom).memory("sram", sram_start, sram_size, true, 0);
+        // The two have the same interrupts but IO_BANK0's (section 2.3.2).
+        let Some(io_bank0) = chip.peripheral("IO_BANK0").and_then(|bank| bank.interrupts.first())
+        else {
+            return error("its description has no interrupt of IO_BANK0");
+        };
+        builder.second_core(SecondCore {
+            own: 1 << io_bank0.number,
+            own_from: CORE_1_LINES,
+            held: self.core_1_held,
+        });
         let xip = pad::QSPI.map(|name| sim.net_add(name.replace("QSPI", "XIP")));
         let windows = [memory("xip")?, memory("xip_cache")?];
         let uart = [0, 1].map(|index| uart::Outputs::new(sim, index));
@@ -1014,7 +1066,6 @@ mod tests {
     #[test]
     fn touching_a_peripheral_stops_the_run_and_names_the_register() {
         let mut chip = Standalone::new(config(&rom())).unwrap();
-        assert_eq!(chip.read(0xD000_0050, Size::Word), Err(no_model("SIO", Some("FIFO_ST"), 0x50)));
         assert_eq!(
             chip.write(0x4000_C004, Size::Word, 0),
             Err(no_model("RESETS", Some("WDSEL"), 4))

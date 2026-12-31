@@ -116,14 +116,38 @@ fn spi() -> &'static [u8] {
     )
 }
 
-/// A boot ROM that starts the program in `elf`, with the stack at the top of
-/// the SRAM.
-fn rom(elf: &[u8]) -> Vec<u8> {
+/// Has core 1 sleep for good, and core 0 go on at 0x200.
+fn start() -> &'static [u8] {
+    thumb_asm!(
+        "
+            ldr r0, =0xD0000000     @ the SIO
+            ldr r0, [r0]            @ CPUID
+            cmp r0, #0
+            beq 2f
+            cpsid i
+        1:  wfi
+            b 1b
+        2:  ldr r0, =0x201
+            bx r0
+        "
+    )
+}
+
+/// The code of the program in `elf`.
+fn code(elf: &[u8]) -> Vec<u8> {
     let segments = elf_parse(elf, EM_ARM).unwrap();
     let [program] = &segments[..] else { panic!("the program is one segment") };
+    program.data.clone()
+}
+
+/// A boot ROM that starts the program in `elf` on core 0, with the stack at the
+/// top of the SRAM.
+fn rom(elf: &[u8]) -> Vec<u8> {
     let mut rom = vec![0; 0x4000];
     rom[..4].copy_from_slice(&0x2004_2000_u32.to_le_bytes());
     rom[4..8].copy_from_slice(&0x0000_0101_u32.to_le_bytes());
-    rom[0x100..0x100 + program.data.len()].copy_from_slice(&program.data);
+    for (at, program) in [(0x100, code(start())), (0x200, code(elf))] {
+        rom[at..at + program.len()].copy_from_slice(&program);
+    }
     rom
 }

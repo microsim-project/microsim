@@ -1,10 +1,11 @@
 //! The SIO, the single-cycle IO block: RP2040 datasheet section 2.3.1.
 //!
-//! CPUID, the registers of the pins, the spinlocks, the integer divider and the
-//! interpolators are modelled, the last two in [`divider`] and
-//! [`interpolator`]. The chip has one processor here, core 0,
-//! so CPUID reads 0. On the chip, core 1 sleeps in the boot ROM until core 0
-//! wakes it through the SIO's FIFOs, which have no model.
+//! It is on the I/O port of both processors. The registers of the pins and the
+//! spinlocks are the same for both. CPUID, the FIFOs between the processors, in
+//! [`fifo`], the integer divider, in [`divider`], and the interpolators, in
+//! [`interpolator`], are each processor's own at the same addresses. Of two
+//! accesses in one cycle the SIO takes that of core 0 first (sections 2.3.1.2
+//! and 2.3.1.3).
 //!
 //! GPIO_IN reads the pins of the user bank through their pads, see
 //! [`crate::pad`]: "the input is always connected, so software can check
@@ -14,15 +15,16 @@
 //! registers are the same for the pins of the QSPI bank.
 //!
 //! A spinlock is claimed by a read and released by a write (section
-//! 2.3.1.3). With one processor, a claim only fails for a lock that the
-//! firmware holds already.
+//! 2.3.1.3).
 
 mod divider;
+mod fifo;
 mod interpolator;
 
 use microsim_core::peripheral::BusCx;
 
 use self::divider::Divider;
+use self::fifo::Fifos;
 use self::interpolator::Interpolator;
 use crate::Shared;
 use crate::bus::{Block, Modelled, Refused};
@@ -64,6 +66,9 @@ pub(crate) const REGISTERS: &[Modelled] = &[
     Modelled { name: "GPIO_HI_OE_SET", offset: 0x044, reset: None },
     Modelled { name: "GPIO_HI_OE_CLR", offset: 0x048, reset: None },
     Modelled { name: "GPIO_HI_OE_XOR", offset: 0x04C, reset: None },
+    Modelled { name: "FIFO_ST", offset: 0x050, reset: Some(0x2) },
+    Modelled { name: "FIFO_WR", offset: 0x054, reset: Some(0) },
+    Modelled { name: "FIFO_RD", offset: 0x058, reset: None },
     Modelled { name: "SPINLOCK_ST", offset: SPINLOCK_ST, reset: Some(0) },
     Modelled { name: "DIV_UDIVIDEND", offset: 0x060, reset: Some(0) },
     Modelled { name: "DIV_UDIVISOR", offset: 0x064, reset: Some(0) },
@@ -170,14 +175,22 @@ fn interpolator(offset: u32) -> (usize, u32) {
     ((at / interpolator::SIZE) as usize, at % interpolator::SIZE)
 }
 
+/// What the SIO has for each processor.
 #[derive(Default)]
+struct Own {
+    divider: Divider,
+    /// INTERP0 and INTERP1.
+    interpolators: [Interpolator; 2],
+}
+
 pub(crate) struct Sio {
+    /// The numbers of the FIFOs' interrupts, for processor 0 and 1.
+    interrupts: [u32; 2],
     /// The spinlocks that are claimed, one bit each.
     locks: u32,
-    /// The divider of processor 0.
-    divider: Divider,
-    /// The interpolators INTERP0 and INTERP1 of processor 0.
-    interpolators: [Interpolator; 2],
+    fifos: Fifos,
+    /// What processors 0 and 1 have for themselves.
+    own: [Own; 2],
     /// How often the power-on state machine had reset the SIO when its
     /// registers were last accessed.
     resets: u32,
@@ -195,12 +208,17 @@ fn held(cx: &BusCx) -> Result<(), Refused> {
 }
 
 impl Sio {
+    pub(crate) fn new(interrupts: [u32; 2]) -> Sio {
+        Sio { interrupts, locks: 0, fifos: Fifos::default(), own: Default::default(), resets: 0 }
+    }
+
     /// Return to the state after reset if the power-on state machine has
     /// reset the SIO since the last access.
     fn catch_up(&mut self, cx: &BusCx) {
         let resets = cx.shared::<Shared>().sio_resets;
         if resets != self.resets {
-            *self = Sio { resets, ..Sio::default() };
+            let fifos = self.fifos.after_reset();
+            *self = Sio { resets, fifos, ..Sio::new(self.interrupts) };
         }
     }
 }
@@ -210,8 +228,9 @@ impl Block for Sio {
         held(cx)?;
         self.catch_up(cx);
         match offset {
-            // "Value is 0 when read from processor core 0" (table 18).
-            CPUID => Ok(0),
+            // "Value is 0 when read from processor core 0, and 1 when read
+            // from processor core 1" (table 18).
+            CPUID => Ok(cx.core() as u32),
             // "Input value for GPIO0...29" (table 19).
             GPIO_IN => {
                 let pads = cx.shared::<Shared>().bank0;
@@ -240,10 +259,11 @@ impl Block for Sio {
                 self.locks |= lock;
                 Ok(if free { lock } else { 0 })
             }
-            divider::FIRST..=divider::LAST => self.divider.read(offset, cx),
+            fifo::FIRST..=fifo::LAST => self.fifos.read(offset, cx),
+            divider::FIRST..=divider::LAST => self.own[cx.core()].divider.read(offset, cx),
             interpolator::FIRST..=interpolator::LAST => {
                 let (number, register) = interpolator(offset);
-                self.interpolators[number].read(register)
+                self.own[cx.core()].interpolators[number].read(register)
             }
             // Write-only in tables 22 to 24, 26 to 28, 30 to 32 and 34 to
             // 36, which do not say what a read returns.
@@ -270,10 +290,11 @@ impl Block for Sio {
                 self.locks &= !(1 << ((offset - SPINLOCK0) / 4));
                 Ok(())
             }
-            divider::FIRST..=divider::LAST => self.divider.write(offset, value, cx),
+            fifo::FIRST..=fifo::LAST => self.fifos.write(offset, value, cx),
+            divider::FIRST..=divider::LAST => self.own[cx.core()].divider.write(offset, value, cx),
             interpolator::FIRST..=interpolator::LAST => {
                 let (number, register) = interpolator(offset);
-                self.interpolators[number].write(number, register, value)
+                self.own[cx.core()].interpolators[number].write(number, register, value)
             }
             GPIO_OUT..=GPIO_HI_OE_XOR => {
                 let hi = offset >= GPIO_HI_OUT;
@@ -303,10 +324,23 @@ impl Block for Sio {
         }
     }
 
+    /// The power-on state machine's reset of the SIO ends the interrupts at
+    /// once, without an access.
+    fn poll(&mut self, cx: &mut BusCx) {
+        self.catch_up(cx);
+    }
+
+    fn interrupts(&self, cycle: u64) -> u64 {
+        let requested = self.fifos.requested(cycle);
+        let line = |core: usize| u64::from(requested >> core & 1) << self.interrupts[core];
+        line(0) | line(1)
+    }
+
     /// RESETS has no reset for the SIO. A reset of the chip releases the
-    /// spinlocks and resets the divider and the interpolators.
+    /// spinlocks, empties the FIFOs and resets the dividers and the
+    /// interpolators.
     fn reset(&mut self) {
-        *self = Sio { resets: self.resets, ..Sio::default() };
+        *self = Sio { resets: self.resets, ..Sio::new(self.interrupts) };
     }
 }
 
@@ -317,7 +351,7 @@ mod tests {
     use microsim_core::peripheral::Size;
     use microsim_core::{ComponentFault, PeripheralFault};
 
-    use crate::tests::{chip_running, code, in_u1};
+    use crate::tests::{both_running, chip_running, code, in_u1};
 
     const SIO: u32 = 0xD000_0000;
 
@@ -325,13 +359,103 @@ mod tests {
         crate::tests::chip()
     }
 
-    /// CPUID reads 0, as the only processor is core 0.
+    /// CPUID reads the number of the processor that reads it.
     ///
     /// RP2040-datasheet build 4c5ccacb2c2f table 18: CPUID, at offset 0 (table
-    /// 17), reads 0 "from processor core 0".
+    /// 17), "is 0 when read from processor core 0, and 1 when read from
+    /// processor core 1".
     #[test]
-    fn cpuid_reads_0_on_the_only_core() {
-        assert_eq!(chip().read(SIO, Size::Word), Ok(0));
+    fn cpuid_reads_the_number_of_the_core() {
+        let mut chip = both_running(&code(thumb_asm!(
+            "
+                ldr r0, =0xD0000000
+                ldr r1, [r0]
+                b .
+            "
+        )));
+        chip.cpu.r[1] = 7;
+        chip.run(20).unwrap();
+        assert_eq!([0, 1].map(|core| chip.core(core).r[1]), [0, 1]);
+    }
+
+    /// Of two processors that claim a spinlock in the same cycle, core 0 gets
+    /// it.
+    ///
+    /// Section 2.3.1.3: "If both cores try to claim the same lock on the same
+    /// clock cycle, core 0 succeeds."
+    #[test]
+    fn core_0_gets_a_spinlock_that_both_claim_at_once() {
+        let mut chip = both_running(&code(thumb_asm!(
+            "
+                ldr r0, =0xD0000100
+                ldr r1, [r0]
+                b .
+            "
+        )));
+        chip.run(20).unwrap();
+        assert_eq!([0, 1].map(|core| chip.core(core).r[1]), [1, 0]);
+    }
+
+    /// Both processors' writes to the pins in one cycle take effect, core 0's
+    /// first.
+    ///
+    /// Section 2.3.1.2: "If both processors write to an OUT or OE register (or
+    /// any of its SET/CLR/XOR aliases) on the same clock cycle, the result is
+    /// as though core 0 wrote first, and core 1 wrote immediately afterward.
+    /// For example, if core 0 SETs a bit, and core 1 simultaneously XORs it,
+    /// the bit will be set to 0".
+    #[test]
+    fn writes_to_the_pins_in_one_cycle_apply_core_0s_first() {
+        // Core 0 sets 0b0011, and core 1 toggles 0b0110.
+        let mut chip = both_running(&code(thumb_asm!(
+            "
+                ldr r0, =0xD0000000
+                ldr r1, [r0]
+                adr r2, 1f
+                lsls r1, r1, #3
+                adds r2, r2, r1
+                ldm r2!, {r3, r4}
+                adds r0, r0, r3
+                str r4, [r0]
+                b .
+                .balign 4
+            1:  .word 0x14, 0b0011, 0x1C, 0b0110
+            "
+        )));
+        chip.run(40).unwrap();
+        assert_eq!(chip.read(SIO + 0x10, Size::Word), Ok(0b0101));
+    }
+
+    /// Each processor has a divider and interpolators of its own.
+    ///
+    /// Section 2.3.1.5: "The SIO provides one 8-cycle signed/unsigned
+    /// divide/modulo module to each of the cores", and section 2.3.1.6: "Each
+    /// core is equipped with two interpolators".
+    #[test]
+    fn each_core_has_a_divider_and_interpolators_of_its_own() {
+        // Each divides 100 by 7 plus its number and sets BASE0 of INTERP1.
+        let mut chip = both_running(&code(thumb_asm!(
+            "
+                ldr r0, =0xD0000000
+                ldr r1, [r0]
+                adds r1, r1, #7
+                movs r2, #100
+                str r2, [r0, #0x60]
+                str r1, [r0, #0x64]
+                movs r3, #0xC8
+                str r1, [r0, r3]
+                movs r2, #20
+            1:  subs r2, r2, #1
+                bne 1b
+                ldr r4, [r0, #0x70]
+                ldr r5, [r0, #0x74]
+                ldr r6, [r0, r3]
+                b .
+            "
+        )));
+        chip.run(150).unwrap();
+        let results = [0, 1].map(|core| chip.core(core).r[4..7].to_vec());
+        assert_eq!(results, [[14, 2, 7], [12, 4, 8]]);
     }
 
     /// A write to CPUID faults as not modelled.

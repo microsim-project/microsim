@@ -19,7 +19,7 @@ const RESET_CLR: u32 = 0x4000_C000 + 0x3000;
 const PAD_GPIO4: u32 = 0x4001_C014;
 
 fn config() -> Config {
-    Config::new(device(), &rom())
+    Config::new(device(), &rom()).core_1_held()
 }
 
 /// The resistance in ohms, rounded, that `pin` of `chip` has to the rail that

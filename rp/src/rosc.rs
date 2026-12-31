@@ -251,7 +251,7 @@ mod tests {
     #[test]
     fn the_oscillator_runs_at_18_to_12_mhz_after_reset() {
         let after_reset = |param| {
-            let config = Config::new(device(), &rom()).param("fROSC", param).unwrap();
+            let config = Config::new(device(), &rom()).core_1_held().param("fROSC", param).unwrap();
             hz(&Standalone::new(config).unwrap())
         };
         assert_eq!(after_reset(Param::Minimum), 1_800_000);
@@ -268,7 +268,7 @@ mod tests {
     #[test]
     fn a_fast_oscillator_exceeds_the_highest_clk_sys_where_a_nominal_one_does_not() {
         let undivided = |param| {
-            let config = Config::new(device(), &rom()).param("fROSC", param).unwrap();
+            let config = Config::new(device(), &rom()).core_1_held().param("fROSC", param).unwrap();
             Standalone::new(config).unwrap().write(DIV, Size::Word, 0xAA0 + 1)
         };
         assert_eq!(undivided(Param::Typical), Ok(()));

@@ -123,6 +123,8 @@ struct Shared {
     sio_held: bool,
     /// How often it has put the SIO into reset.
     sio_resets: u32,
+    /// How often it has put processor 1 into reset.
+    core_1_resets: u32,
     /// The clock domain of the USB controller, which the clock generators run
     /// while `clk_usb` is at 48 MHz.
     clk_usb: DomainId,
@@ -235,6 +237,7 @@ impl Shared {
             uart,
             sio_held: false,
             sio_resets: 0,
+            core_1_resets: 0,
             clk_usb: DomainId::CHIP,
             usb_attached: false,
             usb_resets: 0,
@@ -301,8 +304,10 @@ mod tests {
 
     /// What an RP2040 with `rom` as its boot ROM is built from, with its ring
     /// oscillator at the nominal 6.5 MHz, so that tests know its times.
+    ///
+    /// Core 1 stays in reset, as the tests' ROMs are for core 0.
     pub(crate) fn config(rom: &[u8]) -> Config {
-        Config::new(device(), rom).param("fROSC", Param::Typical).unwrap()
+        Config::new(device(), rom).param("fROSC", Param::Typical).unwrap().core_1_held()
     }
 
     /// An RP2040 with [`rom`] as its boot ROM.
@@ -404,6 +409,12 @@ mod tests {
     /// vector.
     pub(crate) fn chip_running(program: &[u8]) -> Standalone {
         Standalone::new(config(&rom_with(program))).unwrap()
+    }
+
+    /// As [`chip_running`], but with both cores running the program.
+    pub(crate) fn both_running(program: &[u8]) -> Standalone {
+        let config = Config::new(device(), &rom_with(program));
+        Standalone::new(config.param("fROSC", Param::Typical).unwrap()).unwrap()
     }
 
     /// The code of a program from `thumb_asm!`, to put where a test wants

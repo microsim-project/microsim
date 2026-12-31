@@ -21,6 +21,16 @@ What changes for users of `microsim-rp`.
   two. Firmware that toggles pins or counts cycles there runs at another speed.
 - RP2040: the SIO's divider has its results 8 cycles after the write of an
   operand, and not 9, so that a fixed delay of 8 cycles is enough.
+- RP2040: models core 1, which runs from reset, as on the chip. The boot ROM has
+  it sleep until core 0 launches it, as `multicore_launch_core1` of the Pico SDK
+  does. It has its own CPUID, divider, interpolators and interrupts of
+  IO_BANK0's pins, PROC1_INTE0 to PROC1_INTS3. The FIFOs between the cores are
+  modelled with their interrupts, and the power-on state machine's FRCE_OFF
+  resets core 1 alone. `Mcu::core` gives a core by its number, and `cpu` is core
+  0. Breaking for a boot ROM of your own, which now runs on both cores.
+- RP2040: the two cores do not slow each other down at the memories, as they do
+  on the chip when both access the same bank.
+- RP2040: a core can go to deep sleep, with SLEEPDEEP set. It was a fault.
 
 ## 0.2.0
 

@@ -203,7 +203,7 @@ fn count_two(drives: [Drive; 2]) -> u32 {
     let mut bench = sim.component_build("bench", None).on(rails);
     let hosts = wires.map(|wire| bench.driver_add(wire, Electrical::PLACEHOLDER));
     let rom = rom_with(&[0xC0, 0x46, 0xFD, 0xE7]);
-    let chip = Mcu::builder("U1", Config::new(device(), &rom));
+    let chip = Mcu::builder("U1", Config::new(device(), &rom).core_1_held());
     let chip = chip.pad("GPIO3", wires[0]).pad("GPIO19", wires[1]).rails(rails);
     let id = chip.build(&mut sim).unwrap();
     let mut chip = Standalone { sim, id, rails };
