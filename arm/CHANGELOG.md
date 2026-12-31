@@ -19,8 +19,15 @@ What changes for users of `microsim-arm`.
   state besides, or stays in Non-secure state. The SAU and the chip's
   `v8m::Idau` tell what each address belongs to, and an access or a fetch that
   they forbid raises a SecureFault. Secure code calls Non-secure code with BXNS
-  and BLXNS, and Non-secure code calls Secure code through SG. An exception that
-  would change the state stops the run.
+  and BLXNS, and Non-secure code calls Secure code through SG. An exception of
+  either state interrupts code of either, with r4 to r11 and the floating-point
+  state of Secure code stacked and cleared for a Non-secure handler. The cycles
+  that this adds are provisional.
+- VLSTM and VLLDM move the floating-point state on an ARMv8-M core with the
+  Security Extension, and FPCCR.TS adds S16 to S31 to what an exception stacks.
+- An exception entry, a return or a lazy save on an ARMv8-M core that would move
+  the floating-point state while CPACR or NSACR denies access raises a NOCP
+  UsageFault.
 - BLX to an EXC_RETURN value branches to that address on an ARMv8-M core, and no
   longer returns from the exception.
 - `v8m::cpu::cpuid` has the values of `v8m::Config::cpuid` for the Cortex-M33
@@ -28,7 +35,7 @@ What changes for users of `microsim-arm`.
   has ID_PFR0 and ID_PFR1.
 - Breaking: `v7m::scs::Fault` has new variants, which only an ARMv8-M core
   raises: `DataAccess`, `Stacking`, `Unstacking` and `LazySave`, with an MPU, and
-  `Secure`, with the Security Extension.
+  `Secure` and `VectorTable`, with the Security Extension.
 - An ARMv8-M core with the FPU runs FPv5-SP's data processing, with VSEL,
   VMAXNM, VMINNM, VRINT and the VCVT with a rounding mode that it adds to
   FPv4-SP. It stopped the run before. The cycles are the Cortex-M4's, and

@@ -707,16 +707,6 @@ fn wfi_wakes_with_primask_of_either_state_set() {
     assert_eq!((m.cpu.sleeping(), m.cpu.ipsr), (false, 0));
 }
 
-/// An exception that the Non-secure state handles stops the run in Secure
-/// state.
-#[test]
-fn an_exception_of_the_other_state_stops_the_run() {
-    let mut m = secure_machine();
-    poke_ns(&mut m, ICSR, 1 << 28);
-    let what = "an exception that the other Security state handles";
-    assert!(matches!(m.step(), Err(ComponentFault::Unsupported { what: w, .. }) if w == what));
-}
-
 // ---- memory ----
 
 /// TT_RESP of `addr` in Secure state: S, SRVALID and SREGION, and NSRW and NSR.

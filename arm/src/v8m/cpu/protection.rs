@@ -8,7 +8,7 @@
 use super::super::mpu::{Found, is_device};
 use super::{Cpu, Fault, Raised, Thumb2, Trap, UNALIGNED_DEVICE, Violation};
 use crate::ComponentFault;
-use crate::nvic::exception::{HARD_FAULT, MEM_MANAGE, SECURE_FAULT};
+use crate::nvic::exception::{HARD_FAULT, MEM_MANAGE, SECURE_FAULT, USAGE_FAULT};
 use crate::thumb2::memory::Access;
 
 /// TT_RESP's MRVALID, R and RW, "Readable" and "Read and writable" (section
@@ -137,6 +137,21 @@ impl Cpu {
         Ok(())
     }
 
+    /// Check the loads or the stores of the `words` words from `addr` up, which
+    /// an instruction makes in one go.
+    pub(super) fn words_check(&self, addr: u32, words: u32, load: bool) -> Result<(), Trap> {
+        for addr in granules(addr, addr.wrapping_add(4 * words - 1)) {
+            self.security_check(addr)?;
+            if self.mpu_is_on() {
+                let found = self.mpu_find(addr, self.privileged())?;
+                if !(if load { found.read } else { found.write }) {
+                    return Err(Trap::Raise(Fault::DataAccess(addr), NOT_PERMITTED));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Exclusive accesses to shareable Normal memory use a global monitor,
     /// outside the core (section B9.3), which no chip has a model of.
     pub(super) fn mpu_exclusive_check(&self, addr: u32) -> Result<(), Trap> {
@@ -202,6 +217,7 @@ impl Cpu {
         const WHY: &str = "a lazy save of the floating-point state that is not permitted";
         let (number, ready) = match fault {
             Fault::Secure(_) => (SECURE_FAULT, self.scs.sfrdy()),
+            Fault::NoCoprocessor => (USAGE_FAULT, self.scs.ufrdy(secure)),
             _ => (MEM_MANAGE, self.scs.mmrdy(secure)),
         };
         let handler = self.scs.target(number, secure);

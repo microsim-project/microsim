@@ -192,6 +192,10 @@ impl Bank {
     pub(crate) fn set_pending(&mut self, number: u32) {
         self.pending.insert(number);
     }
+
+    pub(crate) fn deactivate(&mut self, number: u32) {
+        self.active.remove(number);
+    }
 }
 
 /// The state of every exception, and what decides which is taken.

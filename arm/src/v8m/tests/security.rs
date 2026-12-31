@@ -1,5 +1,5 @@
 //! Unit tests of the Security Extension: what each Security state sees, and
-//! what stops the run as it would change the state.
+//! what a core that stays in Non-secure state lacks.
 //!
 //! Section numbers are those of DDI 0553B.z.
 
@@ -193,23 +193,20 @@ fn entry_to_the_non_secure_state_clears_the_stacked_registers() {
 }
 
 /// Section E2.1.420, ValidateExceptionReturn(): an EXC_RETURN of the other
-/// state fails its checks, or returns there. One with bit 1 set stays
-/// UNPREDICTABLE.
+/// state fails its checks, or returns there, which a core that stays in
+/// Non-secure state has no model of. One with bit 1 set is UNPREDICTABLE.
 #[test]
-fn an_exc_return_of_the_other_state_stops_the_run() {
+fn an_exc_return_of_a_state_that_the_core_lacks_stops_the_run() {
     let what = "an exception return with an EXC_RETURN of the other Security state";
-    let cases = [
-        (Security::NonSecure, [0xFFFF_FFF9, 0xFFFF_FFB9, 0xFFFF_FFF8, 0xFFFF_FF98]),
-        (SECURE, [0xFFFF_FFB8, 0xFFFF_FFB9, 0xFFFF_FFF8, 0xFFFF_FFD9]),
-    ];
-    for (security, values) in cases {
-        for value in values {
-            let mut m = machine_in(security, &svc(), &[(SVCALL, &bx_lr())]);
-            m.step().unwrap();
-            m.cpu.lr = value;
-            let expected = ComponentFault::Unsupported { pc: OWN_HANDLERS, what };
-            assert_eq!(run_to_fault(&mut m), expected, "{value:#x}");
-        }
+    let values = [0xFFFF_FFF9, 0xFFFF_FFB9, 0xFFFF_FFF8, 0xFFFF_FF98];
+    for value in values {
+        let mut m = machine_in(Security::NonSecure, &svc(), &[(SVCALL, &bx_lr())]);
+        m.step().unwrap();
+        m.cpu.lr = value;
+        let expected = ComponentFault::Unsupported { pc: OWN_HANDLERS, what };
+        assert_eq!(run_to_fault(&mut m), expected, "{value:#x}");
+    }
+    for security in STATES {
         let mut m = machine_in(security, &svc(), &[(SVCALL, &bx_lr())]);
         m.step().unwrap();
         m.cpu.lr |= 2;
@@ -360,7 +357,7 @@ fn nsacr_keeps_the_bits_of_the_fpu() {
 
 /// Section D1.2.100: S is set after reset into Secure state, so that FPCCR is
 /// 0xC000_0004 (100230 0004-00 table B5-1), and LSPENS and CLRONRETS are bits
-/// of the Secure state alone. TS stops the run.
+/// of the Secure state alone, and so is TS.
 #[test]
 fn fpccr_has_the_bits_of_each_state() {
     let value = 0xF800_0004;
@@ -373,7 +370,8 @@ fn fpccr_has_the_bits_of_each_state() {
         let mut m = write_in(security, FPCCR, value).unwrap();
         assert_eq!(peek(&mut m, FPCCR), written);
     }
-    assert_eq!(write_in(SECURE, FPCCR, 0xC400_0004).err(), unmodelled("FPCCR.TS"));
+    let mut m = write_in(SECURE, FPCCR, 0xC400_0004).unwrap();
+    assert_eq!((peek(&mut m, FPCCR), peek_ns(&mut m, FPCCR)), (0xC400_0004, 0xC000_0000));
     let mut m = write_in(SECURE, FPCCR, 0xC000_0000).unwrap();
     assert_eq!(peek(&mut m, FPCCR), 0xC000_0000);
 }
@@ -685,12 +683,6 @@ fn vlstm_and_vlldm_do_nothing_without_secure_floating_point_state() {
     for code in cases.map(code) {
         let m = run_in(SECURE, &code, |m| m.cpu.r[0] = 1).unwrap();
         assert_eq!(m.cpu.control(), 0);
-        let active = |m: &mut M33| {
-            fpu_permit(m);
-            m.cpu.sfpa = true;
-        };
-        let fault = run_in(SECURE, &code, active).err();
-        assert!(matches!(fault, Some(ComponentFault::Unsupported { pc: CODE, .. })));
         let why = "an undefined instruction";
         let fault = run_in(Security::NonSecure, &code, fpu_permit).err();
         assert_eq!(fault, Some(ComponentFault::HardFault { pc: CODE, why }));
@@ -776,17 +768,26 @@ fn lazy_stacking_records_whether_a_secure_fault_could_be_taken() {
 
 /// Section E2.1.335, PushStack(): "if HaveSecurityExt() && lspact == '1'" an
 /// entry that has floating-point state to stack raises an LSERR SecureFault,
-/// which has no model.
+/// which a core that stays in Non-secure state has no model of.
 #[test]
-fn an_entry_with_a_lazy_save_outstanding_stops_the_run() {
-    for security in [Security::NonSecure, SECURE] {
+fn an_entry_with_a_lazy_save_outstanding_raises_lserr() {
+    let run = |security| {
         let mut m = machine_in(security, &svc(), &[]);
         let fpccr = peek(&mut m, FPCCR);
         poke(&mut m, FPCCR, fpccr | 1).unwrap();
         m.cpu.special_register_write(20, 4);
-        let fault = run_to_fault(&mut m);
-        assert!(matches!(fault, ComponentFault::Unsupported { .. }), "{fault:?}");
-    }
+        m
+    };
+    let fault = run_to_fault(&mut run(Security::NonSecure));
+    assert!(matches!(fault, ComponentFault::Unsupported { .. }), "{fault:?}");
+    let mut m = run(SECURE);
+    m.step().unwrap();
+    assert_eq!((m.cpu.ipsr, peek(&mut m, SFSR), peek(&mut m, HFSR)), (HARD_FAULT, 1 << 7, FORCED));
+    // The SVC is taken as the HardFault returns. The frame has the room, but
+    // nothing is there.
+    assert!(m.cpu.scs.nvic.is_pending(SVCALL));
+    assert_eq!((m.cpu.sp(), m.cpu.lr), (STACK_TOP - 0x68, SECURE_TO_THREAD_WITH_FP));
+    assert_eq!((stacked(&m, 6), stacked(&m, 8)), (MAIN + 2, 0));
 }
 
 // ---- revisions and options ----

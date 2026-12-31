@@ -131,7 +131,8 @@ impl Cpu {
             return self.unsupported("a lazy save of the floating-point state to the PPB");
         }
         self.pc = self.at;
-        self.access = Some(Access::Preserve { addr, done: 0, user: self.scs.fpccr_user() });
+        self.access =
+            Some(Access::Preserve { addr, done: 0, user: self.scs.fpccr_user(), all: false });
         Trap::Restart(PRESERVE_CYCLES)
     }
 }

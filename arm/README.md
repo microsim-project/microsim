@@ -4,8 +4,7 @@ The ARM Cortex-M cores of Microsim: the ARMv6-M core of the Cortex-M0+, the
 ARMv7-M core of the Cortex-M4 and the ARMv8-M core of the Cortex-M33, each with
 its NVIC, SysTick and System Control Block. The Cortex-M33 can have the Security
 Extension, with the registers, the exceptions and the memory attribution of both
-Security states, which call each other. An exception that would change the state
-stops the run.
+Security states. They call each other and interrupt each other.
 
 Each architecture needs its feature, and none is on by default: `armv6m`,
 `armv7m` or `armv8m`.

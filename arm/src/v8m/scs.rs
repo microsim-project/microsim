@@ -22,6 +22,7 @@ use crate::faults::{self, BFSR, BUSFAULTENA, Fault, Faults, SFARVALID, Violation
 use crate::nvic::exception::*;
 use crate::nvic::{self as nvic_state, MAX_IRQS, Nvic, Set, StateBit, reg as nvic};
 use crate::systick::SysTick;
+use crate::v8m::priority::Target;
 
 /// Where the System Control Space starts and ends.
 pub const BASE: u32 = 0xE000_E000;
@@ -552,6 +553,12 @@ impl Scs {
         self.bank_mut(secure).fpccr &= !LSPACT;
     }
 
+    /// FPCCR.TS: all of the floating-point registers of Secure code are treated
+    /// as Secure, S16 to S31 too.
+    pub(super) fn fp_all_is_secure(&self) -> bool {
+        self.fpccr & TS != 0
+    }
+
     /// FPCCR.SPLIMVIOL: the lazy save would go below the stack limit.
     pub(super) fn splimviol(&self, secure: bool) -> bool {
         self.bank(secure).fpccr & SPLIMVIOL != 0
@@ -627,6 +634,11 @@ impl Scs {
     /// FPCCR.MMRDY: as [`Scs::hfrdy`], for a MemManage fault.
     pub(super) fn mmrdy(&self, secure: bool) -> bool {
         self.bank(secure).fpccr & MMRDY != 0
+    }
+
+    /// FPCCR.UFRDY: as [`Scs::hfrdy`], for a UsageFault.
+    pub(super) fn ufrdy(&self, secure: bool) -> bool {
+        self.bank(secure).fpccr & UFRDY != 0
     }
 
     /// FPCCR.SFRDY: as [`Scs::hfrdy`], for a SecureFault.
@@ -1088,9 +1100,6 @@ impl Scs {
         if value & !(FPCCR_CONTROL | FPCCR_STATE | FPCCR_SECURE) != 0 {
             return unmodelled("FPCCR's reserved bits");
         }
-        if self.secure && value & TS != 0 {
-            return unmodelled("FPCCR.TS");
-        }
         let mut writable = self.fpccr_shown() & !FPCCR_BANKED;
         if !self.secure {
             // Secure software can lock LSPEN and CLRONRET (section D1.2.100).
@@ -1226,6 +1235,14 @@ impl Scs {
         if moves && self.bus_faults().read(faults::reg::CFSR)? & BFARVALID != 0 {
             return Err(ComponentFault::Unmodelled {
                 what: "AIRCR.BFHFNMINS changed while BFAR holds an address",
+            });
+        }
+        // Erratum 1453380 of the Cortex-M33 (SDEN-756493 v14): it might be
+        // taken although it is not enabled any more.
+        let non_secure_hard_fault = Target { number: HARD_FAULT, secure: false };
+        if moves && self.bfhfnmins() && self.is_pending(non_secure_hard_fault) {
+            return Err(ComponentFault::Unmodelled {
+                what: "AIRCR.BFHFNMINS cleared with the Non-secure HardFault pending",
             });
         }
         let to_non_secure = !self.bfhfnmins();

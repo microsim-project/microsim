@@ -172,6 +172,31 @@ impl Scs {
         }
     }
 
+    /// Whether an exception is pending.
+    pub(super) fn is_pending(&self, target: Target) -> bool {
+        match &self.both {
+            Some(both) if is_banked(target.number) && target.secure != self.is_secure() => {
+                both.exceptions.pending().contains(target.number)
+            }
+            _ => self.nvic.pending().contains(target.number),
+        }
+    }
+
+    /// The handler of an exception returns. One that the other state handles
+    /// stays as it is (section E2.1.370, SetActive()).
+    pub(super) fn deactivate(&mut self, target: Target) {
+        if !self.is_active(target) {
+            return;
+        }
+        let own = target.secure == self.is_secure();
+        match &mut self.both {
+            Some(both) if is_banked(target.number) && !own => {
+                both.exceptions.deactivate(target.number);
+            }
+            _ => self.nvic.deactivate(target.number),
+        }
+    }
+
     /// Whether an exception is pending, which nothing can be taken without.
     #[inline]
     pub(super) fn has_pending(&self) -> bool {
@@ -267,6 +292,10 @@ impl Scs {
         if fault == Fault::Breakpoint {
             self.bus_faults_mut().breakpoint();
             return hard_fault;
+        }
+        if fault == Fault::VectorTable {
+            self.bus_faults_mut().vector_record();
+            return Target { number: HARD_FAULT, secure };
         }
         let target = self.target(fault.exception(), secure);
         self.fault_record(fault, target.secure);

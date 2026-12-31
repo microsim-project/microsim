@@ -28,10 +28,11 @@ pub(crate) const BUSFAULTENA: u32 = 1 << 17;
 /// The bits of CFSR that are BFSR.
 pub(crate) const BFSR: u32 = 0xFF00;
 
-/// The bits of HFSR that the core sets: FORCED and DEBUGEVT (DDI 0403E.e
-/// B3.2.16). VECTTBL needs a bus error on a vector read, which stops the
+/// The bits of HFSR that the core sets (DDI 0403E.e B3.2.16). VECTTBL is for a
+/// vector that cannot be read. A bus error does not set it, as that stops the
 /// run.
 mod hfsr {
+    pub const VECTTBL: u32 = 1 << 1;
     pub const FORCED: u32 = 1 << 30;
     pub const DEBUGEVT: u32 = 1 << 31;
 }
@@ -98,6 +99,9 @@ pub enum Fault {
     /// SecureFault, which only an ARMv8-M core with the Security Extension
     /// raises.
     Secure(Violation),
+    /// VECTTBL: a Non-secure exception whose vector is in Secure memory, which
+    /// is a HardFault at once.
+    VectorTable,
     /// BKPT, which escalates to a HardFault with DEBUGEVT: without a
     /// debugger, DEMCR.MON_EN is clear and DebugMonitor is disabled.
     Breakpoint,
@@ -110,6 +114,11 @@ pub enum Violation {
     /// INVEP: a branch from Non-secure code to Secure memory that is not a
     /// valid entry to the Secure state.
     InvalidEntry,
+    /// INVIS: an exception return to a stack without the integrity signature.
+    InvalidSignature,
+    /// INVER: an exception return of Non-secure code as if from a Secure
+    /// handler, or one with a DCRS that no Non-secure handler gets.
+    InvalidReturn,
     /// INVTRAN: a branch from Secure code to Non-secure memory that does not
     /// change the state.
     InvalidTransition,
@@ -118,6 +127,9 @@ pub enum Violation {
     /// LSPERR: a lazy save of the floating-point state of Non-secure code to
     /// this address, which is Secure.
     LazySave(u32),
+    /// LSERR: an active floating-point state while a lazy save is outstanding,
+    /// or a return that would hand that of Secure code to Non-secure code.
+    LazyState,
 }
 
 impl Violation {
@@ -125,9 +137,12 @@ impl Violation {
     pub(crate) fn status(self) -> u32 {
         match self {
             Violation::InvalidEntry => 1 << 0,
+            Violation::InvalidSignature => 1 << 1,
+            Violation::InvalidReturn => 1 << 2,
             Violation::Access(_) => 1 << 3 | SFARVALID,
             Violation::LazySave(_) => 1 << 5 | SFARVALID,
             Violation::InvalidTransition => 1 << 4,
+            Violation::LazyState => 1 << 7,
         }
     }
 }
@@ -153,12 +168,13 @@ impl Fault {
             | Fault::Unstacking
             | Fault::LazySave => MEM_MANAGE,
             Fault::Secure(_) => SECURE_FAULT,
+            Fault::VectorTable => HARD_FAULT,
             Fault::Breakpoint => DEBUG_MONITOR,
         }
     }
 
-    /// The bit the fault sets in CFSR, or for a breakpoint in HFSR and for a
-    /// SecureFault in SFSR.
+    /// The bit the fault sets in CFSR, or for a breakpoint and a vector in HFSR
+    /// and for a SecureFault in SFSR.
     fn status(self) -> u32 {
         match self {
             Fault::Undefined => cfsr::UNDEFINSTR,
@@ -175,6 +191,7 @@ impl Fault {
             Fault::Unstacking => cfsr::MUNSTKERR,
             Fault::LazySave => cfsr::MLSPERR,
             Fault::Secure(violation) => violation.status(),
+            Fault::VectorTable => hfsr::VECTTBL,
             Fault::Breakpoint => hfsr::DEBUGEVT,
         }
     }
@@ -218,6 +235,11 @@ impl Faults {
     pub(crate) fn breakpoint(&mut self) -> u32 {
         self.hfsr |= Fault::Breakpoint.status();
         HARD_FAULT
+    }
+
+    /// A vector that cannot be read sets HFSR.VECTTBL.
+    pub(crate) fn vector_record(&mut self) {
+        self.hfsr |= Fault::VectorTable.status();
     }
 
     /// Set the bits of CFSR for `fault`, and its address.

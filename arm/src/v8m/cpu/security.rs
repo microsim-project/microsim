@@ -2,12 +2,11 @@
 //! the Security Extension, and what others do because of it (DDI 0553B.z
 //! chapter B3).
 //!
-//! An exception that would change the state stops the run by name.
-//
-// TODO: exceptions from one state to the other.
+//! The calls between the states are in [`calls`](super::calls).
 
+use super::exceptions::exc_return;
 use super::protection::{R, RW};
-use super::{BELOW_LIMIT, Cpu, Exec, FNC_RETURN, Fault, SG, Trap, Violation, cycles, sysm};
+use super::{BELOW_LIMIT, Cpu, FNC_RETURN, Fault, SG, Trap, Violation, sysm};
 use crate::ComponentFault;
 use crate::thumb2::Thumb2;
 
@@ -138,22 +137,16 @@ impl Cpu {
     /// Without the extension, S and ES set or DCRS clear are UNPREDICTABLE, as
     /// the caller finds.
     pub(super) fn return_check(&self, exc_return: u32) -> Result<(), ComponentFault> {
+        const STATE: u32 = exc_return::S | exc_return::DCRS | exc_return::ES;
         let what = if exc_return | 1 == FNC_RETURN {
             "a function return to the Secure state, on a core without one"
-        } else if self.config.security.is_present()
-            && (exc_return ^ self.exc_return_state()) & 0x61 != 0
+        } else if self.config.security.is_present() && (exc_return ^ exc_return::DCRS) & STATE != 0
         {
             "an exception return with an EXC_RETURN of the other Security state"
         } else {
             return Ok(());
         };
         Err(ComponentFault::Unsupported { pc: self.at, what })
-    }
-
-    /// EXC_RETURN's S, DCRS and ES, bits 6, 5 and 0, for an exception taken
-    /// from and to the state the core is in (section D1.2.96).
-    pub(super) fn exc_return_state(&self) -> u32 {
-        if self.is_secure() { 0x61 } else { 0x20 }
     }
 
     /// The fields of TT_RESP for `addr` that tell of its security, for any
@@ -173,26 +166,6 @@ impl Cpu {
                 true => of_non_secure(R, NSR) | of_non_secure(RW, NSRW),
                 false => S,
             }
-    }
-
-    /// VLSTM and VLLDM, which save and restore Secure floating-point state
-    /// around a call to Non-secure code (sections C2.4.367 and C2.4.368).
-    /// They do nothing while CONTROL.SFPA is clear, as it is without an FPU.
-    pub(super) fn lazy_state_call(&self, op1: u32, op2: u32) -> Exec {
-        if !self.is_secure() {
-            return Err(self.undefined());
-        }
-        if op1 & 0xF == 0xF {
-            return Err(self.unpredictable("VLSTM or VLLDM through PC"));
-        }
-        if op1 & 0x40 != 0 || op2 & 0xF0FF != 0 {
-            return Err(self.unpredictable("VLSTM or VLLDM with a (0) bit set"));
-        }
-        if !self.sfpa {
-            return Ok(cycles::PLAIN);
-        }
-        self.fp_enabled_check()?;
-        Err(self.unsupported("VLSTM or VLLDM with CONTROL.SFPA set, for a call to Non-secure code"))
     }
 
     /// Read `sysm`, a register of the Non-secure state, with MRS (section
@@ -295,6 +268,6 @@ impl Cpu {
         self.config.security.is_present()
             && variant == 0
             && revision < 4
-            && matches!(self.fp_to_unstack(exc_return), Ok(true))
+            && matches!(self.fp_to_unstack(exc_return), Ok(Ok(true)))
     }
 }

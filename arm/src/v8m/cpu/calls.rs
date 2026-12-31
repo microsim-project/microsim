@@ -139,7 +139,7 @@ impl Cpu {
     /// Where the frame is that a function return unstacks, if it can be.
     fn function_frame(&self) -> Result<u32, Trap> {
         let secure = true;
-        let frame = self.sp_of(secure);
+        let frame = self.sp_in(secure, self.ipsr == 0);
         if !frame.is_multiple_of(8) {
             return Err(self.unpredictable("a function return with SP not a multiple of 8"));
         }
@@ -150,16 +150,6 @@ impl Cpu {
                 let why = "a function return from a stack that the MPU does not permit";
                 Err(Trap::RaiseIn { secure, fault, why })
             }
-        }
-    }
-
-    /// The stack pointer that the Secure state, or the Non-secure one, uses in
-    /// the mode that the core is in.
-    fn sp_of(&self, secure: bool) -> u32 {
-        match (secure == self.is_secure(), self.other.spsel && self.ipsr == 0) {
-            (true, _) => self.sp(),
-            (false, true) => self.other.psp,
-            (false, false) => self.other.msp,
         }
     }
 }

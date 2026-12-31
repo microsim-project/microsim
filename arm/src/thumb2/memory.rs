@@ -99,11 +99,14 @@ pub(crate) enum Access {
     },
     /// The lazy save of the floating-point state: S0 to S15 and FPSCR, as
     /// words from `addr` up, of which `done` are stored. `user` if as
-    /// unprivileged code (DDI 0403E.e B1.6.3, PreserveFPState()).
+    /// unprivileged code (DDI 0403E.e B1.6.3, PreserveFPState()). With `all`,
+    /// S16 to S31 follow after a reserved word, which only an ARMv8-M core with
+    /// the Security Extension has.
     Preserve {
         addr: u32,
         done: u32,
         user: bool,
+        all: bool,
     },
 }
 
@@ -187,7 +190,7 @@ impl Access {
                 (addr, 4 * list.count_ones())
             }
             Access::Bits { alias, regs, .. } => (alias, 4 * regs.count()),
-            Access::Preserve { addr, .. } => (addr, 4 * 17),
+            Access::Preserve { addr, all, .. } => (addr, 4 * if all { 34 } else { 17 }),
         };
         (addr, addr.wrapping_add(bytes - 1))
     }
@@ -350,8 +353,12 @@ pub(crate) fn attempt<C: Thumb2, B: Bus + ?Sized>(
             let value = core.s()[list.trailing_zeros() as usize];
             core.store(bus, addr, Size::Word, value, cycle, false).map(written)
         }
-        Access::Preserve { addr, done, user } => {
-            let value = if done < 16 { core.s()[done as usize] } else { *core.fpscr() };
+        Access::Preserve { addr, done, user, .. } => {
+            let value = match done as usize {
+                n @ 0..16 => core.s()[n],
+                16 => *core.fpscr(),
+                n => core.s()[n - 2],
+            };
             let addr = addr.wrapping_add(4 * done);
             core.preserve(bus, addr, value, 1 + done, user).map(written)
         }
@@ -434,16 +441,25 @@ fn completed<C: Thumb2>(core: &mut C, access: Access, value: u32) -> Option<Acce
             }
             Some(Access::Float { load, list, addr: addr.wrapping_add(4), cycle: cycle + 1, then })
         }
-        // S0 to S15 and FPSCR keep their values, which the architecture
-        // leaves unknown.
-        Access::Preserve { addr, done, user } => {
-            if done < 16 {
-                return Some(Access::Preserve { addr, done: done + 1, user });
-            }
-            core.preserved();
-            None
-        }
+        Access::Preserve { .. } => completed_preserve(core, access),
     }
+}
+
+/// Finish a word of `access`, an [`Access::Preserve`], as [`completed`] does.
+///
+/// The registers keep their values, which the architecture leaves unknown.
+fn completed_preserve<C: Thumb2>(core: &mut C, access: Access) -> Option<Access> {
+    let Access::Preserve { addr, done, user, all } = access else {
+        unreachable!("only a lazy save comes here")
+    };
+    let last = if all { 33 } else { 16 };
+    if done == last {
+        core.preserved();
+        return None;
+    }
+    // S16 follows FPSCR after the reserved word.
+    let done = if done == 16 { 18 } else { done + 1 };
+    Some(Access::Preserve { addr, done, user, all })
 }
 
 /// Finish a word of `access`, an [`Access::Bits`], as [`completed`] does.

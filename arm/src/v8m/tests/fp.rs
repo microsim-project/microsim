@@ -23,6 +23,7 @@ const THREAD: u32 = 1 << 3;
 const USER: u32 = 1 << 1;
 const LSPACT: u32 = 1;
 
+const NOCP: u32 = 1 << 19;
 const STKOF: u32 = 1 << 20;
 const MSPLIM: u8 = 10;
 
@@ -251,33 +252,78 @@ fn a_new_fp_context_takes_fpdscr_only_with_aspen() {
     }
 }
 
-/// Moving the state while CPACR denies access raises a NOCP UsageFault
-/// (section E2.1.331), which has no model on an entry, a lazy save or a
-/// return.
+/// Section E2.1.45, CheckCPEnabled(): an entry, a lazy save or a return that
+/// would move the floating-point state while CPACR denies access raises a NOCP
+/// UsageFault, and does not move it. It escalates here, as UsageFault is
+/// disabled.
 #[test]
-fn moving_the_fp_state_without_access_faults_by_name() {
-    let denied = |fault| match fault {
-        ComponentFault::Unsupported { what, .. } => assert!(what.contains("CPACR"), "{what}"),
-        fault => panic!("{fault:?}"),
+fn moving_the_fp_state_without_access_raises_nocp() {
+    let denied = |m: &mut M33, frame: u32| {
+        assert_eq!((m.cpu.ipsr, peek(m, CFSR), m.cpu.sp()), (HARD_FAULT, NOCP, frame));
     };
     let mut entry = fp_context_machine();
     poke(&mut entry, FPCCR, ASPEN);
     entry.cpu.r[3] = 4;
     steps(&mut entry, 3);
     cpacr_set(&mut entry, 0);
-    denied(entry.step().unwrap_err());
+    entry.step().unwrap();
+    denied(&mut entry, FP_FRAME);
+    assert_eq!(state_at(&entry, FP_FRAME + 0x20), [0; 17]);
     // The code that was running was unprivileged, and the handler is not.
     let mut save = fp_context_machine();
     save.cpu.r[3] = 1;
     enter_svc(&mut save);
     cpacr_set(&mut save, 0x0050_0000);
     save.step().unwrap();
-    denied(save.step().unwrap_err());
+    save.step().unwrap();
+    // The HardFault interrupts the SVC's handler.
+    denied(&mut save, FP_FRAME - 0x20);
+    assert_eq!(peek(&mut save, FPCCR) & LSPACT, LSPACT);
     let mut restore = fp_context_machine();
     enter_svc(&mut restore);
+    // CBZ, the lazy save and VMOV.
     steps(&mut restore, 3);
     cpacr_set(&mut restore, 0);
-    denied(restore.step().unwrap_err());
+    restore.cpu.s[0] = 0x3333;
+    restore.step().unwrap();
+    denied(&mut restore, FP_FRAME);
+    assert_eq!((restore.cpu.s[0], restore.cpu.lr), (0x3333, TO_THREAD_WITH_FP));
+}
+
+/// Section E2.1.330, PopStack(): the core "must clear any Floating-point
+/// registers that would have been unstacked" with the Security Extension.
+/// Without it a return that may not read the floating-point state leaves them.
+#[test]
+fn without_the_security_extension_a_denied_return_leaves_the_fp_registers() {
+    let mut m = fp_context_machine();
+    poke(&mut m, FPCCR, ASPEN);
+    m.cpu.r[3] = 1;
+    enter_svc(&mut m);
+    // CBZ and VMOV.
+    steps(&mut m, 2);
+    // Privileged code alone may read S0 to S15.
+    for (addr, value) in [(0xE000_ED9C, 0x2000_2FA1), (0xE000_EDA0, 0x2000_2FE1)] {
+        poke(&mut m, addr, value);
+    }
+    poke(&mut m, 0xE000_ED94, 5);
+    m.cpu.s[..16].copy_from_slice(&STATE[..16]);
+    m.step().unwrap();
+    assert_eq!((m.cpu.ipsr, peek(&mut m, CFSR)), (HARD_FAULT, 1 << 3));
+    assert_eq!(m.cpu.s[..16], STATE[..16]);
+}
+
+/// Section E2.1.335, PushStack(): "if HaveSecurityExt() && lspact == '1'"
+/// raises LSERR. Without the extension an entry with a lazy save outstanding
+/// makes room for another state, and FPCAR moves on.
+#[test]
+fn without_the_security_extension_an_outstanding_lazy_save_is_no_fault() {
+    let mut m = fp_context_machine();
+    m.cpu.r[3] = 4;
+    steps(&mut m, 3);
+    poke(&mut m, FPCCR, ASPEN | LSPEN | LSPACT);
+    m.step().unwrap();
+    assert_eq!((m.cpu.ipsr, m.cpu.sp()), (SVCALL, FP_FRAME));
+    assert_eq!(peek(&mut m, FPCAR), FP_FRAME + 0x20);
 }
 
 /// 100230 0004-00 table B5-1 for the reset values, and sections D1.2.99,

@@ -11,49 +11,50 @@ use crate::nvic::exception::*;
 use crate::thumb2::it::ItState;
 
 const CCR: u32 = 0xE000_ED14;
-const MPU_CTRL: u32 = 0xE000_ED94;
+pub(super) const MPU_CTRL: u32 = 0xE000_ED94;
+const MPU_RNR: u32 = 0xE000_ED98;
 const MPU_RBAR: u32 = 0xE000_ED9C;
 const MPU_RLAR: u32 = 0xE000_EDA0;
 const MPU_MAIR0: u32 = 0xE000_EDC0;
-const NSACR: u32 = 0xE000_ED8C;
+pub(super) const NSACR: u32 = 0xE000_ED8C;
 const SAU_CTRL: u32 = 0xE000_EDD0;
-const SFSR: u32 = 0xE000_EDE4;
-const SFAR: u32 = 0xE000_EDE8;
-const FPCCR: u32 = 0xE000_EF34;
-const FPCAR: u32 = 0xE000_EF38;
+pub(super) const SFSR: u32 = 0xE000_EDE4;
+pub(super) const SFAR: u32 = 0xE000_EDE8;
+pub(super) const FPCCR: u32 = 0xE000_EF34;
+pub(super) const FPCAR: u32 = 0xE000_EF38;
 
 const INVEP: u32 = 1 << 0;
 const LSPERR: u32 = 1 << 5;
-const SFARVALID: u32 = 1 << 6;
-const MSTKERR: u32 = 1 << 4;
-const MUNSTKERR: u32 = 1 << 3;
+pub(super) const SFARVALID: u32 = 1 << 6;
+pub(super) const MSTKERR: u32 = 1 << 4;
+pub(super) const MUNSTKERR: u32 = 1 << 3;
 const INVSTATE: u32 = 1 << 17;
-const INVPC: u32 = 1 << 18;
-const NOCP: u32 = 1 << 19;
-const STKOF: u32 = 1 << 20;
+pub(super) const INVPC: u32 = 1 << 18;
+pub(super) const NOCP: u32 = 1 << 19;
+pub(super) const STKOF: u32 = 1 << 20;
 
-const LSPACT: u32 = 1 << 0;
-const S: u32 = 1 << 2;
+pub(super) const LSPACT: u32 = 1 << 0;
+pub(super) const S: u32 = 1 << 2;
 
-const FNC_RETURN: u32 = 0xFEFF_FFFF;
-const SFPA: u32 = 1 << 20;
+pub(super) const FNC_RETURN: u32 = 0xFEFF_FFFF;
+pub(super) const SFPA: u32 = 1 << 20;
 
 /// The Secure code of [`calls`], and where a call from it returns to.
-const SECURE_MAIN: u32 = MAIN - FLASH_BASE;
+pub(super) const SECURE_MAIN: u32 = MAIN - FLASH_BASE;
 /// A Non-secure function, and its stack.
-const FUNCTION: u32 = RAM_BASE + 0x800;
-const STACK_NS: u32 = RAM_BASE + 0x800;
+pub(super) const FUNCTION: u32 = RAM_BASE + 0x800;
+pub(super) const STACK_NS: u32 = RAM_BASE + 0x800;
 /// Memory that is Secure, and that Non-secure code may call.
-const GATEWAY: u32 = RAM_BASE + 0x1000;
+pub(super) const GATEWAY: u32 = RAM_BASE + 0x1000;
 
 const SG: [u16; 2] = [0xE97F, 0xE97F];
-const NOP: u16 = 0xBF00;
+pub(super) const NOP: u16 = 0xBF00;
 
-fn word_put(m: &mut M33, addr: u32, value: u32) {
+pub(super) fn word_put(m: &mut M33, addr: u32, value: u32) {
     let Answer::Now(()) = m.mem.write(addr, Size::Word, value, 0).unwrap();
 }
 
-fn code_put(m: &mut M33, addr: u32, code: &[u16]) {
+pub(super) fn code_put(m: &mut M33, addr: u32, code: &[u16]) {
     for (addr, &halfword) in (addr..).step_by(2).zip(code) {
         let Answer::Now(()) = m.mem.write(addr, Size::Half, halfword.into(), 0).unwrap();
     }
@@ -64,7 +65,7 @@ fn code_put(m: &mut M33, addr: u32, code: &[u16]) {
 ///
 /// The first 0x1000 bytes of the RAM are Non-secure, and the 0x100 after them
 /// may be called. The flash is Non-secure at [`FLASH_BASE`] and Secure at 0.
-fn calls_and(main: &[u16], function: &[u16], own: &[(u32, &[u16])]) -> M33 {
+pub(super) fn calls_and(main: &[u16], function: &[u16], own: &[(u32, &[u16])]) -> M33 {
     let mut m = machine_in(SECURE, main, own);
     sau_region(&mut m, 0, FLASH_BASE, FLASH_BASE + 0x7FFF, 1);
     sau_region(&mut m, 1, RAM_BASE, RAM_BASE + 0xFFF, 1);
@@ -81,19 +82,19 @@ fn calls_and(main: &[u16], function: &[u16], own: &[(u32, &[u16])]) -> M33 {
     m
 }
 
-fn calls(main: &[u16], function: &[u16]) -> M33 {
+pub(super) fn calls(main: &[u16], function: &[u16]) -> M33 {
     calls_and(main, function, &[])
 }
 
 /// As [`calls`], at the start of the function in Non-secure state.
-fn called(function: &[u16]) -> M33 {
+pub(super) fn called(function: &[u16]) -> M33 {
     let mut m = calls(&blxns(), function);
     m.step().unwrap();
     assert_eq!((m.cpu.pc, m.cpu.is_secure()), (FUNCTION, false));
     m
 }
 
-fn blxns() -> Vec<u16> {
+pub(super) fn blxns() -> Vec<u16> {
     code(thumb_asm!(cpu = "cortex-m33", "blxns r0\n nop"))
 }
 
@@ -101,12 +102,12 @@ fn bx_r1() -> Vec<u16> {
     code(thumb_asm!(cpu = "cortex-m33", "bx r1"))
 }
 
-fn vmov_s0() -> Vec<u16> {
+pub(super) fn vmov_s0() -> Vec<u16> {
     code(thumb_asm!(cpu = "cortex-m33", ".fpu fpv5-sp-d16\n vmov.f32 s0, #1.0"))
 }
 
 /// The registers `addrs` of the Secure state, whichever `m` is in.
-fn of_secure<const N: usize>(m: &mut M33, addrs: [u32; N]) -> [u32; N] {
+pub(super) fn of_secure<const N: usize>(m: &mut M33, addrs: [u32; N]) -> [u32; N] {
     let secure = m.cpu.is_secure();
     if !secure {
         m.cpu.security_state_change();
@@ -120,12 +121,20 @@ fn of_secure<const N: usize>(m: &mut M33, addrs: [u32; N]) -> [u32; N] {
 
 /// Have the MPU of the state that `m` is in permit reads of the 32 bytes at
 /// `addr`, or nothing if `read` is clear, and everything elsewhere.
-fn mpu_deny(m: &mut M33, addr: u32, read: bool) {
+pub(super) fn mpu_deny(m: &mut M33, addr: u32, read: bool) {
     poke(m, MPU_MAIR0, 0x44).unwrap();
     // Read-only for all, or an address that no privileged code may execute.
     poke(m, MPU_RBAR, addr & !0x1F | if read { 0b110 } else { 0b001 }).unwrap();
     poke(m, MPU_RLAR, addr & !0x1F | 1).unwrap();
     poke(m, MPU_CTRL, 5).unwrap();
+}
+
+/// After [`mpu_deny`], have region `region` permit all accesses to the bytes
+/// from `first` to `last`, and fetches if `fetch`.
+pub(super) fn mpu_permit(m: &mut M33, region: u32, first: u32, last: u32, fetch: bool) {
+    poke(m, MPU_RNR, region).unwrap();
+    poke(m, MPU_RBAR, first | 0b010 | u32::from(!fetch)).unwrap();
+    poke(m, MPU_RLAR, last & !0x1F | 1).unwrap();
 }
 
 // ---- Secure code calls Non-secure code ----
@@ -525,7 +534,7 @@ fn sg_in_device_memory_is_not_executed() {
 // ---- the floating-point state ----
 
 /// Permit the FPU to both states.
-fn fpu_give(m: &mut M33) {
+pub(super) fn fpu_give(m: &mut M33) {
     poke(m, CPACR, 0xF << 20).unwrap();
     poke_ns(m, CPACR, 0xF << 20);
     poke(m, NSACR, 0xC00).unwrap();
@@ -586,7 +595,7 @@ fn the_first_instruction_of_the_fpu_takes_its_state() {
 /// Leave the floating-point state of `m`, S0 at 7, to a lazy save at `addr`.
 /// It belongs to the Secure state or to the Non-secure one, and `m` is in
 /// Secure state.
-fn lazy_save(m: &mut M33, addr: u32, secure: bool) {
+pub(super) fn lazy_save(m: &mut M33, addr: u32, secure: bool) {
     // LSPEN and ASPEN, S, and as HFRDY says a HardFault could be taken.
     const SHARED: u32 = 3 << 30 | 1 << 4;
     (m.cpu.s[0], m.cpu.s[15], m.cpu.s[16], m.cpu.fpscr) = (7, 15, 16, 1 << 31);

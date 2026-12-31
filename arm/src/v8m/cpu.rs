@@ -15,13 +15,13 @@
 //!
 //! Cycle counts are provisional. 100230 0004-00 gives none, and none are
 //! measured: see [`cycles`].
-//
-// TODO: exceptions that go from one Security state to the other.
 
 use std::convert::Infallible;
 
 mod calls;
+mod entry;
 mod exceptions;
+mod exit;
 mod fp;
 mod protection;
 mod security;
@@ -82,6 +82,9 @@ pub mod cycles {
     pub const FP_ENTRY: Cycles = 29;
     /// The return that unstacks the floating-point state too.
     pub const FP_RETURN: Cycles = 27;
+    /// What stacking r4 to r11 adds to an exception entry, and unstacking them
+    /// to a return: one for each word.
+    pub const CALLEE: Cycles = 9;
     /// The lazy save of the floating-point state, as the STM32F303RET6's
     /// Cortex-M4 takes.
     pub const PRESERVE: Cycles = 19;
@@ -264,8 +267,8 @@ impl From<ComponentFault> for Trap {
 
 type Exec = Result<Cycles, Trap>;
 
-/// What an instruction does past its own work, to change the mode or the
-/// Security state of the core.
+/// What an instruction leaves for after it: a change of the mode or of the
+/// Security state, or accesses that go with one.
 #[derive(Clone, Copy, Debug)]
 enum Transition {
     /// It branched to this EXC_RETURN value.
@@ -274,6 +277,9 @@ enum Transition {
     FunctionReturn,
     /// BLXNS: call the Non-secure function at this address.
     Call(u32),
+    /// VLSTM and VLLDM: store or load the floating-point state here.
+    FpStore(u32),
+    FpLoad(u32),
 }
 
 /// How the core sleeps.
@@ -310,7 +316,7 @@ pub struct Cpu {
     pub(super) psp: u32,
     /// MSPLIM and PSPLIM: how low each stack pointer may go.
     pub(super) msplim: u32,
-    psplim: u32,
+    pub(super) psplim: u32,
     /// The instruction being executed wrote a value below the limit to SP,
     /// which did not happen.
     overflowed: bool,
@@ -327,7 +333,7 @@ pub struct Cpu {
     pub primask: bool,
     /// BASEPRI, with its unimplemented low bits clear.
     basepri: u8,
-    faultmask: bool,
+    pub(super) faultmask: bool,
     /// The local exclusive monitor: the size of the last LDREX while it is
     /// in its Exclusive Access state. It "does not hold any physical
     /// address" (100230 0004-00 section B1.5).
@@ -492,6 +498,47 @@ impl Cpu {
         self.limit_violated(sp, limit, self.is_secure())
     }
 
+    /// CONTROL.SPSEL of the Secure state, or of the Non-secure one.
+    fn spsel_in(&self, secure: bool) -> bool {
+        if secure == self.is_secure() { self.spsel } else { self.other.spsel }
+    }
+
+    fn spsel_set_in(&mut self, secure: bool, spsel: bool) {
+        *(if secure == self.is_secure() { &mut self.spsel } else { &mut self.other.spsel }) = spsel;
+    }
+
+    /// The stack pointer that the Secure state, or the Non-secure one, uses in
+    /// Thread mode or in Handler mode (section E2.1.281,
+    /// LookUpSP_with_security_mode()).
+    fn sp_in(&self, secure: bool, thread: bool) -> u32 {
+        match (secure == self.is_secure(), thread && self.spsel_in(secure)) {
+            (true, true) => self.psp,
+            (true, false) => self.msp,
+            (false, true) => self.other.psp,
+            (false, false) => self.other.msp,
+        }
+    }
+
+    fn set_sp_in(&mut self, secure: bool, thread: bool, value: u32) {
+        let sp = match (secure == self.is_secure(), thread && self.spsel_in(secure)) {
+            (true, true) => &mut self.psp,
+            (true, false) => &mut self.msp,
+            (false, true) => &mut self.other.psp,
+            (false, false) => &mut self.other.msp,
+        };
+        *sp = value & !3;
+    }
+
+    /// The limit of that stack pointer.
+    fn splim_in(&self, secure: bool, thread: bool) -> u32 {
+        match (secure == self.is_secure(), thread && self.spsel_in(secure)) {
+            (true, true) => self.psplim,
+            (true, false) => self.msplim,
+            (false, true) => self.other.psplim,
+            (false, false) => self.other.msplim,
+        }
+    }
+
     /// Whether `sp` is below `limit`, that of a stack pointer of the Secure
     /// state or the Non-secure one.
     fn limit_violated(&self, sp: u32, limit: u32, secure: bool) -> bool {
@@ -505,8 +552,13 @@ impl Cpu {
     /// Whether the Secure state, or the Non-secure one, is privileged in the
     /// mode that the core is in: each has its own CONTROL.nPRIV.
     fn privileged_in(&self, secure: bool) -> bool {
-        let own = secure == self.is_secure();
-        self.ipsr != 0 || !(if own { self.npriv } else { self.other.npriv })
+        self.privileged_as(secure, self.ipsr == 0)
+    }
+
+    /// As [`Cpu::privileged_in`], in Thread mode or in Handler mode.
+    fn privileged_as(&self, secure: bool, thread: bool) -> bool {
+        let npriv = if secure == self.is_secure() { self.npriv } else { self.other.npriv };
+        !thread || !npriv
     }
 
     pub fn msp(&self) -> u32 {
