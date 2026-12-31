@@ -15,7 +15,8 @@ SOURCE=$(cd ../../.. && pwd)/target/tmp/ch32fun-$COMMIT
 for file in LICENSE ch32fun/ch32fun.c ch32fun/ch32fun.h ch32fun/ch32fun.ld \
     ch32fun/ch32v003hw.h examples/blink/blink.c \
     examples/exti_pin_change_isr/exti_pin_change_isr.c \
-    examples/systick_irq/systick_irq.c misc/libgcc.a; do
+    examples/systick_irq/systick_irq.c examples/tim1_pwm/tim1_pwm.c \
+    examples/tim2_encoder/tim2_encoder.c misc/libgcc.a; do
     [ -e "$SOURCE/$file" ] || curl -sSf --create-dirs -o "$SOURCE/$file" \
         "https://raw.githubusercontent.com/cnlohr/ch32fun/$COMMIT/$file"
 done
@@ -46,6 +47,12 @@ build ch32fun-exti examples/exti_pin_change_isr/exti_pin_change_isr.c "FUNCONF_U
 # Prints over USART1 how long 500 ms took, which it counts with SysTick's
 # interrupt.
 build ch32fun-systick examples/systick_irq/systick_irq.c "FUNCONF_USE_DEBUGPRINTF 0" \
+    "FUNCONF_USE_UARTPRINTF 1"
+# Makes PWM on two channels of TIM1, whose duty changes every 5 ms.
+build ch32fun-tim1-pwm examples/tim1_pwm/tim1_pwm.c "FUNCONF_USE_DEBUGPRINTF 0" \
+    "FUNCONF_USE_UARTPRINTF 1"
+# Prints over USART1 how far an encoder at TIM2 turned.
+build ch32fun-tim2-encoder examples/tim2_encoder/tim2_encoder.c "FUNCONF_USE_DEBUGPRINTF 0" \
     "FUNCONF_USE_UARTPRINTF 1"
 # The first as ch32fun builds it by default.
 build ch32fun-blink-debugprintf examples/blink/blink.c "FUNCONF_USE_DEBUGPRINTF 1"

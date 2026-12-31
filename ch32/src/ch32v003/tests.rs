@@ -47,13 +47,11 @@ fn the_electronic_signature_can_be_read_at_every_width() {
 fn a_peripheral_without_a_model_is_refused_by_name() {
     let mut mcu = chip();
     for (address, name) in [
-        (0x4000_0000, "TIM2"),
         (0x4000_2C00, "WWDG"),
         (0x4000_3000, "IWDG"),
         (0x4000_5400, "I2C1"),
         (0x4000_7000, "PWR"),
         (0x4001_2400, "ADC1"),
-        (0x4001_2C00, "TIM1"),
         (0x4001_3000, "SPI1"),
         (0x4002_0000, "DMA1"),
         (0x4002_3800, "EXTEN"),

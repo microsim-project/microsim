@@ -5,5 +5,5 @@ What changes for users of `microsim-ch32`.
 ## 0.1.0 (unreleased)
 
 - CH32V003: runs firmware from the flash on a QingKe V2A core, with RCC, the GPIO
-  ports, AFIO, EXTI, USART1, the flash's wait states, SysTick and the PFIC.
-  Touching another peripheral is a fault that names it and the register.
+  ports, AFIO, EXTI, TIM1, TIM2, USART1, the flash's wait states, SysTick and the
+  PFIC. Touching another peripheral is a fault that names it and the register.

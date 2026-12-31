@@ -8,14 +8,14 @@
 //!
 //! A field for each peripheral selects one of its mappings to pins. The ports
 //! follow the fields on signals of their own (see [`REMAPS`]). The fields of
-//! the ADC's triggers, and TIM1_IREMAP, are only kept.
+//! the ADC's triggers are only kept.
 //! AFIO_EXTICR gives each line of EXTI its port: see [`crate::exti`].
 //!
 //! Not modelled, and a fault: the values of SWCFG that are "Invalid", the value
-//! 01 of a field of AFIO_EXTICR, moving a line that EXTI watches to another
-//! port, as the manual does not say whether that is an edge, reserved bits,
-//! clearing PA1PA2_RM while the HSE runs, and accesses other than words, as
-//! AFIO "must be operated as words".
+//! 01 of a field of AFIO_EXTICR, TIM1_IREMAP, which gives TIM1 the LSI, moving
+//! a line that EXTI watches to another port, as the manual does not say whether
+//! that is an edge, reserved bits, clearing PA1PA2_RM while the HSE runs, and
+//! accesses other than words, as AFIO "must be operated as words".
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
@@ -41,8 +41,9 @@ pub const REGISTERS: &[ModelledRegister] = &[
 const PA1PA2_RM: u32 = 1 << 15;
 const SWCFG: u32 = 0b111 << 24;
 const SWCFG_OFF: u32 = 0b100 << 24;
-/// ADC_ETRGINJ_RM, ADC_ETRGREG_RM and TIM1_IREMAP.
-const KEPT: u32 = 0b11 << 17 | 1 << 23;
+/// ADC_ETRGINJ_RM and ADC_ETRGREG_RM.
+const KEPT: u32 = 0b11 << 17;
+const TIM1_IREMAP: u32 = 1 << 23;
 
 /// The peripherals whose signals AFIO_PCFR1 maps to pins, with the bits of the
 /// field of each, the low one first: SPI1_RM, I2C1_RM and I2C1REMAP1,
@@ -144,6 +145,9 @@ impl Regs {
 
     /// Take a new AFIO_PCFR1.
     fn pcfr1_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        if value & TIM1_IREMAP != 0 {
+            return refused("the LSI on channel 1 of TIM1 (AFIO_PCFR1 TIM1_IREMAP)");
+        }
         if value & !(REMAP_BITS | KEPT | PA1PA2_RM | SWCFG) != 0 {
             return refused("setting a reserved bit in AFIO_PCFR1");
         }
