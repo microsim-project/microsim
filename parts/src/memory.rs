@@ -15,3 +15,4 @@ pub mod p25q16h;
 mod serial_nor;
 mod sparse;
 pub mod w25q16jv;
+pub mod w956x8mbya;

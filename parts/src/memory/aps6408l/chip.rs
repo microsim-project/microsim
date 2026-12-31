@@ -2,7 +2,7 @@
 
 use microsim_core::pin::In;
 use microsim_core::sim::net::Level;
-use microsim_core::sim::{State, TaskCx, Time, first};
+use microsim_core::sim::{State, TaskCx, Time};
 use microsim_core::{ComponentFault, Finding, param};
 
 use super::{Memory, ROW, Refresh, SIZE, Timing};
@@ -42,17 +42,8 @@ const SHORTEST: Time = PERIODS[2].1;
 const RESERVED: &str = "a reserved value of a mode register of an APS6408L";
 const NO_REGISTER: &str = "a mode register that an APS6408L does not have";
 
-/// Report a CE# that stays low for longer than `longest`, tCEM.
-pub async fn select_watch(cx: TaskCx, ce: In, longest: Time) {
-    loop {
-        ce.falling().await;
-        first([ce.changed(), cx.delay(longest + Time::from_ps(1))]).await;
-        if ce.level() == Level::Low {
-            let by = "CE# low for longer than tCEM, which keeps an APS6408L from its refresh";
-            cx.report(Finding::protocol(ce.net(), cx.now(), by));
-        }
-    }
-}
+/// What a CE# that stays low for longer than tCEM is reported as.
+pub const TOO_LONG: &str = "CE# low for longer than tCEM, which keeps an APS6408L from its refresh";
 
 /// Where the bytes of a burst are.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -79,8 +79,8 @@ enum Change {
     /// The level of the data line that is an output with one line in each
     /// direction, or one nobody knows.
     Line(Option<bool>),
-    /// Whether the strobe is high.
-    Strobe(bool),
+    /// Whether the strobe is high, or None for high impedance.
+    Strobe(Option<bool>),
     /// Whether the error output is low.
     Error(bool),
     /// All are at high impedance.
@@ -133,7 +133,8 @@ impl Outputs {
                         }
                     }
                     Change::Line(is_high) => cx.drive(data[1], drive(is_high)),
-                    Change::Strobe(is_high) => set(strobe, drive(Some(is_high))),
+                    Change::Strobe(Some(is_high)) => set(strobe, drive(Some(is_high))),
+                    Change::Strobe(None) => set(strobe, Drive::HighZ),
                     Change::Error(true) => set(error, Drive::Low),
                     Change::Error(false) => set(error, Drive::HighZ),
                     Change::Release => {
@@ -398,6 +399,28 @@ impl Bus {
 
     /// Drive the strobe, `delay` from now.
     pub fn strobe(&mut self, is_high: bool, delay: Time) {
-        self.outputs.push(self.cx.now() + delay, Change::Strobe(is_high));
+        self.outputs.push(self.cx.now() + delay, Change::Strobe(Some(is_high)));
+    }
+
+    /// Have the strobe be at high impedance, `delay` from now.
+    pub fn strobe_release(&mut self, delay: Time) {
+        self.outputs.push(self.cx.now() + delay, Change::Strobe(None));
+    }
+
+    /// Whether the clock was high at its last edge, or when the transfer began
+    /// if it had none.
+    pub fn is_clock_high(&self) -> bool {
+        self.clock_was == Level::High
+    }
+}
+
+/// Report a `select` input that stays low for longer than `longest`, as `by`.
+pub(super) async fn select_watch(cx: TaskCx, select: In, longest: Time, by: &'static str) {
+    loop {
+        select.falling().await;
+        first([select.changed(), cx.delay(longest + Time::from_ps(1))]).await;
+        if select.level() == Level::Low {
+            cx.report(Finding::protocol(select.net(), cx.now(), by));
+        }
     }
 }

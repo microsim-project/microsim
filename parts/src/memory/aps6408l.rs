@@ -271,7 +271,7 @@ pub fn add(sim: &mut Builder, pins: Pins, timing: Timing) -> Psram {
         cx.drive(pull_up, Drive::PullUp);
         Chip::new(cx, bus.clone(), [reset, ce], timing, seed, kept.clone()).run()
     });
-    sim.powered_spawn(move |cx| chip::select_watch(cx, ce, required.select));
+    sim.powered_spawn(move |cx| octal::select_watch(cx, ce, required.select, chip::TOO_LONG));
     Psram { memory }
 }
 

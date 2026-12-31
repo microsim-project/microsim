@@ -24,6 +24,7 @@
 //! |             | [`memory::as6c62256`]: 32K × 8 static RAM                               |
 //! |             | [`memory::at27c1024`], [`memory::m27c322`]: EPROMs                      |
 //! |             | [`memory::mx25lm51245g`]: 512 Mbit flash on one or eight lines          |
+//! |             | [`memory::w956x8mbya`]: 64 Mbit HyperRAM                                |
 //! | [`io`]      | [`io::mcp23017`], [`io::mcp23s17`], [`io::pcf8574`]: I/O expanders.     |
 //! |             | [`io::pca9685`]: I²C PWM. [`io::um245r`]: USB parallel FIFO             |
 //! | [`passive`] | [`passive::resistor`], [`passive::capacitor`], [`passive::crystal`]     |
@@ -269,6 +270,10 @@ pub static DESCRIBED: &[&description::Description] = &[
     &memory::w25q16jv::W25Q16JV_Q,
     #[cfg(feature = "memory")]
     &memory::w25q16jv::W25Q16JV_M,
+    #[cfg(feature = "memory")]
+    &memory::w956x8mbya::W956D8MBYA,
+    #[cfg(feature = "memory")]
+    &memory::w956x8mbya::W956A8MBYA,
     #[cfg(feature = "rtc")]
     &rtc::ds3231::DS3231S,
     #[cfg(feature = "rtc")]

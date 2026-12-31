@@ -20,6 +20,8 @@ What changes for users of `microsim-parts`.
 - New: the MX25LM51245G, a 512 Mbit flash on one or eight data lines, in both
   packages. SFDP, suspend, the secured OTP, fast boot, the parity check and
   advanced sector protection have no model.
+- New: the W956D8MBYA and W956A8MBYA, 64 Mbit HyperRAMs. The differential clock
+  and the partial array refresh have no model.
 - Needs Rust 1.95 or later. It was 1.91.
 
 ## 0.2.0
