@@ -54,6 +54,8 @@ const LSCO_WAIT: u64 = 4;
 /// has the MSIK in place of the MSIS over 1024, and bit 0 over 4.
 pub const TIMICSEL: u32 = 0b111 << 29;
 
+/// SAESSEL in RCC_CCIPR2 (section 11.8.47): the SHSI, or the SHSI over 2.
+const SAESSEL: u32 = 1 << 11;
 /// RNGSEL in RCC_CCIPR2 (section 11.8.47): the HSI48, the HSI48 over 2, or the
 /// HSI16.
 pub const RNGSEL: u32 = 0b11 << 12;
@@ -64,7 +66,7 @@ pub const ICLKSEL: u32 = 0b11 << 26;
 
 /// The signals of the clocks that RCC gives the timers, the LPTIMs, the RNG,
 /// the CRS and the USB.
-pub const PERIPHERAL_CLOCKS: [&str; 12] = [
+pub const PERIPHERAL_CLOCKS: [&str; 13] = [
     mco::LSI,
     mco::LSE,
     mco::HSE_32,
@@ -77,6 +79,7 @@ pub const PERIPHERAL_CLOCKS: [&str; 12] = [
     mco::RNG,
     mco::HSI48,
     mco::USB,
+    mco::SAES,
 ];
 
 /// What these do as they change, which nothing outside the chip sees.
@@ -190,6 +193,9 @@ impl Rcc {
             0b10 => self.pll_q(0),
             _ => clock(Some(&self.msik)),
         };
+        let saes = clock(Some(&self.shsi));
+        let saes =
+            saes.map(|shsi| shsi.divided_by(if self.ccipr[1] & SAESSEL == 0 { 1 } else { 2 }));
         let is_clocked = |gate| cx.shared::<Shared>().gates.is_on(gate);
         let sources = [
             clock(Some(&cx.shared::<Shared>().lsi)),
@@ -204,6 +210,7 @@ impl Rcc {
             rng.filter(|_| is_clocked(self.rng_gate)),
             clock(Some(&self.hsi48)),
             usb.filter(|_| is_clocked(self.usb_gate)),
+            saes.filter(|_| is_clocked(self.saes_gate)),
         ];
         for (output, source) in self.peripheral_clocks.iter_mut().zip(sources) {
             output.follow(source, None, cx);

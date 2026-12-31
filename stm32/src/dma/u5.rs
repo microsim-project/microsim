@@ -398,6 +398,8 @@ const GPDMA_REQUESTS: Requests = &[
     (100, "FMAC", "WRITE"),
     (101, "CORDIC", "READ"),
     (102, "CORDIC", "WRITE"),
+    (103, "SAES", "IN"),
+    (104, "SAES", "OUT"),
     (105, "LPTIM1", "IC1"),
     (106, "LPTIM1", "IC2"),
     (107, "LPTIM1", "UE"),

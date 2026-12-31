@@ -13,7 +13,7 @@ use crate::{
     Constructor, Context, Description, Direction, Error, Model, ModelledRegister,
     PeripheralDescription, adc, aes, comp, cordic, crc, crs, dac, dbg, dcache, dma, exti, fdcan,
     flash, fmac, gpio, hash, i2c, icache, iwdg, lptim, octospi, opamp, otfdec, pwr, ramcfg, rcc,
-    rng, rtc, spi, syscfg, tamp, timer, usart, usb, vrefbuf, wwdg,
+    rng, rtc, saes, spi, syscfg, tamp, timer, usart, usb, vrefbuf, wwdg,
 };
 
 /// The family file.
@@ -147,6 +147,7 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
         "rcc" => (rcc::u5::add, rcc::u5::REGISTERS),
         "rng" => (rng::add, rng::REGISTERS),
         "rtc" => (RTC, rtc::U5_REGISTERS),
+        "saes" => (saes::add, saes::REGISTERS),
         "spi" => (spi::u5::add, spi::u5::REGISTERS),
         "syscfg" => (syscfg::u5::add, syscfg::u5::REGISTERS),
         "tamp" => (tamp::u5::add, tamp::u5::REGISTERS),

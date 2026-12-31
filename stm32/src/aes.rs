@@ -11,19 +11,22 @@
 //! a flag only: the next block may come before it is cleared.
 // TODO: measure on hardware: the wait states of AES_DINR (section 49.6: "maximum
 // 3 cycles, typical 1 cycle", the model: none), whether BUSY outlasts CCF in
-// GCM's payload phase, and whether GCM and CCM go on after EN was cleared
-// between two blocks, as the model has it.
+// GCM's payload phase, how long a key from the SAES takes, and whether GCM and CCM go on after EN
+// was cleared between two blocks, as the model has it.
+//!
+//! With KMOD it takes a key that the [`saes`] shares.
 //!
 //! AES_SUSPxR hold the state of GCM and CCM for software to save and restore.
 //! No document says what is where, so what they hold is the model's own.
 //!
 //! Not modelled, and a fault:
 //!
-//! - a key shared by the SAES (KMOD), and the reserved values of KMOD, CHMOD
-//!   and MODE
+//! - the reserved values of KMOD, CHMOD and MODE
+//! - a key from the SAES (KMOD) while the AES has a valid one, and EN with KMOD
+//!   still set. Section 49.4.13 has software set it to 00 before
 //! - writing a register while IPRST is set, which "must be low while writing
 //!   any configuration registers"
-//! - writing a key register with EN set
+//! - writing a key register with EN or KMOD set
 //! - EN with another KEYSIZE than that of the key
 //! - decryption with ECB or CBC without the key derivation before it, anything
 //!   else after it, and the key derivation with CTR, GCM or CCM
@@ -45,11 +48,13 @@ use microsim_core::sim::first;
 
 use crate::dmamux::Requests;
 use crate::hash::swapped;
-use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription};
+use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, saes};
 
 pub mod cipher;
+pub(crate) mod keys;
 
-use cipher::{Block, Calculated, Direction, Key, Tag, ccm_is_valid};
+use cipher::{Block, Calculated, Direction, Tag, ccm_is_valid};
+use keys::KeyRegisters;
 
 pub mod reg {
     pub const CR: u32 = 0x000;
@@ -94,6 +99,12 @@ pub const CCF: u32 = 1 << 0;
 pub const RWEIF: u32 = 1 << 1;
 pub const KEIF: u32 = 1 << 2;
 const FLAGS: u32 = CCF | RWEIF | KEIF;
+
+/// KMOD for a key that the SAES shares.
+const SHARED: u32 = 0b10 << 24;
+/// The cycles that such a key takes, a stand-in: one for each word of the
+/// longest.
+const TRANSFER_CYCLES: u64 = 8;
 
 /// The bits of AES_CR whose writes are ignored with EN or BUSY set.
 const CONFIGURATION: u32 = KMOD | KEYSIZE | CHMOD | MODE | DATATYPE;
@@ -142,6 +153,7 @@ pub fn add(description: &PeripheralDescription, _chip: &Description, cx: &mut Co
         names: Names::new(description),
         irq,
         requests: Requests::named(&description.name, ["IN", "OUT"], cx),
+        saes: saes::Event::new(cx),
         state: State::default(),
     };
     let last = description.base + description.size - 1;
@@ -152,10 +164,13 @@ pub fn add(description: &PeripheralDescription, _chip: &Description, cx: &mut Co
 async fn behaviour(cx: Cx<Regs>) {
     loop {
         cx.access(|regs, cx| {
-            regs.state.settle(cx.cycle);
+            regs.settle(cx);
             regs.requests_drive(cx);
         });
-        let ends = cx.regs(|regs| regs.state.running.map(|running| running.ends));
+        let ends = cx.regs(|regs| {
+            let ends = regs.state.running.map(|running| running.ends);
+            ends.into_iter().chain(regs.state.key_taken).min()
+        });
         let ends = ends.map(|ends| cx.until(ends));
         first(ends.into_iter().chain([cx.written()])).await;
     }
@@ -193,16 +208,8 @@ struct Running {
     calculated: Calculated,
 }
 
-/// The loading of a key.
-#[derive(Clone, Copy, Debug)]
-struct Loading {
-    /// The number of the register that is next.
-    next: usize,
-    is_ascending: bool,
-}
-
 /// What IPRST puts back.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 struct State {
     /// AES_CR.
     cr: u32,
@@ -211,11 +218,9 @@ struct State {
     flags: u32,
     /// RDERR and WRERR.
     errors: u32,
-    key: Key,
-    is_key_valid: bool,
-    /// The key is that for the decryption, which Mode 2 made.
-    is_key_derived: bool,
-    loading: Option<Loading>,
+    keys: KeyRegisters,
+    /// The cycle at which the key from the SAES is there.
+    key_taken: Option<u64>,
     /// AES_IVR3 to AES_IVR0.
     iv: Block,
     tag: Tag,
@@ -233,36 +238,13 @@ struct State {
     output_left: usize,
 }
 
-impl Default for State {
-    fn default() -> Self {
-        State {
-            cr: 0,
-            ier: 0,
-            flags: 0,
-            errors: 0,
-            key: Key { words: [0; 8], is_long: false },
-            is_key_valid: false,
-            is_key_derived: false,
-            loading: None,
-            iv: [0; 4],
-            tag: Tag::default(),
-            restored: 0,
-            is_message_begun: false,
-            input: [0; 4],
-            input_count: 0,
-            running: None,
-            output: [0; 4],
-            output_left: 0,
-        }
-    }
-}
-
 #[derive(Clone)]
 pub struct Regs {
     base: u32,
     names: Names,
     irq: u32,
     requests: Requests,
+    saes: saes::Event,
     state: State,
 }
 
@@ -328,7 +310,9 @@ impl State {
     fn is_busy(&self) -> bool {
         let is_payload = |running: Running| running.work == Work::Payload;
         let is_gcm = self.chaining() == Chaining::Gcm && self.direction() == Direction::Encrypt;
-        self.loading.is_some() || is_gcm && self.running.is_some_and(is_payload)
+        self.keys.is_loading()
+            || self.key_taken.is_some()
+            || is_gcm && self.running.is_some_and(is_payload)
     }
 
     /// Whether a word for AES_DINR is awaited.
@@ -355,7 +339,7 @@ impl State {
             // completion of the key preparation (Mode 2) and upon the
             // completion of GCM/GMAC/CCM initial phase".
             Work::Derivation => {
-                self.is_key_derived = true;
+                self.keys.is_derived = true;
                 self.cr &= !EN;
             }
             Work::Init => {
@@ -373,7 +357,7 @@ impl State {
 
     /// Start the calculation of what is in the input.
     fn start(&mut self, cycle: u64) {
-        let (key, iv, tag, input) = (self.key, self.iv, self.tag, self.input);
+        let (key, iv, tag, input) = (self.keys.key, self.iv, self.tag, self.input);
         let (work, chaining, direction) = (self.work(), self.chaining(), self.direction());
         let padding = (self.cr & NPBLB) >> NPBLB.trailing_zeros();
         let of_tag = |tag| Calculated { iv, tag, output: None };
@@ -420,16 +404,21 @@ impl State {
         let ignored = if is_ignored { CONFIGURATION } else { 0 };
         let value = value & !ignored | self.cr & ignored;
         let phase = (self.cr ^ value) & GCMPH;
-        if value & KMOD == 0b10 << 24 {
-            return refused("a key shared by the SAES, with KMOD in AES_CR");
-        }
-        if value & KMOD != 0 || value & MODE == MODE {
+        if !matches!(value & KMOD, 0 | SHARED) || value & MODE == MODE {
             return refused("a reserved value of KMOD or MODE in AES_CR");
         }
         if value & 1 << 16 != 0 && value & CHMOD != 1 << 16 {
             return refused("a reserved value of CHMOD in AES_CR");
         }
         let old = self.work();
+        if (self.cr ^ value) & value & KMOD != 0 {
+            // Section 49.4.13: "When KEYVALID is cleared, the key information
+            // is automatically transfered by hardware into AES_KEYRx".
+            if self.keys.is_valid {
+                return refused("a key from the SAES (AES_CR KMOD) while the AES has one");
+            }
+            self.key_taken = Some(cycle + TRANSFER_CYCLES);
+        }
         self.cr = value & !EN;
         if value & EN == 0 {
             if was_enabled {
@@ -442,7 +431,7 @@ impl State {
             return if phase != 0 { self.phase_change(old, cycle) } else { Ok(()) };
         }
         // Section 49.7.1: "The bit cannot be set as long as KEYVALID = 0."
-        if self.is_key_valid { self.enable(cycle) } else { Ok(()) }
+        if self.keys.is_valid { self.enable(cycle) } else { Ok(()) }
     }
 
     /// Drop what a block has so far, as EN is cleared: "clearing then setting
@@ -458,7 +447,10 @@ impl State {
     /// Take an EN that was clear.
     fn enable(&mut self, cycle: u64) -> Result<(), PeripheralFault> {
         let (work, chaining) = (self.work(), self.chaining());
-        if self.key.is_long != (self.cr & KEYSIZE != 0) {
+        if self.cr & KMOD != 0 {
+            return refused("EN in AES_CR with KMOD still that of a shared key");
+        }
+        if self.keys.key.is_long != (self.cr & KEYSIZE != 0) {
             return refused("EN in AES_CR with another KEYSIZE than that of the key");
         }
         let is_block_cipher = matches!(chaining, Chaining::Ecb | Chaining::Cbc);
@@ -467,10 +459,10 @@ impl State {
         }
         let is_decryption =
             work == Work::Block && is_block_cipher && self.direction() == Direction::Decrypt;
-        if is_decryption && !self.is_key_derived {
+        if is_decryption && !self.keys.is_derived {
             return refused("decryption by the AES with ECB or CBC without the key derivation");
         }
-        if !is_decryption && self.is_key_derived {
+        if !is_decryption && self.keys.is_derived {
             return refused("using the key for decryption of the AES for something else");
         }
         match work {
@@ -561,33 +553,11 @@ impl State {
 
     /// Take a write of AES_KEYRx, sections 49.4.15 and 49.7.2.
     fn key_write(&mut self, index: usize, value: u32) -> Result<(), PeripheralFault> {
-        if self.is_enabled() {
-            return refused("writing AES_KEYRx with EN in AES_CR set");
+        if self.is_enabled() || self.cr & KMOD != 0 {
+            return refused("writing AES_KEYRx with EN or KMOD in AES_CR set");
         }
         let is_long = self.cr & KEYSIZE != 0;
-        let last = if is_long { 7 } else { 3 };
-        // Section 49.7.16: registers 4 to 7 "have no effect when the key length
-        // of 128 bits is selected".
-        if index > last {
-            return Ok(());
-        }
-        self.is_key_valid = false;
-        let loading = Loading { next: if index == 0 { 0 } else { last }, is_ascending: index == 0 };
-        let Loading { next, is_ascending } = self.loading.take().unwrap_or(loading);
-        if index != next {
-            self.flags |= KEIF;
-            return Ok(());
-        }
-        self.key.words[index] = value;
-        (self.key.is_long, self.is_key_derived) = (is_long, false);
-        if index == if is_ascending { last } else { 0 } {
-            // Section 49.7.19: "KEIF must be cleared by the application
-            // software, otherwise KEYVALID cannot be set."
-            self.is_key_valid = self.flags & KEIF == 0;
-        } else {
-            let next = if is_ascending { index + 1 } else { index - 1 };
-            self.loading = Some(Loading { next, is_ascending });
-        }
+        self.keys.write(index, value, is_long, &mut self.flags);
         Ok(())
     }
 
@@ -640,13 +610,12 @@ impl State {
                 Ok(())
             }
             reg::SUSP0R..=reg::SUSP7R => self.suspend_write(index(reg::SUSP0R), value),
-            reg::IER | reg::ICR if value & !FLAGS != 0 => {
-                refused("a reserved bit of AES_IER or AES_ICR")
-            }
+            reg::IER if value & !FLAGS != 0 => refused("a reserved bit of AES_IER"),
             reg::IER => {
                 self.ier = value;
                 Ok(())
             }
+            // Embassy's driver writes all ones.
             reg::ICR => {
                 self.flags &= !value;
                 if value & RWEIF != 0 {
@@ -667,7 +636,7 @@ impl State {
                 self.flags & CCF
                     | self.errors
                     | flag(self.is_busy(), BUSY)
-                    | flag(self.is_key_valid, KEYVALID)
+                    | flag(self.keys.is_valid, KEYVALID)
             }
             reg::DOUTR => return self.output_read(),
             reg::IVR0..=reg::IVR3 => self.iv[3 - ((offset - reg::IVR0) / 4) as usize],
@@ -684,6 +653,22 @@ impl State {
 }
 
 impl Regs {
+    /// End what is over by now.
+    fn settle(&mut self, cx: &mut BusCx) {
+        self.state.settle(cx.cycle);
+        if self.state.key_taken.is_none_or(|ends| cx.cycle < ends) {
+            return;
+        }
+        // Section 49.7.1: "The key value is available in key registers when
+        // BUSY bit is cleared and KEYVALID is set in the AES_SR register. Key
+        // error flag KEIF is set otherwise".
+        self.state.key_taken = None;
+        match self.saes.key_take(self.state.cr & KEYSIZE != 0, cx) {
+            Some(key) => self.state.keys.load(key, self.state.flags),
+            None => self.state.flags |= KEIF,
+        }
+    }
+
     /// Request the DMA in the input and the output phase, section 49.4.17.
     fn requests_drive(&mut self, cx: &mut BusCx) {
         let state = &self.state;
@@ -711,7 +696,7 @@ impl Regs {
 impl MemoryMapped for Regs {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         let offset = self.offset(addr, size)?;
-        self.state.settle(cx.cycle);
+        self.settle(cx);
         if offset == reg::DOUTR {
             cx.wake();
         }
@@ -726,7 +711,7 @@ impl MemoryMapped for Regs {
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
         let offset = self.offset(addr, size)?;
-        self.state.settle(cx.cycle);
+        self.settle(cx);
         self.state.write(offset, value, cx.cycle)
     }
 }
@@ -738,8 +723,8 @@ impl Registers for Regs {
     }
 
     fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<bool, PeripheralFault> {
-        self.state.settle(cx.cycle);
-        if mode.is_some() && self.state.running.is_some() {
+        self.settle(cx);
+        if mode.is_some() && (self.state.running.is_some() || self.state.key_taken.is_some()) {
             return refused("Stop mode while the AES calculates");
         }
         Ok(false)
@@ -752,4 +737,4 @@ impl Registers for Regs {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

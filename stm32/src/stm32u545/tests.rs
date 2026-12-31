@@ -233,7 +233,7 @@ fn every_peripheral_register_faults_by_name() {
             registers += 1;
         }
     }
-    assert!(registers > 500, "{registers} registers");
+    assert!(registers > 400, "{registers} registers");
 }
 
 /// RM0456 rev 7 section 75.12.4.

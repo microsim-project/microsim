@@ -73,21 +73,21 @@ fn bench() -> Bench {
 }
 
 /// The bytes of `hex`, which may have spaces.
-fn hex(hex: &str) -> Vec<u8> {
+pub fn hex(hex: &str) -> Vec<u8> {
     let digits: Vec<u32> = hex.chars().filter_map(|digit| digit.to_digit(16)).collect();
     digits.as_chunks::<2>().0.iter().map(|[high, low]| (high << 4 | low) as u8).collect()
 }
 
 /// `bytes` in words as software reads them from memory, with 0s up to the end
 /// of a block.
-fn words(bytes: &[u8]) -> Vec<u32> {
+pub fn words(bytes: &[u8]) -> Vec<u32> {
     let mut bytes = bytes.to_vec();
     bytes.resize(bytes.len().next_multiple_of(16), 0);
     bytes.as_chunks::<4>().0.iter().map(|word| u32::from_le_bytes(*word)).collect()
 }
 
 /// The first `len` bytes of `words`, as software writes them to memory.
-fn unwords(words: &[u32], len: usize) -> Vec<u8> {
+pub fn unwords(words: &[u32], len: usize) -> Vec<u8> {
     words.iter().flat_map(|word| word.to_le_bytes()).take(len).collect()
 }
 
@@ -936,7 +936,7 @@ fn keys_that_do_not_fit_are_refused() {
         b.set(reg::CR, chaining | DERIVE).cr_refuses(0, EN, derived);
         b.set(reg::CR, CTR | DECRYPT).cr_refuses(0, EN, derived);
         b.set(reg::CR, chaining).key(&[0; 16]).cr(0, EN);
-        b.refuses(reg::KEYR0, 0, "writing AES_KEYRx with EN in AES_CR set");
+        b.refuses(reg::KEYR0, 0, "writing AES_KEYRx with EN or KMOD in AES_CR set");
     }
     let what = "the key derivation of the AES with CTR, GCM or CCM";
     for chaining in [CTR, GCM, CCM] {
@@ -1054,16 +1054,15 @@ fn accesses_without_a_meaning_are_refused() {
     for bit in [7, 8, 9, 10, 15, 17, 19, 26, 30] {
         b.refuses(reg::CR, 1 << bit, "a reserved bit of AES_CR");
     }
-    b.refuses(reg::CR, 0b10 << 24, "a key shared by the SAES, with KMOD in AES_CR");
     for value in [0b01 << 24, 0b11 << 24, MODE] {
         b.refuses(reg::CR, value, "a reserved value of KMOD or MODE in AES_CR");
     }
     for value in [CCM | CBC, CCM | CTR, CCM | GCM] {
         b.refuses(reg::CR, value, "a reserved value of CHMOD in AES_CR");
     }
-    for offset in [reg::IER, reg::ICR] {
-        b.refuses(offset, 1 << 3, "a reserved bit of AES_IER or AES_ICR");
-    }
+    b.refuses(reg::IER, 1 << 3, "a reserved bit of AES_IER");
+    // Embassy's driver clears the flags with all ones.
+    b.set(reg::ICR, u32::MAX);
     b.refuses(reg::DINR, 0, "writing AES_DINR with EN in AES_CR clear");
     let what = "reading AES_DOUTR with EN in AES_CR clear";
     assert_eq!(b.mcu.read(AES + reg::DOUTR, Size::Word), refusal_of("AES", what));

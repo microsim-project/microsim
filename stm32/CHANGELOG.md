@@ -137,8 +137,10 @@ What changes for users of `microsim-stm32`.
   has a layout of the model's own.
 - STM32U545: the AES, with keys of 128 and 256 bits, ECB, CBC, CTR, GCM, GMAC
   and CCM, the saving and restoring of a message, its interrupt and its DMA
-  requests. AES_SUSPxR have a layout of the model's own. A key shared by the
-  SAES is a fault.
+  requests. AES_SUSPxR have a layout of the model's own.
+- STM32U545: the SAES, with ECB and CBC, software keys, wrapped keys, keys that
+  the AES takes from it, and the DMA requests. The hardware key DHUK is a
+  stand-in of the model's own, and the boot hardware key is a fault.
 - STM32U545: the RNG, with its timing, its clock checker and its interrupt. Its
   numbers follow from the simulation's seed.
 - STM32U545: RCC_ICSCR2 and RCC_ICSCR3 trim the MSI and the HSI16, by the steps

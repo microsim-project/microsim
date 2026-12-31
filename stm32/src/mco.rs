@@ -70,6 +70,9 @@ pub const HSI_256: &str = "RCC_HSI_256";
 /// The signal of the clock that RCC_CCIPR2's RNGSEL has for the U5's RNG.
 pub const RNG: &str = "RCC_RNG";
 
+/// The signal of the clock that RCC_CCIPR2's SAESSEL has for the U5's SAES.
+pub const SAES: &str = "RCC_SAES";
+
 /// The signal of USB_ker_ck, which RCC_CCIPR1's ICLKSEL selects for the U5's
 /// USB.
 pub const USB: &str = "RCC_USB";

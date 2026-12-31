@@ -153,6 +153,7 @@ pub mod rcc;
 pub mod reset;
 #[doc(hidden)]
 pub mod rng;
+pub mod saes;
 #[doc(hidden)]
 pub mod signature;
 #[doc(hidden)]
@@ -360,6 +361,8 @@ pub struct Shared {
     pub dcache: dcache::Lines,
     /// What OTFDEC1 decrypts of that memory: see [`otfdec`].
     pub otfdec: otfdec::Regions,
+    /// The key that the U5's SAES shares with its AES: see [`saes`].
+    pub saes: saes::Sharing,
     /// What PWR and RCC tell each other of the booster, on a chip that has one.
     pub booster: pwr::u5::Booster,
     /// Whether SRAM1 and SRAM2 both have a wait state, on a chip with RAMCFG.
@@ -507,6 +510,7 @@ impl Shared {
             voltage_scale: 2,
             dcache: dcache::Lines::default(),
             otfdec: otfdec::Regions::default(),
+            saes: saes::Sharing::default(),
             booster: pwr::u5::Booster::default(),
             srams_wait: false,
             pll_since: None,
