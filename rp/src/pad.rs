@@ -132,6 +132,10 @@ pub(crate) struct Variant {
     /// The controls of the QSPI bank's pads after reset, in the order of
     /// [`QSPI`], and that of the user bank's.
     pub qspi_reset: [u16; 6],
+    /// The pins of the QSPI bank have interrupts with a model.
+    qspi_interrupts: bool,
+    /// What a function of theirs other than XIP and the SIO is.
+    qspi_function: &'static str,
     pub gpio_reset: u16,
 }
 
@@ -144,6 +148,8 @@ pub(crate) static RP2040: Variant = Variant {
     // Schmitt trigger. SCLK is pulled down, SS pulled up, and SD0 to SD3 have
     // no pull.
     qspi_reset: [0x56, 0x5A, 0x52, 0x52, 0x52, 0x52],
+    qspi_interrupts: false,
+    qspi_function: "a function that the pin does not have",
     // Table 346: input enabled, 4 mA drive, pulled down, with the Schmitt
     // trigger.
     gpio_reset: 0x56,
@@ -160,6 +166,9 @@ pub(crate) static RP2350: Variant = Variant {
     // Section 9.3: SCK, SD0 and SD1 are pulled down, and SD2, SD3 and CSn up.
     // Tables 937 to 942: isolated, input enabled, 4 mA, Schmitt trigger.
     qspi_reset: [0x156, 0x15A, 0x156, 0x156, 0x15A, 0x15A],
+    qspi_interrupts: true,
+    // Table 679 has a UART and an I2C for some.
+    qspi_function: "a function of a pin other than XIP and the SIO",
     // Table 885: isolated, input disabled, 4 mA, pulled down, Schmitt trigger.
     gpio_reset: 0x116,
 };
@@ -208,7 +217,7 @@ const PDE: u16 = 1 << 2;
 /// The signal a pin has besides the SIO's.
 #[derive(Clone, Copy)]
 pub(crate) enum Signal {
-    /// The SSI's output for a pin of the QSPI bank, a net.
+    /// The SSI's or the QMI's output for a pin of the QSPI bank, a net.
     Xip(NetId),
     /// A UART's transmit data, the net of its output.
     UartTx(NetId),
@@ -477,7 +486,7 @@ impl Pad {
                 }
             }
             (_, Signal::Xip(_)) => {
-                return Err(Refused::Unmodelled("a function that the pin does not have"));
+                return Err(Refused::Unmodelled(self.variant.qspi_function));
             }
             (_, Signal::None) => {
                 return Err(Refused::Unmodelled("a function of a pin other than the SIO"));
@@ -496,7 +505,8 @@ impl Pad {
             return Err(Refused::Unmodelled("an override of a pin's input"));
         }
         match (io & IRQOVER, self.signal) {
-            (0, _) | (_, Signal::Xip(_)) => Ok(()),
+            (0, _) => Ok(()),
+            (_, Signal::Xip(_)) if !self.variant.qspi_interrupts => Ok(()),
             _ => Err(Refused::Unmodelled("an override of a pin's interrupt")),
         }
     }

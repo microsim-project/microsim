@@ -12,6 +12,8 @@ mod rp2350_clocks;
 #[cfg(feature = "rp2350")]
 mod rp2350_description;
 #[cfg(feature = "rp2350")]
+mod rp2350_flash;
+#[cfg(feature = "rp2350")]
 mod rp2350_gpio;
 #[cfg(feature = "rp2350")]
 mod rp2350_otp;

@@ -44,13 +44,22 @@
 //! The OTP, as it is on a blank device, but with the Hazard3 as the default
 //! architecture. It can be read and not programmed.
 //!
+//! The QMI, with a flash on the QSPI bank's pins for its first chip select, and
+//! the XIP cache in front of it: every format of a read but those at a double
+//! transfer rate, the address translation, the direct mode, the maintenance of
+//! the cache and its lines as an SRAM. The board has the flash, such as the
+//! W25Q16JV of `microsim-parts`. Writes to the external memory, the second chip
+//! select, the streaming of data, the performance counters and settings of
+//! XIP_CTRL for Non-secure accesses alone have no model. The time between the
+//! last sample of the data and the core's use of it, and which line the cache
+//! evicts, are the model's own, as the datasheet does not give them.
+//!
 //! What else the boot ROM uses: the cause of the last reset, the scratch
 //! registers and the boot vector of POWMAN, the RAM of the USB controller, and
 //! of ACCESSCTRL and SYSCFG a register each. The power domains are all on.
 //!
 //! No other peripheral has a model yet: touching one stops the run with a fault
-//! that names the register. So does the use of the external memory and of the
-//! debug components.
+//! that names the register. So does the use of the debug components.
 //!
 //! The core voltage regulator holds its output, VREG_LX, at 1.1 V, which is its
 //! average: the switching is not modelled. DVDD is on it unless the board
@@ -62,7 +71,8 @@
 //! reaches, and there an access stops the run.
 //!
 //! ACCESSCTRL, which filters accesses, is as after reset: a program in U-mode
-//! reaches the memories. Its access to a peripheral stops the run.
+//! reaches the memories, the external one too. Its access to a peripheral stops
+//! the run.
 //!
 //! The chip is of the silicon revision that its boot ROM is of. See
 //! [`Config::revision`].
@@ -88,7 +98,7 @@ use microsim_core::peripheral::task::Async;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
 use microsim_core::sim::Sim;
 pub use microsim_core::sim::Stop;
-use microsim_core::sim::net::NetId;
+use microsim_core::sim::net::{Electrical, NetId};
 use microsim_core::{PeripheralFault, sim};
 use microsim_desc::{
     Chip, Core, Error, Hazard3Core, Part, Peripheral as Described, Revision, param_set,
@@ -108,6 +118,9 @@ use crate::pads_qspi::{self, PadsQspi};
 use crate::pll::{self, Pll};
 use crate::powman::{self, Powman};
 use crate::psm::{self, Psm};
+use crate::qmi::ctrl::XipCtrl;
+use crate::qmi::window::External;
+use crate::qmi::{self, Qmi};
 use crate::regulator::{output_add, supply_net};
 use crate::resets::{self, Resets};
 use crate::rosc::{self, Rosc};
@@ -185,8 +198,12 @@ const UNSIZED: [RangeInclusive<u32>; 2] = [0x5000_0000..=0x507F_FFFF, 0xD000_000
 const XIP: [&str; 4] =
     ["xip", "xip_nocache_noalloc", "xip_maintenance", "xip_nocache_noalloc_notranslate"];
 
-/// What the use of the external memory stops the run with.
-const EXTERNAL: &str = "the external memory";
+/// Those that U-mode, whose accesses are Non-secure, does not reach.
+const SECURE_XIP: [&str; 2] = ["xip_maintenance", "xip_nocache_noalloc_notranslate"];
+
+/// The electrical characteristics of the model's drivers on nets inside the
+/// chip, which nothing outside it loads.
+const INTERNAL: Electrical = Electrical::PLACEHOLDER;
 
 /// What else has no model and is no peripheral with registers in the
 /// description: its name on the bus, its addresses, and what a fault says of
@@ -323,6 +340,11 @@ impl Config {
         // Section 10.6: ACCESSCTRL decides, and after reset it lets U-mode
         // reach the memories.
         config.user_unmodelled = Some("an access to a peripheral in U-mode");
+        // Table 450: MAINT_NONSEC and NO_UNTRANSLATED_NONSEC, whose other
+        // settings have no model.
+        for name in SECURE_XIP {
+            config.user_refused.push(memory(self.device, name)?);
+        }
         Ok(config)
     }
 
@@ -368,6 +390,7 @@ impl Config {
         builder.memory("sram", *sram.start(), size(&sram), true, 0);
 
         // The addresses that something has, to find those that nothing has.
+        let xip = pad::QSPI.map(|name| sim.net_add(name.replace("QSPI", "XIP")));
         let mut claimed = areas_add(chip, &mut builder).map_err(refused)?;
         // The power-on state machine comes first, as a reset asks each in turn,
         // and what the others keep over the watchdog's is in its WDSEL.
@@ -386,7 +409,7 @@ impl Config {
             let last = base + (if peripheral.kind == "sio" { BLOCK } else { APB_SLOT } - 1);
             let (range, oscillators) = ((base, last), [rosc_hz, lposc_hz]);
             let gpios = gpios(chip, part).len();
-            let model = Model { chip, peripheral, range, from_a3, oscillators, gpios };
+            let model = Model { chip, peripheral, range, from_a3, oscillators, gpios, xip };
             model.add(sim, &mut builder)?;
             claimed.push(base..=last);
         }
@@ -408,7 +431,7 @@ impl Config {
         reset::add(sim, &mut builder, run, &characteristics);
         // Erratum RP2350-E9 is fixed from revision A3 on.
         let [on_qspi, on_bank0] =
-            banks_add(sim, &named[CRYSTAL.len() + 1..], &characteristics, !from_a3);
+            banks_add(sim, &named[CRYSTAL.len() + 1..], xip, &characteristics, !from_a3);
         shared_add(Shared::new(common, on_qspi, on_bank0), &mut builder);
         builder.starts_as_built();
         Ok(builder)
@@ -431,13 +454,8 @@ impl Describe for Config {
 }
 
 /// Add what is on the bus of `chip` and is no peripheral with registers: the
-/// external memory's windows, the USB controller's RAM and [`AREAS`]. Gives the
-/// addresses of the last two.
+/// USB controller's RAM and [`AREAS`]. Gives their addresses.
 fn areas_add(chip: &Chip, builder: &mut Builder) -> Result<Vec<RangeInclusive<u32>>, String> {
-    for name in XIP {
-        let window = memory(chip, name)?;
-        builder.peripheral(name, *window.start(), *window.end(), Area(EXTERNAL));
-    }
     let window = memory(chip, "usb_dpsram")?;
     let held = resets::RP2350.bit("USBCTRL_REGS").expect("RESETS has a bit for it");
     let ram = UsbRam::new(*window.start(), size(&window), held);
@@ -465,6 +483,7 @@ fn registers(kind: &str) -> Option<&'static [Modelled]> {
         "pll" => pll::REGISTERS,
         "powman" => powman::REGISTERS,
         "psm" => psm::REGISTERS,
+        "qmi" => qmi::REGISTERS,
         "resets" => resets::REGISTERS,
         "rosc" => rosc::RP2350.registers,
         "sha256" => sha256::REGISTERS,
@@ -473,6 +492,7 @@ fn registers(kind: &str) -> Option<&'static [Modelled]> {
         "ticks" => ticks::REGISTERS,
         "trng" => trng::REGISTERS,
         "watchdog" => watchdog::RP2350.registers,
+        "xip_ctrl" => qmi::ctrl::REGISTERS,
         "xosc" => xosc::REGISTERS,
         _ => return None,
     })
@@ -497,6 +517,8 @@ struct Model<'a> {
     oscillators: [u64; 2],
     /// How many pins of the user bank its package has.
     gpios: usize,
+    /// The QMI's outputs for the QSPI bank's pads, in the order of [`QSPI`].
+    xip: [NetId; 6],
 }
 
 impl Model<'_> {
@@ -531,10 +553,15 @@ impl Model<'_> {
                 builder.claim(otp, data, data + (otp::DATA_SIZE - 1));
             }
             "pads_bank0" => self.on_bus(names, PadsBank0::RP2350, builder),
-            "pads_qspi" => self.on_bus(names, PadsQspi, builder),
+            "pads_qspi" => {
+                let (bus, xip) = (self.bus(names, PadsQspi), self.xip);
+                let pads = Async::new(bus, move |cx| pads_qspi::follow(cx, xip));
+                builder.peripheral(name, base, last, pads);
+            }
             "pll" => self.on_bus(names, Pll::new(usize::from(name != "PLL_SYS")), builder),
             "powman" => self.on_bus(names, Powman::default(), builder),
             "psm" => self.on_bus(names, Psm::new(&psm::RP2350), builder),
+            "qmi" => self.qmi(names, sim, builder)?,
             "resets" => self.on_bus(names, Resets::new(resettable(chip), true), builder),
             "rosc" => {
                 let freqa = if from_a3 { rosc::RANDOM } else { 0 };
@@ -550,6 +577,7 @@ impl Model<'_> {
                 self.on_bus(names, Trng::new(sim.seed(), reference), builder);
             }
             "watchdog" => self.on_bus(names, Watchdog::new(&watchdog::RP2350), builder),
+            "xip_ctrl" => self.on_bus(names, XipCtrl, builder),
             "xosc" => self.on_bus(names, Xosc::new(&xosc::RP2350), builder),
             _ => {
                 builder.peripheral(name, base, last, Unmodelled(names));
@@ -568,11 +596,35 @@ impl Model<'_> {
         builder.peripheral(name, base, last, Async::new(bank, io_bank::watch).between_edges());
     }
 
+    /// Add the QMI, which the external memory's windows are of too.
+    fn qmi(
+        &self,
+        names: Names,
+        sim: &mut sim::Builder,
+        builder: &mut Builder,
+    ) -> Result<(), BuildError> {
+        let (name, (base, last)) = (&self.peripheral.name, self.range);
+        let outputs = self.xip.map(|net| sim.driver_add(net, INTERNAL));
+        let external = External::new(self.bus(names, Qmi::default()));
+        let external = Async::new(external, move |cx| qmi::run::run(cx, outputs));
+        let id = builder.peripheral(name, base, last, external);
+        for window in XIP {
+            let window = memory(self.chip, window)
+                .map_err(|why| BuildError::Config { chip: self.chip.name.clone(), why })?;
+            builder.claim(id, *window.start(), *window.end());
+        }
+        Ok(())
+    }
+
+    /// The registers `block` of the peripheral, called `names`, on the bus.
+    fn bus<B: Block>(&self, names: Names, block: B) -> Bus<B> {
+        Bus { block, names, reset: resets::RP2350.bit(&self.peripheral.name) }
+    }
+
     /// Add the peripheral with the registers `block`, called `names`.
     fn on_bus<B: Block>(&self, names: Names, block: B, builder: &mut Builder) {
         let (name, (base, last)) = (&self.peripheral.name, self.range);
-        let bus = Bus { block, names, reset: resets::RP2350.bit(name) };
-        builder.peripheral(name, base, last, bus);
+        builder.peripheral(name, base, last, self.bus(names, block));
     }
 }
 
@@ -611,11 +663,13 @@ fn wire(
 }
 
 /// Add the pads of `named`, each a pin's name and its net: those of the QSPI
-/// bank, and those of the user bank, whose inputs leak if `leaks`. That
-/// "doesn't affect the QSPI pads" (section D.5.1).
+/// bank, which follow the QMI's outputs `xip`, and those of the user bank,
+/// whose inputs leak if `leaks`. That "doesn't affect the QSPI pads" (section
+/// D.5.1).
 fn banks_add(
     sim: &mut sim::Builder,
     named: &[(&str, NetId)],
+    xip: [NetId; 6],
     characteristics: &pad::Characteristics,
     leaks: bool,
 ) -> [Box<[pad::Pad]>; 2] {
@@ -623,7 +677,8 @@ fn banks_add(
     for &named in named {
         let of_qspi = QSPI.iter().position(|&name| name == named.0);
         let reset = of_qspi.map_or(pad::RP2350.gpio_reset, |pin| pad::RP2350.qspi_reset[pin]);
-        let (kind, signal) = ((&pad::RP2350, reset), pad::Signal::None);
+        let signal = of_qspi.map_or(pad::Signal::None, |pin| pad::Signal::Xip(xip[pin]));
+        let kind = (&pad::RP2350, reset);
         let mut pad = pad::Pad::new(sim, named, characteristics, kind, signal);
         pad.leaks = leaks && of_qspi.is_none();
         if of_qspi.is_some() { &mut on_qspi } else { &mut on_bank0 }.push(pad);

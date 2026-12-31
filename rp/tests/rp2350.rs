@@ -258,13 +258,7 @@ fn a_write_to_the_boot_rom_has_no_effect() {
 #[test]
 fn memory_without_a_model_stops_the_run() {
     let mut mcu = chip();
-    let external = "the external memory";
     let expected = [
-        (0x1000_0000, "xip", external),
-        (0x13FF_FFFC, "xip", external),
-        (0x1400_0000, "xip_nocache_noalloc", external),
-        (0x1800_0000, "xip_maintenance", external),
-        (0x1FFF_FFFC, "xip_nocache_noalloc_notranslate", external),
         (0x4014_0000, "CORESIGHT_PERIPH", "a debug component of CoreSight"),
         (0xD002_0000, "SIO_NONSEC", "the Non-secure SIO"),
     ];
@@ -293,12 +287,6 @@ fn an_address_between_the_ahb_peripherals_stops_the_run() {
         let expected = ("UNDESCRIBED".into(), "an address that the datasheet does not describe");
         assert_eq!(unmodelled(mcu.read(addr, Size::Word)), expected, "{addr:#x}");
     }
-}
-
-#[test]
-fn a_jump_to_the_external_memory_stops_the_run() {
-    let stopped = with(asm!("lui a0, 0x10000\njr a0")).run(100);
-    assert_eq!(unmodelled(stopped), ("xip".into(), "the external memory"));
 }
 
 /// Section 4.3: "It is physically impossible to execute code from boot RAM."

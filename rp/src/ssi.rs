@@ -64,6 +64,7 @@ use microsim_core::sim::net::{Drive, DriverId};
 
 use crate::Shared;
 use crate::bus::{Block, Modelled, Refused};
+use crate::line::{Line, level};
 use crate::xip::{Miss, Xip, lanes};
 
 const CTRLR0: u32 = 0x000;
@@ -512,30 +513,6 @@ impl Block for Ssi {
 
     /// RESETS has no reset for the SSI.
     fn reset(&mut self) {}
-}
-
-/// An output of the SSI: its driver on a net inside the chip, and what
-/// the driver was last asked to do.
-struct Line {
-    driver: DriverId,
-    driven: Drive,
-}
-
-impl Line {
-    fn new(driver: DriverId) -> Line {
-        Line { driver, driven: Drive::HighZ }
-    }
-
-    fn set(&mut self, drive: Drive, cx: &Cx<Xip>) {
-        if drive != self.driven {
-            self.driven = drive;
-            cx.drive(self.driver, drive);
-        }
-    }
-}
-
-fn level(high: bool) -> Drive {
-    if high { Drive::High } else { Drive::Low }
 }
 
 /// The place of SD0's pad among the pads of the QSPI bank. SD1 to SD3

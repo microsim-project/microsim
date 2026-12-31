@@ -32,6 +32,7 @@ mod i2c;
 mod io_bank;
 mod io_bank0;
 mod io_qspi;
+mod line;
 #[cfg(feature = "rp2350")]
 mod otp;
 #[cfg(all(test, feature = "rp2040"))]
@@ -47,6 +48,8 @@ mod psm;
 #[cfg(all(test, feature = "rp2040"))]
 mod pull_tests;
 mod pwm;
+#[cfg(feature = "rp2350")]
+mod qmi;
 mod regulator;
 mod reset;
 mod resets;
@@ -173,6 +176,9 @@ struct Shared {
     adc_enabled: bool,
     /// What XIP_CTRL has for the XIP cache.
     cache: xip_ctrl::Cache,
+    /// CTRL of the RP2350's XIP_CTRL.
+    #[cfg(feature = "rp2350")]
+    xip_ctrl: u32,
 }
 
 /// What is shared after reset between the peripherals that every chip has.
@@ -237,6 +243,8 @@ impl Shared {
             clk_adc: DomainId::CHIP,
             adc_enabled: false,
             cache: xip_ctrl::Cache::default(),
+            #[cfg(feature = "rp2350")]
+            xip_ctrl: qmi::ctrl::RESET,
         }
     }
 

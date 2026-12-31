@@ -238,12 +238,14 @@ size = 0x1000
 kind = "xip_ctrl"
 base = 0x400C_8000
 size = 0x1000
+checked = true
 
 # Table 13 calls it XIP_QMI.
 [peripheral.QMI]
 kind = "qmi"
 base = 0x400D_0000
 size = 0x1000
+checked = true
 
 [peripheral.WATCHDOG]
 kind = "watchdog"

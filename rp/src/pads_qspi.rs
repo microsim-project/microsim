@@ -4,8 +4,8 @@
 //! The controls are those of the pads the peripherals share, see
 //! [`crate::pad`]. A write changes the pin's pull at once.
 //!
-//! An `async` function, [`follow`], has the RP2040's pins follow the outputs of
-//! the SSI.
+//! An `async` function, [`follow`], has the pins follow the outputs of the
+//! RP2040's SSI or the RP2350's QMI.
 //!
 //! VOLTAGE_SELECT is in [`crate::voltage_select`].
 
@@ -66,8 +66,8 @@ const fn registers(variant: &pad::Variant) -> [Modelled; PADS.len()] {
 #[derive(Clone, Default)]
 pub(crate) struct PadsQspi;
 
-/// Drive the pins as the pads say, and again whenever one of the SSI's
-/// outputs, the nets `xip`, changes.
+/// Drive the pins as the pads say, and again whenever one of the nets
+/// `xip` changes, the outputs of the SSI or the QMI.
 ///
 /// The first time, and so after a reset of the chip, every pin is driven
 /// anew, whatever it was driven with before.

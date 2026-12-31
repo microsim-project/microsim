@@ -311,6 +311,7 @@ fn only_the_peripherals_with_a_model_are_checked() {
         "PLL_USB",
         "POWMAN",
         "PSM",
+        "QMI",
         "RESETS",
         "ROSC",
         "SHA256",
@@ -319,6 +320,7 @@ fn only_the_peripherals_with_a_model_are_checked() {
         "TICKS",
         "TRNG",
         "WATCHDOG",
+        "XIP_CTRL",
         "XOSC",
     ];
     assert_eq!(checked, modelled);

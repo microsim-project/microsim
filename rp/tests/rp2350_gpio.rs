@@ -334,21 +334,25 @@ fn a_setting_of_a_pad_without_a_model_stops_the_run() {
 }
 
 /// Table 677 has the other functions of GPIO0, and table 679 those of
-/// QSPI_SCLK. Neither lists 12.
+/// QSPI_SCLK, of which 0 is the QMI's. Neither lists 12.
 #[test]
-fn a_function_other_than_the_sio_stops_the_run() {
-    for function in (0..32).filter(|&function| !matches!(function, FUNC_SIO | NULL)) {
-        for (bank, address) in [("IO_BANK0", ctrl(0)), ("IO_QSPI", IO_QSPI + 0x14)] {
+fn a_function_without_a_model_stops_the_run() {
+    for (bank, address, what, modelled) in [
+        ("IO_BANK0", ctrl(0), "a function of a pin other than the SIO", FUNC_SIO),
+        ("IO_QSPI", IO_QSPI + 0x14, "a function of a pin other than XIP and the SIO", 0),
+    ] {
+        for function in (0..32).filter(|function| ![FUNC_SIO, NULL, modelled].contains(function)) {
             let written = chip().write(address, Word, function);
-            let what = "a function of a pin other than the SIO";
             assert_eq!(unmodelled(written), (bank.into(), what), "{function}");
         }
     }
     let mut mcu = chip();
     let inverted = mcu.write(ctrl(0), Word, 1 << 16 | FUNC_SIO);
     assert_eq!(unmodelled(inverted).1, "an override of a pin's input");
-    let forced = mcu.write(ctrl(0), Word, 3 << 28 | FUNC_SIO);
-    assert_eq!(unmodelled(forced).1, "an override of a pin's interrupt");
+    for address in [ctrl(0), IO_QSPI + 0x14] {
+        let forced = mcu.write(address, Word, 3 << 28 | FUNC_SIO);
+        assert_eq!(unmodelled(forced).1, "an override of a pin's interrupt");
+    }
 }
 
 /// Tables 21, 22 and 29 to 31: bit n of GPIO_OUT and GPIO_OE is GPIOn, and
