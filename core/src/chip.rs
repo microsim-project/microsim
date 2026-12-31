@@ -43,7 +43,7 @@ use crate::peripheral::{
     BusCx, MemoryRequest, PeekCx, PeripheralId, Reset, ResetRequest, Signal, Size,
 };
 use crate::sim::net::{NetId, Nets};
-use crate::sim::{Builder, Clock, ClockChange, DeviceCx, Rate, Time, Watch};
+use crate::sim::{Builder, Clock, ClockChange, DeviceCx, Rate, Time};
 use crate::units::Frequency;
 
 mod die;
@@ -244,8 +244,6 @@ pub struct Chip {
     alone_until: u64,
     /// The access being made is not the core's.
     outside: bool,
-    /// Kept between uses to avoid allocating.
-    watch: Vec<Watch>,
     /// A peripheral holds the chip in reset: the core does not run.
     held: bool,
     /// The core sleeps in a mode in which nothing runs from the chip's clock.
@@ -299,7 +297,6 @@ impl Chip {
             core: 0,
             alone_until: u64::MAX,
             outside: false,
-            watch: Vec::new(),
             held: false,
             clock_stopped: false,
             last_reset: None,
@@ -635,13 +632,6 @@ impl Chip {
             reset = asked.reset;
         }
 
-        self.io.unwatched.drain(..).for_each(|net| cx.unwatch(net));
-        for watch in self.watch.drain(..) {
-            match watch {
-                Watch::Changes(net) => cx.watch(net),
-                Watch::Wave(net) => cx.wave_watch(net),
-            }
-        }
         if let Some(time) = self.wake_time(None) {
             cx.wake_at(time);
         }
@@ -691,7 +681,10 @@ impl Chip {
             }
         }
 
-        let mut performed = self.io.perform(&mut bus, &mut self.watch, mem, act);
+        let mut performed = self.io.perform(&mut bus, mem, act);
+        if !self.io.asks.is_empty() {
+            cx.watch.append(&mut self.io.asks);
+        }
         if let Some(asked) = &mut performed.asked
             && let Some(fault) = asked.fault.take()
         {

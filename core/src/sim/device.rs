@@ -8,7 +8,8 @@ use std::sync::Arc;
 use std::task::{Wake, Waker};
 
 use super::net::{Drive, DriverId, InputId, NetId, Nets};
-use super::{ComponentFault, ComponentId, EventId, Finding, States, Time, Woken};
+use super::{ComponentFault, ComponentId, EventId, Finding, States, Time, WaitId, Woken};
+use crate::peripheral::PeripheralId;
 use crate::units::Voltage;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -106,7 +107,7 @@ pub struct DeviceCx<'a> {
     pub nets: &'a Nets,
     pub effects: &'a mut Vec<Effect>,
     pub(super) wake: Option<Time>,
-    pub(super) watch: &'a mut Vec<WatchRequest>,
+    pub(crate) watch: &'a mut Vec<WatchRequest>,
     pub(super) waker: &'a Waker,
     /// For a chip, whose peripherals read a [`Quantity`](super::Quantity).
     pub(crate) states: States<'a>,
@@ -176,12 +177,35 @@ pub(crate) enum Watch {
     Wave(NetId),
 }
 
-/// What a device asks about its watches.
-#[derive(Clone, Copy, Debug)]
-pub(super) enum WatchRequest {
+/// What a device asks about the nets that it is to hear of.
+pub(crate) enum WatchRequest {
+    /// Poll the device each time from now on.
     Start(Watch),
     /// See [`DeviceCx::unwatch`].
     Stop(NetId),
+    /// Wake the waker the next time: a wait of one of a chip's peripherals. The
+    /// number tells the waits of one peripheral apart.
+    Wait(PeripheralId, u64, Watch, Waker),
+    /// The wait is gone before what it was for came. Harmless if it came.
+    Cancel(PeripheralId, u64, Watch),
+    /// Every wait of the peripheral is gone, or without one, of the chip.
+    CancelAll(Option<PeripheralId>),
+}
+
+/// Whose wait for a net it is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Waiter {
+    Task(WaitId),
+    /// One of the waits of a chip's peripheral.
+    Peripheral(DeviceId, PeripheralId, u64),
+}
+
+impl Waiter {
+    /// Whether it is a wait of `peripheral` of `chip`, or without one, of any.
+    pub(super) fn is_of(self, chip: DeviceId, peripheral: Option<PeripheralId>) -> bool {
+        matches!(self, Waiter::Peripheral(device, its, _)
+            if device == chip && peripheral.is_none_or(|peripheral| peripheral == its))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

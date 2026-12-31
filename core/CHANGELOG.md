@@ -37,6 +37,8 @@ What changes for users of `microsim-core`.
 - `MemoryMapped::write` gets a value whose bits above the size of the access are
   0. They were those of the core's register, so that a store of a half-word that
   was sign-extended could be a fault for reserved bits.
+- A task's wait for a net that began at the instant of a scheduled drive of that
+  net could miss the net's next change.
 
 ## 0.2.0
 

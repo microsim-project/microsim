@@ -1,7 +1,9 @@
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
-use std::task::{Context, Poll};
+use std::task::{Context, Poll, Wake};
 
 use super::*;
+use crate::peripheral::PeripheralId;
 use crate::sim::net::{Electrical, Element, Level, Square, Threshold, Thresholds, Wave};
 use crate::units::{Frequency, Resistance, Voltage};
 
@@ -1782,6 +1784,138 @@ fn a_future_that_polls_only_what_was_woken_runs_to_its_end() {
         sim.result_take(&task),
         Some(vec![("1 us", at(1)), ("net", at(2)), ("3 us", at(3)), ("signal", at(4))])
     );
+}
+
+/// A task that runs at the instant of a stimulus sees its change already, so a
+/// wait that it begins then is for the next one.
+#[test]
+fn a_wait_that_begins_as_a_stimulus_changes_the_net_is_woken_by_the_next_change() {
+    let mut sim = Sim::new();
+    let rails = sim.rails_add("VCC", "GND");
+    let bench = sim.component_add("bench", None);
+    sim.rails_set(bench, rails);
+    let net = sim.net_add("IN");
+    let stimulus = sim.build(bench).driver_add(net, Electrical::PLACEHOLDER);
+    sim.driver_schedule(stimulus, Drive::High, Time::from_us(5));
+    sim.driver_schedule(stimulus, Drive::Low, Time::from_us(9));
+    let task = sim.build(bench).spawn(move |cx| async move {
+        // From its first wait on, the net's changes are told.
+        cx.within(Time::from_us(1), cx.changed(net)).await;
+        cx.delay(Time::from_us(4)).await;
+        let level = cx.level(net);
+        cx.changed(net).await;
+        (level, cx.now())
+    });
+    sim.run_until(Time::from_us(100)).unwrap();
+    assert_eq!(sim.result_take(&task), Some((Level::High, Time::from_us(9))));
+}
+
+/// Counts its wakes.
+#[derive(Default)]
+struct Wakes(AtomicU32);
+
+impl Wake for Wakes {
+    fn wake(self: Arc<Self>) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+/// Asks, at its first poll, what a chip asks for its peripherals.
+struct Asking(Vec<WatchRequest>);
+
+/// A bench with a driver on a net.
+fn with_net() -> (Sim, ComponentId, NetId, DriverId) {
+    let mut sim = Sim::new();
+    let rails = sim.rails_add("VCC", "GND");
+    let bench = sim.component_add("bench", None);
+    sim.rails_set(bench, rails);
+    let net = sim.net_add("IN");
+    let driver = sim.build(bench).driver_add(net, Electrical::PLACEHOLDER);
+    (sim, bench, net, driver)
+}
+
+impl Device for Asking {
+    fn poll(&mut self, cx: &mut DeviceCx) {
+        cx.watch.append(&mut self.0);
+    }
+}
+
+/// The waits of a chip's peripherals are woken once, each by what it is for: an
+/// edge of a clock is not a wave.
+#[test]
+fn a_peripherals_wait_for_a_net_is_woken_by_its_next_change() {
+    let (mut sim, bench, net, driver) = with_net();
+    let [changes, waves] = [Arc::new(Wakes::default()), Arc::new(Wakes::default())];
+    let clock = Square::new(Frequency::from_mhz(1), Time::from_us(1));
+    sim.driver_schedule(driver, Drive::Clock(clock), Time::from_us(1));
+    sim.run_until(Time::from_us(2)).unwrap();
+    let id = PeripheralId::from_index(3);
+    sim.build(bench).add(Asking(vec![
+        WatchRequest::Wait(id, 1, Watch::Changes(net), changes.clone().into()),
+        WatchRequest::Wait(id, 2, Watch::Wave(net), waves.clone().into()),
+    ]));
+    let counts = || [&changes, &waves].map(|wakes| wakes.0.load(Ordering::SeqCst));
+    sim.advance_to(Time::from_us(5)).unwrap();
+    assert_eq!(counts(), [1, 0]);
+    sim.driver_schedule(driver, Drive::Low, Time::from_us(6));
+    sim.driver_schedule(driver, Drive::High, Time::from_us(7));
+    sim.run_until(Time::from_us(8)).unwrap();
+    assert_eq!(counts(), [1, 1]);
+}
+
+/// So is one that an access from outside leaves right after the net was changed
+/// from outside: the access sees that change.
+#[test]
+fn a_wait_that_an_access_from_outside_leaves_is_for_a_later_change() {
+    let (mut sim, bench, net, driver) = with_net();
+    let wakes = Arc::new(Wakes::default());
+    let chip = sim.build(bench).add(Asking(Vec::new()));
+    sim.watch(net, chip.device());
+    sim.run_until(Time::from_us(1)).unwrap();
+    sim.drive(driver, Drive::High);
+    let id = PeripheralId::from_index(0);
+    let wait = WatchRequest::Wait(id, 1, Watch::Changes(net), wakes.clone().into());
+    sim.round_of(chip, sim.now(), |_, cx| cx.watch.push(wait));
+    sim.advance_to(Time::from_us(2)).unwrap();
+    assert_eq!(wakes.0.load(Ordering::SeqCst), 0);
+    sim.drive(driver, Drive::Low);
+    sim.advance_to(Time::from_us(3)).unwrap();
+    assert_eq!(wakes.0.load(Ordering::SeqCst), 1);
+}
+
+/// A wait that is cancelled is no longer woken, nor are those of a peripheral,
+/// or a whole chip, that is reset. Those of others are, also with the same
+/// number.
+#[test]
+fn a_cancelled_wait_of_a_peripheral_is_not_woken_and_the_others_are() {
+    let ids = [0, 1].map(PeripheralId::from_index);
+    for (cancel, woken) in [
+        (None, [1, 1, 1, 1]),
+        (Some(|on| WatchRequest::Cancel(PeripheralId::from_index(0), 1, on)), [0, 1, 1, 1]),
+        (Some(|_| WatchRequest::CancelAll(Some(PeripheralId::from_index(0)))), [0, 0, 1, 1]),
+        (Some(|_| WatchRequest::CancelAll(None)), [0, 0, 0, 1]),
+    ] as [(Option<fn(Watch) -> WatchRequest>, _); 4]
+    {
+        for on in [Watch::Changes, Watch::Wave] {
+            let (mut sim, bench, net, driver) = with_net();
+            let on = on(net);
+            let wakes: [Arc<Wakes>; 4] = Default::default();
+            let wait = |id: PeripheralId, number, wakes: &Arc<Wakes>| {
+                WatchRequest::Wait(id, number, on, wakes.clone().into())
+            };
+            let mut first = vec![
+                wait(ids[0], 1, &wakes[0]),
+                wait(ids[0], 2, &wakes[1]),
+                wait(ids[1], 1, &wakes[2]),
+            ];
+            sim.build(bench).add(Asking(vec![wait(ids[0], 1, &wakes[3])]));
+            first.extend(cancel.map(|cancel| cancel(on)));
+            sim.build(bench).add(Asking(first));
+            sim.driver_schedule(driver, Drive::High, Time::from_us(1));
+            sim.run_until(Time::from_us(2)).unwrap();
+            assert_eq!(wakes.each_ref().map(|wakes| wakes.0.load(Ordering::SeqCst)), woken);
+        }
+    }
 }
 
 /// A wait that loses, in `first` or to the time limit of `within`,

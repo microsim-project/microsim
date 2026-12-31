@@ -110,9 +110,7 @@ impl Sim {
             let round_at;
             if self.has_work_now() {
                 round_at = self.now;
-                while let Some(net) = self.nets.change_take() {
-                    self.tell(net, false, &mut batch);
-                }
+                self.changes_tell(&mut batch);
                 for device in self.ready.drain(..) {
                     batch.device_add(device);
                 }
@@ -137,6 +135,7 @@ impl Sim {
                     }
                 }
                 self.nets.drive_together(stimuli);
+                self.changes_tell(&mut batch);
             } else {
                 break;
             }
@@ -163,6 +162,15 @@ impl Sim {
         Ok(())
     }
 
+    /// Tell the changes of nets that nobody was told yet. Whoever runs next
+    /// sees them, so what it then waits for is a later change, which this must
+    /// not be taken for.
+    fn changes_tell(&mut self, batch: &mut Batch) {
+        while let Some(net) = self.nets.change_take() {
+            self.tell(net, false, batch);
+        }
+    }
+
     /// The components of the devices and tasks in `batch`, each once, in
     /// the order they were added.
     fn batch_components(&self, batch: &Batch) -> Vec<Component> {
@@ -184,7 +192,6 @@ impl Sim {
         let mut found = std::mem::take(&mut self.found);
         let mut next_wakes = std::mem::take(&mut self.next_wakes);
         let mut new_watches = std::mem::take(&mut self.new_watches);
-        let mut device_watches = Vec::new();
 
         for &device in &batch.devices {
             let slot = &mut self.devices[device.0 as usize];
@@ -200,12 +207,11 @@ impl Sim {
                 states: States(&self.scope),
             };
             target.poll(&mut cx);
-            next_wakes.push((device, cx.wake));
+            next_wakes.push((device, cx.wake, cx.watch.len()));
             findings_take(&mut effects, start, slot.component, &mut found);
             if std::mem::take(&mut slot.blocked) {
                 self.unblocked.push(device);
             }
-            device_watches.extend(new_watches.drain(..).map(|watch| (watch, device)));
         }
 
         if !batch.tasks.is_empty() {
@@ -227,9 +233,15 @@ impl Sim {
         // Whoever now waits for a net must hear of changes made by this
         // very round, so the nets are watched before anything is applied.
         let mut requests = std::mem::take(&mut *self.scope.requests.borrow_mut());
-        for (watch, device) in device_watches {
-            self.watch_for(watch, device);
+        let mut asked = 0;
+        let mut watches = new_watches.drain(..);
+        for &(device, _, until) in &next_wakes {
+            for watch in watches.by_ref().take(until - asked) {
+                self.watch_for(watch, device);
+            }
+            asked = until;
         }
+        drop(watches);
         for request in requests.drain(..) {
             self.arrange(request);
         }
@@ -241,7 +253,7 @@ impl Sim {
         self.scratch = effects;
         self.found = found;
 
-        for (device, next) in next_wakes.drain(..) {
+        for (device, next, _) in next_wakes.drain(..) {
             self.wake_set(device, next);
         }
         self.next_wakes = next_wakes;
@@ -462,6 +474,14 @@ impl Sim {
         act: impl FnOnce(&mut Held, &mut DeviceCx) -> R,
     ) -> R {
         self.nets.advance(time);
+        // A test may have changed nets since the last run.
+        if self.nets.has_changes() {
+            let mut batch = std::mem::take(&mut self.batch);
+            batch.clear();
+            self.changes_tell(&mut batch);
+            self.ready.extend(&batch.devices);
+            self.batch = batch;
+        }
         let mut effects = std::mem::take(&mut self.scratch);
         let mut found = std::mem::take(&mut self.found);
         let mut watch = std::mem::take(&mut self.new_watches);

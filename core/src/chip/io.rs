@@ -18,8 +18,7 @@ use crate::peripheral::{
     Accessor, AddressMap, BusCx, BusError, MemoryRequest, PeripheralId, PeripheralReset,
     Peripherals, Reset, ResetRequest, Signal, Size, WaitFor, WaitRequest,
 };
-use crate::sim::net::{NetId, Nets};
-use crate::sim::{ClockChange, Time, Watch};
+use crate::sim::{ClockChange, Time, Watch, WatchRequest};
 
 /// One access by the core, or a debugger, to a peripheral's registers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,19 +67,10 @@ pub struct Io {
     /// The oscillators that are to start, each with the time of its first
     /// edge, when every peripheral in it is polled.
     oscillator_starts: Vec<(DomainId, Time)>,
-    /// The nets that waits are for, in the order of what is watched.
-    ///
-    /// A port waits for dozens of nets, so they are searched by halves.
-    pub(super) watched: Vec<Watched>,
-    /// The nets to watch no longer, which the chip takes after a poll and
-    /// before what it is to watch.
-    pub(super) unwatched: Vec<NetId>,
-    /// [`Nets::wave_changes_total`] when the watched nets were last gone
-    /// through.
-    nets_seen: u64,
-    /// Whether an edge of a clock may change a watched net, which
-    /// `nets_seen` does not tell.
-    watches_clock: bool,
+    /// What the chip is to ask the simulation about the waits for nets.
+    pub(super) asks: Vec<WatchRequest>,
+    /// Whether a wait has been for a net since the last reset of the chip.
+    waits_for_nets: bool,
     /// The waits for a change of a domain's clock.
     pub(super) clock_waits: Vec<ClockWait>,
     /// The waits for the chip to leave reset, each with the waker it left.
@@ -158,15 +148,6 @@ pub struct Io {
     pub(super) answers: Vec<(WaitKey, Result<u32, BusError>)>,
 }
 
-/// What a net does that waits are for.
-pub(super) struct Watched {
-    on: Watch,
-    /// The count of that at the last poll of the chip.
-    seen: u64,
-    /// The waits for its next change, each with the waker it left.
-    pub(super) waits: Vec<(WaitKey, Waker)>,
-}
-
 /// A wait for a change of its domain's clock, with the waker it left.
 pub(super) struct ClockWait {
     pub(super) wait: WaitKey,
@@ -198,15 +179,6 @@ impl Asker {
         {
             *waker = None;
         }
-    }
-}
-
-/// How often what `watch` is for has happened, and whether the edges of a clock
-/// are among that now.
-fn count(watch: Watch, nets: &Nets) -> (u64, bool) {
-    match watch {
-        Watch::Changes(net) => nets.changes_and_ticks(net),
-        Watch::Wave(net) => (nets.wave_changes(net), false),
     }
 }
 
@@ -329,10 +301,8 @@ impl Io {
             later: None,
             starts: Vec::new(),
             oscillator_starts: Vec::new(),
-            watched: Vec::new(),
-            unwatched: Vec::new(),
-            nets_seen: 0,
-            watches_clock: false,
+            asks: Vec::new(),
+            waits_for_nets: false,
             fresh,
             requests: vec![Requests::default(); peripherals.len()],
             reads_sources: peripherals
@@ -441,9 +411,8 @@ impl Io {
 
     /// Poll the peripherals that are due at `cx.cycle`, those `also` names,
     /// and after a change of what they share, those that ask for it. The
-    /// contract is with [`Peripheral::poll`]. `watch` collects
-    /// nets the simulation has to start telling the chip about. `mem` is
-    /// what the peripherals' bus accesses reach besides them.
+    /// contract is with [`Peripheral::poll`]. `mem` is what the
+    /// peripherals' bus accesses reach besides them.
     ///
     /// A peripheral is due when its waker was woken: by a wait of its own
     /// whose cycle or net this is, or by anything else that holds the
@@ -456,7 +425,7 @@ impl Io {
     /// any one time.
     ///
     /// [`Peripheral::poll`]: crate::peripheral::Peripheral::poll
-    fn poll(&mut self, cx: &mut BusCx, also: Also, watch: &mut Vec<Watch>, mem: &mut dyn Memory) {
+    fn poll(&mut self, cx: &mut BusCx, also: Also, mem: &mut dyn Memory) {
         let mut due = std::mem::take(&mut self.due);
         due.copy_from_slice(&self.fresh);
         if let Also::One(id) = also {
@@ -522,7 +491,7 @@ impl Io {
                         continue;
                     }
                     cx.set_woken(woken[word] >> bit & 1 != 0);
-                    self.poll_one(id, cx, watch);
+                    self.poll_one(id, cx);
                     // Those that it signals are polled in the next round.
                     self.signals_give(cx, |id| mark(&mut due, id));
                     // A poll can change what the peripherals share, as an
@@ -540,8 +509,9 @@ impl Io {
         self.lines_update(cx);
     }
 
-    /// Wake the waits whose cycle has come, and those for a clock, a reset
-    /// or a net that has changed since the last poll.
+    /// Wake the waits whose cycle has come, and those for a clock or a reset
+    /// that has changed since the last poll. The simulation wakes those for a
+    /// net.
     fn wake_waits(&mut self, cx: &BusCx) {
         // The waits whose cycle has come, each in its domain. A wait in an
         // oscillator can come before the chip's edge being processed.
@@ -607,43 +577,6 @@ impl Io {
                 waker.wake();
             }
         }
-        self.wake_net_waits(cx.nets);
-    }
-
-    /// Wake the waits for a net which has changed since the last poll.
-    fn wake_net_waits(&mut self, nets: &Nets) {
-        // Most polls follow an access to a register, with no net changed.
-        let changes = nets.wave_changes_total();
-        if std::mem::replace(&mut self.nets_seen, changes) == changes && !self.watches_clock {
-            return;
-        }
-        let mut watches_clock = false;
-        let kept = self.unwatched.len();
-        for watched in &mut self.watched {
-            let (count, ticks) = count(watched.on, nets);
-            watches_clock |= ticks;
-            if std::mem::replace(&mut watched.seen, count) == count {
-                continue;
-            }
-            // Each edge of a clock would have the chip polled for nothing, so
-            // it is watched again only with the next wait. Other nets stay
-            // watched, as most are waited for again after each change.
-            if let Watch::Changes(net) = watched.on
-                && watched.waits.is_empty()
-                && ticks
-            {
-                self.unwatched.push(net);
-            }
-            for (_, waker) in watched.waits.drain(..) {
-                waker.wake();
-            }
-        }
-        self.watches_clock = watches_clock;
-        let gone = &self.unwatched[kept..];
-        if !gone.is_empty() {
-            let is_gone = |on| matches!(on, Watch::Changes(net) if gone.contains(&net));
-            self.watched.retain(|watched| !is_gone(watched.on));
-        }
     }
 
     /// Work out the interrupt lines at this cycle and the next, and the
@@ -705,7 +638,7 @@ impl Io {
     }
 
     /// Poll one peripheral, and take in what it says and asks for.
-    fn poll_one(&mut self, id: PeripheralId, cx: &mut BusCx, watch: &mut Vec<Watch>) {
+    fn poll_one(&mut self, id: PeripheralId, cx: &mut BusCx) {
         let index = id.index();
         let domain = self.domains[index];
         // One that was just reset starts at its clock's last edge, if this is
@@ -715,12 +648,12 @@ impl Io {
         } else {
             cx.enter_stopped(domain);
         }
-        self.poll_in_domain(id, cx, watch);
+        self.poll_in_domain(id, cx);
         cx.enter(DomainId::CHIP);
     }
 
     /// Poll one peripheral, with `cx` seen from its domain.
-    fn poll_in_domain(&mut self, id: PeripheralId, cx: &mut BusCx, watch: &mut Vec<Watch>) {
+    fn poll_in_domain(&mut self, id: PeripheralId, cx: &mut BusCx) {
         let domain = cx.domain();
         // The peripheral's answers, for its poll. Those it does not take
         // stay for a later one.
@@ -756,7 +689,7 @@ impl Io {
         if !cx.is_stopped() {
             self.requests_note(id, cx);
         }
-        self.waits_take(id, cx, watch);
+        self.waits_take(id, cx);
     }
 
     /// Note what the peripheral `id`, which was just polled, requests.
@@ -776,7 +709,7 @@ impl Io {
 
     /// Take in what the peripheral `id`, which was just polled, waits and asks
     /// for.
-    fn waits_take(&mut self, id: PeripheralId, cx: &mut BusCx, watch: &mut Vec<Watch>) {
+    fn waits_take(&mut self, id: PeripheralId, cx: &mut BusCx) {
         // Most peripherals that are polled wait for nothing new.
         if cx.waits_mut().is_empty() {
             return;
@@ -785,7 +718,7 @@ impl Io {
         for request in waits.drain(..) {
             match request {
                 WaitRequest::Wait(wait, on, waker) => {
-                    self.wait_for((id, wait), on, waker, cx, watch);
+                    self.wait_for((id, wait), on, waker, cx);
                 }
                 WaitRequest::Cancel(wait, on) => self.wait_cancel((id, wait), on),
                 WaitRequest::Access(wait, access, waker) => {
@@ -804,25 +737,14 @@ impl Io {
 
     /// Keep the wait `key` for `on`, with the waker it left. A cycle is one of
     /// the domain that `cx` is seen from.
-    fn wait_for(
-        &mut self,
-        key: WaitKey,
-        on: WaitFor,
-        waker: Waker,
-        cx: &BusCx,
-        watch: &mut Vec<Watch>,
-    ) {
+    fn wait_for(&mut self, key: WaitKey, on: WaitFor, waker: Waker, cx: &BusCx) {
         match on {
             WaitFor::Cycle(cycle) => {
                 self.timers_changed = true;
                 self.timers.push(Timer { cycle, domain: cx.domain(), wait: key, waker });
             }
-            WaitFor::Net(net) => {
-                self.watched(Watch::Changes(net), cx, watch).waits.push((key, waker));
-            }
-            WaitFor::Wave(net) => {
-                self.watched(Watch::Wave(net), cx, watch).waits.push((key, waker));
-            }
+            WaitFor::Net(net) => self.net_wait(key, Watch::Changes(net), waker),
+            WaitFor::Wave(net) => self.net_wait(key, Watch::Wave(net), waker),
             WaitFor::Clock => {
                 let (domain, seen) = (cx.domain(), cx.clock.changes());
                 self.clock_waits.push(ClockWait { wait: key, domain, seen, waker });
@@ -844,9 +766,7 @@ impl Io {
             WaitFor::Net(net) => Watch::Changes(net),
             WaitFor::Wave(net) => Watch::Wave(net),
         };
-        if let Ok(index) = self.watched_find(on) {
-            self.watched[index].waits.retain(|&(left, _)| left != key);
-        }
+        self.asks.push(WatchRequest::Cancel(key.0, key.1, on));
     }
 
     /// Do what peripherals asked of the memories they program.
@@ -1077,22 +997,21 @@ impl Io {
         self.pending.iter_mut().for_each(|(_, asker)| asker.forget(&gone));
     }
 
-    /// What the chip keeps for a net that a wait is for. The first time, the
-    /// simulation is asked to tell the chip of its changes.
-    fn watched(&mut self, on: Watch, cx: &BusCx, watch: &mut Vec<Watch>) -> &mut Watched {
-        let index = self.watched_find(on).unwrap_or_else(|index| {
-            let (seen, ticks) = count(on, cx.nets);
-            self.watches_clock |= ticks;
-            self.watched.insert(index, Watched { on, seen, waits: Vec::new() });
-            watch.push(on);
-            index
-        });
-        &mut self.watched[index]
+    /// Forget the waits of the peripheral `of` for nets, or without one, those
+    /// of all.
+    fn net_waits_forget(&mut self, of: Option<PeripheralId>) {
+        // The simulation looks through every net for them. Most chips are reset
+        // once, before anything waits.
+        if self.waits_for_nets {
+            self.asks.push(WatchRequest::CancelAll(of));
+        }
     }
 
-    /// Where `on` is in `watched`, or where it would go.
-    fn watched_find(&self, on: Watch) -> Result<usize, usize> {
-        self.watched.binary_search_by_key(&on, |watched| watched.on)
+    /// Leave the waker of the wait `key` with the simulation, for what `on`
+    /// says.
+    fn net_wait(&mut self, key: WaitKey, on: Watch, waker: Waker) {
+        self.waits_for_nets = true;
+        self.asks.push(WatchRequest::Wait(key.0, key.1, on, waker));
     }
 
     /// The interrupt requests at the chip's edge `cycle`, asking every
@@ -1120,7 +1039,6 @@ impl Io {
     pub(super) fn perform<R>(
         &mut self,
         cx: &mut BusCx,
-        watch: &mut Vec<Watch>,
         mem: &mut dyn Memory,
         act: impl FnOnce(&mut Io, &mut BusCx) -> (R, Also),
     ) -> Performed<R> {
@@ -1134,7 +1052,7 @@ impl Io {
         halts[cx.core()] = cx.halt_take();
         let deferred = cx.deferred_take();
         let changed = self.reset_and_signal(cx) || frequency.is_some();
-        self.poll(cx, if changed { Also::All } else { also }, watch, mem);
+        self.poll(cx, if changed { Also::All } else { also }, mem);
         std::mem::swap(cx.waits_mut(), &mut self.waits);
         self.wakes_through.busy.store(false, Ordering::Release);
         // A wake from another thread may have come since the chip last
@@ -1447,9 +1365,7 @@ impl Io {
             let fault = self.named(id, PeripheralFault::Unmodelled { what });
             self.fault.get_or_insert(fault);
         }
-        for watched in &mut self.watched {
-            watched.waits.retain(|&((waiting, _), _)| waiting != id);
-        }
+        self.net_waits_forget(Some(id));
         self.clock_waits.retain(|waiting| waiting.wait.0 != id);
         self.running_waits.retain(|&((waiting, _), _)| waiting != id);
         self.timers_changed = true;
@@ -1477,9 +1393,8 @@ impl Io {
         self.pending.clear();
         self.queued.clear();
         self.halts = [0; CORES];
-        for watched in &mut self.watched {
-            watched.waits.clear();
-        }
+        self.net_waits_forget(None);
+        self.waits_for_nets = false;
         self.clock_waits.clear();
         self.running_waits.clear();
         self.timers_changed = true;

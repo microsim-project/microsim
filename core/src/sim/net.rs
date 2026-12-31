@@ -859,9 +859,6 @@ pub struct Nets {
     now: Time,
     /// How many drivers drive a clock. Most boards have none.
     clocks: u32,
-    /// How often [`Nets::wave_changes`] of any net has gone up, or whether one
-    /// carries a clock may have changed.
-    waves: u64,
     nets: Vec<Net>,
     sources: Vec<Source>,
     /// What the drivers connect their nets through, by id, and the id of each,
@@ -1333,7 +1330,6 @@ impl Nets {
                 self.report(net_id);
             } else if redriven {
                 self.nets[net_id.index()].waves += 1;
-                self.waves += 1;
                 self.report(net_id);
             }
         }
@@ -1380,13 +1376,11 @@ impl Nets {
         state.waves += 1;
         state.changes += 1 + before.1.edges_between(before.0, self.now);
         state.count_ticking(before.1, after);
-        self.waves += 1;
     }
 
     /// Have the last wave of `net` be `wave`: see [`Net::put_right`].
     fn put_right(&mut self, net: NetId, wave: Wave) {
         self.nets[net.index()].put_right(wave, self.now);
-        self.waves += 1;
     }
 
     /// Have [`Nets::change_take`] report `net`, if anyone wants to be told.
@@ -1673,18 +1667,8 @@ impl Nets {
     /// stops, whatever level it does that at.
     #[inline]
     pub fn changes(&self, net: NetId) -> u64 {
-        self.changes_and_ticks(net).0
-    }
-
-    /// [`Nets::changes`], and whether `net` ticks: it carries a clock now, or
-    /// an input on it reads one, so that each edge is a change.
-    #[inline]
-    pub(crate) fn changes_and_ticks(&self, net: NetId) -> (u64, bool) {
-        // A chip asks this for each pin that it watches after any net changes.
-        // Two methods would look the net up twice.
         let state = &self.nets[net.index()];
-        let ticks = state.ticks();
-        (if ticks { state.changes + self.running_edges(net) } else { state.changes }, ticks)
+        if state.ticks() { state.changes + self.running_edges(net) } else { state.changes }
     }
 
     /// How many edges the clocks on `net` have had that are not over.
@@ -1699,14 +1683,6 @@ impl Nets {
     /// or stops counts too.
     pub fn wave_changes(&self, net: NetId) -> u64 {
         self.nets[net.index()].waves
-    }
-
-    /// How often anything has happened on any net, other than the edges of a
-    /// clock. While it stays the same, so does [`Nets::changes`] of each net
-    /// that does not tick, and no net starts or stops to tick.
-    #[inline]
-    pub(crate) fn wave_changes_total(&self) -> u64 {
-        self.waves
     }
 
     /// The clocks that `net` carries and that the inputs that read it read on

@@ -250,39 +250,6 @@ fn each_edge_is_a_change_but_not_one_of_the_wave() {
     assert_eq!(nets.changes(net), changes + 4, "divided, it rises at 20 ns");
 }
 
-/// A chip goes through the nets that it watches only when this count has moved.
-#[test]
-fn the_count_for_all_nets_moves_with_any_wave_but_not_with_an_edge() {
-    let (mut nets, rails, net) = bench();
-    let osc = nets.driver_add(net, OSC, PLACEHOLDER);
-    let other = nets.add("OTHER");
-    let level = nets.driver_add(other, OTHER, PLACEHOLDER);
-    let mut last = nets.wave_changes_total();
-    let mut moved = |nets: &Nets| {
-        let total = nets.wave_changes_total();
-        std::mem::replace(&mut last, total) != total
-    };
-    nets.drive(level, Drive::High, NS(1));
-    assert!(moved(&nets), "a level changed");
-    nets.drive(level, Drive::High, NS(2));
-    assert!(!moved(&nets), "it stayed");
-    nets.drive(osc, Drive::Clock(square(0)), NS(2));
-    assert!(moved(&nets), "a clock started");
-    nets.advance(NS(12));
-    assert!(!moved(&nets), "it goes on");
-    nets.crossing_add(other, net, 2.5, NS(12));
-    assert!(
-        moved(&nets) && nets.changes_and_ticks(other).1,
-        "an input on the other net reads the clock"
-    );
-    nets.drive(osc, Drive::Low, NS(13));
-    assert!(moved(&nets) && !nets.changes_and_ticks(other).1, "the clock stopped");
-    nets.drive(osc, Drive::Clock(square(0)), NS(14));
-    assert!(moved(&nets) && nets.changes_and_ticks(net).1, "the clock started again");
-    nets.source_add(net, rails.gnd, 5.0);
-    assert!(moved(&nets) && !nets.changes_and_ticks(net).1, "the net was a supply all along");
-}
-
 /// A source added to a net behind a resistor changes nothing about the clock
 /// before it.
 #[test]

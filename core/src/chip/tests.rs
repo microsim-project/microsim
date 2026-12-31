@@ -14,7 +14,7 @@ use crate::peripheral::{
     Signal, WaitFor, WaitRequest,
 };
 use crate::sim::net::{Drive, DriverId, Electrical, Nets, Square};
-use crate::sim::{ClockChange, Effect, first, join};
+use crate::sim::{ClockChange, Effect, Watch, WatchRequest, first, join};
 use crate::units::Frequency;
 
 /// The component that the drivers of these tests belong to.
@@ -370,6 +370,61 @@ impl Memory for Unsaid {
     }
 }
 
+/// The waits for nets that a chip left, kept as the simulation does.
+#[derive(Default)]
+struct NetWaits(Vec<NetWait>);
+
+struct NetWait {
+    /// Which wait of which peripheral.
+    wait: (PeripheralId, u64),
+    on: Watch,
+    /// How often that had happened when the wait came.
+    seen: u64,
+    waker: Waker,
+}
+
+impl NetWaits {
+    fn count(on: Watch, nets: &Nets) -> u64 {
+        match on {
+            Watch::Changes(net) => nets.changes(net),
+            Watch::Wave(net) => nets.wave_changes(net),
+        }
+    }
+
+    /// Wake the waits for the nets that have changed.
+    fn tell(&mut self, nets: &Nets) {
+        for wait in self.0.extract_if(.., |wait| Self::count(wait.on, nets) != wait.seen) {
+            wait.waker.wake();
+        }
+    }
+
+    /// Do what the chip asks.
+    fn arrange(&mut self, asks: &mut Vec<WatchRequest>, nets: &Nets) {
+        for ask in asks.drain(..) {
+            match ask {
+                WatchRequest::Wait(peripheral, number, on, waker) => {
+                    let seen = Self::count(on, nets);
+                    self.0.push(NetWait { wait: (peripheral, number), on, seen, waker });
+                }
+                WatchRequest::Cancel(peripheral, number, on) => {
+                    self.0.retain(|left| (left.wait, left.on) != ((peripheral, number), on));
+                }
+                WatchRequest::CancelAll(of) => {
+                    self.0.retain(|left| of.is_some_and(|of| of != left.wait.0));
+                }
+                WatchRequest::Start(_) | WatchRequest::Stop(_) => {
+                    unreachable!("peripherals only wait")
+                }
+            }
+        }
+    }
+
+    /// What each wait is for.
+    fn left(&self) -> Vec<Watch> {
+        self.0.iter().map(|wait| wait.on).collect()
+    }
+}
+
 /// Two probes, at addresses 0x10 and 0x20, which share 0x50, with a net to
 /// watch, and [`Ram`].
 struct Bench {
@@ -381,8 +436,7 @@ struct Bench {
     net: NetId,
     driver: DriverId,
     ids: [PeripheralId; 2],
-    /// The nets the simulation was asked to tell the chip about.
-    watched: Vec<Watch>,
+    waits: NetWaits,
     /// The cycle from which the chip runs, `None` while it is held in
     /// reset.
     running_since: Option<u64>,
@@ -421,11 +475,11 @@ impl Bench {
         let io = Io::new(peripherals, map);
         let clock = Clock::new(1_000_000);
         let mem = Box::new(Ram::default());
-        let watched = Vec::new();
+        let waits = NetWaits::default();
         let running_since = Some(0);
         let shared = 0;
         let mut bench =
-            Bench { io, mem, nets, clock, shared, net, driver, ids, watched, running_since };
+            Bench { io, mem, nets, clock, shared, net, driver, ids, waits, running_since };
         bench.at(0, |_, _| ((), Also::Nothing));
         bench
     }
@@ -442,11 +496,14 @@ impl Bench {
         cycle: u64,
         act: impl FnOnce(&mut Io, &mut BusCx) -> (R, Also),
     ) -> Performed<R> {
+        self.waits.tell(&self.nets);
         let mut effects = Vec::new();
         let mut cx = BusCx::new(cycle, &self.nets, &self.clock, &mut effects)
             .with_shared(&mut self.shared)
             .with_running_since(self.running_since);
-        self.io.perform(&mut cx, &mut self.watched, &mut *self.mem, act)
+        let performed = self.io.perform(&mut cx, &mut *self.mem, act);
+        self.waits.arrange(&mut self.io.asks, &self.nets);
+        performed
     }
 
     /// How many findings a read of `addr` at `cycle` reports.
@@ -457,7 +514,8 @@ impl Bench {
             .with_running_since(self.running_since);
         let read = IoAccess::Read(addr, Size::Word);
         let read = |io: &mut Io, cx: &mut BusCx| io.access(read, cx);
-        let _ = self.io.perform(&mut cx, &mut self.watched, &mut *self.mem, read);
+        let _ = self.io.perform(&mut cx, &mut *self.mem, read);
+        self.waits.arrange(&mut self.io.asks, &self.nets);
         effects.iter().filter(|effect| matches!(effect, Effect::Finding(_))).count()
     }
 
@@ -517,11 +575,7 @@ fn a_peripheral_that_is_not_polled_keeps_the_cycle_it_asked_for() {
 fn a_peripheral_is_polled_when_a_net_it_watches_changes() {
     let mut bench =
         Bench::with(|net| (Probe::default(), Probe { watch: Some(net), ..Probe::default() }));
-    assert_eq!(
-        bench.watched,
-        [Watch::Changes(bench.net)],
-        "the simulation is asked to tell the chip"
-    );
+    assert_eq!(bench.waits.left(), [Watch::Changes(bench.net)]);
     bench.poll(3);
     assert_eq!(bench.polls(), [[0], [0]], "the net has not changed");
 
@@ -530,43 +584,7 @@ fn a_peripheral_is_polled_when_a_net_it_watches_changes() {
     assert_eq!(bench.polls(), [&[0][..], &[0, 4]]);
     bench.poll(5);
     assert_eq!(bench.polls(), [&[0][..], &[0, 4]], "one poll for one change");
-    assert_eq!(bench.watched, [Watch::Changes(bench.net)], "asking again asks the simulation once");
-}
-
-/// The edges of a clock would have the chip polled for nothing. A net without
-/// one stays watched, as the next wait for it is not far.
-#[test]
-fn a_clock_that_no_wait_is_for_is_watched_no_longer() {
-    let mut bench =
-        Bench::with(|net| (Probe { watch: Some(net), ..Probe::default() }, Probe::default()));
-    let (id, net, driver) = (bench.ids[0], bench.net, bench.driver);
-    let watching = |bench: &mut Bench, cycle, watch| {
-        bench.io.peripherals.typed_mut::<Probe>(id).watch = watch;
-        bench.write(cycle, 0x10, 0);
-    };
-    watching(&mut bench, 1, None);
-    bench.nets.drive(driver, Drive::High, Time::from_us(2));
-    bench.poll(2);
-    bench.nets.drive(driver, Drive::Low, Time::from_us(3));
-    bench.poll(3);
-    assert_eq!(bench.io.unwatched, [], "no clock");
-
-    let clock = Square::new(Frequency::from_khz(500), Time::from_us(4));
-    bench.nets.drive(driver, Drive::Clock(clock), Time::from_us(4));
-    bench.poll(4);
-    assert_eq!(bench.io.unwatched, [net]);
-    assert_eq!(bench.watched, [Watch::Changes(net)]);
-
-    // The next wait has it watched again, for as long as it is there.
-    bench.io.unwatched.clear();
-    watching(&mut bench, 5, Some(net));
-    assert_eq!(bench.watched, [Watch::Changes(net); 2]);
-    for cycle in 6..9 {
-        bench.nets.advance(Time::from_us(cycle));
-        bench.poll(cycle);
-    }
-    assert_eq!(bench.polls()[0], [0, 1, 2, 5, 6, 7, 8]);
-    assert_eq!((&bench.io.unwatched[..], bench.watched.len()), (&[][..], 2));
+    assert_eq!(bench.waits.left(), [Watch::Changes(bench.net)], "the last one asked for");
 }
 
 #[test]
@@ -1227,7 +1245,8 @@ fn a_future_that_polls_only_what_was_woken_runs_to_its_end_in_a_peripheral() {
     });
     let outside = Arc::new(Count::default());
     bench.io.wake_through(&Waker::from(outside.clone()));
-    assert_eq!((bench.io.wake(), &bench.watched[..]), (Some(10), &[Watch::Changes(bench.net)][..]));
+    assert_eq!(bench.io.wake(), Some(10));
+    assert_eq!(bench.waits.left(), [Watch::Changes(bench.net)]);
     bench.poll(10);
     bench.change(15, Drive::High);
     bench.write(20, 0x10, 0);
@@ -1236,9 +1255,9 @@ fn a_future_that_polls_only_what_was_woken_runs_to_its_end_in_a_peripheral() {
     let done = [("cycle 10", 10), ("net", 15), ("write", 20), ("cycle 30", 30)];
     assert_eq!(bench.notes(|notes| notes.done.clone()), done);
     assert_eq!(bench.io.wake(), None);
-    // Every wake came while the chip was at work, so the simulation
-    // was never asked to poll the chip.
-    assert_eq!(outside.0.load(Ordering::SeqCst), 0);
+    // Every other wake came while the chip was at work, so only for the net
+    // was the simulation asked to poll the chip.
+    assert_eq!(outside.0.load(Ordering::SeqCst), 1);
 }
 
 /// A function is polled when its waker was woken, and at the start.
@@ -1294,7 +1313,7 @@ fn a_wait_that_is_dropped_leaves_nothing_with_the_chip() {
     bench.write(8, 0x10, 0);
     assert_eq!(bench.notes(|notes| notes.done.clone()), [("both", 8)]);
     assert!(bench.io.timers.is_empty());
-    assert!(bench.io.watched.iter().all(|watched| watched.waits.is_empty()));
+    assert_eq!(bench.waits.left(), []);
 }
 
 /// Neither does a wait for the clock to change, or for the chip to run.
@@ -1386,9 +1405,9 @@ fn renewing_counts_from_the_call_for_every_wait_that_is_over() {
 fn renewing_a_wait_that_is_not_over_leaves_it_with_the_chip() {
     let mut bench = Bench::with_function(keep_waiting);
     let left = |bench: &Bench| -> Vec<_> {
-        let nets = bench.io.watched.iter().flat_map(|watched| &watched.waits);
+        let nets = bench.waits.0.iter().map(|left| left.wait);
         let clocks = bench.io.clock_waits.iter().map(|waiting| waiting.wait);
-        nets.map(|&(wait, _)| wait).chain(clocks).collect()
+        nets.chain(clocks).collect()
     };
     let before = left(&bench);
     assert_eq!(before.len(), 2, "one for the net and one for the clock");
@@ -1569,8 +1588,7 @@ fn a_function_that_faults_stops_the_machine_by_its_name() {
     let mut effects = Vec::new();
     let mut cx =
         BusCx::new(5, &bench.nets, &bench.clock, &mut effects).with_shared(&mut bench.shared);
-    let performed =
-        bench.io.perform(&mut cx, &mut bench.watched, &mut *bench.mem, |_, _| ((), Also::Nothing));
+    let performed = bench.io.perform(&mut cx, &mut *bench.mem, |_, _| ((), Also::Nothing));
     let fault = ComponentFault::Peripheral {
         peripheral: "FIRST".into(),
         fault: PeripheralFault::Unmodelled { what: "a second controller" },
@@ -1606,8 +1624,7 @@ fn a_reset_forgets_every_wait_and_starts_the_functions_again() {
     assert_eq!(bench.at(10, |io, cx| io.reset(Reset::External, cx)), Ok(()));
     assert_eq!(bench.io.wake(), Some(110));
     assert_eq!(bench.notes(|notes| notes.done.clone()), [("start", 10)]);
-    let watching = bench.io.watched.iter().map(|watched| watched.waits.len()).sum::<usize>();
-    assert_eq!(watching, 1, "the net's first wait is gone");
+    assert_eq!(bench.waits.left().len(), 1, "the net's first wait is gone");
 }
 
 /// Notes each change of the net.
@@ -1782,8 +1799,7 @@ fn a_reset_of_one_peripheral_starts_its_function_again() {
     bench.write(10, 0x20, 1);
     assert_eq!(bench.notes(|notes| notes.done.clone()), [("start", 10)]);
     assert_eq!(bench.io.wake(), Some(110));
-    let watching = bench.io.watched.iter().map(|watched| watched.waits.len()).sum::<usize>();
-    assert_eq!(watching, 1);
+    assert_eq!(bench.waits.left().len(), 1);
     bench.write(20, 0x20, 1);
     assert_eq!(bench.notes(|notes| notes.done.len()), 1, "it is in reset already");
     bench.write(30, 0x20, 0);
@@ -1904,9 +1920,9 @@ impl Bench {
         let io = Io::new(peripherals, map);
         let clock = Clock::new(1_000_000);
         let mem = Box::new(Ram::default());
-        let (watched, running_since, shared) = (Vec::new(), Some(0), 0);
+        let (waits, running_since, shared) = (NetWaits::default(), Some(0), 0);
         let mut bench =
-            Bench { io, mem, nets, clock, shared, net, driver, ids, watched, running_since };
+            Bench { io, mem, nets, clock, shared, net, driver, ids, waits, running_since };
         bench.at(0, |_, _| ((), Also::Nothing));
         bench
     }

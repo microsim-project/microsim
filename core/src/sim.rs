@@ -61,9 +61,9 @@ pub mod task;
 mod time;
 
 pub use builder::Builder;
-pub(crate) use device::Watch;
 pub use device::{Activity, Cpu, Device, DeviceCx, DeviceId, Effect, Id};
-use device::{DeviceSlot, DeviceWaker, Held, WatchRequest};
+use device::{DeviceSlot, DeviceWaker, Held, Waiter};
+pub(crate) use device::{Watch, WatchRequest};
 #[doc(hidden)]
 pub use loan::{LoanMut, Taken};
 pub use quantity::{Measured, Quantity};
@@ -132,9 +132,10 @@ pub struct Sim {
     /// changes.
     watchers: Vec<Vec<DeviceId>>,
     /// For each net, by index, the waits for its next change.
-    net_waits: Vec<Vec<(WaitId, Waker)>>,
-    /// The waits for each net's next change that is not an edge of a clock.
-    wave_waits: HashMap<NetId, Vec<(WaitId, Waker)>>,
+    net_waits: Vec<Vec<(Waiter, Waker)>>,
+    /// For each net, by index, the waits for its next change that is not an
+    /// edge of a clock.
+    wave_waits: Vec<Vec<(Waiter, Waker)>>,
     /// For each net, by index, the devices to poll when what it carries
     /// changes.
     wave_watchers: Vec<Vec<DeviceId>>,
@@ -159,7 +160,9 @@ pub struct Sim {
     /// allocating.
     found: Vec<Finding>,
     batch: Batch,
-    next_wakes: Vec<(DeviceId, Option<Time>)>,
+    /// Each device of a round, with when to poll it next and how many of
+    /// `new_watches` came up to its poll.
+    next_wakes: Vec<(DeviceId, Option<Time>, usize)>,
     new_watches: Vec<WatchRequest>,
     /// Every finding so far, allowed or not.
     findings: Vec<Finding>,
@@ -189,6 +192,14 @@ fn push_unique<T: PartialEq>(list: &mut Vec<T>, item: T) {
     }
 }
 
+/// What `lists` has for `net`.
+fn of_net<T>(lists: &mut Vec<Vec<T>>, net: NetId) -> &mut Vec<T> {
+    if lists.len() <= net.index() {
+        lists.resize_with(net.index() + 1, Vec::new);
+    }
+    &mut lists[net.index()]
+}
+
 impl Sim {
     /// A simulation with the seed 0.
     pub fn new() -> Self {
@@ -211,7 +222,7 @@ impl Sim {
             scope: Scope::new(),
             watchers: Vec::new(),
             net_waits: Vec::new(),
-            wave_waits: HashMap::default(),
+            wave_waits: Vec::new(),
             wave_watchers: Vec::new(),
             edges: HashMap::default(),
             device_watches: HashMap::default(),
@@ -526,17 +537,14 @@ impl Sim {
     /// Poll `device` whenever `net` changes, until it no longer asks for that.
     fn watch_changes(&mut self, net: NetId, device: DeviceId) {
         self.nets.watch(net);
-        if self.watchers.len() <= net.index() {
-            self.watchers.resize_with(net.index() + 1, Vec::new);
-        }
         if let Entry::Vacant(watch) = self.device_watches.entry((net, device)) {
             watch.insert(false);
-            self.watchers[net.index()].push(device);
+            of_net(&mut self.watchers, net).push(device);
         }
         self.edge_await(net);
     }
 
-    /// Poll `device` as it asked.
+    /// Arrange what `device` asked for.
     fn watch_for(&mut self, request: WatchRequest, device: DeviceId) {
         match request {
             WatchRequest::Stop(net) => {
@@ -551,12 +559,22 @@ impl Sim {
             WatchRequest::Start(Watch::Changes(net)) => self.watch_changes(net, device),
             WatchRequest::Start(Watch::Wave(net)) => {
                 self.nets.watch(net);
-                if self.wave_watchers.len() <= net.index() {
-                    self.wave_watchers.resize_with(net.index() + 1, Vec::new);
-                }
-                let devices = &mut self.wave_watchers[net.index()];
-                if !devices.contains(&device) {
-                    devices.push(device);
+                push_unique(of_net(&mut self.wave_watchers, net), device);
+            }
+            WatchRequest::Wait(peripheral, number, on, waker) => {
+                self.wait_add(Waiter::Peripheral(device, peripheral, number), on, waker);
+            }
+            WatchRequest::Cancel(peripheral, number, on) => {
+                self.wait_cancel(Waiter::Peripheral(device, peripheral, number), on);
+            }
+            WatchRequest::CancelAll(peripheral) => {
+                // Each net is looked at, as a reset is rare. A list of the nets
+                // that a chip waits for would cost something at every wait.
+                let is_gone = |(waiter, _): &(Waiter, Waker)| waiter.is_of(device, peripheral);
+                for waits in self.net_waits.iter_mut().chain(&mut self.wave_waits) {
+                    if waits.iter().any(is_gone) {
+                        waits.retain(|wait| !is_gone(wait));
+                    }
                 }
             }
         }
@@ -586,12 +604,10 @@ impl Sim {
         {
             self.queue.cancel(event);
         }
-        if !edge && !self.wave_waits.is_empty() {
-            for (_, waker) in self.wave_waits.remove(&net).into_iter().flatten() {
-                waker.wake();
-            }
-        }
         if !edge {
+            if let Some(waits) = self.wave_waits.get_mut(net.index()) {
+                waits.drain(..).for_each(|(_, waker)| waker.wake());
+            }
             for &device in self.wave_watchers.get(net.index()).into_iter().flatten() {
                 batch.device_add(device);
             }
@@ -600,11 +616,38 @@ impl Sim {
             batch.device_add(device);
         }
         if let Some(waits) = self.net_waits.get_mut(net.index()) {
-            for (_, waker) in waits.drain(..) {
-                waker.wake();
-            }
+            waits.drain(..).for_each(|(_, waker)| waker.wake());
         }
         self.edge_await(net);
+    }
+
+    /// Wake `waker` the next time that what `on` says happens.
+    fn wait_add(&mut self, waiter: Waiter, on: Watch, waker: Waker) {
+        let (Watch::Changes(net) | Watch::Wave(net)) = on;
+        self.nets.watch(net);
+        of_net(self.waits_for(on), net).push((waiter, waker));
+        if let Watch::Changes(net) = on {
+            self.edge_await(net);
+        }
+    }
+
+    /// Forget a wait, if what it was for has not come.
+    fn wait_cancel(&mut self, waiter: Waiter, on: Watch) {
+        let (Watch::Changes(net) | Watch::Wave(net)) = on;
+        let Some(waits) = self.waits_for(on).get_mut(net.index()) else { return };
+        // Even with hundreds of waits for one net, looking at each costs less
+        // than keeping them in order for a binary search.
+        if let Some(index) = waits.iter().position(|&(waiting, _)| waiting == waiter) {
+            waits.swap_remove(index);
+        }
+    }
+
+    /// The waits of the kind that `on` is, for each net.
+    fn waits_for(&mut self, on: Watch) -> &mut Vec<Vec<(Waiter, Waker)>> {
+        match on {
+            Watch::Changes(_) => &mut self.net_waits,
+            Watch::Wave(_) => &mut self.wave_waits,
+        }
     }
 
     /// Arrange what a wait asked for.
@@ -614,28 +657,20 @@ impl Sim {
                 self.queue.schedule(time, Event::Wake(id, waker));
             }
             Request::Net(id, net, waker) => {
-                self.nets.watch(net);
-                if self.net_waits.len() <= net.index() {
-                    self.net_waits.resize_with(net.index() + 1, Vec::new);
-                }
-                self.net_waits[net.index()].push((id, waker));
-                self.edge_await(net);
+                self.wait_add(Waiter::Task(id), Watch::Changes(net), waker);
             }
             Request::Wave(id, net, waker) => {
-                self.nets.watch(net);
-                self.wave_waits.entry(net).or_default().push((id, waker));
+                self.wait_add(Waiter::Task(id), Watch::Wave(net), waker);
             }
             Request::CancelTime(id, time) => {
                 let is_it = |event: &Event| matches!(event, Event::Wake(wait, _) if *wait == id);
                 self.queue.cancel_at(time, is_it);
             }
             Request::CancelNet(id, net) => {
-                self.net_waits[net.index()].retain(|&(wait, _)| wait != id);
+                self.wait_cancel(Waiter::Task(id), Watch::Changes(net));
             }
             Request::CancelWave(id, net) => {
-                if let Some(waits) = self.wave_waits.get_mut(&net) {
-                    waits.retain(|&(wait, _)| wait != id);
-                }
+                self.wait_cancel(Waiter::Task(id), Watch::Wave(net));
             }
         }
     }
