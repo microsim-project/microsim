@@ -37,7 +37,6 @@
 //! Not modelled, and a fault:
 //!
 //! - host mode, and the registers that only it has
-//! - isochronous endpoints
 //! - remote wakeup (RESUME of SIE_CTRL), as the datasheet does not say for how
 //!   long the device signals it
 //! - the overrides and the trim of the PHY, its weaker pull-up (RPU_OPT) and
@@ -53,8 +52,13 @@
 // controller answers to an OUT with the wrong data PID (the model: ACK, and it
 // drops the data, by USB 2.0 section 8.6.3), whether it checks that PID while
 // the buffer is not available (the model: no), whether a STALL needs AVAILABLE
-// for an OUT (the model: no, as TinyUSB does not set it), and whether an
-// endpoint that is not enabled answers (the model: no).
+// for an OUT (the model: no, as TinyUSB does not set it), whether an endpoint
+// that is not enabled answers (the model: no), and of an isochronous endpoint,
+// whether an IN has the data PID of its buffer control register (the model:
+// yes), whether an IN ends with a status phase (the model: yes, though section
+// 4.1.2.8.2 has it "go to idle", as its buffer would never be free again
+// otherwise), and whether data with an error uses up the buffer (the model:
+// no).
 
 use microsim_core::peripheral::task::Registers;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};

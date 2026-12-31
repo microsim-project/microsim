@@ -5,6 +5,8 @@ use super::*;
 /// Endpoint control (table 416): enabled, with an interrupt per buffer, and a
 /// buffer at 0x180.
 const BULK: u32 = 1 << 31 | 1 << 29 | 2 << 26 | 0x180;
+/// The same for an isochronous endpoint.
+const ISOCHRONOUS: u32 = 1 << 31 | 1 << 29 | 1 << 26 | 0x180;
 const DOUBLE: u32 = 1 << 30;
 const PER_TWO: u32 = 1 << 28;
 const ON_STALL: u32 = 1 << 17;
@@ -460,13 +462,90 @@ fn an_abort_is_done_once_the_transaction_has_ended() {
     assert_eq!(bench.get(BUFF_STATUS), EP1_IN_BIT);
 }
 
-/// The module lists isochronous endpoints as not modelled. Table 416: type 1.
+/// Section 4.1.2.8.2: an isochronous IN has no ACK phase. Section 4.1.2.7:
+/// "For Isochronous endpoints a maximum buffer size of 1023 bytes is
+/// supported".
+///
+/// "Send DATA. If Isochronous go to idle" would leave out the status phase,
+/// without which firmware could not tell that its buffer is free. TinyUSB waits
+/// for BUFF_STATUS for all types of endpoints.
 #[test]
-fn an_isochronous_endpoint_is_not_modelled() {
+fn an_isochronous_in_sends_up_to_1023_bytes_without_a_handshake() {
     let mut bench = Bench::attached();
-    bench.put(EP1_IN_CTRL, 1 << 31 | 1 << 26 | 0x180);
-    let error = bench.try_answer(vec![token(TokenPid::In, 1)]).unwrap_err();
-    assert!(error.contains("an isochronous USB endpoint"), "{error}");
+    bench.put(EP1_IN_CTRL, ISOCHRONOUS);
+    let sent: Vec<u8> = (0..1023).map(|n| (n % 251) as u8).collect();
+    bench.load(0x180, &sent);
+    bench.arm(EP1_IN, FULL | LAST | AVAILABLE | 1023);
+    assert_eq!(bench.isochronous_in(), Ok(sent));
+    bench.wait(Time::from_us(50));
+    assert_eq!(bench.word(EP1_IN), LAST | 1023);
+    assert_eq!(bench.get(BUFF_STATUS), EP1_IN_BIT);
+    let errors = ACK_REC | RX_TIMEOUT | TRANS_COMPLETE;
+    assert_eq!(bench.get(SIE_STATUS) & errors, TRANS_COMPLETE);
+}
+
+/// Section 4.1.2.8.3: "Store received data in buffer. If Isochronous go to
+/// STATUS phase", and "The data pid for an Isochronous endpoint is not
+/// checked".
+#[test]
+fn an_isochronous_out_is_stored_whatever_its_pid_without_a_handshake() {
+    let mut bench = Bench::attached();
+    bench.put(EP1_OUT_CTRL, ISOCHRONOUS);
+    let long = vec![7; 200];
+    for (pid, sent) in [(DataPid::Data0, &long), (DataPid::Data1, &b"abc".to_vec())] {
+        bench.arm(EP1_OUT, AVAILABLE | 1023);
+        let answer = bench.answer(vec![token(TokenPid::Out, 1), data(pid, sent)]);
+        assert_eq!(answer, None);
+        assert_eq!(bench.word(EP1_OUT), FULL | sent.len() as u32);
+        assert_eq!(&bench.unload(0x180, sent.len() as u32), sent);
+        assert_eq!(bench.get(BUFF_STATUS), EP1_OUT_BIT);
+        bench.set(BUFF_STATUS, EP1_OUT_BIT);
+    }
+    assert_eq!(bench.get(SIE_STATUS) & DATA_SEQ_ERROR, 0);
+}
+
+/// Section 4.1.2.8.2: "Otherwise send NAK unless this is an Isochronous
+/// endpoint, in which case go to idle".
+#[test]
+fn an_isochronous_endpoint_without_a_buffer_does_not_answer() {
+    let mut bench = Bench::attached();
+    bench.put(EP1_IN_CTRL, ISOCHRONOUS | ON_NAK);
+    bench.put(EP1_OUT_CTRL, ISOCHRONOUS | ON_NAK);
+    assert_eq!(bench.answer(vec![token(TokenPid::In, 1)]), None);
+    let out = vec![token(TokenPid::Out, 1), data(DataPid::Data0, b"abc")];
+    assert_eq!(bench.answer(out), None);
+    assert_eq!(bench.get(EP_STATUS_STALL_NAK), 0);
+    assert_eq!(bench.get(BUFF_STATUS), 0);
+    assert_eq!(bench.unload(0x180, 3), [0; 3]);
+}
+
+/// Table 417: bits 28:27 are the "Double buffer offset for Isochronous mode (0
+/// = 128, 1 = 256, 2 = 512, 3 = 1024)".
+#[test]
+fn the_buffers_of_an_isochronous_endpoint_are_as_far_apart_as_it_says() {
+    for (offset, distance) in [(0, 128), (1, 256), (2, 512), (3, 1024)] {
+        let mut bench = Bench::attached();
+        bench.put(EP1_IN_CTRL, ISOCHRONOUS | DOUBLE);
+        bench.load(0x180, b"one");
+        bench.load(0x180 + distance, b"four");
+        bench.arm(EP1_IN, (FULL | AVAILABLE | 4) << 16 | offset << 27 | FULL | AVAILABLE | 3);
+        assert_eq!(bench.isochronous_in(), Ok(b"one".to_vec()));
+        assert_eq!(bench.isochronous_in(), Ok(b"four".to_vec()));
+    }
+}
+
+/// Section 4.1.2.7.2: the space for data buffers ends at 0xFFF.
+#[test]
+fn an_isochronous_buffer_may_end_with_the_dpsram_but_not_after_it() {
+    for (length, fits) in [(64, true), (65, false)] {
+        let mut bench = Bench::attached();
+        bench.put(EP1_IN_CTRL, ISOCHRONOUS & !0xFFC0 | 0xFC0);
+        bench.arm(EP1_IN, FULL | AVAILABLE | length);
+        match bench.try_answer(vec![token(TokenPid::In, 1)]) {
+            Ok(answer) => assert!(fits && answer.is_some(), "{length}"),
+            Err(error) => assert!(!fits && error.contains("outside the DPSRAM"), "{error}"),
+        }
+    }
 }
 
 /// Section 4.1.2.7: "For other packet types the maximum size is 64 bytes per

@@ -149,7 +149,7 @@ async fn out(cx: Cx<Controller>, bus: &mut Bus, answer: Answer) -> Result<(), Pe
             return Ok(());
         }
     };
-    if pid != buffer.pid() {
+    if pid != buffer.pid() && !buffer.is_isochronous() {
         handshake(bus, HandshakePid::Ack).await;
         act(cx, |usb| usb.status_set(DATA_SEQ_ERROR));
         return Ok(());
@@ -158,7 +158,9 @@ async fn out(cx: Cx<Controller>, bus: &mut Bus, answer: Answer) -> Result<(), Pe
         let what = "an OUT to the USB device with more data than its buffer's length";
         return Err(PeripheralFault::Undefined { what });
     }
-    handshake(bus, HandshakePid::Ack).await;
+    if !buffer.is_isochronous() {
+        handshake(bus, HandshakePid::Ack).await;
+    }
     complete(cx, answer, Some(&data), 0);
     Ok(())
 }
@@ -171,6 +173,10 @@ async fn r#in(cx: Cx<Controller>, bus: &mut Bus, answer: Answer) -> Result<(), P
     };
     let data = cx.regs(|controller| buffer.data(&controller.dpsram));
     bus.send_next(&Packet::Data { pid: buffer.pid(), data }).await;
+    if buffer.is_isochronous() {
+        complete(cx, answer, None, 0);
+        return Ok(());
+    }
     match bus.response_receive().await {
         Some(Ok(Packet::Handshake(HandshakePid::Ack))) => complete(cx, answer, None, ACK_REC),
         // The buffer stays available, and goes again with the next IN.

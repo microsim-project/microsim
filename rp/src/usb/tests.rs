@@ -224,6 +224,12 @@ impl Bench {
         result
     }
 
+    /// An isochronous IN to endpoint 1.
+    fn isochronous_in(&mut self) -> Result<Vec<u8>, Failure> {
+        let pipe = Pipe { max_packet: 1023, ..Pipe::new(0, 1) };
+        self.run(async move |mut host| host.isochronous_in(&pipe).await)
+    }
+
     /// Have the host send `packets`, and return what the device answers to the
     /// last of them.
     fn answer(&mut self, packets: Vec<Vec<u8>>) -> Option<Packet> {

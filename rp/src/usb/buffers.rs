@@ -33,6 +33,9 @@ const RESET_SELECT: u32 = 1 << 12;
 const STALL: u32 = 1 << 11;
 const AVAILABLE: u16 = 1 << 10;
 const LENGTH: u16 = 0x3FF;
+/// Where the "Double buffer offset for Isochronous mode (0 = 128, 1 = 256, 2 =
+/// 512, 3 = 1024)" is.
+const OFFSET_SHIFT: u32 = 27;
 
 /// "Data Buffers are typically 64 bytes long", which is the most for all but
 /// isochronous endpoints (section 4.1.2.7).
@@ -133,7 +136,8 @@ pub(super) fn word(dpsram: &[u8], at: usize) -> u32 {
 /// What the controller answers to a token.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Answer {
-    /// Nothing, as the endpoint is not enabled.
+    /// Nothing, as the endpoint is not enabled, or is isochronous and has no
+    /// buffer.
     Nothing,
     Nak,
     Stall,
@@ -155,6 +159,12 @@ pub(super) struct Buffer {
 }
 
 impl Buffer {
+    /// Whether it is of an isochronous endpoint, which has neither handshakes
+    /// nor a check of the data PID (sections 4.1.2.8.2 and 4.1.2.8.3).
+    pub fn is_isochronous(&self) -> bool {
+        self.control & TYPE == ISOCHRONOUS
+    }
+
     pub fn pid(&self) -> DataPid {
         if self.half & DATA1 != 0 { DataPid::Data1 } else { DataPid::Data0 }
     }
@@ -239,10 +249,13 @@ impl Buffers {
         if control & ENABLE == 0 {
             return Ok(Answer::Nothing);
         }
-        if control & TYPE == ISOCHRONOUS {
-            return Err(PeripheralFault::Unmodelled { what: "an isochronous USB endpoint" });
-        }
+        let isochronous = control & TYPE == ISOCHRONOUS;
         let nak = |this: &mut Buffers| {
+            // "Otherwise send NAK unless this is an Isochronous endpoint, in
+            // which case go to idle."
+            if isochronous {
+                return Ok(Answer::Nothing);
+            }
             this.stall_nak |= if control & INT_NAK != 0 { endpoint.bit() } else { 0 };
             Ok(Answer::Nak)
         };
@@ -267,13 +280,19 @@ impl Buffers {
         if half & AVAILABLE == 0 || (half & FULL != 0) == endpoint.is_out {
             return nak(self);
         }
-        let at = (control & BASE) as usize + SIZE * select;
-        if usize::from(half & LENGTH) > SIZE {
+        // The length says how much of its space an isochronous buffer needs.
+        let length = usize::from(half & LENGTH);
+        let (offset, size) = match isochronous {
+            true => (128 << (buffers >> OFFSET_SHIFT & 3), length),
+            false => (SIZE, SIZE),
+        };
+        let at = (control & BASE) as usize + offset * select;
+        if !isochronous && length > SIZE {
             return Err(PeripheralFault::Undefined {
                 what: "a USB buffer of more than 64 bytes for an endpoint that is not isochronous",
             });
         }
-        if at < EP0_BUFFER || at + SIZE > dpsram.len() {
+        if at < EP0_BUFFER || at + size > dpsram.len() {
             return Err(PeripheralFault::Undefined {
                 what: "a USB buffer outside the DPSRAM's space for buffers",
             });
