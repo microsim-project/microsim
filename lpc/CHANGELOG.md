@@ -21,3 +21,5 @@ What changes for users of `microsim-lpc`.
 - LPC55S69: the pins of both ports, with IOCON and the GPIO. The other functions
   of a pin are faults. Reading a single pin whose digital input is off is a
   finding.
+- LPC55S69: the pin interrupts and the pattern match of PINT, with the pins that
+  INPUTMUX selects, and the group interrupts of GINT0 and GINT1.

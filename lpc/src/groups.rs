@@ -38,6 +38,12 @@ impl Group<'_> {
         names.into_iter().map(|(at, names)| (at, joined(names.into_iter()))).collect()
     }
 
+    /// The interrupts of its peripherals, in the order of their descriptions.
+    pub fn interrupts(&self) -> Vec<u32> {
+        let interrupts = self.peripherals.iter().flat_map(|peripheral| &peripheral.interrupts);
+        interrupts.map(|interrupt| interrupt.number).collect()
+    }
+
     /// The clock enable that all of it is behind, if it has one.
     pub fn gate(&self) -> Result<Option<Gate>, String> {
         self.peripherals.iter().find_map(|peripheral| Gate::of(peripheral)).transpose()

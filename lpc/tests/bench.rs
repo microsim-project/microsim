@@ -5,7 +5,7 @@ use microsim_core::sim::Time;
 use microsim_core::sim::net::{Crystal, Drive, DriverId, Electrical, Element, Level};
 use microsim_core::units::Frequency;
 use microsim_core::{Fault, FindingKind};
-use microsim_loader::Segment;
+use microsim_loader::{EM_ARM, Segment, elf_parse};
 use microsim_lpc::lpc55s69::{Config, Param, Standalone, Stop, device};
 
 pub const SYSCON: u32 = 0x4000_0000;
@@ -23,6 +23,13 @@ pub struct Bench(pub Standalone);
 impl Bench {
     pub fn new() -> Bench {
         Bench::with(config())
+    }
+
+    /// A chip that runs the ELF file `program`.
+    pub fn running(program: &[u8]) -> Bench {
+        let mut mcu = Standalone::new(config()).unwrap();
+        mcu.load(&elf_parse(program, EM_ARM).unwrap()).unwrap();
+        Bench(mcu)
     }
 
     pub fn with(config: Config) -> Bench {

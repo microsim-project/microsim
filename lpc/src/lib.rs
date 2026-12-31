@@ -7,11 +7,14 @@ pub mod blueprint;
 mod boot;
 mod bus;
 mod clocks;
+mod gint;
 mod gpio;
 mod groups;
+mod inputmux;
 mod iocon;
 pub mod lpc55s69;
 mod pads;
+mod pint;
 mod pll;
 mod pmc;
 mod syscon;
@@ -33,6 +36,8 @@ struct Shared {
     gates: syscon::Gates,
     clocks: clocks::Tree,
     pads: pads::Pads,
+    /// The pins of the pin interrupts.
+    pin_inputs: inputmux::Selected,
     /// SWR_RESET resets the chip, by SWRRESETENABLE of the PMC.
     software_reset: bool,
     /// The highest frequency of the system clock that the chip is made for.

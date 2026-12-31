@@ -44,8 +44,9 @@
 //! fault (UM11126 section 5.3).
 //!
 //! The pins of the ports are configured by IOCON and used by the GPIO, which is
-//! the only function with a model yet. A board can wire them and the pads of
-//! the crystals, as nothing drives or reads the others.
+//! the only function with a model yet. PINT, with the pins that INPUTMUX
+//! selects, and the GINTs have their interrupts. A board can wire them and the
+//! pads of the crystals, as nothing drives or reads the others.
 //!
 //! # Timing
 //!
@@ -73,10 +74,13 @@ use microsim_desc::{Armv8mCore, Chip, Core, Error, PadDrivers, Part, Thresholds,
 use crate::anactrl::{self, Anactrl};
 use crate::bus::{self, Block, Bus, Names, Unmodelled};
 use crate::clocks::{self, Fros, Tree};
+use crate::gint::{self, Gint};
 use crate::gpio::{self, Gpio};
 use crate::groups::{Area, Group, groups};
+use crate::inputmux::{self, Inputmux};
 use crate::iocon::{self, Iocon};
 use crate::pads::{self, Pads};
+use crate::pint::{self, Pint};
 use crate::pmc::{self, Pmc};
 use crate::syscon::{self, Gates, Silicon, Syscon};
 use crate::{SECURE, Shared, boot};
@@ -403,6 +407,7 @@ impl Config {
             gates: Gates::RESET,
             clocks: tree,
             pads,
+            pin_inputs: inputmux::RESET,
             software_reset: false,
             max_hz,
         });
@@ -451,6 +456,23 @@ impl Config {
                     bus::check(chip, "GPIO", gpio::REGISTERS)?;
                     self.group_add(builder, &group, Gpio)
                 }
+                "INPUTMUX" => {
+                    bus::check(chip, "INPUTMUX", inputmux::REGISTERS)?;
+                    self.group_add(builder, &group, Inputmux)
+                }
+                "PINT" => {
+                    bus::check(chip, "PINT", pint::REGISTERS)?;
+                    let irqs = group.interrupts().try_into();
+                    let irqs = irqs.map_err(|_| "its PINT does not have eight interrupts")?;
+                    self.group_add(builder, &group, Pint::new(irqs))
+                }
+                name @ ("GINT0" | "GINT1") => {
+                    bus::check(chip, name, gint::REGISTERS)?;
+                    let [irq] = group.interrupts()[..] else {
+                        return Err(format!("its {name} does not have one interrupt"));
+                    };
+                    self.group_add(builder, &group, Gint::new(irq))
+                }
                 _ => self.group_add(builder, &group, Unmodelled),
             }?;
         }
@@ -465,7 +487,7 @@ impl Config {
         block: impl Block,
     ) -> Result<PeripheralId, String> {
         let (names, gate) = (Names::new(group.first, group.registers()), group.gate()?);
-        let bus = Bus { block, names, gate };
+        let bus = Bus::new(block, names, gate);
         let id = builder.peripheral(&group.name(), group.first, group.last, bus);
         if self.trust_zone {
             builder.claim(id, group.first | SECURE, group.last | SECURE);

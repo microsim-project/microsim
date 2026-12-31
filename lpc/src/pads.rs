@@ -30,6 +30,7 @@
 use std::collections::BTreeMap;
 
 use microsim_core::peripheral::BusCx;
+use microsim_core::sim::Time;
 use microsim_core::sim::net::{Drive, DriverId, InputId, Level, NetId, Rails, Thresholds};
 use microsim_core::{Finding, FindingKind, sim};
 use microsim_desc::PadDrivers;
@@ -122,9 +123,36 @@ impl Pin {
         self.pad.is_some()
     }
 
+    /// The net of the pin and what reads it, if the package has the pin.
+    pub fn input(&self) -> Option<(NetId, InputId)> {
+        self.pad.map(|pad| (pad.net, pad.input))
+    }
+
     /// Whether the pin has its digital input on.
-    pub fn is_digital(&self) -> bool {
+    fn is_digital(&self) -> bool {
         self.iocon & DIGIMODE != 0
+    }
+
+    /// Whether the peripherals see the pin as high while it reads as `level`.
+    /// One whose digital input is off is low.
+    pub fn takes(&self, level: Level) -> bool {
+        self.is_digital() && (level == Level::High) != (self.iocon & INVERT != 0)
+    }
+
+    /// Whether they see it as high at `time`.
+    pub fn level_at(&self, time: Time, cx: &BusCx) -> bool {
+        self.pad.is_some_and(|pad| self.takes(cx.nets.reading_at(pad.input, time)))
+    }
+
+    /// The finding if a program relies on the level that the pin has at `time`,
+    /// by `by`, and its digital input is off or its level is not clear.
+    fn doubt(&self, time: Time, by: &'static str, cx: &BusCx) -> Option<Finding<()>> {
+        let pad = self.pad?;
+        if !self.is_digital() {
+            let kind = FindingKind::InputDisabled;
+            return Some(Finding { kind, net: Some(pad.net), time, by, component: () });
+        }
+        Finding::unclear_input(cx.nets.reading_at(pad.input, time), pad.net, time, by)
     }
 
     /// What the chip does to the pin `number`, which this is.
@@ -255,21 +283,39 @@ pub(crate) fn port_reset(cx: &mut BusCx, port: usize) {
 /// board is connected to.
 pub(crate) fn pin_read(cx: &mut BusCx, number: usize, by: &'static str, alone: bool) -> bool {
     let pin = *cx.shared::<Shared>().pads.pin(number);
-    let Some(pad) = pin.pad else { return false };
     let time = cx.time();
-    if !pin.is_digital() {
-        if alone {
-            let kind = FindingKind::InputDisabled;
-            cx.report(Finding { kind, net: Some(pad.net), time, by, component: () });
-        }
-        return false;
-    }
-    let level = cx.nets.reading_at(pad.input, time);
-    let is_open = !alone && level == Level::Floating && cx.nets.component_count(pad.net) <= 1;
-    if let Some(finding) = Finding::unclear_input(level, pad.net, time, by)
-        && !is_open
+    // Those that are of no interest in a read of the whole port.
+    let is_other = |pad: Pad| {
+        let floats = cx.nets.reading_at(pad.input, time) == Level::Floating;
+        !pin.is_digital() || floats && cx.nets.component_count(pad.net) <= 1
+    };
+    if let Some(finding) = pin.doubt(time, by, cx)
+        && (alone || !pin.pad.is_some_and(is_other))
     {
         cx.report(finding);
     }
-    (level == Level::High) != (pin.iocon & INVERT != 0)
+    pin.level_at(time, cx)
+}
+
+/// The pins whose levels a peripheral that watches them has no clear answer
+/// from.
+#[derive(Default)]
+pub(crate) struct Doubts(Vec<usize>);
+
+impl Doubts {
+    /// Report those among `pins`, by their numbers, that are newly so for `by`.
+    pub fn report(&mut self, pins: &[usize], by: &'static str, cx: &mut BusCx) {
+        let time = cx.moment();
+        let mut doubts = Vec::new();
+        for &number in pins {
+            let Some(finding) = cx.shared::<Shared>().pads.pin(number).doubt(time, by, cx) else {
+                continue;
+            };
+            if !self.0.contains(&number) {
+                cx.report(finding);
+            }
+            doubts.push(number);
+        }
+        self.0 = doubts;
+    }
 }

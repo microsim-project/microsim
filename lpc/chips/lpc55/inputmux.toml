@@ -1,7 +1,7 @@
 # The input multiplexing, INPUTMUX. UM11126 rev 2.8 table 371.
 #
 # Where the table and NXP's SVD give different reset values, it has the table's,
-# unchecked.
+# unchecked. PINTSEL7 has that of table 374 and the SVD, as table 371 has 0x1F.
 
 [register]
 SCT0_INMUX0 = { offset = 0x00, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXX1_1111", checked = true }
@@ -30,7 +30,7 @@ PINTSEL3 = { offset = 0xCC, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_X111_1111",
 PINTSEL4 = { offset = 0xD0, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_X111_1111", checked = true }
 PINTSEL5 = { offset = 0xD4, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_X111_1111", checked = true }
 PINTSEL6 = { offset = 0xD8, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_X111_1111", checked = true }
-PINTSEL7 = { offset = 0xDC, reset = 0x0000_001F }                                                            # The SVD has 0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_X111_1111.
+PINTSEL7 = { offset = 0xDC, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_X111_1111", checked = true }
 DMA0_ITRIG_INMUX0 = { offset = 0xE0, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXX1_1111", checked = true }
 DMA0_ITRIG_INMUX1 = { offset = 0xE4, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXX1_1111", checked = true }
 DMA0_ITRIG_INMUX2 = { offset = 0xE8, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXX1_1111", checked = true }

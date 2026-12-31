@@ -6,10 +6,13 @@
 //! SYSCON holds the peripheral in reset, which the chip sees to.
 
 use std::collections::BTreeMap;
+use std::task::Waker;
 
 use microsim_core::chip::oscillator::Unrecognised;
 use microsim_core::peripheral::task::Registers;
-use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
+use microsim_core::peripheral::{
+    BusCx, MemoryMapped, Peripheral, Reset, Size, WaitFor, WaitRequest,
+};
 use microsim_core::{ComponentId, PeripheralFault};
 use microsim_desc::Chip;
 
@@ -144,10 +147,41 @@ pub(crate) trait Block: Send + 'static {
     /// Do whatever is due at `cx.cycle`. See [`Peripheral::poll`].
     fn poll(&mut self, _cx: &mut BusCx) {}
 
+    /// What to poll the peripheral for next, but for changes of what the
+    /// peripherals share. Asked after each poll.
+    fn waits(&self, _cx: &BusCx) -> Vec<WaitFor> {
+        Vec::new()
+    }
+
     /// The interrupts requested at the clock edge `cycle`. See
     /// [`Peripheral::interrupts`].
     fn interrupts(&self, _cycle: u64) -> u64 {
         0
+    }
+}
+
+/// Interrupts that a peripheral requests, one bit each, from the clock edge
+/// after the one at which it wants them.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Requests {
+    before: u32,
+    now: u32,
+    /// The cycle that `now` was wanted at.
+    since: u64,
+}
+
+impl Requests {
+    /// Have those in `wanted` be requested after `cycle`, and no others.
+    pub fn set(&mut self, cycle: u64, wanted: u32) {
+        if cycle != self.since {
+            (self.before, self.since) = (self.now, cycle);
+        }
+        self.now = wanted;
+    }
+
+    /// Those requested at the clock edge `cycle`.
+    pub fn at(&self, cycle: u64) -> u32 {
+        if cycle > self.since { self.now } else { self.before }
     }
 }
 
@@ -159,9 +193,32 @@ pub(crate) struct Bus<B> {
     pub names: Names,
     /// The peripheral's clock enable, if it has one that all of it is behind.
     pub gate: Option<Gate>,
+    /// What the peripheral waits for, and what a chip wakes it with.
+    waits: Vec<WaitFor>,
+    waker: Option<Waker>,
 }
 
 impl<B: Block> Bus<B> {
+    pub fn new(block: B, names: Names, gate: Option<Gate>) -> Bus<B> {
+        Bus { block, names, gate, waits: Vec::new(), waker: None }
+    }
+
+    /// Have the chip poll the peripheral for what the block waits for. A wait
+    /// is over once what it is for has come.
+    fn waits_renew(&mut self, cx: &mut BusCx) {
+        let wanted = self.block.waits(cx);
+        if wanted == self.waits && cx.woken() == Some(false) {
+            return;
+        }
+        let Some(waker) = &self.waker else { return };
+        for (n, on) in (0..).zip(std::mem::replace(&mut self.waits, wanted)) {
+            cx.wait(WaitRequest::Cancel(n, on));
+        }
+        for (n, &on) in (0..).zip(&self.waits) {
+            cx.wait(WaitRequest::Wait(n, on, waker.clone()));
+        }
+    }
+
     /// Check that the peripheral has its clock.
     fn clock_check(&self, cx: &BusCx) -> Result<(), PeripheralFault> {
         match self.gate {
@@ -212,6 +269,11 @@ impl<B: Block> MemoryMapped for Bus<B> {
 impl<B: Block> Peripheral for Bus<B> {
     fn poll(&mut self, cx: &mut BusCx) {
         self.block.poll(cx);
+        self.waits_renew(cx);
+    }
+
+    fn waker_set(&mut self, waker: Waker) {
+        self.waker = Some(waker);
     }
 
     fn interrupts(&self, cycle: u64) -> u64 {
@@ -223,11 +285,13 @@ impl<B: Block> Peripheral for Bus<B> {
     }
 
     fn reset(&mut self, cause: Reset, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        self.waits.clear();
         self.block.reset(cause, cx);
         Ok(())
     }
 
     fn reset_alone(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        self.waits.clear();
         self.block.reset_alone(cx).map_err(|what| PeripheralFault::Unmodelled { what })
     }
 }
