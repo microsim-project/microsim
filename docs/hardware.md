@@ -92,6 +92,11 @@ A single-board computer with a [W65C02S][w65c02s], [W65C22s][w65c22] and
 `microsim-riscv` has the [Hazard3][hazard3] core of the [RP2350][rp2350], on a
 bare machine with only flash and RAM. The RP2350 itself is not modelled.
 
+It also has the QingKe V2A core of the [CH32V003][ch32v003], on a bare machine
+of its own, which runs RV32EC. Its interrupt controller, SysTick, debug mode and
+WCH's own instructions are not modelled, and its cycle counts are provisional.
+The CH32V003 itself is not modelled.
+
 ## Boards
 
 These come with `microsim-board`, and other board files can use them by name:
@@ -128,6 +133,7 @@ These come with `microsim-board`, and other board files can use them by name:
 [rp2040]: https://www.raspberrypi.com/products/rp2040/
 [rp2350]: https://www.raspberrypi.com/products/rp2350/
 [hazard3]: https://github.com/Wren6991/Hazard3
+[ch32v003]: https://www.wch-ic.com/products/CH32V003.html
 [w65c02s]: https://www.westerndesigncenter.com/wdc/w65c02s-chip.php
 [w65c22]: https://www.westerndesigncenter.com/wdc/w65c22-chip.php
 [w65c51n]: https://www.westerndesigncenter.com/wdc/w65c51n-chip.php

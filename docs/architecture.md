@@ -20,7 +20,7 @@ flowchart TD
 
     armchips --> arm["arm<br>Cortex-M cores"]
     chips --> desc["desc<br>chip descriptions"]
-    arm & riscv["riscv<br>Hazard3 core"] & desc & proto --> core["core<br>the simulation"]
+    arm & riscv["riscv<br>RISC-V cores"] & desc & proto --> core["core<br>the simulation"]
     microsim --> riscv
     core --> loader["loader<br>ELF and Intel HEX"]
 ```
@@ -114,9 +114,10 @@ are in the crate of their family.
   and the nRF52840 are built on, and the ARMv8-M core of the
   [Cortex-M33][cortex-m33], another, for the STM32U545. What the two run alike
   is shared as functions.
-- `microsim-riscv` (`riscv`) has the [Hazard3][hazard3] core of the
-  [RP2350][rp2350], a [RISC-V][riscv] core, and a bare machine with only flash
-  and RAM, in the module `hazard3`.
+- `microsim-riscv` (`riscv`) has [RISC-V][riscv] cores, each in a module of its
+  own with a bare machine with only flash and RAM: the [Hazard3][hazard3] of the
+  [RP2350][rp2350] in `hazard3`, and the QingKe V2A of the [CH32V003][ch32v003]
+  in `qingke`. What they run alike is shared as functions.
 - `microsim-stm8` (`stm8`) has the [STM8][stm8] core, a bare machine, and its
   chips.
 - `microsim-msp430` (`msp430`) has the [MSP430][msp430] core, a bare machine,
@@ -182,6 +183,7 @@ not depend on them.
 [cortex-m4]: https://developer.arm.com/Processors/Cortex-M4
 [cortex-m33]: https://developer.arm.com/Processors/Cortex-M33
 [hazard3]: https://github.com/Wren6991/Hazard3
+[ch32v003]: https://www.wch-ic.com/products/CH32V003.html
 [w65c02s]: https://www.westerndesigncenter.com/wdc/w65c02s-chip.php
 [simavr]: https://github.com/buserror/simavr
 [unicorn]: https://www.unicorn-engine.org/

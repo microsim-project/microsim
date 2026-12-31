@@ -3,3 +3,4 @@
 
 mod arch;
 mod hazard3_diff;
+mod qingke_diff;

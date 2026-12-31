@@ -1,0 +1,140 @@
+//! The control and status registers of the QingKe V2A.
+//!
+//! QingKeV2_Processor_Manual V1.3, chapter 7.
+
+/// The CSR addresses. Table 7-1.
+mod addr {
+    pub const MSTATUS: u16 = 0x300;
+    pub const MISA: u16 = 0x301;
+    pub const MTVEC: u16 = 0x305;
+    pub const MSCRATCH: u16 = 0x340;
+    pub const MEPC: u16 = 0x341;
+    pub const MCAUSE: u16 = 0x342;
+    pub const DCSR: u16 = 0x7B0;
+    pub const DSCRATCH1: u16 = 0x7B3;
+    pub const INTSYSCR: u16 = 0x804;
+    pub const MARCHID: u16 = 0xF12;
+    pub const MIMPID: u16 = 0xF13;
+}
+
+use addr::*;
+
+// The fields of mstatus. Table 7-5.
+pub const MSTATUS_MIE: u32 = 1 << 3;
+pub const MSTATUS_MPIE: u32 = 1 << 7;
+/// MPP, which holds M-mode, the only one there is.
+///
+/// Sections 1.3 and 7.2 say that it is always 0b11. Table 7-5 gives it a reset
+/// value of 0. No test on hardware settles it yet.
+const MSTATUS_MPP: u32 = 0b11 << 11;
+/// MPOP and MPPOP, whether an interrupt's return takes registers off the stack.
+const MSTATUS_POP: u32 = 0b11 << 23;
+
+/// misa: RV32, with the extensions C, E and X. Section 7.2, below table 7-7.
+const MISA_VALUE: u32 = 0x4080_0014;
+
+/// marchid: "WCH-V2A". Section 7.2, below table 7-3.
+///
+/// Table 7-2 gives the series code as 4, which would make it 0xDC68_D881. The
+/// example for the V2A has 2 there.
+const MARCHID_VALUE: u32 = 0xDC68_D841;
+
+/// mimpid: "WCH". Table 7-4.
+const MIMPID_VALUE: u32 = 0xDC68_8001;
+
+/// How a CSR instruction changes a CSR.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Update {
+    /// It does not write.
+    None,
+    Write(u32),
+    Set(u32),
+    Clear(u32),
+}
+
+/// Why a CSR access is refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refused {
+    /// The instruction is illegal.
+    Illegal,
+    /// It reaches something that is not modelled.
+    Unmodelled(&'static str),
+    /// The manual does not say what it does.
+    Undefined(&'static str),
+}
+
+/// The state of the CSRs.
+#[derive(Clone, Debug, Default)]
+pub struct Csrs {
+    /// MIE and MPIE. The other fields do not change.
+    pub mstatus: u32,
+    pub mtvec: u32,
+    mscratch: u32,
+    pub mepc: u32,
+    pub mcause: u32,
+}
+
+impl Csrs {
+    /// Access CSR `addr`: read it, update it, and return what it read.
+    ///
+    /// The access is checked before anything changes, so that one that is
+    /// refused has no effect.
+    pub fn access(&mut self, addr: u16, update: Update) -> Result<u32, Refused> {
+        let old = self.read(addr)?;
+        let new = match update {
+            Update::None => return Ok(old),
+            Update::Write(value) => value,
+            Update::Set(bits) => old | bits,
+            Update::Clear(bits) => old & !bits,
+        };
+        self.write(addr, new)?;
+        Ok(old)
+    }
+
+    fn read(&self, addr: u16) -> Result<u32, Refused> {
+        Ok(match addr {
+            MSTATUS => self.mstatus | MSTATUS_MPP,
+            MISA => MISA_VALUE,
+            MTVEC => self.mtvec,
+            MSCRATCH => self.mscratch,
+            MEPC => self.mepc,
+            MCAUSE => self.mcause,
+            INTSYSCR => 0,
+            MARCHID => MARCHID_VALUE,
+            MIMPID => MIMPID_VALUE,
+            DCSR..=DSCRATCH1 => return Err(Refused::Unmodelled("a CSR of the debug mode")),
+            _ => return Err(Refused::Undefined("a CSR that the QingKe V2 manual does not list")),
+        })
+    }
+
+    fn write(&mut self, addr: u16, value: u32) -> Result<(), Refused> {
+        match addr {
+            MSTATUS if value & MSTATUS_POP != 0 => {
+                return Err(Refused::Unmodelled("mstatus.MPOP and MPPOP"));
+            }
+            MSTATUS => self.mstatus = value & (MSTATUS_MIE | MSTATUS_MPIE),
+            // Table 7-1 has misa writable, and table 7-6 its fields read-only.
+            MISA => {}
+            MTVEC => {
+                // "The vector table base address needs to be 1KB aligned".
+                // Section 2.2.
+                if value & 1 != 0 && value & 0x3FC != 0 {
+                    return Err(Refused::Undefined("a vector table that is not 1 KB aligned"));
+                }
+                self.mtvec = value;
+            }
+            MSCRATCH => self.mscratch = value,
+            // An instruction is at an even address. RISC-V privileged
+            // architecture 20211203, section 3.1.14.
+            MEPC => self.mepc = value & !1,
+            MCAUSE => self.mcause = value,
+            INTSYSCR if value == 0 => {}
+            INTSYSCR => return Err(Refused::Unmodelled("a setting of INTSYSCR")),
+            // A CSR whose address has its top two bits set is read-only, and
+            // writing it is illegal. RISC-V privileged architecture 20211203,
+            // section 2.1.
+            _ => return Err(Refused::Illegal),
+        }
+        Ok(())
+    }
+}

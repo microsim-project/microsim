@@ -16,10 +16,11 @@ mod pmp;
 #[cfg(test)]
 mod tests;
 
-pub use cpu::{Config, Cpu, Cycles, Progress};
+pub use cpu::{Config, Cpu};
 use microsim_core::ComponentFault;
 
 use crate::Size;
+pub use crate::{Answer, Cycles, Progress};
 
 /// What the CPU core needs from the rest of the chip.
 ///
@@ -92,13 +93,4 @@ pub enum Exclusive {
     /// The address has no exclusive support: the write goes ahead, but
     /// reports failure.
     Unsupported,
-}
-
-/// How a [`Bus`] answers a data access.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Answer<T, Io> {
-    /// Done, with this result.
-    Now(T),
-    /// Not done: whoever runs the core does it. Nothing has happened yet.
-    Io(Io),
 }

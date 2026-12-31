@@ -27,12 +27,9 @@ use super::csr::{
     MSTATUS_MIE, MSTATUS_MPIE, MSTATUS_MPP, MSTATUS_MPRV, MSTATUS_TW, Refused, Update,
 };
 use super::frontend::{Btb, Frontend, Inputs};
-use super::{Answer, Bus, Exclusive, bitmanip};
+use super::{Bus, Exclusive, bitmanip};
 use crate::encoding::{funct3, funct7, imm_b, imm_i, imm_j, imm_s, imm_u, opcode, rd, rs1, rs2};
-use crate::{Size, alu};
-
-/// CPU cycles taken by an instruction.
-pub type Cycles = u32;
+use crate::{Answer, Cycles, Progress, Size, alu};
 
 /// What differs between chips that have a Hazard3.
 #[derive(Clone, Copy, Debug)]
@@ -45,24 +42,6 @@ pub struct Config {
     pub hart_id: u32,
     /// The number of external interrupts, which Xh3irq takes: 64 at most.
     pub irqs: u32,
-}
-
-/// How far an instruction got.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Progress<Io> {
-    /// Done, in this many cycles.
-    Done(Cycles),
-    /// The instruction at `pc` was the illegal instruction `opcode`, its 16
-    /// or 32 bits. The core took the illegal-instruction exception, in
-    /// `cycles` cycles, as hardware does. Firmware that runs one has almost
-    /// always gone astray, so whoever runs the core reports it.
-    Illegal { pc: u32, opcode: u32, cycles: Cycles },
-    /// Waiting for this access, which the bus left to whoever runs the
-    /// core. [`Cpu::resume`] finishes the instruction with its result.
-    Waiting(Io),
-    /// Asleep in WFI, with nothing to wake the core. Time passes with
-    /// [`Cpu::skip_until`].
-    Asleep,
 }
 
 /// An exception that an instruction raises, other than the

@@ -1,7 +1,8 @@
 //! RISC-V support for Microsim.
 //!
 //! Each core is a type of its own, in a module of its own: [`hazard3`] has the
-//! Hazard3 of the RP2350. What the cores have in common is shared as functions.
+//! Hazard3 of the RP2350, and [`qingke`] the QingKe V2A of the CH32V003. What
+//! the cores have in common is shared as functions.
 
 pub use microsim_core::peripheral::Size;
 
@@ -9,3 +10,34 @@ mod alu;
 mod compressed;
 mod encoding;
 pub mod hazard3;
+pub mod qingke;
+
+/// CPU cycles taken by an instruction.
+pub type Cycles = u32;
+
+/// How far an instruction got.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Progress<Io> {
+    /// Done, in this many cycles.
+    Done(Cycles),
+    /// The instruction at `pc` was the illegal instruction `opcode`, its 16
+    /// or 32 bits. The core took the illegal-instruction exception, in
+    /// `cycles` cycles, as hardware does. Firmware that runs one has almost
+    /// always gone astray, so whoever runs the core reports it.
+    Illegal { pc: u32, opcode: u32, cycles: Cycles },
+    /// Waiting for this access, which the bus left to whoever runs the
+    /// core. The core's `resume` finishes the instruction with its result.
+    Waiting(Io),
+    /// Asleep in WFI, with nothing to wake the core. Time passes with the
+    /// core's `skip_until`.
+    Asleep,
+}
+
+/// How a core's bus answers a data access.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Answer<T, Io> {
+    /// Done, with this result.
+    Now(T),
+    /// Not done: whoever runs the core does it. Nothing has happened yet.
+    Io(Io),
+}

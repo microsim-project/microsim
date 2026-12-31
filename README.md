@@ -75,7 +75,7 @@ assert_eq!(sim.result_take(&script).unwrap(), b"HELLO");
 | `microsim-stm8` | STM8 | STM8S003, STM8S103, STM8S105, STM8S207 |
 | `microsim-msp430` | MSP430 | MSP430G2553, MSP430FR2433 |
 | `microsim-wdc` | W65C02S | a board with W65C22s and W65C51Ns |
-| `microsim-riscv` | Hazard3 (RV32) | the core alone |
+| `microsim-riscv` | Hazard3, QingKe V2A (RV32) | the cores alone |
 
 Not every peripheral of every chip is modelled. Firmware that touches one that
 is not stops with a fault that names it. [Supported

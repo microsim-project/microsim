@@ -13,7 +13,7 @@ re-exports. The crates' own changelogs have the detail.
 - proto: Bump to 0.3.0.
 - arm: Bump to 0.3.0.
 - avr: Bump to 0.3.0.
-- riscv: Bump to 0.3.0.
+- riscv: Bump to 0.3.0, which adds the QingKe V2A core of the CH32V003.
 - stm8: Bump to 0.3.0.
 - stm32: Bump to 0.3.0.
 - py32: Bump to 0.3.0.

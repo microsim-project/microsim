@@ -18,7 +18,7 @@
 //! |-----------|-------------|-----------------------------------------------|
 //! | `avr`     | `avr`       | the AVR core and the ATmega chips             |
 //! | `arm`     | `arm`       | the Cortex-M0+, Cortex-M4 and Cortex-M33 cores and a bare machine |
-//! | `riscv`   | `riscv`     | the RP2350's Hazard3 core and a bare machine  |
+//! | `riscv`   | `riscv`     | the Hazard3 and QingKe V2A cores              |
 //! | `stm8`    | `stm8`      | the STM8 core, a bare machine and STM8S chips |
 //! | `stm32`   | `stm32`     | STM32 chips (turns on `arm` as well)          |
 //! | `py32`    | `py32`      | Puya PY32 chips (turns on `stm32` as well)    |
@@ -95,8 +95,9 @@ pub use microsim_proto as proto;
 #[cfg(feature = "py32")]
 pub use microsim_py32 as py32;
 pub use microsim_registry::{PartBuilder, PartError, part, registry};
-/// RISC-V: the RP2350's Hazard3 core, RV32IMAC with bit manipulation so far,
-/// and a bare machine with only flash and RAM. See [`microsim_riscv::hazard3`].
+/// RISC-V: the Hazard3 core of the RP2350 and the QingKe V2A core of the
+/// CH32V003, each with a bare machine with only flash and RAM. See
+/// [`microsim_riscv`].
 #[cfg(feature = "riscv")]
 pub use microsim_riscv as riscv;
 /// Raspberry Pi microcontrollers. See [`microsim_rp`].
