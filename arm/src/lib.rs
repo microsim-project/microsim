@@ -31,6 +31,8 @@ mod exception_tests;
 mod mcu_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod two_core_tests;
 
 pub use cpu::{Config, Cpu, Cycles};
 

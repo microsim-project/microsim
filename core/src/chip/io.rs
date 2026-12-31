@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::task::{Wake, Waker};
 
-use super::{DomainId, Memory};
+use super::{CORES, DomainId, Memory};
 use crate::fault::{ComponentFault, PeripheralFault};
 use crate::finding::Finding;
 use crate::lines::Lines;
@@ -82,17 +82,17 @@ pub struct Io {
     fault: Option<ComponentFault>,
     /// The change of the clock a peripheral asked for as it was polled.
     frequency: Option<ClockChange>,
-    /// A peripheral's answer to a deferred access, from its poll, with
-    /// its fault named.
-    answer: Option<Result<u32, ComponentFault>>,
+    /// The peripherals' answers to a deferred access of each core, from a
+    /// poll, with their fault named.
+    answers_to_cores: [Option<Result<u32, ComponentFault>>; CORES],
     /// The accesses that peripherals deferred and have yet to answer, one at
     /// most for each peripheral, with who asked.
     pending: Vec<(PeripheralId, Asker)>,
     /// The accesses to peripherals that have one to answer first, in the order
     /// they came.
     queued: Vec<(PeripheralId, Asker, IoAccess)>,
-    /// The cycles to halt the core for that its queued accesses asked for.
-    halt: u64,
+    /// The cycles to halt each core for that its queued accesses asked for.
+    halts: [u64; CORES],
     /// The peripherals not polled since power-on or their last reset, a bit
     /// for each. The next poll reaches them whatever their clock does, so that
     /// they drive their outputs.
@@ -169,7 +169,8 @@ type WaitKey = (PeripheralId, u64);
 
 /// Who made an access, and is to have its answer.
 enum Asker {
-    Core,
+    /// The core of this number.
+    Core(usize),
     /// A bus master's wait, with the waker to wake with the answer: none once
     /// the wait is gone.
     Master(WaitKey, Option<Waker>),
@@ -334,10 +335,10 @@ impl Io {
             clock_seen: 0,
             fault: None,
             frequency: None,
-            answer: None,
+            answers_to_cores: [const { None }; CORES],
             pending: Vec::new(),
             queued: Vec::new(),
-            halt: 0,
+            halts: [0; CORES],
             wakes_through,
             woken: vec![0; words],
             requests_changed: true,
@@ -844,8 +845,8 @@ impl Io {
     /// turn (RP2040-datasheet build 4c5ccacb2c2f section 2.1.1).
     fn accesses_make(&mut self, cx: &mut BusCx, mem: &mut dyn Memory, due: &mut [u64]) {
         for (asker, access) in std::mem::take(&mut self.accesses) {
-            if matches!(asker, Asker::Core) {
-                self.make_queued(access, cx, due);
+            if let Asker::Core(core) = asker {
+                self.make_queued(core, access, cx, due);
                 continue;
             }
             let in_memory = match access {
@@ -913,8 +914,8 @@ impl Io {
     /// Give the answer to an access to who asked.
     fn answer(&mut self, asker: Asker, answer: Result<u32, ComponentFault>) {
         let (wait, waker) = match asker {
-            Asker::Core => {
-                self.answer = Some(answer);
+            Asker::Core(core) => {
+                self.answers_to_cores[core] = Some(answer);
                 return;
             }
             Asker::Nobody => return,
@@ -970,20 +971,21 @@ impl Io {
         self.pending.iter().any(|&(asked, _)| asked == id)
     }
 
-    /// Make an access of the core's that was queued, and give the core its
+    /// Make an access of `core`'s that was queued, and give the core its
     /// answer, unless that comes later still. What it asks of the chip is done
     /// as for one that was not queued.
-    fn make_queued(&mut self, access: IoAccess, cx: &mut BusCx, due: &mut [u64]) {
-        let by = cx.accessor_set(Accessor::Core);
+    fn make_queued(&mut self, core: usize, access: IoAccess, cx: &mut BusCx, due: &mut [u64]) {
+        let by = (cx.accessor_set(Accessor::Core), cx.core_set(core));
         let (answer, also) = self.access(access, cx);
-        cx.accessor_set(by);
+        cx.accessor_set(by.0);
+        cx.core_set(by.1);
         if let Also::One(id) = also {
             mark(due, id);
         }
         if cx.shared_changed_take() {
             mark_all(due, &self.polled_for_shared);
         }
-        self.halt += cx.halt_take();
+        self.halts[core] += cx.halt_take();
         let deferred = cx.deferred_take();
         self.frequency = cx.frequency_take().or(self.frequency.take());
         if self.reset_and_signal(cx) {
@@ -993,7 +995,7 @@ impl Io {
         }
         if !deferred || answer.is_err() {
             let value = |value: Option<u32>| value.expect("a peripheral has the address");
-            self.answer = Some(answer.map(value));
+            self.answers_to_cores[core] = Some(answer.map(value));
         }
     }
 
@@ -1090,7 +1092,8 @@ impl Io {
         self.wakes_through.busy.store(true, Ordering::Release);
         let (result, also) = act(self, cx);
         let frequency = cx.frequency_take();
-        let halt = cx.halt_take();
+        let mut halts = [0; CORES];
+        halts[cx.core()] = cx.halt_take();
         let deferred = cx.deferred_take();
         let changed = self.reset_and_signal(cx) || frequency.is_some();
         self.poll(cx, if changed { Also::All } else { also }, watch, mem);
@@ -1109,11 +1112,14 @@ impl Io {
         assert!(resets.is_empty(), "only a register access resets a peripheral");
         assert!(!cx.deferred_take(), "only a register access is deferred");
         assert!(cx.answer_take().is_none(), "only a poll answers a deferred access");
-        let answer = self.answer.take();
-        let halt = halt + std::mem::take(&mut self.halt);
+        let answers = std::mem::take(&mut self.answers_to_cores);
+        for (halt, queued) in halts.iter_mut().zip(std::mem::take(&mut self.halts)) {
+            *halt += queued;
+        }
         let (reset, fault) = (cx.reset_take(), self.fault.take());
         let event = cx.event_take();
-        Performed { result, frequency, halt, event, deferred, answer, reset, fault }
+        let core_resets = cx.core_resets_take();
+        Performed { result, frequency, halts, event, deferred, answers, reset, core_resets, fault }
     }
 
     /// The interrupt requests visible at `cycle`.
@@ -1152,13 +1158,13 @@ impl Io {
             return self.access_make(access, cx);
         }
         if let Some(id) = self.stalled_by(access) {
-            self.queued.push((id, Asker::Core, access));
+            self.queued.push((id, Asker::Core(cx.core()), access));
             cx.defer().expect("the core can wait");
             return (Ok(Some(0)), Also::Nothing);
         }
         let (answer, also) = self.access_make(access, cx);
         if let (true, true, Also::One(id)) = (cx.deferred(), answer.is_ok(), also) {
-            self.pending.push((id, Asker::Core));
+            self.pending.push((id, Asker::Core(cx.core())));
         }
         (answer, also)
     }
@@ -1247,12 +1253,13 @@ impl Io {
         sources
     }
 
-    /// Drop the answer to the deferred access, which the core has abandoned.
+    /// Drop the answer to the deferred access, which `core` has abandoned.
     /// If the access is still queued, it is not made.
-    pub(super) fn answer_drop(&mut self) {
-        self.queued.retain(|(_, asker, _)| !matches!(asker, Asker::Core));
+    pub(super) fn answer_drop(&mut self, core: usize) {
+        let its = |asker: &Asker| matches!(asker, Asker::Core(asked) if *asked == core);
+        self.queued.retain(|(_, asker, _)| !its(asker));
         for (_, asker) in &mut self.pending {
-            if matches!(asker, Asker::Core) {
+            if its(asker) {
                 *asker = Asker::Nobody;
             }
         }
@@ -1320,7 +1327,7 @@ impl Io {
                 let what = "a signal that is answered later while an access waits for its answer";
                 result = Err(PeripheralFault::Unmodelled { what });
             } else {
-                self.pending.push((id, Asker::Core));
+                self.pending.push((id, Asker::Core(cx.core())));
             }
         }
         (result.map_err(|fault| self.named(id, fault)), Also::One(id))
@@ -1406,7 +1413,7 @@ impl Io {
         self.answers.clear();
         self.pending.clear();
         self.queued.clear();
-        self.halt = 0;
+        self.halts = [0; CORES];
         for watched in &mut self.watched {
             watched.waits.clear();
         }
@@ -1431,12 +1438,16 @@ impl Io {
 pub(super) struct Performed<R> {
     pub(super) result: R,
     pub(super) frequency: Option<ClockChange>,
-    pub(super) halt: u64,
+    /// The cycles to halt each core for.
+    pub(super) halts: [u64; CORES],
     /// Whether a peripheral sent the core an event.
     pub(super) event: bool,
     pub(super) deferred: bool,
-    pub(super) answer: Option<Result<u32, ComponentFault>>,
+    /// The answer to a deferred access of each core.
+    pub(super) answers: [Option<Result<u32, ComponentFault>>; CORES],
     pub(super) reset: Option<ResetRequest>,
+    /// The cores to hold in reset or let out, with whether to hold.
+    pub(super) core_resets: Vec<(usize, bool)>,
     /// A fault a peripheral stopped the machine with from a poll, or that
     /// a bus master's access met.
     pub(super) fault: Option<ComponentFault>,

@@ -14,6 +14,13 @@ What changes for users of `microsim-core`.
   with which a part of a memory loses its supply.
 - `AddressMap::claim_shared` gives an address to several peripherals, for a
   register of which each has some bits.
+- `Machine::with_second_core` gives a chip a second core, which
+  `Machine::core` returns. The cores take turns in the order of their cycles.
+  `BusCx::core` tells a peripheral which of them makes an access, and
+  `BusCx::core_reset` holds one in reset alone.
+- Breaking: `Step` has the new variant `Paused`, with which an instruction of
+  several accesses lets the other core go in between, and `sim::Cpu::step` takes
+  the time until which nothing else happens.
 
 ## 0.2.0
 

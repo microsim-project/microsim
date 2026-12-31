@@ -168,6 +168,7 @@ fn build(ops: &[Op], supplies: Vec<SupplyPin>, rst: Option<MakeRst>) -> Standalo
     let config = Config {
         rate: HZ.into(),
         ops: ops.to_vec(),
+        second: None,
         peripherals,
         shared,
         pins: BTreeMap::new(),

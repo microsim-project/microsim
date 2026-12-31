@@ -36,6 +36,9 @@ What changes for users of `microsim-arm`.
 - Breaking: `Config` has a new field, `io_port`: the addresses of a Cortex-M0+'s
   single-cycle I/O port. A single load or store there takes one cycle, and code
   does not run from there.
+- `Layout::second_core` gives an ARMv6-M chip a second core, as the RP2040 has.
+  SEV wakes the other core from WFE, and each core sees what the other has done
+  up to its own cycle, also in the middle of an LDM or STM.
 
 ## 0.2.0
 

@@ -18,7 +18,8 @@ use std::convert::Infallible;
 use std::ops::{Deref, DerefMut};
 
 use microsim_core::chip::{
-    self, BuildError, Core, IoAccess, Machine, Request, SharedState, Step, SupplyPin, Wiring,
+    self, BuildError, Core, IoAccess, Machine, Request, SecondCore, SharedState, Step, SupplyPin,
+    Wiring,
 };
 pub use microsim_core::chip::{Chip, Io};
 use microsim_core::peripheral::{
@@ -100,7 +101,8 @@ pub struct Memory {
     guards: Vec<(usize, Guard)>,
     /// The regions that must not run code, and what a fetch faults with.
     codeless: Vec<(usize, &'static str)>,
-    /// Where the core last fetched an instruction from.
+    /// Where the core last fetched an instruction from. No chip with two cores
+    /// has a [`Guard`], which this is for.
     code: u32,
 }
 
@@ -385,8 +387,15 @@ impl chip::Memory for Memory {
     }
 }
 
-/// A peripheral access, and the clock edge it happens at.
-type IoRequest = (u64, IoAccess);
+/// An access that the instruction leaves to the chip.
+#[derive(Clone, Copy)]
+enum IoRequest {
+    /// An access to a peripheral, and the clock edge it happens at.
+    Access(u64, IoAccess),
+    /// An access to memory, before which the chip's other core goes first, up
+    /// to this cycle.
+    Pause(u64, IoAccess),
+}
 
 /// What an instruction reaches: the chip's memory at once, and its
 /// peripherals through requests, which the chip performs while the
@@ -404,6 +413,43 @@ struct InstructionBus<'a> {
     start: u64,
 }
 
+impl InstructionBus<'_> {
+    /// The pause before the access to memory in cycle `cycle` of the
+    /// instruction, if the chip's other core has something to do before that.
+    ///
+    /// Only an instruction that makes several accesses pauses, from the second
+    /// on. A single one is in its instruction's second cycle whichever core
+    /// makes it, so that instructions in the order of their starts have their
+    /// accesses in order too. The cycle of a pause is that of the start of an
+    /// instruction that would make the access.
+    fn pause(&self, cycle: Cycles, access: IoAccess) -> Option<IoRequest> {
+        let turn = self.start + u64::from(cycle.saturating_sub(1));
+        (cycle > 1 && turn > self.chip.alone_until()).then_some(IoRequest::Pause(turn, access))
+    }
+
+    /// Make the access before which the instruction has paused, now that its
+    /// turn has come. A peripheral may have it all the same.
+    fn paused_access(
+        &mut self,
+        access: IoAccess,
+    ) -> Result<Answer<u32, IoRequest>, ComponentFault> {
+        match access {
+            IoAccess::Read(addr, size) => Ok(match self.mem.fetch(addr, size) {
+                Some(value) => Answer::Now(value),
+                None => match self.chip.peek(addr, size, self.start) {
+                    Some(value) => Answer::Now(value),
+                    None => Answer::Io(IoRequest::Access(self.start, access)),
+                },
+            }),
+            IoAccess::Write(addr, size, value) => match self.mem.store(addr, size, value) {
+                Some(result) => result.map(|()| Answer::Now(0)),
+                None => Ok(Answer::Io(IoRequest::Access(self.start + 1, access))),
+            },
+            IoAccess::WriteBit(..) => unreachable!("an Arm core writes no single bits"),
+        }
+    }
+}
+
 impl Bus for InstructionBus<'_> {
     type Io = IoRequest;
 
@@ -417,7 +463,7 @@ impl Bus for InstructionBus<'_> {
             return Ok(Answer::Now(half as u16));
         }
         // The fetch comes before the instruction's first cycle is over.
-        Ok(Answer::Io((self.start, IoAccess::Read(addr, Size::Half))))
+        Ok(Answer::Io(IoRequest::Access(self.start, IoAccess::Read(addr, Size::Half))))
     }
 
     fn read(
@@ -427,6 +473,10 @@ impl Bus for InstructionBus<'_> {
         cycle: Cycles,
     ) -> Result<Answer<u32, IoRequest>, ComponentFault> {
         self.mem.check(addr, size, Some(self.mem.code), false)?;
+        let access = IoAccess::Read(addr, size);
+        if let Some(pause) = self.pause(cycle, access) {
+            return Ok(Answer::Io(pause));
+        }
         if let Some(value) = self.mem.fetch(addr, size) {
             return Ok(Answer::Now(value));
         }
@@ -434,7 +484,7 @@ impl Bus for InstructionBus<'_> {
         if let Some(value) = self.chip.peek(addr, size, at) {
             return Ok(Answer::Now(value));
         }
-        Ok(Answer::Io((at, IoAccess::Read(addr, size))))
+        Ok(Answer::Io(IoRequest::Access(at, access)))
     }
 
     fn write(
@@ -445,12 +495,16 @@ impl Bus for InstructionBus<'_> {
         cycle: Cycles,
     ) -> Result<Answer<(), IoRequest>, ComponentFault> {
         self.mem.check(addr, size, Some(self.mem.code), true)?;
+        let access = IoAccess::Write(addr, size, value);
+        if let Some(pause) = self.pause(cycle, access) {
+            return Ok(Answer::Io(pause));
+        }
         if let Some(result) = self.mem.store(addr, size, value) {
             return result.map(Answer::Now);
         }
         // The write takes effect at the edge that ends its cycle.
         let edge = self.start + u64::from(cycle) + 1;
-        Ok(Answer::Io((edge, IoAccess::Write(addr, size, value))))
+        Ok(Answer::Io(IoRequest::Access(edge, access)))
     }
 }
 
@@ -542,6 +596,8 @@ pub struct Layout {
     shared: Box<dyn FnOnce(&mut Chip) -> SharedState + Send>,
     /// The core starts from reset as the chip is built.
     starts: bool,
+    /// The second core, if the chip has one.
+    second: Option<SecondCore>,
     /// The peripheral that hears FPSCR's flags: see [`fp_flags`].
     fp_flags: Option<PeripheralId>,
 }
@@ -733,6 +789,14 @@ impl Layout {
         self
     }
 
+    /// Give the chip a second core like the first, as `second` has it, which
+    /// reaches the same memory and peripherals. The chip does not build if its
+    /// core is of ARMv7-M or ARMv8-M.
+    pub fn second_core(&mut self, second: SecondCore) -> &mut Self {
+        self.second = Some(second);
+        self
+    }
+
     /// Have `peripheral` hear FPSCR's flags whenever they change, as
     /// [`fp_flags`] says. The chip does not build if its core has no FPU.
     pub fn hears_fp_flags(&mut self, peripheral: PeripheralId) -> &mut Self {
@@ -770,6 +834,7 @@ impl<K> Builder<K> {
             pins: BTreeMap::new(),
             shared: Box::new(|_| SharedState::default()),
             starts: false,
+            second: None,
             fp_flags: None,
         };
         Builder { config, layout }
@@ -804,7 +869,7 @@ impl<K: Send + 'static> Describe<K> for Builder<K> {
 /// it has. Each core's [`Core`] impl hands its work to the functions
 /// below, which do it alike for each.
 pub(crate) trait Cortex: Sized + Send + 'static {
-    type Config;
+    type Config: Clone;
 
     fn new(config: Self::Config) -> Self;
     /// Where a core configured as `config` has its vector table after reset.
@@ -832,6 +897,11 @@ pub(crate) trait Cortex: Sized + Send + 'static {
     /// What the peripheral that hears FPSCR's flags was told, with the flags
     /// as they are, if one hears them.
     fn fp_output(&mut self) -> Option<(&mut FpOutput, u32)> {
+        None
+    }
+    /// The turn and the access of the pause of the instruction in progress, for
+    /// a core that can share its chip with another.
+    fn paused(&mut self) -> Option<&mut Option<(u64, IoAccess)>> {
         None
     }
     /// Whether something wakes the core, with its lines as they were set.
@@ -880,6 +950,10 @@ impl Cortex for Cpu {
 
     fn deep_sleep(&mut self) -> &mut Option<DeepSleep> {
         &mut self.deep_sleep
+    }
+
+    fn paused(&mut self) -> Option<&mut Option<(u64, IoAccess)>> {
+        Some(&mut self.paused)
     }
 
     fn wakes(&mut self) -> bool {
@@ -1078,7 +1152,14 @@ fn build<C: Cortex + Core<Memory = Memory>>(
     let mut chip = Chip::new(io, layout.rate);
     let shared = (layout.shared)(&mut chip);
     let chip = chip.with_shared(shared);
+    let second = layout.second.map(|second| (C::new(config.clone()), second));
     let mut core = C::new(config);
+    if layout.second.is_some() && core.paused().is_none() {
+        return Err(BuildError::Config {
+            chip: layout.name,
+            why: "a second core is only modelled for an ARMv6-M core".into(),
+        });
+    }
     if let Some(to) = layout.fp_flags
         && !core.output_fp_flags(to)
     {
@@ -1089,6 +1170,9 @@ fn build<C: Cortex + Core<Memory = Memory>>(
         });
     }
     let mut machine = Machine::new(layout.name, core, layout.mem, chip, layout.pins);
+    if let Some((core, second)) = second {
+        machine = machine.with_second_core(core, second);
+    }
     if layout.starts {
         machine.core_reset();
     }
@@ -1119,9 +1203,7 @@ fn advance<C: Cortex>(
         Some(cycles) => cycles,
         None => match core.finish(&mut bus) {
             Slowly::Done(result) => result?,
-            Slowly::Waiting((cycle, access)) => {
-                return Ok(Step::Waiting(cycle, Request::Access(access)));
-            }
+            Slowly::Waiting(request) => return Ok(waiting(core, request)),
         },
     };
     // An instruction may take no cycles too, such as one that pipelines.
@@ -1153,10 +1235,31 @@ fn resume<C: Cortex>(
     if let Some(step) = deep_sleep::heard(core) {
         return answer.map(|_| step);
     }
+    let mut answer = answer;
+    if let Some((cycle, access)) = core.paused().and_then(Option::take) {
+        let mut bus = InstructionBus { mem: &mut *mem, chip, start: cycle + 1 };
+        answer = match bus.paused_access(access) {
+            Ok(Answer::Now(value)) => Ok(value),
+            Ok(Answer::Io(request)) => return Ok(waiting(core, request)),
+            Err(fault) => Err(fault),
+        };
+    }
     let mut bus = InstructionBus { mem, chip, start: core.now() };
     match core.resume(&mut bus, answer) {
         Slowly::Done(result) => result.map(|_| Step::Running),
-        Slowly::Waiting((cycle, access)) => Ok(Step::Waiting(cycle, Request::Access(access))),
+        Slowly::Waiting(request) => Ok(waiting(core, request)),
+    }
+}
+
+/// What the instruction in progress waits for.
+fn waiting<C: Cortex>(core: &mut C, request: IoRequest) -> Step {
+    match request {
+        IoRequest::Access(cycle, access) => Step::Waiting(cycle, Request::Access(access)),
+        IoRequest::Pause(cycle, access) => {
+            let paused = core.paused().expect("only a core that shares its chip pauses");
+            *paused = Some((cycle, access));
+            Step::Paused(cycle)
+        }
     }
 }
 
@@ -1209,6 +1312,10 @@ impl Core for Cpu {
     /// another processor's SEV (DDI 0419E section B1.5.18).
     fn event_receive(&mut self) {
         Cpu::event_receive(self);
+    }
+
+    fn event_sent_take(&mut self) -> bool {
+        std::mem::take(&mut self.event_sent)
     }
 
     fn has_work(&mut self, lines: &Lines) -> bool {

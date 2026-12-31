@@ -24,6 +24,8 @@
 
 use std::convert::Infallible;
 
+use microsim_core::chip::IoAccess;
+
 use super::{Answer, Bus, ComponentFault, Size};
 pub use crate::alu::flag;
 use crate::alu::{add_with_carry, sign_extend};
@@ -178,6 +180,12 @@ pub struct Cpu {
     pub(crate) deep_sleep: Option<DeepSleep>,
     /// The event register of WFE and SEV.
     event: bool,
+    /// SEV was executed since the chip last asked: its other core is to get the
+    /// event too.
+    pub(crate) event_sent: bool,
+    /// The cycle and the access to memory before which the instruction being
+    /// executed has let the chip's other core go first.
+    pub(crate) paused: Option<(u64, IoAccess)>,
     /// AIRCR.SYSRESETREQ was written: the chip is to be asked for a reset
     /// after the instruction. A reset clears it, as the bit (DDI 0419E
     /// table B3-8).
@@ -429,6 +437,8 @@ impl Cpu {
             sleep: None,
             deep_sleep: None,
             event: false,
+            event_sent: false,
+            paused: None,
             reset_requested: false,
             scs: Scs::new(config),
             config,
@@ -1514,6 +1524,7 @@ impl Cpu {
                 }
                 4 => {
                     self.event = true;
+                    self.event_sent = true;
                     Ok(1)
                 }
                 _ => {

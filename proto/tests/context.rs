@@ -82,6 +82,7 @@ fn chip(
     let config = Config {
         rate: 1_000_000.into(),
         ops: Vec::new(),
+        second: None,
         peripherals,
         shared: SharedState::default(),
         pins: BTreeMap::new(),

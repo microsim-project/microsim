@@ -551,8 +551,9 @@ impl Sim {
         let index = device.0 as usize;
         let local = |sim: &Sim| sim.local_time(index).expect("only active devices can be stepped");
         self.settle(local(self))?;
+        let limit = self.queue.next_time().unwrap_or(Time::MAX);
         let mut activity =
-            self.cpu_mut(index).step().map_err(|fault| self.of_device(device, fault))?;
+            self.cpu_mut(index).step(limit).map_err(|fault| self.of_device(device, fault))?;
         while let Activity::Waiting(at) = activity {
             self.settle(at)?;
             activity = self.resume(device, at)?;

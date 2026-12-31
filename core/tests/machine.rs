@@ -182,6 +182,7 @@ fn config(ops: &[Op], devs: &[(u32, Option<(u64, u64)>)], dma: Option<Dma>) -> C
     Config {
         rate: 1_000_000.into(),
         ops: ops.to_vec(),
+        second: None,
         peripherals,
         shared,
         pins: BTreeMap::new(),
@@ -1066,6 +1067,7 @@ fn a_peripheral_set_going_while_the_core_runs_ahead_acts_on_time() {
     let config = Config {
         rate: 1_000_000.into(),
         ops,
+        second: None,
         peripherals,
         shared,
         pins,
@@ -1131,6 +1133,7 @@ fn peripherals_that_keep_changing_the_clock_are_caught() {
     let config = Config {
         rate: 1_000_000.into(),
         ops: vec![Op::Read(DEV)],
+        second: None,
         peripherals,
         shared,
         pins,

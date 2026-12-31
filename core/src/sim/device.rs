@@ -216,8 +216,9 @@ pub trait Cpu: Device {
     /// The cycles of its clock since power-on.
     fn cycles(&self) -> u64;
 
-    /// Execute one step: an instruction or an interrupt entry.
-    fn step(&mut self) -> Result<Activity, ComponentFault>;
+    /// Execute one step: an instruction or an interrupt entry. Nothing outside
+    /// it happens before `limit`.
+    fn step(&mut self, limit: Time) -> Result<Activity, ComponentFault>;
 
     /// Execute until `limit`, or until blocked, or until it waits for
     /// something outside it.

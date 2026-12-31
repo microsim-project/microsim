@@ -609,7 +609,7 @@ fn a_deferred_answer_that_faults_names_its_peripheral() {
     let write = IoAccess::Write(0x20, Size::Word, 0);
     assert!(bench.performing(5, |io, cx| io.access(write, cx)).deferred);
     let id = bench.ids[1];
-    let answer = bench.performing(6, |_, _| ((), Also::One(id))).answer;
+    let answer = bench.performing(6, |_, _| ((), Also::One(id))).answers[0].take();
     let fault = PeripheralFault::Unmodelled { what: "this write" };
     let fault = ComponentFault::Peripheral { peripheral: "SECOND".into(), fault };
     assert_eq!(answer, Some(Err(fault)));
@@ -625,7 +625,7 @@ fn a_signal_can_be_answered_later() {
     let id = bench.ids[1];
     assert!(bench.performing(5, |io, cx| io.signal(id, SIGNAL, cx)).deferred);
     assert!(bench.io.stalls(id));
-    let answer = bench.performing(6, |_, _| ((), Also::One(id))).answer;
+    let answer = bench.performing(6, |_, _| ((), Also::One(id))).answers[0].take();
     assert!(answer.is_some());
     assert!(!bench.io.stalls(id));
 }
@@ -2169,7 +2169,7 @@ impl Bench {
 
     /// Poll at `cycle`. What the core waits for reads, if it is answered.
     fn core_answer(&mut self, cycle: u64) -> Option<Result<u32, ComponentFault>> {
-        self.performing(cycle, |_, _| ((), Also::Nothing)).answer
+        self.performing(cycle, |_, _| ((), Also::Nothing)).answers[0].take()
     }
 }
 
@@ -2213,7 +2213,7 @@ fn an_access_of_a_bus_master_waits_for_the_cores_before_it() {
 fn a_peripheral_that_stalls_the_bus_can_read_its_memory_for_the_answer() {
     let mut bench = Bench::with_slow_memory();
     bench.mem = Box::new(Ram { open: true, ..Ram::default() });
-    let answer = bench.performing(5, |io, cx| io.access(READ_21, cx)).answer;
+    let answer = bench.performing(5, |io, cx| io.access(READ_21, cx)).answers[0].take();
     assert_eq!(answer, Some(Ok(0x1234)));
 }
 
@@ -2234,7 +2234,8 @@ fn a_queued_access_of_the_core_that_is_not_deferred_is_answered_as_it_is_made() 
     let mut bench = Bench::with_slow_read();
     bench.master_start(5);
     assert!(bench.core_waits(6, IoAccess::Write(0x21, Size::Word, HALT)));
-    let Performed { answer, halt, .. } = bench.performing(8, |_, _| ((), Also::Nothing));
+    let Performed { answers: [answer, _], halts: [halt, _], .. } =
+        bench.performing(8, |_, _| ((), Also::Nothing));
     assert_eq!((answer, halt), (Some(Ok(0)), 2));
     assert_eq!(bench.slow(), [(0x20, 5), (0x21, 8)]);
 }
@@ -2262,7 +2263,7 @@ fn a_queued_access_that_the_core_abandons_is_not_made() {
     let mut bench = Bench::with_slow_read();
     bench.master_start(5);
     assert!(bench.core_waits(6, READ_21));
-    bench.at(7, |io, _| (io.answer_drop(), Also::Nothing));
+    bench.at(7, |io, _| (io.answer_drop(0), Also::Nothing));
     assert_eq!(bench.core_answer(8), None);
     assert_eq!(bench.core_answer(11), None);
     assert_eq!(bench.slow(), [(0x20, 5)]);
@@ -2366,7 +2367,8 @@ fn a_bus_masters_access_that_halts_the_core_is_not_modelled() {
         note(&cx, cx.bus_write(0x20, Size::Word, HALT).await.map(|()| 0));
     });
     let access = IoAccess::Write(0x10, Size::Word, 0);
-    let Performed { halt, fault, .. } = bench.performing(5, |io, cx| io.access(access, cx));
+    let Performed { halts: [halt, _], fault, .. } =
+        bench.performing(5, |io, cx| io.access(access, cx));
     assert_eq!(halt, 0);
     let what = "a bus master's access that halts the core";
     assert_eq!(fault, Some(ComponentFault::Unmodelled { what }));

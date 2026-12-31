@@ -89,6 +89,10 @@ pub struct BusCx<'a> {
     halt: u64,
     /// Whether a peripheral sent the core an event.
     event: bool,
+    /// The core whose access is under way.
+    core: usize,
+    /// The cores to hold in reset or let out, by number, with whether to hold.
+    core_resets: Vec<(usize, bool)>,
     deferred: bool,
     answer: Option<Result<u32, PeripheralFault>>,
     /// Who makes the access under way.
@@ -274,6 +278,8 @@ impl<'a> BusCx<'a> {
             frequency: None,
             halt: 0,
             event: false,
+            core: 0,
+            core_resets: Vec::new(),
             deferred: false,
             answer: None,
             accessor: Accessor::Core,
@@ -803,6 +809,7 @@ impl<'a> BusCx<'a> {
 
     /// Send the core an event at `cx.cycle`, as a chip's logic does through a
     /// Cortex-M's RXEV input. Events sent before the core looks are one.
+    /// On a chip with two cores each gets the event.
     ///
     /// Only a core that takes events may be sent one: see
     /// [`Core::event_receive`].
@@ -816,6 +823,43 @@ impl<'a> BusCx<'a> {
     #[doc(hidden)]
     pub fn event_take(&mut self) -> bool {
         std::mem::take(&mut self.event)
+    }
+
+    /// The core that makes the access under way: 0, or 1 for the second core of
+    /// a chip that has two. A debugger's access is as core 0's.
+    ///
+    /// Only for an access, or a signal of the core's. The peripheral hears of
+    /// the sleep of each core too, with this core.
+    pub fn core(&self) -> usize {
+        self.core
+    }
+
+    /// With `core` as the core that makes the access.
+    pub fn with_core(mut self, core: usize) -> Self {
+        self.core = core;
+        self
+    }
+
+    /// Have `core` make the access. Returns which did before.
+    pub(crate) fn core_set(&mut self, core: usize) -> usize {
+        std::mem::replace(&mut self.core, core)
+    }
+
+    /// Hold `core` alone in reset, or let it out, as a chip's reset logic does
+    /// for one of its two cores: once the access or poll is over, at
+    /// `cx.cycle`. Memory and the peripherals stay as they are.
+    ///
+    /// A core that is held stays so through a reset of the chip, until this
+    /// lets it out. A peripheral that lets it out then does so in
+    /// [`Peripheral::reset`].
+    pub fn core_reset(&mut self, core: usize, on: bool) {
+        self.core_resets.push((core, on));
+    }
+
+    /// The cores to hold in reset or let out, in order.
+    #[doc(hidden)]
+    pub fn core_resets_take(&mut self) -> Vec<(usize, bool)> {
+        if self.core_resets.is_empty() { Vec::new() } else { std::mem::take(&mut self.core_resets) }
     }
 
     /// Leave this access unanswered for now, as a peripheral that stalls

@@ -111,6 +111,7 @@ fn config(on: Crystals, xtal: [NetId; 2], ground: NetId, ops: &[Op]) -> Config {
     Config {
         rate: 1_000_000.into(),
         ops: ops.to_vec(),
+        second: None,
         peripherals,
         shared: SharedState::default(),
         pins: BTreeMap::new(),

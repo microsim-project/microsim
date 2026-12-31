@@ -258,6 +258,7 @@ fn chip_of<P: Peripheral>(
     let config = Config {
         rate: 1_000_000.into(),
         ops: ops.to_vec(),
+        second: None,
         peripherals,
         shared: SharedState::default(),
         pins: BTreeMap::new(),
@@ -420,6 +421,7 @@ fn a_peripheral_hears_its_clock_change_after_that_of_another_domain() {
     let config = Config {
         rate: 1_000_000.into(),
         ops: Vec::new(),
+        second: None,
         peripherals: Box::new(move |_| {
             let mut peripherals = Peripherals::new();
             peripherals.push("LISTENER", Async::new(listener, listen));

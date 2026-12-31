@@ -949,7 +949,7 @@ impl Cpu for Sleeper {
         self.time.as_ps() / Time::from_us(1).as_ps()
     }
 
-    fn step(&mut self) -> Result<Activity, ComponentFault> {
+    fn step(&mut self, _: Time) -> Result<Activity, ComponentFault> {
         self.execute(self.time)
     }
 
@@ -1075,7 +1075,7 @@ impl Cpu for Ticker {
         self.time.as_ps() / Time::from_us(1).as_ps()
     }
 
-    fn step(&mut self) -> Result<Activity, ComponentFault> {
+    fn step(&mut self, _: Time) -> Result<Activity, ComponentFault> {
         unreachable!("the tests only run a ticker")
     }
 
@@ -1161,7 +1161,7 @@ impl Cpu for Accessor {
         unreachable!("the tests do not count an accessor's cycles")
     }
 
-    fn step(&mut self) -> Result<Activity, ComponentFault> {
+    fn step(&mut self, _: Time) -> Result<Activity, ComponentFault> {
         unreachable!("the tests only run an accessor")
     }
 

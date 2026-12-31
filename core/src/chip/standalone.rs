@@ -194,7 +194,7 @@ impl<C: Core> Standalone<C> {
             // look.
             cx.wake_at(time);
             // Only the core can wait for an answer.
-            machine.chip.outside = true;
+            (machine.chip.outside, machine.chip.core) = (true, 0);
             let value = machine.access(cx, cycle, access);
             machine.chip.outside = false;
             value

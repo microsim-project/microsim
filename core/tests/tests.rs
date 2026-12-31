@@ -13,3 +13,4 @@ mod reset;
 mod standalone;
 #[path = "support/toy.rs"]
 mod toy;
+mod two_cores;

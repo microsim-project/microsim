@@ -109,6 +109,7 @@ fn chip(usb_hz: Option<u64>) -> (Standalone<Toy>, Pins, Arc<Mutex<Taken>>) {
     let config = Config {
         rate: CPU_HZ.into(),
         ops: Vec::new(),
+        second: None,
         peripherals,
         shared: SharedState::default(),
         pins: BTreeMap::new(),

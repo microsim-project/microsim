@@ -14,6 +14,10 @@
 //!   next reaches outside itself.
 //! - A core that is asleep, or going round a loop that changes nothing, is
 //!   blocked: time can skip ahead to whatever wakes it.
+//! - A chip may have two cores, see [`Machine::with_second_core`]. The one that
+//!   is furthest behind goes next, so that each sees what the other has done up
+//!   to its own cycle. They do not contend for memory: on hardware, an access
+//!   of one may have to wait for that of the other.
 //! - A reset of the chip resets the core and every peripheral, at the cycle the
 //!   core has reached. Memory keeps what it holds.
 //! - A chip whose supply is off does nothing and drives nothing. When the
@@ -57,7 +61,7 @@ use domain::Oscillate;
 pub use domain::{DomainId, Domains, OscillatorSource};
 use io::{Also, Performed};
 pub use io::{Io, IoAccess};
-pub use machine::{Machine, MachineBuilder, Wiring};
+pub use machine::{Machine, MachineBuilder, SecondCore, Wiring};
 use outage::{Drives, PowerSwitch, Supplying, drives_keep};
 pub use power::{Power, Supplied, Supply, SupplyPin, backed_up_watch, power, supplies_watch};
 use speed::SpeedCheck;
@@ -88,6 +92,27 @@ impl Default for SharedState {
     fn default() -> Self {
         SharedState::new(())
     }
+}
+
+/// The most cores that a chip can have.
+pub(crate) const CORES: usize = 2;
+
+/// What the chip has for one of its cores, until the core takes it.
+#[derive(Default)]
+struct ForCore {
+    /// Cycles for which the instruction being executed asked to halt the
+    /// core after it. See [`BusCx::core_halt`].
+    halt: u64,
+    /// A peripheral sent the core an event, which it has yet to see. See
+    /// [`BusCx::event_send`].
+    event: bool,
+    /// A peripheral has yet to answer an access. See [`BusCx::defer`].
+    deferred: bool,
+    /// The answer to the deferred access, and the cycle it came at.
+    answer: Option<(u64, Result<u32, ComponentFault>)>,
+    /// A peripheral had the core held in reset, or let out, at this cycle. See
+    /// [`BusCx::core_reset`].
+    reset: Option<(u64, bool)>,
 }
 
 /// The changes to the chip's clocks that its peripherals asked for.
@@ -224,16 +249,14 @@ pub struct Chip {
     shared: SharedState,
     /// What checks the clock against the supplies that limit it.
     speeds: Vec<SpeedCheck>,
-    /// Cycles for which the instruction being executed asked to halt the
-    /// core after it. See [`BusCx::core_halt`].
-    halt: u64,
-    /// A peripheral sent the core an event, which it has yet to see. See
-    /// [`BusCx::event_send`].
-    event: bool,
-    /// A peripheral has yet to answer an access. See [`BusCx::defer`].
-    deferred: bool,
-    /// The answer to the deferred access, and the cycle it came at.
-    answer: Option<(u64, Result<u32, ComponentFault>)>,
+    /// What the chip has for each core.
+    for_cores: [ForCore; CORES],
+    /// The core that makes the access under way, or whose sleep the peripherals
+    /// hear of.
+    core: usize,
+    /// The core that executes has the memory to itself until this cycle. See
+    /// [`Chip::alone_until`].
+    alone_until: u64,
     /// The access being made is not the core's.
     outside: bool,
     /// Kept between uses to avoid allocating.
@@ -287,10 +310,9 @@ impl Chip {
             awaited: None,
             shared,
             speeds: Vec::new(),
-            halt: 0,
-            event: false,
-            deferred: false,
-            answer: None,
+            for_cores: Default::default(),
+            core: 0,
+            alone_until: u64::MAX,
             outside: false,
             watch: Vec::new(),
             held: false,
@@ -574,8 +596,9 @@ impl Chip {
         self.io.wake_through(cx.waker());
         let polled = self.polled.take();
         let (performed, mut clocks) = self.perform_once(cx, mem, cycle, polled, act);
-        let Performed { result, mut halt, mut event, deferred, mut answer, mut reset, .. } =
-            performed;
+        let Performed { result, mut event, deferred, mut reset, .. } = performed;
+        let (mut halts, mut answers) = (performed.halts, performed.answers);
+        let mut core_resets = performed.core_resets;
 
         // What the peripherals asked for is in cycles, so it still holds,
         // and becomes times below.
@@ -593,20 +616,28 @@ impl Chip {
             // first edge.
             let nothing = |_: &mut Io, _: &mut BusCx| ((), Also::Nothing);
             let (again, asked) = self.perform_once(cx, mem, cycle, polled, nothing);
-            answer = answer.or(again.answer);
+            for (core, answer) in again.answers.into_iter().enumerate() {
+                answers[core] = answers[core].take().or(answer);
+                halts[core] += again.halts[core];
+            }
             reset = reset.or(again.reset);
             event |= again.event;
-            halt += again.halt;
+            core_resets.extend(again.core_resets);
             clocks = asked;
         }
 
-        self.halt += halt;
-        self.event |= event;
-        self.deferred |= deferred;
-        if let Some(answer) = answer {
-            assert!(self.deferred, "a peripheral answered, and no access waits for it");
-            self.deferred = false;
-            self.answer = Some((cycle, answer));
+        self.for_cores[self.core].deferred |= deferred;
+        for ((core, halt), answer) in self.for_cores.iter_mut().zip(halts).zip(answers) {
+            core.halt += halt;
+            core.event |= event;
+            if let Some(answer) = answer {
+                assert!(core.deferred, "a peripheral answered, and no access waits for it");
+                core.deferred = false;
+                core.answer = Some((cycle, answer));
+            }
+        }
+        for (core, on) in core_resets {
+            self.for_cores[core].reset = Some((cycle, on));
         }
 
         self.io.unwatched.drain(..).for_each(|net| cx.unwatch(net));
@@ -649,6 +680,7 @@ impl Chip {
     ) -> (Performed<R>, ClockRequests) {
         let mut bus = BusCx::new(cycle, cx.nets, self.domains.chip(), cx.effects);
         bus.states_set(cx.states);
+        bus.core_set(self.core);
         bus.chip_set(
             &self.domains,
             &mut *self.shared.value,
@@ -784,6 +816,16 @@ impl Chip {
         self.core_reset |= mem.remapped_take();
     }
 
+    /// The cycle until which the core that executes has the memory to itself,
+    /// on a chip with a second core: until then, the other core does nothing.
+    /// An instruction that reaches memory later than that, in one of several
+    /// accesses, lets the other core go first with a [`Step::Paused`].
+    ///
+    /// On a chip with one core this is the last cycle there is.
+    pub fn alone_until(&self) -> u64 {
+        self.alone_until
+    }
+
     /// What a read at `cycle` will read, if the peripheral there can
     /// tell already and the read does nothing else. See
     /// [`MemoryMapped::peek`](crate::peripheral::MemoryMapped::peek).
@@ -817,13 +859,12 @@ impl Chip {
         self.running_since
     }
 
-    /// The core starts again alone, and abandons its instruction. If that
-    /// waits for a peripheral, the answer goes to nobody.
-    fn instruction_abandon(&mut self) {
-        if std::mem::take(&mut self.deferred) {
-            self.io.answer_drop();
+    /// The core numbered `core` starts again alone, and abandons its
+    /// instruction. If that waits for a peripheral, the answer goes to nobody.
+    fn instruction_abandon(&mut self, core: usize) {
+        if std::mem::take(&mut self.for_cores[core]).deferred {
+            self.io.answer_drop(core);
         }
-        (self.halt, self.event, self.answer) = (0, false, None);
         self.clock_stopped = false;
     }
 
@@ -836,10 +877,8 @@ impl Chip {
         cycle: u64,
         cause: Reset,
     ) -> Result<(), ComponentFault> {
-        self.halt = 0;
-        self.event = false;
-        self.deferred = false;
-        self.answer = None;
+        // The peripherals forget the accesses that they have to answer too.
+        self.for_cores = Default::default();
         self.core_reset = true;
         self.clock_stopped = false;
         self.start_from = None;
@@ -876,8 +915,7 @@ impl Chip {
                 if let Some(drove) = self.returned.take() {
                     power.set_drove(drove);
                 }
-                (self.halt, self.event) = (0, false);
-                (self.deferred, self.answer) = (false, None);
+                self.for_cores = Default::default();
                 self.core_reset = true;
                 for speed in &mut self.speeds {
                     speed.clock_set(Frequency::from_hz(0), cx);
@@ -960,6 +998,10 @@ pub enum Step {
     /// changes nothing. It may only skip time in multiples of it: 1 when
     /// asleep.
     Idle(u64),
+    /// The instruction lets the other core of the chip go first, up to this
+    /// cycle, before its next access to memory. [`Core::resume`] carries on
+    /// with it, whatever the answer. See [`Chip::alone_until`].
+    Paused(u64),
 }
 
 /// What a core that waits asks of the rest of the chip.
@@ -1068,6 +1110,13 @@ pub trait Core: Sized + Send + 'static {
     /// core that waits for events takes it.
     fn event_receive(&mut self) {
         panic!("a peripheral sent an event to a core that takes none");
+    }
+
+    /// Whether the core has sent an event to the chip's other core since this
+    /// was last asked, as an Arm core does with SEV. The other gets it as
+    /// [`Core::event_receive`].
+    fn event_sent_take(&mut self) -> bool {
+        false
     }
 
     /// Whether an idle core has something to do with these interrupt

@@ -165,6 +165,7 @@ fn build(
     let config = Config {
         rate: 1_000_000.into(),
         ops: ops.to_vec(),
+        second: None,
         peripherals,
         shared: SharedState::default(),
         pins: BTreeMap::new(),
@@ -492,6 +493,7 @@ fn a_chip_finds_the_clock_of_its_board_again_when_its_supply_returns() {
     let config = Config {
         rate: 1.into(),
         ops: vec![Op::Run(20), Op::Sleep(1)],
+        second: None,
         peripherals: Box::new(|_: &mut Builder| (Peripherals::new(), AddressMap::new())),
         shared: SharedState::default(),
         pins: BTreeMap::new(),

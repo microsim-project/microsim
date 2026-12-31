@@ -11,6 +11,7 @@ use super::speed::SpeedCheck;
 use super::{BuildError, Chip, Core, Io, IoAccess, Memory, NoSuchPad, Request, Step};
 use crate::fault::{ComponentFault, Fault};
 use crate::finding::Finding;
+use crate::lines::Lines;
 use crate::part::Part;
 use crate::peripheral::Reset;
 use crate::sim::net::{NetId, Rails};
@@ -23,6 +24,107 @@ struct Parked {
     asked: u64,
     /// The cycle the wait has reached, as the simulation let time pass.
     reached: u64,
+}
+
+/// How far a core has got.
+struct Progress {
+    /// While idle: the core is in a loop of this many cycles that changes
+    /// nothing, so it may only skip time in multiples of it.
+    idle_period: u64,
+    /// What the instruction being executed waits for, and its cycle.
+    waiting: Option<(u64, Request)>,
+    /// The instruction in progress waits for a peripheral to answer its
+    /// access. See [`BusCx::defer`].
+    parked: Option<Parked>,
+    state: State,
+}
+
+impl Progress {
+    const START: Progress =
+        Progress { idle_period: 1, waiting: None, parked: None, state: State::Running };
+}
+
+/// What a core is up to, if it does not wait for an access.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum State {
+    Running,
+    /// In the middle of an instruction that lets the other core go first up to
+    /// this cycle. See [`Step::Paused`].
+    Paused(u64),
+    /// Asleep, or in a loop that changes nothing.
+    Idle,
+    /// Held in reset alone. See [`BusCx::core_reset`].
+    ///
+    /// [`BusCx::core_reset`]: crate::peripheral::BusCx::core_reset
+    Held,
+}
+
+/// How a chip has its second core. See [`Machine::with_second_core`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SecondCore {
+    /// The interrupt lines, among the chip's first 64, that the core does not
+    /// share with the first.
+    ///
+    /// For each of them it has a line of its own instead: that of line n is the
+    /// chip's line [`own_from`](SecondCore::own_from) + n.
+    pub own: u64,
+    /// Where the lines for those start. Neither core has a line from there on.
+    pub own_from: u32,
+    /// The core starts out held in reset, until a peripheral lets it out with
+    /// [`BusCx::core_reset`].
+    ///
+    /// [`BusCx::core_reset`]: crate::peripheral::BusCx::core_reset
+    pub held: bool,
+}
+
+impl SecondCore {
+    /// The interrupt lines of the core numbered `core`.
+    fn lines(&self, lines: &Lines, core: usize) -> Lines {
+        let &[low, high, ..] = lines.words();
+        if self.own == 0 {
+            return *lines;
+        }
+        let all = u128::from(high) << 64 | u128::from(low);
+        let shared = (all & ((1 << self.own_from) - 1)) as u64;
+        let own = (all >> self.own_from) as u64 & self.own;
+        Lines::from_word(if core == 0 { shared } else { shared & !self.own | own }, 0)
+    }
+}
+
+/// The second core of a chip that has two.
+struct Second<C> {
+    cpu: C,
+    progress: Progress,
+    is: SecondCore,
+}
+
+/// A core's next step in the order in which the cores of a chip act: its cycle,
+/// its rank among those of the same cycle, and the core.
+///
+/// A write to a peripheral takes effect at the edge with which its cycle
+/// starts, so it is before what the other core does in that cycle, and a read
+/// comes after. Of two alike, the first core's is first.
+type Turn = (u64, Rank, usize);
+
+/// The rank of a [`Turn`], from the first.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Rank {
+    AtEdge,
+    Instruction,
+    Read,
+}
+
+/// The two parts of the core numbered `core`.
+fn part<'a, C>(
+    cpu: &'a mut C,
+    progress: &'a mut Progress,
+    second: &'a mut Option<Box<Second<C>>>,
+    core: usize,
+) -> (&'a mut C, &'a mut Progress) {
+    match second {
+        Some(second) if core == 1 => (&mut second.cpu, &mut second.progress),
+        _ => (cpu, progress),
+    }
 }
 
 /// How a chip is wired on its board.
@@ -164,17 +266,17 @@ impl<C: Core> MachineBuilder<C> {
 pub struct Machine<C: Core> {
     /// The part's name, such as `"ATmega328P-PU"`.
     name: String,
+    /// The core, or the first of two. See [`Machine::core`].
     pub cpu: C,
     pub mem: C::Memory,
     pub chip: Chip,
-    /// While blocked: the core is in a loop of this many cycles that
-    /// changes nothing, so it may only skip time in multiples of it.
-    idle_period: u64,
-    /// What the instruction being executed waits for, and its cycle.
-    waiting: Option<(u64, Request)>,
-    /// The instruction in progress waits for a peripheral to answer its
-    /// access. See [`BusCx::defer`].
-    parked: Option<Parked>,
+    /// How far `cpu` has got.
+    progress: Progress,
+    second: Option<Box<Second<C>>>,
+    /// The time at which the cores of a chip with two stand, if neither has a
+    /// step at it: an access that one waits for comes later, and something may
+    /// wake the other before.
+    stand: Option<Time>,
     /// The time to which the chip has stood still, until it starts. That may be
     /// before the edge that the core has reached.
     stood: Option<Time>,
@@ -198,12 +300,71 @@ impl<C: Core> Machine<C> {
             cpu,
             mem,
             chip,
-            idle_period: 1,
-            waiting: None,
-            parked: None,
+            progress: Progress::START,
+            second: None,
+            stand: None,
             stood: None,
             pads,
             supplies: BTreeMap::new(),
+        }
+    }
+
+    /// Give the chip `cpu` as a second core, as `second` has it. It reaches the
+    /// same memory and peripherals as the first.
+    ///
+    /// The cores take turns, the one furthest behind first, an instruction at a
+    /// time, or a word at a time for an instruction that moves several. In the
+    /// same cycle, the first core goes first.
+    #[must_use]
+    pub fn with_second_core(mut self, cpu: C, second: SecondCore) -> Self {
+        assert!(second.own_from <= 64, "the second core's lines start in the first 64");
+        let state = if second.held { State::Held } else { State::Running };
+        let progress = Progress { state, ..Progress::START };
+        self.second = Some(Box::new(Second { cpu, progress, is: second }));
+        self
+    }
+
+    /// How many cores the chip has: one or two.
+    pub fn core_count(&self) -> usize {
+        1 + usize::from(self.second.is_some())
+    }
+
+    /// The core numbered `core`, from 0: the first is [`Machine::cpu`].
+    ///
+    /// # Panics
+    ///
+    /// If the chip does not have as many.
+    pub fn core(&self, core: usize) -> &C {
+        match (core, &self.second) {
+            (0, _) => &self.cpu,
+            (1, Some(second)) => &second.cpu,
+            _ => panic!("the {} has no core {core}", self.name),
+        }
+    }
+
+    /// The core numbered `core`, to change it: see [`Machine::core`].
+    ///
+    /// # Panics
+    ///
+    /// If the chip does not have as many.
+    pub fn core_mut(&mut self, core: usize) -> &mut C {
+        match (core, &mut self.second) {
+            (0, _) => &mut self.cpu,
+            (1, Some(second)) => &mut second.cpu,
+            _ => panic!("the {} has no core {core}", self.name),
+        }
+    }
+
+    /// The core numbered `core`, and how far it has got.
+    fn part(&mut self, core: usize) -> (&mut C, &mut Progress) {
+        part(&mut self.cpu, &mut self.progress, &mut self.second, core)
+    }
+
+    /// How far the core numbered `core` has got.
+    fn progress(&self, core: usize) -> &Progress {
+        match &self.second {
+            Some(second) if core == 1 => &second.progress,
+            _ => &self.progress,
         }
     }
 
@@ -231,7 +392,7 @@ impl<C: Core> Machine<C> {
         &self.name
     }
 
-    /// Load a firmware image and reset the core, as at power-on. The
+    /// Load a firmware image and reset the core, or both, as at power-on. The
     /// peripherals stay as they are: load into a chip that has not run, or
     /// reset it with [`Machine::reset_in`] after.
     pub fn load(&mut self, segments: &[Segment]) -> Result<(), LoadError> {
@@ -240,22 +401,28 @@ impl<C: Core> Machine<C> {
         Ok(())
     }
 
-    /// Reset the core alone. The peripherals stay as they are. An instruction
-    /// that waits for one of them is abandoned, and does not get its answer.
+    /// Reset the core alone, or both of a chip with two. The peripherals stay
+    /// as they are. An instruction that waits for one of them is abandoned, and
+    /// does not get its answer.
     pub fn core_reset(&mut self) {
-        self.chip.instruction_abandon();
-        self.instruction_abandon();
-        self.cpu.reset(&mut self.mem);
+        for core in 0..self.core_count() {
+            self.chip.instruction_abandon(core);
+            self.instruction_abandon(core);
+            part(&mut self.cpu, &mut self.progress, &mut self.second, core).0.reset(&mut self.mem);
+        }
     }
 
-    /// The core is about to start again: forget the instruction in progress.
-    fn instruction_abandon(&mut self) {
-        self.waiting = None;
+    /// The core numbered `core` is about to start again, unless it is held in
+    /// reset: forget the instruction in progress.
+    fn instruction_abandon(&mut self, core: usize) {
+        let (cpu, progress) = self.part(core);
         // The core's clock catches up with the wait that this ends.
-        if let Some(parked) = self.parked.take() {
-            self.cpu.skip_until(parked.reached);
+        if let Some(parked) = progress.parked {
+            cpu.skip_until(parked.reached);
         }
-        self.idle_period = 1;
+        let held = progress.state == State::Held;
+        *progress =
+            Progress { state: if held { State::Held } else { State::Running }, ..Progress::START };
     }
 
     /// Reset the chip `id` in `sim` after `cause`, at the cycle its core
@@ -279,24 +446,69 @@ impl<C: Core> Machine<C> {
 
     fn reset(&mut self, cx: &mut DeviceCx, cycle: u64, cause: Reset) -> Result<(), ComponentFault> {
         let reset = self.chip.reset(cx, &mut self.mem, cycle, cause);
-        self.chip_reset_follow();
+        self.resets_follow(0);
         reset
     }
 
-    /// Reset the core if the chip was reset since the machine last looked.
-    /// An instruction that waited for the chip is abandoned. Whether it was.
+    /// Reset the cores if the chip was reset since the machine last looked, and
+    /// then hold or let out the core that a peripheral says to.
+    /// An instruction that waited for the chip is abandoned. Whether that of
+    /// the core numbered `asked` was.
+    fn resets_follow(&mut self, asked: usize) -> bool {
+        let reset = self.chip_reset_follow();
+        if self.second.is_none() {
+            let alone = self.chip.for_cores.iter_mut().all(|core| core.reset.take().is_none());
+            assert!(alone, "a peripheral resets one core of a chip that does not have two");
+            return reset;
+        }
+        self.core_resets_follow(asked) || reset
+    }
+
+    /// Reset the cores if the chip was reset since the machine last looked.
+    /// Whether it was.
     fn chip_reset_follow(&mut self) -> bool {
         let powered = std::mem::take(&mut self.chip.core_powered);
         if !std::mem::take(&mut self.chip.core_reset) {
             return false;
         }
-        self.instruction_abandon();
-        if powered {
-            self.cpu.power_on(&mut self.mem);
-        } else {
-            self.cpu.reset(&mut self.mem);
+        for core in 0..self.core_count() {
+            self.instruction_abandon(core);
+            let reached = self.chip.last_reset().map(|(_, cycle)| cycle);
+            let reached = reached.filter(|_| self.second.is_some());
+            let (cpu, _) = part(&mut self.cpu, &mut self.progress, &mut self.second, core);
+            // The cores have not got equally far, and one may have slept.
+            if let Some(cycle) = reached {
+                cpu.skip_until(cycle.max(cpu.now()));
+            }
+            if powered {
+                cpu.power_on(&mut self.mem);
+            } else {
+                cpu.reset(&mut self.mem);
+            }
         }
         true
+    }
+
+    /// Hold the cores in reset that a peripheral says to, and let out others.
+    /// Whether that ended the instruction of the core numbered `asked`.
+    fn core_resets_follow(&mut self, asked: usize) -> bool {
+        let mut ended = false;
+        for core in 0..self.core_count() {
+            let Some((cycle, on)) = self.chip.for_cores[core].reset.take() else { continue };
+            if on {
+                self.chip.instruction_abandon(core);
+                self.instruction_abandon(core);
+                self.part(core).1.state = State::Held;
+                ended |= core == asked;
+            } else if self.progress(core).state == State::Held {
+                let (cpu, progress) =
+                    part(&mut self.cpu, &mut self.progress, &mut self.second, core);
+                progress.state = State::Running;
+                cpu.skip_until(cycle.max(cpu.now()));
+                cpu.reset(&mut self.mem);
+            }
+        }
+        ended
     }
 
     /// The net of a pad, by name, such as `"PB5"`.
@@ -319,15 +531,24 @@ impl<C: Core> Machine<C> {
         self.pads.iter().map(|(name, &net)| (&name[..], net))
     }
 
-    /// Core clock cycles since power-on.
+    /// Core clock cycles since power-on: of a chip with two cores, those that
+    /// the one furthest behind has reached.
     pub fn cycles(&self) -> u64 {
-        self.parked.map_or(self.cpu.now(), |parked| parked.reached)
+        if self.second.is_some() {
+            return self.cycles_of_both();
+        }
+        self.progress.parked.map_or(self.cpu.now(), |parked| parked.reached)
     }
 
     /// The next cycle at which something wakes the chip: a peripheral, or
-    /// the core itself.
+    /// an idle core itself.
     fn wake_time(&self) -> Option<Time> {
-        self.chip.wake_time(self.cpu.next_event())
+        let Some(second) = &self.second else {
+            return self.chip.wake_time(self.cpu.next_event());
+        };
+        let cores = [(&self.cpu, &self.progress), (&second.cpu, &second.progress)];
+        let idle = cores.into_iter().filter(|(_, progress)| progress.state == State::Idle);
+        self.chip.wake_time(idle.filter_map(|(cpu, _)| cpu.next_event()).min())
     }
 
     /// What a chip that stands still does, as its supply is off or it waits for
@@ -342,33 +563,66 @@ impl<C: Core> Machine<C> {
         Ok(Some(Activity::Blocked { wake }))
     }
 
-    /// Do the next thing. Everything due at the current cycle has happened.
-    /// A chip held in reset does nothing until it is let go.
-    fn advance(&mut self) -> Result<Activity, ComponentFault> {
+    /// See to what the chip has for the cores before they go on. What a chip
+    /// that is held in reset comes to: nothing, until it is let go.
+    fn chip_follow(&mut self) -> Result<Option<Activity>, ComponentFault> {
         if let Some(fault) = self.chip.fault.take() {
             return Err(fault);
         }
-        self.chip_reset_follow();
+        self.resets_follow(0);
         if self.chip.held {
-            return Ok(Activity::Blocked { wake: self.wake_time() });
+            return Ok(Some(Activity::Blocked { wake: self.wake_time() }));
         }
         if let Some(address) = self.chip.start_from.take() {
             self.cpu.start_from(address);
         }
-        if self.parked.is_some() {
-            return self.carry_on_parked();
+        Ok(None)
+    }
+
+    /// Have the only core do the next thing. Everything due at the current
+    /// cycle has happened.
+    fn advance(&mut self) -> Result<Activity, ComponentFault> {
+        if let Some(activity) = self.chip_follow()? {
+            return Ok(activity);
         }
-        self.event_pass();
-        let lines = self.chip.io.interrupts(self.cpu.now());
-        let step = self.cpu.advance(lines, &mut self.mem, &self.chip)?;
-        Ok(self.activity(step))
+        if self.progress.parked.is_some() {
+            return self.carry_on_parked(0);
+        }
+        self.core_advance(0)
+    }
+
+    /// Have the core numbered `core` take an interrupt, or execute an
+    /// instruction.
+    fn core_advance(&mut self, core: usize) -> Result<Activity, ComponentFault> {
+        self.event_pass(core);
+        let lines = self.chip.io.interrupts(self.core(core).now());
+        let step = match &mut self.second {
+            None => self.cpu.advance(lines, &mut self.mem, &self.chip)?,
+            Some(second) => {
+                let lines = second.is.lines(lines, core);
+                let cpu = if core == 1 { &mut second.cpu } else { &mut self.cpu };
+                cpu.advance(&lines, &mut self.mem, &self.chip)?
+            }
+        };
+        Ok(self.activity(core, step))
+    }
+
+    /// Have the core numbered `core` carry on with the instruction that waits.
+    fn core_resume(
+        &mut self,
+        core: usize,
+        answer: Result<u32, ComponentFault>,
+    ) -> Result<Activity, ComponentFault> {
+        let (cpu, _) = part(&mut self.cpu, &mut self.progress, &mut self.second, core);
+        let step = cpu.resume(answer, &mut self.mem, &self.chip)?;
+        Ok(self.activity(core, step))
     }
 
     /// The instruction in progress waits for a peripheral's answer to its
     /// access: carry on with the answer if it has come. Until then the
     /// core is blocked, and a poll of the chip may bring the answer.
-    fn carry_on_parked(&mut self) -> Result<Activity, ComponentFault> {
-        let Some((cycle, answer)) = self.chip.answer.take() else {
+    fn carry_on_parked(&mut self, core: usize) -> Result<Activity, ComponentFault> {
+        let Some((cycle, answer)) = self.chip.for_cores[core].answer.take() else {
             // Only a peripheral ends the wait. The core's own events,
             // such as its timer's, wait with the instruction.
             return Ok(Activity::Blocked { wake: self.chip.wake_time(None) });
@@ -376,130 +630,109 @@ impl<C: Core> Machine<C> {
         // The access took that much longer, and so does the instruction.
         // The core carries on where the simulation has let the wait get
         // to, if that is later than the answer.
-        let Parked { asked, reached } = self.parked.take().expect("the instruction waits");
-        self.cpu.skip_until(self.cpu.now() + (cycle.max(reached) - asked));
-        let step = self.cpu.resume(answer, &mut self.mem, &self.chip)?;
-        Ok(self.activity(step))
+        let (cpu, progress) = self.part(core);
+        let Parked { asked, reached } = progress.parked.take().expect("the instruction waits");
+        cpu.skip_until(cpu.now() + (cycle.max(reached) - asked));
+        self.core_resume(core, answer)
     }
 
-    /// What the core's step comes to for the simulation.
-    fn activity(&mut self, step: Step) -> Activity {
-        if let Step::Waiting(cycle, request) = step {
-            self.waiting = Some((cycle, request));
-            return Activity::Waiting(self.chip.clock().time_of_edge(cycle));
+    /// What a step of the core numbered `core` comes to for the simulation, if
+    /// it is the only one.
+    fn activity(&mut self, core: usize, step: Step) -> Activity {
+        if self.second.is_some() && self.part(core).0.event_sent_take() {
+            let other = 1 - core;
+            self.chip.for_cores[other].event = true;
+            let cycle = self.core(core).now();
+            self.look(other, cycle);
+        }
+        let halt = &mut self.chip.for_cores[core].halt;
+        let (cpu, progress) = part(&mut self.cpu, &mut self.progress, &mut self.second, core);
+        progress.state = State::Running;
+        match step {
+            Step::Waiting(cycle, request) => {
+                progress.waiting = Some((cycle, request));
+                return Activity::Waiting(self.chip.clock().time_of_edge(cycle));
+            }
+            Step::Paused(cycle) => {
+                progress.state = State::Paused(cycle);
+                return Activity::Running;
+            }
+            Step::Running | Step::Idle(_) => {}
         }
         // The instruction is over: a halt it asked for starts now.
-        let halt = std::mem::take(&mut self.chip.halt);
+        let halt = std::mem::take(halt);
         if halt > 0 {
-            self.cpu.skip_until(self.cpu.now() + halt);
+            cpu.skip_until(cpu.now() + halt);
         }
         match step {
-            Step::Idle(period) => self.blocked(period),
+            Step::Idle(period) => self.blocked(core, period),
             _ => Activity::Running,
         }
     }
 
-    /// Give the core the event that a peripheral sent it, if one did.
-    fn event_pass(&mut self) {
-        if std::mem::take(&mut self.chip.event) {
-            self.cpu.event_receive();
+    /// Give the core numbered `core` the event that a peripheral, or the other
+    /// core, sent it, if one did.
+    fn event_pass(&mut self, core: usize) {
+        if std::mem::take(&mut self.chip.for_cores[core].event) {
+            self.part(core).0.event_receive();
         }
     }
 
-    /// The core is idle. It is blocked unless an interrupt ends that now.
-    fn blocked(&mut self, period: u64) -> Activity {
-        self.event_pass();
-        if self.cpu.has_work(self.chip.io.interrupts(self.cpu.now())) {
+    /// The core numbered `core` is idle. It is blocked unless an interrupt ends
+    /// that now.
+    fn blocked(&mut self, core: usize, period: u64) -> Activity {
+        if self.core_has_work(core) {
             return Activity::Running;
         }
-        self.idle_period = period;
+        let (_, progress) = self.part(core);
+        progress.idle_period = period;
+        progress.state = State::Idle;
         Activity::Blocked { wake: self.wake_time() }
     }
 
-    /// Perform an access to the peripherals at `cycle`, in a round of the
-    /// simulation's. An address no peripheral has is up to the memory.
-    pub(super) fn access(
+    /// Whether an interrupt or an event ends the idling of the core numbered
+    /// `core` at the cycle it has reached.
+    fn core_has_work(&mut self, core: usize) -> bool {
+        self.event_pass(core);
+        let lines = self.chip.io.interrupts(self.core(core).now());
+        match &mut self.second {
+            None => self.cpu.has_work(lines),
+            Some(second) => {
+                let lines = second.is.lines(lines, core);
+                let cpu = if core == 1 { &mut second.cpu } else { &mut self.cpu };
+                cpu.has_work(&lines)
+            }
+        }
+    }
+
+    /// Let time pass to `cycle` for the core numbered `core`, which is idle.
+    fn idle_skip(&mut self, core: usize, cycle: u64) {
+        let (cpu, progress) = self.part(core);
+        let now = cpu.now();
+        if cycle > now {
+            let period = progress.idle_period;
+            cpu.skip_until(now + (cycle - now).div_ceil(period) * period);
+        }
+    }
+
+    /// Do what the instruction of the core numbered `core` waits for, at
+    /// `cycle`, and have the core carry on with the answer. `None` if there is
+    /// nothing to carry on with, as after a reset.
+    fn request_serve(
         &mut self,
         cx: &mut DeviceCx,
+        core: usize,
         cycle: u64,
-        access: IoAccess,
-    ) -> Result<u32, ComponentFault> {
-        match self.chip.perform(cx, &mut self.mem, cycle, |io, bus| io.access(access, bus))? {
-            Some(value) => Ok(value),
-            None => self.mem.unclaimed(access),
-        }
-    }
-}
-
-impl<C: Core> Device for Machine<C> {
-    fn poll(&mut self, cx: &mut DeviceCx) {
-        self.chip.poll(cx, &mut self.mem);
-        self.chip_reset_follow();
-        if !self.chip.started() {
-            return;
-        }
-        self.stood = None;
-        // Polling a blocked core unblocks it, so what is due now needs no
-        // wake: the core sees it when it runs.
-        if let Some(time) = self.wake_time().filter(|&time| time > cx.time) {
-            cx.wake_at(time);
-        }
-    }
-}
-
-impl<C: Core> Cpu for Machine<C> {
-    fn local_time(&self) -> Time {
-        if let Some(time) = self.stood {
-            return time;
-        }
-        // Edge 0 has its time before the clock has a frequency.
-        self.chip.domains.chip().time_of_edge(self.cycles())
-    }
-
-    fn cycles(&self) -> u64 {
-        Machine::cycles(self)
-    }
-
-    fn step(&mut self) -> Result<Activity, ComponentFault> {
-        if let Some(activity) = self.stand_still()? {
-            return Ok(activity);
-        }
-        self.chip.check_started()?;
-        self.advance()
-    }
-
-    fn execute(&mut self, limit: Time) -> Result<Activity, ComponentFault> {
-        if let Some(activity) = self.stand_still()? {
-            return Ok(activity);
-        }
-        self.chip.check_started()?;
-        // Until the core waits for the chip, nothing outside it can change,
-        // so neither can the limit, in cycles.
-        let limit = self.chip.clock().edge_at_or_after(limit);
-        loop {
-            let activity = self.advance()?;
-            if activity != Activity::Running || self.cpu.now() >= limit {
-                return Ok(activity);
-            }
-        }
-    }
-
-    fn resume(&mut self, cx: &mut DeviceCx) -> Result<Activity, ComponentFault> {
-        let Some((cycle, request)) = self.waiting.take() else {
-            // A reset or the loss of the supply has ended the instruction
-            // since. The core's clock catches up with the time of its access.
-            if self.chip.stands_still().is_none() {
-                self.cpu.skip_until(self.chip.clock().edge_at_or_after(cx.time));
-            }
-            return self.step();
-        };
+        request: Request,
+    ) -> Result<Option<Activity>, ComponentFault> {
+        self.chip.core = core;
         if let Request::Reset(what) = request {
             let mem = &mut self.mem;
             if !self.chip.perform(cx, mem, cycle, Io::reset_requested) {
                 return Err(ComponentFault::Unmodelled { what });
             }
-            self.chip_reset_follow();
-            return self.advance();
+            self.resets_follow(core);
+            return Ok(None);
         }
         let answer = match request {
             Request::Access(access) => self.access(cx, cycle, access),
@@ -525,18 +758,258 @@ impl<C: Core> Cpu for Machine<C> {
         };
         // A reset that the request set off ends the instruction, but does not
         // hide a fault.
-        if self.chip_reset_follow() {
+        if self.resets_follow(core) {
             answer?;
-            return self.advance();
+            return Ok(None);
         }
         // The peripheral answers later: the instruction waits for that.
-        if answer.is_ok() && (self.chip.deferred || self.chip.answer.is_some()) {
-            self.parked = Some(Parked { asked: cycle, reached: cycle });
-            return self.carry_on_parked();
+        let from_chip = &mut self.chip.for_cores[core];
+        if answer.is_ok() && (from_chip.deferred || from_chip.answer.is_some()) {
+            self.part(core).1.parked = Some(Parked { asked: cycle, reached: cycle });
+            return self.carry_on_parked(core).map(Some);
         }
-        self.chip.deferred = false;
-        let step = self.cpu.resume(answer, &mut self.mem, &self.chip)?;
-        Ok(self.activity(step))
+        from_chip.deferred = false;
+        self.core_resume(core, answer).map(Some)
+    }
+
+    /// Perform an access to the peripherals at `cycle`, in a round of the
+    /// simulation's. An address no peripheral has is up to the memory.
+    pub(super) fn access(
+        &mut self,
+        cx: &mut DeviceCx,
+        cycle: u64,
+        access: IoAccess,
+    ) -> Result<u32, ComponentFault> {
+        match self.chip.perform(cx, &mut self.mem, cycle, |io, bus| io.access(access, bus))? {
+            Some(value) => Ok(value),
+            None => self.mem.unclaimed(access),
+        }
+    }
+}
+
+/// What a chip with two cores does.
+impl<C: Core> Machine<C> {
+    /// The next step of the core numbered `core`, if it is not idle, held in
+    /// reset, or waiting for a peripheral's answer that has not come.
+    fn turn(&self, core: usize) -> Option<Turn> {
+        let progress = self.progress(core);
+        if let Some((cycle, request)) = progress.waiting {
+            let reads = matches!(request, Request::Access(IoAccess::Read(..)));
+            return Some((cycle, if reads { Rank::Read } else { Rank::AtEdge }, core));
+        }
+        let cycle = match (progress.parked, progress.state) {
+            (Some(parked), _) => {
+                let (answered, _) = self.chip.for_cores[core].answer.as_ref()?;
+                parked.reached.max(*answered)
+            }
+            (None, State::Paused(cycle)) => cycle,
+            (None, State::Running) => self.core(core).now(),
+            (None, State::Idle | State::Held) => return None,
+        };
+        Some((cycle, Rank::Instruction, core))
+    }
+
+    /// The next step of either core: also an idle one's, at the next event of
+    /// its own.
+    fn turn_next(&self) -> Option<Turn> {
+        let own_event = |core| {
+            let cpu = self.core(core);
+            let event = cpu.next_event().filter(|&event| event > cpu.now());
+            event.filter(|_| self.progress(core).state == State::Idle)
+        };
+        let turn =
+            |core| self.turn(core).or_else(|| Some((own_event(core)?, Rank::Instruction, core)));
+        [turn(0), turn(1)].into_iter().flatten().min()
+    }
+
+    fn cycles_of_both(&self) -> u64 {
+        if let Some(time) = self.stand {
+            return self.chip.domains.chip().edge_at_or_after(time);
+        }
+        let turns = [self.turn(0), self.turn(1)].into_iter().flatten();
+        let slept = |core| {
+            let progress = self.progress(core);
+            progress.parked.map_or(self.core(core).now(), |parked| parked.reached)
+        };
+        turns.map(|(cycle, ..)| cycle).min().unwrap_or_else(|| slept(0).max(slept(1)))
+    }
+
+    /// What the cores come to for the simulation after a step.
+    fn activity_of_both(&self) -> Activity {
+        match self.turn_next() {
+            Some(_) => Activity::Running,
+            None => Activity::Blocked { wake: self.wake_time() },
+        }
+    }
+
+    /// The core numbered `core` sees whether it has something to do at `cycle`,
+    /// if it is idle.
+    fn look(&mut self, core: usize, cycle: u64) {
+        let progress = self.progress(core);
+        let idle = progress.state == State::Idle;
+        if idle {
+            self.idle_skip(core, cycle);
+            let cpu = self.core(core);
+            let event = cpu.next_event().is_some_and(|event| event <= cpu.now());
+            if self.core_has_work(core) || event {
+                self.part(core).1.state = State::Running;
+            }
+        }
+    }
+
+    /// Have the chip know until when the core numbered `core` has the memory to
+    /// itself, if nothing outside the chip happens before `limit`: until the
+    /// other core's next step, or until something can wake the other.
+    fn alone_set(&mut self, core: usize, limit: u64) {
+        let other = 1 - core;
+        let until = match self.turn(other) {
+            Some((cycle, ..)) => cycle,
+            None if self.progress(other).state == State::Held => u64::MAX,
+            None => self.core(other).next_event().map_or(limit, |event| event.min(limit)),
+        };
+        // The first core goes first in the same cycle.
+        self.chip.alone_until = if core == 0 { until } else { until.saturating_sub(1) };
+    }
+
+    /// Have the cores execute in turns until `limit`, or for one step, as
+    /// [`Cpu::execute`] and [`Cpu::step`] do.
+    fn both_execute(&mut self, limit: Time, once: bool) -> Result<Activity, ComponentFault> {
+        let stood = self.stand.take();
+        let limit_cycle = self.chip.clock().edge_at_or_after(limit);
+        let mut stepped = false;
+        loop {
+            if let Some(activity) = self.chip_follow()? {
+                return Ok(activity);
+            }
+            let Some((cycle, _, core)) = self.turn_next() else {
+                return Ok(self.activity_of_both());
+            };
+            if self.progress(core).waiting.is_some() {
+                // Until the access, something may wake the other core.
+                if cycle > limit_cycle && self.turn(1 - core).is_none() {
+                    let after = stood.map_or(limit, |stood| stood + Time::from_ps(1));
+                    self.stand = Some(limit.max(after));
+                    return Ok(Activity::Running);
+                }
+                return Ok(Activity::Waiting(self.chip.clock().time_of_edge(cycle)));
+            }
+            if stepped && (once || cycle >= limit_cycle) {
+                return Ok(Activity::Running);
+            }
+            stepped = true;
+            self.alone_set(core, limit_cycle);
+            let (_, progress) = self.part(core);
+            match progress.state {
+                _ if progress.parked.is_some() => _ = self.carry_on_parked(core)?,
+                State::Paused(_) => _ = self.core_resume(core, Ok(0))?,
+                State::Idle => self.look(core, cycle),
+                _ => _ = self.core_advance(core)?,
+            }
+        }
+    }
+
+    /// Perform the access that the core whose turn it is waits for, and have it
+    /// carry on. If the turn is not an access after all, as something woke the
+    /// other core, that is for the next execution.
+    fn both_resume(&mut self, cx: &mut DeviceCx) -> Result<Activity, ComponentFault> {
+        if self.chip.stands_still().is_some() {
+            return self.step(cx.time);
+        }
+        if let Some((cycle, _, core)) = self.turn_next()
+            && self.chip.clock().time_of_edge(cycle) <= cx.time
+            && let Some((_, request)) = self.part(core).1.waiting.take()
+        {
+            self.alone_set(core, cycle);
+            self.request_serve(cx, core, cycle, request)?;
+            self.look(1 - core, cycle);
+        }
+        Ok(self.activity_of_both())
+    }
+}
+
+impl<C: Core> Device for Machine<C> {
+    fn poll(&mut self, cx: &mut DeviceCx) {
+        self.chip.poll(cx, &mut self.mem);
+        self.resets_follow(0);
+        if !self.chip.started() {
+            return;
+        }
+        self.stood = None;
+        if self.second.is_some() {
+            let cycle = self.chip.clock().edge_at_or_after(cx.time);
+            self.look(0, cycle);
+            self.look(1, cycle);
+        }
+        // Polling a blocked core unblocks it, so what is due now needs no
+        // wake: the core sees it when it runs.
+        if let Some(time) = self.wake_time().filter(|&time| time > cx.time) {
+            cx.wake_at(time);
+        }
+    }
+}
+
+impl<C: Core> Cpu for Machine<C> {
+    fn local_time(&self) -> Time {
+        if let Some(time) = self.stood {
+            return time;
+        }
+        if let Some(time) = self.stand {
+            return time;
+        }
+        // Edge 0 has its time before the clock has a frequency.
+        self.chip.domains.chip().time_of_edge(self.cycles())
+    }
+
+    fn cycles(&self) -> u64 {
+        Machine::cycles(self)
+    }
+
+    fn step(&mut self, limit: Time) -> Result<Activity, ComponentFault> {
+        if let Some(activity) = self.stand_still()? {
+            return Ok(activity);
+        }
+        self.chip.check_started()?;
+        if self.second.is_some() {
+            return self.both_execute(limit, true);
+        }
+        self.advance()
+    }
+
+    fn execute(&mut self, limit: Time) -> Result<Activity, ComponentFault> {
+        if let Some(activity) = self.stand_still()? {
+            return Ok(activity);
+        }
+        self.chip.check_started()?;
+        if self.second.is_some() {
+            return self.both_execute(limit, false);
+        }
+        // Until the core waits for the chip, nothing outside it can change,
+        // so neither can the limit, in cycles.
+        let limit = self.chip.clock().edge_at_or_after(limit);
+        loop {
+            let activity = self.advance()?;
+            if activity != Activity::Running || self.cpu.now() >= limit {
+                return Ok(activity);
+            }
+        }
+    }
+
+    fn resume(&mut self, cx: &mut DeviceCx) -> Result<Activity, ComponentFault> {
+        if self.second.is_some() {
+            return self.both_resume(cx);
+        }
+        let Some((cycle, request)) = self.progress.waiting.take() else {
+            // A reset or the loss of the supply has ended the instruction
+            // since. The core's clock catches up with the time of its access.
+            if self.chip.stands_still().is_none() {
+                self.cpu.skip_until(self.chip.clock().edge_at_or_after(cx.time));
+            }
+            return self.step(cx.time);
+        };
+        match self.request_serve(cx, 0, cycle, request)? {
+            Some(activity) => Ok(activity),
+            None => self.advance(),
+        }
     }
 
     fn idle_until(&mut self, until: Time) {
@@ -545,20 +1018,23 @@ impl<C: Core> Cpu for Machine<C> {
         if !self.chip.started() {
             self.stood = Some(until);
             if let Some(edge) = self.chip.stand_until(until) {
-                self.cpu.skip_until(edge);
+                for core in 0..self.core_count() {
+                    self.core_mut(core).skip_until(edge);
+                }
             }
             return;
         }
         let target = self.chip.clock().edge_at_or_after(until);
-        // The core's own clock stays where its instruction began, until
-        // the answer says how long the instruction took.
-        if let Some(parked) = &mut self.parked {
-            parked.reached = parked.reached.max(target);
-            return;
-        }
-        let now = self.cpu.now();
-        if target > now {
-            self.cpu.skip_until(now + (target - now).div_ceil(self.idle_period) * self.idle_period);
+        for core in 0..self.core_count() {
+            let both = self.second.is_some();
+            let (_, progress) = self.part(core);
+            // The core's own clock stays where its instruction began, until
+            // the answer says how long the instruction took.
+            if let Some(parked) = &mut progress.parked {
+                parked.reached = parked.reached.max(target);
+            } else if !both || progress.state == State::Idle {
+                self.idle_skip(core, target);
+            }
         }
     }
 }

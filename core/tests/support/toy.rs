@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 
 use microsim_core::Lines;
 use microsim_core::chip::{
-    BuildError, Chip, Core, Io, IoAccess, Machine, Memory, Request, SharedState, Step, SupplyPin,
-    Wiring,
+    BuildError, Chip, Core, Io, IoAccess, Machine, Memory, Request, SecondCore, SharedState, Step,
+    SupplyPin, Wiring,
 };
 use microsim_core::fault::ComponentFault;
 use microsim_core::peripheral::{AddressMap, Peripherals, Size};
@@ -21,6 +21,13 @@ pub enum Op {
     Run(u64),
     /// Read a word from a register, in an instruction of 1 cycle.
     Read(u32),
+    /// Write 1 to a register, in an instruction of 1 cycle.
+    Write(u32),
+    /// Reach memory this many times, once in each cycle, and let the other core
+    /// go first where it has something to do.
+    Move(u64),
+    /// Send the chip's other core an event, in an instruction of 1 cycle.
+    SendEvent,
     /// Go round a loop of this many cycles that changes nothing, until an
     /// interrupt is requested.
     Spin(u64),
@@ -51,8 +58,10 @@ pub enum Done {
     Woke,
     /// The chip told the core to start from this address.
     Started(u32),
-    /// An event that a peripheral sent.
+    /// An event that a peripheral, or the other core, sent.
     Event,
+    /// Memory was reached.
+    Moved,
 }
 
 /// What a chip with this core is built from.
@@ -60,6 +69,8 @@ pub struct Config {
     /// The rate of the chip's clock.
     pub rate: Rate,
     pub ops: Vec<Op>,
+    /// The second core, if the chip has one.
+    pub second: Option<Second>,
     pub peripherals: Build,
     /// What the peripherals share.
     pub shared: SharedState,
@@ -69,6 +80,12 @@ pub struct Config {
     pub supplies: Vec<SupplyPin>,
     /// Sets up the chip once it is built, such as its clock domains.
     pub setup: Setup,
+}
+
+/// The second core of a chip.
+pub struct Second {
+    pub ops: Vec<Op>,
+    pub is: SecondCore,
 }
 
 /// Returns the chip's peripherals and where they are on the bus.
@@ -92,6 +109,10 @@ pub struct Toy {
     until: Option<u64>,
     /// The core has asked for a reset: a reset does not forget it.
     requested: bool,
+    /// How many times a [`Op::Move`] has reached memory.
+    moved: u64,
+    /// The core has sent an event.
+    sent: bool,
     /// What the core did, with the cycle at which it was over.
     pub done: Vec<(u64, Done)>,
 }
@@ -112,15 +133,21 @@ impl Core for Toy {
         let (peripherals, map) = (config.peripherals)(sim);
         let mut chip = Chip::new(Io::new(peripherals, map), config.rate).with_shared(config.shared);
         (config.setup)(&mut chip);
-        let core = Toy {
-            ops: config.ops,
+        let core = |ops| Toy {
+            ops,
             next: 0,
             cycle: 0,
             until: None,
             requested: false,
+            moved: 0,
+            sent: false,
             done: Vec::new(),
         };
-        Ok(Machine::new("toy", core, NoMemory, chip, config.pins))
+        let machine = Machine::new("toy", core(config.ops), NoMemory, chip, config.pins);
+        Ok(match config.second {
+            Some(Second { ops, is }) => machine.with_second_core(core(ops), is),
+            None => machine,
+        })
     }
 
     fn now(&self) -> u64 {
@@ -130,6 +157,7 @@ impl Core for Toy {
     fn reset(&mut self, _: &mut NoMemory) {
         self.next = 0;
         self.until = None;
+        self.moved = 0;
     }
 
     /// Take the next step. Once the list is done, the core sleeps for good.
@@ -137,7 +165,7 @@ impl Core for Toy {
         &mut self,
         lines: &Lines,
         _: &mut NoMemory,
-        _: &Chip,
+        chip: &Chip,
     ) -> Result<Step, ComponentFault> {
         let Some(&op) = self.ops.get(self.next) else { return Ok(Step::Idle(1)) };
         match op {
@@ -148,6 +176,17 @@ impl Core for Toy {
             }
             Op::Read(addr) => {
                 Ok(Step::Waiting(self.cycle, Request::Access(IoAccess::Read(addr, Size::Word))))
+            }
+            Op::Write(addr) => {
+                let write = IoAccess::Write(addr, Size::Word, 1);
+                Ok(Step::Waiting(self.cycle + 1, Request::Access(write)))
+            }
+            Op::Move(times) => Ok(self.move_on(times, chip.alone_until())),
+            Op::SendEvent => {
+                self.sent = true;
+                self.cycle += 1;
+                self.next += 1;
+                Ok(Step::Running)
             }
             Op::Mode(mode) => Ok(Step::Waiting(self.cycle, Request::Sleep(mode))),
             Op::RequestReset if self.requested => {
@@ -185,9 +224,14 @@ impl Core for Toy {
         &mut self,
         answer: Result<u32, ComponentFault>,
         _: &mut NoMemory,
-        _: &Chip,
+        chip: &Chip,
     ) -> Result<Step, ComponentFault> {
         let value = answer?;
+        if let Op::Move(times) = self.ops[self.next] {
+            self.done.push((self.cycle + self.moved, Done::Moved));
+            self.moved += 1;
+            return Ok(self.move_on(times, chip.alone_until()));
+        }
         if let Op::Read(_) = self.ops[self.next] {
             self.done.push((self.cycle, Done::Read(value)));
         }
@@ -198,6 +242,10 @@ impl Core for Toy {
 
     fn event_receive(&mut self) {
         self.done.push((self.cycle, Done::Event));
+    }
+
+    fn event_sent_take(&mut self) -> bool {
+        std::mem::take(&mut self.sent)
     }
 
     fn start_from(&mut self, address: u32) {
@@ -214,6 +262,24 @@ impl Core for Toy {
 
     fn skip_until(&mut self, cycle: u64) {
         self.cycle = self.cycle.max(cycle);
+    }
+}
+
+impl Toy {
+    /// Carry on with a [`Op::Move`], alone until the cycle `alone`.
+    fn move_on(&mut self, times: u64, alone: u64) -> Step {
+        while self.moved < times {
+            let cycle = self.cycle + self.moved;
+            if cycle > alone {
+                return Step::Paused(cycle);
+            }
+            self.done.push((cycle, Done::Moved));
+            self.moved += 1;
+        }
+        self.cycle += times;
+        self.moved = 0;
+        self.next += 1;
+        Step::Running
     }
 }
 

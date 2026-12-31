@@ -80,6 +80,11 @@ pins, which is the same for each core, so that peripheral models do not depend
 on it. An AVR chip is built in the AVR crate. Both run in a simulation through
 `core::chip::Machine`, the same for every core.
 
+A `Machine` has one core, or two that share its memory and peripherals, as on
+the RP2040. Two take turns: the one that is furthest behind in time goes next,
+one instruction at a time, or one word at a time for an instruction that moves
+several.
+
 Chip-wide state that several peripherals depend on, such as the STM32's clock
 tree and clock gates, is owned by the chip and shared with the peripherals
 through their bus context. Peripherals hear of each other only through it and

@@ -47,6 +47,7 @@ fn chip(ops: &[Op]) -> Standalone<Toy> {
     let config = Config {
         rate: 2_000_000.into(),
         ops: ops.to_vec(),
+        second: None,
         peripherals,
         shared,
         pins: BTreeMap::new(),
