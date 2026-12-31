@@ -17,9 +17,9 @@ signals = { CLKO = "out", XTAL1 = "in" }
 [register]
 # 7.5.2: PRE are the boost converter's.
 PRR = { reset = 0x00, fields = { PRE = "7:5", PRTIM1 = 3, PRTIM0 = 2, PRUSI = 1, PRADC = 0 }, checked = true }
-GPIOR0 = { reset = 0x00, checked = true } # 5.5.6
-GPIOR1 = { reset = 0x00, checked = true } # 5.5.5
-GPIOR2 = { reset = 0x00, checked = true } # 5.5.4
+GPIOR0 = { reset = 0x00, checked = true }                                                                      # 5.5.6
+GPIOR1 = { reset = 0x00, checked = true }                                                                      # 5.5.5
+GPIOR2 = { reset = 0x00, checked = true }                                                                      # 5.5.4
 # 6.5.2: CLKPS is 0000 or 0011 as the CKDIV8 fuse is unprogrammed or
 # programmed.
 CLKPR = { reset = "0b0000_XXXX", checked = true }
