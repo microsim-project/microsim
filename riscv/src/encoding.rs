@@ -69,3 +69,9 @@ pub(crate) fn imm_j(op: u32) -> u32 {
         | (op >> 9 & 0x800)
         | (op >> 20 & 0x7FE)
 }
+
+/// The low `bits` bits of `value`, sign-extended.
+pub(crate) fn sign_extend(value: u32, bits: u32) -> u32 {
+    let shift = 32 - bits;
+    (((value << shift) as i32) >> shift) as u32
+}

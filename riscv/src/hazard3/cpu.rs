@@ -28,8 +28,8 @@ use super::csr::{
 };
 use super::frontend::{Btb, Frontend, Inputs};
 use super::{Answer, Bus, Exclusive, bitmanip};
-use crate::Size;
 use crate::encoding::{funct3, funct7, imm_b, imm_i, imm_j, imm_s, imm_u, opcode, rd, rs1, rs2};
+use crate::{Size, alu};
 
 /// CPU cycles taken by an instruction.
 pub type Cycles = u32;
@@ -228,11 +228,6 @@ fn zcmp_reads_in_stage_2(zcmp: Zcmp) -> [Option<usize>; 2] {
         Zcmp::Mvsa01 { .. } => [Some(10), None],
         Zcmp::Mva01s { r1, .. } => [Some(r1), None],
     }
-}
-
-fn sign_extend(value: u32, bits: u32) -> u32 {
-    let shift = 32 - bits;
-    (((value << shift) as i32) >> shift) as u32
 }
 
 /// A Hazard3 core.
@@ -851,7 +846,7 @@ impl Cpu {
         let value = answer?;
         let busy = match pending {
             Pending::Load { rd, size, signed, cycles } => {
-                self.set_x(rd, Self::extend(value, size, signed));
+                self.set_x(rd, alu::load_extend(value, size, signed));
                 cycles
             }
             Pending::Store { cycles } => cycles,
@@ -975,26 +970,11 @@ impl Cpu {
                 self.jump(target);
             }
             opcode::BRANCH => {
-                let taken = match funct3(op) {
-                    0b000 => rs1 == rs2,
-                    0b001 => rs1 != rs2,
-                    0b100 => (rs1 as i32) < (rs2 as i32),
-                    0b101 => (rs1 as i32) >= (rs2 as i32),
-                    0b110 => rs1 < rs2,
-                    0b111 => rs1 >= rs2,
-                    _ => return Err(self.invalid(op)),
-                };
+                let taken = alu::branch_taken(op, rs1, rs2).ok_or_else(|| self.invalid(op))?;
                 self.branch(op, taken);
             }
             opcode::LOAD => {
-                let (size, signed) = match funct3(op) {
-                    0b000 => (Size::Byte, true),
-                    0b001 => (Size::Half, true),
-                    0b010 => (Size::Word, false),
-                    0b100 => (Size::Byte, false),
-                    0b101 => (Size::Half, false),
-                    _ => return Err(self.invalid(op)),
-                };
+                let (size, signed) = alu::load_size(op).ok_or_else(|| self.invalid(op))?;
                 let addr = rs1.wrapping_add(imm_i(op));
                 if addr % size.bytes() != 0 {
                     return Err(Trap::Exception(Exception::LoadAlignment));
@@ -1008,7 +988,7 @@ impl Cpu {
                 // Hazard3 check it.
                 self.loaded = (rd != 0).then_some(rd);
                 match bus.read(addr, size, 0)? {
-                    Answer::Now(value) => self.set_x(rd, Self::extend(value, size, signed)),
+                    Answer::Now(value) => self.set_x(rd, alu::load_extend(value, size, signed)),
                     Answer::Io(io) => {
                         self.pending = Some(Pending::Load { rd, size, signed, cycles });
                         return Ok(Progress::Waiting(io));
@@ -1016,12 +996,7 @@ impl Cpu {
                 }
             }
             opcode::STORE => {
-                let size = match funct3(op) {
-                    0b000 => Size::Byte,
-                    0b001 => Size::Half,
-                    0b010 => Size::Word,
-                    _ => return Err(self.invalid(op)),
-                };
+                let size = alu::store_size(op).ok_or_else(|| self.invalid(op))?;
                 let addr = rs1.wrapping_add(imm_s(op));
                 if addr % size.bytes() != 0 {
                     return Err(Trap::Exception(Exception::StoreAlignment));
@@ -1033,18 +1008,8 @@ impl Cpu {
                 }
             }
             opcode::OP_IMM => {
-                let imm = imm_i(op);
-                let result = match funct3(op) {
-                    0b000 => rs1.wrapping_add(imm),
-                    0b010 => u32::from((rs1 as i32) < (imm as i32)),
-                    0b011 => u32::from(rs1 < imm),
-                    0b100 => rs1 ^ imm,
-                    0b110 => rs1 | imm,
-                    0b111 => rs1 & imm,
-                    // The shifts, and the instructions of the bit-manipulation
-                    // extensions in their encodings.
-                    _ => bitmanip::op_imm(op, rs1).ok_or_else(|| self.invalid(op))?,
-                };
+                let result = alu::op_imm(op, rs1).or_else(|| bitmanip::op_imm(op, rs1));
+                let result = result.ok_or_else(|| self.invalid(op))?;
                 self.set_x(rd, result);
             }
             opcode::OP => {
@@ -1063,23 +1028,12 @@ impl Cpu {
                     }
                     return Ok(Progress::Done(cycles));
                 }
-                let shamt = rs2 & 0x1F;
-                let result = match (funct7(op), funct3(op)) {
-                    (0b000_0000, 0b000) => rs1.wrapping_add(rs2),
-                    (0b010_0000, 0b000) => rs1.wrapping_sub(rs2),
-                    (0b000_0000, 0b001) => rs1 << shamt,
-                    (0b000_0000, 0b010) => u32::from((rs1 as i32) < (rs2 as i32)),
-                    (0b000_0000, 0b011) => u32::from(rs1 < rs2),
-                    (0b000_0000, 0b100) => rs1 ^ rs2,
-                    (0b000_0000, 0b101) => rs1 >> shamt,
-                    (0b010_0000, 0b101) => ((rs1 as i32) >> shamt) as u32,
-                    (0b000_0000, 0b110) => rs1 | rs2,
-                    (0b000_0000, 0b111) => rs1 & rs2,
-                    (0b000_0001, funct3) => {
-                        cycles += Self::muldiv_cycles(funct3, rs1);
-                        Self::muldiv(funct3, rs1, rs2)
-                    }
-                    _ => bitmanip::op(op, rs1, rs2).ok_or_else(|| self.invalid(op))?,
+                let result = if funct7(op) == 0b000_0001 {
+                    cycles += Self::muldiv_cycles(funct3(op), rs1);
+                    Self::muldiv(funct3(op), rs1, rs2)
+                } else {
+                    let result = alu::op(op, rs1, rs2).or_else(|| bitmanip::op(op, rs1, rs2));
+                    result.ok_or_else(|| self.invalid(op))?
                 };
                 self.set_x(rd, result);
             }
@@ -1514,15 +1468,6 @@ impl Cpu {
             0b000..=0b011 => 0,
             0b100 | 0b110 if (a as i32) < 0 => 19,
             _ => 18,
-        }
-    }
-
-    /// The register value of a load of `size` that read `value`.
-    fn extend(value: u32, size: Size, signed: bool) -> u32 {
-        match (size, signed) {
-            (Size::Byte, true) => sign_extend(value, 8),
-            (Size::Half, true) => sign_extend(value, 16),
-            _ => value,
         }
     }
 }

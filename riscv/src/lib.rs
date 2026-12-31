@@ -5,5 +5,7 @@
 
 pub use microsim_core::peripheral::Size;
 
+mod alu;
+mod compressed;
 mod encoding;
 pub mod hazard3;

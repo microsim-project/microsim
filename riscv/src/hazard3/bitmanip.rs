@@ -9,8 +9,8 @@
 use crate::encoding::{funct3, funct7, rs2};
 
 /// The register-immediate instruction `op` on `rs1`, or `None` if `op` is
-/// none of RV32I's shifts or the bit-manipulation instructions in their
-/// encodings.
+/// none of the bit-manipulation instructions in the encodings of RV32I's
+/// shifts.
 ///
 /// The shift amount is in bits 24 to 20, where an R-type instruction has
 /// rs2. The unary instructions have their own code there.
@@ -18,7 +18,6 @@ pub(crate) fn op_imm(op: u32, rs1: u32) -> Option<u32> {
     let shamt = rs2(op) as u32;
     let bit = 1 << shamt;
     Some(match (funct3(op), funct7(op), shamt) {
-        (0b001, 0b000_0000, _) => rs1 << shamt,
         (0b001, 0b001_0100, _) => rs1 | bit,
         (0b001, 0b010_0100, _) => rs1 & !bit,
         (0b001, 0b011_0100, _) => rs1 ^ bit,
@@ -28,8 +27,6 @@ pub(crate) fn op_imm(op: u32, rs1: u32) -> Option<u32> {
         (0b001, 0b011_0000, 0b0_0100) => rs1 as u8 as i8 as u32,
         (0b001, 0b011_0000, 0b0_0101) => rs1 as u16 as i16 as u32,
         (0b001, 0b000_0100, 0b0_1111) => zip(rs1),
-        (0b101, 0b000_0000, _) => rs1 >> shamt,
-        (0b101, 0b010_0000, _) => ((rs1 as i32) >> shamt) as u32,
         (0b101, 0b011_0000, _) => rs1.rotate_right(shamt),
         (0b101, 0b010_0100, _) => rs1 >> shamt & 1,
         (0b101, 0b001_0100, 0b0_0111) => orc_b(rs1),
