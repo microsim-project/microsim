@@ -96,6 +96,9 @@ What changes for users of `microsim-rp`.
   to the registers of the USB PHY, which can be written as long as no bit of
   USBPHY_DIRECT_OVERRIDE is set, and sets INT_EP_CTRL, which a device ignores.
   Both were faults.
+- RP2040: firmware with embassy-rp can let go of a pin, which clears the pin's
+  bits of DORMANT_WAKE_INTE0 to DORMANT_WAKE_INTE3. That was a fault. To enable
+  a wake from dormant mode still is one.
 
 ## 0.2.0
 

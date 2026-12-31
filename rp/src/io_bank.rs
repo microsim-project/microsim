@@ -16,7 +16,10 @@
 //! ACCESSCTRL, which can make them Non-secure, has no model. Neither has
 //! processor 1, and so its registers are faults.
 //!
-//! The status registers and the wake from dormant mode have no model.
+//! The status registers and the wake from dormant mode have no model. The
+//! RP2040's DORMANT_WAKE_INTE0 to DORMANT_WAKE_INTE3 are there, with no pin
+//! enabled, as embassy-rp disables a pin's wake whenever it lets go of one. To
+//! enable one is a fault.
 // TODO: check on hardware how long after a change of a pin the interrupt
 // is requested. The model has the level of the cycle the change falls
 // into, and requests the interrupt from the next, without the delay of
@@ -86,6 +89,8 @@ pub(crate) struct Interrupts {
     /// The summary for processor 0: a bit for each pin with a Secure interrupt,
     /// and then as many registers for the Non-secure ones.
     pub summary: Option<u32>,
+    /// The enables of the wake from dormant mode.
+    pub wake: Option<u32>,
 }
 
 /// The kinds of interrupt registers.
@@ -95,6 +100,8 @@ enum Kind {
     Enable(usize),
     Force(usize),
     Status(usize),
+    /// The enables of the wake from dormant mode.
+    Wake,
     /// The summary of the Secure interrupts, or else of the Non-secure ones.
     Summary(bool),
 }
@@ -113,6 +120,10 @@ impl Interrupts {
             if word < 2 * words {
                 return Some((Kind::Summary(word < words), word % words));
             }
+        }
+        if let Some(from_wake) = self.wake.and_then(|wake| offset.checked_sub(wake)) {
+            let register = from_wake as usize / 4;
+            return (register < self.registers()).then_some((Kind::Wake, register));
         }
         let index = offset.checked_sub(self.intr)? as usize / 4;
         let (kind, register) = (index / self.registers(), index % self.registers());
@@ -368,7 +379,9 @@ impl IoBank {
                     summary | u32::from(of_pin != 0) << bit
                 })
             }
-            Kind::Summary(false) => 0,
+            // No pin's interrupt is a Non-secure one, and a write that enables
+            // a wake is a fault.
+            Kind::Summary(false) | Kind::Wake => 0,
         };
         Ok(value)
     }
@@ -393,6 +406,11 @@ impl IoBank {
                 let value = self.all_present(register, value, pads)?;
                 self.processors[processor].intf[register] = value;
             }
+            Kind::Wake if self.all_present(register, value, pads)? != 0 => {
+                let what = "a wake from the dormant mode by a pin (DORMANT_WAKE_INTE)";
+                return Err(Refused::Unmodelled(what));
+            }
+            Kind::Wake => {}
             // Read-only in tables 299, and 778 of the RP2350, which do not say
             // what a write does.
             Kind::Status(_) | Kind::Summary(_) => {

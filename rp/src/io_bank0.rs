@@ -106,6 +106,7 @@ pub(crate) static RP2040: Variant = Variant {
         first_pin: 0,
         processors: 2,
         summary: None,
+        wake: Some(0x160),
     }),
 };
 
@@ -122,6 +123,7 @@ pub(crate) static RP2350: Variant = Variant {
         first_pin: 0,
         processors: 1,
         summary: Some(0x200),
+        wake: None,
     }),
 };
 
@@ -156,6 +158,8 @@ const RP2040_INTERRUPTS: [&str; 28] = [
     "PROC1_INTS2",
     "PROC1_INTS3",
 ];
+const RP2040_WAKES: [&str; 4] =
+    ["DORMANT_WAKE_INTE0", "DORMANT_WAKE_INTE1", "DORMANT_WAKE_INTE2", "DORMANT_WAKE_INTE3"];
 const RP2350_INTERRUPTS: [&str; 24] = [
     "INTR0",
     "INTR1",
@@ -192,9 +196,15 @@ const RP2350_SUMMARY: [&str; 4] = [
 /// The registers of the RP2040's that the model implements. The others are
 /// faults.
 pub(crate) const RP2040_REGISTERS: &[Modelled] = &{
-    let mut registers = [Modelled { name: "", offset: 0, reset: None }; 30 + 28];
+    let mut registers = [Modelled { name: "", offset: 0, reset: None }; 30 + 28 + 4];
     controls(&mut registers, 30);
     interrupts(&mut registers, 30, (&RP2040_INTERRUPTS, 4), 0x0F0);
+    let mut wake = 0;
+    while wake < RP2040_WAKES.len() {
+        let offset = 0x160 + 4 * wake as u32;
+        registers[30 + 28 + wake] = Modelled { name: RP2040_WAKES[wake], offset, reset: Some(0) };
+        wake += 1;
+    }
     registers
 };
 
@@ -701,15 +711,15 @@ mod tests {
         );
     }
 
-    /// The pins' status registers and the interrupt registers of the wake from
+    /// The pins' status registers and the forces and status of the wake from
     /// dormant mode fault, naming the register.
     ///
     /// Table 284: each pin's status register is before its control register,
-    /// and DORMANT_WAKE_INTE0 is at 0x160.
+    /// and DORMANT_WAKE_INTF0 is at 0x170.
     #[test]
     fn the_status_registers_and_the_other_interrupt_registers_have_no_model() {
         let mut chip = chip();
-        for (offset, name) in [(0x00, "GPIO0_STATUS"), (0x160, "DORMANT_WAKE_INTE0")] {
+        for (offset, name) in [(0x00, "GPIO0_STATUS"), (0x170, "DORMANT_WAKE_INTF0")] {
             let register = Some(name.into());
             assert_eq!(
                 chip.read(IO_BANK0 + offset, Size::Word),
@@ -717,6 +727,25 @@ mod tests {
                     peripheral: "IO_BANK0".into(),
                     fault: PeripheralFault::NoModel { register, offset }
                 }))
+            );
+        }
+    }
+
+    /// Tables 315 to 318: DORMANT_WAKE_INTE0 to DORMANT_WAKE_INTE3 have the
+    /// "Interrupt Enable for dormant_wake" of each pin, which resets to 0.
+    ///
+    /// Embassy clears a pin's four bits when it lets go of the pin, in `drop`
+    /// of `Flex` in embassy-rp 0.9.0.
+    #[test]
+    fn a_pins_wake_from_dormant_mode_can_be_disabled_but_not_enabled() {
+        let mut chip = chip();
+        for register in (0x160..0x170).step_by(4).map(|offset| IO_BANK0 + offset) {
+            // The alias for the atomic clear (section 2.1.2).
+            chip.write(register + 0x3000, Size::Word, 0xF).unwrap();
+            assert_eq!(chip.read(register, Size::Word), Ok(0));
+            assert_eq!(
+                chip.write(register, Size::Word, 1),
+                Err(unmodelled("a wake from the dormant mode by a pin (DORMANT_WAKE_INTE)"))
             );
         }
     }

@@ -1,8 +1,8 @@
 # Drafted by svd2chipdesc from Raspberry Pi's rp2040.svd, version 0.1.
-# From IO_BANK0. The pins' control registers and the interrupt registers of
-# the processors are checked against the RP2040 datasheet, build 4c5ccacb2c2f:
+# From IO_BANK0. The pins' control registers, the interrupt registers of the
+# processors and the enables of the wake from dormant mode are checked against the RP2040 datasheet, build 4c5ccacb2c2f:
 # table 284 has their offsets, table 286 the fields and reset value of the
-# control registers, and tables 287 to 314 those of the interrupt registers.
+# control registers, and tables 287 to 318 those of the interrupt registers.
 # Bits 31 to 24 of INTR3 and of the six registers like it are reserved. The
 # level bits of INTR0 to INTR3 and of the status are the pins'.
 
@@ -97,10 +97,10 @@ PROC1_INTS0 = { offset = 0x150, reset = 0x0000_0000, checked = true }
 PROC1_INTS1 = { offset = 0x154, reset = 0x0000_0000, checked = true }
 PROC1_INTS2 = { offset = 0x158, reset = 0x0000_0000, checked = true }
 PROC1_INTS3 = { offset = 0x15C, reset = 0x0000_0000, checked = true }
-DORMANT_WAKE_INTE0 = { offset = 0x160, reset = 0x0000_0000 }
-DORMANT_WAKE_INTE1 = { offset = 0x164, reset = 0x0000_0000 }
-DORMANT_WAKE_INTE2 = { offset = 0x168, reset = 0x0000_0000 }
-DORMANT_WAKE_INTE3 = { offset = 0x16C, reset = 0x0000_0000 }
+DORMANT_WAKE_INTE0 = { offset = 0x160, reset = 0x0000_0000, checked = true }
+DORMANT_WAKE_INTE1 = { offset = 0x164, reset = 0x0000_0000, checked = true }
+DORMANT_WAKE_INTE2 = { offset = 0x168, reset = 0x0000_0000, checked = true }
+DORMANT_WAKE_INTE3 = { offset = 0x16C, reset = 0x0000_0000, checked = true }
 DORMANT_WAKE_INTF0 = { offset = 0x170, reset = 0x0000_0000 }
 DORMANT_WAKE_INTF1 = { offset = 0x174, reset = 0x0000_0000 }
 DORMANT_WAKE_INTF2 = { offset = 0x178, reset = 0x0000_0000 }
