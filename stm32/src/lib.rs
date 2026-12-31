@@ -2094,6 +2094,8 @@ pub struct Context<'a, 'b> {
     /// The net of VDDA, on a chip whose description has a pin for it, if the
     /// board has rails.
     pub vdda: Option<NetId>,
+    /// The board's net on the pin VREF+: see [`Context::reference`].
+    vref: Option<NetId>,
     /// Each word of the option bytes, in the order of
     /// [`Description::options`].
     pub options: Vec<u32>,
@@ -2140,6 +2142,7 @@ impl<'a, 'b> Context<'a, 'b> {
             temperature: None,
             vbat: None,
             vdda: None,
+            vref: None,
             options: Vec::new(),
             revision: None,
             own_clocks: Vec::new(),
@@ -2233,6 +2236,16 @@ impl<'a, 'b> Context<'a, 'b> {
         let net = bonded.or(board).unwrap_or_else(|| self.sim.net_add(name));
         self.pins.insert(name.into(), net);
         net
+    }
+
+    /// The net of VREF+: that of VDDA on a package that has both on one pin,
+    /// and otherwise the board's, or one of its own if the board has none.
+    pub fn reference(&mut self, chip: &Description) -> Option<NetId> {
+        if chip.supplies.iter().any(|pin| pin.name == "VREF+") {
+            Some(self.vref.unwrap_or_else(|| self.signal("VREF+")))
+        } else {
+            self.vdda
+        }
     }
 
     /// The reset pin, on `pad`, on whose net the pad's port may be already.
@@ -2768,11 +2781,12 @@ impl Config {
             let net = wiring.supplies.get(&supply.pin).copied();
             net.or(wiring.rails.map(|rails| rails.vcc))
         });
+        let named = |name: &str| device.supplies.iter().find(|pin| pin.name == name);
+        let on_board = |pin: &SupplyPin| wiring.supplies.get(&pin.pin).copied();
         // So is VDDA.
-        let vdda = device.supplies.iter().find(|pin| pin.name == "VDDA").and_then(|supply| {
-            let net = wiring.supplies.get(&supply.pin).copied();
-            net.or(wiring.rails.map(|rails| rails.vcc))
-        });
+        let vdda =
+            named("VDDA").and_then(|pin| on_board(pin).or(wiring.rails.map(|rails| rails.vcc)));
+        let vref = named("VREF+").and_then(on_board);
         let options = Options {
             nrst_mode,
             irhen,
@@ -2787,6 +2801,7 @@ impl Config {
             temperature,
             vbat,
             vdda,
+            vref,
             words,
             revision,
         };
@@ -2920,6 +2935,8 @@ struct Options {
     vbat: Option<NetId>,
     /// See [`Context::vdda`].
     vdda: Option<NetId>,
+    /// The board's net on the pin VREF+.
+    vref: Option<NetId>,
     /// See [`Context::options`].
     words: Vec<u32>,
     /// See [`Context::revision`].
@@ -2986,6 +3003,7 @@ fn describe<K>(
         temperature,
         vbat,
         vdda,
+        vref,
         words,
         revision,
     } = options;
@@ -3003,7 +3021,7 @@ fn describe<K>(
     (cx.voltages, cx.times) = (values.voltages, values.times);
     (cx.frequencies, cx.ratios) = (values.frequencies, values.ratios);
     cx.pad_drivers = pad_drivers;
-    (cx.temperature, cx.vbat, cx.vdda) = (temperature, vbat, vdda);
+    (cx.temperature, cx.vbat, cx.vdda, cx.vref) = (temperature, vbat, vdda, vref);
     cx.options = words;
     ramcfg::ecc::add(chip, &mut cx);
     cx.revision = revision;

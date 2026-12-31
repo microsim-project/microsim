@@ -31,8 +31,13 @@ pub fn with(param: Param) -> Standalone {
 /// The chip of `config`, spinning.
 pub fn of(config: Config) -> Standalone {
     let mut mcu = Standalone::new(config).unwrap();
-    mcu.load(&elf_parse(SPIN, EM_ARM).unwrap()).unwrap();
+    spin(&mut mcu);
     mcu
+}
+
+/// Load the program that spins.
+pub fn spin(mcu: &mut Standalone) {
+    mcu.load(&elf_parse(SPIN, EM_ARM).unwrap()).unwrap();
 }
 
 /// RCC refusing something it does not model.

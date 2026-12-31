@@ -1086,3 +1086,30 @@ fn adc_dr_reads_by_half_words() {
     let write = b.mcu.write(ADC + reg::DR, Size::Half, 0);
     assert_eq!(what(write.unwrap_err()), "a byte or half-word write to an ADC4 register");
 }
+
+// ---- VREF+ ----
+
+/// Section 34.4.27: the result is relative to VREF+. DS14216 rev 5 table 108:
+/// VREF+ is 1 V to VDDA.
+#[test]
+fn a_conversion_is_against_vref() {
+    let bench = || {
+        let mut b = bench_of(of(with_vref()));
+        b.vref(3.0).on();
+        b.volts("PC0", 0.5);
+        b
+    };
+    for (volts, code) in [(1.0, 0x800), (2.5, 819), (3.3, 621)] {
+        let mut b = bench();
+        b.vref(volts).set(reg::CHSELR, 1 << 1);
+        assert_eq!(b.converted(1), [code], "{volts} V");
+    }
+    for (volts, why) in [
+        (0.99, "an ADC conversion with VREF+ below its minimum"),
+        (3.31, "an ADC conversion with VREF+ above VDDA"),
+    ] {
+        let mut b = bench();
+        b.vref(volts).set(reg::CHSELR, 1 << 1).command(ADSTART);
+        assert_eq!(b.fault(Time::from_us(100)), why);
+    }
+}

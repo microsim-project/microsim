@@ -77,6 +77,12 @@ impl Pulls {
         self.ports[offset as usize / 8].values[offset as usize / 4 % 2] = value;
     }
 
+    /// The pins of `port` with a pull, one bit each.
+    pub fn on(&self, port: char) -> u32 {
+        let port = self.ports.get(port as usize - 'A' as usize);
+        port.map_or(0, |port| port.values[0] | port.values[1])
+    }
+
     pub fn clear(&mut self) {
         self.ports.iter_mut().for_each(|port| port.values = [0; 2]);
     }

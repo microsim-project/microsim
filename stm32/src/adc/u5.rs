@@ -32,6 +32,9 @@ pub const DIVIDERS: [u64; 12] = [1, 2, 4, 6, 8, 10, 12, 16, 32, 64, 128, 256];
 /// The least VDDA of either ADC: DS14216 tables 105 and 108.
 const LEAST_VDDA: f64 = 1.62;
 
+/// How near two voltages are that count as the same, in volts.
+const NEAR: f64 = 1e-6;
+
 /// The temperatures that the sensor measures, in °C: TJ of DS14216 table 33.
 const SENSED: std::ops::RangeInclusive<f64> = -40.0..=130.0;
 
@@ -216,6 +219,7 @@ pub fn input(name: &str, channel: usize, chip: &Description, cx: &mut Context) -
 pub struct Analog {
     pub gnd: NetId,
     vdda: NetId,
+    vref: NetId,
     vbat: Option<NetId>,
     /// ASV of PWR, and ANASWVDD and BOOSTEN of SYSCFG.
     asv: NetId,
@@ -242,6 +246,7 @@ impl Analog {
         Some(Analog {
             gnd: rails.gnd,
             vdda: cx.vdda.unwrap_or(rails.vcc),
+            vref: cx.reference(chip).unwrap_or(rails.vcc),
             vbat: cx.vbat,
             asv: cx.signal(ASV_SET),
             switches: [ANASWVDD, BOOSTEN].map(|name| cx.signal(name)),
@@ -267,6 +272,21 @@ impl Analog {
             Some(volts) if volts < LEAST_VDDA => undefined("an ADC on with VDDA below 1.62 V"),
             Some(volts) => Ok(volts),
             None => refused("an ADC with no voltage known for VDDA"),
+        }
+    }
+
+    /// VREF+ with VDDA at `vdda`, in volts. It has to be `least` or more, and
+    /// VDDA or less.
+    pub fn reference(&self, vdda: f64, least: f64, cx: &BusCx) -> Result<f64, PeripheralFault> {
+        match cx.nets.voltage(self.vref, self.gnd) {
+            Some(volts) if volts < least - NEAR => {
+                undefined("an ADC conversion with VREF+ below its minimum")
+            }
+            Some(volts) if volts > vdda + NEAR => {
+                undefined("an ADC conversion with VREF+ above VDDA")
+            }
+            Some(volts) => Ok(volts),
+            None => refused("an ADC conversion with no voltage known for VREF+"),
         }
     }
 

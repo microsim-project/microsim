@@ -53,7 +53,8 @@
 // injected one (the model: nothing).
 //!
 //! The result is the nearest code to 16384 × V / VREF+, for the voltage as the
-//! sampling ends, and VREF+ is VDDA, on whose pin the package has it. With
+//! sampling ends. VREF+ is VDDA on a package that has both on a pin. On another
+//! it is 2 V to VDDA, or VDDA below 2 V, and anything else is undefined. With
 //! fewer bits, RES, the code is of so many. A differential channel converts the
 //! difference to the pin of the next channel. A pin without a known voltage is
 //! a finding, and has to be in analog mode (section 13.3.2).
@@ -1031,6 +1032,9 @@ impl Regs {
     fn sample(&self, channel: usize, cx: &mut BusCx) -> Result<Option<u16>, PeripheralFault> {
         let wiring = self.wiring();
         let vdda = wiring.analog.supply(cx)?;
+        // DS14216 rev 5 table 105: "VDDA" below 2 V, and at least 2 V from
+        // there.
+        let vref = wiring.analog.reference(vdda, vdda.min(2.0), cx)?;
         let sampled = self.clock(cx)?.duration(2 * self.sampling(channel), cx);
         let mut inside =
             |channel| wiring.analog.inside(channel, &self.common, sampled, cx).map(Some);
@@ -1048,21 +1052,21 @@ impl Regs {
                 match positive.zip(negative) {
                     Some((positive, negative)) => {
                         // DS14216 table 105: VCMIV is VREF+ / 2 ± 10 %.
-                        let common = f64::midpoint(positive, negative) / (vdda / 2.0);
+                        let common = f64::midpoint(positive, negative) / (vref / 2.0);
                         if !(0.9..=1.1).contains(&common) {
                             return undefined(
                                 "a differential conversion of ADC1 whose inputs are not biased at \
                                  VREF+ / 2 within 10 %",
                             );
                         }
-                        Some(f64::midpoint(vdda, positive - negative))
+                        Some(f64::midpoint(vref, positive - negative))
                     }
                     None => None,
                 }
             }
             _ => pin(channel, cx)?,
         };
-        Ok(volts.map(|volts| code(volts, vdda, self.bits().0)))
+        Ok(volts.map(|volts| code(volts, vref, self.bits().0)))
     }
 
     /// The conversion of `job` ends, with `code` if it is known.

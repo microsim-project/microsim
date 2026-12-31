@@ -16,7 +16,8 @@ use crate::{Description, Error, Family};
 /// LQFP64 with the SMPS.
 pub const PART: &str = "STM32U535RETQ";
 
-/// A part of the STM32U535, such as `"STM32U535RBTQ"`.
+/// A part of the STM32U535, such as `"STM32U535RBTQ"`. A Q at the end is for
+/// the SMPS.
 pub fn part(name: &str) -> Result<Description, Error> {
     Description::new(Family::U5, &crate::u5::stm32u535()?, name)
 }

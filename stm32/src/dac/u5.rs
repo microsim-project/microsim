@@ -33,12 +33,13 @@
 //! request is for two data, and the second trigger converts the other one, DORB
 //! (section 35.4.9).
 //!
-//! The output is VREF+ × DOR / 4096, and VREF+ is VDDA, on whose pin the
-//! package has it. MODEx puts it on PA4 or PA5, which have to be in analog
-//! mode, on the signal of [`OUTPUTS`] for the other peripherals, or on both. It
-//! goes through the buffer, with which it is within 0.2 V of either supply, or
-//! without it through 16 kΩ, the most that table 115 gives. The buffer has a
-//! load of 5 kΩ or more: a larger current is a finding.
+//! The output is VREF+ × DOR / 4096. VREF+ is VDDA on a package that has both
+//! on a pin. On another it is 1.6 V to VDDA, and anything else is undefined.
+//! MODEx puts it on PA4 or PA5, which have to be in analog mode, on the signal
+//! of [`OUTPUTS`] for the other peripherals, or on both. It goes through the
+//! buffer, with which it is within 0.2 V of either supply, or without it
+//! through 16 kΩ, the most that table 115 gives. The buffer has a load of 5 kΩ
+//! or more: a larger current is a finding.
 //!
 //! The channel is ready tWAKEUP after ENx, and its output unknown until then.
 //! Data and triggers before DACxRDY are a finding, and so are those that
@@ -238,6 +239,9 @@ pub const TRIMS: [u32; 2] = [0x0E, 0x11];
 
 /// The least VDDA, in volts: DS14216 table 115.
 const LEAST_VDDA: f64 = 1.6;
+/// The least VREF+, and how near two voltages are that count as the same.
+const LEAST_VREF: f64 = 1.6;
+const NEAR: f64 = 1e-6;
 /// How near the buffer's output gets to either supply, in microvolts.
 const BUFFERED: i64 = 200_000;
 
@@ -297,7 +301,7 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         shrr: 0x0001_0001,
         autocr: 0,
         channels: triggers.map(Channel::new),
-        watched: None,
+        watched: [None; 2],
         interrupted_before: false,
         changed_at: 0,
         in_stop: InStop::default(),
@@ -312,8 +316,9 @@ struct Wiring {
     outputs: [Output; 2],
     gnd: NetId,
     vdda: NetId,
-    /// Two that see VDDA move.
-    supply: [InputId; 2],
+    vref: NetId,
+    /// Two for each of VDDA and VREF+ that see it move.
+    supply: [[InputId; 2]; 2],
     asv: NetId,
     /// Low while the bus clocks are off in Stop mode.
     hclk: NetId,
@@ -364,11 +369,13 @@ impl Wiring {
         });
         let (gnd, vdda) = (rails.gnd, cx.vdda.unwrap_or(rails.vcc));
         let mut crossing = || cx.sim.nets_mut().crossing_add_movable(gnd, gnd, 1.0, Time::ZERO);
-        let supply = [crossing(), crossing()];
+        let supply = [[crossing(), crossing()], [crossing(), crossing()]];
+        let vref = cx.reference(chip).unwrap_or(rails.vcc);
         Some(Wiring {
             outputs,
             gnd,
             vdda,
+            vref,
             supply,
             asv: cx.signal(ASV_SET),
             hclk: cx.signal(&hclk_of(name)),
@@ -394,7 +401,7 @@ async fn behaviour(cx: Cx<Regs>) {
         let (is_on, triggers) = cx.regs(|regs| {
             (regs.is_on(), regs.channels.each_ref().map(|channel| channel.triggers.net()))
         });
-        let analog = [wiring.vdda, wiring.asv].into_iter().filter(|_| is_on);
+        let analog = [wiring.vdda, wiring.vref, wiring.asv].into_iter().filter(|_| is_on);
         let nets =
             triggers.into_iter().flatten().chain(acknowledges.into_iter().flatten()).chain(analog);
         first(
@@ -501,8 +508,8 @@ pub struct Regs {
     shrr: u32,
     autocr: u32,
     channels: [Channel; 2],
-    /// The VDDA that the crossings watch, in microvolts.
-    watched: Option<i64>,
+    /// The VDDA and the VREF+ that the crossings watch, in microvolts.
+    watched: [Option<i64>; 2],
     /// The interrupt request before its last change, and the cycle of that.
     interrupted_before: bool,
     changed_at: u64,
@@ -777,9 +784,10 @@ impl Regs {
             return Ok(Some(cx.clock.edge_at_or_after(ready)));
         }
         let vdda = self.supply_check(cx)?;
+        let vref = self.reference_check(vdda, cx)?;
         self.output_check(which, cx)?;
         let mcr = self.mcr(which);
-        let to = self.target(which, vdda);
+        let to = self.target(which, vdda, vref);
         let (output, end) = if mcr & HOLDS != 0 {
             self.hold(which, to, vdda, cx)?
         } else {
@@ -787,7 +795,7 @@ impl Regs {
             let channel = &mut self.channels[which];
             let motion = channel.motion.get_or_insert(Motion::resting(to, now));
             if motion.to != to {
-                *motion = motion.onwards(to, vdda * 1e6, settling, now);
+                *motion = motion.onwards(to, vref * 1e6, settling, now);
             }
             (Drive::Voltage(Voltage::from_uv(motion.output(now))), motion.end)
         };
@@ -865,10 +873,10 @@ impl Regs {
         }
     }
 
-    /// What the output of channel `which` settles at with VDDA at `vdda`, in
-    /// microvolts.
-    fn target(&self, which: usize, vdda: f64) -> i64 {
-        let volts = microvolts(vdda * f64::from(self.channels[which].data()) / 4096.0);
+    /// What the output of channel `which` settles at with VDDA at `vdda` and
+    /// VREF+ at `vref`, in microvolts.
+    fn target(&self, which: usize, vdda: f64, vref: f64) -> i64 {
+        let volts = microvolts(vref * f64::from(self.channels[which].data()) / 4096.0);
         if self.mcr(which) & UNBUFFERED != 0 {
             volts
         } else {
@@ -886,6 +894,22 @@ impl Regs {
             Some(volts) if volts < LEAST_VDDA => undefined("the DAC on with VDDA below 1.6 V"),
             Some(volts) => Ok(volts),
             None => refused("the DAC with no voltage known for VDDA"),
+        }
+    }
+
+    /// VREF+ with VDDA at `vdda`, in volts, which has to be there: table 115.
+    fn reference_check(&self, vdda: f64, cx: &BusCx) -> Result<f64, PeripheralFault> {
+        let wiring = self.wiring();
+        if wiring.vref == wiring.vdda {
+            return Ok(vdda);
+        }
+        match cx.nets.voltage(wiring.vref, wiring.gnd) {
+            Some(volts) if volts < LEAST_VREF - NEAR => {
+                undefined("the DAC on with VREF+ below 1.6 V")
+            }
+            Some(volts) if volts > vdda + NEAR => undefined("the DAC on with VREF+ above VDDA"),
+            Some(volts) => Ok(volts),
+            None => refused("the DAC with no voltage known for VREF+"),
         }
     }
 
@@ -928,22 +952,24 @@ impl Regs {
         }
     }
 
-    /// Have the crossings wake the function once VDDA is another.
+    /// Have the crossings wake the function once VDDA or VREF+ is another.
     fn supply_watch(&mut self, cx: &mut BusCx) {
         let wiring = self.wiring();
-        let (vdda, gnd) = (wiring.vdda, wiring.gnd);
-        let volts = self.is_on().then(|| cx.nets.voltage(vdda, gnd)).flatten().map(microvolts);
-        if self.watched == volts {
-            return;
-        }
-        self.watched = volts;
-        for (crossing, aside) in iter::zip(wiring.supply, [-10, 10]) {
-            match volts {
-                Some(volts) => {
-                    cx.crossing_aim(crossing, vdda, gnd, Voltage::from_uv(volts + aside));
+        let gnd = wiring.gnd;
+        for (which, net) in [wiring.vdda, wiring.vref].into_iter().enumerate() {
+            let volts = self.is_on().then(|| cx.nets.voltage(net, gnd)).flatten().map(microvolts);
+            if self.watched[which] == volts {
+                continue;
+            }
+            self.watched[which] = volts;
+            for (crossing, aside) in iter::zip(wiring.supply[which], [-10, 10]) {
+                match volts {
+                    Some(volts) => {
+                        cx.crossing_aim(crossing, net, gnd, Voltage::from_uv(volts + aside));
+                    }
+                    // What never changes.
+                    None => cx.crossing_aim(crossing, gnd, gnd, Voltage::from_volts(1)),
                 }
-                // What never changes.
-                None => cx.crossing_aim(crossing, gnd, gnd, Voltage::from_volts(1)),
             }
         }
     }

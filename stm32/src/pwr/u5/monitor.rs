@@ -1,6 +1,6 @@
 //! The monitors of the supplies: the programmable voltage detector of VDD,
-//! RM0456 rev 7 section 10.6.2, and the monitors of VDDUSB and VDDA, section
-//! 10.6.3.
+//! RM0456 rev 7 section 10.6.2, and the monitors of VDDUSB, VDDIO2 and VDDA,
+//! section 10.6.3.
 //!
 //! A monitor that is on compares its supply with a threshold of the
 //! datasheet's, one as the supply rises and another as it falls. Its output is
@@ -30,14 +30,15 @@ use microsim_core::sim::Time;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, InputId, Level, NetId};
 use microsim_core::units::Voltage;
 
-use super::{AVM1EN, AVM2EN, PVD, PVDE, PVDO, UVMEN, refused};
+use super::{AVM1EN, AVM2EN, IO2VMEN, PVD, PVDE, PVDO, UVMEN, refused};
 use crate::timer::internal_break_of;
 use crate::{Context, Description, Shared, gpio};
 
 /// The outputs of the PVD and of the monitors, high as PVDO and the ready flags
-/// are set. EXTI's lines 16, 19, 21 and 22.
+/// are set. EXTI's lines 16 and 19 to 22.
 pub const PVD_OUT: &str = "PWR_PVDO";
 pub const VDDUSB_READY: &str = "PWR_VDDUSBRDY";
+pub const VDDIO2_READY: &str = "PWR_VDDIO2RDY";
 pub const VDDA1_READY: &str = "PWR_VDDA1RDY";
 pub const VDDA2_READY: &str = "PWR_VDDA2RDY";
 
@@ -83,8 +84,8 @@ struct Kind {
     unsure: &'static str,
 }
 
-/// The PVD, and the monitors of VDDUSB and VDDA.
-const KINDS: [Kind; 4] = [
+/// The PVD, and the monitors of VDDUSB, VDDA and VDDIO2.
+const KINDS: [Kind; 5] = [
     Kind {
         enable: PVDE,
         flag: PVDO,
@@ -112,6 +113,13 @@ const KINDS: [Kind; 4] = [
         output: VDDA2_READY,
         unknown: "monitor 2 of VDDA with no voltage known for it",
         unsure: "monitor 2 of VDDA switched on with VDDA between its two thresholds",
+    },
+    Kind {
+        enable: IO2VMEN,
+        flag: IO2VMEN,
+        output: VDDIO2_READY,
+        unknown: "the monitor of VDDIO2 with no voltage known for it",
+        unsure: "the monitor of VDDIO2 switched on with VDDIO2 at its threshold",
     },
 ];
 
@@ -175,7 +183,7 @@ impl Monitor {
     }
 }
 
-/// The PVD, and the monitors of VDDUSB and VDDA.
+/// The PVD, and the monitors of VDDUSB, VDDA and VDDIO2.
 pub struct Monitors {
     all: Vec<Monitor>,
     /// The pin PVD_IN, if the package has it.
@@ -199,7 +207,8 @@ impl Monitors {
         let single = |symbol: &str| Thresholds { rising: volts(symbol), falling: volts(symbol) };
         let levels = (0..PIN_LEVEL).map(|level| pair(&format!("VPVD{level}")));
         let levels: Vec<_> = levels.chain([single("VREFINT")]).collect();
-        let (usb, vdda1, vdda2) = (single("VUVM"), pair("VAVM1"), pair("VAVM2"));
+        let (usb, io2) = (single("VUVM"), single("VIO2VM"));
+        let (vdda1, vdda2) = (pair("VAVM1"), pair("VAVM2"));
 
         let rails = cx.sim.rails(cx.sim.component());
         // Without rails, no monitor can be switched on.
@@ -222,12 +231,13 @@ impl Monitors {
                 driven: None,
             }
         };
-        let [pvd, uvm, avm1, avm2] = &KINDS;
+        let [pvd, uvm, avm1, avm2, io2vm] = &KINDS;
         let all = vec![
             monitor(pvd, vdd, &levels),
             monitor(uvm, vdd, &[usb]),
             monitor(avm1, vdda, &[vdda1]),
             monitor(avm2, vdda, &[vdda2]),
+            monitor(io2vm, vdd, &[io2]),
         ];
         let breaks = BREAK_TIMERS.map(|timer| {
             let net = cx.signal(&internal_break_of(timer));

@@ -330,6 +330,7 @@ fn the_supplies_are_in_the_ranges_of_table_33() {
         ("VBAT", Some(1650), None, Some(3600)),
         ("VDD", Some(1710), None, Some(3600)),
         ("VDDA", Some(0), None, Some(3600)),
+        ("VDDIO2", Some(0), None, Some(3600)),
         ("VDDSMPS", Some(1710), None, Some(3600)),
         ("VDDUSB", Some(0), None, Some(3600)),
     ];

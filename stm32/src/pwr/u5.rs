@@ -42,12 +42,14 @@
 //!
 //! PWR_SVMCR's ASV and USV lift the isolation of the parts on VDDA and VDDUSB
 //! (sections 10.4.4 and 10.4.6). The signal [`ASV_SET`] tells the analog
-//! peripherals, and [`USV_SET`] the USB. IO2SV does the same for PG2 to PG15,
-//! on VDDIO2, which the LQFP64 does not have. It is kept.
+//! peripherals, and [`USV_SET`] the USB. [`IO2SV_SET`] tells port G, whose pins
+//! PG2 to PG15 are on VDDIO2 in a package with a pin for it (section 10.4.5).
+//! In any other the bit is kept, and does nothing.
 //!
 //! PVDE switches on the programmable voltage detector, and UVMEN, AVM1EN and
-//! AVM2EN the monitors of VDDUSB, which is on VDD's net, and of VDDA: see
-//! [`monitor`].
+//! AVM2EN the monitors of VDDUSB, which is on VDD's net, and of VDDA, and
+//! IO2VMEN that of VDDIO2, on VDD's net too, in a package with a pin for it:
+//! see [`monitor`].
 //!
 //! PWR_WUCR1 to PWR_WUCR3 select and enable the wake-up events, whose flags
 //! PWR_WUSR has: see [`wake_up`]. While LPMS selects Stop 3 mode, a flag there
@@ -172,6 +174,12 @@ const ASV: u32 = 1 << 30;
 pub const ASV_SET: &str = "PWR_ASV";
 /// The signal that is high while USV is set.
 pub const USV_SET: &str = "PWR_USV";
+/// The signal that is high while IO2SV is set.
+pub const IO2SV_SET: &str = "PWR_IO2SV";
+
+/// The pins of port G that VDDIO2 supplies, PG2 to PG15, on a package with a
+/// pin for it.
+pub const ON_VDDIO2: u16 = 0xFFFC;
 
 // PWR_BDCR1, section 10.10.9.
 const BREN: u32 = 1 << 0;
@@ -381,9 +389,12 @@ pub struct Pwr {
     has_pka: bool,
     /// The driver of [`gpio::PINS_OFF`].
     pins_off: DriverId,
-    /// The drivers of [`ASV_SET`] and [`USV_SET`].
-    asv: DriverId,
-    usv: DriverId,
+    /// Whether the package has the SMPS, and a pin for VDDIO2.
+    has_smps: bool,
+    has_vddio2: bool,
+    /// The drivers of [`ASV_SET`], [`USV_SET`] and [`IO2SV_SET`], with the bit
+    /// of each.
+    valid: [(DriverId, u32); 3],
     /// The driver of [`reset::WOKEN`], and whether it is high.
     woken: (DriverId, bool),
     /// The gates of the peripherals that may ask for their clocks in Stop mode.
@@ -400,10 +411,11 @@ pub struct Pwr {
 pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     let pins_off = cx.signal(gpio::PINS_OFF);
     let pins_off = cx.sim.driver_add(pins_off, Electrical::PLACEHOLDER);
-    let [asv, usv] = [ASV_SET, USV_SET].map(|signal| {
+    let valid = [(ASV_SET, ASV), (USV_SET, USV), (IO2SV_SET, IO2SV)].map(|(signal, bit)| {
         let net = cx.signal(signal);
-        cx.sim.driver_add(net, Electrical::PLACEHOLDER)
+        (cx.sim.driver_add(net, Electrical::PLACEHOLDER), bit)
     });
+    let has_pin = |name: &str| chip.supplies.iter().any(|pin| pin.name == name);
     let woken = cx.signal(reset::WOKEN);
     let woken = cx.sim.driver_add(woken, Electrical::PLACEHOLDER);
     let pwr = Pwr {
@@ -436,8 +448,9 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         is_revision_z: cx.revision.as_ref().is_some_and(|revision| revision.name == "Z"),
         has_pka: chip.peripheral("PKA").is_some(),
         pins_off,
-        asv,
-        usv,
+        has_smps: has_pin("VDDSMPS"),
+        has_vddio2: has_pin("VDDIO2"),
+        valid,
         woken: (woken, false),
         autonomous: stop::autonomous(chip, cx),
         bus_clocks: stop::BusClock::all(chip, cx),
@@ -610,17 +623,30 @@ impl Pwr {
 
     /// Take a new PWR_SVMCR, section 10.10.5.
     fn svmcr_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        if value & IO2VMEN != 0 {
-            return refused("the monitor of VDDIO2, which the LQFP64 does not have (IO2VMEN)");
+        if value & IO2VMEN != 0 && !self.has_vddio2 {
+            return refused("the monitor of VDDIO2 on a package without its pin (IO2VMEN)");
         }
-        if value & !(PVD | UVMEN | AVM1EN | AVM2EN | ASV | IO2SV | USV) != 0 {
+        if value & !(PVD | UVMEN | IO2VMEN | AVM1EN | AVM2EN | ASV | IO2SV | USV) != 0 {
             return refused("setting a reserved bit of PWR_SVMCR");
         }
         self.svmcr = self.monitors.locked(self.svmcr, value, cx);
         self.monitors.follow(self.svmcr, cx)?;
-        for (driver, bit) in [(self.asv, ASV), (self.usv, USV)] {
+        for (driver, bit) in self.valid {
             cx.drive(driver, if value & bit != 0 { Drive::High } else { Drive::Low });
         }
+        self.pulls_apply(cx)
+    }
+
+    /// Pull the pads as the registers say. Those on VDDIO2 have to have it.
+    fn pulls_apply(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        let is_isolated = self.has_vddio2 && self.svmcr & IO2SV == 0;
+        if self.apc && is_isolated && self.pulls.on('G') & u32::from(ON_VDDIO2) != 0 {
+            return Err(PeripheralFault::Undefined {
+                what: "a pull of PWR on PG2 to PG15 with VDDIO2 isolated (IO2SV in PWR_SVMCR \
+                       clear)",
+            });
+        }
+        self.pulls.apply(self.apc, cx);
         Ok(())
     }
 
@@ -630,6 +656,9 @@ impl Pwr {
             return refused("setting a reserved bit of PWR_CR3");
         }
         let smps = value & REGSEL != 0;
+        if smps && !self.has_smps {
+            return refused("the SMPS on a package without it (PWR_CR3 REGSEL)");
+        }
         if smps == self.smps {
             self.fsten = value & FSTEN != 0;
             return Ok(());
@@ -786,8 +815,7 @@ impl MemoryMapped for Pwr {
             reg::APCR if value & !APC != 0 => refused("setting a reserved bit of PWR_APCR"),
             reg::APCR => {
                 self.apc = value & APC != 0;
-                self.pulls.apply(self.apc, cx);
-                Ok(())
+                self.pulls_apply(cx)
             }
             reg::PUCRA..=reg::PDCRJ => {
                 let register = offset - reg::PUCRA;
@@ -795,8 +823,7 @@ impl MemoryMapped for Pwr {
                     return refused("setting a reserved bit of PWR_PUCRx or PWR_PDCRx");
                 }
                 self.pulls.value_set(register, value);
-                self.pulls.apply(self.apc, cx);
-                Ok(())
+                self.pulls_apply(cx)
             }
             // Read-only, or secure code's.
             _ => Ok(()),
@@ -855,8 +882,7 @@ impl Peripheral for Pwr {
         cx.drive(self.pins_off, Drive::Low);
         self.bus_clocks.iter_mut().for_each(|clock| clock.switch(true, cx));
         (self.cr2, self.svmcr, self.vos) = (0, 0, 0);
-        cx.drive(self.asv, Drive::Low);
-        cx.drive(self.usv, Drive::Low);
+        self.valid.iter().for_each(|&(driver, _)| cx.drive(driver, Drive::Low));
         self.regulator_at = Time::ZERO;
         // Section 10.10.9: "System reset: not affected".
         self.bren &= cause != Reset::PowerOn;

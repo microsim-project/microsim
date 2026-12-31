@@ -357,7 +357,7 @@ fn what_pwr_does_not_model_is_refused() {
         (reg::CR3, 1, "setting a reserved bit of PWR_CR3"),
         (reg::VOSR, BOOSTEN, "the booster in voltage range 3 or 4 (PWR_VOSR BOOSTEN)"),
         (reg::VOSR, 1 << 19, "setting a reserved bit of PWR_VOSR"),
-        (reg::SVMCR, IO2VMEN, "the monitor of VDDIO2, which the LQFP64 does not have (IO2VMEN)"),
+        (reg::SVMCR, IO2VMEN, "the monitor of VDDIO2 on a package without its pin (IO2VMEN)"),
         (reg::SVMCR, 1 << 31, "setting a reserved bit of PWR_SVMCR"),
         (reg::BDCR1, 1 << 4, "the monitoring of the backup domain (PWR_BDCR1 MONEN)"),
         (reg::BDCR1, 1 << 1, "setting a reserved bit of PWR_BDCR1"),

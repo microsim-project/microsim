@@ -13,17 +13,16 @@
 //! Without TrustZone, every access is a nonsecure one, so that EXTI_SECCFGR1
 //! and EXTI_LOCKR read 0 and ignore writes (sections 23.6.6 and 23.6.9).
 //!
-//! Not modelled, and a fault: the edges of line 20, the monitor of VDDIO2, and
-//! line 23, whose sources have no model; a software trigger of line 23; and a
-//! privileged line (EXTI_PRIVCFGR1), as peripherals do not see the privilege of
-//! an access.
+//! Not modelled, and a fault: the edges of line 23, whose source has no model;
+//! a software trigger of line 23; and a privileged line (EXTI_PRIVCFGR1), as
+//! peripherals do not see the privilege of an access.
 // TODO: measure on hardware what the TODO of the C0's EXTI lists.
 
 use super::f3::WithoutModel;
 use super::{PVD_LINE, Traits, add_with, reg};
 use crate::comp::COMP1;
 use crate::iwdg::u5::EARLY;
-use crate::pwr::u5::monitor::{PVD_OUT, VDDA1_READY, VDDA2_READY, VDDUSB_READY};
+use crate::pwr::u5::monitor::{PVD_OUT, VDDA1_READY, VDDA2_READY, VDDIO2_READY, VDDUSB_READY};
 use crate::rcc::u5::css::LSE_FAILURE;
 use crate::{Context, Description, ModelledRegister, PeripheralDescription};
 
@@ -60,8 +59,6 @@ const IWDG_LINE: usize = 25;
 
 /// The lines of the voltage monitors of VDDUSB, VDDIO2 and VDDA. Table 189.
 const MONITOR_LINES: u32 = 0b1111 << 19;
-/// The line of the monitor of VDDIO2 among them, which the U545 has no pin for.
-const VDDIO2_LINE: usize = 20;
 
 /// The line of the MSI's PLL, MSI_PLL_UNLOCK. Table 189.
 // TODO: vector 125 is for it too. The model's MSI never loses the LSE's pulses
@@ -92,26 +89,20 @@ const TRAITS: Traits = Traits {
         ("LSECSS", 1 << LSECSS_LINE),
         ("IWDG", 1 << IWDG_LINE),
     ],
-    without_model: &[
-        WithoutModel {
-            lines: MSI_PLL_LINE as u64,
-            edge: "an edge of the MSI's PLL losing its lock, on EXTI line 23",
-            trigger: Some(
-                "a software trigger of EXTI line 23, whose vector the model does not request",
-            ),
-        },
-        WithoutModel {
-            lines: 1 << VDDIO2_LINE,
-            edge: "an edge of the monitor of VDDIO2, on EXTI line 20",
-            trigger: None,
-        },
-    ],
+    without_model: &[WithoutModel {
+        lines: MSI_PLL_LINE as u64,
+        edge: "an edge of the MSI's PLL losing its lock, on EXTI line 23",
+        trigger: Some(
+            "a software trigger of EXTI line 23, whose vector the model does not request",
+        ),
+    }],
     imr_reset: 0,
     event_lines: 0,
     signals: &[
         (PVD_LINE.trailing_zeros() as usize, PVD_OUT),
         (COMP_LINE, COMP1),
         (19, VDDUSB_READY),
+        (20, VDDIO2_READY),
         (21, VDDA1_READY),
         (22, VDDA2_READY),
         (LSECSS_LINE, LSE_FAILURE),

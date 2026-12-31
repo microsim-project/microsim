@@ -45,7 +45,8 @@
 // conversion that waited for it (the model: none).
 //!
 //! The result is the nearest code to 4096 × V / VREF+, for the voltage as the
-//! sampling ends, and VREF+ is VDDA, on whose pin the package has it. With
+//! sampling ends. VREF+ is VDDA on a package that has both on a pin. On another
+//! it is 1 V to VDDA, and anything else is undefined. With
 //! fewer bits, RES, the code is of so many. A pin without a known voltage is a
 //! finding, and has to be in analog mode (section 13.3.2). ALIGN puts the
 //! result at the upper end of the half-word, or of 6 bits at that of the byte.
@@ -270,6 +271,9 @@ const TRIGGERS: &[(u32, trigger::Input)] = &[
 
 /// The channels, up to 23.
 const CHANNELS: usize = 24;
+
+/// The least VREF+, in volts: DS14216 rev 5 table 108.
+const LEAST_VREF: f64 = 1.0;
 // Those inside the chip: table 329.
 const VREFINT: usize = 0;
 const VCORE: usize = 12;
@@ -868,6 +872,7 @@ impl Regs {
     fn sample(&self, channel: usize, cx: &mut BusCx) -> Result<Option<u16>, PeripheralFault> {
         let wiring = self.wiring();
         let vdda = wiring.analog.supply(cx)?;
+        let vref = wiring.analog.reference(vdda, LEAST_VREF, cx)?;
         let sampled = self.clock(cx)?.duration(self.sampling(channel), cx);
         let mut inside =
             |channel| wiring.analog.inside(channel, &self.common, sampled, cx).map(Some);
@@ -888,7 +893,7 @@ impl Regs {
                 wiring.analog.pin(pin, vdda, cx)?
             }
         };
-        Ok(volts.map(|volts| code(volts, vdda, self.bits())))
+        Ok(volts.map(|volts| code(volts, vref, self.bits())))
     }
 
     /// The cycles for which a sampling of ADC1 still holds `job` in its

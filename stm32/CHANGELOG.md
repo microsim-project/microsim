@@ -170,8 +170,14 @@ What changes for users of `microsim-stm32`.
   Stop 2. It needs voltages on the supply and on its inputs.
 - STM32U545: a comparator that is on without ANASWVDD set and BOOSTEN clear in
   SYSCFG_CFGR1, which may be written now, is a finding, by the errata sheet.
-- STM32U545: VREFBUF's control register can be read, and written with its reset
-  value. The package does not have the buffer.
+- STM32U535, STM32U545: all packages of the datasheets, from 48 to 100 pins, with
+  and without the SMPS. Each part has its package, such as the STM32U545VET. The
+  pins on VDDIO2, PG2 to PG15, need PWR_SVMCR's IO2SV, and VDDIO2 has to be on
+  VDD's net.
+- STM32U545: VREFBUF drives the pin VREF+ on the packages that have one, after
+  the start-up time of the capacitor there. The ADCs and the DAC convert against
+  VREF+. On the other packages, VREFBUF's control register can be read, and
+  written with its reset value.
 - STM32U545: DAC1, with both channels on their pins and as inputs of COMP1, its
   triggers, noise and triangle waves, DMA requests with one or two data, the
   output buffer and its calibration, and the sample and hold mode. It goes on in

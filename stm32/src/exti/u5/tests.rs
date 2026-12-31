@@ -215,11 +215,8 @@ fn an_edge_of_comp1_requests_its_vector() {
 #[test]
 fn what_exti_does_not_model_is_refused() {
     let unlock = "an edge of the MSI's PLL losing its lock, on EXTI line 23";
-    let monitor = "an edge of the monitor of VDDIO2, on EXTI line 20";
     let trigger = "a software trigger of EXTI line 23, whose vector the model does not request";
     let mut mcu = chip();
-    assert_eq!(write(&mut mcu, reg::RTSR1, 1 << 20), refusal(monitor));
-    assert_eq!(write(&mut mcu, reg::FTSR1, 1 << 20), refusal(monitor));
     assert_eq!(write(&mut mcu, reg::RTSR1, 1 << 23), refusal(unlock));
     assert_eq!(write(&mut mcu, reg::FTSR1, 1 << 23), refusal(unlock));
     assert_eq!(write(&mut mcu, reg::SWIER1, 1 << 23), refusal(trigger));

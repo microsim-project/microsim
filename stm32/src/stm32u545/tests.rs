@@ -42,8 +42,8 @@ fn the_part_has_the_flash_and_sram_of_its_size() {
 
 #[test]
 fn a_part_the_chip_does_not_have_is_refused() {
-    let error = part("STM32U545CCT").unwrap_err();
-    assert_eq!(error.message, "STM32U545 has no part STM32U545CCT");
+    let error = part("STM32U545CBT").unwrap_err();
+    assert_eq!(error.message, "STM32U545 has no part STM32U545CBT");
 }
 
 /// ES0587 rev 6: a Cortex-M33 r0p4. RM0456 rev 7 section 22.1: "4 bits of

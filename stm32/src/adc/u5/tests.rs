@@ -8,7 +8,7 @@ use microsim_core::sim::net::{Level, SourceId};
 use microsim_core::{ComponentFault, Fault, FindingKind, PeripheralFault};
 
 use crate::rcc::u5::tests::pass;
-use crate::stm32u545::{Standalone, device};
+use crate::stm32u545::{Standalone, device, part};
 use crate::{Config, Param};
 
 pub const PWR_SVMCR: u32 = 0x4602_0810;
@@ -37,6 +37,12 @@ pub struct Bench<const BASE: u32> {
 /// A typical chip.
 pub fn config() -> Config {
     Config::new(device()).params(Param::Typical).skip_start_up()
+}
+
+/// A typical STM32U545VET, whose pin 21 is VREF+.
+pub fn with_vref() -> Config {
+    let part = Box::leak(Box::new(part("STM32U545VET").unwrap()));
+    Config::new(part).params(Param::Typical).skip_start_up()
 }
 
 impl<const BASE: u32> Bench<BASE> {
@@ -102,6 +108,18 @@ impl<const BASE: u32> Bench<BASE> {
             let (net, gnd) = (self.mcu.pad(pin).unwrap(), self.mcu.rails.gnd);
             let source = self.mcu.sim.source_add(net, gnd, volts);
             self.sources.insert(pin.into(), source);
+        }
+        self
+    }
+
+    /// Put VREF+, of [`with_vref`], at `volts` now.
+    pub fn vref(&mut self, volts: f64) -> &mut Self {
+        let (net, gnd) = (self.mcu.nets().find("VREF+").unwrap(), self.mcu.rails.gnd);
+        if let Some(&source) = self.sources.get("VREF+") {
+            self.mcu.sim.source_set(source, volts);
+        } else {
+            let source = self.mcu.sim.source_add(net, gnd, volts);
+            self.sources.insert("VREF+".into(), source);
         }
         self
     }

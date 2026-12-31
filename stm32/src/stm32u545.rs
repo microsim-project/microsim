@@ -5,9 +5,9 @@
 //! TIM8, TIM15 to TIM17, LPTIM1 to LPTIM4, GPDMA1, LPDMA1, the RTC, TAMP, the
 //! IWDG, the WWDG, the CRC, the CRS, the CORDIC, the FMAC, the HASH, the AES,
 //! the SAES, the PKA, the RNG, OCTOSPI1, OTFDEC1, DCACHE1, ADC1, ADC4, COMP1,
-//! DAC1, OPAMP1, the USB as a device, FDCAN1 and VREFBUF have models. The other
-//! peripherals have none, and stop the run when touched, naming the register.
-//! So do the bootloader and the addresses for secure code.
+//! DAC1, OPAMP1, the USB as a device, FDCAN1, SDMMC1 and VREFBUF have models.
+//! The other peripherals have none, and stop the run when touched, naming the
+//! register. So do the bootloader and the addresses for secure code.
 //!
 //! It has all the low-power modes: Sleep, Stop 0 to Stop 3, Standby and
 //! Shutdown. Its pin NRST resets it, and is low during a reset of its own (see
@@ -28,7 +28,8 @@ use crate::{Description, Error, Family};
 /// LQFP64 with the SMPS, as on the NUCLEO-U545RE-Q.
 pub const PART: &str = "STM32U545RETQ";
 
-/// A part of the STM32U545, such as `"STM32U545RETQ"`.
+/// A part of the STM32U545, such as `"STM32U545RETQ"`. A Q at the end is for
+/// the SMPS.
 pub fn part(name: &str) -> Result<Description, Error> {
     Description::new(Family::U5, &crate::u5::stm32u545()?, name)
 }
@@ -43,5 +44,7 @@ pub fn device() -> &'static Description {
 mod gpio_tests;
 #[cfg(test)]
 pub(crate) mod nrst_tests;
+#[cfg(test)]
+mod package_tests;
 #[cfg(test)]
 mod tests;

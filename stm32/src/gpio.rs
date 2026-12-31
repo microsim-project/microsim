@@ -49,7 +49,10 @@
 //!
 //! In Standby and Shutdown, the pins are in analog mode (table 39), and the
 //! port drives nothing until the chip leaves it. So are those of the STM32U5 in
-//! Stop 3 mode, while PWR has [`PINS_OFF`] high.
+//! Stop 3 mode, while PWR has [`PINS_OFF`] high. PG2 to PG15 of a package with
+//! a pin for VDDIO2 are isolated, and drive nothing, until PWR_SVMCR's IO2SV is
+//! set. Reading one of them that is set up as something else than an analog pin
+//! is a fault until then.
 //!
 //! The STM32F4's ports have no BRR, which its descriptions leave out. The
 //! STM32U5's have two registers more. HSLVR, the high-speed low-voltage mode,
@@ -73,6 +76,7 @@ use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Nets, W
 use microsim_core::{Finding, PeripheralFault};
 
 use crate::gate::Gate;
+use crate::pwr::u5::{IO2SV_SET, ON_VDDIO2};
 use crate::strength::{self, Strong};
 use crate::{
     Context, Description, Direction, ModelledRegister, Names, PeripheralDescription, Pin,
@@ -200,9 +204,9 @@ pub struct Regs {
     /// Whether the port has HSLVR and SECCFGR.
     is_u5: bool,
     setup: Setup,
-    /// The net of [`PINS_OFF`], on a chip that has it, and whether it is high.
-    pins_off: Option<NetId>,
-    is_off: bool,
+    /// What takes pins off their registers, and the pins that are off now.
+    switches: Vec<Switch>,
+    off: u16,
 }
 
 /// A port's side of its pins and of the signals it can connect them to.
@@ -265,6 +269,34 @@ struct Loose {
     pin: Pin,
     driver: DriverId,
     driven: Drive,
+}
+
+/// A signal that has some of a port's pins in analog mode, whatever the
+/// registers say.
+#[derive(Clone, Copy)]
+struct Switch {
+    net: NetId,
+    /// Whether it does that while it is high, or while it is not.
+    is_off_when_high: bool,
+    pins: u16,
+}
+
+/// Those of port `letter` of an STM32U5.
+fn switches(chip: &Description, letter: char, cx: &mut Context) -> Vec<Switch> {
+    let net = cx.signal(PINS_OFF);
+    let mut switches = vec![Switch { net, is_off_when_high: true, pins: u16::MAX }];
+    if letter == 'G' && chip.supplies.iter().any(|pin| pin.name == "VDDIO2") {
+        let net = cx.signal(IO2SV_SET);
+        switches.push(Switch { net, is_off_when_high: false, pins: ON_VDDIO2 });
+    }
+    switches
+}
+
+/// The pins that `switches` have off, one bit each.
+fn off(switches: &[Switch], nets: &Nets) -> u16 {
+    let is_off =
+        |switch: &&Switch| (nets.level(switch.net) == Level::High) == switch.is_off_when_high;
+    switches.iter().filter(is_off).fold(0, |off, switch| off | switch.pins)
 }
 
 pub type Port = Async<Regs>;
@@ -363,6 +395,7 @@ fn parts(
     };
     cx.shared.inputs.insert(letter, inputs);
     let is_u5 = description.register("SECCFGR").is_some();
+    let switches = if is_u5 { switches(chip, letter, cx) } else { Vec::new() };
     let regs = Regs {
         base: description.base,
         names: Names::new(description),
@@ -371,8 +404,8 @@ fn parts(
         brr: description.register("BRR").is_some(),
         is_u5,
         setup,
-        pins_off: is_u5.then(|| cx.signal(PINS_OFF)),
-        is_off: false,
+        off: off(&switches, cx.sim.nets()),
+        switches,
     };
     (regs, pins)
 }
@@ -448,14 +481,15 @@ async fn behaviour(cx: Cx<Regs>, mut pins: Pins) {
     // changes, so their waits are kept until it does.
     let mut waits = vec![cx.written()];
     waits.extend(pins.remaps.iter().map(|&net| cx.changed(net)));
-    waits.extend(cx.regs(|regs| regs.pins_off).map(|net| cx.changed(net)));
+    let switches = cx.regs(|regs| regs.switches.clone());
+    waits.extend(switches.iter().map(|switch| cx.changed(switch.net)));
     let always = waits.len();
     let (mut paths, mut paths_of) = (Vec::new(), None);
     loop {
         let (state, on) = cx.access(|regs, bus| {
-            let is_off = regs.pins_off.is_some_and(|net| bus.nets.level(net) == Level::High);
-            if is_off != regs.is_off {
-                regs.is_off = is_off;
+            let off = off(&regs.switches, bus.nets);
+            if off != regs.off {
+                regs.off = off;
                 regs.modes_publish(bus);
             }
             let inputs = regs.inputs(bus);
@@ -785,6 +819,12 @@ impl Regs {
             reg::OTYPER => setup.otyper,
             reg::OSPEEDR => self.setup.ospeedr,
             reg::PUPDR => setup.pupdr,
+            reg::IDR if self.isolated() & !in_mode(ANALOG, setup.moder) != 0 => {
+                return Err(PeripheralFault::Undefined {
+                    what: "a read of the pins PG2 to PG15 with VDDIO2 isolated (IO2SV in \
+                           PWR_SVMCR clear)",
+                });
+            }
             reg::IDR => self.idr(cx),
             reg::ODR => setup.odr,
             reg::BSRR | reg::LCKR => 0,
@@ -888,10 +928,18 @@ impl Regs {
         Ok(())
     }
 
-    /// What the pins follow: the registers, or analog mode while PWR has the
-    /// pins off.
+    /// The pins whose supply is isolated, one bit each.
+    fn isolated(&self) -> u16 {
+        let mut switches = self.switches.iter();
+        self.off & switches.find(|switch| !switch.is_off_when_high).map_or(0, |switch| switch.pins)
+    }
+
+    /// What the pins follow: the registers, or analog mode while PWR has them
+    /// off.
     fn connected(&self) -> Setup {
-        if self.is_off { Setup { moder: u32::MAX, ..self.setup } } else { self.setup }
+        let off = (0..16).filter(|pin| self.off >> pin & 1 != 0);
+        let moder = off.fold(self.setup.moder, |moder, pin| moder | ANALOG << (2 * pin));
+        Setup { moder, ..self.setup }
     }
 
     /// Tell the others which mode the pins are in, and their functions.

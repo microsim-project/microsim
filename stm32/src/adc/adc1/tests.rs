@@ -585,3 +585,37 @@ fn the_registers_of_dual_mode_fault() {
         assert!(bench().mcu.read(ADC + reg::COMMON + offset, Size::Word).is_err());
     }
 }
+
+// ---- VREF+ ----
+
+/// Section 33.4.34: the result is relative to VREF+. DS14216 rev 5 table 105:
+/// VREF+ is "2" to VDDA, for a VDDA of 2 V or more.
+#[test]
+fn a_conversion_is_against_vref() {
+    let bench = || {
+        let mut b = bench_of(asleep(with_vref()));
+        b.vref(3.0).on();
+        b.volts("PC0", 0.5);
+        b
+    };
+    for (volts, code) in [(2.0, 0x1000), (2.5, 3277), (3.3, 2482)] {
+        let mut b = bench();
+        b.vref(volts).regular(&[1]);
+        assert_eq!(b.converted(1), [code], "{volts} V");
+    }
+    for (volts, why) in [
+        (1.99, "an ADC conversion with VREF+ below its minimum"),
+        (3.31, "an ADC conversion with VREF+ above VDDA"),
+    ] {
+        let mut b = bench();
+        b.vref(volts).regular(&[1]).command(ADSTART);
+        assert_eq!(b.fault(Time::from_us(100)), why);
+    }
+    // "VDDA" below 2 V.
+    let mut b = bench();
+    b.mcu.volts_set(1.8);
+    b.vref(1.8).regular(&[1]);
+    assert_eq!(b.converted(1), [4551]);
+    b.vref(1.7).command(ADSTART);
+    assert_eq!(b.fault(Time::from_us(100)), "an ADC conversion with VREF+ below its minimum");
+}

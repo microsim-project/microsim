@@ -105,13 +105,24 @@ pub(crate) fn f4(device: &Description, voltages: &Voltages) -> Vec<(u32, u32)> {
 }
 
 /// The size of the flash and the package, from RM0456 rev 7 sections 76.2 and
-/// 76.3, and the calibration of the temperature sensor and VREFINT. All have 16
+/// 76.3, which has no code for the UFQFPN48 and the UFBGA64 with the SMPS, and
+/// the calibration of the temperature sensor and VREFINT. All have 16
 /// bits.
 // TODO: check on hardware what the rest of each word reads. No document says.
 // It is 0 here.
 pub(crate) fn u5(device: &Description, voltages: &Voltages) -> Vec<(u32, u32)> {
     let package = match device.package.as_str() {
+        "LQFP64" => Some(0b00000),
+        "WLCSP72_SMPS" => Some(0b00001),
+        "LQFP100" => Some(0b00010),
+        "LQFP48" => Some(0b00101),
         "LQFP64_SMPS" => Some(0b01000),
+        "LQFP100_SMPS" => Some(0b01010),
+        "LQFP48_SMPS" => Some(0b01101),
+        "UFBGA64" => Some(0b10010),
+        "UFBGA100" => Some(0b10011),
+        "UFBGA100_SMPS" => Some(0b11101),
+        "WLCSP56_SMPS" => Some(0b11110),
         _ => None,
     };
     let package = package.map(|code| (0x0BFA_0500, code));
@@ -257,6 +268,33 @@ mod tests {
         assert_eq!(words, [0x0403_0201, 0x0807_0605, 0x0C0B_0A09]);
         assert_eq!(mcu.read(0x0BFA_07A0, Size::Half), Ok(512));
         assert_eq!(mcu.read(0x0BFA_0500, Size::Half), Ok(0b01000));
+    }
+
+    /// RM0456 rev 7 section 76.3, which has no code for the UFQFPN48, with and
+    /// without the SMPS, and for the UFBGA64 with it.
+    #[test]
+    fn an_stm32u5_has_the_code_of_its_package() {
+        for (part, code) in [
+            ("STM32U545RET", Some(0b00000)),
+            ("STM32U545JEYQ", Some(0b00001)),
+            ("STM32U545VET", Some(0b00010)),
+            ("STM32U545CET", Some(0b00101)),
+            ("STM32U545RETQ", Some(0b01000)),
+            ("STM32U545VETQ", Some(0b01010)),
+            ("STM32U545CETQ", Some(0b01101)),
+            ("STM32U545REI", Some(0b10010)),
+            ("STM32U545VEI", Some(0b10011)),
+            ("STM32U545VEIQ", Some(0b11101)),
+            ("STM32U545NEYQ", Some(0b11110)),
+            ("STM32U545CEU", None),
+            ("STM32U545CEUQ", None),
+            ("STM32U545REIQ", None),
+        ] {
+            let part_name = part;
+            let part = Box::leak(Box::new(stm32u545::part(part).unwrap()));
+            let mut mcu = stm32u545::Standalone::new(Config::new(part)).unwrap();
+            assert_eq!(mcu.read(0x0BFA_0500, Size::Half).ok(), code, "{part_name}");
+        }
     }
 
     /// DS14216 rev 5 tables 16, 17, 37 and 111: results of 14 bits at 3.0 V, of
