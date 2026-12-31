@@ -1,7 +1,8 @@
 //! Tests of the LSE's clock security system and its bypass, on whole chips.
 //!
 //! RM is the PY32F030 Reference Manual V1.6, RM040 the PY32F040's V0.2, RM002
-//! the PY32F002B's V1.0, and DS the PY32F030 Datasheet V1.8.
+//! the PY32F002B's V1.0, RM032 the PY32F032's (Chinese) V0.3, and DS the
+//! PY32F030 Datasheet V1.8.
 
 use microsim_arm::mcu::NMI_LINE;
 use microsim_core::sim::Stop;
@@ -12,7 +13,7 @@ use microsim_stm32::crystal::LSE_HZ;
 
 use super::*;
 use crate::testing::{Bench, crystal_add};
-use crate::{py32f002b, py32f002b_c, py32f030, py32f040};
+use crate::{py32f002b, py32f002b_c, py32f030, py32f031, py32f032, py32f040, py32f071, py32l020};
 
 const BASE: u32 = 0x4002_1000;
 const RTC: u32 = 0x4000_2800;
@@ -172,6 +173,81 @@ fn lsecsson_is_set_after_lserdy_and_stays_set() {
     assert_eq!(s.b.read(BDCR), LSEON | LSERDY | LSECSSON);
 }
 
+/// RM section 8.6.19: LSION "is set by hardware when IWDG is enabled by
+/// hardware (via option byte) and LSECSS is enabled by software", and is
+/// "cleared by software". RM002 has the same, as have those of the PY32F002B-C
+/// and the PY32L020, and RM032 section 8.7.19.
+#[test]
+fn lsecsson_sets_lsion_until_firmware_clears_it() {
+    let chips = [
+        py32f030::device(),
+        py32f002b::device(),
+        py32f002b_c::device(),
+        py32l020::device(),
+        py32f031::device(),
+        py32f032::device(),
+    ];
+    for device in chips {
+        let mut s = Lse::with_crystal(device).on(0);
+        assert_eq!(s.b.read(CSR) & (LSION | LSIRDY), 0);
+        s.b.or(BASE + BDCR, LSECSSON);
+        assert_eq!(s.b.read(CSR) & LSION, LSION);
+        s.run(1000);
+        assert_eq!(s.b.read(CSR) & (LSION | LSIRDY), LSION | LSIRDY);
+        s.b.set(CSR, 0);
+        assert_eq!(s.b.read(CSR) & (LSION | LSIRDY), 0);
+    }
+}
+
+/// RM040 section 8.5.19: "Hardware enable for analog LSI", at "LSECSS enable".
+/// The PY32F07X Reference Manual V0.2 has the same.
+#[test]
+fn lsecsson_runs_the_lsi_without_lsion_where_the_manual_has_the_analogue_lsi() {
+    for device in [py32f040::device(), py32f071::device()] {
+        let mut s = Lse::with_crystal(device).on(LSECSSON);
+        s.run(1000);
+        assert_eq!(s.b.read(CSR) & (LSION | LSIRDY), LSIRDY);
+        s.b.set(CSR, LSION).set(CSR, 0);
+        assert_eq!(s.b.read(CSR) & (LSION | LSIRDY), LSIRDY);
+        s.b.mcu.reset(Reset::Software).unwrap();
+        s.run(10);
+        assert_eq!(s.b.read(CSR) & (LSION | LSIRDY), LSIRDY);
+        s.fail();
+        s.run(1);
+        s.b.or(BASE + 0x3C, PWR_AND_RTC).or(PWR_CR1, 1 << 8).set(BDCR, 0);
+        assert_eq!(s.b.read(CSR) & (LSION | LSIRDY), 0);
+    }
+}
+
+/// RM section 8.6.18 has only a power reset clear LSECSSON, with which the
+/// hardware has the LSI run (section 8.6.19).
+#[test]
+fn lsecsson_has_the_lsi_run_on_through_a_system_reset() {
+    let mut s = Lse::with_crystal(py32f030::device()).on(LSECSSON);
+    s.run(1000);
+    s.b.mcu.reset(Reset::Software).unwrap();
+    s.run(10);
+    assert_eq!(s.b.read(BDCR) & LSECSSON, LSECSSON);
+    assert_eq!(s.b.read(CSR) & (LSION | LSIRDY), LSION | LSIRDY);
+}
+
+/// RM032 section 8.7.19: "Reset by POR (flag bit and LSION)". RM section
+/// 8.6.19: "LSION: system reset".
+#[test]
+fn only_the_py32f032_keeps_lsion_through_a_system_reset() {
+    for (device, kept) in [(py32f032::device(), LSION | LSIRDY), (py32f030::device(), 0)] {
+        let mut b = Bench::with(py32f030::Config::new(device), BASE);
+        b.set(CSR, LSION);
+        b.mcu.advance_to(Time::from_ms(1)).unwrap();
+        b.mcu.reset(Reset::Software).unwrap();
+        b.mcu.advance_to(b.mcu.now() + Time::from_us(10)).unwrap();
+        assert_eq!(b.read(CSR) & (LSION | LSIRDY), kept);
+        b.mcu.reset(Reset::PowerOn).unwrap();
+        b.mcu.advance_to(b.mcu.now() + Time::from_ms(5)).unwrap();
+        assert_eq!(b.read(CSR) & (LSION | LSIRDY), 0);
+    }
+}
+
 /// RM040 section 8.3.1.2: "If a clock FAILURE is detected on the LSE, the LSE
 /// is automatically turned off". RM section 8.6.18: LSECSSD tells the failure,
 /// and lets LSECSSON be cleared.
@@ -220,7 +296,7 @@ fn a_failed_lse_leaves_the_chip_on_the_lsi() {
     for device in [py32f040::device(), py32f002b::device(), py32f002b_c::device()] {
         for lsion in [0, LSION] {
             let mut s = Lse::with_crystal(device).on(LSECSSON);
-            s.b.or(BASE + CSR, lsion);
+            s.b.set(CSR, lsion);
             s.run(300);
             s.b.set(CFGR, LSE);
             s.run(200);
@@ -260,13 +336,15 @@ fn an_lse_that_clocks_the_lptim_as_it_fails_is_refused() {
 }
 
 /// RM040 section 8.3.1.2: "if LPTIM and RTC count clocks select LSE, they will
-/// automatically switch to LSI as well". The RTC misses the LSI's start-up time
-/// if that was off, which is 150 us or 5 cycles.
+/// automatically switch to LSI as well". LSECSSON has the LSI run already.
+/// Where firmware can switch it off again, the RTC misses its start-up time,
+/// which is 150 us or 5 cycles.
 #[test]
 fn the_rtc_goes_on_with_the_lsi_as_the_lse_fails() {
-    for (lsion, missed) in [(0, 4..=6), (LSION, 0..=1)] {
-        let mut s = Lse::with_crystal(py32f040::device()).on(LSECSSON);
-        s.b.or(BASE + CSR, lsion);
+    let (f031, f040) = (py32f031::device(), py32f040::device());
+    for (device, lsion, missed) in [(f031, 0, 4..=6), (f031, LSION, 0..=1), (f040, 0, 0..=1)] {
+        let mut s = Lse::with_crystal(device).on(LSECSSON);
+        s.b.set(CSR, lsion);
         s.rtc_start();
         s.run(10_000);
         let before = s.counted();

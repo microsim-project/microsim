@@ -18,8 +18,9 @@
 //!
 //! The LSE fails in the same way, and has LSECSSON, LSECSSF and LSECSSC in
 //! place of those. LSECSSON takes a 1 once the LSE is ready, and a 0 only after
-//! a failure, which LSECSSD tells. The hardware turns the LSE off, and the LSI
-//! goes on in its place, switched on if it was off:
+//! a failure, which LSECSSD tells. It switches the LSI on. As the LSE fails,
+//! the hardware turns it off, and the LSI goes on in its place, switched on
+//! again if firmware had cleared LSION:
 //!
 //! - as the system clock, but on the PY32F030, whose manual does not say so
 //! - for the RTC on the PY32F040 and the PY32F07x, where RTCSEL then selects

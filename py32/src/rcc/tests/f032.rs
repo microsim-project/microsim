@@ -229,16 +229,3 @@ fn lptim1sel_is_in_bits_17_and_16() {
     assert!(b.refuses(CCIPR, 0b10 << 16));
     assert!(b.refuses(CCIPR, 0b01 << 18), "the PY32F031's");
 }
-
-/// RM section 8.7.19: "hardware sets LSION" as LSECSSON is set.
-#[test]
-fn lsecsson_switches_the_lsi_on() {
-    let mut b = bench();
-    b.shared.dbp = true;
-    b.write(BDCR, LSEON);
-    b.wait(Time::from_ms(600));
-    assert_eq!(b.read(CSR) & LSION, 0);
-    let security = b.try_write(BDCR, LSEON | LSECSSON);
-    assert_eq!(security, Ok(()));
-    assert_eq!(b.read(CSR) & LSION, LSION);
-}

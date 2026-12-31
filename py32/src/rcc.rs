@@ -96,6 +96,15 @@
 //! [`microsim_stm32::bypass`]. CSSON and LSECSSON have the clock security
 //! systems watch them: see [`css`].
 //!
+//! LSECSSON switches the LSI on, and so does a hardware watchdog. RCC_CSR's
+//! LSION is then set, and firmware can clear it (section 8.6.19), which leaves
+//! the watchdog its LSI. A reset leaves LSECSSON, and so sets LSION again. The
+//! manuals of the PY32F040 and the PY32F07x only have the hardware "enable" the
+//! LSI (PY32F040 Reference Manual V0.2 section 8.5.19), so LSION stays as it
+//! is there, and the LSI runs for as long as LSECSSON is set.
+// TODO: measure on hardware what LSION reads then on the PY32F040, and on the
+// PY32F031, whose manual says nothing of the bit (the model: 1).
+//!
 //! RCC_CFGR puts a clock out on the pin MCO: see [`outputs`].
 //!
 //! Not modelled, and a fault: the clock output LSCO of the chips before the
@@ -159,7 +168,7 @@
 //! - The drives of the HSE's and the LSE's crystals at 00 are the weakest, not
 //!   off, and MCO divides by up to 256.
 //! - Stop mode may start from any system clock (table 6-3).
-//! - LSECSSON switches the LSI on too (section 8.7.19).
+//! - A system reset leaves LSION (section 8.7.19).
 //! - TIM1 and TIM17 can run on the PLL (see [`pll_timers`]).
 //!
 //! What the PY32F032 has besides, and the model refuses: HSIKERON, which keeps
@@ -656,6 +665,11 @@ struct Traits {
     lse_start_up: [fn(u64) -> Time; 4],
     /// What goes on with the LSI as the LSE fails.
     lse_failure: LseFailure,
+    /// The hardware sets RCC_CSR's LSION as it switches the LSI on, for a
+    /// hardware watchdog or with LSECSSON.
+    sets_lsion: bool,
+    /// Only a power reset clears LSION.
+    keeps_lsion: bool,
     /// PWR_CR1's DBP has to be set for a write to RCC_BDCR.
     bdcr_needs_dbp: bool,
     /// How far above [`COMPSEL`] RCC_CCIPR has COMP1SEL and COMP2SEL.
@@ -721,6 +735,8 @@ const F030: Traits = Traits {
     // Datasheet V1.8 table 5-14, which gives one for any drive.
     lse_start_up: [|_| Time::from_secs(3); 4],
     lse_failure: LseFailure::Nothing,
+    sets_lsion: true,
+    keeps_lsion: false,
     bdcr_needs_dbp: true,
     compsel_shift: 0,
     an1065: true,
@@ -880,6 +896,9 @@ const F040: Traits = Traits {
     stops_without_pll: false,
     // Section 8.3.1.2.
     lse_failure: LseFailure::SysClkAndRtc,
+    // Section 8.5.19: "Hardware enable for analog LSI", without a word on the
+    // bit.
+    sets_lsion: false,
     // The start-up time of the LSE is the PY32F030's: table 5-15.
     ..F030
 };
@@ -919,6 +938,9 @@ const F031: Traits = Traits {
         |_| Time::from_us(234_200),
         |_| Time::from_us(184_700),
     ],
+    // Section 8.6.19 leaves LSION out of its table. The model has it as on the
+    // PY32F030 and the PY32F032.
+    sets_lsion: true,
     stops_on_hsi: true,
     stops_without_pll: true,
     ..F040
@@ -953,6 +975,8 @@ const F032: Traits = Traits {
         |_| Time::from_ms(700),
         |_| Time::from_ms(500),
     ],
+    // Section 8.7.19: "Reset by POR (flag bit and LSION)".
+    keeps_lsion: true,
     settles_after_reset: false,
     stops_on_low_speed: true,
     stops_on_hsi: false,
@@ -1186,8 +1210,10 @@ pub struct Rcc {
     /// clock was last enabled.
     rtc_reset_at: Time,
     rtc_enabled_at: Time,
-    /// When the LSI started, while it clocks the RTC.
+    /// When the LSI started, as RCC last asked for it.
     lsi_since: Option<Time>,
+    /// Nothing has accessed RCC since the last reset.
+    csr_is_fresh: bool,
     /// RCC_CSR but LSIRDY.
     csr: u32,
     enables: Vec<Enable>,
@@ -1343,10 +1369,7 @@ impl Rcc {
     ) -> Rcc {
         let &[irq] = description.interrupts.as_slice() else { panic!("RCC has one interrupt") };
         let enables = enables(chip, cx);
-        let word = |address: u32| {
-            let word = cx.factory.iter().find(|&&(at, _)| at == address);
-            word.map(|&(_, word)| word)
-        };
+        let word = |at: u32| cx.factory.iter().find(|each| each.0 == at).map(|each| each.1);
         let trims = traits.hsi_words.map(|address| Some(word(address?)? & traits.icscr.hsi_trim));
         let lsi_trim = traits.icscr.lsi_trim_of(traits.lsi_word.and_then(word));
         let timer_clocks = outputs::timer_clocks(&traits, cx);
@@ -1413,6 +1436,7 @@ impl Rcc {
             rtc_reset_at: Time::ZERO,
             rtc_enabled_at: Time::ZERO,
             lsi_since: None,
+            csr_is_fresh: true,
             csr: flag(Reset::PowerOn),
             enables,
             resets,
@@ -2238,10 +2262,11 @@ impl Rcc {
         if changed & value & RTCEN != 0 {
             self.rtc_enabled_at = now;
         }
-        if self.traits.f032 && changed & value & LSECSSON != 0 {
-            // PY32F032 Reference Manual (Chinese) V0.3 section 8.7.19.
-            self.csr |= LSION;
-            cx.shared_mut::<Shared>().lsi.request(Requester::Rcc, true, now);
+        if changed & LSECSSON != 0 {
+            if value & LSECSSON != 0 && self.traits.sets_lsion {
+                self.csr |= LSION;
+            }
+            self.lsi_request(value, now, cx);
         }
         self.bdcr = value & !LSERDY;
         let shared = cx.shared_mut::<Shared>();
@@ -2301,6 +2326,44 @@ impl Rcc {
         }
     }
 
+    /// Whether RCC_CSR's LSION has the LSI run or, on a chip whose hardware
+    /// does not set that, LSECSSON in RCC_BDCR `bdcr`.
+    fn lsi_wanted(&self, bdcr: u32) -> bool {
+        self.csr & LSION != 0 || !self.traits.sets_lsion && bdcr & LSECSSON != 0
+    }
+
+    fn lsi_request(&mut self, bdcr: u32, now: Time, cx: &mut BusCx) {
+        let lsi = &mut cx.shared_mut::<Shared>().lsi;
+        lsi.request(Requester::Rcc, self.lsi_wanted(bdcr), now);
+        self.lsi_since = lsi.started();
+    }
+
+    /// Have the LSI run on through a system reset for what that leaves alone.
+    fn lsi_resume(&mut self, cx: &mut BusCx) {
+        let started = self.lsi_since.unwrap_or_else(|| cx.clock.time_of_edge(cx.cycle));
+        let lsi = &mut cx.shared_mut::<Shared>().lsi;
+        if self.lsi_wanted(self.bdcr) {
+            lsi.resume(Requester::Rcc, started);
+        }
+        if Rcc::rtc_clock(self.bdcr) == Some(RtcClock::Lsi) {
+            lsi.resume(Requester::Rtc, started);
+        }
+        self.lsi_since = lsi.started();
+    }
+
+    /// Set LSION for a hardware watchdog, at the first access after a reset, as
+    /// the options may be loaded after RCC is reset.
+    ///
+    /// The watchdog itself has the LSI run, whatever firmware does to the bit.
+    fn lsion_follow(&mut self, cx: &mut BusCx) {
+        let fresh = std::mem::take(&mut self.csr_is_fresh);
+        if fresh && self.traits.sets_lsion && cx.shared::<Shared>().loaded.hardware_watchdog {
+            self.csr |= LSION;
+            let now = cx.clock.time_of_edge(cx.cycle);
+            self.lsi_request(self.bdcr, now, cx);
+        }
+    }
+
     /// Tell the RTC its clock, and ask for the LSI while it is that.
     fn rtc_publish(&mut self, cx: &mut BusCx) {
         let domain = self.rtc_domain();
@@ -2308,7 +2371,7 @@ impl Rcc {
         let shared = cx.shared_mut::<Shared>();
         let wanted = domain.source == Some(RtcClock::Lsi);
         shared.lsi.request(Requester::Rtc, wanted, now);
-        self.lsi_since = if wanted { shared.lsi.started() } else { None };
+        self.lsi_since = shared.lsi.started();
         shared.hse = self.hse.clone().filter(|_| domain.source == Some(RtcClock::Hse));
         shared.rtc = domain;
     }
@@ -2342,7 +2405,7 @@ impl Rcc {
             }
             self.csr = self.csr & !LSION | value & LSION;
             let now = cx.clock.time_of_edge(cx.cycle);
-            cx.shared_mut::<Shared>().lsi.request(Requester::Rcc, value & LSION != 0, now);
+            self.lsi_request(self.bdcr, now, cx);
         }
         if mask & RMVF != 0 {
             // TODO: measure on hardware what RMVF reads after it is set. The
@@ -2548,6 +2611,7 @@ impl Rcc {
 impl MemoryMapped for Rcc {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         let offset = addr - self.base;
+        self.lsion_follow(cx);
         self.flags_update(cx);
         let (mask, shift) = lanes(offset, size);
         Ok((self.register(offset & !3, cx)? & mask) >> shift)
@@ -2562,6 +2626,7 @@ impl MemoryMapped for Rcc {
     ) -> Result<(), PeripheralFault> {
         let offset = addr - self.base;
         let (mask, shift) = lanes(offset, size);
+        self.lsion_follow(cx);
         self.register_write(offset & !3, mask, value << shift & mask, cx)?;
         // The write may have started a clock whose flag RCC waits for, or
         // stopped the one that is put out.
@@ -2633,16 +2698,19 @@ impl Peripheral for Rcc {
                 Some(_) => shared.lse_input_give(self.bdcr & LSEON != 0),
                 None => shared.lse_pins_give(self.bdcr & LSEON != 0),
             }
-            if let Some(started) = self.lsi_since {
-                shared.lsi.resume(Requester::Rtc, started);
-            }
         }
         let shared = cx.shared_mut::<Shared>();
         shared.rtc = self.rtc_domain();
         shared.lsc_is_lse = self.bdcr & LSCOSEL != 0;
         shared.lsc_is_on = self.bdcr & LSCOEN != 0 || self.traits.f031;
         shared.lse_without_hse = self.lse_without_hse;
-        self.csr = self.csr & RESET_FLAGS | flag(cause);
+        let kept = if self.traits.keeps_lsion { RESET_FLAGS | LSION } else { RESET_FLAGS };
+        self.csr = self.csr & kept | flag(cause);
+        if self.bdcr & LSECSSON != 0 && self.traits.sets_lsion {
+            self.csr |= LSION;
+        }
+        self.csr_is_fresh = true;
+        self.lsi_resume(cx);
         self.mco.reset(cx);
         self.timer_clocks.iter_mut().for_each(|clock| clock.reset(cx));
         if let Some(calibration) = &mut self.calibration {
