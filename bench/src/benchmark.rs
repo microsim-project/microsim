@@ -33,6 +33,10 @@ impl Work {
     pub fn bytes(amount: u64) -> Self {
         Work { amount, unit: Unit::Bytes }
     }
+
+    pub fn periods(amount: u64) -> Self {
+        Work { amount, unit: Unit::Periods }
+    }
 }
 
 /// What a run's work is counted in.
@@ -42,10 +46,12 @@ pub enum Unit {
     Cycles,
     /// Bytes that a peripheral sent or received.
     Bytes,
+    /// Periods of a PWM.
+    Periods,
 }
 
 impl Unit {
-    pub const ALL: [Self; 2] = [Self::Cycles, Self::Bytes];
+    pub const ALL: [Self; 3] = [Self::Cycles, Self::Bytes, Self::Periods];
 }
 
 impl fmt::Display for Unit {
@@ -53,6 +59,7 @@ impl fmt::Display for Unit {
         f.pad(match self {
             Unit::Cycles => "cycles",
             Unit::Bytes => "bytes",
+            Unit::Periods => "periods",
         })
     }
 }

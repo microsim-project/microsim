@@ -45,6 +45,7 @@ mod rp2040;
 mod spi;
 mod stm32c031;
 mod table;
+mod timer;
 mod uart;
 mod usb;
 
@@ -65,6 +66,7 @@ fn benchmarks() -> Vec<Benchmark> {
         i2c::BENCHMARKS,
         uart::BENCHMARKS,
         usb::BENCHMARKS,
+        timer::BENCHMARKS,
     ]
     .concat()
 }
