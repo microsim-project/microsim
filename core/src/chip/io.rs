@@ -74,6 +74,12 @@ pub struct Io {
     /// The nets to watch no longer, which the chip takes after a poll and
     /// before what it is to watch.
     pub(super) unwatched: Vec<NetId>,
+    /// [`Nets::wave_changes_total`] when the watched nets were last gone
+    /// through.
+    nets_seen: u64,
+    /// Whether an edge of a clock may change a watched net, which
+    /// `nets_seen` does not tell.
+    watches_clock: bool,
     /// The waits for a change of a domain's clock.
     pub(super) clock_waits: Vec<ClockWait>,
     /// The waits for the chip to leave reset, each with the waker it left.
@@ -194,11 +200,12 @@ impl Asker {
     }
 }
 
-/// How often what `watch` is for has happened.
-fn count(watch: Watch, nets: &Nets) -> u64 {
+/// How often what `watch` is for has happened, and whether the edges of a clock
+/// are among that now.
+fn count(watch: Watch, nets: &Nets) -> (u64, bool) {
     match watch {
-        Watch::Changes(net) => nets.changes(net),
-        Watch::Wave(net) => nets.wave_changes(net),
+        Watch::Changes(net) => nets.changes_and_ticks(net),
+        Watch::Wave(net) => (nets.wave_changes(net), false),
     }
 }
 
@@ -323,6 +330,8 @@ impl Io {
             oscillator_starts: Vec::new(),
             watched: Vec::new(),
             unwatched: Vec::new(),
+            nets_seen: 0,
+            watches_clock: false,
             fresh,
             requests: vec![Requests::default(); peripherals.len()],
             reads_sources: peripherals
@@ -595,10 +604,21 @@ impl Io {
                 waker.wake();
             }
         }
-        // The waits for a net which has changed since the last poll.
+        self.wake_net_waits(cx.nets);
+    }
+
+    /// Wake the waits for a net which has changed since the last poll.
+    fn wake_net_waits(&mut self, nets: &Nets) {
+        // Most polls follow an access to a register, with no net changed.
+        let changes = nets.wave_changes_total();
+        if std::mem::replace(&mut self.nets_seen, changes) == changes && !self.watches_clock {
+            return;
+        }
+        let mut watches_clock = false;
         let kept = self.unwatched.len();
         for watched in &mut self.watched {
-            let count = count(watched.on, cx.nets);
+            let (count, ticks) = count(watched.on, nets);
+            watches_clock |= ticks;
             if std::mem::replace(&mut watched.seen, count) == count {
                 continue;
             }
@@ -607,7 +627,7 @@ impl Io {
             // watched, as most are waited for again after each change.
             if let Watch::Changes(net) = watched.on
                 && watched.waits.is_empty()
-                && cx.nets.ticks(net)
+                && ticks
             {
                 self.unwatched.push(net);
             }
@@ -615,6 +635,7 @@ impl Io {
                 waker.wake();
             }
         }
+        self.watches_clock = watches_clock;
         let gone = &self.unwatched[kept..];
         if !gone.is_empty() {
             let is_gone = |on| matches!(on, Watch::Changes(net) if gone.contains(&net));
@@ -1057,7 +1078,8 @@ impl Io {
     /// simulation is asked to tell the chip of its changes.
     fn watched(&mut self, on: Watch, cx: &BusCx, watch: &mut Vec<Watch>) -> &mut Watched {
         let index = self.watched_find(on).unwrap_or_else(|index| {
-            let seen = count(on, cx.nets);
+            let (seen, ticks) = count(on, cx.nets);
+            self.watches_clock |= ticks;
             self.watched.insert(index, Watched { on, seen, waits: Vec::new() });
             watch.push(on);
             index

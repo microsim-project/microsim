@@ -857,6 +857,9 @@ pub struct Nets {
     now: Time,
     /// How many drivers drive a clock. Most boards have none.
     clocks: u32,
+    /// How often [`Nets::wave_changes`] of any net has gone up, or whether one
+    /// carries a clock may have changed.
+    waves: u64,
     nets: Vec<Net>,
     sources: Vec<Source>,
     /// What the drivers connect their nets through, by id, and the id of each,
@@ -1161,8 +1164,7 @@ impl Nets {
         if was_unsolved || clocked {
             // Its elements never decided its voltage: its last level is put
             // right, rather than changed.
-            let state = &mut self.nets[net.index()];
-            state.put_right(state.wave(), self.now);
+            self.put_right(net, self.nets[net.index()].wave());
         }
         if was_unsolved || clocked || moves {
             self.invalidate();
@@ -1221,10 +1223,11 @@ impl Nets {
             }
             // The net was the rail all along: its last level is put right,
             // rather than changed.
-            state.put_right(state.wave(), self.now);
+            let wave = state.wave();
+            self.put_right(net, wave);
             self.reread = Reread::All;
         }
-        self.drivers.push((net, state.drivers.len() - 1));
+        self.drivers.push((net, self.nets[net.index()].drivers.len() - 1));
         DriverId(self.drivers.len() as u32 - 1)
     }
 
@@ -1327,6 +1330,7 @@ impl Nets {
                 self.report(net_id);
             } else if redriven {
                 self.nets[net_id.index()].waves += 1;
+                self.waves += 1;
                 self.report(net_id);
             }
         }
@@ -1373,6 +1377,13 @@ impl Nets {
         state.waves += 1;
         state.changes += 1 + before.1.edges_between(before.0, self.now);
         state.count_ticking(before.1, after);
+        self.waves += 1;
+    }
+
+    /// Have the last wave of `net` be `wave`: see [`Net::put_right`].
+    fn put_right(&mut self, net: NetId, wave: Wave) {
+        self.nets[net.index()].put_right(wave, self.now);
+        self.waves += 1;
     }
 
     /// Have [`Nets::change_take`] report `net`, if anyone wants to be told.
@@ -1654,9 +1665,18 @@ impl Nets {
     /// stops, whatever level it does that at.
     #[inline]
     pub fn changes(&self, net: NetId) -> u64 {
-        // A chip asks for each pin that it watches whenever it is polled.
+        self.changes_and_ticks(net).0
+    }
+
+    /// [`Nets::changes`], and whether `net` ticks: it carries a clock now, or
+    /// an input on it reads one, so that each edge is a change.
+    #[inline]
+    pub(crate) fn changes_and_ticks(&self, net: NetId) -> (u64, bool) {
+        // A chip asks this for each pin that it watches after any net changes.
+        // Two methods would look the net up twice.
         let state = &self.nets[net.index()];
-        if state.ticks() { state.changes + self.running_edges(net) } else { state.changes }
+        let ticks = state.ticks();
+        (if ticks { state.changes + self.running_edges(net) } else { state.changes }, ticks)
     }
 
     /// How many edges the clocks on `net` have had that are not over.
@@ -1673,6 +1693,14 @@ impl Nets {
         self.nets[net.index()].waves
     }
 
+    /// How often anything has happened on any net, other than the edges of a
+    /// clock. While it stays the same, so does [`Nets::changes`] of each net
+    /// that does not tick, and no net starts or stops to tick.
+    #[inline]
+    pub(crate) fn wave_changes_total(&self) -> u64 {
+        self.waves
+    }
+
     /// The clocks that `net` carries and that the inputs that read it read on
     /// it now, and since when.
     fn ticking(&self, net: NetId) -> impl Iterator<Item = (Time, Wave)> {
@@ -1682,12 +1710,6 @@ impl Nets {
         // A supply may have thousands of inputs, and no clock on any.
         let waves = state.ticks().then(|| std::iter::once(state.track.last()).chain(inputs));
         waves.into_iter().flatten().filter(|(_, wave)| wave.clock().is_some())
-    }
-
-    /// Whether `net` carries a clock now, or an input on it reads one, so that
-    /// each of its edges is a change.
-    pub(crate) fn ticks(&self, net: NetId) -> bool {
-        self.nets[net.index()].ticks()
     }
 
     /// The next edge after now of a clock on `net`, or of what an input on it

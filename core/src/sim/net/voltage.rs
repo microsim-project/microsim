@@ -401,6 +401,7 @@ impl Nets {
         state.clocking.get_or_insert_default().ticking += 1;
         state.waves += 1;
         state.changes += 1;
+        self.waves += 1;
         self.report(net);
     }
 

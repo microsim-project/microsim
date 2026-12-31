@@ -106,7 +106,7 @@ impl Nets {
         for (net, wave) in waves {
             match time {
                 Some(time) => self.wave_change(net, wave, time),
-                None => self.nets[net.index()].put_right(wave, self.now),
+                None => self.put_right(net, wave),
             }
         }
         self.invalidate();
