@@ -17,6 +17,7 @@ use super::*;
 use crate::tests::{config, crystal_add, release, rom_with};
 
 mod device;
+mod host;
 mod registers;
 
 const DPSRAM: u32 = 0x5010_0000;
@@ -50,13 +51,29 @@ const AVAILABLE: u32 = 1 << 10;
 
 struct Bench {
     chip: Standalone,
-    host: Host,
+    /// What is on the bus if the RP2040 is the device.
+    host: Option<Host>,
 }
 
 impl Bench {
     /// An RP2040 with its USB controller out of reset and clocked, and a host
     /// that has done nothing yet.
     fn new() -> Bench {
+        let mut bench = Bench::unplugged();
+        let [dp, dm] = bench.pads();
+        let rails = bench.chip.rails;
+        let mut j1 = bench.chip.sim.component_build("J1", None).on(rails);
+        let pulls = Electrical { pull_down: 15_000.0, ..Electrical::PLACEHOLDER };
+        for net in [dp, dm] {
+            let pull_down = j1.driver_add(net, pulls);
+            j1.drive(pull_down, Drive::PullDown);
+        }
+        bench.host = Some(Host::new(&mut j1, Pins { dp, dm }, "a USB host"));
+        bench
+    }
+
+    /// The same with nothing on the bus.
+    fn unplugged() -> Bench {
         // wfi, and a branch back to it.
         let mut chip = Standalone::new(config(&rom_with(&[0x30, 0xBF, 0xFD, 0xE7]))).unwrap();
         crystal_add(&mut chip, Crystal::new(Frequency::from_mhz(12)));
@@ -76,14 +93,15 @@ impl Bench {
         chip.write(CLK_SYS_CTRL, Size::Word, 1).unwrap();
         chip.write(CLK_USB_CTRL, Size::Word, CLK_USB_ON).unwrap();
         release(&mut chip, "USBCTRL");
-        let [dp, dm] = crate::rp2040::USB.map(|name| chip.pad(name).unwrap());
-        let mut j1 = chip.sim.component_build("J1", None).on(chip.rails);
-        // The model's levels take no side between two pulls, so the host has
-        // only the pull-down of DM.
-        let pull_down = j1.driver_add(dm, Electrical::PLACEHOLDER);
-        j1.drive(pull_down, Drive::PullDown);
-        let host = Host::new(&mut j1, Pins { dp, dm }, "a USB host");
-        Bench { chip, host }
+        Bench { chip, host: None }
+    }
+
+    fn pads(&self) -> [NetId; 2] {
+        crate::rp2040::USB.map(|name| self.chip.pad(name).unwrap())
+    }
+
+    fn host(&self) -> Host {
+        self.host.clone().expect("the RP2040 is the device")
     }
 
     /// The same with the controller set up, but not attached.
@@ -191,7 +209,7 @@ impl Bench {
     where
         F: Future<Output = T> + Send + 'static,
     {
-        let host = self.host.clone();
+        let host = self.host();
         let mut part = self.chip.sim.component_build("the test's script", None);
         let task = part.spawn(move |_| script(host));
         for _ in 0..20_000 {

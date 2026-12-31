@@ -43,6 +43,9 @@ What changes for users of `microsim-rp`.
   datasheet does so. The Pico SDK's `stdio_usb` and TinyUSB do not.
 - RP2040: the USB device's isochronous endpoints and its remote wakeup are
   modelled. They were faults.
+- RP2040: the USB controller can be a host, so far without transactions. It
+  pulls the lines down, tells of a full-speed or low-speed device that attaches
+  or detaches, resets it and sends it frames. It was a fault.
 - RP2040: a corrupted ACK hangs the USB controller until RESETS resets it, and
   is a finding of the kind `Erratum` (RP2040-E15). It was a fault.
 

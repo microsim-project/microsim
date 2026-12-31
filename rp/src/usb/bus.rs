@@ -1,4 +1,5 @@
-//! The device's side of the bus: RP2040 datasheet section 4.1.2.8.
+//! What the controller does on the bus, and the device's side of it: RP2040
+//! datasheet section 4.1.2.8.
 
 use std::future::pending;
 use std::pin::Pin;
@@ -12,12 +13,12 @@ use microsim_proto::usb::{Event, LineState, Role, Transceiver};
 
 use super::buffers::{Answer, Endpoint};
 use super::{
-    ACK_REC, BIT_STUFF_ERROR, BUS_RESET, CONNECTED, CRC_ERROR, Controller, DATA_SEQ_ERROR, LOSABLE,
-    RESUME, RX_TIMEOUT, SETUP_REC, TRANS_COMPLETE, Usb, Wires, sys_check,
+    ACK_REC, BIT_STUFF_ERROR, BUS_RESET, CONNECTED, CRC_ERROR, Controller, DATA_SEQ_ERROR, RESUME,
+    RX_TIMEOUT, SETUP_REC, TRANS_COMPLETE, Usb, Wires, host, sys_check,
 };
 
-type Bus = Transceiver<Cx<Controller>>;
-type Part<'a> = Pin<Box<dyn Future<Output = ()> + Send + 'a>>;
+pub(super) type Bus = Transceiver<Cx<Controller>>;
+pub(super) type Part<'a> = Pin<Box<dyn Future<Output = ()> + Send + 'a>>;
 
 /// How long the device signals a remote wakeup. USB 2.0 has it "at least 1 ms
 /// but for no more than 15 ms" (section 7.1.7.7), and the RP2040 datasheet does
@@ -25,15 +26,26 @@ type Part<'a> = Pin<Box<dyn Future<Output = ()> + Send + 'a>>;
 const WAKE: Time = Time::from_ms(10);
 
 /// Take part in what happens on the bus, for as long as the device is attached
-/// to it.
+/// to it or the controller is its host.
 pub(crate) async fn run(cx: Cx<Controller>) {
     let wires = cx.regs(|controller| controller.usb.block.wires);
+    let mut role = None;
     loop {
-        attached(cx, wires, true).await;
-        cx.drive(wires.pull_up, Drive::PullUp);
-        let either: [Part; 2] = [Box::pin(attached(cx, wires, false)), Box::pin(listen(cx, wires))];
+        role = role_other(cx, wires, role).await;
+        let acts: Part = match role {
+            None => continue,
+            Some(Role::Device) => {
+                cx.drive(wires.pull_up, Drive::PullUp);
+                Box::pin(listen(cx, wires))
+            }
+            Some(Role::Host) => Box::pin(host::run(cx, wires)),
+        };
+        let ends = async { _ = role_other(cx, wires, role).await };
+        let either: [Part; 2] = [Box::pin(ends), acts];
         first(either).await;
-        cx.drive(wires.pull_up, Drive::HighZ);
+        for driver in wires.pull_downs.into_iter().chain([wires.pull_up]) {
+            cx.drive(driver, Drive::HighZ);
+        }
         wires.connection.release(&cx);
         act(cx, |usb| {
             usb.detached();
@@ -42,17 +54,18 @@ pub(crate) async fn run(cx: Cx<Controller>) {
     }
 }
 
-/// Wait for the device to be attached, or not. RESETS can detach it too.
-async fn attached(cx: Cx<Controller>, wires: Wires, wanted: bool) {
+/// Wait for another role on the bus than `role`, and return it. RESETS can end
+/// one too.
+async fn role_other(cx: Cx<Controller>, wires: Wires, role: Option<Role>) -> Option<Role> {
     loop {
         let changes = [cx.written(), cx.changed(wires.held.0)];
         let is = cx.access(|controller, bus| {
             controller.usb.block.sync(bus);
-            controller.usb.block.is_attached()
+            controller.usb.block.role()
         });
-        let held = cx.level(wires.held.0) == Level::High;
-        if (is && !held) == wanted {
-            return;
+        let is = is.filter(|_| cx.level(wires.held.0) != Level::High);
+        if is != role {
+            return is;
         }
         first(changes).await;
     }
@@ -282,7 +295,7 @@ async fn handshake(bus: &mut Bus, pid: HandshakePid) {
 }
 
 /// Change the registers as the bus has it.
-fn act(cx: Cx<Controller>, act: impl FnOnce(&mut Usb)) {
+pub(super) fn act(cx: Cx<Controller>, act: impl FnOnce(&mut Usb)) {
     change(cx, |controller| act(&mut controller.usb.block));
 }
 
@@ -291,11 +304,11 @@ fn act(cx: Cx<Controller>, act: impl FnOnce(&mut Usb)) {
 fn change(cx: Cx<Controller>, change: impl FnOnce(&mut Controller)) {
     cx.access(|controller, bus| {
         controller.usb.block.sync(bus);
-        let before = controller.usb.block.status;
+        let before = controller.usb.block.losable();
         change(controller);
         let usb = &mut controller.usb.block;
         usb.note(bus.cycle);
-        if usb.status & !before & LOSABLE != 0 {
+        if usb.losable() & !before != 0 {
             sys_check(bus);
         }
     });

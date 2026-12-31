@@ -44,7 +44,7 @@ fn a_reset_of_the_bus_sets_bus_reset_and_connects_the_device() {
     bench.set(SIE_CTRL + SET, PULLUP_EN);
     assert_eq!(bench.get(SIE_STATUS) & (BUS_RESET | CONNECTED), 0);
     assert!(!bench.interrupted());
-    let mut host = bench.host.clone();
+    let mut host = bench.host();
     let mut part = bench.chip.sim.component_build("the test's script", None);
     part.spawn(move |_| async move { host.reset().await });
     // While the bus is in reset, SE0 (USB 2.0 section 7.1.7.5).
@@ -519,7 +519,7 @@ fn an_abort_is_done_once_the_transaction_has_ended() {
     let mut bench = Bench::attached();
     bench.put(EP1_IN_CTRL, BULK);
     bench.arm(EP1_IN, FULL | AVAILABLE | 64);
-    let mut host = bench.host.clone();
+    let mut host = bench.host();
     let mut part = bench.chip.sim.component_build("the test's script", None);
     part.spawn(move |_| async move {
         host.r#in(&mut Pipe::new(0, 1)).await.unwrap();

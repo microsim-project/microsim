@@ -8,7 +8,7 @@ const NOT_YET: &str = "U1 (RP2040): USBCTRL_REGS: ";
 #[test]
 fn the_registers_reset_to_0() {
     let mut bench = Bench::new();
-    for register in REGISTERS {
+    for register in REGISTERS.iter().filter(|register| register.reset.is_some()) {
         assert_eq!(bench.get(register.offset), 0, "{}", register.name);
     }
 }
@@ -20,7 +20,7 @@ fn the_registers_hold_what_is_written() {
     let mut bench = Bench::new();
     for (offset, bits) in [
         (ADDR_ENDP, 0x7F),
-        (MAIN_CTRL, 1),
+        (MAIN_CTRL, 3),
         (SIE_CTRL, 0xF804_0000),
         (EP_ABORT, 0xFFFF_FFFF),
         (EP_STALL_ARM, 3),
@@ -76,14 +76,15 @@ fn no_other_bit_of_sie_ctrl_can_be_written_in_reset() {
 /// The module lists what is not modelled. The bits are those of tables 419,
 /// 421, 424 and 435.
 #[test]
-fn host_mode_and_the_overrides_of_the_phy_are_not_modelled() {
+fn transactions_of_the_host_and_the_overrides_of_the_phy_are_not_modelled() {
     let mut bench = Bench::new();
     for (offset, value, what) in [
-        (MAIN_CTRL, 1 << 1, "the USB controller in host mode (HOST_NDEVICE)"),
         (MAIN_CTRL, 1 << 31, "the USB controller with timings for simulation (SIM_TIMING)"),
         (ADDR_ENDP, 1 << 16, "ENDPOINT of ADDR_ENDP, for host mode"),
-        (SIE_CTRL, 1, "a bit of SIE_CTRL for host mode"),
-        (SIE_CTRL, 1 << 15, "a bit of SIE_CTRL for host mode"),
+        (SIE_CTRL, 1, "a transaction of the USB host"),
+        (SIE_CTRL, 1 << 6, "a low-speed USB device behind a hub (PREAMBLE_EN)"),
+        (SIE_CTRL, 1 << 11, "the switch of VBUS by the USB host (VBUS_EN)"),
+        (SIE_CTRL, 1 << 15, "a bit of SIE_CTRL for host mode while the USB controller is a device"),
         (SIE_CTRL, 1 << 12, "remote wakeup (RESUME) on a USB that is not suspended"),
         (SIE_CTRL, 1 << 17, "the weaker pull-up of the USB PHY (RPU_OPT)"),
         (SIE_CTRL, 1 << 26, "the direct drive of the USB pins (DIRECT_EN, DIRECT_DP, DIRECT_DM)"),
@@ -161,15 +162,15 @@ fn the_dpsram_cannot_be_used_in_reset() {
 fn the_pull_up_attaches_the_device() {
     let mut bench = Bench::ready();
     let dp = bench.chip.pad("USB_DP").unwrap();
-    assert_eq!(bench.chip.sim.nets().level(dp), Level::Floating);
+    // The host pulls it down.
+    assert_eq!(bench.chip.sim.nets().level(dp), Level::Low);
     bench.set(SIE_CTRL + SET, PULLUP_EN);
     bench.wait(Time::from_us(1));
-    assert_eq!(bench.chip.sim.nets().level(dp), Level::High);
     // J: DP is high.
     assert_eq!(bench.get(SIE_STATUS) >> 2 & 3, 1);
     bench.set(SIE_CTRL + CLEAR, PULLUP_EN);
     bench.wait(Time::from_us(1));
-    assert_eq!(bench.chip.sim.nets().level(dp), Level::Floating);
+    assert_eq!(bench.chip.sim.nets().level(dp), Level::Low);
 }
 
 /// The example of section 4.1.3.2.1 sets all of this up before the pull-up.
@@ -210,7 +211,10 @@ fn a_device_needs_a_clock_of_48_megahertz() {
         bench.chip.write(register, Size::Word, back).unwrap();
         bench.set(SIE_CTRL + SET, PULLUP_EN);
         let error = bench.chip.write(register, Size::Word, value).unwrap_err().to_string();
-        assert!(error.contains("a change of clk_usb while a USB device is attached"), "{error}");
+        assert!(
+            error.contains("a change of clk_usb while the USB controller is on the bus"),
+            "{error}"
+        );
         bench.set(SIE_CTRL + CLEAR, PULLUP_EN);
         bench.chip.write(register, Size::Word, value).unwrap();
     }
@@ -227,7 +231,7 @@ fn a_reset_by_resets_detaches_the_device() {
     bench.wait(Time::from_us(1));
     assert_ne!(bench.chip.sim.nets().level(dp), Level::High);
     release(&mut bench.chip, "USBCTRL");
-    for register in REGISTERS {
+    for register in REGISTERS.iter().filter(|register| register.reset.is_some()) {
         assert_eq!(bench.get(register.offset), 0, "{}", register.name);
     }
     // An SRAM has no reset.

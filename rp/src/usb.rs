@@ -1,8 +1,10 @@
-//! The USB controller as a full-speed device: RP2040 datasheet section 4.1.
+//! The USB controller, as a full-speed device or a host: RP2040 datasheet
+//! section 4.1.
 //!
 //! It has two blocks on the bus, the registers and the DPSRAM. This has the
 //! registers, [`buffers`] what the controller does with the buffers that the
-//! DPSRAM holds and describes, and [`bus`] its side of the bus.
+//! DPSRAM holds and describes, [`bus`] what it does on the bus, and [`host`]
+//! that in host mode.
 //!
 //! The controller runs on `clk_usb`, in a clock domain of its own. That has to
 //! be at 48 MHz (section 4.1.2.1), and is a fault otherwise. The model goes at
@@ -31,6 +33,13 @@
 //! hung controller stays attached, but takes and sends nothing until RESETS
 //! resets it.
 //!
+//! In host mode, which HOST_NDEVICE of MAIN_CTRL selects, the controller pulls
+//! both lines down with PULLDOWN_EN of SIE_CTRL, and is on the bus from then
+//! on. SPEED of SIE_STATUS says what device is there. A write of 1 to it clears
+//! HOST_CONN_DIS alone, as TinyUSB reads the speed after that. The host resets
+//! a device as it attaches, and with RESET_BUS. It wakes no suspended device: a
+//! frame sent to one is a finding of the device.
+//!
 //! The registers of the type WC have a bit cleared by a write of 1 to it. The
 //! alias for the atomic clear does that too, for the bits it names: the
 //! datasheet's example and TinyUSB clear them so.
@@ -46,7 +55,8 @@
 //!
 //! Not modelled, and a fault:
 //!
-//! - host mode, and the registers that only it has
+//! - the transactions of host mode, and the registers for them
+//! - PREAMBLE_EN and VBUS_EN of SIE_CTRL, for a hub and to switch VBUS by a pin
 //! - remote wakeup (RESUME of SIE_CTRL) while the bus is not suspended
 //! - the overrides and the trim of the PHY, its weaker pull-up (RPU_OPT) and
 //!   the direct drive of its pins
@@ -65,7 +75,14 @@
 // a remote wakeup (the model: 10 ms), when RESUME of SIE_CTRL clears itself
 // (the model: at once), and what it does if the bus is not suspended, whether
 // a hung controller sets a bit of SIE_STATUS for the corrupted ACK or answers
-// EP_ABORT (the model: neither), and of an
+// EP_ABORT (the model: neither), in host mode whether the host resets a device
+// by itself as it attaches (the model: yes, as TinyUSB never sets RESET_BUS and
+// a device answers nothing before a reset), for how long it drives a reset (the
+// model: 10 ms) and whether RESET_BUS reads as 1 for that time (the model: no),
+// how long after a device attaches SPEED says so (the model: 2.5 µs), whether
+// the frame number of SOF_WR is that of the next frame (the model: yes),
+// whether a keep-alive counts as a frame (the model: no), and whether the host
+// drives the resume on after a remote wakeup (the model: no), and of an
 // isochronous endpoint, whether an IN has the data PID of its buffer control
 // register (the model: yes), whether an IN ends with a status phase (the model:
 // yes, though section 4.1.2.8.2 has it "go to idle", as its buffer would never
@@ -77,7 +94,7 @@ use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
 use microsim_core::sim::Time;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
 use microsim_core::{Finding, FindingKind, PeripheralFault, sim};
-use microsim_proto::usb::{Connection, Pins};
+use microsim_proto::usb::{Connection, Pins, Role, Speed};
 
 use crate::Shared;
 use crate::bus::{Block, Bus, Modelled, Refused};
@@ -85,6 +102,7 @@ use crate::clocks::USB_HZ;
 
 mod buffers;
 mod bus;
+mod host;
 #[cfg(test)]
 mod tests;
 
@@ -93,6 +111,7 @@ pub(crate) use bus::run;
 
 const ADDR_ENDP: u32 = 0x00;
 const MAIN_CTRL: u32 = 0x40;
+const SOF_WR: u32 = 0x44;
 const SOF_RD: u32 = 0x48;
 const SIE_CTRL: u32 = 0x4C;
 const SIE_STATUS: u32 = 0x50;
@@ -113,6 +132,7 @@ const INTS: u32 = 0x98;
 pub(crate) const REGISTERS: &[Modelled] = &[
     Modelled { name: "ADDR_ENDP", offset: ADDR_ENDP, reset: Some(0) },
     Modelled { name: "MAIN_CTRL", offset: MAIN_CTRL, reset: Some(0) },
+    Modelled { name: "SOF_WR", offset: SOF_WR, reset: None },
     Modelled { name: "SOF_RD", offset: SOF_RD, reset: Some(0) },
     Modelled { name: "SIE_CTRL", offset: SIE_CTRL, reset: Some(0) },
     Modelled { name: "SIE_STATUS", offset: SIE_STATUS, reset: Some(0) },
@@ -130,6 +150,9 @@ pub(crate) const REGISTERS: &[Modelled] = &[
     Modelled { name: "INTS", offset: INTS, reset: Some(0) },
 ];
 
+/// COUNT of SOF_WR and SOF_RD (tables 422 and 423).
+const FRAME: u16 = 0x7FF;
+
 /// ADDRESS of ADDR_ENDP (table 419).
 const ADDRESS: u32 = 0x7F;
 
@@ -146,8 +169,14 @@ const EP0_INT_2BUF: u32 = 1 << 28;
 const EP0_INT_NAK: u32 = 1 << 27;
 const TRANSCEIVER_PD: u32 = 1 << 18;
 const PULLUP_EN: u32 = 1 << 16;
-/// It clears itself, and so is not in what the model keeps.
+const PULLDOWN_EN: u32 = 1 << 15;
+// These two clear themselves, and so are not in what the model keeps.
+const RESET_BUS: u32 = 1 << 13;
 const WAKE: u32 = 1 << 12;
+const KEEP_ALIVE_EN: u32 = 1 << 10;
+const SOF_EN: u32 = 1 << 9;
+/// The bits for host mode.
+const HOST_BITS: u32 = PULLDOWN_EN | RESET_BUS | KEEP_ALIVE_EN | SOF_EN;
 const SIE_CTRL_BITS: u32 = EP0_INT_STALL
     | EP0_DOUBLE_BUF
     | EP0_INT_1BUF
@@ -155,12 +184,15 @@ const SIE_CTRL_BITS: u32 = EP0_INT_STALL
     | EP0_INT_NAK
     | TRANSCEIVER_PD
     | PULLUP_EN
-    | WAKE;
+    | WAKE
+    | HOST_BITS;
 /// What the rest of SIE_CTRL is, for the fault.
-const SIE_CTRL_UNMODELLED: [(u32, &str); 4] = [
+const SIE_CTRL_UNMODELLED: [(u32, &str); 6] = [
     (7 << 24, "the direct drive of the USB pins (DIRECT_EN, DIRECT_DP, DIRECT_DM)"),
     (1 << 17, "the weaker pull-up of the USB PHY (RPU_OPT)"),
-    (0xAF5F, "a bit of SIE_CTRL for host mode"),
+    (1 << 11, "the switch of VBUS by the USB host (VBUS_EN)"),
+    (1 << 6, "a low-speed USB device behind a hub (PREAMBLE_EN)"),
+    (0x11F, "a transaction of the USB host"),
     (!SIE_CTRL_BITS, "a reserved bit of SIE_CTRL"),
 ];
 
@@ -175,6 +207,9 @@ const TRANS_COMPLETE: u32 = 1 << 18;
 const SETUP_REC: u32 = 1 << 17;
 const CONNECTED: u32 = 1 << 16;
 const RESUME: u32 = 1 << 11;
+const SPEED: u32 = 3 << 8;
+const LOW_SPEED: u32 = 1 << 8;
+const FULL_SPEED: u32 = 2 << 8;
 const SUSPENDED: u32 = 1 << 4;
 const VBUS_DETECTED: u32 = 1 << 0;
 
@@ -193,11 +228,15 @@ const INT_DEV_SOF: u32 = 1 << 17;
 const INT_DEV_SUSPEND: u32 = 1 << 14;
 const INT_DEV_CONN_DIS: u32 = 1 << 13;
 const INT_BUFF_STATUS: u32 = 1 << 4;
+const INT_HOST_SOF: u32 = 1 << 2;
+const INT_HOST_CONN_DIS: u32 = 1 << 0;
+/// The interrupt of RESUME in SIE_STATUS, DEV_RESUME_FROM_HOST or HOST_RESUME.
+const INT_DEV_RESUME: u32 = 1 << 15;
+const INT_HOST_RESUME: u32 = 1 << 1;
 const INTERRUPTS: u32 = 0xF_FFFF;
 /// The interrupts whose source is a bit of SIE_STATUS, with the bit.
-const FROM_STATUS: [(u32, u32); 9] = [
+const FROM_STATUS: [(u32, u32); 8] = [
     (1 << 16, SETUP_REC),
-    (1 << 15, RESUME),
     (1 << 12, BUS_RESET),
     (1 << 11, VBUS_DETECTED),
     (1 << 9, CRC_ERROR),
@@ -213,6 +252,9 @@ const DPSRAM_SIZE: usize = 0x1000;
 
 /// The pull-up on DP with RPU_OPT clear, "1K2" (table 424).
 const PULL_UP: Electrical = Electrical { pull_up: 1200.0, ..Electrical::PLACEHOLDER };
+
+/// The pull-downs on DP and DM: RPD of USB 2.0 table 7-7.
+const PULL_DOWN: Electrical = Electrical { pull_down: 15_000.0, ..Electrical::PLACEHOLDER };
 
 /// What tells the controller that RESETS holds it in reset: a net inside the
 /// chip, which is high then.
@@ -230,12 +272,14 @@ impl Held {
     }
 }
 
-/// What the device is wired to.
+/// What the controller is wired to.
 #[derive(Clone, Copy)]
 struct Wires {
     pins: Pins,
     connection: Connection,
     pull_up: DriverId,
+    /// Those on DP and DM.
+    pull_downs: [DriverId; 2],
     held: Held,
 }
 
@@ -253,7 +297,13 @@ pub(crate) struct Usb {
     pwr: u32,
     /// The bits of SIE_STATUS of the type WC.
     status: u32,
+    /// The number of the last frame, and in host mode that of the next.
     frame: u16,
+    frame_next: u16,
+    /// The device on the host's bus.
+    speed: Option<Speed>,
+    /// The host is to reset the bus, or does.
+    resets_bus: bool,
     /// The bus is suspended, whatever firmware has cleared of SIE_STATUS.
     suspended: bool,
     /// Firmware has set RESUME of SIE_CTRL, and the device is to wake the host
@@ -262,8 +312,8 @@ pub(crate) struct Usb {
     /// It has met erratum RP2040-E15, and "must be reset".
     hung: bool,
     buffers: Buffers,
-    /// DEV_SOF, DEV_SUSPEND and DEV_CONN_DIS of INTR, which are bits of their
-    /// own.
+    /// DEV_SOF, DEV_SUSPEND, DEV_CONN_DIS, HOST_SOF and HOST_CONN_DIS of INTR,
+    /// which are bits of their own.
     latched: u32,
     inte: u32,
     intf: u32,
@@ -286,7 +336,9 @@ impl Usb {
     ) -> Usb {
         let pins = Pins { dp, dm };
         let connection = Connection::new(sim, pins, "the RP2040's USB controller");
-        let wires = Wires { pins, connection, pull_up: sim.driver_add(dp, PULL_UP), held };
+        let pull_up = sim.driver_add(dp, PULL_UP);
+        let pull_downs = [dp, dm].map(|net| sim.driver_add(net, PULL_DOWN));
+        let wires = Wires { pins, connection, pull_up, pull_downs, held };
         Usb::with(interrupt, wires)
     }
 
@@ -303,6 +355,9 @@ impl Usb {
             pwr: 0,
             status: 0,
             frame: 0,
+            frame_next: 0,
+            speed: None,
+            resets_bus: false,
             suspended: false,
             wakes: false,
             hung: false,
@@ -331,31 +386,81 @@ impl Usb {
         self.sie_ctrl & PULLUP_EN != 0
     }
 
-    /// Whether the model has the controller as it is set up, which it only
-    /// needs while the device is attached.
-    fn check(&self, cx: &BusCx) -> Result<(), Refused> {
-        if !self.is_attached() {
-            return Ok(());
-        }
-        let vbus = VBUS_DETECT_OVERRIDE_EN | VBUS_DETECT;
-        Err(Refused::Unmodelled(if self.main_ctrl & CONTROLLER_EN == 0 {
-            "a USB device attached with the controller disabled (CONTROLLER_EN)"
-        } else if self.muxing != TO_PHY | SOFTCON {
-            "a USB device attached with USB_MUXING other than TO_PHY and SOFTCON"
-        } else if self.pwr & vbus != vbus {
-            "a USB device attached without VBUS_DETECT and its override in USB_PWR"
-        } else if self.sie_ctrl & TRANSCEIVER_PD != 0 {
-            "a USB device attached with its transceiver powered down (TRANSCEIVER_PD)"
-        } else if !cx.shared::<Shared>().clocks.usb_runs(cx.time()) {
-            "a USB device attached without a clk_usb of 48 MHz"
-        } else {
-            return Ok(());
-        }))
+    fn is_host(&self) -> bool {
+        self.main_ctrl & HOST_NDEVICE != 0
     }
 
-    /// Tell the clocks that the device has attached, or detached.
+    /// What the controller is on the bus, if it is on it.
+    fn role(&self) -> Option<Role> {
+        if self.is_attached() {
+            Some(Role::Device)
+        } else if self.sie_ctrl & PULLDOWN_EN != 0 {
+            Some(Role::Host)
+        } else {
+            None
+        }
+    }
+
+    /// Whether the model has the controller as it is set up, which it only
+    /// needs while it is on the bus.
+    fn check(&self, cx: &BusCx) -> Result<(), Refused> {
+        let modes = if self.is_host() {
+            let without = self.sie_ctrl & PULLDOWN_EN == 0;
+            [
+                (self.is_attached(), "the pull-up of a USB device (PULLUP_EN) in host mode"),
+                (
+                    without && self.sie_ctrl & HOST_BITS != 0,
+                    "a USB host without its pull-downs (PULLDOWN_EN)",
+                ),
+            ]
+        } else {
+            let what = "a bit of SIE_CTRL for host mode while the USB controller is a device";
+            [(self.sie_ctrl & HOST_BITS != 0, what), (false, "")]
+        };
+        if let Some((_, what)) = modes.iter().find(|(is, _)| *is) {
+            return Err(Refused::Unmodelled(what));
+        }
+        let Some(role) = self.role() else { return Ok(()) };
+        let vbus = VBUS_DETECT_OVERRIDE_EN | VBUS_DETECT;
+        let runs = cx.shared::<Shared>().clocks.usb_runs(cx.time());
+        let checks = [
+            (
+                self.main_ctrl & CONTROLLER_EN == 0,
+                "a USB device attached with the controller disabled (CONTROLLER_EN)",
+                "a USB host with the controller disabled (CONTROLLER_EN)",
+            ),
+            (
+                self.muxing != TO_PHY | SOFTCON,
+                "a USB device attached with USB_MUXING other than TO_PHY and SOFTCON",
+                "a USB host with USB_MUXING other than TO_PHY and SOFTCON",
+            ),
+            (
+                role == Role::Device && self.pwr & vbus != vbus,
+                "a USB device attached without VBUS_DETECT and its override in USB_PWR",
+                "",
+            ),
+            (
+                self.sie_ctrl & TRANSCEIVER_PD != 0,
+                "a USB device attached with its transceiver powered down (TRANSCEIVER_PD)",
+                "a USB host with its transceiver powered down (TRANSCEIVER_PD)",
+            ),
+            (
+                !runs,
+                "a USB device attached without a clk_usb of 48 MHz",
+                "a USB host without a clk_usb of 48 MHz",
+            ),
+        ];
+        match checks.iter().find(|(is, ..)| *is) {
+            None => Ok(()),
+            Some((_, device, host)) => {
+                Err(Refused::Unmodelled(if role == Role::Device { device } else { host }))
+            }
+        }
+    }
+
+    /// Tell the clocks that the controller is on the bus, or not any more.
     fn share(&self, cx: &mut BusCx) {
-        let attached = self.is_attached();
+        let attached = self.role().is_some();
         if cx.shared::<Shared>().usb_attached != attached {
             cx.shared_mut::<Shared>().usb_attached = attached;
         }
@@ -393,6 +498,7 @@ impl Usb {
 
     fn detached(&mut self) {
         (self.suspended, self.wakes) = (false, false);
+        (self.speed, self.resets_bus) = (None, false);
         if self.status & CONNECTED != 0 {
             self.status &= !CONNECTED;
             self.latched |= INT_DEV_CONN_DIS;
@@ -404,7 +510,51 @@ impl Usb {
         self.latched |= INT_DEV_SOF;
     }
 
+    // ---- what it does as the host ----
+
+    /// A device has attached to the host at `speed`, or detached.
+    fn speed_set(&mut self, speed: Option<Speed>) {
+        self.speed = speed;
+        self.resets_bus = false;
+        self.suspended = false;
+        // "raised when a device is connected or disconnected (i.e. when
+        // SIE_STATUS.SPEED changes)"
+        self.latched |= INT_HOST_CONN_DIS;
+    }
+
+    /// "Host and device will go into suspend if neither Keep Alive / SOF frames
+    /// are enabled" (table 425).
+    fn host_suspend(&mut self) {
+        self.suspended = true;
+        self.status |= SUSPENDED;
+    }
+
+    /// "Host: Device has initiated a remote resume" (table 425).
+    fn host_resume(&mut self) {
+        self.suspended = false;
+        self.status |= RESUME;
+    }
+
+    /// Whether the host starts frames on a bus at `speed`.
+    fn starts_frames(&self, speed: Speed) -> bool {
+        let enable = if speed == Speed::Full { SOF_EN } else { KEEP_ALIVE_EN };
+        self.sie_ctrl & enable != 0
+    }
+
+    /// The host has sent the start of `frame`. It "will increment the frame
+    /// number by 1 each time" (table 418).
+    fn frame_sent(&mut self, frame: u16) {
+        self.frame = frame;
+        self.frame_next = (frame + 1) & FRAME;
+        self.latched |= INT_HOST_SOF;
+    }
+
     // ---- the interrupt ----
+
+    /// The events that erratum RP2040-E16 lists as able to be lost.
+    fn losable(&self) -> u32 {
+        self.status & LOSABLE | self.latched & INT_HOST_SOF
+    }
 
     fn vbus_detected(&self) -> bool {
         self.pwr & VBUS_DETECT_OVERRIDE_EN != 0 && self.pwr & VBUS_DETECT != 0
@@ -419,6 +569,10 @@ impl Usb {
             .iter()
             .filter(|(_, source)| status & source != 0)
             .fold(self.latched, |interrupts, (interrupt, _)| interrupts | interrupt)
+            | any(
+                status & RESUME != 0,
+                if self.is_host() { INT_HOST_RESUME } else { INT_DEV_RESUME },
+            )
             | any(self.buffers.status() != 0, INT_BUFF_STATUS)
             | any(self.buffers.abort_done != 0, INT_ABORT_DONE)
             | any(self.buffers.stall_nak != 0, INT_EP_STALL_NAK)
@@ -440,10 +594,15 @@ impl Usb {
     /// bus. The Pico SDK's workaround for erratum RP2040-E5 has DP in the lower
     /// bit, and DM in the higher.
     fn status(&self, cx: &BusCx) -> u32 {
-        let high = |net, bit: u32| if cx.nets.level(net) == Level::High { bit } else { 0 };
-        let Pins { dp, dm } = self.wires.pins;
-        let lines = if self.is_attached() { high(dp, 1 << 2) | high(dm, 1 << 3) } else { 0 };
-        self.status | lines | if self.vbus_detected() { VBUS_DETECTED } else { 0 }
+        let [dp, dm] = self.wires.connection.levels(cx.nets, cx.time());
+        let high = |level, bit: u32| if level == Level::High { bit } else { 0 };
+        let lines = if self.role().is_some() { high(dp, 1 << 2) | high(dm, 1 << 3) } else { 0 };
+        let speed = match self.speed {
+            None => 0,
+            Some(Speed::Low) => LOW_SPEED,
+            Some(Speed::Full) => FULL_SPEED,
+        };
+        self.status | lines | speed | if self.vbus_detected() { VBUS_DETECTED } else { 0 }
     }
 }
 
@@ -476,10 +635,11 @@ impl Block for Usb {
             SIE_CTRL if self.written_in_reset => {
                 return Err(Refused::Unmodelled("what SIE_CTRL holds after a write in reset"));
             }
+            SOF_WR => return Err(Refused::Unmodelled("a read of SOF_WR, which is write-only")),
             ADDR_ENDP => u32::from(self.address),
             MAIN_CTRL => self.main_ctrl,
             SOF_RD => {
-                self.latched &= !INT_DEV_SOF;
+                self.latched &= !(INT_DEV_SOF | INT_HOST_SOF);
                 u32::from(self.frame)
             }
             SIE_CTRL => self.sie_ctrl,
@@ -511,13 +671,11 @@ impl Block for Usb {
                 return unmodelled("ENDPOINT of ADDR_ENDP, for host mode");
             }
             ADDR_ENDP => new.address = value as u8,
-            MAIN_CTRL if value & HOST_NDEVICE != 0 => {
-                return unmodelled("the USB controller in host mode (HOST_NDEVICE)");
-            }
             MAIN_CTRL if value & SIM_TIMING != 0 => {
                 return unmodelled("the USB controller with timings for simulation (SIM_TIMING)");
             }
-            MAIN_CTRL => new.main_ctrl = value & CONTROLLER_EN,
+            MAIN_CTRL => new.main_ctrl = value & (HOST_NDEVICE | CONTROLLER_EN),
+            SOF_WR => new.frame_next = value as u16 & FRAME,
             SIE_CTRL => {
                 let refused = SIE_CTRL_UNMODELLED.iter().find(|(bits, _)| value & bits != 0);
                 if let Some((_, what)) = refused {
@@ -529,7 +687,13 @@ impl Block for Usb {
                     }
                     new.wakes = true;
                 }
-                (new.sie_ctrl, new.written_in_reset) = (value & !WAKE, false);
+                if value & RESET_BUS != 0 {
+                    if self.speed.is_none() {
+                        return unmodelled("a reset of the bus (RESET_BUS) without a USB device");
+                    }
+                    new.resets_bus = true;
+                }
+                (new.sie_ctrl, new.written_in_reset) = (value & !(WAKE | RESET_BUS), false);
             }
             SIE_STATUS => {
                 new.status &= !value;
@@ -540,6 +704,10 @@ impl Block for Usb {
                 }
                 if value & CONNECTED != 0 {
                     new.latched &= !INT_DEV_CONN_DIS;
+                }
+                // The speed itself stays: see the module.
+                if value & SPEED != 0 {
+                    new.latched &= !INT_HOST_CONN_DIS;
                 }
             }
             BUFF_STATUS => new.buffers.handled(value),

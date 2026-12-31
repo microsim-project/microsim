@@ -748,7 +748,9 @@ impl Tree {
             return Err(Refused::Unmodelled(spi::TOO_FAST));
         }
         if usb_attached && self.hz(CLK_USB, now) != old.hz(CLK_USB, now) {
-            return Err(Refused::Unmodelled("a change of clk_usb while a USB device is attached"));
+            return Err(Refused::Unmodelled(
+                "a change of clk_usb while the USB controller is on the bus",
+            ));
         }
         if adc_enabled && self.hz(CLK_ADC, now) != old.hz(CLK_ADC, now) {
             return Err(Refused::Unmodelled("a change of clk_adc while the ADC is enabled"));

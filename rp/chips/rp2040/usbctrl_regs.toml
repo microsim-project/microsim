@@ -23,7 +23,7 @@ ADDR_ENDP13 = { offset = 0x34, reset = 0x0000_0000 }
 ADDR_ENDP14 = { offset = 0x38, reset = 0x0000_0000 }
 ADDR_ENDP15 = { offset = 0x3C, reset = 0x0000_0000 }
 MAIN_CTRL = { offset = 0x40, reset = 0x0000_0000, checked = true }
-SOF_WR = { offset = 0x44, reset = 0x0000_0000 }
+SOF_WR = { offset = 0x44, reset = 0x0000_0000, checked = true }
 SOF_RD = { offset = 0x48, reset = 0x0000_0000, checked = true }
 SIE_CTRL = { offset = 0x4C, reset = 0x0000_0000, checked = true }
 SIE_STATUS = { offset = 0x50, reset = 0x0000_0000, checked = true }
