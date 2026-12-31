@@ -443,6 +443,9 @@ pub struct Traits {
     pub addresses: bool,
     /// It has I2C_FLTR.
     pub filter: bool,
+    /// It has I2C_TRISE. Without it a controller looks at SCL as it lets go of
+    /// it.
+    pub has_trise: bool,
     /// It has SMBus mode, with the pin SMBA. What [`Traits::refused`] has of it
     /// stays a fault.
     pub smbus: bool,
@@ -454,6 +457,20 @@ pub struct Traits {
     pub trise: u32,
     /// The least FREQ, and the least in fast mode, if the model checks it.
     pub least_freq: Option<(u32, u32)>,
+    /// A FREQ that is not PCLK's frequency is a finding, and not a fault: it
+    /// only gives SDA another hold time.
+    pub takes_wrong_freq: bool,
+    /// The shortest low and high times of SCL in standard and in fast mode, in
+    /// nanoseconds, if the model checks them. Less is a finding.
+    pub least_times: Option<[(u64, u64); 2]>,
+    /// TxE rises together with ADDR, and not as ADDR is cleared.
+    pub txe_with_addr: bool,
+    /// Writing 0 to ADDR while it is set does nothing, as the manual has it as
+    /// read-only. Otherwise that is a fault.
+    pub addr_is_read_only: bool,
+    /// A controller answers the other's packet error code with a NACK, though
+    /// it is right.
+    pub nacks_code: bool,
     /// An enable in I2C_CR2 for each flag that requests the event interrupt, in
     /// place of ITEVTEN and ITBUFEN, a third address in I2C_OAR3, and SBUSY in
     /// I2C_SR2: PY32F032 Reference Manual (Chinese) V0.3 chapter 26.
@@ -484,11 +501,21 @@ const TRAITS: Traits = Traits {
     check_oar1: |_| None,
     addresses: true,
     filter: true,
+    has_trise: true,
     smbus: false,
     acks_first: true,
     oar1: 0,
     trise: 2,
     least_freq: Some((2, 4)),
+    takes_wrong_freq: false,
+    least_times: None,
+    // Section 18.6.6: "TxE is not set during address phase." ST's standard
+    // library waits for both flags in one read of I2C_SR1 (its
+    // I2C_EVENT_MASTER_TRANSMITTER_MODE_SELECTED), before it clears ADDR.
+    // TODO: measure on an STM32F411 when TxE rises.
+    txe_with_addr: false,
+    addr_is_read_only: true,
+    nacks_code: false,
     extended: false,
     fast_plus: false,
     without_clock: false,
@@ -714,8 +741,9 @@ impl State {
 
     /// Take a received byte into the packet error code, and check it if PEC
     /// says that it is the other's. With POS that is the byte after the one for
-    /// which PEC was set, which `before` tells. Returns whether it is right.
-    fn check(&mut self, byte: u8, before: &mut bool) -> bool {
+    /// which PEC was set, which `before` tells. Returns whether it is right, if
+    /// it is the code.
+    fn check(&mut self, byte: u8, before: &mut bool) -> Option<bool> {
         let now = self.cr1 & PEC != 0;
         let before = std::mem::replace(before, now);
         let is_code = if self.cr1 & POS != 0 { before } else { now };
@@ -727,7 +755,7 @@ impl State {
             self.sr1 |= PECERR;
         }
         self.count(byte);
-        is_right
+        is_code.then_some(is_right)
     }
 
     /// Whether I2C_DR has a byte that was not read.
@@ -863,9 +891,33 @@ impl Regs {
         if self.state.ccr & FP != 0 && freq < 16 {
             return Some("an I2C_CR2 FREQ below the 16 MHz of fast mode plus");
         }
-        let freq = u64::from(freq) * 1_000_000;
-        (pclk.abs_diff(freq) >= 1_000_000)
+        (!self.traits.takes_wrong_freq && self.is_off(pclk))
             .then_some("an I2C_CR2 FREQ that is not PCLK's frequency in MHz")
+    }
+
+    /// Whether FREQ is not `pclk`, in hertz.
+    fn is_off(&self, pclk: u64) -> bool {
+        pclk.abs_diff(u64::from(self.freq()) * 1_000_000) >= 1_000_000
+    }
+
+    /// What works by luck in a transfer with these settings, as a controller or
+    /// a target.
+    fn risks(&self, is_controller: bool, cx: &BusCx) -> [Option<Finding<()>>; 2] {
+        const FREQUENCY: &str = "SDA's hold time, from an I2C_CR2 FREQ that is not PCLK's";
+        let pclk = cx.shared::<Shared>().clocks.hclk() / self.pclk;
+        let is_off = self.traits.takes_wrong_freq && self.is_off(pclk);
+        let is_fast = self.state.ccr & FS != 0;
+        let is_short = self.traits.least_times.is_some_and(|times| {
+            let (low, high) = self.clock();
+            let (least_low, least_high) = times[usize::from(is_fast)];
+            let lasts = |periods: u64, ns: u64| periods * 1_000_000_000 >= ns * pclk;
+            is_controller && !(lasts(low, least_low) && lasts(high, least_high))
+        });
+        let time = cx.time();
+        [
+            is_off.then(|| Finding::unknown_frequency(time, FREQUENCY)),
+            is_short.then(|| Finding::clock_frequency(self.scl.input, time, "an I2C controller")),
+        ]
     }
 
     /// What keeps the controller from sending a START with these settings, if
@@ -1019,7 +1071,7 @@ impl Regs {
                 state.sr2 | u32::from(state.pec) << PEC_CODE
             }
             reg::CCR => state.ccr,
-            reg::TRISE => state.trise,
+            reg::TRISE if self.traits.has_trise => state.trise,
             reg::FLTR if self.traits.filter => state.fltr,
             offset => return Err(self.names.no_model(offset)),
         })
@@ -1169,12 +1221,18 @@ impl Regs {
             reg::DR => self.dr_write(value as u8, cx)?,
             // Section 25.5.5: the errors are cleared by writing 0, and the rest
             // is read-only.
-            reg::SR1 => state.sr1 &= value | !CLEARED,
+            reg::SR1 => {
+                if !self.traits.addr_is_read_only && state.sr1 & !value & ADDR != 0 {
+                    return refuse("writing 0 to I2C_SR1's ADDR while it is set");
+                }
+                state.sr1 &= value | !CLEARED;
+            }
             reg::SR2 => {}
             // Sections 25.5.7 and 25.5.8: only "when PE = 0".
             reg::CCR if enabled && state.ccr != value => {
                 return refuse("changing I2C_CCR while PE is set");
             }
+            reg::TRISE if !self.traits.has_trise => return Err(self.names.no_model(offset)),
             reg::TRISE if enabled && state.trise != value => {
                 return refuse("changing I2C_TRISE while PE is set");
             }

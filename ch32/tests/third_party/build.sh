@@ -19,7 +19,9 @@ for file in LICENSE ch32fun/ch32fun.c ch32fun/ch32fun.h ch32fun/ch32fun.ld \
     examples/tim2_encoder/tim2_encoder.c examples/uart_tx_dma/uart_tx_dma.c \
     examples/usart_dma_rx_circular/usart_dma_rx_circular.c \
     examples/dma_gpio/dma_gpio.c examples/dma_spi/dma_spi.c \
-    examples/spi_slave/spi_slave.c misc/libgcc.a; do
+    examples/spi_slave/spi_slave.c examples/i2c_oled/i2c_oled.c examples/i2c_oled/bomb.h \
+    examples/i2c_slave/i2c_slave.c examples/i2c_slave/i2c_slave.h extralibs/ssd1306.h \
+    extralibs/ssd1306_i2c.h extralibs/font_8x8.h misc/libgcc.a; do
     [ -e "$SOURCE/$file" ] || curl -sSf --create-dirs -o "$SOURCE/$file" \
         "https://raw.githubusercontent.com/cnlohr/ch32fun/$COMMIT/$file"
 done
@@ -38,7 +40,7 @@ build() {
     riscv32-none-elf-gcc -march=rv32ec -mabi=ilp32e -DCH32V003 -Os -flto -ffunction-sections \
         -fdata-sections -fmessage-length=0 -msmall-data-limit=8 \
         -fno-tree-loop-distribute-patterns -static-libgcc -nostdlib -Wall \
-        -I"$program" -Ich32fun -T ch32v003.ld -Wl,--gc-sections -s \
+        -I"$program" -Ich32fun -Iextralibs -T ch32v003.ld -Wl,--gc-sections -s \
         -o "$HERE/$program.elf" ch32fun/ch32fun.c "$source" -Lmisc -lgcc
     chmod a-x "$HERE/$program.elf"
 }
@@ -72,5 +74,10 @@ build ch32fun-spi-dma examples/dma_spi/dma_spi.c "FUNCONF_USE_DEBUGPRINTF 0"
 # them.
 build ch32fun-spi-slave examples/spi_slave/spi_slave.c "FUNCONF_USE_DEBUGPRINTF 0" \
     "FUNCONF_USE_UARTPRINTF 1"
+# I2C1 as a controller draws on an SSD1306.
+build ch32fun-i2c-oled examples/i2c_oled/i2c_oled.c "FUNCONF_USE_DEBUGPRINTF 0" \
+    "FUNCONF_USE_UARTPRINTF 1"
+# I2C1 as a target with three registers, the first of which PA2 shows.
+build ch32fun-i2c-slave examples/i2c_slave/i2c_slave.c "FUNCONF_USE_DEBUGPRINTF 0"
 # The first as ch32fun builds it by default.
 build ch32fun-blink-debugprintf examples/blink/blink.c "FUNCONF_USE_DEBUGPRINTF 1"

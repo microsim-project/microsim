@@ -24,6 +24,8 @@ microsim-stm32 = { path = "../stm32", version = "=0.3.0" }
 [dev-dependencies]
 microsim-asm.workspace = true
 microsim-devices.workspace = true
+microsim-parts.workspace = true
+microsim-proto.workspace = true
 microsim-svd.workspace = true
 
 [[test]]

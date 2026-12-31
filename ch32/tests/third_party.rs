@@ -7,6 +7,8 @@ use microsim_core::sim::net::{Drive, Electrical, Level};
 use microsim_core::sim::{State, Stop, Time};
 use microsim_devices::serial::SerialPort;
 use microsim_loader::{EM_RISCV, elf_parse};
+use microsim_proto::i2c::testing::Controller;
+use microsim_proto::i2c::{Condition, Labels, Pins, Requirements, Target, Timing};
 
 /// A CH32V003 with a program.
 fn chip(program: &str) -> Standalone {
@@ -287,6 +289,134 @@ fn ch32funs_spi_target_example_answers_a_controller() {
     assert_eq!(answer[4..], [0x12, 0x34, 0xBE, 0xEF]);
     let text = text_of(&mut mcu, &received);
     assert_eq!(text, "--- init ---\nRX/MOSI(4): 12 34 56 78  |  TX/MISO(4): 12 34 BE EF\n");
+}
+
+/// What an SSD1306 at address 3Ch takes: the bytes of each message to it, after
+/// its address. Its timing is not checked.
+fn display_add(mcu: &mut Standalone) -> State<Vec<Vec<u8>>> {
+    const UNCHECKED: Timing = Timing {
+        output_valid: Time::ZERO,
+        requirements: Requirements {
+            clock_period: Time::ZERO,
+            clock_high: Time::ZERO,
+            clock_low: Time::ZERO,
+            start_hold: Time::ZERO,
+            start_setup: Time::ZERO,
+            data_setup: Time::ZERO,
+            stop_setup: Time::ZERO,
+            bus_free: Time::ZERO,
+        },
+    };
+    const LABELS: Labels = Labels {
+        scl: "SSD1306 SCL",
+        sda: "SSD1306 SDA",
+        clock_period: "SSD1306 SCL",
+        clock_high: "SSD1306 SCL",
+        clock_low: "SSD1306 SCL",
+        start_hold: "SSD1306 START",
+        start_setup: "SSD1306 START",
+        data_setup: "SSD1306 SDA",
+        stop_setup: "SSD1306 STOP",
+        bus_free: "SSD1306 START",
+    };
+    let [scl, sda] = ["PC2", "PC1"].map(|pad| mcu.pad(pad).unwrap());
+    let messages = mcu.sim.state(Vec::new());
+    let mut taken = messages.clone();
+    let mut display = mcu.sim.component_build("display", Some("SSD1306")).on(mcu.rails);
+    for net in [scl, sda] {
+        let pull_up = display.driver_add(net, Electrical::PLACEHOLDER);
+        display.drive(pull_up, Drive::PullUp);
+    }
+    let mut bus =
+        Target::new(&mut display, Pins { scl, sda }, UNCHECKED, &LABELS, Electrical::PLACEHOLDER);
+    display.spawn(|_| async move {
+        loop {
+            bus.start().await;
+            let mut message = Vec::new();
+            let mut byte = bus.receive().await;
+            assert_eq!(byte, Ok(0x3C << 1));
+            while byte.is_ok() {
+                bus.respond(true).await.unwrap();
+                byte = bus.receive().await;
+                message.extend(byte);
+            }
+            assert_eq!(byte.unwrap_err().by, Condition::Stop);
+            taken.with(|taken| taken.push(message));
+        }
+    });
+    messages
+}
+
+/// The program sets up an SSD1306 of 128 by 32 pixels and fills its memory with
+/// the bytes from 0 to 255, twice. Each message is a command after a 0, or 32
+/// bytes of data after 40h.
+///
+/// It gives FREQ half of HCLK's 48 MHz, and runs SCL at 1.92 MHz, for which the
+/// chip has 400 kHz at most: both are findings.
+#[test]
+fn ch32funs_i2c_example_draws_on_a_display() {
+    let mut mcu = chip("ch32fun-i2c-oled");
+    mcu.sim.allow(FindingKind::UnknownFrequency);
+    mcu.sim.allow(FindingKind::ClockFrequency);
+    let printed = adapter_add(&mut mcu, "PD6", "");
+    let messages = display_add(&mut mcu);
+    assert_eq!(mcu.run_until(Time::from_ms(250)), Ok(Stop::Deadline));
+    let messages = mcu.sim.with_state(&messages, std::mem::take);
+    let (data, commands): (Vec<_>, Vec<_>) =
+        messages.into_iter().partition(|message| message[0] == 0x40);
+    let pixels: Vec<u8> = data.iter().flat_map(|message| &message[1..]).copied().collect();
+    let expected: Vec<u8> = (0..512).map(|index| index as u8).collect();
+    // The set-up clears the memory first.
+    assert_eq!(pixels, [vec![0; 512], expected].concat());
+    assert!(commands.iter().all(|command| command.len() == 2 && command[0] == 0), "{commands:?}");
+    // Off to begin with, and on at the end of the set-up.
+    let commands: Vec<u8> = commands.iter().map(|command| command[1]).collect();
+    assert_eq!(commands[0], 0xAE);
+    assert!(commands.contains(&0xAF), "{commands:x?}");
+    let text = text_of(&mut mcu, &printed);
+    assert!(
+        text.ends_with(
+            "initializing i2c oled...done.\n\rLooping on test modes...buffer fill with binary\n\r"
+        ),
+        "{text:?}"
+    );
+}
+
+/// A controller at 100 kHz writes the target's three registers and reads two of
+/// them back. PA2 shows bit 0 of the first.
+///
+/// The program gives FREQ half of HCLK's 48 MHz, which is a finding.
+#[test]
+fn ch32funs_i2c_target_example_has_registers() {
+    let mut mcu = chip("ch32fun-i2c-slave");
+    mcu.sim.allow(FindingKind::UnknownFrequency);
+    let [scl, sda] = ["PC2", "PC1"].map(|pad| mcu.pad(pad).unwrap());
+    let mut bench = mcu.sim.component_build("M", Some("I2C controller")).on(mcu.rails);
+    let controller = Controller::on(&mut bench, Pins { scl, sda });
+    let done = bench.spawn(move |cx| async move {
+        cx.delay(Time::from_ms(10)).await;
+        controller.start().await;
+        let mut answers = Vec::new();
+        for byte in [0x09 << 1, 0, 0x01, 0x22, 0x33] {
+            answers.push(controller.send(byte).await);
+        }
+        controller.stop().await;
+        cx.delay(Time::from_us(100)).await;
+        controller.start().await;
+        for byte in [0x09 << 1, 1] {
+            answers.push(controller.send(byte).await);
+        }
+        controller.start().await;
+        answers.push(controller.send(0x09 << 1 | 1).await);
+        (answers, controller.receive_all(2).await)
+    });
+    assert_eq!(mcu.run_until(Time::from_ms(9)), Ok(Stop::Deadline));
+    let led = mcu.pad("PA2").unwrap();
+    assert_eq!(mcu.nets().level(led), Level::Low);
+    assert_eq!(mcu.run_until(Time::from_ms(15)), Ok(Stop::Deadline));
+    let (answers, bytes) = mcu.sim.result_take(&done).unwrap();
+    assert_eq!((answers, bytes), (vec![true; 8], vec![0x22, 0x33]));
+    assert_eq!(mcu.nets().level(led), Level::High);
 }
 
 /// By default ch32fun's start-up code sets up printing through the debug

@@ -209,6 +209,7 @@ impl<'a, 'b> Controller<'a, 'b> {
         if let Some(what) = self.bus.cx.access(|regs, bus| regs.unusable(bus)) {
             return Err(self.bus.fault(what));
         }
+        self.bus.risks_report(true);
         match self.transfers().await {
             Err(Stopped::Lost) => {}
             Err(Stopped::TimedOut) => {
@@ -322,9 +323,11 @@ impl<'a, 'b> Controller<'a, 'b> {
             }
         }
         let read = address & 1 != 0;
+        let sends = !read && self.bus.cx.regs(|regs| regs.traits.txe_with_addr);
         self.bus.change(|state| {
             state.sr1 |= ADDR;
             state.sr2 |= if read { 0 } else { TRA };
+            state.sending = sends;
         });
         self.bus.stretch(|state| state.sr1 & ADDR == 0).await?;
         let first = self.bus.cx.regs(|regs| regs.traits.acks_first || regs.state.cr1 & ACK != 0);
@@ -391,9 +394,11 @@ impl<'a, 'b> Controller<'a, 'b> {
         let mut code_next = false;
         loop {
             let byte = self.receive().await?;
-            let right = self.bus.change(|state| state.check(byte, &mut code_next));
+            let code = self.bus.change(|state| state.check(byte, &mut code_next));
             let acknowledge = self.bus.cx.access(|regs, bus| {
-                regs.state.acknowledges(&mut before) && right && !regs.last_by_dma(bus)
+                regs.state.acknowledges(&mut before)
+                    && code.is_none_or(|right| right && !regs.traits.nacks_code)
+                    && !regs.last_by_dma(bus)
             });
             self.bit_send(!acknowledge).await?;
             let full = self.bus.change(|state| state.store(byte));

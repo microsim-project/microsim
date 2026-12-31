@@ -96,6 +96,7 @@ const F030: Traits = Traits {
     check_oar1: |_| None,
     addresses: false,
     filter: false,
+    has_trise: true,
     smbus: false,
     // "In order to NACK the 2nd byte, the ACK bit must be cleared after
     // clearing ADDR" (section 25.5.1, POS).
@@ -103,6 +104,13 @@ const F030: Traits = Traits {
     oar1: 0,
     trise: 0,
     least_freq: None,
+    takes_wrong_freq: false,
+    least_times: None,
+    // Section 25.5.5: TxE "is not set during the sending address phase".
+    txe_with_addr: false,
+    addr_is_read_only: true,
+    // F040 RM section 28.5.6: "return ACK after receiving PEC (if ACK = 1)".
+    nacks_code: false,
     extended: false,
     fast_plus: false,
     without_clock: true,

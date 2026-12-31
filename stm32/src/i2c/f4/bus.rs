@@ -216,6 +216,15 @@ impl<'a> Bus<'a> {
         }
     }
 
+    /// Report what works by luck in the transfer that begins.
+    pub(super) fn risks_report(&self, is_controller: bool) {
+        self.cx.access(|regs, bus| {
+            for risk in regs.risks(is_controller, bus).into_iter().flatten() {
+                bus.report(risk);
+            }
+        });
+    }
+
     pub(super) fn fault(&self, what: &'static str) -> Stopped {
         self.cx.fault(PeripheralFault::Unmodelled { what });
         Stopped::Faulted

@@ -163,6 +163,7 @@ impl<'a, 'b> Target<'a, 'b> {
         if let Some(what) = self.bus.cx.access(|regs, bus| regs.wrong_frequency(bus)) {
             return Err(self.bus.fault(what).into());
         }
+        self.bus.risks_report(false);
         self.sda_set(false).await?;
         self.rise().await?;
         self.fall().await
@@ -179,8 +180,10 @@ impl<'a, 'b> Target<'a, 'b> {
         if held {
             self.bus.drive(self.bus.scl, false);
         }
+        let sends = read && self.bus.cx.regs(|regs| regs.traits.txe_with_addr);
         self.bus.change(|state| {
             state.addressed = true;
+            state.sending = sends;
             let alert = matched & SMBALERT;
             state.sr1 |= ADDR | alert;
             state.sr2 |= if read { TRA } else { 0 } | matched & !alert;
@@ -267,9 +270,9 @@ impl<'a, 'b> Target<'a, 'b> {
         let mut code_next = false;
         loop {
             let byte = self.receive().await?;
-            let right = self.bus.change(|state| state.check(byte, &mut code_next));
-            let acknowledge =
-                self.bus.cx.regs(|regs| regs.state.acknowledges(&mut before)) && right;
+            let code = self.bus.change(|state| state.check(byte, &mut code_next));
+            let acknowledge = self.bus.cx.regs(|regs| regs.state.acknowledges(&mut before))
+                && code != Some(false);
             if acknowledge {
                 self.sda_set(false).await?;
             }
