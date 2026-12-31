@@ -76,7 +76,10 @@ fn tasks_and_registers_before_the_usbd_is_ready_are_a_fault() {
             let fault = b.refused(register, 1);
             assert!(fault.contains("enabled and ready"), "{fault}");
         }
-        // The others can.
+        // nrfx's driver reads ISOSPLIT before it enables the USBD.
+        assert_eq!(b.mcu.get(ISOSPLIT), 0);
+        assert!(b.mcu.try_set(ISOSPLIT, 0x80).is_err());
+        // The others can be accessed.
         b.mcu.set(EPIN0, RAM);
         assert_eq!([EPIN0, EVENTCAUSE, EPSTATUS].map(|register| b.mcu.get(register)), [RAM, 0, 0]);
     }
@@ -201,6 +204,17 @@ fn the_registers_of_the_workarounds_take_only_what_those_write() {
     b.mcu.set(lock, 0x9375);
     assert_eq!(b.mcu.get(lock), 0);
     assert!(b.mcu.try_set(lock, 1).is_err());
+}
+
+/// Section 3.12, erratum 166: what the workaround writes after the USBD is
+/// enabled.
+#[test]
+fn the_registers_of_erratum_166_take_what_its_workaround_writes() {
+    let mut b = Bench::ready();
+    b.mcu.set(USBD + 0x800, 0x7E3);
+    b.mcu.set(USBD + 0x804, 0x40);
+    assert!(b.mcu.try_set(USBD + 0x800, 0x7B6).is_err());
+    assert!(b.mcu.try_set(USBD + 0x804, 0x42).is_err());
 }
 
 /// Section 3.30, erratum 199: what the workaround writes around a transfer.

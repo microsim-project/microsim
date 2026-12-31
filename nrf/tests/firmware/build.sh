@@ -59,10 +59,17 @@ for source in "$chip"/gcc_startup_nrf52840.S "$chip"/system_nrf52840.c \
     $cc -w -c -o "$build/objects/$(basename "${source%.*}").o" "$source"
 done
 
-for program in analog blink echo guard hello spi twi; do
+for program in analog blink echo guard hello spi twi usb; do
+    # The USBD's driver has the handler of its interrupt, by which it would be in
+    # every program.
+    objects=
+    if [ "$program" = usb ]; then
+        $cc -w -c -o "$build/nrfx_usbd.o" "$nrfx/drivers/src/nrfx_usbd.c"
+        objects=$build/nrfx_usbd.o
+    fi
     # Without --nmagic the ELF headers would be in the first segment, before the
     # vectors.
     $cc -Wall -Wextra -nostartfiles -nostdlib -s -L "$bsp/mdk" -L "$bsp/mdk/common" \
         -T "$chip/nrf52840_xxaa.ld" -Wl,--gc-sections,--nmagic,--no-warn-rwx-segments \
-        -o "$program.elf" "$program.c" "$build"/objects/*.o -lc_nano -lgcc
+        -o "$program.elf" "$program.c" $objects "$build"/objects/*.o -lc_nano -lgcc
 done

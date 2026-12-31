@@ -8,7 +8,7 @@ use microsim_core::sim::net::Drive;
 use microsim_proto::usb::packet::{DataPid, HandshakePid, Packet, TokenPid};
 use microsim_proto::usb::{Event, LineState, Role, Transceiver};
 
-use super::{Answer, Cx, RESUME, SOF, SUSPEND, USBRESET, Wires, act};
+use super::{Address, Answer, Cx, ENDPOINTS, RESUME, SOF, SUSPEND, USBRESET, Wires, act};
 use crate::Shared;
 
 type Bus = Transceiver<Cx>;
@@ -103,15 +103,13 @@ fn has_clock(cx: Cx) -> bool {
 
 /// Take part in the transaction that a token to `endpoint` starts.
 async fn transact(cx: Cx, bus: &mut Bus, pid: TokenPid, endpoint: u8) {
-    if endpoint != 0 {
-        // "A disabled data endpoint will not respond to any traffic from the
-        // host" (section 6.35.10).
-        return;
-    }
+    let number = usize::from(endpoint);
     match pid {
-        TokenPid::Setup => setup(cx, bus).await,
-        TokenPid::Out => out(cx, bus).await,
-        TokenPid::In => r#in(cx, bus).await,
+        TokenPid::Setup if number == 0 => setup(cx, bus).await,
+        TokenPid::Out if number < ENDPOINTS => out(cx, bus, number).await,
+        TokenPid::In if number < ENDPOINTS => r#in(cx, bus, number).await,
+        // The device does not have the endpoint, or not for a SETUP.
+        _ => {}
     }
 }
 
@@ -131,37 +129,41 @@ async fn setup(cx: Cx, bus: &mut Bus) {
 }
 
 /// Answer an OUT.
-async fn out(cx: Cx, bus: &mut Bus) {
+async fn out(cx: Cx, bus: &mut Bus, number: usize) {
     let Some((pid, data)) = data(bus).await else { return };
-    let Answer::Data(expected, _) = answer(cx, bus, false).await else { return };
+    let address = Address { number, is_in: false };
+    let Answer::Data(expected, _) = answer(cx, bus, address).await else { return };
     handshake(bus, HandshakePid::Ack).await;
     // A packet with the other PID is one that the device has already, whose
     // ACK the host missed (USB 2.0 section 8.6.3).
     if pid == expected {
-        act(cx, |usbd, io| usbd.received(data, io));
+        act(cx, |usbd, io| usbd.received(number, data, io));
     }
 }
 
 /// Answer an IN.
-async fn r#in(cx: Cx, bus: &mut Bus) {
-    let Answer::Data(pid, data) = answer(cx, bus, true).await else { return };
+async fn r#in(cx: Cx, bus: &mut Bus, number: usize) {
+    let address = Address { number, is_in: true };
+    let Answer::Data(pid, data) = answer(cx, bus, address).await else { return };
     bus.send_next(&Packet::Data { pid, data }).await;
     // Without an ACK the data goes again with the next IN.
     if let Some(Ok(Packet::Handshake(HandshakePid::Ack))) = bus.response_receive().await {
         act(cx, |usbd, io| {
-            usbd.sent(io);
+            usbd.sent(number, io);
             Ok(())
         });
     }
 }
 
 /// How the device answers, after sending the answer if it is NAK or STALL.
-async fn answer(cx: Cx, bus: &mut Bus, is_in: bool) -> Answer {
-    let answer = cx.regs(|block| block.model.answer(is_in));
+async fn answer(cx: Cx, bus: &mut Bus, address: Address) -> Answer {
+    let answer = cx.regs(|block| block.model.answer(address));
     match answer {
         Answer::Nak => handshake(bus, HandshakePid::Nak).await,
         Answer::Stall => handshake(bus, HandshakePid::Stall).await,
-        Answer::Data(..) => {}
+        // "A disabled data endpoint will not respond to any traffic from the
+        // host" (section 6.35.10).
+        Answer::Nothing | Answer::Data(..) => {}
     }
     answer
 }

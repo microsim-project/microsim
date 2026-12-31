@@ -15,6 +15,7 @@
 #define NRFX_TWIM_ENABLED 1
 #define NRFX_TWIS_ENABLED 1
 #define NRFX_UARTE_ENABLED 1
+#define NRFX_USBD_ENABLED 1
 #define NRFX_WDT_ENABLED 1
 
 #include <nrfx_config_common.h>

@@ -4,17 +4,17 @@
 
 use microsim_core::peripheral::{Reset, Size};
 use microsim_core::sim::Time;
-use microsim_core::sim::net::{Drive, Electrical, Level, SourceId};
+use microsim_core::sim::net::{Level, SourceId};
 use microsim_core::units::Voltage;
 use microsim_core::{Fault, FindingKind};
 use microsim_devices::usb::Host;
 use microsim_nrf::nrf52840::{Config, Standalone, device};
-use microsim_proto::usb::Pins;
 use microsim_proto::usb::packet::DataPid;
 use microsim_proto::usb::transaction::{Endpoint, Failure};
 
-use crate::chip::{Bus, crystal_place, idle, idle_of, level, wait};
+use crate::chip::{Bus, crystal_place, idle, idle_of, level, usb_host, wait};
 
+mod bulk;
 mod control;
 mod power;
 
@@ -39,17 +39,29 @@ const ENDEPOUT0: u32 = USBD + 0x130;
 const SOF: u32 = USBD + 0x154;
 const USBEVENT: u32 = USBD + 0x158;
 const EP0SETUP: u32 = USBD + 0x15C;
+const EPDATA: u32 = USBD + 0x160;
 const SHORTS: u32 = USBD + 0x200;
 const INTENSET: u32 = USBD + 0x304;
 const EVENTCAUSE: u32 = USBD + 0x400;
+const HALTED_IN: u32 = USBD + 0x420;
+const HALTED_OUT: u32 = USBD + 0x444;
 const EPSTATUS: u32 = USBD + 0x468;
+const EPDATASTATUS: u32 = USBD + 0x46C;
 const USBADDR: u32 = USBD + 0x470;
 const BMREQUESTTYPE: u32 = USBD + 0x480;
 const SIZE_EPOUT0: u32 = USBD + 0x4A0;
 const ENABLE: u32 = USBD + 0x500;
 const USBPULLUP: u32 = USBD + 0x504;
+const DTOGGLE: u32 = USBD + 0x50C;
+const EPINEN: u32 = USBD + 0x510;
+const EPOUTEN: u32 = USBD + 0x514;
+const EPSTALL: u32 = USBD + 0x518;
+const ISOSPLIT: u32 = USBD + 0x51C;
+const ISOINCONFIG: u32 = USBD + 0x530;
 const EPIN0: u32 = USBD + 0x600;
 const EPOUT0: u32 = USBD + 0x700;
+/// How far the registers of the channels are apart.
+const CHANNEL: u32 = 0x14;
 /// The registers of a channel, from its base.
 const MAXCNT: u32 = 0x4;
 const AMOUNT: u32 = 0x8;
@@ -71,16 +83,7 @@ impl Bench {
     fn new() -> Bench {
         let mut mcu = idle();
         crystal_place(&mut mcu, ["XC1", "XC2"], 32_000_000, None);
-        let gnd = mcu.rails.gnd;
-        let vbus = mcu.pad("VBUS").unwrap();
-        let vbus = mcu.sim.source_add(vbus, gnd, Voltage::from_mv(5000));
-        let pins = Pins { dp: mcu.pad("D+").unwrap(), dm: mcu.pad("D-").unwrap() };
-        let mut j1 = mcu.sim.component_build("J1", None).on(mcu.rails);
-        // The model's levels take no side between two pulls, so the host has
-        // only the pull-down of D-.
-        let pull_down = j1.driver_add(pins.dm, Electrical::PLACEHOLDER);
-        j1.drive(pull_down, Drive::PullDown);
-        let host = Host::new(&mut j1, pins, "a USB host");
+        let (host, vbus) = usb_host(&mut mcu);
         let mut bench = Bench { mcu, host, vbus };
         bench.wait(Time::from_us(1));
         bench

@@ -26,6 +26,22 @@
 //! 205 has an OUT for a control read without data too, where USB 2.0 figure
 //! 8-37 has an IN. EP0STATUS lets either complete then.
 //!
+//! # Bulk and interrupt transfers
+//!
+//! Endpoints 1 to 7 answer while EPINEN or EPOUTEN has them enabled. An IN gets
+//! the data that EasyDMA fetched last, once, and an OUT is taken once a write
+//! to SIZE.EPOUT[n] or the end of a transfer from the buffer has opened it.
+//! EPDATA and EPDATASTATUS tell of both. A halted endpoint answers STALL, by
+//! EPSTALL.
+//!
+//! The document does not say that a USB reset has the data toggles start with
+//! DATA0 and empties the buffers. Here it does both.
+// TODO: check that on hardware.
+//!
+//! Fetching data for an IN before the host has taken the last is a fault, as
+//! the document does not have it, and so is a buffer that is not aligned to 32
+//! bits (section 6.35.10).
+//!
 //! # Clocks and timing
 //!
 //! The USBD counts the 48 MHz of its PLL, which here always runs. The HFXO has
@@ -36,6 +52,10 @@
 //! READY comes [`READY_AFTER`] the write to ENABLE. EasyDMA takes no time, as
 //! with the other peripherals. Disabling the USBD takes none either, and
 //! returns the registers that only an enabled USBD has to their reset values.
+//!
+//! A read of ISOSPLIT is the exception, as nrfx's driver makes one in an
+//! assertion before it enables the USBD. It reads as after reset then.
+// TODO: check on hardware what ISOSPLIT reads as then.
 // TODO: measure on hardware how long enabling, disabling and EasyDMA take, and
 // which registers keep their values while the USBD is disabled.
 //!
@@ -49,13 +69,17 @@
 //! a workaround. As EasyDMA takes no time, that never happens here. The writes
 //! of the workaround have no effect.
 //!
+//! By section 3.12, erratum 166, the buffers of the isochronous endpoints
+//! overlap without a workaround.
+//!
 //! # What has no model, and faults
 //!
-//! The endpoints but endpoint 0, the frame counter, the low power mode, and
+//! The isochronous endpoints, the frame counter, the low power mode, and
 //! driving D+ and D- by DPDMDRIVE.
 
 mod bus;
 
+use std::array;
 use std::pin::Pin;
 
 use microsim_core::peripheral::{BusCx, Reset, Signal, Size, task};
@@ -86,7 +110,9 @@ const PULL_UP: Electrical = Electrical { pull_up: 1200.0, ..Electrical::PLACEHOL
 const BUFFER: u32 = 64;
 
 const STARTEPIN0: u32 = 0x004;
+const STARTISOIN: u32 = 0x024;
 const STARTEPOUT0: u32 = 0x028;
+const STARTISOOUT: u32 = 0x048;
 const EP0RCVOUT: u32 = 0x04C;
 const EP0STATUS: u32 = 0x050;
 const EP0STALL: u32 = 0x054;
@@ -104,15 +130,30 @@ const EP0SETUP: u32 = 0x15C;
 const EPDATA: u32 = 0x160;
 
 const EVENTCAUSE: u32 = 0x400;
+const HALTED_IN: u32 = 0x420;
+const HALTED_OUT: u32 = 0x444;
 const EPSTATUS: u32 = 0x468;
+const EPDATASTATUS: u32 = 0x46C;
 const USBADDR: u32 = 0x470;
 const BMREQUESTTYPE: u32 = 0x480;
 const WLENGTHH: u32 = 0x49C;
 const SIZE_EPOUT0: u32 = 0x4A0;
+const SIZE_EPOUT7: u32 = 0x4BC;
 const ENABLE: u32 = 0x500;
 const USBPULLUP: u32 = 0x504;
+const DTOGGLE: u32 = 0x50C;
+const EPINEN: u32 = 0x510;
+const EPOUTEN: u32 = 0x514;
+const EPSTALL: u32 = 0x518;
+const ISOSPLIT: u32 = 0x51C;
+const ISOINCONFIG: u32 = 0x530;
 const EPIN0: u32 = 0x600;
 const EPOUT0: u32 = 0x700;
+const CHANNELS_END: u32 = 0x800;
+/// How far the registers of the channels are apart.
+const CHANNEL: u32 = 0x14;
+/// The registers of the workaround for erratum 166, and what it writes there.
+const ISO_BUFFERS: [(u32, u32); 2] = [(0x800, 0x7E3), (0x804, 0x40)];
 /// The register of the workaround for erratum 199, and what it writes there.
 const TASKS_IN_DMA: u32 = 0xC1C;
 const TASKS_IN_DMA_ON: u32 = 0x82;
@@ -130,9 +171,17 @@ const SUSPEND: u32 = 1 << 8;
 const RESUME: u32 = 1 << 9;
 const READY: u32 = 1 << 11;
 
-/// The bits of EPSTATUS for endpoint 0.
-const EPIN0_STARTED: u32 = 1 << 0;
-const EPOUT0_STARTED: u32 = 1 << 16;
+/// IO of DTOGGLE and EPSTALL, for an IN endpoint, and STALL of EPSTALL.
+const IO: u32 = 1 << 7;
+const STALL: u32 = 1 << 8;
+/// Where VALUE is in DTOGGLE.
+const VALUE: u32 = 8;
+/// HalfIN of ISOSPLIT.
+const HALF_IN: u32 = 0x80;
+
+/// How many endpoints there are for each direction, without the isochronous
+/// one.
+const ENDPOINTS: usize = 8;
 
 /// What D+ and D- are on.
 #[derive(Clone, Copy)]
@@ -182,16 +231,21 @@ struct Endpoint {
     /// SIZE.EPOUT[n].
     size: u32,
     toggle: DataPid,
+    is_enabled: bool,
+    is_halted: bool,
 }
 
 impl Endpoint {
-    fn new() -> Endpoint {
+    /// The endpoint `number` after reset, when only endpoint 0 is enabled.
+    fn new(number: usize) -> Endpoint {
         Endpoint {
             channel: Channel::default(),
             data: None,
             is_open: false,
             size: 0,
             toggle: DataPid::Data0,
+            is_enabled: number == 0,
+            is_halted: false,
         }
     }
 
@@ -201,11 +255,29 @@ impl Endpoint {
     }
 }
 
+/// One of the endpoints with an address, and so with a direction.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Address {
+    number: usize,
+    is_in: bool,
+}
+
+impl Address {
+    /// The one that a value of DTOGGLE or EPSTALL names.
+    fn of(value: u32) -> Address {
+        Address { number: (value & 7) as usize, is_in: value & IO != 0 }
+    }
+
+    /// Its bit in EPSTATUS and EPDATASTATUS.
+    fn bit(self) -> u32 {
+        1 << (self.number + if self.is_in { 0 } else { 16 })
+    }
+}
+
 /// A transfer by EasyDMA.
 #[derive(Clone, Copy)]
 struct Transfer {
-    /// To the host, and so from the RAM.
-    is_in: bool,
+    endpoint: Address,
     address: u32,
     size: u32,
 }
@@ -213,6 +285,7 @@ struct Transfer {
 /// How the device answers a token.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Answer {
+    Nothing,
     Nak,
     Stall,
     /// Send this, or take what the host sends with this PID.
@@ -233,11 +306,16 @@ pub(crate) struct Usbd {
     is_reset: bool,
     cause: u32,
     epstatus: u32,
+    epdatastatus: u32,
+    /// The endpoint that DTOGGLE selects.
+    selected: Address,
+    isosplit: u32,
+    isoinconfig: u32,
     address: u8,
     request: [u8; 8],
     stage: Stage,
-    r#in: Endpoint,
-    out: Endpoint,
+    r#in: [Endpoint; ENDPOINTS],
+    out: [Endpoint; ENDPOINTS],
     transfer: Option<Transfer>,
 }
 
@@ -254,11 +332,15 @@ impl Usbd {
             is_reset: false,
             cause: 0,
             epstatus: 0,
+            epdatastatus: 0,
+            selected: Address::of(0),
+            isosplit: 0,
+            isoinconfig: 0,
             address: 0,
             request: [0; 8],
             stage: Stage::Data,
-            r#in: Endpoint::new(),
-            out: Endpoint::new(),
+            r#in: array::from_fn(Endpoint::new),
+            out: array::from_fn(Endpoint::new),
             transfer: None,
         }
     }
@@ -293,6 +375,7 @@ impl Usbd {
                 needs_workaround: self.needs_workaround,
                 cause: self.cause,
                 epstatus: self.epstatus,
+                epdatastatus: self.epdatastatus,
                 ..Usbd::new(self.ram, self.power, self.wires)
             };
         }
@@ -311,8 +394,15 @@ impl Usbd {
     /// 0" (section 6.35.6).
     fn bus_reset(&mut self) {
         (self.address, self.stage) = (0, Stage::Data);
-        self.r#in.restart(DataPid::Data0);
-        self.out.restart(DataPid::Data0);
+        for (number, endpoint) in self.r#in.iter_mut().chain(&mut self.out).enumerate() {
+            endpoint.restart(DataPid::Data0);
+            endpoint.is_enabled = number % ENDPOINTS == 0;
+            endpoint.is_halted = false;
+        }
+    }
+
+    fn endpoint(&mut self, Address { number, is_in }: Address) -> &mut Endpoint {
+        if is_in { &mut self.r#in[number] } else { &mut self.out[number] }
     }
 
     /// A SETUP with `request`, after which the data and the status stage start
@@ -322,8 +412,11 @@ impl Usbd {
         // SET_ADDRESS to the device (USB 2.0 section 9.4.6).
         let is_address = request[..2] == [0x00, 0x05];
         self.stage = if is_address { Stage::Address(request[2] & 0x7F) } else { Stage::Data };
-        self.r#in.restart(DataPid::Data1);
-        self.out.restart(DataPid::Data1);
+        for endpoint in [&mut self.r#in[0], &mut self.out[0]] {
+            endpoint.restart(DataPid::Data1);
+            // "receiving a SETUP will override its state" (section 6.35.10).
+            endpoint.is_halted = false;
+        }
         io.event(EP0SETUP);
     }
 
@@ -337,39 +430,66 @@ impl Usbd {
         !self.is_status_out() || self.request[6..] == [0, 0]
     }
 
-    /// The answer to a token to endpoint 0 for an IN or an OUT.
-    fn answer(&self, is_in: bool) -> Answer {
+    /// The answer to a token to `address` for an IN or an OUT.
+    fn answer(&self, address: Address) -> Answer {
+        let Address { number, is_in } = address;
+        let endpoint = if is_in { &self.r#in[number] } else { &self.out[number] };
+        match &endpoint.data {
+            _ if !endpoint.is_enabled => Answer::Nothing,
+            _ if endpoint.is_halted => Answer::Stall,
+            _ if number == 0 => self.control_answer(is_in),
+            Some(data) if is_in => Answer::Data(endpoint.toggle, data.clone()),
+            _ if endpoint.is_open => Answer::Data(endpoint.toggle, Vec::new()),
+            _ => Answer::Nak,
+        }
+    }
+
+    /// The answer of endpoint 0.
+    fn control_answer(&self, is_in: bool) -> Answer {
         let status = Answer::Data(DataPid::Data1, Vec::new());
         match self.stage {
             Stage::Stalled => Answer::Stall,
             Stage::Address(_) if is_in => status,
             Stage::Status if is_in && self.is_status_in() => status,
             Stage::Status if !is_in && self.is_status_out() => status,
-            Stage::Data if is_in => match &self.r#in.data {
-                Some(data) => Answer::Data(self.r#in.toggle, data.clone()),
+            Stage::Data if is_in => match &self.r#in[0].data {
+                Some(data) => Answer::Data(self.r#in[0].toggle, data.clone()),
                 None => Answer::Nak,
             },
-            Stage::Data if self.out.is_open => Answer::Data(self.out.toggle, Vec::new()),
+            Stage::Data if self.out[0].is_open => Answer::Data(self.out[0].toggle, Vec::new()),
             _ => Answer::Nak,
         }
     }
 
-    /// The host has acknowledged the answer to an IN.
-    fn sent(&mut self, io: &mut Io) {
+    /// The host has acknowledged the data of the IN endpoint `number`.
+    fn sent(&mut self, number: usize, io: &mut Io) {
         match self.stage {
-            Stage::Address(address) => (self.address, self.stage) = (address, Stage::Data),
-            Stage::Data => {
-                self.r#in.data = None;
-                self.r#in.toggle = self.r#in.toggle.other();
-                io.event(EP0DATADONE);
+            Stage::Address(address) if number == 0 => {
+                (self.address, self.stage) = (address, Stage::Data);
+                return;
             }
+            Stage::Status if number == 0 => return,
             _ => {}
+        }
+        self.r#in[number].data = None;
+        self.data_done(Address { number, is_in: true }, io);
+    }
+
+    /// `address` and the host have completed a transaction with data.
+    fn data_done(&mut self, address: Address, io: &mut Io) {
+        let endpoint = self.endpoint(address);
+        endpoint.toggle = endpoint.toggle.other();
+        if address.number == 0 {
+            io.event(EP0DATADONE);
+        } else {
+            self.epdatastatus |= address.bit();
+            io.event(EPDATA);
         }
     }
 
-    /// The device has acknowledged `data` from an OUT.
-    fn received(&mut self, data: Vec<u8>, io: &mut Io) -> Result<(), Refused> {
-        if self.stage != Stage::Data {
+    /// The device has acknowledged `data` for the OUT endpoint `number`.
+    fn received(&mut self, number: usize, data: Vec<u8>, io: &mut Io) -> Result<(), Refused> {
+        if number == 0 && self.stage != Stage::Data {
             return match data[..] {
                 [] => Ok(()),
                 _ => Err(Refused::Undefined("a status stage of the USBD's endpoint 0 with data")),
@@ -378,23 +498,34 @@ impl Usbd {
         if data.len() > BUFFER as usize {
             return Err(Refused::Undefined("an OUT to the USBD of more than 64 bytes"));
         }
-        self.out.size = data.len() as u32;
-        self.out.data = Some(data);
-        self.out.is_open = false;
-        self.out.toggle = self.out.toggle.other();
-        io.event(EP0DATADONE);
+        let endpoint = &mut self.out[number];
+        endpoint.size = data.len() as u32;
+        (endpoint.data, endpoint.is_open) = (Some(data), false);
+        self.data_done(Address { number, is_in: false }, io);
         Ok(())
     }
 
-    /// Start a transfer by EasyDMA for endpoint 0.
-    fn transfer_start(&mut self, is_in: bool, io: &mut Io) -> Result<(), Refused> {
+    /// Start a transfer by EasyDMA for the endpoint `address`.
+    fn transfer_start(&mut self, address: Address, io: &mut Io) -> Result<(), Refused> {
         if self.transfer.is_some() {
             return Err(Refused::Undefined("a transfer by the USBD's EasyDMA during another"));
         }
-        let endpoint = if is_in { &mut self.r#in } else { &mut self.out };
-        let buffer = endpoint.channel.buffer(self.ram)?;
+        let ram = self.ram;
+        let endpoint = self.endpoint(address);
+        let buffer = endpoint.channel.buffer(ram)?;
+        if address.number != 0 && !buffer.address.is_multiple_of(4) {
+            return Err(Refused::Undefined(
+                "a buffer for a bulk or interrupt endpoint of the USBD that is not aligned to 32 \
+                 bits",
+            ));
+        }
         let size = match &endpoint.data {
-            _ if is_in => buffer.size,
+            Some(_) if address.is_in && address.number != 0 => {
+                return Err(Refused::Undefined(
+                    "a transfer to an endpoint of the USBD before the host has taken the last data",
+                ));
+            }
+            _ if address.is_in => buffer.size,
             Some(data) => buffer.size.min(data.len() as u32),
             None => {
                 return Err(Refused::Undefined(
@@ -402,8 +533,8 @@ impl Usbd {
                 ));
             }
         };
-        self.transfer = Some(Transfer { is_in, address: buffer.address, size });
-        self.epstatus |= if is_in { EPIN0_STARTED } else { EPOUT0_STARTED };
+        self.transfer = Some(Transfer { endpoint: address, address: buffer.address, size });
+        self.epstatus |= address.bit();
         io.event(STARTED);
         Ok(())
     }
@@ -411,20 +542,73 @@ impl Usbd {
     /// The transfer is over. `data` is what it read from the RAM.
     fn transfer_end(&mut self, transfer: Transfer, data: Vec<u8>, io: &mut Io) {
         self.transfer = None;
-        let endpoint = if transfer.is_in { &mut self.r#in } else { &mut self.out };
+        let address = transfer.endpoint;
+        let endpoint = self.endpoint(address);
         endpoint.channel.amount = transfer.size;
-        endpoint.data = transfer.is_in.then_some(data);
-        io.event(if transfer.is_in { ENDEPIN0 } else { ENDEPOUT0 });
+        endpoint.data = address.is_in.then_some(data);
+        // Section 6.35.10.2: the endpoint accepts the next OUT then. Endpoint 0
+        // needs EP0RCVOUT.
+        endpoint.is_open = !address.is_in && address.number != 0;
+        io.event(if address.is_in { ENDEPIN0 } else { ENDEPOUT0 } + 4 * address.number as u32);
     }
 
     /// The channel with the register at `offset`, and the register's offset in
     /// it.
     fn channel(&mut self, offset: u32) -> Result<(&mut Channel, u32), Refused> {
-        match offset {
-            EPIN0..0x60C => Ok((&mut self.r#in.channel, offset - EPIN0)),
-            EPOUT0..0x70C => Ok((&mut self.out.channel, offset - EPOUT0)),
-            _ => Err(Refused::NoModel),
+        let is_in = offset < EPOUT0;
+        let offset = offset - if is_in { EPIN0 } else { EPOUT0 };
+        let number = (offset / CHANNEL) as usize;
+        if number >= ENDPOINTS {
+            return Err(Refused::NoModel);
         }
+        Ok((&mut self.endpoint(Address { number, is_in }).channel, offset % CHANNEL))
+    }
+
+    /// The bits of EPINEN or EPOUTEN.
+    fn enabled(endpoints: &[Endpoint]) -> u32 {
+        let bits = endpoints.iter().enumerate();
+        bits.fold(0, |bits, (n, endpoint)| bits | u32::from(endpoint.is_enabled) << n)
+    }
+
+    /// Write EPINEN or EPOUTEN.
+    fn enabled_set(endpoints: &mut [Endpoint], value: u32) -> Result<(), Refused> {
+        if value >> ENDPOINTS != 0 {
+            return Err(Refused::Unmodelled("an isochronous endpoint of the USBD"));
+        }
+        for (n, endpoint) in endpoints.iter_mut().enumerate() {
+            endpoint.is_enabled = value >> n & 1 != 0;
+        }
+        Ok(())
+    }
+
+    /// Write DTOGGLE: "First write this register with VALUE=Nop to select the
+    /// endpoint, then either read it to get the status from VALUE, or write it
+    /// again with VALUE=Data0 or Data1" (section 6.35.13.93).
+    fn toggle_set(&mut self, value: u32) -> Result<(), Refused> {
+        let address = Address::of(value);
+        let toggle = match value >> VALUE {
+            0 => {
+                self.selected = address;
+                return Ok(());
+            }
+            1 => DataPid::Data0,
+            2 => DataPid::Data1,
+            _ => return Err(Refused::Undefined("a reserved VALUE of DTOGGLE")),
+        };
+        if address != self.selected {
+            return Err(Refused::Undefined(
+                "a data toggle written to DTOGGLE without selecting its endpoint first",
+            ));
+        }
+        self.endpoint(address).toggle = toggle;
+        Ok(())
+    }
+
+    /// Read DTOGGLE.
+    fn toggle(&mut self) -> u32 {
+        let address = self.selected;
+        let value = if self.endpoint(address).toggle == DataPid::Data0 { 1 } else { 2 };
+        address.number as u32 | if address.is_in { IO } else { 0 } | value << VALUE
     }
 
     /// "Some of the registers in USBD cannot be accessed" (section 6.35.12).
@@ -448,23 +632,32 @@ impl Model for Usbd {
         (4, ENDEPOUT0, EP0RCVOUT),
     ];
 
+    /// nrfx's driver reads each task back after it wrote it, for the write to
+    /// be done, and does not look at the value.
+    const READS_TASKS: bool = true;
+
     fn silent() -> Vec<u32> {
-        let ends = (ENDEPIN0 + 4..EP0DATADONE).chain(ENDEPOUT0 + 4..ENDISOOUT).step_by(4);
-        ends.chain([ENDISOIN, ENDISOOUT, EPDATA]).collect()
+        vec![ENDISOIN, ENDISOOUT]
     }
 
     fn task(&mut self, task: u32, io: &mut Io) -> Result<(), Refused> {
         self.check()?;
         match task {
-            STARTEPIN0 => return self.transfer_start(true, io),
-            STARTEPOUT0 => return self.transfer_start(false, io),
+            STARTEPIN0..STARTISOIN => {
+                let number = (task - STARTEPIN0) as usize / 4;
+                return self.transfer_start(Address { number, is_in: true }, io);
+            }
+            STARTEPOUT0..STARTISOOUT => {
+                let number = (task - STARTEPOUT0) as usize / 4;
+                return self.transfer_start(Address { number, is_in: false }, io);
+            }
             EP0STATUS | EP0STALL if matches!(self.stage, Stage::Address(_)) => {
                 return Err(Refused::Undefined(
                     "a status stage or a stall by firmware for a SET_ADDRESS, which the USBD \
                      handles by itself",
                 ));
             }
-            EP0RCVOUT => self.out.is_open = true,
+            EP0RCVOUT => self.out[0].is_open = true,
             EP0STATUS => self.stage = Stage::Status,
             EP0STALL => self.stage = Stage::Stalled,
             _ => return Err(Refused::NoModel),
@@ -490,18 +683,29 @@ impl Model for Usbd {
     }
 
     fn read(&mut self, offset: u32, _: &mut Io) -> Result<u32, Refused> {
-        if is_limited(offset) {
+        if is_limited(offset) && offset != ISOSPLIT {
             self.check()?;
         }
         Ok(match offset {
             EVENTCAUSE => self.cause,
             EPSTATUS => self.epstatus,
+            EPDATASTATUS => self.epdatastatus,
             USBADDR => self.address.into(),
             BMREQUESTTYPE..=WLENGTHH => self.request[(offset - BMREQUESTTYPE) as usize / 4].into(),
-            SIZE_EPOUT0 => self.out.size,
+            SIZE_EPOUT0..=SIZE_EPOUT7 => self.out[(offset - SIZE_EPOUT0) as usize / 4].size,
+            HALTED_IN..0x440 => self.r#in[(offset - HALTED_IN) as usize / 4].is_halted.into(),
+            HALTED_OUT..0x464 => self.out[(offset - HALTED_OUT) as usize / 4].is_halted.into(),
+            DTOGGLE => self.toggle(),
+            EPINEN => Usbd::enabled(&self.r#in),
+            EPOUTEN => Usbd::enabled(&self.out),
+            EPSTALL => {
+                return Err(Refused::Undefined("a read of EPSTALL, which is write-only"));
+            }
+            ISOSPLIT => self.isosplit,
+            ISOINCONFIG => self.isoinconfig,
             ENABLE => u32::from(self.state != State::Disabled),
             USBPULLUP => self.is_pulled_up.into(),
-            EPIN0.. => {
+            EPIN0..CHANNELS_END => {
                 let (channel, register) = self.channel(offset)?;
                 channel.read(register)?
             }
@@ -517,13 +721,30 @@ impl Model for Usbd {
             // "Write '1' to clear."
             EVENTCAUSE => self.cause &= !value,
             EPSTATUS => self.epstatus &= !value,
-            ENABLE | USBPULLUP if value > 1 => {
-                return Err(Refused::Undefined("a reserved value of ENABLE or USBPULLUP"));
+            EPDATASTATUS => self.epdatastatus &= !value,
+            ENABLE | USBPULLUP | ISOINCONFIG if value > 1 => {
+                return Err(Refused::Undefined(
+                    "a reserved value of ENABLE, USBPULLUP or ISOINCONFIG",
+                ));
             }
             ENABLE => return self.enable(value == 1, io),
             USBPULLUP => self.is_pulled_up = value == 1,
+            // "Write to any value to accept further OUT traffic on this
+            // endpoint, and overwrite the intermediate buffer".
+            SIZE_EPOUT0..=SIZE_EPOUT7 => {
+                let endpoint = &mut self.out[(offset - SIZE_EPOUT0) as usize / 4];
+                (endpoint.data, endpoint.size, endpoint.is_open) = (None, 0, true);
+            }
+            DTOGGLE => return self.toggle_set(value),
+            EPINEN => return Usbd::enabled_set(&mut self.r#in, value),
+            EPOUTEN => return Usbd::enabled_set(&mut self.out, value),
+            EPSTALL => self.endpoint(Address::of(value)).is_halted = value & STALL != 0,
+            ISOINCONFIG => self.isoinconfig = value,
+            ISOSPLIT if matches!(value, 0 | HALF_IN) => self.isosplit = value,
+            ISOSPLIT => return Err(Refused::Undefined("a reserved value of ISOSPLIT")),
             TASKS_IN_DMA if matches!(value, 0 | TASKS_IN_DMA_ON) => {}
-            EPIN0.. => {
+            _ if ISO_BUFFERS.contains(&(offset, value)) => {}
+            EPIN0..CHANNELS_END => {
                 let (channel, register) = self.channel(offset)?;
                 if register == 4 && value > BUFFER {
                     return Err(Refused::Undefined("a MAXCNT of the USBD above 64"));
@@ -553,7 +774,8 @@ async fn transfers_run(cx: Cx) {
     loop {
         let (transfer, data) = cx.regs(|block| {
             let usbd = &block.model;
-            (usbd.transfer, usbd.out.data.clone().unwrap_or_default())
+            let number = usbd.transfer.map_or(0, |transfer| transfer.endpoint.number);
+            (usbd.transfer, usbd.out[number].data.clone().unwrap_or_default())
         });
         let Some(transfer) = transfer else {
             cx.written().await;
@@ -561,7 +783,7 @@ async fn transfers_run(cx: Cx) {
         };
         let addresses = transfer.address..transfer.address + transfer.size;
         let mut read = Vec::new();
-        if transfer.is_in {
+        if transfer.endpoint.is_in {
             for address in addresses {
                 let byte = cx.bus_read(address, Size::Byte).await;
                 read.push(byte.expect("the buffer is in the RAM") as u8);

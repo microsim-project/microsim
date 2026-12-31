@@ -26,9 +26,9 @@
 //! # What is a fault
 //!
 //! What the document does not define: writing anything but 1 or 0 to a task, or
-//! but 0 to an event, reading a task, setting a reserved bit of SHORTS or
-//! INTEN, and an access of fewer than 32 bits. A 0 written to a task does
-//! nothing. The workaround for erratum 20 does that (4413_679 v1.4 section
+//! but 0 to an event, reading a task but the USBD's, setting a reserved bit of
+//! SHORTS or INTEN, and an access of fewer than 32 bits. A 0 written to a task
+//! does nothing. The workaround for erratum 20 does that (4413_679 v1.4 section
 //! 3.1).
 
 use std::collections::VecDeque;
@@ -109,6 +109,10 @@ pub(crate) trait Model: Clone + Send + 'static {
     fn silent() -> Vec<u32> {
         Vec::new()
     }
+
+    /// Whether a task can be read, and reads as 0. The document only has them
+    /// written.
+    const READS_TASKS: bool = false;
 
     /// Do the task whose register is at `task`, one that the description has.
     fn task(&mut self, task: u32, io: &mut Io) -> Result<(), Refused>;
@@ -451,6 +455,7 @@ impl<M: Model> Block<M> {
         let interface = &self.interface;
         interface.registers.name(offset)?;
         Some(Ok(match offset {
+            0..EVENTS if M::READS_TASKS => 0,
             0..EVENTS => return Some(Err(Refused::Undefined("a read of a task"))),
             EVENTS..SHORTS if interface.silent & event_bit(offset) != 0 => return None,
             EVENTS..SHORTS => u32::from(interface.generated & event_bit(offset) != 0),

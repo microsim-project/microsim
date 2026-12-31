@@ -5,11 +5,13 @@ use microsim_core::chip::oscillator::{Pins, crystal_add};
 use microsim_core::peripheral::Size;
 use microsim_core::pin::{In, Out};
 use microsim_core::sim::Time;
-use microsim_core::sim::net::{Crystal, Drive, DriverId, Electrical, Level};
-use microsim_core::units::{Capacitance, Frequency};
+use microsim_core::sim::net::{Crystal, Drive, DriverId, Electrical, Level, SourceId};
+use microsim_core::units::{Capacitance, Frequency, Voltage};
+use microsim_devices::usb::Host;
 use microsim_loader::{EM_ARM, Segment, elf_parse};
 use microsim_nrf::nrf52840::{Config, Standalone, Stop, device};
 use microsim_parts::buffer::{Timing, buffer};
+use microsim_proto::usb::Pins as UsbPins;
 
 pub fn chip() -> Standalone {
     Standalone::new(Config::new(device()).part("nRF52840-QIAA-F")).unwrap()
@@ -93,6 +95,20 @@ pub fn crystal_place(mcu: &mut Standalone, pads: [&str; 2], hz: u64, start_up: O
     let crystal = Crystal { start_up, ..Crystal::new(Frequency::from_hz(hz)) };
     let mut board = mcu.sim.component_build("Y1", None);
     crystal_add(&mut board, pins, crystal, Capacitance::from_pf(12));
+}
+
+/// Plug a cable into the chip's USB: 5 V on VBUS, and a host on D+ and D-,
+/// which has done nothing yet. Returns the host and the 5 V.
+pub fn usb_host(mcu: &mut Standalone) -> (Host, SourceId) {
+    let [vbus, dp, dm] = ["VBUS", "D+", "D-"].map(|pad| mcu.pad(pad).unwrap());
+    let gnd = mcu.rails.gnd;
+    let supply = mcu.sim.source_add(vbus, gnd, Voltage::from_mv(5000));
+    let mut j1 = mcu.sim.component_build("J1", None).on(mcu.rails);
+    // The model's levels take no side between two pulls, so the host has only
+    // the pull-down of D-.
+    let pull_down = j1.driver_add(dm, Electrical::PLACEHOLDER);
+    j1.drive(pull_down, Drive::PullDown);
+    (Host::new(&mut j1, UsbPins { dp, dm }, "a USB host"), supply)
 }
 
 /// Run until `cycle`.

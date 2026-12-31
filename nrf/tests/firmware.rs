@@ -8,8 +8,9 @@ use microsim_core::units::Voltage;
 use microsim_devices::serial::{Frame, SerialPort};
 use microsim_loader::{EM_ARM, elf_parse};
 use microsim_nrf::nrf52840::{Config, Standalone, Stop, device};
+use microsim_proto::usb::transaction::{Endpoint, Failure};
 
-use crate::chip::{bench, crystal_place, level};
+use crate::chip::{bench, crystal_place, level, usb_host};
 use crate::two_wire::{eeprom_place, pull_up_place};
 
 /// The chip on a XIAO nRF52840, as far as the firmware needs it: with both
@@ -159,6 +160,41 @@ fn firmware_with_nrfx_measures_and_dims_the_led() {
         on += u32::from(level(&mcu, LED) == Level::Low);
     }
     assert_eq!(on, 100);
+    assert_eq!(mcu.sim.findings(), []);
+}
+
+/// `firmware/usb.c`: the USBD's driver enumerates as a device of a vendor's,
+/// and sends back each packet that it gets on a bulk endpoint.
+#[test]
+fn firmware_with_nrfx_echoes_bulk_packets_over_usb() {
+    let mut mcu = xiao(include_bytes!("firmware/usb.elf"), 25.0);
+    let (mut host, _) = usb_host(&mut mcu);
+    let mut script = mcu.sim.component_build("the host's script", None);
+    let done = script.spawn(|cx| async move {
+        cx.delay(Time::from_ms(5)).await;
+        let mut found = host.enumerate(9).await.unwrap();
+        host.configuration_set(&mut found.control, 1).await.unwrap();
+        let mut out = Endpoint::new(9, 1);
+        let mut back = Endpoint::new(9, 1);
+        let mut echoes = Vec::new();
+        for length in [64, 1, 7, 0, 64] {
+            let data: Vec<u8> = (0..length).map(|n| 3 * n + length).collect();
+            while host.out(&mut out, &data).await == Err(Failure::Nak) {}
+            let echo = loop {
+                match host.r#in(&mut back).await {
+                    Err(Failure::Nak) => {}
+                    echo => break echo.unwrap(),
+                }
+            };
+            echoes.push(echo == data);
+        }
+        (found.strings, echoes)
+    });
+    runs(&mut mcu, Time::from_ms(200));
+    let (strings, echoes) = mcu.sim.result_take(&done).expect("the host is done");
+    assert_eq!([&strings[&1][..], &strings[&2]], ["nrf", "Echo"]);
+    assert_eq!(echoes, [true; 5]);
+    assert_eq!(level(&mcu, LED), Level::Low);
     assert_eq!(mcu.sim.findings(), []);
 }
 
