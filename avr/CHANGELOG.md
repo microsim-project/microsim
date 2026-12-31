@@ -58,6 +58,12 @@ What changes for users of `microsim-avr`.
   oscillators on the chip with CLKCSR, and self-programming. The erratum of the
   command that disables a clock source, which goes on until 0x80 is written to
   CLKCSR, is modelled.
+- Adds the ATtiny43U, in `attiny43u`, with its ports, external interrupts,
+  EEPROM, two 8-bit timers, watchdog, ADC with its channel for half of VBAT,
+  analog comparator, USI and self-programming. Its boost converter is not
+  modelled: VCC is supplied, and a command to the converter faults. So does a
+  read of its status in ADCSRB, unless VBAT is held below the voltage at which
+  it stops.
 - `Config::revision` builds an ATtiny25, ATtiny45 or ATtiny85 as an older silicon
   revision, with its power-on reset and without BODS where that revision has
   none.

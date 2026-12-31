@@ -115,7 +115,9 @@
 //! - On the ATtiny13A such a combination "will have no effect" (DS40002307A
 //!   section 16.9.1). One with CTPB faults, as the bit's description has it
 //!   clear the buffer. The ATtiny2313A is the same (doc8246B section 19.7.1).
-//! - The ATtiny13A has no RSIG, and a one written to its bit faults.
+//! - The ATtiny13A has no RSIG, and a one written to its bit faults. The
+//!   ATtiny43U is the same: doc8048C reads the signature with RSIG (section
+//!   18.6.3), but has no such bit in SPMCSR (section 18.9.1).
 //! - The ATtiny441 and 841 erase four pages at once, those of which Z is in
 //!   one, as "PCPAGE[1:0] are ignored" (doc8495H section 22.4.2).
 //! - An LPM reads the row "within three CPU cycles" (section 18.6.1). One in

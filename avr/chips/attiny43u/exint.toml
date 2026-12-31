@@ -1,0 +1,22 @@
+# The external interrupts, whose sense control is in the CPU's MCUCR. Doc8048C
+# chapter 10.
+
+# Note 1 of table 7-1: only a level on INT0 wakes the chip from the sleep modes
+# that stop the I/O clock. Sections 7.1.2 and 7.1.3 have "an external level
+# interrupt on INT0" too. Section 10.2 has "low level and edge interrupts on
+# INT0 [...] detected asynchronously", which would wake it.
+# TODO: measure on an ATtiny43U whether an edge on INT0 wakes it.
+variants = ["synchronous_edges"]
+
+# Table 10-1.
+interrupts = ["INT0", "PCINT0", "PCINT1"]
+
+# Tables 11-3 and 11-8: INT0 is the external interrupt input, and PCINT0 to
+# PCINT15 pin change interrupt sources.
+signals = { "INT{i}" = "in", "PCINT{i}" = "in" }
+
+[register]
+GIMSK = { reset = 0x00, checked = true }  # 10.3.2
+GIFR = { reset = 0x00, checked = true }   # 10.3.3
+PCMSK1 = { reset = 0x00, checked = true } # 10.3.4
+PCMSK0 = { reset = 0x00, checked = true } # 10.3.5

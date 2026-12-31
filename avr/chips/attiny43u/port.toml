@@ -1,0 +1,6 @@
+# The I/O ports. Doc8048C chapter 11.
+
+[register]
+"PIN{n}" = { reset = "0xXX", checked = true } # 11.4.4 and 11.4.7: N/A after reset.
+"DDR{n}" = { reset = 0x00, checked = true }   # 11.4.3 and 11.4.6
+"PORT{n}" = { reset = 0x00, checked = true }  # 11.4.2 and 11.4.5

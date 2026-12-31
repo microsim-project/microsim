@@ -1183,7 +1183,7 @@ impl MemoryMapped for System {
             | clock_switch::CLKSTA) => self.switch_write(addr, value, cx)?,
             CLKCR => self.clkcr_write(value, cx)?,
             addr @ (CLKCSR | CLKSELR) => self.clkcsr_write(addr, value, cx)?,
-            addr @ (power::PRR0 | power::PRR1) => self.power.write(addr, value, cx),
+            addr @ (power::PRR0 | power::PRR1) => self.power.write(addr, value, cx)?,
             pll::PLLCSR if let Some((pll, rails)) = &mut self.fast_pll => {
                 let vcc = cx.nets.voltage(rails.vcc, rails.gnd);
                 pll.write(value, cx.cycle, cx.clock, vcc)?;

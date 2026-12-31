@@ -23,6 +23,7 @@ mod attiny167;
 mod attiny24;
 mod attiny25;
 mod attiny261;
+mod attiny43u;
 mod attiny441;
 mod attiny48;
 mod attiny828;

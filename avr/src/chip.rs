@@ -464,7 +464,8 @@ impl Config {
     /// The ADC's internal references and its comparator's propagation delay,
     /// for the chip that `sim` builds, if it has a model of the ADC: its
     /// description's checked parameters VINT1 and VINT2, or VINT where it has
-    /// one internal reference, VBG, tBG and tACID.
+    /// one internal reference, VBG, tBG and tACID, and VSTOP where there is a
+    /// boost converter.
     fn adc_references(&self, sim: &Builder) -> Result<Option<adc::References>, String> {
         let kind = self.device.models.iter().find_map(|planned| match planned.model {
             Model::Adc { kind, .. } => Some(kind),
@@ -479,6 +480,7 @@ impl Config {
             | adc::Kind::Attiny167 => [reference("VINT1")?, reference("VINT2")?, None],
             adc::Kind::Atmega48 | adc::Kind::Atmega16u4 => [None, reference("VINT")?, None],
             adc::Kind::Attiny13
+            | adc::Kind::Attiny43
             | adc::Kind::Attiny24
             | adc::Kind::Attiny48
             | adc::Kind::Attiny828
@@ -490,6 +492,10 @@ impl Config {
             temperature: self.temperature.clone(),
             bandgap: self.bandgap(sim)?,
             comparator_delay: self.time("tACID", sim)?,
+            boost_stop: match kind {
+                adc::Kind::Attiny43 => reference("VSTOP")?,
+                _ => None,
+            },
         }))
     }
 
@@ -1831,6 +1837,12 @@ fn chip_pins(
             net_of(*pin, &format!("ADC{channel}"));
         }
     }
+    if device.has_adc(adc::Kind::Attiny43) {
+        // The boost converter's (doc8048C sections 1.1.6 and 1.1.7).
+        for name in ["VBAT", "LSW"] {
+            net_of(SignalPin::Dedicated, name);
+        }
+    }
     let reset = reset_pin.map(|pin| net_of(pin, "RESET"));
     // The USB controller's pads, which have no port (Atmel-7766J sections
     // 2.2.8, 2.2.9 and 2.2.13).
@@ -1923,7 +1935,8 @@ fn usb_wires(
 /// channels in each, in order (doc8371A sections 15.13.6 to 15.13.9). The
 /// ATtiny1634 has AREF, AIN0 and AIN1 below ADC0 in DIDR0 (doc8303H sections
 /// 19.13.5 to 19.13.7). The ATtiny167 has ADC8 to ADC10 in bits 4 to 6 of DIDR1
-/// (DS40002167A sections 17.11.5 and 17.11.6).
+/// (DS40002167A sections 17.11.5 and 17.11.6). The ATtiny43U has AIN0 and AIN1
+/// above ADC3 in DIDR0 (doc8048C section 16.13.5).
 fn disabled_by_didr(device: &Device) -> [[Option<Pin>; 8]; 4] {
     let mut pins = [[None; 8]; 4];
     for planned in &device.models {
@@ -1932,6 +1945,11 @@ fn disabled_by_didr(device: &Device) -> [[Option<Pin>; 8]; 4] {
                 let adc = |channel: usize| inputs[channel].and_then(SignalPin::on_port);
                 if matches!(kind, adc::Kind::Attiny13 | adc::Kind::Attiny25) {
                     let bits = [Some(ain[0]), Some(ain[1]), adc(1), adc(3), adc(2), adc(0)];
+                    pins[0][..6].copy_from_slice(&bits);
+                    continue;
+                }
+                if *kind == adc::Kind::Attiny43 {
+                    let bits = [adc(0), adc(1), adc(2), adc(3), Some(ain[0]), Some(ain[1])];
                     pins[0][..6].copy_from_slice(&bits);
                     continue;
                 }
@@ -2039,6 +2057,12 @@ fn adc_wires(
     // The comparator is part of the ADC, and needs not be told.
     selects[0] = None;
     let aref = aref.or_else(|| aref_pin.as_ref().map(net));
+    let battery = (*kind == adc::Kind::Attiny43).then(|| {
+        let ohms = adc::DIVIDER_OHMS;
+        let electrical = Electrical { pull_down: ohms, ..INTERNAL };
+        let net = names["VBAT"];
+        adc::Battery { net, divider: sim.driver_add(net, electrical) }
+    });
     let wires = adc::Wires {
         capture: capture.map(|capture| capture.drivers),
         second,
@@ -2046,6 +2070,7 @@ fn adc_wires(
         ain: ain.iter().map(net).collect(),
         aref: aref.unwrap_or_else(|| sim.net_add("AREF")),
         aref_taken,
+        battery,
         crossing,
         rails,
         triggers,
@@ -3033,7 +3058,7 @@ fn clocked(
         }
     }
     let system = chip.io.peripherals.find("SYSTEM").expect("the chip has its system registers");
-    let power = Reduction::new(device.power.bits(), gates);
+    let power = Reduction::new(device.power.bits(), gates).with_boost(device.power.boost);
     chip.io.peripherals.typed_mut::<System>(system).power_reduce(power);
     let dpram = device.models.iter().find_map(|planned| match planned.model {
         Model::Usb { dpram, .. } => Some(dpram),

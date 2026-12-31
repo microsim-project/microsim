@@ -18,7 +18,8 @@
 //! USIPP selects (doc8197C section 13.5.5). The first set is the port's then,
 //! and a USCK of another level is an edge of it. The ATtiny1634's is the
 //! ATtiny24A's on other pins, which it shares with USART1 and the TWI (doc8303H
-//! chapter 15).
+//! chapter 15), and so is the ATtiny43U's, which has OC1A and OC1B on the pins
+//! of DI and DO (doc8048C chapter 14).
 //!
 //! The pins (tables 10-4 and 10-5, see [`crate::gpio`]):
 //! - In three-wire mode DO drives the port value of its pin, over the compare

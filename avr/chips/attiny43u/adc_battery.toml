@@ -1,0 +1,19 @@
+# The analog-to-digital converter with a channel for the battery of the boost
+# converter. Doc8048C chapter 16.
+
+# Table 10-1.
+interrupts = ["ADC"]
+
+# Tables 11-3 and 16-4: ADC0 to ADC3 are the input channels, and VBAT the input
+# of the boost converter, which another channel converts half of.
+signals = { "ADC{i}" = "in", VBAT = "in" }
+
+[register]
+ADC = { size = 16, reset = 0x0000, checked = true } # 16.13.3
+ADCSRA = { reset = 0x00, checked = true }           # 16.13.2
+# 16.13.4, 15.2.1 and 8.11.1, as ACME is the comparator's and BS the boost
+# converter's.
+ADCSRB = { reset = 0x00, checked = true }
+ADMUX = { reset = 0x00, checked = true }  # 16.13.1
+# 16.13.5, and 15.2.3, as AIN0D and AIN1D are the comparator's.
+DIDR0 = { reset = 0x00, checked = true }

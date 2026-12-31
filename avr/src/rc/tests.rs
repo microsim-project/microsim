@@ -11,7 +11,7 @@ use crate::device::Device;
 use crate::testing::{Board, build_for, in_peripheral, in_u1};
 use crate::{
     atmega16u2, atmega32u4, atmega168p, atmega328p, atmega2560, attiny13a, attiny24a, attiny25,
-    attiny44a, attiny45, attiny48, attiny84a, attiny85, attiny88, attiny261a, attiny441,
+    attiny43u, attiny44a, attiny45, attiny48, attiny84a, attiny85, attiny88, attiny261a, attiny441,
     attiny461a, attiny828, attiny841, attiny861a, attiny1634, attiny2313a, attiny4313,
 };
 
@@ -96,6 +96,15 @@ fn in_each_of_the_two_ranges_a_higher_value_gives_a_higher_frequency() {
 #[test]
 fn the_attiny84as_frequency_rises_over_both_ranges() {
     assert!(factor(attiny84a::device(), 0x7F, 0x80) > 1.0);
+}
+
+/// Figure 21-52 of doc8048C shows the ATtiny43U's frequency rise all the way.
+/// Its section 6.5.1 has 0x7F give "a higher frequency than OSCCAL = 0x80".
+#[test]
+fn the_attiny43us_frequency_rises_over_both_ranges() {
+    for value in 0..0xFF {
+        assert!(factor(attiny43u::device(), value, value + 1) > 1.0, "{value:#x}");
+    }
 }
 
 /// Doc8008H section 6.6.1: "A setting of 0x00 gives the lowest frequency and a

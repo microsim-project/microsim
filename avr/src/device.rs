@@ -166,6 +166,9 @@ pub struct Device {
 #[derive(Debug, Default)]
 pub(crate) struct PowerReduction {
     pub gated: Vec<Gated>,
+    /// Whether PRR has the bits PRE, through which firmware controls a boost
+    /// converter.
+    pub boost: bool,
     /// For each byte of the I/O space from 0x20 up to SRAM, whose register it
     /// is, as an index into `gated`.
     registers: Vec<Option<u8>>,
@@ -186,6 +189,9 @@ impl PowerReduction {
     fn new(chip: &Chip, ram_start: u16) -> Result<Self, Error> {
         let mut power = PowerReduction {
             gated: Vec::new(),
+            boost: chip.peripherals.iter().flat_map(|p| &p.registers).any(|register| {
+                register.name == "PRR" && register.fields.iter().any(|field| field.name == "PRE")
+            }),
             registers: vec![None; usize::from(ram_start - IO_START)],
             vectors: vec![None; u64::BITS as usize],
         };
@@ -671,7 +677,7 @@ type Plan = fn(&mut Planner, &desc::Peripheral) -> Result<(), Error>;
 
 /// The models, by the kind they model. The ports come first: other models
 /// take pins over.
-const MODELS: [(&str, Plan); 40] = [
+const MODELS: [(&str, Plan); 41] = [
     ("port", port_plan),
     ("jtag", jtag_plan),
     ("xmem", xmem_plan),
@@ -687,6 +693,7 @@ const MODELS: [(&str, Plan); 40] = [
     ("adc_28_channels", adc_plan),
     ("adc_12_channels", adc_plan),
     ("adc_xref", adc_plan),
+    ("adc_battery", adc_plan),
     ("ac", ac_plan),
     ("tc8", timer8_plan),
     ("tc8_async", timer8_async_plan),
@@ -942,6 +949,7 @@ fn adc_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), 
         ("adc_28_channels", ..) => adc::Kind::Attiny828,
         ("adc_12_channels", ..) => adc::Kind::Attiny1634,
         ("adc_xref", ..) => adc::Kind::Attiny167,
+        ("adc_battery", ..) => adc::Kind::Attiny43,
         (_, true, 2..) => adc::Kind::Atmega640,
         (_, true, _) => adc::Kind::Atmega16u4,
         (_, false, _) => adc::Kind::Atmega48,
@@ -962,9 +970,11 @@ fn adc_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), 
     }
     let compares = match kind {
         // Those of the ATtiny167 are in the ADC's DIDR0.
-        adc::Kind::Attiny13 | adc::Kind::Attiny24 | adc::Kind::Attiny25 | adc::Kind::Attiny167 => {
-            &comparator::WITHOUT_DIDR1[..]
-        }
+        adc::Kind::Attiny13
+        | adc::Kind::Attiny24
+        | adc::Kind::Attiny25
+        | adc::Kind::Attiny43
+        | adc::Kind::Attiny167 => &comparator::WITHOUT_DIDR1[..],
         adc::Kind::Attiny261 => &comparator::WITH_ACSRB[..],
         adc::Kind::Attiny441 => &comparator::TWO[..],
         // The ADC has its DIDR1.
@@ -976,6 +986,9 @@ fn adc_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), 
     let vector = planner.vector(peripheral, "ADC")?;
     let comparator = planner.vector_of(ac, &["ANALOG_COMP", "ANA_COMP", "ANA_COMP0"])?;
     let second = two.then(|| planner.vector(ac, "ANA_COMP1")).transpose()?;
+    if kind == adc::Kind::Attiny43 && !planner.dedicated_pad(peripheral, "VBAT")? {
+        return unsupported(format!("no pad of {} carries {name}'s VBAT", chip.name));
+    }
     // AREF shares a pin where the peripheral has it as a signal.
     let aref = match kind {
         kind if kind.has_aref_on_port() => Some(planner.signal(peripheral, "AREF")?),

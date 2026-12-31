@@ -9,7 +9,8 @@
 //! ATtiny48 and ATtiny88 in `chips/attiny48`, the ATtiny261A, ATtiny461A and
 //! ATtiny861A in `chips/attiny261a`, the ATtiny441 and ATtiny841 in
 //! `chips/attiny441`, the ATtiny828 in `chips/attiny828`, the ATtiny1634 in
-//! `chips/attiny1634`, and the ATtiny87 and ATtiny167 in `chips/attiny87`.
+//! `chips/attiny1634`, the ATtiny87 and ATtiny167 in `chips/attiny87`, and the
+//! ATtiny43U in `chips/attiny43u`.
 //!
 //! Each ATmega has its ports, external interrupts, EEPROM, Timer/Counter0 and
 //! 1, USARTs, SPI, watchdog and self-programming of the flash modelled. The
@@ -35,8 +36,10 @@
 //! and a boot loader section. The ATtiny1634 has two USARTs, the USI and that
 //! TWI, and an ADC with 12 channels. The ATtiny87 and ATtiny167 have the SPI,
 //! the USI, an asynchronous Timer/Counter0 with one compare unit, a
-//! Timer/Counter1 with eight outputs, and an ADC with 11 channels. The chips'
-//! other peripherals fault when the firmware touches them.
+//! Timer/Counter1 with eight outputs, and an ADC with 11 channels. The
+//! ATtiny43U has what the ATtiny24A has, with a Timer/Counter1 of 8 bits, but
+//! not its boost converter: the board supplies VCC. The chips' other
+//! peripherals fault when the firmware touches them.
 //!
 //! Each chip has a module, such as [`atmega328p`], with its parts and what
 //! it takes to use one:
@@ -70,6 +73,7 @@ mod attiny25_family;
 pub mod attiny261a;
 mod attiny261a_family;
 pub mod attiny4313;
+pub mod attiny43u;
 pub mod attiny441;
 mod attiny441_family;
 pub mod attiny44a;
@@ -176,6 +180,7 @@ pub const CHIPS: &[fn() -> Result<microsim_desc::Chip, microsim_desc::Error>] = 
     attiny1634::description,
     attiny87_family::attiny87,
     attiny87_family::attiny167,
+    attiny43u::description,
 ];
 
 pub use cpu::{Cpu, Cycles};

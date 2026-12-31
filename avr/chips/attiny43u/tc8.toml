@@ -1,0 +1,17 @@
+# The 8-bit Timer/Counter0 and 1 with PWM. Doc8048C chapter 12.
+
+# Table 10-1: TIMERn_COMPA, TIMERn_COMPB and TIMERn_OVF.
+interrupts = ["COMPA", "COMPB", "OVF"]
+
+# Table 11-8: OCA and OCB are the datasheet's OCnA and OCnB, the compare match
+# outputs, and T its Tn, the external counter input.
+signals = { OCA = "out", OCB = "out", T = "in" }
+
+[register]
+"TIMSK{n}" = { reset = 0x00, checked = true } # 12.9.11 and 12.9.12
+"TIFR{n}" = { reset = 0x00, checked = true }  # 12.9.13 and 12.9.14
+"TCCR{n}A" = { reset = 0x00, checked = true } # 12.9.1 and 12.9.2
+"TCCR{n}B" = { reset = 0x00, checked = true } # 12.9.3 and 12.9.4
+"TCNT{n}" = { reset = 0x00, checked = true }  # 12.9.5 and 12.9.6
+"OCR{n}A" = { reset = 0x00, checked = true }  # 12.9.7 and 12.9.8
+"OCR{n}B" = { reset = 0x00, checked = true }  # 12.9.9 and 12.9.10

@@ -107,6 +107,25 @@
 //!   ACIRS of ACSRB are "reserved for QTouch, always write as zero". One is a
 //!   fault.
 //!
+//! The ATtiny43U has the ATtiny24A family's without the differential channels,
+//! by chapter 16 of doc8048C, with these differences:
+//!
+//! - ADC0 to ADC3, GND, the 1.1 V reference, half of VBAT and the temperature
+//!   sensor (table 16-4), against VCC or the reference (table 16-3).
+//! - While VBAT's channel is selected, with the ADC enabled, its divider loads
+//!   the pin with 100 kΩ (table 16-4, note 2).
+//! - A change of REFS does not make the next conversion a long one. The
+//!   datasheet advises to discard it (section 16.6.2).
+//! - Trigger sources are the compare matches and the overflows of its two
+//!   timers, but for OCF0B (table 16-6).
+//! - BS of ADCSRB tells whether the boost converter switches. The model does
+//!   not have the converter, which stops with VBAT below VSTOP (section 8.2.1).
+//!   BS is 0 then, and with another voltage there a read of ADCSRB is a fault.
+//! - Bits 5 and 3 of ADCSRB are read-only by the table of section 16.13.4, and
+//!   "will always read what was written" by its text. A one written there is a
+//!   fault.
+// TODO: measure on an ATtiny43U what those two bits read as.
+//!
 //! The ATtiny87 and 167 have the ATtiny24A family's by chapter 17 of
 //! DS40002167A, with these differences:
 //!
@@ -433,6 +452,18 @@ const QUARTER_167: u8 = 0b0_1101;
 const GROUND_167: u8 = 0b0_1110;
 const RESERVED_167: u8 = 0b0_1111;
 
+// The bits of the ATtiny43U's ADCSRB that are reserved (doc8048C section
+// 16.13.4). ADLAR is where the ATtiny24A has it.
+const RESERVED_43: u8 = 1 << 5 | 1 << 3;
+
+/// The channels of its MUX2:0 that are not pins (table 16-4). Its REFS is
+/// REFS0, which selects the internal reference.
+const MUX2_0: u8 = 0b111;
+const GROUND_43: u8 = 0b100;
+const INTERNAL_43: u8 = 0b101;
+const BATTERY_43: u8 = 0b110;
+const TEMPERATURE_43: u8 = 0b111;
+
 /// The bits of the ATtiny1634's ADMUX and ADCSRB that are reserved for QTouch:
 /// REFEN and ADC0EN, and VDEN and VDPD (doc8303H sections 19.13.1 and 19.13.4).
 const QTOUCH_ADMUX: u8 = 0b11 << 4;
@@ -575,13 +606,16 @@ pub enum Kind {
     /// bipolar mode, and references of 1.1 V and 2.56 V (DS40002167A tables
     /// 17-4 and 17-5).
     Attiny167,
+    /// ADC0 to ADC3, VBAT and a temperature sensor, and a reference of 1.1 V
+    /// besides VCC (doc8048C tables 16-3 and 16-4).
+    Attiny43,
 }
 
 impl Kind {
     /// How many channels there are up to the last that is a pin.
     pub fn pins(self) -> usize {
         match self {
-            Kind::Attiny13 | Kind::Attiny25 => 4,
+            Kind::Attiny13 | Kind::Attiny25 | Kind::Attiny43 => 4,
             Kind::Atmega640 => 16,
             Kind::Atmega48 | Kind::Attiny24 | Kind::Attiny48 => 8,
             Kind::Atmega16u4 => 14,
@@ -611,6 +645,7 @@ impl Kind {
             Kind::Attiny261 => &SOURCES_261,
             Kind::Attiny441 => &SOURCES_441,
             Kind::Attiny167 => &SOURCES_167,
+            Kind::Attiny43 => &SOURCES_43,
         }
     }
 
@@ -642,6 +677,7 @@ impl Kind {
             Kind::Attiny441 => MUX5_0,
             Kind::Attiny828 => MUX,
             Kind::Attiny1634 => REFS1 | REFS0 | MUX3_0,
+            Kind::Attiny43 => REFS0 | MUX2_0,
         }
     }
 
@@ -666,6 +702,7 @@ impl Kind {
             Kind::Attiny261 => BIN | GSEL_261 | REFS2_261 | MUX5 | ADTS,
             Kind::Attiny441 | Kind::Attiny828 | Kind::Attiny1634 => ADLAR_441 | ADTS,
             Kind::Attiny167 => BIN | ACME | ACIR_167 | ADTS,
+            Kind::Attiny43 => ACME | ADLAR_24 | ADTS,
         }
     }
 
@@ -714,7 +751,7 @@ impl Kind {
 
     /// Whether its internal reference has to settle once it is selected.
     fn has_settling(self) -> bool {
-        self.has_refs_24() || self.has_admuxb() || self == Kind::Attiny48
+        self.has_refs_24() || self.has_admuxb() || matches!(self, Kind::Attiny48 | Kind::Attiny43)
     }
 
     fn timing(self) -> Timing {
@@ -746,6 +783,9 @@ const SOURCES_441: [&str; 7] = ["ACI", "INTF0", "OCF0A", "TOV0", "OCF1A", "TOV1"
 
 /// The auto trigger sources of the ATtiny87 and 167 (DS40002167A table 17-7).
 const SOURCES_167: [&str; 7] = ["ACI", "INTF0", "OCF1A", "TOV1", "OCF1B", "ICF1", "WDIF"];
+
+/// The auto trigger sources of the ATtiny43U (doc8048C table 16-6).
+const SOURCES_43: [&str; 7] = ["ACI", "INTF0", "OCF0A", "TOV0", "OCF1A", "TOV1", "OCF1B"];
 
 const REGISTERS_167: [ModelledRegister; 7] = [
     ModelledRegister { name: "ADC", bytes: &[ADCL, ADCH], reset: Some(0) },
@@ -831,7 +871,22 @@ pub struct Wires {
     /// The crossing of the second comparator where there is one, and the
     /// drivers through which Timer/Counter2 captures it.
     pub second: Option<(InputId, Option<comparator::Capture>)>,
+    /// The battery's pin, where there is one.
+    pub battery: Option<Battery>,
 }
+
+/// The pin of the battery that feeds the ATtiny43U's boost converter.
+#[derive(Clone, Copy, Debug)]
+pub struct Battery {
+    /// The net of VBAT.
+    pub net: NetId,
+    /// The driver of VBAT whose pull-down is the ADC's voltage divider.
+    pub divider: DriverId,
+}
+
+/// The resistance of that divider, from VBAT to ground (doc8048C table 16-4,
+/// note 2).
+pub const DIVIDER_OHMS: f64 = 100_000.0;
 
 /// What a source of auto triggers is wired to.
 #[derive(Clone, Copy, Debug)]
@@ -855,6 +910,9 @@ pub struct References {
     pub temperature: Option<Measured<f64>>,
     /// tACID.
     pub comparator_delay: Time,
+    /// VSTOP, the voltage on VBAT below which the boost converter stops, where
+    /// there is one, in volts.
+    pub boost_stop: Option<f64>,
 }
 
 /// The reference a conversion compares its input with.
@@ -886,6 +944,8 @@ enum Input {
     Supply,
     /// A quarter of AVCC.
     QuarterSupply,
+    /// Half of VBAT.
+    HalfBattery,
 }
 
 /// A conversion that is asked for.
@@ -1056,6 +1116,7 @@ async fn behaviour(cx: Cx<Regs>) {
             didr::interrupts_undecided(bus);
         }
         regs.aref_take(bus);
+        regs.divider_follow(bus);
     });
     let second = async {
         if cx.regs(|regs| regs.second.is_some()) {
@@ -1444,7 +1505,7 @@ impl Regs {
     /// Whether the result is left adjusted, ADLAR.
     fn adlar(&self) -> bool {
         match self.kind {
-            Kind::Attiny24 => self.adcsrb & ADLAR_24 != 0,
+            Kind::Attiny24 | Kind::Attiny43 => self.adcsrb & ADLAR_24 != 0,
             Kind::Attiny441 | Kind::Attiny828 | Kind::Attiny1634 => self.adcsrb & ADLAR_441 != 0,
             _ => self.admux & ADLAR != 0,
         }
@@ -1481,8 +1542,9 @@ impl Regs {
             };
         }
         match (self.kind, self.admux >> REFS_SHIFT) {
-            (kind, 0) if kind.has_refs_24() || kind == Kind::Attiny13 => Ok(Reference::Avcc),
-            (Kind::Attiny13, _) | (Kind::Attiny48, 0) => internal(0),
+            (kind, 0) if kind.has_refs_24() => Ok(Reference::Avcc),
+            (Kind::Attiny13 | Kind::Attiny43, 0) => Ok(Reference::Avcc),
+            (Kind::Attiny13 | Kind::Attiny43, _) | (Kind::Attiny48, 0) => internal(0),
             (_, 0) => Ok(Reference::Aref),
             (kind, 1) if kind.has_refs_24() => Ok(Reference::Aref),
             (_, 1) => Ok(Reference::Avcc),
@@ -1511,6 +1573,7 @@ impl Regs {
                 Kind::Attiny441 => self.internal_441().is_some() || self.admux == INTERNAL_441,
                 Kind::Attiny828 => self.internal_441().is_some() || self.channel() == INTERNAL_828,
                 Kind::Attiny1634 => refs == REFS1 || self.admux & MUX3_0 == INTERNAL_1634,
+                Kind::Attiny43 => refs == REFS0 || self.admux & MUX2_0 == INTERNAL_43,
                 _ => false,
             }
     }
@@ -1554,6 +1617,32 @@ impl Regs {
         }
     }
 
+    /// Have the divider of VBAT load the pin while its channel is selected. The
+    /// selections "will not go into effect until ADEN is set" (doc8048C section
+    /// 16.3).
+    fn divider_follow(&self, cx: &mut BusCx) {
+        if let Some(Battery { divider, .. }) = self.wires.battery {
+            let selected = self.aden && self.admux & MUX2_0 == BATTERY_43;
+            cx.drive(divider, if selected { Drive::PullDown } else { Drive::HighZ });
+        }
+    }
+
+    /// Check that BS of ADCSRB is 0, that the boost converter does not switch.
+    /// It does not with VBAT below VSTOP, and the model has no converter to
+    /// tell otherwise.
+    fn boost_check(&self, cx: &BusCx) -> Result<(), PeripheralFault> {
+        let Some((battery, stop)) = self.wires.battery.zip(self.references.boost_stop) else {
+            return Ok(());
+        };
+        match cx.nets.voltage(battery.net, self.wires.rails.gnd) {
+            Some(volts) if volts < stop => Ok(()),
+            _ => unmodelled(
+                "the boost converter, whose status is in ADCSRB (BS), unless VBAT is held below \
+                 its shutdown voltage",
+            ),
+        }
+    }
+
     fn admux_write(&mut self, value: u8, cx: &mut BusCx) {
         let (before, channel) = (self.refs(), self.admux);
         self.admux = value & self.kind.admux();
@@ -1584,6 +1673,7 @@ impl Regs {
         }
         self.internal_follow(cx);
         self.aref_take(cx);
+        self.divider_follow(cx);
     }
 
     /// ADCSRB's MUX5, or the ATtiny828's ADMUXB's, with ADMUX's MUX4:0.
@@ -1751,6 +1841,13 @@ impl Regs {
                 _ => undefined("an ADC conversion of a reserved channel (MUX3:0)"),
             },
             Kind::Attiny167 => input_167(self.channel()),
+            Kind::Attiny43 => Ok(match self.admux & MUX2_0 {
+                GROUND_43 => Input::Ground,
+                INTERNAL_43 => Input::Internal,
+                BATTERY_43 => Input::HalfBattery,
+                TEMPERATURE_43 => Input::Temperature,
+                channel => Input::Pin(channel.into()),
+            }),
         }
     }
 
@@ -1929,6 +2026,10 @@ impl Regs {
             Input::Ground => Some(0.0),
             Input::Supply => Some(self.vcc(cx)?),
             Input::QuarterSupply => Some(self.vcc(cx)? / 4.0),
+            Input::HalfBattery => {
+                let battery = self.wires.battery.expect("only a chip with VBAT has the channel");
+                self.voltage(battery.net, cx).map(|volts| volts / 2.0)
+            }
         };
         Ok(volts.map(|volts| code(volts, reference)))
     }
@@ -2037,6 +2138,7 @@ impl Regs {
         self.adie = value & ADIE != 0;
         self.adps = value & ADPS;
         self.internal_follow(cx);
+        self.divider_follow(cx);
         if value & ADSC != 0 && aden && !self.busy() {
             self.request(cycle);
         }
@@ -2142,7 +2244,8 @@ impl Compares for Regs {
     /// with MUX5:3 of the ATtiny84A not 0: DS40002269A table 15-1 has only
     /// MUX2:0 select one, and the text before it MUX1:0. On the ATtiny85 MUX1:0
     /// select one, whatever the others are (doc2586Q table 16-1), and the
-    /// ATtiny13A has no others.
+    /// ATtiny13A has no others. On the ATtiny43U it is MUX1:0 by doc8048C
+    /// section 15.1, and MUX2:0 up to 011 by its table 15-1.
     ///
     /// On the ATtiny261A ACM2:0 select the pins (doc8197C table 14-1). With
     /// both ACME and ADEN set, the table has only ACM 000, and section 14.1 has
@@ -2239,7 +2342,10 @@ impl MemoryMapped for Regs {
                 (self.data(cx) >> 8) as u8
             }
             ADCSRA => self.adcsra_read(cx.cycle),
-            ADCSRB => self.adcsrb,
+            ADCSRB => {
+                self.boost_check(cx)?;
+                self.adcsrb
+            }
             ADMUX => self.admux,
             ADMUXB => self.admuxb,
             AMISCR => self.amiscr,
@@ -2275,6 +2381,9 @@ impl MemoryMapped for Regs {
             ADCSRA => self.adcsra_write(value, cx),
             ADCSRB if self.kind == Kind::Attiny1634 && value & QTOUCH_ADCSRB != 0 => {
                 unmodelled("the hardware for capacitive touch sensing (ADCSRB VDEN, VDPD)")
+            }
+            ADCSRB if self.kind == Kind::Attiny43 && value & RESERVED_43 != 0 => {
+                undefined("a one written to a reserved bit of ADCSRB")
             }
             ADMUX if self.kind == Kind::Attiny1634 && value & QTOUCH_ADMUX != 0 => {
                 unmodelled("the hardware for capacitive touch sensing (ADMUX REFEN, ADC0EN)")

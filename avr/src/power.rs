@@ -31,9 +31,19 @@
 //! - The ADC faults, as it "must be disabled before shut down", and so does the
 //!   analog comparator with ACME set, as it "cannot use the ADC input MUX when
 //!   the ADC is shut down".
+//!
+//! The ATtiny43U's PRR has PRE2:0 in bits 7 to 5 too, which read as 0.
+//! Firmware stops its boost converter with a write of 110x_xxxx, one of
+//! 10xx_xxxx within 3 cycles of it and one of 01xx_xxxx within 4 (doc8048C
+//! section 8.5.1). It turns the control of the duty cycle off by the same start
+//! (section 8.5.2), and has BS of ADCSRB show it by 11xx_xxxx and 10xx_xxxx
+//! (section 8.11.1). The converter has no model, so that the second write is a
+//! fault. A write of 111x_xxxx alone turns the control on again (section
+//! 8.5.3), which it always is.
 // TODO: measure on hardware what an access to a stopped peripheral does, and
 // whether its interrupt is still taken.
 
+use microsim_core::PeripheralFault;
 use microsim_core::chip::DomainId;
 use microsim_core::peripheral::{BusCx, Signal};
 
@@ -90,17 +100,35 @@ pub(crate) struct Reduction {
     /// The bits there are. The others "will always read as zero".
     bits: u16,
     gates: Vec<Gate>,
+    /// Whether PRR has PRE, which control a boost converter.
+    boost: bool,
+    /// The last cycle in which a write of 10 to PRE2:1 goes on with a command
+    /// to the boost converter.
+    prepared_until: Option<u64>,
 }
+
+/// PRE2:1 of the ATtiny43U's PRR (doc8048C section 7.5.2), and what the first
+/// two writes of a command to the boost converter have there.
+const PRE2_1: u8 = 0b11 << 6;
+const FIRST: u8 = 0b11 << 6;
+const SECOND: u8 = 0b10 << 6;
+/// How many cycles after the first the second may come (section 8.5.1).
+const SECOND_WITHIN: u64 = 3;
 
 impl Reduction {
     /// The registers with the bits `bits`, which stop the clocks of `gates`.
     pub fn new(bits: u16, gates: Vec<Gate>) -> Self {
-        Reduction { set: 0, bits, gates }
+        Reduction { set: 0, bits, gates, boost: false, prepared_until: None }
+    }
+
+    /// The registers with PRE, which control a boost converter, if `boost`.
+    pub fn with_boost(self, boost: bool) -> Self {
+        Reduction { boost, ..self }
     }
 
     /// The registers as after a reset. The chip opens the gates again.
     pub fn reset(self) -> Self {
-        Reduction { set: 0, ..self }
+        Reduction { set: 0, prepared_until: None, ..self }
     }
 
     /// Whether the clock that `bit` stops is stopped.
@@ -112,7 +140,17 @@ impl Reduction {
         self.set.to_le_bytes()[usize::from(addr - PRR0)]
     }
 
-    pub fn write(&mut self, addr: u16, value: u8, cx: &mut BusCx) {
+    pub fn write(&mut self, addr: u16, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        if self.boost {
+            let prepared = self.prepared_until.is_some_and(|until| cx.cycle <= until);
+            if prepared && value & PRE2_1 == SECOND {
+                return Err(PeripheralFault::Unmodelled {
+                    what: "a command to the boost converter (PRR PRE)",
+                });
+            }
+            let first = value & PRE2_1 == FIRST;
+            self.prepared_until = first.then_some(cx.cycle + SECOND_WITHIN);
+        }
         let mut set = self.set.to_le_bytes();
         set[usize::from(addr - PRR0)] = value;
         let set = u16::from_le_bytes(set) & self.bits;
@@ -125,5 +163,6 @@ impl Reduction {
                 cx.gate(domain, !stop);
             }
         }
+        Ok(())
     }
 }
