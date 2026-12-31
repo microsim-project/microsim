@@ -3,8 +3,7 @@
 //!
 //! AFIO_PCFR1 also says what has three of the pads. PD1 is the debug
 //! interface's SWIO until SWCFG is 100, and PA1 and PA2 are the HSE's while
-//! PA1PA2_RM is set. The ports leave such a pad alone, and refuse to set it up
-//! otherwise: see [`crate::gpio`].
+//! PA1PA2_RM is set. The ports leave such a pad alone: see [`crate::gpio`].
 //!
 //! A field for each peripheral selects one of its mappings to pins. The ports
 //! follow the fields on signals of their own (see [`REMAPS`]). The fields of

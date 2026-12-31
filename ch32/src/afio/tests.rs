@@ -76,7 +76,8 @@ fn a_reset_of_afio_gives_pd1_back_to_the_debug_interface() {
             wait(&mut mcu, Time::from_us(1));
         }
         assert_eq!(read(&mut mcu, AFIO_PCFR1), 0);
-        assert_eq!(level(&mcu, "PD1"), Level::Floating, "of the chip: {of_chip}");
-        refused(&mut mcu, GPIOD, 0x4444_4424, "SWCFG");
+        // The port still has it as an output if it was not reset too.
+        let expected = if of_chip { Level::Floating } else { Level::Unknown };
+        assert_eq!(level(&mcu, "PD1"), expected);
     }
 }

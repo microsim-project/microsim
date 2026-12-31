@@ -136,8 +136,22 @@ fn what_has_no_model_in_a_port_is_refused_by_name() {
     refused(&mut mcu, GPIOC + BCR, 1 << 8, "BCR");
     // Where a port of 16 pins has its second configuration register.
     refused(&mut mcu, GPIOC + 0x04, 0, "GPIOC");
-    assert!(mcu.write(GPIOC + OUTDR, Size::Half, 0).is_err());
-    assert!(mcu.read(GPIOC + INDR, Size::Byte).is_err());
+    assert!(mcu.write(GPIOC + BSHR, Size::Half, 0).is_err());
+    assert!(mcu.read(GPIOC, Size::Byte).is_err());
+    assert!(mcu.write(GPIOC + OUTDR + 1, Size::Byte, 0).is_err());
+}
+
+/// ch32fun's example dma_gpio has the DMA write bytes to GPIOC_OUTDR, against
+/// RM section 7.3.1, by which the registers "must be operated as words".
+#[test]
+fn a_byte_or_a_half_word_reaches_all_pins_of_a_port() {
+    let mut mcu = chip();
+    pins_set_up(&mut mcu, GPIOC, &[0, 7], 0b0011);
+    for (size, value) in [(Size::Byte, 0x81), (Size::Half, 0x80)] {
+        mcu.write(GPIOC + OUTDR, size, value).unwrap();
+        assert_eq!(read(&mut mcu, GPIOC + OUTDR), value);
+        assert_eq!(mcu.read(GPIOC + INDR, size).unwrap() & 0x81, value);
+    }
 }
 
 /// RM section 7.3.2.1: PD1 is SWIO until SWCFG is 100. RM section 7.3.1.4 has
@@ -145,15 +159,19 @@ fn what_has_no_model_in_a_port_is_refused_by_name() {
 #[test]
 fn pd1_is_a_gpio_pin_once_the_debug_interface_is_off() {
     let mut mcu = chip();
-    refused(&mut mcu, GPIOD, 0x4444_4414, "SWCFG");
     set(&mut mcu, GPIOD + BSHR, 1 << 1);
-    set(&mut mcu, AFIO_PCFR1, 0b100 << 24);
+    pins_set_up(&mut mcu, GPIOD, &[1], PULLED);
+    assert_eq!(level(&mcu, "PD1"), Level::Floating);
+    // The manual does not say whether the port drives the pad.
     pins_set_up(&mut mcu, GPIOD, &[1], PUSH_PULL);
+    assert_eq!(level(&mcu, "PD1"), Level::Unknown);
+    set(&mut mcu, AFIO_PCFR1, 0b100 << 24);
+    wait(&mut mcu, Time::from_us(1));
     assert_eq!(level(&mcu, "PD1"), Level::High);
     // The debug interface takes the pad back.
     set(&mut mcu, AFIO_PCFR1, 0);
     wait(&mut mcu, Time::from_us(1));
-    assert_eq!(level(&mcu, "PD1"), Level::Floating);
+    assert_eq!(level(&mcu, "PD1"), Level::Unknown);
 }
 
 /// RM section 7.3.2.1: PA1PA2_RM takes PA1 and PA2 from the port.
@@ -165,10 +183,11 @@ fn pa1_and_pa2_are_the_crystals_while_pa1pa2_rm_is_set() {
     set(&mut mcu, AFIO_PCFR1, 1 << 15);
     wait(&mut mcu, Time::from_us(1));
     assert_eq!((level(&mcu, "PA1"), level(&mcu, "PA2")), (Level::Floating, Level::Floating));
-    refused(&mut mcu, GPIOA, 0x4444_4444, "PA1PA2_RM");
+    set(&mut mcu, GPIOA, 0x4444_4414);
+    refused(&mut mcu, GPIOA, 0x4444_4114, "PA1PA2_RM");
     set(&mut mcu, AFIO_PCFR1, 0);
     wait(&mut mcu, Time::from_us(1));
-    assert_eq!(level(&mcu, "PA1"), Level::Low);
+    assert_eq!((level(&mcu, "PA1"), level(&mcu, "PA2")), (Level::Low, Level::Floating));
 }
 
 /// RM table 16-4: PD7 is NRST unless RST_MODE is 11.
@@ -176,6 +195,10 @@ fn pa1_and_pa2_are_the_crystals_while_pa1pa2_rm_is_set() {
 fn pd7_is_a_gpio_pin_only_if_the_option_bytes_say_so() {
     let mut mcu = chip();
     refused(&mut mcu, GPIOD, 0x1444_4444, "RST_MODE");
+    pins_set_up(&mut mcu, GPIOD, &[7], PULLED);
+    wait(&mut mcu, Time::from_us(1));
+    // The pull-up of NRST, not the pull-down that OUTDR selects.
+    assert_eq!(level(&mcu, "PD7"), Level::High);
     let mut mcu = chip_of(Config::new(device()).option("RST_MODE", 0b11));
     pins_set_up(&mut mcu, GPIOD, &[7], PUSH_PULL);
     assert_eq!(level(&mcu, "PD7"), Level::Low);

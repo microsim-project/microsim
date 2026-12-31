@@ -15,14 +15,22 @@
 // TODO: measure on hardware what a pin does without a peripheral that drives it,
 // and with two of them.
 //!
-//! AFIO may give a pad to the debug interface or to the HSE, and the option
-//! bytes may make PD7 the reset pin. The port does not drive such a pad, and
-//! setting it up otherwise than it is after a reset is a fault. See
-//! [`crate::afio`].
+//! AFIO may give a pad to the debug interface or to the HSE (see
+//! [`crate::afio`]), and the option bytes may make PD7 the reset pin. The port
+//! does not drive such a pad. It keeps the mode of an input that it is given,
+//! as firmware often sets up a whole port at once: ch32fun's examples dma_gpio
+//! and uart_tx_dma do so with PD7 and with PD1, the debug interface's SWIO. An
+//! output is a fault, but for PD1, of which dma_gpio makes one. The manual does
+//! not say whether it reaches the pad, so that is at an unknown level.
+// TODO: measure on hardware whether PD1 as an output drives the pad while SWCFG
+// gives it to the debug interface.
 //!
 //! Not modelled, and a fault: locking the configuration (GPIOx_LCKR), the
 //! reserved input mode, reserved bits, and accesses other than words, as the
-//! registers "must be operated as words" (section 7.3.1).
+//! registers "must be operated as words" (section 7.3.1). GPIOx_INDR and
+//! GPIOx_OUTDR take a byte and a half-word all the same, which have all of
+//! their eight bits: ch32fun's example dma_gpio has the DMA write bytes to
+//! GPIOx_OUTDR.
 //!
 //! Every port has eight pins here. Those without a pad are on nets inside the
 //! chip.
@@ -115,6 +123,9 @@ struct Regs {
     gate: Gate,
     cfglr: u32,
     outdr: u32,
+    /// The pins that were the reset pin when GPIOx_CFGLR was last written, one
+    /// bit each. The option bytes only change with a reset.
+    nrst: u16,
 }
 
 /// A peripheral's signal that one of the port's pins can carry.
@@ -155,6 +166,8 @@ struct Pads {
     /// The nets that are high while something else has some of the pads, and
     /// those pads, one bit each.
     taken: Vec<(NetId, u16)>,
+    /// The pad that the debug interface can have, as a bit.
+    debug: u16,
     routes: Vec<PinRoute>,
 }
 
@@ -178,11 +191,14 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
     });
     let mut reserved = [None; 16];
     let mut taken = Vec::new();
+    let mut debug = 0;
     for (signal, by, port, pads) in afio::TAKEN {
         if port == letter {
-            taken.push((cx.signal(signal), pads.iter().fold(0, |bits, pad| bits | 1 << pad)));
+            let bits = pads.iter().fold(0, |bits, pad| bits | 1 << pad);
+            taken.push((cx.signal(signal), bits));
             // The debug interface has its pad after a reset.
             if by == Taken::Debug {
+                debug = bits;
                 pads.iter().for_each(|&pad| reserved[pad] = Some(by));
             }
         }
@@ -209,9 +225,10 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         gate: cx.gate(&description.name),
         cfglr: CFGLR_RESET,
         outdr: 0,
+        nrst: 0,
     };
     let own = std::array::from_fn(|pin| pins[pin]);
-    let pads = Pads { pins: own, drivers, driven: [Drive::HighZ; PINS], taken, routes };
+    let pads = Pads { pins: own, drivers, driven: [Drive::HighZ; PINS], taken, debug, routes };
     let last = description.base + description.size - 1;
     // The paths through the port have no clock.
     let port = Async::new(regs, move |cx| behaviour(cx, pads.clone())).between_edges();
@@ -260,10 +277,10 @@ async fn behaviour(cx: Cx<Regs>, mut pads: Pads) {
     // kept until they do.
     let mut followed = None;
     loop {
-        let (cfglr, outdr) = cx.regs(|regs| (regs.cfglr, regs.outdr));
+        let (cfglr, outdr, nrst) = cx.regs(|regs| (regs.cfglr, regs.outdr, regs.nrst));
         let mapped = cx.nets(|nets, _| {
             let mapped: Vec<_> = pads.routes.iter().map(|route| route.is_mapped(nets)).collect();
-            pads.drive(cfglr, outdr, &mapped, nets, &cx);
+            pads.drive(cfglr, outdr, nrst, &mapped, nets, &cx);
             mapped
         });
         let now = Some((cfglr, mapped));
@@ -285,12 +302,21 @@ async fn behaviour(cx: Cx<Regs>, mut pads: Pads) {
 impl Pads {
     /// Drive every pin and every peripheral's input for which that has changed.
     /// `mapped` says which routes AFIO_PCFR1 selects.
-    fn drive(&mut self, cfglr: u32, outdr: u32, mapped: &[bool], nets: &Nets, cx: &Cx<Regs>) {
+    fn drive(
+        &mut self,
+        cfglr: u32,
+        outdr: u32,
+        nrst: u16,
+        mapped: &[bool],
+        nets: &Nets,
+        cx: &Cx<Regs>,
+    ) {
         let taken = self.taken.iter().filter(|&&(net, _)| nets.level(net) == Level::High);
-        let taken = taken.fold(0, |all, (_, bits)| all | bits);
+        let taken = taken.fold(nrst, |all, (_, bits)| all | bits);
         for pin in 0..PINS {
             let drive = match taken >> pin & 1 {
                 0 => self.drive_of(cfglr, outdr, pin, mapped, nets),
+                _ if self.debug >> pin & 1 != 0 && field(cfglr, pin) & 0b11 != 0 => Drive::Unknown,
                 _ => Drive::HighZ,
             };
             if let (Drive::Clock(_), Mode::MultiplexedOpenDrain) = (drive, mode(cfglr, pin)) {
@@ -367,22 +393,24 @@ fn refused<T>(what: &'static str) -> Result<T, PeripheralFault> {
     Err(PeripheralFault::Unmodelled { what })
 }
 
-/// The fault of setting up a pad that something else has.
+/// The fault of making a pad that something else has an output.
 fn taken_fault(taken: Taken) -> &'static str {
     match taken {
-        Taken::Nrst => "a GPIO pin that the option bytes make the NRST pin (USER RST_MODE)",
-        Taken::Debug => "a GPIO pin that is the debug interface's SWIO (AFIO_PCFR1 SWCFG)",
-        Taken::Hse => "a GPIO pin that is the HSE's (AFIO_PCFR1 PA1PA2_RM)",
+        Taken::Nrst => "a GPIO output on the pin that the option bytes make NRST (USER RST_MODE)",
+        Taken::Hse => "a GPIO output on a pin that is the HSE's (AFIO_PCFR1 PA1PA2_RM)",
         other => other.gpio(),
     }
 }
 
 impl Regs {
-    fn check(&self, size: Size, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn check(&self, addr: u32, size: Size, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if !self.gate.is_on(cx) {
             return refused("a GPIO port with its clock disabled in RCC");
         }
-        word_check(size)
+        match addr - self.base {
+            INDR | OUTDR => Ok(()),
+            _ => word_check(size),
+        }
     }
 
     fn inputs<'a>(&self, cx: &'a BusCx) -> &'a PortInputs {
@@ -423,10 +451,15 @@ impl Regs {
             return refused("the reserved input mode, CNF 11, in GPIO CFGLR");
         }
         let reserved = self.inputs(cx).reserved;
-        let changed = |&pin: &usize| field(value, pin) != field(self.cfglr, pin);
-        if let Some(taken) = (0..PINS).filter(changed).find_map(|pin| reserved[pin]) {
-            return refused(taken_fault(taken));
+        let output = |&pin: &usize| {
+            field(value, pin) != field(self.cfglr, pin) && field(value, pin) & 0b11 != 0
+        };
+        let taken = (0..PINS).filter(output).filter_map(|pin| reserved[pin]);
+        if let Some(by) = taken.into_iter().find(|&by| by != Taken::Debug) {
+            return refused(taken_fault(by));
         }
+        let nrst = (0..PINS).filter(|&pin| reserved[pin] == Some(Taken::Nrst));
+        self.nrst = nrst.fold(0, |bits, pin| bits | 1 << pin);
         self.cfglr = value;
         self.modes_publish(cx);
         Ok(())
@@ -454,7 +487,7 @@ impl Regs {
 
 impl MemoryMapped for Regs {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
-        self.check(size, cx)?;
+        self.check(addr, size, cx)?;
         Ok(match addr - self.base {
             CFGLR => self.cfglr,
             INDR => self.indr(cx),
@@ -471,7 +504,7 @@ impl MemoryMapped for Regs {
         value: u32,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
-        self.check(size, cx)?;
+        self.check(addr, size, cx)?;
         match addr - self.base {
             CFGLR => self.cfglr_write(value, cx),
             // Read-only.

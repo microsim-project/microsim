@@ -419,17 +419,27 @@ fn a_frame_on_an_analog_pin_is_not_received() {
 }
 
 /// Half-words reach the registers, which have 16 bits, as WCH's headers have
-/// them. RM chapter 12 does not say what a byte does.
+/// them. RM chapter 12 does not say what a byte does. ch32fun's example
+/// uart_tx_dma has the DMA write bytes to the data register, but not what the
+/// ninth bit gets.
 #[test]
-fn a_register_takes_a_half_word_and_no_byte() {
-    let (mut mcu, _) = usart();
+fn a_register_takes_a_half_word_and_the_data_register_a_byte() {
+    let (mut mcu, sender) = enabled(TE | RE);
+    mcu.write(USART1 + reg::DR, Size::Byte, 0x35).unwrap();
+    assert_eq!(sampled(&mut mcu, "PD5", 10), 1 << 9 | 0x35 << 1);
+    send(&mut mcu, sender, 0xA5, 8, true);
+    assert_eq!(mcu.read(USART1 + reg::DR, Size::Byte), Ok(0xA5));
+    reg_set(&mut mcu, reg::CR1, 0);
     mcu.write(USART1 + reg::BRR, Size::Half, 0x1234).unwrap();
     assert_eq!(mcu.read(USART1 + reg::BRR, Size::Half), Ok(0x1234));
+    reg_set(&mut mcu, reg::CR1, UE | TE | M);
     let read = mcu.read(USART1 + reg::BRR, Size::Byte).unwrap_err().to_string();
     let write = mcu.write(USART1 + reg::BRR, Size::Byte, 1).unwrap_err().to_string();
+    let data = mcu.write(USART1 + reg::DR, Size::Byte, 1).unwrap_err().to_string();
     for text in [read, write] {
         assert!(text.contains("a byte of a USART's register"), "{text}");
     }
+    assert!(data.contains("a byte written to a USART's data register with M set"), "{data}");
 }
 
 /// RM sections 12.10.4 to 12.10.6: reserved bits, and the modes without a

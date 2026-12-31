@@ -453,7 +453,8 @@ pub struct Traits {
     /// Whether the control registers read as 0 without the clock while they are
     /// 0, and take 0.
     pub without_clock: bool,
-    /// Whether an access to a byte is one of a word.
+    /// Whether an access to a byte is one of a word. Otherwise only USART_DR
+    /// takes one, for a frame without a ninth bit, which the byte leaves open.
     pub bytes: bool,
     /// Whether its LIN, IrDA and smartcard mode have a model. The bits of modes
     /// without one belong in `cr2` and `cr3`.
@@ -1748,9 +1749,15 @@ impl Regs {
         !self.gate.is_on(cx) && register == 0 && value == 0
     }
 
-    fn size_check(&self, size: Size) -> Result<(), PeripheralFault> {
-        if size == Size::Byte && !self.traits.bytes {
+    fn size_check(&self, addr: u32, size: Size, write: bool) -> Result<(), PeripheralFault> {
+        if size != Size::Byte || self.traits.bytes {
+            return Ok(());
+        }
+        if addr - self.base != reg::DR {
             return Err(unmodelled("an access to a byte of a USART's register"));
+        }
+        if write && self.cr1 & M != 0 {
+            return Err(unmodelled("a byte written to a USART's data register with M set"));
         }
         Ok(())
     }
@@ -1916,7 +1923,7 @@ impl MemoryMapped for Regs {
             return Ok(0);
         }
         self.clock_check(cx)?;
-        self.size_check(size)?;
+        self.size_check(addr, size, false)?;
         let value = self.register_read(word.addr - self.base)?;
         self.outputs_drive(cx);
         Ok(word.read(value))
@@ -1934,7 +1941,7 @@ impl MemoryMapped for Regs {
             return Ok(());
         }
         self.clock_check(cx)?;
-        self.size_check(size)?;
+        self.size_check(addr, size, true)?;
         let offset = word.addr - self.base;
         let reserved = 0xFFFF_0000 & !self.upper(offset);
         self.register_write(offset, word.written_but(value, reserved), cx)?;

@@ -15,9 +15,10 @@
 //!
 //! Not modelled, and a fault, besides what the model refuses: LIN, IrDA and
 //! smartcard mode, 0.5 and 1.5 stop bits, a break with CTSE set, reserved bits,
-//! an access to a byte, as the manual does not say what it does, and any
-//! without the clock in RCC. USART_GPR, which only those modes use, keeps what
-//! is written.
+//! and any access without the clock in RCC. So is one to a byte, as the manual
+//! does not say what it does, but for a byte of USART_DATAR in frames without a
+//! ninth bit, which ch32fun's examples have the DMA read and write. USART_GPR,
+//! which only those modes use, keeps what is written.
 // TODO: model those modes. The manual lacks the length of a LIN break that is
 // sent, and that of an IrDA pulse.
 
