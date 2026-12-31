@@ -34,6 +34,9 @@ What changes for users of `microsim-core`.
   `Effect` has the new variant `SwitchInput` for it.
 - `FindingKind` has the new variant `InputDisabled`, for a read of a pin whose
   digital input is off.
+- `MemoryMapped::write` gets a value whose bits above the size of the access are
+  0. They were those of the core's register, so that a store of a half-word that
+  was sign-extended could be a fault for reserved bits.
 
 ## 0.2.0
 

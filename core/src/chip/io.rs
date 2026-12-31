@@ -1286,7 +1286,8 @@ impl Io {
         let result = match access {
             IoAccess::Read(addr, size) => peripheral.read(addr, size, cx).map(Some),
             IoAccess::Write(addr, size, value) => {
-                peripheral.write(addr, size, value, cx).map(|()| Some(0))
+                // A core passes the whole register that it stores a part of.
+                peripheral.write(addr, size, size.truncate(value), cx).map(|()| Some(0))
             }
             IoAccess::WriteBit(addr, bit, value) => {
                 peripheral.bit_write(addr, bit, value, cx).map(|()| Some(0))

@@ -1251,6 +1251,15 @@ impl Size {
             Size::Word => 4,
         }
     }
+
+    /// `value` without the bits above an access of this size.
+    pub(crate) fn truncate(self, value: u32) -> u32 {
+        match self {
+            Size::Byte => value & 0xFF,
+            Size::Half => value & 0xFFFF,
+            Size::Word => value,
+        }
+    }
 }
 
 /// Registers on the bus.
@@ -1261,7 +1270,7 @@ pub trait MemoryMapped {
     /// Read a register during `cx.cycle`. The value is zero-extended.
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault>;
 
-    /// Write the low `size` bytes of `value` to a register. The new value
+    /// Write `value`, which is zero-extended, to a register. The new value
     /// takes effect at the clock edge `cx.cycle`.
     fn write(
         &mut self,

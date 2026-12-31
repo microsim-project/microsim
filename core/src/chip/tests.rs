@@ -46,6 +46,8 @@ struct Probe {
     /// is polled at `wake`, or when it is told `tells_on`.
     tells: Option<u32>,
     tells_on: Option<u32>,
+    /// The values written to it.
+    written: Vec<u32>,
 }
 
 const SHARE: u32 = 1;
@@ -71,6 +73,7 @@ impl MemoryMapped for Probe {
         value: u32,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
+        self.written.push(value);
         match value {
             SHARE => *cx.shared_mut::<u32>() += 1,
             CLOCK => cx.frequency_set(cx.cycle, 2_000_000),
@@ -574,6 +577,19 @@ fn an_access_polls_the_peripheral_it_goes_to_and_no_other() {
     let read = IoAccess::Read(0x20, Size::Word);
     assert_eq!(bench.at(8, |io, cx| io.access(read, cx)), Ok(Some(0)));
     assert_eq!(bench.polls(), [&[0, 7][..], &[0, 8]]);
+}
+
+/// A core passes the whole register that a store has the low part of, as a
+/// `sh` of a value that was sign-extended.
+#[test]
+fn a_narrow_write_has_only_the_bits_of_its_size() {
+    let mut bench = Bench::new(Probe::default(), Probe::default());
+    for (cycle, size) in [(1, Size::Byte), (2, Size::Half), (3, Size::Word)] {
+        let write = IoAccess::Write(0x10, size, 0xFFFF_8180);
+        assert_eq!(bench.at(cycle, |io, cx| io.access(write, cx)), Ok(Some(0)));
+    }
+    let probe = bench.io.peripherals.typed::<Probe>(bench.ids[0]);
+    assert_eq!(probe.written, [0x80, 0x8180, 0xFFFF_8180]);
 }
 
 /// A peripheral that leaves each write unanswered, and answers it with
