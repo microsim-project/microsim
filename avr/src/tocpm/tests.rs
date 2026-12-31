@@ -12,7 +12,6 @@ use crate::device::Device;
 use crate::testing::{Board, build_for, in_peripheral, in_u1};
 use crate::{attiny84a, attiny841};
 
-const ACSR0A: u16 = 0x2A;
 const DDRB: u16 = 0x37;
 const DDRA: u16 = 0x3A;
 const OCR1B: u16 = 0x48;
@@ -286,9 +285,6 @@ fn a_compare_output_on_txd_needs_no_ddrx() {
 #[test]
 fn the_usarts_come_before_the_spi() {
     let mut mcu = idle();
-    // MOSI has no known level before the first byte, which the comparator on
-    // PA1 would read: ACD of ACSR0A.
-    set(&mut mcu, ACSR0A, 1 << 7);
     set(&mut mcu, REMAP, 0b10);
     set(&mut mcu, SPCR, MASTER | 1 << 3);
     run_for(&mut mcu, 5).unwrap();

@@ -1,4 +1,5 @@
-//! The ATmega16U2's comparator. What it shares with the ADC's is tested there.
+//! The ATmega16U2's comparator. What it shares with the ADC's is tested there,
+//! but for its unknown inputs, on the ATmega328P.
 
 use microsim_asm::avr_asm;
 use microsim_core::sim::net::SourceId;
@@ -227,4 +228,55 @@ fn acic_has_timer_counter1_capture_the_comparator() {
     assert_eq!(mcu.cpu.r[24] & ACIC, ACIC, "ACIC reads as written");
     let icf1 = 1 << 5;
     assert_eq!(mcu.read(0x36, Size::Byte).unwrap() as u8 & icf1, icf1, "TIFR1");
+}
+
+/// What an ATmega328P finds as it runs, with `drive` on AIN0, PD6, and `writes`
+/// made to its registers, of which the last is read again if `reads`.
+fn found(drive: Drive, writes: &[(u16, u8)], reads: bool) -> Vec<FindingKind> {
+    use microsim_core::sim::net::Electrical;
+
+    let mut mcu = crate::testing::build(|a| {
+        for &(addr, value) in writes {
+            a.ldi(16, value).sts(addr, 16);
+            if reads {
+                a.lds(17, addr);
+            }
+        }
+        (0..20).for_each(|_| _ = a.nop());
+        a.halt();
+    });
+    let net = mcu.pad("PD6").unwrap();
+    let mut part = mcu.sim.component_build("U2", None).on(mcu.rails);
+    let driver = part.driver_add(net, Electrical::PLACEHOLDER);
+    mcu.drive(driver, drive);
+    mcu.sim.allow(FindingKind::FloatingInput);
+    mcu.sim.allow(FindingKind::UnknownInput);
+    assert_eq!(mcu.run(1000), Ok(crate::chip::Stop::Halted));
+    mcu.sim.findings().iter().map(|finding| finding.kind).collect()
+}
+
+/// DS40002061B section 23.3.2: ACD is 0 after reset, so that the comparator is
+/// on in a program that does not use it. A pin of it on a wire that nothing
+/// drives is a finding only where the program reads ACO, or has ACI interrupt,
+/// Timer/Counter1 capture ACO or ACI trigger the ADC.
+#[test]
+fn an_unknown_input_is_a_finding_where_the_comparison_is_used() {
+    const ADCSRA: u16 = 0x7A;
+    const ADCSRB: u16 = 0x7B;
+    let (aden, adate) = (1 << 7, 1 << 5);
+    for (drive, kind) in
+        [(Drive::HighZ, FindingKind::FloatingInput), (Drive::Unknown, FindingKind::UnknownInput)]
+    {
+        assert_eq!(found(drive, &[], false), []);
+        assert_eq!(found(drive, &[(ACSR, RISING)], false), []);
+        assert_eq!(found(drive, &[(ACSR, ACD)], true), []);
+        assert_eq!(found(drive, &[(ACSR, RISING)], true), [kind]);
+        assert_eq!(found(drive, &[(ACSR, ACIE)], false), [kind]);
+        assert_eq!(found(drive, &[(ACSR, ACIC)], false), [kind]);
+        assert_eq!(found(drive, &[(ADCSRB, 1), (ADCSRA, aden | adate)], false), [kind]);
+        assert_eq!(found(drive, &[(ADCSRB, 1), (ADCSRA, aden)], false), []);
+        // Once, however often the program reads it.
+        assert_eq!(found(drive, &[(ACSR, 0), (ACSR, RISING)], true), [kind]);
+    }
+    assert_eq!(found(Drive::Low, &[(ACSR, ACIE)], true), []);
 }

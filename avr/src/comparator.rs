@@ -30,9 +30,13 @@
 //! about 60 ns, and a fall to GND through the ADC's multiplexer after about
 //! 300 ns. The ATmega2560's description has the 60 ns as the minimum.
 //!
-//! An input whose voltage nobody knows is a finding, and the comparison low. A
-//! floating pin that nothing else is on is not, as with the ports: firmware
-//! that reads ACSR for its other bits sees ACO, whatever it is. ACD switches
+//! With an input whose voltage nobody knows the comparison is low, and what
+//! uses it is a finding: a read of ACSR, ACIE, a timer that captures ACO or an
+//! ADC that ACI triggers. The comparator is on from reset, where firmware that
+//! does not need it leaves it, and its pins have other uses, in which they
+//! float until a peripheral drives them. A floating pin that nothing else is on
+//! is no finding, as with the ports: firmware that reads ACSR for its other
+//! bits sees ACO, whatever it is. ACD switches
 //! the comparator off, and its comparison is low: ACO falls as for any change
 //! of it, and sets ACI as ACIS selects. The Elegoo Mega has ACO still set as
 //! ACD is set, and clear with ACI set a millisecond later. Clearing ACD lets
@@ -275,6 +279,9 @@ pub struct Comparator {
     /// voltages then.
     compared: bool,
     clear: bool,
+    /// Whether inputs without a known voltage have been a finding since they
+    /// last had one.
+    reported: bool,
     /// The edge at which ACO takes a comparison.
     syncing: Option<(u64, bool)>,
     /// The edge at which ACI is set after a change of ACO.
@@ -312,6 +319,7 @@ impl Comparator {
             aimed: None,
             compared: false,
             clear: true,
+            reported: false,
             syncing: None,
             flagging: None,
             aco: false,
@@ -440,8 +448,8 @@ impl Comparator {
     /// Catch up: take a due comparison to ACO, and a due ACI, aim the
     /// crossing as the registers say, and see whether the comparison has
     /// changed. Returns the edge at which ACO or ACI changes next, if one is
-    /// still to come.
-    fn compare(&mut self, inputs: Inputs, cx: &mut BusCx) -> Option<u64> {
+    /// still to come. The ADC follows ACI if `triggers`.
+    fn compare(&mut self, inputs: Inputs, triggers: bool, cx: &mut BusCx) -> Option<u64> {
         if let Some((edge, level)) = self.syncing
             && edge <= cx.cycle
         {
@@ -455,11 +463,15 @@ impl Comparator {
         let moved = self.aimed != Some(target);
         if moved {
             self.aimed = Some(target);
+            self.reported = false;
             let volts = Voltage::from_mv((target.volts * 1000.0).round() as i64);
             cx.crossing_aim(self.wires.crossing, target.net, target.against, volts);
         }
         // Switched off, the comparison is low.
         let compared = aim.is_some_and(|aim| self.comparison(aim, cx));
+        if let Some(aim) = aim.filter(|_| triggers || self.acie || self.is_captured()) {
+            self.unknown_report(aim, cx);
+        }
         if !self.started {
             (self.started, self.compared, self.aco) = (true, compared, compared);
             return None;
@@ -483,37 +495,55 @@ impl Comparator {
         [early.or(syncing), self.flagging].into_iter().flatten().min()
     }
 
-    /// Whether `aim` is high now. An input whose voltage nobody knows is a
-    /// finding, once until it is known again, but not a floating pin that
-    /// nothing else is on.
+    /// Whether a timer captures ACO, or may do: those that select it with bits
+    /// of their own have no ACIC.
+    fn is_captured(&self) -> bool {
+        self.capture.is_some_and(|capture| capture.acic.is_none() || self.bit2)
+    }
+
+    /// Whether `aim` is high now. With an input whose voltage nobody knows it
+    /// is not.
     fn comparison(&mut self, aim: Aim, cx: &mut BusCx) -> bool {
         let level = cx.nets.crossing(aim.net, aim.against, aim.volts);
-        let clear = matches!(level, Level::High | Level::Low);
-        let was_clear = std::mem::replace(&mut self.clear, clear);
+        self.clear = matches!(level, Level::High | Level::Low);
+        self.reported &= !self.clear;
         match level {
-            Level::High => return !aim.inverted,
-            Level::Low => return aim.inverted,
-            _ => {}
+            Level::High => !aim.inverted,
+            Level::Low => aim.inverted,
+            _ => false,
         }
-        if was_clear {
-            let gnd = self.wires.gnd;
-            let unknown = [aim.net, aim.against].into_iter().filter(|&net| net != gnd);
-            for net in unknown.filter(|&net| cx.nets.voltage(net, gnd).is_none()) {
-                match cx.nets.level(net) {
-                    Level::Floating if !cx.nets.is_shared(net) => {}
-                    Level::Floating => cx.report(Finding::floating_input(net, cx.time(), BY)),
-                    _ => cx.report(Finding::unknown_input(net, cx.time(), BY)),
-                }
+    }
+
+    /// Report the inputs of `aim` whose voltage nobody knows, once until they
+    /// have one again, but not a floating pin that nothing else is on.
+    fn unknown_report(&mut self, aim: Aim, cx: &mut BusCx) {
+        if self.clear || std::mem::replace(&mut self.reported, true) {
+            return;
+        }
+        let gnd = self.wires.gnd;
+        let unknown = [aim.net, aim.against].into_iter().filter(|&net| net != gnd);
+        for net in unknown.filter(|&net| cx.nets.voltage(net, gnd).is_none()) {
+            match cx.nets.level(net) {
+                Level::Floating if !cx.nets.is_shared(net) => {}
+                Level::Floating => cx.report(Finding::floating_input(net, cx.time(), BY)),
+                _ => cx.report(Finding::unknown_input(net, cx.time(), BY)),
             }
         }
-        false
     }
 
     /// Read ACSR, with `inputs` selected and the bandgap reference on since
     /// `bandgap_since`.
-    pub(crate) fn read(&self, inputs: Inputs, bandgap_since: Option<Time>, cx: &mut BusCx) -> u8 {
+    pub(crate) fn read(
+        &mut self,
+        inputs: Inputs,
+        bandgap_since: Option<Time>,
+        cx: &mut BusCx,
+    ) -> u8 {
         if !self.acd {
             self.check(inputs, bandgap_since, cx);
+            if let Some(aim) = self.aim(inputs) {
+                self.unknown_report(aim, cx);
+            }
         }
         self.bits()
     }
@@ -673,6 +703,11 @@ pub(crate) trait Compares: Registers {
 
     /// The inputs that the registers select.
     fn inputs(&self, index: usize) -> Inputs;
+
+    /// Whether ACI of the comparator `index` triggers the ADC.
+    fn triggers_adc(&self, _: usize) -> bool {
+        false
+    }
 }
 
 /// Compare with the comparator `index`, and again when an input, the settings
@@ -680,9 +715,9 @@ pub(crate) trait Compares: Registers {
 pub(crate) async fn behaviour<R: Compares>(cx: &Cx<R>, index: usize) {
     loop {
         let (wake, net) = cx.access(|regs, bus| {
-            let inputs = regs.inputs(index);
+            let (inputs, triggers) = (regs.inputs(index), regs.triggers_adc(index));
             let comparator = regs.comparator(index);
-            let wake = comparator.compare(inputs, bus);
+            let wake = comparator.compare(inputs, triggers, bus);
             comparator.drive(bus);
             (wake, comparator.aimed.map(|aim| aim.net))
         });

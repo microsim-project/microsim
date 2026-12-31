@@ -1312,11 +1312,6 @@ fn a_usart_receives_what_the_other_sends() {
             let done = a.here();
             a.nop().rjmp(done);
         });
-        // The comparator on PA1 would read the wire while it floats. The
-        // program is slow, and the wire there before the first bit: ACD of
-        // ACSR0A.
-        set(&mut mcu, 0x2A, 1 << 7);
-        mcu.run(2).unwrap();
         let ends = [txd, rxd].map(|pin| mcu.pad(pin).unwrap());
         let resistance = Resistance::from_ohms(100);
         let mut wire = mcu.sim.component_build("R1", None);

@@ -1904,6 +1904,11 @@ impl Compares for Regs {
         };
         Inputs { positive: ain[positive], negative }
     }
+
+    /// ADTS 1 has the first comparator's ACI trigger the ADC.
+    fn triggers_adc(&self, index: usize) -> bool {
+        index == 0 && self.aden && self.adate && self.adts() == 1
+    }
 }
 
 impl Regs {

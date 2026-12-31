@@ -9,7 +9,6 @@ use crate::attiny841;
 use crate::chip::{Standalone, Stop};
 use crate::testing::{Board, build_for, in_peripheral, in_u1};
 
-const ACSR0A: u16 = 0x2A;
 const DDRB: u16 = 0x37;
 const DDRA: u16 = 0x3A;
 const REMAP: u16 = 0x65;
@@ -40,14 +39,12 @@ const SPI: [[&str; 4]; 2] = [["PA7", "PA6", "PA5", "PA4"], ["PA2", "PA1", "PA0",
 /// RXD0 and TXD0 for each value of U0MAP, section 18.12.7.
 const USART0: [[&str; 2]; 2] = [["PA2", "PA1"], ["PB2", "PA7"]];
 
-/// A chip that runs NOPs at 8 MHz, with REMAP written with `remap`. The
-/// comparator on PA1 and PA2 is off.
+/// A chip that runs NOPs at 8 MHz, with REMAP written with `remap`.
 fn idle(remap: u8) -> Standalone {
     let mut mcu =
         build_for(Board::new(attiny841::device()).unprogram("CKDIV8").skip_start_up(), |a| {
             a.nop().rjmp(0);
         });
-    set(&mut mcu, ACSR0A, 1 << 7);
     set(&mut mcu, REMAP, remap);
     mcu
 }
@@ -234,7 +231,6 @@ fn a_reset_moves_the_pins_back() {
     let mut mcu = idle(SPIMAP | U0MAP);
     let reset = driver(&mut mcu, "PB3", Drive::High);
     let enable = |mcu: &mut Standalone| {
-        set(mcu, ACSR0A, 1 << 7);
         // SS of both sets are outputs, which leave the master one.
         set(mcu, DDRA, 0b1001_1100);
         set(mcu, DDRB, 0);

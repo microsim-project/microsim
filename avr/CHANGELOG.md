@@ -48,6 +48,10 @@ What changes for users of `microsim-avr`.
   modelled.
 - `Config::fuse` and `fuse_set` also set a whole fuse byte, by the names `LOW`,
   `HIGH` and `EXTENDED`, and `fuse_value` reads one.
+- A pin of the analog comparator without a known level is a finding only where the
+  comparison is used: by a read of ACSR, the interrupt, an input capture or the
+  ADC's trigger. It was one from reset on, also in a program that leaves the
+  comparator alone.
 - The USART sends and receives all its asynchronous frame formats: 5 to 9 data
   bits, even and odd parity with UPE, and 1 or 2 stop bits. All but 8N1 faulted
   before. A new format in the middle of a frame is a fault.
