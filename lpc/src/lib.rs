@@ -8,6 +8,7 @@ pub mod blueprint;
 mod boot;
 mod bus;
 mod clocks;
+mod crc;
 mod ctimer;
 mod dma;
 mod fifos;

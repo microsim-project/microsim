@@ -51,6 +51,8 @@ What changes for users of `microsim-lpc`.
   triggers are faults. On revision 0A the analog switches of eight pins are
   inverted, and an offset calibration needs accesses to end, as erratum ADC.2
   describes.
+- LPC55S69: the CRC engine, with its three polynomials and the time that a
+  calculation takes.
 - LPC55S69: the MRT, but for its one-shot stall mode.
 - LPC55S69: the micro-tick timer, UTICK, with its captures.
 - LPC55S69: the RTC, which counts on through a reset, with its alarm, wake-up

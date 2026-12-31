@@ -61,6 +61,8 @@
 //! The ADC converts the pins that have an analog input, VDDA and the 1 V
 //! reference, triggered by software, a pin interrupt or a CTIMER.
 //!
+//! The CRC engine calculates the sums of its three polynomials.
+//!
 //! The DMAs copy memory and serve the USARTs, SPIs and I2Cs, triggered by
 //! software, a pin interrupt, a CTIMER or each other.
 //!
@@ -92,6 +94,7 @@ use crate::adc::{self, Adc};
 use crate::anactrl::{self, Anactrl};
 use crate::bus::{self, Block, Bus, Names, Unmodelled};
 use crate::clocks::{self, FUNCTIONS, Fros, Function, Tree};
+use crate::crc::{self, Crc};
 use crate::ctimer::{self, Ctimer};
 use crate::dma::{self, Dma};
 use crate::flash::{self, Flash};
@@ -531,6 +534,12 @@ impl Config {
                 }
                 "DMA0" => self.dma_add(builder, &group, 0, wiring.signals),
                 "DMA1" => self.dma_add(builder, &group, 1, wiring.signals),
+                "CRC_ENGINE" => {
+                    bus::check(chip, "CRC_ENGINE", crc::REGISTERS)?;
+                    let names = Names::new(group.first, group.registers());
+                    let bus = Bus::new(Crc::new(), names, group.gate()?);
+                    self.peripheral_add(builder, &group, Async::new(bus, crc::run))
+                }
                 name @ ("GINT0" | "GINT1") => {
                     bus::check(chip, name, gint::REGISTERS)?;
                     self.group_add(builder, &group, Gint::new(group.interrupt()?))
