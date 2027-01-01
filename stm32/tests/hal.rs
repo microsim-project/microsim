@@ -2,9 +2,9 @@
 //! STM32U535 and the STM32U545 through ST's HAL.
 //!
 //! Each checks what the HAL returns and reports on USART2, or on LPUART1 with
-//! the U535 and U545. The tests work at the pins, with that console among them.
-//! They are in `c031`, `g071`, `u535` and `u545`, by the chip they run on.
-//! Rebuild the programs with `tests/hal/build.sh`.
+//! the STM32U5. The tests work at the pins, with that console among them.
+//! They are in `c031`, `g071`, `u535`, `u545` and `u575`, by the chip they run
+//! on. Rebuild the programs with `tests/hal/build.sh`.
 
 use std::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_8};
 
@@ -16,9 +16,13 @@ use microsim_core::{ComponentId, FindingKind};
 use microsim_devices::serial::SerialPort;
 use microsim_loader::{EM_ARM, elf_parse};
 use microsim_parts::audio::{mp34dt05a, pcm5102a};
-use microsim_parts::memory::{eeprom_24xx, sd_card, w25q16jv};
+use microsim_parts::memory::{as6c62256, eeprom_24xx, sd_card, w25q16jv};
 use microsim_proto::spi;
-use microsim_stm32::{Config, Description, Param, stm32c031, stm32g071, stm32u535, stm32u545};
+use microsim_stm32::{
+    Config, Description, Param, stm32c031, stm32g071, stm32u535, stm32u545, stm32u575,
+};
+
+use crate::u545_firmware::serial_echo;
 
 /// A chip that the programs are built for.
 struct Chip<C: Core> {
@@ -44,6 +48,9 @@ const U545: Chip<v8m::Cpu> =
 /// needs.
 const U545_LDO: Chip<v8m::Cpu> =
     Chip { new: || chip(Box::leak(Box::new(stm32u545::part("STM32U545RET").unwrap()))), ..U545 };
+
+const U575: Chip<v8m::Cpu> =
+    Chip { name: "stm32u575", new: || chip(stm32u575::device()), mhz: 160.0, captured: "PA6" };
 
 /// A chip with typical parameters, with the core type that suits it.
 fn chip<C: Core>(device: &'static Description) -> Standalone<C>
@@ -123,6 +130,13 @@ tests_on!(
 );
 
 tests_on!(u545_ldo, U545_LDO, the_dcmi_captures_frames_and_the_pssi_sends_and_receives);
+
+tests_on!(
+    u575,
+    U575,
+    the_otg_fs_is_a_serial_port,
+    the_dma2d_draws_with_an_sram_on_the_fsmc_and_a_flash_through_the_octospim,
+);
 
 /// The other end of the console.
 struct Console(SerialPort);
@@ -212,6 +226,12 @@ impl<C: Core> Board<C> {
         self.drive(wp, Drive::High);
         self.drive(hold, Drive::High);
         let [cs, clk, di, r#do] = [cs, clk, di, r#do].map(|name| self.pin(name));
+        self.flash_wire([cs, clk, di, r#do, wp, hold]);
+    }
+
+    /// Put a W25Q16JV, which holds "Microsim", on the nets of /CS, CLK and IO0
+    /// to IO3.
+    fn flash_wire(&mut self, [cs, clk, di, r#do, wp, hold]: [NetId; 6]) {
         self.drive(cs, Drive::PullUp);
         let pins = w25q16jv::Pins { cs, clk, di, r#do, wp, hold };
         let u2 = self.mcu.sim.component_add("U2", Some("W25Q16JV"));
@@ -648,6 +668,50 @@ fn the_dcmi_captures_frames_and_the_pssi_sends_and_receives<C: Core>(chip: &Chip
         }
         console.expect("done").await;
     });
+}
+
+/// The HAL's driver of USB devices, on the OTG_FS.
+fn the_otg_fs_is_a_serial_port(chip: &Chip<v8m::Cpu>) {
+    let mut b = Board::new(chip, "usb");
+    let (found, back) = serial_echo(&mut b.mcu, Time::from_ms(10));
+    assert_eq!((found.device.vendor, found.device.product), (0xCAFE, 0x0576));
+    assert_eq!((&*found.strings[&1], &*found.strings[&2]), ("microsim", "HAL PCD"));
+    assert_eq!(back, b"HELLO OVER USB! ".repeat(10));
+    assert_eq!(b.mcu.sim.findings(), []);
+}
+
+/// The DMA2D's images are in the RAM, in an AS6C62256 and in a W25Q16JV.
+fn the_dma2d_draws_with_an_sram_on_the_fsmc_and_a_flash_through_the_octospim(
+    chip: &Chip<v8m::Cpu>,
+) {
+    let mut b = Board::new(chip, "graphics");
+    let address = [
+        "PF0", "PF1", "PF2", "PF3", "PF4", "PF5", "PF12", "PF13", "PF14", "PF15", "PG0", "PG1",
+        "PG2", "PG3", "PG4",
+    ];
+    let data = ["PD14", "PD15", "PD0", "PD1", "PE7", "PE8", "PE9", "PE10"];
+    let pins = as6c62256::Pins {
+        address: address.map(|name| b.pin(name)),
+        data: data.map(|name| b.pin(name)),
+        ce: b.pin("PD7"),
+        oe: b.pin("PD4"),
+        we: b.pin("PD5"),
+    };
+    for net in [pins.ce, pins.oe, pins.we] {
+        b.drive(net, Drive::PullUp);
+    }
+    let rails = b.mcu.rails;
+    let mut part = b.mcu.sim.component_build("U5", Some("AS6C62256")).on(rails);
+    as6c62256::add(&mut part, pins, as6c62256::Timing::AS6C62256_55);
+    drop(part);
+    let flash = ["PE11", "PF10", "PE12", "PE13", "PE14", "PE15"].map(|name| b.pin(name));
+    b.flash_wire(flash);
+    b.run(Time::from_ms(60), move |_, mut console| async move {
+        for line in ["fill", "sram", "convert", "sprite", "blend", "done"] {
+            console.expect(line).await;
+        }
+    });
+    assert_eq!(b.mcu.sim.findings(), []);
 }
 
 /// NSS goes high between the bytes with NSSP, and before each byte in TI mode.

@@ -88,7 +88,7 @@
     handler USART2_IRQHandler
     handler USART3_4_LPUART1_IRQHandler
     handler CEC_IRQHandler
-#elif defined(STM32U545xx)
+#elif defined(STM32U5)
     others 2
     handler RTC_IRQHandler                  @ 2
     others 8
@@ -110,7 +110,9 @@
     others 8
     handler TIM16_IRQHandler                @ 70
     handler TIM17_IRQHandler
-    others 6
+    others 1
+    handler OTG_FS_IRQHandler               @ 73
+    others 4
     handler SDMMC1_IRQHandler               @ 78
     others 11
     handler SAI1_IRQHandler                 @ 90
@@ -118,8 +120,9 @@
     handler MDF1_FLT0_IRQHandler            @ 102
     others 9
     handler ADF1_IRQHandler                 @ 112
-    others 6
-    handler DCMI_PSSI_IRQHandler            @ 119
+    others 5
+    handler DMA2D_IRQHandler                @ 118
+    handler DCMI_PSSI_IRQHandler
     others 6
 #endif
 

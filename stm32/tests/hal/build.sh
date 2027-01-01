@@ -38,15 +38,17 @@ build() {
     shift 5
     hal=$SOURCE/stm32${series}xx_hal_driver
     objects=$SOURCE/$chip
-    define=$(echo "$chip" | tr a-z A-Z)xx
+    define=$(echo "$chip" | tr a-z A-Z)xx SERIES=$(echo "$series" | tr a-z A-Z)
     cc="arm-none-eabi-gcc -mcpu=$cpu -mfloat-abi=soft -mthumb -Os -ffunction-sections -fdata-sections
-        -D$define -DUSE_HAL_DRIVER -I. -isystem $hal/Inc
-        -isystem $SOURCE/STM32Cube$(echo "$series" | tr a-z A-Z)/Drivers/CMSIS/Include
+        -D$define -DSTM32$SERIES -DUSE_HAL_DRIVER -I. -isystem $hal/Inc
+        -isystem $SOURCE/STM32Cube$SERIES/Drivers/CMSIS/Include
         -isystem $SOURCE/cmsis_device_$series/Include"
     rm -rf "$objects"
     mkdir -p "$objects"
-    # The HAL's part for SD cards is on top of this one, which few chips have.
-    for source in "$hal"/Src/*_hal*.c "$hal"/Src/*_ll_sdmmc.c; do
+    # The HAL's parts for SD cards, memories and the USB are on top of these,
+    # which few chips have.
+    for source in "$hal"/Src/*_hal*.c "$hal"/Src/*_ll_sdmmc.c "$hal"/Src/*_ll_fmc.c \
+        "$hal"/Src/*_ll_usb.c; do
         case $source in *template* | *"*"*) continue ;; esac
         # The HAL is not free of warnings.
         $cc -w -c -o "$objects/$(basename "$source" .c).o" "$source" &
@@ -65,3 +67,4 @@ build() {
 build stm32c031 c0 cortex-m0plus 32K 12K gpio uart spi wires target i2c timers stop calendar
 build stm32g071 g0 cortex-m0plus 128K 36K gpio wires target timers stop second lpuart lptim rtc
 build stm32u545 u5 cortex-m33 512K 192K gpio uart spi target i2c timers stop sd sound camera
+build stm32u575 u5 cortex-m33 2048K 768K usb graphics

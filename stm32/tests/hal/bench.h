@@ -12,11 +12,11 @@
 // The G071 shares the RTC's interrupt with TAMP.
 #define RTC_IRQn RTC_TAMP_IRQn
 #define RTC_IRQHandler RTC_TAMP_IRQHandler
-#elif defined(STM32U545xx)
+#elif defined(STM32U5)
 #include "stm32u5xx_hal.h"
 // SYSCLK, HCLK and the PCLKs in MHz: the MSIS's 4 through PLL1.
 #define MHZ 160
-// What the U545 has in other places, by the names of the C031 and the G071.
+// What the U5 has in other places, by the names of the C031 and the G071.
 #define GPIO_AF1_USART1 GPIO_AF7_USART1
 #define GPIO_AF0_SPI1 GPIO_AF5_SPI1
 #define GPIO_AF6_I2C1 GPIO_AF4_I2C1
@@ -52,7 +52,7 @@
             fail(__LINE__); \
     } while (0)
 
-// The console at 115200 Bd: USART2, or LPUART1 on the U545, which has none.
+// The console at 115200 Bd: USART2, or LPUART1 on the U5, as the U545 has none.
 extern UART_HandleTypeDef console;
 
 // HAL_Init, the clock at MHZ, and the console.

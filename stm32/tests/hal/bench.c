@@ -52,7 +52,7 @@ void setup(GPIO_TypeDef *port, uint32_t pins, uint32_t mode, uint32_t pull, uint
 
 void setup_dma(DMA_HandleTypeDef *dma, DMA_Channel_TypeDef *channel, uint32_t direction,
                uint32_t request) {
-#if defined(STM32U545xx)
+#if defined(STM32U5)
     __HAL_RCC_GPDMA1_CLK_ENABLE();
     int sends = direction == DMA_MEMORY_TO_PERIPH;
     *dma = (DMA_HandleTypeDef){
@@ -132,7 +132,7 @@ static void fastest(void) {
         .APB1CLKDivider = RCC_HCLK_DIV1,
     };
     const uint32_t latency = FLASH_LATENCY_2;
-#elif defined(STM32U545xx)
+#elif defined(STM32U5)
     // A VCO of 320 MHz, which needs the booster, and 160 MHz from output R.
     RCC_OscInitTypeDef oscillator = {
         .OscillatorType = RCC_OSCILLATORTYPE_MSI,
@@ -164,7 +164,7 @@ static void fastest(void) {
     __HAL_RCC_PWR_CLK_ENABLE();
     TRY(HAL_PWREx_ControlVoltageScaling(PWR_REGULATOR_VOLTAGE_SCALE1));
 #endif
-#if !defined(STM32U545xx)
+#if !defined(STM32U5)
     __HAL_FLASH_SET_LATENCY(latency);
 #endif
     TRY(HAL_RCC_OscConfig(&oscillator));
@@ -173,7 +173,7 @@ static void fastest(void) {
 }
 
 void start_console(void) {
-#if defined(STM32U545xx)
+#if defined(STM32U5)
     setup(GPIOA, GPIO_PIN_2 | GPIO_PIN_3, GPIO_MODE_AF_PP, GPIO_PULLUP, GPIO_AF8_LPUART1);
     __HAL_RCC_LPUART1_CLK_ENABLE();
     console.Instance = LPUART1;
