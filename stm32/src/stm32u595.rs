@@ -7,8 +7,10 @@
 //! the dual modes of the ADCs, besides. No package has pins of port J.
 //!
 //! UCPD1 and the TSC have no model, and stop the run when touched, naming the
-//! register. HSPI1 and the OTG_HS are not described yet: an access to one is to
-//! an address without anything.
+//! register. The OTG_HS is not described yet: an access to it is to an address
+//! without anything. So is one to HSPI1, which the chip does not have: DS13633
+//! rev 3 table 2 has it for the STM32U599 alone, where RM0456 rev 7 table 262
+//! has it for both.
 //!
 //! The errata sheet is ES0553 rev 6, and [`Config::revision`] selects a
 //! revision, X or W. Without a model are what depends on the temperature or the

@@ -44,8 +44,8 @@ What changes for users of `microsim-stm32`.
   they have SRAM5, USART6, I2C5, I2C6, a DCACHE1 of four ways, and a finding for
   a change of HCLK by more than 80 MHz at once in voltage range 1. ADC2 runs by
   itself or with ADC1 in a dual mode: simultaneous, interleaved or with
-  alternate triggers, and with ADC12_CDR for the DMA. HSPI1 and the OTG_HS are
-  not there yet.
+  alternate triggers, and with ADC12_CDR for the DMA. The OTG_HS is not there
+  yet.
 - STM32U575 and STM32U585: a comparator or an OPAMP with ANASWVDD clear or
   BOOSTEN set is no finding any more, as only the STM32U535 and STM32U545 have
   that erratum. It is one with VDDA below 2.4 V and both clear.

@@ -190,3 +190,21 @@ fn rcc_has_the_kernel_clocks_of_usart6_i2c5_and_i2c6() {
         assert!(other.write(CCIPR2, Size::Word, field).is_err());
     }
 }
+
+/// Table 2 of DS13633 rev 3 and DS13543 rev 3: no STM32U595 or STM32U5A5 has
+/// the HSPI, and ST's SVDs have it for the STM32U599 and STM32U5A9 alone.
+/// RM0456 rev 7 tables 6 and 262 have it for all of them, with its registers at
+/// 0x420D_3400 and its memory at 0xA000_0000.
+#[test]
+fn the_chips_have_no_hspi() {
+    for device in [device(), crate::stm32u5a5::device()] {
+        let mut mcu = of(Config::new(device).skip_start_up());
+        for addr in [0x420D_3400, 0xA000_0000] {
+            assert!(mcu.read(addr, Size::Word).is_err(), "{addr:#x}");
+        }
+        // HSPI1EN in RCC_AHB2ENR2 (section 11.8.32).
+        let ahb2enr2 = mcu.read(RCC + 0x90, Size::Word).unwrap();
+        let error = mcu.write(RCC + 0x90, Size::Word, ahb2enr2 | 1 << 12).unwrap_err();
+        assert!(error.to_string().contains("RCC"), "{error}");
+    }
+}

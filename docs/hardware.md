@@ -44,7 +44,7 @@ known.
 | STM32F411xE | Cortex-M4 | some peripherals, such as the USB |
 | STM32U535, STM32U545 | Cortex-M33 | some peripherals |
 | STM32U575, STM32U585 | Cortex-M33 | some peripherals, such as UCPD1 |
-| STM32U595, STM32U5A5 | Cortex-M33 | some peripherals, such as the OTG_HS, HSPI1 and UCPD1 |
+| STM32U595, STM32U5A5 | Cortex-M33 | some peripherals, such as the OTG_HS and UCPD1 |
 
 ### STMicroelectronics STM8, in `microsim-stm8`
 

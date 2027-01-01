@@ -13,7 +13,11 @@
 # for all chips of the series, without a note.
 #
 # Not described: the RAM of the FDCAN1 at 0x4000_AC00, which its model adds, and
-# HSPI1 and OTG_HS.
+# OTG_HS.
+#
+# The chip has no HSPI1: DS13633 table 2 and ST's SVD have it for the STM32U599
+# alone. RM0456 table 262, table 26 of the datasheet and ST's header have it for
+# this chip too, without a note. So the pads do not name its signals.
 
 name = "STM32U595"
 documents = [
@@ -181,8 +185,8 @@ W = 0x3003
 # ES0553 rev 6 gives the core as a Cortex-M33 r0p4, whose CPUID is 0x410F_D214.
 # RM0456 section 22.1: "4 bits of interrupt priority used". DS13633 section
 # 3.22.1 counts 138 maskable interrupt channels, for the chips with graphics
-# too. The last of those of table 186 whose peripheral the chip has is 131,
-# HSPI1's, and what the NVIC has after it is not known.
+# too. The last that ST's header has for the chip is 131, HSPI1's, although the
+# chip has no HSPI1, and what the NVIC has after it is not known.
 # PM0264 rev 8 table 17: 8 regions in each MPU and in the SAU. RM0456 section
 # 11.4: SysTick's external clock is HCLK "divided by eight", and section 22.2:
 # its calibration value is 0x3E8. Section 11.8.1: the core starts on the MSIS,
