@@ -2,6 +2,7 @@
 //! ("RM") and its Datasheet V1.4 ("DS"), on whole chips.
 
 use microsim_arm::mcu::NMI_LINE;
+use microsim_core::FindingKind;
 use microsim_core::sim::Stop;
 use microsim_core::sim::net::{Drive, DriverId, Electrical};
 use microsim_loader::Segment;
@@ -524,4 +525,33 @@ fn what_is_not_modelled_is_refused() {
     crystal(&mut b, HSE_PADS, 24 * MHZ, None);
     b.set(ECSCR, 0b01 << 2);
     assert!(b.refused(CR, HSION | HSEON).contains("HSE_RDYSEL"));
+}
+
+/// AN1112 V1.1 section 13: PA0 must not change its level while the PLL is the
+/// system clock.
+#[test]
+fn pa0_changing_while_the_pll_is_the_system_clock_is_a_finding() {
+    for (pad, runs_from_pll) in [("PA0", true), ("PA0", false), ("PA1", true)] {
+        let mut b = bench();
+        b.mcu.sim.allow(FindingKind::Erratum);
+        let net = b.mcu.pad(pad).unwrap();
+        let outside = b.mcu.sim.component_add("bench", None);
+        b.mcu.sim.rails_set(outside, b.mcu.rails);
+        let driver = b.mcu.nets_mut().driver_add(net, outside, Electrical::PLACEHOLDER);
+        b.mcu.drive(driver, Drive::Low);
+        b.set(PLLCFGR, 4 << 2).set(CR, HSION | PLLON);
+        wait(&mut b, us(25));
+        b.mcu.drive(driver, Drive::High);
+        wait(&mut b, us(1));
+        assert_eq!(b.mcu.sim.findings().len(), 0, "the PLL is not the system clock yet");
+        b.set(CFGR, if runs_from_pll { PLL } else { HSISYS });
+        wait(&mut b, us(1));
+        for drive in [Drive::Low, Drive::High] {
+            b.mcu.drive(driver, drive);
+            wait(&mut b, us(1));
+        }
+        let found: Vec<_> = b.mcu.sim.findings().iter().map(|finding| finding.net).collect();
+        let expected = if pad == "PA0" && runs_from_pll { vec![Some(net)] } else { vec![] };
+        assert_eq!(found, expected, "{pad}");
+    }
 }

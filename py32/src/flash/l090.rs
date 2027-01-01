@@ -40,6 +40,9 @@
 //! The model's flash has no bit errors, so ECCC and ECCD in FLASH_ECCR stay 0
 //! whether ECC_EN is set or not.
 //!
+//! The brown-out reset on at the lowest level, BOR_LEV 000, is a finding, by
+//! section 9 of Puya's application note AN1112 V1.1.
+//!
 //! # Not modelled
 //!
 //! A fault: a data read from a PCROP area, which sets RDERR0 or RDERR1, as the
@@ -55,13 +58,13 @@
 
 use std::ops::RangeInclusive;
 
-use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Deferred, Registers};
 use microsim_core::peripheral::{
     Allowed, Block, BusCx, MemoryMapped, MemoryRequest, Partition, Reset, Size,
 };
 use microsim_core::sim::{Time, first};
 use microsim_core::units::Voltage;
+use microsim_core::{Finding, PeripheralFault};
 use microsim_stm32::rcc::lanes;
 use microsim_stm32::reset::Thresholds;
 use microsim_stm32::{
@@ -247,6 +250,11 @@ async fn behaviour(cx: Cx<Regs>) {
     }
     if let Some(what) = cx.regs(|regs| regs.unmodelled_option()) {
         cx.fault(PeripheralFault::Unmodelled { what });
+    }
+    // AN1112 V1.1 section 9.
+    if cx.regs(|regs| regs.loaded[USER] & (BOR_EN | 0b111 << BOR_LEV) == BOR_EN) {
+        let by = "the brown-out reset on at its lowest level, BOR_LEV 000 (AN1112 section 9)";
+        cx.access(|_, bus| bus.report(Finding::erratum(bus.time(), by)));
     }
     cx.access(|regs, bus| {
         bus.memory(MemoryRequest::Partition { addr: regs.flash.0, partition: regs.partition() });

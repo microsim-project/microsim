@@ -9,7 +9,9 @@
 //! reset (section 8.1.16). No document says what a write to such a page does,
 //! so it is a fault. SYSCFG_SCSR selects what a parity error of the SRAM does,
 //! and SPL and ECCL of SYSCFG_CFGR2 connect those of the SRAM and of the flash
-//! to the breaks. The model keeps the bits, and has no such errors.
+//! to the breaks. The model keeps the bits, and has no such errors. Stop mode
+//! with PERR_RSTEN set is a finding, by section 2 of Puya's application note
+//! AN1112 V1.1.
 //!
 //! PB_EHS in SYSCFG_LEDCFG has PB2 to PB9 sink up to 120 mA, as far as
 //! GPIOx_OSPEEDR lets them (PY32L090 Datasheet V1.4 table 5-31). The bits that
@@ -25,11 +27,11 @@
 
 use std::iter;
 
-use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, Guard, MemoryMapped, MemoryRequest, Size};
 use microsim_core::sim::first;
 use microsim_core::sim::net::{Drive, Level, NetId};
+use microsim_core::{Finding, PeripheralFault};
 use microsim_stm32::apb::Word;
 use microsim_stm32::gate::Gate;
 use microsim_stm32::strength::{Pads, Strength};
@@ -348,6 +350,17 @@ impl MemoryMapped for Syscfg {
 }
 
 impl Registers for Syscfg {
+    /// AN1112 V1.1 section 2: a parity error must not reset the chip in Stop
+    /// mode.
+    fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<bool, PeripheralFault> {
+        let stops = mode.is_some() && cx.shared::<Shared>().standby.is_none();
+        if self.scsr & PERR_RSTEN != 0 && stops {
+            let by = "Stop mode with SYSCFG_SCSR's PERR_RSTEN set (AN1112 section 2)";
+            cx.report(Finding::erratum(cx.time(), by));
+        }
+        Ok(false)
+    }
+
     fn reset_alone(&mut self, initial: &Self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let what = "a reset by RCC_APBRSTR2 of SYSCFG with a bit of SYSCFG_CFGR2 or SYSCFG_SWPR \
                     set, which a system reset clears";

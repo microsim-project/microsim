@@ -35,6 +35,9 @@
 //! Standby mode leaves RCC_BDCR and the reset flags, and the LSE and the LSI
 //! run on: see [`crate::pwr::l090`].
 //!
+//! A change of the level on PA0 while the PLL is the system clock is a finding,
+//! as section 13 of Puya's application note AN1112 V1.1 rules it out.
+//!
 //! Not modelled, and a fault: MCO of the HSI_10M, HSIKERON, the trim of the
 //! LSI, the coarse trim of the HSI, a crystal with another stabilisation time
 //! than the 4096 cycles of HSE_RDYSEL and LSE_RDYSEL at 00, IWDGSEL,
@@ -256,6 +259,8 @@ pub struct Rcc {
     timer_clocks: [Output; 3],
     /// What drives [`FAILURE`].
     failure: syscfg::Output,
+    /// High while the PLL is the system clock, for [`pa0`].
+    runs_from_pll: syscfg::Output,
     pllcfgr: u32,
     ecscr: u32,
     /// When PLLON was set, while it is.
@@ -319,6 +324,7 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
     let input = chip.lse_pins.as_ref().map(|[input, _]| input);
     cx.shared.lse_input = cx.clock_pin(chip, input);
     cx.shared.hsi = Some(0);
+    pa0::add(cx);
     cx.shared.lsc_is_on = true;
     cx.shared.selected.extend(rcc.lpuarts.iter().map(|lpuart| lpuart.gate));
     let last = description.base + description.size - 1;
@@ -353,6 +359,7 @@ impl Rcc {
             mco: Output::new(mco::MCO, MCO_WAIT, mco::Traits::UNMEASURED, cx),
             timer_clocks,
             failure: syscfg::Output::new(FAILURE, cx),
+            runs_from_pll: syscfg::Output::new(pa0::RUNS_FROM_PLL, cx),
             pllcfgr: 0,
             ecscr: 0,
             pll_since: None,
@@ -1431,6 +1438,7 @@ impl Peripheral for Rcc {
         self.oscillators_watch(cx);
         self.flags_update(cx);
         self.failure_signal(cx);
+        self.pll_signal(cx);
     }
 
     fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<(), PeripheralFault> {
@@ -1501,6 +1509,7 @@ impl Peripheral for Rcc {
 
 mod failures;
 mod outputs;
+mod pa0;
 
 #[cfg(test)]
 mod tests;

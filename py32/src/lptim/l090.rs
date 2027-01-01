@@ -78,6 +78,8 @@
 //!   (section 24.6.4)
 //! - SNGSTRT or CNTSTRT within five kernel clocks of a change of TRIGEN
 //!   (section 24.3.15)
+//! - ENC cleared with UP or DOWN set, by section 4 of Puya's application note
+//!   AN1112 V1.1
 //!
 //! # Not modelled, and a fault
 //!
@@ -897,6 +899,11 @@ impl Regs {
         if cx.time() < self.settled[0] {
             let by = "LPTIM_CFGR, changed again within 3 kernel clocks";
             cx.report(Finding::busy(cx.time(), by));
+        }
+        // AN1112 V1.1 section 4.
+        if changed & !value & ENC != 0 && self.isr & (UP | DOWN) != 0 {
+            let by = "leaving an LPTIM's encoder mode with UP or DOWN set (AN1112 section 4)";
+            cx.report(Finding::erratum(cx.time(), by));
         }
         self.cfgr = value;
         if let Ok(Clock::Internal(kernel)) = self.clock(cx) {

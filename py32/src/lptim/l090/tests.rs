@@ -668,3 +668,25 @@ fn a_comparator_is_an_input_of_the_encoder() {
         }
     }
 }
+
+/// AN1112 V1.1 section 4: UP and DOWN have to be clear before the encoder mode
+/// is left.
+#[test]
+fn leaving_the_encoder_mode_with_up_or_down_set_is_a_finding() {
+    for (clears, expected) in [(false, 1), (true, 0)] {
+        let mut e = Encoder::new(LPTIM1, LPTIM1_INPUTS, 0, 5, 3);
+        e.b.mcu.sim.allow(FindingKind::Erratum);
+        // Input2 leads, so that the counter goes down.
+        for index in [1, 0] {
+            e.change(index);
+        }
+        assert_eq!(e.b.read(reg::ISR) & DOWN, DOWN);
+        if clears {
+            e.b.set(reg::ICR, FLAGS);
+        }
+        e.b.set(reg::CR, 0);
+        let next = e.b.mcu.cycles() + 20;
+        e.b.at(next).set(reg::CFGR, 0);
+        assert_eq!(found(&e.b).len(), expected);
+    }
+}

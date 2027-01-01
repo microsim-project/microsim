@@ -1,12 +1,14 @@
 //! Tests of the PY32L090's SYSCFG against its Reference Manual (Chinese) V0.2
 //! ("RM") and its Datasheet V1.4 ("DS").
 
+use microsim_core::FindingKind;
 use microsim_core::sim::Time;
 use microsim_core::sim::net::Element;
 use microsim_core::units::Resistance;
 use microsim_loader::Segment;
 
 use super::*;
+use crate::pwr::l090::testing::bench as asleep;
 use crate::testing::Bench;
 use crate::{Config, py32l090};
 
@@ -184,5 +186,16 @@ fn what_is_not_modelled_is_refused() {
         b.mcu.write(0x4002_1030, Size::Word, 1).unwrap();
         let text = b.mcu.advance_to(Time::from_us(10)).unwrap_err().to_string();
         assert!(text.contains("which a system reset clears"), "{text}");
+    }
+}
+
+/// AN1112 V1.1 section 2: PERR_RSTEN has to be 0 in Stop mode.
+#[test]
+fn stop_mode_with_the_reset_by_a_parity_error_on_is_a_finding() {
+    for (scsr, expected) in [(0, 0), (PERR_RSTEN, 1)] {
+        let mut b = asleep();
+        b.mcu.sim.allow(FindingKind::Erratum);
+        b.modify(0x4002_1040, 0, 1).set(SYSCFG + reg::SCSR, scsr).cr1(0, 1).sleep();
+        assert_eq!(b.mcu.sim.findings().len(), expected);
     }
 }

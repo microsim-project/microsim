@@ -5,6 +5,7 @@
 //! typical: programming takes 1 ms and erasing 3.5 ms (DS table 5-26).
 
 use microsim_asm::thumb_asm;
+use microsim_core::FindingKind;
 use microsim_core::param::Param;
 use microsim_core::sim::Stop;
 use microsim_loader::{EM_ARM, elf_parse};
@@ -509,4 +510,18 @@ fn the_flashs_sleep_is_refused() {
     assert_eq!(rig.get(reg::LPCR), 0x0066_2800);
     assert!(rig.refused(reg::LPCR, 0x0012_2800).contains("LPRUN_ENTERT"));
     assert!(rig.refused(reg::LPCR, 0x2801).contains("SLEEP_EN"));
+}
+
+/// AN1112 V1.1 section 9: BOR_EN needs BOR_LEV at level 1 or above.
+#[test]
+fn the_brown_out_reset_at_its_lowest_level_is_a_finding() {
+    for (level, expected) in [(0, 1), (1, 0)] {
+        let mut rig = unlocked();
+        rig.mcu.sim.allow(FindingKind::Erratum);
+        let value = USER_RESET & !(0b111 << BOR_LEV) | BOR_EN | level << BOR_LEV;
+        rig.options_program(reg::OPTR, value, OPTIONS_TIME);
+        rig.launch().unwrap();
+        rig.wait_us(1000).unwrap();
+        assert_eq!(rig.mcu.sim.findings().len(), expected, "level {level}");
+    }
 }
