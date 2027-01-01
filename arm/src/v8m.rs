@@ -4,6 +4,7 @@
 //! A type of its own, apart from the ARMv7-M core in [`v7m`](crate::v7m).
 //! The instructions that both run alike are shared as functions.
 
+mod coprocessor;
 pub mod cpu;
 mod mpu;
 mod priority;
@@ -13,6 +14,7 @@ mod security;
 #[cfg(test)]
 mod tests;
 
+pub use coprocessor::{Context, Coprocessor, Instruction, Operation, Outcome, Port};
 pub use cpu::{Config, Cpu};
 pub use security::{Attribute, Idau, Security};
 

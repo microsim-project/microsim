@@ -93,9 +93,8 @@ pub(super) mod aircr {
     pub const SYSRESETREQS: u32 = 1 << 3;
 }
 
-/// NSACR's CP10 and CP11 (section D1.2.181). The bits of the other
-/// coprocessors, which the core does not have, are RAZ/WI.
-const NSACR_FPU: u32 = 3 << 10;
+/// NSACR's CP10 and CP11 (section D1.2.181).
+pub(super) const NSACR_FPU: u32 = 3 << 10;
 /// "If the Security Extension is not implemented this register returns a value
 /// of 0x00000CFF."
 pub(super) const NSACR_ABSENT: u32 = 0xCFF;
@@ -119,7 +118,6 @@ pub(super) fn is_secure_only(offset: u32) -> bool {
 /// The registers and bits that belong to the Secure state alone.
 #[derive(Clone, Debug)]
 pub(super) struct SecureRegisters {
-    fpu: bool,
     idau: fn(u32) -> Idau,
     /// AIRCR's PRIS, BFHFNMINS and SYSRESETREQS, in their places.
     pub aircr: u32,
@@ -132,6 +130,9 @@ pub(super) struct SecureRegisters {
     pub itns: Set,
     /// NSACR, UNKNOWN at reset.
     nsacr: u32,
+    /// NSACR's bits that are not RAZ/WI: those of the coprocessors that the
+    /// Non-secure state can have, with the FPU.
+    nsacr_bits: u32,
     sau_ctrl: u32,
     sau_rnr: u32,
     /// SAU_RBAR and SAU_RLAR of each region. They are UNKNOWN at reset, and
@@ -147,15 +148,15 @@ pub(super) struct SecureRegisters {
 }
 
 impl SecureRegisters {
-    pub fn new(sau_regions: u32, idau: fn(u32) -> Idau, fpu: bool) -> SecureRegisters {
+    pub fn new(sau_regions: u32, idau: fn(u32) -> Idau, nsacr_bits: u32) -> SecureRegisters {
         SecureRegisters {
-            fpu,
             idau,
             aircr: 0,
             sleep_deep_s: false,
             secure_fault_enabled: false,
             itns: Set::default(),
             nsacr: 0,
+            nsacr_bits,
             sau_ctrl: 0,
             sau_rnr: 0,
             sau: vec![[0; 2]; sau_regions as usize],
@@ -175,10 +176,10 @@ impl SecureRegisters {
         self.aircr & aircr::BFHFNMINS != 0
     }
 
-    /// NSACR.CP10: Non-secure software may use the FPU, if its CPACR permits
-    /// that too.
-    pub fn permits_fpu(&self) -> bool {
-        self.nsacr & NSACR_FPU != 0
+    /// NSACR: Non-secure software may use coprocessor `number`, if its CPACR
+    /// permits that too. The FPU is CP10.
+    pub fn nsacr_permits(&self, number: u32) -> bool {
+        self.nsacr >> number & 1 != 0
     }
 
     /// Record in SFSR that `violation` happened.
@@ -267,13 +268,12 @@ impl SecureRegisters {
         let region = self.sau_rnr as usize;
         self.fetched.set(None);
         match offset {
-            reg::NSACR if !self.fpu => {}
             // "Programming with a different value than that used for CP10 is
             // UNPREDICTABLE" (section D1.2.181, CP11).
-            reg::NSACR if !matches!(value & NSACR_FPU, 0 | NSACR_FPU) => {
+            reg::NSACR if !matches!(value & self.nsacr_bits & NSACR_FPU, 0 | NSACR_FPU) => {
                 return unpredictable("NSACR with CP10 and CP11 different");
             }
-            reg::NSACR => self.nsacr = value & NSACR_FPU,
+            reg::NSACR => self.nsacr = value & self.nsacr_bits,
             reg::SAU_CTRL if value & !(ENABLE | ALLNS) != 0 => {
                 return unmodelled("SAU_CTRL's reserved bits");
             }

@@ -101,12 +101,7 @@ impl<Io> Cx<Cpu, Io> {
             (Ok(cycles), Some(Transition::Call(target))) => {
                 self.non_secure_call(target).await.map(|()| cycles)
             }
-            (Ok(cycles), Some(Transition::FpStore(addr))) => {
-                self.fp_store(addr).await.map(|()| cycles)
-            }
-            (Ok(cycles), Some(Transition::FpLoad(addr))) => {
-                self.fp_load(addr).await.map(|()| cycles)
-            }
+            (Ok(cycles), Some(transition)) => self.accesses(transition).await.map(|()| cycles),
             (result, _) => result,
         };
         match result {
@@ -132,6 +127,23 @@ impl<Io> Cx<Cpu, Io> {
                 self.exception_take(target, at).await
             }
         }
+    }
+}
+
+impl<Io> Cx<Cpu, Io> {
+    /// Make the accesses that `transition` is, and move on the IT block that
+    /// the instruction is in.
+    async fn accesses(&self, transition: Transition) -> Result<(), Trap> {
+        match transition {
+            Transition::FpStore(addr) => self.fp_store(addr).await?,
+            Transition::FpLoad(addr) => self.fp_load(addr).await?,
+            Transition::Coprocessor(accesses) => self.cp_accesses(accesses).await?,
+            Transition::ExceptionReturn(_) | Transition::FunctionReturn | Transition::Call(_) => {
+                unreachable!("a branch to other code makes no accesses of its own")
+            }
+        }
+        self.with(|cpu, _| cpu.itstate.advance());
+        Ok(())
     }
 }
 
@@ -258,6 +270,9 @@ impl Cpu {
     /// line that is high keeps its interrupt pending.
     pub fn irq_lines_set(&mut self, lines: &[u64]) {
         self.event |= self.scs.nvic.lines_set(lines);
+        if self.nmi {
+            self.event |= self.scs.nvic.nmi_line_raise();
+        }
     }
 
     /// Set the event register, as an event from outside the core does.
@@ -265,15 +280,22 @@ impl Cpu {
         self.event = true;
     }
 
-    /// Whether WFI or WFE has stopped the core.
+    /// Whether WFI or WFE has stopped the core, or a coprocessor that stalls an
+    /// instruction.
     pub fn sleeping(&self) -> bool {
         self.sleep.is_some()
     }
 
     /// The next cycle at which the core itself will have something to do
-    /// while it sleeps: SysTick reaching zero.
+    /// while it sleeps: SysTick reaching zero, or the end of a stall.
     pub fn next_event(&self) -> Option<u64> {
-        self.scs.next_event()
+        let systick = self.scs.next_event();
+        match self.sleep {
+            Some(Sleep::Stall { until: Some(until), .. }) => {
+                Some(systick.map_or(until, |cycle| cycle.min(until)))
+            }
+            _ => systick,
+        }
     }
 
     /// Whether the core would do anything at the current cycle: take an
@@ -298,6 +320,10 @@ impl Cpu {
                 self.scs.to_take(masks).is_some()
             }
             Some(Sleep::Event) => self.event || self.scs.to_take(self.masks()).is_some(),
+            Some(Sleep::Stall { until, .. }) => {
+                until.is_some_and(|until| self.now >= until)
+                    || self.scs.to_take(self.masks()).is_some()
+            }
         }
     }
 

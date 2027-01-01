@@ -412,6 +412,7 @@ impl Config {
             fpu: core.fpu,
             mpu_regions,
             security,
+            coprocessors: Vec::new,
             stop_on_hard_fault: false,
             deep_sleep: false,
         })

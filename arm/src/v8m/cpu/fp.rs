@@ -1,64 +1,32 @@
 //! The floating-point state across exceptions: who may use the FPU, and the
 //! lazy save of its registers (DDI 0553B.z sections B3.19 and E2.1.331).
 
+use super::coprocessor::{CpAccess, Reasons};
 use super::entry::{FP_RESERVED, FP_WORDS};
 use super::exceptions::Derived;
-use super::{Cpu, Exec, PPB_FIRST, PPB_LAST, Thumb2, Transition, Trap, Violation, cycles};
+use super::{Cpu, Exec, FPU, PPB_FIRST, PPB_LAST, Thumb2, Transition, Trap, Violation, cycles};
 use crate::faults::Fault;
 use crate::step::Cx;
 use crate::thumb2::memory::Access;
 use crate::{ComponentFault, Cycles, Rights};
 
-/// Whether code may use the FPU (section E2.1.242, IsCPEnabled()).
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum FpAccess {
-    Permitted,
-    /// It raises a NOCP UsageFault, in the Secure state or not.
-    Denied {
-        secure: bool,
-    },
-    /// CPACR has its reserved value.
-    Reserved,
-}
+const REASONS: Reasons = Reasons {
+    cpacr: "a floating-point instruction while CPACR denies access",
+    nsacr: "a floating-point instruction while NSACR denies access",
+    reserved: "a floating-point instruction with CPACR reserved",
+};
 
 impl Cpu {
     /// Whether CPACR and NSACR let code of the Secure state, or of the
     /// Non-secure one, use the FPU, `privileged` or not.
-    fn fp_access(&self, privileged: bool, secure: bool) -> FpAccess {
-        let permitted = match self.scs.cp10(secure) {
-            0b11 => true,
-            0b10 => return FpAccess::Reserved,
-            0b01 => privileged,
-            _ => false,
-        };
-        match permitted {
-            false => FpAccess::Denied { secure },
-            true if !secure && !self.scs.permits_non_secure_fpu() => {
-                FpAccess::Denied { secure: true }
-            }
-            true => FpAccess::Permitted,
-        }
+    fn fp_access(&self, privileged: bool, secure: bool) -> CpAccess {
+        self.cp_access(FPU, privileged, secure)
     }
 
-    /// An instruction of the FPU raises a NOCP UsageFault where CPACR does
-    /// not permit it, and in Non-secure state where NSACR does not, for the
-    /// Secure state to handle.
+    /// An instruction of the FPU raises a NOCP UsageFault where CPACR or NSACR
+    /// does not permit it.
     pub(super) fn fp_enabled_check(&self) -> Result<(), Trap> {
-        let (fault, why) = match self.fp_access(self.privileged(), self.is_secure()) {
-            FpAccess::Permitted => return Ok(()),
-            FpAccess::Denied { secure } if secure == self.is_secure() => {
-                let why = "a floating-point instruction while CPACR denies access";
-                return Err(Trap::Raise(Fault::NoCoprocessor, why));
-            }
-            FpAccess::Denied { .. } => {
-                (Fault::NoCoprocessor, "a floating-point instruction while NSACR denies access")
-            }
-            FpAccess::Reserved => {
-                let what = "a floating-point instruction with CPACR reserved";
-                return Err(self.unpredictable(what));
-            }
-        };
-        Err(Trap::RaiseIn { secure: true, fault, why })
+        self.cp_enabled_check(FPU, &REASONS)
     }
 
     /// The NOCP UsageFault that exception entry and return raise where they
@@ -71,11 +39,11 @@ impl Cpu {
         why: &'static str,
     ) -> Result<Option<Derived>, ComponentFault> {
         match self.fp_access(privileged, secure) {
-            FpAccess::Permitted => Ok(None),
-            FpAccess::Denied { secure } => {
+            CpAccess::Permitted => Ok(None),
+            CpAccess::Denied { secure } => {
                 Ok(Some(Derived { fault: Fault::NoCoprocessor, secure, why }))
             }
-            FpAccess::Reserved => {
+            CpAccess::Reserved => {
                 Err(self.unpredictable_fault("the floating-point state with CPACR reserved"))
             }
         }
@@ -143,12 +111,12 @@ impl Cpu {
             match self.fp_access(!self.scs.fpccr_user(owner), owner) {
                 // The frame went below the stack limit: "Only perform the
                 // memory accesses if the stack limit has not been violated".
-                FpAccess::Permitted if self.scs.splimviol(owner) => {}
-                FpAccess::Permitted => self.fp_state_preserve(owner)?,
-                FpAccess::Denied { secure } => {
+                CpAccess::Permitted if self.scs.splimviol(owner) => {}
+                CpAccess::Permitted => self.fp_state_preserve(owner)?,
+                CpAccess::Denied { secure } => {
                     self.lazy_save_fault(Fault::NoCoprocessor, secure)?;
                 }
-                FpAccess::Reserved => {
+                CpAccess::Reserved => {
                     return Err(self.unpredictable("a lazy save with CPACR reserved"));
                 }
             }

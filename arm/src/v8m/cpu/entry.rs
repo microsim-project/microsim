@@ -8,7 +8,7 @@
 //! once they are stacked.
 
 use super::exceptions::{Derived, SFPA, exc_return};
-use super::{BELOW_LIMIT, Cpu, Fault, Target, cycles};
+use super::{BELOW_LIMIT, Cpu, FPU, Fault, Target, cycles};
 use crate::step::{Cx, Finished};
 use crate::thumb2::Thumb2;
 use crate::thumb2::it::ItState;
@@ -137,7 +137,7 @@ impl Cpu {
     /// What exception entry stacks, and where (section E2.1.335, PushStack()).
     fn exception_frame(&self, return_address: u32) -> Result<Frame, ComponentFault> {
         let (sp, secure) = (self.sp(), self.is_secure());
-        let denied = !secure && !self.scs.permits_non_secure_fpu();
+        let denied = !secure && !self.scs.nsacr_permits(FPU);
         // With CONTROL.FPCA set, the frame has room for the floating-point
         // state. "In the case where a NOCP usage fault is generated,
         // floating-point stack space is not allocated."

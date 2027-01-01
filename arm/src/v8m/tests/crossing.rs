@@ -964,6 +964,22 @@ fn vlstm_stores_the_fp_state_and_vlldm_loads_it() {
     }
 }
 
+/// VLSTM and VLLDM in an IT block move it on, as any instruction does.
+#[test]
+fn vlstm_and_vlldm_run_in_an_it_block() {
+    let main = code(thumb_asm!(
+        cpu = "cortex-m33",
+        ".fpu fpv5-sp-d16\n ittt eq\n vlstmeq r0\n vlldmeq r0\n moveq r1, #1\n mov r2, #2"
+    ));
+    let mut m = crossing(&main, &[]);
+    fp_context(&mut m, ASPEN);
+    (m.cpu.r[0], m.cpu.apsr) = (STATE, 0x4000_0000);
+    for _ in 0..4 {
+        m.step().unwrap();
+    }
+    assert_eq!((m.cpu.r[1], m.cpu.itstate.in_block()), (1, false));
+}
+
 /// Section C2.4.368: with lazy saves VLSTM only notes where the state goes, and
 /// a Non-secure function that uses the FPU saves it. VLLDM loads it if so, and
 /// else the registers still have it. The stack limit does not matter (section

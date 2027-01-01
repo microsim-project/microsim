@@ -1,8 +1,9 @@
 //! An ARMv8-M core with the Main Extension, as the Cortex-M33 implements
 //! it: the Thumb-2 instruction set and the ARMv8-M exception model.
 //!
-//! With the DSP extension, the floating-point extension, FPv5-SP, and the
-//! Security Extension: see [`Security`].
+//! With the DSP extension, the floating-point extension, FPv5-SP, the
+//! Security Extension, which [`Security`] describes, and the coprocessors that
+//! a chip adds: see [`Coprocessor`](super::Coprocessor).
 //!
 //! Instruction semantics follow the ARMv8-M Architecture Reference Manual
 //! (DDI 0553B.z), and what it leaves to the implementation the Cortex-M33
@@ -19,6 +20,7 @@
 use std::convert::Infallible;
 
 mod calls;
+mod coprocessor;
 mod entry;
 mod exceptions;
 mod exit;
@@ -26,6 +28,7 @@ mod fp;
 mod protection;
 mod security;
 
+use super::coprocessor::{Port, Present};
 use super::mpu::is_device;
 use super::priority::{StateMasks, Target};
 use super::scs::{self, Scs};
@@ -91,7 +94,8 @@ pub mod cycles {
     pub const PRESERVE: Cycles = 19;
 }
 
-/// What CPUID reads as (100230 0003-00 and 0004-00, both table B2-1).
+/// What CPUID reads as (100230 0003-00 and 0004-00, both table B2-1, and for
+/// r1p0 the RP2350's datasheet table 206).
 ///
 /// The revisions differ in their errata: r0p3 clears the floating-point state
 /// on a return from an inactive handler (SDEN-756493 v14, erratum 937163), if
@@ -99,6 +103,7 @@ pub mod cycles {
 pub mod cpuid {
     pub const CORTEX_M33_R0P3: u32 = 0x410F_D213;
     pub const CORTEX_M33_R0P4: u32 = 0x410F_D214;
+    pub const CORTEX_M33_R1P0: u32 = 0x411F_D210;
 }
 
 /// Options a chip vendor chooses when it builds an ARMv8-M core, and how
@@ -131,6 +136,9 @@ pub struct Config {
     pub mpu_regions: u32,
     /// The Security Extension, and the states that the core has.
     pub security: Security,
+    /// Makes the coprocessors that the chip adds to the core, CP0 to CP7, at
+    /// each reset. `Vec::new` for none.
+    pub coprocessors: fn() -> Vec<Port>,
     /// Stop the run with [`ComponentFault::HardFault`] instead of running the
     /// HardFault handler, including for a fault that escalates to it. For
     /// machines without a vector table, and for finding the cause of a
@@ -147,7 +155,7 @@ impl Config {
     /// 0x410F_D214 (100230 0004-00 table B2-1), 4 priority bits (RM0456 rev
     /// 7 section 22.1), the DSP extension, the FPU
     /// and an MPU of 8 regions (section 3.7.1). It is without the Security
-    /// Extension. Its vector table is at address
+    /// Extension and coprocessors. Its vector table is at address
     /// 0, and it has 32 interrupts and no SysTick reference clock, until the
     /// chip says otherwise.
     pub fn cortex_m33() -> Config {
@@ -163,6 +171,7 @@ impl Config {
             fpu: true,
             mpu_regions: 8,
             security: Security::Absent,
+            coprocessors: Vec::new,
             stop_on_hard_fault: false,
             deep_sleep: false,
         }
@@ -237,6 +246,9 @@ const BELOW_LIMIT: &str = "SP below its limit";
 /// Why an unaligned access to Device memory raises an UNALIGNED UsageFault.
 const UNALIGNED_DEVICE: &str = "an unaligned access to Device memory";
 
+/// The FPU's number as a coprocessor.
+const FPU: u32 = 10;
+
 /// The secure gateway instruction, SG (DDI 0553B.z section C2.4.180). It is
 /// where Non-secure code may enter Secure memory.
 const SG: (u16, u16) = (0xE97F, 0xE97F);
@@ -281,6 +293,8 @@ enum Transition {
     /// VLSTM and VLLDM: store or load the floating-point state here.
     FpStore(u32),
     FpLoad(u32),
+    /// A coprocessor of the chip accesses the bus.
+    Coprocessor(coprocessor::Accesses),
 }
 
 /// How the core sleeps.
@@ -291,6 +305,9 @@ enum Sleep {
     Interrupt,
     /// WFE: until an event, or an exception that preempts.
     Event,
+    /// The coprocessor on this port stalls an instruction: until this cycle,
+    /// or an exception that preempts. Without a cycle, only the latter ends it.
+    Stall { until: Option<u64>, port: usize },
 }
 
 /// What is left of a step that [`Cpu::begin`] could not finish.
@@ -359,6 +376,10 @@ pub struct Cpu {
     /// FPSCR, the floating-point status and control register.
     pub fpscr: u32,
     sleep: Option<Sleep>,
+    /// The coprocessors that the chip adds.
+    coprocessors: Vec<Port>,
+    /// One of them has requested the NMI.
+    nmi: bool,
     /// Where the core stands in deep sleep, if it sleeps that way.
     pub(crate) deep_sleep: Option<DeepSleep>,
     /// The event register of WFE and SEV.
@@ -409,7 +430,12 @@ impl Cpu {
     /// A core whose registers are all zero, apart from LR. On hardware,
     /// everything but LR, the stack pointer, PC and the special registers is
     /// UNKNOWN at reset (DDI 0553B.z, TakeReset()).
+    ///
+    /// Panics if two of the coprocessors have the same number, or one has a
+    /// number past 7.
     pub fn new(config: Config) -> Cpu {
+        let coprocessors = (config.coprocessors)();
+        let present = Present::new(&coprocessors);
         Cpu {
             r: [0; 13],
             lr: 0xFFFF_FFFF,
@@ -436,12 +462,14 @@ impl Cpu {
             fpscr: 0,
             fp_output: None,
             sleep: None,
+            coprocessors,
+            nmi: false,
             deep_sleep: None,
             event: false,
             event_sent: false,
             paused: None,
             reset_requested: false,
-            scs: Scs::new(config),
+            scs: Scs::with_coprocessors(config, present),
             config,
             now: 0,
             at: 0,
@@ -744,7 +772,8 @@ impl Cpu {
     pub(crate) fn begin(&mut self, bus: &mut impl Bus) -> Option<Cycles> {
         self.scs.sync(self.now);
         self.event |= self.scs.nvic.latch();
-        if let Some(sleep) = self.sleep {
+        let sleep = self.sleep;
+        if let Some(sleep) = sleep {
             if !self.wakes() {
                 return Some(0);
             }
@@ -758,6 +787,9 @@ impl Cpu {
         if self.scs.has_pending()
             && let Some(target) = self.scs.to_take(self.masks())
         {
+            if let Some(Sleep::Stall { port, .. }) = sleep {
+                self.cp_abandon(port);
+            }
             self.slow = Some(Slow::Exception(target));
             return None;
         }
@@ -1260,7 +1292,7 @@ impl Cpu {
                 self.npriv = value & 1 != 0;
                 self.spsel = value & 2 != 0;
                 // "HaveMveOrFPExt() && (IsSecure() || NSACR.CP10 == '1')".
-                if self.config.fpu && (self.is_secure() || self.scs.permits_non_secure_fpu()) {
+                if self.config.fpu && (self.is_secure() || self.scs.nsacr_permits(FPU)) {
                     self.fpca = value & 4 != 0;
                 }
             }
@@ -1314,13 +1346,13 @@ impl Cpu {
         Ok(cycles::PLAIN)
     }
 
-    // ---- the floating-point extension ----
+    // ---- the coprocessors and the floating-point extension ----
 
     /// An instruction in the coprocessor space, `op1` and `op2` its
-    /// halfwords (DDI 0553B.z sections C2.3.1 and C2.3.7). The model has no
-    /// coprocessor but the FPU, as CP10 and CP11: the instructions of any
-    /// other raise a NOCP UsageFault, and so do the FPU's while CPACR denies
-    /// access to it.
+    /// halfwords (DDI 0553B.z sections C2.3.1 and C2.3.7): one of the FPU, as
+    /// CP10 and CP11, or of a coprocessor that the chip adds. The instructions
+    /// of any other raise a NOCP UsageFault, and so do theirs while CPACR
+    /// denies access.
     fn coprocessor(&mut self, bus: &mut (impl Bus + ?Sized), op1: u32, op2: u32) -> Exec {
         let op = op1 >> 4 & 0x3F;
         if matches!(op, 0b00_0000 | 0b00_0001 | 0b11_0000..=0b11_1111) {
@@ -1332,10 +1364,7 @@ impl Cpu {
             return self.lazy_state_call(op1, op2);
         }
         if !self.config.fpu || op2 >> 9 & 7 != 0b101 {
-            return Err(Trap::Raise(
-                Fault::NoCoprocessor,
-                "an instruction for a coprocessor the core does not have",
-            ));
+            return self.chip_coprocessor(op2 >> 8 & 0xF, op1, op2);
         }
         self.fp_enabled_check()?;
         match op {

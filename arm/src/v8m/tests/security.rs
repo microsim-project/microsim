@@ -231,12 +231,15 @@ fn a_function_return_without_a_secure_state_stops_the_run() {
 // ---- the System Control Space ----
 
 /// 100230 0003-00 and 0004-00 table B2-1: CPUID is 0x410F_D213 for r0p3 and
-/// 0x410F_D214 for r0p4.
+/// 0x410F_D214 for r0p4. The RP2350's datasheet, table 206, has 0x411F_D210,
+/// which is r1p0.
 #[test]
 fn cpuid_tells_the_revision() {
-    for (cpuid, value) in
-        [(cpuid::CORTEX_M33_R0P3, 0x410F_D213), (cpuid::CORTEX_M33_R0P4, 0x410F_D214)]
-    {
+    for (cpuid, value) in [
+        (cpuid::CORTEX_M33_R0P3, 0x410F_D213),
+        (cpuid::CORTEX_M33_R0P4, 0x410F_D214),
+        (cpuid::CORTEX_M33_R1P0, 0x411F_D210),
+    ] {
         let ldr = code(thumb_asm!(cpu = "cortex-m33", "ldr r0, [r1]"));
         let mut m = machine_with(Config { cpuid, ..stopping() }, &ldr);
         m.cpu.r[1] = 0xE000_ED00;
@@ -834,12 +837,14 @@ fn a_return_from_an_inactive_handler_clears_the_fp_state_up_to_r0p3() {
         }
     };
     let (r0p3, r0p4) = (cpuid::CORTEX_M33_R0P3, cpuid::CORTEX_M33_R0P4);
+    let r1p0 = cpuid::CORTEX_M33_R1P0;
     let on = 0x00F0_0000;
     for (security, exc_return) in
         [(Security::NonSecure, TO_THREAD_WITH_FP), (SECURE, SECURE_TO_THREAD_WITH_FP)]
     {
         assert!(run(security, r0p3, on, 0, exc_return));
         assert!(!run(security, r0p4, on, 0, exc_return));
+        assert!(!run(security, r1p0, on, 0, exc_return));
         // Without access to the FPU, with the state still in the registers,
         // and with a standard frame.
         assert!(!run(security, r0p3, 0, 0, exc_return));

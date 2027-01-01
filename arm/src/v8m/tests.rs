@@ -21,6 +21,7 @@ const CPACR: u32 = scs::BASE + scs::reg::CPACR;
 type M33 = Machine<Cpu>;
 
 mod calls;
+mod coprocessors;
 mod crossing;
 mod exceptions;
 mod fp;

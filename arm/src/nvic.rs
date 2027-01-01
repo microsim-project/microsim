@@ -427,6 +427,14 @@ impl Nvic {
         self.latch()
     }
 
+    /// Raise the NMI's line, until the lines are set again. Returns whether NMI
+    /// becoming pending is an event for WFE.
+    #[cfg(feature = "armv8m")]
+    pub(crate) fn nmi_line_raise(&mut self) -> bool {
+        self.lines.insert(NMI);
+        self.latch()
+    }
+
     /// Make the interrupts of high lines pending. Returns whether that is an
     /// event for WFE.
     pub fn latch(&mut self) -> bool {

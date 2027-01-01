@@ -23,6 +23,10 @@ What changes for users of `microsim-arm`.
   either state interrupts code of either, with r4 to r11 and the floating-point
   state of Secure code stacked and cleared for a Non-secure handler. The cycles
   that this adds are provisional.
+- Breaking: `v8m::Config` has the new field `coprocessors`, with which a chip
+  adds CP0 to CP7 to an ARMv8-M core, each a `v8m::Coprocessor`. CDP, MCR, MCRR,
+  MRC and MRRC reach it where CPACR and NSACR permit, and it can stall them,
+  access the bus and request the NMI.
 - NSACR of an ARMv8-M core without the Security Extension has its fixed value.
   Touching it stopped the run.
 - VLSTM and VLLDM move the floating-point state on an ARMv8-M core with the
@@ -36,7 +40,7 @@ What changes for users of `microsim-arm`.
 - BLX to an EXC_RETURN value branches to that address on an ARMv8-M core, and no
   longer returns from the exception.
 - `v8m::cpu::cpuid` has the values of `v8m::Config::cpuid` for the Cortex-M33
-  r0p3 and r0p4, which also selects the erratum that r0p4 fixes. An ARMv8-M core
+  r0p3, r0p4 and r1p0, which also selects the erratum that r0p4 fixes. An ARMv8-M core
   has ID_PFR0 and ID_PFR1.
 - Breaking: `v7m::scs::Fault` has new variants, which only an ARMv8-M core
   raises: `DataAccess`, `Stacking`, `Unstacking` and `LazySave`, with an MPU, and

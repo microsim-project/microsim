@@ -15,8 +15,9 @@
 use microsim_core::ComponentFault;
 
 use super::Config;
+use super::coprocessor::Present;
 use super::mpu::{self, Mpu};
-use super::security::{self, SecureRegisters, Security, aircr};
+use super::security::{self, NSACR_FPU, SecureRegisters, Security, aircr};
 use crate::Size;
 use crate::faults::{self, BFSR, BUSFAULTENA, Fault, Faults, SFARVALID, Violation};
 use crate::nvic::exception::*;
@@ -121,8 +122,7 @@ fn mask(size: Size) -> u32 {
 /// CFSR's BFARVALID.
 const BFARVALID: u32 = 1 << 15;
 
-/// CPACR's CP10 and CP11 fields (DDI 0553B.z section D1.2.14). Those of
-/// the other coprocessors, which the core does not have, are RAZ/WI.
+/// CPACR's CP10 and CP11 fields (DDI 0553B.z section D1.2.14).
 const CPACR_FPU: u32 = 0x00F0_0000;
 
 /// The bits of FPCCR (D1.2.100).
@@ -312,9 +312,8 @@ struct Bank {
     /// has "two physical fault address registers" (PM0264 rev 8 section
     /// 2.6.3).
     faults: Faults,
-    /// CPACR's CP10 and CP11 fields, in their place. DDI 0553B.z section
-    /// D1.2.14 leaves them UNKNOWN at reset. Here they deny access, so that
-    /// firmware that forgets to permit it finds out.
+    /// CPACR. DDI 0553B.z section D1.2.14 leaves it UNKNOWN at reset. Here they
+    /// deny access, so that firmware that forgets to permit it finds out.
     cpacr: u32,
     mpu: Mpu,
     /// FPCCR's bits in [`FPCCR_BANKED`].
@@ -372,17 +371,29 @@ pub struct Scs {
     /// of the state it is in, so that nothing has to ask for the state until
     /// it changes, and a core with one state pays nothing.
     pub(super) both: Option<Box<Both>>,
+    /// The coprocessors that the chip adds.
+    coprocessors: Present,
 }
 
 impl Scs {
     pub fn new(config: Config) -> Scs {
+        Scs::with_coprocessors(config, Present::default())
+    }
+
+    /// As [`Scs::new`], of a core that has the coprocessors `present` besides
+    /// the FPU.
+    pub(super) fn with_coprocessors(config: Config, present: Present) -> Scs {
         let both = match config.security {
             Security::Secure { sau_regions, idau } => Some(Box::new(Both {
                 // VTOR_NS is UNKNOWN at reset (section D1.2.272), and zero
                 // here.
                 other: Bank { vtor: 0, ..Bank::new(&config) },
                 exceptions: nvic_state::Bank::default(),
-                registers: SecureRegisters::new(sau_regions, idau, config.fpu),
+                registers: SecureRegisters::new(
+                    sau_regions,
+                    idau,
+                    u32::from(present.non_secure) | if config.fpu { NSACR_FPU } else { 0 },
+                ),
             })),
             Security::Absent | Security::NonSecure => None,
         };
@@ -394,6 +405,7 @@ impl Scs {
             fpccr: LSPEN | if both.is_some() { S } else { 0 },
             secure: both.is_some(),
             both,
+            coprocessors: present,
         }
     }
 
@@ -505,15 +517,15 @@ impl Scs {
         Some(self.both.as_ref()?.registers.fetch_attribution(addr, self.secure))
     }
 
-    /// CPACR.CP10 of the Secure state, or of the Non-secure one, which decides
-    /// who may use the FPU.
-    pub(super) fn cp10(&self, secure: bool) -> u32 {
-        self.bank(secure).cpacr >> 20 & 3
+    /// CPACR's field of coprocessor `number`, of the Secure state or of the
+    /// Non-secure one, which decides who may use it. The FPU's is that of CP10.
+    pub(super) fn cpacr_field(&self, number: u32, secure: bool) -> u32 {
+        self.bank(secure).cpacr >> (2 * number) & 3
     }
 
-    /// Whether NSACR leaves the FPU to the Non-secure state.
-    pub(super) fn permits_non_secure_fpu(&self) -> bool {
-        self.both.as_ref().is_none_or(|both| both.registers.permits_fpu())
+    /// Whether NSACR leaves coprocessor `number` to the Non-secure state.
+    pub(super) fn nsacr_permits(&self, number: u32) -> bool {
+        self.both.as_ref().is_none_or(|both| both.registers.nsacr_permits(number))
     }
 
     /// FPCCR.S: the floating-point state is that of Secure code.
@@ -1117,10 +1129,15 @@ impl Scs {
         Ok(())
     }
 
-    /// What CPACR keeps of `value`, written by the instruction at `pc`.
+    /// What CPACR keeps of `value`, written by the instruction at `pc`: the
+    /// fields of the coprocessors that the state can have. The others are
+    /// RAZ/WI.
     fn cpacr_check(&self, value: u32, pc: u32) -> Result<u32, ComponentFault> {
+        let all = self.secure || !self.config.security.is_present();
+        let present = if all { self.coprocessors.secure } else { self.coprocessors.non_secure };
+        let fields = (0..8).filter(|n| present >> n & 1 != 0).fold(0, |all, n| all | 3 << (2 * n));
         if !self.config.fpu {
-            return Ok(0);
+            return Ok(value & fields);
         }
         // "If the value of this field is not programmed to the same value as
         // the CP10 field, then the value is UNKNOWN" (D1.2.14, CP11).
@@ -1130,7 +1147,7 @@ impl Scs {
                 what: "CPACR with CP10 and CP11 different",
             });
         }
-        Ok(value & CPACR_FPU)
+        Ok(value & (CPACR_FPU | fields))
     }
 
     /// Read `size` of the Non-secure state's register at `offset`, as Secure
