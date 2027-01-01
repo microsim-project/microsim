@@ -42,12 +42,14 @@
 //!
 //! # What the datasheet leaves open
 //!
-//! A code that is not an instruction is ignored, as section 8 has it. For a
-//! read from an address beyond the memory, for what follows the last byte of an
-//! ID that does not repeat, and for the SFDP between and after its tables, SO
-//! is driven to a level nobody knows, which is a finding for whoever samples
-//! it. A read that gets to the end of the memory goes on at address 0, which
-//! the datasheet does say.
+//! A code that is not an instruction is ignored, as section 8 has it. For what
+//! follows the last byte of an ID that does not repeat, and for the SFDP
+//! between and after its tables, SO is driven to a level nobody knows, which is
+//! a finding for whoever samples it.
+//!
+//! A read that gets to the end of the memory goes on at address 0, which the
+//! datasheet does say. So does one from an address beyond the memory, on the
+//! P25Q16H of a Seeed Studio XIAO nRF52840 Sense: it leaves out A23 to A21.
 //!
 //! These stop the run with [`ComponentFault::Undefined`]:
 //!
@@ -94,8 +96,8 @@
 //!
 //! [`ComponentFault::Undefined`]: microsim_core::ComponentFault::Undefined
 //! [`ComponentFault::Unmodelled`]: microsim_core::ComponentFault::Unmodelled
-// TODO: measure on hardware: whether a protected 52h alone clears WEL, and what
-// a read from an address beyond the memory gives.
+// TODO: measure on hardware whether a protected 52h alone clears WEL. It does
+// on the chip of the XIAO, where the others were not tried.
 
 use chip::{Chip, Volatile};
 use microsim_core::param::{Identifier, Parameters, Params};

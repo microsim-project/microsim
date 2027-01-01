@@ -61,15 +61,12 @@ fn a_read_goes_on_at_address_0_after_the_last() {
     assert_eq!(data, [Some(0xFF), Some(image_byte(0)), Some(image_byte(1))]);
 }
 
-/// The datasheet does not say what A23 to A21 do.
+/// The datasheet does not say what A23 to A21 do. The P25Q16H of a Seeed Studio
+/// XIAO nRF52840 Sense leaves them out.
 #[test]
-fn nobody_knows_what_is_read_from_an_address_beyond_the_memory() {
-    let (level, _) = acted(|wide| async move {
-        wide.controller.select().await;
-        wide.controller.send(&[0x03, 0x20, 0, 0]).await;
-        wide.controller.clock(false).await
-    });
-    assert_eq!(level, Level::Unknown);
+fn a_read_beyond_the_memory_wraps_around() {
+    let (data, _) = acted(|wide| async move { wide.controller.ask(&[0x03, 0x20, 0, 1], 2).await });
+    assert_eq!(data, [Some(image_byte(1)), Some(image_byte(2))]);
 }
 
 impl Wide {

@@ -364,16 +364,15 @@ impl Chip {
 
     /// The memory from `address`, within the section of `wrap` bytes that has
     /// it if there is one. "The address counter rolls over to 0 when the
-    /// highest address has been reached."
+    /// highest address has been reached." The chip has no use for the bits of
+    /// an address above that.
     async fn data_send(
         &mut self,
         mut address: usize,
         lines: Lines,
         wrap: Option<usize>,
     ) -> Result<(), Deselected> {
-        if address >= SIZE {
-            return self.bus.send_unknown(lines).await;
-        }
+        address %= SIZE;
         let section = wrap.unwrap_or(SIZE);
         loop {
             let byte = self.stored.get(|stored| stored.memory[address]);
