@@ -16,15 +16,22 @@
 //!
 //! A conversion takes its acquisition time and [`CONVERSION`], those of a scan
 //! follow each other without a gap, and all that goes with the end of one
-//! happens at once. In a scan the chip needs "less than the sum" of that. A
-//! START and a STOP take no time, and a calibration takes [`CALIBRATION`],
-//! which no document says.
+//! happens at once. STARTED comes [`STARTING`] after a START, and a calibration
+//! takes [`CALIBRATION`]. No document has these times. They are those of an
+//! nRF52840-QIAA-D with 12 bits and an acquisition time of 3 µs, where END came
+//! an eighth of a microsecond after the last DONE. A STOP takes no time.
 //!
 //! Section 6.23 does not say that a STOP ends the buffer. nrfx has "If there
 //! was ongoing conversion the STOP task also triggers the END event", also for
 //! one that START only prepared, so that it does here.
-// TODO: measure on hardware: how long a START, a STOP and a calibration take,
-// and how much shorter a scan is.
+//!
+//! # What is a finding
+//!
+//! What no document says, as that nRF52840-QIAA-D does it:
+//!
+//! - a SAMPLE during a conversion, also one by the internal timer, is ignored
+//! - a SAMPLE before the first START converts, gives DONE and RESULTDONE, and
+//!   the result is lost
 //!
 //! # Errata
 //!
@@ -43,8 +50,8 @@
 //!
 //! What the document does not define or allow:
 //!
-//! - a SAMPLE without a buffer from START, during a conversion or without a
-//!   channel, also one by the internal timer
+//! - a SAMPLE between START and STARTED, after the END or the STOP of a buffer,
+//!   during a calibration, or without a channel
 //! - a START before the last buffer is full, and one of a buffer without room
 //! - a scan that does not fit in the rest of the buffer
 //! - calibrating between START and END (errata 237 and 252)
@@ -128,11 +135,13 @@ const GAINS: [f64; 8] = [1.0 / 6.0, 1.0 / 5.0, 1.0 / 4.0, 1.0 / 3.0, 1.0 / 2.0, 
 /// The internal reference.
 const REFERENCE: f64 = 0.6;
 
-/// tCONV: "<2 µs" (section 6.23.8.1). With that and the shortest acquisition
-/// time the sampling rate is at its limit of 200 kHz.
-const CONVERSION: u64 = 2 * US;
-/// The time from CALIBRATEOFFSET to CALIBRATEDONE, an assumption.
-const CALIBRATION: u64 = 100 * US;
+/// tCONV, which is "<2 µs" (section 6.23.8.1). Each channel more made a scan
+/// 4.44 µs longer, of which 3 µs are its acquisition time.
+const CONVERSION: u64 = 92;
+/// The time from START to STARTED.
+const STARTING: u64 = 10 * US;
+/// The time from CALIBRATEOFFSET to CALIBRATEDONE.
+const CALIBRATION: u64 = 28 * US;
 
 const BY: &str = "the SAADC";
 
@@ -184,6 +193,10 @@ pub(crate) struct Saadc {
     result: Dma,
     /// The buffer, from START to END.
     buffer: Option<Buffer>,
+    /// The cycle of STARTED, from START on.
+    starting: Option<u64>,
+    /// Whether there was a START since it was reset.
+    has_started: bool,
     conversion: Option<Conversion>,
     /// The sum of the samples to be averaged, and how many it has.
     sum: (i32, u32),
@@ -212,6 +225,8 @@ impl Saadc {
             samplerate: 0,
             result: Dma::of_samples(),
             buffer: None,
+            starting: None,
+            has_started: false,
             conversion: None,
             sum: (0, 0),
             results: VecDeque::new(),
@@ -224,12 +239,22 @@ impl Saadc {
 
     /// Start the conversions of a SAMPLE, whether the task or the timer has
     /// triggered it.
-    fn sample(&mut self, cycle: u64) -> Result<(), Refused> {
-        let Some(buffer) = self.buffer else {
-            return Err(Refused::Undefined("a SAMPLE of the SAADC without a buffer from START"));
-        };
-        if self.conversion.is_some() || self.calibrated.is_some() {
-            return Err(Refused::Undefined("a SAMPLE of the SAADC while it converts"));
+    fn sample(&mut self, cycle: u64, io: &mut Io) -> Result<(), Refused> {
+        if self.starting.is_some() {
+            return Err(Refused::Undefined("a SAMPLE of the SAADC before STARTED"));
+        }
+        if self.calibrated.is_some() {
+            return Err(Refused::Undefined("a SAMPLE of the SAADC while it calibrates"));
+        }
+        if self.conversion.is_some() {
+            io.undocumented("the SAADC's task SAMPLE during a conversion");
+            return Ok(());
+        }
+        if self.buffer.is_none() {
+            if self.has_started {
+                return Err(Refused::Undefined("a SAMPLE of the SAADC after the last END"));
+            }
+            io.undocumented("the SAADC's task SAMPLE before any START");
         }
         let enabled = (0..CHANNELS).filter(|&n| self.channels[n].psel[0] != 0);
         let mut others: VecDeque<_> = enabled.collect();
@@ -238,7 +263,8 @@ impl Saadc {
         if is_scan && self.oversample != 0 && bursts != others.len() {
             return Err(Refused::Undefined("an average of the SAADC over several channels"));
         }
-        if buffer.taken + 2 * others.len() as u32 > buffer.size {
+        let samples = 2 * others.len() as u32;
+        if self.buffer.is_some_and(|buffer| buffer.taken + samples > buffer.size) {
             return Err(Refused::Undefined("a scan of the SAADC that its buffer has no room for"));
         }
         let channel = others.pop_front();
@@ -344,14 +370,15 @@ impl Saadc {
         if result <= low {
             io.event(LIMITL + limits);
         }
-        let buffer = self.buffer.as_mut().expect("the SAMPLE had room in it");
-        buffer.taken += 2;
-        self.results.push_back(result);
-        io.wake();
+        if let Some(buffer) = &mut self.buffer {
+            buffer.taken += 2;
+            self.results.push_back(result);
+            io.wake();
+        }
     }
 
     fn stop(&mut self, io: &mut Io) {
-        self.conversion = None;
+        (self.conversion, self.starting) = (None, None);
         self.timer = None;
         self.calibrated = None;
         self.sum = (0, 0);
@@ -364,7 +391,7 @@ impl Saadc {
 
     /// Refuse a change that the document wants before START.
     fn idle_check(&self) -> Result<(), Refused> {
-        if self.buffer.is_some() || self.calibrated.is_some() {
+        if self.buffer.is_some() || self.conversion.is_some() || self.calibrated.is_some() {
             return Err(Refused::Undefined("a change of how the SAADC converts as it does"));
         }
         Ok(())
@@ -411,7 +438,11 @@ impl Model for Saadc {
             return Err(Refused::Undefined("a task of the SAADC while it is not enabled"));
         }
         match task {
-            START if self.buffer.is_some() || self.calibrated.is_some() => {
+            START
+                if self.buffer.is_some()
+                    || self.conversion.is_some()
+                    || self.calibrated.is_some() =>
+            {
                 return Err(Refused::Undefined("a START of the SAADC before its last END"));
             }
             START => {
@@ -421,10 +452,11 @@ impl Model for Saadc {
                 }
                 self.buffer = Some(buffer);
                 self.result.amount = 0;
-                io.event(STARTED);
+                self.starting = Some(io.bus.cycle + STARTING);
+                self.has_started = true;
             }
             SAMPLE => {
-                self.sample(io.bus.cycle)?;
+                self.sample(io.bus.cycle, io)?;
                 if self.samplerate & TIMERS != 0 {
                     let enabled = self.channels.iter().filter(|channel| channel.psel[0] != 0);
                     let period = u64::from(self.samplerate & CC);
@@ -448,13 +480,18 @@ impl Model for Saadc {
 
     fn next(&self, _: &Io) -> Option<u64> {
         let conversion = self.conversion.as_ref().map(|conversion| conversion.ends);
-        [conversion, self.timer, self.calibrated].into_iter().flatten().min()
+        [conversion, self.timer, self.calibrated, self.starting].into_iter().flatten().min()
     }
 
     fn step(&mut self, io: &mut Io) -> Result<(), Refused> {
         let next = self.next(io);
         if self.conversion.as_ref().map(|conversion| conversion.ends) == next {
             return self.conversion_step(io);
+        }
+        if self.starting == next {
+            self.starting = None;
+            io.event(STARTED);
+            return Ok(());
         }
         if self.calibrated == next {
             self.calibrated = None;
@@ -463,7 +500,7 @@ impl Model for Saadc {
         }
         let Some(cycle) = self.timer else { return Ok(()) };
         self.timer = Some(cycle + u64::from(self.samplerate & CC) * TICK);
-        self.sample(cycle)
+        self.sample(cycle, io)
     }
 
     fn read(&mut self, offset: u32, _: &mut Io) -> Result<u32, Refused> {

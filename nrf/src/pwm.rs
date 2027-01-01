@@ -6,20 +6,24 @@
 //!
 //! # Timing
 //!
-//! The first period begins as the task SEQSTART is triggered, without the time
-//! in which EasyDMA loads the first value. Neither do later values take any, so
-//! that a period is never too short for one (section 6.17.3). A SEQSTART of a
-//! PWM that is running takes effect with the next period.
+//! The first period begins [`STARTING`] after the task SEQSTART, as on an
+//! nRF52840-QIAA-D with a PWM_CLK of 1 MHz. Later values take no time to load,
+//! so that a period is never too short for one (section 6.17.3). A SEQSTART of
+//! a PWM that is running takes effect with the next period.
 //!
-//! COUNTERTOP is taken at the end of each period, as table 30 has it, also
-//! without a new value from the RAM, for which section 6.17.1 waits.
+//! COUNTERTOP is taken with a value from the RAM, as section 6.17.1 has it and
+//! that chip does. Table 30 has it taken at the end of each period.
 //!
-//! LOOPSDONE comes with the last SEQEND\[1\], as in figures 87 and 88 and by
-//! the text, which leaves their order open. In figure 85 it comes a period
-//! later. As REFRESH and ENDDELAY "are ignored at the end of a complex
-//! sequence", a SEQSTART by a shortcut from it then follows without a gap.
-// TODO: measure on hardware: when the first period begins after SEQSTART, when
-// LOOPSDONE comes, and when COUNTERTOP is taken without a new value.
+//! LOOPSDONE comes with the last SEQEND\[1\], as in figures 87 and 88 and on
+//! that chip. In figure 85 it comes a period later. As REFRESH and ENDDELAY
+//! "are ignored at the end of a complex sequence", a SEQSTART by a shortcut
+//! from it then follows without a gap.
+// TODO: measure on hardware whether the time to the first period depends on
+// PRESCALER.
+//!
+//! # What is a finding
+//!
+//! A second NEXTSTEP in a period, which no document has. That chip ignored it.
 //!
 //! # Errata
 //!
@@ -38,8 +42,8 @@
 //! - changing MODE, DECODER, PRESCALER or LOOP while pulses are generated,
 //!   which "immediately" does something
 //! - changing a PSEL register while the PWM is enabled
-//! - a SEQSTART between STOP and STOPPED
-//! - a second NEXTSTEP in a period
+//! - a SEQSTART between STOP and STOPPED, after which an nRF52840-QIAA-D gave a
+//!   SEQEND without a SEQSTARTED
 //! - OUT\[3\] with a pin if LOAD is WaveForm
 
 use std::mem::take;
@@ -87,6 +91,8 @@ const FALLING: u16 = 1 << 15;
 const OUTPUTS: usize = 4;
 /// The cycles of a period of PWM_CLK without a prescaler, 16 MHz.
 const TICK: u64 = 4;
+/// The cycles from a SEQSTART to the first period, half a microsecond.
+const STARTING: u64 = 32;
 
 /// The registers of a sequence.
 #[derive(Clone, Copy)]
@@ -132,8 +138,10 @@ pub(crate) struct Pwm {
     is_stepped: bool,
     /// A STOP has come.
     is_stopping: bool,
-    /// Whether pulses are generated, on which pins.
+    /// Whether pulses are generated or about to be, on which pins.
     generates: Option<Vec<(usize, usize)>>,
+    /// It has those pins, from the first period on.
+    has_pins: bool,
     /// How often that has begun or ended.
     changes: u64,
     /// The compare values, with their polarity.
@@ -160,6 +168,7 @@ impl Pwm {
             is_stepped: false,
             is_stopping: false,
             generates: None,
+            has_pins: false,
             changes: 0,
             compares: [0; OUTPUTS],
             top: 0,
@@ -197,21 +206,30 @@ impl Pwm {
             return Err(Refused::Undefined("OUT[3] of the PWM with a pin in the mode WaveForm"));
         }
         let pins = self.psel.iter().enumerate();
-        let pins: Vec<_> = pins.filter_map(|(n, &psel)| Some((n, Serial::pin_of(psel)?))).collect();
-        for &(_, pin) in &pins {
-            // The period begins at this cycle, and then drives it.
-            pin_take(io.bus, pin, Use::Output(false))?;
-        }
-        self.generates = Some(pins);
+        let pins = pins.filter_map(|(n, &psel)| Some((n, Serial::pin_of(psel)?)));
+        self.generates = Some(pins.collect());
         self.changes += 1;
         io.wake();
         Ok(())
     }
 
+    /// Take the pins for the first period, which begins at this cycle and then
+    /// drives them.
+    fn pins_take(&mut self, bus: &mut BusCx) -> Result<(), Refused> {
+        self.has_pins = true;
+        for &(_, pin) in self.generates.iter().flatten() {
+            pin_take(bus, pin, Use::Output(false))?;
+        }
+        Ok(())
+    }
+
     /// Stop generating pulses, and give the pins back to the GPIO.
     fn stop(&mut self, bus: &mut BusCx) {
-        for (_, pin) in self.generates.take().into_iter().flatten() {
-            pin_release(bus, pin, Use::Output(false));
+        let pins = self.generates.take();
+        if take(&mut self.has_pins) {
+            for (_, pin) in pins.into_iter().flatten() {
+                pin_release(bus, pin, Use::Output(false));
+            }
         }
         self.changes += 1;
         (self.starting, self.playback) = (None, None);
@@ -365,7 +383,7 @@ impl Model for Pwm {
             STOP => io.event(STOPPED),
             NEXTSTEP if self.generates.is_none() || self.decoder & NEXT_STEP == 0 => {}
             NEXTSTEP if self.is_stepped => {
-                return Err(Refused::Undefined("two NEXTSTEPs in a period of the PWM"));
+                io.undocumented("the PWM's second NEXTSTEP in a period");
             }
             NEXTSTEP => self.is_stepped = true,
             _ if task == SEQSTART[0] => self.start(0, io)?,
@@ -457,7 +475,11 @@ async fn generate(cx: &PwmCx) {
             cx.written().await;
             continue;
         }
-        let mut start = cx.now();
+        let mut start = cx.now() + STARTING;
+        if !passed(cx, start, changes).await {
+            continue;
+        }
+        act(cx, |pwm, io| pwm.pins_take(io.bus));
         while let Some(next) = period(cx, start, changes).await {
             start = next;
         }
@@ -479,9 +501,11 @@ async fn period(cx: &PwmCx, start: u64, changes: u64) -> Option<u64> {
             let value = cx.bus_read(address + 2 * n, Size::Half).await;
             values.push(value.expect("the sequence is in the RAM") as u16);
         }
-        act(cx, |pwm, io| pwm.loaded(&values, io));
+        act(cx, |pwm, io| {
+            pwm.loaded(&values, io)?;
+            pwm.top_take()
+        });
     }
-    act(cx, |pwm, _| pwm.top_take());
     let (tick, period) = cx.regs(|block| (TICK << block.model.prescaler, block.model.period()));
     let mut ticks = 0;
     while ticks < period {

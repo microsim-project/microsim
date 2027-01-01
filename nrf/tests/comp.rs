@@ -90,16 +90,17 @@ fn result(mcu: &mut Standalone) -> u32 {
 }
 
 /// Section 6.5.4.1: tCOMP,START is 3 µs, and tINT_REF,START 50 µs with an
-/// internal reference.
+/// internal reference. An nRF52840-QIAA-D took 3.4 to 3.8 µs without one.
 #[test]
 fn the_comparator_is_ready_after_its_start_up_time() {
-    for (refsel, mode, us) in [(VDD, 0, 3), (0, 0, 50), (1, 0, 50), (0, DIFFERENTIAL, 3)] {
+    let cases = [(VDD, 0, 3_500), (0, 0, 50_000), (1, 0, 50_000), (0, DIFFERENTIAL, 3_500)];
+    for (refsel, mode, ns) in cases {
         let mut mcu = configured(&[(REFSEL, refsel), (MODE, mode), (EXTREFSEL, 1)]);
         hold(&mut mcu, "P0.02", 0);
         hold(&mut mcu, "P0.03", 1000);
         mcu.set(INTENSET, 1);
         mcu.set(START, 1);
-        wait(&mut mcu, Time::from_us(us) - Time::from_ns(100));
+        wait(&mut mcu, Time::from_ns(ns - 100));
         assert_eq!(mcu.get(READY), 0);
         wait(&mut mcu, Time::from_ns(200));
         assert_eq!(mcu.get(READY), 1);
@@ -124,7 +125,7 @@ fn a_single_ended_comparator_has_a_threshold_for_each_direction() {
     ];
     for (millivolts, events, output) in steps {
         move_to(&mut mcu, input, millivolts);
-        wait(&mut mcu, Time::from_us(1));
+        wait(&mut mcu, Time::from_us(2));
         assert_eq!((crossings(&mut mcu), result(&mut mcu)), (events, output), "{millivolts}");
     }
 }
@@ -136,7 +137,7 @@ fn a_comparator_that_starts_above_gives_no_up() {
     let (mut mcu, input) = ready(&[(TH, th(31, 15))], 2000);
     assert_eq!((crossings(&mut mcu), result(&mut mcu)), (NONE, 1));
     move_to(&mut mcu, input, 700);
-    wait(&mut mcu, Time::from_us(1));
+    wait(&mut mcu, Time::from_us(2));
     assert_eq!(crossings(&mut mcu), WENT_DOWN);
 }
 
@@ -153,7 +154,7 @@ fn the_ladder_divides_the_selected_reference() {
         wait(&mut mcu, Time::from_us(60));
         assert_eq!(result(&mut mcu), 0);
         move_to(&mut mcu, input, threshold + 5);
-        wait(&mut mcu, Time::from_us(1));
+        wait(&mut mcu, Time::from_us(2));
         assert_eq!((crossings(&mut mcu), result(&mut mcu)), (WENT_UP, 1), "{refsel}");
     }
 }
@@ -169,7 +170,7 @@ fn a_reference_that_moves_changes_the_output() {
     assert_eq!(result(&mut mcu), 1);
     for (millivolts, events) in [(1400, NONE), (1600, WENT_DOWN), (1550, NONE), (1450, WENT_UP)] {
         move_to(&mut mcu, reference, millivolts);
-        wait(&mut mcu, Time::from_us(1));
+        wait(&mut mcu, Time::from_us(2));
         assert_eq!(crossings(&mut mcu), events, "{millivolts}");
     }
     let mut mcu = configured(&[(TH, th(31, 31))]);
@@ -177,7 +178,7 @@ fn a_reference_that_moves_changes_the_output() {
     mcu.set(START, 1);
     wait(&mut mcu, Time::from_us(10));
     mcu.volts_set(Voltage::from_mv(2900));
-    wait(&mut mcu, Time::from_us(1));
+    wait(&mut mcu, Time::from_us(2));
     assert_eq!(crossings(&mut mcu), WENT_UP);
 }
 
@@ -195,21 +196,27 @@ fn a_differential_comparator_compares_two_pins() {
         let steps = [(up - 2, NONE), (up + 2, WENT_UP), (down + 2, NONE), (down - 2, WENT_DOWN)];
         for (millivolts, events) in steps {
             move_to(&mut mcu, input, millivolts);
-            wait(&mut mcu, Time::from_us(1));
+            wait(&mut mcu, Time::from_us(2));
             assert_eq!(crossings(&mut mcu), events, "{hyst} {millivolts}");
         }
     }
 }
 
-/// Section 6.5.4.1: tPROPDLY is 0.6 µs, 0.2 µs and 0.1 µs.
+/// Section 6.5.4.1: tPROPDLY is 0.6 µs, 0.2 µs and 0.1 µs, until the output
+/// changes. The document has no time for the events, which took 0.5 µs more on
+/// an nRF52840-QIAA-D in high-speed mode.
 #[test]
-fn an_event_comes_after_the_propagation_delay() {
+fn an_event_comes_half_a_microsecond_after_the_output() {
     for (mode, ns) in [(0, 600), (NORMAL, 200), (HIGH_SPEED, 100)] {
         let (mut mcu, input) = ready(&[(TH, th(31, 31)), (MODE, mode)], 0);
         move_to(&mut mcu, input, 2000);
         wait(&mut mcu, Time::from_ns(ns - 20));
-        assert_eq!(crossings(&mut mcu), NONE);
+        assert_eq!(result(&mut mcu), 0);
         wait(&mut mcu, Time::from_ns(40));
+        assert_eq!(result(&mut mcu), 1);
+        wait(&mut mcu, Time::from_ns(400));
+        assert_eq!(crossings(&mut mcu), NONE);
+        wait(&mut mcu, Time::from_ns(150));
         assert_eq!(crossings(&mut mcu), WENT_UP);
     }
 }
@@ -235,7 +242,7 @@ fn the_shortcuts_sample_and_stop() {
     for (short, first, stops) in [(2, 0, false), (3, 0, true), (4, 0, true), (2, 2000, true)] {
         let (mut mcu, input) = ready(&[(TH, th(31, 31)), (SHORTS, 1 << short)], first);
         move_to(&mut mcu, input, 2000 - first);
-        wait(&mut mcu, Time::from_us(1));
+        wait(&mut mcu, Time::from_us(2));
         assert_ne!(crossings(&mut mcu), NONE);
         assert_eq!(mcu.try_set(SAMPLE, 1).is_err(), stops, "{short}");
     }
@@ -251,6 +258,34 @@ fn a_stopped_comparator_gives_no_events() {
     wait(&mut mcu, Time::from_us(5));
     assert_eq!(crossings(&mut mcu), NONE);
     mcu.set(ENABLE, 0);
+}
+
+/// Figure 43 has a STOP before a comparator is disabled. On an nRF52840-QIAA-D
+/// one without it starts by itself as it is enabled again, and one with it does
+/// not.
+#[test]
+fn a_comparator_disabled_without_a_stop_starts_again_with_enable() {
+    for stops in [false, true] {
+        let (mut mcu, input) = ready(&[(TH, th(31, 31))], 2000);
+        mcu.set(ENABLE, 0);
+        if stops {
+            mcu.set(STOP, 1);
+        }
+        mcu.set(READY, 0);
+        move_to(&mut mcu, input, 0);
+        move_to(&mut mcu, input, 2000);
+        wait(&mut mcu, Time::from_us(5));
+        assert_eq!((crossings(&mut mcu), mcu.get(READY)), (NONE, 0));
+        mcu.set(ENABLE, 2);
+        wait(&mut mcu, Time::from_us(5));
+        assert_eq!(mcu.get(READY), u32::from(!stops));
+        move_to(&mut mcu, input, 0);
+        wait(&mut mcu, Time::from_us(2));
+        assert_eq!(crossings(&mut mcu), if stops { NONE } else { WENT_DOWN });
+    }
+    let (mut mcu, _) = ready(&[], 0);
+    mcu.set(ENABLE, 0);
+    assert!(mcu.try_set(ENABLE, 1).is_err(), "the other comparator");
 }
 
 /// An input that nobody drives has no voltage to compare.
@@ -286,10 +321,13 @@ fn the_saadc_cannot_convert_the_input_of_the_comparator() {
         let (mut mcu, _) = ready(&[], 1000);
         hold(&mut mcu, "P0.04", 1000);
         for (offset, value) in
-            [(0x510, input), (0x500, 1), (0x62C, 0x2000_0100), (0x630, 1), (0, 1), (4, 1)]
+            [(0x510, input), (0x500, 1), (0x62C, 0x2000_0100), (0x630, 1), (0, 1)]
         {
             mcu.set(SAADC + offset, value);
         }
+        // STARTED.
+        wait(&mut mcu, Time::from_us(11));
+        mcu.set(SAADC + 4, 1);
         let end = mcu.now() + Time::from_us(20);
         assert_eq!(mcu.advance_to(end).is_err(), is_fault, "{input}");
     }
@@ -322,7 +360,7 @@ fn what_the_document_leaves_open_is_a_fault() {
         let mut mcu = configured(&registers);
         assert!(mcu.try_set(START, 1).is_err(), "{registers:x?}");
     }
-    for (register, value) in [(START, 1), (ENABLE, 0), (ENABLE, 1), (TH, 1), (PSEL, 1)] {
+    for (register, value) in [(START, 1), (ENABLE, 1), (TH, 1), (PSEL, 1)] {
         let (mut mcu, _) = ready(&[], 0);
         assert!(mcu.try_set(register, value).is_err(), "{register:#x}");
     }

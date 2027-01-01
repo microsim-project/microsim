@@ -4,10 +4,11 @@
 //! end of each sample period, compares them with the sample before (table 32),
 //! and accumulates the movement and the double transitions.
 //!
-//! The first sample after a START has none before it, and is no movement here.
-//! A phase that has no pin, and one that is not clear, which is a finding, is
-//! low.
-// TODO: check on hardware what the first sample is compared with.
+//! The first sample after a START is compared with the last one before it, also
+//! if the decoder was disabled since, as on an nRF52840-QIAA-D. Both phases are
+//! low before the first of all. A phase that has no pin, and one that is not
+//! clear, which is a finding, is low.
+// TODO: check on hardware that the first of all is compared with low phases.
 //!
 //! The debounce filters sample the phases at 1 MHz, from START on. A phase
 //! passes its filter at the end of a sample period in which every sample was
@@ -17,16 +18,26 @@
 //! The LED is on for LEDPRE before each sample, and as long as the decoder runs
 //! with the debounce filters.
 //!
-//! STOPPED comes at once with a STOP, and the sample period under way ends
-//! without a sample.
-// TODO: measure on hardware how long a STOP takes.
+//! # Timing
+//!
+//! These times are in no document, and those of an nRF52840-QIAA-D with a
+//! sample period of 128 µs, an LEDPRE of 16 µs and no debounce filters.
+//!
+//! The first sample comes LEDPRE and [`STARTING`] after a START, and a sample
+//! period later for the first START since ENABLE. With the debounce filters,
+//! with which there is no measurement, it comes a sample period after each.
+//!
+//! STOPPED comes [`STOPPING`] after a STOP, also if the decoder does not run,
+//! and the sample period under way ends without a sample.
+// TODO: measure on hardware when the first sample comes with another LEDPRE
+// and with the debounce filters, and whether ENABLE has to do with it.
 //!
 //! # What is a fault
 //!
 //! What the document does not define or allow:
 //!
-//! - a task of a QDEC that is not enabled, a START while it runs and a STOP
-//!   while it does not
+//! - a task of a QDEC that is not enabled, and a START while it runs or before
+//!   STOPPED
 //! - changing the pins while it is enabled, and how it samples while it runs
 //! - a phase whose pin has its input buffer disconnected
 //! - an LEDPRE that is not shorter than the sample period
@@ -82,6 +93,11 @@ const REPORTS: [u32; 9] = [10, 40, 80, 120, 160, 200, 240, 280, 1];
 const ACC_RANGE: std::ops::RangeInclusive<i32> = -1024..=1023;
 const ACCDBL_MAX: u32 = 15;
 
+/// The cycles from a START to where LEDPRE begins for the first sample, and
+/// from a STOP to STOPPED.
+const STARTING: u64 = US;
+const STOPPING: u64 = 26;
+
 /// What a double transition has in SAMPLE.
 const DOUBLE: i32 = 2;
 
@@ -95,8 +111,6 @@ struct Run {
     ends: u64,
     /// The cycle at which the LED is switched on, until it is.
     lights: Option<u64>,
-    /// The phases of the last sample.
-    before: Option<[bool; 2]>,
     /// What the debounce filters pass.
     filtered: [Option<bool>; 2],
     /// The samples since the last report.
@@ -119,7 +133,13 @@ pub(crate) struct Qdec {
     accread: i32,
     accdbl: u32,
     accdblread: u32,
+    /// The phases of the last sample.
+    before: [bool; 2],
+    /// Whether there was a START since ENABLE.
+    has_started: bool,
     run: Option<Run>,
+    /// The cycle of STOPPED, from STOP on.
+    stopping: Option<u64>,
 }
 
 /// The value of SAMPLE for the phases `now` after those `before` (table 32).
@@ -147,7 +167,10 @@ impl Qdec {
             accread: 0,
             accdbl: 0,
             accdblread: 0,
+            before: [false; 2],
+            has_started: false,
             run: None,
+            stopping: None,
         }
     }
 
@@ -171,6 +194,7 @@ impl Qdec {
             return Err(Refused::Undefined("disabling the QDEC before a STOP"));
         }
         self.is_enabled = is_enabled;
+        self.has_started = false;
         for (pin, uses) in self.pins() {
             if is_enabled {
                 pin_take(bus, pin, uses)?;
@@ -193,15 +217,18 @@ impl Qdec {
         (PERIOD << self.sampleper) * US
     }
 
-    /// Begin a sample period at the cycle `now`.
-    fn begin(&self, run: &mut Run, now: u64) {
-        (run.began, run.ends) = (now, now + self.period());
+    /// Begin a sample period at the cycle `now`, which ends at `ends`.
+    fn begin(&self, run: &mut Run, now: u64, ends: u64) {
+        (run.began, run.ends) = (now, ends);
         run.lights = (!self.dbfen).then(|| run.ends - u64::from(self.ledpre) * US);
     }
 
     fn start(&mut self, bus: &mut BusCx) -> Result<(), Refused> {
         if self.run.is_some() {
             return Err(Refused::Undefined("a START of the QDEC while it runs"));
+        }
+        if self.stopping.is_some() {
+            return Err(Refused::Undefined("a START of the QDEC before STOPPED"));
         }
         let has_led = self.psel[LED] & DISCONNECTED == 0 && !self.dbfen;
         if has_led && u64::from(self.ledpre) >= PERIOD << self.sampleper {
@@ -215,7 +242,14 @@ impl Qdec {
             }
         }
         let mut run = Run::default();
-        self.begin(&mut run, bus.cycle);
+        let is_first = !std::mem::replace(&mut self.has_started, true);
+        let first = if self.dbfen {
+            self.period()
+        } else {
+            let period = if is_first { self.period() } else { 0 };
+            period + STARTING + u64::from(self.ledpre) * US
+        };
+        self.begin(&mut run, bus.cycle, bus.cycle + first);
         if self.dbfen {
             self.led(true, bus);
         }
@@ -279,11 +313,9 @@ impl Qdec {
             self.led(false, io.bus);
             Some(phases)
         };
-        self.sample = match (run.before, phases) {
-            (Some(before), Some(now)) => decode(before, now),
-            _ => 0,
-        };
-        run.before = phases.or(run.before);
+        let before = self.before;
+        self.before = phases.unwrap_or(before);
+        self.sample = decode(before, self.before);
         io.event(SAMPLERDY);
         self.accumulate(io);
         run.samples += 1;
@@ -297,7 +329,7 @@ impl Qdec {
             }
         }
         let now = run.ends;
-        self.begin(&mut run, now);
+        self.begin(&mut run, now, now + self.period());
         self.run = Some(run);
     }
 
@@ -360,13 +392,11 @@ impl Model for Qdec {
         }
         match task {
             START => self.start(io.bus)?,
-            STOP if self.run.is_none() => {
-                return Err(Refused::Undefined("a STOP of the QDEC while it does not run"));
-            }
             STOP => {
-                self.run = None;
-                self.led(false, io.bus);
-                io.event(STOPPED);
+                if self.run.take().is_some() {
+                    self.led(false, io.bus);
+                }
+                self.stopping = Some(io.bus.cycle + STOPPING);
             }
             READCLRACC | RDCLRACC | RDCLRDBL => {
                 if task != RDCLRDBL {
@@ -382,10 +412,15 @@ impl Model for Qdec {
     }
 
     fn next(&self, _: &Io) -> Option<u64> {
-        self.run.as_ref().map(|run| run.lights.unwrap_or(run.ends))
+        let run = self.run.as_ref().map(|run| run.lights.unwrap_or(run.ends));
+        run.into_iter().chain(self.stopping).min()
     }
 
     fn step(&mut self, io: &mut Io) -> Result<(), Refused> {
+        if self.stopping.take().is_some() {
+            io.event(STOPPED);
+            return Ok(());
+        }
         let Some(mut run) = self.run.take() else { return Ok(()) };
         if run.lights.take().is_some() {
             self.led(true, io.bus);

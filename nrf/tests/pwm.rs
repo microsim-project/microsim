@@ -1,5 +1,6 @@
 //! The PWMs. 4413_417 v1.11 section 6.17.
 
+use microsim_core::FindingKind;
 use microsim_core::sim::net::Level;
 use microsim_nrf::nrf52840::Standalone;
 
@@ -53,6 +54,8 @@ const UP_AND_DOWN: u32 = 1;
 const FALLING: u16 = 1 << 15;
 
 const OUTS: [&str; 4] = ["P0.13", "P0.14", "P0.15", "P0.16"];
+/// The cycles from SEQSTART to the first period.
+const STARTING: u64 = 32;
 /// Where the sequences are.
 const VALUES: [u32; 2] = [0x2000_0100, 0x2000_0200];
 
@@ -106,6 +109,12 @@ fn set(mcu: &mut Standalone, register: u32, value: u32) {
     mcu.set(PWM0 + register, value);
 }
 
+/// Start `sequence`, and run until the first period begins.
+fn play(mcu: &mut Standalone, sequence: usize) {
+    set(mcu, SEQSTART[sequence], 1);
+    skip(mcu, STARTING);
+}
+
 /// The periods of 10 ticks in which each of `events` comes, of the next
 /// `periods`.
 fn event_periods<const N: usize>(
@@ -138,13 +147,13 @@ fn the_compare_value_sets_the_pulse_in_up_mode() {
     let values = [FALLING | 3, 3, FALLING, 0];
     let mut mcu = chip([&values, &[]]);
     set(&mut mcu, DECODER, INDIVIDUAL);
-    set(&mut mcu, SEQSTART[0], 1);
+    play(&mut mcu, 0);
     let period = ["1110000000", "0001111111", "0000000000", "1111111111"];
     assert_eq!(ticks(&mut mcu, 20), period.map(|levels| levels.repeat(2)));
 
     let mut mcu = chip([&[FALLING | 10, 10, FALLING | 11, 11], &[]]);
     set(&mut mcu, DECODER, INDIVIDUAL);
-    set(&mut mcu, SEQSTART[0], 1);
+    play(&mut mcu, 0);
     let period = ["1111111111", "0000000000", "1111111111", "0000000000"];
     assert_eq!(ticks(&mut mcu, 20), period.map(|levels| levels.repeat(2)));
 }
@@ -157,7 +166,7 @@ fn pulses_are_centred_in_up_and_down_mode() {
     let mut mcu = chip([&[FALLING | 3, 3, FALLING, 10], &[]]);
     set(&mut mcu, DECODER, INDIVIDUAL);
     set(&mut mcu, MODE, UP_AND_DOWN);
-    set(&mut mcu, SEQSTART[0], 1);
+    play(&mut mcu, 0);
     let period = [
         "11100000000000000111",
         "00011111111111111000",
@@ -173,7 +182,7 @@ fn the_prescaler_divides_the_clock() {
     for prescaler in 0..8 {
         let mut mcu = chip([&[FALLING | 3], &[]]);
         set(&mut mcu, PRESCALER, prescaler);
-        set(&mut mcu, SEQSTART[0], 1);
+        play(&mut mcu, 0);
         let tick = 4 << prescaler;
         let start = mcu.cycles();
         for (cycle, expected) in [
@@ -200,7 +209,7 @@ fn load_spreads_the_values() {
     {
         let mut mcu = chip([&values[..count], &[]]);
         set(&mut mcu, DECODER, load);
-        set(&mut mcu, SEQSTART[0], 1);
+        play(&mut mcu, 0);
         assert_eq!(ticks(&mut mcu, 10), highs.map(high));
     }
     let mut mcu = chip([&[FALLING | 1, FALLING | 2, FALLING | 3, 5, 1, 2, 3, 4], &[]]);
@@ -208,7 +217,7 @@ fn load_spreads_the_values() {
     set(&mut mcu, PSEL + 12, u32::MAX);
     set(&mut mcu, ENABLE, 1);
     set(&mut mcu, DECODER, WAVE_FORM);
-    set(&mut mcu, SEQSTART[0], 1);
+    play(&mut mcu, 0);
     // A period of 5 and one of 4.
     assert_eq!(ticks(&mut mcu, 9), ["100000111", "110000011", "111000001"]);
 }
@@ -219,10 +228,10 @@ fn load_spreads_the_values() {
 #[test]
 fn a_sequence_is_played_once() {
     let mut mcu = chip([&[1, 2, 3, 4].map(|value| FALLING | value), &[]]);
-    set(&mut mcu, SEQSTART[0], 1);
+    play(&mut mcu, 0);
     let events = [SEQSTARTED[0], SEQEND[0], PWMPERIODEND, SEQSTARTED[1], LOOPSDONE];
     let mut playing = chip([&[1, 2, 3, 4].map(|value| FALLING | value), &[]]);
-    set(&mut playing, SEQSTART[0], 1);
+    play(&mut playing, 0);
     assert_eq!(highs(&mut mcu, 6), [1, 2, 3, 4, 4, 4]);
     let periods = event_periods(&mut playing, events, 6);
     assert_eq!(periods, [vec![0], vec![3], vec![1, 2, 3, 4, 5], vec![], vec![]]);
@@ -234,7 +243,7 @@ fn a_sequence_is_played_once() {
 fn a_value_can_stay_for_several_periods() {
     let mut mcu = chip([&[1, 2, 3].map(|value| FALLING | value), &[]]);
     set(&mut mcu, refresh(0), 2);
-    set(&mut mcu, SEQSTART[0], 1);
+    play(&mut mcu, 0);
     assert_eq!(highs(&mut mcu, 9), [1, 1, 1, 2, 2, 2, 3, 3, 3]);
     assert_eq!(idle().get(PWM0 + refresh(1)), 1);
 }
@@ -250,7 +259,7 @@ fn two_sequences_are_played_in_a_loop() {
         set(&mut mcu, refresh(0), 1);
         set(&mut mcu, end_delay(0), 1);
         set(&mut mcu, end_delay(1), 2);
-        set(&mut mcu, SEQSTART[0], 1);
+        play(&mut mcu, 0);
         mcu
     };
     let lows = highs(&mut start(), 20).into_iter().map(|high| 10 - high).collect::<Vec<_>>();
@@ -266,7 +275,7 @@ fn two_sequences_are_played_in_a_loop() {
 fn a_loop_can_start_with_sequence_1() {
     let mut mcu = chip([&[1, 2], &[3, 4]]);
     set(&mut mcu, LOOP, 2);
-    set(&mut mcu, SEQSTART[1], 1);
+    play(&mut mcu, 1);
     let events = [SEQSTARTED[0], SEQSTARTED[1], LOOPSDONE];
     assert_eq!(event_periods(&mut mcu, events, 10), [vec![2], vec![0, 4], vec![5]]);
 }
@@ -279,7 +288,7 @@ fn shortcuts_go_on_or_stop() {
         let mut mcu = chip([&[1, 2], &[3, 4]]);
         set(&mut mcu, LOOP, 1);
         set(&mut mcu, SHORTS, 1 << n);
-        set(&mut mcu, SEQSTART[0], 1);
+        play(&mut mcu, 0);
         let lows: Vec<_> = highs(&mut mcu, 6).into_iter().map(|high| 10 - high).collect();
         assert_eq!(lows, [1, 2, 3, 4, first, first + 1]);
     }
@@ -287,7 +296,7 @@ fn shortcuts_go_on_or_stop() {
         let mut mcu = chip([&[1, 2], &[3, 4]]);
         set(&mut mcu, LOOP, loops);
         set(&mut mcu, SHORTS, 1 << n);
-        set(&mut mcu, SEQSTART[sequence], 1);
+        play(&mut mcu, sequence);
         assert_eq!(event_periods(&mut mcu, [STOPPED], 8), [vec![stopped]]);
     }
 }
@@ -302,6 +311,7 @@ fn stop_waits_for_the_end_of_the_period() {
         mcu.set(0x5000_0508, 1 << 14);
         mcu.set(base + INTENSET, 1 << 1);
         mcu.set(base + SEQSTART[0], 1);
+        skip(&mut mcu, STARTING);
         let start = mcu.cycles();
         until(&mut mcu, start + 45);
         assert_eq!(level(&mcu, OUTS[1]), Level::Low);
@@ -316,7 +326,7 @@ fn stop_waits_for_the_end_of_the_period() {
         assert_eq!(level(&mcu, OUTS[0]), Level::Low);
         // It can start once more.
         mcu.set(base + SEQSTART[0], 1);
-        skip(&mut mcu, 30);
+        skip(&mut mcu, STARTING + 30);
         assert_eq!(level(&mcu, OUTS[0]), Level::High);
     }
 }
@@ -334,13 +344,13 @@ fn an_idle_pwm_stops_at_once() {
 #[test]
 fn disabling_the_pwm_gives_the_pins_back() {
     let mut mcu = chip([&[FALLING | 9], &[]]);
-    set(&mut mcu, SEQSTART[0], 1);
+    play(&mut mcu, 0);
     skip(&mut mcu, 10);
     assert_eq!(level(&mcu, OUTS[0]), Level::High);
     set(&mut mcu, ENABLE, 0);
     assert_eq!(level(&mcu, OUTS[0]), Level::Low);
     set(&mut mcu, ENABLE, 1);
-    set(&mut mcu, SEQSTART[0], 1);
+    play(&mut mcu, 0);
     assert_eq!(highs(&mut mcu, 2), [9, 9]);
 }
 
@@ -352,7 +362,7 @@ fn next_step_loads_the_next_value() {
     let mut mcu = chip([&[1, 2, 3].map(|value| FALLING | value), &[]]);
     set(&mut mcu, DECODER, NEXT_STEP);
     set(&mut mcu, NEXTSTEP, 1);
-    set(&mut mcu, SEQSTART[0], 1);
+    play(&mut mcu, 0);
     assert_eq!(highs(&mut mcu, 3), [1, 1, 1]);
     skip(&mut mcu, 4);
     set(&mut mcu, NEXTSTEP, 1);
@@ -367,7 +377,7 @@ fn next_step_loads_the_next_value() {
 
     let mut mcu = chip([&[FALLING | 1, FALLING | 2], &[]]);
     set(&mut mcu, refresh(0), 5);
-    set(&mut mcu, SEQSTART[0], 1);
+    play(&mut mcu, 0);
     skip(&mut mcu, 4);
     set(&mut mcu, NEXTSTEP, 1);
     skip(&mut mcu, 36);
@@ -379,12 +389,63 @@ fn next_step_loads_the_next_value() {
 #[test]
 fn a_new_countertop_waits_for_the_next_period() {
     let mut mcu = chip([&[FALLING | 3], &[FALLING | 1]]);
-    set(&mut mcu, SEQSTART[0], 1);
+    play(&mut mcu, 0);
     skip(&mut mcu, 4);
     set(&mut mcu, COUNTERTOP, 5);
     set(&mut mcu, SEQSTART[1], 1);
     set(&mut mcu, ptr(1), VALUES[0]);
     assert_eq!(ticks(&mut mcu, 14), ["11000000010000"]);
+}
+
+/// Section 6.17.1 has COUNTERTOP taken with a value from the RAM. On an
+/// nRF52840-QIAA-D one that is written after the last value is not taken, where
+/// table 30 has "at the end of current PWM period".
+#[test]
+fn a_new_countertop_waits_for_a_new_value() {
+    let mut mcu = chip([&[3, 3].map(|value| FALLING | value), &[]]);
+    set(&mut mcu, refresh(0), 1);
+    play(&mut mcu, 0);
+    skip(&mut mcu, 4);
+    set(&mut mcu, COUNTERTOP, 5);
+    skip(&mut mcu, 2 * 40 - 3);
+    assert_eq!(ticks(&mut mcu, 10), ["1110011100"]);
+    set(&mut mcu, COUNTERTOP, 10);
+    assert_eq!(ticks(&mut mcu, 10), ["1110011100"]);
+}
+
+/// The document has no time for it. On an nRF52840-QIAA-D the first period
+/// begins half a microsecond after SEQSTART. The pins are the GPIO's until
+/// then.
+#[test]
+fn the_first_period_begins_half_a_microsecond_after_seqstart() {
+    let mut mcu = chip([&[FALLING | 3], &[]]);
+    set(&mut mcu, SEQSTART[0], 1);
+    let start = mcu.cycles();
+    until(&mut mcu, start + STARTING - 1);
+    assert_eq!((level(&mcu, OUTS[0]), get(&mut mcu, SEQSTARTED[0])), (Level::Low, 0));
+    until(&mut mcu, start + STARTING + 1);
+    assert_eq!((level(&mcu, OUTS[0]), get(&mut mcu, SEQSTARTED[0])), (Level::High, 1));
+    // A PWM that is disabled before has not taken them.
+    let mut mcu = chip([&[FALLING | 3], &[]]);
+    set(&mut mcu, SEQSTART[0], 1);
+    set(&mut mcu, ENABLE, 0);
+    skip(&mut mcu, 100);
+    assert_eq!((level(&mcu, OUTS[0]), get(&mut mcu, SEQSTARTED[0])), (Level::Low, 0));
+}
+
+/// The document has one NEXTSTEP for each period. A second one is ignored on an
+/// nRF52840-QIAA-D.
+#[test]
+fn a_second_next_step_in_a_period_is_ignored_with_a_finding() {
+    let mut mcu = chip([&[1, 2, 3].map(|value| FALLING | value), &[]]);
+    mcu.sim.allow(FindingKind::Undocumented);
+    set(&mut mcu, DECODER, NEXT_STEP);
+    play(&mut mcu, 0);
+    set(&mut mcu, NEXTSTEP, 1);
+    assert!(mcu.sim.findings().is_empty());
+    set(&mut mcu, NEXTSTEP, 1);
+    assert_eq!(mcu.sim.findings()[0].by, "the PWM's second NEXTSTEP in a period");
+    assert_eq!(highs(&mut mcu, 4), [1, 2, 2, 2]);
 }
 
 /// What the document does not define or allow.
@@ -404,7 +465,6 @@ fn what_the_document_leaves_open_is_a_fault() {
     refuses(&[(DECODER, INDIVIDUAL)], SEQSTART[0], 1);
     refuses(&[(DECODER, WAVE_FORM), (cnt(0), 4)], SEQSTART[0], 1);
     refuses(&[(SEQSTART[0], 1), (STOP, 1)], SEQSTART[0], 1);
-    refuses(&[(DECODER, NEXT_STEP), (SEQSTART[0], 1), (NEXTSTEP, 1)], NEXTSTEP, 1);
     for (register, value) in [(MODE, 1), (PRESCALER, 1), (DECODER, 1), (LOOP, 1), (PSEL, 1)] {
         refuses(&[(SEQSTART[0], 1)], register, value);
     }
@@ -424,6 +484,6 @@ fn what_the_document_leaves_open_is_a_fault() {
     let mut mcu = chip([&[1], &[]]);
     set(&mut mcu, COUNTERTOP, 2);
     let refused = mcu.try_set(PWM0 + SEQSTART[0], 1).is_err();
-    let end = mcu.time_of_cycle(mcu.cycles() + 4);
+    let end = mcu.time_of_cycle(mcu.cycles() + STARTING + 4);
     assert!(refused || mcu.advance_to(end).is_err());
 }

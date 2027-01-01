@@ -1,5 +1,6 @@
 //! The SAADC. 4413_417 v1.11 section 6.23.
 
+use microsim_core::FindingKind;
 use microsim_core::sim::net::Drive;
 use microsim_core::units::Voltage;
 use microsim_nrf::nrf52840::Standalone;
@@ -68,6 +69,10 @@ const BURST: u32 = 1 << 24;
 const BUFFER: u32 = 0x2000_0100;
 /// The cycles of a microsecond.
 const US: u64 = 64;
+/// Those from START to STARTED, and those of a conversion after its
+/// acquisition.
+const STARTING: u64 = 10 * US;
+const CONVERSION: u64 = 92;
 
 /// The pins of AIN0 to AIN7. Section 7.1.
 const PADS: [&str; 8] = ["P0.02", "P0.03", "P0.04", "P0.05", "P0.28", "P0.29", "P0.30", "P0.31"];
@@ -93,9 +98,15 @@ fn chip(channels: &[(u32, u32)], samples: u32) -> Standalone {
     mcu
 }
 
+/// START, and run until just after STARTED.
+fn start(mcu: &mut Standalone) {
+    mcu.set(START, 1);
+    skip(mcu, STARTING + 1);
+}
+
 /// The result of a conversion of the first channel.
 fn convert(mcu: &mut Standalone) -> i16 {
-    mcu.set(START, 1);
+    start(mcu);
     mcu.set(SAMPLE, 1);
     skip(mcu, 50 * US);
     word(mcu, BUFFER) as i16
@@ -159,22 +170,23 @@ fn a_differential_channel_takes_the_difference() {
 }
 
 /// Section 6.23.7.26: TACQ is 3 to 40 µs, and section 6.23.8.1: the conversion
-/// takes up to 2 µs more. "A DONE event signals that the sample was taken" and
-/// END comes when "MAXCNT [...] values are transferred".
+/// takes up to 2 µs more, which were 1.44 µs on an nRF52840-QIAA-D. "A DONE
+/// event signals that the sample was taken" and END comes when "MAXCNT [...]
+/// values are transferred".
 #[test]
-fn a_conversion_takes_its_acquisition_and_2_us() {
+fn a_conversion_takes_its_acquisition_and_1_44_us() {
     for (n, us) in (0..).zip([3, 5, 10, 15, 20, 40]) {
         let mut mcu = chip(&[(1, tacq(n))], 1);
         hold(&mut mcu, 0, 1.0);
         mcu.set(INTENSET, 1 << 1);
-        mcu.set(START, 1);
+        start(&mut mcu);
         assert_eq!([STARTED, STATUS].map(|register| mcu.get(register)), [1, 0]);
-        let start = mcu.cycles();
+        let end = mcu.cycles() + us * US + CONVERSION;
         mcu.set(SAMPLE, 1);
-        until(&mut mcu, start + (us + 2) * US - 1);
+        until(&mut mcu, end - 1);
         let events = [STATUS, DONE, RESULTDONE, END, AMOUNT];
         assert_eq!(events.map(|register| mcu.get(register)), [1, 0, 0, 0, 0]);
-        until(&mut mcu, start + (us + 2) * US + 1);
+        until(&mut mcu, end + 1);
         assert_eq!(events.map(|register| mcu.get(register)), [0, 1, 1, 1, 1]);
         assert!(mcu.requested(7));
     }
@@ -189,7 +201,7 @@ fn a_scan_converts_the_channels_in_their_order() {
     for (input, volts) in [(0, 0.9), (1, 1.8), (2, 2.7)] {
         hold(&mut mcu, input, volts);
     }
-    mcu.set(START, 1);
+    start(&mut mcu);
     for (n, end) in [(1, 0), (2, 1)] {
         mcu.set(SAMPLE, 1);
         skip(&mut mcu, 15 * US + 1);
@@ -207,7 +219,7 @@ fn the_internal_timer_samples_continuously() {
     hold(&mut mcu, 0, 1.0);
     // The highest rate, 200 kHz.
     mcu.set(SAMPLERATE, 1 << 12 | 80);
-    mcu.set(START, 1);
+    start(&mut mcu);
     let start = mcu.cycles();
     mcu.set(SAMPLE, 1);
     until(&mut mcu, start + 10 * 5 * US + 1);
@@ -224,7 +236,7 @@ fn oversampling_averages_the_samples_of_several_tasks() {
     let mut mcu = chip(&[(1, 0)], 1);
     let bench = bench(&mut mcu, "P0.02");
     mcu.set(OVERSAMPLE, 2);
-    mcu.set(START, 1);
+    start(&mut mcu);
     for (n, mv) in [900, 900, 1800, 1800].into_iter().enumerate() {
         mcu.sim.drive(bench, Drive::Voltage(Voltage::from_mv(mv)));
         mcu.set(SAMPLE, 1);
@@ -243,12 +255,12 @@ fn a_burst_averages_the_samples_of_one_task() {
     hold(&mut mcu, 0, 0.9);
     hold(&mut mcu, 1, 1.8);
     mcu.set(OVERSAMPLE, 3);
-    mcu.set(START, 1);
+    start(&mut mcu);
     let start = mcu.cycles();
     mcu.set(SAMPLE, 1);
-    until(&mut mcu, start + 16 * 5 * US - 1);
+    until(&mut mcu, start + 16 * (3 * US + CONVERSION) - 1);
     assert_eq!([mcu.get(END), mcu.get(AMOUNT)], [0, 1]);
-    until(&mut mcu, start + 16 * 5 * US + 1);
+    until(&mut mcu, start + 16 * (3 * US + CONVERSION) + 1);
     assert_eq!([mcu.get(END), mcu.get(AMOUNT)], [1, 2]);
     assert_eq!([sample(&mcu, 0), sample(&mcu, 1)], [1024, 2048]);
 }
@@ -259,12 +271,12 @@ fn a_burst_averages_the_samples_of_one_task() {
 fn the_next_buffer_can_be_prepared_after_started() {
     let mut mcu = chip(&[(1, 0)], 1);
     hold(&mut mcu, 0, 0.9);
-    mcu.set(START, 1);
+    start(&mut mcu);
     mcu.set(PTR, BUFFER + 0x10);
     mcu.set(SAMPLE, 1);
     skip(&mut mcu, 6 * US);
     assert_eq!([sample(&mcu, 0), sample(&mcu, 8)], [1024, 0]);
-    mcu.set(START, 1);
+    start(&mut mcu);
     assert_eq!(mcu.get(AMOUNT), 0);
     mcu.set(SAMPLE, 1);
     skip(&mut mcu, 6 * US);
@@ -308,16 +320,18 @@ fn stop_ends_the_buffer() {
 }
 
 /// Section 6.23.6: "The CALIBRATEDONE event is generated when calibration is
-/// finished." How long it takes is not in the document. Errata 237 and 252
+/// finished." How long it takes is not in the document. On an nRF52840-QIAA-D
+/// it was 28 µs. Errata 237 and 252
 /// (4413_679 v1.4 sections 3.45 and 3.53) forbid it between START and END.
 #[test]
 fn the_offset_is_calibrated_before_start() {
     let mut mcu = chip(&[(1, 0)], 1);
     mcu.set(CALIBRATEOFFSET, 1);
+    skip(&mut mcu, 28 * US - 1);
     assert_eq!(mcu.get(CALIBRATEDONE), 0);
-    skip(&mut mcu, 1000 * US);
+    skip(&mut mcu, 2);
     assert_eq!(mcu.get(CALIBRATEDONE), 1);
-    mcu.set(START, 1);
+    start(&mut mcu);
     assert!(mcu.try_set(CALIBRATEOFFSET, 1).is_err());
 }
 
@@ -347,10 +361,10 @@ fn one_channel_after_a_scan_needs_the_workaround() {
                 (PTR, BUFFER),
                 (MAXCNT, 1),
                 (ENABLE, 1),
-                (START, 1),
             ] {
                 mcu.set(register, value);
             }
+            start(&mut mcu);
             assert_eq!(mcu.try_set(SAMPLE, 1).is_ok(), works || has_workaround);
         }
     }
@@ -361,11 +375,64 @@ fn one_channel_after_a_scan_needs_the_workaround() {
 fn a_floating_input_is_a_finding() {
     let mut mcu = chip(&[(1, 0)], 1);
     program(&mut mcu, BUFFER, 0);
-    mcu.set(START, 1);
+    start(&mut mcu);
     mcu.set(SAMPLE, 1);
     let end = mcu.time_of_cycle(mcu.cycles() + 400);
     let fault = mcu.advance_to(end).unwrap_err().to_string();
     assert!(fault.contains("the SAADC"), "{fault}");
+}
+
+/// The document has no time for it. On an nRF52840-QIAA-D STARTED comes 10 µs
+/// after START.
+#[test]
+fn started_comes_10_us_after_start() {
+    let mut mcu = chip(&[(VDD, 0)], 1);
+    mcu.set(START, 1);
+    skip(&mut mcu, STARTING - 1);
+    assert_eq!(mcu.get(STARTED), 0);
+    assert!(mcu.try_set(SAMPLE, 1).is_err(), "before STARTED");
+    let mut mcu = chip(&[(VDD, 0)], 1);
+    start(&mut mcu);
+    assert_eq!(mcu.get(STARTED), 1);
+}
+
+/// The document does not say what a SAMPLE during a conversion does. An
+/// nRF52840-QIAA-D ignores it.
+#[test]
+fn a_sample_during_a_conversion_is_ignored_with_a_finding() {
+    let mut mcu = chip(&[(VDD, tacq(5))], 4);
+    mcu.sim.allow(FindingKind::Undocumented);
+    start(&mut mcu);
+    for _ in 0..3 {
+        mcu.set(SAMPLE, 1);
+        skip(&mut mcu, 5 * US);
+    }
+    skip(&mut mcu, 200 * US);
+    assert_eq!(mcu.get(AMOUNT), 1);
+    assert_eq!(mcu.sim.findings()[0].by, "the SAADC's task SAMPLE during a conversion");
+    // So is one by the internal timer: every third comes after the last
+    // conversion.
+    let mut mcu = chip(&[(VDD, tacq(2))], 100);
+    mcu.sim.allow(FindingKind::Undocumented);
+    mcu.set(SAMPLERATE, 1 << 12 | 80);
+    start(&mut mcu);
+    mcu.set(SAMPLE, 1);
+    skip(&mut mcu, 150 * US);
+    assert_eq!(mcu.get(AMOUNT), 10);
+}
+
+/// The document wants a START before a SAMPLE. Without one an nRF52840-QIAA-D
+/// gives DONE and RESULTDONE, but no END.
+#[test]
+fn a_sample_before_any_start_is_lost_with_a_finding() {
+    let mut mcu = chip(&[(VDD, 0)], 1);
+    mcu.sim.allow(FindingKind::Undocumented);
+    program(&mut mcu, BUFFER, 0x1234);
+    mcu.set(SAMPLE, 1);
+    skip(&mut mcu, 50 * US);
+    assert_eq!([DONE, RESULTDONE, END, STARTED].map(|event| mcu.get(event)), [1, 1, 0, 0]);
+    assert_eq!((mcu.get(AMOUNT), word(&mcu, BUFFER)), (0, 0x1234));
+    assert_eq!(mcu.sim.findings()[0].by, "the SAADC's task SAMPLE before any START");
 }
 
 /// What the document does not define or allow.
@@ -375,15 +442,18 @@ fn what_the_document_leaves_open_is_a_fault() {
         let mut mcu = chip(channels, 2);
         for &(register, value) in before {
             mcu.set(register, value);
+            if register == START {
+                skip(&mut mcu, STARTING + 1);
+            }
         }
         assert!(mcu.try_set(write.0, write.1).is_err(), "{write:x?} after {before:x?}");
     };
     let one = &[(VDD, 0)][..];
     let two = &[(VDD, 0), (VDD, 0)][..];
     refuses(one, &[(ENABLE, 0)], (START, 1));
-    refuses(one, &[], (SAMPLE, 1));
+    refuses(one, &[(START, 1), (STOP, 1)], (SAMPLE, 1));
+    refuses(one, &[(CALIBRATEOFFSET, 1)], (SAMPLE, 1));
     refuses(one, &[(START, 1)], (START, 1));
-    refuses(one, &[(START, 1), (SAMPLE, 1)], (SAMPLE, 1));
     refuses(one, &[(START, 1)], (config(0), 0));
     refuses(one, &[(START, 1)], (ENABLE, 0));
     refuses(one, &[(MAXCNT, 0)], (START, 1));

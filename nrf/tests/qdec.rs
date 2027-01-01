@@ -39,6 +39,8 @@ const LED: &str = "P0.13";
 
 /// The cycles of a microsecond, and of the shortest sample period.
 const US: u64 = 64;
+/// Those from STOP to STOPPED.
+const STOPPING: u64 = 26;
 const PERIOD: u64 = 128 * US;
 
 /// A chip with an encoder on its pins, whose QDEC runs.
@@ -47,7 +49,7 @@ struct Encoder {
     phases: [DriverId; 2],
     /// Where the encoder is in the four steps of the positive direction.
     place: usize,
-    /// The cycle of the START.
+    /// The cycle a sample period before the first sample.
     start: u64,
 }
 
@@ -66,7 +68,9 @@ impl Encoder {
             mcu.set(register, value);
         }
         mcu.set(ENABLE, 1);
-        let start = mcu.cycles();
+        let value = |register| registers.iter().find(|one| one.0 == register).map(|one| one.1);
+        let ledpre = if value(DBFEN) == Some(1) { 0 } else { value(LEDPRE).unwrap_or(16) + 1 };
+        let start = mcu.cycles() + u64::from(ledpre) * US;
         mcu.set(START, 1);
         Encoder { mcu, phases, place: 0, start }
     }
@@ -92,7 +96,8 @@ impl Encoder {
 }
 
 /// Section 6.18.7.16: a sample each 128 µs, and twice that for each greater
-/// value of SAMPLEPER.
+/// value of SAMPLEPER. The first comes 145.6 µs after the first START on an
+/// nRF52840-QIAA-D, which is a period, the 16 µs of LEDPRE and up to two more.
 #[test]
 fn a_sample_comes_each_sample_period() {
     for sampleper in [0, 1, 3] {
@@ -221,6 +226,7 @@ fn the_shortcuts_clear_and_stop() {
             encoder.turn(steps);
             encoder.sample(2);
         }
+        skip(&mut encoder.mcu, STOPPING);
         assert_eq!(encoder.get(registers), expected, "{short}");
     }
 }
@@ -316,8 +322,9 @@ fn the_debounce_filters_miss_a_pulse_between_their_samples() {
     }
 }
 
-/// STOPPED comes with a STOP, and no samples after it. nrfx's driver disables
-/// the QDEC right after the STOP.
+/// STOPPED comes 0.4 µs after a STOP on an nRF52840-QIAA-D, also if the QDEC
+/// does not run. There are no samples after it. nrfx's driver disables the QDEC
+/// right after the STOP.
 #[test]
 fn a_stop_ends_the_samples() {
     let mut encoder = Encoder::new(&[(PSEL_LED, 13)]);
@@ -325,12 +332,50 @@ fn a_stop_ends_the_samples() {
     encoder.mcu.set(SAMPLERDY, 0);
     encoder.mcu.set(STOP, 1);
     encoder.mcu.set(ENABLE, 0);
+    skip(&mut encoder.mcu, STOPPING - 1);
+    assert_eq!(encoder.get([STOPPED]), [0]);
+    skip(&mut encoder.mcu, 2);
+    assert_eq!(encoder.get([STOPPED]), [1]);
     skip(&mut encoder.mcu, 3 * PERIOD);
-    assert_eq!(encoder.get([STOPPED, SAMPLERDY]), [1, 0]);
+    assert_eq!(encoder.get([SAMPLERDY]), [0]);
+    let mut mcu = idle();
+    mcu.set(ENABLE, 1);
+    mcu.set(STOP, 1);
+    skip(&mut mcu, STOPPING + 1);
+    assert_eq!(mcu.get(STOPPED), 1);
     // The pins are the GPIO's again.
     encoder.mcu.set(PIN_CNF + 8, 1);
     skip(&mut encoder.mcu, 2);
     assert_eq!(level(&encoder.mcu, LED), Level::Low);
+}
+
+/// The document does not say what the first sample after a START is compared
+/// with. On an nRF52840-QIAA-D that is the last one before it, also if the QDEC
+/// was disabled since, and it comes 16.8 µs after the START if ENABLE stayed.
+#[test]
+fn the_first_sample_is_compared_with_the_last_one_before_the_start() {
+    for is_disabled in [false, true] {
+        let mut encoder = Encoder::new(&[]);
+        encoder.turn(1);
+        encoder.sample(1);
+        assert_eq!(encoder.get([SAMPLE, ACC]), [1, 1]);
+        encoder.mcu.set(STOP, 1);
+        skip(&mut encoder.mcu, STOPPING + 1);
+        if is_disabled {
+            encoder.mcu.set(ENABLE, 0);
+            encoder.mcu.set(ENABLE, 1);
+        }
+        encoder.turn(-1);
+        encoder.mcu.set(SAMPLERDY, 0);
+        encoder.mcu.set(START, 1);
+        let first = if is_disabled { PERIOD } else { 0 } + 17 * US;
+        skip(&mut encoder.mcu, first - 1);
+        assert_eq!(encoder.get([SAMPLERDY]), [0]);
+        skip(&mut encoder.mcu, 2);
+        assert_eq!(encoder.get([SAMPLERDY, SAMPLE, ACC]), [1, -1, 0]);
+        skip(&mut encoder.mcu, PERIOD);
+        assert_eq!(encoder.get([SAMPLE]), [0]);
+    }
 }
 
 /// A phase that nobody drives is a finding with the first sample.
@@ -365,10 +410,12 @@ fn what_the_document_leaves_open_is_a_fault() {
         let mut encoder = Encoder::new(&[]);
         assert!(encoder.mcu.try_set(register, value).is_err(), "{register:#x}");
     }
+    let mut encoder = Encoder::new(&[]);
+    encoder.mcu.set(STOP, 1);
+    assert!(encoder.mcu.try_set(START, 1).is_err(), "before STOPPED");
     let mut mcu = idle();
     mcu.set(PSEL_A, 11);
     mcu.set(ENABLE, 1);
-    assert!(mcu.try_set(STOP, 1).is_err(), "it does not run");
     assert!(mcu.try_set(START, 1).is_err(), "the input buffer is disconnected");
     let mut mcu = idle();
     for (register, value) in [(PIN_CNF + 8, 0), (PSEL_LED, 13), (LEDPRE, 128), (ENABLE, 1)] {

@@ -89,6 +89,18 @@ fn the_hysteresis_is_half_to_each_side() {
     }
 }
 
+/// The document has no time for the events. They came 1.9 µs after the input
+/// moved on an nRF52840-QIAA-D.
+#[test]
+fn an_event_comes_after_less_than_the_time_to_anadetect() {
+    let (mut mcu, input) = ready(&[], 0);
+    move_to(&mut mcu, input, 3000);
+    wait(&mut mcu, Time::from_ns(1_780));
+    assert_eq!(crossings(&mut mcu), NONE);
+    wait(&mut mcu, Time::from_ns(40));
+    assert_eq!(crossings(&mut mcu), WENT_UP);
+}
+
 /// nrfx's driver disables the LPCOMP and has a STOP after that.
 #[test]
 fn disabling_the_comparator_stops_it() {

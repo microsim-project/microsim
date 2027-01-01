@@ -15,11 +15,18 @@
 //!
 //! READY comes after the typical start-up time. The output follows a change of
 //! the comparison after the propagation delay, and one that changes back within
-//! it changes nothing. For the LPCOMP that delay is tLPCANADET, for its events
-//! too, of which the document has no time. An output that is ABOVE at READY
-//! gives no event, by figure 43.
-// TODO: check on hardware that a comparator that starts ABOVE gives no UP, and
-// how long the events of the LPCOMP take.
+//! it changes nothing. An output that is ABOVE at READY gives no event, by
+//! figure 43 and on an nRF52840-QIAA-D.
+//!
+//! The document has no time for the events. That chip gave those of the COMP
+//! in high-speed mode 0.8 µs after its input moved, so that they come
+//! [`COMP_EVENT`] after the output, and those of the LPCOMP after 1.9 µs. In
+//! System OFF the LPCOMP takes tLPCANADET.
+//!
+//! # Disabling
+//!
+//! Disabling a comparator stops it. On that chip one that had no STOP before
+//! starts again as it is enabled, with a READY.
 //!
 //! # System OFF
 //!
@@ -33,9 +40,8 @@
 //! - a START of a comparator that is not enabled or that has started, and a
 //!   SAMPLE before READY
 //! - configuring a comparator while it is enabled
-//! - disabling the COMP while it has started. Section 6.12.1 has the same of
-//!   the LPCOMP, but nrfx's driver disables it and triggers STOP after that, so
-//!   that this stops it here
+//! - enabling the LPCOMP after the COMP was disabled without a STOP, or the
+//!   other way round
 //! - a VUP below VDOWN
 //! - an internal reference with a supply that is too low for it
 //! - System OFF before the READY of the LPCOMP
@@ -46,6 +52,8 @@
 //! 4413_679 v1.4 section 3.56 is about a current. Its workaround turns the COMP
 //! off and on through a register that the specification leaves out, as those
 //! for the SAADC do.
+
+use std::collections::VecDeque;
 
 use microsim_core::Finding;
 use microsim_core::peripheral::{BusCx, Reset, Signal};
@@ -103,14 +111,19 @@ const INTERNAL: [(f64, f64); 3] = [(1.2, 1.7), (1.8, 2.0), (2.4, 2.6)];
 const COMP_HYSTERESIS: f64 = 0.015;
 const LPCOMP_HYSTERESIS: f64 = 0.0175;
 
-/// tCOMP,START, tINT_REF,START and tSTARTUP, typical.
-const COMP_START: Time = Time::from_us(3);
+/// tCOMP,START, which is 3 µs, typical, and was 3.4 to 3.8 µs on an
+/// nRF52840-QIAA-D, and tINT_REF,START and tSTARTUP, typical.
+const COMP_START: Time = Time::from_ns(3_500);
 const REFERENCE_START: Time = Time::from_us(50);
 const LPCOMP_START: Time = Time::from_us(140);
 
-/// tPROPDLY of the COMP by SP of MODE, and tLPCANADET.
+/// tPROPDLY of the COMP by SP of MODE, and the time from its output to the
+/// events.
 const COMP_DELAY: [Time; 3] = [Time::from_ns(600), Time::from_ns(200), Time::from_ns(100)];
-const LPCOMP_DELAY: Time = Time::from_us(5);
+const COMP_EVENT: Time = Time::from_ns(500);
+/// The time from a crossing to the events of the LPCOMP, and tLPCANADET.
+const LPCOMP_DELAY: Time = Time::from_ns(1_800);
+const LPCOMP_DETECT: Time = Time::from_us(5);
 
 const BY: &str = "a comparator";
 
@@ -145,6 +158,8 @@ struct Comparison {
     /// The output, and when it takes on the comparison, if that differs.
     output: bool,
     due: Option<Time>,
+    /// The changes of the output that are to give their events, and when.
+    events: VecDeque<(Time, bool)>,
     /// The voltages of the inputs were known when last looked at.
     is_clear: bool,
 }
@@ -172,6 +187,8 @@ pub(crate) struct Comp {
     configuration: [u32; CONFIGURATION.len()],
     result: bool,
     comparison: Option<Comparison>,
+    /// What was disabled without a STOP, and starts again with ENABLE.
+    unstopped: Option<Enabled>,
     /// What the crossing and the ones beside the source compare.
     aimed: Option<Aim>,
     watched: Option<(NetId, Voltage)>,
@@ -218,6 +235,7 @@ impl Comp {
             configuration,
             result: false,
             comparison: None,
+            unstopped: None,
             aimed: None,
             watched: None,
             is_off: false,
@@ -255,10 +273,9 @@ impl Comp {
                 "a COMP that becomes an LPCOMP, or the other way round",
             ));
         }
-        if self.enabled == Enabled::Comp && self.comparison.is_some() {
-            return Err(Refused::Undefined("disabling the COMP before a STOP"));
+        if self.comparison.take().is_some() {
+            self.unstopped = Some(self.enabled);
         }
-        self.comparison = None;
         self.enabled = enabled;
         // The analog pins "will be acquired by the comparator once it is
         // enabled".
@@ -266,7 +283,16 @@ impl Comp {
             Enabled::Neither => 0,
             _ => 1 << self.value(PSEL) | self.external().map_or(0, |input| 1 << input),
         };
-        Ok(())
+        if enabled == Enabled::Neither {
+            return Ok(());
+        }
+        match self.unstopped.take() {
+            None => Ok(()),
+            Some(before) if before == enabled => self.start(bus),
+            Some(_) => Err(Refused::Undefined(
+                "a COMP that becomes an LPCOMP, or the other way round, without a STOP",
+            )),
+        }
     }
 
     /// The analog input that is the reference, if one is.
@@ -365,6 +391,7 @@ impl Comp {
             is_above: false,
             output: false,
             due: None,
+            events: VecDeque::new(),
             is_clear: true,
         });
         Ok(())
@@ -447,6 +474,7 @@ impl Comp {
 
     fn delay(&self) -> Time {
         match self.enabled {
+            Enabled::Lpcomp if self.is_off => LPCOMP_DETECT,
             Enabled::Lpcomp => LPCOMP_DELAY,
             _ => COMP_DELAY[(self.value(MODE) & 3) as usize],
         }
@@ -506,7 +534,7 @@ impl Model for Comp {
             START => self.start(io.bus)?,
             // nrfx's drivers stop a comparator that has not started, and one
             // that is not enabled.
-            STOP => self.comparison = None,
+            STOP => (self.comparison, self.unstopped) = (None, None),
             SAMPLE => {
                 let running = self.running();
                 self.result = running
@@ -535,8 +563,9 @@ impl Model for Comp {
 
     fn next(&self, io: &Io) -> Option<u64> {
         let comparison = self.comparison.as_ref()?;
-        let due = comparison.due.map(|due| io.bus.clock.edge_at_or_after(due));
-        comparison.ready.or(due)
+        let event = comparison.events.front().map(|&(time, _)| time);
+        let due = comparison.due.into_iter().chain(event).min();
+        comparison.ready.or(due.map(|due| io.bus.clock.edge_at_or_after(due)))
     }
 
     fn step(&mut self, io: &mut Io) -> Result<(), Refused> {
@@ -550,9 +579,15 @@ impl Model for Comp {
             // By the threshold for that.
             return self.follow(io.bus);
         }
-        if comparison.due.take().is_some() {
+        let now = io.bus.time();
+        let event = if self.enabled == Enabled::Comp { COMP_EVENT } else { Time::ZERO };
+        if let Some(due) = comparison.due.take_if(|due| *due <= now) {
             comparison.output = comparison.is_above;
-            let output = comparison.output;
+            comparison.events.push_back((due + event, comparison.output));
+        }
+        let Some(&(time, output)) = comparison.events.front() else { return Ok(()) };
+        if time <= now {
+            comparison.events.pop_front();
             self.crossed(output, io);
         }
         Ok(())
