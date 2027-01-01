@@ -162,6 +162,13 @@ impl Format {
         })
     }
 
+    /// Whether a device address can be found in the packets. It "only works
+    /// [...] as long as RADIO is configured for little endian", and needs the
+    /// TxAdd bit in S0.
+    pub fn can_match_devices(&self) -> bool {
+        self.s0 > 0 && self.registers.pcnf1 >> ENDIAN & 1 == 0
+    }
+
     /// Where the packet is in the RAM.
     pub fn pointer(&self) -> u32 {
         self.registers.packetptr

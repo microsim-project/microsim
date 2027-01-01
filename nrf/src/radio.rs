@@ -18,11 +18,13 @@
 //! # Receiving
 //!
 //! A receiver takes the packets that follow one of its addresses, if they are
-//! at least as strong as the typical sensitivity of section 6.20.15.5. One that
-//! is not stronger than that by the ±4 dB of a sender's power is a finding too,
-//! as is one of which the receiver missed a part of the preamble. Noise never
-//! has an address in it. Where a signal ends within a packet, the receiver
-//! takes random bits, which follow from the simulation's seed.
+//! at least as strong as the typical sensitivity of section 6.20.15.5, and
+//! stronger than the other signals around it by what section 6.20.15.6 says:
+//! see [`link`]. One that only just is, by less than the ±4 dB of a sender's
+//! power, is a finding too, as is one of which the receiver missed a part of
+//! the preamble. Noise never has an address in it. Where a signal ends within a
+//! packet, or another is too strong, the receiver takes random bits, which
+//! follow from the simulation's seed.
 //!
 //! A receiver hears of bits once their sender adds them to the air, up to eight
 //! at once. So its events come later by up to seven bits if the sender does not
@@ -39,12 +41,17 @@
 //! By erratum 245 (4413_679 v1.4 section 3.50), receiving with whitening and
 //! the address in the CRC fails. Here it is a fault.
 //!
-//! The long range modes, that of IEEE 802.15.4, the RSSI, the bit counter, the
-//! device address match and the interframe spacing have no model. Nor have two
-//! signals at once: receiving then is a fault.
+//! The interframe spacing is a fault too where the document does not vouch for
+//! it: in Nordic's modes, and if it is shorter than the RADIO takes to turn
+//! around. An RSSI that is not accurate is a finding. So is one of a channel
+//! without a signal, which reads as the weakest there is.
+//!
+//! The long range modes and that of IEEE 802.15.4 have no model.
 // TODO: check on hardware what the tasks do in the other states, above all
-// DISABLE in DISABLED.
+// DISABLE in DISABLED, when DEVMATCH and DEVMISS come, and DEVMISS with a
+// payload shorter than an address.
 
+mod link;
 mod packet;
 mod receive;
 mod transmit;
@@ -83,6 +90,10 @@ const ADDRESS: u32 = 0x104;
 const PAYLOAD: u32 = 0x108;
 const END: u32 = 0x10C;
 const DISABLED: u32 = 0x110;
+const DEVMATCH: u32 = 0x114;
+const DEVMISS: u32 = 0x118;
+const RSSIEND: u32 = 0x11C;
+const BCMATCH: u32 = 0x128;
 const CRCOK: u32 = 0x130;
 const CRCERROR: u32 = 0x134;
 const FRAMESTART: u32 = 0x138;
@@ -96,6 +107,7 @@ const PHYEND: u32 = 0x16C;
 const CRCSTATUS: u32 = 0x400;
 const RXMATCH: u32 = 0x408;
 const RXCRC: u32 = 0x40C;
+const DAI: u32 = 0x410;
 const PDUSTAT: u32 = 0x414;
 const PACKETPTR: u32 = 0x504;
 const FREQUENCY: u32 = 0x508;
@@ -113,8 +125,15 @@ const CRCCNF: u32 = 0x534;
 const CRCPOLY: u32 = 0x538;
 const CRCINIT: u32 = 0x53C;
 const TIFS: u32 = 0x544;
+const RSSISAMPLE: u32 = 0x548;
 const STATE: u32 = 0x550;
 const DATAWHITEIV: u32 = 0x554;
+const BCC: u32 = 0x560;
+const DAB: u32 = 0x600;
+const DAB_END: u32 = 0x61C;
+const DAP: u32 = 0x620;
+const DAP_END: u32 = 0x63C;
+const DACNF: u32 = 0x640;
 const MODECNF0: u32 = 0x650;
 const POWER: u32 = 0xFFC;
 
@@ -124,6 +143,14 @@ const US: u64 = 64;
 /// Section 6.20.15.8: tTXEN and tRXEN, and those with the fast ramp-up.
 const RAMP_UP: u64 = 140 * US;
 const RAMP_UP_FAST: u64 = 40 * US;
+
+/// RSSIPERIOD, 0.25 µs.
+const RSSI_PERIOD: u64 = US / 4;
+
+/// The shortcuts that the interframe spacing needs.
+const END_DISABLE: u32 = 1;
+const DISABLED_TXEN: u32 = 2;
+const DISABLED_RXEN: u32 = 3;
 
 /// The states of figure 116, with the values of STATE. RXDISABLE has no length
 /// at 1 and 2 Mbit/s.
@@ -149,6 +176,25 @@ struct Operation {
     /// The cycle and the time of its START.
     start: u64,
     time: Time,
+}
+
+/// The addresses of the device address match.
+#[derive(Clone, Copy, Default)]
+struct Devices {
+    /// DAB and DAP.
+    bases: [u32; 8],
+    prefixes: [u32; 8],
+    dacnf: u32,
+}
+
+/// The bit counter.
+#[derive(Clone, Copy, Default)]
+struct Counter {
+    /// The cycle of its BCSTART, if it counts.
+    start: Option<u64>,
+    bcc: u32,
+    /// The cycle at which it will have counted BCC bits, if that is to come.
+    due: Option<u64>,
 }
 
 /// What came of a packet.
@@ -177,6 +223,17 @@ pub(crate) struct Radio {
     last: Reception,
     rxmatch: u32,
     is_truncated: bool,
+    /// Whether the running packet is past its address.
+    has_address: bool,
+    tifs: u32,
+    /// The cycle at which the next packet is to start by TIFS.
+    next_start: Option<u64>,
+    counter: Counter,
+    devices: Devices,
+    dai: u32,
+    /// The cycle at which RSSIEND comes.
+    rssi_due: Option<u64>,
+    rssisample: u32,
 }
 
 impl Radio {
@@ -211,6 +268,14 @@ impl Radio {
             last: Reception { crc: 0, is_intact: false },
             rxmatch: 0,
             is_truncated: false,
+            has_address: false,
+            tifs: 0,
+            next_start: None,
+            counter: Counter::default(),
+            devices: Devices::default(),
+            dai: 0,
+            rssi_due: None,
+            rssisample: 0,
         }
     }
 
@@ -246,7 +311,21 @@ impl Radio {
         }
         self.state = if to_send { State::TxRu } else { State::RxRu };
         let ramp_up = if self.modecnf0 & 1 == 0 { RAMP_UP } else { RAMP_UP_FAST };
-        self.due = Some(io.bus.cycle + ramp_up);
+        let ready = io.bus.cycle + ramp_up;
+        self.due = Some(ready);
+        let short = if to_send { DISABLED_TXEN } else { DISABLED_RXEN };
+        if let Some(start) = self.next_start.take()
+            && io.is_short(short)
+        {
+            // "TIFS is qualified for use in" the other modes.
+            if matches!(self.mode, Mode::Nrf1M | Mode::Nrf2M) {
+                return Err(Refused::Undefined("a TIFS in one of Nordic's modes of the RADIO"));
+            }
+            if start < ready {
+                return Err(Refused::Undefined("a TIFS shorter than the RADIO's turnaround time"));
+            }
+            self.due = Some(start);
+        }
         Ok(())
     }
 
@@ -268,7 +347,13 @@ impl Radio {
                 "receiving with whitening and the address in the CRC, which fails (erratum 245)",
             ));
         }
+        if !is_sent && self.devices.dacnf & 0xFF != 0 && !format.can_match_devices() {
+            return Err(Refused::Undefined(
+                "a device address match without an S0, or with the most significant bit first",
+            ));
+        }
         self.state = if is_sent { State::Tx } else { State::Rx };
+        self.has_address = false;
         self.started += 1;
         let (number, start, time) = (self.started, io.bus.cycle, io.bus.time());
         self.running = Some(Operation { number, is_sent, format, start, time });
@@ -281,8 +366,82 @@ impl Radio {
             State::Rx => State::RxIdle,
             _ => return Err(Refused::Undefined("a STOP of the RADIO without a packet")),
         };
-        self.running = None;
+        self.packet_end();
         Ok(())
+    }
+
+    /// Nothing is left of the packet: "The bit counter will stop and reset on
+    /// BCSTOP, STOP, END and DISABLE tasks."
+    fn packet_end(&mut self) {
+        self.running = None;
+        self.counter_stop();
+    }
+
+    fn counter_stop(&mut self) {
+        (self.counter.start, self.counter.due) = (None, None);
+    }
+
+    fn counter_start(&mut self, io: &Io) -> Result<(), Refused> {
+        if self.running.is_none() || !self.has_address {
+            return Err(Refused::Undefined("a BCSTART of the RADIO before the ADDRESS event"));
+        }
+        if self.counter.start.is_some() {
+            return Err(Refused::Undefined("a BCSTART of the RADIO's bit counter that counts"));
+        }
+        self.counter.start = Some(io.bus.cycle);
+        self.counter_aim(io);
+        Ok(())
+    }
+
+    /// Find when the counter reaches BCC, if it has not.
+    fn counter_aim(&mut self, io: &Io) {
+        let Counter { start, bcc, .. } = self.counter;
+        let due = start.map(|start| start + u64::from(bcc) * self.mode.bit());
+        self.counter.due = due.filter(|&due| due > io.bus.cycle);
+    }
+
+    fn rssi_start(&mut self, io: &Io) -> Result<(), Refused> {
+        // "For the RSSI sample to be valid, the RADIO has to be enabled in
+        // receive mode (RXEN task) and the reception has to be started".
+        if self.state != State::Rx {
+            return Err(Refused::Undefined("an RSSISTART of the RADIO that does not receive"));
+        }
+        self.rssi_due = Some(io.bus.cycle + RSSI_PERIOD);
+        Ok(())
+    }
+
+    fn rssi_take(&mut self, io: &mut Io) {
+        let (now, me) = (io.bus.time(), io.bus.component());
+        let frequency = self.registers.carrier(self.mode).frequency;
+        let (sample, why) = link::rssi(io.bus.air(), frequency, me, now);
+        if let Some(why) = why {
+            io.bus.report(Finding::reception(now, why));
+        }
+        self.rssisample = sample;
+        io.event(RSSIEND);
+    }
+
+    /// The address of the running packet is out, or in.
+    fn address_pass(&mut self, io: &mut Io) {
+        self.has_address = true;
+        io.event(ADDRESS);
+    }
+
+    /// Look for the device whose address came in, with the TxAdd bit of its
+    /// packet. There is none if the payload is too short.
+    fn device_match(&mut self, io: &mut Io, device: Option<(u64, bool)>) {
+        let Devices { bases, prefixes, dacnf } = self.devices;
+        if dacnf & 0xFF == 0 {
+            return;
+        }
+        let found = (0..8).filter(|n| dacnf >> n & 1 == 1).find(|&n| {
+            let address = u64::from(bases[n]) | u64::from(prefixes[n]) << 32;
+            device == Some((address, dacnf >> (8 + n) & 1 == 1))
+        });
+        if let Some(n) = found {
+            self.dai = n as u32;
+        }
+        io.event(if found.is_some() { DEVMATCH } else { DEVMISS });
     }
 
     fn disable(&mut self, io: &mut Io) -> Result<(), Refused> {
@@ -299,7 +458,8 @@ impl Radio {
                 return Err(Refused::Undefined("a DISABLE of the RADIO that is disabled"));
             }
         }
-        self.running = None;
+        self.packet_end();
+        self.rssi_due = None;
         Ok(())
     }
 
@@ -312,7 +472,15 @@ impl Radio {
     /// The last bit of the packet is out, or in, with what came of it.
     fn end(&mut self, io: &mut Io, received: Option<Reception>) -> Result<(), Refused> {
         Radio::hfxo_check(io)?;
-        let operation = self.running.take().expect("only a packet that is running ends");
+        let operation = self.running.expect("only a packet that is running ends");
+        self.packet_end();
+        // "TIFS is only enforced if END_DISABLE and DISABLED_TXEN or
+        // END_DISABLE and DISABLED_RXEN shortcuts are enabled", and not with
+        // the fast ramp-up.
+        let repeats = io.is_short(DISABLED_TXEN) || io.is_short(DISABLED_RXEN);
+        let is_spaced = self.tifs > 0 && self.modecnf0 & 1 == 0;
+        self.next_start = (is_spaced && repeats && io.is_short(END_DISABLE))
+            .then(|| io.bus.cycle + u64::from(self.tifs) * US);
         self.state = if operation.is_sent { State::TxIdle } else { State::RxIdle };
         io.event(END);
         if let Some(reception) = received {
@@ -339,6 +507,9 @@ impl Radio {
             CRCPOLY => (&mut registers.crcpoly, 0xFF_FFFF),
             CRCINIT => (&mut registers.crcinit, 0xFF_FFFF),
             DATAWHITEIV => (&mut registers.datawhiteiv, 0x7F),
+            DAB..=DAB_END => (&mut self.devices.bases[(offset - DAB) as usize / 4], u32::MAX),
+            DAP..=DAP_END => (&mut self.devices.prefixes[(offset - DAP) as usize / 4], 0xFFFF),
+            DACNF => (&mut self.devices.dacnf, 0xFFFF),
             MODECNF0 if value >> 8 == 3 => {
                 return Err(Refused::Undefined("a reserved value of the RADIO's DTX"));
             }
@@ -380,9 +551,9 @@ impl Radio {
 impl Model for Radio {
     const SHORTS: &'static [Short] = &[
         (0, READY, START),
-        (1, END, DISABLE),
-        (2, DISABLED, TXEN),
-        (3, DISABLED, RXEN),
+        (END_DISABLE, END, DISABLE),
+        (DISABLED_TXEN, DISABLED, TXEN),
+        (DISABLED_RXEN, DISABLED, RXEN),
         (4, ADDRESS, RSSISTART),
         (5, END, START),
         (6, ADDRESS, BCSTART),
@@ -408,17 +579,34 @@ impl Model for Radio {
             START => self.start(io),
             STOP => self.stop(),
             DISABLE => self.disable(io),
-            RSSISTART | RSSISTOP => Err(Refused::Unmodelled("the RADIO's RSSI")),
-            BCSTART | BCSTOP => Err(Refused::Unmodelled("the RADIO's bit counter")),
+            RSSISTART => self.rssi_start(io),
+            RSSISTOP => {
+                self.rssi_due = None;
+                Ok(())
+            }
+            BCSTART => self.counter_start(io),
+            BCSTOP => {
+                self.counter_stop();
+                Ok(())
+            }
             _ => Err(Refused::Unmodelled("the RADIO's tasks for IEEE 802.15.4")),
         }
     }
 
     fn next(&self, _: &Io) -> Option<u64> {
-        self.due
+        [self.due, self.counter.due, self.rssi_due].into_iter().flatten().min()
     }
 
     fn step(&mut self, io: &mut Io) -> Result<(), Refused> {
+        let first = self.next(io);
+        if self.counter.due.take_if(|due| Some(*due) == first).is_some() {
+            io.event(BCMATCH);
+            return Ok(());
+        }
+        if self.rssi_due.take_if(|due| Some(*due) == first).is_some() {
+            self.rssi_take(io);
+            return Ok(());
+        }
         self.due = None;
         match self.state {
             State::TxRu => {
@@ -453,12 +641,15 @@ impl Model for Radio {
             CRCSTATUS => self.last.is_intact.into(),
             RXMATCH => self.rxmatch,
             RXCRC => self.last.crc,
+            DAI => self.dai,
             PDUSTAT => self.is_truncated.into(),
             PACKETPTR => self.registers.packetptr,
             FREQUENCY => self.registers.frequency,
             TXPOWER => self.registers.txpower,
             MODE => self.registers.mode,
-            TIFS => 0,
+            TIFS => self.tifs,
+            BCC => self.counter.bcc,
+            RSSISAMPLE => self.rssisample,
             STATE => self.state as u32,
             MODECNF0 => {
                 let by = "a read of MODECNF0, whose DTX is wrong by erratum 248,";
@@ -476,7 +667,7 @@ impl Model for Radio {
         self.on_check()?;
         let is_busy = matches!(self.state, State::Tx | State::Rx);
         match offset {
-            CRCSTATUS | RXMATCH | RXCRC | PDUSTAT | STATE => {
+            CRCSTATUS | RXMATCH | RXCRC | DAI | PDUSTAT | RSSISAMPLE | STATE => {
                 return Err(Refused::Undefined(
                     "a write of a register of the RADIO that can only be read",
                 ));
@@ -505,10 +696,14 @@ impl Model for Radio {
                 return Err(Refused::Undefined("a reserved value of the RADIO's MODE"));
             }
             MODE => self.registers.mode = value,
-            TIFS if value != 0 => {
-                return Err(Refused::Unmodelled("the RADIO's interframe spacing"));
+            TIFS if value > 0x3FF => {
+                return Err(Refused::Undefined("a reserved bit of the RADIO's TIFS"));
             }
-            TIFS => {}
+            TIFS => self.tifs = value,
+            BCC => {
+                self.counter.bcc = value;
+                self.counter_aim(io);
+            }
             _ => {
                 let register = self.register(offset, value)?;
                 let value = if offset == DATAWHITEIV { value | 0x40 } else { value };

@@ -8,29 +8,13 @@ use microsim_core::peripheral::BusCx;
 use microsim_core::sim::air::Transmission;
 use microsim_core::sim::{Time, first};
 
+use super::link::{self, Quality};
 use super::packet::{Coder, Format, Mode};
-use super::{ADDRESS, Operation, PAYLOAD, RadioCx, Reception, act, byte_write};
+use super::{Operation, PAYLOAD, RadioCx, Reception, act, byte_write};
 use crate::interface::Refused;
 
-/// Section 6.20.15.5: the typical sensitivity, in dBm.
-fn sensitivity(mode: Mode, logical: u32) -> i32 {
-    // "When ADDR[1...7] are used for receiver address correlation, the typical
-    // sensitivity for this mode is degraded by 3 dB."
-    let degraded = if logical > 0 { 3 } else { 0 };
-    match mode {
-        Mode::Nrf1M => -93 + degraded,
-        Mode::Nrf2M => -89 + degraded,
-        Mode::Ble1M => -95,
-        Mode::Ble2M => -92,
-    }
-}
-
-/// How much above the sensitivity a signal has to be to be received for sure,
-/// in dB: PRFCR in section 6.20.15.4, by which the power of a sender varies.
-const MARGIN: i32 = 4;
-
-/// PRX,MAX, in dBm.
-const STRONGEST: i32 = 0;
+/// The bytes of a device address, which are the first of the payload.
+const DEVICE: usize = 6;
 
 /// How far the receiver has listened to a transmission.
 struct Ear {
@@ -81,23 +65,24 @@ fn listen(
                 ear.last(address.count) == Some(address.bits)
             };
             let Some(logical) = format.listens_to().find(is_heard) else { continue };
-            let power = bus.air().received(sent, bus.component());
-            let weakest = sensitivity(format.mode, logical);
-            if power < weakest {
+            let (air, me) = (bus.air(), bus.component());
+            let address = format.address(logical);
+            let begun = run.time_of(ear.bit - address.count as usize);
+            let heard = [
+                link::strength(air, sent, me, format.mode, logical),
+                link::clarity(air, sent, me, format.mode, (begun, run.time_of(ear.bit))),
+            ];
+            if heard.contains(&Quality::Lost) {
                 continue;
             }
             if sent.carrier.modulation != format.carrier().modulation {
                 return Err(Refused::Unmodelled("receiving another modulation than the RADIO's"));
             }
-            if !(weakest + MARGIN..=STRONGEST).contains(&power) {
-                let by = if power > STRONGEST {
-                    "the RADIO, above its maximum received signal strength,"
-                } else {
-                    "the RADIO, close to its sensitivity,"
-                };
-                bus.report(Finding::reception(bus.time(), by));
-            }
-            let address = format.address(logical);
+            let lucky = heard.into_iter().filter_map(|heard| match heard {
+                Quality::Lucky(why) => Some(why),
+                _ => None,
+            });
+            lucky.for_each(|why| bus.report(Finding::reception(bus.time(), why)));
             let all = ear.last(address.count + format.preamble);
             if all != Some(address.bits << format.preamble | format.preamble_bits(address)) {
                 bus.report(Finding::reception(
@@ -165,8 +150,8 @@ struct Signal {
 
 /// What a signal has for the receiver.
 enum Heard {
-    /// The next bit, and when it ended.
-    Bit(bool, Time),
+    /// The next bit, when it began and when it ended.
+    Bit(bool, Time, Time),
     /// Nothing so far.
     Nothing,
     /// The signal has a gap here, or ends.
@@ -178,7 +163,8 @@ impl Signal {
         let run = &sent.runs[self.run];
         if self.bit < run.count() {
             self.bit += 1;
-            return Heard::Bit(run.bit(self.bit - 1), run.time_of(self.bit));
+            let [begun, ended] = [self.bit - 1, self.bit].map(|bit| run.time_of(bit));
+            return Heard::Bit(run.bit(self.bit - 1), begun, ended);
         }
         if sent.end.is_some() || sent.runs.len() > self.run + 1 {
             return Heard::Lost;
@@ -192,29 +178,35 @@ struct Receiver<'a> {
     cx: &'a RadioCx,
     /// What it hears. Without it, it reads noise.
     signal: Option<Signal>,
-    /// The cycles of a bit.
-    length: u64,
+    mode: Mode,
     /// The cycle at which the last bit ended.
     cycle: u64,
+    /// Why it is luck that it takes the bits, if it is.
+    luck: Option<&'static str>,
 }
 
 impl Receiver<'_> {
     async fn bit(&mut self) -> bool {
         while let Some(signal) = &mut self.signal {
-            let (heard, cycle) = self.cx.access(|_, bus| {
-                let heard = signal.next(&bus.air().transmissions()[signal.place]);
-                let cycle = match heard {
-                    Heard::Bit(_, end) => bus.clock.edge_at_or_after(end),
-                    _ => 0,
-                };
-                (heard, cycle)
+            let (heard, quality, cycle) = self.cx.access(|_, bus| {
+                let (air, me) = (bus.air(), bus.component());
+                let sent = &air.transmissions()[signal.place];
+                let heard = signal.next(sent);
+                let Heard::Bit(_, begun, ended) = heard else { return (heard, Quality::Lost, 0) };
+                let quality = link::clarity(air, sent, me, self.mode, (begun, ended));
+                (heard, quality, bus.clock.edge_at_or_after(ended))
             });
             // A sender adds its bits at most eight at once. Its clock may be
             // slower than this one.
-            let latest = self.cycle + 9 * self.length;
+            let latest = self.cycle + 9 * self.mode.bit();
             match heard {
-                Heard::Bit(bit, _) => {
+                Heard::Bit(bit, ..) => {
                     self.cycle = cycle;
+                    match quality {
+                        Quality::Good => {}
+                        Quality::Lucky(why) => self.luck = Some(why),
+                        Quality::Lost => return self.noise(),
+                    }
                     return bit;
                 }
                 Heard::Nothing if self.cx.now() < latest => {
@@ -223,8 +215,12 @@ impl Receiver<'_> {
                 Heard::Nothing | Heard::Lost => self.signal = None,
             }
         }
-        self.cycle += self.length;
+        self.cycle += self.mode.bit();
         self.cx.until(self.cycle).await;
+        self.noise()
+    }
+
+    fn noise(&self) -> bool {
         self.cx.regs(|block| block.model.noise.draw() & 1 == 1)
     }
 
@@ -248,19 +244,17 @@ impl Receiver<'_> {
 pub(super) async fn receive(cx: &RadioCx, operation: Operation) {
     let Operation { format, time, .. } = operation;
     let Found { logical, signal } = find(cx, &format, time).await;
-    let heard = signal.place;
-    let found = cx.access(|_, bus| bus.time());
     act(cx, |radio, io| {
         radio.rxmatch = logical;
-        io.event(ADDRESS);
+        radio.address_pass(io);
         Ok(())
     });
 
     let mut coder = format.coder(format.address(logical));
     let mut receiver =
-        Receiver { cx, signal: Some(signal), length: format.mode.bit(), cycle: cx.now() };
+        Receiver { cx, signal: Some(signal), mode: format.mode, cycle: cx.now(), luck: None };
     let mut place = format.pointer();
-    let mut length = 0;
+    let (mut s0, mut length) = (0, 0);
     let fields = [
         (format.s0 > 0, format.s0),
         (format.length > 0, format.length),
@@ -272,16 +266,32 @@ pub(super) async fn receive(cx: &RadioCx, operation: Operation) {
         }
         let field = format.ordered(receiver.bits(&mut coder, count, true).await, count);
         byte_write(cx, &mut place, field).await;
-        if n == 1 {
-            length = field;
+        match n {
+            0 => s0 = field,
+            1 => length = field,
+            _ => {}
         }
     }
     let (count, is_truncated) = format.payload(length);
-    for _ in 0..count {
+    let mut device = [0; 8];
+    for n in 0..count {
         let byte = format.ordered(receiver.bits(&mut coder, 8, true).await, 8);
         byte_write(cx, &mut place, byte).await;
+        if let Some(part) = device[..DEVICE].get_mut(n as usize) {
+            *part = byte;
+        }
+        if n as usize + 1 == DEVICE {
+            let device = u64::from_le_bytes(device);
+            act(cx, |radio, io| {
+                radio.device_match(io, Some((device, s0 >> 6 & 1 == 1)));
+                Ok(())
+            });
+        }
     }
     act(cx, |radio, io| {
+        if (count as usize) < DEVICE {
+            radio.device_match(io, None);
+        }
         radio.is_truncated = is_truncated;
         io.event(PAYLOAD);
         Ok(())
@@ -294,10 +304,8 @@ pub(super) async fn receive(cx: &RadioCx, operation: Operation) {
         crc = crc << 8 | u32::from(bits.reverse_bits());
     }
     act(cx, |radio, io| {
-        let (air, me) = (io.bus.air(), io.bus.component());
-        let mut others = air.during(found, io.bus.time());
-        if others.any(|(place, sent)| place != heard && sent.from != me) {
-            return Err(Refused::Unmodelled("receiving while two radios send"));
+        if let Some(why) = receiver.luck {
+            io.bus.report(Finding::reception(io.bus.time(), why));
         }
         radio.end(io, Some(Reception { crc, is_intact: crc == computed }))
     });

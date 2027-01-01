@@ -4,7 +4,7 @@ use microsim_core::sim::Time;
 use microsim_core::sim::air::AirChange;
 
 use super::packet::Coder;
-use super::{ADDRESS, Operation, PAYLOAD, RadioCx, act, byte_read};
+use super::{Operation, PAYLOAD, RadioCx, act, byte_read};
 use crate::interface::Refused;
 
 /// Puts bits on the air.
@@ -38,13 +38,6 @@ impl Sender<'_> {
             self.send((bits >> (8 * byte)) as u8, 8).await;
         }
     }
-
-    fn event(&self, event: u32) {
-        act(self.cx, |_, io| {
-            io.event(event);
-            Ok(())
-        });
-    }
 }
 
 /// Send the packet of `operation`. EasyDMA reads each of its bytes as its first
@@ -55,7 +48,10 @@ pub(super) async fn transmit(cx: &RadioCx, operation: Operation) {
     let address = format.address(format.sent_to());
     sender.bytes_send(format.preamble_bits(address), format.preamble).await;
     sender.bytes_send(address.bits, address.count).await;
-    sender.event(ADDRESS);
+    act(cx, |radio, io| {
+        radio.address_pass(io);
+        Ok(())
+    });
 
     let mut coder = format.coder(address);
     let mut place = format.pointer();

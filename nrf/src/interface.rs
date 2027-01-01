@@ -334,6 +334,11 @@ impl Io<'_, '_> {
         (interface.generated, interface.enabled, interface.shorts) = (0, 0, 0);
     }
 
+    /// Whether the shortcut with this bit in SHORTS is enabled.
+    pub fn is_short(&self, bit: u32) -> bool {
+        self.interface.shorts >> bit & 1 == 1
+    }
+
     /// The bits of the events whose interrupts are enabled.
     pub fn enabled(&self) -> u32 {
         self.interface.enabled

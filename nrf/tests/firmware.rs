@@ -8,7 +8,7 @@ use microsim_core::units::Voltage;
 use microsim_devices::serial::{Frame, SerialPort};
 use microsim_devices::usb::cdc::{AcmPort, LineCoding};
 use microsim_loader::{EM_ARM, elf_parse};
-use microsim_nrf::nrf52840::{Config, Standalone, Stop, device};
+use microsim_nrf::nrf52840::{Config, Mcu, Standalone, Stop, device};
 use microsim_proto::usb::transaction::{Endpoint, Failure};
 
 use crate::chip::{bench, crystal_place, level, usb_host, wait};
@@ -349,4 +349,38 @@ fn firmware_with_nrfx_is_reset_by_the_watchdog() {
     assert_eq!((&second[..2], second.len()), ("W ", 12));
     assert_ne!(first[2..], second[2..]);
     assert_eq!(mcu.sim.findings(), []);
+}
+
+/// `firmware/ping.c` on two chips: nrfx's functions set the RADIO up as for
+/// Bluetooth Low Energy, its shortcuts and TIFS go from each packet to the
+/// answer, and the RSSI is the power of the other chip less what is lost on the
+/// way.
+#[test]
+fn two_chips_with_nrfx_play_ping_pong() {
+    let elf = include_bytes!("firmware/ping.elf");
+    let mut mcu = xiao(elf, 25.0);
+    let role = bench(&mut mcu, "P0.02");
+    mcu.sim.drive(role, Drive::Low);
+    let received = adapter(&mut mcu, 1_000_000, b"");
+
+    let config = Config::new(device()).part("nRF52840-QIAA-F");
+    let other = Mcu::builder("U2", config).rails(mcu.rails).load(&elf_parse(elf, EM_ARM).unwrap());
+    let other = other.build(&mut mcu.sim).unwrap();
+    let first = std::mem::replace(&mut mcu.id, other);
+    crystal_place(&mut mcu, ["XC1", "XC2"], 32_000_000, None);
+    mcu.id = first;
+    let [one, two] = [first, other].map(|id| mcu.sim.component_of(id.device()));
+    mcu.sim.air_loss_set(one, two, 61);
+
+    runs(&mut mcu, Time::from_ms(50));
+    let expected: String = (0..20).map(|n| format!("{} 69\n", 2 * n + 1)).collect();
+    assert_eq!(text(&mut mcu, &received), expected);
+    assert_eq!(mcu.sim.findings(), []);
+    let sent = mcu.sim.air().transmissions();
+    assert_eq!(sent.len(), 40);
+    for pair in sent.chunks(2) {
+        let [ping, pong] = pair else { panic!("each has an answer") };
+        assert_eq!([ping.from, pong.from], [one, two]);
+        assert_eq!(pong.runs[0].start - ping.runs[0].end, Time::from_us(150));
+    }
 }

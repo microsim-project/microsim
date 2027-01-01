@@ -17,11 +17,19 @@ const RXEN: u32 = RADIO + 0x004;
 const START: u32 = RADIO + 0x008;
 const STOP: u32 = RADIO + 0x00C;
 const DISABLE: u32 = RADIO + 0x010;
+const RSSISTART: u32 = RADIO + 0x014;
+const RSSISTOP: u32 = RADIO + 0x018;
+const BCSTART: u32 = RADIO + 0x01C;
+const BCSTOP: u32 = RADIO + 0x020;
 const READY: u32 = RADIO + 0x100;
 const ADDRESS: u32 = RADIO + 0x104;
 const PAYLOAD: u32 = RADIO + 0x108;
 const END: u32 = RADIO + 0x10C;
 const DISABLED: u32 = RADIO + 0x110;
+const DEVMATCH: u32 = RADIO + 0x114;
+const DEVMISS: u32 = RADIO + 0x118;
+const RSSIEND: u32 = RADIO + 0x11C;
+const BCMATCH: u32 = RADIO + 0x128;
 const CRCOK: u32 = RADIO + 0x130;
 const CRCERROR: u32 = RADIO + 0x134;
 const TXREADY: u32 = RADIO + 0x154;
@@ -32,6 +40,7 @@ const INTENSET: u32 = RADIO + 0x304;
 const CRCSTATUS: u32 = RADIO + 0x400;
 const RXMATCH: u32 = RADIO + 0x408;
 const RXCRC: u32 = RADIO + 0x40C;
+const DAI: u32 = RADIO + 0x410;
 const PDUSTAT: u32 = RADIO + 0x414;
 const PACKETPTR: u32 = RADIO + 0x504;
 const FREQUENCY: u32 = RADIO + 0x508;
@@ -47,8 +56,14 @@ const RXADDRESSES: u32 = RADIO + 0x530;
 const CRCCNF: u32 = RADIO + 0x534;
 const CRCPOLY: u32 = RADIO + 0x538;
 const CRCINIT: u32 = RADIO + 0x53C;
+const TIFS: u32 = RADIO + 0x544;
+const RSSISAMPLE: u32 = RADIO + 0x548;
 const STATE: u32 = RADIO + 0x550;
 const DATAWHITEIV: u32 = RADIO + 0x554;
+const BCC: u32 = RADIO + 0x560;
+const DAB: u32 = RADIO + 0x600;
+const DAP: u32 = RADIO + 0x620;
+const DACNF: u32 = RADIO + 0x640;
 const MODECNF0: u32 = RADIO + 0x650;
 const POWER: u32 = RADIO + 0xFFC;
 
@@ -70,7 +85,10 @@ const TX_DISABLE: u32 = 12;
 const READY_START: u32 = 1;
 const END_DISABLE: u32 = 1 << 1;
 const DISABLED_TXEN: u32 = 1 << 2;
+const DISABLED_RXEN: u32 = 1 << 3;
+const ADDRESS_RSSISTART: u32 = 1 << 4;
 const END_START: u32 = 1 << 5;
+const ADDRESS_BCSTART: u32 = 1 << 6;
 
 /// The modes of section 6.20.14.48.
 const NRF_1M: u32 = 0;
@@ -571,21 +589,41 @@ fn a_signal_that_ends_early_is_a_crc_error() {
         assert_eq!(events(&mut mcu), BROKEN);
         bytes(&mcu, PACKET, 10)
     };
+    // The end is seen at once.
+    let mut mcu = receiver();
+    let bits = Bits(ble_bits(&SENT).0[..TO_END as usize - 4].to_vec());
+    let radio = Radio::new(&mut mcu.sim, "TX");
+    let (start, at) = (mcu.cycles(), mcu.now());
+    radio.send(&mut mcu.sim, at, CARRIER, &bits);
+    until(&mut mcu, start + TO_END * US + 1);
+    assert_eq!(mcu.get(END), 1);
+
     let first = run();
     assert_eq!(first[..3], SENT[..3]);
     assert_ne!(first[3..], SENT[3..]);
     assert_eq!(run(), first);
 }
 
+/// So is one whose carrier stays, as after a STOP of the sender. The events
+/// come when the packet would have ended.
 #[test]
-fn two_signals_at_once_are_a_fault() {
+fn a_signal_that_falls_silent_is_a_crc_error() {
     let mut mcu = receiver();
-    let at = mcu.now() + Time::from_us(50);
-    Radio::new(&mut mcu.sim, "TX2").send(&mut mcu.sim, at, CARRIER, &Bits(vec![true; 8]));
-    let radio = Radio::new(&mut mcu.sim, "TX");
-    radio.send(&mut mcu.sim, at - Time::from_us(40), CARRIER, &ble_bits(&SENT));
-    let text = mcu.advance_to(at + Time::from_us(200)).unwrap_err().to_string();
-    assert!(text.contains("receiving while two radios send"), "{text}");
+    let bits = ble_bits(&SENT).bytes(0);
+    mcu.sim.component_build("TX", None).spawn(move |cx| async move {
+        cx.air_start(CARRIER);
+        for byte in &bits[..8] {
+            let from = cx.now();
+            cx.delay(Time::from_us(8)).await;
+            cx.air_send(*byte, 8, from);
+        }
+    });
+    let start = mcu.cycles();
+    until(&mut mcu, start + (TO_END - 1) * US);
+    assert_eq!(events(&mut mcu), [1, 1, 0, 0, 0]);
+    until(&mut mcu, start + (TO_END + 1) * US);
+    assert_eq!(events(&mut mcu), BROKEN);
+    assert_eq!(bytes(&mcu, PACKET, 3), SENT[..3]);
 }
 
 /// Section 6.20.14.50: "If the packet payload is larger than MAXLEN, the radio
@@ -841,4 +879,323 @@ fn a_reset_takes_the_radio_off_the_air() {
     skip(&mut mcu, 200 * US);
     assert!(mcu.sim.air().transmissions()[0].end.is_some());
     assert_eq!([mcu.get(STATE), mcu.get(END), mcu.get(PCNF1)], [0, 0, 0]);
+}
+
+/// Receive `SENT` with these SHORTS besides READY_START and this TIFS, and go
+/// on to the cycle of the END event, which is returned.
+fn answer(mcu: &mut Standalone, shorts: u32, tifs: u32) -> u64 {
+    mcu.set(SHORTS, READY_START | shorts);
+    mcu.set(TIFS, tifs);
+    let radio = Radio::new(&mut mcu.sim, "TX");
+    let start = mcu.cycles() + 10 * US;
+    let at = mcu.time_of_cycle(start);
+    radio.send(&mut mcu.sim, at, CARRIER, &ble_bits(&SENT));
+    until(mcu, start + TO_END * US + 1);
+    assert_eq!(mcu.get(END), 1);
+    start + TO_END * US
+}
+
+/// Section 6.20.9 and figure 123: "the TIFS duration starts after the last bit
+/// on air (just before the END event), and elapses with first bit being
+/// transmitted on air (just after READY event)".
+#[test]
+fn an_answer_starts_tifs_after_the_last_bit() {
+    for tifs in [140, 150, 300] {
+        let mut mcu = receiver();
+        let end = answer(&mut mcu, END_DISABLE | DISABLED_TXEN, tifs);
+        assert_eq!(mcu.get(STATE), TX_RU);
+        // Only one answer.
+        mcu.set(SHORTS, READY_START);
+        let first = end + u64::from(tifs) * US;
+        until(&mut mcu, first - 1);
+        assert_eq!([mcu.get(STATE), mcu.get(TXREADY)], [TX_RU, 0], "{tifs}");
+        skip(&mut mcu, 200 * US);
+        let at = mcu.time_of_cycle(first);
+        let sent = &mcu.sim.air().transmissions()[1];
+        assert_eq!((sent.start, sent.runs[0].start), (at, at), "{tifs}");
+    }
+}
+
+/// Section 6.20.9: the same from sending to receiving. Disabling takes 6 µs of
+/// it.
+#[test]
+fn a_receiver_is_ready_tifs_after_it_sent() {
+    let mut mcu = sender();
+    mcu.set(SHORTS, END_DISABLE | DISABLED_RXEN);
+    mcu.set(TIFS, 150);
+    let end = mcu.cycles() + TO_END * US;
+    mcu.set(START, 1);
+    until(&mut mcu, end + 150 * US - 1);
+    assert_eq!([mcu.get(STATE), mcu.get(RXREADY)], [RX_RU, 0]);
+    until(&mut mcu, end + 150 * US);
+    assert_eq!([mcu.get(STATE), mcu.get(RXREADY)], [RX_IDLE, 1]);
+}
+
+/// Section 6.20.9: "TIFS is only enforced if END_DISABLE and DISABLED_TXEN or
+/// END_DISABLE and DISABLED_RXEN shortcuts are enabled", and section 6.20.14.84
+/// has it not enforced with the fast ramp-up.
+#[test]
+fn without_the_shortcuts_or_with_the_fast_ramp_up_tifs_does_nothing() {
+    let mut mcu = receiver();
+    let end = answer(&mut mcu, END_DISABLE, 300);
+    mcu.set(TXEN, 1);
+    until(&mut mcu, end + 142 * US);
+    assert_eq!(mcu.get(TXREADY), 1);
+
+    // Taken away between the END and the DISABLED event.
+    let mut mcu = sender();
+    mcu.set(SHORTS, END_DISABLE | DISABLED_TXEN);
+    mcu.set(TIFS, 300);
+    mcu.set(START, 1);
+    skip(&mut mcu, (TO_END + 3) * US);
+    mcu.set(SHORTS, 0);
+    mcu.set(READY, 0);
+    skip(&mut mcu, 10 * US);
+    mcu.set(TXEN, 1);
+    skip(&mut mcu, 140 * US);
+    assert_eq!(mcu.get(READY), 1);
+
+    let mut mcu = receiver_of(|mcu| mcu.set(MODECNF0, 0x201));
+    let end = answer(&mut mcu, END_DISABLE | DISABLED_TXEN, 300);
+    until(&mut mcu, end + 40 * US - 1);
+    assert_eq!(mcu.get(TXREADY), 0);
+    until(&mut mcu, end + 40 * US);
+    assert_eq!(mcu.get(TXREADY), 1);
+}
+
+/// Section 6.20.9: the interval is enforced "as long as the TIFS is not
+/// specified to be shorter than the RADIO's turnaround time", and "qualified
+/// for use in" the modes that are not Nordic's.
+#[test]
+fn a_tifs_that_the_document_does_not_vouch_for_is_a_fault() {
+    for (mode, tifs) in [(BLE_1M, 139), (NRF_1M, 150)] {
+        let mut mcu = chip();
+        mcu.set(MODE, mode);
+        mcu.set(SHORTS, READY_START | END_DISABLE | DISABLED_RXEN);
+        mcu.set(TIFS, tifs);
+        mcu.set(TXEN, 1);
+        let end = mcu.now() + Time::from_us(400);
+        assert!(mcu.advance_to(end).is_err(), "{mode}");
+    }
+    assert!(chip().try_set(TIFS, 0x400).is_err());
+}
+
+/// Section 6.20.11 and figure 124: BCMATCH comes once BCC bits after the
+/// address have been received, and again once BCC is set to more.
+#[test]
+fn the_bit_counter_counts_the_bits_after_the_address() {
+    let mut mcu = receiver();
+    mcu.set(SHORTS, ADDRESS_BCSTART);
+    mcu.set(BCC, 12);
+    let radio = Radio::new(&mut mcu.sim, "TX");
+    let start = mcu.cycles() + 10 * US;
+    let at = mcu.time_of_cycle(start);
+    radio.send(&mut mcu.sim, at, CARRIER, &ble_bits(&SENT));
+    for bits in [12, 28] {
+        let due = start + (TO_ADDRESS + bits) * US;
+        until(&mut mcu, due - 1);
+        assert_eq!(mcu.get(BCMATCH), 0, "{bits}");
+        until(&mut mcu, due + 1);
+        assert_eq!(mcu.get(BCMATCH), 1, "{bits}");
+        mcu.set(BCMATCH, 0);
+        mcu.set(BCC, 12 + 16);
+    }
+    skip(&mut mcu, 200 * US);
+    assert_eq!([mcu.get(BCMATCH), mcu.get(END)], [0, 1]);
+}
+
+/// Section 6.20.11: "The bit counter will stop and reset on BCSTOP, STOP, END
+/// and DISABLE tasks."
+#[test]
+fn the_bit_counter_stops_with_the_packet() {
+    for task in [Some(BCSTOP), Some(STOP), Some(DISABLE), None] {
+        let mut mcu = sender();
+        mcu.set(SHORTS, ADDRESS_BCSTART);
+        // Past the END, or soon.
+        mcu.set(BCC, if task.is_none() { 105 } else { 50 });
+        mcu.set(START, 1);
+        skip(&mut mcu, (TO_ADDRESS + 20) * US);
+        if let Some(task) = task {
+            mcu.set(task, 1);
+        }
+        skip(&mut mcu, 200 * US);
+        assert_eq!(mcu.get(BCMATCH), 0, "{task:?}");
+    }
+    // The last bit before the END still counts.
+    let mut mcu = sender();
+    mcu.set(SHORTS, ADDRESS_BCSTART);
+    mcu.set(BCC, 104);
+    mcu.set(START, 1);
+    skip(&mut mcu, 200 * US);
+    assert_eq!(mcu.get(BCMATCH), 1);
+}
+
+/// Section 6.20.11: "The bit counter can only be started after the RADIO has
+/// received the ADDRESS event."
+#[test]
+fn starting_the_bit_counter_before_the_address_is_a_fault() {
+    let mut mcu = receiver();
+    assert!(mcu.try_set(BCSTART, 1).is_err());
+    // Nor does the address of the packet before count.
+    let mut mcu = receiver();
+    hear(&mut mcu, CARRIER, &ble_bits(&SENT));
+    mcu.set(START, 1);
+    assert!(mcu.try_set(BCSTART, 1).is_err());
+}
+
+/// Section 6.20.10: the device address is the first 48 bits of the payload, and
+/// bit 6 of S0 is TxAdd.
+#[test]
+fn a_device_address_is_looked_for_in_the_payload() {
+    // `SENT` has 06:05:04:03:02:01 with TxAdd set.
+    for (dacnf, expected) in [
+        (1 << 3 | 1 << 11, [1, 0, 3]),
+        // Another TxAdd, and one that is not enabled.
+        (1 << 3, [0, 1, 0]),
+        (1 << 2 | 1 << 11, [0, 1, 0]),
+        (0, [0, 0, 0]),
+    ] {
+        let mut mcu = receiver_of(|mcu| {
+            mcu.set(DAB + 12, 0x0403_0201);
+            mcu.set(DAP + 12, 0x0605);
+            mcu.set(DACNF, dacnf);
+        });
+        hear(&mut mcu, CARRIER, &ble_bits(&SENT));
+        assert_eq!([DEVMATCH, DEVMISS, DAI].map(|at| mcu.get(at)), expected, "{dacnf:#x}");
+    }
+}
+
+/// Section 6.20.10: it "only works in receive mode and as long as RADIO is
+/// configured for little endian".
+#[test]
+fn a_device_address_match_with_big_endian_is_a_fault() {
+    let mut mcu = chip();
+    mcu.set(PCNF1, 37 | 3 << 16 | 1 << 24);
+    mcu.set(DACNF, 1);
+    mcu.set(RXEN, 1);
+    skip(&mut mcu, 140 * US);
+    assert!(mcu.try_set(START, 1).is_err());
+}
+
+/// Section 6.20.8 and section 6.20.15.9: the sample is there RSSIPERIOD after
+/// RSSISTART, 0.25 µs, as a positive number.
+#[test]
+fn the_rssi_is_the_power_of_the_signal() {
+    let mut mcu = receiver();
+    mcu.set(SHORTS, ADDRESS_RSSISTART);
+    let radio = Radio::new(&mut mcu.sim, "TX");
+    let start = mcu.cycles() + 10 * US;
+    let at = mcu.time_of_cycle(start);
+    // 50 dB are lost on the way.
+    radio.send(&mut mcu.sim, at, Carrier { power: -12, ..CARRIER }, &ble_bits(&SENT));
+    until(&mut mcu, start + TO_ADDRESS * US + 15);
+    assert_eq!([mcu.get(ADDRESS), mcu.get(RSSIEND)], [1, 0]);
+    until(&mut mcu, start + TO_ADDRESS * US + 17);
+    assert_eq!([mcu.get(RSSIEND), mcu.get(RSSISAMPLE)], [1, 62]);
+}
+
+/// Section 6.20.15.9: RSSIACC holds from -90 to -20 dBm, and RSSISETTLE is
+/// 15 µs.
+#[test]
+fn an_rssi_that_is_not_accurate_is_a_finding() {
+    for (power, after, sample, count) in [
+        (Some(-40), 20, 90, 0),
+        (Some(-41), 20, 91, 1),
+        (Some(31), 20, 19, 1),
+        (Some(0), 10, 50, 1),
+        // Nothing is sent.
+        (None, 20, 127, 1),
+    ] {
+        let mut mcu = receiver();
+        mcu.sim.allow(FindingKind::Reception);
+        let radio = Radio::new(&mut mcu.sim, "TX");
+        let at = mcu.now() + Time::from_us(10);
+        if let Some(power) = power {
+            let bits = Bits(vec![true; 80]);
+            radio.send(&mut mcu.sim, at, Carrier { power, ..CARRIER }, &bits);
+        }
+        wait(&mut mcu, Time::from_us(10 + after));
+        mcu.set(RSSISTART, 1);
+        skip(&mut mcu, 17);
+        assert_eq!([mcu.get(RSSIEND), mcu.get(RSSISAMPLE)], [1, sample], "{power:?}");
+        assert_eq!(findings(&mcu, FindingKind::Reception).len(), count, "{power:?}");
+    }
+}
+
+/// Section 6.20.8: "For the RSSI sample to be valid, the RADIO has to be
+/// enabled in receive mode (RXEN task) and the reception has to be started".
+#[test]
+fn an_rssi_needs_a_receiver_that_has_started() {
+    let mut mcu = chip();
+    assert!(mcu.try_set(RSSISTART, 1).is_err());
+    assert!(sender().try_set(RSSISTART, 1).is_err());
+    let mut mcu = receiver();
+    for task in [RSSISTOP, DISABLE] {
+        mcu.set(RSSISTART, 1);
+        mcu.set(task, 1);
+        skip(&mut mcu, 100);
+        assert_eq!(mcu.get(RSSIEND), 0, "{task:#x}");
+    }
+}
+
+/// Send `SENT` to a receiver while another radio sends 24 bits within its
+/// payload, `offset` MHz beside it and `power` dB stronger. Returns the
+/// receiver.
+fn disturbed(offset: i64, power: i32) -> Standalone {
+    let mut mcu = receiver();
+    mcu.sim.allow(FindingKind::Reception);
+    let [radio, other] = ["TX", "TX2"].map(|name| Radio::new(&mut mcu.sim, name));
+    let at = mcu.now() + Time::from_us(10);
+    radio.send(&mut mcu.sim, at, CARRIER, &ble_bits(&SENT));
+    let frequency = Frequency::from_mhz((2_402 + offset) as u64);
+    let carrier = Carrier { frequency, power, ..CARRIER };
+    other.send(&mut mcu.sim, at + Time::from_us(70), carrier, &Bits(vec![true; 24]));
+    wait(&mut mcu, Time::from_us(200));
+    mcu
+}
+
+/// Section 6.20.15.6: at 1 Mbit/s of Bluetooth a signal has to be 6 dB stronger
+/// than another on its channel, and may be weaker than one beside it. Within
+/// the ±4 dB of a sender's power, the packet comes by luck.
+#[test]
+fn another_signal_that_is_too_strong_breaks_the_packet() {
+    for (offset, needed) in [(0, 6), (-1, -2), (1, -9), (-2, -22), (2, -46)] {
+        for (margin, expected, count) in
+            [(-1, BROKEN, 0), (0, WHOLE, 1), (3, WHOLE, 1), (4, WHOLE, 0)]
+        {
+            let mut mcu = disturbed(offset, -needed - margin);
+            assert_eq!(events(&mut mcu), expected, "{offset} {margin}");
+            assert_eq!(findings(&mcu, FindingKind::Reception).len(), count, "{offset} {margin}");
+        }
+    }
+}
+
+/// Only the bits that the other signal overlaps are lost.
+#[test]
+fn a_collision_breaks_only_the_bits_it_overlaps() {
+    let mcu = disturbed(0, 0);
+    let received = bytes(&mcu, PACKET, 10);
+    // It overlaps the fourth to the sixth byte after the address, and a bit or
+    // two around them.
+    assert_eq!((&received[..3], &received[7..]), (&SENT[..3], &SENT[7..]));
+    assert_ne!(received[3..7], SENT[3..7]);
+}
+
+/// Of two packets on the channel, the one that is stronger by enough is
+/// received, and neither if they are alike.
+#[test]
+fn the_stronger_of_two_packets_is_received() {
+    for (power, expected) in [(10, WHOLE), (0, NONE)] {
+        let mut mcu = receiver();
+        let [radio, other] = ["TX", "TX2"].map(|name| Radio::new(&mut mcu.sim, name));
+        let at = mcu.now() + Time::from_us(10);
+        radio.send(&mut mcu.sim, at, CARRIER, &ble_bits(&[0x42, 1, 9]));
+        let carrier = Carrier { power, ..CARRIER };
+        other.send(&mut mcu.sim, at + Time::from_us(5), carrier, &ble_bits(&SENT));
+        wait(&mut mcu, Time::from_us(250));
+        assert_eq!(events(&mut mcu), expected, "{power}");
+        if expected == WHOLE {
+            assert_eq!(bytes(&mcu, PACKET, 10), SENT);
+        }
+    }
 }

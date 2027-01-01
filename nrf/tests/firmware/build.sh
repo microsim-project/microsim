@@ -60,7 +60,7 @@ for source in "$chip"/gcc_startup_nrf52840.S "$chip"/system_nrf52840.c \
     $cc -w -c -o "$build/objects/$(basename "${source%.*}").o" "$source"
 done
 
-for program in analog blink echo guard hello knob qspi spi threshold twi usb; do
+for program in analog blink echo guard hello knob ping qspi spi threshold twi usb; do
     # The drivers of the comparators, the QSPI and the USBD have the handlers of
     # their interrupts, by which they would be in every program.
     case $program in
