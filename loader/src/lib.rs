@@ -140,6 +140,44 @@ pub fn elf_parse(bytes: &[u8], machine: u16) -> Result<Vec<Segment>, LoadError> 
     Ok(segments)
 }
 
+/// The sections of a 32-bit little-endian ELF file that the program has in
+/// memory, with contents of their own.
+///
+/// Each is at the address that the running program has it at. They are in the
+/// order of the file's table. A section is in memory if its header says so, or
+/// has an address other than 0. Some of those of Espressif's boot ROMs only
+/// have the address.
+///
+/// That is not where a section is loaded to, which [`elf_parse`] gives: the
+/// initial values of the data are in the RAM here, and not in the flash or ROM
+/// that the program copies them from.
+///
+/// `machine` is the expected `e_machine` value, as for [`elf_parse`].
+pub fn elf_sections_parse(bytes: &[u8], machine: u16) -> Result<Vec<Segment>, LoadError> {
+    const SHT_PROGBITS: u32 = 1;
+    const SHF_ALLOC: u32 = 2;
+
+    let elf = Elf::new(bytes, machine)?;
+    let mut sections = Vec::new();
+    for header in elf.sections()? {
+        let size = elf.u32_at(header + 20)? as usize;
+        let addr = elf.u32_at(header + 12)?;
+        let is_in_memory = elf.u32_at(header + 8)? & SHF_ALLOC != 0 || addr != 0;
+        if elf.u32_at(header + 4)? != SHT_PROGBITS || !is_in_memory || size == 0 {
+            continue;
+        }
+        let offset = elf.u32_at(header + 16)? as usize;
+        let data = bytes
+            .get(offset..offset.saturating_add(size))
+            .ok_or(LoadError::Elf("section extends past end of file"))?;
+        if !fits(addr, size) {
+            return Err(LoadError::Elf("section runs past the end of the 32-bit address space"));
+        }
+        sections.push(Segment { addr, data: data.to_vec() });
+    }
+    Ok(sections)
+}
+
 /// A named symbol of an ELF file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Symbol {
@@ -155,32 +193,22 @@ pub struct Symbol {
 /// `machine` is the expected `e_machine` value, as for [`elf_parse`].
 pub fn elf_symbols_parse(bytes: &[u8], machine: u16) -> Result<Vec<Symbol>, LoadError> {
     const SHT_SYMTAB: u32 = 2;
-    const SECTION_HEADER_SIZE: usize = 40;
     const SYMBOL_SIZE: usize = 16;
     const SHN_UNDEF: u16 = 0;
 
     let elf = Elf::new(bytes, machine)?;
-    // Zero when there is no section header table, Book I figure 1-3.
-    let sh_offset = elf.u32_at(32)? as usize;
-    if sh_offset == 0 {
-        return Ok(Vec::new());
-    }
-    let sh_count = usize::from(elf.u16_at(48)?);
-    let section = |index: usize| sh_offset + index * SECTION_HEADER_SIZE;
-
+    let sections = elf.sections()?;
     let mut symbols = Vec::new();
-    for index in 0..sh_count {
-        let header = section(index);
+    for &header in &sections {
         if elf.u32_at(header + 4)? != SHT_SYMTAB {
             continue;
         }
         let offset = elf.u32_at(header + 16)? as usize;
         let size = elf.u32_at(header + 20)? as usize;
         // The symbol table's string table, Book III figure 1-1.
-        let strings = section(elf.u32_at(header + 24)? as usize);
-        if strings >= sh_offset + sh_count * SECTION_HEADER_SIZE {
-            return Err(LoadError::Elf("symbol table links to a missing string table"));
-        }
+        let strings = sections
+            .get(elf.u32_at(header + 24)? as usize)
+            .ok_or(LoadError::Elf("symbol table links to a missing string table"))?;
         let strings = (elf.u32_at(strings + 16)? as usize, elf.u32_at(strings + 20)? as usize);
         for entry in (offset..offset + size).step_by(SYMBOL_SIZE) {
             let name = elf.string(strings, elf.u32_at(entry)? as usize)?;
@@ -227,6 +255,16 @@ impl<'a> Elf<'a> {
             return Err(LoadError::Elf("ELF is for a different CPU architecture"));
         }
         Ok(elf)
+    }
+
+    /// Where the headers of its sections are, in the table's order.
+    fn sections(&self) -> Result<Vec<usize>, LoadError> {
+        const SECTION_HEADER_SIZE: usize = 40;
+
+        // Zero when there is no section header table, Book I figure 1-3.
+        let offset = self.u32_at(32)? as usize;
+        let count = if offset == 0 { 0 } else { usize::from(self.u16_at(48)?) };
+        Ok((0..count).map(|index| offset + index * SECTION_HEADER_SIZE).collect())
     }
 
     fn u16_at(&self, offset: usize) -> Result<u16, LoadError> {
@@ -394,6 +432,29 @@ mod tests {
         assert_eq!(elf_symbol(elf, EM_AVR, "end"), Ok(6));
         let symbols = elf_symbols_parse(elf, EM_AVR).unwrap();
         assert!(symbols.iter().all(|symbol| !symbol.name.is_empty()));
+    }
+
+    /// A section with contents is SHT_PROGBITS, Book I figure 1-10, and one in
+    /// memory has SHF_ALLOC, figure 1-12.
+    #[test]
+    fn the_sections_in_memory_are_at_their_addresses_in_the_program() {
+        let elf = microsim_asm::avr_asm!(
+            "
+                .word 0x1234
+                .section .data, \"aw\"
+                .byte 1, 2, 3, 4
+                .section .notes, \"\"
+                .byte 5
+            "
+        );
+        let mut sections = elf_sections_parse(elf, EM_AVR).unwrap();
+        sections.sort_by_key(|section| section.addr);
+        let [text, data] = &sections[..] else { panic!("{sections:?}") };
+        assert_eq!((text.addr, &text.data[..]), (0, &[0x34, 0x12][..]));
+        // The data is in the SRAM, and is loaded to the flash.
+        assert!(data.addr >= 0x80_0000, "{:#x}", data.addr);
+        assert_eq!(data.data, [1, 2, 3, 4]);
+        assert!(elf_sections_parse(elf, EM_ARM).is_err(), "the wrong architecture");
     }
 
     /// A file symbol, STT_FILE in Book I figure 1-17, has the name of its
