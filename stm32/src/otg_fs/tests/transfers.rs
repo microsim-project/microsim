@@ -308,6 +308,37 @@ fn the_global_out_nak_takes_effect_when_its_word_is_read() {
     assert_eq!(b.read(outs(0, 0)) & EPENA, EPENA);
 }
 
+/// Section 72.15.5: TXFFLSH and RXFFLSH flush the FIFOs of one way, and TXFNUM
+/// selects the FIFO to transmit.
+#[test]
+fn a_flush_leaves_the_other_fifos() {
+    for (bits, left) in [
+        (RXFFLSH, [true, true, false]),
+        (1 << 6 | TXFFLSH, [false, true, true]),
+        (2 << 6 | TXFFLSH, [true, false, true]),
+        (0x10 << 6 | TXFFLSH, [false, false, true]),
+    ] {
+        let mut b = open();
+        b.in_start(1, &bytes(64)).in_start(2, &bytes(64)).out_start(1, 1);
+        b.out(&mut Pipe::new(0, 1), &[1]).unwrap();
+        b.set(reg::GRSTCTL, bits).pass(Time::from_us(5));
+        let fifos = [1, 2].map(|n| b.read(ins(n, reg::DTXFSTS)) == 64 - 16);
+        assert_eq!([fifos[0], fifos[1], b.read(reg::GRXSTSR) != 0], left, "{bits:#x}");
+    }
+}
+
+/// Each bit of OTG_DCTL that sets or clears a global NAK leaves the other one.
+#[test]
+fn the_global_naks_are_independent() {
+    let mut b = open();
+    b.set(reg::DCTL, SGONAK).set(reg::DCTL, SGINAK).pop();
+    assert_eq!(b.read(reg::DCTL), GONSTS | GINSTS);
+    b.set(reg::DCTL, CGINAK);
+    assert_eq!(b.read(reg::DCTL), GONSTS);
+    b.set(reg::DCTL, SGINAK).set(reg::DCTL, CGONAK);
+    assert_eq!(b.read(reg::DCTL), GINSTS);
+}
+
 /// Section 72.15.34: SGINAK has "a NAK handshake on all [...] IN endpoints".
 #[test]
 fn the_global_in_nak_is_over_all_in_endpoints() {

@@ -180,6 +180,9 @@ fn a_new_address_counts_after_the_status_stage() {
     b.host_reset();
     let fault = b.try_in(&mut Pipe::new(0, 0)).unwrap_err();
     assert!(fault.contains("DAD of OTG_DCFG as before the reset"), "{fault}");
+    // Writing the same one again is a decision too.
+    b.set(reg::DCFG, dcfg | 6 << 4);
+    assert_eq!(b.r#in(&mut Pipe::new(6, 0)), Err(Failure::Nak));
     let mut b = Bench::ready();
     b.set(reg::DCFG, dcfg | 6 << 4).host_reset();
     b.set(reg::DCFG, dcfg);

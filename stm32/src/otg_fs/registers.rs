@@ -521,10 +521,9 @@ impl Regs {
     fn dcfg_write(&mut self, value: u32) -> Result<(), PeripheralFault> {
         const KNOWN: u32 = ERRATIM | PFIVL | DAD | NZLSOHSK | DSPD | RSVD_DCFG;
         known_check(value, KNOWN, "a reserved bit of OTG_DCFG")?;
-        let moves = (self.dcfg ^ value) & DAD != 0;
         self.dcfg = value;
         self.bus.is_address_stale = false;
-        if moves && !self.bus.is_in_control || value & DAD == 0 {
+        if !self.bus.is_in_control || value & DAD == 0 {
             self.bus.address = (value & DAD) >> DAD.trailing_zeros();
         }
         Ok(())
@@ -686,14 +685,11 @@ impl Regs {
             PCGCCTL_RESET | PCGCCTL_STATUS | GATEHCLK | STPPCLK,
             "a reserved bit of OTG_PCGCCTL",
         )?;
-        let starts = self.pcgcctl & !value & STPPCLK != 0;
         if value & (STPPCLK | GATEHCLK) != 0 && self.is_attached && !self.is_suspended() {
             return undefined("the clock of the OTG_FS stopped (OTG_PCGCCTL) on a bus in use");
         }
         self.pcgcctl = value & !PCGCCTL_STATUS;
-        if starts {
-            self.pending_follow(cx);
-        }
+        self.pending_follow(cx);
         Ok(())
     }
 

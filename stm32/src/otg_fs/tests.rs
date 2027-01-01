@@ -361,6 +361,32 @@ fn registers_have_their_reset_values() {
     assert_eq!(b.read(reg::DSTS) & !(0b11 << 22), 0b11 << 1);
 }
 
+/// OTG_CID is an "Application-programmable ID field" (section 72.15.16), and
+/// the others are the times of the VBUS pulsing, which only SRP uses.
+#[test]
+fn registers_without_an_effect_keep_their_value() {
+    let mut b = Bench::new();
+    for (offset, value) in
+        [(reg::CID, 0x1234_5678), (reg::DVBUSDIS, 0x1000), (reg::DVBUSPULSE, 0x200)]
+    {
+        b.set(offset, value);
+        assert_eq!(b.read(offset), value, "{offset:#x}");
+    }
+    assert!(b.refused(reg::GLPMCFG, 1).contains("OTG_GLPMCFG"));
+    b.set(reg::GLPMCFG, 0);
+    let fault = b.mcu.read(OTG + reg::HNPTXSTS, Size::Word).unwrap_err().to_string();
+    assert!(fault.contains("OTG_HNPTXSTS"), "{fault}");
+}
+
+/// Section 72.15.35: "Bit [23]: Logic level of D+", and bit 22 that of D-.
+#[test]
+fn devlnsts_has_the_levels_of_the_lines() {
+    let mut b = Bench::new();
+    assert_eq!(b.read(reg::DSTS) >> 22, 0);
+    b.attach();
+    assert_eq!(b.read(reg::DSTS) >> 22, 0b10);
+}
+
 /// The values of the core that TinyUSB's dwc2_info.md lists for the STM32F723
 /// and the STM32L4P5.
 #[test]
