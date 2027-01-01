@@ -33,6 +33,16 @@
 //!
 //! The brownout detector sees no brownout: DET reads 0 whatever the supply is.
 //!
+//! # Watchdogs
+//!
+//! The RTC watchdog runs after a reset if the chip boots from the flash, until
+//! WDT_FLASHBOOT_MOD_EN is cleared (section 12.2.2.4).
+//!
+//! The super watchdog runs from a reset of the system on, whatever is booted.
+//! Its timeout is "slightly less than one second" and its interrupt "about 100
+//! ms" earlier (section 12.3): 950 ms and 850 ms here.
+// TODO: measure both on hardware.
+//!
 //! # Not modelled
 //!
 //! A fault:
@@ -54,6 +64,7 @@ use microsim_core::sim::{Time, first};
 use crate::Shared;
 use crate::block::{Block, Model, READ_ONLY, RESET, Refused, WRITE_ONLY, cycle_of, is_chip_reset};
 use crate::clocks::{Beat, Counted, Source};
+use crate::watchdog::{Action, Gated, KEY, Resets, Stages, reset_length};
 
 const OPTIONS0: u32 = 0x000;
 const SLP_TIMER0: u32 = 0x004;
@@ -87,6 +98,12 @@ const REGULATOR: u32 = 0x080;
 const PWC: u32 = 0x084;
 const DIG_PWC: u32 = 0x088;
 const DIG_ISO: u32 = 0x08C;
+const WDTCONFIG0: u32 = 0x090;
+const WDTCONFIG4: u32 = 0x0A0;
+const WDTFEED: u32 = 0x0A4;
+const WDTWPROTECT: u32 = 0x0A8;
+const SWD_CONF: u32 = 0x0AC;
+const SWD_WPROTECT: u32 = 0x0B0;
 const SW_CPU_STALL: u32 = 0x0B4;
 const STORE4: u32 = 0x0B8;
 const STORE7: u32 = 0x0C4;
@@ -131,6 +148,8 @@ const STAT_VECTOR_SEL: u32 = 3 << 12;
 /// the RTC timer's.
 const INTERRUPTS: u32 = 0x19_860B;
 const MAIN_TIMER_INT: u32 = 1 << 10;
+const WDT_INT: u32 = 1 << 3;
+const SWD_INT: u32 = 1 << 15;
 
 /// The fields of RTC_CNTL_CLK_CONF_REG (register 9.25). FOSC is RC_FAST_CLK.
 const FOSC_DIV_SEL_VLD: u32 = 1 << 3;
@@ -149,6 +168,35 @@ const CLK_CONF_BITS: u32 = 0xFFFF_F7FE;
 const ANA_CLK_DIV_VLD: u32 = 1 << 22;
 const ANA_CLK_DIV: u32 = 0xFF << 23;
 const SLOW_CLK_NEXT_EDGE: u32 = 1 << 31;
+
+/// The fields of RTC_CNTL_WDTCONFIG0_REG (register 9.31, and for the first the
+/// SVD).
+const WDT_CHIP_RESET_EN: u32 = 1 << 8;
+const WDT_PROCPU_RESET_EN: u32 = 1 << 11;
+const WDT_FLASHBOOT_MOD_EN: u32 = 1 << 12;
+const WDT_SYS_RESET_LENGTH: u32 = 13;
+const WDT_CPU_RESET_LENGTH: u32 = 16;
+/// The field of stage 0. Each stage after it has the three bits below.
+const WDT_STG0: u32 = 28;
+const WDT_EN: u32 = 1 << 31;
+
+/// The fields of RTC_CNTL_SWD_CONF_REG (register 9.38).
+const SWD_RESET_FLAG: u32 = 1;
+const SWD_FEED_INT: u32 = 1 << 1;
+const SWD_BYPASS_RST: u32 = 1 << 17;
+const SWD_SIGNAL_WIDTH: u32 = 0x3FF << 18;
+const SWD_RST_FLAG_CLR: u32 = 1 << 28;
+const SWD_FEED: u32 = 1 << 29;
+const SWD_DISABLE: u32 = 1 << 30;
+const SWD_AUTO_FEED_EN: u32 = 1 << 31;
+
+/// The key of the super watchdog's registers (section 12.3.2.2).
+const SWD_KEY: u32 = 0x8F1D_312A;
+
+/// How long after it was fed the super watchdog asks to be fed, and how long
+/// after that it resets the chip.
+const SWD_ASKS: Time = Time::from_ms(850);
+const SWD_WAITS: Time = Time::from_ms(100);
 
 /// The counter of the RTC timer has 48 bits (section 9.3.3).
 const TIMER_MASK: u64 = (1 << 48) - 1;
@@ -260,17 +308,33 @@ enum Reach {
 pub(crate) enum Cause {
     Chip = 0x01,
     SoftwareSystem = 0x03,
+    Watchdog0Core = 0x07,
+    Watchdog1Core = 0x08,
+    RtcWatchdogCore = 0x09,
+    Watchdog0Cpu = 0x0B,
     SoftwareCpu = 0x0C,
+    RtcWatchdogCpu = 0x0D,
+    RtcWatchdogSystem = 0x10,
+    Watchdog1Cpu = 0x11,
+    SuperWatchdog = 0x12,
 }
 
 impl Cause {
-    const ALL: [Cause; 3] = [Cause::Chip, Cause::SoftwareSystem, Cause::SoftwareCpu];
+    /// Those of another peripheral.
+    const OTHERS: [Cause; 4] =
+        [Cause::Watchdog0Core, Cause::Watchdog1Core, Cause::Watchdog0Cpu, Cause::Watchdog1Cpu];
 
     fn reach(self) -> Reach {
         match self {
-            Cause::Chip => Reach::System,
-            Cause::SoftwareSystem => Reach::Core,
-            Cause::SoftwareCpu => Reach::Cpu,
+            Cause::Chip | Cause::RtcWatchdogSystem | Cause::SuperWatchdog => Reach::System,
+            Cause::SoftwareSystem
+            | Cause::Watchdog0Core
+            | Cause::Watchdog1Core
+            | Cause::RtcWatchdogCore => Reach::Core,
+            Cause::SoftwareCpu
+            | Cause::Watchdog0Cpu
+            | Cause::Watchdog1Cpu
+            | Cause::RtcWatchdogCpu => Reach::Cpu,
         }
     }
 
@@ -279,15 +343,154 @@ impl Cause {
         match self {
             Cause::Chip => Reset::External,
             Cause::SoftwareSystem | Cause::SoftwareCpu => Reset::Software,
+            _ => Reset::Watchdog,
         }
     }
 
     /// Have the RTC controller at `rtc_cntl` reset the chip, and hold it in
     /// reset for `length`, if it is more than the CPU that is reset.
-    #[expect(dead_code, reason = "the watchdogs reset the chip")]
     pub fn reset(self, rtc_cntl: u32, length: Time, bus: &mut BusCx) {
         let data = [self as u32, length.as_ps() as u32];
         bus.peripheral_signal(rtc_cntl, Signal { number: RESET, data });
+    }
+}
+
+/// The RTC watchdog.
+#[derive(Clone)]
+struct Watchdog {
+    /// RTC_CNTL_WDTCONFIG0_REG to RTC_CNTL_WDTCONFIG4_REG.
+    conf: [u32; 5],
+    key: u32,
+    /// It counts RTC_SLOW_CLK.
+    count: Gated,
+    stages: Stages,
+    /// The flash boot protection is on, by the strapping pins.
+    protects: bool,
+}
+
+impl Watchdog {
+    fn new() -> Watchdog {
+        Watchdog {
+            // The TRM's reset values of registers 9.31 to 9.35.
+            conf: [0x0001_3214, 200_000, 80_000, 0xFFF, 0xFFF],
+            key: 0,
+            count: Gated::default(),
+            stages: Stages::default(),
+            protects: false,
+        }
+    }
+
+    /// The timeouts. "Thold0 = RTC_CNTL_WDT_STG0_HOLD << (EFUSE_WDT_DELAY_SEL +
+    /// 1)" (section 12.2.2.2).
+    // TODO: EFUSE_WDT_DELAY_SEL, which is 0 here, from the eFuses.
+    fn holds(&self) -> [u64; 4] {
+        let [_, hold_0, hold_1, hold_2, hold_3] = self.conf.map(u64::from);
+        [hold_0 << 1, hold_1, hold_2, hold_3]
+    }
+
+    fn field(conf: u32, stage: usize) -> Option<Action> {
+        Action::of(conf >> (WDT_STG0 - 3 * stage as u32) & 7)
+    }
+
+    /// What the end of `stage` does. With the flash boot protection, "stage 0
+    /// for RWDT is configured to system reset" (section 12.2.2.4).
+    fn action(&self, stage: usize) -> Action {
+        if stage == 0 && self.protects {
+            return Action::System;
+        }
+        Watchdog::field(self.conf[0], stage).expect("the fields were looked at as they were set")
+    }
+
+    /// Follow the registers and the strapping pins, with RTC_SLOW_CLK at the
+    /// edge `edge`.
+    fn update(&mut self, boots_from_flash: bool, edge: u64) {
+        self.protects = boots_from_flash && self.conf[0] & WDT_FLASHBOOT_MOD_EN != 0;
+        self.count.set(self.protects || self.conf[0] & WDT_EN != 0, edge);
+    }
+
+    /// Write a register, whose key is right.
+    fn write(&mut self, offset: u32, value: u32, edge: u64) -> Result<(), Refused> {
+        match offset {
+            WDTFEED if value >> 31 != 0 => self.stages.feed(self.count.count(edge)),
+            WDTFEED => {}
+            WDTCONFIG0 if value & WDT_CHIP_RESET_EN != 0 => {
+                return Err(Refused::Unmodelled("the chip reset of the RTC watchdog"));
+            }
+            WDTCONFIG0 if (0..4).any(|stage| Watchdog::field(value, stage).is_none()) => {
+                return Err(Refused::Undefined("an RTC_CNTL_WDT_STGn above 4"));
+            }
+            _ => self.conf[((offset - WDTCONFIG0) / 4) as usize] = value,
+        }
+        Ok(())
+    }
+}
+
+/// The super watchdog.
+#[derive(Clone)]
+struct SuperWatchdog {
+    /// The bits of RTC_CNTL_SWD_CONF_REG that stay.
+    conf: u32,
+    key: u32,
+    fed: Time,
+    /// It waits to be fed.
+    asks: bool,
+    /// The last reset was its own.
+    has_reset: bool,
+}
+
+impl SuperWatchdog {
+    fn new() -> SuperWatchdog {
+        SuperWatchdog { conf: 0x04B0_0000, key: 0, fed: Time::ZERO, asks: false, has_reset: false }
+    }
+
+    fn feed(&mut self, now: Time) {
+        (self.fed, self.asks) = (now, false);
+    }
+
+    fn read(&self) -> u32 {
+        self.conf
+            | if self.has_reset { SWD_RESET_FLAG } else { 0 }
+            | if self.asks { SWD_FEED_INT } else { 0 }
+    }
+
+    /// Write RTC_CNTL_SWD_CONF_REG, whose key is right.
+    fn write(&mut self, value: u32, now: Time) {
+        let was_off = self.conf & SWD_DISABLE != 0;
+        self.conf = value & (SWD_BYPASS_RST | SWD_SIGNAL_WIDTH | SWD_DISABLE | SWD_AUTO_FEED_EN);
+        if value & SWD_RST_FLAG_CLR != 0 {
+            self.has_reset = false;
+        }
+        if value & SWD_FEED != 0 || was_off {
+            self.feed(now);
+        }
+    }
+
+    /// When it does something next.
+    fn due(&self) -> Option<Time> {
+        let asks_at = self.fed + SWD_ASKS;
+        let due = if self.asks { asks_at + SWD_WAITS } else { asks_at };
+        (self.conf & SWD_DISABLE == 0).then_some(due)
+    }
+
+    /// Do what is due by `now`: whether it asks to be fed, and whether it
+    /// resets the chip.
+    fn advance(&mut self, now: Time) -> (bool, bool) {
+        let mut asked = false;
+        while let Some(due) = self.due().filter(|&due| due <= now) {
+            if self.asks {
+                self.feed(due);
+                if self.conf & SWD_BYPASS_RST == 0 {
+                    return (asked, true);
+                }
+            } else {
+                asked = true;
+                match self.conf & SWD_AUTO_FEED_EN {
+                    0 => self.asks = true,
+                    _ => self.feed(due),
+                }
+            }
+        }
+        (asked, false)
     }
 }
 
@@ -319,6 +522,8 @@ pub(crate) struct RtcCntl {
     times: [u64; 2],
     int_ena: u32,
     int_raw: u32,
+    watchdog: Watchdog,
+    super_watchdog: SuperWatchdog,
     cause: Cause,
     /// The cause of the reset that is about to come, and its length.
     resetting: Option<(Cause, Time)>,
@@ -345,6 +550,8 @@ impl RtcCntl {
             times: [0; 2],
             int_ena: 0,
             int_raw: 0,
+            watchdog: Watchdog::new(),
+            super_watchdog: SuperWatchdog::new(),
             cause: Cause::Chip,
             resetting: None,
             length: Time::ZERO,
@@ -498,14 +705,56 @@ impl RtcCntl {
         Ok(())
     }
 
-    /// Do what is due at `now`, and say when there is more.
-    fn advance(&mut self, now: Time) -> Option<Time> {
+    /// Have the RTC watchdog follow its registers and the strapping pins.
+    fn watchdog_update(&mut self, bus: &BusCx) {
+        let boots_from_flash = bus.shared::<Shared>().boots_from_flash;
+        self.watchdog.update(boots_from_flash, self.slow.count(bus.time()));
+    }
+
+    /// Do what is due of the RTC watchdog at the edge `edge` of RTC_SLOW_CLK.
+    fn watchdog_advance(&mut self, edge: u64, bus: &mut BusCx) {
+        let watchdog = &mut self.watchdog;
+        let count = watchdog.count.count(edge);
+        while let Some(stage) = watchdog.stages.expire(count, watchdog.holds()) {
+            let action = watchdog.action(stage);
+            if action == Action::Interrupt {
+                self.int_raw |= WDT_INT;
+            }
+            let conf = watchdog.conf[0];
+            let resets = Resets {
+                cpu: Cause::RtcWatchdogCpu,
+                core: Cause::RtcWatchdogCore,
+                cpu_is_enabled: conf & WDT_PROCPU_RESET_EN != 0,
+            };
+            if let Some(cause) = resets.cause(action, bus) {
+                let is_cpu = action == Action::Cpu;
+                let length = if is_cpu { WDT_CPU_RESET_LENGTH } else { WDT_SYS_RESET_LENGTH };
+                self.reset_start(cause, reset_length(conf >> length), bus);
+                return;
+            }
+        }
+    }
+
+    /// Do what is due, and say when there is more.
+    fn advance(&mut self, bus: &mut BusCx) -> Option<Time> {
+        let now = bus.time();
         let count = self.slow.count(now);
+        self.watchdog_advance(count, bus);
+        let (asked, resets) = self.super_watchdog.advance(now);
+        if asked {
+            self.int_raw |= SWD_INT;
+        }
+        if resets {
+            self.reset_start(Cause::SuperWatchdog, Time::ZERO, bus);
+        }
         if self.alarm.is_some_and(|alarm| count >= alarm) {
             self.alarm = None;
             self.int_raw |= MAIN_TIMER_INT;
         }
-        self.alarm.map(|alarm| self.slow.time_of(alarm))
+        let watchdog = &self.watchdog;
+        let edges = [self.alarm, watchdog.count.edge_of(watchdog.stages.due(watchdog.holds()))];
+        let times = edges.into_iter().flatten().map(|edge| self.slow.time_of(edge));
+        times.chain(self.super_watchdog.due()).min()
     }
 
     /// Whether CHIP_EN has the chip off, and its net.
@@ -550,6 +799,11 @@ impl Model for RtcCntl {
                 let waits = self.next_edge.is_some_and(|edge| count < edge);
                 self.slow_clk_conf | if waits { SLOW_CLK_NEXT_EDGE } else { 0 }
             }
+            WDTCONFIG0..=WDTCONFIG4 => self.watchdog.conf[((offset - WDTCONFIG0) / 4) as usize],
+            WDTFEED => return Err(WRITE_ONLY),
+            WDTWPROTECT => self.watchdog.key,
+            SWD_CONF => self.super_watchdog.read(),
+            SWD_WPROTECT => self.super_watchdog.key,
             DATE => self.date,
             _ => self.kept[kept(offset).ok_or(Refused::NoModel)?],
         })
@@ -599,6 +853,16 @@ impl Model for RtcCntl {
                 self.kept_set(offset, value)?;
                 self.stall_check()?;
             }
+            WDTWPROTECT => self.watchdog.key = value,
+            // "Will be ignored" (section 12.2.2.3).
+            WDTCONFIG0..=WDTFEED if self.watchdog.key != KEY => {}
+            WDTCONFIG0..=WDTFEED => {
+                self.watchdog.write(offset, value, self.slow.count(bus.time()))?;
+                self.watchdog_update(bus);
+            }
+            SWD_WPROTECT => self.super_watchdog.key = value,
+            SWD_CONF if self.super_watchdog.key != SWD_KEY => {}
+            SWD_CONF => self.super_watchdog.write(value, bus.time()),
             DATE => self.date = value & 0x0FFF_FFFF,
             _ => self.kept_set(offset, value)?,
         }
@@ -611,7 +875,7 @@ impl Model for RtcCntl {
 
     /// Another peripheral asks for a reset.
     fn signal(&mut self, [code, length]: [u32; 2], bus: &mut BusCx) {
-        let cause = Cause::ALL.into_iter().find(|&cause| cause as u32 == code);
+        let cause = Cause::OTHERS.into_iter().find(|&cause| cause as u32 == code);
         let cause = cause.expect("the reset has a cause");
         self.reset_start(cause, Time::from_ps(length.into()), bus);
     }
@@ -634,6 +898,8 @@ impl Model for RtcCntl {
                 (self.slow, self.times) = (slow, times);
                 self.slow.switch(initial.slow.beat(), now);
             }
+            self.super_watchdog.fed = now;
+            self.super_watchdog.has_reset = cause == Cause::SuperWatchdog;
         }
         self.cause = cause;
         self.length = length;
@@ -657,6 +923,7 @@ pub(crate) async fn run(cx: Cx<Block<RtcCntl>>) {
             // The RTC starts as CHIP_EN goes high.
             if block.model.cause == Cause::Chip {
                 block.model.slow = Counted::new(block.model.slow.beat(), bus.time());
+                block.model.super_watchdog.feed(bus.time());
             }
             if block.model.time_update & TIMER_SYS_RST != 0 {
                 block.model.time_log(bus.time());
@@ -664,12 +931,16 @@ pub(crate) async fn run(cx: Cx<Block<RtcCntl>>) {
             bus.reset_release();
         });
     }
+    // The GPIO samples the strapping pins as the chip comes out of its reset.
+    cx.running().await;
+    cx.until(cx.now() + 1).await;
+    cx.access(|block, bus| block.model.watchdog_update(bus));
     let (mut is_off, net) = cx.access(|block, bus| block.model.is_off(bus));
     loop {
         if is_off {
             cx.access(|block, bus| block.model.reset_start(Cause::Chip, Time::ZERO, bus));
         }
-        let due = cx.access(|block, bus| block.model.advance(bus.time()));
+        let due = cx.access(|block, bus| block.model.advance(bus));
         let waits = [
             Some(cx.written()),
             Some(cx.clock_changed()),

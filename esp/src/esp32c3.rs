@@ -14,9 +14,9 @@
 //! - the GPIO with its matrix, the IO MUX and the interrupt matrix
 //! - the system registers, with the clock of the CPU, the clocks and resets of
 //!   the peripherals and the interrupts of software
-//! - the RTC controller, with the resets, the clocks of the RTC and its timer,
-//!   and without sleep
-//! - the system timer
+//! - the RTC controller, with the resets, the clocks of the RTC, its timer and
+//!   its watchdogs, and without sleep
+//! - the system timer, and the timer groups with their watchdogs
 //! - the internal I2C bus, by which the PLL is set up
 //!
 //! The others are on the bus without one: touching a register stops the run
@@ -32,7 +32,9 @@
 //! of Microsim: [`Config::rom`] takes the ELF file that Espressif publishes in
 //! [esp-rom-elfs](https://github.com/espressif/esp-rom-elfs/releases), such as
 //! `esp32c3_rev3_rom.elf`. A test of a program that is loaded into the SRAM
-//! needs no ROM: [`Config::entry`] has the chip start with it.
+//! needs no ROM: [`Config::entry`] has the chip start with it. The watchdogs of
+//! the flash boot protection and the super watchdog run then, as after any
+//! reset, and the program has to feed them or turn them off within a second.
 
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
@@ -60,6 +62,7 @@ use crate::pads::{self, PINS, Pads};
 use crate::rtc_cntl::{self, CHIP_EN, RtcCntl};
 use crate::system::{ENABLES, Gate, System};
 use crate::systimer::{self, Systimer};
+use crate::timg::{self, Timg};
 use crate::{Shared, rom};
 
 /// The family file.
@@ -296,11 +299,12 @@ impl Config {
             .iter()
             .filter_map(|place| Some((Gate::of(&place.name())?, place.first)))
             .collect();
-        let mut add = Add { builder: &mut builder, gpio: gpio_base, enable, gates };
+        let (_, rtc_cntl) = modelled(chip, "rtc_cntl").map_err(refused)?;
+        let mut add = Add { builder: &mut builder, gpio: gpio_base, rtc_cntl, enable, gates };
         for place in &places {
             add.peripheral(place).map_err(refused)?;
         }
-        builder.shared(Shared { pads, clocks: Clocks::new(ENABLES) });
+        builder.shared(Shared { pads, clocks: Clocks::new(ENABLES), boots_from_flash: false });
         if self.entry.is_none() {
             builder.starts_as_built();
         }
@@ -372,6 +376,8 @@ struct Add<'a> {
     builder: &'a mut Builder,
     /// The address of the GPIO.
     gpio: u32,
+    /// The address of the RTC controller.
+    rtc_cntl: u32,
     /// CHIP_EN.
     enable: Option<(NetId, InputId)>,
     /// The peripherals whose clocks and resets the system registers have, and
@@ -395,6 +401,11 @@ impl Add<'_> {
             ["system"] => self.model(place, System::new(self.gates.clone()), |_| async {}),
             ["ana_i2c"] => self.model(place, AnaI2c::new(), |_| async {}),
             ["systimer"] => self.model(place, Systimer::new(source()?), systimer::run),
+            ["timg"] => {
+                let group = usize::from(place.name() == "TIMG1");
+                let timg = Timg::new(group, [source()?, source()?], self.rtc_cntl);
+                self.model(place, timg, timg::run);
+            }
             ["rtc_cntl"] => {
                 self.model(place, RtcCntl::new(source()?, self.enable), rtc_cntl::run);
             }

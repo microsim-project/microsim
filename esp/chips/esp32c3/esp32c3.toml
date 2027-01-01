@@ -224,12 +224,14 @@ interrupts = { TARGET0 = 37, TARGET1 = 38, TARGET2 = 39 }
 kind = "timg"
 base = 0x6001_F000
 size = 0x1000
+checked = true
 interrupts = { T0 = 32, WDT = 33 }
 
 [peripheral.TIMG1]
 kind = "timg"
 base = 0x6002_0000
 size = 0x1000
+checked = true
 interrupts = { T0 = 34, WDT = 35 }
 
 [peripheral.TWAI0]

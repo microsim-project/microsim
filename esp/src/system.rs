@@ -29,7 +29,7 @@ use microsim_core::peripheral::{BusCx, Signal};
 use microsim_core::sim::Time;
 
 use crate::Shared;
-use crate::block::{Model, RELEASED, Refused};
+use crate::block::{CLOCK_OFF, Model, RELEASED, Refused};
 use crate::clocks::{Beat, Source, XTAL_HZ};
 
 const CPU_PERI_CLK_EN: u32 = 0x000;
@@ -188,6 +188,17 @@ impl System {
         Ok(())
     }
 
+    /// Set SYSTEM_PERIP_CLK_ENn_REG.
+    fn enables_set(&self, register: usize, value: u32, bus: &mut BusCx) {
+        let enables = &mut bus.shared_mut::<Shared>().clocks.enables[register];
+        let closed = std::mem::replace(enables, value) & !value;
+        for &(gate, address) in &self.gates {
+            if gate.register == register && closed >> gate.bit & 1 != 0 {
+                bus.peripheral_signal(address, Signal { number: CLOCK_OFF, data: [0; 2] });
+            }
+        }
+    }
+
     /// Set SYSTEM_PERIP_RST_ENn_REG.
     fn resets_set(&mut self, register: usize, value: u32, bus: &mut BusCx) {
         let changed = self.resets[register] ^ value;
@@ -238,8 +249,8 @@ impl Model for System {
                 system.cpu_per_conf = value & 0xFF;
             })?,
             MEM_PD_MASK => self.mem_pd_mask = value & 1,
-            PERIP_CLK_EN0 => bus.shared_mut::<Shared>().clocks.enables[0] = value,
-            PERIP_CLK_EN1 => bus.shared_mut::<Shared>().clocks.enables[1] = value & 0x7FE,
+            PERIP_CLK_EN0 => self.enables_set(0, value, bus),
+            PERIP_CLK_EN1 => self.enables_set(1, value & 0x7FE, bus),
             PERIP_RST_EN0 => self.resets_set(0, value, bus),
             PERIP_RST_EN1 => self.resets_set(1, value & 0x7FE, bus),
             BT_LPCK_DIV_INT => self.bt_lpck_div_int = value & 0xFFF,

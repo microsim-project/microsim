@@ -30,6 +30,9 @@ pub(crate) const RESET: u32 = 2;
 /// The signal that tells a peripheral that it is let out of a reset of its own.
 pub(crate) const RELEASED: u32 = 3;
 
+/// The signal that tells a peripheral that its clock is turned off.
+pub(crate) const CLOCK_OFF: u32 = 4;
+
 /// The first cycle of the chip at or after `time`.
 pub(crate) fn cycle_of<M: Model>(cx: &Cx<Block<M>>, time: Time) -> u64 {
     cx.nets(|_, clock| clock.edge_at_or_after(time))
@@ -151,6 +154,11 @@ pub(crate) trait Model: Clone + Send + 'static {
     fn released(&mut self, bus: &mut BusCx) {
         let _ = bus;
     }
+
+    /// Lose the clock that SYSTEM_PERIP_CLK_ENn_REG gates.
+    fn clock_stop(&self) -> Result<(), Refused> {
+        Ok(())
+    }
 }
 
 /// A peripheral on the bus: its model and the names of its registers.
@@ -220,6 +228,10 @@ impl<M: Model> Behaviour for Block<M> {
             WAKE => {}
             RESET => self.model.signal(signal.data, bus),
             RELEASED => self.model.released(bus),
+            CLOCK_OFF => {
+                let stopped = self.model.clock_stop();
+                return stopped.map_err(|why| self.names.fault(self.names.base, why));
+            }
             _ => unreachable!("the peripherals have no other signal"),
         }
         Ok(())

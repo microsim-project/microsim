@@ -34,7 +34,8 @@ fn rom() -> &'static [u8] {
 fn the_chip_starts_in_its_boot_rom() {
     let config = Config::new(device()).part("ESP32-C3FH4").rom(rom());
     let mut mcu = Standalone::new(config).unwrap();
-    assert_eq!(mcu.run(100), Ok(Stop::Halted));
+    // It does not halt, as the watchdogs run.
+    assert_eq!(mcu.run(100), Ok(Stop::Deadline));
     assert_eq!(mcu.cpu.x(A0), 0x1234_5678);
     assert_eq!(mcu.cpu.x(A1), 0x4000_0006);
 }
@@ -76,7 +77,7 @@ fn the_instruction_bus_has_no_bytes() {
     assert_eq!(pc, IRAM + 6);
     // The data bus has.
     let mut mcu = chip(iram!("lui a0, 0x3FC80\nlbu a1, 1(a0)\nj .\n"));
-    assert_eq!(mcu.run(100), Ok(Stop::Halted));
+    assert_eq!(mcu.run(100), Ok(Stop::Deadline));
     assert_eq!(mcu.cpu.x(A1), mcu.mem.peek(DRAM + 1, Size::Byte).unwrap());
 }
 

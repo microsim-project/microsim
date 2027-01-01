@@ -118,11 +118,11 @@ fn a_counter_that_is_not_at_work_keeps_its_count() {
     assert_eq!(count(&mut mcu, 1), 100);
     mcu.set(CONF, CONF_RESET | UNIT1_WORK_EN);
     wait(&mut mcu, Time::from_us(1));
+    mcu.set(CONF, CONF_RESET);
     let stopped = count(&mut mcu, 1);
     assert!((116..120).contains(&stopped), "{stopped}");
-    mcu.set(CONF, CONF_RESET);
     wait(&mut mcu, Time::from_us(1));
-    assert!(count(&mut mcu, 1) - stopped < 2);
+    assert_eq!(count(&mut mcu, 1), stopped);
 }
 
 /// Section 10.4.2: "only one alarm interrupt is generated in target mode".

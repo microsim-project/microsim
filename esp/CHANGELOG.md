@@ -11,4 +11,8 @@ What changes for users of `microsim-esp`.
 - ESP32-C3: the clocks, with the PLL and its set-up over the internal I2C bus,
   the RTC controller with its timer and without sleep, the resets by software,
   and the pin CHIP_EN.
-- ESP32-C3: the system timer.
+- ESP32-C3: the system timer, and the timer groups with the measurement of the
+  RTC's clocks.
+- ESP32-C3: the watchdogs of the timer groups and of the RTC, with the flash boot
+  protection, and the super watchdog. As on the chip, a program in the SRAM has
+  to feed them or turn them off.

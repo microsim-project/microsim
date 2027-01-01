@@ -11,3 +11,5 @@ mod interrupts;
 mod rtc_cntl;
 mod start;
 mod systimer;
+mod timg;
+mod watchdogs;

@@ -30,6 +30,10 @@ mod signals;
 mod system;
 #[cfg(feature = "esp32c3")]
 mod systimer;
+#[cfg(feature = "esp32c3")]
+mod timg;
+#[cfg(feature = "esp32c3")]
+mod watchdog;
 
 use microsim_desc::{Chip, Error};
 
@@ -46,4 +50,7 @@ pub const CHIPS: &[fn() -> Result<Chip, Error>] = &[
 struct Shared {
     pads: pads::Pads,
     clocks: clocks::Clocks,
+    /// The strapping pins have the chip boot from the flash, and with it the
+    /// flash boot protection of the watchdogs. The GPIO samples them.
+    boots_from_flash: bool,
 }

@@ -231,7 +231,7 @@ impl Gpio {
 
     /// Note the levels of the strapping pins, if the chip has just come out of
     /// the reset that does so.
-    fn straps_sample(&mut self, bus: &BusCx) {
+    fn straps_sample(&mut self, bus: &mut BusCx) {
         if self.straps.is_some() {
             return;
         }
@@ -240,7 +240,10 @@ impl Gpio {
             let input = pins[pin].input();
             input.map_or(Level::Floating, |(_, input)| bus.nets.reading_at(input, bus.time()))
         };
-        self.straps = Some([level(GPIO2), Level::Low, level(GPIO8), level(GPIO9)]);
+        let boot = level(GPIO9);
+        self.straps = Some([level(GPIO2), Level::Low, level(GPIO8), boot]);
+        // "SPI Boot mode" (table 7.1-2).
+        bus.shared_mut::<Shared>().boots_from_flash = boot == Level::High;
     }
 
     fn strap(&mut self, bus: &mut BusCx) -> u32 {
