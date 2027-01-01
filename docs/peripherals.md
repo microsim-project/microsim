@@ -108,8 +108,9 @@ pins, its supply and its parameters. A part placed from it is checked against
 its supply as a chip is (see [Chips](chips.md)). Without power, its outputs are
 released and its tasks end. They begin anew when the power returns, so what the
 part held is lost, unless it is a memory that keeps it. Every part has a
-description but the passive ones, the oscillator and the SD card. That of a part
-without a supply, such as a transistor, says so, and nothing is checked.
+description but the passive ones, the oscillator, the SD card and the USB
+keyboard. That of a part without a supply, such as a transistor, says so, and
+nothing is checked.
 
 A memory is given its contents as a programmer writes them before the part goes
 on the board. Without them, it holds what its datasheet says it is shipped with.

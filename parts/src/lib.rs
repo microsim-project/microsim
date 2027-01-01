@@ -34,17 +34,19 @@
 //! | [`passive`]  | [`passive::resistor`], [`passive::capacitor`], [`passive::crystal`]     |
 //! | [`rtc`]      | [`rtc::ds3231`]: I²C real-time clock                                    |
 //! | [`sensor`]   | [`sensor::ds18b20`]: 1-Wire thermometer                                 |
+//! | [`usb`]      | [`usb::keyboard`]: USB keyboard                                         |
 //!
 //! A [`Description`](description::Description) has what a board needs to know
 //! of a part: its names, its pins, its supply, its parameters and whether it
 //! has contents. It places the part with its supplies checked. The parts of
-//! [`DESCRIBED`] have one, which are all but the passive ones, the oscillator
-//! and the SD card.
+//! [`DESCRIBED`] have one, which are all but the passive ones, the oscillator,
+//! the SD card and the USB keyboard.
 //!
 //! Parts on a bus share its protocol, which is in `microsim-proto`:
 //! [`i2c`](microsim_proto::i2c) for I²C, [`i2s`](microsim_proto::i2s) for I²S,
-//! [`onewire`](microsim_proto::onewire) for 1-Wire and
-//! [`spi`](microsim_proto::spi) for SPI.
+//! [`onewire`](microsim_proto::onewire) for 1-Wire,
+//! [`spi`](microsim_proto::spi) for SPI and [`usb`](microsim_proto::usb) for
+//! USB.
 //!
 //! # Building blocks
 //!
@@ -80,6 +82,8 @@ pub mod rtc;
 #[cfg(feature = "sensor")]
 pub mod sensor;
 pub mod testing;
+#[cfg(feature = "usb")]
+pub mod usb;
 
 /// The description of every part that has one, in the enabled groups.
 pub static DESCRIBED: &[&description::Description] = &[

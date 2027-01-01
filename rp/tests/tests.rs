@@ -4,7 +4,6 @@
 #[cfg(feature = "rp2040")]
 mod boot_rom;
 #[cfg(feature = "rp2040")]
-mod keyboard;
 #[cfg(feature = "rp2350")]
 mod rp2350;
 #[cfg(feature = "rp2350")]

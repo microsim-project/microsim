@@ -23,6 +23,7 @@ default = [
   "passive",
   "rtc",
   "sensor",
+  "usb",
 ]
 # Microphones and audio converters.
 audio = []
@@ -42,6 +43,8 @@ passive = []
 rtc = []
 # Sensors, such as thermometers.
 sensor = []
+# USB devices, such as keyboards.
+usb = []
 
 [dependencies]
 microsim-core.workspace = true

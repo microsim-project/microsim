@@ -38,6 +38,9 @@ What changes for users of `microsim-parts`.
 - New: the 74HCS138, a 3-to-8 line decoder.
 - New: the SSM3J372R, a P-channel MOSFET that switches a load to a supply, in
   the new group and feature `discrete`. The diode in it has no model.
+- New: a USB keyboard at low or full speed, with the boot protocol, the idle rate
+  and the LEDs, in the new group and feature `usb`. It has no strings and no
+  remote wakeup.
 - Needs Rust 1.95 or later. It was 1.91.
 
 ## 0.2.0

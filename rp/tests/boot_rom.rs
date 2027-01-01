@@ -18,10 +18,9 @@ use microsim_devices::usb::Host;
 use microsim_devices::usb::cdc::{AcmPort, LineCoding};
 use microsim_loader::{EM_ARM, elf_parse};
 use microsim_parts::memory::w25q16jv::{self, Part, Pins, Timing};
+use microsim_parts::usb::keyboard;
 use microsim_proto::usb;
 use microsim_rp::rp2040::{self, Config, Mcu, Standalone, device};
-
-use crate::keyboard::keyboard;
 
 /// The fault `fault` in U1, the RP2040 under test.
 fn in_u1(fault: ComponentFault) -> Fault {
@@ -584,42 +583,44 @@ fn firmware_written_with_tinyusb_is_the_host_of_a_keyboard() {
     // of clk_usb (section 4.1.2.7.1).
     chip.sim.allow(FindingKind::SetupTime);
     let [dp, dm] = rp2040::USB.map(|name| chip.pad(name).unwrap());
-    let mut u3 = chip.sim.component_build("U3", None).on(chip.rails);
-    let pull = Electrical { pull_up: 1_500.0, ..Electrical::PLACEHOLDER };
-    let pull_up = u3.driver_add(dm, pull);
-    let pins = usb::Pins { dp, dm };
-    let connection =
-        usb::Connection::new(&mut u3, pins, "a USB keyboard").with_speed(usb::Speed::Low);
-    // By TinyUSB's `class/hid/hid.h`, H is 0Bh, I is 0Ch, 1 is 1Eh and Caps
-    // Lock is 39h. The modifier 2 is the left Shift.
-    let pressed = [(2, 0x0B), (0, 0x0C), (0, 0x39), (2, 0x1E)];
-    let reports =
-        pressed.into_iter().flat_map(|(shift, key)| [[shift, 0, key, 0, 0, 0, 0, 0], [0; 8]]);
-    let reports = reports.collect();
-    let session = u3.spawn(move |cx| async move {
-        // Plugged in once the firmware runs.
-        cx.delay(Time::from_ms(30)).await;
-        cx.drive(pull_up, Drive::PullUp);
-        keyboard(cx, connection, reports, || cx.drive(pull_up, Drive::HighZ)).await
-    });
-    let expected = "1234:5678, 63 bytes\r\nHi!gone\r\n";
+    let gnd = chip.rails.gnd;
+    let vbus = chip.sim.net_add("VBUS");
+    chip.sim.source_add(vbus, gnd, 5.0);
+    let mut j1 = chip.sim.component_build("J1", None).on(Rails { vcc: vbus, gnd });
+    let keyboard = keyboard::add(&mut j1, usb::Pins { dp, dm }, usb::Speed::Low);
+    let expected = ["ffff:0001, 64 bytes\r\nHi!", "gone\r\n"];
     let (tx, rx) = (chip.pad("GPIO0").unwrap(), chip.pad("GPIO1").unwrap());
     let mut bench = chip.sim.component_build("bench", None).on(chip.rails);
     let mut adapter = SerialPort::new(&mut bench, rx, tx, 115_200);
-    let printed = bench.spawn(|cx| async move {
-        let printed = adapter.bytes_receive(expected.len()).await;
+    let printed = bench.spawn(move |cx| async move {
+        let printed = adapter.bytes_receive(expected[0].len()).await;
         cx.stop();
-        printed
+        let gone = adapter.bytes_receive(expected[1].len()).await;
+        cx.stop();
+        [printed, gone]
     });
+    // Plugged in once the firmware runs.
+    keyboard.plug(&mut chip.sim, false);
+    chip.sim.advance_to(Time::from_ms(30)).unwrap();
+    keyboard.plug(&mut chip.sim, true);
+    // By the HID Usage Tables, H is 0Bh, I is 0Ch, 1 is 1Eh and Caps Lock is
+    // 39h. The modifier 2 is the left Shift.
+    for (shift, key) in [(2, 0x0B), (0, 0x0C), (0, 0x39), (2, 0x1E)] {
+        keyboard.press(&mut chip.sim, shift, key);
+    }
     assert_eq!(chip.sim.run_until(Time::from_ms(2000)), Ok(Stop::Requested));
-    let printed = chip.sim.result_take(&printed).expect("the firmware has printed");
-    assert_eq!(String::from_utf8(printed).unwrap(), expected);
-    let seen = chip.sim.result_take(&session).expect("the keyboard is unplugged");
-    assert_eq!(seen.leds, [2]);
-    for pair in seen.polls.windows(2) {
-        let apart = pair[1] - pair[0];
+    assert_eq!(keyboard.leds(&mut chip.sim), 2);
+    let taken = keyboard.taken(&mut chip.sim);
+    assert!(taken.len() >= 7, "{taken:?}");
+    for pair in taken.windows(2) {
+        let apart = pair[1].0 - pair[0].0;
         assert!(apart > Time::from_us(9_900) && apart < Time::from_us(10_100), "{apart:?}");
     }
+    keyboard.plug(&mut chip.sim, false);
+    assert_eq!(chip.sim.run_until(Time::from_ms(2000)), Ok(Stop::Requested));
+    chip.sim.advance_to(chip.sim.now() + Time::from_ms(1)).unwrap();
+    let printed = chip.sim.result_take(&printed).expect("the firmware has printed");
+    assert_eq!(printed.map(|part| String::from_utf8(part).unwrap()), expected);
     let expected = [FindingKind::FloatingInput, FindingKind::UnknownInput, FindingKind::SetupTime];
     let findings = chip.sim.findings();
     assert!(findings.iter().all(|finding| expected.contains(&finding.kind)), "{findings:?}");
