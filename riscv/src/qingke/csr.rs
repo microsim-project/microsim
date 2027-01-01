@@ -2,6 +2,8 @@
 //!
 //! QingKeV2_Processor_Manual V1.3, chapter 7.
 
+use super::debug::{Cause, DCSR_EBREAKM, DCSR_FIXED, DCSR_STEPIE, DCSR_WRITABLE};
+
 /// The CSR addresses. Table 7-1.
 mod addr {
     pub const MSTATUS: u16 = 0x300;
@@ -11,6 +13,8 @@ mod addr {
     pub const MEPC: u16 = 0x341;
     pub const MCAUSE: u16 = 0x342;
     pub const DCSR: u16 = 0x7B0;
+    pub const DPC: u16 = 0x7B1;
+    pub const DSCRATCH0: u16 = 0x7B2;
     pub const DSCRATCH1: u16 = 0x7B3;
     /// Only the chip's manual has it: CH32V003RM V1.9 section 18.2.1.
     pub const DBGMCU_CR: u16 = 0x7C0;
@@ -45,8 +49,8 @@ pub const INTSYSCR_INESTEN: u32 = 1 << 1;
 const INTSYSCR_EABIEN: u32 = 1 << 2;
 
 /// DBGMCU_CR's TIM2_STOP, TIM1_STOP, WWDG_STOP and IWDG_STOP, each of which
-/// stops a counter "when the core enters the debug state", where it never is
-/// here. CH32V003RM V1.9 section 18.2.1.
+/// stops a counter "when the core enters the debug state", which is refused
+/// then. CH32V003RM V1.9 section 18.2.1.
 const DBGMCU_STOPS: u32 = 0b11 << 12 | 0b11 << 8;
 /// Its STANDBY and SLEEP, which keep clocks on in those modes.
 const DBGMCU_CLOCKS: u32 = 1 << 2 | 1 << 0;
@@ -96,10 +100,37 @@ pub struct Csrs {
     pub intsyscr: u32,
     /// The stop bits of DBGMCU_CR.
     // TODO: measure on hardware whether a system reset clears them, as here.
-    dbgmcu_cr: u32,
+    pub dbgmcu_cr: u32,
+    /// The core is in the debug mode, which alone has the CSRs of `debug`.
+    pub in_debug: bool,
+    pub debug: DebugCsrs,
+}
+
+/// The CSRs of the debug mode. QingKeV2 Debug Manual V1.0, tables 3-12 and
+/// 3-13.
+#[derive(Clone, Debug, Default)]
+pub struct DebugCsrs {
+    /// But for its fixed fields.
+    pub dcsr: u32,
+    pub dpc: u32,
+    dscratch: [u32; 2],
+}
+
+/// dcsr.CAUSE.
+const DCSR_CAUSE: u32 = 0b111 << 6;
+
+impl DebugCsrs {
+    pub fn cause_set(&mut self, cause: Cause) {
+        self.dcsr = self.dcsr & !DCSR_CAUSE | (cause as u32) << 6;
+    }
 }
 
 impl Csrs {
+    /// Whether EBREAK enters the debug mode.
+    pub fn ebreak_halts(&self) -> bool {
+        self.debug.dcsr & DCSR_EBREAKM != 0
+    }
+
     /// Access CSR `addr`: read it, update it, and return what it read.
     ///
     /// The access is checked before anything changes, so that one that is
@@ -128,7 +159,13 @@ impl Csrs {
             DBGMCU_CR => self.dbgmcu_cr,
             MARCHID => MARCHID_VALUE,
             MIMPID => MIMPID_VALUE,
-            DCSR..=DSCRATCH1 => return Err(Refused::Unmodelled("a CSR of the debug mode")),
+            // "These registers are only accessible from Debug Mode." RISC-V
+            // External Debug Support Version 0.13.2, section 4.8.
+            DCSR..=DSCRATCH1 if !self.in_debug => return Err(Refused::Illegal),
+            DCSR => self.debug.dcsr | DCSR_FIXED,
+            DPC => self.debug.dpc,
+            DSCRATCH0 => self.debug.dscratch[0],
+            DSCRATCH1 => self.debug.dscratch[1],
             _ => return Err(Refused::Undefined("a CSR that the QingKe V2 manual does not list")),
         })
     }
@@ -166,7 +203,17 @@ impl Csrs {
             DBGMCU_CR if value & !DBGMCU_STOPS != 0 => {
                 return Err(Refused::Unmodelled("a reserved bit of DBGMCU_CR"));
             }
+            DBGMCU_CR if self.in_debug && value != 0 => {
+                return Err(Refused::Unmodelled("stopping a counter in the debug mode"));
+            }
             DBGMCU_CR => self.dbgmcu_cr = value,
+            DCSR if value & DCSR_STEPIE != 0 => {
+                return Err(Refused::Unmodelled("interrupts in a single step (dcsr.STEPIE)"));
+            }
+            DCSR => self.debug.dcsr = self.debug.dcsr & DCSR_CAUSE | value & DCSR_WRITABLE,
+            DPC => self.debug.dpc = value & !1,
+            DSCRATCH0 => self.debug.dscratch[0] = value,
+            DSCRATCH1 => self.debug.dscratch[1] = value,
             // A CSR whose address has its top two bits set is read-only, and
             // writing it is illegal. RISC-V privileged architecture 20211203,
             // section 2.1.

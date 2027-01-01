@@ -9,8 +9,9 @@
 //! exceptions and interrupts as traps (chapters 2 and 3), with up to 2 levels
 //! of handlers. An illegal instruction traps too, but the core reports it, as
 //! firmware that runs one has almost always gone astray. An access the bus
-//! fails stops the run, and so does the debug mode, which is not modelled, and
-//! deep sleep unless the chip models it: see [`Config::deep_sleep`].
+//! fails stops the run, and so does deep sleep unless the chip models it: see
+//! [`Config::deep_sleep`]. A chip's debug module puts the core in its debug
+//! mode: see [`debug`].
 //!
 //! An interrupt is taken between two instructions. A handler that returns with
 //! another interrupt pending is followed by that one's handler, before the
@@ -34,6 +35,7 @@ use super::csr::{
     Csrs, INTSYSCR_HWSTKEN, INTSYSCR_INESTEN, MSTATUS_MIE, MSTATUS_MPIE, MSTATUS_MPOP,
     MSTATUS_MPPOP, Refused, Update,
 };
+use super::debug::{self, Debug};
 use super::pfic::{self, Pfic};
 use super::systick::SysTick;
 use crate::encoding::{funct3, imm_b, imm_i, imm_j, imm_s, imm_u, opcode, rd, rs1, rs2};
@@ -60,7 +62,7 @@ pub const DEEP_SLEEP: u32 = 0;
 
 /// An exception that an instruction raises. The causes are those of table 2-1.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Exception {
+pub(super) enum Exception {
     IllegalInstruction = 2,
     Breakpoint = 3,
     LoadAlignment = 4,
@@ -86,7 +88,7 @@ const STACK_ELSEWHERE: ComponentFault =
     ComponentFault::Unmodelled { what: "a stack for the hardware's saving that is not in memory" };
 
 /// Why an instruction did not finish.
-enum Trap {
+pub(super) enum Trap {
     /// Stop the run.
     Fault(ComponentFault),
     /// The instruction raises an exception.
@@ -98,6 +100,8 @@ impl From<ComponentFault> for Trap {
         Trap::Fault(fault)
     }
 }
+
+pub(super) const WFI: u32 = 0x1050_0073;
 
 const ILLEGAL: Trap = Trap::Exception(Exception::IllegalInstruction);
 
@@ -115,7 +119,7 @@ enum Pending {
 }
 
 /// The cycles of an instruction that neither accesses data nor jumps.
-const BASE: Cycles = 1;
+pub(super) const BASE: Cycles = 1;
 /// The cycles of a load or store. The access is in the last.
 const ACCESS: Cycles = 2;
 /// The cycles of an instruction that jumps.
@@ -159,9 +163,10 @@ pub struct Cpu {
     sleep: Option<Sleep>,
     /// That sleep is deep.
     deep: Option<DeepSleep>,
-    csrs: Csrs,
-    systick: SysTick,
+    pub(super) csrs: Csrs,
+    pub(super) systick: SysTick,
     pfic: Pfic,
+    pub(super) debug: Debug,
     /// The request lines of the interrupts from outside the core.
     lines: u64,
     /// The program asked for a system reset.
@@ -185,6 +190,7 @@ impl Cpu {
             csrs: Csrs::default(),
             systick: SysTick::default(),
             pfic: Pfic::new(config.vectors),
+            debug: Debug::new(None),
             lines: 0,
             reset_requested: false,
         }
@@ -192,7 +198,8 @@ impl Cpu {
 
     /// Reset: start at the reset vector, with everything as after power-on.
     pub fn reset(&mut self) {
-        *self = Cpu { now: self.now, ..Cpu::new(self.config) };
+        let debug = Debug::new(self.debug.module());
+        *self = Cpu { now: self.now, debug, ..Cpu::new(self.config) };
     }
 
     /// CPU cycles since power-on.
@@ -250,6 +257,11 @@ impl Cpu {
     /// Whether the core would do anything at the current cycle but go on: take
     /// an interrupt, or wake up. Changes nothing the program can see.
     pub fn has_work(&mut self) -> bool {
+        if self.debug.active
+            && let Some(has_work) = self.debug_has_work()
+        {
+            return has_work;
+        }
         self.requests_sync();
         // A fault is for the next step to report.
         match self.sleep {
@@ -300,6 +312,14 @@ impl Cpu {
             let cycles = self.trap_enter(bus, number, handler, INTERRUPT | number, self.pc)?;
             return Ok(Progress::Done(self.finish(cycles)));
         }
+        self.instruction(bus)
+    }
+
+    /// Execute one instruction, as [`Cpu::begin`] does.
+    pub(super) fn instruction<B: Bus>(
+        &mut self,
+        bus: &mut B,
+    ) -> Result<Progress<B::Io>, ComponentFault> {
         self.at = self.pc;
         let low = match bus.fetch(self.at)? {
             Answer::Now(low) => low,
@@ -317,15 +337,20 @@ impl Cpu {
         } else {
             (u32::from(low), expand(low), 2)
         };
-        self.pc = self.at.wrapping_add(len);
         let result = match op {
-            Some(op) if registers_exist(op) => self.run(bus, op),
+            Some(op) if registers_exist(op) => self.instruction_run(bus, op, self.at, len),
             _ => Err(ILLEGAL),
         };
         match result {
             Ok(Progress::Done(cycles)) => Ok(Progress::Done(self.finish(cycles))),
             Ok(progress) => Ok(progress),
             Err(Trap::Fault(fault)) => Err(fault),
+            Err(Trap::Exception(Exception::Breakpoint)) if self.csrs.ebreak_halts() => {
+                self.pc = self.at;
+                let cycles = self.finish(BASE);
+                self.debug_enter(debug::Cause::Ebreak)?;
+                Ok(Progress::Done(cycles))
+            }
             Err(Trap::Exception(exception)) => {
                 let number = pfic::EXCEPTION;
                 let Answer::Now(handler) = self.handler(bus, number)? else {
@@ -367,13 +392,29 @@ impl Cpu {
     /// Wait for a memory to open, before the instruction or the interrupt.
     #[cold]
     fn fetch_wait<Io>(&mut self, io: Io) -> Progress<Io> {
+        self.debug_fetch_waits();
         self.pending = Some(Pending::Fetch);
         Progress::Waiting(io)
     }
 
-    fn finish(&mut self, cycles: Cycles) -> Cycles {
+    pub(super) fn finish(&mut self, cycles: Cycles) -> Cycles {
         self.now += u64::from(cycles);
         cycles
+    }
+
+    /// Run `op`, whose registers exist, as the instruction at `at` with `len`
+    /// bytes.
+    #[inline]
+    pub(super) fn instruction_run<B: Bus>(
+        &mut self,
+        bus: &mut B,
+        op: u32,
+        at: u32,
+        len: u32,
+    ) -> Result<Progress<B::Io>, Trap> {
+        self.at = at;
+        self.pc = at.wrapping_add(len);
+        self.run(bus, op)
     }
 
     /// Run the 32-bit instruction `op`, whose registers exist.
@@ -458,8 +499,8 @@ impl Cpu {
             0x0000_0073 => return Err(Trap::Exception(Exception::MachineCall)),
             0x0010_0073 => return Err(Trap::Exception(Exception::Breakpoint)),
             0x3020_0073 => return Ok(Progress::Done(self.trap_return(bus)?)),
-            // WFI. Section 5.1.
-            0x1050_0073 => {
+            // Section 5.1.
+            WFI => {
                 self.sleep_enter()?;
                 return Ok(Progress::Done(BASE));
             }
@@ -477,7 +518,14 @@ impl Cpu {
             0b11 => Update::Clear(value),
             _ => return Err(ILLEGAL),
         };
-        let old = self.csrs.access((op >> 20) as u16, update).map_err(|refused| match refused {
+        let old = self.csr_access((op >> 20) as u16, update)?;
+        self.set_x(rd, old);
+        Ok(Progress::Done(BASE))
+    }
+
+    /// Access CSR `addr`, and return what it read.
+    pub(super) fn csr_access(&mut self, addr: u16, update: Update) -> Result<u32, Trap> {
+        self.csrs.access(addr, update).map_err(|refused| match refused {
             Refused::Illegal => ILLEGAL,
             Refused::Unmodelled(what) => {
                 Trap::Fault(ComponentFault::Unsupported { pc: self.at, what })
@@ -485,9 +533,7 @@ impl Cpu {
             Refused::Undefined(what) => {
                 Trap::Fault(ComponentFault::Unpredictable { pc: self.at, what })
             }
-        })?;
-        self.set_x(rd, old);
-        Ok(Progress::Done(BASE))
+        })
     }
 
     /// Read a register of the core's own, in the last cycle of a load. `None`
@@ -495,7 +541,8 @@ impl Cpu {
     fn own_read(&mut self, addr: u32, size: Size) -> Result<Option<u32>, ComponentFault> {
         if SYSTICK.contains(&addr) {
             word_check(size)?;
-            let cycle = self.now + u64::from(ACCESS) - 1;
+            let now = self.now + u64::from(ACCESS) - 1;
+            let cycle = self.debug.stopped().unwrap_or(now);
             return self.systick.read(addr, cycle).map(Some);
         }
         if PFIC.contains(&addr) {
@@ -509,7 +556,13 @@ impl Cpu {
     fn own_write(&mut self, addr: u32, size: Size, value: u32) -> Result<bool, ComponentFault> {
         if SYSTICK.contains(&addr) {
             word_check(size)?;
-            self.systick.write(addr, value, self.now + u64::from(ACCESS))?;
+            match self.debug.stopped() {
+                None => self.systick.write(addr, value, self.now + u64::from(ACCESS))?,
+                Some(cycle) => {
+                    self.systick.write(addr, value, cycle)?;
+                    self.systick.stop(cycle);
+                }
+            }
             return Ok(true);
         }
         if PFIC.contains(&addr) {
@@ -572,6 +625,11 @@ impl Cpu {
         self.sleep = Some(Sleep::Interrupt);
         self.deep = deep.then_some(DeepSleep::Entering);
         Ok(())
+    }
+
+    /// End any sleep that the peripherals have not heard of.
+    pub(super) fn sleep_end(&mut self) {
+        (self.sleep, self.deep) = (None, None);
     }
 
     /// Take a core that is in deep sleep a step further, to what this returns
@@ -744,7 +802,7 @@ impl Cpu {
 /// RISC-V unprivileged ISA 20191213, section 4.2, reserves the encodings that
 /// name another. The core takes them as illegal instructions. No test on
 /// hardware settles it yet.
-fn registers_exist(op: u32) -> bool {
+pub(super) fn registers_exist(op: u32) -> bool {
     let [has_rd, has_rs1, has_rs2] = match op & 0x7F {
         opcode::LUI | opcode::AUIPC | opcode::JAL => [true, false, false],
         opcode::JALR | opcode::LOAD | opcode::OP_IMM => [true, true, false],

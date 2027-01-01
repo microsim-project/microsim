@@ -16,6 +16,9 @@
 //! it wakes. One that knows how long the chip takes to wake then halts the
 //! core for that time, with [`BusCx::core_halt`].
 //!
+//! The peripheral that [`Layout::hears_core`] names is the chip's debug module,
+//! which puts the core in its debug mode: see [`debug`](super::debug).
+//!
 //! [`BusCx::core_halt`]: microsim_core::peripheral::BusCx::core_halt
 
 pub use microsim_core::chip::layout::{Layout, Memory};
@@ -23,9 +26,11 @@ use microsim_core::chip::{
     self, BuildError, Core, IoAccess, Machine, Request, Step, SupplyPin, Wiring, layout,
 };
 pub use microsim_core::chip::{Chip, Io};
+use microsim_core::peripheral::Signal;
 use microsim_core::{ComponentFault, Lines, sim};
 
 use super::cpu::DeepSleep;
+use super::debug::DebugStep;
 use super::{Bus, Config, Cpu, DEEP_SLEEP};
 use crate::encoding::opcode;
 use crate::{Answer, Cycles, Progress, Size};
@@ -185,10 +190,11 @@ impl Core for Cpu {
         if layout.has_second_core() {
             return refuse("a second core is not modelled for a QingKe V2A".into());
         }
-        if layout.core_hearer().is_some() {
-            return refuse("a peripheral hears the core, but a QingKe V2A tells it nothing".into());
+        let mut cpu = Cpu::new(config);
+        if let Some(module) = layout.core_hearer() {
+            cpu.debug_module_set(module);
         }
-        Ok(layout.machine(Cpu::new(config), None))
+        Ok(layout.machine(cpu, None))
     }
 
     fn now(&self) -> u64 {
@@ -210,6 +216,18 @@ impl Core for Cpu {
             return Ok(Step::Waiting(Cpu::now(self), Request::Reset(what)));
         }
         self.lines_set(lines.low());
+        if self.debug.active {
+            let start = Cpu::now(self);
+            match self.debug_advance(&mut InstructionBus { mem, chip, start })? {
+                Some(DebugStep::Running) => return Ok(Step::Running),
+                Some(DebugStep::Idle) => return Ok(Step::Idle(1)),
+                Some(DebugStep::Waiting((cycle, access))) => {
+                    return Ok(Step::Waiting(cycle, Request::Access(access)));
+                }
+                Some(DebugStep::Tell(request)) => return Ok(Step::Waiting(start, request)),
+                None => {}
+            }
+        }
         let was_deep = self.deep_sleep();
         match self.deep_sleep_advance()? {
             Some(DeepSleep::Asleep) if was_deep == Some(DeepSleep::Asleep) => {
@@ -247,6 +265,9 @@ impl Core for Cpu {
         _: &mut Memory,
         _: &Chip,
     ) -> Result<Step, ComponentFault> {
+        if self.debug_told() {
+            return answer.map(|_| Step::Running);
+        }
         match self.deep_sleep() {
             // The peripherals have heard of it.
             Some(DeepSleep::Asleep) => answer.map(|_| Step::Idle(1)),
@@ -259,6 +280,12 @@ impl Core for Cpu {
     /// QingKeV2_Processor_Manual V1.3, section 5.2.
     fn event_receive(&mut self) {
         Cpu::event_receive(self);
+    }
+
+    /// The chip's debug module has something for the core: see
+    /// [`to_core`](super::debug::to_core).
+    fn signal(&mut self, signal: Signal) {
+        self.debug_signal(signal);
     }
 
     fn has_work(&mut self, lines: &Lines) -> bool {

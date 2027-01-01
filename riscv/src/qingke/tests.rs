@@ -552,12 +552,13 @@ fn a_csr_the_manual_does_not_list_stops_the_run() {
     assert_eq!(fault(asm!("csrrs a0, mhartid, zero")), expected);
 }
 
-/// QingKeV2_Processor_Manual V1.3, chapter 6.
+/// RISC-V External Debug Support Version 0.13.2, section 4.8: the CSRs at 0x7B0
+/// to 0x7B3 "are only accessible from Debug Mode".
 #[test]
-fn a_csr_of_the_debug_mode_stops_the_run() {
-    let what = "a CSR of the debug mode";
-    let expected = ComponentFault::Unsupported { pc: 0, what };
-    assert_eq!(fault(asm!("csrrs a0, 0x7b0, zero")), expected);
+fn a_csr_of_the_debug_mode_is_illegal_outside_it() {
+    for elf in [asm!("csrrs a0, 0x7b0, zero"), asm!("csrrw zero, 0x7b3, a0")] {
+        assert!(matches!(fault(elf), ComponentFault::InvalidOpcode { pc: 0, .. }));
+    }
 }
 
 /// STCLK and STE count the core's cycles. The count starts at the end of the

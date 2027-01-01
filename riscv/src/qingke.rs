@@ -3,17 +3,20 @@
 //! chip around them.
 //!
 //! The core runs RV32EC and WCH's own 16-bit loads and stores, XW. See [`cpu`]
-//! for what it does with the rest, and
-//! [`mcu`] for how a chip is built.
+//! for what it does with the rest, [`debug`] for its debug mode, and [`mcu`]
+//! for how a chip is built.
 
 pub mod bare;
 mod compressed;
 pub mod cpu;
 mod csr;
+pub mod debug;
 pub mod mcu;
 mod pfic;
 mod systick;
 
+#[cfg(test)]
+mod debug_tests;
 #[cfg(test)]
 mod interrupt_tests;
 #[cfg(test)]

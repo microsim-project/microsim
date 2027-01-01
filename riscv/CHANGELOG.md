@@ -12,6 +12,9 @@ What changes for users of `microsim-riscv`.
   It runs RV32EC and WCH's own XW. Its cycle counts are provisional. SysTick
   and the PFIC, the interrupt controller, are part of it, with nesting, the
   hardware's saving of registers and the handlers without a vector table.
+- The QingKe's debug mode, in the module `qingke::debug`: halting, resuming,
+  single steps, breakpoints by EBREAK, abstract commands and the program buffer.
+  The peripheral that `Layout::hears_core` names is the chip's debug module.
 - `hazard3::mcu`, a microcontroller with a Hazard3 core, of which chips are
   built. What `Config::user_refused` names is a bus error in U-mode. `Hart::new`
   makes the core alone, for a chip that builds around it itself.

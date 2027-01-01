@@ -530,14 +530,10 @@ fn a_vector_table_without_the_cores_own_entries_is_refused() {
 }
 
 #[test]
-fn a_second_core_and_one_that_is_heard_are_refused() {
+fn a_second_core_is_refused() {
     let mut builder = plain();
     builder.second_core(SecondCore::default());
     assert_eq!(refused(builder), "a second core is not modelled for a QingKe V2A");
-    let mut builder = plain();
-    let hearer = builder.unmapped("HEARER", Async::new(SlowRegs, answer_slowly));
-    builder.hears_core(hearer);
-    assert_eq!(refused(builder), "a peripheral hears the core, but a QingKe V2A tells it nothing");
 }
 
 // ---- deep sleep ----
