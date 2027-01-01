@@ -158,6 +158,11 @@ impl Requests {
         if cycle <= self.since { self.before } else { self.after }
     }
 
+    /// The edge of the latest change, if that is after the edge `cycle`.
+    pub(crate) fn coming(&self, cycle: u64) -> Option<u64> {
+        (self.since > cycle).then_some(self.since)
+    }
+
     /// Request `lines` from the edge after `cycle`.
     pub(crate) fn set(&mut self, cycle: u64, lines: u32) {
         if lines == self.after {

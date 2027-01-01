@@ -38,8 +38,13 @@
 //! every cycle. An access to a register at the clock edge `c` comes after
 //! the cycles before `c` and before cycle `c`: a word written to a TX FIFO
 //! at `c` can be pulled in cycle `c`, and an instruction written to
-//! SMx_INSTR executes in cycle `c`, or in the first after it in which the
-//! divider pulses.
+//! SMx_INSTR executes in cycle `c`, whether the divider pulses or not. What
+//! a write of CTRL does comes a cycle later: a state machine that it enables
+//! first executes in cycle `c + 1`. A divider that it restarts pulses in cycle
+//! `c + 1` and not in cycle `c`. A new divisor counts from a pulse in cycle
+//! `c + 1` or later, and the room that a read of an RX FIFO makes can be pushed
+//! into from that cycle too. The datasheet gives none of these, which are as
+//! measured on an RP2040 B1.
 //!
 //! "There is a register stage between each state machine and the pin
 //! mapping logic, and a register stage between the input mapping logic and
@@ -51,7 +56,7 @@
 //! cycles later, as the datasheet says.
 //!
 //! The interrupts follow what the block's registers are at an edge, and
-//! are requested from the next, as the timer's and the UART's are.
+//! are requested from the second edge after it, as measured on an RP2040 B1.
 //!
 //! The state machines catch up when a register is accessed, and [`run`]
 //! works out ahead when the pins or the interrupts next change and waits
@@ -59,10 +64,6 @@
 //! read. A state machine that waits in the same state, such as a stalled
 //! PULL, is skipped over rather than executed for every cycle, and so are
 //! the cycles in which no divider pulses.
-// TODO: check on hardware at which cycle a word written to a TX FIFO, a
-// read of an RX FIFO, a write of IRQ and an instruction written to
-// SMx_INSTR reach the state machines. The model has them at the cycle of
-// the access.
 
 mod clkdiv;
 mod sm;
@@ -280,6 +281,15 @@ impl Outputs {
     }
 }
 
+/// A write that the state machines see from the cycle `from` on, of `value` to
+/// the register at `offset`.
+#[derive(Clone, Copy)]
+struct Late {
+    from: u64,
+    offset: u32,
+    value: u32,
+}
+
 #[derive(Clone)]
 pub(crate) struct Pio {
     /// 0 for PIO0 and 1 for PIO1.
@@ -294,6 +304,8 @@ pub(crate) struct Pio {
     sms: [StateMachine; 4],
     /// SM_ENABLE of CTRL.
     enabled: u8,
+    /// A write of CTRL or SMx_CLKDIV that the state machines do not see yet.
+    late: Option<Late>,
     /// The IRQ flags.
     irq: u8,
     bypass: u32,
@@ -336,6 +348,7 @@ impl Pio {
             instructions: [0; INSTRUCTIONS],
             sms: [0, 1, 2, 3].map(StateMachine::new),
             enabled: 0,
+            late: None,
             irq: 0,
             bypass: 0,
             out: 0,
@@ -380,10 +393,13 @@ impl Pio {
     /// skipped.
     fn advance(&mut self, until: u64, pins: &mut dyn Pins) {
         let (start, mut quiet) = (self.cycle, 0);
-        while self.failed.is_none() && self.active() & !quiet != 0 {
+        while self.failed.is_none() && (self.active() & !quiet != 0 || self.late.is_some()) {
             match self.next_cycle() {
                 Some(next) if next < until => self.cycle = next,
                 _ => break,
+            }
+            if self.late_take(self.cycle) {
+                quiet = 0;
             }
             let (changed, executed) = self.step(pins);
             if changed {
@@ -404,12 +420,55 @@ impl Pio {
         forced.fold(self.enabled, |active, (index, _)| active | 1 << index)
     }
 
-    /// The first cycle from [`Pio::cycle`] on in which the clock divider of
-    /// a state machine that may execute pulses.
+    /// The first cycle from [`Pio::cycle`] on in which a state machine
+    /// executes, as its clock divider pulses or it has an instruction written
+    /// to SMx_INSTR, or in which they see a late write.
     fn next_cycle(&mut self) -> Option<u64> {
         let (active, cycle) = (self.active(), self.cycle);
-        let pulses = (0..4).filter(|index| active >> index & 1 != 0);
-        pulses.map(|index| self.dividers[index].next(cycle, self.sms[index].clkdiv)).min()
+        let executing = (0..4).filter(|index| active >> index & 1 != 0);
+        let executing = executing.map(|index| match self.sms[index].forced {
+            Some(_) => cycle,
+            None => self.dividers[index].next(cycle, self.sms[index].clkdiv),
+        });
+        executing.chain(self.late.map(|late| late.from.max(cycle))).min()
+    }
+
+    /// Have the state machines see a late write if they do by `cycle`, and say
+    /// whether there was one.
+    fn late_take(&mut self, cycle: u64) -> bool {
+        let Some(Late { from, offset, value }) = self.late.take_if(|late| late.from <= cycle)
+        else {
+            return false;
+        };
+        if let Some((index, _)) = sm_register(offset) {
+            // The divider runs on from where it is, with the new divisor from
+            // its next pulse.
+            let sm = &mut self.sms[index];
+            self.dividers[index].next(from, sm.clkdiv);
+            sm.clkdiv = value;
+            return true;
+        }
+        self.enabled = (value & 0xF) as u8;
+        for (index, sm) in self.sms.iter_mut().enumerate() {
+            if value >> (4 + index) & 1 != 0 {
+                sm.restart();
+            }
+        }
+        true
+    }
+
+    /// Have the state machines see a write of `value` to the register at
+    /// `offset` from the cycle after `cycle`. One that they do not see yet,
+    /// written in the same cycle, is seen at once.
+    fn late_write(&mut self, offset: u32, value: u32, cycle: u64) {
+        self.late_take(u64::MAX);
+        self.late = Some(Late { from: cycle + 1, offset, value });
+    }
+
+    /// The write of the register at `offset` that the state machines do not see
+    /// yet.
+    fn late_at(&self, offset: u32) -> Option<u32> {
+        self.late.filter(|late| late.offset == offset).map(|late| late.value)
     }
 
     /// Execute one cycle, and say whether it changed anything.
@@ -423,10 +482,9 @@ impl Pio {
     ///
     /// Only the state machines whose clock divider pulses in the cycle
     /// execute: "The state machine is completely idle on cycles where clock
-    /// enable is low" (section 3.5.5). Returns whether the cycle changed
-    /// anything, and which state machines executed.
-    // TODO: check on hardware whether an instruction written to SMx_INSTR
-    // waits for the clock enable. The model has it wait.
+    /// enable is low" (section 3.5.5). An instruction written to SMx_INSTR does
+    /// not wait for that, as measured on an RP2040 B1. Returns whether the
+    /// cycle changed anything, and which state machines executed.
     fn step(&mut self, pins: &mut dyn Pins) -> (bool, u8) {
         let before = (self.sms, self.irq, self.out, self.oe, self.fdebug);
         let (cycle, mut executed) = (self.cycle, 0);
@@ -439,11 +497,12 @@ impl Pio {
         };
         let (mut set, mut clear) = (0, 0);
         for (index, sm) in self.sms.iter_mut().enumerate() {
-            if !self.dividers[index].pulses(cycle, sm.clkdiv) {
+            let pulse = self.dividers[index].pulses(cycle, sm.clkdiv);
+            if !pulse && sm.forced.is_none() {
                 continue;
             }
             executed |= 1 << index;
-            match sm.step(self.enabled >> index & 1 != 0, &mut env) {
+            match sm.step(self.enabled >> index & 1 != 0, pulse, &mut env) {
                 Ok(fx) => {
                     if let Some((mask, levels)) = fx.out {
                         self.out = self.out & !mask | levels;
@@ -476,13 +535,16 @@ impl Pio {
         let mut ahead = self.clone();
         let (start, mut quiet) = (ahead.cycle, 0);
         for _ in 0..LOOKAHEAD {
-            if ahead.active() & !quiet == 0 {
+            if ahead.active() & !quiet == 0 && ahead.late.is_none() {
                 return (None, pins.read);
             }
             let Some(next) = ahead.next_cycle() else {
                 return (None, pins.read);
             };
             ahead.cycle = next;
+            if ahead.late_take(next) {
+                quiet = 0;
+            }
             let outputs = (ahead.out, ahead.oe, ahead.lines(), ahead.words());
             let (changed, executed) = ahead.step(&mut pins);
             // A failure, at the edge after it, for the block to meet it.
@@ -522,10 +584,11 @@ impl Pio {
         lines.fold(0, |lines, line| lines | 1 << self.interrupts[line])
     }
 
-    /// Request the block's interrupts as they are at the edge `cycle`.
+    /// Request the block's interrupts as they are at the edge `cycle`, from the
+    /// second edge after it.
     fn request(&mut self, cycle: u64) {
         let lines = self.lines();
-        self.requests.set(cycle, lines);
+        self.requests.set(cycle + 1, lines);
     }
 
     /// Drive the block's outputs, its DREQs included.
@@ -634,6 +697,7 @@ pub(crate) async fn run(cx: Cx<Bus<Pio>>) {
             let _ = pio.block.catch_up(bus);
             let pads = &bus.shared::<Shared>().bank0;
             let (next, read) = pio.block.next_change(bus.nets, bus.clock, pads);
+            let next = next.into_iter().chain(pio.block.requests.coming(bus.cycle)).min();
             let inputs = (0..GPIOS).filter(|pin| read >> pin & 1 != 0);
             (next, inputs.map(|pin| pads[pin as usize].net).collect::<Vec<NetId>>())
         });
@@ -656,7 +720,7 @@ impl Block for Pio {
     fn read(&mut self, offset: u32, cx: &mut BusCx) -> Result<u32, Refused> {
         self.catch_up(cx)?;
         match offset {
-            CTRL => Ok(u32::from(self.enabled)),
+            CTRL => Ok(self.late_at(CTRL).map_or(u32::from(self.enabled), |value| value & 0xF)),
             FSTAT => Ok(self.fstat()),
             FDEBUG => Ok(self.fdebug),
             FLEVEL => Ok(self.flevel()),
@@ -669,6 +733,7 @@ impl Block for Pio {
                 let word = self.sms[index].rx.pop().ok_or(Refused::Unmodelled(
                     "a read of RXFn with the RX FIFO empty, whose data is undefined",
                 ))?;
+                self.sms[index].rx_read = Some(cx.cycle);
                 // A state machine may wait for the room.
                 cx.wake();
                 Ok(word)
@@ -693,7 +758,7 @@ impl Block for Pio {
                 let (index, register) = sm_register(offset).ok_or(Refused::NoModel)?;
                 let sm = &self.sms[index];
                 match register {
-                    CLKDIV => Ok(sm.clkdiv),
+                    CLKDIV => Ok(self.late_at(offset).unwrap_or(sm.clkdiv)),
                     EXECCTRL => Ok(sm.execctrl | if sm.exec_stalled { EXEC_STALLED } else { 0 }),
                     SHIFTCTRL => Ok(sm.shiftctrl),
                     ADDR => Ok(u32::from(sm.pc)),
@@ -711,13 +776,10 @@ impl Block for Pio {
         self.catch_up(cx)?;
         match offset {
             CTRL => {
-                self.enabled = (value & 0xF) as u8;
-                for (index, sm) in self.sms.iter_mut().enumerate() {
-                    if value >> (4 + index) & 1 != 0 {
-                        sm.restart();
-                    }
+                self.late_write(CTRL, value, cx.cycle);
+                for (index, divider) in self.dividers.iter_mut().enumerate() {
                     if value >> (8 + index) & 1 != 0 {
-                        self.dividers[index] = Divider::restarted(cx.cycle);
+                        *divider = Divider::restarted(cx.cycle + 1);
                     }
                 }
             }
@@ -767,10 +829,7 @@ impl Block for Pio {
                                 "a clock divider with INT 0 and FRAC not 0",
                             ));
                         }
-                        // The divider runs on from where it is, with the
-                        // new divisor from its next pulse.
-                        self.dividers[index].next(cx.cycle, sm.clkdiv);
-                        sm.clkdiv = value & CLKDIV_BITS;
+                        self.late_write(offset, value & CLKDIV_BITS, cx.cycle);
                     }
                     EXECCTRL => sm.execctrl = value & EXECCTRL_BITS,
                     SHIFTCTRL => {

@@ -195,6 +195,8 @@ pub(super) struct StateMachine {
     irq_waiting: bool,
     pub tx: Fifo,
     pub rx: Fifo,
+    /// The cycle of the last read of RXFn, in which its room is not seen yet.
+    pub rx_read: Option<u64>,
 }
 
 impl StateMachine {
@@ -227,6 +229,7 @@ impl StateMachine {
             irq_waiting: false,
             tx: Fifo::default(),
             rx: Fifo::default(),
+            rx_read: None,
         }
     }
 
@@ -259,6 +262,11 @@ impl StateMachine {
         }
     }
 
+    /// Whether a push in `cycle` meets a full RX FIFO.
+    fn rx_full(&self, cycle: u64) -> bool {
+        self.rx.len() + usize::from(self.rx_read == Some(cycle)) >= self.depths().1
+    }
+
     fn pull_thresh(&self) -> u8 {
         threshold(self.shiftctrl >> PULL_THRESH)
     }
@@ -284,7 +292,15 @@ impl StateMachine {
     /// always takes place on the first cycle of the attached instruction"
     /// (section 3.2.4), including one written to SMx_INSTR. A cycle that
     /// does not execute an OUT may autopull (section 3.5.4.2).
-    pub fn step(&mut self, enabled: bool, env: &mut Env) -> Result<Effects, Unmodelled> {
+    ///
+    /// `pulse` says whether the clock divider pulses. Without it, only an
+    /// instruction written to SMx_INSTR executes.
+    pub fn step(
+        &mut self,
+        enabled: bool,
+        pulse: bool,
+        env: &mut Env,
+    ) -> Result<Effects, Unmodelled> {
         let mut fx = Effects::default();
         if let Some(instruction) = self.forced.take() {
             if self.latch.is_some() {
@@ -310,7 +326,7 @@ impl StateMachine {
                 }
             }
             self.pins_write(enabled, Some(instruction), &mut fx);
-            if enabled && !is_out(instruction) {
+            if enabled && pulse && !is_out(instruction) {
                 self.autopull();
             }
             return Ok(fx);
@@ -502,7 +518,7 @@ impl StateMachine {
                     7 => self.osr,
                     _ => return Err("IN with a reserved source"),
                 };
-                Ok(self.shift_in(data, count, fx))
+                Ok(self.shift_in(data, count, self.rx_full(env.cycle), fx))
             }
             3 => {
                 // "if osr count >= threshold: if tx fifo not empty: osr =
@@ -543,7 +559,11 @@ impl StateMachine {
                 if arg & 0x1F != 0 {
                     return Err("PUSH or PULL with bits 4 to 0 not 0");
                 }
-                Ok(if arg >> 7 == 0 { self.push(arg, fx) } else { self.pull(arg, fx) })
+                Ok(if arg >> 7 == 0 {
+                    self.push(arg, self.rx_full(env.cycle), fx)
+                } else {
+                    self.pull(arg, fx)
+                })
             }
             5 => self.mov(arg, env, fx),
             6 => {
@@ -614,10 +634,9 @@ impl StateMachine {
     /// else: push(isr); isr = 0; isr count = 0" (section 3.5.4.1). RXSTALL
     /// is for "an IN with autopush enabled" that "stalled on full RX FIFO"
     /// (table 379). A stalled IN shifts nothing: it executes again in the
-    /// next cycle (section 3.2.4), and samples its source again.
-    // TODO: check on hardware which sample an IN that stalls on autopush
-    // pushes, the first or the last.
-    fn shift_in(&mut self, data: u32, count: u32, fx: &mut Effects) -> Outcome {
+    /// next cycle (section 3.2.4), and samples its source again. An RP2040 B1
+    /// pushes the last sample too.
+    fn shift_in(&mut self, data: u32, count: u32, full: bool, fx: &mut Effects) -> Outcome {
         let data = data & mask(count);
         let isr = match (count, self.shiftctrl & IN_SHIFTDIR != 0) {
             (32, _) => data,
@@ -627,7 +646,7 @@ impl StateMachine {
         let isr_count = (u32::from(self.isr_count) + count).min(32) as u8;
         if self.shiftctrl & AUTOPUSH == 0 || isr_count < self.push_thresh() {
             (self.isr, self.isr_count) = (isr, isr_count);
-        } else if self.rx.len() == self.depths().1 {
+        } else if full {
             fx.fdebug |= RXSTALL << self.index;
             return Outcome::Stalled;
         } else {
@@ -653,20 +672,19 @@ impl StateMachine {
     }
 
     /// PUSH (section 3.4.6.2).
-    fn push(&mut self, arg: u32, fx: &mut Effects) -> Outcome {
+    fn push(&mut self, arg: u32, full: bool, fx: &mut Effects) -> Outcome {
         let (if_full, block) = (arg >> 6 & 1 != 0, arg >> 5 & 1 != 0);
         if if_full && self.isr_count < self.push_thresh() {
             return DONE;
         }
-        if self.rx.len() == self.depths().1 {
+        if full {
             fx.fdebug |= RXSTALL << self.index;
             if block {
                 return Outcome::Stalled;
             }
             // "The ISR is still cleared to all-zeroes". The datasheet
-            // does not say what becomes of the shift count, which the
-            // model clears as a PUSH that takes place does.
-            // TODO: check on hardware.
+            // does not say what becomes of the shift count, which an RP2040 B1
+            // clears as a PUSH that takes place does.
         } else {
             self.rx.push(self.isr);
         }

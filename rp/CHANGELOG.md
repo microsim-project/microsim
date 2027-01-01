@@ -36,6 +36,12 @@ What changes for users of `microsim-rp`.
   peripherals and the interrupts, as on an RP2040 B1. It was a fault, and still
   is for an I2C. A high pin has a falling edge as its input is disabled, and a
   rising one as it is enabled.
+- RP2040: a write of a PIO's CTRL takes effect a cycle later than it did, as on
+  an RP2040 B1: a state machine first executes in the cycle after the write that
+  enables it, and CLKDIV_RESTART takes the clock enable of its own cycle away. A
+  stalled PUSH completes a cycle later after a read of the RX FIFO, and the
+  interrupts are requested a cycle later. An instruction written to SMx_INSTR
+  does not wait for the clock divider.
 - RP2040: the SIO's divider has its results 8 cycles after the write of an
   operand, and not 9, so that a fixed delay of 8 cycles is enough.
 - A division by zero, the signed one of 0x80000000 by -1, an addition of more

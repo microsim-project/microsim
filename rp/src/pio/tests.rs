@@ -164,12 +164,13 @@ fn pins(base: u32, count: u32) -> u32 {
     count << 26 | count << 20 | base << 15 | base << 5 | base
 }
 
-/// Enable state machines `mask` of PIO0, and return the cycle of the
-/// write, the first they execute.
-fn enable(chip: &mut Standalone, mask: u32) -> u64 {
-    let cycle = chip.cycles();
-    write(chip, CTRL, mask);
-    cycle
+/// Write `value` to PIO0's CTRL, and run to the first cycle that the state
+/// machines execute with it, the one after the write, which it returns.
+fn enable(chip: &mut Standalone, value: u32) -> u64 {
+    let first = chip.cycles() + 1;
+    write(chip, CTRL, value);
+    run_to(chip, first);
+    first
 }
 
 /// Run the chip until the edge `cycle`.
@@ -1016,12 +1017,12 @@ fn an_instruction_written_to_instr_takes_one_cycle_of_a_running_program() {
     write(&mut chip, SM0_EXECCTRL, wrap(program.wrap_bottom, program.wrap_top));
     write(&mut chip, SM0_PINCTRL, pins(OUT, 1));
     let start = enable(&mut chip, 1);
-    run_to(&mut chip, start + 4);
-    // SET X, 1 [7], in cycle start + 4, in place of the SET PINS, 0 due then,
+    run_to(&mut chip, start + 5);
+    // SET X, 1 [7], in cycle start + 5, in place of the SET PINS, 1 due then,
     // which follows in the next cycle.
     write(&mut chip, SM0_INSTR, 0xE721);
     run_to(&mut chip, start + 12);
-    assert_eq!(wave(&chip, OUT, start + 2, 8), "HLHHLHLH");
+    assert_eq!(wave(&chip, OUT, start + 2, 8), "HLHLLHLH");
 }
 
 /// A flag set and cleared by two state machines in the same cycle is set.
@@ -1065,7 +1066,7 @@ fn sm_restart_clears_the_isr_but_not_x() {
         write(&mut chip, SM0_INSTR, instruction);
         run_for(&mut chip, 1);
     }
-    write(&mut chip, CTRL, 1 << 4);
+    enable(&mut chip, 1 << 4);
     // PUSH, MOV ISR, X and PUSH.
     for instruction in [0x8020, 0xA0C1, 0x8020] {
         write(&mut chip, SM0_INSTR, instruction);
@@ -1237,7 +1238,7 @@ fn the_blocks_request_interrupts_7_to_10() {
     {
         let (mut chip, _) = chip();
         chip.write(block + intf, Size::Word, 0x100).unwrap();
-        run_for(&mut chip, 2);
+        run_for(&mut chip, 4);
         let pending: Vec<u32> = (0..26).filter(|&n| chip.cpu.scs.is_pending(IRQ0 + n)).collect();
         assert_eq!(pending, [irq], "{block:#x} {intf:#x}");
     }
@@ -1590,7 +1591,7 @@ fn a_reset_of_the_chip_stops_the_pio_driving() {
     write(&mut chip, SM0_PINCTRL, pins(OUT, 1));
     // SET PINDIRS, 1.
     write(&mut chip, SM0_INSTR, 0xE081);
-    run_for(&mut chip, 2);
+    run_for(&mut chip, 4);
     let oe = chip.nets().find("PIO0_OE2").unwrap();
     assert_eq!(chip.nets().level(oe), Level::High);
     assert!(chip.cpu.scs.is_pending(IRQ0 + 7));
@@ -2345,12 +2346,13 @@ fn a_fractional_divisor_extends_some_periods() {
     assert_eq!(wave(&chip, OUT, start, 14), "ZLLHHHLLHHHLLH");
 }
 
-/// CLKDIV_RESTART restarts a divider in the cycle of the write, whatever its
+/// CLKDIV_RESTART restarts a divider in the cycle after the write, whatever its
 /// phase.
 ///
 /// RP2040-datasheet build 4c5ccacb2c2f table 377: CLKDIV_RESTART, "Restart a
 /// state machine's clock divider from an initial phase of 0", and
-/// "CLKDIV_RESTART can be written to whilst the state machine is running".
+/// "CLKDIV_RESTART can be written to whilst the state machine is running". The
+/// datasheet does not give the cycle, which is an RP2040 B1's.
 #[test]
 fn clkdiv_restart_restarts_a_running_divider() {
     let (mut chip, _) = chip();
@@ -2397,8 +2399,9 @@ fn a_divider_runs_on_while_its_state_machine_is_disabled() {
 /// RP2040-datasheet build 4c5ccacb2c2f table 377: "Clock dividers are
 /// free-running", and CLKDIV_RESTART "is useful to resynchronise clock dividers
 /// after the divisors (SMx_CLKDIV) have been changed on-the-fly".
-// TODO: check on hardware whether a period under way when the divisor changes ends with the old
-// divisor. The model has it so.
+///
+/// That a period under way ends with the old divisor, also one that begins in
+/// the cycle of the write, is not in the datasheet: an RP2040 B1 does so.
 #[test]
 fn a_change_of_the_divisor_keeps_the_phase() {
     let (mut chip, _) = chip();
@@ -2408,12 +2411,12 @@ fn a_change_of_the_divisor_keeps_the_phase() {
     run_for(&mut chip, 30);
     // A change after an odd number of pulses of 2 cycles, so that the phase
     // differs from one of 4 cycles from `start`.
-    while (chip.cycles() - start).div_ceil(2).is_multiple_of(2) {
+    while (chip.cycles() + 1 - start).div_ceil(2).is_multiple_of(2) {
         run_for(&mut chip, 1);
     }
     let change = chip.cycles();
     write(&mut chip, SM0_CLKDIV, 4 << 16);
-    let pulse = start + 2 * (change - start).div_ceil(2);
+    let pulse = start + 2 * (change + 1 - start).div_ceil(2);
     run_for(&mut chip, 30);
     let again = enable(&mut chip, 1);
     run_to(&mut chip, again + 14);
@@ -2444,22 +2447,105 @@ fn a_slow_state_machine_runs_beside_a_stalled_one() {
     assert_eq!(toggles(&chip, start, 30), [1, 8, 15, 22, 29]);
 }
 
-/// An instruction written to SMx_INSTR executes in the next cycle in which the
-/// divider pulses.
+/// CLKDIV_RESTART takes the pulse of the cycle of its write away: with a
+/// divisor of 1, a state machine that runs misses that cycle.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f section 3.5.5: "The state machine is
-/// completely idle on cycles where clock enable is low". Table 390: an INT of 0
-/// is a divisor of 65536.
-// TODO: check on hardware whether an instruction written to SMx_INSTR waits for the clock enable.
+/// RP2040-datasheet build 4c5ccacb2c2f table 377 does not say so. An RP2040 B1
+/// does it.
 #[test]
-fn an_instruction_written_to_instr_waits_for_the_divider() {
+fn clkdiv_restart_takes_the_pulse_of_its_cycle_away() {
+    let (mut chip, _) = chip();
+    squarewave(&mut chip, 1 << 16);
+    let start = enable(&mut chip, 1);
+    run_to(&mut chip, start + 20);
+    let restart = enable(&mut chip, 1 | CLKDIV_RESTART);
+    run_to(&mut chip, restart + 10);
+    // Edge `restart` would show what cycle `restart - 1` did, that of the
+    // write.
+    assert_eq!(toggles(&chip, restart - 4, 8), [1, 2, 3, 5, 6, 7, 8]);
+}
+
+/// A write of CTRL enables a state machine from the cycle after it.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f section 3.5.5 does not give the cycle,
+/// which is an RP2040 B1's.
+#[test]
+fn a_state_machine_runs_from_the_cycle_after_the_write_that_enables_it() {
+    let (mut chip, _) = chip();
+    squarewave(&mut chip, 1 << 16);
+    let written = chip.cycles();
+    write(&mut chip, CTRL, 1);
+    assert_eq!(read(&mut chip, CTRL), 1);
+    run_to(&mut chip, written + 10);
+    assert_eq!(wave(&chip, OUT, written, 7), "ZZLHLHL");
+}
+
+/// A PUSH that waits for room in the RX FIFO completes in the cycle after the
+/// read that makes it.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f section 3.4.6.2: Block, "stall execution
+/// if RX FIFO is full". It does not give the cycle, which is an RP2040 B1's.
+#[test]
+fn a_stalled_push_completes_in_the_cycle_after_a_read_of_the_fifo() {
     let (mut chip, _) = chip();
     write(&mut chip, SM0_PINCTRL, pins(OUT, 1));
-    write(&mut chip, SM0_CLKDIV, 0);
-    let start = enable(&mut chip, CLKDIV_RESTART);
+    // SET PINDIRS, 1, and then PUSH and SET PINS, 1, which holds the pin high,
+    // as the RX FIFO is full again.
+    load(&mut chip, &[0xE081, 0x8020, 0x8020, 0x8020, 0x8020, 0x8020, 0xE001, 0x0007]);
+    enable(&mut chip, 1);
+    run_for(&mut chip, 20);
+    let read_at = chip.cycles();
+    read(&mut chip, RXF0);
     run_for(&mut chip, 10);
-    // SET PINDIRS, 1.
-    write(&mut chip, SM0_INSTR, 0xE081);
-    run_to(&mut chip, start + 65540);
-    assert_eq!(wave(&chip, OUT, start + 65530, 10), "ZZZZZZZLLL");
+    assert_eq!(wave(&chip, OUT, read_at, 5), "LLLHH");
+}
+
+/// An interrupt is requested from the second edge after the one at which its
+/// flag is set.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f does not give the delay. On an RP2040 B1
+/// the NVIC has the interrupt pending a cycle later than one requested from the
+/// next edge.
+#[test]
+fn an_interrupt_is_requested_from_the_second_edge_after_its_flag() {
+    for offset in 0..3 {
+        let (mut chip, _) = chip();
+        write(&mut chip, IRQ0_INTE, 0x100);
+        run_for(&mut chip, 10 + offset);
+        let written = chip.cycles();
+        write(&mut chip, IRQ_FORCE, 1);
+        while chip.cycles() < written + 8 {
+            run_for(&mut chip, 1);
+            let pending = chip.cpu.scs.is_pending(IRQ0 + 7);
+            let since = chip.cycles() - written;
+            if since == 3 {
+                // The instruction that ended may be one of two cycles, or not.
+                continue;
+            }
+            assert_eq!(pending, since > 3, "{since} cycles after the write");
+        }
+    }
+}
+
+/// An instruction written to SMx_INSTR executes in the cycle of the write, in
+/// which the divider need not pulse.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f section 3.5.7: "the state machine
+/// immediately decodes and executes that instruction". Section 3.5.5 has the
+/// state machine "completely idle on cycles where clock enable is low". An
+/// RP2040 B1 does not wait. Table 390: an INT of 0 is a divisor of 65536.
+#[test]
+fn an_instruction_written_to_instr_does_not_wait_for_the_divider() {
+    for enabled in [0, 1] {
+        let (mut chip, _) = chip();
+        write(&mut chip, SM0_PINCTRL, pins(OUT, 1));
+        write(&mut chip, SM0_CLKDIV, 0);
+        enable(&mut chip, enabled | CLKDIV_RESTART);
+        run_for(&mut chip, 10);
+        // SET PINDIRS, 1.
+        let written = chip.cycles();
+        write(&mut chip, SM0_INSTR, 0xE081);
+        run_for(&mut chip, 10);
+        assert_eq!(wave(&chip, OUT, written, 4), "ZLLL", "{enabled}");
+    }
 }

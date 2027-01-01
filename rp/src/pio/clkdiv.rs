@@ -44,8 +44,6 @@ impl Divider {
     /// A divider restarted at `cycle`: "Restart a state machine's clock
     /// divider from an initial phase of 0" (table 377). In figures 45 to
     /// 47, the clock enable is high in the first cycle.
-    // TODO: check on hardware in which cycle the first pulse after
-    // CLKDIV_RESTART comes. The model has it in the cycle of the restart.
     pub fn restarted(cycle: u64) -> Divider {
         Divider { next: cycle, total: 0 }
     }
