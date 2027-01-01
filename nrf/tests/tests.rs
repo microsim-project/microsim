@@ -23,6 +23,7 @@ mod ppi;
 mod pwm;
 mod qdec;
 mod qspi;
+mod radio;
 mod reset;
 mod rng;
 mod rtc;

@@ -34,10 +34,26 @@ const START_UP: Time = Time::from_us(128);
 /// tRNG,RAW and tRNG,BC.
 const BYTE: [Time; 2] = [Time::from_us(30), Time::from_us(120)];
 
+/// Random numbers that follow from a seed, by SplitMix64.
+#[derive(Clone, Copy)]
+pub(crate) struct Noise(u64);
+
+impl Noise {
+    pub fn new(seed: u64) -> Noise {
+        Noise(seed)
+    }
+
+    pub fn draw(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mixed = (self.0 ^ self.0 >> 30).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        let mixed = (mixed ^ mixed >> 27).wrapping_mul(0x94D0_49BB_1331_11EB);
+        mixed ^ mixed >> 31
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct Rng {
-    /// What the next number follows from.
-    state: u64,
+    noise: Noise,
     /// The time at which the next number is ready, if the RNG runs.
     ready: Option<Time>,
     /// DERCEN of CONFIG.
@@ -47,15 +63,7 @@ pub(crate) struct Rng {
 
 impl Rng {
     pub fn new(seed: u64) -> Rng {
-        Rng { state: seed, ready: None, is_corrected: false, value: 0 }
-    }
-
-    /// The next number, by SplitMix64.
-    fn draw(&mut self) -> u8 {
-        self.state = self.state.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mixed = (self.state ^ self.state >> 30).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        let mixed = (mixed ^ mixed >> 27).wrapping_mul(0x94D0_49BB_1331_11EB);
-        (mixed ^ mixed >> 31) as u8
+        Rng { noise: Noise::new(seed), ready: None, is_corrected: false, value: 0 }
     }
 
     fn byte(&self) -> Time {
@@ -84,7 +92,7 @@ impl Model for Rng {
 
     fn step(&mut self, io: &mut Io) -> Result<(), Refused> {
         self.ready = self.ready.map(|ready| ready + self.byte());
-        self.value = self.draw();
+        self.value = self.noise.draw() as u8;
         io.event(VALRDY);
         Ok(())
     }
@@ -113,6 +121,6 @@ impl Model for Rng {
     }
 
     fn reset(&mut self, initial: &Self, _: Reset, _: &mut BusCx) {
-        *self = Rng { state: self.state, ..initial.clone() };
+        *self = Rng { noise: self.noise, ..initial.clone() };
     }
 }

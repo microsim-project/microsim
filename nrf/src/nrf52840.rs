@@ -9,13 +9,14 @@
 //! RAM, which the chip has at two addresses (section 4.2). The RAM reads as
 //! zero after power-on.
 //!
-//! Of the peripherals, the CLOCK, the POWER, the NVMC, the UICR, the FICR, the
-//! GPIO, the GPIOTE, the SAADC, the TIMERs, the RTCs, the WDT, the PWMs, the
-//! UART, the UARTEs, the SPIs, the SPIMs, the SPISs, the TWIs, the TWIMs, the
-//! TWISs, the QSPI, the USBD, the TEMP, the RNG, the PPI, the EGUs and the
-//! FPU's interrupt have a model, whose modules list what they leave out. The
-//! others are on the bus without one: touching a register stops the run with a
-//! fault that names it.
+//! Of the peripherals, the CLOCK, the POWER, the NVMC, the UICR, the FICR,
+//! the GPIO, the GPIOTE, the SAADC, the COMP, the LPCOMP, the QDEC, the
+//! TIMERs, the RTCs, the WDT, the PWMs, the UART, the UARTEs, the SPIs, the
+//! SPIMs, the SPISs, the TWIs, the TWIMs, the TWISs, the QSPI, the USBD,
+//! the TEMP, the RNG, the RADIO, the ECB, the CCM, the AAR, the PPI, the
+//! EGUs and the FPU's interrupt have a model, whose modules list what they
+//! leave out. The others are on the bus without one: touching a register
+//! stops the run with a fault that names it.
 //!
 //! Firmware can bring contents for the UICR. The FICR has what production
 //! writes, some of which a test can choose with [`Config::ficr`].
@@ -75,6 +76,7 @@ use crate::ppi::{self, Ppi};
 use crate::pwm::{self, Pwm};
 use crate::qdec::Qdec;
 use crate::qspi::{self, Qspi};
+use crate::radio::{self, Radio};
 use crate::rng::Rng;
 use crate::rtc::Rtc;
 use crate::saadc::{self, Saadc};
@@ -441,7 +443,7 @@ impl Config {
         let (flash, ram) = ((flash, flash_size), (ram, ram_size));
         let temperature = self.temperature.clone();
         let reference = &Sim::component(sim, sim.component()).reference;
-        let seed = draw(sim.seed(), reference, "RNG");
+        let random = ["RNG", "RADIO"].map(|user| draw(sim.seed(), reference, user));
         let comparator = Comparator::new(sim, rails);
         let inputs = saadc::INPUTS.map(|pad| pads.get(pad).copied());
         let power = chip.peripherals.iter().find(|peripheral| peripheral.kind == "power");
@@ -466,7 +468,7 @@ impl Config {
             ficr,
             ficr_words: self.ficr_words.clone(),
             temperature,
-            seed,
+            random,
             shared,
         };
         for group in groups(&chip.peripherals) {
@@ -505,8 +507,9 @@ struct Parts<'a> {
     ficr_words: ficr::Words,
     /// The temperature of the die, if anybody gives one.
     temperature: Option<Measured<f64>>,
-    /// What the numbers of the RNG follow from.
-    seed: u64,
+    /// What the numbers of the RNG follow from, and the noise that the RADIO
+    /// hears.
+    random: [u64; 2],
     shared: Shared,
 }
 
@@ -679,11 +682,8 @@ impl Parts<'_> {
             ["gpio"] => {
                 // P1's registers follow P0's.
                 let port = usize::from(!name.starts_with("P0"));
-                self.model_add(
-                    builder,
-                    group,
-                    Gpio::new(port, self.base("gpiote")?, self.base("power")?),
-                );
+                let gpio = Gpio::new(port, self.base("gpiote")?, self.base("power")?);
+                self.model_add(builder, group, gpio);
             }
             ["comp", "lpcomp"] => self.model_add(builder, group, self.comp.clone()),
             ["mwu"] => self.model_add(builder, group, Mwu),
@@ -700,7 +700,11 @@ impl Parts<'_> {
                 self.shared.lfclk.users.push(group.base);
                 self.model_add(builder, group, Rtc::new(group.compares()));
             }
-            ["rng"] => self.model_add(builder, group, Rng::new(self.seed)),
+            ["radio"] => {
+                let radio = Radio::new(self.ram, self.random[1]);
+                self.task_add(builder, group, radio, radio::run);
+            }
+            ["rng"] => self.model_add(builder, group, Rng::new(self.random[0])),
             ["wdt"] => {
                 self.shared.lfclk.users.push(group.base);
                 self.model_add(builder, group, Wdt::new());
@@ -733,9 +737,7 @@ impl Parts<'_> {
                 let model = model.map_err(|register| format!("it has no {register}"))?;
                 self.model_add(builder, group, model);
             }
-            _ => {
-                builder.peripheral(&name, first, last, Unmodelled(registers));
-            }
+            _ => _ = builder.peripheral(&name, first, last, Unmodelled(registers)),
         }
         Ok(())
     }

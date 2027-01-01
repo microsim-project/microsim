@@ -214,11 +214,11 @@ fn the_fixed_channels_have_only_a_fork_to_set() {
 #[test]
 fn a_channel_to_a_task_without_a_model_faults_by_its_name() {
     let mut mcu = idle();
-    // RADIO, TASKS_TXEN.
-    connect(&mut mcu, 0, triggered(0, 0), 0x4000_1000);
+    // I2S, TASKS_START.
+    connect(&mut mcu, 0, triggered(0, 0), 0x4002_5000);
     mcu.set(trigger(0, 0), 1);
     let text = mcu.run(8).unwrap_err().to_string();
-    assert!(text.contains("RADIO: TASKS_TXEN is not modelled yet"), "{text}");
+    assert!(text.contains("I2S: TASKS_START is not modelled yet"), "{text}");
 }
 
 /// Nothing says what a channel does with another address.
