@@ -32,7 +32,7 @@ known.
 | [ATtiny1634][attiny1634] | the TWI's collisions, the comparator's hysteresis, the sampled brown-out detector, the hardware for touch sensing |
 | [ATtiny87, ATtiny167][attiny167] | the watchdog's clock monitoring, the current source, the output of the voltage reference |
 | [ATtiny43U][attiny43u] | the boost converter |
-| [ATtiny417][attiny417], [ATtiny814][attiny814], [ATtiny816][attiny816], [ATtiny817][attiny817], [ATtiny1614][attiny1614], [ATtiny1616][attiny1616], [ATtiny1617][attiny1617], [ATtiny3216][attiny3216], [ATtiny3217][attiny3217] | the touch controller, UPDI, external clocks, the sampled brown-out detector, the check of the flash before the program starts |
+| [ATtiny212][attiny212], [ATtiny214][attiny214], [ATtiny412][attiny412], [ATtiny414][attiny414], [ATtiny416][attiny416], [ATtiny417][attiny417], [ATtiny814][attiny814], [ATtiny816][attiny816], [ATtiny817][attiny817], [ATtiny1614][attiny1614], [ATtiny1616][attiny1616], [ATtiny1617][attiny1617], [ATtiny3216][attiny3216], [ATtiny3217][attiny3217] | the touch controller, UPDI, external clocks, the sampled brown-out detector, the check of the flash before the program starts |
 
 ### STMicroelectronics STM32, in `microsim-stm32`
 
@@ -168,6 +168,11 @@ These come with `microsim-board`, and other board files can use them by name:
 [attiny828]: https://www.microchip.com/en-us/product/attiny828
 [attiny1634]: https://www.microchip.com/en-us/product/attiny1634
 [attiny167]: https://www.microchip.com/en-us/product/attiny167
+[attiny212]: https://www.microchip.com/en-us/product/attiny212
+[attiny214]: https://www.microchip.com/en-us/product/attiny214
+[attiny412]: https://www.microchip.com/en-us/product/attiny412
+[attiny414]: https://www.microchip.com/en-us/product/attiny414
+[attiny416]: https://www.microchip.com/en-us/product/attiny416
 [attiny417]: https://www.microchip.com/en-us/product/attiny417
 [attiny814]: https://www.microchip.com/en-us/product/attiny814
 [attiny816]: https://www.microchip.com/en-us/product/attiny816

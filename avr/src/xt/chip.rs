@@ -777,6 +777,19 @@ impl<'a> Pads<'a> {
         port.expect("a pad has a port").base
     }
 
+    /// Whether the bit of PORTMUX that moves the signal `name` moves others to
+    /// pins of the chip, but there is no such pin for this one. Notes 3 and 4
+    /// to table 5-1 of DS40002287A.
+    fn is_astray(&self, name: &str) -> bool {
+        let moved = Selection::of(name, true, self.errata);
+        let functions = self.device.pads.iter().flat_map(|pad| &pad.functions);
+        let mut alternatives = functions.filter(|(_, is_alternative)| *is_alternative);
+        let has_own = alternatives.clone().any(|(signal, _)| signal == name);
+        !has_own
+            && alternatives
+                .any(|(signal, _)| moved.is_with(Selection::of(signal, true, self.errata)))
+    }
+
     /// The signal `name` as an output of a peripheral.
     fn output(&self, name: &str) -> Output {
         let index = self.signals.iter().position(|&signal| signal == name);
@@ -799,7 +812,7 @@ impl<'a> Pads<'a> {
         let places = self.device.pads.iter().zip(&self.pads).flat_map(|(pad, &(port, pin))| {
             let functions = pad.functions.iter().filter(|(signal, _)| signal == name);
             functions.map(move |&(_, is_alternative)| Place {
-                selection: Selection::of(name, is_alternative),
+                selection: Selection::of(name, is_alternative, self.errata),
                 port,
                 bit: pad.bit,
                 net: pin.net,
@@ -840,9 +853,10 @@ impl<'a> Pads<'a> {
             placed.pins[usize::from(pad.bit)] = Some(pin);
             functions.extend(pad.functions.iter().map(|(signal, is_alternative)| {
                 let index = self.signals.binary_search(&&signal[..]).expect("it has all");
-                let selection = Selection::of(signal, *is_alternative);
+                let selection = Selection::of(signal, *is_alternative, self.errata);
                 let is_event = signal.starts_with("EVSYS.");
-                port::Function { index: index as u32, bit: pad.bit, selection, is_event }
+                let is_astray = self.is_astray(signal);
+                port::Function { index: index as u32, bit: pad.bit, selection, is_event, is_astray }
             }));
         }
         let (port, drives) = port::new(placed, functions);
@@ -1411,7 +1425,7 @@ fn peripherals(
                 map.claim(virtual_base.into(), u32::from(virtual_base) + 3, id);
                 id
             }
-            "portmux" => peripherals.push(name, Storage::portmux(*base, device)),
+            "portmux" => peripherals.push(name, Storage::portmux(*base, device, bonded.errata)),
             "rstctrl" => peripherals.push(name, rstctrl::new(*base)),
             "sigrow" => {
                 let row = Identity::sigrow(peripheral, device.signature, *serial);

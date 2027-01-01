@@ -24,16 +24,17 @@ struct Chip {
     shown: u16,
 }
 
-/// One chip for each of Microchip's cores. DS40002204A, DS40002205A and
-/// DS40002288A, tables 6-1 and 6-2.
+/// One chip for each of Microchip's cores. DS40002204A, DS40002205A,
+/// DS40002287A and DS40002288A, tables 6-1 and 6-2.
 ///
 /// Of the ATtiny3217, with 32 KB of flash and 2 KB of SRAM, only 8 KB and 512
 /// bytes are compared. Its simulator acts as a chip of that size: it wraps the
 /// program counter, reads zeros from the flash above and mirrors the SRAM. Only
 /// its debugger's interface has the whole memories.
-const CHIPS: [Chip; 3] = [
+const CHIPS: [Chip; 4] = [
     Chip { name: "ATtiny1614", flash: 0x4000, ram: 0x800, shown: 0x3800 },
     Chip { name: "ATtiny3217", flash: 0x2000, ram: 0x200, shown: 0x3800 },
+    Chip { name: "ATtiny416", flash: 0x1000, ram: 0x100, shown: 0x3F00 },
     Chip { name: "ATtiny817", flash: 0x2000, ram: 0x200, shown: 0x3E00 },
 ];
 

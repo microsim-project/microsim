@@ -3,8 +3,9 @@
 Microchip's descriptions of the ATmega328P, 168P, 32U4, 2560 and 16U2, copied
 unchanged from the Microchip ATmega_DFP pack, version 3.6.299, and those of the
 ATtiny4, 5, 9, 10, 20, 40, 102, 104, 13A, 2313A, 4313, 24A, 44A, 84A, 25, 45,
-85, 261A, 461A, 861A, 48, 88, 441, 841, 828, 417, 814, 816, 817, 1614, 1616,
-1617, 3216, 3217, 1634, 87, 167 and 43U from the ATtiny_DFP pack, version 3.4.278.
+85, 261A, 461A, 861A, 48, 88, 441, 841, 828, 212, 214, 412, 414, 416, 417, 814,
+816, 817, 1614, 1616, 1617, 3216, 3217, 1634, 87, 167 and 43U from the ATtiny_DFP
+pack, version 3.4.278.
 The ATtiny861's is there for its pins, which that of the ATtiny861A leaves out.
 All are under the licence in `LICENSE.txt` (Apache-2.0).
 

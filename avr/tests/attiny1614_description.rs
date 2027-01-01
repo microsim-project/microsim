@@ -11,7 +11,12 @@ use crate::witness::{
 
 /// Each chip with the last two bytes of its signature, which is the device ID
 /// of section 6.10.2.1, and of table 6-4 in DS40002205A.
-const CHIPS: [(&str, [u8; 2]); 9] = [
+const CHIPS: [(&str, [u8; 2]); 14] = [
+    ("ATtiny212", [0x91, 0x21]),
+    ("ATtiny214", [0x91, 0x20]),
+    ("ATtiny412", [0x92, 0x23]),
+    ("ATtiny414", [0x92, 0x22]),
+    ("ATtiny416", [0x92, 0x21]),
     ("ATtiny417", [0x92, 0x20]),
     ("ATtiny814", [0x93, 0x22]),
     ("ATtiny816", [0x93, 0x21]),
@@ -169,14 +174,28 @@ fn the_other_chips_differ_from_their_atdfs_like_the_attiny1614() {
         "PC4: the ATDF's CPU.BREAK, not ours",
         "PC4: the ATDF's TCB1.WO0, not ours",
     ];
+    // DS40002287A table 5-2: LUT0-OUT is on PA6, and there is no port B.
+    let with_8_pins = [
+        "ATDF has VPORTB.DIR at 0x4",
+        "ATDF has VPORTB.OUT at 0x5",
+        "ATDF has VPORTB.IN at 0x6",
+        "ATDF has VPORTB.INTFLAGS at 0x7",
+        "PA6: CCL.LUT0_OUT, not in the ATDF",
+        "PA6: the ATDF's CCL.LUT0_OUT0, not ours",
+    ];
     // DS40002205A section 24.5.11: the chips with 32 KB of flash have CTRLD.
     let with_32_kb = "USART0.CTRLD: not in the ATDF";
     // DS40002288A table 5-1: what the chips with up to 8 KB do not have.
     let only_with_more = ["ADC1.", "AC1.", "AC2.", "TCB1.", "ADC0.VREFA", "AC0.P2", "AC0.P3"];
-    // Section 38.1: the codes with an R are the same parts on tape and reel. It
-    // does not have those with an ES.
+    // Section 38.1, and 37.1 of DS40002287A: the codes with an R are the same
+    // parts on tape and reel. It does not have those with an ES.
     for (name, own, parts) in [
-        ("ATtiny417", &with_24_pins[..], &["MF", "MN"][..]),
+        ("ATtiny212", &with_8_pins[..], &["SSF", "SSN"][..]),
+        ("ATtiny214", &[], &["SSF", "SSN"]),
+        ("ATtiny412", &with_8_pins, &["SSF", "SSN"]),
+        ("ATtiny414", &[], &["SSF", "SSN"]),
+        ("ATtiny416", &[], &["MF", "MN", "SF", "SN"]),
+        ("ATtiny417", &with_24_pins, &["MF", "MN"]),
         ("ATtiny814", &[], &["SSF", "SSN", "SSNES"]),
         ("ATtiny816", &[], &["MF", "MN", "MNES", "SF", "SN"]),
         ("ATtiny817", &with_24_pins, &["MF", "MN", "MNES"]),
@@ -187,12 +206,15 @@ fn the_other_chips_differ_from_their_atdfs_like_the_attiny1614() {
     ] {
         let has_32_kb = name.starts_with("ATtiny32");
         let is_small = name.len() == "ATtiny817".len();
-        let has_port_c = name != "ATtiny814";
+        let has_8_pins = is_small && name.ends_with('2');
+        let has_port_c = !has_8_pins && !(is_small && name.ends_with('4'));
+        let on_other_pins = ["PA4:", "PA5:", "PB"];
         // The ATDFs of those have the reset value of CRCSCAN.STATUS as it is.
         let is_shared = |other: &&str| {
             !(has_port_c && other.starts_with("ATDF has VPORTC."))
                 && !other.contains("part ")
                 && !(is_small && only_with_more.iter().any(|what| other.contains(what)))
+                && !(has_8_pins && on_other_pins.iter().any(|pin| other.starts_with(pin)))
                 && !(has_32_kb && other.starts_with("CRCSCAN.STATUS"))
         };
         let port_c = with_port_c.iter().filter(|_| has_port_c);
@@ -216,8 +238,8 @@ fn the_other_chips_differ_from_their_atdfs_like_the_attiny1614() {
 
 /// Sections 6.10.4.3 to 6.10.4.6 of DS40002204A give the fuses' default values
 /// with the reserved bits at 0. The ATDF has those at 1. Section 3.1.1 of
-/// DS80000887C and section 6.10.4.5 of DS40002288A have the values of SYSCFG0
-/// as shipped like the ATDF.
+/// DS80000887C and section 6.10.4.5 of DS40002287A and DS40002288A have the
+/// values of SYSCFG0 as shipped like the ATDF.
 #[test]
 fn the_fuses_differ_from_the_atdf_only_where_the_datasheet_says_so() {
     // Section 6.10.3: at offset 0x0A, after the fuses.

@@ -34,6 +34,9 @@ pub enum Erratum {
     CclLink,
     /// "D-latch is Not Functional".
     CclLatch,
+    /// "Selecting Alternative Output Pin for TCA0 Waveform Output 0-2 also
+    /// Changes Waveform Output 3-5".
+    PortmuxWaveforms,
     /// "Write Operation Lost if Consecutive Writes to Specific Address Spaces".
     LostWrite,
     /// "Any Write to the RTC.CTRLA Register Resets the RTC and PIT Prescaler".
@@ -69,20 +72,48 @@ pub enum Erratum {
 
 use Erratum::{
     AcFlag, AdcFreeRunning, AdcPendingEvent, AdcResultHigh, AdcSampleLength, CclLatch, CclLink,
-    LostWrite, RtcHalfPeriod, RtcPrescaler, RtcStopsPit, TcbCaptureHigh, TcbPrescaledClock,
-    TcdAutoUpdate, TcdFalseEvents, TwiExtraPulse, TwiQuickCommand, TwiStart, TwiTimeOut,
-    UsartFalseStart, UsartStartOfFrame,
+    LostWrite, PortmuxWaveforms, RtcHalfPeriod, RtcPrescaler, RtcStopsPit, TcbCaptureHigh,
+    TcbPrescaledClock, TcdAutoUpdate, TcdFalseEvents, TwiExtraPulse, TwiQuickCommand, TwiStart,
+    TwiTimeOut, UsartFalseStart, UsartStartOfFrame,
 };
 
 /// Each erratum of a document with the silicon revisions that have it.
 type Table = &'static [(Erratum, &'static str)];
 
-/// The tables of the chips that each is of.
+/// The tables with the chips that each is of. A chip may have several.
 const TABLES: &[(&[&str], Table)] = &[
+    (&["ATtiny212", "ATtiny214", "ATtiny412", "ATtiny414", "ATtiny416"], ATTINY212_214_412_414_416),
+    (&["ATtiny214", "ATtiny414", "ATtiny416"], ATTINY214_414_416),
     (&["ATtiny417", "ATtiny814", "ATtiny816", "ATtiny817"], ATTINY417_814_816_817),
     (&["ATtiny1614", "ATtiny1616", "ATtiny1617"], ATTINY1614_1616_1617),
     (&["ATtiny3216", "ATtiny3217"], ATTINY3216_3217),
 ];
+
+/// DS80000933D chapter 1, but for the erratum that those with 8 pins do not
+/// have.
+const ATTINY212_214_412_414_416: Table = &[
+    (AcFlag, "A"),
+    (AdcSampleLength, "A"),
+    (AdcPendingEvent, "ABC"),
+    (AdcResultHigh, "A"),
+    (AdcFreeRunning, "A"),
+    (CclLink, "ABC"),
+    (CclLatch, "ABC"),
+    (LostWrite, "ABC"),
+    (RtcPrescaler, "ABC"),
+    (RtcHalfPeriod, "ABC"),
+    (RtcStopsPit, "ABC"),
+    (TcbCaptureHigh, "A"),
+    (TcbPrescaledClock, "A"),
+    (TwiTimeOut, "A"),
+    (TwiStart, "A"),
+    (TwiExtraPulse, "A"),
+    (TwiQuickCommand, "A"),
+    (UsartFalseStart, "ABC"),
+];
+
+/// DS80000933D section 2.7.1, which is "Not applicable to 8-pin devices".
+const ATTINY214_414_416: Table = &[(PortmuxWaveforms, "ABC")];
 
 /// DS80000934B chapter 1. Revision B is the only one.
 const ATTINY417_814_816_817: Table = &[
@@ -150,11 +181,12 @@ impl Errata {
     /// Those of the silicon revision `revision` of `chip`, or that its document
     /// is not known.
     pub fn of(chip: &str, revision: &str) -> Result<Errata, String> {
-        let found = TABLES.iter().find(|(chips, _)| chips.contains(&chip));
-        let Some((_, table)) = found else {
+        let mut tables = TABLES.iter().filter(|(chips, _)| chips.contains(&chip)).peekable();
+        if tables.peek().is_none() {
             return Err(format!("the errata of {chip} are not known"));
-        };
-        let had = table.iter().filter(|(_, revisions)| revisions.contains(revision));
+        }
+        let listed = tables.flat_map(|(_, table)| *table);
+        let had = listed.filter(|(_, revisions)| revisions.contains(revision));
         Ok(had.fold(Errata(0), |errata, &(erratum, _)| errata.with(erratum)))
     }
 
@@ -205,6 +237,19 @@ mod tests {
         assert!(!has("A", UsartStartOfFrame) && has("C", UsartStartOfFrame));
         assert!(has("A", RtcStopsPit) && !has("C", RtcStopsPit));
         assert!(has("A", LostWrite) && has("C", LostWrite));
+    }
+
+    /// DS80000933D chapter 1 and section 2.7.1.
+    #[test]
+    fn the_erratum_of_portmux_is_not_that_of_a_chip_with_8_pins() {
+        for (chip, expected) in [("ATtiny212", false), ("ATtiny412", false), ("ATtiny416", true)] {
+            for revision in ["A", "B", "C"] {
+                let errata = Errata::of(chip, revision).unwrap();
+                assert_eq!(errata.has(PortmuxWaveforms), expected, "{chip} {revision}");
+                assert!(errata.has(CclLink) && !errata.has(TcdAutoUpdate), "{chip} {revision}");
+                assert_eq!(errata.has(TwiStart), revision == "A", "{chip} {revision}");
+            }
+        }
     }
 
     #[test]

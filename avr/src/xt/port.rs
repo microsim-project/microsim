@@ -214,6 +214,8 @@ pub struct Function {
     pub selection: Selection,
     /// It is an event output.
     pub is_event: bool,
+    /// PORTMUX moves it with others, but the datasheet does not say where to.
+    pub is_astray: bool,
 }
 
 /// Where a port is, and what its pins are.
@@ -616,8 +618,17 @@ impl Regs {
     /// Work out what the peripherals do to the pins.
     fn override_pins(&mut self) -> Result<(), PeripheralFault> {
         self.overrides = [Drives::default(); 8];
-        for (Function { bit, selection, is_event, .. }, drives) in &self.functions {
-            if *drives == Drives::default() || !selection.is_selected(self.multiplexer) {
+        for (Function { bit, selection, is_event, is_astray, .. }, drives) in &self.functions {
+            if *drives == Drives::default() {
+                continue;
+            }
+            if !selection.is_selected(self.multiplexer) {
+                if *is_astray {
+                    return Err(PeripheralFault::Undefined {
+                        what: "an output on an alternative pin that the datasheet does not give \
+                               (PORTMUX)",
+                    });
+                }
                 continue;
             }
             let pin = usize::from(*bit);

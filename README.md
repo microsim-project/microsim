@@ -101,7 +101,7 @@ graphical interface on top of this, but that is out of scope for Microsim.
 | `microsim-lpc` | Cortex-M33 | LPC55S69 (some peripherals) |
 | `microsim-nrf` | Cortex-M4 | nRF52840 (some peripherals) |
 | `microsim-ch32` | QingKe V2A (RV32EC) | CH32V003 (some peripherals) |
-| `microsim-avr` | AVR | ATmega328P, ATmega168P, ATmega32U4, ATmega2560, ATmega16U2, and 38 ATtinys, from the ATtiny4 to the ATtiny3217 |
+| `microsim-avr` | AVR | ATmega328P, ATmega168P, ATmega32U4, ATmega2560, ATmega16U2, and 43 ATtinys, from the ATtiny4 to the ATtiny3217 |
 | `microsim-stm8` | STM8 | STM8S003, STM8S103, STM8S105, STM8S207 |
 | `microsim-msp430` | MSP430 | MSP430G2553, MSP430FR2433 |
 | `microsim-wdc` | W65C02S | a board with W65C22s and W65C51Ns |

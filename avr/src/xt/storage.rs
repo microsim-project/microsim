@@ -6,6 +6,7 @@ use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
 
 use super::description::{Description, ModelledRegister};
+use super::errata::{Errata, Erratum};
 use super::pins::{Shared, Told};
 
 /// The general purpose I/O registers, which do nothing. DS40002204A section
@@ -43,11 +44,17 @@ impl Storage {
         Storage::new(base, &[0xFF; 4])
     }
 
-    /// The port multiplexer at `base` of `device`. DS40002204A sections 15.3.1
-    /// to 15.3.4. CTRLD has a bit for each TCB.
-    pub fn portmux(base: u16, device: &Description) -> Storage {
+    /// The port multiplexer at `base` of `device`, with `errata`. DS40002204A
+    /// sections 15.3.1 to 15.3.4. CTRLD has a bit for each TCB.
+    ///
+    /// CTRLC has none for WO4 and WO5 by DS40002287A section 15.3.3, whose
+    /// chips have the erratum, or have no pins for them.
+    pub fn portmux(base: u16, device: &Description, errata: Errata) -> Storage {
         let timers = device.peripherals.iter().filter(|other| other.kind == "tcb").count();
-        let bits = [0x37, 0x15, 0x3F, (1 << timers) - 1];
+        let mut functions = device.pads.iter().flat_map(|pad| &pad.functions);
+        let has_six = functions.any(|(signal, _)| signal == "TCA0.WO5")
+            && !errata.has(Erratum::PortmuxWaveforms);
+        let bits = [0x37, 0x15, if has_six { 0x3F } else { 0x0F }, (1 << timers) - 1];
         Storage { ports: device.port_bases(), ..Storage::new(base, &bits) }
     }
 

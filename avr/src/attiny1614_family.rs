@@ -37,6 +37,21 @@ const KINDS: [(&str, &str); 28] = [
     ("wdt", include_str!("../chips/attiny1614/wdt.toml")),
 ];
 
+/// The chip file of the ATtiny212.
+pub const ATTINY212: &str = include_str!("../chips/attiny1614/attiny212.toml");
+
+/// The chip file of the ATtiny214.
+pub const ATTINY214: &str = include_str!("../chips/attiny1614/attiny214.toml");
+
+/// The chip file of the ATtiny412.
+pub const ATTINY412: &str = include_str!("../chips/attiny1614/attiny412.toml");
+
+/// The chip file of the ATtiny414.
+pub const ATTINY414: &str = include_str!("../chips/attiny1614/attiny414.toml");
+
+/// The chip file of the ATtiny416.
+pub const ATTINY416: &str = include_str!("../chips/attiny1614/attiny416.toml");
+
 /// The chip file of the ATtiny417.
 pub const ATTINY417: &str = include_str!("../chips/attiny1614/attiny417.toml");
 
@@ -68,6 +83,31 @@ pub const ATTINY3217: &str = include_str!("../chips/attiny1614/attiny3217.toml")
 /// [`ATTINY1614`] or an altered copy of it.
 pub fn chip(text: &str) -> Result<Chip, Error> {
     microsim_desc::load(FAMILY, &KINDS, text)
+}
+
+/// The ATtiny212's description.
+pub fn attiny212() -> Result<Chip, Error> {
+    chip(ATTINY212)
+}
+
+/// The ATtiny214's description.
+pub fn attiny214() -> Result<Chip, Error> {
+    chip(ATTINY214)
+}
+
+/// The ATtiny412's description.
+pub fn attiny412() -> Result<Chip, Error> {
+    chip(ATTINY412)
+}
+
+/// The ATtiny414's description.
+pub fn attiny414() -> Result<Chip, Error> {
+    chip(ATTINY414)
+}
+
+/// The ATtiny416's description.
+pub fn attiny416() -> Result<Chip, Error> {
+    chip(ATTINY416)
 }
 
 /// The ATtiny417's description.

@@ -15,6 +15,7 @@ use microsim_core::sim::Time;
 use microsim_core::sim::net::{Drive, DriverId, InputId, Level, NetId, Nets};
 
 use super::divider::Divider;
+use super::errata::{Errata, Erratum};
 use super::vref::References;
 
 /// What the ports and the port multiplexer tell the peripherals.
@@ -151,8 +152,9 @@ pub struct Selection {
 
 impl Selection {
     /// Of the signal `name` on the pad that has it by default, or on the
-    /// alternative one. DS40002204A sections 15.3.1 to 15.3.4.
-    pub fn of(name: &str, is_alternative: bool) -> Selection {
+    /// alternative one, on silicon with `errata`. DS40002204A sections 15.3.1
+    /// to 15.3.4.
+    pub fn of(name: &str, is_alternative: bool, errata: Errata) -> Selection {
         let (peripheral, signal) = name.split_once('.').unwrap_or((name, ""));
         let channel = || signal.trim_end_matches("_OUT").chars().last()?.to_digit(10);
         let bit = match peripheral {
@@ -162,6 +164,8 @@ impl Selection {
             "USART0" => Some(8),
             "SPI0" => Some(10),
             "TWI0" => Some(12),
+            // With the erratum, the bit of WO0 to WO2 moves WO3 to WO5 too.
+            "TCA0" if errata.has(Erratum::PortmuxWaveforms) => channel().map(|n| 16 + n % 3),
             "TCA0" => channel().map(|n| 16 + n),
             "TCB0" => Some(24),
             "TCB1" => Some(25),
@@ -171,6 +175,11 @@ impl Selection {
         // An event output is on its only pad, once its bit is set.
         let is_set = is_alternative || peripheral == "EVSYS";
         Selection { mask, value: if is_set { mask } else { 0 } }
+    }
+
+    /// Whether the bit of PORTMUX that selects it selects `other` too.
+    pub fn is_with(self, other: Selection) -> bool {
+        self.mask != 0 && self == other
     }
 
     /// Whether PORTMUX's registers `multiplexer` select it.
