@@ -255,10 +255,11 @@ fn the_watchdog_loses_the_time() {
     write(&mut chip, WATCHDOG + 4, 2000);
     write(&mut chip, WATCHDOG, 1 << 30);
     let woken = sleep(&mut chip, host);
-    chip.advance_to(woken + DELAY + Time::from_us(900)).unwrap();
-    let left = read(&mut chip, WATCHDOG) & 0xFF_FFFF;
-    assert!((196..=204).contains(&left), "{left}");
+    // Nothing is selected, so it only sets TIMER in REASON as it fires.
+    chip.advance_to(woken + DELAY + Time::from_us(997)).unwrap();
     assert_eq!(read(&mut chip, WATCHDOG + 8), 0);
+    wait(&mut chip, Time::from_us(6));
+    assert_eq!(read(&mut chip, WATCHDOG + 8), 1);
 }
 
 /// Section 2.11.3: the DORMANT state stops all clocks, so the PWM and the PIO

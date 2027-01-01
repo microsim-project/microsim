@@ -149,8 +149,10 @@ What changes for users of `microsim-rp`.
 - RP2040: models the watchdog's counter, its reset of the chip by TRIGGER or as
   the counter reaches 0, REASON, and WDSEL of the power-on state machine and of
   RESETS. `watchdog_enable` and `watchdog_reboot` of the Pico SDK work. A
-  watchdog reset that leaves the clock generators alone is a fault. Before,
-  every access to these registers was.
+  watchdog reset that leaves the clock generators alone is a fault, but for one
+  with nothing selected, after which the chip goes on. CTRL.TIME reads as 0, as
+  on an RP2040 B1, whatever the datasheet says. Before, every access to these
+  registers was a fault.
 - RP2040: a write to the XOSC's STARTUP of the value that it holds is no longer
   a fault while the oscillator is enabled.
 - RP2040: a FREQ_RANGE of 0 enables the XOSC, which was a fault. CTRL and STARTUP

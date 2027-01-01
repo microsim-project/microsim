@@ -12,10 +12,11 @@
 // reset is done. Here it is at once.
 //!
 //! WDSEL picks peripherals for a [watchdog](crate::watchdog) reset to reset. It
-//! decides nothing here, as the watchdog resets that have a model reset them
-//! all, and it is reset with them.
+//! decides nothing if that resets the clock generators, as they all are reset
+//! then, WDSEL too. If that resets nothing, WDSEL has an RP2040 B1 reset those
+//! it picks for a moment. That has no model, and is a fault of the watchdog's.
 
-use microsim_core::peripheral::BusCx;
+use microsim_core::peripheral::{BusCx, Reset};
 use microsim_core::sim::Time;
 
 use crate::bus::{Block, Modelled, Refused};
@@ -220,6 +221,7 @@ impl Block for Resets {
             }
             WDSEL => {
                 self.wdsel = value & cx.shared::<Shared>().resets.all();
+                cx.shared_mut::<Shared>().resets_wdsel = self.wdsel;
                 Ok(())
             }
             // Read-only in table 205, which does not say what a write does.
@@ -232,15 +234,19 @@ impl Block for Resets {
         self.reads_at_aliases
     }
 
+    /// RESETS has no reset for itself.
+    fn reset(&mut self) {}
+
     /// The peripherals' resets are the chip's, which sets them all.
-    fn reset(&mut self) {
+    fn chip_reset(&mut self, _: Reset, cx: &mut BusCx) {
         self.wdsel = 0;
+        cx.shared_mut::<Shared>().resets_wdsel = 0;
     }
 }
 
 #[cfg(all(test, feature = "rp2040"))]
 mod tests {
-    use microsim_core::peripheral::{Reset, Size};
+    use microsim_core::peripheral::Size;
     use microsim_core::{ComponentFault, PeripheralFault};
 
     use super::*;

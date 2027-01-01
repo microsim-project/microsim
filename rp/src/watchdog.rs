@@ -11,10 +11,16 @@
 //! resets from the ring oscillator, the crystal oscillator or the clock
 //! generators on. The last is what the Pico SDK selects. All of them reset the
 //! processors and every peripheral that RESETS holds. A block before the first
-//! one keeps running as it is, so the oscillators can stay on. A reset that
-//! leaves the clock generators alone is a fault, and so is one with a divisor
-//! of `clk_ref` or `clk_sys`, as section 2.13.1 has "Clock dividers which must
-//! keep on running" and does not say what that keeps.
+//! one keeps running as it is, so the oscillators can stay on. With nothing
+//! selected, the RP2040's sets REASON and the chip goes on, as an RP2040 B1
+//! does, but for a fault if WDSEL of [RESETS](crate::resets) is set. Any other
+//! reset that leaves the clock generators alone is a fault, and so is one with
+//! a divisor of `clk_ref` or `clk_sys`, as section 2.13.1 has "Clock dividers
+//! which must keep on running" and does not say what that keeps.
+//!
+//! TIME of CTRL is to have "the current value" of the counter (section 4.7.3).
+//! On the RP2040 B1 it always read as 0, and so it does here. The Pico SDK says
+//! of it that it has "the last value set", "due to a h/w bug".
 //!
 //! The watchdog itself "is reset by rst_n_run", so all of its registers keep
 //! what they hold over its own reset. The scratch registers, SCRATCH0 to
@@ -44,9 +50,8 @@
 //!
 //! The block is polled and has no `async` function, as its wait depends on the
 //! clocks, and the chip polls it after each change of them.
-// TODO: check on hardware that ENABLE and WDSEL of the PSM are still set after
-// a watchdog reset, and that the counter stays at 0 then. TIME's step is of 2
-// at the tick here, where the RP2040 may take two steps of 1.
+// TODO: check on hardware what a LOAD of 0 does while the watchdog is enabled,
+// and whether any of what was measured on the RP2040 is so on the RP2350.
 
 use std::task::Waker;
 
@@ -94,6 +99,11 @@ pub(crate) struct Variant {
     has_tick: bool,
     /// How much a tick takes off the counter.
     step: u32,
+    /// It is known from a chip what it does where the datasheet does not say,
+    /// or is wrong. TIME and LOAD read as 0. It does nothing if it is enabled
+    /// with its counter at 0. If WDSEL of the state machine selects nothing, it
+    /// fires and the chip goes on.
+    measured: bool,
 }
 
 pub(crate) const RP2040: Variant = Variant {
@@ -102,6 +112,7 @@ pub(crate) const RP2040: Variant = Variant {
     has_tick: true,
     // Erratum RP2040-E1.
     step: 2,
+    measured: true,
 };
 
 /// RP2350 datasheet section 12.9. "The maximum setting is 0xffffff which
@@ -112,6 +123,7 @@ pub(crate) const RP2350: Variant = Variant {
     generator: ticks::WATCHDOG,
     has_tick: false,
     step: 1,
+    measured: false,
 };
 
 const UNDEFINED: &str = "the watchdog on a tick generator with CYCLES of 0";
@@ -119,7 +131,7 @@ const UNDEFINED: &str = "the watchdog on a tick generator with CYCLES of 0";
 /// The registers of the RP2040's, of which the RP2350's has all but the last.
 const REGISTERS: &[Modelled] = &[
     Modelled { name: "CTRL", offset: CTRL, reset: Some(PAUSE) },
-    // A read is a fault.
+    // A read is a fault on the RP2350.
     Modelled { name: "LOAD", offset: LOAD, reset: None },
     Modelled { name: "REASON", offset: REASON, reset: Some(0) },
     Modelled { name: "SCRATCH0", offset: SCRATCH0, reset: Some(0) },
@@ -196,7 +208,7 @@ impl Watchdog {
 
     /// Have the counter go on from `count` at `cx.cycle`.
     fn count_from(&mut self, count: u32, cx: &BusCx) -> Result<(), Refused> {
-        if self.ctrl & ENABLE != 0 && count == 0 {
+        if self.ctrl & ENABLE != 0 && count == 0 && !self.variant.measured {
             return Err(Refused::Unmodelled("a watchdog that is enabled with its counter at 0"));
         }
         self.count = count;
@@ -208,6 +220,14 @@ impl Watchdog {
     /// Reset what the PSM's WDSEL selects, for `reason`: "Logs the reason for
     /// the last reset" (table 569).
     fn fire(&mut self, reason: u32, cx: &mut BusCx) -> Result<(), Refused> {
+        if self.variant.measured && !cx.shared::<Shared>().watchdog_resets.any {
+            if cx.shared::<Shared>().resets_wdsel != 0 {
+                let what = "a watchdog reset of what WDSEL of RESETS selects alone";
+                return Err(Refused::Unmodelled(what));
+            }
+            (self.reason, self.count) = (reason, 0);
+            return Ok(());
+        }
         let (shared, now) = (cx.shared::<Shared>(), cx.clock.time_of_edge(cx.cycle));
         let leaves = shared.clocks.after_watchdog(shared.watchdog_resets, now);
         self.leaves = Some(leaves.map_err(Refused::Unmodelled)?);
@@ -240,8 +260,10 @@ impl Watchdog {
 impl Block for Watchdog {
     fn read(&mut self, offset: u32, cx: &mut BusCx) -> Result<u32, Refused> {
         match offset {
+            CTRL if self.variant.measured => Ok(self.ctrl),
             CTRL => Ok(self.ctrl | self.time(cx)?),
             // Type WF in table 568, which does not say what a read gives.
+            LOAD if self.variant.measured => Ok(0),
             LOAD => Err(Refused::Unmodelled("a read of a write-only register")),
             REASON => Ok(self.reason),
             TICK if self.variant.has_tick => {
@@ -264,6 +286,9 @@ impl Block for Watchdog {
                     true => self.fire(FORCE, cx),
                     false => Ok(()),
                 }
+            }
+            LOAD if value & TIME == 0 && self.ctrl & ENABLE != 0 => {
+                Err(Refused::Unmodelled("a LOAD of 0 while the watchdog is enabled"))
             }
             LOAD => self.count_from(value & TIME, cx),
             REASON => Err(Refused::Unmodelled("a write to a read-only register")),
@@ -401,11 +426,6 @@ mod tests {
         chip.write(CTRL, Size::Word, ENABLE).unwrap();
     }
 
-    /// TIME of CTRL.
-    fn time(chip: &mut Standalone) -> u32 {
-        chip.read(CTRL, Size::Word).unwrap() & 0xFF_FFFF
-    }
-
     /// Run the chip for `us` microseconds.
     fn run(chip: &mut Standalone, us: u64) {
         let until = chip.now() + Time::from_us(us);
@@ -460,17 +480,33 @@ mod tests {
         );
     }
 
-    /// CTRL and REASON have their reset values, and a read of LOAD is a fault.
+    /// CTRL and REASON have their reset values, and LOAD reads as 0.
     ///
     /// Tables 567 to 569: the PAUSE bits, 26 to 24 of CTRL, reset to 1, and the
     /// rest of CTRL and REASON to 0. LOAD has the type WF, and the datasheet
-    /// does not say what a read of it gives.
+    /// does not say what a read of it gives. It was 0 on an RP2040 B1.
     #[test]
     fn the_watchdog_starts_paused_with_no_reason() {
         let mut chip = crate::tests::chip();
         assert_eq!(chip.read(CTRL, Size::Word), Ok(0x0700_0000));
         assert_eq!(chip.read(REASON, Size::Word), Ok(0));
-        assert_eq!(chip.read(LOAD, Size::Word), Err(unmodelled("a read of a write-only register")));
+        chip.write(LOAD, Size::Word, 0x1234).unwrap();
+        assert_eq!(chip.read(LOAD, Size::Word), Ok(0));
+    }
+
+    /// TIME of CTRL reads as 0, with the counter stopped and while it counts.
+    ///
+    /// Section 4.7.3 says otherwise: "The current value can be seen in
+    /// CTRL.TIME". On an RP2040 B1 it was 0 in every read, before and after a
+    /// LOAD and while the watchdog counted.
+    #[test]
+    fn time_reads_as_0() {
+        let mut chip = chip();
+        chip.write(LOAD, Size::Word, 2000).unwrap();
+        assert_eq!(chip.read(CTRL, Size::Word), Ok(0x0700_0000));
+        chip.write(CTRL, Size::Word, ENABLE).unwrap();
+        run(&mut chip, 100);
+        assert_eq!(chip.read(CTRL, Size::Word), Ok(ENABLE));
     }
 
     /// The counter counts down by two at each tick while it is enabled, and
@@ -478,21 +514,24 @@ mod tests {
     ///
     /// Section B.6.1, RP2040-E1: "the counter is decremented twice per tick,
     /// instead of once per tick", on B0, B1 and B2. Table 567: "When not
-    /// enabled the watchdog timer is paused". Section 4.7.3: "The current value
-    /// can be seen in CTRL.TIME".
+    /// enabled the watchdog timer is paused". On an RP2040 B1, a LOAD of 1000
+    /// fired after 500 ticks.
     #[test]
     fn the_counter_loses_two_at_each_tick_while_it_is_enabled() {
         for revision in ["B0", "B1", "B2"] {
             let mut chip = chip_of(revision);
             chip.write(LOAD, Size::Word, 0xFF00_0000 | 1000).unwrap();
             run(&mut chip, 50);
-            assert_eq!(time(&mut chip), 1000, "{revision}");
+            // A tick is 2 us, so 500 of them are a millisecond.
             chip.write(CTRL, Size::Word, ENABLE).unwrap();
             run(&mut chip, 100);
-            assert_eq!(time(&mut chip), 900, "{revision}");
             chip.write(CTRL, Size::Word, 0).unwrap();
-            run(&mut chip, 100);
-            assert_eq!(time(&mut chip), 900, "{revision}");
+            run(&mut chip, 2000);
+            chip.write(CTRL, Size::Word, ENABLE).unwrap();
+            run(&mut chip, 896);
+            assert_eq!(chip.read(REASON, Size::Word), Ok(0), "{revision}");
+            run(&mut chip, 8);
+            assert_eq!(chip.read(REASON, Size::Word), Ok(1), "{revision}");
         }
     }
 
@@ -643,7 +682,6 @@ mod tests {
         // Half as many cycles to a tick: 900 ticks take 450 us.
         chip.write(TICK, Size::Word, 1 << 9 | 6).unwrap();
         run(&mut chip, 100);
-        assert!(time(&mut chip).abs_diff(2 * 700) <= 2);
         // clk_ref, and clk_sys with it, from the ring oscillator at 6.5 MHz:
         // 700 ticks of 6 cycles take 646 us.
         chip.write(CLK_REF_CTRL, Size::Word, 0).unwrap();
@@ -662,17 +700,16 @@ mod tests {
         enable(&mut chip, 200);
         run(&mut chip, 50);
         chip.write(TICK, Size::Word, 12).unwrap();
-        let before = time(&mut chip);
         run(&mut chip, 1000);
-        assert_eq!(time(&mut chip), before);
+        assert_eq!(chip.chip.last_reset(), None);
         chip.write(TICK, Size::Word, 1 << 9 | 12).unwrap();
         run(&mut chip, 60);
         assert!(chip.chip.last_reset().is_some());
     }
 
     /// The watchdog on a tick generator that is enabled with CYCLES of 0, as
-    /// after reset (table 571), and one that is enabled with its counter at 0
-    /// are faults, as the datasheet does not say what they do.
+    /// after reset (table 571), and a LOAD of 0 while it is enabled are faults,
+    /// as the datasheet does not say what they do.
     #[test]
     fn a_watchdog_whose_time_is_not_defined_is_not_modelled() {
         let mut chip = crate::tests::chip();
@@ -680,26 +717,70 @@ mod tests {
         let what = "the watchdog on a tick generator with CYCLES of 0";
         assert_eq!(chip.write(CTRL, Size::Word, ENABLE), Err(unmodelled(what)));
         let mut chip = self::chip();
-        let what = "a watchdog that is enabled with its counter at 0";
-        assert_eq!(chip.write(CTRL, Size::Word, ENABLE), Err(unmodelled(what)));
+        enable(&mut chip, 100);
+        let what = "a LOAD of 0 while the watchdog is enabled";
+        assert_eq!(chip.write(LOAD, Size::Word, 0), Err(unmodelled(what)));
     }
 
-    /// A watchdog reset is a fault if it leaves the clock generators alone, or
-    /// comes while one that keeps running has a divisor.
+    /// One that is enabled with its counter at 0 does not fire. The datasheet
+    /// does not say so: an RP2040 B1 had nothing new in REASON 10 us later.
+    #[test]
+    fn a_watchdog_enabled_at_0_does_not_fire() {
+        let mut chip = chip();
+        enable(&mut chip, 0);
+        run(&mut chip, 100);
+        assert_eq!(chip.read(REASON, Size::Word), Ok(0));
+        assert_eq!(chip.chip.last_reset(), None);
+    }
+
+    /// With nothing in WDSEL the watchdog fires, and the chip goes on.
     ///
-    /// Table 200: WDSEL resets to 0, so the watchdog resets nothing. Section
-    /// 2.13.1: "Clock dividers which must keep on running" are not reset with
-    /// the power-on state machine.
+    /// Table 200: WDSEL resets to 0. Table 569: TIMER is bit 0 of REASON, and
+    /// FORCE bit 1. An RP2040 B1 set each, and the later one alone stayed set.
+    #[test]
+    fn with_nothing_selected_the_chip_goes_on() {
+        let mut chip = chip();
+        chip.write(LOAD, Size::Word, 200).unwrap();
+        chip.write(CTRL, Size::Word, ENABLE).unwrap();
+        run(&mut chip, 90);
+        assert_eq!(chip.read(REASON, Size::Word), Ok(0));
+        run(&mut chip, 20);
+        assert_eq!(chip.read(REASON, Size::Word), Ok(1));
+        assert_eq!(chip.read(CTRL, Size::Word), Ok(ENABLE));
+        chip.write(CTRL, Size::Word, ENABLE | 1 << 31).unwrap();
+        assert_eq!(chip.read(REASON, Size::Word), Ok(2));
+        assert_eq!(chip.chip.last_reset(), None);
+    }
+
+    /// WDSEL of RESETS is a fault then. On an RP2040 B1 it had the watchdog
+    /// reset its peripherals alone, for a moment: RESET was 0 after a TRIGGER,
+    /// and a slice's TOP had its reset value.
+    ///
+    /// Table 204: WDSEL, at offset 0x004, with a bit for each.
+    #[test]
+    fn a_reset_of_what_wdsel_of_resets_selects_alone_is_not_modelled() {
+        let mut chip = chip();
+        chip.write(RESET + 4, Size::Word, 1 << 14).unwrap();
+        let what = "a watchdog reset of what WDSEL of RESETS selects alone";
+        assert_eq!(chip.write(CTRL, Size::Word, 1 << 31), Err(unmodelled(what)));
+    }
+
+    /// A watchdog reset is a fault if it resets blocks but leaves the clock
+    /// generators alone, or comes while one that keeps running has a divisor.
+    ///
+    /// Section 2.13.1: "Clock dividers which must keep on running" are not
+    /// reset with the power-on state machine.
     #[test]
     fn a_reset_that_leaves_the_clocks_alone_is_not_modelled() {
         let what = "a watchdog reset for which WDSEL of the PSM leaves the clock generators \
                     or RESETS alone";
-        for wdsel in [0, 1 << 3, 1 << 15] {
+        for wdsel in [1 << 3, 1 << 15] {
             let mut chip = chip();
             chip.write(WDSEL, Size::Word, wdsel).unwrap();
             assert_eq!(chip.write(CTRL, Size::Word, 1 << 31), Err(unmodelled(what)));
         }
         let mut chip = chip();
+        chip.write(WDSEL, Size::Word, 1 << 15).unwrap();
         chip.write(LOAD, Size::Word, 20).unwrap();
         chip.write(CTRL, Size::Word, ENABLE).unwrap();
         let until = chip.now() + Time::from_us(20);

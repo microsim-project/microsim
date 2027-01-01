@@ -172,6 +172,8 @@ struct Shared {
     sio_held: bool,
     /// What WDSEL of the power-on state machine has the watchdog reset.
     watchdog_resets: psm::WatchdogResets,
+    /// WDSEL of RESETS.
+    resets_wdsel: u32,
     /// How often the power-on state machine has put the SIO into reset.
     sio_resets: u32,
     /// It holds processor 1 in reset, and how often it has put it there.
@@ -260,6 +262,7 @@ impl Shared {
             accesses: busctrl::Accesses::default(),
             sio_held: false,
             watchdog_resets: psm::WatchdogResets::default(),
+            resets_wdsel: 0,
             sio_resets: 0,
             core_1_held: false,
             core_1_resets: 0,

@@ -48,6 +48,8 @@ const DONE: u32 = 0x00C;
 /// over one.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct WatchdogResets {
+    /// Anything at all.
+    pub(crate) any: bool,
     /// The RP2350's OTP, which has its place in the sequence before the
     /// oscillators.
     pub(crate) otp: bool,
@@ -124,6 +126,7 @@ impl Variant {
     fn watchdog_resets(&self, wdsel: u32) -> WatchdogResets {
         let resets = self.in_reset(0, wdsel);
         WatchdogResets {
+            any: resets != 0,
             otp: resets & self.otp != 0,
             rosc: resets & self.rosc != 0,
             xosc: resets & self.xosc != 0,
