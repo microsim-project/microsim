@@ -2,6 +2,7 @@
 //! 0553B.z.
 
 use super::*;
+use crate::v8m::cpu::cpuid;
 
 const MPU_TYPE: u32 = 0xE000_ED90;
 const MPU_CTRL: u32 = 0xE000_ED94;
@@ -111,14 +112,39 @@ fn a_region_the_mpu_does_not_have_is_unpredictable() {
     }
 }
 
-/// Sections D1.2.168, D1.2.173 and D1.2.175: MPU_CTRL[31:3],
-/// MPU_RNR[31:8] and, before ARMv8.1-M, MPU_RLAR[4] are RES0.
+/// As above for a Cortex-M33 r1p0, on which the boot ROM of the RP2350 writes
+/// 0xF0 to MPU_RNR and then counts on from the 0 that it reads. Of a region in
+/// bits \[3:0\] that there is not, nothing tells what becomes.
+#[test]
+fn an_r1p0_keeps_only_the_low_bits_of_the_region_number() {
+    let r1p0 = Config { cpuid: cpuid::CORTEX_M33_R1P0, ..Config::cortex_m33() };
+    let mut scs = scs::Scs::new(r1p0);
+    for (value, region) in [(3, 3), (0xF0, 0), (0x02CE_0700, 0), (0xF7, 7)] {
+        assert_eq!(set(&mut scs, MPU_RNR, value), None);
+        assert_eq!(get(&mut scs, MPU_RNR), region, "{value:#x}");
+    }
+    let what = "an MPU region number past the MPU's regions";
+    let fault = ComponentFault::Unpredictable { pc: 0x100, what };
+    assert_eq!(set(&mut scs, MPU_RNR, 8), Some(fault));
+}
+
+/// Section D1.2.173: before ARMv8.1-M bit 4 of MPU_RLAR is RES0. The Glossary
+/// leaves it to the implementation whether such a bit keeps what is written.
+/// The boot ROM of the RP2350, which runs on a Cortex-M33 r1p0, writes it and
+/// panics unless it reads as 0.
+#[test]
+fn the_reserved_bit_of_mpu_rlar_reads_as_zero_whatever_is_written() {
+    let mut scs = system(8);
+    assert_eq!(set(&mut scs, MPU_RLAR, 0x2008_1FF1), None);
+    assert_eq!(get(&mut scs, MPU_RLAR), 0x2008_1FE1);
+}
+
+/// Sections D1.2.168 and D1.2.175: MPU_CTRL[31:3] and MPU_RNR[31:8] are RES0.
 #[test]
 fn the_reserved_bits_have_no_model() {
     let cases = [
         (MPU_CTRL, 1 << 3, "MPU_CTRL's reserved bits"),
         (MPU_RNR, 1 << 8, "MPU_RNR's reserved bits"),
-        (MPU_RLAR, 1 << 4, "MPU_RLAR's reserved bit 4"),
     ];
     for (addr, value, what) in cases {
         assert_eq!(set(&mut system(8), addr, value), Some(ComponentFault::Unmodelled { what }));

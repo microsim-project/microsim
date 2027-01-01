@@ -12,7 +12,12 @@ What changes for users of `microsim-arm`.
 - An ARMv8-M core has the MPU: its regions decide on fetches, loads, stores,
   stacking, unstacking and lazy saves, and TT and TTT report them. Enabling it
   stopped the run before. A reserved encoding, and an exclusive access to
-  shareable memory, stop the run.
+  shareable memory without a global monitor, stop the run.
+- Breaking: `v8m::Config` has the new field `global_monitor`: where the chip has
+  a global exclusive monitor for the exclusive accesses to shareable memory, and
+  for all of them with ACTLR.EXTEXCLALL set.
+- CP10 of CPACR alone decides on the FPU of an ARMv8-M core, as on the chip. A
+  write with another value in CP11 stopped the run.
 - Breaking: `v8m::Config` has the new field `security`, with which an ARMv8-M
   core has the Security Extension. It starts in Secure state, with the
   registers, the SysTick, the MPU and the system exceptions of the Non-secure

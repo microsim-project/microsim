@@ -413,6 +413,7 @@ impl Config {
             mpu_regions,
             security,
             coprocessors: Vec::new,
+            global_monitor: None,
             stop_on_hard_fault: false,
             deep_sleep: false,
         })

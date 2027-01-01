@@ -31,6 +31,7 @@ mod security;
 use microsim_core::FindingKind;
 
 use super::coprocessor::{Port, Present};
+use super::monitor::{GlobalMonitor, Reservation, Stored};
 use super::mpu::is_device;
 use super::priority::{StateMasks, Target};
 use super::scs::{self, Scs};
@@ -143,6 +144,10 @@ pub struct Config {
     /// Makes the coprocessors that the chip adds to the core, CP0 to CP7, at
     /// each reset. `Vec::new` for none.
     pub coprocessors: fn() -> Vec<Port>,
+    /// The chip's global exclusive monitor, for exclusive accesses to shareable
+    /// memory, and for all with ACTLR.EXTEXCLALL set. Without one both stop the
+    /// run.
+    pub global_monitor: Option<GlobalMonitor>,
     /// Stop the run with [`ComponentFault::HardFault`] instead of running the
     /// HardFault handler, including for a fault that escalates to it. For
     /// machines without a vector table, and for finding the cause of a
@@ -176,6 +181,7 @@ impl Config {
             mpu_regions: 8,
             security: Security::Absent,
             coprocessors: Vec::new,
+            global_monitor: None,
             stop_on_hard_fault: false,
             deep_sleep: false,
         }
@@ -360,6 +366,9 @@ pub struct Cpu {
     /// in its Exclusive Access state. It "does not hold any physical
     /// address" (100230 0004-00 section B1.5).
     exclusive: Option<Size>,
+    /// What the chip's global exclusive monitor tracks for the core. Neither
+    /// CLREX nor an exception changes it.
+    reservation: Option<Reservation>,
     /// CONTROL.SPSEL: Thread mode uses the process stack.
     pub(super) spsel: bool,
     /// CONTROL.nPRIV: Thread mode is unprivileged.
@@ -462,6 +471,7 @@ impl Cpu {
             basepri: 0,
             faultmask: false,
             exclusive: None,
+            reservation: None,
             spsel: false,
             npriv: false,
             fpca: false,
@@ -1113,12 +1123,29 @@ impl Cpu {
         // 0004-00 section C.9).
         let ppb = (PPB_FIRST..=PPB_LAST).contains(&exclusive.addr);
         let mut tagged = if ppb { Some(exclusive.size) } else { self.exclusive };
-        self.mpu_exclusive_check(exclusive.addr)?;
+        let monitor = self.exclusive_monitor(exclusive.addr)?.filter(|_| !ppb);
+        let rights = Rights { secure: self.is_secure(), privileged: self.privileged() };
+        let load_store::Exclusive { load, addr, size, status, .. } = exclusive;
         let effect = exclusive.run(self, &mut tagged);
         if !ppb {
             self.exclusive = tagged;
         }
-        let effect = effect?;
+        let mut effect = effect?;
+        if let Some(monitor) = monitor {
+            let reservation = monitor.reservation(addr, size, rights);
+            if load {
+                self.reservation = reservation;
+            } else if let Effect::Access(Access::Store { then, .. }) = &mut effect {
+                match GlobalMonitor::store(reservation, &mut self.reservation) {
+                    Stored::Succeeds => {}
+                    Stored::Unsupported => *then = Then::SetReg(status, 1),
+                    Stored::ShotDown => {
+                        self.reg_set(status, 1);
+                        effect = Effect::Done;
+                    }
+                }
+            }
+        }
         self.effect(bus, effect)
     }
 

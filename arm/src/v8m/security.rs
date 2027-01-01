@@ -306,10 +306,10 @@ impl SecureRegisters {
                 return unpredictable("an SAU region number past the SAU's regions");
             }
             reg::SAU_RNR => self.sau_rnr = value,
-            reg::SAU_RBAR if value & RBAR_RES0 != 0 => {
-                return unmodelled("SAU_RBAR's reserved bits");
-            }
-            reg::SAU_RBAR => self.sau[region][0] = value,
+            // A bit that is RES0 may keep what is written (the Glossary, RES0).
+            // The Cortex-M33's here are "hardwired to 0": the boot ROM of the
+            // RP2350 writes them, and stops unless they read as 0.
+            reg::SAU_RBAR => self.sau[region][0] = value & !RBAR_RES0,
             reg::SAU_RLAR if value & RLAR_RES0 != 0 => {
                 return unmodelled("SAU_RLAR's reserved bits");
             }

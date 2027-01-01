@@ -6,6 +6,7 @@
 
 mod coprocessor;
 pub mod cpu;
+mod monitor;
 mod mpu;
 mod priority;
 pub mod scs;
@@ -16,6 +17,7 @@ mod tests;
 
 pub use coprocessor::{Context, Coprocessor, Instruction, Operation, Outcome, Port};
 pub use cpu::{Config, Cpu};
+pub use monitor::GlobalMonitor;
 pub use security::{Attribute, Idau, Purpose, Security};
 
 /// A microcontroller with an ARMv8-M core: a device in a

@@ -126,6 +126,9 @@ fn mask(size: Size) -> u32 {
 /// CFSR's BFARVALID.
 const BFARVALID: u32 = 1 << 15;
 
+/// ACTLR.EXTEXCLALL (100230 0004-00 section B2.2).
+const EXTEXCLALL: u32 = 1 << 29;
+
 /// CPACR's CP10 and CP11 fields (DDI 0553B.z section D1.2.14).
 const CPACR_FPU: u32 = 0x00F0_0000;
 
@@ -319,6 +322,8 @@ struct Bank {
     /// CPACR. DDI 0553B.z section D1.2.14 leaves it UNKNOWN at reset. Here they
     /// deny access, so that firmware that forgets to permit it finds out.
     cpacr: u32,
+    /// ACTLR, of which only EXTEXCLALL can be set.
+    actlr: u32,
     mpu: Mpu,
     /// FPCCR's bits in [`FPCCR_BANKED`].
     fpccr: u32,
@@ -337,7 +342,8 @@ impl Bank {
             ccr: 0,
             faults: Faults::default(),
             cpacr: 0,
-            mpu: Mpu::new(config.mpu_regions),
+            actlr: 0,
+            mpu: Mpu::new(config.mpu_regions, config.cpuid),
             fpccr: ASPEN,
             fpcar: 0,
             fpdscr: 0,
@@ -524,6 +530,17 @@ impl Scs {
     #[inline]
     pub(super) fn fetch_attribution(&self, addr: u32) -> Option<security::Attribution> {
         Some(self.both.as_ref()?.registers.fetch_attribution(addr, self.secure))
+    }
+
+    /// Whether ACTLR has every exclusive access leave the core, for the chip's
+    /// global monitor.
+    pub(super) fn exclusives_leave(&self) -> bool {
+        self.own.actlr & EXTEXCLALL != 0
+    }
+
+    /// The bits of ACTLR with a model: EXTEXCLALL, with a global monitor.
+    fn actlr_bits(&self) -> u32 {
+        if self.config.global_monitor.is_some() { EXTEXCLALL } else { 0 }
     }
 
     /// CPACR's field of coprocessor `number`, of the Secure state or of the
@@ -817,7 +834,8 @@ impl Scs {
             reg::ICTR => self.nvic.ictr(),
             // AFSR is not implemented (PM0264 rev 8 table 59), and STIR's INTID
             // "reads as zero" (D1.2.239).
-            reg::ACTLR | reg::CPPWR | reg::AFSR | reg::STIR => 0,
+            reg::CPPWR | reg::AFSR | reg::STIR => 0,
+            reg::ACTLR => self.own.actlr,
             nvic::ISER0..=nvic::IPR123 => self.nvic.read(offset).ok_or(unmodelled)?,
             reg::CPUID => self.config.cpuid,
             // PENDNMISET reads as "NMI exception pending" (D1.2.126).
@@ -907,11 +925,12 @@ impl Scs {
         match offset {
             // They disable parts of the core that the model does not have, and
             // let the FPU lose its state while it sleeps.
-            reg::ACTLR | reg::CPPWR if value != 0 => return unmodelled(name),
+            reg::CPPWR if value != 0 => return unmodelled(name),
+            reg::ACTLR if value & !self.actlr_bits() != 0 => return unmodelled(name),
+            reg::ACTLR => self.own.actlr = value,
             reg::ITNS0..=reg::ITNS15 => self.itns_write(8 * (offset - reg::ITNS0), value),
             // Read-only, or RAZ/WI.
             reg::ICTR
-            | reg::ACTLR
             | reg::CPPWR
             | reg::CPUID
             | reg::AFSR..=reg::ID_PFR1
@@ -958,7 +977,7 @@ impl Scs {
                 }
             }
             faults::reg::MMFAR => self.own.faults.write(offset, value),
-            reg::CPACR => self.own.cpacr = self.cpacr_check(value, pc)?,
+            reg::CPACR => self.own.cpacr = self.cpacr_fields(value),
             _ if self.config.security.is_present() && security::is_secure_only(offset) => {
                 self.secure_write(offset, value, pc)?;
             }
@@ -1145,22 +1164,15 @@ impl Scs {
     /// What CPACR keeps of `value`, written by the instruction at `pc`: the
     /// fields of the coprocessors that the state can have. The others are
     /// RAZ/WI.
-    fn cpacr_check(&self, value: u32, pc: u32) -> Result<u32, ComponentFault> {
+    ///
+    /// CP11 "is ignored", and CP10 decides. Where the two differ, CP11 reads
+    /// UNKNOWN (D1.2.14), and here as it was written. The Pico SDK sets CP10
+    /// alone.
+    fn cpacr_fields(&self, value: u32) -> u32 {
         let all = self.secure || !self.config.security.is_present();
         let present = if all { self.coprocessors.secure } else { self.coprocessors.non_secure };
         let fields = (0..8).filter(|n| present >> n & 1 != 0).fold(0, |all, n| all | 3 << (2 * n));
-        if !self.config.fpu {
-            return Ok(value & fields);
-        }
-        // "If the value of this field is not programmed to the same value as
-        // the CP10 field, then the value is UNKNOWN" (D1.2.14, CP11).
-        if value >> 20 & 3 != value >> 22 & 3 {
-            return Err(ComponentFault::Unpredictable {
-                pc,
-                what: "CPACR with CP10 and CP11 different",
-            });
-        }
-        Ok(value & (CPACR_FPU | fields))
+        value & if self.config.fpu { CPACR_FPU | fields } else { fields }
     }
 
     /// Read `size` of the Non-secure state's register at `offset`, as Secure

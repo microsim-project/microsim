@@ -138,7 +138,7 @@ pub(crate) struct Exclusive {
     /// The register to load or store.
     t: usize,
     /// The register for the status of a store.
-    d: usize,
+    pub status: usize,
 }
 
 /// Decode an exclusive load or store.
@@ -190,7 +190,7 @@ impl Exclusive {
         if !addr.is_multiple_of(size.bytes()) {
             return Err(core.raise(Raised::Unaligned, "an unaligned exclusive load or store"));
         }
-        Ok(Exclusive { load, addr, size, t, d })
+        Ok(Exclusive { load, addr, size, t, status: d })
     }
 
     /// Do what the local monitor, `tagged`, allows. It has the size of the
@@ -203,7 +203,7 @@ impl Exclusive {
         core: &mut C,
         tagged: &mut Option<Size>,
     ) -> Result<Effect, C::Trap> {
-        let Exclusive { load, addr, size, t, d } = self;
+        let Exclusive { load, addr, size, t, status: d } = self;
         if load {
             *tagged = Some(size);
             return Ok(Effect::Access(Access::load(t, addr, size, None)));

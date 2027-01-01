@@ -416,10 +416,21 @@ fn the_sau_keeps_its_regions_while_it_is_off() {
         assert_eq!(peek(&mut m, SAU_RLAR), 0x1000 * region + 0xFE3);
     }
     assert!(is_unpredictable(&poke(&mut m, SAU_RNR, 8)));
-    for (addr, value) in [(SAU_CTRL, 4), (SAU_RNR, 0x100), (SAU_RBAR, 0x10), (SAU_RLAR, 4)] {
+    for (addr, value) in [(SAU_CTRL, 4), (SAU_RNR, 0x100), (SAU_RLAR, 4)] {
         let fault = poke(&mut m, addr, value);
         assert!(matches!(fault, Err(ComponentFault::Unmodelled { .. })), "{addr:#x}");
     }
+}
+
+/// Section D1.2.226: bits \[4:0\] of SAU_RBAR are RES0. The Glossary leaves it
+/// to the implementation whether such a bit keeps what is written. The boot ROM
+/// of the RP2350, which runs on a Cortex-M33 r1p0, writes 0x4787 and panics
+/// unless it reads 0x4780.
+#[test]
+fn the_reserved_bits_of_sau_rbar_read_as_zero_whatever_is_written() {
+    let mut m = machine_in(SECURE, &[], &[]);
+    poke(&mut m, SAU_RBAR, 0x4787).unwrap();
+    assert_eq!(peek(&mut m, SAU_RBAR), 0x4780);
 }
 
 /// Section D1.2.229: without regions "SAU_CTRL.ENABLE behaves as RAZ/WI", and
@@ -474,7 +485,6 @@ fn secure_software_sets_up_the_registers_of_the_non_secure_state() {
         .unwrap();
         assert_eq!((m.cpu.r[2], m.cpu.r[4]), (value, peek(&mut before, own)));
     }
-    assert!(is_unpredictable(&write_in(SECURE, CPACR_NS, 0x0030_0000)));
     assert!(is_unpredictable(&write_in(SECURE, VTOR_NS, 0x40)));
     // A register without a model names itself.
     let what = "the core's DEMCR of the Non-secure state";

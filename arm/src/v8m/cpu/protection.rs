@@ -5,6 +5,7 @@
 //! that it touches: "each access to a different 32-byte aligned region makes a
 //! new MPU lookup" (100230 0004-00 section C.8).
 
+use super::super::monitor::GlobalMonitor;
 use super::super::mpu::{Found, is_device};
 use super::{Cpu, Fault, Raised, Thumb2, Trap, UNALIGNED_DEVICE, Violation};
 use crate::nvic::exception::{HARD_FAULT, MEM_MANAGE, SECURE_FAULT, USAGE_FAULT};
@@ -195,13 +196,18 @@ impl Cpu {
         Ok(())
     }
 
-    /// Exclusive accesses to shareable Normal memory use a global monitor,
-    /// outside the core (section B9.3), which no chip has a model of.
-    pub(super) fn mpu_exclusive_check(&self, addr: u32) -> Result<(), Trap> {
-        if self.mpu_is_on() && self.mpu_find(addr, self.privileged())?.shareable {
-            return Err(self.unsupported("an exclusive access to shareable memory"));
+    /// The global monitor that an exclusive access to `addr` uses, if any: one
+    /// to shareable Normal memory does (section B9.3), and with
+    /// ACTLR.EXTEXCLALL each does.
+    pub(super) fn exclusive_monitor(&self, addr: u32) -> Result<Option<GlobalMonitor>, Trap> {
+        let shareable = self.mpu_is_on() && self.mpu_find(addr, self.privileged())?.shareable;
+        if !shareable && !self.scs.exclusives_leave() {
+            return Ok(None);
         }
-        Ok(())
+        match self.config.global_monitor {
+            Some(monitor) => Ok(Some(monitor)),
+            None => Err(self.unsupported("an exclusive access to shareable memory")),
+        }
     }
 
     /// Check the stores or the loads of the `words` words of a stack frame from

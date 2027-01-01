@@ -10,7 +10,7 @@ use microsim_asm::thumb_asm;
 use microsim_core::ComponentFault;
 use microsim_loader::{EM_ARM, Segment, elf_parse};
 
-use super::{Config, Cpu, cpu, scs};
+use super::{Config, Cpu, GlobalMonitor, cpu, scs};
 use crate::bare::{FLASH_BASE, Machine, RAM_BASE, RAM_SIZE, Stop};
 use crate::{Answer, Bus, Size, all};
 
@@ -207,13 +207,19 @@ fn cpacr_keeps_only_the_access_rights_of_the_fpu() {
     assert_eq!(machine.cpu.scs.read(scs::reg::CPACR, Size::Word, 0, 0), Ok(0x00F0_0000));
 }
 
-/// Section D1.2.14, CP11: "If the value of this field is not programmed to
-/// the same value as the CP10 field, then the value is UNKNOWN."
+/// Section D1.2.14: CP10 "Defines the access rights for the Floating-point
+/// functionality", and of CP11, "The value in this field is ignored."
 #[test]
-fn cpacr_with_different_rights_for_cp10_and_cp11_is_unpredictable() {
-    let what = "CPACR with CP10 and CP11 different";
-    let fault = write(CPACR, 0x0030_0000).err();
-    assert_eq!(fault, Some(ComponentFault::Unpredictable { pc: CODE, what }));
+fn cp10_of_cpacr_alone_decides_on_the_fpu() {
+    let vmov =
+        code(thumb_asm!(cpu = "cortex-m33", ".fpu fpv5-sp-d16\n str r0, [r1]\n vmov s0, r0"));
+    let run = |cpacr| {
+        let mut machine = machine(&vmov);
+        (machine.cpu.r[0], machine.cpu.r[1]) = (cpacr, CPACR);
+        finish(machine, &vmov).map(|_| ())
+    };
+    assert_eq!(run(0x0030_0000), Ok(()));
+    assert!(run(0x00C0_0000).is_err());
 }
 
 /// Section D1.2.14: "Halfword and byte accesses are UNPREDICTABLE."
@@ -363,6 +369,72 @@ fn a_store_exclusive_matches_a_load_exclusive_of_any_address() {
     assert_eq!(machine.mem.peek(RAM_BASE + 0x100, Size::Word), Some(7));
     // The first store clears the monitor, and the second fails.
     assert_eq!((machine.cpu.r[2], machine.cpu.r[5]), (0, 1));
+}
+
+/// A core in a chip whose global monitor supports exclusive accesses in the
+/// first 256 bytes of the RAM, and with EXTEXCLALL set.
+fn with_global_monitor(code: &[u16]) -> M33 {
+    let monitor = GlobalMonitor { first: RAM_BASE, last: RAM_BASE + 0xFF, granule: 16 };
+    let mut machine = machine_with(Config { global_monitor: Some(monitor), ..stopping() }, code);
+    machine.cpu.scs.write(scs::reg::ACTLR, Size::Word, EXTEXCLALL, 0, 0).unwrap();
+    machine
+}
+
+/// 100230 section B2.2: bit 29 of ACTLR.
+const EXTEXCLALL: u32 = 1 << 29;
+
+/// 100230 section B2.2: with EXTEXCLALL "All memory requests" of exclusive
+/// instructions "respond to HEXOKAY", the answer of the chip's monitor. RP2350
+/// datasheet f6dffdf503a8 section 2.1.6: a store succeeds "to the same
+/// reservation granule", and elsewhere the monitor "shoots down the exclusive
+/// write". Outside the memory with support "exclusive writes aren't
+/// suppressed", and report failure.
+#[test]
+fn extexclall_leaves_exclusive_accesses_to_the_global_monitor() {
+    let pair = code(thumb_asm!(cpu = "cortex-m33", "ldrex r0, [r1]\n strex r2, r3, [r4]"));
+    for (load, store, status, stored) in [
+        (RAM_BASE, RAM_BASE, 0, 7),
+        (RAM_BASE, RAM_BASE + 0xC, 0, 7),
+        (RAM_BASE, RAM_BASE + 0x10, 1, 0),
+        (RAM_BASE + 0x100, RAM_BASE, 1, 0),
+        (RAM_BASE + 0x100, RAM_BASE + 0x100, 1, 7),
+    ] {
+        let mut machine = with_global_monitor(&pair);
+        (machine.cpu.r[1], machine.cpu.r[3], machine.cpu.r[4]) = (load, 7, store);
+        let machine = finish(machine, &pair).unwrap();
+        let found = (machine.cpu.r[2], machine.mem.peek(store, Size::Word));
+        assert_eq!(found, (status, Some(stored)), "{load:#x} and {store:#x}");
+    }
+}
+
+/// RP2350 datasheet f6dffdf503a8 section 2.1.6: a store succeeds if the load
+/// "was from the same security and privilege state", and "No other exclusive
+/// writes were performed by this PE since".
+#[test]
+fn a_reservation_is_for_one_store_of_the_same_privilege() {
+    let drop = code(thumb_asm!(
+        cpu = "cortex-m33",
+        "ldrex r0, [r1]\n msr CONTROL, r5\n isb\n strex r2, r3, [r1]\n strex r4, r3, [r1]"
+    ));
+    for (control, status) in [(0, 0), (1, 1)] {
+        let mut machine = with_global_monitor(&drop);
+        (machine.cpu.r[1], machine.cpu.r[5]) = (RAM_BASE, control);
+        let machine = finish(machine, &drop).unwrap();
+        assert_eq!((machine.cpu.r[2], machine.cpu.r[4]), (status, 1), "CONTROL = {control}");
+    }
+}
+
+/// 100230 section B2.2: ACTLR's other bits disable parts of the core, and
+/// EXTEXCLALL needs a monitor in the chip.
+#[test]
+fn actlr_has_only_extexclall_and_that_with_a_global_monitor() {
+    let nop = code(thumb_asm!(cpu = "cortex-m33", "nop"));
+    let mut machine = with_global_monitor(&nop);
+    assert_eq!(machine.cpu.scs.read(scs::reg::ACTLR, Size::Word, 0, 0), Ok(EXTEXCLALL));
+    let fault = Err(ComponentFault::Unmodelled { what: "the core's ACTLR" });
+    let set = |m: &mut M33, value| m.cpu.scs.write(scs::reg::ACTLR, Size::Word, value, 0, 0);
+    assert_eq!(set(&mut machine, EXTEXCLALL | 1 << 2).map(|_| ()), fault);
+    assert_eq!(set(&mut self::machine(&nop), EXTEXCLALL).map(|_| ()), fault);
 }
 
 /// 100230 section C.9: "Exclusive accesses to the PPB memory region

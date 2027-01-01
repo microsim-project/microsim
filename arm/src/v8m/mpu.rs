@@ -14,6 +14,8 @@ use std::ops::RangeInclusive;
 
 use microsim_core::ComponentFault;
 
+use super::cpu::cpuid::CORTEX_M33_R1P0;
+
 pub(super) mod reg {
     pub const TYPE: u32 = 0xD90;
     pub const CTRL: u32 = 0xD94;
@@ -95,16 +97,32 @@ pub(super) struct Mpu {
     regions: Vec<Region>,
     ctrl: u32,
     rnr: u32,
-    /// MPU_MAIR0 and MPU_MAIR1, once written.
+    /// MPU_MAIR0 and MPU_MAIR1, once they are known.
     mair: [Option<u32>; 2],
+    /// Bits \[31:4\] of MPU_RNR are hardwired to 0, as on the r1p0.
+    rnr_narrow: bool,
 }
+
+/// The bits of MPU_RNR that the Cortex-M33 r1p0 can have, of its at most 16
+/// regions.
+const RNR_NARROW: u32 = 0xF;
 
 impl Mpu {
     /// All but MPU_CTRL and MPU_RLAR.EN are UNKNOWN after reset (100230 0004-00
     /// table B3-2, and DDI 0553B.z section D1.2.173). They read as zero here. A
     /// region with attributes that were never written is a fault.
-    pub fn new(regions: u32) -> Mpu {
-        Mpu { regions: vec![Region::default(); regions as usize], ctrl: 0, rnr: 0, mair: [None; 2] }
+    ///
+    /// On the r1p0 MPU_MAIR0 and MPU_MAIR1 are 0 (RP2350 datasheet
+    /// f6dffdf503a8, tables 249 and 250). That chip's boot ROM relies on it.
+    pub fn new(regions: u32, cpuid: u32) -> Mpu {
+        let r1p0 = cpuid == CORTEX_M33_R1P0;
+        Mpu {
+            regions: vec![Region::default(); regions as usize],
+            ctrl: 0,
+            rnr: 0,
+            mair: [r1p0.then_some(0); 2],
+            rnr_narrow: r1p0,
+        }
     }
 
     /// Whether the regions matter to an access: MPU_CTRL.ENABLE, and HFNMIENA
@@ -219,6 +237,12 @@ impl Mpu {
                 return unpredictable("MPU_CTRL.HFNMIENA with the MPU disabled");
             }
             reg::CTRL => self.ctrl = value,
+            // An unimplemented region is CONSTRAINED UNPREDICTABLE. The boot
+            // ROM of the RP2350, on an r1p0, writes 0x02CE0700 and 0xF0, and
+            // works only if they read as 0.
+            reg::RNR if self.rnr_narrow && ((value & RNR_NARROW) as usize) < self.regions.len() => {
+                self.rnr = value & RNR_NARROW;
+            }
             reg::RNR if value > 0xFF => return unmodelled("MPU_RNR's reserved bits"),
             reg::RNR if value as usize >= self.regions.len() => {
                 return unpredictable("an MPU region number past the MPU's regions");
@@ -228,10 +252,10 @@ impl Mpu {
             reg::MAIR1 => self.mair[1] = Some(value),
             _ => match self.selected(offset) {
                 (region, false) => self.regions[region].rbar = value,
-                (_, true) if value & RLAR_RES0 != 0 => {
-                    return unmodelled("MPU_RLAR's reserved bit 4");
-                }
-                (region, true) => self.regions[region].rlar = value,
+                // A bit that is RES0 may keep what is written (the Glossary,
+                // RES0). This is "hardwired to 0": the boot ROM of the RP2350
+                // writes it, and stops unless it reads as 0.
+                (region, true) => self.regions[region].rlar = value & !RLAR_RES0,
             },
         }
         Ok(())

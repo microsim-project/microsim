@@ -730,8 +730,24 @@ fn a_lazy_save_is_checked_with_the_privilege_of_its_code() {
     }
 }
 
-/// Section B9.3: an exclusive access to shareable Normal memory needs a global
-/// monitor, which the core does not have. Its own does for the rest.
+/// Section B9.3: an exclusive access to shareable Normal memory uses the chip's
+/// global monitor, as with EXTEXCLALL.
+#[test]
+fn an_exclusive_access_to_shareable_memory_uses_the_global_monitor() {
+    let main = code(thumb_asm!(cpu = "cortex-m33", "ldrex r0, [r1]\n strex r2, r0, [r1]"));
+    let global_monitor = Some(GlobalMonitor { first: 0, last: 0, granule: 16 });
+    for (sh, status) in [(0b00, 0), (0b11, 1)] {
+        let region = (DATA, DATA + 0x1F, ANY | sh << 3, NORMAL);
+        let mut m = protected(&main, ENABLE | PRIVDEFENA, &[region]);
+        m.cpu.config.global_monitor = global_monitor;
+        m.cpu.r[1] = DATA;
+        run_to(&mut m, MAIN + 8);
+        assert_eq!(m.cpu.r[2], status);
+    }
+}
+
+/// As above in a chip whose monitor has no model. The core's own does for the
+/// rest.
 #[test]
 fn an_exclusive_access_to_shareable_memory_has_no_model() {
     let main = code(thumb_asm!(cpu = "cortex-m33", "ldrex r0, [r1]\n strex r2, r0, [r1]"));
