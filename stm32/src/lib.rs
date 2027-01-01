@@ -1380,7 +1380,7 @@ fn wake_up_pins(chip: &Chip, pins: &[String]) -> Result<BTreeMap<u32, Option<Str
             if number.contains('_') {
                 continue;
             }
-            let Ok(number @ 1..=6) = number.parse() else {
+            let Ok(number @ 0..=7) = number.parse() else {
                 return error(format!("{} is not a wake-up pin", function.signal));
             };
             if !pad.checked {
@@ -3433,7 +3433,7 @@ fLSI = { type = "frequency", typical = "32 kHz", checked = true }
     }
 
     #[test]
-    fn a_wake_up_pin_is_a_checked_pad_with_a_signal_wkup1_to_wkup6() {
+    fn a_wake_up_pin_is_a_checked_pad_with_a_signal_wkup0_to_wkup7() {
         let with = |signal: &'static str, checked: &'static str| {
             sample(move |text: &str| {
                 let signals = format!("signals = [\"EVENTOUT\", \"{signal}\"]");
@@ -3444,8 +3444,8 @@ fLSI = { type = "frequency", typical = "32 kHz", checked = true }
         assert_eq!(sample(unchanged).unwrap().wake_up_pins, BTreeMap::new());
         let pins = with("WKUP6", ", checked = true").unwrap().wake_up_pins;
         assert_eq!(pins, BTreeMap::from([(6, None)]), "the package has no pin for PA0");
-        let error = with("WKUP7", ", checked = true").unwrap_err();
-        assert_eq!(error.message, "WKUP7 is not a wake-up pin");
+        let error = with("WKUP8", ", checked = true").unwrap_err();
+        assert_eq!(error.message, "WKUP8 is not a wake-up pin");
         assert_eq!(with("WKUP1", "").unwrap_err().message, "pad PA0 is not checked");
     }
 
