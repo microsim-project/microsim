@@ -58,11 +58,12 @@ Only what the names do not say:
   that `just bench` prints. The one of the Game of Life is with its example.
 - `docs` is also a book, which `just book` builds with mdBook from `book.toml`.
   A new page needs a line in `docs/SUMMARY.md`. The examples in `docs/guide` are
-  doctests of `microsim`, which names each page in its `lib.rs`. `docs/theme` has
-  the book's colours, the script that draws its Mermaid diagrams and the one with
-  the list of versions. A push to `main` publishes it at
+  doctests of `microsim`, which names each page in its `lib.rs`. `docs/theme`
+  has the book's colours, the script that draws its Mermaid diagrams and the one
+  with the list of versions. A push to `main` publishes it at
   <https://microsim-project.github.io/microsim/>, in the folder `main` of the
-  site that `scripts/site.sh` builds, with the API documentation next to it.
+  site that `scripts/site.sh` builds, with the API documentation next to it. The
+  other folders are the documentation of the releases.
 - `resources` is a git submodule with the Microchip device packs and SVDs of
   other vendors. Some tests need it:
 
@@ -274,6 +275,11 @@ To release:
    READMEs and of `docs/guide/getting-started.md`.
 6. Publish the crates whose versions are new, and tag each as
    `microsim-core-v0.1.1`. `microsim` and `microsim-cli` share a tag, `v0.2.0`.
+7. Pushing that shared tag has `release.yml` create its release on GitHub, with
+   the book and the API documentation attached, and publish them on the site. If
+   it fails, run it again with `gh workflow run release.yml -f tag=v0.3.0`. To
+   take a version off the site, delete the archive from its release and run
+   `pages.yml`.
 
 ## Commits
 

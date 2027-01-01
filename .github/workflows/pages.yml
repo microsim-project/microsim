@@ -1,7 +1,8 @@
 name: Pages
 
-# Publishes the site that scripts/site.sh builds, with the book of docs/ and the
-# API documentation, at https://microsim-project.github.io/microsim/.
+# Publishes the site that scripts/site.sh builds, at
+# https://microsim-project.github.io/microsim/: the documentation of main, and that
+# of each release, which release.yml attaches to it. release.yml also starts this.
 # The repository's settings have GitHub Actions as the source of its Pages.
 
 on:
@@ -26,15 +27,16 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
-      # The toolchain of rust-toolchain.toml, and the nightly that flake.nix pins,
-      # for rustdoc's unstable options. Change the two together.
+      # The toolchain of rust-toolchain.toml.
       - run: rustup toolchain install
-      - run: rustup toolchain install nightly-2026-12-08 --profile minimal
       # The version that the book job of ci.yml has. Change the two together.
       - uses: taiki-e/install-action@v2.91.3
         with:
           tool: mdbook@0.5.3
-      - run: scripts/site.sh
+      - run: scripts/docs-download.sh target/releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - run: scripts/site.sh target/releases
       - uses: actions/upload-pages-artifact@v5.0.1
         with:
           path: target/site

@@ -1,11 +1,16 @@
 #!/usr/bin/env bash
-# Builds the site that GitHub Pages serves into target/site: the book in a folder
-# named after its version, with the API documentation in its folder rustdoc,
-# versions.json, which the book's list of versions comes from, and a front page
-# that leads to the latest release, or to main without one.
+# Builds the site that GitHub Pages serves into target/site: a folder with the
+# documentation of each version, versions.json, which the book's list of versions
+# comes from, and a front page that leads to the latest release, or to main
+# without one.
 #
-# Needs rustup, for the nightly that flake.nix has the date of.
+# Usage: scripts/site.sh [DIR]
+#
+# DIR has the documentation of the releases, from scripts/docs-download.sh. Without
+# it, the site has only main, which is built from what is checked out.
 set -euo pipefail
+
+releases="${1:+$(realpath "$1")}"
 
 cd "$(dirname "$0")/.."
 
@@ -13,34 +18,28 @@ site=target/site
 rm -rf "$site"
 mkdir -p "$site"
 
-mdbook build --dest-dir "$PWD/$site/main"
+scripts/docs.sh main "$site/main"
 
-# The published crates. The binary of microsim-cli has the name of the façade, so
-# the docs of both would be written to the same folder at once.
-crates="$(cargo metadata --no-deps --format-version 1 --locked |
-  jq -r '.packages[] | select(.publish != [] and .name != "microsim-cli") | .name')"
-packages=()
-for crate in $crates; do
-  packages+=(--package "$crate")
-done
+versions=()
+if [ -n "$releases" ]; then
+  shopt -s nullglob
+  for archive in "$releases"/microsim-docs-v*.tar.gz; do
+    version="$(basename "$archive" .tar.gz)"
+    version="${version#microsim-docs-}"
+    mkdir "$site/$version"
+    tar -xzf "$archive" -C "$site/$version" --strip-components=1
+    versions+=("$version")
+  done
+fi
 
-# Without the pages of the source, which would be half of the size, as GitHub Pages
-# allows 1 GB for all versions. That and the list of crates need a nightly.
-nightly="nightly-$(sed -n 's/.*rust-bin\.nightly\."\([0-9-]*\)".*/\1/p' flake.nix)"
-# A folder of its own, from scratch: rustdoc keeps the crates that it finds there,
-# and cargo does not write those again that it has built before.
-rm -rf target/rustdoc
-RUSTDOCFLAGS="-Z unstable-options --html-no-source --enable-index-page" \
-  cargo "+$nightly" doc --no-deps --all-features --locked --target-dir target/rustdoc \
-  "${packages[@]}"
-mv target/rustdoc/doc "$site/main/rustdoc"
-# Items that a crate re-exports from another have a link to their source still.
-find "$site/main/rustdoc" -name '*.html' -exec \
-  sed -i -E 's|<a class="src[^"]*" href="(\.\./)+src/[^"]*">Source</a>||g' {} +
-
-# The latest release, and every version, the newest first.
-echo '{ "latest": null, "versions": ["main"] }' > "$site/versions.json"
-front=main
+# The newest first, and main at the end. A version with a hyphen, such as
+# v0.4.0-rc.1, is a pre-release, which is never the latest. The tilde sorts it
+# before its release.
+sorted="$(printf '%s\n' "${versions[@]}" | sed 's/-/~/' | sort -rV | sed 's/~/-/')"
+jq -n --arg sorted "$sorted" '($sorted | split("\n") | map(select(. != ""))) as $releases
+  | { latest: ($releases | map(select(contains("-") | not)) | first),
+      versions: ($releases + ["main"]) }' > "$site/versions.json"
+front="$(jq -r '.latest // "main"' "$site/versions.json")"
 
 cat > "$site/index.html" <<HTML
 <!DOCTYPE html>

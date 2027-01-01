@@ -1,0 +1,82 @@
+name: Release
+
+# Creates the GitHub release of a tag such as v0.3.0, with the documentation of
+# that version attached, and has pages.yml publish it. The tags of single crates,
+# such as microsim-core-v0.1.1, have no release.
+#
+# If it fails, it can be run again for the tag, also with a newer workflow:
+# gh workflow run release.yml -f tag=v0.3.0
+
+on:
+  push:
+    tags: ['v[0-9]*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The tag, such as v0.3.0
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  TAG: ${{ inputs.tag || github.ref_name }}
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  docs:
+    name: docs
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: refs/tags/${{ inputs.tag || github.ref_name }}
+          persist-credentials: false
+      # The toolchain of rust-toolchain.toml.
+      - run: rustup toolchain install
+      # The version that the book job of ci.yml has. Change the two together.
+      - uses: taiki-e/install-action@v2.91.3
+        with:
+          tool: mdbook@0.5.3
+      - run: scripts/docs.sh "$TAG" "target/docs/microsim-docs-$TAG"
+      - run: tar -czf "target/microsim-docs-$TAG.tar.gz" -C target/docs "microsim-docs-$TAG"
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: docs
+          path: target/microsim-docs-*.tar.gz
+          if-no-files-found: error
+
+  # Apart from the build, so that no code of a dependency runs with these rights.
+  release:
+    name: release
+    needs: docs
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      # To start pages.yml.
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: docs
+      - name: Attach the documentation to the release
+        run: |
+          docs="microsim-docs-$TAG.tar.gz"
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release upload "$TAG" "$docs" --clobber
+          else
+            # A tag such as v0.4.0-rc.1 is a pre-release.
+            kind=()
+            case "$TAG" in *-*) kind=(--prerelease) ;; esac
+            changes="https://github.com/$GH_REPO/blob/$TAG/microsim/CHANGELOG.md"
+            gh release create "$TAG" "$docs" --verify-tag "${kind[@]}" --title "Microsim $TAG" \
+              --notes "What has changed is in the [changelog]($changes)."
+          fi
+      # On main, as only that may deploy to GitHub Pages.
+      - run: gh workflow run pages.yml --ref main
