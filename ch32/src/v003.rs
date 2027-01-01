@@ -28,7 +28,7 @@ pub const FAMILY: Family = Family {
     hse_signals: &[["OSCI", "OSCO"]],
     // Reference manual V1.9 table 16-4.
     watchdog_option: "IWDGSW",
-    // Whatever START_MODE is, the chip starts in the user's flash: see
+    // START_MODE only counts with a program in the system memory: see
     // `crate::ch32v003`.
     modelled_options: &["DATA0", "DATA1", "RDP", "WRPR0", "WRPR1", "START_MODE", "STANDYRST"],
     // Datasheet V1.8 table 3-11.
@@ -64,11 +64,6 @@ pub const FAMILY: Family = Family {
     memory_map: MemoryMap {
         // Section 1.2, figure 1-2.
         unmodelled: &[
-            Unmodelled {
-                name: "system memory",
-                ranges: &[(0x1FFF_F000, 0x1FFF_F77F)],
-                what: "the boot loader in the system memory",
-            },
             Unmodelled {
                 name: "vendor bytes",
                 ranges: &[(0x1FFF_F7C0, 0x1FFF_F7DF)],

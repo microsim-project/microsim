@@ -64,9 +64,21 @@
 //!
 //! # Boot loader
 //!
+//! The factory's has no model, and an access of the system memory is a fault.
+//! Another can be in its place: see
+//! [`Config::boot_loader`](crate::Config::boot_loader). The chip starts it at
+//! power-on if the option START_MODE is 1 (table 16-4).
+//!
 //! The two keys in FLASH_BOOT_MODEKEYR unlock MODE, with which a software reset
-//! starts the boot loader. That has no model, and so a reset with MODE set is a
-//! fault.
+//! starts the boot loader, and without which it starts the user's program
+//! (section 16.3.4). The system memory shows at address 0 while the boot loader
+//! runs, and the main flash does otherwise (figure 1-2).
+//!
+//! MODE reads 0 after a reset, but the documents do not say whether the next
+//! reset then leaves the boot loader, and every one known writes MODE first.
+//! Without that, a reset in the boot loader is a fault, but for a power-on.
+// TODO: measure on hardware what a reset in the boot loader starts if it did not
+// write MODE, and what a reset other than by software starts with MODE set.
 //!
 //! # Not modelled
 //!
@@ -88,7 +100,10 @@
 //!   first of what STRT erases or programs, and a page whose 16 words were not
 //!   loaded in order from there, after a reset of the buffer
 //! - a write to the flash in no mode, through its addresses from 0, or by a
-//!   debugger or the DMA
+//!   debugger or the DMA, and any to the system memory
+//! - reading what is at the addresses from 0 after the end of the system
+//!   memory, while that shows there
+//! - a reset with MODE set and no boot loader, or that is not one by software
 //! - an operation with VDD below 2.8 V (table 3-14) or without the HSI, which
 //!   "must be turned on" (section 16.2.2)
 //! - a reset during an operation
@@ -162,6 +177,9 @@ const SECTOR: u32 = 1024;
 /// A page of the fast modes, table 16-1.
 const PAGE: u32 = 64;
 
+/// The system memory, which holds the boot loader, and its size: figure 1-2.
+pub const SYSTEM_MEMORY: (u32, u32) = (0x1FFF_F000, 1920);
+
 /// The option bytes, table 16-4, and all that an erase of them erases, section
 /// 16.5.3.
 const OPTION_BYTES: u32 = 0x1FFF_F800;
@@ -179,6 +197,10 @@ const READ_PROTECTED: u32 = 2 * 1024;
 const USER_RESERVED: u8 = 0b1100_0010;
 const IWDGSW: u8 = 1 << 0;
 const STANDYRST: u8 = 1 << 2;
+/// The chip starts the boot loader at power-on. twiboot's documentation has it
+/// the other way round, but chips as shipped have it set and start the
+/// factory's.
+const START_MODE: u8 = 1 << 5;
 const ERASED: u16 = 0xFFFF;
 
 /// How long BUFRST and BUFLOAD take, in HCLK cycles. ch32fun's flashtest has it
@@ -208,6 +230,9 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
     let base = description.base;
     let options: Vec<u16> = cx.options.iter().map(|&byte| with_inverse(byte as u8)).collect();
     let options = options.try_into().expect("there are six option bytes");
+    let system_memory = cx.system_memory.take();
+    let has_loader = system_memory.is_some();
+    let boot = Boot::at_power_on(has_loader, &options);
     let regs = Regs {
         base,
         names: Names::new(description),
@@ -225,7 +250,7 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         eop: None,
         wrprterr: None,
         boot_locked: true,
-        mode: false,
+        mode: boot.mode(),
         addr: None,
         first_key: false,
         first_fast_key: false,
@@ -236,14 +261,23 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         buffer: None,
         operation: None,
         busy: None,
-        waiting: false,
+        waiting: None,
         interrupted: false,
-        boots: false,
+        has_loader,
+        boot,
+        reset_at: None,
     };
     cx.shared.loaded = regs.options_for_others(cx.shared.loaded);
     let last = base + description.size - 1;
     let id = cx.builder.peripheral(&description.name, base, last, Async::new(regs, behaviour));
     cx.builder.programs(id, "flash");
+    let (base, size) = SYSTEM_MEMORY;
+    if let Some(contents) = system_memory {
+        cx.builder.memory("system memory", base, size, false, 0xFF);
+        cx.builder.contents(base, contents).programs(id, "system memory");
+    } else {
+        cx.builder.claim(id, base, base + (size - 1));
+    }
     cx.builder.claim(id, OPTION_BYTES, OPTION_BYTES + (OPTION_BYTES_SIZE - 1));
 }
 
@@ -263,10 +297,8 @@ async fn behaviour(cx: Cx<Regs>) {
             what: "the flash's contents after a reset during a program or erase operation",
         });
     }
-    if cx.regs(|regs| regs.boots) {
-        cx.fault(PeripheralFault::Unmodelled {
-            what: "the boot loader, which a reset with FLASH_STATR's MODE set starts",
-        });
+    if let Err(fault) = cx.access(|regs, bus| regs.boot_show(bus)) {
+        cx.fault(fault);
     }
     loop {
         if let Some(operation) = cx.regs(|regs| regs.operation.take()) {
@@ -296,7 +328,7 @@ async fn run(cx: &Cx<Regs>, operation: Operation) {
         }
     }
     let duration = cx.access(|regs, bus| {
-        bus.memory(MemoryRequest::Close(regs.flash.0));
+        regs.memories().for_each(|addr| bus.memory(MemoryRequest::Close(addr)));
         regs.duration(&operation).map(|time| bus.clock.time_of_edge(bus.cycle) + time)
     });
     match duration {
@@ -313,7 +345,7 @@ async fn run(cx: &Cx<Regs>, operation: Operation) {
         cx.fault(fault);
         return;
     }
-    if !cx.regs(|regs| std::mem::take(&mut regs.waiting)) {
+    if cx.regs(|regs| regs.waiting.take()).is_none() {
         return;
     }
     let access = cx.deferred().await;
@@ -376,6 +408,35 @@ struct Buffer {
     data: Vec<u8>,
 }
 
+/// What a reset starts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Boot {
+    /// The program in the main flash.
+    Flash,
+    /// The program in the system memory.
+    Loader,
+    /// The factory's boot loader, which has no model.
+    Factory,
+    /// The documents do not say.
+    Unclear(&'static str),
+}
+
+impl Boot {
+    /// What START_MODE in `options` has the chip start at power-on.
+    ///
+    /// Without a program in the system memory that is the one in the main
+    /// flash, which the factory's boot loader starts too.
+    fn at_power_on(has_loader: bool, options: &[u16; OPTIONS]) -> Boot {
+        let starts = has_loader && options[USER] as u8 & START_MODE != 0;
+        if starts { Boot::Loader } else { Boot::Flash }
+    }
+
+    /// FLASH_STATR's MODE after the reset, if it is known.
+    fn mode(self) -> Option<bool> {
+        (self == Boot::Flash).then_some(false)
+    }
+}
+
 /// The registers of FLASH.
 #[derive(Clone)]
 pub struct Regs {
@@ -397,8 +458,9 @@ pub struct Regs {
     wrprterr: Option<u64>,
     /// FLASH_STATR's LOCK.
     boot_locked: bool,
-    /// FLASH_STATR's MODE.
-    mode: bool,
+    /// FLASH_STATR's MODE. None in the boot loader until it is written, when it
+    /// reads 0, but what a reset makes of it is not known.
+    mode: Option<bool>,
     /// FLASH_ADDR, once it was written.
     addr: Option<u32>,
     /// The first key of the two in FLASH_KEYR was written.
@@ -421,17 +483,27 @@ pub struct Regs {
     /// The bit of FLASH_CTLR that started the operation under way, or none for
     /// a half-word's, while there is one.
     busy: Option<u32>,
-    /// An access was deferred until the operation is over.
-    waiting: bool,
+    /// The address of the access that was deferred until the operation is over.
+    waiting: Option<u32>,
     /// A reset came during an operation.
     interrupted: bool,
-    /// The last reset starts the boot loader.
-    boots: bool,
+    /// The system memory holds a program.
+    has_loader: bool,
+    /// What the last reset started.
+    boot: Boot,
+    /// The cycle of the last reset.
+    reset_at: Option<u64>,
 }
 
 /// Whether `addr` is in the area of the option bytes.
 fn is_option(addr: u32) -> bool {
     (OPTION_BYTES..OPTION_BYTES + OPTION_BYTES_SIZE).contains(&addr)
+}
+
+/// Whether `addr` is in the system memory.
+fn is_system_memory(addr: u32) -> bool {
+    let (base, size) = SYSTEM_MEMORY;
+    (base..base + size).contains(&addr)
 }
 
 /// An option byte with its inverse above it.
@@ -466,10 +538,32 @@ const OBWRE_UNCLEAR: Result<(), PeripheralFault> = Err(PeripheralFault::Undefine
 });
 
 impl Regs {
-    /// Whether `addr` is in the main flash, or where it shows at 0.
+    /// Whether `addr` is in the main flash or the system memory, or where
+    /// either shows at 0.
     fn is_flash(&self, addr: u32) -> bool {
         let (start, size) = self.flash;
-        addr < size || (start..start + size).contains(&addr)
+        addr < size || (start..start + size).contains(&addr) || is_system_memory(addr)
+    }
+
+    /// The addresses of the memories that an operation closes.
+    fn memories(&self) -> impl Iterator<Item = u32> + use<> {
+        [Some(self.flash.0), self.has_loader.then_some(SYSTEM_MEMORY.0)].into_iter().flatten()
+    }
+
+    /// Show at address 0 the memory that the last reset started.
+    fn boot_show(&self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        let addr = match self.boot {
+            Boot::Flash => self.flash.0,
+            Boot::Loader => SYSTEM_MEMORY.0,
+            Boot::Factory => {
+                return refused(
+                    "the boot loader, which a reset with FLASH_STATR's MODE set starts",
+                );
+            }
+            Boot::Unclear(what) => return undefined(what),
+        };
+        cx.memory(MemoryRequest::Show { at: 0, addr });
+        Ok(())
     }
 
     // ---- operations ----
@@ -529,10 +623,14 @@ impl Regs {
             Operation::Erase { len, .. } => len != size,
             _ => false,
         };
-        if changes_part && self.is_read_protected() && !self.waiting {
+        // So does one that runs from the system memory.
+        let from_flash = self.waiting.is_some_and(|addr| {
+            !is_system_memory(addr) && (addr >= self.flash.0 || self.boot != Boot::Loader)
+        });
+        if changes_part && self.is_read_protected() && !from_flash {
             return refused(
-                "programming or erasing the flash from the RAM under read protection, which \
-                 section 16.2.2 rules out,",
+                "programming or erasing the flash from the RAM or the system memory under read \
+                 protection, which section 16.2.2 rules out,",
             );
         }
         match operation {
@@ -549,7 +647,7 @@ impl Regs {
             Operation::OptionsErase => self.options = [ERASED; OPTIONS],
             Operation::BufferReset | Operation::BufferLoad => {}
         }
-        cx.memory(MemoryRequest::Open(self.flash.0));
+        self.memories().for_each(|addr| cx.memory(MemoryRequest::Open(addr)));
         self.busy = None;
         self.eop = Some(cx.cycle);
         Ok(())
@@ -577,6 +675,9 @@ impl Regs {
         }
         if addr < self.flash.0 {
             return refused("a write to the flash through its addresses from 0");
+        }
+        if is_system_memory(addr) {
+            return refused("a write to the system memory");
         }
         match (self.ctlr & MODES, size) {
             (PG, Size::Half) => {
@@ -818,7 +919,7 @@ impl Regs {
             return refused("setting a reserved bit in FLASH_STATR");
         }
         if !self.boot_locked {
-            self.mode = value & MODE != 0;
+            self.mode = Some(value & MODE != 0);
             self.boot_locked = value & BOOT_LOCK != 0;
         }
         self.eop = self.eop.filter(|_| value & EOP == 0);
@@ -870,9 +971,9 @@ impl Regs {
     }
 
     /// Leave an access of the core until the operation is over.
-    fn defer(&mut self, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
+    fn defer(&mut self, addr: u32, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         cx.defer()?;
-        self.waiting = true;
+        self.waiting = Some(addr);
         Ok(0)
     }
 
@@ -887,12 +988,18 @@ impl MemoryMapped for Regs {
     /// The flash's memory answers itself, but not while an operation has it
     /// closed.
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
+        if is_system_memory(addr) && !self.has_loader {
+            return refused("the boot loader in the system memory");
+        }
         if self.is_flash(addr) {
-            return self.defer(cx);
+            if self.busy.is_none() {
+                return undefined("an address from 0 after the end of the system memory there");
+            }
+            return self.defer(addr, cx);
         }
         if is_option(addr) {
             if self.busy.is_some() && !cx.outside() {
-                return self.defer(cx);
+                return self.defer(addr, cx);
             }
             return self.option_read(addr, size);
         }
@@ -902,7 +1009,7 @@ impl MemoryMapped for Regs {
             reg::ACTLR => cx.shared::<Shared>().clocks.flash_latency(),
             reg::STATR => {
                 flag(self.boot_locked, BOOT_LOCK)
-                    | flag(self.mode, MODE)
+                    | flag(self.mode == Some(true), MODE)
                     | flag(self.eop.is_some(), EOP)
                     | flag(self.wrprterr.is_some(), WRPRTERR)
                     | flag(self.busy.is_some(), BSY)
@@ -988,11 +1095,29 @@ impl Registers for Regs {
     fn reset(&mut self, initial: &Self, cause: Reset, cx: &mut BusCx) {
         // A reset during one of the buffer's operations leaves the flash alone.
         let interrupted = self.busy.is_some_and(|by| by & (BUFRST | BUFLOAD) == 0);
-        // Section 16.3.4 has MODE choose what a software reset starts. After
-        // other resets nobody knows, but the supply coming up clears MODE.
-        let boots = self.mode && cause != Reset::PowerOn;
         let options = self.options;
-        *self = Regs { interrupted, boots, options, loaded: options, ..initial.clone() };
+        // Section 16.3.4 has MODE choose what a software reset starts. The
+        // supply coming up clears it.
+        let boot = match (cause, self.mode) {
+            // The reset logic holds the chip after a reset that a test asks
+            // for, which is the same reset.
+            (Reset::Software, _) if self.reset_at == Some(cx.cycle) => self.boot,
+            (Reset::PowerOn, _) => Boot::at_power_on(self.has_loader, &options),
+            (_, Some(false)) => Boot::Flash,
+            (_, None) => Boot::Unclear("a reset in the boot loader before a write to MODE"),
+            (_, Some(true)) if !self.has_loader => Boot::Factory,
+            (Reset::Software, Some(true)) => Boot::Loader,
+            _ => Boot::Unclear("a reset other than by software with FLASH_STATR's MODE set"),
+        };
+        *self = Regs {
+            interrupted,
+            boot,
+            mode: boot.mode(),
+            reset_at: Some(cx.cycle),
+            options,
+            loaded: options,
+            ..initial.clone()
+        };
         let shared = cx.shared_mut::<Shared>();
         // The chip has put back those it was built with.
         shared.options_load(self.options_for_others(shared.loaded));

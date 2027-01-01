@@ -2,12 +2,13 @@
 
 use microsim_core::chip::{BuildError, SupplyPin, Wiring};
 use microsim_core::param::Parameter;
-use microsim_core::part::SetupError;
+use microsim_core::part::{Item, SetupError};
 use microsim_core::sim;
+use microsim_loader::Segment;
 use microsim_riscv::qingke::{self, Builder, Describe};
 use microsim_stm32::CoreConfig;
 
-use crate::{Description, Param};
+use crate::{Description, Param, flash};
 
 /// A chip as it is shipped, or with other options and parameters.
 #[derive(Clone)]
@@ -36,6 +37,34 @@ impl Config {
     /// If the chip has no such option.
     pub fn option_value(&self, name: &str) -> u32 {
         self.0.option_value(name)
+    }
+
+    /// The chip with the boot loader `program` in its system memory, in place
+    /// of the factory's.
+    ///
+    /// Its addresses are those of the system memory, from 0x1FFF_F000, or from
+    /// 0, where the system memory shows while it runs. The option START_MODE,
+    /// which is 1 as shipped, has the chip start in it at power-on. Firmware
+    /// starts it with MODE in FLASH_STATR and a software reset.
+    ///
+    /// Refused if it does not fit the 1920 bytes.
+    pub fn boot_loader(self, program: &[Segment]) -> Result<Config, SetupError> {
+        let (base, size) = flash::SYSTEM_MEMORY;
+        let mut contents = vec![0xFF; size as usize];
+        for Segment { addr, data } in program {
+            let first = addr.checked_sub(base).unwrap_or(*addr) as usize;
+            let place = first.checked_add(data.len()).and_then(|end| contents.get_mut(first..end));
+            let Some(place) = place else {
+                let why = format!(
+                    "the {} bytes at {addr:#x} of the boot loader are not in the system memory, \
+                     which has {size} bytes from {base:#x}",
+                    data.len()
+                );
+                return Err(SetupError::unsupported(Item::Memory, why));
+            };
+            place.copy_from_slice(data);
+        }
+        Ok(Config(self.0.system_memory(contents)))
     }
 
     /// The chip with the unique ID `id`, of 12 bytes.

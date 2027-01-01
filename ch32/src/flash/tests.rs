@@ -879,7 +879,7 @@ fn the_keys_in_boot_modekeyr_unlock_mode_until_lock_is_set() {
 /// RM section 16.3.4: "after software reset, you can switch to the BOOT area",
 /// whose program has no model.
 #[test]
-fn a_software_reset_with_mode_set_is_a_fault() {
+fn a_software_reset_with_mode_set_and_no_boot_loader_is_a_fault() {
     for (mode, starts) in [(0, true), (MODE, false)] {
         let mut b = Bench::locked(Param::Typical);
         b.unlock(&[reg::BOOT_MODEKEYR]);
@@ -888,5 +888,174 @@ fn a_software_reset_with_mode_set_is_a_fault() {
         let result = reset.and_then(|_| b.try_pass(Time::from_ps(100)));
         assert_eq!(result.is_ok(), starts, "{result:?}");
         assert!(starts || result.unwrap_err().contains("boot loader"));
+    }
+}
+
+// ---- the boot loader ----
+
+const LOADER: u32 = 0x1FFF_F000;
+
+/// A loop, as the word at `addr`, after `x10 = mark`.
+fn marks(addr: u32, mark: u32) -> Segment {
+    let code = [mark << 20 | 10 << 7 | 0x13, 0x6F];
+    Segment { addr, data: code.iter().flat_map(|word: &u32| word.to_le_bytes()).collect() }
+}
+
+/// The chip as shipped but for `options`, with a boot loader that sets x10 to 1
+/// and a program that sets it to 2.
+fn booted(options: &[(&str, u32)]) -> Standalone {
+    let config = Config::new(device()).params(Param::Typical);
+    let config = options.iter().fold(config, |config, &(name, value)| config.option(name, value));
+    let mut mcu = Standalone::new(config.boot_loader(&[marks(0, 1)]).unwrap()).unwrap();
+    mcu.load(&[marks(FLASH, 2)]).unwrap();
+    passes(&mut mcu).unwrap();
+    mcu
+}
+
+/// Let the chip run for longer than a reset takes: DS table 3-4 has 2.5 ms at
+/// most.
+fn passes(mcu: &mut Standalone) -> Result<(), String> {
+    let end = mcu.now() + Time::from_ms(4);
+    mcu.run_until(end).map(|_| ()).map_err(|fault| fault.to_string())
+}
+
+/// Write `mode` to MODE and reset the chip.
+fn resets(mcu: &mut Standalone, mode: u32, cause: Reset) -> Result<(), String> {
+    for key in KEYS {
+        mcu.write(BASE + reg::BOOT_MODEKEYR, Size::Word, key).unwrap();
+    }
+    mcu.write(BASE + reg::STATR, Size::Word, mode).unwrap();
+    mcu.reset(cause).map_err(|fault| fault.to_string())?;
+    passes(mcu)
+}
+
+/// RM table 16-4, START_MODE, which is 1 as shipped.
+#[test]
+fn start_mode_has_the_chip_start_the_boot_loader_or_the_users_program() {
+    for (options, mark) in [(&[][..], 1), (&[("START_MODE", 1)], 1), (&[("START_MODE", 0)], 2)] {
+        assert_eq!(booted(options).cpu.x(10), mark, "{options:?}");
+    }
+}
+
+/// The same for a chip that does not take its time at power-on.
+#[test]
+fn the_boot_loader_runs_first_without_the_start_up_time_too() {
+    let config = Config::new(device()).params(Param::Typical).skip_start_up();
+    let mut mcu = Standalone::new(config.boot_loader(&[marks(LOADER, 1)]).unwrap()).unwrap();
+    mcu.load(&[marks(FLASH, 2)]).unwrap();
+    passes(&mut mcu).unwrap();
+    assert_eq!(mcu.cpu.x(10), 1);
+}
+
+/// RM figure 1-2: the addresses from 0 are "aliased to Flash or system memory
+/// depending on software configuration".
+#[test]
+fn what_the_chip_started_shows_at_address_0() {
+    let mut mcu = booted(&[]);
+    let words = |mcu: &mut Standalone| [0, LOADER, FLASH].map(|at| mcu.read(at, Size::Word));
+    let [shown, loader, flash] = words(&mut mcu).map(Result::unwrap);
+    assert_eq!((shown, shown == flash), (loader, false));
+    resets(&mut mcu, 0, Reset::Software).unwrap();
+    assert_eq!(words(&mut mcu).map(Result::unwrap), [flash, loader, flash]);
+}
+
+/// RM section 16.3.4: "after software reset, you can switch to the BOOT area",
+/// and with MODE at 0 "to the user area".
+#[test]
+fn a_software_reset_starts_what_mode_says() {
+    let mut mcu = booted(&[]);
+    for (mode, mark) in [(0, 2), (MODE, 1), (MODE, 1), (0, 2), (0, 2)] {
+        resets(&mut mcu, mode, Reset::Software).unwrap();
+        assert_eq!(mcu.cpu.x(10), mark);
+        let statr = mcu.read(BASE + reg::STATR, Size::Word).unwrap();
+        assert_eq!(statr, BOOT_LOCK, "its reset value");
+    }
+}
+
+/// RM section 16.3.4 has MODE only for a software reset, and table 16-4 has
+/// START_MODE only for the power-on.
+#[test]
+fn another_reset_starts_the_users_program_again() {
+    let mut mcu = booted(&[("START_MODE", 1)]);
+    resets(&mut mcu, 0, Reset::Software).unwrap();
+    for cause in [Reset::External, Reset::Watchdog, Reset::Software] {
+        mcu.reset(cause).unwrap();
+        passes(&mut mcu).unwrap();
+        assert_eq!(mcu.cpu.x(10), 2, "{cause:?}");
+    }
+    mcu.reset(Reset::PowerOn).unwrap();
+    passes(&mut mcu).unwrap();
+    assert_eq!(mcu.cpu.x(10), 1);
+}
+
+/// No document says what these start.
+#[test]
+fn a_reset_that_mode_does_not_clearly_decide_is_a_fault() {
+    let mut mcu = booted(&[]);
+    mcu.reset(Reset::Software).unwrap();
+    let fault = passes(&mut mcu).unwrap_err();
+    assert!(fault.contains("before a write to MODE"), "{fault}");
+    let fault = resets(&mut booted(&[]), MODE, Reset::External).unwrap_err();
+    assert!(fault.contains("other than by software"), "{fault}");
+}
+
+/// RM figure 1-2 has 1920 bytes there.
+#[test]
+fn a_boot_loader_has_to_fit_the_system_memory() {
+    let fits = |addr, len| {
+        let program = [Segment { addr, data: vec![0; len] }];
+        Config::new(device()).boot_loader(&program).is_ok()
+    };
+    assert!(fits(0, 1920) && fits(LOADER, 1920) && fits(LOADER + 1919, 1));
+    assert!(!fits(0, 1921) && !fits(LOADER + 1, 1920) && !fits(LOADER - 1, 1) && !fits(FLASH, 4));
+}
+
+/// The factory's boot loader is not there, and the addresses from 0 end with
+/// the system memory while that shows.
+#[test]
+fn the_system_memory_is_a_fault_where_it_has_no_model() {
+    let fault =
+        |mcu: &mut Standalone, addr| mcu.read(addr, Size::Word).map_err(|fault| fault.to_string());
+    let mut without = Standalone::new(Config::new(device()).skip_start_up()).unwrap();
+    without.load(&[marks(FLASH, 2)]).unwrap();
+    passes(&mut without).unwrap();
+    assert!(fault(&mut without, LOADER).unwrap_err().contains("the boot loader"));
+    let mut mcu = booted(&[]);
+    assert_eq!(fault(&mut mcu, 1916), Ok(u32::MAX));
+    assert!(fault(&mut mcu, 1920).unwrap_err().contains("after the end"));
+    assert!(mcu.write(LOADER, Size::Word, 0).is_err());
+}
+
+/// A boot loader that runs from the system memory waits for an operation on the
+/// main flash, as a program in that does.
+#[test]
+fn the_boot_loader_waits_while_it_erases_the_flash() {
+    let store = |addr, value| {
+        let ([a, b], [c, d]) = (li(10, addr), li(11, value));
+        [a, b, c, d, 11 << 20 | 10 << 15 | 2 << 12 | 0x23]
+    };
+    let keys = [reg::KEYR, reg::MODEKEYR];
+    let keys = keys.iter().flat_map(|at| KEYS.map(|key| store(BASE + at, key)));
+    let erase = [(reg::CTLR, FTER), (reg::ADDR, TARGET), (reg::CTLR, FTER | STRT)];
+    let erase = erase.iter().map(|&(at, value)| store(BASE + at, value));
+    // Then x12 is 1, in a loop.
+    let code = keys.chain(erase).flatten().chain([1 << 20 | 12 << 7 | 0x13, 0x6F]);
+    let program = [Segment { addr: 0, data: code.flat_map(u32::to_le_bytes).collect() }];
+    for (rdp, is_allowed) in [(0xA5, true), (0, false)] {
+        let config = Config::new(device()).params(Param::Typical).skip_start_up();
+        let config = config.option("RDP", rdp).boot_loader(&program).unwrap();
+        let mut mcu = Standalone::new(config).unwrap();
+        mcu.load(&[marks(TARGET, 2)]).unwrap();
+        mcu.run_until(Time::from_ms(1)).unwrap();
+        assert_eq!(mcu.cpu.x(12), 0, "it waits");
+        let result = passes(&mut mcu);
+        if is_allowed {
+            result.unwrap();
+            assert_eq!(mcu.cpu.x(12), 1);
+            assert_eq!(mcu.read(TARGET, Size::Word).unwrap(), u32::MAX);
+        } else {
+            // RM section 16.2.2, 2.
+            assert!(result.unwrap_err().contains("the system memory under read protection"));
+        }
     }
 }

@@ -2038,6 +2038,8 @@ pub struct Context<'a, 'b> {
     /// Each word of the option bytes, in the order of
     /// [`Description::options`].
     pub options: Vec<u32>,
+    /// What the system memory holds, if the chip is given it.
+    pub system_memory: Option<Vec<u8>>,
     /// The chip's silicon revision, if its description lists any.
     pub revision: Option<Revision>,
     /// The peripherals with a clock of their own, and its frequency: see
@@ -2089,6 +2091,7 @@ impl<'a, 'b> Context<'a, 'b> {
             vdda: None,
             vref: None,
             options: Vec::new(),
+            system_memory: None,
             revision: None,
             own_clocks: Vec::new(),
             #[cfg(feature = "stm32u5")]
@@ -2387,6 +2390,8 @@ pub struct Config {
     factory: Vec<(u32, u32)>,
     /// The temperature of the chip's die, in °C.
     temperature: Option<Measured<f64>>,
+    /// See [`Config::system_memory`].
+    system_memory: Option<Vec<u8>>,
 }
 
 /// What the chips call the pin of the reference voltage: the PY32L090 has
@@ -2410,7 +2415,16 @@ impl Config {
         let params = Params::default();
         let (factory, temperature) = (Vec::new(), None);
         let revision = device.revision.clone();
-        Config { device, revision, params, skip_start_up: false, options, factory, temperature }
+        Config {
+            device,
+            revision,
+            params,
+            skip_start_up: false,
+            options,
+            factory,
+            temperature,
+            system_memory: None,
+        }
     }
 
     /// Build the chip as its silicon revision `name`, as the chip is marked,
@@ -2466,6 +2480,14 @@ impl Config {
         }
         self.factory.extend(place.words(id));
         Ok(self)
+    }
+
+    /// What the system memory holds, for a family whose model takes it: see
+    /// [`Context::system_memory`].
+    #[doc(hidden)]
+    pub fn system_memory(mut self, contents: Vec<u8>) -> Self {
+        self.system_memory = Some(contents);
+        self
     }
 
     /// The temperature of the chip's die in °C, which its temperature sensor
@@ -2702,6 +2724,26 @@ impl Config {
         BuildError::Config { chip: self.device.name.clone(), why }
     }
 
+    /// Whether the option bytes have the watchdog run from reset, or why that
+    /// is refused.
+    ///
+    /// RM0490 rev 6 section 4.7.6, IWDG_SW: "0: Hardware independent watchdog".
+    fn hardware_watchdog(&self) -> Result<bool, String> {
+        let Description { family, ref peripherals, .. } = *self.device;
+        let option = family.watchdog_option;
+        let is_selected = self.option_value(option) == 0;
+        let is_modelled = peripherals.iter().any(|peripheral| {
+            peripheral.kind.starts_with("iwdg") && model(family, &peripheral.kind).is_some()
+        });
+        if is_selected && !is_modelled {
+            return Err(format!(
+                "option {option} selects the hardware watchdog, which runs from reset, but the \
+                 IWDG has no model"
+            ));
+        }
+        Ok(is_selected)
+    }
+
     /// The chip around a core configured as `core`, whichever core that is: for
     /// a crate whose family has a core that this one does not build.
     #[doc(hidden)]
@@ -2717,20 +2759,7 @@ impl Config {
         let irhen = self.device.nrst.is_some()
             && self.device.has_option("IRHEN")
             && self.option_value("IRHEN") == 1;
-        // RM0490 rev 6 section 4.7.6, IWDG_SW: "0: Hardware independent
-        // watchdog".
-        let option = self.device.family.watchdog_option;
-        let hardware_watchdog = self.option_value(option) == 0;
-        let iwdg_modelled = self.device.peripherals.iter().any(|peripheral| {
-            peripheral.kind.starts_with("iwdg")
-                && model(self.device.family, &peripheral.kind).is_some()
-        });
-        if hardware_watchdog && !iwdg_modelled {
-            return Err(refused(format!(
-                "option {option} selects the hardware watchdog, which runs from reset, but the \
-                 IWDG has no model"
-            )));
-        }
+        let hardware_watchdog = self.hardware_watchdog().map_err(refused)?;
         let Config {
             device,
             revision,
@@ -2739,6 +2768,7 @@ impl Config {
             factory: chosen,
             temperature,
             options: words,
+            system_memory,
         } = self;
         let component = sim.component();
         let time = |symbol: &str, limits: &Limits<Time>| {
@@ -2793,6 +2823,7 @@ impl Config {
             vref,
             words,
             revision,
+            system_memory,
         };
         describe(sim, device, core, wiring.pads, reset_times, options)
     }
@@ -2933,6 +2964,8 @@ struct Options {
     words: Vec<u32>,
     /// See [`Context::revision`].
     revision: Option<Revision>,
+    /// See [`Context::system_memory`].
+    system_memory: Option<Vec<u8>>,
 }
 
 /// A chip's value of each of its checked parameters, by its symbol: see
@@ -3005,6 +3038,7 @@ fn describe<K>(
         vref,
         words,
         revision,
+        system_memory,
     } = options;
     let mut builder =
         Builder::new(&chip.name, core, msi.unwrap_or(hsi.rate).derived(chip.reset_hz));
@@ -3025,7 +3059,7 @@ fn describe<K>(
     (cx.frequencies, cx.ratios) = (values.frequencies, values.ratios);
     cx.pad_drivers = pad_drivers;
     (cx.temperature, cx.vbat, cx.vdda, cx.vref) = (temperature, vbat, vdda, vref);
-    cx.options = words;
+    (cx.options, cx.system_memory) = (words, system_memory);
     (chip.family.memories_add)(chip, &mut cx);
     cx.revision = revision;
     peripherals_add(chip, &mut cx);

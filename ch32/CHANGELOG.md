@@ -27,3 +27,7 @@ What changes for users of `microsim-ch32`.
   module. It halts, resumes and resets the core, steps it, sets breakpoints,
   reads and writes registers and memory, and programs the flash as ch32fun's
   minichlink does.
+- `Config::boot_loader` puts a boot loader into the system memory, in place of
+  the factory's. It starts at power-on as the option `START_MODE` says, and
+  after a software reset as `MODE` in `FLASH_STATR` says. Without one the chip
+  starts in the main flash.

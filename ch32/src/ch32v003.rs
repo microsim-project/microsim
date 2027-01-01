@@ -2,7 +2,9 @@
 //!
 //! The chip starts in the user's flash. As shipped, the option START_MODE has
 //! it start in the factory's boot loader (reference manual V1.9 table 16-4),
-//! which no document describes and which has no model.
+//! which no document describes and which has no model. With another boot loader
+//! in its place, which [`Config::boot_loader`] puts there, the chip starts as
+//! START_MODE says.
 // TODO: measure on hardware when the user's program starts after a reset, and
 // in what state the boot loader leaves the chip.
 
