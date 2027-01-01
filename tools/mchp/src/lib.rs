@@ -1,7 +1,7 @@
 //! Microchip's simulator cores for the ATmega168P, the ATmega2560, the
-//! ATtiny24A, 44A and 84A, the ATtiny2313A and 4313, the ATtiny4, 5, 9 and 10
-//! and the ATtiny1614, 1616 and 1617, as references to compare Microsim
-//! against.
+//! ATtiny24A, 44A and 84A, the ATtiny2313A and 4313, the ATtiny4, 5, 9 and 10,
+//! the ATtiny20, the ATtiny40 and the ATtiny1614, 1616 and 1617, as references
+//! to compare Microsim against.
 //!
 //! The cores are `libatmega168p.so` and `libatmega256.so` from Microchip's
 //! ATmega_DFP pack and `libattiny84a.so`, `libattiny4313.so`, `libattiny10.so`
