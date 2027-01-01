@@ -53,7 +53,7 @@ const COMPARATOR_CLEAR: ClearInput = ClearInput::Selected(&[COMP1, COMP2]);
 const COMP1_ETR: (u32, TiSource) = (0b0001, TiSource::Signal(COMP1));
 const COMP2_ETR: (u32, TiSource) = (0b0010, TiSource::Signal(COMP2));
 const WATCHDOG: TiSource = TiSource::Signal("ADC_AWD_OUT");
-const ENCODER_CLOCK: (u32, u32, &str) =
+pub(super) const ENCODER_CLOCK: (u32, u32, &str) =
     (reg::CR2, MMS_3, "a timer's encoder clock as its trigger output (TIMx_CR2 MMS)");
 const CREST_OR_TROUGH: &str =
     "the choice of TIM1's update interrupt at the crest or the trough (TIM1_AF1 INTR_SEL)";

@@ -25,11 +25,11 @@ use microsim_stm32::reset::{NrstMode, Traits};
 use microsim_stm32::signature::UniqueId;
 use microsim_stm32::{Constructor, Direction, Error, Family, Model, ModelledRegister};
 
-use crate::timer::{f032, f040};
+use crate::timer::{f032, f040, l090};
 use crate::{
     adc, can, comp, cordic, crc, ctc, dac, dbg, div, dma, exti, f002a, f002b, f002b_c, flash, gpio,
-    i2c, iwdg, lcd, led, lptim, lpuart, opa, pwr, rcc, rtc, spi, syscfg, tamp, timer, uart, usart,
-    usb, vrefbuf, wwdg,
+    i2c, iwdg, lcd, led, lptim, lpuart, opa, pwm, pwr, rcc, rtc, spi, syscfg, tamp, timer, uart,
+    usart, usb, vrefbuf, wwdg,
 };
 
 /// The PY32F030's family.
@@ -587,11 +587,19 @@ fn l090_model(kind: &str) -> Option<Parts> {
         "exti_l090" => (exti::l090_add, exti::L090_REGISTERS, &[]),
         "flash_l090" => (flash::l090::add, flash::l090::REGISTERS, &[]),
         "gpio_l090" => (gpio::l090_add, microsim_stm32::gpio::REGISTERS, &[]),
+        "pwm_l090" => (pwm::add, pwm::REGISTERS, pwm::SIGNALS),
         "pwr_l090" => (pwr::l090::add, pwr::l090::REGISTERS, &[]),
         "rcc_l090" => (rcc::l090::add, rcc::l090::REGISTERS, rcc::SIGNALS),
         "rtc_l090" => (rtc::l090::add, rtc::l090::REGISTERS, &[]),
         "syscfg_l090" => (syscfg::l090::add, syscfg::l090::REGISTERS, &[]),
         "tamp_l090" => (tamp::add, tamp::REGISTERS, &[]),
+        "tim15_l090" => (l090::tim15_add, l090::TIM15_REGISTERS, l090::TIM15_SIGNALS),
+        "tim16_l090" => (l090::tim16_add, f032::TIM16_REGISTERS, timer::TIM16_SIGNALS),
+        "tim1_l090" => (l090::tim1_add, l090::TIM1_REGISTERS, timer::TIM1_SIGNALS),
+        "tim2_l090" => (l090::tim2_add, l090::TIM2_REGISTERS, f040::TIM2_SIGNALS),
+        "tim3_l090" => (l090::tim3_add, f032::TIM3_REGISTERS, f040::TIM2_SIGNALS),
+        "tim6_l090" => (l090::tim6_add, f040::TIM6_REGISTERS, &[]),
+        "tim7_l090" => (l090::tim7_add, f040::TIM6_REGISTERS, &[]),
         _ => return None,
     })
 }

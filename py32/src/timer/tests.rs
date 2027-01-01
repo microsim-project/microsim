@@ -24,9 +24,10 @@ mod f002b;
 mod f002b_c;
 mod f031;
 mod f032;
-mod f040;
+pub(crate) mod f040;
 mod f040_e;
 mod f07x;
+pub(crate) mod l090;
 mod svd;
 
 const TIM1_BASE: u32 = 0x4001_2C00;

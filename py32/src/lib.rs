@@ -40,8 +40,8 @@
 //!
 //! [`py32l090`] has the PY32L090's, with two banks of flash, low-power modes of
 //! their own and registers that are mostly like the PY32F032's. RCC, PWR,
-//! SYSCFG, the flash, the ports, EXTI, the DMA, the CRC, the RTC and TAMP have
-//! models.
+//! SYSCFG, the flash, the ports, EXTI, the DMA, the CRC, the RTC, TAMP and the
+//! timers, with the PWM timer, have models.
 //!
 //! [`py32f040`] has the PY32F040's, a larger chip. Of its peripherals, RCC,
 //! PWR, SYSCFG, DBG, the flash, the ports, EXTI, the DMA, the CRC, the
@@ -108,6 +108,7 @@ mod limits;
 mod lptim;
 mod lpuart;
 mod opa;
+mod pwm;
 mod pwr;
 pub mod py32f002a;
 pub mod py32f002b;

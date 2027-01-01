@@ -403,7 +403,7 @@ pub const F002B_C_REGISTERS: &[ModelledRegister] =
 pub fn stops(kind: &str) -> bool {
     let kind = common_kind(kind);
     kind.starts_with("tim")
-        || matches!(kind, "adc" | "usart" | "uart" | "spi" | "i2c" | "dma" | "wwdg" | "led")
+        || matches!(kind, "pwm" | "adc" | "usart" | "uart" | "spi" | "i2c" | "dma" | "wwdg" | "led")
 }
 
 /// Whether the model of a `kind` of peripheral stands still without its clock:
@@ -413,7 +413,8 @@ pub fn freezes(kind: &str) -> bool {
     kind.starts_with("tim")
         || matches!(
             kind,
-            "usart"
+            "pwm"
+                | "usart"
                 | "uart"
                 | "lpuart"
                 | "spi"

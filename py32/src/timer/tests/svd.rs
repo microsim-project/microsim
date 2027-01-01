@@ -4,7 +4,7 @@
 use microsim_stm32::timer::Capabilities;
 
 use super::*;
-use crate::timer::{f032, f040 as model};
+use crate::timer::{f032, f040 as model, l090};
 
 type Timer = (&'static str, &'static Capabilities);
 
@@ -124,6 +124,24 @@ fn the_f002bs_tables_have_the_bits_of_the_svd() {
 fn the_f032s_tables_have_the_bits_of_the_svd() {
     // The SVD gives the other timers the fields of TIM1 too.
     assert_eq!(missing("PY32F032_SVD", &[("TIM1", &f032::TIM1)]), [""; 0]);
+}
+
+#[test]
+#[ignore = "needs Puya's SVD in PY32L090_SVD"]
+fn the_l090s_tables_have_the_bits_of_the_svd() {
+    let timers = [("TIM1", &l090::TIM1), ("TIM2", &l090::TIM2)];
+    assert_eq!(missing("PY32L090_SVD", &timers), [""; 0]);
+    // The SVD gives it the fields of TIM2, which PY32L090 Reference Manual V0.2
+    // reserves in sections 19.4.1 to 19.4.8.
+    let reserved = [
+        "TIM15.CR1: 0x70",
+        "TIM15.CR2: 0x80",
+        "TIM15.DIER: 0x1818",
+        "TIM15.SR: 0xFF0000",
+        "TIM15.EGR: 0x18",
+        "TIM15.CCER: 0x3300",
+    ];
+    assert_eq!(missing("PY32L090_SVD", &[("TIM15", &l090::TIM15)]), reserved);
 }
 
 #[test]

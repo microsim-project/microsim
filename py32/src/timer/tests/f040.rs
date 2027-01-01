@@ -48,7 +48,7 @@ pub(super) fn clocked(config: Config, base: u32) -> Chip {
 }
 
 /// Put `pin`, such as PA8, on alternate function `af`.
-pub(super) fn alternate(b: &mut Chip, pin: &str, af: u32) {
+pub(crate) fn alternate(b: &mut Chip, pin: &str, af: u32) {
     let port = u32::from(pin.as_bytes()[1] - b'A');
     let number: u32 = pin[2..].parse().unwrap();
     let gpio = 0x5000_0000 + 0x400 * port;
