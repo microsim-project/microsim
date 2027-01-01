@@ -43,6 +43,8 @@ const RNE: u32 = 1 << 2;
 /// The cycles of half a bit, with a CPSDVSR of 2 and an SCR of 1 (section
 /// 12.3.4.6).
 const HALF: u64 = 2;
+/// The cycles from a write of SSPDR to the frame.
+const TO_START: u64 = 2;
 
 fn write(mcu: &mut Standalone, addr: u32, value: u32) {
     mcu.write(addr, Word, value).unwrap();
@@ -107,7 +109,7 @@ fn every_output_pin_has_the_signal_of_its_spi() {
         // SCK is high between frames and until the middle of the first bit.
         enable(&mut mcu, index, SPO | BITS16);
         write(&mut mcu, spi + SSPDR, 0xFFFF);
-        run(&mut mcu, HALF + 1);
+        run(&mut mcu, TO_START + HALF);
         for pin in (0..48).filter(|pin| pin % 4 != 0) {
             // The other SPI has CSn high and SCK low, and releases TX to the
             // pull-down.
@@ -167,12 +169,11 @@ fn tx_is_released_between_frames() {
         let idle = mcu.cycles();
         run(&mut mcu, 4);
         assert_eq!(wave(&mcu, 3, idle, 4), "HHHH");
-        let at = mcu.cycles();
+        let at = mcu.cycles() + TO_START;
         write(&mut mcu, SPIS[0] + SSPDR, 0b1010);
-        run(&mut mcu, 24);
+        run(&mut mcu, TO_START + 24);
         assert_eq!(wave(&mcu, 1, at, 24), "LLLLLLLLLLLLLLLLLLLLHHHH");
-        // Low for half a bit, the word, whose last bit stays for the bit until
-        // CSn goes high, and released.
+        // Low for half a bit, the word, low again for half a bit, and released.
         assert_eq!(wave(&mcu, 3, at, 24), "LLHHHHLLLLHHHHLLLLLLHHHH");
     }
 }
@@ -182,13 +183,13 @@ fn tx_is_released_between_frames() {
 #[test]
 fn tx_stays_driven_between_the_words_of_a_transfer() {
     let mut mcu = pulled_up(BITS4);
-    let at = mcu.cycles();
+    let at = mcu.cycles() + TO_START;
     write(&mut mcu, SPIS[0] + SSPDR, 0);
     write(&mut mcu, SPIS[0] + SSPDR, 0);
-    run(&mut mcu, 48);
-    let [csn, tx] = [1, 3].map(|pin| wave(&mcu, pin, at, 48));
-    assert_eq!(csn, format!("{0}HHHH{0}HHHH", "L".repeat(20)));
-    assert_eq!(tx, format!("{}HHHH", "L".repeat(44)));
+    run(&mut mcu, TO_START + 46);
+    let [csn, tx] = [1, 3].map(|pin| wave(&mcu, pin, at, 46));
+    assert_eq!(csn, format!("{0}HH{0}HHHH", "L".repeat(20)));
+    assert_eq!(tx, format!("{}HHHH", "L".repeat(42)));
 }
 
 /// An SPI that is disabled before the next word starts is idle.
@@ -198,7 +199,7 @@ fn tx_is_released_when_the_transfer_is_cut_short() {
     let at = mcu.cycles();
     write(&mut mcu, SPIS[0] + SSPDR, 0);
     write(&mut mcu, SPIS[0] + SSPDR, 0);
-    let end = mcu.time_of_cycle(at + 21);
+    let end = mcu.time_of_cycle(at + TO_START + 20);
     mcu.advance_to(end).unwrap();
     write(&mut mcu, SPIS[0] + SSPCR1, 0);
     run(&mut mcu, 10);

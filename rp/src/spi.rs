@@ -29,20 +29,29 @@
 //! 4.4.3.13). Bit i, from the MSB, is propagated at half 2i + 1 and
 //! captured at half 2i + 2. With SPH 0, SCK leaves its idle level at the
 //! captures and returns at the propagations; with SPH 1, the other way
-//! round. CSn goes high one bit after the last capture, at half 2n + 2,
-//! and TX low. With SPH 1 a word in the transmit FIFO at the last capture
-//! follows at once, with CSn held low.
+//! round. TX goes low half a bit after the last capture, at half 2n + 1,
+//! and CSn high another half later. With SPH 1 a word in the transmit FIFO at
+//! the last capture follows at once, with CSn held low.
+//!
+//! SCK has the idle level that SPO gives it while the SPI is enabled, and is
+//! low while it is not.
 //!
 //! The RP2040's TX is always driven, and low between frames. The RP2350's is
 //! released between them by nSSPOE, from CSn going high to it going low, but
 //! where another word follows.
 //!
 //! The SPI is in the clock domain of `clk_peri` (see [`crate::clocks`]),
-//! and counts its cycles. A frame starts at the first edge of `clk_peri` at
-//! or after the write that gives the transmit FIFO a word, or that enables
-//! the SPI with one there. CSn stays high for a bit between frames. An
-//! interrupt that is raised at an edge of `clk_peri` is requested from its
-//! next.
+//! and counts its cycles. A frame starts two cycles after the first edge of
+//! `clk_peri` at or after the write that gives the empty transmit FIFO a word,
+//! or that enables the SPI with one there. CSn stays high for half a bit
+//! between frames. An interrupt that is raised at an edge of `clk_peri` is
+//! requested from its next.
+//!
+//! The two cycles, the half bit, the level of TX after the last bit and that of
+//! SCK while the SPI is disabled are an RP2040 B1's, measured at two cycles to
+//! a bit. Sections 4.4.3.10 to 4.4.3.13 do not give them. That the start takes
+//! as long after the SPI is enabled, that the gap is half a bit at any bit rate
+//! and that SCK is low again once the SPI is disabled is the model's choice.
 //!
 //! The system clock can change without an SPI noticing. If `clk_peri`
 //! changes or stops, what is left of a frame on the line goes at the new
@@ -50,14 +59,10 @@
 //! `clk_peri` is stopped, or giving it a word to send then: the registers
 //! are on the system clock and hold it, and nothing is sent until `clk_peri`
 //! runs.
-// TODO: measure on hardware: the delays of the "Synchronization registers
-// and handshaking logic" between the two clocks (section 4.4.2.9), which the
-// datasheet does not give, the phase of SSPCLKOUT, whose prescaler is
+// TODO: measure on hardware: the phase of SSPCLKOUT, whose prescaler is
 // "free-running" (section 4.4.2.3), against a write of SSPDR, how long CSn
-// stays high between frames, with SPH 0 or 1, where the 32 bits of the receive
-// timeout begin, the level of TX between the last bit and CSn going high, the
-// idle level of SCK while the SPI is disabled, and what RX is while no pin has
-// the function (the model: 0, the OR of no pins, from section 2.19.2).
+// stays high between frames at a slower bit rate, and where the 32 bits of the
+// receive timeout begin.
 
 use std::collections::VecDeque;
 
@@ -162,6 +167,10 @@ const RT: u32 = 1 << 1;
 const ROR: u32 = 1 << 0;
 const INTERRUPTS: u32 = 0xF;
 
+/// The cycles of `clk_peri` from a word's arrival in the empty transmit FIFO to
+/// its frame, for the "Synchronization registers and handshaking logic" between
+/// the two clocks (section 4.4.2.9).
+const TO_START: u64 = 2;
 /// The receive timeout: "a fixed 32 bit period" (DDI0194H section
 /// 3.4.4), in halves of a bit.
 const TIMEOUT: u64 = 64;
@@ -267,6 +276,8 @@ pub(crate) struct Spi {
     fresh: u32,
     raised_at: u64,
     tx: VecDeque<u16>,
+    /// The cycle of `clk_peri` from which the SPI sends what `tx` holds.
+    ready_at: u64,
     rx: VecDeque<u16>,
     /// The words the DREQs last carried, TX's and RX's.
     offered: [usize; 2],
@@ -291,6 +302,7 @@ impl Spi {
             fresh: 0,
             raised_at: 0,
             tx: VecDeque::new(),
+            ready_at: 0,
             rx: VecDeque::new(),
             offered: [0; 2],
             sending: false,
@@ -400,13 +412,13 @@ impl Spi {
     /// The edge of `clk_peri` at which the frame of the next word of the
     /// transmit FIFO can start, if the SPI is enabled and has one.
     fn due(&mut self, cx: &BusCx) -> Option<u64> {
-        (self.cr1 & SSE != 0 && !self.tx.is_empty()).then(|| cx.next_edge())
+        (self.cr1 & SSE != 0 && !self.tx.is_empty()).then(|| cx.next_edge().max(self.ready_at))
     }
 
     /// The frame of the next word of the transmit FIFO, starting at this
     /// cycle, if the SPI is enabled and has one.
     fn next(&mut self, cx: &mut BusCx) -> Option<Frame> {
-        if self.cr1 & SSE == 0 {
+        if self.cr1 & SSE == 0 || cx.cycle < self.ready_at {
             return None;
         }
         let data = self.tx.pop_front()?;
@@ -478,10 +490,14 @@ impl Spi {
         }
     }
 
-    /// Drive SCK idle, at the level SPO gives it, between frames.
+    /// Drive SCK idle between frames, at the level SPO gives it, or low while
+    /// the SPI is disabled.
     fn rest(&self, cx: &mut BusCx) {
         let (_, driver) = self.outputs.sck;
-        let drive = if self.cr0 & SPO != 0 { Drive::High } else { Drive::Low };
+        let drive = match self.cr1 & SSE != 0 && self.cr0 & SPO != 0 {
+            true => Drive::High,
+            false => Drive::Low,
+        };
         if !self.sending && cx.nets.drive_of(driver) != drive {
             cx.drive(driver, drive);
         }
@@ -569,20 +585,17 @@ async fn send(cx: &Cx<Bus<Spi>>, mut frame: Frame) {
             frame = next;
             continue;
         }
-        if !frame.sph {
-            until(&frame, last + 1).await;
-        }
+        until(&frame, last + 1).await;
+        set(cx, outputs.tx, false);
         set(cx, outputs.sck, frame.spo);
         // "the SSPFSSOUT line is returned to its idle HIGH state one
-        // SSPCLKOUT period after the last bit has been captured", and
-        // "the transmit data line SSPTXD is arbitrarily forced LOW"
-        // (section 4.4.3.10).
+        // SSPCLKOUT period after the last bit has been captured" (section
+        // 4.4.3.10).
         until(&frame, last + 2).await;
         set(cx, outputs.csn, true);
-        // It stays enabled through a continuous transfer (figure 99 of the
-        // RP2350's datasheet).
-        set(cx, outputs.tx, false);
         cx.access(|spi, bus| {
+            // It stays enabled through a continuous transfer (figure 99 of the
+            // RP2350's datasheet).
             if spi.block.tx.is_empty() {
                 spi.block.tx_rest(bus);
             }
@@ -591,7 +604,7 @@ async fn send(cx: &Cx<Bus<Spi>>, mut frame: Frame) {
         // With SPH 0 "the SSPFSSOUT signal must be pulsed HIGH between
         // each data word transfer" (section 4.4.3.10). For how long, the
         // datasheet does not say.
-        until(&frame, last + 4).await;
+        until(&frame, last + 3).await;
         return;
     }
 }
@@ -668,7 +681,9 @@ impl Block for Spi {
                 let enables = cr1 & !self.cr1 & SSE != 0;
                 self.cr1 = cr1;
                 self.share(cx);
+                self.rest(cx);
                 if enables {
+                    self.ready_at = cx.next_edge() + TO_START;
                     self.needs_clock(cx);
                 }
                 self.update(cx);
@@ -682,6 +697,7 @@ impl Block for Spi {
                 // "Unused bits at the top are ignored by transmit logic"
                 // (table 520).
                 if self.tx.is_empty() {
+                    self.ready_at = cx.next_edge() + TO_START;
                     self.needs_clock(cx);
                 }
                 self.tx.push_back(value as u16);

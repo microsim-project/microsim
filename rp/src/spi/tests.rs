@@ -55,6 +55,9 @@ const F1: u32 = 1;
 /// The cycles of the system clock in half a bit, with CPSDVSR 2 and SCR
 /// 1, and `clk_peri` the system clock.
 const HALF: u64 = 2;
+/// The cycles of `clk_peri` from a write of SSPDR to the frame, as an RP2040 B1
+/// has them.
+const TO_START: u64 = 2;
 
 /// A chip with a crystal of 4 MHz whose ROM loops, so that time passes, with
 /// `pins` on the board's nets. `clk_peri` is the system clock, of 6.5 MHz.
@@ -120,11 +123,12 @@ fn enable(chip: &mut Standalone, cr0: u32) {
     write(chip, SPI0 + CR1, SSE);
 }
 
-/// Write `data` to SPI0's transmit FIFO. Returns the cycle of the write.
+/// Write `data` to SPI0's transmit FIFO. Returns the cycle at which its frame
+/// starts, if `clk_peri` is the system clock and the SPI idle.
 fn send(chip: &mut Standalone, data: u32) -> u64 {
     let cycle = chip.cycles();
     write(chip, SPI0 + DR, data);
-    cycle
+    cycle + TO_START
 }
 
 fn write(chip: &mut Standalone, address: u32, value: u32) {
@@ -219,17 +223,55 @@ fn an_idle_spi_has_sck_low_csn_high_and_tx_low() {
     assert_eq!(waves(&mut chip, at, 4), ["HHHH", "LLLL", "LLLL"]);
 }
 
-/// SPO 1 holds SCK high between frames.
+/// SPO 1 holds SCK high between frames, once the SPI is enabled. Before, SCK is
+/// low.
 ///
 /// RP2040-datasheet build 4c5ccacb2c2f section 4.4.3.9.1: "If the SPO
 /// clock polarity control bit is HIGH, a steady state HIGH value is placed
-/// on the SSPCLKOUT pin when data is not being transferred."
+/// on the SSPCLKOUT pin when data is not being transferred." That SCK is low
+/// while the SPI is disabled is an RP2040 B1's, measured before it is enabled.
 #[test]
 fn spo_holds_sck_high_between_frames() {
     let mut chip = chip();
     write(&mut chip, SPI0 + CR0, SPO | BITS8);
     let at = chip.cycles();
+    assert_eq!(waves(&mut chip, at, 4)[1], "LLLL");
+    enable(&mut chip, SPO | BITS8);
+    let at = chip.cycles();
     assert_eq!(waves(&mut chip, at, 4)[1], "HHHH");
+    write(&mut chip, SPI0 + CR1, 0);
+    let at = chip.cycles();
+    assert_eq!(waves(&mut chip, at, 4)[1], "LLLL");
+}
+
+/// A frame starts two cycles after the write of SSPDR that gives the SPI its
+/// word.
+///
+/// The datasheet does not say. Measured on an RP2040 B1.
+#[test]
+fn a_frame_starts_two_cycles_after_the_write() {
+    let mut chip = chip();
+    enable(&mut chip, BITS4);
+    let at = chip.cycles();
+    write(&mut chip, SPI0 + DR, 0);
+    assert_eq!(waves(&mut chip, at, 4)[0], "HHLL");
+}
+
+/// TX goes low half a bit after the last capture, half a bit before CSn goes
+/// high, whatever the last bit is.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f section 4.4.3.10 has TX low in "idle
+/// periods", and does not say from when. Measured on an RP2040 B1.
+#[test]
+fn tx_goes_low_before_csn_goes_high() {
+    for cr0 in [0, SPH] {
+        let mut chip = chip();
+        enable(&mut chip, cr0 | BITS4);
+        let at = send(&mut chip, 0b0001);
+        let [csn, _, tx] = waves(&mut chip, at, 22);
+        assert_eq!(csn, "LLLLLLLLLLLLLLLLLLLLHH", "SSPCR0 {cr0:#x}");
+        assert_eq!(tx, "LLLLLLLLLLLLLLHHHHLLLL", "SSPCR0 {cr0:#x}");
+    }
 }
 
 /// A frame with SPO 0 and SPH 0: TX has the MSB half a bit after CSn goes
@@ -382,7 +424,7 @@ fn with_sph_1_csn_stays_low_between_words() {
     write(&mut chip, SPI0 + CR1, 0);
     write(&mut chip, SPI0 + DR, 0b1111);
     write(&mut chip, SPI0 + DR, 0b0000);
-    let at = chip.cycles();
+    let at = chip.cycles() + TO_START;
     write(&mut chip, SPI0 + CR1, SSE);
     let [csn, sck, tx] = waves(&mut chip, at, 38);
     assert_eq!(csn, "L".repeat(36) + "HH");
@@ -390,13 +432,12 @@ fn with_sph_1_csn_stays_low_between_words() {
     assert_eq!(tx, "LL".to_string() + &"H".repeat(16) + &"L".repeat(20));
 }
 
-/// With SPH 0, CSn goes high between words.
+/// With SPH 0, CSn goes high between words, for half a bit.
 ///
 /// RP2040-datasheet build 4c5ccacb2c2f section 4.4.3.10: "in the case of
 /// continuous back-to-back transmissions, the SSPFSSOUT signal must be
-/// pulsed HIGH between each data word transfer."
-// For how long, the datasheet does not say. The model holds it high for a
-// bit.
+/// pulsed HIGH between each data word transfer." For how long, it does not say.
+/// On an RP2040 B1 it is a cycle with two cycles to a bit.
 #[test]
 fn with_sph_0_csn_pulses_high_between_words() {
     let mut chip = chip();
@@ -404,10 +445,10 @@ fn with_sph_0_csn_pulses_high_between_words() {
     write(&mut chip, SPI0 + CR1, 0);
     write(&mut chip, SPI0 + DR, 0b1111);
     write(&mut chip, SPI0 + DR, 0b1111);
-    let at = chip.cycles();
+    let at = chip.cycles() + TO_START;
     write(&mut chip, SPI0 + CR1, SSE);
-    let csn = &waves(&mut chip, at, 46)[0];
-    assert_eq!(csn, &("L".repeat(20) + "HHHH" + &"L".repeat(20) + "HH"));
+    let csn = &waves(&mut chip, at, 44)[0];
+    assert_eq!(csn, &("L".repeat(20) + "HH" + &"L".repeat(20) + "HH"));
 }
 
 /// BSY is set while a frame is on the line or the transmit FIFO has a
@@ -601,7 +642,9 @@ fn the_pins_of_each_spi_are_as_table_280_has_them() {
     for pin in [10, 18] {
         function(&mut chip, pin, F1);
     }
+    write(&mut chip, SPI1 + CPSR, 2);
     write(&mut chip, SPI1 + CR0, SPO | BITS8);
+    write(&mut chip, SPI1 + CR1, SSE);
     let at = chip.cycles();
     run_to(&mut chip, at + 2);
     assert_eq!([wave(&chip, 10, at + 1, 1), wave(&chip, 18, at + 1, 1)], ["H", "L"]);
@@ -763,7 +806,8 @@ fn halves_after(start: Time, halves: u64) -> Time {
 }
 
 /// The edges on the pins are of `clk_peri`, and need not fall on the system
-/// clock's. A frame starts at the first edge of `clk_peri` after the write.
+/// clock's. A frame starts two cycles of `clk_peri` after its first edge after
+/// the write.
 ///
 /// RP2040-datasheet build 4c5ccacb2c2f section 4.4: "The SPI uses clk_peri as
 /// its reference clock for SPI timing", and section 4.4.3.10 for where the
@@ -778,7 +822,8 @@ fn the_edges_on_the_pins_are_timed_by_clk_peri() {
     chip.advance_to(written + Time::from_us(10)).unwrap();
     let csn = changes(&chip, 1, written);
     let start = csn[0];
-    assert!(start > written && start - written <= Time::from_ns(250), "{start} after {written}");
+    let waited = start - written;
+    assert!(waited > Time::from_ns(500) && waited <= Time::from_ns(750), "{waited}");
     assert_eq!(csn, [start, halves_after(start, 10)]);
     let sck: Vec<_> = (2..10).map(|half| halves_after(start, half)).collect();
     assert_eq!(changes(&chip, 2, written), sck);
@@ -827,7 +872,7 @@ fn a_change_of_clk_peri_between_frames_gives_the_next_its_bits() {
     write(&mut chip, CLK_SYS_DIV, 2 << 8);
     let at = chip.cycles() + 2;
     run_to(&mut chip, at);
-    send(&mut chip, 0b1010);
+    let at = send(&mut chip, 0b1010);
     assert_eq!(waves(&mut chip, at, 22)[1], "LLLLHHLLHHLLHHLLHHLLLL");
     assert_eq!(chip.chip.clock().hz(), 3_250_000);
     assert_eq!(findings(&chip), []);
@@ -899,7 +944,7 @@ fn a_change_of_clk_peri_after_a_reset_ended_a_frame_is_no_finding() {
 }
 
 /// Enabling an SPI without `clk_peri` is a finding. Its registers work, and it
-/// sends once `clk_peri` runs, from its first edge.
+/// sends once `clk_peri` runs, from two cycles after its first edge.
 ///
 /// RP2040-datasheet build 4c5ccacb2c2f section 4.4: "clk_sys is used as the bus
 /// clock, and is referred to as PCLK".
@@ -919,7 +964,7 @@ fn an_spi_without_clk_peri_sends_nothing_until_it_runs() {
     let runs = chip.cycles();
     write(&mut chip, CLK_PERI_CTRL, 1 << 11);
     assert_eq!(
-        waves(&mut chip, runs + 1, 22),
+        waves(&mut chip, runs + 1 + TO_START, 22),
         ["LLLLLLLLLLLLLLLLLLLLHH", "LLLLHHLLHHLLHHLLHHLLLL", "LLHHHHLLLLHHHHLLLLLLLL"]
     );
 }

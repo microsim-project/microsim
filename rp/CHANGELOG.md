@@ -57,6 +57,11 @@ What changes for users of `microsim-rp`.
 - RP2040: a DMA channel that starts with no transfers completes at once and
   chains, and a pacing timer that was not written yet never requests, as on an
   RP2040 B1. Both were faults.
+- An SPI's frame starts two cycles of `clk_peri` later after the write of SSPDR,
+  as on an RP2040 B1. As there, CSn is high for half a bit between words with SPH
+  0, and not for a bit, TX goes low half a bit before CSn goes high, and SCK is
+  low while the SPI is disabled, also with SPO 1. The RP2350 has the same
+  controller.
 - RP2040: the SIO's divider has its results 8 cycles after the write of an
   operand, and not 9, so that a fixed delay of 8 cycles is enough.
 - A division by zero, the signed one of 0x80000000 by -1, an addition of more
