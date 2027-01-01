@@ -156,17 +156,17 @@ What changes for users of `microsim-rp`.
   NMI mask each. An RCP fault of one is an NMI of both. The SIO has the
   spinlocks, the interpolators, and the platform timer and software interrupts
   of RISC-V too. A write to one of its registers that releases a spinlock by
-  erratum RP2350-E2 is a finding. The chip has
-  the boot ROM, whose image whoever builds the chip supplies, the SRAM, the boot
-  RAM with its write-once bits and locks, the resets, the power-on state
-  machine, the clock generators, the crystal, ring and low-power oscillators,
-  the PLLs and the tick generators. Firmware brings the chip to 150 MHz from a
-  crystal at XIN and XOUT. `rp2350::Config::revision` chooses between A2, A3 and
-  A4. The GPIOs of both packages and the QSPI bank's pins have the SIO as their
-  function, with the pads' isolation latches and the pins' interrupts. On an A2,
-  an input that only its pad's pull-down is to bring back to low is a finding,
-  by erratum RP2350-E9. The TRNG gives raw samples, and the SHA-256 accelerator
-  digests what the core writes to it. The OTP can be read, and holds what a
+  erratum RP2350-E2 is a finding. The chip has the boot ROM, whose image whoever
+  builds the chip supplies, the SRAM, the boot RAM with its write-once bits and
+  locks, the resets, the power-on state machine, the clock generators, the
+  crystal, ring and low-power oscillators, the PLLs and the tick generators.
+  Firmware brings the chip to 150 MHz from a crystal at XIN and XOUT.
+  `rp2350::Config::revision` chooses between A2, A3 and A4. The GPIOs of both
+  packages and the QSPI bank's pins have the SIO as their function, with the
+  pads' isolation latches and the pins' interrupts. On an A2, an input that only
+  its pad's pull-down is to bring back to low is a finding, by erratum
+  RP2350-E9. The TRNG gives raw samples, and the SHA-256 accelerator digests
+  what the core or the DMA writes to it. The OTP can be read, and holds what a
   blank device does. The watchdog resets the chip, and so does a low level on
   the pin RUN. POWMAN has the cause of the last reset, its scratch registers and
   the boot vector, and the USB controller's RAM holds data. The QMI and the XIP
@@ -181,8 +181,8 @@ What changes for users of `microsim-rp`.
   `Die` that is the handle of a part built by name, gives the chip's
   temperature. The DMA has its sixteen channels and four interrupts, with the
   modes in which a channel starts itself again or never ends, and addresses that
-  step down or by two. With Raspberry Pi's boot ROM the chip starts a program of the
-  Pico SDK from its flash. BOOTSEL stops the run. No other peripheral has a
+  step down or by two. With Raspberry Pi's boot ROM the chip starts a program of
+  the Pico SDK from its flash. BOOTSEL stops the run. No other peripheral has a
   model yet, and touching one is a fault that names the register.
 - RP2040: a peripheral that RESETS puts into reset stops at once. Before, its
   interrupt could stay requested, the UART sent the rest of its character, and

@@ -712,8 +712,9 @@ struct Outputs {
     spi: [spi::Outputs; 2],
     /// The I2Cs' SCL and SDA, and their DREQs.
     i2c: [i2c::Outputs; 2],
-    /// The DREQ of the ADC.
+    /// The DREQs of the ADC and the SHA-256.
     adc: Dreq,
+    sha256: Dreq,
 }
 
 /// The peripherals of the clock domains that are not the chip's own.
@@ -732,8 +733,8 @@ impl Outputs {
         let uart_rx = ["UART0_RX", "UART1_RX"].map(|name| sim.net_add(name));
         let spi = [0, 1].map(|index| spi::Outputs::new(sim, index, spi::TX_RELEASED));
         let i2c = [0, 1].map(|index| i2c::Outputs::new(sim, index));
-        let (pwm, adc) = (pwm::Outputs::new(sim), adc::dreq(sim));
-        Outputs { xip, pwm, uart, uart_rx, spi, i2c, adc }
+        let (pwm, adc, sha256) = (pwm::Outputs::new(sim), adc::dreq(sim), sha256::dreq(sim));
+        Outputs { xip, pwm, uart, uart_rx, spi, i2c, adc, sha256 }
     }
 
     /// The DREQs in the order of table 1254.
@@ -750,7 +751,7 @@ impl Outputs {
             Source::Unmodelled("a DMA channel paced by DREQ_XIP_QMIRX"),
             Source::Unmodelled("a DMA channel paced by DREQ_HSTX"),
             Source::Unmodelled("a DMA channel paced by DREQ_CORESIGHT"),
-            Source::Unmodelled("a DMA channel paced by DREQ_SHA256"),
+            Source::Tx(self.sha256),
         ]);
         all
     }
@@ -818,7 +819,7 @@ impl Model<'_> {
                 let freqa = if from_a3 { rosc::RANDOM } else { 0 };
                 self.on_bus(names, Rosc::new(&rosc::RP2350, freqa), builder);
             }
-            "sha256" => self.on_bus(names, Sha256::default(), builder),
+            "sha256" | "trng" => self.random(names, sim, builder),
             "i2c" | "spi" | "uart" => self.serial(names, builder, domains),
             "sio" => {
                 self.on_bus(names, Sio::new(&sio::RP2350, self.sio_lines()), builder);
@@ -832,10 +833,6 @@ impl Model<'_> {
                 let timer = Async::new(self.bus(names, timer), timer::run);
                 builder.peripheral(name, base, last, timer);
             }
-            "trng" => {
-                let reference = &Sim::component(sim, sim.component()).reference;
-                self.on_bus(names, Trng::new(sim.seed(), reference), builder);
-            }
             "watchdog" => self.on_bus(names, Watchdog::new(&watchdog::RP2350), builder),
             "xip_ctrl" => self.on_bus(names, XipCtrl, builder),
             "xosc" => self.on_bus(names, Xosc::new(&xosc::RP2350), builder),
@@ -844,6 +841,18 @@ impl Model<'_> {
             }
         }
         Ok(())
+    }
+
+    /// Add the TRNG, or the SHA-256 that conditions its numbers.
+    fn random(&self, names: Names, sim: &sim::Builder, builder: &mut Builder) {
+        if self.peripheral.kind == "trng" {
+            let reference = &Sim::component(sim, sim.component()).reference;
+            return self.on_bus(names, Trng::new(sim.seed(), reference), builder);
+        }
+        let (base, last) = self.range;
+        let sha256 = self.bus(names, Sha256::new(self.outputs.sha256));
+        let sha256 = Async::new(sha256, sha256::run);
+        builder.peripheral(&self.peripheral.name, base, last, sha256);
     }
 
     /// Add the DMA, with the DREQs of the peripherals.

@@ -12,16 +12,23 @@
 //! are the sum of the blocks before then: "if skipped we get the previous
 //! block's digest" (section 12.12.4.1). The boot ROM reads them so.
 //!
+//! DREQ_SHA256 offers the DMA the transfers that the block being written has
+//! room for, of the size that DMA_SIZE says: "there is no FIFO, and data goes
+//! straight into the core's message schedule", so none while the core digests.
+//!
 //! Not modelled, and faults: a write to WDATA before the core is ready, which
 //! sets ERR_WDATA_NOT_RDY, as the datasheet does not say what becomes of the
-//! word, and a write that takes the shift register over 32 bits, which "will
-//! silently drop data". Its DREQ has no model, so DMA_SIZE holds its
-//! value and does nothing.
+//! word, a write that takes the shift register over 32 bits, which "will
+//! silently drop data", a processor's write to WDATA while a busy DMA channel
+//! is paced by the DREQ, and the reserved DMA_SIZE.
 
+use microsim_core::peripheral::task::Cx;
 use microsim_core::peripheral::{BusCx, Size};
+use microsim_core::sim::{self, first};
 use sha2::block_api::compress256;
 
-use crate::bus::{Block, Modelled, Refused};
+use crate::bus::{Block, Bus, Modelled, Refused};
+use crate::dreq::Dreq;
 
 const CSR: u32 = 0x00;
 const WDATA: u32 = 0x04;
@@ -30,6 +37,8 @@ const SUM0: u32 = 0x08;
 /// The bits of CSR (table 1390).
 const BSWAP: u32 = 1 << 12;
 const DMA_SIZE: u32 = 0b11 << 8;
+/// 16 bits, and the unit of the field.
+const DMA_SIZE_16: u32 = 1 << 8;
 const DMA_SIZE_RESET: u32 = 2 << 8;
 const ERR_WDATA_NOT_RDY: u32 = 1 << 4;
 const SUM_VLD: u32 = 1 << 2;
@@ -41,6 +50,9 @@ const DIGEST_CYCLES: u64 = 57;
 
 /// The bytes of a block.
 const BLOCK_BYTES: usize = 64;
+
+/// The most transfers a DREQ carries. The DMA's counter goes no higher.
+const MAX_OFFER: usize = 63;
 
 /// What the sum starts as: "fractional bits of square roots of first 8 primes"
 /// (table 1390), from FIPS 180-4 section 5.3.3.
@@ -70,7 +82,16 @@ pub(crate) const REGISTERS: &[Modelled] = &[
     Modelled { name: "SUM7", offset: 0x24, reset: Some(0) },
 ];
 
+/// DREQ_SHA256, which requests a block from reset on.
+pub(crate) fn dreq(sim: &mut sim::Builder) -> Dreq {
+    Dreq::new(sim, "DREQ_SHA256", BLOCK_BYTES / 4)
+}
+
+#[derive(Clone)]
 pub(crate) struct Sha256 {
+    dreq: Dreq,
+    /// The transfers that the DREQ last carried.
+    offered: usize,
     /// BSWAP and DMA_SIZE.
     control: u32,
     /// The sum of the blocks that are complete.
@@ -83,9 +104,12 @@ pub(crate) struct Sha256 {
     digest: Option<([u32; 8], u64)>,
 }
 
-impl Default for Sha256 {
-    fn default() -> Sha256 {
+impl Sha256 {
+    /// The accelerator after reset.
+    pub(crate) fn new(dreq: Dreq) -> Sha256 {
         Sha256 {
+            dreq,
+            offered: BLOCK_BYTES / 4,
             control: BSWAP | DMA_SIZE_RESET,
             sum: [0; 8],
             block: Vec::new(),
@@ -93,9 +117,7 @@ impl Default for Sha256 {
             digest: None,
         }
     }
-}
 
-impl Sha256 {
     /// Complete the digest if it is due by `cycle`.
     fn settle(&mut self, cycle: u64) {
         if let Some((sum, _)) = self.digest.take_if(|&mut (_, ends)| cycle >= ends) {
@@ -104,7 +126,10 @@ impl Sha256 {
     }
 
     /// Take the lowest bytes of `value`, as many as `size` has.
-    fn data(&mut self, value: u32, size: Size, cycle: u64) -> Result<(), Refused> {
+    fn data(&mut self, value: u32, size: Size, cx: &BusCx) -> Result<(), Refused> {
+        if !cx.outside() && self.dreq.served(cx.nets) {
+            return Err(Refused::Unmodelled("a core's write to WDATA while the DMA serves it"));
+        }
         if self.digest.is_some() {
             return Err(Refused::Unmodelled("a write to WDATA while WDATA_RDY is 0"));
         }
@@ -128,10 +153,31 @@ impl Sha256 {
         if let Ok(block) = <[u8; BLOCK_BYTES]>::try_from(&self.block[..]) {
             let mut sum = self.sum;
             compress256(&mut sum, &[block]);
-            self.digest = Some((sum, cycle + DIGEST_CYCLES));
+            self.digest = Some((sum, cx.cycle + DIGEST_CYCLES));
             self.block.clear();
         }
         Ok(())
+    }
+
+    /// The transfers of DMA_SIZE that the block has room for.
+    fn room(&self) -> usize {
+        if self.digest.is_some() {
+            return 0;
+        }
+        let left = BLOCK_BYTES - self.block.len() - self.shift.1 as usize;
+        (left >> ((self.control & DMA_SIZE) / DMA_SIZE_16)).min(MAX_OFFER)
+    }
+
+    /// Offer the DMA the room there is at the cycle `cx.cycle`. Gives the one
+    /// at which the digest under way is complete.
+    fn offer(&mut self, cx: &mut BusCx) -> Option<u64> {
+        self.settle(cx.cycle);
+        let room = self.room();
+        if room != self.offered {
+            self.dreq.offer(room, cx);
+            self.offered = room;
+        }
+        self.digest.map(|(_, ends)| ends)
     }
 
     /// WDATA_RDY and SUM_VLD.
@@ -160,13 +206,17 @@ impl Block for Sha256 {
         self.settle(cx.cycle);
         match offset {
             CSR => {
+                if value & DMA_SIZE == DMA_SIZE {
+                    return Err(Refused::Unmodelled("the reserved DMA_SIZE of the SHA-256"));
+                }
                 self.control = value & (BSWAP | DMA_SIZE);
                 if value & START != 0 {
-                    *self = Sha256 { control: self.control, sum: INITIAL, ..Sha256::default() };
+                    let (control, offered) = (self.control, self.offered);
+                    *self = Sha256 { control, offered, sum: INITIAL, ..Sha256::new(self.dreq) };
                 }
                 Ok(())
             }
-            WDATA => self.data(value, Size::Word, cx.cycle),
+            WDATA => self.data(value, Size::Word, cx),
             SUM0..=0x24 => Err(Refused::Unmodelled("a write to a read-only register")),
             _ => Err(Refused::NoModel),
         }
@@ -181,7 +231,7 @@ impl Block for Sha256 {
     ) -> Option<Result<(), Refused>> {
         (offset == WDATA).then(|| {
             self.settle(cx.cycle);
-            self.data(value, size, cx.cycle)
+            self.data(value, size, cx)
         })
     }
 
@@ -190,6 +240,16 @@ impl Block for Sha256 {
     }
 
     fn reset(&mut self) {
-        *self = Sha256::default();
+        *self = Sha256 { offered: self.offered, ..Sha256::new(self.dreq) };
+    }
+}
+
+/// Keep the DREQ at the room there is.
+pub(crate) async fn run(cx: Cx<Bus<Sha256>>) {
+    loop {
+        let ends = cx.access(|sha256, bus| sha256.block.offer(bus));
+        let mut waits = vec![cx.written()];
+        waits.extend(ends.map(|cycle| cx.until(cycle)));
+        first(waits).await;
     }
 }

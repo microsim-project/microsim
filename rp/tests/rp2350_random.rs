@@ -12,8 +12,12 @@ use microsim_rp::rp2350::{Standalone, Stop};
 use crate::rp2350::{CLR, SET, asm, config, unmodelled, with, x};
 
 const RESETS: u32 = 0x4002_0000;
+const DMA_BIT: u32 = 1 << 2;
 const SHA256_BIT: u32 = 1 << 17;
 const TRNG_BIT: u32 = 1 << 25;
+
+const SRAM: u32 = 0x2000_1000;
+const CH0_READ_ADDR: u32 = 0x5000_0000;
 
 const TRNG: u32 = 0x400F_0000;
 const RNG_IMR: u32 = TRNG + 0x100;
@@ -124,19 +128,13 @@ fn the_sha_256_digests_a_message() {
     assert_eq!(sum(&mut mcu), ABC);
 }
 
-/// FIPS 180-2 appendix B.2, a message of two blocks.
-#[test]
-fn a_digest_goes_on_over_blocks() {
+/// The message of FIPS 180-2 appendix B.2, which takes two blocks, and its
+/// digest.
+fn two_blocks() -> ([u8; 128], [u32; 8]) {
     let mut message = [0; 128];
     message[..56].copy_from_slice(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq");
     message[56] = 0x80;
     message[126..].copy_from_slice(&448_u16.to_be_bytes());
-    let mut mcu = chip();
-    write(&mut mcu, CSR, BSWAP | START);
-    for block in message.as_chunks().0 {
-        block_write(&mut mcu, block, Word);
-        wait(&mut mcu, 60);
-    }
     let digest = [
         0x248D_6A61,
         0xD206_38B8,
@@ -147,7 +145,69 @@ fn a_digest_goes_on_over_blocks() {
         0xF6EC_EDD4,
         0x19DB_06C1,
     ];
+    (message, digest)
+}
+
+#[test]
+fn a_digest_goes_on_over_blocks() {
+    let (message, digest) = two_blocks();
+    let mut mcu = chip();
+    write(&mut mcu, CSR, BSWAP | START);
+    for block in message.as_chunks().0 {
+        block_write(&mut mcu, block, Word);
+        wait(&mut mcu, 60);
+    }
     assert_eq!(sum(&mut mcu), digest);
+}
+
+/// Have DMA channel 0 write `count` transfers of `size` to WDATA, paced by
+/// DREQ_SHA256, number 54 of table 1254.
+fn dma(mcu: &mut Standalone, count: u32, size: u32) {
+    write(mcu, RESETS + CLR, DMA_BIT);
+    write(mcu, CH0_READ_ADDR, SRAM);
+    write(mcu, CH0_READ_ADDR + 0x4, WDATA);
+    write(mcu, CH0_READ_ADDR + 0x8, count);
+    write(mcu, CH0_READ_ADDR + 0xC, 54 << 17 | 1 << 4 | size << 2 | 1);
+}
+
+/// Table 1390: DMA_SIZE is to "Configure DREQ logic for the correct DMA data
+/// size". Section 12.13.2: the DREQ holds the DMA off while the core digests,
+/// so that it writes a message of more than one block without the processor.
+#[test]
+fn the_dma_writes_a_message_of_two_blocks() {
+    let (message, digest) = two_blocks();
+    for size in 0..3 {
+        let mut mcu = chip();
+        write(&mut mcu, CSR, BSWAP | size << 8 | START);
+        for (&word, addr) in message.as_chunks().0.iter().zip((SRAM..).step_by(4)) {
+            write(&mut mcu, addr, u32::from_le_bytes(word));
+        }
+        dma(&mut mcu, 128 >> size, size);
+        wait(&mut mcu, 600);
+        assert_eq!(read(&mut mcu, CH0_READ_ADDR), SRAM + 128, "{size}");
+        assert_eq!(sum(&mut mcu), digest, "{size}");
+    }
+}
+
+/// The requests are for a whole block, so a processor's write would take the
+/// place of one of the DMA's.
+#[test]
+fn a_cores_write_while_the_dma_writes_the_message_is_a_fault() {
+    let mut mcu = with(asm!("lui a0, 0x400f8\n1: sw zero, 4(a0)\nj 1b"));
+    write(&mut mcu, RESETS + CLR, SHA256_BIT);
+    write(&mut mcu, CSR + SET, START);
+    dma(&mut mcu, 1000, 2);
+    let refused = (0..20).find_map(|_| mcu.step().err()).unwrap();
+    let what = "a core's write to WDATA while the DMA serves it";
+    assert_eq!(unmodelled(Err::<(), _>(refused)), ("SHA256".into(), what));
+}
+
+/// Table 1390 has values for 8, 16 and 32 bits.
+#[test]
+fn the_reserved_dma_size_is_a_fault() {
+    let mut mcu = chip();
+    let refused = unmodelled(mcu.write(CSR, Word, 3 << 8));
+    assert_eq!(refused, ("SHA256".into(), "the reserved DMA_SIZE of the SHA-256"));
 }
 
 /// Section 12.13.3: "WDATA supports 8-bit, 16-bit and 32-bit writes."

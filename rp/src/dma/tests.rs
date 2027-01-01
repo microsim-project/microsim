@@ -2123,6 +2123,7 @@ fn each_dreq_has_its_number(kind: Kind) {
     dreqs.extend((0..12).map(|slice| (32 + slice, format!("PWM_WRAP{slice}"))));
     let i2cs = ["I2C0_TX", "I2C0_RX", "I2C1_TX", "I2C1_RX", "ADC"];
     dreqs.extend((44..).zip(i2cs.map(Into::into)));
+    dreqs.push((54, "SHA256".into()));
     for (number, _) in &dreqs {
         let mut chip = chip_of(kind);
         start(&mut chip, 0, FROM, TO, 1, COPY);
@@ -2149,7 +2150,6 @@ fn a_dreq_without_a_model_says_which_it_is(kind: Kind) {
         (51, "a DMA channel paced by DREQ_XIP_QMIRX"),
         (52, "a DMA channel paced by DREQ_HSTX"),
         (53, "a DMA channel paced by DREQ_CORESIGHT"),
-        (54, "a DMA channel paced by DREQ_SHA256"),
         (55, "a DMA channel paced by a DREQ the chip does not have"),
     ];
     for (dreq, what) in missing {
