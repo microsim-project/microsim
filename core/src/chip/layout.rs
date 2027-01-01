@@ -727,9 +727,10 @@ impl Layout {
         self
     }
 
-    /// Give the chip a second core like the first, as `second` has it, which
-    /// reaches the same memory and peripherals. The chip does not build if its
-    /// core is not modelled as one of two.
+    /// Give the chip a second core, as `second` has it, which reaches the same
+    /// memory and peripherals. It is like the first, unless
+    /// [`Builder::second_config`] says otherwise. The chip does not build if
+    /// its core is not modelled as one of two.
     pub fn second_core(&mut self, second: SecondCore) -> &mut Self {
         self.second = Some(second);
         self
@@ -797,6 +798,8 @@ impl Layout {
 /// peripherals does not depend on the core.
 pub struct Builder<K> {
     config: K,
+    /// That of the second core, if it is not as the first.
+    second: Option<K>,
     layout: Layout,
 }
 
@@ -816,7 +819,20 @@ impl<K> Builder<K> {
             second: None,
             hearer: None,
         };
-        Builder { config, layout }
+        Builder { config, second: None, layout }
+    }
+
+    /// Have the second core be configured as `config`, for a chip whose cores
+    /// are not alike. See [`Layout::second_core`].
+    pub fn second_config(&mut self, config: K) -> &mut Self {
+        self.second = Some(config);
+        self
+    }
+
+    /// The config of the second core, if it has one of its own, for the crate
+    /// of the core.
+    pub fn second_config_take(&mut self) -> Option<K> {
+        self.second.take()
     }
 
     /// The config of the core, and the layout around it.

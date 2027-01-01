@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use microsim_core::chip::{SecondCore, SharedState, Standalone};
-use microsim_core::fault::PeripheralFault;
+use microsim_core::fault::{ComponentFault, Fault, PeripheralFault};
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{AddressMap, BusCx, MemoryMapped, Peripherals, Reset, Size};
 use microsim_core::sim::{Builder, Stop, Time, join};
@@ -23,6 +23,11 @@ const HALT: u32 = DEV + 0x8;
 const HOLD: u32 = DEV + 0xC;
 /// A register whose write lets core 1 out.
 const RELEASE: u32 = DEV + 0x10;
+/// Registers whose write lets core 1 out with a vector table: at [`TABLE`], and
+/// where there is none.
+const RELEASE_WITH: u32 = DEV + 0x28;
+const RELEASE_WITHOUT: u32 = DEV + 0x2C;
+const TABLE: u32 = 0x0001_0000;
 /// A register that counts its writes, and reads as the count.
 const COUNT: u32 = DEV + 0x14;
 /// A register whose write requests the interrupt of [`Dev::irq`] at once.
@@ -76,6 +81,8 @@ impl MemoryMapped for Dev {
         match addr {
             HOLD => cx.core_reset(1, true),
             RELEASE => cx.core_reset(1, false),
+            RELEASE_WITH => cx.core_release_with(1, TABLE),
+            RELEASE_WITHOUT => cx.core_release_with(1, toy::NO_TABLE),
             COUNT => self.count += 1,
             SEND => cx.event_send(),
             REQUEST => self.irq = Some((cx.cycle, 1)),
@@ -295,6 +302,21 @@ fn a_core_wakes_at_its_own_next_event_while_the_other_runs() {
     assert_eq!(chip.core(1).done, [(10, Done::Woke), (10, Done::Read(1))]);
 }
 
+/// A run that ends before the event of a core's own ends there, whatever the
+/// other does: it sleeps, or is held in reset.
+#[test]
+fn a_run_ends_before_the_next_event_of_a_core_that_sleeps() {
+    for second in [running(&[Op::Sleep(80)]), running(&[]), held(&[])] {
+        let mut chip = chip(&[Op::Sleep(50), Op::Read(CORE)], second, None);
+        for us in [20, 21, 30] {
+            chip.advance_to(Time::from_us(us)).unwrap();
+            assert_eq!((chip.now(), chip.cycles()), (Time::from_us(us), us));
+        }
+        run_out(&mut chip);
+        assert_eq!(chip.core(0).done, [(50, Done::Woke), (50, Done::Read(0))]);
+    }
+}
+
 /// The second core reads after the first has reached memory twice, and then
 /// both reach it in each cycle.
 #[test]
@@ -314,6 +336,31 @@ fn a_core_held_in_reset_does_not_run_until_it_is_let_out() {
     let mut chip = chip(&[Op::Run(20), Op::Write(RELEASE)], second, None);
     run_out(&mut chip);
     assert_eq!(chip.core(1).done, [(21, Done::Read(1))]);
+}
+
+#[test]
+fn a_core_let_out_with_a_vector_table_starts_from_it() {
+    let second = held(&[Op::Read(CORE)]);
+    let mut chip = chip(&[Op::Run(20), Op::Write(RELEASE_WITH)], second, None);
+    run_out(&mut chip);
+    assert_eq!(chip.core(1).done, [(21, Done::ResetWith(TABLE)), (21, Done::Read(1))]);
+}
+
+/// As [`BusCx::core_reset`] does not start a core again that runs.
+#[test]
+fn a_core_that_runs_is_not_started_again_with_a_vector_table() {
+    let second = running(&[Op::Run(40), Op::Read(CORE)]);
+    let mut chip = chip(&[Op::Run(20), Op::Write(RELEASE_WITH)], second, None);
+    run_out(&mut chip);
+    assert_eq!(chip.core(1).done, [(40, Done::Read(1))]);
+}
+
+#[test]
+fn a_core_let_out_without_memory_for_its_vector_table_stops_the_run() {
+    let mut chip = chip(&[Op::Write(RELEASE_WITHOUT), Op::Run(9)], held(&[]), None);
+    let fault = chip.run_until(Time::from_ms(1)).expect_err("there is no vector table");
+    let expected = ComponentFault::BadDataAddress { addr: toy::NO_TABLE };
+    assert!(matches!(&fault, Fault::Component { fault, .. } if *fault == expected), "{fault}");
 }
 
 /// The second core waits for an answer when it is held. The answer goes to

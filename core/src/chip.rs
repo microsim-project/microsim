@@ -40,7 +40,8 @@ use crate::fault::ComponentFault;
 use crate::finding::{Finding, FindingKind};
 use crate::lines::Lines;
 use crate::peripheral::{
-    BusCx, MemoryRequest, PeekCx, PeripheralId, Reset, ResetRequest, Rights, Signal, Size,
+    BusCx, CoreReset, MemoryRequest, PeekCx, PeripheralId, Reset, ResetRequest, Rights, Signal,
+    Size,
 };
 use crate::sim::net::{NetId, Nets};
 use crate::sim::{Builder, Clock, ClockChange, DeviceCx, Rate, Time};
@@ -113,7 +114,7 @@ struct ForCore {
     answer: Option<(u64, Result<u32, ComponentFault>)>,
     /// A peripheral had the core held in reset, or let out, at this cycle. See
     /// [`BusCx::core_reset`].
-    reset: Option<(u64, bool)>,
+    reset: Option<(u64, CoreReset)>,
 }
 
 /// A clock that a chip gets from its board.
@@ -626,8 +627,8 @@ impl Chip {
                     core.answer = Some((cycle, answer));
                 }
             }
-            for (core, on) in asked.core_resets {
-                self.for_cores[core].reset = Some((cycle, on));
+            for (core, reset) in asked.core_resets {
+                self.for_cores[core].reset = Some((cycle, reset));
             }
             reset = asked.reset;
         }
@@ -1062,6 +1063,14 @@ pub trait Core: Sized + Send + 'static {
 
     /// Reset the core, with `mem` as it is. Each core says what it keeps.
     fn reset(&mut self, mem: &mut Self::Memory);
+
+    /// Reset the core as [`Core::reset`] does, with its vector table at
+    /// `table`: a peripheral asked for it with [`BusCx::core_release_with`].
+    /// Only a core whose chips have such a peripheral takes it. A fault if no
+    /// memory answers there.
+    fn reset_with(&mut self, table: u32, _: &mut Self::Memory) -> Result<(), ComponentFault> {
+        panic!("the core cannot start with a vector table at {table:#x}");
+    }
 
     /// Put the core as it is built, with `mem` as it is, but for the cycles
     /// that it has counted: its supply was off. As [`Core::reset`], for a core

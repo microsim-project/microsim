@@ -47,6 +47,9 @@ pub const CLOCK_STOPPED: u32 = 1;
 /// What [`Op::RequestReset`] says the core was asked to do.
 pub const RESET_REQUEST: &str = "a test's reset request";
 
+/// A vector table that the core cannot start with.
+pub const NO_TABLE: u32 = 0xFFFF_FF00;
+
 /// What the core did, and at which cycle.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Done {
@@ -58,6 +61,8 @@ pub enum Done {
     Woke,
     /// The chip told the core to start from this address.
     Started(u32),
+    /// A peripheral let the core out of reset with its vector table here.
+    ResetWith(u32),
     /// An event that a peripheral, or the other core, sent.
     Event,
     /// Memory was reached.
@@ -158,6 +163,16 @@ impl Core for Toy {
         self.next = 0;
         self.until = None;
         self.moved = 0;
+    }
+
+    /// There is no memory at [`NO_TABLE`].
+    fn reset_with(&mut self, table: u32, mem: &mut NoMemory) -> Result<(), ComponentFault> {
+        if table == NO_TABLE {
+            return Err(ComponentFault::BadDataAddress { addr: table });
+        }
+        self.reset(mem);
+        self.done.push((self.cycle, Done::ResetWith(table)));
+        Ok(())
     }
 
     /// Take the next step. Once the list is done, the core sleeps for good.

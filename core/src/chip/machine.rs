@@ -13,7 +13,7 @@ use crate::fault::{ComponentFault, Fault};
 use crate::finding::Finding;
 use crate::lines::Lines;
 use crate::part::Part;
-use crate::peripheral::{BusCx, Reset, Rights};
+use crate::peripheral::{BusCx, CoreReset, Reset, Rights};
 use crate::sim::net::{NetId, Rails};
 use crate::sim::{Activity, Cpu, Device, DeviceCx, Id, Sim, Time};
 
@@ -504,8 +504,8 @@ impl<C: Core> Machine<C> {
     fn core_resets_follow(&mut self, asked: usize) -> bool {
         let mut ended = false;
         for core in 0..self.core_count() {
-            let Some((cycle, on)) = self.chip.for_cores[core].reset.take() else { continue };
-            if on {
+            let Some((cycle, reset)) = self.chip.for_cores[core].reset.take() else { continue };
+            if reset == CoreReset::Hold {
                 self.chip.instruction_abandon(core);
                 self.instruction_abandon(core);
                 self.part(core).1.state = State::Held;
@@ -515,7 +515,13 @@ impl<C: Core> Machine<C> {
                     part(&mut self.cpu, &mut self.progress, &mut self.second, core);
                 progress.state = State::Running;
                 cpu.skip_until(cycle.max(cpu.now()));
-                cpu.reset(&mut self.mem);
+                let CoreReset::ReleaseWith(table) = reset else {
+                    cpu.reset(&mut self.mem);
+                    continue;
+                };
+                if let Err(fault) = cpu.reset_with(table, &mut self.mem) {
+                    self.chip.fault.get_or_insert(fault);
+                }
             }
         }
         ended
@@ -887,13 +893,15 @@ impl<C: Core> Machine<C> {
         self.idle_skip(core, cycle);
         let cpu = self.core(core);
         let event = cpu.next_event().is_some_and(|event| event <= cpu.now());
-        let runs = self.core_has_work(core) || event;
+        let changed = std::mem::take(&mut self.chip.io.memory_changed[core]);
+        let runs = self.core_has_work(core) || event || changed;
         self.part(core).1.state = if runs { State::Running } else { State::Idle };
     }
 
     /// Whether the core numbered `core` is idle and would find nothing to do if
     /// it looked at `cycle`, the edge up to which the chip was polled: no event
-    /// was sent to it, and the interrupt lines are as when it last looked.
+    /// was sent to it, no memory has changed, and the interrupt lines are as
+    /// when it last looked.
     ///
     /// If they change at the next edge, the chip is polled again then. An event
     /// of the core's own needs no look, as it is a turn: see
@@ -908,6 +916,7 @@ impl<C: Core> Machine<C> {
         let Some(seen) = &second.seen else { return false };
         second.progress.state == State::Idle
             && !self.chip.for_cores[core].event
+            && !self.chip.io.memory_changed[core]
             && self.chip.io.interrupts(cycle) == seen
     }
 
@@ -953,13 +962,18 @@ impl<C: Core> Machine<C> {
             let Some((cycle, _, core)) = self.turn_next() else {
                 return Ok(self.activity_of_both());
             };
+            // Until the access that a core waits for, something may wake the
+            // other, and until the event that an idle core waits for, either.
+            let (waits, sleeps) = (
+                self.progress(core).waiting.is_some() && self.turn(1 - core).is_none(),
+                self.progress(core).state == State::Idle,
+            );
+            if cycle > limit_cycle && (waits || sleeps) {
+                let after = stood.map_or(limit, |stood| stood + Time::from_ps(1));
+                self.stand = Some(limit.max(after));
+                return Ok(Activity::Running);
+            }
             if self.progress(core).waiting.is_some() {
-                // Until the access, something may wake the other core.
-                if cycle > limit_cycle && self.turn(1 - core).is_none() {
-                    let after = stood.map_or(limit, |stood| stood + Time::from_ps(1));
-                    self.stand = Some(limit.max(after));
-                    return Ok(Activity::Running);
-                }
                 return Ok(Activity::Waiting(self.chip.clock().time_of_edge(cycle)));
             }
             if stepped && (once || cycle >= limit_cycle) {

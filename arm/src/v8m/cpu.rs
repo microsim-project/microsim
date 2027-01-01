@@ -33,6 +33,7 @@ use super::security::{Security, SpecialRegisters};
 use crate::deep_sleep::DeepSleep;
 use crate::faults::{Fault, Violation};
 use crate::fp_flags::FpOutput;
+use crate::mcu::Pause;
 use crate::nvic::Masks;
 use crate::step::{self, Cx, Finished, Stepping, Waiting};
 use crate::thumb2::float::Timing;
@@ -362,6 +363,12 @@ pub struct Cpu {
     pub(crate) deep_sleep: Option<DeepSleep>,
     /// The event register of WFE and SEV.
     event: bool,
+    /// SEV was executed since the chip last asked: its other core is to get the
+    /// event too.
+    pub(crate) event_sent: bool,
+    /// The access before which the instruction in progress lets the chip's
+    /// other core go first.
+    pub(crate) paused: Option<Pause>,
     /// AIRCR.SYSRESETREQ was written: the chip is to be asked for a reset
     /// after the instruction.
     pub(crate) reset_requested: bool,
@@ -431,6 +438,8 @@ impl Cpu {
             sleep: None,
             deep_sleep: None,
             event: false,
+            event_sent: false,
+            paused: None,
             reset_requested: false,
             scs: Scs::new(config),
             config,
@@ -976,7 +985,8 @@ impl Cpu {
                 }
             }
             3 => self.go_to_sleep(Sleep::Interrupt)?,
-            4 => self.event = true,
+            // SEV.
+            4 => (self.event, self.event_sent) = (true, true),
             _ => {}
         }
         Ok(cycles::PLAIN)
@@ -1172,8 +1182,9 @@ impl Cpu {
     /// The barriers and CLREX (DDI 0553B.z section C2.3.4.2).
     fn misc_control(&mut self, op2: u32) -> Exec {
         match op2 >> 4 & 0xF {
-            // DSB, SSBB and PSSBB, and DMB: with one core and no caches
-            // there is nothing to wait for.
+            // DSB, SSBB and PSSBB, and DMB: accesses happen in program order,
+            // in the sight of another core too, so there is nothing to wait
+            // for.
             0b0100 | 0b0101 => Ok(cycles::PLAIN),
             // ISB.
             0b0110 => Ok(cycles::PLAIN + cycles::REFILL),

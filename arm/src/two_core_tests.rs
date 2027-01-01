@@ -1,4 +1,5 @@
-//! A chip with two Cortex-M0+ cores that share its memory.
+//! A chip with two cores that share its memory: two Cortex-M0+, and in
+//! [`armv8m`] two Cortex-M33.
 
 use microsim_asm::thumb_asm;
 use microsim_core::chip::{BuildError, SecondCore};
@@ -12,6 +13,9 @@ use microsim_loader::{EM_ARM, elf_parse};
 use crate::mcu::{Builder, Mcu, Standalone};
 use crate::scs::exception::IRQ0;
 use crate::{Config, Size, v7m};
+
+#[cfg(feature = "armv8m")]
+mod armv8m;
 
 const RAM: u32 = 0x2000_0000;
 /// A register that reads as the number of the core that reads it.
@@ -249,7 +253,7 @@ fn an_armv7m_chip_has_no_second_core() {
     let Err(BuildError::Config { why, .. }) = result.map(|_| ()) else {
         panic!("the chip should not build");
     };
-    assert_eq!(why, "a second core is only modelled for an ARMv6-M core");
+    assert_eq!(why, "a second core is not modelled for an ARMv7-M core");
 }
 
 /// A fault of either core stops the run.

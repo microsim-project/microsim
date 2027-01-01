@@ -124,7 +124,7 @@ struct Asked {
     oscillators: Vec<(DomainId, Oscillate)>,
     frequency: Option<ClockChange>,
     /// The cores to hold in reset or let out, by number, with whether to hold.
-    core_resets: Vec<(usize, bool)>,
+    core_resets: Vec<(usize, CoreReset)>,
     answer: Option<Result<u32, PeripheralFault>>,
     reset: Option<ResetRequest>,
     /// See [`BusCx::peripheral_reset`].
@@ -133,6 +133,15 @@ struct Asked {
     signals: Vec<(u32, Signal)>,
     /// See [`BusCx::fault`].
     fault: Option<PeripheralFault>,
+}
+
+/// What happens to the reset of one core of a chip with two.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CoreReset {
+    Hold,
+    Release,
+    /// Let it out, to start as the vector table at this address says.
+    ReleaseWith(u32),
 }
 
 /// Who makes an access.
@@ -908,12 +917,20 @@ impl<'a> BusCx<'a> {
     /// lets it out. A peripheral that lets it out then does so in
     /// [`Peripheral::reset`].
     pub fn core_reset(&mut self, core: usize, on: bool) {
-        self.asked().core_resets.push((core, on));
+        let reset = if on { CoreReset::Hold } else { CoreReset::Release };
+        self.asked().core_resets.push((core, reset));
+    }
+
+    /// Let `core` out of reset, as [`BusCx::core_reset`] does, to start with
+    /// its vector table at `table`: for a chip with a register for where its
+    /// second core boots. The core has to take
+    /// [`Core::reset_with`](crate::chip::Core::reset_with).
+    pub fn core_release_with(&mut self, core: usize, table: u32) {
+        self.asked().core_resets.push((core, CoreReset::ReleaseWith(table)));
     }
 
     /// The cores to hold in reset or let out, in order.
-    #[doc(hidden)]
-    pub fn core_resets_take(&mut self) -> Vec<(usize, bool)> {
+    pub(crate) fn core_resets_take(&mut self) -> Vec<(usize, CoreReset)> {
         self.asked_take(|asked| &mut asked.core_resets)
     }
 

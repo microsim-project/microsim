@@ -15,7 +15,7 @@ use crate::fault::{ComponentFault, PeripheralFault};
 use crate::finding::Finding;
 use crate::lines::Lines;
 use crate::peripheral::{
-    Accessor, AddressMap, BusCx, BusError, MemoryRequest, Peripheral, PeripheralId,
+    Accessor, AddressMap, BusCx, BusError, CoreReset, MemoryRequest, Peripheral, PeripheralId,
     PeripheralReset, Peripherals, Reset, ResetRequest, Rights, Signal, Size, WaitFor, WaitRequest,
 };
 use crate::sim::{ClockChange, Time, Watch, WatchRequest};
@@ -133,6 +133,9 @@ pub struct Io {
     /// What peripherals asked of the memories they program in the poll in
     /// progress, in order.
     memory_requests: Vec<MemoryRequest>,
+    /// For each core, whether a memory has changed since an idle one last
+    /// looked, so that the next fetch of its loop may not be as the one before.
+    pub(super) memory_changed: [bool; CORES],
     /// The bus accesses that peripherals asked for in the poll in
     /// progress, in the order they asked, and those that were queued until
     /// now. See [`WaitRequest::Access`].
@@ -330,6 +333,7 @@ impl Io {
             timers_changed: true,
             waits: Vec::new(),
             memory_requests: Vec::new(),
+            memory_changed: [false; CORES],
             accesses: Vec::new(),
             held: Vec::new(),
             settling: Vec::new(),
@@ -802,6 +806,9 @@ impl Io {
 
     /// Do what peripherals asked of the memories they program.
     fn memory_request(&mut self, mem: &mut dyn Memory) {
+        if !self.memory_requests.is_empty() {
+            self.memory_changed = [true; CORES];
+        }
         for request in self.memory_requests.drain(..) {
             if let Err(fault) = mem.request(request) {
                 self.fault.get_or_insert(fault);
@@ -1465,7 +1472,7 @@ pub(super) struct AskedOfChip {
     pub(super) answers: [Option<Result<u32, ComponentFault>>; CORES],
     pub(super) reset: Option<ResetRequest>,
     /// The cores to hold in reset or let out, with whether to hold.
-    pub(super) core_resets: Vec<(usize, bool)>,
+    pub(super) core_resets: Vec<(usize, CoreReset)>,
     /// A fault a peripheral stopped the machine with from a poll, or that
     /// a bus master's access met.
     pub(super) fault: Option<ComponentFault>,

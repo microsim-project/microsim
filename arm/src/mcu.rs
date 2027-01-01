@@ -52,7 +52,16 @@ enum IoRequest {
     Access(u64, IoAccess, Rights),
     /// An access to memory, before which the chip's other core goes first, up
     /// to this cycle.
-    Pause(u64, IoAccess),
+    Pause(Pause),
+}
+
+/// An access to memory that waits for the chip's other core to go first.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Pause {
+    /// The cycle up to which the other goes first.
+    cycle: u64,
+    access: IoAccess,
+    rights: Rights,
 }
 
 /// What an instruction reaches: the chip's memory at once, and its
@@ -80,31 +89,45 @@ impl InstructionBus<'_> {
     /// makes it, so that instructions in the order of their starts have their
     /// accesses in order too. The cycle of a pause is that of the start of an
     /// instruction that would make the access.
-    fn pause(&self, cycle: Cycles, access: IoAccess) -> Option<IoRequest> {
+    fn pause(
+        &self,
+        cycle: Cycles,
+        access: IoAccess,
+        rights: &dyn Fn() -> Rights,
+    ) -> Option<IoRequest> {
         let turn = self.start + u64::from(cycle.saturating_sub(1));
-        (cycle > 1 && turn > self.chip.alone_until()).then_some(IoRequest::Pause(turn, access))
+        (cycle > 1 && turn > self.chip.alone_until())
+            .then(|| IoRequest::Pause(Pause { cycle: turn, access, rights: rights() }))
     }
 
     /// Make the access before which the instruction has paused, now that its
-    /// turn has come. A peripheral may have it all the same. No core that tells
-    /// its rights pauses.
+    /// turn has come. A peripheral may have it all the same, or the memory have
+    /// come to refuse it meanwhile.
     fn paused_access(
         &mut self,
         access: IoAccess,
+        rights: Rights,
     ) -> Result<Answer<u32, IoRequest>, ComponentFault> {
+        let (IoAccess::Read(addr, size) | IoAccess::Write(addr, size, _)) = access else {
+            unreachable!("an Arm core writes no single bits")
+        };
+        // A write takes effect at the edge that ends its cycle.
+        let at = self.start + u64::from(matches!(access, IoAccess::Write(..)));
+        if self.mem.refuses(addr, size, || rights) {
+            return Ok(Answer::Io(IoRequest::Access(at, access, rights)));
+        }
         match access {
-            IoAccess::Read(addr, size) => Ok(match self.mem.fetch(addr, size) {
+            IoAccess::Write(addr, size, value) => match self.mem.store(addr, size, value) {
+                Some(result) => result.map(|()| Answer::Now(0)),
+                None => Ok(Answer::Io(IoRequest::Access(at, access, rights))),
+            },
+            _ => Ok(match self.mem.fetch(addr, size) {
                 Some(value) => Answer::Now(value),
                 None => match self.chip.peek(addr, size, self.start) {
                     Some(value) => Answer::Now(value),
-                    None => Answer::Io(IoRequest::Access(self.start, access, Rights::ALL)),
+                    None => Answer::Io(IoRequest::Access(at, access, rights)),
                 },
             }),
-            IoAccess::Write(addr, size, value) => match self.mem.store(addr, size, value) {
-                Some(result) => result.map(|()| Answer::Now(0)),
-                None => Ok(Answer::Io(IoRequest::Access(self.start + 1, access, Rights::ALL))),
-            },
-            IoAccess::WriteBit(..) => unreachable!("an Arm core writes no single bits"),
         }
     }
 }
@@ -142,7 +165,7 @@ impl Bus for InstructionBus<'_> {
         if self.mem.refuses(addr, size, rights) {
             return Ok(Answer::Io(IoRequest::Access(at, access, rights())));
         }
-        if let Some(pause) = self.pause(cycle, access) {
+        if let Some(pause) = self.pause(cycle, access, rights) {
             return Ok(Answer::Io(pause));
         }
         if let Some(value) = self.mem.fetch(addr, size) {
@@ -169,7 +192,7 @@ impl Bus for InstructionBus<'_> {
         if self.mem.refuses(addr, size, rights) {
             return Ok(Answer::Io(IoRequest::Access(edge, access, rights())));
         }
-        if let Some(pause) = self.pause(cycle, access) {
+        if let Some(pause) = self.pause(cycle, access, rights) {
             return Ok(Answer::Io(pause));
         }
         if let Some(result) = self.mem.store(addr, size, value) {
@@ -317,9 +340,9 @@ pub(crate) trait Cortex: Sized + Send + 'static {
     fn fp_output(&mut self) -> Option<(&mut FpOutput, u32)> {
         None
     }
-    /// The turn and the access of the pause of the instruction in progress, for
-    /// a core that can share its chip with another.
-    fn paused(&mut self) -> Option<&mut Option<(u64, IoAccess)>> {
+    /// The pause of the instruction in progress, for a core that can share its
+    /// chip with another.
+    fn paused(&mut self) -> Option<&mut Option<Pause>> {
         None
     }
     /// Whether something wakes the core, with its lines as they were set.
@@ -371,7 +394,7 @@ impl Cortex for Cpu {
         &mut self.deep_sleep
     }
 
-    fn paused(&mut self) -> Option<&mut Option<(u64, IoAccess)>> {
+    fn paused(&mut self) -> Option<&mut Option<Pause>> {
         Some(&mut self.paused)
     }
 
@@ -506,6 +529,10 @@ impl Cortex for v8m::Cpu {
         (self.pc, self.sp(), self.ipsr, self.scs.lspact(self.is_secure()))
     }
 
+    fn paused(&mut self) -> Option<&mut Option<Pause>> {
+        Some(&mut self.paused)
+    }
+
     fn sleeping(&self) -> bool {
         v8m::Cpu::sleeping(self)
     }
@@ -560,7 +587,9 @@ fn build<C: Cortex + Core<Memory = Memory>>(
     describe: Box<dyn Describe<<C as Cortex>::Config>>,
     wiring: Wiring,
 ) -> Result<Machine<C>, BuildError> {
-    let (config, layout) = describe.describe(sim, wiring)?.into_parts();
+    let mut builder = describe.describe(sim, wiring)?;
+    let second_config = builder.second_config_take();
+    let (config, layout) = builder.into_parts();
     let table = C::vector_table(&config);
     let readable = |addr: u32| layout.memories().peek(addr, Size::Word).is_some();
     if !readable(table) || !readable(table.wrapping_add(4)) {
@@ -569,12 +598,13 @@ fn build<C: Cortex + Core<Memory = Memory>>(
             why: format!("a Cortex-M core needs memory at {table:#010x} for its vector table"),
         });
     }
-    let second = layout.has_second_core().then(|| C::new(config.clone()));
+    let second_config = second_config.unwrap_or_else(|| config.clone());
+    let second = layout.has_second_core().then(|| C::new(second_config));
     let mut core = C::new(config);
     if second.is_some() && core.paused().is_none() {
         return Err(BuildError::Config {
             chip: layout.name().into(),
-            why: "a second core is only modelled for an ARMv6-M core".into(),
+            why: "a second core is not modelled for an ARMv7-M core".into(),
         });
     }
     if let Some(to) = layout.core_hearer()
@@ -646,9 +676,9 @@ fn resume<C: Cortex>(
         return answer.map(|_| step);
     }
     let mut answer = answer;
-    if let Some((cycle, access)) = core.paused().and_then(Option::take) {
+    if let Some(Pause { cycle, access, rights }) = core.paused().and_then(Option::take) {
         let mut bus = InstructionBus { mem: &mut *mem, chip, start: cycle + 1 };
-        answer = match bus.paused_access(access) {
+        answer = match bus.paused_access(access, rights) {
             Ok(Answer::Now(value)) => Ok(value),
             Ok(Answer::Io(request)) => return Ok(waiting(core, request)),
             Err(fault) => Err(fault),
@@ -667,10 +697,10 @@ fn waiting<C: Cortex>(core: &mut C, request: IoRequest) -> Step {
         IoRequest::Access(cycle, access, rights) => {
             Step::Waiting(cycle, Request::AccessAs(access, rights))
         }
-        IoRequest::Pause(cycle, access) => {
+        IoRequest::Pause(pause) => {
             let paused = core.paused().expect("only a core that shares its chip pauses");
-            *paused = Some((cycle, access));
-            Step::Paused(cycle)
+            *paused = Some(pause);
+            Step::Paused(pause.cycle)
         }
     }
 }
@@ -841,6 +871,19 @@ impl Core for v8m::Cpu {
         v8m::Cpu::reset(self, &mut MemoryBus(mem)).expect("the vector table is readable");
     }
 
+    /// From the vector table at `table`, as the INITNSVTOR input or INITSVTOR
+    /// has it for this reset alone.
+    fn reset_with(&mut self, table: u32, mem: &mut Memory) -> Result<(), ComponentFault> {
+        for addr in [table, table.wrapping_add(4)] {
+            mem.access_check(addr, Size::Word, false)?;
+            mem.fetch(addr, Size::Word).ok_or(ComponentFault::BadDataAddress { addr })?;
+        }
+        let init_vtor = std::mem::replace(&mut self.config.init_vtor, table);
+        Core::reset(self, mem);
+        self.config.init_vtor = init_vtor;
+        Ok(())
+    }
+
     fn advance(
         &mut self,
         lines: &Lines,
@@ -865,7 +908,12 @@ impl Core for v8m::Cpu {
         v8m::Cpu::event_receive(self);
     }
 
-    fn has_work(&mut self, _: &Lines) -> bool {
+    fn event_sent_take(&mut self) -> bool {
+        std::mem::take(&mut self.event_sent)
+    }
+
+    fn has_work(&mut self, lines: &Lines) -> bool {
+        Cortex::lines_set(self, lines);
         v8m::Cpu::has_work(self)
     }
 
