@@ -572,6 +572,10 @@ impl Dcp {
 }
 
 impl Coprocessor for Dcp {
+    fn reset(&mut self) {
+        *self.instances.lock().unwrap_or_else(PoisonError::into_inner) = Default::default();
+    }
+
     /// "Each coprocessor instruction takes a single cycle, so coprocessor
     /// operations cannot stall the CPU."
     fn execute(

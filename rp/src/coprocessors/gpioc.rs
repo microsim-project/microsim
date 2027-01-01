@@ -135,6 +135,9 @@ fn accesses(operation: Operation) -> Option<Outcome> {
 pub(crate) struct Gpioc;
 
 impl Coprocessor for Gpioc {
+    /// It has no state.
+    fn reset(&mut self) {}
+
     fn execute(
         &mut self,
         Instruction { second, operation }: Instruction,

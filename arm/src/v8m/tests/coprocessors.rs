@@ -33,6 +33,8 @@ thread_local! {
     /// then.
     static ABANDONED: Cell<u32> = const { Cell::new(0) };
     static ALARMED: Cell<bool> = const { Cell::new(false) };
+    /// How many coprocessors were reset.
+    static RESET: Cell<u32> = const { Cell::new(0) };
 }
 
 /// A coprocessor that answers as the test has it. Each test has a thread of its
@@ -41,6 +43,11 @@ thread_local! {
 struct Scripted;
 
 impl Coprocessor for Scripted {
+    fn reset(&mut self) {
+        RESET.set(RESET.get() + 1);
+        ABANDONED.set(0);
+    }
+
     fn execute(
         &mut self,
         instruction: Instruction,
@@ -472,6 +479,20 @@ fn nsacr_decides_whether_non_secure_code_may_use_a_coprocessor() {
 }
 
 // ---- a chip's choice ----
+
+/// A reset of the core resets its coprocessors, which ends their request of the
+/// NMI.
+#[test]
+fn a_reset_resets_the_coprocessors_that_the_chip_gave() {
+    let config = Config { coprocessors: Vec::new, ..stopping() };
+    let mut m = machine_with(config, &[0xEE00, 0x0000]);
+    m.cpu = Cpu::with_coprocessors(config, ports());
+    m.reset().unwrap();
+    assert_eq!(RESET.get(), 2);
+    poke(&mut m, CPACR, BOTH).unwrap();
+    m.step().unwrap();
+    assert_eq!(asked().len(), 1, "they are still there");
+}
 
 /// A coprocessor has one of eight numbers of its own.
 #[test]

@@ -2901,6 +2901,8 @@ fn a_segment_loads_into_adjacent_memories() {
 struct Alarm(bool);
 
 impl v8m::Coprocessor for Alarm {
+    fn reset(&mut self) {}
+
     fn execute(
         &mut self,
         _: v8m::Instruction,

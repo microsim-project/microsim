@@ -37,7 +37,8 @@ What changes for users of `microsim-arm`.
 - Breaking: `v8m::Config` has the new field `coprocessors`, with which a chip
   adds CP0 to CP7 to an ARMv8-M core, each a `v8m::Coprocessor`. CDP, MCR, MCRR,
   MRC and MRRC reach it where CPACR and NSACR permit, and it can stall them,
-  access the bus, request the NMI and report a finding.
+  access the bus, request the NMI and report a finding. A chip whose coprocessors
+  share something gives them to `v8m::Cpu::with_coprocessors`.
 - NSACR of an ARMv8-M core without the Security Extension has its fixed value.
   Touching it stopped the run.
 - VLSTM and VLLDM move the floating-point state on an ARMv8-M core with the

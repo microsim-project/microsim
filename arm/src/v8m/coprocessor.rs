@@ -15,9 +15,13 @@ use crate::Rights;
 
 /// A coprocessor that a chip adds to its core.
 ///
-/// Reset makes a new one, with the function in
-/// [`Config::coprocessors`](super::Config::coprocessors).
+/// The function in [`Config::coprocessors`](super::Config::coprocessors) makes
+/// it, or the chip gives it to
+/// [`Cpu::with_coprocessors`](super::Cpu::with_coprocessors).
 pub trait Coprocessor: Debug + Send {
+    /// The core is reset, and the coprocessor with it.
+    fn reset(&mut self);
+
     /// Do what `instruction` says.
     ///
     /// It takes one cycle, and the cycles that the coprocessor stalls it for. A

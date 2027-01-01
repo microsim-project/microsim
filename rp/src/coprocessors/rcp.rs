@@ -317,6 +317,10 @@ impl Rcp {
 }
 
 impl Coprocessor for Rcp {
+    fn reset(&mut self) {
+        *self = Rcp::default();
+    }
+
     fn execute(
         &mut self,
         Instruction { second, operation }: Instruction,

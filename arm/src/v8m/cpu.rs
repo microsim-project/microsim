@@ -146,8 +146,8 @@ pub struct Config {
     pub mpu_regions: u32,
     /// The Security Extension, and the states that the core has.
     pub security: Security,
-    /// Makes the coprocessors that the chip adds to the core, CP0 to CP7, at
-    /// each reset. `Vec::new` for none.
+    /// Makes the coprocessors that the chip adds to the core, CP0 to CP7.
+    /// `Vec::new` for none. See also [`Cpu::with_coprocessors`].
     pub coprocessors: fn() -> Vec<Port>,
     /// The chip's global exclusive monitor, for exclusive accesses to shareable
     /// memory, and for all with ACTLR.EXTEXCLALL set. Without one both stop the
@@ -459,7 +459,13 @@ impl Cpu {
     /// Panics if two of the coprocessors have the same number, or one has a
     /// number past 7.
     pub fn new(config: Config) -> Cpu {
-        let coprocessors = (config.coprocessors)();
+        Cpu::with_coprocessors(config, (config.coprocessors)())
+    }
+
+    /// A core as [`Cpu::new`] makes it, with `coprocessors` in place of those
+    /// of its [`Config`], for a chip whose coprocessors share something with
+    /// the rest of it. It panics for the same.
+    pub fn with_coprocessors(config: Config, coprocessors: Vec<Port>) -> Cpu {
         let present = Present::new(&coprocessors);
         Cpu {
             r: [0; 13],
@@ -515,7 +521,12 @@ impl Cpu {
     pub fn reset(&mut self, bus: &mut impl Bus<Io = Infallible>) -> Result<(), ComponentFault> {
         let (now, id, fp_output) = (self.now, self.id, self.fp_output);
         let dwt = self.scs.dwt;
-        *self = Cpu { now, id, fp_output, ..Cpu::new(self.config) };
+        let mut coprocessors = std::mem::take(&mut self.coprocessors);
+        for port in &mut coprocessors {
+            port.coprocessor.reset();
+        }
+        let new = Cpu::with_coprocessors(self.config, coprocessors);
+        *self = Cpu { now, id, fp_output, ..new };
         // The debug logic has its reset at power-on alone.
         self.scs.dwt = dwt;
         // SysTick starts out disabled, counting from here.
