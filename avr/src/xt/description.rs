@@ -6,8 +6,8 @@ use microsim_core::sim::net::Thresholds;
 use microsim_desc::{Chip, Core, Fuse, Interrupt, Outputs, Parameter, Part, Register};
 
 use super::{
-    ac, adc, bod, ccl, clkctrl, cpuint, crcscan, dac, evsys, identity, nvmctrl, port, rstctrl, rtc,
-    slpctrl, spi, storage, tca, tcb, tcd, twi, usart, vref, wdt,
+    ac, adc, adc12, bod, ccl, clkctrl, cpuint, crcscan, dac, evsys, identity, nvmctrl, port,
+    rstctrl, rtc, slpctrl, spi, storage, tca, tcb, tcd, twi, usart, vref, wdt,
 };
 use crate::error::Error;
 
@@ -192,7 +192,7 @@ pub struct ModelledRegister {
 pub fn model(kind: &str, series: Series) -> Option<&'static [ModelledRegister]> {
     if series == Series::Two {
         match kind {
-            "adc" => return None,
+            "adc" => return Some(adc12::REGISTERS),
             "ccl" => return Some(ccl::FOUR_LUTS),
             "evsys" => return Some(evsys::ROUTED),
             "portmux" => return Some(storage::ROUTES),

@@ -30,7 +30,7 @@ fn is_systematic(difference: &str) -> bool {
 
 /// What every chip differs in from its ATDF.
 const DIFFERENCES: [&str; 47] = [
-    // Section 30.5.12: ADCPGASAMPDUR resets to 1.
+    // Section 30.5.12: ADCPGASAMPDUR resets to 2.
     "ADC0.PGACTRL: reset Reset { value: 4, defined: 255 }, ATDF 0x0",
     // Section 30.4: RESULT0 to RESULT3, which the ATDF has as one register.
     "ADC0.RESULT0: the ATDF's RESULT",

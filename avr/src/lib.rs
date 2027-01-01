@@ -59,8 +59,9 @@
 //! sets of pins, the watchdog, a USART, the VCC level monitor, the ADC, and the
 //! analog comparator with its output. The chips of the tinyAVR 0-, 1- and
 //! 2-series have another core and other peripherals than these, in [`xt`]. All
-//! of those are modelled but for the touch controller, UPDI and the ADC of the
-//! 2-series. The chips' other peripherals fault when the firmware touches them.
+//! of those are modelled but for the touch controller, UPDI and the temperature
+//! sensor of the 2-series. The chips' other peripherals fault when the firmware
+//! touches them.
 //!
 //! Each chip has a module, such as [`atmega328p`], with its parts and what
 //! it takes to use one:

@@ -106,8 +106,9 @@ What changes for users of `microsim-avr`.
   peripheral touch controller, UPDI and the check of the flash before the
   program starts are not modelled.
 - Adds the ATtiny1624, ATtiny1626 and ATtiny1627 of the tinyAVR 2-series, each
-  in a module of its name, with all peripherals but the ADC, whose registers
-  fault.
+  in a module of its name, with their peripherals, among them the differential
+  12-bit ADC and its amplifier. UPDI and the ADC's temperature sensor are not
+  modelled.
 - `Config::revision` builds an ATtiny25, ATtiny45 or ATtiny85 as an older silicon
   revision, with its power-on reset and without BODS where that revision has
   none.

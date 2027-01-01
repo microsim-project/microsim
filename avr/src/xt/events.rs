@@ -166,8 +166,6 @@ impl EventNets {
         let waveforms: Vec<_> = waveforms.collect();
         let events = EVENTS.iter().enumerate().map(|(at, event)| {
             let is_there = has(event) && (at < LATER_EVENTS || is_later);
-            // Those of the ADC of the 2-series, which has no model.
-            let is_there = is_there && !event.starts_with("ADC0");
             // The clock of a USART or the SPI is one of the waveforms, which is
             // unknown, and not high, while they have no output.
             let is_clock = event.ends_with("_XCK") || event.ends_with("_SCK");

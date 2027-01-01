@@ -258,6 +258,12 @@ impl Regs {
         usize::from(self.ctrla & LPMODE != 0)
     }
 
+    /// Tell the ADC of the 2-series the setting of the divider.
+    fn dacref_share(&self, cx: &mut BusCx) {
+        let is_shared = self.wires.series == Series::Two && self.ctrla & ENABLE != 0;
+        cx.shared_mut::<Shared>().dacref = is_shared.then_some(self.dacref);
+    }
+
     /// Whether the negative input is the reference, or a part of it.
     fn uses_reference(&self) -> bool {
         self.muxctrla & MUXNEG
@@ -515,9 +521,13 @@ impl MemoryMapped for Regs {
                 }
                 let bits = if self.parameters.has_low_power { 0xFF } else { !LPMODE };
                 self.ctrla = value & bits;
+                self.dacref_share(cx);
             }
             MUXCTRLA => self.muxctrla = value & (INVERT | MUXPOS | MUXNEG),
-            DACREF if self.wires.series == Series::Two => self.dacref = value,
+            DACREF if self.wires.series == Series::Two => {
+                self.dacref = value;
+                self.dacref_share(cx);
+            }
             INTCTRL => self.intctrl = value & CMP,
             STATUS => {
                 if value & CMP != 0 {

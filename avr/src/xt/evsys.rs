@@ -613,9 +613,6 @@ impl Regs {
             Some(Source::Event(event)) if self.wires.events[event].is_none() => {
                 return Err(match events::EVENTS[event] {
                     "UPDI" => PeripheralFault::Unmodelled { what: "the event of UPDI" },
-                    "ADC0_RES" | "ADC0_SAMP" | "ADC0_WCMP" => {
-                        PeripheralFault::Unmodelled { what: "an event of the ADC" }
-                    }
                     _ => PeripheralFault::Undefined {
                         what: "the event of a peripheral that the chip does not have",
                     },

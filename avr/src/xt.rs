@@ -9,6 +9,7 @@
 
 mod ac;
 mod adc;
+mod adc12;
 pub mod bare;
 pub(crate) mod blueprint;
 mod bod;

@@ -9,7 +9,7 @@ use microsim_desc::PadDrivers;
 
 use super::super::description::Series;
 use super::super::vref::{self, Levels, MOST_LEVELS, Source, Vref};
-use super::super::{ac, adc, dac};
+use super::super::{ac, adc, adc12, dac};
 use super::{
     Description, EventNets, INTERNAL, Pads, PeripheralDescription, PeripheralId, Peripherals,
 };
@@ -19,9 +19,8 @@ const DACS: usize = 3;
 
 /// What the parameters of the analogue peripherals come to.
 pub struct Values {
-    /// The references of the ADCs, if VREF selects them, and those of the DACs
-    /// and comparators.
-    adc: Option<Levels>,
+    /// The references of the ADCs, and those of the DACs and comparators.
+    adc: Levels,
     dac: Levels,
     ac: ac::Parameters,
 }
@@ -68,8 +67,8 @@ impl Values {
             hysteresis,
         };
         let (adc, dac) = match device.series {
-            Series::ZeroAndOne => (Some(levels("ADC")?), levels("DAC")?),
-            Series::Two => (None, levels("AC")?),
+            Series::ZeroAndOne => (levels("ADC")?, levels("DAC")?),
+            Series::Two => (levels("ADC")?, levels("AC")?),
         };
         Ok(Values { adc, dac, ac })
     }
@@ -134,9 +133,9 @@ impl<'a> Analog<'a> {
             }
             "dac" => peripherals.push(name, self.dac(peripheral, sim)?),
             "ac" => peripherals.push(name, self.ac(peripheral, events, sim)?),
-            "adc" => match self.values.adc {
-                Some(levels) => peripherals.push(name, self.adc(peripheral, levels, events, sim)?),
-                None => return Ok(None),
+            "adc" => match self.pads.device.series {
+                Series::ZeroAndOne => peripherals.push(name, self.adc(peripheral, events, sim)?),
+                Series::Two => peripherals.push(name, self.adc12(peripheral, events, sim)?),
             },
             _ => return Ok(None),
         }))
@@ -193,11 +192,35 @@ impl<'a> Analog<'a> {
         Ok(ac::new(peripheral.base, irq, number, wires, self.values.dac, self.values.ac, errata))
     }
 
-    /// The ADC that `peripheral` describes, with the references `levels`.
+    /// The ADC of the 2-series that `peripheral` describes.
+    fn adc12(
+        &self,
+        peripheral: &PeripheralDescription,
+        events: &EventNets,
+        sim: &mut Builder,
+    ) -> Result<adc12::Adc, String> {
+        let name = &peripheral.name;
+        let (event, _) = events.user(name).ok_or_else(|| format!("{name} gets no events"))?;
+        let wires = adc12::Wires {
+            rails: rails(sim),
+            pins: std::array::from_fn(|pin| self.pin(peripheral, &format!("AIN{pin}"))),
+            vrefa: self.pin(peripheral, "VREFA"),
+            event,
+            generators: events.generators(["ADC0_RES", "ADC0_SAMP", "ADC0_WCMP"]),
+        };
+        let interrupts = adc12::Interrupts {
+            error: peripheral.interrupt("ERROR")?,
+            result: peripheral.interrupt("RESRDY")?,
+            sample: peripheral.interrupt("SAMPRDY")?,
+        };
+        let Values { adc, dac, .. } = *self.values;
+        Ok(adc12::new(peripheral.base, interrupts, wires, adc, dac))
+    }
+
+    /// The ADC of the 0- and 1-series that `peripheral` describes.
     fn adc(
         &self,
         peripheral: &PeripheralDescription,
-        levels: Levels,
         events: &EventNets,
         sim: &mut Builder,
     ) -> Result<adc::Adc, String> {
@@ -216,7 +239,7 @@ impl<'a> Analog<'a> {
         };
         let number = number(peripheral)?;
         let errata = self.pads.errata;
-        Ok(adc::new(peripheral.base, number, interrupts, wires, levels, errata))
+        Ok(adc::new(peripheral.base, number, interrupts, wires, self.values.adc, errata))
     }
 }
 

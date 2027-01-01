@@ -8,7 +8,7 @@ use microsim_core::sim::{Stop, Time};
 
 use super::*;
 use crate::attiny1627;
-use crate::xt::testing::{Bench, SLEEPER, assert_fault, config_two};
+use crate::xt::testing::{Bench, assert_fault, config_two};
 
 /// Figure 7-1: SRAM is from 0x3800 to 0x3FFF, and flash from 0x8000 to 0xBFFF.
 /// Table 7-6: the signature. DS80000902F has the revision E, 0x04 by section
@@ -51,16 +51,6 @@ fn the_other_reset_pin_resets_the_chip_if_the_fuse_says_so() {
     // PA0 is still the UPDI pin.
     mcu.pin("PA0", Drive::Low);
     assert_fault(&mcu.fault(), "PORTA", "a low level on the UPDI pin");
-}
-
-/// Chapter 30: nothing reads or writes the ADC as if it were memory.
-#[test]
-fn the_adc_faults_by_name() {
-    let mut mcu = Bench::two(SLEEPER);
-    for addr in [0x600, 0x610] {
-        let fault = mcu.put(addr, 1).unwrap_err();
-        assert!(fault.to_string().contains("ADC0"), "{fault}");
-    }
 }
 
 /// DS80000902F section 2.2.2: OSCLOCK = 1 makes the oscillator run

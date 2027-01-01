@@ -16,7 +16,6 @@ const CHANNEL0: u32 = 0x190;
 /// The registers of the users, by the numbers of section 15.5.3 that
 /// DS80000902F section 3.1.1 corrects.
 const USERS: u32 = 0x1A0;
-const ADC0_START: u32 = USERS + 0x08;
 const EVOUTA: u32 = USERS + 0x09;
 const EVOUTB: u32 = USERS + 0x0A;
 const EVOUTC: u32 = USERS + 0x0B;
@@ -349,21 +348,20 @@ fn an_asynchronous_event_passes_in_power_down_mode() {
 }
 
 /// Section 15.5.2: what the table does not have is reserved. The ATtiny1627 has
-/// no PC6 and PC7 (table 3-1). The events of UPDI and of the ADC have no
-/// model.
+/// no PC6 and PC7 (table 3-1). The event of UPDI has no model.
 #[test]
 fn other_generators_fault() {
     for channel in 0..6 {
         for value in 0..=0xFF {
             let text = match value {
                 0x01 => Some("the event of UPDI"),
-                0x24..=0x26 => Some("an event of the ADC"),
                 0x46 | 0x47 if channel / 2 == 1 => Some("package"),
                 0x4E | 0x4F if channel / 2 == 2 => Some("package"),
                 0x00
                 | 0x06..=0x0B
                 | 0x10..=0x13
                 | 0x20
+                | 0x24..=0x26
                 | 0x40..=0x4F
                 | 0x60
                 | 0x61
@@ -396,7 +394,7 @@ fn a_smaller_package_has_fewer_pins_as_events() {
     }
 }
 
-/// Section 15.5.3: a user has one of the six channels. Those of the ADC and of
+/// Section 15.5.3: a user has one of the six channels. Those of
 /// the IrDA mode of the USARTs do not take events yet.
 #[test]
 fn a_user_has_one_of_six_channels() {
@@ -404,7 +402,7 @@ fn a_user_has_one_of_six_channels() {
         for channel in 0..=7 {
             let mut mcu = Bench::two(IDLE);
             let result = mcu.put(user, channel);
-            let is_unmodelled = [ADC0_START, USART0_IRDA, USART1_IRDA].contains(&user);
+            let is_unmodelled = [USART0_IRDA, USART1_IRDA].contains(&user);
             if channel == 7 {
                 assert_fault(&result.unwrap_err(), "EVSYS", "a reserved event channel of a user");
             } else if is_unmodelled && channel != 0 {

@@ -707,6 +707,35 @@ type = "voltage"
 minimum = "4.6 V"
 checked = true
 
+# Table 33-22: the references of the ADC, which are within 5 % at any temperature.
+[parameter."1V024(ADC)"]
+type = "voltage"
+minimum = "972.8 mV"
+typical = "1024 mV"
+maximum = "1075.2 mV"
+checked = true
+
+[parameter."2V048(ADC)"]
+type = "voltage"
+minimum = "1945.6 mV"
+typical = "2048 mV"
+maximum = "2150.4 mV"
+checked = true
+
+[parameter."2V500(ADC)"]
+type = "voltage"
+minimum = "2375 mV"
+typical = "2500 mV"
+maximum = "2625 mV"
+checked = true
+
+[parameter."4V096(ADC)"]
+type = "voltage"
+minimum = "3891.2 mV"
+typical = "4096 mV"
+maximum = "4300.8 mV"
+checked = true
+
 # Table 33-23: the references of the comparator, which are within 4.5 %.
 [parameter."1V024(AC)"]
 type = "voltage"

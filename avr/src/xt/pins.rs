@@ -39,6 +39,8 @@ pub struct Shared {
     pub osc20m_user: Option<Time>,
     /// The voltage references.
     pub references: References,
+    /// The setting of the divider DACREF0, while AC0 is enabled.
+    pub dacref: Option<u8>,
 }
 
 /// CLK_TCA. DS40002204A figure 20-3.

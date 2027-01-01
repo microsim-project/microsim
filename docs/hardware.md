@@ -33,7 +33,7 @@ known.
 | [ATtiny87, ATtiny167][attiny167] | the watchdog's clock monitoring, the current source, the output of the voltage reference |
 | [ATtiny43U][attiny43u] | the boost converter |
 | [ATtiny202][attiny202], [ATtiny204][attiny204], [ATtiny402][attiny402], [ATtiny404][attiny404], [ATtiny406][attiny406], [ATtiny804][attiny804], [ATtiny806][attiny806], [ATtiny807][attiny807], [ATtiny1604][attiny1604], [ATtiny1606][attiny1606], [ATtiny1607][attiny1607], [ATtiny212][attiny212], [ATtiny214][attiny214], [ATtiny412][attiny412], [ATtiny414][attiny414], [ATtiny416][attiny416], [ATtiny417][attiny417], [ATtiny814][attiny814], [ATtiny816][attiny816], [ATtiny817][attiny817], [ATtiny1614][attiny1614], [ATtiny1616][attiny1616], [ATtiny1617][attiny1617], [ATtiny3216][attiny3216], [ATtiny3217][attiny3217] | the touch controller, UPDI, external clocks, the sampled brown-out detector, the check of the flash before the program starts |
-| [ATtiny1624][attiny1624], [ATtiny1626][attiny1626], [ATtiny1627][attiny1627] | the ADC, UPDI, external clocks, the sampled brown-out detector, the check of the flash before the program starts, the correction of the crystal's error |
+| [ATtiny1624][attiny1624], [ATtiny1626][attiny1626], [ATtiny1627][attiny1627] | the temperature sensor, UPDI, external clocks, the sampled brown-out detector, the check of the flash before the program starts, the correction of the crystal's error |
 
 ### STMicroelectronics STM32, in `microsim-stm32`
 

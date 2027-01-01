@@ -957,8 +957,6 @@ impl<'a> Pads<'a> {
         };
         let series = self.device.series;
         let users = evsys::users(series).iter().map(|user| match events.user(user) {
-            // The ADC of the 2-series has no model.
-            Some(_) if *user == "ADC0" && series == Series::Two => evsys::User::Unmodelled,
             Some((_, driver)) => match events.user(&format!("{user}_ASYNC")) {
                 Some((_, other)) => evsys::User::Both(driver, other),
                 None => evsys::User::Net(driver),
@@ -971,7 +969,12 @@ impl<'a> Pads<'a> {
         });
         let generators = self.device.peripherals.iter();
         let generators = generators.filter(|other| {
-            matches!(&other.kind[..], "ac" | "ccl" | "rtc" | "tca" | "tcb" | "tcd")
+            match &other.kind[..] {
+                "ac" | "ccl" | "rtc" | "tca" | "tcb" | "tcd" => true,
+                // The ADCs of the 0- and 1-series have no events.
+                "adc" => series == Series::Two,
+                _ => false,
+            }
         });
         let wires = evsys::Wires {
             series,
