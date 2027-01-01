@@ -62,7 +62,7 @@ Only what the names do not say:
   the book's colours, the script that draws its Mermaid diagrams and the one with
   the list of versions. A push to `main` publishes it at
   <https://microsim-project.github.io/microsim/>, in the folder `main` of the
-  site that `scripts/site.sh` builds.
+  site that `scripts/site.sh` builds, with the API documentation next to it.
 - `resources` is a git submodule with the Microchip device packs and SVDs of
   other vendors. Some tests need it:
 

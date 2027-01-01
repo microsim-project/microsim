@@ -1,4 +1,5 @@
-// Lets the reader choose the version of the book, from a list in the menu bar.
+// Lets the reader choose the version of the book, from a list in the menu bar,
+// and links to the API documentation of the same version.
 //
 // The site has a folder for each version, next to versions.json, which
 // scripts/site.sh writes. The list is loaded, as the book of a release is not
@@ -56,7 +57,12 @@
     window.addEventListener('pageshow', () => {
         select.value = current;
     });
-    document.querySelector('.right-buttons').prepend(select);
+    const api = document.createElement('a');
+    api.className = 'api';
+    api.href = new URL('rustdoc/index.html', book);
+    api.title = 'API documentation';
+    api.textContent = 'API';
+    document.querySelector('.right-buttons').prepend(select, api);
 
     if (latest && latest !== current) {
         const link = document.createElement('a');

@@ -136,6 +136,16 @@ html:not(.js) {
     border-radius: 3px;
 }
 
+/* A word among the icons. */
+.right-buttons .api {
+    font-size: 0.875em;
+    color: var(--icons);
+}
+
+.right-buttons .api:hover {
+    color: var(--icons-hover);
+}
+
 .version-notice {
     padding: 0.5em 1em;
     background: var(--quote-bg);

@@ -45,7 +45,7 @@ book *args:
 book-serve *args:
   mdbook serve {{args}}
 
-# Build the site of GitHub Pages into target/site, which has the book in a folder for its version
+# Build the site of GitHub Pages into target/site, which has the book and the API documentation
 site:
   scripts/site.sh
 
