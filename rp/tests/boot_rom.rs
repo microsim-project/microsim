@@ -228,35 +228,22 @@ fn a_board_at_1v8_boots_and_selects_its_thresholds() {
 /// The boot ROM skips the flash while the chip select is held low.
 ///
 /// Section 2.8.1: "Check if SPI CS pin is tied low (“bootrom button”), and skip
-/// flash boot if so." The ROM then turns to USB device boot, which begins at
-/// the oscillators.
-///
-/// The ROM enables both with a FREQ_RANGE of 0, which is none of their codes.
-/// Table 260 has the crystal oscillator "retain the previous value" then, which
-/// is "undef" after reset, so it has no model.
+/// flash boot if so." The ROM then turns to USB device boot, for which it
+/// enables both oscillators with a FREQ_RANGE of 0 and waits for the crystal.
+/// TICK of the watchdog, which it comes to next, cannot be read in the model.
 #[test]
 #[ignore = "needs the RP2040's boot ROM"]
 fn the_boot_rom_skips_the_flash_while_the_chip_select_is_held_low() {
-    let mut sim = Sim::new();
-    let rails = sim.supply_add("VCC", "GND", 3.3);
-    let chip_select = sim.net_add("QSPI_SS");
-    let button = sim
-        .component_build("bench", None)
-        .on(rails)
-        .driver_add(chip_select, Electrical::PLACEHOLDER);
-    sim.drive(button, Drive::Low);
-    let config = Config::new(device(), &boot_rom());
-    let id = Mcu::builder("U1", config)
-        .pad("QSPI_SS", chip_select)
-        .rails(rails)
-        .build(&mut sim)
-        .unwrap();
-    let mut chip = Standalone { sim, id, rails };
-    let what = "an invalid FREQ_RANGE";
+    let mut chip = pico(&[]);
+    let chip_select = chip.pad("QSPI_SS").unwrap();
+    let mut button = chip.sim.component_build("SW1", None).on(chip.rails);
+    let pressed = button.driver_add(chip_select, Electrical::PLACEHOLDER);
+    button.drive(pressed, Drive::Low);
+    let what = "a read of TICK, whose COUNT is the running count";
     assert_eq!(
         chip.run(1_000_000),
         Err(in_u1(ComponentFault::Peripheral {
-            peripheral: "XOSC".into(),
+            peripheral: "WATCHDOG".into(),
             fault: PeripheralFault::Unmodelled { what }
         }))
     );

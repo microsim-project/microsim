@@ -143,6 +143,11 @@ What changes for users of `microsim-rp`.
   every access to these registers was.
 - RP2040: a write to the XOSC's STARTUP of the value that it holds is no longer
   a fault while the oscillator is enabled.
+- RP2040: a FREQ_RANGE of 0 enables the XOSC, which was a fault. CTRL and STARTUP
+  read as on the chip after reset, which were faults too. FREQ_RANGE of STATUS
+  reads 1, and ENABLED is clear until STABLE is set, as on the chip.
+- The delay of the XOSC's STARTUP counts from when the crystal swings, if the
+  crystal has a start-up time. One that is longer than the delay was a fault.
 - RP2040: models the DMA's sniffer, with SNIFF_CTRL and SNIFF_DATA: CRC-32,
   CRC-16-CCITT, parity and sum of what a channel reads. Before, a channel with
   SNIFF_EN ran without it, and every access to these registers was a fault.

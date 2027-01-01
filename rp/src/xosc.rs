@@ -11,9 +11,10 @@
 //!
 //! STABLE of STATUS is set after the delay of STARTUP, counted in periods of
 //! the crystal. A real crystal takes its own time to start, "of the order of a
-//! few milliseconds", and the delay has to cover that. A crystal that gives its
-//! start-up time and takes longer than the delay faults. One that does not is
-//! taken to start in time.
+//! few milliseconds", and has no periods to count before that. So the delay
+//! comes after the start-up time of a crystal that gives one. An RP2040 B1 on a
+//! Raspberry Pi Pico took 5.2 ms with a delay of 1 ms, and 1 ms with a crystal
+//! that still swung.
 //!
 //! The load capacitors and the damping resistor are not checked.
 //!
@@ -25,9 +26,13 @@
 //! in the range that CTRL selects then. See
 //! [`crate::clocks::inputs`].
 //!
-//! The reset values of CTRL and STARTUP are not defined, so reading one
-//! before the firmware has written it is a fault, as is enabling the
-//! oscillator before STARTUP is written.
+//! The datasheets do not define the reset values of CTRL and STARTUP. On the
+//! RP2350, reading one before the firmware has written it is a fault, as is
+//! enabling the oscillator before STARTUP is written. The RP2040 has the values
+//! of an RP2040 B1.
+//!
+//! That chip also decides what STATUS reads on the RP2040: FREQ_RANGE is 1, and
+//! ENABLED is clear while the crystal starts.
 //!
 //! An invalid ENABLE "will enable the oscillator" too (table 260), and sets
 //! BADWRITE. The Pico SDK enables it so, by selecting the range alone, and
@@ -46,11 +51,11 @@
 //!
 //! Not modelled, and faults: enabling the oscillator on a board without a
 //! crystal or a clock, enabling or disabling it while something runs from it,
-//! another range while it is enabled, an invalid FREQ_RANGE on the RP2040, the
-//! RP2350's dormant mode and the counter.
-// TODO: check on hardware from when the delay counts if STARTUP is written with
-// the oscillator enabled, and that a write of the same value starts no new
-// delay.
+//! another range while it is enabled, an invalid FREQ_RANGE other than 0 on the
+//! RP2040, the RP2350's dormant mode and the counter.
+// TODO: check on hardware from when the delay counts if STARTUP is changed with
+// the oscillator enabled, and whether ENABLED is set before STABLE, once the
+// crystal swings. On an RP2040 B1 it was clear for the first 0.2 ms of 5.2.
 
 use std::ops::RangeInclusive;
 
@@ -90,13 +95,21 @@ const X4: u32 = 1 << 20;
 /// DELAY: "in multiples of 256*xtal_period".
 const DELAY: u32 = 0x3FFF;
 
+/// What an RP2040 B1 read from CTRL and STARTUP before firmware had written
+/// them. Tables 260 and 263 have "undef" for their fields.
+const RP2040_CTRL_RESET: u32 = DISABLE | 0xFA5;
+const RP2040_STARTUP_RESET: u32 = 0xC4;
+/// What it always read from FREQ_RANGE of STATUS, which "always reads 0" by
+/// table 261.
+const RP2040_RANGE: u32 = 1;
+
 /// The registers of the RP2040's that the model implements. The others are
 /// faults.
 pub(crate) const RP2040_REGISTERS: &[Modelled] = &[
-    Modelled { name: "CTRL", offset: CTRL, reset: None },
-    Modelled { name: "STATUS", offset: STATUS, reset: Some(0) },
+    Modelled { name: "CTRL", offset: CTRL, reset: Some(RP2040_CTRL_RESET) },
+    Modelled { name: "STATUS", offset: STATUS, reset: Some(RP2040_RANGE) },
     Modelled { name: "DORMANT", offset: DORMANT, reset: None },
-    Modelled { name: "STARTUP", offset: STARTUP, reset: None },
+    Modelled { name: "STARTUP", offset: STARTUP, reset: Some(RP2040_STARTUP_RESET) },
 ];
 
 /// Those of the RP2350's.
@@ -117,6 +130,8 @@ pub(crate) struct Variant {
     keeps_invalid: bool,
     /// The DORMANT state has a model.
     goes_dormant: bool,
+    /// CTRL and STARTUP after reset, if they are known.
+    resets: [Option<u32>; 2],
 }
 
 /// The crystals of the RP2040: "1 MHz to 15 MHz crystals" (its datasheet,
@@ -132,6 +147,7 @@ pub(crate) static RP2040: Variant = Variant {
     ],
     keeps_invalid: false,
     goes_dormant: true,
+    resets: [Some(RP2040_CTRL_RESET), Some(RP2040_STARTUP_RESET)],
 };
 
 /// The RP2350 datasheet's table 631. The names of the last two ranges go to 60
@@ -151,17 +167,19 @@ pub(crate) static RP2350: Variant = Variant {
     ],
     keeps_invalid: true,
     goes_dormant: false,
+    resets: [None, None],
 };
 
 pub(crate) struct Xosc {
     variant: &'static Variant,
     /// The range in force, by its place among the chip's, once the firmware has
-    /// selected one.
+    /// selected one. The RP2040 has only one.
     range: Option<usize>,
-    /// What the firmware wrote to CTRL, if it has.
+    /// CTRL and STARTUP, if they are known, and whether the firmware has
+    /// written STARTUP.
     ctrl: Option<u32>,
-    /// What the firmware wrote to STARTUP, if it has.
     startup: Option<u32>,
+    startup_written: bool,
     /// The oscillator is enabled, and STARTUP has not been written.
     awaits_startup: bool,
     /// BADWRITE.
@@ -170,17 +188,22 @@ pub(crate) struct Xosc {
 
 impl Xosc {
     pub(crate) fn new(variant: &'static Variant) -> Xosc {
+        let [ctrl, startup] = variant.resets;
         Xosc {
             variant,
-            range: None,
-            ctrl: None,
-            startup: None,
+            range: (!variant.keeps_invalid).then_some(0),
+            ctrl,
+            startup,
+            startup_written: false,
             awaits_startup: false,
             bad_write: false,
         }
     }
 
     /// Take a write of CTRL.
+    ///
+    /// The boot ROM of a B2 chip enables the oscillator with a FREQ_RANGE of 0
+    /// before USB boot. An RP2040 B1 started with that, and set BADWRITE.
     fn control(&mut self, value: u32, cx: &mut BusCx) -> Result<(), Refused> {
         let unmodelled = |what| Err(Refused::Unmodelled(what));
         let code = (value & 0xFFF).wrapping_sub(RANGE_1_15MHZ) as usize;
@@ -190,7 +213,7 @@ impl Xosc {
             DISABLE => Some(false),
             _ => None,
         };
-        if range.is_none() && !self.variant.keeps_invalid {
+        if range.is_none() && value & 0xFFF != 0 && !self.variant.keeps_invalid {
             return unmodelled("an invalid FREQ_RANGE");
         }
         let enabled = cx.shared::<Shared>().clocks.xosc.is_some();
@@ -240,12 +263,14 @@ impl Xosc {
         if tree.plls != [Pll::Off; 2] || tree.runs_from_xosc() {
             return unmodelled("enabling the crystal oscillator while the chip runs from XIN");
         }
-        match self.startup {
-            Some(startup) => tree.with_xosc(Some(self.start(startup, cx)?)).set(cx)?,
-            None if valid => return unmodelled("the start-up delay before STARTUP is written"),
-            None => self.awaits_startup = true,
+        if !valid && !self.startup_written {
+            self.awaits_startup = true;
+            return Ok(());
         }
-        Ok(())
+        let Some(startup) = self.startup else {
+            return unmodelled("the start-up delay before STARTUP is written");
+        };
+        tree.with_xosc(Some(self.start(startup, cx)?)).set(cx)
     }
 
     /// The oscillator, enabled now with `startup` in STARTUP, on the crystal
@@ -276,14 +301,12 @@ impl Xosc {
         if !range.contains(&hz) {
             return refused(crystal_outside);
         }
-        let delay = delay(startup, hz);
-        if circuit.crystal.start_up.is_some_and(|start_up| start_up > delay) {
-            return refused("a crystal that takes longer to start than the delay of STARTUP");
-        }
+        let start_up = circuit.crystal.start_up.unwrap_or(Time::ZERO);
         for finding in circuit.missing_capacitors(pins, now, "the crystal oscillator") {
             cx.report(finding);
         }
-        Ok(clocks::Xosc { stable_at: now + delay, hz, on_clock: false })
+        let stable_at = now + start_up + delay(startup, hz);
+        Ok(clocks::Xosc { stable_at, hz, start_up, on_clock: false })
     }
 }
 
@@ -298,16 +321,20 @@ impl Block for Xosc {
             )),
             STATUS if self.variant.keeps_invalid && self.range.is_none() => Err(undefined),
             STATUS => {
-                let range = if self.variant.keeps_invalid { self.range } else { None };
+                let keeps_invalid = self.variant.keeps_invalid;
+                let range = match self.range {
+                    Some(range) if keeps_invalid => range as u32,
+                    _ => RP2040_RANGE,
+                };
                 let state = match cx.shared::<Shared>().clocks.xosc {
                     Some(xosc) if cx.clock.time_of_edge(cx.cycle) >= xosc.stable_at => {
                         STABLE | ENABLED
                     }
-                    Some(_) => ENABLED,
-                    None => 0,
+                    Some(_) if keeps_invalid => ENABLED,
+                    _ => 0,
                 };
                 let bad_write = if self.bad_write { BADWRITE } else { 0 };
-                Ok(state | bad_write | range.unwrap_or(0) as u32)
+                Ok(state | bad_write | range)
             }
             // Table 262 has "undef" for its reset.
             DORMANT if self.variant.goes_dormant => Err(undefined),
@@ -328,8 +355,8 @@ impl Block for Xosc {
             }
             DORMANT if self.variant.goes_dormant && value == dormant::DORMANT => {
                 // The chip does not run from an oscillator that is off.
-                let restart =
-                    self.startup.zip(tree.xosc).map(|(startup, on)| delay(startup, on.hz));
+                let on = self.startup.zip(tree.xosc);
+                let restart = on.map(|(startup, on)| on.start_up + delay(startup, on.hz));
                 tree.stop(Oscillator::Crystal, restart.unwrap_or(Time::ZERO), cx)
             }
             DORMANT if self.variant.goes_dormant => Ok(()),
@@ -341,7 +368,7 @@ impl Block for Xosc {
                     tree.with_xosc(Some(self.start(value, cx)?)).set(cx)?;
                     self.awaits_startup = false;
                 }
-                self.startup = Some(value & (X4 | DELAY));
+                (self.startup, self.startup_written) = (Some(value & (X4 | DELAY)), true);
                 Ok(())
             }
             _ => Err(Refused::NoModel),
@@ -392,7 +419,7 @@ fn on_clock(
     let hz = clock.hz().filter(|hz| range.contains(hz)).ok_or(outside)?;
     let seen = clock.rises().nth_after(now, periods.max(1));
     let stable_at = seen.ok_or("a clock on XIN whose edges are after all time")?;
-    Ok(clocks::Xosc { stable_at, hz, on_clock: true })
+    Ok(clocks::Xosc { stable_at, hz, start_up: Time::ZERO, on_clock: true })
 }
 
 #[cfg(all(test, feature = "rp2040"))]
@@ -418,6 +445,8 @@ mod tests {
     const DISABLE: u32 = 0xD1E_AA0;
     const STABLE: u32 = 1 << 31;
     const ENABLED: u32 = 1 << 12;
+    /// What FREQ_RANGE of STATUS always reads.
+    const RANGE: u32 = 1;
 
     fn unmodelled(what: &'static str) -> Fault {
         let fault = PeripheralFault::Unmodelled { what };
@@ -447,10 +476,15 @@ mod tests {
     /// RP2040-datasheet build 4c5ccacb2c2f section 2.16.2: "The XOSC is
     /// disabled on chip startup". Table 261: STABLE, bit 31 of STATUS at offset
     /// 0x004, resets to 0, ENABLED, bit 12, "resets to 0", and FREQ_RANGE
-    /// "always reads 0".
+    /// "always reads 0". An RP2040 B1 always read 1 from that. The datasheet
+    /// does not define the reset values of CTRL and STARTUP, which are that
+    /// chip's too.
     #[test]
     fn the_oscillator_is_disabled_after_reset() {
-        assert_eq!(chip().read(STATUS, Size::Word), Ok(0));
+        let mut chip = chip();
+        assert_eq!(chip.read(STATUS, Size::Word), Ok(RANGE));
+        assert_eq!(chip.read(CTRL, Size::Word), Ok(0xD1_EFA5));
+        assert_eq!(chip.read(STARTUP, Size::Word), Ok(0xC4));
     }
 
     /// An enabled oscillator becomes stable once the crystal has made the
@@ -462,20 +496,21 @@ mod tests {
     /// set". With "a 12 MHz crystal and a 1 ms wait time" the value
     /// is 47, which is 12,032 periods of 83.33 ns. Table 260: 0xfab (4011) in
     /// bits 23 to 12 of CTRL is ENABLE, and 0xaa0 (2720) in bits 11 to 0 is the
-    /// range of 1 to 15 MHz.
+    /// range of 1 to 15 MHz. An RP2040 B1 had ENABLED clear just after it was
+    /// enabled, and 0.2 ms later.
     #[test]
     fn the_oscillator_is_stable_once_the_crystal_has_made_the_periods_of_the_start_up_delay() {
         let mut chip = chip();
         assert_eq!(chip.write(STARTUP, Size::Word, 47), Ok(()));
         assert_eq!(chip.write(CTRL, Size::Word, ENABLE), Ok(()));
         assert_eq!(chip.read(CTRL, Size::Word), Ok(ENABLE));
-        assert_eq!(chip.read(STATUS, Size::Word), Ok(ENABLED));
+        assert_eq!(chip.read(STATUS, Size::Word), Ok(RANGE));
         // 47 * 256 / 12 MHz is 1,002,666 ns.
         let start = chip.now();
         chip.advance_to(start + Time::from_ns(1_002_500)).unwrap();
-        assert_eq!(chip.read(STATUS, Size::Word), Ok(ENABLED));
+        assert_eq!(chip.read(STATUS, Size::Word), Ok(RANGE));
         chip.advance_to(start + Time::from_ns(1_003_000)).unwrap();
-        assert_eq!(chip.read(STATUS, Size::Word), Ok(STABLE | ENABLED));
+        assert_eq!(chip.read(STATUS, Size::Word), Ok(STABLE | ENABLED | RANGE));
     }
 
     /// The X4 bit makes the start-up delay four times as long.
@@ -490,9 +525,9 @@ mod tests {
         assert_eq!(chip.write(CTRL, Size::Word, ENABLE), Ok(()));
         let start = chip.now();
         chip.advance_to(start + Time::from_ns(4_010_000)).unwrap();
-        assert_eq!(chip.read(STATUS, Size::Word), Ok(ENABLED));
+        assert_eq!(chip.read(STATUS, Size::Word), Ok(RANGE));
         chip.advance_to(start + Time::from_ns(4_011_000)).unwrap();
-        assert_eq!(chip.read(STATUS, Size::Word), Ok(STABLE | ENABLED));
+        assert_eq!(chip.read(STATUS, Size::Word), Ok(STABLE | ENABLED | RANGE));
     }
 
     /// A disabled oscillator is not stable, and takes the whole start-up delay
@@ -508,9 +543,12 @@ mod tests {
         let start = chip.now();
         chip.advance_to(start + Time::from_ms(2)).unwrap();
         assert_eq!(chip.write(CTRL, Size::Word, DISABLE), Ok(()));
-        assert_eq!(chip.read(STATUS, Size::Word), Ok(0));
+        assert_eq!(chip.read(STATUS, Size::Word), Ok(RANGE));
         assert_eq!(chip.write(CTRL, Size::Word, ENABLE), Ok(()));
-        assert_eq!(chip.read(STATUS, Size::Word), Ok(ENABLED));
+        chip.advance_to(start + Time::from_ms(3)).unwrap();
+        assert_eq!(chip.read(STATUS, Size::Word), Ok(RANGE));
+        chip.advance_to(start + Time::from_us(3_010)).unwrap();
+        assert_eq!(chip.read(STATUS, Size::Word), Ok(STABLE | ENABLED | RANGE));
     }
 
     /// Disabling the oscillator while a PLL or a clock generator runs from it
@@ -538,7 +576,7 @@ mod tests {
             chip.write(CTRL, Size::Word, DISABLE),
             Err(unmodelled("disabling the crystal oscillator while a PLL runs from it"))
         );
-        assert_eq!(chip.read(STATUS, Size::Word), Ok(STABLE | ENABLED));
+        assert_eq!(chip.read(STATUS, Size::Word), Ok(STABLE | ENABLED | RANGE));
     }
 
     /// Enabling the oscillator on a board without a crystal is a fault.
@@ -554,25 +592,27 @@ mod tests {
             chip.write(CTRL, Size::Word, ENABLE),
             Err(unmodelled("the crystal oscillator on a board without a crystal"))
         );
-        assert_eq!(chip.read(STATUS, Size::Word), Ok(0));
+        assert_eq!(chip.read(STATUS, Size::Word), Ok(RANGE));
     }
 
-    /// Reading CTRL or STARTUP, or enabling the oscillator, before they are
-    /// written is a fault.
+    /// An oscillator that is enabled as it is after reset, but for a FREQ_RANGE
+    /// of 0, starts with the delay that STARTUP has then, and sets BADWRITE.
     ///
-    /// Tables 260 and 263: the reset values of ENABLE, FREQ_RANGE, X4 and DELAY
-    /// are "undef". Section 2.16.3: "Before starting the XOSC the programmer
-    /// must ensure the STARTUP_DELAY register is correctly configured".
+    /// Table 261: BADWRITE, bit 24 of STATUS, is set by "An invalid value" of
+    /// FREQ_RANGE. An RP2040 B1 was stable 4.2 ms after a write of 0xfab000,
+    /// with STARTUP at 0xc4, and a crystal that still swung. The delay is 196 *
+    /// 256 / 12 MHz, which is 4.18 ms.
     #[test]
-    fn the_registers_without_a_reset_value_have_to_be_written_first() {
+    fn the_oscillator_starts_with_a_range_of_0_and_the_delay_it_has_after_reset() {
         let mut chip = chip();
-        let undefined = unmodelled("a read of a register whose reset value is not defined");
-        assert_eq!(chip.read(CTRL, Size::Word), Err(undefined.clone()));
-        assert_eq!(chip.read(STARTUP, Size::Word), Err(undefined));
-        assert_eq!(
-            chip.write(CTRL, Size::Word, ENABLE),
-            Err(unmodelled("the start-up delay before STARTUP is written"))
-        );
+        assert_eq!(chip.write(CTRL, Size::Word, 0xFAB_000), Ok(()));
+        let start = chip.now();
+        assert_eq!(chip.read(STATUS, Size::Word), Ok(RANGE | 1 << 24));
+        assert_eq!(chip.read(CTRL, Size::Word), Ok(0xFAB_000));
+        chip.advance_to(start + Time::from_us(4_180)).unwrap();
+        assert_eq!(chip.read(STATUS, Size::Word), Ok(RANGE | 1 << 24));
+        chip.advance_to(start + Time::from_us(4_182)).unwrap();
+        assert_eq!(chip.read(STATUS, Size::Word), Ok(STABLE | ENABLED | RANGE | 1 << 24));
     }
 
     /// An invalid value in FREQ_RANGE of CTRL is a fault.
@@ -587,7 +627,7 @@ mod tests {
             chip.write(CTRL, Size::Word, 0xFAB_AA1),
             Err(unmodelled("an invalid FREQ_RANGE"))
         );
-        assert_eq!(chip.read(STATUS, Size::Word), Ok(0));
+        assert_eq!(chip.read(STATUS, Size::Word), Ok(RANGE));
     }
 
     /// The atomic clear of BADWRITE clears it, and that of another bit does
@@ -601,9 +641,9 @@ mod tests {
         chip.write(STARTUP, Size::Word, 47).unwrap();
         chip.write(CTRL, Size::Word, 0x123_AA0).unwrap();
         chip.write(STATUS + 0x3000, Size::Word, 1).unwrap();
-        assert_eq!(chip.read(STATUS, Size::Word), Ok(ENABLED | 1 << 24));
+        assert_eq!(chip.read(STATUS, Size::Word), Ok(RANGE | 1 << 24));
         chip.write(STATUS + 0x3000, Size::Word, 1 << 24).unwrap();
-        assert_eq!(chip.read(STATUS, Size::Word), Ok(ENABLED));
+        assert_eq!(chip.read(STATUS, Size::Word), Ok(RANGE));
     }
 
     /// An invalid value in ENABLE of CTRL enables the oscillator and sets
@@ -617,13 +657,13 @@ mod tests {
         let mut chip = chip();
         chip.write(STARTUP, Size::Word, 47).unwrap();
         chip.write(CTRL, Size::Word, 0x123_AA0).unwrap();
-        assert_eq!(chip.read(STATUS, Size::Word), Ok(ENABLED | 1 << 24));
+        assert_eq!(chip.read(STATUS, Size::Word), Ok(RANGE | 1 << 24));
         chip.write(STATUS, Size::Word, 0).unwrap();
-        assert_eq!(chip.read(STATUS, Size::Word), Ok(ENABLED | 1 << 24));
+        assert_eq!(chip.read(STATUS, Size::Word), Ok(RANGE | 1 << 24));
         chip.write(STATUS, Size::Word, 1 << 24).unwrap();
-        assert_eq!(chip.read(STATUS, Size::Word), Ok(ENABLED));
+        assert_eq!(chip.read(STATUS, Size::Word), Ok(RANGE));
         chip.advance_to(chip.sim.now() + Time::from_us(1003)).unwrap();
-        assert_eq!(chip.read(STATUS, Size::Word), Ok(ENABLED | STABLE));
+        assert_eq!(chip.read(STATUS, Size::Word), Ok(STABLE | ENABLED | RANGE));
     }
 
     /// The Pico SDK's `xosc_init`, of its version 2.3.1, selects the range
@@ -644,9 +684,9 @@ mod tests {
         chip.write(CTRL + 0x2000, Size::Word, 0xFAB << 12).unwrap();
         assert_eq!(chip.read(CTRL, Size::Word), Ok(ENABLE));
         chip.advance_to(started + Time::from_us(1002)).unwrap();
-        assert_eq!(chip.read(STATUS, Size::Word), Ok(ENABLED | 1 << 24));
+        assert_eq!(chip.read(STATUS, Size::Word), Ok(RANGE | 1 << 24));
         chip.advance_to(started + Time::from_us(1003)).unwrap();
-        assert_eq!(chip.read(STATUS, Size::Word), Ok(ENABLED | STABLE | 1 << 24));
+        assert_eq!(chip.read(STATUS, Size::Word), Ok(STABLE | ENABLED | RANGE | 1 << 24));
     }
 
     /// Disabling the oscillator before STARTUP is written leaves it off.
@@ -658,7 +698,7 @@ mod tests {
         chip.write(CTRL, Size::Word, 0xAA0).unwrap();
         chip.write(CTRL, Size::Word, DISABLE).unwrap();
         chip.write(STARTUP, Size::Word, 47).unwrap();
-        assert_eq!(chip.read(STATUS, Size::Word), Ok(1 << 24));
+        assert_eq!(chip.read(STATUS, Size::Word), Ok(RANGE | 1 << 24));
     }
 
     /// A change of the start-up delay while the oscillator is enabled is a
@@ -688,7 +728,7 @@ mod tests {
         assert_eq!(chip.write(STARTUP, Size::Word, 47), Ok(()));
         assert_eq!(chip.write(CTRL, Size::Word, ENABLE), Ok(()));
         assert_eq!(chip.reset(Reset::External), Ok(()));
-        assert_eq!(chip.read(STATUS, Size::Word), Ok(0));
+        assert_eq!(chip.read(STATUS, Size::Word), Ok(RANGE));
     }
 
     /// Enabling the oscillator with a crystal outside 1 to 15 MHz is a fault.
@@ -759,27 +799,27 @@ mod tests {
         chip.sim.component_build("R1", None).element_add(element);
         let what = "a part that a crystal's circuit does not have there";
         assert_eq!(enable(&mut chip), Err(over("R1", what)));
-        assert_eq!(chip.read(STATUS, Size::Word), Ok(0));
+        assert_eq!(chip.read(STATUS, Size::Word), Ok(RANGE));
     }
 
-    /// A crystal that starts within the delay of STARTUP runs, and one that
-    /// takes longer is a fault, as STABLE would be set before it is.
+    /// The delay of STARTUP counts the periods of a crystal from when it
+    /// swings.
     ///
     /// Section 2.16.2: "The XOSC is not immediately usable because it takes
     /// time for the oscillations to build to sufficient amplitude. This time
     /// will be dependent on the chosen crystal". Section 2.16.3: 47 in STARTUP
-    /// with a 12 MHz crystal is a delay of "just over 1 ms".
+    /// with a 12 MHz crystal is a delay of "just over 1 ms". An RP2040 B1 on a
+    /// Raspberry Pi Pico was stable after 5.2 ms with that.
     #[test]
-    fn a_crystal_has_to_start_within_the_start_up_delay() {
-        let what = "a crystal that takes longer to start than the delay of STARTUP";
-        for (start_up, expected) in
-            [(Time::from_ms(1), Ok(())), (Time::from_ms(2), Err(over("Y1", what)))]
-        {
-            let mut chip = crate::tests::chip();
-            let crystal =
-                Crystal { start_up: Some(start_up), ..Crystal::new(Frequency::from_mhz(12)) };
-            crystal_add(&mut chip, crystal);
-            assert_eq!(enable(&mut chip), expected, "{start_up}");
-        }
+    fn the_start_up_delay_counts_from_when_the_crystal_swings() {
+        let crystal = Crystal::new(Frequency::from_mhz(12));
+        let crystal = Crystal { start_up: Some(Time::from_us(4_200)), ..crystal };
+        let mut chip = crate::tests::chip_with(crystal);
+        enable(&mut chip).unwrap();
+        let start = chip.now();
+        chip.advance_to(start + Time::from_us(5_202)).unwrap();
+        assert_eq!(chip.read(STATUS, Size::Word), Ok(RANGE));
+        chip.advance_to(start + Time::from_us(5_203)).unwrap();
+        assert_eq!(chip.read(STATUS, Size::Word), Ok(STABLE | ENABLED | RANGE));
     }
 }

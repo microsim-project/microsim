@@ -496,10 +496,15 @@ mod tests {
     /// design with RP2040 uses" (datasheet section 2.16.1). Its ROM runs
     /// a loop of two instructions, so that time passes.
     pub(crate) fn chip_with_crystal() -> Standalone {
+        chip_with(Crystal::new(Frequency::from_mhz(12)))
+    }
+
+    /// [`chip_with_crystal`] with another `crystal`.
+    pub(crate) fn chip_with(crystal: Crystal) -> Standalone {
         // nop, and a branch back to it.
         let rom = rom_with(&[0xC0, 0x46, 0xFD, 0xE7]);
         let mut chip = Standalone::new(config(&rom)).unwrap();
-        crystal_add(&mut chip, Crystal::new(Frequency::from_mhz(12)));
+        crystal_add(&mut chip, crystal);
         chip
     }
 

@@ -141,7 +141,7 @@ fn a_pin_wakes_the_chip_by_any_of_its_events_after_the_startup_delay() {
         let woken = chip.sim.now();
         chip.sim.drive(host, if from == Drive::Low { Drive::High } else { Drive::Low });
         assert_starts(&mut chip, cycle, woken + DELAY);
-        assert_eq!(read(&mut chip, XOSC_STATUS), 1 << 31 | 1 << 12);
+        assert_eq!(read(&mut chip, XOSC_STATUS), 1 << 31 | 1 << 12 | 1);
         // An edge is held, and a level is as it is.
         assert_eq!(read(&mut chip, WAKE_INTS1), event);
     }

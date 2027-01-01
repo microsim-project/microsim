@@ -282,6 +282,8 @@ pub(crate) struct Xosc {
     pub(crate) stable_at: Time,
     /// The frequency of its crystal or of the clock on XIN, in hertz.
     pub(crate) hz: u64,
+    /// How long its crystal takes to swing.
+    pub(crate) start_up: Time,
     /// It runs from a clock on XIN, and not from a crystal.
     pub(crate) on_clock: bool,
 }

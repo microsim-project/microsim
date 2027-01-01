@@ -22,6 +22,8 @@ const ENABLE: u32 = 0xFAB_AA0;
 const DISABLE: u32 = 0xD1E_AA0;
 const STABLE: u32 = 1 << 31;
 const ENABLED: u32 = 1 << 12;
+/// What FREQ_RANGE of STATUS always reads on an RP2040 B1.
+const RANGE: u32 = 1;
 /// SRC of CLK_REF_CTRL for xosc_clksrc (table 221).
 const REF_FROM_XOSC: u32 = 2;
 
@@ -97,7 +99,7 @@ fn the_chip_runs_at_the_edges_of_the_clock_on_xin_with_the_oscillator_disabled()
             write(&mut chip, CTRL, DISABLE);
         }
         write(&mut chip, CLK_REF_CTRL, REF_FROM_XOSC);
-        assert_eq!(chip.read(STATUS, Size::Word), Ok(0));
+        assert_eq!(chip.read(STATUS, Size::Word), Ok(RANGE));
         wait(&mut chip, ns(1_000)).unwrap();
         assert_eq!(chip.chip.clock().hz(), 50 * MHZ);
         let cycle = chip.cycles() + 1;
@@ -136,13 +138,13 @@ fn an_enabled_oscillator_is_stable_once_the_clock_on_xin_has_made_its_periods() 
     let start = chip.now();
     chip.sim.drive(driver, clock(12 * MHZ, start + Time::from_ms(1)));
     write(&mut chip, CTRL, ENABLE);
-    assert_eq!(chip.read(STATUS, Size::Word), Ok(ENABLED));
+    assert_eq!(chip.read(STATUS, Size::Word), Ok(RANGE));
     let unstable = refusal(&mut chip, CLK_REF_CTRL, REF_FROM_XOSC);
     assert!(unstable.contains("a crystal oscillator that is not stable"), "{unstable}");
     chip.advance_to(start + ns(2_002_300)).unwrap();
-    assert_eq!(chip.read(STATUS, Size::Word), Ok(ENABLED));
+    assert_eq!(chip.read(STATUS, Size::Word), Ok(RANGE));
     chip.advance_to(start + ns(2_002_900)).unwrap();
-    assert_eq!(chip.read(STATUS, Size::Word), Ok(STABLE | ENABLED));
+    assert_eq!(chip.read(STATUS, Size::Word), Ok(STABLE | ENABLED | RANGE));
     pll_start(&mut chip);
     write(&mut chip, CLK_REF_CTRL, REF_FROM_XOSC);
     wait(&mut chip, ns(1_000)).unwrap();
