@@ -265,6 +265,18 @@ fn is_jump_to_itself(mem: &Memory, chip: &Chip, addr: u32, cycle: u64) -> bool {
 }
 
 impl Hart {
+    /// The core after reset, for a chip that makes a [`Core`] of its own around
+    /// it, such as one whose Hazard3 has the place of another core.
+    pub fn new(config: Config) -> Hart {
+        Hart {
+            cpu: Cpu::new(config.core),
+            config,
+            monitor: Monitor::default(),
+            reporting: false,
+            spinning: None,
+        }
+    }
+
     /// Take an unblock signal that the core sent, which goes back to itself.
     ///
     /// RP2350 datasheet f6dffdf503a8, section 3.4.
@@ -300,14 +312,7 @@ impl Core for Hart {
         if layout.core_hearer().is_some() {
             return refuse("a peripheral hears the core, but a Hazard3 tells it nothing".into());
         }
-        let hart = Hart {
-            cpu: Cpu::new(config.core),
-            config,
-            monitor: Monitor::default(),
-            reporting: false,
-            spinning: None,
-        };
-        Ok(layout.machine(hart, None))
+        Ok(layout.machine(Hart::new(config), None))
     }
 
     fn now(&self) -> u64 {
