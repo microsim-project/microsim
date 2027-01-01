@@ -151,6 +151,7 @@ fn the_models_have_the_atmega2560s_vectors_and_pins() {
                 panic!("the ATmega2560 has no CCP")
             }
             Model::Portcr { .. } => panic!("the ATmega2560 has no PORTCR"),
+            Model::RamInterface { .. } => panic!("the ATmega2560 has no RAM interface"),
             Model::Adc { vector, inputs, comparator, ain, .. } => {
                 let port = |channel: u8| if channel < 8 { 'F' } else { 'K' };
                 let channel = |n| Some(SignalPin::Port(pin(port(n), n % 8)));

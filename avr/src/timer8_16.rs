@@ -374,14 +374,15 @@ impl Timer8Or16 {
         Ok(())
     }
 
-    /// Whether a capture matters at the cycle it comes.
-    fn awaits_capture(&self) -> bool {
-        self.is_capturing() && self.base.timsk & ICF != 0
+    /// Whether a capture matters at the cycle it comes: it requests an
+    /// interrupt or triggers the ADC.
+    fn awaits_capture(&self, cx: &BusCx) -> bool {
+        self.is_capturing() && (self.base.timsk & ICF != 0 || self.base.awaits_trigger(ICF, cx))
     }
 
     fn next_wake(&self, cycle: u64, cx: &BusCx) -> Option<u64> {
         let mut wakes = self.base.wakes(cycle, cx);
-        if self.awaits_capture() {
+        if self.awaits_capture(cx) {
             wakes.extend(self.detector.next_wake(cycle, cx));
         }
         wakes.into_iter().min()
@@ -420,7 +421,7 @@ async fn behaviour(cx: Cx<Timer8Or16>) {
             }
             let mut nets: Vec<NetId> = timer.base.trigger_selects().collect();
             nets.extend(timer.base.matches_selected());
-            if timer.awaits_capture() {
+            if timer.awaits_capture(bus) {
                 nets.extend(timer.detector.watched(bus));
             }
             (timer.next_wake(cycle, bus), nets, timer.base.tn_net(bus))

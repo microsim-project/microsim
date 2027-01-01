@@ -28,6 +28,7 @@ use crate::fuses::{self, FuseByte, FuseField};
 use crate::gpior::Gpior;
 use crate::layout::{Layout, ModelledRegister};
 use crate::pll::{self, Pll};
+use crate::ram_interface::{self, RAMAR, RAMDR};
 use crate::revision::chip_as;
 use crate::sleep::Mode;
 use crate::system::{self, BodWakeUp, Control, System};
@@ -373,13 +374,15 @@ pub struct FlowPins {
     pub override_direction: bool,
 }
 
-/// What a bit of PORTCR does, to the port of a letter.
+/// What a bit of PORTCR does, to the port of a letter or to a pin.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PortControl {
     /// PUDx.
     PullUpDisable(char),
     /// BBMx.
     BreakBeforeMake(char),
+    /// ADCnD, for the pin of ADCn.
+    InputDisable(Pin),
 }
 
 #[derive(Debug)]
@@ -554,6 +557,11 @@ pub(crate) enum Model {
     },
     /// CCP, which protects registers of other models.
     Ccp,
+    /// RAMAR and RAMDR, by their addresses.
+    RamInterface {
+        ramar: u16,
+        ramdr: u16,
+    },
     Gtccr {
         /// The bits it has.
         bits: u8,
@@ -1074,7 +1082,8 @@ fn adc_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), 
         ("adc_gain", ..) => adc::Kind::Attiny261,
         ("adc_two_comparators", ..) => adc::Kind::Attiny441,
         ("adc_28_channels", ..) => adc::Kind::Attiny828,
-        ("adc_12_channels", ..) => adc::Kind::Attiny1634,
+        ("adc_12_channels", true, _) => adc::Kind::Attiny1634,
+        ("adc_12_channels", false, _) => adc::Kind::Attiny40,
         ("adc_8_channels", ..) => adc::Kind::Attiny20,
         ("adc_xref", ..) => adc::Kind::Attiny167,
         ("adc_battery", ..) => adc::Kind::Attiny43,
@@ -1107,10 +1116,12 @@ fn adc_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), 
         | adc::Kind::Attiny167 => &comparator::WITHOUT_DIDR1[..],
         adc::Kind::Attiny261 => &comparator::WITH_ACSRB[..],
         adc::Kind::Attiny441 => &comparator::TWO[..],
-        // The ADC has its DIDR1, or the ATtiny20's DIDR0 is for its inputs too.
-        adc::Kind::Attiny828 | adc::Kind::Attiny1634 | adc::Kind::Attiny20 => {
-            &comparator::WITH_ACSRB[..2]
-        }
+        // The ADC has its DIDR1, or the DIDR0 of the ATtiny20 and 40 is for its
+        // inputs too.
+        adc::Kind::Attiny828
+        | adc::Kind::Attiny1634
+        | adc::Kind::Attiny20
+        | adc::Kind::Attiny40 => &comparator::WITH_ACSRB[..2],
         _ => &comparator::WITH_ADC[..],
     };
     let parts = [(peripheral, kind.registers()), (ac, compares)];
@@ -1839,13 +1850,29 @@ fn cpu_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), 
     if has("PORTCR") {
         portcr_plan(planner, peripheral)?;
     }
+    if has(RAMAR) {
+        ram_interface_plan(planner, peripheral)?;
+    }
     if has("SPMCSR") {
         spm_plan(planner, peripheral)?;
     }
     Ok(())
 }
 
-/// PORTCR, whose fields say which ports each bit is for.
+/// RAMAR and RAMDR, which reach an SRAM of 256 bytes from 0x40 on.
+fn ram_interface_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
+    if (planner.ram_start, planner.ram_end) != (0x40, 0x40 + ram_interface::SIZE - 1) {
+        return unsupported("RAMAR without an SRAM of 256 bytes at 0x40");
+    }
+    // Sections 5.4.1 and 5.4.2: the initial values of both are undefined.
+    let registers = [RAMAR, RAMDR].map(|name| (name.to_owned(), None));
+    let addresses = planner.claim(peripheral, "RAM", &registers)?;
+    let model = Model::RamInterface { ramar: addresses[0], ramdr: addresses[1] };
+    planner.add("RAM", addresses, model);
+    Ok(())
+}
+
+/// PORTCR, whose fields say which ports or channels of the ADC each bit is for.
 fn portcr_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
     let name = "PORTCR";
     let register = planner.register(peripheral, name)?;
@@ -1858,6 +1885,13 @@ fn portcr_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(
         let control = port("PUD")
             .map(PortControl::PullUpDisable)
             .or_else(|| port("BBM").map(PortControl::BreakBeforeMake));
+        let control = match field.name.strip_suffix('D').filter(|name| name.starts_with("ADC")) {
+            Some(channel) => {
+                let pin = planner.pin_signal(Some("ADC"), channel)?;
+                pin.and_then(SignalPin::on_port).map(PortControl::InputDisable)
+            }
+            None => control,
+        };
         match control {
             Some(control) if field.mask().is_power_of_two() => {
                 bits.push((field.mask() as u8, control));

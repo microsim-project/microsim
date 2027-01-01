@@ -4,15 +4,16 @@
 //! ATmega32U4, described in `chips/atmega16u4`, the ATmega2560, described in
 //! `chips/atmega640`, and the ATmega16U2, described in `chips/atmega8u2`. The
 //! ATtiny4, ATtiny5, ATtiny9 and ATtiny10 are described in `chips/attiny4`, the
-//! ATtiny20 in `chips/attiny20`, the ATtiny13A in `chips/attiny13a`, the
-//! ATtiny24A, ATtiny44A and ATtiny84A in `chips/attiny24a`, the ATtiny25,
-//! ATtiny45 and ATtiny85 in `chips/attiny25`, the ATtiny2313A and ATtiny4313 in
-//! `chips/attiny2313a`, the ATtiny48 and ATtiny88 in `chips/attiny48`, the
-//! ATtiny261A, ATtiny461A and ATtiny861A in `chips/attiny261a`, the ATtiny441
-//! and ATtiny841 in `chips/attiny441`, the ATtiny828 in `chips/attiny828`, the
-//! ATtiny1634 in `chips/attiny1634`, the ATtiny87 and ATtiny167 in
-//! `chips/attiny87`, the ATtiny43U in `chips/attiny43u`, and the ATtiny1614,
-//! ATtiny1616 and ATtiny1617 in `chips/attiny1614`.
+//! ATtiny20 in `chips/attiny20`, the ATtiny40 in `chips/attiny40`, the
+//! ATtiny13A in `chips/attiny13a`, the ATtiny24A, ATtiny44A and ATtiny84A in
+//! `chips/attiny24a`, the ATtiny25, ATtiny45 and ATtiny85 in `chips/attiny25`,
+//! the ATtiny2313A and ATtiny4313 in `chips/attiny2313a`, the ATtiny48 and
+//! ATtiny88 in `chips/attiny48`, the ATtiny261A, ATtiny461A and ATtiny861A in
+//! `chips/attiny261a`, the ATtiny441 and ATtiny841 in `chips/attiny441`, the
+//! ATtiny828 in `chips/attiny828`, the ATtiny1634 in `chips/attiny1634`, the
+//! ATtiny87 and ATtiny167 in `chips/attiny87`, the ATtiny43U in
+//! `chips/attiny43u`, and the ATtiny1614, ATtiny1616 and ATtiny1617 in
+//! `chips/attiny1614`.
 //!
 //! Each ATmega has its ports, external interrupts, EEPROM, Timer/Counter0 and
 //! 1, USARTs, SPI, watchdog and self-programming of the flash modelled. The
@@ -47,10 +48,11 @@
 //! has that core too, with two ports, external interrupts, an 8-bit and a
 //! 16-bit timer, the watchdog, the brown-out detector, an ADC with 8 channels,
 //! the analog comparator, the ATmega328P's SPI and the ATtiny841's TWI. The
-//! ATtiny1614, ATtiny1616 and ATtiny1617, of the tinyAVR 1-series, have another
-//! core and other peripherals than these, in [`xt`]. All of those are modelled
-//! but for the touch controller and UPDI. The chips' other peripherals fault
-//! when the firmware touches them.
+//! ATtiny40 has the same with a third port, 12 channels, and a Timer/Counter1
+//! of 8 or 16 bits without outputs. The ATtiny1614, ATtiny1616 and ATtiny1617,
+//! of the tinyAVR 1-series, have another core and other peripherals than these,
+//! in [`xt`]. All of those are modelled but for the touch controller and UPDI.
+//! The chips' other peripherals fault when the firmware touches them.
 //!
 //! Each chip has a module, such as [`atmega328p`], with its parts and what
 //! it takes to use one:
@@ -64,9 +66,9 @@
 //! 
 //! The chips need the feature of their core: `classic` for the ATmega and
 //! ATtiny chips with the AVRe or AVRe+ core, `rc` for the ATtiny4, ATtiny5,
-//! ATtiny9, ATtiny10 and ATtiny20, with the AVRrc core, and `xt` for the
-//! ATtiny1614, ATtiny1616 and ATtiny1617, with the AVRxt core. None is on by
-//! default.
+//! ATtiny9, ATtiny10, ATtiny20 and ATtiny40, with the AVRrc core, and `xt` for
+//! the ATtiny1614, ATtiny1616 and ATtiny1617, with the AVRxt core. None is on
+//! by default.
 
 #![cfg_attr(
     not(all(feature = "classic", feature = "xt")),
@@ -130,6 +132,8 @@ pub mod attiny261a;
 mod attiny261a_family;
 #[cfg(feature = "rc")]
 pub mod attiny4;
+#[cfg(feature = "rc")]
+pub mod attiny40;
 #[cfg(feature = "classic")]
 pub mod attiny4313;
 #[cfg(feature = "classic")]
@@ -221,6 +225,8 @@ mod pll;
 mod portcr;
 #[cfg(feature = "classic")]
 mod power;
+#[cfg(feature = "classic")]
+mod ram_interface;
 #[cfg(feature = "classic")]
 mod rc;
 #[cfg(feature = "classic")]
@@ -359,6 +365,8 @@ pub const CHIPS: &[fn() -> Result<microsim_desc::Chip, microsim_desc::Error>] = 
     attiny4_family::attiny10,
     #[cfg(feature = "rc")]
     attiny20::description,
+    #[cfg(feature = "rc")]
+    attiny40::description,
 ];
 
 pub use alu::Cycles;

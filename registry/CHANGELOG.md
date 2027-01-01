@@ -12,8 +12,8 @@ What changes for users of `microsim-registry`.
 - Each series of the STM32 has a feature: `stm32c0`, `stm32f3`, `stm32f4`,
   `stm32g0` and `stm32u5`. `stm32` turns on all of them, as before.
 - The feature `avr-classic` has the classic AVRs, `avr-rc` those and the
-  ATtiny4, ATtiny5, ATtiny9, ATtiny10 and ATtiny20, and `avr-xt` the ATtiny1614,
-  ATtiny1616 and ATtiny1617. `avr` turns on all of them.
+  ATtiny4, ATtiny5, ATtiny9, ATtiny10, ATtiny20 and ATtiny40, and `avr-xt` the
+  ATtiny1614, ATtiny1616 and ATtiny1617. `avr` turns on all of them.
 - The RP2040 and the RP2350 have a feature each, `rp2040` and `rp2350`. `rp` turns
   on both. The RP2350A and the RP2350B of `microsim-rp` 0.3.0 are parts now, and
   need the image of their boot ROM as the memory `rom`.

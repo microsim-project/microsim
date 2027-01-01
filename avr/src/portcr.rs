@@ -1,4 +1,4 @@
-//! PORTCR, the Port Control Register of the ATtiny48 and 88.
+//! PORTCR, the Port Control Register of the ATtiny48 and 88, and of others.
 //!
 //! Doc8008H section 10.4.2: PUDx disables the pull-ups of port x, "ORed with
 //! the global Pull-up Disable bit (PUD) from the MCUCR register", and BBMx has
@@ -6,10 +6,15 @@
 //!
 //! The ports do the rest (`gpio.rs`), which hear of each bit through a net that
 //! is high while it is set.
+//!
+//! On the ATtiny40 ADC8D to ADC11D disable the digital inputs of ADC8 to ADC11,
+//! as the bits of a DIDRn do (doc8263B section 15.13.6).
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
 use microsim_core::sim::net::{Drive, DriverId};
+
+use crate::didr::{self, Didr};
 
 /// PORTCR.
 #[derive(Clone, Debug)]
@@ -17,11 +22,13 @@ pub(crate) struct Portcr {
     value: u8,
     /// Each bit there is, as a mask, with the driver of its net.
     bits: Vec<(u8, DriverId)>,
+    /// The bits that disable a digital input.
+    didr: Didr,
 }
 
 impl Portcr {
-    pub fn new(bits: Vec<(u8, DriverId)>) -> Self {
-        Portcr { value: 0, bits }
+    pub fn new(bits: Vec<(u8, DriverId)>, disables: didr::Bits) -> Self {
+        Portcr { value: 0, bits, didr: Didr::new(disables) }
     }
 
     /// Set the register to `value`, and tell the ports of each bit that
@@ -41,7 +48,7 @@ impl Portcr {
 impl MemoryMapped for Portcr {
     fn read(&mut self, _: u32, size: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
         debug_assert_eq!(size, Size::Byte, "the AVR bus makes byte accesses only");
-        Ok(u32::from(self.value))
+        Ok(u32::from(self.value | self.didr.read()))
     }
 
     fn write(
@@ -53,7 +60,7 @@ impl MemoryMapped for Portcr {
     ) -> Result<(), PeripheralFault> {
         debug_assert_eq!(size, Size::Byte, "the AVR bus makes byte accesses only");
         self.set(value as u8, cx);
-        Ok(())
+        self.didr.write(value as u8, cx)
     }
 }
 
@@ -63,6 +70,6 @@ impl Peripheral for Portcr {
     /// Section 10.4.2: the initial value is 0.
     fn reset(&mut self, _: Reset, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         self.set(0, cx);
-        Ok(())
+        self.didr.write(0, cx)
     }
 }

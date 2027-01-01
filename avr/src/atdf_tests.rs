@@ -33,6 +33,7 @@ fn the_copies_are_the_packs() {
         ("atdf/ATtiny9.atdf", "ATtiny_DFP/atdf/ATtiny9.atdf"),
         ("atdf/ATtiny10.atdf", "ATtiny_DFP/atdf/ATtiny10.atdf"),
         ("atdf/ATtiny20.atdf", "ATtiny_DFP/atdf/ATtiny20.atdf"),
+        ("atdf/ATtiny40.atdf", "ATtiny_DFP/atdf/ATtiny40.atdf"),
         ("atdf/ATtiny13A.atdf", "ATtiny_DFP/atdf/ATtiny13A.atdf"),
         ("atdf/ATtiny2313A.atdf", "ATtiny_DFP/atdf/ATtiny2313A.atdf"),
         ("atdf/ATtiny4313.atdf", "ATtiny_DFP/atdf/ATtiny4313.atdf"),

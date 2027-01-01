@@ -1,0 +1,17 @@
+# The analog-to-digital converter with 12 single ended inputs, whose
+# reference is VCC or an internal one. Doc8263B chapter 15.
+
+# Table 9-1.
+interrupts = ["ADC"]
+
+# Tables 10-3 and 10-7: ADC0 to ADC11 are the input channels.
+signals = { "ADC{i}" = "in" }
+
+[register]
+ADMUX = { reset = 0x00, checked = true }            # 15.13.1
+ADC = { size = 16, reset = 0x0000, checked = true } # 15.13.2
+ADCSRA = { reset = 0x00, checked = true }           # 15.13.3
+ADCSRB = { reset = 0x00, checked = true }           # 15.13.4
+# 15.13.5, and 14.2.3, as AIN0 and AIN1 are on two of the pins. It has ADC0D to
+# ADC7D, and PORTCR those of ADC8 to ADC11.
+DIDR0 = { reset = 0x00, checked = true }

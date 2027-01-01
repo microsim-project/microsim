@@ -19,6 +19,7 @@ known.
 | [ATmega16U2][atmega16u2] | the comparator's digital input disable, the watchdog's clock dividers above 7, the unique serial number, direct drive and reading of D+ and D- |
 | ATtiny4, ATtiny5, ATtiny9, [ATtiny10][attiny10] | |
 | [ATtiny20][attiny20] | the TWI's collisions, the comparator's hysteresis, the hardware for touch sensing |
+| [ATtiny40][attiny40] | the TWI's collisions, the comparator's hysteresis, the hardware for touch sensing |
 | [ATtiny13A][attiny13a] | |
 | ATtiny2313A, [ATtiny4313][attiny4313] | |
 | ATtiny24A, ATtiny44A, [ATtiny84A][attiny84a] | |
@@ -148,6 +149,7 @@ These come with `microsim-board`, and other board files can use them by name:
 [atmega16u2]: https://www.microchip.com/en-us/product/atmega16u2
 [attiny10]: https://www.microchip.com/en-us/product/attiny10
 [attiny20]: https://www.microchip.com/en-us/product/attiny20
+[attiny40]: https://www.microchip.com/en-us/product/attiny40
 [attiny13a]: https://www.microchip.com/en-us/product/attiny13a
 [attiny4313]: https://www.microchip.com/en-us/product/attiny4313
 [attiny84a]: https://www.microchip.com/en-us/product/attiny84a

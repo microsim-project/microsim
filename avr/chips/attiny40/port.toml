@@ -1,0 +1,10 @@
+# The I/O ports, whose pull-ups have a register of their own. Doc8263B chapter
+# 10.
+
+[register]
+# 10.4.5, 10.4.9 and 10.4.13: the pins' levels, N/A after reset. A bit without a pin
+# reads as 0, which the chip gives.
+"PIN{n}" = { reset = "0xXX", checked = true }
+"DDR{n}" = { reset = 0x00, checked = true }   # 10.4.4, 10.4.8 and 10.4.12
+"PORT{n}" = { reset = 0x00, checked = true }  # 10.4.3, 10.4.7 and 10.4.11
+"PUE{n}" = { reset = 0x00, checked = true }   # 10.4.2, 10.4.6 and 10.4.10

@@ -1,0 +1,34 @@
+# The registers the ATDF groups as the CPU's: the core's, the clock's, power
+# management's, the reset's and those of the non-volatile memory's controller,
+# PORTCR and the RAM interface. Doc8263B.
+
+# Table 9-1 has no vector for them.
+interrupts = []
+
+# Table 10-10: CLKO is the system clock output, which the datasheet calls CKOUT,
+# and XTAL1 the input of an external clock, there CLKI. There is no
+# crystal oscillator, and so no XTAL2.
+signals = { CLKO = "out", XTAL1 = "in" }
+
+[register]
+# 19.7.2 and 19.7.1: for an external programmer only.
+NVMCSR = { reset = 0x00, checked = true }
+NVMCMD = { reset = 0x00, checked = true }
+PRR = { reset = 0x00, checked = true }      # 7.5.2
+CLKPSR = { reset = 0x03, checked = true }   # 6.5.2
+CLKMSR = { reset = 0x00, checked = true }   # 6.5.1
+OSCCAL = { reset = "0xXX", checked = true } # 6.5.3: the calibration byte
+# 7.5.1 and 9.3.1. CCP protects BODS alone.
+MCUCR = { reset = 0x00, fields = { ISC01 = 7, ISC00 = 6, BODS = 4, SM2 = 3, SM1 = 2, SM0 = 1, SE = 0 }, checked = true }
+# 8.5.2: the flags say which reset it was.
+RSTFLR = { reset = "0b0000_XXXX", checked = true }
+CCP = { reset = 0x00, checked = true }             # 4.8.1
+SREG = { reset = 0x00, checked = true }            # 4.8.3
+# 10.4.1 and 15.13.6: a bit for each port that has break-before-make switching,
+# and those that disable the digital inputs of ADC8 to ADC11.
+PORTCR = { reset = 0x00, fields = { ADC11D = 7, ADC10D = 6, ADC9D = 5, ADC8D = 4, BBMC = 2, BBMB = 1, BBMA = 0 }, checked = true }
+# 5.4.1 and 5.4.2.
+RAMAR = { reset = "0xXX", checked = true }
+RAMDR = { reset = "0xXX", checked = true }
+# 4.8.2: RAMEND, which figure 5-1 has at 0x013F.
+SP = { size = 16, reset = 0x013F, checked = true }

@@ -56,6 +56,7 @@ use crate::clock_switch::Fused;
 use crate::fast_pll::{CpuSource, FastPll};
 use crate::portcr::Portcr;
 use crate::power::{self, Gate, Reduction};
+use crate::ram_interface::RamInterface;
 use crate::rc::RcOscillator;
 use crate::remap::Remap;
 use crate::signature::signature_check;
@@ -503,7 +504,8 @@ impl Config {
             | adc::Kind::Attiny48
             | adc::Kind::Attiny828
             | adc::Kind::Attiny1634
-            | adc::Kind::Attiny20 => [reference("VINT")?, None, None],
+            | adc::Kind::Attiny20
+            | adc::Kind::Attiny40 => [reference("VINT")?, None, None],
             adc::Kind::Attiny441 => [reference("VINT1")?, reference("VINT2")?, reference("VINT3")?],
             adc::Kind::Attiny10 => [None; 3],
         };
@@ -892,6 +894,9 @@ pub struct Memory {
     spm: Option<SelfProgramming>,
     /// The system registers, which say what clocks are stopped.
     system: Option<PeripheralId>,
+    /// The RAM interface, if it has a model, with the address of RAMDR, which
+    /// reaches SRAM.
+    ram_interface: Option<(PeripheralId, u16)>,
 }
 
 /// What the flash is to self-programming.
@@ -928,6 +933,7 @@ impl Memory {
             watchdog: None,
             spm: None,
             system: None,
+            ram_interface: None,
         }
     }
 
@@ -1527,6 +1533,19 @@ impl InstructionBus<'_> {
         self.needs_clock(self.mem.device.power.with_register(addr), power::STOPPED_ACCESS)
     }
 
+    /// The byte of SRAM that an access of the I/O register at `addr` is one of,
+    /// if that is RAMDR.
+    fn through_ramdr(&mut self, addr: u16) -> Result<Option<&mut u8>, Stopped> {
+        let Some((id, _)) = self.mem.ram_interface.filter(|&(_, ramdr)| ramdr == addr) else {
+            return Ok(None);
+        };
+        let peripherals = &self.io.peripherals;
+        let address = peripherals.typed::<RamInterface>(id).data_address().map_err(|fault| {
+            ComponentFault::Peripheral { peripheral: peripherals.name(id).to_owned(), fault }
+        })?;
+        Ok(Some(&mut self.mem.data[usize::from(address)]))
+    }
+
     /// The core has entered the handler for `vector` at `cycle`.
     fn acknowledge(&mut self, cycle: u64, vector: u32) -> Result<(), Stopped> {
         self.needs_clock(self.mem.device.power.with_vector(vector), power::STOPPED_INTERRUPT)?;
@@ -1555,6 +1574,9 @@ impl Bus for InstructionBus<'_> {
         if addr >= self.mem.device.ram_start {
             return Ok(self.mem.data[usize::from(addr)]);
         }
+        if let Some(byte) = self.through_ramdr(addr)? {
+            return Ok(*byte);
+        }
         self.clock_check(addr)?;
         self.request(self.start + u64::from(cycle), Request::Access(access))
             .map(|value| value as u8)
@@ -1575,6 +1597,10 @@ impl Bus for InstructionBus<'_> {
         }
         if addr >= self.mem.device.ram_start {
             self.mem.data[usize::from(addr)] = value;
+            return Ok(());
+        }
+        if let Some(byte) = self.through_ramdr(addr)? {
+            *byte = value;
             return Ok(());
         }
         self.clock_check(addr)?;
@@ -1599,6 +1625,18 @@ impl Bus for InstructionBus<'_> {
     fn bit_write(&mut self, addr: u16, bit: u8, value: bool, cycle: Cycles) -> Result<(), Stopped> {
         let edge = self.start + u64::from(cycle) + 1;
         let access = IoAccess::WriteBit(u32::from(addr), bit, value);
+        if self.through_ramdr(addr)?.is_some() {
+            // doc8263B section 5.3 has SBI and CBI "only operate on the
+            // specified bit". In Microchip's simulator core they replace the
+            // whole byte.
+            return Err(ComponentFault::Peripheral {
+                peripheral: "RAM".to_owned(),
+                fault: PeripheralFault::Undefined {
+                    what: "SBI or CBI on RAMDR, which may change other bits of the byte too",
+                },
+            }
+            .into());
+        }
         self.clock_check(addr)?;
         self.request(edge, Request::Access(access)).map(|_| ())
     }
@@ -2056,9 +2094,11 @@ fn usb_wires(
 /// 19.13.5 to 19.13.7). The ATtiny167 has ADC8 to ADC10 in bits 4 to 6 of DIDR1
 /// (DS40002167A sections 17.11.5 and 17.11.6). The ATtiny43U has AIN0 and AIN1
 /// above ADC3 in DIDR0 (doc8048C section 16.13.5). The ATtiny10 has ADC0 to
-/// ADC3 alone (DS40002060A section 14.12.5).
-fn disabled_by_didr(device: &Device) -> [[Option<Pin>; 8]; 4] {
-    let mut pins = [[None; 8]; 4];
+/// ADC3 alone (DS40002060A section 14.12.5). The ATtiny40 has ADC0 to ADC7 in
+/// DIDR0, and ADC8 to ADC11 in PORTCR (doc8263B sections 15.13.5 and 15.13.6),
+/// which is the last here.
+fn disabled_by_didr(device: &Device) -> [[Option<Pin>; 8]; 5] {
+    let mut pins = [[None; 8]; 5];
     for planned in &device.models {
         match &planned.model {
             Model::Adc { kind, inputs, ain, aref, .. } => {
@@ -2070,6 +2110,10 @@ fn disabled_by_didr(device: &Device) -> [[Option<Pin>; 8]; 4] {
                 }
                 if *kind == adc::Kind::Attiny10 {
                     pins[0][..4].copy_from_slice(&std::array::from_fn::<_, 4, _>(adc));
+                    continue;
+                }
+                if *kind == adc::Kind::Attiny40 {
+                    pins[0] = std::array::from_fn(adc);
                     continue;
                 }
                 if *kind == adc::Kind::Attiny43 {
@@ -2119,6 +2163,13 @@ fn disabled_by_didr(device: &Device) -> [[Option<Pin>; 8]; 4] {
                 pins[1][0] = Some(*ain0);
                 for (bit, pin) in pins[1][1..].iter_mut().zip(negatives) {
                     *bit = Some(*pin);
+                }
+            }
+            Model::Portcr { bits } => {
+                for &(bit, control) in bits {
+                    if let PortControl::InputDisable(pin) = control {
+                        pins[4][bit.trailing_zeros() as usize] = Some(pin);
+                    }
                 }
             }
             _ => {}
@@ -2892,8 +2943,8 @@ fn xmem_pins(
     })
 }
 
-/// The bits of PORTCR, each with the driver of its net, which is high while it
-/// is set, if the chip has it.
+/// The bits of PORTCR that are a port's, each with the driver of its net, which
+/// is high while it is set, if the chip has it.
 fn portcr_nets(
     device: &Device,
     sim: &mut Builder,
@@ -2903,19 +2954,25 @@ fn portcr_nets(
         Model::Portcr { bits } => Some(&bits[..]),
         _ => None,
     });
+    const PLANNED: &str = "the port was planned";
     let mut wire = |&(bit, control): &(u8, PortControl)| {
-        let (net, letter) = match control {
-            PortControl::PullUpDisable(letter) => (sim.net_add(format!("PUD{letter}")), letter),
-            PortControl::BreakBeforeMake(letter) => (sim.net_add(format!("BBM{letter}")), letter),
+        let net = match control {
+            PortControl::PullUpDisable(letter) => {
+                let net = sim.net_add(format!("PUD{letter}"));
+                pins.get_mut(&letter).expect(PLANNED).pull_ups_disable_by(net);
+                net
+            }
+            PortControl::BreakBeforeMake(letter) => {
+                let net = sim.net_add(format!("BBM{letter}"));
+                pins.get_mut(&letter).expect(PLANNED).break_before_make_by(net);
+                net
+            }
+            // See `disabled_by_didr`.
+            PortControl::InputDisable(_) => return None,
         };
-        let port = pins.get_mut(&letter).expect("the port was planned");
-        match control {
-            PortControl::PullUpDisable(_) => port.pull_ups_disable_by(net),
-            PortControl::BreakBeforeMake(_) => port.break_before_make_by(net),
-        }
-        (bit, sim.driver_add(net, INTERNAL))
+        Some((bit, sim.driver_add(net, INTERNAL)))
     };
-    bits.unwrap_or_default().iter().map(&mut wire).collect()
+    bits.unwrap_or_default().iter().filter_map(&mut wire).collect()
 }
 
 /// What the models are wired to besides their registers, and the fuse that
@@ -2981,8 +3038,10 @@ struct Wiring<'a> {
     /// The nets the ADC converts and its references, where the chip has a
     /// model of the ADC.
     adc: Option<(adc::Wires, adc::References)>,
-    /// What DIDR0 to DIDR3 disable.
-    didr: [didr::Bits; 4],
+    /// The inputs that DIDR1 disables.
+    didr1: didr::Bits,
+    /// The inputs that PORTCR's bits disable.
+    portcr_disables: didr::Bits,
     /// See [`Triggers`], where the chip has a model of the ADC.
     triggers: Triggers,
     /// The comparator's nets and its inputs, if it is not part of
@@ -3071,6 +3130,8 @@ struct Reached {
     watchdog: Option<PeripheralId>,
     /// Self-programming, with the words of the Read-While-Write section.
     spm: Option<(PeripheralId, u32)>,
+    /// The RAM interface, with the address of RAMDR.
+    ram: Option<(PeripheralId, u16)>,
 }
 
 /// Add the device's models and give them their addresses.
@@ -3098,6 +3159,9 @@ fn models_add(
         }
         if let Model::Spm { flash, .. } = planned.model {
             reached.spm = Some((id, flash.sections.rww_words()));
+        }
+        if let Model::RamInterface { ramdr, .. } = planned.model {
+            reached.ram = Some((id, ramdr));
         }
     }
     for (address, owners) in owners {
@@ -3142,6 +3206,7 @@ fn on_io_clock(model: &Model) -> bool {
         | Model::Gtccr { .. }
         | Model::Portcr { .. }
         | Model::Ccp
+        | Model::RamInterface { .. }
         | Model::Remap { .. }
         | Model::Tocpm { .. }
         | Model::Exint { .. }
@@ -3474,7 +3539,10 @@ fn model_add(
             let wires = wiring.tocpm.clone().expect("the multiplexer is wired");
             peripherals.push(name, tocpm::placed(layout.clone(), wires))
         }
-        Model::Portcr { .. } => peripherals.push(name, Portcr::new(wiring.portcr.clone())),
+        Model::Portcr { .. } => {
+            peripherals.push(name, Portcr::new(wiring.portcr.clone(), wiring.portcr_disables))
+        }
+        Model::RamInterface { ramar, .. } => peripherals.push(name, RamInterface::new(*ramar)),
         Model::Spm { layout, flash } => {
             let duration = wiring.spm_time.expect("the chip has tSPM");
             peripherals.push(name, spm::placed(layout.clone(), *flash, duration))
@@ -3502,7 +3570,7 @@ fn model_add(
                 *vector,
                 wires,
                 &inputs,
-                wiring.didr[1],
+                wiring.didr1,
                 parameters,
                 capture,
             );
@@ -3706,11 +3774,13 @@ impl<S: InstructionSet> Core for AvrCpu<S> {
         let didr = disabled_by_didr(device).map(|pins| {
             pins.map(|pin| pin.and_then(|pin| pin_inputs[&pin.port][usize::from(pin.bit)]))
         });
+        let [didr0, didr1, didr2, didr3, portcr_disables] = didr;
+        let didrn = [didr0, didr1, didr2, didr3];
         let adc = adc_references.map(|references| {
             let aref = device.supplies.iter().find(|supply| supply.name == "AREF");
             let aref = aref.and_then(|supply| wiring.supplies.get(&supply.pin).copied());
             let (wires, triggers) =
-                adc_wires(device, &names, didr, captures, aref, aref_taken, sim);
+                adc_wires(device, &names, didrn, captures, aref, aref_taken, sim);
             ((wires, references), triggers)
         });
         let (adc, triggers) = adc.unzip();
@@ -3745,7 +3815,8 @@ impl<S: InstructionSet> Core for AvrCpu<S> {
             eeprom_times,
             eeprom_least_voltage,
             adc,
-            didr,
+            didr1,
+            portcr_disables,
             triggers,
             comparator: comparator
                 .map(|parameters| (comparator_wires(device, &names, sim), parameters)),
@@ -3802,6 +3873,7 @@ impl<S: InstructionSet> Core for AvrCpu<S> {
         memory.xmem = reached.xmem;
         memory.watchdog = reached.watchdog;
         memory.system = Some(system);
+        memory.ram_interface = reached.ram;
         memory.spm = reached.spm.map(|(id, rww_words)| SelfProgramming {
             id,
             boot: fuses::boot_reset(device, &memory.fuses),

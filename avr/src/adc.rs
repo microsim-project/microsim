@@ -169,6 +169,10 @@
 //! - VCC or the 1.1 V reference (table 15-3). There is no AREF.
 //! - DIDR0 alone, whose ADC1D and ADC2D are for AIN0 and AIN1 too.
 //!
+//! The ATtiny40 has the ATtiny20's, by chapter 15 of doc8263B, but ADC0 to
+//! ADC11, as the ATtiny1634 (table 15-4). ADC8D to ADC11D are in PORTCR
+//! (`portcr.rs`).
+//!
 //! What their datasheets do not say is as on the ATmega2560: when differential
 //! conversions start, which Microchip's simulator core for the ATtiny84A has as
 //! the ATmega2560 does, and the cycles of the chip's clock around a conversion.
@@ -449,8 +453,8 @@ const INTERNAL_828: u8 = 0b01_1101;
 const TEMPERATURE_828: u8 = 0b01_1110;
 const SUPPLY_828: u8 = 0b01_1111;
 
-/// The channels of the ATtiny1634's MUX3:0 that are not pins. The last is
-/// reserved (doc8303H table 19-4).
+/// The channels of the ATtiny1634's and the ATtiny40's MUX3:0 that are not
+/// pins. The last is reserved (doc8303H table 19-4, doc8263B table 15-4).
 const GROUND_1634: u8 = 0b1100;
 const INTERNAL_1634: u8 = 0b1101;
 const TEMPERATURE_1634: u8 = 0b1110;
@@ -491,9 +495,9 @@ const GROUND_20: u8 = 0b1000;
 const INTERNAL_20: u8 = 0b1001;
 const TEMPERATURE_20: u8 = 0b1010;
 
-/// The bits of the ATtiny1634's and the ATtiny20's ADMUX and ADCSRB that are
+/// The bits of the ATtiny1634's, 20's and 40's ADMUX and ADCSRB that are
 /// reserved for QTouch: REFEN and ADC0EN, and VDEN and VDPD (doc8303H sections
-/// 19.13.1 and 19.13.4, doc8235F sections 15.13.1 and 15.13.4).
+/// 19.13.1 and 19.13.4, doc8235F and doc8263B sections 15.13.1 and 15.13.4).
 const QTOUCH_ADMUX: u8 = 0b11 << 4;
 const QTOUCH_ADCSRB: u8 = 0b11 << 6;
 
@@ -650,6 +654,9 @@ pub enum Kind {
     /// ADC0 to ADC7 and a temperature sensor, and a reference of 1.1 V besides
     /// VCC (doc8235F tables 15-3 and 15-4).
     Attiny20,
+    /// ADC0 to ADC11 and a temperature sensor, and a reference of 1.1 V besides
+    /// VCC (doc8263B tables 15-3 and 15-4).
+    Attiny40,
 }
 
 impl Kind {
@@ -661,7 +668,7 @@ impl Kind {
             Kind::Atmega48 | Kind::Attiny24 | Kind::Attiny48 | Kind::Attiny20 => 8,
             Kind::Atmega16u4 => 14,
             Kind::Attiny261 | Kind::Attiny167 => 11,
-            Kind::Attiny441 | Kind::Attiny1634 => 12,
+            Kind::Attiny441 | Kind::Attiny1634 | Kind::Attiny40 => 12,
             Kind::Attiny828 => 28,
         }
     }
@@ -681,7 +688,8 @@ impl Kind {
             | Kind::Attiny48
             | Kind::Attiny828
             | Kind::Attiny1634
-            | Kind::Attiny20 => &SOURCES[..7],
+            | Kind::Attiny20
+            | Kind::Attiny40 => &SOURCES[..7],
             Kind::Atmega16u4 => &SOURCES,
             Kind::Attiny13 | Kind::Attiny25 => &SOURCES_25,
             Kind::Attiny261 => &SOURCES_261,
@@ -723,7 +731,7 @@ impl Kind {
             Kind::Attiny1634 => REFS1 | REFS0 | MUX3_0,
             Kind::Attiny43 => REFS0 | MUX2_0,
             Kind::Attiny10 => 0b11,
-            Kind::Attiny20 => REFS0 | MUX3_0,
+            Kind::Attiny20 | Kind::Attiny40 => REFS0 | MUX3_0,
         }
     }
 
@@ -746,9 +754,11 @@ impl Kind {
             Kind::Attiny24 => 0xFF,
             Kind::Attiny25 => BIN | ACME | IPR_25 | ADTS,
             Kind::Attiny261 => BIN | GSEL_261 | REFS2_261 | MUX5 | ADTS,
-            Kind::Attiny441 | Kind::Attiny828 | Kind::Attiny1634 | Kind::Attiny20 => {
-                ADLAR_441 | ADTS
-            }
+            Kind::Attiny441
+            | Kind::Attiny828
+            | Kind::Attiny1634
+            | Kind::Attiny20
+            | Kind::Attiny40 => ADLAR_441 | ADTS,
             Kind::Attiny167 => BIN | ACME | ACIR_167 | ADTS,
             Kind::Attiny43 => ACME | ADLAR_24 | ADTS,
             Kind::Attiny10 => ADTS,
@@ -784,13 +794,13 @@ impl Kind {
 
     /// Whether a change of REFS makes the next conversion a long one.
     fn has_long_after_refs(self) -> bool {
-        self.has_refs_24() || matches!(self, Kind::Attiny167 | Kind::Attiny20)
+        self.has_refs_24() || matches!(self, Kind::Attiny167 | Kind::Attiny20 | Kind::Attiny40)
     }
 
     /// Whether ADMUX, ADCSRB and ACSRB have bits that are reserved for QTouch,
     /// and ACSRB has ACME.
     pub fn has_qtouch(self) -> bool {
-        matches!(self, Kind::Attiny1634 | Kind::Attiny20)
+        matches!(self, Kind::Attiny1634 | Kind::Attiny20 | Kind::Attiny40)
     }
 
     /// Whether AREF shares its pin with a port.
@@ -808,7 +818,7 @@ impl Kind {
     fn has_settling(self) -> bool {
         self.has_refs_24()
             || self.has_admuxb()
-            || matches!(self, Kind::Attiny48 | Kind::Attiny43 | Kind::Attiny20)
+            || matches!(self, Kind::Attiny48 | Kind::Attiny43 | Kind::Attiny20 | Kind::Attiny40)
     }
 
     fn timing(self) -> Timing {
@@ -1523,10 +1533,10 @@ fn sensor_volts_167(celsius: f64) -> f64 {
     (code + 0.5) * 1.1 / 1024.0
 }
 
-/// The ATtiny441, 841, 828 and 20's typical result for their temperature sensor
-/// at `celsius`: 235 at -40 °C, 300 at 25 °C and 360 at 85 °C (doc8495H table
-/// 16-2, doc8371A table 50, doc8235F table 15-2). The voltage is in the middle
-/// of the code, against 1.1 V.
+/// The ATtiny441, 841, 828, 20 and 40's typical result for their temperature
+/// sensor at `celsius`: 235 at -40 °C, 300 at 25 °C and 360 at 85 °C (doc8495H
+/// table 16-2, doc8371A table 50, doc8235F table 15-2, doc8263B table 15-2).
+/// The voltage is in the middle of the code, against 1.1 V.
 fn sensor_volts_441(celsius: f64) -> f64 {
     (275.0 + celsius + 0.5) * 1.1 / 1024.0
 }
@@ -1582,9 +1592,11 @@ impl Regs {
     fn adlar(&self) -> bool {
         match self.kind {
             Kind::Attiny24 | Kind::Attiny43 => self.adcsrb & ADLAR_24 != 0,
-            Kind::Attiny441 | Kind::Attiny828 | Kind::Attiny1634 | Kind::Attiny20 => {
-                self.adcsrb & ADLAR_441 != 0
-            }
+            Kind::Attiny441
+            | Kind::Attiny828
+            | Kind::Attiny1634
+            | Kind::Attiny20
+            | Kind::Attiny40 => self.adcsrb & ADLAR_441 != 0,
             _ => self.admux & ADLAR != 0,
         }
     }
@@ -1621,12 +1633,12 @@ impl Regs {
         }
         match (self.kind, self.admux >> REFS_SHIFT) {
             (kind, 0) if kind.has_refs_24() => Ok(Reference::Avcc),
-            (Kind::Attiny13 | Kind::Attiny43 | Kind::Attiny10 | Kind::Attiny20, 0) => {
-                Ok(Reference::Avcc)
-            }
-            (Kind::Attiny13 | Kind::Attiny43 | Kind::Attiny20, _) | (Kind::Attiny48, 0) => {
-                internal(0)
-            }
+            (
+                Kind::Attiny13 | Kind::Attiny43 | Kind::Attiny10 | Kind::Attiny20 | Kind::Attiny40,
+                0,
+            ) => Ok(Reference::Avcc),
+            (Kind::Attiny13 | Kind::Attiny43 | Kind::Attiny20 | Kind::Attiny40, _)
+            | (Kind::Attiny48, 0) => internal(0),
             (_, 0) => Ok(Reference::Aref),
             (kind, 1) if kind.has_refs_24() => Ok(Reference::Aref),
             (_, 1) => Ok(Reference::Avcc),
@@ -1657,6 +1669,7 @@ impl Regs {
                 Kind::Attiny1634 => refs == REFS1 || self.admux & MUX3_0 == INTERNAL_1634,
                 Kind::Attiny43 => refs == REFS0 || self.admux & MUX2_0 == INTERNAL_43,
                 Kind::Attiny20 => refs == REFS0 || self.admux & MUX3_0 == INTERNAL_20,
+                Kind::Attiny40 => refs == REFS0 || self.admux & MUX3_0 == INTERNAL_1634,
                 _ => false,
             }
     }
@@ -1916,7 +1929,7 @@ impl Regs {
                 SUPPLY_828 => Ok(Input::Supply),
                 _ => undefined("an ADC conversion of a reserved channel (MUX5:0)"),
             },
-            Kind::Attiny1634 => match self.admux & MUX3_0 {
+            Kind::Attiny1634 | Kind::Attiny40 => match self.admux & MUX3_0 {
                 channel @ 0..=11 => Ok(Input::Pin(channel.into())),
                 GROUND_1634 => Ok(Input::Ground),
                 INTERNAL_1634 => Ok(Input::Internal),
@@ -2113,7 +2126,9 @@ impl Regs {
                 };
                 Some(match self.kind {
                     Kind::Atmega48 => sensor_volts(celsius),
-                    Kind::Attiny441 | Kind::Attiny828 | Kind::Attiny20 => sensor_volts_441(celsius),
+                    Kind::Attiny441 | Kind::Attiny828 | Kind::Attiny20 | Kind::Attiny40 => {
+                        sensor_volts_441(celsius)
+                    }
                     Kind::Attiny1634 => sensor_volts_1634(celsius),
                     Kind::Attiny167 => sensor_volts_167(celsius),
                     _ => sensor_volts_24(celsius),
@@ -2425,7 +2440,7 @@ impl Regs {
             Kind::Attiny24 if self.admux & MUX5_0 > 0b111 => return Negative::Unknown,
             Kind::Attiny13 | Kind::Attiny25 => pin & 0b11,
             Kind::Attiny261 | Kind::Attiny828 => self.channel().into(),
-            Kind::Attiny1634 | Kind::Attiny20 => (self.admux & MUX3_0).into(),
+            Kind::Attiny1634 | Kind::Attiny20 | Kind::Attiny40 => (self.admux & MUX3_0).into(),
             Kind::Attiny441 => self.admux.into(),
             _ => usize::from(mux5) << 3 | pin,
         };

@@ -1,0 +1,18 @@
+# Timer/Counter1, which counts in 8 or in 16 bits, with two compare units without
+# outputs and an input capture. Doc8263B chapter 12. Its clock select is in
+# TCCR1A. Its flags and their masks are in TIFR and TIMSK, which it shares with
+# Timer/Counter0.
+
+# Table 9-1: TIM1_CAPT, TIM1_COMPA, TIM1_COMPB and TIM1_OVF.
+interrupts = ["CAPT", "COMPA", "COMPB", "OVF"]
+
+# Table 10-10: ICP is the datasheet's ICP1, the input capture input, and T its
+# T1, the external counter input.
+signals = { ICP = "in", T = "in" }
+
+[register]
+"TCCR{n}A" = { reset = 0x00, checked = true } # 12.10.1
+"TCNT{n}L" = { reset = 0x00, checked = true } # 12.10.2
+"TCNT{n}H" = { reset = 0x00, checked = true } # 12.10.3
+"OCR{n}A" = { reset = 0x00, checked = true }  # 12.10.4
+"OCR{n}B" = { reset = 0x00, checked = true }  # 12.10.5
