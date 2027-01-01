@@ -490,7 +490,7 @@ impl Config {
             timers: timer::RP2350.counters(),
             run,
         };
-        reset::add(sim, &mut builder, run, &characteristics);
+        reset::add(sim, &mut builder, run, &characteristics, None);
         voltage_select::add(sim, &mut builder);
         // Erratum RP2350-E9 is fixed from revision A3 on.
         let [on_qspi, on_bank0] =

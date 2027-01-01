@@ -11,15 +11,18 @@
 //! reset.
 //!
 //! The model lets the chip go at the first edge of its clock after RUN rises,
-//! and a cycle after the reset began at the earliest. The power-on reset and
-//! the power-on state machine, which take their time on the chip, have no
-//! model (sections 2.12.2 and 2.13). The datasheet gives no shortest pulse on
-//! RUN, so any low level resets the chip.
+//! and a cycle after the reset began at the earliest. The power-on state
+//! machine, which takes its time on the chip, takes none here (section 2.13).
+//! The datasheet gives no shortest pulse on RUN, so any low level resets the
+//! chip.
 //!
 //! A reset starts the model again, as it does every `async` peripheral. So
 //! the model keeps nothing of its own: it works out from the time of power-on
 //! and the pin's history what is left to do. This also catches a pulse that
 //! came and went between two of its polls.
+//!
+//! On the RP2040 the power-on reset block holds the chip in reset too, while
+//! DVDD is too low: see [`crate::brown_out`].
 // TODO: measure how long the chip takes from RUN's rise to its first
 // instruction. The datasheet does not say.
 
@@ -30,6 +33,7 @@ use microsim_core::sim::net::{Drive, InputId, Level, NetId};
 use microsim_core::sim::{self, Clock, Time, first};
 use microsim_core::{Finding, PeripheralFault};
 
+use crate::brown_out::PowerOn;
 use crate::pad::{Characteristics, RUN, input_add};
 
 /// What a finding of the RUN pin names as having noticed it.
@@ -41,22 +45,25 @@ const BY: &str = "the RUN pin";
 struct Logic {
     run: NetId,
     reads: InputId,
+    /// The power-on reset block, if it has a model.
+    power_on: Option<PowerOn>,
 }
 
 /// Add the reset logic to the chip being built, with its RUN pin on `run`,
 /// which it reads and pulls up by the pins' `characteristics` from the moment
-/// the chip is built.
+/// the chip is built. `power_on` is its power-on reset block.
 pub(crate) fn add(
     sim: &mut sim::Builder,
     builder: &mut Layout,
     run: NetId,
     characteristics: &Characteristics,
+    power_on: Option<PowerOn>,
 ) {
     let driver = sim.driver_add(run, characteristics.pad_drivers.of(RUN));
     let now = sim.now();
     sim.nets_mut().drive(driver, Drive::PullUp, now);
     let reads = input_add(sim, run, &characteristics.thresholds);
-    builder.unmapped("RUN", Async::new(Logic { run, reads }, behaviour));
+    builder.unmapped("RUN", Async::new(Logic { run, reads, power_on }, behaviour));
 }
 
 impl MemoryMapped for Logic {
@@ -113,8 +120,31 @@ fn state(
     }
 }
 
+/// Hold the chip in reset until the power-on reset block lets it go.
+async fn power_on(cx: &Cx<Logic>, block: PowerOn) {
+    loop {
+        let changed = cx.changed(block.dvdd);
+        let (now, ends) = cx.access(|_, bus| {
+            let ends = block.ends(bus);
+            (bus.cycle, ends.map(|at| bus.clock.edge_at_or_after(at)))
+        });
+        if ends.is_some_and(|ends| ends <= now) {
+            return;
+        }
+        // Resets the chip, and this with it, unless it is held already.
+        cx.access(|_, bus| bus.hold_in_reset(Reset::PowerOn));
+        let ends = ends.map(|ends| cx.until(ends));
+        first([changed].into_iter().chain(ends)).await;
+    }
+}
+
 async fn behaviour(cx: Cx<Logic>) {
-    let Logic { run, reads } = cx.regs(|logic| logic.clone());
+    let Logic { run, reads, power_on: block } = cx.regs(|logic| logic.clone());
+    if let Some(block) = block
+        && matches!(cx.last_reset(), None | Some((Reset::PowerOn, _)))
+    {
+        power_on(&cx, block).await;
+    }
     let powered = cx.powered_at();
     loop {
         let changed = cx.changed(run);
@@ -234,6 +264,11 @@ mod tests {
         chip.volts_set(3.3);
         chip.advance_to(Time::from_us(201)).unwrap();
         assert_eq!(gpio25(&chip), Level::Low, "it has a pull-down in reset");
+        let drove = chip
+            .sim
+            .nets()
+            .changes_in(chip.pad("GPIO25").unwrap(), Time::from_us(200)..Time::from_us(201));
+        assert!(drove.into_iter().all(|change| change.to != Level::High));
         chip.advance_to(Time::from_us(300)).unwrap();
         assert_eq!([chip.sim.nets().level(run), gpio25(&chip)], [Level::High; 2]);
         assert_eq!(chip.read(CHIP_RESET, Size::Word), Ok(1 << 8));

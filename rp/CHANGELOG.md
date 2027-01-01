@@ -48,6 +48,13 @@ What changes for users of `microsim-rp`.
   DORMANT_WAKE_INTE, an interrupt of an RTC on an external clock or a low RUN
   pin. The timer and the watchdog lose the time. It was a fault, and so was every
   access to DORMANT_WAKE_INTF and DORMANT_WAKE_INTS.
+- RP2040: models the brown-out detector and its register BOD. DVDD below the
+  threshold resets the chip as at power-on, with the delays of the datasheet,
+  which are parameters. Accessing BOD was a fault. The chip also stays in reset
+  while DVDD is below the power-on threshold, and a power-on reset that is not
+  the first takes the assertion delay of the block.
+- A pin that was high as the chip lost its supply does not go high for a moment
+  when the supply returns.
 - The ring oscillator can be disabled while nothing runs from it, which was a
   fault. A FREQ_RANGE of 0, which the Pico SDK's `rosc_restart` writes, keeps the
   range. What it does on the chip is not documented.

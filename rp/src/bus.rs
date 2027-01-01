@@ -230,6 +230,12 @@ pub(crate) trait Block: Send + 'static {
     /// Do whatever is due at `cx.cycle`. See [`Peripheral::poll`].
     fn poll(&mut self, _cx: &mut BusCx) {}
 
+    /// Whether the chip polls the block after a change of what the peripherals
+    /// share. See [`Peripheral::polled_when_shared_changes`].
+    fn polled_when_shared_changes(&self) -> bool {
+        true
+    }
+
     /// Take the waker that has the chip poll the block. See
     /// [`Peripheral::waker_set`].
     fn waker_set(&mut self, _waker: Waker) {}
@@ -441,6 +447,10 @@ impl<B: Block> Peripheral for Bus<B> {
         if !self.in_reset(cx) {
             self.block.poll(cx);
         }
+    }
+
+    fn polled_when_shared_changes(&self) -> bool {
+        self.block.polled_when_shared_changes()
     }
 
     fn interrupts(&self, cycle: u64) -> u64 {

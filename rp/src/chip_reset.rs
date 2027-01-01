@@ -8,19 +8,26 @@
 //! boards supplies the core through DVDD. Firmware can let go of the output,
 //! or shut the regulator down, where the board has another supply for DVDD.
 //! Where it has not, that is a fault, and so is another voltage anywhere. The
-//! regulator starts at once, and the brown-out detector has no model.
+//! regulator starts at once.
+//!
+//! BOD is the brown-out detector's: see [`crate::brown_out`]. This block polls
+//! it, and resets the chip for it.
 
 use std::collections::BTreeMap;
+use std::task::Waker;
 
 use microsim_core::chip::SupplyPin;
-use microsim_core::peripheral::{BusCx, Reset};
+use microsim_core::peripheral::{BusCx, Reset, WaitFor, WaitRequest};
 use microsim_core::sim;
 use microsim_core::sim::net::{Drive, DriverId, NetId};
 
+use crate::Shared;
+use crate::brown_out::{self, Detector};
 use crate::bus::{Block, Modelled, Refused};
 use crate::regulator::{output_add, supply_net};
 
 const VREG: u32 = 0x000;
+const BOD: u32 = 0x004;
 const CHIP_RESET: u32 = 0x008;
 
 /// ROK: "regulation status", "1=in regulation" (table 190).
@@ -46,6 +53,7 @@ const HAD_RUN: u32 = 1 << 16;
 /// The registers the model implements. The others are faults.
 pub(crate) const REGISTERS: &[Modelled] = &[
     Modelled { name: "VREG", offset: VREG, reset: Some(VREG_RESET) },
+    Modelled { name: "BOD", offset: BOD, reset: Some(brown_out::RESET) },
     Modelled { name: "CHIP_RESET", offset: CHIP_RESET, reset: Some(HAD_POR) },
 ];
 
@@ -84,12 +92,22 @@ pub(crate) struct ChipReset {
     /// The writable bits of VREG.
     vreg: u32,
     output: Output,
+    detector: Detector,
+    waker: Option<Waker>,
+    /// What it waits for, by [`LOOK_WAIT`] and the like.
+    waits: [Option<WaitFor>; 3],
 }
+
+/// The numbers of the block's waits.
+const LOOK_WAIT: u64 = 0;
+const CLOCK_WAIT: u64 = 1;
+const DVDD_WAIT: u64 = 2;
 
 impl ChipReset {
     /// As after power-on.
-    pub(crate) fn new(output: Output) -> Self {
-        ChipReset { last: Reset::PowerOn, vreg: VREG_RESET, output }
+    pub(crate) fn new(output: Output, detector: Detector) -> Self {
+        let (last, vreg) = (Reset::PowerOn, VREG_RESET);
+        ChipReset { last, vreg, output, detector, waker: None, waits: [None; 3] }
     }
 
     /// Set the regulator to its mode by table 188, with `vreg` as the writable
@@ -120,6 +138,7 @@ impl Block for ChipReset {
             // started up" (section 2.10.4), which is before the core
             // runs. In the other modes the output is not regulated.
             VREG => Ok(self.vreg | if self.regulates() { ROK } else { 0 }),
+            BOD => Ok(self.detector.read()),
             CHIP_RESET => match self.last {
                 Reset::PowerOn => Ok(HAD_POR),
                 Reset::External => Ok(HAD_RUN),
@@ -160,6 +179,10 @@ impl Block for ChipReset {
                 self.set(vreg, cx);
                 Ok(())
             }
+            BOD => {
+                self.detector.write(value, cx.time());
+                Ok(())
+            }
             // The one bit a write can change is PSM_RESTART_FLAG, which a
             // 1 clears. Only the debugger sets it, so it is clear already.
             CHIP_RESET => Ok(()),
@@ -179,6 +202,42 @@ impl Block for ChipReset {
             self.last = cause;
         }
         self.set(VREG_RESET, cx);
+        self.detector.reset(cause, cx.time());
+        // The chip has forgotten the waits.
+        self.waits = [None; 3];
+    }
+
+    /// Have the detector look at DVDD, and again when it changes.
+    fn poll(&mut self, cx: &mut BusCx) {
+        let seen = self.detector.look(cx);
+        if cx.shared::<Shared>().brown_out != seen.watch {
+            cx.shared_mut::<Shared>().brown_out = seen.watch;
+        }
+        if seen.resets {
+            cx.hold_in_reset_again(Reset::PowerOn);
+        }
+        let Some(waker) = &self.waker else { return };
+        let edge = seen.look_at.map(|at| WaitFor::Cycle(cx.clock.edge_at_or_after(at)));
+        let on = [(LOOK_WAIT, edge), (CLOCK_WAIT, edge.map(|_| WaitFor::Clock))];
+        let dvdd = (DVDD_WAIT, Some(WaitFor::Net(self.detector.power_on.dvdd)));
+        for ((number, on), before) in on.into_iter().chain([dvdd]).zip(&mut self.waits) {
+            if let Some(before) = before.take() {
+                cx.wait(WaitRequest::Cancel(number, before));
+            }
+            if let Some(on) = on {
+                cx.wait(WaitRequest::Wait(number, on, waker.clone()));
+            }
+            *before = on;
+        }
+    }
+
+    /// The detector goes by DVDD, BOD and the time.
+    fn polled_when_shared_changes(&self) -> bool {
+        false
+    }
+
+    fn waker_set(&mut self, waker: Waker) {
+        self.waker = Some(waker);
     }
 }
 

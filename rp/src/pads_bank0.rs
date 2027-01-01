@@ -116,7 +116,7 @@ impl Block for PadsBank0 {
     /// The chip has reset the pads and what the SIO, IO_BANK0 and IO_QSPI give
     /// them before it resets the peripherals.
     fn chip_reset(&mut self, _: Reset, cx: &mut BusCx) {
-        Shared::settle(cx);
+        Shared::settle_all(cx);
     }
 }
 

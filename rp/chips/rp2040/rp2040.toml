@@ -532,6 +532,53 @@ typical = "6.5 MHz"
 maximum = "12 MHz"
 checked = true
 
+# Table 194: the power-on reset. tPOR.ASSERT has no minimum there.
+[parameter."DVDDTH.POR"]
+type = "voltage"
+minimum = "0.924 V"
+typical = "0.957 V"
+maximum = "0.99 V"
+checked = true
+
+[parameter."tPOR.ASSERT"]
+type = "time"
+typical = "3 us"
+maximum = "10 us"
+checked = true
+
+# Table 195: the brown-out detector. Its threshold is given by that which VSEL
+# of BOD selects (table 191). The times have no minimum.
+[parameter."DVDDTH.BOD"]
+type = "ratio"
+minimum = "96.5 %"
+typical = "100 %"
+maximum = "103.5 %"
+checked = true
+
+[parameter."tBOD.ACTIVE"]
+type = "time"
+typical = "55 us"
+maximum = "80 us"
+checked = true
+
+[parameter."tBOD.ASSERT"]
+type = "time"
+typical = "3 us"
+maximum = "10 us"
+checked = true
+
+[parameter."tBOD.ENABLE"]
+type = "time"
+typical = "35 us"
+maximum = "55 us"
+checked = true
+
+[parameter."tBOD.PROG"]
+type = "time"
+typical = "20 us"
+maximum = "30 us"
+checked = true
+
 # Table 646: the pulls of the digital pins, "Standard and FT". By tables 639
 # and 640 the debug pins, RUN and TESTEN are of these types too. It gives no
 # typical value.

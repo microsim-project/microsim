@@ -7,7 +7,8 @@
 //! the oscillator, "and ungates the oscillator output once it is stable". The
 //! crystal oscillator takes the delay of STARTUP again, and the ring oscillator
 //! "approximately 1 μs". "System state is retained, so code execution resumes
-//! immediately". A low RUN pin resets the chip, and so starts it at once.
+//! immediately". A low RUN pin resets the chip, and so starts it at once, and
+//! so does the brown-out detector (see [`crate::brown_out`]).
 //!
 //! The tick generators lose the time. What they count goes on as if the chip's
 //! clocks had run through.
@@ -60,6 +61,8 @@ pub(super) struct Still {
     from: Time,
     /// When it comes, as far as is known.
     to: Time,
+    /// When something that woke the chip has it come.
+    woken: Option<Time>,
     /// How long the oscillator takes to restart.
     restart: Time,
 }
@@ -115,7 +118,7 @@ impl Tree {
         self.stop_check(oscillator, shared, now).map_err(Refused::Unmodelled)?;
         let (edge, hz) = (cx.cycle + 1, cx.clock.rate());
         let from = cx.clock.time_of_edge(edge);
-        let still = Some(Still { edge, from, to: NEVER, restart });
+        let still = Some(Still { edge, from, to: NEVER, woken: None, restart });
         cx.shared_mut::<Shared>().rtc_wakes_at = None;
         cx.shared_mut::<Shared>().clocks = Tree { still, ..self.settled() };
         cx.clock_switch(edge, hz, NEVER);
@@ -160,6 +163,9 @@ impl Tree {
         if rtc_runs && self.rtc_clock(now).is_none_or(|clock| clock.on_pin.is_none()) {
             return Err("the DORMANT state while the RTC runs from a clock that is not a pin's");
         }
+        if shared.brown_out.is_some_and(|watch| watch.programming) {
+            return Err("the DORMANT state before BOD's new threshold takes effect");
+        }
         match shared.pins_wake {
             true => Err("the DORMANT state while a pin requests the wake from it"),
             false => Ok(()),
@@ -167,10 +173,11 @@ impl Tree {
     }
 }
 
-/// The numbers of the waits for RUN and for the end of a standstill among the
-/// clocks block's.
+/// The numbers of the waits for RUN, for the end of a standstill and for DVDD
+/// among the clocks block's.
 const RUN_WAIT: u64 = 16;
 const END_WAIT: u64 = 17;
+const DVDD_WAIT: u64 = 18;
 
 /// Restart the oscillator once something asks for it, as the clocks block is
 /// polled. Have the chip poll the block again when RUN changes, and in the end.
@@ -189,14 +196,22 @@ pub(super) fn follow(waker: Option<&Waker>, cx: &mut BusCx) {
         true => Some(after(now)),
         false => shared.rtc_wakes_at.map(after),
     };
-    let run = shared.run;
+    let (run, brown_out) = (shared.run, shared.brown_out);
     let reset = (cx.nets.level(run) == Level::Low).then_some(now);
-    if let Some(to) = [woken, reset].into_iter().flatten().min().filter(|&to| to < still.to) {
-        cx.shared_mut::<Shared>().clocks.still = Some(Still { to, ..still });
+    let woken = [still.woken, woken, reset].into_iter().flatten().min();
+    // DVDD may rise again before the detector resets the chip.
+    let browns_out = brown_out.and_then(|watch| watch.resets_at(cx.nets, now, now));
+    let to = [woken, browns_out].into_iter().flatten().min().unwrap_or(NEVER);
+    if (to, woken) != (still.to, still.woken) {
+        cx.shared_mut::<Shared>().clocks.still = Some(Still { to, woken, ..still });
+    }
+    if to != still.to {
         cx.clock_switch(still.edge, cx.chip_clock().rate(), to);
     }
     let Some(waker) = waker else { return };
-    for (wait, on) in [(RUN_WAIT, WaitFor::Net(run)), (END_WAIT, WaitFor::Cycle(still.edge))] {
+    let dvdd = brown_out.map(|watch| (DVDD_WAIT, WaitFor::Net(watch.dvdd)));
+    let waits = [(RUN_WAIT, WaitFor::Net(run)), (END_WAIT, WaitFor::Cycle(still.edge))];
+    for (wait, on) in waits.into_iter().chain(dvdd) {
         cx.wait(WaitRequest::Cancel(wait, on));
         cx.wait(WaitRequest::Wait(wait, on, waker.clone()));
     }

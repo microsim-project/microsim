@@ -16,9 +16,9 @@ mod adc;
 pub mod blueprint;
 #[cfg(feature = "rp2350")]
 mod bootram;
+mod brown_out;
 mod bus;
 mod busctrl;
-#[cfg(feature = "rp2040")]
 mod chip_reset;
 mod clocks;
 #[cfg(feature = "rp2040")]
@@ -150,6 +150,8 @@ struct Shared {
     pins_wake: bool,
     /// The net of the RUN pin.
     run: NetId,
+    /// What the brown-out detector watches, while it is enabled.
+    brown_out: Option<brown_out::Watch>,
     /// When RESETS last took IO_BANK0 and IO_QSPI out of reset.
     bank0_released: Time,
     qspi_released: Time,
@@ -243,6 +245,7 @@ impl Shared {
             rtc_wakes_at: None,
             pins_wake: false,
             run,
+            brown_out: None,
             bank0_released: Time::ZERO,
             qspi_released: Time::ZERO,
             uarts_enabled: 0,
@@ -334,6 +337,18 @@ impl Shared {
         for pin in 0..cx.shared::<Shared>().bank0.len() {
             let pad = cx.shared::<Shared>().bank0[pin];
             pad.settle(cx);
+        }
+    }
+
+    /// Have every pin driven as its pad says, those too that are already.
+    ///
+    /// A chip whose supply returns has the drivers that its reset says nothing
+    /// of drive what they did before.
+    fn settle_all(cx: &mut BusCx) {
+        let Shared { qspi, bank0, .. } = cx.shared::<Shared>();
+        let drives = qspi.iter().chain(bank0).flat_map(|pad| pad.drives(cx.nets));
+        for (driver, drive) in drives.collect::<Vec<_>>() {
+            cx.pass_on(driver, drive);
         }
     }
 }

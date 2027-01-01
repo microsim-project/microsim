@@ -574,7 +574,11 @@ fn an_rp2040_takes_its_boot_rom_and_parameters_but_no_firmware_or_fuses() {
     assert_eq!(why.to_string(), "the RP2040 has no fuse BOOTSEL");
     let error = refused(rp2040().param("tPOR", Param::Typical));
     let PartError::Param { error: why, .. } = error else { panic!("{error}") };
-    assert_eq!(why.to_string(), "the RP2040 has no parameter tPOR, only ROH, ROL, RPD, RPU, fROSC");
+    assert_eq!(
+        why.to_string(),
+        "the RP2040 has no parameter tPOR, only DVDDTH.BOD, DVDDTH.POR, ROH, ROL, RPD, RPU, \
+         fROSC, tBOD.ACTIVE, tBOD.ASSERT, tBOD.ENABLE, tBOD.PROG, tPOR.ASSERT"
+    );
     // Table 646: RPU is from 50 to 80 kΩ.
     assert!(rp2040().param("RPU", "60 kohm").is_ok());
     assert!(rp2040().param("RPU", "40 kohm").is_err());
