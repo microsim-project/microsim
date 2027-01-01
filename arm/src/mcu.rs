@@ -15,6 +15,7 @@
 //! [`Peripheral::interrupts`]: microsim_core::peripheral::Peripheral::interrupts
 
 use std::convert::Infallible;
+use std::ops::RangeInclusive;
 
 pub use microsim_core::chip::layout::{Layout, Memory};
 use microsim_core::chip::{
@@ -78,9 +79,24 @@ struct InstructionBus<'a> {
     chip: &'a Chip,
     /// The cycle the instruction started at.
     start: u64,
+    /// It has written to what the chip's other core had reserved.
+    reservation_ended: bool,
 }
 
-impl InstructionBus<'_> {
+impl<'a> InstructionBus<'a> {
+    fn new(mem: &'a mut Memory, chip: &'a Chip, start: u64) -> Self {
+        InstructionBus { mem, chip, start, reservation_ended: false }
+    }
+
+    /// Write to memory, which ends the other core's reservation there. `None`
+    /// if no memory is there.
+    fn store(&mut self, addr: u32, size: Size, value: u32) -> Option<Result<(), ComponentFault>> {
+        let result = self.mem.store(addr, size, value)?;
+        let core = Some(self.chip.core_number());
+        self.reservation_ended |= self.mem.reservations_end(core, addr, size);
+        Some(result)
+    }
+
     /// The pause before the access to memory in cycle `cycle` of the
     /// instruction, if the chip's other core has something to do before that.
     ///
@@ -117,7 +133,7 @@ impl InstructionBus<'_> {
             return Ok(Answer::Io(IoRequest::Access(at, access, rights)));
         }
         match access {
-            IoAccess::Write(addr, size, value) => match self.mem.store(addr, size, value) {
+            IoAccess::Write(addr, size, value) => match self.store(addr, size, value) {
                 Some(result) => result.map(|()| Answer::Now(0)),
                 None => Ok(Answer::Io(IoRequest::Access(at, access, rights))),
             },
@@ -201,10 +217,18 @@ impl Bus for InstructionBus<'_> {
         if let Some(pause) = self.pause(cycle, access, rights) {
             return Ok(Answer::Io(pause));
         }
-        if let Some(result) = self.mem.store(addr, size, value) {
+        if let Some(result) = self.store(addr, size, value) {
             return result.map(Answer::Now);
         }
         Ok(Answer::Io(IoRequest::Access(edge, access, rights())))
+    }
+
+    fn reservation_set(&mut self, range: Option<RangeInclusive<u32>>) {
+        self.mem.reservation_set(self.chip.core_number(), range);
+    }
+
+    fn has_reservation(&self) -> bool {
+        self.mem.has_reservation(self.chip.core_number())
     }
 }
 
@@ -351,6 +375,8 @@ pub(crate) trait Cortex: Sized + Send + 'static {
     fn paused(&mut self) -> Option<&mut Option<Pause>> {
         None
     }
+    /// Have the chip's other core get an event, as SEV does.
+    fn event_send(&mut self) {}
     /// What the core has found, for the chip to be told. It waits for that,
     /// until [`Cortex::reported`].
     fn finding_take(&mut self) -> Option<(FindingKind, &'static str)> {
@@ -546,6 +572,10 @@ impl Cortex for v8m::Cpu {
         (self.pc, self.sp(), self.ipsr, self.scs.lspact(self.is_secure()))
     }
 
+    fn event_send(&mut self) {
+        self.event_sent = true;
+    }
+
     fn finding_take(&mut self) -> Option<(FindingKind, &'static str)> {
         let finding = self.finding.take();
         self.reporting = finding.is_some();
@@ -668,13 +698,17 @@ fn advance<C: Cortex>(
         return Ok(step);
     }
     let (place, start) = (core.place(), core.now());
-    let mut bus = InstructionBus { mem, chip, start };
+    let mut bus = InstructionBus::new(mem, chip, start);
     let cycles = match core.begin(&mut bus) {
-        Some(cycles) => cycles,
-        None => match core.finish(&mut bus) {
-            Slowly::Done(result) => result?,
-            Slowly::Waiting(request) => return Ok(waiting(core, request)),
-        },
+        Some(cycles) => Slowly::Done(Ok(cycles)),
+        None => core.finish(&mut bus),
+    };
+    if bus.reservation_ended {
+        core.event_send();
+    }
+    let cycles = match cycles {
+        Slowly::Done(result) => result?,
+        Slowly::Waiting(request) => return Ok(waiting(core, request)),
     };
     // An instruction may take no cycles too, such as one that pipelines.
     if cycles == 0 && core.sleeping() {
@@ -707,15 +741,23 @@ fn resume<C: Cortex>(
     }
     let mut answer = answer;
     if let Some(Pause { cycle, access, rights }) = core.paused().and_then(Option::take) {
-        let mut bus = InstructionBus { mem: &mut *mem, chip, start: cycle + 1 };
-        answer = match bus.paused_access(access, rights) {
+        let mut bus = InstructionBus::new(&mut *mem, chip, cycle + 1);
+        let made = bus.paused_access(access, rights);
+        if bus.reservation_ended {
+            core.event_send();
+        }
+        answer = match made {
             Ok(Answer::Now(value)) => Ok(value),
             Ok(Answer::Io(request)) => return Ok(waiting(core, request)),
             Err(fault) => Err(fault),
         };
     }
-    let mut bus = InstructionBus { mem, chip, start: core.now() };
-    match core.resume(&mut bus, answer) {
+    let mut bus = InstructionBus::new(mem, chip, core.now());
+    let result = core.resume(&mut bus, answer);
+    if bus.reservation_ended {
+        core.event_send();
+    }
+    match result {
         Slowly::Done(result) => result.map(|_| Step::Running),
         Slowly::Waiting(request) => Ok(waiting(core, request)),
     }

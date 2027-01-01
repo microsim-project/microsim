@@ -16,6 +16,9 @@ What changes for users of `microsim-arm`.
 - Breaking: `v8m::Config` has the new field `global_monitor`: where the chip has
   a global exclusive monitor for the exclusive accesses to shareable memory, and
   for all of them with ACTLR.EXTEXCLALL set.
+- In a chip with two cores, a write of the other core ends what an exclusive
+  load has reserved in the global monitor, and sends an event. `Bus` has
+  `reservation_set` and `has_reservation` for that.
 - CP10 of CPACR alone decides on the FPU of an ARMv8-M core, as on the chip. A
   write with another value in CP11 stopped the run.
 - Breaking: `v8m::Config` has the new field `security`, with which an ARMv8-M

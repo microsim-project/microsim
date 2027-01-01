@@ -12,8 +12,17 @@ use microsim_core::peripheral::{Rights, Size};
 /// Describes the global exclusive monitor of a chip.
 ///
 /// What it does is that of the RP2350's (RP2350 datasheet f6dffdf503a8, section
-/// 2.1.6). It tracks the core alone: the writes of other bus masters do not end
-/// a reservation.
+/// 2.1.6). In a chip, a write of its other core or of another bus master ends
+/// the reservation of the granule it is in, and sends the core that loses it an
+/// event (sections 3.3 and 2.1.6.1). The ends by the core itself send none:
+/// DDI 0553B.z section B9.3.1 has them do so too, but the datasheet names only
+/// the others. No test on hardware settles it yet.
+///
+/// Of accesses by both cores in the same cycle, the first core's comes first,
+/// whatever it is. The chip puts writes before loads, and plain writes before
+/// exclusive ones (section 2.1.6.1). So an exclusive store may succeed that the
+/// chip would have shot down, just before a plain store to its granule, and one
+/// may fail whose load the chip would have put after the other core's write.
 #[derive(Clone, Copy, Debug)]
 pub struct GlobalMonitor {
     /// The first and the last address at which the chip supports exclusive
@@ -41,6 +50,13 @@ pub(super) enum Stored {
     ShotDown,
     /// It is done, and reports that it failed.
     Unsupported,
+}
+
+impl Reservation {
+    /// The addresses that `monitor` has reserved.
+    pub(super) fn addresses(&self, monitor: &GlobalMonitor) -> RangeInclusive<u32> {
+        self.granule..=self.granule + (monitor.granule - 1)
+    }
 }
 
 impl GlobalMonitor {

@@ -840,6 +840,11 @@ impl Chip {
         self.core_reset |= mem.remapped_take();
     }
 
+    /// The number of the core that executes, from 0.
+    pub fn core_number(&self) -> usize {
+        self.core
+    }
+
     /// The cycle until which the core that executes has the memory to itself,
     /// on a chip with a second core: until then, the other core does nothing.
     /// An instruction that reaches memory later than that, in one of several

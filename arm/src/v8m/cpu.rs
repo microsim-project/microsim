@@ -1167,7 +1167,10 @@ impl Cpu {
             let reservation = monitor.reservation(addr, size, rights);
             if load {
                 self.reservation = reservation;
+                bus.reservation_set(reservation.map(|reserved| reserved.addresses(&monitor)));
             } else if let Effect::Access(Access::Store { then, .. }) = &mut effect {
+                self.reservation.take_if(|_| !bus.has_reservation());
+                bus.reservation_set(None);
                 match GlobalMonitor::store(reservation, &mut self.reservation) {
                     Stored::Succeeds => {}
                     Stored::Unsupported => *then = Then::SetReg(status, 1),

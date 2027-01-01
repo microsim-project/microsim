@@ -321,3 +321,38 @@ fn hiding_what_is_not_there_is_a_fault() {
     let request = MemoryRequest::Hide { addr: FLASH + 8, len: 0x1000_0000, hidden: true };
     assert!(mem.request(request).is_err());
 }
+
+/// A write ends the reservation of whoever did not make it. The writes of a bus
+/// master, and those from outside the chip, are of neither core.
+#[test]
+fn a_write_by_another_ends_a_cores_reservation() {
+    let mut mem = memory(builder());
+    for core in [0, 1] {
+        let reserve = |mem: &mut Memory| mem.reservation_set(core, Some(RAM + 4..=RAM + 7));
+        reserve(&mut mem);
+        assert!(!mem.reservations_end(Some(core), RAM + 4, Size::Word));
+        assert!(!mem.reservations_end(Some(1 - core), RAM, Size::Word));
+        assert!(!mem.reservations_end(Some(1 - core), RAM + 8, Size::Byte));
+        assert!(mem.has_reservation(core));
+        assert!(mem.reservations_end(Some(1 - core), RAM + 7, Size::Byte));
+        assert!(!mem.has_reservation(core));
+        assert!(!mem.reservations_end(Some(1 - core), RAM + 7, Size::Byte), "it has ended");
+        reserve(&mut mem);
+        mem.master_write(RAM + 4, Size::Half, 0).unwrap().unwrap();
+        assert!(!mem.has_reservation(core));
+        reserve(&mut mem);
+        mem.debug_write(RAM + 4, Size::Half, 0).unwrap().unwrap();
+        assert!(!mem.has_reservation(core));
+    }
+}
+
+#[test]
+fn each_core_has_a_reservation_of_its_own() {
+    let mut mem = memory(builder());
+    mem.reservation_set(0, Some(RAM..=RAM + 3));
+    mem.reservation_set(1, Some(RAM..=RAM + 3));
+    assert!(mem.reservations_end(Some(1), RAM, Size::Word));
+    assert_eq!([0, 1].map(|core| mem.has_reservation(core)), [false, true]);
+    mem.reservation_set(1, None);
+    assert!(!mem.has_reservation(1));
+}

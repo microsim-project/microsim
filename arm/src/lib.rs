@@ -14,6 +14,8 @@
     allow(dead_code, reason = "the shared modules have what only some of the cores use")
 )]
 
+use std::ops::RangeInclusive;
+
 use microsim_core::ComponentFault;
 pub use microsim_core::peripheral::{Rights, Size};
 
@@ -108,6 +110,17 @@ pub trait Bus {
         rights: &dyn Fn() -> Rights,
         cycle: Cycles,
     ) -> Result<Answer<(), Self::Io>, ComponentFault>;
+
+    /// Have the chip's global exclusive monitor watch the addresses `range`,
+    /// which the core has reserved, or none. For a bus on which others write
+    /// too.
+    fn reservation_set(&mut self, _range: Option<RangeInclusive<u32>>) {}
+
+    /// Whether nothing else on the bus has written to what
+    /// [`Bus::reservation_set`] last named.
+    fn has_reservation(&self) -> bool {
+        true
+    }
 }
 
 /// The rights of an access by a core that does not tell its own.

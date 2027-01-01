@@ -11,11 +11,11 @@
 
 use std::any::Any;
 use std::collections::{BTreeMap, BTreeSet};
-use std::ops::{Deref, DerefMut};
+use std::ops::{Deref, DerefMut, RangeInclusive};
 
 use microsim_loader::{LoadError, Segment};
 
-use super::{Chip, Core, Io, IoAccess, Machine, SecondCore, SharedState};
+use super::{CORES, Chip, Core, Io, IoAccess, Machine, SecondCore, SharedState};
 use crate::fault::ComponentFault;
 use crate::peripheral::{
     AddressMap, Allowed, Area, Block, Guard, MemoryRequest, Partition, Peripheral, PeripheralId,
@@ -187,6 +187,10 @@ pub struct Memory {
     /// Where the core last fetched an instruction from. No chip with two cores
     /// has a [`Guard`], which this is for.
     code: u32,
+    /// What each core has reserved with an exclusive load, in the chip's global
+    /// exclusive monitor, and whether any has.
+    reservations: [Option<(u32, u32)>; CORES],
+    is_reserved: bool,
 }
 
 impl Memory {
@@ -397,6 +401,44 @@ impl Memory {
         Some(Ok(()))
     }
 
+    /// Have the chip's global exclusive monitor reserve the addresses `range`
+    /// for the core numbered `core`, in place of what it had, or nothing.
+    ///
+    /// The core's crate says when, as that and what else an exclusive store
+    /// needs are the chip's.
+    pub fn reservation_set(&mut self, core: usize, range: Option<RangeInclusive<u32>>) {
+        self.reservations[core] = range.map(RangeInclusive::into_inner);
+        self.is_reserved = self.reservations.iter().any(Option::is_some);
+    }
+
+    /// Whether the core numbered `core` still has what it reserved with
+    /// [`Memory::reservation_set`]: no other has written there.
+    pub fn has_reservation(&self, core: usize) -> bool {
+        self.reservations[core].is_some()
+    }
+
+    /// The core numbered `core`, or with `None` another bus master, has written
+    /// at `addr`, which ends the reservations of the others there. Whether
+    /// there was one.
+    #[inline]
+    pub fn reservations_end(&mut self, core: Option<usize>, addr: u32, size: Size) -> bool {
+        self.is_reserved && self.reservations_lose(core, addr, size)
+    }
+
+    #[cold]
+    fn reservations_lose(&mut self, by: Option<usize>, addr: u32, size: Size) -> bool {
+        let last = addr + (size.bytes() - 1);
+        let mut ended = false;
+        for (core, reservation) in self.reservations.iter_mut().enumerate() {
+            let written = |&mut (first, end): &mut (u32, u32)| addr <= end && first <= last;
+            if Some(core) != by {
+                ended |= reservation.take_if(written).is_some();
+            }
+        }
+        self.is_reserved = self.reservations.iter().any(Option::is_some);
+        ended
+    }
+
     /// Put firmware into memory, flash included, at the addresses of a region
     /// or of an alias. Of a segment that does not fit, the start may be there.
     pub fn load(&mut self, segments: &[Segment]) -> Result<(), LoadError> {
@@ -448,6 +490,7 @@ impl super::Memory for Memory {
         size: Size,
         value: u32,
     ) -> Option<Result<(), ComponentFault>> {
+        self.reservations_end(None, addr, size);
         self.store(addr, size, value)
     }
 
@@ -488,6 +531,7 @@ impl super::Memory for Memory {
         if let Err(fault) = self.check(addr, size, None, true) {
             return Some(Err(fault));
         }
+        self.reservations_end(None, addr, size);
         self.store(addr, size, value)
     }
 

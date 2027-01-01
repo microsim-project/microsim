@@ -25,6 +25,10 @@ What changes for users of `microsim-core`.
   `Builder::second_config` has it differ from the first.
 - `BusCx::core_restart` has a peripheral reset a core alone, also that of a chip
   with a single core.
+- `chip::layout::Memory` keeps the reservations of a chip's global exclusive
+  monitor, which a write of the other core or of a bus master ends:
+  `reservation_set`, `has_reservation` and `reservations_end`.
+  `Chip::core_number` tells which core executes.
 - Breaking: `Step` has the new variant `Paused`, with which an instruction of
   several accesses lets the other core go in between, and `sim::Cpu::step` takes
   the time until which nothing else happens.

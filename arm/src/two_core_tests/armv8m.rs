@@ -79,8 +79,12 @@ impl MemoryMapped for Control {
 impl Registers for Control {}
 
 /// A chip with `program`, whose cores have the FPU and do not.
+///
+/// Its global monitor supports exclusive accesses in the RAM.
 fn chip(program: &[u8]) -> v8m::Standalone {
-    let first = v8m::Config { init_vtor: 0, ..v8m::Config::cortex_m33() };
+    let monitor = v8m::GlobalMonitor { first: RAM, last: RAM + 0xFFF, granule: 16 };
+    let global_monitor = Some(monitor);
+    let first = v8m::Config { init_vtor: 0, global_monitor, ..v8m::Config::cortex_m33() };
     let second = v8m::Config { fpu: false, dsp: false, ..first };
     let mut builder = described(Builder::new("TEST", first, 1_000_000_u64));
     builder.second_core(SecondCore { held: true, ..SecondCore::default() });
@@ -410,4 +414,152 @@ fn a_core_that_idles_notices_that_its_memory_has_changed() {
     let fault = chip.advance_to(Time::from_us(200)).expect_err("the flash has no code any more");
     let expected = ComponentFault::Undefined { what: "code in the flash" };
     assert_eq!(fault, crate::mcu_tests::in_u1(expected));
+}
+
+/// "No other PEs successfully wrote to the same granule since that exclusive
+/// read", of 16 bytes: RP2350 datasheet f6dffdf503a8, section 2.1.6. A store
+/// that is shot down leaves the memory as it is.
+#[test]
+fn a_store_of_the_other_core_ends_a_reservation_of_its_granule() {
+    let mut chip = ran(thumb_asm!(
+        cpu = "cortex-m33",
+        "
+            .word 0x20001000, first
+            .org 0x100
+            .word 0x20000800, second
+            .thumb_func
+        first:
+            ldr r0, =0x40001000
+            ldr r2, =0x20000000
+            ldr r6, =0xE000E008 // ACTLR
+            mov r1, #1 << 29 // EXTEXCLALL
+            str r1, [r6]
+            mov r1, #0x100
+            str r1, [r0]
+            mov r1, #7
+            ldrex r3, [r2]
+        1:
+            ldr r3, [r2, #12] // the other has written
+            cmp r3, #0
+            beq 1b
+            strex r4, r1, [r2]
+            ldrex r3, [r2, #16]
+            str r1, [r2, #48]
+        1:
+            ldr r3, [r2, #32]
+            cmp r3, #0
+            beq 1b
+            strex r5, r1, [r2, #16]
+            wfi
+            .thumb_func
+        second:
+            ldr r2, =0x20000000
+            mov r1, #5
+            .rept 20
+            nop
+            .endr
+            str r1, [r2, #12]
+        1:
+            ldr r3, [r2, #48]
+            cmp r3, #0
+            beq 1b
+            str r1, [r2, #32] // the next granule
+            wfi
+        "
+    ));
+    assert_eq!(chip.core(0).r[4..6], [1, 0]);
+    assert_eq!([0, 12, 16, 32].map(|at| chip.read(RAM + at, Size::Word).unwrap()), [0, 5, 7, 5]);
+}
+
+/// "Processors also receive an event signal from the global monitor if their
+/// reservation is lost due to a write by a different master": RP2350 datasheet
+/// f6dffdf503a8, section 3.3. So a core can wait for a lock with WFE after
+/// LDREX, and whoever lets go of it needs no SEV.
+#[test]
+fn a_core_that_loses_its_reservation_wakes_from_wfe() {
+    let chip = ran(thumb_asm!(
+        cpu = "cortex-m33",
+        "
+            .word 0x20001000, first
+            .org 0x100
+            .word 0x20000800, second
+            .thumb_func
+        first:
+            ldr r0, =0x40001000
+            ldr r2, =0x20000000
+            ldr r6, =0xE000E008
+            mov r1, #1 << 29
+            str r1, [r6]
+            mov r1, #0x100
+            str r1, [r0]
+            ldrex r3, [r2]
+            wfe
+            ldr r3, [r2]
+            wfi
+            .thumb_func
+        second:
+            ldr r2, =0x20000000
+            mov r1, #100
+        1:
+            subs r1, #1
+            bne 1b
+            mov r1, #1
+            str r1, [r2, #16] // another granule
+            mov r1, #100
+        1:
+            subs r1, #1
+            bne 1b
+            mov r1, #1
+            str r1, [r2]
+            wfe // its own store is no event
+            mov r3, #1
+            wfi
+        "
+    ));
+    assert_eq!([chip.core(0).r[3], chip.core(1).r[3]], [1, 0]);
+}
+
+/// The loops of the cores take different times, so that their exclusive
+/// accesses meet in every way.
+#[test]
+fn exclusive_increments_of_both_cores_lose_no_update() {
+    let mut chip = ran(thumb_asm!(
+        cpu = "cortex-m33",
+        "
+            .word 0x20001000, first
+            .org 0x100
+            .word 0x20000800, second
+            .thumb_func
+        first:
+            ldr r0, =0x40001000
+            mov r1, #0x100
+            str r1, [r0]
+            mov r7, #0
+            b run
+            .thumb_func
+        second:
+            mov r7, #1
+        run:
+            ldr r2, =0x20000000
+            ldr r6, =0xE000E008
+            mov r1, #1 << 29
+            str r1, [r6]
+            mov r5, #40
+        1:
+            ldrex r3, [r2]
+            adds r3, #1
+            strex r4, r3, [r2]
+            adds r8, r8, r4
+            cmp r4, #0
+            bne 1b
+            cbz r7, 2f
+            nop
+        2:
+            subs r5, #1
+            bne 1b
+            wfi
+        "
+    ));
+    assert_eq!(chip.read(RAM, Size::Word), Ok(80));
+    assert!(chip.core(0).r[8] + chip.core(1).r[8] > 0, "no store was ever shot down");
 }
