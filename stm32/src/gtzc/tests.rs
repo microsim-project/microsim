@@ -15,6 +15,7 @@ use crate::stm32u545::{Config, device};
 use crate::trustzone::tests::{Bench, with_trustzone};
 
 mod u585;
+mod u595;
 
 /// RM table 6.
 const TZSC1: u32 = 0x4003_2400;

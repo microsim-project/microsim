@@ -24,6 +24,7 @@ use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::{Finding, PeripheralFault};
 
+use crate::u5::Line;
 use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared};
 
 pub mod reg {
@@ -70,7 +71,7 @@ pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Contex
         cr: WAYSEL,
         sr: BUSYF,
         ier: 0,
-        is_revision_x: cx.is_revision(&["X"]),
+        is_revision_x: cx.is_revision_of(Line::U585, &["X"]),
     };
     let last = description.base + description.size - 1;
     cx.builder.peripheral(&description.name, description.base, last, Async::new(regs, behaviour));

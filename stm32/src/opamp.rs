@@ -54,9 +54,11 @@
 // ST's HAL adds one to a value with which CALOUT is set, and not to one with
 // which it is clear, as if that were the other way round than with CALSEL clear.
 //!
-//! The analog switches of the pins do not work on VDDA or on the booster
-//! (ES0587 rev 6 section 2.9.1). An amplifier that has started while
-//! SYSCFG_CFGR1 does not have ANASWVDD set and BOOSTEN clear is a finding.
+//! The analog switches of the pins do not work on VDDA or on the booster on the
+//! STM32U535 and STM32U545 (ES0587 rev 6 section 2.9.1). An amplifier that has
+//! started while SYSCFG_CFGR1 does not have ANASWVDD set and BOOSTEN clear is a
+//! finding there. On the others, it is one with VDDA below 2.4 V and both clear
+//! (section 15.3.2, table 132).
 //!
 //! Closing the clock's gate in RCC stops accesses, not the amplifier (section
 //! 38.3.1). It works on in Stop 0 to Stop 2 (table 365).
@@ -97,7 +99,10 @@ use crate::pwr::u5::ASV_SET;
 use crate::pwr::u5::stop::STOP_2;
 use crate::syscfg::u5::{ANASWVDD, BOOSTEN};
 use crate::trustzone::aware::is_switch_blocked;
-use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, gpio};
+use crate::u5::{self, Line};
+use crate::{
+    Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, adc, gpio,
+};
 
 /// Offsets of the registers from OPAMP1_CSR or OPAMP2_CSR: section 38.5.
 pub mod reg {
@@ -207,6 +212,8 @@ const BY: &str = "an operational amplifier's input";
 
 const SWITCHES: &str = "an OPAMP, whose I/O analog switches do not work without ANASWVDD set \
                         and BOOSTEN clear in SYSCFG_CFGR1 (ES0587 rev 6 section 2.9.1)";
+/// RM0456 rev 7 table 132, on the other chips.
+const LOW_VDDA: &str = "an OPAMP with VDDA below 2.4 V and ANASWVDD and BOOSTEN clear";
 
 /// The output on its pin, which may carry `most` amperes. DS14216 does not give
 /// its resistance, for which the feedback of a real one makes up.
@@ -686,9 +693,16 @@ impl Amplifier {
             Some(volts) => volts,
             None => return refused("an OPAMP with no voltage known for VDDA"),
         };
-        let works = on_vdd && !booster;
+        let has_erratum = u5::line(cx) == Line::U545;
+        let works = match has_erratum {
+            true => on_vdd && !booster,
+            false => on_vdd || booster || vdda >= 2.4,
+        };
         if !works && !self.has_warned {
-            cx.report(Finding::erratum(cx.time(), SWITCHES));
+            match has_erratum {
+                true => cx.report(Finding::erratum(cx.time(), SWITCHES)),
+                false => adc::hasty(LOW_VDDA, cx),
+            }
         }
         self.has_warned = !works;
         Ok(vdda)

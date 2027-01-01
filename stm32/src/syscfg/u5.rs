@@ -43,6 +43,7 @@ use crate::gate::Gate;
 use crate::pwr::u5::monitor::PVD_LOCK;
 use crate::strength::{Pads, Strength};
 use crate::syscfg::fpu_requests;
+use crate::u5::Line;
 use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared};
 
 /// The electrical characteristics of the model's drivers on nets inside the
@@ -65,6 +66,11 @@ const RSSCMDR: u32 = 0x2C;
 /// of SYSCFG_CFGR1: section 15.3.2.
 pub const BOOSTEN: &str = "SYSCFG_BOOSTEN";
 pub const ANASWVDD: &str = "SYSCFG_ANASWVDD";
+/// ENDCAP and SRAMCACHED, on the STM32U59x and STM32U5Ax. The latter is for
+/// DCACHE2, which those without graphics do not have, and "must be kept at
+/// reset value" there.
+const ENDCAP: u32 = 0b11 << 24;
+const SRAMCACHED: u32 = 1 << 28;
 const ANALOG_SWITCHES: u32 = 0b11 << FIRST_SWITCH;
 const FIRST_SWITCH: u32 = 8;
 /// PB6_FMP to PB9_FMP, section 15.3.2.
@@ -83,15 +89,23 @@ const LOCKS: u32 = 0b1111;
 const SPL: u32 = 1 << 1;
 const PVDL: u32 = 1 << 2;
 
-/// EN1 and EN2, section 15.3.8.
-const CELLS_ON: u32 = 0b0101;
-/// CS1 and CS2, which are set after reset.
-const CODES: u32 = 0b1010;
-/// RDY1 and RDY2, which are read-only.
-const CELLS_READY: u32 = 0b11 << 8;
+/// The I/O compensation cells of a chip: sections 15.3.8 and 15.3.10. The
+/// STM32U59x and STM32U5Ax have a third, for the pins of the HSPI.
+#[derive(Clone, Copy)]
+struct Cells {
+    /// EN1 and up.
+    on: u32,
+    /// CS1 and up, which are set after reset.
+    codes: u32,
+    /// RDY1 and up, which are read-only.
+    ready: u32,
+    /// What SYSCFG_CCCR has after reset.
+    cccr: u32,
+}
 
-/// Section 15.3.10.
-const CCCR_RESET: u32 = 0x7878;
+const TWO_CELLS: Cells = Cells { on: 0b0101, codes: 0b1010, ready: 0b11 << 8, cccr: 0x7878 };
+const THREE_CELLS: Cells =
+    Cells { on: 0b1_0101, codes: 0b10_1010, ready: 0b111 << 8, cccr: 0x78_7878 };
 
 /// What the Fm+ bits of SYSCFG_CFGR1 make stronger, from bit 16 up.
 pub const FAST_MODE_PLUS: &[Strength] = &[
@@ -125,18 +139,19 @@ const fn of_i2c(signal: &'static str, signals: &'static [&'static str]) -> Stren
     Strength { signal, pads: Pads::Carrying(signals), kinds: FM_PLUS }
 }
 
-/// The registers of SYSCFG, with the reset values of section 15.3.
+/// The registers of SYSCFG, with the reset values of section 15.3 that every
+/// chip has.
 pub const REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "SECCFGR", offset: SECCFGR, reset: Some(0) },
-    ModelledRegister { name: "CFGR1", offset: CFGR1, reset: Some(0) },
+    ModelledRegister { name: "CFGR1", offset: CFGR1, reset: None },
     ModelledRegister { name: "FPUIMR", offset: FPUIMR, reset: Some(FPUIMR_RESET) },
     ModelledRegister { name: "CNSLCKR", offset: CNSLCKR, reset: Some(0) },
     ModelledRegister { name: "CSLCKR", offset: CSLCKR, reset: Some(0) },
     ModelledRegister { name: "CFGR2", offset: CFGR2, reset: Some(0) },
     ModelledRegister { name: "MESR", offset: MESR, reset: None },
-    ModelledRegister { name: "CCCSR", offset: CCCSR, reset: Some(CODES) },
+    ModelledRegister { name: "CCCSR", offset: CCCSR, reset: None },
     ModelledRegister { name: "CCVR", offset: CCVR, reset: Some(0) },
-    ModelledRegister { name: "CCCR", offset: CCCR, reset: Some(CCCR_RESET) },
+    ModelledRegister { name: "CCCR", offset: CCCR, reset: None },
     ModelledRegister { name: "RSSCMDR", offset: RSSCMDR, reset: Some(0) },
 ];
 
@@ -150,8 +165,13 @@ struct Setup {
     cccr: u32,
 }
 
-const RESET: Setup =
-    Setup { cfgr1: 0, fpuimr: FPUIMR_RESET, cfgr2: 0, cccsr: CODES, cccr: CCCR_RESET };
+impl Setup {
+    fn after_reset(is_u595: bool) -> Setup {
+        let (cfgr1, cells) = if is_u595 { (SRAMCACHED, THREE_CELLS) } else { (0, TWO_CELLS) };
+        let Cells { codes, cccr, .. } = cells;
+        Setup { cfgr1, fpuimr: FPUIMR_RESET, cfgr2: 0, cccsr: codes, cccr }
+    }
+}
 
 /// The system configuration controller of the STM32U5.
 pub struct Syscfg {
@@ -165,6 +185,9 @@ pub struct Syscfg {
     /// The driver of [`PVD_LOCK`].
     pvd_lock: DriverId,
     setup: Setup,
+    /// The chip is an STM32U595 or STM32U5A5.
+    is_u595: bool,
+    cells: Cells,
     /// FPSCR's flags, as the core told them last.
     fp_flags: u32,
 }
@@ -183,7 +206,19 @@ pub fn add(description: &PeripheralDescription, _chip: &Description, cx: &mut Co
     let gate = cx.gate(&description.name);
     let names = Names::new(description);
     let base = description.base;
-    let syscfg = Syscfg { base, names, gate, fast, switches, pvd_lock, setup: RESET, fp_flags: 0 };
+    let is_u595 = cx.shared.u5.line == Line::U595;
+    let syscfg = Syscfg {
+        base,
+        names,
+        gate,
+        fast,
+        switches,
+        pvd_lock,
+        setup: Setup::after_reset(is_u595),
+        is_u595,
+        cells: if is_u595 { THREE_CELLS } else { TWO_CELLS },
+        fp_flags: 0,
+    };
     let id = cx.add(description, syscfg);
     cx.builder.hears_core(id);
 }
@@ -211,7 +246,11 @@ impl Syscfg {
     }
 
     fn cfgr1_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        if value & !(FMP | ANALOG_SWITCHES) != 0 {
+        if self.is_u595 && value & ENDCAP != 0 {
+            return refused("the decoupling capacitance of the HSPI (SYSCFG_CFGR1 ENDCAP)");
+        }
+        let kept = if self.is_u595 { SRAMCACHED } else { 0 };
+        if value & !(FMP | ANALOG_SWITCHES) != kept {
             return refused("setting a reserved bit of SYSCFG_CFGR1");
         }
         self.setup.cfgr1 = value;
@@ -244,13 +283,14 @@ impl Syscfg {
     }
 
     fn cccsr_write(&mut self, value: u32) -> Result<(), PeripheralFault> {
-        if value & CELLS_ON != 0 {
-            return refused("an I/O compensation cell (SYSCFG_CCCSR EN1, EN2)");
+        let Cells { on, codes, ready, .. } = self.cells;
+        if value & on != 0 {
+            return refused("an I/O compensation cell (SYSCFG_CCCSR EN1, EN2, EN3)");
         }
-        if value & !(CODES | CELLS_READY) != 0 {
+        if value & !(codes | ready) != 0 {
             return refused("setting a reserved bit of SYSCFG_CCCSR");
         }
-        self.setup.cccsr = value & CODES;
+        self.setup.cccsr = value & codes;
         Ok(())
     }
 }
@@ -289,7 +329,7 @@ impl MemoryMapped for Syscfg {
             CFGR2 => return self.cfgr2_write(value, cx),
             MESR => return refused(ERASE_STATUS),
             CCCSR => return self.cccsr_write(value),
-            CCCR if value & !0xFFFF != 0 => {
+            CCCR if value & !(if self.is_u595 { 0xFF_FFFF } else { 0xFFFF }) != 0 => {
                 return refused("setting a reserved bit of SYSCFG_CCCR");
             }
             CCCR => self.setup.cccr = value,
@@ -320,7 +360,7 @@ impl Peripheral for Syscfg {
 
     /// FPSCR's flags are clear after a reset, as the core's are.
     fn reset(&mut self, _cause: Reset, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        self.setup = RESET;
+        self.setup = Setup::after_reset(self.is_u595);
         self.fp_flags = 0;
         self.cfgr1_drive(cx);
         cx.drive(self.pvd_lock, Drive::Low);
@@ -334,7 +374,7 @@ impl Peripheral for Syscfg {
         if self.setup.cfgr2 != 0 {
             return refused("a reset of SYSCFG alone with a lock of SYSCFG_CFGR2 set");
         }
-        self.setup = RESET;
+        self.setup = Setup::after_reset(self.is_u595);
         self.cfgr1_drive(cx);
         Ok(())
     }

@@ -99,6 +99,7 @@ use microsim_core::{Finding, PeripheralFault};
 use crate::dmamux::Requests;
 use crate::gate::{Gate, Hold};
 use crate::otfdec::Event;
+use crate::u5::Line;
 use crate::{
     Context, Description, Direction, ModelledRegister, Names, PeripheralDescription, Shared,
     input_signal, instance_index, late, octospim,
@@ -348,8 +349,11 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         delay,
     };
     let index = instance_index(name);
-    let limits =
-        if chip.peripheral("OCTOSPIM").is_some() { &command::U585 } else { &command::U545 };
+    let limits = match cx.shared.u5.line {
+        Line::U545 => &command::U545,
+        Line::U585 => &command::U585,
+        Line::U595 => &command::U595,
+    };
     let bus_changed = chip.peripheral("OCTOSPIM").map(|_| cx.signal(octospim::CHANGED));
     let regs = Regs {
         bus_changed,
@@ -381,7 +385,7 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         waiting: None,
         free_at: 0,
         skipped: None,
-        is_revision_x: cx.is_revision(&["X"]),
+        corrupts_skipped: cx.is_revision_of(Line::U585, &["X"]) || cx.shared.u5.line == Line::U595,
     };
     let last = description.base + description.size - 1;
     let id = cx.builder.peripheral(name, description.base, last, Async::new(regs, behaviour));
@@ -506,8 +510,9 @@ pub struct Regs {
     /// The word of the memory after the one that the last read was of, if that
     /// left the last bytes of its own.
     skipped: Option<u32>,
-    /// The STM32U575 and STM32U585 of revision X.
-    is_revision_x: bool,
+    /// The STM32U575 and STM32U585 of revision X, and the STM32U595 and
+    /// STM32U5A5.
+    corrupts_skipped: bool,
     /// Changes with the state of the bus that the OCTOSPIs share, on a chip
     /// with an OCTOSPIM.
     bus_changed: Option<NetId>,
@@ -1024,9 +1029,10 @@ impl Regs {
             cx.wake();
             return self.memory_pass(address, bytes, !cx.outside(), value, cx);
         }
-        if is_skipped && self.is_revision_x {
+        if is_skipped && self.corrupts_skipped {
             let by = "a read of an OCTOSPI's memory right after one that left bytes of the word \
-                      before, which may return wrong data (ES0499 rev 12 sections 2.6.5 and 2.6.7)";
+                      before, which may return wrong data (ES0499 rev 12 sections 2.6.5 and 2.6.7, ES0553 rev \
+                      6 section 2.5.6)";
             cx.report(Finding::erratum(cx.time(), by));
         }
         cx.defer()?;

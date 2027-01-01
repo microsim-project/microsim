@@ -223,3 +223,18 @@ url = "https://www.st.com/resource/en/errata_sheet/es0499-stm32u575xx-and-stm32u
 revision = "10"
 title = "STM32U585xx datasheet"
 url = "https://www.st.com/resource/en/datasheet/stm32u585zi.pdf"
+
+[document.DS13633]
+revision = "3"
+title = "STM32U59xxx datasheet"
+url = "https://www.st.com/resource/en/datasheet/stm32u599zj.pdf"
+
+[document.ES0553]
+revision = "6"
+title = "STM32U59xxx and STM32U5Axxx device errata"
+url = "https://www.st.com/resource/en/errata_sheet/es0553-stm32u59xxx-and-stm32u5axxx-device-errata-stmicroelectronics.pdf"
+
+[document.DS13543]
+revision = "3"
+title = "STM32U5Axxx datasheet"
+url = "https://www.st.com/resource/en/datasheet/stm32u5a9zj.pdf"

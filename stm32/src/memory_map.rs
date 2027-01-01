@@ -16,15 +16,28 @@ pub(crate) const SRAM1_PAGE: u32 = 0x1_0000;
 /// section 10.10.1. RRSB2 is for the rest.
 pub(crate) const SRAM2_PAGE_1: u32 = 0x2000;
 
-/// The size of a page of SRAM3, whose pages each have a supply of their own:
-/// RM0456 rev 7 table 45.
+/// The size of a page of SRAM3 or SRAM5, whose pages each have a supply of
+/// their own: RM0456 rev 7 table 45.
 #[cfg(feature = "stm32u5")]
 pub(crate) const SRAM3_PAGE: u32 = 0x1_0000;
 
-/// The names of the pages of SRAM1 and SRAM3.
-pub(crate) const SRAM1_PAGES: [&str; 3] = ["ram", "sram1 page 2", "sram1 page 3"];
+/// The names of the pages of SRAM1, SRAM3 and SRAM5.
+pub(crate) const SRAM1_PAGES: [&str; 12] = [
+    "ram",
+    "sram1 page 2",
+    "sram1 page 3",
+    "sram1 page 4",
+    "sram1 page 5",
+    "sram1 page 6",
+    "sram1 page 7",
+    "sram1 page 8",
+    "sram1 page 9",
+    "sram1 page 10",
+    "sram1 page 11",
+    "sram1 page 12",
+];
 #[cfg(feature = "stm32u5")]
-pub(crate) const SRAM3_PAGES: [&str; 8] = [
+const SRAM3_PAGES: [&str; 13] = [
     "sram3 page 1",
     "sram3 page 2",
     "sram3 page 3",
@@ -33,16 +46,51 @@ pub(crate) const SRAM3_PAGES: [&str; 8] = [
     "sram3 page 6",
     "sram3 page 7",
     "sram3 page 8",
+    "sram3 page 9",
+    "sram3 page 10",
+    "sram3 page 11",
+    "sram3 page 12",
+    "sram3 page 13",
+];
+#[cfg(feature = "stm32u5")]
+const SRAM5_PAGES: [&str; 13] = [
+    "sram5 page 1",
+    "sram5 page 2",
+    "sram5 page 3",
+    "sram5 page 4",
+    "sram5 page 5",
+    "sram5 page 6",
+    "sram5 page 7",
+    "sram5 page 8",
+    "sram5 page 9",
+    "sram5 page 10",
+    "sram5 page 11",
+    "sram5 page 12",
+    "sram5 page 13",
 ];
 
 /// The name and the base of each of SRAM3's pages in `chip`.
 #[cfg(feature = "stm32u5")]
 pub(crate) fn sram3_pages(chip: &Description) -> impl Iterator<Item = (&'static str, u32)> {
-    let bases = chip
-        .sram3
-        .into_iter()
-        .flat_map(|(base, size)| (base..base + size).step_by(SRAM3_PAGE as usize));
-    SRAM3_PAGES.into_iter().zip(bases)
+    pages(&SRAM3_PAGES, chip.sram3)
+}
+
+/// The same of SRAM5.
+#[cfg(feature = "stm32u5")]
+pub(crate) fn sram5_pages(chip: &Description) -> impl Iterator<Item = (&'static str, u32)> {
+    pages(&SRAM5_PAGES, chip.sram5)
+}
+
+/// The pages of `sram`, with its base and its size, by the `names` of as many
+/// as it can have.
+#[cfg(feature = "stm32u5")]
+fn pages(
+    names: &'static [&'static str],
+    sram: Option<(u32, u32)>,
+) -> impl Iterator<Item = (&'static str, u32)> {
+    let (base, size) = sram.unwrap_or_default();
+    assert!(size.div_ceil(SRAM3_PAGE) as usize <= names.len(), "each page has a name");
+    names.iter().copied().zip((base..base + size).step_by(SRAM3_PAGE as usize))
 }
 
 /// What a family's memory map has besides the flash, the main SRAM and the

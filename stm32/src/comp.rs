@@ -50,9 +50,11 @@
 //! (section 37.4.3). Closing the clock's gate in RCC stops accesses, not the
 //! comparators, which have no clock (they work on in Stop mode).
 //!
-//! The analog switches of the inputs do not work on VDDA or on the booster
-//! (ES0587 rev 6 section 2.8.1). A comparator that has started while
-//! SYSCFG_CFGR1 does not have ANASWVDD set and BOOSTEN clear is a finding.
+//! The analog switches of the inputs do not work on VDDA or on the booster on
+//! the STM32U535 and STM32U545 (ES0587 rev 6 section 2.8.1). A comparator that
+//! has started while SYSCFG_CFGR1 does not have ANASWVDD set and BOOSTEN clear
+//! is a finding there. On the others, it is one with VDDA below 2.4 V and both
+//! clear (section 15.3.2, table 132).
 //!
 //! Not modelled, and a fault:
 //!
@@ -82,9 +84,10 @@ use crate::limits::{StartUp, Started};
 use crate::syscfg::u5::{ANASWVDD, BOOSTEN};
 pub use crate::trigger::{COMP1, COMP2};
 use crate::trustzone::aware::is_switch_blocked;
+use crate::u5::{self, Line};
 use crate::{
-    Context, Description, Direction, ModelledRegister, Names, PeripheralDescription, Shared, gpio,
-    pwr,
+    Context, Description, Direction, ModelledRegister, Names, PeripheralDescription, Shared, adc,
+    gpio, pwr,
 };
 
 // COMPx_CSR, sections 37.7.1 and 37.7.2.
@@ -182,6 +185,8 @@ const NOT_ANALOG: &str =
     "an input of a comparator on a pin that is not in analog mode (GPIOx_MODER)";
 const SWITCHES: &str = "a comparator, whose I/O analog switches do not work without ANASWVDD set \
                         and BOOSTEN clear in SYSCFG_CFGR1 (ES0587 rev 6 section 2.8.1)";
+/// RM0456 rev 7 table 132, on the other chips.
+const LOW_VDDA: &str = "a comparator with VDDA below 2.4 V and ANASWVDD and BOOSTEN clear";
 
 /// Add the comparators.
 pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
@@ -509,10 +514,18 @@ impl Regs {
             );
         }
         let [on_vdd, booster] = self.wiring.switches.map(is_high);
-        let works = on_vdd && !booster;
+        let is_low = cx.nets.voltage(vdda, gnd).is_some_and(|volts| volts < 2.4);
+        let has_erratum = u5::line(cx) == Line::U545;
+        let works = match has_erratum {
+            true => on_vdd && !booster,
+            false => on_vdd || booster || !is_low,
+        };
         let unit = &mut self.units[index];
         if !works && !unit.has_warned {
-            cx.report(Finding::erratum(cx.time(), SWITCHES));
+            match has_erratum {
+                true => cx.report(Finding::erratum(cx.time(), SWITCHES)),
+                false => adc::hasty(LOW_VDDA, cx),
+            }
         }
         unit.has_warned = !works;
         Ok(())

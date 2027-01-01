@@ -183,16 +183,18 @@ fn a_manchester_code_that_is_too_fast_is_a_finding() {
 /// which the filter takes its bits here: 19.5 and 0 ns in the LF_MASTER SPI
 /// mode, 5.5 and 3 ns with the ADF's own clock, and 4.5 and 1.5 ns with one
 /// from outside. DS13086 rev 10 table 120 has 0 and 1 ns for the two hold
-/// times.
+/// times, and DS13633 rev 3 table 110 0 ns for both.
 #[test]
 fn a_change_of_sdi_at_its_edge_is_a_finding() {
-    for (ckgcr, sitfcr, setup, hold, is_u585) in [
-        (HALF, LF, 19_500, 0, false),
-        (QUARTER, SPI, 5_500, 3_000, false),
-        (CKGDEN, SPI, 4_500, 1_500, false),
-        (HALF, LF, 19_500, 0, true),
-        (QUARTER, SPI, 5_500, 0, true),
-        (CKGDEN, SPI, 4_500, 1_000, true),
+    for (ckgcr, sitfcr, setup, hold, line) in [
+        (HALF, LF, 19_500, 0, Line::U545),
+        (QUARTER, SPI, 5_500, 3_000, Line::U545),
+        (CKGDEN, SPI, 4_500, 1_500, Line::U545),
+        (HALF, LF, 19_500, 0, Line::U585),
+        (QUARTER, SPI, 5_500, 0, Line::U585),
+        (CKGDEN, SPI, 4_500, 1_000, Line::U585),
+        (QUARTER, SPI, 5_500, 0, Line::U595),
+        (CKGDEN, SPI, 4_500, 0, Line::U595),
     ] {
         let (early, late) = (FindingKind::SetupTime, FindingKind::HoldTime);
         for (offset, expected) in [
@@ -204,7 +206,11 @@ fn a_change_of_sdi_at_its_edge_is_a_finding() {
             if offset < 0 && hold == 0 && offset > -1_000 {
                 continue;
             }
-            let mut b = if is_u585 { bench_of(of(u585()), MSIK) } else { bench() };
+            let mut b = match line {
+                Line::U545 => bench(),
+                Line::U585 => bench_of(of(u585()), MSIK),
+                Line::U595 => bench_of(of(u595()), MSIK),
+            };
             let sdi = b.driver("PB4");
             b.mcu.drive(sdi, Drive::Low);
             if ckgcr == CKGDEN {

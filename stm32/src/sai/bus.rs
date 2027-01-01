@@ -16,6 +16,7 @@ use microsim_core::sim::{Time, first};
 use microsim_core::units::Frequency;
 
 use super::{AFSDET, BY, Block, Format, LFSDET, Regs, fastest, is_low};
+use crate::u5::Line;
 use crate::{supply, u5};
 
 /// Run both blocks.
@@ -209,8 +210,9 @@ impl Lines {
         if let Some(since) = since.filter(|&since| since < edge) {
             edge = since + (edge - since).next_multiple_of(mclk_cycles);
         }
-        // DS13086 rev 10 table 151 and DS14216 rev 5 table 137: th(SD_A_MR).
-        let hold = cx.access(|_, bus| if u5::is_u585(bus) { 1 } else { 2 });
+        // DS13086 rev 10 table 151, DS14216 rev 5 table 137 and DS13633 rev 3
+        // table 150: th(SD_A_MR).
+        let hold = if cx.access(|_, bus| u5::line(bus)) == Line::U585 { 1 } else { 2 };
         let Format { bits, early, active_high, samples_rising, .. } = self.format;
         let started = edge;
         let level = |high| if high { Drive::High } else { Drive::Low };
@@ -348,7 +350,7 @@ impl Lines {
         let period = self.time() - last;
         let limit = self.cx.access(|regs, bus| {
             let is_low = is_low(supply::vdd(bus));
-            fastest(regs.blocks[self.index].cr1, is_low, u5::is_u585(bus)).min(regs.pclk(bus) / 2)
+            fastest(regs.blocks[self.index].cr1, is_low, u5::line(bus)).min(regs.pclk(bus) / 2)
         });
         // To the picosecond of a clock that is just that fast.
         if u128::from(period.as_ps() + 1) * u128::from(limit) < 1_000_000_000_000 {

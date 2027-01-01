@@ -17,12 +17,21 @@ use crate::Shared;
 /// and 0 for th(Data_NOE).
 const SETUP: Time = Time::from_ns(15);
 
-/// Table 140, tsu(D-NOE) for a NAND flash.
-const NAND_SETUP: Time = Time::from_ns(10);
+/// The set-up times of data that differ by chip.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Setups {
+    /// tsu(D-NOE) for a NAND flash.
+    nand: Time,
+    /// tsu(DV-CLKH).
+    clock: Time,
+}
 
-/// Tables 136 to 139: tsu(DV-CLKH), and tsu(NWAIT-CLKH) for a read and for a
-/// write.
-const CLOCK_SETUP: Time = Time::from_ns(3);
+/// DS13086 rev 10 tables 140 and 136 to 139.
+pub(super) const U585: Setups = Setups { nand: Time::from_ns(10), clock: Time::from_ns(3) };
+/// DS13633 rev 3.
+pub(super) const U595: Setups = Setups { nand: Time::from_ns(13), clock: Time::from_ns(4) };
+
+/// The same tables: tsu(NWAIT-CLKH) for a read and for a write.
 const WAIT_SETUP: [Time; 2] = [Time::from_ns(1), Time::from_ns(3)];
 
 /// The cycles of FMC_CLK after the data of a synchronous read: ES0499 rev 12
@@ -433,7 +442,9 @@ impl<'a> Bus<'a> {
             if cycle.waits {
                 self.ready_wait(false).await;
             }
-            let data = access.value.unwrap_or_else(|| self.data_read(lanes, NAND_SETUP));
+            let data = access
+                .value
+                .unwrap_or_else(|| self.data_read(lanes, self.cx.regs(|regs| regs.setups).nand));
             read |= data;
             self.set(strobe, true);
             if cycle.is_data {
@@ -543,7 +554,8 @@ impl<'a> Bus<'a> {
             let has_data = if burst.is_early { was_ready } else { is_ready };
             if last.is_none() && edge >= burst.first && has_data {
                 if !is_write {
-                    *read |= self.data_read(access.lanes(next), CLOCK_SETUP);
+                    *read |=
+                        self.data_read(access.lanes(next), self.cx.regs(|regs| regs.setups).clock);
                 }
                 next += access.width as u32;
                 if next >= end || self.is_counted_out(access) {

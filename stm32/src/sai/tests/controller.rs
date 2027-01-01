@@ -345,21 +345,23 @@ fn mute_replaces_whole_frames() {
     assert_eq!(b.values(&heard)[4..], [(0, 0), (1, 0), (2, 0), (3, 0)]);
 }
 
-/// DS14216 rev 5 table 137: tsu(SD_A_MR) is 4 ns and th(SD_A_MR) 2 ns. In
-/// DS13086 rev 10 table 151 the latter is 1 ns.
+/// DS14216 rev 5 table 137 and DS13633 rev 3 table 150: tsu(SD_A_MR) is 4 ns
+/// and th(SD_A_MR) 2 ns. In DS13086 rev 10 table 151 the latter is 1 ns.
 #[test]
 fn a_change_of_sd_at_its_edge_is_a_finding() {
-    for (is_u585, offset, expected) in [
-        (false, -4_100, None),
-        (false, -3_900, Some(FindingKind::SetupTime)),
-        (false, 1_900, Some(FindingKind::HoldTime)),
-        (false, 2_100, None),
-        (true, -4_100, None),
-        (true, -3_900, Some(FindingKind::SetupTime)),
-        (true, 900, Some(FindingKind::HoldTime)),
-        (true, 1_100, None),
+    for (line, offset, expected) in [
+        (Line::U545, -4_100, None),
+        (Line::U545, -3_900, Some(FindingKind::SetupTime)),
+        (Line::U545, 1_900, Some(FindingKind::HoldTime)),
+        (Line::U545, 2_100, None),
+        (Line::U585, -4_100, None),
+        (Line::U585, -3_900, Some(FindingKind::SetupTime)),
+        (Line::U585, 900, Some(FindingKind::HoldTime)),
+        (Line::U585, 1_100, None),
+        (Line::U595, 1_900, Some(FindingKind::HoldTime)),
+        (Line::U595, 2_100, None),
     ] {
-        let mut b = if is_u585 { larger() } else { bench() };
+        let mut b = bench_on(line);
         let sd = b.pins(A).sd;
         let driver = b.part().driver_add(sd, Electrical::PLACEHOLDER);
         b.mcu.sim.drive(driver, Drive::Low);

@@ -190,13 +190,23 @@ fn nwait_holds_the_data_of_a_write() {
 }
 
 /// Tables 138 and 139: tsu(DV-CLKH) of 3 ns, and tsu(NWAIT-CLKH) of 1 ns in a
-/// read.
+/// read. DS13633 rev 3 has 4 ns for the former.
 #[test]
 fn inputs_have_to_be_there_before_the_clock() {
-    for (is_data, early, is_late) in
-        [(true, 4, false), (true, 2, true), (false, 2, false), (false, 0, true)]
-    {
-        let mut b = with_bank(SYNC | WAITEN, clocked(0, 2, 0));
+    let (u585, u595) = (device(), crate::stm32u595::device());
+    for (chip, is_data, early, is_late) in [
+        (u585, true, 4, false),
+        (u585, true, 3, false),
+        (u585, true, 2, true),
+        (u585, false, 2, false),
+        (u585, false, 0, true),
+        (u595, true, 4, false),
+        (u595, true, 3, true),
+        (u595, false, 2, false),
+    ] {
+        let mut b = board(Config::new(chip).params(Param::Typical).skip_start_up());
+        b.answer = Some(0x1234);
+        b.bank(1, SYNC | WAITEN, clocked(0, 2, 0), TIMES_RESET);
         b.mcu.sim.allow(FindingKind::SetupTime);
         b.mcu.sim.drive(b.nwait, Drive::PullUp);
         // The data is taken with edge 3, and NWAIT before it with edge 2.

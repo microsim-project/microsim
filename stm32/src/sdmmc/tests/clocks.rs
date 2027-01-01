@@ -10,7 +10,8 @@ use crate::rcc::u5::pll::{FROM_MSIS, PEN, QEN};
 use crate::rcc::u5::tests::of;
 use crate::rcc::u5::{HSI48ON, PLL1ON, PLL2ON, reg as rcc};
 use crate::stm32u545::{Config, Param};
-use crate::stm32u585;
+use crate::u5::Line;
+use crate::{stm32u585, stm32u595};
 
 fn finding(fault: &Fault) -> FindingKind {
     match fault {
@@ -81,19 +82,27 @@ fn power_saving_stops_an_idle_clock() {
 /// later at most, and hold for 0 ns, or in the high-speed modes until 2 ns
 /// before. DS13086 rev 10 table 146 has them valid after 13 ns below 2.7 V in
 /// the high-speed modes, and hold for 7 ns, with half a cycle of 84 MHz in
-/// them.
+/// them. DS13633 rev 3 table 144 has 7.5 and 3 ns with half a cycle of 100 MHz,
+/// and 3 and 0.5 ns with NEGEDGE, and table 145 has 14 and 6 ns below 2.7 V.
 #[test]
 fn negedge_moves_the_outputs() {
-    let larger = || Config::new(stm32u585::device()).params(Param::Typical).skip_start_up();
-    for (is_u585, volts, negedge, hold, valid) in [
-        (false, 3.3, 0, 123, 127),
-        (false, 3.3, NEGEDGE, 500, 502),
-        (false, 2.6, 0, 123, 127),
-        (true, 3.3, 0, 123, 127),
-        (true, 2.6, 0, 126, 132),
-        (true, 2.6, NEGEDGE, 501, 507),
+    let of_chip = |device| of(Config::new(device).params(Param::Typical).skip_start_up());
+    for (line, volts, negedge, hold, valid) in [
+        (Line::U545, 3.3, 0, 123_000, 127_000),
+        (Line::U545, 3.3, NEGEDGE, 500_000, 502_000),
+        (Line::U545, 2.6, 0, 123_000, 127_000),
+        (Line::U585, 3.3, 0, 123_000, 127_000),
+        (Line::U585, 2.6, 0, 126_000, 132_000),
+        (Line::U585, 2.6, NEGEDGE, 501_000, 507_000),
+        (Line::U595, 3.3, 0, 123_000, 127_500),
+        (Line::U595, 3.3, NEGEDGE, 500_500, 503_000),
+        (Line::U595, 2.6, 0, 125_000, 133_000),
     ] {
-        let mut b = if is_u585 { bench_of(of(larger()), 0) } else { bench() };
+        let mut b = match line {
+            Line::U545 => bench(),
+            Line::U585 => bench_of(of_chip(stm32u585::device()), 0),
+            Line::U595 => bench_of(of_chip(stm32u595::device()), 0),
+        };
         b.mcu.volts_set(volts);
         // Two cycles of the kernel clock high, and two low.
         b.set(reg::CLKCR, 2 | negedge).cycles(4);
@@ -107,7 +116,7 @@ fn negedge_moves_the_outputs() {
             let rise = rises.iter().rev().find(|&&rise| rise < at).unwrap();
             // Nobody knows the level from the hold time on.
             let expected = if level == Level::Unknown { hold } else { valid };
-            assert_eq!(at - *rise, Time::from_ns(expected));
+            assert_eq!(at - *rise, Time::from_ps(expected), "{line:?} {volts} V");
         }
         b.clean();
     }

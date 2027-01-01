@@ -50,6 +50,7 @@ use microsim_core::sim::{Time, first};
 use microsim_core::{Finding, PeripheralFault};
 
 use crate::gate::{Gate, Hold};
+use crate::u5::Line;
 use crate::{
     Context, Description, Direction, ModelledRegister, Names, PeripheralDescription, Shared, dmamux,
 };
@@ -233,9 +234,10 @@ pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Contex
 // ---- the lines ----
 
 /// The set-up and hold times of DS14216 rev 5 table 122, and of the data in
-/// DS13086 rev 10 table 122.
+/// DS13086 rev 10 table 122 and DS13633 rev 3 table 112.
 const DATA: Window = Window { setup: Time::from_ps(2_500), hold: Time::from_ps(1_500) };
 const DATA_U585: Window = Window { setup: Time::from_ns(2), hold: Time::from_ns(1) };
+const DATA_U595: Window = Window { setup: Time::from_ps(2_500), hold: Time::from_ns(1) };
 const SYNC: Window = Window { setup: Time::from_ns(2), hold: Time::from_ns(1) };
 /// The fastest PIXCLK of the same.
 const FASTEST: u64 = 64_000_000;
@@ -328,7 +330,11 @@ fn with_codes(cx: Cx<Regs>, pins: &Pins, lines: &mut Lines<Regs>) -> Result<(), 
 /// Read the data lines that EDM selects.
 fn data(cx: Cx<Regs>, pins: &Pins, lines: &mut Lines<Regs>) -> u32 {
     let bits = cx.regs(|regs| regs.capture.bits());
-    let window = if lines.is_u585 { DATA_U585 } else { DATA };
+    let window = match lines.line {
+        Line::U545 => DATA,
+        Line::U585 => DATA_U585,
+        Line::U595 => DATA_U595,
+    };
     lines.bus_read(&pins.data[..bits as usize], window)
 }
 

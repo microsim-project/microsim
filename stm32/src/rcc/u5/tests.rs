@@ -86,7 +86,8 @@ pub fn assert_khz(mcu: &mut Standalone, expected: u64) {
 pub fn one_wait_state(mcu: &mut Standalone) {
     mcu.write(FLASH_ACR, Size::Word, 1).unwrap();
     // RAMCFGEN, section 11.8.29.
-    write(mcu, reg::AHB1ENR, 0xD000_0100 | 1 << 17).unwrap();
+    let enabled = read(mcu, reg::AHB1ENR);
+    write(mcu, reg::AHB1ENR, enabled | 1 << 17).unwrap();
     for control in [0x4002_6000, 0x4002_6040] {
         mcu.write(control, Size::Word, 1 << 16).unwrap();
     }

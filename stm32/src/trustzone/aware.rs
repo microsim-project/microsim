@@ -113,10 +113,15 @@ impl State {
             Some((line, port_of(&format!("GPIO{port}"))?, pin.parse().ok()?))
         });
         state.lines = lines.collect();
+        let has_memory = |(.., owner): &(u32, u32, Owner)| match owner {
+            Owner::Sram(2) => chip.sram3.is_some(),
+            Owner::Sram(4) => chip.sram5.is_some(),
+            _ => true,
+        };
         let gates = chip.gates.iter();
         let owned = gates
             .filter_map(|gate| Some((gate.register, 1 << gate.bit, Owner::of(&gate.peripheral)?)));
-        state.clocks = owned.chain(MEMORY_CLOCKS).collect();
+        state.clocks = owned.chain(MEMORY_CLOCKS.into_iter().filter(has_memory)).collect();
         state
     }
 
@@ -240,6 +245,7 @@ mod rcc {
     pub const AHB1RSTR: u32 = 0x60;
     pub const AHB1ENR: u32 = 0x88;
     pub const AHB2ENR1: u32 = 0x8C;
+    pub const AHB2ENR2: u32 = 0x90;
     pub const AHB3ENR: u32 = 0x94;
     pub const AHB1SMENR: u32 = 0xB0;
     pub const SRDAMR: u32 = 0xD8;
@@ -258,14 +264,14 @@ mod rcc {
     const BANK: u32 = 0x24;
 }
 
-/// BKPSRAMEN, and SRAM1EN to SRAM4EN, sections 11.8.29, 11.8.30 and
-/// 11.8.32.
-const MEMORY_CLOCKS: [(u32, u32, Owner); 5] = [
+/// BKPSRAMEN, and SRAM1EN to SRAM5EN, sections 11.8.29 to 11.8.32.
+const MEMORY_CLOCKS: [(u32, u32, Owner); 6] = [
     (rcc::AHB1ENR, 1 << 28, Owner::BackupSram),
     (rcc::AHB1ENR, 1 << 31, Owner::Sram(0)),
     (rcc::AHB2ENR1, 1 << 30, Owner::Sram(1)),
     (rcc::AHB2ENR1, 1 << 31, Owner::Sram(2)),
     (rcc::AHB3ENR, 1 << 31, Owner::Sram(3)),
+    (rcc::AHB2ENR2, 1 << 31, Owner::Sram(4)),
 ];
 
 /// RTCAPBAMEN, LPGPIO1AMEN, LPDMA1AMEN and SRAM4AMEN of RCC_SRDAMR, section
@@ -475,6 +481,7 @@ mod pwr {
     pub const APCR: u32 = 0x4C;
     pub const PUCRA: u32 = 0x50;
     pub const PDCRJ: u32 = 0x9C;
+    pub const CR4: u32 = 0xA8;
 }
 
 // PWR_SECCFGR, section 10.10.13.
@@ -496,7 +503,7 @@ fn pwr_secure(offset: u32, shared: &Shared) -> u32 {
     let secure = state.pwr.secure;
     let all_if = |function: u32| if secure & function != 0 { u32::MAX } else { 0 };
     match offset {
-        pwr::CR1 | pwr::CR2 => all_if(LPMSEC),
+        pwr::CR1 | pwr::CR2 | pwr::CR4 => all_if(LPMSEC),
         // CSSF.
         pwr::SR => all_if(LPMSEC) & 1,
         pwr::CR3 | pwr::SVMCR => all_if(VDMSEC),

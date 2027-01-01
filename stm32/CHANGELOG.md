@@ -37,6 +37,16 @@ What changes for users of `microsim-stm32`.
   STM32U585, and for the STM32U575 as for the STM32U535. Both have USART2, COMP2
   with the window comparator, OPAMP2, SAI2, SDMMC2, OCTOSPI2, the ports F and I
   and four more filters in MDF1. UCPD1 is a fault.
+- Adds the STM32U595 and the STM32U5A5, in `stm32u595` and `stm32u5a5`, in all
+  packages of the datasheets, with up to 4 MiB of flash and 2.5 MiB of SRAM, and
+  as revision X or W. What the entries below say of the STM32U575 and STM32U585
+  holds for them, with the limits and delays of their own datasheets. Besides,
+  they have SRAM5, a DCACHE1 of four ways, and a finding for a change of HCLK by
+  more than 80 MHz at once in voltage range 1. USART6, I2C5, I2C6, ADC2, HSPI1
+  and the OTG_HS are not there yet.
+- STM32U575 and STM32U585: a comparator or an OPAMP with ANASWVDD clear or
+  BOOSTEN set is no finding any more, as only the STM32U535 and STM32U545 have
+  that erratum. It is one with VDDA below 2.4 V and both clear.
 - STM32U5: PWR_WUCR2 takes the bits of WUSELx that ST's
   `HAL_PWR_EnableWakeUpPin` writes to it besides the polarity, and RAMCFG_MxICR
   the SRAMBUSY of `HAL_RAMCFG_Init`, which were a fault.

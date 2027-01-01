@@ -57,7 +57,7 @@ fn bench_of(mut mcu: Standalone) -> Bench {
     mcu.volts_set(3.3);
     let mut b = Bench { mcu, sources: BTreeMap::new() };
     b.set(APB3ENR, COMPEN | SYSCFGEN).set(AHB3ENR, 1 << 2);
-    b.put(PWR_SVMCR, ASV).put(SYSCFG_CFGR1, ON_VDD);
+    b.put(PWR_SVMCR, ASV).set(SYSCFG_CFGR1, ON_VDD);
     b
 }
 

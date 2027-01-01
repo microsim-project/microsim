@@ -107,7 +107,7 @@ use crate::rtc::{ALARM_TRIGGERS, WAKE_UP};
 use crate::trigger::exti_pin;
 use crate::trustzone::canonical;
 use crate::{
-    Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, dmamux, fsmc,
+    Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, dmamux, fsmc, u5,
 };
 
 mod arbiter;
@@ -477,6 +477,11 @@ const GPDMA_TRIGGERS: &[(u32, &str)] = &[
     (58, adc1::AWD[0]),
 ];
 
+/// Those that table 139 has "only available on STM32U59x/5Ax/5Fx/5Gx", of which
+/// the DMA2D's have no model.
+const GPDMA_TRIGGERS_U595: &[(u32, &str)] =
+    &[(44, "TIM3_TRGO"), (45, "TIM4_TRGO"), (46, "TIM5_TRGO")];
+
 /// Those of table 150.
 const LPDMA_TRIGGERS: &[(u32, &str)] = &[
     (8, "LPTIM1_CH1"),
@@ -524,6 +529,8 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
     } else {
         (16, GPDMA_REQUESTS, GPDMA_TRIGGERS)
     };
+    let more =
+        if !lpdma && u5::Line::of(chip) == u5::Line::U595 { GPDMA_TRIGGERS_U595 } else { &[] };
     assert_eq!(description.interrupts.len(), count, "a DMA has an interrupt for each channel");
     // An MDF has the filters that it has interrupts for.
     let is_on_chip = |(_, name, request): &&(u32, &str, &str)| {
@@ -550,7 +557,7 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
     });
     let requests = requests.collect();
     let mut signals: Vec<_> =
-        triggers.iter().map(|&(id, signal)| (id, signal.to_owned())).collect();
+        triggers.iter().chain(more).map(|&(id, signal)| (id, signal.to_owned())).collect();
     signals.extend(events(lpdma).into_iter().map(|(id, dma, x)| (id, event_of(dma, x))));
     let triggers =
         signals.iter().filter_map(|(id, signal)| Some((*id, cx.signal_of_chip(signal)?)));

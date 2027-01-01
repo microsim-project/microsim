@@ -2,7 +2,8 @@
 //!
 //! The files cite their sources: the reference manual RM0456 and the
 //! datasheet of each chip: DS14217 for the STM32U535xx, DS14216 for the
-//! STM32U545xx, DS13737 for the STM32U575xx and DS13086 for the STM32U585xx.
+//! STM32U545xx, DS13737 for the STM32U575xx, DS13086 for the STM32U585xx,
+//! DS13633 for the STM32U595xx and DS13543 for the STM32U5A5xx.
 //!
 //! The series has a Cortex-M33 core, so its chips are built as a
 //! [`v8m::Mcu`](microsim_arm::v8m::Mcu).
@@ -100,6 +101,8 @@ const STM32U535_FILE: &str = include_str!("../chips/u5/stm32u535.toml");
 const STM32U545_FILE: &str = include_str!("../chips/u5/stm32u545.toml");
 const STM32U575_FILE: &str = include_str!("../chips/u5/stm32u575.toml");
 const STM32U585_FILE: &str = include_str!("../chips/u5/stm32u585.toml");
+const STM32U595_FILE: &str = include_str!("../chips/u5/stm32u595.toml");
+const STM32U5A5_FILE: &str = include_str!("../chips/u5/stm32u5a5.toml");
 
 /// A chip of the series, from its chip file `chip` and the series' family
 /// and kind files.
@@ -125,6 +128,16 @@ pub fn stm32u575() -> Result<Chip, Error> {
 /// The STM32U585xx, as its description files give it.
 pub fn stm32u585() -> Result<Chip, Error> {
     load(STM32U585_FILE)
+}
+
+/// The STM32U595xx, as its description files give it.
+pub fn stm32u595() -> Result<Chip, Error> {
+    load(STM32U595_FILE)
+}
+
+/// The STM32U5A5xx, as its description files give it.
+pub fn stm32u5a5() -> Result<Chip, Error> {
+    load(STM32U5A5_FILE)
 }
 
 /// What [`extras`] gives.
@@ -235,7 +248,7 @@ fn extras(kind: &str) -> Extras {
         "sai" => (&[], sai::SIGNALS),
         "sdmmc" => (&[], sdmmc::SIGNALS),
         "pwr" => (pwr::u5::EXTRA_REGISTERS, &[]),
-        "ramcfg" => (ramcfg::SRAM3_REGISTERS, &[]),
+        "ramcfg" => (ramcfg::EXTRA_REGISTERS, &[]),
         "rcc" => (&[], &[("MCO", Direction::Out)]),
         "spi" => (&[], spi::u5::SIGNALS),
         "tim1" => (&[], timer::u5::TIM1_SIGNALS),
@@ -399,7 +412,7 @@ impl Family {
         unique_id: Some(signature::U5),
         memory_map: MemoryMap::U5,
         memories_add: |chip, cx| {
-            cx.shared.u5.is_u585 = chip.peripheral("OCTOSPIM").is_some();
+            cx.shared.u5.line = Line::of(chip);
             backup_sram::add(chip, cx);
             ramcfg::ecc::add(chip, cx);
         },
@@ -412,8 +425,8 @@ impl Family {
 #[doc(hidden)]
 #[derive(Clone, Debug)]
 pub struct State {
-    /// What [`is_u585`] says.
-    pub is_u585: bool,
+    /// The line of the chip.
+    pub(crate) line: Line,
     /// The clocks that the U5's LPTIMs count.
     pub counted: rcc::u5::kernels::Counted,
     /// ADC1's sampling phases on the U5: it tells ADC4.
@@ -473,18 +486,52 @@ pub struct State {
     pub aware: aware::State,
 }
 
-/// Whether the chip has the electrical characteristics of DS13086 rev 10 and
-/// DS13737 rev 10, which agree, as the STM32U575 and STM32U585. The others have
-/// those of DS14216 rev 5 and DS14217 rev 5.
-pub(crate) fn is_u585(cx: &BusCx) -> bool {
-    cx.shared::<Shared>().u5.is_u585
+/// A line of the series: the chips that share an errata sheet, and whose
+/// datasheets have the same electrical characteristics.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Line {
+    /// The STM32U535 and STM32U545: ES0587 rev 6, DS14217 rev 5 and DS14216 rev
+    /// 5.
+    #[default]
+    U545,
+    /// The STM32U575 and STM32U585: ES0499 rev 12, DS13737 rev 10 and DS13086
+    /// rev 10.
+    U585,
+    /// The STM32U595 and STM32U5A5: ES0553 rev 6, DS13633 rev 3 and DS13543 rev
+    /// 3.
+    U595,
+}
+
+impl Line {
+    /// That of `chip`.
+    pub fn of(chip: &Description) -> Line {
+        if chip.sram5.is_some() {
+            Line::U595
+        } else if chip.peripheral("OCTOSPIM").is_some() {
+            Line::U585
+        } else {
+            Line::U545
+        }
+    }
+}
+
+/// The line of the chip.
+pub(crate) fn line(cx: &BusCx) -> Line {
+    cx.shared::<Shared>().u5.line
+}
+
+impl Context<'_, '_> {
+    /// Whether the chip is of one of the silicon revisions `names` of `line`.
+    pub(crate) fn is_revision_of(&self, line: Line, names: &[&str]) -> bool {
+        self.shared.u5.line == line && self.is_revision(names)
+    }
 }
 
 impl State {
     /// As after a power-on reset.
     pub(crate) fn new() -> State {
         State {
-            is_u585: false,
+            line: Line::default(),
             wakes_on_hsi16: false,
             sysclk_in_stop: None,
             counted: rcc::u5::kernels::Counted::default(),

@@ -20,6 +20,7 @@ use microsim_core::{Finding, PeripheralFault};
 use super::{BY, CCK0DIR, CCK0EN, CCK1DIR, CCK1EN, CCKDIV, Enable, Kind, Regs, field, undefined};
 use crate::trigger::Triggers;
 use crate::u5;
+use crate::u5::Line;
 
 // MDF_SITFxCR, sections 39.8.3 and 40.8.3.
 pub const SITFEN: u32 = 1 << 0;
@@ -422,20 +423,20 @@ async fn changed_within(cx: Cx<Regs>, net: NetId, count: u32) -> bool {
 /// and whether the clock is the generator's own.
 async fn spi(cx: Cx<Regs>, index: usize, (net, is_own): (NetId, bool)) {
     let (kind, threshold) = cx.regs(|regs| (regs.kind, field(regs.paths[index].serial.cr, STH)));
-    let is_u585 = cx.access(|_, bus| u5::is_u585(bus));
+    let line = cx.access(|_, bus| u5::line(bus));
     let setup = match (kind, is_own) {
         (Kind::Adf, true) => 5_500,
         (Kind::Adf, false) => 4_500,
         (Kind::Mdf, true) => 3_500,
         (Kind::Mdf, false) => 1_500,
     };
-    let hold = match (kind, is_own, is_u585) {
-        (Kind::Adf | Kind::Mdf, true, false) => 3_000,
-        (Kind::Adf, false, false) | (Kind::Mdf, true, true) => 1_500,
-        (Kind::Mdf, false, false) => 2_500,
-        (Kind::Adf, true, true) => 0,
-        (Kind::Adf, false, true) => 1_000,
-        (Kind::Mdf, false, true) => 500,
+    let hold = match (line, kind, is_own) {
+        (Line::U545, _, true) => 3_000,
+        (Line::U545, Kind::Mdf, false) => 2_500,
+        (Line::U545, Kind::Adf, false) | (Line::U585 | Line::U595, Kind::Mdf, true) => 1_500,
+        (Line::U585 | Line::U595, Kind::Mdf, false) => 500,
+        (Line::U585 | Line::U595, Kind::Adf, true) | (Line::U595, Kind::Adf, false) => 0,
+        (Line::U585, Kind::Adf, false) => 1_000,
     };
     let mut reader = Reader::new(cx, index, [setup, hold]);
     let fastest = processed_time(cx, 4).max(Time::from_ns(40));

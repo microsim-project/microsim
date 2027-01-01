@@ -217,3 +217,26 @@ fn the_registers_of_a_chip_with_one_comparator_end_before_comp2() {
     assert!(super::bench().mcu.read(SECOND, Size::Word).is_err());
     assert_eq!(bench().get(SECOND), 0);
 }
+
+/// RM0456 rev 7 table 132: the switches need VDD or the booster with VDDA below
+/// 2.4 V. ES0499 rev 12 and ES0553 rev 6 do not have the erratum of ES0587 rev
+/// 6 section 2.8.1.
+#[test]
+fn the_analog_switches_need_a_supply_at_a_low_vdda_only() {
+    for device in [stm32u585::device(), crate::stm32u595::device()] {
+        for (vdda, cfgr1, is_finding) in
+            [(3.3, 0, false), (2.0, 0, true), (2.0, ON_VDD, false), (2.0, BOOSTER, false)]
+        {
+            let config = Config::new(device).params(Param::Typical).skip_start_up();
+            let mut b = bench_of(of(config));
+            b.set(AHB2ENR1, 0b11).put(GPIOB, !0);
+            b.mcu.sim.allow(FindingKind::SetupTime);
+            let others = b.get(SYSCFG_CFGR1) & !ON_VDD;
+            b.mcu.volts_set(vdda);
+            b.volts("PB4", 1.0).volts("PB7", 0.5).put(SYSCFG_CFGR1, others | cfgr1);
+            b.put(SECOND, PB7 | EN).after(Time::from_us(10));
+            let found = b.mcu.sim.findings().iter().any(|finding| finding.by.contains("2.4 V"));
+            assert_eq!(found, is_finding, "{vdda} V {cfgr1:#x}: {:?}", b.kinds());
+        }
+    }
+}

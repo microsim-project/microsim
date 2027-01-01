@@ -39,7 +39,7 @@ use microsim_core::sim::Time;
 use microsim_core::sim::net::Drive;
 
 use super::{LPMS, Pwr, RRSB, refused};
-use crate::memory_map::{SRAM1_PAGE, SRAM2_PAGE_1, sram3_pages};
+use crate::memory_map::{SRAM1_PAGE, SRAM2_PAGE_1, sram3_pages, sram5_pages};
 use crate::pwr::Standby;
 use crate::ramcfg::ecc;
 use crate::{Context, Description, Shared};
@@ -91,28 +91,43 @@ impl WakeUpTimes {
 #[derive(Clone, Copy, Debug)]
 pub struct Sram {
     pub base: u32,
-    /// The bit of PWR_CR2 that switches its supply off in Stop mode.
-    pub stop_off: u32,
+    /// The bit of PWR_CR2, or 32 places above it of PWR_CR4, that switches its
+    /// supply off in Stop mode.
+    pub stop_off: u64,
     /// The bit of PWR_CR1 that keeps its supply in Standby and in Stop 3, if it
     /// is a page of SRAM2.
     pub standby_on: u32,
+}
+
+/// The bit of a page for [`Sram::stop_off`], in a memory whose first `count`
+/// pages have theirs in PWR_CR2 from `low` up, and the others in PWR_CR4 from
+/// `high` up: sections 10.10.2 and 10.10.41.
+fn page_bit(page: usize, count: usize, low: usize, high: usize) -> u64 {
+    1 << if page < count { low + page } else { 32 + high + page - count }
 }
 
 /// The SRAMs that may lose their supply.
 pub fn srams(chip: &Description) -> Vec<Sram> {
     let (sram1, size) = chip.ram;
     let sram1 = (sram1..sram1 + size).step_by(SRAM1_PAGE as usize).enumerate();
-    let sram1 = sram1.map(|(page, base)| Sram { base, stop_off: 1 << page, standby_on: 0 });
+    let sram1 =
+        sram1.map(|(page, base)| Sram { base, stop_off: page_bit(page, 3, 0, 0), standby_on: 0 });
     let (sram2, _) = chip.sram2.expect("a U5 has SRAM2");
     let sram2 = [
         Sram { base: sram2, stop_off: 1 << 4, standby_on: 1 << 5 },
         Sram { base: sram2 + SRAM2_PAGE_1, stop_off: 1 << 5, standby_on: 1 << 6 },
     ];
     let sram3 = sram3_pages(chip).enumerate();
-    let sram3 =
-        sram3.map(|(page, (_, base))| Sram { base, stop_off: 1 << (16 + page), standby_on: 0 });
+    let sram3 = sram3.map(|(page, (_, base))| Sram {
+        base,
+        stop_off: page_bit(page, 8, 16, 10),
+        standby_on: 0,
+    });
+    let sram5 = sram5_pages(chip).enumerate();
+    let sram5 =
+        sram5.map(|(page, (_, base))| Sram { base, stop_off: 1 << (48 + page), standby_on: 0 });
     let sram4 = chip.sram4.map(|(base, _)| Sram { base, stop_off: 1 << 6, standby_on: 0 });
-    sram1.chain(sram2).chain(sram3).chain(sram4).collect()
+    sram1.chain(sram2).chain(sram3).chain(sram4).chain(sram5).collect()
 }
 
 /// The reset that the mode `cr1` selects is left by, if it is Standby or

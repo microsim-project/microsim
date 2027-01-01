@@ -7,7 +7,8 @@ use microsim_core::{ComponentFault, Fault};
 use super::*;
 use crate::octospi::tests::{Bench, READER, WINDOW, bench, ccr, chip, what, word};
 use crate::octospi::{self, reg as ospi};
-use crate::rcc::u5::tests::pass;
+use crate::rcc::u5::tests::{of, pass};
+use crate::{Config, stm32u595};
 
 /// RM0456 rev 7 table 6, and RCC_AHB1ENR (section 11.8.30).
 const DCACHE1: u32 = 0x4003_1400;
@@ -223,6 +224,53 @@ fn a_third_line_replaces_the_one_used_longest_ago() {
                 assert_eq!(b.reads(Size::Word, &[address]), [ERASED], "{reads:x?}");
             }
         }
+    }
+}
+
+/// The STM32U59x and STM32U5Ax have four ways, and 128 lines a way of 32 bytes,
+/// so an index comes again every 4 Kbytes. The fifth line with an index
+/// replaces the one that the tree points at.
+///
+/// RM0456 rev 7 table 91 and section 9.4.6, pLRU-t.
+#[test]
+fn a_fifth_line_replaces_the_one_of_the_tree_in_four_ways() {
+    let lines = [0x040, 0x1040, 0x2040, 0x3040];
+    for (again, replaced) in [
+        // The tree has the lines take the ways 0, 2, 1 and 3.
+        (&[][..], 0),
+        // The other half, and there the line that was used first.
+        (&[0], 1),
+        (&[0, 2], 1),
+        (&[2, 1], 0),
+        (&[0, 1], 2),
+    ] {
+        let reads = lines.into_iter().chain(again.iter().map(|&way: &usize| lines[way]));
+        let mut cache = Lines { is_enabled: true, ..Lines::new(Geometry::LARGE) };
+        // Others take no line of these, and the last is of the next line.
+        for address in reads.chain([0x4040, 0x4020, 0x5060]) {
+            cache.read(address, 4, 1).unwrap();
+        }
+        for (way, address) in lines.into_iter().enumerate() {
+            // A line that is not there has no other data.
+            let is_replaced = cache.clone().read(address, 4, 2).is_ok();
+            assert_eq!(is_replaced, way == replaced, "{again:?} {address:#x}");
+            assert!(cache.clone().read(address + 0x10, 4, 2).is_ok());
+        }
+    }
+}
+
+/// RM0456 rev 7 section 9.7.9: "bit 4 is reserved on the STM32U59x/5Ax", whose
+/// lines have 32 bytes.
+#[test]
+fn a_range_is_of_lines_of_32_bytes_on_the_u595() {
+    let mut mcu = of(Config::new(stm32u595::device()));
+    let enabled = mcu.read(AHB1ENR, Size::Word).unwrap();
+    mcu.write(AHB1ENR, Size::Word, enabled | 1 << 30).unwrap();
+    for (offset, value, kept) in
+        [(reg::CMDRSADDRR, 0x9000_0030, 0x9000_0020), (reg::CMDREADDRR, 0x9000_01FF, 0x9000_01E0)]
+    {
+        mcu.write(DCACHE1 + offset, Size::Word, value).unwrap();
+        assert_eq!(mcu.read(DCACHE1 + offset, Size::Word), Ok(kept));
     }
 }
 

@@ -61,6 +61,7 @@ use crate::ramcfg::ecc;
 use crate::rcc::lsco::lsco_pin_give;
 use crate::rcc::{RTC_DOMAIN_RESET, RtcClock, RtcDomain};
 use crate::tamp::u5::ERASE;
+use crate::u5::Line;
 use crate::{Context, Description, Shared};
 
 pub const LSEON: u32 = 1 << 0;
@@ -157,7 +158,7 @@ impl Backup {
     pub fn new(chip: &Description, cx: &mut Context) -> Self {
         let net = cx.signal(RTC_DOMAIN_RESET);
         let driver = cx.sim.driver_add(net, Electrical::PLACEHOLDER);
-        let is_revision_x = cx.is_revision(&["X"]);
+        let is_revision_x = cx.is_revision_of(Line::U585, &["X"]);
         let erased = is_revision_x.then(|| {
             let sram2 = chip.sram2.map(|(base, _)| base).expect("a U5 has SRAM2");
             ([sram2, sram2 + SRAM2_PAGE_1], chip.peripheral("PKA").map(|pka| pka.base))

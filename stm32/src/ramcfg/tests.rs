@@ -11,6 +11,7 @@ use crate::rcc::u5::tests::{chip, pass, refusal_of};
 use crate::stm32u545::{Config, PART, Param, Standalone, device};
 
 mod sram3;
+mod sram5;
 
 const RAMCFG: u32 = 0x4002_6000;
 const RCC: u32 = 0x4602_0C00;
@@ -197,7 +198,8 @@ fn erasable() -> Standalone {
 }
 
 fn clock(mcu: &mut Standalone) {
-    mcu.write(RCC_AHB1ENR, Size::Word, 0xD002_0100).unwrap();
+    let enabled = mcu.read(RCC_AHB1ENR, Size::Word).unwrap();
+    mcu.write(RCC_AHB1ENR, Size::Word, enabled | 1 << 17).unwrap();
     mcu.write(RCC_AHB3ENR, Size::Word, 1 << 31 | 1 << 2).unwrap();
 }
 

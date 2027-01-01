@@ -6,6 +6,7 @@ use microsim_core::peripheral::task::Cx;
 use microsim_core::sim::Time;
 use microsim_core::sim::net::NetId;
 
+use crate::u5::Line;
 use crate::{Shared, u5};
 
 /// How long an input holds its level before and after an edge that reads it.
@@ -20,8 +21,8 @@ pub(super) struct Lines<R: 'static> {
     cx: Cx<R>,
     clock: NetId,
     by: &'static str,
-    /// What [`u5::is_u585`] says.
-    pub is_u585: bool,
+    /// The line of the chip.
+    pub line: Line,
     /// The level of the clock, as last known.
     level: Option<bool>,
     /// When it last fell and rose.
@@ -33,8 +34,8 @@ pub(super) struct Lines<R: 'static> {
 impl<R: 'static> Lines<R> {
     pub fn new(cx: Cx<R>, clock: NetId, by: &'static str) -> Lines<R> {
         let level = cx.level(clock).bit();
-        let is_u585 = cx.access(|_, bus| u5::is_u585(bus));
-        Lines { cx, clock, by, is_u585, level, edges: [None; 2], read: Vec::new() }
+        let line = cx.access(|_, bus| u5::line(bus));
+        Lines { cx, clock, by, line, level, edges: [None; 2], read: Vec::new() }
     }
 
     pub fn time(&self) -> Time {

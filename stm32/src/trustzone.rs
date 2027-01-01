@@ -43,8 +43,8 @@ use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Rights, 
 use self::aware::Aware;
 use crate::front::{Filter, Front};
 use crate::gtzc::{self, Source};
-use crate::memory_map::{SRAM1_PAGE, SRAM1_PAGES, SRAM2_PAGE_1, sram3_pages};
-use crate::ramcfg::access::{SRAM1, SRAM2, SRAM3, SRAM4, regions};
+use crate::memory_map::{SRAM1_PAGE, SRAM1_PAGES, SRAM2_PAGE_1, sram3_pages, sram5_pages};
+use crate::ramcfg::access::{SRAM1, SRAM2, SRAM3, SRAM4, SRAM5, regions};
 use crate::ramcfg::ecc;
 use crate::{Context, Description, PeripheralDescription, Shared, backup_sram};
 
@@ -117,7 +117,7 @@ pub(crate) fn memories_alias(chip: &Description, cx: &mut Context) {
         .into_iter()
         .flat_map(|(base, _)| [("sram2 page 1", base), ("sram2 page 2", base + SRAM2_PAGE_1)]);
     let on_c_bus = chip.family.memory_map.sram_alias;
-    for (name, base) in sram1.chain(sram2).chain(sram3_pages(chip)) {
+    for (name, base) in sram1.chain(sram2).chain(sram3_pages(chip)).chain(sram5_pages(chip)) {
         cx.secure_alias(name, base);
         if let Some(start) = on_c_bus {
             cx.secure_alias(name, start + (base - chip.ram.0));
@@ -325,7 +325,8 @@ pub(crate) fn srams_add(chip: &Description, cx: &mut Context) {
     // SRAM2 and SRAM3 with ECC and the backup SRAM have models, which take the
     // accesses that the memory does not.
     let regions = regions(chip);
-    let mut without_model = vec![(&regions[SRAM1][..], true), (&regions[SRAM4], false)];
+    let mut without_model =
+        vec![(&regions[SRAM1][..], true), (&regions[SRAM4], false), (&regions[SRAM5], true)];
     if !ecc::is_on(SRAM2, &cx.options) {
         without_model.push((&regions[SRAM2], true));
     }

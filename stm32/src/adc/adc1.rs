@@ -77,8 +77,9 @@
 //! masks. A result outside the window of LTRx and HTRx, 14 bits or the
 //! oversampler's sum, sets AWDx and the signal of [`AWD`], which stays high
 //! until a conversion is inside again or ADDIS. One of a channel that is not
-//! guarded drives it low too (ES0587 rev 6 section 2.5.1). AWDFILT1 has AWD1
-//! wait for several results outside, and its signal not.
+//! guarded drives it low too (ES0587 rev 6 section 2.5.1, ES0499 rev 12 section
+//! 2.8.1), but on the STM32U595 and STM32U5A5. AWDFILT1 has AWD1 wait for
+//! several results outside, and its signal not.
 // TODO: measure on hardware: how long after the end of a conversion the signal
 // changes (the model: no time), and whether AWDFILT1 holds it back.
 //!
@@ -127,6 +128,7 @@ use crate::gate::{self, Gate, Hold};
 use crate::limits::{StartUp, Started};
 use crate::rcc::lanes;
 use crate::trigger::{self, Triggers};
+use crate::u5::{self, Line};
 use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, mdf};
 
 /// Offsets of the registers: sections 33.6 and 33.7.
@@ -1242,9 +1244,12 @@ impl Regs {
     ) -> Result<(), PeripheralFault> {
         for which in 0..3 {
             if !self.is_guarded(which, job.group, Some(job.channel)) {
-                // ES0587 rev 6 section 2.5.1: the signal "is also reset at the
-                // end of conversion of non-guarded channels".
-                self.wiring().outs.drive(which, false, cx);
+                // ES0587 rev 6 section 2.5.1 and ES0499 rev 12 section 2.8.1:
+                // the signal "is also reset at the end of conversion of
+                // non-guarded channels". ES0553 rev 6 does not have that.
+                if u5::line(cx) != Line::U595 {
+                    self.wiring().outs.drive(which, false, cx);
+                }
                 continue;
             }
             if self.masked[which] {

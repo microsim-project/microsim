@@ -11,6 +11,7 @@ use crate::stm32u545::{PART, Standalone, device};
 use crate::{Config, Param};
 
 mod u585;
+mod u595;
 
 /// RM0456 rev 7 table 6.
 const PWR: u32 = 0x4602_0800;
@@ -348,8 +349,8 @@ fn a_monitor_says_whether_its_supply_is_there() {
 #[test]
 fn what_pwr_does_not_model_is_refused() {
     for (offset, value, what) in [
-        (reg::CR1, 1 << 8, "switching off the power of an SRAM (PWR_CR1 SRAM1PD to SRAM4PD)"),
-        (reg::CR1, 1 << 11, "switching off the power of an SRAM (PWR_CR1 SRAM1PD to SRAM4PD)"),
+        (reg::CR1, 1 << 8, "switching off the power of an SRAM (PWR_CR1 SRAM1PD to SRAM5PD)"),
+        (reg::CR1, 1 << 11, "switching off the power of an SRAM (PWR_CR1 SRAM1PD to SRAM5PD)"),
         (reg::CR1, 1 << 10, "setting a reserved bit of PWR_CR1"),
         (reg::CR2, 1 << 8, "the ICACHE's SRAM switched off in Stop mode (PWR_CR2 ICRAMPDS)"),
         (reg::CR2, 1 << 3, "setting a reserved bit of PWR_CR2"),

@@ -91,7 +91,7 @@ use super::Standby;
 use super::pulls::Pulls;
 use crate::gate::Gate;
 use crate::gpio::{IO2SV_SET, ON_VDDIO2};
-use crate::u5::State;
+use crate::u5::{Line, State};
 use crate::{
     Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, gpio, ramcfg,
     reset,
@@ -127,6 +127,7 @@ mod reg {
     /// turn, up to PWR_PDCRJ.
     pub const PUCRA: u32 = 0x50;
     pub const PDCRJ: u32 = 0x9C;
+    pub const CR4: u32 = 0xA8;
 }
 
 // PWR_CR1, section 10.10.1.
@@ -136,6 +137,8 @@ const ULPMEN: u32 = 1 << 7;
 /// SRAM1PD, SRAM2PD and SRAM4PD, and SRAM3PD on a chip with SRAM3.
 const SRAM_PD: u32 = 0b1011 << 8;
 const SRAM3PD: u32 = 1 << 10;
+/// On a chip with SRAM5.
+const SRAM5PD: u32 = 1 << 12;
 
 // PWR_CR2, section 10.10.2.
 /// SRAM1PDS1 to SRAM1PDS3, SRAM2PDS1, SRAM2PDS2 and SRAM4PDS.
@@ -151,6 +154,11 @@ const DMA2DRAMPDS: u32 = 1 << 10;
 const SRAM4FWU: u32 = 1 << 13;
 const FLASHFWU: u32 = 1 << 14;
 const SRDRUN: u32 = 1 << 31;
+
+// PWR_CR4, section 10.10.41, on a chip with SRAM5.
+/// SRAM1PDS4 to SRAM1PDS12, SRAM3PDS9 to SRAM3PDS13 and SRAM5PDS1 to
+/// SRAM5PDS13.
+const LARGE_SRAM_PDS: u32 = 0x1FF | 0x1F << 10 | 0x1FFF << 16;
 
 // PWR_CR3, section 10.10.3.
 const REGSEL: u32 = 1 << 1;
@@ -262,13 +270,17 @@ pub const REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "PDCRH", offset: reg::PUCRA + 0x3c, reset: Some(0) },
 ];
 
-/// Those of UCPD1 and of the ports, which only some chips have.
+/// Those of UCPD1, of the ports and of the larger SRAMs, which only some chips
+/// have.
 pub const EXTRA_REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "UCPDR", offset: reg::UCPDR, reset: Some(0) },
     ModelledRegister { name: "PUCRF", offset: reg::PUCRA + 0x28, reset: Some(0) },
     ModelledRegister { name: "PDCRF", offset: reg::PUCRA + 0x2c, reset: Some(0) },
     ModelledRegister { name: "PUCRI", offset: reg::PUCRA + 0x40, reset: Some(0) },
     ModelledRegister { name: "PDCRI", offset: reg::PUCRA + 0x44, reset: Some(0) },
+    ModelledRegister { name: "PUCRJ", offset: reg::PUCRA + 0x48, reset: Some(0) },
+    ModelledRegister { name: "PDCRJ", offset: reg::PDCRJ, reset: Some(0) },
+    ModelledRegister { name: "CR4", offset: reg::CR4, reset: Some(0) },
 ];
 
 /// The booster of the core's supply, as PWR and RCC share it.
@@ -369,6 +381,7 @@ pub struct Pwr {
     regulators: [Regulator; 2],
     cr1: u32,
     cr2: u32,
+    cr4: u32,
     svmcr: u32,
     monitors: Monitors,
     vos: u32,
@@ -391,6 +404,7 @@ pub struct Pwr {
     srams: Vec<standby::Sram>,
     /// The bits of PWR_CR2 that switch off SRAMs of the chip in Stop mode.
     srams_off: u32,
+    has_sram5: bool,
     /// The address and the size of the backup SRAM.
     backup_sram: Option<(u32, u32)>,
     /// PWR_UCPDR's UCPD_DBDIS, and whether the chip has UCPD1.
@@ -446,6 +460,7 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         regulators: [Regulator::ldo(cx), Regulator::smps(cx)],
         cr1: 0,
         cr2: 0,
+        cr4: 0,
         svmcr: 0,
         monitors: Monitors::new(chip, cx),
         vos: 0,
@@ -461,13 +476,16 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         standby_times: standby::WakeUpTimes::new(cx),
         srams: standby::srams(chip),
         srams_off: SRAM_PDS | if chip.sram3.is_some() { SRAM3_PDS } else { 0 },
+        has_sram5: chip.sram5.is_some(),
         backup_sram: chip.backup_sram,
         bren: false,
         backup_reset_at: Time::ZERO,
         standby: Standby::No,
         shutdown: false,
         requests: false,
-        may_lock_up: cx.is_revision(&["Z", "W"]),
+        may_lock_up: cx.is_revision_of(Line::U545, &["Z"])
+            || cx.is_revision_of(Line::U585, &["W"])
+            || cx.is_revision_of(Line::U595, &["X"]),
         has_ucpd: chip.peripheral("UCPD1").is_some(),
         ucpd_dbdis: false,
         has_pka: chip.peripheral("PKA").is_some(),
@@ -529,6 +547,7 @@ impl Pwr {
         let modelled = match offset & !3 {
             offset @ reg::PUCRA..=reg::PDCRJ => self.pulls.bits(offset - reg::PUCRA).is_some(),
             reg::UCPDR => self.has_ucpd,
+            reg::CR4 => self.has_sram5,
             offset => REGISTERS.iter().any(|register| register.offset == offset),
         };
         if !modelled {
@@ -593,8 +612,11 @@ impl Pwr {
     /// Take a new PWR_CR1, section 10.10.1.
     fn cr1_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let has_sram3 = self.srams_off & SRAM3_PDS != 0;
-        if value & SRAM_PD != 0 || has_sram3 && value & SRAM3PD != 0 {
-            return refused("switching off the power of an SRAM (PWR_CR1 SRAM1PD to SRAM4PD)");
+        if value & SRAM_PD != 0
+            || has_sram3 && value & SRAM3PD != 0
+            || self.has_sram5 && value & SRAM5PD != 0
+        {
+            return refused("switching off the power of an SRAM (PWR_CR1 SRAM1PD to SRAM5PD)");
         }
         if value & !(LPMS | RRSB | ULPMEN) != 0 {
             return refused("setting a reserved bit of PWR_CR1");
@@ -648,6 +670,20 @@ impl Pwr {
         }
         self.cr2 = value;
         Ok(())
+    }
+
+    /// Take a new PWR_CR4, section 10.10.41.
+    fn cr4_write(&mut self, value: u32) -> Result<(), PeripheralFault> {
+        if value & !LARGE_SRAM_PDS != 0 {
+            return refused("setting a reserved bit of PWR_CR4");
+        }
+        self.cr4 = value;
+        Ok(())
+    }
+
+    /// The bits of PWR_CR2, and above them those of PWR_CR4.
+    fn powers_off(&self) -> u64 {
+        u64::from(self.cr2) | u64::from(self.cr4) << 32
     }
 
     /// Take a new PWR_SVMCR, section 10.10.5.
@@ -757,6 +793,7 @@ impl MemoryMapped for Pwr {
         Ok(match offset {
             reg::CR1 => self.cr1,
             reg::CR2 => self.cr2,
+            reg::CR4 => self.cr4,
             reg::CR3 => flag(REGSEL, self.smps) | flag(FSTEN, self.fsten),
             reg::SVMCR => self.svmcr,
             reg::VOSR => {
@@ -801,6 +838,7 @@ impl MemoryMapped for Pwr {
         match offset {
             reg::CR1 => self.cr1_write(value, cx),
             reg::CR2 => self.cr2_write(value),
+            reg::CR4 => self.cr4_write(value),
             reg::CR3 => self.cr3_write(value, cx),
             reg::SVMCR => self.svmcr_write(value, cx),
             reg::VOSR => self.vosr_write(value, cx),
@@ -915,7 +953,7 @@ impl Peripheral for Pwr {
         self.is_stopped = false;
         cx.drive(self.pins_off, Drive::Low);
         self.bus_clocks.iter_mut().for_each(|clock| clock.switch(true, cx));
-        (self.cr2, self.svmcr, self.vos) = (0, 0, 0);
+        (self.cr2, self.cr4, self.svmcr, self.vos) = (0, 0, 0, 0);
         self.valid.iter().for_each(|&(driver, _)| cx.drive(driver, Drive::Low));
         self.regulator_at = Time::ZERO;
         // Section 10.10.9: "System reset: not affected".

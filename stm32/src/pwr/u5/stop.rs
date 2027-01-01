@@ -240,7 +240,7 @@ impl Pwr {
             let is_off = if mode == STOP_3 && sram.standby_on != 0 {
                 self.cr1 & sram.standby_on == 0
             } else {
-                self.cr2 & sram.stop_off != 0
+                self.powers_off() & sram.stop_off != 0
             };
             if is_off {
                 ecc::power_off(sram.base, cx);
@@ -296,14 +296,15 @@ impl Pwr {
     /// Report a reset out of Stop 2 mode on the LDO with a RAM switched off,
     /// which may lock the chip until its supply is taken away.
     ///
-    /// ES0587 rev 6 section 2.2.12, on revision Z only, and ES0499 rev 12
-    /// section 2.2.22, on revision W only (table 3 of both).
+    /// ES0587 rev 6 section 2.2.12, on revision Z only, ES0499 rev 12 section
+    /// 2.2.22, on revision W only, and ES0553 rev 6 section 2.2.10, on
+    /// revision X only (table 3 of each).
     pub(super) fn stop_2_reset_check(&self, cx: &mut BusCx) {
         let rams = self.srams_off | PRAMPDS | DC1RAMPDS | PKARAMPDS | DMA2DRAMPDS;
-        let has_ram_off = self.cr2 & rams != 0;
+        let has_ram_off = self.cr2 & rams != 0 || self.cr4 != 0;
         if self.may_lock_up && self.cr1 & LPMS == STOP_2 && !self.smps && has_ram_off {
             let by = "a reset in Stop 2 mode with a RAM off (ES0587 rev 6 section 2.2.12, \
-                      ES0499 rev 12 section 2.2.22)";
+                      ES0499 rev 12 section 2.2.22, ES0553 rev 6 section 2.2.10)";
             cx.report(Finding::erratum(cx.clock.time_of_edge(cx.cycle), by));
         }
     }

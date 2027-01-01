@@ -2,6 +2,7 @@
 //! NSS, SCK and MOSI. Its SCK runs at fPCLK / 8 unless a test says otherwise.
 
 use super::*;
+use crate::u5::Line;
 
 /// The bench with SPI1 as a target and the controller's pins, NSS high.
 pub struct Pair {
@@ -427,8 +428,13 @@ fn a_target_that_sends_has_a_slower_sck() {
             p.b.at(start + 100).clean();
         }
     }
-    let limit = |vdd, is_u585| super::super::target::fastest(Some(vdd), is_u585);
-    assert_eq!([2_699_999, 2_700_000].map(|vdd| limit(vdd, false)), [37_000_000, 35_500_000]);
-    // DS13086 rev 10 table 150.
-    assert_eq!([2_699_999, 2_700_000].map(|vdd| limit(vdd, true)), [41_500_000, 38_500_000]);
+    // DS13086 rev 10 table 150, and DS13633 rev 3 table 149.
+    for (line, limits) in [
+        (Line::U545, [37_000_000, 35_500_000]),
+        (Line::U585, [41_500_000, 38_500_000]),
+        (Line::U595, [37_000_000, 35_500_000]),
+    ] {
+        let limit = |vdd| super::super::target::fastest(Some(vdd), line);
+        assert_eq!([2_699_999, 2_700_000].map(limit), limits, "{line:?}");
+    }
 }

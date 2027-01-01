@@ -18,6 +18,7 @@ use crate::octospi::tests::{finding, what};
 use crate::rcc::u5::reg as rcc;
 use crate::rcc::u5::tests::{of, pass, read, write};
 use crate::stm32u545::{Config, Param, Standalone};
+use crate::u5;
 
 mod camera;
 mod codes;
@@ -86,6 +87,18 @@ fn bench() -> Bench {
 fn u585() -> Config {
     let part = Box::leak(Box::new(crate::stm32u585::part("STM32U585VIT").unwrap()));
     Config::new(part).params(Param::Typical).skip_start_up()
+}
+
+/// Such a chip of `line`.
+fn config_of(line: u5::Line) -> Config {
+    match line {
+        u5::Line::U545 => with_vref(),
+        u5::Line::U585 => u585(),
+        u5::Line::U595 => {
+            let part = Box::leak(Box::new(crate::stm32u595::part("STM32U595VJT").unwrap()));
+            Config::new(part).params(Param::Typical).skip_start_up()
+        }
+    }
 }
 
 /// The same board for the chip of `config`.

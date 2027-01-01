@@ -336,9 +336,9 @@ pub const SRAM3_MODELS: [&str; 2] = ["SRAM3", "SRAM3's check bits"];
 pub const SRAM3_ECC_PAGES: usize = 4;
 
 /// Add the ECC of SRAM3. "When the ECC is enabled for SRAM3, only the first 256
-/// Kbytes of SRAM3 are with ECC. The next 192 Kbytes for STM32U575/585 [...]
-/// are without ECC, and the last block is used to store the ECC, so cannot be
-/// used for application."
+/// Kbytes of SRAM3 are with ECC. The next 192 Kbytes for STM32U575/585 or 512
+/// Kbytes for STM32U59x/5Ax/5Fx/5Gx are without ECC, and the last block is used
+/// to store the ECC, so cannot be used for application."
 fn sram3_add(chip: &Description, alias: u32, cx: &mut Context) {
     let pages: Vec<_> = sram3_pages(chip).map(|(name, base)| (name, base, SRAM3_PAGE)).collect();
     let (coded, last) = (&pages[..SRAM3_ECC_PAGES], &pages[pages.len() - 1..]);

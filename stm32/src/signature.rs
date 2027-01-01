@@ -129,11 +129,12 @@ pub(crate) fn u5(device: &Description, voltages: &Voltages) -> Vec<(u32, u32)> {
         "WLCSP56_SMPS" => Some(0b11110),
         "UFBGA132" => Some(0b00011),
         "LQFP144" => Some(0b00100),
-        "UFBGA169" => Some(0b00111),
+        "UFBGA169" | "TFBGA169" => Some(0b00111),
         "WLCSP90_SMPS" => Some(0b01001),
         "UFBGA132_SMPS" => Some(0b01011),
         "LQFP144_SMPS" => Some(0b01100),
-        "UFBGA169_SMPS" => Some(0b01111),
+        "UFBGA169_SMPS" | "TFBGA169_SMPS" => Some(0b01111),
+        "WLCSP150_SMPS" => Some(0b11111),
         _ => None,
     };
     let package = package.map(|code| (0x0BFA_0500, code));
@@ -159,7 +160,8 @@ mod tests {
     use microsim_core::peripheral::Size;
 
     use crate::{
-        Config, Description, Standalone, stm32c031, stm32f303, stm32g071, stm32u545, stm32u585,
+        Config, Description, Standalone, stm32c031, stm32f303, stm32g071, stm32u5a5, stm32u545,
+        stm32u585,
     };
 
     /// A chip of the part `part`.
@@ -317,11 +319,19 @@ mod tests {
             ("STM32U585ZITQ", Some(0b01100)),
             ("STM32U585AIIQ", Some(0b01111)),
             ("STM32U585CIU", None),
+            ("STM32U5A5QJI", Some(0b00011)),
+            ("STM32U5A5ZJT", Some(0b00100)),
+            ("STM32U5A5AJH", Some(0b00111)),
+            ("STM32U5A5QIIQ", Some(0b01011)),
+            ("STM32U5A5ZJTQ", Some(0b01100)),
+            ("STM32U5A5AJHQ", Some(0b01111)),
+            ("STM32U5A5ZJYQ", Some(0b11111)),
         ] {
             let part_name = part;
-            let part = match part.starts_with("STM32U545") {
-                true => stm32u545::part(part),
-                false => stm32u585::part(part),
+            let part = match &part[..9] {
+                "STM32U545" => stm32u545::part(part),
+                "STM32U585" => stm32u585::part(part),
+                _ => stm32u5a5::part(part),
             };
             let part = Box::leak(Box::new(part.unwrap()));
             let mut mcu = stm32u545::Standalone::new(Config::new(part)).unwrap();

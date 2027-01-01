@@ -21,8 +21,8 @@ use crate::rcc::u5::kernels::tests::hsi16_start;
 use crate::rcc::u5::reg as rcc;
 use crate::rcc::u5::tests::{of, pass, read, write};
 use crate::stm32u545::{Config, Param, Standalone};
-use crate::stm32u585;
 use crate::testing::spurs_refuse;
+use crate::{stm32u585, stm32u595};
 
 mod clocks;
 mod controller;
@@ -98,6 +98,17 @@ fn bench() -> Bench {
 /// The same with the STM32U585, whose times are those of DS13086 rev 10.
 fn larger() -> Bench {
     bench_of(of(Config::new(stm32u585::device()).params(Param::Typical).skip_start_up()))
+}
+
+/// The same with a chip of `line`.
+fn bench_on(line: Line) -> Bench {
+    match line {
+        Line::U545 => bench(),
+        Line::U585 => larger(),
+        Line::U595 => {
+            bench_of(of(Config::new(stm32u595::device()).params(Param::Typical).skip_start_up()))
+        }
+    }
 }
 
 /// The same for the chip `mcu`.

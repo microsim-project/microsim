@@ -6,6 +6,7 @@ use microsim_core::sim::net::NetId;
 
 use super::Setup;
 use crate::gtzc::{self, Source, tzsc};
+use crate::u5::Line;
 use crate::{Context, Description, Shared};
 
 /// The gate between the peripherals and the pins of a port.
@@ -26,7 +27,7 @@ impl Guard {
         if !cx.trustzone {
             return None;
         }
-        let is_revision_x = cx.is_revision(&["X"]);
+        let is_revision_x = cx.is_revision_of(Line::U585, &["X"]);
         let functions = chip.routes.iter().filter_map(|route| {
             let pin = route.pin.strip_prefix('P')?.strip_prefix(letter)?.parse().ok()?;
             let (peripheral, signal) = route.signal.split_once('_')?;

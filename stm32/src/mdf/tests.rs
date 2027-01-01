@@ -19,8 +19,9 @@ use crate::rcc::u5::hse_tests::with_clock;
 use crate::rcc::u5::reg as rcc;
 use crate::rcc::u5::tests::{of, pass, read, write};
 use crate::stm32u545::{Config, Param, Standalone};
-use crate::stm32u585;
 use crate::testing::spurs_refuse;
+use crate::u5::Line;
+use crate::{stm32u585, stm32u595};
 
 mod acquisition;
 mod clocks;
@@ -76,6 +77,11 @@ fn bench_on(source: u32) -> Bench {
 /// The STM32U585, whose times are those of DS13086 rev 10.
 fn u585() -> Config {
     Config::new(stm32u585::device()).params(Param::Typical).skip_start_up()
+}
+
+/// The STM32U595, whose times are those of DS13633 rev 3.
+fn u595() -> Config {
+    Config::new(stm32u595::device()).params(Param::Typical).skip_start_up()
 }
 
 /// The same for the chip `mcu`.

@@ -1,11 +1,12 @@
 //! The RAM configuration controller of the STM32U5: RM0456 rev 7 chapter 6, for
-//! SRAM1 to SRAM4, of which not every chip has SRAM3, and the backup SRAM.
+//! SRAM1 to SRAM5, of which not every chip has SRAM3 and SRAM5, and the backup
+//! SRAM.
 //!
 //! WSC in RAMCFG_MxCR has the wait states of a read. In voltage range 4, the
-//! SRAMs need one above 16 MHz (table 47). SRAM1, SRAM2 or SRAM3 without it is
-//! a finding, once HCLK or the voltage range makes it one: "To correctly read
-//! data from SRAMs, the number of wait states must be correctly programmed"
-//! (section 6.3.4). The model does not check the others, which
+//! SRAMs need one above 16 MHz (table 47). SRAM1, SRAM2, SRAM3 or SRAM5 without
+//! it is a finding, once HCLK or the voltage range makes it one: "To correctly
+//! read data from SRAMs, the number of wait states must be correctly
+//! programmed" (section 6.3.4). The model does not check the others, which
 //! firmware may leave unused, and WSC does not change how long an access takes.
 //!
 //! SRAMER erases a memory, once the keys in RAMCFG_MxERKEYR have unlocked it,
@@ -50,7 +51,7 @@ use microsim_core::peripheral::{
 use microsim_core::sim::net::{Drive, DriverId, Electrical};
 use microsim_core::{Finding, FindingKind, PeripheralFault};
 
-use self::access::{BACKUP, Guards, MEMORIES, SRAM2, SRAM3};
+use self::access::{BACKUP, Guards, MEMORIES, SRAM1, SRAM2, SRAM3, SRAM5};
 use crate::gate::Gate;
 use crate::pwr::u5::monitor::BREAK_TIMERS;
 use crate::timer::internal_break_of;
@@ -143,7 +144,7 @@ pub fn check(cx: &mut BusCx) {
             net: None,
             time: cx.clock.time_of_edge(cx.cycle),
             by: "HCLK above 16 MHz in voltage range 4, with no wait state of SRAM1, \
-                 SRAM2 or SRAM3 (RAMCFG_MxCR WSC)",
+                 SRAM2, SRAM3 or SRAM5 (RAMCFG_MxCR WSC)",
             component: (),
         });
     }
@@ -159,6 +160,25 @@ pub const SRAM3_REGISTERS: &[ModelledRegister] = &[
     register("M3ICR", 3, ICR),
     register("M3ECCKEYR", 3, ECCKEYR),
     register("M3ERKEYR", 3, ERKEYR),
+];
+
+/// The registers of SRAM5, memory 6, on a chip that has it.
+pub const SRAM5_REGISTERS: &[ModelledRegister] =
+    &[register("M6CR", 6, CR), register("M6ISR", 6, ISR), register("M6ERKEYR", 6, ERKEYR)];
+
+/// Those that only some chips have.
+pub const EXTRA_REGISTERS: &[ModelledRegister] = &[
+    SRAM3_REGISTERS[0],
+    SRAM3_REGISTERS[1],
+    SRAM3_REGISTERS[2],
+    SRAM3_REGISTERS[3],
+    SRAM3_REGISTERS[4],
+    SRAM3_REGISTERS[5],
+    SRAM3_REGISTERS[6],
+    SRAM3_REGISTERS[7],
+    SRAM5_REGISTERS[0],
+    SRAM5_REGISTERS[1],
+    SRAM5_REGISTERS[2],
 ];
 
 /// The write protection of SRAMER or ECCE.
@@ -220,7 +240,8 @@ pub struct Ramcfg {
     gate: Gate,
     irq: u32,
     has_sram3: bool,
-    /// The registers of memories 1 to 5.
+    has_sram5: bool,
+    /// The registers of memories 1 to 6.
     memories: [Registers; MEMORIES],
     /// The pages of SRAM2 in RAMCFG_M2WPR1 and RAMCFG_M2WPR2.
     protected: u64,
@@ -258,6 +279,7 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         gate: cx.gate(&description.name),
         irq,
         has_sram3: chip.sram3.is_some(),
+        has_sram5: chip.sram5.is_some(),
         memories: Default::default(),
         protected: 0,
         ecc_at_reset,
@@ -285,7 +307,8 @@ impl Ramcfg {
         }
         let offset = addr - self.base;
         let of_sram3 = if self.has_sram3 { SRAM3_REGISTERS } else { &[] };
-        let mut registers = REGISTERS.iter().chain(of_sram3);
+        let of_sram5 = if self.has_sram5 { SRAM5_REGISTERS } else { &[] };
+        let mut registers = REGISTERS.iter().chain(of_sram3).chain(of_sram5);
         if !registers.any(|register| register.offset == offset & !3) {
             return Err(self.names.no_model(offset));
         }
@@ -351,8 +374,10 @@ impl Ramcfg {
     }
 
     fn waits_publish(&self, cx: &mut BusCx) {
-        let count = if self.has_sram3 { 3 } else { 2 };
-        let waits = self.memories[..count].iter().all(|memory| memory.cr & WSC != 0);
+        let on_sysclk =
+            [(SRAM1, true), (SRAM2, true), (SRAM3, self.has_sram3), (SRAM5, self.has_sram5)];
+        let mut memories = on_sysclk.into_iter().filter(|(_, is_there)| *is_there);
+        let waits = memories.all(|(memory, _)| self.memories[memory].cr & WSC != 0);
         cx.shared_mut::<Shared>().u5.srams_wait = waits;
         check(cx);
     }

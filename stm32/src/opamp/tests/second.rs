@@ -111,3 +111,20 @@ fn vm_sel_01_has_the_dedicated_input() {
     b.set(reg::CSR, OPA_RANGE);
     assert_eq!(b.refused(CSR2, OPAEN | 0b01 << 8), what);
 }
+
+/// RM0456 rev 7 table 132: the switches need VDD or the booster with VDDA below
+/// 2.4 V. ES0499 rev 12 and ES0553 rev 6 do not have the erratum of ES0587 rev
+/// 6 section 2.9.1.
+#[test]
+fn the_analog_switches_need_a_supply_at_a_low_vdda_only() {
+    for (vdda, cfgr1, is_finding) in
+        [(3.3, 0, false), (2.0, 0, true), (2.0, ON_VDD, false), (2.0, BOOSTER, false)]
+    {
+        let mut b = bench();
+        b.mcu.volts_set(vdda);
+        b.allow(FindingKind::SetupTime).put(SYSCFG_CFGR1, cfgr1).us(1);
+        b.volts("PA0", 0.5).set(reg::CSR, FOLLOWER).us(20);
+        let found = b.mcu.sim.findings().iter().any(|finding| finding.by.contains("2.4 V"));
+        assert_eq!(found, is_finding, "{vdda} V {cfgr1:#x}: {:?}", b.kinds());
+    }
+}

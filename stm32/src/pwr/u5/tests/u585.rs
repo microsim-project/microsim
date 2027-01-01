@@ -46,7 +46,7 @@ fn the_ports_f_and_i_have_pulls() {
 #[test]
 fn sram3pd_is_refused() {
     let error = write(&mut of(0), reg::CR1, 1 << 10).unwrap_err();
-    assert!(what(error).contains("PWR_CR1 SRAM1PD to SRAM4PD"));
+    assert!(what(error).contains("PWR_CR1 SRAM1PD to SRAM5PD"));
 }
 
 /// Section 10.10.12: PWR_UCPDR is 0 after a reset and "not affected when

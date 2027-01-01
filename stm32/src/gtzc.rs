@@ -91,6 +91,7 @@ pub(crate) const SRAM1: Source = source(3, 24);
 pub(crate) const SRAM2: Source = source(3, 26);
 const SRAM3: Source = source(3, 28);
 const SRAM4: Source = source(5, 24);
+const SRAM5: Source = source(3, 30);
 pub(crate) const GPDMA1: Source = source(3, 0);
 pub(crate) const UCPD1: Source = source(0, 19);
 pub(crate) const OTFDEC1: Source = source(3, 3);
@@ -181,6 +182,8 @@ const SOURCES: &[(&str, Source)] = &[
     ("GTZC1_MPCBB2", SRAM2),
     ("GTZC1_MPCBB3", source(3, 29)),
     ("GTZC1_MPCBB3", SRAM3),
+    ("GTZC1_MPCBB5", source(3, 31)),
+    ("GTZC1_MPCBB5", SRAM5),
     ("SPI3", source(4, 0)),
     ("LPUART1", source(4, 1)),
     ("I2C3", source(4, 2)),
@@ -271,9 +274,9 @@ impl Sram {
     }
 }
 
-/// The SRAMs with an MPCBB, by their place in [`State`]. SRAM3 is empty on a
-/// chip without it.
-const SRAMS: [Source; 4] = [SRAM1, SRAM2, SRAM3, SRAM4];
+/// The SRAMs with an MPCBB, by their place in [`State`]. SRAM3 and SRAM5 are
+/// empty on a chip without them.
+const SRAMS: [Source; 5] = [SRAM1, SRAM2, SRAM3, SRAM4, SRAM5];
 
 /// A part of a watermarked memory.
 #[derive(Clone, Copy, Debug, Default)]
@@ -330,7 +333,7 @@ pub struct State {
     /// The bits that the chip has.
     present: [u32; REGISTERS],
     srams: [Sram; SRAMS.len()],
-    /// Where the C-bus has SRAM1, and SRAM2 and SRAM3 behind it.
+    /// Where the C-bus has SRAM1, and SRAM2, SRAM3 and SRAM5 behind it.
     on_c_bus: Range<u32>,
     /// The memories of MPCWM1 to MPCWM5.
     watermarked: [Watermarked; 5],
@@ -348,9 +351,10 @@ impl State {
         let (sram2, size) = chip.sram2.expect("a U5 has SRAM2");
         let sram3 = chip.sram3.unwrap_or((sram2 + size, 0));
         let sram4 = chip.sram4.expect("a U5 has SRAM4");
-        let srams = [chip.ram, (sram2, size), sram3, sram4]
+        let sram5 = chip.sram5.unwrap_or((sram3.0 + sram3.1, 0));
+        let srams = [chip.ram, (sram2, size), sram3, sram4, sram5]
             .map(|(base, size)| Sram::new(base, size, has_trustzone));
-        let behind = srams[2].end() - srams[0].base;
+        let behind = srams[4].end() - srams[0].base;
         let start = chip.family.memory_map.sram_alias.expect("a U5 has its SRAMs on the C-bus");
         let on_c_bus = start..start + behind;
         let (backup, backup_size) = chip.backup_sram.expect("a U5 has a backup SRAM");

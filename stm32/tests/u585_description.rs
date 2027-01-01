@@ -21,12 +21,12 @@ fn u575() -> Chip {
     microsim_stm32::u5::stm32u575().unwrap_or_else(|error| panic!("{error}"))
 }
 
-fn is_crypto(name: &str) -> bool {
+pub fn is_crypto(name: &str) -> bool {
     CRYPTO.contains(&name)
 }
 
 /// What is different on the STM32U545, as its SVD or the chip is.
-const ONLY_U545: &[&str] = &[
+pub const ONLY_U545: &[&str] = &[
     // The SVD of the STM32U585 has ADC12 with its offset and with its name.
     "ADC12: size Some(100), SVD Some(14)",
     "DBGMCU.IDCODE: reset 0x10036455/0xFFFFFFFF, SVD 0x10026455/0xFFFFFFFF",
@@ -45,7 +45,7 @@ const ONLY_U545: &[&str] = &[
 
 /// The differences besides the STM32U545's. The sections and tables are RM0456
 /// rev 7's.
-const DIFFERENCES: &[&str] = &[
+pub const DIFFERENCES: &[&str] = &[
     // Section 33.7: the common registers start at 0x300. The SVD has only
     // ADC12_CCR, and without the others' names.
     "ADC12: size Some(100), SVD Some(C)",

@@ -149,7 +149,7 @@ use microsim_core::peripheral::{
 };
 use microsim_core::sim::{Rate, Time};
 use microsim_core::units::{Frequency, Ratio};
-use microsim_core::{Finding, PeripheralFault};
+use microsim_core::{Finding, FindingKind, PeripheralFault};
 
 use self::backup::{Backup, LSCOEN, LSEON, LSESYSEN};
 use self::css::Failures;
@@ -166,6 +166,7 @@ use crate::oscillator::{Oscillator, Requester};
 use crate::peripheral_reset::{self, PeripheralResets};
 use crate::pwr::u5::booster_check;
 use crate::trustzone::aware::secure_ready_flags;
+use crate::u5::Line;
 use crate::{
     Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, crs, crystal,
     ramcfg,
@@ -320,6 +321,18 @@ const HPRE: u32 = 0b1111;
 const PPRE1: u32 = 0b111 << 4;
 const PPRE2: u32 = 0b111 << 8;
 const PPRE3: u32 = 0b111 << 4;
+/// DPRE of the DSI, which "must be kept at reset value" on a chip without it.
+/// Section 11.8.7 has the reset values: 0 on the STM32U575 and the smaller
+/// ones, and 0x6000 on the STM32U59x and STM32U5Ax.
+const DPRE: u32 = 0b111 << 12;
+const DPRE_RESET: u32 = 0x6000;
+
+/// The most that HCLK may change by at once in voltage range 1, on the
+/// STM32U59x and STM32U5Ax, and how long it has to stay in between: section
+/// 10.5.4, "the maximum system frequency increase or decrease in the VOS range
+/// 1 is 80 MHz".
+const MOST_STEP_HZ: u64 = 80_000_000;
+const STEP_WAIT: Time = Time::from_us(5);
 /// A bit of RCC_CFGR2 or RCC_CFGR3, `register`, that switches off a bus.
 struct BusDisable {
     register: u32,
@@ -337,11 +350,13 @@ const fn bus(register: u32, bit: u32, enables: u32, kept: u32) -> BusDisable {
 /// AHB1DIS, AHB2DIS1, AHB2DIS2, APB1DIS and APB2DIS in RCC_CFGR2, and APB3DIS
 /// in RCC_CFGR3.
 const BUSES_DIS: [BusDisable; 7] = [
-    // FLASHEN, BKPSRAMEN, DCACHE1EN and SRAM1EN.
-    bus(reg::CFGR2, 1 << 16, reg::AHB1ENR, 1 << 8 | 0b1101 << 28),
+    // FLASHEN, BKPSRAMEN, DCACHE1EN and SRAM1EN, and the reserved DCACHE2EN.
+    bus(reg::CFGR2, 1 << 16, reg::AHB1ENR, 1 << 8 | 0b1101 << 28 | DCACHE2EN),
     // SRAM2EN and SRAM3EN.
     bus(reg::CFGR2, 1 << 17, reg::AHB2ENR1, 0b11 << 30),
-    bus(reg::CFGR2, 1 << 18, reg::AHB2ENR2, 0),
+    // SRAM5EN, of which section 11.8.7 says nothing. AHB2DIS2 stops "all the
+    // AHB2 peripherals clocks", and the memories keep theirs on the others.
+    bus(reg::CFGR2, 1 << 18, reg::AHB2ENR2, SRAM5EN),
     bus(reg::CFGR2, 1 << 19, reg::APB1ENR1, 0),
     bus(reg::CFGR2, 1 << 19, reg::APB1ENR2, 0),
     bus(reg::CFGR2, 1 << 20, reg::APB2ENR, 0),
@@ -379,17 +394,25 @@ struct MemoryClock {
 }
 
 /// The clocks of the memories, which run after reset: BKPSRAMEN and SRAM1EN,
-/// SRAM2EN and SRAM3EN, and SRAM4EN (sections 11.8.29, 11.8.30 and 11.8.32).
-const MEMORY_CLOCKS: [MemoryClock; 5] = [
+/// SRAM2EN and SRAM3EN, SRAM5EN, and SRAM4EN (sections 11.8.29 to 11.8.32), and
+/// [`DCACHE2EN`].
+const MEMORY_CLOCKS: [MemoryClock; 7] = [
+    MemoryClock { offset: reg::AHB1ENR, bit: DCACHE2EN },
     MemoryClock { offset: reg::AHB1ENR, bit: BKPSRAMEN },
     MemoryClock { offset: reg::AHB1ENR, bit: 1 << 31 },
     MemoryClock { offset: reg::AHB2ENR1, bit: 1 << 30 },
     MemoryClock { offset: reg::AHB2ENR1, bit: SRAM3EN },
+    MemoryClock { offset: reg::AHB2ENR2, bit: SRAM5EN },
     MemoryClock { offset: reg::AHB3ENR, bit: 1 << 31 },
 ];
 
-/// The clock of SRAM3, on a chip that has it.
+/// The clocks of SRAM3 and SRAM5, on a chip that has them.
 const SRAM3EN: u32 = 1 << 31;
+const SRAM5EN: u32 = 1 << 31;
+/// The clock of DCACHE2, which the STM32U59x and STM32U5Ax have in their reset
+/// value of RCC_AHB1ENR: "If not present, consider this bit as reserved and
+/// keep at reset value" (section 11.8.29).
+const DCACHE2EN: u32 = 1 << 21;
 /// The clock of the backup SRAM, which alone of these may stop.
 const BKPSRAMEN: u32 = 1 << 28;
 /// FLASHEN, which "can be disabled only when the flash memory is in power-down
@@ -462,7 +485,7 @@ pub const REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "ICSCR3", offset: reg::ICSCR3, reset: Some(ICSCR3_RESET) },
     ModelledRegister { name: "CRRCR", offset: reg::CRRCR, reset: Some(0) },
     ModelledRegister { name: "CFGR1", offset: reg::CFGR1, reset: Some(0) },
-    ModelledRegister { name: "CFGR2", offset: reg::CFGR2, reset: Some(0) },
+    ModelledRegister { name: "CFGR2", offset: reg::CFGR2, reset: None },
     ModelledRegister { name: "CFGR3", offset: reg::CFGR3, reset: Some(0) },
     ModelledRegister { name: "PLL1CFGR", offset: reg::PLL1CFGR, reset: Some(0) },
     ModelledRegister { name: "PLL1DIVR", offset: reg::PLL1DIVR, reset: Some(pll::DIVR_RESET) },
@@ -477,8 +500,9 @@ pub const REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "CIFR", offset: reg::CIFR, reset: Some(0) },
     ModelledRegister { name: "CICR", offset: reg::CICR, reset: Some(0) },
     // The enable registers with clocks of memories, besides the gates.
-    ModelledRegister { name: "AHB1ENR", offset: reg::AHB1ENR, reset: Some(0xD000_0100) },
-    ModelledRegister { name: "AHB2ENR1", offset: reg::AHB2ENR1, reset: Some(0x4000_0000) },
+    ModelledRegister { name: "AHB1ENR", offset: reg::AHB1ENR, reset: None },
+    ModelledRegister { name: "AHB2ENR1", offset: reg::AHB2ENR1, reset: None },
+    ModelledRegister { name: "AHB2ENR2", offset: reg::AHB2ENR2, reset: None },
     ModelledRegister { name: "AHB3ENR", offset: reg::AHB3ENR, reset: Some(0x8000_0000) },
     ModelledRegister { name: "SRDAMR", offset: reg::SRDAMR, reset: Some(0) },
     ModelledRegister { name: "CCIPR1", offset: reg::CCIPR1, reset: Some(0) },
@@ -784,6 +808,10 @@ pub struct Rcc {
     /// The OTG_FS's reset is in two halves, of which the DCMI's has one: see
     /// [`Rcc::otg_reset_check`].
     halves_otg_reset: bool,
+    /// The chip is an STM32U595 or STM32U5A5.
+    is_u595: bool,
+    /// What HCLK had before its last steps, and until when.
+    left: Vec<(Time, u64)>,
     cier: u32,
     cifr: u32,
     /// When each enable of RCC_CIER was last set, in the order of [`FLAGS`].
@@ -817,7 +845,6 @@ pub struct Rcc {
 /// The registers that enable the clocks of the peripherals, as after a reset.
 fn enables(chip: &Description, cx: &mut Context) -> Vec<Enable> {
     let mut enables: Vec<Enable> = vec![];
-    let has_sram3 = chip.sram3.is_some();
     for gate in &chip.gates {
         let bit = (1 << gate.bit, cx.gate(&gate.peripheral));
         let reset = if gate.reset { bit.0 } else { 0 };
@@ -829,8 +856,11 @@ fn enables(chip: &Description, cx: &mut Context) -> Vec<Enable> {
             None => {
                 let offset = gate.register;
                 let memories = MEMORY_CLOCKS.iter().filter(|clock| clock.offset == offset);
-                let memories = memories.filter(|clock| {
-                    has_sram3 || clock.offset != reg::AHB2ENR1 || clock.bit != SRAM3EN
+                let memories = memories.filter(|clock| match (clock.offset, clock.bit) {
+                    (reg::AHB2ENR1, SRAM3EN) => chip.sram3.is_some(),
+                    (reg::AHB2ENR2, SRAM5EN) => chip.sram5.is_some(),
+                    (reg::AHB1ENR, DCACHE2EN) => Line::of(chip) == Line::U595,
+                    _ => true,
                 });
                 let memories = memories.fold(0, |bits, clock| bits | clock.bit);
                 let reset = reset | memories;
@@ -884,8 +914,10 @@ impl Rcc {
             backup: Backup::new(chip, cx),
             backup_sram: chip.backup_sram,
             pc13: Pc13::new(chip, cx),
-            may_hang: cx.is_revision(&["X", "W"]),
-            halves_otg_reset: cx.is_revision(&["X"]) && chip.peripheral("OTG_FS").is_some(),
+            may_hang: cx.is_revision_of(Line::U585, &["X", "W"]),
+            halves_otg_reset: cx.is_revision_of(Line::U585, &["X"]),
+            is_u595: cx.shared.u5.line == Line::U595,
+            left: Vec::new(),
             cier: 0,
             cifr: 0,
             enabled_at: [Time::ZERO; FLAGS.len()],
@@ -1189,7 +1221,7 @@ impl Rcc {
             reg::ICSCR2 => self.tree.icscr2,
             reg::ICSCR3 => self.tree.icscr3,
             reg::CFGR1 => self.mco | self.stop_wake_up | self.tree.sws << 2 | self.sw,
-            reg::CFGR2 => self.tree.cfgr2,
+            reg::CFGR2 => self.tree.cfgr2 | self.dpre(),
             reg::CFGR3 => self.tree.cfgr3,
             reg::PLL1CFGR..=reg::PLL3FRACR => {
                 let (index, pll) = self.pll_at(offset);
@@ -1291,7 +1323,9 @@ impl Rcc {
         }
         let Some(at) = self.source(self.sw).and_then(Oscillator::ready_at) else { return Ok(()) };
         if cx.clock.time_of_edge(cx.cycle) >= at {
-            return self.switch(Tree { sws: self.sw, ..self.tree }, cx);
+            let tree = Tree { sws: self.sw, ..self.tree };
+            self.step_check(tree, cx);
+            return self.switch(tree, cx);
         }
         if let Some(waker) = &self.waker {
             let cycle = cx.clock.edge_at_or_after(at);
@@ -2037,7 +2071,41 @@ impl Rcc {
                 );
             }
         }
+        self.step_check(tree, cx);
         self.switch(tree, cx)
+    }
+
+    /// What DPRE of RCC_CFGR2 reads as.
+    fn dpre(&self) -> u32 {
+        if self.is_u595 { DPRE_RESET } else { 0 }
+    }
+
+    /// Report a step of HCLK to that of `tree` by more than [`MOST_STEP_HZ`],
+    /// at once or within [`STEP_WAIT`]. "In other VOS ranges, there is no
+    /// limitation".
+    fn step_check(&mut self, tree: Tree, cx: &mut BusCx) {
+        if !self.is_u595 {
+            return;
+        }
+        let hclk = |tree| self.hclk(tree).nominal_hz;
+        let (old, new) = (hclk(self.tree), hclk(tree));
+        if old == new {
+            return;
+        }
+        let now = cx.time();
+        self.left.retain(|&(until, _)| now < until + STEP_WAIT);
+        self.left.push((now, old));
+        let is_far = self.left.iter().any(|&(_, hz)| hz.abs_diff(new) > MOST_STEP_HZ);
+        if is_far && cx.shared::<Shared>().clocks.range() == 1 {
+            cx.report(Finding {
+                kind: FindingKind::SpeedGrade,
+                net: None,
+                time: now,
+                by: "HCLK changing by more than 80 MHz within 5 µs in voltage range 1 (RM0456 \
+                     rev 7 section 10.5.4)",
+                component: (),
+            });
+        }
     }
 
     /// Take a new RCC_CIER, section 11.8.18.
@@ -2118,6 +2186,9 @@ impl Rcc {
                 "enabling a peripheral on a bus whose clock is off (RCC_CFGR2 or RCC_CFGR3)",
             );
         }
+        if offset == reg::AHB1ENR && !value & enable.memories & DCACHE2EN != 0 {
+            return refused("clearing RCC_AHB1ENR's DCACHE2EN, which is reserved without DCACHE2");
+        }
         if !value & enable.memories & !BKPSRAMEN != 0 {
             return refused("switching off the clock of an SRAM");
         }
@@ -2189,7 +2260,8 @@ impl Rcc {
             reg::ICSCR3 if new & !(HSITRIM | HSICAL) != 0 => refused(RESERVED),
             reg::ICSCR3 => self.trim(Tree { icscr3: new & HSITRIM, ..self.tree }, cx),
             reg::CFGR1 => self.cfgr1_write(new, cx),
-            reg::CFGR2 => self.prescalers_write(Tree { cfgr2: new, ..self.tree }, cx),
+            reg::CFGR2 if new & DPRE != self.dpre() => refused(RESERVED),
+            reg::CFGR2 => self.prescalers_write(Tree { cfgr2: new & !DPRE, ..self.tree }, cx),
             reg::CFGR3 => self.prescalers_write(Tree { cfgr3: new, ..self.tree }, cx),
             reg::PLL1CFGR..=reg::PLL3FRACR => {
                 let (index, _) = self.pll_at(offset);
@@ -2382,6 +2454,7 @@ impl Peripheral for Rcc {
         let off = matches!(cause, Reset::PowerOn | Reset::Standby | Reset::Shutdown);
         let kept = if off { 0 } else { self.tree.cr & CR_POWER_ON };
         self.tree = Tree { cr: CR_RESET | kept, ..Tree::RESET };
+        self.left.clear();
         (self.sw, self.stop_wake_up, self.is_stopped) = (MSIS, 0, false);
         let ranges = [self.csr >> 12 & 0b1111, self.csr >> 8 & 0b1111];
         [self.msis, self.msik] = ranges.map(|range| self.msi.running(range, Time::ZERO));

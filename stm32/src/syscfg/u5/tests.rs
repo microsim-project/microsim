@@ -114,7 +114,7 @@ fn the_supply_of_the_analog_switches_is_a_signal() {
 
 #[test]
 fn what_syscfg_does_not_model_is_refused() {
-    let cells = "an I/O compensation cell (SYSCFG_CCCSR EN1, EN2)";
+    let cells = "an I/O compensation cell (SYSCFG_CCCSR EN1, EN2, EN3)";
     let core = "locking the MPU or VTOR (SYSCFG_CNSLCKR)";
     let mut mcu = with_syscfg();
     for (offset, value, what) in [

@@ -39,7 +39,9 @@ use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 
-use crate::{Context, Description, Gate, ModelledRegister, Names, PeripheralDescription, Shared};
+use crate::{
+    Context, Description, Gate, ModelledRegister, Names, PeripheralDescription, Shared, u5,
+};
 
 pub mod reg {
     pub const CR: u32 = 0x00;
@@ -78,10 +80,37 @@ pub const BUSYCMDF: u32 = 1 << 3;
 pub const CMDENDF: u32 = 1 << 4;
 const FLAGS: u32 = BSYENDF | ERRF | CMDENDF;
 
-/// The lines of a way: table 91.
+/// The lines of a way: tables 89 to 91, where it is the same on all chips.
 const SETS: usize = 128;
-/// The bytes of a line.
-const LINE: usize = 16;
+/// The most ways, and the most bytes of a line.
+const MOST_WAYS: usize = 4;
+const MOST_BYTES: usize = 32;
+
+/// How a chip's DCACHE1 is made.
+#[derive(Clone, Copy, Debug)]
+struct Geometry {
+    ways: usize,
+    /// The bytes of a line.
+    line: usize,
+}
+
+impl Geometry {
+    /// Table 89: 4 Kbytes.
+    const SMALL: Geometry = Geometry { ways: 2, line: 16 };
+    /// Table 90: 16 Kbytes, on the STM32U59x and STM32U5Ax.
+    const LARGE: Geometry = Geometry { ways: 4, line: 32 };
+
+    /// The tag and the index of `addr`, and its place in the line.
+    fn split(self, addr: u32) -> (u32, usize, usize) {
+        let addr = addr as usize;
+        ((addr / (SETS * self.line)) as u32, addr / self.line % SETS, addr % self.line)
+    }
+
+    /// The address of a line with `tag` at `index`.
+    fn address(self, tag: u32, index: usize) -> u32 {
+        ((tag as usize * SETS + index) * self.line) as u32
+    }
+}
 
 /// The cycles that an invalidation or a command takes: a stand-in, one for each
 /// of the lines of a way.
@@ -117,27 +146,55 @@ struct Line {
     /// The address over the size of a way, if the line is valid.
     tag: Option<u32>,
     /// The bytes that the core has read.
-    bytes: [Option<u8>; LINE],
+    bytes: [Option<u8>; MOST_BYTES],
 }
 
-/// The two lines that an address may be in.
+/// The lines that an address may be in.
 #[derive(Clone, Copy, Debug, Default)]
 struct Set {
-    ways: [Line; 2],
-    /// The way that the next refill takes. With two ways, the pLRU-t of section
-    /// 9.4.6 points at the one that was used longest ago.
-    next: usize,
+    ways: [Line; MOST_WAYS],
+    /// The pLRU-t of section 9.4.6, which points at the way that the next
+    /// refill takes: whether that is in the upper half of the ways, and in each
+    /// half, whether it is the upper way. Two ways have no halves, and it
+    /// points at the one that was used longest ago.
+    upper: bool,
+    last: [bool; MOST_WAYS / 2],
+}
+
+impl Set {
+    /// The way that the next refill takes.
+    fn next(&self, ways: usize) -> usize {
+        let half = if ways > 2 { usize::from(self.upper) } else { 0 };
+        2 * half + usize::from(self.last[half])
+    }
+
+    /// `way` is used: point away from it.
+    fn touch(&mut self, way: usize) {
+        self.upper = way < 2;
+        self.last[way / 2] = way.is_multiple_of(2);
+    }
 }
 
 /// What the cache holds of what the core has read, while it is enabled.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct Lines {
+    geometry: Geometry,
     is_enabled: bool,
     /// None while no line is valid.
     sets: Vec<Set>,
 }
 
+impl Default for Lines {
+    fn default() -> Lines {
+        Lines::new(Geometry::SMALL)
+    }
+}
+
 impl Lines {
+    fn new(geometry: Geometry) -> Lines {
+        Lines { geometry, is_enabled: false, sets: Vec::new() }
+    }
+
     /// Whether the cache takes reads.
     pub fn is_enabled(&self) -> bool {
         self.is_enabled
@@ -152,15 +209,14 @@ impl Lines {
         if self.sets.is_empty() {
             self.sets = vec![Set::default(); SETS];
         }
-        let index = addr as usize / LINE % SETS;
-        let tag = addr / (SETS * LINE) as u32;
+        let (tag, index, first) = self.geometry.split(addr);
         let set = &mut self.sets[index];
         let way = set.ways.iter().position(|line| line.tag == Some(tag)).unwrap_or_else(|| {
-            set.ways[set.next] = Line { tag: Some(tag), bytes: [None; LINE] };
-            set.next
+            let next = set.next(self.geometry.ways);
+            set.ways[next] = Line { tag: Some(tag), bytes: [None; MOST_BYTES] };
+            next
         });
-        set.next = 1 - way;
-        let first = addr as usize % LINE;
+        set.touch(way);
         let bytes = set.ways[way].bytes[first..first + size].iter_mut();
         for (cached, new) in bytes.zip(value.to_le_bytes()) {
             if *cached.get_or_insert(new) != new {
@@ -173,9 +229,8 @@ impl Lines {
     /// Take note of a write by the core of the `size` lowest bytes of `value`
     /// to `addr`, which goes into a line that has them.
     pub fn write(&mut self, addr: u32, size: usize, value: u32) {
-        let tag = addr / (SETS * LINE) as u32;
-        let Some(set) = self.sets.get_mut(addr as usize / LINE % SETS) else { return };
-        let first = addr as usize % LINE;
+        let (tag, index, first) = self.geometry.split(addr);
+        let Some(set) = self.sets.get_mut(index) else { return };
         for line in set.ways.iter_mut().filter(|line| line.tag == Some(tag)) {
             for (cached, new) in line.bytes[first..first + size].iter_mut().zip(value.to_le_bytes())
             {
@@ -192,12 +247,10 @@ impl Lines {
 
     /// Invalidate the lines whose address is in `first` to `last`.
     fn invalidate(&mut self, first: u32, last: u32) {
-        for (index, set) in (0..).zip(&mut self.sets) {
+        let geometry = self.geometry;
+        for (index, set) in self.sets.iter_mut().enumerate() {
             for line in &mut set.ways {
-                let is_in = |tag: u32| {
-                    let address = tag * (SETS * LINE) as u32 + index * LINE as u32;
-                    (first..=last).contains(&address)
-                };
+                let is_in = |tag| (first..=last).contains(&geometry.address(tag, index));
                 line.tag = line.tag.filter(|&tag| !is_in(tag));
             }
         }
@@ -207,10 +260,14 @@ impl Lines {
 /// Add DCACHE1.
 pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
     let &[irq] = description.interrupts.as_slice() else { panic!("DCACHE1 has one interrupt") };
+    let is_large = cx.shared.u5.line == u5::Line::U595;
+    let geometry = if is_large { Geometry::LARGE } else { Geometry::SMALL };
+    cx.shared.u5.dcache = Lines::new(geometry);
     let regs = Regs {
         base: description.base,
         names: Names::new(description),
         gate: cx.gate(&description.name),
+        geometry,
         irq,
         cr: 0,
         sr: BUSYF,
@@ -223,7 +280,7 @@ pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Contex
 
 /// Do what the registers ask for, after an invalidation as at each reset.
 async fn behaviour(cx: Cx<Regs>) {
-    cx.access(|_, bus| bus.shared_mut::<Shared>().u5.dcache = Lines::default());
+    cx.access(|regs, bus| bus.shared_mut::<Shared>().u5.dcache = Lines::new(regs.geometry));
     cx.running().await;
     loop {
         while cx.regs(|regs| regs.sr & (BUSYF | BUSYCMDF) == 0) {
@@ -246,6 +303,7 @@ pub struct Regs {
     base: u32,
     names: Names,
     gate: Gate,
+    geometry: Geometry,
     irq: u32,
     cr: u32,
     sr: u32,
@@ -351,10 +409,12 @@ impl MemoryMapped for Regs {
             reg::CMDRSADDRR | reg::CMDREADDRR if self.sr & BUSYCMDF != 0 => {
                 return unmodelled("changing the range of a command of DCACHE1 that runs");
             }
-            // Bits 3 to 0 are reserved. ST's HAL writes the address of the last
-            // byte, which has them set.
-            reg::CMDRSADDRR => self.range[0] = value & !0xF,
-            reg::CMDREADDRR => self.range[1] = value & !0xF,
+            // The bits below a line are reserved: 3 to 0, and "bit 4 is
+            // reserved on the STM32U59x/5Ax/5Fx/5Gx" (sections 9.7.9 and
+            // 9.7.10). ST's HAL writes the address of the last byte, which has
+            // them set.
+            reg::CMDRSADDRR => self.range[0] = value & !(self.geometry.line as u32 - 1),
+            reg::CMDREADDRR => self.range[1] = value & !(self.geometry.line as u32 - 1),
             offset => return Err(self.names.no_model(offset)),
         }
         Ok(())

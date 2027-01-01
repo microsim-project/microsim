@@ -153,12 +153,14 @@ use crate::clocks::FlashLimits;
 use crate::gate::Gate;
 use crate::gtzc::{self, FLASH_MEMORY, FLASH_REGISTERS, Verdict};
 use crate::rcc::lanes;
+use crate::u5::Line;
 use crate::{
     Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, trustzone,
 };
 
 mod areas;
 mod options;
+mod pages;
 mod protection;
 
 /// The word of the option bytes that has SECBOOTADD0.
@@ -298,24 +300,38 @@ pub const REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "PRIVBB2R1", offset: reg::PRIVBB2R1, reset: Some(0) },
 ];
 
-/// Those of banks with more than 32 pages too.
+/// Those of banks with more than 32 pages too, up to 128 with four of each and
+/// up to 256 with all.
 pub const LARGE_REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "SECBB1R2", offset: reg::SECBB1R1 + 4, reset: Some(0) },
     ModelledRegister { name: "SECBB1R3", offset: reg::SECBB1R1 + 8, reset: Some(0) },
     ModelledRegister { name: "SECBB1R4", offset: reg::SECBB1R1 + 12, reset: Some(0) },
+    ModelledRegister { name: "SECBB1R5", offset: reg::SECBB1R1 + 16, reset: Some(0) },
+    ModelledRegister { name: "SECBB1R6", offset: reg::SECBB1R1 + 20, reset: Some(0) },
+    ModelledRegister { name: "SECBB1R7", offset: reg::SECBB1R1 + 24, reset: Some(0) },
+    ModelledRegister { name: "SECBB1R8", offset: reg::SECBB1R1 + 28, reset: Some(0) },
     ModelledRegister { name: "SECBB2R2", offset: reg::SECBB2R1 + 4, reset: Some(0) },
     ModelledRegister { name: "SECBB2R3", offset: reg::SECBB2R1 + 8, reset: Some(0) },
     ModelledRegister { name: "SECBB2R4", offset: reg::SECBB2R1 + 12, reset: Some(0) },
+    ModelledRegister { name: "SECBB2R5", offset: reg::SECBB2R1 + 16, reset: Some(0) },
+    ModelledRegister { name: "SECBB2R6", offset: reg::SECBB2R1 + 20, reset: Some(0) },
+    ModelledRegister { name: "SECBB2R7", offset: reg::SECBB2R1 + 24, reset: Some(0) },
+    ModelledRegister { name: "SECBB2R8", offset: reg::SECBB2R1 + 28, reset: Some(0) },
     ModelledRegister { name: "PRIVBB1R2", offset: reg::PRIVBB1R1 + 4, reset: Some(0) },
     ModelledRegister { name: "PRIVBB1R3", offset: reg::PRIVBB1R1 + 8, reset: Some(0) },
     ModelledRegister { name: "PRIVBB1R4", offset: reg::PRIVBB1R1 + 12, reset: Some(0) },
+    ModelledRegister { name: "PRIVBB1R5", offset: reg::PRIVBB1R1 + 16, reset: Some(0) },
+    ModelledRegister { name: "PRIVBB1R6", offset: reg::PRIVBB1R1 + 20, reset: Some(0) },
+    ModelledRegister { name: "PRIVBB1R7", offset: reg::PRIVBB1R1 + 24, reset: Some(0) },
+    ModelledRegister { name: "PRIVBB1R8", offset: reg::PRIVBB1R1 + 28, reset: Some(0) },
     ModelledRegister { name: "PRIVBB2R2", offset: reg::PRIVBB2R1 + 4, reset: Some(0) },
     ModelledRegister { name: "PRIVBB2R3", offset: reg::PRIVBB2R1 + 8, reset: Some(0) },
     ModelledRegister { name: "PRIVBB2R4", offset: reg::PRIVBB2R1 + 12, reset: Some(0) },
+    ModelledRegister { name: "PRIVBB2R5", offset: reg::PRIVBB2R1 + 16, reset: Some(0) },
+    ModelledRegister { name: "PRIVBB2R6", offset: reg::PRIVBB2R1 + 20, reset: Some(0) },
+    ModelledRegister { name: "PRIVBB2R7", offset: reg::PRIVBB2R1 + 24, reset: Some(0) },
+    ModelledRegister { name: "PRIVBB2R8", offset: reg::PRIVBB2R1 + 28, reset: Some(0) },
 ];
-
-/// A set of a bank's pages, a bit each.
-type Pages = u128;
 
 /// Which of the option registers is at `offset`, if one is.
 fn option_index(offset: u32) -> Option<usize> {
@@ -328,14 +344,26 @@ fn bank_pages(chip: &Description) -> u32 {
     chip.flash.1 / 2 / PAGE
 }
 
+/// How many registers each set of a bank's pages has: one on the STM32U535 and
+/// STM32U545, four on the STM32U575 and STM32U585 (sections 7.9.29, 7.9.30,
+/// 7.9.33 and 7.9.34), and all eight on the STM32U59x and STM32U5Ax.
+fn bank_words(chip: &Description) -> u32 {
+    match Line::of(chip) {
+        Line::U545 => 1,
+        Line::U585 => 4,
+        Line::U595 => 8,
+    }
+}
+
 /// Refuse the option bytes `words` if `chip` cannot start with them.
 pub fn options_check(chip: &Description, words: &[u32]) -> Result<(), String> {
-    if options::is_beyond_bank(words, bank_pages(chip)) {
+    if options::is_beyond_bank(words, options::number_mask(&chip.options), bank_pages(chip)) {
         return Err(format!("{} is not modelled", options::BEYOND_BANK));
     }
     if trustzone::is_on(chip, words) {
         let start = trustzone::alias(chip.flash.0).expect("the flash has a secure alias");
-        options::trustzone_check(words, start, bank_pages(chip))?;
+        let mask = options::number_mask(&chip.options);
+        options::trustzone_check(words, start, mask, bank_pages(chip))?;
     }
     Ok(())
 }
@@ -351,7 +379,7 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         base: description.base,
         names: Names::new(description),
         gate: cx.gate(&description.name),
-        may_hang: cx.is_revision(&["X", "W"]),
+        may_hang: cx.shared.u5.line != Line::U545 && cx.is_revision(&["X", "W"]),
         irqs,
         flash: chip.flash,
         times: Times {
@@ -366,7 +394,7 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         acr: 0,
         eccr: 0,
         sides: [Side::new(CR_RESET), Side::new(SECCR_RESET)],
-        protection: Protection::new(cx.trustzone, bank_pages(chip)),
+        protection: Protection::new(cx.trustzone, bank_pages(chip), bank_words(chip)),
         first_option_key: false,
         first_power_down_key: [false; 2],
         power_down_unlocked: [false; 2],
@@ -889,7 +917,7 @@ impl Regs {
         // is write-protected".
         let is_protected = pages.iter().any(|&(bank, page)| match page {
             Some(page) => options.is_protected(bank, page * PAGE),
-            None => options.protected(bank) != 0,
+            None => !options.protected(bank).is_empty(),
         });
         !gtzc::passes(verdict, FLASH_MEMORY, cx) || is_protected
     }
@@ -1287,7 +1315,8 @@ impl Registers for Regs {
         requested.fold(0, |lines, (_, irq)| lines | 1 << irq)
     }
 
-    /// ES0499 rev 12 section 2.2.26, on revisions X and W: entering a low-power
+    /// ES0499 rev 12 section 2.2.26 and ES0553 rev 6 section 2.2.13, on
+    /// revisions X and W: entering a low-power
     /// mode with the prefetch on and "Flash latency ≥ 5 wait-states" may hang
     /// the chip. At four it does not if the WFI is at the start of a line,
     /// which the flash does not know: the model reports nothing then.
@@ -1298,7 +1327,8 @@ impl Registers for Regs {
         let has_risk = self.may_hang && self.acr & PRFTEN != 0 && self.acr & LATENCY >= 5;
         if mode.is_some() && has_risk {
             let by = "a low-power mode with the flash's prefetch on and five wait states or more, \
-                      which may hang the chip (ES0499 rev 12 section 2.2.26)";
+                      which may hang the chip (ES0499 rev 12 section 2.2.26, ES0553 rev 6 \
+                      section 2.2.13)";
             cx.report(Finding::erratum(cx.time(), by));
         }
         Ok(false)

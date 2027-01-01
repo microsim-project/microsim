@@ -114,6 +114,7 @@ use microsim_core::sim::net::{DriverId, Electrical, NetId};
 use microsim_core::{Finding, PeripheralFault};
 
 use crate::gate::{Gate, Hold};
+use crate::u5::Line;
 use crate::{
     Context, Description, Direction, ModelledRegister, Names, PeripheralDescription, Shared,
     input_signal,
@@ -353,8 +354,9 @@ pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Contex
         fifo: VecDeque::new(),
         waiting: None,
         is_busy: false,
-        drops_byte_bursts: cx.is_revision(&["W", "U"]),
-        places: cx.is_revision(&["X"]).then(Places::default),
+        drops_byte_bursts: cx.is_revision_of(Line::U585, &["W", "U"]),
+        setups: if cx.shared.u5.line == Line::U595 { access::U595 } else { access::U585 },
+        places: cx.is_revision_of(Line::U585, &["X"]).then(Places::default),
     };
     let last = description.base + description.size - 1;
     let id = cx.builder.peripheral(name, description.base, last, Async::new(regs, behaviour));
@@ -450,6 +452,7 @@ pub struct Regs {
     drops_byte_bursts: bool,
     /// Revision X has section 2.5.3.
     places: Option<Places>,
+    setups: access::Setups,
 }
 
 fn refused<T>(what: &'static str) -> Result<T, PeripheralFault> {

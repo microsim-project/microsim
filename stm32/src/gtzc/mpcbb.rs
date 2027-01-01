@@ -19,6 +19,7 @@ use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription
 
 const CR: u32 = 0x00;
 const CFGLOCKR1: u32 = 0x10;
+const CFGLOCKR2: u32 = 0x14;
 const SECCFGR0: u32 = 0x100;
 const PRIVCFGR0: u32 = 0x200;
 
@@ -32,8 +33,8 @@ const fn blocks(name: &'static str, offset: u32) -> ModelledRegister {
     ModelledRegister { name, offset, reset: None }
 }
 
-/// The registers of MPCBB1. MPCBB2 has those of its first four super-blocks,
-/// and MPCBB3 those of [`REGISTERS_3`] too.
+/// The registers of an MPCBB1 of 192 Kbytes. MPCBB2 has those of its first four
+/// super-blocks, and MPCBB3 those of [`REGISTERS_3`] too.
 pub const REGISTERS_1: &[ModelledRegister] = &[
     tzsc::register("CR", CR),
     tzsc::register("CFGLOCKR1", CFGLOCKR1),
@@ -63,8 +64,11 @@ pub const REGISTERS_1: &[ModelledRegister] = &[
     blocks("PRIVCFGR11", PRIVCFGR0 + 44),
 ];
 
-/// The registers that an SRAM3 of 512 Kbytes has besides.
+/// The registers that larger SRAMs have besides: an SRAM3 of 512 Kbytes those
+/// up to 31, an SRAM1 of 768 Kbytes up to 47, and an SRAM3 or SRAM5 of 832
+/// Kbytes all.
 pub const REGISTERS_3: &[ModelledRegister] = &[
+    tzsc::register("CFGLOCKR2", CFGLOCKR2),
     blocks("SECCFGR12", SECCFGR0 + 48),
     blocks("SECCFGR13", SECCFGR0 + 52),
     blocks("SECCFGR14", SECCFGR0 + 56),
@@ -105,8 +109,49 @@ pub const REGISTERS_3: &[ModelledRegister] = &[
     blocks("PRIVCFGR29", PRIVCFGR0 + 116),
     blocks("PRIVCFGR30", PRIVCFGR0 + 120),
     blocks("PRIVCFGR31", PRIVCFGR0 + 124),
+    blocks("SECCFGR32", SECCFGR0 + 128),
+    blocks("SECCFGR33", SECCFGR0 + 132),
+    blocks("SECCFGR34", SECCFGR0 + 136),
+    blocks("SECCFGR35", SECCFGR0 + 140),
+    blocks("SECCFGR36", SECCFGR0 + 144),
+    blocks("SECCFGR37", SECCFGR0 + 148),
+    blocks("SECCFGR38", SECCFGR0 + 152),
+    blocks("SECCFGR39", SECCFGR0 + 156),
+    blocks("SECCFGR40", SECCFGR0 + 160),
+    blocks("SECCFGR41", SECCFGR0 + 164),
+    blocks("SECCFGR42", SECCFGR0 + 168),
+    blocks("SECCFGR43", SECCFGR0 + 172),
+    blocks("SECCFGR44", SECCFGR0 + 176),
+    blocks("SECCFGR45", SECCFGR0 + 180),
+    blocks("SECCFGR46", SECCFGR0 + 184),
+    blocks("SECCFGR47", SECCFGR0 + 188),
+    blocks("SECCFGR48", SECCFGR0 + 192),
+    blocks("SECCFGR49", SECCFGR0 + 196),
+    blocks("SECCFGR50", SECCFGR0 + 200),
+    blocks("SECCFGR51", SECCFGR0 + 204),
+    blocks("PRIVCFGR32", PRIVCFGR0 + 128),
+    blocks("PRIVCFGR33", PRIVCFGR0 + 132),
+    blocks("PRIVCFGR34", PRIVCFGR0 + 136),
+    blocks("PRIVCFGR35", PRIVCFGR0 + 140),
+    blocks("PRIVCFGR36", PRIVCFGR0 + 144),
+    blocks("PRIVCFGR37", PRIVCFGR0 + 148),
+    blocks("PRIVCFGR38", PRIVCFGR0 + 152),
+    blocks("PRIVCFGR39", PRIVCFGR0 + 156),
+    blocks("PRIVCFGR40", PRIVCFGR0 + 160),
+    blocks("PRIVCFGR41", PRIVCFGR0 + 164),
+    blocks("PRIVCFGR42", PRIVCFGR0 + 168),
+    blocks("PRIVCFGR43", PRIVCFGR0 + 172),
+    blocks("PRIVCFGR44", PRIVCFGR0 + 176),
+    blocks("PRIVCFGR45", PRIVCFGR0 + 180),
+    blocks("PRIVCFGR46", PRIVCFGR0 + 184),
+    blocks("PRIVCFGR47", PRIVCFGR0 + 188),
+    blocks("PRIVCFGR48", PRIVCFGR0 + 192),
+    blocks("PRIVCFGR49", PRIVCFGR0 + 196),
+    blocks("PRIVCFGR50", PRIVCFGR0 + 200),
+    blocks("PRIVCFGR51", PRIVCFGR0 + 204),
 ];
 
+/// The registers of MPCBB4, of GTZC2.
 pub const REGISTERS_2: &[ModelledRegister] = &[
     tzsc::register("CR", CR),
     tzsc::register("CFGLOCKR1", CFGLOCKR1),
@@ -124,8 +169,8 @@ struct Mpcbb {
     source: Source,
     /// GLOCK.
     is_locked: bool,
-    /// CFGLOCKR1: a bit for each super-block.
-    locked: u32,
+    /// CFGLOCKR1, and CFGLOCKR2 above it: a bit for each super-block.
+    locked: u64,
     /// The base and the size of the regions of the SRAM, with the partition
     /// that each has.
     regions: Vec<((u32, u32), Option<Partition>)>,
@@ -138,6 +183,7 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         "GTZC1_MPCBB2" => (1, access::SRAM2),
         "GTZC1_MPCBB3" => (2, access::SRAM3),
         "GTZC2_MPCBB4" => (3, access::SRAM4),
+        "GTZC1_MPCBB5" => (4, access::SRAM5),
         name => panic!("{name} is no MPCBB that the model has"),
     };
     let regions = &access::regions(chip)[memory];
@@ -159,7 +205,8 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
 #[derive(Clone, Copy)]
 enum Register {
     Control,
-    Lock,
+    /// CFGLOCKR1 or CFGLOCKR2, by the place of its bits in the lock.
+    Lock(u32),
     /// SECCFGRx and PRIVCFGRx.
     Secure(usize),
     Privileged(usize),
@@ -170,10 +217,12 @@ impl Mpcbb {
         access_check(self.gate.is_on(cx), size)?;
         let offset = addr - self.base;
         let index = (offset % 0x100 / 4) as usize;
-        let has = index < self.super_blocks(cx);
+        let super_blocks = self.super_blocks(cx);
+        let has = index < super_blocks;
         match offset & !0xFF {
             _ if offset == CR => Ok(Register::Control),
-            _ if offset == CFGLOCKR1 => Ok(Register::Lock),
+            _ if offset == CFGLOCKR1 => Ok(Register::Lock(0)),
+            _ if offset == CFGLOCKR2 && super_blocks > 32 => Ok(Register::Lock(32)),
             SECCFGR0 if has => Ok(Register::Secure(index)),
             PRIVCFGR0 if has => Ok(Register::Privileged(index)),
             _ => Err(self.names.no_model(offset)),
@@ -216,7 +265,7 @@ impl MemoryMapped for Mpcbb {
                 ];
                 is_set.iter().filter(|(_, is_set)| *is_set).fold(0, |bits, (bit, _)| bits | bit)
             }
-            Register::Lock => self.locked,
+            Register::Lock(shift) => (self.locked >> shift) as u32,
         };
         Ok(if trusted_passes(true, self.source, cx) { value } else { 0 })
     }
@@ -233,7 +282,7 @@ impl MemoryMapped for Mpcbb {
         let passes = match register {
             Register::Privileged(_) => rights.privileged,
             Register::Secure(_) => trusted_passes(false, self.source, cx),
-            Register::Control | Register::Lock => trusted_passes(true, self.source, cx),
+            Register::Control | Register::Lock(_) => trusted_passes(true, self.source, cx),
         };
         if !passes {
             return Ok(());
@@ -251,8 +300,10 @@ impl MemoryMapped for Mpcbb {
                 *is_clock_inverted = value & INVSECSTATE != 0;
                 self.is_locked = value & GLOCK != 0;
             }
-            Register::Lock if u64::from(value) >> super_blocks != 0 => return refused(RESERVED),
-            Register::Lock => self.locked |= value,
+            Register::Lock(shift) if u64::from(value) << shift >> super_blocks != 0 => {
+                return refused(RESERVED);
+            }
+            Register::Lock(shift) => self.locked |= u64::from(value) << shift,
             Register::Secure(index) | Register::Privileged(index)
                 if self.locked >> index & 1 != 0 => {}
             Register::Secure(index) => {

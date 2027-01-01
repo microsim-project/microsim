@@ -2,8 +2,8 @@
 # 6.6.
 #
 # The registers, their offsets and their reset values are taken by script from
-# the manual. Those of SRAM5 and SRAM6, memories 6 and 7, are unchecked until a
-# chip has them. SRAM3, memory 3, is not on every chip.
+# the manual. Those of SRAM6, memory 7, are unchecked until a chip has it. SRAM3
+# and SRAM5, memories 3 and 6, are not on every chip.
 
 # RM0456 rev 7 table 186.
 interrupts = ["global"]
@@ -41,9 +41,9 @@ M5DEAR = { offset = 0x110, reset = 0x0000_0000, checked = true }
 M5ICR = { offset = 0x114, reset = 0x0000_0000, checked = true }
 M5ECCKEYR = { offset = 0x124, reset = 0x0000_0000, checked = true }
 M5ERKEYR = { offset = 0x128, reset = 0x0000_0000, checked = true }
-M6CR = { offset = 0x140, reset = "0x0000_000X" }
-M6ISR = { offset = 0x148, reset = 0x0000_0000 }
-M6ERKEYR = { offset = 0x168, reset = 0x0000_0000 }
+M6CR = { offset = 0x140, reset = "0x0000_000X", checked = true }
+M6ISR = { offset = 0x148, reset = 0x0000_0000, checked = true }
+M6ERKEYR = { offset = 0x168, reset = 0x0000_0000, checked = true }
 M7CR = { offset = 0x180, reset = "0x0000_000X" }
 M7ISR = { offset = 0x188, reset = 0x0000_0000 }
 M7ERKEYR = { offset = 0x1A8, reset = 0x0000_0000 }

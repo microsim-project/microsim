@@ -980,6 +980,9 @@ pub(super) const U545: Limits = Limits { slow: 25_000_000, strobe: [[250, 1_250]
 /// DS13086 rev 10 tables 142 to 144, and DS13737 rev 10 tables 140 to 142.
 pub(super) const U585: Limits = Limits { slow: 24_000_000, strobe: [[500, 1_500], [250, 1_750]] };
 
+/// DS13633 rev 3 tables 138 to 140.
+pub(super) const U595: Limits = U545;
+
 /// The fastest CLK in the voltage range `range` with VDD at `microvolts`. The
 /// tables of [`Limits`] agree on it.
 ///

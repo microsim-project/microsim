@@ -259,14 +259,15 @@ fn data_after_their_strobe_are_a_finding() {
 }
 
 /// The STM32U585 takes them later: 0.5 ns after the edge in range 1, and 0.25
-/// ns in range 4.
+/// ns in range 4. The STM32U595 is as the STM32U545.
 ///
-/// DS13086 rev 10 table 144, tsr(DQ) and tsf(DQ).
+/// DS13086 rev 10 table 144 and DS13633 rev 3 table 139, tsr(DQ) and tsf(DQ).
 #[test]
 fn the_stm32u585_takes_data_later_after_their_strobe() {
-    for (is_fast, latest) in [(true, 500), (false, 250)] {
+    let (u585, u595) = (crate::stm32u585::device(), crate::stm32u595::device());
+    for (device, is_fast, latest) in [(u585, true, 500), (u585, false, 250), (u595, true, 250)] {
         for skew in [latest, latest + 1] {
-            let mut mcu = chip_of(crate::stm32u585::device(), READER);
+            let mut mcu = chip_of(device, READER);
             // The OCTOSPIM.
             let enr = mcu.read(AHB2ENR1, Size::Word).unwrap();
             mcu.write(AHB2ENR1, Size::Word, enr | 1 << 21).unwrap();

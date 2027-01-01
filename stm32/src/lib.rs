@@ -18,8 +18,9 @@
 //! 7), and the datasheets DS13867 (STM32C031, revision 4), DS12232 (STM32G071,
 //! revision 5), DocID026415 (STM32F303xD/E, revision 5), DS10314
 //! (STM32F411xC/E, revision 8), DS14217 (STM32U535xx, revision 5), DS14216
-//! (STM32U545xx, revision 5), DS13737 (STM32U575xx, revision 10) and DS13086
-//! (STM32U585xx, revision 10).
+//! (STM32U545xx, revision 5), DS13737 (STM32U575xx, revision 10), DS13086
+//! (STM32U585xx, revision 10), DS13633 (STM32U595xx, revision 3) and DS13543
+//! (STM32U5A5xx, revision 3).
 //!
 //! Each chip has a module, such as [`stm32c031`], with its parts and what
 //! it takes to use one:
@@ -87,6 +88,10 @@ pub mod stm32u545;
 pub mod stm32u575;
 #[cfg(feature = "stm32u5")]
 pub mod stm32u585;
+#[cfg(feature = "stm32u5")]
+pub mod stm32u595;
+#[cfg(feature = "stm32u5")]
+pub mod stm32u5a5;
 
 #[cfg(feature = "stm32u5")]
 mod backup_sram;
@@ -881,6 +886,10 @@ pub struct Description {
     /// SRAM4, a memory apart from the others, on a chip that has it.
     #[doc(hidden)]
     pub sram4: Option<(u32, u32)>,
+    /// SRAM5, the memory right after [`Description::sram3`], on a chip that has
+    /// it.
+    #[doc(hidden)]
+    pub sram5: Option<(u32, u32)>,
     /// The backup SRAM, on a chip whose model has it.
     #[doc(hidden)]
     pub backup_sram: Option<(u32, u32)>,
@@ -1532,6 +1541,7 @@ impl Description {
             sram2: has("sram2").then(|| memory("sram2")).transpose()?,
             sram3: has("sram3").then(|| memory("sram3")).transpose()?,
             sram4: has("sram4").then(|| memory("sram4")).transpose()?,
+            sram5: has("sram5").then(|| memory("sram5")).transpose()?,
             backup_sram: has("bkpsram").then(|| memory("bkpsram")).transpose()?,
             gates: gates(family, chip, &peripherals)?,
             routes: routes(family, chip)?,
@@ -3098,7 +3108,7 @@ fn memories<K>(chip: &Description, builder: &mut Builder<K>) {
     // supply of its own.
     let page = if chip.sram2.is_some() { memory_map::SRAM1_PAGE } else { ram_size };
     let names = memory_map::SRAM1_PAGES;
-    assert!(ram_size.div_ceil(page) <= 3, "SRAM1 has three pages");
+    assert!(ram_size.div_ceil(page) as usize <= names.len(), "each page of SRAM1 has a name");
     for (name, base) in names.into_iter().zip((ram..ram + ram_size).step_by(page as usize)) {
         let size = page.min(ram + ram_size - base);
         builder.memory(name, base, size, true, 0);
@@ -3128,7 +3138,7 @@ fn memories<K>(chip: &Description, builder: &mut Builder<K>) {
         }
     }
     #[cfg(feature = "stm32u5")]
-    for (name, base) in memory_map::sram3_pages(chip) {
+    for (name, base) in memory_map::sram3_pages(chip).chain(memory_map::sram5_pages(chip)) {
         builder.memory(name, base, memory_map::SRAM3_PAGE, true, 0);
         if let Some(alias) = chip.family.memory_map.sram_alias {
             builder.alias(alias + (base - ram), name);

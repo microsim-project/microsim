@@ -6,11 +6,11 @@ use microsim_core::sim::Time;
 use microsim_core::{Component, ComponentFault, Fault, FindingKind};
 
 use super::pll::{FRACEN, FROM_HSI16, FROM_MSIS, PEN, QEN, REN};
-use super::tests::{assert_khz, chip, pass, read, refusal, refusal_of, with, write};
+use super::tests::{assert_khz, chip, of, pass, read, refusal, refusal_of, with, write};
 use super::*;
-use crate::Param;
 use crate::clocks::TOO_FAST;
 use crate::stm32u545::{PART, Standalone};
+use crate::{Config, Param};
 
 /// RM0456 rev 7 table 6.
 const FLASH_ACR: u32 = 0x4002_2000;
@@ -72,12 +72,21 @@ pub fn at_160_mhz() -> Standalone {
     to_160_mhz(chip())
 }
 
-/// `mcu`, as after a reset, at 160 MHz.
+/// `mcu`, as after a reset, at 160 MHz. An STM32U595, which has a DPRE, gets
+/// there by way of 80 MHz.
 pub fn to_160_mhz(mcu: Standalone) -> Standalone {
     let mut mcu = prepare(mcu, true);
+    let cfgr2 = read(&mut mcu, reg::CFGR2);
+    let in_steps = cfgr2 & DPRE != 0;
+    if in_steps {
+        write(&mut mcu, reg::CFGR2, cfgr2 | 0b1000).unwrap();
+    }
     write(&mut mcu, reg::CR, CR | PLL1ON).unwrap();
     write(&mut mcu, reg::CFGR1, PLL1).unwrap();
     pass(&mut mcu, Time::from_us(60));
+    if in_steps {
+        write(&mut mcu, reg::CFGR2, cfgr2).unwrap();
+    }
     assert_eq!(read(&mut mcu, reg::CFGR1), PLL1 << 2 | PLL1);
     mcu
 }
@@ -88,6 +97,48 @@ pub fn to_160_mhz(mcu: Standalone) -> Standalone {
 fn pll1_takes_the_chip_to_160_mhz() {
     let mut mcu = at_160_mhz();
     assert_khz(&mut mcu, 160_000);
+}
+
+/// RM0456 rev 7 section 10.5.4: "the maximum system frequency increase or
+/// decrease in the VOS range 1 is 80 MHz", on the STM32U59x and STM32U5Ax. HPRE
+/// takes a larger step in two, with 5 µs between them.
+#[test]
+fn hclk_changes_by_80_mhz_at_once_on_the_u595() {
+    const WHOLE: u32 = 0b0000;
+    const HALF: u32 = 0b1000;
+    const QUARTER: u32 = 0b1001;
+    let (u585, u595) = (crate::stm32u585::device(), crate::stm32u595::device());
+    let typical = |device| Config::new(device).params(Param::Typical).skip_start_up();
+    for (device, steps, wait, is_finding) in [
+        (u595, &[WHOLE][..], 6, true),
+        (u595, &[HALF, WHOLE], 6, false),
+        (u595, &[HALF, WHOLE], 1, true),
+        (u595, &[HALF, WHOLE, HALF, QUARTER], 6, false),
+        (u595, &[HALF, WHOLE, QUARTER], 6, true),
+        (u585, &[WHOLE], 6, false),
+    ] {
+        let mut mcu = prepare(of(typical(device)), true);
+        mcu.sim.allow(FindingKind::SpeedGrade);
+        let others = read(&mut mcu, reg::CFGR2);
+        write(&mut mcu, reg::CFGR2, others | QUARTER).unwrap();
+        write(&mut mcu, reg::CR, CR | PLL1ON).unwrap();
+        write(&mut mcu, reg::CFGR1, PLL1).unwrap();
+        pass(&mut mcu, Time::from_us(60));
+        assert_khz(&mut mcu, 40_000);
+        for hpre in steps {
+            write(&mut mcu, reg::CFGR2, others | hpre).unwrap();
+            pass(&mut mcu, Time::from_us(wait));
+        }
+        let findings = mcu.sim.findings();
+        let is_found = findings.iter().any(|finding| finding.by.contains("80 MHz"));
+        assert_eq!(is_found, is_finding, "{steps:?} {wait} µs");
+    }
+    // From 4 to 160 MHz.
+    let mut mcu = prepare(of(typical(u595)), true);
+    write(&mut mcu, reg::CR, CR | PLL1ON).unwrap();
+    write(&mut mcu, reg::CFGR1, PLL1).unwrap();
+    let error = mcu.advance_to(mcu.now() + Time::from_us(60)).unwrap_err().to_string();
+    assert!(error.contains("80 MHz"), "{error}");
 }
 
 /// RM0456 rev 7 section 11.4.6: 16 MHz / 2 × 27 / 2, in range 2, which has 110

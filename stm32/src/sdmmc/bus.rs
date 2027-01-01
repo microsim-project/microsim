@@ -171,6 +171,10 @@ fn is_high_vdd(cx: &Cx<Regs>) -> bool {
 /// the model takes the latter. Below 2.7 V, its table 146 has them valid after
 /// 13 ns, or 15 ns for SDMMC2, and hold for 7 ns, with half a cycle of 84 MHz
 /// in them.
+///
+/// DS13633 rev 3 table 144 has 7.5 ns, or 8.5 ns for SDMMC2, and 3 ns in the
+/// high-speed modes, and 3 and 0.5 ns in the default mode. Its table 145 has 14
+/// ns, or 16 ns for SDMMC2, and 6 ns.
 fn settings_take(cx: &Cx<Regs>, clkcr: u32) {
     let hz = cx.nets(|_, clock| clock.hz());
     let is_high = is_high_vdd(cx);
@@ -180,12 +184,17 @@ fn settings_take(cx: &Cx<Regs>, clkcr: u32) {
         cx.report(Finding::clock_frequency(net, time(cx), BY));
     }
     let after = if clkcr & NEGEDGE == 0 { 500_000_000_000 / hz } else { 0 };
-    let is_slow = !is_high && cx.access(|_, bus| u5::is_u585(bus));
+    let line = cx.access(|_, bus| u5::line(bus));
     cx.regs(|regs| {
-        let (hold, valid) = match (is_slow, regs.index) {
-            (false, _) => (after.saturating_sub(2_000), after + 2_000),
-            (true, 0) => (after + 1_000, after + 7_000),
-            (true, _) => (after + 1_000, after + 9_000),
+        let second = if regs.index == 0 { 0 } else { 1_000 };
+        let (hold, valid) = match (line, is_high) {
+            (u5::Line::U545, _) | (u5::Line::U585, true) => {
+                (after.saturating_sub(2_000), after + 2_000)
+            }
+            (u5::Line::U585, false) => (after + 1_000, after + 7_000 + 2 * second),
+            (u5::Line::U595, true) if after == 0 => (500, 3_000),
+            (u5::Line::U595, true) => (after.saturating_sub(2_000), after + 2_500 + second),
+            (u5::Line::U595, false) => (after, after + 8_000 + 2 * second),
         };
         let [hold, valid] = [hold, valid].map(Time::from_ps);
         regs.pins.delay.set(Delay { hold, valid });
@@ -209,7 +218,8 @@ fn time(cx: &Cx<Regs>) -> Time {
 }
 
 /// Report the lines sampled at the edge `rise` that changed too close to it:
-/// tISU and tIH of DS14216 rev 5 tables 131 and 132.
+/// tISU and tIH of DS14216 rev 5 tables 131 and 132, and of DS13633 rev 3 table
+/// 145.
 fn inputs_check(cx: &Cx<Regs>, rise: u64) {
     let (sampled, lines) = cx.regs(|regs| {
         let Line { input, .. } = regs.pins.cmd;
@@ -221,7 +231,12 @@ fn inputs_check(cx: &Cx<Regs>, rise: u64) {
     if sampled == 0 {
         return;
     }
-    let [setup, hold] = if is_high_vdd(cx) { [3_500, 1_500] } else { [2_500, 2_000] };
+    let line = cx.access(|_, bus| u5::line(bus));
+    let [setup, hold] = match is_high_vdd(cx) {
+        true => [3_500, 1_500],
+        false if line == u5::Line::U595 => [3_000, 2_000],
+        false => [2_500, 2_000],
+    };
     let findings: Vec<_> = cx.nets(|nets, clock| {
         let edge = clock.time_of_edge(rise);
         let lines = (0..).zip(lines).filter(|(index, _)| sampled >> index & 1 != 0);

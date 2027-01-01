@@ -61,6 +61,7 @@ use crate::clocks::{Apb, apb_of};
 use crate::dmamux::Requests;
 use crate::gate::{Gate, Hold};
 use crate::late::{self, Delay};
+use crate::u5::Line;
 use crate::{
     Context, Description, Direction, ModelledRegister, Names, PeripheralDescription, Shared,
     input_signal, supply, u5,
@@ -621,7 +622,7 @@ impl Regs {
         let block = &self.blocks[index];
         let format = Format::of(block);
         let is_low = is_low(supply::vdd(cx));
-        let is_u585 = u5::is_u585(cx);
+        let line = u5::line(cx);
         if block.is_master() {
             if block.cr1 & SYNCEN != 0 {
                 return undefined("a synchronous block of an SAI (SAI_xCR1 SYNCEN) as a master");
@@ -648,7 +649,7 @@ impl Regs {
             if 2 * hz > self.pclk(cx) {
                 return undefined("an SAI with an SCK above half of its APB clock");
             }
-            self.frequency_check(block.pins.sck_out, hz, fastest(block.cr1, is_low, is_u585), cx);
+            self.frequency_check(block.pins.sck_out, hz, fastest(block.cr1, is_low, line), cx);
         } else {
             format.check()?;
             let others = self.blocks[1 - index].cr1 & SYNCEN;
@@ -663,10 +664,10 @@ impl Regs {
                 _ => {}
             }
         }
-        // DS14216 rev 5 table 137 and DS13086 rev 10 table 151: tv(FS), th(FS),
-        // tv(SD) and th(SD).
+        // DS14216 rev 5 table 137, DS13086 rev 10 table 151 and DS13633 rev 3
+        // table 150: tv(FS), th(FS), tv(SD) and th(SD).
         let fs = if is_low { 23_000 } else { 16_000 };
-        let sd = match (is_low, block.is_master(), is_u585) {
+        let sd = match (is_low, block.is_master(), line == Line::U585) {
             (false, true, _) => 19_000,
             (false, false, false) => 18_000,
             (false, false, true) => 16_500,
@@ -814,13 +815,13 @@ fn is_low(vdd: Option<i64>) -> bool {
     matches!(vdd, Some(..2_700_000))
 }
 
-/// The fastest SCK of DS14216 rev 5 table 137, or with `is_u585` of DS13086 rev
-/// 10 table 151, with VDDIOX below 2.7 V or not.
-fn fastest(cr1: u32, is_low: bool, is_u585: bool) -> u64 {
+/// The fastest SCK of DS14216 rev 5 table 137, DS13086 rev 10 table 151 or
+/// DS13633 rev 3 table 150, with VDDIOX below 2.7 V or not.
+fn fastest(cr1: u32, is_low: bool, line: Line) -> u64 {
     match (cr1 & SLAVE == 0, cr1 & RECEIVE != 0) {
         (true, true) => 21_500_000,
         (false, true) => 50_000_000,
-        (false, false) if is_u585 => {
+        (false, false) if line == Line::U585 => {
             if is_low {
                 20_500_000
             } else {

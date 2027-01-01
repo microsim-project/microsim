@@ -239,12 +239,17 @@ fn an_interface_has_a_clock_input_of_its_own() {
 
 /// DS14216 rev 5 table 121: tSUCKI is 1.5 ns and tHDCKI 2.5 ns, and tSUCCKO
 /// 3.5 ns and tHDCCKO 3 ns. DS13086 rev 10 has 0 ns for tHDCKI and 0.5 ns for
-/// tHDCCKI, of which the model takes the latter.
+/// tHDCCKI, of which the model takes the latter, and so has DS13633 rev 3 table
+/// 111.
 #[test]
 fn sdi_has_setup_and_hold_times() {
     // SDI changes at `offset` picoseconds from a rising edge of CKI0.
-    let found = |is_u585: bool, offset: i64| {
-        let mut b = if is_u585 { mdf_of(u585()) } else { mdf() };
+    let found = |line: Line, offset: i64| {
+        let mut b = match line {
+            Line::U545 => mdf(),
+            Line::U585 => mdf_of(u585()),
+            Line::U595 => mdf_of(u595()),
+        };
         let (clock, data) = (b.driver("PB2"), b.driver("PB1"));
         b.mcu.drive(clock, Drive::Low);
         b.mcu.drive(data, Drive::Low);
@@ -260,11 +265,11 @@ fn sdi_has_setup_and_hold_times() {
         let until = edge + Time::from_us(3);
         b.mcu.advance_to(until).err().map(|fault| finding(fault).0)
     };
-    for (is_u585, hold) in [(false, 2_500), (true, 500)] {
-        assert_eq!(found(is_u585, -1_500), None);
-        assert!(matches!(found(is_u585, -1_499), Some(FindingKind::SetupTime)));
-        assert!(matches!(found(is_u585, hold - 1), Some(FindingKind::HoldTime)));
-        assert_eq!(found(is_u585, hold), None);
+    for (line, hold) in [(Line::U545, 2_500), (Line::U585, 500), (Line::U595, 500)] {
+        assert_eq!(found(line, -1_500), None);
+        assert!(matches!(found(line, -1_499), Some(FindingKind::SetupTime)));
+        assert!(matches!(found(line, hold - 1), Some(FindingKind::HoldTime)));
+        assert_eq!(found(line, hold), None);
     }
 }
 
