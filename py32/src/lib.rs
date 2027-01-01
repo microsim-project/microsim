@@ -38,6 +38,11 @@
 //! registers of its own. RCC, PWR, the flash, the ports, the CRC, the watchdogs
 //! and the RTC have models.
 //!
+//! [`py32l090`] has the PY32L090's, with two banks of flash, low-power modes of
+//! their own and registers that are mostly like the PY32F032's. RCC, PWR
+//! without its low-power modes, SYSCFG, the flash, the ports, EXTI, the DMA and
+//! the CRC have models.
+//!
 //! [`py32f040`] has the PY32F040's, a larger chip. Of its peripherals, RCC,
 //! PWR, SYSCFG, DBG, the flash, the ports, EXTI, the DMA, the CRC, the
 //! watchdogs, the RTC, the timers, the LPTIM, the USARTs, the SPIs, the I2Cs,
@@ -69,7 +74,9 @@
 //! PY32F031 Datasheet V1.1, the PY32F032 Reference Manual (Chinese) V0.3 and
 //! the PY32F032 Datasheet V0.11, the PY32L020 Reference Manual V1.3 and the
 //! PY32L020 Datasheet V2.0, the PY32F021 Reference Manual (Chinese) V0.5 and
-//! the PY32F021 Datasheet (Chinese) V0.5.
+//! the PY32F021 Datasheet (Chinese) V0.5, the PY32L090 Reference Manual
+//! (Chinese) V0.2 and the PY32L090 Datasheet V1.4, with the PY32T090 Reference
+//! Manual V0.3 for what the former leaves out.
 //! The models cite the PY32F030's where they do not name another.
 
 use microsim_desc::Chip;
@@ -117,6 +124,7 @@ pub mod py32f071_e;
 pub mod py32f072;
 pub mod py32f072_e;
 pub mod py32l020;
+pub mod py32l090;
 mod rcc;
 mod rtc;
 mod spi;
@@ -150,4 +158,5 @@ pub const CHIPS: &[fn() -> Result<Chip, Error>] = &[
     f0::py32f072,
     f0::py32f072_e,
     f0::py32l020,
+    f0::py32l090,
 ];

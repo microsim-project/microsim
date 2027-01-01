@@ -1,0 +1,22 @@
+# TAMP, the tamper unit of the PY32L090 with the backup registers. PY32L090
+# Reference Manual (Chinese) V0.2, cited as RM, section 28.6.
+
+# RM section 10.1.3.
+interrupts = ["global"]
+
+[register]
+CR1 = { offset = 0x00, reset = 0x0000_0000, checked = true }    # 28.6.1
+CR2 = { offset = 0x04, reset = 0x0000_0000, checked = true }    # 28.6.2
+FLTCR = { offset = 0x0C, reset = 0x0000_0000, checked = true }  # 28.6.3
+IER = { offset = 0x2C, reset = 0x0000_0000, checked = true }    # 28.6.4
+SR = { offset = 0x30, reset = 0x0000_0000, checked = true }     # 28.6.5
+MISR = { offset = 0x34, reset = 0x0000_0000, checked = true }   # 28.6.6
+SCR = { offset = 0x3C, reset = 0x0000_0000, checked = true }    # 28.6.7
+BKP0R = { offset = 0x100, reset = 0x0000_0000, checked = true } # 28.6.8
+BKP1R = { offset = 0x104, reset = 0x0000_0000, checked = true } # 28.6.8
+BKP2R = { offset = 0x108, reset = 0x0000_0000, checked = true } # 28.6.8
+BKP3R = { offset = 0x10C, reset = 0x0000_0000, checked = true } # 28.6.8
+BKP4R = { offset = 0x110, reset = 0x0000_0000, checked = true } # 28.6.8
+BKP5R = { offset = 0x114, reset = 0x0000_0000, checked = true } # 28.6.8
+BKP6R = { offset = 0x118, reset = 0x0000_0000, checked = true } # 28.6.8
+BKP7R = { offset = 0x11C, reset = 0x0000_0000, checked = true } # 28.6.8

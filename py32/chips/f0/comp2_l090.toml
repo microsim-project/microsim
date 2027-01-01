@@ -1,0 +1,10 @@
+# COMP2 of the PY32L090. PY32L090 Reference Manual (Chinese) V0.2, cited as RM,
+# section 14.5.
+
+# DS V1.4 tables 3-3 to 3-6.
+[signals]
+OUT = "out"
+
+[register]
+CSR = { offset = 0x00, reset = 0x0000_0000, checked = true } # 14.5.4
+FR = { offset = 0x04, reset = 0x0000_0000, checked = true }  # 14.5.5

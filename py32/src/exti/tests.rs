@@ -582,3 +582,91 @@ fn a_line_of_the_py32f032_sees_the_pin_of_its_port() {
         assert_eq!(mcu.chip.io.interrupts(202).low() & (1 << irq | 1 << 1), 1 << irq, "{pin}");
     }
 }
+
+// ---- the PY32L090 ----
+
+/// Where the PY32L090 has EXTI: PY32L090 Reference Manual (Chinese) V0.2
+/// section 3.1.1.3.
+const L090_EXTI: u32 = 0x4001_0400;
+
+/// A PY32L090 with its ports clocked, pin 5 of each and PD13 to PD11 inputs,
+/// and `pin` held low from outside.
+fn l090(pin: &str) -> (Standalone, DriverId) {
+    let mut mcu = sleeping(crate::py32l090::device());
+    for (addr, value) in [
+        (0x4002_1034, 0xF),         // RCC_IOPENR: GPIOA to GPIOD
+        (0x5000_0000, 0xFFFF_F2FF), // GPIOA_MODER: PA5 an input
+        (0x5000_0400, 0xFFFF_F3FF), // GPIOB_MODER: PB5 an input
+        (0x5000_0800, 0xFFFF_F3FF), // GPIOC_MODER: PC5 an input
+        (0x5000_0C00, 0x0C3C_F3FF), // GPIOD_MODER: PD5, PD11 and PD12 inputs
+    ] {
+        mcu.write(addr, Size::Word, value).unwrap();
+    }
+    let bench = mcu.sim.component_add("bench", None);
+    mcu.sim.rails_set(bench, mcu.rails);
+    let net = mcu.pad(pin).unwrap();
+    let driver = mcu.nets_mut().driver_add(net, bench, Electrical::PLACEHOLDER);
+    mcu.drive(driver, Drive::Low);
+    (mcu, driver)
+}
+
+/// PY32L090 Reference Manual (Chinese) V0.2 sections 10.3.1 to 10.3.8: the
+/// registers after reset. EXTI_IMR and EXTI_EMR have bits 20 to 29 set.
+#[test]
+fn the_py32l090s_registers_reset_to_the_manuals_values() {
+    let mut mcu = sleeping(crate::py32l090::device());
+    let values: Vec<_> =
+        (0..0x20).step_by(4).map(|at| mcu.read(L090_EXTI + at, Size::Word).unwrap()).collect();
+    assert_eq!(values, [0, 0, 0, 0, 0, 0, 0x3FF0_0000, 0x3FF0_0000]);
+}
+
+/// PY32L090 Reference Manual (Chinese) V0.2 sections 10.3.5 and 10.3.6:
+/// EXTI_IOSELR1 has the ports of lines 0 to 7 in fields of four bits, and
+/// EXTI_IOSELR2 those of lines 8 to 15. 00 to 11 are the ports A to D, and
+/// there is no PD14 or PD15.
+#[test]
+fn every_line_of_the_py32l090_has_four_ports() {
+    let mut mcu = sleeping(crate::py32l090::device());
+    for line in 0..16 {
+        let (at, shift) = (L090_EXTI + reg::IOSEL1 + line / 8 * 4, line % 8 * 4);
+        for value in 0..16 {
+            let exists = value < 3 || value == 3 && line < 14;
+            let written = mcu.write(at, Size::Word, value << shift);
+            assert_eq!(written.is_ok(), exists, "line {line} at {value}");
+            if exists {
+                assert_eq!(mcu.read(at, Size::Word), Ok(value << shift));
+            }
+        }
+        mcu.write(at, Size::Word, 0).unwrap();
+    }
+}
+
+/// PY32L090 Reference Manual (Chinese) V0.2 figure 10-2 and section 10.1.3: a
+/// line sees the pin of the port that EXTI_IOSELRx selects, and lines 4 to 15
+/// request interrupt 7.
+#[test]
+fn a_line_of_the_py32l090_sees_the_pin_of_its_port() {
+    for (pin, line, port) in
+        [("PA5", 5, 0), ("PB5", 5, 1), ("PC5", 5, 2), ("PD5", 5, 3), ("PD12", 12, 3)]
+    {
+        let (mut mcu, driver) = l090(pin);
+        let (at, shift) = (L090_EXTI + reg::IOSEL1 + line / 8 * 4, line % 8 * 4);
+        mcu.write(at, Size::Word, port << shift).unwrap();
+        mcu.write(L090_EXTI + reg::RTSR, Size::Word, 1 << line).unwrap();
+        mcu.write(L090_EXTI + reg::F032_IMR, Size::Word, 1 << line).unwrap();
+        mcu.driver_schedule(driver, Drive::High, mcu.time_of_cycle(200));
+        for (cycle, pending) in [(200, 0), (201, 1 << line)] {
+            mcu.advance_to(mcu.time_of_cycle(cycle)).unwrap();
+            assert_eq!(mcu.read(L090_EXTI + reg::PR, Size::Word), Ok(pending), "{pin} {cycle}");
+        }
+        mcu.advance_to(mcu.time_of_cycle(202)).unwrap();
+        assert_eq!(mcu.chip.io.interrupts(202).low(), 1 << 7, "{pin}");
+    }
+}
+
+/// PY32L090 Reference Manual (Chinese) V0.2 section 10.2.7: line 16 is the
+/// voltage detector's, and line 20 the RTC's.
+#[test]
+fn the_rtc_has_line_20_of_the_py32l090() {
+    assert_eq!(rtc_line(crate::py32l090::device()), 20);
+}

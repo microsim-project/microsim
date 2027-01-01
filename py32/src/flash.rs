@@ -197,6 +197,7 @@ use crate::pwr::HYSTERESIS;
 use crate::rcc::HSI;
 
 pub mod f032;
+pub mod l090;
 
 pub mod reg {
     pub const ACR: u32 = 0x00;

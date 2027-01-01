@@ -22,9 +22,14 @@
 //! configuration of CRC initial values" (section 13.2), and names a register
 //! CRC_INIT in the description of RESET (section 13.4.3), but it has no such
 //! register in its list, so an access past CRC_CR is a fault there too.
+//!
+//! The PY32L090's has a programmable polynomial and initial value, and takes
+//! half-words and bytes too (PY32L090 Reference Manual (Chinese) V0.2 chapter
+//! 11). It is the unit of the STM32C0: see [`microsim_stm32::crc`].
 
 pub use fixed::REGISTERS;
-use microsim_stm32::crc::fixed;
+pub use microsim_stm32::crc::REGISTERS as L090_REGISTERS;
+use microsim_stm32::crc::{self, fixed};
 use microsim_stm32::{Context, PeripheralDescription};
 
 use crate::Description;
@@ -32,6 +37,11 @@ use crate::Description;
 /// Add the CRC.
 pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     fixed::add(description, chip, cx);
+}
+
+/// Add the PY32L090's CRC.
+pub fn l090_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    crc::add(description, chip, cx);
 }
 
 #[cfg(test)]

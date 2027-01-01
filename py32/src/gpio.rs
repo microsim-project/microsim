@@ -24,6 +24,10 @@
 //! option BOOT_LOCK, or the read protection at level 2, has it boot from main
 //! flash whatever the pin is (sections 4.5.1 and 4.5.3.3). SWD_MODE picks the
 //! pins of the debug port, which come out of reset with their pulls.
+//!
+//! The PY32L090 has it on PD8, and fourteen pins on port D (PY32L090 Reference
+//! Manual, Chinese V0.2, sections 3.5 and 7.2.1, and Datasheet V1.4 table 3-2).
+//! BOOT_LOCK and SWD_MODE do what they do on the PY32F032.
 // TODO: the boot loader in the system memory, with an image from the user.
 // TODO: check on hardware when the chip samples BOOT0. The model takes its
 // level as the chip leaves reset, after any reset. PY32F040 Reference Manual
@@ -48,6 +52,9 @@ const F040_BOOT0: (char, usize) = ('F', 8);
 
 /// The PY32F031's: PY32F031 Reference Manual V0.6 section 9.3.1, "PF7-Boot".
 const F031_BOOT0: (char, usize) = ('F', 7);
+
+/// The PY32L090's: PY32L090 Reference Manual (Chinese) V0.2 section 7.2.1.
+const L090_BOOT0: (char, usize) = ('D', 8);
 
 /// Add a port to the chip being built, and with port F the boot pin.
 pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
@@ -158,16 +165,9 @@ const F032_WITH_SWD: [(char, &str, [u32; 3]); 6] = [
 /// PY32F032 Datasheet V0.11 table 3-2: port B has pins 0 to 8, and port F pins
 /// 0 to 4.
 pub fn f032_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
-    let letter = description.name.chars().last().expect("a port's name ends in its letter");
-    let mut port = description.clone();
+    let letter = letter_of(description);
     let &[_, boot] = cx.options.as_slice() else { panic!("the options are two words") };
-    if let Some(mode) = (boot >> 9 & 0b11).checked_sub(1) {
-        for (_, name, values) in F032_WITH_SWD.into_iter().filter(|&(of, ..)| of == letter) {
-            let register = port.registers.iter_mut().find(|register| register.name == name);
-            let register = register.expect("a port has the register");
-            register.reset.value = values[mode as usize];
-        }
-    }
+    let port = with_swd(&F032_WITH_SWD, boot >> 9 & 0b11, description);
     add_with(BOOT0, &port, chip, cx);
     const NINE: [(u32, Lack); 9] = lacks_of_port(9, 0xF);
     const FIVE: [(u32, Lack); 9] = lacks_of_port(5, 0xF);
@@ -176,6 +176,56 @@ pub fn f032_add(description: &PeripheralDescription, chip: &Description, cx: &mu
         'F' => lacking::add(description, &FIVE, cx),
         _ => {}
     }
+}
+
+/// The same for the PY32L090: PY32T090 Reference Manual V0.3 sections 7.4.1 and
+/// 7.4.4, which have the mode and the pull that SWD_MODE gives each pin.
+///
+/// PY32L090 Reference Manual (Chinese) V0.2 section 7.3.1 has the values of
+/// port B's MODER at 10 and 11 the other way round, and section 7.3.4 has
+/// 0x0000_0200 for port A's PUPDR at 11 and 0x0000_1800 for port B's at 10,
+/// which do not fit its own table of SWD_MODE in section 7.2.1. Its section
+/// 7.3.3 has the same OSPEEDR for each.
+// TODO: check on hardware OSPEEDR, for which the PY32T090's manual has others.
+const L090_WITH_SWD: [(char, &str, [u32; 3]); 4] = [
+    ('A', "MODER", [0xFFFF_FFFF, 0xFFFF_FBFF, 0xFFFF_FEFF]),
+    ('A', "PUPDR", [0, 0x0000_0800, 0x0000_0100]),
+    ('B', "MODER", [0xFFFF_EBFF, 0xFFFF_EFFF, 0xFFFF_FBFF]),
+    ('B', "PUPDR", [0x0000_1800, 0x0000_1000, 0x0000_0800]),
+];
+
+/// Add a port of the PY32L090.
+pub fn l090_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    let &[_, boot] = cx.options.as_slice() else { panic!("the options are two words") };
+    let port = with_swd(&L090_WITH_SWD, boot >> 5 & 0b11, description);
+    add_with(L090_BOOT0, &port, chip, cx);
+    if letter_of(description) == 'D' {
+        const FOURTEEN: [(u32, Lack); 9] = lacks_of_port(14, 0xF);
+        lacking::add(description, &FOURTEEN, cx);
+    }
+}
+
+fn letter_of(description: &PeripheralDescription) -> char {
+    description.name.chars().last().expect("a port's name ends in its letter")
+}
+
+/// The port `description` with the reset values that `others` has for SWD_MODE
+/// at `mode`.
+fn with_swd(
+    others: &[(char, &str, [u32; 3])],
+    mode: u32,
+    description: &PeripheralDescription,
+) -> PeripheralDescription {
+    let mut port = description.clone();
+    if let Some(mode) = mode.checked_sub(1) {
+        let letter = letter_of(description);
+        for (_, name, values) in others.iter().filter(|&&(of, ..)| of == letter) {
+            let register = port.registers.iter_mut().find(|register| register.name == *name);
+            let register = register.expect("a port has the register");
+            register.reset.value = values[mode as usize];
+        }
+    }
+    port
 }
 
 fn add_with(

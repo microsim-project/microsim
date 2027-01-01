@@ -167,8 +167,9 @@ model. Read what it says from the extract, never from memory.
   `PY32F002Axx.svd`, `PY32F002Bxx.svd`, `PY32F021xx.svd`, `PY32F031xx.svd`,
   `PY32F032xx.svd`, `PY32F040xx.svd`, `PY32F040Exx.svd`, `PY32F071xx.svd`,
   `PY32F071Exx.svd`, `PY32F072xx.svd` and `PY32F072Exx.svd` in `CMSIS/SVD` of
-  Puya's pack `Puya.PY32F0xx_DFP.1.2.8.pack`, and `PY32L020_SVD` to name
-  `PY32L020xx.svd` in that of `Puya.PY32L0xx_DFP.1.0.3.pack`.
+  Puya's pack `Puya.PY32F0xx_DFP.1.2.8.pack`, and `PY32L020_SVD` and
+  `PY32L090_SVD` to name `PY32L020xx.svd` and `PY32L090xx.svd` in that of
+  `Puya.PY32L0xx_DFP.1.0.3.pack`.
 - So is the test of the CH32V003's description against WCH's SVD, which comes
   without a licence too. It needs `CH32V003_SVD` to name `CH32V003xx.svd`, which
   comes with WCH's SDK.

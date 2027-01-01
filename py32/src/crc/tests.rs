@@ -138,3 +138,18 @@ fn what_the_unit_does_not_take_is_refused() {
     assert!(b.refused(0x14, 0).contains("CRC"));
     assert!(Bench::new(CRC).unreadable(reg::DR).contains("its clock disabled in RCC"));
 }
+
+/// PY32L090 Reference Manual (Chinese) V0.2 sections 11.4.3 to 11.4.5: POLYSIZE
+/// at 01 is for a polynomial of 16 bits, which CRC_POL has, and CRC_INIT has
+/// what RESET loads. A byte is a whole item. The value is that of the CRC that
+/// catalogues call CRC-16/XMODEM.
+#[test]
+fn the_py32l090_has_a_programmable_polynomial_and_initial_value() {
+    let config = crate::Config::new(crate::py32l090::device());
+    let mut b = Bench::with(config, CRC).enable(RCC_AHBENR, CRCEN);
+    b.set(reg::POL, 0x1021).set(reg::INIT, 0).set(reg::CR, 0b01 << 3 | RESET);
+    for (n, byte) in (1..).zip(*b"123456789") {
+        b.at(100 + 10 * n).mcu.write(CRC, Size::Byte, byte.into()).unwrap();
+    }
+    assert_eq!(b.at(300).read(reg::DR), 0x31C3);
+}

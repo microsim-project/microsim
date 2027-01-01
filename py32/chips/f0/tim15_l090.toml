@@ -1,0 +1,35 @@
+# TIM15, the general-purpose timer of the PY32L090 with two channels, a
+# complementary output and the break. PY32L090 Reference Manual (Chinese) V0.2,
+# cited as RM, section 19.4.
+
+# RM section 10.1.3.
+interrupts = ["global"]
+
+# DS V1.4 tables 3-3 to 3-6.
+[signals]
+CH1 = "inout"
+CH2 = "inout"
+CH1N = "out"
+BKIN = "in"
+ETR = "in"
+
+[register]
+CR1 = { offset = 0x00, reset = 0x0000_0000, checked = true }   # 19.4.1
+CR2 = { offset = 0x04, reset = 0x0000_0000, checked = true }   # 19.4.2
+SMCR = { offset = 0x08, reset = 0x0000_0000, checked = true }  # 19.4.3
+DIER = { offset = 0x0C, reset = 0x0000_0000, checked = true }  # 19.4.4
+SR = { offset = 0x10, reset = 0x0000_0000, checked = true }    # 19.4.5
+EGR = { offset = 0x14, reset = 0x0000_0000, checked = true }   # 19.4.6
+CCMR1 = { offset = 0x18, reset = 0x0000_0000, checked = true } # 19.4.7
+CCER = { offset = 0x20, reset = 0x0000_0000, checked = true }  # 19.4.8
+CNT = { offset = 0x24, reset = 0x0000_0000, checked = true }   # 19.4.9
+PSC = { offset = 0x28, reset = 0x0000_0000, checked = true }   # 19.4.10
+ARR = { offset = 0x2C, reset = 0x0000_FFFF, checked = true }   # 19.4.11
+RCR = { offset = 0x30, reset = 0x0000_0000, checked = true }   # 19.4.12
+CCR1 = { offset = 0x34, reset = 0x0000_0000, checked = true }  # 19.4.13
+CCR2 = { offset = 0x38, reset = 0x0000_0000, checked = true }  # 19.4.14
+BDTR = { offset = 0x44, reset = 0x0000_0000, checked = true }  # 19.4.15
+TISEL = { offset = 0x5C, reset = 0x0000_0000, checked = true } # 19.4.16
+AF1 = { offset = 0x60, reset = 0x0000_0001, checked = true }   # 19.4.17
+DCR = { offset = 0x3DC, reset = 0x0000_0000, checked = true }  # 19.4.18
+DMAR = { offset = 0x3E0, reset = 0x0000_0000, checked = true } # 19.4.19

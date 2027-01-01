@@ -548,3 +548,82 @@ fn the_py32f032_has_no_pins_above_pb8_and_pf4() {
         );
     }
 }
+
+/// PY32T090 Reference Manual V0.3 section 7.2.1 and PY32L090 Reference Manual
+/// (Chinese) V0.2 section 7.2.1: SWD_MODE at 00 has SWDIO on PA4 and SWCLK on
+/// PA5, at 01 on PB6 and PB5, at 10 on PB6 and PA5 and at 11 on PA4 and PB5.
+/// SWDIO has a pull-up, and SWCLK a pull-down. PD8 is the boot pin, with a
+/// pull-down.
+#[test]
+fn swd_mode_picks_the_py32l090s_pins_with_pulls() {
+    for (mode, high, low) in
+        [(0, "PA4", "PA5"), (1, "PB6", "PB5"), (2, "PB6", "PA5"), (3, "PA4", "PB5")]
+    {
+        let config = Config::new(crate::py32l090::device()).option("SWD_MODE", mode);
+        let mcu = chip(config.skip_start_up(), IDLE);
+        for pin in ["PA4", "PA5", "PB5", "PB6", "PA0", "PC0", "PD0", "PD8"] {
+            let expected = match pin {
+                pin if pin == high => Level::High,
+                pin if pin == low || pin == "PD8" => Level::Low,
+                _ => Level::Floating,
+            };
+            assert_eq!(level(&mcu, pin), expected, "{pin} with SWD_MODE at {mode}");
+        }
+    }
+}
+
+/// PY32L090 Reference Manual (Chinese) V0.2 sections 7.3.1, 7.3.3 and 7.3.4:
+/// the ports after reset with SWD_MODE at 00. Section 7.3.11 is the last
+/// register's.
+#[test]
+fn the_py32l090s_ports_reset_to_the_manuals_values() {
+    let mut mcu = chip(Config::new(crate::py32l090::device()).skip_start_up(), IDLE);
+    mcu.write(0x4002_1034, Size::Word, 0xF).unwrap(); // RCC_IOPENR
+    for (port, [moder, ospeedr, pupdr]) in (0..).zip([
+        [0xFFFF_FAFF, 0x0C00_0000, 0x0000_0900],
+        [0xFFFF_FFFF, 0, 0],
+        [0xFFFF_FFFF, 0, 0],
+        [0x0FFC_FFFF, 0, 0x0002_0000],
+    ]) {
+        let base = 0x5000_0000 + 0x400 * port;
+        for (offset, value) in [(0x00, moder), (0x04, 0), (0x08, ospeedr), (0x0C, pupdr)] {
+            assert_eq!(mcu.read(base + offset, Size::Word), Ok(value), "{port} {offset:#x}");
+        }
+    }
+}
+
+/// PY32L090 Reference Manual (Chinese) V0.2 section 3.1.4: PD8 is the boot pin,
+/// which counts without BOOT_LOCK. With nBOOT1 at 0 a high level boots from the
+/// SRAM, and with it at 1 from the system memory.
+#[test]
+fn the_py32l090s_boot_pin_counts_unless_it_is_locked() {
+    for (options, outcome) in [
+        (&[("BOOT_LOCK", 1)][..], Ok(0x0800_0000)),
+        (&[("NBOOT1", 0)][..], Ok(SRAM)),
+        (&[][..], Err("BOOT0 is high")),
+    ] {
+        let config = Config::new(crate::py32l090::device());
+        let config =
+            options.iter().fold(config, |config, &(name, value)| config.option(name, value));
+        let mut mcu = chip(config, IDLE);
+        load_into_sram(&mut mcu);
+        let boot0 = bench(&mut mcu, "PD8");
+        mcu.nets_mut().drive(boot0, Drive::High, Time::ZERO);
+        let result = mcu.advance_to(Time::from_ms(10)).map_err(|fault| fault.to_string());
+        match (result, outcome) {
+            (Ok(_), Ok(memory)) => assert_eq!(mcu.cpu.pc & 0xFFFF_F000, memory, "{options:?}"),
+            (Err(text), Err(what)) => assert!(text.contains(what), "{text}"),
+            (result, _) => panic!("{options:?}: {result:?}"),
+        }
+    }
+}
+
+/// PY32L090 Datasheet V1.4 table 3-2: port D ends at PD13.
+#[test]
+fn the_py32l090_has_no_pin_above_pd13() {
+    let mut mcu = chip(Config::new(crate::py32l090::device()).skip_start_up(), IDLE);
+    mcu.write(0x4002_1034, Size::Word, 0xF).unwrap(); // RCC_IOPENR
+    let moder = mcu.read(0x5000_0C00, Size::Word).unwrap();
+    assert_eq!(mcu.write(0x5000_0C00, Size::Word, moder ^ 0b10 << 24), Ok(()));
+    assert!(mcu.write(0x5000_0C00, Size::Word, moder ^ 0b01 << 28).is_err());
+}

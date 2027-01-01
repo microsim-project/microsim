@@ -1,0 +1,31 @@
+# RTC, the real-time clock of the PY32L090. PY32L090 Reference Manual (Chinese)
+# V0.2, cited as RM, section 27.6.
+
+# RM section 10.1.3.
+interrupts = ["global"]
+
+# DS V1.4 tables 3-3 to 3-6.
+[signals]
+REFIN = "in"
+
+[register]
+TR = { offset = 0x00, reset = 0x0000_0000, checked = true }       # 27.6.1
+DR = { offset = 0x04, reset = 0x0000_2101, checked = true }       # 27.6.2
+SSR = { offset = 0x08, reset = 0x0000_0000, checked = true }      # 27.6.3
+ICSR = { offset = 0x0C, reset = 0x0000_0007, checked = true }     # 27.6.4
+PRER = { offset = 0x10, reset = 0x007F_00FF, checked = true }     # 27.6.5
+WUTR = { offset = 0x14, reset = 0x0000_FFFF, checked = true }     # 27.6.6
+CR = { offset = 0x18, reset = 0x0000_0000, checked = true }       # 27.6.7
+WPR = { offset = 0x24, reset = 0x0000_0000, checked = true }      # 27.6.8
+CALR = { offset = 0x28, reset = 0x0000_0000, checked = true }     # 27.6.9
+SHIFTR = { offset = 0x2C, reset = 0x0000_0000, checked = true }   # 27.6.10
+TSTR = { offset = 0x30, reset = 0x0000_0000, checked = true }     # 27.6.11
+TSDR = { offset = 0x34, reset = 0x0000_0000, checked = true }     # 27.6.12
+TSSSR = { offset = 0x38, reset = 0x0000_0000, checked = true }    # 27.6.13
+ALRMAR = { offset = 0x40, reset = 0x0000_0000, checked = true }   # 27.6.14
+ALRMASSR = { offset = 0x44, reset = 0x0000_0000, checked = true } # 27.6.15
+ALRMBR = { offset = 0x48, reset = 0x0000_0000, checked = true }   # 27.6.16
+ALRMBSSR = { offset = 0x4C, reset = 0x0000_0000, checked = true } # 27.6.17
+SR = { offset = 0x50, reset = 0x0000_0000, checked = true }       # 27.6.18
+MISR = { offset = 0x54, reset = 0x0000_0000, checked = true }     # 27.6.19
+SCR = { offset = 0x5C, reset = 0x0000_0000, checked = true }      # 27.6.20

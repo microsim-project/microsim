@@ -48,7 +48,8 @@
 // TODO: check on hardware what MEM_MODE reads after that, and what 01 shows
 // after another boot.
 //!
-//! The PY32F040's has other registers: see [`f040`].
+//! The PY32F040's has other registers: see [`f040`]. So has the PY32L090's: see
+//! [`l090`].
 //!
 //! Not modelled, and a fault: the system memory at address 0, reserved bits and
 //! requests, and a reset by RCC_APBRSTR2 with PVD_LOCK set, of which no section
@@ -75,6 +76,7 @@ use crate::dma;
 use crate::rcc::css::FAILURE;
 
 pub mod f040;
+pub mod l090;
 
 pub mod reg {
     pub const CFGR1: u32 = 0x00;

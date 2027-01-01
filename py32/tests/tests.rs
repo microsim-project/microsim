@@ -19,6 +19,7 @@ mod f07x_description;
 mod f07x_e_description;
 mod hal;
 mod l020_description;
+mod l090_description;
 mod svd;
 
 /// The description of the chip `name`, such as `"PY32F030"`, as the crate has

@@ -1,0 +1,5 @@
+# VREFBUF, the reference voltage buffer of the PY32L090. PY32L090 Reference
+# Manual (Chinese) V0.2, cited as RM, section 34.2.
+
+[register]
+CR = { offset = 0x00, reset = 0x0000_0000, checked = true } # 34.2.1

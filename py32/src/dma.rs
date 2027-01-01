@@ -31,6 +31,9 @@
 //! channel waits after each block until BTCIF is cleared. A memory-to-memory
 //! transfer holds back the other channels until its end without M2MARB, and
 //! with it goes by priority after each item.
+//!
+//! The PY32L090's (PY32L090 Reference Manual (Chinese) V0.2 chapter 9) is the
+//! PY32F032's with seven channels and as many priorities.
 // TODO: check on hardware: whether BTCSUSP waits without BTCIE, as the model
 // has it, though section 11.3.5.6 has the channel stop "after entering the
 // block transfer complete interrupt", what DMA_CNDTRx reads in the last block
@@ -42,7 +45,8 @@
 // resume without a new DMA_CNDTRx, which the model refuses.
 
 pub use microsim_stm32::dma::{
-    BLOCK_REGISTERS as F032_REGISTERS, REGISTERS, SEVEN_CHANNELS as F040_REGISTERS,
+    BLOCK_REGISTERS as F032_REGISTERS, REGISTERS, SEVEN_BLOCK_CHANNELS as L090_REGISTERS,
+    SEVEN_CHANNELS as F040_REGISTERS,
 };
 use microsim_stm32::dma::{Traits, add_with};
 use microsim_stm32::dmamux::request_of;
@@ -69,6 +73,9 @@ const F040_TRAITS: Traits = Traits { half: |items| items / 2, error_locks: true,
 
 /// PY32F032 Reference Manual (Chinese) V0.3 section 11.3.
 const F032_TRAITS: Traits = Traits { blocks: true, ..TRAITS };
+
+/// PY32L090 Reference Manual (Chinese) V0.2 section 9.3.
+const L090_TRAITS: Traits = F032_TRAITS;
 
 /// The requests by their numbers in SYSCFG_CFGR3 (section 10.1.3): the
 /// peripheral, and which of its requests. None is reserved.
@@ -213,6 +220,80 @@ pub(crate) fn f032_request_number(peripheral: &str, request: &str) -> u32 {
     known.expect("the peripheral has the request").0
 }
 
+/// The PY32L090's by number, for SYSCFG_CFGR3 and SYSCFG_CFGR4: PY32L090
+/// Reference Manual (Chinese) V0.2 section 8.1.3, whose TRG is TRGI here. The
+/// others are reserved.
+const L090_REQUESTS: [(u32, &str, &str); 57] = [
+    (0x00, "ADC", ""),
+    (0x01, "DAC", ""),
+    (0x03, "SPI1", "RX"),
+    (0x04, "SPI1", "TX"),
+    (0x05, "SPI2", "RX"),
+    (0x06, "SPI2", "TX"),
+    (0x07, "USART1", "RX"),
+    (0x08, "USART1", "TX"),
+    (0x09, "USART2", "RX"),
+    (0x0A, "USART2", "TX"),
+    (0x0B, "UART1", "RX"),
+    (0x0C, "UART1", "TX"),
+    (0x0D, "LPUART1", "RX"),
+    (0x0E, "LPUART1", "TX"),
+    (0x0F, "I2C1", "RX"),
+    (0x10, "I2C1", "TX"),
+    (0x11, "I2C2", "RX"),
+    (0x12, "I2C2", "TX"),
+    (0x13, "TIM1", "CH1"),
+    (0x14, "TIM1", "CH2"),
+    (0x15, "TIM1", "CH3"),
+    (0x16, "TIM1", "CH4"),
+    (0x17, "TIM1", "COM"),
+    (0x18, "TIM1", "TRGI"),
+    (0x19, "TIM1", "UP"),
+    (0x1A, "TIM2", "CH1"),
+    (0x1B, "TIM2", "CH2"),
+    (0x1C, "TIM2", "CH3"),
+    (0x1D, "TIM2", "CH4"),
+    (0x1E, "TIM2", "UP"),
+    (0x1F, "TIM2", "TRGI"),
+    (0x20, "TIM3", "CH1"),
+    (0x21, "TIM3", "CH2"),
+    (0x22, "TIM3", "CH3"),
+    (0x23, "TIM3", "CH4"),
+    (0x24, "TIM3", "UP"),
+    (0x25, "TIM3", "TRGI"),
+    (0x26, "TIM6", "UP"),
+    (0x27, "TIM7", "UP"),
+    (0x28, "TIM15", "CH1"),
+    (0x29, "TIM15", "CH2"),
+    (0x2A, "TIM15", "UP"),
+    (0x2B, "TIM15", "TRGI"),
+    (0x2C, "TIM15", "COM"),
+    (0x2D, "TIM16", "CH1"),
+    (0x2E, "TIM16", "UP"),
+    (0x2F, "TIM17", "CH1"),
+    (0x30, "TIM17", "UP"),
+    (0x32, "LPUART2", "RX"),
+    (0x33, "LPUART2", "TX"),
+    (0x34, "PWM", "CH1"),
+    (0x35, "PWM", "CH2"),
+    (0x36, "PWM", "CH3"),
+    (0x37, "PWM", "CH4"),
+    (0x38, "PWM", "UP"),
+    (0x39, "UART2", "RX"),
+    (0x3A, "UART2", "TX"),
+];
+
+/// The request that the number `number` in the PY32L090's SYSCFG_CFGR3 and
+/// SYSCFG_CFGR4 selects: None for the 0x3F after reset. The others are
+/// reserved, and an error.
+pub(crate) fn l090_request(number: u32) -> Result<Option<u32>, ()> {
+    match number {
+        0x3F => Ok(None),
+        number if L090_REQUESTS.iter().any(|&(known, ..)| known == number) => Ok(Some(number)),
+        _ => Err(()),
+    }
+}
+
 /// The PY32F040's, for SYSCFG_CFGR3 and SYSCFG_CFGR4: PY32F040 Reference Manual
 /// V0.2 section 10.1.3, whose RD and WR are RX and TX here. The DAC's and the
 /// USB device's are the PY32F07x's: PY32F07X Reference Manual V0.2 section
@@ -332,12 +413,25 @@ pub fn f031_add(description: &PeripheralDescription, chip: &Description, cx: &mu
 
 /// Add the PY32F032's DMA.
 pub fn f032_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    cx.shared.dma.lines = vec![None; 3];
+    add_with(description, chip, cx, lines(&by_number(&F032_REQUESTS)), F032_TRAITS);
+}
+
+/// Add the PY32L090's DMA.
+pub fn l090_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    cx.shared.dma.lines = vec![None; 7];
+    add_with(description, chip, cx, lines(&by_number(&L090_REQUESTS)), L090_TRAITS);
+}
+
+/// The requests of a list with numbers, each in its place.
+fn by_number(
+    numbered: &[(u32, &'static str, &'static str)],
+) -> [Option<(&'static str, &'static str)>; 64] {
     let mut requests = [None; 64];
-    for (number, peripheral, request) in F032_REQUESTS {
+    for &(number, peripheral, request) in numbered {
         requests[number as usize] = Some((peripheral, request));
     }
-    cx.shared.dma.lines = vec![None; 3];
-    add_with(description, chip, cx, lines(&requests), F032_TRAITS);
+    requests
 }
 
 /// The requests with their numbers and signals.

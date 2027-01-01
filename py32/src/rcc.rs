@@ -2772,6 +2772,7 @@ impl Peripheral for Rcc {
 
 pub(crate) mod calibration;
 pub(crate) mod css;
+pub mod l090;
 mod lpuart;
 pub mod outputs;
 mod pll_timers;

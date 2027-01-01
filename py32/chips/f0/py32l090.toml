@@ -1,0 +1,1946 @@
+# The PY32L090. PY32L090 Datasheet V1.4, cited here as DS, and PY32L090
+# Reference Manual (Chinese) V0.2, cited as RM. For what that leaves out,
+# PY32T090 Reference Manual V0.3, cited as T090 RM: the chip is a PY32L090 with
+# a touch controller.
+#
+# Every peripheral's base address is from the table in RM section 3.1.1.3,
+# its interrupts from RM section 10.1.3, and its gate from RM sections 6.4.13
+# to 6.4.16.
+
+name = "PY32L090"
+
+# Signals of no peripheral with registers. DS tables 3-3 to 3-6 give the core's
+# EVENTOUT, IR_OUT and the debug port's SWDIO and SWCLK. The others are of DS
+# table 3-2: the reset pin, the boot pin, the pins of the HSE and LSE
+# oscillators, those that wake the chip, and PA8 for the RTC and the tamper
+# unit.
+signals = [
+  "EVENTOUT",
+  "IR_OUT",
+  "SWDIO",
+  "SWCLK",
+  "NRST",
+  "BOOT0",
+  "OSC_IN",
+  "OSC_OUT",
+  "OSC32_IN",
+  "OSC32_OUT",
+  "WKUP0",
+  "WKUP1",
+  "WKUP2",
+  "WKUP3",
+  "WKUP4",
+  "WKUP5",
+  "WKUP6",
+  "WKUP7",
+  "RTC_OUT",
+  "RTC_TS",
+  "TAMP_IN",
+]
+
+# Not checked. No document gives the core's revision. VTOR is there: the
+# SystemInit of Puya's firmware sets it. The rest is as the PY32F030's.
+#
+# What is cited: RM section 10.1.1 gives 2 bits of interrupt priority and 32
+# interrupts, and section 10.1.2 the SysTick HCLK/8 and a calibration value of
+# 6000. DS section 2.1 gives a single-cycle multiplier, and RM section 6.4.2 the
+# HSI at 8 MHz after a reset.
+[core.arm]
+cpuid = 0x410C_C601
+priority_bits = 2
+interrupts = 32
+vtor = true
+multiply_cycles = 1
+systick = { divider = 8, calibration = 6000 }
+reset_hz = 8_000_000
+
+# RM section 3.1.1.2. The sizes are by part.
+[memory]
+flash = { start = 0x0800_0000, checked = true }
+sram = { start = 0x2000_0000, checked = true }
+
+# DS table 1-1: the flash memory and SRAM of each part. DS chapter 7: R is 64
+# pins, C 48, K 32 and E 25, the digit after it is the pinout, C is 256 KB and B
+# 128 KB, T is LQFP, U QFN and Y WLCSP, and 7 is -40 to +105 degrees Celsius.
+[part]
+PY32L090R2CT7 = { package = "LQFP64_R2", memory = { flash = 0x40000, sram = 0x8000 }, checked = true }
+PY32L090C2BT7 = { package = "LQFP48_C2", memory = { flash = 0x20000, sram = 0x4000 }, checked = true }
+PY32L090K1BU7 = { package = "QFN32_K1", memory = { flash = 0x20000, sram = 0x8000 }, checked = true }
+PY32L090E1BY7 = { package = "WLCSP25_E1", memory = { flash = 0x20000, sram = 0x8000 }, checked = true }
+
+# DS tables 3-3 to 3-6: what each pad of ports A to D carries, by alternate
+# function. The additional functions are of DS table 3-2. Where a table has
+# TIMx_CH1_ETR or LPTIMx_OUT_IN1, the pad has both signals. The signals
+# USART2_7816_IO are USART2's TX. The break inputs, TIMx_BRK there, are BKIN
+# here, as on the other chips.
+
+[pad.PA0]
+af.1 = "TIM1.CH3"
+af.2 = ["LPTIM1.OUT", "LPTIM1.IN1"]
+af.11 = "USART2.TX"
+af.12 = "COMP2.OUT"
+checked = true
+
+[pad.PA1]
+af.0 = "TIM1.CH4"
+af.1 = ["LPTIM2.OUT", "LPTIM2.IN1"]
+af.2 = "TIM16.BKIN"
+af.10 = "TIM1.CH3N"
+af.11 = "TIM2.ETR"
+functions = ["WKUP4"]
+checked = true
+
+[pad.PA2]
+af.0 = "TIM15.CH2"
+af.1 = ["TIM15.CH1", "TIM15.ETR"]
+af.2 = "TIM15.BKIN"
+af.11 = ["SPI1.NSS", "SPI1.I2S_WS"]
+checked = true
+
+[pad.PA3]
+af.0 = ["TIM2.CH1", "TIM2.ETR"]
+af.11 = ["SPI1.SCK", "SPI1.I2S_CK"]
+checked = true
+
+[pad.PA4]
+af.0 = "SWDIO"
+af.14 = "IR_OUT"
+checked = true
+
+[pad.PA5]
+af.0 = "SWCLK"
+functions = ["WKUP5"]
+checked = true
+
+[pad.PA6]
+output = "backup"
+af.0 = "TIM1.BKIN"
+af.8 = "TIM15.CH1"
+af.10 = "USART1.CTS"
+af.11 = "USART1.TX"
+af.12 = "TIM2.CH4"
+af.15 = "EVENTOUT"
+functions = ["OSC32_IN"]
+checked = true
+
+[pad.PA7]
+output = "backup"
+af.8 = "TIM1.CH1"
+af.15 = "EVENTOUT"
+functions = ["OSC32_OUT"]
+checked = true
+
+# Behind a switch for 3 mA in the backup domain, as PA6 and PA7 are.
+[pad.PA8]
+output = "backup"
+functions = ["RTC_OUT", "RTC_TS", "TAMP_IN"]
+checked = true
+
+[pad.PA9]
+af.0 = "TIM15.ETR"
+af.1 = "USART1.TX"
+af.2 = "USART1.RX"
+af.8 = "TIM15.CH1"
+af.15 = "EVENTOUT"
+functions = ["OSC_IN"]
+checked = true
+
+[pad.PA10]
+af.0 = "USART1.TX"
+af.1 = "USART1.RX"
+af.8 = "TIM15.CH2"
+functions = ["OSC_OUT"]
+checked = true
+
+[pad.PA11]
+af.0 = ["LPTIM2.OUT", "LPTIM2.IN1"]
+af.1 = ["LPTIM1.OUT", "LPTIM1.IN1"]
+af.2 = "TIM15.CH1"
+af.3 = "I2C1.SCL"
+af.4 = "I2C1.SDA"
+af.5 = "I2C2.SCL"
+af.6 = "I2C2.SDA"
+af.8 = "TIM1.ETR"
+af.11 = ["SPI1.MISO", "SPI1.I2S_MCK"]
+checked = true
+
+[pad.PA12]
+af.0 = "TIM15.CH1"
+af.1 = "I2C1.SCL"
+af.2 = "I2C1.SDA"
+af.3 = "I2C2.SCL"
+af.4 = "I2C2.SDA"
+af.7 = "TIM1.CH1N"
+af.8 = "TIM15.CH1N"
+af.9 = "TIM15.ETR"
+af.11 = ["SPI1.MOSI", "SPI1.I2S_SD"]
+checked = true
+
+[pad.PA13]
+af.1 = "PWM.CH1"
+af.2 = "I2C1.SCL"
+af.3 = "I2C2.SCL"
+af.10 = "USART1.RTS"
+af.12 = "TIM1.BKIN"
+af.15 = "EVENTOUT"
+functions = ["WKUP6"]
+checked = true
+
+[pad.PA14]
+af.0 = "RCC.MCO"
+af.1 = "PWM.CH1N"
+af.2 = "I2C1.SDA"
+af.3 = "I2C2.SDA"
+af.9 = "COMP2.OUT"
+af.10 = "USART2.CTS"
+af.11 = "USART2.RX"
+af.12 = "TIM15.CH1"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PA15]
+af.0 = "TIM16.CH1"
+af.1 = "UART1.TX"
+af.2 = "UART1.RX"
+af.3 = "I2C1.SMBA"
+af.7 = "PWM.CH3"
+af.10 = "USART2.RTS"
+af.11 = "USART2.TX"
+af.12 = "TIM15.CH2"
+checked = true
+
+[pad.PB0]
+af.0 = "TIM16.CH1N"
+af.1 = "UART1.TX"
+af.2 = "UART1.RX"
+af.3 = "I2C2.SMBA"
+af.7 = "PWM.CH4"
+af.10 = "USART2.CK"
+af.11 = ["SPI2.NSS", "SPI2.I2S_WS"]
+af.12 = "PWM.CH3"
+af.14 = "PWR.PVD_OUT"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PB1]
+af.0 = "TIM2.CH3"
+af.1 = ["TIM2.CH1", "TIM2.ETR"]
+af.2 = "TIM16.BKIN"
+af.11 = ["SPI2.SCK", "SPI2.I2S_CK"]
+af.12 = "PWM.CH4"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PB2]
+output = "COM_L"
+af.2 = ["LPTIM1.OUT", "LPTIM1.IN1"]
+af.3 = "LPUART1.TX"
+af.11 = ["SPI2.MISO", "SPI2.I2S_MCK"]
+af.12 = "TIM15.ETR"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PB3]
+output = "COM_L"
+af.2 = "LPTIM2.OUT"
+af.3 = "LPUART1.TX"
+af.4 = ["SPI2.NSS", "SPI2.I2S_WS"]
+af.9 = "TIM2.CH2"
+af.11 = ["SPI2.MOSI", "SPI2.I2S_SD"]
+af.12 = "LPTIM2.IN1"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PB4]
+output = "COM_L"
+af.2 = "TIM2.CH3"
+af.3 = ["SPI2.SCK", "SPI2.I2S_CK"]
+af.4 = "I2C1.SCL"
+af.6 = "I2C2.SCL"
+af.11 = "TIM1.BKIN"
+af.15 = "EVENTOUT"
+functions = ["WKUP7"]
+checked = true
+
+[pad.PB5]
+output = "COM_L"
+af.0 = "SWCLK"
+af.2 = "TIM2.CH4"
+af.3 = ["SPI2.MOSI", "SPI2.I2S_SD"]
+af.4 = "I2C1.SDA"
+af.6 = "I2C2.SDA"
+af.11 = "UART1.RX"
+checked = true
+
+[pad.PB6]
+output = "COM_L"
+af.0 = "SWDIO"
+af.2 = "TIM1.CH3"
+af.3 = "TIM2.ETR"
+af.4 = ["SPI2.MISO", "SPI2.I2S_MCK"]
+af.11 = "UART1.TX"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PB7]
+output = "COM_L"
+af.3 = "TIM1.CH4"
+af.4 = "TIM1.ETR"
+af.5 = ["SPI1.MISO", "SPI1.I2S_MCK"]
+af.6 = ["SPI1.NSS", "SPI1.I2S_WS"]
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PB8]
+output = "COM_L"
+af.3 = "TIM1.CH4"
+af.4 = "TIM2.ETR"
+af.5 = ["SPI1.MOSI", "SPI1.I2S_SD"]
+af.6 = "I2C1.SDA"
+af.8 = "I2C2.SDA"
+af.10 = "USART2.CTS"
+af.11 = "UART1.RX"
+af.12 = "LPUART1.RX"
+af.15 = "EVENTOUT"
+checked = true
+
+# AF5 is "I2S2_SCL", which SPI2 does not have, and is left out. AF8 is
+# USART2_TX in table 3-4, and USART1_TX in table 3-2 and in Puya's HAL.
+[pad.PB9]
+output = "COM_L"
+af.0 = "RCC.MCO"
+af.2 = "TIM2.CH4"
+af.3 = "TIM1.BKIN"
+af.4 = ["SPI1.SCK", "SPI1.I2S_CK"]
+af.7 = "I2C2.SCL"
+af.8 = "USART1.TX"
+af.9 = "COMP1.OUT"
+af.10 = "USART2.RTS"
+af.11 = "UART1.TX"
+af.12 = "LPUART1.TX"
+af.13 = "PWM.BKIN"
+af.14 = "LPTIM1.ETR"
+af.15 = "IR_OUT"
+checked = true
+
+[pad.PB10]
+af.1 = ["TIM15.CH1", "TIM15.ETR"]
+af.2 = ["SPI1.NSS", "SPI1.I2S_WS"]
+af.4 = "LPTIM2.IN2"
+af.15 = "EVENTOUT"
+functions = ["WKUP0"]
+checked = true
+
+[pad.PB11]
+af.1 = ["TIM2.CH1", "TIM2.ETR"]
+af.2 = ["SPI2.NSS", "SPI2.I2S_WS"]
+af.10 = "LPUART1.CTS"
+af.11 = "USART1.RX"
+checked = true
+
+[pad.PB12]
+af.1 = "TIM1.CH1"
+af.2 = "USART2.TX"
+af.3 = ["SPI2.SCK", "SPI2.I2S_CK"]
+af.4 = ["SPI1.MISO", "SPI1.I2S_MCK"]
+af.5 = "I2C1.SCL"
+af.6 = "I2C1.SDA"
+af.8 = "I2C2.SCL"
+af.9 = "I2C2.SDA"
+af.10 = "LPUART1.RTS"
+af.11 = "USART1.TX"
+af.13 = "TIM17.CH1"
+af.14 = "LPTIM1.ETR"
+checked = true
+
+# Tables 3-2 and 3-4 contradict each other on AF13, TIM17_CH1N or TIM17_CH1,
+# and on AF14, LPTIM2_ETR or LPTIM1_ETR, so both are left out.
+[pad.PB13]
+af.0 = "RCC.MCO"
+af.1 = "TIM1.CH1N"
+af.2 = "USART2.RX"
+af.3 = ["SPI2.MOSI", "SPI2.I2S_SD"]
+af.4 = ["SPI1.MOSI", "SPI1.I2S_SD"]
+af.5 = "I2C1.SCL"
+af.6 = "I2C1.SDA"
+af.8 = "I2C2.SCL"
+af.9 = "I2C2.SDA"
+af.10 = "UART2.RX"
+af.11 = "UART1.RX"
+af.12 = "LPUART1.RX"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PB14]
+af.1 = "TIM1.CH1"
+af.2 = "USART2.TX"
+af.3 = ["SPI2.MISO", "SPI2.I2S_MCK"]
+af.4 = "LPTIM2.IN2"
+af.10 = "UART2.TX"
+af.11 = "UART1.TX"
+af.12 = "LPUART1.TX"
+af.13 = "TIM17.BKIN"
+af.14 = "RTC.REFIN"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PB15]
+af.1 = ["TIM2.CH1", "TIM2.ETR"]
+af.2 = ["SPI2.NSS", "SPI2.I2S_WS"]
+af.10 = "USART2.CK"
+af.11 = "TIM3.CH3"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PC0]
+af.1 = ["TIM15.CH1", "TIM15.ETR"]
+af.2 = "PWM.BKIN"
+af.3 = "TIM2.CH3"
+af.10 = "USART2.TX"
+af.11 = "TIM3.CH4"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PC1]
+af.1 = "PWM.CH1"
+af.2 = ["SPI1.NSS", "SPI1.I2S_WS"]
+af.13 = "USART2.CTS"
+checked = true
+
+[pad.PC2]
+af.0 = "PWM.CH1N"
+af.1 = ["SPI1.SCK", "SPI1.I2S_CK"]
+af.4 = ["SPI2.MISO", "SPI2.I2S_MCK"]
+af.13 = "TIM15.CH1N"
+checked = true
+
+[pad.PC3]
+af.0 = ["LPTIM2.OUT", "LPTIM2.IN1"]
+af.1 = "TIM15.CH1"
+af.2 = "UART1.TX"
+af.3 = "UART1.RX"
+af.4 = ["SPI1.MISO", "SPI1.I2S_MCK"]
+af.8 = "UART2.TX"
+af.9 = "UART2.RX"
+af.10 = "USART1.CTS"
+af.11 = ["SPI2.NSS", "SPI2.I2S_WS"]
+af.12 = "LPTIM1.IN2"
+af.13 = "PWM.CH2N"
+af.14 = "TIM1.CH4"
+checked = true
+
+[pad.PC4]
+af.0 = ["LPTIM1.OUT", "LPTIM1.IN1"]
+af.1 = "TIM16.CH1"
+af.2 = "UART1.TX"
+af.3 = "UART1.RX"
+af.4 = ["SPI1.MOSI", "SPI1.I2S_SD"]
+af.8 = "UART2.TX"
+af.9 = "UART2.RX"
+af.10 = "USART1.RTS"
+af.11 = ["SPI2.SCK", "SPI2.I2S_CK"]
+af.12 = "LPTIM1.IN2"
+af.13 = "TIM1.CH3N"
+af.14 = "PWM.ETR_HS"
+checked = true
+
+[pad.PC5]
+af.0 = "TIM1.CH3"
+af.1 = "TIM1.ETR"
+af.2 = "LPUART1.TX"
+af.3 = "LPUART1.RX"
+af.4 = ["SPI2.SCK", "SPI2.I2S_CK"]
+af.5 = "I2C1.SCL"
+af.8 = "I2C2.SCL"
+af.11 = "LPTIM1.IN1"
+af.13 = "USART1.CTS"
+af.15 = "EVENTOUT"
+functions = ["WKUP1"]
+checked = true
+
+[pad.PC6]
+af.0 = "TIM3.CH4"
+af.1 = ["LPTIM1.OUT", "LPTIM1.IN1"]
+af.2 = "LPUART1.TX"
+af.3 = "LPUART1.RX"
+af.4 = ["SPI2.MOSI", "SPI2.I2S_SD"]
+af.5 = "I2C1.SCL"
+af.6 = "I2C1.SDA"
+af.8 = "I2C2.SCL"
+af.9 = "I2C2.SDA"
+af.10 = "TIM1.CH3N"
+af.12 = "LPUART2.RX"
+af.13 = "USART1.RTS"
+af.14 = "UART2.RX"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PC7]
+af.0 = "TIM15.ETR"
+af.1 = "TIM16.CH1N"
+af.2 = "LPUART1.TX"
+af.3 = ["SPI2.MISO", "SPI2.I2S_MCK"]
+af.4 = "I2C1.SDA"
+af.7 = "I2C2.SDA"
+af.12 = "LPUART2.TX"
+af.13 = "USART2.TX"
+af.14 = "UART2.TX"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PC8]
+af.0 = "TIM15.CH2"
+af.1 = ["LPTIM2.OUT", "LPTIM2.IN1"]
+af.2 = "TIM1.BKIN"
+af.3 = "USART1.TX"
+af.4 = "USART1.RX"
+af.5 = ["SPI1.MISO", "SPI1.I2S_MCK"]
+af.12 = "UART1.RX"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PC9]
+af.0 = "TIM15.CH1"
+af.1 = "TIM15.ETR"
+af.2 = "USART1.TX"
+af.3 = "USART1.RX"
+af.4 = ["SPI1.MOSI", "SPI1.I2S_SD"]
+af.5 = "I2C1.SDA"
+af.7 = "I2C2.SDA"
+af.10 = "USART2.CK"
+af.12 = "UART1.TX"
+af.14 = "LPTIM2.ETR"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PC10]
+af.1 = "TIM3.CH3"
+af.2 = ["TIM2.CH1", "TIM2.ETR"]
+af.3 = "USART2.TX"
+af.4 = "USART2.RX"
+af.5 = ["SPI1.SCK", "SPI1.I2S_CK"]
+af.6 = "I2C1.SCL"
+af.8 = "I2C2.SCL"
+af.10 = "LPUART2.CTS"
+af.12 = "TIM1.CH1N"
+af.14 = "PWR.PVD_OUT"
+af.15 = "EVENTOUT"
+functions = ["WKUP2"]
+checked = true
+
+[pad.PC11]
+af.1 = "TIM3.CH4"
+af.2 = "TIM3.ETR"
+af.3 = "USART2.TX"
+af.4 = "USART2.RX"
+af.5 = ["SPI1.NSS", "SPI1.I2S_WS"]
+af.10 = "LPUART2.RTS"
+af.11 = ["SPI2.MOSI", "SPI2.I2S_SD"]
+af.12 = "TIM1.CH2N"
+checked = true
+
+[pad.PC12]
+af.1 = "TIM3.CH3"
+af.2 = "TIM3.ETR"
+af.3 = "I2C1.SCL"
+af.4 = "I2C1.SDA"
+af.6 = "I2C2.SCL"
+af.7 = "I2C2.SDA"
+af.9 = "UART2.RX"
+af.10 = "USART2.CK"
+af.11 = "LPUART1.RX"
+af.12 = "TIM1.CH1"
+af.13 = ["SPI1.NSS", "SPI1.I2S_WS"]
+af.14 = "PWM.CH3"
+checked = true
+
+# AF10 is USART2_RX too, and its I/O for ISO 7816, in table 3-5.
+[pad.PC13]
+af.1 = "TIM2.CH3"
+af.2 = "TIM17.BKIN"
+af.3 = "I2C1.SCL"
+af.4 = "I2C1.SDA"
+af.6 = "I2C2.SCL"
+af.7 = "I2C2.SDA"
+af.9 = "UART2.TX"
+af.10 = "USART2.TX"
+af.11 = "LPUART2.TX"
+af.12 = "TIM1.CH2"
+af.13 = "PWR.PVD_OUT"
+af.14 = "PWM.CH4"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PC14]
+af.1 = "TIM2.CH4"
+af.2 = "TIM15.BKIN"
+af.3 = "I2C1.SCL"
+af.4 = "I2C1.SDA"
+af.6 = "I2C2.SCL"
+af.7 = "I2C2.SDA"
+af.11 = ["SPI1.NSS", "SPI1.I2S_WS"]
+af.12 = "TIM1.CH3"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PC15]
+af.1 = "TIM2.ETR"
+af.2 = "TIM15.CH1"
+af.3 = "I2C1.SCL"
+af.4 = "I2C1.SDA"
+af.6 = "I2C2.SCL"
+af.7 = "I2C2.SDA"
+af.9 = "PWM.CH2"
+af.11 = ["SPI1.SCK", "SPI1.I2S_CK"]
+af.12 = "TIM1.CH4"
+checked = true
+
+[pad.PD0]
+af.0 = "RCC.MCO"
+af.1 = "TIM15.CH1N"
+af.2 = "UART1.TX"
+af.3 = "UART1.RX"
+af.9 = "PWM.CH2N"
+af.10 = "USART1.CK"
+af.11 = ["SPI1.NSS", "SPI1.I2S_WS"]
+af.12 = "TIM1.CH3N"
+checked = true
+
+# AF10 is UART1_TX, USART1_RX and USART2_7816_IO in table 3-6, and is left
+# out.
+[pad.PD1]
+af.1 = "TIM3.ETR"
+af.2 = "PWM.CH1"
+af.3 = "UART1.TX"
+af.4 = "UART1.RX"
+af.11 = ["SPI1.SCK", "SPI1.I2S_CK"]
+af.12 = "TIM2.ETR"
+checked = true
+
+# Tables 3-2 and 3-6 contradict each other on AF9, TIM1_CH2N or TIM1_CH2, so
+# it is left out.
+[pad.PD2]
+af.1 = "TIM3.CH1"
+af.2 = "TIM15.BKIN"
+af.3 = "USART1.TX"
+af.4 = "USART1.RX"
+af.10 = "LPUART2.CTS"
+af.11 = ["SPI1.MISO", "SPI1.I2S_MCK"]
+af.12 = "TIM2.CH1"
+af.13 = "UART2.TX"
+af.14 = "UART2.RX"
+checked = true
+
+[pad.PD3]
+af.1 = "TIM3.CH2"
+af.2 = "PWM.ETR"
+af.3 = "USART1.TX"
+af.4 = "USART1.RX"
+af.9 = "TIM1.CH2N"
+af.10 = "LPUART2.RTS"
+af.11 = ["SPI1.MOSI", "SPI1.I2S_SD"]
+af.12 = "TIM2.CH2"
+af.13 = "UART2.TX"
+af.14 = "UART2.RX"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PD4]
+af.1 = "TIM1.CH1N"
+af.2 = "PWM.CH1N"
+af.10 = "USART1.CK"
+af.12 = "TIM1.ETR"
+af.15 = "EVENTOUT"
+functions = ["WKUP3"]
+checked = true
+
+[pad.PD5]
+af.0 = "PWM.BKIN"
+af.1 = ["SPI2.NSS", "SPI2.I2S_WS"]
+af.3 = "I2C1.SMBA"
+af.8 = ["LPTIM1.OUT", "LPTIM1.IN1"]
+af.11 = "USART1.RX"
+af.12 = "LPUART2.RX"
+checked = true
+
+[pad.PD6]
+af.0 = ["SPI2.SCK", "SPI2.I2S_CK"]
+af.1 = "I2C1.SCL"
+af.2 = "I2C2.SCL"
+af.8 = ["LPTIM2.OUT", "LPTIM2.IN1"]
+af.9 = "TIM1.CH3N"
+af.11 = "USART1.TX"
+af.12 = "LPUART2.TX"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PD7]
+af.0 = ["TIM15.CH1", "TIM15.ETR"]
+af.1 = "USART2.RX"
+af.2 = ["SPI2.MOSI", "SPI2.I2S_SD"]
+af.3 = "I2C1.SDA"
+af.4 = "I2C2.SDA"
+af.12 = ["SPI1.MOSI", "SPI1.I2S_SD"]
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PD8]
+af.0 = ["TIM2.CH1", "TIM2.ETR"]
+af.1 = "USART2.TX"
+af.2 = ["SPI2.MISO", "SPI2.I2S_MCK"]
+af.11 = "TIM3.CH1"
+functions = ["BOOT0"]
+checked = true
+
+[pad.PD9]
+af.1 = "TIM15.CH1N"
+af.2 = "USART2.RX"
+af.11 = "TIM3.CH2"
+af.13 = "I2C2.SMBA"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PD10]
+af.1 = "TIM17.CH1N"
+af.2 = "USART2.TX"
+af.4 = "I2C1.SCL"
+af.5 = "I2C1.SDA"
+af.6 = "I2C1.SCL"
+af.7 = "I2C1.SDA"
+af.8 = "UART2.RX"
+af.9 = "PWM.CH2"
+af.10 = "LPUART1.CTS"
+af.11 = "USART1.RX"
+af.12 = "LPUART2.RX"
+af.14 = "LPTIM2.IN2"
+af.15 = "EVENTOUT"
+checked = true
+
+[pad.PD11]
+af.1 = "PWM.CH2N"
+af.4 = "I2C1.SCL"
+af.5 = "I2C1.SDA"
+af.6 = "I2C1.SCL"
+af.7 = "I2C1.SDA"
+af.8 = "UART2.TX"
+af.10 = "LPUART1.RTS"
+af.11 = "USART1.TX"
+af.12 = "LPUART2.TX"
+af.13 = "TIM3.CH3"
+af.14 = "TIM17.CH1"
+checked = true
+
+[pad.PD12]
+af.1 = "TIM17.CH1"
+af.3 = "I2C2.SMBA"
+af.11 = "USART2.RX"
+af.12 = "COMP1.OUT"
+af.13 = "TIM3.CH4"
+checked = true
+
+[pad.PD13]
+af.11 = "USART1.CK"
+af.12 = "TIM2.CH3"
+functions = ["NRST"]
+checked = true
+
+# DS table 5-4. VBAT supplies the backup domain. VREFP may be 1.8 V to 5.5 V.
+[supply]
+VCC = { role = "positive", minimum = "1.8 V", maximum = "5.5 V", checked = true }
+VBAT = { role = "backup", apart = true, minimum = "1.55 V", maximum = "5.5 V", checked = true }
+VREFP = { role = "reference", checked = true }
+VSS = { role = "ground", checked = true }
+
+# DS table 3-2 and figures 3-1 to 3-4. The exposed pad of the QFN package is
+# marked VSS. Only the LQFP64 has VBAT and VREFP on pins of their own. In the
+# others DS table 3-2 has neither, and the chip has them on VCC.
+
+[package.LQFP48_C2]
+count = 48
+checked = true
+
+[package.LQFP48_C2.pins]
+1 = "PB9"
+2 = "PB10"
+3 = "PB11"
+4 = "PB12"
+5 = "PB13"
+6 = "PB14"
+7 = "PC5"
+8 = "PC6"
+9 = "PC7"
+10 = "PC8"
+11 = "PC9"
+12 = "PC10"
+13 = "PC11"
+14 = "PC12"
+15 = "PC13"
+16 = "PC14"
+17 = "PC15"
+18 = "PD0"
+19 = "PD1"
+20 = "PD2"
+21 = "PD3"
+22 = "PD4"
+23 = "PD5"
+24 = "PD6"
+25 = "PD7"
+26 = "PD8"
+27 = "PD10"
+28 = "PD11"
+29 = "PD12"
+30 = "PA0"
+31 = "PA1"
+32 = "PA2"
+33 = "PA4"
+34 = "PA5"
+35 = "PD13"
+36 = "PA6"
+37 = "PA7"
+38 = "PA11"
+39 = "VSS"
+40 = "VCC"
+41 = "PA13"
+42 = "PA14"
+43 = "PA15"
+44 = "PB0"
+45 = "PB5"
+46 = "PB6"
+47 = "PB7"
+48 = "PB8"
+
+[package.LQFP64_R2]
+count = 64
+checked = true
+
+[package.LQFP64_R2.pins]
+1 = "PB7"
+2 = "PB8"
+3 = "PB9"
+4 = "PB10"
+5 = "PB11"
+6 = "PB12"
+7 = "PB13"
+8 = "PB14"
+9 = "PB15"
+10 = "PC0"
+11 = "PC1"
+12 = "PC2"
+13 = "PC3"
+14 = "PC4"
+15 = "PC5"
+16 = "PC6"
+17 = "PC7"
+18 = "PC8"
+19 = "PC9"
+20 = "PC10"
+21 = "PC11"
+22 = "PC12"
+23 = "PC13"
+24 = "PC14"
+25 = "PC15"
+26 = "PD0"
+27 = "PD1"
+28 = "PD2"
+29 = "PD3"
+30 = "PD4"
+31 = "PD5"
+32 = "PD6"
+33 = "PD7"
+34 = "PD8"
+35 = "PD9"
+36 = "PD10"
+37 = "PD11"
+38 = "PD12"
+39 = "PA0"
+40 = "PA1"
+41 = "PA2"
+42 = "PA3"
+43 = "PA4"
+44 = "PA5"
+45 = "PD13"
+46 = "PA6"
+47 = "PA7"
+48 = "PA8"
+49 = "PA9"
+50 = "PA10"
+51 = "VSS"
+52 = "VCC"
+53 = "VREFP"
+54 = "VBAT"
+55 = "PA13"
+56 = "PA14"
+57 = "PA15"
+58 = "PB0"
+59 = "PB1"
+60 = "PB2"
+61 = "PB3"
+62 = "PB4"
+63 = "PB5"
+64 = "PB6"
+
+[package.QFN32_K1]
+count = 33
+checked = true
+
+[package.QFN32_K1.pins]
+EP = "VSS"
+1 = "VCC"
+2 = "PA13"
+3 = "PA14"
+4 = "PA15"
+5 = "PB0"
+6 = "PB1"
+7 = "PB8"
+8 = "PB9"
+9 = "PB13"
+10 = "PB14"
+11 = "PC6"
+12 = "PC7"
+13 = "PC9"
+14 = "PC10"
+15 = "PC11"
+16 = "VSS"
+17 = "PD0"
+18 = "PD1"
+19 = "PD2"
+20 = "PD3"
+21 = "PD4"
+22 = "PA0"
+23 = "PA4"
+24 = "PA5"
+25 = "PD13"
+26 = "PA6"
+27 = "PA7"
+28 = "PA8"
+29 = "PA9"
+30 = "PA10"
+31 = "PA11"
+32 = "PA12"
+
+[package.WLCSP25_E1]
+count = 25
+checked = true
+
+[package.WLCSP25_E1.pins]
+A1 = "PD11"
+A2 = "PA5"
+A3 = "PA7"
+A4 = "VSS"
+A5 = "VCC"
+B1 = "PD8"
+B2 = "PD10"
+B3 = "PA4"
+B4 = "PA6"
+B5 = "PA12"
+C1 = "PD2"
+C2 = "PD3"
+C3 = "PA0"
+C4 = "PD13"
+C5 = ["PA11", "PD4"]
+D1 = "PC13"
+D2 = "PC15"
+D3 = "PC14"
+D4 = "PD0"
+D5 = "PC2"
+E1 = "PC12"
+E2 = "PC11"
+E3 = "PC10"
+E4 = ["PC4", "PA13"]
+E5 = ["PC3", "PA14"]
+
+# The ADC and the comparators share interrupt 12.
+[peripheral.ADC]
+kind = "adc_l090"
+base = 0x4001_2400
+size = 0x400
+interrupts = { global = 12 }
+gate = { register = "RCC.APBENR2", bit = 20 }
+checked = true
+
+# The comparators interrupt through EXTI lines 17 and 18. COMP_CCSR, for both,
+# is at 0x08 of COMP1.
+[peripheral.COMP1]
+kind = "comp_l090"
+base = 0x4001_0200
+size = 0x10
+gate = { register = "RCC.APBENR2", bit = 21 }
+checked = true
+
+[peripheral.COMP2]
+kind = "comp2_l090"
+base = 0x4001_0210
+size = 0x10
+gate = { register = "RCC.APBENR2", bit = 22 }
+checked = true
+
+[peripheral.CRC]
+kind = "crc_l090"
+base = 0x4002_3000
+size = 0x400
+gate = { register = "RCC.AHBENR", bit = 12 }
+checked = true
+
+[peripheral.DAC]
+kind = "dac_l090"
+base = 0x4000_7400
+size = 0x400
+interrupts = { global = 17 }
+gate = { register = "RCC.APBENR1", bit = 29 }
+checked = true
+
+[peripheral.DBG]
+kind = "dbg_l090"
+base = 0x4001_5800
+size = 0x400
+gate = { register = "RCC.APBENR1", bit = 27 }
+checked = true
+
+[peripheral.DMA]
+kind = "dma_l090"
+base = 0x4002_0000
+size = 0x400
+interrupts = { Channel1 = 9, Channel2_3 = 10, Channel4_5_6_7 = 11 }
+gate = { register = "RCC.AHBENR", bit = 0 }
+checked = true
+
+# The direct lines interrupt as their peripherals. RCC has no clock enable for
+# it.
+[peripheral.EXTI]
+kind = "exti_l090"
+base = 0x4001_0400
+size = 0x400
+interrupts = { PVD = 1, EXTI0_1 = 5, EXTI2_3 = 6, EXTI4_15 = 7, COMP = 12 }
+checked = true
+
+# FLASHEN, bit 8 of RCC_AHBENR, is no gate: see the PY32F030's.
+[peripheral.FLASH]
+kind = "flash_l090"
+base = 0x4002_2000
+size = 0x400
+interrupts = { global = 3 }
+checked = true
+
+# RM sections 7.3.1, 7.3.3 and 7.3.4 give the reset values of the ports, here
+# those for the option SWD_MODE at 00.
+[peripheral.GPIOA]
+kind = "gpio_l090"
+base = 0x5000_0000
+size = 0x400
+gate = { register = "RCC.IOPENR", bit = 0 }
+reset = { MODER = 0xFFFF_FAFF, OSPEEDR = 0x0C00_0000, PUPDR = 0x0000_0900 }
+checked = true
+
+[peripheral.GPIOB]
+kind = "gpio_l090"
+base = 0x5000_0400
+size = 0x400
+gate = { register = "RCC.IOPENR", bit = 1 }
+reset = { MODER = 0xFFFF_FFFF }
+checked = true
+
+[peripheral.GPIOC]
+kind = "gpio_l090"
+base = 0x5000_0800
+size = 0x400
+gate = { register = "RCC.IOPENR", bit = 2 }
+reset = { MODER = 0xFFFF_FFFF }
+checked = true
+
+[peripheral.GPIOD]
+kind = "gpio_l090"
+base = 0x5000_0C00
+size = 0x400
+gate = { register = "RCC.IOPENR", bit = 3 }
+reset = { MODER = 0x0FFC_FFFF, PUPDR = 0x0002_0000 }
+checked = true
+
+[peripheral.I2C1]
+kind = "i2c_l090"
+base = 0x4000_5400
+size = 0x400
+interrupts = { global = 23 }
+gate = { register = "RCC.APBENR1", bit = 21 }
+checked = true
+
+[peripheral.I2C2]
+kind = "i2c_l090"
+base = 0x4000_5800
+size = 0x400
+interrupts = { global = 24 }
+gate = { register = "RCC.APBENR1", bit = 22 }
+checked = true
+
+[peripheral.IWDG]
+kind = "iwdg_l090"
+base = 0x4000_3000
+size = 0x400
+interrupts = { global = 0 }
+checked = true
+
+[peripheral.LCD]
+kind = "lcd_l090"
+base = 0x4000_2400
+size = 0x400
+interrupts = { global = 8 }
+gate = { register = "RCC.APBENR2", bit = 24 }
+checked = true
+
+[peripheral.LPTIM1]
+kind = "lptim_l090"
+base = 0x4000_7C00
+size = 0x400
+interrupts = { global = 17 }
+gate = { register = "RCC.APBENR1", bit = 31 }
+checked = true
+
+[peripheral.LPTIM2]
+kind = "lptim_l090"
+base = 0x4000_9400
+size = 0x400
+interrupts = { global = 18 }
+gate = { register = "RCC.APBENR1", bit = 30 }
+checked = true
+
+[peripheral.LPUART1]
+kind = "lpuart_l090"
+base = 0x4000_8000
+size = 0x400
+interrupts = { global = 29 }
+gate = { register = "RCC.APBENR1", bit = 20 }
+checked = true
+
+[peripheral.LPUART2]
+kind = "lpuart_l090"
+base = 0x4000_9800
+size = 0x400
+interrupts = { global = 30 }
+gate = { register = "RCC.APBENR1", bit = 16 }
+checked = true
+
+[peripheral.OPA]
+kind = "opa_l090"
+base = 0x4001_0300
+size = 0x100
+gate = { register = "RCC.APBENR1", bit = 23 }
+checked = true
+
+[peripheral.PWM]
+kind = "pwm_l090"
+base = 0x4001_4C00
+size = 0x400
+interrupts = { global = 19 }
+gate = { register = "RCC.APBENR1", bit = 6 }
+checked = true
+
+[peripheral.PWR]
+kind = "pwr_l090"
+base = 0x4000_7000
+size = 0x400
+gate = { register = "RCC.APBENR1", bit = 28 }
+checked = true
+
+[peripheral.RCC]
+kind = "rcc_l090"
+base = 0x4002_1000
+size = 0x400
+interrupts = { global = 4 }
+checked = true
+
+# RTCEN is in RCC_BDCR.
+[peripheral.RTC]
+kind = "rtc_l090"
+base = 0x4000_2800
+size = 0x400
+interrupts = { global = 2 }
+checked = true
+
+[peripheral.SPI1]
+kind = "spi_l090"
+base = 0x4001_3000
+size = 0x400
+interrupts = { global = 25 }
+gate = { register = "RCC.APBENR2", bit = 12 }
+checked = true
+
+[peripheral.SPI2]
+kind = "spi_l090"
+base = 0x4000_3800
+size = 0x400
+interrupts = { global = 26 }
+gate = { register = "RCC.APBENR1", bit = 14 }
+checked = true
+
+[peripheral.SYSCFG]
+kind = "syscfg_l090"
+base = 0x4001_0000
+size = 0x200
+gate = { register = "RCC.APBENR2", bit = 0 }
+checked = true
+
+# With the backup registers.
+[peripheral.TAMP]
+kind = "tamp_l090"
+base = 0x4000_B000
+size = 0x400
+interrupts = { global = 2 }
+checked = true
+
+[peripheral.TIM1]
+kind = "tim1_l090"
+base = 0x4001_2C00
+size = 0x400
+interrupts = { BRK_UP_TRG_COM = 13, CC = 14 }
+gate = { register = "RCC.APBENR2", bit = 11 }
+checked = true
+
+[peripheral.TIM2]
+kind = "tim2_l090"
+base = 0x4000_0000
+size = 0x400
+interrupts = { global = 15 }
+gate = { register = "RCC.APBENR1", bit = 0 }
+checked = true
+
+[peripheral.TIM3]
+kind = "tim3_l090"
+base = 0x4000_0400
+size = 0x400
+interrupts = { global = 16 }
+gate = { register = "RCC.APBENR1", bit = 1 }
+checked = true
+
+[peripheral.TIM6]
+kind = "tim6_l090"
+base = 0x4000_1000
+size = 0x400
+interrupts = { global = 17 }
+gate = { register = "RCC.APBENR1", bit = 4 }
+checked = true
+
+[peripheral.TIM7]
+kind = "tim7_l090"
+base = 0x4000_1400
+size = 0x400
+interrupts = { global = 18 }
+gate = { register = "RCC.APBENR1", bit = 5 }
+checked = true
+
+[peripheral.TIM15]
+kind = "tim15_l090"
+base = 0x4001_4000
+size = 0x400
+interrupts = { global = 20 }
+gate = { register = "RCC.APBENR2", bit = 16 }
+checked = true
+
+[peripheral.TIM16]
+kind = "tim16_l090"
+base = 0x4001_4400
+size = 0x400
+interrupts = { global = 21 }
+gate = { register = "RCC.APBENR2", bit = 17 }
+checked = true
+
+[peripheral.TIM17]
+kind = "tim16_l090"
+base = 0x4001_4800
+size = 0x400
+interrupts = { global = 22 }
+gate = { register = "RCC.APBENR2", bit = 18 }
+checked = true
+
+[peripheral.UART1]
+kind = "uart_l090"
+base = 0x4000_4800
+size = 0x400
+interrupts = { global = 29 }
+gate = { register = "RCC.APBENR1", bit = 18 }
+checked = true
+
+[peripheral.UART2]
+kind = "uart_l090"
+base = 0x4000_4C00
+size = 0x400
+interrupts = { global = 30 }
+gate = { register = "RCC.APBENR1", bit = 19 }
+checked = true
+
+[peripheral.USART1]
+kind = "usart_l090"
+base = 0x4001_3800
+size = 0x400
+interrupts = { global = 27 }
+gate = { register = "RCC.APBENR2", bit = 14 }
+checked = true
+
+[peripheral.USART2]
+kind = "usart_l090"
+base = 0x4000_4400
+size = 0x400
+interrupts = { global = 28 }
+gate = { register = "RCC.APBENR1", bit = 17 }
+checked = true
+
+[peripheral.VREFBUF]
+kind = "vrefbuf_l090"
+base = 0x4001_0800
+size = 0x400
+gate = { register = "RCC.APBENR2", bit = 26 }
+checked = true
+
+[peripheral.WWDG]
+kind = "wwdg"
+base = 0x4000_2C00
+size = 0x400
+interrupts = { global = 0 }
+gate = { register = "RCC.APBENR1", bit = 11 }
+checked = true
+
+# The user option bytes, as FLASH_OPTR shows them in its lower half: RM section
+# 4.9.7 gives the fields. RM section 4.3.1 prints no value for a new chip, and
+# T090 RM section 4.3.1 has 0x4055_BFAA.
+[fuse.OPTR]
+at = 0
+shipped = 0x0000_BFAA
+checked = true
+
+[fuse.OPTR.fields]
+NBOOT1 = 15
+NRST_MODE = 14
+WWDG_SW = 13
+IWDG_SW = 12
+IWDG_STOP = 11
+IWDG_STDBY = 10
+NRST_STOP = 9
+NRST_STDBY = 8
+RDP = "7:0"
+
+# The options that FLASH_OPTR shows in its upper half. RM section 4.9.7 leaves
+# out BOR_EN and BOR_LEV. DS table 5-6, T090 RM section 4.9.7 and Puya's header
+# have them. T090 RM section 4.3.1 has 0xFDED_0212 for a new chip.
+[fuse.BOOT]
+at = 4
+shipped = 0x0000_0212
+checked = true
+
+[fuse.BOOT.fields]
+ECC_EN = 9
+BOOT_LOCK = 8
+BFB = 7
+SWD_MODE = "6:5"
+SRAM_PE = 4
+BOR_LEV = "3:1"
+BOR_EN = 0
+
+# DS table 5-31: VOL and VOH of the I/Os. DS table 5-2: an I/O sinks 60 mA, a
+# COM_L 140 mA, and both source 25 mA.
+[output.standard]
+max_sink = "60 mA"
+max_source = "25 mA"
+checked = true
+
+[[output.standard.levels]]
+vcc = 1.8
+low = { volts = 0.5, current = "4 mA" }
+high = { of_vcc = 1, volts = -0.5, current = "4 mA" }
+checked = true
+
+[[output.standard.levels]]
+vcc = 2.7
+low = { volts = 0.4, current = "8 mA" }
+high = { of_vcc = 1, volts = -0.4, current = "8 mA" }
+checked = true
+
+[[output.standard.levels]]
+vcc = 3.3
+low = { volts = 0.4, current = "8 mA" }
+high = { of_vcc = 1, volts = -0.6, current = "16 mA" }
+checked = true
+
+[[output.standard.levels]]
+vcc = 5.0
+low = { volts = 0.4, current = "50 mA" }
+high = { of_vcc = 1, volts = -0.6, current = "16 mA" }
+checked = true
+
+# DS table 5-31 gives a COM_L no VOL of its own but for the more that it sinks
+# with PB_EHS, so without that it has the others'.
+[output.COM_L]
+max_sink = "140 mA"
+max_source = "25 mA"
+checked = true
+
+[[output.COM_L.levels]]
+vcc = 1.8
+low = { volts = 0.5, current = "4 mA" }
+high = { of_vcc = 1, volts = -0.5, current = "4 mA" }
+checked = true
+
+[[output.COM_L.levels]]
+vcc = 2.7
+low = { volts = 0.4, current = "8 mA" }
+high = { of_vcc = 1, volts = -0.4, current = "8 mA" }
+checked = true
+
+[[output.COM_L.levels]]
+vcc = 3.3
+low = { volts = 0.4, current = "8 mA" }
+high = { of_vcc = 1, volts = -0.6, current = "16 mA" }
+checked = true
+
+[[output.COM_L.levels]]
+vcc = 5.0
+low = { volts = 0.4, current = "50 mA" }
+high = { of_vcc = 1, volts = -0.6, current = "16 mA" }
+checked = true
+
+# With PB_EHS in SYSCFG_LEDCFG set, DS table 5-31 gives VOL for VCC from 5 V by
+# GPIOx_OSPEEDR, here at 00 to 11. Below 5 V these are the figures without it.
+[output.COM_L_EHS_0]
+max_sink = "140 mA"
+max_source = "25 mA"
+checked = true
+
+[[output.COM_L_EHS_0.levels]]
+vcc = 1.8
+low = { volts = 0.5, current = "4 mA" }
+high = { of_vcc = 1, volts = -0.5, current = "4 mA" }
+checked = true
+
+[[output.COM_L_EHS_0.levels]]
+vcc = 2.7
+low = { volts = 0.4, current = "8 mA" }
+high = { of_vcc = 1, volts = -0.4, current = "8 mA" }
+checked = true
+
+[[output.COM_L_EHS_0.levels]]
+vcc = 3.3
+low = { volts = 0.4, current = "8 mA" }
+high = { of_vcc = 1, volts = -0.6, current = "16 mA" }
+checked = true
+
+[[output.COM_L_EHS_0.levels]]
+vcc = 5.0
+low = { volts = 0.4, current = "60 mA" }
+high = { of_vcc = 1, volts = -0.6, current = "16 mA" }
+checked = true
+
+[output.COM_L_EHS_1]
+max_sink = "140 mA"
+max_source = "25 mA"
+checked = true
+
+[[output.COM_L_EHS_1.levels]]
+vcc = 1.8
+low = { volts = 0.5, current = "4 mA" }
+high = { of_vcc = 1, volts = -0.5, current = "4 mA" }
+checked = true
+
+[[output.COM_L_EHS_1.levels]]
+vcc = 2.7
+low = { volts = 0.4, current = "8 mA" }
+high = { of_vcc = 1, volts = -0.4, current = "8 mA" }
+checked = true
+
+[[output.COM_L_EHS_1.levels]]
+vcc = 3.3
+low = { volts = 0.4, current = "8 mA" }
+high = { of_vcc = 1, volts = -0.6, current = "16 mA" }
+checked = true
+
+[[output.COM_L_EHS_1.levels]]
+vcc = 5.0
+low = { volts = 0.5, current = "80 mA" }
+high = { of_vcc = 1, volts = -0.6, current = "16 mA" }
+checked = true
+
+[output.COM_L_EHS_2]
+max_sink = "140 mA"
+max_source = "25 mA"
+checked = true
+
+[[output.COM_L_EHS_2.levels]]
+vcc = 1.8
+low = { volts = 0.5, current = "4 mA" }
+high = { of_vcc = 1, volts = -0.5, current = "4 mA" }
+checked = true
+
+[[output.COM_L_EHS_2.levels]]
+vcc = 2.7
+low = { volts = 0.4, current = "8 mA" }
+high = { of_vcc = 1, volts = -0.4, current = "8 mA" }
+checked = true
+
+[[output.COM_L_EHS_2.levels]]
+vcc = 3.3
+low = { volts = 0.4, current = "8 mA" }
+high = { of_vcc = 1, volts = -0.6, current = "16 mA" }
+checked = true
+
+[[output.COM_L_EHS_2.levels]]
+vcc = 5.0
+low = { volts = 0.5, current = "100 mA" }
+high = { of_vcc = 1, volts = -0.6, current = "16 mA" }
+checked = true
+
+[output.COM_L_EHS_3]
+max_sink = "140 mA"
+max_source = "25 mA"
+checked = true
+
+[[output.COM_L_EHS_3.levels]]
+vcc = 1.8
+low = { volts = 0.5, current = "4 mA" }
+high = { of_vcc = 1, volts = -0.5, current = "4 mA" }
+checked = true
+
+[[output.COM_L_EHS_3.levels]]
+vcc = 2.7
+low = { volts = 0.4, current = "8 mA" }
+high = { of_vcc = 1, volts = -0.4, current = "8 mA" }
+checked = true
+
+[[output.COM_L_EHS_3.levels]]
+vcc = 3.3
+low = { volts = 0.4, current = "8 mA" }
+high = { of_vcc = 1, volts = -0.6, current = "16 mA" }
+checked = true
+
+[[output.COM_L_EHS_3.levels]]
+vcc = 5.0
+low = { volts = 0.6, current = "120 mA" }
+high = { of_vcc = 1, volts = -0.6, current = "16 mA" }
+checked = true
+
+# PA6, PA7 and PA8 source 3 mA at most: note 4 of DS table 5-31 and note 3 of
+# table 5-2. No table gives their VOH, here that of the others at 3 mA.
+[output.backup]
+max_sink = "60 mA"
+max_source = "3 mA"
+checked = true
+
+[[output.backup.levels]]
+vcc = 1.8
+low = { volts = 0.5, current = "4 mA" }
+high = { of_vcc = 1, volts = -0.5, current = "3 mA" }
+checked = true
+
+[[output.backup.levels]]
+vcc = 2.7
+low = { volts = 0.4, current = "8 mA" }
+high = { of_vcc = 1, volts = -0.4, current = "3 mA" }
+checked = true
+
+[[output.backup.levels]]
+vcc = 3.3
+low = { volts = 0.4, current = "8 mA" }
+high = { of_vcc = 1, volts = -0.6, current = "3 mA" }
+checked = true
+
+[[output.backup.levels]]
+vcc = 5.0
+low = { volts = 0.4, current = "50 mA" }
+high = { of_vcc = 1, volts = -0.6, current = "3 mA" }
+checked = true
+
+# DS table 5-30: VIL and VIH of the I/Os, for VCC from 1.8 V to 5.5 V.
+[[thresholds]]
+vcc = 1.8
+low = { of_vcc = 0.3 }
+high = { of_vcc = 0.7 }
+checked = true
+
+# DS section 5.3.14 gives NRST no thresholds of its own, so it has those of an
+# I/O.
+[[signal_thresholds.NRST]]
+vcc = 1.8
+low = { of_vcc = 0.3 }
+high = { of_vcc = 0.7 }
+checked = true
+
+# DS table 5-6, "Reset temporization".
+[parameter.tRSTTEMPO]
+type = "time"
+typical = "4.0 ms"
+maximum = "7.5 ms"
+checked = true
+
+# DS table 5-6: the power-on reset for a rising VCC, and the power-down reset
+# for a falling one.
+[parameter.VPOR]
+type = "voltage"
+minimum = "1.55 V"
+typical = "1.63 V"
+maximum = "1.74 V"
+checked = true
+
+[parameter.VPDR]
+type = "voltage"
+minimum = "1.5 V"
+typical = "1.6 V"
+maximum = "1.7 V"
+checked = true
+
+# The shortest pulse on NRST that is not filtered, for which no document has a
+# symbol: this is the STM32's. RM section 6.1.3. Figure 6-1 of the RM has 20 us.
+[parameter."VNF(NRST)"]
+type = "time"
+minimum = "40 us"
+checked = true
+
+# DS table 5-26: the time to program a page, and to erase a page, a sector or a
+# bank.
+[parameter.tprog]
+type = "time"
+typical = "1.0 ms"
+maximum = "1.5 ms"
+checked = true
+
+[parameter.tERASE]
+type = "time"
+typical = "3.5 ms"
+maximum = "4.5 ms"
+checked = true
+
+# DS table 5-25: the lock time of the PLL.
+[parameter.tLOCK]
+type = "time"
+typical = "20 us"
+maximum = "40 us"
+conditions = "fPLL_IN = 24 MHz"
+checked = true
+
+# DS table 5-22: the HSI's frequency at its setting of 8 MHz, 5% either way
+# between -40 and 105 C. So is that of 64 MHz, and the others are 3% off at
+# most.
+[parameter.fHSI]
+type = "frequency"
+minimum = "7.6 MHz"
+typical = "8 MHz"
+maximum = "8.4 MHz"
+conditions = "TA = -40 to 105 C"
+checked = true
+
+# The HSI's stabilisation time.
+[parameter."tStab(HSI)"]
+type = "time"
+typical = "3 us"
+maximum = "4 us"
+checked = true
+
+# DS table 5-23: the MSI's frequency, 4.5% either way between -40 and 105 C.
+[parameter.fMSI]
+type = "frequency"
+minimum = "1.91 MHz"
+typical = "2.0 MHz"
+maximum = "2.09 MHz"
+conditions = "TA = -40 to 105 C"
+checked = true
+
+# The MSI's stabilisation time.
+[parameter."tStab(MSI)"]
+type = "time"
+typical = "6 us"
+maximum = "10 us"
+checked = true
+
+# DS table 5-24: the LSI's frequency, 7% either way of 32.768 kHz between -40
+# and 105 C.
+[parameter.fLSI]
+type = "frequency"
+minimum = "30475 Hz"
+typical = "32768 Hz"
+maximum = "35061 Hz"
+conditions = "TA = -40 to 105 C"
+checked = true
+
+# The LSI's stabilisation time.
+[parameter."tStab(LSI)"]
+type = "time"
+typical = "150 us"
+checked = true
+
+# DS table 5-45: the internal reference voltage.
+[parameter.VREFINT]
+type = "voltage"
+minimum = "1.17 V"
+typical = "1.20 V"
+maximum = "1.23 V"
+checked = true
+
+# DS table 5-45: the start time of the internal reference.
+[parameter.tstart_VREFINT]
+type = "time"
+typical = "10 us"
+maximum = "15 us"
+checked = true
+
+# DS table 5-43: the temperature sensor's voltage at 30 C.
+[parameter.V30]
+type = "voltage"
+minimum = "0.742 V"
+typical = "0.76 V"
+maximum = "0.785 V"
+checked = true
+
+# DS table 5-43: how much that rises for each degree.
+[parameter.Avg_Slope]
+type = "voltage"
+minimum = "1.9 mV"
+typical = "2.5 mV"
+maximum = "3.5 mV"
+conditions = "for each degree C"
+checked = true
+
+# DS table 5-43: the least sampling time of the temperature sensor, which
+# firmware has to keep to.
+[parameter.tS_temp]
+type = "time"
+minimum = "20 us"
+checked = true
+
+# DS table 5-43: tSTART, the temperature sensor's start-up time, here tSTART(TS)
+# apart from the comparators'.
+[parameter."tSTART(TS)"]
+type = "time"
+typical = "70 us"
+maximum = "120 us"
+checked = true
+
+# DS table 5-33: tsamp_setup, the least sampling time for internal channels,
+# which firmware has to keep to.
+[parameter.tsamp_int]
+type = "time"
+minimum = "20 us"
+checked = true
+
+# DS table 5-46: the buffered reference at each of its voltages.
+[parameter.VREF06]
+type = "voltage"
+minimum = "0.589 V"
+typical = "0.6 V"
+maximum = "0.611 V"
+checked = true
+
+[parameter.VREF1024]
+type = "voltage"
+minimum = "1.006 V"
+typical = "1.024 V"
+maximum = "1.042 V"
+checked = true
+
+[parameter.VREF15]
+type = "voltage"
+minimum = "1.473 V"
+typical = "1.5 V"
+maximum = "1.527 V"
+checked = true
+
+[parameter.VREF20]
+type = "voltage"
+minimum = "2.011 V"
+typical = "2.048 V"
+maximum = "2.085 V"
+checked = true
+
+[parameter.VREF25]
+type = "voltage"
+minimum = "2.455 V"
+typical = "2.5 V"
+maximum = "2.545 V"
+checked = true
+
+# DS table 5-46: the start time of the buffered reference.
+[parameter.tstart_VREFBUF]
+type = "time"
+typical = "350 us"
+maximum = "450 us"
+checked = true
+
+# DS table 5-41: the comparators' start-up time in high speed and in medium
+# speed mode. Firmware has to wait for the maxima.
+[parameter."tSTART(HS)"]
+type = "time"
+maximum = "5 us"
+checked = true
+
+[parameter."tSTART(MS)"]
+type = "time"
+maximum = "15 us"
+checked = true
+
+# DS table 5-41: the comparators' propagation delay in high speed and in medium
+# speed mode, for a step of 200 mV with an overdrive of 100 mV.
+[parameter."tD(HS)"]
+type = "time"
+typical = "50 ns"
+maximum = "200 ns"
+conditions = "VCC from 2 V, 200 mV step, 100 mV overdrive"
+checked = true
+
+[parameter."tD(MS)"]
+type = "time"
+typical = "1500 ns"
+maximum = "4000 ns"
+conditions = "VCC from 2 V, 200 mV step, 100 mV overdrive"
+checked = true
+
+# DS table 5-42: the operational amplifier's start-up time.
+[parameter."tSU(OPA)"]
+type = "time"
+maximum = "20 us"
+checked = true
+
+# DS table 5-39: the DAC's settling time over the full scale.
+[parameter.tSETTLING]
+type = "time"
+typical = "4 us"
+maximum = "10 us"
+checked = true
+
+# DS table 5-39: tWAKEUP, the DAC's wake-up time.
+[parameter."tWAKEUP(DAC)"]
+type = "time"
+typical = "6.5 us"
+maximum = "10 us"
+checked = true
+
+# DS table 5-7: the voltage detector's thresholds for a rising VCC. Those for a
+# falling one are 0.1 V lower.
+[parameter.VPVD0]
+type = "voltage"
+minimum = "1.65 V"
+typical = "1.75 V"
+maximum = "1.84 V"
+checked = true
+
+[parameter.VPVD1]
+type = "voltage"
+minimum = "1.84 V"
+typical = "1.95 V"
+maximum = "2.06 V"
+checked = true
+
+[parameter.VPVD2]
+type = "voltage"
+minimum = "2.02 V"
+typical = "2.14 V"
+maximum = "2.26 V"
+checked = true
+
+[parameter.VPVD3]
+type = "voltage"
+minimum = "2.21 V"
+typical = "2.34 V"
+maximum = "2.46 V"
+checked = true
+
+[parameter.VPVD4]
+type = "voltage"
+minimum = "2.59 V"
+typical = "2.74 V"
+maximum = "2.89 V"
+checked = true
+
+[parameter.VPVD5]
+type = "voltage"
+minimum = "2.87 V"
+typical = "3.04 V"
+maximum = "3.20 V"
+checked = true
+
+[parameter.VPVD6]
+type = "voltage"
+minimum = "3.40 V"
+typical = "3.60 V"
+maximum = "3.80 V"
+checked = true
+
+[parameter.VPVD7]
+type = "voltage"
+minimum = "3.88 V"
+typical = "4.11 V"
+maximum = "4.34 V"
+checked = true
+
+# DS table 5-30: the pull-up and the pull-down of a pad.
+[parameter.RPU]
+type = "resistance"
+minimum = "30 kohm"
+typical = "50 kohm"
+maximum = "70 kohm"
+checked = true
+
+[parameter.RPD]
+type = "resistance"
+minimum = "30 kohm"
+typical = "50 kohm"
+maximum = "70 kohm"
+checked = true
+
+# NRST has a pull-up, for which no table gives a value, so it is that of a pad.
+[parameter."RPU(NRST)"]
+type = "resistance"
+minimum = "30 kohm"
+typical = "50 kohm"
+maximum = "70 kohm"
+checked = true
+
+# DS table 5-6: the brown-out reset's thresholds for a rising VCC. Those for a
+# falling one are 0.1 V lower.
+[parameter.VBOR1]
+type = "voltage"
+minimum = "1.65 V"
+typical = "1.75 V"
+maximum = "1.84 V"
+checked = true
+
+[parameter.VBOR2]
+type = "voltage"
+minimum = "1.84 V"
+typical = "1.95 V"
+maximum = "2.06 V"
+checked = true
+
+[parameter.VBOR3]
+type = "voltage"
+minimum = "2.02 V"
+typical = "2.14 V"
+maximum = "2.26 V"
+checked = true
+
+[parameter.VBOR4]
+type = "voltage"
+minimum = "2.21 V"
+typical = "2.34 V"
+maximum = "2.46 V"
+checked = true
+
+[parameter.VBOR5]
+type = "voltage"
+minimum = "2.59 V"
+typical = "2.74 V"
+maximum = "2.89 V"
+checked = true
+
+[parameter.VBOR6]
+type = "voltage"
+minimum = "2.87 V"
+typical = "3.04 V"
+maximum = "3.20 V"
+checked = true
+
+[parameter.VBOR7]
+type = "voltage"
+minimum = "3.40 V"
+typical = "3.60 V"
+maximum = "3.80 V"
+checked = true
+
+[parameter.VBOR8]
+type = "voltage"
+minimum = "3.88 V"
+typical = "4.11 V"
+maximum = "4.34 V"
+checked = true

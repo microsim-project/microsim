@@ -1,0 +1,9 @@
+# DBG, the MCU debug component of the PY32L090. PY32L090 Reference Manual
+# (Chinese) V0.2, cited as RM, section 35.9.
+
+[register]
+# The manual gives no value.
+IDCODE = { offset = 0x00, reset = "0xXXXX_XXXX" }                # 35.9.1
+CR = { offset = 0x04, reset = 0x0000_0000, checked = true }      # 35.9.2
+APB_FZ1 = { offset = 0x08, reset = 0x0000_0000, checked = true } # 35.9.3
+APB_FZ2 = { offset = 0x0C, reset = 0x0000_0000, checked = true } # 35.9.4

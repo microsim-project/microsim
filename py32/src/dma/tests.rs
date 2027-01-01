@@ -716,3 +716,77 @@ fn a_bulk_request_moves_a_whole_block() {
         }
     }
 }
+
+// ---- the PY32L090 ----
+
+/// A PY32L090 with its DMA clocked, whose core sleeps, and with the bytes 1 to
+/// 16 at [`SOURCE`].
+fn l090() -> Standalone {
+    let mut mcu = Standalone::new(Config::new(crate::py32l090::device()).skip_start_up()).unwrap();
+    let program = vec![0, 0x10, 0, 0x20, 9, 0, 0, 8, 0x30, 0xBF, 0xFD, 0xE7];
+    mcu.load(&[microsim_loader::Segment { addr: 0x0800_0000, data: program }]).unwrap();
+    let ahbenr = mcu.read(0x4002_1038, Size::Word).unwrap();
+    mcu.write(0x4002_1038, Size::Word, ahbenr | 1).unwrap();
+    for n in 0..16 {
+        mcu.write(SOURCE + n, Size::Byte, n + 1).unwrap();
+    }
+    mcu
+}
+
+/// PY32L090 Reference Manual (Chinese) V0.2 sections 9.5.1, 9.5.7 and 10.1.3:
+/// seven channels 0x14 apart with four flags each, TCIF the lowest, and the
+/// interrupts 9 to 11 for channel 1, channels 2 and 3, and the others.
+#[test]
+fn each_of_the_py32l090s_seven_channels_copies_blocks_and_interrupts() {
+    for (x, irq) in [(1, 9), (2, 10), (3, 10), (4, 11), (5, 11), (6, 11), (7, 11)] {
+        let mut mcu = l090();
+        let bits = ccr::MEM2MEM | ccr::M2MARB | ccr::CIRC | ccr::PINC | ccr::MINC | 1 << 1;
+        // Three blocks of four bytes, and two more.
+        blocks(&mut mcu, x, [SOURCE, DESTINATION], [4, 2 << 16 | 3], bits);
+        mcu.advance_to(mcu.now() + Time::from_us(50)).unwrap();
+        let flags = (ALL_DONE | BLOCK_DONE | HALF_DONE) << (4 * (x - 1));
+        assert_eq!(mcu.read(DMA + reg::ISR, Size::Word), Ok(flags), "channel {x}");
+        assert_eq!(mcu.chip.io.interrupts(mcu.cycles()).low(), 1 << irq, "channel {x}");
+        mcu.write(DMA + reg::IFCR, Size::Word, flags).unwrap();
+        assert_eq!(mcu.read(DMA + reg::ISR, Size::Word), Ok(0), "channel {x}");
+        // Each block starts again at the first address.
+        let bytes = [0, 1, 2, 3].map(|n| mcu.read(DESTINATION + n, Size::Byte).unwrap());
+        assert_eq!(bytes, [1, 2, 3, 4], "channel {x}");
+    }
+}
+
+/// PY32L090 Reference Manual (Chinese) V0.2 section 9.3.4: PL has the
+/// priorities 0 to 6, the higher first, and of two channels at one level the
+/// one with the lower number. Section 9.5.3: 7 is reserved.
+#[test]
+fn the_py32l090s_channels_have_seven_priorities() {
+    let bits = ccr::MEM2MEM | ccr::M2MARB | ccr::PINC | ccr::MINC;
+    for (priorities, first) in [([5, 6], 7), ([6, 5], 2), ([3, 4], 7), ([4, 4], 2), ([0, 3], 7)] {
+        let mut mcu = l090();
+        for (x, priority) in [2, 7].into_iter().zip(priorities) {
+            let to = DESTINATION + 16 * x;
+            blocks(&mut mcu, x, [SOURCE, to], [16, 0], bits | priority << 16);
+        }
+        let flags = [(2, ALL_DONE << 4), (7, ALL_DONE << 24)];
+        let done = (0..400).find_map(|_| {
+            mcu.advance_to(mcu.time_of_cycle(mcu.cycles() + 1)).unwrap();
+            let isr = mcu.read(DMA + reg::ISR, Size::Word).unwrap();
+            flags.iter().find(|(_, flag)| isr & flag != 0).map(|(x, _)| *x)
+        });
+        assert_eq!(done, Some(first), "{priorities:?}");
+    }
+    let text = l090().write(DMA + reg::CCR, Size::Word, 7 << 16).unwrap_err().to_string();
+    assert!(text.contains("reserved"), "{text}");
+}
+
+/// PY32L090 Reference Manual (Chinese) V0.2 section 8.1.3: the requests by
+/// their numbers, 0x3F for none, and the others reserved.
+#[test]
+fn the_py32l090s_requests_are_those_of_its_syscfg_cfgr3() {
+    for number in 0..0x3F {
+        let reserved = matches!(number, 0x02 | 0x31 | 0x3B..);
+        let expected = if reserved { Err(()) } else { Ok(Some(number)) };
+        assert_eq!(l090_request(number), expected, "{number:#x}");
+    }
+    assert_eq!(l090_request(0x3F), Ok(None));
+}

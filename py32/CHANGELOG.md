@@ -53,6 +53,7 @@ What changes for users of `microsim-py32`.
   runs at 24 and 48 MHz alone, and its ADC has no channel for VCC. Deep_stop
   mode is a fault while the watchdog, the LPTIM on the LSI, a comparator or the
   LSE's clock security system is on, as the manual does not say what they do.
+- Adds the PY32L090, in `py32l090`.
 - PY32F07x: COMP3 holds its output while RCC has its clock off, with a finding.
   It was a fault.
 - A hardware watchdog and LSECSSON in RCC_BDCR set LSION in RCC_CSR, and

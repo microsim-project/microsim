@@ -1,0 +1,27 @@
+# SPI, the serial peripheral interface of the PY32L090. PY32L090 Reference
+# Manual (Chinese) V0.2, cited as RM, section 33.5.
+
+# RM section 10.1.3.
+interrupts = ["global"]
+
+# DS V1.4 tables 3-3 to 3-6.
+[signals]
+SCK = "inout"
+MISO = "inout"
+MOSI = "inout"
+NSS = "inout"
+I2S_CK = "inout"
+I2S_SD = "inout"
+I2S_WS = "inout"
+I2S_MCK = "out"
+
+[register]
+CR1 = { offset = 0x00, reset = 0x0000_0000, checked = true }     # 33.5.1
+CR2 = { offset = 0x04, reset = 0x0000_0700, checked = true }     # 33.5.2
+SR = { offset = 0x08, reset = 0x0000_0002, checked = true }      # 33.5.3
+DR = { offset = 0x0C, reset = 0x0000_0000, checked = true }      # 33.5.4
+CRCPR = { offset = 0x10, reset = 0x0000_0007, checked = true }   # 33.5.5
+RXCRC = { offset = 0x14, reset = 0x0000_0000, checked = true }   # 33.5.6
+TXCRC = { offset = 0x18, reset = 0x0000_0000, checked = true }   # 33.5.7
+I2SCFGR = { offset = 0x1C, reset = 0x0000_0000, checked = true } # 33.5.8
+I2SPR = { offset = 0x20, reset = 0x0000_0000, checked = true }   # 33.5.9

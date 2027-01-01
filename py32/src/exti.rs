@@ -50,6 +50,13 @@
 //! EXTI_IOSEL1 and EXTI_IOSEL2 have the ports of eight lines each (PY32F032
 //! Reference Manual (Chinese) V0.3 sections 12.2.7 and 12.3).
 //!
+//! On the PY32L090 every line on a pin selects among the ports A, B, C and D,
+//! of which the last has 14 pins, and the direct lines are 20 to 25 and 27 to
+//! 29, for the RTC, the tamper unit, both I2Cs, both LPUARTs, both LPTIMs and
+//! the IWDG (PY32L090 Reference Manual (Chinese) V0.2 sections 10.2.7 and
+//! 10.3). EXTI_IMR's and EXTI_EMR's reset value has bit 26 too, which is on
+//! nothing.
+//!
 //! Not modelled, and a fault when selected: reserved ports, and a line on a pin
 //! that the option bytes or a crystal take.
 // TODO: measure on hardware: how many HCLK cycles the edge detection and
@@ -192,10 +199,22 @@ const F032: Traits = Traits {
 const F032_DIRECT: u32 = F032_RTC_LINE | 1 << 22 | 1 << 24 | 1 << 27;
 const F032_RTC_LINE: u32 = 1 << 20;
 
+/// PY32L090 Reference Manual (Chinese) V0.2 sections 10.2.7 and 10.3.
+const L090: Traits = Traits {
+    direct: L090_DIRECT,
+    emr: L090_DIRECT,
+    ports: &['A', 'B', 'C', 'D'],
+    exticr_bits: [0x0303_0303; 4],
+    fourth_port: 0x3FFF,
+    ..F032
+};
+const L090_DIRECT: u32 = 0x3FF << 20;
+
 /// The number of the RTC's line on `chip`.
 pub(crate) fn rtc_line(chip: &Description) -> u32 {
     let exti = chip.peripheral("EXTI").expect("a chip has an EXTI");
-    let line = if exti.register("IOSEL1").is_some() { F032_RTC_LINE } else { RTC_LINE };
+    let has_iosel = ["IOSEL1", "IOSELR1"].iter().any(|name| exti.register(name).is_some());
+    let line = if has_iosel { F032_RTC_LINE } else { RTC_LINE };
     line.trailing_zeros()
 }
 
@@ -255,6 +274,20 @@ pub const F032_REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "EMR", offset: reg::F032_EMR, reset: Some(F032.emr) },
 ];
 
+/// The registers of EXTI on the PY32L090: PY32L090 Reference Manual (Chinese)
+/// V0.2 section 10.3. EXTI_PR's reset value is "undefined", and each of its
+/// bits' 0.
+pub const L090_REGISTERS: &[ModelledRegister] = &[
+    ModelledRegister { name: "RTSR", offset: reg::RTSR, reset: Some(0) },
+    ModelledRegister { name: "FTSR", offset: reg::FTSR, reset: Some(0) },
+    ModelledRegister { name: "SWIER", offset: reg::SWIER, reset: Some(0) },
+    ModelledRegister { name: "PR", offset: reg::PR, reset: None },
+    ModelledRegister { name: "IOSELR1", offset: reg::IOSEL1, reset: Some(0) },
+    ModelledRegister { name: "IOSELR2", offset: reg::IOSEL2, reset: Some(0) },
+    ModelledRegister { name: "IMR", offset: reg::F032_IMR, reset: Some(L090.direct) },
+    ModelledRegister { name: "EMR", offset: reg::F032_EMR, reset: Some(L090.emr) },
+];
+
 /// Add EXTI.
 pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
     add_with(F030, description, cx);
@@ -271,11 +304,17 @@ pub fn f031_add(description: &PeripheralDescription, _: &Description, cx: &mut C
     add_with(F031, description, cx);
 }
 
+/// The comparators of the PY32F032 have outputs of their own for EXTI.
+const F032_COMPARATORS: [&str; 3] = [comp::interrupt_of(0), comp::interrupt_of(1), "COMP3_OUT"];
+
 /// Add the PY32F032's EXTI.
 pub fn f032_add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
-    // The comparators have an output of its own for it.
-    let comparators = [comp::interrupt_of(0), comp::interrupt_of(1), "COMP3_OUT"];
-    add_on(F032, comparators, description, cx);
+    add_on(F032, F032_COMPARATORS, description, cx);
+}
+
+/// Add the PY32L090's EXTI.
+pub fn l090_add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+    add_on(L090, F032_COMPARATORS, description, cx);
 }
 
 /// Add the PY32F002B's EXTI, with the registers that [`crate::f002b`] takes

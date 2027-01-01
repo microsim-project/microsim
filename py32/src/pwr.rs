@@ -431,7 +431,7 @@ pub fn freezes(kind: &str) -> bool {
 fn common_kind(kind: &str) -> &str {
     let suffixes = [
         "_f002a", "_f002b", "_f002b_c", "_f021", "_f031", "_f032", "_f040", "_f040_e", "_f07x_e",
-        "_l020",
+        "_l020", "_l090",
     ];
     suffixes.iter().find_map(|suffix| kind.strip_suffix(suffix)).unwrap_or(kind)
 }
@@ -787,6 +787,7 @@ impl Registers for Pwr {
     }
 }
 
+pub mod l090;
 mod low_power_run;
 
 #[cfg(test)]

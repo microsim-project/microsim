@@ -1,0 +1,21 @@
+# SYSCFG, the system configuration controller of the PY32L090. PY32L090
+# Reference Manual (Chinese) V0.2, cited as RM, section 8.1.
+
+[register]
+# MEM_MODE, bits 1:0, follows the boot mode.
+CFGR1 = { offset = 0x00, reset = "0b0000_0000_0000_0000_0000_0000_0000_00XX", checked = true } # 8.1.1
+CFGR2 = { offset = 0x04, reset = 0x0000_0000, checked = true }                                 # 8.1.2
+CFGR3 = { offset = 0x08, reset = 0x3F3F_3F3F, checked = true }                                 # 8.1.3
+CFGR4 = { offset = 0x0C, reset = 0x003F_3F3F, checked = true }                                 # 8.1.4
+PA_ENS = { offset = 0x20, reset = 0x0000_0000, checked = true }                                # 8.1.5
+PB_ENS = { offset = 0x24, reset = 0x0000_0000, checked = true }                                # 8.1.6
+PC_ENS = { offset = 0x28, reset = 0x0000_0000, checked = true }                                # 8.1.7
+PD_ENS = { offset = 0x2C, reset = 0x0000_0000, checked = true }                                # 8.1.8
+IOCFG = { offset = 0x38, reset = 0x0000_0000, checked = true }                                 # 8.1.9
+LEDCFG = { offset = 0x3C, reset = 0x0000_0000, checked = true }                                # 8.1.10
+PA_ANA2EN = { offset = 0x40, reset = 0x0000_0000, checked = true }                             # 8.1.11
+PB_ANA2EN = { offset = 0x44, reset = 0x0000_0000, checked = true }                             # 8.1.12
+PC_ANA2EN = { offset = 0x48, reset = 0x0000_0000, checked = true }                             # 8.1.13
+PD_ANA2EN = { offset = 0x4C, reset = 0x0000_0000, checked = true }                             # 8.1.14
+SCSR = { offset = 0x70, reset = 0x0000_0000, checked = true }                                  # 8.1.15
+SWPR = { offset = 0x74, reset = 0x0000_0000, checked = true }                                  # 8.1.16

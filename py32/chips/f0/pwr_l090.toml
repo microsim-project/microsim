@@ -1,0 +1,24 @@
+# PWR, the power controller of the PY32L090. PY32L090 Reference Manual (Chinese)
+# V0.2, cited as RM, section 5.4.
+
+# DS V1.4 tables 3-3 to 3-6.
+[signals]
+PVD_OUT = "out"
+
+[register]
+CR1 = { offset = 0x00, reset = 0x0200_0000, checked = true } # 5.4.1
+CR2 = { offset = 0x04, reset = 0x0000_0000, checked = true } # 5.4.2
+CR3 = { offset = 0x08, reset = 0x0000_0500, checked = true } # 5.4.3
+# The manual gives 0x0500, which has no bits here.
+CR4 = { offset = 0x0C, reset = 0x0000_0000 } # 5.4.4
+# The flag of a power-on, VCC_PORF, is the manual's to set by hardware.
+SR = { offset = 0x10, reset = 0x0000_0100 }                    # 5.4.5
+SCR = { offset = 0x14, reset = 0x0000_0000, checked = true }   # 5.4.6
+PUCRA = { offset = 0x20, reset = 0x0000_0000, checked = true } # 5.4.7
+PDCRA = { offset = 0x24, reset = 0x0000_0000, checked = true } # 5.4.8
+PUCRB = { offset = 0x28, reset = 0x0000_0000, checked = true } # 5.4.9
+PDCRB = { offset = 0x2C, reset = 0x0000_0000, checked = true } # 5.4.10
+PUCRC = { offset = 0x30, reset = 0x0000_0000, checked = true } # 5.4.11
+PDCRC = { offset = 0x34, reset = 0x0000_0000, checked = true } # 5.4.12
+PUCRD = { offset = 0x38, reset = 0x0000_2000, checked = true } # 5.4.13
+PDCRD = { offset = 0x3C, reset = 0x0000_0000, checked = true } # 5.4.14

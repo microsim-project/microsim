@@ -23,6 +23,7 @@ fn a_part_of_each_family_is_found_by_name_with_its_description() {
         ("py32f072c1bt6", "PY32F072C1BT6", Family::Py32, "PY32F072", "LQFP48_C1"),
         ("py32f072c1bt7-e", "PY32F072C1BT7-E", Family::Py32, "PY32F072-E", "LQFP48_C1"),
         ("py32l020l15d6", "PY32L020L15D6", Family::Py32, "PY32L020", "DFN8_L1"),
+        ("py32l090r2ct7", "PY32L090R2CT7", Family::Py32, "PY32L090", "LQFP64_R2"),
         ("ch32v003f4p6", "CH32V003F4P6", Family::Ch32, "CH32V003", "TSSOP20"),
         ("stm8s103f3p", "STM8S103F3P", Family::Stm8, "STM8S103", "TSSOP20"),
         ("MSP430g2553in20", "MSP430G2553IN20", Family::Msp430, "MSP430G2553", "N20"),

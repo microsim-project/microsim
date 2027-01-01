@@ -1,0 +1,34 @@
+# The ADC of the PY32L090. PY32L090 Reference Manual (Chinese) V0.2, cited as
+# RM, section 12.5.
+
+# RM section 10.1.3.
+interrupts = ["global"]
+
+[register]
+ISR = { offset = 0x00, reset = 0x0000_0000, checked = true }     # 12.5.1
+IER = { offset = 0x04, reset = 0x0000_0000, checked = true }     # 12.5.2
+CR = { offset = 0x08, reset = 0x0000_0000, checked = true }      # 12.5.3
+CFGR = { offset = 0x0C, reset = 0x0000_0000, checked = true }    # 12.5.4
+CFGR2 = { offset = 0x10, reset = 0x0000_0000, checked = true }   # 12.5.5
+SMPR1 = { offset = 0x14, reset = 0x0000_0000, checked = true }   # 12.5.6
+SMPR2 = { offset = 0x18, reset = 0x0000_0000, checked = true }   # 12.5.7
+SMPR3 = { offset = 0x1C, reset = 0x0000_0000, checked = true }   # 12.5.8
+SMPR4 = { offset = 0x20, reset = 0x0000_0000, checked = true }   # 12.5.9
+TR = { offset = 0x24, reset = 0x0FFF_0000, checked = true }      # 12.5.10
+SQR1 = { offset = 0x30, reset = 0x0000_0000, checked = true }    # 12.5.11
+SQR2 = { offset = 0x34, reset = 0x0000_0000, checked = true }    # 12.5.12
+SQR3 = { offset = 0x38, reset = 0x0000_0000, checked = true }    # 12.5.13
+SQR4 = { offset = 0x3C, reset = 0x0000_0000, checked = true }    # 12.5.14
+DR = { offset = 0x40, reset = 0x0000_0000, checked = true }      # 12.5.15
+JSQR = { offset = 0x4C, reset = 0x0000_0000, checked = true }    # 12.5.16
+OFR1 = { offset = 0x60, reset = 0x0000_0000, checked = true }    # 12.5.17
+OFR2 = { offset = 0x64, reset = 0x0000_0000, checked = true }    # 12.5.17
+OFR3 = { offset = 0x68, reset = 0x0000_0000, checked = true }    # 12.5.17
+OFR4 = { offset = 0x6C, reset = 0x0000_0000, checked = true }    # 12.5.17
+JDR1 = { offset = 0x80, reset = 0x0000_0000, checked = true }    # 12.5.18
+JDR2 = { offset = 0x84, reset = 0x0000_0000, checked = true }    # 12.5.18
+JDR3 = { offset = 0x88, reset = 0x0000_0000, checked = true }    # 12.5.18
+JDR4 = { offset = 0x8C, reset = 0x0000_0000, checked = true }    # 12.5.18
+CALFACT = { offset = 0xB4, reset = 0x0000_0000, checked = true } # 12.5.19
+GCOMP = { offset = 0xC0, reset = 0x0000_0000, checked = true }   # 12.5.20
+CCR = { offset = 0x308, reset = 0x0000_0000, checked = true }    # 12.5.21
