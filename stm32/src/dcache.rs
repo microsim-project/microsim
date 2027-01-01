@@ -21,11 +21,13 @@
 //! `HAL_DCACHE_Disable` waits for. Chapter 9 only has the lines invalid then.
 //!
 //! A write by the core goes to the memory at once, and to the line that has the
-//! address. That is what the default attributes of the OCTOSPI's window ask
-//! for, "WT RA" (DDI 0553B.z table B8-1). So no line is ever dirty, a clean
-//! writes nothing, and ERRF is never set. With write-back, which only the MPU
-//! can give the window, the memory would have the data later. The model does
-//! not notice a program that depends on that.
+//! address. That is what the default attributes of OCTOSPI1's window ask for,
+//! "WT RA" (DDI 0553B.z table B8-1). So no line is ever dirty, a clean writes
+//! nothing, and ERRF is never set. The windows of the FSMC and OCTOSPI2, from
+//! 0x6000_0000 to 0x7FFF_FFFF, are "WBWA RA" by default, and the MPU can give
+//! any window write-back. The memory would then have the data later. The model
+//! does not notice a program that depends on that, such as one whose DMA reads
+//! what the core wrote without a clean.
 // TODO: measure on hardware how long an invalidation and a command take, which
 // no document says.
 //!

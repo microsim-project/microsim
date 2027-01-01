@@ -86,11 +86,11 @@
 // suspended channel that had just moved its last data sets SUSPF too (the
 // model: yes).
 
-use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers, Wait};
 use microsim_core::peripheral::{BusCx, BusError, MemoryMapped, Rights, Size};
 use microsim_core::sim::first;
 use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
+use microsim_core::{Finding, PeripheralFault};
 
 use super::{INTERNAL, Line, Target};
 use crate::adc::adc1;
@@ -106,7 +106,9 @@ use crate::rcc::u5::kernels::autonomous;
 use crate::rtc::{ALARM_TRIGGERS, WAKE_UP};
 use crate::trigger::exti_pin;
 use crate::trustzone::canonical;
-use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, dmamux};
+use crate::{
+    Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, dmamux, fsmc,
+};
 
 mod arbiter;
 mod channel;
@@ -643,6 +645,17 @@ async fn behaviour(cx: Cx<Regs>) {
         waits.extend(due.map(|cycle| cx.until(cycle)));
         first(&mut waits).await;
         waits.truncate(kept);
+    }
+}
+
+/// Report the erratum of a burst of bytes that is written to a PSRAM behind the
+/// FSMC.
+fn fsmc_check(addr: u32, cx: &mut BusCx) {
+    let Some(offset) = addr.checked_sub(fsmc::WINDOW) else { return };
+    let bank = (offset / fsmc::BANK_SIZE) as usize;
+    if cx.shared::<Shared>().u5.fsmc_drops_byte_bursts.get(bank) == Some(&true) {
+        let by = "a burst of bytes that the GPDMA writes to a PSRAM (ES0499 rev 12 section 2.5.4)";
+        cx.report(Finding::erratum(cx.time(), by));
     }
 }
 
@@ -1207,6 +1220,9 @@ impl Regs {
         let channel = &mut self.channels[x];
         if side == Side::Destination {
             channel.write_grant(beats);
+            if beats > 1 && channel.destination_width() == 1 {
+                fsmc_check(channel.dar, cx);
+            }
         }
         if channel.is_requested(side) {
             channel.request_from = cx.cycle + BETWEEN_REQUESTS;

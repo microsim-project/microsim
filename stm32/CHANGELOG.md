@@ -36,7 +36,11 @@ What changes for users of `microsim-stm32`.
   revision X, W or U. What the entries below say of the STM32U545 holds for the
   STM32U585, and for the STM32U575 as for the STM32U535. Both have USART2, COMP2
   with the window comparator, OPAMP2, SAI2, SDMMC2, OCTOSPI2, the ports F and I
-  and four more filters in MDF1. The FSMC, the OTG_FS and UCPD1 are a fault.
+  and four more filters in MDF1. The OTG_FS and UCPD1 are a fault.
+- STM32U575 and STM32U585: the FSMC has a model, in `fsmc`. It reads and writes
+  SRAM, PSRAM and NOR flash in the asynchronous modes, with the times of its
+  registers at the pins, its write FIFO and NWAIT. The synchronous modes and NAND
+  flash are a fault.
 - STM32U575 and STM32U585: the DMA2D has a model, in `dma2d`. It fills and copies
   areas of memory, converts the format of their pixels, with the CLUTs, and
   blends two images. PWR_CR2's DMA2DRAMPDS loses the CLUTs in Stop mode.

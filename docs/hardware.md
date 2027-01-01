@@ -43,7 +43,7 @@ known.
 | STM32F303xD/E | Cortex-M4 | some peripherals, such as the ADCs |
 | STM32F411xE | Cortex-M4 | some peripherals, such as the USB |
 | STM32U535, STM32U545 | Cortex-M33 | some peripherals |
-| STM32U575, STM32U585 | Cortex-M33 | some peripherals, such as the FSMC and the OTG_FS |
+| STM32U575, STM32U585 | Cortex-M33 | some peripherals, such as the OTG_FS |
 
 ### STMicroelectronics STM8, in `microsim-stm8`
 

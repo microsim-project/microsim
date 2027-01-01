@@ -17,9 +17,10 @@ use crate::trustzone::aware;
 use crate::{
     Constructor, Context, Description, Direction, Error, Family, Model, ModelledRegister,
     PeripheralDescription, Shared, adc, aes, backup_sram, comp, cordic, crc, crs, dac, dbg, dcache,
-    dcmi, dlyb, dma, dma2d, exti, fdcan, flash, fmac, gate, gpio, gtzc, hash, hsi, i2c, icache,
-    iwdg, lpgpio, lptim, mdf, octospi, octospim, opamp, otfdec, pka, pwr, ramcfg, rcc, reset, rng,
-    rtc, saes, sai, sdmmc, signature, spi, syscfg, tamp, timer, usart, usb, vrefbuf, wwdg,
+    dcmi, dlyb, dma, dma2d, exti, fdcan, flash, fmac, fsmc, gate, gpio, gtzc, hash, hsi, i2c,
+    icache, iwdg, lpgpio, lptim, mdf, octospi, octospim, opamp, otfdec, pka, pwr, ramcfg, rcc,
+    reset, rng, rtc, saes, sai, sdmmc, signature, spi, syscfg, tamp, timer, usart, usb, vrefbuf,
+    wwdg,
 };
 
 /// The family file.
@@ -155,6 +156,7 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
         "gpdma" => (dma::u5::add, dma::u5::REGISTERS),
         "fdcan" => (fdcan::add, fdcan::REGISTERS),
         "fmac" => (fmac::add, fmac::REGISTERS),
+        "fsmc" => (fsmc::add, fsmc::REGISTERS),
         "gpio" => (gpio::add, gpio::REGISTERS),
         "gtzc1_mpcbb" => (gtzc::mpcbb::add, gtzc::mpcbb::REGISTERS_1),
         "gtzc1_tzic" => (gtzc::tzic::add, gtzc::tzic::REGISTERS_1),
@@ -214,6 +216,7 @@ fn extras(kind: &str) -> Extras {
         "dcmi" => (&[], dcmi::SIGNALS),
         "fdcan" => (&[], fdcan::SIGNALS),
         "flash" => (flash::u5::LARGE_REGISTERS, &[]),
+        "fsmc" => (&[], fsmc::SIGNALS),
         "gpio" => (gpio::U5_REGISTERS, &[]),
         "gtzc1_mpcbb" => (gtzc::mpcbb::REGISTERS_3, &[]),
         "gtzc1_tzsc" => (gtzc::tzsc::WATERMARKS, &[]),
@@ -420,6 +423,9 @@ pub struct State {
     pub pka_ram_losses: u32,
     /// The same of the CLUTs of the DMA2D, by DMA2DRAMPDS.
     pub dma2d_ram_losses: u32,
+    /// The banks of the U5's FSMC that have the erratum of bursts of bytes, as
+    /// their memory is a PSRAM: the GPDMA reports it.
+    pub fsmc_drops_byte_bursts: [bool; 4],
     /// The U5's RNG gives numbers, as it last had its clock.
     pub rng_has_numbers: bool,
     /// RCC_AHB1ENR's BKPSRAMEN on the U5: the backup SRAM has its clock.
@@ -483,6 +489,7 @@ impl State {
             pram_losses: 0,
             pka_ram_losses: 0,
             dma2d_ram_losses: 0,
+            fsmc_drops_byte_bursts: [false; 4],
             rng_has_numbers: false,
             backup_sram_clocked: true,
             lse_tamper: false,
