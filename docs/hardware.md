@@ -127,9 +127,10 @@ The [ESP32-C3][esp32c3], with its ESP-RISC-V CPU, the SRAM, the RTC memory, the
 interrupt matrix, and the GPIOs with the GPIO matrix, the IO MUX, their
 interrupts and the strapping pins. The clocks, with the PLL, the resets, CHIP_EN,
 the RTC controller without sleep, the system timer, the timer groups, the
-watchdogs, the eFuses and the UARTs have models too, the UARTs without RS485,
-IrDA, flow control by software and the detection of the baud rate. No other
-peripheral has one yet, such as the flash controller.
+watchdogs, the eFuses, the UARTs and the USB Serial/JTAG have models too, the
+UARTs without RS485, IrDA, flow control by software and the detection of the baud
+rate, and the USB Serial/JTAG without JTAG. No other peripheral has one yet, such
+as the flash controller.
 
 It needs an image of its boot ROM, which Espressif has in the [releases of
 esp-rom-elfs][esp-rom] as `esp32c3_rev3_rom.elf` for revision v0.3, or a program in

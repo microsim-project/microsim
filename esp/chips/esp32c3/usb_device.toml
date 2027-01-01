@@ -1,25 +1,25 @@
-# USB_DEVICE of the ESP32-C3, drafted from Espressif's esp32c3.svd. Unchecked.
+# USB Serial/JTAG controller of the ESP32-C3. TRM 1.4 chapter 30.
 
 interrupts = ["global"]
 
 [register]
-EP1 = { offset = 0x00, reset = 0x0000_0000 }
-EP1_CONF = { offset = 0x04, reset = 0x0000_0002 }
-INT_RAW = { offset = 0x08, reset = 0x0000_0008 }
-INT_ST = { offset = 0x0C, reset = 0x0000_0000 }
-INT_ENA = { offset = 0x10, reset = 0x0000_0000 }
-INT_CLR = { offset = 0x14, reset = 0x0000_0000 }
-CONF0 = { offset = 0x18, reset = 0x0000_4200 }
-TEST = { offset = 0x1C, reset = 0x0000_0000 }
-JFIFO_ST = { offset = 0x20, reset = 0x0000_0044 }
-FRAM_NUM = { offset = 0x24, reset = 0x0000_0000 }
-IN_EP0_ST = { offset = 0x28, reset = 0x0000_0001 }
-IN_EP1_ST = { offset = 0x2C, reset = 0x0000_0001 }
-IN_EP2_ST = { offset = 0x30, reset = 0x0000_0001 }
-IN_EP3_ST = { offset = 0x34, reset = 0x0000_0001 }
-OUT_EP0_ST = { offset = 0x38, reset = 0x0000_0000 }
-OUT_EP1_ST = { offset = 0x3C, reset = 0x0000_0000 }
-OUT_EP2_ST = { offset = 0x40, reset = 0x0000_0000 }
-MISC_CONF = { offset = 0x44, reset = 0x0000_0000 }
-MEM_CONF = { offset = 0x48, reset = 0x0000_0002 }
-DATE = { offset = 0x80, reset = 0x0200_7300 }
+EP1 = { offset = 0x00, reset = 0x0000_0000, checked = true }
+EP1_CONF = { offset = 0x04, reset = 0x0000_0002, checked = true }
+INT_RAW = { offset = 0x08, reset = 0x0000_0008, checked = true }
+INT_ST = { offset = 0x0C, reset = 0x0000_0000, checked = true }
+INT_ENA = { offset = 0x10, reset = 0x0000_0000, checked = true }
+INT_CLR = { offset = 0x14, reset = 0x0000_0000, checked = true }
+CONF0 = { offset = 0x18, reset = 0x0000_4200, checked = true }
+TEST = { offset = 0x1C, reset = 0x0000_0000, checked = true }
+JFIFO_ST = { offset = 0x20, reset = 0x0000_0044, checked = true }
+FRAM_NUM = { offset = 0x24, reset = 0x0000_0000, checked = true }
+IN_EP0_ST = { offset = 0x28, reset = 0x0000_0001, checked = true }
+IN_EP1_ST = { offset = 0x2C, reset = 0x0000_0001, checked = true }
+IN_EP2_ST = { offset = 0x30, reset = 0x0000_0001, checked = true }
+IN_EP3_ST = { offset = 0x34, reset = 0x0000_0001, checked = true }
+OUT_EP0_ST = { offset = 0x38, reset = 0x0000_0000, checked = true }
+OUT_EP1_ST = { offset = 0x3C, reset = 0x0000_0000, checked = true }
+OUT_EP2_ST = { offset = 0x40, reset = 0x0000_0000, checked = true }
+MISC_CONF = { offset = 0x44, reset = 0x0000_0000, checked = true }
+MEM_CONF = { offset = 0x48, reset = 0x0000_0002, checked = true }
+DATE = { offset = 0x80, reset = 0x0200_7300, checked = true }

@@ -17,16 +17,18 @@ all-features = true
 
 [features]
 # The ESP32-C3, with its RISC-V core.
-esp32c3 = ["dep:microsim-riscv", "microsim-riscv/esp-rv"]
+esp32c3 = ["dep:microsim-proto", "dep:microsim-riscv", "microsim-riscv/esp-rv"]
 
 [dependencies]
 microsim-core.workspace = true
 microsim-desc.workspace = true
 microsim-loader.workspace = true
+microsim-proto = { workspace = true, optional = true }
 microsim-riscv = { workspace = true, optional = true }
 
 [dev-dependencies]
 microsim-asm.workspace = true
+microsim-devices.workspace = true
 microsim-svd.workspace = true
 
 [[test]]

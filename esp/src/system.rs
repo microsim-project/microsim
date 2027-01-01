@@ -85,6 +85,7 @@ impl Gate {
             "UART1" => (0, 5),
             "TIMG0" => (0, 13),
             "TIMG1" => (0, 15),
+            "USB_DEVICE" => return Some(USB_DEVICE),
             "SYSTIMER" => (0, 29),
             _ => return None,
         };
@@ -96,6 +97,9 @@ impl Gate {
         bus.shared::<Shared>().clocks.enables[self.register] >> self.bit & 1 != 0
     }
 }
+
+/// That of the USB Serial/JTAG.
+pub(crate) const USB_DEVICE: Gate = Gate { register: 0, bit: 23 };
 
 /// That of the RAM of the UARTs.
 pub(crate) const UART_MEM: Gate = Gate { register: 0, bit: 24 };

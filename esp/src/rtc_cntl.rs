@@ -317,12 +317,18 @@ pub(crate) enum Cause {
     RtcWatchdogSystem = 0x10,
     Watchdog1Cpu = 0x11,
     SuperWatchdog = 0x12,
+    UsbSerialCore = 0x15,
 }
 
 impl Cause {
     /// Those of another peripheral.
-    const OTHERS: [Cause; 4] =
-        [Cause::Watchdog0Core, Cause::Watchdog1Core, Cause::Watchdog0Cpu, Cause::Watchdog1Cpu];
+    const OTHERS: [Cause; 5] = [
+        Cause::Watchdog0Core,
+        Cause::Watchdog1Core,
+        Cause::Watchdog0Cpu,
+        Cause::Watchdog1Cpu,
+        Cause::UsbSerialCore,
+    ];
 
     fn reach(self) -> Reach {
         match self {
@@ -330,7 +336,8 @@ impl Cause {
             Cause::SoftwareSystem
             | Cause::Watchdog0Core
             | Cause::Watchdog1Core
-            | Cause::RtcWatchdogCore => Reach::Core,
+            | Cause::RtcWatchdogCore
+            | Cause::UsbSerialCore => Reach::Core,
             Cause::SoftwareCpu
             | Cause::Watchdog0Cpu
             | Cause::Watchdog1Cpu

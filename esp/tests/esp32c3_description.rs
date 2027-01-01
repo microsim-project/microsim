@@ -145,6 +145,7 @@ fn only_the_core_and_the_peripherals_without_a_model_are_unchecked() {
         "TIMG1",
         "UART0",
         "UART1",
+        "USB_DEVICE",
     ] {
         assert!(!unchecked.contains(&format!("peripheral {name}")), "{name}");
     }

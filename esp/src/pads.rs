@@ -12,8 +12,8 @@
 //!
 //! A fault:
 //!
-//! - the output of GPIO11, which is the pin VDD_SPI, and of GPIO18 and GPIO19,
-//!   which the USB Serial/JTAG has after a reset
+//! - the output of GPIO11, which is the pin VDD_SPI, and of GPIO18 and GPIO19
+//!   while the USB Serial/JTAG has them, as after a reset
 //! - a signal of a peripheral without a model as the output of a pin
 //! - both pulls of a pin at once
 //! - the filter of an input
@@ -74,6 +74,9 @@ const ALWAYS_LOW: u32 = 0x1F;
 
 /// The input signals of the GPIO matrix.
 pub(crate) const INPUTS: usize = 128;
+
+/// D- and D+ (datasheet v2.5 table 2-7).
+pub(crate) const USB_PINS: [usize; 2] = [18, 19];
 
 /// The pin whose function 0 is U0RXD (table 5.12-1).
 const U0RXD_PIN: usize = 20;
@@ -148,8 +151,8 @@ pub(crate) struct Pin {
     pub enable: bool,
     /// PAD_DRIVER of GPIO_PINn_REG.
     pub is_open_drain: bool,
-    /// The USB Serial/JTAG pulls the pin up.
-    usb_pull_up: bool,
+    /// The USB Serial/JTAG has the pin.
+    has_usb: bool,
 }
 
 impl Pin {
@@ -205,7 +208,7 @@ impl Pin {
 
     /// What each of the pad's drivers does.
     fn drives(&self, number: usize, outputs: &[Output]) -> [Drive; 4] {
-        let pull = if self.mux & FUN_WPU != 0 || self.usb_pull_up {
+        let pull = if self.mux & FUN_WPU != 0 {
             Drive::PullUp
         } else if self.mux & FUN_WPD != 0 {
             Drive::PullDown
@@ -237,7 +240,7 @@ impl Pin {
         }
         match (number, self.output(number, outputs)) {
             (11, Some(_)) => Err(Refused::Unmodelled("the output of GPIO11, the pin VDD_SPI,")),
-            (18 | 19, Some(_)) => {
+            (_, Some(_)) if self.has_usb => {
                 Err(Refused::Unmodelled("the output of GPIO18 and GPIO19, which the USB has,"))
             }
             _ => Ok(()),
@@ -296,9 +299,7 @@ impl Pads {
                 out: false,
                 enable: false,
                 is_open_drain: false,
-                // "The USB pull-up value of GPIO19 is 1 by default, therefore,
-                // the pin's pull-up resistor is enabled" (section 5.12).
-                usb_pull_up: number == 19,
+                has_usb: USB_PINS.contains(&number),
             };
             for (driver, drive) in driven(&pin, number, &outputs) {
                 sim.nets_mut().drive(driver, drive, now);
@@ -392,6 +393,14 @@ pub(crate) fn input_select_set(bus: &mut BusCx, signal: usize, value: u32) -> Re
     }
     bus.shared_mut::<Shared>().pads.inputs[signal] = value & IN_BITS;
     listeners_wake(bus);
+    Ok(())
+}
+
+/// Give GPIO18 and GPIO19 to the USB Serial/JTAG, or take them from it.
+pub(crate) fn usb_pads_set(bus: &mut BusCx, has_usb: bool) -> Result<(), Refused> {
+    for number in USB_PINS {
+        pin_change(bus, number, |pin| pin.has_usb = has_usb)?;
+    }
     Ok(())
 }
 

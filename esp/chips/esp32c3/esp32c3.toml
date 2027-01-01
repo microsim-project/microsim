@@ -276,6 +276,7 @@ kind = "usb_device"
 base = 0x6004_3000
 size = 0x1000
 interrupts = { global = 26 }
+checked = true
 
 [peripheral.XTS_AES]
 kind = "xts_aes"

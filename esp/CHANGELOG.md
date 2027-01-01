@@ -15,6 +15,9 @@ What changes for users of `microsim-esp`.
   RTC's clocks.
 - ESP32-C3: the UARTs, with hardware flow control, breaks and the loopback. RS485,
   IrDA, flow control by software and the detection of the baud rate are faults.
+- ESP32-C3: the USB Serial/JTAG, a USB device on GPIO18 and GPIO19 with its serial
+  port, whose RTS resets the chip. JTAG over USB and a reset into the download mode
+  are faults.
 - ESP32-C3: the eFuses, which cannot be programmed. `Config::efuse` sets them, and
   `Config::revision` chooses the silicon revision, which is otherwise the last one
   that the boot ROM is for.

@@ -37,6 +37,8 @@ mod timg;
 #[cfg(feature = "esp32c3")]
 mod uart;
 #[cfg(feature = "esp32c3")]
+mod usb_device;
+#[cfg(feature = "esp32c3")]
 mod watchdog;
 
 use microsim_desc::{Chip, Error};

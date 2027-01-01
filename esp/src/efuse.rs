@@ -132,6 +132,13 @@ impl Efuses {
         self.words[((offset - RD_WR_DIS) / 4) as usize]
     }
 
+    /// The MAC address (registers 4.18 and 4.19).
+    pub fn mac(&self) -> [u8; 6] {
+        let [a, b, ..] = self.word(RD_MAC_SPI_SYS_1).to_le_bytes();
+        let [c, d, e, f] = self.word(RD_MAC_SPI_SYS_0).to_be_bytes();
+        [b, a, c, d, e, f]
+    }
+
     /// EFUSE_WDT_DELAY_SEL (register 4.14).
     pub fn wdt_delay_sel(&self) -> u32 {
         self.word(RD_REPEAT_DATA1) >> 16 & 3

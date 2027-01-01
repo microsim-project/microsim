@@ -14,4 +14,5 @@ mod start;
 mod systimer;
 mod timg;
 mod uart;
+mod usb_device;
 mod watchdogs;

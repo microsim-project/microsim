@@ -18,6 +18,7 @@
 //!   its watchdogs, and without sleep
 //! - the system timer, and the timer groups with their watchdogs
 //! - the UARTs, without their special modes and flow control by software
+//! - the USB Serial/JTAG, with its serial port and without JTAG
 //! - the eFuses, which cannot be programmed
 //! - the internal I2C bus, by which the PLL is set up
 //!
@@ -45,6 +46,7 @@ use microsim_core::chip::{BuildError, NoSuchPad, SupplyPin, Wiring};
 pub use microsim_core::param::Param;
 use microsim_core::param::{Parameter, Params};
 use microsim_core::part::{Item, SetupError};
+use microsim_core::peripheral::PeripheralId;
 use microsim_core::peripheral::task::{Async, Cx};
 use microsim_core::sim;
 pub use microsim_core::sim::Stop;
@@ -61,12 +63,13 @@ use crate::clocks::Clocks;
 use crate::efuse::{Efuse, Efuses, RD_SYS_PART2_DATA7, RD_WR_DIS};
 use crate::gpio::{self, Gpio};
 use crate::io_mux::IoMux;
-use crate::pads::{self, PINS, Pads};
+use crate::pads::{self, PINS, Pads, USB_PINS};
 use crate::rtc_cntl::{self, CHIP_EN, RtcCntl};
 use crate::system::{ENABLES, Gate, System};
 use crate::systimer::{self, Systimer};
 use crate::timg::{self, Timg};
 use crate::uart::{self, Uart};
+use crate::usb_device::{self, UsbDevice, Wires};
 use crate::{Shared, rom};
 
 /// The family file.
@@ -387,12 +390,30 @@ impl Config {
         let revision = self.revision_built().map_err(refused)?;
         let efuses = Efuses::new(revision.number, &self.efuses).map_err(refused)?;
         let (_, rtc_cntl) = modelled(chip, "rtc_cntl").map_err(refused)?;
-        let mut add =
-            Add { builder: &mut builder, gpio: gpio_base, rtc_cntl, efuses, enable, gates };
+        let [dm, dp] = USB_PINS.map(|pin| nets.get(&pads::name(pin)[..]).copied());
+        let usb = dp.zip(dm).map(|(dp, dm)| Wires::new(sim, dp, dm));
+        let mut add = Add {
+            builder: &mut builder,
+            gpio: gpio_base,
+            rtc_cntl,
+            efuses,
+            enable,
+            usb,
+            usb_device: None,
+            gates,
+        };
         for place in &places {
             add.peripheral(place).map_err(refused)?;
         }
-        builder.shared(Shared { pads, clocks: Clocks::new(ENABLES), boots_from_flash: false });
+        let usb_device = add.usb_device;
+        let shared = Shared { pads, clocks: Clocks::new(ENABLES), boots_from_flash: false };
+        builder.shared_with(move |chip| {
+            if let Some(usb_device) = usb_device {
+                let clock = chip.oscillator_add(usb_device::HZ, true);
+                chip.place(usb_device, clock);
+            }
+            shared
+        });
         if self.entry.is_none() {
             builder.starts_as_built();
         }
@@ -469,6 +490,10 @@ struct Add<'a> {
     efuses: Efuses,
     /// CHIP_EN.
     enable: Option<(NetId, InputId)>,
+    /// D+ and D-, if the package has them.
+    usb: Option<Wires>,
+    /// The USB Serial/JTAG, which has a clock of its own.
+    usb_device: Option<PeripheralId>,
     /// The peripherals whose clocks and resets the system registers have, and
     /// their addresses.
     gates: Vec<(Gate, u32)>,
@@ -501,6 +526,13 @@ impl Add<'_> {
             ["uart"] => {
                 let index = usize::from(place.name() == "UART1");
                 self.model(place, Uart::new(index, source()?), uart::run);
+            }
+            ["usb_device"] if let Some(wires) = self.usb => {
+                let device = UsbDevice::new(source()?, self.rtc_cntl, self.efuses.mac(), wires);
+                let peripheral = Async::new(Block::new(place, device), usb_device::run);
+                let (first, last) = (place.first, place.last);
+                let id = self.builder.peripheral(&place.name(), first, last, peripheral);
+                self.usb_device = Some(id);
             }
             ["rtc_cntl"] => {
                 self.model(
