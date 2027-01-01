@@ -2219,7 +2219,8 @@ struct Capture {
 /// follows it: a 16-bit Timer/Counter1 (DS40002211A section 17.6.1), the
 /// ATtiny10's 16-bit Timer/Counter0 (DS40002060A section 13.1.1), or the
 /// ATtiny261A's timers, which have the choice of ACO in registers of their own
-/// (doc8197C sections 11.5.1 and 12.10.1). Timer/Counter2 of the ATtiny441 and
+/// (doc8197C sections 11.5.1 and 12.10.1), or the ATtiny40's Timer/Counter1
+/// (doc8263B section 14.2.1). Timer/Counter2 of the ATtiny441 and
 /// 841 follows the second comparator (doc8495H section 15.1.1).
 fn comparator_captures(device: &Device, sim: &mut Builder) -> [Option<Capture>; 2] {
     let has_two = device
@@ -2233,8 +2234,10 @@ fn comparator_captures(device: &Device, sim: &mut Builder) -> [Option<Capture>; 
 /// The nets of the first comparator's capture.
 fn comparator_capture(device: &Device, sim: &mut Builder) -> Option<Capture> {
     let models = || device.models.iter();
-    let has_acic = models().any(|planned| {
-        matches!(&planned.name[..], "TC0" | "TC1") && matches!(planned.model, Model::Timer16 { .. })
+    let has_acic = models().any(|planned| match planned.model {
+        Model::Timer16 { .. } => matches!(&planned.name[..], "TC0" | "TC1"),
+        Model::Timer8Or16 { kind, .. } => kind == timer8_16::Kind::Attiny40,
+        _ => false,
     });
     let own = models().any(|planned| matches!(planned.model, Model::Timer8Or16 { .. }));
     let comparator =
@@ -3018,8 +3021,8 @@ impl Wiring<'_> {
 
     /// What an edge detector of a timer looks at: `pin`, or the comparator.
     fn edge_source(&self, pin: &Pin) -> edge_detector::Source {
-        let aco = self.captures[0].expect("a chip with such a timer has a comparator").aco;
-        edge_detector::Source { pin: self.input(pin), aco }
+        let capture = self.captures[0].expect("a chip with such a timer has a comparator");
+        edge_detector::Source { pin: self.input(pin), aco: capture.aco, acic: capture.acic }
     }
 }
 
@@ -3304,7 +3307,7 @@ fn model_add(
 ) -> PeripheralId {
     let name = &planned.name[..];
     match &planned.model {
-        Model::Timer8 { layout, vectors, kind, t, .. } => {
+        Model::Timer8 { layout, vectors, kind, t, sharing, .. } => {
             let tn = t.as_ref().map(|pin| wiring.input(pin));
             let outputs = <[_; 2]>::try_from(&wiring.timer_outputs[name][..]).expect("two outputs");
             let triggers = wiring.triggers.of_timer(name, false);
@@ -3328,7 +3331,7 @@ fn model_add(
                 layout.clone(),
                 *vectors,
                 *kind,
-                timer8::Wires { tn, outputs, triggers, matches },
+                timer8::Wires { tn, outputs, triggers, matches, sharing: sharing.clone() },
                 oscillator,
             );
             peripherals.push(name, timer)
@@ -3353,14 +3356,14 @@ fn model_add(
                     .with_comparator(comparator);
             peripherals.push(name, timer16::placed(timer))
         }
-        Model::Timer8Or16 { layout, vectors, icp, t } => {
+        Model::Timer8Or16 { kind, layout, vectors, icp, t } => {
             let wires = timer8_16::Wires {
                 tn: t.as_ref().map(|pin| wiring.input(pin)),
                 capture: wiring.edge_source(icp),
                 triggers: wiring.triggers.of_timer(name, false),
                 matches: wiring.usi.filter(|_| name == "TC0").map(|usi| usi.matches),
             };
-            peripherals.push(name, timer8_16::placed(layout.clone(), *vectors, wires))
+            peripherals.push(name, timer8_16::placed(*kind, layout.clone(), *vectors, wires))
         }
         Model::Timer10 { layout, vectors, protection, .. } => {
             let outputs = <[_; 6]>::try_from(&wiring.timer_outputs[name][..]).expect("six outputs");

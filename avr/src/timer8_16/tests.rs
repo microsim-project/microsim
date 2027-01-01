@@ -8,6 +8,8 @@ use microsim_core::{Finding, FindingKind};
 use super::*;
 use crate::shared::Shared;
 
+mod attiny40;
+
 // The flags in TIFR and their enable bits in TIMSK, sections 11.10.7 and
 // 11.10.8.
 const OCF0A: u8 = 1 << 4;
@@ -18,7 +20,7 @@ const ICF0: u8 = 1 << 0;
 const VECTORS: Vectors = Vectors { compa: 14, compb: 15, ovf: 6, capt: 16 };
 
 /// Timer/Counter0 as on the ATtiny861A at 8 MHz, with drivers on ICP0, T0 and
-/// the comparator's output.
+/// the comparator's ACO and ACIC.
 struct Bench {
     sim: Sim,
     clock: Clock,
@@ -28,11 +30,16 @@ struct Bench {
     icp_net: NetId,
     t0: DriverId,
     aco: DriverId,
+    acic: DriverId,
     /// What the timer reported.
     findings: Vec<Finding<()>>,
 }
 
 fn bench() -> Bench {
+    bench_of(Kind::Attiny261)
+}
+
+fn bench_of(kind: Kind) -> Bench {
     let mut sim = Sim::new();
     let rails = sim.rails_add("VCC", "GND");
     let u1 = sim.component_add("U1", Some("ATtiny861A-PU"));
@@ -45,14 +52,18 @@ fn bench() -> Bench {
         nets.drive(driver, Drive::Low, Time::ZERO);
         (driver, net, nets.input_add(net, rails, cmos.always().to_vec(), Time::ZERO))
     });
-    let aco_net = nets.add("ACO");
-    let aco = nets.driver_add(aco_net, u1, Electrical::PLACEHOLDER);
-    nets.drive(aco, Drive::Low, Time::ZERO);
+    let [(aco, aco_net), (acic, acic_net)] = ["ACO", "ACIC"].map(|name| {
+        let net = nets.add(name);
+        let driver = nets.driver_add(net, u1, Electrical::PLACEHOLDER);
+        nets.drive(driver, Drive::Low, Time::ZERO);
+        (driver, net)
+    });
     let layout =
         Layout::default().with_flags([(OCF0A, OCFA), (OCF0B, OCFB), (TOV0, TOV), (1, ICF)]);
-    let capture = Source { pin: icp_input, aco: aco_net };
+    let capture =
+        Source { pin: icp_input, aco: aco_net, acic: (kind == Kind::Attiny40).then_some(acic_net) };
     let wires = Wires { tn: Some(t0_input), capture, triggers: Vec::new(), matches: None };
-    let timer = placed(layout, VECTORS, wires).registers().clone();
+    let timer = placed(kind, layout, VECTORS, wires).registers().clone();
     Bench {
         sim,
         clock: Clock::new(8_000_000),
@@ -62,6 +73,7 @@ fn bench() -> Bench {
         icp_net,
         t0,
         aco,
+        acic,
         findings: Vec::new(),
     }
 }
@@ -286,7 +298,7 @@ fn tcnt0h_in_an_8_bit_mode_is_undefined() {
     let mut bench = bench();
     assert_eq!(bench.read(TCNT0H, 0), 0);
     bench.write(TCNT0H, 0, 0);
-    let what = "an access of TCNT0H in an 8-bit mode of Timer/Counter0 (TCCR0A TCW0)";
+    let what = "an access of TCNTnH in an 8-bit mode of the Timer/Counter (TCCRnA TCWn)";
     let fault = Err(PeripheralFault::Undefined { what });
     assert_eq!(bench.try_write(TCNT0H, 1, 0), fault);
     bench.write(TCCR0A, TCW, 0);

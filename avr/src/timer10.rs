@@ -1267,7 +1267,7 @@ async fn behaviour(cx: Cx<Timer10>) {
             let mut nets: Vec<NetId> =
                 timer.triggers.iter().map(|(_, wired)| wired.selected).collect();
             if timer.tccrd & TCCR4D_FPEN != 0 {
-                nets.extend(timer.detector.iter().map(|detector| detector.watched(bus)));
+                nets.extend(timer.detector.iter().flat_map(|detector| detector.watched(bus)));
             }
             (timer.next_wake(cycle, timer.awaited(bus.nets), bus), nets)
         });

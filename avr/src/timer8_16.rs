@@ -1,5 +1,6 @@
 //! Timer/Counter0 of the ATtiny261A, 461A and 861A, of 8 or 16 bits, doc8197C
-//! chapter 11.
+//! chapter 11, and Timer/Counter1 of the ATtiny40, doc8263B chapter 12. The
+//! sections below are doc8197C's.
 //!
 //! The counting is that of all the timers, in `timer.rs`. TCW0 makes the
 //! counter one of 16 bits, with OCR0A and OCR0B the bytes of one compare
@@ -15,9 +16,14 @@
 //! are written to it and TCNT0H is read from it. OCR0A and OCR0B read without
 //! it, but for ICR0 in the input capture mode.
 //!
-//! The datasheet has TCNT0H for the 16-bit modes alone. In the 8-bit ones an
+//! Timer/Counter1 of the ATtiny40 is the same timer with its clock select in
+//! TCCR1A, where CTC1 has the place of ACIC0 (section 12.10.1). The comparator
+//! has ACIC, and Timer/Counter0, whose prescaler it shares, TSM and PSR
+//! (chapter 13).
+//!
+//! The datasheets have TCNTnH for the 16-bit modes alone. In the 8-bit ones an
 //! access of it is a fault, but for a read or write of 0 while TEMP and the
-//! high byte are 0, which does the same whatever it reaches. Nor does it say
+//! high byte are 0, which does the same whatever it reaches. Nor does they say
 //! what becomes of a high byte other than 0 in an 8-bit mode, so that a change
 //! back to 16 bits is a fault then.
 //!
@@ -59,7 +65,9 @@ const ICNC: u8 = 1 << 5;
 const ICES: u8 = 1 << 4;
 const ACIC: u8 = 1 << 3;
 const CTC: u8 = 1 << 0;
-const TCCR0A_BITS: u8 = TCW | ICEN | ICNC | ICES | ACIC | CTC;
+
+/// CTC1 in the ATtiny40's TCCR1A, doc8263B section 12.10.1.
+const CTC_40: u8 = 1 << 3;
 
 // Bits of TCCR0B, section 11.10.2.
 const TSM: u8 = 1 << 4;
@@ -70,12 +78,44 @@ pub const REGISTERS: [ModelledRegister; 8] = [
     ModelledRegister { name: "TIFR{n}", bytes: &[TIFR], reset: Some(0) },
     ModelledRegister { name: "TIMSK{n}", bytes: &[TIMSK], reset: Some(0) },
     ModelledRegister { name: "TCCR{n}A", bytes: &[TCCR0A], reset: Some(0) },
-    ModelledRegister { name: "TCCR{n}B", bytes: &[TCCR0B], reset: Some(0) },
     ModelledRegister { name: "TCNT{n}L", bytes: &[TCNT0L], reset: Some(0) },
     ModelledRegister { name: "TCNT{n}H", bytes: &[TCNT0H], reset: Some(0) },
     ModelledRegister { name: "OCR{n}A", bytes: &[OCR0A], reset: Some(0) },
     ModelledRegister { name: "OCR{n}B", bytes: &[OCR0B], reset: Some(0) },
+    ModelledRegister { name: "TCCR{n}B", bytes: &[TCCR0B], reset: Some(0) },
 ];
+
+/// Which chip's timer one is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// Timer/Counter0 of the ATtiny261A, 461A and 861A.
+    Attiny261,
+    /// Timer/Counter1 of the ATtiny40, without TCCRnB.
+    Attiny40,
+}
+
+impl Kind {
+    /// The registers of such a timer.
+    pub fn registers(self) -> &'static [ModelledRegister] {
+        match self {
+            Kind::Attiny261 => &REGISTERS,
+            Kind::Attiny40 => &REGISTERS[..7],
+        }
+    }
+
+    /// The bits of TCCRnA.
+    fn tccra(self) -> u8 {
+        match self {
+            Kind::Attiny261 => TCW | ICEN | ICNC | ICES | ACIC | CTC,
+            Kind::Attiny40 => TCW | ICEN | ICNC | ICES | CTC_40 | CS,
+        }
+    }
+
+    /// The bit of TCCRnA that selects CTC mode.
+    fn ctc(self) -> u8 {
+        if self == Kind::Attiny40 { CTC_40 } else { CTC }
+    }
+}
 
 /// Clear timer on compare match, section 11.7.2.
 const CTC_MODE: Mode = Mode {
@@ -122,6 +162,7 @@ pub struct Wires {
 
 #[derive(Clone, Debug)]
 pub struct Timer8Or16 {
+    kind: Kind,
     /// The counter, its clock and its flags. Its compare registers have what
     /// the counter is compared with.
     base: Timer,
@@ -192,10 +233,13 @@ impl Timer8Or16 {
         self.base.counter.compares_off = off;
     }
 
-    /// Write TCCR0A (section 11.10.1).
-    fn tccra_write(&mut self, value: u8) -> Result<(), PeripheralFault> {
+    /// Write TCCR0A (section 11.10.1). The ATtiny40's has the clock select too.
+    fn tccra_write(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let was_wide = self.is_wide();
-        self.tccra = value & TCCR0A_BITS;
+        if self.kind == Kind::Attiny40 {
+            self.base.clock_select(value & CS, cx)?;
+        }
+        self.tccra = value & self.kind.tccra();
         let is_wide = self.is_wide();
         let counter = &mut self.base.counter;
         if was_wide && !is_wide {
@@ -203,15 +247,17 @@ impl Timer8Or16 {
             counter.tcnt &= 0xFF;
         } else if !was_wide && is_wide && self.is_high_lost {
             return undefined(
-                "Timer/Counter0 back in a 16-bit mode after an 8-bit one took over with TCNT0H \
-                 not 0 (TCCR0A TCW0)",
+                "the Timer/Counter back in a 16-bit mode after an 8-bit one took over with TCNTnH \
+                 not 0 (TCCRnA TCWn)",
             );
         }
         counter.max = if is_wide { 0xFFFF } else { 0xFF };
-        counter.mode = if self.tccra & (TCW | ICEN | CTC) == CTC { CTC_MODE } else { Mode::NORMAL };
+        let ctc = self.kind.ctc();
+        let is_ctc = self.tccra & (TCW | ICEN | ctc) == ctc;
+        counter.mode = if is_ctc { CTC_MODE } else { Mode::NORMAL };
         self.compares_set();
         self.detector.select(Select {
-            comparator: self.tccra & ACIC != 0,
+            comparator: self.kind == Kind::Attiny261 && self.tccra & ACIC != 0,
             rising: self.tccra & ICES != 0,
             cancels_noise: self.tccra & ICNC != 0,
         });
@@ -242,7 +288,7 @@ impl Timer8Or16 {
         if self.is_wide() || value == 0 && self.temp == 0 && !self.is_high_lost {
             return Ok(());
         }
-        undefined("an access of TCNT0H in an 8-bit mode of Timer/Counter0 (TCCR0A TCW0)")
+        undefined("an access of TCNTnH in an 8-bit mode of the Timer/Counter (TCCRnA TCWn)")
     }
 
     fn register_read(&mut self, addr: u16, cx: &mut BusCx) -> Result<u8, PeripheralFault> {
@@ -277,7 +323,7 @@ impl Timer8Or16 {
             OCR0B if is_icr => self.temp,
             OCR0A => self.ocr[0],
             OCR0B => self.ocr[1],
-            _ => unreachable!("not a Timer/Counter0 register: {addr:#x}"),
+            _ => unreachable!("not a register of an 8 or 16-bit timer: {addr:#x}"),
         })
     }
 
@@ -299,7 +345,7 @@ impl Timer8Or16 {
                 self.base.stopped_check(value == self.base.timsk, cx)?;
                 self.base.timsk = value;
             }
-            TCCR0A => self.tccra_write(value)?,
+            TCCR0A => self.tccra_write(value, cx)?,
             TCCR0B => self.tccrb_write(value, cx)?,
             TCNT0L if self.is_wide() => {
                 self.base.tcnt_write(u16::from_le_bytes([value, self.temp]));
@@ -321,7 +367,7 @@ impl Timer8Or16 {
                 self.ocr[1] = value;
                 self.compares_set();
             }
-            _ => unreachable!("not a Timer/Counter0 register: {addr:#x}"),
+            _ => unreachable!("not a register of an 8 or 16-bit timer: {addr:#x}"),
         }
         self.base.triggers_drive(cx);
         self.base.matches_drive(cx);
@@ -343,12 +389,13 @@ impl Timer8Or16 {
 }
 
 /// The timer at reset, with its registers and vectors where a device has them.
-pub fn placed(layout: Layout, vectors: Vectors, wires: Wires) -> Async<Timer8Or16> {
+pub fn placed(kind: Kind, layout: Layout, vectors: Vectors, wires: Wires) -> Async<Timer8Or16> {
     let Wires { tn, capture, triggers, matches } = wires;
     let base = Timer::new(0xFF, &SYNCHRONOUS_CLOCKS, 2, true, tn, [None; 3])
         .with_triggers(triggers)
         .with_matches(matches);
     let timer = Timer8Or16 {
+        kind,
         base,
         tccra: 0,
         sync: 0,
@@ -373,7 +420,9 @@ async fn behaviour(cx: Cx<Timer8Or16>) {
             }
             let mut nets: Vec<NetId> = timer.base.trigger_selects().collect();
             nets.extend(timer.base.matches_selected());
-            nets.extend(timer.awaits_capture().then(|| timer.detector.watched(bus)));
+            if timer.awaits_capture() {
+                nets.extend(timer.detector.watched(bus));
+            }
             (timer.next_wake(cycle, bus), nets, timer.base.tn_net(bus))
         });
         let waits = iter::once(cx.written())

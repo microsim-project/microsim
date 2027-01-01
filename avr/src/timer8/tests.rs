@@ -353,7 +353,7 @@ fn the_function_waits_for_the_cycle_a_request_starts() {
         Layout::as_on_the_atmega328p(),
         vectors,
         Kind::Pwm,
-        Wires { tn: None, outputs: [None; 2], triggers: Vec::new(), matches: None },
+        Wires { tn: None, outputs: [None; 2], triggers: Vec::new(), matches: None, sharing: None },
         OscillatorPins::Absent,
     );
     let (nets, clock, mut effects) = (Nets::new(), Clock::new(16_000_000), Vec::new());
@@ -724,4 +724,58 @@ mod at_the_pins {
         // An overflow every 16384 cycles.
         assert_eq!(mcu.cpu.r[20], (100_000 / 16384) as u8);
     }
+}
+
+/// Timer/Counter0 of the ATtiny40, which has TSM and PSR in TCCR0B, in a bench
+/// that has none of its prescaler's other timers.
+fn tc0_with_psr() -> Bench {
+    let mut bench = tc0();
+    bench.timer.sharing = Some(Vec::new());
+    bench
+}
+
+/// Doc8263B section 13.3.1: PSR "is normally cleared immediately by hardware,
+/// except if the TSM bit is set", and "When the TSM bit is written to zero, the
+/// PSR bit is cleared by hardware".
+#[test]
+fn psr_reads_as_set_only_while_tsm_is() {
+    let mut bench = tc0_with_psr();
+    for (value, expected) in [(PSR, 0), (TSM, TSM), (TSM | PSR, TSM | PSR), (PSR, 0)] {
+        bench.write(TCCR0B, value, 0).unwrap();
+        assert_eq!(bench.read(TCCR0B, 0), expected, "{value:#b}");
+    }
+}
+
+/// Doc8263B section 13.3.1: "When this bit is one, the Timer/Counter prescaler
+/// will be Reset." The next count is then a division later.
+#[test]
+fn psr_in_tccr0b_resets_the_prescaler() {
+    let mut bench = tc0_with_psr();
+    bench.write(TCCR0B, 2, 0).unwrap();
+    assert_eq!(bench.read(TCNT0, 12), 1);
+    bench.write(TCCR0B, PSR | 2, 12).unwrap();
+    assert_eq!(bench.read(TCNT0, 19), 1);
+    assert_eq!(bench.read(TCNT0, 21), 2);
+    assert_eq!(bench.read(TCNT0, 29), 3);
+}
+
+/// Doc8263B section 13.3.1: with TSM and PSR set "the Timer/Counter is halted",
+/// and with TSM written to zero it will "start counting".
+#[test]
+fn tsm_in_tccr0b_halts_the_timer() {
+    let mut bench = tc0_with_psr();
+    bench.write(TCCR0B, TSM | PSR | 2, 0).unwrap();
+    assert_eq!(bench.read(TCNT0, 1000), 0);
+    bench.write(TCCR0B, 2, 1000).unwrap();
+    assert_eq!(bench.read(TCNT0, 1007), 0);
+    assert_eq!(bench.read(TCNT0, 1009), 1);
+}
+
+/// The bits are reserved in the TCCR0B of other chips (DS40002061B section
+/// 15.9.2), and halt nothing.
+#[test]
+fn without_tsm_in_tccr0b_the_bits_read_zero() {
+    let mut bench = tc0();
+    bench.write(TCCR0B, TSM | PSR | 2, 0).unwrap();
+    assert_eq!((bench.read(TCCR0B, 0), bench.read(TCNT0, 80)), (2, 10));
 }

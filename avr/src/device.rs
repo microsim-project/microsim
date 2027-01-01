@@ -395,6 +395,9 @@ pub(crate) enum Model {
         outputs: [Option<Pin>; 2],
         /// TOSC1 and TOSC2, the pins of Timer/Counter2's oscillator.
         tosc: Option<[Pin; 2]>,
+        /// The other timers of the prescaler that TCCRnB's PSR resets, each by
+        /// the address of one of its registers, where it has the bit.
+        sharing: Option<Vec<u16>>,
     },
     Timer16 {
         layout: Layout,
@@ -417,8 +420,10 @@ pub(crate) enum Model {
         /// The pin of each output, in the order of [`fast_timer::PINS`].
         outputs: [Option<Pin>; 4],
     },
-    /// Timer/Counter0 of the ATtiny261A family.
+    /// Timer/Counter0 of the ATtiny261A family, and Timer/Counter1 of the
+    /// ATtiny40.
     Timer8Or16 {
+        kind: timer8_16::Kind,
         layout: Layout,
         vectors: timer8_16::Vectors,
         icp: Pin,
@@ -676,6 +681,7 @@ impl Device {
             }
         }
         gtccr_plan(&mut planner)?;
+        prescaler_plan(&mut planner)?;
         remap_plan(&mut planner)?;
         planner.finish()
     }
@@ -1211,9 +1217,29 @@ fn plan_8_bits(
         [None, None] => None,
         _ => return unsupported(format!("{name} has one of TOSC1 and TOSC2 without the other")),
     };
-    let model = Model::Timer8 { layout, vectors, kind, t, outputs, tosc };
+    let sharing = has_prescaler_reset(planner, peripheral)?.then(Vec::new);
+    let model = Model::Timer8 { layout, vectors, kind, t, outputs, tosc, sharing };
     planner.add(name, addresses, model);
     Ok(())
+}
+
+/// Whether the 8-bit timer `peripheral` has TSM and PSR in its TCCRnB, which
+/// the description names then.
+fn has_prescaler_reset(planner: &Planner, peripheral: &desc::Peripheral) -> Result<bool, Error> {
+    let n = peripheral.n.as_deref().unwrap_or_default();
+    let name = format!("TCCR{n}B");
+    if !has_register(peripheral, &name) {
+        return Ok(false);
+    }
+    let fields = &planner.register(peripheral, &name)?.fields;
+    let mask = |name: &str| fields.iter().find(|field| field.name == name).map(desc::Field::mask);
+    match (mask("TSM"), mask("PSR")) {
+        (None, None) => Ok(false),
+        (Some(tsm), Some(psr)) if [tsm, psr] == [timer8::TSM, timer8::PSR].map(u32::from) => {
+            Ok(true)
+        }
+        _ => unsupported(format!("TSM and PSR of {name} are not where the model has them")),
+    }
 }
 
 /// A 16-bit timer, with a third compare unit where the description has
@@ -1273,16 +1299,23 @@ fn timer16_8_outputs_plan(
     Ok(())
 }
 
-/// Timer/Counter0 of the ATtiny261A family, of 8 or 16 bits.
+/// Timer/Counter0 of the ATtiny261A family, of 8 or 16 bits, or Timer/Counter1
+/// of the ATtiny40, which has no TCCRnB.
 fn timer8_16_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
     let name = &peripheral.name;
+    let n = peripheral.n.as_deref().unwrap_or_default();
+    let (kind, icie) = if has_register(peripheral, &format!("TCCR{n}B")) {
+        (timer8_16::Kind::Attiny261, "TICIE{n}")
+    } else {
+        (timer8_16::Kind::Attiny40, "ICIE{n}")
+    };
     let flags = [
         (timer8_16::TOV, "TOV{n}", "TOIE{n}"),
         (timer8_16::OCFA, "OCF{n}A", "OCIE{n}A"),
         (timer8_16::OCFB, "OCF{n}B", "OCIE{n}B"),
-        (timer8_16::ICF, "ICF{n}", "TICIE{n}"),
+        (timer8_16::ICF, "ICF{n}", icie),
     ];
-    let (layout, addresses) = planner.timer_layout(peripheral, &timer8_16::REGISTERS, &flags)?;
+    let (layout, addresses) = planner.timer_layout(peripheral, kind.registers(), &flags)?;
     let vector = |vector| planner.vector(peripheral, vector);
     let vectors = timer8_16::Vectors {
         compa: vector("COMPA")?,
@@ -1292,7 +1325,7 @@ fn timer8_16_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Resul
     };
     let icp = planner.signal(peripheral, "ICP")?;
     let t = planner.optional_pin(peripheral, "T")?;
-    planner.add(name, addresses, Model::Timer8Or16 { layout, vectors, icp, t });
+    planner.add(name, addresses, Model::Timer8Or16 { kind, layout, vectors, icp, t });
     Ok(())
 }
 
@@ -2017,6 +2050,33 @@ fn gtccr_plan(planner: &mut Planner) -> Result<(), Error> {
         }
     }
     planner.add(name, vec![address], Model::Gtccr { bits, timers });
+    Ok(())
+}
+
+/// The timers that share the prescaler with one whose TCCRnB resets it.
+fn prescaler_plan(planner: &mut Planner) -> Result<(), Error> {
+    let resets =
+        |planned: &&Planned| matches!(planned.model, Model::Timer8 { sharing: Some(_), .. });
+    let Some(reset) = planner.models.iter().find(resets).map(|planned| planned.name.clone()) else {
+        return Ok(());
+    };
+    let mut others = Vec::new();
+    for planned in planner.models.iter().filter(|planned| planned.name != reset) {
+        match &planned.model {
+            Model::Timer8Or16 { kind: timer8_16::Kind::Attiny40, .. } => {
+                others.push(planned.addresses[0]);
+            }
+            Model::Timer8 { .. } | Model::Timer16 { .. } | Model::Timer8Or16 { .. } => {
+                return unsupported(format!("{reset} resets the prescaler of {}", planned.name));
+            }
+            _ => {}
+        }
+    }
+    for planned in &mut planner.models {
+        if let Model::Timer8 { sharing: Some(sharing), .. } = &mut planned.model {
+            sharing.clone_from(&others);
+        }
+    }
     Ok(())
 }
 

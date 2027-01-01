@@ -30,6 +30,10 @@
 //! and TOSC2 are XTAL1 and XTAL2, which it can have while the chip runs from
 //! another source: otherwise AS0 is "forced to 0" (section 10.11.5).
 //!
+//! Timer/Counter0 of the ATtiny40 has the bits TSM and PSR, which other chips
+//! have in GTCCR, in its TCCR0B (doc8263B section 13.3.1). It resets the
+//! prescaler that Timer/Counter1 shares, and tells that timer.
+//!
 //! A compare output reaches its pin through a net of the chip's own, which
 //! the timer drives with OCnx while COMnx connects it and leaves alone
 //! otherwise. The port follows it as `gpio::Takeover::PortValue` says.
@@ -65,6 +69,10 @@ pub const ASSR: u16 = 0xB6;
 // Bits of TCCRnA and TCCRnB, sections 15.9.1 and 15.9.2.
 const COMB: u8 = 0b11 << 4;
 const WGM2: u8 = 1 << 3;
+
+/// TSM and PSR in TCCR0B of the ATtiny40, doc8263B section 13.3.1.
+pub(crate) const TSM: u8 = 1 << 5;
+pub(crate) const PSR: u8 = 1 << 4;
 
 /// CTC0 in TCCR0A of a timer that is [`Kind::CompareOnly`], doc8008H section
 /// 11.8.1.
@@ -232,6 +240,11 @@ pub struct Timer8 {
     base: Timer,
     /// WGMn2 and CSn2:0, the bits of TCCRnB that read back, or CTC0 and CS02:0.
     tccrb: u8,
+    /// TSM and PSR, while TSM keeps it, where TCCRnB has them.
+    sync: u8,
+    /// The other timers of the prescaler that TCCRnB's PSR resets, each by the
+    /// address of one of its registers, where it has the bit.
+    sharing: Option<Vec<u16>>,
     kind: Kind,
     layout: Layout,
     vectors: Vectors,
@@ -283,6 +296,8 @@ impl Timer8 {
         Timer8 {
             base,
             tccrb: 0,
+            sync: 0,
+            sharing: None,
             kind,
             layout,
             vectors,
@@ -562,7 +577,7 @@ impl Timer8 {
             }
             TCCR0A => self.base.tccra,
             // FOCnA and FOCnB always read as 0 (section 15.9.2).
-            TCCR0B => self.tccrb,
+            TCCR0B => self.sync | self.tccrb,
             TCNT0 => self.base.tcnt_read(cx.cycle) as u8,
             // In a PWM mode the CPU reads OCRnx's buffer (section 15.5.2).
             OCR0A => self.base.ocr(0) as u8,
@@ -664,7 +679,11 @@ impl Timer8 {
                     _ => Self::mode(self.base.tccra, tccrb)?,
                 };
                 let starts = self.base.cs & CS == 0 && tccrb & CS != 0;
+                let reset = self.sync_write(value, cx)?;
                 self.base.clock_select(tccrb & CS, cx)?;
+                if let Some(signal) = reset {
+                    self.prescaler_signal(signal, cx)?;
+                }
                 if let Some(time) = latched.filter(|_| starts) {
                     self.base.tosc_prescaler_start(time);
                 }
@@ -681,6 +700,37 @@ impl Timer8 {
             _ => unreachable!("not an 8-bit timer register: {reg:#x}"),
         }
         Ok(())
+    }
+
+    /// Write TSM and PSR, where TCCRnB has them, and return what to tell the
+    /// timers once the clock is selected.
+    ///
+    /// Doc8263B section 13.3.1: PSR "is normally cleared immediately by
+    /// hardware, except if the TSM bit is set". With both set the prescaler is
+    /// held in reset, which halts the timers.
+    fn sync_write(&mut self, value: u8, cx: &mut BusCx) -> Result<Option<Signal>, PeripheralFault> {
+        if self.sharing.is_none() {
+            return Ok(None);
+        }
+        let was_held = self.sync & PSR != 0;
+        let is_held = value & (TSM | PSR) == TSM | PSR;
+        self.sync = value & TSM | if is_held { PSR } else { 0 };
+        if was_held && !is_held {
+            self.prescaler_signal(RESET_PRESCALER, cx)?;
+        }
+        Ok(match (is_held, was_held) {
+            (true, false) => Some(HOLD_PRESCALER),
+            (false, false) if value & PSR != 0 => Some(RESET_PRESCALER),
+            _ => None,
+        })
+    }
+
+    /// Give this timer and those that share its prescaler `signal`.
+    fn prescaler_signal(&mut self, signal: Signal, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        for &timer in self.sharing.iter().flatten() {
+            cx.peripheral_signal(u32::from(timer), signal);
+        }
+        self.base.signal(signal, cx)
     }
 
     /// Write ASSR: EXCLK and AS2 select TOSC1 (section 20.10.6). The rest read
@@ -855,6 +905,9 @@ pub struct Wires {
     pub triggers: Vec<(u8, Trigger)>,
     /// What the compare matches A clock, which is the USI.
     pub matches: Option<Trigger>,
+    /// The other timers of the prescaler that TCCRnB's PSR resets, each by the
+    /// address of one of its registers, where it has the bit.
+    pub sharing: Option<Vec<u16>>,
 }
 
 /// An 8-bit timer placed where a device has it, as [`Timer8::placed`] says,
@@ -866,9 +919,10 @@ pub fn placed(
     wires: Wires,
     oscillator: OscillatorPins,
 ) -> Async<Timer8> {
-    let Wires { tn, outputs, triggers, matches } = wires;
+    let Wires { tn, outputs, triggers, matches, sharing } = wires;
     let mut timer = Timer8::placed(layout, vectors, kind, tn, outputs);
     timer.base = timer.base.with_triggers(triggers).with_matches(matches);
+    timer.sharing = sharing;
     Async::new(timer.with_oscillator(oscillator), behaviour)
 }
 

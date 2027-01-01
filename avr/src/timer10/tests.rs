@@ -41,7 +41,7 @@ fn bench_of(layout: Layout, vectors: Vectors, kind: impl FnOnce(Source) -> Kind)
     }
     let cmos = Thresholds { low: Threshold::of_supply(0.2), high: Threshold::of_supply(0.7) };
     let pin = nets.input_add(pin, rails, cmos.always().to_vec(), Time::ZERO);
-    let timer = Timer10::placed(kind(Source { pin, aco }), layout, vectors, drivers);
+    let timer = Timer10::placed(kind(Source { pin, aco, acic: None }), layout, vectors, drivers);
     let (clock, shared) = (Clock::new(16_000_000), Shared::default());
     Bench { sim, clock, shared, timer, outputs, sources }
 }

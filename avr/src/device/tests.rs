@@ -77,7 +77,9 @@ fn the_atmega328p_has_its_memories_and_every_model_where_the_model_has_it() {
                 assert_eq!((*comparator, ain), (23, &vec![pd(6), pd(7)]));
             }
             // Table 14-9: T0 on PD4, OC0B on PD5 and OC0A on PD6.
-            Model::Timer8 { layout, vectors, kind: timer8::Kind::Pwm, t, outputs, tosc } => {
+            Model::Timer8 {
+                layout, vectors, kind: timer8::Kind::Pwm, t, outputs, tosc, ..
+            } => {
                 assert_eq!(*tosc, None, "only Timer/Counter2 has TOSC1 and TOSC2");
                 let expected = timer8::Vectors::as_on_the_atmega328p();
                 assert_eq!((layout, vectors), (&Layout::default(), &expected));

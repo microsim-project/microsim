@@ -6,6 +6,11 @@
 //! 12.10). Both look at a pin or, with a bit of the timer's set, at the analog
 //! comparator's ACO.
 //!
+//! The input capture of the ATtiny40's Timer/Counter1 is the same (doc8263B
+//! section 12.5), but for ACIC, which is the comparator's there (section
+//! 14.2.1). The detector then follows the net that the comparator drives with
+//! it.
+//!
 //! Both sections have the source "sampled using the same technique" as T0, with
 //! an edge detector that is "identical". The datasheet does not say how long
 //! after an edge the unit acts. An ATmega2560, whose datasheet has the same
@@ -36,12 +41,15 @@ pub struct Source {
     pub pin: InputId,
     /// The net that is high while ACO is.
     pub aco: NetId,
+    /// The net that is high while the comparator's ACIC selects ACO, where no
+    /// bit of the timer's does.
+    pub acic: Option<NetId>,
 }
 
 /// Which source an edge detector looks at, and what for.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Select {
-    /// ACO rather than the pin.
+    /// ACO rather than the pin, where a bit of the timer's selects it.
     pub comparator: bool,
     /// Rising edges rather than falling ones.
     pub rising: bool,
@@ -91,8 +99,16 @@ impl EdgeDetector {
         self.select = select;
     }
 
+    /// Whether it looks at ACO at `time`, and not at the pin.
+    fn is_on_aco(&self, time: Time, cx: &BusCx) -> bool {
+        match self.source.acic {
+            Some(acic) => cx.nets.level_at(acic, time) == Level::High,
+            None => self.select.comparator,
+        }
+    }
+
     fn level_at(&self, time: Time, cx: &BusCx) -> Level {
-        if self.select.comparator {
+        if self.is_on_aco(time, cx) {
             cx.nets.level_at(self.source.aco, time)
         } else {
             cx.nets.reading_at(self.source.pin, time)
@@ -123,12 +139,16 @@ impl EdgeDetector {
             return found;
         }
         let moved = std::mem::take(&mut self.is_moved).then_some(self.done + 1);
-        let changes = if self.select.comparator {
-            net_edges_seen(cx, self.source.aco, self.done, to)
-        } else {
-            edges_seen(cx, self.source.pin, self.done, to)
-        };
-        for edge in moved.into_iter().chain(changes) {
+        let mut edges = Vec::from_iter(moved);
+        if self.may_be_on_pin() {
+            edges.extend(edges_seen(cx, self.source.pin, self.done, to));
+        }
+        for net in self.nets() {
+            edges.extend(net_edges_seen(cx, net, self.done, to));
+        }
+        edges.sort_unstable();
+        edges.dedup();
+        for edge in edges {
             self.settle(edge - 1, &mut found);
             let time = sample_time(cx.clock, edge);
             let level = self.level_at(time, cx);
@@ -159,7 +179,7 @@ impl EdgeDetector {
     }
 
     fn unclear_report(&self, level: Level, time: Time, matters: bool, cx: &mut BusCx) {
-        if self.select.comparator || !matters {
+        if !matters || self.is_on_aco(time, cx) {
             return;
         }
         let net = cx.nets.input_net(self.source.pin);
@@ -170,19 +190,32 @@ impl EdgeDetector {
         }
     }
 
-    /// The net to look at again when it changes.
-    pub fn watched(&self, cx: &BusCx) -> NetId {
-        if self.select.comparator { self.source.aco } else { cx.nets.input_net(self.source.pin) }
+    /// Whether it looks at the pin, or may do as the comparator's ACIC changes.
+    fn may_be_on_pin(&self) -> bool {
+        self.source.acic.is_some() || !self.select.comparator
+    }
+
+    /// The nets besides the pin's that it looks at: ACO, and ACIC where there
+    /// is one.
+    fn nets(&self) -> impl Iterator<Item = NetId> + use<> {
+        let Source { aco, acic, .. } = self.source;
+        let looks = self.select.comparator || acic.is_some();
+        looks.then_some(aco).into_iter().chain(acic)
+    }
+
+    /// The nets to look at again when they change.
+    pub fn watched(&self, cx: &BusCx) -> impl Iterator<Item = NetId> + use<> {
+        self.may_be_on_pin()
+            .then(|| cx.nets.input_net(self.source.pin))
+            .into_iter()
+            .chain(self.nets())
     }
 
     /// The next edge after `cycle`, up to which it has run, at which it has
     /// something to do.
     pub fn next_wake(&self, cycle: u64, cx: &BusCx) -> Option<u64> {
-        let behind = if self.select.comparator {
-            net_changed_since(cx, self.source.aco, cycle)
-        } else {
-            changed_since(cx, self.source.pin, cycle)
-        };
+        let behind = self.may_be_on_pin() && changed_since(cx, self.source.pin, cycle)
+            || self.nets().any(|net| net_changed_since(cx, net, cycle));
         let next = (behind || self.is_moved).then_some(cycle + 1);
         let passes = self.passes_at().filter(|&at| at > cycle);
         next.into_iter().chain(passes).min()
