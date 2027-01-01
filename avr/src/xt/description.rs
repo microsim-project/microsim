@@ -119,6 +119,28 @@ impl PeripheralDescription {
             .ok_or_else(|| format!("{} needs an interrupt {name}", self.name))
     }
 
+    /// Its addresses as ranges, the first and the last of each, without those
+    /// of the registers that its model has and this chip has not.
+    pub fn addresses(&self) -> Vec<(u32, u32)> {
+        let registers = model(&self.kind).unwrap_or_default().iter();
+        let missing = registers.filter(|modelled| self.register(modelled.name).is_none());
+        let mut missing: Vec<_> =
+            missing.map(|modelled| u32::from(self.base) + modelled.offset).collect();
+        missing.sort_unstable();
+        let mut ranges = Vec::new();
+        let mut first = self.base.into();
+        for addr in missing.into_iter().filter(|&addr| addr <= self.last()) {
+            if first < addr {
+                ranges.push((first, addr - 1));
+            }
+            first = addr + 1;
+        }
+        if first <= self.last() {
+            ranges.push((first, self.last()));
+        }
+        ranges
+    }
+
     /// The address of its last register's last byte.
     pub fn last(&self) -> u32 {
         let ends = self.registers.iter().map(|register| register.address + register.size / 8 - 1);
@@ -176,6 +198,15 @@ pub fn model(kind: &str) -> Option<&'static [ModelledRegister]> {
         "wdt" => wdt::REGISTERS,
         _ => return None,
     })
+}
+
+/// The registers of the model of the kind `kind` that only some chips have, of
+/// one byte each.
+fn only_some_have(kind: &str) -> &'static [&'static str] {
+    match kind {
+        "usart" => &["CTRLD"],
+        _ => &[],
+    }
 }
 
 impl Description {
@@ -386,13 +417,16 @@ fn peripherals(chip: &Chip) -> Result<Vec<PeripheralDescription>, Error> {
 }
 
 /// Check that `description` gives each of a model's `registers` at the same
-/// offset, and with a reset value that agrees with the model's, and that it has
-/// no others.
+/// offset, and with a reset value that agrees with the model's, but for those
+/// that only some chips have, and that it has no others.
 fn check(description: &PeripheralDescription, registers: &[ModelledRegister]) -> Result<(), Error> {
     let peripheral = &description.name;
     for modelled in registers {
         let name = modelled.name;
         let Some(register) = description.register(name) else {
+            if only_some_have(&description.kind).contains(&name) {
+                continue;
+            }
             return error(format!("{peripheral} has no {name}, which its model implements"));
         };
         let offset = register.address - u32::from(description.base);

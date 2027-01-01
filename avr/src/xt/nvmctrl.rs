@@ -29,6 +29,13 @@
 //! BOOTLOCK, once the program has left the BOOT section, has that read as 0,
 //! for loads and fetches: the chip's memory does that.
 //!
+//! # After a power-on reset
+//!
+//! On a chip with the fuse TOUTDIS, that fuse at 0 and PA0 not the UPDI pin,
+//! EEBUSY and FBUSY are set for 768 cycles of OSCULP32K after a power-on reset.
+//! They have to read 0 "before the page buffer can be filled or NVM commands
+//! can be issued" (DS40002205A section 6.10.4.5), so that either faults.
+//!
 //! # Not modelled
 //!
 //! These fault: the command CHER, which erases the program that gives it, and a
@@ -45,9 +52,9 @@
 //!   continuously as long as the EEPROM is not busy" (section 9.5.5), but "the
 //!   interrupt must not be enabled before triggering an NVM command, as the
 //!   EEREADY flag will not be set" (section 9.5.4). Enabling it before faults.
-//! - The time after a power-on reset in which the controller rejects writes, if
-//!   PA0 is not the UPDI pin (section 9.3.2.5). No document gives it, and the
-//!   fuse that the section names is not one of the chip's. The model has none.
+//! - Whether chips without the fuse TOUTDIS reject writes after a power-on
+//!   reset too, if PA0 is not the UPDI pin. Section 9.3.2.5 of their datasheets
+//!   says so, but names that fuse, and gives no time. In the model they do not.
 // TODO: test these on an ATtiny1614.
 
 use microsim_core::PeripheralFault;
@@ -94,9 +101,7 @@ const APCWP: u8 = 1 << 0;
 /// The bits of STATUS. Section 9.5.3.
 const WRERROR: u8 = 1 << 2;
 const EEBUSY: u8 = 1 << 1;
-
-/// The bytes in a page of the EEPROM, which the user row is one of. Table 6-3.
-const EEPROM_PAGE: u16 = 32;
+const FBUSY: u8 = 1 << 0;
 
 /// For how long PBC halts the CPU. Section 9.3.2.4.4.
 const CLEAR_CYCLES: u64 = 7;
@@ -200,12 +205,23 @@ pub struct Regs {
     ended: u64,
     /// The last reset came during an operation.
     aborted: bool,
+    /// The time since the power-on reset in which writes are blocked is not
+    /// over.
+    blocked: bool,
 }
 
 pub type Nvmctrl = Async<Regs>;
 
 /// The controller at `base` of the memories of `device`, requesting `irq`.
-pub fn new(base: u16, irq: u32, device: &Description, sections: Sections, times: Times) -> Nvmctrl {
+/// `block` is for how long it blocks writes after a power-on reset.
+pub fn new(
+    base: u16,
+    irq: u32,
+    device: &Description,
+    sections: Sections,
+    times: Times,
+    block: Option<Time>,
+) -> Nvmctrl {
     let regs = Regs {
         base: base.into(),
         irq,
@@ -228,23 +244,39 @@ pub fn new(base: u16, irq: u32, device: &Description, sections: Sections, times:
         waits: false,
         ended: 0,
         aborted: false,
+        blocked: false,
     };
-    Async::new(regs, |cx: Cx<Regs>| async move {
+    Async::new(regs, move |cx: Cx<Regs>| async move {
         cx.access(Regs::check);
+        if let (Some(block), None | Some((Reset::PowerOn, _))) = (block, cx.last_reset()) {
+            cx.regs(|regs| regs.blocked = true);
+            if cx.running_since().is_none() {
+                cx.running().await;
+            }
+            let now = cx.now();
+            let ends = cx.nets(|_, clock| clock.time_of_edge(now)) + block;
+            wait_until(&cx, ends).await;
+            cx.regs(|regs| regs.blocked = false);
+        }
         loop {
             while !cx.regs(|regs| regs.is_busy()) {
                 cx.written().await;
             }
-            let ends = cx.access(Regs::begin);
-            loop {
-                let edge = cx.nets(|_, clock| clock.edge_at_or_after(ends));
-                if first([cx.until(edge), cx.clock_changed()]).await.0 == 0 {
-                    break;
-                }
-            }
+            wait_until(&cx, cx.access(Regs::begin)).await;
             cx.access(Regs::finish);
         }
     })
+}
+
+/// Wait for the first edge of the clock at or after `time`, also if the clock
+/// changes until then.
+async fn wait_until(cx: &Cx<Regs>, time: Time) {
+    loop {
+        let edge = cx.nets(|_, clock| clock.edge_at_or_after(time));
+        if first([cx.until(edge), cx.clock_changed()]).await.0 == 0 {
+            return;
+        }
+    }
 }
 
 impl Regs {
@@ -262,13 +294,28 @@ impl Regs {
         eeprom.or_else(|| user_row.offset(addr).map(|_| Area::UserRow))
     }
 
-    /// The size of a page of `area`.
+    /// The size of a page of `area`. "The User Row is one extra page of
+    /// EEPROM": section 9.3.1.3.
     fn page_of(&self, area: Area) -> u16 {
-        if matches!(area, Area::Flash(_)) { self.page } else { EEPROM_PAGE }
+        if matches!(area, Area::Flash(_)) { self.page } else { self.memories.user_row.size }
+    }
+
+    /// Whether a store to a memory or a command is one that the controller
+    /// takes.
+    fn is_ready(&self) -> Result<(), PeripheralFault> {
+        if !self.blocked {
+            return Ok(());
+        }
+        Err(PeripheralFault::Undefined {
+            what: "a store to flash, the EEPROM or the user row, or a command, in the 768 cycles \
+                   of OSCULP32K after a power-on reset in which NVMCTRL blocks writes \
+                   (FUSE.SYSCFG0.TOUTDIS)",
+        })
     }
 
     /// Take a store to a memory. Section 9.3.2.2.
     fn store(&mut self, addr: u16, value: u8, area: Area) -> Result<(), PeripheralFault> {
+        self.is_ready()?;
         if self.operation.is_some() {
             return Err(PeripheralFault::Undefined {
                 what: "a store to flash, the EEPROM or the user row while the EEPROM is busy \
@@ -302,6 +349,7 @@ impl Regs {
 
     /// Do the command `command`.
     fn command(&mut self, command: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        self.is_ready()?;
         if self.operation.is_some() {
             return Err(PeripheralFault::Undefined {
                 what: "a command while the EEPROM is busy (NVMCTRL.STATUS.EEBUSY)",
@@ -455,10 +503,11 @@ impl MemoryMapped for Regs {
             CTRLB => self.ctrlb,
             STATUS => {
                 let error = if self.error { WRERROR } else { 0 };
-                error | if self.is_busy() { EEBUSY } else { 0 }
+                let blocked = if self.blocked { EEBUSY | FBUSY } else { 0 };
+                error | blocked | if self.is_busy() { EEBUSY } else { 0 }
             }
             INTCTRL => self.enabled.into(),
-            INTFLAGS => (!self.is_busy()).into(),
+            INTFLAGS => (!self.is_busy() && !self.blocked).into(),
             _ if offset & !1 == DATA => self.temp.read(self.data, is_high),
             _ if offset & !1 == ADDR => self.temp.read(self.addr, is_high),
             _ => return Err(PeripheralFault::BadDataAddress { addr }),

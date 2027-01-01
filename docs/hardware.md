@@ -32,7 +32,7 @@ known.
 | [ATtiny1634][attiny1634] | the TWI's collisions, the comparator's hysteresis, the sampled brown-out detector, the hardware for touch sensing |
 | [ATtiny87, ATtiny167][attiny167] | the watchdog's clock monitoring, the current source, the output of the voltage reference |
 | [ATtiny43U][attiny43u] | the boost converter |
-| [ATtiny1614][attiny1614], [ATtiny1616][attiny1616], [ATtiny1617][attiny1617] | the touch controller, UPDI, external clocks, the sampled brown-out detector, the check of the flash before the program starts |
+| [ATtiny1614][attiny1614], [ATtiny1616][attiny1616], [ATtiny1617][attiny1617], [ATtiny3216][attiny3216], [ATtiny3217][attiny3217] | the touch controller, UPDI, external clocks, the sampled brown-out detector, the check of the flash before the program starts |
 
 ### STMicroelectronics STM32, in `microsim-stm32`
 
@@ -171,6 +171,8 @@ These come with `microsim-board`, and other board files can use them by name:
 [attiny1614]: https://www.microchip.com/en-us/product/attiny1614
 [attiny1616]: https://www.microchip.com/en-us/product/attiny1616
 [attiny1617]: https://www.microchip.com/en-us/product/attiny1617
+[attiny3216]: https://www.microchip.com/en-us/product/attiny3216
+[attiny3217]: https://www.microchip.com/en-us/product/attiny3217
 [attiny43u]: https://www.microchip.com/en-us/product/attiny43u
 [stm32c031]: https://www.st.com/en/microcontrollers-microprocessors/stm32c031c6.html
 [py32f0]: https://www.puyasemi.com/en/py32_series.html

@@ -6,12 +6,12 @@ ATtiny9, ATtiny10, ATtiny20, ATtiny40, ATtiny102, ATtiny104, ATtiny13A,
 ATtiny2313A, ATtiny4313, ATtiny24A, ATtiny44A, ATtiny84A, ATtiny25, ATtiny45,
 ATtiny85, ATtiny48, ATtiny88, ATtiny261A, ATtiny461A, ATtiny861A, ATtiny441,
 ATtiny841, ATtiny828, ATtiny1634, ATtiny87, ATtiny167, ATtiny43U, ATtiny1614,
-ATtiny1616 and ATtiny1617.
+ATtiny1616, ATtiny1617, ATtiny3216 and ATtiny3217.
 
 The chips need the feature of their core: `rc` for the ATtiny4, ATtiny5,
 ATtiny9, ATtiny10, ATtiny20, ATtiny40, ATtiny102 and ATtiny104, `xt` for the
-ATtiny1614, ATtiny1616 and ATtiny1617, and `classic` for the others. None is on
-by default.
+tinyAVR 1-series from the ATtiny1614 on, and `classic` for the others. None is
+on by default.
 
 This crate is part of [Microsim](https://github.com/microsim-project/microsim).
 To simulate a chip or a board, depend on

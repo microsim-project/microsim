@@ -7,7 +7,7 @@ What changes for users of `microsim-avr`.
 - Breaking: the chips need the feature of their core, `classic` for the ATmega
   and ATtiny chips with the AVRe or AVRe+ core, `rc` for the ATtiny4, ATtiny5,
   ATtiny9, ATtiny10, ATtiny20, ATtiny40, ATtiny102 and ATtiny104, and `xt` for
-  the ATtiny1614, ATtiny1616 and ATtiny1617. None is on by default.
+  the tinyAVR 1-series. None is on by default.
 - Breaking: the noun comes first in the names of functions.
 - Breaking: uses `microsim-core` 0.3.0, `microsim-desc` 0.3.0, `microsim-loader`
   0.3.0 and `microsim-proto` 0.3.0.
@@ -93,8 +93,8 @@ What changes for users of `microsim-avr`.
   it stops.
 - Adds the AVRxt core of the newer tinyAVR, in `xt`, with a bare machine to run
   programs on.
-- Adds the ATtiny1614, ATtiny1616 and ATtiny1617 of the tinyAVR 1-series, in
-  `attiny1614`, `attiny1616` and `attiny1617`, with their ports, port
+- Adds the ATtiny1614, ATtiny1616, ATtiny1617, ATtiny3216 and ATtiny3217 of the
+  tinyAVR 1-series, each in a module of its name, with their ports, port
   multiplexer, clock, reset, sleep and interrupt controllers, brown-out detector
   with the voltage level monitor, watchdog, real-time counter with the periodic
   interrupt timer, event system, TCA0, TCB0 and TCB1, TCD0, USART, SPI, TWI,

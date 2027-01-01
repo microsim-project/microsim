@@ -1,18 +1,20 @@
 //! Microchip's simulator cores for the ATmega168P, the ATmega2560, the
 //! ATtiny24A, 44A and 84A, the ATtiny2313A and 4313, the ATtiny4, 5, 9 and 10,
-//! the ATtiny20, the ATtiny40, the ATtiny102 and 104 and the ATtiny1614, 1616
-//! and 1617, as references to compare Microsim against.
+//! the ATtiny20, the ATtiny40, the ATtiny102 and 104, the ATtiny1614, 1616
+//! and 1617 and the ATtiny3216 and 3217, as references to compare Microsim
+//! against.
 //!
 //! The cores are `libatmega168p.so` and `libatmega256.so` from Microchip's
 //! ATmega_DFP pack and `libattiny84a.so`, `libattiny4313.so`, `libattiny10.so`,
-//! `libattiny20.so`, `libattiny40.so`, `libattinyp.so` and `libattinyxc.so`
-//! from its ATtiny_DFP pack, in the `resources` submodule. The second models
-//! the ATmega1280, 2560 and 2561, by the name it is given. Those of the ATtiny
-//! are in the order above. Each is a Verilator or Carbon model, compiled from
-//! Microchip's hardware description of the chip, with a debugger's interface
-//! around it. They ship without a header. What this crate calls was worked out
-//! from the exported symbols and the machine code of the 168P's library and the
-//! ATtiny1614's, and checked by running programs on them.
+//! `libattiny20.so`, `libattiny40.so`, `libattinyp.so`, `libattinyxc.so` and
+//! `libattinyxd.so` from its ATtiny_DFP pack, in the `resources` submodule. The
+//! second models the ATmega1280, 2560 and 2561, by the name it is given. Those
+//! of the ATtiny are in the order above. Each is a Verilator or Carbon model,
+//! compiled from Microchip's hardware description of the chip, with a
+//! debugger's interface around it. They ship without a header. What this crate
+//! calls was worked out from the exported symbols and the machine code of the
+//! 168P's library and the ATtiny1614's, and checked by running programs on
+//! them.
 //!
 //! The core's pins are not connected in this build: its pin map is empty.
 //! Inputs have to be written into the PINx registers, and outputs read from
@@ -97,16 +99,16 @@ const DEVICE: Methods = Methods::Core([
 
 const ATMEGA256: &str = "ATmega_DFP/simulator/linux64/libatmega256.so";
 
-/// The cores. Those of the ATmega168P, the ATtiny102 and 104 and the ATtiny1614
-/// are Verilator models and the others are Carbon models, with the same methods
-/// as the ATmega168P's on a class of their own.
+/// The cores. Those of the ATmega168P, the ATtiny102 and 104 and the tinyAVR
+/// 1-series are Verilator models and the others are Carbon models, with the
+/// same methods as the ATmega168P's on a class of their own.
 ///
 /// A Carbon model needs `libcarbon5.so`, which has no SONAME, from beside
 /// it. As shipped, its RPATH names a directory on Microchip's build machine.
 /// The copy of the ATmega2560's in `resources` has it patched to `$ORIGIN`. The
 /// ATtiny's have not: they take the `libcarbon5.so` that the ATmega2560's has
 /// loaded, which is the same file.
-const CORES: [Core; 9] = [
+const CORES: [Core; 10] = [
     Core {
         library: "ATmega_DFP/simulator/linux64/libatmega168p.so",
         after: None,
@@ -161,6 +163,12 @@ const CORES: [Core; 9] = [
         library: "ATtiny_DFP/simulator/linux64/libattinyxc.so",
         after: None,
         devices: &["ATtiny1614", "ATtiny1616", "ATtiny1617"],
+        methods: DEVICE,
+    },
+    Core {
+        library: "ATtiny_DFP/simulator/linux64/libattinyxd.so",
+        after: None,
+        devices: &["ATtiny3216", "ATtiny3217"],
         methods: DEVICE,
     },
 ];

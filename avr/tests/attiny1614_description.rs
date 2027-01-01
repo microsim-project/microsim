@@ -1,7 +1,7 @@
-//! The descriptions of the ATtiny1614, ATtiny1616 and ATtiny1617 against
-//! Microchip's ATDFs of them, the witnesses. Every difference is a mistake in
-//! one of the two, or a choice of what to describe, and is listed here with the
-//! section of DS40002204A, the datasheet, that decides which.
+//! The descriptions of the chips of the tinyAVR 1-series against Microchip's
+//! ATDFs of them, the witnesses. Every difference is a mistake in one of the
+//! two, or a choice of what to describe, and is listed here with the section of
+//! the datasheet that decides which: DS40002204A unless it says otherwise.
 
 use microsim_desc::Chip;
 
@@ -9,7 +9,15 @@ use crate::witness::{
     atdf, atdf_signature, avr_core, description, differences, fuse_differences, lock_differences,
 };
 
-const NAMES: [&str; 3] = ["ATtiny1614", "ATtiny1616", "ATtiny1617"];
+/// Each chip with the last two bytes of its signature, which is the device ID
+/// of section 6.10.2.1, and of table 6-4 in DS40002205A.
+const CHIPS: [(&str, [u8; 2]); 5] = [
+    ("ATtiny1614", [0x94, 0x22]),
+    ("ATtiny1616", [0x94, 0x21]),
+    ("ATtiny1617", [0x94, 0x20]),
+    ("ATtiny3216", [0x95, 0x21]),
+    ("ATtiny3217", [0x95, 0x22]),
+];
 
 fn chip() -> Chip {
     description("ATtiny1614")
@@ -130,8 +138,7 @@ fn the_chip_differs_from_its_atdf_only_where_the_datasheet_says_so() {
     assert_eq!(found, DIFFERENCES);
 }
 
-/// The ATtiny1616 and ATtiny1617 differ in what the ATtiny1614 does, but for
-/// port C, which they have.
+/// The chips with port C differ in what the ATtiny1614 does, but for that.
 #[test]
 fn the_larger_chips_differ_from_their_atdfs_like_the_attiny1614() {
     // Table 5-1: which pins each comparator has, CLKOUT, and the outputs
@@ -150,23 +157,33 @@ fn the_larger_chips_differ_from_their_atdfs_like_the_attiny1614() {
         "PC0: the ATDF's TCB0.WO0, not ours",
     ];
     // The datasheet has no BREAK.
-    let attiny1617 = [
+    let with_24_pins = [
         "PB6: AC0.P3, not in the ATDF",
         "PB7: AC2.P3, not in the ATDF",
         "PC4: TCB1.WO, not in the ATDF",
         "PC4: the ATDF's CPU.BREAK, not ours",
         "PC4: the ATDF's TCB1.WO0, not ours",
     ];
+    // DS40002205A section 24.5.11: the chips with 32 KB of flash have CTRLD.
+    let with_32_kb = "USART0.CTRLD: not in the ATDF";
     // Section 38.1: the codes with an R are the same parts on tape and reel.
     for (name, own, parts) in [
         ("ATtiny1616", &[][..], &["MF", "MN", "SF", "SN"][..]),
-        ("ATtiny1617", &attiny1617[..], &["MF", "MN"]),
+        ("ATtiny1617", &with_24_pins[..], &["MF", "MN"]),
+        ("ATtiny3216", &[], &["SF", "SN"]),
+        ("ATtiny3217", &with_24_pins, &["MF", "MN"]),
     ] {
-        let of_port_c = |other: &&str| other.starts_with("ATDF has VPORTC.");
-        let shared = DIFFERENCES.iter().copied();
-        let shared = shared.filter(|other| !of_port_c(other) && !other.contains("part "));
+        let has_32_kb = name.starts_with("ATtiny32");
+        // The ATDFs of those have the reset value of CRCSCAN.STATUS as it is.
+        let is_shared = |other: &&str| {
+            !other.starts_with("ATDF has VPORTC.")
+                && !other.contains("part ")
+                && !(has_32_kb && other.starts_with("CRCSCAN.STATUS"))
+        };
+        let shared = DIFFERENCES.iter().copied().filter(is_shared);
         let mut expected: Vec<_> =
             shared.chain(both).chain(own.iter().copied()).map(str::to_owned).collect();
+        expected.extend(has_32_kb.then(|| with_32_kb.to_owned()));
         for part in parts {
             expected.push(format!("ATDF has part {name}-{part}R"));
             expected.push(format!("part {name}-{part}: not in the ATDF"));
@@ -179,32 +196,37 @@ fn the_larger_chips_differ_from_their_atdfs_like_the_attiny1614() {
     }
 }
 
-/// Sections 6.10.4.3 to 6.10.4.6 give the fuses' default values with the
-/// reserved bits at 0. The ATDF has those at 1.
+/// Sections 6.10.4.3 to 6.10.4.6 of DS40002204A give the fuses' default values
+/// with the reserved bits at 0. The ATDF has those at 1. Section 3.1.1 of
+/// DS80000887C has the values of SYSCFG0 as shipped like the ATDF.
 #[test]
 fn the_fuses_differ_from_the_atdf_only_where_the_datasheet_says_so() {
-    let expected = [
-        "fuse OSCCFG: shipped 0x2, ATDF Some(126)",
-        "fuse SYSCFG0: shipped 0xC4, ATDF Some(246)",
-        "fuse SYSCFG1: shipped 0x7, ATDF Some(255)",
-        // Sections 6.10.4.7 and 6.10.4.8 name the bits like the bytes.
-        "fuse APPEND: APPEND, not in the ATDF",
-        "fuse BOOTEND: BOOTEND, not in the ATDF",
-    ];
     // Section 6.10.3: at offset 0x0A, after the fuses.
     let lock = ["lock LOCKBIT: at 10, ATDF at 0"];
-    for name in NAMES {
+    for (name, _) in CHIPS {
+        let expected = [
+            "fuse OSCCFG: shipped 0x2, ATDF Some(126)",
+            if name.starts_with("ATtiny16") {
+                "fuse SYSCFG0: shipped 0xC4, ATDF Some(246)"
+            } else {
+                // DS40002205A section 6.10.4.5.
+                "fuse SYSCFG0: TOUTDIS, not in the ATDF"
+            },
+            "fuse SYSCFG1: shipped 0x7, ATDF Some(255)",
+            // Sections 6.10.4.7 and 6.10.4.8 name the bits like the bytes.
+            "fuse APPEND: APPEND, not in the ATDF",
+            "fuse BOOTEND: BOOTEND, not in the ATDF",
+        ];
         assert_eq!(fuse_differences(&description(name), &atdf(name)), expected, "{name}");
         assert_eq!(lock_differences(&description(name), &atdf(name)), lock, "{name}");
     }
 }
 
-/// Section 6.10.2.1.
 #[test]
 fn the_signature_is_the_device_id() {
-    for (name, last) in NAMES.into_iter().zip([0x22, 0x21, 0x20]) {
+    for (name, [family, last]) in CHIPS {
         let signature = avr_core(&description(name)).signature.clone();
-        assert_eq!(signature, [0x1E, 0x94, last], "{name}");
+        assert_eq!(signature, [0x1E, family, last], "{name}");
         assert_eq!(signature, atdf_signature(&atdf(name)), "{name}");
     }
 }
@@ -223,7 +245,7 @@ fn the_interrupts_are_the_vectors_of_table_7_2() {
     assert_eq!(interrupts("PORTA"), [(3, "PORT")]);
     assert_eq!(interrupts("PORTB"), [(4, "PORT")]);
     assert_eq!(interrupts("RTC"), [(6, "CNT"), (7, "PIT")]);
-    for name in ["ATtiny1616", "ATtiny1617"] {
+    for name in ["ATtiny1616", "ATtiny1617", "ATtiny3216", "ATtiny3217"] {
         let chip = description(name);
         let interrupts = &chip.peripheral("PORTC").unwrap().interrupts;
         assert_eq!((interrupts[0].number, &interrupts[0].name[..]), (5, "PORT"));
@@ -248,7 +270,7 @@ fn few_interrupts_wake_the_chip_from_power_down_mode() {
 /// Each whole description is checked against the datasheet.
 #[test]
 fn everything_is_checked() {
-    for name in NAMES {
+    for (name, _) in CHIPS {
         assert_eq!(description(name).unchecked(), [""; 0]);
     }
 }

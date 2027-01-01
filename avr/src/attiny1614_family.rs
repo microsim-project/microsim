@@ -1,5 +1,5 @@
-//! The descriptions of the tinyAVR 1-series chips of DS40002204A that come
-//! with the crate, in the files of `chips/attiny1614`.
+//! The descriptions of the tinyAVR 1-series chips that come with the crate, in
+//! the files of `chips/attiny1614`.
 
 use microsim_desc::{Chip, Error};
 
@@ -46,6 +46,12 @@ pub const ATTINY1616: &str = include_str!("../chips/attiny1614/attiny1616.toml")
 /// The chip file of the ATtiny1617.
 pub const ATTINY1617: &str = include_str!("../chips/attiny1614/attiny1617.toml");
 
+/// The chip file of the ATtiny3216.
+pub const ATTINY3216: &str = include_str!("../chips/attiny1614/attiny3216.toml");
+
+/// The chip file of the ATtiny3217.
+pub const ATTINY3217: &str = include_str!("../chips/attiny1614/attiny3217.toml");
+
 /// A chip of the family from the text of its chip file, such as
 /// [`ATTINY1614`] or an altered copy of it.
 pub fn chip(text: &str) -> Result<Chip, Error> {
@@ -65,4 +71,14 @@ pub fn attiny1616() -> Result<Chip, Error> {
 /// The ATtiny1617's description.
 pub fn attiny1617() -> Result<Chip, Error> {
     chip(ATTINY1617)
+}
+
+/// The ATtiny3216's description.
+pub fn attiny3216() -> Result<Chip, Error> {
+    chip(ATTINY3216)
+}
+
+/// The ATtiny3217's description.
+pub fn attiny3217() -> Result<Chip, Error> {
+    chip(ATTINY3217)
 }

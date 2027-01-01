@@ -1,6 +1,6 @@
-//! Microsim's AVRxt core against Microchip's simulator core for the ATtiny1614:
-//! both run random programs, and after every instruction the CPU state and the
-//! cycle count must agree. At the end, so must SRAM.
+//! Microsim's AVRxt core against Microchip's simulator cores for the tinyAVR
+//! 1-series: both run random programs, and after every instruction the CPU
+//! state and the cycle count must agree. At the end, so must SRAM.
 //!
 //! The programs leave out what the two are known to differ in, which
 //! `the_simulator_takes_longer_for_the_stack_pointer_and_sleep` and
@@ -12,18 +12,49 @@ use microsim_mchp::{Model, Space};
 
 /// `rjmp .`
 const HALT: u16 = 0xCFFF;
-/// The first address of the ATtiny1614's SRAM. DS40002204A figure 6-1.
-const RAM_START: u16 = 0x3800;
 
-/// Random numbers that are the same in each run: Marsaglia's xorshift32.
-struct Random(u32);
+/// A chip with the bytes of its flash and its SRAM that the programs use. SRAM
+/// ends at [`RAM_END`].
+#[derive(Clone, Copy)]
+struct Chip {
+    name: &'static str,
+    flash: u16,
+    ram: u16,
+    /// Where the simulator's debugger shows that SRAM.
+    shown: u16,
+}
+
+/// One chip for each of Microchip's cores. DS40002204A and DS40002205A, tables
+/// 6-1 and 6-2.
+///
+/// Of the ATtiny3217, with 32 KB of flash and 2 KB of SRAM, only 8 KB and 512
+/// bytes are compared. Its simulator acts as a chip of that size: it wraps the
+/// program counter, reads zeros from the flash above and mirrors the SRAM. Only
+/// its debugger's interface has the whole memories.
+const CHIPS: [Chip; 2] = [
+    Chip { name: "ATtiny1614", flash: 0x4000, ram: 0x800, shown: 0x3800 },
+    Chip { name: "ATtiny3217", flash: 0x2000, ram: 0x200, shown: 0x3800 },
+];
+
+impl Chip {
+    fn ram_start(self) -> u16 {
+        RAM_END - (self.ram - 1)
+    }
+}
+
+/// Random numbers that are the same in each run, by Marsaglia's xorshift32, for
+/// a program of a chip.
+struct Random {
+    state: u32,
+    chip: Chip,
+}
 
 impl Random {
     fn next(&mut self) -> u32 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 17;
-        self.0 ^= self.0 << 5;
-        self.0
+        self.state ^= self.state << 13;
+        self.state ^= self.state >> 17;
+        self.state ^= self.state << 5;
+        self.state
     }
 
     /// A number below `end`.
@@ -52,9 +83,11 @@ fn point(low: u16, addr: u16) -> [u16; 2] {
     [ldi(low, l), ldi(low + 1, h)]
 }
 
-/// An address in SRAM below 0x3C00. The stack is above.
+/// An address in SRAM, from which 63 bytes on is still below the stack.
 fn random_sram(random: &mut Random) -> u16 {
-    RAM_START + 0x40 + random.below(0x380)
+    let Chip { ram, .. } = random.chip;
+    let stack = if ram < 0x200 { ram / 4 } else { ram / 2 };
+    random.chip.ram_start() + 8 + random.below(ram - stack - 8 - 64)
 }
 
 /// An address to load from: SRAM, or flash in the data space.
@@ -143,7 +176,7 @@ fn memory_instruction_push(program: &mut Vec<u16>, random: &mut Random, kind: u1
         }
         11 => {
             // LPM
-            program.extend(point(30, random.below(0x4000)));
+            program.extend(point(30, random.below(random.chip.flash)));
             let d = random.below(30) << 4;
             program.push(random.pick(&[0x95C8, 0x9004 | d, 0x9005 | d]));
         }
@@ -233,16 +266,16 @@ struct State {
     r: [u8; 32],
 }
 
-/// Both sides with `program`, before its first instruction.
-fn both(program: &[u16]) -> (Machine, Model) {
+/// `chip` on both sides with `program`, before its first instruction.
+fn both(chip: Chip, program: &[u16]) -> (Machine, Model) {
     let data: Vec<u8> = program.iter().flat_map(|word| word.to_le_bytes()).collect();
-    let mut model = Model::attiny1614().unwrap();
+    let mut model = Model::new(chip.name).unwrap();
     // The rest of flash is erased.
     let mut flash = data.clone();
-    flash.resize(0x4000, 0xFF);
+    flash.resize(chip.flash.into(), 0xFF);
     model.flash_load(0, &flash);
     model.reset();
-    let mut machine = Machine::new(0x4000, 0x800);
+    let mut machine = Machine::new(chip.flash.into(), chip.ram.into());
     machine.load(&[Segment { addr: 0, data }]).unwrap();
     (machine, model)
 }
@@ -263,16 +296,17 @@ fn theirs(model: &Model) -> State {
     }
 }
 
-/// Run `program` on both, comparing after every instruction.
-fn compare(program: &[u16]) {
-    let (mut machine, mut model) = both(program);
+/// Run `program` on `chip` on both sides, comparing after every instruction.
+fn compare(chip: Chip, program: &[u16]) {
+    let (mut machine, mut model) = both(chip, program);
     let mut before = ours(&machine);
     loop {
         let (a, b) = (ours(&machine), theirs(&model));
         let opcode = program[before.pc as usize];
         assert!(
             a == b,
-            "{opcode:04x}\nbefore:    {before:02x?}\nmicrosim:  {a:02x?}\nmicrochip: {b:02x?}"
+            "{}: {opcode:04x}\nbefore:    {before:02x?}\nmicrosim:  {a:02x?}\nmicrochip: {b:02x?}",
+            chip.name
         );
         if program[a.pc as usize] == HALT {
             break;
@@ -281,28 +315,31 @@ fn compare(program: &[u16]) {
         machine.step().unwrap_or_else(|fault| panic!("{fault}\nafter {before:02x?}"));
         model.step();
     }
-    for addr in RAM_START..=RAM_END {
-        let theirs = model.peek(Space::Data, addr.into());
-        assert_eq!(machine.mem.peek(addr), Some(theirs), "SRAM at {addr:#06x}");
+    for offset in 0..chip.ram {
+        let addr = chip.ram_start() + offset;
+        let theirs = model.peek(Space::Data, (chip.shown + offset).into());
+        assert_eq!(machine.mem.peek(addr), Some(theirs), "{}: SRAM at {addr:#06x}", chip.name);
     }
 }
 
 #[test]
 fn random_programs_run_alike() {
-    for seed in 1..=3 {
-        let mut random = Random(0x9E37_79B9_u32.wrapping_mul(seed));
+    for (chip, seed) in CHIPS.into_iter().flat_map(|chip| [1, 2, 3].map(|seed| (chip, seed))) {
+        let mut random = Random { state: 0x9E37_79B9_u32.wrapping_mul(seed), chip };
         let mut program: Vec<u16> = (16..32).map(|d| ldi(d, random.next() as u8)).collect();
-        while program.len() < 0x1F00 {
+        let words = usize::from(chip.flash) / 2;
+        while program.len() < words - words / 32 {
             instruction_push(&mut program, &mut random);
         }
         program.push(HALT);
-        compare(&program);
+        compare(chip, &program);
     }
 }
 
-/// The cycles of each instruction of `program` on both sides, ours first.
+/// The cycles of each instruction of `program` on both sides of the ATtiny1614,
+/// ours first.
 fn cycles(program: &[u16], steps: usize) -> [Vec<u64>; 2] {
-    let (mut machine, mut model) = both(program);
+    let (mut machine, mut model) = both(CHIPS[0], program);
     let mut cycles = [Vec::new(), Vec::new()];
     for _ in 0..steps {
         let before = (machine.cpu.cycles, model.cycles());
@@ -343,5 +380,5 @@ fn stores_to_the_lowest_addresses_take_a_cycle_more() {
 fn a_write_to_sram_leaves_the_simulators_window_open() {
     let program =
         [ldi(16, 0xD8), out(0x34, 16), 0x9300, 0x3800, 0xB744, 0xB754, 0xB764, 0xB774, HALT];
-    compare(&program);
+    compare(CHIPS[0], &program);
 }

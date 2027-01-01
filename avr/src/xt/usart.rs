@@ -92,6 +92,8 @@ const CTRLA: u32 = 0x05;
 const CTRLB: u32 = 0x06;
 const CTRLC: u32 = 0x07;
 const BAUD: u32 = 0x08;
+/// Only some chips have it.
+const CTRLD: u32 = 0x0A;
 const DBGCTRL: u32 = 0x0B;
 const EVCTRL: u32 = 0x0C;
 const TXPLCTRL: u32 = 0x0D;
@@ -107,6 +109,7 @@ pub const REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "CTRLB", offset: CTRLB, reset: Some(0) },
     ModelledRegister { name: "CTRLC", offset: CTRLC, reset: Some(0x03) },
     ModelledRegister { name: "BAUD", offset: BAUD, reset: Some(0) },
+    ModelledRegister { name: "CTRLD", offset: CTRLD, reset: Some(0) },
     ModelledRegister { name: "DBGCTRL", offset: DBGCTRL, reset: Some(0) },
     ModelledRegister { name: "EVCTRL", offset: EVCTRL, reset: Some(0) },
     ModelledRegister { name: "TXPLCTRL", offset: TXPLCTRL, reset: Some(0) },
@@ -264,7 +267,7 @@ pub struct Regs {
     setup: Setup,
     baud: u16,
     temp: Temp,
-    others: [u8; 3],
+    others: [u8; 4],
     transmitted: bool,
     started: bool,
     /// The bytes that TXDATAL and TXDATAH last had.
@@ -321,7 +324,7 @@ pub fn new(
         setup: Setup::Asynchronous(Format { data: 8, parity: None, stop: 1 }),
         baud: 0,
         temp: Temp::default(),
-        others: [0; 3],
+        others: [0; 4],
         transmitted: false,
         started: false,
         txdata: [0; 2],
@@ -1072,6 +1075,7 @@ impl MemoryMapped for Regs {
             EVCTRL => 0,
             TXPLCTRL => self.others[1],
             RXPLCTRL => self.others[2],
+            CTRLD => self.others[3],
             _ => return Err(PeripheralFault::BadDataAddress { addr }),
         };
         Ok(value.into())
@@ -1150,6 +1154,8 @@ impl MemoryMapped for Regs {
             EVCTRL => {}
             TXPLCTRL => self.others[1] = value,
             RXPLCTRL => self.others[2] = value & 0x7F,
+            // ABW, which only the auto-baud modes look at.
+            CTRLD => self.others[3] = value & 0xC0,
             _ => return Err(PeripheralFault::BadDataAddress { addr }),
         }
         Ok(())

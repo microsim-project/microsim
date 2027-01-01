@@ -74,6 +74,8 @@ pub struct Selected {
     /// SUT, which starting up takes on top of tWAKEUP.
     pub start_up: Time,
     pub pin_0: Role,
+    /// NVMCTRL blocks writes for a time after a power-on reset.
+    pub blocks_writes: bool,
     /// WDTCFG, which WDT.CTRLA starts from.
     pub watchdog: u8,
     /// TCD0CFG, which TCD0.FAULTCTRL starts from.
@@ -119,6 +121,10 @@ impl Selected {
             2 => Role::Reset,
             other => return reserved("RSTPINCFG", other),
         };
+        // Some chips alone have TOUTDIS. At 0 it lets the controller block
+        // writes, unless PA0 is the UPDI pin: DS40002205A section 6.10.4.5.
+        let has_time_out = place(device, "TOUTDIS").is_some();
+        let blocks_writes = has_time_out && value("TOUTDIS")? == 0 && pin_0 != Role::Updi;
         let start_up = match value("SUT")? {
             0 => 0,
             sut => 1 << (sut - 1),
@@ -129,6 +135,7 @@ impl Selected {
             mhz,
             start_up: Time::from_ms(start_up),
             pin_0,
+            blocks_writes,
             watchdog,
             fault_control: value("TCD0CFG")?,
             detector: bod::Settings { sampfreq, ..detector },

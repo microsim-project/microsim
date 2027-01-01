@@ -59,6 +59,7 @@ use microsim_core::chip::{
 use microsim_core::finding::FindingKind;
 use microsim_core::param::{Param, Parameter, Params};
 use microsim_core::part::{Item, SetupError};
+use microsim_core::peripheral::task::Async;
 use microsim_core::peripheral::{AddressMap, PeripheralId, Peripherals, Size};
 use microsim_core::sim::net::{Electrical, InputId, NetId, Thresholds};
 use microsim_core::sim::{Builder, Rate, Sim, Time};
@@ -110,8 +111,9 @@ pub const SERIAL: [u8; SERIAL_NUMBER] = *b"SIM0000000";
 const ULP_HZ: u64 = 32_768;
 
 /// The cycles of OSCULP32K after a reset in which PA0 as a pin of the port
-/// drives nothing. DS40002204A section 6.10.4.5.
-const PIN_0_CYCLES: u64 = 768;
+/// drives nothing, and after a power-on reset in which NVMCTRL may block
+/// writes. DS40002205A section 6.10.4.5.
+const TIME_OUT_CYCLES: u64 = 768;
 
 /// How many more cycles the response to an interrupt takes from sleep, once the
 /// clock runs. DS40002204A section 13.3.2.3.
@@ -1112,6 +1114,23 @@ fn new_bod(
     Ok((registers, Some(reset::Detector::new(sim, levels, off))))
 }
 
+/// What resets the chip: its reset pin, if it has one, its power-on reset and
+/// its brown-out detector. After each, the chip starts `start_up` later, and at
+/// once at the start of the simulation if `power_on` is false.
+fn new_reset(
+    pin: Option<InputId>,
+    start_up: Time,
+    power_on: bool,
+    detector: Option<reset::Detector>,
+    values: &Values,
+    sim: &mut Builder,
+) -> Async<reset::Logic> {
+    let [falling, rising] = values.power_on;
+    let supply = reset::PowerOn::new(sim, falling, rising);
+    let start_up = reset::StartUp::Timed(start_up);
+    reset::logic(pin, values.shortest_reset, start_up, power_on, None, supply, detector)
+}
+
 /// The nets of the pads of `device`, those that `wiring` puts on the board's
 /// and a new one for each other.
 fn pin_nets(
@@ -1350,7 +1369,7 @@ fn peripherals(
     let bonded = Pads::new(device, config.errata()?, &drivers, pins, sim);
     let events = EventNets::new(sim);
     let analog = Analog::new(&bonded, &drivers, &values.analog, sim);
-    let pin_0_off = Time::from_ps(PIN_0_CYCLES * 1_000_000_000_000 / values.osculp32k.rate.hz);
+    let time_out = Time::from_ps(TIME_OUT_CYCLES * 1_000_000_000_000 / values.osculp32k.rate.hz);
 
     let (mut peripherals, mut map) = (Peripherals::new(), AddressMap::new());
     let mut detector = None;
@@ -1375,13 +1394,15 @@ fn peripherals(
             "gpio" => peripherals.push(name, Storage::gpior(*base)),
             "nvmctrl" => {
                 let irq = peripheral.interrupt("EE")?;
-                let registers = nvmctrl::new(*base, irq, device, selected.sections, values.nvm);
+                let block = selected.blocks_writes.then_some(time_out);
+                let registers =
+                    nvmctrl::new(*base, irq, device, selected.sections, values.nvm, block);
                 let id = peripherals.push(name, registers);
                 claim_memories(&mut map, &device.memories, id);
                 id
             }
             "port" => {
-                let pin_0 = (selected.pin_0, pin_0_off);
+                let pin_0 = (selected.pin_0, time_out);
                 let (port, virtual_base) = bonded.port(peripheral, pin_0, sim)?;
                 let id = peripherals.push(name, port);
                 map.claim(virtual_base.into(), u32::from(virtual_base) + 3, id);
@@ -1404,21 +1425,15 @@ fn peripherals(
                 None => bonded.peripheral(peripheral, &values, &events, &mut peripherals)?,
             },
         };
-        map.claim((*base).into(), peripheral.last(), id);
+        for (first, last) in peripheral.addresses() {
+            map.claim(first, last, id);
+        }
     }
 
     let pin = pins.get("PA0").filter(|_| selected.pin_0 == Role::Reset);
     let pin = pin.map(|&net| input(sim, net, &device.reset_thresholds));
-    let [falling, rising] = values.power_on;
-    let logic = reset::logic(
-        pin,
-        values.shortest_reset,
-        reset::StartUp::Timed(values.wake_up + selected.start_up),
-        !skip_start_up,
-        None,
-        reset::PowerOn::new(sim, falling, rising),
-        detector,
-    );
+    let start_up = values.wake_up + selected.start_up;
+    let logic = new_reset(pin, start_up, !skip_start_up, detector, &values, sim);
     peripherals.push("RESET", logic);
     let rate = clkctrl::reset_rate(values.osc20m.rate);
     Ok((peripherals, map, Start { rate, application: selected.application }))

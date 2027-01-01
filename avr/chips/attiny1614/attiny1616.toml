@@ -203,6 +203,7 @@ checked = true
 
 [peripheral.USART0]
 kind = "usart"
+variant = "plain"
 base = 0x0800
 interrupts = { RXC = { number = 27, wakeup = ["standby"] }, DRE = 28, TXC = 29 }
 checked = true

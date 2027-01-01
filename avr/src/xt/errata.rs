@@ -69,16 +69,19 @@ pub enum Erratum {
 
 use Erratum::{
     AcFlag, AdcFreeRunning, AdcPendingEvent, AdcResultHigh, AdcSampleLength, CclLatch, CclLink,
-    RtcPrescaler, RtcStopsPit, TcbCaptureHigh, TcbPrescaledClock, TcdAutoUpdate, TcdFalseEvents,
-    TwiExtraPulse, TwiQuickCommand, TwiStart, TwiTimeOut, UsartFalseStart,
+    LostWrite, RtcHalfPeriod, RtcPrescaler, RtcStopsPit, TcbCaptureHigh, TcbPrescaledClock,
+    TcdAutoUpdate, TcdFalseEvents, TwiExtraPulse, TwiQuickCommand, TwiStart, TwiTimeOut,
+    UsartFalseStart, UsartStartOfFrame,
 };
 
 /// Each erratum of a document with the silicon revisions that have it.
 type Table = &'static [(Erratum, &'static str)];
 
 /// The tables of the chips that each is of.
-const TABLES: &[(&[&str], Table)] =
-    &[(&["ATtiny1614", "ATtiny1616", "ATtiny1617"], ATTINY1614_1616_1617)];
+const TABLES: &[(&[&str], Table)] = &[
+    (&["ATtiny1614", "ATtiny1616", "ATtiny1617"], ATTINY1614_1616_1617),
+    (&["ATtiny3216", "ATtiny3217"], ATTINY3216_3217),
+];
 
 /// DS80000886C table 2-1.
 const ATTINY1614_1616_1617: Table = &[
@@ -100,6 +103,19 @@ const ATTINY1614_1616_1617: Table = &[
     (TwiExtraPulse, "AB"),
     (TwiQuickCommand, "AB"),
     (UsartFalseStart, "AB"),
+];
+
+/// DS80000887C chapter 1. Revision B "was never released to production".
+const ATTINY3216_3217: Table = &[
+    (AdcPendingEvent, "A"),
+    (CclLink, "A"),
+    (CclLatch, "A"),
+    (LostWrite, "AC"),
+    (RtcPrescaler, "A"),
+    (RtcHalfPeriod, "A"),
+    (RtcStopsPit, "A"),
+    (UsartFalseStart, "A"),
+    (UsartStartOfFrame, "C"),
 ];
 
 /// The errata that a chip has, one bit each.
@@ -146,7 +162,16 @@ mod tests {
         let has = |revision, erratum| Errata::of("ATtiny1614", revision).unwrap().has(erratum);
         assert!(has("A", TcdAutoUpdate) && !has("B", TcdAutoUpdate));
         assert!(has("A", CclLink) && has("B", CclLink));
-        assert!(!has("B", Erratum::LostWrite));
+        assert!(!has("B", LostWrite));
+    }
+
+    /// DS80000887C chapter 1.
+    #[test]
+    fn a_later_revision_may_have_an_erratum_that_the_first_has_not() {
+        let has = |revision, erratum| Errata::of("ATtiny3217", revision).unwrap().has(erratum);
+        assert!(!has("A", UsartStartOfFrame) && has("C", UsartStartOfFrame));
+        assert!(has("A", RtcStopsPit) && !has("C", RtcStopsPit));
+        assert!(has("A", LostWrite) && has("C", LostWrite));
     }
 
     #[test]
