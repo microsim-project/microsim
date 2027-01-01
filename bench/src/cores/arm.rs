@@ -48,7 +48,7 @@ fn m33() -> Machine<v8m::Cpu> {
 /// A Cortex-M33 with both Security states, in Secure state, whose attribution
 /// units have something to say of each access.
 fn m33_secure() -> Machine<v8m::Cpu> {
-    let idau = |_| Idau { attribute: Attribute::NonSecure, region: None };
+    let idau = |_, _| Idau { attribute: Attribute::NonSecure, region: None };
     Machine::with_v8m_config(v8m::Config {
         security: Security::Secure { sau_regions: 8, idau },
         stop_on_hard_fault: true,
