@@ -41,11 +41,14 @@
 //!
 //! The frequency counter measures any of these clocks: see [`counter`].
 //!
+//! The resus circuit has `clk_sys` run from `clk_ref` if its PLL stops: see
+//! [`resus`].
+//!
 //! Not modelled, and faults: a source that gives no clock, a `clk_sys` above
 //! the 133 MHz that the RP2040 is made for or the RP2350's 150 MHz, a
 //! fractional divisor, a change of an auxiliary source while it is selected or
 //! its generator enabled, which "will glitch" (table 224), the KILL, NUDGE and
-//! PHASE of a generator, and the resus circuit. The wake enable registers,
+//! PHASE of a generator. The wake enable registers,
 //! WAKE_EN0 and WAKE_EN1, hold only every clock enabled, as after reset:
 //! nothing here can stop a peripheral's clock yet.
 // TODO: the glitchless multiplexer "does not switch instantaneously", and
@@ -55,6 +58,7 @@
 mod counter;
 pub(crate) mod inputs;
 pub(crate) mod outputs;
+mod resus;
 pub(crate) mod variant;
 
 use std::task::Waker;
@@ -67,9 +71,10 @@ use microsim_core::peripheral::{BusCx, Reset};
 use microsim_core::sim::Time;
 use microsim_core::sim::net::Square;
 use outputs::{Output, Wire};
+use resus::Resus;
 use variant::Variant;
 
-use crate::bus::{Block, Bus, Refused};
+use crate::bus::{Block, Bus, Refused, Requests};
 use crate::psm::WatchdogResets;
 use crate::rtc::RtcClock;
 use crate::{Shared, spi, uart};
@@ -240,11 +245,6 @@ enum Peri {
     Own(u64, Option<Square>),
 }
 
-/// CLK_SYS_RESUS_CTRL (table 238): TIMEOUT in bits 7 to 0. ENABLE, FRCE
-/// and CLEAR, bits 8, 12 and 16, are the resus circuit's.
-const RESUS_TIMEOUT: u32 = 0xFF;
-const RESUS: u32 = 1 << 16 | 1 << 12 | 1 << 8;
-
 /// What a PLL gives the clock generators.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Pll {
@@ -309,6 +309,7 @@ pub(crate) struct Tree {
     /// CTRL and DIV of each of the chip's generators.
     ctrl: [u32; 8],
     div: [u32; 8],
+    resus: Resus,
     /// The tick generators: the RP2040's [`WATCHDOG_TICK`] alone, or the
     /// RP2350's in the order of its TICKS.
     pub(crate) tickers: [Ticker; TICKERS],
@@ -334,6 +335,7 @@ impl Tree {
             sys_div: div_1,
             ctrl: [0; 8],
             div: [div_1; 8],
+            resus: Resus::new(),
             tickers: [Ticker::OFF; TICKERS],
         }
     }
@@ -401,6 +403,9 @@ impl Tree {
 
     /// The source that `clk_sys` runs from.
     fn sys_source(&self) -> Result<Source, &'static str> {
+        if self.resus.resussed {
+            return Ok(Source::Ref);
+        }
         match self.sys_ctrl & SYS_SRC {
             0 => Ok(Source::Ref),
             _ => selected(self.variant.sys_sources, (self.sys_ctrl & SYS_AUXSRC) >> 5),
@@ -699,6 +704,7 @@ impl Tree {
     /// register write that changed an oscillator or a generator.
     pub(crate) fn set(mut self, cx: &mut BusCx) -> Result<(), Refused> {
         let now = cx.clock.time_of_edge(cx.cycle);
+        let stands_still = self.resuscitate(now).map_err(Refused::Unmodelled)?;
         let shared = cx.shared::<Shared>();
         let old = shared.clocks;
         let waits = shared.timers.iter().filter(|timer| timer.needs_clocks());
@@ -721,7 +727,8 @@ impl Tree {
         // A clock on a pin gives clk_sys its edges too.
         let edges =
             sys.on_pin.filter(|_| old.sys_rate(now).ok().and_then(|old| old.on_pin) != sys.on_pin);
-        let sys_changes = edges.is_some() || hz != cx.clock.hz();
+        let starts = now + stands_still.unwrap_or(Time::ZERO);
+        let sys_changes = edges.is_some() || hz != cx.clock.hz() || stands_still.is_some();
         self.generators_check(now).map_err(Refused::Unmodelled)?;
         self.pins_check(shared, now).map_err(Refused::Unmodelled)?;
         if hz == 0 {
@@ -765,8 +772,9 @@ impl Tree {
             ));
         }
         cx.shared_mut::<Shared>().clocks = self;
-        match edges.and_then(|clock| clock.rise_at_or_after(now)) {
+        match edges.and_then(|clock| clock.rise_at_or_after(starts)) {
             Some(edge) => cx.clock_switch(cx.cycle, hz, edge),
+            None if stands_still.is_some() => cx.clock_switch(cx.cycle, hz, starts),
             None if sys_changes => cx.frequency_set(cx.cycle, hz),
             None => {}
         }
@@ -820,7 +828,12 @@ pub(crate) async fn peri_watch<B: Block>(
 /// outputs.
 pub(crate) struct Clocks {
     variant: &'static Variant,
-    resus_timeout: u32,
+    /// INTE and INTF, whose one interrupt is CLK_SYS_RESUS.
+    inte: u32,
+    intf: u32,
+    /// The number of the block's interrupt, and whether it requests that.
+    interrupt: u32,
+    requests: Requests,
     counter: Counter,
     outputs: [Output; 4],
     /// The chip's waker, for an output that waits for the end of a high half,
@@ -836,16 +849,24 @@ fn selected(sources: &[Source], auxsrc: u32) -> Result<Source, &'static str> {
 
 impl Clocks {
     /// The clocks block of the chip that has `variant`, as after reset, with
-    /// its outputs on `wires`.
-    pub(crate) fn new(variant: &'static Variant, wires: [Wire; 4]) -> Clocks {
+    /// its interrupt of the number `interrupt` and its outputs on `wires`.
+    pub(crate) fn new(variant: &'static Variant, interrupt: u32, wires: [Wire; 4]) -> Clocks {
         let outputs = std::array::from_fn(|index| Output::new(index, wires[index]));
         Clocks {
             variant,
-            resus_timeout: RESUS_TIMEOUT,
+            inte: 0,
+            intf: 0,
+            interrupt,
+            requests: Requests::default(),
             counter: Counter::new(),
             outputs,
             waker: None,
         }
+    }
+
+    /// INTS: "Interrupt status after masking & forcing" (table 257).
+    fn ints(&self, tree: &Tree) -> u32 {
+        u32::from(tree.resus.resussed) & self.inte | self.intf
     }
 
     /// Write a register of the generator `index`.
@@ -908,7 +929,12 @@ impl Block for Clocks {
             CLK_SYS_CTRL => Ok(tree.sys_ctrl),
             CLK_SYS_DIV => Ok(tree.sys_div),
             CLK_SYS_SELECTED => Ok(1 << (tree.sys_ctrl & SYS_SRC)),
-            _ if offset == self.variant.resus_ctrl => Ok(self.resus_timeout),
+            _ if offset == self.variant.resus_ctrl => Ok(tree.resus.ctrl),
+            _ if offset == self.variant.resus_ctrl + 4 => Ok(tree.resus.resussed.into()),
+            _ if offset == self.variant.intr => Ok(tree.resus.resussed.into()),
+            _ if offset == self.variant.intr + 4 => Ok(self.inte),
+            _ if offset == self.variant.intr + 8 => Ok(self.intf),
+            _ if offset == self.variant.intr + 12 => Ok(self.ints(&tree)),
             CLK_PERI_NO_DIV => Ok(0),
             // Every clock is enabled, as a write of anything else is
             // refused. The datasheet does not say what the reserved bits
@@ -963,11 +989,17 @@ impl Block for Clocks {
             // Read-only in tables 223 and 226, which do not say what a
             // write does.
             CLK_REF_SELECTED | CLK_SYS_SELECTED => read_only,
-            _ if offset == self.variant.resus_ctrl && value & RESUS != 0 => {
-                Err(Refused::Unmodelled("the resus circuit"))
-            }
             _ if offset == self.variant.resus_ctrl => {
-                self.resus_timeout = value & RESUS_TIMEOUT;
+                let resus = tree.resus.with_ctrl(value).map_err(Refused::Unmodelled)?;
+                Tree { resus, ..tree }.set(cx)
+            }
+            _ if offset == self.variant.resus_ctrl + 4 => read_only,
+            _ if [0, 12].contains(&offset.wrapping_sub(self.variant.intr)) => read_only,
+            _ if offset == self.variant.intr + 4 || offset == self.variant.intr + 8 => {
+                let register =
+                    if offset == self.variant.intr + 4 { &mut self.inte } else { &mut self.intf };
+                *register = value & 1;
+                self.requests.set(cx.cycle, self.ints(&tree));
                 Ok(())
             }
             CLK_PERI_NO_DIV if value == DIV_1 => Ok(()),
@@ -984,7 +1016,7 @@ impl Block for Clocks {
     /// The chip's clock and the tree return to what they are after reset
     /// with the chip.
     fn chip_reset(&mut self, _: Reset, cx: &mut BusCx) {
-        self.resus_timeout = RESUS_TIMEOUT;
+        (self.inte, self.intf, self.requests) = (0, 0, Requests::default());
         self.counter = Counter::new();
         for output in &mut self.outputs {
             output.reset(cx);
@@ -998,6 +1030,7 @@ impl Block for Clocks {
         inputs::follow(self.waker.as_ref(), cx);
         self.counter.follow(self.waker.as_ref(), cx);
         let tree = &cx.shared::<Shared>().clocks;
+        self.requests.set(cx.cycle, self.ints(tree));
         if !tree.has_outputs() && self.outputs.iter().all(Output::is_off) {
             return;
         }
@@ -1009,6 +1042,11 @@ impl Block for Clocks {
 
     fn waker_set(&mut self, waker: Waker) {
         self.waker = Some(waker);
+    }
+
+    /// An interrupt raised at one clock edge is requested from the next.
+    fn interrupts(&self, cycle: u64) -> u64 {
+        u64::from(self.requests.at(cycle)) << self.interrupt
     }
 }
 
@@ -1430,17 +1468,13 @@ mod tests {
     /// clearing a resus is a fault.
     ///
     /// Table 238: TIMEOUT is bits 7 to 0 of CLK_SYS_RESUS_CTRL and resets to
-    /// 0xff. ENABLE, FRCE and CLEAR are bits 8, 12 and 16.
+    /// 0xff.
     #[test]
-    fn the_resus_timeout_holds_its_value_and_the_circuit_is_not_modelled() {
+    fn the_resus_timeout_holds_its_value() {
         let mut chip = chip();
         assert_eq!(chip.read(CLK_SYS_RESUS_CTRL, Size::Word), Ok(0xFF));
         chip.write(CLK_SYS_RESUS_CTRL, Size::Word, 0).unwrap();
         assert_eq!(chip.read(CLK_SYS_RESUS_CTRL, Size::Word), Ok(0));
-        for bit in [8, 12, 16] {
-            let resus = unmodelled("the resus circuit");
-            assert_eq!(chip.write(CLK_SYS_RESUS_CTRL, Size::Word, 1 << bit), resus);
-        }
     }
 
     /// A write to CLK_REF_SELECTED or CLK_SYS_SELECTED is a fault.

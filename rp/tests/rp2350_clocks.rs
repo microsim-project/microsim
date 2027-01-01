@@ -31,6 +31,8 @@ const CLK_HSTX_CTRL: u32 = CLOCKS + 0x54;
 const CLK_HSTX_DIV: u32 = CLOCKS + 0x58;
 const CLK_USB_DIV: u32 = CLOCKS + 0x64;
 const CLK_ADC_DIV: u32 = CLOCKS + 0x70;
+const RESUS_CTRL: u32 = CLOCKS + 0x84;
+const RESUS_STATUS: u32 = CLOCKS + 0x88;
 const FC0_REF_KHZ: u32 = CLOCKS + 0x8C;
 const FC0_INTERVAL: u32 = CLOCKS + 0x9C;
 const FC0_SRC: u32 = CLOCKS + 0xA0;
@@ -38,6 +40,8 @@ const FC0_STATUS: u32 = CLOCKS + 0xA4;
 const FC0_RESULT: u32 = CLOCKS + 0xA8;
 const WAKE_EN0: u32 = CLOCKS + 0xAC;
 const WAKE_EN1: u32 = CLOCKS + 0xB0;
+const INTE: u32 = CLOCKS + 0xC8;
+const INTS: u32 = CLOCKS + 0xD0;
 const ENABLE: u32 = 1 << 11;
 const ENABLED: u32 = 1 << 28;
 
@@ -517,6 +521,27 @@ fn a_clock_source_without_a_description_stops_the_run() {
     let stopped = unmodelled(chip().write(CLK_GPOUT0_CTRL, Word, ENABLE | 4 << 5));
     let what = "a clock source that the datasheet only names";
     assert_eq!(stopped, ("CLOCKS".into(), what));
+}
+
+/// Section 8.1.5: the circuit "switches clk_sys to a known good clock source (
+/// clk_ref ) if it detects no edges over a user-defined interval", until CLEAR.
+/// Tables 609, 610, 626 and 628: ENABLE is bit 8 of CLK_SYS_RESUS_CTRL and
+/// CLEAR bit 16, and RESUSSED and CLK_SYS_RESUS are bit 0 of theirs.
+#[test]
+fn the_resus_circuit_revives_a_chip_whose_pll_stops() {
+    let mut mcu = chip();
+    xosc_start(&mut mcu, 0xAA0);
+    pll_start(&mut mcu, 125, [5, 2]);
+    // As clk_sys may run from the ring oscillator, by its auxiliary source.
+    write_all(&mut mcu, &[(CLK_REF_CTRL, 2), (CLK_SYS_CTRL + CLR, 1), (CLK_SYS_CTRL, 1)]);
+    assert!(runs_at(&mut mcu, 150_000_000));
+    write_all(&mut mcu, &[(INTE, 1), (RESUS_CTRL, 1 << 8 | 6)]);
+    write_all(&mut mcu, &[(PLL_SYS + PLL_PWR + SET, 1)]);
+    assert!(runs_at(&mut mcu, 12_000_000));
+    assert_eq!([RESUS_STATUS, INTS].map(|addr| read(&mut mcu, addr)), [1, 1]);
+    write_all(&mut mcu, &[(PLL_SYS + PLL_PWR + CLR, 1), (RESUS_CTRL + SET, 1 << 16)]);
+    assert!(runs_at(&mut mcu, 150_000_000));
+    assert_eq!([RESUS_STATUS, INTS].map(|addr| read(&mut mcu, addr)), [0, 0]);
 }
 
 /// Table 616 has the clock of each value of FC0_SRC, and table 618 the result,

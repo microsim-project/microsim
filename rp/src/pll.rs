@@ -158,7 +158,9 @@ impl Block for Pll {
         }
         let gives = new.gives(tree.pll_reference(cx));
         let gives = gives.map_err(Refused::Unmodelled)?;
-        if tree.runs_from_pll(self.index) && gives != was {
+        let stops = !matches!(gives, clocks::Pll::Out(_));
+        let changes = gives != was && !(stops && tree.survives_its_pll());
+        if tree.runs_from_pll(self.index) && changes {
             return Err(Refused::Unmodelled("a change of the PLL that clk_sys runs from"));
         }
         tree.with_pll(self.index, gives).set(cx)?;

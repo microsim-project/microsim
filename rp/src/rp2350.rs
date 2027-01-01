@@ -658,7 +658,9 @@ impl Model<'_> {
             }
             "clocks" => {
                 let wires = clocks::outputs::wires(sim);
-                self.on_bus(names, Clocks::new(&clocks::variant::RP2350, wires), builder);
+                let [interrupt] = self.interrupts();
+                let clocks = Clocks::new(&clocks::variant::RP2350, interrupt, wires);
+                self.on_bus(names, clocks, builder);
             }
             "io_bank0" | "io_qspi" | "pads_bank0" | "pads_qspi" => self.pins(names, sim, builder),
             "otp" => {

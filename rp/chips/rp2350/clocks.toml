@@ -1,7 +1,7 @@
 # The registers of CLOCKS. RP2350 datasheet, build f6dffdf503a8, section 8.1.7.
 #
-# Those that are checked are checked against tables 576 to 605, 609, 611 to
-# 620.
+# Those that are checked are checked against tables 576 to 605, 609 to
+# 620 and 625 to 628.
 
 interrupts = ["IRQ"]
 
@@ -40,7 +40,7 @@ DFTCLK_XOSC_CTRL = { offset = 0x78, reset = 0x0000_0000 }
 DFTCLK_ROSC_CTRL = { offset = 0x7C, reset = 0x0000_0000 }
 DFTCLK_LPOSC_CTRL = { offset = 0x80, reset = 0x0000_0000 }
 CLK_SYS_RESUS_CTRL = { offset = 0x84, reset = 0x0000_00FF, checked = true }
-CLK_SYS_RESUS_STATUS = { offset = 0x88, reset = 0x0000_0000 }
+CLK_SYS_RESUS_STATUS = { offset = 0x88, reset = 0x0000_0000, checked = true }
 FC0_REF_KHZ = { offset = 0x8C, reset = 0x0000_0000, checked = true }
 FC0_MIN_KHZ = { offset = 0x90, reset = 0x0000_0000, checked = true }
 FC0_MAX_KHZ = { offset = 0x94, reset = 0x01FF_FFFF, checked = true }
@@ -55,7 +55,7 @@ SLEEP_EN0 = { offset = 0xB4, reset = 0xFFFF_FFFF }
 SLEEP_EN1 = { offset = 0xB8, reset = 0x7FFF_FFFF }
 ENABLED0 = { offset = 0xBC, reset = 0x0000_0000 }
 ENABLED1 = { offset = 0xC0, reset = 0x0000_0000 }
-INTR = { offset = 0xC4, reset = 0x0000_0000 }
-INTE = { offset = 0xC8, reset = 0x0000_0000 }
-INTF = { offset = 0xCC, reset = 0x0000_0000 }
-INTS = { offset = 0xD0, reset = 0x0000_0000 }
+INTR = { offset = 0xC4, reset = 0x0000_0000, checked = true }
+INTE = { offset = 0xC8, reset = 0x0000_0000, checked = true }
+INTF = { offset = 0xCC, reset = 0x0000_0000, checked = true }
+INTS = { offset = 0xD0, reset = 0x0000_0000, checked = true }

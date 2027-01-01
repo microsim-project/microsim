@@ -458,7 +458,10 @@ fn xosc_add(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
 
 /// Add the clock generators.
 fn clocks_add(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
-    let block = Clocks::new(&clocks::variant::RP2040, cx.clocks);
+    let [interrupt] = rules.interrupts[..] else {
+        panic!("the description of the clocks has one interrupt")
+    };
+    let block = Clocks::new(&clocks::variant::RP2040, interrupt, cx.clocks);
     let block = Bus { block, names: rules.names, reset: rules.reset };
     cx.builder.peripheral(name, range.0, range.1, block);
 }

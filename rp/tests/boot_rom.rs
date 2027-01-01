@@ -687,6 +687,29 @@ fn firmware_written_with_the_pico_sdk_measures_its_clocks() {
     assert_eq!(String::from_utf8(printed).unwrap(), expected);
 }
 
+/// Firmware written with the Pico SDK, unchanged, stops the PLL that it runs
+/// from, and the resus circuit revives it.
+///
+/// The firmware is `firmware/sdk/revive.c`. RP2040-datasheet build 4c5ccacb2c2f
+/// section 2.15.5: the circuit "will switch clk_sys to a known good clock
+/// source", clk_ref, which the SDK has at 12 MHz. Its callback starts the PLL
+/// again.
+#[test]
+#[ignore = "needs the RP2040's boot ROM"]
+fn firmware_written_with_the_pico_sdk_survives_a_stop_of_its_pll() {
+    let mut chip = pico(&flash_image(include_bytes!("firmware/revive.elf")));
+    let expected = "stopping\r\n12000000\r\n125000000\r\nrevived\r\n";
+    let (tx, rx) = (chip.pad("GPIO0").unwrap(), chip.pad("GPIO1").unwrap());
+    let adapter = chip.sim.component_add("adapter", None);
+    chip.sim.rails_set(adapter, chip.rails);
+    let mut adapter = SerialPort::new(&mut chip.sim.build(adapter), rx, tx, 115_200);
+    let mut bench = chip.sim.component_build("bench", None).on(chip.rails);
+    let session = bench.spawn(|_| async move { adapter.bytes_receive(expected.len()).await });
+    chip.sim.advance_to(Time::from_ms(40)).unwrap();
+    let printed = chip.sim.result_take(&session).expect("the firmware printed its clocks");
+    assert_eq!(String::from_utf8(printed).unwrap(), expected);
+}
+
 /// Whether `net` was high at `time`.
 fn was_high(chip: &Standalone, net: NetId, time: Time) -> bool {
     let history = chip.nets().history(net);
