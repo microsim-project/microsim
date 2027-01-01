@@ -1,0 +1,30 @@
+# The USB Type-C and Power Delivery interface of the STM32U5 series. RM0456
+# rev 7 section 74.8.
+#
+# The registers, their offsets and their reset values are taken by script from
+# ST's STM32U585.svd, with the manual's names, and unchecked until a model uses
+# them.
+
+# RM0456 rev 7 table 186.
+interrupts = ["global"]
+
+# DS13086 rev 10 tables 28 and 29. CC1, CC2 and the dead-battery pins are
+# additional functions.
+signals = { FRSTX1 = "out", FRSTX2 = "out" }
+
+[register]
+CFGR1 = { offset = 0x00, reset = 0x0000_0000 }
+CFGR2 = { offset = 0x04, reset = 0x0000_0000 }
+CFGR3 = { offset = 0x08, reset = 0x0000_0000 }
+CR = { offset = 0x0C, reset = 0x0000_0000 }
+IMR = { offset = 0x10, reset = 0x0000_0000 }
+SR = { offset = 0x14, reset = 0x0000_0000 }
+ICR = { offset = 0x18, reset = 0x0000_0000 }
+TX_ORDSETR = { offset = 0x1C, reset = 0x0000_0000 }
+TX_PAYSZR = { offset = 0x20, reset = 0x0000_0000 }
+TXDR = { offset = 0x24, reset = 0x0000_0000 }
+RX_ORDSETR = { offset = 0x28, reset = 0x0000_0000 }
+RX_PAYSZR = { offset = 0x2C, reset = 0x0000_0000 }
+RXDR = { offset = 0x30, reset = 0x0000_0000 }
+RX_ORDEXTR1 = { offset = 0x34, reset = 0x0000_0000 }
+RX_ORDEXTR2 = { offset = 0x38, reset = 0x0000_0000 }

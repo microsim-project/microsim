@@ -1,8 +1,8 @@
 //! The STM32U5 series, from its description files in `chips/u5`.
 //!
 //! The files cite their sources: the reference manual RM0456 and the
-//! datasheet of each chip: DS14217 for the STM32U535xx and DS14216 for the
-//! STM32U545xx.
+//! datasheet of each chip: DS14217 for the STM32U535xx, DS14216 for the
+//! STM32U545xx, DS13737 for the STM32U575xx and DS13086 for the STM32U585xx.
 //!
 //! The series has a Cortex-M33 core, so its chips are built as a
 //! [`v8m::Mcu`](microsim_arm::v8m::Mcu).
@@ -39,6 +39,7 @@ const KINDS: &[(&str, &str)] = &[
     ("dbgmcu", include_str!("../chips/u5/dbgmcu.toml")),
     ("dcache", include_str!("../chips/u5/dcache.toml")),
     ("dcmi", include_str!("../chips/u5/dcmi.toml")),
+    ("dma2d", include_str!("../chips/u5/dma2d.toml")),
     ("dlyb", include_str!("../chips/u5/dlyb.toml")),
     ("exti", include_str!("../chips/u5/exti.toml")),
     ("fdcan", include_str!("../chips/u5/fdcan.toml")),
@@ -60,7 +61,11 @@ const KINDS: &[(&str, &str)] = &[
     ("lpgpio", include_str!("../chips/u5/lpgpio.toml")),
     ("lptim", include_str!("../chips/u5/lptim.toml")),
     ("lpuart", include_str!("../chips/u5/lpuart.toml")),
+    ("fsmc", include_str!("../chips/u5/fsmc.toml")),
     ("mdf", include_str!("../chips/u5/mdf.toml")),
+    ("octospim", include_str!("../chips/u5/octospim.toml")),
+    ("otg_fs", include_str!("../chips/u5/otg_fs.toml")),
+    ("ucpd", include_str!("../chips/u5/ucpd.toml")),
     ("octospi", include_str!("../chips/u5/octospi.toml")),
     ("opamp", include_str!("../chips/u5/opamp.toml")),
     ("otfdec", include_str!("../chips/u5/otfdec.toml")),
@@ -91,6 +96,8 @@ const KINDS: &[(&str, &str)] = &[
 
 const STM32U535_FILE: &str = include_str!("../chips/u5/stm32u535.toml");
 const STM32U545_FILE: &str = include_str!("../chips/u5/stm32u545.toml");
+const STM32U575_FILE: &str = include_str!("../chips/u5/stm32u575.toml");
+const STM32U585_FILE: &str = include_str!("../chips/u5/stm32u585.toml");
 
 /// A chip of the series, from its chip file `chip` and the series' family
 /// and kind files.
@@ -106,6 +113,16 @@ pub fn stm32u535() -> Result<Chip, Error> {
 /// The STM32U545xx, as its description files give it.
 pub fn stm32u545() -> Result<Chip, Error> {
     load(STM32U545_FILE)
+}
+
+/// The STM32U575xx, as its description files give it.
+pub fn stm32u575() -> Result<Chip, Error> {
+    load(STM32U575_FILE)
+}
+
+/// The STM32U585xx, as its description files give it.
+pub fn stm32u585() -> Result<Chip, Error> {
+    load(STM32U585_FILE)
 }
 
 /// What [`extras`] gives.

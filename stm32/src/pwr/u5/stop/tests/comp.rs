@@ -14,18 +14,23 @@ const CSR: u32 = 0b11 << 18 | 0b001 << 8 | 0b0011 << 4 | 1;
 
 /// The bench with COMP1 started, and its rising edge under EXTI.
 fn comparing() -> (Bench, DriverId) {
-    let mut b = bench();
+    comparing_on(bench(), "PB2", COMP, CSR, LINE)
+}
+
+/// The same with a comparator whose register is at `csr`, whose positive input
+/// `value` has on `pad`, and whose line is `line`.
+fn comparing_on(mut b: Bench, pad: &str, csr: u32, value: u32, line: u32) -> (Bench, DriverId) {
     b.mcu.volts_set(3.3);
-    let net = b.mcu.pad("PB2").unwrap();
+    let net = b.mcu.pad(pad).unwrap();
     let part = b.mcu.sim.component_add("sensor", None);
     b.mcu.sim.rails_set(part, b.mcu.rails);
-    let pb2 = b.mcu.nets_mut().driver_add(net, part, Electrical::PLACEHOLDER);
-    b.mcu.drive(pb2, Drive::Low);
+    let input = b.mcu.nets_mut().driver_add(net, part, Electrical::PLACEHOLDER);
+    b.mcu.drive(input, Drive::Low);
     b.modify(RCC + APB3ENR, 0, 1 << 15 | 1 << 1);
     b.set(PWR + SVMCR, 1 << 30).set(SYSCFG_CFGR1, 1 << 9);
-    b.set(COMP, CSR).after(Time::from_us(300));
-    b.modify(EXTI, 0, LINE).modify(EXTI_IMR1, 0, LINE).set(ISER2, COMP_IRQ);
-    (b, pb2)
+    b.set(csr, value).after(Time::from_us(300));
+    b.modify(EXTI, 0, line).modify(EXTI_IMR1, 0, line).set(ISER2, COMP_IRQ);
+    (b, input)
 }
 
 /// Table 360: "Comparator interrupts cause the device to exit Stop mode."
@@ -41,6 +46,24 @@ fn comp1_wakes_the_chip_from_stop_0_to_stop_2() {
         assert_eq!(b.read(EXTI_RPR1) & LINE, LINE);
         assert_eq!(b.read(COMP), CSR | 1 << 30);
         assert_eq!(b.mcu.sim.findings(), []);
+    }
+}
+
+/// The same of COMP2, with PB6 against VREFINT and line 18.
+#[test]
+fn comp2_wakes_the_chip_from_stop_0_to_stop_2() {
+    const LINE: u32 = 1 << 18;
+    let csr = 0b11 << 18 | 0b01 << 8 | 0b0011 << 4 | 1;
+    for lpms in 0..3 {
+        let b = running_on(Config::new(crate::stm32u585::device()));
+        let (mut b, pb6) = comparing_on(b, "PB6", COMP + 4, csr, LINE);
+        b.stop(lpms).after(Time::from_ms(1));
+        assert!(b.stopped());
+        b.mcu.drive(pb6, Drive::High);
+        b.after(Time::from_ms(1));
+        assert!(!b.stopped(), "Stop {lpms}");
+        assert_eq!(b.read(EXTI_RPR1) & LINE, LINE);
+        assert_eq!(b.read(COMP + 4), csr | 1 << 30);
     }
 }
 

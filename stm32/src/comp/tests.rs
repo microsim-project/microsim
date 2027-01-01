@@ -16,6 +16,8 @@ use crate::rcc::u5::tests::{SPIN, chip, pass, refusal_of};
 use crate::stm32u545::{Standalone, device};
 use crate::{Config, Param};
 
+mod second;
+
 const COMP: u32 = 0x4600_5400;
 const SYSCFG_CFGR1: u32 = 0x4600_0404;
 const PWR_SVMCR: u32 = 0x4602_0810;
@@ -136,9 +138,15 @@ impl Bench {
 /// Have the output of COMP1 high or low, by POLARITY, with the comparator off:
 /// for the tests of what the output goes to.
 pub(crate) fn output_set(mcu: &mut Standalone, high: bool) {
+    output_set_of(mcu, 1, high);
+}
+
+/// The same of COMP1 or COMP2, by `number`.
+pub(crate) fn output_set_of(mcu: &mut Standalone, number: u32, high: bool) {
     let enabled = mcu.read(APB3ENR, Size::Word).unwrap();
     mcu.write(APB3ENR, Size::Word, enabled | COMPEN).unwrap();
-    mcu.write(COMP, Size::Word, if high { POLARITY } else { 0 }).unwrap();
+    let csr = COMP + 4 * (number - 1);
+    mcu.write(csr, Size::Word, if high { POLARITY } else { 0 }).unwrap();
 }
 
 /// `fault` of COMP.

@@ -1711,3 +1711,4 @@ mod sai;
 mod sdmmc;
 mod serial;
 mod spi;
+mod u585;

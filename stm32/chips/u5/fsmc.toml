@@ -1,0 +1,46 @@
+# The flexible static memory controller of the STM32U5 series. RM0456 rev 7
+# sections 27.6.6 and 27.7.7.
+#
+# The registers, their offsets and their reset values are taken by script from
+# ST's STM32U585.svd, with the manual's names, and unchecked until a model uses
+# them.
+
+# RM0456 rev 7 table 186.
+interrupts = ["global"]
+
+# DS13086 rev 10 tables 28 and 29.
+[signals]
+"A{i}" = "out"
+"D{i}" = "inout"
+CLK = "out"
+NOE = "out"
+NWE = "out"
+NWAIT = "in"
+"NE{i}" = "out"
+"NBL{i}" = "out"
+NL = "out"
+NCE = "out"
+ALE = "out"
+CLE = "out"
+INT = "in"
+"AD{i}" = "inout"
+
+[register]
+BCR1 = { offset = 0x00, reset = 0x0000_30DB }
+BTR1 = { offset = 0x04, reset = 0x0FFF_FFFF }
+BCR2 = { offset = 0x08, reset = 0x0000_30D2 }
+BTR2 = { offset = 0x0C, reset = 0x0FFF_FFFF }
+BCR3 = { offset = 0x10, reset = 0x0000_30D2 }
+BTR3 = { offset = 0x14, reset = 0x0FFF_FFFF }
+BCR4 = { offset = 0x18, reset = 0x0000_30D2 }
+BTR4 = { offset = 0x1C, reset = 0x0FFF_FFFF }
+PCSCNTR = { offset = 0x20, reset = 0x0000_0000 }
+PCR = { offset = 0x80, reset = 0x0000_0018 }
+SR = { offset = 0x84, reset = 0x0000_0040 }
+PMEM = { offset = 0x88, reset = 0xFCFC_FCFC }
+PATT = { offset = 0x8C, reset = 0xFCFC_FCFC }
+ECCR = { offset = 0x94, reset = 0x0000_0000 }
+BWTR1 = { offset = 0x104, reset = 0x0FFF_FFFF }
+BWTR2 = { offset = 0x10C, reset = 0x0FFF_FFFF }
+BWTR3 = { offset = 0x114, reset = 0x0FFF_FFFF }
+BWTR4 = { offset = 0x11C, reset = 0x0FFF_FFFF }

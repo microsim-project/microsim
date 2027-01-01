@@ -17,6 +17,8 @@ use crate::rcc::u5::tests::{SPIN, of, refusal_of};
 use crate::stm32u545::Standalone;
 use crate::{Param, dac};
 
+mod second;
+
 type Bench = BenchOf<0x4600_5000>;
 
 const APB3RSTR: u32 = 0x4602_0C80;

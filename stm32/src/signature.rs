@@ -127,6 +127,13 @@ pub(crate) fn u5(device: &Description, voltages: &Voltages) -> Vec<(u32, u32)> {
         "UFBGA100" => Some(0b10011),
         "UFBGA100_SMPS" => Some(0b11101),
         "WLCSP56_SMPS" => Some(0b11110),
+        "UFBGA132" => Some(0b00011),
+        "LQFP144" => Some(0b00100),
+        "UFBGA169" => Some(0b00111),
+        "WLCSP90_SMPS" => Some(0b01001),
+        "UFBGA132_SMPS" => Some(0b01011),
+        "LQFP144_SMPS" => Some(0b01100),
+        "UFBGA169_SMPS" => Some(0b01111),
         _ => None,
     };
     let package = package.map(|code| (0x0BFA_0500, code));
@@ -151,7 +158,9 @@ fn size_and_package(device: &Description, size: u32, package: Option<u32>) -> Ve
 mod tests {
     use microsim_core::peripheral::Size;
 
-    use crate::{Config, Description, Standalone, stm32c031, stm32f303, stm32g071, stm32u545};
+    use crate::{
+        Config, Description, Standalone, stm32c031, stm32f303, stm32g071, stm32u545, stm32u585,
+    };
 
     /// A chip of the part `part`.
     fn chip(part: Description) -> Standalone {
@@ -299,9 +308,22 @@ mod tests {
             ("STM32U545CEU", None),
             ("STM32U545CEUQ", None),
             ("STM32U545REIQ", None),
+            ("STM32U585QII", Some(0b00011)),
+            ("STM32U585ZIT", Some(0b00100)),
+            ("STM32U585AII", Some(0b00111)),
+            ("STM32U585RITQ", Some(0b01000)),
+            ("STM32U585OIYQ", Some(0b01001)),
+            ("STM32U585QIIQ", Some(0b01011)),
+            ("STM32U585ZITQ", Some(0b01100)),
+            ("STM32U585AIIQ", Some(0b01111)),
+            ("STM32U585CIU", None),
         ] {
             let part_name = part;
-            let part = Box::leak(Box::new(stm32u545::part(part).unwrap()));
+            let part = match part.starts_with("STM32U545") {
+                true => stm32u545::part(part),
+                false => stm32u585::part(part),
+            };
+            let part = Box::leak(Box::new(part.unwrap()));
             let mut mcu = stm32u545::Standalone::new(Config::new(part)).unwrap();
             assert_eq!(mcu.read(0x0BFA_0500, Size::Half).ok(), code, "{part_name}");
         }

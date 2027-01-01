@@ -1,5 +1,6 @@
-//! Tests of the USARTs and the LPUART of the STM32U545, on the whole chip, for
-//! what differs from the other series: RM0456 rev 7 chapters 66 and 67.
+//! Tests of the USARTs and the LPUART of the STM32U545, and USART2 of the
+//! STM32U585, on the whole chip, for what differs from the other series: RM0456
+//! rev 7 chapters 66 and 67.
 //!
 //! HCLK is the MSIS of 4 MHz. PCLK1 is a half of it, PCLK2 a quarter and PCLK3
 //! an eighth.
@@ -10,9 +11,11 @@ use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
 use microsim_core::{Fault, Lines};
 
 use super::*;
+use crate::adc::u5::tests::what;
 use crate::rcc::u5::kernels::tests::{hsi16_start, lse_start, select};
-use crate::rcc::u5::tests::{chip, pass, refusal_of};
-use crate::stm32u545::Standalone;
+use crate::rcc::u5::tests::{chip, of, pass, refusal_of};
+use crate::stm32u545::{Config, Param, Standalone};
+use crate::stm32u585;
 
 const RCC: u32 = 0x4602_0C00;
 const GPIOA: u32 = 0x4202_0000;
@@ -44,6 +47,16 @@ const USART1: Instance = Instance {
     rx: (0, 10),
     af: 7,
     divider: 4,
+};
+const USART2: Instance = Instance {
+    name: "USART2",
+    base: 0x4000_4400,
+    enable: (0x9C, 17),
+    irq: 62,
+    tx: (0, 2),
+    rx: (0, 3),
+    af: 7,
+    divider: 2,
 };
 const USART3: Instance = Instance {
     name: "USART3",
@@ -85,7 +98,7 @@ const LPUART1: Instance = Instance {
     af: 8,
     divider: 8,
 };
-const ALL: [Instance; 5] = [USART1, USART3, UART4, UART5, LPUART1];
+const ALL: [Instance; 6] = [USART1, USART2, USART3, UART4, UART5, LPUART1];
 
 struct Bench {
     mcu: Standalone,
@@ -97,7 +110,10 @@ struct Bench {
 
 /// The chip with the clock and the pins of `instance` set up, and RX held high.
 fn bench(instance: Instance) -> Bench {
-    let mut mcu = chip();
+    let mut mcu = match instance.name {
+        "USART2" => of(Config::new(stm32u585::device()).params(Param::Typical).skip_start_up()),
+        _ => chip(),
+    };
     let mut set = |addr: u32, mask: u32, value: u32| {
         let old = mcu.read(addr, Size::Word).unwrap();
         mcu.write(addr, Size::Word, old & !mask | value).unwrap();
@@ -168,9 +184,9 @@ impl Bench {
 }
 
 /// RM0456 rev 7 sections 11.8.46 and 11.8.48: after reset, PCLK2 is the kernel
-/// clock of USART1, PCLK1 that of USART3, UART4 and UART5, and PCLK3 that of
-/// LPUART1. With oversampling by 16, the baud rate is usart_ker_ck_pres /
-/// USARTDIV (section 66.5.8), and the LPUART's is 256 times that (section
+/// clock of USART1, PCLK1 that of USART2, USART3, UART4 and UART5, and PCLK3
+/// that of LPUART1. With oversampling by 16, the baud rate is usart_ker_ck_pres
+/// / USARTDIV (section 66.5.8), and the LPUART's is 256 times that (section
 /// 67.4.8).
 #[test]
 fn each_instance_sends_on_the_pclk_of_its_apb() {
@@ -190,7 +206,8 @@ fn each_instance_sends_on_the_pclk_of_its_apb() {
 /// and 11 the LSE, and for LPUART1 100 MSIK. SYSCLK and MSIK run at 4 MHz.
 #[test]
 fn each_instance_sends_on_the_kernel_clock_that_rcc_selects() {
-    let fields = [(0xE0, 0b11), (0xE0, 0b11 << 4), (0xE0, 0b11 << 6), (0xE0, 0b11 << 8), (0xE8, 7)];
+    let fields = [0b11, 0b11 << 2, 0b11 << 4, 0b11 << 6, 0b11 << 8].map(|field| (0xE0, field));
+    let fields = fields.into_iter().chain([(0xE8, 7)]);
     for (instance, (register, field)) in ALL.into_iter().zip(fields) {
         let clocks = [(0b01, 4_000_000), (0b10, 16_000_000), (0b11, 32_768), (0b100, 4_000_000)];
         let (name, enable) = (instance.name, (instance.enable.0, 1 << instance.enable.1));
@@ -353,8 +370,8 @@ fn the_autonomous_mode_is_refused() {
         assert_eq!(b.read(reg::AUTOCR), 0x8000_0000, "{name}");
         b.set(reg::AUTOCR, 0x8000_0000);
         // TRIGEN.
-        let refused = refusal_of(name, "the autonomous mode of a USART (USART_AUTOCR)");
-        assert_eq!(b.write(reg::AUTOCR, 0x8000_0000 | 1 << 17), refused);
+        let refused = what(b.write(reg::AUTOCR, 0x8000_0000 | 1 << 17).unwrap_err());
+        assert_eq!(refused, "the autonomous mode of a USART (USART_AUTOCR)", "{name}");
     }
 }
 

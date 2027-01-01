@@ -106,7 +106,11 @@ const SLEEP: &[u8] = thumb_asm!(
 
 /// The board running `firmware`, with the expander on the pins of `i2c`.
 fn board(firmware: &[u8], i2c: &Instance) -> Bench {
-    let config = Config::new(device()).params(Param::Typical).skip_start_up();
+    board_on(device(), firmware, i2c)
+}
+
+fn board_on(device: &'static Description, firmware: &[u8], i2c: &Instance) -> Bench {
+    let config = Config::new(device).params(Param::Typical).skip_start_up();
     let mut mcu = Standalone::new(config).unwrap();
     mcu.load(&elf_parse(firmware, EM_ARM).unwrap()).unwrap();
     let pad = |pin: u32| mcu.pad(&format!("P{}{pin}", i2c.port.1)).unwrap();
@@ -118,7 +122,11 @@ fn board(firmware: &[u8], i2c: &Instance) -> Bench {
 
 /// The board asleep, with `i2c` clocked, on its pins and with its timing.
 fn bench(i2c: &Instance) -> Bench {
-    let mut b = board(SLEEP, i2c);
+    bench_on(device(), i2c)
+}
+
+fn bench_on(device: &'static Description, i2c: &Instance) -> Bench {
+    let mut b = board_on(device, SLEEP, i2c);
     b.at(100);
     b.or(AHB2ENR1, 0b110).or(i2c.enable.0, i2c.enable.1);
     let (gpio, _) = i2c.port;

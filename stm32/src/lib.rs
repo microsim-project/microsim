@@ -17,8 +17,9 @@
 //! 10), RM0383 (STM32F411, revision 4) and RM0456 (STM32U5 series, revision
 //! 7), and the datasheets DS13867 (STM32C031, revision 4), DS12232 (STM32G071,
 //! revision 5), DocID026415 (STM32F303xD/E, revision 5), DS10314
-//! (STM32F411xC/E, revision 8), DS14217 (STM32U535xx, revision 5) and DS14216
-//! (STM32U545xx, revision 5).
+//! (STM32F411xC/E, revision 8), DS14217 (STM32U535xx, revision 5), DS14216
+//! (STM32U545xx, revision 5), DS13737 (STM32U575xx, revision 10) and DS13086
+//! (STM32U585xx, revision 10).
 //!
 //! Each chip has a module, such as [`stm32c031`], with its parts and what
 //! it takes to use one:
@@ -82,6 +83,10 @@ pub mod stm32g071;
 pub mod stm32u535;
 #[cfg(feature = "stm32u5")]
 pub mod stm32u545;
+#[cfg(feature = "stm32u5")]
+pub mod stm32u575;
+#[cfg(feature = "stm32u5")]
+pub mod stm32u585;
 
 #[cfg(feature = "stm32u5")]
 mod backup_sram;

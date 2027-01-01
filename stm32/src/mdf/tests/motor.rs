@@ -8,6 +8,8 @@
 use super::*;
 use crate::adc::u5::tests::with_vref;
 use crate::rcc::u5::tests::of;
+use crate::stm32u545::{Config, Param};
+use crate::stm32u585;
 use crate::timer::{BK2E, BK2P, BKE, BKP, MOE, OSSI, OSSR, reg as tim};
 
 const MDF1: u32 = 0x4002_5000;
@@ -28,21 +30,33 @@ const SOUND: &str = "the sound detector";
 
 /// The chip with MDF1 on its pins, and on MSIK at 4 MHz.
 pub fn mdf() -> Bench {
-    let mut b = bench_of(of(with_vref()), MSIK);
+    mdf_of(with_vref())
+}
+
+/// The same for the chip of `config`.
+fn mdf_of(config: Config) -> Bench {
+    let mut b = bench_of(of(config), MSIK);
     write(&mut b.mcu, rcc::CCIPR2, 0b100).unwrap();
     let ahb1enr = read(&mut b.mcu, rcc::AHB1ENR);
     write(&mut b.mcu, rcc::AHB1ENR, ahb1enr | MDF1EN).unwrap();
     for (port, pin, af) in
         [(GPIOB, 8, 5), (GPIOC, 2, 6), (GPIOB, 1, 6), (GPIOB, 2, 6), (GPIOB, 12, 6), (GPIOB, 13, 6)]
     {
-        let (afr, shift) = (port + 0x20 + pin / 8 * 4, pin % 8 * 4);
-        let value = b.peek(afr) & !(0xF << shift) | af << shift;
-        b.poke(afr, value);
-        let value = b.peek(port) & !(0b11 << (2 * pin)) | 0b10 << (2 * pin);
-        b.poke(port, value);
+        b.alternate(port, pin, af);
     }
     b.base = MDF1;
     b
+}
+
+impl Bench {
+    /// Give the pin `pin` of `port` the alternate function `af`.
+    fn alternate(&mut self, port: u32, pin: u32, af: u32) {
+        let (afr, shift) = (port + 0x20 + pin / 8 * 4, pin % 8 * 4);
+        let value = self.peek(afr) & !(0xF << shift) | af << shift;
+        self.poke(afr, value);
+        let value = self.peek(port) & !(0b11 << (2 * pin)) | 0b10 << (2 * pin);
+        self.poke(port, value);
+    }
 }
 
 /// The same with a modulator on SDI0 for the rising edges of CCK0 at 2 MHz, and
@@ -681,6 +695,43 @@ fn each_filter_has_its_interrupt() {
             b.set(path + cr, 1).pass(10);
             assert_eq!(lines(&mut b), [102, 103].map(|line| line == irq));
         }
+    }
+}
+
+/// DS13086 rev 10 tables 28 and 29: the STM32U585 has SDI0 to SDI5 as AF6, and
+/// RM0456 rev 7 table 186 the filters 2 to 5 at 104, 105, 121 and 122. Each
+/// takes the stream of its own interface here.
+#[test]
+fn six_interfaces_feed_six_filters() {
+    const IRQS: [u32; 6] = [102, 103, 104, 105, 121, 122];
+    let pads = ["PB1", "PB12", "PB14", "PC7", "PC0", "PB6"];
+    let mut b = mdf_of(Config::new(stm32u585::device()).params(Param::Typical).skip_start_up());
+    for (port, pin) in [(GPIOB, 14), (GPIOC, 7), (GPIOC, 0), (GPIOB, 6)] {
+        b.alternate(port, pin, 6);
+    }
+    for (pad, tenths) in pads.into_iter().zip(1..) {
+        b.sender(["PB8", pad], move |n| [n % 10 < tenths, false]);
+    }
+    b.start(HALF, LF);
+    let lines = |b: &mut Bench| {
+        let cycle = b.mcu.cycles();
+        IRQS.map(|irq| b.mcu.chip.io.interrupts(cycle).contains(irq))
+    };
+    for index in 1..6 {
+        b.set(index * ONE + reg::SITFCR, LF);
+    }
+    for index in 0..6 {
+        let path = index * ONE;
+        // BSSEL has two streams for each interface.
+        b.set(path + reg::BSMXCR, 2 * index).set(path + reg::DFLTIER, filter::FTHF);
+        b.set(path + reg::DFLTCICR, SINC1).set(path + reg::DFLTRSFR, BARE);
+        b.set(path + reg::DFLTCR, 1 | 1 << 20).pass(12);
+        assert_eq!(lines(&mut b), IRQS.map(|irq| irq == IRQS[index as usize]));
+        let sample = b.get(path + reg::DFLTDR) as i32 >> 8;
+        // A bit counts as 1 or -1.
+        assert_eq!(sample, 2 * (index as i32 + 1) - 10, "filter {index}");
+        b.set(path + reg::DFLTCR, 0).pass(12);
+        b.set(path + reg::DFLTIER, 0);
     }
 }
 

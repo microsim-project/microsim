@@ -79,6 +79,10 @@ struct Bench {
 
 /// The chip with its core asleep.
 fn asleep() -> Standalone {
+    asleep_on(device())
+}
+
+fn asleep_on(device: &'static Description) -> Standalone {
     let elf = thumb_asm!(
         "
             .word 0x20001000, main
@@ -88,7 +92,7 @@ fn asleep() -> Standalone {
             b main
         "
     );
-    let config = Config::new(device()).params(Param::Typical).skip_start_up();
+    let config = Config::new(device).params(Param::Typical).skip_start_up();
     let mut mcu = Standalone::new(config).unwrap();
     mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
     pass(&mut mcu, Time::from_us(100));

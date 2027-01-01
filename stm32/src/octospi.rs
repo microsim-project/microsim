@@ -316,7 +316,7 @@ const STORED: [(u32, u32); 23] = [
 ];
 
 /// Add an OCTOSPI, with its signals and the window of memory-mapped mode.
-pub fn add(description: &PeripheralDescription, _chip: &Description, cx: &mut Context) {
+pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     let name = &description.name;
     let &[irq] = description.interrupts.as_slice() else { panic!("an OCTOSPI has one interrupt") };
     let ncs = cx.signal(&format!("{name}_NCS"));
@@ -374,6 +374,7 @@ pub fn add(description: &PeripheralDescription, _chip: &Description, cx: &mut Co
         free_at: 0,
         skipped: None,
         is_revision_x: cx.is_revision(&["X"]),
+        has_manager: chip.peripheral("OCTOSPIM").is_some(),
     };
     let last = description.base + description.size - 1;
     let id = cx.builder.peripheral(name, description.base, last, Async::new(regs, behaviour));
@@ -500,6 +501,8 @@ pub struct Regs {
     skipped: Option<u32>,
     /// The STM32U575 and STM32U585 of revision X.
     is_revision_x: bool,
+    /// Its signals reach the pins through the OCTOSPIM, which has no model.
+    has_manager: bool,
 }
 
 fn refused<T>(what: &'static str) -> Result<T, PeripheralFault> {
@@ -832,6 +835,9 @@ impl Regs {
     fn cr_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if value & !CR_BITS != 0 {
             return refused(RESERVED);
+        }
+        if value & EN != 0 && self.has_manager {
+            return refused("an OCTOSPI whose pins the OCTOSPIM gives it");
         }
         let kept = if self.is_busy() { CR_IDLE } else { 0 };
         self.cr = (self.cr & kept | value & !kept) & !ABORT;

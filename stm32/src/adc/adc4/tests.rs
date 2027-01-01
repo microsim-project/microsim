@@ -14,7 +14,8 @@ use super::*;
 use crate::rcc::u5::hse_tests::with_crystal;
 use crate::rcc::u5::kernels::tests::{hse_start, hsi16_start, pll2_start};
 use crate::rcc::u5::tests::{SPIN, chip, of, one_wait_state};
-use crate::stm32u545::Standalone;
+use crate::stm32u545::{Config, Param, Standalone};
+use crate::stm32u585;
 
 mod concurrent;
 mod dma;
@@ -389,6 +390,30 @@ fn each_pin_has_its_channel() {
     ] {
         let mut b = ready();
         b.volts(pin, 1.65).set(reg::CHSELR, 1 << channel);
+        assert_eq!(b.converted(1), [0x800], "{pin}");
+    }
+}
+
+/// DS13086 rev 10 table 27 has channels on more pins, here of a UFBGA169. They
+/// are "ADC4_IN5" to "ADC4_IN8", "ADC4_IN15" to "ADC4_IN17", and those of PC4
+/// and PC5.
+#[test]
+fn each_pin_of_a_larger_package_has_its_channel() {
+    for (pin, channel) in [
+        ("PF14", 5),
+        ("PF15", 6),
+        ("PG0", 7),
+        ("PG1", 8),
+        ("PD11", 15),
+        ("PD12", 16),
+        ("PD13", 17),
+        ("PC4", 22),
+        ("PC5", 23),
+    ] {
+        let config = Config::new(stm32u585::device()).params(Param::Typical).skip_start_up();
+        let mut b = bench_of(of(config));
+        b.vref(VDDA).on();
+        b.volts(pin, VDDA / 2.0).set(reg::CHSELR, 1 << channel);
         assert_eq!(b.converted(1), [0x800], "{pin}");
     }
 }

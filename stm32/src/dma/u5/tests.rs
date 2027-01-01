@@ -13,9 +13,10 @@ use microsim_core::{ComponentFault, Fault, FindingKind, Lines};
 use microsim_loader::{EM_ARM, elf_parse};
 
 use super::*;
-use crate::comp::tests::output_set;
+use crate::comp::tests::output_set_of;
 use crate::rcc::u5::tests::pass;
 use crate::stm32u545::{Config, Param, Standalone, device};
+use crate::stm32u585;
 
 /// RM0456 rev 7 table 6.
 const GPDMA1: u32 = 0x4002_0000;
@@ -131,6 +132,10 @@ impl Bench {
     /// The chip with its core asleep, the DMAs, TIM2, TIM3, USART3 and LPUART1
     /// clocked, and TIM2 requesting the DMA at its update events.
     fn new() -> Self {
+        Self::on(device())
+    }
+
+    fn on(device: &'static Description) -> Self {
         let elf = thumb_asm!(
             "
             .word 0x20001000, main
@@ -140,7 +145,7 @@ impl Bench {
             b main
         "
         );
-        let config = Config::new(device()).params(Param::Typical).skip_start_up();
+        let config = Config::new(device).params(Param::Typical).skip_start_up();
         let mut mcu = Standalone::new(config).unwrap();
         mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
         pass(&mut mcu, Time::from_us(100));
@@ -1454,11 +1459,11 @@ fn a_floating_trigger_is_a_finding() {
 }
 
 /// RM0456 rev 7 tables 139 and 150: COMP1's output is trigger 16 of the GPDMA
-/// and 12 of the LPDMA.
+/// and 12 of the LPDMA, and COMP2's is 17 and 13.
 #[test]
-fn comp1_triggers_a_channel() {
-    for (id, is_gpdma) in [(16, true), (12, false)] {
-        let mut b = Bench::new();
+fn a_comparator_triggers_a_channel() {
+    for (number, id, is_gpdma) in [(1, 16, true), (1, 12, false), (2, 17, true), (2, 13, false)] {
+        let mut b = Bench::on(stm32u585::device());
         let from = b.mcu.cycles();
         let tr2 = SWREQ | id << 16 | 0b01 << 24;
         let mut dma = if is_gpdma { b.gpdma() } else { b.lpdma() };
@@ -1467,7 +1472,7 @@ fn comp1_triggers_a_channel() {
         dma.as_(0, WORDS, tr2).point(0, source, destination, 4).enable(0);
         for (cycle, high, waits) in [(100, false, true), (200, true, false)] {
             b.at(from + cycle);
-            output_set(&mut b.mcu, high);
+            output_set_of(&mut b.mcu, number, high);
             b.at(from + cycle + 50);
             let mut dma = if is_gpdma { b.gpdma() } else { b.lpdma() };
             assert_eq!(dma.enabled(0), waits, "{id}");

@@ -132,7 +132,11 @@ impl Lptim {
 
 /// The chip at its reset clocks with its core asleep.
 fn asleep() -> Standalone {
-    let config = Config::new(device()).params(Param::Typical).skip_start_up();
+    asleep_on(device())
+}
+
+fn asleep_on(device: &'static Description) -> Standalone {
+    let config = Config::new(device).params(Param::Typical).skip_start_up();
     let mut mcu = Standalone::new(config).unwrap();
     let elf = thumb_asm!(
         "

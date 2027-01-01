@@ -5,8 +5,9 @@
 
 use super::dma::{DESTINATION, GPDMA1, Item, LP_DESTINATION, LP_SOURCE, LPDMA1, SOURCE};
 use super::*;
-use crate::comp::tests::output_set;
+use crate::comp::tests::output_set_of;
 use crate::dma::u5 as dma;
+use crate::stm32u585;
 use crate::trigger::tests::rtc_start;
 
 const AHB3ENR: u32 = 0x4602_0C94;
@@ -109,14 +110,16 @@ fn trigsel_selects_the_trigger() {
             b.wait(3);
             assert_eq!(b.get(reg::CR1), SSI | SPE | CSTART, "{spi:#x} {id}");
         }
-        let mut b = bench();
-        b.spi = spi;
-        b.or(APB3ENR, 1 << 5);
-        output_set(&mut b.mcu, false);
-        b.wait(2).configure(BYTES, CONTROLLER, 1).set(reg::AUTOCR, trigger(8)).enable(0);
-        output_set(&mut b.mcu, true);
-        b.wait(3);
-        assert_eq!(b.get(reg::CR1), SSI | SPE | CSTART, "{spi:#x} COMP1");
+        for (number, id) in [(1, 8), (2, 9)] {
+            let mut b = looped(asleep_on(stm32u585::device()));
+            b.spi = spi;
+            b.or(APB3ENR, 1 << 5);
+            output_set_of(&mut b.mcu, number, false);
+            b.wait(2).configure(BYTES, CONTROLLER, 1).set(reg::AUTOCR, trigger(id)).enable(0);
+            output_set_of(&mut b.mcu, number, true);
+            b.wait(3);
+            assert_eq!(b.get(reg::CR1), SSI | SPE | CSTART, "{spi:#x} COMP{number}");
+        }
         for (id, before, after) in [(10, 100, 1_100), (11, 1, 3)] {
             let mut b = bench();
             b.spi = spi;
@@ -271,8 +274,8 @@ fn a_line_keeps_its_pin_while_the_spi_waits_for_it() {
     assert_eq!(what(b.stops(until)), analog);
 }
 
-/// COMP2 and the reserved triggers have no model, and a target has no
-/// CSTART: section 68.8.1 calls it the "master transfer start".
+/// The STM32U545 has no COMP2, the reserved triggers have no model, and a
+/// target has no CSTART: section 68.8.1 calls it the "master transfer start".
 #[test]
 fn what_no_trigger_can_do_is_refused() {
     let mut b = bench();

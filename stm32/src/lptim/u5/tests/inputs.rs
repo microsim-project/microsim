@@ -8,9 +8,10 @@
 use microsim_core::sim::net::Electrical;
 
 use super::*;
-use crate::comp::tests::output_set;
+use crate::comp::tests::{output_set, output_set_of};
 use crate::dma::u5 as dma;
 use crate::rcc::u5::outputs::tests::with_all_clocks;
+use crate::stm32u585;
 
 const RISING: u32 = 0b01 << 17;
 const FALLING: u32 = 0b10 << 17;
@@ -384,6 +385,63 @@ fn the_end_of_a_dma_transfer_is_a_trigger() {
         step(&mut mcu, 100);
         assert_eq!(lptim.read(&mut mcu, reg::ISR) & EXTTRIG, EXTTRIG, "{}", lptim.name);
         assert!((60..100).contains(&lptim.read(&mut mcu, reg::CNT)));
+    }
+}
+
+/// RM0456 rev 7 tables 604 and 607: COMP2 is trigger 7 of each LPTIM, and
+/// source 2 of input capture 1 of LPTIM1 to LPTIM3.
+#[test]
+fn comp2_triggers_and_is_captured() {
+    for lptim in ALL {
+        let name = lptim.name;
+        let mut mcu = asleep_on(stm32u585::device());
+        lptim.prepare(&mut mcu, RISING | 7 << 13, &[(reg::ARR, 99)]);
+        lptim.set(&mut mcu, reg::CR, ENABLE | CNTSTRT);
+        step(&mut mcu, 10);
+        assert_eq!(lptim.read(&mut mcu, reg::CNT), 0, "{name}");
+        output_set_of(&mut mcu, 2, true);
+        step(&mut mcu, 30);
+        assert_eq!(lptim.read(&mut mcu, reg::CNT), 27, "{name}");
+        if name == "LPTIM4" {
+            continue;
+        }
+
+        let mut mcu = asleep_on(stm32u585::device());
+        lptim.prepare(&mut mcu, 0, &[]);
+        step(&mut mcu, 3);
+        lptim.set(&mut mcu, reg::CCMR1, 0);
+        lptim.set(&mut mcu, reg::CFGR2, 2 << 16);
+        step(&mut mcu, 10);
+        lptim.set(&mut mcu, reg::CCMR1, CC1SEL | CC1E);
+        step(&mut mcu, 10);
+        assert_eq!(lptim.read(&mut mcu, reg::ISR) & CC1IF, 0, "{name}");
+        output_set_of(&mut mcu, 2, true);
+        step(&mut mcu, 10);
+        assert_eq!(lptim.read(&mut mcu, reg::ISR) & CC1IF, CC1IF, "{name}");
+    }
+}
+
+/// RM0456 rev 7 tables 605 and 606: COMP1 is source 1 of Input1, and COMP2 of
+/// Input2, of LPTIM1 and LPTIM2, whose encoder they turn.
+#[test]
+fn the_two_comparators_turn_an_encoder() {
+    for lptim in &ALL[..2] {
+        let mut mcu = asleep_on(stm32u585::device());
+        lptim.prepare(&mut mcu, 0, &[(reg::ARR, 99)]);
+        step(&mut mcu, 3);
+        lptim.set(&mut mcu, reg::CR, 0);
+        step(&mut mcu, 10);
+        lptim.set(&mut mcu, reg::CFGR2, 1 << 4 | 1);
+        lptim.set(&mut mcu, reg::CFGR, ENC | EITHER);
+        lptim.set(&mut mcu, reg::CR, ENABLE);
+        step(&mut mcu, 5);
+        lptim.set(&mut mcu, reg::CR, ENABLE | CNTSTRT);
+        step(&mut mcu, 10);
+        for (number, high) in [(1, true), (2, true), (1, false), (2, false), (1, true)] {
+            output_set_of(&mut mcu, number, high);
+            step(&mut mcu, 5);
+        }
+        assert_eq!(lptim.read(&mut mcu, reg::CNT), 5, "{}", lptim.name);
     }
 }
 

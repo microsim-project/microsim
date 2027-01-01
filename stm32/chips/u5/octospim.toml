@@ -1,0 +1,37 @@
+# The OCTOSPI I/O manager of the STM32U5 series. RM0456 rev 7 section 29.5.
+#
+# The registers, their offsets and their reset values are taken by script from
+# ST's STM32U585.svd, with the manual's names, and unchecked until a model uses
+# them.
+
+# DS13086 rev 10 tables 28 and 29.
+[signals]
+P1_CLK = "out"
+P1_NCLK = "out"
+P1_NCS = "out"
+P1_DQS = "inout"
+P1_IO0 = "inout"
+P1_IO1 = "inout"
+P1_IO2 = "inout"
+P1_IO3 = "inout"
+P1_IO4 = "inout"
+P1_IO5 = "inout"
+P1_IO6 = "inout"
+P1_IO7 = "inout"
+P2_CLK = "out"
+P2_NCLK = "out"
+P2_NCS = "out"
+P2_DQS = "inout"
+P2_IO0 = "inout"
+P2_IO1 = "inout"
+P2_IO2 = "inout"
+P2_IO3 = "inout"
+P2_IO4 = "inout"
+P2_IO5 = "inout"
+P2_IO6 = "inout"
+P2_IO7 = "inout"
+
+[register]
+CR = { offset = 0x00, reset = 0x0000_0000 }
+P1CR = { offset = 0x04, reset = 0x0301_0111 }
+P2CR = { offset = 0x08, reset = 0x0705_0333 }

@@ -11,6 +11,7 @@ use microsim_loader::{EM_ARM, Segment, elf_parse};
 use super::*;
 use crate::stm32u545::{Config, Param, Standalone, device};
 
+mod large;
 mod options;
 mod otp;
 mod power_down;

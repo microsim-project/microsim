@@ -10,9 +10,10 @@ use microsim_core::{Fault, Lines};
 use microsim_loader::{EM_ARM, elf_parse};
 
 use super::*;
-use crate::comp::tests::output_set;
-use crate::rcc::u5::tests::{chip, pass, refusal_of};
-use crate::stm32u545::{Standalone, device};
+use crate::comp::tests::output_set_of;
+use crate::rcc::u5::tests::{chip, of, pass, refusal_of};
+use crate::stm32u545::{Config, Standalone, device};
+use crate::stm32u585;
 
 const EXTI: u32 = 0x4602_2000;
 const AHB2ENR1: u32 = 0x4602_0C8C;
@@ -183,31 +184,34 @@ fn seccfgr_and_lockr_stay_0_without_trustzone() {
     }
 }
 
-/// Tables 186 and 189: line 17 is COMP1's output, whose vector is 72. RM0456
+/// Tables 186 and 189: line 17 is COMP1's output and line 18 COMP2's, and both
+/// have the vector 72. RM0456
 /// rev 7 section 37.6: "select the rising, falling or both edges sensitivity".
 #[test]
-fn an_edge_of_comp1_requests_its_vector() {
+fn an_edge_of_a_comparator_requests_their_vector() {
     const COMP: u32 = 72;
     let requests = |mcu: &mut Standalone| {
         pass(mcu, Time::from_us(2));
         let cycle = mcu.cycles();
         mcu.chip.io.interrupts(cycle).iter().any(|irq| irq == COMP)
     };
-    for (trigger, pending, high) in [(reg::RTSR1, reg::RPR1, true), (reg::FTSR1, reg::FPR1, false)]
+    let edges = [(reg::RTSR1, reg::RPR1, true), (reg::FTSR1, reg::FPR1, false)];
+    for (number, (trigger, pending, high)) in edges.iter().flat_map(|&edge| [(1, edge), (2, edge)])
     {
-        let mut mcu = chip();
-        output_set(&mut mcu, !high);
-        write(&mut mcu, trigger, 1 << 17).unwrap();
-        write(&mut mcu, reg::IMR1, 1 << 17).unwrap();
+        let mut mcu = of(Config::new(stm32u585::device()).skip_start_up());
+        let line = 1 << (16 + number);
+        output_set_of(&mut mcu, number, !high);
+        write(&mut mcu, trigger, line).unwrap();
+        write(&mut mcu, reg::IMR1, line).unwrap();
         assert!(!requests(&mut mcu));
-        output_set(&mut mcu, high);
+        output_set_of(&mut mcu, number, high);
         assert!(requests(&mut mcu));
-        assert_eq!(read(&mut mcu, pending), 1 << 17);
-        write(&mut mcu, pending, 1 << 17).unwrap();
+        assert_eq!(read(&mut mcu, pending), line);
+        write(&mut mcu, pending, line).unwrap();
         assert!(!requests(&mut mcu));
-        output_set(&mut mcu, !high);
+        output_set_of(&mut mcu, number, !high);
         assert!(!requests(&mut mcu), "the other edge");
-        write(&mut mcu, reg::SWIER1, 1 << 17).unwrap();
+        write(&mut mcu, reg::SWIER1, line).unwrap();
         assert!(requests(&mut mcu), "the software trigger");
     }
 }
@@ -251,7 +255,7 @@ fn a_button_wakes_firmware_through_exti13() {
             bx lr
         "
     );
-    let mut mcu = Standalone::new(crate::Config::new(device()).skip_start_up()).unwrap();
+    let mut mcu = Standalone::new(Config::new(device()).skip_start_up()).unwrap();
     mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
     let button = button(&mut mcu);
     write(&mut mcu, reg::RTSR1, 1 << 13).unwrap();

@@ -10,6 +10,8 @@ use crate::clocks::TOO_FAST;
 use crate::stm32u545::{PART, Standalone, device};
 use crate::{Config, Param};
 
+mod u585;
+
 /// RM0456 rev 7 table 6.
 const PWR: u32 = 0x4602_0800;
 const RCC: u32 = 0x4602_0C00;

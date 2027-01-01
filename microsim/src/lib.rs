@@ -33,7 +33,7 @@
 //! | `stm32f3` | `stm32`     | the STM32F303 (turns on `armv7m`) |
 //! | `stm32f4` | `stm32`     | the STM32F411 (turns on `armv7m`) |
 //! | `stm32g0` | `stm32`     | the STM32G071 (turns on `armv6m`) |
-//! | `stm32u5` | `stm32`     | the STM32U535 and STM32U545 (turns on `armv8m`) |
+//! | `stm32u5` | `stm32`     | the STM32U535, STM32U545, STM32U575 and STM32U585 (turns on `armv8m`) |
 //! | `py32`    | `py32`      | Puya PY32 chips (turns on `armv6m`)              |
 //! | `ch32`    | `ch32`      | WCH CH32V chips: the CH32V003 (turns on `qingke`) |
 //! | `msp430`  | `msp430`    | the MSP430 core, a bare machine and two chips |

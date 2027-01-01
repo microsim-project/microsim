@@ -10,6 +10,8 @@ use crate::dma::u5::tests::{GPDMA, channel};
 use crate::rcc::u5::tests::{chip, pass, refusal_of};
 use crate::stm32u545::{Config, PART, Param, Standalone, device};
 
+mod sram3;
+
 const RAMCFG: u32 = 0x4002_6000;
 const RCC: u32 = 0x4602_0C00;
 const RCC_ICSCR1: u32 = RCC + 0x08;

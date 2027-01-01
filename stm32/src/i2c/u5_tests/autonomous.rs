@@ -8,7 +8,8 @@ use microsim_core::sim::net::{Drive, Electrical, Element};
 use microsim_core::units::Resistance;
 
 use super::*;
-use crate::comp::tests::output_set;
+use crate::comp::tests::output_set_of;
+use crate::stm32u585;
 use crate::trigger::tests::rtc_start;
 
 /// EXTI_EXTICR1 and up: section 23.6.8.
@@ -118,12 +119,14 @@ fn trigsel_selects_the_trigger() {
             b.wait(3);
             assert!(b.started(), "{:#x} {id}", i2c.base);
         }
-        let mut b = bench(&i2c);
-        output_set(&mut b.mcu, false);
-        armed(&mut b, trigger(8));
-        output_set(&mut b.mcu, true);
-        b.wait(3);
-        assert!(b.started(), "{:#x} COMP1", i2c.base);
+        for (number, id) in [(1, 8), (2, 9)] {
+            let mut b = bench_on(stm32u585::device(), &i2c);
+            output_set_of(&mut b.mcu, number, false);
+            armed(&mut b, trigger(id));
+            output_set_of(&mut b.mcu, number, true);
+            b.wait(3);
+            assert!(b.started(), "{:#x} COMP{number}", i2c.base);
+        }
         for (id, before, after) in [(10, 100, 1_100), (11, 1, 3)] {
             let mut b = bench(&i2c);
             rtc_start(&mut b.mcu);
