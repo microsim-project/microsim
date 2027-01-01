@@ -251,6 +251,15 @@ impl System {
 }
 
 impl Model for System {
+    /// The core looks at the clock and the reset of ASSIST_DEBUG.
+    fn peek(&self, offset: u32) -> Option<u32> {
+        match offset {
+            CPU_PERI_CLK_EN => Some(self.cpu_peri_clk_en),
+            CPU_PERI_RST_EN => Some(self.cpu_peri_rst_en),
+            _ => None,
+        }
+    }
+
     fn read(&mut self, offset: u32, bus: &mut BusCx) -> Result<u32, Refused> {
         Ok(match offset {
             CPU_PERI_CLK_EN => self.cpu_peri_clk_en,

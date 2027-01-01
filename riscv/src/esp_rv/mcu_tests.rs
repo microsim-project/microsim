@@ -24,11 +24,15 @@ const RESTART: u32 = 0x6000_3000;
 const WINDOW: u32 = 0x4300_0000;
 
 const MATRIX: u32 = 0x600C_2000;
-const PC_LOG: u32 = 0x600C_E044;
+const ASSIST: u32 = 0x600C_E000;
 const IRAM: u32 = 0x4038_0000;
 
 const A1: usize = 11;
 const A2: usize = 12;
+const A3: usize = 13;
+const A4: usize = 14;
+const A5: usize = 15;
+const A6: usize = 16;
 
 macro_rules! asm {
     ($text:literal) => {
@@ -262,7 +266,7 @@ fn chip_with_matrix(elf: &[u8]) -> (Standalone, NetId) {
     core.instruction_bus = Some((IRAM, IRAM + 0xFFF));
     let mut config = mcu::Config::new(core);
     config.matrix = Some(MATRIX);
-    config.pc_log = Some(PC_LOG);
+    config.assist = Some(mcu::AssistConfig { base: ASSIST, source: 54, gate: None });
     let mut builder = Builder::new("TEST", config, 1_000_000);
     builder.memory("flash", FLASH, 0x1000, false, 0xFF).memory("iram", IRAM, 0x1000, true, 0);
     chip_of(builder, elf, false)
@@ -530,21 +534,23 @@ fn an_edge_interrupt_is_cleared_in_the_controller() {
 }
 
 /// ESP32-C3 TRM 1.4, section 3.3.1: "The CPU can also access data via the
-/// instruction bus, but only in 4-byte aligned manner."
+/// instruction bus, but only in 4-byte aligned manner." The interrupt handler
+/// of esp-hal 1.3.0 loads bytes there all the same, which works on the chip.
 #[test]
-fn the_instruction_bus_takes_aligned_words_only() {
-    let stored = asm!("lui a0, 0x40380\nli a1, 7\nsw a1, 4(a0)\nlw a2, 4(a0)\nj .");
+fn the_instruction_bus_takes_aligned_loads_and_stores_of_words() {
+    let stored =
+        asm!("lui a0, 0x40380\nlui a1, 0x12345\nsw a1, 4(a0)\nlbu a2, 7(a0)\nlhu a3, 6(a0)\nj .");
     let (mut mcu, _) = chip_with_matrix(stored);
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
-    assert_eq!(mcu.cpu.x(A2), 7);
+    assert_eq!((mcu.cpu.x(A2), mcu.cpu.x(A3)), (0x12, 0x1234));
     let others = [
-        asm!("lui a0, 0x40380\nlb a1, 0(a0)"),
-        asm!("lui a0, 0x40380\nlhu a1, 2(a0)"),
+        asm!("lui a0, 0x40380\nlhu a1, 1(a0)"),
+        asm!("lui a0, 0x40380\nsh a1, 2(a0)"),
         asm!("lui a0, 0x40380\nlw a1, 2(a0)"),
         asm!("lui a0, 0x40380\nsb a1, 0(a0)"),
         asm!("lui a0, 0x40380\nsw a1, 1(a0)"),
     ];
-    let what = "an access to data on the instruction bus that is not an aligned word";
+    let what = "a misaligned load, or a store of less than a word, on the instruction bus";
     for elf in others {
         let fault = ComponentFault::Unpredictable { pc: FLASH + 4, what };
         assert_eq!(chip_with_matrix(elf).0.run(10), Err(in_u1(fault)));
@@ -674,4 +680,79 @@ fn the_pc_log_follows_the_pc_only_while_it_is_enabled() {
     ));
     mcu.run(30).unwrap();
     assert_eq!((mcu.cpu.x(A1), mcu.cpu.x(A2)), (FLASH + 0xC, 0));
+}
+
+/// ESP32-C3 TRM 1.4 section 17.3.2: "When the stack pointer exceeds the minimum
+/// or maximum threshold, Debug Assistant will record the PC pointer and
+/// generate an interrupt." Its source is 54 (table 8.3-1).
+#[test]
+fn an_sp_out_of_its_bounds_requests_an_interrupt() {
+    let (mut mcu, _) = chip_with_matrix(asm!(
+        "
+            lui s0, 0x600CE
+            lui s1, 0x600C2
+            li sp, 0x200
+            li t0, 0x100
+            sw t0, 0x38(s0)
+            li t0, 0x200
+            sw t0, 0x3C(s0)
+            li t0, 0x300
+            sw t0, 0x08(s0)
+            sw t0, 0x00(s0)
+            addi sp, sp, -0x100
+            lw a1, 0x04(s0)
+            j lower
+            .org 0x40
+        lower:
+            addi sp, sp, -1
+            lw a2, 0x04(s0)
+            lw a3, 0x40(s0)
+            lw a4, 0xFC(s1)
+            addi sp, sp, 1
+            sw t0, 0x0C(s0)
+            lw a5, 0x04(s0)
+            li sp, 0x201
+            lw a6, 0x04(s0)
+            j .
+        "
+    ));
+    mcu.run(100).unwrap();
+    let read = [A1, A2, A3, A4, A5, A6].map(|n| mcu.cpu.x(n));
+    // The bounds themselves are in them.
+    assert_eq!(read, [0, 1 << 8, FLASH + 0x40, 1 << (54 - 32), 0, 1 << 9]);
+}
+
+/// Registers 17.1 and 17.3 of the ESP32-C3 TRM 1.4: a bit for each bound
+/// enables its monitor, and another its interrupt.
+#[test]
+fn a_monitor_of_the_sp_is_off_until_it_is_enabled() {
+    let (mut mcu, _) = chip_with_matrix(asm!(
+        "
+            lui s0, 0x600CE
+            lui s1, 0x600C2
+            li sp, 0x200
+            li t0, 0x300
+            sw t0, 0x38(s0)
+            lw a1, 0x04(s0)
+            li t0, 0x200
+            sw t0, 0x00(s0)
+            lw a2, 0x04(s0)
+            li t0, 0x100
+            sw t0, 0x00(s0)
+            nop
+            lw a3, 0x04(s0)
+            lw a4, 0xFC(s1)
+            j .
+        "
+    ));
+    mcu.run(100).unwrap();
+    assert_eq!([A1, A2, A3, A4].map(|n| mcu.cpu.x(n)), [0, 0, 1 << 8, 0]);
+}
+
+/// The monitors of memory regions have no model.
+#[test]
+fn a_monitor_of_a_memory_region_is_a_fault() {
+    let (mut mcu, _) = chip_with_matrix(asm!("lui s0, 0x600CE\nli t0, 1\nsw t0, 0(s0)\nj ."));
+    let what = "a monitor of ASSIST_DEBUG other than those of the SP";
+    assert_eq!(mcu.run(100), Err(in_u1(ComponentFault::Unmodelled { what })));
 }

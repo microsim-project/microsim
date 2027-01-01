@@ -1,10 +1,11 @@
 //! The debug assistant (ASSIST_DEBUG). TRM 1.4 chapter 17.
 //!
-//! What has a model is the PC that it keeps at a reset of the CPU (section
-//! 17.3.3), which is part of the core, and the state of the CPU's debug mode.
-//! No debugger reaches the CPU over JTAG here, so it is never in it.
+//! The monitor of the SP (section 17.3.2) and the PC that it keeps at a reset
+//! of the CPU (section 17.3.3) are part of the core. What is here is the state
+//! of the CPU's debug mode. No debugger reaches the CPU over JTAG here, so it
+//! is never in it.
 //!
-//! The monitors of the SP and of memory, and the bus access log, have none:
+//! The monitors of memory regions and the bus access log have no model:
 //! touching one of their registers is a fault.
 
 use microsim_core::peripheral::BusCx;

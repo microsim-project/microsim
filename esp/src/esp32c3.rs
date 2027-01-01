@@ -367,8 +367,12 @@ impl Config {
         let (first, last) = external::WINDOWS[1];
         config.code.push(first..=last);
         config.matrix = Some(modelled(chip, "interrupt_core0")?.1);
-        // ASSIST_DEBUG_CORE_0_RCD_EN_REG (register 17.18).
-        config.pc_log = Some(modelled(chip, "assist_debug")?.1 + 0x44);
+        let (assist, base) = modelled(chip, "assist_debug")?;
+        let source = assist.interrupts.first().ok_or("its ASSIST_DEBUG has no interrupt")?.number;
+        // SYSTEM_CPU_PERI_CLK_EN_REG and SYSTEM_CPU_PERI_RST_EN_REG are the
+        // first registers of SYSTEM.
+        let gate = Some(modelled(chip, "system")?.1);
+        config.assist = Some(mcu::AssistConfig { base, source, gate });
         let mut builder = Builder::new(name, config, core.reset_hz);
         for (name, ram) in [("sram0", "sram0"), ("sram1", "sram1"), ("rtc_fast", "rtc_fast")] {
             let (start, size) = memory(chip, name)?;

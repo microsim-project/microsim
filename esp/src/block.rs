@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Cx, Registers as Behaviour};
-use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Signal, Size};
+use microsim_core::peripheral::{BusCx, MemoryMapped, PeekCx, Peripheral, Reset, Signal, Size};
 use microsim_core::sim::Time;
 use microsim_desc::Peripheral as Description;
 
@@ -143,6 +143,13 @@ pub(crate) trait Model: Clone + Send + 'static {
 
     fn write(&mut self, offset: u32, value: u32, bus: &mut BusCx) -> Result<(), Refused>;
 
+    /// What a read at `offset` gives, if only the core changes that and reading
+    /// does nothing else, for a register that the core looks at.
+    fn peek(&self, offset: u32) -> Option<u32> {
+        let _ = offset;
+        None
+    }
+
     /// The sources of the interrupt matrix that request an interrupt at
     /// `cycle`.
     fn interrupts(&self, cycle: u64) -> u64 {
@@ -226,6 +233,10 @@ pub(crate) fn lanes(word: u32, addr: u32, size: Size) -> u32 {
 }
 
 impl<M: Model> MemoryMapped for Block<M> {
+    fn peek(&self, addr: u32, size: Size, _: &PeekCx) -> Option<u32> {
+        self.model.peek((addr & !3) - self.names.base).map(|word| lanes(word, addr, size))
+    }
+
     fn read(&mut self, addr: u32, size: Size, bus: &mut BusCx) -> Result<u32, PeripheralFault> {
         if !self.is_reached(addr, bus)? {
             return Ok(0);

@@ -5,6 +5,7 @@
 //! The core runs RV32IMC. See [`cpu`] for what it does with the rest, and
 //! [`mcu`] for how a chip is built.
 
+mod assist;
 pub mod bare;
 mod counter;
 pub mod cpu;

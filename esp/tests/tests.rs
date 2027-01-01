@@ -4,6 +4,7 @@
 #![cfg(feature = "esp32c3")]
 
 mod apb_ctrl;
+mod assist_debug;
 mod boot;
 mod chip;
 mod clocks;

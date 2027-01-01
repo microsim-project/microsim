@@ -67,8 +67,8 @@ fn sram_0_and_the_rtc_memory_have_their_sizes() {
 /// Section 3.3.1: "The CPU can also access data via the instruction bus, but
 /// only in 4-byte aligned manner."
 #[test]
-fn the_instruction_bus_has_no_bytes() {
-    let mut mcu = chip(iram!("lui a0, 0x40380\nlw a1, 0(a0)\nlbu a1, 0(a0)"));
+fn the_instruction_bus_takes_no_store_of_a_byte() {
+    let mut mcu = chip(iram!("lui a0, 0x40380\nlw a1, 0(a0)\nsb a1, 0(a0)"));
     let Err(Fault::Component { fault: ComponentFault::Unpredictable { pc, .. }, .. }) =
         mcu.run(100)
     else {
