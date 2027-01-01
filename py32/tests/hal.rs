@@ -1,8 +1,10 @@
 //! Programs that drive the peripherals through Puya's HAL.
 //!
 //! Each checks what the HAL returns and reports on USART1, or UART1 on the
-//! PY32F032. The tests work at the pins, with that console among them. Rebuild
-//! the programs with `tests/hal/build.sh`.
+//! PY32F032 and the PY32L090. The tests work at the pins, with that console
+//! among them. Rebuild the programs with `tests/hal/build.sh`.
+
+mod l090;
 
 use microsim_core::chip::oscillator;
 use microsim_core::sim::net::{Crystal, Drive, DriverId, Electrical, Element, Level, NetId};
@@ -60,6 +62,10 @@ struct Board {
     bench: ComponentId,
     /// The pins of the console, TX and RX.
     console: [&'static str; 2],
+    /// Those of SPI1: NSS, SCK, MOSI and MISO.
+    spi: [&'static str; 4],
+    /// Those of the I2C, SCL and SDA.
+    i2c: [&'static str; 2],
 }
 
 impl Board {
@@ -83,7 +89,13 @@ impl Board {
         mcu.volts_set(3.3);
         let bench = mcu.sim.component_add("bench", None);
         mcu.sim.rails_set(bench, mcu.rails);
-        Board { mcu, bench, console: ["PA2", "PA3"] }
+        Board {
+            mcu,
+            bench,
+            console: ["PA2", "PA3"],
+            spi: ["PA4", "PA5", "PA7", "PA6"],
+            i2c: ["PB6", "PB7"],
+        }
     }
 
     fn f030(program: &str) -> Board {
@@ -299,7 +311,8 @@ fn edges_and_delays(mut b: Board) {
     // Low as an output, the four edges, and off.
     assert_eq!(levels, [low, high, low, high, low, Level::Floating]);
     let blinks = b.changes("PA5", Time::from_ms(4));
-    for pair in blinks[2..11].windows(2) {
+    let first = blinks.iter().position(|&(_, level)| level == Level::High).unwrap();
+    for pair in blinks[first + 1..first + 10].windows(2) {
         assert_near(us(pair[1].0 - pair[0].0), 3_000.0, 20.0);
     }
 }
@@ -380,7 +393,7 @@ fn the_py32f040_es_spi_works_a_flash() {
 
 #[track_caller]
 fn work_a_flash(mut b: Board) {
-    b.flash_add(["PA4", "PA5", "PA7", "PA6"]);
+    b.flash_add(b.spi);
     b.run(Time::from_ms(20), |_, mut console| async move {
         // W25Q16JV data sheet revision M section 8.1.1: EFh, and 15h for 16
         // Mbit.
@@ -422,7 +435,7 @@ fn the_py32f040_es_i2c_works_an_eeprom() {
 
 #[track_caller]
 fn work_an_eeprom(mut b: Board) {
-    let eeprom = b.add_eeprom("PB6", "PB7");
+    let eeprom = b.add_eeprom(b.i2c[0], b.i2c[1]);
     b.run(Time::from_ms(60), |_, mut console| async move {
         for line in ["polled", "interrupt", "dma"] {
             console.expect(line).await;
@@ -475,8 +488,8 @@ fn the_py32f040_e_answers_on_both_buses() {
 
 #[track_caller]
 fn ask_a_target(mut b: Board) {
-    let [cs, clk, di, r#do] = ["PA4", "PA5", "PA7", "PA6"].map(|name| b.pin(name));
-    let [scl, sda] = ["PB6", "PB7"].map(|name| b.pin(name));
+    let [cs, clk, di, r#do] = b.spi.map(|name| b.pin(name));
+    let [scl, sda] = b.i2c.map(|name| b.pin(name));
     let mut bench = b.mcu.sim.build(b.bench);
     let spi = spi::testing::Controller::on(&mut bench, spi::Pins { cs, clk, di, r#do });
     let i2c = i2c::testing::Controller::on(&mut bench, i2c::Pins { scl, sda });
@@ -1268,7 +1281,11 @@ fn can_exchanges_messages(mut b: Board) {
 /// the LSI's 32.768 kHz.
 #[test]
 fn the_py32f032s_usart_and_lpuart_work_with_each_other() {
-    let mut b = Board::f032_wired("ports", &[["PB6", "PA15"], ["PA4", "PB7"]]);
+    ports_talk(Board::f032_wired("ports", &[["PB6", "PA15"], ["PA4", "PB7"]]));
+}
+
+#[track_caller]
+fn ports_talk(mut b: Board) {
     b.run(Time::from_ms(120), |_, mut console| async move {
         console.expect("dma").await;
         console.expect("interrupt").await;

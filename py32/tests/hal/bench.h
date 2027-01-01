@@ -1,7 +1,7 @@
 // What the programs share: the HAL, a console and checks.
 #pragma once
 
-#ifdef PY32L020x5
+#if defined(PY32L020x5) || defined(PY32L090xC)
 #include "py32l0xx_hal.h"
 #else
 #include "py32f0xx_hal.h"
@@ -56,11 +56,13 @@
 #define PCLK_DIVIDER RCC_HCLK_DIV1
 #elif defined(PY32F032x8)
 #include "py32f032_names.h"
+#elif defined(PY32L090xC)
+#include "py32l090_names.h"
 #else
 #define CONSOLE_PINS (GPIO_PIN_2 | GPIO_PIN_3)
 #endif
 
-// The PY32F032's console is its UART1.
+// The console of the PY32F032 and the PY32L090 is their UART1.
 #ifndef CONSOLE
 #define CONSOLE USART1
 #define CONSOLE_AF GPIO_AF1_USART1
@@ -71,13 +73,42 @@
 #define CONSOLE_DMA_RX DMA_CHANNEL_MAP_USART1_RX
 #endif
 
+#ifndef CONSOLE_PORT
+#define CONSOLE_PORT GPIOA
+#endif
+
+// The last port of those with more than ports A to C.
+#ifndef LAST_PORT
+#define LAST_PORT GPIOF
+#define LAST_PORT_CLK_ENABLE __HAL_RCC_GPIOF_CLK_ENABLE
+#endif
+
+// The pins of SPI1, and those of the I2C, on port B.
+#ifndef SPI1_PORT
+#define SPI1_PORT GPIOA
+#define SPI1_NSS GPIO_PIN_4
+#define SPI1_SCK GPIO_PIN_5
+#define SPI1_MISO GPIO_PIN_6
+#define SPI1_MOSI GPIO_PIN_7
+#define SPI1_AF GPIO_AF0_SPI1
+#endif
+#ifndef I2C_BUS_PINS
+#define I2C_BUS_PINS (GPIO_PIN_6 | GPIO_PIN_7)
+#endif
+
+// What a CRC_HandleTypeDef needs beside its instance.
+#ifndef CRC_DEFAULTS
+#define CRC_DEFAULTS
+#endif
+
 // The regulator in Stop mode, for HAL_PWR_EnterSTOPMode.
 #ifndef STOP_REGULATOR
 #define STOP_REGULATOR PWR_LOWPOWERREGULATOR_ON
 #endif
 
 // The console: at 115200 Bd, on PA2 and PA3 (PA3 and PA2 on the
-// PY32F002B and the PY32L020, PA9 and PA10 on the PY32F040 and the PY32F072).
+// PY32F002B and the PY32L020, PA9 and PA10 on the PY32F040 and the PY32F072, PB14 and PB13
+// on the PY32L090).
 extern UART_HandleTypeDef console;
 
 // HAL_Init, the fastest clock that the chip makes itself, and the console.

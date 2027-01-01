@@ -1,5 +1,5 @@
-// Reads a W25Q16JV on SPI1 (PA5 to PA7, with /CS on PA4): polled, by
-// interrupt and by DMA.
+// Reads a W25Q16JV on SPI1 (PA5 to PA7 with /CS on PA4, or PD1 to PD3 with PD0 on the
+// PY32L090): polled, by interrupt and by DMA.
 #include "bench.h"
 
 #include <string.h>
@@ -26,7 +26,7 @@ void HAL_SPI_TxRxCpltCallback(SPI_HandleTypeDef *of) {
 }
 
 static void select(int selected) {
-    HAL_GPIO_WritePin(GPIOA, GPIO_PIN_4, selected ? GPIO_PIN_RESET : GPIO_PIN_SET);
+    HAL_GPIO_WritePin(SPI1_PORT, SPI1_NSS, selected ? GPIO_PIN_RESET : GPIO_PIN_SET);
 }
 
 int main(void) {
@@ -35,11 +35,11 @@ int main(void) {
     static const char expected[] = "Microsim";
     uint8_t instruction = 0x9F, id[3];
     start();
-    setup(GPIOA, GPIO_PIN_4, GPIO_MODE_OUTPUT_PP, GPIO_NOPULL, 0);
+    setup(SPI1_PORT, SPI1_NSS, GPIO_MODE_OUTPUT_PP, GPIO_NOPULL, 0);
     select(0);
     // The clock keeps its idle level while the HAL has the SPI off.
-    setup(GPIOA, GPIO_PIN_5, GPIO_MODE_AF_PP, GPIO_PULLDOWN, GPIO_AF0_SPI1);
-    setup(GPIOA, GPIO_PIN_6 | GPIO_PIN_7, GPIO_MODE_AF_PP, GPIO_PULLUP, GPIO_AF0_SPI1);
+    setup(SPI1_PORT, SPI1_SCK, GPIO_MODE_AF_PP, GPIO_PULLDOWN, SPI1_AF);
+    setup(SPI1_PORT, SPI1_MISO | SPI1_MOSI, GPIO_MODE_AF_PP, GPIO_PULLUP, SPI1_AF);
     spi.Instance = SPI1;
     spi.Init.Mode = SPI_MODE_MASTER;
     spi.Init.Direction = SPI_DIRECTION_2LINES;

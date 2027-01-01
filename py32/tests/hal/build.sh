@@ -28,6 +28,8 @@ fetch PY32L020_Firmware dc5935d4960b730671c867e3edd9b70762a133a6 Drivers
 fetch PY32F031_Firmware 96600bee4f613e2971e260aa7f5e2a55a724b04e Drivers
 # Release 0.5.6.
 fetch PY32F032_Firmware 36cb236dc170000e7d4fa8b5605710e40c76bde7 Drivers
+# Release 0.5.9.
+fetch PY32L090_Firmware e5bc609e6a8c1a3965325868725f5890b1c41f1c Drivers
 # Releases 1.1.1.
 fetch PY32F040_Firmware 3a3e586720fcca21d59ecb04bc9cf3c95261cd6e Drivers
 fetch PY32F040E_Firmware dadb69bf9b2e00257dbbbba56e434c2c38bca182 Drivers
@@ -78,6 +80,9 @@ build py32f003 PY32F003x8 64K 8K $F0 tour
 build py32f002a PY32F002Ax5 20K 3K $F0 tour
 build py32f002b PY32F002Bx5 24K 3K PY32F002B_Firmware PY32F002B_HAL_Driver tour
 build py32l020 PY32L020x5 24K 3K PY32L020_Firmware PY32L020_HAL_Driver tour deep
+# In 8 KB, as Stop 1 and Stop 3 switch the rest of the SRAM off.
+build py32l090 PY32L090xC 256K 8K PY32L090_Firmware PY32L090_HAL_Driver \
+    gpio uart ports spi i2c target pulses senses modes storage panel
 # cherry REPOSITORY: MIDDLEWARE for its CherryUSB.
 cherry() {
     folder=$SOURCE/$1/Middlewares/Third_Party/CherryUSB

@@ -1,5 +1,5 @@
-// The PY32F032's USART1 (PB6 and PB7) and LPUART1 (PA4 and PA15) with each other
-// on wires between the pins at 2400 Bd, the LPUART on the LSI. The USART sends by
+// USART1 (PB6 and PB7 on the PY32F032, PB11 and PB12 on the PY32L090) and LPUART1
+// (PA4 and PA15, or PB8 and PB9) with each other on wires at 2400 Bd, the LPUART on the LSI. The USART sends by
 // DMA and receives by interrupt, and the LPUART the other way round.
 #include "bench.h"
 
@@ -61,8 +61,8 @@ int main(void) {
     };
     TRY(HAL_RCCEx_PeriphCLKConfig(&clock));
 
-    setup(GPIOB, GPIO_PIN_6 | GPIO_PIN_7, GPIO_MODE_AF_PP, GPIO_PULLUP, GPIO_AF0_USART1);
-    setup(GPIOA, GPIO_PIN_4 | GPIO_PIN_15, GPIO_MODE_AF_PP, GPIO_PULLUP, GPIO_AF6_LPUART1);
+    setup(GPIOB, USART1_PINS, GPIO_MODE_AF_PP, GPIO_PULLUP, USART1_AF);
+    setup(LPUART1_PORT, LPUART1_PINS, GPIO_MODE_AF_PP, GPIO_PULLUP, LPUART1_AF);
     __HAL_RCC_USART1_CLK_ENABLE();
     __HAL_RCC_LPUART1_CLK_ENABLE();
     usart.Instance = USART1;

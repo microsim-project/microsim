@@ -1,0 +1,62 @@
+// What the PY32L090's HAL has other names for than those of its relatives, and the
+// pins of the programs that they share.
+#pragma once
+
+// HAL_UART drives UART1 and UART2, and HAL_SCI its USARTs.
+#define CONSOLE UART1
+#define CONSOLE_PORT GPIOB
+#define CONSOLE_PINS (GPIO_PIN_13 | GPIO_PIN_14)
+#define CONSOLE_AF GPIO_AF11_UART1
+#define CONSOLE_CLK_ENABLE __HAL_RCC_UART1_CLK_ENABLE
+#define CONSOLE_IRQn UART1_LPUART1_IRQn
+#define CONSOLE_IRQHandler UART1_LPUART1_IRQHandler
+#define CONSOLE_DMA_TX DMA_CHANNEL_MAP_UART1_TX
+#define CONSOLE_DMA_RX DMA_CHANNEL_MAP_UART1_RX
+
+#define USART1_PINS (GPIO_PIN_11 | GPIO_PIN_12)
+#define USART1_AF GPIO_AF11_USART1
+#define LPUART1_PORT GPIOB
+#define LPUART1_PINS (GPIO_PIN_8 | GPIO_PIN_9)
+#define LPUART1_AF GPIO_AF12_LPUART1
+#define LPUART1_IRQn UART1_LPUART1_IRQn
+#define LPUART1_IRQHandler UART1_LPUART1_IRQHandler
+
+#define PLL_MULTIPLIER RCC_PLL_MUL9
+#define PCLK_DIVIDER RCC_HCLK_DIV1
+#define RCC_CLOCKTYPE_PCLK1 RCC_CLOCKTYPE_PCLK
+#define APB1CLKDivider APBCLKDivider
+
+#define DMA_PINC_DISABLE DMA_PADDR_FIX
+#define DMA_MINC_ENABLE DMA_MADDR_INC
+#define DMA_PRIORITY_HIGH DMA_PRIORITY_2
+#define DMA1_Channel1_IRQn DMA_Channel1_IRQn
+#define DMA1_Channel1_IRQHandler DMA_Channel1_IRQHandler
+#define DMA1_Channel2_IRQn DMA_Channel2_3_IRQn
+#define DMA1_Channel2_IRQHandler DMA_Channel2_3_IRQHandler
+#define DMA1_Channel2_3_IRQn DMA_Channel2_3_IRQn
+#define DMA1_Channel2_3_IRQHandler DMA_Channel2_3_IRQHandler
+
+#define LAST_PORT GPIOD
+#define LAST_PORT_CLK_ENABLE __HAL_RCC_GPIOD_CLK_ENABLE
+#define SPI1_PORT GPIOD
+#define SPI1_NSS GPIO_PIN_0
+#define SPI1_SCK GPIO_PIN_1
+#define SPI1_MISO GPIO_PIN_2
+#define SPI1_MOSI GPIO_PIN_3
+#define SPI1_AF GPIO_AF11_SPI1
+
+#define I2C I2C1
+#define I2C_BUS_PINS (GPIO_PIN_4 | GPIO_PIN_5)
+#define GPIO_AF6_I2C GPIO_AF4_I2C1
+#define __HAL_RCC_I2C_CLK_ENABLE __HAL_RCC_I2C1_CLK_ENABLE
+#define DMA_CHANNEL_MAP_I2C_TX DMA_CHANNEL_MAP_I2C1_TX
+#define DMA_CHANNEL_MAP_I2C_RX DMA_CHANNEL_MAP_I2C1_RX
+
+#define CRC_DEFAULTS \
+    .Init = {.DefaultPolynomialUse = DEFAULT_POLYNOMIAL_ENABLE, \
+             .DefaultInitValueUse = DEFAULT_INIT_VALUE_ENABLE}, \
+    .InputDataFormat = CRC_INPUTDATA_FORMAT_WORDS
+
+#define OB_WRP_SECTOR_15 OB_WRP_BANK0_SECTOR_15
+// The HAL declares the first and defines the second.
+#define HAL_FLASH_OBGetConfig HAL_FLASHEx_OBGetConfig

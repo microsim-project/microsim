@@ -16,7 +16,7 @@ int main(void) {
     TRY(HAL_FLASH_Unlock());
     if (options.WRPSector & OB_WRP_SECTOR_15) {
         say("protected\n");
-#ifdef PY32F032x8
+#if defined(PY32F032x8) || defined(PY32L090xC)
         EXPECT(HAL_FLASH_Program(FLASH_TYPEPROGRAM_PAGE, SECTOR + FLASH_PAGE_SIZE, page)
                == HAL_ERROR);
         EXPECT(HAL_FLASH_GetError() == HAL_FLASH_ERROR_WRP);
@@ -43,7 +43,7 @@ int main(void) {
     EXPECT(*(volatile uint32_t *)(SECTOR + FLASH_PAGE_SIZE) == 0xFFFFFFFF);
     say("programmed\n");
 
-    CRC_HandleTypeDef crc = {.Instance = CRC};
+    CRC_HandleTypeDef crc = {.Instance = CRC, CRC_DEFAULTS};
     __HAL_RCC_CRC_CLK_ENABLE();
     TRY(HAL_CRC_Init(&crc));
     report("crc", HAL_CRC_Calculate(&crc, page, FLASH_PAGE_SIZE / 4));

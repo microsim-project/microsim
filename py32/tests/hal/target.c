@@ -1,6 +1,6 @@
 // A target on both buses, by interrupt: it takes four bytes and then gives them
 // back plus one. First on SPI1 (PA4 to PA7), and then on the I2C at 0x42 (PB6
-// and PB7).
+// and PB7). The PY32L090 has other pins: see its names.
 #include "bench.h"
 
 static SPI_HandleTypeDef spi;
@@ -46,8 +46,8 @@ static void increment(void) {
 int main(void) {
     static uint8_t zeros[4], ignored[4];
     start();
-    setup(GPIOA, GPIO_PIN_4 | GPIO_PIN_5 | GPIO_PIN_6 | GPIO_PIN_7, GPIO_MODE_AF_PP, GPIO_NOPULL,
-          GPIO_AF0_SPI1);
+    setup(SPI1_PORT, SPI1_NSS | SPI1_SCK | SPI1_MISO | SPI1_MOSI, GPIO_MODE_AF_PP, GPIO_NOPULL,
+          SPI1_AF);
     __HAL_RCC_SPI1_CLK_ENABLE();
     spi.Instance = SPI1;
     spi.Init.Mode = SPI_MODE_SLAVE;
@@ -68,7 +68,7 @@ int main(void) {
     say("next\n");
     AWAIT(finished);
 
-    setup(GPIOB, GPIO_PIN_6 | GPIO_PIN_7, GPIO_MODE_AF_OD, GPIO_PULLUP, GPIO_AF6_I2C);
+    setup(GPIOB, I2C_BUS_PINS, GPIO_MODE_AF_OD, GPIO_PULLUP, GPIO_AF6_I2C);
     __HAL_RCC_I2C_CLK_ENABLE();
     i2c.Instance = I2C;
     i2c.Init.ClockSpeed = 100000;

@@ -39,8 +39,8 @@ void setup(GPIO_TypeDef *port, uint32_t pins, uint32_t mode, uint32_t pull, uint
         __HAL_RCC_GPIOC_CLK_ENABLE();
 #endif
 #if !defined(PY32F002Bx5) && !defined(PY32L020x5)
-    else if (port == GPIOF)
-        __HAL_RCC_GPIOF_CLK_ENABLE();
+    else if (port == LAST_PORT)
+        LAST_PORT_CLK_ENABLE();
 #endif
     GPIO_InitTypeDef init = {
         .Pin = pins,
@@ -74,7 +74,7 @@ void setup_dma(DMA_HandleTypeDef *dma, DMA_Channel_TypeDef *channel, uint32_t di
 }
 #endif
 
-// 72 MHz from the PLL on the PY32F031, the PY32F032 and the PY32F040, 48 MHz on others,
+// 72 MHz from the PLL on the PY32F031, F032 and F040 and the PY32L090, 48 MHz on others,
 // from the HSI on the PY32L020, or the HSI at 24 MHz without a PLL.
 static void fastest(void) {
     RCC_OscInitTypeDef oscillator = {
@@ -85,7 +85,7 @@ static void fastest(void) {
 #endif
 #if defined(PY32L020x5)
         .HSICalibrationValue = RCC_HSICALIBRATION_48MHz,
-#elif defined(PY32F032x8)
+#elif defined(PY32F032x8) || defined(PY32L090xC)
         .HSICalibrationValue = RCC_HSICALIBRATION_8MHz,
 #else
         .HSICalibrationValue = RCC_HSICALIBRATION_24MHz,
@@ -107,7 +107,7 @@ static void fastest(void) {
         .APB1CLKDivider = RCC_HCLK_DIV1,
     };
 #if defined(PY32F040xB) || defined(PY32F040ExB) || defined(PY32F031x8) \
-    || defined(PY32F032x8)
+    || defined(PY32F032x8) || defined(PY32L090xC)
     // PCLK at 36 MHz is the fastest that the PY32F040's I2C works at.
     clock.APB1CLKDivider = PCLK_DIVIDER;
     clock.SYSCLKSource = RCC_SYSCLKSOURCE_PLLCLK;
@@ -131,14 +131,14 @@ static void fastest(void) {
 void start(void) {
     TRY(HAL_Init());
     fastest();
-    setup(GPIOA, CONSOLE_PINS, GPIO_MODE_AF_PP, GPIO_PULLUP, CONSOLE_AF);
+    setup(CONSOLE_PORT, CONSOLE_PINS, GPIO_MODE_AF_PP, GPIO_PULLUP, CONSOLE_AF);
     CONSOLE_CLK_ENABLE();
     console.Instance = CONSOLE;
     console.Init.BaudRate = 115200;
     console.Init.WordLength = UART_WORDLENGTH_8B;
     console.Init.StopBits = UART_STOPBITS_1;
     console.Init.Parity = UART_PARITY_NONE;
-#ifndef PY32F032x8
+#if !defined(PY32F032x8) && !defined(PY32L090xC)
     console.Init.HwFlowCtl = UART_HWCONTROL_NONE;
     console.Init.Mode = UART_MODE_TX_RX;
 #endif

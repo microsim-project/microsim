@@ -90,6 +90,39 @@
     handler USART3_IRQHandler
     handler SQRT_IRQHandler
     handler CORDIC_IRQHandler
+#elif defined(PY32L090xC)
+    handler WWDG_IRQHandler                 @ 0
+    handler PVD_IRQHandler
+    handler RTC_TAMP_IRQHandler
+    handler FLASH_IRQHandler
+    handler RCC_IRQHandler
+    handler EXTI0_1_IRQHandler
+    handler EXTI2_3_IRQHandler
+    handler EXTI4_15_IRQHandler
+    handler LCD_IRQHandler                  @ 8
+    handler DMA_Channel1_IRQHandler
+    handler DMA_Channel2_3_IRQHandler
+    handler DMA_Channel4_7_IRQHandler
+    handler ADC_COMP_IRQHandler
+    handler TIM1_BRK_UP_TRG_COM_IRQHandler
+    handler TIM1_CC_IRQHandler
+    handler TIM2_IRQHandler
+    handler TIM3_IRQHandler                 @ 16
+    handler TIM6_DAC_LPTIM1_IRQHandler
+    handler TIM7_LPTIM2_IRQHandler
+    handler PWM_IRQHandler
+    handler TIM15_IRQHandler
+    handler TIM16_IRQHandler
+    handler TIM17_IRQHandler
+    handler I2C1_IRQHandler
+    handler I2C2_IRQHandler                 @ 24
+    handler SPI1_IRQHandler
+    handler SPI2_IRQHandler
+    handler USART1_IRQHandler
+    handler USART2_IRQHandler
+    handler UART1_LPUART1_IRQHandler
+    handler UART2_LPUART2_IRQHandler
+    .word 0
 #elif defined(PY32F032x8)
     handler WWDG_IRQHandler                 @ 0
     handler PVD_IRQHandler

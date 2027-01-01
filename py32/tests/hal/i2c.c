@@ -1,5 +1,5 @@
-// Writes and reads a 24LC256 on the I2C (PB6 and PB7) at 400 kHz: polled, by
-// interrupt and by DMA.
+// Writes and reads a 24LC256 on the I2C (PB6 and PB7, PB4 and PB5 on the PY32L090) at
+// 400 kHz: polled, by interrupt and by DMA.
 #include "bench.h"
 
 #include <string.h>
@@ -52,7 +52,7 @@ static void until_written(void) {
 int main(void) {
     uint8_t bytes[8];
     start();
-    setup(GPIOB, GPIO_PIN_6 | GPIO_PIN_7, GPIO_MODE_AF_OD, GPIO_PULLUP, GPIO_AF6_I2C);
+    setup(GPIOB, I2C_BUS_PINS, GPIO_MODE_AF_OD, GPIO_PULLUP, GPIO_AF6_I2C);
     __HAL_RCC_I2C_CLK_ENABLE();
     i2c.Instance = I2C;
     i2c.Init.ClockSpeed = 400000;
