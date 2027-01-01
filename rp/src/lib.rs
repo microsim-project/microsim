@@ -17,6 +17,8 @@ mod adc;
 pub mod blueprint;
 #[cfg(feature = "rp2350")]
 mod bootram;
+#[cfg(test)]
+mod both;
 mod brown_out;
 mod bus;
 mod busctrl;
@@ -24,7 +26,6 @@ mod chip_reset;
 mod clocks;
 #[cfg(feature = "rp2350")]
 mod coprocessors;
-#[cfg(feature = "rp2040")]
 mod dma;
 mod dreq;
 #[cfg(feature = "rp2350")]

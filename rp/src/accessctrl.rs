@@ -57,11 +57,14 @@ const NSU: u32 = 1 << 0;
 const NSP: u32 = 1 << 1;
 const SU: u32 = 1 << 2;
 const SP: u32 = 1 << 3;
+/// The bit that lets the DMA through, "in addition to the relevant
+/// security/privilege bits".
+const DMA: u32 = 1 << 6;
 
 /// "Any bus endpoint not in any of the above lists defaults to Secure access
 /// only" (section 10.6.2.1), and "Boot RAM is hardwired to permit Secure access
 /// only" (section 4.3).
-const SECURE: u32 = SP | SU;
+const SECURE: u32 = SP | SU | DMA;
 
 /// What ACCESSCTRL lets through to the peripherals, as after reset.
 #[derive(Clone, Debug)]
@@ -101,6 +104,20 @@ impl Filter {
             })
             .collect();
         Filter { own: range(own), permissions }
+    }
+
+    /// The addresses at which an access of the DMA is a bus error: "ACCESSCTRL
+    /// forbids DMA access to the addressed region, irrespective of privilege"
+    /// (section 12.6.7), for those of section 10.6.2.1 "with DMA access
+    /// forbidden by default".
+    ///
+    /// ACCESSCTRL's own registers are "always fully readable by the
+    /// processors", and "writes from the DMA, return a bus fault" (section
+    /// 10.6). What a read by the DMA returns it does not say, and here that is
+    /// a bus error too.
+    pub(crate) fn dma_refused(&self) -> Vec<RangeInclusive<u32>> {
+        let closed = self.permissions.iter().filter(|one| one.access & DMA == 0);
+        closed.map(|one| one.range.clone()).chain([self.own.clone()]).collect()
     }
 
     /// The fault with which an access with these rights ends, if it is refused:

@@ -15,8 +15,8 @@
 //! Not modelled, and faults: a write to WDATA before the core is ready, which
 //! sets ERR_WDATA_NOT_RDY, as the datasheet does not say what becomes of the
 //! word, and a write that takes the shift register over 32 bits, which "will
-//! silently drop data". No DMA has a model, so DMA_SIZE holds its value and
-//! does nothing.
+//! silently drop data". Its DREQ has no model, so DMA_SIZE holds its
+//! value and does nothing.
 
 use microsim_core::peripheral::{BusCx, Size};
 use sha2::block_api::compress256;

@@ -80,14 +80,14 @@ fn with(elf: &[u8]) -> Standalone {
 }
 
 /// The chip after it ran the program to its `b .`.
-fn run(elf: &[u8]) -> Standalone {
+pub(crate) fn run(elf: &[u8]) -> Standalone {
     let mut mcu = with(elf);
     assert_eq!(mcu.run(10_000), Ok(Stop::Halted));
     mcu
 }
 
 /// The registers of the chip's Cortex-M33.
-fn r(mcu: &Standalone) -> [u32; 13] {
+pub(crate) fn r(mcu: &Standalone) -> [u32; 13] {
     let cpu = mcu.cpu.cortex_m33().expect("the Cortex-M33 is in the socket");
     cpu.r[..13].try_into().unwrap()
 }
@@ -474,7 +474,7 @@ fn unprivileged_code_gets_a_bus_error_at_the_clocks() {
 }
 
 /// PRECISERR and BFARVALID of CFSR.
-const PRECISE: u32 = 1 << 9 | 1 << 15;
+pub(crate) const PRECISE: u32 = 1 << 9 | 1 << 15;
 
 /// Section 10.6, of ACCESSCTRL: "Writes with the upper 16 bits not equal to
 /// 0xacce both fail and return a bus fault".

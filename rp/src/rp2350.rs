@@ -91,6 +91,13 @@
 //! The ADC, which converts the voltages of the part's pins and of its
 //! temperature sensor.
 //!
+//! The DMA with its sixteen channels, paced by the DREQs of the peripherals
+//! above or its timers, its four interrupts and the sniffer. Its security
+//! levels and its memory protection unit are as after reset, and their
+//! registers have no model. ACCESSCTRL keeps it from the clocks, the power
+//! manager and what else section 10.6.2.1 lists: an access there is a bus
+//! error, which halts the channel.
+//!
 //! The random number generator TRNG with raw samples, which follow from the
 //! simulation's seed, and the SHA-256 accelerator.
 //!
@@ -171,6 +178,8 @@ use crate::bootram::{self, BootRam};
 use crate::bus::{Block, Bus, Modelled, Names, Unmodelled, check};
 use crate::clocks::gates::{self, To};
 use crate::clocks::{self, Clocks};
+use crate::dma::{self, Dma};
+use crate::dreq::{Dreq, Source};
 use crate::eppb::{self, Eppb};
 use crate::i2c::{self, I2c};
 use crate::io_bank::{self, IoBank};
@@ -506,7 +515,7 @@ impl Config {
         let revision = crate::revision_built(chip, self.revision, &self.rom, 2).map_err(refused)?;
         let from_a3 = revision.name != "A2";
         let setup = self.setup(&revision.name).map_err(refused)?;
-        let (socket, boot_arch) = (setup.socket.clone(), self.boot_arch);
+        let (socket, filter) = (setup.socket.clone(), setup.filter.clone());
         let hz = |symbol| crate::oscillator_hz(chip, &self.params, symbol, sim).map_err(refused);
         let (rosc_hz, lposc_hz) = (hz("fROSC")?, hz("fLPOSC")?);
         let characteristics =
@@ -548,19 +557,18 @@ impl Config {
                 _ => APB_SLOT,
             };
             let last = base + (size - 1);
-            let (range, oscillators) = ((base, last), [rosc_hz, lposc_hz]);
-            let (gpios, socket) = (gpios(chip, part).len(), &socket);
             let model = Model {
                 chip,
                 peripheral,
-                range,
+                range: (base, last),
                 from_a3,
-                oscillators,
-                gpios,
+                oscillators: [rosc_hz, lposc_hz],
+                gpios: gpios(chip, part).len(),
                 outputs,
                 adc: &adc,
-                socket,
-                boot_arch,
+                socket: &socket,
+                boot_arch: self.boot_arch,
+                filter: &filter,
             };
             model.add(sim, &mut builder, &mut domains)?;
             claimed.push(base..=last);
@@ -629,6 +637,7 @@ fn registers(kind: &str) -> Option<&'static [Modelled]> {
         "adc" => adc::REGISTERS,
         "bootram" => bootram::REGISTERS,
         "clocks" => clocks::variant::RP2350.registers,
+        "dma" => dma::RP2350.registers,
         "eppb" => eppb::REGISTERS,
         "i2c" => i2c::REGISTERS,
         "io_bank0" => io_bank0::RP2350_REGISTERS,
@@ -685,6 +694,8 @@ struct Model<'a> {
     /// the chip starts with.
     socket: &'a Arc<Socket>,
     boot_arch: Architecture,
+    /// What ACCESSCTRL lets through.
+    filter: &'a Filter,
 }
 
 /// The outputs of peripherals that the pads follow, nets inside the chip.
@@ -701,6 +712,8 @@ struct Outputs {
     spi: [spi::Outputs; 2],
     /// The I2Cs' SCL and SDA, and their DREQs.
     i2c: [i2c::Outputs; 2],
+    /// The DREQ of the ADC.
+    adc: Dreq,
 }
 
 /// The peripherals of the clock domains that are not the chip's own.
@@ -719,7 +732,27 @@ impl Outputs {
         let uart_rx = ["UART0_RX", "UART1_RX"].map(|name| sim.net_add(name));
         let spi = [0, 1].map(|index| spi::Outputs::new(sim, index, spi::TX_RELEASED));
         let i2c = [0, 1].map(|index| i2c::Outputs::new(sim, index));
-        Outputs { xip, pwm: pwm::Outputs::new(sim), uart, uart_rx, spi, i2c }
+        let (pwm, adc) = (pwm::Outputs::new(sim), adc::dreq(sim));
+        Outputs { xip, pwm, uart, uart_rx, spi, i2c, adc }
+    }
+
+    /// The DREQs in the order of table 1254.
+    fn dreqs(&self) -> Vec<Source> {
+        let mut all = vec![Source::Unmodelled("a DMA channel paced by a DREQ of a PIO block"); 24];
+        all.extend(self.spi.iter().flat_map(|spi| Source::pair(spi.dreqs)));
+        all.extend(self.uart.iter().flat_map(|uart| Source::pair(uart.dreqs)));
+        all.extend(self.pwm.wraps.map(Source::Pulse));
+        all.extend(self.i2c.iter().flat_map(|i2c| Source::pair(i2c.dreqs)));
+        all.push(Source::Rx(self.adc));
+        all.extend([
+            Source::Unmodelled("a DMA channel paced by DREQ_XIP_STREAM"),
+            Source::Unmodelled("a DMA channel paced by DREQ_XIP_QMITX"),
+            Source::Unmodelled("a DMA channel paced by DREQ_XIP_QMIRX"),
+            Source::Unmodelled("a DMA channel paced by DREQ_HSTX"),
+            Source::Unmodelled("a DMA channel paced by DREQ_CORESIGHT"),
+            Source::Unmodelled("a DMA channel paced by DREQ_SHA256"),
+        ]);
+        all
     }
 }
 
@@ -744,7 +777,7 @@ impl Model<'_> {
                 let [interrupt] = self.interrupts();
                 let variant = if self.gpios == 48 { &adc::RP2350B } else { &adc::RP2350A };
                 let (supply, temperature) = self.adc.clone();
-                let adc = Adc::new(variant, interrupt, supply, temperature, adc::dreq(sim));
+                let adc = Adc::new(variant, interrupt, supply, temperature, self.outputs.adc);
                 let adc = Async::new(self.bus(names, adc), adc::run);
                 domains.adc = Some(builder.peripheral(name, base, last, adc));
             }
@@ -759,6 +792,7 @@ impl Model<'_> {
                 let clocks = Clocks::new(&clocks::variant::RP2350, interrupt, wires);
                 self.on_bus(names, clocks, builder);
             }
+            "dma" => self.dma(names, builder),
             "eppb" => self.on_bus(names, Eppb(self.socket.clone()), builder),
             "io_bank0" | "io_qspi" | "pads_bank0" | "pads_qspi" => self.pins(names, sim, builder),
             "otp" => {
@@ -810,6 +844,18 @@ impl Model<'_> {
             }
         }
         Ok(())
+    }
+
+    /// Add the DMA, with the DREQs of the peripherals.
+    fn dma(&self, names: Names, builder: &mut Builder) {
+        let wires = dma::Wires {
+            interrupts: self.interrupts::<4>().into(),
+            dreqs: self.outputs.dreqs().into(),
+            refused: self.filter.dma_refused().into(),
+        };
+        let dma = Async::new(self.bus(names, Dma::new(&dma::RP2350, wires)), dma::run);
+        let (base, last) = self.range;
+        builder.peripheral(&self.peripheral.name, base, last, dma);
     }
 
     /// Add a UART, an SPI or an I2C, of which there are two each.

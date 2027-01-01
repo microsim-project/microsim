@@ -18,6 +18,8 @@ mod rp2350_cores;
 #[cfg(feature = "rp2350")]
 mod rp2350_description;
 #[cfg(feature = "rp2350")]
+mod rp2350_dma;
+#[cfg(feature = "rp2350")]
 mod rp2350_flash;
 #[cfg(feature = "rp2350")]
 mod rp2350_gpio;

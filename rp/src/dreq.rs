@@ -198,3 +198,33 @@ impl Pulse {
         nets.level(self.served.0) == Level::High
     }
 }
+
+/// What a DREQ of the chip's table is, as the DMA sees it.
+#[derive(Clone, Copy)]
+pub(crate) enum Source {
+    /// A FIFO that channels write to, which offers the words it has room for.
+    Tx(Dreq),
+    /// A FIFO that channels read, which offers the words it holds.
+    Rx(Dreq),
+    /// The wraps of a PWM slice.
+    Pulse(Pulse),
+    /// One without a model, and what a channel paced by it meets.
+    Unmodelled(&'static str),
+}
+
+impl Source {
+    /// Those of a FIFO each way, the transmitter's first.
+    pub(crate) fn pair([tx, rx]: [Dreq; 2]) -> [Source; 2] {
+        [Source::Tx(tx), Source::Rx(rx)]
+    }
+
+    /// For the DMA: say whether a busy channel is paced by the DREQ, when
+    /// that changes.
+    pub(crate) fn serve(&self, served: bool, cx: &mut BusCx) {
+        match self {
+            Source::Tx(dreq) | Source::Rx(dreq) => dreq.serve(served, cx),
+            Source::Pulse(pulse) => pulse.serve(served, cx),
+            Source::Unmodelled(_) => {}
+        }
+    }
+}

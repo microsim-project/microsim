@@ -330,6 +330,7 @@ size = 0x1000
 
 [peripheral.DMA]
 kind = "dma"
+checked = true
 base = 0x5000_0000
 size = 0x1000
 interrupts = { IRQ_0 = 10, IRQ_1 = 11, IRQ_2 = 12, IRQ_3 = 13 }

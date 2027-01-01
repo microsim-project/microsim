@@ -90,7 +90,7 @@ use crate::chip_reset::{self, ChipReset};
 use crate::clocks::gates::{self, Gated, To};
 use crate::clocks::{self, Clocks};
 use crate::dma::{self, Dma};
-use crate::dreq::Dreq;
+use crate::dreq::{Dreq, Source};
 use crate::fixed::{self, FIXED};
 use crate::i2c::{self, I2c};
 use crate::io_bank::IoBank;
@@ -665,21 +665,36 @@ fn pwm_add(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
     cx.on_clk_sys.push((gate, id, range.0));
 }
 
-/// Add the DMA, with its interrupts IRQ_0 and IRQ_1, and the DREQs of the
-/// peripherals with a model, numbered as table 120 has them.
+/// Add the DMA, with its interrupts IRQ_0 and IRQ_1.
 fn dma_add(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
-    let interrupts =
-        rules.interrupts[..].try_into().expect("the DMA's description has two interrupts");
-    let dreqs = std::array::from_fn(|dreq| match dreq {
-        0..16 => cx.dreqs[dreq / 8][dreq % 8],
-        16..20 => cx.spi[(dreq - 16) / 2].dreqs[dreq % 2],
-        20..24 => cx.uart[(dreq - 20) / 2].dreqs[dreq % 2],
-        24..28 => cx.i2c[(dreq - 24) / 2].dreqs[dreq % 2],
-        _ => cx.adc.1,
-    });
-    let block = Dma::new(interrupts, dreqs, cx.pwm.wraps);
+    let wires = dma::Wires {
+        interrupts: rules.interrupts.into(),
+        dreqs: dreqs(cx).into(),
+        refused: [].into(),
+    };
+    let block = Dma::new(&dma::RP2040, wires);
     let dma = Bus { block, names: rules.names, reset: rules.reset, gate: rules.gate };
     cx.builder.peripheral(name, range.0, range.1, Async::new(dma, dma::run));
+}
+
+/// The DREQs in the order of table 120.
+fn dreqs(cx: &Context) -> Vec<Source> {
+    let mut all = Vec::new();
+    for [tx0, tx1, tx2, tx3, rx @ ..] in cx.dreqs {
+        all.extend([tx0, tx1, tx2, tx3].map(Source::Tx));
+        all.extend(rx.map(Source::Rx));
+    }
+    all.extend(cx.spi.iter().flat_map(|spi| Source::pair(spi.dreqs)));
+    all.extend(cx.uart.iter().flat_map(|uart| Source::pair(uart.dreqs)));
+    all.extend(cx.pwm.wraps.map(Source::Pulse));
+    all.extend(cx.i2c.iter().flat_map(|i2c| Source::pair(i2c.dreqs)));
+    all.push(Source::Rx(cx.adc.1));
+    all.extend([
+        Source::Unmodelled("a DMA channel paced by DREQ_XIP_STREAM"),
+        Source::Unmodelled("a DMA channel paced by DREQ_XIP_SSITX"),
+        Source::Unmodelled("a DMA channel paced by DREQ_XIP_SSIRX"),
+    ]);
+    all
 }
 
 /// Add the USB controller, with the window of its DPSRAM.
@@ -739,7 +754,7 @@ fn model(kind: &str) -> Option<Model> {
         "adc" => model(adc::REGISTERS, adc_add),
         "busctrl" => model(busctrl::REGISTERS, add::<Busctrl>),
         "clocks" => model(clocks::variant::RP2040.registers, clocks_add),
-        "dma" => model(dma::REGISTERS, dma_add),
+        "dma" => model(dma::RP2040.registers, dma_add),
         "io_bank0" => model(io_bank0::RP2040_REGISTERS, io_bank0_add),
         "io_qspi" => model(io_qspi::RP2040_REGISTERS, io_qspi_add),
         "pads_bank0" => model(pads_bank0::RP2040_REGISTERS, pads_bank0_add),

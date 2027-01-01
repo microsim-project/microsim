@@ -14,7 +14,6 @@
 
 use microsim_core::peripheral::Size;
 
-use super::CHANNELS;
 use crate::bus::Refused;
 
 // The fields of SNIFF_CTRL (table 147).
@@ -44,13 +43,13 @@ impl Sniffer {
         self.ctrl
     }
 
-    /// Write SNIFF_CTRL.
-    pub(super) fn ctrl_write(&mut self, value: u32) -> Result<(), Refused> {
+    /// Write SNIFF_CTRL of a DMA with `channels`.
+    pub(super) fn ctrl_write(&mut self, value: u32, channels: usize) -> Result<(), Refused> {
         self.ctrl = value & CTRL_RW;
         if self.ctrl & EN == 0 {
             return Ok(());
         }
-        if self.channel() >= CHANNELS {
+        if self.channel() >= channels {
             return Err(Refused::Unmodelled("sniffing a DMA channel the DMA does not have"));
         }
         match self.calc() {
