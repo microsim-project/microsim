@@ -686,12 +686,18 @@ impl Dma {
         if cx.shared::<Shared>().dma_busy != busy {
             cx.shared_mut::<Shared>().dma_busy = busy;
         }
-        let pacings = (0..WORD_DREQS).map(Pacing::Dreq).chain((0..PWM_DREQS).map(Pacing::Wrap));
-        let served = pacings
-            .enumerate()
-            .filter(|&(_, pacing)| self.channels.iter().any(|channel| channel.busy_with(pacing)))
-            .fold(0, |served, (bit, _)| served | 1 << bit);
+        let served =
+            self.channels.iter().filter(|channel| channel.busy).fold(0, |served, channel| {
+                match channel.pacing() {
+                    Ok(Pacing::Dreq(index)) => served | 1 << index,
+                    Ok(Pacing::Wrap(index)) => served | 1 << (WORD_DREQS + index),
+                    _ => served,
+                }
+            });
         let changed = served ^ self.served;
+        if changed == 0 {
+            return;
+        }
         for (index, dreq) in self.dreqs.iter().enumerate() {
             if changed >> index & 1 != 0 {
                 dreq.serve(served >> index & 1 != 0, cx);
