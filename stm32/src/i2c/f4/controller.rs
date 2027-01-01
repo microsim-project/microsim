@@ -230,6 +230,7 @@ impl<'a, 'b> Controller<'a, 'b> {
             state.sr2 &= !MSL;
             state.controlling = false;
         });
+        self.bus.lost_report();
         Ok(())
     }
 

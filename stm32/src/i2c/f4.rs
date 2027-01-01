@@ -523,6 +523,9 @@ pub struct Traits {
     pub request: fn(&str, &str) -> Option<u32>,
     /// The erratum of a misplaced STOP while START is set, if it has one.
     pub misplaced_stop: Option<&'static str>,
+    /// What losing the bus to another controller is reported as, if the vendor
+    /// rules that out.
+    pub lost_bus: Option<&'static str>,
 }
 
 /// The STM32F4's. RM0383 rev 4 chapter 18.
@@ -564,6 +567,7 @@ const TRAITS: Traits = Traits {
         "a START may not be sent properly if another controller sends a STOP in the middle of a \
          byte while START is set (ES0287 rev 6 section 2.9.3)",
     ),
+    lost_bus: None,
 };
 
 /// The signals of the I2C.

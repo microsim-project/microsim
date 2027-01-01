@@ -165,6 +165,16 @@ impl<'a> Bus<'a> {
         }
     }
 
+    /// Report that another controller has the bus, if the series has that as a
+    /// limit: [`Traits::lost_bus`](super::Traits::lost_bus).
+    pub(super) fn lost_report(&self) {
+        self.cx.access(|regs, bus| {
+            if let Some(by) = regs.traits.lost_bus {
+                bus.report(Finding::erratum(bus.time(), by));
+            }
+        });
+    }
+
     /// Set TIMEOUT, once for this low or high period.
     pub(super) fn time_out(&mut self) {
         self.low_since = None;

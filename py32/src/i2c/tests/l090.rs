@@ -3,6 +3,7 @@
 //! I2C2 in AF6 (PY32L090 Datasheet V1.4 table 3-4). What they share with the
 //! PY32F030's, the PY32F032's and the PY32F040's is tested there.
 
+use microsim_core::FindingKind;
 use microsim_stm32::Config;
 
 use super::f032::answer;
@@ -401,4 +402,17 @@ fn what_the_model_does_not_have_is_refused() {
     }
     let mut board = board();
     assert_eq!(board.b.set(reg::CR1, WKUP | PE).read(reg::CR1), WKUP | PE);
+}
+
+/// AN1112 V1.1 section 5: arbitration between controllers is not supported.
+#[test]
+fn losing_the_bus_is_a_finding() {
+    let mut board = board();
+    board.b.mcu.sim.allow(FindingKind::Erratum);
+    board.or(reg::CR1, START).until(SB);
+    let [_, sda] = board.other;
+    board.b.mcu.drive(sda, Drive::Low);
+    board.b.set(reg::DR, 0xFE);
+    board.until(ARLO);
+    assert_eq!(board.b.mcu.sim.findings().len(), 1);
 }

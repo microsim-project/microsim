@@ -1,6 +1,8 @@
 //! Tests of the PY32L090's LPUARTs against the PY32L090 Reference Manual
 //! (Chinese) V0.2 ("RM"). What they share with the PY32F032's is tested there.
 
+use microsim_core::FindingKind;
+
 use super::*;
 use crate::pwr::l090::testing::{Asleep, DLPR, EXTI, PWR, RCC_BDCR, bench as asleep};
 use crate::py32l090;
@@ -186,5 +188,31 @@ fn stop_mode_needs_a_low_speed_clock_and_the_line_of_exti() {
         b.modify(RCC_CCIPR, 0b11 << lpuart.select, 0).modify(RCC_APBENR1, 0, lpuart.enable);
         b.set(lpuart.base + reg::CR1, UE | UESM | RE | RXNEIE).cr1(0, 1 << 8 | 1);
         assert!(b.refused().contains("PCLK or SYSCLK"));
+    }
+}
+
+/// AN1112 V1.1 section 8: 5 cycles of the kernel clock between two writes of
+/// LPUART_CR3. With the LSI, they are 1220.7 cycles of PCLK.
+#[test]
+fn writing_cr3_again_too_soon_is_a_finding() {
+    for lpuart in &LPUARTS {
+        for (lsi, cycles, expected) in
+            [(false, 4, 1), (false, 6, 0), (true, 900, 1), (true, 1500, 0)]
+        {
+            let mut w = wired_to(lpuart);
+            w.bench.mcu.sim.allow(FindingKind::Busy);
+            if lsi {
+                w.bench.mcu.write(RCC_APBENR1, Size::Word, PWREN).unwrap();
+                w.bench.or(PWR, 1 << 8).or(RCC_BDCR, 1 << 26);
+                let later = w.bench.mcu.cycles() + 4000;
+                w.bench.at(later).or(RCC_CCIPR, 0b10 << lpuart.select);
+                w.bench.or(RCC_APBENR1, lpuart.enable);
+            }
+            w.bench.set(reg::CR3, 1 << 14);
+            let now = w.bench.mcu.cycles();
+            w.bench.at(now + cycles).set(reg::CR3, 1 << 15 | 1 << 14);
+            let findings = w.bench.mcu.sim.findings().len();
+            assert_eq!(findings, expected, "{:#x}, LSI {lsi}, {cycles}", lpuart.base);
+        }
     }
 }

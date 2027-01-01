@@ -80,6 +80,7 @@ const TRAITS: Traits = Traits {
     // Each channel of the DMA serves fixed requests.
     request: |_, _| None,
     misplaced_stop: None,
+    lost_bus: None,
 };
 
 /// Add an I2C interface, with its SCL and SDA signals.

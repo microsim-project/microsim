@@ -4,6 +4,9 @@
 //! The PY32L090's two are the same: PY32L090 Reference Manual (Chinese) V0.2
 //! chapter 32, whose sections have the same numbers after the chapter's.
 //!
+//! The PY32L090's needs 5 cycles of its clock between two writes of LPUART_CR3,
+//! by section 8 of Puya's application note AN1112 V1.1. Less is a finding.
+//!
 //! The registers and the timing are those of the STM32G0's LPUART. The model is
 //! [`microsim_stm32::usart`]'s, whose documentation has what differs. RCC
 //! selects its clock: see [`crate::rcc`].
@@ -19,6 +22,10 @@
 
 use microsim_stm32::usart::{self, TC, TXE, reg};
 use microsim_stm32::{Context, Description, Direction, ModelledRegister, PeripheralDescription};
+
+/// The cycles of its clock that the PY32L090's LPUART_CR3 needs between two
+/// writes: AN1112 V1.1 section 8.
+const L090_CR3_SETTLES: u64 = 5;
 
 /// Its line of EXTI: section 12.2.7.
 const LINE: u32 = 24;
@@ -48,14 +55,14 @@ pub const SIGNALS: &[(&str, Direction)] = &[
 
 /// Add the LPUART, with its signals.
 pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
-    usart::puya_lpuart_add(LINE, description, cx);
+    usart::puya_lpuart_add(LINE, 0, description, cx);
 }
 
 /// Add one of the PY32L090's LPUARTs, whose lines of EXTI are in PY32L090
 /// Reference Manual (Chinese) V0.2 section 10.2.4.3.
 pub fn l090_add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
     let line = if description.name == "LPUART1" { 24 } else { 25 };
-    usart::puya_lpuart_add(line, description, cx);
+    usart::puya_lpuart_add(line, L090_CR3_SETTLES, description, cx);
 }
 
 #[cfg(test)]

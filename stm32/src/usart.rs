@@ -440,8 +440,9 @@ impl Variant {
 enum Series {
     Plain,
     U5,
-    /// Puya's LPUART, and the line of EXTI that it wakes the chip through.
-    Puya(DirectLine),
+    /// Puya's LPUART, the line of EXTI that it wakes the chip through, and the
+    /// cycles that LPUART_CR3 needs after a write.
+    Puya(DirectLine, u64),
 }
 
 /// Index into `Regs::raised_at`.
@@ -531,10 +532,17 @@ pub fn lpuart_add(description: &PeripheralDescription, _chip: &Description, cx: 
 }
 
 /// Add an LPUART of Puya's, which wakes the chip through line `line` of EXTI:
-/// see the section "Puya's LPUART" above.
+/// see the section "Puya's LPUART" above. Two writes of LPUART_CR3 need
+/// `cr3_settles` cycles of its kernel clock between them, and are a finding
+/// with less.
 #[doc(hidden)]
-pub fn puya_lpuart_add(line: u32, description: &PeripheralDescription, cx: &mut Context) {
-    let series = Series::Puya(DirectLine::new(line));
+pub fn puya_lpuart_add(
+    line: u32,
+    cr3_settles: u64,
+    description: &PeripheralDescription,
+    cx: &mut Context,
+) {
+    let series = Series::Puya(DirectLine::new(line), cr3_settles);
     variant_add(description, Variant::LowPower, Apb::One, series, cx);
 }
 
@@ -577,7 +585,7 @@ fn variant_add(
     let tx_signal = cx.signal(&format!("{name}_TX"));
     let tx = cx.sim.driver_add(tx_signal, INTERNAL);
     let rx = cx.signal(&format!("{name}_RX"));
-    let (rx, across) = if matches!(series, Series::Puya(_)) {
+    let (rx, across) = if matches!(series, Series::Puya(..)) {
         let [tx_in, rx_in] =
             ["TX", "RX"].map(|pin| cx.signal(&input_signal(&format!("{name}_{pin}"))));
         (rx_in, Some((cx.sim.driver_add(rx, INTERNAL), tx_in)))
@@ -588,7 +596,7 @@ fn variant_add(
     // The descriptions name the pin that RTS shares with DE, and CK.
     let is_u5 = matches!(series, Series::U5);
     let rts = match variant {
-        _ if matches!(series, Series::Puya(_)) => "RTS",
+        _ if matches!(series, Series::Puya(..)) => "RTS",
         Variant::LowPower => "RTS_DE",
         _ if variant.f3() => "RTS",
         _ if is_u5 => "RTS_DE",
@@ -601,8 +609,9 @@ fn variant_add(
     let &[irq] = description.interrupts.as_slice() else { panic!("a USART has one interrupt") };
     let mut regs = Regs::new(description, variant, cx.gate(name), irq, pins, requests);
     (regs.apb, regs.is_u5) = (apb, is_u5);
-    if let Series::Puya(line) = series {
+    if let Series::Puya(line, cr3_settles) = series {
         (regs.puya, regs.brr) = (Some(line), LPUART_BRR_MIN);
+        regs.cr3_settles = cr3_settles;
     }
     let last = description.base + description.size - 1;
     cx.builder.peripheral(name, description.base, last, Async::new(regs, behaviour));
@@ -1032,6 +1041,10 @@ pub struct Regs {
     is_u5: bool,
     /// Puya's LPUART: the line of EXTI that it wakes the chip through.
     puya: Option<DirectLine>,
+    /// The cycles that LPUART_CR3 needs after a write, on Puya's, and the cycle
+    /// at which the last write is over.
+    cr3_settles: u64,
+    cr3_settled_at: u64,
     modes: puya::Modes,
     /// Stop mode has stopped the chip, on Puya's.
     is_asleep: bool,
@@ -1116,6 +1129,8 @@ impl Regs {
             variant,
             is_u5: false,
             puya: None,
+            cr3_settles: 0,
+            cr3_settled_at: 0,
             modes: puya::Modes::default(),
             is_asleep: false,
             apb: Apb::One,
@@ -1777,6 +1792,11 @@ impl Regs {
                     value & puya & !puya::WUFIE,
                     "changing a bit of LPUART_CR3 while UE is set that needs it clear",
                 )?;
+                if cx.cycle < self.cr3_settled_at {
+                    let by = "a write of LPUART_CR3 too soon after the last";
+                    cx.report(Finding::busy(cx.time(), by));
+                }
+                self.cr3_settled_at = cx.cycle + self.cr3_settles;
                 if value & !self.cr3 & CTSE != 0 {
                     self.cts_seen = cx.cycle;
                 }

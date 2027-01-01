@@ -19,7 +19,9 @@
 //! The PY32L090's two have fast mode plus, a hold time for SDA, two addresses,
 //! of which the second has a mask, and 10-bit ones, packet error checking with
 //! the DMA too, and SMBus mode with programmable time limits: PY32L090
-//! Reference Manual (Chinese) V0.2 chapter 29, cited as "L090 RM".
+//! Reference Manual (Chinese) V0.2 chapter 29, cited as "L090 RM". Losing the
+//! bus to another controller is a finding there, as Puya's application note
+//! AN1112 V1.1 section 5 does not support arbitration.
 //!
 //! Not modelled, and a fault: WUPEN, with which its address wakes the chip from
 //! Stop mode (section 26.3.10, and L090 RM section 29.6). The manual does not
@@ -136,6 +138,7 @@ const F030: Traits = Traits {
     without_clock: true,
     request: |peripheral, request| Some(dma::request(peripheral, request)),
     misplaced_stop: None,
+    lost_bus: None,
 };
 
 /// The PY32F031's.
@@ -191,6 +194,8 @@ const L090: Traits = Traits {
             "a reserved bit of I2C_TIMEOUTR",
         ),
     ],
+    // AN1112 V1.1 section 5: arbitration between controllers is not supported.
+    lost_bus: Some("an I2C that lost the bus to another controller (AN1112 section 5)"),
     smbus: true,
     smbus_extended: true,
     // L090 RM section 29.3.9: a controller that receives answers the code with
