@@ -493,7 +493,10 @@ impl Ctimer {
     }
 
     fn triggers_drive(&mut self, cx: &mut BusCx) {
-        let triggers = self.state.triggers & self.triggers_used(cx);
+        let triggers = match self.state.triggers {
+            0 => 0,
+            triggers => triggers & self.triggers_used(cx),
+        };
         let changed = triggers ^ std::mem::replace(&mut self.triggering, triggers);
         for (channel, wire) in self.triggers.iter().enumerate() {
             if changed >> channel & 1 != 0 {
@@ -582,8 +585,8 @@ impl Block for Ctimer {
     }
 
     fn waits(&self, cx: &BusCx) -> Vec<WaitFor> {
-        let triggers = self.triggers_used(cx) & !self.state.triggers != 0;
-        let event = self.state.edges_to_event().filter(|_| self.state.is_visible() || triggers);
+        let triggers = || self.triggers_used(cx) & !self.state.triggers != 0;
+        let event = self.state.edges_to_event().filter(|_| self.state.is_visible() || triggers());
         let event = event.map(|edges| WaitFor::Cycle(self.state.cycle.saturating_add(edges)));
         self.inputs.waits(self.lines(cx), cx).into_iter().chain(event).collect()
     }
