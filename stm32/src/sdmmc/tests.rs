@@ -2,8 +2,8 @@
 //! as the test tells it.
 //!
 //! The pins have AF12 (DS14216 rev 5 table 28). MSIK is the kernel clock, at 4
-//! MHz, and SDMMC_CK runs at 2 MHz. Sections and tables without another
-//! document are those of RM0456 rev 7.
+//! MHz, and SDMMC_CK runs at 2 MHz. `second` has SDMMC2 on an STM32U585.
+//! Sections and tables without another document are those of RM0456 rev 7.
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -23,15 +23,14 @@ mod idma;
 mod receive;
 mod registers;
 mod sdio;
+mod second;
 mod send;
 
 /// Tables 6 and 186.
 const SDMMC1: u32 = 0x420C_8000;
 const DLYBSD1: u32 = 0x420C_8400;
 const IRQ: u32 = 78;
-const GPIOB: u32 = 0x4202_0400;
-const GPIOC: u32 = 0x4202_0800;
-const GPIOD: u32 = 0x4202_0C00;
+const GPIOA: u32 = 0x4202_0000;
 const RCC: u32 = 0x4602_0C00;
 /// RCC_AHB2ENR1 with SDMMC1EN (section 11.8.31).
 const AHB2ENR1: u32 = 0x8C;
@@ -231,8 +230,38 @@ impl Reply {
     }
 }
 
+/// Where an SDMMC is, and its interrupt.
+struct Place {
+    base: u32,
+    /// Its bit in RCC_AHB2ENR1.
+    enable: u32,
+    irq: u32,
+    /// The pads of SDMMC_CK, CMD and D0 to D7, with AF12 but for the last ones
+    /// of SDMMC2.
+    pads: [(&'static str, u32); 10],
+}
+
+const FIRST: Place = Place {
+    base: SDMMC1,
+    enable: SDMMC1EN,
+    irq: IRQ,
+    pads: [
+        ("PC12", 12),
+        ("PD2", 12),
+        ("PC8", 12),
+        ("PC9", 12),
+        ("PC10", 12),
+        ("PC11", 12),
+        ("PB8", 12),
+        ("PC0", 12),
+        ("PC6", 12),
+        ("PC7", 12),
+    ],
+};
+
 struct Bench {
     mcu: Standalone,
+    place: Place,
     card: Arc<Mutex<Card>>,
     ck: NetId,
     cmd: NetId,
@@ -246,11 +275,13 @@ fn bare() -> Bench {
 }
 
 /// The same of the chip `mcu`.
-fn bare_of(mut mcu: Standalone) -> Bench {
-    let pad = |pin| mcu.pad(pin).unwrap();
-    let ck = pad("PC12");
-    let cmd = pad("PD2");
-    let data = ["PC8", "PC9", "PC10", "PC11", "PB8", "PC0", "PC6", "PC7"].map(pad);
+fn bare_of(mcu: Standalone) -> Bench {
+    bare_at(mcu, FIRST)
+}
+
+/// The same with the card on the SDMMC at `place`.
+fn bare_at(mut mcu: Standalone, place: Place) -> Bench {
+    let [ck, cmd, data @ ..] = place.pads.map(|(pad, _)| mcu.pad(pad).unwrap());
     let rails = mcu.rails;
     let sim = &mut mcu.sim;
     let j1 = sim.component_add("J1", Some("card"));
@@ -263,17 +294,17 @@ fn bare_of(mut mcu: Standalone) -> Bench {
     let shared = state.clone();
     build.spawn(move |cx| card(cx, ck, lines, shared));
     pulls.iter().for_each(|&pull| sim.drive(pull, Drive::PullUp));
-    let mut b = Bench { mcu, card: state, ck, cmd, data, pulls };
+    let mut b = Bench { mcu, place, card: state, ck, cmd, data, pulls };
     // MSIK as ICLK (section 11.8.46).
-    b.poke(RCC + 0xE0, 0b11 << 26).or(RCC + AHB2ENR1, 0b1110).clocked(true);
-    b.or(GPIOB + 0x24, 0xC).or(GPIOC + 0x20, 0xCC00_000C).or(GPIOC + 0x24, 0xC_CCCC);
-    b.or(GPIOD + 0x20, 0xC00);
-    for (port, pins) in [(GPIOB, 0x100), (GPIOC, 0x1FC1), (GPIOD, 0x4)] {
-        let bits = |bits: u32| {
-            (0..16).filter(|n| pins >> n & 1 != 0).fold(0, |all, n| all | bits << (2 * n))
-        };
-        let moder = b.peek(port);
-        b.poke(port, moder & !bits(0b11) | bits(0b10));
+    b.poke(RCC + 0xE0, 0b11 << 26).or(RCC + AHB2ENR1, 0b1111).clocked(true);
+    for (pad, af) in b.place.pads {
+        let port = GPIOA + 0x400 * u32::from(pad.as_bytes()[1] - b'A');
+        let pin: u32 = pad[2..].parse().unwrap();
+        let (afr, shift) = (port + 0x20 + pin / 8 * 4, pin % 8 * 4);
+        let value = b.peek(afr) & !(0xF << shift) | af << shift;
+        b.poke(afr, value);
+        let value = b.peek(port) & !(0b11 << (2 * pin)) | 0b10 << (2 * pin);
+        b.poke(port, value);
     }
     b
 }
@@ -290,14 +321,21 @@ fn bench_with(clkcr: u32) -> Bench {
 
 /// The same of the chip `mcu`.
 fn bench_of(mcu: Standalone, clkcr: u32) -> Bench {
-    let mut b = bare_of(mcu);
-    b.card().lines = match clkcr & WIDBUS {
-        0 => 1,
-        WIDE_4 => 4,
-        _ => 8,
-    };
-    b.set(reg::CLKCR, clkcr | 1).set(reg::POWER, POWER_ON).pass(Time::from_us(40));
-    b
+    bare_of(mcu).started(clkcr)
+}
+
+impl Bench {
+    /// Switch the SDMMC on with `clkcr`, and pass its first 74 cycles.
+    fn started(self, clkcr: u32) -> Bench {
+        let mut b = self;
+        b.card().lines = match clkcr & WIDBUS {
+            0 => 1,
+            WIDE_4 => 4,
+            _ => 8,
+        };
+        b.set(reg::CLKCR, clkcr | 1).set(reg::POWER, POWER_ON).pass(Time::from_us(40));
+        b
+    }
 }
 
 /// The words of `bytes`, the last one padded.
@@ -331,24 +369,25 @@ impl Bench {
 
     #[track_caller]
     fn set(&mut self, offset: u32, value: u32) -> &mut Self {
-        self.mcu.write(SDMMC1 + offset, Size::Word, value).unwrap();
+        self.mcu.write(self.place.base + offset, Size::Word, value).unwrap();
         self
     }
 
     fn get(&mut self, offset: u32) -> u32 {
-        self.peek(SDMMC1 + offset)
+        self.peek(self.place.base + offset)
     }
 
-    /// Have RCC clock SDMMC1, or not.
+    /// Have RCC clock the SDMMC, or not.
     fn clocked(&mut self, is_on: bool) -> &mut Self {
-        let enables = self.peek(RCC + AHB2ENR1) & !SDMMC1EN;
-        self.poke(RCC + AHB2ENR1, if is_on { enables | SDMMC1EN } else { enables })
+        let enable = self.place.enable;
+        let enables = self.peek(RCC + AHB2ENR1) & !enable;
+        self.poke(RCC + AHB2ENR1, if is_on { enables | enable } else { enables })
     }
 
     /// What the model refuses in writing `value` to a register.
     #[track_caller]
     fn refused(&mut self, offset: u32, value: u32) -> String {
-        what(self.mcu.write(SDMMC1 + offset, Size::Word, value).unwrap_err())
+        what(self.mcu.write(self.place.base + offset, Size::Word, value).unwrap_err())
     }
 
     fn pass(&mut self, time: Time) -> &mut Self {
@@ -441,7 +480,7 @@ impl Bench {
 
     fn interrupt(&mut self) -> bool {
         self.pass(Time::from_us(1));
-        self.mcu.chip.io.interrupts(self.mcu.cycles()).contains(IRQ)
+        self.mcu.chip.io.interrupts(self.mcu.cycles()).contains(self.place.irq)
     }
 
     #[track_caller]

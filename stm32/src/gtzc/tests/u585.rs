@@ -131,3 +131,35 @@ fn the_external_memories_have_their_watermarks() {
         }
     }
 }
+
+/// RM section 10.10.12: PWR_UCPDR "is protected against nonsecure access when
+/// UCPD1SEC = 1 in TZSC_SECCFGR", and "against unprivileged access when
+/// UCPD1SEC = 1 and SPRIV = 1 in PWR_PRIVCFGR, or when UCPD1SEC = 0 and NSPRIV
+/// = 1".
+#[test]
+fn pwr_ucpdr_is_as_secure_as_ucpd1() {
+    const PWR: u32 = 0x4602_0800;
+    let (ucpdr, privcfgr) = (PWR + 0x2C, PWR + 0x34);
+    // UCPD1SEC, PWR_PRIVCFGR with SPRIV and NSPRIV, and whether Non-secure,
+    // Secure, and unprivileged Secure code reads the register.
+    for (ucpd1sec, privileged, reads) in [
+        (0, 0b00, [1, 1, 1]),
+        (1, 0b00, [0, 1, 1]),
+        (1, 0b01, [0, 1, 0]),
+        (1, 0b10, [0, 1, 1]),
+        (0, 0b01, [1, 1, 1]),
+        (0, 0b10, [1, 1, 0]),
+    ] {
+        let mut b = Bench::protected_of(secure());
+        let ahb3enr = b.peek(0x4602_0C94);
+        b.poke(0x4602_0C94, ahb3enr | 1 << 2);
+        b.poke(TZSC1 + SECCFGR1, ucpd1sec << 19);
+        b.poke(privcfgr, privileged);
+        b.store(ucpdr, 1);
+        assert_eq!(b.peek(ucpdr), 1 - ucpd1sec, "{ucpd1sec}");
+        b.store(ucpdr + ALIAS, 1);
+        let [non_secure, secure] = [ucpdr, ucpdr + ALIAS].map(|addr| b.load(addr));
+        b.unprivileged();
+        assert_eq!([non_secure, secure, b.load(ucpdr + ALIAS)], reads, "{ucpd1sec} {privileged}");
+    }
+}

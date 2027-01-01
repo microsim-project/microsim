@@ -136,7 +136,7 @@ fn the_frequency_has_a_limit() {
 impl Bench {
     /// Have PLL1 make its output Q of 4 MHz × `n` / 2 from MSIS, as the kernel
     /// clock. The output P runs at up to 160 MHz.
-    fn pll1_start(&mut self, n: u32) -> &mut Self {
+    pub(super) fn pll1_start(&mut self, n: u32) -> &mut Self {
         self.clocked(false);
         self.or(RCC + 0x94, 1 << 2);
         range_set(&mut self.mcu, 1);

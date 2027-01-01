@@ -15,6 +15,8 @@ use crate::octospi::{ABORT, BUSY, CKMODE, EN, FTF, SMF, TCF, reg as spi};
 use crate::rcc::u5::tests::pass;
 use crate::stm32u585::{Config, Param, Standalone, device};
 
+mod second;
+
 /// RM0456 rev 7 table 6.
 const BASES: [u32; 2] = [0x420D_1400, 0x420D_2400];
 const OCTOSPIM: u32 = 0x420C_4000;
