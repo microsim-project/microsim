@@ -1,5 +1,5 @@
-//! Programs that others wrote for a CH32V, unchanged: examples of ch32fun.
-//! Rebuild them with `tests/third_party/build.sh`.
+//! Programs that others wrote for a CH32V, unchanged: examples of ch32fun, and
+//! the boot loader twiboot. Rebuild them with `tests/third_party/build.sh`.
 
 use microsim_ch32::ch32v003::{Config, Param, Standalone, device};
 use microsim_core::FindingKind;
@@ -8,15 +8,14 @@ use microsim_core::sim::net::{Drive, Electrical, Level};
 use microsim_core::sim::{State, Stop, Time};
 use microsim_devices::serial::SerialPort;
 use microsim_devices::swio::Terminal;
-use microsim_loader::{EM_RISCV, elf_parse};
+use microsim_loader::{EM_RISCV, Segment, elf_parse};
 use microsim_proto::i2c::testing::Controller;
 use microsim_proto::i2c::{Condition, Labels, Pins, Requirements, Target, Timing};
 
 /// A CH32V003 with a program.
 pub fn chip(program: &str) -> Standalone {
-    let path = format!("{}/tests/third_party/{program}.elf", env!("CARGO_MANIFEST_DIR"));
     let mut mcu = Standalone::new(Config::new(device()).params(Param::Typical)).unwrap();
-    mcu.load(&elf_parse(&std::fs::read(path).unwrap(), EM_RISCV).unwrap()).unwrap();
+    mcu.load(&segments(program)).unwrap();
     mcu
 }
 
@@ -583,4 +582,135 @@ fn ch32funs_standby_example_wakes_by_itself() {
         assert_eq!(text_of(&mut mcu, &received), format!("\r\nawake, {wakes}\r"));
         assert!(mcu.cpu.sleeping());
     }
+}
+
+/// The segments of a program.
+fn segments(program: &str) -> Vec<Segment> {
+    let path = format!("{}/tests/third_party/{program}.elf", env!("CARGO_MANIFEST_DIR"));
+    elf_parse(&std::fs::read(path).unwrap(), EM_RISCV).unwrap()
+}
+
+/// A chip as shipped, with twiboot for its boot loader.
+fn twiboot_chip() -> Standalone {
+    let config = Config::new(device()).params(Param::Typical);
+    Standalone::new(config.boot_loader(&segments("twiboot")).unwrap()).unwrap()
+}
+
+const I2C1_STAR1: u32 = 0x4000_5414;
+
+/// twiboot's I2C address, for a write.
+const TWIBOOT: u8 = 0x29 << 1;
+
+/// Send `bytes` to twiboot. Returns which it acknowledged.
+async fn twiboot_send(controller: &Controller, bytes: &[u8]) -> Vec<bool> {
+    controller.start().await;
+    let mut answers = vec![controller.send(TWIBOOT).await];
+    for &byte in bytes {
+        answers.push(controller.send(byte).await);
+    }
+    answers
+}
+
+/// What twiboot answers to the command `bytes`, if the controller lets it have
+/// `pause` after its address.
+async fn twiboot_ask(controller: &Controller, bytes: &[u8], count: usize, pause: Time) -> Vec<u8> {
+    let answers = twiboot_send(controller, bytes).await;
+    assert!(answers.iter().all(|&answer| answer), "{bytes:x?}: {answers:?}");
+    controller.start().await;
+    assert!(controller.send(TWIBOOT | 1).await);
+    controller.cx.delay(pause).await;
+    let answer = controller.receive_all(count).await;
+    controller.stop().await;
+    answer
+}
+
+/// twiboot's command for the flash at `offset`.
+fn twiboot_flash(offset: usize) -> Vec<u8> {
+    [&[0x02, 0x01][..], &(offset as u32).to_be_bytes()].concat()
+}
+
+/// How long the controller waits after the address of a read. twiboot has
+/// NOSTRETCH set and has its first byte ready after about 20 us.
+const PAUSE: Time = Time::from_us(30);
+
+/// twiboot runs from the system memory. An I2C controller asks it for its
+/// version and the chip's, has it program ch32fun's blink into the flash page
+/// by page, reads that back and has it started.
+#[test]
+fn twiboot_programs_the_flash_over_i2c_and_starts_the_program() {
+    let mut image = Vec::new();
+    for Segment { addr, data } in segments("ch32fun-blink") {
+        image.resize(image.len().max(addr as usize + data.len()), 0xFF);
+        image[addr as usize..][..data.len()].copy_from_slice(&data);
+    }
+    image.resize(image.len().next_multiple_of(64), 0xFF);
+    let mut mcu = twiboot_chip();
+    let [scl, sda] = ["PC2", "PC1"].map(|pad| mcu.pad(pad).unwrap());
+    let mut bench = mcu.sim.component_build("M", Some("I2C controller")).on(mcu.rails);
+    let controller = Controller::on(&mut bench, Pins { scl, sda });
+    let program = image.clone();
+    let done = bench.spawn(move |cx| async move {
+        // It waits for 200 ms first.
+        cx.delay(Time::from_ms(210)).await;
+        let version = twiboot_ask(&controller, &[0x01], 12, PAUSE).await;
+        let chip = twiboot_ask(&controller, &[0x02, 0x00, 0, 0, 0, 0], 12, PAUSE).await;
+        for (page, data) in (0..).zip(program.chunks(64)) {
+            let command = [&twiboot_flash(64 * page)[..], data].concat();
+            let answers = twiboot_send(&controller, &command).await;
+            assert!(answers.iter().all(|&answer| answer), "page {page}: {answers:?}");
+            controller.stop().await;
+            // It erases and programs the page, each in 3 ms.
+            cx.delay(Time::from_ms(7)).await;
+        }
+        let command = twiboot_flash(0);
+        let read = twiboot_ask(&controller, &command, program.len(), PAUSE).await;
+        twiboot_send(&controller, &[0x01, 0x80]).await;
+        controller.stop().await;
+        (version, chip, read, cx.now())
+    });
+    assert_eq!(mcu.run_until(Time::from_ms(1_000)), Ok(Stop::Deadline));
+    let (version, chip, read, started) = mcu.sim.result_take(&done).unwrap();
+    assert_eq!(version, b"TWIBOOT v4.0");
+    // The chip ID, the flash's 16 KB and the 64 bytes of a page.
+    assert_eq!(chip, [0x00, 0x30, 0x05, 0x00, 0, 0, 0x40, 0, 0, 64, 0, 0]);
+    assert!(read == image, "the program reads back");
+    assert!(started < Time::from_ms(700), "{started}");
+    let pads = ["PC0", "PD0", "PD4", "PD6"];
+    for pad in pads {
+        let history = mcu.nets().history(mcu.pad(pad).unwrap());
+        let toggles = history.iter().filter(|(time, _)| *time > started).count();
+        assert!(toggles >= 2, "{pad} blinks: {history:?}");
+    }
+}
+
+/// At 100 kHz without a pause after the address, SCL rises for the first bit 5
+/// us after ADDR. RM V1.9 section 13.5.4 has that as an underrun, which sets
+/// OVR. twiboot reads I2C_STAR1 and I2C_DATAR to clear it, but OVR is "RW0": it
+/// stays set, and twiboot sends nothing more.
+// TODO: check on hardware.
+#[test]
+fn twiboot_cannot_answer_a_controller_that_does_not_pause() {
+    let mut mcu = twiboot_chip();
+    let [scl, sda] = ["PC2", "PC1"].map(|pad| mcu.pad(pad).unwrap());
+    let mut bench = mcu.sim.component_build("M", Some("I2C controller")).on(mcu.rails);
+    let controller = Controller::on(&mut bench, Pins { scl, sda });
+    let done = bench.spawn(move |cx| async move {
+        cx.delay(Time::from_ms(210)).await;
+        twiboot_ask(&controller, &[0x01], 12, Time::ZERO).await
+    });
+    assert_eq!(mcu.run_until(Time::from_ms(220)), Ok(Stop::Deadline));
+    assert_eq!(mcu.sim.result_take(&done).unwrap(), [0; 12]);
+    assert_ne!(mcu.read(I2C1_STAR1, Size::Word).unwrap() & 1 << 11, 0, "OVR");
+}
+
+/// Without a command, twiboot starts the program 200 ms and a second after the
+/// reset. It counts them with SysTick, at the HSI's 24 MHz divided by 3.
+#[test]
+fn twiboot_starts_the_program_after_a_second_without_a_command() {
+    let mut mcu = twiboot_chip();
+    mcu.load(&segments("ch32fun-blink")).unwrap();
+    assert_eq!(mcu.run_until(Time::from_ms(1_250)), Ok(Stop::Deadline));
+    let history = mcu.nets().history(mcu.pad("PC0").unwrap());
+    let (output, _) = history[1];
+    assert!(output > Time::from_ms(1_200) && output < Time::from_ms(1_210), "{history:?}");
 }

@@ -2,7 +2,7 @@
 # Rebuild the checked-in programs that others wrote for a CH32V.
 # Needs riscv32-none-elf-gcc and curl, and the network to fetch the sources.
 #
-# They are examples, unchanged, of ch32fun, https://github.com/cnlohr/ch32fun,
+# Most are examples, unchanged, of ch32fun, https://github.com/cnlohr/ch32fun,
 # by CNLohr and others, under the MIT licence in LICENSE-ch32fun.txt. They are
 # built with its options for a CH32V003, and with its libgcc, as that of
 # riscv32-none-elf-gcc is not for RV32E.
@@ -107,3 +107,22 @@ build ch32fun-flashtest examples/flashtest/flashtest.c "FUNCONF_SYSTICK_USE_HCLK
 # PWR_CTLR without PWR's clock, which is a fault.
 build ch32fun-standby-autowake examples/standby_autowake/standby_autowake.c \
     "FUNCONF_USE_DEBUGPRINTF 1"
+
+# The boot loader twiboot, unchanged, by Daniel Wiese under the MIT licence in
+# LICENSE-twiboot.txt: https://github.com/Gamadril/twiboot-ch32v003. It is built
+# as its Makefile does, but without debug information. It is at address 0, where
+# the system memory shows, takes programs over I2C at the address 0x29 and
+# starts the one in the flash after a second without a command.
+COMMIT=75b81e3f24849ca86892fd4cc241438ca02fda5e
+SOURCE=$(cd "$HERE/../../.." && pwd)/target/tmp/twiboot-$COMMIT
+for file in LICENSE Link.ld boot_twiboot.c startup_bl.c ch32v00x.h; do
+    [ -e "$SOURCE/$file" ] || curl -sSf --create-dirs -o "$SOURCE/$file" \
+        "https://raw.githubusercontent.com/Gamadril/twiboot-ch32v003/$COMMIT/$file"
+done
+cp "$SOURCE/LICENSE" "$HERE/LICENSE-twiboot.txt"
+cd "$SOURCE"
+riscv32-none-elf-gcc -march=rv32ec_zicsr -mabi=ilp32e -fsigned-char -fno-common -Os \
+    -fno-strict-aliasing -std=gnu99 -Wall -Wno-main -ffunction-sections -fdata-sections \
+    -DTWI_ADDRESS=0x29 -DFLASH_PAGE_SIZE=64 -I. -T Link.ld -nostdlib -nostartfiles \
+    -Wl,--gc-sections -s -o "$HERE/twiboot.elf" startup_bl.c boot_twiboot.c
+chmod a-x "$HERE/twiboot.elf"
