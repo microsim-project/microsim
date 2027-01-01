@@ -109,6 +109,9 @@ fn every_part_keeps_its_name_when_it_is_built() {
             Err(PartError::NotBuildable { .. }) => continue,
             Ok(builder) if name == "RP2040" => builder.memory("rom", &rp2040_rom()),
             Ok(builder) if name.starts_with("RP2350") => builder.memory("rom", &vec![0; 0x8000]),
+            Ok(builder) if name.starts_with("ESP32-C3") => {
+                builder.memory("rom", &vec![0; 0x6_0000])
+            }
             builder => builder,
         };
         let (mut sim, rails, _) = board();
@@ -1379,4 +1382,29 @@ fn a_ch32v003_built_by_name_runs_its_firmware() {
     let error = refused(ch32().fuse("RST_MODE", 0b100));
     let PartError::Fuse { error: why, .. } = error else { panic!("{error}") };
     assert_eq!(why.to_string(), "option RST_MODE has 2 bits, too few for 0b100");
+}
+
+/// An ESP32-C3 runs its boot ROM, whose image the builder gives. This one has
+/// GPIO3, which is a GPIO after a reset (TRM v1.4 table 5.12-1), drive low.
+#[test]
+fn an_esp32_c3_built_by_name_runs_the_boot_rom_it_is_given() {
+    let program: [u32; 4] = [
+        0x6000_4537, // lui a0, 0x60004
+        0x0080_0593, // li a1, 1 << 3
+        0x02B5_2223, // sw a1, 0x24(a0), to GPIO_ENABLE_REG
+        0x0000_006F, // j .
+    ];
+    let mut rom: Vec<u8> = program.iter().flat_map(|word| word.to_le_bytes()).collect();
+    rom.resize(0x6_0000, 0);
+    let mut sim = Sim::new();
+    let rails = sim.supply_add("VCC", "GND", 3.3);
+    let pin = sim.net_add("GPIO3");
+    let u1 = part("ESP32-C3FH4").unwrap().rails(rails).pad("GPIO3", pin).unwrap();
+    u1.memory("rom", &rom).unwrap().build("U1", &mut sim).unwrap();
+    assert_eq!(sim.nets().level(pin), Level::Floating);
+    sim.run_until(Time::from_ms(1)).unwrap();
+    assert_eq!(sim.nets().level(pin), Level::Low);
+
+    let error = part("ESP32-C3FH4").unwrap().rails(rails).build("U2", &mut sim).unwrap_err();
+    assert!(error.to_string().contains("its boot ROM's image is not given"), "{error}");
 }

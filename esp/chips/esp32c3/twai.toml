@@ -1,0 +1,32 @@
+# TWAI0 of the ESP32-C3, drafted from Espressif's esp32c3.svd. Unchecked.
+
+interrupts = ["global"]
+
+[register]
+MODE = { offset = 0x00, reset = 0x0000_0001 }
+CMD = { offset = 0x04, reset = 0x0000_0000 }
+STATUS = { offset = 0x08, reset = 0x0000_0000 }
+INT_RAW = { offset = 0x0C, reset = 0x0000_0000 }
+INT_ENA = { offset = 0x10, reset = 0x0000_0000 }
+BUS_TIMING_0 = { offset = 0x18, reset = 0x0000_0000 }
+BUS_TIMING_1 = { offset = 0x1C, reset = 0x0000_0000 }
+ARB_LOST_CAP = { offset = 0x2C, reset = 0x0000_0000 }
+ERR_CODE_CAP = { offset = 0x30, reset = 0x0000_0000 }
+ERR_WARNING_LIMIT = { offset = 0x34, reset = 0x0000_0060 }
+RX_ERR_CNT = { offset = 0x38, reset = 0x0000_0000 }
+TX_ERR_CNT = { offset = 0x3C, reset = 0x0000_0000 }
+DATA_0 = { offset = 0x40, reset = 0x0000_0000 }
+DATA_1 = { offset = 0x44, reset = 0x0000_0000 }
+DATA_2 = { offset = 0x48, reset = 0x0000_0000 }
+DATA_3 = { offset = 0x4C, reset = 0x0000_0000 }
+DATA_4 = { offset = 0x50, reset = 0x0000_0000 }
+DATA_5 = { offset = 0x54, reset = 0x0000_0000 }
+DATA_6 = { offset = 0x58, reset = 0x0000_0000 }
+DATA_7 = { offset = 0x5C, reset = 0x0000_0000 }
+DATA_8 = { offset = 0x60, reset = 0x0000_0000 }
+DATA_9 = { offset = 0x64, reset = 0x0000_0000 }
+DATA_10 = { offset = 0x68, reset = 0x0000_0000 }
+DATA_11 = { offset = 0x6C, reset = 0x0000_0000 }
+DATA_12 = { offset = 0x70, reset = 0x0000_0000 }
+RX_MESSAGE_CNT = { offset = 0x74, reset = 0x0000_0000 }
+CLOCK_DIVIDER = { offset = 0x7C, reset = 0x0000_0000 }

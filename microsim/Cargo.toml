@@ -34,6 +34,7 @@ full = [
   "rp",
   "nrf",
   "lpc",
+  "esp",
   "wdc",
   "devices",
   "parts",
@@ -119,6 +120,15 @@ rp2350 = [
 # `armv7m` along.
 lpc = ["armv8m", "dep:microsim-lpc", "microsim-registry/lpc"]
 nrf = ["armv7m", "dep:microsim-nrf", "microsim-registry/nrf"]
+# Every Espressif chip.
+esp = ["esp32c3"]
+# The ESP32-C3 is built from a RISC-V core, so this brings `esp-rv` along.
+esp32c3 = [
+  "esp-rv",
+  "dep:microsim-esp",
+  "microsim-esp/esp32c3",
+  "microsim-registry/esp32c3",
+]
 wdc = ["dep:microsim-wdc"]
 devices = ["dep:microsim-devices"]
 parts = ["dep:microsim-parts", "microsim-registry/parts"]
@@ -142,6 +152,7 @@ microsim-msp430 = { workspace = true, optional = true }
 microsim-rp = { workspace = true, optional = true }
 microsim-lpc = { workspace = true, optional = true }
 microsim-nrf = { workspace = true, optional = true }
+microsim-esp = { workspace = true, optional = true }
 microsim-wdc = { workspace = true, optional = true }
 microsim-devices = { workspace = true, optional = true }
 microsim-parts = { workspace = true, optional = true }

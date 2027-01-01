@@ -1,0 +1,38 @@
+# UHCI0, UHCI1 of the ESP32-C3, drafted from Espressif's esp32c3.svd. Unchecked.
+
+interrupts = ["global"]
+
+[register]
+CONF0 = { offset = 0x00, reset = 0x0000_06E0 }
+INT_RAW = { offset = 0x04, reset = 0x0000_0000 }
+INT_ST = { offset = 0x08, reset = 0x0000_0000 }
+INT_ENA = { offset = 0x0C, reset = 0x0000_0000 }
+INT_CLR = { offset = 0x10, reset = 0x0000_0000 }
+CONF1 = { offset = 0x14, reset = 0x0000_0033 }
+STATE0 = { offset = 0x18, reset = 0x0000_0000 }
+STATE1 = { offset = 0x1C, reset = 0x0000_0000 }
+ESCAPE_CONF = { offset = 0x20, reset = 0x0000_0033 }
+HUNG_CONF = { offset = 0x24, reset = 0x0081_0810 }
+ACK_NUM = { offset = 0x28, reset = 0x0000_0008 }
+RX_HEAD = { offset = 0x2C, reset = 0x0000_0000 }
+QUICK_SENT = { offset = 0x30, reset = 0x0000_0000 }
+REG_Q0_WORD0 = { offset = 0x34, reset = 0x0000_0000 }
+REG_Q0_WORD1 = { offset = 0x38, reset = 0x0000_0000 }
+REG_Q1_WORD0 = { offset = 0x3C, reset = 0x0000_0000 }
+REG_Q1_WORD1 = { offset = 0x40, reset = 0x0000_0000 }
+REG_Q2_WORD0 = { offset = 0x44, reset = 0x0000_0000 }
+REG_Q2_WORD1 = { offset = 0x48, reset = 0x0000_0000 }
+REG_Q3_WORD0 = { offset = 0x4C, reset = 0x0000_0000 }
+REG_Q3_WORD1 = { offset = 0x50, reset = 0x0000_0000 }
+REG_Q4_WORD0 = { offset = 0x54, reset = 0x0000_0000 }
+REG_Q4_WORD1 = { offset = 0x58, reset = 0x0000_0000 }
+REG_Q5_WORD0 = { offset = 0x5C, reset = 0x0000_0000 }
+REG_Q5_WORD1 = { offset = 0x60, reset = 0x0000_0000 }
+REG_Q6_WORD0 = { offset = 0x64, reset = 0x0000_0000 }
+REG_Q6_WORD1 = { offset = 0x68, reset = 0x0000_0000 }
+ESC_CONF0 = { offset = 0x6C, reset = 0x00DC_DBC0 }
+ESC_CONF1 = { offset = 0x70, reset = 0x00DD_DBDB }
+ESC_CONF2 = { offset = 0x74, reset = 0x00DE_DB11 }
+ESC_CONF3 = { offset = 0x78, reset = 0x00DF_DB13 }
+PKT_THRES = { offset = 0x7C, reset = 0x0000_0080 }
+DATE = { offset = 0x80, reset = 0x0200_7170 }

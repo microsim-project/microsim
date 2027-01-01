@@ -1,0 +1,29 @@
+# IO_MUX of the ESP32-C3. TRM 1.4 chapter 5, section 5.14.2.
+# The reset values of the pins are those of register 5.21. The chip file has the
+# ones of each pin.
+
+[register]
+PIN_CTRL = { offset = 0x00, reset = 0x0000_07FF, checked = true }
+GPIO0 = { offset = 0x04, reset = 0x0000_0B00, checked = true }
+GPIO1 = { offset = 0x08, reset = 0x0000_0B00, checked = true }
+GPIO2 = { offset = 0x0C, reset = 0x0000_0B00, checked = true }
+GPIO3 = { offset = 0x10, reset = 0x0000_0B00, checked = true }
+GPIO4 = { offset = 0x14, reset = 0x0000_0B00, checked = true }
+GPIO5 = { offset = 0x18, reset = 0x0000_0B00, checked = true }
+GPIO6 = { offset = 0x1C, reset = 0x0000_0B00, checked = true }
+GPIO7 = { offset = 0x20, reset = 0x0000_0B00, checked = true }
+GPIO8 = { offset = 0x24, reset = 0x0000_0B00, checked = true }
+GPIO9 = { offset = 0x28, reset = 0x0000_0B00, checked = true }
+GPIO10 = { offset = 0x2C, reset = 0x0000_0B00, checked = true }
+GPIO11 = { offset = 0x30, reset = 0x0000_0B00, checked = true }
+GPIO12 = { offset = 0x34, reset = 0x0000_0B00, checked = true }
+GPIO13 = { offset = 0x38, reset = 0x0000_0B00, checked = true }
+GPIO14 = { offset = 0x3C, reset = 0x0000_0B00, checked = true }
+GPIO15 = { offset = 0x40, reset = 0x0000_0B00, checked = true }
+GPIO16 = { offset = 0x44, reset = 0x0000_0B00, checked = true }
+GPIO17 = { offset = 0x48, reset = 0x0000_0B00, checked = true }
+GPIO18 = { offset = 0x4C, reset = 0x0000_0B00, checked = true }
+GPIO19 = { offset = 0x50, reset = 0x0000_0B00, checked = true }
+GPIO20 = { offset = 0x54, reset = 0x0000_0B00, checked = true }
+GPIO21 = { offset = 0x58, reset = 0x0000_0B00, checked = true }
+DATE = { offset = 0xFC, reset = 0x0200_6050, checked = true }

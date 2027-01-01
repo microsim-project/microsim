@@ -1,0 +1,139 @@
+//! The ESP32-C3's description against Espressif's SVD, the witness, and against
+//! the technical reference manual, v1.4, which decides where they differ.
+
+use microsim_desc::{Chip, Reset};
+use microsim_esp::esp32c3::device;
+use microsim_svd::Device;
+
+/// Espressif's SVD of the ESP32-C3, which `ESP32C3_SVD` names.
+fn svd() -> Device {
+    let path = std::env::var_os("ESP32C3_SVD").expect("ESP32C3_SVD names esp32c3.svd");
+    let xml = std::fs::read_to_string(path).unwrap();
+    microsim_svd::parse(&xml).unwrap()
+}
+
+/// Every way the description and the SVD differ, one line each.
+fn differences(chip: &Chip, svd: &Device) -> Vec<String> {
+    let mut differences = Vec::new();
+    for theirs in &svd.peripherals {
+        if !chip.peripherals.iter().any(|ours| ours.name == theirs.name) {
+            differences.push(format!("{}: only in the SVD", theirs.name));
+        }
+    }
+    for ours in &chip.peripherals {
+        let name = &ours.name;
+        let Some(theirs) = svd.peripheral(name) else {
+            differences.push(format!("{name}: not in the SVD"));
+            continue;
+        };
+        if ours.base != Some(theirs.base_address) {
+            let (ours, theirs) = (ours.base, theirs.base_address);
+            differences.push(format!("{name}: base {ours:X?}, SVD {theirs:#X}"));
+        }
+        let our_lines: Vec<_> = ours.interrupts.iter().map(|line| line.number).collect();
+        let their_lines: Vec<_> = theirs.interrupts.iter().map(|line| line.value).collect();
+        if our_lines != their_lines {
+            differences.push(format!("{name}: interrupts {our_lines:?}, SVD {their_lines:?}"));
+        }
+        for register in &ours.registers {
+            let offset = register.address - theirs.base_address;
+            let Some(their) = theirs.registers.iter().find(|their| their.offset == offset) else {
+                differences.push(format!("{name}.{}: not in the SVD", register.name));
+                continue;
+            };
+            let their_name = their.name.replace('.', "_");
+            if their_name != register.name {
+                differences.push(format!("{name}.{}: SVD {their_name}", register.name));
+            }
+            let reset = Reset { value: their.reset_value, defined: their.reset_mask };
+            if (register.reset, register.size) != (reset, their.size) {
+                differences.push(format!(
+                    "{name}.{}: {:X?} of {} bits, SVD {reset:X?} of {}",
+                    register.name, register.reset, register.size, their.size
+                ));
+            }
+        }
+        for their in &theirs.registers {
+            if !ours.registers.iter().any(|r| r.address - theirs.base_address == their.offset) {
+                differences.push(format!("{name}: SVD has {}", their.name.replace('.', "_")));
+            }
+        }
+    }
+    differences
+}
+
+/// Where the manual decides against the SVD.
+fn known_differences() -> Vec<String> {
+    let mut known: Vec<String> = [
+        // No chapter or table of the manual has a second UHCI.
+        "UHCI1: only in the SVD",
+        // Table 8.3-1 has no source 17. Section 5.14 ends at pin 21, and has no
+        // registers of an SDIO or for the non-maskable interrupt.
+        "GPIO: interrupts [16], SVD [16, 17]",
+        "GPIO.DATE: SVD REG_DATE",
+        "GPIO: SVD has SDIO_SELECT",
+        "GPIO: SVD has PCPU_NMI_INT",
+        "GPIO: SVD has CPUSDIO_INT",
+        "GPIO: SVD has PIN22",
+        "GPIO: SVD has PIN23",
+        "GPIO: SVD has PIN24",
+        "GPIO: SVD has PIN25",
+        "GPIO: SVD has FUNC22_OUT_SEL_CFG",
+        "GPIO: SVD has FUNC23_OUT_SEL_CFG",
+        "GPIO: SVD has FUNC24_OUT_SEL_CFG",
+        "GPIO: SVD has FUNC25_OUT_SEL_CFG",
+        // The SVD gives the matrix the sources that are of no peripheral of it.
+        "INTERRUPT_CORE0: interrupts [], SVD [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 13, 36, 41, \
+         42, 50, 51, 52, 53, 56, 57, 58, 59, 60, 61]",
+        // Section 8.4 has these names, and no priority of an interrupt 0.
+        "INTERRUPT_CORE0.I2S_INT_MAP: SVD I2S1_INT_MAP",
+        "INTERRUPT_CORE0.TWAI_INT_MAP: SVD CAN_INT_MAP",
+        "INTERRUPT_CORE0.INTR_STATUS_0: SVD INTR_STATUS_REG_0",
+        "INTERRUPT_CORE0.INTR_STATUS_1: SVD INTR_STATUS_REG_1",
+        "INTERRUPT_CORE0.INTERRUPT_DATE: SVD INTERRUPT_REG_DATE",
+        "INTERRUPT_CORE0: SVD has CPU_INT_PRI_0",
+        // The manual's name is without the prefix of the peripheral.
+        "SYSTEM.DATE: SVD SYSTEM_REG_DATE",
+    ]
+    .map(String::from)
+    .into();
+    // Table 5.12-1 has a reset value for each pin, and the SVD the one of
+    // register 5.21 for all.
+    let pins = [
+        (0x800, &[0, 1, 11][..]),
+        (0xA00, &[2, 3, 4, 5, 7, 8, 10]),
+        (0xC00, &[18, 19]),
+        (0x900, &[21]),
+    ];
+    for (value, pins) in pins {
+        let [ours, theirs] = [value, 0xB00].map(|value| Reset { value, defined: u32::MAX });
+        known.extend(
+            pins.iter().map(|pin| {
+                format!("IO_MUX.GPIO{pin}: {ours:X?} of 32 bits, SVD {theirs:X?} of 32")
+            }),
+        );
+    }
+    known
+}
+
+#[test]
+#[ignore = "needs Espressif's SVD, named by ESP32C3_SVD"]
+fn the_esp32c3_matches_espressifs_svd_but_for_known_differences() {
+    let mut found = differences(device(), &svd());
+    let mut expected = known_differences();
+    found.sort();
+    expected.sort();
+    assert_eq!(found, expected);
+}
+
+/// The CPU's reset vector is in no document: the chip file says where it is
+/// from. The registers of a peripheral without a model are the SVD's.
+#[test]
+fn only_the_core_and_the_peripherals_without_a_model_are_unchecked() {
+    let unchecked = device().unchecked();
+    let others: Vec<_> = unchecked.iter().filter(|name| !name.starts_with("peripheral ")).collect();
+    assert_eq!(others, ["core"]);
+    for name in ["GPIO", "IO_MUX", "INTERRUPT_CORE0"] {
+        assert!(!unchecked.contains(&format!("peripheral {name}")), "{name}");
+    }
+}

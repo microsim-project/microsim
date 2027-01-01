@@ -1,0 +1,28 @@
+# I2S0 of the ESP32-C3, drafted from Espressif's esp32c3.svd. Unchecked.
+
+interrupts = ["global"]
+
+[register]
+INT_RAW = { offset = 0x0C, reset = 0x0000_0000 }
+INT_ST = { offset = 0x10, reset = 0x0000_0000 }
+INT_ENA = { offset = 0x14, reset = 0x0000_0000 }
+INT_CLR = { offset = 0x18, reset = 0x0000_0000 }
+RX_CONF = { offset = 0x20, reset = 0x0000_9600 }
+TX_CONF = { offset = 0x24, reset = 0x0000_B200 }
+RX_CONF1 = { offset = 0x28, reset = 0x2F3D_E300 }
+TX_CONF1 = { offset = 0x2C, reset = 0x6F3D_E300 }
+RX_CLKM_CONF = { offset = 0x30, reset = 0x0000_0002 }
+TX_CLKM_CONF = { offset = 0x34, reset = 0x0000_0002 }
+RX_CLKM_DIV_CONF = { offset = 0x38, reset = 0x0000_0200 }
+TX_CLKM_DIV_CONF = { offset = 0x3C, reset = 0x0000_0200 }
+TX_PCM2PDM_CONF = { offset = 0x40, reset = 0x004A_A004 }
+TX_PCM2PDM_CONF1 = { offset = 0x44, reset = 0x03F7_83C0 }
+RX_TDM_CTRL = { offset = 0x50, reset = 0x0000_FFFF }
+TX_TDM_CTRL = { offset = 0x54, reset = 0x0000_FFFF }
+RX_TIMING = { offset = 0x58, reset = 0x0000_0000 }
+TX_TIMING = { offset = 0x5C, reset = 0x0000_0000 }
+LC_HUNG_CONF = { offset = 0x60, reset = 0x0000_0810 }
+RXEOF_NUM = { offset = 0x64, reset = 0x0000_0040 }
+CONF_SIGLE_DATA = { offset = 0x68, reset = 0x0000_0000 }
+STATE = { offset = 0x6C, reset = 0x0000_0001 }
+DATE = { offset = 0x80, reset = 0x0200_7220 }

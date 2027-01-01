@@ -1,0 +1,4 @@
+# BB of the ESP32-C3, drafted from Espressif's esp32c3.svd. Unchecked.
+
+[register]
+BBPD_CTRL = { offset = 0x54, reset = 0x0000_0000 }

@@ -52,6 +52,8 @@ Only what the names do not say:
   `microsim`. `rc` turns on `classic`, whose peripherals its chips have.
 - The RP2040 and the RP2350 have a feature each in `rp`, `registry` and
   `microsim`.
+- The ESP32-C3 has a feature in `esp`, `registry` and `microsim`, where `esp` turns
+  it on. Another chip of Espressif gets one too.
 - Crates that are not part of the product, such as those in `tools`, have
   `publish = false` in their `Cargo.toml`. Every other crate is published.
 - `bench` has the benchmarks of the cores, chips and peripherals, in one table
@@ -178,6 +180,9 @@ model. Read what it says from the extract, never from memory.
 - So is the test of the CH32V003's description against WCH's SVD, which comes
   without a licence too. It needs `CH32V003_SVD` to name `CH32V003xx.svd`, which
   comes with WCH's SDK.
+- So is the test of the ESP32-C3's description against Espressif's SVD, until the
+  `resources` submodule has it. It needs `ESP32C3_SVD` to name `esp32c3.svd` of
+  Espressif's repository `svd`.
 - So is the test that runs the firmware of Solo 2 on an LPC55S69, `solo2::` of
   `microsim-lpc`, which takes two minutes. CI runs it.
 

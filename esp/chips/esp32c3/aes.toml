@@ -1,0 +1,52 @@
+# AES of the ESP32-C3, drafted from Espressif's esp32c3.svd. Unchecked.
+
+interrupts = ["global"]
+
+[register]
+KEY_0 = { offset = 0x00, reset = 0x0000_0000 }
+KEY_1 = { offset = 0x04, reset = 0x0000_0000 }
+KEY_2 = { offset = 0x08, reset = 0x0000_0000 }
+KEY_3 = { offset = 0x0C, reset = 0x0000_0000 }
+KEY_4 = { offset = 0x10, reset = 0x0000_0000 }
+KEY_5 = { offset = 0x14, reset = 0x0000_0000 }
+KEY_6 = { offset = 0x18, reset = 0x0000_0000 }
+KEY_7 = { offset = 0x1C, reset = 0x0000_0000 }
+TEXT_IN_0 = { offset = 0x20, reset = 0x0000_0000 }
+TEXT_IN_1 = { offset = 0x24, reset = 0x0000_0000 }
+TEXT_IN_2 = { offset = 0x28, reset = 0x0000_0000 }
+TEXT_IN_3 = { offset = 0x2C, reset = 0x0000_0000 }
+TEXT_OUT_0 = { offset = 0x30, reset = 0x0000_0000 }
+TEXT_OUT_1 = { offset = 0x34, reset = 0x0000_0000 }
+TEXT_OUT_2 = { offset = 0x38, reset = 0x0000_0000 }
+TEXT_OUT_3 = { offset = 0x3C, reset = 0x0000_0000 }
+MODE = { offset = 0x40, reset = 0x0000_0000 }
+ENDIAN = { offset = 0x44, reset = 0x0000_0000 }
+TRIGGER = { offset = 0x48, reset = 0x0000_0000 }
+STATE = { offset = 0x4C, reset = 0x0000_0000 }
+IV_MEM0 = { offset = 0x50, reset = 0x0000_0000 }
+IV_MEM1 = { offset = 0x54, reset = 0x0000_0000 }
+IV_MEM2 = { offset = 0x58, reset = 0x0000_0000 }
+IV_MEM3 = { offset = 0x5C, reset = 0x0000_0000 }
+H_MEM0 = { offset = 0x60, reset = 0x0000_0000 }
+H_MEM1 = { offset = 0x64, reset = 0x0000_0000 }
+H_MEM2 = { offset = 0x68, reset = 0x0000_0000 }
+H_MEM3 = { offset = 0x6C, reset = 0x0000_0000 }
+J0_MEM0 = { offset = 0x70, reset = 0x0000_0000 }
+J0_MEM1 = { offset = 0x74, reset = 0x0000_0000 }
+J0_MEM2 = { offset = 0x78, reset = 0x0000_0000 }
+J0_MEM3 = { offset = 0x7C, reset = 0x0000_0000 }
+T0_MEM0 = { offset = 0x80, reset = 0x0000_0000 }
+T0_MEM1 = { offset = 0x84, reset = 0x0000_0000 }
+T0_MEM2 = { offset = 0x88, reset = 0x0000_0000 }
+T0_MEM3 = { offset = 0x8C, reset = 0x0000_0000 }
+DMA_ENABLE = { offset = 0x90, reset = 0x0000_0000 }
+BLOCK_MODE = { offset = 0x94, reset = 0x0000_0000 }
+BLOCK_NUM = { offset = 0x98, reset = 0x0000_0000 }
+INC_SEL = { offset = 0x9C, reset = 0x0000_0000 }
+AAD_BLOCK_NUM = { offset = 0xA0, reset = 0x0000_0000 }
+REMAINDER_BIT_NUM = { offset = 0xA4, reset = 0x0000_0000 }
+CONTINUE = { offset = 0xA8, reset = 0x0000_0000 }
+INT_CLEAR = { offset = 0xAC, reset = 0x0000_0000 }
+INT_ENA = { offset = 0xB0, reset = 0x0000_0000 }
+DATE = { offset = 0xB4, reset = 0x2019_1210 }
+DMA_EXIT = { offset = 0xB8, reset = 0x0000_0000 }

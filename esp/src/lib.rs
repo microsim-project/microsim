@@ -1,0 +1,38 @@
+//! Espressif's microcontrollers for Microsim.
+//!
+//! So far this is the ESP32-C3, in [`esp32c3`], of which the core and some of
+//! the peripherals have a model. Each chip needs its feature, and none is on by
+//! default.
+
+#[cfg(feature = "esp32c3")]
+mod block;
+#[cfg(feature = "esp32c3")]
+pub mod blueprint;
+#[cfg(feature = "esp32c3")]
+pub mod esp32c3;
+#[cfg(feature = "esp32c3")]
+mod gpio;
+#[cfg(feature = "esp32c3")]
+mod io_mux;
+#[cfg(feature = "esp32c3")]
+mod pads;
+#[cfg(feature = "esp32c3")]
+mod rom;
+#[cfg(feature = "esp32c3")]
+mod signals;
+
+use microsim_desc::{Chip, Error};
+
+/// The descriptions of the chips this crate models, as the registry of
+/// parts by name lists them.
+pub const CHIPS: &[fn() -> Result<Chip, Error>] = &[
+    #[cfg(feature = "esp32c3")]
+    esp32c3::description,
+];
+
+/// What the peripherals of a chip share.
+#[cfg(feature = "esp32c3")]
+#[derive(Clone)]
+struct Shared {
+    pads: pads::Pads,
+}

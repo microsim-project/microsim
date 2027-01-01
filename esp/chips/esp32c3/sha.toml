@@ -1,0 +1,41 @@
+# SHA of the ESP32-C3, drafted from Espressif's esp32c3.svd. Unchecked.
+
+interrupts = ["global"]
+
+[register]
+MODE = { offset = 0x00, reset = 0x0000_0000 }
+T_STRING = { offset = 0x04, reset = 0x0000_0000 }
+T_LENGTH = { offset = 0x08, reset = 0x0000_0000 }
+DMA_BLOCK_NUM = { offset = 0x0C, reset = 0x0000_0000 }
+START = { offset = 0x10, reset = 0x0000_0000 }
+CONTINUE = { offset = 0x14, reset = 0x0000_0000 }
+BUSY = { offset = 0x18, reset = 0x0000_0000 }
+DMA_START = { offset = 0x1C, reset = 0x0000_0000 }
+DMA_CONTINUE = { offset = 0x20, reset = 0x0000_0000 }
+CLEAR_IRQ = { offset = 0x24, reset = 0x0000_0000 }
+IRQ_ENA = { offset = 0x28, reset = 0x0000_0000 }
+DATE = { offset = 0x2C, reset = 0x2020_0616 }
+H_MEM0 = { offset = 0x40, reset = 0x0000_0000 }
+H_MEM1 = { offset = 0x44, reset = 0x0000_0000 }
+H_MEM2 = { offset = 0x48, reset = 0x0000_0000 }
+H_MEM3 = { offset = 0x4C, reset = 0x0000_0000 }
+H_MEM4 = { offset = 0x50, reset = 0x0000_0000 }
+H_MEM5 = { offset = 0x54, reset = 0x0000_0000 }
+H_MEM6 = { offset = 0x58, reset = 0x0000_0000 }
+H_MEM7 = { offset = 0x5C, reset = 0x0000_0000 }
+M_MEM0 = { offset = 0x80, reset = 0x0000_0000 }
+M_MEM1 = { offset = 0x84, reset = 0x0000_0000 }
+M_MEM2 = { offset = 0x88, reset = 0x0000_0000 }
+M_MEM3 = { offset = 0x8C, reset = 0x0000_0000 }
+M_MEM4 = { offset = 0x90, reset = 0x0000_0000 }
+M_MEM5 = { offset = 0x94, reset = 0x0000_0000 }
+M_MEM6 = { offset = 0x98, reset = 0x0000_0000 }
+M_MEM7 = { offset = 0x9C, reset = 0x0000_0000 }
+M_MEM8 = { offset = 0xA0, reset = 0x0000_0000 }
+M_MEM9 = { offset = 0xA4, reset = 0x0000_0000 }
+M_MEM10 = { offset = 0xA8, reset = 0x0000_0000 }
+M_MEM11 = { offset = 0xAC, reset = 0x0000_0000 }
+M_MEM12 = { offset = 0xB0, reset = 0x0000_0000 }
+M_MEM13 = { offset = 0xB4, reset = 0x0000_0000 }
+M_MEM14 = { offset = 0xB8, reset = 0x0000_0000 }
+M_MEM15 = { offset = 0xBC, reset = 0x0000_0000 }

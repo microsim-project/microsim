@@ -1,0 +1,16 @@
+# The ESP32-C3. TRM 1.4.
+
+spaces = ["main"]
+registers_in = "main"
+
+# Section 14.5: "Access to all of ESP32-C3's modules/peripherals is word aligned."
+register_size = 32
+widths = [32]
+
+# The position in table 8.3-1.
+interrupt_base = 0
+
+# GPIO13 is bit 13 of GPIO. Section 5.5.3.
+port = "GPIO"
+pad = "GPIO{bit}"
+port_bits = 32

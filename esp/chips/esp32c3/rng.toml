@@ -1,0 +1,4 @@
+# RNG of the ESP32-C3, drafted from Espressif's esp32c3.svd. Unchecked.
+
+[register]
+DATA = { offset = 0xB0, reset = 0x0000_0000 }

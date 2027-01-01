@@ -41,6 +41,7 @@ re-exports. The crates' own changelogs have the detail.
   only the RP2040, `rp2350` only the RP2350, and `rp` both.
 - lpc: New, at 0.1.0.
 - nrf: New, at 0.1.0.
+- esp: New, at 0.1.0.
 - wdc: Bump to 0.3.0.
 - devices: Bump to 0.3.0.
 - parts: Bump to 0.3.0.

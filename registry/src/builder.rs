@@ -93,6 +93,9 @@ fn chip_blueprint(listing: &Listing, chip: &'static Chip) -> Result<Box<dyn Blue
         #[cfg(feature = "nrf")]
         registry::Family::Nrf => microsim_nrf::blueprint::blueprint(chip, listing.name())
             .map_err(|error| not_buildable(error.to_string())),
+        #[cfg(feature = "esp32c3")]
+        registry::Family::Esp => microsim_esp::blueprint::blueprint(chip, listing.name())
+            .map_err(|error| not_buildable(error.to_string())),
         registry::Family::Parts => unreachable!("only a chip has a chip's description"),
         #[cfg(not(all(
             any(feature = "avr-classic", feature = "avr-xt"),
@@ -109,7 +112,8 @@ fn chip_blueprint(listing: &Listing, chip: &'static Chip) -> Result<Box<dyn Blue
             feature = "msp430",
             any(feature = "rp2040", feature = "rp2350"),
             feature = "nrf",
-            feature = "lpc"
+            feature = "lpc",
+            feature = "esp32c3"
         )))]
         family => Err(not_buildable(format!(
             "nothing builds a {} ({family:?}) by its name yet",

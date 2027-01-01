@@ -1,0 +1,49 @@
+# LEDC of the ESP32-C3, drafted from Espressif's esp32c3.svd. Unchecked.
+
+interrupts = ["global", "TIMER1", "TIMER2"]
+
+[register]
+CH0_CONF0 = { offset = 0x00, reset = 0x0000_0000 }
+CH0_HPOINT = { offset = 0x04, reset = 0x0000_0000 }
+CH0_DUTY = { offset = 0x08, reset = 0x0000_0000 }
+CH0_CONF1 = { offset = 0x0C, reset = 0x4000_0000 }
+CH0_DUTY_R = { offset = 0x10, reset = 0x0000_0000 }
+CH1_CONF0 = { offset = 0x14, reset = 0x0000_0000 }
+CH1_HPOINT = { offset = 0x18, reset = 0x0000_0000 }
+CH1_DUTY = { offset = 0x1C, reset = 0x0000_0000 }
+CH1_CONF1 = { offset = 0x20, reset = 0x4000_0000 }
+CH1_DUTY_R = { offset = 0x24, reset = 0x0000_0000 }
+CH2_CONF0 = { offset = 0x28, reset = 0x0000_0000 }
+CH2_HPOINT = { offset = 0x2C, reset = 0x0000_0000 }
+CH2_DUTY = { offset = 0x30, reset = 0x0000_0000 }
+CH2_CONF1 = { offset = 0x34, reset = 0x4000_0000 }
+CH2_DUTY_R = { offset = 0x38, reset = 0x0000_0000 }
+CH3_CONF0 = { offset = 0x3C, reset = 0x0000_0000 }
+CH3_HPOINT = { offset = 0x40, reset = 0x0000_0000 }
+CH3_DUTY = { offset = 0x44, reset = 0x0000_0000 }
+CH3_CONF1 = { offset = 0x48, reset = 0x4000_0000 }
+CH3_DUTY_R = { offset = 0x4C, reset = 0x0000_0000 }
+CH4_CONF0 = { offset = 0x50, reset = 0x0000_0000 }
+CH4_HPOINT = { offset = 0x54, reset = 0x0000_0000 }
+CH4_DUTY = { offset = 0x58, reset = 0x0000_0000 }
+CH4_CONF1 = { offset = 0x5C, reset = 0x4000_0000 }
+CH4_DUTY_R = { offset = 0x60, reset = 0x0000_0000 }
+CH5_CONF0 = { offset = 0x64, reset = 0x0000_0000 }
+CH5_HPOINT = { offset = 0x68, reset = 0x0000_0000 }
+CH5_DUTY = { offset = 0x6C, reset = 0x0000_0000 }
+CH5_CONF1 = { offset = 0x70, reset = 0x4000_0000 }
+CH5_DUTY_R = { offset = 0x74, reset = 0x0000_0000 }
+TIMER0_CONF = { offset = 0xA0, reset = 0x0080_0000 }
+TIMER0_VALUE = { offset = 0xA4, reset = 0x0000_0000 }
+TIMER1_CONF = { offset = 0xA8, reset = 0x0080_0000 }
+TIMER1_VALUE = { offset = 0xAC, reset = 0x0000_0000 }
+TIMER2_CONF = { offset = 0xB0, reset = 0x0080_0000 }
+TIMER2_VALUE = { offset = 0xB4, reset = 0x0000_0000 }
+TIMER3_CONF = { offset = 0xB8, reset = 0x0080_0000 }
+TIMER3_VALUE = { offset = 0xBC, reset = 0x0000_0000 }
+INT_RAW = { offset = 0xC0, reset = 0x0000_0000 }
+INT_ST = { offset = 0xC4, reset = 0x0000_0000 }
+INT_ENA = { offset = 0xC8, reset = 0x0000_0000 }
+INT_CLR = { offset = 0xCC, reset = 0x0000_0000 }
+CONF = { offset = 0xD0, reset = 0x0000_0000 }
+DATE = { offset = 0xFC, reset = 0x1906_1700 }

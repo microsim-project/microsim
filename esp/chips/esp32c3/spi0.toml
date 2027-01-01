@@ -1,0 +1,23 @@
+# SPI0 of the ESP32-C3, drafted from Espressif's esp32c3.svd. Unchecked.
+
+interrupts = ["SPI_MEM_REJECT_CACHE"]
+
+[register]
+CTRL = { offset = 0x08, reset = 0x002C_2000 }
+CTRL1 = { offset = 0x0C, reset = 0x0000_0000 }
+CTRL2 = { offset = 0x10, reset = 0x0000_0021 }
+CLOCK = { offset = 0x14, reset = 0x0003_0103 }
+USER = { offset = 0x18, reset = 0x0000_0000 }
+USER1 = { offset = 0x1C, reset = 0x5C00_0007 }
+USER2 = { offset = 0x20, reset = 0x7000_0000 }
+RD_STATUS = { offset = 0x2C, reset = 0x0000_0000 }
+MISC = { offset = 0x34, reset = 0x0000_0000 }
+CACHE_FCTRL = { offset = 0x3C, reset = 0x0000_0000 }
+FSM = { offset = 0x54, reset = 0x0000_0200 }
+TIMING_CALI = { offset = 0xA8, reset = 0x0000_0001 }
+DIN_MODE = { offset = 0xAC, reset = 0x0000_0000 }
+DIN_NUM = { offset = 0xB0, reset = 0x0000_0000 }
+DOUT_MODE = { offset = 0xB4, reset = 0x0000_0000 }
+CLOCK_GATE = { offset = 0xDC, reset = 0x0000_0001 }
+CORE_CLK_SEL = { offset = 0xE0, reset = 0x0000_0000 }
+DATE = { offset = 0x3FC, reset = 0x0200_7130 }

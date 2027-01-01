@@ -1,0 +1,45 @@
+# ASSIST_DEBUG of the ESP32-C3, drafted from Espressif's esp32c3.svd. Unchecked.
+
+interrupts = ["global"]
+
+[register]
+CORE_0_MONTR_ENA = { offset = 0x00, reset = 0x0000_0000 }
+CORE_0_INTR_RAW = { offset = 0x04, reset = 0x0000_0000 }
+CORE_0_INTR_ENA = { offset = 0x08, reset = 0x0000_0000 }
+CORE_0_INTR_CLR = { offset = 0x0C, reset = 0x0000_0000 }
+CORE_0_AREA_DRAM0_0_MIN = { offset = 0x10, reset = 0xFFFF_FFFF }
+CORE_0_AREA_DRAM0_0_MAX = { offset = 0x14, reset = 0x0000_0000 }
+CORE_0_AREA_DRAM0_1_MIN = { offset = 0x18, reset = 0xFFFF_FFFF }
+CORE_0_AREA_DRAM0_1_MAX = { offset = 0x1C, reset = 0x0000_0000 }
+CORE_0_AREA_PIF_0_MIN = { offset = 0x20, reset = 0xFFFF_FFFF }
+CORE_0_AREA_PIF_0_MAX = { offset = 0x24, reset = 0x0000_0000 }
+CORE_0_AREA_PIF_1_MIN = { offset = 0x28, reset = 0xFFFF_FFFF }
+CORE_0_AREA_PIF_1_MAX = { offset = 0x2C, reset = 0x0000_0000 }
+CORE_0_AREA_PC = { offset = 0x30, reset = 0x0000_0000 }
+CORE_0_AREA_SP = { offset = 0x34, reset = 0x0000_0000 }
+CORE_0_SP_MIN = { offset = 0x38, reset = 0x0000_0000 }
+CORE_0_SP_MAX = { offset = 0x3C, reset = 0xFFFF_FFFF }
+CORE_0_SP_PC = { offset = 0x40, reset = 0x0000_0000 }
+CORE_0_RCD_EN = { offset = 0x44, reset = 0x0000_0000 }
+CORE_0_RCD_PDEBUGPC = { offset = 0x48, reset = 0x0000_0000 }
+CORE_0_RCD_PDEBUGSP = { offset = 0x4C, reset = 0x0000_0000 }
+CORE_0_IRAM0_EXCEPTION_MONITOR_0 = { offset = 0x50, reset = 0x0000_0000 }
+CORE_0_IRAM0_EXCEPTION_MONITOR_1 = { offset = 0x54, reset = 0x0000_0000 }
+CORE_0_DRAM0_EXCEPTION_MONITOR_0 = { offset = 0x58, reset = 0x0000_0000 }
+CORE_0_DRAM0_EXCEPTION_MONITOR_1 = { offset = 0x5C, reset = 0x0000_0000 }
+CORE_0_DRAM0_EXCEPTION_MONITOR_2 = { offset = 0x60, reset = 0x0000_0000 }
+CORE_0_DRAM0_EXCEPTION_MONITOR_3 = { offset = 0x64, reset = 0x0000_0000 }
+CORE_X_IRAM0_DRAM0_EXCEPTION_MONITOR_0 = { offset = 0x68, reset = 0x0000_0000 }
+CORE_X_IRAM0_DRAM0_EXCEPTION_MONITOR_1 = { offset = 0x6C, reset = 0x0000_0000 }
+LOG_SETTING = { offset = 0x70, reset = 0x0000_0080 }
+LOG_DATA_0 = { offset = 0x74, reset = 0x0000_0000 }
+LOG_DATA_MASK = { offset = 0x78, reset = 0x0000_0000 }
+LOG_MIN = { offset = 0x7C, reset = 0x0000_0000 }
+LOG_MAX = { offset = 0x80, reset = 0x0000_0000 }
+LOG_MEM_START = { offset = 0x84, reset = 0x0000_0000 }
+LOG_MEM_END = { offset = 0x88, reset = 0x0000_0000 }
+LOG_MEM_WRITING_ADDR = { offset = 0x8C, reset = 0x0000_0000 }
+LOG_MEM_FULL_FLAG = { offset = 0x90, reset = 0x0000_0000 }
+C0RE_0_LASTPC_BEFORE_EXCEPTION = { offset = 0x94, reset = 0x0000_0000 }
+C0RE_0_DEBUG_MODE = { offset = 0x98, reset = 0x0000_0000 }
+DATE = { offset = 0x1FC, reset = 0x0200_8010 }

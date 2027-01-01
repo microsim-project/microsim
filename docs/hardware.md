@@ -121,6 +121,17 @@ and the PFIC, the interrupt controller, have models. A debugger reaches the
 debug module over SWIO, and through it the core, the memories and the
 peripherals. The core's cycle counts are provisional.
 
+### Espressif, in `microsim-esp`
+
+The [ESP32-C3][esp32c3], with its ESP-RISC-V CPU, the SRAM, the RTC memory, the
+interrupt matrix, and the GPIOs with the GPIO matrix, the IO MUX, their
+interrupts and the strapping pins. No other peripheral has a model yet, such as
+the clocks, the UARTs and the flash controller.
+
+It needs an image of its boot ROM, which Espressif has in the [releases of
+esp-rom-elfs][esp-rom] as `esp32c3_rev3_rom.elf` for revision v0.3, or a program in
+its SRAM to start with. The boot ROM cannot start a program from the flash yet.
+
 ### Western Design Center, in `microsim-wdc`
 
 A single-board computer with a [W65C02S][w65c02s], [W65C22s][w65c22] and
@@ -199,6 +210,8 @@ These come with `microsim-board`, and other board files can use them by name:
 [cortex-m33]: https://developer.arm.com/Processors/Cortex-M33
 [hazard3]: https://github.com/Wren6991/Hazard3
 [ch32v003]: https://www.wch-ic.com/products/CH32V003.html
+[esp32c3]: https://www.espressif.com/en/products/socs/esp32-c3
+[esp-rom]: https://github.com/espressif/esp-rom-elfs/releases
 [w65c02s]: https://www.westerndesigncenter.com/wdc/w65c02s-chip.php
 [w65c22]: https://www.westerndesigncenter.com/wdc/w65c22-chip.php
 [w65c51n]: https://www.westerndesigncenter.com/wdc/w65c51n-chip.php

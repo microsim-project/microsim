@@ -1,0 +1,41 @@
+# I2C0 of the ESP32-C3, drafted from Espressif's esp32c3.svd. Unchecked.
+
+interrupts = ["I2C_MASTER", "I2C_EXT0"]
+
+[register]
+SCL_LOW_PERIOD = { offset = 0x00, reset = 0x0000_0000 }
+CTR = { offset = 0x04, reset = 0x0000_020B }
+SR = { offset = 0x08, reset = 0x0000_C000 }
+TO = { offset = 0x0C, reset = 0x0000_0010 }
+SLAVE_ADDR = { offset = 0x10, reset = 0x0000_0000 }
+FIFO_ST = { offset = 0x14, reset = 0x0000_0000 }
+FIFO_CONF = { offset = 0x18, reset = 0x0000_408B }
+DATA = { offset = 0x1C, reset = 0x0000_0000 }
+INT_RAW = { offset = 0x20, reset = 0x0000_0002 }
+INT_CLR = { offset = 0x24, reset = 0x0000_0000 }
+INT_ENA = { offset = 0x28, reset = 0x0000_0000 }
+INT_STATUS = { offset = 0x2C, reset = 0x0000_0000 }
+SDA_HOLD = { offset = 0x30, reset = 0x0000_0000 }
+SDA_SAMPLE = { offset = 0x34, reset = 0x0000_0000 }
+SCL_HIGH_PERIOD = { offset = 0x38, reset = 0x0000_0000 }
+SCL_START_HOLD = { offset = 0x40, reset = 0x0000_0008 }
+SCL_RSTART_SETUP = { offset = 0x44, reset = 0x0000_0008 }
+SCL_STOP_HOLD = { offset = 0x48, reset = 0x0000_0008 }
+SCL_STOP_SETUP = { offset = 0x4C, reset = 0x0000_0008 }
+FILTER_CFG = { offset = 0x50, reset = 0x0000_0300 }
+CLK_CONF = { offset = 0x54, reset = 0x0020_0000 }
+COMD0 = { offset = 0x58, reset = 0x0000_0000 }
+COMD1 = { offset = 0x5C, reset = 0x0000_0000 }
+COMD2 = { offset = 0x60, reset = 0x0000_0000 }
+COMD3 = { offset = 0x64, reset = 0x0000_0000 }
+COMD4 = { offset = 0x68, reset = 0x0000_0000 }
+COMD5 = { offset = 0x6C, reset = 0x0000_0000 }
+COMD6 = { offset = 0x70, reset = 0x0000_0000 }
+COMD7 = { offset = 0x74, reset = 0x0000_0000 }
+SCL_ST_TIME_OUT = { offset = 0x78, reset = 0x0000_0010 }
+SCL_MAIN_ST_TIME_OUT = { offset = 0x7C, reset = 0x0000_0010 }
+SCL_SP_CONF = { offset = 0x80, reset = 0x0000_0000 }
+SCL_STRETCH_CONF = { offset = 0x84, reset = 0x0000_0000 }
+DATE = { offset = 0xF8, reset = 0x2007_0201 }
+TXFIFO_START_ADDR = { offset = 0x100, reset = 0x0000_0000 }
+RXFIFO_START_ADDR = { offset = 0x180, reset = 0x0000_0000 }

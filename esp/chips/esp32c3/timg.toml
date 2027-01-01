@@ -1,0 +1,31 @@
+# TIMG0, TIMG1 of the ESP32-C3, drafted from Espressif's esp32c3.svd. Unchecked.
+
+interrupts = ["T0", "WDT"]
+
+[register]
+T0CONFIG = { offset = 0x00, reset = 0x6000_2000 }
+T0LO = { offset = 0x04, reset = 0x0000_0000 }
+T0HI = { offset = 0x08, reset = 0x0000_0000 }
+T0UPDATE = { offset = 0x0C, reset = 0x0000_0000 }
+T0ALARMLO = { offset = 0x10, reset = 0x0000_0000 }
+T0ALARMHI = { offset = 0x14, reset = 0x0000_0000 }
+T0LOADLO = { offset = 0x18, reset = 0x0000_0000 }
+T0LOADHI = { offset = 0x1C, reset = 0x0000_0000 }
+T0LOAD = { offset = 0x20, reset = 0x0000_0000 }
+WDTCONFIG0 = { offset = 0x48, reset = 0x0004_C000 }
+WDTCONFIG1 = { offset = 0x4C, reset = 0x0001_0000 }
+WDTCONFIG2 = { offset = 0x50, reset = 0x018C_BA80 }
+WDTCONFIG3 = { offset = 0x54, reset = 0x07FF_FFFF }
+WDTCONFIG4 = { offset = 0x58, reset = 0x000F_FFFF }
+WDTCONFIG5 = { offset = 0x5C, reset = 0x000F_FFFF }
+WDTFEED = { offset = 0x60, reset = 0x0000_0000 }
+WDTWPROTECT = { offset = 0x64, reset = 0x50D8_3AA1 }
+RTCCALICFG = { offset = 0x68, reset = 0x0001_3000 }
+RTCCALICFG1 = { offset = 0x6C, reset = 0x0000_0000 }
+INT_ENA_TIMERS = { offset = 0x70, reset = 0x0000_0000 }
+INT_RAW_TIMERS = { offset = 0x74, reset = 0x0000_0000 }
+INT_ST_TIMERS = { offset = 0x78, reset = 0x0000_0000 }
+INT_CLR_TIMERS = { offset = 0x7C, reset = 0x0000_0000 }
+RTCCALICFG2 = { offset = 0x80, reset = 0xFFFF_FF98 }
+NTIMG_DATE = { offset = 0xF8, reset = 0x0200_6191 }
+REGCLK = { offset = 0xFC, reset = 0x6000_0000 }

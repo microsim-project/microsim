@@ -1,0 +1,47 @@
+# SPI1 of the ESP32-C3, drafted from Espressif's esp32c3.svd. Unchecked.
+
+interrupts = ["global"]
+
+[register]
+CMD = { offset = 0x00, reset = 0x0000_0000 }
+ADDR = { offset = 0x04, reset = 0x0000_0000 }
+CTRL = { offset = 0x08, reset = 0x002C_A000 }
+CTRL1 = { offset = 0x0C, reset = 0x0000_0FFC }
+CTRL2 = { offset = 0x10, reset = 0x0000_0000 }
+CLOCK = { offset = 0x14, reset = 0x0003_0103 }
+USER = { offset = 0x18, reset = 0x8000_0000 }
+USER1 = { offset = 0x1C, reset = 0x5C00_0007 }
+USER2 = { offset = 0x20, reset = 0x7000_0000 }
+MOSI_DLEN = { offset = 0x24, reset = 0x0000_0000 }
+MISO_DLEN = { offset = 0x28, reset = 0x0000_0000 }
+RD_STATUS = { offset = 0x2C, reset = 0x0000_0000 }
+MISC = { offset = 0x34, reset = 0x0000_0002 }
+TX_CRC = { offset = 0x38, reset = 0xFFFF_FFFF }
+CACHE_FCTRL = { offset = 0x3C, reset = 0x0000_0000 }
+W0 = { offset = 0x58, reset = 0x0000_0000 }
+W1 = { offset = 0x5C, reset = 0x0000_0000 }
+W2 = { offset = 0x60, reset = 0x0000_0000 }
+W3 = { offset = 0x64, reset = 0x0000_0000 }
+W4 = { offset = 0x68, reset = 0x0000_0000 }
+W5 = { offset = 0x6C, reset = 0x0000_0000 }
+W6 = { offset = 0x70, reset = 0x0000_0000 }
+W7 = { offset = 0x74, reset = 0x0000_0000 }
+W8 = { offset = 0x78, reset = 0x0000_0000 }
+W9 = { offset = 0x7C, reset = 0x0000_0000 }
+W10 = { offset = 0x80, reset = 0x0000_0000 }
+W11 = { offset = 0x84, reset = 0x0000_0000 }
+W12 = { offset = 0x88, reset = 0x0000_0000 }
+W13 = { offset = 0x8C, reset = 0x0000_0000 }
+W14 = { offset = 0x90, reset = 0x0000_0000 }
+W15 = { offset = 0x94, reset = 0x0000_0000 }
+FLASH_WAITI_CTRL = { offset = 0x98, reset = 0x0000_0014 }
+FLASH_SUS_CTRL = { offset = 0x9C, reset = 0x0800_2000 }
+FLASH_SUS_CMD = { offset = 0xA0, reset = 0x0005_757A }
+SUS_STATUS = { offset = 0xA4, reset = 0x0000_0000 }
+TIMING_CALI = { offset = 0xA8, reset = 0x0000_0000 }
+INT_ENA = { offset = 0xC0, reset = 0x0000_0000 }
+INT_CLR = { offset = 0xC4, reset = 0x0000_0000 }
+INT_RAW = { offset = 0xC8, reset = 0x0000_0000 }
+INT_ST = { offset = 0xCC, reset = 0x0000_0000 }
+CLOCK_GATE = { offset = 0xDC, reset = 0x0000_0001 }
+DATE = { offset = 0x3FC, reset = 0x0200_7170 }

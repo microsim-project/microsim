@@ -1,0 +1,35 @@
+# RMT of the ESP32-C3, drafted from Espressif's esp32c3.svd. Unchecked.
+
+interrupts = ["global"]
+
+[register]
+CH0DATA = { offset = 0x00, reset = 0x0000_0000 }
+CH1DATA = { offset = 0x04, reset = 0x0000_0000 }
+CH2DATA = { offset = 0x08, reset = 0x0000_0000 }
+CH3DATA = { offset = 0x0C, reset = 0x0000_0000 }
+CH0_TX_CONF0 = { offset = 0x10, reset = 0x0071_0200 }
+CH1_TX_CONF0 = { offset = 0x14, reset = 0x0071_0200 }
+CH2_RX_CONF0 = { offset = 0x18, reset = 0x30FF_FF02 }
+CH2_RX_CONF1 = { offset = 0x1C, reset = 0x0000_01E8 }
+CH3_RX_CONF0 = { offset = 0x20, reset = 0x30FF_FF02 }
+CH3_RX_CONF1 = { offset = 0x24, reset = 0x0000_01E8 }
+CH0_TX_STATUS = { offset = 0x28, reset = 0x0000_0000 }
+CH1_TX_STATUS = { offset = 0x2C, reset = 0x0000_0000 }
+CH2_RX_STATUS = { offset = 0x30, reset = 0x0000_0000 }
+CH3_RX_STATUS = { offset = 0x34, reset = 0x0000_0000 }
+INT_RAW = { offset = 0x38, reset = 0x0000_0000 }
+INT_ST = { offset = 0x3C, reset = 0x0000_0000 }
+INT_ENA = { offset = 0x40, reset = 0x0000_0000 }
+INT_CLR = { offset = 0x44, reset = 0x0000_0000 }
+CH0CARRIER_DUTY = { offset = 0x48, reset = 0x0040_0040 }
+CH1CARRIER_DUTY = { offset = 0x4C, reset = 0x0040_0040 }
+CH2_RX_CARRIER_RM = { offset = 0x50, reset = 0x0000_0000 }
+CH3_RX_CARRIER_RM = { offset = 0x54, reset = 0x0000_0000 }
+CH0_TX_LIM = { offset = 0x58, reset = 0x0000_0080 }
+CH1_TX_LIM = { offset = 0x5C, reset = 0x0000_0080 }
+CH2_RX_LIM = { offset = 0x60, reset = 0x0000_0080 }
+CH3_RX_LIM = { offset = 0x64, reset = 0x0000_0080 }
+SYS_CONF = { offset = 0x68, reset = 0x0500_0010 }
+TX_SIM = { offset = 0x6C, reset = 0x0000_0000 }
+REF_CNT_RST = { offset = 0x70, reset = 0x0000_0000 }
+DATE = { offset = 0xCC, reset = 0x0200_6231 }

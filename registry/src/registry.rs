@@ -38,6 +38,8 @@ pub enum Family {
     Nrf,
     /// NXP's LPC, in [`microsim_lpc`].
     Lpc,
+    /// Espressif's ESP32-C3, in [`microsim_esp`].
+    Esp,
     /// The parts around the chips, such as logic, in [`microsim_parts`].
     Parts,
 }
@@ -103,7 +105,8 @@ impl Listing {
     feature = "rp2040",
     feature = "rp2350",
     feature = "nrf",
-    feature = "lpc"
+    feature = "lpc",
+    feature = "esp32c3"
 ))]
 fn list<E: fmt::Display>(
     parts: &mut Vec<Listing>,
@@ -187,6 +190,7 @@ pub fn parts() -> &'static [Listing] {
                 feature = "rp2350",
                 feature = "nrf",
                 feature = "lpc",
+                feature = "esp32c3",
                 feature = "parts"
             )),
             expect(unused_mut, reason = "nothing is listed with no family enabled")
@@ -216,6 +220,8 @@ pub fn parts() -> &'static [Listing] {
         list(&mut parts, Family::Nrf, microsim_nrf::CHIPS);
         #[cfg(feature = "lpc")]
         list(&mut parts, Family::Lpc, microsim_lpc::CHIPS);
+        #[cfg(feature = "esp32c3")]
+        list(&mut parts, Family::Esp, microsim_esp::CHIPS);
         #[cfg(feature = "parts")]
         list_parts(&mut parts);
         parts

@@ -43,6 +43,8 @@
 //! | `rp2350`  | `rp`        | of these, only the RP2350 (turns on `hazard3`) |
 //! | `lpc`     | `lpc`       | NXP LPC chips: the LPC55S69 (turns on `armv8m`)  |
 //! | `nrf`     | `nrf`       | Nordic chips: the nRF52840 (turns on `armv7m`)   |
+//! | `esp`     | `esp`       | Espressif chips: the ESP32-C3                    |
+//! | `esp32c3` | `esp`       | of these, only the ESP32-C3 (turns on `esp-rv`)  |
 //! | `wdc`     | `wdc`       | the W65C02S core and a board with a W65C22 and a W65C51N |
 //! | `devices` | `devices`   | things on the test bench, such as a serial port |
 //! | `parts`   | `parts`     | parts, such as the 74HC595 and the W25Q16JV flash |
@@ -93,6 +95,9 @@ pub use microsim_desc as desc;
 /// [`microsim_devices`].
 #[cfg(feature = "devices")]
 pub use microsim_devices as devices;
+/// Espressif microcontrollers. See [`microsim_esp`].
+#[cfg(feature = "esp32c3")]
+pub use microsim_esp as esp;
 pub use microsim_loader as loader;
 /// NXP's LPC microcontrollers. See [`microsim_lpc`].
 #[cfg(feature = "lpc")]

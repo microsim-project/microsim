@@ -24,7 +24,7 @@ opt-level = 2
 From version 0.3, each series of the STM32 has a feature too, such as `stm32c0`.
 Prefer it to `stm32`, which builds every series.
 
-The other families are `avr`, `py32`, `ch32`, `rp`, `nrf`, `lpc`, `stm8`,
+The other families are `avr`, `py32`, `ch32`, `rp`, `nrf`, `lpc`, `esp`, `stm8`,
 `msp430` and `wdc`.
 [Supported hardware](../hardware.md) lists their chips.
 

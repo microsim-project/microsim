@@ -468,6 +468,7 @@ dependencies = [
  "microsim-core",
  "microsim-desc",
  "microsim-devices",
+ "microsim-esp",
  "microsim-loader",
  "microsim-lpc",
  "microsim-msp430",
@@ -614,6 +615,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "microsim-esp"
+version = "0.1.0"
+dependencies = [
+ "microsim-asm",
+ "microsim-core",
+ "microsim-desc",
+ "microsim-loader",
+ "microsim-riscv",
+ "microsim-svd",
+]
+
+[[package]]
 name = "microsim-life"
 version = "0.3.0"
 dependencies = [
@@ -737,6 +750,7 @@ dependencies = [
  "microsim-ch32",
  "microsim-core",
  "microsim-desc",
+ "microsim-esp",
  "microsim-loader",
  "microsim-lpc",
  "microsim-msp430",

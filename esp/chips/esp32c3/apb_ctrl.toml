@@ -1,0 +1,45 @@
+# APB_CTRL of the ESP32-C3, drafted from Espressif's esp32c3.svd. Unchecked.
+
+interrupts = ["global"]
+
+[register]
+SYSCLK_CONF = { offset = 0x00, reset = 0x0000_0001 }
+TICK_CONF = { offset = 0x04, reset = 0x0001_0727 }
+CLK_OUT_EN = { offset = 0x08, reset = 0x0000_07FF }
+WIFI_BB_CFG = { offset = 0x0C, reset = 0x0000_0000 }
+WIFI_BB_CFG_2 = { offset = 0x10, reset = 0x0000_0000 }
+WIFI_CLK_EN = { offset = 0x14, reset = 0xFFFC_E030 }
+WIFI_RST_EN = { offset = 0x18, reset = 0x0000_0000 }
+HOST_INF_SEL = { offset = 0x1C, reset = 0x0000_0000 }
+EXT_MEM_PMS_LOCK = { offset = 0x20, reset = 0x0000_0000 }
+FLASH_ACE0_ATTR = { offset = 0x28, reset = 0x0000_0003 }
+FLASH_ACE1_ATTR = { offset = 0x2C, reset = 0x0000_0003 }
+FLASH_ACE2_ATTR = { offset = 0x30, reset = 0x0000_0003 }
+FLASH_ACE3_ATTR = { offset = 0x34, reset = 0x0000_0003 }
+FLASH_ACE0_ADDR = { offset = 0x38, reset = 0x0000_0000 }
+FLASH_ACE1_ADDR = { offset = 0x3C, reset = 0x0040_0000 }
+FLASH_ACE2_ADDR = { offset = 0x40, reset = 0x0080_0000 }
+FLASH_ACE3_ADDR = { offset = 0x44, reset = 0x00C0_0000 }
+FLASH_ACE0_SIZE = { offset = 0x48, reset = 0x0000_0400 }
+FLASH_ACE1_SIZE = { offset = 0x4C, reset = 0x0000_0400 }
+FLASH_ACE2_SIZE = { offset = 0x50, reset = 0x0000_0400 }
+FLASH_ACE3_SIZE = { offset = 0x54, reset = 0x0000_0400 }
+SPI_MEM_PMS_CTRL = { offset = 0x88, reset = 0x0000_0000 }
+SPI_MEM_REJECT_ADDR = { offset = 0x8C, reset = 0x0000_0000 }
+SDIO_CTRL = { offset = 0x90, reset = 0x0000_0000 }
+REDCY_SIG0 = { offset = 0x94, reset = 0x0000_0000 }
+REDCY_SIG1 = { offset = 0x98, reset = 0x0000_0000 }
+FRONT_END_MEM_PD = { offset = 0x9C, reset = 0x0000_0015 }
+RETENTION_CTRL = { offset = 0xA0, reset = 0x0000_0000 }
+CLKGATE_FORCE_ON = { offset = 0xA4, reset = 0x0000_003F }
+MEM_POWER_DOWN = { offset = 0xA8, reset = 0x0000_0000 }
+MEM_POWER_UP = { offset = 0xAC, reset = 0x0000_003F }
+RND_DATA = { offset = 0xB0, reset = 0x0000_0000 }
+PERI_BACKUP_CONFIG = { offset = 0xB4, reset = 0x0000_6480 }
+PERI_BACKUP_APB_ADDR = { offset = 0xB8, reset = 0x0000_0000 }
+PERI_BACKUP_MEM_ADDR = { offset = 0xBC, reset = 0x0000_0000 }
+PERI_BACKUP_INT_RAW = { offset = 0xC0, reset = 0x0000_0000 }
+PERI_BACKUP_INT_ST = { offset = 0xC4, reset = 0x0000_0000 }
+PERI_BACKUP_INT_ENA = { offset = 0xC8, reset = 0x0000_0000 }
+PERI_BACKUP_INT_CLR = { offset = 0xD0, reset = 0x0000_0000 }
+DATE = { offset = 0x3FC, reset = 0x0200_7210 }

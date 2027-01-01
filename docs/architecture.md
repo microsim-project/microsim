@@ -16,11 +16,12 @@ flowchart TD
     subgraph chips [Chips]
         py32 --> armchips["stm32<br>rp<br>nrf<br>lpc"]
         ch32 --> armchips
+        esp
         others["avr, stm8<br>msp430, wdc<br>with their cores"]
     end
 
     armchips --> arm["arm<br>Cortex-M cores"]
-    ch32 --> riscv
+    ch32 & esp --> riscv
     chips --> desc["desc<br>chip descriptions"]
     arm & riscv["riscv<br>RISC-V cores"] & desc & proto --> core["core<br>the simulation"]
     microsim --> riscv
@@ -122,9 +123,9 @@ are in the crate of their family.
   own with a bare machine with only flash and RAM: the [Hazard3][hazard3] in
   `hazard3`, the QingKe V2A in `qingke`, and the ESP-RISC-V CPU of the ESP32-C3
   in `esp_rv`. Each also has the microcontroller that a chip is built on: the
-  [RP2350][rp2350] in `microsim-rp`, and the [CH32V003][ch32v003] in
-  `microsim-ch32`. What the cores run alike is shared as
-  functions.
+  [RP2350][rp2350] in `microsim-rp`, the [CH32V003][ch32v003] in
+  `microsim-ch32`, and the [ESP32-C3][esp32c3] in `microsim-esp`. What the cores
+  run alike is shared as functions.
 - `microsim-stm8` (`stm8`) has the [STM8][stm8] core, a bare machine, and its
   chips.
 - `microsim-msp430` (`msp430`) has the [MSP430][msp430] core, a bare machine,
@@ -192,6 +193,7 @@ not depend on them.
 [cortex-m33]: https://developer.arm.com/Processors/Cortex-M33
 [hazard3]: https://github.com/Wren6991/Hazard3
 [ch32v003]: https://www.wch-ic.com/products/CH32V003.html
+[esp32c3]: https://www.espressif.com/en/products/socs/esp32-c3
 [w65c02s]: https://www.westerndesigncenter.com/wdc/w65c02s-chip.php
 [simavr]: https://github.com/buserror/simavr
 [unicorn]: https://www.unicorn-engine.org/

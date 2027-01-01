@@ -1,0 +1,42 @@
+# SPI2 of the ESP32-C3, drafted from Espressif's esp32c3.svd. Unchecked.
+
+interrupts = ["global"]
+
+[register]
+CMD = { offset = 0x00, reset = 0x0000_0000 }
+ADDR = { offset = 0x04, reset = 0x0000_0000 }
+CTRL = { offset = 0x08, reset = 0x003C_0000 }
+CLOCK = { offset = 0x0C, reset = 0x8000_3043 }
+USER = { offset = 0x10, reset = 0x8000_00C0 }
+USER1 = { offset = 0x14, reset = 0xB841_0007 }
+USER2 = { offset = 0x18, reset = 0x7800_0000 }
+MS_DLEN = { offset = 0x1C, reset = 0x0000_0000 }
+MISC = { offset = 0x20, reset = 0x0000_003E }
+DIN_MODE = { offset = 0x24, reset = 0x0000_0000 }
+DIN_NUM = { offset = 0x28, reset = 0x0000_0000 }
+DOUT_MODE = { offset = 0x2C, reset = 0x0000_0000 }
+DMA_CONF = { offset = 0x30, reset = 0x0000_0000 }
+DMA_INT_ENA = { offset = 0x34, reset = 0x0000_0000 }
+DMA_INT_CLR = { offset = 0x38, reset = 0x0000_0000 }
+DMA_INT_RAW = { offset = 0x3C, reset = 0x0000_0000 }
+DMA_INT_ST = { offset = 0x40, reset = 0x0000_0000 }
+W0 = { offset = 0x98, reset = 0x0000_0000 }
+W1 = { offset = 0x9C, reset = 0x0000_0000 }
+W2 = { offset = 0xA0, reset = 0x0000_0000 }
+W3 = { offset = 0xA4, reset = 0x0000_0000 }
+W4 = { offset = 0xA8, reset = 0x0000_0000 }
+W5 = { offset = 0xAC, reset = 0x0000_0000 }
+W6 = { offset = 0xB0, reset = 0x0000_0000 }
+W7 = { offset = 0xB4, reset = 0x0000_0000 }
+W8 = { offset = 0xB8, reset = 0x0000_0000 }
+W9 = { offset = 0xBC, reset = 0x0000_0000 }
+W10 = { offset = 0xC0, reset = 0x0000_0000 }
+W11 = { offset = 0xC4, reset = 0x0000_0000 }
+W12 = { offset = 0xC8, reset = 0x0000_0000 }
+W13 = { offset = 0xCC, reset = 0x0000_0000 }
+W14 = { offset = 0xD0, reset = 0x0000_0000 }
+W15 = { offset = 0xD4, reset = 0x0000_0000 }
+SLAVE = { offset = 0xE0, reset = 0x0280_0000 }
+SLAVE1 = { offset = 0xE4, reset = 0x0000_0000 }
+CLK_GATE = { offset = 0xE8, reset = 0x0000_0000 }
+DATE = { offset = 0xF0, reset = 0x0200_7220 }

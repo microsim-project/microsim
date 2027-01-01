@@ -1,0 +1,15 @@
+# XTS_AES of the ESP32-C3, drafted from Espressif's esp32c3.svd. Unchecked.
+
+[register]
+PLAIN_MEM0 = { offset = 0x00, reset = 0x0000_0000 }
+PLAIN_MEM1 = { offset = 0x04, reset = 0x0000_0000 }
+PLAIN_MEM2 = { offset = 0x08, reset = 0x0000_0000 }
+PLAIN_MEM3 = { offset = 0x0C, reset = 0x0000_0000 }
+LINESIZE = { offset = 0x40, reset = 0x0000_0000 }
+DESTINATION = { offset = 0x44, reset = 0x0000_0000 }
+PHYSICAL_ADDRESS = { offset = 0x48, reset = 0x0000_0000 }
+TRIGGER = { offset = 0x4C, reset = 0x0000_0000 }
+RELEASE = { offset = 0x50, reset = 0x0000_0000 }
+DESTROY = { offset = 0x54, reset = 0x0000_0000 }
+STATE = { offset = 0x58, reset = 0x0000_0000 }
+DATE = { offset = 0x5C, reset = 0x2020_0623 }

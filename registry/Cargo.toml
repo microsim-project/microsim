@@ -27,6 +27,7 @@ full = [
   "rp",
   "nrf",
   "lpc",
+  "esp",
   "parts",
 ]
 # Every AVR chip.
@@ -51,6 +52,9 @@ rp2040 = ["dep:microsim-rp", "microsim-rp/rp2040"]
 rp2350 = ["dep:microsim-rp", "microsim-rp/rp2350"]
 lpc = ["dep:microsim-lpc"]
 nrf = ["dep:microsim-nrf"]
+# Every Espressif chip.
+esp = ["esp32c3"]
+esp32c3 = ["dep:microsim-esp", "microsim-esp/esp32c3"]
 parts = ["dep:microsim-parts"]
 
 [dependencies]
@@ -59,6 +63,7 @@ microsim-desc.workspace = true
 microsim-loader.workspace = true
 microsim-avr = { workspace = true, optional = true }
 microsim-ch32 = { workspace = true, optional = true }
+microsim-esp = { workspace = true, optional = true }
 microsim-msp430 = { workspace = true, optional = true }
 microsim-lpc = { workspace = true, optional = true }
 microsim-nrf = { workspace = true, optional = true }

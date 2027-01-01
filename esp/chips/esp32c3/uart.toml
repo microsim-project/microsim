@@ -1,0 +1,38 @@
+# UART0, UART1 of the ESP32-C3, drafted from Espressif's esp32c3.svd. Unchecked.
+
+interrupts = ["global"]
+
+[register]
+FIFO = { offset = 0x00, reset = 0x0000_0000 }
+INT_RAW = { offset = 0x04, reset = 0x0000_0002 }
+INT_ST = { offset = 0x08, reset = 0x0000_0000 }
+INT_ENA = { offset = 0x0C, reset = 0x0000_0000 }
+INT_CLR = { offset = 0x10, reset = 0x0000_0000 }
+CLKDIV = { offset = 0x14, reset = 0x0000_02B6 }
+RX_FILT = { offset = 0x18, reset = 0x0000_0008 }
+STATUS = { offset = 0x1C, reset = 0xE000_C000 }
+CONF0 = { offset = 0x20, reset = 0x1000_001C }
+CONF1 = { offset = 0x24, reset = 0x0000_C060 }
+LOWPULSE = { offset = 0x28, reset = 0x0000_0FFF }
+HIGHPULSE = { offset = 0x2C, reset = 0x0000_0FFF }
+RXD_CNT = { offset = 0x30, reset = 0x0000_0000 }
+FLOW_CONF = { offset = 0x34, reset = 0x0000_0000 }
+SLEEP_CONF = { offset = 0x38, reset = 0x0000_00F0 }
+SWFC_CONF0 = { offset = 0x3C, reset = 0x0000_26E0 }
+SWFC_CONF1 = { offset = 0x40, reset = 0x0000_2200 }
+TXBRK_CONF = { offset = 0x44, reset = 0x0000_000A }
+IDLE_CONF = { offset = 0x48, reset = 0x0004_0100 }
+RS485_CONF = { offset = 0x4C, reset = 0x0000_0000 }
+AT_CMD_PRECNT = { offset = 0x50, reset = 0x0000_0901 }
+AT_CMD_POSTCNT = { offset = 0x54, reset = 0x0000_0901 }
+AT_CMD_GAPTOUT = { offset = 0x58, reset = 0x0000_000B }
+AT_CMD_CHAR = { offset = 0x5C, reset = 0x0000_032B }
+MEM_CONF = { offset = 0x60, reset = 0x000A_0012 }
+MEM_TX_STATUS = { offset = 0x64, reset = 0x0000_0000 }
+MEM_RX_STATUS = { offset = 0x68, reset = 0x0008_0100 }
+FSM_STATUS = { offset = 0x6C, reset = 0x0000_0000 }
+POSPULSE = { offset = 0x70, reset = 0x0000_0FFF }
+NEGPULSE = { offset = 0x74, reset = 0x0000_0FFF }
+CLK_CONF = { offset = 0x78, reset = 0x0370_1000 }
+DATE = { offset = 0x7C, reset = 0x0200_8270 }
+ID = { offset = 0x80, reset = 0x4000_0500 }

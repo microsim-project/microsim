@@ -24,6 +24,9 @@ What changes for users of `microsim-registry`.
   `Family::Ch32`.
 - The feature `lpc` has the LPC55S69 of `microsim-lpc` 0.1.0, as `Family::Lpc`.
 - The feature `nrf` has the nRF52840 of `microsim-nrf` 0.1.0, as `Family::Nrf`.
+- The feature `esp32c3` has the ESP32-C3 of `microsim-esp` 0.1.0, as
+  `Family::Esp`, and `esp` turns it on. It needs the image of its boot ROM as the
+  memory `rom`.
 
 ## 0.1.0
 

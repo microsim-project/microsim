@@ -49,6 +49,7 @@ The files are with the crates that model each family:
 | `rp/chips/rp2350`      | RP2350                            |
 | `lpc/chips/lpc55`      | LPC55S69                          |
 | `ch32/chips/v003`      | CH32V003                          |
+| `esp/chips/esp32c3`    | ESP32-C3                          |
 | `nrf/chips/nrf52`      | nRF52840                          |
 | `msp430/chips/x2xx`    | MSP430G2553                       |
 | `msp430/chips/fr2xx`   | MSP430FR2433                      |

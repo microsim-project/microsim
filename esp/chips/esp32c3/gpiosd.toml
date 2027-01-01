@@ -1,0 +1,10 @@
+# GPIO_SD of the ESP32-C3. TRM 1.4 chapter 5, section 5.14.3.
+
+[register]
+SIGMADELTA0 = { offset = 0x00, reset = 0x0000_FF00 }
+SIGMADELTA1 = { offset = 0x04, reset = 0x0000_FF00 }
+SIGMADELTA2 = { offset = 0x08, reset = 0x0000_FF00 }
+SIGMADELTA3 = { offset = 0x0C, reset = 0x0000_FF00 }
+SIGMADELTA_CG = { offset = 0x20, reset = 0x0000_0000 }
+SIGMADELTA_MISC = { offset = 0x24, reset = 0x0000_0000 }
+SIGMADELTA_VERSION = { offset = 0x28, reset = 0x0200_6230 }

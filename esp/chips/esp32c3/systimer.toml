@@ -1,0 +1,35 @@
+# SYSTIMER of the ESP32-C3, drafted from Espressif's esp32c3.svd. Unchecked.
+
+interrupts = ["TARGET0", "TARGET1", "TARGET2"]
+
+[register]
+CONF = { offset = 0x00, reset = 0x4600_0000 }
+UNIT0_OP = { offset = 0x04, reset = 0x0000_0000 }
+UNIT1_OP = { offset = 0x08, reset = 0x0000_0000 }
+UNIT0_LOAD_HI = { offset = 0x0C, reset = 0x0000_0000 }
+UNIT0_LOAD_LO = { offset = 0x10, reset = 0x0000_0000 }
+UNIT1_LOAD_HI = { offset = 0x14, reset = 0x0000_0000 }
+UNIT1_LOAD_LO = { offset = 0x18, reset = 0x0000_0000 }
+TARGET0_HI = { offset = 0x1C, reset = 0x0000_0000 }
+TARGET0_LO = { offset = 0x20, reset = 0x0000_0000 }
+TARGET1_HI = { offset = 0x24, reset = 0x0000_0000 }
+TARGET1_LO = { offset = 0x28, reset = 0x0000_0000 }
+TARGET2_HI = { offset = 0x2C, reset = 0x0000_0000 }
+TARGET2_LO = { offset = 0x30, reset = 0x0000_0000 }
+TARGET0_CONF = { offset = 0x34, reset = 0x0000_0000 }
+TARGET1_CONF = { offset = 0x38, reset = 0x0000_0000 }
+TARGET2_CONF = { offset = 0x3C, reset = 0x0000_0000 }
+UNIT0_VALUE_HI = { offset = 0x40, reset = 0x0000_0000 }
+UNIT0_VALUE_LO = { offset = 0x44, reset = 0x0000_0000 }
+UNIT1_VALUE_HI = { offset = 0x48, reset = 0x0000_0000 }
+UNIT1_VALUE_LO = { offset = 0x4C, reset = 0x0000_0000 }
+COMP0_LOAD = { offset = 0x50, reset = 0x0000_0000 }
+COMP1_LOAD = { offset = 0x54, reset = 0x0000_0000 }
+COMP2_LOAD = { offset = 0x58, reset = 0x0000_0000 }
+UNIT0_LOAD = { offset = 0x5C, reset = 0x0000_0000 }
+UNIT1_LOAD = { offset = 0x60, reset = 0x0000_0000 }
+INT_ENA = { offset = 0x64, reset = 0x0000_0000 }
+INT_RAW = { offset = 0x68, reset = 0x0000_0000 }
+INT_CLR = { offset = 0x6C, reset = 0x0000_0000 }
+INT_ST = { offset = 0x70, reset = 0x0000_0000 }
+DATE = { offset = 0xFC, reset = 0x0200_6171 }

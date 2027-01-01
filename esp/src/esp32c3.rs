@@ -1,0 +1,377 @@
+//! The ESP32-C3, built from its description files in `chips/esp32c3`.
+//!
+//! The files cite their sources: the ESP32-C3 Technical Reference Manual 1.4,
+//! whose sections are given here, the ESP32-C3 Series Datasheet v2.5 and the
+//! ESP32-C3 Series SoC Errata v1.4.
+//!
+//! # What is modelled
+//!
+//! The ESP-RISC-V CPU at the 20 MHz that it starts with, the ROMs, the SRAM and
+//! the RTC fast memory. The RAM reads as zero after power-on.
+//!
+//! Of the peripherals, the GPIO with its matrix, the IO MUX and the interrupt
+//! matrix have a model. The others are on the bus without one: touching a
+//! register stops the run with a fault that names it.
+//!
+//! A board can wire the pins that are GPIOs, by the names GPIO0 to GPIO21, and
+//! not the others yet, such as CHIP_EN and the crystal's. GPIO11 is the pin
+//! VDD_SPI here.
+//!
+//! # How it starts
+//!
+//! The chip runs its boot ROM first. Its contents are Espressif's and not part
+//! of Microsim: [`Config::rom`] takes the ELF file that Espressif publishes in
+//! [esp-rom-elfs](https://github.com/espressif/esp-rom-elfs/releases), such as
+//! `esp32c3_rev3_rom.elf`. A test of a program that is loaded into the SRAM
+//! needs no ROM: [`Config::entry`] has the chip start with it.
+
+use std::collections::BTreeMap;
+use std::sync::OnceLock;
+
+use microsim_core::chip::{BuildError, NoSuchPad, SupplyPin, Wiring};
+pub use microsim_core::param::Param;
+use microsim_core::param::{Parameter, Params};
+use microsim_core::part::SetupError;
+use microsim_core::peripheral::task::Async;
+use microsim_core::sim;
+pub use microsim_core::sim::Stop;
+use microsim_core::sim::net::{self, NetId};
+use microsim_desc::{
+    Chip, Core, Error, Package, PadDrivers, Part, Peripheral, Thresholds, param_set,
+};
+use microsim_riscv::esp_rv::{self, Builder, Describe, mcu};
+pub use microsim_riscv::esp_rv::{Mcu, Standalone};
+
+use crate::block::{Block, Place, Unmodelled, places};
+use crate::gpio::{self, Gpio};
+use crate::io_mux::IoMux;
+use crate::pads::{self, PINS, Pads};
+use crate::{Shared, rom};
+
+/// The family file.
+const FAMILY: &str = include_str!("../chips/esp32c3/family.toml");
+
+/// Every kind of peripheral on the chip, by name.
+const KINDS: &[(&str, &str)] = &[
+    ("aes", include_str!("../chips/esp32c3/aes.toml")),
+    ("apb_ctrl", include_str!("../chips/esp32c3/apb_ctrl.toml")),
+    ("apb_saradc", include_str!("../chips/esp32c3/apb_saradc.toml")),
+    ("assist_debug", include_str!("../chips/esp32c3/assist_debug.toml")),
+    ("bb", include_str!("../chips/esp32c3/bb.toml")),
+    ("dma", include_str!("../chips/esp32c3/dma.toml")),
+    ("ds", include_str!("../chips/esp32c3/ds.toml")),
+    ("efuse", include_str!("../chips/esp32c3/efuse.toml")),
+    ("extmem", include_str!("../chips/esp32c3/extmem.toml")),
+    ("gpio", include_str!("../chips/esp32c3/gpio.toml")),
+    ("gpiosd", include_str!("../chips/esp32c3/gpiosd.toml")),
+    ("hmac", include_str!("../chips/esp32c3/hmac.toml")),
+    ("i2c", include_str!("../chips/esp32c3/i2c.toml")),
+    ("i2s", include_str!("../chips/esp32c3/i2s.toml")),
+    ("interrupt_core0", include_str!("../chips/esp32c3/interrupt_core0.toml")),
+    ("io_mux", include_str!("../chips/esp32c3/io_mux.toml")),
+    ("ledc", include_str!("../chips/esp32c3/ledc.toml")),
+    ("rmt", include_str!("../chips/esp32c3/rmt.toml")),
+    ("rng", include_str!("../chips/esp32c3/rng.toml")),
+    ("rsa", include_str!("../chips/esp32c3/rsa.toml")),
+    ("rtc_cntl", include_str!("../chips/esp32c3/rtc_cntl.toml")),
+    ("sensitive", include_str!("../chips/esp32c3/sensitive.toml")),
+    ("sha", include_str!("../chips/esp32c3/sha.toml")),
+    ("spi0", include_str!("../chips/esp32c3/spi0.toml")),
+    ("spi1", include_str!("../chips/esp32c3/spi1.toml")),
+    ("spi2", include_str!("../chips/esp32c3/spi2.toml")),
+    ("system", include_str!("../chips/esp32c3/system.toml")),
+    ("systimer", include_str!("../chips/esp32c3/systimer.toml")),
+    ("timg", include_str!("../chips/esp32c3/timg.toml")),
+    ("twai", include_str!("../chips/esp32c3/twai.toml")),
+    ("uart", include_str!("../chips/esp32c3/uart.toml")),
+    ("uhci", include_str!("../chips/esp32c3/uhci.toml")),
+    ("usb_device", include_str!("../chips/esp32c3/usb_device.toml")),
+    ("xts_aes", include_str!("../chips/esp32c3/xts_aes.toml")),
+];
+
+const CHIP: &str = include_str!("../chips/esp32c3/esp32c3.toml");
+
+/// The ESP32-C3, as its description files give it.
+pub(crate) fn description() -> Result<Chip, Error> {
+    microsim_desc::load(FAMILY, KINDS, CHIP)
+}
+
+/// The chip, as its description gives it.
+pub fn device() -> &'static Chip {
+    static DEVICE: OnceLock<Chip> = OnceLock::new();
+    DEVICE.get_or_init(|| description().unwrap_or_else(|error| panic!("{error}")))
+}
+
+/// What an ESP32-C3 is built from: its description, its part and its boot ROM.
+#[derive(Clone, Debug)]
+pub struct Config {
+    pub device: &'static Chip,
+    /// The part, which decides the package.
+    part: Option<String>,
+    /// The image of the boot ROM.
+    rom: Option<Vec<u8>>,
+    /// Where the chip starts in place of its reset vector.
+    entry: Option<u32>,
+    params: Params,
+}
+
+impl Config {
+    /// The chip `device`. Building it fails until it is given its part, and its
+    /// boot ROM or another entry.
+    pub fn new(device: &'static Chip) -> Config {
+        Config { device, part: None, rom: None, entry: None, params: Params::default() }
+    }
+
+    /// The part, such as `ESP32-C3FH4`, whose package decides which of the
+    /// GPIOs have pins. Building the chip fails if the description has no such
+    /// part.
+    pub fn part(mut self, part: &str) -> Config {
+        self.part = Some(part.to_owned());
+        self
+    }
+
+    /// The contents of the boot ROM: Espressif's ELF file of it, or the 384 kB
+    /// from 0x4000_0000 on. Without them the ROM cannot be read, and the chip
+    /// needs an [`entry`](Config::entry).
+    pub fn rom(mut self, image: impl Into<Vec<u8>>) -> Config {
+        self.rom = Some(image.into());
+        self
+    }
+
+    /// Have the chip start at `address` after each reset, in place of its boot
+    /// ROM, such as in a program that was loaded into the SRAM. The chip is
+    /// then as its reset leaves it, and not as the ROM would.
+    pub fn entry(mut self, address: u32) -> Config {
+        self.entry = Some(address);
+        self
+    }
+
+    /// Set the parameter `symbol` of the chip's description, such as `"RPU"`,
+    /// or `"RPU(GPIO9)"` for one pin's, to one of the datasheet's values or to
+    /// a value of its own within the datasheet's limits. See
+    /// [`microsim_core::param`].
+    pub fn param(self, symbol: &str, value: impl Parameter) -> Result<Config, SetupError> {
+        self.param_set(symbol, &value, false)
+    }
+
+    /// Set the parameter `symbol` as [`Config::param`] does, but to a value
+    /// outside the datasheet's limits too, as of a chip out of its
+    /// specification.
+    pub fn param_force(self, symbol: &str, value: impl Parameter) -> Result<Config, SetupError> {
+        self.param_set(symbol, &value, true)
+    }
+
+    /// Choose which of its datasheet's values each parameter takes that is
+    /// not set by itself, in place of the simulation's choice.
+    pub fn params(mut self, param: Param) -> Config {
+        self.params.all(param);
+        self
+    }
+
+    fn param_set(
+        mut self,
+        symbol: &str,
+        value: &dyn Parameter,
+        force: bool,
+    ) -> Result<Config, SetupError> {
+        let chip = self.device;
+        let params = &mut self.params;
+        param_set(&chip.name, &chip.parameters, &pads::names(), params, symbol, value, force)?;
+        Ok(self)
+    }
+
+    /// How the pins read a voltage, by the supply, and what they drive and pull
+    /// through.
+    fn characteristics(
+        &self,
+        sim: &sim::Builder,
+    ) -> Result<(Vec<(f64, net::Thresholds)>, PadDrivers), String> {
+        let chip = self.device;
+        if chip.thresholds.is_empty() || chip.thresholds.iter().any(|given| !given.checked) {
+            return Err("its description needs checked input thresholds".into());
+        }
+        let drivers = PadDrivers::new(
+            ["RPU", "RPD"],
+            &pads::names(),
+            &chip.checked_outputs()?,
+            &chip.parameters,
+            &self.params,
+            sim,
+            sim.component(),
+        )?;
+        Ok((chip.thresholds.iter().map(Thresholds::by_supply).collect(), drivers))
+    }
+
+    /// The part and its package.
+    fn package(&self) -> Result<(&'static Part, &'static Package), String> {
+        let device = self.device;
+        let Some(name) = &self.part else {
+            let parts: Vec<_> = device.parts.iter().map(|part| &part.name[..]).collect();
+            return Err(format!(
+                "its part decides its pins: give it with Config::part, one of {}",
+                parts.join(", ")
+            ));
+        };
+        let Some(part) = device.part(name) else { return Err(format!("it has no part {name}")) };
+        let package = device.packages.iter().find(|package| package.name == part.package);
+        let package = package.ok_or_else(|| format!("it has no package {}", part.package))?;
+        Ok((part, package))
+    }
+
+    /// The core, and the chip's memories around it.
+    fn core_and_memories(&self, name: &str) -> Result<Builder, String> {
+        let chip = self.device;
+        let Core::EspRv(core) = &chip.core else {
+            return Err("its description does not have an ESP-RISC-V CPU".into());
+        };
+        if self.rom.is_none() && self.entry.is_none() {
+            let why = "its boot ROM's image is not given: give it with Config::rom, or start the \
+                       chip elsewhere with Config::entry";
+            return Err(why.into());
+        }
+        let mut config = esp_rv::Config::new(self.entry.unwrap_or(core.reset_vector));
+        config.instruction_bus = Some(INSTRUCTION_BUS);
+        let mut config = mcu::Config::new(config);
+        config.matrix = Some(modelled(chip, "interrupt_core0")?.1);
+        let mut builder = Builder::new(name, config, core.reset_hz);
+        for (name, ram) in [("sram0", "sram0"), ("sram1", "sram1"), ("rtc_fast", "rtc_fast")] {
+            let (start, size) = memory(chip, name)?;
+            builder.memory(ram, start, size, true, 0);
+        }
+        builder.alias(memory(chip, "iram")?.0, "sram1");
+        if let Some(image) = &self.rom {
+            let ((start, size0), (_, size1)) = (memory(chip, "rom0")?, memory(chip, "rom1")?);
+            let mut rom0 = rom::contents(image, start, (size0 + size1) as usize)?;
+            let rom1 = rom0.split_off(size0 as usize);
+            builder.rom("rom0", start, rom0).rom("rom1", start + size0, rom1);
+            builder.alias(memory(chip, "rom1_data")?.0, "rom1");
+        }
+        Ok(builder)
+    }
+
+    /// The chip, with the pads that `wiring` names on the board's nets.
+    fn layout(&self, sim: &mut sim::Builder, wiring: Wiring) -> Result<Builder, BuildError> {
+        let chip = self.device;
+        let refused = |why| BuildError::Config { chip: chip.name.clone(), why };
+        let (part, package) = self.package().map_err(refused)?;
+        let mut builder = self.core_and_memories(&part.name).map_err(refused)?;
+        let nets = pads_wire(sim, part, package, wiring)?;
+        for (&pad, &net) in &nets {
+            builder.pad(pad, net);
+        }
+        let rails = sim.rails(sim.component()).expect("a chip is built on its rails");
+        let (thresholds, drivers) = self.characteristics(sim).map_err(refused)?;
+        let (gpio, gpio_base) = modelled(chip, "gpio").map_err(refused)?;
+        let (io_mux, _) = modelled(chip, "io_mux").map_err(refused)?;
+        let resets = [
+            resets(io_mux, |pin| format!("GPIO{pin}")),
+            resets(gpio, |pin| format!("FUNC{pin}_OUT_SEL_CFG")),
+        ];
+        let [mux, select] = resets.map(|resets| resets.map_err(refused));
+        let resets = [&mux?, &select?];
+        let pads = Pads::new(sim, rails, &nets, &thresholds, &drivers, resets);
+        for place in places(&chip.peripherals) {
+            peripheral_add(&mut builder, &place, gpio_base).map_err(refused)?;
+        }
+        builder.shared(Shared { pads });
+        if self.entry.is_none() {
+            builder.starts_as_built();
+        }
+        Ok(builder)
+    }
+}
+
+/// The addresses of the instruction bus. Section 3.3.1.
+const INSTRUCTION_BUS: (u32, u32) = (0x4000_0000, 0x4FFF_FFFF);
+
+/// The start and the size of the memory `name` of `chip`.
+fn memory(chip: &Chip, name: &str) -> Result<(u32, u32), String> {
+    let memory = chip.memories.iter().find(|memory| memory.name == name);
+    let memory = memory.ok_or_else(|| format!("its description has no memory {name}"))?;
+    let size = memory.size.ok_or_else(|| format!("its description gives no size of {name}"))?;
+    Ok((memory.start, size))
+}
+
+/// The peripheral of `kind`, of which there is one and whose description the
+/// models use, and its address.
+fn modelled<'a>(chip: &'a Chip, kind: &str) -> Result<(&'a Peripheral, u32), String> {
+    let found = chip.peripherals.iter().find(|peripheral| peripheral.kind == kind);
+    let found = found.filter(|peripheral| peripheral.checked);
+    let base = found.and_then(|peripheral| Some((peripheral, peripheral.base?)));
+    base.ok_or_else(|| format!("its description has no checked peripheral of the kind {kind}"))
+}
+
+/// The reset values of the registers of `peripheral` that `name` names, one for
+/// each pin.
+fn resets(peripheral: &Peripheral, name: impl Fn(usize) -> String) -> Result<[u32; PINS], String> {
+    let mut resets = [0; PINS];
+    for (pin, reset) in resets.iter_mut().enumerate() {
+        let name = name(pin);
+        let register = peripheral.registers.iter().find(|register| register.name == name);
+        let register = register.ok_or_else(|| format!("its {} has no {name}", peripheral.name))?;
+        *reset = register.reset.value;
+    }
+    Ok(resets)
+}
+
+/// The nets of the pads that the package has, those of the board or new ones.
+fn pads_wire(
+    sim: &mut sim::Builder,
+    part: &Part,
+    package: &'static Package,
+    wiring: Wiring,
+) -> Result<BTreeMap<&'static str, NetId>, BuildError> {
+    let mut board = wiring.pads;
+    let pads = package.pins.iter().flat_map(|(_, pads)| pads).filter(|pad| pad.starts_with("GPIO"));
+    let pads: BTreeMap<&str, NetId> = pads
+        .map(|pad| (&pad[..], board.remove(pad).unwrap_or_else(|| sim.net_add(&pad[..]))))
+        .collect();
+    match board.into_keys().next() {
+        None => Ok(pads),
+        Some(pad) => Err(BuildError::NoSuchPad(NoSuchPad {
+            chip: part.name.clone(),
+            pad,
+            pads: pads.into_keys().map(str::to_owned).collect(),
+        })),
+    }
+}
+
+/// Put the peripheral at `place` on the bus, with its model if it has one. The
+/// GPIO is at `gpio`.
+fn peripheral_add(builder: &mut Builder, place: &Place, gpio: u32) -> Result<(), String> {
+    let (name, first, last) = (place.name(), place.first, place.last);
+    let interrupts = place.peripherals.iter().flat_map(|peripheral| &peripheral.interrupts);
+    let mut sources = interrupts.map(|interrupt| interrupt.number);
+    let kinds: Vec<_> = place.peripherals.iter().map(|peripheral| &peripheral.kind[..]).collect();
+    match kinds[..] {
+        // The core has its registers.
+        ["interrupt_core0"] => {}
+        ["gpio"] => {
+            let source = sources.next().ok_or("its GPIO has no interrupt")?;
+            let model = Async::new(Block::new(place, Gpio::new(source)), gpio::run);
+            builder.peripheral(&name, first, last, model);
+        }
+        ["io_mux"] => {
+            let model = Async::new(Block::new(place, IoMux::new(gpio)), |_| async {});
+            builder.peripheral(&name, first, last, model);
+        }
+        _ => _ = builder.peripheral(&name, first, last, Unmodelled(place.names())),
+    }
+    Ok(())
+}
+
+impl Describe for Config {
+    /// The supply pins of the part's package.
+    fn supplies(&self) -> Vec<SupplyPin> {
+        let part = self.package();
+        part.map_or_else(|_| Vec::new(), |(part, _)| self.device.supply_pins_of(part))
+    }
+
+    fn describe(
+        self: Box<Self>,
+        sim: &mut sim::Builder,
+        wiring: Wiring,
+    ) -> Result<Builder, BuildError> {
+        self.layout(sim, wiring)
+    }
+}

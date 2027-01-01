@@ -1,0 +1,37 @@
+[package]
+name = "microsim-esp"
+description = "Espressif microcontrollers for Microsim: the ESP32-C3"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords = ["esp32", "esp32c3", "espressif", "emulator", "microsim"]
+categories = ["embedded", "emulators", "simulation"]
+exclude.workspace = true
+# The tests are one binary, tests/tests.rs.
+autotests = false
+
+[package.metadata.docs.rs]
+all-features = true
+
+[features]
+# The ESP32-C3, with its RISC-V core.
+esp32c3 = ["dep:microsim-riscv", "microsim-riscv/esp-rv"]
+
+[dependencies]
+microsim-core.workspace = true
+microsim-desc.workspace = true
+microsim-loader.workspace = true
+microsim-riscv = { workspace = true, optional = true }
+
+[dev-dependencies]
+microsim-asm.workspace = true
+microsim-svd.workspace = true
+
+[[test]]
+name = "tests"
+path = "tests/tests.rs"
+
+[lints]
+workspace = true

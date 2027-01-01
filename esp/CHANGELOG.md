@@ -1,0 +1,10 @@
+# Changelog
+
+What changes for users of `microsim-esp`.
+
+## 0.1.0 (unreleased)
+
+- ESP32-C3: runs a program from the SRAM, or the image of a boot ROM that
+  `Config::rom` takes, on the ESP-RISC-V CPU, with the interrupt matrix, the GPIO
+  and its matrix, and the IO MUX. What has no model is a fault that names the
+  register.
