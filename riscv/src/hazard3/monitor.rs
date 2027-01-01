@@ -1,4 +1,6 @@
-//! The RP2350's global exclusive monitor, for one core and no other bus master.
+//! What the RP2350's global exclusive monitor tracks for a core.
+
+use std::ops::RangeInclusive;
 
 use super::Exclusive;
 
@@ -15,6 +17,16 @@ pub(super) struct Monitor {
 }
 
 impl Monitor {
+    /// The addresses the core holds a reservation for.
+    pub fn reserved(&self) -> Option<RangeInclusive<u32>> {
+        self.reservation.map(|first| first..=first + (GRANULE - 1))
+    }
+
+    /// Another bus master has written to what the core reserved.
+    pub fn lose(&mut self) {
+        self.reservation = None;
+    }
+
     /// An exclusive read at `addr`, where the memory has exclusive support if
     /// `supported`. Returns whether it reserved its granule.
     ///
@@ -28,11 +40,11 @@ impl Monitor {
     /// An exclusive write at `addr`, where the memory has exclusive support if
     /// `supported`.
     ///
-    /// It succeeds if the core reserved its granule, as nothing else writes
-    /// there. Without exclusive support it goes ahead but fails. Any exclusive
-    /// write ends the reservation. The monitor ignores the core's ordinary
-    /// writes, which do not end it. RP2350 datasheet f6dffdf503a8, sections
-    /// 2.1.6.1 and 2.1.6.2.
+    /// It succeeds if the core reserved its granule, unless another
+    /// has written there since. Without exclusive support it goes ahead but
+    /// fails. Any exclusive write ends the reservation. The monitor ignores the
+    /// core's ordinary writes, which do not end it. RP2350 datasheet
+    /// f6dffdf503a8, sections 2.1.6.1 and 2.1.6.2.
     pub fn exclusive_write(&mut self, addr: u32, supported: bool) -> Exclusive {
         let reserved = self.reservation.take() == Some(addr & !(GRANULE - 1));
         match (supported, reserved) {

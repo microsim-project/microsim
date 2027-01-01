@@ -3,7 +3,7 @@
 //! after a while, and one without a model. The clock runs at 1 MHz, so a cycle
 //! is a microsecond.
 
-use microsim_core::chip::{BuildError, SecondCore, Wiring};
+use microsim_core::chip::{BuildError, Wiring};
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, PeekCx, Peripheral, Reset};
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
@@ -742,10 +742,7 @@ fn a_chip_without_memory_at_the_reset_vector_is_refused() {
 }
 
 #[test]
-fn a_second_core_and_one_that_is_heard_are_refused() {
-    let mut builder = plain();
-    builder.second_core(SecondCore::default());
-    assert_eq!(refused(builder), "a second core is not modelled for a Hazard3");
+fn a_core_that_is_heard_is_refused() {
     let mut builder = plain();
     let hearer = builder.unmapped("HEARER", Async::new(SlowRegs, answer_slowly));
     builder.hears_core(hearer);

@@ -20,6 +20,8 @@ mod pmp;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod two_core_tests;
 
 pub use cpu::{Config, Cpu};
 use microsim_core::ComponentFault;
@@ -86,6 +88,16 @@ pub trait Bus {
         value: u32,
         cycle: Cycles,
     ) -> Result<Answer<(), Self::Io>, ComponentFault>;
+
+    /// What an exclusive access in cycle `cycle` of the instruction has to wait
+    /// for first, if anything, such as another core that acts before it. Any
+    /// answer then ends the wait.
+    ///
+    /// The core asks before [`Bus::reserve`] and [`Bus::exclusive_write`],
+    /// which do not wait.
+    fn turn_wait(&mut self, _cycle: Cycles) -> Option<Self::Io> {
+        None
+    }
 
     /// Reserve the word at `addr` for an exclusive read, and say whether
     /// the global monitor granted the reservation.

@@ -18,6 +18,10 @@ What changes for users of `microsim-riscv`.
 - `hazard3::mcu`, a microcontroller with a Hazard3 core, of which chips are
   built. What `Config::user_refused` names is a bus error in U-mode. `Hart::new`
   makes the core alone, for a chip that builds around it itself.
+- Two Hazard3 cores can share a chip. An unblock signal of either goes to both. A
+  write of one ends what the other has reserved in the global monitor, and
+  unblocks it, and an AMO tries again then. `Bus::turn_wait` has an exclusive
+  access wait for what comes before it.
 - Breaking: the Hazard3 takes a bus error as an access fault exception, as on the
   chip. That is an access which a `hazard3::Bus` fails with `BadDataAddress` or
   `BadProgramAddress`, or a peripheral with `BadDataAddress`, and on the bare

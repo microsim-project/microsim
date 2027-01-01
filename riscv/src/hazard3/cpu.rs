@@ -224,14 +224,36 @@ enum Pending {
         uop: usize,
         cycles: Cycles,
     },
+    /// LR.W, SC.W or an AMO, `op`, whose first access waits for its turn.
+    Atomic {
+        op: u32,
+        cycles: Cycles,
+    },
+    /// A later access of an AMO waits for its turn.
+    Amo(Amo),
     /// The read of an AMO that the global monitor granted no reservation.
-    Amo {
+    AmoRefused {
         start: Cycles,
     },
     /// The fetch of the word that has the instruction's halfword at `addr`.
     Fetch {
         addr: u32,
     },
+}
+
+/// An AMO in progress.
+#[derive(Clone, Copy, Debug)]
+struct Amo {
+    rd: usize,
+    addr: u32,
+    value: u32,
+    operation: fn(u32, u32) -> u32,
+    /// The cycles up to its first access.
+    cycles: Cycles,
+    /// The cycles of the tries before this one.
+    start: Cycles,
+    /// What this try has read, once it has.
+    old: Option<u32>,
 }
 
 /// h3.block and h3.unblock, Xh3power's hints, which are no-ops on other
@@ -1131,7 +1153,11 @@ impl Cpu {
                 self.arrived = Some((addr & !3, data));
                 return self.fetched_execute(bus);
             }
-            (Pending::Amo { start }, answer) => Err(Self::amo_refused(answer.map(|_| ()), start)),
+            (Pending::Atomic { op, cycles }, _) => self.atomic(bus, op, cycles),
+            (Pending::Amo(amo), _) => self.amo_run(bus, amo),
+            (Pending::AmoRefused { start }, answer) => {
+                Err(Self::amo_refused(answer.map(|_| ()), start))
+            }
         };
         self.conclude(bus, result)
     }
@@ -1393,7 +1419,13 @@ impl Cpu {
                 (_, 0b000 | 0b100) => return Err(self.invalid(op)),
                 _ => self.csr_instruction(op)?,
             },
-            opcode::AMO => return self.atomic(bus, op, cycles),
+            opcode::AMO => {
+                if let Some(io) = bus.turn_wait(cycles - 1) {
+                    self.pending = Some(Pending::Atomic { op, cycles });
+                    return Ok(Progress::Waiting(io));
+                }
+                return self.atomic(bus, op, cycles);
+            }
             opcode::CUSTOM_0 => {
                 let result = bitmanip::custom_0(op, rs1, rs2).ok_or_else(|| self.invalid(op))?;
                 self.set_x(rd, result);
@@ -1544,39 +1576,70 @@ impl Cpu {
         if !self.allows_data(addr, false) {
             return Err(self.amo_lockup());
         }
-        let mut start = 0;
+        self.amo_run(bus, Amo { rd, addr, value, operation, cycles, start: 0, old: None })
+    }
+
+    /// Carry on with `amo`, whose next access is at its turn or has to wait for
+    /// it.
+    fn amo_run<B: Bus>(&mut self, bus: &mut B, mut amo: Amo) -> Result<Progress<B::Io>, Trap> {
+        let Amo { rd, addr, value, operation, cycles, .. } = amo;
         loop {
-            let reserved = bus.reserve(addr);
-            let old = match bus.read(addr, Size::Word, cycles - 1 + start) {
-                Ok(Answer::Now(old)) => old,
-                Ok(Answer::Io(io)) if !reserved => {
-                    self.pending = Some(Pending::Amo { start });
-                    return Ok(Progress::Waiting(io));
-                }
-                Ok(Answer::Io(_)) => {
-                    return Err(self.unsupported("an AMO the bus does not answer at once"));
-                }
-                Err(fault) => return Err(Self::amo_refused(Err(fault), start)),
+            let start = amo.start;
+            let cycle = cycles - 1 + start + if amo.old.is_some() { 2 } else { 0 };
+            if let Some(io) = bus.turn_wait(cycle) {
+                self.pending = Some(Pending::Amo(amo));
+                return Ok(Progress::Waiting(io));
+            }
+            let Some(old) = amo.old else {
+                amo.old = match self.amo_read(bus, addr, cycle, start)? {
+                    Answer::Now(old) => Some(old),
+                    Answer::Io(io) => return Ok(Progress::Waiting(io)),
+                };
+                continue;
             };
-            if !reserved {
-                return Err(Self::amo_refused(Ok(()), start));
-            }
-            if !self.allows_data(addr, true) {
-                return Err(self.amo_lockup());
-            }
             let exclusive = bus.exclusive_write(addr);
             if exclusive != Exclusive::ShotDown {
                 let new = operation(old, value);
-                if let Answer::Io(_) = bus.write(addr, Size::Word, new, cycles + 1 + start)? {
+                if let Answer::Io(_) = bus.write(addr, Size::Word, new, cycle)? {
                     return Err(self.unsupported("an AMO the bus does not answer at once"));
                 }
             }
-            start += 4;
+            amo = Amo { start: start + 4, old: None, ..amo };
             if exclusive == Exclusive::Succeeds {
                 self.set_x(rd, old);
-                return Ok(Progress::Done(cycles - 1 + start));
+                return Ok(Progress::Done(cycles - 1 + amo.start));
             }
         }
+    }
+
+    /// The read of a try of an AMO, in the instruction's cycle `cycle`. It has
+    /// tried for `start` cycles before.
+    fn amo_read<B: Bus>(
+        &mut self,
+        bus: &mut B,
+        addr: u32,
+        cycle: Cycles,
+        start: Cycles,
+    ) -> Result<Answer<u32, B::Io>, Trap> {
+        let reserved = bus.reserve(addr);
+        let old = match bus.read(addr, Size::Word, cycle) {
+            Ok(Answer::Now(old)) => old,
+            Ok(Answer::Io(io)) if !reserved => {
+                self.pending = Some(Pending::AmoRefused { start });
+                return Ok(Answer::Io(io));
+            }
+            Ok(Answer::Io(_)) => {
+                return Err(self.unsupported("an AMO the bus does not answer at once"));
+            }
+            Err(fault) => return Err(Self::amo_refused(Err(fault), start)),
+        };
+        if !reserved {
+            return Err(Self::amo_refused(Ok(()), start));
+        }
+        if !self.allows_data(addr, true) {
+            return Err(self.amo_lockup());
+        }
+        Ok(Answer::Now(old))
     }
 
     /// The exception of an AMO that the global monitor granted no reservation,
