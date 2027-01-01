@@ -17,7 +17,8 @@
 //! example standby_autowake says that it cannot be programmed then. Nor does it
 //! once SWCFG in AFIO_PCFR1 has turned the interface off.
 //!
-//! A packet that ends early, or that the HSI starts or stops in, has no effect.
+//! A packet that ends early, or in which the HSI starts or stops or the chip is
+//! reset, has no effect. The next one after a reset does.
 //! Not modelled, and a fault: the parity bit, which may follow the data, as the
 //! manual does not say over which bits it is. The one that minichlink sends has
 //! none.
@@ -95,12 +96,17 @@ pub async fn behaviour(cx: Cx<Regs>, wire: Wire) {
     });
     let mut port = Port { cx, wire };
     loop {
-        port.idle().await;
+        // A reset of the chip, which starts this again, is none of the wire.
+        if !port.cx.regs(|regs| regs.is_idle) {
+            port.idle().await;
+            port.cx.regs(|regs| regs.is_idle = true);
+        }
         loop {
             // The wire is high, or nothing drives it.
             while port.level() != Level::Low {
                 port.cx.changed(wire.net).await;
             }
+            port.cx.regs(|regs| regs.is_idle = false);
             match port.packet().await {
                 Ok(End::Stop) => {}
                 Ok(End::Broken) => break,
@@ -297,14 +303,15 @@ impl Port {
         if writes {
             return Ok(Place::Write { address, data: 0, count: 0 });
         }
-        let data = self.cx.regs(|regs| regs.debugger_read(address))?;
+        let data = self.cx.access(|regs, bus| regs.debugger_read(address, bus))?;
         Ok(Place::Read { data, count: 0 })
     }
 
     /// The packet is over: write what it has.
     fn stop(&self, place: Place) -> Result<End, PeripheralFault> {
+        self.cx.regs(|regs| regs.is_idle = true);
         if let Place::Write { address, data, count: 32 } = place {
-            self.cx.regs(|regs| regs.debugger_write(address, data))?;
+            self.cx.access(|regs, bus| regs.debugger_write(address, data, bus))?;
         }
         Ok(End::Stop)
     }

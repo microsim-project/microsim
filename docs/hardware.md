@@ -116,10 +116,10 @@ CRC, which can have a TrustZone preset. No other peripheral has a model yet.
 
 The [CH32V003][ch32v003], with its QingKe V2A core, a RISC-V core of WCH's own.
 RCC, the GPIO ports, AFIO, EXTI, the DMA, TIM1, TIM2, USART1, SPI1, I2C1, ADC1,
-the IWDG, the WWDG, PWR, EXTEN, the debug module's data registers, the flash
-interface, SysTick and the PFIC, the interrupt controller, have models. A
-debugger reaches the debug module over SWIO, but cannot halt the core. The
-core's cycle counts are provisional.
+the IWDG, the WWDG, PWR, EXTEN, the debug module, the flash interface, SysTick
+and the PFIC, the interrupt controller, have models. A debugger reaches the
+debug module over SWIO, and through it the core, the memories and the
+peripherals. The core's cycle counts are provisional.
 
 ### Western Design Center, in `microsim-wdc`
 
@@ -132,8 +132,8 @@ A single-board computer with a [W65C02S][w65c02s], [W65C22s][w65c22] and
 flash and RAM.
 
 It also has the QingKe V2A core of the CH32V003 on a bare machine of its own. It
-runs RV32EC and XW, WCH's own 16-bit loads and stores. Its debug mode is not
-modelled, and its cycle counts are provisional.
+runs RV32EC and XW, WCH's own 16-bit loads and stores. That machine has no debug
+module. The core's cycle counts are provisional.
 
 ## Boards
 

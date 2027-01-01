@@ -8,6 +8,7 @@ use microsim_core::sim::Time;
 use crate::ch32v003::{Config, device};
 use crate::testing::*;
 
+mod debug;
 mod swio;
 
 /// PM table 6-6, hartinfo: two registers at 0xE000_0000 + 0x0F4.

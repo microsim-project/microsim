@@ -87,8 +87,8 @@ impl Wire {
 }
 
 /// A chip and the wire to it.
-struct Bench {
-    mcu: Standalone,
+pub struct Bench {
+    pub mcu: Standalone,
     wire: Wire,
 }
 
@@ -118,7 +118,7 @@ impl Bench {
     }
 
     /// One whose debug module is active too.
-    fn active() -> Bench {
+    pub fn active() -> Bench {
         let mut bench = Bench::answering();
         bench.write(DMCONTROL, 1);
         bench
@@ -140,7 +140,7 @@ impl Bench {
         Ok(self.mcu.sim.result_take(&script).expect("it is finished"))
     }
 
-    fn write_try(&mut self, address: u32, value: u32) -> Result<(), String> {
+    pub fn write_try(&mut self, address: u32, value: u32) -> Result<(), String> {
         self.run(|wire| async move {
             wire.header(address, true).await;
             wire.bits(value, 32).await;
@@ -149,11 +149,11 @@ impl Bench {
     }
 
     #[track_caller]
-    fn write(&mut self, address: u32, value: u32) {
+    pub fn write(&mut self, address: u32, value: u32) {
         self.write_try(address, value).unwrap();
     }
 
-    fn read_try(&mut self, address: u32) -> Result<u32, String> {
+    pub fn read_try(&mut self, address: u32) -> Result<u32, String> {
         self.run(|wire| async move {
             wire.header(address, false).await;
             let value = wire.data().await;
@@ -163,7 +163,7 @@ impl Bench {
     }
 
     #[track_caller]
-    fn read(&mut self, address: u32) -> u32 {
+    pub fn read(&mut self, address: u32) -> u32 {
         self.read_try(address).unwrap()
     }
 
@@ -407,18 +407,14 @@ fn the_registers_describe_the_module_and_a_core_that_runs() {
     bench.write(0x16, 0x700);
 }
 
-/// The core's debug mode is not modelled.
+/// Tables 3-1 and 3-4 to 3-11.
 #[test]
-fn what_needs_the_core_to_halt_is_refused_by_name() {
+fn what_the_module_does_not_have_is_refused_by_name() {
     let refused = [
-        (DMCONTROL, 0x8000_0001, "HALTREQ"),
-        (DMCONTROL, 0x4000_0001, "RESUMEREQ"),
-        (DMCONTROL, 0x0000_0003, "NDMRESET"),
-        (DMCONTROL, 0x0000_0005, "reserved bit"),
-        (0x17, 0x0022_1006, "abstract commands"),
-        (0x18, 1, "abstract commands"),
-        (0x20, 0x0010_0073, "program buffer"),
-        (0x27, 0x0010_0073, "program buffer"),
+        (DMCONTROL, 0x0000_0005, "reserved bit in dmcontrol"),
+        (0x17, 0x00A2_1006, "reserved bit in command"),
+        (0x17, 0x0002_1006, "8 or 16 bits"),
+        (0x17, 0x0012_1006, "8 or 16 bits"),
         (0x16, 1, "abstractcs"),
         (DMSTATUS, 0, "read-only"),
         (0x13, 0, "does not list"),
@@ -427,8 +423,10 @@ fn what_needs_the_core_to_halt_is_refused_by_name() {
         let fault = Bench::active().write_try(register, value).unwrap_err();
         assert!(fault.contains(text), "{fault}");
     }
-    let fault = Bench::active().read_try(0x20).unwrap_err();
-    assert!(fault.contains("program buffer"), "{fault}");
+    for (register, text) in [(0x17, "a read of command"), (0x7F, "does not list")] {
+        let fault = Bench::active().read_try(register).unwrap_err();
+        assert!(fault.contains(text), "{fault}");
+    }
 }
 
 /// DM table 3-4: DMACTIVE at 1 is "Debug module works properly", and at 0
@@ -451,7 +449,8 @@ fn dmactive_turns_the_module_on_and_resets_it() {
 fn a_system_reset_shows_in_dmstatus_until_it_is_acknowledged() {
     let mut bench = Bench::active();
     bench.mcu.reset(Reset::Software).unwrap();
-    wait(&mut bench.mcu, Time::from_us(10));
+    // The parameter tRSTTEMPO(other) is 300 us.
+    wait(&mut bench.mcu, Time::from_us(320));
     assert_eq!(bench.read(DMSTATUS), 0x000C_0C82);
     bench.write(DMCONTROL, 0x1000_0001);
     assert_eq!(bench.read(DMSTATUS), 0x0000_0C82);
