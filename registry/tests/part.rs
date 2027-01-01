@@ -1407,4 +1407,9 @@ fn an_esp32_c3_built_by_name_runs_the_boot_rom_it_is_given() {
 
     let error = part("ESP32-C3FH4").unwrap().rails(rails).build("U2", &mut sim).unwrap_err();
     assert!(error.to_string().contains("its boot ROM's image is not given"), "{error}");
+
+    let app = Segment { addr: 0x4200_0000, data: vec![0] };
+    let u3 = part("ESP32-C3FH4").unwrap().rails(rails).memory("rom", &rom).unwrap();
+    let error = u3.segments(&[app]).build("U3", &mut sim).unwrap_err();
+    assert!(error.to_string().ends_with("its firmware is in the flash on the board"), "{error}");
 }

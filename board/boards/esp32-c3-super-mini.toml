@@ -1,0 +1,131 @@
+# The ESP32-C3 Super Mini, powered over USB.
+#
+# Several vendors make this board, and none has published a schematic under its
+# name. This is written from the one that circulates without a vendor, at
+# https://www.sudo.is/docs/esphome/boards/esp32c3supermini/. The components have
+# the references that it gives them. It gives none to the ESP32-C3, which is U1
+# here.
+#
+# The ESP32-C3 needs the image of its boot ROM, which is not part of Microsim:
+# give it to the loader as the memory "rom" of U1.
+
+name = "esp32-c3-super-mini"
+
+# The flash, by its own addresses: the boot loader is at 0, the partition table
+# at 0x8000 and the app at 0x1_0000. `esptool merge_bin --format hex` joins them
+# as Intel HEX.
+[firmware]
+component = "U2"
+address = 0
+
+# From USB. VBUS is at 0 V if the board is powered at 3V3.
+[power.VBUS]
+voltage = "5 V"
+reference = "GND"
+
+# From the regulator PU1.
+[power.3V3]
+voltage = "3.3 V"
+reference = "GND"
+
+# The headers H1 and H2.
+[pin]
+GPIO0 = "U1.GPIO0"
+GPIO1 = "U1.GPIO1"
+GPIO2 = "U1.GPIO2"
+GPIO3 = "U1.GPIO3"
+GPIO4 = "U1.GPIO4"
+GPIO5 = "U1.GPIO5"
+GPIO6 = "U1.GPIO6"
+GPIO7 = "U1.GPIO7"
+GPIO8 = "U1.GPIO8"
+GPIO9 = "U1.GPIO9"
+GPIO10 = "U1.GPIO10"
+GPIO20 = "U1.GPIO20"
+GPIO21 = "U1.GPIO21"
+3V3 = "3V3"
+GND = "GND"
+VBUS = "VBUS"
+# What the buttons K2 and K1 connect to ground.
+RST = "U1.CHIP_EN"
+BOOT = "U1.GPIO9"
+# The blue LED CD2, which is on while the pin is low.
+LED = "U1.GPIO8"
+# The data lines of the USB connector USB1.
+"USB_D+" = "USB_D+"
+USB_D- = "USB_D-"
+
+# The schematic does not say which ESP32-C3 it is. As the pins for the flash are
+# open, it is one with a flash in its package.
+[component.U1]
+part = "ESP32-C3FH4"
+
+[component.U1.pin]
+VDD3P3 = "3V3"
+VDD3P3_RTC = "3V3"
+VDD3P3_CPU = "3V3"
+VDDA = "3V3"
+GND = "GND"
+GPIO8 = "GPIO8"
+
+# It stands in for the flash in the package of U1, which no document names. That
+# has 4 MB, and this has 2 MB. The pins between them are not on the board.
+[component.U2]
+part = "P25Q16H-UXH-IR"
+
+[component.U2.pin]
+CS = "U1.GPIO14"
+SO = "U1.GPIO17"
+WP = "U1.GPIO13"
+GND = "GND"
+SI = "U1.GPIO16"
+SCLK = "U1.GPIO15"
+HOLD = "U1.GPIO12"
+VCC = "3V3"
+
+[component.UR5]
+resistor = "10 kohm"
+tolerance = "5 %"
+pin = { 1 = "3V3", 2 = "U1.CHIP_EN" }
+
+[component.UR6]
+resistor = "10 kohm"
+tolerance = "5 %"
+pin = { 1 = "3V3", 2 = "U1.GPIO9" }
+
+[component.UR10]
+resistor = "10 kohm"
+tolerance = "5 %"
+pin = { 1 = "GPIO8", 2 = "3V3" }
+
+[component.UR15]
+resistor = "10 kohm"
+tolerance = "5 %"
+pin = { 1 = "3V3", 2 = "U1.GPIO2" }
+
+[component.UR2]
+resistor = "22 ohm"
+tolerance = "5 %"
+pin = { 1 = "USB_D-", 2 = "U1.GPIO18" }
+
+[component.UR3]
+resistor = "22 ohm"
+tolerance = "5 %"
+pin = { 1 = "USB_D+", 2 = "U1.GPIO19" }
+
+# Not simulated:
+#
+# - PU1, the regulator, and PD1, through which VBUS feeds it. 3V3 is always
+#   there.
+# - The LEDs: CD1, which is on while the board has power, with UR7, and CD2 with
+#   UR8.
+# - USB1, the USB connector, with UR1 and UR4, which tell a host that a device
+#   is there.
+# - K1 and K2, the buttons. A press is a low level on the pin BOOT or RST.
+# - UC7, 100 nF from CHIP_EN to GND, which with UR5 delays the start by about 1
+#   ms. An input with a capacitor is not modelled.
+# - CY1, the crystal, with CC1 and CC2. The chip's model has no pins for it, and
+#   runs from 40 MHz.
+# - A1, the antenna, with UR9, UC8 and UC9, as the radio is not modelled.
+# - VDD_SPI, the supply of the flash in the package, with UC10 and UC11, and the
+#   other capacitors, which are for decoupling. The supplies are ideal.

@@ -3,8 +3,8 @@
 //!
 //! The chip runs its boot ROM first, whose image is not part of Microsim. The
 //! builder gives it as the chip's memory `rom`, as an ELF file or the bytes
-//! themselves: see [`Config::rom`]. The external flash, which has the firmware,
-//! has no model yet, so the chip takes none.
+//! themselves: see [`Config::rom`]. The firmware is in the flash, which is a
+//! part of its own, so the chip takes none.
 
 use std::fmt;
 
@@ -110,7 +110,10 @@ impl Blueprint for Esp {
             [rom] if rom.addr == self.rom => self.config.rom(&rom.data[..]),
             [segment, ..] => {
                 let addr = segment.addr;
-                return error(format!("it has no memory for firmware at {addr:#010x} yet"));
+                return error(format!(
+                    "it has no memory for firmware at {addr:#010x}: its firmware is in the \
+                     flash on the board"
+                ));
             }
         };
         part::place::<Hart>(config, reference, wiring, &[], sim)

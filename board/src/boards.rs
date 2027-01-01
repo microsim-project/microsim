@@ -7,8 +7,8 @@
 //! The chips of a board have to be there: those of the Arduino Uno take the
 //! feature `avr` of `microsim-registry` or of `microsim`, those of the
 //! NUCLEO-G071RB the feature `stm32`, those of the Raspberry Pi Pico, the Pico
-//! W and the Galactic Unicorn the feature `rp`, and those of the XIAO nRF52840
-//! the feature `nrf`.
+//! W and the Galactic Unicorn the feature `rp`, those of the XIAO nRF52840 the
+//! feature `nrf`, and those of the ESP32-C3 Super Mini the feature `esp`.
 //!
 //! ```
 //! use microsim_board::{boards, load};
@@ -63,6 +63,18 @@ pub const RASPBERRY_PI_PICO_W: &str = include_str!("../boards/raspberry-pi-pico-
 /// pin, such as `SWA`, presses it. The end of the file lists what is left out.
 pub const GALACTIC_UNICORN: &str = include_str!("../boards/galactic-unicorn.toml");
 
+/// The ESP32-C3 Super Mini, powered over USB.
+///
+/// The ESP32-C3 needs the image of its boot ROM, which [`Loader::memory`] takes
+/// as the memory `rom` of `U1`. The firmware is all that the flash holds, the
+/// boot loader, the partition table and the app, as Intel HEX by the flash's
+/// own addresses. The pin `LED` is low while the blue LED is on, and a low
+/// level on `RST` or `BOOT` presses that button. The end of the file lists what
+/// is left out.
+///
+/// [`Loader::memory`]: crate::file::Loader::memory
+pub const ESP32_C3_SUPER_MINI: &str = include_str!("../boards/esp32-c3-super-mini.toml");
+
 /// The NUCLEO-G071RB without its ST-LINK.
 ///
 /// The firmware is for the STM32G071RB. The pin `LD4` is high while the green
@@ -81,6 +93,7 @@ pub const XIAO_NRF52840: &str = include_str!("../boards/xiao-nrf52840.toml");
 /// Every board, by its name.
 pub const ALL: &[(&str, &str)] = &[
     ("arduino-uno-r3-sans-usb", ARDUINO_UNO_R3_SANS_USB),
+    ("esp32-c3-super-mini", ESP32_C3_SUPER_MINI),
     ("galactic-unicorn", GALACTIC_UNICORN),
     ("nucleo-g071rb", NUCLEO_G071RB),
     ("raspberry-pi-pico", RASPBERRY_PI_PICO),

@@ -3,6 +3,7 @@
 
 mod arduino_uno;
 mod board_file;
+mod esp32_c3_super_mini;
 mod galactic_unicorn;
 mod nucleo_g071rb;
 mod raspberry_pi_pico;

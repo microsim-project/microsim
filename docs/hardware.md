@@ -170,6 +170,7 @@ These come with `microsim-board`, and other board files can use them by name:
 | Name | Board |
 |---|---|
 | `arduino-uno-r3-sans-usb` | the Arduino Uno R3 without its USB bridge |
+| `esp32-c3-super-mini` | the ESP32-C3 Super Mini |
 | `galactic-unicorn` | Pimoroni's Galactic Unicorn without its LEDs and its amplifier |
 | `nucleo-g071rb` | the NUCLEO-G071RB without its ST-LINK |
 | `raspberry-pi-pico` | the Raspberry Pi Pico |

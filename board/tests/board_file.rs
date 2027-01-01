@@ -608,7 +608,7 @@ fn a_board_by_a_name_that_microsim_does_not_have_is_refused() {
     let text = "name = \"b\"\n[component.A]\nboard = \"uno\"";
     assert_eq!(
         refused(load(text).unwrap()).message,
-        "Microsim has no board uno. It has arduino-uno-r3-sans-usb, galactic-unicorn, \
-         nucleo-g071rb, raspberry-pi-pico, raspberry-pi-pico-w, xiao-nrf52840"
+        "Microsim has no board uno. It has arduino-uno-r3-sans-usb, esp32-c3-super-mini, \
+         galactic-unicorn, nucleo-g071rb, raspberry-pi-pico, raspberry-pi-pico-w, xiao-nrf52840"
     );
 }

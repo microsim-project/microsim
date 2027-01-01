@@ -13,8 +13,9 @@ What changes for users of `microsim-board`.
   0.2.0.
 - Needs Rust 1.95 or later. It was 1.91.
 - Has the board files of the NUCLEO-G071RB without its ST-LINK, of the Seeed
-  Studio XIAO nRF52840, of the Raspberry Pi Pico W without its wireless chip and
-  of Pimoroni's Galactic Unicorn without its LEDs, in `boards`.
+  Studio XIAO nRF52840, of the Raspberry Pi Pico W without its wireless chip, of
+  Pimoroni's Galactic Unicorn without its LEDs and of the ESP32-C3 Super Mini, in
+  `boards`.
 - `catalogue::standard` has the 74HCS138 and the P-channel MOSFET SSM3J372R.
 - `fuse` in a board file also takes a whole fuse byte of an AVR, by the names
   `LOW`, `HIGH` and `EXTENDED`.
