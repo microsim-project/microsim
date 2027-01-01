@@ -406,15 +406,19 @@ pub struct FlowWires {
 ///
 /// One with a `start` vector has start frame detection, and gates the clock
 /// domain it is in itself.
+///
+/// One without `bit_access` faults at SBI and CBI.
 pub fn placed(
     (wires, other): (Wires, Option<Wires>),
     layout: Layout,
     vectors: Vectors,
     start: Option<u32>,
+    bit_access: bool,
 ) -> Usart0 {
     let sets = other.map(|other| [wires, other]);
     let detector = start.map(Detector::new);
-    Async::new(Regs { sets, detector, ..Regs::new(wires, layout, vectors) }, behaviour)
+    let regs = Regs { sets, detector, bit_access, ..Regs::new(wires, layout, vectors) };
+    Async::new(regs, behaviour)
 }
 
 /// Everything USART0 does over time.
@@ -708,6 +712,8 @@ pub struct Regs {
     /// The pins that U0MAP in REMAP moves it from and to, on a chip that has
     /// it.
     sets: Option<[Wires; 2]>,
+    /// Whether SBI and CBI change a bit of its registers.
+    bit_access: bool,
     ucsr0b: u8,
     ucsr0c: u8,
     /// The mode and format as of when the receiver or the transmitter was last
@@ -761,6 +767,7 @@ impl Regs {
         Regs {
             wires,
             sets: None,
+            bit_access: true,
             ucsr0b: 0,
             ucsr0c: FRAME_8N1,
             setup: Setup::Asynchronous(Format { data: 8, parity: None, stop: 1 }),
@@ -1456,6 +1463,27 @@ impl MemoryMapped for Regs {
             self.cts_sample(cx);
         }
         Ok(())
+    }
+
+    /// Doc42505D section 15.12: "All of USART registers are NOT accessible
+    /// using SBI and CBI instructions", which leaves open what they do. In
+    /// Microchip's simulator core for the ATtiny104 both replace the byte with
+    /// the bit's mask.
+    fn bit_write(
+        &mut self,
+        addr: u32,
+        bit: u8,
+        value: bool,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
+        if !self.bit_access {
+            return Err(PeripheralFault::Undefined {
+                what: "SBI or CBI on a register of the USART, which neither can access",
+            });
+        }
+        let old = MemoryMapped::read(self, addr, Size::Byte, cx)?;
+        let new = old & !(1 << bit) | u32::from(value) << bit;
+        MemoryMapped::write(self, addr, Size::Byte, new, cx)
     }
 }
 

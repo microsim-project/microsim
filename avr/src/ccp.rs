@@ -8,6 +8,10 @@
 //! peripherals share. Another value is not a signature that the chip
 //! recognises, and does nothing.
 //!
+//! The ATtiny102 and 104 have a second signature, 0xE7, which opens the flash
+//! to self-programming (doc42505D section 8.12.1). That is not modelled, and a
+//! fault.
+//!
 //! The section does not say that a write of a protected register ends the four
 //! cycles, so it does not.
 
@@ -20,6 +24,8 @@ use crate::Shared;
 pub(crate) const CCP: &str = "CCP";
 /// The signature of the protected I/O registers, table 4-1.
 const SIGNATURE: u8 = 0xD8;
+/// The signature of self-programming, doc42505D table 8-2.
+const SPM_SIGNATURE: u8 = 0xE7;
 /// The cycles after the signature in which a protected register can be
 /// written.
 const OPEN_CYCLES: u64 = 4;
@@ -32,7 +38,10 @@ pub(crate) fn is_open(cx: &BusCx) -> bool {
 
 /// CCP.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Ccp;
+pub(crate) struct Ccp {
+    /// It has the signature of self-programming.
+    pub has_spm: bool,
+}
 
 impl MemoryMapped for Ccp {
     /// "CCP0 will read as one as long as the protected feature is enabled,
@@ -52,6 +61,9 @@ impl MemoryMapped for Ccp {
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
         debug_assert_eq!(size, Size::Byte, "the AVR bus makes byte accesses only");
+        if self.has_spm && value as u8 == SPM_SIGNATURE {
+            return Err(PeripheralFault::Unmodelled { what: "self-programming (CCP 0xE7)" });
+        }
         if value as u8 == SIGNATURE {
             cx.shared_mut::<Shared>().unprotected_until = Some(cx.cycle + OPEN_CYCLES);
         }

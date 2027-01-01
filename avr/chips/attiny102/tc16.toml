@@ -1,0 +1,26 @@
+# The 16-bit Timer/Counter0 with PWM. Doc42505D chapter 17.
+
+# Table 14-10: XCK0 has PB1 only where OC0A is not enabled there.
+variants = ["outputs_first"]
+
+# Table 13-1: TIM0_CAPT, TIM0_OVF, TIM0_COMPA and TIM0_COMPB.
+interrupts = ["CAPT", "OVF", "COMPA", "COMPB"]
+
+# Table 6-1: ICP is the input capture input, OCA and OCB the datasheet's OC0A and
+# OC0B, the compare match outputs, and T its T0, the external counter input. Those
+# with _ALT are where REMAP moves each of them (17.14.10).
+signals = { ICP = "in", OCA = "out", OCB = "out", T = "in", ICP_ALT = "in", OCA_ALT = "out", OCB_ALT = "out", T_ALT = "in" }
+
+[register]
+"ICR{n}" = { size = 16, reset = 0x0000, checked = true }  # 17.14.7
+"OCR{n}B" = { size = 16, reset = 0x0000, checked = true } # 17.14.6
+"OCR{n}A" = { size = 16, reset = 0x0000, checked = true } # 17.14.5
+"TCNT{n}" = { size = 16, reset = 0x0000, checked = true } # 17.14.4
+# 17.14.9 and 17.14.8.
+"TIFR{n}" = { reset = 0x00, fields = { "ICF{n}" = 5, "OCF{n}B" = 2, "OCF{n}A" = 1, "TOV{n}" = 0 }, checked = true }
+"TIMSK{n}" = { reset = 0x00, fields = { "ICIE{n}" = 5, "OCIE{n}B" = 2, "OCIE{n}A" = 1, "TOIE{n}" = 0 }, checked = true }
+"TCCR{n}C" = { reset = 0x00, checked = true }                                                                            # 17.14.3
+"TCCR{n}B" = { reset = 0x00, checked = true }                                                                            # 17.14.2
+"TCCR{n}A" = { reset = 0x00, checked = true }                                                                            # 17.14.1
+# 17.14.10: the prescaler is this timer's alone, and REMAP selects its pins.
+GTCCR = { reset = 0x00, fields = { TSM = 7, REMAP = 1, PSR = 0 }, checked = true }

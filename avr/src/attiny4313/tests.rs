@@ -201,7 +201,8 @@ fn the_models_have_the_attiny4313s_vectors_and_pins() {
                 assert_eq!((*vector, *kind), (18, wdt::Kind::Single));
             }
             Model::System { .. } | Model::Gpior { .. } => {}
-            Model::Gtccr { bits, timers } => {
+            Model::Gtccr { bits, timers, has_remap } => {
+                assert!(!has_remap);
                 assert_eq!((*bits, timers.synchronous.len()), (1, 2));
             }
             Model::Usi { vectors, pins, .. } => {

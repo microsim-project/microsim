@@ -5,7 +5,8 @@
 //! `chips/atmega640`, and the ATmega16U2, described in `chips/atmega8u2`. The
 //! ATtiny4, ATtiny5, ATtiny9 and ATtiny10 are described in `chips/attiny4`, the
 //! ATtiny20 in `chips/attiny20`, the ATtiny40 in `chips/attiny40`, the
-//! ATtiny13A in `chips/attiny13a`, the ATtiny24A, ATtiny44A and ATtiny84A in
+//! ATtiny102 and ATtiny104 in `chips/attiny102`, the ATtiny13A in
+//! `chips/attiny13a`, the ATtiny24A, ATtiny44A and ATtiny84A in
 //! `chips/attiny24a`, the ATtiny25, ATtiny45 and ATtiny85 in `chips/attiny25`,
 //! the ATtiny2313A and ATtiny4313 in `chips/attiny2313a`, the ATtiny48 and
 //! ATtiny88 in `chips/attiny48`, the ATtiny261A, ATtiny461A and ATtiny861A in
@@ -49,10 +50,13 @@
 //! 16-bit timer, the watchdog, the brown-out detector, an ADC with 8 channels,
 //! the analog comparator, the ATmega328P's SPI and the ATtiny841's TWI. The
 //! ATtiny40 has the same with a third port, 12 channels, and a Timer/Counter1
-//! of 8 or 16 bits without outputs. The ATtiny1614, ATtiny1616 and ATtiny1617,
-//! of the tinyAVR 1-series, have another core and other peripherals than these,
-//! in [`xt`]. All of those are modelled but for the touch controller and UPDI.
-//! The chips' other peripherals fault when the firmware touches them.
+//! of 8 or 16 bits without outputs. The ATtiny102 and ATtiny104 have that core
+//! with two ports, external interrupts, a Timer/Counter0 of 16 bits with two
+//! sets of pins, the watchdog, a USART and the VCC level monitor. The
+//! ATtiny1614, ATtiny1616 and ATtiny1617, of the tinyAVR 1-series, have another
+//! core and other peripherals than these, in [`xt`]. All of those are modelled
+//! but for the touch controller and UPDI. The chips' other peripherals fault
+//! when the firmware touches them.
 //!
 //! Each chip has a module, such as [`atmega328p`], with its parts and what
 //! it takes to use one:
@@ -66,9 +70,9 @@
 //! 
 //! The chips need the feature of their core: `classic` for the ATmega and
 //! ATtiny chips with the AVRe or AVRe+ core, `rc` for the ATtiny4, ATtiny5,
-//! ATtiny9, ATtiny10, ATtiny20 and ATtiny40, with the AVRrc core, and `xt` for
-//! the ATtiny1614, ATtiny1616 and ATtiny1617, with the AVRxt core. None is on
-//! by default.
+//! ATtiny9, ATtiny10, ATtiny20, ATtiny40, ATtiny102 and ATtiny104, with the
+//! AVRrc core, and `xt` for the ATtiny1614, ATtiny1616 and ATtiny1617, with the
+//! AVRxt core. None is on by default.
 
 #![cfg_attr(
     not(all(feature = "classic", feature = "xt")),
@@ -98,6 +102,12 @@ mod atmega640;
 mod atmega8u2;
 #[cfg(feature = "rc")]
 pub mod attiny10;
+#[cfg(feature = "rc")]
+pub mod attiny102;
+#[cfg(feature = "rc")]
+mod attiny102_family;
+#[cfg(feature = "rc")]
+pub mod attiny104;
 #[cfg(feature = "classic")]
 pub mod attiny13a;
 #[cfg(feature = "xt")]
@@ -367,6 +377,10 @@ pub const CHIPS: &[fn() -> Result<microsim_desc::Chip, microsim_desc::Error>] = 
     attiny20::description,
     #[cfg(feature = "rc")]
     attiny40::description,
+    #[cfg(feature = "rc")]
+    attiny102_family::attiny102,
+    #[cfg(feature = "rc")]
+    attiny102_family::attiny104,
 ];
 
 pub use alu::Cycles;

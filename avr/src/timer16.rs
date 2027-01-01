@@ -24,13 +24,21 @@
 //! first reads it changed, which the comparator's net gives:
 //! see [`crate::comparator::Capture`].
 //!
+//! The ATtiny102's Timer/Counter0 has a second set of pins, which REMAP in
+//! GTCCR selects (doc42505D section 17.14.10). REMAP is in the overriding
+//! signals of the compare outputs (tables 14-5 to 14-10), so that one that is
+//! connected moves at once. The edge detector of ICPn sees the other pin from
+//! then on, and a level other than the last is an edge, as with ACIC. Moving Tn
+//! while the timer counts it is a fault.
+//!
 //! A compare output reaches its pin through a net of the chip's own, which
 //! the timer drives with OCnx while COMnx is not 0 and leaves alone
 //! otherwise. The port follows it as `gpio::Takeover::PortValue` says.
 //!
 //! The timing is that of `timer.rs`, from the timing diagrams of section
 //! 16.10. ICFn, where ICRn is TOP, is raised by the count from TOP.
-// TODO: confirm on hardware.
+// TODO: confirm on hardware, and measure whether moving ICP0 to a pin of
+// another level captures.
 
 use std::iter;
 
@@ -43,6 +51,7 @@ use microsim_core::{Finding, PeripheralFault};
 use crate::adc::Trigger;
 use crate::gpio::sample_time;
 use crate::layout::{Layout, ModelledRegister};
+use crate::remap;
 use crate::timer::{
     CS, Mode, SYNCHRONOUS_CLOCKS, Timer, Top, changed_since, edges_seen, net_changed_since,
     net_edges_seen,
@@ -126,6 +135,15 @@ pub struct Comparator {
     pub aco: NetId,
 }
 
+/// A set of pins of a timer: the inputs that read ICPn and Tn, where it has
+/// one, and the drivers of its compare outputs.
+#[derive(Clone, Copy, Debug)]
+pub struct Pins {
+    pub icp: InputId,
+    pub tn: Option<InputId>,
+    pub outputs: [Option<DriverId>; 3],
+}
+
 #[derive(Clone, Debug)]
 pub struct Timer16 {
     /// The counter, its clock, flags and outputs.
@@ -144,6 +162,11 @@ pub struct Timer16 {
     /// The analog comparator, which it captures in place of ICPn while ACIC
     /// is set, where it can.
     comparator: Option<Comparator>,
+    /// The sets of pins that REMAP selects from, where it can.
+    sets: Option<[Pins; 2]>,
+    /// The first edge at which the edge detector sees the pin that REMAP last
+    /// moved ICPn to.
+    moved: Option<u64>,
     layout: Layout,
     vectors: Vectors,
 }
@@ -152,16 +175,12 @@ impl Timer16 {
     /// A timer with `channels` compare units, placed where a device has it.
     ///
     /// Its registers and vectors are where `layout` and `vectors` put them.
-    /// It reads its input capture from `icp` and its external clock from
-    /// `tn`, where it has one, and drives its compare outputs through
-    /// `outputs`.
+    /// It has the pins `pins`.
     pub fn placed(
         layout: Layout,
         vectors: Vectors,
         channels: usize,
-        icp: InputId,
-        tn: Option<InputId>,
-        outputs: [Option<DriverId>; 3],
+        Pins { icp, tn, outputs }: Pins,
     ) -> Self {
         assert!(matches!(channels, 2 | 3), "a 16-bit timer has two or three compare units");
         Timer16 {
@@ -173,6 +192,8 @@ impl Timer16 {
             detected: 0,
             captures: Vec::new(),
             comparator: None,
+            sets: None,
+            moved: None,
             layout,
             vectors,
         }
@@ -181,6 +202,13 @@ impl Timer16 {
     /// The timer, capturing `comparator` in place of ICPn while ACIC is set.
     pub fn with_comparator(mut self, comparator: Option<Comparator>) -> Self {
         self.comparator = comparator;
+        self
+    }
+
+    /// The timer, which REMAP moves from the first of `sets` to the second,
+    /// where it has two.
+    pub fn with_sets(mut self, sets: Option<[Pins; 2]>) -> Self {
+        self.sets = sets;
         self
     }
 
@@ -205,6 +233,11 @@ impl Timer16 {
     /// a change, in order.
     fn edges_seen(&self, cx: &BusCx, after: u64, to: u64) -> Vec<u64> {
         let mut edges = edges_seen(cx, self.icp, after, to);
+        if let Some(moved) = self.moved.filter(|&moved| after < moved && moved <= to) {
+            edges.push(moved);
+            edges.sort_unstable();
+            edges.dedup();
+        }
         if let Some(Comparator { acic, aco }) = self.comparator {
             edges.extend(net_edges_seen(cx, acic, after, to));
             edges.extend(net_edges_seen(cx, aco, after, to));
@@ -219,6 +252,7 @@ impl Timer16 {
     fn changed_since(&self, cx: &BusCx, cycle: u64) -> bool {
         let nets = self.comparator.into_iter().flat_map(|c| [c.acic, c.aco]);
         changed_since(cx, self.icp, cycle)
+            || self.moved.is_some_and(|moved| cycle < moved)
             || nets.into_iter().any(|net| net_changed_since(cx, net, cycle))
     }
 
@@ -226,6 +260,17 @@ impl Timer16 {
     fn watched(&self, cx: &BusCx) -> Vec<NetId> {
         let nets = self.comparator.into_iter().flat_map(|c| [c.acic, c.aco]);
         iter::once(cx.nets.input_net(self.icp)).chain(nets).collect()
+    }
+
+    /// REMAP moves the timer to its other set of pins if `other`, and back
+    /// otherwise, at `cx.cycle`, up to which it has caught up.
+    fn pins_move(&mut self, other: bool, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        let Some(sets) = self.sets else { return Ok(()) };
+        let pins = sets[usize::from(other)];
+        self.base.pins_move(pins.tn, pins.outputs, cx)?;
+        self.icp = pins.icp;
+        self.moved = Some(cx.cycle + 1);
+        Ok(())
     }
 
     /// Whether ICPn's edges are captured: not where ICRn is TOP (section
@@ -589,6 +634,9 @@ impl Registers for Timer16 {
 
     fn signal(&mut self, signal: Signal, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         self.catch_up(cx.cycle.max(self.base.synced), cx)?;
+        if let Some(other) = remap::moved(signal) {
+            return self.pins_move(other, cx);
+        }
         self.base.signal(signal, cx)
     }
 }

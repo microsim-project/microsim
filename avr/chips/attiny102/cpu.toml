@@ -1,0 +1,27 @@
+# The registers the ATDF groups as the CPU's: the core's, the clock's, power
+# management's, the reset's and those of the non-volatile memory's controller,
+# and PORTCR. Doc42505D.
+
+# Table 13-1 has no vector for them.
+interrupts = []
+
+# Table 6-1: CLKO is the system clock output, and XTAL1 the input of an external
+# clock, which the datasheet calls CLKI. There is no crystal oscillator, and so no
+# XTAL2.
+signals = { CLKO = "out", XTAL1 = "in" }
+
+[register]
+# 14.5.9: a bit for each port that has break-before-make switching.
+PORTCR = { reset = 0x00, fields = { BBMB = 1, BBMA = 0 }, checked = true }
+NVMCSR = { reset = 0x00, checked = true }                                  # 20.7.1
+NVMCMD = { reset = 0x00, checked = true }                                  # 20.7.2
+PRR = { reset = 0x00, checked = true }                                     # 11.6.2
+CLKPSR = { reset = 0x03, checked = true }                                  # 10.7.3
+CLKMSR = { reset = 0x00, checked = true }                                  # 10.7.1
+OSCCAL = { reset = "0xXX", checked = true }                                # 10.7.2: the calibration byte
+SMCR = { reset = 0x00, checked = true }                                    # 11.6.1
+# 12.6.3: the flags say which reset it was.
+RSTFLR = { reset = "0b0000_X0XX", checked = true }
+CCP = { reset = 0x00, checked = true }             # 8.12.1
+SP = { size = 16, reset = 0x005F, checked = true } # 8.12.2: RAMEND, figure 9-1
+SREG = { reset = 0x00, checked = true }            # 8.12.3

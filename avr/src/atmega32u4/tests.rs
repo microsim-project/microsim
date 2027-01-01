@@ -62,7 +62,10 @@ fn the_models_have_the_atmega32u4s_vectors_and_pins() {
             // Tables 10-3, 10-8, 10-11 and 10-13 have the pins. There is no
             // ADC2, ADC3 or AIN1.
             Model::Ac { .. } => panic!("the ATmega32U4's comparator is the ADC's"),
-            Model::Ccp | Model::Remap { .. } | Model::Tocpm { .. } | Model::TwiSlave { .. } => {
+            Model::Ccp { .. }
+            | Model::Remap { .. }
+            | Model::Tocpm { .. }
+            | Model::TwiSlave { .. } => {
                 panic!("the ATmega32U4 has no CCP")
             }
             Model::Portcr { .. } => panic!("the ATmega32U4 has no PORTCR"),

@@ -147,7 +147,10 @@ fn the_models_have_the_atmega2560s_vectors_and_pins() {
             // 1. Tables 13-18 and 13-30: ADC0 to ADC7 on port F and ADC8 to
             // ADC15 on port K. Table 13-15: AIN0 on PE2 and AIN1 on PE3.
             Model::Ac { .. } => panic!("the ATmega2560's comparator is the ADC's"),
-            Model::Ccp | Model::Remap { .. } | Model::Tocpm { .. } | Model::TwiSlave { .. } => {
+            Model::Ccp { .. }
+            | Model::Remap { .. }
+            | Model::Tocpm { .. }
+            | Model::TwiSlave { .. } => {
                 panic!("the ATmega2560 has no CCP")
             }
             Model::Portcr { .. } => panic!("the ATmega2560 has no PORTCR"),

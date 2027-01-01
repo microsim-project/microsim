@@ -761,6 +761,9 @@ fn a_part_with_the_reduced_avr_core_is_built() {
     assert!(part("ATtiny20-XU").unwrap().fuse("BODLEVEL", 0b101).is_ok());
     // Doc8263B table 19-5.
     assert!(part("ATtiny40-MMH").unwrap().fuse("WDTON", 0).is_ok());
+    // Doc42505D table 20-5.
+    assert!(part("ATtiny102-M7R").unwrap().fuse("SELFPROGEN", 0).is_ok());
+    assert!(part("ATtiny104F-SSNR").unwrap().fuse("WDTON", 0).is_ok());
 }
 
 #[test]

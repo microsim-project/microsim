@@ -296,7 +296,7 @@ fn the_models_have_the_attiny828s_vectors_and_pins() {
             Model::TwiSlave { vector, scl, sda, has_twhnm, .. } => {
                 assert_eq!((*vector, *scl, *sda, *has_twhnm), (23, pd(3), pd(0), false));
             }
-            Model::Gpior { .. } | Model::Ccp | Model::Gtccr { .. } => {}
+            Model::Gpior { .. } | Model::Ccp { .. } | Model::Gtccr { .. } => {}
             other => panic!("{other:?}"),
         }
     }

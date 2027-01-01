@@ -28,7 +28,7 @@ use microsim_core::units::Capacitance;
 use microsim_core::{Finding, PeripheralFault};
 use microsim_loader::LoadError;
 
-use crate::device::{Device, Model};
+use crate::device::{Device, Model, SELFPROGEN};
 use crate::eeprom::ELF_ADDRESS;
 use crate::reset::Delay;
 use crate::{adc, clkcr, fast_pll};
@@ -79,7 +79,7 @@ pub(crate) enum Effect {
 /// CKSEL and BODLEVEL have two bits on the ATtiny13A (DS40002307A tables 17-3
 /// and 17-4), and SUT has one on the ATtiny441 and 841 (doc8495H table 23-5)
 /// and on the ATtiny1634 (doc8303H table 22-5).
-pub(crate) const KNOWN: [(&str, &[u8], Effect); 19] = [
+pub(crate) const KNOWN: [(&str, &[u8], Effect); 20] = [
     ("CKSEL", &[2, 4], Effect::Clock),
     ("SUT", &[1, 2], Effect::Clock),
     ("CKDIV8", &[1], Effect::Clock),
@@ -90,6 +90,8 @@ pub(crate) const KNOWN: [(&str, &[u8], Effect); 19] = [
     ("WDTON", &[1], Effect::Optional),
     ("DWEN", &[1], Effect::Unmodelled("debugWIRE")),
     ("SELFPRGEN", &[1], Effect::Optional),
+    // The ATtiny102's. What it enables faults, whatever it is.
+    (SELFPROGEN, &[1], Effect::Optional),
     ("JTAGEN", &[1], Effect::Optional),
     ("OCDEN", &[1], Effect::Unmodelled("on-chip debugging")),
     ("HWBE", &[1], Effect::Optional),
@@ -576,6 +578,9 @@ fn crystal_range(cksel: u8, max_hz: u64) -> (u64, u64) {
         _ => low_power_crystal_range(cksel),
     }
 }
+
+/// The nominal frequency of the watchdog oscillator that times tTOUT.
+pub(crate) const WATCHDOG_HZ: u64 = 128_000;
 
 /// tTOUT, DS40002061B table 9-2: none, 512 or 8K cycles of the watchdog
 /// oscillator.

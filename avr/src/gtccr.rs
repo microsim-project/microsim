@@ -10,12 +10,16 @@
 //! and halts their timers. A write that clears TSM clears the two as well, and
 //! "the Timer/Counters start counting simultaneously".
 //!
-//! The timers do the rest (`timer.rs`), which this tells of each change.
+//! On the ATtiny102 and 104 it has REMAP too, which selects the pins of their
+//! timer: doc42505D section 17.14.10. It keeps what is written.
+//!
+//! The timers do the rest (`timer.rs`, and `timer16.rs` for REMAP), which this
+//! tells of each change.
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
 
-use crate::timer;
+use crate::{remap, timer};
 
 #[cfg(test)]
 mod tests;
@@ -24,6 +28,8 @@ mod tests;
 const PSRSYNC: u8 = 1 << 0;
 /// Prescaler Reset for Timer/Counter2, the asynchronous one.
 pub(crate) const PSRASY: u8 = 1 << 1;
+/// The ATtiny102's REMAP, where the others have PSRASY.
+const REMAP: u8 = 1 << 1;
 /// Timer/Counter Synchronization Mode.
 const TSM: u8 = 1 << 7;
 
@@ -42,11 +48,13 @@ pub(crate) struct Gtccr {
     /// The bits there are. The others "will always read as zero".
     bits: u8,
     timers: Timers,
+    /// It has REMAP, and no PSRASY.
+    has_remap: bool,
 }
 
 impl Gtccr {
-    pub fn new(bits: u8, timers: Timers) -> Self {
-        Gtccr { value: 0, bits, timers }
+    pub fn new(bits: u8, timers: Timers, has_remap: bool) -> Self {
+        Gtccr { value: 0, bits, timers, has_remap }
     }
 }
 
@@ -65,8 +73,14 @@ impl MemoryMapped for Gtccr {
     ) -> Result<(), PeripheralFault> {
         debug_assert_eq!(size, Size::Byte, "the AVR bus makes byte accesses only");
         let written = value as u8 & self.bits;
-        let kept = if written & TSM != 0 { written } else { 0 };
+        let remap = if self.has_remap { written & REMAP } else { 0 };
+        let kept = if written & TSM != 0 { written } else { remap };
         let before = std::mem::replace(&mut self.value, kept);
+        if self.has_remap && (before ^ kept) & REMAP != 0 {
+            for &timer in &self.timers.synchronous {
+                cx.peripheral_signal(timer.into(), remap::moved_to(remap != 0));
+            }
+        }
         for (bit, timers) in
             [(PSRSYNC, &self.timers.synchronous), (PSRASY, &self.timers.asynchronous)]
         {

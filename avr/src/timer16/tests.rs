@@ -54,7 +54,12 @@ fn bench_with(channels: usize) -> Bench {
     for (x, &output) in outputs.iter().enumerate() {
         drivers[x] = Some(nets.driver_add(output, u1, Electrical::PLACEHOLDER));
     }
-    let timer = Timer16::placed(layout, vectors, channels, input, Some(t1_input), drivers);
+    let timer = Timer16::placed(
+        layout,
+        vectors,
+        channels,
+        Pins { icp: input, tn: Some(t1_input), outputs: drivers },
+    );
     let clock = Clock::new(16_000_000);
     Bench { sim, clock, timer, icp, t1, outputs, findings: Vec::new() }
 }

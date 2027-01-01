@@ -318,7 +318,7 @@ fn the_models_have_the_attiny841s_vectors_and_pins() {
                 assert_eq!((*vector, *scl, *sda), (29, pa(4), pa(6)));
             }
             Model::Gpior { .. }
-            | Model::Ccp
+            | Model::Ccp { .. }
             | Model::Portcr { .. }
             | Model::Gtccr { .. }
             | Model::Remap { .. } => {}

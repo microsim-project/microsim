@@ -413,8 +413,10 @@ pub(crate) enum Model {
         /// The pins of the compare units' outputs, OCnA to OCnC, where
         /// they have one.
         outputs: [Option<Pin>; 3],
-        /// Whether its outputs have their pins before those of another timer.
-        /// Where no timer's do, both driving a pin is a contention.
+        /// Those that REMAP in GTCCR moves it to, where it can.
+        alternative: Option<Timer16Pins>,
+        /// Whether its outputs have their pins before those of another timer
+        /// and XCK. Where no timer's do, both driving a pin is a contention.
         outranks: bool,
     },
     FastTimer {
@@ -455,6 +457,8 @@ pub(crate) enum Model {
         vectors: usart::Vectors,
         /// The vector of start frame detection, on a USART that has it.
         start: Option<u32>,
+        /// Whether SBI and CBI change a bit of its registers.
+        bit_access: bool,
         txd: Pin,
         rxd: Pin,
         /// The pins of TXD and RXD that REMAP moves it to, where it can.
@@ -556,7 +560,10 @@ pub(crate) enum Model {
         bits: Vec<(u8, PortControl)>,
     },
     /// CCP, which protects registers of other models.
-    Ccp,
+    Ccp {
+        /// Whether it has the signature of self-programming.
+        has_spm: bool,
+    },
     /// RAMAR and RAMDR, by their addresses.
     RamInterface {
         ramar: u16,
@@ -566,6 +573,8 @@ pub(crate) enum Model {
         /// The bits it has.
         bits: u8,
         timers: gtccr::Timers,
+        /// Whether it has REMAP, in the place of PSRASY.
+        has_remap: bool,
     },
     Spm {
         layout: Layout,
@@ -638,6 +647,18 @@ pub(crate) enum Model {
         /// memory goes on to the end of the data space.
         external: u16,
     },
+}
+
+/// The fuse that enables self-programming, in the descriptions.
+pub(crate) const SELFPROGEN: &str = "SELFPROGEN";
+
+/// The second set of pins of a 16-bit timer with two compare units, ICPn, Tn,
+/// OCnA and OCnB.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Timer16Pins {
+    pub icp: Pin,
+    pub t: Pin,
+    pub outputs: [Pin; 2],
 }
 
 #[cfg(test)]
@@ -1288,7 +1309,16 @@ fn timer16_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<
         outputs[x] = planner.optional_pin(peripheral, signal)?;
     }
     let outranks = peripheral.variant.as_deref() == Some("outputs_first");
-    let model = Model::Timer16 { layout, vectors, channels, icp, t, outputs, outranks };
+    let alternative = match planner.optional_pin(peripheral, "ICP_ALT")? {
+        Some(icp) => {
+            let signal = |signal| planner.signal(peripheral, signal);
+            let outputs = [signal("OCA_ALT")?, signal("OCB_ALT")?];
+            Some(Timer16Pins { icp, t: signal("T_ALT")?, outputs })
+        }
+        None => None,
+    };
+    let model =
+        Model::Timer16 { layout, vectors, channels, icp, t, outputs, alternative, outranks };
     planner.add(name, addresses, model);
     Ok(())
 }
@@ -1411,7 +1441,8 @@ fn fast_timer_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Resu
 }
 
 /// A USART. UCSRnD tells one with hardware flow control, and UCSRA the only one
-/// of a chip, whose registers have no number.
+/// of a chip, whose registers have no number. The variant `no_bit_access` is
+/// one whose registers SBI and CBI cannot access.
 fn usart_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
     let name = &peripheral.name;
     let (mut registers, control_d) = if has_register(peripheral, "UCSRA") {
@@ -1449,7 +1480,9 @@ fn usart_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<()
         None => None,
     };
     let (txd, rxd, xck) = (txd?, rxd?, xck?);
-    let model = Model::Usart { layout, vectors, start, txd, rxd, alternative, xck, flow };
+    let bit_access = peripheral.variant.as_deref() != Some("no_bit_access");
+    let model =
+        Model::Usart { layout, vectors, start, bit_access, txd, rxd, alternative, xck, flow };
     planner.add(name, addresses, model);
     Ok(())
 }
@@ -1845,7 +1878,10 @@ fn cpu_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), 
     }
     if has(CCP) {
         let addresses = planner.claim(peripheral, CCP, &[(CCP.to_owned(), Some(0))])?;
-        planner.add(CCP, addresses, Model::Ccp);
+        // Only these have a fuse that enables it, doc42505D table 20-5.
+        let fuses = &planner.chip.fuses;
+        let has_spm = fuses.iter().flat_map(|byte| &byte.fields).any(|f| f.name == SELFPROGEN);
+        planner.add(CCP, addresses, Model::Ccp { has_spm });
     }
     if has("PORTCR") {
         portcr_plan(planner, peripheral)?;
@@ -2083,7 +2119,15 @@ fn gtccr_plan(planner: &mut Planner) -> Result<(), Error> {
             planner.share(address, user)?;
         }
     }
-    planner.add(name, vec![address], Model::Gtccr { bits, timers });
+    let has_remap = register.fields.iter().any(|field| field.name == remap::REMAP);
+    let has_two =
+        |planned: &Planned| matches!(planned.model, Model::Timer16 { alternative: Some(_), .. });
+    if has_remap != planner.models.iter().any(has_two) {
+        return unsupported(
+            "GTCCR has REMAP without a timer with two sets of pins, or not with it",
+        );
+    }
+    planner.add(name, vec![address], Model::Gtccr { bits, timers, has_remap });
     Ok(())
 }
 

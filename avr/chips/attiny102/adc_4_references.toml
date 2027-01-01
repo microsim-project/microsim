@@ -1,0 +1,16 @@
+# The analog-to-digital converter of 10 bits, with 8 channels, and VCC or one of
+# three internal voltages as its reference. Doc42505D chapter 19.
+
+# Table 13-1.
+interrupts = ["ADC"]
+
+# Table 6-1: ADC0 to ADC7 are the input channels.
+signals = { "ADC{i}" = "in" }
+
+[register]
+# 19.15.6, and 18.4.3, as its two lowest bits are the comparator's too.
+DIDR0 = { reset = 0x00, checked = true }
+ADC = { size = 16, reset = 0x0000, checked = true } # 19.15.4 and 19.15.5: ADCL and ADCH
+ADMUX = { reset = 0x00, checked = true }            # 19.15.1
+ADCSRB = { reset = 0x00, checked = true }           # 19.15.3
+ADCSRA = { reset = 0x00, checked = true }           # 19.15.2

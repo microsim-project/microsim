@@ -143,7 +143,10 @@ fn the_models_have_the_atmega16u2s_vectors_and_pins() {
             Model::Twi { .. } => panic!("the ATmega16U2 has no TWI"),
             Model::Usi { .. } => panic!("the ATmega16U2 has no USI"),
             Model::Lin { .. } => panic!("the ATmega16U2 has no LIN controller"),
-            Model::Ccp | Model::Remap { .. } | Model::Tocpm { .. } | Model::TwiSlave { .. } => {
+            Model::Ccp { .. }
+            | Model::Remap { .. }
+            | Model::Tocpm { .. }
+            | Model::TwiSlave { .. } => {
                 panic!("the ATmega16U2 has no CCP")
             }
             Model::Portcr { .. } => panic!("the ATmega16U2 has no PORTCR"),

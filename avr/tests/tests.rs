@@ -31,6 +31,8 @@ mod atmega48_description;
 mod atmega640_description;
 #[cfg(feature = "classic")]
 mod atmega8u2_description;
+#[cfg(feature = "rc")]
+mod attiny102_description;
 #[cfg(feature = "classic")]
 mod attiny13a_description;
 #[cfg(feature = "xt")]

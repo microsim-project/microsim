@@ -344,7 +344,10 @@ fn the_models_have_the_attiny1634s_vectors_and_pins() {
             Model::TwiSlave { vector, scl, sda, .. } => {
                 assert_eq!((*vector, *scl, *sda), (25, pc(1), pb(1)));
             }
-            Model::Gpior { .. } | Model::Ccp | Model::Portcr { .. } | Model::Gtccr { .. } => {}
+            Model::Gpior { .. }
+            | Model::Ccp { .. }
+            | Model::Portcr { .. }
+            | Model::Gtccr { .. } => {}
             other => panic!("{other:?}"),
         }
     }

@@ -1,0 +1,7 @@
+# The VCC level monitor. Doc42505D section 12.4.2.
+
+# Table 13-1.
+interrupts = ["VLM"]
+
+[register]
+VLMCSR = { reset = 0x00, checked = true } # 12.6.2

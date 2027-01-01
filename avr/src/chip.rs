@@ -38,7 +38,8 @@ use microsim_proto::usb::{Connection, Pins as UsbPins};
 
 use super::cpu::{self, AvrCpu, Cpu, InstructionSet, Snapshot, flag};
 use super::device::{
-    Device, FlowPins, Gated, Mapped, Model, Nvm, Pin, Planned, PortControl, SignalPin,
+    Device, FlowPins, Gated, Mapped, Model, Nvm, Pin, Planned, PortControl, SELFPROGEN, SignalPin,
+    Timer16Pins,
 };
 pub use super::eeprom::Eeprom;
 use super::fuses::{self, Place, Selected};
@@ -675,7 +676,14 @@ impl Config {
         };
         let clkps = fuses::initial_clkps(self.device, &self.fuses);
         let clock = fuses::SystemClock { source: source.unwrap_or(NOT_FOUND), clkps };
-        let delay = self.delay(clock.source.hz, watchdog_hz)?;
+        let mut delay = self.delay(clock.source.hz, watchdog_hz)?;
+        // A chip whose parts differ in it, by the nominal cycles of the
+        // watchdog oscillator, which times it.
+        if let Ok(parameter) = self.parameter("tTOUT") {
+            let time = parameter.time_in(&self.params, sim, sim.component())?;
+            let cycles = u128::from(time.as_ps()) * u128::from(fuses::WATCHDOG_HZ);
+            delay.time_out = (cycles / 1_000_000_000_000) as u64;
+        }
         Ok(Clocking { rc, watchdog_hz, selected, clock, delay })
     }
 
@@ -1164,7 +1172,8 @@ impl Memory {
     /// The byte of non-volatile memory that the data space has at `addr`, if
     /// any. DS40002060A sections 16.3.1 to 16.3.5: the high byte of the lock
     /// bits', the configuration's and the calibration's word is reserved, and
-    /// so is the byte after the signature.
+    /// so is the byte after the signature. Doc42505D section 20.3.4.1 has a
+    /// serial number further on.
     fn mapped(&self, addr: u16) -> Result<Option<u8>, ComponentFault> {
         let Some((nvm, offset)) = self.mapped_at(addr) else { return Ok(None) };
         let bytes = match nvm {
@@ -1183,6 +1192,11 @@ impl Memory {
             },
             Nvm::DeviceId => &self.device.signature[..],
         };
+        if let (Nvm::DeviceId, Some((first, last))) = (nvm, self.device.serial_number)
+            && (first..=last).contains(&(offset as u32))
+        {
+            return Ok(Some(self.unique_id[offset - first as usize]));
+        }
         let reserved = "a read of a reserved byte of the non-volatile memory";
         bytes
             .get(offset)
@@ -1586,6 +1600,14 @@ impl Bus for InstructionBus<'_> {
         let access = IoAccess::Write(u32::from(addr), Size::Byte, u32::from(value));
         if addr > self.mem.device.ram_end {
             if self.mem.mapped_at(addr).is_some() {
+                // Doc42505D section 20.5: with CCP, a write of flash programs
+                // it.
+                if fuses::find(self.mem.device, SELFPROGEN).is_some() {
+                    return Err(ComponentFault::Unmodelled {
+                        what: "self-programming, a write of the flash in data memory",
+                    }
+                    .into());
+                }
                 // DS40002060A section 16.2: "Internal write or erase operations
                 // of the NVM will not be successful".
                 return Err(ComponentFault::Undefined {
@@ -2397,7 +2419,8 @@ fn port_pin_name(pin: &Pin) -> String {
 /// outputs in `output_nets` where the program sets its pin's direction. So does
 /// XCK where its pin has a compare output, as XCK0 and OC0A on PC0 of the
 /// ATtiny1634. Doc8303H table 10-12 has no order for the two, so that both
-/// driving the pin with different levels is a contention.
+/// driving the pin with different levels is a contention. Doc42505D table 14-10
+/// has OC0A before XCK0, which has a net of its own there.
 fn usart_pins<'a>(
     device: &'a Device,
     sim: &mut Builder,
@@ -2655,11 +2678,12 @@ struct UsiPins {
 /// The nets that override pins' PORTx bits, by port and bit.
 type OutputNets = BTreeMap<(char, u8), NetId>;
 
-/// Whether a timer has a compare output on `pin`.
+/// Whether a timer has a compare output on `pin`, and does not come before the
+/// pin's other functions.
 fn is_compare_output(device: &Device, pin: &Pin) -> bool {
     device.models.iter().any(|planned| match &planned.model {
         Model::Timer8 { outputs, .. } => outputs.contains(&Some(*pin)),
-        Model::Timer16 { outputs, .. } => outputs.contains(&Some(*pin)),
+        Model::Timer16 { outputs, outranks: false, .. } => outputs.contains(&Some(*pin)),
         _ => false,
     })
 }
@@ -2732,10 +2756,14 @@ fn timer_outputs<'a>(
     let (first, others): (Vec<_>, Vec<_>) = device.models.iter().partition(outranks);
     for planned in others.into_iter().chain(first) {
         let outputs = match &planned.model {
-            Model::Timer8 { outputs, .. } => &outputs[..],
-            Model::Timer16 { outputs, .. } => &outputs[..],
-            Model::Timer10 { outputs, .. } => &outputs[..],
-            Model::FastTimer { outputs, .. } => &outputs[..],
+            Model::Timer8 { outputs, .. } => outputs.to_vec(),
+            // Those of its second set of pins come after the first's.
+            Model::Timer16 { outputs, alternative, .. } => {
+                let others = alternative.iter().flat_map(|others| others.outputs).map(Some);
+                outputs.iter().copied().chain(others).collect()
+            }
+            Model::Timer10 { outputs, .. } => outputs.to_vec(),
+            Model::FastTimer { outputs, .. } => outputs.to_vec(),
             _ => continue,
         };
         if timer_outputs.contains_key(&planned.name[..]) {
@@ -3205,7 +3233,7 @@ fn on_io_clock(model: &Model) -> bool {
         | Model::Gpior { .. }
         | Model::Gtccr { .. }
         | Model::Portcr { .. }
-        | Model::Ccp
+        | Model::Ccp { .. }
         | Model::RamInterface { .. }
         | Model::Remap { .. }
         | Model::Tocpm { .. }
@@ -3401,11 +3429,18 @@ fn model_add(
             );
             peripherals.push(name, timer)
         }
-        Model::Timer16 { layout, vectors, channels, icp, t, .. } => {
-            let icp = wiring.input(icp);
-            let tn = t.as_ref().map(|pin| wiring.input(pin));
-            let outputs =
-                <[_; 3]>::try_from(&wiring.timer_outputs[name][..]).expect("three outputs");
+        Model::Timer16 { layout, vectors, channels, icp, t, alternative, .. } => {
+            let outputs = &wiring.timer_outputs[name];
+            let (first, others) = outputs.split_at(3);
+            let pins = timer16::Pins {
+                icp: wiring.input(icp),
+                tn: t.as_ref().map(|pin| wiring.input(pin)),
+                outputs: first.try_into().expect("three outputs"),
+            };
+            let sets = alternative.as_ref().map(|Timer16Pins { icp, t, .. }| {
+                let (icp, tn) = (wiring.input(icp), Some(wiring.input(t)));
+                [pins, timer16::Pins { icp, tn, outputs: [others[0], others[1], None] }]
+            });
             let triggers = wiring.triggers.of_timer(name, false);
             let comparator = match name {
                 "TC0" | "TC1" => wiring.captures[0],
@@ -3415,10 +3450,10 @@ fn model_add(
             let comparator = comparator.and_then(|Capture { acic, aco, .. }| {
                 Some(timer16::Comparator { acic: acic?, aco })
             });
-            let timer =
-                timer16::Timer16::placed(layout.clone(), *vectors, *channels, icp, tn, outputs)
-                    .with_triggers(triggers)
-                    .with_comparator(comparator);
+            let timer = timer16::Timer16::placed(layout.clone(), *vectors, *channels, pins)
+                .with_sets(sets)
+                .with_triggers(triggers)
+                .with_comparator(comparator);
             peripherals.push(name, timer16::placed(timer))
         }
         Model::Timer8Or16 { kind, layout, vectors, icp, t } => {
@@ -3481,9 +3516,10 @@ fn model_add(
             let wires = wiring.vlm.expect("the monitor is wired");
             peripherals.push(name, vlm::placed(*vector, wires))
         }
-        Model::Usart { layout, vectors, start, .. } => {
+        Model::Usart { layout, vectors, start, bit_access, .. } => {
             let wires = wiring.usarts[name];
-            peripherals.push(name, usart::placed(wires, layout.clone(), *vectors, *start))
+            let usart = usart::placed(wires, layout.clone(), *vectors, *start, *bit_access);
+            peripherals.push(name, usart)
         }
         Model::Lin { layout, vectors, .. } => {
             let wires = wiring.lin.expect("made with the ports");
@@ -3532,8 +3568,10 @@ fn model_add(
             peripherals.push(name, system)
         }
         Model::Gpior { layout } => peripherals.push(name, Gpior::placed(layout.clone())),
-        Model::Gtccr { bits, timers } => peripherals.push(name, Gtccr::new(*bits, timers.clone())),
-        Model::Ccp => peripherals.push(name, Ccp),
+        Model::Gtccr { bits, timers, has_remap } => {
+            peripherals.push(name, Gtccr::new(*bits, timers.clone(), *has_remap))
+        }
+        Model::Ccp { has_spm } => peripherals.push(name, Ccp { has_spm: *has_spm }),
         Model::Remap { bits } => peripherals.push(name, Remap::new(bits.clone())),
         Model::Tocpm { layout, .. } => {
             let wires = wiring.tocpm.clone().expect("the multiplexer is wired");

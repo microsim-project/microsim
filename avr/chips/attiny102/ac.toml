@@ -1,0 +1,14 @@
+# The analog comparator, which compares AIN0 or the bandgap reference with AIN1,
+# and has an output. Doc42505D chapter 18.
+
+# Table 13-1.
+interrupts = ["ANA_COMP"]
+
+# Table 6-1 and section 18.3: AIN0 and AIN1 are the comparator's positive and
+# negative inputs, and ACO its output.
+signals = { "AIN{i}" = "in", ACO = "out" }
+
+[register]
+ACSRB = { reset = 0x00, checked = true } # 18.4.2
+# 18.4.1: ACO, the comparator's output, follows its inputs.
+ACSRA = { reset = "0b00X0_0000", checked = true }

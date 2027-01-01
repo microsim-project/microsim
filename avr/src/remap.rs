@@ -6,6 +6,9 @@
 //! The peripherals do the rest (`spi.rs` and `usart.rs`), which this tells of
 //! each change. The datasheet does not say what moving the pins of an enabled
 //! peripheral does: it is a fault.
+//!
+//! The ATtiny102 and 104 have a bit of that name in GTCCR, for the pins of
+//! their timer (`gtccr.rs` and `timer16.rs`).
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Signal, Size};
@@ -17,8 +20,14 @@ mod tests;
 pub(crate) const REMAP: &str = "REMAP";
 
 /// What a peripheral hears as its pins move. The first number of
-/// [`Signal::data`] says to which set. `power.rs` has the signals before it.
-const MOVED: u32 = 2;
+/// [`Signal::data`] says to which set. `power.rs` and `timer.rs` have the
+/// signals before it.
+const MOVED: u32 = 4;
+
+/// What tells a peripheral that its pins move, to its other set if `other`.
+pub(crate) fn moved_to(other: bool) -> Signal {
+    Signal { number: MOVED, data: [other.into(), 0] }
+}
 
 /// Which set of pins `signal` moves a peripheral to, if it does.
 pub(crate) fn moved(signal: Signal) -> Option<bool> {
@@ -59,8 +68,7 @@ impl MemoryMapped for Remap {
         for &(bit, peripheral) in &self.bits {
             self.value |= value & bit;
             if (before ^ value) & bit != 0 {
-                let signal = Signal { number: MOVED, data: [(value & bit).into(), 0] };
-                cx.peripheral_signal(peripheral.into(), signal);
+                cx.peripheral_signal(peripheral.into(), moved_to(value & bit != 0));
             }
         }
         Ok(())

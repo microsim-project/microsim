@@ -1259,6 +1259,31 @@ impl Timer {
         }
     }
 
+    /// Move Tn and the compare outputs to other pins at `cx.cycle`. An output
+    /// that COMnx connects drives the new one from now on.
+    pub fn pins_move(
+        &mut self,
+        tn: Option<InputId>,
+        outputs: [Option<DriverId>; 3],
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
+        if self.external() {
+            return Err(PeripheralFault::Undefined {
+                what: "moving Tn of a timer that counts it (GTCCR REMAP, TCCRnB CSn)",
+            });
+        }
+        self.tn = tn;
+        for (driver, driven) in self.outputs.iter().zip(&mut self.driven) {
+            if let Some(driver) = driver.filter(|_| *driven != Drive::HighZ) {
+                cx.drive(driver, Drive::HighZ);
+                *driven = Drive::HighZ;
+            }
+        }
+        self.outputs = outputs;
+        self.outputs_drive(cx);
+        Ok(())
+    }
+
     /// The events of a count that can change an output on a pin, or that the
     /// timer has to fault for: the compare matches of the units connected
     /// to a pin, the clearing of a fast PWM counter, and a PWM counter's
