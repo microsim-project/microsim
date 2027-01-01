@@ -16,10 +16,15 @@
 //! event: PY32F032 Reference Manual (Chinese) V0.3 chapter 26, cited as "F032
 //! RM".
 //!
+//! The PY32L090's two have fast mode plus, a hold time for SDA, two addresses,
+//! of which the second has a mask, and 10-bit ones, packet error checking with
+//! the DMA too, and SMBus mode with programmable time limits: PY32L090
+//! Reference Manual (Chinese) V0.2 chapter 29, cited as "L090 RM".
+//!
 //! Not modelled, and a fault: WUPEN, with which its address wakes the chip from
-//! Stop mode (section 26.3.10). The manual does not say what clocks the I2C
-//! until the HSI runs, nor what it does with SCL. The time limit of the wake-up
-//! has no effect without it.
+//! Stop mode (section 26.3.10, and L090 RM section 29.6). The manual does not
+//! say what clocks the I2C until the HSI runs, nor what it does with SCL. The
+//! time limit of the wake-up has no effect without it.
 // TODO: check on hardware: those, and I2C_TRISE after reset, for which the
 // manual has 0x82 and Puya's SVD 2.
 
@@ -82,6 +87,20 @@ pub const F032_REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "CCR", offset: reg::CCR, reset: Some(0) },
     ModelledRegister { name: "TRISE", offset: reg::TRISE, reset: Some(F031_TRISE_RESET) },
     ModelledRegister { name: "OAR3", offset: reg::OAR3, reset: Some(0) },
+];
+/// The registers of the PY32L090's I2Cs, with the reset values of L090 RM
+/// section 29.8. The figure of I2C_CR1 has WKUP_CNT at 0, and its table at 10.
+pub const L090_REGISTERS: &[ModelledRegister] = &[
+    ModelledRegister { name: "CR1", offset: reg::CR1, reset: Some(0) },
+    ModelledRegister { name: "CR2", offset: reg::CR2, reset: Some(0) },
+    ModelledRegister { name: "OAR1", offset: reg::OAR1, reset: Some(0) },
+    ModelledRegister { name: "OAR2", offset: reg::OAR2, reset: Some(0) },
+    ModelledRegister { name: "DR", offset: reg::DR, reset: Some(0) },
+    ModelledRegister { name: "SR1", offset: reg::SR1, reset: Some(0) },
+    ModelledRegister { name: "SR2", offset: reg::SR2, reset: Some(0) },
+    ModelledRegister { name: "CCR", offset: reg::CCR, reset: Some(0) },
+    ModelledRegister { name: "TRISE", offset: reg::TRISE, reset: Some(F031_TRISE_RESET) },
+    ModelledRegister { name: "TIMEOUTR", offset: reg::TIMEOUTR, reset: Some(0) },
 ];
 /// THLDDATA is 1 and TRISE 2.
 const F031_TRISE_RESET: u32 = 0x82;
@@ -159,6 +178,29 @@ const F032: Traits = Traits {
     ..F031
 };
 
+/// The PY32L090's.
+const L090: Traits = Traits {
+    refused: &[
+        (reg::CR1, WUPEN, "the I2C's wake-up from Stop mode (WUPEN)"),
+        (reg::CR1, !(CR1 | ENPEC | PEC | SMBUS_MODE.1 | WKUP), "a reserved bit of I2C_CR1"),
+        (reg::OAR1, !(ADDMODE | ADD), "a reserved bit of I2C_OAR1"),
+        (reg::OAR2, !(OA2MSK | 0xFF), "a reserved bit of I2C_OAR2"),
+        (
+            reg::TIMEOUTR,
+            !(TEXTEN | TIMEOUTB | TIMOUTEN | TIDLE | TIMEOUTA),
+            "a reserved bit of I2C_TIMEOUTR",
+        ),
+    ],
+    smbus: true,
+    smbus_extended: true,
+    // L090 RM section 29.3.9: a controller that receives answers the code with
+    // a NACK "whatever the result of the check is".
+    nacks_code: true,
+    extended: false,
+    request: |peripheral, request| Some(dma::l090_request_number(peripheral, request)),
+    ..F032
+};
+
 /// The PY32F040's I2C1.
 const F040: Traits = Traits {
     refused: &[
@@ -186,7 +228,6 @@ const F040_I2C2: Traits = Traits {
         (reg::OAR2, !0xFF, "a reserved bit of I2C_OAR2"),
     ],
     smbus: false,
-    smbus_extended: false,
     ..F040
 };
 
@@ -214,6 +255,11 @@ pub fn f031_add(description: &PeripheralDescription, _: &Description, cx: &mut C
 /// Add the PY32F032's I2C interface.
 pub fn f032_add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
     add_with(&F032, description, cx);
+}
+
+/// Add one of the PY32L090's I2C interfaces.
+pub fn l090_add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+    add_with(&L090, description, cx);
 }
 
 /// Add one of the PY32F040's I2C interfaces.

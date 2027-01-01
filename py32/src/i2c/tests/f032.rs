@@ -37,7 +37,7 @@ fn target() -> Board {
 
 /// Address the target with `byte` for a write. Returns I2C_SR2 with ADDR set,
 /// or `None` if it does not answer.
-fn answer(board: &mut Board, byte: u8) -> Option<u32> {
+pub(super) fn answer(board: &mut Board, byte: u8) -> Option<u32> {
     let script = board.script(move |c| async move {
         c.start().await;
         let answer = c.send(byte).await;

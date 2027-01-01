@@ -58,7 +58,12 @@ fn board_on(b: Bench, af: u32, pulled_up: bool) -> Board {
     ] {
         b.mcu.write(address, Size::Word, value).unwrap();
     }
-    let (scl, sda) = (b.mcu.pad("PB6").unwrap(), b.mcu.pad("PB7").unwrap());
+    board_at(b, ["PB6", "PB7"], pulled_up)
+}
+
+/// The same with the bus on `pads`, which are set up.
+fn board_at(mut b: Bench, pads: [&str; 2], pulled_up: bool) -> Board {
+    let [scl, sda] = pads.map(|pad| b.mcu.pad(pad).unwrap());
     let rails = b.mcu.rails;
     let sim = &mut b.mcu.sim;
     let bench = sim.component_add("bench", None);
@@ -858,6 +863,7 @@ mod f031;
 mod f032;
 mod f040;
 mod gate;
+mod l090;
 mod shared_bus;
 mod smbus;
 mod target;

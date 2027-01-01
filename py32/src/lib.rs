@@ -42,7 +42,7 @@
 //! their own and registers that are mostly like the PY32F032's. RCC, PWR,
 //! SYSCFG, DBG, the flash, the ports, EXTI, the DMA, the CRC, the RTC, TAMP,
 //! the timers, with the PWM timer and the LPTIMs, the watchdogs, the USARTs,
-//! the UARTs, the LPUARTs and the SPIs have models.
+//! the UARTs, the LPUARTs, the SPIs and the I2Cs have models.
 //!
 //! [`py32f040`] has the PY32F040's, a larger chip. Of its peripherals, RCC,
 //! PWR, SYSCFG, DBG, the flash, the ports, EXTI, the DMA, the CRC, the

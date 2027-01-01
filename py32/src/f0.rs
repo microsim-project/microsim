@@ -588,6 +588,7 @@ fn l090_model(kind: &str) -> Option<Parts> {
         "exti_l090" => (exti::l090_add, exti::L090_REGISTERS, &[]),
         "flash_l090" => (flash::l090::add, flash::l090::REGISTERS, &[]),
         "gpio_l090" => (gpio::l090_add, microsim_stm32::gpio::REGISTERS, &[]),
+        "i2c_l090" => (i2c::l090_add, i2c::L090_REGISTERS, i2c::SMBUS_SIGNALS),
         "iwdg_l090" => (iwdg::l090_add, iwdg::L090_REGISTERS, &[]),
         "lptim_l090" => (lptim::l090::add, lptim::l090::REGISTERS, lptim::l090::SIGNALS),
         "lpuart_l090" => (lpuart::l090_add, lpuart::REGISTERS, lpuart::SIGNALS),
