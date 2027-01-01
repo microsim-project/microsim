@@ -310,6 +310,7 @@ pub enum Core {
     Msp430x(Msp430Core),
     Hazard3(Hazard3Core),
     QingkeV2a(QingkeV2aCore),
+    EspRv(EspRvCore),
 }
 
 impl Core {
@@ -325,6 +326,7 @@ impl Core {
             Core::Msp430(core) | Core::Msp430x(core) => core.checked,
             Core::Hazard3(core) => core.checked,
             Core::QingkeV2a(core) => core.checked,
+            Core::EspRv(core) => core.checked,
         }
     }
 }
@@ -521,6 +523,16 @@ pub struct Hazard3Core {
 /// WCH's QingKe V2A, a RISC-V core.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct QingkeV2aCore {
+    /// The core clock after reset.
+    pub reset_hz: u64,
+    pub checked: bool,
+}
+
+/// Espressif's ESP-RISC-V CPU, the core of the ESP32-C3.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EspRvCore {
+    /// The address of the first instruction after reset.
+    pub reset_vector: u32,
     /// The core clock after reset.
     pub reset_hz: u64,
     pub checked: bool,
@@ -1154,18 +1166,25 @@ fn pad_of_port(pad: &str) -> Option<(&str, u32)> {
 }
 
 /// What a family's `pad`, such as `"PIO{port}_{bit}"`, has before the port and
-/// between the port and the bit.
-fn pad_split(names: &str) -> Option<(&str, &str)> {
-    let (before, rest) = names.split_once("{port}")?;
-    let between = rest.strip_suffix("{bit}")?;
-    let is_plain = !between.is_empty() && ![before, between].concat().contains(['{', '}']);
-    is_plain.then_some((before, between))
+/// between the port and the bit. One such as `"GPIO{bit}"`, of a family with a
+/// single port, has nothing between.
+fn pad_split(names: &str) -> Option<(&str, Option<&str>)> {
+    let names = names.strip_suffix("{bit}")?;
+    let (before, between) = match names.split_once("{port}") {
+        Some((before, between)) => (before, Some(between)),
+        None => (names, None),
+    };
+    let is_plain = |text: &str| !text.contains(['{', '}']);
+    let is_told_apart = !between.unwrap_or(before).is_empty();
+    (is_told_apart && is_plain(before) && between.is_none_or(is_plain)).then_some((before, between))
 }
 
-/// The number of the port and the bit of `pad`, named as `names` says.
+/// The number of the port and the bit of `pad`, named as `names` says. A single
+/// port has the number 0.
 fn pad_of_names<'a>(names: &str, pad: &'a str) -> Option<(&'a str, u32)> {
     let (before, between) = pad_split(names)?;
-    let (port, bit) = pad.strip_prefix(before)?.split_once(between)?;
+    let rest = pad.strip_prefix(before)?;
+    let (port, bit) = between.map_or(Some(("0", rest)), |between| rest.split_once(between))?;
     let is_number = |text: &str| {
         !text.is_empty()
             && text.bytes().all(|byte| byte.is_ascii_digit())
@@ -1209,6 +1228,12 @@ impl Family {
                 FAMILY,
                 format!("pad {pad:?} is not {{port}}, then {{bit}} at its end"),
             );
+        }
+        if let (Some(pad), Some(port)) = (&file.pad, &file.port)
+            && port.contains("{port}")
+            && !pad.contains("{port}")
+        {
+            return invalid(FAMILY, format!("pad {pad:?} has no {{port}}, but port {port:?} has"));
         }
         if matches!(file.port_bits, Some(0) | Some(33..)) {
             return invalid(FAMILY, "a port has 1 to 32 port_bits");
@@ -1659,6 +1684,11 @@ fn core(core: &file::Core) -> Result<Core, Error> {
         file::Core::QingkeV2a(core) => {
             Core::QingkeV2a(QingkeV2aCore { reset_hz: core.reset_hz, checked: core.checked })
         }
+        file::Core::EspRv(core) => Core::EspRv(EspRvCore {
+            reset_vector: core.reset_vector,
+            reset_hz: core.reset_hz,
+            checked: core.checked,
+        }),
     })
 }
 
@@ -2135,7 +2165,7 @@ impl Loader<'_> {
                 "P, a letter and a number, or P, a digit, . and a number".to_owned()
             }),
             Some(names) => {
-                pad_of_names(names, pad).ok_or_else(|| format!("{names}, with two numbers"))
+                pad_of_names(names, pad).ok_or_else(|| format!("{names}, with a number for each"))
             }
         }
         .or_else(|names| invalid(CHIP, format!("{pad} is not {names}")))?;

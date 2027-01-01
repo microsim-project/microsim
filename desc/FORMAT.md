@@ -81,6 +81,8 @@ port = "GPIO{port}"
 # many bits a port has, up to 32. With it, port may name one peripheral without
 # {port}, which then has the bits of every port: with port = "GPIO" and
 # port_bits = 32, PIO1_5 is bit 37 of GPIO.
+# A family with a single port may leave {port} out of both: with port = "GPIO",
+# pad = "GPIO{bit}" and port_bits = 32, GPIO13 is bit 13 of GPIO.
 # pad = "PIO{port}_{bit}"
 # port_bits = 32
 
@@ -160,7 +162,7 @@ Z = 0x1001
 
 # The core: [core.arm] for an ARMv6-M one, [core.armv7m], [core.armv8m],
 # [core.avr], [core.w65c02s], [core.stm8], [core.msp430], [core.msp430x],
-# [core.hazard3] or [core.qingkev2a].
+# [core.hazard3], [core.qingkev2a] or [core.esprv].
 [core.arm]
 cpuid = 0x410C_C601
 priority_bits = 2
@@ -273,6 +275,11 @@ reset_hz = 12_000_000
 # For a RISC-V core QingKe V2A by WCH:
 # [core.qingkev2a]
 # reset_hz = 8_000_000
+#
+# For Espressif's ESP-RISC-V CPU, as the ESP32-C3 has it:
+# [core.esprv]
+# reset_vector = 0x4000_0000
+# reset_hz = 20_000_000
 
 # Optional: the core that the chip can run in place of the first, given in the
 # same way, for a chip with two architectures. The RP2350 has a Hazard3 for each

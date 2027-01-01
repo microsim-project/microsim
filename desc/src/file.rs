@@ -257,6 +257,7 @@ pub enum Core {
     Msp430(Msp430Core),
     Msp430x(Msp430Core),
     QingkeV2a(QingkeV2aCore),
+    EspRv(EspRvCore),
 }
 
 #[derive(Deserialize)]
@@ -383,6 +384,15 @@ pub struct Hazard3Core {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct QingkeV2aCore {
+    pub reset_hz: u64,
+    #[serde(default)]
+    pub checked: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EspRvCore {
+    pub reset_vector: u32,
     pub reset_hz: u64,
     #[serde(default)]
     pub checked: bool,

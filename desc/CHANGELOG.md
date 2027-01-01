@@ -28,6 +28,7 @@ What changes for users of `microsim-desc`.
   same name: the addresses of the core's single-cycle I/O port.
 - A family file may say with `pad` how it names the pads of its ports, such as
   `PIO1_5`, and with `port_bits` that one peripheral has the bits of all ports.
+  The pads of a single port may be named without its number, such as `GPIO13`.
 - Breaking: describes the RISC-V core Hazard3 in `[core.hazard3]`: `Core` has a
   new variant, `Hazard3`.
 - Breaking: `Chip` has a new field, `alternative_core`, and a chip file a table
@@ -36,6 +37,8 @@ What changes for users of `microsim-desc`.
 - `Core::checked` says whether a core's description is checked.
 - Breaking: `Core` has a new variant, `QingkeV2a`, for WCH's RISC-V core, and a
   chip file a table `[core.qingkev2a]`.
+- Breaking: `Core` has a new variant, `EspRv`, for the ESP-RISC-V CPU of the
+  ESP32-C3, and a chip file a table `[core.esprv]`.
 - Breaking: `Chip` has a new field, `alternative_thresholds`, and a chip file a
   table of the same name: input thresholds that a register selects.
 - A kind may give its `interrupts` by variant.

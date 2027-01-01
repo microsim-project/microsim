@@ -583,6 +583,17 @@ fn a_qingke_v2a_core_has_its_clock_after_reset() {
 }
 
 #[test]
+fn an_esp_risc_v_cpu_has_its_reset_vector_and_clock() {
+    let arm_core =
+        &ARM_CHIP[ARM_CHIP.find("[core.arm]").unwrap()..ARM_CHIP.find("[memory]").unwrap()];
+    let core = "[core.esprv]\nreset_vector = 0x4000_0000\nreset_hz = 20_000_000\n\n";
+    let chip = load(ARM_FAMILY, &arm_kinds(), &with(ARM_CHIP, arm_core, core)).unwrap();
+    let core = EspRvCore { reset_vector: 0x4000_0000, reset_hz: 20_000_000, checked: false };
+    assert_eq!(chip.core, Core::EspRv(core));
+    assert!(chip.unchecked().contains(&"core".to_owned()));
+}
+
+#[test]
 fn a_memory_is_in_the_only_space_unless_it_names_another() {
     let chip = arm();
     assert!(chip.memories.iter().all(|memory| memory.space == "main"));
@@ -1296,6 +1307,26 @@ fn a_family_may_have_one_peripheral_for_the_bits_of_all_ports() {
     assert_eq!(bit("PIO1_7"), PortBit { peripheral: "GPIOA".to_owned(), bit: 39 });
 }
 
+/// As an ESP32-C3 has it: PA2 is GPIO2, and PB7 is GPIO7.
+#[test]
+fn a_family_with_a_single_port_may_name_its_pads_by_the_bit_alone() {
+    const SINGLE: &str = "port = \"GPIOA\"\npad = \"IO{bit}\"\nport_bits = 32";
+    let load = |family: &str, pad: &str| {
+        let family = with(ARM_FAMILY, "port = \"GPIO{port}\"", family);
+        load(&family, &arm_kinds(), &ARM_CHIP.replace("PA2", pad).replace("PB7", "IO7"))
+    };
+    let chip = load(SINGLE, "IO12").unwrap();
+    let bit = |pad: &str| chip.pad(pad).unwrap().port.clone().unwrap();
+    assert_eq!(bit("IO12"), PortBit { peripheral: "GPIOA".to_owned(), bit: 12 });
+    assert_eq!(bit("IO7"), PortBit { peripheral: "GPIOA".to_owned(), bit: 7 });
+    for wrong in ["IO02", "IO2x", "PA2"] {
+        let message = load(SINGLE, wrong).unwrap_err().message;
+        assert!(message.contains("is not IO{bit}"), "{message}");
+    }
+    let message = load(&SINGLE.replace("GPIOA", "GPIO{port}"), "IO2").unwrap_err().message;
+    assert!(message.contains("has no {port}, but port"), "{message}");
+}
+
 #[test]
 fn a_pad_that_the_family_names_otherwise_is_refused() {
     for wrong in ["PA2", "PIO0", "PIO0_", "PIO_2", "PIO0_x", "PIO0_02", "PIO0_+2"] {
@@ -1304,7 +1335,7 @@ fn a_pad_that_the_family_names_otherwise_is_refused() {
         let chip = chip.replace("PA2", wrong).replace("PB7", "PIO1_7");
         let family = with(ARM_FAMILY, "port = \"GPIO{port}\"", ONE_GPIO);
         let error = load(&family, &arm_kinds(), &chip).unwrap_err();
-        let expected = format!("{wrong} is not PIO{{port}}_{{bit}}, with two numbers");
+        let expected = format!("{wrong} is not PIO{{port}}_{{bit}}, with a number for each");
         assert!(error.message.contains(&expected), "{}", error.message);
     }
     let error = one_gpio(ONE_GPIO, "PIO0_32").unwrap_err();
