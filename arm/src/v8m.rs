@@ -16,7 +16,7 @@ mod tests;
 
 pub use coprocessor::{Context, Coprocessor, Instruction, Operation, Outcome, Port};
 pub use cpu::{Config, Cpu};
-pub use security::{Attribute, Idau, Security};
+pub use security::{Attribute, Idau, Purpose, Security};
 
 /// A microcontroller with an ARMv8-M core: a device in a
 /// [`Sim`](microsim_core::sim::Sim), built as [`crate::mcu`] describes.

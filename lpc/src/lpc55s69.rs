@@ -124,7 +124,7 @@ use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 use microsim_arm::mcu::{Builder, Describe};
-use microsim_arm::v8m::{self, Attribute, Idau};
+use microsim_arm::v8m::{self, Attribute, Idau, Purpose};
 use microsim_core::chip::oscillator::Pins;
 use microsim_core::chip::{BuildError, NoSuchPad, SecondCore, SupplyPin, Wiring};
 pub use microsim_core::param::Param;
@@ -1138,7 +1138,7 @@ fn memory(chip: &Chip, name: &str) -> Result<(u32, u32), String> {
 /// What the chip's IDAU says of `address`: bit 28 makes it Secure, but for the
 /// program memory, which it leaves to the SAU (UM11126 section 46.3.2.1). Its
 /// region is its 256 MB (section 46.3.2.3).
-fn idau(address: u32) -> Idau {
+fn idau(address: u32, _: Purpose) -> Idau {
     let region = (address >> 28) as u8;
     let attribute = match region {
         0 | 1 => Attribute::NonSecure,

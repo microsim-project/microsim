@@ -28,9 +28,19 @@ pub enum Security {
         /// 0004-00 section B3.1).
         sau_regions: u32,
         /// What the chip's Implementation Defined Attribution Unit says of an
-        /// address, which is a multiple of 32.
-        idau: fn(u32) -> Idau,
+        /// address, which is a multiple of 32, for a fetch or for data.
+        idau: fn(u32, Purpose) -> Idau,
     },
+}
+
+/// What an access is for, as an Implementation Defined Attribution Unit may
+/// answer a fetch in another way than a load or store.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Purpose {
+    /// A fetch of an instruction.
+    Fetch,
+    /// A load or store, or TT.
+    Data,
 }
 
 impl Security {
@@ -118,7 +128,7 @@ pub(super) fn is_secure_only(offset: u32) -> bool {
 /// The registers and bits that belong to the Secure state alone.
 #[derive(Clone, Debug)]
 pub(super) struct SecureRegisters {
-    idau: fn(u32) -> Idau,
+    idau: fn(u32, Purpose) -> Idau,
     /// AIRCR's PRIS, BFHFNMINS and SYSRESETREQS, in their places.
     pub aircr: u32,
     /// SCR.SLEEPDEEPS: only Secure software may set SCR.SLEEPDEEP.
@@ -148,7 +158,11 @@ pub(super) struct SecureRegisters {
 }
 
 impl SecureRegisters {
-    pub fn new(sau_regions: u32, idau: fn(u32) -> Idau, nsacr_bits: u32) -> SecureRegisters {
+    pub fn new(
+        sau_regions: u32,
+        idau: fn(u32, Purpose) -> Idau,
+        nsacr_bits: u32,
+    ) -> SecureRegisters {
         SecureRegisters {
             idau,
             aircr: 0,
@@ -193,7 +207,12 @@ impl SecureRegisters {
         if is_exempt(addr) {
             return Attribution { non_secure: !secure, ..Attribution::default() };
         }
-        let idau = (self.idau)(addr & !0x1F);
+        self.attribution_of(addr, secure, Purpose::Data)
+    }
+
+    /// What the SAU and the IDAU say of an address.
+    fn attribution_of(&self, addr: u32, secure: bool, purpose: Purpose) -> Attribution {
+        let idau = (self.idau)(addr & !0x1F, purpose);
         if idau.attribute == Attribute::Exempt {
             return Attribution { non_secure: !secure, ..Attribution::default() };
         }
@@ -223,7 +242,7 @@ impl SecureRegisters {
         let found = match addr >> 28 {
             0xF => Attribution::default(),
             0xE => Attribution { non_secure: !secure, ..Attribution::default() },
-            _ => self.attribution(addr, secure),
+            _ => self.attribution_of(addr, secure, Purpose::Fetch),
         };
         self.fetched.set(Some((addr >> 5, secure, found)));
         found

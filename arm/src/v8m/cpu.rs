@@ -125,7 +125,9 @@ pub struct Config {
     /// INITSVTOR for the Secure state.
     pub init_vtor: u32,
     /// SysTick's reference clock, as a divider of the core clock. `None`
-    /// if the chip has none, so SysTick always counts the core clock.
+    /// if the chip has none, so SysTick always counts the core clock, or if
+    /// [`Config::systick_calib`] has NOREF clear and so says that there is one,
+    /// which has no model then: counting it stops the run.
     pub systick_divider: Option<u32>,
     /// What SYST_CALIB reads as.
     pub systick_calib: u32,

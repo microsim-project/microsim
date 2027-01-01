@@ -43,7 +43,7 @@ const TO_THREAD_WITH_FP: u32 = 0xFFFF_FFA8;
 /// what is Secure.
 pub(super) const SECURE: Security = Security::Secure {
     sau_regions: 8,
-    idau: |addr| Idau { attribute: Attribute::NonSecure, region: Some((addr >> 28) as u8) },
+    idau: |addr, _| Idau { attribute: Attribute::NonSecure, region: Some((addr >> 28) as u8) },
 };
 /// What an IDAU without regions says.
 const NO_REGION: Idau = Idau { attribute: Attribute::NonSecure, region: None };
@@ -426,7 +426,7 @@ fn the_sau_keeps_its_regions_while_it_is_off() {
 /// so do SAU_RNR, SAU_RBAR and SAU_RLAR.
 #[test]
 fn an_sau_without_regions_cannot_be_enabled() {
-    let mut m = machine_in(Security::Secure { sau_regions: 0, idau: |_| NO_REGION }, &[], &[]);
+    let mut m = machine_in(Security::Secure { sau_regions: 0, idau: |_, _| NO_REGION }, &[], &[]);
     for addr in [SAU_CTRL, SAU_TYPE, SAU_RNR, SAU_RBAR, SAU_RLAR] {
         poke(&mut m, addr, 1).unwrap();
         assert_eq!(peek(&mut m, addr), 0, "{addr:#x}");
@@ -668,7 +668,7 @@ fn tt_tells_secure_software_of_the_security_of_an_address() {
         assert_eq!(response(Security::NonSecure, addr, 0), 0x000C_0000);
         assert_eq!(response(Security::NonSecure, addr, 1), 0);
     }
-    let without_idau = Security::Secure { sau_regions: 8, idau: |_| NO_REGION };
+    let without_idau = Security::Secure { sau_regions: 8, idau: |_, _| NO_REGION };
     assert_eq!(response(without_idau, 0x1000_0000, 0), 0x004C_0000);
 }
 

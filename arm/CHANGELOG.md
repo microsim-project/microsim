@@ -23,6 +23,9 @@ What changes for users of `microsim-arm`.
   either state interrupts code of either, with r4 to r11 and the floating-point
   state of Secure code stacked and cleared for a Non-secure handler. The cycles
   that this adds are provisional.
+- An ARMv8-M core whose SYST_CALIB says that SysTick has a reference clock, while
+  `v8m::Config` has no divider for it, stops the run when SysTick is to count
+  that clock. It counted the core clock.
 - Breaking: `v8m::Config` has the new field `coprocessors`, with which a chip
   adds CP0 to CP7 to an ARMv8-M core, each a `v8m::Coprocessor`. CDP, MCR, MCRR,
   MRC and MRRC reach it where CPACR and NSACR permit, and it can stall them,

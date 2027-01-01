@@ -33,6 +33,10 @@ pub const LAST: u32 = 0xE000_EFFF;
 pub const NON_SECURE_BASE: u32 = 0xE002_E000;
 pub const NON_SECURE_LAST: u32 = 0xE002_EFFF;
 
+/// SYST_CALIB.NOREF: SysTick has no reference clock (DDI 0553B.z section
+/// D1.2.240).
+const NOREF: u32 = 1 << 31;
+
 /// The offsets of the registers with a model, but for those of SysTick, the
 /// NVIC, the MPU and the faults.
 pub mod reg {
@@ -337,7 +341,12 @@ impl Bank {
             fpccr: ASPEN,
             fpcar: 0,
             fpdscr: 0,
-            systick: SysTick::new(config.systick_divider, config.systick_calib),
+            systick: match config.systick_divider {
+                None if config.systick_calib & NOREF == 0 => {
+                    SysTick::without_model(config.systick_calib)
+                }
+                divider => SysTick::new(divider, config.systick_calib),
+            },
         }
     }
 }
@@ -887,7 +896,11 @@ impl Scs {
         self.sync(cycle);
         let mut requests = Requests::default();
         if self.own.systick.write(offset, value, cycle) {
-            return Ok(requests);
+            let what = "SysTick's reference clock";
+            return match self.own.systick.is_stuck() {
+                true => Err(ComponentFault::Unmodelled { what }),
+                false => Ok(requests),
+            };
         }
         let name = self.name(offset);
         let unmodelled = |what| Err(ComponentFault::Unmodelled { what });

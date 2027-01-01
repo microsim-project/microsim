@@ -11,7 +11,7 @@ use crate::faults::{Fault, Violation};
 use crate::nvic::exception::*;
 use crate::nvic::{Masks, NMI_LINE};
 use crate::v8m::priority::{StateMasks, Target};
-use crate::v8m::{Attribute, Idau, Security};
+use crate::v8m::{Attribute, Idau, Purpose, Security};
 
 const SYST_CSR: u32 = 0xE000_E010;
 const SYST_RVR: u32 = 0xE000_E014;
@@ -791,7 +791,7 @@ fn a_fetch_is_attributed_by_its_address_the_state_and_the_sau() {
 /// restrictive attributes", and what it exempts has the state of the core.
 #[test]
 fn the_idau_can_only_restrict_what_the_sau_says() {
-    fn idau(addr: u32) -> Idau {
+    fn idau(addr: u32, _: Purpose) -> Idau {
         let attribute = match addr >> 28 {
             0 => Attribute::NonSecure,
             1 => Attribute::NonSecureCallable,
@@ -825,6 +825,38 @@ fn the_idau_can_only_restrict_what_the_sau_says() {
         }
         m.cpu.security_state_change();
     }
+}
+
+/// RP2350 datasheet f6dffdf503a8, section 10.2.2: a part of its boot ROM is
+/// "Non-secure (instruction fetch), Exempt (load/store)", and TT goes by the
+/// latter.
+#[test]
+fn the_idau_can_tell_a_fetch_from_a_load() {
+    fn idau(_: u32, purpose: Purpose) -> Idau {
+        let attribute = match purpose {
+            Purpose::Fetch => Attribute::NonSecure,
+            Purpose::Data => Attribute::Exempt,
+        };
+        Idau { attribute, region: None }
+    }
+    let mut m = machine_in(Security::Secure { sau_regions: 8, idau }, &[], &[]);
+    poke(&mut m, SAU_CTRL, 2).unwrap();
+    assert!(m.cpu.scs.fetch_attribution(FLASH_BASE).unwrap().non_secure);
+    assert!(!m.cpu.scs.attribution(FLASH_BASE, true).unwrap().non_secure);
+}
+
+/// Section D1.2.240: SYST_CALIB.NOREF is 0 if there is a reference clock, which
+/// CLKSOURCE of SYST_CSR can choose. Without a model of it, that stops the run.
+#[test]
+fn a_reference_clock_without_a_model_stops_the_run() {
+    let config = Config { systick_divider: None, systick_calib: 0, ..config(Security::Absent) };
+    let mut m = machine_with(config, &[]);
+    poke(&mut m, SYST_CSR, 5).unwrap();
+    assert_eq!(peek(&mut m, SYST_CSR), 5);
+    poke(&mut m, SYST_CSR, 0).unwrap();
+    assert_eq!(peek(&mut m, SYST_CSR), 0);
+    let what = "SysTick's reference clock";
+    assert_eq!(poke(&mut m, SYST_CSR, 1), Err(ComponentFault::Unmodelled { what }));
 }
 
 /// Section E2.1.419, ValidateAddress(): an access to Secure memory from the

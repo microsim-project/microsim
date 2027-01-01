@@ -36,7 +36,7 @@
 //!   built
 
 use microsim_arm::v8m;
-use microsim_arm::v8m::{Attribute, Idau};
+use microsim_arm::v8m::{Attribute, Idau, Purpose};
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Rights, Size};
 
@@ -64,7 +64,7 @@ pub(crate) fn is_on(chip: &Description, words: &[u32]) -> bool {
 /// attributes". The second are those of the secure aliases.
 // TODO: find out on hardware which region numbers TT reports. No document gives
 // them.
-pub(crate) fn idau(addr: u32) -> Idau {
+pub(crate) fn idau(addr: u32, _: Purpose) -> Idau {
     let attribute =
         if canonical(addr) == addr { Attribute::NonSecure } else { Attribute::NonSecureCallable };
     Idau { attribute, region: None }

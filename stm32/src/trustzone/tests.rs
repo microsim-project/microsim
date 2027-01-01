@@ -170,8 +170,8 @@ fn the_idau_has_the_secure_aliases_as_non_secure_callable() {
         (0x5000_0000, 0x5FFF_FFFF, Attribute::NonSecureCallable),
         (0x6000_0000, 0xDFFF_FFFF, Attribute::NonSecure),
     ] {
-        assert_eq!(idau(first), Idau { attribute, region: None }, "{first:#x}");
-        assert_eq!(idau(last), Idau { attribute, region: None }, "{last:#x}");
+        assert_eq!(idau(first, Purpose::Fetch), Idau { attribute, region: None }, "{first:#x}");
+        assert_eq!(idau(last, Purpose::Data), Idau { attribute, region: None }, "{last:#x}");
     }
 }
 

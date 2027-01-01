@@ -34,6 +34,8 @@ pub(crate) struct SysTick {
     countflag: bool,
     /// Zero crossings up to this cycle have been counted.
     synced: u64,
+    /// The chip has a reference clock that has no model.
+    unmodelled: bool,
     /// The reference clock as a divider of the core clock, if the chip
     /// has one.
     // TODO: on hardware, check how the reference clock's edges line up
@@ -63,11 +65,25 @@ impl SysTick {
             anchor: 0,
             countflag: false,
             synced: 0,
+            unmodelled: false,
             divider,
             stopped_at: None,
             stopped_for: 0,
             calib,
         }
+    }
+
+    /// As [`SysTick::new`], of a chip whose reference clock has no model:
+    /// SysTick can choose it, but not count it.
+    #[cfg(feature = "armv8m")]
+    pub(crate) fn without_model(calib: u32) -> SysTick {
+        SysTick { core_clock: false, unmodelled: true, ..SysTick::new(None, calib) }
+    }
+
+    /// Whether it is to count a clock that has no model.
+    #[cfg(feature = "armv8m")]
+    pub(crate) fn is_stuck(&self) -> bool {
+        self.enable && !self.core_clock && self.unmodelled
     }
 
     /// Stop its clocks at `cycle`, after [`SysTick::pends`]: it holds its
@@ -133,7 +149,7 @@ impl SysTick {
                 self.enable = value & 1 != 0;
                 self.tickint = value & 2 != 0;
                 // Without a reference clock, CLKSOURCE reads as one.
-                self.core_clock = value & 4 != 0 || self.divider.is_none();
+                self.core_clock = value & 4 != 0 || self.divider.is_none() && !self.unmodelled;
             }
             reg::SYST_RVR => {
                 self.reanchor(cycle);
@@ -242,6 +258,7 @@ mod tests {
             anchor: 0,
             countflag: false,
             synced: 0,
+            unmodelled: false,
             divider: None,
             stopped_at: None,
             stopped_for: 0,
