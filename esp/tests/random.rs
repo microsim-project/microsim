@@ -51,12 +51,6 @@ fn a_run_gives_the_same_random_numbers_again() {
     assert_eq!(numbers(), numbers());
 }
 
-/// Chapter 24 has no other register, and the rest of APB_CTRL has no chapter.
-#[test]
-fn the_other_registers_of_apb_ctrl_are_a_fault() {
-    assert_refuses(idle().try_get(0x6002_6000), "SYSCLK_CONF");
-}
-
 /// ESP-IDF v5.5.2's `bootloader_random_enable`: the pattern table has a channel
 /// of the ADC2 that is no pin. Table 34.2-1 has channel 0 as its only one.
 #[test]

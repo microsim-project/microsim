@@ -1,0 +1,5 @@
+# FE of the ESP32-C3, a part of the radio, from ESP-IDF v5.5.2's `fe_reg.h`.
+# Unchecked, as it is in no document.
+
+[register]
+GEN_CTRL = { offset = 0x90, reset = 0x0000_0000 }

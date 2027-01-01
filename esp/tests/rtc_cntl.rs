@@ -303,6 +303,16 @@ fn the_power_of_the_sar_adc_keeps_what_is_written() {
     assert_eq!(mcu.get(RTC_CNTL + 0x11C), 3 << 30);
 }
 
+/// Register 9.60. Its GPIO_WAKEUP_STATUS, bits 5 to 0, says which pin woke the
+/// chip, and its GPIO_WAKEUP_STATUS_CLR clears that.
+#[test]
+fn no_pin_has_woken_the_chip() {
+    let mut mcu = idle();
+    assert_eq!(mcu.get(RTC_CNTL + 0x110), 0);
+    mcu.set(RTC_CNTL + 0x110, u32::MAX);
+    assert_eq!(mcu.get(RTC_CNTL + 0x110), 0xFFFF_FF80);
+}
+
 #[test]
 fn what_has_no_model_is_refused() {
     let cases = [

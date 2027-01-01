@@ -113,6 +113,18 @@ kind = "extmem"
 base = 0x600C_4000
 size = 0x1000
 
+# FE, FE2 and NRX are in ESP-IDF v5.5.2's `soc/reg_base.h`. Table 3.3-3 has their
+# addresses reserved.
+[peripheral.FE]
+kind = "fe"
+base = 0x6000_6000
+size = 0x1000
+
+[peripheral.FE2]
+kind = "fe2"
+base = 0x6000_5000
+size = 0x1000
+
 [peripheral.GPIO]
 kind = "gpio"
 base = 0x6000_4000
@@ -165,6 +177,11 @@ kind = "ledc"
 base = 0x6001_9000
 size = 0x1000
 interrupts = { global = 23, TIMER1 = 30, TIMER2 = 31 }
+
+[peripheral.NRX]
+kind = "nrx"
+base = 0x6001_CC00
+size = 0x400
 
 [peripheral.RMT]
 kind = "rmt"

@@ -27,6 +27,8 @@
 //! - the SHA accelerator, without DMA
 //! - the random number generator, and the SAR ADC as its source of noise
 //! - of the debug assistant, the PC at the last reset of the CPU
+//! - of the radio and of the sigma-delta modulators, the bits for the power and
+//!   the clock that ESP-IDF and esp-hal write as they start, which do nothing
 //!
 //! The others are on the bus without one: touching a register stops the run
 //! with a fault that names it.
@@ -69,6 +71,7 @@ use microsim_riscv::esp_rv::{self, Builder, Describe, mcu};
 pub use microsim_riscv::esp_rv::{Mcu, Standalone};
 
 use crate::ana_i2c::AnaI2c;
+use crate::apb_ctrl::ApbCtrl;
 use crate::assist_debug::AssistDebug;
 use crate::block::{Block, Model, Place, Unmodelled, places};
 use crate::clocks::Clocks;
@@ -77,12 +80,14 @@ use crate::external::{self, External};
 use crate::gpio::{self, Gpio};
 use crate::io_mux::IoMux;
 use crate::pads::{self, PINS, Pads, USB_PINS};
+use crate::radio::Radio;
 use crate::random::Random;
 use crate::registers::Registers;
 use crate::rtc_cntl::{self, CHIP_EN, RtcCntl};
 use crate::saradc::SarAdc;
 use crate::sensitive::{self, Sensitive};
 use crate::sha::Sha;
+use crate::sigma_delta::SigmaDelta;
 use crate::system::{ENABLES, Gate, System};
 use crate::systimer::{self, Systimer};
 use crate::timg::{self, Timg};
@@ -105,6 +110,8 @@ const KINDS: &[(&str, &str)] = &[
     ("ds", include_str!("../chips/esp32c3/ds.toml")),
     ("efuse", include_str!("../chips/esp32c3/efuse.toml")),
     ("extmem", include_str!("../chips/esp32c3/extmem.toml")),
+    ("fe", include_str!("../chips/esp32c3/fe.toml")),
+    ("fe2", include_str!("../chips/esp32c3/fe2.toml")),
     ("gpio", include_str!("../chips/esp32c3/gpio.toml")),
     ("gpiosd", include_str!("../chips/esp32c3/gpiosd.toml")),
     ("hmac", include_str!("../chips/esp32c3/hmac.toml")),
@@ -113,6 +120,7 @@ const KINDS: &[(&str, &str)] = &[
     ("interrupt_core0", include_str!("../chips/esp32c3/interrupt_core0.toml")),
     ("io_mux", include_str!("../chips/esp32c3/io_mux.toml")),
     ("ledc", include_str!("../chips/esp32c3/ledc.toml")),
+    ("nrx", include_str!("../chips/esp32c3/nrx.toml")),
     ("rmt", include_str!("../chips/esp32c3/rmt.toml")),
     ("rng", include_str!("../chips/esp32c3/rng.toml")),
     ("rsa", include_str!("../chips/esp32c3/rsa.toml")),
@@ -594,7 +602,15 @@ impl Add<'_> {
                 let registers = Registers::new(place.peripherals[0]);
                 self.model(place, SarAdc::new(registers), |_| async {});
             }
-            ["apb_ctrl", "rng"] => self.model(place, self.random.clone(), |_| async {}),
+            ["apb_ctrl", "rng"] => {
+                let registers = Registers::new(place.peripherals[0]);
+                let model = ApbCtrl::new(registers, self.random.clone());
+                self.model(place, model, |_| async {});
+            }
+            ["gpiosd"] => self.model(place, SigmaDelta::new(), |_| async {}),
+            ["bb" | "nrx" | "fe" | "fe2"] if let Some(radio) = Radio::new(&place.name()) => {
+                self.model(place, radio, |_| async {});
+            }
             ["sha"] => self.model(place, Sha::new(), |_| async {}),
             ["ana_i2c"] => self.model(place, AnaI2c::new(), |_| async {}),
             ["systimer"] => self.model(place, Systimer::new(source()?), systimer::run),

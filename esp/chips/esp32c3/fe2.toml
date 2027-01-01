@@ -1,0 +1,5 @@
+# FE2 of the ESP32-C3, a part of the radio, from ESP-IDF v5.5.2's `fe_reg.h`.
+# Unchecked, as it is in no document.
+
+[register]
+TX_INTERP_CTRL = { offset = 0xF0, reset = 0x0000_0000 }

@@ -561,6 +561,19 @@ fn the_controllers_have_a_clock_and_a_reset() {
     assert_refuses(mcu.try_get(SPI0 + CTRL), "while the peripheral's clock is off");
 }
 
+/// ESP-IDF's `rtc_init.c` clears `SPI_MEM_CLK_EN` of both with "clear register
+/// clock force on", and runs from the flash before and after.
+#[test]
+fn the_controllers_work_without_the_clock_of_their_registers_forced_on() {
+    let (mut mcu, _) = set_up();
+    for base in [SPI0, SPI1] {
+        assert_eq!(mcu.get(base + 0xDC), 1);
+        mcu.set(base + 0xDC, 0);
+        assert_eq!(mcu.get(base + 0xDC), 0);
+    }
+    assert_eq!(read(&mut mcu, DATA), word(0x1_0000));
+}
+
 /// Register 16.7: SYSTEM_ICACHE_RESET empties the cache, and without
 /// SYSTEM_ICACHE_CLK_ON it takes no access.
 #[test]

@@ -19,8 +19,8 @@
 //! # Not modelled
 //!
 //! A fault: a block or a register that the headers do not name, a transfer to a
-//! block that ANA_CONFIG has off, and a change of the PLL while the CPU runs
-//! from it.
+//! block that ANA_CONFIG has off, and a change of the PLL's frequency while the
+//! CPU runs from it.
 
 use microsim_core::peripheral::{BusCx, Reset};
 
@@ -98,10 +98,15 @@ impl AnaI2c {
     /// The frequency that the PLL is set up for.
     fn pll_hz(&self) -> Option<u64> {
         let pll = &self.registers[1];
-        // Registers 2, 5, 6 and 9: OC_DCHGP 5 and OC_REF_DIV 0, OC_DR1 and
-        // OC_DR3 0, OC_DLREF_SEL 1, OC_DHREF_SEL 2 and OC_DCUR 3, and
-        // OC_VCO_DBIAS 2.
-        if (pll[2], pll[5] & 0x77, pll[6], pll[9] & 3) != (0x50, 0, 0x63, 2) {
+        // Registers 2, 5 and 9: OC_DCHGP 5 and OC_REF_DIV 0, OC_DR1 and OC_DR3
+        // 0, and OC_VCO_DBIAS 2.
+        if (pll[2], pll[5] & 0x77, pll[9] & 3) != (0x50, 0, 2) {
+            return None;
+        }
+        // Register 6: OC_DCUR 3, with OC_DLREF_SEL 1 and OC_DHREF_SEL 2. Before
+        // those, ESP-IDF and esp-hal write 2 and 1, and then 2 and 2. esp-hal
+        // 1.2.2 does so with the CPU running from the PLL.
+        if !matches!(pll[6], 0x63 | 0x93 | 0xA3) {
             return None;
         }
         // Register 4, whose MODE_HF is set for both, and OC_DIV.
@@ -134,10 +139,13 @@ impl AnaI2c {
             self.ctrl = value & 0xFFFF | u32::from(held) << 16;
             return Ok(());
         }
-        if id == BBPLL && data != held && bus.shared::<Shared>().clocks.source == Source::Pll {
-            return Err(Refused::Undefined("a change of the PLL while the CPU runs from it"));
-        }
+        let pll_hz = self.pll_hz();
         self.registers[index][usize::from(register)] = data;
+        if self.pll_hz() != pll_hz && bus.shared::<Shared>().clocks.source == Source::Pll {
+            self.registers[index][usize::from(register)] = held;
+            let what = "a change of the PLL's frequency while the CPU runs from it";
+            return Err(Refused::Undefined(what));
+        }
         if (id, register) == (ULP, 0) {
             let done = if data & IR_RESETB != 0 { O_DONE_FLAGS } else { 0 };
             self.registers[index][3] = done;

@@ -67,6 +67,9 @@ fn known_differences() -> Vec<String> {
     let mut known: Vec<String> = [
         // ESP-IDF's headers have it.
         "ANA_I2C: not in the SVD",
+        "FE: not in the SVD",
+        "FE2: not in the SVD",
+        "NRX: not in the SVD",
         // No chapter or table of the manual has a second UHCI.
         "UHCI1: only in the SVD",
         // Table 8.3-1 has no source 17. Section 5.14 ends at pin 21, and has no
@@ -137,23 +140,26 @@ fn known_differences() -> Vec<String> {
     ]
     .map(String::from)
     .into();
-    // Table 5.12-1 has a reset value for each pin, and the SVD the one of
-    // register 5.21 for all.
+    known.extend(pin_differences());
+    known
+}
+
+/// Table 5.12-1 has a reset value for each pin, and the SVD the one of register
+/// 5.21 for all.
+fn pin_differences() -> Vec<String> {
     let pins = [
         (0x800, &[0, 1, 11][..]),
         (0xA00, &[2, 3, 4, 5, 7, 8, 10]),
         (0xC00, &[18, 19]),
         (0x900, &[21]),
     ];
-    for (value, pins) in pins {
+    let of = |(value, pins): (u32, &'static [u32])| {
         let [ours, theirs] = [value, 0xB00].map(|value| Reset { value, defined: u32::MAX });
-        known.extend(
-            pins.iter().map(|pin| {
-                format!("IO_MUX.GPIO{pin}: {ours:X?} of 32 bits, SVD {theirs:X?} of 32")
-            }),
-        );
-    }
-    known
+        pins.iter().map(move |pin| {
+            format!("IO_MUX.GPIO{pin}: {ours:X?} of 32 bits, SVD {theirs:X?} of 32")
+        })
+    };
+    pins.into_iter().flat_map(of).collect()
 }
 
 #[test]
@@ -168,7 +174,8 @@ fn the_esp32c3_matches_espressifs_svd_but_for_known_differences() {
 
 /// The CPU's reset vector is in no document: the chip file says where it is
 /// from. The registers of a peripheral without a model are the SVD's, and so
-/// are those of SPI0, SPI1 and EXTMEM, of which the manual has no chapter.
+/// are those of SPI0, SPI1, EXTMEM and APB_CTRL, of which the manual has no
+/// chapter. Those of the radio are ESP-IDF's.
 #[test]
 fn only_the_core_and_the_peripherals_without_a_model_are_unchecked() {
     let unchecked = device().unchecked();

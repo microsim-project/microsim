@@ -357,6 +357,22 @@ fn a_register_is_read_in_parts_and_written_as_a_word() {
     assert!(text.contains("a write of less than a word to a peripheral"), "{text}");
 }
 
+/// Registers 5.18 and 5.24. The clock of the registers stops only while nothing
+/// uses them, unless the bit is set: "the clock is free running" then.
+#[test]
+fn the_clock_gates_of_the_registers_change_nothing() {
+    let mut mcu = idle();
+    assert_eq!(mcu.get(GPIO + 0x62C), 1);
+    mcu.set(GPIO + 0x62C, 0);
+    assert_eq!(mcu.get(GPIO + 0x62C), 0);
+    mcu.set(OUT, 1 << 3);
+    assert_eq!(mcu.get(OUT), 1 << 3);
+    for value in [1 << 31, 0] {
+        mcu.set(GPIO + 0xF20, value);
+        assert_eq!(mcu.get(GPIO + 0xF20), value);
+    }
+}
+
 #[test]
 fn what_a_pin_cannot_do_yet_is_a_fault() {
     let cases = [
@@ -371,7 +387,6 @@ fn what_a_pin_cannot_do_yet_is_a_fault() {
         (pin(3), 1, "the synchronisation of a pin's input"),
         (pin(3), 1 << 14, "a pin's non-maskable interrupt"),
         (pin(3), int_type(6), "a reserved INT_TYPE of a pin"),
-        (GPIO + 0x62C, 0, "the GPIO with its clock stopped"),
         (IN, 0, "a write to a read-only register"),
         (GPIO, 0, "BT_SELECT is not modelled"),
         (GPIO + 0x60, 0, "offset 0x60, where it has no register,"),

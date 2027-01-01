@@ -588,6 +588,9 @@ impl Timg {
 }
 
 impl Model for Timg {
+    /// esp-hal turns off the watchdog of TIMG1 after the clock of the group.
+    const IS_SILENT_WITHOUT_CLOCK: bool = true;
+
     fn read(&mut self, offset: u32, bus: &mut BusCx) -> Result<u32, Refused> {
         self.advance(bus);
         let timer = &self.timer;

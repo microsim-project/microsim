@@ -135,6 +135,10 @@ pub(crate) trait Model: Clone + Send + 'static {
     /// other peripheral it is a fault.
     const IS_SILENT_WITHOUT_CLOCK: bool = false;
 
+    /// A write of a byte or a halfword changes only that. With any other
+    /// peripheral it is a fault.
+    const TAKES_NARROW_WRITES: bool = false;
+
     fn read(&mut self, offset: u32, bus: &mut BusCx) -> Result<u32, Refused>;
 
     fn write(&mut self, offset: u32, value: u32, bus: &mut BusCx) -> Result<(), Refused>;
@@ -241,8 +245,17 @@ impl<M: Model> MemoryMapped for Block<M> {
         if !self.is_reached(addr, bus)? {
             return Ok(());
         }
+        let offset = (addr & !3) - self.names.base;
         let result = match size {
-            Size::Word => self.model.write(addr - self.names.base, value, bus),
+            Size::Word => self.model.write(offset, value, bus),
+            _ if M::TAKES_NARROW_WRITES => {
+                let mask = lanes(u32::MAX, 0, size) << (8 * (addr & 3));
+                let word = self.model.read(offset, bus);
+                word.and_then(|word| {
+                    let value = word & !mask | value << (8 * (addr & 3)) & mask;
+                    self.model.write(offset, value, bus)
+                })
+            }
             _ => Err(Refused::Undefined("a write of less than a word to a peripheral")),
         };
         result.map_err(|why| self.names.fault(addr, why))

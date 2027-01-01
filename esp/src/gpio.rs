@@ -95,6 +95,7 @@ pub(crate) struct Gpio {
     status: u32,
     /// The levels of the pins when they were last looked at.
     seen: u32,
+    clock_gate: u32,
     date: u32,
     /// The levels of the strapping pins as the chip came out of its reset, in
     /// the order of their bits in STRAP.
@@ -103,7 +104,15 @@ pub(crate) struct Gpio {
 
 impl Gpio {
     pub fn new(source: u32) -> Gpio {
-        Gpio { source, pins: [0; PINS], status: 0, seen: 0, date: 0x0200_6130, straps: None }
+        Gpio {
+            source,
+            pins: [0; PINS],
+            status: 0,
+            seen: 0,
+            clock_gate: 1,
+            date: 0x0200_6130,
+            straps: None,
+        }
     }
 
     /// The pins for which `is` holds, by bit.
@@ -286,7 +295,7 @@ impl Model for Gpio {
                 let pins = bus.shared::<Shared>().pads.pins();
                 pins[(offset - FUNC0_OUT_SEL_CFG) as usize / 4].select
             }
-            CLOCK_GATE => 1,
+            CLOCK_GATE => self.clock_gate,
             DATE => self.date,
             _ => return Err(Refused::NoModel),
         })
@@ -311,10 +320,9 @@ impl Model for Gpio {
             FUNC0_OUT_SEL_CFG..=FUNC_OUT_LAST => {
                 select_set(bus, (offset - FUNC0_OUT_SEL_CFG) as usize / 4, value)?;
             }
-            CLOCK_GATE if value & 1 == 0 => {
-                return Err(Refused::Unmodelled("the GPIO with its clock stopped"));
-            }
-            CLOCK_GATE => {}
+            // "If set to 1, the clock is free running." The chip stops and
+            // starts it by itself otherwise.
+            CLOCK_GATE => self.clock_gate = value & 1,
             DATE => self.date = value & 0x0FFF_FFFF,
             _ => return Err(Refused::NoModel),
         }

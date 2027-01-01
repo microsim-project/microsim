@@ -7,6 +7,8 @@
 #[cfg(feature = "esp32c3")]
 mod ana_i2c;
 #[cfg(feature = "esp32c3")]
+mod apb_ctrl;
+#[cfg(feature = "esp32c3")]
 mod assist_debug;
 #[cfg(feature = "esp32c3")]
 mod block;
@@ -27,6 +29,8 @@ mod io_mux;
 #[cfg(feature = "esp32c3")]
 mod pads;
 #[cfg(feature = "esp32c3")]
+mod radio;
+#[cfg(feature = "esp32c3")]
 mod random;
 #[cfg(feature = "esp32c3")]
 mod registers;
@@ -40,6 +44,8 @@ mod saradc;
 mod sensitive;
 #[cfg(feature = "esp32c3")]
 mod sha;
+#[cfg(feature = "esp32c3")]
+mod sigma_delta;
 #[cfg(feature = "esp32c3")]
 mod signals;
 #[cfg(feature = "esp32c3")]

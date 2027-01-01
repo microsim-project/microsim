@@ -34,6 +34,8 @@ const INT_ENA: u32 = 0x0C0;
 const INT_CLR: u32 = 0x0C4;
 const INT_RAW: u32 = 0x0C8;
 const INT_ST: u32 = 0x0CC;
+/// Has the clock of the registers run all the time. ESP-IDF's `rtc_init.c`
+/// clears its bit with "clear register clock force on", and goes on with both.
 const CLOCK_GATE: u32 = 0x0DC;
 const CORE_CLK_SEL: u32 = 0x0E0;
 const DATE: u32 = 0x3FC;
@@ -538,9 +540,6 @@ impl Spi {
                 return Ok(());
             }
             INT_ST => return Err(READ_ONLY),
-            CLOCK_GATE if value & 1 == 0 => {
-                return Err(Refused::Unmodelled("SPI0 or SPI1 with its clock stopped"));
-            }
             _ => {}
         }
         self.keep(offset, value & kept);

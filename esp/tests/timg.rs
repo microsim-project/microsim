@@ -293,6 +293,22 @@ fn the_clock_of_a_group_whose_timer_runs_cannot_stop() {
     assert!(mcu.run(1).unwrap_err().to_string().contains("turned off while its timer"));
 }
 
+/// esp-hal 1.2.2 turns off the watchdog of TIMG1 as it starts, after the clock
+/// of the group, and goes on.
+#[test]
+fn an_access_to_a_group_without_its_clock_does_nothing() {
+    const PERIP_CLK_EN0: u32 = 0x600C_0010;
+    const WDTWPROTECT: u32 = TIMG1 + 0x64;
+    let mut mcu = idle();
+    let enables = mcu.get(PERIP_CLK_EN0);
+    let key = mcu.get(WDTWPROTECT);
+    mcu.set(PERIP_CLK_EN0, enables & !(1 << 15));
+    mcu.set(WDTWPROTECT, 0);
+    assert_eq!(mcu.get(WDTWPROTECT), 0);
+    mcu.set(PERIP_CLK_EN0, enables);
+    assert_eq!(mcu.get(WDTWPROTECT), key);
+}
+
 /// Section 11.3.4: one-shot, over RC_SLOW_CLK of 136 kHz.
 #[test]
 fn the_slow_clock_is_measured_in_cycles_of_the_crystal() {

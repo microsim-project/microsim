@@ -121,6 +121,7 @@ const INT_ENA_W1TS: u32 = 0x100;
 const INT_ENA_W1TC: u32 = 0x104;
 const RETENTION_CTRL: u32 = 0x108;
 const FIB_SEL: u32 = 0x10C;
+const GPIO_WAKEUP: u32 = 0x110;
 const SENSOR_CTRL: u32 = 0x11C;
 const DATE: u32 = 0x1FC;
 
@@ -221,7 +222,7 @@ const fn free(offset: u32, reset: u32, free: u32) -> Kept {
     Kept { offset, reset, free, fixed: 0, what: "" }
 }
 
-const KEPT: [Kept; 28] = [
+const KEPT: [Kept; 29] = [
     Kept {
         offset: OPTIONS0,
         reset: 0x1C00_A000,
@@ -288,6 +289,8 @@ const KEPT: [Kept; 28] = [
     free(RETENTION_CTRL, 0xA0D0_0000, 0xFFFC_0000),
     free(FIB_SEL, 7, 7),
     free(SENSOR_CTRL, 0, 0xF800_0000),
+    // GPIO_WAKEUP_STATUS reads 0, as nothing wakes the chip.
+    free(GPIO_WAKEUP, 0, 0xFFFF_FF80),
 ];
 
 /// The index of the register at `offset` among [`KEPT`].

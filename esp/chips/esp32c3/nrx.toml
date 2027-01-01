@@ -1,0 +1,5 @@
+# NRX of the ESP32-C3, a part of the radio, from ESP-IDF v5.5.2's `nrx_reg.h`.
+# Unchecked, as it is in no document.
+
+[register]
+NRXPD_CTRL = { offset = 0xD4, reset = 0x0000_0000 }

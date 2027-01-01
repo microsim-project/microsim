@@ -101,6 +101,16 @@ fn the_pll_has_to_run_before_the_cpu_uses_it() {
     assert_refuses(mcu.try_set(CPU_PER_CONF, 1 << 3 | 1 << 2 | 2), "a CPUPERIOD_SEL above 1");
 }
 
+/// esp-hal 1.2.2 sets the PLL up again as it starts, when the CPU already runs
+/// from it.
+#[test]
+fn the_pll_can_be_set_up_again_while_the_cpu_runs_from_it() {
+    let mut mcu = idle();
+    pll_set(&mut mcu, 480);
+    mcu.set(SYSCLK_CONF, PLL);
+    pll_set(&mut mcu, 480);
+}
+
 /// "This field is used to read XTAL frequency in MHz" (register 16.10).
 #[test]
 fn the_frequency_of_the_crystal_reads_40() {
