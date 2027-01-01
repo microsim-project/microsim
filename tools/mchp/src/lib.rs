@@ -1,9 +1,10 @@
 //! Microchip's simulator cores for the ATmega168P, the ATmega2560, the
 //! ATtiny24A, 44A and 84A, the ATtiny2313A and 4313, the ATtiny4, 5, 9 and 10,
-//! the ATtiny20, the ATtiny40, the ATtiny102 and 104, the ATtiny212, 214, 412,
-//! 414 and 416, the ATtiny417, 814, 816 and 817, the ATtiny804, 806, 807, 1604,
-//! 1606 and 1607, the ATtiny1614, 1616 and 1617 and the ATtiny3216 and 3217, as
-//! references to compare Microsim against.
+//! the ATtiny20, the ATtiny40, the ATtiny102 and 104, the ATtiny202, 204,
+//! 402, 404 and 406, the ATtiny212, 214, 412, 414 and 416, the ATtiny417,
+//! 814, 816 and 817, the ATtiny804, 806, 807, 1604, 1606 and 1607, the
+//! ATtiny1614, 1616 and 1617 and the ATtiny3216 and 3217, as references to
+//! compare Microsim against.
 //!
 //! The cores are `libatmega168p.so` and `libatmega256.so` from Microchip's
 //! ATmega_DFP pack and `libattiny84a.so`, `libattiny4313.so`, `libattiny10.so`,
@@ -169,7 +170,18 @@ const CORES: [Core; 13] = [
     Core {
         library: "ATtiny_DFP/simulator/linux64/libattinyxb.so",
         after: None,
-        devices: &["ATtiny212", "ATtiny214", "ATtiny412", "ATtiny414", "ATtiny416"],
+        devices: &[
+            "ATtiny202",
+            "ATtiny204",
+            "ATtiny402",
+            "ATtiny404",
+            "ATtiny406",
+            "ATtiny212",
+            "ATtiny214",
+            "ATtiny412",
+            "ATtiny414",
+            "ATtiny416",
+        ],
         methods: DEVICE,
     },
     Core {

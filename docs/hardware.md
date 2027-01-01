@@ -32,7 +32,7 @@ known.
 | [ATtiny1634][attiny1634] | the TWI's collisions, the comparator's hysteresis, the sampled brown-out detector, the hardware for touch sensing |
 | [ATtiny87, ATtiny167][attiny167] | the watchdog's clock monitoring, the current source, the output of the voltage reference |
 | [ATtiny43U][attiny43u] | the boost converter |
-| [ATtiny804][attiny804], [ATtiny806][attiny806], [ATtiny807][attiny807], [ATtiny1604][attiny1604], [ATtiny1606][attiny1606], [ATtiny1607][attiny1607], [ATtiny212][attiny212], [ATtiny214][attiny214], [ATtiny412][attiny412], [ATtiny414][attiny414], [ATtiny416][attiny416], [ATtiny417][attiny417], [ATtiny814][attiny814], [ATtiny816][attiny816], [ATtiny817][attiny817], [ATtiny1614][attiny1614], [ATtiny1616][attiny1616], [ATtiny1617][attiny1617], [ATtiny3216][attiny3216], [ATtiny3217][attiny3217] | the touch controller, UPDI, external clocks, the sampled brown-out detector, the check of the flash before the program starts |
+| [ATtiny202][attiny202], [ATtiny204][attiny204], [ATtiny402][attiny402], [ATtiny404][attiny404], [ATtiny406][attiny406], [ATtiny804][attiny804], [ATtiny806][attiny806], [ATtiny807][attiny807], [ATtiny1604][attiny1604], [ATtiny1606][attiny1606], [ATtiny1607][attiny1607], [ATtiny212][attiny212], [ATtiny214][attiny214], [ATtiny412][attiny412], [ATtiny414][attiny414], [ATtiny416][attiny416], [ATtiny417][attiny417], [ATtiny814][attiny814], [ATtiny816][attiny816], [ATtiny817][attiny817], [ATtiny1614][attiny1614], [ATtiny1616][attiny1616], [ATtiny1617][attiny1617], [ATtiny3216][attiny3216], [ATtiny3217][attiny3217] | the touch controller, UPDI, external clocks, the sampled brown-out detector, the check of the flash before the program starts |
 
 ### STMicroelectronics STM32, in `microsim-stm32`
 
@@ -197,6 +197,11 @@ These come with `microsim-board`, and other board files can use them by name:
 [attiny828]: https://www.microchip.com/en-us/product/attiny828
 [attiny1634]: https://www.microchip.com/en-us/product/attiny1634
 [attiny167]: https://www.microchip.com/en-us/product/attiny167
+[attiny202]: https://www.microchip.com/en-us/product/attiny202
+[attiny204]: https://www.microchip.com/en-us/product/attiny204
+[attiny402]: https://www.microchip.com/en-us/product/attiny402
+[attiny404]: https://www.microchip.com/en-us/product/attiny404
+[attiny406]: https://www.microchip.com/en-us/product/attiny406
 [attiny804]: https://www.microchip.com/en-us/product/attiny804
 [attiny806]: https://www.microchip.com/en-us/product/attiny806
 [attiny807]: https://www.microchip.com/en-us/product/attiny807

@@ -386,12 +386,18 @@ fn a_write_to_sram_leaves_the_simulators_window_open() {
     compare(CHIPS[0], &program);
 }
 
-/// DS40002312A table 7-2: USART0_DRE has the vector number 28. For the chips
-/// with 8 KB of flash, whose vectors are one word each, the table gives it the
-/// program address 0x17 all the same.
+/// DS40002312A and DS40002318A, tables 7-2, have the vector number 28 for
+/// USART0_DRE, and for chips whose vectors are one word each the program
+/// address 0x17. Of the chips with 8 KB of flash the number is right, and of
+/// those with less the address.
 #[test]
-fn the_simulator_has_a_vector_at_its_number_times_its_size() {
+fn the_simulator_has_the_vectors_where_the_descriptions_have_them() {
     for (name, flash, expected) in [
+        ("ATtiny202", 0x800, 23),
+        ("ATtiny204", 0x800, 23),
+        ("ATtiny402", 0x1000, 23),
+        ("ATtiny404", 0x1000, 23),
+        ("ATtiny406", 0x1000, 23),
         ("ATtiny804", 0x2000, 28),
         ("ATtiny806", 0x2000, 28),
         ("ATtiny807", 0x2000, 28),
@@ -402,7 +408,7 @@ fn the_simulator_has_a_vector_at_its_number_times_its_size() {
         program[0] = 0xC000 | (START as u16 - 1);
         // USART0.CTRLA: DREIE. Then SEI.
         program.extend([ldi(16, 0x20), 0x9300, 0x0805, 0x9478, HALT]);
-        let chip = Chip { name, flash, ram: 0x200, shown: 0x3E00 };
+        let chip = Chip { name, flash, ram: 0x80, shown: 0x3F80 };
         let (_, mut model) = both(chip, &program);
         let vector = (0..20).find_map(|_| {
             model.step();

@@ -88,6 +88,7 @@ const TABLES: &[(&[&str], Table)] = &[
     (&["ATtiny417", "ATtiny814", "ATtiny816", "ATtiny817"], ATTINY417_814_816_817),
     (&["ATtiny1614", "ATtiny1616", "ATtiny1617"], ATTINY1614_1616_1617),
     (&["ATtiny3216", "ATtiny3217"], ATTINY3216_3217),
+    (&["ATtiny202", "ATtiny204", "ATtiny402", "ATtiny404", "ATtiny406"], ATTINY202_204_402_404_406),
     (
         &["ATtiny804", "ATtiny806", "ATtiny807", "ATtiny1604", "ATtiny1606", "ATtiny1607"],
         ATTINY804_806_807_1604_1606_1607,
@@ -176,6 +177,20 @@ const ATTINY3216_3217: Table = &[
     (RtcStopsPit, "A"),
     (UsartFalseStart, "A"),
     (UsartStartOfFrame, "C"),
+];
+
+/// DS80000956C chapter 1. Unlike DS80000933D, it gives the chips with 8 pins
+/// the erratum of PORTMUX too.
+const ATTINY202_204_402_404_406: Table = &[
+    (AdcPendingEvent, "BC"),
+    (CclLink, "BC"),
+    (CclLatch, "BC"),
+    (LostWrite, "BC"),
+    (PortmuxWaveforms, "BC"),
+    (RtcPrescaler, "BC"),
+    (RtcHalfPeriod, "BC"),
+    (RtcStopsPit, "BC"),
+    (UsartFalseStart, "BC"),
 ];
 
 /// DS80000951A chapter 1. Revision A is the only one.
@@ -279,6 +294,22 @@ mod tests {
         }
         for erratum in [LostWrite, PortmuxWaveforms, RtcHalfPeriod, TwiStart, UsartFalseStart] {
             assert!(!errata.has(erratum), "{erratum:?}");
+        }
+    }
+
+    /// DS80000956C chapter 1, and section 2.6.1, which leaves out no chip.
+    #[test]
+    fn the_chips_of_the_0_series_with_8_pins_have_the_erratum_of_portmux() {
+        for chip in ["ATtiny202", "ATtiny204", "ATtiny402", "ATtiny404", "ATtiny406"] {
+            for revision in ["B", "C"] {
+                let errata = Errata::of(chip, revision).unwrap();
+                for erratum in
+                    [PortmuxWaveforms, LostWrite, RtcPrescaler, RtcHalfPeriod, UsartFalseStart]
+                {
+                    assert!(errata.has(erratum), "{chip} {revision} {erratum:?}");
+                }
+                assert!(!errata.has(UsartStartOfFrame) && !errata.has(TwiStart), "{chip}");
+            }
         }
     }
 

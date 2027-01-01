@@ -11,8 +11,14 @@ use crate::witness::{
 };
 
 /// Each chip with the last two bytes of its signature, which is the device ID
-/// of section 6.10.2.1, and of table 6-4 in DS40002205A and DS40002312A.
-const CHIPS: [(&str, [u8; 2]); 20] = [
+/// of section 6.10.2.1, and of table 6-4 in DS40002205A, DS40002312A and
+/// DS40002318A.
+const CHIPS: [(&str, [u8; 2]); 25] = [
+    ("ATtiny202", [0x91, 0x23]),
+    ("ATtiny204", [0x91, 0x22]),
+    ("ATtiny402", [0x92, 0x27]),
+    ("ATtiny404", [0x92, 0x26]),
+    ("ATtiny406", [0x92, 0x25]),
     ("ATtiny804", [0x93, 0x25]),
     ("ATtiny806", [0x93, 0x24]),
     ("ATtiny807", [0x93, 0x23]),
@@ -243,75 +249,111 @@ fn the_other_chips_differ_from_their_atdfs_like_the_attiny1614() {
     }
 }
 
+/// DS40002318A table 5-2: LUT0-OUT is on PA6, and there is no port B.
+const ZERO_WITH_8_PINS: [&str; 6] = [
+    "ATDF has VPORTB.DIR at 0x4",
+    "ATDF has VPORTB.OUT at 0x5",
+    "ATDF has VPORTB.IN at 0x6",
+    "ATDF has VPORTB.INTFLAGS at 0x7",
+    "PA6: CCL.LUT0_OUT, not in the ATDF",
+    "PA6: the ATDF's CCL.LUT0_OUT0, not ours",
+];
+
+/// Table 5-1: the chips with 14 pins have no port C.
+const ZERO_WITHOUT_PORT_C: [&str; 11] = [
+    "ATDF has PORTC.DIR at 0x440",
+    "ATDF has PORTC.DIRSET at 0x441",
+    "ATDF has PORTC.DIRCLR at 0x442",
+    "ATDF has PORTC.DIRTGL at 0x443",
+    "ATDF has PORTC.OUT at 0x444",
+    "ATDF has PORTC.OUTSET at 0x445",
+    "ATDF has PORTC.OUTCLR at 0x446",
+    "ATDF has PORTC.OUTTGL at 0x447",
+    "ATDF has PORTC.IN at 0x448",
+    "ATDF has PORTC.INTFLAGS at 0x449",
+    "PORT: no peripheral's",
+];
+
+/// Table 5-1: CLKOUT, and the outputs without a number.
+const ZERO_WITH_PORT_C: [&str; 9] = [
+    "PB4: CCL.LUT0_OUT, not in the ATDF",
+    "PB5: CLKCTRL.CLKOUT, not in the ATDF",
+    "PB5: AC0.P1, not in the ATDF",
+    "PC0: TCB0.WO, not in the ATDF",
+    "PC1: CCL.LUT1_OUT, not in the ATDF",
+    "PB4: the ATDF's CCL.LUT0_OUT0, not ours",
+    "PC1: the ATDF's CCL.LUT1_OUT0, not ours",
+    "PB5: the ATDF's CLKCTRL.CLKO, not ours",
+    "PC0: the ATDF's TCB0.WO0, not ours",
+];
+
 /// The chips of the 0-series differ in what the ATtiny1614 does, but for what
-/// they do not have. Sections are DS40002312A's.
+/// they do not have. Sections are those of DS40002312A, and of DS40002318A for
+/// the chips with 2 and 4 KB of flash.
 #[test]
 fn the_chips_of_the_0_series_differ_from_their_atdfs_like_the_attiny1614() {
     // Figure 2-1 has no TCD, DAC or second of any peripheral. Table 5-1 has no
     // VREFA and only the positive inputs PA7 and PB5.
     let absent = ["ADC1.", "AC1.", "AC2.", "TCB1.", "DAC0.", "TCD0", "ADC0.VREFA", "AC0.P2"];
-    let all = [
+    let with_8_kb = [
         // Section 23.5.11.
         "USART0.CTRLD: not in the ATDF",
         // Section 14.5.5: the users are ASYNCUSER0 to ASYNCUSER10.
         "ATDF has EVSYS.ASYNCUSER11 at 0x19D",
         "ATDF has EVSYS.ASYNCUSER12 at 0x19E",
-        // Section 10.4: there is no crystal oscillator.
-        "PB3: the ATDF's CLKCTRL.TOSC1, not ours",
-        "PB2: the ATDF's CLKCTRL.TOSC2, not ours",
     ];
-    // Table 5-1: the chips with 14 pins have no port C.
-    let without_port_c = [
-        "ATDF has PORTC.DIR at 0x440",
-        "ATDF has PORTC.DIRSET at 0x441",
-        "ATDF has PORTC.DIRCLR at 0x442",
-        "ATDF has PORTC.DIRTGL at 0x443",
-        "ATDF has PORTC.OUT at 0x444",
-        "ATDF has PORTC.OUTSET at 0x445",
-        "ATDF has PORTC.OUTCLR at 0x446",
-        "ATDF has PORTC.OUTTGL at 0x447",
-        "ATDF has PORTC.IN at 0x448",
-        "ATDF has PORTC.INTFLAGS at 0x449",
-        "PORT: no peripheral's",
-    ];
-    // Table 5-1: CLKOUT, and the outputs without a number.
-    let with_port_c = [
-        "PB4: CCL.LUT0_OUT, not in the ATDF",
-        "PB5: CLKCTRL.CLKOUT, not in the ATDF",
-        "PB5: AC0.P1, not in the ATDF",
-        "PC0: TCB0.WO, not in the ATDF",
-        "PC1: CCL.LUT1_OUT, not in the ATDF",
-        "PB4: the ATDF's CCL.LUT0_OUT0, not ours",
-        "PC1: the ATDF's CCL.LUT1_OUT0, not ours",
-        "PB5: the ATDF's CLKCTRL.CLKO, not ours",
-        "PC0: the ATDF's TCB0.WO0, not ours",
-    ];
+    // Section 10.4: there is no crystal oscillator.
+    let with_port_b =
+        ["PB3: the ATDF's CLKCTRL.TOSC1, not ours", "PB2: the ATDF's CLKCTRL.TOSC2, not ours"];
+    // Sections 14.5.4 and 14.5.6: the channel is SYNCCH0 alone, and the users
+    // are SYNCUSER0 and SYNCUSER1. The ATDFs of the ATtiny204 and ATtiny404
+    // have that.
+    let synchronous = ["EVSYS.SYNCUSER1: not in the ATDF", "ATDF has EVSYS.SYNCCH1 at 0x18B"];
     // The datasheet has no BREAK.
     let with_24_pins = ["PC4: the ATDF's CPU.BREAK, not ours"];
     // Section 35.1: the codes with an R are the same parts on tape and reel,
     // which it has as MFR.
     for (name, codes, in_atdf) in [
-        ("ATtiny804", &["SSF", "SSN"][..], &["SSFR", "SSNR"][..]),
+        ("ATtiny202", &["SSF", "SSN"][..], &["SSFR", "SSNR"][..]),
+        ("ATtiny204", &["SSF", "SSN"], &["SSFR", "SSNR"]),
+        ("ATtiny402", &["SSF", "SSN"], &["SSFR", "SSNR"]),
+        ("ATtiny404", &["SSF", "SSN"], &["SSFR", "SSNR"]),
+        ("ATtiny406", &["MF", "MN", "SF", "SN"], &["MFR", "MNR", "SFR", "SNR"]),
+        ("ATtiny804", &["SSF", "SSN"], &["SSFR", "SSNR"]),
         ("ATtiny806", &["MF", "MN", "SF", "SN"], &["MFR", "MNR", "SFR", "SNR"]),
         ("ATtiny807", &["MF", "MN"], &["MRF", "MNR"]),
         ("ATtiny1604", &["SSF", "SSN"], &["SSFR", "SSNR"]),
         ("ATtiny1606", &["MF", "MN", "SF", "SN"], &["MFR", "MNR", "SFR", "SNR"]),
         ("ATtiny1607", &["MF", "MN"], &["MRF", "MNR"]),
     ] {
-        let has_port_c = !name.ends_with('4');
+        let has_8_kb = !["ATtiny20", "ATtiny40"].iter().any(|start| name.starts_with(start));
+        let has_8_pins = name.ends_with('2');
         let has_24_pins = name.ends_with('7');
-        // The ATDFs have the reset value of CRCSCAN.STATUS as it is.
+        let has_port_c = !has_8_pins && !name.ends_with('4');
+        let on_other_pins = ["PA4:", "PA5:", "PB"];
+        // The larger chips' ATDFs have the reset value of CRCSCAN.STATUS as it
+        // is, and the others a fuse of the TCD that the chips do not have.
         let is_shared = |other: &&&str| {
             !other.contains("part ")
-                && !other.starts_with("CRCSCAN.STATUS")
+                && !(has_8_kb && other.starts_with("CRCSCAN.STATUS"))
                 && !(has_port_c && other.starts_with("ATDF has VPORTC."))
-                && !absent.iter().any(|what| other.contains(what))
+                && !(has_8_pins && on_other_pins.iter().any(|pin| other.starts_with(pin)))
+                && (!absent.iter().any(|what| other.contains(what))
+                    || !has_8_kb && other.contains("TCD0CFG"))
         };
-        let own = if has_port_c { &with_port_c[..] } else { &without_port_c };
-        let pins = with_24_pins.iter().filter(|_| has_24_pins);
-        let shared = DIFFERENCES.iter().filter(is_shared);
         let mut expected: Vec<_> =
-            shared.chain(&all).chain(own).chain(pins).map(|&other| other.to_owned()).collect();
+            DIFFERENCES.iter().filter(is_shared).map(|&other| other.to_owned()).collect();
+        for (own, applies) in [
+            (&with_8_kb[..], has_8_kb),
+            (&with_port_b, !has_8_pins),
+            (&synchronous, !has_8_kb && !name.ends_with('4')),
+            (&ZERO_WITH_8_PINS, has_8_pins),
+            (&ZERO_WITHOUT_PORT_C, has_8_kb && !has_port_c),
+            (&ZERO_WITH_PORT_C, has_port_c),
+            (&with_24_pins, has_24_pins),
+        ] {
+            expected.extend(own.iter().filter(|_| applies).map(|&other| other.to_owned()));
+        }
         expected.extend(codes.iter().map(|code| format!("part {name}-{code}: not in the ATDF")));
         expected.extend(in_atdf.iter().map(|code| format!("ATDF has part {name}-{code}")));
         let mut found = differences(&description(name), &atdf(name));
@@ -325,7 +367,8 @@ fn the_chips_of_the_0_series_differ_from_their_atdfs_like_the_attiny1614() {
 /// Sections 6.10.4.3 to 6.10.4.6 of DS40002204A give the fuses' default values
 /// with the reserved bits at 0. The ATDF has those at 1. Section 3.1.1 of
 /// DS80000887C, section 6.10.4.5 of DS40002287A and DS40002288A, and section
-/// 6.10.4.4 of DS40002312A have the values of SYSCFG0 as shipped like the ATDF.
+/// 6.10.4.4 of DS40002312A and DS40002318A have the values of SYSCFG0 as
+/// shipped like the ATDF.
 #[test]
 fn the_fuses_differ_from_the_atdf_only_where_the_datasheet_says_so() {
     // Section 6.10.3: at offset 0x0A, after the fuses.
@@ -346,7 +389,11 @@ fn the_fuses_differ_from_the_atdf_only_where_the_datasheet_says_so() {
             "fuse BOOTEND: BOOTEND, not in the ATDF",
         ];
         let first = ["fuse OSCCFG: shipped 0x2, ATDF Some(126)"];
-        let expected: Vec<_> = first.into_iter().chain(syscfg0).chain(others).collect();
+        // DS40002318A section 6.10.3: 0x04 is reserved.
+        let tcd = ["ATtiny202", "ATtiny204", "ATtiny402", "ATtiny404", "ATtiny406"]
+            .contains(&name)
+            .then_some("ATDF has fuse TCD0CFG");
+        let expected: Vec<_> = first.into_iter().chain(syscfg0).chain(others).chain(tcd).collect();
         assert_eq!(fuse_differences(&description(name), &atdf(name)), expected, "{name}");
         assert_eq!(lock_differences(&description(name), &atdf(name)), lock, "{name}");
     }
@@ -409,6 +456,30 @@ fn the_chips_of_the_0_series_have_the_vectors_of_the_attiny1617() {
         assert_eq!(
             ["TCB0", "AC0", "ADC0", "TWI0", "SPI0", "USART0", "NVMCTRL"].map(number),
             [13, 17, 20, 24, 26, 27, 30],
+            "{name}"
+        );
+    }
+}
+
+/// DS40002318A table 7-2: the program addresses, which are those of the
+/// ATtiny817's vectors, one word each.
+///
+/// The table's vector numbers from AC0 on are others, those of the ATtiny807.
+/// The ATDFs, Microchip's headers and its simulator go by the addresses.
+#[test]
+fn the_smallest_chips_of_the_0_series_have_the_vectors_of_the_attiny817() {
+    for name in ["ATtiny202", "ATtiny204", "ATtiny402", "ATtiny404", "ATtiny406"] {
+        let chip = description(name);
+        assert_eq!(avr_core(&chip).vector_words, 1, "{name}");
+        let other = description("ATtiny817");
+        for peripheral in &chip.peripherals {
+            let interrupts = &other.peripheral(&peripheral.name).unwrap().interrupts;
+            assert_eq!(&peripheral.interrupts, interrupts, "{name} {}", peripheral.name);
+        }
+        let number = |name: &str| chip.peripheral(name).unwrap().interrupts[0].number;
+        assert_eq!(
+            ["TCB0", "AC0", "ADC0", "TWI0", "SPI0", "USART0", "NVMCTRL"].map(number),
+            [13, 16, 17, 19, 21, 22, 25],
             "{name}"
         );
     }
