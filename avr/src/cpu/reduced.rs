@@ -71,7 +71,7 @@ impl InstructionSet for Reduced {
     fn io_read<B: Bus>(cpu: &mut ReducedCpu, bus: &mut B, addr: u16) -> Result<u8, B::Error> {
         match addr {
             SPL => Ok(cpu.sp as u8),
-            SPH => Ok((cpu.sp >> 8) as u8),
+            SPH if cpu.config.sph => Ok((cpu.sp >> 8) as u8),
             SREG => Ok(cpu.sreg),
             _ => bus.read(addr, cpu.access_cycle),
         }
@@ -85,7 +85,7 @@ impl InstructionSet for Reduced {
     ) -> Result<(), B::Error> {
         match addr {
             SPL => cpu.sp = (cpu.sp & 0xFF00) | u16::from(value),
-            SPH => cpu.sp = (cpu.sp & 0x00FF) | (u16::from(value) << 8),
+            SPH if cpu.config.sph => cpu.sp = (cpu.sp & 0x00FF) | (u16::from(value) << 8),
             SREG => cpu.sreg = value,
             _ => return bus.write(addr, value, cpu.access_cycle),
         }

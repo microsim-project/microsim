@@ -30,6 +30,7 @@ The files are with the crates that model each family:
 | `avr/chips/atmega640`  | ATmega2560                        |
 | `avr/chips/atmega8u2`  | ATmega16U2                        |
 | `avr/chips/attiny4`    | ATtiny4, ATtiny5, ATtiny9, ATtiny10 |
+| `avr/chips/attiny20`   | ATtiny20                          |
 | `avr/chips/attiny13a`  | ATtiny13A                         |
 | `avr/chips/attiny2313a` | ATtiny2313A, ATtiny4313          |
 | `avr/chips/attiny24a`  | ATtiny24A, ATtiny44A, ATtiny84A   |

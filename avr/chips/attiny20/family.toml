@@ -1,0 +1,26 @@
+# The ATtiny20. Doc8235F.
+
+# Chapter 5: the program memory, and the data memory, which has the I/O
+# registers, SRAM and all non-volatile memories. There is no EEPROM.
+spaces = ["prog", "data"]
+registers_in = "data"
+
+# Section 5.2 and figure 5-1: data memory is 8 bits wide. A 16-bit register is
+# two bytes, each accessed on its own.
+register_size = 8
+widths = [8]
+
+# Table 9-1 counts vectors from 1, for RESET.
+interrupt_base = 1
+
+# The sleep modes that only some interrupts wake the chip from, by the rows of
+# table 7-1. Every interrupt wakes it from idle mode. "adc" is ADC noise
+# reduction, "down" power-down, and "instant_standby" a standby mode that needs
+# no crystal and has no start-up time (section 6.4.3).
+sleep_modes = ["adc", "down", "instant_standby"]
+
+# Section 10.4: PORTA, DDRA and PINA.
+port = "PORT{port}"
+
+# Chapter 22 names a 16-bit register's bytes such as TCNT1L and TCNT1H.
+byte_names = ["L", "H"]

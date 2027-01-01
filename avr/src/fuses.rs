@@ -603,6 +603,23 @@ fn ulp_start_up(device: &Device, bytes: &[u8], cksel: u8, sut: u8) -> (u64, u64)
     (20, time_out)
 }
 
+/// The cycles of the RC oscillator and of the watchdog oscillator in the
+/// start-up time of a chip with CLKMSR. DS40002060A table 7-1: 64 ms, 6 cycles
+/// of the oscillator, and 21 of the system clock, which divides it by 8.
+///
+/// Doc8235F table 6-1 has the same, and in its note 2: "When the Brown-out
+/// Detection is enabled, the reset start-up time is 128 ms after powering up
+/// the device." Table 20-4 has both times as the "Time-out after reset",
+/// whichever reset it is. Doc8263B has the note, and in its table 20-4 one
+/// time-out of typically 64 ms.
+// TODO: measure on hardware whether an external reset takes as long.
+fn clkmsr_start_up(device: &Device, bytes: &[u8]) -> (u64, u64) {
+    let detects = find(device, "BODLEVEL")
+        .is_some_and(|(index, field)| bytes[index] & field.mask() != field.mask());
+    let time_out = if detects { 2 * LONG_TIME_OUT } else { LONG_TIME_OUT };
+    (6 + (21 << initial_clkps(device, bytes)), time_out)
+}
+
 /// The start-up time after a reset that `bytes` select, for a clock source
 /// of `source_hz` and a watchdog oscillator of `watchdog_hz`, or why SUT does
 /// not select one.
@@ -613,10 +630,8 @@ pub(crate) fn delay(
     watchdog_hz: u64,
 ) -> Result<Delay, String> {
     if device.clocks.has_clkmsr {
-        // DS40002060A table 7-1: 64 ms, 6 cycles of the oscillator, and 21 of
-        // the system clock, which divides it by 8.
-        let ck = 6 + (21 << initial_clkps(device, bytes));
-        return Ok(Delay { ck, source_hz, time_out: LONG_TIME_OUT, watchdog_hz });
+        let (ck, time_out) = clkmsr_start_up(device, bytes);
+        return Ok(Delay { ck, source_hz, time_out, watchdog_hz });
     }
     let (cksel, sut) = (cksel(device, bytes), sut(device, bytes));
     let selected = setting(device, "CKSEL", cksel);

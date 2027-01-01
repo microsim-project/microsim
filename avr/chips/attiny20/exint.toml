@@ -1,0 +1,21 @@
+# The external interrupts, whose sense control is in the CPU's MCUCR. Doc8235F
+# chapter 9.
+
+# Note 2 of table 7-1: only a level on INT0 wakes the chip from the sleep modes
+# that stop the I/O clock, and section 9.2 has the "recognition of falling or
+# rising edge interrupts on INT0" require that clock.
+variants = ["synchronous_edges"]
+
+# Table 9-1.
+interrupts = ["INT0", "PCINT0", "PCINT1"]
+
+# Tables 10-3 and 10-7: INT0 is the external interrupt input, and PCINT0 to
+# PCINT11 pin change interrupt sources.
+signals = { "INT{i}" = "in", "PCINT{i}" = "in" }
+
+[register]
+# 9.3.2 and 9.3.3: INT0's bits are at the other end than on the other chips.
+GIMSK = { reset = 0x00, fields = { PCIE1 = 5, PCIE0 = 4, INT0 = 0 }, checked = true }
+GIFR = { reset = 0x00, fields = { PCIF1 = 5, PCIF0 = 4, INTF0 = 0 }, checked = true }
+PCMSK1 = { reset = 0x00, checked = true }                                             # 9.3.4
+PCMSK0 = { reset = 0x00, checked = true }                                             # 9.3.5

@@ -609,13 +609,14 @@ impl Config {
     }
 
     /// What the brown-out detector goes by, if BODLEVEL enables it: its
-    /// description's checked parameters VHYST, tBOD if it has one, and VBOT of
-    /// the value of BODLEVEL, such as VBOT(101). A value without one is
-    /// reserved.
+    /// description's checked parameters VBOT of the value of BODLEVEL, such as
+    /// VBOT(101), VHYST of that value or for all of them, and tBOD if it has
+    /// one. A value without VBOT is reserved.
     fn brown_out(&self, sim: &Builder) -> Result<Option<reset::Levels>, String> {
         let Some(bodlevel) = self.bodlevel() else { return Ok(None) };
         let setting = fuses::setting(self.device, "BODLEVEL", bodlevel);
         let vbot = format!("VBOT({})", setting.trim_start_matches("BODLEVEL = "));
+        let of_level = vbot.replacen("VBOT", "VHYST", 1);
         let has = |symbol: &str| self.parameter(symbol).is_ok();
         if !has(&vbot) {
             return Err(format!("{setting} is reserved"));
@@ -623,7 +624,7 @@ impl Config {
         let shortest_drop = if has("tBOD") { self.time("tBOD", sim)? } else { Time::ZERO };
         Ok(Some(reset::Levels {
             vbot: self.reference(&vbot, sim)?,
-            hysteresis: self.reference("VHYST", sim)?,
+            hysteresis: self.reference(if has(&of_level) { &of_level } else { "VHYST" }, sim)?,
             shortest_drop,
         }))
     }
@@ -2629,7 +2630,9 @@ fn output_net(
 /// the chip's own for each pin. Where two timers have an output on one pin, as
 /// Timer/Counter1 and 4 on PB6 (Atmel-7766J table 10-3), each drives the net,
 /// and their driving it at once is a contention: table 10-4 does not say how
-/// the two combine.
+/// the two combine. Where the datasheet has one of them before the other, as
+/// OC1B before OC0A on the ATtiny20's PB2 (doc8235F table 10-8), that one has a
+/// net of its own.
 ///
 /// With them, the wires of the pin multiplexer of a chip that has one, whose
 /// timers drive nets that it follows.
@@ -2667,7 +2670,11 @@ fn timer_outputs<'a>(
         });
         tocpm::Wires { compares, pins: channels }
     });
-    for planned in &device.models {
+    // Of two nets that take a pin over, the later one has it.
+    let outranks =
+        |planned: &&Planned| matches!(planned.model, Model::Timer16 { outranks: true, .. });
+    let (first, others): (Vec<_>, Vec<_>) = device.models.iter().partition(outranks);
+    for planned in others.into_iter().chain(first) {
         let outputs = match &planned.model {
             Model::Timer8 { outputs, .. } => &outputs[..],
             Model::Timer16 { outputs, .. } => &outputs[..],
@@ -2681,7 +2688,15 @@ fn timer_outputs<'a>(
         let drivers: Vec<_> = outputs
             .iter()
             .map(|&pin| {
-                let net = output_net(&pin?, sim, pins, output_nets);
+                let pin = pin?;
+                let net = if outranks(&planned) && output_nets.contains_key(&(pin.port, pin.bit)) {
+                    let net = sim.net_add(format!("P{}{}_OC_FIRST", pin.port, pin.bit));
+                    let port = pins.get_mut(&pin.port).expect("a pin is on a port");
+                    port.take_over(pin.bit, Takeover::PortValue(net));
+                    net
+                } else {
+                    output_net(&pin, sim, pins, output_nets)
+                };
                 let driver = sim.driver_add(net, INTERNAL);
                 sim.push_pull(driver, "a timer's compare output");
                 Some(driver)
@@ -3494,7 +3509,7 @@ fn model_add(
             let adc = adc::placed(*kind, layout.clone(), *vector, vectors, wires, references);
             peripherals.push(name, adc)
         }
-        Model::Exint { layout, vectors, int, pcint, synchronous, .. } => {
+        Model::Exint { layout, vectors, int, pcint, synchronous, bits, .. } => {
             let int = int.map(|pin| pin.as_ref().map(|pin| wiring.input(pin)));
             let clocked = wiring.clocked.map(|pin| pin.map(|pin| pin.net));
             let mut pins = exint::Pins {
@@ -3508,7 +3523,8 @@ fn model_add(
             }
             let [intf0, pcif0] = ["INTF0", "PCIF"].map(|flag| wiring.triggers.of_flag(flag));
             let triggers = exint::Triggers { intf0, pcif0 };
-            let exint = exint::placed(pins, layout.clone(), *vectors, *synchronous, triggers);
+            let exint =
+                exint::placed(pins, layout.clone(), *vectors, *synchronous, *bits, triggers);
             peripherals.push(name, exint)
         }
     }

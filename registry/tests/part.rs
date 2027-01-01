@@ -757,6 +757,8 @@ fn a_part_is_of_a_revision_that_its_description_lists() {
 fn a_part_with_the_reduced_avr_core_is_built() {
     assert!(part("ATtiny10-TSHR").unwrap().fuse("RSTDISBL", 0).is_ok());
     assert!(part("ATtiny4-MAHR").unwrap().fuse("CKSEL", 0).is_err());
+    // Doc8235F table 19-5.
+    assert!(part("ATtiny20-XU").unwrap().fuse("BODLEVEL", 0b101).is_ok());
 }
 
 #[test]

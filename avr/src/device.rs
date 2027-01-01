@@ -62,11 +62,6 @@ const fn sreg(bytes: &'static [u16]) -> ModelledRegister {
     ModelledRegister { name: "SREG", bytes, reset: Some(0) }
 }
 
-/// SPL, which is all of the stack pointer on some chips: DS40002269A section
-/// 4.5.
-const SPL_REGISTER: ModelledRegister =
-    ModelledRegister { name: "SPL", bytes: &[cpu::SPL], reset: None };
-
 /// EIND, which the core has where the description does. DS40002211A section
 /// 7.6.2: it resets to 0.
 const EIND_REGISTER: ModelledRegister =
@@ -412,6 +407,9 @@ pub(crate) enum Model {
         /// The pins of the compare units' outputs, OCnA to OCnC, where
         /// they have one.
         outputs: [Option<Pin>; 3],
+        /// Whether its outputs have their pins before those of another timer.
+        /// Where no timer's do, both driving a pin is a contention.
+        outranks: bool,
     },
     FastTimer {
         layout: Layout,
@@ -569,6 +567,8 @@ pub(crate) enum Model {
         pcint: Vec<(u32, Pin)>,
         /// The INTn, a bit each, whose edges only a running clkI/O detects.
         synchronous: u8,
+        /// Where GIMSK and GIFR have their bits.
+        bits: exint::General,
         /// Whether it has GIMSK, and MCUCR the sense control of INT0.
         general: bool,
     },
@@ -879,6 +879,8 @@ fn exint_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<()
     if general && vectors.int[2..].iter().any(Option::is_some) {
         return unsupported(format!("{name} has GIMSK for more than INT0 and INT1"));
     }
+    let bits =
+        if general { general_bits(peripheral, &vectors)? } else { exint::General::of(&vectors) };
     // One group, with a mask of another name than where there are several.
     let has_pcmsk = has_register(peripheral, "PCMSK");
     let registers = exint::registers(&vectors, general, has_pcmsk);
@@ -916,9 +918,43 @@ fn exint_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<()
     planner.add(
         name,
         addresses,
-        Model::Exint { layout, vectors, int, pcint, synchronous, general },
+        Model::Exint { layout, vectors, int, pcint, synchronous, bits, general },
     );
     Ok(())
+}
+
+/// Where GIMSK and GIFR have the bits of the interrupts `vectors`, by their
+/// fields, if the description names those.
+fn general_bits(
+    peripheral: &desc::Peripheral,
+    vectors: &exint::Vectors,
+) -> Result<exint::General, Error> {
+    let name = &peripheral.name;
+    let fields = |register: &str| {
+        let found = peripheral.registers.iter().find(|found| found.name == register);
+        found.map_or(&[][..], |found| &found.fields[..])
+    };
+    let (enable, flags) = (fields("GIMSK"), fields("GIFR"));
+    if enable.is_empty() && flags.is_empty() {
+        return Ok(exint::General::of(vectors));
+    }
+    let mask = |fields: &[desc::Field], bit: String| {
+        let found = fields.iter().find(|field| field.name == bit);
+        match found.map(desc::Field::mask) {
+            Some(mask) if mask.is_power_of_two() && mask < 1 << 8 => Ok(mask as u8),
+            _ => unsupported(format!("{name} has GIMSK or GIFR without one bit {bit}")),
+        }
+    };
+    let int0 = mask(enable, "INT0".to_owned())?;
+    if mask(flags, "INTF0".to_owned())? != int0 || vectors.int[1].is_some() {
+        return unsupported(format!("{name} has INT0 and INTF0 apart, or INT1, with named bits"));
+    }
+    let (mut pcie, mut pcif) = ([0; exint::GROUPS], [0; exint::GROUPS]);
+    for group in (0..exint::GROUPS).filter(|&group| vectors.pcint[group].is_some()) {
+        pcie[group] = mask(enable, format!("PCIE{group}"))?;
+        pcif[group] = mask(flags, format!("PCIF{group}"))?;
+    }
+    Ok(exint::General { int0: int0.trailing_zeros() as u8, pcie, pcif })
 }
 
 /// The group of PCINT`index` times eight plus its bit in the group's PCMSKx: of
@@ -1210,7 +1246,9 @@ fn timer16_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<
     for (x, signal) in ["OCA", "OCB", "OCC"].into_iter().enumerate().take(channels) {
         outputs[x] = planner.optional_pin(peripheral, signal)?;
     }
-    planner.add(name, addresses, Model::Timer16 { layout, vectors, channels, icp, t, outputs });
+    let outranks = peripheral.variant.as_deref() == Some("outputs_first");
+    let model = Model::Timer16 { layout, vectors, channels, icp, t, outputs, outranks };
+    planner.add(name, addresses, model);
     Ok(())
 }
 
@@ -1634,12 +1672,13 @@ fn vlm_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), 
 }
 
 /// SP and SREG, which the CPU core has. A chip without SPH has SPL in place of
-/// SP.
+/// SP: DS40002269A section 4.5, and 8235F section 4.8.2.
 fn core_registers_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
     planner.sph = !has_register(peripheral, "SPL");
     let [sp, sreg] = planner.instructions.registers;
+    let spl = ModelledRegister { name: "SPL", bytes: &sp.bytes[..1], reset: None };
     let (sp, core, defined) =
-        if planner.sph { ("SP", [sp, sreg], 0xFFFF) } else { ("SPL", [SPL_REGISTER, sreg], 0xFF) };
+        if planner.sph { ("SP", [sp, sreg], 0xFFFF) } else { ("SPL", [spl, sreg], 0xFF) };
     let (layout, _) = planner.layout(peripheral, "the CPU core", &core)?;
     if layout != Layout::as_on_the_atmega328p() {
         return unsupported("SP and SREG are not where the CPU core has them");
@@ -1826,7 +1865,11 @@ fn control_plan(
     } else if has(CCP) {
         let fields = &planner.register(peripheral, "MCUCR")?.fields;
         let sm0 = fields.iter().find(|field| field.name == "SM0").map(desc::Field::mask);
-        if sm0 == Some(0x20) { Control::attiny1634() } else { Control::attiny_with_ccp() }
+        match sm0 {
+            Some(0x20) => Control::attiny1634(),
+            Some(0x02) => Control::attiny20(),
+            _ => Control::attiny_with_ccp(),
+        }
     } else {
         Control::attiny(bod_sleep)
     };

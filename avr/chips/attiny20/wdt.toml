@@ -1,0 +1,13 @@
+# The watchdog timer. Doc8235F section 8.4.
+
+# Table 8-1 and section 8.4.1.1: with WDTON unprogrammed the time-out changes
+# without "limitations". Only what disables the watchdog needs CCP.
+variants = ["free_time_out"]
+
+# Table 9-1.
+interrupts = ["WDT"]
+
+[register]
+# 8.5.1: WDE is X after reset, as WDRF in RSTFLR overrides it. There is no WDCE:
+# CCP protects the register.
+WDTCSR = { reset = "0b0000_X000", checked = true }

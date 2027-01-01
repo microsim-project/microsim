@@ -18,8 +18,10 @@
 //! (`clock_switch.rs`), which select the clock source, and the PLL's
 //! (`pll.rs`), which runs from it.
 //!
+//! The ATtiny20 and 40 have SM2 in MCUCR too, and BODS, which CCP protects.
+//!
 //! The ATtiny10 has no MCUCR, and calls MCUSR RSTFLR and CLKPR CLKPSR
-//! (DS40002060A sections 9.4.3 and 7.5.3).
+//! (DS40002060A sections 9.4.3 and 7.5.3). So do the ATtiny20 and 40.
 //!
 //! The chip owns its clock: this works out what the new frequency is and
 //! from which edge, and asks for the change through [`BusCx`].
@@ -95,10 +97,13 @@ pub(crate) struct Control {
     se: u8,
     /// SM0 and SM1, along with `se`.
     sm: [u8; 2],
-    /// The mode of each value of SM1:0.
+    /// The mode of each value of SM1:0, where there is no SM2.
     modes: [Mode; 4],
+    /// SM2, where MCUCR has it. SM2:0 select the modes then as those of SMCR
+    /// do.
+    sm2: u8,
     /// ISC01 and ISC00, the sense control of INT0, and ISC11 and ISC10 where
-    /// there is an INT1.
+    /// there is an INT1. They are next to each other, INT0's lowest.
     isc: u8,
     /// The flags of MCUSR but for USBRF.
     reset_flags: u8,
@@ -121,6 +126,7 @@ impl Control {
             se: 0,
             sm: [0, 0],
             modes: [Mode::Idle; 4],
+            sm2: 0,
             isc: 0,
             reset_flags: MCUSR_FLAGS,
         }
@@ -151,6 +157,7 @@ impl Control {
             sm: [1 << 3, 1 << 4],
             // DS40002269A table 7-2.
             modes: [Mode::Idle, Mode::AdcNoiseReduction, Mode::PowerDown, Mode::Standby],
+            sm2: 0,
             isc: 0b11,
             reset_flags: MCUSR_FLAGS,
         }
@@ -179,6 +186,20 @@ impl Control {
     /// 4-1).
     pub fn attiny1634() -> Control {
         Control { se: 1 << 4, sm: [1 << 5, 1 << 6], ..Control::attiny_with_ccp() }
+    }
+
+    /// The MCUCR of the ATtiny20 and 40, which has BODS without BODSE, as CCP
+    /// protects it, and SM2: doc8235F sections 7.5.1 and 9.3.1, and doc8263B
+    /// sections 7.5.1 and 9.3.1.
+    pub fn attiny20() -> Control {
+        Control {
+            bods: 1 << 4,
+            se: 1 << 0,
+            sm: [1 << 1, 1 << 2],
+            sm2: 1 << 3,
+            isc: 0b11 << 6,
+            ..Control::attiny_with_ccp()
+        }
     }
 
     /// The MCUCR of the ATtiny828, which has IVSEL alone: doc8371A section
@@ -214,13 +235,23 @@ impl Control {
     /// The bits that keep what is written to them, and that no function sets
     /// besides.
     const fn plain(self) -> u8 {
-        self.se | self.sm[0] | self.sm[1] | self.isc
+        self.se | self.sm[0] | self.sm[1] | self.sm2 | self.isc
     }
 
-    /// The sleep mode of SM1:0 in `mcucr`.
-    fn mode(self, mcucr: u8) -> Mode {
+    /// The sleep mode of SM1:0 or SM2:0 in `mcucr`, if there is one.
+    fn mode(self, mcucr: u8) -> Option<Mode> {
         let [sm0, sm1] = self.sm.map(|bit| usize::from(mcucr & bit != 0));
-        self.modes[sm1 << 1 | sm0]
+        let low = sm1 << 1 | sm0;
+        if self.sm2 == 0 {
+            return Some(self.modes[low]);
+        }
+        Mode::of(if mcucr & self.sm2 == 0 { 0 } else { SM2 } | low as u32)
+    }
+
+    /// Whether CCP protects BODS, which stays set then until the chip wakes or
+    /// the program clears it. Elsewhere BODSE does.
+    const fn has_protected_bods(self) -> bool {
+        self.bods != 0 && self.bodse == 0
     }
 }
 
@@ -635,8 +666,12 @@ impl System {
     pub(crate) fn slept(&self) -> Result<Slept, PeripheralFault> {
         let control = self.control;
         let (enabled, mode, reserved) = if control.has_sleep() {
-            let what = "SLEEP with a reserved sleep mode (MCUCR SM1:0)";
-            (self.mcucr & control.se != 0, Some(control.mode(self.mcucr)), what)
+            let what = if control.sm2 == 0 {
+                "SLEEP with a reserved sleep mode (MCUCR SM1:0)"
+            } else {
+                "SLEEP with a reserved sleep mode (MCUCR SM2:0)"
+            };
+            (self.mcucr & control.se != 0, control.mode(self.mcucr), what)
         } else {
             let what = "SLEEP with a reserved sleep mode (SMCR SM2:0)";
             let mode = Mode::of(u32::from(self.smcr & SMCR_MODE) >> 1);
@@ -910,6 +945,21 @@ impl System {
         Ok(())
     }
 
+    /// Write BODS, which CCP protects: `value` is what is written to MCUCR.
+    ///
+    /// Doc8235F section 7.5.1: to set it, the program writes the signature to
+    /// CCP and, "within four instruction cycles", the bit. "The BODS bit is
+    /// automatically cleared when the device wakes up. Alternatively the BODS
+    /// bit can be cleared by writing logic zero to it. This does not require
+    /// protected sequence."
+    fn bods_protected_write(&mut self, value: u8, cx: &BusCx) {
+        if value & self.control.bods == 0 {
+            self.bods_until = None;
+        } else if ccp::is_open(cx) {
+            self.bods_until = Some(u64::MAX);
+        }
+    }
+
     /// Turn the brown-out detector off as the chip goes to sleep in `mode`, if
     /// BODS is set and the mode allows it, and on again as it wakes.
     ///
@@ -922,6 +972,9 @@ impl System {
             self.is_bod_off = off;
             cx.drive(driver, if off { Drive::High } else { Drive::Low });
         }
+        if mode.is_none() && self.control.has_protected_bods() {
+            self.bods_until = None;
+        }
     }
 
     /// Write the sleep mode and the sense control of INT0, where MCUCR has
@@ -933,6 +986,7 @@ impl System {
         self.mcucr = before & !plain | value & plain;
         let sense = self.mcucr & self.control.isc;
         if let Some(exint) = self.exint.filter(|_| before & self.control.isc != sense) {
+            let sense = sense >> self.control.isc.trailing_zeros();
             cx.peripheral_signal(exint.into(), exint::sense(sense));
         }
     }
@@ -1362,7 +1416,9 @@ impl MemoryMapped for System {
                 self.share_wdrf(cx);
             }
             MCUCR => {
-                if !self.control.has_bodcr {
+                if self.control.has_protected_bods() {
+                    self.bods_protected_write(value, cx);
+                } else if !self.control.has_bodcr {
                     self.bods_write(value, cx.cycle)?;
                 }
                 self.vector_select_write(value, cx)?;

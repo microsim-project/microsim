@@ -14,9 +14,11 @@
 //! group of pin change interrupts, whose mask is PCMSK (doc2586Q section 9.3).
 //! The ATtiny2313A and 4313 have INT1 there too and three groups, of eight,
 //! three and seven pins (doc8246B section 9.3). The ATtiny1634 has three
-//! without INT1, of eight, four and six (doc8303H section 9.3). The ATtiny48
-//! and 88 have a fourth group, of four pins, and otherwise the ATmega328P's
-//! registers (doc8008H section 9.3).
+//! without INT1, of eight, four and six (doc8303H section 9.3). The ATtiny20
+//! and 40 have two and three, without INT1, and the bits of GIMSK and GIFR in
+//! places of their own, [`General`] (doc8235F and doc8263B, section 9.3). The
+//! ATtiny48 and 88 have a fourth group, of four pins, and otherwise the
+//! ATmega328P's registers (doc8008H section 9.3).
 //!
 //! The ATtiny261A, 461A and 861A have less of it (doc8197C section 9.3): one
 //! sense control for INT0 and INT1, and two PCMSKx whose pins share one vector
@@ -147,6 +149,34 @@ const JOINED_PCIE: [u8; GROUPS] = [1 << 5, 1 << 4, 1 << 5, 0];
 const JOINED_PCIF: [u8; GROUPS] = [1 << 5, 1 << 5, 1 << 5, 0];
 /// What its PCMSKx reset to, by group (sections 9.3.4 and 9.3.5).
 const JOINED_PCMSK: [u8; GROUPS] = [0xC8, 0x0F, 0xF0, 0];
+
+/// Where GIMSK has the enable bits, and GIFR the flags.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct General {
+    /// The number of INT0's and INTF0's bit. INT1's and INTF1's are above
+    /// them.
+    pub int0: u8,
+    /// PCIEx and PCIFx by group, a mask each.
+    pub pcie: [u8; GROUPS],
+    pub pcif: [u8; GROUPS],
+}
+
+impl General {
+    /// The bits on a chip with the interrupts `vectors`, where its description
+    /// does not name them.
+    pub fn of(vectors: &Vectors) -> General {
+        if vectors.is_joined() {
+            return General { int0: GENERAL_INT0, pcie: JOINED_PCIE, pcif: JOINED_PCIF };
+        }
+        let groups = vectors.pcint.iter().flatten().count();
+        let bits = if groups == 3 && vectors.int[1].is_none() {
+            GENERAL_PCINT_1634
+        } else {
+            GENERAL_PCINT[groups.saturating_sub(1)]
+        };
+        General { int0: GENERAL_INT0, pcie: bits, pcif: bits }
+    }
+}
 
 /// What the system registers tell the model as the program writes the sense
 /// control of INT0, and of INT1 above it, to MCUCR.
@@ -290,9 +320,8 @@ pub struct Exint {
     eimsk_mask: u8,
     eicr_mask: u16,
     pcicr_mask: u8,
-    /// The bit of each group in GIMSK, and in GIFR.
-    general_pcie: [u8; GROUPS],
-    general_pcif: [u8; GROUPS],
+    /// Where GIMSK and GIFR have their bits, on a chip that has them.
+    general: General,
     /// The bits of each PCMSKx that are pins of the device. The others are
     /// reserved.
     pcmsk_mask: [u8; GROUPS],
@@ -372,7 +401,6 @@ impl Exint {
         for &n in &ints {
             assert!(pins.int[n].is_some(), "INT{n} has a vector, but no pin");
         }
-        let groups_count = groups.len();
         let eimsk_mask = ints.iter().fold(0, |mask, &n| mask | 1 << n);
         let eicr_mask = ints.iter().fold(0, |mask, &n| mask | 3 << (2 * n));
         let pcicr_mask = groups.iter().fold(0, |mask, &group| mask | 1 << group);
@@ -380,14 +408,7 @@ impl Exint {
             let bits = pins.pcint[group].iter().enumerate().filter(|(_, net)| net.is_some());
             bits.fold(0, |mask, (bit, _)| mask | 1 << bit)
         });
-        let general = if groups_count == 3 && vectors.int[1].is_none() {
-            GENERAL_PCINT_1634
-        } else {
-            GENERAL_PCINT[groups_count.saturating_sub(1)]
-        };
         let joined = vectors.is_joined();
-        let (general_pcie, general_pcif) =
-            if joined { (JOINED_PCIE, JOINED_PCIF) } else { (general, general) };
         let clocked = pins.clock.map(|clock| {
             pins.pcint.map(|inputs| {
                 let is_clock = |input: Option<InputId>| input.is_some() && input == clock;
@@ -410,8 +431,7 @@ impl Exint {
             eimsk_mask,
             eicr_mask,
             pcicr_mask,
-            general_pcie,
-            general_pcif,
+            general: General::of(&vectors),
             pcmsk_mask,
             clocked,
             edges: Vec::new(),
@@ -722,13 +742,13 @@ impl Exint {
             EIFR => self.eifr(cx.cycle),
             PCICR => self.pcicr,
             PCIFR => self.pcifr,
-            GIMSK => self.eimsk << GENERAL_INT0 | general(self.pcicr, self.general_pcie),
+            GIMSK => self.eimsk << self.general.int0 | general(self.pcicr, self.general.pcie),
             GIFR => {
                 if self.vectors.is_joined() && self.is_clock_selected(self.pcicr_mask, cx.nets) {
                     let by = "PCIF (GIFR) with a pin of the chip's clock selected (PCMSK1)";
                     cx.report(Finding::undefined_register(cx.time(), by));
                 }
-                self.eifr(cx.cycle) << GENERAL_INT0 | general(self.pcifr, self.general_pcif)
+                self.eifr(cx.cycle) << self.general.int0 | general(self.pcifr, self.general.pcif)
             }
             PCMSK0 => self.pcmsk[0],
             PCMSK1 if self.vectors.is_joined() => self.pcmsk[1] | self.pcmsk[2],
@@ -750,12 +770,12 @@ impl Exint {
             EIMSK => self.eimsk = value & self.eimsk_mask,
             EIFR => self.eifr_clear(value),
             GIMSK => {
-                self.eimsk = value >> GENERAL_INT0 & self.eimsk_mask;
-                self.pcicr = of_general(value, self.general_pcie) & self.pcicr_mask;
+                self.eimsk = value >> self.general.int0 & self.eimsk_mask;
+                self.pcicr = of_general(value, self.general.pcie) & self.pcicr_mask;
             }
             GIFR => {
-                self.eifr_clear(value >> GENERAL_INT0);
-                self.pcifr &= !of_general(value, self.general_pcif);
+                self.eifr_clear(value >> self.general.int0);
+                self.pcifr &= !of_general(value, self.general.pcif);
             }
             PCICR => self.pcicr = value & self.pcicr_mask,
             PCIFR => self.pcifr &= !value,
@@ -903,7 +923,7 @@ impl Exint {
 
 /// The external interrupts with their registers and vectors where a device
 /// has them, those of the INTn in `synchronous`, a bit each, detecting edges
-/// only while clkI/O runs.
+/// only while clkI/O runs. GIMSK and GIFR have their bits where `general` says.
 ///
 /// INTF0 and PCIF trigger the ADC through `triggers`, where the chip has one.
 pub fn placed(
@@ -911,12 +931,13 @@ pub fn placed(
     layout: Layout,
     vectors: Vectors,
     synchronous: u8,
+    general: General,
     triggers: Triggers,
 ) -> Async<Exint> {
     let intf0 = triggers.intf0.map(|trigger| (Source::Intf0, trigger, false));
     let pcif0 = triggers.pcif0.map(|trigger| (Source::Pcif0, trigger, false));
     let triggers = intf0.into_iter().chain(pcif0).collect();
-    let exint = Exint { synchronous, triggers, ..Exint::placed(pins, layout, vectors) };
+    let exint = Exint { synchronous, general, triggers, ..Exint::placed(pins, layout, vectors) };
     Async::new(exint, behaviour)
 }
 

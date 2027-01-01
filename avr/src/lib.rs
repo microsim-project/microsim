@@ -2,17 +2,17 @@
 //! chips built from their descriptions. The ATmega328P and the ATmega168P come
 //! with the crate, described in `chips/atmega48` from their datasheets, the
 //! ATmega32U4, described in `chips/atmega16u4`, the ATmega2560, described in
-//! `chips/atmega640`, and the ATmega16U2, described in `chips/atmega8u2`.
-//! The ATtiny4, ATtiny5, ATtiny9 and ATtiny10 are described in `chips/attiny4`,
-//! the ATtiny13A in `chips/attiny13a`, the ATtiny24A, ATtiny44A
-//! and ATtiny84A in `chips/attiny24a`, the ATtiny25, ATtiny45 and ATtiny85 in
-//! `chips/attiny25`, the ATtiny2313A and ATtiny4313 in `chips/attiny2313a`, the
-//! ATtiny48 and ATtiny88 in `chips/attiny48`, the ATtiny261A, ATtiny461A and
-//! ATtiny861A in `chips/attiny261a`, the ATtiny441 and ATtiny841 in
-//! `chips/attiny441`, the ATtiny828 in `chips/attiny828`, the ATtiny1634 in
-//! `chips/attiny1634`, the ATtiny87 and ATtiny167 in `chips/attiny87`, the
-//! ATtiny43U in `chips/attiny43u`, and the ATtiny1614, ATtiny1616
-//! and ATtiny1617 in `chips/attiny1614`.
+//! `chips/atmega640`, and the ATmega16U2, described in `chips/atmega8u2`. The
+//! ATtiny4, ATtiny5, ATtiny9 and ATtiny10 are described in `chips/attiny4`, the
+//! ATtiny20 in `chips/attiny20`, the ATtiny13A in `chips/attiny13a`, the
+//! ATtiny24A, ATtiny44A and ATtiny84A in `chips/attiny24a`, the ATtiny25,
+//! ATtiny45 and ATtiny85 in `chips/attiny25`, the ATtiny2313A and ATtiny4313 in
+//! `chips/attiny2313a`, the ATtiny48 and ATtiny88 in `chips/attiny48`, the
+//! ATtiny261A, ATtiny461A and ATtiny861A in `chips/attiny261a`, the ATtiny441
+//! and ATtiny841 in `chips/attiny441`, the ATtiny828 in `chips/attiny828`, the
+//! ATtiny1634 in `chips/attiny1634`, the ATtiny87 and ATtiny167 in
+//! `chips/attiny87`, the ATtiny43U in `chips/attiny43u`, and the ATtiny1614,
+//! ATtiny1616 and ATtiny1617 in `chips/attiny1614`.
 //!
 //! Each ATmega has its ports, external interrupts, EEPROM, Timer/Counter0 and
 //! 1, USARTs, SPI, watchdog and self-programming of the flash modelled. The
@@ -22,36 +22,34 @@
 //! ADC but for the temperature sensor, analog comparator, PLL, USB controller
 //! and JTAG pins too, the ATmega2560 Timer/Counter2, 3, 4 and 5, the TWI
 //! likewise, its ADC, analog comparator, external memory interface and JTAG
-//! pins, and the ATmega16U2 its analog comparator, PLL and USB controller.
-//! The ATtiny24A, ATtiny44A and ATtiny84A have their ports, external
-//! interrupts, EEPROM, Timer/Counter0 and 1, watchdog, ADC, analog comparator,
-//! USI and self-programming. So have the ATtiny25, ATtiny45 and ATtiny85, with
-//! the PLL that clocks their Timer/Counter1 too. The ATtiny13A has the same but
-//! for Timer/Counter1 and the USI, and the ATtiny2313A and ATtiny4313 a USART
-//! in place of the ADC. The ATtiny48 and ATtiny88 have the ATmega328P's SPI and
+//! pins, and the ATmega16U2 its analog comparator, PLL and USB controller. The
+//! ATtiny24A, ATtiny44A and ATtiny84A have their ports, external interrupts,
+//! EEPROM, Timer/Counter0 and 1, watchdog, ADC, analog comparator, USI and
+//! self-programming. So have the ATtiny25, ATtiny45 and ATtiny85, with the PLL
+//! that clocks their Timer/Counter1 too. The ATtiny13A has the same but for
+//! Timer/Counter1 and the USI, and the ATtiny2313A and ATtiny4313 a USART in
+//! place of the ADC. The ATtiny48 and ATtiny88 have the ATmega328P's SPI and
 //! TWI in place of the USI. The ATtiny261A, ATtiny461A and ATtiny861A have what
 //! the ATtiny85 has, with a Timer/Counter0 of 16 bits and a Timer/Counter1 of
 //! 10 bits with three complementary PWM outputs. The ATtiny441 and ATtiny841
-//! have the ATmega328P's SPI, two USARTs, a Timer/Counter2 of 16 bits, a
-//! second analog comparator and a TWI that is a slave only. The ATtiny828 has
-//! one USART, two timers and an ADC with 28 channels besides that SPI and TWI,
-//! and a boot loader section. The ATtiny1634 has two USARTs, the USI and that
-//! TWI, and an ADC with 12 channels. The ATtiny87 and ATtiny167 have the SPI,
-//! the USI, an asynchronous Timer/Counter0 with one compare unit, a
-//! Timer/Counter1 with eight outputs, and an ADC with 11 channels. The
-//! ATtiny43U has what the ATtiny24A has, with a Timer/Counter1 of 8 bits, but
-//! not its boost converter: the board supplies VCC. The ATtiny4, ATtiny5,
-//! ATtiny9 and ATtiny10 have the reduced core, `ReducedCpu`, with their port,
-//! external interrupts, a Timer/Counter0 of 16 bits, the watchdog, the analog
-//! comparator and the VCC level monitor, and the ATtiny5 and ATtiny10 an ADC of
-//! 8 bits. The ATtiny1614, ATtiny1616 and ATtiny1617, of the tinyAVR 1-series,
-//! have another core and other peripherals than these, in [`xt`]. All of those
-//! are modelled but for the touch controller and UPDI. The chips' other
-//! peripherals fault when the firmware touches them.
-//!
-//! The chips need the feature of their core: `classic` for the ATmega and
-//! ATtiny chips with the AVRe or AVRe+ core, and `xt` for the ATtiny1614,
-//! ATtiny1616 and ATtiny1617, with the AVRxt core. Neither is on by default.
+//! have the ATmega328P's SPI, two USARTs, a Timer/Counter2 of 16 bits, a second
+//! analog comparator and a TWI that is a slave only. The ATtiny828 has one
+//! USART, two timers and an ADC with 28 channels besides that SPI and TWI, and
+//! a boot loader section. The ATtiny1634 has two USARTs, the USI and that TWI,
+//! and an ADC with 12 channels. The ATtiny87 and ATtiny167 have the SPI, the
+//! USI, an asynchronous Timer/Counter0 with one compare unit, a Timer/Counter1
+//! with eight outputs, and an ADC with 11 channels. The ATtiny43U has what the
+//! ATtiny24A has, with a Timer/Counter1 of 8 bits, but not its boost converter:
+//! the board supplies VCC. The ATtiny4, ATtiny5, ATtiny9 and ATtiny10 have the
+//! reduced core, `ReducedCpu`, with their port, external interrupts, a
+//! Timer/Counter0 of 16 bits, the watchdog, the analog comparator and the VCC
+//! level monitor, and the ATtiny5 and ATtiny10 an ADC of 8 bits. The ATtiny20
+//! has that core too, with two ports, external interrupts, an 8-bit and a
+//! 16-bit timer, the watchdog, the brown-out detector, the ATmega328P's SPI and
+//! the ATtiny841's TWI. The ATtiny1614, ATtiny1616 and ATtiny1617, of the
+//! tinyAVR 1-series, have another core and other peripherals than these, in
+//! [`xt`]. All of those are modelled but for the touch controller and UPDI. The
+//! chips' other peripherals fault when the firmware touches them.
 //!
 //! Each chip has a module, such as [`atmega328p`], with its parts and what
 //! it takes to use one:
@@ -65,8 +63,9 @@
 //! 
 //! The chips need the feature of their core: `classic` for the ATmega and
 //! ATtiny chips with the AVRe or AVRe+ core, `rc` for the ATtiny4, ATtiny5,
-//! ATtiny9 and ATtiny10, with the AVRrc core, and `xt` for the ATtiny1614,
-//! ATtiny1616 and ATtiny1617, with the AVRxt core. None is on by default.
+//! ATtiny9, ATtiny10 and ATtiny20, with the AVRrc core, and `xt` for the
+//! ATtiny1614, ATtiny1616 and ATtiny1617, with the AVRxt core. None is on by
+//! default.
 
 #![cfg_attr(
     not(all(feature = "classic", feature = "xt")),
@@ -110,6 +109,8 @@ pub mod attiny1617;
 pub mod attiny1634;
 #[cfg(feature = "classic")]
 pub mod attiny167;
+#[cfg(feature = "rc")]
+pub mod attiny20;
 #[cfg(feature = "classic")]
 pub mod attiny2313a;
 #[cfg(feature = "classic")]
@@ -355,6 +356,8 @@ pub const CHIPS: &[fn() -> Result<microsim_desc::Chip, microsim_desc::Error>] = 
     attiny4_family::attiny9,
     #[cfg(feature = "rc")]
     attiny4_family::attiny10,
+    #[cfg(feature = "rc")]
+    attiny20::description,
 ];
 
 pub use alu::Cycles;

@@ -6,8 +6,8 @@ What changes for users of `microsim-avr`.
 
 - Breaking: the chips need the feature of their core, `classic` for the ATmega
   and ATtiny chips with the AVRe or AVRe+ core, `rc` for the ATtiny4, ATtiny5,
-  ATtiny9 and ATtiny10, and `xt` for the ATtiny1614, ATtiny1616 and ATtiny1617.
-  None is on by default.
+  ATtiny9, ATtiny10 and ATtiny20, and `xt` for the ATtiny1614, ATtiny1616 and
+  ATtiny1617. None is on by default.
 - Breaking: the noun comes first in the names of functions.
 - Breaking: uses `microsim-core` 0.3.0, `microsim-desc` 0.3.0, `microsim-loader`
   0.3.0 and `microsim-proto` 0.3.0.
@@ -21,6 +21,10 @@ What changes for users of `microsim-avr`.
   watchdog, analog comparator, VCC level monitor, clock switching with CLKMSR,
   configuration change protection, and the non-volatile memories in data memory.
   The ATtiny5 and ATtiny10 have their ADC of 8 bits too.
+- Adds the ATtiny20, in `attiny20`, which has the reduced core too, with its two
+  ports and pull-ups in PUEx, external interrupts, Timer/Counter0 and 1,
+  watchdog, brown-out detector, SPI, TWI slave, clock switching with CLKMSR,
+  configuration change protection, and the non-volatile memories in data memory.
 - Adds the ATtiny13A, in `attiny13a`, with its port, external interrupts, EEPROM,
   Timer/Counter0, watchdog, ADC, analog comparator and self-programming. A write
   of its EEPROM below 1.9 V, which its errata say might fail, is a finding.
