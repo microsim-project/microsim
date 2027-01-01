@@ -64,8 +64,11 @@ What changes for users of `microsim-rp`.
 - A pin that was high as the chip lost its supply does not go high for a moment
   when the supply returns.
 - The ring oscillator can be disabled while nothing runs from it, which was a
-  fault. A FREQ_RANGE of 0, which the Pico SDK's `rosc_restart` writes, keeps the
-  range. What it does on the chip is not documented.
+  fault. A FREQ_RANGE of 0, which the Pico SDK's `rosc_restart` writes, is the
+  LOW range, as on the chip. The MEDIUM and HIGH ranges are 1.22 and 1.64 times
+  as fast as LOW, as measured, and not four thirds and two.
+- RP2040: CTRL of the ring oscillator reads 0xfffaa0 after reset, and BADWRITE
+  is set, as on the chip.
 - RP2040: a PLL can stop while `clk_rtc` is set to run from it, if the RTC does
   not need the clock. It was a fault.
 - RP2040: a DMA channel that reads or writes the SIO gets a bus error, as on the

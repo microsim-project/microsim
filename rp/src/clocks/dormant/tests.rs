@@ -164,7 +164,7 @@ fn a_chip_on_the_ring_oscillator_restarts_after_a_microsecond() {
     let woken = chip.sim.now();
     chip.sim.drive(host, Drive::High);
     assert_starts(&mut chip, cycle, woken + Time::from_us(1));
-    assert_eq!(chip.chip.clock().hz(), 13_000_000);
+    assert_eq!(chip.chip.clock().hz(), 10_660_000);
 }
 
 /// Section 2.16.5: "If no IRQ is configured before going into DORMANT mode the
