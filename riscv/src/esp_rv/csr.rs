@@ -24,7 +24,7 @@ mod addr {
     pub const MPCER: u16 = 0x7E0;
     pub const MPCMR: u16 = 0x7E1;
     pub const MPCCR: u16 = 0x7E2;
-    /// The counter of U-mode. Not in the manual.
+    /// The performance counter for U-mode. Not in the manual.
     pub const UPCER: u16 = 0x800;
     pub const UPCMR: u16 = 0x801;
     pub const UPCCR: u16 = 0x802;
@@ -98,16 +98,16 @@ pub struct Csrs {
     pub mcause: u32,
     pub mtval: u32,
     pub pmp: Pmp,
-    counter: Counter,
-    /// A second counter, whose CSRs U-mode can access too.
+    /// The performance counter, which U-mode can access too, by the CSRs 0x800
+    /// to 0x802.
     ///
-    /// The manual does not list them, at 0x800 to 0x802. The boot ROM of the
-    /// ESP32-C3 sets them up and waits by them, in M-mode. ESP-IDF's
-    /// `rv_utils.h` calls 0x802 `CSR_PCCR_USER`. Espressif's QEMU has a counter
-    /// of its own for it, as this does.
-    // TODO: measure on hardware: whether it is a counter of its own, and its
-    // reset values.
-    user_counter: Counter,
+    /// The manual does not list those. ESP-IDF's `rv_utils.h` calls 0x802
+    /// `CSR_PCCR_USER`. Espressif's QEMU has a counter of its own for them. But
+    /// the boot ROM of the ESP32-C3 turns on the one at 0x800, and ESP-IDF's
+    /// boot loader waits for mpccr to count without turning it on, so they are
+    /// one here.
+    // TODO: measure on hardware.
+    counter: Counter,
 }
 
 impl Csrs {
@@ -122,7 +122,6 @@ impl Csrs {
             mtval: 0,
             pmp: Pmp::default(),
             counter: Counter::new(now),
-            user_counter: Counter::new(now),
         }
     }
 
@@ -130,14 +129,12 @@ impl Csrs {
     #[inline]
     pub fn instructions_count(&mut self, events: u32, n: u64) {
         self.counter.instructions(events, n);
-        self.user_counter.instructions(events, n);
     }
 
     /// Leave the cycles from `start` to `end`, in which the core slept, out of
     /// the counters.
     pub fn cycles_skip(&mut self, start: u64, end: u64) {
         self.counter.cycles_skip(start, end);
-        self.user_counter.cycles_skip(start, end);
     }
 
     /// Access CSR `addr` at cycle `now`: read it, update it, and return what it
@@ -186,12 +183,9 @@ impl Csrs {
             MCAUSE => self.mcause,
             MTVAL => self.mtval,
             pmp::PMPCFG0..=pmp::PMPCFG3 | pmp::PMPADDR0..=pmp::PMPADDR15 => self.pmp.read(addr),
-            MPCER => self.counter.events(),
-            MPCMR => self.counter.mode(),
-            MPCCR => self.counter.read(now),
-            UPCER => self.user_counter.events(),
-            UPCMR => self.user_counter.mode(),
-            UPCCR => self.user_counter.read(now),
+            MPCER | UPCER => self.counter.events(),
+            MPCMR | UPCMR => self.counter.mode(),
+            MPCCR | UPCCR => self.counter.read(now),
             MVENDORID => MVENDORID_VALUE,
             MARCHID => MARCHID_VALUE,
             MIMPID => MIMPID_VALUE,
@@ -229,12 +223,9 @@ impl Csrs {
             pmp::PMPCFG0..=pmp::PMPCFG3 | pmp::PMPADDR0..=pmp::PMPADDR15 => {
                 self.pmp.write(addr, value).map_err(Refused::Undefined)?;
             }
-            MPCER => self.counter.events_set(value, now).map_err(Refused::Unmodelled)?,
-            MPCMR => self.counter.mode_set(value, now),
-            MPCCR => self.counter.write(value, now),
-            UPCER => self.user_counter.events_set(value, now).map_err(Refused::Unmodelled)?,
-            UPCMR => self.user_counter.mode_set(value, now),
-            UPCCR => self.user_counter.write(value, now),
+            MPCER | UPCER => self.counter.events_set(value, now).map_err(Refused::Unmodelled)?,
+            MPCMR | UPCMR => self.counter.mode_set(value, now),
+            MPCCR | UPCCR => self.counter.write(value, now),
             // "if write/set/clear operation is attempted on any of the CSRs
             // which are read-only (RO) [...] the CPU will generate illegal
             // instruction exception".

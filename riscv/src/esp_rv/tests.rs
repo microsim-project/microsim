@@ -454,7 +454,7 @@ fn the_counter_saturates_or_wraps() {
 /// The manual does not list the CSRs 0x800 to 0x802. The ESP32-C3's boot ROM
 /// counts cycles with them, and ESP-IDF's `rv_utils.h` reads 0x802 in U-mode.
 #[test]
-fn a_second_counter_is_open_to_u_mode() {
+fn the_performance_counter_is_open_to_u_mode() {
     let machine = run(asm!(
         "
         csrwi 0x800, 1
@@ -479,9 +479,9 @@ fn a_second_counter_is_open_to_u_mode() {
     assert_eq!(machine.cpu.x(A2) - machine.cpu.x(A1), 2);
     // The write of the counter ends its own cycle.
     assert_eq!(machine.cpu.x(A3), 1);
-    // The other counter has nothing to count.
-    let machine = run(asm!("csrwi 0x800, 1\ncsrwi 0x801, 1\nnop\ncsrr a1, 0x7e2\nj ."));
-    assert_eq!(machine.cpu.x(A1), 0);
+    // It is the one that mpccr has.
+    let machine = run(asm!("csrwi 0x800, 1\ncsrwi 0x802, 0\nnop\ncsrr a1, 0x7e2\nj ."));
+    assert_eq!(machine.cpu.x(A1), 2);
 }
 
 /// They take a model of the pipeline.
