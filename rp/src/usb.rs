@@ -37,8 +37,10 @@
 //! both lines down with PULLDOWN_EN of SIE_CTRL, and is on the bus from then
 //! on. SPEED of SIE_STATUS says what device is there. A write of 1 to it clears
 //! HOST_CONN_DIS alone, as TinyUSB reads the speed after that. The host resets
-//! a device as it attaches, and with RESET_BUS. It wakes no suspended device: a
-//! frame sent to one is a finding of the device.
+//! a device 100 ms after that attaches, for 50 ms, and with RESET_BUS, and has
+//! its speed in SPEED after the reset. RESUME of SIE_CTRL wakes a suspended
+//! bus. A frame sent to a suspended device without that is a finding of the
+//! device.
 //!
 //! START_TRANS starts a transfer of EPx, which reads its registers in the
 //! DPSRAM from then on. So an AVAILABLE is only too early while a transfer goes
@@ -85,7 +87,7 @@
 //! - PREAMBLE_EN of SIE_CTRL and INTEP_PREAMBLE of ADDR_ENDP1 to ADDR_ENDP15,
 //!   for a low-speed device behind a hub
 //! - VBUS_EN of SIE_CTRL, to switch VBUS by a pin
-//! - remote wakeup (RESUME of SIE_CTRL) while the bus is not suspended
+//! - RESUME of SIE_CTRL while the bus is not suspended
 //! - the overrides of the PHY, a read of its pins in USBPHY_DIRECT, its weaker
 //!   pull-up (RPU_OPT) and the direct drive of its pins
 //! - VBUS detection by a pin
@@ -104,35 +106,30 @@
 // SIE_CTRL clears itself (the model: at once), and what it does if the bus is
 // not suspended, whether a hung controller sets a bit of SIE_STATUS for the
 // corrupted ACK or answers EP_ABORT (the model: neither), in host mode whether
-// the host resets a device by itself as it attaches (the model: yes, as
-// TinyUSB never sets RESET_BUS and a device answers nothing before a reset),
-// for how long it drives a reset (the model: 10 ms) and whether RESET_BUS
-// reads as 1 for that time (the model: no), how long after a device attaches
-// SPEED says so (the model: 2.5 µs), whether the frame number of SOF_WR is
-// that of the next frame (the model: yes), whether a keep-alive counts as a
-// frame (the model: no), and whether the host drives the resume on after a
-// remote wakeup (the model: no). Of the host's transfers, whether the buffer
+// a reset, a suspend and a resume raise HOST_CONN_DIS as they change SPEED (the
+// model: yes, by table 439), whether a keep-alive counts as a frame (the model:
+// no), and whether the host drives the resume on after a remote wakeup (the
+// model: no). Of the host's transfers, whether the buffer
 // selector goes back to buffer 0 with START_TRANS (the model: yes, as erratum
 // RP2040-E4 has the wrong half only for transfers of several packets, and
 // TinyUSB relies on it), whether it does with bit 12 of the buffer control
 // register (the model: no, as table 417 has that for a device only), whether a
 // buffer whose status went to the wrong half is used again (the model: no),
 // what follows RX_TIMEOUT, a CRC error or a bit stuffing error (the model: the
-// transfer ends), whether the host acknowledges data with the wrong PID (the
-// model: yes, and it tries again, by USB 2.0 section 8.6.4) and what a STALL
-// leaves in the buffer control register (the model: STALL, without AVAILABLE
-// and a length). Of the interrupt endpoints that the host polls, whether they
-// are polled while a transfer of EPx goes on (the model: yes, between its
-// transactions and before them in a frame, though section 4.1.2.9 has it "when
-// there are no software controlled transactions taking place"), whether the
-// first poll is in the first frame (the model: yes), whether a poll without a
-// buffer counts for the interval (the model: yes), and whether a NAK sets
-// NAK_REC, a last buffer TRANS_COMPLETE and an error none but its own bit (the
-// model: yes). Of an isochronous endpoint, whether an IN has the data PID of
-// its buffer control register (the model: yes), whether an IN ends with a
-// status phase (the model: yes, though section 4.1.2.8.2 has it "go to idle",
-// as its buffer would never be free again otherwise), and whether data with an
-// error uses up the buffer (the model: no).
+// transfer ends), and what a STALL of an OUT leaves in the buffer control
+// register (the model: neither AVAILABLE nor a length). Of the interrupt
+// endpoints that the host polls, whether they are polled while a transfer of
+// EPx goes on (the model: yes, between its transactions and before them in a
+// frame, though section 4.1.2.9 has it "when there are no software controlled
+// transactions taking place"), whether the first poll is in the first frame
+// (the model: yes), whether a poll without a buffer counts for the interval
+// (the model: yes), and whether a STALL, an ACK and data with the wrong PID set
+// their bits of SIE_STATUS (the model: yes). Of an isochronous endpoint,
+// whether an IN has the data PID of its buffer control register (the model:
+// yes), whether an IN ends with a status phase (the model: yes, though section
+// 4.1.2.8.2 has it "go to idle", as its buffer would never be free again
+// otherwise), and whether data with an error uses up the buffer (the model:
+// no).
 
 use microsim_core::peripheral::task::Registers;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
@@ -426,14 +423,16 @@ pub(crate) struct Usb {
     /// The number of the last frame, and in host mode that of the next.
     frame: u16,
     frame_next: u16,
-    /// The device on the host's bus.
+    /// The device on the host's bus, once the host has reset it, and what SPEED
+    /// of SIE_STATUS says.
     speed: Option<Speed>,
+    speed_shown: Option<Speed>,
     /// The host is to reset the bus, or does.
     resets_bus: bool,
     /// The bus is suspended, whatever firmware has cleared of SIE_STATUS.
     suspended: bool,
     /// Firmware has set RESUME of SIE_CTRL, and the device is to wake the host
-    /// or does.
+    /// or does, or the host the bus.
     wakes: bool,
     /// It has met erratum RP2040-E15, and "must be reset".
     hung: bool,
@@ -490,6 +489,7 @@ impl Usb {
             frame: 0,
             frame_next: 0,
             speed: None,
+            speed_shown: None,
             resets_bus: false,
             suspended: false,
             wakes: false,
@@ -626,7 +626,7 @@ impl Usb {
 
     fn detached(&mut self) {
         (self.suspended, self.wakes) = (false, false);
-        (self.speed, self.resets_bus) = (None, false);
+        (self.speed, self.speed_shown, self.resets_bus) = (None, None, false);
         self.transfer = None;
         if self.status & CONNECTED != 0 {
             self.status &= !CONNECTED;
@@ -660,15 +660,28 @@ impl Usb {
     }
 
     /// A device has attached to the host at `speed`, or detached.
+    ///
+    /// After a reset the device attaches anew.
     fn speed_set(&mut self, speed: Option<Speed>) {
         self.speed = speed;
-        self.resets_bus = false;
-        self.suspended = false;
+        (self.resets_bus, self.suspended, self.wakes) = (false, false, false);
         self.transfer = None;
         self.buffers.poll_end();
+        self.speed_follow();
+    }
+
+    /// Have SPEED of SIE_STATUS as the bus is. It has the speed of the device
+    /// but for while the host resets, suspends or resumes the bus, as on an
+    /// RP2040 B1.
+    fn speed_follow(&mut self) {
+        let hidden = self.resets_bus || self.suspended || self.wakes;
+        let shown = self.speed.filter(|_| !hidden);
         // "raised when a device is connected or disconnected (i.e. when
         // SIE_STATUS.SPEED changes)"
-        self.latched |= INT_HOST_CONN_DIS;
+        if shown != self.speed_shown {
+            self.speed_shown = shown;
+            self.latched |= INT_HOST_CONN_DIS;
+        }
     }
 
     /// "Host and device will go into suspend if neither Keep Alive / SOF frames
@@ -676,12 +689,28 @@ impl Usb {
     fn host_suspend(&mut self) {
         self.suspended = true;
         self.status |= SUSPENDED;
+        self.speed_follow();
     }
 
     /// "Host: Device has initiated a remote resume" (table 425).
     fn host_resume(&mut self) {
         self.suspended = false;
         self.status |= RESUME;
+        self.speed_follow();
+    }
+
+    /// The host itself has ended the suspend of the bus, or begins to.
+    /// SUSPENDED is clear then, as on an RP2040 B1.
+    fn host_awake(&mut self) {
+        self.suspended = false;
+        self.status &= !SUSPENDED;
+        self.speed_follow();
+    }
+
+    /// The host has resumed the bus.
+    fn host_woken(&mut self) {
+        self.wakes = false;
+        self.speed_follow();
     }
 
     /// Whether the host starts frames on a bus at `speed`.
@@ -705,11 +734,11 @@ impl Usb {
             return Err(what);
         }
         if value & WAKE != 0 {
-            if self.is_host() {
-                return Err("RESUME of SIE_CTRL in host mode");
-            }
             if !self.suspended {
-                return Err("remote wakeup (RESUME) on a USB that is not suspended");
+                return Err(match self.is_host() {
+                    true => "a resume of the bus (RESUME) that is not suspended",
+                    false => "remote wakeup (RESUME) on a USB that is not suspended",
+                });
             }
             self.wakes = true;
         }
@@ -718,6 +747,7 @@ impl Usb {
                 return Err("a reset of the bus (RESET_BUS) without a USB device");
             }
             self.resets_bus = true;
+            self.speed_follow();
         }
         let kept = value & !SELF_CLEARING;
         if kept != self.sie_ctrl {
@@ -843,7 +873,7 @@ impl Usb {
         let [dp, dm] = self.wires.connection.levels(cx.nets, cx.time());
         let high = |level, bit: u32| if level == Level::High { bit } else { 0 };
         let lines = if self.role().is_some() { high(dp, 1 << 2) | high(dm, 1 << 3) } else { 0 };
-        let speed = match self.speed {
+        let speed = match self.speed_shown {
             None => 0,
             Some(Speed::Low) => LOW_SPEED,
             Some(Speed::Full) => FULL_SPEED,
@@ -940,7 +970,12 @@ impl Block for Usb {
                 return unmodelled("the USB controller with timings for simulation (SIM_TIMING)");
             }
             MAIN_CTRL => new.main_ctrl = value & (HOST_NDEVICE | CONTROLLER_EN),
-            SOF_WR => new.frame_next = value as u16 & FRAME,
+            // SOF_RD has the number at once, and the next frame the one after
+            // it, as on an RP2040 B1.
+            SOF_WR => {
+                new.frame = value as u16 & FRAME;
+                new.frame_next = (new.frame + 1) & FRAME;
+            }
             SIE_CTRL => new.sie_ctrl_write(value, cx.time()).or_else(unmodelled)?,
             SIE_STATUS => {
                 new.status &= !value;

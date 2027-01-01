@@ -108,7 +108,7 @@ pub(super) fn hosting(speed: Speed, replies: impl IntoIterator<Item = Reply>) ->
         }
     });
     // It has been reset by then, and is in the middle of a frame.
-    bench.wait(Time::from_us(12_300));
+    bench.wait(Time::from_us(152_300));
     assert_eq!(bench.get(SIE_STATUS) & SPEED, if speed == Speed::Full { 2 } else { 1 } << 8);
     log.lock().unwrap().clear();
     (bench, log)
@@ -324,9 +324,15 @@ fn a_nak_has_the_host_try_again_after_a_while() {
 /// to idle". Table 417: bit 11 is "STALL received for host". Table 439: STALL
 /// is bit 10. TinyUSB takes the stall for "an alternative response" to
 /// BUFF_STATUS and TRANS_COMPLETE.
+///
+/// An IN left 0xe000 in the buffer control register on an RP2040 B1, of
+/// 0x6408, and not STALL.
 #[test]
 fn a_stall_ends_a_transfer() {
-    for (flags, control) in [(SEND_DATA, FULL), (RECEIVE_DATA, 0)] {
+    let in_control = LAST | DATA1;
+    for (flags, control, left) in
+        [(SEND_DATA, FULL, 0), (RECEIVE_DATA, in_control, FULL | in_control)]
+    {
         let (mut bench, _) = hosting(Speed::Full, [STALLED]);
         bench.put(EPX_CTRL, BULK);
         bench.put(EPX, control | AVAILABLE | 3);
@@ -334,7 +340,7 @@ fn a_stall_ends_a_transfer() {
         bench.wait(Time::from_us(100));
         assert_eq!(bench.get(INTR) & 1 << 10, 1 << 10);
         assert_eq!(bench.status(), STALL_REC);
-        assert_eq!(bench.word(EPX), STALL);
+        assert_eq!(bench.word(EPX), left);
         assert_eq!(bench.get(BUFF_STATUS), 0);
     }
 }
@@ -552,7 +558,7 @@ fn a_start_that_makes_no_sense_is_refused() {
         (START_TRANS, "START_TRANS without anything to send or receive"),
         (START_TRANS | SEND_DATA | RECEIVE_DATA, "with both SEND_DATA and RECEIVE_DATA"),
         (START_TRANS | STOP_TRANS | SEND_DATA, "START_TRANS and STOP_TRANS at once"),
-        (WAKE, "RESUME of SIE_CTRL in host mode"),
+        (WAKE, "a resume of the bus (RESUME) that is not suspended"),
     ] {
         let error = bench.refused(SIE_CTRL, HOST | flags);
         assert!(error.contains(what), "{error}");

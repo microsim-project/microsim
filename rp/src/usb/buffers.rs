@@ -520,8 +520,10 @@ impl Buffers {
                 dpsram[at..at + data.len()].copy_from_slice(data);
                 FULL | data.len() as u16
             }
-            End::Stalled => STALL as u16,
-            End::Failed => FULL,
+            // As measured on an RP2040 B1 for an IN: 0xe000, which has neither
+            // the length nor STALL.
+            End::Stalled if endpoint.is_out => 0,
+            End::Stalled | End::Failed => FULL,
         };
         let is_epx = endpoint.number == 0;
         let selected = usize::from(self.host_select);

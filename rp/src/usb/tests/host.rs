@@ -13,6 +13,9 @@ const HOST_RESUME: u32 = 1 << 1;
 /// SIE_CTRL (table 424) as TinyUSB has it, for either speed.
 const HOST: u32 = PULLDOWN_EN | SOF_EN | KEEP_ALIVE_EN | EP0_INT_1BUF;
 
+/// Well after the host has found and reset a device, which takes it 150 ms.
+const READY: Time = Time::from_us(150_500);
+
 /// A device on the pins of the host.
 struct Device {
     pull_up: DriverId,
@@ -90,6 +93,8 @@ impl Bench {
 /// HOST_CONN_DIS is "raised when a device is connected or disconnected", and
 /// "Cleared by writing to SIE_STATUS.SPEED". TinyUSB reads the speed after such
 /// a write (`hcd_port_speed_get`).
+///
+/// An RP2040 B1 had the speed about 3 µs after the reset that follows.
 #[test]
 fn a_device_that_attaches_or_detaches_changes_the_speed() {
     for (speed, code) in [(Speed::Low, 0b01), (Speed::Full, 0b10)] {
@@ -98,12 +103,14 @@ fn a_device_that_attaches_or_detaches_changes_the_speed() {
         assert_eq!(bench.speed(), 0);
         assert!(!bench.interrupted());
         let device = bench.plug(speed);
-        bench.wait(Time::from_us(5));
+        bench.wait(Time::from_ms(150));
+        assert_eq!(bench.speed(), 0);
+        assert!(!bench.interrupted());
+        bench.wait(Time::from_us(10));
         assert_eq!(bench.speed(), code);
         assert!(bench.interrupted());
         bench.set(SIE_STATUS + CLEAR, SPEED);
         assert_eq!((bench.speed(), bench.get(INTS)), (code, 0));
-        // It goes 12 ms later, after its reset.
         bench.wait(Time::from_ms(12));
         assert_eq!((bench.speed(), bench.get(INTS)), (code, 0));
         bench.unplug(&device);
@@ -112,7 +119,7 @@ fn a_device_that_attaches_or_detaches_changes_the_speed() {
         assert_eq!(bench.get(INTS), INT_HOST_CONN_DIS);
         bench.set(SIE_STATUS, SPEED);
         bench.plug(speed);
-        bench.wait(Time::from_us(5));
+        bench.wait(READY);
         assert_eq!(bench.speed(), code);
     }
 }
@@ -128,7 +135,7 @@ fn a_bouncing_contact_is_no_device() {
     bench.wait(Time::from_us(5));
     assert_eq!((bench.speed(), bench.get(INTR)), (0, 0));
     let device = bench.plug(Speed::Full);
-    bench.wait(Time::from_ms(12));
+    bench.wait(READY);
     bench.set(SIE_STATUS, SPEED);
     bench.get(SOF_RD);
     bench.unplug(&device);
@@ -143,10 +150,14 @@ fn a_bouncing_contact_is_no_device() {
 fn a_device_may_detach_during_a_reset() {
     let mut bench = Bench::hosting();
     let device = bench.plug(Speed::Full);
-    bench.wait(Time::from_ms(5));
+    bench.wait(Time::from_ms(120));
     bench.unplug(&device);
-    bench.wait(Time::from_ms(6));
-    assert_eq!(bench.speed(), 0);
+    bench.wait(Time::from_ms(40));
+    assert_eq!((bench.speed(), bench.get(INTR)), (0, 0));
+    // The next one is found.
+    bench.plug(Speed::Full);
+    bench.wait(READY);
+    assert_eq!(bench.speed(), 0b10);
 }
 
 /// Section 4.1.2.9: "In Full Speed mode this is done by sending a SOF (start of
@@ -154,13 +165,17 @@ fn a_device_may_detach_during_a_reset() {
 /// number, and "the host will increment the frame number by 1 each time".
 /// Table 423: SOF_RD has "the last SOF sent by the host". Table 439: HOST_SOF
 /// is "Cleared by reading SOF_RD".
+///
+/// On an RP2040 B1 SOF_RD had the number of SOF_WR at once, and the next frame
+/// the one after it.
 #[test]
 fn the_host_starts_a_frame_each_millisecond() {
     let mut bench = Bench::hosting();
     // The numbers have 11 bits.
-    bench.set(SOF_WR, 0x7FE);
+    bench.set(SOF_WR, 0x7FD);
+    assert_eq!(bench.get(SOF_RD), 0x7FD);
     let device = bench.plug(Speed::Full);
-    bench.wait(Time::from_us(14_500));
+    bench.wait(Time::from_us(154_500));
     let frames = device.frames();
     let numbers: Vec<u16> = frames.iter().map(|(_, number)| *number).collect();
     assert_eq!(numbers, [0x7FE, 0x7FF, 0, 1]);
@@ -181,48 +196,61 @@ fn the_host_starts_a_frame_each_millisecond() {
 fn a_keep_alive_holds_a_low_speed_device_awake() {
     let mut bench = Bench::hosting();
     let device = bench.plug(Speed::Low);
-    bench.wait(Time::from_ms(20));
-    assert_eq!(device.heard(), [Event::Reset]);
+    bench.wait(Time::from_ms(160));
+    // It hears nothing before the host resets it.
+    assert_eq!(device.heard(), [Event::Suspend, Event::Reset]);
     assert_eq!(bench.get(INTR) & INT_HOST_SOF, 0);
     // SOF_EN is not for this speed.
     bench.set(SIE_CTRL, HOST & !KEEP_ALIVE_EN);
     bench.wait(Time::from_ms(5));
-    assert_eq!(device.heard(), [Event::Reset, Event::Suspend]);
+    assert_eq!(device.heard(), [Event::Suspend, Event::Reset, Event::Suspend]);
 }
 
-/// Table 424: RESET_BUS is "Host: Reset bus", and clears itself. The device's
-/// transceiver checks that it lasts for 10 ms (USB 2.0 section 7.1.7.5).
+/// Table 424: RESET_BUS is "Host: Reset bus", and clears itself.
 ///
-/// The datasheet does not say that the host resets a device that attaches. But
-/// TinyUSB talks to devices without RESET_BUS, and USB 2.0 section 9.1.1.3 has
-/// them ignore the host until it has reset them.
+/// The datasheet does not say that the host resets a device that attaches, nor
+/// for how long. An RP2040 B1 did so 100 ms after it found a keyboard, for 50
+/// ms, and for the same time with RESET_BUS. SPEED was 0 meanwhile.
 #[test]
 fn the_host_resets_a_device_as_it_attaches_and_on_request() {
     let mut bench = Bench::hosting();
     let device = bench.plug(Speed::Full);
-    bench.wait(Time::from_us(10_500));
-    assert_eq!(device.heard(), [Event::Reset]);
+    let lines = |bench: &mut Bench| bench.get(SIE_STATUS) >> 2 & 3;
+    bench.wait(Time::from_us(99_990));
+    assert_eq!(lines(&mut bench), 0b01);
+    bench.wait(Time::from_us(20));
+    assert_eq!(lines(&mut bench), 0);
+    bench.wait(Time::from_us(49_980));
+    assert_eq!(lines(&mut bench), 0);
+    bench.wait(Time::from_us(20));
+    assert_eq!((lines(&mut bench), bench.speed()), (0b01, 0b10));
     bench.set(SIE_CTRL + SET, RESET_BUS);
-    assert_eq!(bench.get(SIE_CTRL), HOST);
+    assert_eq!((bench.get(SIE_CTRL), bench.speed()), (HOST, 0));
     bench.wait(Time::from_us(1));
-    assert_eq!(bench.get(SIE_STATUS) >> 2 & 3, 0);
-    bench.wait(Time::from_us(11_500));
-    let frame = Event::Packet(Ok(Packet::Sof { frame: 0 }));
-    assert_eq!(device.heard(), [Event::Reset, Event::Reset, frame]);
-    assert_eq!(bench.speed(), 0b10);
+    assert_eq!(lines(&mut bench), 0);
+    bench.wait(Time::from_us(49_990));
+    assert_eq!((lines(&mut bench), bench.speed()), (0, 0));
+    bench.wait(Time::from_us(20));
+    assert_eq!((lines(&mut bench), bench.speed()), (0b01, 0b10));
+    // The first frame comes a millisecond later.
+    bench.wait(Time::from_us(900));
+    assert_eq!(device.heard(), [Event::Suspend, Event::Reset, Event::Reset]);
+    bench.wait(Time::from_us(200));
+    assert_eq!(device.frames().len(), 1);
 }
 
 /// Table 425: SUSPENDED is "Valid for device and host. Host and device will go
-/// into suspend if neither Keep Alive / SOF frames are enabled".
+/// into suspend if neither Keep Alive / SOF frames are enabled". On an RP2040
+/// B1 SPEED was 0 from then on.
 #[test]
 fn a_bus_without_frames_suspends() {
     let mut bench = Bench::hosting();
     let device = bench.plug(Speed::Full);
-    bench.wait(Time::from_ms(12));
+    bench.wait(Time::from_ms(152));
     bench.set(SIE_CTRL + CLEAR, SOF_EN);
     assert_eq!(bench.get(SIE_STATUS) & SUSPENDED, 0);
     bench.wait(Time::from_ms(4));
-    assert_eq!(bench.get(SIE_STATUS) & SUSPENDED, SUSPENDED);
+    assert_eq!(bench.get(SIE_STATUS) & (SUSPENDED | SPEED), SUSPENDED);
     assert_eq!(device.heard().last(), Some(&Event::Suspend));
     bench.set(SIE_STATUS, SUSPENDED);
     assert_eq!(bench.get(SIE_STATUS) & SUSPENDED, 0);
@@ -236,6 +264,34 @@ fn a_bus_without_frames_suspends() {
     assert_eq!(bench.get(SIE_STATUS) & SUSPENDED, SUSPENDED);
 }
 
+/// Table 424: RESUME is "Device: Remote wakeup. Device can initiate its own
+/// resume after suspend.", but an RP2040 B1 resumed the bus with it as a host.
+/// The lines were in the K state for 20 ms. SUSPENDED was clear from the start
+/// of that, and SPEED came back after it.
+#[test]
+fn the_host_resumes_a_suspended_bus_on_request() {
+    let mut bench = Bench::hosting();
+    let device = bench.plug(Speed::Full);
+    bench.wait(Time::from_ms(152));
+    let error = bench.refused(SIE_CTRL, HOST | WAKE);
+    assert!(error.contains("a resume of the bus (RESUME) that is not suspended"), "{error}");
+    bench.set(SIE_CTRL + CLEAR, SOF_EN);
+    bench.wait(Time::from_ms(5));
+    bench.set(SIE_CTRL + SET, SOF_EN | WAKE);
+    bench.wait(Time::from_us(10));
+    // K is DM high.
+    let of_bus = SUSPENDED | SPEED | 3 << 2;
+    assert_eq!(bench.get(SIE_STATUS) & of_bus, 0b10 << 2);
+    bench.wait(Time::from_us(19_980));
+    assert_eq!(bench.get(SIE_STATUS) & of_bus, 0b10 << 2);
+    bench.wait(Time::from_us(30));
+    assert_eq!(bench.get(SIE_STATUS) & of_bus, 0b10 << 8 | 0b01 << 2);
+    let frames = device.frames().len();
+    bench.wait(Time::from_ms(3));
+    assert_eq!(device.frames().len(), frames + 3);
+    assert!(device.heard().contains(&Event::Resume));
+}
+
 /// Table 425: RESUME is "Host: Device has initiated a remote resume". Table
 /// 439: HOST_RESUME is "raised when a device wakes up the host", and "Cleared
 /// by writing to SIE_STATUS.RESUME".
@@ -243,7 +299,7 @@ fn a_bus_without_frames_suspends() {
 fn a_remote_wakeup_sets_resume() {
     let mut bench = Bench::hosting();
     bench.plug(Speed::Full);
-    bench.wait(Time::from_ms(12));
+    bench.wait(Time::from_ms(152));
     bench.set(SIE_CTRL + CLEAR, SOF_EN);
     bench.wait(Time::from_ms(7));
     let [dp, dm] = bench.pads();
@@ -314,7 +370,7 @@ fn a_frame_with_a_system_clock_too_slow_for_usb_is_a_finding() {
     bench.chip.sim.allow(FindingKind::Erratum);
     bench.chip.write(CLK_SYS_CTRL, Size::Word, 0).unwrap();
     bench.plug(Speed::Full);
-    bench.wait(Time::from_ms(10));
+    bench.wait(Time::from_ms(150));
     assert_eq!(bench.findings(FindingKind::Erratum), 0);
     bench.wait(Time::from_ms(2));
     assert_eq!(bench.findings(FindingKind::Erratum), 1);

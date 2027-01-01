@@ -82,11 +82,11 @@ What changes for users of `microsim-rp`.
 - RP2040: the USB device's isochronous endpoints and its remote wakeup are
   modelled. They were faults.
 - RP2040: the USB controller can be a host. It pulls the lines down, tells of a
-  full-speed or low-speed device that attaches or detaches, resets it and sends
-  it frames. It does the transfers that START_TRANS starts, with a finding if
-  that comes too soon after the other bits, and polls the interrupt endpoints of
-  INT_EP_CTRL. Low-speed devices behind a hub are a fault. Before, host mode was
-  one.
+  full-speed or low-speed device that attaches or detaches, resets it for 50 ms
+  as it attaches, sends it frames and resumes it after a suspend. It does the
+  transfers that START_TRANS starts, with a finding if that comes too soon after
+  the other bits, and polls the interrupt endpoints of INT_EP_CTRL. Low-speed
+  devices behind a hub are a fault. Before, host mode was one.
 - RP2040: a corrupted ACK hangs the USB controller until RESETS resets it, and
   is a finding of the kind `Erratum` (RP2040-E15). It was a fault.
 - Adds the RP2350 with the first of its cores, a Cortex-M33 or a Hazard3, in

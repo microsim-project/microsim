@@ -23,9 +23,21 @@ const CONNECT: Time = Time::from_ns(2500);
 /// TDDIS, of 2 to 2.5 µs (the same).
 const DISCONNECT: Time = Time::from_us(2);
 
-/// How long the host resets the bus for: TDRST, of 10 to 20 ms (USB 2.0 table
-/// 7-13). The RP2040 datasheet does not say.
-const RESET: Time = Time::from_ms(10);
+/// How long the host waits after it finds a device before it resets the bus,
+/// which the RP2040 datasheet does not tell of.
+///
+/// An RP2040 B1 waited 100 ms for a keyboard and 99.0 ms for a mouse.
+const SETTLE: Time = Time::from_ms(100);
+
+/// How long the host resets the bus for, which the datasheet does not say.
+///
+/// An RP2040 B1 did for 50 ms with RESET_BUS, and as it found a keyboard. As it
+/// found a mouse it was 25.4 ms, which is not explained.
+const RESET: Time = Time::from_ms(50);
+
+/// How long the host resumes the bus for, which the datasheet does not say: as
+/// measured on an RP2040 B1.
+const WAKE: Time = Time::from_ms(20);
 
 /// The time from one start of frame to the next: they are "transmitted every 1
 /// ms" (section 4.1.2.8.4).
@@ -53,7 +65,6 @@ pub(super) async fn run(cx: Cx<Controller>, wires: Wires) {
     cx.clocks(1).await;
     loop {
         let speed = connected(cx, wires).await;
-        act(cx, |usb| usb.speed_set(Some(speed)));
         let either: [Part; 2] =
             [Box::pin(disconnected(cx, wires)), Box::pin(serve(cx, wires, speed))];
         first(either).await;
@@ -106,6 +117,7 @@ async fn disconnected(cx: Cx<Controller>, wires: Wires) {
 enum Next {
     Frame,
     Reset,
+    Resume,
     Transaction(Transaction),
     Event(Event),
 }
@@ -137,9 +149,9 @@ impl Transaction {
 /// Talk to the device at `speed`. Returns if a reset finds it gone.
 async fn serve(cx: Cx<Controller>, wires: Wires, speed: Speed) {
     let mut bus = Transceiver::connect(cx, wires.connection.with_speed(speed), Role::Host);
-    // The model's choice: the datasheet has no word on it. TinyUSB sends the
-    // first request to a device without a reset by RESET_BUS, and a device
-    // takes none before a reset (USB 2.0 section 9.1.1.3).
+    // The datasheet has no word on this reset, which an RP2040 B1 does. TinyUSB
+    // relies on it, and waits for SPEED, which says so after it.
+    Context::delay(&cx, SETTLE).await;
     act(cx, |usb| usb.resets_bus = true);
     let mut frame = Context::now(&cx) + FRAME;
     loop {
@@ -150,16 +162,18 @@ async fn serve(cx: Cx<Controller>, wires: Wires, speed: Speed) {
             }
             Next::Reset => {
                 bus.reset_send(RESET).await;
-                act(cx, |usb| {
-                    usb.resets_bus = false;
-                    usb.suspended = false;
-                    usb.buffers.poll_end();
-                });
                 // The device's pull-up acts at once, if it is still there.
-                Context::delay(&cx, DISCONNECT).await;
+                Context::delay(&cx, CONNECT).await;
                 if levels(cx, wires) == [false, false] {
                     return;
                 }
+                act(cx, |usb| usb.speed_set(Some(speed)));
+                frame = Context::now(&cx) + FRAME;
+            }
+            Next::Resume => {
+                act(cx, Usb::host_awake);
+                bus.resume_send(WAKE).await;
+                act(cx, Usb::host_woken);
                 frame = Context::now(&cx) + FRAME;
             }
             Next::Transaction(due) => {
@@ -184,12 +198,17 @@ async fn serve(cx: Cx<Controller>, wires: Wires, speed: Speed) {
 
 /// Wait for what the host does next, with the next frame due at `frame`.
 async fn next(cx: Cx<Controller>, bus: &mut Bus, speed: Speed, frame: Time) -> Next {
-    let (mut event, mut due) = (None, None);
+    let (mut event, mut due, mut asked) = (None, None, None);
     let which = {
-        let resets = async {
+        let asks = async {
             loop {
                 let written = cx.written();
-                if cx.regs(|controller| controller.usb.block.resets_bus) {
+                asked = cx.regs(|controller| match &controller.usb.block {
+                    usb if usb.resets_bus => Some(Next::Reset),
+                    usb if usb.wakes => Some(Next::Resume),
+                    _ => None,
+                });
+                if asked.is_some() {
                     return;
                 }
                 written.await;
@@ -198,15 +217,17 @@ async fn next(cx: Cx<Controller>, bus: &mut Bus, speed: Speed, frame: Time) -> N
         let hears = async { event = Some(bus.next_event().await) };
         let starts = async { due = Some(transaction_due(cx, speed, frame).await) };
         let any: [Part; 4] = [
-            Box::pin(resets),
+            Box::pin(asks),
             Box::pin(Context::until(&cx, frame)),
             Box::pin(starts),
             Box::pin(hears),
         ];
         first(any).await.0
     };
+    if let Some(asked) = asked {
+        return asked;
+    }
     match (which, due, event) {
-        (0, ..) => Next::Reset,
         (_, Some(due), _) => Next::Transaction(due),
         (_, _, Some(event)) => Next::Event(event),
         _ => Next::Frame,
@@ -340,13 +361,15 @@ async fn transaction(
 }
 
 /// The transaction has ended, with `status` for SIE_STATUS.
+///
+/// The last buffer of an interrupt endpoint does not set TRANS_COMPLETE, as
+/// measured on an RP2040 B1.
 fn ends(cx: Cx<Controller>, due: Transaction, end: End, status: u32) {
     change(cx, |controller| {
         let usb = &mut controller.usb.block;
         usb.status_set(status);
         if let Transaction::Poll(_, buffer) = due {
-            let is_last = usb.buffers.host_complete(buffer, end, &mut controller.dpsram);
-            usb.status_set(if is_last && end != End::Stalled { TRANS_COMPLETE } else { 0 });
+            usb.buffers.host_complete(buffer, end, &mut controller.dpsram);
             return;
         }
         // STOP_TRANS or a write of the registers may have ended it.
@@ -371,14 +394,15 @@ fn ends(cx: Cx<Controller>, due: Transaction, end: End, status: u32) {
 }
 
 /// The transaction has failed, which ends the transfer. The next poll of an
-/// interrupt endpoint tries it again.
+/// interrupt endpoint tries it again, and sets nothing in SIE_STATUS, as
+/// measured on an RP2040 B1 for a poll without an answer.
 fn fails(cx: Cx<Controller>, due: Transaction, status: u32) {
+    if due.is_poll() {
+        return;
+    }
     change(cx, |controller| {
         let usb = &mut controller.usb.block;
         usb.status_set(status);
-        if due.is_poll() {
-            return;
-        }
         if let Some(buffer) = due.buffer().filter(Buffer::completes_on_failure) {
             usb.buffers.host_complete(buffer, End::Failed, &mut controller.dpsram);
         }
@@ -388,12 +412,16 @@ fn fails(cx: Cx<Controller>, due: Transaction, status: u32) {
 
 /// The transaction goes on the bus again, from `after` on, or with the next
 /// poll of an interrupt endpoint.
+///
+/// A NAK to a poll does not set NAK_REC: an RP2040 B1 did not while it polled a
+/// keyboard that had nothing to tell.
 fn again(cx: Cx<Controller>, due: Transaction, status: u32, after: Time) {
     act(cx, |usb| {
-        usb.status_set(status);
         if due.is_poll() {
+            usb.status_set(status & !NAK_REC);
             return;
         }
+        usb.status_set(status);
         usb.transfer = usb.transfer.filter(|transfer| !transfer.stops);
         if let Some(transfer) = &mut usb.transfer {
             (transfer.runs, transfer.after) = (false, after);
@@ -415,7 +443,7 @@ async fn frame_start(cx: Cx<Controller>, bus: &mut Bus, wires: Wires, speed: Spe
     if suspended {
         // A transceiver takes a bus for suspended until it hears it resume.
         *bus = Transceiver::connect(cx, wires.connection.with_speed(speed), Role::Host);
-        act(cx, |usb| usb.suspended = false);
+        act(cx, Usb::host_awake);
     }
     match speed {
         Speed::Full => {

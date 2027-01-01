@@ -50,6 +50,8 @@ fn polls(log: &Log) -> Vec<usize> {
 /// Section 4.1.2.9.4: "Interrupt endpoints are polled by the controller once a
 /// SOF packet has been sent", and with a NAK "nothing will happen". With data,
 /// BUFF_STATUS is set, for an IN "bit 2" (TinyUSB's `hw_handle_buff_status`).
+///
+/// On an RP2040 B1 neither NAK_REC nor TRANS_COMPLETE was set.
 #[test]
 fn an_interrupt_endpoint_is_polled_after_each_frame_until_it_has_data() {
     let (mut bench, log) = hosting(Speed::Full, [NAK, NAK, data_in(DataPid::Data1, b"key")]);
@@ -66,6 +68,7 @@ fn an_interrupt_endpoint_is_polled_after_each_frame_until_it_has_data() {
     assert_eq!(heard(&log)[2..], [sent(TokenPid::In, None), acked()]);
     assert!(bench.interrupted());
     assert_eq!(bench.get(BUFF_STATUS), 1 << 2);
+    assert_eq!(bench.status() & (NAK_REC | TRANS_COMPLETE), 0);
     assert_eq!(bench.word(control(1)), FULL | LAST | DATA1 | 3);
     assert_eq!(bench.unload(buffer(1), 3), b"key");
 }
@@ -180,12 +183,14 @@ fn an_interrupt_endpoint_can_name_the_wrong_buffer_after_a_transfer() {
 /// Section 4.1.2.9.4: "the transfer is dealt with the same as a normal IN or
 /// OUT transfer". USB 2.0 section 5.7.5: after an error the host tries again
 /// "at the next period".
+///
+/// On an RP2040 B1 a poll without an answer did not set RX_TIMEOUT.
 #[test]
 fn a_poll_without_an_answer_is_tried_again_and_a_stall_ends_it() {
     let (mut bench, log) = hosting(Speed::Full, [Reply::Nothing, STALLED]);
     bench.poll(1, 0, 0, LAST | AVAILABLE | 8);
     bench.wait(Time::from_ms(1));
-    assert_eq!(bench.status(), RX_TIMEOUT);
+    assert_eq!(bench.status(), 0);
     assert_eq!(bench.word(control(1)), LAST | AVAILABLE | 8);
     bench.wait(Time::from_ms(3));
     assert_eq!(bench.status(), STALL_REC);
