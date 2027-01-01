@@ -143,7 +143,9 @@ fn comp1_clocks_a_timer_through_etr() {
 /// level clears OCxREF until the next update event.
 #[test]
 fn comp1_clears_ocref() {
-    for (timer, pad, af) in [(TIM2, "PA0", 1), (TIM1, "PA8", 1), (TIM15, "PA2", 14)] {
+    for (timer, pad, af) in
+        [(TIM2, "PA0", 1), (TIM1, "PA8", 1), (TIM15, "PA2", 14), (TIM16, "PA6", 14)]
+    {
         let mut mcu = chip();
         timer.enable(&mut mcu);
         let net = alternate(&mut mcu, pad, af);

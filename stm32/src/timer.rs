@@ -2855,15 +2855,23 @@ fn source_nets(sources: &[(u32, TiSource)], cx: &mut Context) -> Vec<(u32, NetId
 }
 
 /// The inputs of the slave mode controller of the timer `name`, if it has one,
-/// whose channels read the signals `inputs`.
+/// whose channels read the signals `inputs`, and the one that clears OCxREF,
+/// which a timer without the controller may have too.
 fn slave_inputs(
     caps: &Capabilities,
     name: &str,
     inputs: &[NetId],
     cx: &mut Context,
 ) -> Vec<slave::Input> {
+    let clear = match caps.clear_input {
+        ClearInput::Signal => Some(clear_input_of(name)),
+        ClearInput::Named(signal) => Some(signal.to_owned()),
+        ClearInput::Selected(signals) => Some(signals[0].to_owned()),
+        _ => None,
+    };
+    let clear = clear.map(|signal| slave::Input::new(slave::Source::Clear, cx.signal(&signal)));
     if !caps.slave() {
-        return Vec::new();
+        return clear.into_iter().collect();
     }
     let internal = caps.internal_triggers().enumerate().filter_map(|(index, signal)| {
         Some(slave::Input::new(slave::Source::Internal(index), cx.signal(signal?)))
@@ -2877,15 +2885,7 @@ fn slave_inputs(
             if caps.external_trigger { external_trigger_of(name) } else { format!("{name}_ETR") };
         found.push(slave::Input::new(slave::Source::External, cx.signal(&signal)));
     }
-    let clear = match caps.clear_input {
-        ClearInput::Signal => Some(clear_input_of(name)),
-        ClearInput::Named(signal) => Some(signal.to_owned()),
-        ClearInput::Selected(signals) => Some(signals[0].to_owned()),
-        _ => None,
-    };
-    if let Some(signal) = clear {
-        found.push(slave::Input::new(slave::Source::Clear, cx.signal(&signal)));
-    }
+    found.extend(clear);
     found
 }
 

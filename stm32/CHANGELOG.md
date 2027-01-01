@@ -31,6 +31,8 @@ What changes for users of `microsim-stm32`.
   the PKA and OTFDEC1, with 128, 256 or 512 KiB of flash. What the entries below
   say of the STM32U545 holds for it, but for those of these peripherals and of
   the SHSI.
+- STM32U545: OC1CE of TIM16 and TIM17 clears OCREF, which was ignored without a
+  fault.
 - STM32U545: the core runs the FPU's arithmetic, which stopped the run before,
   and SYSCFG requests the FPU interrupt, IRQ 95, while one of FPSCR's flags
   that SYSCFG_FPUIMR enables is set.
