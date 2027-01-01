@@ -39,8 +39,7 @@ fn fault_of([stack, start, kind]: [u32; 3]) -> String {
 }
 
 /// Table 177: the image starts with its stack pointer and the first
-/// instruction. Table 4: SRAM 0 to 4 and SRAM X, of which SRAM 4 needs its
-/// clock. Section 7.5.3.1: a TrustZone
+/// instruction. Table 4: SRAM 0 to 4 and SRAM X. Section 7.5.3.1: a TrustZone
 /// enabled image starts in Secure state, which can read the SAU's registers.
 #[test]
 fn a_program_runs_from_flash_in_secure_state() {
@@ -349,6 +348,7 @@ fn a_peripheral_without_its_clock_or_in_reset_is_a_fault_that_names_it() {
         };
         let off = format!("while its clock is off (AHBCLKCTRL{register})");
         let others = [0x0CFF_E9FA, 0x0E47_FC07, 0x79FF_A1FE][register as usize] & !(1 << bit);
+        set(0x240, 1 << bit);
         let fault = set(0x220, others);
         assert!(fault.contains(name) && fault.contains(&off), "{fault}");
         let fault = set(0x220, 1 << bit);
@@ -365,10 +365,12 @@ fn a_peripheral_without_its_clock_or_in_reset_is_a_fault_that_names_it() {
 /// Tables 55 and 57: the clocks of SRAM 1 to 4 and of the USB's RAM are off
 /// after reset. Table 4 has the RAMs. SRAM 0 and SRAM X have no clock enable.
 ///
-/// The start-up code of NXP's SDK has its stack in SRAM 3 and pushes to it
-/// before it turns that clock on, so that the boot ROM has to leave it on.
+/// The boot ROM leaves those of SRAM 1 to 4 on, of which the manual says
+/// nothing. The start-up code of NXP's SDK has its stack in SRAM 3 and pushes
+/// to it before it turns that clock on, and the firmware of the Solo 2 has its
+/// data in SRAM 1 and 2 and its stack in SRAM 2 to 4 and turns none of them on.
 #[test]
-fn a_ram_without_its_clock_is_a_fault_until_it_is_turned_on() {
+fn a_ram_is_a_fault_while_its_clock_is_off() {
     let program = thumb_asm!(
         cpu = "cortex-m33",
         base = "0x0",
@@ -390,7 +392,7 @@ fn a_ram_without_its_clock_is_a_fault_until_it_is_turned_on() {
             b .
         "
     );
-    // It turns on the clock of the first RAM, and writes to the second.
+    // It writes to a register, and then to a RAM.
     let run = |register: u32, bit: u32, ram: u32| {
         let mut mcu = Standalone::new(config()).unwrap();
         mcu.load(&elf_parse(program, EM_ARM).unwrap()).unwrap();
@@ -400,22 +402,22 @@ fn a_ram_without_its_clock_is_a_fault_until_it_is_turned_on() {
         let stop = mcu.advance_to(Time::from_us(100));
         (word(&mcu, 0x2000_000C), stop)
     };
-    let banks = [(0x2001_0000, 3), (0x2002_FFFC, 4), (0x2004_3FFC, 6)];
+    let banks = [(0x2001_0000, 3), (0x2002_FFFC, 4), (0x2003_0000, 5), (0x2004_3FFC, 6)];
     for (ram, bit) in banks {
-        assert_eq!(run(0x4000_0220, 1 << bit, ram).1, Ok(Stop::Deadline), "{ram:#x}");
-        let (done, stop) = run(0x4000_0220, 0x78 & !(1 << bit), ram);
+        assert_eq!(run(0x4000_0220, 0, ram).1, Ok(Stop::Deadline), "{ram:#x}");
+        assert_eq!(run(0x4000_0240, 0x78 & !(1 << bit), ram).1, Ok(Stop::Deadline), "{ram:#x}");
+        let (done, stop) = run(0x4000_0240, 1 << bit, ram);
         assert_eq!(done, 1);
         let fault = stop.unwrap_err().to_string();
         assert!(fault.contains("a RAM whose clock is off in AHBCLKCTRL of SYSCON"), "{fault}");
         // At its Secure address too.
-        assert!(run(0x4000_0220, 0x78 & !(1 << bit), ram | 1 << 28).1.is_err());
+        assert!(run(0x4000_0240, 1 << bit, ram | 1 << 28).1.is_err());
     }
     assert_eq!(run(0x4000_0228, 1 << 6, 0x4010_0000).1, Ok(Stop::Deadline));
     assert!(run(0x4000_0220, 1 << 6, 0x4010_0000).1.is_err());
-    for ram in [0x2000_FFFC, 0x0400_0000, 0x2003_0000] {
-        assert_eq!(run(0x4000_0220, 0, ram).1, Ok(Stop::Deadline), "{ram:#x}");
+    for ram in [0x2000_FFFC, 0x0400_0000] {
+        assert_eq!(run(0x4000_0240, 0x78, ram).1, Ok(Stop::Deadline), "{ram:#x}");
     }
-    assert!(run(0x4000_0240, 1 << 5, 0x2003_0000).1.is_err());
 }
 
 /// Table 45: SRAM_CTRL2_RST. An access to a RAM in reset is a fault too, and so
@@ -442,7 +444,7 @@ fn a_ram_in_reset_or_code_in_one_without_its_clock_is_a_fault() {
     ));
     let fault = stop.unwrap_err().to_string();
     assert!(fault.contains("a RAM that PRESETCTRL of SYSCON holds in reset"), "{fault}");
-    let (_, stop) = run(thumb_asm!(
+    let program = thumb_asm!(
         cpu = "cortex-m33",
         base = "0x0",
         "
@@ -453,19 +455,25 @@ fn a_ram_in_reset_or_code_in_one_without_its_clock_is_a_fault() {
             ldr r0, =0x20010001
             bx r0
         "
-    ));
-    let fault = stop.unwrap_err().to_string();
+    );
+    let mut mcu = Standalone::new(config()).unwrap();
+    mcu.load(&elf_parse(program, EM_ARM).unwrap()).unwrap();
+    mcu.write(0x4000_0240, Size::Word, 1 << 3).unwrap();
+    let fault = mcu.advance_to(Time::from_us(100)).unwrap_err().to_string();
     assert!(fault.contains("a RAM whose clock is off in AHBCLKCTRL of SYSCON"), "{fault}");
 }
 
 /// Tables 45 to 47 and 55 to 57: the registers read back, and AHBCLKCTRL0 has
-/// FLASH and FMC set after reset, and SRAM_CTRL3 by the boot ROM. "only zero
+/// FLASH and FMC set after reset, and SRAM_CTRL1 to 4 by the boot ROM, which
+/// leaves ANALOG_CTRL of AHBCLKCTRL2 set too (section 11.3). "only zero
 /// should be written" to a reserved bit. Without its clock the flash would not
 /// run the program on.
 #[test]
 fn the_clock_and_reset_registers_read_back_and_refuse_reserved_bits() {
     let mut mcu = Standalone::new(config()).unwrap();
-    assert_eq!(mcu.read(0x4000_0200, Size::Word), Ok(0x1A0));
+    for (addr, value) in [(0x4000_0200, 0x1F8), (0x4000_0204, 0), (0x4000_0208, 1 << 27)] {
+        assert_eq!(mcu.read(addr, Size::Word), Ok(value), "{addr:#x}");
+    }
     for (first, value) in [(0x4000_0200, 0x0CFF_E9FA), (0x4000_0100, 0x0CFC_E87A)] {
         mcu.write(first, Size::Word, value).unwrap();
         assert_eq!(mcu.read(first, Size::Word), Ok(value));

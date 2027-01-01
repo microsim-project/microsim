@@ -209,6 +209,7 @@ fn what_the_manual_does_not_say_of_cpu1_is_a_fault() {
 fn cpu1_needs_an_aligned_vector_table_in_a_memory_that_it_can_read() {
     let fault = |table| {
         let mut b = chip();
+        b.write(SYSCON + 0x240, 1 << 3);
         b.write(CPUCFG, ENABLE);
         b.write(CPBOOT, table);
         let started = b.0.write(CPUCTRL, Size::Word, KEY | CLKEN);
