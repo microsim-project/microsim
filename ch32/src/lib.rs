@@ -16,7 +16,8 @@
 //! assert!(mcu.pad("PD6").is_ok());
 //! ```
 //!
-//! Sources: the CH32V003 Reference Manual V1.9 and the CH32V003 Datasheet V1.8.
+//! Sources: the CH32V003 Reference Manual V1.9, the CH32V003 Datasheet V1.8 and
+//! the QingKeV2 Debug Manual V1.0.
 
 use microsim_desc::Chip;
 

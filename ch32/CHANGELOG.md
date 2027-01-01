@@ -24,3 +24,6 @@ What changes for users of `microsim-ch32`.
 - CAPOV and CAPLVL have the timers' captures show an overflow and the level of
   the edge, and TIM1 captures the LSI with TIM1_IREMAP.
 - USART1 has its LIN, IrDA and smartcard modes.
+- The debug interface answers a debugger on PD1, SWIO, and gives it the debug
+  module's registers that work while the core runs. What needs the core to halt
+  is a fault.

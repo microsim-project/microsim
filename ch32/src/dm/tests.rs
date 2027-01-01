@@ -8,6 +8,8 @@ use microsim_core::sim::Time;
 use crate::ch32v003::{Config, device};
 use crate::testing::*;
 
+mod swio;
+
 /// PM table 6-6, hartinfo: two registers at 0xE000_0000 + 0x0F4.
 const DATA0: u32 = 0xE000_00F4;
 const DATA1: u32 = 0xE000_00F8;
@@ -52,18 +54,16 @@ fn a_write_narrower_than_a_word_is_refused() {
     assert_eq!(read(&mut mcu, DATA0), 0);
 }
 
-/// No document says which resets clear them.
+/// The QingKeV2 Debug Manual V1.0 ("DM"), table 3-4, has a reset of "the entire
+/// system other than the debug module".
+// TODO: measure on hardware whether every system reset is such.
 #[test]
-fn a_data_register_is_undefined_after_a_reset_until_it_is_written() {
+fn a_system_reset_leaves_the_data_registers_alone() {
     let mut mcu = chip();
     set(&mut mcu, DATA0, 1);
+    set(&mut mcu, DATA1, 2);
     mcu.reset(Reset::Software).unwrap();
-    for (register, name) in [(DATA0, "DATA0"), (DATA1, "DATA1")] {
-        let fault = mcu.read(register, Size::Word).unwrap_err().to_string();
-        assert!(fault.contains(name) && fault.contains("undefined"), "{fault}");
-        set(&mut mcu, register, 2);
-        assert_eq!(read(&mut mcu, register), 2);
-    }
+    assert_eq!([DATA0, DATA1].map(|register| read(&mut mcu, register)), [1, 2]);
 }
 
 /// ch32fun's DMSTATUS_SENTINEL, which it has read 0 with a debugger attached.
