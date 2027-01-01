@@ -10,8 +10,9 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use microsim_core::PeripheralFault;
-use microsim_core::peripheral::task::Registers as Behaviour;
+use microsim_core::peripheral::task::{Cx, Registers as Behaviour};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Signal, Size};
+use microsim_core::sim::Time;
 use microsim_desc::Peripheral as Description;
 
 use crate::system::Gate;
@@ -25,6 +26,14 @@ pub(crate) const WAKE: u32 = 1;
 
 /// The signal that asks the RTC controller for a reset.
 pub(crate) const RESET: u32 = 2;
+
+/// The signal that tells a peripheral that it is let out of a reset of its own.
+pub(crate) const RELEASED: u32 = 3;
+
+/// The first cycle of the chip at or after `time`.
+pub(crate) fn cycle_of<M: Model>(cx: &Cx<Block<M>>, time: Time) -> u64 {
+    cx.nets(|_, clock| clock.edge_at_or_after(time))
+}
 
 /// Why a model refuses an access.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -137,6 +146,11 @@ pub(crate) trait Model: Clone + Send + 'static {
         let _ = (cause, bus);
         self.clone_from(initial);
     }
+
+    /// Start to run, as a reset of the peripheral alone ends.
+    fn released(&mut self, bus: &mut BusCx) {
+        let _ = bus;
+    }
 }
 
 /// A peripheral on the bus: its model and the names of its registers.
@@ -205,6 +219,7 @@ impl<M: Model> Behaviour for Block<M> {
         match signal.number {
             WAKE => {}
             RESET => self.model.signal(signal.data, bus),
+            RELEASED => self.model.released(bus),
             _ => unreachable!("the peripherals have no other signal"),
         }
         Ok(())

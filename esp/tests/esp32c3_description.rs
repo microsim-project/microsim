@@ -133,7 +133,7 @@ fn the_esp32c3_matches_espressifs_svd_but_for_known_differences() {
 #[test]
 fn only_the_core_and_the_peripherals_without_a_model_are_unchecked() {
     let unchecked = device().unchecked();
-    for name in ["GPIO", "IO_MUX", "INTERRUPT_CORE0", "SYSTEM", "RTC_CNTL"] {
+    for name in ["GPIO", "IO_MUX", "INTERRUPT_CORE0", "SYSTEM", "RTC_CNTL", "SYSTIMER"] {
         assert!(!unchecked.contains(&format!("peripheral {name}")), "{name}");
     }
     // The registers that only the SVD or ESP-IDF has.

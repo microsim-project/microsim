@@ -6,7 +6,7 @@ use microsim_core::sim::Time;
 use microsim_core::sim::net::{Drive, Level};
 use microsim_esp::esp32c3::Standalone;
 
-use crate::chip::{Bus, DRAM, assert_refuses, bench, chip, idle, iram, level, pll_set};
+use crate::chip::{Bus, DRAM, assert_refuses, bench, chip, idle, iram, level, pll_set, wait};
 
 const RTC_CNTL: u32 = 0x6000_8000;
 const OPTIONS0: u32 = RTC_CNTL;
@@ -40,11 +40,6 @@ fn cause(mcu: &mut Standalone) -> u32 {
 fn time(mcu: &mut Standalone) -> u32 {
     mcu.set(TIME_UPDATE, 1 << 31);
     mcu.get(TIME_LOW0)
-}
-
-fn wait(mcu: &mut Standalone, time: Time) {
-    let end = mcu.sim.now() + time;
-    mcu.advance_to(end).unwrap();
 }
 
 /// Table 6.1-1: code 0x01.

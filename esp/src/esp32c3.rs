@@ -16,6 +16,7 @@
 //!   the peripherals and the interrupts of software
 //! - the RTC controller, with the resets, the clocks of the RTC and its timer,
 //!   and without sleep
+//! - the system timer
 //! - the internal I2C bus, by which the PLL is set up
 //!
 //! The others are on the bus without one: touching a register stops the run
@@ -58,6 +59,7 @@ use crate::io_mux::IoMux;
 use crate::pads::{self, PINS, Pads};
 use crate::rtc_cntl::{self, CHIP_EN, RtcCntl};
 use crate::system::{ENABLES, Gate, System};
+use crate::systimer::{self, Systimer};
 use crate::{Shared, rom};
 
 /// The family file.
@@ -392,6 +394,7 @@ impl Add<'_> {
             ["io_mux"] => self.model(place, IoMux::new(self.gpio), |_| async {}),
             ["system"] => self.model(place, System::new(self.gates.clone()), |_| async {}),
             ["ana_i2c"] => self.model(place, AnaI2c::new(), |_| async {}),
+            ["systimer"] => self.model(place, Systimer::new(source()?), systimer::run),
             ["rtc_cntl"] => {
                 self.model(place, RtcCntl::new(source()?, self.enable), rtc_cntl::run);
             }

@@ -28,6 +28,8 @@ mod rtc_cntl;
 mod signals;
 #[cfg(feature = "esp32c3")]
 mod system;
+#[cfg(feature = "esp32c3")]
+mod systimer;
 
 use microsim_desc::{Chip, Error};
 

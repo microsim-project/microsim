@@ -25,11 +25,11 @@
 // TODO: measure on hardware whether the CPU's performance counter stands still
 // then. Here it counts on.
 
-use microsim_core::peripheral::BusCx;
+use microsim_core::peripheral::{BusCx, Signal};
 use microsim_core::sim::Time;
 
 use crate::Shared;
-use crate::block::{Model, Refused};
+use crate::block::{Model, RELEASED, Refused};
 use crate::clocks::{Beat, Source, XTAL_HZ};
 
 const CPU_PERI_CLK_EN: u32 = 0x000;
@@ -194,7 +194,11 @@ impl System {
         self.resets[register] = value;
         for &(gate, address) in &self.gates {
             if gate.register == register && changed >> gate.bit & 1 != 0 {
-                bus.peripheral_reset(address, value >> gate.bit & 1 != 0);
+                let is_held = value >> gate.bit & 1 != 0;
+                bus.peripheral_reset(address, is_held);
+                if !is_held {
+                    bus.peripheral_signal(address, Signal { number: RELEASED, data: [0; 2] });
+                }
             }
         }
     }

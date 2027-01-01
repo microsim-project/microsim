@@ -52,7 +52,7 @@ use microsim_core::sim::net::{InputId, Level, NetId};
 use microsim_core::sim::{Time, first};
 
 use crate::Shared;
-use crate::block::{Block, Model, READ_ONLY, RESET, Refused, WRITE_ONLY, is_chip_reset};
+use crate::block::{Block, Model, READ_ONLY, RESET, Refused, WRITE_ONLY, cycle_of, is_chip_reset};
 use crate::clocks::{Beat, Counted, Source};
 
 const OPTIONS0: u32 = 0x000;
@@ -289,11 +289,6 @@ impl Cause {
         let data = [self as u32, length.as_ps() as u32];
         bus.peripheral_signal(rtc_cntl, Signal { number: RESET, data });
     }
-}
-
-/// The first cycle of the chip at or after `time`.
-fn cycle_of<M: Model>(cx: &Cx<Block<M>>, time: Time) -> u64 {
-    cx.nets(|_, clock| clock.edge_at_or_after(time))
 }
 
 #[derive(Clone)]

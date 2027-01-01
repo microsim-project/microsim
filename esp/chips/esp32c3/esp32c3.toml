@@ -217,6 +217,7 @@ checked = true
 kind = "systimer"
 base = 0x6002_3000
 size = 0x1000
+checked = true
 interrupts = { TARGET0 = 37, TARGET1 = 38, TARGET2 = 39 }
 
 [peripheral.TIMG0]

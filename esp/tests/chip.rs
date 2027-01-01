@@ -2,6 +2,7 @@
 
 use microsim_core::Fault;
 use microsim_core::peripheral::Size;
+use microsim_core::sim::Time;
 use microsim_core::sim::net::{DriverId, Electrical, Level};
 use microsim_esp::esp32c3::{Config, Standalone, device};
 use microsim_loader::{EM_RISCV, Segment, elf_parse};
@@ -88,6 +89,12 @@ pub fn bench(mcu: &mut Standalone, pad: &str) -> DriverId {
 pub fn assert_refuses<T: std::fmt::Debug>(result: Result<T, Fault>, what: &str) {
     let text = result.expect_err("the access is a fault").to_string();
     assert!(text.contains(what), "{text}");
+}
+
+/// Let `time` go by.
+pub fn wait(mcu: &mut Standalone, time: Time) {
+    let end = mcu.sim.now() + time;
+    mcu.advance_to(end).unwrap();
 }
 
 pub const ANA_I2C: u32 = 0x6000_E000;

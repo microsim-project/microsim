@@ -125,9 +125,10 @@ peripherals. The core's cycle counts are provisional.
 
 The [ESP32-C3][esp32c3], with its ESP-RISC-V CPU, the SRAM, the RTC memory, the
 interrupt matrix, and the GPIOs with the GPIO matrix, the IO MUX, their
-interrupts and the strapping pins. The clocks, with the PLL, the resets, CHIP_EN
-and the RTC controller without sleep have models too. No other peripheral has one
-yet, such as the timers, the UARTs and the flash controller.
+interrupts and the strapping pins. The clocks, with the PLL, the resets, CHIP_EN,
+the RTC controller without sleep and the system timer have models too. No other
+peripheral has one yet, such as the timer groups, the UARTs and the flash
+controller.
 
 It needs an image of its boot ROM, which Espressif has in the [releases of
 esp-rom-elfs][esp-rom] as `esp32c3_rev3_rom.elf` for revision v0.3, or a program in
