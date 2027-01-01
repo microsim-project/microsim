@@ -558,6 +558,12 @@ pub struct Part {
     /// The speed grade of each supply where it differs from the chip's, by
     /// name.
     pub speeds: BTreeMap<String, SpeedGrade>,
+    /// The parameters that differ from the chip's, in the order of their
+    /// symbols.
+    pub parameters: Vec<Parameter>,
+    /// The kind of output of the pads that do not say another, if it is not
+    /// the chip's: see [`Outputs`].
+    pub output: Option<String>,
     pub checked: bool,
 }
 
@@ -987,6 +993,16 @@ impl Chip {
         self.parameters.iter().filter(|parameter| parameter.checked).cloned().collect()
     }
 
+    /// The parameters of `part` that are checked: the chip's, but where the
+    /// part gives its own. Those that follow from the outputs are the chip's,
+    /// the highest of any kind of output.
+    pub fn checked_parameters_of(&self, part: &Part) -> Vec<Parameter> {
+        let own = |symbol: &str| part.parameters.iter().find(|own| own.symbol == symbol);
+        let parameters = self.parameters.iter();
+        let parameters = parameters.map(|parameter| own(&parameter.symbol).unwrap_or(parameter));
+        parameters.filter(|parameter| parameter.checked).cloned().collect()
+    }
+
     /// The outputs of the pads, which must all be checked for a model to use
     /// them, as it cannot tell which it goes without.
     pub fn checked_outputs(&self) -> Result<Outputs, String> {
@@ -997,6 +1013,15 @@ impl Chip {
             Some((kind, _)) => Err(format!("{}'s output {kind} is not checked", self.name)),
             None => Ok(self.outputs.clone()),
         }
+    }
+
+    /// The outputs of the pads of `part`, as for [`Chip::checked_outputs`].
+    pub fn checked_outputs_of(&self, part: &Part) -> Result<Outputs, String> {
+        let mut outputs = self.checked_outputs()?;
+        if let Some(own) = part.output.as_ref().and_then(|kind| outputs.kinds.get(kind)) {
+            outputs.kinds.insert(STANDARD.to_owned(), own.clone());
+        }
+        Ok(outputs)
     }
 
     /// The parameter with the datasheet's `symbol`, such as `"tRSTTEMPO"`.
@@ -1020,6 +1045,11 @@ impl Chip {
         }
         for part in self.parts.iter().filter(|part| !part.checked) {
             unchecked.push(format!("part {}", part.name));
+        }
+        for part in &self.parts {
+            for own in part.parameters.iter().filter(|own| !own.checked) {
+                unchecked.push(format!("parameter {} of part {}", own.symbol, part.name));
+            }
         }
         for peripheral in &self.peripherals {
             if !peripheral.checked {
@@ -1643,7 +1673,6 @@ impl Loader<'_> {
         let bare_pads = self.bare_pads(chip, &packages)?;
         let fuses = self.fuses("fuse", &chip.fuse)?;
         let locks = self.fuses("lock", &chip.lock)?;
-        let parts = self.parts(chip, &memories, &fuses, &locks, &supplies)?;
         let mut signal_thresholds = BTreeMap::new();
         for (signal, given) in &chip.signal_thresholds {
             if !self.reads(chip, signal) {
@@ -1659,7 +1688,10 @@ impl Loader<'_> {
         }
         let thresholds = thresholds("thresholds", &chip.thresholds)?;
         let outputs = output::outputs(chip)?;
-        let parameters = parameters(&chip.parameter, &outputs)?;
+        let mut parameters = parameters(&chip.parameter)?;
+        let parts = self.parts(chip, &memories, &fuses, &locks, &supplies, &parameters)?;
+        parameters.extend(resistances(&chip.parameter, &outputs)?);
+        parameters.sort_by(|a, b| a.symbol.cmp(&b.symbol));
         let chip = Chip {
             name: chip.name.clone(),
             revisions: revisions(&chip.revisions)?,
@@ -1723,6 +1755,7 @@ impl Loader<'_> {
         fuses: &[Fuse],
         locks: &[Fuse],
         supplies: &[Supply],
+        parameters: &[Parameter],
     ) -> Result<Vec<Part>, Error> {
         let mut parts = Vec::new();
         for (name, part) in &chip.part {
@@ -1768,6 +1801,8 @@ impl Loader<'_> {
                 locks: part.locks.clone(),
                 speeds: part_speeds(name, part, supplies, &ranges)?,
                 supplies: ranges,
+                parameters: part_parameters(name, part, parameters)?,
+                output: part_output(name, part, chip)?,
                 checked: part.checked,
             });
         }
@@ -2501,13 +2536,9 @@ fn revisions(file: &BTreeMap<String, u32>) -> Result<Vec<Revision>, Error> {
     Ok(revisions)
 }
 
-/// The datasheet's parameters, with those that follow from `outputs`. Each
-/// needs a symbol in ASCII and at least one value, and none of its values above
-/// the next.
-fn parameters(
-    file: &BTreeMap<String, file::Parameter>,
-    outputs: &Outputs,
-) -> Result<Vec<Parameter>, Error> {
+/// The datasheet's parameters. Each needs a symbol in ASCII and at least one
+/// value, and none of its values above the next.
+fn parameters(file: &BTreeMap<String, file::Parameter>) -> Result<Vec<Parameter>, Error> {
     let mut parameters = Vec::new();
     for (symbol, parameter) in file {
         if symbol.is_empty() || !symbol.chars().all(|c| c.is_ascii_graphic()) {
@@ -2541,15 +2572,55 @@ fn parameters(
         let conditions = conditions.clone();
         parameters.push(Parameter { symbol: symbol.clone(), values, conditions, checked });
     }
-    for resistance in output::resistances(outputs) {
-        let symbol = &resistance.symbol;
-        if file.contains_key(symbol) {
-            return invalid(CHIP, format!("parameter {symbol} follows from the outputs"));
-        }
-        parameters.push(resistance);
-    }
-    parameters.sort_by(|a, b| a.symbol.cmp(&b.symbol));
     Ok(parameters)
+}
+
+/// The parameters that follow from `outputs`, which `file` may not have too.
+fn resistances(
+    file: &BTreeMap<String, file::Parameter>,
+    outputs: &Outputs,
+) -> Result<Vec<Parameter>, Error> {
+    let resistances = output::resistances(outputs);
+    match resistances.iter().find(|resistance| file.contains_key(&resistance.symbol)) {
+        Some(Parameter { symbol, .. }) => {
+            invalid(CHIP, format!("parameter {symbol} follows from the outputs"))
+        }
+        None => Ok(resistances),
+    }
+}
+
+/// The parameters for which `part`, called `name`, gives its own values. They
+/// have to be `parameters` of the chip, of the same quantity.
+fn part_parameters(
+    name: &str,
+    part: &file::Part,
+    parameters: &[Parameter],
+) -> Result<Vec<Parameter>, Error> {
+    let own = self::parameters(&part.parameter)?;
+    for Parameter { symbol, values, .. } in &own {
+        let Some(chips) = parameters.iter().find(|parameter| &parameter.symbol == symbol) else {
+            let message = format!("part {name} has a parameter {symbol}, which the chip lacks");
+            return invalid(CHIP, message);
+        };
+        let (quantity, chips) = (values.quantity(), chips.values.quantity());
+        if quantity != chips {
+            let message =
+                format!("part {name} has {symbol} as a {quantity}, the chip as a {chips}");
+            return invalid(CHIP, message);
+        }
+    }
+    Ok(own)
+}
+
+/// The kind of output that `part`, called `name`, has in place of the chip's
+/// [`STANDARD`].
+fn part_output(name: &str, part: &file::Part, chip: &file::Chip) -> Result<Option<String>, Error> {
+    match &part.output {
+        Some(kind) if !chip.output.contains_key(kind) => {
+            invalid(CHIP, format!("part {name} has the output {kind}, which is not given"))
+        }
+        kind => Ok(kind.clone()),
+    }
 }
 
 /// The range of each supply for which `part`, called `name`, gives values,

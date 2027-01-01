@@ -19,6 +19,10 @@ What changes for users of `microsim-desc`.
   of `[shared]` a key of the same name: names for some of their bits.
 - Breaking: `AvrClocks` has a new field, `rc_by_osccal`, and `[core.avr.clocks]`
   a key of the same name: points of the RC oscillator's frequency over OSCCAL.
+- Breaking: `Part` has new fields, `parameters` and `output`, and a part in a
+  chip file the keys `parameter` and `output`: where its parameters and its
+  outputs differ from the chip's, as on a part for higher temperatures.
+  `Chip::checked_parameters_of` and `Chip::checked_outputs_of` give a part's.
 - Needs Rust 1.95 or later. It was 1.91.
 - Breaking: `ArmCore` has a new field, `io_port`, and `[core.arm]` a key of the
   same name: the addresses of the core's single-cycle I/O port.

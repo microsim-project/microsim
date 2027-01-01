@@ -2433,6 +2433,41 @@ fn a_resistance_of_an_output_is_at_most_the_highest_of_its_datasheet() {
     assert_eq!(set("ROL", &Param::Maximum), Ok(()));
 }
 
+/// Such as a part for a wider range of temperatures.
+#[test]
+fn a_part_can_have_its_own_parameters_and_outputs() {
+    let of = |own: &str| {
+        let chip = "[parameter.VPOR]\ntype = \"voltage\"\nmaximum = \"1.6 V\"\nchecked = true\n";
+        let part = format!("[part]\nSAMPLE8-HOT = {{ package = \"TQFP32\", {own} }}\n");
+        outputs_with(|file| with(&file, "[part]\n", &part) + chip)
+    };
+    let chip = of(
+        "output = \"open_drain\", parameter.VPOR = { type = \"voltage\", maximum = \"1.7 V\", checked = true }",
+    )
+    .unwrap();
+    let parts = ["SAMPLE8-HOT", "SAMPLE8-AU"].map(|part| chip.part(part).unwrap());
+    let highest = parts.map(|part| {
+        let parameters = chip.checked_parameters_of(part);
+        let found = parameters.iter().find(|parameter| parameter.symbol == "VPOR").unwrap();
+        found.voltage().unwrap().maximum
+    });
+    assert_eq!(highest, [1700, 1600].map(|mv| Some(Voltage::from_mv(mv))));
+    let [hot, other] = parts.map(|part| chip.checked_outputs_of(part).unwrap());
+    assert_eq!(hot.of("PD6"), chip.outputs.kinds.get("open_drain"));
+    assert_eq!(other, chip.outputs);
+
+    let message = |own: &str| of(own).unwrap_err().message;
+    let given = "part SAMPLE8-HOT has the output weak, which is not given";
+    assert_eq!(message("output = \"weak\""), given);
+    let lacks = "part SAMPLE8-HOT has a parameter VBOT, which the chip lacks";
+    assert_eq!(message("parameter.VBOT = { type = \"voltage\", maximum = \"1 V\" }"), lacks);
+    let time = "part SAMPLE8-HOT has VPOR as a time, the chip as a voltage";
+    assert_eq!(message("parameter.VPOR = { type = \"time\", maximum = \"1 us\" }"), time);
+    let unchecked = of("parameter.VPOR = { type = \"voltage\", maximum = \"1 V\" }").unwrap();
+    let line = "parameter VPOR of part SAMPLE8-HOT".to_owned();
+    assert!(unchecked.unchecked().contains(&line));
+}
+
 /// The datasheet's maximum is what each output has anyway, at its own supply.
 #[test]
 fn an_output_set_to_the_datasheets_maximum_keeps_its_resistance_by_supply() {

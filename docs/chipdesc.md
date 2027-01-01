@@ -89,8 +89,10 @@ Touching it faults, naming the peripheral and the register.
 ### What differs between packages and parts
 
 A part differs from the chip's other parts only in its package, the sizes of
-its memories and the values its fuses are shipped with. What else a datasheet
-gives by package or part is written in those terms:
+its memories, the values its fuses are shipped with and its limits. The limits
+are the range and the speed grade of its supplies, its parameters and the
+outputs of its pads, such as those of a part for up to 125 °C. What else a
+datasheet gives by package or part is written in those terms:
 
 - **A function only some packages have** is that of a second pad, bonded to
   the same pin. On the STM32G071's packages of 25 to 32 pins, PC14's pin

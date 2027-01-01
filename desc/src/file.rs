@@ -391,6 +391,9 @@ pub struct Part {
     #[serde(default)]
     pub supply: BTreeMap<String, SupplyRange>,
     #[serde(default)]
+    pub parameter: BTreeMap<String, Parameter>,
+    pub output: Option<String>,
+    #[serde(default)]
     pub checked: bool,
 }
 
