@@ -505,6 +505,9 @@ impl Tree {
     /// the tree has no model.
     fn sys_rate(&self, now: Time) -> Result<Rate, &'static str> {
         let rate = self.rate(self.sys_source()?, now)?;
+        if self.resus.resussed {
+            return Ok(Rate { hz: rate.hz(), divider: 1, ..rate });
+        }
         if self.sys_div & self.variant.frac() != 0 {
             return Err("a fractional divisor of clk_sys");
         }
@@ -800,6 +803,13 @@ impl Tree {
         }
         self.pins_find(cx).map_err(Refused::Unmodelled)?;
         let shared = cx.shared::<Shared>();
+        let same_ref = match (old.ref_rate(now), self.ref_rate(now)) {
+            (Ok(old), Ok(new)) => new.is(old),
+            _ => false,
+        };
+        if !same_ref {
+            self.resus = self.resus.begun(now);
+        }
         let sys = self.sys_rate(now).map_err(Refused::Unmodelled)?;
         let hz = sys.hz();
         // A clock on a pin gives clk_sys its edges too.
@@ -1070,6 +1080,9 @@ impl Block for Clocks {
             CLK_REF_SELECTED => Ok(1 << (tree.ref_ctrl & REF_SRC)),
             CLK_SYS_CTRL => Ok(tree.sys_ctrl),
             CLK_SYS_DIV => Ok(tree.sys_div),
+            // The resus circuit switches the same multiplexer: an RP2040 B1
+            // read 1 after a resuscitation.
+            CLK_SYS_SELECTED if tree.resus.resussed => Ok(1),
             CLK_SYS_SELECTED => Ok(1 << (tree.sys_ctrl & SYS_SRC)),
             _ if offset == self.variant.resus_ctrl => Ok(tree.resus.ctrl),
             _ if offset == self.variant.resus_ctrl + 4 => Ok(tree.resus.resussed.into()),
@@ -1138,7 +1151,8 @@ impl Block for Clocks {
             // write does.
             CLK_REF_SELECTED | CLK_SYS_SELECTED => read_only,
             _ if offset == self.variant.resus_ctrl => {
-                let resus = tree.resus.with_ctrl(value).map_err(Refused::Unmodelled)?;
+                let resus = tree.resus.with_ctrl(value, cx.time());
+                let resus = resus.map_err(Refused::Unmodelled)?;
                 Tree { resus, ..tree }.set(cx)
             }
             _ if offset == self.variant.resus_ctrl + 4 => read_only,

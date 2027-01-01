@@ -41,7 +41,8 @@ What changes for users of `microsim-rp`.
   `frequency_count_khz` uses. It was a fault. What a stopped clock gives, and how
   long a count takes, are as on an RP2040 B1.
 - Models the resus circuit of both chips, which has the chip run from `clk_ref`
-  if the PLL of its system clock stops, and its interrupt. It was a fault.
+  if the PLL of its system clock stops, and its interrupt. It was a fault. The
+  chip stands still for as long as an RP2040 B1 does.
 - RP2040: the two cores do not slow each other down at the memories, as they do
   on the chip when both access the same bank.
 - RP2040: models the clock gates and the SLEEP state, which the Pico SDK's
