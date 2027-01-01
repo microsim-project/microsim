@@ -43,6 +43,21 @@ use crate::{Answer, Cycles, Progress, Size, alu};
 pub struct Config {
     /// The address of the first instruction after reset.
     pub reset_vector: u32,
+    /// The first and last address of the instruction bus, if data can be
+    /// accessed on it as aligned words only. Any other access there stops the
+    /// run.
+    ///
+    /// The ESP32-C3 has it so from 0x4000_0000 to 0x4FFF_FFFF (TRM 1.4, section
+    /// 3.3.1).
+    pub instruction_bus: Option<(u32, u32)>,
+}
+
+impl Config {
+    /// A core that starts at `reset_vector` and accesses data the same way at
+    /// every address.
+    pub fn new(reset_vector: u32) -> Config {
+        Config { reset_vector, instruction_bus: None }
+    }
 }
 
 /// An exception that an instruction raises, with what mtval gets.
@@ -234,6 +249,12 @@ impl Cpu {
         self.lines = lines & !1;
     }
 
+    /// Whether the core takes an interrupt next, and does not execute an
+    /// instruction.
+    pub fn interrupt_is_next(&self) -> bool {
+        self.lines != 0 && self.takes_interrupts()
+    }
+
     /// Whether the core would do anything at the current cycle but go on: take
     /// an interrupt, or wake up.
     pub fn has_work(&self) -> bool {
@@ -281,7 +302,7 @@ impl Cpu {
             self.csrs.counter.cycles_skip(since, self.now);
             self.asleep = None;
         }
-        if self.lines != 0 && self.takes_interrupts() {
+        if self.interrupt_is_next() {
             let id = self.lines.trailing_zeros();
             self.trap_enter(id, MCAUSE_INTERRUPT | id, 0, self.pc);
             return Ok(Progress::Done(self.pass(JUMP)));
@@ -507,6 +528,7 @@ impl Cpu {
     fn load<B: Bus>(&mut self, bus: &mut B, load: Load) -> Result<Progress<B::Io>, Trap> {
         self.data_check(load.addr, load.size, Access::Load)
             .map_err(|addr| Trap::Exception(Exception::Load(addr)))?;
+        self.bus_check(load.addr, load.size)?;
         if load.is_split() {
             self.split_load = Some((load.addr & !3) + 4);
         }
@@ -568,6 +590,7 @@ impl Cpu {
     ) -> Result<Progress<B::Io>, Trap> {
         self.data_check(addr, size, Access::Store)
             .map_err(|addr| Trap::Exception(Exception::Store(addr)))?;
+        self.bus_check(addr, size)?;
         if addr.is_multiple_of(size.bytes()) {
             if let Answer::Io(io) = bus.write(addr, size, value, ACCESS - 1)? {
                 self.pending = Some(Pending::Store);
@@ -605,6 +628,17 @@ impl Cpu {
             return Err(second);
         }
         Ok(())
+    }
+
+    /// Stop at an access to data that the instruction bus does not take. See
+    /// [`Config::instruction_bus`].
+    fn bus_check(&self, addr: u32, size: Size) -> Result<(), ComponentFault> {
+        let Some((first, last)) = self.config.instruction_bus else { return Ok(()) };
+        if !(first..=last).contains(&addr) || size == Size::Word && addr.is_multiple_of(4) {
+            return Ok(());
+        }
+        let what = "an access to data on the instruction bus that is not an aligned word";
+        Err(ComponentFault::Unpredictable { pc: self.at, what })
     }
 
     /// Stop at a store right after a load that was split, if the load's second

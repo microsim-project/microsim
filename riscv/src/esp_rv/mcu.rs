@@ -8,8 +8,10 @@
 //! chip's nets to.
 //!
 //! Running the chip in a simulation is [`microsim_core::chip`]'s part, the same
-//! for every core. The interrupt controller is one of the peripherals, and
-//! requests the interrupt with ID n on line n: see
+//! for every core. The interrupt matrix and the interrupt controller are part
+//! of the core here, with their registers at [`Config::matrix`]. A peripheral's
+//! interrupt lines are the sources of the matrix, 0 to 61. On a chip without
+//! the matrix line n is the interrupt with ID n: see
 //! [`Cpu::lines_set`](super::Cpu::lines_set).
 //!
 //! An illegal instruction traps, and is a finding of the kind
@@ -24,6 +26,7 @@ use microsim_core::chip::{
 pub use microsim_core::chip::{Chip, Io};
 use microsim_core::{ComponentFault, FindingKind, Lines, sim};
 
+use super::matrix::Matrix;
 use super::{Bus, Cpu};
 use crate::encoding::{imm_j, opcode};
 use crate::{Answer, Cycles, Progress, Size, compressed};
@@ -46,12 +49,19 @@ pub struct Config {
     /// an external flash. A peripheral there answers a fetch as it does a read
     /// of a word. A fetch from elsewhere outside memory stops the run.
     pub code: Vec<RangeInclusive<u32>>,
+    /// The address of the interrupt matrix's registers, if the chip has it.
+    pub matrix: Option<u32>,
 }
 
+/// The size of the interrupt matrix's block of registers. ESP32-C3 TRM 1.4,
+/// table 3.3-3.
+const MATRIX_SIZE: u32 = 0x1000;
+
 impl Config {
-    /// A chip with `core`, whose code runs from memory only.
+    /// A chip with `core`, whose code runs from memory only, without an
+    /// interrupt matrix.
     pub fn new(core: super::Config) -> Config {
-        Config { core, code: Vec::new() }
+        Config { core, code: Vec::new(), matrix: None }
     }
 }
 
@@ -92,10 +102,28 @@ impl Describe for Builder {
 pub struct Hart {
     cpu: Cpu,
     config: Config,
+    /// The interrupt matrix, if the chip has it.
+    matrix: Option<Matrix>,
     /// The core waits for the chip to take a finding, and not for an access.
     reporting: bool,
     /// The cycles of the jump to itself that the core goes round, if it does.
     spinning: Option<Cycles>,
+}
+
+impl Hart {
+    /// Tell the core of the interrupts that the peripherals' `lines` request.
+    #[inline]
+    fn lines_pass(&mut self, lines: &Lines) {
+        let now = self.cpu.now();
+        let lines = match &mut self.matrix {
+            Some(matrix) => {
+                matrix.sources_set(lines.low(), now);
+                matrix.lines(now)
+            }
+            None => lines.low() as u32,
+        };
+        self.cpu.lines_set(lines);
+    }
 }
 
 impl Deref for Hart {
@@ -120,6 +148,7 @@ struct InstructionBus<'a> {
     mem: &'a mut Memory,
     chip: &'a Chip,
     config: &'a Config,
+    matrix: Option<&'a mut Matrix>,
     /// The cycle the instruction started at, or went on at.
     start: u64,
 }
@@ -134,6 +163,15 @@ impl InstructionBus<'_> {
             Some(half) => Answer::Now(half as u16),
             None => Answer::Io((self.start, IoAccess::Read(addr & !3, Size::Word))),
         })
+    }
+
+    /// The interrupt matrix and the offset of its register at `addr`, if it is
+    /// there.
+    #[inline]
+    fn matrix_at(&mut self, addr: u32) -> Option<(&mut Matrix, u32)> {
+        let offset = addr.checked_sub(self.config.matrix?)?;
+        let matrix = self.matrix.as_deref_mut()?;
+        (offset < MATRIX_SIZE).then_some((matrix, offset))
     }
 }
 
@@ -159,6 +197,9 @@ impl Bus for InstructionBus<'_> {
         if let Some(value) = self.mem.fetch(addr, size) {
             return Ok(Answer::Now(value));
         }
+        if let Some((matrix, offset)) = self.matrix_at(addr) {
+            return matrix.read(offset, size).map(Answer::Now);
+        }
         let at = self.start + u64::from(cycle);
         if let Some(value) = self.chip.peek(addr, size, at) {
             return Ok(Answer::Now(value));
@@ -179,6 +220,9 @@ impl Bus for InstructionBus<'_> {
         }
         // The write takes effect at the edge that ends its cycle.
         let edge = self.start + u64::from(cycle) + 1;
+        if let Some((matrix, offset)) = self.matrix_at(addr) {
+            return matrix.write(offset, size, value, edge).map(Answer::Now);
+        }
         Ok(Answer::Io((edge, IoAccess::Write(addr, size, value))))
     }
 }
@@ -222,7 +266,8 @@ impl Core for Hart {
             return refuse(why.into());
         }
         let cpu = Cpu::new(config.core);
-        let hart = Hart { cpu, config, reporting: false, spinning: None };
+        let matrix = config.matrix.map(|_| Matrix::new());
+        let hart = Hart { cpu, config, matrix, reporting: false, spinning: None };
         Ok(layout.machine(hart, None))
     }
 
@@ -232,6 +277,7 @@ impl Core for Hart {
 
     fn reset(&mut self, _: &mut Memory) {
         self.cpu.reset();
+        self.matrix = self.config.matrix.map(|_| Matrix::new());
         self.reporting = false;
         self.spinning = None;
     }
@@ -242,11 +288,17 @@ impl Core for Hart {
         mem: &mut Memory,
         chip: &Chip,
     ) -> Result<Step, ComponentFault> {
-        self.cpu.lines_set(lines.low() as u32);
+        self.lines_pass(lines);
         self.spinning = None;
+        if let Some(matrix) = &mut self.matrix
+            && self.cpu.interrupt_is_next()
+        {
+            matrix.claim();
+        }
         let (at, start) = (self.cpu.pc, self.cpu.now());
         mem.code_enter(at)?;
-        let bus = &mut InstructionBus { mem, chip, config: &self.config, start };
+        let (config, matrix) = (&self.config, self.matrix.as_mut());
+        let bus = &mut InstructionBus { mem, chip, config, matrix, start };
         match self.cpu.begin(bus)? {
             Progress::Asleep => Ok(Step::Idle(1)),
             Progress::Waiting((cycle, access)) => Ok(Step::Waiting(cycle, Request::Access(access))),
@@ -277,7 +329,8 @@ impl Core for Hart {
             return answer.map(|_| Step::Running);
         }
         let start = self.cpu.now();
-        let bus = &mut InstructionBus { mem, chip, config: &self.config, start };
+        let (config, matrix) = (&self.config, self.matrix.as_mut());
+        let bus = &mut InstructionBus { mem, chip, config, matrix, start };
         Ok(match self.cpu.resume(bus, answer)? {
             Progress::Waiting((cycle, access)) => Step::Waiting(cycle, Request::Access(access)),
             _ => Step::Running,
@@ -285,8 +338,14 @@ impl Core for Hart {
     }
 
     fn has_work(&mut self, lines: &Lines) -> bool {
-        self.cpu.lines_set(lines.low() as u32);
+        self.lines_pass(lines);
         self.cpu.has_work()
+    }
+
+    /// The cycle at which an interrupt comes out of the interrupt controller.
+    fn next_event(&self) -> Option<u64> {
+        let event = self.matrix.as_ref().and_then(Matrix::next_event);
+        event.filter(|&cycle| cycle > self.cpu.now())
     }
 
     fn skip_until(&mut self, cycle: u64) {

@@ -140,7 +140,7 @@ pub struct Machine {
 impl Machine {
     /// A machine whose core starts at the start of flash, which is erased.
     pub fn new() -> Self {
-        let cpu = Cpu::new(Config { reset_vector: FLASH_BASE });
+        let cpu = Cpu::new(Config::new(FLASH_BASE));
         Machine { cpu, mem: Memory::new(), allow_illegal: false }
     }
 

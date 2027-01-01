@@ -124,7 +124,7 @@ fn run(elf: &[u8]) -> Result<(), String> {
         }
         bench.store(segment.addr, &segment.data).expect("a segment outside RAM");
     }
-    let mut cpu = Cpu::new(Config { reset_vector: RAM_BASE });
+    let mut cpu = Cpu::new(Config::new(RAM_BASE));
     for _ in 0..MAX_STEPS {
         match cpu.step(&mut bench) {
             Ok(Progress::Done(_)) | Err(ComponentFault::Unpredictable { .. }) => {}

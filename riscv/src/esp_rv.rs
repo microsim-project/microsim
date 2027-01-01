@@ -9,6 +9,7 @@ pub mod bare;
 mod counter;
 pub mod cpu;
 mod csr;
+mod matrix;
 pub mod mcu;
 mod pmp;
 

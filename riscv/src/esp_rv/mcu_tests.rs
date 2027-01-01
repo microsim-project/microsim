@@ -22,6 +22,9 @@ const TIMER: u32 = 0x6000_2000;
 /// The window of the flash that answers as a peripheral.
 const WINDOW: u32 = 0x4300_0000;
 
+const MATRIX: u32 = 0x600C_2000;
+const IRAM: u32 = 0x4038_0000;
+
 const A1: usize = 11;
 const A2: usize = 12;
 
@@ -190,7 +193,7 @@ async fn tick(cx: Cx<SlowRegs>) {
 
 /// A chip without peripherals.
 fn plain() -> Builder {
-    let mut config = mcu::Config::new(super::Config { reset_vector: FLASH });
+    let mut config = mcu::Config::new(super::Config::new(FLASH));
     config.code.push(WINDOW..=WINDOW + 7);
     let mut builder = Builder::new("TEST", config, 1_000_000);
     builder.memory("flash", FLASH, 0x1000, false, 0xFF).memory("ram", RAM, 0x1000, true, 0);
@@ -205,11 +208,27 @@ fn chip(elf: &[u8]) -> (Standalone, NetId) {
 
 /// The chip of [`chip`], with [`tick`] if `ticks`.
 fn chip_with(elf: &[u8], ticks: bool) -> (Standalone, NetId) {
+    chip_of(plain(), elf, ticks)
+}
+
+/// The chip of [`chip`] with the interrupt matrix, and with the memory `ram` on
+/// an instruction bus too.
+fn chip_with_matrix(elf: &[u8]) -> (Standalone, NetId) {
+    let mut core = super::Config::new(FLASH);
+    core.instruction_bus = Some((IRAM, IRAM + 0xFFF));
+    let mut config = mcu::Config::new(core);
+    config.matrix = Some(MATRIX);
+    let mut builder = Builder::new("TEST", config, 1_000_000);
+    builder.memory("flash", FLASH, 0x1000, false, 0xFF).memory("iram", IRAM, 0x1000, true, 0);
+    chip_of(builder, elf, false)
+}
+
+/// The chip of `builder` with the peripherals, and with [`tick`] if `ticks`.
+fn chip_of(mut builder: Builder, elf: &[u8], ticks: bool) -> (Standalone, NetId) {
     let mut sim = Sim::new();
     let rails = sim.rails_add("VCC", "GND");
     let net = sim.net_add("LED");
     let described = Described(move |sim: &mut sim::Builder| {
-        let mut builder = plain();
         let driver = sim.driver_add(net, Electrical::PLACEHOLDER);
         builder.peripheral("LED", LED, LED + 3, Led { driver });
         builder.peripheral("SLOW", SLOW, SLOW + 3, Async::new(SlowRegs, answer_slowly));
@@ -354,6 +373,108 @@ fn a_peripherals_interrupt_wakes_the_core() {
     assert!((us(1_010)..us(1_030)).contains(&lit), "{lit:?}");
 }
 
+/// The timer's source 7 is mapped to interrupt 12, which wakes the core with a
+/// latency of 4 cycles.
+#[test]
+fn the_matrix_maps_a_peripherals_interrupt() {
+    let program = asm!(
+        "
+        la a0, vectors
+        csrw mtvec, a0
+        lui a0, 0x600C2
+        li a1, 12
+        sw a1, 4 * 7(a0)
+        li a1, 1 << 12
+        sw a1, 0x104(a0)
+        li a1, 1
+        sw a1, 0x118 + 4 * 11(a0)
+        lui a3, 0x60002
+        li a1, 1000
+        sw a1, 0(a3)
+        csrsi mstatus, 8
+        wfi
+        j .
+        .balign 256
+        vectors:
+        .org vectors + 4 * 12
+        lw a2, 0xF8(a0)
+        sw zero, 0(a3)
+        csrr a1, mcause
+        lui a0, 0x60000
+        li a4, 1
+        sw a4, 0(a0)
+        mret
+        "
+    );
+    let (mut mcu, led) = chip_with_matrix(program);
+    assert_eq!(mcu.run_until(us(10_000)), Ok(Stop::Halted));
+    assert_eq!((mcu.cpu.x(A1), mcu.cpu.x(A2)), (0x8000_000C, 1 << 7));
+    let (lit, _) = *mcu.nets().history(led).last().unwrap();
+    assert!((us(1_014)..us(1_050)).contains(&lit), "{lit:?}");
+}
+
+/// The handler clears an interrupt of the edge type in the controller, while
+/// its source still requests it.
+#[test]
+fn an_edge_interrupt_is_cleared_in_the_controller() {
+    let (mut mcu, _) = chip_with_matrix(asm!(
+        "
+        la a0, vectors
+        csrw mtvec, a0
+        lui a0, 0x600C2
+        li a1, 12
+        sw a1, 4 * 7(a0)
+        li a1, 1 << 12
+        sw a1, 0x104(a0)
+        sw a1, 0x108(a0)
+        li a4, 1
+        sw a4, 0x118 + 4 * 11(a0)
+        lui a3, 0x60002
+        li a2, 0
+        sw a4, 0(a3)
+        csrsi mstatus, 8
+        wait:
+        beqz a2, wait
+        nop
+        nop
+        nop
+        nop
+        j .
+        .balign 256
+        vectors:
+        .org vectors + 4 * 12
+        sw a1, 0x10C(a0)
+        sw zero, 0x10C(a0)
+        addi a2, a2, 1
+        mret
+        "
+    ));
+    assert_eq!(mcu.run_until(us(10_000)), Ok(Stop::Halted));
+    assert_eq!(mcu.cpu.x(A2), 1);
+}
+
+/// ESP32-C3 TRM 1.4, section 3.3.1: "The CPU can also access data via the
+/// instruction bus, but only in 4-byte aligned manner."
+#[test]
+fn the_instruction_bus_takes_aligned_words_only() {
+    let stored = asm!("lui a0, 0x40380\nli a1, 7\nsw a1, 4(a0)\nlw a2, 4(a0)\nj .");
+    let (mut mcu, _) = chip_with_matrix(stored);
+    assert_eq!(mcu.run(100), Ok(Stop::Halted));
+    assert_eq!(mcu.cpu.x(A2), 7);
+    let others = [
+        asm!("lui a0, 0x40380\nlb a1, 0(a0)"),
+        asm!("lui a0, 0x40380\nlhu a1, 2(a0)"),
+        asm!("lui a0, 0x40380\nlw a1, 2(a0)"),
+        asm!("lui a0, 0x40380\nsb a1, 0(a0)"),
+        asm!("lui a0, 0x40380\nsw a1, 1(a0)"),
+    ];
+    let what = "an access to data on the instruction bus that is not an aligned word";
+    for elf in others {
+        let fault = ComponentFault::Unpredictable { pc: FLASH + 4, what };
+        assert_eq!(chip_with_matrix(elf).0.run(10), Err(in_u1(fault)));
+    }
+}
+
 #[test]
 fn what_goes_astray_stops_the_run() {
     let cases = [
@@ -411,7 +532,7 @@ fn refused(builder: Builder) -> String {
 
 #[test]
 fn a_chip_that_the_core_does_not_fit_is_refused() {
-    let config = mcu::Config::new(super::Config { reset_vector: 0 });
+    let config = mcu::Config::new(super::Config::new(0));
     let mut builder = Builder::new("TEST", config, 1_000_000);
     builder.memory("flash", FLASH, 0x1000, false, 0xFF);
     assert_eq!(refused(builder), "the core starts at 0x00000000, where there is no memory");

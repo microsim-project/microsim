@@ -123,7 +123,7 @@ fn outcomes(op: u32, rng: &mut Rng, aligned: u32) -> (Outcome, Outcome) {
     let x: Vec<u32> = (0..32).map(|n| value(n, rng)).collect();
 
     let mut bench = Bench { op, writes: Vec::new() };
-    let mut cpu = esp_rv::Cpu::new(esp_rv::Config { reset_vector: PC });
+    let mut cpu = esp_rv::Cpu::new(esp_rv::Config::new(PC));
     x.iter().enumerate().for_each(|(n, value)| cpu.set_x(n, *value));
     let is_legal = legal(&cpu.step(&mut bench).unwrap());
     let x_after = (0..32).map(|n| cpu.x(n)).collect();

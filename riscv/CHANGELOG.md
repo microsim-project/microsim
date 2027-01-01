@@ -42,6 +42,8 @@ What changes for users of `microsim-riscv`.
   U-mode, with the PMP and the performance counter. Its cycle counts are
   provisional. A store right after a misaligned load from read-only memory stops
   the run, by the erratum CPU-863.
+  The microcontroller has the interrupt matrix and the interrupt controller.
+  Data on the instruction bus is accessed as aligned words only.
 - Breaking: the noun comes first in the names of functions.
 - Breaking: uses `microsim-core` 0.3.0 and `microsim-loader` 0.3.0.
 - Needs Rust 1.95 or later. It was 1.91.
