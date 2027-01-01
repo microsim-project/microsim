@@ -1,0 +1,9 @@
+# The port multiplexer. DS40002234B chapter 16.
+
+[register]
+EVSYSROUTEA = { offset = 0x00, reset = 0x00, checked = true } # 16.3.1
+CCLROUTEA = { offset = 0x01, reset = 0x00, checked = true }   # 16.3.2
+USARTROUTEA = { offset = 0x02, reset = 0x00, checked = true } # 16.3.3
+SPIROUTEA = { offset = 0x03, reset = 0x00, checked = true }   # 16.3.4
+TCAROUTEA = { offset = 0x04, reset = 0x00, checked = true }   # 16.3.5
+TCBROUTEA = { offset = 0x05, reset = 0x00, checked = true }   # 16.3.6

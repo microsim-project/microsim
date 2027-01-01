@@ -33,6 +33,21 @@
 //! of CCMPL. With [`Erratum::TcbPrescaledClock`] the mode FRQPW faults with a
 //! prescaled clock, in which it may get stuck.
 //!
+//! # The tinyAVR 2-series
+//!
+//! DS40002234B chapter 22. An event comes from a channel that has synchronised
+//! it and has its effect a cycle later, or three with ASYNC, as the counter
+//! starts "two clock cycles after the event is received" (section 22.3.3.1.7).
+//! In Microchip's simulator that is so for the events of software, which are
+//! the only ones it has. In time-out mode the counter then stops at the cycles
+//! between the edges, and not one below.
+//!
+//! The counter can count the edges of a second event. OVF is set after MAX, and
+//! in 8-bit PWM mode after TOP, where CAPT is set after CCMPH. With CASCADE an
+//! event for CAPT takes a cycle longer. In single-shot mode EDGE has both edges
+//! start the counter. Of the errata it has that of CNT and CCMP alone:
+//! DS80000902F section 2.7.1.
+//!
 //! # Not modelled
 //!
 //! These fault: SYNCUPD in the modes that an event starts, CLK_TCA while TCA0
@@ -49,7 +64,7 @@ use microsim_core::sim::first;
 use microsim_core::sim::net::NetId;
 use microsim_core::{Finding, PeripheralFault};
 
-use super::description::ModelledRegister;
+use super::description::{ModelledRegister, Series};
 use super::divider::Divider;
 use super::errata::{Errata, Erratum};
 use super::events::{Generators, HEARD, USED};
@@ -95,6 +110,15 @@ const CLKSEL: u8 = 0b11 << 1;
 const CLKDIV2: u8 = 1 << 1;
 const CLKTCA: u8 = 2 << 1;
 const ENABLE: u8 = 1 << 0;
+/// Those of the 2-series. DS40002234B section 22.5.1.
+const CASCADE: u8 = 1 << 5;
+const LATER_CLKSEL: u8 = 0b111 << 1;
+const EVENT: u8 = 7 << 1;
+
+/// The bits of INTCTRL and INTFLAGS. DS40002234B sections 22.5.4 and 22.5.5.
+/// The 0- and 1-series have CAPT alone.
+const CAPT: u8 = 1 << 0;
+const OVF: u8 = 1 << 1;
 
 /// The bits of CTRLB. Section 21.5.2.
 const ASYNC: u8 = 1 << 6;
@@ -165,9 +189,13 @@ impl Mode {
 #[derive(Clone, Debug)]
 pub struct Wires {
     pub output: Output,
-    /// What it gets from the event system.
+    pub series: Series,
+    /// What it gets from the event system, and the same without a synchroniser.
     pub event: NetId,
-    /// CAPT.
+    pub asynchronous: NetId,
+    /// What it can count.
+    pub count: Option<NetId>,
+    /// CAPT, and OVF if it has that.
     pub generators: Generators,
     /// WO for the CCL, whether or not it is on its pin.
     pub waveforms: Generators,
@@ -204,6 +232,8 @@ pub struct Regs {
     compare: u16,
     /// The cycle in which CAPT was set, if it is.
     capt: Option<u64>,
+    /// The same of OVF.
+    ovf: Option<u64>,
     /// The counter runs, in a mode that an event starts.
     runs: bool,
     /// The cycle in which it starts, as an event has it do.
@@ -227,6 +257,12 @@ pub struct Regs {
     is_fresh: bool,
     /// The cycle in which CAPT last had its event.
     pulsed: Option<u64>,
+    /// The same of OVF.
+    wrapped: Option<u64>,
+    /// The level of the event that it counts, and the cycle in which an edge of
+    /// that counts.
+    counting: bool,
+    event_counts: Option<u64>,
     asleep: bool,
     /// What the silicon does not do dependably happened.
     undecided: Option<&'static str>,
@@ -252,6 +288,7 @@ pub fn new(base: u16, number: u32, irq: u32, wires: Wires, errata: Errata) -> Tc
         count: 0,
         compare: 0,
         capt: None,
+        ovf: None,
         runs: false,
         starts: None,
         is_captured: false,
@@ -265,6 +302,9 @@ pub fn new(base: u16, number: u32, irq: u32, wires: Wires, errata: Errata) -> Tc
         changes: VecDeque::new(),
         is_fresh: false,
         pulsed: None,
+        wrapped: None,
+        counting: false,
+        event_counts: None,
         asleep: false,
         undecided: None,
     };
@@ -274,8 +314,10 @@ pub fn new(base: u16, number: u32, irq: u32, wires: Wires, errata: Errata) -> Tc
 /// Do in each cycle what others can tell that the timer did, and take in its
 /// event.
 async fn behaviour(cx: Cx<Regs>) {
-    let event = cx.regs(|regs| regs.wires.event);
-    let changes = || cx.nets(|nets, _| nets.changes(event));
+    let changes = || {
+        let event = cx.regs(|regs| regs.event());
+        cx.nets(|nets, _| nets.changes(event))
+    };
     let mut driven = None;
     // The changes of its event that it has seen, and the edge that samples
     // the last of them.
@@ -303,14 +345,16 @@ async fn behaviour(cx: Cx<Regs>) {
         let wake = cx.access(|regs, bus| {
             if !is_early {
                 regs.catch_up(bus.cycle);
+                regs.count_take_in(bus);
             }
             regs.show(&mut driven, is_early, bus);
             regs.wake(if is_early { now - 1 } else { now })
         });
         let mut waits: Vec<Wait<_>> = vec![cx.written()];
         if cx.regs(|regs| regs.listens()) {
-            waits.push(cx.changed(event));
+            waits.push(cx.changed(cx.regs(|regs| regs.event())));
         }
+        waits.extend(cx.regs(|regs| regs.counted_event()).map(|event| cx.changed(event)));
         let wake = wake.into_iter().chain(sampling.map(|(at, _)| at)).min();
         waits.extend(wake.map(|at| if at <= now { cx.edge() } else { cx.until(at) }));
         first(waits).await;
@@ -320,6 +364,48 @@ async fn behaviour(cx: Cx<Regs>) {
 impl Regs {
     fn mode(&self) -> Mode {
         Mode::of(self.ctrlb)
+    }
+
+    /// What CLKSEL of CTRLA selects.
+    fn clksel(&self) -> u8 {
+        self.ctrla & LATER_CLKSEL
+    }
+
+    /// What CAPT gets.
+    fn event(&self) -> NetId {
+        if self.is_asynchronous() { self.wires.asynchronous } else { self.wires.event }
+    }
+
+    /// The event whose edges it counts, if it does.
+    fn counted_event(&self) -> Option<NetId> {
+        self.wires.count.filter(|_| self.clksel() == EVENT && self.is_on())
+    }
+
+    /// Take in the level of the event that it counts.
+    fn count_take_in(&mut self, cx: &BusCx) {
+        let Some(event) = self.counted_event() else { return };
+        let level = cx.nets.level(event).bit() == Some(true);
+        if level && !std::mem::replace(&mut self.counting, level) {
+            self.event_counts = Some(cx.cycle + 1);
+        }
+        self.counting = level;
+    }
+
+    /// Whether an event to the level `high` is the first of a measurement, or
+    /// the one that starts or captures. Section 21.5.3, and DS40002234B section
+    /// 22.5.3, which has both edges start the counter of single-shot mode.
+    fn is_first(&self, high: bool) -> bool {
+        let is_inverted = self.evctrl & EDGE != 0;
+        let is_both = self.mode() == Mode::SingleShot && self.wires.series == Series::Two;
+        high != is_inverted || is_both && is_inverted
+    }
+
+    /// From the edge that samples an event to the one with its effect.
+    fn delay(&self) -> u64 {
+        // The channels of the 2-series have the synchroniser.
+        let is_synchronised = self.wires.series == Series::Two && !self.is_asynchronous();
+        let synchroniser = if is_synchronised { 0 } else { SYNCHRONISER };
+        synchroniser + u64::from(self.ctrla & CASCADE != 0)
     }
 
     fn is_on(&self) -> bool {
@@ -343,7 +429,7 @@ impl Regs {
 
     /// The clock that it counts.
     fn clock(&self) -> &Divider {
-        if self.ctrla & CLKSEL == CLKTCA { &self.timer_clock } else { &self.divider }
+        if self.clksel() == CLKTCA { &self.timer_clock } else { &self.divider }
     }
 
     /// TOP, in the modes that have one.
@@ -360,20 +446,21 @@ impl Regs {
         if !self.is_asynchronous() || self.runs || self.starts.is_some() {
             return;
         }
-        let high = cx.nets.level(self.wires.event).bit() == Some(true);
-        if high == (self.evctrl & EDGE != 0) || !self.changes.is_empty() {
+        let high = cx.nets.level(self.event()).bit() == Some(true);
+        if !self.is_first(high) || !self.changes.is_empty() {
             return;
         }
         self.waveform = true;
-        let at = edge + SYNCHRONISER;
+        let at = edge + self.delay();
         self.changes.push_back(Sampled { at, high, settles: 0 });
     }
 
     /// Sample the event, which has changed `count` times since the edge before.
     fn sample(&mut self, count: u64, cx: &mut BusCx) {
-        self.catch_up(cx.cycle);
+        // The event may have its effect with this edge.
+        self.catch_up(cx.cycle - 1);
         let time = cx.clock.time_of_edge(cx.cycle);
-        let high = cx.nets.level_before(self.wires.event, time).bit() == Some(true);
+        let high = cx.nets.level_before(self.event(), time).bit() == Some(true);
         if self.is_asynchronous() {
             self.sampled = high;
             return;
@@ -388,6 +475,7 @@ impl Regs {
         let now = cx.cycle;
         let since = now - std::mem::replace(&mut self.changed, now);
         let is_fragile = matches!(self.mode(), Mode::TimeOut | Mode::Frequency | Mode::PulseWidth);
+        let is_fragile = is_fragile && self.wires.series == Series::ZeroAndOne;
         if is_fragile && since < self.clock().period() {
             self.undecided = Some(
                 "an event that is shorter than the clock of a timer/counter B, which it may miss \
@@ -395,9 +483,9 @@ impl Regs {
             );
         }
         if self.evctrl & FILTER == 0 {
-            self.changes.push_back(Sampled { at: now + SYNCHRONISER, high, settles: 0 });
+            self.changes.push_back(Sampled { at: now + self.delay(), high, settles: 0 });
         } else if self.changes.pop_back_if(|last| now <= last.settles).is_none() {
-            let at = now + SYNCHRONISER + FILTERED;
+            let at = now + self.delay() + FILTERED;
             self.changes.push_back(Sampled { at, high, settles: now + FILTER_SAMPLES });
         }
     }
@@ -416,10 +504,12 @@ impl Regs {
             // An event that changes the counter leaves no tick to count.
             if change.is_some_and(|change| self.act(change)) {
                 self.counted = at;
+                self.event_counts.take_if(|cycle| *cycle == at);
             }
             if self.starts.take_if(|start| *start == at).is_some() {
                 (self.count, self.runs, self.waveform) = (0, true, true);
                 self.counted = at;
+                self.event_counts.take_if(|cycle| *cycle == at);
             }
             self.count_to(at);
         }
@@ -429,10 +519,16 @@ impl Regs {
     /// the counter. Section 21.5.3.
     fn act(&mut self, change: Sampled) -> bool {
         // The first edge of a measurement, and the one that starts or captures.
-        let is_first = change.high != (self.evctrl & EDGE != 0);
+        let is_first = self.is_first(change.high);
         match (self.mode(), is_first) {
             (Mode::TimeOut, true) => (self.count, self.runs) = (0, true),
-            (Mode::TimeOut, false) => self.runs = false,
+            (Mode::TimeOut, false) => {
+                // The counter of the 2-series has the cycle of the edge too.
+                if self.wires.series == Series::Two {
+                    self.count_to(change.at);
+                }
+                self.runs = false;
+            }
             (Mode::Capture, true) | (Mode::PulseWidth, false) => {
                 self.capture(change.at);
                 return false;
@@ -455,7 +551,11 @@ impl Regs {
                 return false;
             }
             (Mode::SingleShot, true) if !self.runs && self.starts.is_none() => {
-                self.starts = self.clock().tick(change.at - 1, 1);
+                // Without a clock that ticks by itself it starts at once.
+                self.starts = match self.clksel() {
+                    EVENT => Some(change.at),
+                    _ => self.clock().tick(change.at - 1, 1),
+                };
                 if self.starts.is_none() {
                     self.undecided = Some("an event while CLK_TCA stands still (TCB.CTRLA.CLKSEL)");
                 }
@@ -481,6 +581,13 @@ impl Regs {
     fn count_to(&mut self, to: u64) {
         let from = self.counted;
         self.counted = from.max(to);
+        if self.clksel() == EVENT {
+            let counts = self.event_counts.take_if(|cycle| *cycle <= to);
+            if let Some(cycle) = counts.filter(|_| self.is_running()) {
+                self.tick(cycle);
+            }
+            return;
+        }
         let clock = *self.clock();
         let ticks = clock.ticks(from, to);
         let mut done = 0;
@@ -519,8 +626,17 @@ impl Regs {
     /// Do the tick in the cycle `cycle`.
     fn tick(&mut self, cycle: u64) {
         let is_top = self.top() == Some(self.count);
-        if is_top {
+        let is_later = self.wires.series == Series::Two;
+        let (is_capt, is_ovf) = match self.mode() {
+            Mode::Pwm if is_later => (self.count == self.compare >> 8, is_top),
+            _ => (is_top, self.count == 0xFFFF),
+        };
+        if is_capt {
             self.raise(cycle);
+        }
+        if is_ovf && is_later {
+            self.ovf.get_or_insert(cycle);
+            self.wrapped = Some(cycle);
         }
         match self.mode() {
             Mode::Periodic if is_top => self.count = 0,
@@ -546,18 +662,18 @@ impl Regs {
     /// The cycle after `now` at which the timer next does something that
     /// others can tell, if an event has it do nothing before.
     fn wake(&self, now: u64) -> Option<u64> {
-        if self.pulsed == Some(now) && self.wires.generators.high() != 0 {
+        let has_pulsed = self.pulsed == Some(now) || self.wrapped == Some(now);
+        if has_pulsed && self.wires.generators.high() != 0 {
             return Some(now + 1);
         }
         let event = self.changes.front().map(|change| change.at);
         let is_shown = self.ctrlb & CCMPEN != 0 || self.wires.waveforms.used() != 0;
         let has_output = is_shown && matches!(self.mode(), Mode::SingleShot | Mode::Pwm);
-        let is_heard = self.wires.generators.used() != 0
-            || has_output
-            || self.intctrl != 0 && self.capt.is_none();
-        let ticks = is_heard && self.is_running();
+        let is_heard =
+            self.wires.generators.used() != 0 || has_output || self.intctrl & !self.flags() != 0;
+        let ticks = is_heard && self.is_running() && self.clksel() != EVENT;
         let tick = ticks.then(|| self.clock().tick(now.max(self.counted), self.quiet_ticks() + 1));
-        event.into_iter().chain(self.starts).chain(tick.flatten()).min()
+        event.into_iter().chain(self.event_counts).chain(self.starts).chain(tick.flatten()).min()
     }
 
     /// Show the others what the timer has.
@@ -575,18 +691,25 @@ impl Regs {
         }
         self.wires.waveforms.pass_on(level.into(), cx);
         if !is_early {
-            let is_high = self.pulsed == Some(cx.cycle);
-            self.wires.generators.drive(is_high.into(), cx);
+            let captured = u32::from(self.pulsed == Some(cx.cycle));
+            let wrapped = u32::from(self.wrapped == Some(cx.cycle));
+            self.wires.generators.drive(captured | wrapped << 1, cx);
         }
+    }
+
+    /// INTFLAGS.
+    fn flags(&self) -> u8 {
+        let flag = |set: Option<u64>, bit| if set.is_some() { bit } else { 0 };
+        flag(self.capt, CAPT) | flag(self.ovf, OVF)
     }
 
     /// Start or stop as the registers say, in the cycle `now`.
     fn set_up(&mut self, now: u64) {
         let is_on = self.is_on();
-        self.divider.divide(u32::from(self.ctrla & CLKSEL == CLKDIV2));
+        self.divider.divide(u32::from(self.clksel() == CLKDIV2));
         self.divider.run(is_on, now);
         if !is_on {
-            (self.runs, self.starts) = (false, None);
+            (self.runs, self.starts, self.event_counts) = (false, None, None);
             self.changes.clear();
             if self.mode() == Mode::SingleShot {
                 self.waveform = false;
@@ -605,7 +728,7 @@ impl Regs {
         if self.ctrla & ENABLE == 0 {
             return Ok(());
         }
-        let (mode, clksel) = (self.mode(), self.ctrla & CLKSEL);
+        let (mode, clksel) = (self.mode(), self.clksel());
         let may_stick = self.errata.has(Erratum::TcbPrescaledClock);
         if mode == Mode::FrequencyAndPulseWidth && clksel != 0 && may_stick {
             return unmodelled(
@@ -629,11 +752,18 @@ impl Regs {
 
     /// Write `value` to CTRLA.
     fn ctrla_write(&mut self, value: u8, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        if value & CLKSEL == CLKSEL {
+        let (is_reserved, later) = match self.wires.series {
+            Series::ZeroAndOne => (value & CLKSEL == CLKSEL, 0),
+            Series::Two => {
+                let is_known = matches!(value & LATER_CLKSEL, 0 | CLKDIV2 | CLKTCA | EVENT);
+                (!is_known, LATER_CLKSEL | CASCADE)
+            }
+        };
+        if is_reserved {
             return Err(PeripheralFault::Undefined { what: "a reserved clock (TCB.CTRLA.CLKSEL)" });
         }
         let (was_on, followed) = (self.is_on(), self.follows());
-        self.ctrla = value & (RUNSTDBY | SYNCUPD | CLKSEL | ENABLE);
+        self.ctrla = value & (RUNSTDBY | SYNCUPD | CLKSEL | ENABLE | later);
         if !was_on {
             self.listen(cx);
         }
@@ -654,7 +784,9 @@ impl Regs {
 
     /// Start to sample the event.
     fn listen(&mut self, cx: &BusCx) {
-        self.sampled = cx.nets.level(self.wires.event).bit() == Some(true);
+        self.sampled = cx.nets.level(self.event()).bit() == Some(true);
+        let counted = self.wires.count.map(|event| cx.nets.level(event).bit());
+        self.counting = counted == Some(Some(true));
         self.changed = 0;
         self.changes.clear();
         self.is_fresh = true;
@@ -677,7 +809,7 @@ impl MemoryMapped for Regs {
             CTRLB => self.ctrlb,
             EVCTRL => self.evctrl,
             INTCTRL => self.intctrl,
-            INTFLAGS => self.capt.is_some().into(),
+            INTFLAGS => self.flags(),
             STATUS => self.is_running().into(),
             DBGCTRL => self.dbgctrl,
             TEMP => self.temp.0,
@@ -720,15 +852,23 @@ impl MemoryMapped for Regs {
                     (self.runs, self.starts, self.waveform) = (false, None, false);
                     self.changes.clear();
                 }
+                let event = self.event();
                 self.ctrlb = value;
+                if self.event() != event {
+                    self.listen(cx);
+                }
             }
             EVCTRL => {
                 self.evctrl = value & (FILTER | EDGE | CAPTEI);
                 self.listen(cx);
             }
-            INTCTRL => self.intctrl = value & 1,
+            INTCTRL => {
+                let later = if self.wires.series == Series::Two { OVF } else { 0 };
+                self.intctrl = value & (CAPT | later);
+            }
             INTFLAGS => {
-                self.capt.take_if(|_| value & 1 != 0);
+                self.capt.take_if(|_| value & CAPT != 0);
+                self.ovf.take_if(|_| value & OVF != 0);
             }
             // Read-only.
             STATUS => {}
@@ -753,8 +893,10 @@ impl MemoryMapped for Regs {
 
 impl Registers for Regs {
     fn interrupts(&self, cycle: u64) -> u64 {
-        let is_set = self.capt.is_some_and(|set| set < cycle);
-        u64::from(is_set && self.intctrl != 0) << self.irq
+        let is_due = [(self.capt, CAPT), (self.ovf, OVF)]
+            .into_iter()
+            .any(|(set, bit)| self.intctrl & bit != 0 && set.is_some_and(|set| set < cycle));
+        u64::from(is_due) << self.irq
     }
 
     fn signal(&mut self, signal: Signal, cx: &mut BusCx) -> Result<(), PeripheralFault> {
@@ -778,7 +920,9 @@ impl Registers for Regs {
         self.catch_up(cx.cycle);
         let is_enabled = self.ctrla & ENABLE != 0;
         let is_kept = self.ctrla & RUNSTDBY != 0 && mode == Some(SleepMode::Standby.code());
-        if is_enabled && is_kept && self.ctrla & CLKSEL == CLKTCA {
+        // That of the 2-series has a RUNSTDBY too.
+        let has_clock = self.wires.series == Series::Two;
+        if is_enabled && is_kept && self.clksel() == CLKTCA && !has_clock {
             return Err(PeripheralFault::Undefined {
                 what: "standby mode with RUNSTDBY and a clock from TCA0 (TCB.CTRLA)",
             });
@@ -810,3 +954,5 @@ impl Registers for Regs {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod two_tests;

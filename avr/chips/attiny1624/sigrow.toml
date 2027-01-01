@@ -1,0 +1,24 @@
+# The signature row. DS40002234B section 7.9.2.
+#
+# What production programs has no value here.
+
+[register]
+DEVICEID0 = { offset = 0x00, reset = "0xXX", checked = true }  # 7.9.2.1
+DEVICEID1 = { offset = 0x01, reset = "0xXX", checked = true }  # 7.9.2.1
+DEVICEID2 = { offset = 0x02, reset = "0xXX", checked = true }  # 7.9.2.1
+SERNUM0 = { offset = 0x03, reset = "0xXX", checked = true }    # 7.9.2.2
+SERNUM1 = { offset = 0x04, reset = "0xXX", checked = true }    # 7.9.2.2
+SERNUM2 = { offset = 0x05, reset = "0xXX", checked = true }    # 7.9.2.2
+SERNUM3 = { offset = 0x06, reset = "0xXX", checked = true }    # 7.9.2.2
+SERNUM4 = { offset = 0x07, reset = "0xXX", checked = true }    # 7.9.2.2
+SERNUM5 = { offset = 0x08, reset = "0xXX", checked = true }    # 7.9.2.2
+SERNUM6 = { offset = 0x09, reset = "0xXX", checked = true }    # 7.9.2.2
+SERNUM7 = { offset = 0x0A, reset = "0xXX", checked = true }    # 7.9.2.2
+SERNUM8 = { offset = 0x0B, reset = "0xXX", checked = true }    # 7.9.2.2
+SERNUM9 = { offset = 0x0C, reset = "0xXX", checked = true }    # 7.9.2.2
+OSCCAL16M0 = { offset = 0x18, reset = "0xXX", checked = true } # 7.9.2.3
+OSCCAL16M1 = { offset = 0x19, reset = "0xXX", checked = true } # 7.9.2.4
+OSCCAL20M0 = { offset = 0x1A, reset = "0xXX", checked = true } # 7.9.2.5
+OSCCAL20M1 = { offset = 0x1B, reset = "0xXX", checked = true } # 7.9.2.6
+TEMPSENSE0 = { offset = 0x20, reset = "0xXX", checked = true } # 7.9.2.7
+TEMPSENSE1 = { offset = 0x21, reset = "0xXX", checked = true } # 7.9.2.7

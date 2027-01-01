@@ -17,7 +17,8 @@
 //! ATtiny406, ATtiny804, ATtiny806, ATtiny807, ATtiny1604, ATtiny1606,
 //! ATtiny1607, ATtiny212, ATtiny214, ATtiny412, ATtiny414, ATtiny416,
 //! ATtiny417, ATtiny814, ATtiny816, ATtiny817, ATtiny1614, ATtiny1616,
-//! ATtiny1617, ATtiny3216 and ATtiny3217 in `chips/attiny1614`.
+//! ATtiny1617, ATtiny3216 and ATtiny3217 in `chips/attiny1614`, and the
+//! ATtiny1624, ATtiny1626 and ATtiny1627 in `chips/attiny1624`.
 //!
 //! Each ATmega has its ports, external interrupts, EEPROM, Timer/Counter0 and
 //! 1, USARTs, SPI, watchdog and self-programming of the flash modelled. The
@@ -56,10 +57,10 @@
 //! of 8 or 16 bits without outputs. The ATtiny102 and ATtiny104 have that core
 //! with two ports, external interrupts, a Timer/Counter0 of 16 bits with two
 //! sets of pins, the watchdog, a USART, the VCC level monitor, the ADC, and the
-//! analog comparator with its output. The chips of the tinyAVR 0- and 1-series
-//! have another core and other peripherals than these, in [`xt`]. All of those
-//! are modelled but for the touch controller and UPDI. The chips' other
-//! peripherals fault when the firmware touches them.
+//! analog comparator with its output. The chips of the tinyAVR 0-, 1- and
+//! 2-series have another core and other peripherals than these, in [`xt`]. All
+//! of those are modelled but for the touch controller, UPDI and the ADC of the
+//! 2-series. The chips' other peripherals fault when the firmware touches them.
 //!
 //! Each chip has a module, such as [`atmega328p`], with its parts and what
 //! it takes to use one:
@@ -74,7 +75,7 @@
 //! The chips need the feature of their core: `classic` for the ATmega and
 //! ATtiny chips with the AVRe or AVRe+ core, `rc` for the ATtiny4, ATtiny5,
 //! ATtiny9, ATtiny10, ATtiny20, ATtiny40, ATtiny102 and ATtiny104, with the
-//! AVRrc core, and `xt` for the tinyAVR 0- and 1-series, with the AVRxt core.
+//! AVRrc core, and `xt` for the tinyAVR 0-, 1- and 2-series, with the AVRxt core.
 //! None is on by default.
 
 #![cfg_attr(
@@ -127,6 +128,14 @@ mod attiny1614_family;
 pub mod attiny1616;
 #[cfg(feature = "xt")]
 pub mod attiny1617;
+#[cfg(feature = "xt")]
+pub mod attiny1624;
+#[cfg(feature = "xt")]
+mod attiny1624_family;
+#[cfg(feature = "xt")]
+pub mod attiny1626;
+#[cfg(feature = "xt")]
+pub mod attiny1627;
 #[cfg(feature = "classic")]
 pub mod attiny1634;
 #[cfg(feature = "classic")]
@@ -448,6 +457,12 @@ pub const CHIPS: &[fn() -> Result<microsim_desc::Chip, microsim_desc::Error>] = 
     attiny1614_family::attiny3216,
     #[cfg(feature = "xt")]
     attiny1614_family::attiny3217,
+    #[cfg(feature = "xt")]
+    attiny1624_family::attiny1624,
+    #[cfg(feature = "xt")]
+    attiny1624_family::attiny1626,
+    #[cfg(feature = "xt")]
+    attiny1624_family::attiny1627,
     #[cfg(feature = "classic")]
     attiny1634::description,
     #[cfg(feature = "classic")]

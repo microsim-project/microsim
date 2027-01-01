@@ -5,7 +5,7 @@
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
 
-use super::description::{Description, ModelledRegister};
+use super::description::{Description, ModelledRegister, Series};
 use super::errata::{Errata, Erratum};
 use super::pins::{Shared, Told};
 
@@ -27,6 +27,20 @@ pub const PORTMUX: &[ModelledRegister] = &[
     ModelledRegister { name: "CTRLD", offset: 3, reset: Some(0) },
 ];
 
+/// The port multiplexer of the tinyAVR 2-series. DS40002234B section 16.2.
+pub const ROUTES: &[ModelledRegister] = &[
+    ModelledRegister { name: "EVSYSROUTEA", offset: 0, reset: Some(0) },
+    ModelledRegister { name: "CCLROUTEA", offset: 1, reset: Some(0) },
+    ModelledRegister { name: "USARTROUTEA", offset: 2, reset: Some(0) },
+    ModelledRegister { name: "SPIROUTEA", offset: 3, reset: Some(0) },
+    ModelledRegister { name: "TCAROUTEA", offset: 4, reset: Some(0) },
+    ModelledRegister { name: "TCBROUTEA", offset: 5, reset: Some(0) },
+];
+
+/// Of the registers [`ROUTES`], the lower bits of the fields of two bits, whose
+/// value 2 is reserved. DS40002234B sections 16.3.3 and 16.3.4.
+const PAIRS: [u8; 6] = [0, 0, 0b0101, 0b01, 0, 0];
+
 /// Registers that hold what is written to them.
 #[derive(Clone, Debug)]
 pub struct Storage {
@@ -34,6 +48,8 @@ pub struct Storage {
     /// The bits of each register that there are. The others read as 0.
     bits: Vec<u8>,
     values: Vec<u8>,
+    /// The lower bits of the fields of two bits whose value 2 is reserved.
+    pairs: Vec<u8>,
     /// Where the ports are that the port multiplexer tells.
     ports: Vec<u16>,
 }
@@ -51,7 +67,13 @@ impl Storage {
     /// chips have the erratum, or have no pins for them. CTRLB has none for the
     /// TWI on the chips of the 0-series, which have no TCD either: DS40002312A
     /// section 15.3.2.
+    ///
+    /// That of the 2-series has others: DS40002234B sections 16.3.1 to 16.3.6.
     pub fn portmux(base: u16, device: &Description, errata: Errata) -> Storage {
+        if device.series == Series::Two {
+            let registers = Storage::new(base, &[0b11, 0x0F, 0x0F, 0b11, 0x3F, 0b11]);
+            return Storage { ports: device.port_bases(), pairs: PAIRS.to_vec(), ..registers };
+        }
         let timers = device.peripherals.iter().filter(|other| other.kind == "tcb").count();
         let mut functions = device.pads.iter().flat_map(|pad| &pad.functions);
         let has_six = functions.any(|(signal, _)| signal == "TCA0.WO5")
@@ -62,8 +84,8 @@ impl Storage {
     }
 
     fn new(base: u16, bits: &[u8]) -> Storage {
-        let values = vec![0; bits.len()];
-        Storage { base: base.into(), bits: bits.to_vec(), values, ports: Vec::new() }
+        let (values, pairs) = (vec![0; bits.len()], vec![0; bits.len()]);
+        Storage { base: base.into(), bits: bits.to_vec(), values, pairs, ports: Vec::new() }
     }
 }
 
@@ -81,9 +103,14 @@ impl MemoryMapped for Storage {
     ) -> Result<(), PeripheralFault> {
         let register = (addr - self.base) as usize;
         let value = value as u8 & self.bits[register];
+        if value >> 1 & !value & self.pairs[register] != 0 {
+            return Err(PeripheralFault::Undefined {
+                what: "a reserved pin position (PORTMUX.USARTROUTEA or SPIROUTEA)",
+            });
+        }
         if std::mem::replace(&mut self.values[register], value) != value && !self.ports.is_empty() {
-            let registers = [0, 1, 2, 3].map(|register| self.values[register]);
-            let multiplexer = u32::from_le_bytes(registers);
+            let registers = self.values.iter().rev();
+            let multiplexer = registers.fold(0, |all, &value| all << 8 | u64::from(value));
             cx.shared_mut::<Shared>().multiplexer = multiplexer;
             for &port in &self.ports {
                 Told::Multiplexer(multiplexer).tell(port, cx);

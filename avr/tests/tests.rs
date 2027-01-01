@@ -37,6 +37,8 @@ mod attiny102_description;
 mod attiny13a_description;
 #[cfg(feature = "xt")]
 mod attiny1614_description;
+#[cfg(feature = "xt")]
+mod attiny1624_description;
 #[cfg(feature = "classic")]
 mod attiny1634_description;
 #[cfg(feature = "rc")]

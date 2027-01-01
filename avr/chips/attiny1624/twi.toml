@@ -1,0 +1,20 @@
+# The two-wire interface. DS40002234B chapter 26.
+
+interrupts = ["TWIS", "TWIM"]
+signals = { SCL = "inout", SDA = "inout" }
+
+[register]
+CTRLA = { offset = 0x00, reset = 0x00, checked = true }     # 26.5.1
+DBGCTRL = { offset = 0x02, reset = 0x00, checked = true }   # 26.5.2
+MCTRLA = { offset = 0x03, reset = 0x00, checked = true }    # 26.5.3
+MCTRLB = { offset = 0x04, reset = 0x00, checked = true }    # 26.5.4
+MSTATUS = { offset = 0x05, reset = 0x00, checked = true }   # 26.5.5
+MBAUD = { offset = 0x06, reset = 0x00, checked = true }     # 26.5.6
+MADDR = { offset = 0x07, reset = 0x00, checked = true }     # 26.5.7
+MDATA = { offset = 0x08, reset = 0x00, checked = true }     # 26.5.8
+SCTRLA = { offset = 0x09, reset = 0x00, checked = true }    # 26.5.9
+SCTRLB = { offset = 0x0A, reset = 0x00, checked = true }    # 26.5.10
+SSTATUS = { offset = 0x0B, reset = 0x00, checked = true }   # 26.5.11
+SADDR = { offset = 0x0C, reset = 0x00, checked = true }     # 26.5.12
+SDATA = { offset = 0x0D, reset = 0x00, checked = true }     # 26.5.13
+SADDRMASK = { offset = 0x0E, reset = 0x00, checked = true } # 26.5.14

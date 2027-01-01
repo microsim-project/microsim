@@ -1,0 +1,24 @@
+# The I/O port. DS40002234B chapter 17.
+
+interrupts = ["PORT"]
+
+[register]
+DIR = { offset = 0x00, reset = 0x00, checked = true }      # 17.5.1
+DIRSET = { offset = 0x01, reset = 0x00, checked = true }   # 17.5.2
+DIRCLR = { offset = 0x02, reset = 0x00, checked = true }   # 17.5.3
+DIRTGL = { offset = 0x03, reset = 0x00, checked = true }   # 17.5.4
+OUT = { offset = 0x04, reset = 0x00, checked = true }      # 17.5.5
+OUTSET = { offset = 0x05, reset = 0x00, checked = true }   # 17.5.6
+OUTCLR = { offset = 0x06, reset = 0x00, checked = true }   # 17.5.7
+OUTTGL = { offset = 0x07, reset = 0x00, checked = true }   # 17.5.8
+IN = { offset = 0x08, reset = 0x00, checked = true }       # 17.5.9
+INTFLAGS = { offset = 0x09, reset = 0x00, checked = true } # 17.5.10
+PORTCTRL = { offset = 0x0A, reset = 0x00, checked = true } # 17.5.11
+PIN0CTRL = { offset = 0x10, reset = 0x00, checked = true } # 17.5.12
+PIN1CTRL = { offset = 0x11, reset = 0x00, checked = true } # 17.5.12
+PIN2CTRL = { offset = 0x12, reset = 0x00, checked = true } # 17.5.12
+PIN3CTRL = { offset = 0x13, reset = 0x00, checked = true } # 17.5.12
+PIN4CTRL = { offset = 0x14, reset = 0x00, checked = true } # 17.5.12
+PIN5CTRL = { offset = 0x15, reset = 0x00, checked = true } # 17.5.12
+PIN6CTRL = { offset = 0x16, reset = 0x00, checked = true } # 17.5.12
+PIN7CTRL = { offset = 0x17, reset = 0x00, checked = true } # 17.5.12

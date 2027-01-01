@@ -28,6 +28,12 @@
 //! the counter. What starts the stopped one again is not said. A write that
 //! enables it does in the model, and one that enables the other faults.
 //!
+//! # The tinyAVR 2-series
+//!
+//! Its prescaler can correct the frequency by CALIB parts in a million:
+//! DS40002234B section 23.6. Which of a million cycles it adds or leaves out is
+//! not documented, so that CORREN faults with a CALIB other than 0.
+//!
 //! # Not modelled
 //!
 //! The crystal and the EXTCLK and TOSC1 pins as sources of CLK_RTC, which
@@ -51,7 +57,7 @@ use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Signal, Size};
 use microsim_core::sim::first;
 
-use super::description::{Description, ModelledRegister};
+use super::description::{Description, ModelledRegister, Series};
 use super::errata::{Errata, Erratum};
 use super::events::Generators;
 use super::slpctrl::Mode;
@@ -64,6 +70,7 @@ const INTCTRL: u32 = 0x02;
 const INTFLAGS: u32 = 0x03;
 const TEMP: u32 = 0x04;
 const DBGCTRL: u32 = 0x05;
+const CALIB: u32 = 0x06;
 const CLKSEL: u32 = 0x07;
 const CNT: u32 = 0x08;
 const PER: u32 = 0x0A;
@@ -74,7 +81,8 @@ const PITINTCTRL: u32 = 0x12;
 const PITINTFLAGS: u32 = 0x13;
 const PITDBGCTRL: u32 = 0x15;
 
-/// What the model starts from. PER is 0xFFFF, of two bytes.
+/// What the model starts from. PER is 0xFFFF, of two bytes. The 2-series alone
+/// has CALIB.
 pub const REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "CTRLA", offset: CTRLA, reset: Some(0) },
     ModelledRegister { name: "STATUS", offset: STATUS, reset: Some(0) },
@@ -82,6 +90,7 @@ pub const REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "INTFLAGS", offset: INTFLAGS, reset: Some(0) },
     ModelledRegister { name: "TEMP", offset: TEMP, reset: Some(0) },
     ModelledRegister { name: "DBGCTRL", offset: DBGCTRL, reset: Some(0) },
+    ModelledRegister { name: "CALIB", offset: CALIB, reset: Some(0) },
     ModelledRegister { name: "CLKSEL", offset: CLKSEL, reset: Some(0) },
     ModelledRegister { name: "CNT", offset: CNT, reset: Some(0) },
     ModelledRegister { name: "PER", offset: PER, reset: None },
@@ -98,6 +107,10 @@ const RUNSTDBY: u8 = 1 << 7;
 const PRESCALER_SHIFT: u8 = 3;
 const PRESCALER: u8 = 0b1111 << PRESCALER_SHIFT;
 const RTCEN: u8 = 1 << 0;
+/// On the 2-series. DS40002234B section 23.13.1.
+const CORREN: u8 = 1 << 2;
+/// ERROR of CALIB. DS40002234B section 23.13.7.
+const ERROR: u8 = 0x7F;
 /// The bits of PITCTRLA. Section 23.12.11.
 const PERIOD_SHIFT: u8 = 3;
 const PERIOD: u8 = 0b1111 << PERIOD_SHIFT;
@@ -169,6 +182,8 @@ pub struct Regs {
     hz: u64,
     /// Whether the chip has XOSC32K.
     has_crystal: bool,
+    series: Series,
+    calib: u8,
     clksel: u8,
     temp: Temp,
     /// CTRLA, CNT, PER, CMP and PITCTRLA as last written, by [`Synced`].
@@ -219,6 +234,8 @@ pub fn new(
         clk_rtc: Ulp::new(hz, 1),
         hz,
         has_crystal: device.has_crystal(),
+        series: device.series,
+        calib: 0,
         clksel: 0,
         temp: Temp::default(),
         written: start,
@@ -506,6 +523,16 @@ impl Regs {
         }
     }
 
+    /// Refuse a correction of the frequency by CALIB, once CTRLA is `ctrla`.
+    fn correct(&self, ctrla: u8) -> Result<(), PeripheralFault> {
+        if ctrla & CORREN != 0 && self.calib & ERROR != 0 {
+            return Err(PeripheralFault::Unmodelled {
+                what: "the correction of the crystal's error (RTC.CTRLA.CORREN)",
+            });
+        }
+        Ok(())
+    }
+
     /// Refuse to enable one of the two while the erratum has the other,
     /// `other`, stopped.
     fn enable(other: State) -> Result<(), PeripheralFault> {
@@ -544,6 +571,7 @@ impl MemoryMapped for Regs {
             INTFLAGS => flag_bits(self.flags),
             TEMP => self.temp.0,
             DBGCTRL => self.dbgctrl,
+            CALIB if self.series == Series::Two => self.calib,
             CLKSEL => self.clksel,
             PITCTRLA => self.written[Synced::Pitctrla as usize] as u8,
             PITSTATUS => busy(Synced::Pitctrla).into(),
@@ -575,7 +603,9 @@ impl MemoryMapped for Regs {
                 if value & RTCEN != 0 {
                     Regs::enable(self.pit)?;
                 }
-                let value = value & (RUNSTDBY | PRESCALER | RTCEN);
+                let later = if self.series == Series::Two { CORREN } else { 0 };
+                let value = value & (RUNSTDBY | PRESCALER | RTCEN | later);
+                self.correct(value)?;
                 self.sync(Synced::Ctrla, value.into())?;
             }
             // Read-only.
@@ -591,6 +621,10 @@ impl MemoryMapped for Regs {
             // simulation does not do to a chip.
             DBGCTRL => self.dbgctrl = value & 1,
             PITDBGCTRL => self.pitdbgctrl = value & 1,
+            CALIB if self.series == Series::Two => {
+                self.calib = value;
+                self.correct(self.written[Synced::Ctrla as usize] as u8)?;
+            }
             CLKSEL => self.select(value, cx)?,
             PITCTRLA => {
                 if (value & PERIOD) >> PERIOD_SHIFT == RESERVED_PERIOD {
@@ -642,3 +676,5 @@ impl Registers for Regs {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod two_tests;

@@ -1,5 +1,5 @@
-//! The memories of a tinyAVR 0- or 1-series chip, which share one data space:
-//! DS40002204A chapter 6.
+//! The memories of a tinyAVR 0-, 1- or 2-series chip, which share one data
+//! space: DS40002204A chapter 6.
 //!
 //! SRAM holds no known value at power-on, so a read of a byte that nothing has
 //! written is a finding. Flash and EEPROM are erased to 0xFF, and so is the

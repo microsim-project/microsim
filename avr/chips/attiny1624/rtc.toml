@@ -1,0 +1,22 @@
+# The real-time counter and the periodic interrupt timer. DS40002234B chapter
+# 23.
+
+interrupts = ["CNT", "PIT"]
+
+[register]
+CTRLA = { offset = 0x00, reset = 0x00, checked = true }            # 23.13.1
+STATUS = { offset = 0x01, reset = 0x00, checked = true }           # 23.13.2
+INTCTRL = { offset = 0x02, reset = 0x00, checked = true }          # 23.13.3
+INTFLAGS = { offset = 0x03, reset = 0x00, checked = true }         # 23.13.4
+TEMP = { offset = 0x04, reset = 0x00, checked = true }             # 23.13.5
+DBGCTRL = { offset = 0x05, reset = 0x00, checked = true }          # 23.13.6
+CALIB = { offset = 0x06, reset = 0x00, checked = true }            # 23.13.7
+CLKSEL = { offset = 0x07, reset = 0x00, checked = true }           # 23.13.8
+CNT = { offset = 0x08, size = 16, reset = 0x0000, checked = true } # 23.13.9
+PER = { offset = 0x0A, size = 16, reset = 0xFFFF, checked = true } # 23.13.10
+CMP = { offset = 0x0C, size = 16, reset = 0x0000, checked = true } # 23.13.11
+PITCTRLA = { offset = 0x10, reset = 0x00, checked = true }         # 23.13.12
+PITSTATUS = { offset = 0x11, reset = 0x00, checked = true }        # 23.13.13
+PITINTCTRL = { offset = 0x12, reset = 0x00, checked = true }       # 23.13.14
+PITINTFLAGS = { offset = 0x13, reset = 0x00, checked = true }      # 23.13.15
+PITDBGCTRL = { offset = 0x15, reset = 0x00, checked = true }       # 23.13.16

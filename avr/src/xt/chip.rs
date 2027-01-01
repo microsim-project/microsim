@@ -1,5 +1,5 @@
-//! A tinyAVR 0- or 1-series chip: the core, its memories and its peripherals,
-//! built from a [`Description`].
+//! A tinyAVR 0-, 1- or 2-series chip: the core, its memories and its
+//! peripherals, built from a [`Description`].
 //!
 //! # Peripherals
 //!
@@ -72,7 +72,7 @@ use super::clkctrl::{self, Clkctrl, Oscillator};
 use super::cpu::{self, Access, Cpu, Protection, Step};
 use super::cpuint::{self, Cpuint, Interrupt, Level};
 use super::crcscan::{self, Crcscan};
-use super::description::{Description, Memories, PeripheralDescription};
+use super::description::{Description, Memories, PeripheralDescription, Series};
 use super::errata::{Errata, Erratum};
 use super::events::EventNets;
 use super::fuses::{self, Selected};
@@ -119,10 +119,10 @@ const TIME_OUT_CYCLES: u64 = 768;
 /// clock runs. DS40002204A section 13.3.2.3.
 const WAKE_UP_CYCLES: u64 = 5;
 
-/// A tinyAVR 0- or 1-series chip in a simulation.
+/// A tinyAVR chip of the 0-, 1- or 2-series in a simulation.
 pub type Mcu = Machine<Processor>;
 
-/// A simulation with a single tinyAVR 0- or 1-series chip in it.
+/// A simulation with a single tinyAVR chip of these series in it.
 pub type Standalone = microsim_core::chip::Standalone<Processor>;
 
 /// What a chip is built from: the part, its fuses, its silicon revision and the
@@ -781,13 +781,14 @@ impl<'a> Pads<'a> {
     /// pins of the chip, but there is no such pin for this one. Notes 3 and 4
     /// to table 5-1 of DS40002287A.
     fn is_astray(&self, name: &str) -> bool {
-        let moved = Selection::of(name, true, self.errata);
+        let moved = Selection::of(name, true, self.errata, self.device.series);
         let functions = self.device.pads.iter().flat_map(|pad| &pad.functions);
         let mut alternatives = functions.filter(|(_, is_alternative)| *is_alternative);
         let has_own = alternatives.clone().any(|(signal, _)| signal == name);
         !has_own
-            && alternatives
-                .any(|(signal, _)| moved.is_with(Selection::of(signal, true, self.errata)))
+            && alternatives.any(|(signal, _)| {
+                moved.is_with(Selection::of(signal, true, self.errata, self.device.series))
+            })
     }
 
     /// The signal `name` as an output of a peripheral.
@@ -812,7 +813,7 @@ impl<'a> Pads<'a> {
         let places = self.device.pads.iter().zip(&self.pads).flat_map(|(pad, &(port, pin))| {
             let functions = pad.functions.iter().filter(|(signal, _)| signal == name);
             functions.map(move |&(_, is_alternative)| Place {
-                selection: Selection::of(name, is_alternative, self.errata),
+                selection: Selection::of(name, is_alternative, self.errata, self.device.series),
                 port,
                 bit: pad.bit,
                 net: pin.net,
@@ -823,11 +824,12 @@ impl<'a> Pads<'a> {
     }
 
     /// The port that `peripheral` describes, whose PA0 is `pin_0`, and where
-    /// the registers of its virtual port are.
+    /// the registers of its virtual port are. The pad `reset` is the RESET pin.
     fn port(
         &self,
         peripheral: &PeripheralDescription,
         pin_0: (Role, Time),
+        reset: Option<&str>,
         sim: &mut Builder,
     ) -> Result<(port::Port, u16), String> {
         let (device, name) = (self.device, &peripheral.name);
@@ -844,6 +846,7 @@ impl<'a> Pads<'a> {
             pins: [None; 8],
             readers: ["evsys", "ccl"].map(|kind| Some(device.peripheral(kind)?.base)),
             pin_0: if number == 0 { pin_0 } else { (Role::Io, Time::ZERO) },
+            reset: 0,
         };
         let mut functions = Vec::new();
         for (pad, &(port, pin)) in device.pads.iter().zip(&self.pads) {
@@ -851,9 +854,13 @@ impl<'a> Pads<'a> {
                 continue;
             }
             placed.pins[usize::from(pad.bit)] = Some(pin);
+            if reset == Some(&pad.name) {
+                placed.reset = 1 << pad.bit;
+            }
             functions.extend(pad.functions.iter().map(|(signal, is_alternative)| {
                 let index = self.signals.binary_search(&&signal[..]).expect("it has all");
-                let selection = Selection::of(signal, *is_alternative, self.errata);
+                let series = device.series;
+                let selection = Selection::of(signal, *is_alternative, self.errata, series);
                 let is_event = signal.starts_with("EVSYS.");
                 let is_astray = self.is_astray(signal);
                 port::Function { index: index as u32, bit: pad.bit, selection, is_event, is_astray }
@@ -923,11 +930,17 @@ impl<'a> Pads<'a> {
         let sources = self.device.peripherals.iter();
         let sources =
             sources.filter(|other| matches!(&other.kind[..], "ac" | "tca" | "tcb" | "tcd"));
+        let (luts, irq) = match self.device.series {
+            Series::ZeroAndOne => (2, None),
+            Series::Two => (4, Some(peripheral.interrupt("CCL")?)),
+        };
         let wires = ccl::Wires {
-            luts: [lut(0)?, lut(1)?],
+            series: self.device.series,
+            luts: (0..luts).map(lut).collect::<Result<_, _>>()?,
+            irq,
             waveforms: events.waveforms(),
             sources: sources.map(|other| other.base).collect(),
-            generators: events.generators(["CCL_LUT0", "CCL_LUT1"]),
+            generators: events.generators(["CCL_LUT0", "CCL_LUT1", "CCL_LUT2", "CCL_LUT3"]),
         };
         Ok(ccl::new(peripheral.base, wires, self.errata))
     }
@@ -942,8 +955,14 @@ impl<'a> Pads<'a> {
             let owner = user.split('_').next().unwrap_or(user);
             self.device.peripherals.iter().any(|other| other.name == owner)
         };
-        let users = evsys::USERS.iter().map(|user| match events.user(user) {
-            Some((_, driver)) => evsys::User::Net(driver),
+        let series = self.device.series;
+        let users = evsys::users(series).iter().map(|user| match events.user(user) {
+            // The ADC of the 2-series has no model.
+            Some(_) if *user == "ADC0" && series == Series::Two => evsys::User::Unmodelled,
+            Some((_, driver)) => match events.user(&format!("{user}_ASYNC")) {
+                Some((_, other)) => evsys::User::Both(driver, other),
+                None => evsys::User::Net(driver),
+            },
             None if user.starts_with("EVOUT") => {
                 evsys::User::Pin(self.output(&format!("{}.{user}", peripheral.name)))
             }
@@ -955,6 +974,7 @@ impl<'a> Pads<'a> {
             matches!(&other.kind[..], "ac" | "ccl" | "rtc" | "tca" | "tcb" | "tcd")
         });
         let wires = evsys::Wires {
+            series,
             channels: evsys::channels(&peripheral.registers),
             pins,
             events: events.events(),
@@ -999,6 +1019,7 @@ impl<'a> Pads<'a> {
         let wires = tca::Wires {
             outputs: std::array::from_fn(|output| self.output(&format!("{name}.WO{output}"))),
             event,
+            event_b: events.user(&format!("{name}_CNTB")).map(|(net, _)| net),
             generators: events.generators(names.iter().map(|name| &name[..])),
             waveforms: events.waveform_generators(waveforms.iter().map(|name| &name[..])),
             followers: followers.map(|other| other.base).collect(),
@@ -1027,8 +1048,11 @@ impl<'a> Pads<'a> {
         let number = others.position(|other| other.name == *name).unwrap_or(0);
         let wires = tcb::Wires {
             output: self.output(&format!("{name}.WO")),
+            series: self.device.series,
             event,
-            generators: events.generators([&name[..]]),
+            asynchronous: events.user(&format!("{name}_ASYNC")).map_or(event, |(net, _)| net),
+            count: events.user(&format!("{name}_COUNT")).map(|(net, _)| net),
+            generators: events.generators([&name[..], &format!("{name}_OVF")]),
             waveforms: events.waveform_generators([&format!("{name}.WO")[..]]),
             tca: self.device.peripheral("tca").map(|tca| tca.base),
         };
@@ -1102,7 +1126,8 @@ impl<'a> Pads<'a> {
             empty: peripheral.interrupt("DRE")?,
             transmit: peripheral.interrupt("TXC")?,
         };
-        Ok(usart::new(peripheral.base, interrupts, wires, clock_start_up, self.errata))
+        let series = self.device.series;
+        Ok(usart::new(peripheral.base, interrupts, wires, clock_start_up, series, self.errata))
     }
 }
 
@@ -1430,7 +1455,7 @@ fn peripherals(
             }
             "port" => {
                 let pin_0 = (selected.pin_0, time_out);
-                let (port, virtual_base) = bonded.port(peripheral, pin_0, sim)?;
+                let (port, virtual_base) = bonded.port(peripheral, pin_0, selected.reset, sim)?;
                 let id = peripherals.push(name, port);
                 map.claim(virtual_base.into(), u32::from(virtual_base) + 3, id);
                 id
@@ -1457,7 +1482,7 @@ fn peripherals(
         }
     }
 
-    let pin = pins.get("PA0").filter(|_| selected.pin_0 == Role::Reset);
+    let pin = selected.reset.and_then(|pad| pins.get(pad));
     let pin = pin.map(|&net| input(sim, net, &device.reset_thresholds));
     let start_up = values.wake_up + selected.start_up;
     let logic = new_reset(pin, start_up, !skip_start_up, detector, &values, sim);
@@ -1504,3 +1529,5 @@ fn protected(device: &Description) -> Protected {
 mod analog;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod two_tests;

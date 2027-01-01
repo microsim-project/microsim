@@ -1,0 +1,8 @@
+# The CPU's registers. DS40002234B section 6.7.
+#
+# SP resets to the last address of SRAM.
+
+[register]
+CCP = { offset = 0x04, reset = 0x00, checked = true }               # 6.7.1
+SP = { offset = 0x0D, size = 16, reset = "0xXXXX", checked = true } # 6.7.2
+SREG = { offset = 0x0F, reset = 0x00, checked = true }              # 6.7.3

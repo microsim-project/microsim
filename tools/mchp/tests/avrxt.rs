@@ -1,6 +1,6 @@
 //! Microsim's AVRxt core against Microchip's simulator cores for the tinyAVR
-//! 0- and 1-series: both run random programs, and after every instruction the
-//! CPU state and the cycle count must agree. At the end, so must SRAM.
+//! 0-, 1- and 2-series: both run random programs, and after every instruction
+//! the CPU state and the cycle count must agree. At the end, so must SRAM.
 //!
 //! The programs leave out what the two are known to differ in, which
 //! `the_simulator_takes_longer_for_the_stack_pointer_and_sleep` and
@@ -25,18 +25,20 @@ struct Chip {
 }
 
 /// One chip for each of Microchip's cores. DS40002204A, DS40002205A,
-/// DS40002287A, DS40002288A and DS40002312A, tables 6-1 and 6-2.
+/// DS40002287A, DS40002288A and DS40002312A, tables 6-1 and 6-2, and
+/// DS40002234B, tables 7-1 and 7-2.
 ///
 /// Of the ATtiny3217, with 32 KB of flash and 2 KB of SRAM, only 8 KB and 512
 /// bytes are compared. Its simulator acts as a chip of that size: it wraps the
 /// program counter, reads zeros from the flash above and mirrors the SRAM. Only
 /// its debugger's interface has the whole memories.
-const CHIPS: [Chip; 5] = [
+const CHIPS: [Chip; 6] = [
     Chip { name: "ATtiny1614", flash: 0x4000, ram: 0x800, shown: 0x3800 },
     Chip { name: "ATtiny1606", flash: 0x4000, ram: 0x400, shown: 0x3C00 },
     Chip { name: "ATtiny3217", flash: 0x2000, ram: 0x200, shown: 0x3800 },
     Chip { name: "ATtiny416", flash: 0x1000, ram: 0x100, shown: 0x3F00 },
     Chip { name: "ATtiny817", flash: 0x2000, ram: 0x200, shown: 0x3E00 },
+    Chip { name: "ATtiny1627", flash: 0x4000, ram: 0x800, shown: 0x3800 },
 ];
 
 impl Chip {
@@ -288,11 +290,12 @@ fn ours(machine: &Machine) -> State {
     State { pc: cpu.pc, cycle: cpu.cycles, sp: cpu.sp, sreg: cpu.sreg, r: cpu.r }
 }
 
-fn theirs(model: &Model) -> State {
+/// The state of `model`, whose count of cycles was `start` after the reset.
+/// That is 1, and 2 on the ATtiny1627.
+fn theirs(model: &Model, start: u64) -> State {
     State {
         pc: model.pc(),
-        // It reads 1 after a reset.
-        cycle: model.cycles() - 1,
+        cycle: model.cycles() - start,
         sp: model.sp(),
         sreg: model.sreg(),
         r: model.registers(),
@@ -302,9 +305,10 @@ fn theirs(model: &Model) -> State {
 /// Run `program` on `chip` on both sides, comparing after every instruction.
 fn compare(chip: Chip, program: &[u16]) {
     let (mut machine, mut model) = both(chip, program);
+    let start = model.cycles();
     let mut before = ours(&machine);
     loop {
-        let (a, b) = (ours(&machine), theirs(&model));
+        let (a, b) = (ours(&machine), theirs(&model, start));
         let opcode = program[before.pc as usize];
         assert!(
             a == b,
@@ -318,16 +322,18 @@ fn compare(chip: Chip, program: &[u16]) {
         machine.step().unwrap_or_else(|fault| panic!("{fault}\nafter {before:02x?}"));
         model.step();
     }
-    for offset in 0..chip.ram {
+    // The debugger of the ATtiny1627 has the even bytes alone, one after the
+    // other.
+    let step = if chip.name == "ATtiny1627" { 2 } else { 1 };
+    for offset in (0..chip.ram).step_by(step) {
         let addr = chip.ram_start() + offset;
-        let theirs = model.peek(Space::Data, (chip.shown + offset).into());
+        let theirs = model.peek(Space::Data, (chip.shown + offset / step as u16).into());
         assert_eq!(machine.mem.peek(addr), Some(theirs), "{}: SRAM at {addr:#06x}", chip.name);
     }
 }
 
-#[test]
-fn random_programs_run_alike() {
-    for (chip, seed) in CHIPS.into_iter().flat_map(|chip| [1, 2, 3].map(|seed| (chip, seed))) {
+fn random_programs_run_alike(chip: Chip) {
+    for seed in [1, 2, 3] {
         let mut random = Random { state: 0x9E37_79B9_u32.wrapping_mul(seed), chip };
         let mut program: Vec<u16> = (16..32).map(|d| ldi(d, random.next() as u8)).collect();
         let words = usize::from(chip.flash) / 2;
@@ -337,6 +343,36 @@ fn random_programs_run_alike() {
         program.push(HALT);
         compare(chip, &program);
     }
+}
+
+#[test]
+fn random_programs_run_alike_on_the_attiny1614() {
+    random_programs_run_alike(CHIPS[0]);
+}
+
+#[test]
+fn random_programs_run_alike_on_the_attiny1606() {
+    random_programs_run_alike(CHIPS[1]);
+}
+
+#[test]
+fn random_programs_run_alike_on_the_attiny3217() {
+    random_programs_run_alike(CHIPS[2]);
+}
+
+#[test]
+fn random_programs_run_alike_on_the_attiny416() {
+    random_programs_run_alike(CHIPS[3]);
+}
+
+#[test]
+fn random_programs_run_alike_on_the_attiny817() {
+    random_programs_run_alike(CHIPS[4]);
+}
+
+#[test]
+fn random_programs_run_alike_on_the_attiny1627() {
+    random_programs_run_alike(CHIPS[5]);
 }
 
 /// The cycles of each instruction of `program` on both sides of the ATtiny1614,

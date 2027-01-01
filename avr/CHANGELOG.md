@@ -7,7 +7,7 @@ What changes for users of `microsim-avr`.
 - Breaking: the chips need the feature of their core, `classic` for the ATmega
   and ATtiny chips with the AVRe or AVRe+ core, `rc` for the ATtiny4, ATtiny5,
   ATtiny9, ATtiny10, ATtiny20, ATtiny40, ATtiny102 and ATtiny104, and `xt` for
-  the tinyAVR 0- and 1-series. None is on by default.
+  the tinyAVR 0-, 1- and 2-series. None is on by default.
 - Breaking: the noun comes first in the names of functions.
 - Breaking: uses `microsim-core` 0.3.0, `microsim-desc` 0.3.0, `microsim-loader`
   0.3.0 and `microsim-proto` 0.3.0.
@@ -105,6 +105,9 @@ What changes for users of `microsim-avr`.
   CRCSCAN, self-programming, EEPROM, user row, signature row and fuses. The
   peripheral touch controller, UPDI and the check of the flash before the
   program starts are not modelled.
+- Adds the ATtiny1624, ATtiny1626 and ATtiny1627 of the tinyAVR 2-series, each
+  in a module of its name, with all peripherals but the ADC, whose registers
+  fault.
 - `Config::revision` builds an ATtiny25, ATtiny45 or ATtiny85 as an older silicon
   revision, with its power-on reset and without BODS where that revision has
   none.

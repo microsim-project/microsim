@@ -1,0 +1,31 @@
+# Timer/Counter type A. DS40002234B chapter 21.
+#
+# The registers are those of normal mode. Split mode has two 8-bit timers behind
+# the same ones, section 21.7.
+
+interrupts = ["OVF", "HUNF", "CMP0", "CMP1", "CMP2"]
+signals = { WO0 = "out", WO1 = "out", WO2 = "out", WO3 = "out", WO4 = "out", WO5 = "out" }
+
+[register]
+CTRLA = { offset = 0x00, reset = 0x00, checked = true }                # 21.5.1
+CTRLB = { offset = 0x01, reset = 0x00, checked = true }                # 21.5.2
+CTRLC = { offset = 0x02, reset = 0x00, checked = true }                # 21.5.3
+CTRLD = { offset = 0x03, reset = 0x00, checked = true }                # 21.5.4
+CTRLECLR = { offset = 0x04, reset = 0x00, checked = true }             # 21.5.5
+CTRLESET = { offset = 0x05, reset = 0x00, checked = true }             # 21.5.6
+CTRLFCLR = { offset = 0x06, reset = 0x00, checked = true }             # 21.5.7
+CTRLFSET = { offset = 0x07, reset = 0x00, checked = true }             # 21.5.8
+EVCTRL = { offset = 0x09, reset = 0x00, checked = true }               # 21.5.9
+INTCTRL = { offset = 0x0A, reset = 0x00, checked = true }              # 21.5.10
+INTFLAGS = { offset = 0x0B, reset = 0x00, checked = true }             # 21.5.11
+DBGCTRL = { offset = 0x0E, reset = 0x00, checked = true }              # 21.5.12
+TEMP = { offset = 0x0F, reset = 0x00, checked = true }                 # 21.5.13
+CNT = { offset = 0x20, size = 16, reset = 0x0000, checked = true }     # 21.5.14
+PER = { offset = 0x26, size = 16, reset = 0xFFFF, checked = true }     # 21.5.15
+CMP0 = { offset = 0x28, size = 16, reset = 0x0000, checked = true }    # 21.5.16
+CMP1 = { offset = 0x2A, size = 16, reset = 0x0000, checked = true }    # 21.5.16
+CMP2 = { offset = 0x2C, size = 16, reset = 0x0000, checked = true }    # 21.5.16
+PERBUF = { offset = 0x36, size = 16, reset = 0xFFFF, checked = true }  # 21.5.17
+CMP0BUF = { offset = 0x38, size = 16, reset = 0x0000, checked = true } # 21.5.18
+CMP1BUF = { offset = 0x3A, size = 16, reset = 0x0000, checked = true } # 21.5.18
+CMP2BUF = { offset = 0x3C, size = 16, reset = 0x0000, checked = true } # 21.5.18

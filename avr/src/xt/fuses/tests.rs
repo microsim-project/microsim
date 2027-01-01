@@ -4,7 +4,7 @@
 use super::*;
 use crate::attiny1614;
 
-fn selected(name: &str, value: u8) -> Selected {
+fn selected(name: &str, value: u8) -> Selected<'static> {
     let device = attiny1614::device();
     let mut bytes: Vec<u8> = device.fuses.iter().map(|fuse| fuse.shipped as u8).collect();
     let (index, field) = place(device, name).unwrap();

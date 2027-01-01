@@ -7,7 +7,8 @@ use microsim_core::sim::net::{Drive, DriverId, NetId, Rails};
 use microsim_core::sim::{Builder, Sim, Time};
 use microsim_desc::PadDrivers;
 
-use super::super::vref::{LEVELS, Levels, Source, Vref};
+use super::super::description::Series;
+use super::super::vref::{self, Levels, MOST_LEVELS, Source, Vref};
 use super::super::{ac, adc, dac};
 use super::{
     Description, EventNets, INTERNAL, Pads, PeripheralDescription, PeripheralId, Peripherals,
@@ -18,8 +19,9 @@ const DACS: usize = 3;
 
 /// What the parameters of the analogue peripherals come to.
 pub struct Values {
-    /// The references of the ADCs, and those of the DACs and comparators.
-    adc: Levels,
+    /// The references of the ADCs, if VREF selects them, and those of the DACs
+    /// and comparators.
+    adc: Option<Levels>,
     dac: Levels,
     ac: ac::Parameters,
 }
@@ -39,13 +41,14 @@ impl Values {
             Ok::<_, String>(voltage.as_volts())
         };
         let start_up = time("tSTART(VREF)")?;
-        let mut supply = [0.0; LEVELS.len()];
-        for (level, least) in LEVELS.iter().zip(&mut supply) {
+        let names = vref::levels(device.series);
+        let mut supply = [0.0; MOST_LEVELS];
+        for (level, least) in names.iter().zip(&mut supply) {
             *least = volts(&format!("VDD{level}"))?;
         }
         let levels = |user: &str| {
-            let mut voltages = [0.0; LEVELS.len()];
-            for (level, voltage) in LEVELS.iter().zip(&mut voltages) {
+            let mut voltages = [0.0; MOST_LEVELS];
+            for (level, voltage) in names.iter().zip(&mut voltages) {
                 *voltage = volts(&format!("{level}({user})"))?;
             }
             Ok::<_, String>(Levels { volts: voltages, supply, start_up })
@@ -64,7 +67,11 @@ impl Values {
             start_up: time("tSTART(AC)")?,
             hysteresis,
         };
-        Ok(Values { adc: levels("ADC")?, dac: levels("DAC")?, ac })
+        let (adc, dac) = match device.series {
+            Series::ZeroAndOne => (Some(levels("ADC")?), levels("DAC")?),
+            Series::Two => (None, levels("AC")?),
+        };
+        Ok(Values { adc, dac, ac })
     }
 }
 
@@ -122,11 +129,15 @@ impl<'a> Analog<'a> {
                     _ => None,
                 });
                 let references = references.collect::<Result<_, _>>()?;
-                peripherals.push(name, Vref::new(peripheral.base, references, users))
+                let series = self.pads.device.series;
+                peripherals.push(name, Vref::new(peripheral.base, series, references, users))
             }
             "dac" => peripherals.push(name, self.dac(peripheral, sim)?),
             "ac" => peripherals.push(name, self.ac(peripheral, events, sim)?),
-            "adc" => peripherals.push(name, self.adc(peripheral, events, sim)?),
+            "adc" => match self.values.adc {
+                Some(levels) => peripherals.push(name, self.adc(peripheral, levels, events, sim)?),
+                None => return Ok(None),
+            },
             _ => return Ok(None),
         }))
     }
@@ -161,11 +172,15 @@ impl<'a> Analog<'a> {
     ) -> Result<ac::Ac, String> {
         let number = number(peripheral)?;
         let (name, rails) = (&peripheral.name, rails(sim));
-        let crossing = sim.nets_mut().crossing_add_movable(rails.gnd, rails.gnd, 1.0, Time::ZERO);
+        // What never changes, until the comparator aims them.
+        let mut crossing =
+            || sim.nets_mut().crossing_add_movable(rails.gnd, rails.gnd, 1.0, Time::ZERO);
         let event = format!("{name}_OUT");
         let wires = ac::Wires {
-            crossing,
+            crossing: crossing(),
+            supply: [crossing(), crossing()],
             rails,
+            series: self.pads.device.series,
             positive: std::array::from_fn(|pin| self.pin(peripheral, &format!("P{pin}"))),
             negative: std::array::from_fn(|pin| self.pin(peripheral, &format!("N{pin}"))),
             dac: self.dacs[number].map(|(net, _)| net),
@@ -178,10 +193,11 @@ impl<'a> Analog<'a> {
         Ok(ac::new(peripheral.base, irq, number, wires, self.values.dac, self.values.ac, errata))
     }
 
-    /// The ADC that `peripheral` describes.
+    /// The ADC that `peripheral` describes, with the references `levels`.
     fn adc(
         &self,
         peripheral: &PeripheralDescription,
+        levels: Levels,
         events: &EventNets,
         sim: &mut Builder,
     ) -> Result<adc::Adc, String> {
@@ -200,7 +216,7 @@ impl<'a> Analog<'a> {
         };
         let number = number(peripheral)?;
         let errata = self.pads.errata;
-        Ok(adc::new(peripheral.base, number, interrupts, wires, self.values.adc, errata))
+        Ok(adc::new(peripheral.base, number, interrupts, wires, levels, errata))
     }
 }
 

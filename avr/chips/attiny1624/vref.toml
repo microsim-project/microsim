@@ -1,0 +1,5 @@
+# The voltage references. DS40002234B chapter 19.
+
+[register]
+CTRLA = { offset = 0x00, reset = 0x00, checked = true } # 19.5.1
+CTRLB = { offset = 0x01, reset = 0x00, checked = true } # 19.5.2

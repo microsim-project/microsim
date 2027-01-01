@@ -1,0 +1,35 @@
+# The event system. DS40002234B chapter 15.
+#
+# Section 15.5.3 numbers the users but for 0x10. DS80000902F section 3.1.1 has
+# them in a row, and names them.
+
+signals = { EVOUTA = "out", EVOUTB = "out", EVOUTC = "out" }
+
+[register]
+SWEVENTA = { offset = 0x00, reset = 0x00, checked = true }        # 15.5.1
+CHANNEL0 = { offset = 0x10, reset = 0x00, checked = true }        # 15.5.2
+CHANNEL1 = { offset = 0x11, reset = 0x00, checked = true }        # 15.5.2
+CHANNEL2 = { offset = 0x12, reset = 0x00, checked = true }        # 15.5.2
+CHANNEL3 = { offset = 0x13, reset = 0x00, checked = true }        # 15.5.2
+CHANNEL4 = { offset = 0x14, reset = 0x00, checked = true }        # 15.5.2
+CHANNEL5 = { offset = 0x15, reset = 0x00, checked = true }        # 15.5.2
+USERCCLLUT0A = { offset = 0x20, reset = 0x00, checked = true }    # 15.5.3
+USERCCLLUT0B = { offset = 0x21, reset = 0x00, checked = true }    # 15.5.3
+USERCCLLUT1A = { offset = 0x22, reset = 0x00, checked = true }    # 15.5.3
+USERCCLLUT1B = { offset = 0x23, reset = 0x00, checked = true }    # 15.5.3
+USERCCLLUT2A = { offset = 0x24, reset = 0x00, checked = true }    # 15.5.3
+USERCCLLUT2B = { offset = 0x25, reset = 0x00, checked = true }    # 15.5.3
+USERCCLLUT3A = { offset = 0x26, reset = 0x00, checked = true }    # 15.5.3
+USERCCLLUT3B = { offset = 0x27, reset = 0x00, checked = true }    # 15.5.3
+USERADC0START = { offset = 0x28, reset = 0x00, checked = true }   # 15.5.3
+USEREVSYSEVOUTA = { offset = 0x29, reset = 0x00, checked = true } # 15.5.3
+USEREVSYSEVOUTB = { offset = 0x2A, reset = 0x00, checked = true } # 15.5.3
+USEREVSYSEVOUTC = { offset = 0x2B, reset = 0x00, checked = true } # 15.5.3
+USERUSART0IRDA = { offset = 0x2C, reset = 0x00, checked = true }  # 15.5.3
+USERUSART1IRDA = { offset = 0x2D, reset = 0x00, checked = true }  # 15.5.3
+USERTCA0CNTA = { offset = 0x2E, reset = 0x00, checked = true }    # 15.5.3
+USERTCA0CNTB = { offset = 0x2F, reset = 0x00, checked = true }    # 15.5.3
+USERTCB0CAPT = { offset = 0x30, reset = 0x00, checked = true }    # 15.5.3
+USERTCB0COUNT = { offset = 0x31, reset = 0x00, checked = true }   # 15.5.3
+USERTCB1CAPT = { offset = 0x32, reset = 0x00, checked = true }    # 15.5.3
+USERTCB1COUNT = { offset = 0x33, reset = 0x00, checked = true }   # 15.5.3

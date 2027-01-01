@@ -1,0 +1,87 @@
+# The tinyAVR 2-series, by DS40002234B with the errata of DS80000902F. The files
+# of the kinds name its sections.
+
+# Section 7.2: one space for data has the registers and every memory, the flash
+# from 0x8000. The CPU fetches from the flash by its offset.
+spaces = ["data"]
+registers_in = "data"
+
+# Section 7.10.1: a 16-bit register is two bytes, each accessed on its own.
+register_size = 8
+widths = [8]
+
+# Table 8-3 counts vectors from 0, for RESET.
+interrupt_base = 0
+
+# The sleep modes that only some interrupts wake the chip from, by the columns of
+# table 12-3. Every interrupt wakes it from idle mode.
+sleep_modes = ["standby", "power_down"]
+
+# Section 17.4.
+port = "PORT{port}"
+
+# Section 22.5.9 and others name a 16-bit register's bytes CNTL and CNTH.
+byte_names = ["L", "H"]
+
+[symbols]
+RP = "Pull-up of an I/O pin"
+"RP(PA0)" = "Pull-up of PA0, the RESET pin"
+"fOSC20M(16)" = "Frequency of the 16/20 MHz oscillator with 16 MHz selected"
+"fOSC20M(20)" = "Frequency of the 16/20 MHz oscillator with 20 MHz selected"
+"tSTART(OSC20M)" = "Start-up time of the 16/20 MHz oscillator"
+fOSCULP32K = "Frequency of the 32.768 kHz oscillator"
+"tSTART(OSCULP32K)" = "Start-up time of the 32.768 kHz oscillator"
+tWAKEUP = "Start-up time after the release of a reset"
+tRST = "Shortest pulse on RESET that resets the chip for sure"
+"VPOR(rising)" = "Threshold of the power-on reset for a rising VDD"
+"VPOR(falling)" = "Threshold of the power-on reset for a falling VDD"
+"VBOD(0)" = "Level of the brown-out detector at BODLEVEL0"
+"VBOD(2)" = "Level of the brown-out detector at BODLEVEL2"
+"VBOD(7)" = "Level of the brown-out detector at BODLEVEL7"
+"VHYS(0)" = "Hysteresis of the brown-out detector at BODLEVEL0"
+"VHYS(2)" = "Hysteresis of the brown-out detector at BODLEVEL2"
+"VHYS(7)" = "Hysteresis of the brown-out detector at BODLEVEL7"
+tBOD = "Time that VCC has to be too low for the brown-out detector to reset the chip"
+"tSTART(BOD)" = "Start-up time of the brown-out detector"
+"VVLM(0)" = "Threshold of the voltage level monitor above the level of the brown-out detector, with VLMLVL = 0"
+"VVLM(1)" = "Threshold of the voltage level monitor above the level of the brown-out detector, with VLMLVL = 1"
+"VVLM(2)" = "Threshold of the voltage level monitor above the level of the brown-out detector, with VLMLVL = 2"
+"tPROG(WP)" = "Time to write a page of the flash memory or the EEPROM"
+"tPROG(ER)" = "Time to erase a page of the flash memory or the EEPROM"
+"tPROG(ERWP)" = "Time to erase and write a page of the flash memory or the EEPROM"
+"tPROG(EEER)" = "Time to erase the whole EEPROM"
+"tSTART(VREF)" = "Start-up time of a voltage reference"
+VDD1V024 = "Lowest VDD for the reference of 1.024 V"
+VDD2V048 = "Lowest VDD for the reference of 2.048 V"
+VDD2V500 = "Lowest VDD for the reference of 2.5 V"
+VDD4V096 = "Lowest VDD for the reference of 4.096 V"
+"1V024(AC)" = "Reference of 1.024 V of the analog comparator"
+"2V048(AC)" = "Reference of 2.048 V of the analog comparator"
+"2V500(AC)" = "Reference of 2.5 V of the analog comparator"
+"4V096(AC)" = "Reference of 4.096 V of the analog comparator"
+"tSTART(AC)" = "Start-up time of an analog comparator"
+"tPD(AC)" = "Propagation delay of an analog comparator"
+"tPD(AC,LP)" = "Propagation delay of an analog comparator in low-power mode"
+"VHYS(AC0)" = "Hysteresis of an analog comparator with HYSMODE = 0"
+"VHYS(AC1)" = "Hysteresis of an analog comparator with HYSMODE = 1"
+"VHYS(AC2)" = "Hysteresis of an analog comparator with HYSMODE = 2"
+"VHYS(AC3)" = "Hysteresis of an analog comparator with HYSMODE = 3"
+"VHYS(AC0,LP)" = "Hysteresis of an analog comparator with HYSMODE = 0 in low-power mode"
+"VHYS(AC1,LP)" = "Hysteresis of an analog comparator with HYSMODE = 1 in low-power mode"
+"VHYS(AC2,LP)" = "Hysteresis of an analog comparator with HYSMODE = 2 in low-power mode"
+"VHYS(AC3,LP)" = "Hysteresis of an analog comparator with HYSMODE = 3 in low-power mode"
+
+[document.DS40002234]
+revision = "B"
+title = "ATtiny1624/1626/1627 datasheet"
+url = "https://ww1.microchip.com/downloads/aemDocuments/documents/MCU08/ProductDocuments/DataSheets/ATtiny1624-26-27-DataSheet-DS40002234B.pdf"
+
+[document.DS80000902]
+revision = "F"
+title = "ATtiny1624/1626/1627 silicon errata and data sheet clarifications"
+url = "https://ww1.microchip.com/downloads/aemDocuments/documents/MCU08/ProductDocuments/Errata/ATtiny1624-26-27-SilConErrataClarif-DS80000902.pdf"
+
+[document.DS40002198]
+revision = "B"
+title = "AVR Instruction Set Manual"
+url = "https://ww1.microchip.com/downloads/en/DeviceDoc/AVR-InstructionSet-Manual-DS40002198.pdf"

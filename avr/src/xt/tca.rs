@@ -23,6 +23,13 @@
 //! In split mode no document says what a compare value above the period gives.
 //! It faults.
 //!
+//! # The tinyAVR 2-series
+//!
+//! DS40002234B chapter 21. A second event controls the direction too, or
+//! restarts the counter, which has its effect a cycle after the event like a
+//! count. While a level has it restart, the counter stays at BOTTOM. With
+//! RUNSTDBY the timer goes on in standby mode.
+//!
 //! # Not modelled
 //!
 //! These fault: waveforms in single-slope mode while the counter counts down,
@@ -42,6 +49,7 @@ use super::description::ModelledRegister;
 use super::divider::Divider;
 use super::events::{Generators, HEARD, USED};
 use super::pins::{Drives, Output, Shared, TimerClock};
+use super::slpctrl::Mode as SleepMode;
 use super::tcb;
 use super::temp::Temp;
 
@@ -96,7 +104,9 @@ pub const REGISTERS: &[ModelledRegister] = &[
     zeroed("CMP2BUF", CMP2BUF),
 ];
 
-/// The bits of CTRLA. Section 20.5.1.
+/// The bits of CTRLA. Section 20.5.1. The 2-series has RUNSTDBY: DS40002234B
+/// section 21.5.1.
+const RUNSTDBY: u8 = 1 << 7;
 const CLKSEL: u8 = 0b111 << 1;
 const ENABLE: u8 = 1 << 0;
 /// What each value of CLKSEL divides by, as a power of two.
@@ -124,6 +134,14 @@ const CMPBV_SHIFT: usize = 1;
 /// The bits of EVCTRL. Section 20.5.9.
 const EVACT: u8 = 0b111 << 1;
 const CNTEI: u8 = 1 << 0;
+/// Those of the second event of the 2-series. DS40002234B section 21.5.9.
+const EVACTB_SHIFT: u32 = 5;
+const CNTBEI: u8 = 1 << 4;
+/// The bit of EVACTA that only reserved values have there.
+const EVACTA_RESERVED: u8 = 1 << 3;
+
+/// The place of the timer in [`Shared::clock_users`].
+const CLOCK_USER: u8 = 1 << 5;
 
 /// The bits of INTCTRL and INTFLAGS: OVF or LUNF, HUNF, and CMPn from bit 4 on.
 /// Sections 20.5.11 and 20.7.8.
@@ -171,6 +189,30 @@ enum Action {
     Direction,
 }
 
+/// What the second event does. DS40002234B section 21.5.9.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ActionB {
+    None,
+    Direction,
+    RestartOnRisingEdge,
+    RestartOnAnyEdge,
+    RestartAtHighLevel,
+}
+
+impl ActionB {
+    /// What EVACTB of `evctrl` selects, unless it is reserved.
+    fn of(evctrl: u8) -> Option<ActionB> {
+        Some(match evctrl >> EVACTB_SHIFT {
+            0 => ActionB::None,
+            3 => ActionB::Direction,
+            4 => ActionB::RestartOnRisingEdge,
+            5 => ActionB::RestartOnAnyEdge,
+            6 => ActionB::RestartAtHighLevel,
+            _ => return None,
+        })
+    }
+}
+
 /// What the timer is connected to.
 #[derive(Clone, Debug)]
 pub struct Wires {
@@ -178,6 +220,8 @@ pub struct Wires {
     pub outputs: [Output; 6],
     /// What it gets from the event system.
     pub event: NetId,
+    /// Its second event, if it has one.
+    pub event_b: Option<NetId>,
     /// OVF, HUNF and CMP0 to CMP2.
     pub generators: Generators,
     /// WO0 to WO2 for the CCL, whether or not they are on their pins.
@@ -228,6 +272,10 @@ pub struct Regs {
     /// an edge of that counts.
     event: bool,
     event_counts: Option<u64>,
+    /// The level of its second event, and the cycle in which that restarts the
+    /// counter.
+    event_b: bool,
+    restarts: Option<u64>,
     /// The last cycle with events, and which, one bit each.
     pulses: (u64, u8),
     /// The TCBs that restart as this overflows, one bit each.
@@ -269,6 +317,8 @@ pub fn new(base: u16, interrupts: Interrupts, wires: Wires) -> Tca {
         counted: 0,
         event: false,
         event_counts: None,
+        event_b: false,
+        restarts: None,
         pulses: (0, 0),
         following: 0,
         overflowed: None,
@@ -282,7 +332,7 @@ pub fn new(base: u16, interrupts: Interrupts, wires: Wires) -> Tca {
 async fn behaviour(cx: Cx<Regs>) {
     let mut driven = [None; 6];
     let mut clock = TimerClock::default();
-    let event = cx.regs(|regs| regs.wires.event);
+    let (event, event_b) = cx.regs(|regs| (regs.wires.event, regs.wires.event_b));
     loop {
         let wake = cx.access(|regs, bus| {
             regs.event_take_in(bus);
@@ -292,6 +342,9 @@ async fn behaviour(cx: Cx<Regs>) {
         let mut waits: Vec<Wait<_>> = vec![cx.written()];
         if cx.regs(|regs| regs.action() != Action::None) {
             waits.push(cx.changed(event));
+        }
+        if cx.regs(|regs| regs.action_b() != ActionB::None) {
+            waits.extend(event_b.map(|event| cx.changed(event)));
         }
         waits.extend(wake.map(|cycle| cx.until(cycle)));
         first(waits).await;
@@ -307,12 +360,37 @@ impl Regs {
         if self.is_split || self.evctrl & CNTEI == 0 {
             return Action::None;
         }
-        match self.evctrl >> 1 {
+        match (self.evctrl & EVACT) >> 1 {
             0 => Action::RisingEdge,
             1 => Action::AnyEdge,
             2 => Action::HighLevel,
             _ => Action::Direction,
         }
+    }
+
+    fn action_b(&self) -> ActionB {
+        if self.is_split || self.evctrl & CNTBEI == 0 || !self.is_later() {
+            return ActionB::None;
+        }
+        ActionB::of(self.evctrl).expect("a write of a reserved action faults")
+    }
+
+    /// Whether the chip is one of the 2-series.
+    fn is_later(&self) -> bool {
+        self.wires.event_b.is_some()
+    }
+
+    /// Whether an event controls the direction, and then whether it is down.
+    /// "The event signals will be OR'ed": DS40002234B section 21.3.4.
+    fn direction(&self) -> Option<bool> {
+        let first = (self.action() == Action::Direction).then_some(self.event);
+        let second = (self.action_b() == ActionB::Direction).then_some(self.event_b);
+        first.into_iter().chain(second).reduce(|first, second| first || second)
+    }
+
+    /// Whether the second event holds the counter at BOTTOM.
+    fn is_held(&self) -> bool {
+        self.action_b() == ActionB::RestartAtHighLevel && self.event_b
     }
 
     fn is_enabled(&self) -> bool {
@@ -336,10 +414,11 @@ impl Regs {
         }
     }
 
-    /// Take in the level of the event.
+    /// Take in the levels of the events.
     fn event_take_in(&mut self, cx: &BusCx) {
         let now = cx.cycle;
         self.catch_up(now);
+        self.event_b_take_in(cx);
         let level = cx.nets.level(self.wires.event).bit() == Some(true);
         if std::mem::replace(&mut self.event, level) == level {
             return;
@@ -354,12 +433,58 @@ impl Regs {
         }
     }
 
-    /// Count up to the cycle `to`.
+    /// Take in the level of the second event.
+    fn event_b_take_in(&mut self, cx: &BusCx) {
+        let level = self.level_b(cx);
+        if std::mem::replace(&mut self.event_b, level) == level {
+            return;
+        }
+        let restarts = match self.action_b() {
+            ActionB::RestartOnRisingEdge | ActionB::RestartAtHighLevel => level,
+            ActionB::RestartOnAnyEdge => true,
+            ActionB::None | ActionB::Direction => false,
+        };
+        if restarts && self.is_enabled() && !self.asleep {
+            self.restarts = Some(cx.cycle + 1);
+        }
+    }
+
+    fn level_b(&self, cx: &BusCx) -> bool {
+        self.wires.event_b.is_some_and(|event| cx.nets.level(event).bit() == Some(true))
+    }
+
+    /// Count up to the cycle `to`, with a restart by an event on the way.
     fn catch_up(&mut self, to: u64) {
+        if let Some(at) = self.restarts.take_if(|at| *at <= to) {
+            self.count_to(at - 1);
+            self.restart(at);
+            self.counted = self.counted.max(at);
+            self.event_counts.take_if(|cycle| *cycle == at);
+        }
+        self.count_to(to);
+    }
+
+    /// Start to count from BOTTOM in the cycle `cycle`. "The TCB will restart
+    /// whenever TCAn is restarted or overflows", DS40002234B section 22.5.1,
+    /// which an erratum of the other chips has it not do.
+    fn restart(&mut self, cycle: u64) {
+        (self.count, self.counts_down, self.waveforms) = (0, false, 0);
+        if self.is_later() {
+            self.overflowed = Some(cycle);
+        }
+    }
+
+    /// Count up to the cycle `to`.
+    fn count_to(&mut self, to: u64) {
         let from = self.counted;
         self.counted = from.max(to);
+        if self.is_held() && self.restarts.is_none() {
+            self.event_counts = None;
+            return;
+        }
         if self.counts_events() {
             if let Some(cycle) = self.event_counts.take_if(|cycle| *cycle <= to) {
+                self.counts_down = self.direction().unwrap_or(self.counts_down);
                 self.tick(cycle);
             }
             return;
@@ -370,9 +495,7 @@ impl Regs {
         let ticks = self.divider.ticks(from, to);
         let mut done = 0;
         while done < ticks {
-            if self.action() == Action::Direction {
-                self.counts_down = self.event;
-            }
+            self.counts_down = self.direction().unwrap_or(self.counts_down);
             // Those in which nothing happens are counted at once.
             let quiet = self.quiet_ticks(OVF | HUNF | 0b111 << CMP_SHIFT).min(ticks - done);
             self.skip(quiet);
@@ -575,6 +698,9 @@ impl Regs {
         if self.pulses.0 == now && self.wires.generators.high() != 0 {
             return Some(now + 1);
         }
+        if let Some(at) = self.restarts {
+            return Some(at);
+        }
         if self.counts_events() {
             return self.event_counts;
         }
@@ -583,12 +709,12 @@ impl Regs {
         let mut flags = self.intctrl & !self.intflags | used;
         let outputs = self.enabled_outputs() | self.wires.waveforms.used() as u8;
         flags |= (outputs | outputs >> 4) << CMP_SHIFT;
-        let is_still = self.action() == Action::HighLevel && !self.event;
+        let is_still = self.action() == Action::HighLevel && !self.event || self.is_held();
         if flags == 0 && outputs == 0 && self.following == 0 || is_still {
             return None;
         }
         let mut quiet = self.quiet_ticks(flags);
-        if self.action() == Action::Direction && self.counts_down != self.event {
+        if self.direction().is_some_and(|down| down != self.counts_down) {
             quiet = 0;
         }
         self.divider.tick(now, quiet + 1)
@@ -629,7 +755,7 @@ impl Regs {
     }
 
     /// Do the command CMD of `value`, a write to CTRLESET. Section 20.3.3.5.
-    fn command(&mut self, value: u8) -> Result<(), PeripheralFault> {
+    fn command(&mut self, value: u8, cycle: u64) -> Result<(), PeripheralFault> {
         let command = (value & CMD) >> 2;
         if self.is_split && command != 0 {
             match value & CMDEN {
@@ -644,15 +770,14 @@ impl Regs {
         }
         match command {
             1 => self.update(),
-            2 => {
-                (self.count, self.counts_down, self.waveforms) = (0, false, 0);
-            }
+            2 => self.restart(cycle),
             3 if !self.is_enabled() => {
                 let wires = self.wires.clone();
                 let mut initial = new(0, self.interrupts, wires).registers().clone();
                 initial.base = self.base;
                 (initial.counted, initial.following) = (self.counted, self.following);
                 (initial.event, initial.asleep) = (self.event, self.asleep);
+                initial.event_b = self.event_b;
                 *self = initial;
             }
             _ => {}
@@ -701,7 +826,7 @@ impl Regs {
         if self.is_split {
             return Ok(());
         }
-        let has_direction = self.action() == Action::Direction;
+        let has_direction = self.direction().is_some();
         match self.mode() {
             Mode::DualSlope(..) if has_direction => unmodelled(
                 "an event that controls the direction in a dual-slope mode (TCA.EVCTRL.EVACT)",
@@ -719,7 +844,8 @@ impl Regs {
     fn control_write(&mut self, offset: u32, value: u8, cx: &BusCx) -> Result<(), PeripheralFault> {
         match offset {
             CTRLA => {
-                self.ctrla = value & (CLKSEL | ENABLE);
+                let later = if self.is_later() { RUNSTDBY } else { 0 };
+                self.ctrla = value & (CLKSEL | ENABLE | later);
                 self.divider.divide(SHIFTS[usize::from((value & CLKSEL) >> 1)]);
                 self.divider.run(self.is_enabled() && !self.asleep, cx.cycle);
             }
@@ -772,7 +898,7 @@ impl Regs {
                         self.locks_update = is_set;
                     }
                 }
-                self.command(value)?;
+                self.command(value, cx.cycle)?;
             }
         }
         Ok(())
@@ -858,9 +984,19 @@ impl MemoryMapped for Regs {
                         what: "a reserved event action (TCA.EVCTRL.EVACT)",
                     });
                 }
-                self.evctrl = value & (EVACT | CNTEI);
+                let is_reserved = ActionB::of(value).is_none() || value & EVACTA_RESERVED != 0;
+                if self.is_later() && is_reserved {
+                    return Err(PeripheralFault::Undefined {
+                        what: "a reserved event action (TCA.EVCTRL.EVACTA or EVACTB)",
+                    });
+                }
+                self.evctrl = if self.is_later() { value } else { value & (EVACT | CNTEI) };
                 self.event = cx.nets.level(self.wires.event).bit() == Some(true);
-                self.event_counts = None;
+                self.event_b = self.level_b(cx);
+                (self.event_counts, self.restarts) = (None, None);
+                if self.is_held() && self.is_enabled() {
+                    self.restarts = Some(cx.cycle + 1);
+                }
             }
             INTCTRL => self.intctrl = value & flags,
             INTFLAGS => self.intflags &= !value,
@@ -898,12 +1034,22 @@ impl Registers for Regs {
         Ok(())
     }
 
-    /// The timer stands still in standby and power-down mode. Table 3-1 of
-    /// DS80000886C.
+    /// The timer stands still in standby and power-down mode, by table 3-1 of
+    /// DS80000886C, but on the 2-series with RUNSTDBY in standby mode:
+    /// DS40002234B section 21.3.6.
     fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<bool, PeripheralFault> {
         self.catch_up(cx.cycle);
-        self.asleep = mode.is_some();
-        self.event_counts = None;
+        let is_kept = self.ctrla & RUNSTDBY != 0 && mode == Some(SleepMode::Standby.code());
+        let users = cx.shared::<Shared>().clock_users;
+        let new =
+            if is_kept && self.is_enabled() { users | CLOCK_USER } else { users & !CLOCK_USER };
+        if new != users {
+            cx.shared_mut::<Shared>().clock_users = new;
+        }
+        let was_asleep = std::mem::replace(&mut self.asleep, mode.is_some() && !is_kept);
+        if self.asleep || was_asleep {
+            (self.event_counts, self.restarts) = (None, None);
+        }
         self.divider.run(self.is_enabled() && !self.asleep, cx.cycle);
         Ok(true)
     }
@@ -918,3 +1064,5 @@ impl Registers for Regs {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod two_tests;

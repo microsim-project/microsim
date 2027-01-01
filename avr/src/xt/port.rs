@@ -70,6 +70,7 @@ const OUTCLR: u32 = 0x06;
 const OUTTGL: u32 = 0x07;
 const IN: u32 = 0x08;
 const INTFLAGS: u32 = 0x09;
+const PORTCTRL: u32 = 0x0A;
 const PIN0CTRL: u32 = 0x10;
 const PIN7CTRL: u32 = 0x17;
 
@@ -77,7 +78,8 @@ const fn zeroed(name: &'static str, offset: u32) -> ModelledRegister {
     ModelledRegister { name, offset, reset: Some(0) }
 }
 
-/// The registers of a port. DS40002204A section 16.4. IN reads the pins.
+/// The registers of a port. DS40002204A section 16.4. IN reads the pins. The
+/// tinyAVR 2-series alone has PORTCTRL: DS40002234B section 17.4.
 pub const REGISTERS: &[ModelledRegister] = &[
     zeroed("DIR", DIR),
     zeroed("DIRSET", DIRSET),
@@ -89,6 +91,7 @@ pub const REGISTERS: &[ModelledRegister] = &[
     zeroed("OUTTGL", OUTTGL),
     ModelledRegister { name: "IN", offset: IN, reset: None },
     zeroed("INTFLAGS", INTFLAGS),
+    zeroed("PORTCTRL", PORTCTRL),
     zeroed("PIN0CTRL", PIN0CTRL),
     zeroed("PIN1CTRL", 0x11),
     zeroed("PIN2CTRL", 0x12),
@@ -109,6 +112,9 @@ pub const VPORT_REGISTERS: &[ModelledRegister] = &[
 
 /// The registers of the port that those of the virtual port are. Table 16-1.
 const VIRTUAL: [u32; 4] = [DIR, OUT, IN, INTFLAGS];
+
+/// The bit of PORTCTRL. DS40002234B section 17.5.11.
+const SRL: u8 = 1 << 0;
 
 /// The bits of PINnCTRL. Section 16.5.11.
 const INVEN: u8 = 1 << 7;
@@ -234,6 +240,8 @@ pub struct Placed {
     pub readers: [Option<u16>; 2],
     /// What pin 0 is, and for how long after a reset its output stays off.
     pub pin_0: (Role, Time),
+    /// The RESET pin, as a bit, if it is of this port.
+    pub reset: u8,
 }
 
 /// A port's registers.
@@ -242,6 +250,7 @@ pub struct Regs {
     placed: Placed,
     dir: u8,
     out: u8,
+    portctrl: u8,
     pinctrl: [u8; 8],
     intflags: u8,
     /// The flags that were set last, and in which cycle.
@@ -263,7 +272,7 @@ pub struct Regs {
     /// The signals that its pins can have, and what each does.
     functions: Vec<(Function, Drives)>,
     /// PORTMUX's registers.
-    multiplexer: u32,
+    multiplexer: u64,
     /// What the peripherals do to each pin.
     overrides: [Drives; 8],
 }
@@ -278,6 +287,7 @@ pub fn new(placed: Placed, functions: Vec<Function>) -> (Port, Vec<(DriverId, Dr
         placed,
         dir: 0,
         out: 0,
+        portctrl: 0,
         pinctrl: [0; 8],
         intflags: 0,
         raised: (0, 0),
@@ -349,7 +359,7 @@ impl Regs {
     fn drives(&self) -> [Drive; 8] {
         std::array::from_fn(|pin| {
             let bit = 1 << pin;
-            if pin == 0 && self.placed.pin_0.0 != Role::Io {
+            if self.is_taken(pin) {
                 return Drive::PullUp;
             }
             let Drives { value, sinks, is_input, is_output, is_unknown } = self.overrides[pin];
@@ -370,6 +380,11 @@ impl Regs {
             }
             if self.pinctrl[pin] & PULLUPEN != 0 { Drive::PullUp } else { Drive::HighZ }
         })
+    }
+
+    /// Whether `pin` is the UPDI or the RESET pin.
+    fn is_taken(&self, pin: usize) -> bool {
+        pin == 0 && self.placed.pin_0.0 != Role::Io || self.placed.reset >> pin & 1 != 0
     }
 
     fn sense(&self, pin: usize) -> Sense {
@@ -588,9 +603,9 @@ impl Regs {
                 what: "a reserved input sense setting (PINnCTRL.ISC)",
             });
         };
-        if pin == 0 && self.placed.pin_0.0 != Role::Io && sense.interrupts() {
+        if self.is_taken(pin) && sense.interrupts() {
             return Err(PeripheralFault::Unmodelled {
-                what: "an interrupt of PA0 while it is the UPDI or RESET pin",
+                what: "an interrupt of a pin while it is the UPDI or RESET pin",
             });
         }
         let bit = 1 << pin;
@@ -685,6 +700,7 @@ impl MemoryMapped for Regs {
             OUT..=OUTTGL => self.out,
             IN => self.input(cx),
             INTFLAGS => self.intflags,
+            PORTCTRL => self.portctrl,
             offset @ PIN0CTRL..=PIN7CTRL => self.pinctrl[(offset - PIN0CTRL) as usize],
             _ => return Err(PeripheralFault::BadDataAddress { addr }),
         };
@@ -712,6 +728,8 @@ impl MemoryMapped for Regs {
                 self.intflags &= !value;
                 self.cleared = (cx.cycle, value);
             }
+            // How fast the edges are, which the simulation does not have.
+            PORTCTRL => self.portctrl = value & SRL,
             offset @ PIN0CTRL..=PIN7CTRL => {
                 self.pinctrl_write((offset - PIN0CTRL) as usize, value, cx)?;
                 self.override_pins()?;
@@ -802,3 +820,5 @@ impl Registers for Regs {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod two_tests;

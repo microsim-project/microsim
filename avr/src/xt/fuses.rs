@@ -1,5 +1,5 @@
-//! The fuses of a tinyAVR 0- or 1-series chip: what they configure, and how an
-//! ELF file's go with them. DS40002204A section 6.10.4.
+//! The fuses of a tinyAVR 0-, 1- or 2-series chip: what they configure, and how
+//! an ELF file's go with them. DS40002204A section 6.10.4.
 //!
 //! A fuse bit is 1 where the datasheet says so, and not the other way round as
 //! on the classic AVRs. The bits that no fuse has are not looked at.
@@ -71,12 +71,14 @@ pub fn place(device: &Description, name: &str) -> Option<(usize, Field)> {
 
 /// What the fuses select.
 #[derive(Clone, Copy, Debug)]
-pub struct Selected {
+pub struct Selected<'a> {
     /// The nominal frequency of OSC20M in MHz.
     pub mhz: u64,
     /// SUT, which starting up takes on top of tWAKEUP.
     pub start_up: Time,
     pub pin_0: Role,
+    /// The pad of the RESET pin, if there is one.
+    pub reset: Option<&'a str>,
     /// NVMCTRL blocks writes for a time after a power-on reset.
     pub blocks_writes: bool,
     /// WDTCFG, which WDT.CTRLA starts from.
@@ -91,10 +93,10 @@ pub struct Selected {
     pub sections: Sections,
 }
 
-impl Selected {
+impl<'a> Selected<'a> {
     /// What the fuse bytes `bytes` of a `device` select, or why the chip would
     /// not run as they ask.
-    pub fn of(device: &Description, bytes: &[u8]) -> Result<Selected, String> {
+    pub fn of(device: &'a Description, bytes: &[u8]) -> Result<Selected<'a>, String> {
         let value = |name: &str| {
             let (index, field) = place(device, name)
                 .ok_or_else(|| format!("its description needs a fuse {name}"))?;
@@ -118,10 +120,16 @@ impl Selected {
             2 => 20,
             other => return reserved("FREQSEL", other),
         };
-        let pin_0 = match value("RSTPINCFG")? {
-            0 => Role::Io,
-            1 => Role::Updi,
-            2 => Role::Reset,
+        // The 2-series can have RESET on another pad: DS40002234B section
+        // 7.8.2.4 and table 3-1.
+        let mut pads = device.pads.iter();
+        let other = pads
+            .find(|pad| pad.functions.iter().any(|(name, is_other)| name == "RESET" && *is_other));
+        let (pin_0, reset) = match value("RSTPINCFG")? {
+            0 => (Role::Io, None),
+            1 => (Role::Updi, None),
+            2 => (Role::Reset, Some("PA0")),
+            3 if other.is_some() => (Role::Updi, other.map(|pad| &pad.name[..])),
             other => return reserved("RSTPINCFG", other),
         };
         // Some chips alone have TOUTDIS. At 0 it lets the controller block
@@ -141,6 +149,7 @@ impl Selected {
             mhz,
             start_up: Time::from_ms(start_up),
             pin_0,
+            reset,
             blocks_writes,
             watchdog,
             fault_control: if has_tcd { value("TCD0CFG")? } else { 0 },
@@ -231,3 +240,5 @@ pub fn check(
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod two_tests;

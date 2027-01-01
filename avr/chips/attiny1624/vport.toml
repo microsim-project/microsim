@@ -1,0 +1,8 @@
+# The virtual port, the registers of a port that the I/O instructions reach.
+# DS40002234B section 17.7.
+
+[register]
+DIR = { offset = 0x00, reset = 0x00, checked = true }      # 17.7.1
+OUT = { offset = 0x01, reset = 0x00, checked = true }      # 17.7.2
+IN = { offset = 0x02, reset = 0x00, checked = true }       # 17.7.3
+INTFLAGS = { offset = 0x03, reset = 0x00, checked = true } # 17.7.4

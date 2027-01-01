@@ -37,7 +37,7 @@
 //!
 //! # Errata
 //!
-//! Those of every chip, by the sections of DS80000886C:
+//! Those of every chip of the 0- and 1-series, by the sections of DS80000886C:
 //!
 //! - 2.11.1: a transmitter that is disabled with the receiver off keeps TXD
 //!   until a register of the USART is written.
@@ -51,6 +51,13 @@
 //! - [`Erratum::UsartStartOfFrame`]: a read that clears RXCIF while the next
 //!   frame comes in, with SFDEN set, has that frame start again at the next
 //!   falling edge. That faults.
+//!
+//! # The tinyAVR 2-series
+//!
+//! DS40002234B chapter 24. RS485 is a single bit, which has XDIR go with the
+//! frames. XCK as a master's clock is an event. It has the erratum of
+//! open-drain mode, DS80000902F section 2.8.1, and not that of a disabled
+//! transmitter.
 //!
 //! # Not modelled
 //!
@@ -76,7 +83,7 @@ use microsim_core::sim::net::{Level, NetId};
 use microsim_core::sim::{Time, first, join};
 use microsim_core::{Finding, PeripheralFault};
 
-use super::description::ModelledRegister;
+use super::description::{ModelledRegister, Series};
 use super::errata::{Errata, Erratum};
 use super::pins::{Drives, Input, Output, Pin, Shared};
 use super::slpctrl::Mode;
@@ -261,6 +268,7 @@ pub struct Regs {
     wires: Wires,
     /// How long the main clock may take to start from standby mode.
     clock_start_up: Time,
+    series: Series,
     ctrla: u8,
     ctrlb: u8,
     ctrlc: u8,
@@ -310,6 +318,7 @@ pub fn new(
     interrupts: Interrupts,
     wires: Wires,
     clock_start_up: Time,
+    series: Series,
     errata: Errata,
 ) -> Usart {
     let regs = Regs {
@@ -318,6 +327,7 @@ pub fn new(
         interrupts,
         wires,
         clock_start_up,
+        series,
         ctrla: 0,
         ctrlb: 0,
         ctrlc: 0x03,
@@ -1026,7 +1036,7 @@ impl Regs {
                 self.txd_put(true, cx);
             }
         } else if was & TXEN != 0 {
-            self.is_stuck = !self.is_on(RXEN);
+            self.is_stuck = self.series == Series::ZeroAndOne && !self.is_on(RXEN);
         }
         if self.is_on(TXEN) || self.is_on(RXEN) {
             if matches!(self.setup, Setup::Spi { .. }) && !self.sending {
@@ -1117,6 +1127,10 @@ impl MemoryMapped for Regs {
                 self.started &= value & RXSIF == 0;
             }
             CTRLA => {
+                let value = match self.series {
+                    Series::ZeroAndOne => value,
+                    Series::Two => value & !RS485_DIRECTION,
+                };
                 self.check(self.setup, value, self.ctrlb)?;
                 let changed = self.ctrla ^ value;
                 if changed & (LBME | RS485_XDIR | RS485_DIRECTION) != 0
@@ -1210,3 +1224,5 @@ impl Registers for Regs {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod two_tests;

@@ -1,0 +1,27 @@
+# The configurable custom logic. DS40002234B chapter 28.
+
+interrupts = ["CCL"]
+signals = { LUT0_IN0 = "in", LUT0_IN1 = "in", LUT0_IN2 = "in", LUT0_OUT = "out", LUT1_IN0 = "in", LUT1_IN1 = "in", LUT1_IN2 = "in", LUT1_OUT = "out", LUT2_IN0 = "in", LUT2_IN1 = "in", LUT2_IN2 = "in", LUT2_OUT = "out", LUT3_IN0 = "in", LUT3_IN1 = "in", LUT3_IN2 = "in", LUT3_OUT = "out" }
+
+[register]
+CTRLA = { offset = 0x00, reset = 0x00, checked = true }     # 28.5.1
+SEQCTRL0 = { offset = 0x01, reset = 0x00, checked = true }  # 28.5.2
+SEQCTRL1 = { offset = 0x02, reset = 0x00, checked = true }  # 28.5.3
+INTCTRL0 = { offset = 0x05, reset = 0x00, checked = true }  # 28.5.4
+INTFLAGS = { offset = 0x07, reset = 0x00, checked = true }  # 28.5.5
+LUT0CTRLA = { offset = 0x08, reset = 0x00, checked = true } # 28.5.6
+LUT0CTRLB = { offset = 0x09, reset = 0x00, checked = true } # 28.5.7
+LUT0CTRLC = { offset = 0x0A, reset = 0x00, checked = true } # 28.5.8
+TRUTH0 = { offset = 0x0B, reset = 0x00, checked = true }    # 28.5.9
+LUT1CTRLA = { offset = 0x0C, reset = 0x00, checked = true } # 28.5.6
+LUT1CTRLB = { offset = 0x0D, reset = 0x00, checked = true } # 28.5.7
+LUT1CTRLC = { offset = 0x0E, reset = 0x00, checked = true } # 28.5.8
+TRUTH1 = { offset = 0x0F, reset = 0x00, checked = true }    # 28.5.9
+LUT2CTRLA = { offset = 0x10, reset = 0x00, checked = true } # 28.5.6
+LUT2CTRLB = { offset = 0x11, reset = 0x00, checked = true } # 28.5.7
+LUT2CTRLC = { offset = 0x12, reset = 0x00, checked = true } # 28.5.8
+TRUTH2 = { offset = 0x13, reset = 0x00, checked = true }    # 28.5.9
+LUT3CTRLA = { offset = 0x14, reset = 0x00, checked = true } # 28.5.6
+LUT3CTRLB = { offset = 0x15, reset = 0x00, checked = true } # 28.5.7
+LUT3CTRLC = { offset = 0x16, reset = 0x00, checked = true } # 28.5.8
+TRUTH3 = { offset = 0x17, reset = 0x00, checked = true }    # 28.5.9

@@ -12,11 +12,14 @@ use microsim_core::peripheral::{BusCx, Signal};
 use microsim_core::sim::Builder;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, NetId};
 
-use super::description::Description;
+use super::description::{Description, Series};
 
 /// The events that are not of a pin, by the names of DS40002204A sections
 /// 14.5.3 and 14.5.4.
-pub const EVENTS: [&str; 27] = [
+///
+/// Those from [`LATER_EVENTS`] on are of the tinyAVR 2-series alone, by the
+/// names of DS40002234B section 15.5.2.
+pub const EVENTS: [&str; 37] = [
     "CCL_LUT0",
     "CCL_LUT1",
     "AC0_OUT",
@@ -44,11 +47,23 @@ pub const EVENTS: [&str; 27] = [
     "TCA0_CMP0",
     "TCA0_CMP1",
     "TCA0_CMP2",
+    "CCL_LUT2",
+    "CCL_LUT3",
+    "ADC0_RES",
+    "ADC0_SAMP",
+    "ADC0_WCMP",
+    "USART0_XCK",
+    "USART1_XCK",
+    "SPI0_SCK",
+    "TCB0_OVF",
+    "TCB1_OVF",
 ];
+const LATER_EVENTS: usize = 27;
 
 /// The outputs of peripherals that the CCL can have as its inputs. DS40002204A
-/// sections 28.5.4 and 28.5.5. Each is on a net too.
-pub const WAVEFORMS: [&str; 14] = [
+/// sections 28.5.4 and 28.5.5, and DS40002234B section 28.5.7. Each is on a net
+/// too.
+pub const WAVEFORMS: [&str; 16] = [
     "AC0.OUT",
     "AC1.OUT",
     "AC2.OUT",
@@ -63,6 +78,8 @@ pub const WAVEFORMS: [&str; 14] = [
     "SPI0.MOSI",
     "TCD0.WOA",
     "TCD0.WOB",
+    "USART1.TXD",
+    "USART1.XCK",
 ];
 
 /// The number of the signal with which the event system tells a peripheral
@@ -77,8 +94,11 @@ pub const HEARD: u32 = 3;
 /// CCL that it does something else to its inputs.
 pub const SETUP: u32 = 4;
 
-/// The users with a net of their own.
-const USERS: [&str; 11] = [
+/// The users with a net of their own. Those from [`LATER_USERS`] on are of the
+/// tinyAVR 2-series alone, where the other one of a TCA or a TCB is that of its
+/// event CNTA or CAPT. What a TCB gets for CAPT without the synchroniser is the
+/// user with `ASYNC`.
+const USERS: [&str; 20] = [
     "TCA0",
     "TCB0",
     "TCB1",
@@ -90,7 +110,17 @@ const USERS: [&str; 11] = [
     "CCL_LUT1EV1",
     "TCD0_EV0",
     "TCD0_EV1",
+    "CCL_LUT2EV0",
+    "CCL_LUT2EV1",
+    "CCL_LUT3EV0",
+    "CCL_LUT3EV1",
+    "TCA0_CNTB",
+    "TCB0_COUNT",
+    "TCB1_COUNT",
+    "TCB0_ASYNC",
+    "TCB1_ASYNC",
 ];
+const LATER_USERS: usize = 11;
 
 /// The nets of the events of a chip, those of what the users get, and those of
 /// the waveforms. What is of a peripheral that the chip does not have has none.
@@ -122,18 +152,32 @@ impl EventNets {
             let owner = if owner == "PIT" { "RTC" } else { owner };
             device.peripherals.iter().any(|peripheral| peripheral.name == owner)
         };
-        let events =
-            EVENTS.iter().map(|event| has(event).then(|| net((*event).to_owned(), Drive::Low)));
-        let events = events.collect();
-        let users = USERS.iter();
-        let users = users.map(|user| has(user).then(|| net(format!("EVSYS.{user}"), Drive::Low)));
+        let is_later = device.series == Series::Two;
+        let users = USERS.iter().enumerate().map(|(at, user)| {
+            let is_there = has(user) && (at < LATER_USERS || is_later);
+            is_there.then(|| net(format!("EVSYS.{user}"), Drive::Low))
+        });
         let users = users.collect();
         let waveforms = WAVEFORMS.iter().map(|name| {
             let is_known = !name.starts_with("USART") && !name.starts_with("SPI");
             let drive = if is_known { Drive::Low } else { Drive::Unknown };
             has(name).then(|| net(format!("CCL.{name}"), drive))
         });
-        let waveforms = waveforms.collect();
+        let waveforms: Vec<_> = waveforms.collect();
+        let events = EVENTS.iter().enumerate().map(|(at, event)| {
+            let is_there = has(event) && (at < LATER_EVENTS || is_later);
+            // Those of the ADC of the 2-series, which has no model.
+            let is_there = is_there && !event.starts_with("ADC0");
+            // The clock of a USART or the SPI is one of the waveforms, which is
+            // unknown, and not high, while they have no output.
+            let is_clock = event.ends_with("_XCK") || event.ends_with("_SCK");
+            let shared = waveform(&event.replace('_', ".")).filter(|_| is_clock);
+            match shared {
+                Some(waveform) => waveforms[waveform].filter(|_| is_there),
+                None => is_there.then(|| net((*event).to_owned(), Drive::Low)),
+            }
+        });
+        let events = events.collect();
         EventNets { events, users, waveforms }
     }
 
@@ -193,8 +237,8 @@ pub fn heard(waveforms: u32) -> Signal {
 }
 
 /// What a signal [`USED`] of `events` is.
-pub fn used(events: u32) -> Signal {
-    Signal { number: USED, data: [events, 0] }
+pub fn used(events: u64) -> Signal {
+    Signal { number: USED, data: [events as u32, (events >> 32) as u32] }
 }
 
 /// The events that a peripheral generates.
@@ -212,8 +256,10 @@ pub struct Generators {
 impl Generators {
     /// Take in what the signal `signal`, a [`USED`] or a [`HEARD`], says.
     pub fn use_only(&mut self, signal: Signal) {
+        let [low, high] = signal.data.map(u64::from);
+        let all = low | high << 32;
         let used =
-            |(at, &(event, _)): (usize, &(usize, DriverId))| (signal.data[0] >> event & 1) << at;
+            |(at, &(event, _)): (usize, &(usize, DriverId))| ((all >> event & 1) as u32) << at;
         self.used = self.events.iter().enumerate().map(used).sum();
     }
 

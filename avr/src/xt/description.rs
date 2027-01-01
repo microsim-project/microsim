@@ -1,5 +1,5 @@
-//! What a tinyAVR 0- or 1-series chip is built from: one part of a chip, as its
-//! description files give it, checked against what the models implement.
+//! What a tinyAVR 0-, 1- or 2-series chip is built from: one part of a chip, as
+//! its description files give it, checked against what the models implement.
 
 use microsim_core::chip::SupplyPin;
 use microsim_core::sim::net::Thresholds;
@@ -15,6 +15,25 @@ use crate::error::Error;
 /// names it.
 pub const INSTRUCTION_SET: &str = "AVRxt";
 
+/// Which peripherals a chip has, where those of one kind differ in what their
+/// registers mean.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Series {
+    /// The tinyAVR 0- and 1-series.
+    ZeroAndOne,
+    /// The tinyAVR 2-series.
+    Two,
+}
+
+impl Series {
+    /// That of `chip`, by the registers of its event system.
+    fn of(chip: &Chip) -> Series {
+        let mut peripherals = chip.peripherals.iter().filter(|other| other.kind == "evsys");
+        let has = peripherals.any(|evsys| evsys.registers.iter().any(|r| r.name == "CHANNEL0"));
+        if has { Series::Two } else { Series::ZeroAndOne }
+    }
+}
+
 /// A part, such as the ATtiny1614-SSN: what a model of it is built from.
 #[derive(Clone, Debug)]
 pub struct Description {
@@ -22,6 +41,7 @@ pub struct Description {
     pub name: String,
     /// The chip's name, such as `"ATtiny1614"`.
     pub(crate) chip: String,
+    pub(crate) series: Series,
     /// The signature bytes, which are the device ID in SIGROW.
     pub(crate) signature: [u8; 3],
     /// The words that a vector takes in the vector table.
@@ -97,6 +117,8 @@ pub struct PeripheralDescription {
     pub name: String,
     /// The name of its kind file, such as `"tcb"`.
     pub kind: String,
+    /// That of its chip.
+    pub series: Series,
     pub base: u16,
     pub interrupts: Vec<Interrupt>,
     /// In the order of their addresses.
@@ -122,7 +144,7 @@ impl PeripheralDescription {
     /// Its addresses as ranges, the first and the last of each, without those
     /// of the registers that its model has and this chip has not.
     pub fn addresses(&self) -> Vec<(u32, u32)> {
-        let registers = model(&self.kind).unwrap_or_default().iter();
+        let registers = model(&self.kind, self.series).unwrap_or_default().iter();
         let missing = registers.filter(|modelled| self.register(modelled.name).is_none());
         let mut missing: Vec<_> =
             missing.map(|modelled| u32::from(self.base) + modelled.offset).collect();
@@ -163,10 +185,20 @@ pub struct ModelledRegister {
     pub reset: Option<u8>,
 }
 
-/// The registers that the model of the kind `kind` implements, if it has one.
+/// The registers that the model of the kind `kind` implements on a chip of
+/// `series`, if it has one.
 ///
 /// The CPU's registers are the core's.
-pub fn model(kind: &str) -> Option<&'static [ModelledRegister]> {
+pub fn model(kind: &str, series: Series) -> Option<&'static [ModelledRegister]> {
+    if series == Series::Two {
+        match kind {
+            "adc" => return None,
+            "ccl" => return Some(ccl::FOUR_LUTS),
+            "evsys" => return Some(evsys::ROUTED),
+            "portmux" => return Some(storage::ROUTES),
+            _ => {}
+        }
+    }
     Some(match kind {
         "ac" => ac::REGISTERS,
         "adc" => adc::REGISTERS,
@@ -204,8 +236,21 @@ pub fn model(kind: &str) -> Option<&'static [ModelledRegister]> {
 /// one byte each.
 fn only_some_have(kind: &str) -> &'static [&'static str] {
     match kind {
+        "ac" => &["DACREF"],
         "clkctrl" => &["XOSC32KCTRLA"],
         "evsys" => &["ASYNCCH2", "ASYNCCH3", "SYNCCH1", "ASYNCUSER11", "ASYNCUSER12"],
+        "port" => &["PORTCTRL"],
+        "rtc" => &["CALIB"],
+        "sigrow" => &[
+            "OSCCAL16M0",
+            "OSCCAL16M1",
+            "OSCCAL20M0",
+            "OSCCAL20M1",
+            "OSC16ERR3V",
+            "OSC16ERR5V",
+            "OSC20ERR3V",
+            "OSC20ERR5V",
+        ],
         "usart" => &["CTRLD"],
         "vref" => &["CTRLC", "CTRLD"],
         _ => &[],
@@ -265,6 +310,7 @@ impl Description {
         let description = Description {
             name: part.name.clone(),
             chip: name.clone(),
+            series: Series::of(chip),
             signature,
             vector_words: core.vector_words,
             page,
@@ -402,6 +448,7 @@ impl Memories {
 /// The peripherals of `chip`, those with a model checked against it.
 fn peripherals(chip: &Chip) -> Result<Vec<PeripheralDescription>, Error> {
     let mut peripherals = Vec::new();
+    let series = Series::of(chip);
     for peripheral in &chip.peripherals {
         let name = &peripheral.name;
         let Some(base) = peripheral.base.and_then(|base| u16::try_from(base).ok()) else {
@@ -410,11 +457,12 @@ fn peripherals(chip: &Chip) -> Result<Vec<PeripheralDescription>, Error> {
         let description = PeripheralDescription {
             name: name.clone(),
             kind: peripheral.kind.clone(),
+            series,
             base,
             interrupts: peripheral.interrupts.clone(),
             registers: peripheral.registers.clone(),
         };
-        if let Some(registers) = model(&peripheral.kind) {
+        if let Some(registers) = model(&peripheral.kind, series) {
             if !peripheral.checked {
                 return error(format!("{name}, which has a model, is not checked"));
             }
@@ -492,8 +540,13 @@ fn pads(chip: &Chip, package: &str) -> Result<Vec<PadDescription>, Error> {
             return error(format!("pad {name} is no bit of a port"));
         };
         let functions = pad.functions.iter().filter_map(|function| {
-            let peripheral = function.peripheral.as_ref()?;
-            Some((format!("{peripheral}.{}", function.signal), function.af.is_some()))
+            let is_other = function.af.is_some();
+            match &function.peripheral {
+                Some(peripheral) => Some((format!("{peripheral}.{}", function.signal), is_other)),
+                // Which pad has it, a fuse says.
+                None if is_other && function.signal == "RESET" => Some(("RESET".into(), true)),
+                None => None,
+            }
         });
         let functions = functions.collect();
         pads.push(PadDescription { name: name.clone(), port, bit, functions });

@@ -1,11 +1,11 @@
-//! The silicon errata of the tinyAVR 0- and 1-series, by chip and silicon
+//! The silicon errata of the tinyAVR 0-, 1- and 2-series, by chip and silicon
 //! revision.
 //!
 //! An erratum is modelled in the peripheral that it is of, which asks
 //! [`Errata::has`] where the silicon does otherwise than its datasheet. Those
-//! that every revision of every chip has are not here: the models have them
-//! without asking. The documents number the errata differently, so that faults
-//! and findings name them by their titles.
+//! that every revision of every chip of a series has are not here: the models
+//! have them without asking. The documents number the errata differently, so
+//! that faults and findings name them by their titles.
 //!
 //! # Not modelled
 //!
@@ -15,6 +15,9 @@
 //!   Temperature", as the simulation has no temperature.
 //! - "Full Range Duty Cycle Not Supported When Validating LIN Sync Field", and
 //!   the other one of the auto-baud modes, which fault themselves.
+//! - "IDD Power-Down Current Consumption", as the simulation has no currents.
+//! - "Wrong Reset Value of NVMCTRL.CTRLA Register", which comes "in some
+//!   cases".
 //! - "ADC Wake-Up with WCMP": the ADC starts anew after standby mode whatever
 //!   wakes the chip.
 
@@ -93,6 +96,7 @@ const TABLES: &[(&[&str], Table)] = &[
         &["ATtiny804", "ATtiny806", "ATtiny807", "ATtiny1604", "ATtiny1606", "ATtiny1607"],
         ATTINY804_806_807_1604_1606_1607,
     ),
+    (&["ATtiny1624", "ATtiny1626", "ATtiny1627"], ATTINY1624_1626_1627),
 ];
 
 /// DS80000933D chapter 1, but for the erratum that those with 8 pins do not
@@ -202,6 +206,9 @@ const ATTINY804_806_807_1604_1606_1607: Table = &[
     (RtcStopsPit, "A"),
     (UsartStartOfFrame, "A"),
 ];
+
+/// DS80000902F chapter 1. Revision E is the only one.
+const ATTINY1624_1626_1627: Table = &[(UsartStartOfFrame, "E")];
 
 /// The errata that a chip has, one bit each.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -313,9 +320,18 @@ mod tests {
         }
     }
 
+    /// DS80000902F chapter 1.
+    #[test]
+    fn the_chips_of_the_2_series_have_one_erratum_of_the_others() {
+        for chip in ["ATtiny1624", "ATtiny1626", "ATtiny1627"] {
+            let expected = Errata(0).with(UsartStartOfFrame);
+            assert_eq!(Errata::of(chip, "E").unwrap(), expected, "{chip}");
+        }
+    }
+
     #[test]
     fn a_chip_without_a_document_is_refused() {
-        let why = Errata::of("ATtiny1624", "A").unwrap_err();
-        assert!(why.contains("ATtiny1624"), "{why}");
+        let why = Errata::of("ATtiny3228", "A").unwrap_err();
+        assert!(why.contains("ATtiny3228"), "{why}");
     }
 }

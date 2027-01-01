@@ -1,5 +1,5 @@
-//! What the tests of a tinyAVR 0- or 1-series chip share: an ATtiny1614 on a
-//! test bench.
+//! What the tests of an AVRxt chip share: an ATtiny1614 on a test bench, or an
+//! ATtiny1627 for what is different on the tinyAVR 2-series.
 //!
 //! Its parameters are typical and it starts at once, so it runs at 20 MHz / 6
 //! until its program changes that.
@@ -7,23 +7,35 @@
 use std::collections::BTreeMap;
 use std::ops::{Deref, DerefMut};
 
+use microsim_asm::avr_asm;
 use microsim_core::param::Param;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level};
 use microsim_core::sim::{Stop, Time};
+use microsim_core::units::Voltage;
 use microsim_core::{ComponentFault, ComponentId, Fault};
 use microsim_loader::{EM_AVR, elf_parse};
 
 use super::chip::{Config, Standalone};
 use super::errata::Erratum;
-use crate::attiny1614;
+use crate::{attiny1614, attiny1627};
 
 /// The most cycles that a test program runs.
 pub const MAX_CYCLES: u64 = 1_000_000;
 
+/// A program for the ATtiny1627 that sleeps in idle mode, so that no
+/// instruction takes the time past the cycle that a test runs to.
+pub const SLEEPER: &[u8] =
+    avr_asm!(mcu = "attiny1627", "ldi r16, 1\n sts 0x50, r16\n sleep\n rjmp .-2");
+
 /// An ATtiny1614 as it is shipped, but for starting at once.
 pub fn config() -> Config {
     Config::new(attiny1614::device()).params(Param::Typical).skip_start_up()
+}
+
+/// The same of an ATtiny1627.
+pub fn config_two() -> Config {
+    Config::new(attiny1627::device()).params(Param::Typical).skip_start_up()
 }
 
 /// A chip on a test bench, which drives its pins.
@@ -62,6 +74,11 @@ impl Bench {
     /// The chip of [`config`] with the program `elf`.
     pub fn new(elf: &[u8]) -> Bench {
         Bench::with(config(), elf)
+    }
+
+    /// The chip of [`config_two`] with the program `elf`.
+    pub fn two(elf: &[u8]) -> Bench {
+        Bench::with(config_two(), elf)
     }
 
     /// The chip of [`config`] with the program `elf`, whose silicon does not
@@ -158,10 +175,42 @@ impl Bench {
         self.write(addr, Size::Byte, value.into()).map_err(of_u1)
     }
 
+    /// Make `writes`, one after the other.
+    #[track_caller]
+    pub fn set(&mut self, writes: &[(u32, u8)]) {
+        for &(addr, value) in writes {
+            self.put(addr, value).unwrap();
+        }
+    }
+
+    /// The 16-bit register at `addr`, its low byte first.
+    #[track_caller]
+    pub fn get_word(&mut self, addr: u32) -> u16 {
+        u16::from_le_bytes([self.get(addr), self.get(addr + 1)])
+    }
+
+    /// Write `value` to the 16-bit register at `addr`, its low byte first.
+    #[track_caller]
+    pub fn put_word(&mut self, addr: u32, value: u16) {
+        let [low, high] = value.to_le_bytes();
+        self.set(&[(addr, low), (addr + 1, high)]);
+    }
+
+    /// The edges at which the pin `name` changed after the cycle `start`,
+    /// counted from it.
+    pub fn edges_after(&self, name: &str, start: u64) -> Vec<u64> {
+        self.edges(name).into_iter().filter(|&at| at > start).map(|at| at - start).collect()
+    }
+
     /// Whether the chip sleeps.
     pub fn sleeps(&self) -> bool {
         self.cpu.cpu.sleeping
     }
+}
+
+/// A voltage at a pin.
+pub fn volts(volts: f64) -> Drive {
+    Drive::Voltage(Voltage::from_uv((volts * 1e6).round() as i64))
 }
 
 /// The fault of U1, the chip under test, that `fault` is.

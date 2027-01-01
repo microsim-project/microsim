@@ -1,4 +1,5 @@
-//! The voltage references. DS40002204A chapter 18.
+//! The voltage references. DS40002204A chapter 18, and DS40002234B chapter 19
+//! for the tinyAVR 2-series.
 //!
 //! There is one for each ADC, and one for each DAC with the comparator of its
 //! number, which makes five on the largest chips. A reference is on while a
@@ -8,13 +9,17 @@
 //! It takes its start-up time from when it is switched on, or from a change of
 //! its level, which no document says. What uses it before then is a finding.
 //! What the supply is too low for (table 36-22) faults.
+//!
+//! On the 2-series it has the levels of the comparator's reference alone, as
+//! the ADC selects those of its own. One of them is VDD. NVMREFEN is held and
+//! does nothing.
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Signal, Size};
 use microsim_core::sim::Time;
 use microsim_core::sim::net::Rails;
 
-use super::description::ModelledRegister;
+use super::description::{ModelledRegister, Series};
 use super::pins::Shared;
 
 const CTRLA: u32 = 0;
@@ -36,7 +41,24 @@ pub const REGISTERS: &[ModelledRegister] = &[
 
 /// The levels that a reference has, by the setting that selects each, with the
 /// names of tables 36-22 to 36-24. Section 18.5.1.
-pub const LEVELS: [&str; 5] = ["INT055V", "INT11V", "INT25V", "INT43V", "INT15V"];
+const LEVELS: [&str; 5] = ["INT055V", "INT11V", "INT25V", "INT43V", "INT15V"];
+
+/// The same on the 2-series, with the names of DS40002234B section 19.5.1.
+const LATER_LEVELS: [&str; 4] = ["1V024", "2V048", "2V500", "4V096"];
+
+/// The setting there that selects VDD.
+const VDD: u8 = 7;
+
+/// NVMREFEN in CTRLB there. DS40002234B section 19.5.2.
+const NVMREFEN: u8 = 1 << 2;
+
+/// The levels of a reference of a chip of `series` that are not VDD.
+pub fn levels(series: Series) -> &'static [&'static str] {
+    match series {
+        Series::ZeroAndOne => &LEVELS,
+        Series::Two => &LATER_LEVELS,
+    }
+}
 
 /// The number of the signal with which VREF tells the DACs and comparators
 /// that a reference is another.
@@ -111,19 +133,27 @@ impl References {
         self.0[source.bit()].level
     }
 
+    /// Whether the reference `source` is VDD, as only the 2-series has it.
+    pub fn is_supply(&self, source: Source) -> bool {
+        self.level(source) == VDD
+    }
+
     /// Whether CTRLB forces the reference `source` to be on.
     pub fn is_forced(&self, source: Source) -> bool {
         self.0[source.bit()].is_forced
     }
 }
 
+/// The most levels of a reference.
+pub const MOST_LEVELS: usize = LEVELS.len();
+
 /// The voltages of the references, as the chip's parameters have them.
 #[derive(Clone, Copy, Debug)]
 pub struct Levels {
     /// By the setting.
-    pub volts: [f64; LEVELS.len()],
+    pub volts: [f64; MOST_LEVELS],
     /// The least supply for each.
-    pub supply: [f64; LEVELS.len()],
+    pub supply: [f64; MOST_LEVELS],
     pub start_up: Time,
 }
 
@@ -139,13 +169,20 @@ impl Levels {
         let reference = cx.shared::<Shared>().references.0[source.bit()];
         let level = usize::from(reference.level);
         let supply = cx.nets.voltage(rails.vcc, rails.gnd);
+        let since = reference.since.unwrap_or_else(|| cx.moment());
+        let ready = since + self.start_up;
+        if reference.level == VDD {
+            let volts = supply.ok_or(PeripheralFault::Undefined {
+                what: "VDD as a reference while nobody knows its voltage (VREF.CTRLA)",
+            })?;
+            return Ok((volts, ready));
+        }
         if supply.is_some_and(|volts| volts < self.supply[level]) {
             return Err(PeripheralFault::Undefined {
                 what: "a voltage reference that VDD is too low for (VREF.CTRLA, CTRLC or CTRLD)",
             });
         }
-        let since = reference.since.unwrap_or_else(|| cx.moment());
-        Ok((self.volts[level], since + self.start_up))
+        Ok((self.volts[level], ready))
     }
 }
 
@@ -153,6 +190,7 @@ impl Levels {
 #[derive(Clone, Debug)]
 pub struct Vref {
     base: u32,
+    series: Series,
     registers: [u8; 4],
     /// The references that the chip has.
     references: Vec<Source>,
@@ -161,16 +199,17 @@ pub struct Vref {
 }
 
 impl Vref {
-    /// VREF at `base` with the references `references`, which tells the
-    /// peripherals at `followers` of changes.
-    pub fn new(base: u16, references: Vec<Source>, followers: Vec<u16>) -> Vref {
-        Vref { base: base.into(), registers: [0; 4], references, followers }
+    /// VREF at `base` of a chip of `series`, with the references `references`,
+    /// which tells the peripherals at `followers` of changes.
+    pub fn new(base: u16, series: Series, references: Vec<Source>, followers: Vec<u16>) -> Vref {
+        Vref { base: base.into(), series, registers: [0; 4], references, followers }
     }
 
     /// The two references that the register at `offset` selects the levels of,
     /// the one of its upper half first. Sections 18.5.1, 18.5.3 and 18.5.4.
-    fn sources(offset: u32) -> [Option<Source>; 2] {
+    fn sources(&self, offset: u32) -> [Option<Source>; 2] {
         match offset {
+            CTRLA if self.series == Series::Two => [None, Some(Source::Dac(0))],
             CTRLA => [Some(Source::Adc(0)), Some(Source::Dac(0))],
             CTRLC => [Some(Source::Adc(1)), Some(Source::Dac(1))],
             _ => [None, Some(Source::Dac(2))],
@@ -194,7 +233,7 @@ impl MemoryMapped for Vref {
         let now = cx.moment();
         let mut references = cx.shared::<Shared>().references;
         let kept = if offset == CTRLB {
-            let mut bits = 0;
+            let mut bits = if self.series == Series::Two { NVMREFEN } else { 0 };
             for source in &self.references {
                 bits |= 1 << source.bit();
                 let reference = &mut references.0[source.bit()];
@@ -204,10 +243,11 @@ impl MemoryMapped for Vref {
             value & bits
         } else {
             let mut kept = 0;
-            for (source, shift) in Vref::sources(offset).into_iter().zip([4, 0]) {
+            for (source, shift) in self.sources(offset).into_iter().zip([4, 0]) {
                 let Some(source) = source else { continue };
                 let level = value >> shift & 0b111;
-                if usize::from(level) >= LEVELS.len() {
+                let is_vdd = self.series == Series::Two && level == VDD;
+                if usize::from(level) >= levels(self.series).len() && !is_vdd {
                     return Err(PeripheralFault::Undefined {
                         what: "a reserved voltage of a reference (VREF.CTRLA, CTRLC or CTRLD)",
                     });
@@ -243,3 +283,5 @@ impl Peripheral for Vref {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod two_tests;

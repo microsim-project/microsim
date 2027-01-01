@@ -1,4 +1,5 @@
-//! Which pins the peripherals have. DS40002204A sections 15 and 16.3.2.
+//! Which pins the peripherals have. DS40002204A sections 15 and 16.3.2, and for
+//! the tinyAVR 2-series DS40002234B chapter 16.
 //!
 //! A peripheral's signal, such as `USART0.TXD`, is on one pad, or on one of two
 //! that the port multiplexer selects from. The names are those of the chip's
@@ -14,6 +15,7 @@ use microsim_core::peripheral::{BusCx, Signal};
 use microsim_core::sim::Time;
 use microsim_core::sim::net::{Drive, DriverId, InputId, Level, NetId, Nets};
 
+use super::description::Series;
 use super::divider::Divider;
 use super::errata::{Errata, Erratum};
 use super::vref::References;
@@ -21,8 +23,8 @@ use super::vref::References;
 /// What the ports and the port multiplexer tell the peripherals.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Shared {
-    /// The registers of PORTMUX, CTRLA the lowest byte.
-    pub multiplexer: u32,
+    /// The registers of PORTMUX, the first the lowest byte.
+    pub multiplexer: u64,
     /// PORTA to PORTC.
     pub ports: [Setup; 3],
     /// The clock that TCA0 counts, which TCBs can count too.
@@ -104,7 +106,7 @@ pub enum Told {
     /// clears it.
     Direction(u32, bool),
     /// What PORTMUX's registers have.
-    Multiplexer(u32),
+    Multiplexer(u64),
 }
 
 impl Told {
@@ -117,7 +119,9 @@ impl Told {
                 (DRIVES, [index, value | others])
             }
             Told::Direction(index, output) => (DIRECTION, [index, output.into()]),
-            Told::Multiplexer(registers) => (MULTIPLEXER, [registers, 0]),
+            Told::Multiplexer(registers) => {
+                (MULTIPLEXER, [registers as u32, (registers >> 32) as u32])
+            }
         };
         Signal { number, data }
     }
@@ -133,7 +137,7 @@ impl Told {
                 Told::Drives(first, Drives { value, sinks, is_input, is_output, is_unknown })
             }
             DIRECTION => Told::Direction(first, second != 0),
-            _ => Told::Multiplexer(first),
+            _ => Told::Multiplexer(u64::from(first) | u64::from(second) << 32),
         }
     }
 
@@ -146,16 +150,19 @@ impl Told {
 /// Which bits of PORTMUX have to be what for a pad to have a signal.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Selection {
-    mask: u32,
-    value: u32,
+    mask: u64,
+    value: u64,
 }
 
 impl Selection {
     /// Of the signal `name` on the pad that has it by default, or on the
     /// alternative one, on silicon with `errata`. DS40002204A sections 15.3.1
     /// to 15.3.4.
-    pub fn of(name: &str, is_alternative: bool, errata: Errata) -> Selection {
+    pub fn of(name: &str, is_alternative: bool, errata: Errata, series: Series) -> Selection {
         let (peripheral, signal) = name.split_once('.').unwrap_or((name, ""));
+        if series == Series::Two {
+            return Selection::routed(peripheral, signal, is_alternative);
+        }
         let channel = || signal.trim_end_matches("_OUT").chars().last()?.to_digit(10);
         let bit = match peripheral {
             "EVSYS" => channel(),
@@ -177,13 +184,37 @@ impl Selection {
         Selection { mask, value: if is_set { mask } else { 0 } }
     }
 
+    /// The same of `signal` of `peripheral` of a chip of the 2-series.
+    /// DS40002234B sections 16.3.1 to 16.3.6. The USARTs and the SPI have two
+    /// bits, with which their signals may be on no pin at all.
+    fn routed(peripheral: &str, signal: &str, is_alternative: bool) -> Selection {
+        let channel = || signal.trim_end_matches("_OUT").chars().last()?.to_digit(10);
+        let (bit, width) = match peripheral {
+            "EVSYS" if signal == "EVOUTA" => (Some(0), 1),
+            "EVSYS" if signal == "EVOUTB" => (Some(1), 1),
+            // The inputs are on one pad each.
+            "CCL" if signal.ends_with("_OUT") => (channel().map(|n| 8 + n), 1),
+            "USART0" => (Some(16), 2),
+            "USART1" => (Some(18), 2),
+            "SPI0" => (Some(24), 2),
+            "TCA0" => (channel().map(|n| 32 + n), 1),
+            "TCB0" => (Some(40), 1),
+            "TCB1" => (Some(41), 1),
+            _ => (None, 1),
+        };
+        bit.map_or(Selection::default(), |bit| Selection {
+            mask: ((1 << width) - 1) << bit,
+            value: u64::from(is_alternative) << bit,
+        })
+    }
+
     /// Whether the bit of PORTMUX that selects it selects `other` too.
     pub fn is_with(self, other: Selection) -> bool {
         self.mask != 0 && self == other
     }
 
     /// Whether PORTMUX's registers `multiplexer` select it.
-    pub fn is_selected(self, multiplexer: u32) -> bool {
+    pub fn is_selected(self, multiplexer: u64) -> bool {
         multiplexer & self.mask == self.value
     }
 }
@@ -264,7 +295,7 @@ impl Input {
         let place = places.find(|place| place.selection.is_selected(shared.multiplexer));
         let Some(&Place { port, bit, net, input, .. }) = place else {
             return Err(PeripheralFault::Undefined {
-                what: "a signal on a pin that the package does not have (PORTMUX)",
+                what: "a signal on a pin that the package does not have, or on none (PORTMUX)",
             });
         };
         let has = |pins: u8| pins >> bit & 1 != 0;
@@ -303,3 +334,5 @@ impl Pin {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod two_tests;

@@ -19,7 +19,7 @@
 //! | `avr`     | `avr`       | the AVR cores and the ATmega and ATtiny chips |
 //! | `avr-classic` | `avr`   | of these, only the chips with the classic core |
 //! | `avr-rc`  | `avr`       | those, and the ATtiny4, ATtiny5, ATtiny9, ATtiny10, ATtiny20, ATtiny40, ATtiny102 and ATtiny104 |
-//! | `avr-xt`  | `avr`       | of these, only the chips of the tinyAVR 0- and 1-series |
+//! | `avr-xt`  | `avr`       | of these, only the chips of the tinyAVR 0-, 1- and 2-series |
 //! | `arm`     | `arm`       | the Cortex-M0+, Cortex-M4 and Cortex-M33 cores and a bare machine |
 //! | `armv6m`  | `arm`       | of these, only the Cortex-M0+                 |
 //! | `armv7m`  | `arm`       | of these, only the Cortex-M4                  |

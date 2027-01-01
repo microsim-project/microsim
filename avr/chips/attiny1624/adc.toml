@@ -1,0 +1,31 @@
+# The analog to digital converter with its programmable gain amplifier.
+# DS40002234B chapter 30.
+
+interrupts = ["ERROR", "RESRDY", "SAMPRDY"]
+signals = { AIN1 = "in", AIN2 = "in", AIN3 = "in", AIN4 = "in", AIN5 = "in", AIN6 = "in", AIN7 = "in", AIN8 = "in", AIN9 = "in", AIN10 = "in", AIN11 = "in", AIN12 = "in", AIN13 = "in", AIN14 = "in", AIN15 = "in", VREFA = "in" }
+
+[register]
+CTRLA = { offset = 0x00, reset = 0x00, checked = true }               # 30.5.1
+CTRLB = { offset = 0x01, reset = 0x00, checked = true }               # 30.5.2
+CTRLC = { offset = 0x02, reset = 0x00, checked = true }               # 30.5.3
+CTRLD = { offset = 0x03, reset = 0x00, checked = true }               # 30.5.4
+INTCTRL = { offset = 0x04, reset = 0x00, checked = true }             # 30.5.5
+INTFLAGS = { offset = 0x05, reset = 0x00, checked = true }            # 30.5.6
+STATUS = { offset = 0x06, reset = 0x00, checked = true }              # 30.5.7
+DBGCTRL = { offset = 0x07, reset = 0x00, checked = true }             # 30.5.8
+CTRLE = { offset = 0x08, reset = 0x00, checked = true }               # 30.5.9
+CTRLF = { offset = 0x09, reset = 0x00, checked = true }               # 30.5.10
+COMMAND = { offset = 0x0A, reset = 0x00, checked = true }             # 30.5.11
+PGACTRL = { offset = 0x0B, reset = 0x04, checked = true }             # 30.5.12
+MUXPOS = { offset = 0x0C, reset = 0x00, checked = true }              # 30.5.13
+MUXNEG = { offset = 0x0D, reset = 0x00, checked = true }              # 30.5.14
+RESULT0 = { offset = 0x10, reset = 0x00, checked = true }             # 30.5.15
+RESULT1 = { offset = 0x11, reset = 0x00, checked = true }             # 30.5.15
+RESULT2 = { offset = 0x12, reset = 0x00, checked = true }             # 30.5.15
+RESULT3 = { offset = 0x13, reset = 0x00, checked = true }             # 30.5.15
+SAMPLE = { offset = 0x14, size = 16, reset = 0x0000, checked = true } # 30.5.16
+TEMP0 = { offset = 0x18, reset = 0x00, checked = true }               # 30.5.17
+TEMP1 = { offset = 0x19, reset = 0x00, checked = true }               # 30.5.17
+TEMP2 = { offset = 0x1A, reset = 0x00, checked = true }               # 30.5.17
+WINLT = { offset = 0x1C, size = 16, reset = 0x0000, checked = true }  # 30.5.18
+WINHT = { offset = 0x1E, size = 16, reset = 0x0000, checked = true }  # 30.5.19

@@ -1,0 +1,8 @@
+# The cyclic redundancy check of the flash. DS40002234B chapter 27.
+
+interrupts = ["NMI"]
+
+[register]
+CTRLA = { offset = 0x00, reset = 0x00, checked = true }  # 27.5.1
+CTRLB = { offset = 0x01, reset = 0x00, checked = true }  # 27.5.2
+STATUS = { offset = 0x02, reset = 0x02, checked = true } # 27.5.3

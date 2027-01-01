@@ -18,7 +18,8 @@ const fn at(name: &'static str, offset: u32) -> ModelledRegister {
     ModelledRegister { name, offset, reset: None }
 }
 
-/// The signature row. Section 6.10.1.
+/// The signature row. Section 6.10.1, and section 7.9.1 of DS40002234B, whose
+/// chips have OSCCAL16M0 to OSCCAL20M1 in place of OSC16ERR3V to OSC20ERR5V.
 pub const SIGROW: &[ModelledRegister] = &[
     at("DEVICEID0", 0x00),
     at("DEVICEID1", 0x01),
@@ -33,6 +34,10 @@ pub const SIGROW: &[ModelledRegister] = &[
     at("SERNUM7", 0x0A),
     at("SERNUM8", 0x0B),
     at("SERNUM9", 0x0C),
+    at("OSCCAL16M0", 0x18),
+    at("OSCCAL16M1", 0x19),
+    at("OSCCAL20M0", 0x1A),
+    at("OSCCAL20M1", 0x1B),
     at("TEMPSENSE0", 0x20),
     at("TEMPSENSE1", 0x21),
     at("OSC16ERR3V", 0x22),

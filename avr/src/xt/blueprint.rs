@@ -1,4 +1,4 @@
-//! The parts of the tinyAVR 0- and 1-series as blueprints, as
+//! The parts of the tinyAVR 0-, 1- and 2-series as blueprints, as
 //! [`crate::blueprint`] has those of the classic AVRs.
 
 use std::collections::BTreeMap;

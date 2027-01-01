@@ -35,6 +35,11 @@
 //! Its comparator has neither the low-power mode nor a DAC as an input.
 //! DS40002312A sections 28.5.1 and 28.5.2.
 //!
+//! # The tinyAVR 2-series
+//!
+//! It has no DAC but a divider of the reference, DACREF, and a third negative
+//! pin. DS40002234B sections 29.5.2 and 29.5.3.
+//!
 //! # Silicon errata
 //!
 //! With [`Erratum::AcFlag`] CMP is only set while INTCTRL.CMP is.
@@ -51,7 +56,7 @@ use microsim_core::sim::{Time, first};
 use microsim_core::units::Voltage;
 use microsim_core::{Finding, FindingKind, PeripheralFault};
 
-use super::description::ModelledRegister;
+use super::description::{ModelledRegister, Series};
 use super::errata::{Errata, Erratum};
 use super::events::{Generators, HEARD, USED};
 use super::pins::{Drives, Output, Shared};
@@ -60,6 +65,7 @@ use super::vref::{Levels, References, Source, User};
 
 const CTRLA: u32 = 0x00;
 const MUXCTRLA: u32 = 0x02;
+const DACREF: u32 = 0x04;
 const INTCTRL: u32 = 0x06;
 const STATUS: u32 = 0x07;
 
@@ -67,10 +73,11 @@ const fn zeroed(name: &'static str, offset: u32) -> ModelledRegister {
     ModelledRegister { name, offset, reset: Some(0) }
 }
 
-/// The registers. Section 29.4.
+/// The registers. Section 29.4. DS40002234B section 29.4 has DACREF.
 pub const REGISTERS: &[ModelledRegister] = &[
     zeroed("CTRLA", CTRLA),
     zeroed("MUXCTRLA", MUXCTRLA),
+    ModelledRegister { name: "DACREF", offset: DACREF, reset: Some(0xFF) },
     zeroed("INTCTRL", INTCTRL),
     zeroed("STATUS", STATUS),
 ];
@@ -92,6 +99,8 @@ const MUXPOS: u8 = 0b11 << 3;
 const MUXNEG: u8 = 0b11;
 const VREF: u8 = 2;
 const DAC: u8 = 3;
+/// On the 2-series. DS40002234B section 29.5.2.
+const LATER_DACREF: u8 = 3;
 
 /// The bits of STATUS. Section 29.5.4. INTCTRL has CMP in the same place.
 const STATE: u8 = 1 << 4;
@@ -120,10 +129,13 @@ pub struct Parameters {
 pub struct Wires {
     /// What compares, which `Nets::crossing_add_movable` registered.
     pub crossing: InputId,
+    /// The same for VDD as the reference, for it to fall and to rise.
+    pub supply: [InputId; 2],
     pub rails: Rails,
+    pub series: Series,
     /// The positive inputs, and the negative ones, those that the package has.
     pub positive: [Option<NetId>; 4],
-    pub negative: [Option<NetId>; 2],
+    pub negative: [Option<NetId>; 3],
     /// The output of the DAC of its number.
     pub dac: Option<NetId>,
     pub output: Output,
@@ -152,12 +164,16 @@ pub struct Regs {
     parameters: Parameters,
     ctrla: u8,
     muxctrla: u8,
+    dacref: u8,
     intctrl: u8,
     /// Since when it runs.
     since: Option<Time>,
     /// The comparison, before INVERT, and what the crossing compares.
     above: bool,
     aimed: Option<Aim>,
+    /// The supply that it compares with, in microvolts, if VDD is its
+    /// reference.
+    supply: Option<i64>,
     /// An input whose voltage nobody knows has been reported.
     is_reported: bool,
     /// The output.
@@ -196,10 +212,12 @@ pub fn new(
         parameters,
         ctrla: 0,
         muxctrla: 0,
+        dacref: 0xFF,
         intctrl: 0,
         since: None,
         above: false,
         aimed: None,
+        supply: None,
         is_reported: false,
         output: false,
         changes: VecDeque::new(),
@@ -219,6 +237,8 @@ async fn behaviour(cx: Cx<Regs>) {
         let next = cx.access(|regs, bus| regs.compare(is_early, bus));
         let mut waits: Vec<Wait<_>> = vec![cx.written()];
         waits.extend(cx.regs(|regs| regs.aimed).map(|aim| cx.changed(aim.net)));
+        let supply = cx.regs(|regs| regs.supply.map(|_| regs.wires.rails.vcc));
+        waits.extend(supply.map(|vcc| cx.changed(vcc)));
         waits.extend(next.map(|at| if at <= cx.now() { cx.edge() } else { cx.until(at) }));
         first(waits).await;
     }
@@ -238,6 +258,15 @@ impl Regs {
         usize::from(self.ctrla & LPMODE != 0)
     }
 
+    /// Whether the negative input is the reference, or a part of it.
+    fn uses_reference(&self) -> bool {
+        self.muxctrla & MUXNEG
+            == match self.wires.series {
+                Series::ZeroAndOne => VREF,
+                Series::Two => LATER_DACREF,
+            }
+    }
+
     /// What the settings have it compare, and from when it does. Section
     /// 29.5.2.
     fn aim(&self, since: Time, cx: &BusCx) -> Result<(Aim, Time), PeripheralFault> {
@@ -249,12 +278,16 @@ impl Regs {
         let started = since + self.parameters.start_up;
         let gnd = self.wires.rails.gnd;
         let (against, volts, ready) = match self.muxctrla & MUXNEG {
-            VREF => {
+            _ if self.uses_reference() => {
                 let source = Source::Dac(self.number);
                 let (volts, ready) = self.levels.voltage(source, self.wires.rails, cx)?;
-                (gnd, volts, ready.max(started))
+                let part = match self.wires.series {
+                    Series::ZeroAndOne => 1.0,
+                    Series::Two => f64::from(self.dacref) / 256.0,
+                };
+                (gnd, volts * part, ready.max(started))
             }
-            DAC => {
+            DAC if self.wires.series == Series::ZeroAndOne => {
                 let dac = self.wires.dac.ok_or(PeripheralFault::Undefined {
                     what: "a DAC that the chip does not have as an input of the comparator \
                            (AC.MUXCTRLA.MUXNEG)",
@@ -276,7 +309,7 @@ impl Regs {
         let last = if is_early { cx.cycle.saturating_sub(1) } else { cx.cycle };
         self.synchronise(last, cx);
         let is_running = self.is_running();
-        let uses = is_running && self.muxctrla & MUXNEG == VREF;
+        let uses = is_running && self.uses_reference();
         References::request(Source::Dac(self.number), User::Comparator, uses, cx);
         let now = cx.moment();
         self.since = is_running.then(|| self.since.unwrap_or(now));
@@ -292,6 +325,7 @@ impl Regs {
             Some(Err(fault)) => cx.fault(fault),
         }
         self.aim_at(target, cx);
+        self.supply_follow(target.is_some(), cx);
         let output = is_running && self.above != (self.muxctrla & INVERT != 0);
         if std::mem::replace(&mut self.output, output) != output {
             self.change(output, now, last, cx);
@@ -333,6 +367,26 @@ impl Regs {
         let aim = aim.unwrap_or(Aim { net: gnd, against: gnd, volts: 1.0 });
         let volts = Voltage::from_uv(microvolts(aim.volts));
         cx.crossing_aim(self.wires.crossing, aim.net, aim.against, volts);
+    }
+
+    /// Have any change of VDD wake the function, if it compares and VDD is its
+    /// reference.
+    fn supply_follow(&mut self, compares: bool, cx: &mut BusCx) {
+        let Rails { vcc, gnd } = self.wires.rails;
+        let source = Source::Dac(self.number);
+        let follows =
+            compares && self.uses_reference() && cx.shared::<Shared>().references.is_supply(source);
+        let volts = cx.nets.voltage(vcc, gnd).filter(|_| follows).map(microvolts);
+        if std::mem::replace(&mut self.supply, volts) == volts {
+            return;
+        }
+        // It is at the first voltage and not at the second.
+        for (input, above) in self.wires.supply.into_iter().zip([0, 1]) {
+            match volts {
+                Some(volts) => cx.crossing_aim(input, vcc, gnd, Voltage::from_uv(volts + above)),
+                None => cx.crossing_aim(input, gnd, gnd, 1.0),
+            }
+        }
     }
 
     /// Report the inputs of `aim` whose voltage nobody knows, once until they
@@ -424,6 +478,7 @@ impl MemoryMapped for Regs {
         let value = match addr - self.base {
             CTRLA => self.ctrla,
             MUXCTRLA => self.muxctrla,
+            DACREF if self.wires.series == Series::Two => self.dacref,
             INTCTRL => self.intctrl,
             STATUS => {
                 self.synchronise(cx.cycle, cx);
@@ -462,6 +517,7 @@ impl MemoryMapped for Regs {
                 self.ctrla = value & bits;
             }
             MUXCTRLA => self.muxctrla = value & (INVERT | MUXPOS | MUXNEG),
+            DACREF if self.wires.series == Series::Two => self.dacref = value,
             INTCTRL => self.intctrl = value & CMP,
             STATUS => {
                 if value & CMP != 0 {
@@ -513,3 +569,5 @@ impl Registers for Regs {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod two_tests;
