@@ -117,6 +117,8 @@ const ECC_FLAGS: u32 = 0b11 << 30 | 0b11 << 21 | 0x1_FFFF;
 
 // FLASH_OPTR, section 4.9.7, and T090 RM section 4.9.7 for BOR_LEV and BOR_EN.
 const RDP: u32 = 0xFF;
+const NRST_STDBY: u32 = 1 << 8;
+const NRST_STOP: u32 = 1 << 9;
 const IWDG_STOP: u32 = 1 << 11;
 const IWDG_SW: u32 = 1 << 12;
 const WWDG_SW: u32 = 1 << 13;
@@ -218,6 +220,7 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         busy: 0,
         waiting: false,
         interrupted: false,
+        reloads: false,
     };
     cx.shared.loaded = regs.options_for_others();
     let last = description.base + description.size - 1;
@@ -378,6 +381,8 @@ struct Regs {
     waiting: bool,
     /// A reset came during an operation.
     interrupted: bool,
+    /// The chip wakes from Standby mode with the option bytes loaded again.
+    reloads: bool,
 }
 
 /// Whether `addr` is in the page of user data.
@@ -960,18 +965,38 @@ impl Registers for Regs {
         if requested && self.raised_at < cycle { 1 << self.irq } else { 0 }
     }
 
-    fn sleep(&mut self, mode: Option<u32>, _: &mut BusCx) -> Result<bool, PeripheralFault> {
-        if mode.is_some() && self.busy != 0 {
-            return refused("Stop mode while FLASH_SR's BSY0 or BSY1 is set");
+    fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<bool, PeripheralFault> {
+        if mode.is_none() {
+            return Ok(false);
         }
+        if self.busy != 0 {
+            return refused("a Stop mode or Standby mode while FLASH_SR's BSY0 or BSY1 is set");
+        }
+        let shared = cx.shared::<Shared>();
+        let (option, what) = match shared.standby {
+            None => {
+                (NRST_STOP, "a Stop mode with the option NRST_STOP at 0, which resets the chip")
+            }
+            Some(_) => {
+                (NRST_STDBY, "Standby mode with the option NRST_STDBY at 0, which resets the chip")
+            }
+        };
+        if self.loaded[USER] & option == 0 {
+            return refused(what);
+        }
+        self.reloads = shared.standby.is_some() && shared.standby_loads_options;
         Ok(false)
     }
 
     /// A power reset and OBL_LAUNCH load the option bytes (section 4.3.10.2),
-    /// and a power reset alone clears USRLOCK (section 4.9.4).
+    /// and a power reset alone clears USRLOCK (section 4.9.4). Waking from
+    /// Standby mode loads them with PWR_CR3's LD_EN (section 5.4.3), which the
+    /// model has happen on the way in, as nothing can change them there.
     fn reset(&mut self, initial: &Self, cause: Reset, cx: &mut BusCx) {
+        let reloads = self.reloads && cause == Reset::Standby;
         let loaded = match cause {
             Reset::PowerOn | Reset::OptionBytes => self.programmed,
+            _ if reloads => self.programmed,
             _ => self.loaded,
         };
         let user_is_locked = match cause {

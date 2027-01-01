@@ -29,6 +29,12 @@
 //! Section 6.4.16 has SYSCFGEN set after reset, and Puya's SVD not. The model
 //! goes by the latter, as on the PY32F031.
 //!
+//! A Stop mode stops the HSI, the HSE, the MSI and the PLL, and clears their
+//! enable bits. The chip wakes with HSION set, on HSISYS, or with MSION set, on
+//! the MSI, from a Stop mode of low-power run mode (sections 6.4.1 and 6.4.3).
+//! Standby mode leaves RCC_BDCR and the reset flags, and the LSE and the LSI
+//! run on: see [`crate::pwr::l090`].
+//!
 //! Not modelled, and a fault: MCO of the HSI_10M, HSIKERON, the trim of the
 //! LSI, the coarse trim of the HSI, a crystal with another stabilisation time
 //! than the 4096 cycles of HSE_RDYSEL and LSE_RDYSEL at 00, IWDGSEL,
@@ -64,7 +70,7 @@ use super::{
     AHBENR, BDCR, BDRST, CCIPR, CFGR, CICR, CIER, CIFR, COMPSEL, CR, CSR, CSSC, CSSON, ECSCR,
     Enable, F032_PLLMUL as PLLMUL, HPRE, HSE, HSEBYP, HSEON, HSERDY, HSERDYF, HSIDIV, HSION,
     HSIRDY, HSIRDYF, HSISYS, ICSCR, LSE, LSE_BYPASS_HZ, LSEBYP, LSECSSC, LSECSSD, LSECSSON, LSERDY,
-    LSERDYF, LSI, LSIRDYF, MAX_TRIM, MCO, MCOPRE, NRST_FLTDIS, PLL, PLLCFGR, PLLON, PLLRDY,
+    LSERDYF, LSI, LSIRDYF, MAX_TRIM, MCO, MCOPRE, MCOSEL, NRST_FLTDIS, PLL, PLLCFGR, PLLON, PLLRDY,
     PLLRDYF, PLLSRC, PPRE, PVDSEL, RESERVED, RESET_FLAGS, RMVF, RTCEN, RTCSEL, RTCSEL_HSE,
     RTCSEL_LSE, RTCSEL_LSI, SLEEP_ENABLES, SW, SWS, TIMCLKCTRL, Tree, enables, flag, hpre, ppre,
     refused,
@@ -96,6 +102,9 @@ const HSI_TRIM: u32 = 0x1FFF;
 const HSI_FS: u32 = 0b111 << 13;
 /// A reserved bit that is 1 in the register's reset value.
 const ICSCR_ONE: u32 = 1 << 24;
+
+/// The fastest system clock with PWR_CR1's MR_VSEL at 10, section 5.4.1.
+pub(crate) const LOW_VOLTAGE_HZ: u64 = 8_000_000;
 
 /// SWS's value for the MSI, section 6.4.3.
 const MSI: u32 = 5;
@@ -591,6 +600,8 @@ impl Rcc {
     ) -> Result<(), PeripheralFault> {
         let rate = self.hclk(tree)?;
         let now = cx.clock.time_of_edge(cx.cycle);
+        cx.shared_mut::<Shared>().clocks.settle(now)?;
+        self.power_check(tree, cx)?;
         let shared = cx.shared_mut::<Shared>();
         shared.clocks.ahb_divider_check(shared.hpre, hpre(tree.cfgr))?;
         let changed = rate != shared.clocks.rate();
@@ -624,6 +635,89 @@ impl Rcc {
             self.sysclk_changes += 1;
         }
         self.tree = tree;
+        Ok(())
+    }
+
+    /// Tell PWR whether SYSCLK from `tree` is one for low-power run mode, and
+    /// refuse another in it, and one that is too fast for the lower voltage of
+    /// the main regulator: see [`crate::pwr::l090`].
+    fn power_check(&self, tree: Tree, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        let (rate, divider) = self.sysclk(tree)?;
+        let shared = cx.shared_mut::<Shared>();
+        if shared.low_power_run && tree.sws != MSI {
+            return refused(
+                "another system clock than the MSI in low-power run mode, or before PWR_SR's \
+                 MR_RDY and LPRUN_RUN_SWF are set after it",
+            );
+        }
+        if shared.clocks.range() != 1 && rate.nominal_hz / divider > LOW_VOLTAGE_HZ {
+            return refused("a system clock above 8 MHz with PWR_CR1's MR_VSEL at 10");
+        }
+        shared.low_power_sysclk = tree.sws == MSI;
+        Ok(())
+    }
+
+    /// Go into a Stop mode: on the MSI from low-power run mode, and else on the
+    /// HSI, with the other fast clocks off.
+    fn stop(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        if self.tree.cfgr & MCOSEL != 0 {
+            return Err(mco::IN_STOP);
+        }
+        if self.hse_clocks_rtc() {
+            return refused("Stop mode, which stops the HSE, while the HSE clocks the RTC");
+        }
+        let now = cx.clock.time_of_edge(cx.cycle);
+        let kept = self.tree.cr & (HSEBYP | CSSON | HSIDIV | MSIDIV);
+        let tree = if cx.shared::<Shared>().low_power_run {
+            Tree { cr: kept | MSION, ..self.tree }
+        } else {
+            let cfgr = self.tree.cfgr;
+            if self.tree.cr & HSION == 0 || Rcc::hsi_index(self.tree.icscr) != 0 {
+                return refused("Stop mode from run mode without the HSI on at 8 MHz");
+            }
+            if self.tree.cr & HSIDIV != 0 || hpre(cfgr) != 1 || ppre(cfgr) != 1 {
+                return refused("Stop mode from run mode with HSIDIV, HPRE or PPRE other than 1");
+            }
+            Tree { cr: kept | HSION, sws: HSISYS, ..self.tree }
+        };
+        self.switch(tree, cx)?;
+        self.sw = tree.sws;
+        if let Some(hse) = &mut self.hse {
+            hse.request(Requester::Rcc, false, now);
+        }
+        self.hse_pins_give(false, cx);
+        self.msi.halt();
+        (self.hsi_ready_at, self.pll_since) = (None, None);
+        self.hsi_ready_until = Time::ZERO;
+        self.flags_update(cx);
+        if self.flag_wait.is_some() {
+            return refused(
+                "Stop mode before a clock is ready whose ready interrupt is enabled (RCC_CIER)",
+            );
+        }
+        Ok(())
+    }
+
+    /// Wake from a Stop mode, which starts the HSI or the MSI.
+    fn wake(&mut self, cx: &BusCx) {
+        let now = cx.clock.time_of_edge(cx.cycle);
+        if self.tree.sws == MSI {
+            self.msi.request(Requester::Rcc, true, now);
+            self.flagged[MSIRDYF.trailing_zeros() as usize] = self.msi.ready_at();
+        } else {
+            self.hsi_ready_at = Some(now + self.hsi.start_up);
+            self.flagged[HSIRDYF.trailing_zeros() as usize] = self.hsi_ready_at;
+        }
+    }
+
+    /// Check that the chip can go into Standby mode, which resets RCC.
+    fn standby_check(&self) -> Result<(), PeripheralFault> {
+        if self.tree.cr & (HSION | MSION) == 0 {
+            return refused("Standby mode with the HSI and the MSI off");
+        }
+        if self.hse_clocks_rtc() {
+            return refused("Standby mode, which stops the HSE, while the HSE clocks the RTC");
+        }
         Ok(())
     }
 
@@ -1339,10 +1433,14 @@ impl Peripheral for Rcc {
         self.failure_signal(cx);
     }
 
-    fn sleep(&mut self, mode: Option<u32>, _cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         match mode {
-            Some(_) => refused("a Stop mode of the PY32L090"),
-            None => Ok(()),
+            Some(_) if cx.shared::<Shared>().standby.is_some() => self.standby_check(),
+            Some(_) => self.stop(cx),
+            None => {
+                self.wake(cx);
+                Ok(())
+            }
         }
     }
 

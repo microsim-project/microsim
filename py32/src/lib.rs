@@ -39,9 +39,8 @@
 //! and the RTC have models.
 //!
 //! [`py32l090`] has the PY32L090's, with two banks of flash, low-power modes of
-//! their own and registers that are mostly like the PY32F032's. RCC, PWR
-//! without its low-power modes, SYSCFG, the flash, the ports, EXTI, the DMA and
-//! the CRC have models.
+//! their own and registers that are mostly like the PY32F032's. RCC, PWR,
+//! SYSCFG, the flash, the ports, EXTI, the DMA and the CRC have models.
 //!
 //! [`py32f040`] has the PY32F040's, a larger chip. Of its peripherals, RCC,
 //! PWR, SYSCFG, DBG, the flash, the ports, EXTI, the DMA, the CRC, the

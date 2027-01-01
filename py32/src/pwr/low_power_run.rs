@@ -51,7 +51,7 @@ const EXIT_CYCLES: u64 = 6;
 pub(super) struct Flag {
     pub is_set: bool,
     /// When it will be, if that is still to come.
-    due: Option<Time>,
+    pub due: Option<Time>,
 }
 
 impl Flag {
@@ -59,11 +59,11 @@ impl Flag {
         Flag { is_set: true, due: None }
     }
 
-    fn at(time: Time) -> Flag {
+    pub fn at(time: Time) -> Flag {
         Flag { is_set: false, due: Some(time) }
     }
 
-    fn follow(&mut self, now: Time) {
+    pub fn follow(&mut self, now: Time) {
         if self.due.is_some_and(|due| due <= now) {
             *self = Flag::set();
         }

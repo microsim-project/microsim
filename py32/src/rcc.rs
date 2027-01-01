@@ -1133,8 +1133,8 @@ fn flag(cause: Reset) -> u32 {
         Reset::Watchdog => IWDGRSTF,
         Reset::WindowWatchdog => WWDGRSTF,
         Reset::OptionBytes => OBLRSTF,
-        // The chip has no Standby or Shutdown, and the reset is refused. No
-        // peripheral of the chip asks for another, and a brown-out is a
+        // No manual gives Standby a flag, which the PY32L090 alone has. No
+        // peripheral of the chips asks for another reset, and a brown-out is a
         // power-on reset there.
         _ => 0,
     }

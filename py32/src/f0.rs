@@ -221,8 +221,11 @@ pub const F032_FAMILY: Family = Family {
 pub const L090_FAMILY: Family = Family {
     // PY32L090 Reference Manual (Chinese) V0.2 section 4.9.1: LATENCY 0 is for
     // a system clock of up to 24 MHz, 1 for up to 48 MHz and 2 for up to 72
-    // MHz.
-    flash_limits: FlashLimits::new(&[&[24_000_000, 48_000_000, 72_000_000]]),
+    // MHz. Section 5.4.1: range 2, PWR_CR1's MR_VSEL at 10, is for up to 8 MHz.
+    flash_limits: FlashLimits::new(&[
+        &[24_000_000, 48_000_000, 72_000_000],
+        &[rcc::l090::LOW_VOLTAGE_HZ],
+    ]),
     // Section 4.9.7 of the same, and PY32T090 Reference Manual V0.3 section
     // 4.9.7.
     modelled_options: &["IWDG_STOP", "SWD_MODE", "BOR_EN", "BOR_LEV", "BOOT_LOCK", "NBOOT1", "RDP"],
