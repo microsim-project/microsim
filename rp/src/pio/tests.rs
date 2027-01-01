@@ -963,6 +963,30 @@ fn a_stalled_instruction_written_to_instr_waits_in_the_latch() {
     assert_eq!(read(&mut chip, SM0_EXECCTRL), 0x0001_F000);
 }
 
+/// RP2040-datasheet build 4c5ccacb2c2f section 3.5.7: EXEC_STALLED "can be
+/// cleared by restarting the state machine, or writing a NOP to INSTR".
+#[test]
+fn a_nop_written_to_instr_clears_a_stalled_instruction() {
+    let (mut chip, _) = chip();
+    let program = pio_asm!(
+        "
+        hang:
+            jmp hang
+        "
+    );
+    load(&mut chip, &program.instructions);
+    enable(&mut chip, 1);
+    // PULL, with the TX FIFO empty, and then MOV Y, Y.
+    write(&mut chip, SM0_INSTR, 0x80A0);
+    run_for(&mut chip, 5);
+    write(&mut chip, SM0_INSTR, 0xA042);
+    run_for(&mut chip, 1);
+    assert_eq!(read(&mut chip, SM0_EXECCTRL), 0x0001_F000);
+    write(&mut chip, TXF0, 1);
+    run_for(&mut chip, 5);
+    assert_eq!(read(&mut chip, FLEVEL), 1, "the PULL takes no word");
+}
+
 /// OUT EXEC executes the data it shifts out as an instruction in the next
 /// cycle, and its own delay is ignored.
 ///
@@ -1548,7 +1572,7 @@ fn a_pin_count_out_of_its_range_is_not_modelled() {
 
 /// An instruction written to SMx_INSTR whose outcome the datasheet leaves open
 /// stops the block: one that stalls on a disabled state machine, and one
-/// written while the latch holds another.
+/// written while the latch holds one of MOV EXEC.
 ///
 /// RP2040-datasheet build 4c5ccacb2c2f section 3.5.7: "If an instruction
 /// written to INSTR stalls, it is stored in the same instruction latch used by
@@ -1567,18 +1591,22 @@ fn a_forced_instruction_with_an_open_outcome_is_not_modelled() {
     let (mut chip, _) = chip();
     let program = pio_asm!(
         "
+            pull
+            mov exec, osr
         hang:
             jmp hang
         "
     );
     load(&mut chip, &program.instructions);
+    // PULL, which finds the TX FIFO empty.
+    write(&mut chip, TXF0, 0x80A0);
     enable(&mut chip, 1);
-    write(&mut chip, SM0_INSTR, 0x80A0);
-    run_for(&mut chip, 2);
-    // SET X, 1, while the PULL waits.
+    run_for(&mut chip, 5);
+    // SET X, 1, while the PULL of the MOV EXEC waits.
     write(&mut chip, SM0_INSTR, 0xE021);
     run_for(&mut chip, 2);
-    let what = "an instruction written to SMx_INSTR while another waits in the instruction latch";
+    let what = "an instruction written to SMx_INSTR while one of OUT EXEC or MOV EXEC waits in \
+                the instruction latch";
     assert_eq!(chip.read(PIO0 + CTRL, Size::Word), Err(unmodelled("PIO0", what)));
 }
 

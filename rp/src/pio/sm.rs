@@ -244,11 +244,15 @@ impl StateMachine {
     pub fn restart(&mut self) {
         self.isr = 0;
         (self.isr_count, self.osr_count) = (0, 32);
-        (self.delay, self.stalled) = (0, false);
+        self.delay = 0;
         self.latest = (None, None);
-        self.irq_waiting = false;
-        self.latch = None;
-        self.exec_stalled = false;
+        self.latch_clear();
+    }
+
+    /// Drop the instruction in the latch, and that it stalled.
+    fn latch_clear(&mut self) {
+        (self.latch, self.exec_stalled) = (None, false);
+        (self.stalled, self.irq_waiting) = (false, false);
     }
 
     /// The depths of the TX FIFO and the RX FIFO, as SHIFTCTRL joins them
@@ -284,13 +288,13 @@ impl StateMachine {
     ///
     /// An instruction written to SMx_INSTR executes even on a disabled
     /// state machine, ignores its delay and does not advance the program
-    /// counter. One that stalls is latched until it completes (section
-    /// 3.5.7). Otherwise a cycle runs down the delay, or executes the
-    /// latched instruction, or the one at the program counter. After that
-    /// the program counter moves on to the next instruction, or from
-    /// WRAP_TOP to WRAP_BOTTOM, unless the instruction jumped: "If the
-    /// instruction is a jump, and the jump condition is true, the jump
-    /// takes priority" (table 391). An instruction executed from the
+    /// counter. One that stalls is latched until it completes, or another is
+    /// written to SMx_INSTR (section 3.5.7). Otherwise a cycle runs down the
+    /// delay, or executes the latched instruction, or the one at the program
+    /// counter. After that the program counter moves on to the next
+    /// instruction, or from WRAP_TOP to WRAP_BOTTOM, unless the instruction
+    /// jumped: "If the instruction is a jump, and the jump condition is true,
+    /// the jump takes priority" (table 391). An instruction executed from the
     /// latch does not move it on.
     ///
     /// The side-set of an instruction "is not affected by stalls, and
@@ -310,9 +314,12 @@ impl StateMachine {
     ) -> Result<Effects, Unmodelled> {
         let mut fx = Effects::default();
         if let Some(instruction) = self.forced.take() {
+            if self.exec_stalled {
+                self.latch_clear();
+            }
             if self.latch.is_some() {
-                return Err("an instruction written to SMx_INSTR while another waits in the \
-                            instruction latch");
+                return Err("an instruction written to SMx_INSTR while one of OUT EXEC or MOV \
+                            EXEC waits in the instruction latch");
             }
             if enabled && self.delay > 0 {
                 return Err("an instruction written to SMx_INSTR during a delay");

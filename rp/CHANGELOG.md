@@ -144,6 +144,8 @@ What changes for users of `microsim-rp`.
   transfers that START_TRANS starts, with a finding if that comes too soon after
   the other bits, and polls the interrupt endpoints of INT_EP_CTRL. Low-speed
   devices behind a hub are a fault. Before, host mode was one.
+- RP2040: an instruction written to SMx_INSTR of a PIO block clears one that was
+  written there before and has stalled, which was a fault.
 - RP2040: a corrupted ACK hangs the USB controller until RESETS resets it, and
   is a finding of the kind `Erratum` (RP2040-E15). It was a fault.
 - Adds the RP2350 with both of its cores, each a Cortex-M33 or a Hazard3, in

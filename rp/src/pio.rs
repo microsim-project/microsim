@@ -26,10 +26,10 @@
 //! what the datasheet leaves undefined or open, such as a MOV from the OSR
 //! with autopull or a clock divider with INT 0 and FRAC not 0, and the
 //! forced instructions whose outcome it leaves open: one written during a
-//! delay, while the instruction latch is taken, or to a disabled state
-//! machine where it stalls. A state machine that meets one of those stops
-//! its block, and the next access to the block's registers faults. A core's
-//! access to a FIFO whose DREQ paces a busy DMA channel faults too.
+//! delay, while the instruction latch has one of OUT EXEC or MOV EXEC, or to a
+//! disabled state machine where it stalls. A state machine that meets one of
+//! those stops its block, and the next access to the block's registers faults.
+//! A core's access to a FIFO whose DREQ paces a busy DMA channel faults too.
 //!
 //! # Timing model
 //!
