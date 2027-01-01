@@ -43,7 +43,6 @@ const WAITING: u32 = 1 << 12;
 const FAIL: u32 = 1 << 16;
 const SLOW: u32 = 1 << 20;
 const FAST: u32 = 1 << 24;
-const DIED: u32 = 1 << 28;
 
 const ENABLE: u32 = 1 << 11;
 
@@ -115,7 +114,7 @@ fn chip_with_gpin0(hz: u64) -> (Standalone, DriverId) {
 fn count(chip: &mut Standalone, src: u32, interval: u32) -> u32 {
     write(chip, FC0_INTERVAL, interval);
     write(chip, FC0_SRC, src);
-    wait(chip, Time::from_us((1 << interval) + 2)).unwrap();
+    wait(chip, Time::from_us((1 << interval) + 4)).unwrap();
     assert_eq!(read(chip, FC0_STATUS) & DONE, DONE);
     read(chip, FC0_RESULT)
 }
@@ -148,7 +147,7 @@ fn the_settings_keep_the_bits_that_they_have() {
 /// to 5 of FC0_RESULT. Over 1 ms, an edge is 1 kHz.
 ///
 /// The PLLs are at 125 MHz and 48 MHz, and clk_rtc is the crystal oscillator's
-/// 12 MHz over 256.
+/// 12 MHz over 256. An RP2040 B1 had one more edge than there are for clk_ref.
 #[test]
 fn every_clock_of_the_chip_can_be_counted() {
     let (mut chip, _) = chip_with_gpin0(25_000_000);
@@ -166,7 +165,7 @@ fn every_clock_of_the_chip_can_be_counted() {
         (4, 6_500),
         (SRC_XOSC, 12_000),
         (SRC_GPIN0, 25_000),
-        (8, 12_000),
+        (8, 12_001),
         (SRC_SYS, 6_500),
         (10, 125_000),
         (11, 48_000),
@@ -199,13 +198,16 @@ fn a_longer_interval_gives_a_better_accuracy() {
 }
 
 /// Section 2.15.4: "The interval is defined by counting cycles of clk_ref".
-/// Table 243: the delay is "measured in multiples of the reference clock
-/// period". Table 246: RUNNING is bit 8 of FC0_STATUS and DONE bit 4.
+/// Table 246: RUNNING is bit 8 of FC0_STATUS and DONE bit 4.
+///
+/// Table 243 has a delay "measured in multiples of the reference clock period".
+/// An RP2040 B1 took 5 to 6 cycles of it longer than the interval for an
+/// FC0_DELAY of 0, 1 and 7. FC0_STATUS was 0 before and for a moment after.
 ///
 /// Over an INTERVAL of 10 that is FC0_REF_KHZ cycles: 1 ms of 12 MHz, and 2 ms
 /// of 6 MHz with the same FC0_REF_KHZ.
 #[test]
-fn a_count_takes_its_delay_and_its_interval_in_cycles_of_clk_ref() {
+fn a_count_takes_its_interval_in_cycles_of_clk_ref_whatever_the_delay() {
     for (divider, us) in [(1, 1_000), (2, 2_000)] {
         for delay in [0, 7] {
             let mut chip = chip();
@@ -213,12 +215,15 @@ fn a_count_takes_its_delay_and_its_interval_in_cycles_of_clk_ref() {
             write(&mut chip, FC0_DELAY, delay);
             write(&mut chip, FC0_INTERVAL, 10);
             write(&mut chip, FC0_SRC, SRC_XOSC);
-            let delayed = Time::from_ns(u64::from(delay * divider) * 1_000 / 12);
-            let end = chip.now() + Time::from_us(us) + delayed;
+            let cycles = |count: u32| Time::from_ns(u64::from(count * divider) * 1_000 / 12);
+            let start = chip.now();
+            let end = start + cycles(5) + Time::from_us(us);
+            assert_eq!(read(&mut chip, FC0_STATUS), 0);
+            chip.advance_to(start + cycles(8)).unwrap();
             assert_eq!(read(&mut chip, FC0_STATUS), RUNNING);
             chip.advance_to(end - Time::from_ns(400)).unwrap();
             assert_eq!(read(&mut chip, FC0_STATUS), RUNNING, "{divider} {delay}");
-            chip.advance_to(end + Time::from_ns(400)).unwrap();
+            chip.advance_to(end + cycles(6)).unwrap();
             assert_eq!(read(&mut chip, FC0_STATUS), DONE | PASS, "{divider} {delay}");
             // With a reference that is half as fast as FC0_REF_KHZ says, the
             // result is twice as high.
@@ -231,6 +236,8 @@ fn a_count_takes_its_delay_and_its_interval_in_cycles_of_clk_ref() {
 /// if the frequency is within the specified range. Otherwise, either the FAST
 /// or SLOW bit will be set", and "If any of DIED, FAST, or SLOW are set then
 /// FAIL will be set".
+///
+/// An RP2040 B1 had FAST for 46.875 kHz with a maximum of 46 kHz.
 #[test]
 fn a_clock_passes_if_it_is_within_the_range() {
     for (min, max, status) in [
@@ -245,53 +252,79 @@ fn a_clock_passes_if_it_is_within_the_range() {
         count(&mut chip, SRC_XOSC, 10);
         assert_eq!(read(&mut chip, FC0_STATUS), DONE | status, "{min} {max}");
     }
+    for (min, max, status) in [(46, 46, FAST | FAIL), (47, 47, SLOW | FAIL), (46, 47, PASS)] {
+        let mut chip = chip();
+        write(&mut chip, CLK_RTC_DIV, 256 << 8);
+        write(&mut chip, CLK_RTC_CTRL, ENABLE | 3 << 5);
+        write(&mut chip, FC0_MIN_KHZ, min);
+        write(&mut chip, FC0_MAX_KHZ, max);
+        assert_eq!(count(&mut chip, 13, 13), 1_500);
+        assert_eq!(read(&mut chip, FC0_STATUS), DONE | status, "{min} {max}");
+    }
 }
 
+/// A clock that is stopped gives a result of 0, and is not below an
+/// FC0_MIN_KHZ of 0.
+///
 /// Section 2.15.6.2: "If the programmer attempts to count a stopped clock, or
-/// the clock stops running then the DIED bit will be set". Table 246: WAITING
-/// is "Waiting for test clock to start". The Pico SDK has of the counter that
-/// "It runs even if the source is NULL".
+/// the clock stops running then the DIED bit will be set". An RP2040 B1 never
+/// set it, which decides here. It ended with DONE, and with SLOW from the start
+/// if FC0_MIN_KHZ was 1000. The Pico SDK has of the counter that "It runs even
+/// if the source is NULL".
 ///
 /// The PLLs are off, GPIN1 has no clock and clk_peri is disabled.
 #[test]
-fn a_stopped_clock_has_died() {
+fn a_stopped_clock_gives_a_result_of_0() {
     let (mut chip, _) = chip_with_gpin0(25_000_000);
-    for src in [NULL, SRC_PLL_SYS, 2, 7, 10] {
-        write(&mut chip, FC0_SRC, src);
-        assert_eq!(read(&mut chip, FC0_STATUS), RUNNING | WAITING, "{src}");
-        wait(&mut chip, Time::from_us(260)).unwrap();
-        assert_eq!(read(&mut chip, FC0_STATUS), DONE | DIED | FAIL, "{src}");
-        assert_eq!(read(&mut chip, FC0_RESULT), 0, "{src}");
+    for (min, slow, status) in [(0, 0, PASS), (1_000, SLOW, SLOW | FAIL)] {
+        write(&mut chip, FC0_MIN_KHZ, min);
+        for src in [NULL, SRC_PLL_SYS, 2, 7, 10] {
+            write(&mut chip, FC0_SRC, src);
+            wait(&mut chip, Time::from_us(1)).unwrap();
+            assert_eq!(read(&mut chip, FC0_STATUS), RUNNING | slow, "{src}");
+            wait(&mut chip, Time::from_us(260)).unwrap();
+            assert_eq!(read(&mut chip, FC0_STATUS), DONE | status, "{src}");
+            assert_eq!(read(&mut chip, FC0_RESULT), 0, "{src}");
+        }
     }
 }
 
 /// The crystal oscillator gives no clock while it is disabled.
 #[test]
-fn the_disabled_crystal_oscillator_has_died() {
+fn the_disabled_crystal_oscillator_gives_a_result_of_0() {
     let mut chip = chip();
     write(&mut chip, CLK_REF_CTRL, 0);
     write(&mut chip, XOSC_CTRL, 0xD1_EAA0);
     write(&mut chip, FC0_REF_KHZ, 6_500);
-    count(&mut chip, SRC_XOSC, 10);
-    assert_eq!(read(&mut chip, FC0_STATUS), DONE | DIED | FAIL);
+    assert_eq!(count(&mut chip, SRC_XOSC, 10), 0);
 }
 
-/// Section 2.15.6.2, as above: a PLL that is powered down, and a clock on a pin
-/// that stops, half way through the interval of 1 ms.
+/// A clock that stops during the count leaves the counter waiting, with the
+/// edges that it has had.
+///
+/// Table 246: WAITING is "Waiting for test clock to start". An RP2040 B1 had
+/// RUNNING to the end of the interval, and WAITING alone 4 ms later.
+///
+/// A PLL is powered down, and a clock on a pin stops, half way through the
+/// interval of 1 ms.
 #[test]
-fn a_clock_that_stops_during_the_count_has_died() {
+fn a_clock_that_stops_during_the_count_leaves_the_counter_waiting() {
     let (mut chip, driver) = chip_with_gpin0(25_000_000);
     pll_start(&mut chip, PLL_SYS, 125, [6, 2]);
     write(&mut chip, FC0_INTERVAL, 10);
-    for src in [SRC_PLL_SYS, SRC_GPIN0] {
+    for (src, khz) in [(SRC_PLL_SYS, 125_000), (SRC_GPIN0, 25_000)] {
         write(&mut chip, FC0_SRC, src);
         wait(&mut chip, Time::from_us(500)).unwrap();
         match src {
             SRC_PLL_SYS => write(&mut chip, PLL_SYS + PLL_PWR, 0x2D),
             _ => chip.sim.drive(driver, Drive::Low),
         }
+        wait(&mut chip, Time::from_us(1)).unwrap();
+        assert_eq!(read(&mut chip, FC0_STATUS), RUNNING, "{src}");
         wait(&mut chip, Time::from_us(510)).unwrap();
-        assert_eq!(read(&mut chip, FC0_STATUS), DONE | DIED | FAIL, "{src}");
+        assert_eq!(read(&mut chip, FC0_STATUS), WAITING, "{src}");
+        let edges = read(&mut chip, FC0_RESULT) >> 5;
+        assert!(edges.abs_diff(khz / 2) < khz / 500, "{src}: {edges}");
     }
 }
 
@@ -331,13 +364,28 @@ fn a_change_of_the_clock_after_the_count_leaves_its_result() {
     assert_eq!(read(&mut chip, FC0_RESULT) >> 5, 25_000);
 }
 
+/// A write of FC0_SRC during a count starts a new one, as on an RP2040 B1.
+#[test]
+fn a_write_of_the_source_starts_the_count_again() {
+    let mut chip = chip();
+    write(&mut chip, FC0_INTERVAL, 10);
+    write(&mut chip, FC0_SRC, SRC_SYS);
+    wait(&mut chip, Time::from_us(900)).unwrap();
+    write(&mut chip, FC0_SRC, SRC_XOSC);
+    wait(&mut chip, Time::from_us(900)).unwrap();
+    assert_eq!(read(&mut chip, FC0_STATUS), RUNNING);
+    wait(&mut chip, Time::from_us(110)).unwrap();
+    assert_eq!(read(&mut chip, FC0_STATUS), DONE | PASS);
+    assert_eq!(read(&mut chip, FC0_RESULT) >> 5, 12_000);
+}
+
 /// Table 247: FC0_RESULT is "only valid when status_done=1". The Pico SDK waits
 /// for RUNNING to clear before it writes to the counter.
 #[test]
 fn the_counter_cannot_be_used_while_it_counts() {
     let mut chip = chip();
     write(&mut chip, FC0_SRC, SRC_XOSC);
-    for register in (FC0_REF_KHZ..=FC0_SRC).step_by(4) {
+    for register in (FC0_REF_KHZ..FC0_SRC).step_by(4) {
         let fault = refusal(&mut chip, register, 1);
         assert!(fault.contains("a write to the frequency counter while it counts"), "{fault}");
     }

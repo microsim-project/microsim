@@ -660,7 +660,8 @@ fn firmware_written_with_the_pico_sdk_measures_its_clocks() {
     let config = Config::new(device(), &boot_rom()).param("fROSC", Param::Typical).unwrap();
     let image = flash_image(include_bytes!("firmware/frequencies.elf"));
     let mut chip = pico_of(config, sim, &image, &[], None, rails);
-    let khz = [0, 125_000, 48_000, 6_500, 6_500, 12_000, 12_000, 125_000, 125_000];
+    // The chip counts one more edge of clk_ref than there are.
+    let khz = [0, 125_000, 48_000, 6_500, 6_500, 12_000, 12_001, 125_000, 125_000];
     let khz = khz.into_iter().chain([48_000, 48_000, 46]);
     let expected: String = khz.map(|khz| format!("{khz}\r\n")).collect();
     let (tx, rx) = (chip.pad("GPIO0").unwrap(), chip.pad("GPIO1").unwrap());

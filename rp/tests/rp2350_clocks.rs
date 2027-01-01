@@ -573,9 +573,11 @@ fn the_frequency_counter_counts_the_chips_clocks() {
     {
         write_all(&mut mcu, &[(FC0_SRC, src)]);
         let start = mcu.now();
-        mcu.advance_to(start + Time::from_us(2_001)).unwrap();
+        mcu.advance_to(start + Time::from_us(2_002)).unwrap();
         assert_eq!(read(&mut mcu, FC0_STATUS), 1 << 4 | 1, "{src}");
-        assert_eq!(read(&mut mcu, FC0_RESULT), hz / 125 * 4, "{src}");
+        // An RP2040 B1 counts one more edge of clk_ref than there are.
+        let one_more = if src == 8 { 16 } else { 0 };
+        assert_eq!(read(&mut mcu, FC0_RESULT), hz / 125 * 4 + one_more, "{src}");
     }
     for src in [15, 16] {
         let what = "a clock source that the datasheet only names";

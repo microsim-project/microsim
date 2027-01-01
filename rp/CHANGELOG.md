@@ -38,7 +38,8 @@ What changes for users of `microsim-rp`.
   resets core 1 alone. `Mcu::core` gives a core by its number, and `cpu` is core
   0. Breaking for a boot ROM of your own, which now runs on both cores.
 - Models the frequency counter of both chips, which the Pico SDK's
-  `frequency_count_khz` uses. It was a fault.
+  `frequency_count_khz` uses. It was a fault. What a stopped clock gives, and how
+  long a count takes, are as on an RP2040 B1.
 - Models the resus circuit of both chips, which has the chip run from `clk_ref`
   if the PLL of its system clock stops, and its interrupt. It was a fault.
 - RP2040: the two cores do not slow each other down at the memories, as they do

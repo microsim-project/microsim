@@ -9,20 +9,26 @@
 //! An interval is 2^INTERVAL / 1024 ms, which table 244 has as "0.98us *
 //! 2**interval". One edge is then 2^(15 - INTERVAL) in FC0_RESULT, whose lowest
 //! bit is 1/32 kHz, and each accuracy of table 207 is two edges. The count here
-//! has every whole cycle of the clock, as if it started with an edge.
+//! has every whole cycle of the clock, as if it started with an edge, and one
+//! more of `clk_ref`.
 //!
-//! A clock that is stopped, and the source NULL, have "the DIED bit" set
-//! (section 2.15.6.2) as the interval is over.
+//! The rest is as measured on an RP2040 B1, also where the datasheet has it
+//! otherwise:
 //!
-//! Not modelled, and faults: a write to the counter and a read of its result
-//! while it counts, a change of `clk_ref` or of the clock that it counts, and
-//! an interval of no cycle of `clk_ref`.
-// TODO: measure on hardware how long a count takes beyond the delay and the
-// interval, and whether its result is ever an edge more or less.
-// TODO: check on hardware when DONE is set for a clock that is stopped, what
-// WAITING is until then, and whether SLOW is set too.
-// TODO: check on hardware whether FRAC counts for FAST, with KHZ at
-// FC0_MAX_KHZ.
+//! - The interval begins 5 to 6 cycles of `clk_ref` after the write of FC0_SRC,
+//!   with FC0_DELAY at 0, 1 or 7. RUNNING is set for the interval, and DONE a
+//!   few cycles after it.
+//! - DIED is never set. A clock that is stopped, or the source NULL, gives a
+//!   result of 0, and SLOW if FC0_MIN_KHZ is not 0. One that stops during the
+//!   count leaves WAITING set and DONE clear, with the edges that it had in
+//!   FC0_RESULT.
+//! - A write of FC0_SRC during a count starts a new one.
+//!
+//! Not modelled, and faults: a write to the other registers and a read of the
+//! result while it counts, a change of `clk_ref` or of the clock that it
+//! counts, and an interval of no cycle of `clk_ref`.
+// TODO: check on hardware whether SLOW is set during the count of a clock that
+// runs, as it is for one that is stopped.
 
 use std::task::Waker;
 
@@ -53,7 +59,12 @@ const WAITING: u32 = 1 << 12;
 const FAIL: u32 = 1 << 16;
 const SLOW: u32 = 1 << 20;
 const FAST: u32 = 1 << 24;
-const DIED: u32 = 1 << 28;
+
+/// How many cycles of `clk_ref` after the write of FC0_SRC the interval begins,
+/// and how many after its end DONE is set. An RP2040 B1 took 4.9 to 6.1 and
+/// about 3.
+const START: u64 = 5;
+const SETTLE: u64 = 3;
 
 /// The number of its wait for the clock on a pin among the clocks block's,
 /// after those of the clock outputs and inputs.
@@ -63,13 +74,14 @@ const WAIT: u64 = inputs::WAITS + 3;
 #[derive(Clone, Copy)]
 struct Count {
     source: Option<Source>,
-    /// When the delay is over, and when the interval is.
+    /// When the interval begins and when it ends, and when DONE is set.
     start: Time,
     end: Time,
+    done: Time,
     /// The clock that it counts, if it is not stopped, and `clk_ref`.
     rate: Option<Rate>,
     reference: Rate,
-    /// The clock was stopped, or has stopped since.
+    /// The clock has stopped during the count.
     died: bool,
     /// The edges that it has counted at `end`.
     edges: u64,
@@ -150,7 +162,7 @@ impl Counter {
             INTERVAL => self.interval,
             SRC => self.src,
             STATUS => self.status(now),
-            RESULT if self.counting(now).is_some() => {
+            RESULT if self.count.is_some_and(|count| now < count.done && !count.died) => {
                 let what = "a read of FC0_RESULT before the frequency count is done";
                 return Some(Err(Refused::Unmodelled(what)));
             }
@@ -177,7 +189,7 @@ impl Counter {
         if register >= STATUS {
             return refused("a write to a read-only register");
         }
-        if self.counting(cx.clock.time_of_edge(cx.cycle)).is_some() {
+        if register != SRC && self.counting(cx.clock.time_of_edge(cx.cycle)).is_some() {
             return refused("a write to the frequency counter while it counts");
         }
         match register {
@@ -224,10 +236,13 @@ impl Counter {
         }
         let clock = clock_of(source, cx)?;
         let (rate, net) = clock.map_or((None, None), |(rate, net)| (Some(rate), net));
-        let start = now + time(reference, self.delay.into());
+        let start = now + time(reference, START);
         let end = start + time(reference, length);
-        let edges = rate.map_or(0, |rate| cycles(rate, end - start));
-        let count = Count { source, start, end, rate, reference, died: rate.is_none(), edges, net };
+        let done = end + time(reference, SETTLE);
+        // The RP2040 B1 had one more edge of clk_ref over every interval.
+        let one_more = u64::from(matches!(source, Some(Source::Ref)));
+        let edges = rate.map_or(0, |rate| cycles(rate, end - start) + one_more);
+        let count = Count { source, start, end, done, rate, reference, died: false, edges, net };
         count.wait(waker, cx);
         Ok(count)
     }
@@ -245,19 +260,23 @@ impl Counter {
     /// FC0_STATUS at `now`.
     fn status(&self, now: Time) -> u32 {
         let Some(count) = &self.count else { return 0 };
-        match (now < count.end, count.died) {
-            (true, false) => return RUNNING,
-            (true, true) => return RUNNING | WAITING,
-            (false, true) => return DONE | DIED | FAIL,
-            (false, false) => {}
+        // The limits are for the edges that it has, which are none yet.
+        let none = if self.min_khz == 0 { 0 } else { SLOW };
+        match now {
+            _ if count.died && now >= count.end => return WAITING,
+            _ if now < count.start => return none,
+            _ if now < count.end => return RUNNING | none,
+            _ if now < count.done => return none,
+            _ => {}
         }
         // "the PASS bit in FC0_STATUS will be set when DONE is set if the
         // frequency is within the specified range. Otherwise, either the FAST
-        // or SLOW bit will be set" (section 2.15.6.2).
-        let khz = self.result() >> 5;
-        DONE | match khz {
-            _ if khz < self.min_khz => SLOW | FAIL,
-            _ if khz > self.max_khz => FAST | FAIL,
+        // or SLOW bit will be set" (section 2.15.6.2). The RP2040 B1 had FAST
+        // for 46.875 kHz with a maximum of 46.
+        let result = self.result();
+        DONE | match result {
+            _ if result < self.min_khz << 5 => SLOW | FAIL,
+            _ if result > self.max_khz << 5 => FAST | FAIL,
             _ => PASS,
         }
     }
@@ -269,8 +288,7 @@ impl Counter {
     }
 
     /// See that the clocks of the count are as they were, as the clocks block
-    /// is polled: "If the programmer attempts to count a stopped clock, or the
-    /// clock stops running then the DIED bit will be set".
+    /// is polled.
     pub(super) fn follow(&mut self, waker: Option<&Waker>, cx: &mut BusCx) {
         let now = cx.clock.time_of_edge(cx.cycle);
         let Some(count) = self.count.as_mut().filter(|count| now < count.end) else { return };
