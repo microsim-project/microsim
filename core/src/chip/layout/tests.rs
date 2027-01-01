@@ -29,6 +29,37 @@ fn an_alias_shows_the_region_it_names() {
 }
 
 #[test]
+fn a_region_is_found_before_an_alias_at_its_addresses() {
+    let mut builder = builder();
+    builder.memory("boot", 0, 8, false, 0x55);
+    let mem = memory(builder);
+    assert_eq!(mem.fetch(4, Size::Word), Some(0x5555_5555));
+    assert_eq!(mem.fetch(8, Size::Word), Some(u32::MAX));
+}
+
+#[test]
+fn an_alias_that_shows_a_part_of_a_region_ends_where_that_does() {
+    let mut mem = memory(builder());
+    mem.load(&[Segment { addr: RAM + 8, data: vec![1, 2, 3, 4, 5, 6, 7, 8] }]).unwrap();
+    mem.request(MemoryRequest::Show { at: 0, addr: RAM + 8 }).unwrap();
+    assert_eq!(mem.fetch(4, Size::Word), Some(0x0807_0605));
+    assert_eq!(mem.fetch(6, Size::Word), None);
+    assert_eq!(mem.fetch(8, Size::Byte), None);
+}
+
+#[test]
+fn a_region_is_found_at_all_of_its_addresses() {
+    let mut builder = builder();
+    builder.memory("sdram", 0x90FF_FFF0, 0x0200_0020, true, 0x11);
+    let mem = memory(builder);
+    for addr in [0x90FF_FFF0, 0x9100_0000, 0x9200_0000, 0x9300_000C] {
+        assert_eq!(mem.fetch(addr, Size::Word), Some(0x1111_1111), "{addr:#x}");
+    }
+    assert_eq!(mem.fetch(0x90FF_FFEC, Size::Word), None);
+    assert_eq!(mem.fetch(0x9300_0010, Size::Word), None);
+}
+
+#[test]
 fn firmware_is_loaded_at_the_addresses_of_an_alias_too() {
     let mut mem = memory(builder());
     mem.load(&[Segment { addr: 4, data: vec![1, 2, 3, 4] }]).unwrap();

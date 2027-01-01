@@ -166,13 +166,44 @@ enum Writes {
     Programmed,
 }
 
+/// An address range that shows a region.
+struct Place {
+    base: u32,
+    len: u32,
+    region: u32,
+    /// The offset in the region that the range starts with.
+    from: u32,
+}
+
+impl Place {
+    /// Show `region`, whose number is `index`, from its offset `from` on.
+    fn show(&mut self, index: usize, region: &Region, from: usize) {
+        self.len = (region.data.len() - from) as u32;
+        (self.region, self.from) = (index as u32, from as u32);
+    }
+}
+
+/// The places that reach into each 16 MB of the address space, a bit for each.
+///
+/// Every access of the core looks for its memory, also one that turns out to be
+/// of a peripheral, and some chips have dozens of places. Looking only at those
+/// near the address spares the LPC55S69 a tenth of its time.
+struct Near([u64; 256]);
+
+impl Default for Near {
+    fn default() -> Near {
+        Near([0; 256])
+    }
+}
+
 /// The chip's memories.
 #[derive(Default)]
 pub struct Memory {
     regions: Vec<Region>,
-    /// Another address range that shows a region: base, the region, and the
-    /// offset in it that the range starts with.
-    aliases: Vec<(u32, usize, usize)>,
+    /// Where the regions are: each at its base, in their order, and then the
+    /// aliases. An address belongs to the first that has it.
+    places: Vec<Place>,
+    near: Near,
     /// Whether an alias has come to show another region.
     remapped: bool,
     /// The guards of the regions that have one, by the region.
@@ -332,19 +363,38 @@ impl Memory {
 
     /// The region and offset an access of `size` at `addr` lands in.
     fn locate(&self, addr: u32, size: Size) -> Option<(usize, usize)> {
-        let inside = |base: u32, region: &Region, from: usize| {
-            let offset = addr.checked_sub(base)? as usize + from;
-            (offset + size.bytes() as usize <= region.data.len()).then_some(offset)
-        };
-        let direct = self
-            .regions
-            .iter()
-            .enumerate()
-            .find_map(|(i, region)| Some((i, inside(region.base, region, 0)?)));
-        direct.or_else(|| {
-            let mut aliases = self.aliases.iter();
-            aliases.find_map(|&(base, i, from)| Some((i, inside(base, &self.regions[i], from)?)))
-        })
+        let mut near = self.near.0[(addr >> 24) as usize];
+        while near != 0 {
+            let place = &self.places[near.trailing_zeros() as usize];
+            let offset = addr.wrapping_sub(place.base);
+            if offset < place.len && place.len - offset >= size.bytes() {
+                return Some((place.region as usize, (offset + place.from) as usize));
+            }
+            near &= near - 1;
+        }
+        None
+    }
+
+    /// Work out [`Self::near`], after a change of the places.
+    fn near_update(&mut self) {
+        assert!(self.places.len() <= 64, "a chip has at most 64 memories and aliases");
+        self.near = Near::default();
+        for (n, place) in self.places.iter().enumerate().filter(|(_, place)| place.len > 0) {
+            let last = place.base + (place.len - 1);
+            for near in &mut self.near.0[(place.base >> 24) as usize..=(last >> 24) as usize] {
+                *near |= 1 << n;
+            }
+        }
+    }
+
+    /// Add `region`, with its place before those of the aliases.
+    fn region_add(&mut self, region: Region) {
+        let index = self.regions.len();
+        let mut place = Place { base: region.base, len: 0, region: 0, from: 0 };
+        place.show(index, &region, 0);
+        self.places.insert(index, place);
+        self.regions.push(region);
+        self.near_update();
     }
 
     /// Read without side effects, for tests and debuggers.
@@ -594,10 +644,12 @@ impl super::Memory for Memory {
             MemoryRequest::Show { at, addr } => {
                 let found = self.locate(addr, Size::Byte);
                 let to = found.ok_or(ComponentFault::BadDataAddress { addr })?;
-                let alias = self.aliases.iter_mut().find(|&&mut (base, ..)| base == at);
-                let (_, region, from) = alias.ok_or(ComponentFault::BadDataAddress { addr: at })?;
-                self.remapped |= (*region, *from) != to;
-                (*region, *from) = to;
+                let mut aliases = self.places[self.regions.len()..].iter_mut();
+                let alias = aliases.find(|alias| alias.base == at);
+                let alias = alias.ok_or(ComponentFault::BadDataAddress { addr: at })?;
+                self.remapped |= (alias.region as usize, alias.from as usize) != to;
+                alias.show(to.0, &self.regions[to.0], to.1);
+                self.near_update();
                 return Ok(());
             }
             other => other,
@@ -669,7 +721,7 @@ impl Layout {
         let writes = if writable { Writes::Stored } else { Writes::Unmodelled };
         let data = vec![fill; size as usize];
         let region = Region::new(name, base, data, writes, fill);
-        self.mem.regions.push(region);
+        self.mem.region_add(region);
         self
     }
 
@@ -679,7 +731,7 @@ impl Layout {
         let data = vec![fill; size as usize];
         let writes = Writes::Stored;
         let region = Region { masters: false, ..Region::new(name, base, data, writes, fill) };
-        self.mem.regions.push(region);
+        self.mem.region_add(region);
         self
     }
 
@@ -687,7 +739,7 @@ impl Layout {
     /// has no effect and is no fault.
     pub fn rom(&mut self, name: &'static str, base: u32, contents: Vec<u8>) -> &mut Self {
         let writes = Writes::Ignored;
-        self.mem.regions.push(Region::new(name, base, contents, writes, 0));
+        self.mem.region_add(Region::new(name, base, contents, writes, 0));
         self
     }
 
@@ -695,7 +747,10 @@ impl Layout {
     /// address 0 for the vector table.
     pub fn alias(&mut self, base: u32, name: &str) -> &mut Self {
         let region = self.region(name);
-        self.mem.aliases.push((base, region, 0));
+        let mut place = Place { base, len: 0, region: 0, from: 0 };
+        place.show(region, &self.mem.regions[region], 0);
+        self.mem.places.push(place);
+        self.mem.near_update();
         self
     }
 
@@ -742,10 +797,9 @@ impl Layout {
         assert!((1..=32).contains(&banks) && region.data.len().is_multiple_of(banks));
         region.writes = Writes::Programmed;
         region.bank = region.data.len() / banks;
-        let (base, size) = (region.base, region.data.len() as u32);
-        let aliases = self.mem.aliases.iter().filter(|&&(_, shown, _)| shown == index);
-        for first in std::iter::once(base).chain(aliases.map(|&(base, ..)| base)) {
-            self.map.claim(first, first + (size - 1), peripheral);
+        let size = region.data.len() as u32;
+        for place in self.mem.places.iter().filter(|place| place.region as usize == index) {
+            self.map.claim(place.base, place.base + (size - 1), peripheral);
         }
         self
     }
