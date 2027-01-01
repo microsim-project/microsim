@@ -7,12 +7,16 @@
 use microsim_asm::thumb_asm;
 use microsim_core::Fault;
 use microsim_core::peripheral::Reset;
+use microsim_core::sim::net::Electrical;
+use microsim_core::units::Voltage;
 use microsim_devices::usb::Host;
 use microsim_loader::{EM_ARM, elf_parse};
+use microsim_proto::usb::Pins;
 use microsim_proto::usb::transaction::{Endpoint as Pipe, Failure};
 
 use super::endpoint::*;
 use super::*;
+use crate::full_speed::PULL_UP;
 use crate::rcc::u5::{HSI48ON, HSION, reg as rcc};
 use crate::stm32u545::{Config, Param, Standalone, device};
 

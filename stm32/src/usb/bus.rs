@@ -1,30 +1,22 @@
 //! The device's side of the bus, on USB_ker_ck.
 
 use std::future::poll_fn;
-use std::pin::Pin;
 use std::task::Poll;
 
+use microsim_core::PeripheralFault;
 use microsim_core::peripheral::BusCx;
 use microsim_core::peripheral::task::Cx;
 use microsim_core::sim::net::{Drive, Level};
 use microsim_core::sim::{Time, first};
-use microsim_core::{Finding, PeripheralFault};
 use microsim_proto::Context;
-use microsim_proto::usb::packet::{DataPid, HandshakePid, Packet, PacketError, TokenPid};
-use microsim_proto::usb::{BIT_RATE, Event, LineState, Role, Transceiver};
+use microsim_proto::usb::packet::{DataPid, HandshakePid, Packet, TokenPid};
+use microsim_proto::usb::{Event, LineState, Role, Transceiver};
 
 use super::endpoint::{Endpoint, NAK, STALL, Way};
 use super::{ERR, L2RES, Regs, SUSPEN, Wires, memory};
+use crate::full_speed::{self, Data, Phy, Task, next_event, pid, waits};
 
-type Bus = Transceiver<Cx<Regs>>;
-type Task = Pin<Box<dyn Future<Output = ()> + Send>>;
-
-/// The PIDs of data with their check fields (USB 2.0 section 8.3.1, table 8-1).
-const DATA0: u8 = 0xC3;
-const DATA1: u8 = 0x4B;
-
-/// The least time between two packets (USB 2.0 section 7.1.18.1).
-const GAP: Time = Time::from_ps(2 * (1_000_000_000_000 / BIT_RATE) + 1);
+type Bus = full_speed::Bus<Regs>;
 
 /// How many cycles USB_SOF is high for.
 const SOF_CYCLES: u64 = 24;
@@ -47,34 +39,27 @@ pub(super) async fn behaviour(cx: Cx<Regs>) {
 /// fault, but for what wakes it.
 async fn clock_follow(cx: Cx<Regs>, wires: Wires) {
     loop {
-        let mut events = vec![cx.wave_changed(wires.clock)];
+        let mut events = vec![cx.wave_changed(wires.phy.clock)];
         if let Err(what) = cx.access(Regs::clock_follow) {
             let misses = cx.regs(|regs| regs.listens() && !regs.sleeps);
-            if misses && levels(cx, wires)[0] != Level::High {
+            if misses && wires.phy.levels(cx)[0] != Level::High {
                 cx.fault(PeripheralFault::Undefined { what });
             }
-            events.push(cx.changed(wires.pins.dp));
+            events.push(cx.changed(wires.phy.pins.dp));
         }
         first(events).await;
     }
-}
-
-/// The levels of D+ and D−, as the receivers see them.
-fn levels(cx: Cx<Regs>, wires: Wires) -> [Level; 2] {
-    let now = Context::now(&cx);
-    Context::nets(&cx, |nets| wires.connection.levels(nets, now))
 }
 
 /// Wake the suspended device when the bus is not idle, "asynchronously".
 async fn wakes(cx: Cx<Regs>, wires: Wires) {
     loop {
         waits(cx, |regs| regs.cntr & SUSPEN != 0 && regs.listens()).await;
-        let [dp, dm] = levels(cx, wires);
-        if dp != Level::High || dm == Level::High {
+        if !wires.phy.is_idle(cx) {
             act(cx, |regs, bus| regs.wake(bus.time()));
             continue;
         }
-        let changes = [wires.pins.dp, wires.pins.dm].map(|net| cx.changed(net));
+        let changes = [wires.phy.pins.dp, wires.phy.pins.dm].map(|net| cx.changed(net));
         first(changes.into_iter().chain([cx.written()])).await;
     }
 }
@@ -118,18 +103,16 @@ async fn attached(cx: Cx<Regs>, wires: Wires) {
         let tasks: [Task; 2] =
             [Box::pin(waits(cx, |regs| !regs.listens())), Box::pin(listen(cx, wires))];
         first(tasks).await;
-        wires.connection.release(&cx);
-        Cx::drive(&cx, wires.noe, Drive::High);
+        wires.phy.connection.release(&cx);
+        Cx::drive(&cx, wires.phy.noe, Drive::High);
     }
 }
 
 async fn listen(cx: Cx<Regs>, wires: Wires) {
-    let mut bus = Transceiver::connect(cx, wires.connection, Role::Device);
+    let mut bus = Transceiver::connect(cx, wires.phy.connection, Role::Device);
     loop {
-        let Some(event) = next_event(cx, &mut bus).await else {
-            Cx::drive(&cx, wires.noe, Drive::Low);
-            bus.resume_send_until(waits(cx, |regs| regs.cntr & L2RES == 0)).await;
-            Cx::drive(&cx, wires.noe, Drive::High);
+        let Some(event) = next_event(cx, &mut bus, |regs| regs.cntr & L2RES != 0).await else {
+            full_speed::resume_send(cx, &wires.phy, &mut bus, |regs| regs.cntr & L2RES == 0).await;
             continue;
         };
         if matches!(event, Event::Packet(_)) {
@@ -139,7 +122,7 @@ async fn listen(cx: Cx<Regs>, wires: Wires) {
             Event::Reset => {
                 act(cx, |regs, _| regs.usb_reset());
                 while bus.line_state() == LineState::Se0 {
-                    first([cx.changed(wires.pins.dp), cx.changed(wires.pins.dm)]).await;
+                    wires.phy.changed(cx).await;
                 }
                 act(cx, |regs, bus| regs.reset_end(bus.time()));
             }
@@ -157,31 +140,6 @@ async fn listen(cx: Cx<Regs>, wires: Wires) {
             // timer finds a suspend, and `wakes` its end.
             Event::Packet(_) | Event::Suspend | Event::Resume => {}
         }
-    }
-}
-
-/// Wait for the next event on the bus, or, with `None`, for firmware to wake
-/// the host.
-async fn next_event(cx: Cx<Regs>, bus: &mut Bus) -> Option<Event> {
-    let mut event = None;
-    {
-        let hears = async { event = Some(bus.next_event().await) };
-        let wakes = waits(cx, |regs| regs.cntr & L2RES != 0);
-        let either: [Pin<Box<dyn Future<Output = ()> + Send>>; 2] =
-            [Box::pin(hears), Box::pin(wakes)];
-        first(either).await;
-    }
-    event
-}
-
-/// Wait for a write that leaves the registers as `are` says.
-async fn waits(cx: Cx<Regs>, are: impl Fn(&Regs) -> bool) {
-    loop {
-        let written = cx.written();
-        if cx.regs(|regs| are(regs)) {
-            return;
-        }
-        written.await;
     }
 }
 
@@ -209,14 +167,6 @@ async fn transact(cx: Cx<Regs>, bus: &mut Bus, pid: TokenPid, to: (u8, u8)) {
     if let Err(fault) = result {
         cx.fault(fault);
     }
-}
-
-/// The data of a packet from the host.
-struct Data {
-    pid: DataPid,
-    bytes: Vec<u8>,
-    /// Its CRC finds no error.
-    is_intact: bool,
 }
 
 /// A transaction with an endpoint.
@@ -349,12 +299,12 @@ impl Transaction {
         })?;
         if is_isochronous {
             isochronous_check(data.len())?;
-            send(cx, bus, &Packet::Data { pid: DataPid::Data0, data }).await;
+            full_speed::send(cx, &phy(cx), bus, &Packet::Data { pid: DataPid::Data0, data }).await;
             self.end(cx, |_, endpoint, _| endpoint.ended(Way::In));
             return Ok(());
         }
         let pid = pid(self.endpoint.toggle(Way::In));
-        send(cx, bus, &Packet::Data { pid, data }).await;
+        full_speed::send(cx, &phy(cx), bus, &Packet::Data { pid, data }).await;
         match bus.response_receive().await {
             Some(Ok(Packet::Handshake(HandshakePid::Ack))) => {
                 self.end(cx, |_, endpoint, _| endpoint.ended(Way::In));
@@ -383,47 +333,19 @@ fn isochronous_check(count: usize) -> Result<(), PeripheralFault> {
 /// an error, ERR is set. The data comes with an error of its CRC, as it is in
 /// the packet memory then, but not with one of its signalling.
 async fn data_receive(cx: Cx<Regs>, bus: &mut Bus) -> Result<Option<Data>, PeripheralFault> {
-    let Some(Ok(bytes)) = bus.response_bytes_receive().await else {
+    let data = full_speed::data_receive(cx, &phy(cx), bus).await?;
+    if data.as_ref().is_none_or(|data| !data.is_intact) {
         error(cx);
-        return Ok(None);
-    };
-    match Packet::from_bytes(&bytes) {
-        Ok(Packet::Data { pid, data }) => {
-            return Ok(Some(Data { pid, bytes: data, is_intact: true }));
-        }
-        Ok(_) => report(cx, "USB, a packet other than data after a SETUP or OUT token"),
-        Err(PacketError::Unmodelled(what)) => return Err(PeripheralFault::Unmodelled { what }),
-        Err(PacketError::Crc) if matches!(bytes[0], DATA0 | DATA1) => {
-            report(cx, PacketError::Crc.describe());
-            error(cx);
-            let pid = pid(bytes[0] == DATA1);
-            let bytes = bytes[1..bytes.len() - 2].to_vec();
-            return Ok(Some(Data { pid, bytes, is_intact: false }));
-        }
-        Err(other) => report(cx, other.describe()),
     }
-    error(cx);
-    Ok(None)
+    Ok(data)
 }
 
-/// The PID of a data packet whose toggle is DATA1 if `toggle`.
-fn pid(toggle: bool) -> DataPid {
-    if toggle { DataPid::Data1 } else { DataPid::Data0 }
+fn phy(cx: Cx<Regs>) -> Phy {
+    cx.regs(|regs| regs.wires.phy)
 }
 
 async fn handshake(cx: Cx<Regs>, bus: &mut Bus, pid: HandshakePid) {
-    send(cx, bus, &Packet::Handshake(pid)).await;
-}
-
-/// Send a packet, with USB_NOE low.
-async fn send(cx: Cx<Regs>, bus: &mut Bus, packet: &Packet) {
-    let noe = cx.regs(|regs| regs.wires.noe);
-    if let Some(end) = bus.last_end() {
-        Context::until(&cx, end + GAP).await;
-    }
-    Cx::drive(&cx, noe, Drive::Low);
-    bus.send(packet).await;
-    Cx::drive(&cx, noe, Drive::High);
+    full_speed::handshake(cx, &phy(cx), bus, pid).await;
 }
 
 fn error(cx: Cx<Regs>) {
@@ -436,6 +358,5 @@ fn act(cx: Cx<Regs>, change: impl FnOnce(&mut Regs, &mut BusCx)) {
 }
 
 fn report(cx: Cx<Regs>, by: &'static str) {
-    let dp = cx.regs(|regs| regs.wires.pins.dp);
-    Context::report(&cx, Finding::protocol(dp, Context::now(&cx), by));
+    full_speed::report(cx, &phy(cx), by);
 }

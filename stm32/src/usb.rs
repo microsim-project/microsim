@@ -66,20 +66,16 @@
 //!   has both as alternate functions, which firmware selects.
 // TODO: measure on hardware whether the USB takes the pads without it.
 
-use microsim_core::chip::OscillatorSource;
 use microsim_core::peripheral::task::{Async, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim::Time;
-use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
-use microsim_core::units::Voltage;
+use microsim_core::sim::net::{Drive, DriverId, Level, NetId};
 use microsim_core::{Finding, PeripheralFault};
-use microsim_proto::usb::{Connection, Pins};
 
+use crate::full_speed::{FRAME, KernelClock, Phy, Request, output_add};
 use crate::gate::{self, Gate, Hold};
-use crate::pwr::u5::USV_SET;
 use crate::{
     Context, Description, Direction, ModelledRegister, Names, PeripheralDescription, Shared, crs,
-    mco,
 };
 
 mod bus;
@@ -170,37 +166,11 @@ pub const REGISTERS: &[ModelledRegister] = &[
 /// Its signals on the pins, but for D+ and D-, which it has directly.
 pub const SIGNALS: &[(&str, Direction)] = &[("SOF", Direction::Out), ("NOE", Direction::Out)];
 
-/// The pads of D+ and D-, DS14216 rev 5 table 27.
-const PADS: [&str; 2] = ["PA12", "PA11"];
-/// Their places in port A.
+/// The places of D+ and D- in port A, DS14216 rev 5 table 27.
 const PINS: u16 = 0b11 << 11;
-
-/// Section 71.4.3: "USB_ker_ck (48 MHz) for the main protocol logic".
-const CLOCK_HZ: u64 = 48_000_000;
-
-/// The clock's edges in a millisecond.
-const EDGES: u64 = CLOCK_HZ / 1000;
-
-/// How far from that they may be for the device to answer: USB 2.0 section
-/// 7.1.11.
-const ANSWERS: Time = Time::from_ns(2500);
-
-/// How far they may be for it to hear the host, so that the CRS can go by the
-/// SOF. A receiver finds its place again at each edge, which bit stuffing has
-/// at least every seventh bit, so this is half a bit in seven.
-const HEARS: Time = Time::from_ps(1_000_000_000 / 14);
-
-/// The pull-up on D+ while the bus is idle, RPUI: DS14216 rev 5 table 138, the
-/// middle of 900 to 1575 ohms.
-const PULL_UP: Electrical = Electrical { pull_up: 1237.5, ..Electrical::PLACEHOLDER };
-/// For the nets inside the chip, which nothing outside loads.
-const INTERNAL: Electrical = Electrical::PLACEHOLDER;
 
 /// The transceiver's start-up time, DS14216 rev 5 table 138.
 const START_UP: Time = Time::from_us(1);
-
-/// DS14216 rev 5 table 138: "USB functionality is ensured down to 2.7 V".
-const LEAST_VDDUSB: Voltage = Voltage::from_mv(2700);
 
 /// Section 71.5.2: "the APB2 clock must have a minimum frequency of 12 MHz".
 const LEAST_PCLK2: u64 = 12_000_000;
@@ -210,7 +180,6 @@ const SUSPENDS: u64 = 3;
 
 /// How late a SOF may be, a millisecond after the last.
 const LATE: Time = Time::from_us(2);
-const FRAME: Time = Time::from_ms(1);
 
 const RESERVED: &str = "a reserved bit or value of a USB register";
 
@@ -225,18 +194,9 @@ fn unmodelled<T>(what: &'static str) -> Result<T, PeripheralFault> {
 /// What the device is wired to.
 #[derive(Clone, Copy)]
 struct Wires {
-    pins: Pins,
-    connection: Connection,
-    pull_up: DriverId,
-    /// The net of USB_ker_ck.
-    clock: NetId,
-    /// The net of PWR's USV.
-    usv: NetId,
-    /// VDDUSB against its ground, if the board has rails.
-    supply: Option<(NetId, NetId)>,
-    /// USB_SOF and its driver, and the driver of USB_NOE.
+    phy: Phy,
+    /// USB_SOF and its driver.
     sof: (NetId, DriverId),
-    noe: DriverId,
 }
 
 /// The frame timer.
@@ -263,9 +223,7 @@ pub struct Regs {
     gate: Gate,
     irq: u32,
     wires: Wires,
-    /// The place of its clock in [`Shared::own_clocks`].
-    clock: usize,
-    clock_runs: bool,
+    clock: KernelClock,
     cntr: u32,
     istr: u32,
     daddr: u32,
@@ -284,43 +242,22 @@ pub struct Regs {
     /// the host.
     may_wake: bool,
     frames: Frames,
-    /// The interrupt request before its last change, and the cycle of that.
-    interrupted_before: bool,
-    changed_at: u64,
+    request: Request,
 }
 
 /// Add the USB.
 pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
     let name = &description.name;
     let &[irq] = description.interrupts.as_slice() else { panic!("the USB has one interrupt") };
-    let [dp, dm] = PADS.map(|pad| cx.pin(pad));
-    let pins = Pins { dp, dm };
-    let supply = cx.sim.rails(cx.sim.component()).map(|rails| (rails.vcc, rails.gnd));
-    let [sof, noe] = [crs::SOF, "USB_NOE"].map(|signal| {
-        let net = cx.signal(signal);
-        (net, cx.sim.driver_add(net, INTERNAL))
-    });
-    let now = cx.sim.now();
-    cx.sim.nets_mut().drive(sof.1, Drive::Low, now);
-    cx.sim.nets_mut().drive(noe.1, Drive::High, now);
-    let wires = Wires {
-        pins,
-        connection: Connection::new(cx.sim, pins, "the USB device"),
-        pull_up: cx.sim.driver_add(dp, PULL_UP),
-        clock: cx.signal(mco::USB),
-        usv: cx.signal(USV_SET),
-        supply,
-        sof,
-        noe: noe.1,
-    };
+    let sof = output_add(crs::SOF, Drive::Low, cx);
+    let wires = Wires { phy: Phy::add("USB_NOE", cx), sof };
     let regs = Regs {
         base: description.base,
         names: Names::new(description),
         gate: cx.gate(name),
         irq,
         wires,
-        clock: cx.own_clock(name, CLOCK_HZ),
-        clock_runs: false,
+        clock: KernelClock::add(description, cx),
         cntr: CNTR_RESET,
         istr: 0,
         daddr: 0,
@@ -333,8 +270,7 @@ pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Contex
         sleeps: false,
         may_wake: false,
         frames: Frames::default(),
-        interrupted_before: false,
-        changed_at: 0,
+        request: Request::default(),
     };
     let last = description.base + description.size - 1;
     let id = cx.builder.peripheral(name, description.base, last, Async::new(regs, bus::behaviour));
@@ -348,36 +284,9 @@ impl Regs {
     /// Start or stop its clock as RCC gives it one, or say what is wrong with
     /// that.
     fn clock_follow(&mut self, cx: &mut BusCx) -> Result<(), &'static str> {
-        let first = self.clock_edge(cx, HEARS);
-        if first.is_ok() != self.clock_runs {
-            let domain = cx.shared::<Shared>().own_clocks[self.clock];
-            match first {
-                Ok(first) => {
-                    let source = OscillatorSource::Own { hz: CLOCK_HZ, first };
-                    cx.oscillator_switch(domain, source);
-                }
-                Err(_) => cx.oscillator_stop(domain),
-            }
-            self.clock_runs = first.is_ok();
-        }
-        self.sleeps &= !self.clock_runs || self.cntr & SUSPEN != 0;
-        first.map(|_| ())
-    }
-
-    /// The next edge of USB_ker_ck, if its edges in a millisecond are within
-    /// `tolerance` of 48 MHz.
-    fn clock_edge(&self, cx: &BusCx, tolerance: Time) -> Result<Time, &'static str> {
-        let now = cx.time();
-        let (_, wave) = cx.nets.wave_at(self.wires.clock, now);
-        let edges = wave.edges_to(Level::High);
-        let edge = |n| edges.and_then(|edges| edges.nth_after(now, n));
-        let (Some(first), Some(last)) = (edge(1), edge(1 + EDGES)) else {
-            return Err("the USB attached without USB_ker_ck, which RCC_CCIPR1's ICLKSEL selects");
-        };
-        if last - first > FRAME + tolerance || last - first + tolerance < FRAME {
-            return Err("the USB attached with USB_ker_ck not at 48 MHz");
-        }
-        Ok(first)
+        let follows = self.clock.follow(&self.wires.phy, cx);
+        self.sleeps &= !self.clock.runs || self.cntr & SUSPEN != 0;
+        follows
     }
 
     // ---- the device on the bus ----
@@ -412,12 +321,12 @@ impl Regs {
                 return undefined("the USB attached within tSTARTUP of clearing PDWN of USB_CNTR");
             }
             self.clock_follow(cx).or_else(undefined)?;
-            self.supply_check(cx)?;
+            self.wires.phy.supply_check(cx)?;
             if cx.shared::<Shared>().inputs[&'A'].analog & PINS != 0 {
                 return unmodelled("the USB attached with PA11 or PA12 in analog mode");
             }
         }
-        cx.drive(self.wires.pull_up, if is_attached { Drive::PullUp } else { Drive::HighZ });
+        cx.drive(self.wires.phy.pull_up, if is_attached { Drive::PullUp } else { Drive::HighZ });
         let hold = match is_attached {
             true => Hold::Unstoppable("stopping the clock of the USB while it is attached"),
             false => Hold::Idle,
@@ -426,32 +335,14 @@ impl Regs {
         Ok(())
     }
 
-    fn supply_check(&self, cx: &BusCx) -> Result<(), PeripheralFault> {
-        if cx.nets.level(self.wires.usv) != Level::High {
-            return undefined("the USB attached with VDDUSB isolated (USV in PWR_SVMCR clear)");
-        }
-        let level =
-            self.wires.supply.map(|(vddusb, gnd)| cx.nets.crossing(vddusb, gnd, LEAST_VDDUSB));
-        match level {
-            Some(Level::High) => Ok(()),
-            Some(Level::Low) => undefined("the USB attached with VDDUSB below 2.7 V"),
-            _ => unmodelled("the USB attached with no voltage known for VDDUSB"),
-        }
-    }
-
     /// Check what the device needs to answer the host.
     fn answer_check(&self, cx: &BusCx) -> Result<(), PeripheralFault> {
-        if self.clock_edge(cx, ANSWERS).is_err() {
-            return undefined("an answer of the USB with USB_ker_ck not within 0.25% of 48 MHz");
-        }
+        self.wires.phy.answer_check(cx)?;
         let clocks = &cx.shared::<Shared>().clocks;
-        if clocks.range() > 3 {
-            return undefined("the USB in voltage range 4, in which it has no function");
-        }
         if clocks.hclk() / clocks.apb2_divider() < LEAST_PCLK2 {
             return undefined("the USB with PCLK2 below 12 MHz");
         }
-        self.supply_check(cx)
+        Ok(())
     }
 
     /// The endpoint that a token for `number` at `address` is for, with data
@@ -536,7 +427,7 @@ impl Regs {
     }
 
     fn suspend_end(&mut self, now: Time) {
-        self.sleeps &= !self.clock_runs;
+        self.sleeps &= !self.clock.runs;
         self.frames_start(now);
         self.frames.is_resuming = true;
     }
@@ -560,9 +451,7 @@ impl Regs {
     fn noting<T>(&mut self, cycle: u64, change: impl FnOnce(&mut Self) -> T) -> T {
         let before = self.interrupts_now();
         let result = change(self);
-        if self.interrupts_now() != before && self.changed_at != cycle {
-            (self.interrupted_before, self.changed_at) = (before, cycle);
-        }
+        self.request.note(before, self.interrupts_now(), cycle);
         result
     }
 
@@ -593,7 +482,7 @@ impl Regs {
     /// USB_FNR.
     fn frame(&self, cx: &BusCx) -> u32 {
         let line = |level, bit| if level == Level::High { bit } else { 0 };
-        let [dp, dm] = self.wires.connection.levels(cx.nets, cx.time());
+        let [dp, dm] = self.wires.phy.connection.levels(cx.nets, cx.time());
         let lock = if self.frames.received == 2 { LCK } else { 0 };
         let lost = self.frames.lost << LSOF.trailing_zeros();
         line(dp, RXDP) | line(dm, RXDM) | lock | lost | u32::from(self.frames.number)
@@ -638,7 +527,7 @@ impl Regs {
             if !self.may_wake {
                 return undefined("L2RES of USB_CNTR on a device that was not suspended by SUSPEN");
             }
-            if !self.clock_runs {
+            if !self.clock.runs {
                 return undefined("L2RES of USB_CNTR without USB_ker_ck");
             }
         }
@@ -756,9 +645,7 @@ impl MemoryMapped for Regs {
 
 impl Registers for Regs {
     fn interrupts(&self, cycle: u64) -> u64 {
-        // Without its clock it has no next cycle.
-        let is_new = self.clock_runs && cycle <= self.changed_at;
-        let requests = if is_new { self.interrupted_before } else { self.interrupts_now() };
+        let requests = self.request.at(cycle, self.interrupts_now(), self.clock.runs);
         if requests { 1 << self.irq } else { 0 }
     }
 
@@ -781,8 +668,7 @@ impl Registers for Regs {
 
     fn reset_alone(&mut self, initial: &Self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         cx.shared_mut::<Shared>().gates.hold_set(self.gate, Hold::Idle);
-        let domain = cx.shared::<Shared>().own_clocks[self.clock];
-        cx.oscillator_stop(domain);
+        self.clock.stop(cx);
         // The reset is not the memory's.
         let (memory, losses) = (self.memory.clone(), self.losses);
         *self = Regs { memory, losses, ..initial.clone() };

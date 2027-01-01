@@ -181,6 +181,8 @@ pub mod fdcan;
 pub mod fmac;
 #[cfg(feature = "stm32u5")]
 pub mod fsmc;
+#[cfg(feature = "stm32u5")]
+mod full_speed;
 #[doc(hidden)]
 #[cfg(feature = "stm32g0")]
 pub mod g0;
