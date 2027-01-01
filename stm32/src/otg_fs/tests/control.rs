@@ -1,6 +1,7 @@
 //! Endpoint 0: section 72.16.5.
 
-use microsim_proto::usb::packet::DataPid;
+use microsim_devices::usb::Exchange;
+use microsim_proto::usb::packet::{DataPid, Packet, TokenPid};
 
 use super::*;
 
@@ -131,6 +132,22 @@ fn a_setup_without_space_gets_no_answer() {
     b.setup(&mut pipe, GET).unwrap();
 }
 
+/// USB 2.0 sections 8.5.3 and 9.3: the data of a SETUP is 8 bytes of DATA0.
+#[test]
+fn a_setup_that_is_not_8_bytes_of_data0_is_none() {
+    for (pid, count) in [(DataPid::Data1, 8), (DataPid::Data0, 7)] {
+        let mut b = Bench::ready();
+        b.mcu.sim.allow(FindingKind::Protocol);
+        let token = Packet::Token { pid: TokenPid::Setup, address: 0, endpoint: 0 };
+        let data = Packet::Data { pid, data: vec![0; count] };
+        let steps = [token, data].map(|packet| Exchange::Send(packet.to_bytes()));
+        let steps = [&steps[..], &[Exchange::Receive]].concat();
+        assert_eq!(b.run(async move |mut host| host.exchange(&steps).await), [None]);
+        assert_eq!(b.read(reg::GRXSTSR), 0);
+        assert_eq!(b.mcu.sim.findings().len(), 1, "{pid:?} {count}");
+    }
+}
+
 /// Only endpoint 0 is a control endpoint.
 #[test]
 fn a_setup_to_another_endpoint_gets_no_answer() {
@@ -146,6 +163,10 @@ fn a_new_address_counts_after_the_status_stage() {
     let (mut b, mut pipe) = requested(set_address(5));
     let dcfg = b.read(reg::DCFG);
     b.set(reg::DCFG, dcfg | 5 << 4).in_start(0, &[]).pass(Time::from_us(5));
+    // Nor does the end of a transfer on another endpoint have it count.
+    b.in_open(1, BULK).in_start(1, &[1]).out_open(1, BULK).out_start(1, 1);
+    assert_eq!(b.r#in(&mut Pipe::new(0, 1)), Ok(vec![1]));
+    b.out(&mut Pipe::new(0, 1), &[1]).unwrap();
     assert_eq!(b.r#in(&mut Pipe::new(5, 0)), Err(Failure::Timeout));
     pipe.toggle = DataPid::Data1;
     assert_eq!(b.r#in(&mut pipe), Ok(vec![]));
@@ -205,6 +226,24 @@ fn the_packet_size_of_endpoint_0_is_coded() {
         assert_eq!(b.r#in(&mut pipe), Ok(data[most as usize..].to_vec()));
         assert_eq!(b.read(ins(0, reg::INT)) & XFRC, XFRC);
     }
+}
+
+/// Section 72.16.5 has EPENA set for each transfer, and Embassy's driver worked
+/// without until embassy-usb-synopsys-otg 0.5.0. CNAK with the EPENA of a
+/// transfer that goes on is not that.
+#[test]
+fn an_out_after_cnak_without_epena_is_a_fault() {
+    for n in [0, 1] {
+        let mut b = Bench::ready();
+        b.out_open(1, BULK);
+        b.set(outs(n, reg::TSIZ), 1 << 19 | 64).add(outs(n, 0), CNAK);
+        let mut pipe = Pipe::new(0, n as u8);
+        let fault = b.try_out(&mut pipe, &[1]).unwrap_err();
+        assert!(fault.contains("has CNAK, but not EPENA"), "{fault}");
+    }
+    let mut b = Bench::ready();
+    b.out_open(1, BULK).out_start(1, 1).add(outs(1, 0), CNAK);
+    b.out(&mut Pipe::new(0, 1), &[1]).unwrap();
 }
 
 /// Section 72.15.50 of OTEPDIS: "an OUT token was received when the endpoint

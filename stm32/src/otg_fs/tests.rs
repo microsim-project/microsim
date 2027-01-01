@@ -389,29 +389,29 @@ fn what_is_not_modelled_is_a_fault_by_name() {
         (reg::GUSBCFG, FHMOD, "FHMOD"),
         (reg::GUSBCFG, HNPCAP, "HNP or SRP"),
         (reg::GUSBCFG, SRPCAP, "HNP or SRP"),
-        (reg::GUSBCFG, 1 << 17, RESERVED),
+        (reg::GUSBCFG, 1 << 17, "a reserved bit of OTG_GUSBCFG"),
         (reg::GOTGCTL, 1 << 1, "OTG_GOTGCTL"),
         (reg::GOTGCTL, 1 << 4, "OTG_GOTGCTL"),
-        (reg::GAHBCFG, 1 << 5, RESERVED),
+        (reg::GAHBCFG, 1 << 5, "a reserved bit of OTG_GAHBCFG"),
         (reg::GRSTCTL, PSRST, "PSRST"),
         (reg::GRSTCTL, FCRST, "FCRST"),
-        (reg::GRSTCTL, 1 << 3, RESERVED),
+        (reg::GRSTCTL, 1 << 3, "a reserved bit of OTG_GRSTCTL"),
         (reg::GCCFG, 1 << 17, "battery charging"),
         (reg::GCCFG, 1 << 20, "battery charging"),
-        (reg::GCCFG, 1 << 22, RESERVED),
+        (reg::GCCFG, 1 << 22, "a reserved bit of OTG_GCCFG"),
         (reg::GLPMCFG, 1, "link power management"),
         (reg::HPRT, 1, HOST),
-        (reg::DCFG, 1 << 13, RESERVED),
+        (reg::DCFG, 1 << 13, "a reserved bit of OTG_DCFG"),
         (reg::DCTL, 1 << 4, "test mode"),
         (reg::DCTL, 1 << 18, "link power management"),
-        (reg::DCTL, 1 << 12, RESERVED),
-        (reg::DIEPMSK, 1 << 8, RESERVED),
-        (reg::DOEPMSK, 1 << 6, RESERVED),
-        (reg::PCGCCTL, 1 << 5, RESERVED),
+        (reg::DCTL, 1 << 12, "a reserved bit of OTG_DCTL"),
+        (reg::DIEPMSK, 1 << 8, "a reserved bit of OTG_DIEPMSK"),
+        (reg::DOEPMSK, 1 << 6, "a reserved bit of OTG_DOEPMSK"),
+        (reg::PCGCCTL, 1 << 5, "a reserved bit of OTG_PCGCCTL"),
         (outs(1, 0), SNPM, "Snoop mode"),
-        (ins(1, 0), SNPM, RESERVED),
-        (ins(0, reg::TSIZ), 1 << 7, RESERVED),
-        (outs(0, reg::TSIZ), 1 << 20, RESERVED),
+        (ins(1, 0), SNPM, "a reserved bit of OTG_DIEPCTLx"),
+        (ins(0, reg::TSIZ), 1 << 7, "a reserved bit of OTG_DIEPTSIZx"),
+        (outs(0, reg::TSIZ), 1 << 20, "a reserved bit of OTG_DIEPTSIZx"),
     ] {
         let refused = Bench::new().refused(offset, value);
         assert!(refused.contains(why), "{offset:#x} {value:#x}: {refused}");
@@ -485,6 +485,14 @@ fn a_soft_reset_keeps_what_the_manual_lists() {
     // SDIS, which the reset value has set too.
     b.set(reg::DCTL, 0).set(reg::GRSTCTL, CSRST);
     assert_eq!(b.read(reg::DCTL), 0);
+}
+
+/// Section 72.15.46 has no MCNT, which Embassy writes to it.
+#[test]
+fn endpoint_0_has_no_mcnt() {
+    let mut b = Bench::ready();
+    b.set(ins(0, reg::TSIZ), 1 << 29 | 1 << 19 | 64);
+    assert_eq!(b.read(ins(0, reg::TSIZ)), 1 << 19 | 64);
 }
 
 /// Section 72.15.5: a flush "requires 8 clocks (slowest of PHY or AHB clock) to

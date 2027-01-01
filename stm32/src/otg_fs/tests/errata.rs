@@ -64,3 +64,39 @@ fn a_reset_by_one_of_two_bits_is_a_finding_on_revision_x() {
         assert_eq!(hits.count(), usize::from(is_hit), "{revision} {bits:#x} {in_use}");
     }
 }
+
+/// Section 2.25.3: "Potential unexpected transfer on the USB bus instead of a
+/// zero-length packet", when the endpoint is enabled "two AHB clock cycles
+/// before the end of the token is received from the host".
+#[test]
+fn enabling_an_empty_packet_at_the_end_of_a_token_is_a_finding() {
+    /// The cycle of the chip's 16 MHz.
+    const CYCLE: Time = Time::from_ps(62_500);
+    let start = || {
+        let mut b = Bench::ready();
+        b.mcu.sim.allow(FindingKind::Erratum);
+        b.in_open(1, BULK).set(ins(1, reg::TSIZ), size(1, 0));
+        let host = b.host.clone();
+        let mut part = b.mcu.sim.component_build("a script", None);
+        let _ = part.spawn(async move |_| {
+            let mut host = host;
+            host.r#in(&mut Pipe::new(0, 1)).await
+        });
+        b
+    };
+    // Without a transfer the token gets a NAK, which shows when it ends.
+    let mut b = start();
+    while b.read(ins(1, reg::INT)) & NAK == 0 {
+        b.pass(CYCLE);
+    }
+    let end = b.mcu.now();
+    for (cycles, is_hit) in [(1, true), (8, false)] {
+        let mut b = start();
+        b.pass(end - CYCLE * cycles - b.mcu.now()).add(ins(1, 0), EPENA | CNAK);
+        b.pass(Time::from_us(20));
+        assert_eq!(b.read(ins(1, reg::INT)) & XFRC, XFRC);
+        let findings = b.mcu.sim.findings();
+        assert_eq!(findings.len(), usize::from(is_hit), "{cycles} {findings:?}");
+        assert!(findings.iter().all(|finding| finding.by.contains("2.25.3")));
+    }
+}

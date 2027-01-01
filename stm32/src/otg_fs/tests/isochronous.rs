@@ -67,6 +67,35 @@ fn an_isochronous_out_is_for_its_frame() {
     }
 }
 
+/// A NAK has the device drop the packet, as there is no handshake.
+#[test]
+fn an_isochronous_out_during_a_nak_is_dropped() {
+    for (offset, bits) in [(outs(1, 0), SNAK), (reg::DCTL, SGONAK)] {
+        let mut b = Bench::ready();
+        b.out_open(1, ISOCHRONOUS);
+        let is_odd = !frame(&mut b);
+        b.out_start(1, 1).add(outs(1, 0), parity(is_odd)).add(offset, bits);
+        send(&mut b, &[1, 2]);
+        assert_eq!(b.read(outs(1, reg::TSIZ)), size(1, 64));
+        assert_eq!(b.read(outs(1, 0)) & EPENA, EPENA);
+    }
+}
+
+#[test]
+fn an_isochronous_packet_longer_than_mpsiz_is_a_fault() {
+    for (count, is_fault) in [(64, false), (65, true)] {
+        let mut b = Bench::ready();
+        b.out_open(1, ISOCHRONOUS);
+        let is_odd = !frame(&mut b);
+        b.out_start(1, 1).add(outs(1, 0), parity(is_odd));
+        let data = vec![0; count];
+        let long = Pipe { max_packet: 128, ..pipe() };
+        let result = b.try_run(async move |mut host| host.isochronous_out(&long, &data).await);
+        assert_eq!(result.is_err(), is_fault);
+        assert!(result.err().is_none_or(|fault| fault.contains("longer than its MPSIZ")));
+    }
+}
+
 /// An IN in the frame of its endpoint takes the packet, and in another one an
 /// empty one.
 #[test]

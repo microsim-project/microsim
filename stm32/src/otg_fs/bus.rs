@@ -350,6 +350,11 @@ async fn out(cx: Cx<Regs>, bus: &mut Bus, n: usize) -> Result<(), PeripheralFaul
         full_speed::report(cx, &phy, "USB, a packet longer than the endpoint's maximum");
         return Ok(());
     }
+    if cx.regs(|regs| regs.outs[n].is_undecided() && !regs.naks_out) {
+        return super::unmodelled(
+            "an OUT to an endpoint of the OTG_FS that has CNAK, but not EPENA, of OTG_DOEPCTLx",
+        );
+    }
     let found = act(cx, |regs, _| regs.out_find(n));
     let answer = match found {
         Found::Stall => HandshakePid::Stall,

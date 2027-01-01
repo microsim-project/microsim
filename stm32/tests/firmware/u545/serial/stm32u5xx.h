@@ -1,8 +1,20 @@
-// What TinyUSB takes from ST's header for the STM32U545, by hand from RM0456
-// rev 7: the USB's registers in section 71.6, and its interrupt in table 186.
+// What TinyUSB takes from ST's headers for the STM32U545 and the STM32U575, by
+// hand from RM0456 rev 7: the USB's registers in section 71.6, the OTG_FS's
+// address in table 5, and their interrupt in table 186.
 #pragma once
 #include <stdint.h>
 
+#ifdef STM32U575xx
+typedef enum { OTG_FS_IRQn = 73 } IRQn_Type;
+
+#define USB_OTG_FS_BASE 0x42040000u
+#define USB_OTG_FS ((void *)USB_OTG_FS_BASE)
+
+// HCLK, as `clocks` sets it.
+#define SystemCoreClock 160000000u
+
+#define __NOP() __asm__ volatile("nop")
+#else
 typedef enum { USB_IRQn = 73 } IRQn_Type;
 
 typedef struct {
@@ -68,6 +80,7 @@ typedef struct {
     (USB_EP_VTRX | USB_EP_SETUP | USB_CHEP_UTYPE | USB_EP_KIND_MASK | USB_EP_VTTX | USB_CHEP_ADDR)
 #define USB_CHEP_TX_DTOGMASK (USB_EPTX_STAT | USB_CHEP_REG_MASK)
 #define USB_CHEP_RX_DTOGMASK (USB_CH_RX_VALID | USB_CHEP_REG_MASK)
+#endif
 
 static inline void __DSB(void) {
     __asm__ volatile("dsb" ::: "memory");

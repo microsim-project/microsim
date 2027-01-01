@@ -6,6 +6,16 @@
 #include "../u545.h"
 #include "tusb.h"
 
+#ifdef STM32U575xx
+#define CHIP "575"
+#define PRODUCT 0x0575
+#define USB_CLOCK_ENABLE() (RCC_AHB2ENR1 |= RCC_AHB2ENR1_OTGEN)
+#else
+#define CHIP "545"
+#define PRODUCT 0x0545
+#define USB_CLOCK_ENABLE() (RCC_APB2ENR |= RCC_APB2ENR_USBEN)
+#endif
+
 enum { NOTIFICATION = 0x81, OUT = 0x02, IN = 0x82 };
 
 static const tusb_desc_device_t device = {
@@ -18,7 +28,7 @@ static const tusb_desc_device_t device = {
     .bDeviceProtocol = MISC_PROTOCOL_IAD,
     .bMaxPacketSize0 = CFG_TUD_ENDPOINT0_SIZE,
     .idVendor = 0xCAFE,
-    .idProduct = 0x0545,
+    .idProduct = PRODUCT,
     .bcdDevice = 0x0100,
     .iManufacturer = 1,
     .iProduct = 2,
@@ -32,7 +42,7 @@ static const uint8_t configuration[] = {
     TUD_CDC_DESCRIPTOR(0, 0, NOTIFICATION, 8, OUT, IN, 64),
 };
 
-static const char *const strings[] = {"", "microsim", "STM32U545 serial port", "545"};
+static const char *const strings[] = {"", "microsim", "STM32U" CHIP " serial port", CHIP};
 
 const uint8_t *tud_descriptor_device_cb(void) {
     return (const uint8_t *)&device;
@@ -79,13 +89,13 @@ int main(void) {
     RCC_APB1ENR1 |= RCC_APB1ENR1_CRSEN;
     CRS_CR |= CRS_CR_AUTOTRIMEN | CRS_CR_CEN;
 
-    // PA11 and PA12: AF10, USB_DM and USB_DP.
+    // PA11 and PA12: AF10, USB_DM and USB_DP, or OTG_FS_DM and OTG_FS_DP.
     RCC_AHB2ENR1 |= RCC_AHB2ENR1_GPIOAEN;
     GPIOA_AFRH = (GPIOA_AFRH & ~(0xFFu << 12)) | 0xAAu << 12;
     GPIOA_MODER = (GPIOA_MODER & ~(0xFu << 22)) | 0xAu << 22;
 
     PWR_SVMCR |= PWR_SVMCR_USV;
-    RCC_APB2ENR |= RCC_APB2ENR_USBEN;
+    USB_CLOCK_ENABLE();
     tusb_init();
     for (;;) {
         tud_task();

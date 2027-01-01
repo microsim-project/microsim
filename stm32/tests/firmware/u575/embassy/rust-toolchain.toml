@@ -1,0 +1,4 @@
+# The workspace's toolchain, with the target of the STM32U5's core.
+[toolchain]
+channel = "1.100.1"
+targets = ["thumbv8m.main-none-eabihf"]

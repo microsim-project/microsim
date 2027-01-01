@@ -51,6 +51,8 @@ pub struct Endpoint {
     /// TXFNUM, EPTYP, USBAEP and MPSIZ.
     pub config: u32,
     pub is_enabled: bool,
+    /// CNAK was set without EPENA while it was not enabled.
+    pub is_opened_alone: bool,
     /// EPDIS is set, and waits for the end of a transaction.
     pub is_disabling: bool,
     pub naks: bool,
@@ -130,6 +132,12 @@ impl Endpoint {
     /// Whether the transfer of an isochronous endpoint is for frame `number`.
     pub fn is_for_frame(&self, number: u16) -> bool {
         self.odd != number.is_multiple_of(2)
+    }
+
+    /// Whether it depends on the core if an OUT endpoint takes a packet: see
+    /// the docs of [`otg_fs`](super).
+    pub fn is_undecided(&self) -> bool {
+        self.is_opened_alone && !self.is_enabled && !self.naks && !self.stalls
     }
 
     /// End its transfer, and say why by `flag`.

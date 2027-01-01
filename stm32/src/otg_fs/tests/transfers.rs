@@ -69,6 +69,31 @@ fn a_packet_with_the_same_toggle_is_acknowledged_and_dropped() {
     assert_eq!(b.read(outs(1, 0)) & ODD, ODD);
 }
 
+/// So it does while the endpoint has a NAK for the next packet.
+#[test]
+fn a_repeated_packet_is_acknowledged_during_a_nak() {
+    let (mut b, mut pipe) = (open(), Pipe::new(0, 1));
+    b.out_start(1, 1).out(&mut pipe, &[1]).unwrap();
+    assert_eq!(b.read(outs(1, 0)) & NAKSTS, NAKSTS);
+    pipe.toggle = DataPid::Data0;
+    b.out(&mut pipe, &[1]).unwrap();
+    assert_eq!(b.out(&mut pipe, &[2]), Err(Failure::Nak));
+}
+
+/// Each word that is read of a packet makes room for the next one.
+#[test]
+fn reading_a_packet_makes_room_word_by_word() {
+    for (words, expected) in [(7, Err(Failure::Nak)), (8, Ok(()))] {
+        let (mut b, mut pipe) = (open(), Pipe::new(0, 1));
+        b.set(reg::GRXFSIZ, 28 + 8).out_start(1, 4).out(&mut pipe, &[0; 64]).unwrap();
+        assert_eq!(b.read(reg::GRXSTSP) & 0x1F_FFFF, status(Status::Data, 1, 64));
+        for _ in 0..words {
+            b.read(reg::FIFO);
+        }
+        assert_eq!(b.out(&mut pipe, &[0; 64]), expected, "{words}");
+    }
+}
+
 /// "If there is no space in the receive FIFO, [...] OUT tokens receive a NAK
 /// handshake reply." 10 words are for SETUP packets alone, and one is for the
 /// end of the transfer.

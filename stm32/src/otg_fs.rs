@@ -61,6 +61,12 @@
 //!   and SRP
 //! - link power management, battery charging detection, the test modes and the
 //!   partial resets of OTG_GRSTCTL
+//! - an OUT to an endpoint whose NAK firmware cleared without EPENA. Section
+//!   72.16.5 has EPENA cleared at the end of each transfer, and so needs it for
+//!   the next. Embassy's driver did without until embassy-usb-synopsys-otg
+//!   0.5.0, which says that only newer cores "clear EPENA after each transfer
+//!   and NAK everything until it is set again". Which this is, is not known.
+// TODO: measure on hardware.
 //! - more than one isochronous packet in a transfer
 //! - stopping its clock in RCC, and Stop 2 and Stop 3 mode, while it is
 //!   attached
@@ -122,7 +128,6 @@ const RESET_CLOCKS: u64 = 3;
 const FLUSH_CLOCKS: u64 = 8;
 
 /// What is refused, in more than one place.
-const RESERVED: &str = "a reserved bit or value of a register of the OTG_FS";
 const HOST: &str = "host mode of the OTG_FS";
 
 fn undefined<T>(what: &'static str) -> Result<T, PeripheralFault> {

@@ -9,9 +9,7 @@ use super::endpoint::{
     STALL, TXFE, TXFNUM, USBAEP, Way,
 };
 use super::fifo::{self, Entry, Status};
-use super::{
-    ENDPOINTS, FLUSH_CLOCKS, HOST, Quiet, RESERVED, RESET_CLOCKS, Regs, undefined, unmodelled,
-};
+use super::{ENDPOINTS, FLUSH_CLOCKS, HOST, Quiet, RESET_CLOCKS, Regs, undefined, unmodelled};
 use crate::ModelledRegister;
 
 /// The offsets.
@@ -283,9 +281,9 @@ pub(super) fn endpoint_register(offset: u32) -> (Way, usize, u32) {
     (way, ((offset - first) / reg::STRIDE) as usize, offset % reg::STRIDE)
 }
 
-/// Refuse the bits of `value` that are not in `known`.
-fn known_check(value: u32, known: u32) -> Result<(), PeripheralFault> {
-    if value & !known == 0 { Ok(()) } else { unmodelled(RESERVED) }
+/// Refuse the bits of `value` that are not in `known`, which are `what`.
+fn known_check(value: u32, known: u32, what: &'static str) -> Result<(), PeripheralFault> {
+    if value & !known == 0 { Ok(()) } else { unmodelled(what) }
 }
 
 impl Regs {
@@ -449,7 +447,7 @@ impl Regs {
             reg::GOTGCTL => return self.gotgctl_write(value, cx),
             reg::GOTGINT => self.gotgint &= !value,
             reg::GAHBCFG => {
-                known_check(value, PTXFELVL | TXFELVL | GINTMSK)?;
+                known_check(value, PTXFELVL | TXFELVL | GINTMSK, "a reserved bit of OTG_GAHBCFG")?;
                 self.gahbcfg = value;
             }
             reg::GUSBCFG => return self.gusbcfg_write(value, cx),
@@ -494,22 +492,14 @@ impl Regs {
             | reg::DSTS
             | reg::DAINT
             | reg::DEACHMSK => {}
-            reg::DCFG => {
-                known_check(value, ERRATIM | PFIVL | DAD | NZLSOHSK | DSPD | RSVD_DCFG)?;
-                let moves = (self.dcfg ^ value) & DAD != 0;
-                self.dcfg = value;
-                self.bus.is_address_stale = false;
-                if moves && !self.bus.is_in_control || value & DAD == 0 {
-                    self.bus.address = (value & DAD) >> DAD.trailing_zeros();
-                }
-            }
+            reg::DCFG => return self.dcfg_write(value),
             reg::DCTL => return self.dctl_write(value, cx),
             reg::DIEPMSK => {
-                known_check(value, DIEPMSK_BITS)?;
+                known_check(value, DIEPMSK_BITS, "a reserved bit of OTG_DIEPMSK")?;
                 self.diepmsk = value;
             }
             reg::DOEPMSK => {
-                known_check(value, DOEPMSK_BITS)?;
+                known_check(value, DOEPMSK_BITS, "a reserved bit of OTG_DOEPMSK")?;
                 self.doepmsk = value;
             }
             reg::DAINTMSK => self.daintmsk = value & 0x003F_003F,
@@ -524,6 +514,18 @@ impl Regs {
                 return self.data_write(n, value);
             }
             _ => return Err(self.names.no_model(offset)),
+        }
+        Ok(())
+    }
+
+    fn dcfg_write(&mut self, value: u32) -> Result<(), PeripheralFault> {
+        const KNOWN: u32 = ERRATIM | PFIVL | DAD | NZLSOHSK | DSPD | RSVD_DCFG;
+        known_check(value, KNOWN, "a reserved bit of OTG_DCFG")?;
+        let moves = (self.dcfg ^ value) & DAD != 0;
+        self.dcfg = value;
+        self.bus.is_address_stale = false;
+        if moves && !self.bus.is_in_control || value & DAD == 0 {
+            self.bus.address = (value & DAD) >> DAD.trailing_zeros();
         }
         Ok(())
     }
@@ -543,7 +545,7 @@ impl Regs {
         if value & (HNPCAP | SRPCAP) != 0 {
             return unmodelled("HNP or SRP of the OTG_FS (OTG_GUSBCFG)");
         }
-        known_check(value, FDMOD | TRDT | PHYSEL | TOCAL)?;
+        known_check(value, FDMOD | TRDT | PHYSEL | TOCAL, "a reserved bit of OTG_GUSBCFG")?;
         // "Always 1 with read-only access" for PHYSEL.
         self.gusbcfg = value | PHYSEL;
         self.attach(cx)
@@ -554,7 +556,7 @@ impl Regs {
             return unmodelled("battery charging detection of the OTG_FS (OTG_GCCFG)");
         }
         // The detection's results are read-only.
-        known_check(value, VBDEN | PWRDWN | 0b1111)?;
+        known_check(value, VBDEN | PWRDWN | 0b1111, "a reserved bit of OTG_GCCFG")?;
         self.gccfg = value & (VBDEN | PWRDWN);
         self.vbus_follow(cx)
     }
@@ -564,7 +566,11 @@ impl Regs {
         if value & (FCRST | PSRST) != 0 {
             return unmodelled("FCRST or PSRST of OTG_GRSTCTL");
         }
-        known_check(value, AHBIDL | FLUSHED | TXFFLSH | RXFFLSH | CSRST)?;
+        known_check(
+            value,
+            AHBIDL | FLUSHED | TXFFLSH | RXFFLSH | CSRST,
+            "a reserved bit of OTG_GRSTCTL",
+        )?;
         if value & CSRST != 0 {
             self.soft_reset(cx)?;
             self.pend(CSRST, RESET_CLOCKS, cx);
@@ -647,7 +653,7 @@ impl Regs {
             return unmodelled("link power management of the OTG_FS (DSBESLRJCT of OTG_DCTL)");
         }
         let naks = CGONAK | SGONAK | CGINAK | SGINAK | GONSTS | GINSTS;
-        known_check(value, POPRGDNE | naks | SDIS | RWUSIG)?;
+        known_check(value, POPRGDNE | naks | SDIS | RWUSIG, "a reserved bit of OTG_DCTL")?;
         if value & CGINAK != 0 {
             self.naks_in = false;
         }
@@ -675,7 +681,11 @@ impl Regs {
     }
 
     fn pcgcctl_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        known_check(value, PCGCCTL_RESET | PCGCCTL_STATUS | GATEHCLK | STPPCLK)?;
+        known_check(
+            value,
+            PCGCCTL_RESET | PCGCCTL_STATUS | GATEHCLK | STPPCLK,
+            "a reserved bit of OTG_PCGCCTL",
+        )?;
         let starts = self.pcgcctl & !value & STPPCLK != 0;
         if value & (STPPCLK | GATEHCLK) != 0 && self.is_attached && !self.is_suspended() {
             return undefined("the clock of the OTG_FS stopped (OTG_PCGCCTL) on a bus in use");
@@ -718,8 +728,9 @@ impl Regs {
             (Way::Out, 0) => [0b11, 0b1, 0x7F],
             _ => [0b11, 0x3FF, 0x7_FFFF],
         };
-        let known = masks[0] << 29 | masks[1] << 19 | masks[2];
-        known_check(value, known)?;
+        // Embassy sets the MCNT of the other endpoints in OTG_DIEPTSIZ0 too.
+        let known = 0b11 << 29 | masks[1] << 19 | masks[2];
+        known_check(value, known, "a reserved bit of OTG_DIEPTSIZx or OTG_DOEPTSIZx")?;
         let fifo = (way == Way::In).then(|| self.ins[n].fifo());
         let fifo = fifo.and_then(|fifo| self.transmit.get(fifo)).cloned();
         let endpoint = self.endpoint_mut(way, n);
@@ -744,7 +755,7 @@ impl Regs {
     ) -> Result<(), PeripheralFault> {
         if value & SNPM != 0 {
             return match way {
-                Way::In => unmodelled(RESERVED),
+                Way::In => unmodelled("a reserved bit of OTG_DIEPCTLx"),
                 Way::Out => unmodelled("Snoop mode of an endpoint of the OTG_FS"),
             };
         }
@@ -775,6 +786,7 @@ impl Regs {
         }
         if value & CNAK != 0 {
             endpoint.naks = false;
+            endpoint.is_opened_alone = !old.is_enabled && value & EPENA == 0;
             endpoint.flags &= if way == Way::In { !INEPNE } else { u32::MAX };
         }
         // EPENA is still 1 in what was read before a change to other bits.

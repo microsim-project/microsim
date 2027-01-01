@@ -45,15 +45,23 @@ for name in buses sound usb_serial; do
         "$target/thumbv8m.main-none-eabihf/release/$name"
 done
 
-# A serial port over the USB, with TinyUSB.
+# A serial port over the USB, with TinyUSB, and over the OTG_FS of the STM32U575.
 tinyusb="${TINYUSB:-../../../../vendor/pico-sdk/lib/tinyusb}"
 if [ ! -d "$tinyusb/src" ]; then
     echo "fetch TinyUSB: git submodule update --init vendor/pico-sdk" >&2
     echo "and git -C vendor/pico-sdk submodule update --init lib/tinyusb" >&2
     exit 1
 fi
-$CC -DFAST -DSTM32U545xx -Iserial -I"$tinyusb/src" -ffunction-sections -fdata-sections \
-    -Wl,--gc-sections --specs=nano.specs -nostartfiles -T u545.ld -o serial.elf serial/serial.c \
-    "$tinyusb/src/tusb.c" "$tinyusb/src/common/tusb_fifo.c" "$tinyusb/src/device/usbd.c" \
-    "$tinyusb/src/device/usbd_control.c" "$tinyusb/src/class/cdc/cdc_device.c" \
-    "$tinyusb/src/portable/st/stm32_fsdev/dcd_stm32_fsdev.c"
+# serial_build CHIP OUT DRIVER...: with the files of a driver of TinyUSB's.
+serial_build() {
+    chip=$1 out=$2
+    shift 2
+    $CC -DFAST -D"$chip" -Iserial -I"$tinyusb/src" -ffunction-sections -fdata-sections \
+        -Wl,--gc-sections --specs=nano.specs -nostartfiles -T u545.ld -o "$out" serial/serial.c \
+        "$tinyusb/src/tusb.c" "$tinyusb/src/common/tusb_fifo.c" "$tinyusb/src/device/usbd.c" \
+        "$tinyusb/src/device/usbd_control.c" "$tinyusb/src/class/cdc/cdc_device.c" \
+        "$@"
+}
+serial_build STM32U545xx serial.elf "$tinyusb/src/portable/st/stm32_fsdev/dcd_stm32_fsdev.c"
+serial_build STM32U575xx ../u575/serial.elf "$tinyusb/src/portable/synopsys/dwc2/dcd_dwc2.c" \
+    "$tinyusb/src/portable/synopsys/dwc2/dwc2_common.c"

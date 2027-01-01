@@ -112,9 +112,9 @@ fn the_firmware_echoes_in_upper_case_at_160_mhz() {
     echoes("echo-160mhz.elf", 160_000_000, 1389);
 }
 
-/// Enumerate the chip as a serial port over USB at `start`, and send it "Hello
-/// over USB! " ten times: what it is, and what comes back.
-fn serial_echo(mcu: &mut Standalone, start: Time) -> (Enumerated, Vec<u8>) {
+/// Enumerate the chip as a serial port over USB, on PA11 and PA12, at `start`,
+/// and send it "Hello over USB! " ten times: what it is, and what comes back.
+pub fn serial_echo(mcu: &mut Standalone, start: Time) -> (Enumerated, Vec<u8>) {
     let pins = Pins { dp: mcu.pad("PA12").unwrap(), dm: mcu.pad("PA11").unwrap() };
     let mut socket = mcu.sim.component_build("J1", None).on(mcu.rails);
     // The model's levels take no side between two pulls, so the host has only
