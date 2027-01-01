@@ -96,6 +96,49 @@ fn without_a_chip_a_read_is_all_ones_and_nothing_attaches() {
     assert_eq!(found, (Some(u32::MAX), false));
 }
 
+#[test]
+fn without_a_chip_the_core_does_not_answer() {
+    let (mut sim, probe, _) = wired();
+    let found =
+        run(
+            &mut sim,
+            async move { [probe.halt().await, probe.resume().await, probe.reset().await] },
+        );
+    assert_eq!(found, [Err(Error::NoAnswer); 3]);
+}
+
+/// DM table 3-5: with both halted bits at 0 it goes on.
+#[test]
+fn a_core_that_does_not_halt_is_an_error_after_100_ms() {
+    let (mut sim, probe, swio) = wired();
+    let rails = sim.rails_add("VCC", "GND");
+    let mut chip = sim.component_build("chip", None).on(rails);
+    let driver = chip.driver_add(swio, Electrical::PLACEHOLDER);
+    // After the request to halt, every packet is a read, and has only zeroes.
+    chip.spawn(move |cx| async move {
+        let mut bit = 0;
+        loop {
+            while cx.level(swio) != Level::Low {
+                cx.changed(swio).await;
+            }
+            if bit >= 41 && bit % 41 >= 9 {
+                cx.drive(driver, Drive::Low);
+                cx.delay(Time::from_us(1)).await;
+                cx.drive(driver, Drive::HighZ);
+            }
+            while cx.level(swio) == Level::Low {
+                cx.changed(swio).await;
+            }
+            bit += 1;
+        }
+    });
+    let task = sim.component_build("bench", None).spawn(|_| async move { probe.halt().await });
+    assert_eq!(sim.run_until(Time::from_ms(99)), Ok(Stop::Deadline));
+    assert!(!sim.is_finished(&task));
+    assert_eq!(sim.run_until(Time::from_ms(101)), Ok(Stop::Deadline));
+    assert_eq!(sim.result_take(&task), Some(Err(Error::TimedOut)));
+}
+
 /// No 0 is low for 1 ms.
 #[test]
 fn a_wire_that_stays_low_gives_no_value() {

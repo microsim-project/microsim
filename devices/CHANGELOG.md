@@ -16,8 +16,9 @@ What changes for users of `microsim-devices`.
 - Adds `led_matrix::LedMatrix`, which works out from the nets of a matrix of
   LEDs how long each was lit, over a window or picture by picture.
 - Adds `swio::Probe`, a debug probe for the single wire of the CH32V003's debug
-  interface, and `swio::Terminal`, which takes what firmware built with ch32fun
-  prints through it.
+  interface, which halts, resumes and resets the core and reads and writes its
+  registers and memory. `swio::Terminal` takes what firmware built with ch32fun
+  prints through that interface.
 - Adds `radio::Radio`, which sends the bits that a test gives it.
 
 ## 0.2.0

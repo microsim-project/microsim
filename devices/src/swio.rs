@@ -3,10 +3,14 @@
 //!
 //! It is as a WCH-LinkE is to the chip: QingKeV2 Debug Manual V1.0. It reads
 //! and writes the registers of the chip's debug module with [`Probe::read`] and
-//! [`Probe::write`], and [`Terminal`] takes the text that firmware built with
-//! ch32fun prints through them.
+//! [`Probe::write`]. With these it halts, resumes and resets the core, and
+//! reads and writes registers and memory, by the processes of the manual's
+//! tables 3-15 to 3-25. [`Terminal`] takes the text that firmware built with
+//! ch32fun prints through the debug module.
 //!
 //! The probe pulls the wire up, and lets go of it between packets.
+
+use std::fmt;
 
 use microsim_core::Finding;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
@@ -33,10 +37,18 @@ const HELD: Time = Time::from_us(8);
 /// How long the terminal waits before it looks for text again.
 const POLL: Time = Time::from_ms(1);
 
-// The registers that the terminal uses, by the manual's tables 2-1 and 3-1.
+/// How long the probe waits for the core to do something. Nothing in the chip
+/// takes as long.
+const PATIENCE: Time = Time::from_ms(100);
+
+// The registers that the probe uses, by the manual's tables 2-1 and 3-1.
 const DATA0: u8 = 0x04;
 const DATA1: u8 = 0x05;
 const DMCONTROL: u8 = 0x10;
+const DMSTATUS: u8 = 0x11;
+const ABSTRACTCS: u8 = 0x16;
+const COMMAND: u8 = 0x17;
+const PROGBUF0: u8 = 0x20;
 const CPBR: u8 = 0x7C;
 const CFGR: u8 = 0x7D;
 const SHDWCFGR: u8 = 0x7E;
@@ -45,7 +57,69 @@ const OUTPUT_ON: u32 = 0x5AA5_0400;
 /// The bit of CPBR that says that the output is on.
 const OUTPUT_IS_ON: u32 = 1 << 10;
 
+// dmcontrol, table 3-4.
+const DMACTIVE: u32 = 1 << 0;
+const NDMRESET: u32 = 1 << 1;
+const ACKHAVERESET: u32 = 1 << 28;
+const RESUMEREQ: u32 = 1 << 30;
+const HALTREQ: u32 = 1 << 31;
+
+// dmstatus, table 3-5.
+const HALTED: u32 = 0b11 << 8;
+const RESUMED: u32 = 0b11 << 16;
+const RESET: u32 = 0b11 << 18;
+
+// abstractcs, table 3-7.
+const CMDERR: u32 = 0b111 << 8;
+const BUSY: u32 = 1 << 12;
+
+// command, table 3-8: 32 bits.
+const REGISTER_READ: u32 = 0x0022_0000;
+const REGISTER_WRITE: u32 = 0x0023_0000;
+const PROGRAM_RUN: u32 = 0x0004_0000;
+
+/// The numbers of the core's registers, for [`Probe::register_read`] and
+/// [`Probe::register_write`]. A CSR has its own number.
+pub mod register {
+    /// The register x0. The others follow it.
+    pub const X0: u16 = 0x1000;
+    /// The control and status of the debug mode, with single steps and
+    /// breakpoints: the manual's table 3-12.
+    pub const DCSR: u16 = 0x7B0;
+    /// Where the core resumes.
+    pub const DPC: u16 = 0x7B1;
+}
+
+/// Why a [`Probe`] could not do something.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Error {
+    /// The chip does not answer, or something else holds the wire low.
+    NoAnswer,
+    /// The core has not done it in 100 ms.
+    TimedOut,
+    /// An abstract command ended with this error, which is abstractcs.CMDERR:
+    /// 3 for an exception, and 4 if the core is not halted.
+    Command(u8),
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Error::NoAnswer => f.write_str("the chip does not answer on SWIO"),
+            Error::TimedOut => f.write_str("the core took too long for the debug probe"),
+            Error::Command(3) => f.write_str("an abstract command raised an exception"),
+            Error::Command(4) => f.write_str("an abstract command while the core is not halted"),
+            Error::Command(error) => write!(f, "an abstract command ended with error {error}"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
 /// A debug probe. Its methods are for use inside tasks.
+///
+/// Those that do something with the core need [`Probe::attach`] before them.
 #[derive(Clone)]
 pub struct Probe {
     cx: TaskCx,
@@ -103,6 +177,151 @@ impl Probe {
         }
         self.stop_send().await;
         value
+    }
+
+    /// Halt the core.
+    ///
+    /// In a reset, such as the one at power-on, that is before its first
+    /// instruction.
+    pub async fn halt(&self) -> Result<(), Error> {
+        self.write(DMCONTROL, HALTREQ | DMACTIVE).await;
+        self.status_wait(HALTED).await?;
+        self.write(DMCONTROL, DMACTIVE).await;
+        Ok(())
+    }
+
+    /// Let the core run again. With dcsr.STEP set that is for one instruction.
+    pub async fn resume(&self) -> Result<(), Error> {
+        self.write(DMCONTROL, RESUMEREQ | DMACTIVE).await;
+        self.status_wait(RESUMED).await
+    }
+
+    /// Whether the core is halted.
+    pub async fn is_halted(&self) -> Result<bool, Error> {
+        Ok(self.status(DMSTATUS).await? & HALTED == HALTED)
+    }
+
+    /// Reset the chip but for its debug module, and let it run.
+    pub async fn reset(&self) -> Result<(), Error> {
+        self.reset_with(0).await
+    }
+
+    /// Reset the chip but for its debug module, and halt the core before its
+    /// first instruction.
+    pub async fn reset_halted(&self) -> Result<(), Error> {
+        self.reset_with(HALTREQ).await?;
+        self.halt().await
+    }
+
+    /// Reset the chip, with `request` in dmcontrol throughout.
+    async fn reset_with(&self, request: u32) -> Result<(), Error> {
+        self.write(DMCONTROL, request | NDMRESET | DMACTIVE).await;
+        self.status_wait(RESET).await?;
+        self.write(DMCONTROL, request | DMACTIVE).await;
+        self.write(DMCONTROL, request | ACKHAVERESET | DMACTIVE).await;
+        Ok(())
+    }
+
+    /// Read the core's register `number`: see [`register`]. The core has to be
+    /// halted.
+    ///
+    /// This and the methods below use data0, which firmware that prints through
+    /// the debug module uses too.
+    pub async fn register_read(&self, number: u16) -> Result<u32, Error> {
+        self.command_run(REGISTER_READ | u32::from(number)).await?;
+        self.read(DATA0).await.ok_or(Error::NoAnswer)
+    }
+
+    /// Write the core's register `number`, as [`Probe::register_read`] reads
+    /// it.
+    pub async fn register_write(&self, number: u16, value: u32) -> Result<(), Error> {
+        self.write(DATA0, value).await;
+        self.command_run(REGISTER_WRITE | u32::from(number)).await
+    }
+
+    /// Have the halted core run `program`, up to 8 words of instructions that
+    /// end with an EBREAK if they are fewer.
+    ///
+    /// # Panics
+    ///
+    /// If it is longer.
+    pub async fn program_run(&self, program: &[u32]) -> Result<(), Error> {
+        assert!(program.len() <= 8, "the program buffer has 8 words");
+        for (address, &word) in (PROGBUF0..).zip(program) {
+            self.write(address, word).await;
+        }
+        self.command_run(PROGRAM_RUN).await
+    }
+
+    /// Have the halted core read the word at `address`.
+    pub async fn word_read(&self, address: u32) -> Result<u32, Error> {
+        // c.lw x9, 0(x8) and c.ebreak.
+        self.word_access(address, None, 0x9002_4004).await
+    }
+
+    /// Have the halted core write `value` to the word at `address`.
+    pub async fn word_write(&self, address: u32, value: u32) -> Result<(), Error> {
+        // c.sw x9, 0(x8) and c.ebreak.
+        self.word_access(address, Some(value), 0x9002_C004).await.map(drop)
+    }
+
+    /// Run `program` with `address` in x8 and `value` in x9. Returns what x9
+    /// has then, and puts both registers back.
+    async fn word_access(
+        &self,
+        address: u32,
+        value: Option<u32>,
+        program: u32,
+    ) -> Result<u32, Error> {
+        const X8: u16 = register::X0 + 8;
+        const X9: u16 = register::X0 + 9;
+        let old = (self.register_read(X8).await?, self.register_read(X9).await?);
+        self.register_write(X8, address).await?;
+        if let Some(value) = value {
+            self.register_write(X9, value).await?;
+        }
+        let ran = self.program_run(&[program]).await;
+        let value = self.register_read(X9).await?;
+        self.register_write(X8, old.0).await?;
+        self.register_write(X9, old.1).await?;
+        ran.map(|()| value)
+    }
+
+    /// Run an abstract command to its end, and clear its error.
+    async fn command_run(&self, command: u32) -> Result<(), Error> {
+        self.write(COMMAND, command).await;
+        let abstractcs = self.status_until(ABSTRACTCS, |abstractcs| abstractcs & BUSY == 0).await?;
+        let error = (abstractcs & CMDERR) >> 8;
+        if error != 0 {
+            self.write(ABSTRACTCS, CMDERR).await;
+            return Err(Error::Command(error as u8));
+        }
+        Ok(())
+    }
+
+    /// Wait until dmstatus has all of `bits`.
+    async fn status_wait(&self, bits: u32) -> Result<(), Error> {
+        self.status_until(DMSTATUS, |dmstatus| dmstatus & bits == bits).await.map(drop)
+    }
+
+    /// Read the register at `address` until it `is_done`.
+    async fn status_until(&self, address: u8, is_done: impl Fn(u32) -> bool) -> Result<u32, Error> {
+        let end = self.cx.now() + PATIENCE;
+        loop {
+            let status = self.status(address).await?;
+            if is_done(status) {
+                return Ok(status);
+            }
+            if self.cx.now() >= end {
+                return Err(Error::TimedOut);
+            }
+        }
+    }
+
+    /// Read a register that never has all bits set, as the reserved ones of
+    /// dmstatus and abstractcs are 0.
+    async fn status(&self, address: u8) -> Result<u32, Error> {
+        self.read(address).await.filter(|&status| status != u32::MAX).ok_or(Error::NoAnswer)
     }
 
     /// Send the start bit of a new packet, the address and whether it `writes`.

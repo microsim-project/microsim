@@ -13,7 +13,7 @@ use microsim_proto::i2c::testing::Controller;
 use microsim_proto::i2c::{Condition, Labels, Pins, Requirements, Target, Timing};
 
 /// A CH32V003 with a program.
-fn chip(program: &str) -> Standalone {
+pub fn chip(program: &str) -> Standalone {
     let path = format!("{}/tests/third_party/{program}.elf", env!("CARGO_MANIFEST_DIR"));
     let mut mcu = Standalone::new(Config::new(device()).params(Param::Typical)).unwrap();
     mcu.load(&elf_parse(&std::fs::read(path).unwrap(), EM_RISCV).unwrap()).unwrap();

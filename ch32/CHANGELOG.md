@@ -6,9 +6,8 @@ What changes for users of `microsim-ch32`.
 
 - CH32V003: runs firmware from the flash on a QingKe V2A core, with RCC, the
   GPIO ports, AFIO, EXTI, the DMA, TIM1, TIM2, USART1, SPI1, I2C1, ADC1, the
-  IWDG, the WWDG, PWR, EXTEN, the debug module, the flash
-  interface, SysTick and the PFIC. What a model lacks is a fault that names the
-  register.
+  IWDG, the WWDG, PWR, EXTEN, the debug module, the flash interface, SysTick and
+  the PFIC. What a model lacks is a fault that names the register.
 - The option bytes are set with `Config::option`, or by firmware for the next
   reset. The write protection and the read protection keep the flash from
   changes.
@@ -25,5 +24,6 @@ What changes for users of `microsim-ch32`.
   the edge, and TIM1 captures the LSI with TIM1_IREMAP.
 - USART1 has its LIN, IrDA and smartcard modes.
 - The debug interface answers a debugger on PD1, SWIO, and gives it the debug
-  module, with which it halts, resumes and resets the core, steps it, sets
-  breakpoints, and reads and writes registers and memory.
+  module. It halts, resumes and resets the core, steps it, sets breakpoints,
+  reads and writes registers and memory, and programs the flash as ch32fun's
+  minichlink does.
