@@ -176,6 +176,7 @@ mod tests {
     /// two peripherals on one vector.
     const CHIP: &str = r#"
 name = "SAMPLE0"
+documents = ["DS12232"]
 signals = ["OSC32_IN", "OSC32_OUT"]
 
 [core.arm]

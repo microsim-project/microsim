@@ -234,6 +234,7 @@ mod tests {
     /// peripheral past IRQ63.
     const CHIP: &str = r#"
 name = "SAMPLE3"
+documents = ["DocID026415"]
 signals = ["OSC_IN", "OSC_OUT", "OSC32_IN", "OSC32_OUT"]
 
 [core.armv7m]
