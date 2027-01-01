@@ -5,8 +5,7 @@ What changes for users of `microsim-rp`.
 ## 0.3.0 (unreleased)
 
 - Breaking: each chip needs its feature, `rp2040` or `rp2350`, and none is on by
-  default. The RP2040 does not need `microsim-riscv`, nor the RP2350
-  `microsim-arm`.
+  default. The RP2040 does not need `microsim-riscv`.
 - Breaking: uses `microsim-arm` 0.3.0, `microsim-core` 0.3.0, `microsim-desc`
   0.3.0, `microsim-loader` 0.3.0 and `microsim-proto` 0.3.0.
 - Needs Rust 1.95 or later. It was 1.91.

@@ -21,6 +21,8 @@ mod bus;
 mod busctrl;
 mod chip_reset;
 mod clocks;
+#[cfg(feature = "rp2350")]
+mod coprocessors;
 #[cfg(feature = "rp2040")]
 mod dma;
 mod dreq;

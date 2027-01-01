@@ -17,12 +17,17 @@ all-features = true
 
 [features]
 # The RP2040, with its ARM cores.
-rp2040 = ["dep:microsim-arm"]
-# The RP2350, with its RISC-V cores.
-rp2350 = ["dep:microsim-riscv", "dep:sha2"]
+rp2040 = ["dep:microsim-arm", "microsim-arm/armv6m"]
+# The RP2350, with its ARM and RISC-V cores.
+rp2350 = [
+  "dep:microsim-arm",
+  "microsim-arm/armv8m",
+  "dep:microsim-riscv",
+  "dep:sha2",
+]
 
 [dependencies]
-microsim-arm = { workspace = true, optional = true, features = ["armv6m"] }
+microsim-arm = { workspace = true, optional = true }
 microsim-desc.workspace = true
 microsim-core.workspace = true
 microsim-loader.workspace = true
