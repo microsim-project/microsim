@@ -102,6 +102,8 @@ What changes for users of `microsim-core`.
 - `BusCx::component` says which component of the board the chip is.
 - `FindingKind` has the new variant `Reception`, for a signal that a radio
   receives only by luck.
+- `FindingKind` has the new variant `Undocumented`, for firmware that does what
+  a datasheet does not define and a chip was seen to take.
 
 ## 0.2.0
 

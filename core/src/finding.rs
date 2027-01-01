@@ -143,6 +143,9 @@ pub enum FindingKind {
     /// stronger than the weakest that its datasheet promises, or than another
     /// on its channel. On hardware some packets are lost.
     Reception,
+    /// Firmware did what the datasheet does not define, and the model does what
+    /// a chip was seen to do. Another chip of the kind may do something else.
+    Undocumented,
 }
 
 impl fmt::Display for FindingKind {
@@ -178,6 +181,7 @@ impl fmt::Display for FindingKind {
             FindingKind::UnknownFrequency => "timed something on a clock of unknown frequency",
             FindingKind::Assertion => "reported a failed assertion",
             FindingKind::Reception => "received a signal by luck",
+            FindingKind::Undocumented => "was used in a way that the datasheet does not define",
         })
     }
 }
@@ -327,6 +331,11 @@ impl Finding<()> {
     /// known.
     pub fn unknown_frequency(time: Time, by: &'static str) -> Self {
         Finding { kind: FindingKind::UnknownFrequency, net: None, time, by, component: () }
+    }
+
+    /// `by`, which the datasheet does not define, was done at `time`.
+    pub fn undocumented(time: Time, by: &'static str) -> Self {
+        Finding { kind: FindingKind::Undocumented, net: None, time, by, component: () }
     }
 
     /// `by`, which names what the signal lacks, held for what a radio received
