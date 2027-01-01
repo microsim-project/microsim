@@ -7,7 +7,7 @@ use microsim_stm32::timer::{BIF, UIF, ccif};
 use super::*;
 use crate::testing::Bench;
 use crate::timer::tests::f040::alternate;
-use crate::timer::tests::l090::{chip, dma_on, history, input};
+use crate::timer::tests::l090::{Comparators, chip, dma_on, history, input};
 
 const BASE: u32 = 0x4001_4C00;
 /// RM section 10.1.3.
@@ -267,5 +267,33 @@ fn what_it_lacks_is_refused() {
     // The places of TIMx_CCMR2, TIMx_RCR and TIMx_AF1.
     for offset in [0x1C, 0x30, 0x60] {
         assert!(pwm().mcu.read(BASE + offset, Size::Word).is_err(), "{offset:#x}");
+    }
+}
+
+/// RM section 22.4.2: ETRSEL 001 is COMP1 and 010 COMP2. BKCMP1E and BKCMP2E
+/// connect them to the break, and BKCMP1P and BKCMP2P invert them.
+#[test]
+fn the_comparators_clock_it_and_break_it() {
+    for which in [0, 1] {
+        let mut b = pwm();
+        let comparators = Comparators::on(&mut b);
+        b.set(reg::CR2, 1 | (which as u32 + 1) << 13).set(reg::SMCR, ECE).set(reg::CR1, CEN);
+        for (at, high) in [(200, true), (220, false), (240, true)] {
+            comparators.switch(&mut b, which, high, at);
+            comparators.switch(&mut b, 1 - which, !high, at + 10);
+        }
+        assert_eq!(b.at(260).read(reg::CNT), 2);
+        for inverted in [false, true] {
+            let mut b = pwm();
+            let comparators = Comparators::on(&mut b);
+            comparators.switch(&mut b, which, inverted, 200);
+            b.set(reg::CR2, 1 << (1 + which) | u32::from(inverted) << (10 + which));
+            b.set(reg::BDTR, MOE | BKE | BKP);
+            comparators.switch(&mut b, 1 - which, true, 220);
+            assert_eq!(b.at(230).read(reg::BDTR) & MOE, MOE);
+            comparators.switch(&mut b, which, !inverted, 240);
+            b.at(245);
+            assert_eq!((b.read(reg::BDTR) & MOE, b.read(reg::SR) & BIF), (0, BIF));
+        }
     }
 }

@@ -189,6 +189,21 @@
 //!   comparison after tD alone. POLARITY reverses both.
 //! - The output of the timer that BLANKSEL selects holds the timers' one low
 //!   while it is high.
+//!
+//! The PY32L090's ([`l090_add`]) are the PY32F032's but for this, by the
+//! PY32L090 Reference Manual (Chinese) V0.2 chapter 14 and the PY32L090
+//! Datasheet V1.4 table 5-41:
+//!
+//! - INPSEL and INMSEL select other pins, each of which needs its bit in
+//!   PA_ANA2EN to PD_ANA2EN of SYSCFG, the DAC and the one amplifier.
+//! - BLANKSEL selects one of five timers' outputs.
+//! - LOCK leaves PWRMODE of COMP2 writable (section 14.5.4).
+//! - VREFBUF has 0.6 V and 2.5 V too.
+// The PY32T090 Reference Manual V0.3 section 15.5 has COMP_OUT before POLARITY,
+// and no note that LOCK leaves PWRMODE. Its figure 15-5 has the hysteresis
+// below the negative input alone. The model takes the PY32L090's own manual,
+// which does not say where the hysteresis is.
+// TODO: check the three on hardware.
 // Section 15.3.2 asks for the bits of the inputs in SYSCFG's P*_ANA2EN, but
 // section 10.1.8 has them for PA9 and PA10 alone.
 // Section 15.5.1 has INT_OUT_SEL for the output inside the chip alone, and so
@@ -237,6 +252,7 @@ use crate::limits::{START_UP_UNKNOWN, StartUp, Started};
 use crate::opa::output_of;
 use crate::rcc::COMPSEL;
 use crate::syscfg::f040::analog2_of;
+use crate::vrefbuf;
 
 pub mod reg {
     pub const CSR: u32 = 0x00;
@@ -323,7 +339,9 @@ const CCSR_SHIFT: u32 = 19;
 
 /// The outputs that BLANKSEL selects, from 001 on: TIM1_OC4, TIM1_OC5 and
 /// TIM3_OC3.
-const BLANKS: [&str; 3] = ["TIM1_CH4", "TIM1_OC5", "TIM3_CH3"];
+const BLANKS: &[&str] = &["TIM1_CH4", "TIM1_OC5", "TIM3_CH3"];
+/// Those of the PY32L090, whose manual has them in section 14.5.1.
+const L090_BLANKS: &[&str] = &["TIM1_CH4", "TIM2_CH3", "TIM3_CH3", "TIM15_CH2", "PWM_CH3"];
 
 // COMPx_FR, sections 15.4.2 and 15.4.4.
 pub const FLTEN: u32 = 1 << 0;
@@ -434,57 +452,120 @@ const F031_PLUS: [&[(char, usize)]; 2] = [
 ];
 
 /// Its negative inputs, by INMSEL.
-const F031_MINUS: [[Option<Minus>; 8]; 2] = [
+const F031_MINUS: [[Option<Input>; 8]; 2] = [
     [
-        Some(Minus::Pin(('B', 1))),
+        Some(Input::Pin(('B', 1))),
         None,
-        Some(Minus::Pin(('A', 0))),
+        Some(Input::Pin(('A', 0))),
         None,
-        Some(Minus::Sensor),
+        Some(Input::Sensor),
         None,
-        Some(Minus::Divider),
+        Some(Input::Divider),
         None,
     ],
     [
-        Some(Minus::Pin(('B', 7))),
-        Some(Minus::Pin(('B', 3))),
-        Some(Minus::Pin(('A', 2))),
-        Some(Minus::Sensor),
-        Some(Minus::Divider),
+        Some(Input::Pin(('B', 7))),
+        Some(Input::Pin(('B', 3))),
+        Some(Input::Pin(('A', 2))),
+        Some(Input::Sensor),
+        Some(Input::Divider),
         None,
         None,
         None,
     ],
 ];
 
-/// The pins of the PY32F032's positive inputs, by INPSEL. The next two are the
-/// outputs of the operational amplifiers.
-const F032_PLUS: [&[(char, usize)]; 2] =
-    [&[('B', 8), ('B', 2), ('A', 1)], &[('B', 4), ('B', 6), ('A', 3), ('F', 3)]];
+/// The PY32F032's positive inputs, by INPSEL.
+const F032_PLUS: [&[Input]; 2] = [
+    &[
+        Input::Pin(('B', 8)),
+        Input::Pin(('B', 2)),
+        Input::Pin(('A', 1)),
+        Input::AmplifierOf(0),
+        Input::AmplifierOf(1),
+    ],
+    &[
+        Input::Pin(('B', 4)),
+        Input::Pin(('B', 6)),
+        Input::Pin(('A', 3)),
+        Input::Pin(('F', 3)),
+        Input::AmplifierOf(0),
+        Input::AmplifierOf(1),
+    ],
+];
 
 /// Its negative inputs, by INMSEL.
-const F032_MINUS: [&[Minus]; 2] = [
+const F032_MINUS: [&[Input]; 2] = [
     &[
-        Minus::Pin(('B', 1)),
-        Minus::Pin(('A', 0)),
-        Minus::AmplifierOf(0),
-        Minus::Divider,
-        Minus::Sensor,
-        Minus::Vrefint,
-        Minus::Vrefbuf,
-        Minus::AmplifierOf(1),
+        Input::Pin(('B', 1)),
+        Input::Pin(('A', 0)),
+        Input::AmplifierOf(0),
+        Input::Divider,
+        Input::Sensor,
+        Input::Vrefint,
+        Input::Vrefbuf,
+        Input::AmplifierOf(1),
     ],
     &[
-        Minus::Pin(('A', 2)),
-        Minus::Pin(('B', 7)),
-        Minus::Pin(('B', 3)),
-        Minus::Divider,
-        Minus::Sensor,
-        Minus::Vrefint,
-        Minus::Vrefbuf,
-        Minus::AmplifierOf(0),
-        Minus::AmplifierOf(1),
+        Input::Pin(('A', 2)),
+        Input::Pin(('B', 7)),
+        Input::Pin(('B', 3)),
+        Input::Divider,
+        Input::Sensor,
+        Input::Vrefint,
+        Input::Vrefbuf,
+        Input::AmplifierOf(0),
+        Input::AmplifierOf(1),
     ],
+];
+
+/// The PY32L090's positive inputs, by INPSEL: PY32L090 Reference Manual V0.2
+/// sections 14.5.1 and 14.5.4, as the next.
+const L090_PLUS: [&[Input]; 2] = [
+    &[
+        Input::AmplifierOf(0),
+        Input::Dac,
+        Input::Pin(('C', 15)),
+        Input::Pin(('D', 0)),
+        Input::Pin(('D', 1)),
+    ],
+    &[
+        Input::Dac,
+        Input::AmplifierOf(0),
+        Input::Pin(('B', 14)),
+        Input::Pin(('C', 3)),
+        Input::Pin(('C', 4)),
+    ],
+];
+
+/// Its negative inputs, by INMSEL.
+const L090_MINUS: [&[Input]; 2] = [
+    &[
+        Input::Pin(('C', 5)),
+        Input::Pin(('A', 1)),
+        Input::Dac,
+        Input::Divider,
+        Input::Sensor,
+        Input::Vrefint,
+        Input::Vrefbuf,
+        Input::Pin(('A', 13)),
+    ],
+    &[
+        Input::Pin(('A', 13)),
+        Input::Pin(('B', 15)),
+        Input::Dac,
+        Input::Divider,
+        Input::Sensor,
+        Input::Vrefint,
+        Input::Vrefbuf,
+        Input::Pin(('C', 0)),
+    ],
+];
+
+/// The pins among them, which SYSCFG connects.
+const L090_PINS: [&[(char, usize)]; 2] = [
+    &[('C', 15), ('D', 0), ('D', 1), ('C', 5), ('A', 1)],
+    &[('B', 14), ('C', 3), ('C', 4), ('A', 13), ('B', 15), ('C', 0)],
 ];
 
 /// Half of Vhys of DS table 5-26, in volts.
@@ -502,7 +583,12 @@ struct Traits {
     reference: u32,
     /// The inputs that the registers select.
     inputs: fn(&Regs, &BusCx) -> Result<Inputs, PeripheralFault>,
-    /// What the divider of [`Minus::Divider`] is on.
+    /// The inputs by INPSEL and by INMSEL of COMP1 and of COMP2, and the bits
+    /// of the latter, for [`Regs::f032_inputs`].
+    plus: [&'static [Input]; 2],
+    minus: [&'static [Input]; 2],
+    inmsel: [u32; 2],
+    /// What the divider of [`Input::Divider`] is on.
     divided: fn(&Regs, &BusCx) -> Result<Divided, PeripheralFault>,
     /// The parameters with the propagation delay of a rising and of a falling
     /// comparison, in high speed and in medium speed mode.
@@ -536,10 +622,12 @@ struct Traits {
     /// The bit of each comparator that switches its hysteresis on, unless
     /// COMP1_CSR's HYST does for both.
     own_hysteresis: Option<[u32; 3]>,
-    /// What LOCK leaves writable.
-    unlocked: u32,
+    /// What LOCK leaves writable in each register.
+    unlocked: [u32; 3],
     /// EXTI and the timers have outputs of their own, and COMP1 has COMP_CCSR.
     has_internal_output: bool,
+    /// The outputs that BLANKSEL selects, from 001 on.
+    blanks: &'static [&'static str],
 }
 
 const F030: Traits = Traits {
@@ -547,6 +635,9 @@ const F030: Traits = Traits {
     wired: &[1 << 8, 1 << 9, WINMODE, HYST, SCALER_EN],
     reference: SCALER_EN,
     inputs: Regs::inputs,
+    plus: [&[]; 2],
+    minus: [&[]; 2],
+    inmsel: [0; 2],
     divided: Regs::f040_divided,
     delay: [["tD(HS)"; 2], ["tD(MS)"; 2]],
     start: ["tSTART(HS)", "tSTART(MS)"],
@@ -561,8 +652,9 @@ const F030: Traits = Traits {
     needs_vrefen: false,
     reads_before_polarity: false,
     own_hysteresis: None,
-    unlocked: PWRMODE,
+    unlocked: [PWRMODE; 3],
     has_internal_output: false,
+    blanks: &[],
 };
 
 /// The PY32F002B has no medium speed mode.
@@ -571,6 +663,9 @@ const F002B: Traits = Traits {
     wired: &[F002B_INPSEL, 1 << 22, 1 << 23, 1 << 24, 1 << 25, VCDIV_EN, VCSEL],
     reference: VCDIV_EN,
     inputs: Regs::f002b_inputs,
+    plus: [&[]; 2],
+    minus: [&[]; 2],
+    inmsel: [0; 2],
     divided: Regs::f040_divided,
     delay: [["tD(rise)", "tD(fall)"]; 2],
     start: ["tSTART(COMP)"; 2],
@@ -585,8 +680,9 @@ const F002B: Traits = Traits {
     needs_vrefen: false,
     reads_before_polarity: false,
     own_hysteresis: None,
-    unlocked: 0,
+    unlocked: [0; 3],
     has_internal_output: false,
+    blanks: &[],
 };
 
 const F002B_C: Traits = Traits { needs_vrefen: true, reads_before_polarity: true, ..F002B };
@@ -695,6 +791,9 @@ const F032: Traits = Traits {
     ],
     reference: VREFCMP_EN << CCSR_SHIFT,
     inputs: Regs::f032_inputs,
+    plus: F032_PLUS,
+    minus: F032_MINUS,
+    inmsel: F032_INMSEL,
     divided: Regs::f032_divided,
     vrefbuf_start: Some("tstart_VREFBUF"),
     needs_main_regulator: false,
@@ -703,9 +802,22 @@ const F032: Traits = Traits {
     vrefbuf: &[(0, "VREF1024"), (1, "VREF15"), (2, "VREF20")],
     reads_before_polarity: false,
     own_hysteresis: Some([HYST; 3]),
-    unlocked: 0,
+    unlocked: [0; 3],
     has_internal_output: true,
+    blanks: BLANKS,
     ..F031
+};
+
+const L090: Traits = Traits {
+    bits: [F032_BOTH_HAVE | F032_INMSEL[0]; 3],
+    plus: L090_PLUS,
+    minus: L090_MINUS,
+    inmsel: [F032_INMSEL[0]; 2],
+    analog2: &L090_PINS,
+    vrefbuf: &[(0, "VREF1024"), (1, "VREF15"), (2, "VREF20"), (3, "VREF25"), (4, "VREF06")],
+    unlocked: [0, MEDIUM_SPEED, 0],
+    blanks: L090_BLANKS,
+    ..F032
 };
 
 /// The electrical characteristics of the model's drivers on nets inside the
@@ -751,6 +863,11 @@ pub fn f031_add(description: &PeripheralDescription, chip: &Description, cx: &mu
 /// [`interrupt_of`] and [`timer_input_of`].
 pub fn f032_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     add_with(&F032, description, chip, cx);
+}
+
+/// Add a comparator of the PY32L090, with the same outputs.
+pub fn l090_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    add_with(&L090, description, chip, cx);
 }
 
 /// The signal of the output that EXTI has of the PY32F032's COMP1, 0, or COMP2.
@@ -826,7 +943,7 @@ struct Vrefbuf {
     /// The signals that are high while it is on, the bits of `Vrefbuff_sel`,
     /// and VREFEN, if VREFBUF needs that.
     on: NetId,
-    select: [NetId; 2],
+    select: [NetId; 3],
     vrefen: Option<NetId>,
     /// Its voltages, in volts, each after its `Vrefbuff_sel`.
     volts: Vec<(usize, f64)>,
@@ -841,13 +958,14 @@ impl Vrefbuf {
             return None;
         }
         let start = start_of(traits.vrefbuf_start, chip, cx);
+        let [on, select @ ..] = vrefbuf::SIGNALS;
         let volts = |&(select, symbol): &(usize, &str)| {
             (select, cx.voltages.get(symbol).expect("the chip has it").as_volts())
         };
         Some(Vrefbuf {
             volts: traits.vrefbuf.iter().map(volts).collect(),
-            on: cx.signal("ADC_VREFBUF"),
-            select: ["ADC_VREFBUF_SEL0", "ADC_VREFBUF_SEL1"].map(|signal| cx.signal(signal)),
+            on: cx.signal(on),
+            select: select.map(|signal| cx.signal(signal)),
             vrefen: traits.needs_vrefen.then(|| cx.signal("ADC_VREFEN")),
             start,
         })
@@ -871,8 +989,8 @@ impl Vrefbuf {
         if self.vrefen.is_some_and(|net| cx.nets.level(net) != Level::High) {
             return undefined("a comparator on a part of VREFBUF with ADC_CCR's VREFEN clear");
         }
-        let high = |net| usize::from(cx.nets.level(net) == Level::High);
-        let selected = high(self.select[0]) | high(self.select[1]) << 1;
+        let [first, second, third] = self.select;
+        let selected = vrefbuf::select_of([self.on, first, second, third], cx).expect("it is on");
         let since = self.nets().map(|net| cx.nets.stretch_at(net, cx.time()).0).max();
         let volts = self.volts.iter().find(|&&(select, _)| select == selected);
         let &(_, volts) = volts.expect("the ADC refuses other voltages");
@@ -920,8 +1038,8 @@ struct Wiring {
 struct Inside {
     /// [`interrupt_of`] and [`timer_input_of`].
     outputs: [DriverId; 2],
-    /// [`BLANKS`].
-    blanks: [NetId; 3],
+    /// [`Traits::blanks`].
+    blanks: Vec<NetId>,
 }
 
 impl Wiring {
@@ -937,7 +1055,7 @@ impl Wiring {
             let outputs = [interrupt_of(which), timer_input_of(which)].map(|name| cx.signal(name));
             Inside {
                 outputs: outputs.map(|net| cx.sim.driver_add(net, INTERNAL)),
-                blanks: BLANKS.map(|name| cx.signal(name)),
+                blanks: traits.blanks.iter().map(|name| cx.signal(name)).collect(),
             }
         });
         let rails = cx.sim.rails(cx.sim.component()).expect("the chip has rails");
@@ -1054,7 +1172,8 @@ async fn behaviour(cx: Cx<Regs>) {
         let analog2 = wiring.analog2.iter().map(|&(_, net)| net);
         let vrefint = wiring.vrefint_on.map(|(net, _)| net);
         let buffer = buffer.chain(vrefint).chain(sensor).chain(analog2).collect();
-        let blanks = wiring.inside.iter().flat_map(|inside| inside.blanks).collect();
+        let blanks =
+            wiring.inside.iter().flat_map(|inside| inside.blanks.iter().copied()).collect();
         (wiring.others.clone(), buffer, wiring.rails.vcc, blanks)
     });
     loop {
@@ -1090,12 +1209,14 @@ struct Enabled {
     since: Time,
 }
 
-/// The negative input of a comparator of the PY32F040 or the PY32F07x.
+/// An input of a comparator.
 #[derive(Clone, Copy)]
-enum Minus {
+enum Input {
     Pin((char, usize)),
-    /// An output of the DAC.
+    /// Another net.
     Net(NetId),
+    /// The DAC's only output.
+    Dac,
     /// A part of VCC or VREFBUF.
     Divider,
     /// The temperature sensor.
@@ -1304,17 +1425,17 @@ impl Regs {
         };
         let innsel = (self.csr & F040_INNSEL) >> 2;
         let minus = match F040_MINUS[self.which].get(innsel as usize) {
-            Some(&pad) => Minus::Pin(pad),
+            Some(&pad) => Input::Pin(pad),
             None => match innsel {
                 0b1010 => match dac(self.which) {
-                    Some(output) => Minus::Net(output),
+                    Some(output) => Input::Net(output),
                     None => return refused("the reserved input 1010 of COMPx_CSR's INNSEL"),
                 },
-                0b1011 => Minus::Divider,
-                0b1100 => Minus::Sensor,
-                0b1101 => Minus::Vrefint,
-                0b1110 => Minus::Vrefbuf,
-                _ => Minus::Amplifier,
+                0b1011 => Input::Divider,
+                0b1100 => Input::Sensor,
+                0b1101 => Input::Vrefint,
+                0b1110 => Input::Vrefbuf,
+                _ => Input::Amplifier,
             },
         };
         self.against(plus, minus, cx)
@@ -1345,17 +1466,17 @@ impl Regs {
         };
         let innsel = (self.csr & F040_INNSEL) >> 2;
         let minus = match F040_MINUS[self.which].get(innsel as usize) {
-            Some(&pad) => Minus::Pin(pad),
+            Some(&pad) => Input::Pin(pad),
             None => match innsel {
                 0b1010 => match dac(self.which) {
-                    Some(output) => Minus::Net(output),
+                    Some(output) => Input::Net(output),
                     None => return refused("the reserved input 1010 of COMPx_CSR's INNSEL"),
                 },
-                0b1011 => Minus::Divider,
-                0b1100 => Minus::Sensor,
-                0b1101 => Minus::Vrefint,
-                0b1110 => Minus::Vrefbuf,
-                _ => Minus::Pin(F040_PLUS[self.which][F040_E_AMPLIFIED[self.which]]),
+                0b1011 => Input::Divider,
+                0b1100 => Input::Sensor,
+                0b1101 => Input::Vrefint,
+                0b1110 => Input::Vrefbuf,
+                _ => Input::Pin(F040_PLUS[self.which][F040_E_AMPLIFIED[self.which]]),
             },
         };
         self.against(plus, minus, cx)
@@ -1378,36 +1499,36 @@ impl Regs {
         };
         match self.f031_minus() {
             None => refused("a reserved input of COMPx_CSR's INMSEL"),
-            Some(Minus::Pin(pad)) => self.against(plus, Minus::Net(self.analog2_pad(pad, cx)?), cx),
+            Some(Input::Pin(pad)) => self.against(plus, Input::Net(self.analog2_pad(pad, cx)?), cx),
             Some(minus) => self.against(plus, minus, cx),
         }
     }
 
-    fn f031_minus(&self) -> Option<Minus> {
+    fn f031_minus(&self) -> Option<Input> {
         F031_MINUS[self.which][((self.csr & F031_INMSEL) >> 5) as usize]
     }
 
     /// The PY32F032's inputs: PY32F032 Reference Manual V0.3 sections 15.5.1
-    /// and 15.5.4.
+    /// and 15.5.4. The PY32L090's: PY32L090 Reference Manual V0.2 sections
+    /// 14.5.1 and 14.5.4.
     fn f032_inputs(&self, cx: &BusCx) -> Result<Inputs, PeripheralFault> {
         let (which, select) = self.window(cx)?;
-        let (pins, inpsel) = (F032_PLUS[which], ((select & F032_INPSEL) >> 5) as usize);
-        let amplifiers = self.wiring.amplifiers.expect("the chip has them as inputs");
-        let plus = match pins.get(inpsel) {
-            Some(&pad) => self.analog2_pad(pad, cx)?,
-            None => match amplifiers[..2].get(inpsel - pins.len()) {
-                Some(&output) => output,
-                None => return refused("a reserved input of COMPx_CSR's INPSEL"),
-            },
+        let inpsel = ((select & F032_INPSEL) >> 5) as usize;
+        let Some(&plus) = self.traits.plus[which].get(inpsel) else {
+            return refused("a reserved input of COMPx_CSR's INPSEL");
         };
-        let field = F032_INMSEL[self.which];
+        let plus = match plus {
+            Input::Pin(pad) => self.analog2_pad(pad, cx)?,
+            input => self.against(self.wiring.rails.gnd, input, cx)?.against,
+        };
+        let field = self.traits.inmsel[self.which];
         let inmsel = (self.csr & field) >> field.trailing_zeros();
-        let Some(&minus) = F032_MINUS[self.which].get(inmsel as usize) else {
+        let Some(&minus) = self.traits.minus[self.which].get(inmsel as usize) else {
             return refused("a reserved input of COMPx_CSR's INMSEL");
         };
         match minus {
-            Minus::Pin(pad) => self.against(plus, Minus::Net(self.analog2_pad(pad, cx)?), cx),
-            Minus::Vrefint
+            Input::Pin(pad) => self.against(plus, Input::Net(self.analog2_pad(pad, cx)?), cx),
+            Input::Vrefint
                 if self
                     .wiring
                     .vrefint_on
@@ -1415,7 +1536,7 @@ impl Regs {
             {
                 undefined("a comparator on VREFINT with VREFINT_EN in ADC_CCR clear")
             }
-            Minus::Vrefbuf => {
+            Input::Vrefbuf => {
                 self.f032_vrefbuf_check(cx)?;
                 self.against(plus, minus, cx)
             }
@@ -1465,21 +1586,21 @@ impl Regs {
     /// section 18.4.5.
     fn comp3_inputs(&self, cx: &BusCx) -> Result<Inputs, PeripheralFault> {
         let pin = cx.shared::<Shared>().inputs[&'C'].pads[7].net;
-        self.comp3_inputs_with(pin, Minus::Amplifier, cx)
+        self.comp3_inputs_with(pin, Input::Amplifier, cx)
     }
 
     /// Those of the PY32F071-E's and PY32F072-E's: PY32F07X-E Reference Manual
     /// V0.2 section 18.4.5.
     fn comp3_e_inputs(&self, cx: &BusCx) -> Result<Inputs, PeripheralFault> {
         let amplifiers = self.wiring.amplifiers.expect("the chip has them as inputs");
-        self.comp3_inputs_with(amplifiers[2], Minus::Divider, cx)
+        self.comp3_inputs_with(amplifiers[2], Input::Divider, cx)
     }
 
     /// Those with `fourth` as INPSEL 0100 and `last` as INNSEL 1010.
     fn comp3_inputs_with(
         &self,
         fourth: NetId,
-        last: Minus,
+        last: Input,
         cx: &BusCx,
     ) -> Result<Inputs, PeripheralFault> {
         if self.csr & PWRMODE > MEDIUM_SPEED {
@@ -1494,11 +1615,11 @@ impl Regs {
             _ => return refused("a reserved input of COMP3_CSR's INPSEL"),
         };
         let minus = match (self.csr & F040_INNSEL) >> 2 {
-            pin @ 0..5 => Minus::Pin(COMP3_PINS[pin as usize]),
-            output @ 5..7 => Minus::Net(dac(output)),
-            7 => Minus::Sensor,
-            8 => Minus::Vrefint,
-            9 => Minus::Vrefbuf,
+            pin @ 0..5 => Input::Pin(COMP3_PINS[pin as usize]),
+            output @ 5..7 => Input::Net(dac(output)),
+            7 => Input::Sensor,
+            8 => Input::Vrefint,
+            9 => Input::Vrefbuf,
             10 => last,
             _ => return refused("a reserved input of COMP3_CSR's INNSEL"),
         };
@@ -1506,7 +1627,7 @@ impl Regs {
     }
 
     /// The inputs with `plus` as the positive one and `minus` as the negative.
-    fn against(&self, plus: NetId, minus: Minus, cx: &BusCx) -> Result<Inputs, PeripheralFault> {
+    fn against(&self, plus: NetId, minus: Input, cx: &BusCx) -> Result<Inputs, PeripheralFault> {
         let against_volts = |volts, started, vcc: Option<f64>| Inputs {
             plus,
             against: self.wiring.rails.gnd,
@@ -1516,20 +1637,21 @@ impl Regs {
         };
         let net = |against| Inputs { plus, against, volts: 0.0, started: None, vcc: None };
         match minus {
-            Minus::Pin((port, pin)) => Ok(net(cx.shared::<Shared>().inputs[&port].pads[pin].net)),
-            Minus::Net(output) => Ok(net(output)),
-            Minus::Divider => {
+            Input::Pin((port, pin)) => Ok(net(cx.shared::<Shared>().inputs[&port].pads[pin].net)),
+            Input::Net(output) => Ok(net(output)),
+            Input::Dac => Ok(net(self.wiring.dac.expect("the chip has a DAC")[0])),
+            Input::Divider => {
                 let (volts, reference, vcc) = (self.traits.divided)(self, cx)?;
                 let part = f64::from(((self.common(cx) & F040_VCDIV) >> 20) + 1) / 64.0;
                 let started = Started::after(self.reference_since(cx), self.wiring.reference_start);
                 let started = reference.map_or(started, |reference| started.max(reference));
                 Ok(against_volts(volts * part, started, vcc))
             }
-            Minus::Sensor => {
+            Input::Sensor => {
                 let (output, started) = self.sensor().get(cx)?;
                 Ok(Inputs { started: Some(started), ..net(output) })
             }
-            Minus::Vrefint => {
+            Input::Vrefint => {
                 let (net, start) = self.wiring.vrefint_on.expect("the chip has it as an input");
                 if cx.nets.level(net) != Level::High {
                     return undefined("a comparator on VREF1P2 with TSVREFE in ADC_CR2 clear");
@@ -1537,15 +1659,15 @@ impl Regs {
                 let started = Started::after(cx.nets.stretch_at(net, cx.time()).0, start);
                 Ok(against_volts(self.wiring.vrefint, started, None))
             }
-            Minus::Vrefbuf => {
+            Input::Vrefbuf => {
                 let (volts, started, vcc) = self.f040_vrefbuf(cx)?;
                 Ok(against_volts(volts, started, Some(vcc)))
             }
-            Minus::Amplifier => {
+            Input::Amplifier => {
                 let amplifiers = self.wiring.amplifiers.expect("the chip has them as inputs");
                 Ok(net(amplifiers[2]))
             }
-            Minus::AmplifierOf(which) => {
+            Input::AmplifierOf(which) => {
                 let amplifiers = self.wiring.amplifiers.expect("the chip has them as inputs");
                 Ok(net(amplifiers[which]))
             }
@@ -1850,10 +1972,13 @@ impl Regs {
         if value & !self.traits.bits[self.which] != 0 {
             return refused("a reserved bit of COMPx_CSR");
         }
-        if self.traits.has_internal_output && (value & BLANKSEL) >> 12 > BLANKS.len() as u32 {
+        if self.traits.has_internal_output
+            && (value & BLANKSEL) >> 12 > self.traits.blanks.len() as u32
+        {
             return refused("a reserved value of COMPx_CSR's BLANKSEL");
         }
-        let writable = if self.csr & LOCK != 0 { self.traits.unlocked } else { !COMP_OUT };
+        let writable =
+            if self.csr & LOCK != 0 { self.traits.unlocked[self.which] } else { !COMP_OUT };
         let value = self.csr & !writable | value & writable;
         let changed = self.csr ^ value;
         if changed & EN != 0 {
@@ -1997,7 +2122,7 @@ impl Registers for Regs {
             );
         }
         let on_divider = self.traits.vrefbuf_needs_main_regulator
-            && matches!(self.f031_minus(), Some(Minus::Divider));
+            && matches!(self.f031_minus(), Some(Input::Divider));
         if on_divider && self.common(cx) & VCSEL == 0 {
             return undefined(
                 "Stop mode on the low-power regulator with a comparator on a part of VREFBUF",

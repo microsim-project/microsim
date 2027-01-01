@@ -601,6 +601,8 @@ fn l020_model(kind: &str) -> Option<Parts> {
 fn l090_model(kind: &str) -> Option<Parts> {
     Some(match kind {
         "adc_l090" => (adc::l090::add, adc::l090::REGISTERS, &[]),
+        "comp2_l090" => (comp::l090_add, comp::REGISTERS, comp::SIGNALS),
+        "comp_l090" => (comp::l090_add, comp::F032_COMP1_REGISTERS, comp::SIGNALS),
         "crc_l090" => (crc::l090_add, crc::L090_REGISTERS, &[]),
         "dac_l090" => (dac::l090_add, dac::L090_REGISTERS, &[]),
         "dbg_l090" => (dbg::l090_add, microsim_stm32::dbg::REGISTERS, &[]),
@@ -612,6 +614,7 @@ fn l090_model(kind: &str) -> Option<Parts> {
         "iwdg_l090" => (iwdg::l090_add, iwdg::L090_REGISTERS, &[]),
         "lptim_l090" => (lptim::l090::add, lptim::l090::REGISTERS, lptim::l090::SIGNALS),
         "lpuart_l090" => (lpuart::l090_add, lpuart::REGISTERS, lpuart::SIGNALS),
+        "opa_l090" => (opa::l090_add, opa::L090_REGISTERS, &[]),
         "pwm_l090" => (pwm::add, pwm::REGISTERS, pwm::SIGNALS),
         "pwr_l090" => (pwr::l090::add, pwr::l090::REGISTERS, &[]),
         "rcc_l090" => (rcc::l090::add, rcc::l090::REGISTERS, rcc::SIGNALS),

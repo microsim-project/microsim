@@ -24,6 +24,7 @@ mod f040_e;
 mod f07x;
 mod f07x_e;
 mod gate;
+mod l090;
 mod sensor;
 
 const RCC_APBENR2: u32 = 0x4002_1040;

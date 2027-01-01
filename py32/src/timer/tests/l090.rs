@@ -3,11 +3,12 @@
 //! tables 3-3 to 3-6. What the timers share with the PY32F032's, the
 //! PY32F040's and the STM32G0's is tested there.
 
-use microsim_core::sim::net::DriverId;
+use microsim_core::sim::net::{DriverId, SourceId};
 use microsim_stm32::timer::{COMDE, COMG, DIR, ECE, MMS_3, SBIF, SMS_3, TDE, TG, TIE, ccof};
 
 use super::f040::{SYSCFG, TIM2_BASE, alternate, drive};
 use super::*;
+use crate::adc::f032::reg as adc;
 use crate::py32l090;
 use crate::testing::Bench as Chip;
 use crate::timer::{f032, f040, l090 as model};
@@ -58,6 +59,44 @@ pub(crate) fn history(b: &Chip, pin: &str) -> Vec<(u64, Level)> {
 pub(crate) fn input(b: &mut Chip, pin: &str, af: u32) -> DriverId {
     alternate(b, pin, af);
     drive(b, pin)
+}
+
+/// The comparators with an input each that a test moves, PC15 of COMP1 and PB14
+/// of COMP2, both below 2 V so far.
+pub(crate) struct Comparators([SourceId; 2]);
+
+impl Comparators {
+    pub(crate) fn on(b: &mut Chip) -> Comparators {
+        let gnd = b.mcu.rails.gnd;
+        let mut source = |pin, volts| {
+            let net = b.mcu.pad(pin).unwrap();
+            b.mcu.sim.source_add(net, gnd, volts)
+        };
+        let inputs = [source("PC15", 1.0), source("PB14", 1.0)];
+        source("PA1", 2.0);
+        source("PB15", 2.0);
+        b.or(0x4002_1040, 0b11 << 21 | 1); // COMP1EN, COMP2EN and SYSCFGEN in RCC_APBENR2
+        for (address, value) in [
+            (SYSCFG + 0x40, 1 << 1), // PA_ANA2EN to PC_ANA2EN
+            (SYSCFG + 0x44, 0b11 << 14),
+            (SYSCFG + 0x48, 1 << 15),
+            (0x4001_0200, 2 << 5 | 1 << 2 | 1), // INPSEL, INMSEL and EN
+            (0x4001_0210, 2 << 5 | 1 << 2 | 1),
+        ] {
+            b.mcu.write(address, Size::Word, value).unwrap();
+        }
+        Comparators(inputs)
+    }
+
+    /// Have the output of COMP1, 0, or COMP2 be `high` at cycle `at`.
+    pub(crate) fn switch(&self, b: &mut Chip, which: usize, high: bool, at: u64) {
+        b.at(at - 1);
+        let now = b.mcu.now();
+        b.mcu.nets_mut().source_set(self.0[which], if high { 3.0 } else { 1.0 }, now);
+        b.at(at);
+        let net = b.mcu.nets().find(["COMP1_TIM", "COMP2_TIM"][which]).unwrap();
+        assert_eq!(b.mcu.nets().level(net) == Level::High, high);
+    }
 }
 
 /// RM section 10.1.3 has the positions of the interrupts, and section 17.3.2:
@@ -552,5 +591,130 @@ fn a_timer_lists_the_registers_its_capabilities_name() {
         (model::TIM16, f032::TIM16_REGISTERS),
     ] {
         lists(&caps, registers);
+    }
+}
+
+/// RM sections 17.4.19, 18.4.16 and 19.4.16: TIxSEL 0001 is COMP1 and 0010
+/// COMP2 for each input of TIM1 to TIM3. Those of TIM15 are 0010 and 0011 for
+/// TI1, and 0010 and 0001 for TI2.
+#[test]
+fn each_channel_captures_a_comparator() {
+    let four = (1..=4).map(|channel| (channel, [1, 2]));
+    let two = [(1, [2, 3]), (2, [2, 1])];
+    let channels = [TIM1_BASE, TIM2_BASE, TIM3_BASE]
+        .into_iter()
+        .flat_map(|base| four.clone().map(move |channel| (base, channel)))
+        .chain(two.map(|channel| (TIM15_BASE, channel)));
+    for (base, (channel, selects)) in channels {
+        for (which, select) in selects.into_iter().enumerate() {
+            let mut b = chip(base);
+            let comparators = Comparators::on(&mut b);
+            let (ccmr, shift) =
+                ([reg::CCMR1, reg::CCMR2][(channel - 1) / 2], 8 * ((channel - 1) % 2));
+            b.set(TISEL, select << (8 * (channel - 1)));
+            b.set(ccmr, 1 << shift).set(reg::CCER, 1 << (4 * (channel - 1)));
+            b.at(100).set(reg::CR1, CEN);
+            comparators.switch(&mut b, 1 - which, true, 150);
+            assert_eq!(b.at(160).read(reg::SR) & ccif(channel), 0);
+            comparators.switch(&mut b, which, true, 200);
+            assert_eq!(b.at(210).read(reg::SR) & ccif(channel), ccif(channel));
+            let captured = b.read(reg::ccr(channel));
+            assert!((99..=103).contains(&captured), "{base:#x}, TI{channel}: {captured}");
+        }
+    }
+}
+
+/// RM sections 17.4.20, 18.4.17 and 19.4.17: ETRSEL 0001 is COMP1 and 0010
+/// COMP2. The ADC's watchdog is 0101 on TIM1 and TIM15, where TIM2 and TIM3
+/// have each other's pin.
+#[test]
+fn the_comparators_and_the_watchdog_clock_the_timers_as_etr() {
+    for base in [TIM1_BASE, TIM2_BASE, TIM3_BASE, TIM15_BASE] {
+        for which in [0, 1] {
+            let mut b = chip(base);
+            let comparators = Comparators::on(&mut b);
+            b.set(AF1, (which as u32 + 1) << 14).set(reg::SMCR, ECE).set(reg::CR1, CEN);
+            for (at, high) in [(200, true), (220, false), (240, true), (260, false), (280, true)] {
+                comparators.switch(&mut b, which, high, at);
+                comparators.switch(&mut b, 1 - which, !high, at + 10);
+            }
+            assert_eq!(b.at(300).read(reg::CNT), 3, "{base:#x}");
+        }
+    }
+    for base in [TIM1_BASE, TIM15_BASE] {
+        let mut b = chip(base);
+        b.set(AF1, 0b0101 << 14).set(reg::SMCR, ECE).set(reg::CR1, CEN).at(200);
+        let watchdog = b.mcu.nets().find("ADC_AWD_OUT").unwrap();
+        // PA2 is channel 2 and above a window of 0 V, and the ADC converts it
+        // with PCLK, once it has started.
+        let (pa2, vrefp) = (b.mcu.pad("PA2").unwrap(), b.mcu.nets().find("VREFP").unwrap());
+        let gnd = b.mcu.rails.gnd;
+        b.mcu.sim.source_add(pa2, gnd, 1.0);
+        b.mcu.sim.source_add(vrefp, gnd, 5.0);
+        b.or(0x4002_1040, 1 << 20);
+        const ADC: u32 = 0x4001_2400;
+        for (offset, value) in [
+            (adc::CCR, 0b11 << 16),
+            (adc::SMPR[0], 0b001 << 6),
+            (adc::SQR[0], 2 << 6),
+            (adc::TR, 0),
+            (adc::CFGR, 1 << 23),
+            (adc::CR, 1),
+        ] {
+            b.mcu.write(ADC + offset, Size::Word, value).unwrap();
+        }
+        b.at(300).mcu.write(ADC + adc::CR, Size::Word, 1 << 2).unwrap();
+        b.at(340);
+        assert_eq!(b.mcu.nets().level(watchdog), Level::High, "{base:#x}");
+        assert_eq!(b.read(reg::CNT), 1, "{base:#x}");
+    }
+}
+
+/// RM sections 17.4.20, 19.4.17 and 20.3.15: BKCMP1E and BKCMP2E connect the
+/// comparators to the break, and BKCMP1P and BKCMP2P invert them.
+#[test]
+fn either_comparator_breaks_the_four_timers() {
+    for (base, ..) in BREAKS {
+        for which in [0, 1] {
+            for inverted in [false, true] {
+                let mut b = chip(base);
+                let comparators = Comparators::on(&mut b);
+                comparators.switch(&mut b, which, inverted, 200);
+                let polarity = u32::from(inverted) << (10 + which);
+                b.set(AF1, 1 << (1 + which) | polarity).set(reg::BDTR, MOE | BKE | BKP);
+                comparators.switch(&mut b, 1 - which, true, 220);
+                assert_eq!(b.at(230).read(reg::BDTR) & MOE, MOE, "{base:#x}");
+                comparators.switch(&mut b, which, !inverted, 240);
+                b.at(245);
+                assert_eq!((b.read(reg::BDTR) & MOE, b.read(reg::SR) & BIF), (0, BIF));
+            }
+        }
+    }
+}
+
+/// RM sections 17.4.21 and 18.4.18: OCRSEL 000 is COMP1 and 001 COMP2. Section
+/// 17.4.7, OC1CE: OC1REF is cleared while the input is high.
+#[test]
+fn ocrsel_has_either_comparator_clear_an_output() {
+    for (base, pin, af) in [(TIM1_BASE, "PA7", 8), (TIM2_BASE, "PA3", 0), (TIM3_BASE, "PD2", 1)] {
+        for which in [0, 1] {
+            let mut b = chip(base);
+            alternate(&mut b, pin, af);
+            let comparators = Comparators::on(&mut b);
+            // OC1 active throughout.
+            b.set(AF2, (which as u32) << 16).set(reg::ARR, 9).set(reg::ccr(1), 20);
+            b.set(reg::CCMR1, oc1m(mode::PWM1) | timer::OC1CE).set(reg::CCER, CC1E);
+            if base == TIM1_BASE {
+                b.set(reg::BDTR, MOE);
+            }
+            b.at(100).set(reg::CR1, CEN);
+            let level = |b: &Chip| b.mcu.nets().level(b.mcu.pad(pin).unwrap());
+            comparators.switch(&mut b, 1 - which, true, 200);
+            assert_eq!(level(b.at(215)), Level::High, "{base:#x}");
+            comparators.switch(&mut b, which, true, 220);
+            assert_eq!(level(b.at(235)), Level::Low, "{base:#x}");
+            comparators.switch(&mut b, which, false, 240);
+            assert_eq!(level(b.at(255)), Level::High, "{base:#x}");
+        }
     }
 }

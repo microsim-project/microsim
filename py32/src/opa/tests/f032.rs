@@ -227,7 +227,7 @@ fn the_pins_need_analog_mode_and_their_bits_in_syscfg() {
         if is_fine {
             b.later(100);
         } else {
-            assert!(b.stops(10).contains("PA_ANA2EN"));
+            assert!(b.stops(10).contains("Px_ANA2EN"));
         }
     }
     let mut b = chip();

@@ -21,6 +21,13 @@
 //! its positive input, 2 to 64, with at most 0.5 mA. 32 and 64 are in version B
 //! alone.
 //!
+//! The PY32L090 has one ([`l090_add`]), by the PY32L090 Reference Manual
+//! (Chinese) V0.2 chapter 15 and the PY32L090 Datasheet V1.4 table 5-42. It is
+//! like the PY32F032's, but starts within 20 µs. OPA_CR selects one of two pins
+//! for each input, and OPA_OCR one of four for the output. Each pin needs its
+//! bit in Px_ANA2EN. Without OPA_EXTOEN the output is not on a pin nor inside
+//! the chip.
+//!
 //! OPA_CR1 switches each on. Its inputs are pins, whatever the mode of their
 //! GPIO. Its output is an input of the ADC (channels 21 to 23) and of the
 //! comparator with its number, as the signal `<name>1_VIN` to `<name>3_VIN`,
@@ -104,6 +111,10 @@ pub const VBSEL: u32 = 1 << 7;
 pub const PGA_GAIN: u32 = 0xF << 8;
 /// OPAxEN in OPAx_CR, sections 16.4.2 and 16.4.4 of the same.
 pub const OWN_EN: u32 = 1 << 5;
+// Of the PY32L090: PY32L090 Reference Manual V0.2 sections 15.3.1 and 15.3.2.
+pub const EXTOSEL: u32 = 0b11 << 1;
+pub const VINPSEL: u32 = 1 << 0;
+pub const VINMSEL: u32 = 1 << 2;
 
 /// The registers, with the reset values of section 17.4.
 pub const REGISTERS: &[ModelledRegister] = &[
@@ -116,6 +127,9 @@ pub const F031_REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "OENR", offset: reg::CR0, reset: Some(0) },
     ModelledRegister { name: "CR", offset: reg::CR1, reset: Some(0) },
 ];
+
+/// Those of the PY32L090.
+pub const L090_REGISTERS: &[ModelledRegister] = F032_REGISTERS[0];
 
 /// Those of the PY32F032's OPA1 and OPA2.
 pub const F032_REGISTERS: [&[ModelledRegister]; 2] = [
@@ -130,20 +144,28 @@ pub const F032_REGISTERS: [&[ModelledRegister]; 2] = [
 ];
 
 /// The pins of an amplifier: the positive input, the negative input and the
-/// output.
-type Pins = [(char, usize); 3];
+/// output. It has several of each where a register selects one.
+type Pins = [&'static [(char, usize)]; 3];
 
 /// Figure 17-1 and DS table 3-1, and for OPA3 PY32F07X Reference Manual V0.2
 /// figure 19-1.
 const PINS: &[Pins] = &[
-    [('A', 9), ('A', 10), ('A', 8)],
-    [('A', 7), ('A', 6), ('A', 5)],
-    [('B', 13), ('B', 12), ('B', 14)],
+    [&[('A', 9)], &[('A', 10)], &[('A', 8)]],
+    [&[('A', 7)], &[('A', 6)], &[('A', 5)]],
+    [&[('B', 13)], &[('B', 12)], &[('B', 14)]],
 ];
 
 /// PY32F031 Reference Manual V0.6 figure 16-1 and PY32F031 Datasheet V1.1 table
 /// 3-2, and PY32F032 Reference Manual V0.3 figure 16-1.
-const F031_PINS: &[Pins] = &[[('A', 9), ('A', 10), ('A', 8)], [('B', 3), ('A', 15), ('B', 4)]];
+const F031_PINS: &[Pins] =
+    &[[&[('A', 9)], &[('A', 10)], &[('A', 8)]], [&[('B', 3)], &[('A', 15)], &[('B', 4)]]];
+
+/// By VINPSEL, VINMSEL and EXTOSEL: PY32L090 Reference Manual V0.2 sections
+/// 15.3.1 and 15.3.2.
+const L090_PINS: &[Pins] =
+    &[[&[('D', 3), ('C', 2)], &[('D', 2), ('C', 1)], &[('D', 4), ('D', 1), ('C', 8), ('C', 9)]]];
+/// The most pins that one of them can be on.
+const MOST_PINS: usize = 4;
 
 /// tstart, at most, and tSU of PY32F032 Datasheet V0.11 table 5-31.
 const START_UP: Time = Time::from_us(20);
@@ -215,6 +237,9 @@ const F031: Traits = Traits {
 /// PY32F021 Datasheet (Chinese) V0.5 table 5-26: 0.1 V from GND, as section
 /// 16.2 of the PY32F021 Reference Manual (Chinese) V0.5 has it, and 2.2 mA.
 const F021: Traits = Traits { headroom: HEADROOM, output: OUTPUT, ..F031 };
+/// PY32L090 Datasheet V1.4 table 5-42. PY32L090 Reference Manual V0.2 section
+/// 15.1 has 0.1 V from GND.
+const L090: Traits = Traits { pins: L090_PINS, least_vcc: F032_LEAST_VCC, ..F031 };
 const F032: [Traits; 2] = [f032(0), f032(1)];
 
 const fn f032(which: usize) -> Traits {
@@ -262,8 +287,14 @@ pub fn f032_add(description: &PeripheralDescription, chip: &Description, cx: &mu
     let which = usize::from(description.name == "OPA2");
     let place = if which == 0 { reg::CR0 } else { 0 };
     let has_all_gains = chip.name.ends_with("-B");
-    let own = Own { which, place, ocr: 0, has_all_gains };
+    let own = Own { which, place, ocr: 0, cr: 0, has_all_gains, selects: false };
     add_own(F032[which], Some(own), description, cx);
+}
+
+/// Add that of the PY32L090.
+pub fn l090_add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+    let own = Own { which: 0, place: reg::CR0, ocr: 0, cr: 0, has_all_gains: false, selects: true };
+    add_own(L090, Some(own), description, cx);
 }
 
 fn add_with(traits: Traits, description: &PeripheralDescription, cx: &mut Context) {
@@ -278,23 +309,32 @@ fn add_own(
 ) {
     let rails = cx.sim.rails(cx.sim.component()).expect("the chip has rails");
     let wiring = traits.pins.iter().enumerate().map(|(which, pins)| {
-        let [plus, minus, pin] = pins.map(|(port, pin)| cx.shared.inputs[&port].pads[pin].net);
-        let inside = cx.signal(&output_of("OPA", own.map_or(which, |own| own.which)));
-        let connected = [pins[0], pins[1]].map(|(port, pin)| {
-            let has_bit = own.is_some() && port == 'A' && matches!(pin, 9 | 10);
-            has_bit.then(|| cx.signal(&analog2_of(port, pin)))
+        let pads = pins.map(|pins| {
+            let pad = |&(port, pin): &(char, usize)| {
+                let has_bit =
+                    own.is_some_and(|own| own.selects || port == 'A' && matches!(pin, 9 | 10));
+                Pad {
+                    port,
+                    pin,
+                    net: cx.shared.inputs[&port].pads[pin].net,
+                    connected: has_bit.then(|| cx.signal(&analog2_of(port, pin))),
+                }
+            };
+            pins.iter().map(pad).collect::<Vec<_>>()
         });
+        let inside = cx.signal(&output_of("OPA", own.map_or(which, |own| own.which)));
         let mut crossing =
             || cx.sim.nets_mut().crossing_add_movable(rails.gnd, rails.gnd, 1.0, Time::ZERO);
+        let outputs: Vec<NetId> = pads[2].iter().map(|pad| pad.net).collect();
         Wiring {
-            plus,
-            minus,
-            connected,
             watch: [crossing(), crossing()],
             supply: [crossing(), crossing()],
             inside: cx.sim.driver_add(inside, Electrical::PLACEHOLDER),
-            pin: cx.sim.driver_add(pin, traits.output),
-            pga_pin: own.map(|_| cx.sim.driver_add(pin, PGA_OUTPUT)),
+            pga_pin: own
+                .filter(|own| !own.selects)
+                .map(|_| cx.sim.driver_add(outputs[0], PGA_OUTPUT)),
+            outputs: outputs.into_iter().map(|net| cx.sim.driver_add(net, traits.output)).collect(),
+            pads,
         }
     });
     let wiring: Vec<Wiring> = wiring.collect();
@@ -312,25 +352,34 @@ fn add_own(
     cx.builder.peripheral(&description.name, description.base, last, Async::new(regs, behaviour));
 }
 
+/// A pin of an amplifier.
+#[derive(Clone, Copy)]
+struct Pad {
+    port: char,
+    pin: usize,
+    net: NetId,
+    /// The signal of the bit in SYSCFG that connects it, if it needs that.
+    connected: Option<NetId>,
+}
+
 /// What an amplifier is connected to.
 struct Wiring {
-    plus: NetId,
-    minus: NetId,
-    /// The signals of the bits in SYSCFG that connect the two, if they need
-    /// that.
-    connected: [Option<NetId>; 2],
+    /// The pins, as [`Pins`] has them.
+    pads: [Vec<Pad>; 3],
     /// Two that see the positive input move against the negative one.
     watch: [InputId; 2],
     /// Two that see VCC move.
     supply: [InputId; 2],
-    /// The output inside the chip, and on its pin.
+    /// The output inside the chip, and on each of its pins.
     inside: DriverId,
-    pin: DriverId,
-    /// The same with the feedback inside the chip, if there is that.
+    outputs: Vec<DriverId>,
+    /// The same on its first with the feedback inside the chip, if there is
+    /// that.
     pga_pin: Option<DriverId>,
 }
 
-/// What the amplifiers of the PY32F032 have, whose registers are their own.
+/// What the amplifiers of the PY32F032 and the PY32L090 have, whose registers
+/// are their own.
 #[derive(Clone, Copy)]
 struct Own {
     /// 0 for OPA1 and 1 for OPA2.
@@ -338,14 +387,38 @@ struct Own {
     /// The offset of OPAx_OCR.
     place: u32,
     ocr: u32,
+    cr: u32,
+    /// It is the PY32L090's, whose registers select the pins.
+    selects: bool,
     /// The gains of 32 and 64 work, as in version B.
     has_all_gains: bool,
 }
 
 impl Own {
+    /// The bits of OPAx_OCR and of OPAx_CR.
+    fn bits(&self) -> [u32; 2] {
+        match (self.selects, self.which) {
+            (true, _) => [EXTOEN | EXTOSEL, OWN_EN | VINPSEL | VINMSEL],
+            (false, 0) => [EXTOEN | VMSEL | VBSEL | PGA_GAIN | VBIAS, OWN_EN],
+            (false, _) => [EXTOEN | VMSEL | VBSEL | PGA_GAIN, OWN_EN],
+        }
+    }
+
+    /// Which of its pins each of [`Pins`] is on.
+    fn selected(&self) -> [usize; 3] {
+        if !self.selects {
+            return [0; 3];
+        }
+        let is_set = |bit| usize::from(self.cr & bit != 0);
+        [is_set(VINPSEL), is_set(VINMSEL), ((self.ocr & EXTOSEL) >> 1) as usize]
+    }
+
     /// What the output is times the positive input, if the feedback is inside
     /// the chip: PY32F032 Reference Manual V0.3 section 16.3.
     fn gain(&self) -> Result<Option<f64>, PeripheralFault> {
+        if self.selects {
+            return Ok(None);
+        }
         let gain = (self.ocr & PGA_GAIN) >> 8;
         match (self.ocr & VMSEL, self.ocr & VBSEL != 0) {
             (0, false) => Ok(None),
@@ -367,7 +440,8 @@ impl Own {
 async fn behaviour(cx: Cx<Regs>) {
     let (inputs, vcc) = cx.regs(|regs| {
         let inputs = regs.wiring.iter().flat_map(|wiring| {
-            [wiring.plus].into_iter().chain(wiring.connected.into_iter().flatten())
+            let connected = wiring.pads.iter().flatten().filter_map(|pad| pad.connected);
+            wiring.pads[0].iter().map(|pad| pad.net).chain(connected)
         });
         (inputs.collect::<Vec<NetId>>(), regs.rails.vcc)
     });
@@ -416,9 +490,9 @@ struct Amplifier {
     seen_at: u64,
     /// What the output does to the inputs.
     feedback: Feedback,
-    /// What the output's nets were last driven to: inside, on the pin, and on
-    /// that with the feedback inside.
-    driven: [Option<Drive>; 3],
+    /// What the output's nets were last driven to: inside, on the pin with the
+    /// feedback inside, and on each pin.
+    driven: [Option<Drive>; 2 + MOST_PINS],
     /// What the crossings of [`Wiring::watch`] and of [`Wiring::supply`] watch
     /// for, in microvolts.
     watched: [Option<i64>; 2],
@@ -525,13 +599,20 @@ impl Regs {
         Ok(Some(cx.clock.edge_at_or_after(at)))
     }
 
+    /// The pins that amplifier `which` is on.
+    fn pads(&self, which: usize) -> [Pad; 3] {
+        let selected = self.own.map_or([0; 3], |own| own.selected());
+        std::array::from_fn(|place| self.wiring[which].pads[place][selected[place]])
+    }
+
     /// The gain of the feedback inside the chip, if that is on.
     fn gain(&self) -> Result<Option<f64>, PeripheralFault> {
         self.own.as_ref().map_or(Ok(None), Own::gain)
     }
 
-    /// Refuse a pin of the PY32F032 that is not in analog mode, or that SYSCFG
-    /// does not connect: PY32F032 Reference Manual V0.3 section 16.1.
+    /// Refuse a pin that is not in analog mode, or that SYSCFG does not
+    /// connect: PY32F032 Reference Manual V0.3 section 16.1 and PY32L090
+    /// Reference Manual V0.2 section 15.1.
     fn pins_check(
         &self,
         which: usize,
@@ -542,17 +623,17 @@ impl Regs {
             return Ok(());
         }
         let uses = [true, gain.is_none(), self.amplifiers[which].on_pin];
-        for ((port, pin), _) in iter::zip(self.traits.pins[which], uses).filter(|&(_, uses)| uses) {
+        for (Pad { port, pin, connected, .. }, _) in
+            iter::zip(self.pads(which), uses).filter(|&(_, uses)| uses)
+        {
             if cx.shared::<Shared>().inputs[&port].analog >> pin & 1 == 0 {
                 return undefined("an operational amplifier on a pin that is not in analog mode");
             }
-        }
-        let mut bits = iter::zip(self.wiring[which].connected, uses);
-        let is_low = |net| cx.nets.level(net) != Level::High;
-        if bits.any(|(net, uses)| uses && net.is_some_and(is_low)) {
-            return undefined(
-                "an operational amplifier on a pin whose bit in SYSCFG's PA_ANA2EN is clear",
-            );
+            if connected.is_some_and(|net| cx.nets.level(net) != Level::High) {
+                return undefined(
+                    "an operational amplifier on a pin whose bit in SYSCFG's Px_ANA2EN is clear",
+                );
+            }
         }
         Ok(())
     }
@@ -566,7 +647,7 @@ impl Regs {
         vcc: f64,
         cx: &mut BusCx,
     ) -> Result<Option<f64>, PeripheralFault> {
-        let Wiring { plus, minus, .. } = self.wiring[which];
+        let [plus, minus, _] = self.pads(which).map(|pad| pad.net);
         let minus = if gain.is_some() { self.rails.gnd } else { minus };
         let volts = [plus, minus].map(|net| cx.nets.voltage(net, self.rails.gnd));
         let amplifier = &mut self.amplifiers[which];
@@ -593,7 +674,8 @@ impl Regs {
     /// Have the crossings wake the function once the positive input is not at
     /// `above` over the negative one any more, or VCC not at `vcc`.
     fn watch(&mut self, which: usize, above: Option<i64>, vcc: Option<i64>, cx: &mut BusCx) {
-        let Wiring { plus, minus, watch, supply, .. } = self.wiring[which];
+        let [plus, minus, _] = self.pads(which).map(|pad| pad.net);
+        let Wiring { watch, supply, .. } = self.wiring[which];
         let minus = if matches!(self.gain(), Ok(Some(_))) { self.rails.gnd } else { minus };
         let Rails { vcc: rail, gnd } = self.rails;
         let aims = [(watch, plus, minus, above, 2), (supply, rail, gnd, vcc, 10)];
@@ -620,20 +702,25 @@ impl Regs {
     /// Drive the output of amplifier `which`, if it changed.
     fn drive(&mut self, which: usize, cx: &mut BusCx) {
         let is_pga = matches!(self.gain(), Ok(Some(_)));
+        let selected = self.own.map_or(0, |own| own.selected()[2]);
+        let needs_pin = self.own.is_some_and(|own| own.selects);
         let amplifier = &mut self.amplifiers[which];
         let output = match (amplifier.since, amplifier.volts) {
             (None, _) => Drive::HighZ,
             (_, None) => Drive::Unknown,
             (_, Some(volts)) => Drive::Voltage(Voltage::from_uv(volts)),
         };
-        let inside = if amplifier.lost { Drive::Unknown } else { output };
+        let inside = match (needs_pin && !amplifier.on_pin, amplifier.lost) {
+            (true, _) => Drive::HighZ,
+            (_, true) => Drive::Unknown,
+            _ => output,
+        };
         let pin = |uses: bool| if amplifier.on_pin && uses { output } else { Drive::HighZ };
         let wiring = &self.wiring[which];
-        let drives = [
-            (Some(wiring.inside), inside),
-            (Some(wiring.pin), pin(!is_pga)),
-            (wiring.pga_pin, pin(is_pga)),
-        ];
+        let outputs = wiring.outputs.iter().enumerate();
+        let drives = [(Some(wiring.inside), inside), (wiring.pga_pin, pin(is_pga))]
+            .into_iter()
+            .chain(outputs.map(|(place, &out)| (Some(out), pin(!is_pga && place == selected))));
         for (driven, (driver, drive)) in iter::zip(&mut amplifier.driven, drives) {
             let Some(driver) = driver else { continue };
             if *driven != Some(drive) {
@@ -678,7 +765,7 @@ impl Regs {
         }
     }
 
-    /// Take a write of OPAx_OCR or OPAx_CR of the PY32F032.
+    /// Take a write of OPAx_OCR or OPAx_CR.
     fn own_write(
         &mut self,
         mut own: Own,
@@ -686,36 +773,44 @@ impl Regs {
         value: u32,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
-        let mut bits = EXTOEN | VMSEL | VBSEL | PGA_GAIN;
-        if own.which == 0 {
-            bits |= VBIAS;
-        }
+        let [ocr_bits, cr_bits] = own.bits();
         match offset.wrapping_sub(own.place) {
-            0 if value & !bits != 0 => return refused("a reserved bit of OPAx_OCR"),
+            0 if value & !ocr_bits != 0 => return refused("a reserved bit of OPAx_OCR"),
             0 => {
                 own.ocr = value;
                 if self.is_on() {
                     own.gain()?;
                 }
                 let before = self.own.replace(own).expect("it has registers of its own");
-                if (before.ocr ^ value) & (VMSEL | PGA_GAIN) != 0 {
-                    self.watch(0, None, None, cx);
-                    self.amplifiers[0].forget(cx.cycle);
-                    self.amplifiers[0].lost = false;
+                if (before.ocr ^ value) & (VMSEL | PGA_GAIN | EXTOSEL) != 0 {
+                    self.circuit_change(cx);
                 }
                 self.pin_connect(0, value & EXTOEN != 0, cx);
             }
-            reg::OWN_CR if value & !OWN_EN != 0 => return refused("a reserved bit of OPAx_CR"),
+            reg::OWN_CR if value & !cr_bits != 0 => return refused("a reserved bit of OPAx_CR"),
             reg::OWN_CR => {
-                if value != 0 {
+                own.cr = value;
+                if value & OWN_EN != 0 {
                     own.gain()?;
                 }
-                self.switch(0, value != 0, cx);
+                let before = self.own.replace(own).expect("it has registers of its own");
+                if (before.cr ^ value) & (VINPSEL | VINMSEL) != 0 {
+                    self.circuit_change(cx);
+                }
+                self.switch(0, value & OWN_EN != 0, cx);
             }
             _ => return Err(self.names.no_model(offset)),
         }
         self.settle(cx);
         Ok(())
+    }
+
+    /// Start over with what is known of the circuit, as the registers changed
+    /// it.
+    fn circuit_change(&mut self, cx: &mut BusCx) {
+        self.watch(0, None, None, cx);
+        self.amplifiers[0].forget(cx.cycle);
+        self.amplifiers[0].lost = false;
     }
 
     fn register_write(
@@ -776,7 +871,7 @@ impl MemoryMapped for Regs {
         if let Some(own) = self.own {
             return match offset.wrapping_sub(own.place) {
                 0 => Ok(own.ocr),
-                reg::OWN_CR => Ok(if self.is_on() { OWN_EN } else { 0 }),
+                reg::OWN_CR => Ok(own.cr),
                 _ => Err(self.names.no_model(offset)),
             };
         }

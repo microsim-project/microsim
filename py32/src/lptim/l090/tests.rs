@@ -12,7 +12,7 @@ use super::*;
 use crate::pwr::l090::testing::{Asleep, EXTI, PWR, RCC_BDCR, bench as asleep};
 use crate::testing::{Bench, RCC_APBENR1, RCC_CCIPR, lsi_edge};
 use crate::timer::tests::f040::alternate;
-use crate::timer::tests::l090::{history, input};
+use crate::timer::tests::l090::{Comparators, history, input};
 use crate::{Config, py32l090};
 
 const LPTIM1: u32 = 0x4000_7C00;
@@ -629,4 +629,42 @@ fn the_reset_in_rcc_stops_the_lptim() {
     b.mcu.write(0x4002_102C, Size::Word, 0).unwrap();
     assert_eq!((b.read(reg::CR), b.read(reg::CNT), b.read(reg::CFGR)), (0, 0, 0));
     b.or(RCC_CCIPR, 0b11 << 16);
+}
+
+/// RM section 24.6.4: TRIGSEL 100 is COMP1 and 101 COMP2.
+#[test]
+fn a_comparator_triggers_the_counter() {
+    for (base, _) in IRQS {
+        for which in [0, 1] {
+            let mut b = chip(base);
+            let comparators = Comparators::on(&mut b);
+            b.at(200).set(reg::CFGR, 0b01 << 17 | (4 + which as u32) << 13).at(210);
+            start(&mut b, 9, 0, SNGSTRT);
+            comparators.switch(&mut b, 1 - which, true, 220);
+            assert_eq!(b.at(240).read(reg::CNT), 0);
+            comparators.switch(&mut b, which, true, 300);
+            assert!((1..=5).contains(&b.at(306).read(reg::CNT)), "{base:#x}");
+        }
+    }
+}
+
+/// RM section 24.6.9: LPTIM_OR has either comparator as Input1 or Input2.
+#[test]
+fn a_comparator_is_an_input_of_the_encoder() {
+    // COMP1 as Input1 and COMP2 as Input2, and the reverse. Input1 leads.
+    for (or, first) in [(0b01_0011, 0), (0b00_0111, 1)] {
+        for (base, _) in IRQS {
+            let mut b = chip(base);
+            let comparators = Comparators::on(&mut b);
+            b.at(200).set(reg::OR, or).set(reg::CFGR, ENC);
+            start(&mut b, 50, 0, CNTSTRT);
+            for (at, which, high) in
+                [(220, 0, true), (240, 1, true), (260, 0, false), (280, 1, false)]
+            {
+                let which = if first == 0 { which } else { 1 - which };
+                comparators.switch(&mut b, which, high, at);
+            }
+            assert_eq!(b.at(300).read(reg::CNT), 2, "{base:#x}, {or:#b}");
+        }
+    }
 }
