@@ -9,6 +9,10 @@
 //!
 //! STOPECB does nothing if nothing is encrypted. "ERRORECB" is only "triggered"
 //! if "a running ECB operation is aborted".
+//!
+//! A STARTECB during an encryption does nothing, as on an nRF52840-QIAA-D,
+//! where section 6.7.4.1 has an ERRORECB for it. It gives one while the CCM or
+//! the AAR has the AES core.
 
 use microsim_core::peripheral::BusCx;
 use microsim_core::peripheral::task::Cx;
@@ -30,8 +34,9 @@ const CLEARTEXT: u32 = 16;
 const CIPHERTEXT: u32 = 32;
 const DATA_SIZE: u32 = 48;
 
-/// tECB: 7.2 µs, in whole cycles.
-const ENCRYPTION: u64 = 461;
+/// tECB, which is 7.2 µs at most (section 6.7.5.1) and was 6.3 µs on an
+/// nRF52840-QIAA-D.
+const ENCRYPTION: u64 = 404;
 
 /// An encryption.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -64,10 +69,13 @@ impl Ecb {
     }
 
     fn start(&mut self, io: &mut Io) -> Result<(), Refused> {
+        if self.running.is_some() {
+            return Ok(());
+        }
         // "If a crypto operation is already running in the AES core, the
         // STARTECB task will not start a new encryption and an ERRORECB event
         // will be triggered."
-        if self.running.is_some() || Ecb::is_taken(io.bus) {
+        if Ecb::is_taken(io.bus) {
             io.event(ERRORECB);
             return Ok(());
         }

@@ -7,12 +7,16 @@
 //! (Bluetooth Core Specification, volume 3 part H, section 2.2.2). The bytes of
 //! an IRK are in the order of FIPS 197.
 //!
-//! The IRKs are tried in their order until one fits, which takes 1 µs and tAAR
-//! for each. STATUS is the number of the one that fits. The scratch area is not
-//! written here, as the document does not say what the AAR keeps there.
+//! The IRKs are tried in their order until one fits, which takes tAAR for each
+//! and [`OVERHEAD`]. STATUS is the number of the one that fits. The scratch
+//! area has the last hash that was calculated, as on an nRF52840-QIAA-D. The
+//! document does not say what the AAR keeps there.
+//!
+//! A STOP and disabling the AAR end the resolution without an event, as on that
+//! chip.
 
-use crate::aes::{array_read, buffer_check, encrypt};
-use crate::ccm_aar::{CcmAar, CcmAarCx, US, end};
+use crate::aes::{array_read, buffer_check, bytes_write, encrypt};
+use crate::ccm_aar::{CcmAar, CcmAarCx, Started, US, end, lasts};
 use crate::interface::{Io, Refused};
 use crate::nvmc::Area;
 
@@ -29,8 +33,9 @@ const IRK_SIZE: u32 = 16;
 /// "A space of minimum 3 bytes must be reserved."
 const SCRATCH_SIZE: u32 = 3;
 
-/// The time before the first IRK, and tAAR.
-const OVERHEAD: u64 = US;
+/// The time that is not for an IRK, which section 6.2.6.1 has as 1 µs and was
+/// 0.6 µs on an nRF52840-QIAA-D, and tAAR.
+const OVERHEAD: u64 = 40;
 const RESOLUTION: u64 = 6 * US;
 
 /// What a START has the AAR do.
@@ -40,6 +45,7 @@ pub(crate) struct Resolution {
     count: u32,
     /// The address of the resolvable address.
     address: u32,
+    scratch: u32,
 }
 
 impl Resolution {
@@ -52,28 +58,34 @@ impl Resolution {
         buffer_check(ram, irks, count * IRK_SIZE)?;
         buffer_check(ram, packet, ADDRESS + ADDRESS_SIZE)?;
         buffer_check(ram, registers.scratchptr, SCRATCH_SIZE)?;
-        Ok(Resolution { irks, count, address: packet + ADDRESS })
+        let scratch = registers.scratchptr;
+        Ok(Resolution { irks, count, address: packet + ADDRESS, scratch })
     }
 }
 
-/// Whether `address` was made with `irk`.
-fn is_made_with(address: [u8; 6], irk: &[u8; 16]) -> bool {
-    let [h0, h1, h2, p0, p1, p2] = address;
+/// The hash `ah` of `irk` and the prand of `address`, with the least
+/// significant byte first.
+fn hash(address: [u8; 6], irk: &[u8; 16]) -> [u8; 3] {
     let mut block = [0; 16];
-    block[13..].copy_from_slice(&[p2, p1, p0]);
-    encrypt(irk, block)[13..] == [h2, h1, h0]
+    block[13..].copy_from_slice(&[address[5], address[4], address[3]]);
+    let encrypted = encrypt(irk, block);
+    [encrypted[15], encrypted[14], encrypted[13]]
 }
 
 /// Try the IRKs.
-pub(crate) async fn resolve(cx: &CcmAarCx, resolution: Resolution, start: u64) {
-    let address = array_read(cx, resolution.address).await;
-    let mut now = start + OVERHEAD;
+pub(crate) async fn resolve(cx: &CcmAarCx, resolution: Resolution, started: Started) {
+    let address: [u8; 6] = array_read(cx, resolution.address).await;
+    let mut now = started.at + OVERHEAD;
     let mut found = None;
     for n in 0..resolution.count {
         let irk = array_read(cx, resolution.irks + n * IRK_SIZE).await;
         now += RESOLUTION;
-        cx.until(now).await;
-        if is_made_with(address, &irk) {
+        if !lasts(cx, started, now).await {
+            return;
+        }
+        let hash = hash(address, &irk);
+        bytes_write(cx, resolution.scratch, &hash).await;
+        if hash == address[..3] {
             found = Some(n);
             break;
         }

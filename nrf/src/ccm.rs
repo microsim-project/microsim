@@ -9,18 +9,33 @@
 //! once and puts the packet at OUTPTR. A decrypted packet is there also if its
 //! MIC is wrong.
 //!
-//! The document does not say how the scratch area is laid out. Here it has the
-//! 16 bytes for the MIC first and those for the payload after them, which is
-//! the size that the document asks for.
+//! The document does not say how the scratch area is laid out. On an
+//! nRF52840-QIAA-D it has the 4 bytes of the keystream for the MIC first, the
+//! MIC that CRYPT calculates after them, and the keystream for the payload from
+//! byte 16 on. The rest is left as it was. Whether a decryption puts its MIC
+//! there has not been measured, so that it does not here.
+//!
+//! # Packets with no more than a MIC
+//!
+//! Decrypting an empty packet "will always pass the MIC check" (section 6.4.3).
+//! On that chip MICSTATUS was 0 after one, as for those of 1 to 4 bytes. The
+//! length of those wraps as it loses the MIC, and nothing follows it.
 //!
 //! # Timing
 //!
-//! A keystream for 27 bytes takes tkgen. One in the extended mode takes that in
-//! proportion to its blocks, an assumption. A packet takes as long as on the
-//! air at the data rate of MODE, from the header to the MIC, another one. The
-//! whole packet is read as CRYPT is triggered and written as it ends, so that a
-//! packet cannot be encrypted as the RADIO sends it.
-// TODO: measure on hardware how long both take.
+//! The times are those of that chip, which are not in the document. A keystream
+//! takes 2.8 µs and 2.5 µs for each block, where tkgen is 50 µs at most. So
+//! does an encryption, at each data rate, a time for the packet, for its blocks
+//! and for its bytes: see [`encryption_time`].
+//!
+//! A decryption takes as long as its packet on the air at the data rate of
+//! MODE, which it is "synchronous with", and some µs more: see
+//! [`decryption_time`]. It was measured at 1 Mbit/s.
+//!
+//! The whole packet is read as CRYPT is triggered and written as it ends, so
+//! that a packet cannot be encrypted as the RADIO sends it.
+// TODO: measure on hardware a decryption at the other data rates, and one of an
+// empty packet after one that passed.
 //!
 //! # What is a fault
 //!
@@ -57,18 +72,39 @@ const CONFIGURATION_SIZE: u32 = 33;
 const HEADER_SIZE: u32 = 3;
 const MIC_SIZE: usize = 4;
 const BLOCK_SIZE: u32 = 16;
+/// Where the scratch area has the MIC.
+const SCRATCH_MIC: u32 = 4;
 
 /// The payload that the default mode has a keystream for, and the greatest
 /// LENGTH.
 const DEFAULT_SIZE: u32 = 27;
 const DEFAULT_LENGTH: u8 = 0x1F;
 
-/// tkgen, which is for the blocks of a keystream for 27 bytes and the MIC.
-const GENERATION: u64 = 50 * US;
-const GENERATION_BLOCKS: u64 = 3;
+/// The cycles that a keystream takes, and those of each of its blocks.
+const GENERATION: u64 = 180;
+const GENERATION_BLOCK: u64 = 160;
 
 /// The cycles of a byte on the air: at 1 and 2 Mbit/s, 125 and 500 kbit/s.
 const BYTE: [u64; 4] = [8 * US, 4 * US, 64 * US, 16 * US];
+
+/// The cycles that an encryption of `length` bytes takes.
+fn encryption_time(length: u8) -> u64 {
+    match u64::from(length) {
+        0 => 156,
+        length => 712 + 224 * length.div_ceil(BLOCK_SIZE.into()) + 16 * length,
+    }
+}
+
+/// The cycles that a decryption of a packet of `length` bytes in `mode` takes.
+/// One without a payload takes as long as an empty one.
+fn decryption_time(length: u8, mode: u32) -> u64 {
+    let byte = BYTE[(mode >> DATARATE & 3) as usize];
+    // The header and the length are on the air too, but not RFU.
+    match u64::from(length) {
+        0..=4 => 2 * byte + 416,
+        length => (2 + length) * byte + 608,
+    }
+}
 
 /// The bits of the header that go into the MIC: all but NESN, SN and MD.
 const HEADER_MASK: u8 = 0xE3;
@@ -173,11 +209,12 @@ pub(crate) async fn generate(cx: &CcmAarCx, generation: Generation, start: u64) 
     };
     let Generation { scratch, size, .. } = generation;
     let blocks = 1 + size.div_ceil(BLOCK_SIZE);
-    cx.until(start + (GENERATION * u64::from(blocks)).div_ceil(GENERATION_BLOCKS)).await;
+    cx.until(start + GENERATION + GENERATION_BLOCK * u64::from(blocks)).await;
     let mut keystream: Vec<u8> =
         (0..blocks as u8).flat_map(|n| configuration.keystream(n)).collect();
     keystream.truncate((BLOCK_SIZE + size) as usize);
-    bytes_write(cx, scratch, &keystream).await;
+    bytes_write(cx, scratch, &keystream[..MIC_SIZE]).await;
+    bytes_write(cx, scratch + BLOCK_SIZE, &keystream[BLOCK_SIZE as usize..]).await;
     end(cx, |registers, io| {
         registers.keystream = Some(Keystream { configuration, size, scratch });
         io.event(ENDKSGEN);
@@ -249,36 +286,36 @@ pub(crate) async fn crypt(cx: &CcmAarCx, crypt: Crypt, start: u64) {
     };
 
     let is_decrypted = mode & DECRYPTION != 0;
-    let mut is_authentic = true;
-    let mut on_air = data.len();
-    match (length, is_decrypted) {
-        // "Empty packets [...] will always pass the MIC check."
-        (0, _) => {}
+    let time = if is_decrypted { decryption_time(length, mode) } else { encryption_time(length) };
+    let mut is_authentic = false;
+    // Of what is written. It has the MIC in an encrypted packet, and fits (see
+    // `check`).
+    let length = match (length, is_decrypted) {
+        (0, _) => 0,
         (_, false) => {
             let mut mic = keystream.configuration.mic(header, &data);
+            bytes_write(cx, keystream.scratch + SCRATCH_MIC, &mic).await;
             apply(&mut mic, mic_stream);
             apply(&mut data, stream);
             data.extend(mic);
-            on_air = data.len();
+            data.len() as u8
         }
         // "CCM will therefore generate a MIC error for packets where the length
         // field is set to 1, 2, 3, or 4."
         (1..=4, true) => {
-            is_authentic = false;
             data.clear();
+            length.wrapping_sub(MIC_SIZE as u8)
         }
         (_, true) => {
             let mut mic = data.split_off(data.len() - MIC_SIZE);
             apply(&mut mic, mic_stream);
             apply(&mut data, stream);
             is_authentic = mic == keystream.configuration.mic(header, &data);
+            data.len() as u8
         }
-    }
-    let byte = BYTE[(mode >> DATARATE & 3) as usize];
-    // The header and the length are on the air too, but not RFU.
-    cx.until(start + byte * (2 + on_air as u64)).await;
-    // The length has the MIC in an encrypted packet, and fits (see `check`).
-    bytes_write(cx, crypt.to, &[header, data.len() as u8, rfu]).await;
+    };
+    cx.until(start + time).await;
+    bytes_write(cx, crypt.to, &[header, length, rfu]).await;
     bytes_write(cx, crypt.to + HEADER_SIZE, &data).await;
     end(cx, |registers, io| {
         if is_decrypted {

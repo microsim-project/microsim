@@ -3,7 +3,7 @@
 use microsim_core::peripheral::Reset;
 use microsim_nrf::nrf52840::Standalone;
 
-use crate::chip::{Bus, bytes_set, idle, skip, until};
+use crate::chip::{Bus, bytes, bytes_set, idle, skip, until};
 use crate::ecb;
 
 const AAR: u32 = 0x4000_F000;
@@ -55,36 +55,42 @@ fn events(mcu: &mut Standalone) -> [u32; 3] {
     [END, RESOLVED, NOTRESOLVED].map(|event| mcu.get(event))
 }
 
-/// Start the AAR, and check that it ends after `us` with `ended`.
+/// The cycles that it takes to try `irks`: tAAR for each, and 0.6 µs on an
+/// nRF52840-QIAA-D, for which section 6.2.6.1 has 1 µs.
+const fn time(irks: u64) -> u64 {
+    40 + irks * 6 * US
+}
+
+/// Start the AAR, and check that it has `ended` once it has tried `irks`.
 #[track_caller]
-fn resolve(mcu: &mut Standalone, us: u64, ended: [u32; 3]) {
+fn resolve(mcu: &mut Standalone, irks: u64, ended: [u32; 3]) {
     let start = mcu.cycles();
     mcu.set(START, 1);
-    until(mcu, start + us * US - 1);
+    until(mcu, start + time(irks) - 1);
     assert_eq!(events(mcu), [0; 3]);
-    until(mcu, start + us * US + 1);
+    until(mcu, start + time(irks) + 1);
     assert_eq!(events(mcu), ended);
 }
 
 /// Section 6.2.2: "AAR will use the IRK specified in the register IRK0 to IRK15
 /// starting from IRK0" and "will stop as soon as it has managed to resolve",
 /// and STATUS is "The IRK that was used last time an address was resolved".
-/// Section 6.2.6.1: 1 µs and tAAR for each IRK.
+/// Section 6.2.6.1: tAAR for each IRK.
 #[test]
 fn an_address_is_resolved_with_the_irk_that_made_it() {
     for (count, fitting) in [(1, 0), (4, 0), (4, 2), (16, 15)] {
         let mut mcu = chip(count, Some(fitting));
-        resolve(&mut mcu, 1 + 6 * (u64::from(fitting) + 1), [1, 1, 0]);
+        resolve(&mut mcu, u64::from(fitting) + 1, [1, 1, 0]);
         assert_eq!(mcu.get(STATUS), fitting);
     }
 }
 
-/// Section 6.2.6.1: 8 IRKs take 49 µs.
+/// Section 6.2.6.1: 8 IRKs take up to 49 µs.
 #[test]
 fn an_address_that_no_irk_made_is_not_resolved() {
     let mut mcu = chip(8, None);
     mcu.set(INTENSET, 1 << 2);
-    resolve(&mut mcu, 49, [1, 0, 1]);
+    resolve(&mut mcu, 8, [1, 0, 1]);
     assert!(mcu.requested(15));
 }
 
@@ -93,7 +99,45 @@ fn an_address_that_no_irk_made_is_not_resolved() {
 fn irks_after_the_last_are_not_tried() {
     let mut mcu = chip(4, Some(3));
     mcu.set(NIRK, 3);
-    resolve(&mut mcu, 19, [1, 0, 1]);
+    resolve(&mut mcu, 3, [1, 0, 1]);
+}
+
+/// The document only says that the scratch area has 3 bytes or more. On an
+/// nRF52840-QIAA-D it has the hash of the last IRK, here for the prand
+/// 0x400000 and the IRK 0xF0 to 0xFF, which that chip gave as 0x36E400.
+#[test]
+fn the_scratch_area_has_the_last_hash() {
+    let mut mcu = chip(1, None);
+    let irk: [u8; 16] = std::array::from_fn(|n| 0xF0 + n as u8);
+    bytes_set(&mut mcu, IRKS, &irk);
+    bytes_set(&mut mcu, PACKET, &[0, 0, 0, 0, 0, 0, 0, 0, 0x40]);
+    bytes_set(&mut mcu, SCRATCH, &[0xA5; 4]);
+    resolve(&mut mcu, 1, [1, 0, 1]);
+    assert_eq!(bytes(&mcu, SCRATCH, 4), [0x00, 0xE4, 0x36, 0xA5]);
+}
+
+/// The document has the task STOP "Stop resolving addresses", and no event for
+/// it. On an nRF52840-QIAA-D neither that nor disabling the AAR gives one.
+#[test]
+fn a_stop_and_disabling_end_the_resolution_without_an_event() {
+    for (register, value) in [(STOP, 1), (ENABLE, 0)] {
+        let mut mcu = chip(16, Some(15));
+        mcu.set(START, 1);
+        skip(&mut mcu, 20 * US);
+        mcu.set(register, value);
+        skip(&mut mcu, 100 * US);
+        assert_eq!((events(&mut mcu), mcu.get(STATUS)), ([0; 3], 0));
+        // The ECB has the AES core again, and another resolution its time.
+        ecb::prepare(&mut mcu);
+        mcu.set(ecb::STARTECB, 1);
+        skip(&mut mcu, 500);
+        assert_eq!(ecb::events(&mut mcu), [1, 0]);
+        mcu.set(ENABLE, 3);
+        mcu.set(START, 1);
+        skip(&mut mcu, 20 * US);
+        mcu.set(STOP, 1);
+        resolve(&mut mcu, 16, [1, 1, 0]);
+    }
 }
 
 /// Section 6.7.1: "The ECB will always have lowest priority, and if there is a
@@ -142,7 +186,7 @@ fn a_reset_ends_the_resolution() {
 fn a_stop_of_an_idle_aar_does_nothing() {
     let mut mcu = chip(1, Some(0));
     mcu.set(STOP, 1);
-    resolve(&mut mcu, 7, [1, 1, 0]);
+    resolve(&mut mcu, 1, [1, 1, 0]);
     mcu.set(STOP, 1);
 }
 
@@ -156,11 +200,9 @@ fn what_the_document_leaves_open_is_a_fault() {
         mcu.set(register, value);
         assert!(mcu.try_set(START, 1).is_err(), "{register:#x}");
     }
-    for (register, value) in [(START, 1), (STOP, 1), (ENABLE, 0)] {
-        let mut mcu = chip(4, None);
-        mcu.set(START, 1);
-        assert!(mcu.try_set(register, value).is_err(), "{register:#x}");
-    }
+    let mut mcu = chip(4, None);
+    mcu.set(START, 1);
+    assert!(mcu.try_set(START, 1).is_err(), "before the end");
     for (register, value) in [(AAR + 0x004, 1), (ENABLE, 1), (ENABLE, 2), (STATUS, 0)] {
         let mut mcu = chip(4, None);
         assert!(mcu.try_set(register, value).is_err(), "{register:#x}");

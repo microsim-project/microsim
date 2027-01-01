@@ -8,15 +8,17 @@
 //! # What is a fault
 //!
 //! What the document does not define: a task of one that is not enabled or that
-//! has not ended the one before, disabling one before that, and one that
-//! becomes the other while enabled. So is a STOP before the end, of which the
-//! document does not say what events come and what is in the RAM. One after the
-//! end does nothing.
-// TODO: check on hardware what a STOP and disabling do before the end.
+//! has not ended the one before, and one that becomes the other while enabled.
+//!
+//! So are a STOP of the CCM and disabling it before the end. On an
+//! nRF52840-QIAA-D one during KSGEN did not keep ENDKSGEN from coming, and one
+//! during CRYPT left the packet in the RAM without an ENDCRYPT. A STOP after
+//! the end does nothing.
+// TODO: measure on hardware what a STOP of the CCM does at each time.
 
 use microsim_core::peripheral::task::Cx;
 use microsim_core::peripheral::{BusCx, Reset, Signal};
-use microsim_core::sim::join;
+use microsim_core::sim::{first, join};
 
 use crate::Shared;
 use crate::aar::{self, Resolution};
@@ -56,6 +58,15 @@ pub(crate) enum Operation {
     Crypt(Crypt),
 }
 
+/// When an operation was started.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Started {
+    /// The cycle of its task.
+    pub at: u64,
+    /// How many were started before.
+    number: u64,
+}
+
 #[derive(Clone)]
 pub(crate) struct CcmAar {
     ram: Area,
@@ -70,8 +81,10 @@ pub(crate) struct CcmAar {
     pub scratchptr: u32,
     pub maxpacketsize: u32,
     rateoverride: u32,
-    /// The operation that has not ended, and the cycle of its task.
-    operation: Option<(Operation, u64)>,
+    /// The operation that has not ended.
+    operation: Option<(Operation, Started)>,
+    /// How many were started.
+    count: u64,
     /// The keystream that no packet has used.
     pub keystream: Option<Keystream>,
 }
@@ -91,11 +104,25 @@ impl CcmAar {
             maxpacketsize: 0xFB,
             rateoverride: 0,
             operation: None,
+            count: 0,
             keystream: None,
         }
     }
 
-    fn enable(&mut self, value: u32) -> Result<(), Refused> {
+    /// End the operation without an event, if the AAR has one.
+    fn abort(&mut self, bus: &mut BusCx) -> Result<(), Refused> {
+        if let Some((operation, _)) = &self.operation {
+            if !matches!(operation, Operation::Resolve(_)) {
+                let what = "stopping or disabling the CCM before it has ended";
+                return Err(Refused::Undefined(what));
+            }
+            self.operation = None;
+            bus.shared_mut::<Shared>().aes.is_claimed = false;
+        }
+        Ok(())
+    }
+
+    fn enable(&mut self, value: u32, bus: &mut BusCx) -> Result<(), Refused> {
         let enabled = match value {
             0 => Enabled::Neither,
             2 => Enabled::Ccm,
@@ -105,27 +132,25 @@ impl CcmAar {
         if enabled == self.enabled {
             return Ok(());
         }
-        if self.operation.is_some() {
-            return Err(Refused::Undefined("disabling the CCM or the AAR before it has ended"));
-        }
         if self.enabled != Enabled::Neither && enabled != Enabled::Neither {
             return Err(Refused::Undefined("a CCM that becomes an AAR, or the other way round"));
         }
+        self.abort(bus)?;
         self.enabled = enabled;
         self.keystream = None;
         Ok(())
     }
 
     /// The operation that `task` begins, if it begins one.
-    fn operation(&mut self, task: u32) -> Result<Option<Operation>, Refused> {
+    fn operation(&mut self, task: u32, bus: &mut BusCx) -> Result<Option<Operation>, Refused> {
         Ok(Some(match (self.enabled, task) {
             (Enabled::Neither, _) => {
                 return Err(Refused::Undefined("a task of a CCM or an AAR that is not enabled"));
             }
-            (_, STOP) if self.operation.is_some() => {
-                return Err(Refused::Undefined("a STOP of the CCM or the AAR before it has ended"));
+            (_, STOP) => {
+                self.abort(bus)?;
+                return Ok(None);
             }
-            (_, STOP) => return Ok(None),
             (Enabled::Ccm, ccm::RATEOVERRIDE) => {
                 return Err(Refused::Unmodelled("the CCM's RATEOVERRIDE"));
             }
@@ -144,8 +169,9 @@ impl Model for CcmAar {
     const SHORTS: &'static [Short] = &[(0, ccm::ENDKSGEN, ccm::CRYPT)];
 
     fn task(&mut self, task: u32, io: &mut Io) -> Result<(), Refused> {
-        let Some(operation) = self.operation(task)? else { return Ok(()) };
-        self.operation = Some((operation, io.bus.cycle));
+        let Some(operation) = self.operation(task, io.bus)? else { return Ok(()) };
+        self.operation = Some((operation, Started { at: io.bus.cycle, number: self.count }));
+        self.count += 1;
         io.bus.shared_mut::<Shared>().aes.is_claimed = true;
         // An encryption of the ECB is aborted.
         io.bus.peripheral_signal(self.ecb, Signal { number: WAKE, data: [self.ecb, 0] });
@@ -167,12 +193,12 @@ impl Model for CcmAar {
         })
     }
 
-    fn write(&mut self, offset: u32, value: u32, _: &mut Io) -> Result<(), Refused> {
+    fn write(&mut self, offset: u32, value: u32, io: &mut Io) -> Result<(), Refused> {
         match offset {
             STATUS => {
                 return Err(Refused::Undefined("a write of a status, which can only be read"));
             }
-            ENABLE => self.enable(value)?,
+            ENABLE => self.enable(value, io.bus)?,
             NIRK_MODE => self.nirk_mode = value,
             IRKPTR_CNFPTR => self.irkptr_cnfptr = value,
             INPTR => self.inptr = value,
@@ -207,15 +233,29 @@ pub(crate) async fn run(cx: CcmAarCx) {
 
 async fn operations_run(cx: &CcmAarCx) {
     loop {
-        let Some((operation, start)) = cx.regs(|block| block.model.operation) else {
+        let Some((operation, started)) = cx.regs(|block| block.model.operation) else {
             cx.written().await;
             continue;
         };
         match operation {
-            Operation::Resolve(resolution) => aar::resolve(cx, resolution, start).await,
-            Operation::Generate(generation) => ccm::generate(cx, generation, start).await,
-            Operation::Crypt(crypt) => ccm::crypt(cx, crypt, start).await,
+            Operation::Resolve(resolution) => aar::resolve(cx, resolution, started).await,
+            Operation::Generate(generation) => ccm::generate(cx, generation, started.at).await,
+            Operation::Crypt(crypt) => ccm::crypt(cx, crypt, started.at).await,
         }
+    }
+}
+
+/// Wait for `cycle`. Returns whether the operation that `started` goes on until
+/// then.
+pub(crate) async fn lasts(cx: &CcmAarCx, started: Started, cycle: u64) -> bool {
+    loop {
+        if cx.regs(|block| block.model.operation.is_none_or(|(_, running)| running != started)) {
+            return false;
+        }
+        if cx.now() >= cycle {
+            return true;
+        }
+        first([cx.until(cycle), cx.written()]).await;
     }
 }
 

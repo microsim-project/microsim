@@ -23,8 +23,9 @@ const RESULT: [u8; 16] = [
     0x69, 0xC4, 0xE0, 0xD8, 0x6A, 0x7B, 0x04, 0x30, 0xD8, 0xCD, 0xB7, 0x80, 0x70, 0xB4, 0xC5, 0x5A,
 ];
 
-/// tECB in cycles, rounded up: 7.2 µs (section 6.7.5.1).
-const T_ECB: u64 = 461;
+/// tECB in cycles: at most 7.2 µs (section 6.7.5.1), and 6.3 µs on an
+/// nRF52840-QIAA-D.
+const T_ECB: u64 = 404;
 
 /// Give the ECB the key and the cleartext of the example.
 pub fn prepare(mcu: &mut Standalone) {
@@ -115,17 +116,18 @@ fn a_stop_does_nothing_without_an_encryption() {
 
 /// Section 6.7.4.1: "If a crypto operation is already running in the AES core,
 /// the STARTECB task will not start a new encryption and an ERRORECB event will
-/// be triggered."
+/// be triggered." On an nRF52840-QIAA-D there is no ERRORECB if that is the
+/// ECB's own.
 #[test]
-fn a_second_start_is_an_error_and_leaves_the_first_running() {
+fn a_second_start_leaves_the_first_running() {
     let mut mcu = chip();
     let start = mcu.cycles();
     mcu.set(STARTECB, 1);
     skip(&mut mcu, T_ECB / 2);
     mcu.set(STARTECB, 1);
-    assert_eq!(events(&mut mcu), [0, 1]);
+    assert_eq!(events(&mut mcu), [0, 0]);
     until(&mut mcu, start + T_ECB + 1);
-    assert_eq!(events(&mut mcu), [1, 1]);
+    assert_eq!(events(&mut mcu), [1, 0]);
     assert_eq!(bytes(&mcu, CIPHERTEXT, 16), RESULT);
 }
 

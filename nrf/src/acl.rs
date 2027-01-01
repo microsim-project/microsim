@@ -5,8 +5,9 @@
 //! model has this one.
 //!
 //! A write to a protected region is a fault here, where the chip has a bus
-//! fault. So is an erase of one, of which the document does not say how the
-//! core is told. Protection from reads has no model, and faults.
+//! fault. So is an erase of one. On an nRF52840-QIAA-D that is a bus fault too,
+//! an imprecise one (IMPRECISERR of BFSR), and the page stays as it was.
+//! Protection from reads has no model, and faults.
 
 use microsim_core::PeripheralFault;
 
