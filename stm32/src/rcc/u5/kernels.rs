@@ -1,14 +1,17 @@
 //! The kernel clocks that RCC_CCIPR1 to RCC_CCIPR3 of the STM32U5 select.
 //!
 //! They are for the U(S)ARTs, LPUART1, the SPIs, the I2Cs, the OCTOSPI, the
-//! FDCAN, the SDMMC and the LPTIMs: RM0456 rev 7 sections 11.8.46 to 11.8.48.
+//! FDCAN, the SDMMC, the SAI and the LPTIMs: RM0456 rev 7 sections 11.8.46 to
+//! 11.8.48.
 //!
-//! Each but the OCTOSPI, the FDCAN, the SDMMC and the LPTIMs runs from the PCLK
-//! of its APB, SYSCLK, the HSI16, and the LSE or MSIK. The OCTOSPI runs from
+//! Each but the last five runs from the PCLK of its APB, SYSCLK, the HSI16, and
+//! the LSE or MSIK. The OCTOSPI runs from
 //! SYSCLK, MSIK, or the output Q of PLL1 or PLL2, and the FDCAN from the HSE,
 //! the output Q of PLL1 or the output P of PLL2. The SDMMC runs from the output
 //! P of PLL1 or from ICLK, which is the HSI48, MSIK, or the output Q of PLL1 or
-//! PLL2 in turn.
+//! PLL2 in turn. The SAI runs from the output P of a PLL or from the HSI16. The
+//! clock on the pin AUDIOCLK, which it can have too, has no model, and is never
+//! ready.
 //!
 //! A peripheral may be clocked in RCC only while the clock it is on is ready,
 //! and while it is, that clock may not be switched off or change its frequency,
@@ -76,6 +79,9 @@ pub enum Source {
     Pll2Q,
     /// The output P of PLL2.
     Pll2P,
+    Pll3P,
+    /// The clock on the pin AUDIOCLK, which has no model.
+    Audioclk,
     /// The output R of PLL2.
     Pll2R,
     Hse,
@@ -88,6 +94,8 @@ const LPTIM: &[Source] = &[Source::Msik, Source::Lsi, Source::Hsi16, Source::Lse
 const LPTIM_ON_PCLK: &[Source] = &[Source::Pclk, Source::Lsi, Source::Hsi16, Source::Lse];
 const OCTOSPI: &[Source] = &[Source::Sysclk, Source::Msik, Source::Pll1Q, Source::Pll2Q];
 const FDCAN: &[Source] = &[Source::Hse, Source::Pll1Q, Source::Pll2P];
+const SAI: &[Source] =
+    &[Source::Pll2P, Source::Pll3P, Source::Pll1P, Source::Audioclk, Source::Hsi16];
 const SDMMC: &[Source] = &[Source::Iclk, Source::Pll1P];
 const LPUART: &[Source] = &[Source::Pclk, Source::Sysclk, Source::Hsi16, Source::Lse, Source::Msik];
 
@@ -122,6 +130,7 @@ const SELECTIONS: &[Selection] = &[
     selection("SPI1", 0, 0b11 << 20, WITH_MSIK),
     selection("FDCAN1", 0, 0b11 << 24, FDCAN),
     selection("OCTOSPI1", 1, 0b11 << 20, OCTOSPI),
+    selection("SAI1", 1, 0b111 << 5, SAI),
     selection("SDMMC1", 1, 1 << 14, SDMMC),
     selection("LPUART1", 2, 0b111, LPUART),
     selection("SPI3", 2, 0b11 << 3, WITH_MSIK),
@@ -203,7 +212,9 @@ pub fn counted(source: Source, now: Time, shared: &Shared) -> Option<&Oscillator
         | Source::Pll1P
         | Source::Pll1Q
         | Source::Pll2Q
-        | Source::Pll2P => None,
+        | Source::Pll2P
+        | Source::Pll3P
+        | Source::Audioclk => None,
     }
 }
 
@@ -302,7 +313,8 @@ impl Ready<'_> {
             Source::Msik => self.msik?,
             Source::Hse => self.hse?,
             Source::Hsi48 => self.hsi48?,
-            Source::Pll1P | Source::Pll1Q | Source::Pll2Q | Source::Pll2P => {
+            Source::Audioclk => return None,
+            Source::Pll1P | Source::Pll1Q | Source::Pll2Q | Source::Pll2P | Source::Pll3P => {
                 &self.plls.iter().find(|(output, _)| *output == source)?.1
             }
             Source::Lsi | Source::Pll2R => {

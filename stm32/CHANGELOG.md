@@ -295,6 +295,11 @@ What changes for users of `microsim-stm32`.
   loop-back modes, the transceiver delay compensation, the timestamp and timeout
   counters and its interrupts. FDCAN1SEL selects its kernel clock. Timestamps
   can come from TIM3, and TX in FDCAN_TEST puts a level on the pin.
+- STM32U545: SAI1 has a model. Each of its blocks sends or receives I2S, the
+  justified formats, TDM and PCM, as a master or a slave, with MCLK, the
+  synchronous mode, mono, mute, TRIS, its flags, the interrupt and the requests
+  of the GPDMA. SAI1SEL selects its kernel clock. SPDIF, AC'97, companding, the
+  PDM interface and the pin AUDIOCLK are faults.
 - STM32U545: the system memory has TS_CAL1, TS_CAL2 and VREFINT_CAL.
 - STM32U545: the backup SRAM, which takes writes with DBP set. A backup domain
   reset erases it, and Standby keeps it with PWR_BDCR1's BREN or PWR_CR1's RRSB1

@@ -17,8 +17,8 @@ use crate::{
     Constructor, Context, Description, Direction, Error, Family, Model, ModelledRegister,
     PeripheralDescription, adc, aes, backup_sram, comp, cordic, crc, crs, dac, dbg, dcache, dlyb,
     dma, exti, fdcan, flash, fmac, gate, gpio, gtzc, hash, hsi, i2c, icache, iwdg, lpgpio, lptim,
-    octospi, opamp, otfdec, pka, pwr, ramcfg, rcc, reset, rng, rtc, saes, sdmmc, signature, spi,
-    syscfg, tamp, timer, usart, usb, vrefbuf, wwdg,
+    octospi, opamp, otfdec, pka, pwr, ramcfg, rcc, reset, rng, rtc, saes, sai, sdmmc, signature,
+    spi, syscfg, tamp, timer, usart, usb, vrefbuf, wwdg,
 };
 
 /// The family file.
@@ -153,6 +153,7 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
         "icache" => (icache::add, icache::REGISTERS),
         "iwdg" => (iwdg::u5::add, iwdg::REGISTERS),
         "octospi" => (octospi::add, octospi::REGISTERS),
+        "sai" => (sai::add, sai::REGISTERS),
         "sdmmc" => (sdmmc::add, sdmmc::REGISTERS),
         "opamp" => (opamp::add, opamp::REGISTERS),
         "otfdec" => (otfdec::add, otfdec::REGISTERS),
@@ -194,6 +195,7 @@ fn extras(kind: &str) -> Extras {
         "lpgpio" => (&[], lpgpio::SIGNALS),
         "lptim" => (&[], lptim::u5::SIGNALS),
         "octospi" => (&[], octospi::SIGNALS),
+        "sai" => (&[], sai::SIGNALS),
         "sdmmc" => (&[], sdmmc::SIGNALS),
         "rcc" => (&[], &[("MCO", Direction::Out)]),
         "spi" => (&[], spi::u5::SIGNALS),

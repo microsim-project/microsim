@@ -495,13 +495,13 @@ fn the_reset_of_every_peripheral_by_the_hal_is_taken() {
 }
 
 /// RM0456 rev 7 sections 11.8.46 to 11.8.48: the fields of the peripherals that
-/// the STM32U545 has. RNGSEL is 1, as 3 is reserved, and ADCDACSEL 5, as 6 and
-/// 7 are.
+/// the STM32U545 has. RNGSEL is 1, as 3 is reserved, SAI1SEL 4, as 5 to 7 are,
+/// and ADCDACSEL 5, as 6 and 7 are.
 #[test]
 fn the_kernel_clock_registers_keep_the_fields_of_the_chip() {
     let mut mcu = chip();
     for (offset, bits) in
-        [(reg::CCIPR1, 0xEE00_0000), (reg::CCIPR2, 0x0030_58E7), (reg::CCIPR3, 0x0007_D000)]
+        [(reg::CCIPR1, 0xEE00_0000), (reg::CCIPR2, 0x0030_5887), (reg::CCIPR3, 0x0007_D000)]
     {
         write(&mut mcu, offset, bits).unwrap();
         assert_eq!(read(&mut mcu, offset), bits);

@@ -10,7 +10,7 @@ use super::super::backup::{LSEON, LSESYSEN, LSION};
 use super::super::hse_tests::{range_set, with_crystal};
 use super::super::pll::{FROM_MSIS, PEN, QEN, REN};
 use super::super::tests::{chip, pass, read, refusal, write};
-use super::super::{HSEON, HSION, MSIKON, MSIRGSEL, PLL1ON, PLL2ON, reg};
+use super::super::{HSEON, HSION, MSIKON, MSIRGSEL, PLL1ON, PLL2ON, PLL3ON, reg};
 use super::*;
 use crate::stm32u545::Standalone;
 use crate::testing::crystal_place;
@@ -91,8 +91,8 @@ pub fn select(mcu: &mut Standalone, enable: (u32, u32), offset: u32, field: u32,
     write(mcu, enable.0, enables | enable.1).unwrap();
 }
 
-/// Every value of every field reads back, but for LPUART1SEL's 101 to 111
-/// and FDCAN1SEL's 11, which are reserved.
+/// Every value of every field reads back, but for LPUART1SEL's and SAI1SEL's
+/// 101 to 111 and FDCAN1SEL's 11, which are reserved.
 #[test]
 fn the_selections_read_back() {
     let mut mcu = chip();
@@ -105,7 +105,7 @@ fn the_selections_read_back() {
                 write(&mut mcu, offset, bits).unwrap();
                 assert_eq!(read(&mut mcu, offset), bits, "{}", selection.peripheral);
             } else {
-                assert!(matches!(selection.peripheral, "FDCAN1" | "LPUART1"));
+                assert!(matches!(selection.peripheral, "FDCAN1" | "LPUART1" | "SAI1"));
                 assert_eq!(write(&mut mcu, offset, bits), refusal(RESERVED));
             }
         }
@@ -243,4 +243,39 @@ fn sysclk_has_edges_between_those_of_hclk() {
     for (ns, edge) in [(0, 0), (1, 1), (250, 1), (251, 2), (999, 4), (1000, 4), (1751, 8)] {
         assert_eq!(sysclk.edge_at_or_after(Time::from_ns(ns), &cx), edge, "{ns}");
     }
+}
+
+/// RM0456 rev 7 section 11.8.47: SAI1SEL selects the output P of PLL2, PLL3 or
+/// PLL1, the clock on AUDIOCLK, or the HSI16.
+#[test]
+fn the_sai_runs_from_a_pll_or_the_hsi16() {
+    const SAI1EN: u32 = 1 << 21;
+    for (value, cfgr, divr, on) in [
+        (0b000, reg::PLL2CFGR, reg::PLL2DIVR, PLL2ON),
+        (0b001, reg::PLL3CFGR, reg::PLL3DIVR, PLL3ON),
+        (0b010, reg::PLL1CFGR, reg::PLL1DIVR, PLL1ON),
+    ] {
+        let mut mcu = chip();
+        write(&mut mcu, reg::AHB3ENR, 1 << 31 | 1 << 2).unwrap();
+        range_set(&mut mcu, 1);
+        write(&mut mcu, reg::CCIPR2, value << 5).unwrap();
+        write(&mut mcu, cfgr, FROM_MSIS | PEN).unwrap();
+        // 4 MHz times 43 over 14: 12.286 MHz.
+        write(&mut mcu, divr, 13 << 9 | 42).unwrap();
+        assert_eq!(write(&mut mcu, APB2ENR, SAI1EN), refusal(NOT_READY));
+        let cr = read(&mut mcu, reg::CR);
+        write(&mut mcu, reg::CR, cr | on).unwrap();
+        pass(&mut mcu, Time::from_us(100));
+        write(&mut mcu, APB2ENR, SAI1EN).unwrap();
+        // The output cannot go while it clocks the SAI.
+        assert!(write(&mut mcu, cfgr, FROM_MSIS).is_err());
+        write(&mut mcu, APB2ENR, 0).unwrap();
+        write(&mut mcu, cfgr, FROM_MSIS).unwrap();
+    }
+    let mut mcu = chip();
+    write(&mut mcu, reg::CCIPR2, 0b011 << 5).unwrap();
+    assert_eq!(write(&mut mcu, APB2ENR, SAI1EN), refusal(NOT_READY));
+    hsi16_start(&mut mcu);
+    write(&mut mcu, reg::CCIPR2, 0b100 << 5).unwrap();
+    write(&mut mcu, APB2ENR, SAI1EN).unwrap();
 }

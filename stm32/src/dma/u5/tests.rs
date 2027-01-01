@@ -667,6 +667,7 @@ fn the_requests_have_the_numbers_of_the_manual() {
         (18, "i2c3_rx i2c3_tx i2c3_evc i2c4_rx i2c4_tx i2c4_evc"),
         (24, "usart1_rx usart1_tx"),
         (28, "usart3_rx usart3_tx uart4_rx uart4_tx uart5_rx uart5_tx lpuart1_rx lpuart1_tx"),
+        (36, "sai1_a sai1_b"),
         (40, "octospi1_dma"),
         (42, "tim1_cc1 tim1_cc2 tim1_cc3 tim1_cc4 tim1_upd tim1_trg tim1_com"),
         (49, "tim8_cc1 tim8_cc2 tim8_cc3 tim8_cc4 tim8_upd tim8_trg tim8_com"),

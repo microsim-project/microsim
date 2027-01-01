@@ -24,9 +24,9 @@
 //! have no data, if it loads a next one (sections 17.4.5 to 17.4.9).
 //!
 //! A burst at the peripheral waits for the request that REQSEL selects, or for
-//! none with SWREQ. The U(S)ARTs, LPUART1, the SPIs, the I2Cs, the timers and
-//! LPTIM1 to LPTIM3 and the DAC make requests. An update event of an LPTIM
-//! requests a whole block, with BREQ (sections 17.3.4 and 18.3.4).
+//! none with SWREQ. The U(S)ARTs, LPUART1, the SPIs, the I2Cs, the SAI, the
+//! timers, LPTIM1 to LPTIM3 and the DAC make requests. An update event of an
+//! LPTIM requests a whole block, with BREQ (sections 17.3.4 and 18.3.4).
 //!
 //! TRIGSEL selects a trigger that a block, an item, a link transfer or a burst
 //! waits for. It is the pin that EXTI has on one of its first lines, an alarm
@@ -352,6 +352,8 @@ const GPDMA_REQUESTS: Requests = &[
     (33, "UART5", "TX"),
     (34, "LPUART1", "RX"),
     (35, "LPUART1", "TX"),
+    (36, "SAI1", "A"),
+    (37, "SAI1", "B"),
     (40, "OCTOSPI1", "DR"),
     (42, "TIM1", "CH1"),
     (43, "TIM1", "CH2"),

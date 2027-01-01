@@ -217,6 +217,9 @@ pub mod rng;
 pub mod saes;
 #[doc(hidden)]
 #[cfg(feature = "stm32u5")]
+pub mod sai;
+#[doc(hidden)]
+#[cfg(feature = "stm32u5")]
 pub mod sdmmc;
 #[doc(hidden)]
 pub mod signature;

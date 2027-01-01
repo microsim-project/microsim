@@ -1704,6 +1704,7 @@ mod monitor;
 mod nrst;
 mod octospi;
 mod opamp;
+mod sai;
 mod sdmmc;
 mod serial;
 mod spi;

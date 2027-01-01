@@ -239,7 +239,7 @@ pub fn what(fault: Fault) -> String {
 }
 
 /// The kind of the finding that stopped the run, and what it says.
-fn finding(fault: Fault) -> (FindingKind, String) {
+pub fn finding(fault: Fault) -> (FindingKind, String) {
     match fault {
         Fault::Component { fault: ComponentFault::Finding { kind, by, .. }, .. } => {
             (kind, by.to_string())
