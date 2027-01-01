@@ -9,7 +9,7 @@ use microsim_core::peripheral::{BusCx, MemoryMapped, PeekCx, Peripheral, Reset};
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
 use microsim_core::sim::{self, Sim, Stop, Time};
 use microsim_core::{Component, ComponentFault, Fault, FindingKind, PeripheralFault};
-use microsim_loader::{EM_RISCV, elf_parse};
+use microsim_loader::{EM_RISCV, Segment, elf_parse};
 
 use super::{Builder, Describe, Mcu, Standalone, mcu};
 use crate::Size;
@@ -19,6 +19,7 @@ const RAM: u32 = 0x3FC8_0000;
 const LED: u32 = 0x6000_0000;
 const SLOW: u32 = 0x6000_1000;
 const TIMER: u32 = 0x6000_2000;
+const RESTART: u32 = 0x6000_3000;
 /// The window of the flash that answers as a peripheral.
 const WINDOW: u32 = 0x4300_0000;
 
@@ -140,6 +141,48 @@ async fn time(cx: Cx<TimerRegs>) {
     }
 }
 
+/// Resets the core alone the written number of cycles after the write, or at
+/// once. A read reads how many writes there were.
+#[derive(Clone, Default)]
+struct RestartRegs {
+    after: Option<u64>,
+    writes: u32,
+}
+
+impl MemoryMapped for RestartRegs {
+    fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
+        Ok(self.writes)
+    }
+
+    fn write(
+        &mut self,
+        _: u32,
+        _: Size,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
+        self.writes += 1;
+        match value {
+            0 => cx.core_restart(0),
+            cycles => self.after = Some(cycles.into()),
+        }
+        Ok(())
+    }
+}
+
+impl Registers for RestartRegs {}
+
+async fn restart(cx: Cx<RestartRegs>) {
+    loop {
+        let Some(cycles) = cx.regs(|regs| regs.after.take()) else {
+            cx.written().await;
+            continue;
+        };
+        cx.clocks(cycles).await;
+        cx.access(|_, bus| bus.core_restart(0));
+    }
+}
+
 /// The program in the window: `li a2, 5` and `jr ra`.
 const WINDOW_CODE: [u32; 2] = [0x0050_0613, 0x0000_8067];
 
@@ -233,6 +276,8 @@ fn chip_of(mut builder: Builder, elf: &[u8], ticks: bool) -> (Standalone, NetId)
         builder.peripheral("LED", LED, LED + 3, Led { driver });
         builder.peripheral("SLOW", SLOW, SLOW + 3, Async::new(SlowRegs, answer_slowly));
         builder.peripheral("TIMER", TIMER, TIMER + 3, Async::new(TimerRegs::default(), time));
+        let restarts = Async::new(RestartRegs::default(), restart);
+        builder.peripheral("RESTART", RESTART, RESTART + 3, restarts);
         let window = Async::new(WindowRegs::default(), fill);
         builder.peripheral("WINDOW", WINDOW, WINDOW + 7, window);
         if ticks {
@@ -288,6 +333,35 @@ fn an_instruction_waits_for_a_peripheral_that_answers_later() {
 }
 
 /// A fetch from a peripheral waits for the word, and then starts again.
+/// A peripheral resets the core and nothing else, by the core's own write or
+/// while it goes round in a loop: the peripheral keeps its count.
+#[test]
+fn a_peripheral_resets_the_core_alone() {
+    for after in [0, 50] {
+        let (mut mcu, led) = chip(asm!(
+            "
+            lui a0, 0x60003
+            lw a1, 0(a0)
+            bnez a1, 1f
+            li a2, 1
+            lui a3, 0x60000
+            sw a2, 0(a3)
+            lui a3, 0x3FC80
+            lw a2, 0(a3)
+            sw a2, 0(a0)
+            j .
+            1: j .
+            "
+        ));
+        mcu.load(&[Segment { addr: RAM, data: vec![after, 0, 0, 0] }]).unwrap();
+        assert_eq!(mcu.run(1_000), Ok(Stop::Halted));
+        assert_eq!(mcu.cpu.x(A1), 1);
+        // The registers of the CPU are those of its reset.
+        assert_eq!(mcu.cpu.x(A2), 0);
+        assert_eq!(mcu.nets().level(led), Level::High);
+    }
+}
+
 #[test]
 fn code_runs_from_a_peripheral() {
     let (mut mcu, _) = chip(asm!(

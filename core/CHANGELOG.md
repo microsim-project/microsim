@@ -23,6 +23,8 @@ What changes for users of `microsim-core`.
   `BusCx::core_reset` holds one in reset alone. `BusCx::core_release_with` lets
   it out with a vector table, for a core that takes `Core::reset_with`, and
   `Builder::second_config` has it differ from the first.
+- `BusCx::core_restart` has a peripheral reset a core alone, also that of a chip
+  with a single core.
 - Breaking: `Step` has the new variant `Paused`, with which an instruction of
   several accesses lets the other core go in between, and `sim::Cpu::step` takes
   the time until which nothing else happens.

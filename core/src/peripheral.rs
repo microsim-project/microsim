@@ -142,9 +142,12 @@ struct Asked {
     fault: Option<PeripheralFault>,
 }
 
-/// What happens to the reset of one core of a chip with two.
+/// What happens to the reset of one core alone. That of a chip with one core
+/// only restarts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CoreReset {
+    /// Reset it, to start again at once.
+    Restart,
     Hold,
     Release,
     /// Let it out, to start as the vector table at this address says.
@@ -978,6 +981,15 @@ impl<'a> BusCx<'a> {
     pub fn core_reset(&mut self, core: usize, on: bool) {
         let reset = if on { CoreReset::Hold } else { CoreReset::Release };
         self.asked().core_resets.push((core, reset));
+    }
+
+    /// Reset `core` alone, which starts again at once, as a chip's reset logic
+    /// does that resets its CPU and nothing else: at `cx.cycle`, once the
+    /// access or poll is over. Memory and the peripherals stay as they are. The
+    /// instruction that the core was in is abandoned. A core that is held in
+    /// reset stays so. The chip may have a single core.
+    pub fn core_restart(&mut self, core: usize) {
+        self.asked().core_resets.push((core, CoreReset::Restart));
     }
 
     /// Let `core` out of reset, as [`BusCx::core_reset`] does, to start with

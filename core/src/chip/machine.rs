@@ -8,7 +8,7 @@ use microsim_loader::{LoadError, Segment};
 use super::outage::PowerSwitch;
 use super::power::{power, supplies_watch, wire_own_supplies};
 use super::speed::SpeedCheck;
-use super::{BuildError, Chip, Core, Io, IoAccess, Memory, NoSuchPad, Request, Step};
+use super::{BuildError, Chip, Core, ForCore, Io, IoAccess, Memory, NoSuchPad, Request, Step};
 use crate::fault::{ComponentFault, Fault};
 use crate::finding::Finding;
 use crate::lines::Lines;
@@ -468,9 +468,10 @@ impl<C: Core> Machine<C> {
     fn resets_follow(&mut self, asked: usize) -> bool {
         let reset = self.chip_reset_follow();
         if self.second.is_none() {
-            let alone = self.chip.for_cores.iter_mut().all(|core| core.reset.take().is_none());
-            assert!(alone, "a peripheral resets one core of a chip that does not have two");
-            return reset;
+            let restarts =
+                |core: &ForCore| matches!(core.reset, None | Some((_, CoreReset::Restart)));
+            let restarts = self.chip.for_cores.iter().all(restarts);
+            assert!(restarts, "a peripheral holds one core of a chip that does not have two");
         }
         self.core_resets_follow(asked) || reset
     }
@@ -500,13 +501,24 @@ impl<C: Core> Machine<C> {
         true
     }
 
-    /// Hold the cores in reset that a peripheral says to, and let out others.
+    /// Hold the cores in reset that a peripheral says to, let out others and
+    /// restart others.
     /// Whether that ended the instruction of the core numbered `asked`.
     fn core_resets_follow(&mut self, asked: usize) -> bool {
         let mut ended = false;
         for core in 0..self.core_count() {
             let Some((cycle, reset)) = self.chip.for_cores[core].reset.take() else { continue };
-            if reset == CoreReset::Hold {
+            if reset == CoreReset::Restart {
+                if self.progress(core).state == State::Held {
+                    continue;
+                }
+                self.chip.instruction_abandon(core);
+                self.instruction_abandon(core);
+                let (cpu, _) = part(&mut self.cpu, &mut self.progress, &mut self.second, core);
+                cpu.skip_until(cycle.max(cpu.now()));
+                cpu.reset(&mut self.mem);
+                ended |= core == asked;
+            } else if reset == CoreReset::Hold {
                 self.chip.instruction_abandon(core);
                 self.instruction_abandon(core);
                 self.part(core).1.state = State::Held;

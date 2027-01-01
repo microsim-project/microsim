@@ -51,6 +51,8 @@ const OTHER_SLOW: u32 = OTHER + 0x4;
 /// Registers whose writes hide line 1 from core 1, and nothing.
 const HIDE: u32 = DEV + 0x30;
 const SHOW: u32 = DEV + 0x34;
+/// Writing resets the second core, which starts again at once.
+const RESTART: u32 = DEV + 0x3C;
 
 const SLOW_DELAY: u64 = 10;
 const HALT_CYCLES: u64 = 4;
@@ -90,6 +92,7 @@ impl MemoryMapped for Dev {
         match addr {
             HOLD => cx.core_reset(1, true),
             RELEASE => cx.core_reset(1, false),
+            RESTART => cx.core_restart(1),
             RELEASE_WITH => cx.core_release_with(1, TABLE),
             RELEASE_WITHOUT => cx.core_release_with(1, toy::NO_TABLE),
             HIDE => cx.core_lines_hide(1, Lines::line(1)),
@@ -415,6 +418,26 @@ fn a_core_held_in_reset_abandons_its_instruction() {
     run_out(&mut chip);
     assert_eq!(chip.core(1).done, [(21 + SLOW_DELAY, Done::Read(7))]);
     assert_eq!(chip.core(0).done, []);
+}
+
+/// The second core waits for an answer when it is reset. It starts again at
+/// once, and the first goes on.
+#[test]
+fn a_core_that_is_reset_alone_starts_again_at_once() {
+    let first = [Op::Run(3), Op::Write(RESTART), Op::Read(CORE)];
+    let mut chip = chip(&first, running(&[Op::Read(OTHER_SLOW)]), None);
+    run_out(&mut chip);
+    // The answer to the abandoned access goes to nobody, and the next after it.
+    assert_eq!(chip.core(1).done, [(2 * SLOW_DELAY, Done::Read(7))]);
+    assert_eq!(chip.core(0).done, [(4, Done::Read(0))]);
+}
+
+#[test]
+fn a_core_that_is_held_in_reset_is_not_started_by_a_reset_of_it_alone() {
+    let first = [Op::Write(RESTART), Op::Run(9)];
+    let mut chip = chip(&first, held(&[Op::Read(CORE)]), None);
+    run_out(&mut chip);
+    assert_eq!(chip.core(1).done, []);
 }
 
 #[test]
