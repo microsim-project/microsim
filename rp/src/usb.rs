@@ -1095,6 +1095,7 @@ impl MemoryMapped for Controller {
         let Some(span) = self.span(address, size) else {
             return self.usb.read(address, size, cx);
         };
+        self.usb.clock_check(cx)?;
         self.reset_check(cx)?;
         cx.shared::<Shared>().accesses.count(address);
         let bytes = self.dpsram[span].iter().rev();
@@ -1111,6 +1112,7 @@ impl MemoryMapped for Controller {
         let Some(span) = self.span(address, size) else {
             return self.usb.write(address, size, value, cx);
         };
+        self.usb.clock_check(cx)?;
         self.reset_check(cx)?;
         cx.shared::<Shared>().accesses.count(address);
         let register = span.start & !3;

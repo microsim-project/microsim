@@ -69,7 +69,9 @@ use std::sync::OnceLock;
 
 use microsim_arm::mcu::{Builder, Describe};
 pub use microsim_arm::mcu::{Mcu, Standalone};
-use microsim_core::chip::{BuildError, NoSuchPad, SecondCore, SupplyPin, Wiring, oscillator};
+use microsim_core::chip::{
+    BuildError, DomainId, NoSuchPad, SecondCore, SupplyPin, Wiring, oscillator,
+};
 pub use microsim_core::param::Param;
 use microsim_core::param::{Parameter, Params};
 use microsim_core::part::SetupError;
@@ -84,6 +86,7 @@ use crate::adc::{self, Adc};
 use crate::bus::{Block, Bus, Modelled, Names, Unmodelled, check};
 use crate::busctrl::{self, Busctrl};
 use crate::chip_reset::{self, ChipReset};
+use crate::clocks::gates::{self, Gated, To};
 use crate::clocks::{self, Clocks};
 use crate::dma::{self, Dma};
 use crate::dreq::Dreq;
@@ -356,6 +359,7 @@ fn error<T>(why: impl Into<String>) -> Result<T, BuildError> {
 struct Rules {
     names: Names,
     reset: Option<u32>,
+    gate: gates::Mask,
     /// The numbers of the peripheral's interrupts, in the order of its
     /// description.
     interrupts: Vec<u32>,
@@ -402,8 +406,11 @@ struct Context<'a, 'b> {
     regulator: chip_reset::Output,
     /// REVISION of CHIP_ID, by which the errata differ.
     chip_version: u32,
-    /// The peripherals that `clk_peri` clocks.
-    on_clk_peri: Vec<PeripheralId>,
+    /// The peripherals that `clk_peri` clocks, and which each is.
+    on_clk_peri: Vec<(To, PeripheralId)>,
+    /// The peripherals that stand still without `clk_sys`, with the gate
+    /// and the address of each.
+    on_clk_sys: Vec<(gates::Mask, PeripheralId, u32)>,
     /// The nets of [`USB`].
     usb: [NetId; 2],
     /// The start and the size of the USB controller's DPSRAM.
@@ -423,7 +430,7 @@ struct Context<'a, 'b> {
 
 /// The registers `B` as they are after reset, on the bus.
 fn bus<B: Block + Default>(rules: Rules) -> Bus<B> {
-    Bus { block: B::default(), names: rules.names, reset: rules.reset }
+    Bus { block: B::default(), names: rules.names, reset: rules.reset, gate: rules.gate }
 }
 
 /// Add a peripheral with the registers `B`.
@@ -434,25 +441,40 @@ fn add<B: Block + Default>(cx: &mut Context, name: &str, range: (u32, u32), rule
 /// Add the watchdog.
 fn watchdog_add(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
     let block = Watchdog::new(&watchdog::RP2040);
-    let watchdog = Bus { block, names: rules.names, reset: rules.reset };
+    let watchdog = Bus { block, names: rules.names, reset: rules.reset, gate: rules.gate };
     cx.builder.peripheral(name, range.0, range.1, watchdog);
 }
 
 /// Add the power-on state machine.
 fn psm_add(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
-    let block = Bus { block: Psm::new(&psm::RP2040), names: rules.names, reset: rules.reset };
+    let block = Bus {
+        block: Psm::new(&psm::RP2040),
+        names: rules.names,
+        reset: rules.reset,
+        gate: rules.gate,
+    };
     cx.builder.peripheral(name, range.0, range.1, block);
 }
 
 /// Add the ring oscillator.
 fn rosc_add(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
-    let block = Bus { block: Rosc::new(&rosc::RP2040, 0), names: rules.names, reset: rules.reset };
+    let block = Bus {
+        block: Rosc::new(&rosc::RP2040, 0),
+        names: rules.names,
+        reset: rules.reset,
+        gate: rules.gate,
+    };
     cx.builder.peripheral(name, range.0, range.1, block);
 }
 
 /// Add the crystal oscillator.
 fn xosc_add(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
-    let block = Bus { block: Xosc::new(&xosc::RP2040), names: rules.names, reset: rules.reset };
+    let block = Bus {
+        block: Xosc::new(&xosc::RP2040),
+        names: rules.names,
+        reset: rules.reset,
+        gate: rules.gate,
+    };
     cx.builder.peripheral(name, range.0, range.1, block);
 }
 
@@ -462,28 +484,28 @@ fn clocks_add(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
         panic!("the description of the clocks has one interrupt")
     };
     let block = Clocks::new(&clocks::variant::RP2040, interrupt, cx.clocks);
-    let block = Bus { block, names: rules.names, reset: rules.reset };
+    let block = Bus { block, names: rules.names, reset: rules.reset, gate: rules.gate };
     cx.builder.peripheral(name, range.0, range.1, block);
 }
 
 /// Add the system information.
 fn sysinfo_add(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
     let block = Sysinfo::new(cx.chip_version);
-    let block = Bus { block, names: rules.names, reset: rules.reset };
+    let block = Bus { block, names: rules.names, reset: rules.reset, gate: rules.gate };
     cx.builder.peripheral(name, range.0, range.1, block);
 }
 
 /// Add the reset controller.
 fn resets_add(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
     let block = Resets::new(std::mem::take(&mut cx.resettable), false);
-    let block = Bus { block, names: rules.names, reset: rules.reset };
+    let block = Bus { block, names: rules.names, reset: rules.reset, gate: rules.gate };
     cx.builder.peripheral(name, range.0, range.1, block);
 }
 
 /// Add the voltage regulator and the chip-level reset.
 fn chip_reset_add(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
     let block = ChipReset::new(cx.regulator);
-    let block = Bus { block, names: rules.names, reset: rules.reset };
+    let block = Bus { block, names: rules.names, reset: rules.reset, gate: rules.gate };
     cx.builder.peripheral(name, range.0, range.1, block);
 }
 
@@ -491,9 +513,10 @@ fn chip_reset_add(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules)
 fn timer_add(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
     let interrupts: [u32; 4] =
         rules.interrupts[..].try_into().expect("the timer's description has four interrupts");
-    let block = Timer::new(&timer::RP2040, 0, interrupts);
-    let timer = Bus { block, names: rules.names, reset: rules.reset };
-    cx.builder.peripheral(name, range.0, range.1, Async::new(timer, timer::run));
+    let (block, gate) = (Timer::new(&timer::RP2040, 0, interrupts), rules.gate);
+    let timer = Bus { block, names: rules.names, reset: rules.reset, gate: rules.gate };
+    let id = cx.builder.peripheral(name, range.0, range.1, Async::new(timer, timer::run));
+    cx.on_clk_sys.push((gate, id, range.0));
 }
 
 /// Add a UART: UART0, or else UART1.
@@ -503,9 +526,9 @@ fn uart_add(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
         panic!("the UART's description has one interrupt")
     };
     let block = Uart::new(index, interrupt, cx.uart[index], cx.uart_rx[index]);
-    let uart = Bus { block, names: rules.names, reset: rules.reset };
+    let uart = Bus { block, names: rules.names, reset: rules.reset, gate: rules.gate };
     let id = cx.builder.peripheral(name, range.0, range.1, Async::new(uart, uart::run));
-    cx.on_clk_peri.push(id);
+    cx.on_clk_peri.push((To::Uart(index), id));
 }
 
 /// Add an SPI: SPI0, or else SPI1.
@@ -515,9 +538,9 @@ fn spi_add(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
         panic!("the SPI's description has one interrupt")
     };
     let block = Spi::new(index, interrupt, cx.spi[index]);
-    let spi = Bus { block, names: rules.names, reset: rules.reset };
+    let spi = Bus { block, names: rules.names, reset: rules.reset, gate: rules.gate };
     let id = cx.builder.peripheral(name, range.0, range.1, Async::new(spi, spi::run));
-    cx.on_clk_peri.push(id);
+    cx.on_clk_peri.push((To::Spi(index), id));
 }
 
 /// Add the RTC.
@@ -525,7 +548,12 @@ fn rtc_add(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
     let [interrupt] = rules.interrupts[..] else {
         panic!("the RTC's description has one interrupt")
     };
-    let rtc = Bus { block: Rtc::new(interrupt), names: rules.names, reset: rules.reset };
+    let rtc = Bus {
+        block: Rtc::new(interrupt),
+        names: rules.names,
+        reset: rules.reset,
+        gate: rules.gate,
+    };
     cx.builder.peripheral(name, range.0, range.1, Async::new(rtc, rtc::run));
 }
 
@@ -536,8 +564,10 @@ fn i2c_add(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
         panic!("the I2C's description has one interrupt")
     };
     let block = I2c::new(index, interrupt, cx.i2c[index]);
-    let i2c = Bus { block, names: rules.names, reset: rules.reset };
-    cx.builder.peripheral(name, range.0, range.1, Async::new(i2c, i2c::run));
+    let i2c = Bus { block, names: rules.names, reset: rules.reset, gate: rules.gate };
+    let gate = i2c.gate;
+    let id = cx.builder.peripheral(name, range.0, range.1, Async::new(i2c, i2c::run));
+    cx.on_clk_sys.push((gate, id, range.0));
 }
 
 /// Add the function selects of the user bank, which pass the signals
@@ -552,7 +582,7 @@ fn io_bank0_add(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
         panic!("the description of IO_BANK0 has one interrupt")
     };
     let block = IoBank::new(&io_bank0::RP2040, [1 << interrupt, 1 << (CORE_1_LINES + interrupt)]);
-    let bank = Bus { block, names: rules.names, reset: rules.reset };
+    let bank = Bus { block, names: rules.names, reset: rules.reset, gate: rules.gate };
     let bank = Async::new(bank, move |cx| io_bank0::follow(cx, wires.clone())).between_edges();
     cx.builder.peripheral(name, range.0, range.1, bank);
 }
@@ -560,13 +590,17 @@ fn io_bank0_add(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
 /// Add IO_QSPI, whose interrupt has no model.
 fn io_qspi_add(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
     let block = IoBank::new(&io_qspi::RP2040, [0; 2]);
-    let bank = Bus { block, names: rules.names, reset: rules.reset };
+    let bank = Bus { block, names: rules.names, reset: rules.reset, gate: rules.gate };
     cx.builder.peripheral(name, range.0, range.1, bank);
 }
 
 fn pads_bank0_add(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
-    let pads =
-        Bus { block: PadsBank0::rp2040(cx.io_bank0), names: rules.names, reset: rules.reset };
+    let pads = Bus {
+        block: PadsBank0::rp2040(cx.io_bank0),
+        names: rules.names,
+        reset: rules.reset,
+        gate: rules.gate,
+    };
     cx.builder.peripheral(name, range.0, range.1, pads);
 }
 
@@ -574,8 +608,12 @@ fn pads_bank0_add(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules)
 fn sio_add(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
     let interrupts =
         rules.interrupts[..].try_into().expect("the SIO's description has two interrupts");
-    let sio =
-        Bus { block: Sio::new(&sio::RP2040, interrupts), names: rules.names, reset: rules.reset };
+    let sio = Bus {
+        block: Sio::new(&sio::RP2040, interrupts),
+        names: rules.names,
+        reset: rules.reset,
+        gate: rules.gate,
+    };
     cx.builder.peripheral(name, range.0, range.1, sio);
 }
 
@@ -585,17 +623,20 @@ fn pio_add(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
     let interrupts =
         rules.interrupts[..].try_into().expect("a PIO block's description has two interrupts");
     let block = Pio::new(index, cx.pio[index], cx.dreqs[index], interrupts);
-    let pio = Bus { block, names: rules.names, reset: rules.reset };
-    cx.builder.peripheral(name, range.0, range.1, Async::new(pio, pio::run));
+    let gate = rules.gate;
+    let pio = Bus { block, names: rules.names, reset: rules.reset, gate: rules.gate };
+    let id = cx.builder.peripheral(name, range.0, range.1, Async::new(pio, pio::run));
+    cx.on_clk_sys.push((gate, id, range.0));
 }
 
 /// Add the PWM, with its interrupt IRQ_WRAP.
 fn pwm_add(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
     let interrupts =
         rules.interrupts[..].try_into().expect("the PWM's description has one interrupt");
-    let block = Pwm::<_, 1>::new(interrupts, cx.pwm);
-    let pwm = Bus { block, names: rules.names, reset: rules.reset };
-    cx.builder.peripheral(name, range.0, range.1, Async::new(pwm, pwm::run));
+    let (block, gate) = (Pwm::<_, 1>::new(interrupts, cx.pwm), rules.gate);
+    let pwm = Bus { block, names: rules.names, reset: rules.reset, gate: rules.gate };
+    let id = cx.builder.peripheral(name, range.0, range.1, Async::new(pwm, pwm::run));
+    cx.on_clk_sys.push((gate, id, range.0));
 }
 
 /// Add the DMA, with its interrupts IRQ_0 and IRQ_1, and the DREQs of the
@@ -611,7 +652,7 @@ fn dma_add(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
         _ => cx.adc.1,
     });
     let block = Dma::new(interrupts, dreqs, cx.pwm.wraps);
-    let dma = Bus { block, names: rules.names, reset: rules.reset };
+    let dma = Bus { block, names: rules.names, reset: rules.reset, gate: rules.gate };
     cx.builder.peripheral(name, range.0, range.1, Async::new(dma, dma::run));
 }
 
@@ -621,7 +662,7 @@ fn usb_add(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
         panic!("the USB controller's description has one interrupt")
     };
     let block = Usb::new(cx.sim, cx.usb, interrupt, cx.chip_version);
-    let usb = Bus { block, names: rules.names, reset: rules.reset };
+    let usb = Bus { block, names: rules.names, reset: rules.reset, gate: rules.gate };
     let (start, size) = cx.dpsram;
     let usb = Async::new(Controller::new(usb, start), usb::run);
     let id = cx.builder.peripheral(name, range.0, range.1, usb);
@@ -636,14 +677,14 @@ fn adc_add(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
     };
     let (supply, dreq, temperature) = cx.adc.clone();
     let block = Adc::new(&adc::RP2040, interrupt, supply, temperature, dreq);
-    let adc = Bus { block, names: rules.names, reset: rules.reset };
+    let adc = Bus { block, names: rules.names, reset: rules.reset, gate: rules.gate };
     cx.on_clk_adc = Some(cx.builder.peripheral(name, range.0, range.1, Async::new(adc, adc::run)));
 }
 
 /// Add a PLL: the system PLL, or else the USB PLL.
 fn pll_add(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
     let block = Pll::new(usize::from(name != "PLL_SYS"));
-    let pll = Bus { block, names: rules.names, reset: rules.reset };
+    let pll = Bus { block, names: rules.names, reset: rules.reset, gate: rules.gate };
     cx.builder.peripheral(name, range.0, range.1, pll);
 }
 
@@ -751,9 +792,8 @@ impl Describe for Config {
             systick_divider: core.systick.map(|systick| systick.divider),
             systick_calib: core.systick.map_or(0, |systick| systick.calibration),
             stop_on_hard_fault: false,
-            // What sleeps with a core in deep sleep is what the clocks' sleep
-            // enables say, which have a model only as after reset, when nothing
-            // does.
+            // What sleeps with the cores in deep sleep is what the clocks'
+            // sleep enables say: see [`crate::clocks::gates`].
             // TODO: "It can take a few cycles to wake from a DEEPSLEEP state"
             // (section 2.4.2.8.4). Check on hardware how many.
             deep_sleep: true,
@@ -820,6 +860,7 @@ impl Describe for Config {
             dpsram,
             chip_version,
             on_clk_peri: Vec::new(),
+            on_clk_sys: Vec::new(),
             on_clk_usb: None,
             adc: (adc_supply, adc_dreq, self.temperature),
             on_clk_adc: None,
@@ -841,9 +882,10 @@ impl Describe for Config {
             let reset = resets::RP2040.bit(name);
             let interrupts =
                 peripheral.interrupts.iter().map(|interrupt| interrupt.number).collect();
-            (model.add)(&mut cx, name, (base, last), Rules { names, reset, interrupts });
+            let gate = gates::of_registers(name);
+            (model.add)(&mut cx, name, (base, last), Rules { names, reset, gate, interrupts });
         }
-        let Context { mut builder, sim, on_clk_peri, on_clk_usb, on_clk_adc, .. } = cx;
+        let Context { mut builder, sim, on_clk_peri, on_clk_sys, on_clk_usb, on_clk_adc, .. } = cx;
         // A pin is on the board's net, if the board gives one.
         let mut net = |name| {
             let net = pins.remove(name).unwrap_or_else(|| sim.net_add(name));
@@ -883,10 +925,16 @@ impl Describe for Config {
         let shared = Shared::rp2040(sim, pads, &characteristics, outputs, common);
         // clk_peri is off after reset, and its frequency is its source's.
         builder.shared_with(move |chip| {
-            let clk_peri = chip.oscillator_add(rosc_hz, false);
-            for id in on_clk_peri {
-                chip.place(id, clk_peri);
+            let clk_peri = gates::PERI.map(|_| chip.oscillator_add(rosc_hz, false));
+            for (to, id) in on_clk_peri {
+                chip.place(id, clk_peri[to.peri()]);
             }
+            let gated = on_clk_sys.into_iter().map(|(gate, id, base)| {
+                let domain = chip.domain_add(DomainId::CHIP, true);
+                chip.place(id, domain);
+                Gated { gate, domain, base }
+            });
+            let gated = gated.collect();
             // These are off until the clock generators run them.
             let clk_usb = chip.oscillator_add(clocks::USB_HZ, false);
             if let Some(id) = on_clk_usb {
@@ -896,7 +944,7 @@ impl Describe for Config {
             if let Some(id) = on_clk_adc {
                 chip.place(id, clk_adc);
             }
-            Shared { clk_peri, clk_usb, clk_adc, ..shared }
+            Shared { clk_peri, gated, clk_usb, clk_adc, ..shared }
         });
         builder.starts_as_built();
         Ok(builder)

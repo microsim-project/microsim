@@ -68,6 +68,7 @@ use microsim_core::sim::net::{Drive, DriverId, Electrical, NetId};
 use microsim_core::sim::{self, first, join};
 
 use crate::bus::{Block, Bus, Modelled, Refused};
+use crate::clocks::gates::To;
 use crate::dreq::Dreq;
 use crate::{Shared, clocks};
 
@@ -393,7 +394,7 @@ impl Spi {
     /// stopped.
     fn needs_clock(&self, cx: &mut BusCx) {
         if self.cr1 & SSE != 0 {
-            clocks::needs_peri(cx, self.name());
+            clocks::needs_peri(cx, To::Spi(self.index), self.name());
         }
     }
 
@@ -502,7 +503,11 @@ fn set(cx: &Cx<Bus<Spi>>, (_, driver): (NetId, DriverId), high: bool) {
 /// the chip runs.
 pub(crate) async fn run(cx: Cx<Bus<Spi>>) {
     // The clock first, to go by the frame that was on the line before.
-    let watch = clocks::peri_watch(&cx, |spi: &Spi| spi.sending.then(|| spi.name()));
+    let watch = clocks::peri_watch(
+        &cx,
+        |spi| To::Spi(spi.index),
+        |spi: &Spi| spi.sending.then(|| spi.name()),
+    );
     join(watch, transfer(&cx)).await;
 }
 

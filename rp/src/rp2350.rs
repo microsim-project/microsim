@@ -136,6 +136,7 @@ use crate::accessctrl::{self, Accessctrl};
 use crate::adc::{self, Adc};
 use crate::bootram::{self, BootRam};
 use crate::bus::{Block, Bus, Modelled, Names, Unmodelled, check};
+use crate::clocks::gates::{self, To};
 use crate::clocks::{self, Clocks};
 use crate::i2c::{self, I2c};
 use crate::io_bank::{self, IoBank};
@@ -609,8 +610,8 @@ struct Outputs {
 /// The peripherals of the clock domains that are not the chip's own.
 #[derive(Default)]
 struct Domains {
-    /// Those on `clk_peri`.
-    peri: Vec<PeripheralId>,
+    /// Those on `clk_peri`, and which each is.
+    peri: Vec<(To, PeripheralId)>,
     /// The ADC, on `clk_adc`.
     adc: Option<PeripheralId>,
 }
@@ -721,12 +722,12 @@ impl Model<'_> {
             "uart" => {
                 let uart = Uart::new(index, interrupt, uart[index], uart_rx[index]);
                 let uart = Async::new(self.bus(names, uart), uart::run);
-                domains.peri.push(builder.peripheral(name, base, last, uart));
+                domains.peri.push((To::Uart(index), builder.peripheral(name, base, last, uart)));
             }
             "spi" => {
                 let spi = Spi::new(index, interrupt, spi[index]);
                 let spi = Async::new(self.bus(names, spi), spi::run);
-                domains.peri.push(builder.peripheral(name, base, last, spi));
+                domains.peri.push((To::Spi(index), builder.peripheral(name, base, last, spi)));
             }
             _ => {
                 let i2c = I2c::new(index, interrupt, i2c[index]);
@@ -805,7 +806,7 @@ impl Model<'_> {
 
     /// The registers `block` of the peripheral, called `names`, on the bus.
     fn bus<B: Block>(&self, names: Names, block: B) -> Bus<B> {
-        Bus { block, names, reset: resets::RP2350.bit(&self.peripheral.name) }
+        Bus { block, names, reset: resets::RP2350.bit(&self.peripheral.name), gate: 0 }
     }
 
     /// Add the peripheral with the registers `block`, called `names`.
@@ -891,9 +892,9 @@ fn shared_add(shared: Shared, domains: Domains, builder: &mut Builder) {
     let rosc_hz = shared.clocks.start.rosc_hz;
     builder.shared_with(move |chip| {
         // These are off until the clock generators run them.
-        let clk_peri = chip.oscillator_add(rosc_hz, false);
-        for id in domains.peri {
-            chip.place(id, clk_peri);
+        let clk_peri = gates::PERI.map(|_| chip.oscillator_add(rosc_hz, false));
+        for (to, id) in domains.peri {
+            chip.place(id, clk_peri[to.peri()]);
         }
         let [clk_usb, clk_adc] = [(); 2].map(|()| chip.oscillator_add(clocks::USB_HZ, false));
         if let Some(id) = domains.adc {

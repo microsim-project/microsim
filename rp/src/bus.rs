@@ -11,6 +11,7 @@ use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Signal, 
 use microsim_core::{ComponentId, PeripheralFault};
 use microsim_desc::Peripheral as Described;
 
+use crate::clocks::gates::Mask;
 use crate::{BLOCK, Shared};
 
 /// The fault of an access to the RP2350's second copy of a peripheral.
@@ -238,6 +239,12 @@ pub(crate) trait Block: Send + 'static {
     fn interrupts(&self, _cycle: u64) -> u64 {
         0
     }
+
+    /// The core that `cx` has has gone to deep sleep, or woken with `None`. See
+    /// [`Peripheral::sleep`].
+    fn sleep(&mut self, _mode: Option<u32>, _cx: &mut BusCx) -> Result<(), Refused> {
+        Ok(())
+    }
 }
 
 /// A peripheral on the bus: a [`Block`] with the rules that all of the chip's
@@ -271,6 +278,9 @@ pub(crate) trait Block: Send + 'static {
 /// too, unless it writes what the register holds already: the boot ROM
 /// clears the NMI masks while SYSCFG is still in reset. The block can take
 /// others that are known to do no harm.
+///
+/// An access while the peripheral's clock is gated is a fault: see
+/// [`gates`](crate::clocks::gates).
 #[derive(Clone)]
 pub(crate) struct Bus<B> {
     pub block: B,
@@ -278,9 +288,21 @@ pub(crate) struct Bus<B> {
     /// The peripheral's bit in the registers of RESETS, as a mask, if it
     /// has one.
     pub reset: Option<u32>,
+    /// The gates of the clocks that its registers need.
+    pub gate: Mask,
 }
 
 impl<B: Block> Bus<B> {
+    /// Refuse an access while the peripheral's clock is gated.
+    pub(crate) fn clock_check(&self, cx: &BusCx) -> Result<(), PeripheralFault> {
+        match cx.shared::<Shared>().clocks.gates.has(self.gate) {
+            true => Ok(()),
+            false => {
+                Err(PeripheralFault::Unmodelled { what: "an access while its clock is gated" })
+            }
+        }
+    }
+
     /// Whether RESETS holds the peripheral in reset, which resets the
     /// block.
     pub(crate) fn in_reset(&mut self, cx: &BusCx) -> bool {
@@ -328,6 +350,7 @@ impl<B: Block> Bus<B> {
         size: Size,
         cx: &mut BusCx,
     ) -> Result<u32, PeripheralFault> {
+        self.clock_check(cx)?;
         if self.in_reset(cx) && !self.block.reads_in_reset() {
             let what = "a read while RESETS holds it in reset";
             return Err(PeripheralFault::Unmodelled { what });
@@ -367,6 +390,7 @@ impl<B: Block> Bus<B> {
         if offset >= 4 * BLOCK {
             return Err(PeripheralFault::Unmodelled { what: UNREPLICATED });
         }
+        self.clock_check(cx)?;
         let (alias, offset) = (offset / BLOCK, offset % BLOCK);
         let in_reset = self.in_reset(cx);
         if !self
@@ -427,6 +451,10 @@ impl<B: Block> Peripheral for Bus<B> {
         self.block.waker_set(waker);
     }
 
+    fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        self.block.sleep(mode, cx).map_err(|refused| self.fault(self.names.base, refused))
+    }
+
     fn reset(&mut self, cause: Reset, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         self.block.chip_reset(cause, cx);
         Ok(())
@@ -455,8 +483,9 @@ impl<B: Block> Registers for Bus<B> {
         Ok(())
     }
 
-    /// Only IO_BANK0 gets one, and has nothing to do but look at the pins
-    /// again, as after a write: see [`crate::pads_bank0::INPUTS_CHANGED`].
+    /// IO_BANK0 gets one, and has nothing to do but look at the pins again, as
+    /// after a write: see [`crate::pads_bank0::INPUTS_CHANGED`]. So do those
+    /// whose clock runs again: see [`crate::clocks::gates::CLOCK_RUNS`].
     fn signal(&mut self, _: Signal, _: &mut BusCx) -> Result<(), PeripheralFault> {
         Ok(())
     }
@@ -572,9 +601,11 @@ mod tests {
         ) -> Result<Builder, BuildError> {
             let mut builder = Builder::new("SAMPLE", Config::cortex_m0plus(), 1_000_000);
             builder.memory("ram", 0, 0x100, true, 0);
-            let plain = Bus { block: Plain::default(), names: names(BASE), reset: Some(1) };
+            let plain =
+                Bus { block: Plain::default(), names: names(BASE), reset: Some(1), gate: 0 };
             builder.peripheral("PLAIN", BASE, BASE + 4 * BLOCK - 1, plain);
-            let resets = Bus { block: Resets::default(), names: names(RESETS), reset: None };
+            let resets =
+                Bus { block: Resets::default(), names: names(RESETS), reset: None, gate: 0 };
             builder.peripheral("RESETS", RESETS, RESETS + 4 * BLOCK - 1, resets);
             let nets = crate::pad::QSPI.map(|name| sim.net_add(name));
             let gpios = crate::rp2040::GPIOS.map(|name| sim.net_add(name));

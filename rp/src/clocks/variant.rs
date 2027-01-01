@@ -45,6 +45,9 @@ pub(crate) struct Variant {
     /// The clock enables of WAKE_EN1. The other bits are reserved. WAKE_EN0 has
     /// 32 of them.
     pub(super) wake_en1_clocks: u32,
+    /// It has SLEEP_EN0, SLEEP_EN1, ENABLED0 and ENABLED1, which follow
+    /// WAKE_EN1, with a model, and the gates of [`gates`](super::gates).
+    pub(super) has_gates: bool,
     /// The tick generators run on over a reset by the watchdog. The RP2040's
     /// is in the watchdog.
     pub(super) tick_outlasts_watchdog: bool,
@@ -160,6 +163,7 @@ pub(crate) static RP2040: Variant = {
             Clock(3),
         ],
         wake_en1_clocks: 0x0000_7FFF,
+        has_gates: true,
         tick_outlasts_watchdog: true,
     }
 };
@@ -207,6 +211,11 @@ const RP2040_REGISTERS: &[Modelled] = &[
     // Every clock is enabled (section 2.15.3.5).
     Modelled { name: "WAKE_EN0", offset: 0x0A0, reset: Some(0xFFFF_FFFF) },
     Modelled { name: "WAKE_EN1", offset: 0x0A4, reset: Some(0x0000_7FFF) },
+    Modelled { name: "SLEEP_EN0", offset: 0x0A8, reset: Some(0xFFFF_FFFF) },
+    Modelled { name: "SLEEP_EN1", offset: 0x0AC, reset: Some(0x0000_7FFF) },
+    // They reset to 0, and read what is enabled once the chip runs.
+    Modelled { name: "ENABLED0", offset: 0x0B0, reset: None },
+    Modelled { name: "ENABLED1", offset: 0x0B4, reset: None },
     Modelled { name: "INTR", offset: 0x0B8, reset: Some(0) },
     Modelled { name: "INTE", offset: 0x0BC, reset: Some(0) },
     Modelled { name: "INTF", offset: 0x0C0, reset: Some(0) },
@@ -297,6 +306,7 @@ pub(crate) static RP2350: Variant = {
             TEST,
         ],
         wake_en1_clocks: 0x7FFF_FFFF,
+        has_gates: false,
         tick_outlasts_watchdog: false,
     }
 };

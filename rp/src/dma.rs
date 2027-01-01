@@ -57,6 +57,7 @@ use microsim_core::sim::first;
 use microsim_core::sim::net::NetId;
 use sniffer::{Sniffer, bytes_swapped};
 
+use crate::Shared;
 use crate::bus::{Block, Bus, Modelled, Refused, Requests};
 use crate::dreq::{Dreq, Pulse};
 
@@ -645,7 +646,13 @@ impl Dma {
 
     /// Say on each DREQ of the PIO blocks, the SPIs, the UARTs, the I2Cs, the
     /// ADC and the PWM whether a busy channel is paced by it.
+    ///
+    /// The clocks hear whether any channel is busy.
     fn serve(&mut self, cx: &mut BusCx) {
+        let busy = self.channels.iter().any(|channel| channel.busy);
+        if cx.shared::<Shared>().dma_busy != busy {
+            cx.shared_mut::<Shared>().dma_busy = busy;
+        }
         let pacings = (0..WORD_DREQS).map(Pacing::Dreq).chain((0..PWM_DREQS).map(Pacing::Wrap));
         let served = pacings
             .enumerate()

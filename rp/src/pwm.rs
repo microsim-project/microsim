@@ -608,6 +608,8 @@ pub(crate) struct Pwm<const SLICES: usize, const LINES: usize> {
     driven: (u32, u32),
     /// The DREQs driven high, a bit each.
     pulsing: u32,
+    /// The edge with which its clock last started.
+    started: u64,
 }
 
 impl<const SLICES: usize, const LINES: usize> Pwm<SLICES, LINES> {
@@ -626,6 +628,7 @@ impl<const SLICES: usize, const LINES: usize> Pwm<SLICES, LINES> {
             intf: [0; LINES],
             driven: (0, 0),
             pulsing: 0,
+            started: 0,
         }
     }
 
@@ -697,6 +700,13 @@ impl<const SLICES: usize, const LINES: usize> Pwm<SLICES, LINES> {
     /// counters say. A slice that wraps sets its bit in INTR. Fails if a
     /// slice counts a B input that nothing drives.
     fn catch_up(&mut self, cx: &mut BusCx) -> Result<(), Refused> {
+        // The edges of a clock on a B input are worked out from the time.
+        let started = cx.clock_started();
+        if started != std::mem::replace(&mut self.started, started)
+            && self.slices.iter().any(|slice| slice.enabled() && slice.clock.is_some())
+        {
+            return Err(Refused::Unmodelled("a gated clock while a slice counts a clock on B"));
+        }
         for index in 0..SLICES {
             while let Some((edge, adjust)) = self.slices[index].adjustment(cx.clock)
                 && edge <= cx.cycle
@@ -971,7 +981,7 @@ impl<const SLICES: usize, const LINES: usize> Block for Pwm<SLICES, LINES> {
     }
 
     fn reset(&mut self) {
-        *self = Pwm::new(self.lines, self.outputs);
+        *self = Pwm { started: self.started, ..Pwm::new(self.lines, self.outputs) };
     }
 
     /// A wrap at one edge requests the interrupt from the next, as the

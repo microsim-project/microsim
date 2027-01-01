@@ -75,6 +75,7 @@ use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
 use microsim_core::sim::{self, first, join};
 
 use crate::bus::{Block, Bus, Modelled, Refused};
+use crate::clocks::gates::To;
 use crate::dreq::Dreq;
 use crate::{Shared, clocks};
 
@@ -381,7 +382,7 @@ impl Uart {
     /// stopped.
     fn needs_clock(&self, cx: &mut BusCx) {
         if self.cr & UARTEN != 0 {
-            clocks::needs_peri(cx, self.name());
+            clocks::needs_peri(cx, To::Uart(self.index), self.name());
         }
     }
 
@@ -482,9 +483,11 @@ fn edge(frame: Frame, periods: u64) -> u64 {
 /// Send and receive characters, for as long as the chip runs.
 pub(crate) async fn run(cx: Cx<Bus<Uart>>) {
     // The clock first, to go by the characters that were on the line before.
-    let watch = clocks::peri_watch(&cx, |uart: &Uart| {
-        (uart.sending || uart.receiving).then(|| uart.name())
-    });
+    let watch = clocks::peri_watch(
+        &cx,
+        |uart| To::Uart(uart.index),
+        |uart: &Uart| (uart.sending || uart.receiving).then(|| uart.name()),
+    );
     join(watch, join(transmit(&cx), receive(&cx))).await;
 }
 

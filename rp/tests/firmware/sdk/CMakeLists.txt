@@ -35,6 +35,9 @@ target_link_libraries(frequencies pico_stdlib hardware_clocks)
 add_executable(revive revive.c)
 target_link_libraries(revive pico_stdlib hardware_clocks hardware_pll)
 
+add_executable(sleep sleep.c)
+target_link_libraries(sleep pico_stdlib pico_low_power)
+
 # No debugging information, which has the paths of the machine that built it.
 target_link_options(divide PRIVATE -Wl,--strip-debug)
 target_link_options(shout PRIVATE -Wl,--strip-debug)
@@ -44,3 +47,4 @@ target_link_options(keys PRIVATE -Wl,--strip-debug)
 target_link_options(reboot PRIVATE -Wl,--strip-debug)
 target_link_options(frequencies PRIVATE -Wl,--strip-debug)
 target_link_options(revive PRIVATE -Wl,--strip-debug)
+target_link_options(sleep PRIVATE -Wl,--strip-debug)

@@ -232,6 +232,11 @@ impl Counter {
         Ok(count)
     }
 
+    /// Whether it counts at `now`.
+    pub(super) fn is_counting(&self, now: Time) -> bool {
+        self.counting(now).is_some()
+    }
+
     /// The count that is going on at `now`.
     fn counting(&self, now: Time) -> Option<&Count> {
         self.count.as_ref().filter(|count| now < count.end)

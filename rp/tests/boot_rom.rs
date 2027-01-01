@@ -160,7 +160,7 @@ fn pico_of(
 /// What a flash holds that firmware in `elf` was written to, from its
 /// start, where the XIP address window begins.
 fn flash_image(elf: &[u8]) -> Vec<u8> {
-    let mut image = vec![0xFF; 0x1_0000];
+    let mut image = vec![0xFF; 0x2_0000];
     for segment in elf_parse(elf, EM_ARM).unwrap() {
         let at = (segment.addr - 0x1000_0000) as usize;
         image[at..at + segment.data.len()].copy_from_slice(&segment.data);
@@ -708,6 +708,33 @@ fn firmware_written_with_the_pico_sdk_survives_a_stop_of_its_pll() {
     chip.sim.advance_to(Time::from_ms(40)).unwrap();
     let printed = chip.sim.result_take(&session).expect("the firmware printed its clocks");
     assert_eq!(String::from_utf8(printed).unwrap(), expected);
+}
+
+/// Firmware written with the Pico SDK, unchanged, puts the chip into the SLEEP
+/// state until an alarm of the timer, and until one of the RTC.
+///
+/// The firmware is `firmware/sdk/sleep.c`. Core 1 waits in the boot ROM, in
+/// deep sleep, as RP2040-datasheet build 4c5ccacb2c2f section 2.11.5.1 needs.
+/// The second time only the RTC and UART0 have their clocks, so that the timer
+/// stands still, and hardly counts the two to three seconds.
+#[test]
+#[ignore = "needs the RP2040's boot ROM"]
+fn firmware_written_with_the_pico_sdk_sleeps_until_an_alarm() {
+    let mut chip = pico(&flash_image(include_bytes!("firmware/sleep.elf")));
+    let expected = "timer: 0, 20 ms\r\nRTC: 0, 0 ms\r\n";
+    let (tx, rx) = (chip.pad("GPIO0").unwrap(), chip.pad("GPIO1").unwrap());
+    let adapter = chip.sim.component_add("adapter", None);
+    chip.sim.rails_set(adapter, chip.rails);
+    let mut adapter = SerialPort::new(&mut chip.sim.build(adapter), rx, tx, 115_200);
+    let mut bench = chip.sim.component_build("bench", None).on(chip.rails);
+    let session = bench.spawn(|cx| async move {
+        let printed = adapter.bytes_receive(expected.len()).await;
+        (printed, cx.now())
+    });
+    chip.sim.advance_to(Time::from_ms(4000)).unwrap();
+    let (printed, at) = chip.sim.result_take(&session).expect("the firmware woke up");
+    assert_eq!(String::from_utf8(printed).unwrap(), expected);
+    assert!((Time::from_ms(2000)..Time::from_ms(3100)).contains(&at), "{at:?}");
 }
 
 /// Whether `net` was high at `time`.

@@ -195,6 +195,9 @@ impl Block for Resets {
                 if is(held, "USBCTRL") {
                     shared.usb_attached = false;
                 }
+                if is(held, "DMA") {
+                    shared.dma_busy = false;
+                }
                 if is(held, "ADC") {
                     shared.adc_enabled = false;
                 }

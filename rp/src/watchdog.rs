@@ -54,7 +54,7 @@ use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{BusCx, Reset, WaitFor, WaitRequest};
 
 use crate::bus::{Block, Modelled, Refused};
-use crate::clocks::{Tree, WATCHDOG_TICK};
+use crate::clocks::{Tree, WATCHDOG_TICK, gates};
 use crate::{Shared, ticks};
 
 const CTRL: u32 = 0x000;
@@ -301,6 +301,11 @@ impl Block for Watchdog {
     /// The chip polls the block after each change of the clocks too, which
     /// moves the cycle at which the counter reaches 0.
     fn poll(&mut self, cx: &mut BusCx) {
+        let gate = gates::of_registers("WATCHDOG");
+        if self.counts() && !cx.shared::<Shared>().clocks.gates.has(gate) {
+            let what = "the watchdog without its clock while it is enabled";
+            return cx.fault(PeripheralFault::Unmodelled { what });
+        }
         if let Err(Refused::Unmodelled(what)) = self.expire(cx) {
             return cx.fault(PeripheralFault::Unmodelled { what });
         }

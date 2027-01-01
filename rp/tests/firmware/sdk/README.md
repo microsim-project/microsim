@@ -3,8 +3,9 @@
 `divide.c` divides at run time and prints the results on a Raspberry Pi Pico's
 UART0. `measure.c` prints what the ADC and the DMA measure there, `shout.c` is a
 serial port over USB, `launch.c` runs code on core 1, `keys.c` prints what is typed
-on a USB keyboard, the watchdog resets `reboot.c`, `frequencies.c` prints
-what the frequency counter measures, and `revive.c` stops its own PLL. They are built with Raspberry Pi's
+on a USB keyboard, the watchdog resets `reboot.c`, `frequencies.c` prints what the
+frequency counter measures, `revive.c` stops its own PLL, and `sleep.c` sleeps
+until the timer and the RTC wake it. They are built with Raspberry Pi's
 [Pico SDK](https://github.com/raspberrypi/pico-sdk) 2.3.1, the submodule
 `vendor/pico-sdk`. `../build.sh` builds them.
 

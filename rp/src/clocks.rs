@@ -24,8 +24,8 @@
 //! `clk_rtc`. The clock outputs, `clk_gpout0` to `clk_gpout3`, have such
 //! generators too: see [`outputs`].
 //!
-//! `clk_peri` is a clock domain of the chip, which the UARTs and the SPIs
-//! are in. It follows the system clock if that is its source, and has edges
+//! `clk_peri` is a clock domain of the chip for each of the UARTs and the SPIs.
+//! It follows the system clock if that is its source, and has edges
 //! of its own from any other, the first a period after the write that selects
 //! it. From a clock on a pin, it has the edges of that. While its generator is
 //! disabled, it is stopped.
@@ -44,18 +44,20 @@
 //! The resus circuit has `clk_sys` run from `clk_ref` if its PLL stops: see
 //! [`resus`].
 //!
+//! Each destination of a clock has a gate, and the SLEEP state gates of its
+//! own: see [`gates`].
+//!
 //! Not modelled, and faults: a source that gives no clock, a `clk_sys` above
 //! the 133 MHz that the RP2040 is made for or the RP2350's 150 MHz, a
 //! fractional divisor, a change of an auxiliary source while it is selected or
 //! its generator enabled, which "will glitch" (table 224), the KILL, NUDGE and
-//! PHASE of a generator. The wake enable registers,
-//! WAKE_EN0 and WAKE_EN1, hold only every clock enabled, as after reset:
-//! nothing here can stop a peripheral's clock yet.
+//! PHASE of a generator.
 // TODO: the glitchless multiplexer "does not switch instantaneously", and
 // SELECTED "may briefly show all-0s" (table 223). The datasheet does not
 // say for how long. The model switches at once.
 
 mod counter;
+pub(crate) mod gates;
 pub(crate) mod inputs;
 pub(crate) mod outputs;
 mod resus;
@@ -64,12 +66,13 @@ pub(crate) mod variant;
 use std::task::Waker;
 
 use counter::Counter;
-use microsim_core::Finding;
+use gates::{AtWork, Gated, Gates, PERI, To};
 use microsim_core::chip::{DomainId, OscillatorSource};
 use microsim_core::peripheral::task::Cx;
 use microsim_core::peripheral::{BusCx, Reset};
 use microsim_core::sim::Time;
 use microsim_core::sim::net::Square;
+use microsim_core::{Finding, PeripheralFault};
 use outputs::{Output, Wire};
 use resus::Resus;
 use variant::Variant;
@@ -189,6 +192,7 @@ impl Rate {
 const CLK_PERI: usize = 0;
 const CLK_USB: usize = 1;
 const CLK_ADC: usize = 2;
+const CLK_RTC: usize = 3;
 
 /// The clock of the USB controller, which "requires clk_usb to be running at 48
 /// MHz" (section 4.1.2.1), and of the ADC, which "requires a 48 MHz clock"
@@ -310,6 +314,8 @@ pub(crate) struct Tree {
     ctrl: [u32; 8],
     div: [u32; 8],
     resus: Resus,
+    /// The gates of the clocks at their destinations.
+    pub(crate) gates: Gates,
     /// The tick generators: the RP2040's [`WATCHDOG_TICK`] alone, or the
     /// RP2350's in the order of its TICKS.
     pub(crate) tickers: [Ticker; TICKERS],
@@ -336,6 +342,7 @@ impl Tree {
             ctrl: [0; 8],
             div: [div_1; 8],
             resus: Resus::new(),
+            gates: Gates::RESET,
             tickers: [Ticker::OFF; TICKERS],
         }
     }
@@ -607,11 +614,17 @@ impl Tree {
         })
     }
 
-    /// Have the clock domain of `clk_peri` run as these clocks say, where
-    /// the clocks were `old` before.
-    fn peri_run(&self, old: &Tree, now: Time, cx: &mut BusCx) {
-        let (peri, domain) = (self.peri(now), cx.shared::<Shared>().clk_peri);
-        if peri == old.peri(now) {
+    /// The frequency of `clk_peri` at `to` at `now`, if the clock reaches that.
+    fn peri_hz_at(&self, to: To, now: Time) -> Option<u64> {
+        self.peri_hz(now).filter(|_| self.gates.reaches(to))
+    }
+
+    /// Have the clock domain of `clk_peri` at `to` run as these clocks say,
+    /// where the clocks were `old` before.
+    fn peri_run(&self, to: To, old: &Tree, now: Time, cx: &mut BusCx) {
+        let at = |tree: &Tree| tree.peri(now).filter(|_| tree.gates.reaches(to));
+        let (peri, domain) = (at(self), cx.shared::<Shared>().clk_peri[to.peri()]);
+        if peri == at(old) {
             return;
         }
         match peri {
@@ -643,7 +656,9 @@ impl Tree {
     }
 
     fn runs_at_48_mhz(&self, generator: usize, now: Time) -> bool {
-        self.hz(generator, now).is_some_and(|hz| hz.abs_diff(USB_HZ) <= USB_HZ / 400)
+        let to = if generator == CLK_USB { To::Usb } else { To::Adc };
+        self.gates.reaches(to)
+            && self.hz(generator, now).is_some_and(|hz| hz.abs_diff(USB_HZ) <= USB_HZ / 400)
     }
 
     /// The frequency of `generator` at `now`, in hertz, if it is enabled and
@@ -674,13 +689,17 @@ impl Tree {
         }
     }
 
-    /// `clk_rtc` at `now`, if its generator is enabled. INT of CLK_RTC_DIV
+    /// `clk_rtc` at `now`, if its generator is enabled and it reaches the RTC.
+    /// INT of CLK_RTC_DIV
     /// divides its source, "0 -> divide by 2^16" (table 236). The fraction is
     /// 0, as one that is not faults.
     pub(crate) fn rtc_clock(&self, now: Time) -> Option<RtcClock> {
-        let source = self.aux(3).ok()?;
-        let rate = (self.ctrl[3] & ENABLE != 0).then(|| self.rate(source, now).ok())??;
-        let div = self.divisor(3);
+        if !self.gates.reaches(To::Rtc) {
+            return None;
+        }
+        let source = self.aux(CLK_RTC).ok()?;
+        let rate = (self.ctrl[CLK_RTC] & ENABLE != 0).then(|| self.rate(source, now).ok())??;
+        let div = self.divisor(CLK_RTC);
         Some(RtcClock { src_hz: rate.hz(), div, on_pin: rate.on_pin })
     }
 
@@ -699,6 +718,24 @@ impl Tree {
         Ok(())
     }
 
+    /// Whether a `clk_sys` of `hz` and `clk_ref` at `now` are within the limits
+    /// of the chip.
+    fn limits_check(&self, hz: u64, now: Time) -> Result<(), &'static str> {
+        if hz == 0 {
+            return Err("a clk_sys of less than 1 Hz");
+        }
+        let (max_hz, too_fast) = self.variant.sys_max;
+        if hz > max_hz {
+            return Err(too_fast);
+        }
+        if let (Some(max_hz), Ok(ref_hz)) = (self.variant.ref_max_hz, self.ref_hz(now))
+            && ref_hz > max_hz
+        {
+            return Err("a clk_ref of more than 25 MHz");
+        }
+        Ok(())
+    }
+
     /// Make this the chip's clocks, if the model has what it asks for,
     /// and change the chip's clock if `clk_sys` is another now. For the
     /// register write that changed an oscillator or a generator.
@@ -709,8 +746,7 @@ impl Tree {
         let old = shared.clocks;
         let waits = shared.timers.iter().filter(|timer| timer.needs_clocks());
         let armed = waits.fold(0, |armed, timer| armed | 1_u32 << timer.generator);
-        let (uarts, spis) = (shared.uarts_enabled, shared.spis_enabled);
-        let (usb_attached, adc_enabled) = (shared.usb_attached, shared.adc_enabled);
+        let at_work = AtWork::of(shared);
         let rtc = shared.rtc_free_from.is_none_or(|free| now < free);
         let mut tick_changes = 0;
         for which in 0..TICKERS {
@@ -730,19 +766,9 @@ impl Tree {
         let starts = now + stands_still.unwrap_or(Time::ZERO);
         let sys_changes = edges.is_some() || hz != cx.clock.hz() || stands_still.is_some();
         self.generators_check(now).map_err(Refused::Unmodelled)?;
+        self.gates.check(&at_work).map_err(Refused::Unmodelled)?;
         self.pins_check(shared, now).map_err(Refused::Unmodelled)?;
-        if hz == 0 {
-            return Err(Refused::Unmodelled("a clk_sys of less than 1 Hz"));
-        }
-        let (max_hz, too_fast) = self.variant.sys_max;
-        if hz > max_hz {
-            return Err(Refused::Unmodelled(too_fast));
-        }
-        if let (Some(max_hz), Ok(ref_hz)) = (self.variant.ref_max_hz, self.ref_hz(now))
-            && ref_hz > max_hz
-        {
-            return Err(Refused::Unmodelled("a clk_ref of more than 25 MHz"));
-        }
+        self.limits_check(hz, now).map_err(Refused::Unmodelled)?;
         // The timer's wait for its next alarm is for a cycle of the
         // system clock, worked out from both.
         if armed & tick_changes != 0 || armed != 0 && sys_changes {
@@ -750,18 +776,19 @@ impl Tree {
                 "a change of the system clock or the tick while an alarm of the timer is armed",
             ));
         }
-        if uarts != 0 && self.peri_hz(now).is_some_and(|peri| uart::too_fast(peri, hz)) {
+        if at_work.uarts != 0 && self.peri_hz(now).is_some_and(|peri| uart::too_fast(peri, hz)) {
             return Err(Refused::Unmodelled(uart::TOO_FAST));
         }
-        if spis != 0 && self.peri_hz(now).is_some_and(|peri| spi::too_fast(peri, hz)) {
+        if at_work.spis != 0 && self.peri_hz(now).is_some_and(|peri| spi::too_fast(peri, hz)) {
             return Err(Refused::Unmodelled(spi::TOO_FAST));
         }
-        if usb_attached && self.hz(CLK_USB, now) != old.hz(CLK_USB, now) {
+        let usb = |tree: &Tree| tree.hz(CLK_USB, now).filter(|_| tree.gates.reaches(To::Usb));
+        if at_work.usb && usb(&self) != usb(&old) {
             return Err(Refused::Unmodelled(
                 "a change of clk_usb while the USB controller is on the bus",
             ));
         }
-        if adc_enabled && self.hz(CLK_ADC, now) != old.hz(CLK_ADC, now) {
+        if at_work.adc && self.hz(CLK_ADC, now) != old.hz(CLK_ADC, now) {
             return Err(Refused::Unmodelled("a change of clk_adc while the ADC is enabled"));
         }
         // The RTC counts the periods of clk_rtc it took when it came to
@@ -778,7 +805,12 @@ impl Tree {
             None if sys_changes => cx.frequency_set(cx.cycle, hz),
             None => {}
         }
-        self.peri_run(&old, now, cx);
+        for to in PERI {
+            self.peri_run(to, &old, now, cx);
+        }
+        if self.gates != old.gates {
+            self.gates_follow(&old, now, cx);
+        }
         let shared = cx.shared::<Shared>();
         for (generator, domain) in [(CLK_USB, shared.clk_usb), (CLK_ADC, shared.clk_adc)] {
             self.run_at_48_mhz(generator, domain, &old, now, cx);
@@ -787,11 +819,42 @@ impl Tree {
     }
 }
 
-/// Report that `by`, which has work for `clk_peri`, is without it, if it is
-/// stopped.
-pub(crate) fn needs_peri(cx: &mut BusCx, by: &'static str) {
+impl Tree {
+    /// Whether the generator of the clock that goes to `to` gives one at `now`.
+    fn runs_to(&self, to: To, now: Time) -> bool {
+        let generator = match to {
+            To::Uart(_) | To::Spi(_) => CLK_PERI,
+            To::Usb => CLK_USB,
+            To::Adc => CLK_ADC,
+            To::Rtc => CLK_RTC,
+        };
+        self.hz(generator, now).is_some()
+    }
+
+    /// Have the gates of `clk_sys` as these clocks say, where the clocks were
+    /// `old` before.
+    fn gates_follow(&self, old: &Tree, now: Time, cx: &mut BusCx) {
+        let shared = cx.shared_mut::<Shared>();
+        for timer in &mut shared.timers {
+            timer.gate_follow(self, now);
+        }
+        for Gated { gate, domain, base } in shared.gated.clone() {
+            let open = self.gates.has(gate);
+            if open != old.gates.has(gate) {
+                cx.gate(domain, open);
+                if open {
+                    cx.peripheral_signal(base, gates::CLOCK_RUNS);
+                }
+            }
+        }
+    }
+}
+
+/// Report that `by`, which has work for `clk_peri` at `to`, is without it, if
+/// it is stopped.
+pub(crate) fn needs_peri(cx: &mut BusCx, to: To, by: &'static str) {
     let now = cx.time();
-    if cx.shared::<Shared>().clocks.peri_hz(now).is_none() {
+    if cx.shared::<Shared>().clocks.peri_hz_at(to, now).is_none() {
         cx.report(Finding::clock_stopped(now, by));
     }
 }
@@ -799,10 +862,11 @@ pub(crate) fn needs_peri(cx: &mut BusCx, by: &'static str) {
 /// Report each change of `clk_peri` while a peripheral that it clocks is at
 /// work, and each time it stops then.
 ///
-/// `at_work` gives the peripheral's name if it has a character or a frame on
-/// the line.
+/// `to` says which that is, and `at_work` gives the peripheral's name if it has
+/// a character or a frame on the line.
 pub(crate) async fn peri_watch<B: Block>(
     cx: &Cx<Bus<B>>,
+    to: impl Fn(&B) -> To,
     at_work: impl Fn(&B) -> Option<&'static str>,
 ) {
     // The frequency that clk_peri runs at, and that it last ran at.
@@ -810,7 +874,7 @@ pub(crate) async fn peri_watch<B: Block>(
     loop {
         cx.access(|bus, cx| {
             let now = cx.time();
-            let new = cx.shared::<Shared>().clocks.peri_hz(now);
+            let new = cx.shared::<Shared>().clocks.peri_hz_at(to(&bus.block), now);
             if let Some(by) = at_work(&bus.block) {
                 if new.is_none() && hz.is_some() {
                     cx.report(Finding::clock_stopped(now, by));
@@ -835,6 +899,9 @@ pub(crate) struct Clocks {
     interrupt: u32,
     requests: Requests,
     counter: Counter,
+    /// The cores that are in deep sleep, with how often the power-on state
+    /// machine had reset core 1 as it went there.
+    asleep: [Option<u32>; 2],
     outputs: [Output; 4],
     /// The chip's waker, for an output that waits for the end of a high half,
     /// and for a clock on a pin that changes.
@@ -859,6 +926,7 @@ impl Clocks {
             interrupt,
             requests: Requests::default(),
             counter: Counter::new(),
+            asleep: [None; 2],
             outputs,
             waker: None,
         }
@@ -867,6 +935,38 @@ impl Clocks {
     /// INTS: "Interrupt status after masking & forcing" (table 257).
     fn ints(&self, tree: &Tree) -> u32 {
         u32::from(tree.resus.resussed) & self.inte | self.intf
+    }
+
+    /// Which of WAKE_EN0, WAKE_EN1, SLEEP_EN0, SLEEP_EN1, ENABLED0 and ENABLED1
+    /// is at `offset`, if they have gates here.
+    fn gate_register(&self, offset: u32) -> Option<u32> {
+        let register = offset.checked_sub(self.variant.wake_en0)? / 4;
+        (self.variant.has_gates && register < 6).then_some(register)
+    }
+
+    /// Have the system in the SLEEP state while both cores are in deep sleep
+    /// and no channel of the DMA is busy. See [`gates`].
+    fn sleep_follow(&mut self, cx: &mut BusCx) -> Result<(), Refused> {
+        let shared = cx.shared::<Shared>();
+        let tree = shared.clocks;
+        // A reset wakes core 1.
+        self.asleep[1] = self.asleep[1].filter(|&resets| resets == shared.core_1_resets);
+        let [core_0, core_1] = self.asleep.map(|core| core.is_some());
+        if core_0 && shared.core_1_held && tree.gates.sleep_differs() {
+            return Err(Refused::Unmodelled("deep sleep while processor 1 is held in reset"));
+        }
+        let gates = tree.gates.with_asleep(core_0 && core_1 && !shared.dma_busy);
+        // Without gates of its own, the SLEEP state "will do nothing" (section
+        // 2.15.3.5.2).
+        if gates == tree.gates || !gates.sleep_differs() {
+            return Ok(());
+        }
+        if self.counter.is_counting(cx.clock.time_of_edge(cx.cycle)) && !gates.keeps_clocks_asleep()
+        {
+            let what = "the frequency counter in the SLEEP state without the clock of CLOCKS";
+            return Err(Refused::Unmodelled(what));
+        }
+        Tree { gates, ..tree }.set(cx)
     }
 
     /// Write a register of the generator `index`.
@@ -936,10 +1036,16 @@ impl Block for Clocks {
             _ if offset == self.variant.intr + 8 => Ok(self.intf),
             _ if offset == self.variant.intr + 12 => Ok(self.ints(&tree)),
             CLK_PERI_NO_DIV => Ok(0),
+            _ if let Some(register) = self.gate_register(offset) => match register {
+                0..4 => Ok(tree.gates.register(register)),
+                _ => {
+                    let now = cx.clock.time_of_edge(cx.cycle);
+                    let runs = |to| tree.runs_to(to, now);
+                    tree.gates.enabled(register - 4, runs).map_err(Refused::Unmodelled)
+                }
+            },
             // Every clock is enabled, as a write of anything else is
-            // refused. The datasheet does not say what the reserved bits
-            // of WAKE_EN1 read. They read 0 here, as in the reset value
-            // that Raspberry Pi's SVD gives.
+            // refused.
             _ if offset == self.variant.wake_en0 => Ok(WAKE_EN0_CLOCKS),
             _ if offset == self.variant.wake_en0 + 4 => Ok(self.variant.wake_en1_clocks),
             _ => Err(Refused::NoModel),
@@ -1004,6 +1110,13 @@ impl Block for Clocks {
             }
             CLK_PERI_NO_DIV if value == DIV_1 => Ok(()),
             CLK_PERI_NO_DIV => Err(Refused::Unmodelled("a divisor for clk_peri, which has none")),
+            _ if let Some(register) = self.gate_register(offset) => match register {
+                0..4 => {
+                    let gates = tree.gates.with_register(register, value);
+                    Tree { gates: gates.map_err(Refused::Unmodelled)?, ..tree }.set(cx)
+                }
+                _ => read_only,
+            },
             _ if offset == self.variant.wake_en0 => enabled(WAKE_EN0_CLOCKS),
             _ if offset == self.variant.wake_en0 + 4 => enabled(self.variant.wake_en1_clocks),
             _ => Err(Refused::NoModel),
@@ -1018,6 +1131,7 @@ impl Block for Clocks {
     fn chip_reset(&mut self, _: Reset, cx: &mut BusCx) {
         (self.inte, self.intf, self.requests) = (0, 0, Requests::default());
         self.counter = Counter::new();
+        self.asleep = [None; 2];
         for output in &mut self.outputs {
             output.reset(cx);
         }
@@ -1027,6 +1141,9 @@ impl Block for Clocks {
     /// a clock on a pin that something runs from changes, and as an output that
     /// waits is low.
     fn poll(&mut self, cx: &mut BusCx) {
+        if let Err(Refused::Unmodelled(what)) = self.sleep_follow(cx) {
+            return cx.fault(PeripheralFault::Unmodelled { what });
+        }
         inputs::follow(self.waker.as_ref(), cx);
         self.counter.follow(self.waker.as_ref(), cx);
         let tree = &cx.shared::<Shared>().clocks;
@@ -1042,6 +1159,12 @@ impl Block for Clocks {
 
     fn waker_set(&mut self, waker: Waker) {
         self.waker = Some(waker);
+    }
+
+    fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<(), Refused> {
+        let resets = cx.shared::<Shared>().core_1_resets;
+        self.asleep[cx.core()] = mode.map(|_| resets);
+        self.sleep_follow(cx)
     }
 
     /// An interrupt raised at one clock edge is requested from the next.
@@ -1113,23 +1236,6 @@ mod tests {
         }
         assert_eq!(chip.read(WAKE_EN0, Size::Word), Ok(0xFFFF_FFFF));
         assert_eq!(chip.read(WAKE_EN1, Size::Word), Ok(0x0000_7FFF));
-    }
-
-    /// Disabling a clock in wake mode is a fault.
-    ///
-    /// Section 2.15.3.5: the registers "enable the clocks when the system is
-    /// awake". Stopping a peripheral's clock has no model.
-    #[test]
-    fn disabling_a_clock_is_not_modelled() {
-        let unmodelled = Err(in_u1(ComponentFault::Peripheral {
-            peripheral: "CLOCKS".into(),
-            fault: PeripheralFault::Unmodelled {
-                what: "a clock disabled in wake mode (WAKE_EN0, WAKE_EN1)",
-            },
-        }));
-        // CLK_SYS_SIO, and CLK_SYS_XOSC.
-        assert_eq!(chip().write(WAKE_EN0, Size::Word, !(1 << 23)), unmodelled);
-        assert_eq!(chip().write(WAKE_EN1, Size::Word, 0x3FFF), unmodelled);
     }
 
     /// After reset the system clock is the ring oscillator's, through clk_ref.

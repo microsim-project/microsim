@@ -173,7 +173,9 @@ impl Psm {
         let before = self.in_reset(self.on, self.off);
         if core_1 && (before ^ held) & proc1 != 0 {
             cx.core_reset(1, held & proc1 != 0);
-            cx.shared_mut::<Shared>().core_1_resets += u32::from(held & proc1 != 0);
+            let shared = cx.shared_mut::<Shared>();
+            shared.core_1_held = held & proc1 != 0;
+            shared.core_1_resets += u32::from(shared.core_1_held);
         }
         (self.on, self.off) = (on, off);
         let shared = cx.shared_mut::<Shared>();
@@ -226,7 +228,9 @@ impl Block for Psm {
         if cause == Reset::Watchdog {
             let shared = cx.shared_mut::<Shared>();
             shared.watchdog_resets = self.variant.watchdog_resets(self.wdsel);
-            shared.sio_held = self.in_reset(self.on, self.off) & sio != 0;
+            let held = self.in_reset(self.on, self.off);
+            shared.sio_held = held & sio != 0;
+            shared.core_1_held = core_1 && held & proc1 != 0;
             return;
         }
         if core_1 && self.in_reset(self.on, self.off) & proc1 != 0 {

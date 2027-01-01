@@ -37,7 +37,11 @@ What changes for users of `microsim-rp`.
   if the PLL of its system clock stops, and its interrupt. It was a fault.
 - RP2040: the two cores do not slow each other down at the memories, as they do
   on the chip when both access the same bank.
-- RP2040: a core can go to deep sleep, with SLEEPDEEP set. It was a fault.
+- RP2040: models the clock gates and the SLEEP state, which the Pico SDK's
+  `low_power_sleep_until_irq` and its like use: a core can go to deep sleep, and
+  WAKE_EN0 to SLEEP_EN1 say which peripherals have their clocks while the chip
+  is awake or asleep. One without its clock stands still, and an access to it is
+  a fault. Deep sleep and a cleared enable were faults.
 - RP2040: a DMA channel that reads or writes the SIO gets a bus error, as on the
   chip, where only the processors reach the SIO. Before, the access worked.
 - RP2040: BUSCTRL is modelled: the priorities of the bus masters, which decide

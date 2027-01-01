@@ -264,7 +264,7 @@ impl Otp {
     pub(crate) fn new(names: Names, device: &Device) -> Otp {
         let rows = Rows::blank(device);
         let block = Registers { locks: rows.locks(), rows, bootdis: 0 };
-        Otp { bus: Bus { block, names, reset: None } }
+        Otp { bus: Bus { block, names, reset: None, gate: 0 } }
     }
 
     /// The word at `offset` of the windows, of which the access needs the bytes

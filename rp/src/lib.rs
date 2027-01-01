@@ -135,9 +135,11 @@ struct Shared {
     crystal: oscillator::Pins,
     /// What XIN reads, for a clock that is driven into it.
     xin: InputId,
-    /// The clock domain of `clk_peri`, which the UARTs and the SPIs are in.
-    /// The clock generators run it.
-    clk_peri: DomainId,
+    /// The clock domains of `clk_peri`, one each for the UARTs and the SPIs, in
+    /// the order of [`clocks::gates::PERI`]. The clock generators run them.
+    clk_peri: [DomainId; 4],
+    /// The clock domains of the peripherals that stand still without `clk_sys`.
+    gated: Box<[clocks::gates::Gated]>,
     /// What each timer counts.
     timers: Box<[timer::Counter]>,
     /// When the RTC stops needing `clk_rtc`, or None while it is enabled:
@@ -158,8 +160,11 @@ struct Shared {
     watchdog_resets: psm::WatchdogResets,
     /// How often the power-on state machine has put the SIO into reset.
     sio_resets: u32,
-    /// How often it has put processor 1 into reset.
+    /// It holds processor 1 in reset, and how often it has put it there.
+    core_1_held: bool,
     core_1_resets: u32,
+    /// A channel of the DMA is busy.
+    dma_busy: bool,
     /// The clock domain of the USB controller, which the clock generators run
     /// while `clk_usb` is at 48 MHz.
     clk_usb: DomainId,
@@ -224,7 +229,8 @@ impl Shared {
             clocks,
             crystal,
             xin,
-            clk_peri: DomainId::CHIP,
+            clk_peri: [DomainId::CHIP; 4],
+            gated: [].into(),
             timers,
             rtc_free_from: Some(Time::ZERO),
             bank0_released: Time::ZERO,
@@ -235,7 +241,9 @@ impl Shared {
             sio_held: false,
             watchdog_resets: psm::WatchdogResets::default(),
             sio_resets: 0,
+            core_1_held: false,
             core_1_resets: 0,
+            dma_busy: false,
             clk_usb: DomainId::CHIP,
             usb_attached: false,
             clk_adc: DomainId::CHIP,

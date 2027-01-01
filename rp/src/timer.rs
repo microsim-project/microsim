@@ -33,6 +33,7 @@ use microsim_core::sim::{Time, first};
 use crate::Shared;
 use crate::bus::{Block, Bus, Modelled, Refused};
 use crate::clocks::Tree;
+use crate::clocks::gates::{self, Mask};
 
 const TIMEHW: u32 = 0x00;
 const TIMELW: u32 = 0x04;
@@ -70,6 +71,8 @@ pub(crate) struct Variant {
     pub registers: &'static [Modelled],
     /// The name of each timer in RESETS, and its tick generator.
     clocks: &'static [(&'static str, usize)],
+    /// The gate of `clk_sys` to each.
+    gate: fn(&str) -> Mask,
     /// They have LOCKED and SOURCE.
     locks: bool,
     /// The reserved bits of DBGPAUSE that read as 1.
@@ -80,6 +83,7 @@ pub(crate) struct Variant {
 pub(crate) const RP2040: Variant = Variant {
     registers: REGISTERS,
     clocks: &[("TIMER", crate::clocks::WATCHDOG_TICK)],
+    gate: gates::of_registers,
     locks: false,
     dbgpause: 0,
 };
@@ -90,6 +94,7 @@ pub(crate) const RP2040: Variant = Variant {
 pub(crate) const RP2350: Variant = Variant {
     registers: RP2350_REGISTERS,
     clocks: &[("TIMER0", crate::ticks::TIMER0), ("TIMER1", crate::ticks::TIMER0 + 1)],
+    gate: |_| 0,
     locks: true,
     dbgpause: 1,
 };
@@ -100,6 +105,8 @@ impl Variant {
         let counter = |&(name, generator)| Counter {
             name,
             generator,
+            gate: (self.gate)(name),
+            stopped: None,
             zero: 0,
             of_clk_sys: false,
             armed: false,
@@ -122,6 +129,10 @@ pub(crate) struct Counter {
     pub name: &'static str,
     /// Its tick generator.
     pub generator: usize,
+    /// The gate of its `clk_sys`.
+    gate: Mask,
+    /// The tick at which that closed, while it is closed.
+    stopped: Option<u64>,
     /// What it counts was at this count when its time was 0.
     zero: u64,
     /// It counts cycles of `clk_sys` in place of ticks.
@@ -133,7 +144,7 @@ pub(crate) struct Counter {
 impl Counter {
     /// Whether an alarm waits for a time worked out from the clocks.
     pub(crate) fn needs_clocks(&self) -> bool {
-        self.armed && !self.of_clk_sys
+        self.armed && !self.of_clk_sys && self.stopped.is_none()
     }
 
     /// How far what it counts has come by `now`, at the cycle `cycle` of
@@ -145,6 +156,24 @@ impl Counter {
     /// RESETS takes the timer out of reset: it counts from 0.
     pub(crate) fn release(&mut self, clocks: &Tree, now: Time) {
         self.zero = clocks.tick_count(self.generator, now);
+        self.stopped = self.stopped.and(Some(self.zero));
+    }
+
+    /// Follow the gate of its `clk_sys` in `clocks`, which has changed at
+    /// `now`: ticks that come while it is closed do not count.
+    pub(crate) fn gate_follow(&mut self, clocks: &Tree, now: Time) {
+        let tick = clocks.tick_count(self.generator, now);
+        match (clocks.gates.has(self.gate), self.stopped) {
+            (false, None) => self.stopped = Some(tick),
+            (true, Some(stopped)) => {
+                // Cycles of clk_sys do not count on without it.
+                if !self.of_clk_sys {
+                    self.zero = self.zero.wrapping_add(tick - stopped);
+                }
+                self.stopped = None;
+            }
+            _ => {}
+        }
     }
 
     /// RESETS puts the timer into reset.
@@ -247,7 +276,7 @@ impl Timer {
 
     /// The 64-bit counter at `cx.cycle`.
     fn time(&self, cx: &BusCx) -> Result<u64, Refused> {
-        let (shared, now) = (cx.shared::<Shared>(), cx.clock.time_of_edge(cx.cycle));
+        let (shared, now) = (cx.shared::<Shared>(), cx.time());
         let counter = shared.timers[self.index];
         if !counter.of_clk_sys && !shared.clocks.tick_defined(counter.generator, now) {
             return Err(Refused::Unmodelled("the timer on a tick generator with CYCLES of 0"));
@@ -257,7 +286,7 @@ impl Timer {
 
     /// Set the counter to `time`.
     fn time_set(&self, time: u64, cx: &mut BusCx) {
-        let (cycle, now) = (cx.cycle, cx.clock.time_of_edge(cx.cycle));
+        let (cycle, now) = (cx.cycle, cx.time());
         let shared = cx.shared_mut::<Shared>();
         let counter = &mut shared.timers[self.index];
         counter.zero = counter.raw(&shared.clocks, cycle, now).wrapping_sub(time);
@@ -286,7 +315,7 @@ impl Timer {
     /// The cycle of the system clock at which the next armed alarm
     /// matches, if the tick generator runs.
     fn next(&self, cx: &BusCx) -> Option<u64> {
-        let (shared, now) = (cx.shared::<Shared>(), cx.clock.time_of_edge(cx.cycle));
+        let (shared, now) = (cx.shared::<Shared>(), cx.time());
         let armed = (0..4).filter(|index| self.armed & 1 << index != 0);
         let time = armed.map(|index| self.since[index] + self.ahead(index)).min()?;
         let counter = shared.timers[self.index];
