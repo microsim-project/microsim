@@ -429,8 +429,6 @@ fn what_is_at_work_on_other_clocks_on_entry_is_not_modelled() {
         (&[(RESUS_CTRL, 1 << 8 | 0xFF)], "the resus circuit enabled"),
         // FC0_REF_KHZ, and the count of clk_sys.
         (&[(CLOCKS + 0x80, 12_000), (FC0_SRC, 9)], "while the frequency counter counts"),
-        (&[(WAKE_INTE1, LEVEL_LOW)], "while a pin requests the wake"),
-        (&[(WAKE_INTF1, EDGE_LOW)], "while a pin requests the wake"),
     ] {
         let (mut chip, _) = chip();
         for &(register, value) in writes {
@@ -443,6 +441,37 @@ fn what_is_at_work_on_other_clocks_on_entry_is_not_modelled() {
     write(&mut chip, CLK_PERI_CTRL, 1 << 11);
     write(&mut chip, XOSC_DORMANT, DORMANT);
     wait(&mut chip, MS);
+}
+
+/// A chip does not stop while a pin requests the wake already, by its level or
+/// as it is forced. It does once the pin no longer does.
+///
+/// The datasheet does not say so. It is as on an RP2040 B1, for both
+/// oscillators.
+#[test]
+fn a_chip_whose_wake_is_requested_already_runs_on() {
+    for ring in [false, true] {
+        for (register, event) in [(WAKE_INTE1, LEVEL_LOW), (WAKE_INTF1, EDGE_LOW)] {
+            let (mut chip, _) = chip();
+            let dormant = if ring { ROSC_DORMANT } else { XOSC_DORMANT };
+            if ring {
+                write(&mut chip, CLK_REF_CTRL, 0);
+                wait(&mut chip, Time::from_us(1));
+            }
+            write(&mut chip, register, event);
+            let cycle = chip.cycles();
+            write(&mut chip, dormant, DORMANT);
+            wait(&mut chip, MS);
+            assert!(chip.cycles() > cycle + 1000, "{}", chip.cycles() - cycle);
+            // STABLE, bit 31 of STATUS.
+            assert_eq!(read(&mut chip, XOSC_STATUS) >> 31, 1);
+            write(&mut chip, register, 0);
+            let cycle = chip.cycles();
+            write(&mut chip, dormant, DORMANT);
+            wait(&mut chip, MS);
+            assert!(chip.cycles() <= cycle + 3, "{}", chip.cycles() - cycle);
+        }
+    }
 }
 
 /// Section 2.11.3: "the RTC must have some external clock source".

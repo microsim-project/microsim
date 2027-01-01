@@ -62,15 +62,17 @@ What changes for users of `microsim-rp`.
   is awake or asleep. One without its clock stands still, and an access to it is
   a finding of the kind `ClockStopped`, or a fault for those that an RP2040 B1
   was not tried with. If the finding is allowed, a write is lost and a read gives
-  the register or 0, as on the chip. Deep sleep and a cleared enable were faults. Waking in code that is
-  in the SRAM, whose clock or the bus fabric's was off, is a finding of the kind
-  `ClockStopped`, as the chip may then run a wrong instruction.
+  the register or 0, as on the chip. Deep sleep and a cleared enable were
+  faults. Waking in code that is in the SRAM, whose clock or the bus fabric's was
+  off, is a finding of the kind `ClockStopped`, as the chip may then run a wrong
+  instruction.
 - RP2040: models the DORMANT state, which the Pico SDK's
   `low_power_dormant_until_gpio_pin_state` and its like use: DORMANT of the
   oscillator that the chip runs from stops all clocks, until an event of a pin in
   DORMANT_WAKE_INTE, an interrupt of an RTC on an external clock or a low RUN
-  pin. The timer and the watchdog lose the time. It was a fault, and so was every
-  access to DORMANT_WAKE_INTF and DORMANT_WAKE_INTS.
+  pin. The timer and the watchdog lose the time. The chip does not stop while a
+  pin requests the wake already, as on an RP2040 B1. It was a fault, and so was
+  every access to DORMANT_WAKE_INTF and DORMANT_WAKE_INTS.
 - RP2040: models the brown-out detector and its register BOD. DVDD below the
   threshold resets the chip as at power-on, with the delays of the datasheet,
   which are parameters. Accessing BOD was a fault. The chip also stays in reset

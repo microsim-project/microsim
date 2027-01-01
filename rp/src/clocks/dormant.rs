@@ -10,6 +10,9 @@
 //! immediately". A low RUN pin resets the chip, and so starts it at once, and
 //! so does the brown-out detector (see [`crate::brown_out`]).
 //!
+//! While a pin requests the wake already, the write does nothing: an RP2040 B1
+//! runs on, and its oscillator stays stable.
+//!
 //! The tick generators lose the time. What they count goes on as if the chip's
 //! clocks had run through.
 //!
@@ -22,10 +25,9 @@
 //! generator that runs from anything but `clk_sys`, and an RTC that is enabled
 //! and whose clock is not a pin's. Without an interrupt "the XOSC or ROSC will
 //! never restart", and the chip stands still to the end of the run.
-// TODO: check on hardware what a DORMANT write does while a wake is requested
-// already, which is a fault here, and whether a low RUN pin needs no clock.
-// TODO: measure on hardware how long the ring oscillator takes to restart, and
-// whether the chip runs before the crystal oscillator's STABLE is set.
+// TODO: check on hardware whether a low RUN pin needs no clock, what an RTC
+// that requests its interrupt on entry does, which is a fault here, and whether
+// the chip runs before the crystal oscillator's STABLE is set.
 
 use std::task::Waker;
 
@@ -107,7 +109,7 @@ impl Tree {
     }
 
     /// Stop `oscillator`, and with it the chip, which takes `restart` to start
-    /// again.
+    /// again. Nothing stops while a pin requests the wake.
     pub(crate) fn stop(
         &self,
         oscillator: Oscillator,
@@ -116,6 +118,9 @@ impl Tree {
     ) -> Result<(), Refused> {
         let (shared, now) = (cx.shared::<Shared>(), cx.time());
         self.stop_check(oscillator, shared, now).map_err(Refused::Unmodelled)?;
+        if shared.pins_wake {
+            return Ok(());
+        }
         let (edge, hz) = (cx.cycle + 1, cx.clock.rate());
         let from = cx.clock.time_of_edge(edge);
         let still = Some(Still { edge, from, to: NEVER, woken: None, restart });
@@ -166,10 +171,7 @@ impl Tree {
         if shared.brown_out.is_some_and(|watch| watch.programming) {
             return Err("the DORMANT state before BOD's new threshold takes effect");
         }
-        match shared.pins_wake {
-            true => Err("the DORMANT state while a pin requests the wake from it"),
-            false => Ok(()),
-        }
+        Ok(())
     }
 }
 
