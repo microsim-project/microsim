@@ -418,12 +418,13 @@ const CCIPR: [(u32, u32); 3] =
 /// divides the source by.
 type KernelOutput = (Source, usize, u32, fn(Pll) -> u64);
 /// Those that clock peripherals behind a gate.
-const KERNEL_OUTPUTS: [KernelOutput; 5] = [
+const KERNEL_OUTPUTS: [KernelOutput; 6] = [
     (Source::Pll1P, 0, pll::PEN, Pll::p),
     (Source::Pll1Q, 0, pll::QEN, Pll::q),
     (Source::Pll2Q, 1, pll::QEN, Pll::q),
     (Source::Pll2P, 1, pll::PEN, Pll::p),
     (Source::Pll3P, 2, pll::PEN, Pll::p),
+    (Source::Pll3Q, 2, pll::QEN, Pll::q),
 ];
 /// SYSTICKSEL in RCC_CCIPR1.
 const SYSTICKSEL: u32 = 0b11 << 22;

@@ -1,7 +1,7 @@
 # The audio digital filter of the STM32U5 series. RM0456 rev 7 section 40.8.
 #
 # The registers, their offsets and their reset values are taken by script from
-# the manual, and unchecked until a model uses them.
+# the manual.
 
 # Section 40.8: "accessed either in word (32-bit) or half-word (16-bit)
 # formats".

@@ -1,17 +1,18 @@
 //! The kernel clocks that RCC_CCIPR1 to RCC_CCIPR3 of the STM32U5 select.
 //!
 //! They are for the U(S)ARTs, LPUART1, the SPIs, the I2Cs, the OCTOSPI, the
-//! FDCAN, the SDMMC, the SAI and the LPTIMs: RM0456 rev 7 sections 11.8.46 to
-//! 11.8.48.
+//! FDCAN, the SDMMC, the SAI, the ADF and the LPTIMs: RM0456 rev 7 sections
+//! 11.8.46 to 11.8.48.
 //!
-//! Each but the last five runs from the PCLK of its APB, SYSCLK, the HSI16, and
+//! Each but the last six runs from the PCLK of its APB, SYSCLK, the HSI16, and
 //! the LSE or MSIK. The OCTOSPI runs from
 //! SYSCLK, MSIK, or the output Q of PLL1 or PLL2, and the FDCAN from the HSE,
 //! the output Q of PLL1 or the output P of PLL2. The SDMMC runs from the output
 //! P of PLL1 or from ICLK, which is the HSI48, MSIK, or the output Q of PLL1 or
-//! PLL2 in turn. The SAI runs from the output P of a PLL or from the HSI16. The
-//! clock on the pin AUDIOCLK, which it can have too, has no model, and is never
-//! ready.
+//! PLL2 in turn. The SAI runs from the output P of a PLL or from the HSI16, and
+//! the ADF from HCLK, the output P of PLL1, the output Q of PLL3 or MSIK. The
+//! clock on the pin AUDIOCLK, which both can have too, has no model, and is
+//! never ready.
 //!
 //! A peripheral may be clocked in RCC only while the clock it is on is ready,
 //! and while it is, that clock may not be switched off or change its frequency,
@@ -80,6 +81,7 @@ pub enum Source {
     /// The output P of PLL2.
     Pll2P,
     Pll3P,
+    Pll3Q,
     /// The clock on the pin AUDIOCLK, which has no model.
     Audioclk,
     /// The output R of PLL2.
@@ -96,6 +98,9 @@ const OCTOSPI: &[Source] = &[Source::Sysclk, Source::Msik, Source::Pll1Q, Source
 const FDCAN: &[Source] = &[Source::Hse, Source::Pll1Q, Source::Pll2P];
 const SAI: &[Source] =
     &[Source::Pll2P, Source::Pll3P, Source::Pll1P, Source::Audioclk, Source::Hsi16];
+/// `Pclk` is HCLK here.
+const ADF: &[Source] =
+    &[Source::Pclk, Source::Pll1P, Source::Pll3Q, Source::Audioclk, Source::Msik];
 const SDMMC: &[Source] = &[Source::Iclk, Source::Pll1P];
 const LPUART: &[Source] = &[Source::Pclk, Source::Sysclk, Source::Hsi16, Source::Lse, Source::Msik];
 
@@ -135,6 +140,7 @@ const SELECTIONS: &[Selection] = &[
     selection("LPUART1", 2, 0b111, LPUART),
     selection("SPI3", 2, 0b11 << 3, WITH_MSIK),
     selection("I2C3", 2, 0b11 << 6, WITH_MSIK),
+    selection("ADF1", 2, 0b111 << 16, ADF),
 ];
 
 const LPTIMS: &[Selection] = &[
@@ -214,6 +220,7 @@ pub fn counted(source: Source, now: Time, shared: &Shared) -> Option<&Oscillator
         | Source::Pll2Q
         | Source::Pll2P
         | Source::Pll3P
+        | Source::Pll3Q
         | Source::Audioclk => None,
     }
 }
@@ -314,9 +321,12 @@ impl Ready<'_> {
             Source::Hse => self.hse?,
             Source::Hsi48 => self.hsi48?,
             Source::Audioclk => return None,
-            Source::Pll1P | Source::Pll1Q | Source::Pll2Q | Source::Pll2P | Source::Pll3P => {
-                &self.plls.iter().find(|(output, _)| *output == source)?.1
-            }
+            Source::Pll1P
+            | Source::Pll1Q
+            | Source::Pll2Q
+            | Source::Pll2P
+            | Source::Pll3P
+            | Source::Pll3Q => &self.plls.iter().find(|(output, _)| *output == source)?.1,
             Source::Lsi | Source::Pll2R => {
                 unreachable!("only LPTIMs, the ADCs and the DAC run from it")
             }
@@ -347,6 +357,7 @@ pub fn autonomous(peripheral: &str) -> Option<u32> {
         "LPGPIO1" => Some(1 << 26),
         "DAC1" => Some(1 << 27),
         "LPDMA1" => Some(1 << 28),
+        "ADF1" => Some(1 << 29),
         _ => None,
     }
 }
@@ -525,7 +536,7 @@ impl Kernels {
             if *lpms > last {
                 return refused(
                     "a Stop mode in which a peripheral has no function that is to work there: Stop \
-                     3, and Stop 2 but for LPUART1, SPI3 and I2C3",
+                     3, and Stop 2 but for LPUART1, SPI3, I2C3 and ADF1",
                 );
             }
             let source = selection.source(ccipr).expect("RCC refuses a reserved selection");

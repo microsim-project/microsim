@@ -400,7 +400,7 @@ fn an_spi_that_is_reset_allows_every_mode() {
 #[test]
 fn an_spi_that_cannot_work_in_stop_mode_refuses_it() {
     let deep = "a Stop mode in which a peripheral has no function that is to work there: Stop 3, \
-                and Stop 2 but for LPUART1, SPI3 and I2C3";
+                and Stop 2 but for LPUART1, SPI3, I2C3 and ADF1";
     for (smart_run, lpms) in [(false, 2), (true, 3)] {
         let mut s = spi(smart_run, Clock::Hsi16);
         s.target(0, 0, 0, 0);

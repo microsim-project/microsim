@@ -448,7 +448,7 @@ fn an_i2c_that_cannot_work_in_stop_mode_refuses_it() {
     s.set(i2c::CR1, PE);
     assert_eq!(s.b.sleep(0), refusal_of("I2C1", on));
     let deep = "a Stop mode in which a peripheral has no function that is to work there: Stop 3, \
-                and Stop 2 but for LPUART1, SPI3 and I2C3";
+                and Stop 2 but for LPUART1, SPI3, I2C3 and ADF1";
     for (smart_run, lpms) in [(false, 2), (true, 3)] {
         let mut s = bus(smart_run, Clock::Hsi16);
         assert_eq!(s.target(0).b.sleep(lpms), refusal(deep));

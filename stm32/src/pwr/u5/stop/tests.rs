@@ -1693,6 +1693,7 @@ fn undefined(peripheral: &str, what: &'static str) -> Fault {
 
 mod adc1;
 mod adc4;
+mod adf;
 mod comp;
 mod crs;
 mod dac;

@@ -300,6 +300,12 @@ What changes for users of `microsim-stm32`.
   synchronous mode, mono, mute, TRIS, its flags, the interrupt and the requests
   of the GPDMA. SAI1SEL selects its kernel clock. SPDIF, AC'97, companding, the
   PDM interface and the pin AUDIOCLK are faults.
+- STM32U545: ADF1 has a model, with its clock generator, its serial interface in
+  the SPI and Manchester modes, its CIC, reshape and high-pass filters, the sound
+  activity detector, all the modes of acquisition, its FIFO, its interrupt and
+  the requests of both DMAs. It works in Stop 0 to Stop 2. ADF1SEL selects its
+  kernel clock. The last bits of a sample from the reshape and the high-pass
+  filter may differ from the chip's, as their coefficients are not published.
 - STM32U545: the system memory has TS_CAL1, TS_CAL2 and VREFINT_CAL.
 - STM32U545: the backup SRAM, which takes writes with DBP set. A backup domain
   reset erases it, and Standby keeps it with PWR_BDCR1's BREN or PWR_CR1's RRSB1

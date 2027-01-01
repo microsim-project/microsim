@@ -394,7 +394,7 @@ fn a_usart_that_cannot_work_in_stop_mode_refuses_it() {
     for (low_power, lpms) in [(false, 2), (true, 3)] {
         let mut s = serial(low_power, Clock::Hsi16, 9600, RE);
         let what = "a Stop mode in which a peripheral has no function that is to work there: Stop \
-                    3, and Stop 2 but for LPUART1, SPI3 and I2C3";
+                    3, and Stop 2 but for LPUART1, SPI3, I2C3 and ADF1";
         assert_eq!(s.b.sleep(lpms), refusal(what));
     }
 

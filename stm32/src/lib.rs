@@ -192,6 +192,9 @@ pub mod lsi;
 #[doc(hidden)]
 pub mod mco;
 #[doc(hidden)]
+#[cfg(feature = "stm32u5")]
+pub mod mdf;
+#[doc(hidden)]
 pub mod memory_map;
 #[doc(hidden)]
 #[cfg(feature = "stm32u5")]

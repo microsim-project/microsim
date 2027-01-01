@@ -91,8 +91,8 @@ pub fn select(mcu: &mut Standalone, enable: (u32, u32), offset: u32, field: u32,
     write(mcu, enable.0, enables | enable.1).unwrap();
 }
 
-/// Every value of every field reads back, but for LPUART1SEL's and SAI1SEL's
-/// 101 to 111 and FDCAN1SEL's 11, which are reserved.
+/// Every value of every field reads back, but for LPUART1SEL's, SAI1SEL's
+/// and ADF1SEL's 101 to 111 and FDCAN1SEL's 11, which are reserved.
 #[test]
 fn the_selections_read_back() {
     let mut mcu = chip();
@@ -105,7 +105,7 @@ fn the_selections_read_back() {
                 write(&mut mcu, offset, bits).unwrap();
                 assert_eq!(read(&mut mcu, offset), bits, "{}", selection.peripheral);
             } else {
-                assert!(matches!(selection.peripheral, "FDCAN1" | "LPUART1" | "SAI1"));
+                assert!(matches!(selection.peripheral, "FDCAN1" | "LPUART1" | "SAI1" | "ADF1"));
                 assert_eq!(write(&mut mcu, offset, bits), refusal(RESERVED));
             }
         }
@@ -278,4 +278,37 @@ fn the_sai_runs_from_a_pll_or_the_hsi16() {
     hsi16_start(&mut mcu);
     write(&mut mcu, reg::CCIPR2, 0b100 << 5).unwrap();
     write(&mut mcu, APB2ENR, SAI1EN).unwrap();
+}
+
+/// RM0456 rev 7 section 11.8.48: ADF1SEL selects HCLK, the output P of PLL1,
+/// the output Q of PLL3, the clock on AUDIOCLK, or MSIK.
+#[test]
+fn the_adf_runs_from_hclk_a_pll_or_msik() {
+    const ADF1EN: u32 = 1 << 10;
+    for (value, cfgr, divr, on, output) in [
+        (0b001, reg::PLL1CFGR, reg::PLL1DIVR, PLL1ON, PEN),
+        (0b010, reg::PLL3CFGR, reg::PLL3DIVR, PLL3ON, QEN),
+    ] {
+        let mut mcu = chip();
+        write(&mut mcu, reg::AHB3ENR, 1 << 31 | 1 << 2).unwrap();
+        range_set(&mut mcu, 1);
+        write(&mut mcu, reg::CCIPR3, value << 16).unwrap();
+        write(&mut mcu, cfgr, FROM_MSIS | output).unwrap();
+        write(&mut mcu, divr, 13 << 16 | 13 << 9 | 42).unwrap();
+        let enable = 1 << 31 | 1 << 2 | ADF1EN;
+        assert_eq!(write(&mut mcu, reg::AHB3ENR, enable), refusal(NOT_READY));
+        let cr = read(&mut mcu, reg::CR);
+        write(&mut mcu, reg::CR, cr | on).unwrap();
+        pass(&mut mcu, Time::from_us(100));
+        write(&mut mcu, reg::AHB3ENR, enable).unwrap();
+        assert!(write(&mut mcu, cfgr, FROM_MSIS).is_err());
+    }
+    let mut mcu = chip();
+    write(&mut mcu, reg::CCIPR3, 0b011 << 16).unwrap();
+    assert_eq!(write(&mut mcu, reg::AHB3ENR, 1 << 31 | ADF1EN), refusal(NOT_READY));
+    for value in [0b000, 0b100] {
+        write(&mut mcu, reg::CCIPR3, value << 16).unwrap();
+        write(&mut mcu, reg::AHB3ENR, 1 << 31 | ADF1EN).unwrap();
+        write(&mut mcu, reg::AHB3ENR, 1 << 31).unwrap();
+    }
 }
