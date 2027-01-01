@@ -79,6 +79,48 @@ fn only_code_in_a_private_area_reads_it() {
     assert_eq!(mem.access_check(FLASH, Size::Word, false), Err(fault));
 }
 
+/// The reads, writes and fetches that `mem` lets the core make of a half-word
+/// at `addr`.
+fn allowed(mem: &mut Memory, addr: u32) -> [bool; 3] {
+    let data = [false, true].map(|writes| mem.access_check(addr, Size::Half, writes));
+    let results = [data[0].clone(), data[1].clone(), mem.code_enter(addr)];
+    results.map(|result| match result {
+        Ok(()) => true,
+        Err(fault) => {
+            assert_eq!(fault, ComponentFault::Unmodelled { what: "a refused access" });
+            false
+        }
+    })
+}
+
+#[test]
+fn an_area_allows_the_core_what_it_says_at_its_addresses() {
+    let mut mem = memory(builder());
+    let area = |first, last, [read, write, execute]: [bool; 3]| Area {
+        first,
+        last,
+        read,
+        write,
+        execute,
+        what: "a refused access",
+    };
+    let areas =
+        vec![area(RAM, RAM + 3, [true, false, true]), area(RAM + 4, RAM + 7, [false, true, false])];
+    mem.request(MemoryRequest::Restrict { addr: RAM, areas }).unwrap();
+    assert_eq!(allowed(&mut mem, RAM + 2), [true, false, true]);
+    assert_eq!(allowed(&mut mem, RAM + 4), [false, true, false]);
+    assert_eq!(allowed(&mut mem, RAM + 8), [true; 3]);
+    // One that touches both needs both to allow it.
+    assert_eq!(allowed(&mut mem, RAM + 3), [false; 3]);
+    // A bus master is none of their business.
+    assert!(mem.master_read(RAM + 4, Size::Word).unwrap().is_ok());
+    // Others take their place.
+    let areas = vec![area(RAM + 8, RAM + 9, [false; 3])];
+    mem.request(MemoryRequest::Restrict { addr: RAM, areas }).unwrap();
+    assert_eq!(allowed(&mut mem, RAM + 4), [true; 3]);
+    assert_eq!(allowed(&mut mem, RAM + 8), [false; 3]);
+}
+
 const NONE: Rights = Rights { secure: false, privileged: false };
 const SECURE: Rights = Rights { secure: true, privileged: false };
 const PRIVILEGED: Rights = Rights { secure: false, privileged: true };

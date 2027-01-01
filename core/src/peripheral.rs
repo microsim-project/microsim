@@ -247,6 +247,10 @@ pub enum MemoryRequest {
     /// core fetch again. Any peripheral may ask it, of any memory. Reads and
     /// writes of data are left alone.
     ForbidCode { addr: u32, what: Option<&'static str> },
+    /// Have the core's accesses to the memory at this address do only what
+    /// `areas` allow, in place of those asked for before. Any peripheral may
+    /// ask it, of any memory.
+    Restrict { addr: u32, areas: Vec<Area> },
     /// Have the address range that starts at `at`, and shows a memory besides
     /// that memory's own range, show the memory from `addr` to its end from now
     /// on.
@@ -266,6 +270,7 @@ impl MemoryRequest {
             | MemoryRequest::Guard { addr, .. }
             | MemoryRequest::Partition { addr, .. }
             | MemoryRequest::ForbidCode { addr, .. }
+            | MemoryRequest::Restrict { addr, .. }
             | MemoryRequest::Show { addr, .. }
             | MemoryRequest::PowerOffPart { addr, .. }
             | MemoryRequest::PowerOff(addr) => addr,
@@ -289,6 +294,28 @@ pub struct Guard {
     /// Areas, by their first and last addresses, that nothing writes to.
     pub read_only: Vec<(u32, u32)>,
     /// What an access that the guard stops faults with.
+    pub what: &'static str,
+}
+
+/// What the core may do at some addresses: see [`MemoryRequest::Restrict`].
+///
+/// The addresses are those that the core uses. An address range that shows a
+/// memory besides that memory's own range has areas of its own, for a bus that
+/// has rules of its own. An access that an area does not allow is a fault. Bus
+/// masters, and the reads and writes of a test, are let through.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Area {
+    /// The first address.
+    pub first: u32,
+    /// The last address.
+    pub last: u32,
+    /// The core may read data.
+    pub read: bool,
+    /// The core may write data.
+    pub write: bool,
+    /// The core may fetch instructions.
+    pub execute: bool,
+    /// What an access that is not allowed faults with.
     pub what: &'static str,
 }
 
@@ -880,7 +907,8 @@ impl<'a> BusCx<'a> {
     ///
     /// The chip does it once the access is over, with
     /// [`Peripheral::reset_alone`], and polls every peripheral. Until the
-    /// peripheral is let out, an access to its registers is a fault.
+    /// peripheral is let out, an access to its registers is a fault, unless it
+    /// [takes them](MemoryMapped::is_reached_in_reset).
     pub fn peripheral_reset(&mut self, addr: u32, on: bool) {
         let reset = if on { PeripheralReset::Hold(addr) } else { PeripheralReset::Release(addr) };
         self.asked().peripheral_resets.push(reset);
@@ -1497,6 +1525,13 @@ pub trait MemoryMapped {
     fn peek(&self, addr: u32, size: Size, cx: &PeekCx) -> Option<u32> {
         let _ = (addr, size, cx);
         None
+    }
+
+    /// Whether it takes accesses while it is held in reset alone, with
+    /// [`BusCx::peripheral_reset`]. The chip makes them a fault if not. One
+    /// that does has to do with them what the hardware does.
+    fn is_reached_in_reset(&self) -> bool {
+        false
     }
 }
 

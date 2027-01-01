@@ -18,7 +18,7 @@ use microsim_loader::{LoadError, Segment};
 use super::{Chip, Core, Io, IoAccess, Machine, SecondCore, SharedState};
 use crate::fault::ComponentFault;
 use crate::peripheral::{
-    AddressMap, Allowed, Block, Guard, MemoryRequest, Partition, Peripheral, PeripheralId,
+    AddressMap, Allowed, Area, Block, Guard, MemoryRequest, Partition, Peripheral, PeripheralId,
     Peripherals, Rights, Size,
 };
 use crate::sim::Rate;
@@ -137,7 +137,8 @@ impl Region {
             | MemoryRequest::Show { .. }
             | MemoryRequest::Guard { .. }
             | MemoryRequest::Partition { .. }
-            | MemoryRequest::ForbidCode { .. } => {
+            | MemoryRequest::ForbidCode { .. }
+            | MemoryRequest::Restrict { .. } => {
                 unreachable!("they are served above")
             }
         }
@@ -180,6 +181,9 @@ pub struct Memory {
     partitions: Vec<(usize, Partition)>,
     /// The regions that must not run code, and what a fetch faults with.
     codeless: Vec<(usize, &'static str)>,
+    /// What the core may do at some addresses, by the region that they were
+    /// asked for with.
+    areas: Vec<(usize, Area)>,
     /// Where the core last fetched an instruction from. No chip with two cores
     /// has a [`Guard`], which this is for.
     code: u32,
@@ -228,6 +232,7 @@ impl Memory {
     #[inline]
     pub fn code_enter(&mut self, addr: u32) -> Result<(), ComponentFault> {
         self.check_code(addr)?;
+        self.check_areas(addr, Size::Half, |area| area.execute)?;
         self.code = addr;
         Ok(())
     }
@@ -236,7 +241,26 @@ impl Memory {
     /// an access, which `writes` or reads. A fault if not.
     #[inline]
     pub fn access_check(&self, addr: u32, size: Size, writes: bool) -> Result<(), ComponentFault> {
+        self.check_areas(addr, size, |area| if writes { area.write } else { area.read })?;
         self.check(addr, size, Some(self.code), writes)
+    }
+
+    /// Whether the areas that an access of the core's touches allow it, by what
+    /// `allows` picks of one. A fault if not.
+    #[inline]
+    fn check_areas(
+        &self,
+        addr: u32,
+        size: Size,
+        allows: impl Fn(&Area) -> bool,
+    ) -> Result<(), ComponentFault> {
+        let last = addr.saturating_add(size.bytes() - 1);
+        for (_, area) in &self.areas {
+            if addr <= area.last && last >= area.first && !allows(area) {
+                return Err(ComponentFault::Unmodelled { what: area.what });
+            }
+        }
+        Ok(())
     }
 
     /// Whether the memory at `addr` refuses a read or a write of data with
@@ -497,6 +521,12 @@ impl super::Memory for Memory {
             MemoryRequest::ForbidCode { addr, what } => {
                 let region = self.region_at(addr)?;
                 rule_set(&mut self.codeless, region, what);
+                return Ok(());
+            }
+            MemoryRequest::Restrict { addr, areas } => {
+                let region = self.region_at(addr)?;
+                self.areas.retain(|&(of, _)| of != region);
+                self.areas.extend(areas.into_iter().map(|area| (region, area)));
                 return Ok(());
             }
             MemoryRequest::PowerOff(addr) => {

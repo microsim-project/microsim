@@ -886,6 +886,10 @@ impl<R: Registers> MemoryMapped for Async<R> {
         self.shared.regs.peek(addr, size, cx)
     }
 
+    fn is_reached_in_reset(&self) -> bool {
+        self.shared.regs.is_reached_in_reset()
+    }
+
     /// A read that is deferred, or that asks with [`BusCx::wake`], wakes
     /// the function's waits for writes.
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {

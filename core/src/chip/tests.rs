@@ -1833,6 +1833,38 @@ fn an_access_to_a_peripheral_in_reset_faults_until_it_is_let_out() {
     assert_eq!(bench.at(13, |io, cx| io.access(read, cx)), Ok(Some(0)));
 }
 
+/// A register that answers while the peripheral is held in reset.
+#[derive(Clone)]
+struct Reachable;
+
+impl MemoryMapped for Reachable {
+    fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
+        Ok(7)
+    }
+
+    fn write(&mut self, _: u32, _: Size, _: u32, _: &mut BusCx) -> Result<(), PeripheralFault> {
+        Ok(())
+    }
+
+    fn is_reached_in_reset(&self) -> bool {
+        true
+    }
+}
+
+impl Registers for Reachable {
+    fn reset_alone(&mut self, _: &Self, _: &mut BusCx) -> Result<(), PeripheralFault> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_peripheral_can_take_accesses_while_it_is_held_in_reset() {
+    let mut bench = Bench::of(|_| (Async::new(Reachable, |_| async {}), Resets));
+    bench.write(10, 0x20, 1);
+    let read = IoAccess::Read(0x10, Size::Word);
+    assert_eq!(bench.at(11, |io, cx| io.access(read, cx)), Ok(Some(7)));
+}
+
 /// The first early access is a finding, and only that. Those to others are not.
 #[test]
 fn an_early_access_to_a_settling_peripheral_is_a_finding() {

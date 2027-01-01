@@ -63,6 +63,11 @@ What changes for users of `microsim-core`.
   A refused read or write goes to the peripheral that has the address, and a
   refused fetch faults. `chip::Memory::master_refused` tells this of a bus
   master's access.
+- `MemoryMapped::is_reached_in_reset` lets a peripheral take accesses while it is
+  held in reset alone.
+- Breaking: `MemoryRequest` has the new variant `Restrict`, with which a
+  peripheral has the core only read, write or run code at some addresses, by the
+  new `Area`.
 - What a peripheral asks with `BusCx::wait` from a register access, a signal, a
   reset or the like, rather than from its poll, counts as its own. It counted as
   that of the peripheral polled next, so that a `WaitRequest::Cancel` could end

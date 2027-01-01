@@ -1250,7 +1250,7 @@ impl Io {
         access: IoAccess,
         cx: &mut BusCx,
     ) -> Result<Option<u32>, ComponentFault> {
-        if self.held.contains(&id) {
+        if self.held.contains(&id) && !self.peripherals.get(id).is_reached_in_reset() {
             let what = "an access to it while it is held in reset";
             return Err(self.named(id, PeripheralFault::Unmodelled { what }));
         }

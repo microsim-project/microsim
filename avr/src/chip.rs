@@ -1298,6 +1298,7 @@ impl chip::Memory for Memory {
             | MemoryRequest::Guard { .. }
             | MemoryRequest::Partition { .. }
             | MemoryRequest::ForbidCode { .. }
+            | MemoryRequest::Restrict { .. }
             | MemoryRequest::Show { .. }
             | MemoryRequest::PowerOff(_)
             | MemoryRequest::PowerOffPart { .. } => {
