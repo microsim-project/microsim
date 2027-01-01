@@ -473,3 +473,25 @@ fn a_w29n01hv_shows_its_id() {
     assert_eq!(b.run(&ops)[2], 0x9500_F1EF);
     assert_eq!(b.findings(), []);
 }
+
+/// Section 27.2 has "ECCEN and PBKEN bits in the FMC_PCR register" change on
+/// the fly. The ECC would be of a part of the data in the FIFO.
+#[test]
+fn the_bank_can_be_disabled_with_writes_in_the_fifo() {
+    let slow = phases(1, 200, 200, 0);
+    for (section, bits, is_taken) in [
+        (COMMAND, PBKEN, true),
+        (COMMAND, ECCEN, true),
+        (COMMAND, PWAITEN, false),
+        (DATA_SECTION, PBKEN, true),
+        (DATA_SECTION, ECCEN, false),
+    ] {
+        let mut b = with_nand(ON, slow, SPACE_RESET);
+        b.ops_write(&[Write(Size::Byte, section, 1)]);
+        b.pass(CYCLE * 100);
+        let result = b.mcu.write(FMC + reg::PCR, Size::Word, ON ^ bits);
+        assert_eq!(result.is_ok(), is_taken, "{section:#x} {bits:#x}");
+        b.pass(CYCLE * 600);
+        assert_eq!(b.mcu.nets().history(b.net(NWE)).last().unwrap().1, Level::High);
+    }
+}

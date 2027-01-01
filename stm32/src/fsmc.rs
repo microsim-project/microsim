@@ -95,9 +95,16 @@
 //! revision X. So is a read of a NAND flash that waits while that is busy, with
 //! the times of section 2.5.2.
 //!
-//! Section 27.2 has firmware clear FMCEN before it changes more than MBKEN,
-//! FMCEN and WREN. The model takes the changes without it too, as ST's
-//! HAL_SRAM_Init makes them so for a second bank.
+//! By section 27.2 MBKEN, FMCEN, WREN and PBKEN "can be changed on-the-fly".
+//! The manual does not say what becomes of the writes in the FIFO. Here they go
+//! on as they were taken. FMCEN with CCLKEN is a fault then, as FMC_CLK would
+//! stop under them, and so is ECCEN with data for the NAND flash, as its ECC
+//! would be of a part of them.
+// TODO: measure this on hardware.
+//!
+//! The section has firmware clear FMCEN before it changes more. The model takes
+//! the changes without it too, as ST's HAL_SRAM_Init makes them so for a second
+//! bank.
 
 use std::collections::VecDeque;
 
@@ -506,6 +513,13 @@ impl Regs {
         if changed == 0 {
             return Ok(());
         }
+        // What may change on the fly does not reach the writes in the FIFO. But
+        // FMCEN stops the clock that they may need.
+        let on_the_fly = match register {
+            Register::Control(0) if self.bcr[0] & CCLKEN != 0 => MBKEN | WREN,
+            Register::Control(_) => MBKEN | WREN | FMCEN,
+            _ => 0,
+        };
         // Those that only BCR1 has are for all the banks.
         let (Register::Control(bank) | Register::Times(bank) | Register::WriteTimes(bank)) =
             register;
@@ -514,7 +528,8 @@ impl Regs {
             Register::Times(0) => self.bcr[0] & CCLKEN != 0,
             _ => false,
         };
-        if self.fifo.iter().any(|access| access.bank == bank || is_common) {
+        let is_used = |access: &Access| access.bank == bank || is_common;
+        if changed & !on_the_fly != 0 && self.fifo.iter().any(is_used) {
             return undefined("a change of the settings of a bank of the FSMC during an access");
         }
         *self.register(register) = value;

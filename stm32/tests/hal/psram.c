@@ -149,10 +149,8 @@ static void access_by_dma(void) {
     HAL_NVIC_EnableIRQ(GPDMA1_Channel1_IRQn);
     TRY(HAL_SRAM_Write_DMA(&ram, (uint32_t *)(RAM + 0x10000), words, 64));
     AWAIT(is_done);
-    // The DMA is done when its last writes are in the FSMC's FIFO, and the
-    // settings are not to change under them. A read waits for them.
-    EXPECT(*(volatile uint32_t *)(RAM + 0x10000) == words[0]);
-    // From here on the HAL refuses to write.
+    // From here on the HAL refuses to write. The last writes of the DMA are in
+    // the FSMC's FIFO still.
     TRY(HAL_SRAM_WriteOperation_Disable(&ram));
     EXPECT(HAL_SRAM_Write_32b(&ram, (uint32_t *)RAM, words, 1) == HAL_ERROR);
     TRY(HAL_SRAM_Read_DMA(&ram, (uint32_t *)(RAM + 0x10000), back, 64));

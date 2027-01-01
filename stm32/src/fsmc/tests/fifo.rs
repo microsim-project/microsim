@@ -86,8 +86,9 @@ fn the_settings_of_a_bank_do_not_change_during_an_access() {
     // A write that changes nothing is none.
     b.poke(FMC + reg::BCR1, old);
     for (offset, value) in [
-        (reg::BCR1, old & !WREN),
-        (reg::BCR1, old & !FMCEN),
+        (reg::BCR1, old ^ 0b01 << 4),
+        (reg::BCR1, old & !WREN ^ WAITPOL),
+        (reg::BCR1, old ^ CCLKEN),
         (reg::BTR1, TIMES_RESET),
         (reg::BWTR1, TIMES_RESET ^ 1),
     ] {
@@ -98,18 +99,43 @@ fn the_settings_of_a_bank_do_not_change_during_an_access() {
     b.poke(FMC + reg::BTR1, TIMES_RESET);
 }
 
-/// FMC_BCR1 alone has FMCEN and WFDIS, for all the banks: they do not change
-/// under the writes of another one.
+/// Section 27.2: "only a few bits can be changed on-the-fly", of which "MBKEN,
+/// FMCEN, WEN bits in FMC_BCRx register". The writes in the FIFO go on.
 #[test]
-fn fmcen_does_not_change_during_an_access_to_any_bank() {
+fn a_bank_can_be_disabled_with_writes_in_the_fifo() {
+    for bit in [WREN, MBKEN, FMCEN] {
+        let mut b = slow(0);
+        b.ops_write(&writes(3));
+        b.pass(CYCLE * 100);
+        let old = b.peek(FMC + reg::BCR1);
+        b.poke(FMC + reg::BCR1, old & !bit);
+        b.pass(CYCLE * (4 * ACCESS));
+        let history = b.mcu.nets().history(b.net(NWE)).iter();
+        // Each word is four bytes.
+        assert_eq!(history.filter(|edge| edge.1 == Level::Low).count(), 12);
+        assert!(b.mcu.write(WINDOW, Size::Half, 1).is_err());
+        assert_eq!(b.findings(), []);
+    }
+}
+
+/// FMC_BCR1 alone has WFDIS, for all the banks: it does not change under the
+/// writes of another one. Nor does FMCEN while FMC_CLK runs all the time.
+#[test]
+fn what_all_the_banks_share_does_not_change_during_an_access_to_any() {
     let mut b = bench();
     b.bank(1, bcr(SRAM), times([1, 15, 1, 0], 0), TIMES_RESET);
     b.bank(2, bcr(SRAM), times([15, 15, 255, 0], 0), TIMES_RESET);
     b.ops_write(&[Write(Size::Half, WINDOW + BANK_SIZE, 1)]);
     b.pass(CYCLE * 100);
     b.poke(FMC + reg::BCR1, bcr(SRAM) & !WREN);
-    for bits in [FMCEN, WFDIS] {
+    for bits in [WFDIS, CCLKEN, WFDIS | FMCEN] {
         let value = bcr(SRAM) & !WREN ^ bits;
         assert!(b.mcu.write(FMC + reg::BCR1, Size::Word, value).is_err());
     }
+    let mut b = bench();
+    let clocked = bcr(SRAM) | CCLKEN;
+    b.bank(1, clocked, times([1, 15, 255, 0], 0) | 1 << 20, TIMES_RESET);
+    b.ops_write(&[Write(Size::Half, WINDOW, 1)]);
+    b.pass(CYCLE * 100);
+    assert!(b.mcu.write(FMC + reg::BCR1, Size::Word, clocked & !FMCEN).is_err());
 }

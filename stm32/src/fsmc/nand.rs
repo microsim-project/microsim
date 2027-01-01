@@ -145,7 +145,9 @@ impl Nand {
             return undefined("a reserved value of a field in FMC_PCR");
         }
         let changed = self.pcr ^ value;
-        if has_writes && changed & !ECCEN != 0 || has_data && changed != 0 {
+        // "ECCEN and PBKEN" may change on the fly, by section 27.2.
+        let is_fixed = changed & !(ECCEN | PBKEN) != 0;
+        if has_writes && is_fixed || has_data && changed & ECCEN != 0 {
             return undefined("a change of FMC_PCR during an access to the NAND flash");
         }
         if changed & ECCPS != 0 && self.pcr & value & ECCEN != 0 && self.ecc.count != 0 {
