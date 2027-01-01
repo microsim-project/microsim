@@ -33,7 +33,7 @@
 //! In Standby and Shutdown (see `crate::pwr`), the chip is held in reset too,
 //! until NRST resets it, the watchdog does, or PWR says that a wake-up pin has
 //! woken it. NRST is as it was, and the chip drives it low as it wakes, in
-//! every mode.
+//! every mode, if it does so after power-on.
 //!
 //! With the brown-out reset on (see [`Thresholds`]), the chip stays in the
 //! power-on reset until VCC is above the rising threshold, and tRSTTEMPO counts
@@ -97,8 +97,8 @@ pub struct Traits {
     /// Whether the pad of NRST is the reset pin until the chip is let go
     /// after power-on, driven low by the chip, whatever NRST_MODE says.
     ///
-    /// If not, the chip never drives the pin, and the pin has no part in the
-    /// reset as a GPIO pin.
+    /// If not, the chip never drives the pin, not even as it wakes from
+    /// Standby, and the pin has no part in the reset as a GPIO pin.
     pub shows_power_on: bool,
     /// Whether the option bytes can switch the brown-out reset on: see
     /// [`LoadedOptions::brown_out`](crate::LoadedOptions::brown_out).
@@ -376,7 +376,10 @@ async fn reset(cx: &Cx<Logic>, powered: Time) {
     {
         let shown = nrst.filter(|_| mode == NrstMode::Bidirectional);
         match cause {
-            Reset::Standby | Reset::Shutdown => standby(cx, nrst, mode.resets(), woken, at).await,
+            Reset::Standby | Reset::Shutdown => {
+                let modes = (mode.resets(), traits.shows_power_on);
+                standby(cx, nrst, modes, woken, at).await;
+            }
             _ => internal(cx, cause, shown, (irhen, times.other), at).await,
         }
     }
@@ -428,7 +431,8 @@ async fn reset(cx: &Cx<Logic>, powered: Time) {
 
 /// See through Standby or Shutdown, which the chip went into at cycle `at`,
 /// with the pin that carries NRST and the chip's driver on it if a pin does,
-/// and `resets` whether a low level on it resets the chip.
+/// `resets` whether a low level on it resets the chip, and `shows` whether the
+/// chip drives it low as it wakes.
 ///
 /// Once woken, the chip has NRST as "Reset input/output and driven low by the
 /// system until it is reconfigured to the expected mode when the option bytes
@@ -440,7 +444,7 @@ async fn reset(cx: &Cx<Logic>, powered: Time) {
 async fn standby(
     cx: &Cx<Logic>,
     nrst: Option<(Pin, DriverId)>,
-    resets: bool,
+    (resets, shows): (bool, bool),
     woken: NetId,
     at: u64,
 ) {
@@ -471,7 +475,7 @@ async fn standby(
         first(changed).await;
     };
     let until = cx.nets(|_, clock| clock.edge_at_or_after(until));
-    if let Some((Pin { net, input }, driver)) = nrst {
+    if let Some((Pin { net, input }, driver)) = nrst.filter(|_| shows) {
         cx.drive(driver, Drive::Low);
         cx.until(until).await;
         let mut changed = cx.changed(net);

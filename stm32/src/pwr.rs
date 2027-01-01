@@ -596,17 +596,7 @@ pub fn add(
     let reserved = |port| [if port == 'F' { layout.port_f_reserved } else { 0 }; 2];
     let pulls = Pulls::new('F', reserved, chip, cx);
     let voltage_scaling = if layout.voltage_scaling { cx.time("tVOST") } else { Time::ZERO };
-    let wake_up_pins = WakeUpPins::new(chip.wake_up_pins.iter().map(|(&number, pad)| {
-        let input = |pad: &String| {
-            let mut name = pad.strip_prefix('P')?.chars();
-            let inputs = cx.shared.inputs.get(&name.next()?)?;
-            inputs.pads.get(name.as_str().parse::<usize>().ok()?).copied()
-        };
-        let pin = pad.as_ref().map(|pad| {
-            input(pad).unwrap_or_else(|| panic!("no port before PWR has the wake-up pin on {pad}"))
-        });
-        (number - 1, pin)
-    }));
+    let wake_up_pins = WakeUpPins::of(chip, 1, cx);
     let line = layout.line.iter().map(|signal| cx.signal(signal)).collect();
     let woken = cx.signal(reset::WOKEN);
     let woken = cx.sim.driver_add(woken, Electrical::PLACEHOLDER);
@@ -1179,10 +1169,10 @@ impl Peripheral for Pwr {
 pub mod f3;
 #[cfg(feature = "stm32f4")]
 pub mod f4;
-mod pulls;
+pub mod pulls;
 #[cfg(feature = "stm32u5")]
 pub mod u5;
-mod wake_up;
+pub mod wake_up;
 
 #[cfg(all(test, feature = "stm32g0"))]
 mod g0_standby_tests;

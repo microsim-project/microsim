@@ -4,9 +4,9 @@ use std::task::Waker;
 
 use microsim_core::Finding;
 use microsim_core::peripheral::{BusCx, WaitFor, WaitRequest};
-use microsim_core::sim::net::{Change, Cursor, Level};
+use microsim_core::sim::net::{Change, Cursor, Level, NetId};
 
-use crate::Pin;
+use crate::{Context, Description, Pin};
 
 /// Who reports an unclear input.
 pub const BY: &str = "a wake-up pin";
@@ -41,6 +41,25 @@ impl WakeUpPins {
     pub fn new(pins: impl IntoIterator<Item = (u32, Option<Pin>)>) -> WakeUpPins {
         let pins = pins.into_iter().map(|(bit, pin)| WakeUpPin { bit, pin, seen: None });
         WakeUpPins(pins.collect())
+    }
+
+    /// The wake-up pins of `chip`, whose first has the number `first` and bit
+    /// 0.
+    ///
+    /// Panics if a port with one of them is not added yet.
+    pub fn of(chip: &Description, first: u32, cx: &Context) -> WakeUpPins {
+        WakeUpPins::new(chip.wake_up_pins.iter().map(|(&number, pad)| {
+            let input = |pad: &String| {
+                let mut name = pad.strip_prefix('P')?.chars();
+                let inputs = cx.shared.inputs.get(&name.next()?)?;
+                inputs.pads.get(name.as_str().parse::<usize>().ok()?).copied()
+            };
+            let pin = pad.as_ref().map(|pad| {
+                input(pad)
+                    .unwrap_or_else(|| panic!("no port before PWR has the wake-up pin on {pad}"))
+            });
+            (number - first, pin)
+        }))
     }
 
     /// The bits of the pins for which `is` holds.
@@ -130,6 +149,12 @@ impl WakeUpPins {
                 cx.wait(WaitRequest::Wait(wait, on, waker.clone()));
             }
         }
+    }
+
+    /// The nets of the enabled pins, for a PWR that waits for them itself.
+    pub fn nets(&self) -> impl Iterator<Item = NetId> {
+        let enabled = self.0.iter().filter(|pin| pin.seen.is_some());
+        enabled.filter_map(|pin| pin.pin).map(|pin| pin.net)
     }
 
     /// Disable all the pins.

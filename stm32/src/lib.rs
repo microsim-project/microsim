@@ -113,6 +113,8 @@ pub mod trustzone;
 // These are public for `microsim-py32`, whose chips share models with these,
 // and for tests. They are no part of the API, and may change in any release.
 #[doc(hidden)]
+pub use self::pwr::{pulls, wake_up};
+#[doc(hidden)]
 pub mod adc;
 #[doc(hidden)]
 #[cfg(feature = "stm32u5")]
@@ -431,6 +433,9 @@ pub struct Shared {
     /// Either resets the chip with this cause, so a peripheral that Stop mode
     /// would leave in a state without a model does not mind.
     pub standby: Option<Reset>,
+    /// The flash loads the option bytes as the chip wakes from Standby: PWR
+    /// tells the flash, on a chip where firmware selects that.
+    pub standby_loads_options: bool,
     /// The regulator's voltage scale that PWR_CR's VOS selects, on a chip with
     /// scales, which it is in while the PLL is on. 2 after reset: see
     /// [`pwr::f4`].
@@ -583,6 +588,7 @@ impl Shared {
             own_clocks: Vec::new(),
             stop_3_with: None,
             standby: None,
+            standby_loads_options: false,
             voltage_scale: 2,
             pll_since: None,
             rails: None,
