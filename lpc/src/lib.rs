@@ -34,6 +34,7 @@ mod pint;
 mod pll;
 mod plu;
 mod pmc;
+mod puf;
 mod rng;
 mod rom;
 mod rtc;
@@ -88,6 +89,11 @@ struct Shared {
     dma_inputs: [signals::Inputs; signals::DMAS],
     /// The rules of the secure AHB controller.
     security: security::Security,
+    /// The keys that the PUF has put into the hold registers of the AES engine
+    /// and PRINCE, in the order of their words, the least significant first.
+    keys: [Vec<u32>; puf::KEYS],
+    /// What the boot ROM starts the PUF with.
+    activation_code: Option<Vec<u32>>,
     /// SWR_RESET resets the chip, by SWRRESETENABLE of the PMC.
     software_reset: bool,
     /// The highest frequency of the system clock that the chip is made for.

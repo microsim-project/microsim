@@ -1,13 +1,13 @@
-/* Hashes and encrypts with the hash and AES engine and reports over USART0, at
- * 115200 baud on PIO0_30, the first word of each result. The key of the last
+/* Hashes and encrypts with the hash and AES engine and reports the first word of
+ * each result. The key of the last
  * lines is of the random number generator. */
 
 #include <fsl_hashcrypt.h>
 #include <fsl_rng.h>
-#include <fsl_usart.h>
 #include <string.h>
 
 #include "board.h"
+#include "report.h"
 
 /* The examples of NIST SP 800-38A: the key, the counter and two blocks. */
 static const uint8_t key[16] = {0x2B, 0x7E, 0x15, 0x16, 0x28, 0xAE, 0xD2, 0xA6,
@@ -20,20 +20,6 @@ static const uint8_t plain[32] = {0x6B, 0xC1, 0xBE, 0xE2, 0x2E, 0x40, 0x9F, 0x96
 
 static uint8_t message[1001] __attribute__((aligned(4)));
 static volatile bool is_done;
-
-static void report(char name, const uint8_t *result) {
-    uint8_t text[10] = {name};
-    for (int i = 0; i < 8; i++) {
-        text[1 + i] = "0123456789ABCDEF"[result[i / 2] >> (i % 2 ? 0 : 4) & 0xF];
-    }
-    text[9] = '\n';
-    USART_WriteBlocking(USART0, text, sizeof text);
-}
-
-static void report_bool(char name, bool value) {
-    const uint8_t result[4] = {0, 0, 0, value};
-    report(name, result);
-}
 
 static void hashed(HASHCRYPT_Type *base, hashcrypt_hash_ctx_t *ctx, status_t status, void *data) {
     (void)base, (void)ctx, (void)data;
@@ -89,14 +75,7 @@ static void encrypt(void) {
 
 int main(void) {
     clock_init();
-    CLOCK_EnableClock(kCLOCK_Iocon);
-    IOCON_PinMuxSet(IOCON, 0, 30, IOCON_FUNC1 | IOCON_DIGITAL_EN);
-    CLOCK_AttachClk(kFRO12M_to_FLEXCOMM0);
-    usart_config_t config;
-    USART_GetDefaultConfig(&config);
-    config.enableTx = true;
-    USART_Init(USART0, &config, CLOCK_GetFlexCommClkFreq(0));
-
+    report_init();
     HASHCRYPT_Init(HASHCRYPT);
     hash();
     encrypt();

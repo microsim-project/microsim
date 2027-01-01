@@ -82,7 +82,13 @@ What changes for users of `microsim-lpc`.
   calculation takes.
 - LPC55S69: the hash and AES engine, HASHCRYPT, with SHA-1, SHA-256 and AES in
   the modes ECB, CBC and CTR, fed by the CPU, a DMA or its own bus master.
-  ICB-AES, hidden keys, output by a DMA and the lock are faults.
+  On revision 0A a hidden key needs Secure privileged accesses, as erratum AES.1
+  describes. ICB-AES, output by a DMA and the lock are faults.
+- LPC55S69: the PUF, which wraps keys into key codes and unwraps them, also as
+  hidden keys for AES. Its secret follows from the simulation's seed, so that a
+  code is of use in every simulation with that seed. The format of the codes is
+  not NXP's. A key store in the protected flash region has the boot start the
+  PUF.
 - LPC55S69: the random number generator, whose numbers follow from the
   simulation's seed, with its chi squared test, which always passes.
 - LPC55S69: USB0 as a full-speed device, with double buffering, isochronous

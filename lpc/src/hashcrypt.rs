@@ -17,6 +17,11 @@
 //! next waits for that. WAITING is set after a block once a word of its result
 //! is read, and not at all with STREAMLAST, but for a key and an IV.
 //!
+//! With AESSECRET the key is the one that the PUF has put into the hold
+//! register of KEY0, see [`crate::puf`]. An operation takes it as it starts, or
+//! once the register has it. Its bytes come as from NXP's `fsl_puf.c`, the last
+//! word of the key first, whatever SWAPKEY and MSW1ST are.
+//!
 //! # Timing model
 //!
 //! By section 47.13.3 a block takes 80 clocks with SHA-1 and 64 with SHA-256,
@@ -28,10 +33,12 @@
 //!
 //! # What is not modelled
 //!
-//! A fault: ICB-AES, output by a DMA (DMA_O), a hidden key, LOCK but to unlock,
-//! and what the manual leaves open, such as a change of MODE or CRYPTCFG in an
-//! operation, or a digest that is read before it is there. MASK is only for
-//! ICB-AES and does nothing.
+//! A fault: ICB-AES, output by a DMA (DMA_O), LOCK but to unlock, a
+//! hidden key of another length than AESKEYSZ has, and what the manual leaves
+//! open, such as a change of MODE or CRYPTCFG in an operation, or a digest that
+//! is read before it is there. MASK is only for ICB-AES and does nothing. On
+//! revision 0A hidden keys need the accesses to be Secure privileged ones
+//! (ES_LPC55S6x rev 2.9 section 3.18, erratum AES.1), and others are a fault.
 // TODO: measure on hardware: the clocks of a hash, and of the bus master, what
 // MEMCTRL accepts for AES while the key or the IV is missing, whether any word
 // or the last clears DIGEST, and whose level the bus master has, as table 1007
@@ -42,7 +49,7 @@ use aes::cipher::{BlockCipherDecrypt, BlockCipherEncrypt, KeyInit};
 use aes::{Aes128, Aes192, Aes256};
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::Cx;
-use microsim_core::peripheral::{BusCx, Reset, Size};
+use microsim_core::peripheral::{BusCx, Reset, Rights, Size};
 use microsim_core::sim::first;
 
 use crate::Shared;
@@ -209,6 +216,15 @@ impl Aes {
     /// The words of the key.
     fn key_words(&self) -> usize {
         4 + 2 * (self.config >> AESKEYSZ_AT & 3) as usize
+    }
+
+    /// Take the hidden key `words`, if it is that and there.
+    fn hidden_key_take(&mut self, words: &[u32]) {
+        let is_wanted = self.config & AESSECRET != 0 && self.cipher.is_none();
+        if is_wanted && words.len() == self.key_words() {
+            let key: Vec<u8> = words.iter().rev().flat_map(|word| word.to_be_bytes()).collect();
+            self.cipher = Some(Cipher::new(&key));
+        }
     }
 
     fn needs_iv(&self) -> bool {
@@ -428,6 +444,7 @@ enum Step {
 #[derive(Clone)]
 pub(crate) struct Hashcrypt {
     irq: u32,
+    has_aes1: bool,
     wire: Wire,
     is_requesting: bool,
     /// CTRL but for NEW_HASH.
@@ -446,10 +463,12 @@ pub(crate) struct Hashcrypt {
 }
 
 impl Hashcrypt {
-    /// The engine, which requests the interrupt `irq`, as after reset.
-    pub fn new(irq: u32, signals: &Signals) -> Hashcrypt {
+    /// The engine, which requests the interrupt `irq` and has the erratum AES.1
+    /// if `has_aes1`, as after reset.
+    pub fn new(irq: u32, has_aes1: bool, signals: &Signals) -> Hashcrypt {
         Hashcrypt {
             irq,
+            has_aes1,
             wire: signals.request(Request::Hash),
             is_requesting: false,
             ctrl: 0,
@@ -504,6 +523,9 @@ impl Hashcrypt {
 
     /// Do what is due, and request what follows from that.
     fn settle(&mut self, cx: &mut BusCx) {
+        if let Some(Operation { kind: Kind::Aes(aes), .. }) = &mut self.operation {
+            aes.hidden_key_take(&cx.shared::<Shared>().keys[0]);
+        }
         if let Some(operation) = &mut self.operation
             && let Some(result) = operation.advance(cx.cycle)
         {
@@ -520,6 +542,12 @@ impl Hashcrypt {
             self.is_requesting = requests;
             self.wire.drive(requests, cx);
         }
+    }
+
+    /// Whether it has worked on something until `cycle`.
+    fn is_at_work(&self, cycle: u64) -> bool {
+        let busy = self.operation.as_ref().and_then(|operation| operation.busy);
+        self.reads_from.is_some() || busy.is_some_and(|(done_at, _)| done_at >= cycle)
     }
 
     fn step(&self, cycle: u64) -> Step {
@@ -546,7 +574,7 @@ impl Hashcrypt {
         Ok(())
     }
 
-    fn ctrl_write(&mut self, value: u32, cycle: u64) -> Result<(), Refused> {
+    fn ctrl_write(&mut self, value: u32, cx: &BusCx) -> Result<(), Refused> {
         let bits = MODE | NEW_HASH | DMA_I | DMA_O | HASHSWPB;
         check(value, bits, &[(DMA_O, "the output of the Hash-Crypt engine by DMA (DMA_O)")])?;
         let mode = value & MODE;
@@ -560,10 +588,10 @@ impl Hashcrypt {
         }
         if value & NEW_HASH != 0 && mode != 0 {
             let kind = match mode {
-                AES => Kind::Aes(Box::new(self.aes()?)),
+                AES => Kind::Aes(Box::new(self.aes(cx)?)),
                 _ => Kind::Hash(Hash::new(mode == SHA256)),
             };
-            self.operation = Some(Operation::new(kind, cycle));
+            self.operation = Some(Operation::new(kind, cx.cycle));
         } else if mode == 0 {
             self.operation = None;
         } else if mode != self.ctrl & MODE {
@@ -574,10 +602,22 @@ impl Hashcrypt {
     }
 
     /// An operation with AES, as CRYPTCFG has it.
-    fn aes(&self) -> Result<Aes, Refused> {
-        let aes = Aes { config: self.cryptcfg, cipher: None, iv: None };
+    fn aes(&self, cx: &BusCx) -> Result<Aes, Refused> {
+        let mut aes = Aes { config: self.cryptcfg, cipher: None, iv: None };
         if aes.mode() == 3 || aes.key_words() > 8 {
             return refused("a reserved AESMODE or AESKEYSZ of the Hash-Crypt engine");
+        }
+        if aes.config & AESSECRET != 0 {
+            if self.has_aes1 && cx.rights() != Rights::ALL {
+                return refused(
+                    "a hidden key for an access that is not Secure and privileged (erratum AES.1)",
+                );
+            }
+            let key = &cx.shared::<Shared>().keys[0];
+            if !key.is_empty() && key.len() != aes.key_words() {
+                return refused("a hidden key of another length than AESKEYSZ has");
+            }
+            aes.hidden_key_take(key);
         }
         Ok(aes)
     }
@@ -730,7 +770,7 @@ impl Block for Hashcrypt {
     fn write(&mut self, offset: u32, value: u32, cx: &mut BusCx) -> Result<(), Refused> {
         self.settle(cx);
         match offset {
-            CTRL => self.ctrl_write(value, cx.cycle)?,
+            CTRL => self.ctrl_write(value, cx)?,
             STATUS => self.has_error &= value & ERROR == 0,
             INTENSET => {
                 check(value, INTERRUPTS, &[])?;
@@ -784,13 +824,14 @@ impl Block for Hashcrypt {
 /// Work through the blocks, and read those of the bus master.
 pub(crate) async fn run(cx: Cx<Bus<Hashcrypt>>) {
     loop {
-        let (step, is_clocked) = cx.access(|bus, cx| {
+        let (step, is_stopped) = cx.access(|bus, cx| {
+            let was_at_work = bus.block.is_at_work(cx.cycle);
             bus.block.settle(cx);
             let gates = &cx.shared::<Shared>().gates;
             let is_clocked = bus.gate.is_none_or(|gate| gate.check(gates).is_ok());
-            (bus.block.step(cx.cycle), is_clocked)
+            (bus.block.step(cx.cycle), was_at_work && !is_clocked)
         });
-        if !is_clocked && !matches!(step, Step::Idle) {
+        if is_stopped {
             let what = "the Hash-Crypt engine at work while its clock is off (AHBCLKCTRL2)";
             cx.fault(PeripheralFault::Unmodelled { what });
             return;

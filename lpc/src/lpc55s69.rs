@@ -97,8 +97,12 @@
 //!
 //! The CRC engine calculates the sums of its three polynomials.
 //!
-//! The hash and AES engine has SHA-1, SHA-256 and AES, but not with a hidden
-//! key and without ICB-AES.
+//! The hash and AES engine has SHA-1, SHA-256 and AES, without ICB-AES.
+//!
+//! The PUF wraps keys into key codes and unwraps them, for the program or as
+//! hidden keys for AES. Its secret follows from the simulation's seed, and the
+//! codes have a format of this model. A key store in the protected flash region
+//! has the boot start the PUF.
 //!
 //! The RNG gives numbers that follow from the simulation's seed.
 //!
@@ -131,6 +135,7 @@ use microsim_desc::{Armv8mCore, Chip, Core, Error, PadDrivers, Part, Thresholds,
 
 use crate::adc::{self, Adc};
 use crate::anactrl::{self, Anactrl};
+use crate::boot::{self, Boot};
 use crate::bus::{self, Block, Bus, Modelled, Names, Unmodelled};
 use crate::clocks::{self, FUNCTIONS, Fros, Function, Tree};
 use crate::comparator::{self, Comparator};
@@ -153,6 +158,7 @@ use crate::pfr::{self, Nmpa};
 use crate::pint::{self, Pint};
 use crate::plu::{self, Plu};
 use crate::pmc::{self, Pmc};
+use crate::puf::{self, Puf};
 use crate::rng::{self, Noise, Rng};
 use crate::rom::{self, Rom};
 use crate::rtc::{self, Rtc};
@@ -164,7 +170,7 @@ use crate::usbhost::{self, Host};
 use crate::usbphy::{self, Usbphy};
 use crate::utick::{self, Utick};
 use crate::wwdt::{self, Wwdt};
-use crate::{SECURE, Shared, boot, cpu1};
+use crate::{SECURE, Shared, cpu1};
 
 /// An LPC55S69 in a simulation.
 pub type Mcu = microsim_core::chip::Machine<v8m::Cpu>;
@@ -461,7 +467,6 @@ impl Config {
             return Err(refused("its description does not have an ARMv8-M core".into()));
         };
         let (flash, _) = memory(chip, "flash").map_err(refused)?;
-        let (pfr, _) = memory(chip, "pfr").map_err(refused)?;
         let config = self.core_config(core, flash).map_err(refused)?;
         let mut tree = Tree::new(self.fros(sim).map_err(refused)?);
         tree.pll0.lock_fails = self.pll_lock_fails;
@@ -482,11 +487,10 @@ impl Config {
         let security = Security::new(chip).map_err(refused)?;
         let lines = Lines::new(sim);
         let signals = Signals::new(sim, chip).map_err(refused)?;
-        let irq = chip.peripheral("PMC").and_then(|pmc| pmc.interrupts.first());
-        let irq = irq.ok_or_else(|| refused("its PMC has no interrupt".into()))?.number;
-        let has_hysteresis = silicon.has_hysteresis;
-        let comparator = Comparator::new(sim, irq, rails, has_hysteresis, &lines, &signals);
-        builder.unmapped("CMP0", Bus::new(comparator, Names::new(0, BTreeMap::new()), None));
+        let comparator = self.comparator(sim, &silicon, rails, &lines, &signals);
+        let comparator =
+            Bus::new(comparator.map_err(refused)?, Names::new(0, BTreeMap::new()), None);
+        builder.unmapped("CMP0", comparator);
         let usb = usb_wires(sim, &pads, rails.gnd);
         let noise = Noise::of(sim);
         let wiring = Internal { pads: &pads, rails, lines, signals, usb, noise };
@@ -528,11 +532,35 @@ impl Config {
                 dma_inputs: inputmux::DMA_RESET,
                 software_reset: false,
                 security,
+                keys: Default::default(),
+                activation_code: None,
                 max_hz,
             }
         });
-        builder.unmapped("BOOT", boot::new(flash, pfr, self.trust_zone, self.preset_table()));
+        builder.unmapped("BOOT", self.boot().map_err(refused)?);
         Ok(builder)
+    }
+
+    /// What the boot ROM does before the program.
+    fn boot(&self) -> Result<Async<Boot>, String> {
+        let (flash, _) = memory(self.device, "flash")?;
+        let (pfr, _) = memory(self.device, "pfr")?;
+        let puf = self.device.peripheral("PUF").and_then(|puf| puf.base).ok_or("it has no PUF")?;
+        Ok(boot::new([flash, pfr, puf], self.trust_zone, self.preset_table()))
+    }
+
+    /// The comparator, whose interrupt the PMC has.
+    fn comparator(
+        &self,
+        sim: &mut sim::Builder,
+        silicon: &Silicon,
+        rails: Rails,
+        lines: &Lines,
+        signals: &Signals,
+    ) -> Result<Comparator, String> {
+        let irq = self.device.peripheral("PMC").and_then(|pmc| pmc.interrupts.first());
+        let irq = irq.ok_or("its PMC has no interrupt")?.number;
+        Ok(Comparator::new(sim, irq, rails, silicon.has_hysteresis, lines, signals))
     }
 
     /// Whether the boot ROM's functions are on the bus. They are at the Secure
@@ -672,7 +700,7 @@ impl Config {
                 "DMA0" => self.dma_add(builder, &group, 0, wiring.signals),
                 "DMA1" => self.dma_add(builder, &group, 1, wiring.signals),
                 "CRC_ENGINE" => self.crc_add(builder, &group),
-                "HASHCRYPT" => self.hashcrypt_add(builder, &group, &wiring.signals),
+                "HASHCRYPT" => self.hashcrypt_add(builder, &group, &silicon, &wiring.signals),
                 "MAILBOX" => self.mailbox_add(builder, &group),
                 "PLU" => {
                     bus::check_all(chip, "PLU", &plu::REGISTERS)?;
@@ -687,6 +715,7 @@ impl Config {
                     bus::check(chip, "MRT0", mrt::REGISTERS)?;
                     self.group_add(builder, &group, Mrt::new(group.interrupt()?))
                 }
+                "PUF" => self.puf_add(builder, &group, wiring.noise.clone()),
                 "RNG" => {
                     bus::check(chip, "RNG", rng::REGISTERS)?;
                     self.group_add(builder, &group, Rng::new(wiring.noise.clone()))
@@ -744,12 +773,26 @@ impl Config {
         &self,
         builder: &mut Builder<v8m::Config>,
         group: &Group,
+        silicon: &Silicon,
         signals: &Signals,
     ) -> Result<PeripheralId, String> {
         bus::check(self.device, "HASHCRYPT", hashcrypt::REGISTERS)?;
-        let block = Hashcrypt::new(group.interrupt()?, signals);
+        let block = Hashcrypt::new(group.interrupt()?, silicon.has_aes1, signals);
         let bus = Bus::new(block, Names::new(group.first, group.registers()), group.gate()?);
         self.peripheral_add(builder, group, Async::new(bus, hashcrypt::run))
+    }
+
+    /// Put the PUF controller, which `group` is, on the bus.
+    fn puf_add(
+        &self,
+        builder: &mut Builder<v8m::Config>,
+        group: &Group,
+        noise: Noise,
+    ) -> Result<PeripheralId, String> {
+        bus::check(self.device, "PUF", puf::REGISTERS)?;
+        let block = Puf::new(group.interrupt()?, noise);
+        let bus = Bus::new(block, Names::new(group.first, group.registers()), group.gate()?);
+        self.peripheral_add(builder, group, Async::new(bus, puf::run))
     }
 
     /// Put the mailbox, which `group` is, on the bus, with the second core that

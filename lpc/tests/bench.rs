@@ -213,6 +213,12 @@ impl Bench {
         self.0.advance_to(self.0.now() + time)
     }
 
+    /// Run on for `count` clocks.
+    pub fn clocks(&mut self, count: u64) {
+        let end = self.0.time_of_cycle(self.0.cycles() + count);
+        self.0.advance_to(end).unwrap();
+    }
+
     /// The frequency of the system clock, in hertz.
     pub fn hz(&mut self) -> u64 {
         self.wait(Time::from_us(10)).unwrap();

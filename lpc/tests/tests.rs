@@ -25,6 +25,7 @@ mod pfr;
 mod pin_interrupts;
 mod pll;
 mod plu;
+mod puf;
 mod resets;
 mod rng;
 mod rom_api;

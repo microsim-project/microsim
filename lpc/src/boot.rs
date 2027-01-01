@@ -21,6 +21,11 @@
 //! waits for a CRC, a cycle for each 1 kB, and for the code that applies a
 //! preset.
 //!
+//! If the protected flash region has a key store, the ROM starts the PUF with
+//! its activation code (section 7.2.6.2), and the program finds the PUF
+//! started. Here that takes the program no time. The key codes of the store are
+//! for the ROM, which loads none of them here, and for the program.
+//!
 //! # Not modelled
 //!
 //! A fault:
@@ -31,20 +36,24 @@
 //! - a preset on revision 0A, and one with a vector table other than the
 //!   image's, a lock of the secure AHB controller or a value for a register
 //!   that the manual does not have
+//! - a key store whose activation code is another chip's
 // TODO: measure on hardware:
 // - the CRC, and where a plain image has its preset
 // - whether the start goes by the preset's vector table or the image's
 // - how the ROM locks the secure AHB controller, which has two registers for
 //   that, either of which locks both
 // - whether the rules of the ROM matter while the checking is off
+// - whether the PUF of a chip with a key store is as START leaves it, and how
+//   long the program waits for that
 
 use std::ops::RangeInclusive;
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
-use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
+use microsim_core::peripheral::{BusCx, MemoryMapped, Signal, Size};
 
-use crate::{SECURE, pfr, security};
+use crate::puf::ACTIVATION_WORDS;
+use crate::{SECURE, Shared, pfr, security};
 
 /// Offsets in the image: the first stack pointer, the reset vector, the length
 /// of the image, its type, its CRC and its address (table 177).
@@ -94,6 +103,12 @@ const PRESET_NOWHERE: [(usize, u32); 3] = [(0x160, 0), (0x1A0, !0), (0x1A4, !0)]
 /// 7.5.3.2.1).
 const ROM: RangeInclusive<u32> = 0x1300_0000..=0x1301_FFFF;
 
+/// The key store in the protected flash region: its header, which says that
+/// there is an activation code, and where in it that is (table 179).
+const KEY_STORE: u32 = 0x800;
+const KEY_STORE_VALID: u32 = 0x9595_9595;
+const ACTIVATION_CODE: u32 = 8;
+
 /// How many bytes of the CRC are read in a cycle.
 const CRC_STEP: u32 = 0x400;
 
@@ -112,6 +127,8 @@ pub(crate) struct Boot {
     trust_zone: bool,
     /// The vector table of the code that applies a preset, if the chip has it.
     preset: Option<u32>,
+    /// Where the PUF is.
+    puf: u32,
 }
 
 impl MemoryMapped for Boot {
@@ -128,9 +145,13 @@ impl Registers for Boot {}
 
 /// The boot of a chip whose flash is at `flash` and its protected flash region
 /// at `pfr`, and which applies a preset by the program with its vector table at
-/// `preset`.
-pub(crate) fn new(flash: u32, pfr: u32, trust_zone: bool, preset: Option<u32>) -> Async<Boot> {
-    Async::new(Boot { flash, pfr, trust_zone, preset }, run)
+/// `preset`. Its PUF is at `puf`.
+pub(crate) fn new(
+    [flash, pfr, puf]: [u32; 3],
+    trust_zone: bool,
+    preset: Option<u32>,
+) -> Async<Boot> {
+    Async::new(Boot { flash, pfr, trust_zone, preset, puf }, run)
 }
 
 async fn run(cx: Cx<Boot>) {
@@ -144,6 +165,7 @@ async fn start(cx: &Cx<Boot>) -> Result<(), PeripheralFault> {
     let boot = cx.regs(|boot| boot.clone());
     let is_reset = cx.running_since().is_none();
     let kind = boot.image_check(cx).await?;
+    boot.puf_start(cx).await;
     if kind & KIND != CRC {
         if is_reset {
             cx.clocks(1).await;
@@ -187,6 +209,23 @@ impl Boot {
         check(header, self.trust_zone)?;
         pfr::check(settings)?;
         Ok(header[2])
+    }
+
+    /// Start the PUF, if there is a key store for that.
+    async fn puf_start(&self, cx: &Cx<Boot>) {
+        let store = self.pfr + KEY_STORE;
+        // An erased page is a bus error.
+        if cx.bus_read(store, Size::Word).await != Ok(KEY_STORE_VALID) {
+            return;
+        }
+        let mut code = vec![0; ACTIVATION_WORDS];
+        for (word, addr) in code.iter_mut().zip((store + ACTIVATION_CODE..).step_by(4)) {
+            *word = cx.bus_read(addr, Size::Word).await.unwrap_or(0);
+        }
+        cx.access(|boot, bus| {
+            bus.shared_mut::<Shared>().activation_code = Some(code);
+            bus.peripheral_signal(boot.puf, Signal { number: 0, data: [0; 2] });
+        });
     }
 
     /// Check the preset of an image of `length` bytes. Returns the vector table

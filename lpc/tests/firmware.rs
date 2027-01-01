@@ -247,6 +247,18 @@ fn firmware_with_the_sdk_hashes_and_encrypts() {
     assert_eq!(b.findings(), []);
 }
 
+/// `firmware/vault.c`: NXP's `fsl_puf.c` has the keys back from their key codes
+/// once the PUF was off for as long as it takes, and AES has the result of NIST
+/// SP 800-38A with a hidden one.
+#[test]
+fn firmware_with_the_sdk_wraps_its_keys_with_the_puf() {
+    let mut b = Bench::running(include_bytes!("firmware/vault.elf"));
+    b.wait(Time::from_ms(700)).unwrap();
+    let successes: String = ('A'..='N').map(|name| format!("{name}00000001\n")).collect();
+    assert_eq!(text(&b, Time::ZERO), successes + "O3AD77BB4\n");
+    assert_eq!(b.findings(), []);
+}
+
 /// `firmware/update.c`: NXP's `fsl_iap.c` calls the functions of the boot ROM,
 /// with which the program counts its starts in the flash. `FFR_Init` reads the
 /// ping and the pong page of a new chip.

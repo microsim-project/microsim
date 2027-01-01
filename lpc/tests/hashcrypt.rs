@@ -139,12 +139,6 @@ fn engine() -> Bench {
 }
 
 impl Bench {
-    /// Run on for `count` clocks.
-    fn clocks(&mut self, count: u64) {
-        let end = self.0.time_of_cycle(self.0.cycles() + count);
-        self.0.advance_to(end).unwrap();
-    }
-
     /// Start an operation, whose WAITING is set a clock after.
     fn operation(&mut self, ctrl: u32) {
         self.write(CTRL, NEW_HASH | ctrl);
@@ -658,6 +652,14 @@ fn an_operation_that_changes_on_its_way_is_a_fault() {
         let refused = b.refusal(register, value);
         assert!(refused.contains("while the Hash-Crypt engine reads memory"), "{refused}");
     }
+    b.write(AHBCLKCTRLCLR2, HASH_BIT);
+    let fault = b.wait(Time::from_us(10)).unwrap_err().to_string();
+    assert!(fault.contains("at work while its clock is off"), "{fault}");
+
+    // In the only block.
+    let mut b = engine();
+    b.operation(SHA256);
+    b.indata(&padded(b"abc"));
     b.write(AHBCLKCTRLCLR2, HASH_BIT);
     let fault = b.wait(Time::from_us(10)).unwrap_err().to_string();
     assert!(fault.contains("at work while its clock is off"), "{fault}");

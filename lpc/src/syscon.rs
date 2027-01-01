@@ -110,6 +110,9 @@ pub(crate) struct Silicon {
     pub inverted_switches: &'static [usize],
     /// CALOFS of the ADC is not always cleared (erratum ADC.2).
     pub has_adc2: bool,
+    /// A hidden key is only for Secure privileged accesses of the AES engine
+    /// (erratum AES.1).
+    pub has_aes1: bool,
     /// The hysteresis of the comparator can be enabled (erratum CMP.1).
     pub has_hysteresis: bool,
 }
@@ -120,6 +123,7 @@ pub(crate) const REVISION_0A: Silicon = Silicon {
     max_hz: 100_000_000,
     inverted_switches: &[9, 11, 12, 15, 18, 31, 32, 41],
     has_adc2: true,
+    has_aes1: true,
     has_hysteresis: false,
 };
 pub(crate) const REVISION_1B: Silicon = Silicon {
@@ -128,6 +132,7 @@ pub(crate) const REVISION_1B: Silicon = Silicon {
     max_hz: 150_000_000,
     inverted_switches: &[],
     has_adc2: false,
+    has_aes1: false,
     has_hysteresis: true,
 };
 

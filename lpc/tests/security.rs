@@ -6,8 +6,9 @@ use microsim_core::peripheral::{Reset, Size};
 use microsim_core::sim::Time;
 use microsim_core::sim::net::Drive;
 use microsim_loader::{EM_ARM, elf_parse};
+use microsim_lpc::lpc55s69::Config;
 
-use crate::bench::{Bench, PMC, SYSCON};
+use crate::bench::{Bench, PMC, SYSCON, config};
 use crate::cpu1;
 use crate::dma::{
     self, DMA0, DMA1, DSTINC, ENABLESET, ERRINT, FROM, NOW, SRCINC, TO, WORDS, transfers,
@@ -63,9 +64,14 @@ struct Probe(Bench);
 
 impl Probe {
     /// One with the checking off.
-    #[expect(clippy::too_many_lines, reason = "most of it is the program")]
     fn new() -> Probe {
-        let mut b = Bench::running(thumb_asm!(
+        Probe::of(config())
+    }
+
+    /// The same for a chip of `config`.
+    #[expect(clippy::too_many_lines, reason = "most of it is the program")]
+    fn of(config: Config) -> Probe {
+        let program = thumb_asm!(
             cpu = "cortex-m33",
             base = "0x0",
             "
@@ -170,7 +176,8 @@ impl Probe {
                 .word 0x20000000, 0x2FFFFFE1
                 .word 0x40000000, 0x4FFFFFE1
             "
-        ));
+        );
+        let mut b = Bench::running_with(config, program);
         b.wait(Time::from_us(20)).unwrap();
         Probe(b)
     }
@@ -713,6 +720,30 @@ fn the_hash_engine_has_the_level_that_it_is_given() {
         let seen = (b.read(VIO_INFO_VALID), b.read(VIO_ADDR0 + 8), b.read(VIO_MISC_INFO0 + 8));
         let info = 10 << 8 | (level ^ 3) << 6 | level << 4 | 0b10;
         assert_eq!(seen, if admitted { (0, 0, 0) } else { (1 << 2, at(level, FROM), info) });
+    }
+}
+
+/// ES_LPC55S6x rev 2.9 section 3.18, erratum AES.1: on revision 0A a hidden
+/// key, by AESSECRET, needs accesses at "secure-privilege level 3".
+#[test]
+fn on_revision_0a_a_hidden_key_needs_secure_privileged_accesses() {
+    for (revision, level, is_refused) in [
+        ("0A", NS_USER, true),
+        ("0A", NS_PRIV, true),
+        ("0A", S_USER, true),
+        ("0A", S_PRIV, false),
+        ("1B", NS_USER, false),
+    ] {
+        let mut probe = Probe::of(config().revision(revision).unwrap());
+        probe.0.write(SYSCON + 0x228, 1 << 18);
+        probe.0.write(hashcrypt::HASHCRYPT + 0x80, 1 << 7);
+        let start = Some(hashcrypt::NEW_HASH | 4);
+        if is_refused {
+            let fault = probe.fault(level, hashcrypt::CTRL, start);
+            assert!(fault.contains("erratum AES.1"), "{level}: {fault}");
+        } else {
+            assert_eq!(probe.access(level, hashcrypt::CTRL, start).err(), None, "{revision}");
+        }
     }
 }
 

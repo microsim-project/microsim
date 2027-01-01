@@ -3,31 +3,31 @@
 interrupts = ["global"]
 
 [register]
-CTRL = { offset = 0x00, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_X0X0_0000" }
-KEYINDEX = { offset = 0x04, reset = "0xXXXX_XXX0" }
-KEYSIZE = { offset = 0x08, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX00_0000" }
-STAT = { offset = 0x20, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_0000_X001" }
-ALLOW = { offset = 0x28, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_0XXX_0000" }
-KEYINPUT = { offset = 0x40, reset = 0x0000_0000 }
-CODEINPUT = { offset = 0x44, reset = 0x0000_0000 }
-CODEOUTPUT = { offset = 0x48, reset = 0x0000_0000 }
-KEYOUTINDEX = { offset = 0x60, reset = "0xXXXX_XXX0" }
-KEYOUTPUT = { offset = 0x64, reset = 0x0000_0000 }
-IFSTAT = { offset = 0xDC, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXX0" }
-VERSION = { offset = 0xFC, reset = 0x0000_0000 }
-INTEN = { offset = 0x100, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_0000_X000" }
-INTSTAT = { offset = 0x104, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_0000_X000" }
-PWRCTRL = { offset = 0x108, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_1111_10X0" }
-CFG = { offset = 0x10C, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX00" }
-KEYLOCK = { offset = 0x200, reset = "0xXXXX_XXAA" }
-KEYENABLE = { offset = 0x204, reset = "0xXXXX_XX55" }
-KEYRESET = { offset = 0x208, reset = 0x0000_0000 }
-IDXBLK_L = { offset = 0x20C, reset = "0b10XX_XXXX_XXXX_XXXX_1010_1010_1010_1010" }
-IDXBLK_H_DP = { offset = 0x210, reset = 0x0000_AAAA }
-KEYMASK0 = { offset = 0x214, reset = 0x0000_0000 }
-KEYMASK1 = { offset = 0x218, reset = 0x0000_0000 }
-KEYMASK2 = { offset = 0x21C, reset = 0x0000_0000 }
-KEYMASK3 = { offset = 0x220, reset = 0x0000_0000 }
-IDXBLK_H = { offset = 0x254, reset = "0b10XX_XXXX_XXXX_XXXX_1010_1010_1010_1010" }
-IDXBLK_L_DP = { offset = 0x258, reset = "0xXXXX_AAAA" }
-SHIFT_STATUS = { offset = 0x25C, reset = "0xXXXX_0000" }
+CTRL = { offset = 0x00, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_X0X0_0000", checked = true }
+KEYINDEX = { offset = 0x04, reset = "0xXXXX_XXX0", checked = true }
+KEYSIZE = { offset = 0x08, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX00_0000", checked = true }
+STAT = { offset = 0x20, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_0000_X001", checked = true }
+ALLOW = { offset = 0x28, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_0XXX_0000", checked = true }
+KEYINPUT = { offset = 0x40, reset = 0x0000_0000, checked = true }
+CODEINPUT = { offset = 0x44, reset = 0x0000_0000, checked = true }
+CODEOUTPUT = { offset = 0x48, reset = 0x0000_0000, checked = true }
+KEYOUTINDEX = { offset = 0x60, reset = "0xXXXX_XXX0", checked = true }
+KEYOUTPUT = { offset = 0x64, reset = 0x0000_0000, checked = true }
+IFSTAT = { offset = 0xDC, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXX0", checked = true }
+VERSION = { offset = 0xFC, reset = 0x0000_0000, checked = true }
+INTEN = { offset = 0x100, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_0000_X000", checked = true }
+INTSTAT = { offset = 0x104, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_0000_X000", checked = true }
+PWRCTRL = { offset = 0x108, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX00", checked = true }
+CFG = { offset = 0x10C, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX00", checked = true }
+KEYLOCK = { offset = 0x200, reset = "0xXXXX_XXAA", checked = true }
+KEYENABLE = { offset = 0x204, reset = "0xXXXX_XX55", checked = true }
+KEYRESET = { offset = 0x208, reset = 0x0000_0000, checked = true }
+IDXBLK_L = { offset = 0x20C, reset = "0b10XX_XXXX_XXXX_XXXX_1010_1010_1010_1010", checked = true }
+IDXBLK_H_DP = { offset = 0x210, reset = 0x0000_AAAA, checked = true }
+KEYMASK0 = { offset = 0x214, reset = 0x0000_0000, checked = true }
+KEYMASK1 = { offset = 0x218, reset = 0x0000_0000, checked = true }
+KEYMASK2 = { offset = 0x21C, reset = 0x0000_0000, checked = true }
+KEYMASK3 = { offset = 0x220, reset = 0x0000_0000, checked = true }
+IDXBLK_H = { offset = 0x254, reset = "0b10XX_XXXX_XXXX_XXXX_1010_1010_1010_1010", checked = true }
+IDXBLK_L_DP = { offset = 0x258, reset = "0xXXXX_AAAA", checked = true }
+SHIFT_STATUS = { offset = 0x25C, reset = "0xXXXX_0000", checked = true }
