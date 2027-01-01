@@ -205,7 +205,11 @@ pub const SEVEN_CHANNELS: &[ModelledRegister] = &[
 
 /// The registers of a DMA with three channels that have blocks: PY32F032
 /// Reference Manual (Chinese) V0.3 section 11.4.
-pub const BLOCK_REGISTERS: &[ModelledRegister] = &[
+pub const BLOCK_REGISTERS: &[ModelledRegister] = SEVEN_BLOCK_CHANNELS.split_at(2 + 5 * 3).0;
+
+/// The registers of a DMA with seven channels that have blocks: PY32L090
+/// Reference Manual (Chinese) V0.2 section 9.5.
+pub const SEVEN_BLOCK_CHANNELS: &[ModelledRegister] = &[
     ModelledRegister { name: "ISR", offset: reg::ISR, reset: Some(0) },
     ModelledRegister { name: "IFCR", offset: reg::IFCR, reset: Some(0) },
     ModelledRegister { name: "CCR1", offset: reg::CCR, reset: Some(0) },
@@ -223,6 +227,26 @@ pub const BLOCK_REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "CPAR3", offset: reg::CPAR + 2 * reg::STRIDE, reset: Some(0) },
     ModelledRegister { name: "CMAR3", offset: reg::CMAR + 2 * reg::STRIDE, reset: Some(0) },
     ModelledRegister { name: "CCCFGR3", offset: blocks::CCCFGR + 2 * reg::STRIDE, reset: Some(0) },
+    ModelledRegister { name: "CCR4", offset: reg::CCR + 3 * reg::STRIDE, reset: Some(0) },
+    ModelledRegister { name: "CNDTR4", offset: reg::CNDTR + 3 * reg::STRIDE, reset: Some(0) },
+    ModelledRegister { name: "CPAR4", offset: reg::CPAR + 3 * reg::STRIDE, reset: Some(0) },
+    ModelledRegister { name: "CMAR4", offset: reg::CMAR + 3 * reg::STRIDE, reset: Some(0) },
+    ModelledRegister { name: "CCCFGR4", offset: blocks::CCCFGR + 3 * reg::STRIDE, reset: Some(0) },
+    ModelledRegister { name: "CCR5", offset: reg::CCR + 4 * reg::STRIDE, reset: Some(0) },
+    ModelledRegister { name: "CNDTR5", offset: reg::CNDTR + 4 * reg::STRIDE, reset: Some(0) },
+    ModelledRegister { name: "CPAR5", offset: reg::CPAR + 4 * reg::STRIDE, reset: Some(0) },
+    ModelledRegister { name: "CMAR5", offset: reg::CMAR + 4 * reg::STRIDE, reset: Some(0) },
+    ModelledRegister { name: "CCCFGR5", offset: blocks::CCCFGR + 4 * reg::STRIDE, reset: Some(0) },
+    ModelledRegister { name: "CCR6", offset: reg::CCR + 5 * reg::STRIDE, reset: Some(0) },
+    ModelledRegister { name: "CNDTR6", offset: reg::CNDTR + 5 * reg::STRIDE, reset: Some(0) },
+    ModelledRegister { name: "CPAR6", offset: reg::CPAR + 5 * reg::STRIDE, reset: Some(0) },
+    ModelledRegister { name: "CMAR6", offset: reg::CMAR + 5 * reg::STRIDE, reset: Some(0) },
+    ModelledRegister { name: "CCCFGR6", offset: blocks::CCCFGR + 5 * reg::STRIDE, reset: Some(0) },
+    ModelledRegister { name: "CCR7", offset: reg::CCR + 6 * reg::STRIDE, reset: Some(0) },
+    ModelledRegister { name: "CNDTR7", offset: reg::CNDTR + 6 * reg::STRIDE, reset: Some(0) },
+    ModelledRegister { name: "CPAR7", offset: reg::CPAR + 6 * reg::STRIDE, reset: Some(0) },
+    ModelledRegister { name: "CMAR7", offset: reg::CMAR + 6 * reg::STRIDE, reset: Some(0) },
+    ModelledRegister { name: "CCCFGR7", offset: blocks::CCCFGR + 6 * reg::STRIDE, reset: Some(0) },
 ];
 
 /// The registers of channels 4 to 7, which a DMA of the STM32F3 has where its
@@ -671,7 +695,7 @@ impl Channel {
     }
 
     fn priority(&self) -> u32 {
-        (self.ccr & PL) >> 12
+        self.blocks.map_or((self.ccr & PL) >> 12, |blocks| blocks.priority())
     }
 
     /// The size of an item at the peripheral's and at the memory's address.
@@ -857,7 +881,7 @@ impl Regs {
             irqs,
             channels: vec![
                 Channel {
-                    blocks: traits.blocks.then(Blocks::default),
+                    blocks: traits.blocks.then(|| Blocks::new(channels as u32)),
                     ..Channel::default()
                 };
                 channels

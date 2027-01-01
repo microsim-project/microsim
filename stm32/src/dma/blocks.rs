@@ -15,6 +15,8 @@
 //!   lets the arbiter pick anew after each item.
 //! - With TRANST, one request is for a whole block, and is acknowledged with
 //!   its last item.
+//! - There are as many priorities as channels: seven on the PY32L090 (PY32L090
+//!   Reference Manual (Chinese) V0.2 sections 9.3.4 and 9.5.3).
 
 use microsim_core::PeripheralFault;
 
@@ -38,6 +40,8 @@ pub const WHILE_ENABLED: u32 = 0b1_1111;
 /// DMA_CCRx and DMA_CCCFGRx of a channel, and where it is in its blocks.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Blocks {
+    /// The channels of the DMA, which has as many priorities.
+    channels: u32,
     /// DMA_CCRx as it was written.
     pub ccr: u32,
     /// The blocks and the items of the last block that are left.
@@ -48,6 +52,16 @@ pub struct Blocks {
 }
 
 impl Blocks {
+    /// Those of a channel of a DMA that has `channels`.
+    pub fn new(channels: u32) -> Blocks {
+        Blocks { channels, ..Blocks::default() }
+    }
+
+    /// PL.
+    pub fn priority(&self) -> u32 {
+        self.ccr >> 16 & 0b111
+    }
+
     /// Take DMA_CCRx at `value`. Returns it as the STM32's.
     pub fn ccr_take(&mut self, value: u32) -> Result<u32, PeripheralFault> {
         let field = |shift: u32, bits: u32| value >> shift & bits;
@@ -55,7 +69,7 @@ impl Blocks {
         if value >> 24 != 0 {
             return refused("a reserved bit of DMA_CCRx");
         }
-        if field(16, 0b111) > 2 || field(8, 0b11) == 0b11 || field(10, 0b11) == 0b11 {
+        if field(16, 0b111) >= self.channels || field(8, 0b11) == 0b11 || field(10, 0b11) == 0b11 {
             return refused("a reserved value of DMA_CCRx's PL, PINC or MINC");
         }
         self.ccr = value;
@@ -65,7 +79,6 @@ impl Blocks {
             | bit(field(8, 0b11) != 0, PINC)
             | bit(field(10, 0b11) != 0, MINC)
             | field(12, 0b1111) << 8
-            | field(16, 0b11) << 12
             | bit(value & MEM2MEM_HERE != 0, MEM2MEM))
     }
 
