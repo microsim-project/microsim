@@ -2693,6 +2693,115 @@ fn a_load_of_several_registers_that_the_chip_refuses_half_way_stops_the_run() {
     }
 }
 
+/// Runs the instruction at the address in `r12` on an ARMv7-M core, with r1 at
+/// a peripheral that refuses it, and SHCSR as r0. The handler of the BusFault
+/// and the HardFault keeps CFSR in r8, BFAR in r9 if it is valid, and the
+/// address that it returns to in r10.
+const REFUSED_BY_V7M: &[u8] = thumb_asm!(
+    cpu = "cortex-m4",
+    "
+        .word 0x20001000, main, 0, fault, 0, fault
+        .thumb_func
+    fault:
+        ldr r7, =0xE000ED28
+        ldr r8, [r7]
+        tst r8, #0x8000
+        it ne
+        ldrne r9, [r7, #16]
+        ldr r10, [sp, #24]
+        b .
+        .thumb_func
+    main:
+        ldr r2, =0xE000ED24
+        str r0, [r2]
+        movs r4, #9
+        bx r12
+        .ltorg
+        .org 0x100
+        ldr r4, [r1]
+        b .
+        .org 0x110
+        str r4, [r1], #4
+        movs r5, #1
+        b .
+        .org 0x120
+        cpsid i
+        str r4, [r1]
+        movs r5, #1
+        cpsie i
+        movs r5, #2
+        b .
+        .org 0x130
+        ldrd r4, r5, [r1]
+        b .
+    "
+);
+
+/// The chip and what its run came to, with the instruction at `offset` of
+/// [`REFUSED_BY_V7M`], and the BusFault enabled if `enabled`.
+fn refused_by_v7m(offset: u32, enabled: bool) -> (v7m::Standalone, Result<Stop, Fault>) {
+    let config = v7m::Config { stop_on_hard_fault: false, ..v7m::Config::cortex_m4f() };
+    let mut builder = Builder::new("TEST", config, 1_000_000);
+    builder.memory("flash", FLASH, 0x1000, false, 0xFF).alias(0, "flash");
+    builder.memory("ram", RAM, 0x1000, true, 0);
+    let blocks = Async::new(BlockRegs(Arc::default(), true), async |_| ());
+    builder.peripheral("BLOCKS", LED + 4, LED + 11, blocks);
+    let mut mcu = v7m::Standalone::new(builder).unwrap();
+    mcu.load(&elf_parse(REFUSED_BY_V7M, EM_ARM).unwrap()).unwrap();
+    mcu.cpu.r[0] = u32::from(enabled) << 17;
+    mcu.cpu.r[1] = LED + 4;
+    mcu.cpu.r[12] = FLASH + offset + 1;
+    let result = mcu.run(1_000);
+    (mcu, result)
+}
+
+/// DDI 0403E.e sections B1.5.14 and B3.2.15: PRECISERR has the address in BFAR.
+/// The stacked return address is that of the instruction.
+#[test]
+fn a_load_that_the_chip_refuses_is_a_precise_bus_fault_on_armv7m() {
+    for (enabled, number) in [(true, 5), (false, 3)] {
+        let (mcu, result) = refused_by_v7m(0x100, enabled);
+        assert_eq!(result, Ok(Stop::Halted));
+        assert_eq!([4, 8, 9, 10].map(|n| mcu.cpu.r[n]), [9, PRECISE, LED + 4, FLASH + 0x100]);
+        assert_eq!(mcu.cpu.ipsr, number);
+    }
+}
+
+/// DDI 0403E.e section B1.5.14: "Imprecise bus error caused by an explicit
+/// memory access. The processor does not update the Bus Fault Address
+/// Register." An nRF52840-QIAA-D had it of a store, in a HardFault as the
+/// BusFault was disabled. The store is over by then.
+#[test]
+fn a_store_that_the_chip_refuses_is_an_imprecise_bus_fault_on_armv7m() {
+    for (enabled, number) in [(true, 5), (false, 3)] {
+        let (mcu, result) = refused_by_v7m(0x110, enabled);
+        assert_eq!(result, Ok(Stop::Halted));
+        assert_eq!([1, 5, 8, 10].map(|n| mcu.cpu.r[n]), [LED + 8, 0, 0x400, FLASH + 0x114]);
+        assert_eq!(mcu.cpu.ipsr, number);
+    }
+}
+
+/// DDI 0403E.e section B1.5.4: "Asynchronous faults are set to the Pending
+/// state and, if enabled, are entered according to normal priority rules. They
+/// are treated as HardFault exceptions when disabled."
+#[test]
+fn an_imprecise_bus_fault_waits_for_its_priority() {
+    for (enabled, r5, number, from) in [(true, 1, 5, 0x128), (false, 0, 3, 0x124)] {
+        let (mcu, result) = refused_by_v7m(0x120, enabled);
+        assert_eq!(result, Ok(Stop::Halted));
+        assert_eq!([5, 8, 10].map(|n| mcu.cpu.r[n]), [r5, 0x400, FLASH + from]);
+        assert_eq!(mcu.cpu.ipsr, number);
+    }
+}
+
+/// How far they get, and what of their registers changes, is not modelled.
+#[test]
+fn a_load_of_two_registers_that_the_chip_refuses_stops_the_run_on_armv7m() {
+    let fault = PeripheralFault::Refused { addr: LED + 4 };
+    let fault = ComponentFault::Peripheral { peripheral: "BLOCKS".into(), fault };
+    assert_eq!(refused_by_v7m(0x130, true).1, Err(in_u1(fault)));
+}
+
 /// Stacking has a BusFault of its own, STKERR, that is not modelled. The stack
 /// pointer is where the chip refuses the frame.
 #[test]

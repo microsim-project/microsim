@@ -41,6 +41,8 @@ mod fp;
 mod load_store;
 pub(super) mod pipeline;
 
+use microsim_core::PeripheralFault;
+
 use self::pipeline::{Pipeline, Port};
 use super::scs::{self, Fault, Masks, Scs, exception};
 use crate::deep_sleep::{self, DeepSleep};
@@ -535,7 +537,12 @@ impl<Io> Cx<Cpu, Io> {
         let access = self.with(|cpu, _| cpu.access.take());
         let result = match (result, access) {
             (Ok(cycles) | Err(Trap::Restart(cycles)), Some(mut access)) => {
-                memory::perform(self, &mut access).await.map(|()| cycles)
+                match memory::perform(self, &mut access).await {
+                    Err(Trap::Fault(fault)) => {
+                        self.with(|cpu, _| cpu.bus_error(fault, access)).map(|()| cycles)
+                    }
+                    result => result.map(|()| cycles),
+                }
             }
             (result, _) => result,
         };
@@ -1195,6 +1202,41 @@ impl Cpu {
             self.can_take_hard_fault(why)?;
         }
         Ok(number)
+    }
+
+    /// What `fault` comes to, which the chip answered an instruction's `access`
+    /// with. One that the hardware refuses with a bus error raises a BusFault
+    /// if it is of a single load or store, and any other stops the run.
+    ///
+    /// A load has PRECISERR, with its address in BFAR. A store is buffered, so
+    /// that the core goes on, and has IMPRECISERR. DDI 0403E.e has that fault
+    /// "set to the Pending state", and treated as a HardFault if it is disabled
+    /// (section B1.5.4). By PM0214 rev 10 "the return address in the stack
+    /// frame is not related to the instruction that caused the error" (section
+    /// 4.4.12). Here it is that of the next instruction. On an nRF52840-QIAA-D
+    /// it was a few after that.
+    fn bus_error(&mut self, fault: ComponentFault, access: Access) -> Result<(), Trap> {
+        let ComponentFault::Peripheral { fault: PeripheralFault::Refused { addr }, .. } = fault
+        else {
+            return Err(fault.into());
+        };
+        match access {
+            Access::Load { .. } => Err(Trap::Raise(Fault::PreciseBusError(addr), "a bus error")),
+            // Nothing is left of it but the writeback of its base.
+            Access::Store { .. } if memory::completed(self, access, 0).is_none() => {
+                if self.scs.bus_fault_pend(Fault::ImpreciseBusError) {
+                    return Ok(());
+                }
+                // "This fault does not cause a lockup" (section B1.5.15).
+                if self.scs.nvic.execution_priority(self.masks()) < 0 {
+                    let what = "a bus error of a store at the priority of a HardFault or above";
+                    return Err(ComponentFault::Unsupported { pc: self.at, what }.into());
+                }
+                self.at = self.pc;
+                Err(Trap::Raise(Fault::ImpreciseBusError, "a bus error of a store"))
+            }
+            _ => Err(fault.into()),
+        }
     }
 
     /// Whether a HardFault for the instruction at `self.at` can be taken.

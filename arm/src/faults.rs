@@ -45,6 +45,7 @@ mod cfsr {
     pub const MSTKERR: u32 = 1 << 4;
     pub const MLSPERR: u32 = 1 << 5;
     pub const PRECISERR: u32 = 1 << 9;
+    pub const IMPRECISERR: u32 = 1 << 10;
     pub const BFARVALID: u32 = 1 << 15;
     pub const MMARVALID: u32 = 1 << 7;
     pub const UNDEFINSTR: u32 = 1 << 16;
@@ -62,9 +63,9 @@ mod cfsr {
 /// [`ComponentFault::BadDataAddress`] and the like, as on ARMv6-M, rather
 /// than raise BusFaults: whether an error is precise is up to the bus
 /// (B3.2.15), and the chips' models do not say. The exception is an access of
-/// an ARMv8-M core's instruction that the chip answers with
-/// [`PeripheralFault::Refused`]. So the faults on stacking, unstacking and the
-/// vector read are not here.
+/// an instruction that the chip answers with [`PeripheralFault::Refused`]. On
+/// an ARMv7-M core that is only one of a single load or store. So the faults on
+/// stacking, unstacking and the vector read are not here.
 ///
 /// [`PeripheralFault::Refused`]: microsim_core::PeripheralFault::Refused
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,6 +88,9 @@ pub enum Fault {
     StackOverflow,
     /// PRECISERR: a precise bus error on a data access, at this address.
     PreciseBusError(u32),
+    /// IMPRECISERR: a bus error on a store that comes once the core has gone
+    /// on, with no address. Only an ARMv7-M core has it.
+    ImpreciseBusError,
     /// IACCVIOL: a fetch from an Execute Never region, or one that the MPU does
     /// not permit.
     ExecuteNever,
@@ -165,7 +169,7 @@ impl Fault {
             | Fault::DivideByZero
             | Fault::NoCoprocessor
             | Fault::StackOverflow => USAGE_FAULT,
-            Fault::PreciseBusError(_) => BUS_FAULT,
+            Fault::PreciseBusError(_) | Fault::ImpreciseBusError => BUS_FAULT,
             Fault::ExecuteNever
             | Fault::DataAccess(_)
             | Fault::Stacking
@@ -189,6 +193,7 @@ impl Fault {
             Fault::NoCoprocessor => cfsr::NOCP,
             Fault::StackOverflow => cfsr::STKOF,
             Fault::PreciseBusError(_) => cfsr::PRECISERR | cfsr::BFARVALID,
+            Fault::ImpreciseBusError => cfsr::IMPRECISERR,
             Fault::ExecuteNever => cfsr::IACCVIOL,
             Fault::DataAccess(_) => cfsr::DACCVIOL | cfsr::MMARVALID,
             Fault::Stacking => cfsr::MSTKERR,

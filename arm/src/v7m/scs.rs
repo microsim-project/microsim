@@ -355,6 +355,18 @@ impl Scs {
         self.faults.raise(fault, &self.nvic, masks)
     }
 
+    /// Record an asynchronous BusFault, and make it pending if it is enabled,
+    /// which is returned. It waits for its priority and does not escalate (DDI
+    /// 0403E.e B1.5.4).
+    pub fn bus_fault_pend(&mut self, fault: Fault) -> bool {
+        self.faults.record(fault);
+        let is_enabled = self.faults.enabled(BUS_FAULT);
+        if is_enabled {
+            self.nvic.set_pending(BUS_FAULT);
+        }
+        is_enabled
+    }
+
     /// An exception that cannot be taken escalates to HardFault, and sets
     /// HFSR.FORCED (DDI 0403E.e B1.5.4).
     pub fn escalate(&mut self) -> u32 {

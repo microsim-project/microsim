@@ -377,7 +377,7 @@ pub(crate) fn attempt<C: Thumb2, B: Bus + ?Sized>(
 
 /// Finish what [`attempt`] started, with the value read, or 0 for
 /// a write. Returns what is left of `access`, if anything.
-fn completed<C: Thumb2>(core: &mut C, access: Access, value: u32) -> Option<Access> {
+pub(crate) fn completed<C: Thumb2>(core: &mut C, access: Access, value: u32) -> Option<Access> {
     match access {
         Access::Load { reg, addr, size, sign, user, then, split } => {
             let value = match split.advance(addr, size, value) {
