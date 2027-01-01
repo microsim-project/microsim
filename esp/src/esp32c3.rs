@@ -85,7 +85,7 @@ use crate::random::Random;
 use crate::registers::Registers;
 use crate::rtc_cntl::{self, CHIP_EN, RtcCntl};
 use crate::saradc::SarAdc;
-use crate::sensitive::{self, Sensitive};
+use crate::sensitive::{self, Memories, Sensitive};
 use crate::sha::Sha;
 use crate::sigma_delta::SigmaDelta;
 use crate::system::{ENABLES, Gate, System};
@@ -403,12 +403,9 @@ impl Config {
         let (thresholds, drivers) = self.characteristics(sim).map_err(refused)?;
         let (gpio, gpio_base) = modelled(chip, "gpio").map_err(refused)?;
         let (io_mux, _) = modelled(chip, "io_mux").map_err(refused)?;
-        let resets = [
-            resets(io_mux, |pin| format!("GPIO{pin}")),
-            resets(gpio, |pin| format!("FUNC{pin}_OUT_SEL_CFG")),
-        ];
-        let [mux, select] = resets.map(|resets| resets.map_err(refused));
-        let resets = [&mux?, &select?];
+        let mux = resets(io_mux, |pin| format!("GPIO{pin}")).map_err(refused)?;
+        let select = resets(gpio, |pin| format!("FUNC{pin}_OUT_SEL_CFG")).map_err(refused)?;
+        let resets = [&mux, &select];
         let uarts = chip.peripherals.iter().filter(|peripheral| peripheral.kind == "uart");
         let listeners = uarts.filter_map(|uart| uart.base).collect();
         let pads = Pads::new(sim, rails, &nets, &thresholds, &drivers, resets, listeners);
@@ -427,7 +424,8 @@ impl Config {
         let revision = self.revision_built().map_err(refused)?;
         let efuses = Efuses::new(revision.number, &self.efuses).map_err(refused)?;
         let (_, rtc_cntl) = modelled(chip, "rtc_cntl").map_err(refused)?;
-        let (sram0, _) = memory(chip, "sram0").map_err(refused)?;
+        let (_, pms) = modelled(chip, "sensitive").map_err(refused)?;
+        let memories = memories(chip).map_err(refused)?;
         let [dm, dp] = USB_PINS.map(|pin| nets.get(&pads::name(pin)[..]).copied());
         let usb = dp.zip(dm).map(|(dp, dm)| Wires::new(sim, dp, dm));
         let reference = &sim::Sim::component(sim, sim.component()).reference;
@@ -438,7 +436,8 @@ impl Config {
             rtc_cntl,
             efuses,
             random,
-            sram0,
+            memories,
+            pms,
             enable,
             usb,
             usb_device: None,
@@ -484,6 +483,17 @@ fn memory(chip: &Chip, name: &str) -> Result<(u32, u32), String> {
     let memory = memory.ok_or_else(|| format!("its description has no memory {name}"))?;
     let size = memory.size.ok_or_else(|| format!("its description gives no size of {name}"))?;
     Ok((memory.start, size))
+}
+
+/// Where the memories start that the permissions of the CPU are for.
+fn memories(chip: &Chip) -> Result<Memories, String> {
+    let start = |name| memory(chip, name).map(|(start, _)| start);
+    Ok(Memories {
+        sram0: start("sram0")?,
+        iram: start("iram")?,
+        dram: start("sram1")?,
+        rtc_fast: start("rtc_fast")?,
+    })
 }
 
 /// Where the peripheral of `kind` is among `places`.
@@ -549,8 +559,9 @@ struct Add<'a> {
     rtc_cntl: u32,
     efuses: Efuses,
     random: Random,
-    /// The address of SRAM 0.
-    sram0: u32,
+    memories: Memories,
+    /// The address of the permission control.
+    pms: u32,
     /// CHIP_EN.
     enable: Option<(NetId, InputId)>,
     /// D+ and D-, if the package has them.
@@ -599,7 +610,7 @@ impl Add<'_> {
             }
             ["sensitive"] => {
                 let registers = Registers::new(place.peripherals[0]);
-                self.model(place, Sensitive::new(registers, self.sram0), sensitive::run);
+                self.model(place, Sensitive::new(registers, self.memories), sensitive::run);
             }
             ["assist_debug"] => self.model(place, AssistDebug, |_| async {}),
             ["apb_saradc"] => {
@@ -640,7 +651,7 @@ impl Add<'_> {
             ["rtc_cntl"] => {
                 self.model(
                     place,
-                    RtcCntl::new(source()?, self.enable, self.efuses.wdt_delay_sel()),
+                    RtcCntl::new(source()?, self.enable, self.efuses.wdt_delay_sel(), self.pms),
                     rtc_cntl::run,
                 );
             }

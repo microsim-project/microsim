@@ -512,6 +512,8 @@ impl SuperWatchdog {
 pub(crate) struct RtcCntl {
     /// The bit of its interrupt among the sources of the interrupt matrix.
     source: u32,
+    /// The address of the permission control.
+    pms: u32,
     /// CHIP_EN, if the package has the pin.
     enable: Option<(NetId, InputId)>,
     /// Its level when it was last looked at.
@@ -548,9 +550,12 @@ pub(crate) struct RtcCntl {
 
 impl RtcCntl {
     /// `delay_sel` is EFUSE_WDT_DELAY_SEL.
-    pub fn new(source: u32, enable: Option<(NetId, InputId)>, delay_sel: u32) -> RtcCntl {
+    /// `pms` is the address of the permission control, which hears of a reset
+    /// of the CPU.
+    pub fn new(source: u32, enable: Option<(NetId, InputId)>, delay_sel: u32, pms: u32) -> RtcCntl {
         RtcCntl {
             source,
+            pms,
             enable,
             enable_level: None,
             kept: KEPT.map(|kept| kept.reset),
@@ -696,6 +701,7 @@ impl RtcCntl {
         if cause.reach() == Reach::Cpu {
             self.cause = cause;
             bus.core_restart(0);
+            bus.peripheral_signal(self.pms, Signal { number: RESET, data: [0; 2] });
         } else {
             self.resetting = Some((cause, length));
             bus.hold_in_reset(cause.kind());

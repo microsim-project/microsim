@@ -25,6 +25,9 @@ What changes for users of `microsim-esp`.
 - ESP32-C3: the SHA accelerator without DMA, and the random number generator, whose
   numbers follow from the simulation's seed. The SAR ADC runs as a source of noise
   only, and measures nothing.
+- ESP32-C3: the permissions of the CPU to the SRAM and the RTC fast memory (PMS),
+  of which a violation is a fault, and the lines that split the SRAM. Permissions
+  other than those are faults as well.
 - ESP32-C3: of the debug assistant, the monitor of the stack pointer and the log of
   the program counter.
 - ESP32-C3: the registers for the power and the clocks of the memories and the

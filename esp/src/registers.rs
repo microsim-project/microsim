@@ -11,14 +11,21 @@ use crate::block::Refused;
 #[derive(Clone)]
 pub(crate) struct Registers {
     values: BTreeMap<u32, u32>,
+    resets: BTreeMap<u32, u32>,
 }
 
 impl Registers {
     pub fn new(peripheral: &Description) -> Registers {
         let base = peripheral.base.unwrap_or_default();
         let registers = peripheral.registers.iter();
-        let values = registers.map(|register| (register.address - base, register.reset.value));
-        Registers { values: values.collect() }
+        let resets = registers.map(|register| (register.address - base, register.reset.value));
+        let resets: BTreeMap<_, _> = resets.collect();
+        Registers { values: resets.clone(), resets }
+    }
+
+    /// Return every register to its reset value.
+    pub fn reset(&mut self) {
+        self.values.clone_from(&self.resets);
     }
 
     pub fn get(&self, offset: u32) -> Result<u32, Refused> {

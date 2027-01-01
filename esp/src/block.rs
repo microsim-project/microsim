@@ -24,7 +24,8 @@ const BLOCK: u32 = 0x1000;
 /// share once more.
 pub(crate) const WAKE: u32 = 1;
 
-/// The signal that asks the RTC controller for a reset.
+/// The signal that asks the RTC controller for a reset, and with which that
+/// tells the permission control of a reset of the CPU alone.
 pub(crate) const RESET: u32 = 2;
 
 /// The signal that tells a peripheral that it is let out of a reset of its own.
@@ -157,10 +158,12 @@ pub(crate) trait Model: Clone + Send + 'static {
         0
     }
 
-    /// Another peripheral says `data` to it, by the signal [`RESET`].
+    /// Another peripheral says `data` to it, by the signal [`RESET`]: one that
+    /// asks the RTC controller for a reset, or the RTC controller that tells
+    /// the permission control of one.
     fn signal(&mut self, data: [u32; 2], bus: &mut BusCx) {
         let _ = (data, bus);
-        unreachable!("only the RTC controller takes a signal with data");
+        unreachable!("only these two take a signal with data");
     }
 
     /// Return to the state after a reset by `cause`. `initial` is the model as
