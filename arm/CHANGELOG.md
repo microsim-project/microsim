@@ -79,6 +79,9 @@ What changes for users of `microsim-arm`.
 - Breaking: `Config` has a new field, `io_port`: the addresses of a Cortex-M0+'s
   single-cycle I/O port. A single load or store there takes one cycle, and code
   does not run from there.
+- The vector of a tail-chained exception is read before its handler begins. On a
+  chip with two cores or wait states, the handler's first accesses came a few
+  cycles early or late.
 - `Layout::second_core` gives an ARMv6-M or ARMv8-M chip a second core, as the
   RP2040 and the LPC55S69 have.
   SEV wakes the other core from WFE, and each core sees what the other has done

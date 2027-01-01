@@ -90,6 +90,8 @@ impl<Io> Cx<Cpu, Io> {
         mut chained: bool,
         failed: bool,
     ) -> Finished {
+        // The vector is read before the entry or the tail-chain ends.
+        let vector_cycle = if chained { cycles::TAIL_CHAIN - 1 } else { 9 };
         let mut cycles = 0;
         loop {
             let mut derived = None;
@@ -122,7 +124,7 @@ impl<Io> Cx<Cpu, Io> {
         let vector = self.with(|cpu, _| cpu.activate(target));
         // As the handler, whose state the core is in.
         let handler = self.with(|cpu, _| cpu.own_rights(false));
-        let vector = self.word_read(vector, handler, 9).await?;
+        let vector = self.word_read(vector, handler, vector_cycle + cycles).await?;
         self.with(|cpu, _| {
             // A vector without bit 0 makes the handler's first instruction
             // raise an INVSTATE UsageFault.

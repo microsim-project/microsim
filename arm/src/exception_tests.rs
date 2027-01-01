@@ -5,13 +5,15 @@
 //! it checks, by section number in DDI 0419E (ID070218). The citations and
 //! the behaviour they describe were checked against that revision's text.
 
+use std::convert::Infallible;
+
 use microsim_asm::thumb_asm;
 use microsim_core::ComponentFault;
 use microsim_loader::{EM_ARM, elf_parse, elf_symbol};
 
-use crate::bare::{Machine, RAM_BASE, RAM_SIZE};
+use crate::bare::{Machine, Memory, RAM_BASE, RAM_SIZE};
 use crate::scs::exception::*;
-use crate::{Bus, Config, Size, all};
+use crate::{Answer, Bus, Config, Cycles, Rights, Size, all};
 
 const TOP: u32 = RAM_BASE + RAM_SIZE;
 
@@ -224,6 +226,88 @@ fn a_waiting_exception_is_tail_chained() {
     );
     steps(&mut m, 2);
     assert_eq!((m.cpu.ipsr, m.cpu.pc, m.cpu.r[4]), (0, label(elf, "after_svc"), 5));
+}
+
+/// The memory of a machine, with the cycles of their instructions at which the
+/// core read data from it.
+struct Timed<'a>(&'a mut Memory, Vec<Cycles>);
+
+impl Bus for Timed<'_> {
+    type Io = Infallible;
+
+    fn fetch(
+        &mut self,
+        addr: u32,
+        rights: &dyn Fn() -> Rights,
+    ) -> Result<Answer<u16, Infallible>, ComponentFault> {
+        self.0.fetch(addr, rights)
+    }
+
+    fn read(
+        &mut self,
+        addr: u32,
+        size: Size,
+        rights: &dyn Fn() -> Rights,
+        cycle: Cycles,
+    ) -> Result<Answer<u32, Infallible>, ComponentFault> {
+        self.1.push(cycle);
+        self.0.read(addr, size, rights, cycle)
+    }
+
+    fn write(
+        &mut self,
+        addr: u32,
+        size: Size,
+        value: u32,
+        rights: &dyn Fn() -> Rights,
+        cycle: Cycles,
+    ) -> Result<Answer<(), Infallible>, ComponentFault> {
+        self.0.write(addr, size, value, rights, cycle)
+    }
+}
+
+/// A tail-chained exception's vector is read before the handler begins, and
+/// after the last word of the POP that returned. The handler would otherwise
+/// begin in the past.
+///
+/// DDI 0419E section B1.5.12. Neither it nor the Cortex-M0+ TRM gives the cycle
+/// of the read.
+#[test]
+fn the_vector_of_a_tail_chained_exception_is_read_before_its_handler_begins() {
+    let elf = thumb_asm!(
+        "
+            .word 0x20003000, main
+            .org 4 * 11
+            .word svc
+            .org 4 * 14
+            .word pendsv
+            .org 4 * 48
+            .thumb_func
+        main:
+            svc #0
+            .thumb_func
+        svc:
+            push {r0-r7, lr}
+            str r1, [r0]
+            pop {r0-r7, pc}
+            .thumb_func
+        pendsv:
+            str r1, [r0]
+            bx lr
+        "
+    );
+    let mut m = machine(elf);
+    m.cpu.r[0] = ICSR;
+    m.cpu.r[1] = 1 << 28;
+    steps(&mut m, 3);
+    for reads in [vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 9], vec![5]] {
+        let mut bus = Timed(&mut m.mem, Vec::new());
+        let cycles = m.cpu.step(&mut bus).unwrap();
+        assert_eq!(bus.1, reads);
+        assert_eq!(cycles, reads.last().unwrap() + 1);
+        assert_eq!(m.cpu.ipsr, PENDSV);
+        step(&mut m);
+    }
 }
 
 /// An interrupt is taken only when enabled, and one whose line is still high

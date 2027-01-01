@@ -348,7 +348,7 @@ impl<Io> Cx<Cpu, Io> {
     async fn outcome(&self, result: Exec) -> Result<Cycles, ComponentFault> {
         match result {
             Ok(cycles) => match self.with(|cpu, _| cpu.exc_return.take()) {
-                Some(exc_return) => self.exception_return(exc_return).await,
+                Some(exc_return) => self.exception_return(exc_return, cycles).await,
                 None => Ok(cycles),
             },
             Err(Trap::Fault(fault)) => Err(fault),
@@ -377,25 +377,33 @@ impl<Io> Cx<Cpu, Io> {
             self.write(frame + 4 * i as u32, Size::Word, word, 1 + i as Cycles).await?;
         }
         self.with(|cpu, _| cpu.stacked(frame));
-        self.handler_enter(number).await
+        self.handler_enter(number, 9).await
     }
 
-    /// Switch to Handler mode and branch to the vector. The registers are
-    /// already stacked.
-    async fn handler_enter(&self, number: u32) -> Result<(), ComponentFault> {
+    /// Switch to Handler mode and branch to the vector, which is read in cycle
+    /// `cycle`. The registers are already stacked.
+    async fn handler_enter(&self, number: u32, cycle: Cycles) -> Result<(), ComponentFault> {
         let vector = self.with(|cpu, _| cpu.activate(number));
-        let vector = self.read(vector, Size::Word, 9).await?;
+        let vector = self.read(vector, Size::Word, cycle).await?;
         self.with(|cpu, _| cpu.vectored(vector));
         Ok(())
     }
 
     /// Return from the handler being run to what it interrupted, or go
-    /// straight to the next handler if one is waiting.
-    async fn exception_return(&self, exc_return: u32) -> Result<Cycles, ComponentFault> {
+    /// straight to the next handler if one is waiting. The instruction that
+    /// returns takes `cycles` by itself.
+    async fn exception_return(
+        &self,
+        exc_return: u32,
+        cycles: Cycles,
+    ) -> Result<Cycles, ComponentFault> {
         match self.with(|cpu, _| cpu.handler_leave(exc_return))? {
             Return::Chain(next) => {
-                self.handler_enter(next).await?;
-                Ok(TAIL_CHAIN_CYCLES)
+                // The vector is read in the last cycle, and not before a POP
+                // has read its last word, which is 3 cycles before its end.
+                let vector = (TAIL_CHAIN_CYCLES - 1).max(cycles.saturating_sub(3));
+                self.handler_enter(next, vector).await?;
+                Ok(vector + 1)
             }
             Return::Unstack { frame, to_handler, use_psp } => {
                 let mut words = [0; 8];
