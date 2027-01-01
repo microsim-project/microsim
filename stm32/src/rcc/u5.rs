@@ -441,9 +441,15 @@ const SLEEP_CLOCKS: &str =
 /// to 11.8.48).
 const CCIPR: [(u32, u32); 3] =
     [(reg::CCIPR1, 0xEFFF_FFF3), (reg::CCIPR2, 0x0030_78E7), (reg::CCIPR3, 0x0007_FFDF)];
-/// USART2SEL and SAI2SEL, which a chip has with the peripheral: its place in
-/// [`CCIPR`] and the field.
-const OPTIONAL_CCIPR: [(&str, usize, u32); 2] = [("USART2", 0, 0b11 << 2), ("SAI2", 1, 0b111 << 8)];
+/// The fields that a chip has with the peripheral: its place in [`CCIPR`] and
+/// the field.
+const OPTIONAL_CCIPR: [(&str, usize, u32); 5] = [
+    ("USART2", 0, 0b11 << 2),
+    ("SAI2", 1, 0b111 << 8),
+    ("USART6", 1, 0b11 << 16),
+    ("I2C5", 1, 0b11 << 24),
+    ("I2C6", 1, 0b11 << 26),
+];
 /// An output of a PLL, with the index of that, its enable bit and what it
 /// divides the source by.
 type KernelOutput = (Source, usize, u32, fn(Pll) -> u64);

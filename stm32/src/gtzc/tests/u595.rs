@@ -78,3 +78,18 @@ fn the_tzic_has_sram5() {
     b.store(TZIC1 + 12 + ALIAS, 0b11 << 30);
     assert_eq!(b.peek(TZIC1 + 12), 0b11 << 30);
 }
+
+/// RM sections 5.6.2 and 5.7.5: USART6, I2C5 and I2C6 have bits 21 to 23.
+#[test]
+fn usart6_i2c5_and_i2c6_are_securable() {
+    let mut b = Bench::protected_of(secure());
+    for (bit, name) in [(21, "USART6"), (22, "I2C5"), (23, "I2C6")] {
+        b.poke(TZSC1 + SECCFGR1, 1 << bit);
+        assert_eq!(b.peek(TZSC1 + SECCFGR1), 1 << bit, "{name}");
+        let base = stm32u595::device().peripheral(name).unwrap().base;
+        assert_eq!(b.try_load(base), Ok(0), "{name}");
+        b.assert_event(source(0, bit));
+    }
+    b.poke(TZSC1 + SECCFGR1, DOCUMENTED[0]);
+    assert_eq!(b.peek(TZSC1 + SECCFGR1), 0x00EF_FFFF);
+}

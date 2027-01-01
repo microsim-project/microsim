@@ -18,6 +18,7 @@ use crate::dma::u5 as dma;
 use crate::dma::u5::reg as dma_reg;
 use crate::rcc::u5::kernels::tests::{hsi16_start, select};
 use crate::stm32u545::{Config, Standalone, device};
+use crate::stm32u595;
 
 mod autonomous;
 
@@ -39,51 +40,85 @@ const APB1ENR2: u32 = RCC + 0xA0;
 const APB3ENR: u32 = RCC + 0xA8;
 const GPIOB: u32 = 0x4202_0400;
 const GPIOC: u32 = 0x4202_0800;
+const GPIOD: u32 = 0x4202_0C00;
+const GPIOF: u32 = 0x4202_1400;
 
-/// An I2C: its base (table 6), its enable, SCL's port and pin, with SDA on the
-/// pin after it, their AF (DS14216 rev 5 table 28), and I2C_EV's interrupt
-/// (RM0456 rev 7 table 186).
+/// An I2C: the chip it is tested on, its base (table 6), its enable, the port
+/// and the pins of SCL and SDA, their AF (DS14216 rev 5 table 28, and DS13633
+/// rev 3 table 27 for I2C5 and I2C6), and I2C_EV's interrupt (RM0456 rev 7
+/// table 186).
 struct Instance {
+    device: fn() -> &'static Description,
     base: u32,
     enable: (u32, u32),
     port: (u32, char),
     pin: u32,
+    sda: u32,
     af: u32,
     irq: u32,
 }
 
 const I2C1: Instance = Instance {
+    device,
     base: 0x4000_5400,
     enable: (APB1ENR1, 1 << 21),
     port: (GPIOB, 'B'),
     pin: 6,
+    sda: 7,
     af: 4,
     irq: 55,
 };
 const I2C2: Instance = Instance {
+    device,
     base: 0x4000_5800,
     enable: (APB1ENR1, 1 << 22),
     port: (GPIOB, 'B'),
     pin: 13,
+    sda: 14,
     af: 4,
     irq: 57,
 };
 const I2C3: Instance = Instance {
+    device,
     base: 0x4600_2800,
     enable: (APB3ENR, 1 << 7),
     port: (GPIOC, 'C'),
     pin: 0,
+    sda: 1,
     af: 4,
     irq: 88,
 };
 const I2C4: Instance = Instance {
+    device,
     base: 0x4000_8400,
     enable: (APB1ENR2, 1 << 1),
     port: (GPIOB, 'B'),
     pin: 6,
+    sda: 7,
     af: 5,
     irq: 101,
 };
+const I2C5: Instance = Instance {
+    device: stm32u595::device,
+    base: 0x4000_9800,
+    enable: (APB1ENR2, 1 << 6),
+    port: (GPIOD, 'D'),
+    pin: 1,
+    sda: 0,
+    af: 4,
+    irq: 128,
+};
+const I2C6: Instance = Instance {
+    device: stm32u595::device,
+    base: 0x4000_9C00,
+    enable: (APB1ENR2, 1 << 7),
+    port: (GPIOF, 'F'),
+    pin: 1,
+    sda: 0,
+    af: 2,
+    irq: 130,
+};
+const ALL: [Instance; 6] = [I2C1, I2C2, I2C3, I2C4, I2C5, I2C6];
 
 struct Bench {
     mcu: Standalone,
@@ -106,7 +141,7 @@ const SLEEP: &[u8] = thumb_asm!(
 
 /// The board running `firmware`, with the expander on the pins of `i2c`.
 fn board(firmware: &[u8], i2c: &Instance) -> Bench {
-    board_on(device(), firmware, i2c)
+    board_on((i2c.device)(), firmware, i2c)
 }
 
 fn board_on(device: &'static Description, firmware: &[u8], i2c: &Instance) -> Bench {
@@ -114,23 +149,22 @@ fn board_on(device: &'static Description, firmware: &[u8], i2c: &Instance) -> Be
     let mut mcu = Standalone::new(config).unwrap();
     mcu.load(&elf_parse(firmware, EM_ARM).unwrap()).unwrap();
     let pad = |pin: u32| mcu.pad(&format!("P{}{pin}", i2c.port.1)).unwrap();
-    // I2C2 has SDA on PB14 with SCL on PB13, and the others are pairs too.
-    let (scl, sda) = (pad(i2c.pin), pad(i2c.pin + 1));
+    let (scl, sda) = (pad(i2c.pin), pad(i2c.sda));
     let p = expander(&mut mcu.sim, mcu.rails, scl, sda);
     Bench { mcu, base: i2c.base, irq: i2c.irq, scl, p }
 }
 
 /// The board asleep, with `i2c` clocked, on its pins and with its timing.
 fn bench(i2c: &Instance) -> Bench {
-    bench_on(device(), i2c)
+    bench_on((i2c.device)(), i2c)
 }
 
 fn bench_on(device: &'static Description, i2c: &Instance) -> Bench {
     let mut b = board_on(device, SLEEP, i2c);
     b.at(100);
-    b.or(AHB2ENR1, 0b110).or(i2c.enable.0, i2c.enable.1);
+    b.or(AHB2ENR1, 0b110 | 1 << (i2c.port.0 >> 10 & 0xF)).or(i2c.enable.0, i2c.enable.1);
     let (gpio, _) = i2c.port;
-    for pin in [i2c.pin, i2c.pin + 1] {
+    for pin in [i2c.pin, i2c.sda] {
         let (moder, afr) = (gpio, gpio + 0x20 + 4 * (pin / 8));
         b.or(gpio + 0x04, 1 << pin); // OTYPER
         b.or(afr, i2c.af << (4 * (pin % 8)));
@@ -213,7 +247,7 @@ impl Bench {
 /// RM0456 rev 7 section 65.4.9, and table 186 for the vectors.
 #[test]
 fn each_i2c_writes_and_reads_the_expander() {
-    for i2c in [I2C1, I2C2, I2C3, I2C4] {
+    for i2c in ALL {
         let mut b = bench(&i2c);
         b.set(reg::CR1, PE | TXIE | STOPIE | RXIE);
         b.set(reg::CR2, PCF8574 | 1 << 16 | AUTOEND | START);
@@ -255,15 +289,16 @@ fn each_i2c_runs_on_its_own_pclk() {
     }
 }
 
-/// RM0456 rev 7 sections 11.8.46 and 11.8.48: 01 selects SYSCLK, 10 the HSI16
+/// RM0456 rev 7 sections 11.8.46 to 11.8.48: 01 selects SYSCLK, 10 the HSI16
 /// and 11 MSIK, here at 2 MHz, whatever the prescaler of the APB.
 ///
 /// With PRESC at 4, SCL is low for 20 times 5 cycles and high for 16 times 5,
 /// and 3 cycles more each.
 #[test]
 fn each_i2c_runs_on_the_kernel_clock_that_rcc_selects() {
-    let fields = [(0xE0, 0b11 << 10), (0xE0, 0b11 << 12), (0xE8, 0b11 << 6), (0xE0, 0b11 << 14)];
-    for (i2c, (register, field)) in [I2C1, I2C2, I2C3, I2C4].into_iter().zip(fields) {
+    let fields = [(0xE0, 10), (0xE0, 12), (0xE8, 6), (0xE0, 14), (0xE4, 24), (0xE4, 26)];
+    for (i2c, (register, shift)) in ALL.into_iter().zip(fields) {
+        let field = 0b11 << shift;
         for (value, presc, ns) in [(0b01, 0, 250.0), (0b10, 4, 62.5), (0b11, 0, 500.0)] {
             let mut b = bench(&i2c);
             // RCC_ICSCR1, with MSIK in range 5, 2 MHz.
@@ -348,7 +383,8 @@ const LPDMA1: u32 = 0x4602_5000;
 ///
 /// RM0456 rev 7 sections 65.7.1 and 65.7.2. Table 137: 12 to 23 are the
 /// requests for reception, for transmission and for control events of I2C1 to
-/// I2C4. Table 148: 4 is i2c3_rx_dma and 5 i2c3_tx_dma.
+/// I2C4, and 115 to 120 those of I2C5 and I2C6. Table 148: 4 is i2c3_rx_dma and
+/// 5 i2c3_tx_dma.
 #[test]
 fn the_dmas_serve_the_i2cs() {
     // SRAM1, and SRAM4 for the LPDMA.
@@ -357,6 +393,8 @@ fn the_dmas_serve_the_i2cs() {
         (I2C2, GPDMA1, 15, 0x2000_1000),
         (I2C3, GPDMA1, 18, 0x2000_1000),
         (I2C4, GPDMA1, 21, 0x2000_1000),
+        (I2C5, GPDMA1, 115, 0x2000_1000),
+        (I2C6, GPDMA1, 118, 0x2000_1000),
         (I2C3, LPDMA1, 4, 0x2800_0000),
     ];
     for (i2c, base, rx, memory) in cases {

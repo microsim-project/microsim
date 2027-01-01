@@ -95,6 +95,12 @@ fn a_trigger_launches_a_transfer() {
     }
 }
 
+/// A chip that has both `i2c` and COMP2.
+fn with_comp2(i2c: &Instance) -> &'static Description {
+    let found = (i2c.device)();
+    if found.peripheral("USART2").is_some() { found } else { stm32u585::device() }
+}
+
 /// Each input of the multiplexer is on what the tables say.
 ///
 /// Tables 657 and 658.
@@ -105,6 +111,8 @@ fn trigsel_selects_the_trigger() {
         (I2C2, "LPTIM2_CH1", 9),
         (I2C3, "LPTIM3_CH1", 8),
         (I2C4, "LPTIM2_CH1", 9),
+        (I2C5, "LPTIM2_CH1", 9),
+        (I2C6, "LPTIM2_CH1", 9),
     ];
     for (i2c, lptim, exti) in instances {
         for (net, id) in [("LPTIM1_CH1", 6), (lptim, 7)] {
@@ -120,7 +128,7 @@ fn trigsel_selects_the_trigger() {
             assert!(b.started(), "{:#x} {id}", i2c.base);
         }
         for (number, id) in [(1, 8), (2, 9)] {
-            let mut b = bench_on(stm32u585::device(), &i2c);
+            let mut b = bench_on(with_comp2(&i2c), &i2c);
             output_set_of(&mut b.mcu, number, false);
             armed(&mut b, trigger(id));
             output_set_of(&mut b.mcu, number, true);
@@ -251,8 +259,9 @@ fn an_i2c_that_waits_for_its_trigger_keeps_its_line_and_its_clock() {
 /// send a STOP and then a START, and whose START alone a repeated START. TCR
 /// with TCRDMAEN requests the number of bytes to go on with.
 ///
-/// Section 65.7.3. Tables 137 and 148: 14, 17, 20 and 23 are `i2c1_evc_dma` to
-/// `i2c4_evc_dma` of the GPDMA, and 6 `i2c3_evc_dma` of the LPDMA.
+/// Section 65.7.3. Tables 137 and 148: 14, 17, 20, 23, 117 and 120 are
+/// `i2c1_evc_dma` to `i2c6_evc_dma` of the GPDMA, and 6 `i2c3_evc_dma` of the
+/// LPDMA.
 #[test]
 fn the_dma_writes_the_next_command_at_a_control_event() {
     let cases = [
@@ -260,6 +269,8 @@ fn the_dma_writes_the_next_command_at_a_control_event() {
         (I2C2, GPDMA1, 17, 0x2000_1000),
         (I2C3, GPDMA1, 20, 0x2000_1000),
         (I2C4, GPDMA1, 23, 0x2000_1000),
+        (I2C5, GPDMA1, 117, 0x2000_1000),
+        (I2C6, GPDMA1, 120, 0x2000_1000),
         (I2C3, LPDMA1, 6, 0x2800_0000),
     ];
     for (i2c, base, request, memory) in cases {
@@ -337,7 +348,7 @@ fn a_control_event_needs_its_enable() {
 /// V, where a standard output has 0.4 V with 8 mA.
 #[test]
 fn fmp_has_the_i2cs_pins_drive_in_fast_mode_plus() {
-    for i2c in [I2C1, I2C2, I2C3, I2C4] {
+    for i2c in ALL {
         let mut b = bench(&i2c);
         let rails = b.mcu.rails;
         let resistance = Resistance::from_ohms(1_000);

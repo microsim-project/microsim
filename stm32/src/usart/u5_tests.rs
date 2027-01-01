@@ -1,6 +1,6 @@
-//! Tests of the USARTs and the LPUART of the STM32U545, and USART2 of the
-//! STM32U585, on the whole chip, for what differs from the other series: RM0456
-//! rev 7 chapters 66 and 67.
+//! Tests of the USARTs and the LPUART of the STM32U545, USART2 of the STM32U585
+//! and USART6 of the STM32U595, on the whole chip, for what differs from the
+//! other series: RM0456 rev 7 chapters 66 and 67.
 //!
 //! HCLK is the MSIS of 4 MHz. PCLK1 is a half of it, PCLK2 a quarter and PCLK3
 //! an eighth.
@@ -15,7 +15,7 @@ use crate::adc::u5::tests::what;
 use crate::rcc::u5::kernels::tests::{hsi16_start, lse_start, select};
 use crate::rcc::u5::tests::{chip, of, pass, refusal_of};
 use crate::stm32u545::{Config, Param, Standalone};
-use crate::stm32u585;
+use crate::{stm32u585, stm32u595};
 
 const RCC: u32 = 0x4602_0C00;
 const GPIOA: u32 = 0x4202_0000;
@@ -30,7 +30,7 @@ struct Instance {
     /// RM0456 rev 7 table 186.
     irq: u32,
     /// TX and RX, as the port and the pin, and their alternate function
-    /// (DS14216 rev 5 tables 28 and 29).
+    /// (DS14216 rev 5 tables 28 and 29, and DS13633 rev 3 table 27).
     tx: (u32, u32),
     rx: (u32, u32),
     af: u32,
@@ -98,7 +98,17 @@ const LPUART1: Instance = Instance {
     af: 8,
     divider: 8,
 };
-const ALL: [Instance; 6] = [USART1, USART2, USART3, UART4, UART5, LPUART1];
+const USART6: Instance = Instance {
+    name: "USART6",
+    base: 0x4000_6400,
+    enable: (0x9C, 25),
+    irq: 126,
+    tx: (2, 9),
+    rx: (2, 8),
+    af: 7,
+    divider: 2,
+};
+const ALL: [Instance; 7] = [USART1, USART2, USART3, UART4, UART5, LPUART1, USART6];
 
 struct Bench {
     mcu: Standalone,
@@ -110,8 +120,10 @@ struct Bench {
 
 /// The chip with the clock and the pins of `instance` set up, and RX held high.
 fn bench(instance: Instance) -> Bench {
+    let on = |device| of(Config::new(device).params(Param::Typical).skip_start_up());
     let mut mcu = match instance.name {
-        "USART2" => of(Config::new(stm32u585::device()).params(Param::Typical).skip_start_up()),
+        "USART2" => on(stm32u585::device()),
+        "USART6" => on(stm32u595::device()),
         _ => chip(),
     };
     let mut set = |addr: u32, mask: u32, value: u32| {
@@ -183,11 +195,11 @@ impl Bench {
     }
 }
 
-/// RM0456 rev 7 sections 11.8.46 and 11.8.48: after reset, PCLK2 is the kernel
-/// clock of USART1, PCLK1 that of USART2, USART3, UART4 and UART5, and PCLK3
-/// that of LPUART1. With oversampling by 16, the baud rate is usart_ker_ck_pres
-/// / USARTDIV (section 66.5.8), and the LPUART's is 256 times that (section
-/// 67.4.8).
+/// RM0456 rev 7 sections 11.8.46 to 11.8.48: after reset, PCLK2 is the kernel
+/// clock of USART1, PCLK1 that of USART2, USART3, UART4, UART5 and USART6, and
+/// PCLK3 that of LPUART1. With oversampling by 16, the baud rate is
+/// usart_ker_ck_pres / USARTDIV (section 66.5.8), and the LPUART's is 256 times
+/// that (section 67.4.8).
 #[test]
 fn each_instance_sends_on_the_pclk_of_its_apb() {
     for instance in ALL {
@@ -202,12 +214,12 @@ fn each_instance_sends_on_the_pclk_of_its_apb() {
     }
 }
 
-/// RM0456 rev 7 sections 11.8.46 and 11.8.48: 01 selects SYSCLK, 10 the HSI16
+/// RM0456 rev 7 sections 11.8.46 to 11.8.48: 01 selects SYSCLK, 10 the HSI16
 /// and 11 the LSE, and for LPUART1 100 MSIK. SYSCLK and MSIK run at 4 MHz.
 #[test]
 fn each_instance_sends_on_the_kernel_clock_that_rcc_selects() {
     let fields = [0b11, 0b11 << 2, 0b11 << 4, 0b11 << 6, 0b11 << 8].map(|field| (0xE0, field));
-    let fields = fields.into_iter().chain([(0xE8, 7)]);
+    let fields = fields.into_iter().chain([(0xE8, 7), (0xE4, 0b11 << 16)]);
     for (instance, (register, field)) in ALL.into_iter().zip(fields) {
         let clocks = [(0b01, 4_000_000), (0b10, 16_000_000), (0b11, 32_768), (0b100, 4_000_000)];
         let (name, enable) = (instance.name, (instance.enable.0, 1 << instance.enable.1));

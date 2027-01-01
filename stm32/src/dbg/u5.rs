@@ -66,7 +66,7 @@ const FREEZE: [Freeze; 6] = [
         bits: 0b11 << 21 | 0b11 << 11 | 0x3F,
         reserved: "a reserved bit of DBGMCU_APB1LFZR",
     },
-    // I2C4 and LPTIM2.
+    // I2C4 and LPTIM2, and I2C5 and I2C6 of [`OPTIONAL_FREEZE`].
     Freeze {
         offset: reg::APB1HFZR,
         bits: 1 << 5 | 1 << 1,
@@ -90,6 +90,10 @@ const FREEZE: [Freeze; 6] = [
     Freeze { offset: reg::AHB3FZR, bits: 0xF, reserved: "a reserved bit of DBGMCU_AHB3FZR" },
 ];
 
+/// The bits that a chip has with the peripheral, and the place of their
+/// register in [`FREEZE`].
+const OPTIONAL_FREEZE: [(&str, usize, u32); 2] = [("I2C5", 1, 1 << 6), ("I2C6", 1, 1 << 7)];
+
 /// The registers of DBGMCU. DBGMCU_IDCODE's value is the device's.
 pub const REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "IDCODE", offset: reg::IDCODE, reset: None },
@@ -112,17 +116,22 @@ pub const REGISTERS: &[ModelledRegister] = &[
 ];
 
 /// Add DBGMCU.
-pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     let register = description.register("IDCODE").expect("DBGMCU has DBGMCU_IDCODE");
     let mut idcode = register.reset.value;
     if let Some(revision) = &cx.revision {
         idcode = revision.number << REV_ID | idcode & 0xFFFF;
+    }
+    let mut freeze_bits = FREEZE.map(|freeze| freeze.bits);
+    for (_, index, bit) in OPTIONAL_FREEZE.iter().filter(|(of, ..)| chip.peripheral(of).is_some()) {
+        freeze_bits[*index] |= bit;
     }
     let dbgmcu = Dbgmcu {
         base: description.base,
         names: Names::new(description),
         idcode,
         cr: 0,
+        freeze_bits,
         freeze: [0; 6],
     };
     let last = description.base + description.size - 1;
@@ -136,7 +145,9 @@ pub struct Dbgmcu {
     names: Names,
     idcode: u32,
     cr: u32,
-    /// Those of [`FREEZE`].
+    /// The bits that the chip has in the registers of [`FREEZE`].
+    freeze_bits: [u32; 6],
+    /// Those registers.
     freeze: [u32; 6],
 }
 
@@ -181,7 +192,7 @@ impl MemoryMapped for Dbgmcu {
         check(size)?;
         let offset = addr - self.base;
         if let Some(index) = FREEZE.iter().position(|freeze| freeze.offset == offset) {
-            if value & !FREEZE[index].bits != 0 {
+            if value & !self.freeze_bits[index] != 0 {
                 return unmodelled(FREEZE[index].reserved);
             }
             self.freeze[index] = value;

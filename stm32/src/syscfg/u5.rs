@@ -127,6 +127,8 @@ pub const STRENGTHS: &[Strength] = &[
     of_i2c("I2C2_FMP", &["I2C2_SCL", "I2C2_SDA"]),
     of_i2c("I2C3_FMP", &["I2C3_SCL", "I2C3_SDA"]),
     of_i2c("I2C4_FMP", &["I2C4_SCL", "I2C4_SDA"]),
+    of_i2c("I2C5_FMP", &["I2C5_SCL", "I2C5_SDA"]),
+    of_i2c("I2C6_FMP", &["I2C6_SCL", "I2C6_SDA"]),
 ];
 
 const FM_PLUS: &[&str] = &["FM_plus"];

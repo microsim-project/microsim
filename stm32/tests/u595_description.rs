@@ -43,10 +43,7 @@ const ONLY_U545: &[&str] = &[
 const DIFFERENCES: &[&str] = &[
     // They have no model, and are not described.
     "ADC2: only in the SVD",
-    "I2C5: only in the SVD",
-    "I2C6: only in the SVD",
     "OTG_HS: only in the SVD",
-    "USART6: only in the SVD",
     // Section 75.12.4 has 0x3001 for revision X and 0x3003 for W.
     "DBGMCU.IDCODE: reset 0x30036481/0xFFFFFFFF, SVD 0x30026481/0xFFFFFFFF",
     // Sections 19.5.24 and 19.5.25: the memories of the two CLUTs, which are no
@@ -58,6 +55,7 @@ const DIFFERENCES: &[&str] = &[
     "GPIOJ.SECCFGR: reset 0x00000FFF/0xFFFFFFFF, SVD 0x0000FFFF/0xFFFFFFFF",
     // Section 66.8.10: "0x0XX0 00C0".
     "USART2.ISR: reset 0x000000C0/0xF00FFFFF, SVD 0x028000C0/0xFFFFFFFF",
+    "USART6.ISR: reset 0x000000C0/0xF00FFFFF, SVD 0x028000C0/0xFFFFFFFF",
 ];
 
 /// Those of the STM32U5A5 alone.

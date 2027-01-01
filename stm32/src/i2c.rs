@@ -334,8 +334,8 @@ pub fn u5_add(description: &PeripheralDescription, chip: &Description, cx: &mut 
     regs_add(description, regs, cx);
 }
 
-/// The triggers of I2C1, I2C2 and I2C4 that have a model, by TRIGSEL: RM0456
-/// rev 7 table 657.
+/// The triggers of the I2Cs but I2C3 that have a model, by TRIGSEL: RM0456 rev
+/// 7 table 657.
 const TRIGGERS: &[(u32, Input)] = &[
     (0, Input::Signal("GPDMA1_CH0_TC")),
     (1, Input::Signal("GPDMA1_CH1_TC")),

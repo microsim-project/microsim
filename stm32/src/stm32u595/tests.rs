@@ -163,3 +163,30 @@ fn dcache2en_keeps_its_reset_value() {
     let error = mcu.write(RCC + 0x88, Size::Word, 0xD000_0100).unwrap_err().to_string();
     assert!(error.contains("DCACHE2EN"), "{error}");
 }
+
+/// RM0456 rev 7 section 75.12.4: DBG_I2C5_STOP and DBG_I2C6_STOP in
+/// DBGMCU_APB1HFZR, bits 6 and 7. The STM32U585 has neither I2C.
+#[test]
+fn i2c5_and_i2c6_have_their_freeze_bits() {
+    const APB1HFZR: u32 = 0xE004_4000 + 0x0C;
+    let mut mcu = chip("X");
+    mcu.write(APB1HFZR, Size::Word, 0xE2).unwrap();
+    assert_eq!(mcu.read(APB1HFZR, Size::Word), Ok(0xE2));
+    let mut mcu = Standalone::new(Config::new(crate::stm32u585::device())).unwrap();
+    let error = mcu.write(APB1HFZR, Size::Word, 1 << 6).unwrap_err().to_string();
+    assert!(error.contains("a reserved bit of DBGMCU_APB1HFZR"), "{error}");
+}
+
+/// RM0456 rev 7 section 11.8.47: USART6SEL, I2C5SEL and I2C6SEL in RCC_CCIPR2.
+/// "If not present, consider this bitfield as reserved", as on the STM32U585.
+#[test]
+fn rcc_has_the_kernel_clocks_of_usart6_i2c5_and_i2c6() {
+    const CCIPR2: u32 = 0x4602_0C00 + 0xE4;
+    let mut mcu = chip("X");
+    let mut other = Standalone::new(Config::new(crate::stm32u585::device())).unwrap();
+    for field in [0b11 << 16, 0b11 << 24, 0b11 << 26] {
+        mcu.write(CCIPR2, Size::Word, field).unwrap();
+        assert_eq!(mcu.read(CCIPR2, Size::Word), Ok(field));
+        assert!(other.write(CCIPR2, Size::Word, field).is_err());
+    }
+}

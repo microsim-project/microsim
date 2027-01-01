@@ -58,7 +58,7 @@ impl Bench {
         Bench::protected_of(with_trustzone())
     }
 
-    fn protected_of(config: Config) -> Bench {
+    pub(crate) fn protected_of(config: Config) -> Bench {
         let mut b = Bench::of(config);
         b.gtzc_enable();
         b.non_secure(0x0A00_0000, 0x0BFF_FFFF);

@@ -13,7 +13,7 @@
 # for all chips of the series, without a note.
 #
 # Not described: the RAM of the FDCAN1 at 0x4000_AC00, which its model adds, and
-# USART6, I2C5, I2C6, ADC2, HSPI1 and OTG_HS.
+# ADC2, HSPI1 and OTG_HS.
 
 name = "STM32U595"
 documents = [
@@ -624,6 +624,7 @@ checked = true
 
 [pad.PB12]
 af.1 = "TIM1.BKIN"
+af.2 = "I2C6.SMBA"
 af.4 = "I2C2.SMBA"
 af.5 = "SPI2.NSS"
 af.6 = "MDF1.SDI1"
@@ -687,6 +688,7 @@ af.3 = "OCTOSPIM.P1_IO7"
 af.4 = "I2C3.SCL"
 af.5 = "SPI2.RDY"
 af.6 = "MDF1.SDI4"
+af.7 = "USART6.CTS"
 af.8 = "LPUART1.RX"
 af.12 = "SDMMC1.D5"
 af.13 = "SAI2.FS_A"
@@ -701,6 +703,7 @@ af.1 = "LPTIM1.CH1"
 af.3 = "SPI2.MOSI"
 af.4 = "I2C3.SDA"
 af.6 = "MDF1.CKI4"
+af.7 = "USART6.CK"
 af.8 = "LPUART1.TX"
 af.10 = "OCTOSPIM.P1_IO4"
 af.12 = "SDMMC2.CK"
@@ -713,6 +716,7 @@ checked = true
 af.1 = "LPTIM1.IN2"
 af.5 = "SPI2.MISO"
 af.6 = "MDF1.CCK1"
+af.7 = "USART6.RX"
 af.10 = "OCTOSPIM.P1_IO5"
 af.11 = "LPGPIO1.P5"
 af.15 = "EVENTOUT"
@@ -724,6 +728,7 @@ af.1 = "LPTIM1.ETR"
 af.2 = "LPTIM3.CH1"
 af.3 = "SAI1.D1"
 af.5 = "SPI2.MOSI"
+af.7 = "USART6.TX"
 af.10 = "OCTOSPIM.P1_IO6"
 af.13 = "SAI1.SD_A"
 af.14 = "LPTIM2.ETR"
@@ -732,6 +737,7 @@ functions = ["ADC1_IN4", "ADC4_IN4"]
 checked = true
 
 [pad.PC4]
+af.2 = "I2C6.SMBA"
 af.7 = "USART3.TX"
 af.10 = "OCTOSPIM.P1_IO7"
 af.15 = "EVENTOUT"
@@ -780,6 +786,7 @@ checked = true
 af.0 = "SRDSTOP"
 af.2 = "TIM3.CH3"
 af.3 = "TIM8.CH3"
+af.7 = "USART6.RX"
 af.9 = "TSC.G4_IO3"
 af.10 = ["DCMI.D2", "PSSI.D2"]
 af.12 = "SDMMC1.D0"
@@ -793,6 +800,7 @@ af.1 = "TIM8.BKIN2"
 af.2 = "TIM3.CH4"
 af.3 = "TIM8.CH4"
 af.4 = ["DCMI.D3", "PSSI.D3"]
+af.7 = "USART6.TX"
 af.9 = "TSC.G4_IO4"
 af.12 = "SDMMC1.D1"
 af.14 = "LPTIM3.CH2"
@@ -862,7 +870,9 @@ output = "FT_o"
 checked = true
 
 [pad.PD0]
+af.2 = "I2C6.SDA"
 af.3 = "TIM8.CH4N"
+af.4 = "I2C5.SDA"
 af.5 = "SPI2.NSS"
 af.9 = "FDCAN1.RX"
 af.12 = ["FMC.D2", "FMC.AD2"]
@@ -870,6 +880,8 @@ af.15 = "EVENTOUT"
 checked = true
 
 [pad.PD1]
+af.2 = "I2C6.SCL"
+af.4 = "I2C5.SCL"
 af.5 = "SPI2.SCK"
 af.9 = "FDCAN1.TX"
 af.12 = ["FMC.D3", "FMC.AD3"]
@@ -879,6 +891,7 @@ checked = true
 [pad.PD2]
 af.0 = "TRACED2"
 af.2 = "TIM3.ETR"
+af.4 = "I2C5.SMBA"
 af.7 = "USART3.RTS_DE"
 af.8 = "UART5.RX"
 af.9 = "TSC.SYNC"
@@ -890,6 +903,7 @@ af.15 = "EVENTOUT"
 checked = true
 
 [pad.PD3]
+af.2 = "I2C6.SMBA"
 af.3 = "SPI2.SCK"
 af.4 = ["DCMI.D5", "PSSI.D5"]
 af.5 = "SPI2.MISO"
@@ -959,6 +973,7 @@ checked = true
 
 [pad.PD10]
 af.2 = "LPTIM2.CH2"
+af.4 = "I2C5.SMBA"
 af.7 = "USART3.CK"
 af.9 = "TSC.G6_IO1"
 af.12 = ["FMC.D15", "FMC.AD15"]
@@ -993,6 +1008,7 @@ checked = true
 [pad.PD13]
 af.2 = "TIM4.CH2"
 af.4 = "I2C4.SDA"
+af.7 = "USART6.CTS"
 af.9 = "TSC.G6_IO4"
 af.11 = "LPGPIO1.P6"
 af.12 = "FMC.A18"
@@ -1004,6 +1020,7 @@ checked = true
 
 [pad.PD14]
 af.2 = "TIM4.CH3"
+af.7 = "USART6.CK"
 af.12 = ["FMC.D0", "FMC.AD0"]
 af.14 = "LPTIM3.CH1"
 af.15 = "EVENTOUT"
@@ -1011,6 +1028,7 @@ checked = true
 
 [pad.PD15]
 af.2 = "TIM4.CH4"
+af.7 = "USART6.RTS_DE"
 af.12 = ["FMC.D1", "FMC.AD1"]
 af.14 = "LPTIM3.CH2"
 af.15 = "EVENTOUT"
@@ -1018,6 +1036,7 @@ checked = true
 
 [pad.PE0]
 af.2 = "TIM4.ETR"
+af.7 = "USART6.RX"
 af.10 = ["DCMI.D2", "PSSI.D2"]
 af.11 = "LPGPIO1.P13"
 af.12 = "FMC.NBL0"
@@ -1026,6 +1045,7 @@ af.15 = "EVENTOUT"
 checked = true
 
 [pad.PE1]
+af.7 = "USART6.TX"
 af.10 = ["DCMI.D3", "PSSI.D3"]
 af.12 = "FMC.NBL1"
 af.14 = "TIM17.CH1"
@@ -1036,6 +1056,7 @@ checked = true
 af.0 = "TRACECLK"
 af.2 = "TIM3.ETR"
 af.3 = "SAI1.CK1"
+af.7 = "USART6.CK"
 af.9 = "TSC.G7_IO1"
 af.11 = "LPGPIO1.P14"
 af.12 = "FMC.A23"
@@ -1047,6 +1068,7 @@ checked = true
 af.0 = "TRACED0"
 af.2 = "TIM3.CH1"
 af.3 = "OCTOSPIM.P1_DQS"
+af.7 = "USART6.CTS"
 af.9 = "TSC.G7_IO2"
 af.11 = "LPGPIO1.P15"
 af.12 = "FMC.A19"
@@ -1060,6 +1082,7 @@ af.0 = "TRACED1"
 af.2 = "TIM3.CH2"
 af.3 = "SAI1.D2"
 af.6 = "MDF1.SDI3"
+af.7 = "USART6.RTS_DE"
 af.9 = "TSC.G7_IO3"
 af.10 = ["DCMI.D4", "PSSI.D4"]
 af.12 = "FMC.A20"
@@ -1180,15 +1203,19 @@ af.15 = "EVENTOUT"
 checked = true
 
 [pad.PF0]
+af.2 = "I2C6.SDA"
 af.4 = "I2C2.SDA"
 af.5 = "OCTOSPIM.P2_IO0"
+af.7 = "USART6.TX"
 af.12 = "FMC.A0"
 af.15 = "EVENTOUT"
 checked = true
 
 [pad.PF1]
+af.2 = "I2C6.SCL"
 af.4 = "I2C2.SCL"
 af.5 = "OCTOSPIM.P2_IO1"
+af.7 = "USART6.RX"
 af.12 = "FMC.A1"
 af.15 = "EVENTOUT"
 checked = true
@@ -1197,6 +1224,7 @@ checked = true
 af.2 = "LPTIM3.CH2"
 af.4 = "I2C2.SMBA"
 af.5 = "OCTOSPIM.P2_IO2"
+af.7 = "USART6.CK"
 af.12 = "FMC.A2"
 af.15 = "EVENTOUT"
 functions = ["WKUP8_0"]
@@ -1207,6 +1235,7 @@ af.2 = "LPTIM3.IN1"
 af.3 = "ADF1.CCK0"
 af.5 = "OCTOSPIM.P2_IO3"
 af.6 = "MDF1.CCK0"
+af.7 = "USART6.CTS"
 af.8 = "UART5.TX"
 af.12 = "FMC.A3"
 af.15 = "EVENTOUT"
@@ -1217,6 +1246,7 @@ af.2 = "LPTIM3.ETR"
 af.3 = "ADF1.SDI0"
 af.5 = "OCTOSPIM.P2_CLK"
 af.6 = "MDF1.SDI0"
+af.7 = "USART6.RTS_DE"
 af.8 = "UART5.RX"
 af.12 = "FMC.A4"
 af.15 = "EVENTOUT"
@@ -1471,6 +1501,7 @@ functions = ["BOOT0"]
 checked = true
 
 [pad.PH4]
+af.2 = "I2C5.SDA"
 af.4 = "I2C2.SCL"
 af.5 = "OCTOSPIM.P2_DQS"
 af.10 = "PSSI.D14"
@@ -1478,12 +1509,14 @@ af.15 = "EVENTOUT"
 checked = true
 
 [pad.PH5]
+af.2 = "I2C5.SCL"
 af.4 = "I2C2.SDA"
 af.10 = ["DCMI.PIXCLK", "PSSI.PDCK"]
 af.15 = "EVENTOUT"
 checked = true
 
 [pad.PH6]
+af.2 = "I2C5.SMBA"
 af.4 = "I2C2.SMBA"
 af.5 = "OCTOSPIM.P2_CLK"
 af.10 = ["DCMI.D8", "PSSI.D8"]
@@ -1645,46 +1678,57 @@ af.15 = "EVENTOUT"
 checked = true
 
 [pad.PJ0]
+af.4 = "I2C5.SMBA"
 af.15 = "EVENTOUT"
 checked = true
 
 [pad.PJ1]
+af.4 = "I2C5.SDA"
 af.15 = "EVENTOUT"
 checked = true
 
 [pad.PJ2]
+af.4 = "I2C5.SCL"
 af.15 = "EVENTOUT"
 checked = true
 
 [pad.PJ3]
+af.7 = "USART6.TX"
 af.15 = "EVENTOUT"
 checked = true
 
 [pad.PJ4]
+af.7 = "USART6.RX"
 af.15 = "EVENTOUT"
 checked = true
 
 [pad.PJ5]
+af.7 = "USART6.RTS_DE"
 af.15 = "EVENTOUT"
 checked = true
 
 [pad.PJ6]
+af.7 = "USART6.CK"
 af.15 = "EVENTOUT"
 checked = true
 
 [pad.PJ7]
+af.7 = "USART6.CTS"
 af.15 = "EVENTOUT"
 checked = true
 
 [pad.PJ8]
+af.2 = "I2C6.SMBA"
 af.15 = "EVENTOUT"
 checked = true
 
 [pad.PJ9]
+af.2 = "I2C6.SDA"
 af.15 = "EVENTOUT"
 checked = true
 
 [pad.PJ10]
+af.2 = "I2C6.SCL"
 af.15 = "EVENTOUT"
 checked = true
 
@@ -3377,6 +3421,15 @@ interrupts = { global = 74 }
 gate = { register = "RCC.APB1ENR1", bit = 24 }
 checked = true
 
+[peripheral.USART6]
+kind = "usart"
+variant = "full"
+base = 0x4000_6400
+size = 0x400
+interrupts = { global = 126 }
+gate = { register = "RCC.APB1ENR1", bit = 25 }
+checked = true
+
 [peripheral.I2C4]
 kind = "i2c"
 base = 0x4000_8400
@@ -3391,6 +3444,22 @@ base = 0x4000_9400
 size = 0x400
 interrupts = { global = 68 }
 gate = { register = "RCC.APB1ENR2", bit = 5 }
+checked = true
+
+[peripheral.I2C5]
+kind = "i2c"
+base = 0x4000_9800
+size = 0x400
+interrupts = { EV = 128, ER = 127 }
+gate = { register = "RCC.APB1ENR2", bit = 6 }
+checked = true
+
+[peripheral.I2C6]
+kind = "i2c"
+base = 0x4000_9C00
+size = 0x400
+interrupts = { EV = 130, ER = 129 }
+gate = { register = "RCC.APB1ENR2", bit = 7 }
 checked = true
 
 [peripheral.FDCAN1]

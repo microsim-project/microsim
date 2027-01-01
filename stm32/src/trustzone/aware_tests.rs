@@ -399,6 +399,28 @@ fn the_bits_of_rcc_of_a_secure_peripheral_are_secure() {
     assert_eq!(b.peek(RCC + 0x9C), 1);
 }
 
+/// The same for USART6, I2C5 and I2C6 of the STM32U595, with their fields in
+/// RCC_CCIPR2 (RM section 11.8.47) and their bits in DBGMCU_APB1HFZR (section
+/// 75.12.4).
+#[test]
+fn the_bits_of_a_secure_peripheral_of_the_stm32u595_are_secure() {
+    let config = Config::new(crate::stm32u595::device()).option("TZEN", 1);
+    let mut b = Bench::protected_of(config);
+    clock(&mut b);
+    for (bit, clocks, enable, ccipr2, freeze) in [
+        (21, [0x74, 0x9C, 0xC4], 25, 0b11 << 16, 0),
+        (22, [0x78, 0xA0, 0xC8], 6, 0b11 << 24, 1 << 6),
+        (23, [0x78, 0xA0, 0xC8], 7, 0b11 << 26, 1 << 7),
+    ] {
+        b.poke(TZSC1 + 0x10, 1 << bit);
+        for offset in clocks {
+            assert_eq!(b.hidden(Aware::Rcc, offset, NON_SECURE), 1 << enable, "{offset:#x}");
+        }
+        assert_eq!(b.hidden(Aware::Rcc, 0xE4, NON_SECURE), ccipr2);
+        assert_eq!(b.hidden(Aware::Dbgmcu, 0x0C, NON_SECURE), freeze);
+    }
+}
+
 /// The bits of RCC of the TrustZone-aware peripherals and the memories: GPIO
 /// (RM section 13.3.18, "as soon as at least one I/O in the GPIO is secure"),
 /// PWR (10.8.1), SYSCFG (15.3.1), the FLASH (table 62), and the SRAMs
