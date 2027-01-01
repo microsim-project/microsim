@@ -812,6 +812,7 @@ impl Describe for Config {
         let config = microsim_arm::Config {
             multiply_cycles: core.multiply_cycles,
             io_port: core.io_port,
+            wait_states: Some(crate::bus::wait_states),
             irq_count: core.interrupts,
             priority_bits: core.priority_bits,
             vtor: core.vtor,

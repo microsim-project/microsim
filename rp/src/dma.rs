@@ -58,7 +58,7 @@ use microsim_core::sim::net::NetId;
 use sniffer::{Sniffer, bytes_swapped};
 
 use crate::Shared;
-use crate::bus::{Block, Bus, Modelled, Refused, Requests};
+use crate::bus::{Block, Bus, Modelled, Refused, Requests, wait_states};
 use crate::dreq::{Dreq, Pulse};
 
 mod sniffer;
@@ -1113,7 +1113,10 @@ async fn step(cx: &Cx<Bus<Dma>>) -> Result<(), &'static str> {
     if let Some(reading) = reading {
         let written = match on_io_port(reading.addr) {
             true => Err(BusError { addr: reading.addr }),
-            false => cx.bus_write(reading.addr, reading.size, reading.value).await,
+            false => {
+                bus_wait(cx, reading.addr, true).await;
+                cx.bus_write(reading.addr, reading.size, reading.value).await
+            }
         };
         cx.access(|dma, bus| {
             let done = dma.block.written(reading, written, bus.cycle);
@@ -1127,7 +1130,10 @@ async fn step(cx: &Cx<Bus<Dma>>) -> Result<(), &'static str> {
     if let Some(issued) = issued.map_err(unmodelled)? {
         let read = match on_io_port(issued.read) {
             true => Err(BusError { addr: issued.read }),
-            false => cx.bus_read(issued.read, issued.size).await,
+            false => {
+                bus_wait(cx, issued.read, false).await;
+                cx.bus_read(issued.read, issued.size).await
+            }
         };
         cx.access(|dma, bus| {
             let done = dma.block.read_done(issued, read);
@@ -1141,6 +1147,14 @@ async fn step(cx: &Cx<Bus<Dma>>) -> Result<(), &'static str> {
         .map_err(unmodelled)?;
     }
     Ok(())
+}
+
+/// The wait states of an access of the DMA's.
+async fn bus_wait(cx: &Cx<Bus<Dma>>, addr: u32, write: bool) {
+    let waits = wait_states(addr, write);
+    if waits > 0 {
+        cx.until(cx.now() + u64::from(waits)).await;
+    }
 }
 
 /// What a refusal of the DMA's own says has no model.

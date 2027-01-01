@@ -619,7 +619,10 @@ fn the_dma_fetches_the_samples_of_a_round_robin() {
 
 /// Section 2.5.3.2: "the DMA attempts to keep as many transfers in flight as
 /// the peripheral has capacity for". So it fetches the samples that wait in the
-/// FIFO one a cycle.
+/// FIFO one after the other.
+///
+/// Section 2.1.3: a read of the APB takes two cycles, and "the bridge adds an
+/// additional cycle to read accesses".
 #[test]
 fn the_dma_fetches_waiting_samples_without_a_gap() {
     let mut chip = ready();
@@ -628,9 +631,9 @@ fn the_dma_fetches_waiting_samples_without_a_gap() {
         convert(&mut chip, 0);
     }
     dma(&mut chip, 6, 1);
-    run(&mut chip, 2);
+    run(&mut chip, 4);
     let before = level(&mut chip);
-    run(&mut chip, 3);
+    run(&mut chip, 9);
     assert_eq!(before - level(&mut chip), 3);
 }
 

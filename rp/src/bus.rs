@@ -55,6 +55,35 @@ impl Names {
     }
 }
 
+/// The wait states of a data access to `addr` on the RP2040, by a processor or
+/// the DMA.
+///
+/// The registers on the APB cost some: an access takes "two cycles minimum",
+/// and "the bridge adds an additional cycle to read accesses" and "two
+/// additional cycles to write accesses" (section 2.1.3). The first of them is
+/// no wait state, as the "AHB-Lite fabric offers zero-wait-state access
+/// everywhere". The sums agree with an RP2040 B1, on which a loop that writes
+/// and reads RESETS takes 14 cycles, of which 9 are the core's.
+///
+/// At an alias for atomic access of an I2C, UART or SPI, and of the SSI, "a bus
+/// interposer" makes a write "downstream read-modify-write sequences" and
+/// "extends the access time by two system clock cycles" (section 2.1.2).
+// TODO: measure on hardware what an access to the SSI costs besides, which the
+// datasheet does not say, and that those of the interposers cost two.
+#[cfg(feature = "rp2040")]
+pub(crate) fn wait_states(addr: u32, write: bool) -> u32 {
+    let apb = match (addr >> 28 == 4, write) {
+        (false, _) => 0,
+        (true, false) => 2,
+        (true, true) => 3,
+    };
+    // UART0, UART1, SPI0, SPI1, I2C0 and I2C1 follow each other, and XIP_SSI is
+    // on the AHB.
+    let interposed = matches!(addr, 0x4003_4000..0x4004_C000 | 0x1800_0000..0x1800_4000);
+    let alias = addr & 0x3000 != 0;
+    if write && alias && interposed { apb + 2 } else { apb }
+}
+
 /// A register that a model implements. The peripheral's description has to
 /// have it, checked, at the same offset.
 #[derive(Clone, Copy, Debug)]
@@ -273,9 +302,6 @@ pub(crate) trait Block: Send + 'static {
 ///
 /// The RP2350 has all four once more from 0x4000 on, where narrow data is not
 /// replicated. That has no model.
-// TODO: UART, SPI, I2C and SSI have the aliases from "a bus interposer,
-// which translates upstream atomic writes into downstream read-modify-write
-// sequences" and "extends the access time by two system clock cycles".
 ///
 /// A peripheral that RESETS holds in reset has its registers at their
 /// reset values, and they are not "ready to be accessed" (table 202). What
@@ -534,6 +560,7 @@ impl Peripheral for Unmodelled {
 mod tests {
     use microsim_arm::Config;
     use microsim_arm::mcu::{Builder, Describe, Standalone};
+    use microsim_asm::thumb_asm;
     use microsim_core::{Component, ComponentFault, Fault, sim};
     use microsim_desc::PadDrivers;
 
@@ -541,6 +568,7 @@ mod tests {
     use crate::clocks::{Start, Tree, outputs, variant};
     use crate::pad::Characteristics;
     use crate::resets::{self, Resets};
+    use crate::tests::{chip_running, code};
     use crate::{Common, Outputs};
 
     const BASE: u32 = 0x4000_0000;
@@ -846,5 +874,39 @@ mod tests {
         chip.write(RESETS + 0x2000, Size::Word, 1).unwrap();
         chip.write(RESETS + 0x3000, Size::Word, 1).unwrap();
         assert_eq!(chip.read(BASE + 4, Size::Word), Ok(0));
+    }
+
+    /// A load from the APB takes 4 cycles, a store there 5 and one at an alias
+    /// behind a bus interposer 7, where the SRAM's take 2.
+    ///
+    /// Section 2.1.3: "APB bus accesses take two cycles minimum", "the bridge
+    /// adds an additional cycle to read accesses" and "two additional cycles to
+    /// write accesses". Section 2.1.2: the interposer "extends the access time
+    /// by two system clock cycles". A loop with a store to an alias of RESETS
+    /// and a load from it takes 14 cycles on an RP2040 B1, as here. The cycles
+    /// of the interposer are not measured.
+    #[test]
+    fn a_load_or_store_on_the_apb_waits_for_its_bridge() {
+        let mut chip = chip_running(&code(thumb_asm!(
+            "
+                str r0, [r1]
+                ldr r0, [r2]
+                str r0, [r3]
+                ldr r0, [r4]
+                str r0, [r4]
+                b .
+            "
+        )));
+        // The alias of RESETS' RESET that clears, its RESET_DONE and the alias
+        // of UART0's UARTIBRD that sets.
+        chip.write(RESETS + 0x3000, Size::Word, 1 << 22).unwrap();
+        (chip.cpu.r[1], chip.cpu.r[2]) = (RESETS + 0x3000, RESETS + 8);
+        (chip.cpu.r[3], chip.cpu.r[4]) = (0x4003_6024, 0x2000_0000);
+        let cycles = [(); 5].map(|()| {
+            let before = chip.cycles();
+            chip.step().unwrap();
+            chip.cycles() - before
+        });
+        assert_eq!(cycles, [5, 4, 7, 2, 2]);
     }
 }

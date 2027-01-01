@@ -174,6 +174,46 @@ fn loads_and_stores_on_the_io_port_take_one_cycle() {
     assert_eq!(cycles(&code, setup), [1, 1, 1, 1, 1, 2, 2, 3]);
 }
 
+/// The chip's wait states make each access of a load or store later, and the
+/// instruction longer. An access without any, one on the I/O port and one to
+/// the core's own registers are as before.
+///
+/// DDI 0484C section 3.3: "The cycle counts are based on a system with zero
+/// wait-states".
+#[test]
+fn wait_states_make_loads_and_stores_longer() {
+    let code = code(thumb_asm!(
+        "
+        str r0, [r1]
+        ldr r0, [r1]
+        strb r0, [r1]
+        ldrh r0, [r1]
+        ldm r1!, {r0, r4}
+        push {r0, r4, r5}
+        pop {r0, r4, r5}
+        ldr r0, [r3]
+        str r0, [r3]
+        ldr r0, [r6]
+        "
+    ));
+    let setup = |m: &mut Machine| {
+        let wait_states: fn(u32, bool) -> u32 = |addr, write| match addr {
+            0x2000_0000..0x2000_0100 if write => 3,
+            0x2000_0000..0x2000_0100 => 2,
+            _ => 0,
+        };
+        assert_eq!(RAM_BASE, 0x2000_0000);
+        let wait_states = Some(wait_states);
+        let io_port = Some((RAM_BASE + 0x100, RAM_BASE + 0x103));
+        let config = crate::Config { io_port, wait_states, ..crate::Config::cortex_m0plus() };
+        m.cpu = crate::Cpu::new(config);
+        m.reset().unwrap();
+        (m.cpu.r[1], m.cpu.r[3], m.cpu.r[6]) = (RAM_BASE, RAM_BASE + 0x100, 0xE000_E010);
+        m.cpu.set_sp(RAM_BASE + 0x80);
+    };
+    assert_eq!(cycles(&code, setup), [5, 4, 5, 4, 7, 13, 10, 1, 1, 2]);
+}
+
 /// Running code on the I/O port faults.
 ///
 /// DDI 0484C section 2.2.2: "You cannot execute code from the I/O port."

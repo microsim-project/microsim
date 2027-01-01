@@ -79,6 +79,9 @@ What changes for users of `microsim-arm`.
 - Breaking: `Config` has a new field, `io_port`: the addresses of a Cortex-M0+'s
   single-cycle I/O port. A single load or store there takes one cycle, and code
   does not run from there.
+- Breaking: `Config` has a new field, `wait_states`: a function that gives the
+  wait states of a Cortex-M0+'s data access to an address. Its instruction takes
+  as many cycles more.
 - The vector of a tail-chained exception is read before its handler begins. On a
   chip with two cores or wait states, the handler's first accesses came a few
   cycles early or late.

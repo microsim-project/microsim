@@ -194,6 +194,35 @@ fn a_channel_copies_a_word_a_cycle() {
     assert_eq!(words(&mut chip, TO, 9), [1, 2, 3, 4, 5, 6, 7, 8, 0]);
 }
 
+/// An access of the DMA to the APB takes as long as the bridge needs for it: a
+/// write 4 cycles and a read 3.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f section 2.1.3: "APB bus accesses take
+/// two cycles minimum", and the bridge adds "an additional cycle to read
+/// accesses" and "two additional cycles to write accesses".
+#[test]
+fn a_channel_waits_for_the_apb() {
+    const WDSEL: u32 = 0x4000_C004;
+    let cycles = |from, to| {
+        let mut chip = chip();
+        start(&mut chip, 0, from, to, 4, SIZE_WORD);
+        let mut left = 4;
+        let mut ends = Vec::new();
+        for cycle in START + 1..START + 30 {
+            at(&mut chip, cycle);
+            let now = ch_read(&mut chip, 0, TRANS_COUNT);
+            if now < left {
+                ends.push(cycle - START);
+            }
+            left = now;
+        }
+        ends
+    };
+    assert_eq!(cycles(FROM, TO), [1, 2, 3, 4]);
+    assert_eq!(cycles(FROM, WDSEL), [4, 8, 12, 16]);
+    assert_eq!(cycles(WDSEL, TO), [3, 6, 9, 12]);
+}
+
 /// BUSY "goes high when the channel starts a new transfer sequence, and
 /// low when the last transfer of that sequence completes".
 ///

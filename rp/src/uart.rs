@@ -1933,7 +1933,7 @@ mod tests {
         run(&mut chip, 10);
         assert_eq!(transfers_left(&mut chip), 4, "the UART disabled");
         write(&mut chip, CR, ENABLED);
-        run(&mut chip, 10);
+        run(&mut chip, 20);
         assert_eq!(transfers_left(&mut chip), 0, "both enabled");
     }
 

@@ -1075,7 +1075,7 @@ fn the_dreqs_request_only_with_the_spi_and_its_dma_enabled() {
     run_to(&mut chip, at + 20);
     assert_eq!(read(&mut chip, DMA + TRANS_COUNT), 4, "its DMA disabled");
     write(&mut chip, SPI0 + DMACR, TXDMAE);
-    run_to(&mut chip, at + 30);
+    run_to(&mut chip, at + 40);
     assert_eq!(read(&mut chip, DMA + TRANS_COUNT), 0, "both enabled");
 }
 

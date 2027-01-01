@@ -21,6 +21,10 @@ What changes for users of `microsim-rp`.
   touching the ADC was a fault.
 - RP2040: a load or store of the SIO takes one cycle, as on the chip, and not
   two. Firmware that toggles pins or counts cycles there runs at another speed.
+- RP2040: a load or store of a peripheral on the APB takes 4 or 5 cycles, as on
+  the chip, and not two. A write at an alias for atomic access of a UART, an
+  SPI, an I2C or the SSI takes two more. The DMA waits as long. Firmware that
+  polls or counts cycles there runs slower.
 - RP2040: the SIO's divider has its results 8 cycles after the write of an
   operand, and not 9, so that a fixed delay of 8 cycles is enough.
 - RP2040: models core 1, which runs from reset, as on the chip. The boot ROM has

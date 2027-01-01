@@ -3,7 +3,8 @@
 //!
 //! Instruction semantics follow the ARMv6-M Architecture Reference Manual
 //! (DDI 0419E). Cycle counts follow the Cortex-M0+ Technical Reference
-//! Manual (DDI 0484C), with no wait states: the bus adds those, once it can.
+//! Manual (DDI 0484C), which has no wait states. [`Config::wait_states`] adds
+//! those of the chip's bus to loads and stores.
 //!
 //! What the architecture calls UNPREDICTABLE is a fault here, not a guess.
 //! What it turns into a HardFault (an unaligned access, an undefined
@@ -74,6 +75,13 @@ pub struct Config {
     /// core has it: a load or store there takes one cycle and not two, and
     /// the core cannot run code from there.
     pub io_port: Option<(u32, u32)>,
+    /// How many wait states the chip's bus gives a data access to an address,
+    /// and whether it is a write. The access happens after them, and its
+    /// instruction takes as many cycles more. Without it there are none.
+    ///
+    /// The accesses of LDM, STM, PUSH and POP have those of the first address
+    /// each.
+    pub wait_states: Option<fn(addr: u32, write: bool) -> Cycles>,
 }
 
 impl Config {
@@ -93,6 +101,7 @@ impl Config {
             stop_on_hard_fault: false,
             deep_sleep: false,
             io_port: None,
+            wait_states: None,
         }
     }
 }
@@ -241,13 +250,15 @@ enum Access {
         value: u32,
     },
     /// LDM, STM, PUSH and POP: the registers in `list`, as words from
-    /// `addr` up, the first in cycle `cycle`. A POP into the PC branches.
+    /// `addr` up, the first in cycle `cycle` and each after `waits` wait
+    /// states. A POP into the PC branches.
     /// As words are moved, they leave `list`.
     Multiple {
         load: bool,
         list: u32,
         addr: u32,
         cycle: Cycles,
+        waits: Cycles,
         then: Then,
     },
 }
@@ -982,9 +993,11 @@ impl Cpu {
             Answer::Io(io) => Answer::Io(io),
         };
         match *access {
-            Access::Load { addr, size, .. } => self.load(bus, addr, size, self.data_cycle(addr)),
+            Access::Load { addr, size, .. } => {
+                self.load(bus, addr, size, self.data_cycle(addr, false))
+            }
             Access::Store { addr, size, value } => {
-                self.store(bus, addr, size, value, self.data_cycle(addr)).map(written)
+                self.store(bus, addr, size, value, self.data_cycle(addr, true)).map(written)
             }
             Access::Multiple { load: true, addr, cycle, .. } => {
                 self.load(bus, addr, Size::Word, cycle)
@@ -1005,7 +1018,7 @@ impl Cpu {
                 None
             }
             Access::Store { .. } => None,
-            Access::Multiple { load, list, addr, cycle, then } => {
+            Access::Multiple { load, list, addr, cycle, waits, then } => {
                 let reg = list.trailing_zeros() as usize;
                 let list = list & (list - 1);
                 // The PC is the last register of a list.
@@ -1021,7 +1034,8 @@ impl Cpu {
                     load,
                     list,
                     addr: addr.wrapping_add(4),
-                    cycle: cycle + 1,
+                    cycle: cycle + 1 + waits,
+                    waits,
                     then,
                 })
             }
@@ -1116,7 +1130,27 @@ impl Cpu {
     /// Leave the only access of an instruction, at `addr`, to the bus, as
     /// [`Cpu::leave`] does.
     fn leave_single(&mut self, bus: &mut (impl Bus + ?Sized), access: Access, addr: u32) -> Exec {
-        self.leave(bus, access, self.data_cycle(addr) + 1)
+        let write = matches!(access, Access::Store { .. });
+        self.leave(bus, access, self.data_cycle(addr, write) + 1)
+    }
+
+    /// Leave the accesses of LDM, STM, PUSH or POP to the bus, as
+    /// [`Cpu::leave`] does. They go to the registers in `list`, as words from
+    /// `addr` up. The instruction takes `cycles` with no wait states.
+    fn leave_multiple(
+        &mut self,
+        bus: &mut (impl Bus + ?Sized),
+        (load, list, addr): (bool, u32, u32),
+        then: Then,
+        cycles: Cycles,
+    ) -> Exec {
+        let waits = self.waits(addr, !load);
+        let cycles = cycles + waits * list.count_ones();
+        self.leave(
+            bus,
+            Access::Multiple { load, list, addr, cycle: 1 + waits, waits, then },
+            cycles,
+        )
     }
 
     /// The cycle of its instruction in which a single load or store reaches
@@ -1124,8 +1158,13 @@ impl Cpu {
     ///
     /// DDI 0484C table 3-1: an instruction takes "2 if to AHB interface or
     /// SCS, 1 if to single-cycle I/O port".
-    fn data_cycle(&self, addr: u32) -> Cycles {
-        Cycles::from(!self.on_io_port(addr))
+    fn data_cycle(&self, addr: u32, write: bool) -> Cycles {
+        if self.on_io_port(addr) { 0 } else { 1 + self.waits(addr, write) }
+    }
+
+    /// The wait states of an access to `addr`.
+    fn waits(&self, addr: u32, write: bool) -> Cycles {
+        self.config.wait_states.map_or(0, |wait_states| wait_states(addr, write))
     }
 
     /// Whether `addr` is on the single-cycle I/O port.
@@ -1281,11 +1320,7 @@ impl Cpu {
                 } else {
                     Then::Nothing
                 };
-                self.leave(
-                    bus,
-                    Access::Multiple { load, list, addr: base, cycle: 1, then },
-                    1 + count,
-                )
+                self.leave_multiple(bus, (load, list, base), then, 1 + count)
             }
             // Conditional branch, UDF and SVC.
             0b11010 | 0b11011 => match op >> 8 & 0xF {
@@ -1477,11 +1512,7 @@ impl Cpu {
                 let count = list.count_ones();
                 let start = self.sp().wrapping_sub(4 * count);
                 let then = Then::SetSp(start);
-                self.leave(
-                    bus,
-                    Access::Multiple { load: false, list, addr: start, cycle: 1, then },
-                    1 + count,
-                )
+                self.leave_multiple(bus, (false, list, start), then, 1 + count)
             }
             // CPSIE i and CPSID i.
             0b0110 if op & 0xEF == 0x62 => {
@@ -1510,7 +1541,7 @@ impl Cpu {
                 let addr = self.sp();
                 let then = Then::SetSp(addr.wrapping_add(4 * count));
                 let cycles = if list & (1 << PC) != 0 { 3 + count } else { 1 + count };
-                self.leave(bus, Access::Multiple { load: true, list, addr, cycle: 1, then }, cycles)
+                self.leave_multiple(bus, (true, list, addr), then, cycles)
             }
             // Without a debugger attached, BKPT raises a HardFault.
             0b1110 => Err(Trap::HardFault("BKPT without a debugger")),

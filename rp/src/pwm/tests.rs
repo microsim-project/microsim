@@ -792,8 +792,9 @@ fn stream(chip: &mut Standalone, values: &[u32]) {
 fn the_dma_streams_compare_values_one_per_period() {
     let mut chip = chip();
     stream(&mut chip, &[1, 2, 3]);
-    let at = start(&mut chip, 0, 3, 0, 0, 0);
-    assert_eq!(wave_run(&mut chip, 0, at, 24), "LLLLLLLLHLLLHHLLHHHLHHHL");
+    let at = start(&mut chip, 0, 7, 0, 0, 0);
+    let periods = ["LLLLLLLL", "LLLLLLLL", "HLLLLLLL", "HHLLLLLL", "HHHLLLLL", "HHHLLLLL"];
+    assert_eq!(wave_run(&mut chip, 0, at, 48), periods.concat());
 }
 
 /// Without wraps the channel waits.
