@@ -27,8 +27,9 @@ $HARD -T nonsecure.ld -o trustzone-nonsecure.elf trustzone/nonsecure.c "$gateway
 arm-none-eabi-strip trustzone-secure.elf trustzone-nonsecure.elf
 rm "$gateways"
 
-# Two programs with embassy-rs: one that uses the SPI, the I2C and a USART by
-# DMA, and a serial port over the USB. They hold no paths of this machine. The
+# Three programs with embassy-rs: one that uses the SPI, the I2C and a USART by
+# DMA, one that plays and records with the SAI, and a serial port over the USB.
+# They hold no paths of this machine. The
 # crates that they link are under the Apache License 2.0, which LICENSE-APACHE of
 # this crate has, or the MIT licence, at your choice, but for cordyceps and void,
 # which have the licence in embassy/LICENSE-MIT.txt.
@@ -39,7 +40,7 @@ flags="target.'thumbv8m.main-none-eabihf'.rustflags = [
 ]"
 (cd embassy && cargo --config "$flags" build --release --locked \
     --target thumbv8m.main-none-eabihf --target-dir "../$target")
-for name in buses usb_serial; do
+for name in buses sound usb_serial; do
     arm-none-eabi-strip -o "embassy-$name.elf" \
         "$target/thumbv8m.main-none-eabihf/release/$name"
 done

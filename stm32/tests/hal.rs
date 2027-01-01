@@ -6,13 +6,16 @@
 //! They are in `c031`, `g071`, `u535` and `u545`, by the chip they run on.
 //! Rebuild the programs with `tests/hal/build.sh`.
 
+use std::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_8};
+
 use microsim_arm::{Cpu, v8m};
 use microsim_core::chip::{Core, Standalone};
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
-use microsim_core::sim::{Stop, TaskCx, Time};
+use microsim_core::sim::{Quantity, Stop, TaskCx, Time};
 use microsim_core::{ComponentId, FindingKind};
 use microsim_devices::serial::SerialPort;
 use microsim_loader::{EM_ARM, elf_parse};
+use microsim_parts::audio::{mp34dt05a, pcm5102a};
 use microsim_parts::memory::{eeprom_24xx, sd_card, w25q16jv};
 use microsim_proto::spi;
 use microsim_stm32::{Config, Description, Param, stm32c031, stm32g071, stm32u535, stm32u545};
@@ -36,6 +39,11 @@ const U535: Chip<v8m::Cpu> =
     Chip { name: "stm32u545", new: || chip(stm32u535::device()), mhz: 160.0, captured: "PA6" };
 const U545: Chip<v8m::Cpu> =
     Chip { name: "stm32u545", new: || chip(stm32u545::device()), mhz: 160.0, captured: "PA6" };
+
+/// The one without the SMPS, whose package has PB9, and so all that the DCMI
+/// needs.
+const U545_LDO: Chip<v8m::Cpu> =
+    Chip { new: || chip(Box::leak(Box::new(stm32u545::part("STM32U545RET").unwrap()))), ..U545 };
 
 /// A chip with typical parameters, with the core type that suits it.
 fn chip<C: Core>(device: &'static Description) -> Standalone<C>
@@ -111,7 +119,10 @@ tests_on!(
     the_timers_make_and_measure_waves,
     stop_mode_ends_by_a_pin_and_the_rtc,
     the_sdmmc_works_a_card_polled_by_dma_and_by_interrupt,
+    the_sai_plays_and_the_digital_filters_listen,
 );
+
+tests_on!(u545_ldo, U545_LDO, the_dcmi_captures_frames_and_the_pssi_sends_and_receives);
 
 /// The other end of the console.
 struct Console(SerialPort);
@@ -246,6 +257,60 @@ impl<C: Core> Board<C> {
         eeprom_24xx::add(&mut self.mcu.sim.build(u3), pins, size, timing, memory)
     }
 
+    /// Put an MP34DT05-A that hears a constant pressure of `pascals`, with L/R
+    /// at ground.
+    fn microphone_add(&mut self, clk: &str, dout: &str, pascals: f64) -> mp34dt05a::Mp34dt05a {
+        let (clk, dout) = (self.pin(clk), self.pin(dout));
+        let sound = Quantity::new(&self.mcu.sim, pascals);
+        let mic = self.mcu.sim.component_add("MIC", Some("MP34DT05-A"));
+        self.mcu.sim.rails_set(mic, self.mcu.rails);
+        let pins = mp34dt05a::Pins { lr: self.mcu.rails.gnd, clk, dout };
+        let sim = &mut self.mcu.sim.build(mic);
+        mp34dt05a::add(sim, pins, mp34dt05a::Timing::LONGEST, sound)
+    }
+
+    /// Put a PCM5102A, which makes its clock from BCK, and return its outputs.
+    fn dac_add(&mut self, [bck, lrck, din]: [&str; 3]) -> [NetId; 2] {
+        let [bck, lrck, din] = [bck, lrck, din].map(|name| self.pin(name));
+        let [outl, outr] = ["OUTL", "OUTR"].map(|name| self.mcu.sim.net_add(name));
+        let rails = self.mcu.rails;
+        let u4 = self.mcu.sim.component_add("U4", Some("PCM5102A"));
+        self.mcu.sim.rails_set(u4, rails);
+        let [high, low] = ["XSMT", "DAC_LOW"].map(|name| self.mcu.sim.net_add(name));
+        self.drive(high, Drive::High);
+        self.drive(low, Drive::Low);
+        let pins = pcm5102a::Pins {
+            bck,
+            lrck,
+            din,
+            sck: low,
+            fmt: low,
+            flt: low,
+            demp: low,
+            xsmt: high,
+            cpvdd: rails.vcc,
+            cpgnd: rails.gnd,
+            dgnd: rails.gnd,
+            outl,
+            outr,
+        };
+        pcm5102a::add(&mut self.mcu.sim.build(u4), pins);
+        [outl, outr]
+    }
+
+    /// Have `to` follow `from`, as a wire does.
+    fn wire_add(&mut self, from: &str, to: &str) {
+        let (from, to) = (self.pin(from), self.pin(to));
+        let wire = self.drive(to, Drive::Low);
+        self.mcu.sim.build(self.bench).spawn(move |cx| async move {
+            loop {
+                let high = cx.level(from) == Level::High;
+                cx.drive(wire, if high { Drive::High } else { Drive::Low });
+                cx.changed(from).await;
+            }
+        });
+    }
+
     /// The changes of a pin's level after `start`.
     fn changes(&self, name: &str, start: Time) -> Vec<(Time, Level)> {
         let history = self.mcu.nets().history(self.pin(name));
@@ -359,6 +424,230 @@ fn the_sdmmc_works_a_card_polled_by_dma_and_by_interrupt<C: Core>(chip: &Chip<C>
     let erased = [10, 11].map(|block| card.block(&mut b.mcu.sim, block));
     assert_eq!(erased, [[0; 512]; 2]);
     assert_ne!(card.block(&mut b.mcu.sim, 12), [0; 512]);
+}
+
+/// What is played is half of full scale on the left, and minus a quarter on the
+/// right. The samples have the gains of their filters (RM0456 rev 7 sections
+/// 39.7 and 40.7): a Sinc4 that decimates by 32 has one of 2^20, and a Sinc3 by
+/// 64, with 12 dB, too.
+fn the_sai_plays_and_the_digital_filters_listen<C: Core>(chip: &Chip<C>) {
+    /// What part of full scale 1 Pa is, for the microphones.
+    const PASCAL: f64 = 0.050_118_7 * FRAC_1_SQRT_2;
+    let mut b = Board::new(chip, "sound");
+    // The DAC needs 3.1 V at least.
+    b.mcu.volts_set(3.3);
+    let out = b.dac_add(["PA8", "PA9", "PA10"]);
+    b.wire_add("PA10", "PB5");
+    let voice = b.microphone_add("PB3", "PB4", 2.0);
+    let motor = b.microphone_add("PB8", "PB1", -1.0);
+
+    let mut console = Console(b.port("PA2", "PA3", 115_200));
+    let task = b.mcu.sim.build(b.bench).spawn(|cx| async move {
+        for line in ["polled", "interrupt", "dma"] {
+            console.expect(line).await;
+        }
+        let expected = |pascals: f64| 100_000.0 + pascals * PASCAL * f64::from(1 << 20);
+        for (name, pascals) in [("adf", 2.0), ("adf", 4.0)] {
+            assert_near(f64::from(console.number(name).await), expected(pascals), 50.0);
+        }
+        cx.stop();
+        console.expect("quiet").await;
+        console.expect("ready").await;
+        cx.stop();
+        console.expect("sound").await;
+        assert_near(f64::from(console.number("mdf").await), expected(-1.0), 50.0);
+        console.expect("inside").await;
+        cx.stop();
+        console.expect("outside").await;
+        console.expect("done").await;
+        cx.stop();
+    });
+    let end = Time::from_ms(200);
+    // The sound of the DAC, at its loudest.
+    let mut peaks = [0f64; 2];
+    while b.mcu.run_until(b.mcu.now() + Time::from_us(50)).unwrap() != Stop::Requested {
+        assert!(b.mcu.now() < end);
+        for (peak, net) in peaks.iter_mut().zip(out) {
+            let volts = b.mcu.nets().voltage(net, b.mcu.rails.gnd).unwrap();
+            *peak = if volts.abs() > peak.abs() { volts } else { *peak };
+        }
+    }
+    assert_near(peaks[0], 2.97 / 2.0, 0.01);
+    assert_near(peaks[1], -2.97 / 4.0, 0.01);
+    voice.sound().set_now(&mut b.mcu.sim, 0.0);
+    assert_eq!(b.mcu.run_until(end), Ok(Stop::Requested));
+    // 1 kHz.
+    let sine: Vec<f64> = (0..1_600).map(|n| (f64::from(n) * FRAC_PI_8).sin()).collect();
+    voice.play(&mut b.mcu.sim, 16_000, &sine);
+    assert_eq!(b.mcu.run_until(end), Ok(Stop::Requested));
+    motor.sound().set_now(&mut b.mcu.sim, 2.0);
+    assert_eq!(b.mcu.run_until(end), Ok(Stop::Requested));
+    assert!(b.mcu.sim.result_take(&task).is_some());
+}
+
+/// A camera, or the other end of a PSSI, with a clock of 5 MHz.
+#[derive(Clone, Copy)]
+struct Camera {
+    cx: TaskCx,
+    data: [(NetId, DriverId); 8],
+    clock: DriverId,
+    hsync: (NetId, DriverId),
+    vsync: (NetId, DriverId),
+}
+
+/// The bytes of a line, and its lines.
+const WIDTH: u8 = 16;
+const HEIGHT: u8 = 4;
+
+impl Camera {
+    /// Half a period of the clock.
+    const HALF: Time = Time::from_ns(100);
+
+    /// One period, with `byte` on the data lines from its start, and the rising
+    /// edge in the middle.
+    async fn period(&self, byte: u8) {
+        for (bit, (_, line)) in self.data.iter().enumerate() {
+            self.cx.drive(*line, if byte >> bit & 1 != 0 { Drive::High } else { Drive::Low });
+        }
+        self.cx.drive(self.clock, Drive::Low);
+        self.cx.delay(Camera::HALF).await;
+        self.cx.drive(self.clock, Drive::High);
+        self.cx.delay(Camera::HALF).await;
+    }
+
+    async fn idle(&self, periods: u32) {
+        for _ in 0..periods {
+            self.period(0).await;
+        }
+    }
+
+    /// A frame with both synchronisation signals, high VSYNC and low HSYNC
+    /// being the blanking.
+    async fn frame(&self, number: u8) {
+        self.cx.drive(self.vsync.1, Drive::Low);
+        self.idle(4).await;
+        for y in 0..HEIGHT {
+            self.cx.drive(self.hsync.1, Drive::High);
+            for x in 0..WIDTH {
+                self.period(0x10 * (y + 1) + x + 0x40 * number).await;
+            }
+            self.cx.drive(self.hsync.1, Drive::Low);
+            self.idle(8).await;
+        }
+        self.cx.drive(self.vsync.1, Drive::High);
+        self.idle(8).await;
+    }
+
+    async fn code(&self, code: u8) {
+        for byte in [0xFF, 0, 0, code] {
+            self.period(byte).await;
+        }
+    }
+
+    /// A frame with embedded codes.
+    async fn frame_coded(&self) {
+        for y in 0..HEIGHT {
+            self.code(if y == 0 { 0xAB } else { 0x80 }).await;
+            for x in 0..WIDTH {
+                self.period(0x10 * (y + 1) + x).await;
+            }
+            self.code(if y == HEIGHT - 1 { 0xB6 } else { 0x9D }).await;
+            for _ in 0..8 {
+                self.period(0x10).await;
+            }
+        }
+    }
+
+    /// Send bytes to the PSSI, each of them until RDY is high at its edge.
+    async fn bytes_send(&self, bytes: &[u8]) {
+        let (ready, valid) = (self.vsync.0, self.hsync.1);
+        for &byte in bytes {
+            self.cx.drive(valid, Drive::High);
+            loop {
+                // RDY changes half a period after the edge that it is for.
+                let taken = self.cx.level(ready) == Level::High;
+                self.period(byte).await;
+                if taken {
+                    break;
+                }
+            }
+        }
+        self.cx.drive(valid, Drive::Low);
+    }
+
+    /// Take bytes from the PSSI, which changes its outputs at the rising edges.
+    async fn bytes_receive(&self, count: usize) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        self.cx.drive(self.vsync.1, Drive::High);
+        while bytes.len() < count {
+            self.cx.drive(self.clock, Drive::High);
+            self.cx.delay(Camera::HALF).await;
+            if self.cx.level(self.hsync.0) == Level::High {
+                let bit = |(n, (net, _)): (usize, &(NetId, DriverId))| {
+                    u8::from(self.cx.level(*net) == Level::High) << n
+                };
+                bytes.push(self.data.iter().enumerate().map(bit).sum());
+            }
+            self.cx.drive(self.clock, Drive::Low);
+            self.cx.delay(Camera::HALF).await;
+        }
+        bytes
+    }
+
+    /// Leave the lines that the PSSI drives as it sends.
+    fn release(&self) {
+        for (_, line) in self.data.into_iter().chain([self.hsync]) {
+            self.cx.drive(line, Drive::HighZ);
+        }
+    }
+}
+
+fn the_dcmi_captures_frames_and_the_pssi_sends_and_receives<C: Core>(chip: &Chip<C>) {
+    let mut b = Board::new(chip, "camera");
+    let mut line = |name: &str, drive: Drive| {
+        let net = b.pin(name);
+        (net, b.drive(net, drive))
+    };
+    let data = ["PC6", "PC7", "PC8", "PC9", "PC11", "PB6", "PB8", "PB9"];
+    let data = data.map(|name| line(name, Drive::Low));
+    let clock = line("PA6", Drive::Low).1;
+    let (hsync, vsync) = (line("PA4", Drive::Low), line("PB7", Drive::High));
+    b.run(Time::from_ms(60), move |cx, mut console| async move {
+        let camera = Camera { cx, data, clock, hsync, vsync };
+        console.expect("snapshot").await;
+        camera.idle(8).await;
+        camera.frame(0).await;
+        console.expect("lines 4").await;
+        console.expect("window").await;
+        camera.idle(8).await;
+        camera.frame(0).await;
+        console.expect("two").await;
+        camera.idle(8).await;
+        camera.frame(0).await;
+        camera.frame(1).await;
+        console.expect("codes").await;
+        camera.idle(8).await;
+        // "after the first occurrence of the frame end (FE) code followed by a
+        // frame start (FS) code": RM0456 rev 7 section 41.3.6, so the first one
+        // is not taken.
+        camera.frame_coded().await;
+        camera.frame_coded().await;
+        cx.drive(vsync.1, Drive::HighZ);
+
+        let bytes = |seed: u8| (0..64).map(|n: u8| n.wrapping_mul(3) + seed).collect::<Vec<u8>>();
+        for (line, seed) in [("receive", 1), ("receive by dma", 2)] {
+            console.expect(line).await;
+            cx.delay(Time::from_us(10)).await;
+            camera.bytes_send(&bytes(seed)).await;
+        }
+        camera.release();
+        for (line, seed) in [("send", 3), ("send by dma", 4)] {
+            console.expect(line).await;
+            cx.delay(Time::from_us(10)).await;
+            assert_eq!(camera.bytes_receive(64).await, bytes(seed));
+        }
+        console.expect("done").await;
+    });
 }
 
 /// NSS goes high between the bytes with NSSP, and before each byte in TI mode.

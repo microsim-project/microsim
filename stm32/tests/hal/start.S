@@ -112,7 +112,15 @@
     handler TIM17_IRQHandler
     others 6
     handler SDMMC1_IRQHandler               @ 78
-    others 47
+    others 11
+    handler SAI1_IRQHandler                 @ 90
+    others 11
+    handler MDF1_FLT0_IRQHandler            @ 102
+    others 9
+    handler ADF1_IRQHandler                 @ 112
+    others 6
+    handler DCMI_PSSI_IRQHandler            @ 119
+    others 6
 #endif
 
     .text

@@ -1,10 +1,11 @@
 //! STM32U545 firmware blinking PA5 from SysTick, and echoing USART1 in upper
 //! case from interrupts, at the MSIS's 4 MHz and at 160 MHz from PLL1. And a
 //! serial port over USB, with TinyUSB and with Embassy, whose drivers also use
-//! the SPI, the I2C and a USART by DMA. Rebuild the firmware with
+//! the SPI, the I2C, a USART and the SAI by DMA. Rebuild the firmware with
 //! `tests/firmware/u545/build.sh`.
 
 use std::collections::BTreeMap;
+use std::iter::repeat_n;
 
 use microsim_core::FindingKind;
 use microsim_core::sim::net::{Drive, Electrical, Level};
@@ -235,6 +236,35 @@ fn embassy_copies_a_flash_to_an_eeprom_and_echoes() {
     for finding in mcu.sim.findings() {
         assert!(finding.by.contains("ES0587 rev 6 section 2.15.2"), "{finding:?}");
     }
+}
+
+/// Embassy's driver of the SAI, whose blocks play and record by DMA with ring
+/// buffers, by half-words.
+#[test]
+fn embassy_records_what_it_plays_over_the_sai() {
+    let mut mcu = chip("embassy-sound.elf");
+    let [sd, input, tx, rx] = ["PA10", "PB5", "PA2", "PA3"].map(|name| mcu.pad(name).unwrap());
+    let mut bench = mcu.sim.component_build("bench", None).on(mcu.rails);
+    let wire = bench.driver_add(input, Electrical::PLACEHOLDER);
+    bench.spawn(async move |cx| {
+        loop {
+            cx.drive(wire, if cx.level(sd) == Level::High { Drive::High } else { Drive::Low });
+            cx.changed(sd).await;
+        }
+    });
+    let mut port = SerialPort::new(&mut bench, rx, tx, 1_000_000);
+    let task = bench.spawn(async move |cx| {
+        let bytes = port.bytes_receive(512).await;
+        cx.stop();
+        bytes
+    });
+    assert_eq!(mcu.run_until(Time::from_ms(100)), Ok(Stop::Requested));
+    let bytes = mcu.sim.result_take(&task).unwrap();
+    let words = bytes.chunks(2).map(|word| u16::from_le_bytes([word[0], word[1]]));
+    // The driver puts the first 32 words at the end of its ring of 128.
+    let expected = repeat_n(0, 96).chain(1..=160);
+    assert!(words.eq(expected), "{bytes:?}");
+    assert_eq!(mcu.sim.findings(), []);
 }
 
 #[test]
