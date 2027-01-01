@@ -13,16 +13,24 @@
 // TC and IDLE rise and SBK clears, and whether TC and PE clear as the manual
 // says.
 //!
-//! Not modelled, and a fault, besides what the model refuses: LIN, IrDA and
-//! smartcard mode, 0.5 and 1.5 stop bits, a break with CTSE set, reserved bits,
-//! and any access without the clock in RCC. So is one to a byte, as the manual
-//! does not say what it does, but for a byte of USART_DATAR in frames without a
-//! ninth bit, which ch32fun's examples have the DMA read and write. USART_GPR,
-//! which only those modes use, keeps what is written.
-// TODO: model those modes. The manual lacks the length of a LIN break that is
-// sent, and that of an IrDA pulse.
+//! LIN, IrDA and smartcard mode (sections 12.6, 12.7 and 12.10.5) are the
+//! model's, which follows Puya's manual for what WCH's leaves out:
+//!
+//! - SBK sends a LIN break of 13 bits. ST's RM0383 rev 4 section 19.3.8 has the
+//!   same.
+//! - An IrDA pulse lasts 3/16 of a bit, or three periods of HCLK / PSC with
+//!   IRLP. A received one counts from two periods of HCLK / PSC on. So has it
+//!   section 19.3.12 of RM0383.
+//! - A receiver's NACK is in the last bit of the 1.5 stop bits.
+// TODO: measure these on hardware.
+//!
+//! Not modelled, and a fault, besides what the model refuses: a break with CTSE
+//! set, reserved bits, and any access without the clock in RCC. So is one to a
+//! byte, as the manual does not say what it does, but for a byte of USART_DATAR
+//! in frames without a ninth bit, which ch32fun's examples have the DMA read
+//! and write.
 
-use microsim_stm32::usart::f4::{self, IREN, IRLP, LBDIE, LBDL, LINEN, NACK, SCEN, STOP_HALF, reg};
+use microsim_stm32::usart::f4::{self, reg};
 pub use microsim_stm32::usart::f4::{SIGNALS, Traits};
 use microsim_stm32::{Context, Description, ModelledRegister, PeripheralDescription};
 
@@ -44,16 +52,8 @@ const TRAITS: Traits = Traits {
     over8_noise: false,
     gtpr: true,
     cr1: &[(!0x3FFF, "a reserved bit of USART_CTLR1")],
-    cr2: &[
-        (LINEN | LBDL | LBDIE, "USART LIN mode (USART_CTLR2 LINEN, LBDL and LBDIE)"),
-        (STOP_HALF, "0.5 or 1.5 stop bits (USART_CTLR2 STOP)"),
-        (!0x7FFF | 1 << 7 | 1 << 4, "a reserved bit of USART_CTLR2"),
-    ],
-    cr3: &[
-        (SCEN | NACK, "USART smartcard mode (USART_CTLR3 SCEN and NACK)"),
-        (IREN | IRLP, "USART IrDA mode (USART_CTLR3 IREN and IRLP)"),
-        (!0x07FF, "a reserved bit of USART_CTLR3"),
-    ],
+    cr2: &[(!0x7FFF | 1 << 7 | 1 << 4, "a reserved bit of USART_CTLR2")],
+    cr3: &[(!0x07FF, "a reserved bit of USART_CTLR3")],
     apb2: None,
     start_delay: 0,
     break_without_cts: false,
@@ -64,7 +64,7 @@ const TRAITS: Traits = Traits {
     rts_checks_receiver: true,
     without_clock: false,
     bytes: false,
-    modes: false,
+    modes: true,
     extended: false,
 };
 

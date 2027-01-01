@@ -442,18 +442,14 @@ fn a_register_takes_a_half_word_and_the_data_register_a_byte() {
     assert!(data.contains("a byte written to a USART's data register with M set"), "{data}");
 }
 
-/// RM sections 12.10.4 to 12.10.6: reserved bits, and the modes without a
-/// model.
+/// RM sections 12.10.4 to 12.10.6.
 #[test]
-fn what_is_not_modelled_is_refused_by_name() {
+fn reserved_bits_are_refused_by_name() {
     let (mut mcu, _) = usart();
     for (offset, value, text) in [
         (reg::CR1, 1 << 14, "reserved bit of USART_CTLR1"),
         (reg::CR2, 1 << 4, "reserved bit of USART_CTLR2"),
-        (reg::CR2, LINEN, "LIN"),
-        (reg::CR2, STOP_HALF, "0.5"),
-        (reg::CR3, SCEN, "smartcard"),
-        (reg::CR3, IREN, "IrDA"),
+        (reg::CR2, 1 << 7, "reserved bit of USART_CTLR2"),
         (reg::CR3, 1 << 11, "reserved bit of USART_CTLR3"),
     ] {
         refused(&mut mcu, USART1 + offset, value, text);
@@ -466,3 +462,5 @@ fn a_usart_without_its_clock_is_a_fault() {
     let mut mcu = chip();
     refused(&mut mcu, USART1 + reg::CR1, 0, "clock");
 }
+
+mod modes;
