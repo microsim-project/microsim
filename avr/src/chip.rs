@@ -1294,6 +1294,7 @@ impl chip::Memory for Memory {
             MemoryRequest::Open(0) => spm.closed = false,
             MemoryRequest::Close(_)
             | MemoryRequest::Open(_)
+            | MemoryRequest::Hide { .. }
             | MemoryRequest::Guard { .. }
             | MemoryRequest::Partition { .. }
             | MemoryRequest::ForbidCode { .. }

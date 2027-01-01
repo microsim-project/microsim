@@ -199,6 +199,17 @@ pub enum MemoryRequest {
     /// what is not erased, as a flash memory whose datasheet asks for that
     /// does.
     Erase { addr: u32, len: u32 },
+    /// Hide the pages with the `len` bytes of the memory from the address
+    /// `addr`, or show them again, of a memory that keeps count of its blank
+    /// pages: see [`Layout::pages`].
+    ///
+    /// A hidden page keeps what it holds, and its reads are as those of a blank
+    /// one, until it is shown, erased or programmed. This is for data that the
+    /// bus does not give as the memory has it, such as encrypted data without
+    /// its key. Of a blank page nothing changes.
+    ///
+    /// [`Layout::pages`]: crate::chip::layout::Layout::pages
+    Hide { addr: u32, len: u32, hidden: bool },
     /// The supply of the memory at this address goes off, and it loses what it
     /// holds. What it holds then is what it held at power-on.
     PowerOff(u32),
@@ -243,6 +254,7 @@ impl MemoryRequest {
             | MemoryRequest::Open(addr)
             | MemoryRequest::Program { addr, .. }
             | MemoryRequest::Erase { addr, .. }
+            | MemoryRequest::Hide { addr, .. }
             | MemoryRequest::Guard { addr, .. }
             | MemoryRequest::Partition { addr, .. }
             | MemoryRequest::ForbidCode { addr, .. }

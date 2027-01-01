@@ -244,3 +244,38 @@ fn a_page_is_blank_after_its_erase_and_not_once_programmed() {
     mem.request(MemoryRequest::Program { addr: FLASH + 8, data: vec![5; 8] }).unwrap();
     assert_eq!(mem.fetch(FLASH + 8, Size::Word), Some(0x0505_0505));
 }
+
+#[test]
+fn a_hidden_page_keeps_what_it_holds() {
+    let mut mem = paged();
+    let hide = |hidden| MemoryRequest::Hide { addr: FLASH + 8, len: 8, hidden };
+    mem.load(&[Segment { addr: FLASH, data: vec![3; 16] }]).unwrap();
+    mem.request(hide(true)).unwrap();
+    assert_eq!(mem.fetch(FLASH + 4, Size::Word), Some(0x0303_0303));
+    assert_eq!(mem.fetch(FLASH + 8, Size::Word), None);
+    mem.request(hide(true)).unwrap();
+    mem.request(hide(false)).unwrap();
+    assert_eq!(mem.fetch(FLASH + 8, Size::Word), Some(0x0303_0303));
+}
+
+/// A page that is erased while it is hidden is blank, and one that is
+/// programmed is neither.
+#[test]
+fn a_page_is_hidden_until_it_changes() {
+    let mut mem = paged();
+    let hide = |hidden| MemoryRequest::Hide { addr: FLASH, len: 16, hidden };
+    mem.load(&[Segment { addr: FLASH, data: vec![0; 16] }]).unwrap();
+    mem.request(hide(true)).unwrap();
+    mem.request(MemoryRequest::Erase { addr: FLASH, len: 8 }).unwrap();
+    mem.request(MemoryRequest::Program { addr: FLASH + 8, data: vec![5; 8] }).unwrap();
+    assert_eq!(mem.fetch(FLASH + 8, Size::Word), Some(0x0505_0505));
+    mem.request(hide(false)).unwrap();
+    assert_eq!(mem.fetch(FLASH, Size::Word), None);
+}
+
+#[test]
+fn hiding_what_is_not_there_is_a_fault() {
+    let mut mem = paged();
+    let request = MemoryRequest::Hide { addr: FLASH + 8, len: 0x1000_0000, hidden: true };
+    assert!(mem.request(request).is_err());
+}

@@ -10,7 +10,7 @@
 //! finds none there to the peripherals.
 
 use std::any::Any;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::{Deref, DerefMut};
 
 use microsim_loader::{LoadError, Segment};
@@ -43,6 +43,8 @@ struct Region {
     /// keeps count of them: see [`Layout::pages`].
     page: usize,
     blank: Vec<bool>,
+    /// The pages that are only hidden, which `blank` has as blank too.
+    hidden: BTreeSet<usize>,
     /// Whether a read has to look at `closed` and `blank`, so that the others
     /// check one flag.
     hides: bool,
@@ -61,6 +63,7 @@ impl Region {
             fill,
             page: 0,
             blank: Vec::new(),
+            hidden: BTreeSet::new(),
             hides: false,
         }
     }
@@ -82,9 +85,63 @@ impl Region {
     fn change(&mut self, offset: usize, len: usize, blank: bool) -> Option<&mut [u8]> {
         let bytes = self.data.get_mut(offset..offset + len)?;
         if !self.blank.is_empty() && len > 0 {
-            self.blank[offset / self.page..=(offset + len - 1) / self.page].fill(blank);
+            let pages = offset / self.page..=(offset + len - 1) / self.page;
+            self.hidden.retain(|page| !pages.contains(page));
+            self.blank[pages].fill(blank);
         }
         Some(bytes)
+    }
+
+    /// Hide the pages with the `len` bytes at `offset`, or show them. `None` if
+    /// the region does not have them, or keeps no count of its blank pages.
+    fn hide(&mut self, offset: usize, len: usize, hidden: bool) -> Option<()> {
+        if self.blank.is_empty() || len == 0 || offset + len > self.data.len() {
+            return None;
+        }
+        for page in offset / self.page..=(offset + len - 1) / self.page {
+            match hidden {
+                true if !self.blank[page] => _ = self.hidden.insert(page),
+                false if self.hidden.remove(&page) => {}
+                _ => continue,
+            }
+            self.blank[page] = hidden;
+        }
+        Some(())
+    }
+
+    /// Do what the peripheral that programs the region asks for, at `offset`.
+    fn request(&mut self, request: MemoryRequest, offset: usize) -> Result<(), ComponentFault> {
+        let addr = request.address();
+        let missing = || ComponentFault::BadDataAddress { addr };
+        match request {
+            MemoryRequest::Close(_) => {
+                self.closed |= 1 << (offset / self.bank);
+                self.hides = true;
+            }
+            MemoryRequest::Open(_) => {
+                self.closed &= !(1 << (offset / self.bank));
+                self.hides = self.closed != 0 || !self.blank.is_empty();
+            }
+            MemoryRequest::Program { data, .. } => {
+                self.change(offset, data.len(), false).ok_or_else(missing)?.copy_from_slice(&data);
+            }
+            // Flash erases to all ones.
+            MemoryRequest::Erase { len, .. } => {
+                self.change(offset, len as usize, true).ok_or_else(missing)?.fill(0xFF);
+            }
+            MemoryRequest::Hide { len, hidden, .. } => {
+                self.hide(offset, len as usize, hidden).ok_or_else(missing)?;
+            }
+            MemoryRequest::PowerOff(_)
+            | MemoryRequest::PowerOffPart { .. }
+            | MemoryRequest::Show { .. }
+            | MemoryRequest::Guard { .. }
+            | MemoryRequest::Partition { .. }
+            | MemoryRequest::ForbidCode { .. } => {
+                unreachable!("they are served above")
+            }
+        }
+        Ok(())
     }
 
     /// The little-endian value at `offset`.
@@ -472,39 +529,12 @@ impl super::Memory for Memory {
             other => other,
         };
         let addr = request.address();
+        let missing = || ComponentFault::BadDataAddress { addr };
         let (index, offset) = self
             .locate(addr, Size::Byte)
             .filter(|&(region, _)| self.regions[region].writes == Writes::Programmed)
-            .ok_or(ComponentFault::BadDataAddress { addr })?;
-        let region = &mut self.regions[index];
-        match request {
-            MemoryRequest::Close(_) => {
-                region.closed |= 1 << (offset / region.bank);
-                region.hides = true;
-            }
-            MemoryRequest::Open(_) => {
-                region.closed &= !(1 << (offset / region.bank));
-                region.hides = region.closed != 0 || !region.blank.is_empty();
-            }
-            MemoryRequest::Program { data, .. } => {
-                let target = region.change(offset, data.len(), false);
-                target.ok_or(ComponentFault::BadDataAddress { addr })?.copy_from_slice(&data);
-            }
-            // Flash erases to all ones.
-            MemoryRequest::Erase { len, .. } => {
-                let target = region.change(offset, len as usize, true);
-                target.ok_or(ComponentFault::BadDataAddress { addr })?.fill(0xFF);
-            }
-            MemoryRequest::PowerOff(_)
-            | MemoryRequest::PowerOffPart { .. }
-            | MemoryRequest::Show { .. }
-            | MemoryRequest::Guard { .. }
-            | MemoryRequest::Partition { .. }
-            | MemoryRequest::ForbidCode { .. } => {
-                unreachable!("they are served above")
-            }
-        }
-        Ok(())
+            .ok_or_else(missing)?;
+        self.regions[index].request(request, offset)
     }
 }
 
