@@ -49,6 +49,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::task::Waker;
 
+pub mod air;
 mod builder;
 mod device;
 mod loan;
@@ -73,6 +74,7 @@ pub use task::{Signal, State, Task, TaskCx, TaskId, first, join};
 pub(crate) use task::{States, Woken};
 pub use time::{Clock, ClockChange, ParseTimeError, Rate, Time};
 
+use self::air::Air;
 use self::net::{
     Contention, Disorder, Drive, DriverId, InputId, NetId, Nets, Overcurrent, Rails, SourceId,
     Unpowered,
@@ -459,6 +461,18 @@ impl Sim {
     ) -> InputId {
         let now = self.now();
         self.nets.crossing_add(net, against, volts, now)
+    }
+
+    /// The air that the radios of the simulation share.
+    pub fn air(&self) -> &Air {
+        &self.scope.air
+    }
+
+    /// Have a signal lose `loss` dB between the radios of two components,
+    /// either way, from now on: how far apart they are, and what is between
+    /// them. It is [`air::LOSS`] unless this says otherwise.
+    pub fn air_loss_set(&mut self, one: ComponentId, other: ComponentId, loss: i32) {
+        self.scope.air.loss_set(one, other, loss);
     }
 
     /// The voltage of `net` above `against` now, in volts, if there is one

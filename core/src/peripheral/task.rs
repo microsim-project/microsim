@@ -57,6 +57,7 @@ use super::{
 use crate::chip::IoAccess;
 use crate::fault::PeripheralFault;
 use crate::finding::Finding;
+use crate::sim::air::{Air, AirChange};
 use crate::sim::net::{Drive, DriverId, InputId, Level, NetId, Nets};
 use crate::sim::{Clock, Effect, LoanMut, Taken, Time};
 
@@ -409,6 +410,23 @@ impl<R> Cx<R> {
         }
     }
 
+    /// Look at the air. See [`BusCx::air`].
+    pub fn air<T>(&self, read: impl FnOnce(&Air) -> T) -> T {
+        let (pointer, restore) = self.take(&BUS);
+        // SAFETY: see above `with_shared`. Only the reference to the air is
+        // copied out, so no reference to the `BusCx` is left once it is lent
+        // again, before `read` runs.
+        let air = unsafe { &*pointer.cast::<BusCx<'_>>() }.air();
+        drop(restore);
+        read(air)
+    }
+
+    /// Wait for what is on the air to change, counting from this call: a
+    /// carrier starts or ends, or bits have been sent.
+    pub fn air_changed(&self) -> Wait<'_, R> {
+        self.wait(On::Air(self.with_bus(|bus| bus.states().air_changes())))
+    }
+
     /// Wait for its clock to change its frequency, or to stop or start,
     /// counting from this call: for a peripheral that counts another clock,
     /// whose edges then fall at other cycles.
@@ -466,10 +484,13 @@ enum On {
     Clock(usize),
     /// The chip running, out of reset.
     Running,
+    /// How often the air had changed when the wait began.
+    Air(u64),
 }
 
 impl On {
-    /// What the chip is asked to wait for, unless the registers see to it.
+    /// What the chip is asked to wait for, unless the registers or the
+    /// simulation see to it.
     fn for_chip(self) -> Option<WaitFor> {
         match self {
             On::Cycle(cycle) | On::Edge(cycle) => Some(WaitFor::Cycle(cycle)),
@@ -477,7 +498,7 @@ impl On {
             On::Wave(net, _) => Some(WaitFor::Wave(net)),
             On::Clock(_) => Some(WaitFor::Clock),
             On::Running => Some(WaitFor::Running),
-            On::Written(_) => None,
+            On::Written(_) | On::Air(_) => None,
         }
     }
 }
@@ -519,6 +540,7 @@ impl<R> Wait<'_, R> {
             On::Wave(net, _) => On::Wave(net, self.cx.with_bus(|bus| bus.nets.wave_changes(net))),
             On::Written(_) => On::Written(self.cx.with_shared(|shared| shared.writes)),
             On::Clock(_) => On::Clock(self.cx.with_bus(|bus| bus.clock.changes())),
+            On::Air(_) => On::Air(self.cx.with_bus(|bus| bus.states().air_changes())),
             On::Cycle(_) | On::Edge(_) | On::Running => return,
         };
         if on != self.on {
@@ -533,6 +555,9 @@ impl<R> Wait<'_, R> {
         let Some((id, _)) = self.registered.take() else { return };
         match self.on.for_chip() {
             Some(on) => self.cx.with_bus(|bus| bus.wait(WaitRequest::Cancel(id, on))),
+            None if matches!(self.on, On::Air(_)) => {
+                self.cx.with_bus(|bus| bus.states().air_cancel(id));
+            }
             None => {
                 // The waker is dropped after the use of what is shared
                 // ends: dropping it may run code of its own.
@@ -549,6 +574,11 @@ impl<R> Wait<'_, R> {
     fn register(&mut self, waker: &Waker) {
         let on = self.on;
         let left = waker.clone();
+        if let On::Air(_) = on {
+            let id = self.cx.with_bus(|bus| bus.states().air_wait(left.clone()));
+            self.registered = Some((id, left));
+            return;
+        }
         let id = self.cx.with_shared(|shared| {
             shared.next_wait += 1;
             let id = shared.next_wait;
@@ -579,6 +609,7 @@ impl<R> Future for Wait<'_, R> {
             On::Written(seen) => this.cx.with_shared(|shared| shared.writes != seen),
             On::Clock(seen) => this.cx.with_bus(|bus| bus.clock.changes() != seen),
             On::Running => this.cx.with_bus(|bus| bus.running_since().is_some()),
+            On::Air(seen) => this.cx.with_bus(|bus| bus.states().air_changes() != seen),
         };
         if done {
             // The chip takes the wakers that were left with an event
@@ -669,7 +700,8 @@ type Behaviour = Pin<Box<dyn Future<Output = ()> + Send>>;
 ///
 /// A reset puts the registers back as they were built, starts the function
 /// again, and drives each pin the peripheral changed as it was before the
-/// first change. So a peripheral resets with nothing of its own to write.
+/// first change. What it sends goes off the air. So a peripheral resets with
+/// nothing of its own to write.
 pub struct Async<R> {
     id: u64,
     shared: Shared<R>,
@@ -688,6 +720,8 @@ pub struct Async<R> {
     /// Each driver the peripheral has changed, with what it drove before
     /// the first change: what it drives at power-on.
     driven: Vec<(DriverId, Drive)>,
+    /// The peripheral has put a carrier on the air.
+    sends: bool,
 }
 
 impl<R: Registers + Clone> Async<R> {
@@ -717,6 +751,7 @@ impl<R: Registers + Clone> Async<R> {
             initial: regs,
             start,
             driven: Vec::new(),
+            sends: false,
         }
     }
 }
@@ -785,11 +820,15 @@ impl<R: Registers> Async<R> {
             {
                 self.driven.push((driver, cx.nets.drive_of(driver)));
             }
+            if let Effect::Air { change: AirChange::Start(_), .. } = effect {
+                self.sends = true;
+            }
         }
         result
     }
 
-    /// Start the function again, and drive the pins as at power-on.
+    /// Start the function again, drive the pins as at power-on, and take what
+    /// it sends off the air.
     fn restart(&mut self, cx: &mut BusCx) {
         // Its waits go with it, which the chip has forgotten: nothing is
         // lent, so they do not try to take their wakers back.
@@ -798,6 +837,9 @@ impl<R: Registers> Async<R> {
         // chip is done, so noting them anew would note those of before.
         for &(driver, drive) in &self.driven {
             cx.drive(driver, drive);
+        }
+        if std::mem::take(&mut self.sends) {
+            cx.air_change(AirChange::End);
         }
         self.shared.writes = 0;
         self.shared.deferred = None;

@@ -205,6 +205,7 @@ impl Sim {
                 watch: &mut new_watches,
                 waker: &slot.waker,
                 states: States(&self.scope),
+                component: slot.component,
             };
             target.poll(&mut cx);
             next_wakes.push((device, cx.wake, cx.watch.len()));
@@ -286,6 +287,7 @@ impl Sim {
                 Effect::SwitchInput { input, position, time } => {
                     switches.push((input, position, time));
                 }
+                Effect::Air { from, change, time } => self.scope.air_change(from, change, time),
                 Effect::Finding(_) => unreachable!("findings are taken out and named first"),
             }
         }
@@ -495,6 +497,7 @@ impl Sim {
             watch: &mut watch,
             waker: &slot.waker,
             states: States(&self.scope),
+            component: slot.component,
         };
         let result = act(target, &mut cx);
         let wake = cx.wake;

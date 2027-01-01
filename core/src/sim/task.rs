@@ -61,6 +61,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll, Wake, Waker};
 
+use super::air::{Air, AirChange, Carrier};
 use super::loan::Loan;
 use super::net::{Drive, DriverId, InputId, Level, NetId, Nets, Thresholds};
 use super::{Effect, Time};
@@ -159,6 +160,7 @@ pub(super) enum Request {
     CancelWave(WaitId, NetId),
 }
 
+#[derive(Default)]
 struct SignalSlot {
     /// How often the signal has been raised.
     count: u64,
@@ -186,6 +188,9 @@ pub(super) struct Scope {
     /// of the handle it asked with.
     pub(super) fault: RefCell<Option<(ComponentFault, ComponentId)>>,
     signals: RefCell<Vec<SignalSlot>>,
+    pub(super) air: Air,
+    /// Raised as the air changes.
+    air_signal: Signal,
     /// The values of [`State`]s. One is out of its slot while it is used.
     states: RefCell<Vec<Option<Box<dyn Any + Send>>>>,
 }
@@ -235,8 +240,9 @@ fn with_nets<R>(read: impl FnOnce(&Nets) -> R) -> R {
 
 impl Scope {
     pub(super) fn new() -> Scope {
+        let sim = SimId::new();
         Scope {
-            sim: SimId::new(),
+            sim,
             time: Cell::default(),
             effects: RefCell::default(),
             findings: RefCell::default(),
@@ -245,7 +251,9 @@ impl Scope {
             next_wait: Cell::default(),
             stop: Cell::default(),
             fault: RefCell::default(),
-            signals: RefCell::default(),
+            signals: RefCell::new(vec![SignalSlot::default()]),
+            air: Air::default(),
+            air_signal: Signal { sim, index: 0 },
             states: RefCell::default(),
         }
     }
@@ -268,6 +276,12 @@ impl Scope {
         for (_, waker) in waiters {
             waker.wake();
         }
+    }
+
+    /// Have what `from` sends change at `time`, and tell those that wait.
+    pub(super) fn air_change(&mut self, from: ComponentId, change: AirChange, time: Time) {
+        self.air.change(from, change, time);
+        self.raise(self.air_signal);
     }
 
     /// The waker to poll `task` with.
@@ -412,6 +426,38 @@ impl TaskCx {
         self.scope(|scope| {
             scope.fault.borrow_mut().get_or_insert((fault, self.component));
         });
+    }
+
+    /// Look at the air.
+    pub fn air<T>(&self, read: impl FnOnce(&Air) -> T) -> T {
+        self.scope(|scope| read(&scope.air))
+    }
+
+    /// Wait for what is on the air to change, counting from this call: a
+    /// carrier starts or ends, or bits have been sent.
+    pub fn air_changed(&self) -> Wait {
+        self.scope(|scope| scope.air_signal).wait()
+    }
+
+    /// Have the radio of the task's component put a carrier on the air, from
+    /// this instant.
+    pub fn air_start(&self, carrier: Carrier) {
+        self.air_change(AirChange::Start(carrier));
+    }
+
+    /// The lowest `count` bits of `bits` have been sent on the carrier, the
+    /// lowest first, from `from` until this instant. There are 1 to 8.
+    pub fn air_send(&self, bits: u8, count: u32, from: Time) {
+        self.air_change(AirChange::Bits { bits, count, from });
+    }
+
+    /// Take the carrier off the air at this instant.
+    pub fn air_end(&self) {
+        self.air_change(AirChange::End);
+    }
+
+    fn air_change(&self, change: AirChange) {
+        self.effect(Effect::Air { from: self.component, change, time: self.now() });
     }
 
     /// Ask for a change to the simulation. A finding is reported, as
@@ -667,7 +713,27 @@ impl<R: 'static> State<R> {
 #[derive(Clone, Copy)]
 pub(crate) struct States<'a>(pub(super) &'a Scope);
 
-impl States<'_> {
+impl<'a> States<'a> {
+    pub(crate) fn air(self) -> &'a Air {
+        &self.0.air
+    }
+
+    /// How often the air has changed.
+    pub(crate) fn air_changes(self) -> u64 {
+        self.0.signals.borrow()[self.0.air_signal.index as usize].count
+    }
+
+    /// Wake `waker` the next time that the air changes, unless the wait, whose
+    /// number this returns, is cancelled.
+    pub(crate) fn air_wait(self, waker: Waker) -> WaitId {
+        self.0.register(On::Signal(self.0.air_signal.index, 0), waker)
+    }
+
+    /// Forget a wait for the air, if it has not changed.
+    pub(crate) fn air_cancel(self, wait: WaitId) {
+        self.0.cancel(On::Signal(self.0.air_signal.index, 0), wait);
+    }
+
     /// Read `state`.
     pub(super) fn get<R: 'static, T>(self, state: &State<R>, read: impl FnOnce(&R) -> T) -> T {
         self.0.use_state(state, |value| read(value))

@@ -139,8 +139,9 @@ assert_eq!(reply.as_deref(), Some(&b"HELLO"[..]));
 generous. `result_take` gives what the script returned, or `None` if it has not
 finished.
 
-`microsim::devices` also has a USB host, a node of a CAN bus, and a terminal for
-what firmware built with ch32fun prints through the CH32V003's debug interface.
+`microsim::devices` also has a USB host, a node of a CAN bus, a radio, and a
+terminal for what firmware built with ch32fun prints through the CH32V003's
+debug interface. What the radios of chips send is in `sim.air()`.
 
 ## Seeds
 

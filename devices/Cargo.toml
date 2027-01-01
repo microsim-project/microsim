@@ -1,6 +1,6 @@
 [package]
 name = "microsim-devices"
-description = "Test bench devices for Microsim: a serial port, a USB host, a CAN node, a debug probe for the CH32V003 and a monitor of LED matrices that connect to a chip's pins"
+description = "Test bench devices for Microsim: a serial port, a USB host, a CAN node, a radio, a debug probe for the CH32V003 and a monitor of LED matrices"
 version = "0.3.0"
 edition.workspace = true
 rust-version.workspace = true

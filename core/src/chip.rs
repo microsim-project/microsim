@@ -43,8 +43,9 @@ use crate::peripheral::{
     BusCx, CoreReset, CoreSetting, MemoryRequest, PeekCx, PeripheralId, Reset, ResetRequest,
     Rights, Signal, Size,
 };
+use crate::sim::air::AirChange;
 use crate::sim::net::{NetId, Nets};
-use crate::sim::{Builder, Clock, ClockChange, DeviceCx, Rate, Time};
+use crate::sim::{Builder, Clock, ClockChange, DeviceCx, Effect, Rate, Time};
 use crate::units::Frequency;
 
 mod die;
@@ -690,7 +691,7 @@ impl Chip {
         act: impl FnOnce(&mut Io, &mut BusCx) -> (R, Also),
     ) -> Performed<R> {
         let mut bus = BusCx::new(cycle, cx.nets, self.domains.chip(), cx.effects);
-        bus.states_set(cx.states);
+        bus.states_set(cx.states, cx.component);
         bus.core_set(self.core);
         bus.chip_set(
             &self.domains,
@@ -931,6 +932,10 @@ impl Chip {
         match power.follow(cx) {
             Supplying::On => return true,
             Supplying::Lost => {
+                if cx.states.air().sending(cx.component).is_some() {
+                    let (from, time) = (cx.component, cx.time);
+                    cx.effects.push(Effect::Air { from, change: AirChange::End, time });
+                }
                 // What the chip was about to do does not happen. The core
                 // abandons its instruction.
                 (self.awaited, self.fault) = (None, None);

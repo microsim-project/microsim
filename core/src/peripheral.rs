@@ -14,9 +14,10 @@ use std::task::Waker;
 use crate::chip::domain::Oscillate;
 use crate::chip::{DomainId, Domains, IoAccess, OscillatorSource};
 use crate::fault::PeripheralFault;
-use crate::finding::Finding;
+use crate::finding::{ComponentId, Finding};
 use crate::lines::Lines;
 use crate::map::HashMap;
+use crate::sim::air::{Air, AirChange};
 use crate::sim::net::{Drive, DriverId, InputId, NetId, Nets};
 use crate::sim::{Clock, ClockChange, Effect, Measured, Rate, States, Time};
 use crate::units::Voltage;
@@ -109,6 +110,8 @@ pub struct BusCx<'a> {
     sources: Option<Box<[u32; Lines::COUNT as usize]>>,
     /// See [`BusCx::measure`].
     states: Option<States<'a>>,
+    /// See [`BusCx::component`].
+    component: Option<ComponentId>,
 }
 
 /// What peripherals rarely ask of the chip.
@@ -366,6 +369,7 @@ impl<'a> BusCx<'a> {
             bus_answers: Vec::new(),
             sources: None,
             states: None,
+            component: None,
         }
     }
 
@@ -400,9 +404,38 @@ impl<'a> BusCx<'a> {
     }
 
     /// For the chip: with the states of its simulation, for
-    /// [`BusCx::measure`].
-    pub(crate) fn states_set(&mut self, states: States<'a>) {
+    /// [`BusCx::measure`] and [`BusCx::air`], and its component.
+    pub(crate) fn states_set(&mut self, states: States<'a>, component: ComponentId) {
         self.states = Some(states);
+        self.component = Some(component);
+    }
+
+    /// The component of the board that the chip is.
+    ///
+    /// # Panics
+    ///
+    /// If the peripheral is not in a chip in a simulation.
+    pub fn component(&self) -> ComponentId {
+        self.component.expect("only a chip in a simulation is a component")
+    }
+
+    fn states(&self) -> States<'a> {
+        self.states.expect("only a chip in a simulation has air around it")
+    }
+
+    /// The air that the radios of the simulation share.
+    ///
+    /// # Panics
+    ///
+    /// If the peripheral is not in a chip in a simulation.
+    pub fn air(&self) -> &'a Air {
+        self.states().air()
+    }
+
+    /// Have what the chip's radio sends change at the time being processed.
+    pub fn air_change(&mut self, change: AirChange) {
+        let (from, time) = (self.component(), self.time());
+        self.effects.push(Effect::Air { from, change, time });
     }
 
     /// Which sources of the other peripherals request the interrupt `line`

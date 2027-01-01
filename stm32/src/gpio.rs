@@ -1206,8 +1206,11 @@ mod tests {
                 Effect::MoveCrossing { .. }
                 | Effect::AimCrossing { .. }
                 | Effect::EnableInput { .. }
-                | Effect::SwitchInput { .. } => {
-                    unreachable!("a port has no comparator and no gated or switched input")
+                | Effect::SwitchInput { .. }
+                | Effect::Air { .. } => {
+                    unreachable!(
+                        "a port has no comparator, no gated or switched input and no radio"
+                    )
                 }
             });
             let drives: Vec<_> = drives.collect();

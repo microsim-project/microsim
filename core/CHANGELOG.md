@@ -78,6 +78,15 @@ What changes for users of `microsim-core`.
   `Standalone::now` with it. It ran ahead to that edge, and the simulation with
   it, past the end of a run. A peripheral polled between two edges can bring the
   next one forward.
+- Adds `sim::air`, the air that the radios of a simulation share: who sent
+  which bits when, on which carrier, and how much of a signal is lost between
+  two radios, which `Sim::air_loss_set` says. A task sends with
+  `TaskCx::air_start`, `air_send` and `air_end`, and a chip's peripheral with
+  `BusCx::air_change`. They wait with `air_changed`. Breaking: `Effect` has the
+  new variant `Air` for it.
+- `BusCx::component` says which component of the board the chip is.
+- `FindingKind` has the new variant `Reception`, for a signal that a radio
+  receives only by luck.
 
 ## 0.2.0
 

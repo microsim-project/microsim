@@ -85,6 +85,7 @@ and the time. `FindingKind` lists the kinds. The common ones are:
 | `UnwrittenMemory` | the firmware used RAM that it had not written |
 | `Busy` | the firmware gave a peripheral new work before the last was done |
 | `Erratum` | the firmware or the board did what a chip's errata sheet warns of |
+| `Reception` | a radio received a signal that it gets only by luck |
 
 ## Supplies
 

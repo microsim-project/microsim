@@ -138,6 +138,10 @@ pub enum FindingKind {
     /// An assertion that the hardware checks for the firmware does not hold,
     /// and the hardware brings the firmware to a stop.
     Assertion,
+    /// A radio took a signal that it gets only by luck, such as one barely
+    /// stronger than the weakest that its datasheet promises, or than another
+    /// on its channel. On hardware some packets are lost.
+    Reception,
 }
 
 impl fmt::Display for FindingKind {
@@ -172,6 +176,7 @@ impl fmt::Display for FindingKind {
             FindingKind::Erratum => "met the conditions of an erratum",
             FindingKind::UnknownFrequency => "timed something on a clock of unknown frequency",
             FindingKind::Assertion => "reported a failed assertion",
+            FindingKind::Reception => "received a signal by luck",
         })
     }
 }
@@ -321,6 +326,12 @@ impl Finding<()> {
     /// known.
     pub fn unknown_frequency(time: Time, by: &'static str) -> Self {
         Finding { kind: FindingKind::UnknownFrequency, net: None, time, by, component: () }
+    }
+
+    /// `by`, which names what the signal lacks, held for what a radio received
+    /// at `time`.
+    pub fn reception(time: Time, by: &'static str) -> Self {
+        Finding { kind: FindingKind::Reception, net: None, time, by, component: () }
     }
 
     /// What reading `level` is a finding of, if anything: none for a plain

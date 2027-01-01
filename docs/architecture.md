@@ -135,10 +135,10 @@ are in the crate of their family.
 ## Core
 
 The `microsim-core` crate has the simulation, which consists of time, nets,
-pins, the tasks and devices on a board, and the loop that runs them, with the
-faults and findings that stop a run and the VCD output. It also has the
-`Machine` struct that every chip is made up of, and the framework peripherals
-are written in.
+pins, the air that radios share, the tasks and devices on a board, and the loop
+that runs them, with the faults and findings that stop a run and the VCD output.
+It also has the `Machine` struct that every chip is made up of, and the
+framework peripherals are written in.
 
 The `microsim-loader` crate reads firmware: [ELF][elf] files and
 [Intel HEX][ihex].

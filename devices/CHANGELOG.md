@@ -18,6 +18,7 @@ What changes for users of `microsim-devices`.
 - Adds `swio::Probe`, a debug probe for the single wire of the CH32V003's debug
   interface, and `swio::Terminal`, which takes what firmware built with ch32fun
   prints through it.
+- Adds `radio::Radio`, which sends the bits that a test gives it.
 
 ## 0.2.0
 

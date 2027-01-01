@@ -1,6 +1,7 @@
 //! The integration tests of `microsim-core`, as one binary. A file next to this
 //! one runs only if it is a module here.
 
+mod air;
 mod board_clock;
 #[path = "support/circuit.rs"]
 mod circuit;

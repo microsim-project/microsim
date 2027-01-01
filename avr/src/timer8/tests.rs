@@ -73,8 +73,11 @@ impl Bench {
                 Effect::MoveCrossing { .. }
                 | Effect::AimCrossing { .. }
                 | Effect::EnableInput { .. }
-                | Effect::SwitchInput { .. } => {
-                    unreachable!("a timer has no comparator and no gated or switched input")
+                | Effect::SwitchInput { .. }
+                | Effect::Air { .. } => {
+                    unreachable!(
+                        "a timer has no comparator, no gated or switched input and no radio"
+                    )
                 }
             }
         }

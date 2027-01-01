@@ -7,6 +7,7 @@ use std::marker::PhantomData;
 use std::sync::Arc;
 use std::task::{Wake, Waker};
 
+use super::air::AirChange;
 use super::net::{Drive, DriverId, InputId, NetId, Nets};
 use super::{ComponentFault, ComponentId, EventId, Finding, States, Time, WaitId, Woken};
 use crate::peripheral::PeripheralId;
@@ -94,6 +95,12 @@ pub enum Effect {
         position: usize,
         time: Time,
     },
+    /// Have what the radio of the component `from` sends change at `time`.
+    Air {
+        from: ComponentId,
+        change: AirChange,
+        time: Time,
+    },
     /// Something probably wrong was noticed. See [`crate::finding`]. The
     /// simulation names the component of whoever asked.
     Finding(Finding<()>),
@@ -109,8 +116,11 @@ pub struct DeviceCx<'a> {
     pub(super) wake: Option<Time>,
     pub(crate) watch: &'a mut Vec<WatchRequest>,
     pub(super) waker: &'a Waker,
-    /// For a chip, whose peripherals read a [`Quantity`](super::Quantity).
+    /// For a chip, whose peripherals read a [`Quantity`](super::Quantity) and
+    /// the air.
     pub(crate) states: States<'a>,
+    /// The component the device was built in.
+    pub(crate) component: ComponentId,
 }
 
 impl DeviceCx<'_> {

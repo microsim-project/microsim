@@ -325,7 +325,7 @@ mod tests {
     fn measure(sim: &Sim, measured: &Measured<f64>, times: [Time; 3]) -> [Option<f64>; 3] {
         let (clock, mut effects) = (Clock::new(1_000_000), Vec::new());
         let mut cx = BusCx::new(0, sim.nets(), &clock, &mut effects);
-        cx.states_set(States(&sim.scope));
+        cx.states_set(States(&sim.scope), crate::ComponentId(0));
         times.map(|time| cx.measure(measured, time))
     }
 

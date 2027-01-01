@@ -150,6 +150,22 @@ stops the run with a fault that names the parts that drive the clocks. Two
 clocks that force one net are a short circuit. Every clock is high for exactly
 half of its period.
 
+## The air
+
+Radios share the air, `sim::air`, as the pins of a net share a wire. It knows
+who sends which bits when, at which frequency, power and modulation, and keeps
+all of it, as a net keeps its past. A signal loses 50 dB between two radios,
+unless `Sim::air_loss_set` says otherwise, and takes no time to arrive.
+
+What is sent are bits, as they are on the air, and not packets. What a receiver
+makes of them is its own affair, and so is how weak a signal it takes and how
+much interference it bears.
+
+A sender adds bits once they have been sent. Nobody sees a bit before its end,
+and nothing that runs in the same round sees a change, so that it does not
+matter which of two radios runs first. A receiver waits for the next change with
+`air_changed`, so one that listens to silence costs nothing.
+
 ## CPUs run ahead
 
 A CPU executes on its own, ahead of the timeline, until it reaches outside
