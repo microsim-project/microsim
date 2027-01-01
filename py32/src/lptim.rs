@@ -123,6 +123,8 @@
 //! (PY32F032 Reference Manual (Chinese) V0.3 sections 22.3.3.4 and 22.4), and
 //! line 27 of EXTI (section 12.2.7). No application note warns of it.
 //!
+//! The PY32L090's are in [`l090`].
+//!
 //! With the LSI or the LSE, LPTIM_CNT "may return unreliable values", and
 //! firmware is to read it until two reads agree (section 21.6.7). The model
 //! always reads the count.
@@ -132,6 +134,8 @@
 //! one arrives, a write of LPTIM_ARR or SNGSTRT while ENABLE is clear, changes
 //! of LPTIM_CFGR and LPTIM_IER while it is set, a kernel clock that does not
 //! run, accesses narrower than a word, and reserved bits.
+
+pub mod l090;
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
