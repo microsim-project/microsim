@@ -606,6 +606,7 @@ fn l090_model(kind: &str) -> Option<Parts> {
         "tim6_l090" => (l090::tim6_add, f040::TIM6_REGISTERS, &[]),
         "tim7_l090" => (l090::tim7_add, f040::TIM6_REGISTERS, &[]),
         "uart_l090" => (uart::add, uart::REGISTERS, uart::SIGNALS),
+        "usart_l090" => (usart::l090_add, usart::L090_REGISTERS, usart::SWAP_SIGNALS),
         _ => return None,
     })
 }

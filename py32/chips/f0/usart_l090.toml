@@ -13,7 +13,8 @@ RTS = "out"
 CK = "out"
 
 [register]
-SR = { offset = 0x00, reset = 0x0000_00C0, checked = true } # 30.5.1
+# The reset value of the whole is C0h, and that of TXLSEF, its bit 31, is 1.
+SR = { offset = 0x00, reset = 0x8000_00C0 } # 30.5.1
 # The manual has it undefined.
 DR = { offset = 0x04, reset = 0x0000_0000 }                   # 30.5.2
 BRR = { offset = 0x08, reset = 0x0000_0000, checked = true }  # 30.5.3

@@ -108,8 +108,11 @@ fn what_is_unchecked_is_known() {
             // Manual section 6.4.19 gives no flag of the reset that a program
             // starts from.
             "register RCC.CSR",
-            // Manual section 30.5.2 has it undefined.
+            // Manual section 30.5.1 gives C0h, and 1 for TXLSEF, its bit 31.
+            // Section 30.5.2 has DR undefined.
+            "register USART1.SR",
             "register USART1.DR",
+            "register USART2.SR",
             "register USART2.DR",
         ]
     );

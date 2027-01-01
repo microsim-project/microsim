@@ -13,6 +13,11 @@
 //!
 //! The PY32F032's USART1 has more: PY32F032 Reference Manual (Chinese) V0.3
 //! chapter 27. What that is, the model's documentation has.
+//!
+//! The PY32L090's two USARTs have all of that, and more for smartcards:
+//! PY32L090 Reference Manual (Chinese) V0.2 chapter 30. That a character is
+//! sent again by itself after a NACK (RREPEN, TREPEN and REP_T) is a fault, as
+//! the manual does not say when that is.
 
 use microsim_stm32::usart::f4;
 pub use microsim_stm32::usart::f4::*;
@@ -43,6 +48,20 @@ pub const F032_REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "CR1", offset: reg::CR1, reset: Some(0) },
     ModelledRegister { name: "CR2", offset: reg::CR2, reset: Some(0) },
     ModelledRegister { name: "CR3", offset: reg::CR3, reset: Some(0) },
+    ModelledRegister { name: "RTOR", offset: reg::RTOR, reset: Some(0) },
+];
+
+/// Those of the PY32L090's, with the reset values of PY32L090 Reference Manual
+/// (Chinese) V0.2 section 30.5. It has USART_SR at C0h and TXLSEF, its bit 31,
+/// at 1. The shift register is empty after reset.
+pub const L090_REGISTERS: &[ModelledRegister] = &[
+    ModelledRegister { name: "SR", offset: reg::SR, reset: Some(TXLSEF | TXE | TC) },
+    ModelledRegister { name: "DR", offset: reg::DR, reset: Some(0) },
+    ModelledRegister { name: "BRR", offset: reg::BRR, reset: Some(0) },
+    ModelledRegister { name: "CR1", offset: reg::CR1, reset: Some(0) },
+    ModelledRegister { name: "CR2", offset: reg::CR2, reset: Some(0) },
+    ModelledRegister { name: "CR3", offset: reg::CR3, reset: Some(0) },
+    ModelledRegister { name: "GTPR", offset: reg::GTPR, reset: Some(0) },
     ModelledRegister { name: "RTOR", offset: reg::RTOR, reset: Some(0) },
 ];
 
@@ -118,6 +137,26 @@ const F032: Traits = Traits {
     ..F030
 };
 
+/// The PY32L090's, which have all functions. PY32L090 Reference Manual
+/// (Chinese) V0.2 sections 30.5.4 to 30.5.6.
+const L090: Traits = Traits {
+    cr1: F032.cr1,
+    cr2: &[
+        (0b111 << 28, "a smartcard's characters sent again (USART_CR2 RREPEN, TREPEN and REP_T)"),
+        (!(0x7FFF | RTOEN | ERSW) | 1 << 7 | 1 << 4, "a reserved bit of USART_CR2"),
+    ],
+    cr3: &[(!(0x7FFF | RTOIE | EOBIE | TXLSEIE), "a reserved bit of USART_CR3")],
+    gtpr: true,
+    modes: true,
+    extended: true,
+    card_extended: true,
+    cr1_locked: &[(
+        MSBFIRST | SWAP | DATAINV,
+        "changing USART_CR1's MSBFIRST, SWAP or DATAINV while UE is set",
+    )],
+    ..F030
+};
+
 /// Add a USART, with its signals.
 pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
     add_with(&F030, description, cx);
@@ -137,6 +176,11 @@ pub fn f032_add(description: &PeripheralDescription, _: &Description, cx: &mut C
 /// Add the PY32F040's USART1 or USART2.
 pub fn f040_add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
     add_with(&F040, description, cx);
+}
+
+/// Add one of the PY32L090's USARTs.
+pub fn l090_add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+    add_with(&L090, description, cx);
 }
 
 #[cfg(test)]
