@@ -35,8 +35,7 @@
 //! LCD controller, the LSE, the second I2C and the third USART.
 //!
 //! [`py32f032`] has the PY32F032's, of the same size and speed again, but with
-//! registers of its own. RCC, PWR, the flash, the ports, the CRC, the watchdogs
-//! and the RTC have models.
+//! registers of its own. All of its peripherals have models.
 //!
 //! [`py32l090`] has the PY32L090's, with two banks of flash, low-power modes of
 //! their own and registers that are mostly like the PY32F032's. All of its
