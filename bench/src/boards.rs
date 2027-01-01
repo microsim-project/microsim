@@ -2,13 +2,14 @@
 
 use microsim_avr::chip::{Config as AvrConfig, Standalone as Avr};
 use microsim_avr::{atmega32u4, atmega328p};
+use microsim_ch32::ch32v003::{self, Standalone as Ch32v003};
 use microsim_core::chip::MachineBuilder;
 use microsim_core::chip::oscillator::{Pins, crystal_add};
 use microsim_core::param::Param;
 use microsim_core::sim::Sim;
 use microsim_core::sim::net::{Crystal, NetId, Rails};
 use microsim_core::units::{Capacitance, Frequency};
-use microsim_loader::{EM_ARM, EM_AVR, EM_MSP430, elf_parse};
+use microsim_loader::{EM_ARM, EM_AVR, EM_MSP430, EM_RISCV, elf_parse};
 use microsim_msp430::chip::{Config as Msp430Config, Standalone as Msp430};
 use microsim_msp430::msp430g2553::{self, Calibrated};
 use microsim_nrf::nrf52840::{self, Standalone as Nrf};
@@ -45,6 +46,22 @@ pub fn msp430g2553(elf: &[u8]) -> Msp430 {
     mcu.load(&elf_parse(elf, EM_MSP430).unwrap()).unwrap();
     mcu
 }
+
+/// A CH32V003 running `elf`, which is assembled with [`ch32v003_asm!`].
+pub fn ch32v003(elf: &[u8]) -> Ch32v003 {
+    let config = ch32v003::Config::new(ch32v003::device()).params(Param::Typical);
+    let mut mcu = Ch32v003::new(config.skip_start_up()).unwrap();
+    mcu.load(&elf_parse(elf, EM_RISCV).unwrap()).unwrap();
+    mcu
+}
+
+/// Assembles a program for the CH32V003.
+macro_rules! ch32v003_asm {
+    ($text:literal) => {
+        microsim_asm::riscv_asm!(march = "rv32ec_zicsr_zifencei", $text)
+    };
+}
+pub(crate) use ch32v003_asm;
 
 /// An nRF52840 running `elf`, with both of its crystals.
 pub fn nrf52840(elf: &[u8]) -> Nrf {

@@ -9,6 +9,7 @@
 //! There are no idle cases, as an ADC that does not convert does nothing.
 
 mod atmega328p;
+mod ch32v003;
 mod msp430g2553;
 mod nrf52840;
 mod py32;
@@ -34,6 +35,7 @@ pub const BENCHMARKS: &[Benchmark] = &[
     Benchmark { name: "rp2040/adc-dma", prepare: rp2040::dma },
     Benchmark { name: "nrf52840/saadc", prepare: nrf52840::saadc },
     Benchmark { name: "atmega328p/adc", prepare: atmega328p::polled },
+    Benchmark { name: "ch32v003/adc", prepare: ch32v003::polled },
     Benchmark { name: "stm8s103/adc", prepare: stm8s103::polled },
     Benchmark { name: "msp430g2553/adc10", prepare: msp430g2553::polled },
 ];

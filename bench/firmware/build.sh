@@ -3,8 +3,9 @@
 # it themselves. Needs riscv32-none-elf-gcc and msp430-elf-gcc, both with
 # newlib, and SDCC.
 #
-# The MSP430's own CPU has none, as GCC's libraries are for the MSP430X only,
-# and the W65C02S has none, as cc65 does not take C99.
+# The QingKe and the MSP430's own CPU have none, as GCC's libraries are not for
+# RV32E and for the MSP430X only. The W65C02S has none, as cc65 does not take
+# C99.
 set -eu
 cd "$(dirname "$0")"
 

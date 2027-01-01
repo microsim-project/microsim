@@ -38,6 +38,7 @@ mod args;
 mod benchmark;
 mod boards;
 mod can;
+mod ch32v003;
 mod cores;
 mod i2c;
 mod measure;
@@ -64,6 +65,7 @@ fn benchmarks() -> Vec<Benchmark> {
         &cores::benchmarks()[..],
         stm32c031::BENCHMARKS,
         rp2040::BENCHMARKS,
+        ch32v003::BENCHMARKS,
         spi::BENCHMARKS,
         i2c::BENCHMARKS,
         uart::BENCHMARKS,

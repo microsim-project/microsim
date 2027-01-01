@@ -4,6 +4,7 @@
 //! in a loop. SCK is a quarter of the clock, or 8 MHz on the nRF52840.
 
 mod atmega328p;
+mod ch32v003;
 mod msp430g2553;
 mod nrf52840;
 mod rp2040;
@@ -31,6 +32,7 @@ pub const BENCHMARKS: &[Benchmark] = &[
     Benchmark { name: "nrf52840/spi", prepare: nrf52840::spi },
     Benchmark { name: "nrf52840/spim", prepare: nrf52840::spim },
     Benchmark { name: "atmega328p/spi", prepare: atmega328p::polled },
+    Benchmark { name: "ch32v003/spi", prepare: ch32v003::polled },
     Benchmark { name: "stm8s103/spi", prepare: stm8s103::polled },
     Benchmark { name: "msp430g2553/spi", prepare: msp430g2553::polled },
 ];

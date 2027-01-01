@@ -1,45 +1,22 @@
-//! The RV32 core, Hazard3 as the RP2350 has it.
+//! The RV32 cores: Hazard3 as the RP2350 has it, and the QingKe V2A of the
+//! CH32V003.
+//!
+//! Both run the same kernels, in registers that RV32E has too, each assembled
+//! for its own extensions.
 
 use microsim_asm::riscv_asm;
 use microsim_loader::{EM_RISCV, elf_parse};
-use microsim_riscv::hazard3::bare::{Machine, Stop};
+use microsim_riscv::{hazard3, qingke};
 
 use super::{GROUPS_NO_FLOAT, LIMIT, arith_check, count_check};
 use crate::benchmark::{Benchmark, Run, Work, firmware};
 
-pub const BENCHMARKS: &[Benchmark] = &[
-    Benchmark { name: "rv32/arith", prepare: arith },
-    Benchmark { name: "rv32/alu", prepare: || kernel(alu()) },
-    Benchmark { name: "rv32/memory", prepare: || kernel(memory()) },
-    Benchmark { name: "rv32/branch", prepare: || kernel(branch()) },
-    Benchmark { name: "rv32/call", prepare: || kernel(call()) },
-];
-
-fn arith() -> Run {
-    run(&firmware("bench/firmware/arith-rv32.elf"), |ram| {
-        arith_check(GROUPS_NO_FLOAT, |n| ram.get(n).copied());
-    })
-}
-
-/// The kernel in `elf`, run to its end.
-fn kernel(elf: &[u8]) -> Run {
-    run(elf, |ram| count_check(4, |n| ram.get(n).copied()))
-}
-
-fn run(elf: &[u8], check: fn(&[u8])) -> Run {
-    let mut machine = Machine::new();
-    machine.load(&elf_parse(elf, EM_RISCV).unwrap()).unwrap();
-    machine.reset();
-    Box::new(move || {
-        assert_eq!(machine.run(LIMIT), Ok(Stop::Halted));
-        check(machine.mem.ram());
-        Work::cycles(machine.cycles())
-    })
-}
-
-fn alu() -> &'static [u8] {
-    riscv_asm!(
-        "
+/// A kernel, assembled for `march`.
+macro_rules! kernel_asm {
+    (alu, $march:literal) => {
+        riscv_asm!(
+            march = $march,
+            "
             li t0, 3999
             li a0, 0
             li a1, 0x55
@@ -57,12 +34,12 @@ fn alu() -> &'static [u8] {
             sw a0, 0(a4)
             j .
         "
-    )
-}
-
-fn memory() -> &'static [u8] {
-    riscv_asm!(
-        "
+        )
+    };
+    (memory, $march:literal) => {
+        riscv_asm!(
+            march = $march,
+            "
             li t0, 3999
             li a4, 0x20000000
             sw zero, 0(a4)
@@ -78,12 +55,12 @@ fn memory() -> &'static [u8] {
             bnez t0, 1b
             j .
         "
-    )
-}
-
-fn branch() -> &'static [u8] {
-    riscv_asm!(
-        "
+        )
+    };
+    (branch, $march:literal) => {
+        riscv_asm!(
+            march = $march,
+            "
             li t0, 3999
             li a0, 0
         1:
@@ -99,12 +76,12 @@ fn branch() -> &'static [u8] {
             sw a0, 0(a4)
             j .
         "
-    )
-}
-
-fn call() -> &'static [u8] {
-    riscv_asm!(
-        "
+        )
+    };
+    (call, $march:literal) => {
+        riscv_asm!(
+            march = $march,
+            "
             li t0, 3999
             li a0, 0
         1:
@@ -120,5 +97,65 @@ fn call() -> &'static [u8] {
             addi a0, a0, 1
             ret
         "
-    )
+        )
+    };
+}
+
+macro_rules! hazard3_asm {
+    ($kernel:ident) => {
+        kernel_asm!($kernel, "rv32ima_zicsr_zifencei_zba_zbb_zbs_zbkb_zca_zcb_zcmp")
+    };
+}
+
+macro_rules! qingke_asm {
+    ($kernel:ident) => {
+        kernel_asm!($kernel, "rv32ec_zicsr_zifencei")
+    };
+}
+
+pub const BENCHMARKS: &[Benchmark] = &[
+    Benchmark { name: "rv32/arith", prepare: arith },
+    Benchmark { name: "rv32/alu", prepare: || hazard3_kernel(hazard3_asm!(alu)) },
+    Benchmark { name: "rv32/memory", prepare: || hazard3_kernel(hazard3_asm!(memory)) },
+    Benchmark { name: "rv32/branch", prepare: || hazard3_kernel(hazard3_asm!(branch)) },
+    Benchmark { name: "rv32/call", prepare: || hazard3_kernel(hazard3_asm!(call)) },
+    Benchmark { name: "qingke/alu", prepare: || qingke_kernel(qingke_asm!(alu)) },
+    Benchmark { name: "qingke/memory", prepare: || qingke_kernel(qingke_asm!(memory)) },
+    Benchmark { name: "qingke/branch", prepare: || qingke_kernel(qingke_asm!(branch)) },
+    Benchmark { name: "qingke/call", prepare: || qingke_kernel(qingke_asm!(call)) },
+];
+
+/// The arithmetic program on the Hazard3, run to its end.
+fn arith() -> Run {
+    hazard3_run(&firmware("bench/firmware/arith-rv32.elf"), |ram| {
+        arith_check(GROUPS_NO_FLOAT, |n| ram.get(n).copied());
+    })
+}
+
+/// The kernel in `elf` on the Hazard3, run to its end.
+fn hazard3_kernel(elf: &[u8]) -> Run {
+    hazard3_run(elf, |ram| count_check(4, |n| ram.get(n).copied()))
+}
+
+fn hazard3_run(elf: &[u8], check: fn(&[u8])) -> Run {
+    let mut machine = hazard3::bare::Machine::new();
+    machine.load(&elf_parse(elf, EM_RISCV).unwrap()).unwrap();
+    machine.reset();
+    Box::new(move || {
+        assert_eq!(machine.run(LIMIT), Ok(hazard3::bare::Stop::Halted));
+        check(machine.mem.ram());
+        Work::cycles(machine.cycles())
+    })
+}
+
+/// The kernel in `elf` on the QingKe, run to its end.
+fn qingke_kernel(elf: &[u8]) -> Run {
+    let mut machine = qingke::bare::Machine::new();
+    machine.load(&elf_parse(elf, EM_RISCV).unwrap()).unwrap();
+    machine.reset();
+    Box::new(move || {
+        assert_eq!(machine.run(LIMIT), Ok(qingke::bare::Stop::Halted));
+        count_check(4, |n| machine.mem.ram().get(n).copied());
+        Work::cycles(machine.cycles())
+    })
 }

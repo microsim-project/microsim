@@ -24,6 +24,7 @@ pub const BENCHMARKS: &[Benchmark] = &[
     Benchmark { name: "rp2040/uart", prepare: rp2040 },
     Benchmark { name: "nrf52840/uarte", prepare: nrf52840 },
     Benchmark { name: "atmega328p/usart", prepare: atmega328p },
+    Benchmark { name: "ch32v003/usart", prepare: ch32v003 },
     Benchmark { name: "stm8s103/uart", prepare: stm8s103 },
     Benchmark { name: "msp430g2553/uart", prepare: msp430g2553 },
 ];
@@ -73,6 +74,11 @@ fn nrf52840() -> Run {
 fn atmega328p() -> Run {
     let mcu = boards::atmega328p(&firmware("avr/tests/firmware/echo.elf"));
     echo(mcu, ["PD0", "PD1"], 38_400)
+}
+
+/// USART1, polled.
+fn ch32v003() -> Run {
+    echo(boards::ch32v003(CH32V003), ["PD6", "PD5"], 115_200)
 }
 
 /// UART1, from interrupts.
@@ -144,6 +150,36 @@ const RP2040: &[u8] = thumb_asm!(
         subs r1, r1, #0x20
     2:  str r1, [r0]            @ the FIFO has room
         b 1b
+    "
+);
+
+/// HCLK is 24 MHz, so a divisor of 208 makes 115 385 Bd.
+const CH32V003: &[u8] = boards::ch32v003_asm!(
+    "
+        li a0, 0x40021000       # RCC
+        sw zero, 0x04(a0)       # CFGR0: HCLK is the HSI, 24 MHz
+        li a1, 0x4020
+        sw a1, 0x18(a0)         # APB2PCENR: USART1 and port D
+        li a0, 0x40011400       # GPIOD
+        li a1, 0x44B44444
+        sw a1, 0(a0)            # CFGLR: PD5 multiplexed, PD6 an input
+        li a0, 0x40013800       # USART1
+        li a1, 208
+        sw a1, 0x08(a0)         # BRR
+        li a1, 0x200C
+        sw a1, 0x0C(a0)         # CTLR1: UE, TE, RE
+        li a2, 0x61             # a
+    1:  lw a1, 0(a0)            # STATR
+        andi a1, a1, 0x20       # RXNE
+        beqz a1, 1b
+        lw a3, 4(a0)            # DATAR
+        bltu a3, a2, 2f
+        addi a3, a3, -0x20
+    2:  lw a1, 0(a0)
+        andi a1, a1, 0x80       # TXE
+        beqz a1, 2b
+        sw a3, 4(a0)
+        j 1b
     "
 );
 

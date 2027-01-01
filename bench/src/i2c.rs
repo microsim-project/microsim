@@ -5,6 +5,7 @@
 //! EEPROM's 400 kHz allow with the chip's divider, or 250 kHz on the nRF52840.
 
 mod atmega328p;
+mod ch32v003;
 mod msp430g2553;
 mod nrf52840;
 mod rp2040;
@@ -26,6 +27,7 @@ pub const BENCHMARKS: &[Benchmark] = &[
     Benchmark { name: "nrf52840/twi", prepare: nrf52840::twi },
     Benchmark { name: "nrf52840/twim", prepare: nrf52840::twim },
     Benchmark { name: "atmega328p/twi", prepare: atmega328p::polled },
+    Benchmark { name: "ch32v003/i2c", prepare: ch32v003::polled },
     Benchmark { name: "stm8s103/i2c", prepare: stm8s103::polled },
     Benchmark { name: "msp430g2553/i2c", prepare: msp430g2553::polled },
 ];
