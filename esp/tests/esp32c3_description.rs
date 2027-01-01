@@ -143,6 +143,8 @@ fn only_the_core_and_the_peripherals_without_a_model_are_unchecked() {
         "SYSTIMER",
         "TIMG0",
         "TIMG1",
+        "UART0",
+        "UART1",
     ] {
         assert!(!unchecked.contains(&format!("peripheral {name}")), "{name}");
     }

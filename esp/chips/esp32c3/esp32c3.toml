@@ -255,12 +255,14 @@ interrupts = { global = 25 }
 kind = "uart"
 base = 0x6000_0000
 size = 0x1000
+checked = true
 interrupts = { global = 21 }
 
 [peripheral.UART1]
 kind = "uart"
 base = 0x6001_0000
 size = 0x1000
+checked = true
 interrupts = { global = 22 }
 
 [peripheral.UHCI0]

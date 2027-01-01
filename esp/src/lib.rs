@@ -35,6 +35,8 @@ mod systimer;
 #[cfg(feature = "esp32c3")]
 mod timg;
 #[cfg(feature = "esp32c3")]
+mod uart;
+#[cfg(feature = "esp32c3")]
 mod watchdog;
 
 use microsim_desc::{Chip, Error};

@@ -13,4 +13,5 @@ mod rtc_cntl;
 mod start;
 mod systimer;
 mod timg;
+mod uart;
 mod watchdogs;

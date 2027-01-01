@@ -45,7 +45,7 @@ use microsim_core::sim::net::{Level, NetId};
 
 use crate::Shared;
 use crate::block::{Block, Model, READ_ONLY, Refused, WRITE_ONLY, is_chip_reset};
-use crate::pads::{PINS, Pin, pin_change, select_set};
+use crate::pads::{INPUTS, PINS, Pin, input_select_set, pin_change, select_set};
 
 const OUT: u32 = 0x004;
 const OUT_W1TS: u32 = 0x008;
@@ -67,9 +67,6 @@ const FUNC0_OUT_SEL_CFG: u32 = 0x554;
 const FUNC_OUT_LAST: u32 = FUNC0_OUT_SEL_CFG + 4 * (PINS as u32 - 1);
 const CLOCK_GATE: u32 = 0x62C;
 const DATE: u32 = 0x6FC;
-
-/// The registers for input signals.
-const INPUTS: usize = 128;
 
 /// A bit for each pin. Bits 25 to 22 "are invalid" (register 5.2).
 const ALL: u32 = (1 << PINS) - 1;
@@ -98,8 +95,6 @@ pub(crate) struct Gpio {
     status: u32,
     /// The levels of the pins when they were last looked at.
     seen: u32,
-    /// GPIO_FUNCn_IN_SEL_CFG_REG.
-    inputs: [u32; INPUTS],
     date: u32,
     /// The levels of the strapping pins as the chip came out of its reset, in
     /// the order of their bits in STRAP.
@@ -108,15 +103,7 @@ pub(crate) struct Gpio {
 
 impl Gpio {
     pub fn new(source: u32) -> Gpio {
-        Gpio {
-            source,
-            pins: [0; PINS],
-            status: 0,
-            seen: 0,
-            inputs: [0; INPUTS],
-            date: 0x0200_6130,
-            straps: None,
-        }
+        Gpio { source, pins: [0; PINS], status: 0, seen: 0, date: 0x0200_6130, straps: None }
     }
 
     /// The pins for which `is` holds, by bit.
@@ -292,7 +279,8 @@ impl Model for Gpio {
             PCPU_INT => self.requests(),
             PIN0..=PIN_LAST => self.pins[(offset - PIN0) as usize / 4],
             FUNC0_IN_SEL_CFG..=FUNC_IN_LAST => {
-                self.inputs[(offset - FUNC0_IN_SEL_CFG) as usize / 4]
+                let signal = (offset - FUNC0_IN_SEL_CFG) as usize / 4;
+                bus.shared::<Shared>().pads.input_select(signal)
             }
             FUNC0_OUT_SEL_CFG..=FUNC_OUT_LAST => {
                 let pins = bus.shared::<Shared>().pads.pins();
@@ -318,7 +306,7 @@ impl Model for Gpio {
             STATUS_W1TC => self.status &= !value,
             PIN0..=PIN_LAST => self.pin_write((offset - PIN0) as usize / 4, value, bus)?,
             FUNC0_IN_SEL_CFG..=FUNC_IN_LAST => {
-                self.inputs[(offset - FUNC0_IN_SEL_CFG) as usize / 4] = value & 0x7F;
+                input_select_set(bus, (offset - FUNC0_IN_SEL_CFG) as usize / 4, value)?;
             }
             FUNC0_OUT_SEL_CFG..=FUNC_OUT_LAST => {
                 select_set(bus, (offset - FUNC0_OUT_SEL_CFG) as usize / 4, value)?;

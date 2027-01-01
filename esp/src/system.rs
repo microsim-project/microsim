@@ -17,6 +17,7 @@
 //! - the PLL as the CPU's clock if it is off, if it is not set up, or if
 //!   PLL_FREQ_SEL is not its frequency
 //! - RC_FAST_CLK as the CPU's clock if it is off or divided
+//! - a reset of the UARTs' RAM
 //! - the control of the caches, the CRC of the RTC memory, and the encryption
 //!   of the flash
 //!
@@ -80,6 +81,8 @@ impl Gate {
     /// That of the peripheral `name`, if it has one. Table 16.3-2.
     pub fn of(name: &str) -> Option<Gate> {
         let (register, bit) = match name {
+            "UART0" => (0, 2),
+            "UART1" => (0, 5),
             "TIMG0" => (0, 13),
             "TIMG1" => (0, 15),
             "SYSTIMER" => (0, 29),
@@ -93,6 +96,9 @@ impl Gate {
         bus.shared::<Shared>().clocks.enables[self.register] >> self.bit & 1 != 0
     }
 }
+
+/// That of the RAM of the UARTs.
+pub(crate) const UART_MEM: Gate = Gate { register: 0, bit: 24 };
 
 #[derive(Clone)]
 pub(crate) struct System {
@@ -200,7 +206,10 @@ impl System {
     }
 
     /// Set SYSTEM_PERIP_RST_ENn_REG.
-    fn resets_set(&mut self, register: usize, value: u32, bus: &mut BusCx) {
+    fn resets_set(&mut self, register: usize, value: u32, bus: &mut BusCx) -> Result<(), Refused> {
+        if register == UART_MEM.register && value >> UART_MEM.bit & 1 != 0 {
+            return Err(Refused::Unmodelled("a reset of the UARTs' RAM (SYSTEM_UART_MEM_RST)"));
+        }
         let changed = self.resets[register] ^ value;
         self.resets[register] = value;
         for &(gate, address) in &self.gates {
@@ -212,6 +221,7 @@ impl System {
                 }
             }
         }
+        Ok(())
     }
 }
 
@@ -251,8 +261,8 @@ impl Model for System {
             MEM_PD_MASK => self.mem_pd_mask = value & 1,
             PERIP_CLK_EN0 => self.enables_set(0, value, bus),
             PERIP_CLK_EN1 => self.enables_set(1, value & 0x7FE, bus),
-            PERIP_RST_EN0 => self.resets_set(0, value, bus),
-            PERIP_RST_EN1 => self.resets_set(1, value & 0x7FE, bus),
+            PERIP_RST_EN0 => self.resets_set(0, value, bus)?,
+            PERIP_RST_EN1 => self.resets_set(1, value & 0x7FE, bus)?,
             BT_LPCK_DIV_INT => self.bt_lpck_div_int = value & 0xFFF,
             BT_LPCK_DIV_FRAC => self.bt_lpck_div_frac = value & 0x1FFF_FFFF,
             CPU_INTR_FROM_CPU_0..=CPU_INTR_FROM_CPU_3 => {

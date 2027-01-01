@@ -24,13 +24,13 @@
 
 use std::collections::BTreeMap;
 
-use microsim_core::peripheral::BusCx;
+use microsim_core::peripheral::{BusCx, Signal};
 use microsim_core::sim;
 use microsim_core::sim::net::{Drive, DriverId, InputId, NetId, Rails, Thresholds};
 use microsim_desc::PadDrivers;
 
 use crate::Shared;
-use crate::block::Refused;
+use crate::block::{Refused, WAKE};
 use crate::signals::{GPIO, OUTPUTS};
 
 /// GPIO0 to GPIO21 (section 5.1).
@@ -57,8 +57,26 @@ const SELECT_BITS: u32 = 0x7FF;
 /// The kinds of output in the chip's description, one for each strength.
 const STRENGTHS: [&str; 4] = ["drive_5", "drive_10", "drive_20", "drive_40"];
 
-/// The signal of the UART0's transmitter, which is high while it is idle.
-const U0TXD: usize = 6;
+/// The signal of the UART0's transmitter, and that of its receiver. The signals
+/// of both UARTs follow: TXD, RTS and DTR, and RXD, CTS and DSR.
+pub(crate) const U0TXD: usize = 6;
+/// The last of them.
+const U1DTR: usize = 11;
+
+/// The fields of GPIO_FUNCn_IN_SEL_CFG_REG (register 5.16).
+const IN_SEL: u32 = 0x1F;
+const IN_INV_SEL: u32 = 1 << 5;
+const SIG_IN_SEL: u32 = 1 << 6;
+const IN_BITS: u32 = 0x7F;
+/// What IN_SEL selects for a constant level (section 5.4.3).
+const ALWAYS_HIGH: u32 = 0x1E;
+const ALWAYS_LOW: u32 = 0x1F;
+
+/// The input signals of the GPIO matrix.
+pub(crate) const INPUTS: usize = 128;
+
+/// The pin whose function 0 is U0RXD (table 5.12-1).
+const U0RXD_PIN: usize = 20;
 
 /// The name of a pin.
 pub(crate) fn name(pin: usize) -> String {
@@ -232,6 +250,17 @@ pub(crate) struct Pads {
     pins: [Pin; PINS],
     /// The output signals of the peripherals, by number.
     outputs: [Output; GPIO as usize],
+    /// GPIO_FUNCn_IN_SEL_CFG_REG.
+    inputs: [u32; INPUTS],
+    /// The addresses of the peripherals that take input signals.
+    listeners: Vec<u32>,
+}
+
+/// Where an input signal of a peripheral comes from.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Input {
+    Constant(bool),
+    Pin { net: NetId, input: InputId, is_inverted: bool },
 }
 
 impl Pads {
@@ -246,11 +275,12 @@ impl Pads {
         thresholds: &[(f64, Thresholds)],
         drivers: &PadDrivers,
         [mux, select]: [&[u32; PINS]; 2],
+        listeners: Vec<u32>,
     ) -> Pads {
         let mut outputs = [Output::default(); GPIO as usize];
-        // Table 5.12-1: U0TXD has its output enabled after a reset, and table
-        // 5.11-1 that it always is.
-        outputs[U0TXD] = Output { level: true, is_enabled: true };
+        // Table 5.11-1 has the outputs of the UARTs always enabled. They are
+        // high while nothing is sent, by the reset value of UART_STATUS_REG.
+        outputs[U0TXD..=U1DTR].fill(Output { level: true, is_enabled: true });
         let now = sim.now();
         let pins = std::array::from_fn(|number| {
             let name = name(number);
@@ -275,7 +305,38 @@ impl Pads {
             }
             pin
         });
-        Pads { pins, outputs }
+        Pads { pins, outputs, inputs: [0; INPUTS], listeners }
+    }
+
+    /// The GPIO_FUNCn_IN_SEL_CFG_REG of the input signal with the number
+    /// `signal`.
+    pub fn input_select(&self, signal: usize) -> u32 {
+        self.inputs[signal]
+    }
+
+    /// Where the signal with the number `signal` comes from. Those that the
+    /// models have are 0 if no pin is assigned to them (table 5.11-1).
+    pub fn input(&self, signal: usize) -> Input {
+        let select = self.inputs[signal];
+        let (pin, is_inverted) = if select & SIG_IN_SEL != 0 {
+            let is_inverted = select & IN_INV_SEL != 0;
+            match select & IN_SEL {
+                ALWAYS_HIGH => return Input::Constant(!is_inverted),
+                ALWAYS_LOW => return Input::Constant(is_inverted),
+                pin => (pin as usize, is_inverted),
+            }
+        } else if signal == U0TXD && self.pins[U0RXD_PIN].function(U0RXD_PIN) == Function::Input {
+            (U0RXD_PIN, false)
+        } else {
+            return Input::Constant(false);
+        };
+        // The input of a pin reads 0 while it is not enabled.
+        let input = self.pins[pin].input();
+        input.map_or(Input::Constant(is_inverted), |(net, input)| Input::Pin {
+            net,
+            input,
+            is_inverted,
+        })
     }
 
     pub fn pins(&self) -> &[Pin; PINS] {
@@ -301,7 +362,7 @@ pub(crate) fn pin_change(
     number: usize,
     change: impl FnOnce(&mut Pin),
 ) -> Result<(), Refused> {
-    let Pads { pins, outputs } = &mut bus.shared_mut::<Shared>().pads;
+    let Pads { pins, outputs, .. } = &mut bus.shared_mut::<Shared>().pads;
     let before = pins[number];
     let mut after = before;
     change(&mut after);
@@ -317,7 +378,55 @@ pub(crate) fn pin_change(
 
 /// Set the IO_MUX_GPIOn_REG of the pin with the number `number`.
 pub(crate) fn mux_set(bus: &mut BusCx, number: usize, value: u32) -> Result<(), Refused> {
-    pin_change(bus, number, |pin| pin.mux = value & MUX_BITS)
+    pin_change(bus, number, |pin| pin.mux = value & MUX_BITS)?;
+    listeners_wake(bus);
+    Ok(())
+}
+
+/// Set the GPIO_FUNCn_IN_SEL_CFG_REG of the input signal with the number
+/// `signal`.
+pub(crate) fn input_select_set(bus: &mut BusCx, signal: usize, value: u32) -> Result<(), Refused> {
+    let pin = value & IN_SEL;
+    if value & SIG_IN_SEL != 0 && pin >= PINS as u32 && pin < ALWAYS_HIGH {
+        return Err(Refused::Undefined("an input signal from a pin that the chip does not have"));
+    }
+    bus.shared_mut::<Shared>().pads.inputs[signal] = value & IN_BITS;
+    listeners_wake(bus);
+    Ok(())
+}
+
+/// Have the peripherals that take input signals look where these come from.
+fn listeners_wake(bus: &mut BusCx) {
+    for address in bus.shared::<Shared>().pads.listeners.clone() {
+        bus.peripheral_signal(address, Signal { number: WAKE, data: [0; 2] });
+    }
+}
+
+/// Set the level of the output signal with the number `signal`, and have the
+/// pins follow that it is connected to.
+pub(crate) fn output_set(bus: &mut BusCx, signal: usize, level: bool) {
+    let Pads { pins, outputs, .. } = &mut bus.shared_mut::<Shared>().pads;
+    let before = *outputs;
+    outputs[signal].level = level;
+    let drives = pins
+        .iter()
+        .enumerate()
+        .flat_map(|(number, pin)| driven(pin, number, &before).zip(driven(pin, number, outputs)));
+    let changed = drives.filter(|(before, after)| before != after).map(|(_, after)| after);
+    for (driver, drive) in changed.collect::<Vec<_>>() {
+        bus.drive(driver, drive);
+    }
+}
+
+/// Have every pin driven as the registers and the signals have it, after a
+/// reset of a peripheral alone, which gives the drivers that it used back as
+/// they were at power-on.
+pub(crate) fn pins_drive(bus: &mut BusCx) {
+    let Pads { pins, outputs, .. } = &bus.shared::<Shared>().pads;
+    let drives = pins.iter().enumerate().flat_map(|(number, pin)| driven(pin, number, outputs));
+    for (driver, drive) in drives.collect::<Vec<_>>() {
+        bus.drive(driver, drive);
+    }
 }
 
 /// Set the GPIO_FUNCn_OUT_SEL_CFG_REG of the pin with the number `number`.
@@ -326,7 +435,7 @@ pub(crate) fn select_set(bus: &mut BusCx, number: usize, value: u32) -> Result<(
     if signal != GPIO {
         let named = OUTPUTS.iter().find(|(n, _)| *n == signal as usize);
         let &(signal, name) = named.ok_or(Refused::Undefined("an output signal without a name"))?;
-        if signal != U0TXD {
+        if !(U0TXD..=U1DTR).contains(&signal) {
             return Err(Refused::Unmodelled(name));
         }
     }

@@ -150,6 +150,12 @@ pub(crate) trait Model: Clone + Send + 'static {
         self.clone_from(initial);
     }
 
+    /// Return to the state after a reset of the peripheral alone.
+    fn reset_alone(&mut self, initial: &Self, bus: &mut BusCx) {
+        let _ = bus;
+        self.clone_from(initial);
+    }
+
     /// Start to run, as a reset of the peripheral alone ends.
     fn released(&mut self, bus: &mut BusCx) {
         let _ = bus;
@@ -242,8 +248,8 @@ impl<M: Model> Behaviour for Block<M> {
     }
 
     /// A reset of the peripheral by its bit in SYSTEM_PERIP_RST_ENn_REG.
-    fn reset_alone(&mut self, initial: &Self, _: &mut BusCx) -> Result<(), PeripheralFault> {
-        self.model.clone_from(&initial.model);
+    fn reset_alone(&mut self, initial: &Self, bus: &mut BusCx) -> Result<(), PeripheralFault> {
+        self.model.reset_alone(&initial.model, bus);
         Ok(())
     }
 }

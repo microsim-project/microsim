@@ -13,6 +13,8 @@ What changes for users of `microsim-esp`.
   and the pin CHIP_EN.
 - ESP32-C3: the system timer, and the timer groups with the measurement of the
   RTC's clocks.
+- ESP32-C3: the UARTs, with hardware flow control, breaks and the loopback. RS485,
+  IrDA, flow control by software and the detection of the baud rate are faults.
 - ESP32-C3: the eFuses, which cannot be programmed. `Config::efuse` sets them, and
   `Config::revision` chooses the silicon revision, which is otherwise the last one
   that the boot ROM is for.

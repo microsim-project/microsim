@@ -17,6 +17,7 @@
 //! - the RTC controller, with the resets, the clocks of the RTC, its timer and
 //!   its watchdogs, and without sleep
 //! - the system timer, and the timer groups with their watchdogs
+//! - the UARTs, without their special modes and flow control by software
 //! - the eFuses, which cannot be programmed
 //! - the internal I2C bus, by which the PLL is set up
 //!
@@ -65,6 +66,7 @@ use crate::rtc_cntl::{self, CHIP_EN, RtcCntl};
 use crate::system::{ENABLES, Gate, System};
 use crate::systimer::{self, Systimer};
 use crate::timg::{self, Timg};
+use crate::uart::{self, Uart};
 use crate::{Shared, rom};
 
 /// The family file.
@@ -369,7 +371,9 @@ impl Config {
         ];
         let [mux, select] = resets.map(|resets| resets.map_err(refused));
         let resets = [&mux?, &select?];
-        let pads = Pads::new(sim, rails, &nets, &thresholds, &drivers, resets);
+        let uarts = chip.peripherals.iter().filter(|peripheral| peripheral.kind == "uart");
+        let listeners = uarts.filter_map(|uart| uart.base).collect();
+        let pads = Pads::new(sim, rails, &nets, &thresholds, &drivers, resets, listeners);
         // Table 5-4 of the datasheet has the same shares of the supply for the
         // levels of CHIP_EN, VIH_nRST and VIL_nRST, as for the GPIOs'.
         let now = sim.now();
@@ -493,6 +497,10 @@ impl Add<'_> {
                 let group = usize::from(place.name() == "TIMG1");
                 let timg = Timg::new(group, [source()?, source()?], self.rtc_cntl);
                 self.model(place, timg, timg::run);
+            }
+            ["uart"] => {
+                let index = usize::from(place.name() == "UART1");
+                self.model(place, Uart::new(index, source()?), uart::run);
             }
             ["rtc_cntl"] => {
                 self.model(
