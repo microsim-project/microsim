@@ -40,8 +40,8 @@ use crate::fault::ComponentFault;
 use crate::finding::{Finding, FindingKind};
 use crate::lines::Lines;
 use crate::peripheral::{
-    BusCx, CoreReset, MemoryRequest, PeekCx, PeripheralId, Reset, ResetRequest, Rights, Signal,
-    Size,
+    BusCx, CoreReset, CoreSetting, MemoryRequest, PeekCx, PeripheralId, Reset, ResetRequest,
+    Rights, Signal, Size,
 };
 use crate::sim::net::{NetId, Nets};
 use crate::sim::{Builder, Clock, ClockChange, DeviceCx, Rate, Time};
@@ -237,8 +237,14 @@ pub struct Chip {
     speeds: Vec<SpeedCheck>,
     /// What the chip has for each core.
     for_cores: [ForCore; CORES],
-    /// The core that makes the access under way, or whose sleep the peripherals
-    /// hear of.
+    /// What a peripheral has each core's accesses carry. See
+    /// [`BusCx::core_rights_set`].
+    core_rights: [Option<Rights>; CORES],
+    /// The interrupt lines that a peripheral hides from each core. See
+    /// [`BusCx::core_lines_hide`].
+    hidden: [Lines; CORES],
+    /// The core that executes or makes the access under way, or whose sleep the
+    /// peripherals hear of.
     core: usize,
     /// The core that executes has the memory to itself until this cycle. See
     /// [`Chip::alone_until`].
@@ -295,6 +301,8 @@ impl Chip {
             shared,
             speeds: Vec::new(),
             for_cores: Default::default(),
+            core_rights: [None; CORES],
+            hidden: [Lines::NONE; CORES],
             core: 0,
             alone_until: u64::MAX,
             outside: false,
@@ -610,6 +618,7 @@ impl Chip {
                 }
                 clocks.reset = clocks.reset.or(again.reset);
                 clocks.core_resets.extend(again.core_resets);
+                clocks.core_settings.extend(again.core_settings);
             }
         }
 
@@ -629,6 +638,14 @@ impl Chip {
             }
             for (core, reset) in asked.core_resets {
                 self.for_cores[core].reset = Some((cycle, reset));
+            }
+            for (core, setting) in asked.core_settings {
+                match setting {
+                    CoreSetting::Rights(rights) => self.core_rights[core] = rights,
+                    CoreSetting::Hidden(lines) => self.hidden[core] = lines,
+                }
+                // Have an idle core look at its lines again.
+                self.io.memory_changed[core] = true;
             }
             reset = asked.reset;
         }
@@ -813,6 +830,13 @@ impl Chip {
     /// On a chip with one core this is the last cycle there is.
     pub fn alone_until(&self) -> u64 {
         self.alone_until
+    }
+
+    /// The rights of an access that the core that executes makes, which has
+    /// `own` as it says: those, unless a peripheral replaces them with
+    /// [`BusCx::core_rights_set`].
+    pub fn rights(&self, own: impl FnOnce() -> Rights) -> Rights {
+        self.core_rights[self.core].unwrap_or_else(own)
     }
 
     /// What a read at `cycle` will read, if the peripheral there can

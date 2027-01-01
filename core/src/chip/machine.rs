@@ -618,7 +618,8 @@ impl<C: Core> Machine<C> {
         let step = match &mut self.second {
             None => self.cpu.advance(lines, &mut self.mem, &self.chip)?,
             Some(second) => {
-                let lines = second.is.lines(lines, core);
+                self.chip.core = core;
+                let lines = second.is.lines(lines, core).without(self.chip.hidden[core]);
                 let cpu = if core == 1 { &mut second.cpu } else { &mut self.cpu };
                 cpu.advance(&lines, &mut self.mem, &self.chip)?
             }
@@ -632,6 +633,7 @@ impl<C: Core> Machine<C> {
         core: usize,
         answer: Result<u32, ComponentFault>,
     ) -> Result<Activity, ComponentFault> {
+        self.chip.core = core;
         let (cpu, _) = part(&mut self.cpu, &mut self.progress, &mut self.second, core);
         let step = cpu.resume(answer, &mut self.mem, &self.chip)?;
         Ok(self.activity(core, step))
@@ -717,7 +719,7 @@ impl<C: Core> Machine<C> {
         match &mut self.second {
             None => self.cpu.has_work(lines),
             Some(second) => {
-                let own = second.is.lines(lines, core);
+                let own = second.is.lines(lines, core).without(self.chip.hidden[core]);
                 if core == 0 {
                     return self.cpu.has_work(&own);
                 }

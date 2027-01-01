@@ -190,6 +190,13 @@ pub enum PeripheralFault {
     Undefined { what: &'static str },
     /// An access at an address where the peripheral has nothing.
     BadDataAddress { addr: u32 },
+    /// The hardware refuses an access with a bus error, such as a security
+    /// controller does with one that its rules do not permit.
+    ///
+    /// A bus master gets a [`BusError`](crate::peripheral::BusError). A core
+    /// whose bus errors are modelled for the access raises its exception for
+    /// it, and any other stops the run.
+    Refused { addr: u32 },
     /// The component `part` of the board is `what`, which the peripheral
     /// cannot work with, such as a second crystal on an oscillator's pins. The
     /// simulation names the part: see [`ComponentFault::Circuit`].
@@ -211,6 +218,9 @@ impl fmt::Display for PeripheralFault {
             }
             PeripheralFault::BadDataAddress { addr } => {
                 write!(f, "data access outside memory at {addr:#06x}")
+            }
+            PeripheralFault::Refused { addr } => {
+                write!(f, "a bus error that refuses the access at {addr:#06x}")
             }
             PeripheralFault::Circuit { what, .. } => {
                 write!(f, "a part of the board, {what}, is not modelled yet")

@@ -208,6 +208,16 @@ impl Access {
         }
     }
 
+    /// Whether a register of an instruction that loads several may have its
+    /// value already.
+    pub(crate) fn has_loaded(&self) -> bool {
+        match *self {
+            Access::Double { load, second, .. } => load && second,
+            Access::Multiple { load, cycle, .. } => load && cycle > 1,
+            _ => false,
+        }
+    }
+
     /// Whether the access is made as unprivileged code makes it, whatever runs.
     pub(crate) fn is_unprivileged(&self) -> bool {
         matches!(
@@ -536,18 +546,19 @@ fn finish<C: Thumb2>(core: &mut C, then: Then, new_pc: Option<u32>) {
 }
 
 /// Do what is left of an instruction's memory access, waiting where the bus
-/// leaves a word to whoever runs the core.
+/// leaves a word to whoever runs the core. Where it does not finish, `access`
+/// starts with the word that failed.
 pub(crate) async fn perform<C: Thumb2, Io>(
     cx: &Cx<C, Io>,
-    mut access: Access,
+    access: &mut Access,
 ) -> Result<(), C::Trap> {
     loop {
-        let value = match cx.with(|core, bus| attempt(core, bus, &access))? {
+        let value = match cx.with(|core, bus| attempt(core, bus, access))? {
             Answer::Now(value) => value,
             Answer::Io(io) => cx.ask(io).await?,
         };
-        match cx.with(|core, _| completed(core, access, value)) {
-            Some(rest) => access = rest,
+        match cx.with(|core, _| completed(core, *access, value)) {
+            Some(rest) => *access = rest,
             None => return Ok(()),
         }
     }

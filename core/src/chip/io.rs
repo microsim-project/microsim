@@ -15,8 +15,9 @@ use crate::fault::{ComponentFault, PeripheralFault};
 use crate::finding::Finding;
 use crate::lines::Lines;
 use crate::peripheral::{
-    Accessor, AddressMap, BusCx, BusError, CoreReset, MemoryRequest, Peripheral, PeripheralId,
-    PeripheralReset, Peripherals, Reset, ResetRequest, Rights, Signal, Size, WaitFor, WaitRequest,
+    Accessor, AddressMap, BusCx, BusError, CoreReset, CoreSetting, MemoryRequest, Peripheral,
+    PeripheralId, PeripheralReset, Peripherals, Reset, ResetRequest, Rights, Signal, Size, WaitFor,
+    WaitRequest,
 };
 use crate::sim::{ClockChange, Time, Watch, WatchRequest};
 
@@ -822,7 +823,8 @@ impl Io {
     /// of what they share, if it changed that.
     ///
     /// An address that neither memory nor a peripheral has is a bus
-    /// error, which the bus master is answered with. Any other fault
+    /// error, which the bus master is answered with, and so is an access that a
+    /// peripheral refuses with one. Any other fault
     /// stops the run, and the bus master is not answered: a register
     /// without a model, a memory that does not say what a bus master's
     /// access does, and what the model has no way for a bus master's
@@ -845,8 +847,13 @@ impl Io {
                 cx.rights_set(others);
                 continue;
             }
+            // No partition refuses the peripheral that answers for the address.
+            let own = || {
+                matches!(asker, Asker::Master((master, _), _)
+                    if self.map.find(access.addr()) == Some(master))
+            };
             let in_memory = match access {
-                _ if mem.master_refused(access, rights) => None,
+                _ if mem.master_refused(access, rights) && !own() => None,
                 IoAccess::Read(addr, size) => mem.master_read(addr, size),
                 IoAccess::Write(addr, size, value) => {
                     mem.master_write(addr, size, value).map(|written| written.map(|()| 0))
@@ -857,9 +864,8 @@ impl Io {
             // pages are blank, as the others' reads of those go to it.
             let in_memory = in_memory.or_else(|| {
                 let IoAccess::Read(addr, _) = access else { return None };
-                let own = matches!(asker, Asker::Master((master, _), _)
-                    if self.map.find(addr) == Some(master));
-                (own && mem.is_blank(addr)).then_some(Err(ComponentFault::BadDataAddress { addr }))
+                (own() && mem.is_blank(addr))
+                    .then_some(Err(ComponentFault::BadDataAddress { addr }))
             });
             // Memory answers beside a peripheral that stalls the bus, as when
             // the peripheral reads its memory for the answer.
@@ -932,7 +938,9 @@ impl Io {
             Err(
                 ComponentFault::BadDataAddress { addr }
                 | ComponentFault::Peripheral {
-                    fault: PeripheralFault::BadDataAddress { addr }, ..
+                    fault:
+                        PeripheralFault::BadDataAddress { addr } | PeripheralFault::Refused { addr },
+                    ..
                 },
             ) => Err(BusError { addr }),
             Err(fault) => {
@@ -1135,6 +1143,7 @@ impl Io {
                 answers: std::mem::take(&mut self.answers_to_cores),
                 reset: cx.reset_take(),
                 core_resets: cx.core_resets_take(),
+                core_settings: cx.core_settings_take(),
                 fault: self.fault.take(),
             })
         });
@@ -1473,6 +1482,8 @@ pub(super) struct AskedOfChip {
     pub(super) reset: Option<ResetRequest>,
     /// The cores to hold in reset or let out, with whether to hold.
     pub(super) core_resets: Vec<(usize, CoreReset)>,
+    /// What to change about cores, in order.
+    pub(super) core_settings: Vec<(usize, CoreSetting)>,
     /// A fault a peripheral stopped the machine with from a poll, or that
     /// a bus master's access met.
     pub(super) fault: Option<ComponentFault>,

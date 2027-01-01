@@ -2485,14 +2485,16 @@ fn an_armv8m_cores_reset_request_restarts_the_program_once_the_chip_takes_it() {
 
 /// Keeps the rights of the accesses to it, and has the first 32 bytes of the
 /// RAM refuse Non-secure accesses and code while the bit of theirs is set in
-/// what is written to [`LED`]. It answers those that are refused, with 0x55.
+/// what is written to [`LED`]. It answers those that are refused, with 0x55 or,
+/// with bit 2 set there, with a bus error. With bit 3 it is the second 32
+/// bytes.
 #[derive(Clone, Default)]
-struct BlockRegs(Arc<Mutex<Vec<(u32, Rights)>>>);
+struct BlockRegs(Arc<Mutex<Vec<(u32, Rights)>>>, bool);
 
 impl MemoryMapped for BlockRegs {
     fn read(&mut self, addr: u32, _: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         self.0.lock().unwrap().push((addr, cx.rights()));
-        Ok(0x55)
+        if self.1 { Err(PeripheralFault::Refused { addr }) } else { Ok(0x55) }
     }
 
     fn write(
@@ -2506,8 +2508,13 @@ impl MemoryMapped for BlockRegs {
         if addr == LED {
             let unless = |refuses: bool| Allowed::by(|rights| rights.secure || !refuses);
             let block = Block { data: unless(value & 1 != 0), code: unless(value & 2 != 0) };
-            let partition = Some(Partition { size: 32, blocks: vec![block] });
+            let open = Block { data: unless(false), code: unless(false) };
+            let blocks = if value & 8 != 0 { vec![open, block] } else { vec![block] };
+            let partition = Some(Partition { size: 32, blocks });
             cx.memory(MemoryRequest::Partition { addr: RAM, partition });
+            self.1 = value & 4 != 0;
+        } else if self.1 {
+            return Err(PeripheralFault::Refused { addr });
         }
         Ok(())
     }
@@ -2577,6 +2584,129 @@ fn an_access_that_a_memory_refuses_goes_to_the_peripheral_at_the_address() {
         (LED, user),
     ];
     assert_eq!(*regs.0.lock().unwrap(), expected);
+}
+
+/// Runs the instruction at the address in `r12`, which has r1 at the second 32
+/// bytes of the RAM. They answer with a bus error. Its handler keeps CFSR in
+/// r8, BFAR in r9 and the address that it returns to in r10.
+const REFUSED_ACCESSES: &[u8] = thumb_asm!(
+    cpu = "cortex-m33",
+    "
+        .word 0x20001000, main, 0, hard, 0, bus
+        .thumb_func
+    hard:
+        b .
+        .thumb_func
+    bus:
+        ldr r7, =0xE000ED28
+        ldr r8, [r7]
+        ldr r9, [r7, #16]
+        ldr r10, [sp, #24]
+        b .
+        .thumb_func
+    main:
+        ldr r0, =0xE000ED24
+        mov r1, #0x20000 // BUSFAULTENA
+        str r1, [r0]
+        ldr r0, =0x40000000
+        ldr r1, =0x20000020
+        movs r3, #13
+        str r3, [r0]
+        bx r12
+        .ltorg
+        .org 0x100
+        ldr r4, [r1]
+        b .
+        .org 0x110
+        str r4, [r1], #4
+        b .
+        .org 0x120
+        ldm r1!, {r4, r5}
+        b .
+        .org 0x130
+        stm r1!, {r4, r5}
+        b .
+        .org 0x140
+        ldrd r4, r5, [r1], #8
+        b .
+        .org 0x150
+        stmdb r1!, {r4, r5}
+        b .
+        .org 0x160
+        ldmdb r1!, {r4, r5}
+        b .
+        .org 0x170
+        ldrd r4, r5, [r1, #-4]
+        b .
+    "
+);
+
+/// The chip and what its run came to, with the instruction at `offset` of
+/// [`REFUSED_ACCESSES`] and with `r1`.
+fn refused(offset: u32, r1: u32) -> (v8m::Standalone, Result<Stop, Fault>) {
+    let (mut mcu, _) = chip_in_blocks(REFUSED_ACCESSES);
+    mcu.cpu.r[12] = FLASH + offset + 1;
+    mcu.cpu.r[5] = 7;
+    while mcu.cpu.pc & 0xFFF != offset {
+        mcu.step().unwrap();
+    }
+    mcu.cpu.r[1] = r1;
+    let result = mcu.run(1_000);
+    (mcu, result)
+}
+
+/// PRECISERR and BFARVALID in CFSR (DDI 0553B.z section D1.2.7).
+const PRECISE: u32 = 0x8200;
+
+/// 100230 0004-00 section A1.4.1: "Load and store operations that both support
+/// precise bus errors". The stacked return address is that of the instruction,
+/// whose registers stay as they were.
+#[test]
+fn an_access_that_the_chip_refuses_raises_a_precise_bus_fault() {
+    for offset in [0x100, 0x110, 0x120, 0x130, 0x140] {
+        let (mcu, result) = refused(offset, RAM + 32);
+        assert_eq!(result, Ok(Stop::Halted));
+        let [r1, r4, r5, cfsr, bfar, from] = [1, 4, 5, 8, 9, 10].map(|n| mcu.cpu.r[n]);
+        assert_eq!((cfsr, bfar, from, mcu.cpu.ipsr), (PRECISE, RAM + 32, FLASH + offset, 5));
+        assert_eq!((r1, r4, r5), (RAM + 32, 0, 7));
+    }
+}
+
+/// DDI 0553B.z section B3.27.5, R_TGGR: for a fault in a store multiple "the
+/// Base register is restored to the original value". The words before the one
+/// that is refused are stored.
+#[test]
+fn a_store_multiple_that_the_chip_refuses_half_way_keeps_its_base() {
+    let (mut mcu, result) = refused(0x150, RAM + 36);
+    assert_eq!(result, Ok(Stop::Halted));
+    assert_eq!([1, 8, 9].map(|n| mcu.cpu.r[n]), [RAM + 36, PRECISE, RAM + 32]);
+    assert_eq!(mcu.read(RAM + 28, Size::Word), Ok(0));
+}
+
+/// Some registers have their values by then, and one of them may be the base.
+#[test]
+fn a_load_of_several_registers_that_the_chip_refuses_half_way_stops_the_run() {
+    for (offset, r1) in [(0x160, RAM + 36), (0x170, RAM + 32)] {
+        let what = "a load of several registers that a bus error ends";
+        let fault = ComponentFault::Unsupported { pc: FLASH + offset, what };
+        assert_eq!(refused(offset, r1).1, Err(in_u1(fault)));
+    }
+}
+
+/// Stacking has a BusFault of its own, STKERR, that is not modelled. The stack
+/// pointer is where the chip refuses the frame.
+#[test]
+fn stacking_that_the_chip_refuses_stops_the_run() {
+    let (mut mcu, _) = chip_in_blocks(REFUSED_ACCESSES);
+    mcu.cpu.r[12] = FLASH + 0x101;
+    while mcu.cpu.pc & 0xFFF != 0x100 {
+        mcu.step().unwrap();
+    }
+    mcu.cpu.r[1] = RAM + 32;
+    mcu.cpu.set_sp(RAM + 64);
+    let fault = PeripheralFault::Refused { addr: RAM + 32 };
+    let fault = ComponentFault::Peripheral { peripheral: "BLOCKS".into(), fault };
+    assert_eq!(mcu.run(1_000), Err(in_u1(fault)));
 }
 
 /// A peripheral sees who reads it, and who fetches from it.

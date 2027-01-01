@@ -61,8 +61,12 @@ mod cfsr {
 /// Bus errors other than the core's own stop the run as
 /// [`ComponentFault::BadDataAddress`] and the like, as on ARMv6-M, rather
 /// than raise BusFaults: whether an error is precise is up to the bus
-/// (B3.2.15), and the chips' models do not say. So the faults on stacking,
-/// unstacking and the vector read are not here.
+/// (B3.2.15), and the chips' models do not say. The exception is an access of
+/// an ARMv8-M core's instruction that the chip answers with
+/// [`PeripheralFault::Refused`]. So the faults on stacking, unstacking and the
+/// vector read are not here.
+///
+/// [`PeripheralFault::Refused`]: microsim_core::PeripheralFault::Refused
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fault {
     /// UNDEFINSTR: an undefined instruction.

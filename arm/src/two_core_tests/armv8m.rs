@@ -17,6 +17,9 @@ const FORBID: u32 = 0x4000_100C;
 /// RAM first refused a word, or as [`PRIVILEGED`] if any was of privileged
 /// code.
 const REFUSED: u32 = 0x4000_1008;
+/// A register whose write has the accesses of the second core be unprivileged,
+/// if it writes 1, or be as the core makes them.
+const LEVEL: u32 = 0x4000_1010;
 const PRIVILEGED: u32 = u32::MAX;
 
 /// [`START`] and [`REFUSE`]. It answers what the RAM refuses.
@@ -51,6 +54,10 @@ impl MemoryMapped for Control {
                 let what = Some("code in the flash");
                 cx.memory(MemoryRequest::ForbidCode { addr: 0x0800_0000, what });
             }
+            LEVEL => {
+                let rights = Rights { secure: false, privileged: false };
+                cx.core_rights_set(1, (value == 1).then_some(rights));
+            }
             REFUSE => {
                 self.since = cx.cycle;
                 let block = Block {
@@ -79,7 +86,7 @@ fn chip(program: &[u8]) -> v8m::Standalone {
     builder.second_core(SecondCore { held: true, ..SecondCore::default() });
     builder.second_config(second);
     let control = Async::new(Control::default(), async |_| ());
-    let id = builder.peripheral("CONTROL", START, START + 0xF, control);
+    let id = builder.peripheral("CONTROL", START, START + 0x1F, control);
     builder.claim(id, RAM, RAM + 0xFFF);
     let mut chip = v8m::Standalone::new(builder).expect("the chip builds");
     chip.load(&elf_parse(program, EM_ARM).expect("the program is an ELF file")).expect("it fits");
@@ -127,6 +134,43 @@ fn a_core_starts_from_the_vector_table_that_a_peripheral_gives_it() {
     chip.reset(Reset::External).unwrap();
     assert_eq!([0, 1].map(|core| chip.core(core).sp()), [0x2000_1000; 2]);
     assert_eq!(chip.core(1).pc, chip.core(0).pc);
+}
+
+/// Both cores run privileged code, which the peripheral tells by what it reads
+/// as: 0x55 for that, and 0x66 for other code.
+#[test]
+fn a_peripheral_can_replace_the_rights_of_a_cores_accesses() {
+    let chip = ran(thumb_asm!(
+        cpu = "cortex-m33",
+        "
+            .word 0x20001000, first
+            .org 0x100
+            .word 0x20000800, second
+            .thumb_func
+        first:
+            ldr r0, =0x40001000
+            mov r1, #1
+            str r1, [r0, #16]
+            mov r1, #0x100
+            str r1, [r0]
+            ldr r2, [r0, #20]
+            wfi
+            .thumb_func
+        second:
+            ldr r0, =0x40001000
+            ldr r2, [r0, #20]
+            ldr r4, =0x20000000
+            str r4, [r0, #4] // the RAM refuses unprivileged code
+            str r4, [r4]
+            ldr r3, [r4]
+            mov r1, #0
+            str r1, [r0, #16]
+            ldr r5, [r0, #20]
+            wfi
+        "
+    ));
+    assert_eq!(chip.core(0).r[2], 0x55);
+    assert_eq!([2, 3, 5].map(|n| chip.core(1).r[n]), [0x66, 0x66, 0x55]);
 }
 
 /// Nothing answers at the vector table's address.

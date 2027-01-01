@@ -2436,6 +2436,52 @@ fn a_bus_masters_access_that_the_memory_refuses_goes_to_the_peripherals() {
     }
 }
 
+/// Refuses every access with a bus error, but answers for the RAM.
+#[derive(Clone)]
+struct Refusing;
+
+impl MemoryMapped for Refusing {
+    fn read(&mut self, addr: u32, _: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
+        Err(PeripheralFault::Refused { addr })
+    }
+
+    fn write(&mut self, addr: u32, _: Size, _: u32, _: &mut BusCx) -> Result<(), PeripheralFault> {
+        Err(PeripheralFault::Refused { addr })
+    }
+}
+
+impl Registers for Refusing {}
+
+#[test]
+fn a_bus_master_gets_a_bus_error_where_a_peripheral_refuses_its_access() {
+    let refusing = Async::new(Refusing, |_| async {});
+    let mut bench = Bench::with_master_and(refusing, |cx| async move {
+        note(&cx, cx.bus_read(0x20, Size::Word).await);
+        note(&cx, cx.bus_write(0x24, Size::Word, 1).await.map(|()| 0));
+    });
+    assert_eq!(bench.master_start(5), None);
+    assert_eq!(
+        bench.answers(),
+        [(Err(BusError { addr: 0x20 }), 5), (Err(BusError { addr: 0x24 }), 5)]
+    );
+}
+
+/// Without that, it would be asked for the answer to its own access.
+#[test]
+fn a_memory_refuses_nothing_of_the_peripheral_that_has_its_address() {
+    for owner in [0, 1] {
+        let mut bench = Bench::with_master(|cx| async move {
+            note(&cx, cx.bus_write_as(NONE, RAM, Size::Byte, 0x5A).await.map(|()| 0));
+            note(&cx, cx.bus_read_as(NONE, RAM, Size::Byte).await);
+        });
+        bench.mem = Box::new(Ram { secure: true, ..Ram::default() });
+        bench.io.map.claim(RAM, RAM + 0xF, bench.ids[owner]);
+        bench.master_start(5);
+        let went_to_ram = bench.answers() == [(Ok(0), 5), (Ok(0x5A), 5)];
+        assert_eq!(went_to_ram, owner == 0);
+    }
+}
+
 const READ_21: IoAccess = IoAccess::Read(0x21, Size::Word);
 
 #[test]

@@ -63,6 +63,13 @@ What changes for users of `microsim-core`.
   on which reading one is a fault. `BusCx::is_debugger` tells an access from
   outside the chip. `Layout::contents` gives a memory what the factory
   programs into it.
+- Breaking: `PeripheralFault` has the new variant `Refused`, with which a
+  peripheral answers an access with a bus error. A bus master gets a `BusError`.
+- `BusCx::core_rights_set` has the accesses of a core carry other rights than
+  its own, and `BusCx::core_lines_hide` hides interrupt lines from a core of a
+  chip with two. `Lines::without` takes lines out of a set.
+- A memory in blocks lets the accesses through that the peripheral that has its
+  address makes as a bus master.
 
 ## 0.2.0
 

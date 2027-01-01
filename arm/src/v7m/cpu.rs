@@ -527,8 +527,8 @@ impl<Io> Cx<Cpu, Io> {
     async fn complete(&self, result: Exec) -> Finished {
         let access = self.with(|cpu, _| cpu.access.take());
         let result = match (result, access) {
-            (Ok(cycles) | Err(Trap::Restart(cycles)), Some(access)) => {
-                memory::perform(self, access).await.map(|()| cycles)
+            (Ok(cycles) | Err(Trap::Restart(cycles)), Some(mut access)) => {
+                memory::perform(self, &mut access).await.map(|()| cycles)
             }
             (result, _) => result,
         };

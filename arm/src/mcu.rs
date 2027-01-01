@@ -140,6 +140,8 @@ impl Bus for InstructionBus<'_> {
         addr: u32,
         rights: &dyn Fn() -> Rights,
     ) -> Result<Answer<u16, IoRequest>, ComponentFault> {
+        let chip = self.chip;
+        let rights = &|| chip.rights(rights);
         self.mem.code_enter(addr)?;
         self.mem.fetch_check(addr, Size::Half, rights)?;
         if let Some(half) = self.mem.fetch(addr, Size::Half) {
@@ -160,6 +162,8 @@ impl Bus for InstructionBus<'_> {
         cycle: Cycles,
     ) -> Result<Answer<u32, IoRequest>, ComponentFault> {
         self.mem.access_check(addr, size, false)?;
+        let chip = self.chip;
+        let rights = &|| chip.rights(rights);
         let access = IoAccess::Read(addr, size);
         let at = self.start + u64::from(cycle);
         if self.mem.refuses(addr, size, rights) {
@@ -186,6 +190,8 @@ impl Bus for InstructionBus<'_> {
         cycle: Cycles,
     ) -> Result<Answer<(), IoRequest>, ComponentFault> {
         self.mem.access_check(addr, size, true)?;
+        let chip = self.chip;
+        let rights = &|| chip.rights(rights);
         let access = IoAccess::Write(addr, size, value);
         // The write takes effect at the edge that ends its cycle.
         let edge = self.start + u64::from(cycle) + 1;

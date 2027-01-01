@@ -1,12 +1,15 @@
 //! How a step ends, and what interrupts the program: faults and lockup, SVC,
 //! interrupts and sleep (DDI 0553B.z chapter B3).
 
+use microsim_core::PeripheralFault;
+
 use super::{Cpu, Exec, Masks, Sleep, Slow, StateMasks, Target, Transition, Trap};
 use crate::ComponentFault;
 use crate::deep_sleep::{DEEP_SLEEP, DeepSleep, UNMODELLED};
 use crate::faults::Fault;
 use crate::nvic::exception;
 use crate::step::{Cx, Finished};
+use crate::thumb2::memory::Access;
 use crate::thumb2::{fetch, memory};
 
 /// The bits of an EXC_RETURN value (DDI 0553B.z section D1.2.96).
@@ -79,9 +82,12 @@ impl<Io> Cx<Cpu, Io> {
     async fn complete(&self, result: Exec) -> Finished {
         let access = self.with(|cpu, _| cpu.access.take());
         let result = match (result, access) {
-            (Ok(cycles) | Err(Trap::Restart(cycles)), Some(access)) => {
-                match memory::perform(self, access).await {
+            (Ok(cycles) | Err(Trap::Restart(cycles)), Some(mut access)) => {
+                match memory::perform(self, &mut access).await {
                     Ok(()) => self.with(|cpu, _| cpu.check_loaded_sp()).map(|()| cycles),
+                    Err(Trap::Fault(fault)) => {
+                        Err(self.with(|cpu, _| cpu.bus_error(fault, &access)))
+                    }
                     Err(trap) => Err(trap),
                 }
             }
@@ -142,6 +148,30 @@ impl Cpu {
     }
 
     // ---- faults and SVC ----
+
+    /// What `fault` comes to, which the chip answered a word of an
+    /// instruction's `access` with.
+    ///
+    /// One that the hardware refuses with a bus error raises a BusFault:
+    /// PRECISERR, with the address in BFAR (DDI 0553B.z section D1.2.7). The
+    /// Cortex-M33 has "Load and store operations that both support precise bus
+    /// errors" (100230 0004-00 section A1.4.1).
+    fn bus_error(&self, fault: ComponentFault, access: &Access) -> Trap {
+        match fault {
+            ComponentFault::Peripheral { fault: PeripheralFault::Refused { addr }, .. }
+                if !matches!(access, Access::Preserve { .. }) =>
+            {
+                // The registers in the list are restored if they are the base
+                // (section B3.27.5, R_TGGR), which is not modelled.
+                if access.has_loaded() {
+                    let what = "a load of several registers that a bus error ends";
+                    return ComponentFault::Unsupported { pc: self.at, what }.into();
+                }
+                Trap::Raise(Fault::PreciseBusError(addr), "a bus error")
+            }
+            fault => Trap::Fault(fault),
+        }
+    }
 
     /// The exception that handles `fault` (DDI 0553B.z section E2.1.78,
     /// CreateException()). Stops the run where that is a HardFault that

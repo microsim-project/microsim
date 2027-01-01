@@ -71,6 +71,8 @@ What changes for users of `microsim-arm`.
   RP2040 and the LPC55S69 have.
   SEV wakes the other core from WFE, and each core sees what the other has done
   up to its own cycle, also in the middle of an LDM or STM.
+- A load or a store on an ARMv8-M core that a peripheral answers with
+  `PeripheralFault::Refused` raises a precise BusFault.
 
 ## 0.2.0
 

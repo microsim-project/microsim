@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 
+use microsim_core::Lines;
 use microsim_core::chip::{SecondCore, SharedState, Standalone};
 use microsim_core::fault::{ComponentFault, Fault, PeripheralFault};
 use microsim_core::peripheral::task::{Async, Cx, Registers};
@@ -42,6 +43,10 @@ const BRIEF: u32 = DEV + 0x24;
 /// The other peripheral, which only has [`SLOW`]'s register.
 const OTHER: u32 = 0x4000_1000;
 const OTHER_SLOW: u32 = OTHER + 0x4;
+
+/// Registers whose writes hide line 1 from core 1, and nothing.
+const HIDE: u32 = DEV + 0x30;
+const SHOW: u32 = DEV + 0x34;
 
 const SLOW_DELAY: u64 = 10;
 const HALT_CYCLES: u64 = 4;
@@ -83,6 +88,8 @@ impl MemoryMapped for Dev {
             RELEASE => cx.core_reset(1, false),
             RELEASE_WITH => cx.core_release_with(1, TABLE),
             RELEASE_WITHOUT => cx.core_release_with(1, toy::NO_TABLE),
+            HIDE => cx.core_lines_hide(1, Lines::line(1)),
+            SHOW => cx.core_lines_hide(1, Lines::NONE),
             COUNT => self.count += 1,
             SEND => cx.event_send(),
             REQUEST => self.irq = Some((cx.cycle, 1)),
@@ -293,6 +300,28 @@ fn a_core_has_lines_that_the_other_does_not_share() {
     let mut chip = chip(&[Op::Spin(1)], second, Some((10, 1 << 43 | 0b11)));
     run_out(&mut chip);
     assert_eq!(done(&chip), [[(10, Done::Spun(0b11))], [(10, Done::Spun(0b1010))]]);
+}
+
+/// The first core sees both lines, and the second the one that is not hidden.
+/// Hiding holds through a reset.
+#[test]
+fn a_line_hidden_from_a_core_is_not_requested_from_it() {
+    let first = [Op::Write(HIDE), Op::Spin(1)];
+    let mut chip = chip(&first, running(&[Op::Spin(1)]), Some((10, 0b11)));
+    run_out(&mut chip);
+    assert_eq!(done(&chip), [[(10, Done::Spun(0b11))], [(10, Done::Spun(0b01))]]);
+    chip.reset(Reset::External).expect("the chip resets");
+    run_out(&mut chip);
+    assert_eq!(chip.core(1).done.last().map(|&(_, done)| done), Some(Done::Spun(0b01)));
+}
+
+/// The second core idles as line 1 is requested from cycle 5 on.
+#[test]
+fn a_line_that_is_hidden_no_more_wakes_an_idle_core() {
+    let first = [Op::Write(HIDE), Op::Run(20), Op::Write(SHOW), Op::Run(20)];
+    let mut chip = chip(&first, running(&[Op::Spin(1)]), Some((5, 0b10)));
+    run_out(&mut chip);
+    assert_eq!(chip.core(1).done, [(22, Done::Spun(0b10))]);
 }
 
 #[test]

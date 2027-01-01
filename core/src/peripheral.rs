@@ -125,6 +125,8 @@ struct Asked {
     frequency: Option<ClockChange>,
     /// The cores to hold in reset or let out, by number, with whether to hold.
     core_resets: Vec<(usize, CoreReset)>,
+    /// What to change about cores, by number, in order.
+    core_settings: Vec<(usize, CoreSetting)>,
     answer: Option<Result<u32, PeripheralFault>>,
     reset: Option<ResetRequest>,
     /// See [`BusCx::peripheral_reset`].
@@ -142,6 +144,15 @@ pub(crate) enum CoreReset {
     Release,
     /// Let it out, to start as the vector table at this address says.
     ReleaseWith(u32),
+}
+
+/// What the chip around one of its cores makes of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CoreSetting {
+    /// See [`BusCx::core_rights_set`].
+    Rights(Option<Rights>),
+    /// See [`BusCx::core_lines_hide`].
+    Hidden(Lines),
 }
 
 /// Who makes an access.
@@ -209,7 +220,8 @@ pub enum MemoryRequest {
     /// of the core's that is refused is a fault.
     ///
     /// The reads and writes of a test are let through, and what the peripheral
-    /// that programs the memory asks for by a [`MemoryRequest`].
+    /// that programs the memory asks for by a [`MemoryRequest`]. So are the
+    /// accesses that the peripheral that has the address makes as a bus master.
     Partition { addr: u32, partition: Option<Partition> },
     /// Have the core's fetches from the memory at this address fault with
     /// `what`, for a memory that must not run code for now. `None` lets the
@@ -302,8 +314,8 @@ pub enum WaitFor {
 }
 
 /// An access by a bus master to an address that neither memory nor a
-/// peripheral has, as hardware answers it: a DMA, for one, sets an error
-/// flag.
+/// peripheral has, or that is refused with [`PeripheralFault::Refused`], as
+/// hardware answers it: a DMA, for one, sets an error flag.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BusError {
     pub addr: u32,
@@ -932,6 +944,34 @@ impl<'a> BusCx<'a> {
     /// The cores to hold in reset or let out, in order.
     pub(crate) fn core_resets_take(&mut self) -> Vec<(usize, CoreReset)> {
         self.asked_take(|asked| &mut asked.core_resets)
+    }
+
+    /// Have every access of `core` from now on carry `rights`, whatever the
+    /// core says of it, as a chip does that sets the level of a core without
+    /// the Security Extension. `None` has the core's own again.
+    ///
+    /// It holds through a reset of the chip. A peripheral whose register this
+    /// follows sets it again in [`Peripheral::reset`].
+    ///
+    /// Only an ARM core's accesses have rights that this replaces.
+    pub fn core_rights_set(&mut self, core: usize, rights: Option<Rights>) {
+        self.asked().core_settings.push((core, CoreSetting::Rights(rights)));
+    }
+
+    /// Hide `lines` from `core`, in place of those hidden before, as a chip
+    /// does that masks interrupts between a peripheral and a core. The lines
+    /// are those that the core sees, and so after what
+    /// [`SecondCore`](crate::chip::SecondCore) makes of them.
+    ///
+    /// Only for a chip with two cores. It holds through a reset of the chip, as
+    /// with [`BusCx::core_rights_set`].
+    pub fn core_lines_hide(&mut self, core: usize, lines: Lines) {
+        self.asked().core_settings.push((core, CoreSetting::Hidden(lines)));
+    }
+
+    /// What to change about cores, in order.
+    pub(crate) fn core_settings_take(&mut self) -> Vec<(usize, CoreSetting)> {
+        self.asked_take(|asked| &mut asked.core_settings)
     }
 
     /// Leave this access unanswered for now, as a peripheral that stalls

@@ -102,6 +102,15 @@ impl BitOr for Lines {
     }
 }
 
+impl Lines {
+    /// These lines without those of `others`.
+    pub const fn without(self, others: Lines) -> Lines {
+        let [a, b, c, d] = self.0;
+        let [e, f, g, h] = others.0;
+        Lines([a & !e, b & !f, c & !g, d & !h])
+    }
+}
+
 impl BitOrAssign for Lines {
     fn bitor_assign(&mut self, other: Lines) {
         *self = *self | other;
@@ -123,6 +132,13 @@ impl fmt::Debug for Lines {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lines_without_others_keep_the_rest() {
+        let set: Lines = [1, 70, 130, 255].into_iter().collect();
+        let others = [2, 70, 255].into_iter().collect();
+        assert_eq!(set.without(others), [1, 130].into_iter().collect());
+    }
 
     #[test]
     fn a_line_is_in_the_word_of_its_number() {
