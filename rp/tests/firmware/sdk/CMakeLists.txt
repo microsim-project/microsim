@@ -29,6 +29,9 @@ target_link_libraries(keys pico_stdlib tinyusb_host)
 add_executable(reboot reboot.c)
 target_link_libraries(reboot pico_stdlib hardware_watchdog)
 
+add_executable(frequencies frequencies.c)
+target_link_libraries(frequencies pico_stdlib hardware_clocks)
+
 # No debugging information, which has the paths of the machine that built it.
 target_link_options(divide PRIVATE -Wl,--strip-debug)
 target_link_options(shout PRIVATE -Wl,--strip-debug)
@@ -36,3 +39,4 @@ target_link_options(measure PRIVATE -Wl,--strip-debug)
 target_link_options(launch PRIVATE -Wl,--strip-debug)
 target_link_options(keys PRIVATE -Wl,--strip-debug)
 target_link_options(reboot PRIVATE -Wl,--strip-debug)
+target_link_options(frequencies PRIVATE -Wl,--strip-debug)

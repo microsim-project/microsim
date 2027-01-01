@@ -31,6 +31,8 @@ What changes for users of `microsim-rp`.
   modelled with their interrupts, and the power-on state machine's FRCE_OFF
   resets core 1 alone. `Mcu::core` gives a core by its number, and `cpu` is core
   0. Breaking for a boot ROM of your own, which now runs on both cores.
+- Models the frequency counter of both chips, which the Pico SDK's
+  `frequency_count_khz` uses. It was a fault.
 - RP2040: the two cores do not slow each other down at the memories, as they do
   on the chip when both access the same bank.
 - RP2040: a core can go to deep sleep, with SLEEPDEEP set. It was a fault.

@@ -47,7 +47,7 @@ const NAMES: [&str; 3] = ["GPIN0", "GPIN1", "XIN"];
 
 /// The number of GPIN0's wait among the clocks block's, after those of the four
 /// clock outputs.
-const WAITS: u64 = 4;
+pub(super) const WAITS: u64 = 4;
 
 pub(super) const NO_CLOCK: &str = "a clock generator that runs from a pin without a clock";
 pub(super) const NOT_WHOLE: &str = "a clock on a pin that is not a whole number of hertz";
@@ -58,7 +58,7 @@ pub(crate) fn of_gpio(pin: usize) -> Option<usize> {
 }
 
 /// The net of the clock input `index`, if the pin has a model.
-fn net(index: usize, shared: &Shared) -> Option<NetId> {
+pub(super) fn net(index: usize, shared: &Shared) -> Option<NetId> {
     match index {
         XIN => Some(shared.crystal.input),
         _ => shared.bank0.get(GPIOS[index]).map(|pad| pad.net),
@@ -81,7 +81,11 @@ pub(crate) fn on_xin(shared: &Shared, nets: &Nets) -> Result<ExternalClock, &'st
 
 /// The clock on the input `index`, or why there is none that the chip can run
 /// from.
-fn find(index: usize, shared: &Shared, nets: &Nets) -> Result<ExternalClock, &'static str> {
+pub(super) fn find(
+    index: usize,
+    shared: &Shared,
+    nets: &Nets,
+) -> Result<ExternalClock, &'static str> {
     if index == XIN {
         return on_xin(shared, nets);
     }

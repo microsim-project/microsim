@@ -39,6 +39,8 @@
 //! of every generator, and one on XIN stands in for the crystal oscillator's:
 //! see [`inputs`].
 //!
+//! The frequency counter measures any of these clocks: see [`counter`].
+//!
 //! Not modelled, and faults: a source that gives no clock, a `clk_sys` above
 //! the 133 MHz that the RP2040 is made for or the RP2350's 150 MHz, a
 //! fractional divisor, a change of an auxiliary source while it is selected or
@@ -50,12 +52,14 @@
 // SELECTED "may briefly show all-0s" (table 223). The datasheet does not
 // say for how long. The model switches at once.
 
+mod counter;
 pub(crate) mod inputs;
 pub(crate) mod outputs;
 pub(crate) mod variant;
 
 use std::task::Waker;
 
+use counter::Counter;
 use microsim_core::Finding;
 use microsim_core::chip::{DomainId, OscillatorSource};
 use microsim_core::peripheral::task::Cx;
@@ -165,6 +169,11 @@ impl Rate {
         Rate { divider: self.divider * divider, even, on_pin, ..self }
     }
 
+    /// Whether it is the same clock as `other`, as far as its edges are known.
+    fn is(self, other: Rate) -> bool {
+        (self.hz, self.divider, self.on_pin) == (other.hz, other.divider, other.on_pin)
+    }
+
     /// The frequency in hertz, rounded down.
     fn hz(self) -> u64 {
         self.hz / self.divider
@@ -249,6 +258,11 @@ pub(crate) enum Pll {
 
 /// Why nothing can run from the crystal oscillator.
 pub(crate) const UNSTABLE: &str = "a clock from a crystal oscillator that is not stable";
+
+/// Why nothing can run from a PLL that is off, or whose post dividers are, and
+/// from a generator without ENABLE.
+const NO_OUTPUT: &str = "a clock from a PLL that has no output";
+const DISABLED: &str = "a clock from a generator that is disabled";
 
 /// The crystal oscillator, while it is enabled.
 #[derive(Clone, Copy)]
@@ -411,7 +425,7 @@ impl Tree {
         let own = |hz| Ok(Rate { hz, divider: 1, even: true, on_pin: None });
         let pll = |index: usize| match self.plls[index] {
             Pll::Out(hz) => own(hz),
-            _ => Err("a clock from a PLL that has no output"),
+            _ => Err(NO_OUTPUT),
         };
         match source {
             Source::Sys => self.sys_rate(now),
@@ -457,7 +471,7 @@ impl Tree {
     /// [`OUTPUTS`], or why it gives none.
     fn generator_rate(&self, index: usize, now: Time) -> Result<Rate, &'static str> {
         if self.ctrl[index] & ENABLE == 0 {
-            return Err("a clock from a generator that is disabled");
+            return Err(DISABLED);
         }
         let rate = self.rate(self.aux(index)?, now)?;
         Ok(rate.divided_by(self.divisor(index), false))
@@ -807,6 +821,7 @@ pub(crate) async fn peri_watch<B: Block>(
 pub(crate) struct Clocks {
     variant: &'static Variant,
     resus_timeout: u32,
+    counter: Counter,
     outputs: [Output; 4],
     /// The chip's waker, for an output that waits for the end of a high half,
     /// and for a clock on a pin that changes.
@@ -824,7 +839,13 @@ impl Clocks {
     /// its outputs on `wires`.
     pub(crate) fn new(variant: &'static Variant, wires: [Wire; 4]) -> Clocks {
         let outputs = std::array::from_fn(|index| Output::new(index, wires[index]));
-        Clocks { variant, resus_timeout: RESUS_TIMEOUT, outputs, waker: None }
+        Clocks {
+            variant,
+            resus_timeout: RESUS_TIMEOUT,
+            counter: Counter::new(),
+            outputs,
+            waker: None,
+        }
     }
 
     /// Write a register of the generator `index`.
@@ -873,6 +894,11 @@ impl Block for Clocks {
                 _ => 1,
             });
         }
+        if let Some(register) = offset.checked_sub(self.variant.counter)
+            && let Some(value) = self.counter.read(register, cx.clock.time_of_edge(cx.cycle))
+        {
+            return value;
+        }
         match offset {
             CLK_REF_CTRL => Ok(tree.ref_ctrl),
             CLK_REF_DIV => Ok(tree.ref_div),
@@ -902,6 +928,12 @@ impl Block for Clocks {
         };
         if let Some((index, register)) = self.variant.generator(offset) {
             return Clocks::generator_write(index, register, value, cx);
+        }
+        if let Some(register) = offset.checked_sub(self.variant.counter) {
+            let (sources, waker) = (self.variant.counted, self.waker.as_ref());
+            if let Some(written) = self.counter.write(register, value, sources, waker, cx) {
+                return written;
+            }
         }
         let tree = cx.shared::<Shared>().clocks;
         match offset {
@@ -953,6 +985,7 @@ impl Block for Clocks {
     /// with the chip.
     fn chip_reset(&mut self, _: Reset, cx: &mut BusCx) {
         self.resus_timeout = RESUS_TIMEOUT;
+        self.counter = Counter::new();
         for output in &mut self.outputs {
             output.reset(cx);
         }
@@ -963,6 +996,7 @@ impl Block for Clocks {
     /// waits is low.
     fn poll(&mut self, cx: &mut BusCx) {
         inputs::follow(self.waker.as_ref(), cx);
+        self.counter.follow(self.waker.as_ref(), cx);
         let tree = &cx.shared::<Shared>().clocks;
         if !tree.has_outputs() && self.outputs.iter().all(Output::is_off) {
             return;

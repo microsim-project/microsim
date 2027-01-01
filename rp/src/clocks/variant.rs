@@ -35,6 +35,11 @@ pub(crate) struct Variant {
     /// follows.
     pub(super) resus_ctrl: u32,
     pub(super) wake_en0: u32,
+    /// The offset of FC0_REF_KHZ, which the frequency counter's other registers
+    /// follow.
+    pub(super) counter: u32,
+    /// What the frequency counter can count, from an SRC of 1 on.
+    pub(super) counted: &'static [Source],
     /// The clock enables of WAKE_EN1. The other bits are reserved. WAKE_EN0 has
     /// 32 of them.
     pub(super) wake_en1_clocks: u32,
@@ -134,6 +139,23 @@ pub(crate) static RP2040: Variant = {
         enabled: 0,
         resus_ctrl: 0x078,
         wake_en0: 0x0A0,
+        counter: 0x080,
+        // Table 245. The fourth is the ring oscillator's phase-shifted output.
+        counted: &[
+            PllSys,
+            PllUsb,
+            Rosc,
+            Rosc,
+            Xosc,
+            Pin(0),
+            Pin(1),
+            Ref,
+            Sys,
+            Clock(0),
+            Clock(1),
+            Clock(2),
+            Clock(3),
+        ],
         wake_en1_clocks: 0x0000_7FFF,
         tick_outlasts_watchdog: true,
     }
@@ -170,6 +192,14 @@ const RP2040_REGISTERS: &[Modelled] = &[
     Modelled { name: "CLK_RTC_DIV", offset: 0x070, reset: Some(1 << 8) },
     Modelled { name: "CLK_RTC_SELECTED", offset: 0x074, reset: Some(1) },
     Modelled { name: "CLK_SYS_RESUS_CTRL", offset: 0x078, reset: Some(0xFF) },
+    Modelled { name: "FC0_REF_KHZ", offset: 0x080, reset: Some(0) },
+    Modelled { name: "FC0_MIN_KHZ", offset: 0x084, reset: Some(0) },
+    Modelled { name: "FC0_MAX_KHZ", offset: 0x088, reset: Some(0x01FF_FFFF) },
+    Modelled { name: "FC0_DELAY", offset: 0x08C, reset: Some(1) },
+    Modelled { name: "FC0_INTERVAL", offset: 0x090, reset: Some(8) },
+    Modelled { name: "FC0_SRC", offset: 0x094, reset: Some(0) },
+    Modelled { name: "FC0_STATUS", offset: 0x098, reset: Some(0) },
+    Modelled { name: "FC0_RESULT", offset: 0x09C, reset: Some(0) },
     // Every clock is enabled (section 2.15.3.5).
     Modelled { name: "WAKE_EN0", offset: 0x0A0, reset: Some(0xFFFF_FFFF) },
     Modelled { name: "WAKE_EN1", offset: 0x0A4, reset: Some(0x0000_7FFF) },
@@ -237,6 +267,26 @@ pub(crate) static RP2350: Variant = {
         enabled: 1 << 28,
         resus_ctrl: 0x084,
         wake_en0: 0x0AC,
+        counter: 0x08C,
+        // Table 616. The fourth is the ring oscillator's phase-shifted output.
+        counted: &[
+            PllSys,
+            PllUsb,
+            Rosc,
+            Rosc,
+            Xosc,
+            Pin(0),
+            Pin(1),
+            Ref,
+            Sys,
+            Clock(0),
+            Clock(1),
+            Clock(2),
+            Clock(3),
+            Lposc,
+            TEST,
+            TEST,
+        ],
         wake_en1_clocks: 0x7FFF_FFFF,
         tick_outlasts_watchdog: false,
     }
@@ -276,6 +326,14 @@ const RP2350_REGISTERS: &[Modelled] = &[
     Modelled { name: "CLK_ADC_DIV", offset: 0x070, reset: Some(1 << 16) },
     Modelled { name: "CLK_ADC_SELECTED", offset: 0x074, reset: Some(1) },
     Modelled { name: "CLK_SYS_RESUS_CTRL", offset: 0x084, reset: Some(0xFF) },
+    Modelled { name: "FC0_REF_KHZ", offset: 0x08C, reset: Some(0) },
+    Modelled { name: "FC0_MIN_KHZ", offset: 0x090, reset: Some(0) },
+    Modelled { name: "FC0_MAX_KHZ", offset: 0x094, reset: Some(0x01FF_FFFF) },
+    Modelled { name: "FC0_DELAY", offset: 0x098, reset: Some(1) },
+    Modelled { name: "FC0_INTERVAL", offset: 0x09C, reset: Some(8) },
+    Modelled { name: "FC0_SRC", offset: 0x0A0, reset: Some(0) },
+    Modelled { name: "FC0_STATUS", offset: 0x0A4, reset: Some(0) },
+    Modelled { name: "FC0_RESULT", offset: 0x0A8, reset: Some(0) },
     Modelled { name: "WAKE_EN0", offset: 0x0AC, reset: Some(0xFFFF_FFFF) },
     Modelled { name: "WAKE_EN1", offset: 0x0B0, reset: Some(0x7FFF_FFFF) },
 ];

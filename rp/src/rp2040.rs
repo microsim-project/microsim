@@ -1129,12 +1129,12 @@ mod tests {
     fn touching_a_peripheral_stops_the_run_and_names_the_register() {
         let mut chip = Standalone::new(config(&rom())).unwrap();
         assert_eq!(
-            chip.write(0x4000_8098, Size::Word, 0),
-            Err(no_model("CLOCKS", Some("FC0_STATUS"), 0x98))
+            chip.write(0x4001_8000, Size::Word, 0),
+            Err(no_model("IO_QSPI", Some("GPIO_QSPI_SCLK_STATUS"), 0))
         );
         assert_eq!(
-            chip.read(0x4000_8098, Size::Word).unwrap_err().to_string(),
-            "U1 (RP2040): CLOCKS: FC0_STATUS is not modelled yet"
+            chip.read(0x1800_000C, Size::Word).unwrap_err().to_string(),
+            "U1 (RP2040): XIP_SSI: MWCR is not modelled yet"
         );
     }
 
@@ -1151,8 +1151,8 @@ mod tests {
         assert_eq!(chip.read(0x4000_CFFC, Size::Word), Err(no_model("RESETS", None, 0xFFC)));
         for alias in [0x1000, 0x2000, 0x3000] {
             assert_eq!(
-                chip.write(0x4000_8098 + alias, Size::Word, 1),
-                Err(no_model("CLOCKS", Some("FC0_STATUS"), alias + 0x98))
+                chip.write(0x4001_8000 + alias, Size::Word, 1),
+                Err(no_model("IO_QSPI", Some("GPIO_QSPI_SCLK_STATUS"), alias))
             );
             assert_eq!(
                 chip.write(0x1800_000C + alias, Size::Word, 1),

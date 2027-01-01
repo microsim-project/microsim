@@ -31,6 +31,11 @@ const CLK_HSTX_CTRL: u32 = CLOCKS + 0x54;
 const CLK_HSTX_DIV: u32 = CLOCKS + 0x58;
 const CLK_USB_DIV: u32 = CLOCKS + 0x64;
 const CLK_ADC_DIV: u32 = CLOCKS + 0x70;
+const FC0_REF_KHZ: u32 = CLOCKS + 0x8C;
+const FC0_INTERVAL: u32 = CLOCKS + 0x9C;
+const FC0_SRC: u32 = CLOCKS + 0xA0;
+const FC0_STATUS: u32 = CLOCKS + 0xA4;
+const FC0_RESULT: u32 = CLOCKS + 0xA8;
 const WAKE_EN0: u32 = CLOCKS + 0xAC;
 const WAKE_EN1: u32 = CLOCKS + 0xB0;
 const ENABLE: u32 = 1 << 11;
@@ -512,6 +517,36 @@ fn a_clock_source_without_a_description_stops_the_run() {
     let stopped = unmodelled(chip().write(CLK_GPOUT0_CTRL, Word, ENABLE | 4 << 5));
     let what = "a clock source that the datasheet only names";
     assert_eq!(stopped, ("CLOCKS".into(), what));
+}
+
+/// Table 616 has the clock of each value of FC0_SRC, and table 618 the result,
+/// with KHZ from bit 5 on. Table 617: bit 4 of FC0_STATUS is DONE, and bit 0
+/// PASS. Over an interval of 2 ms, an edge is 0.5 kHz.
+///
+/// 15 and 16 are otp_clk2fc and pll_usb_clksrc_primary_dft, of which the
+/// datasheet has only the names.
+#[test]
+fn the_frequency_counter_counts_the_chips_clocks() {
+    let mut mcu = chip();
+    xosc_start(&mut mcu, 0xAA0);
+    pll_start(&mut mcu, 125, [5, 2]);
+    write_all(&mut mcu, &[(CLK_REF_CTRL, 2), (FC0_REF_KHZ, 12_000), (FC0_INTERVAL, 11)]);
+    write_all(&mut mcu, &[(CLK_HSTX_CTRL, ENABLE | 1 << 5)]);
+    for (src, hz) in
+        [(1, 150_000_000), (3, 11_000_000), (5, 12_000_000), (8, 12_000_000), (9, 11_000_000)]
+            .into_iter()
+            .chain([(13, 150_000_000), (14, 32_500)])
+    {
+        write_all(&mut mcu, &[(FC0_SRC, src)]);
+        let start = mcu.now();
+        mcu.advance_to(start + Time::from_us(2_001)).unwrap();
+        assert_eq!(read(&mut mcu, FC0_STATUS), 1 << 4 | 1, "{src}");
+        assert_eq!(read(&mut mcu, FC0_RESULT), hz / 125 * 4, "{src}");
+    }
+    for src in [15, 16] {
+        let what = "a clock source that the datasheet only names";
+        assert_eq!(unmodelled(mcu.write(FC0_SRC, Word, src)), ("CLOCKS".into(), what));
+    }
 }
 
 /// Tables 619 and 620: 32 and 31 clocks, all of them enabled after reset.

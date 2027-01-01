@@ -7,6 +7,7 @@
 
 use microsim_asm::thumb_asm;
 use microsim_core::chip::oscillator;
+use microsim_core::param::Param;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::net::{Crystal, Drive, Electrical, Level, NetId, Rails};
 use microsim_core::sim::{Sim, Stop, Time};
@@ -652,6 +653,37 @@ fn firmware_written_with_the_pico_sdk_measures_voltages_and_the_temperature() {
     let session = bench.spawn(|_| async move { adapter.bytes_receive(length).await });
     chip.sim.advance_to(Time::from_ms(50)).unwrap();
     let printed = chip.sim.result_take(&session).expect("the firmware printed its results");
+    assert_eq!(String::from_utf8(printed).unwrap(), expected);
+}
+
+/// Firmware written with the Pico SDK, unchanged, measures the chip's clocks
+/// with `frequency_count_khz`, and prints them in kHz.
+///
+/// The firmware is `firmware/sdk/frequencies.c`. RP2040-datasheet build
+/// 4c5ccacb2c2f table 245 has the sources: none, the two PLLs, the ring
+/// oscillator and its phase-shifted output, the crystal oscillator, clk_ref,
+/// clk_sys, clk_peri, clk_usb, clk_adc and clk_rtc. The SDK has clk_sys at 125
+/// MHz, and clk_rtc at 48 MHz over 1024.
+#[test]
+#[ignore = "needs the RP2040's boot ROM"]
+fn firmware_written_with_the_pico_sdk_measures_its_clocks() {
+    let mut sim = Sim::new();
+    let rails = sim.supply_add("VCC", "GND", 3.3);
+    let config = Config::new(device(), &boot_rom()).param("fROSC", Param::Typical).unwrap();
+    let image = flash_image(include_bytes!("firmware/frequencies.elf"));
+    let mut chip = pico_of(config, sim, &image, &[], None, rails);
+    let khz = [0, 125_000, 48_000, 6_500, 6_500, 12_000, 12_000, 125_000, 125_000];
+    let khz = khz.into_iter().chain([48_000, 48_000, 46]);
+    let expected: String = khz.map(|khz| format!("{khz}\r\n")).collect();
+    let (tx, rx) = (chip.pad("GPIO0").unwrap(), chip.pad("GPIO1").unwrap());
+    let adapter = chip.sim.component_add("adapter", None);
+    chip.sim.rails_set(adapter, chip.rails);
+    let mut adapter = SerialPort::new(&mut chip.sim.build(adapter), rx, tx, 115_200);
+    let mut bench = chip.sim.component_build("bench", None).on(chip.rails);
+    let length = expected.len();
+    let session = bench.spawn(|_| async move { adapter.bytes_receive(length).await });
+    chip.sim.advance_to(Time::from_ms(60)).unwrap();
+    let printed = chip.sim.result_take(&session).expect("the firmware printed its clocks");
     assert_eq!(String::from_utf8(printed).unwrap(), expected);
 }
 
