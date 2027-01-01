@@ -39,3 +39,6 @@
 	path = vendor/mcuxsdk-core
 	url = https://github.com/nxp-mcuxpresso/mcuxsdk-core
 	shallow = true
+[submodule "vendor/solo2"]
+	path = vendor/solo2
+	url = https://github.com/solokeys/solo2
