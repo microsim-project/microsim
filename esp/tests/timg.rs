@@ -358,3 +358,12 @@ fn a_clock_that_does_not_run_is_a_timeout() {
     assert_eq!(mcu.get(TIMG0 + RTCCALICFG2) & 1, 1);
     assert_eq!(mcu.get(TIMG0 + RTCCALICFG) >> 15 & 1, 0);
 }
+
+/// ESP-IDF sets one of its bits as a bit field, which reads it first. Were it
+/// anything but 0, that would clear the other interrupt.
+#[test]
+fn the_register_that_clears_interrupts_reads_as_zero() {
+    let mut mcu = idle();
+    mcu.set(TIMG0 + INT_CLR, 3);
+    assert_eq!(mcu.get(TIMG0 + INT_CLR), 0);
+}

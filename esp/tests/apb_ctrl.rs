@@ -47,3 +47,25 @@ fn the_other_registers_of_apb_ctrl_are_a_fault() {
     assert_refuses(idle().try_get(APB_CTRL + 0x04), "TICK_CONF");
     assert_refuses(idle().try_set(APB_CTRL + 0x20, 1), "EXT_MEM_PMS_LOCK");
 }
+
+/// Only ESP-IDF has their bits, such as `SYSTEM_WIFI_CLK_RNG_EN`, and sets and
+/// clears them as it starts.
+#[test]
+fn the_clocks_and_resets_of_the_radio_keep_what_is_written() {
+    let mut mcu = idle();
+    for register in [APB_CTRL + 0x14, APB_CTRL + 0x18] {
+        mcu.set(register, 0x1234_5678);
+        assert_eq!(mcu.get(register), 0x1234_5678);
+    }
+}
+
+#[test]
+fn the_random_number_generator_needs_its_clock() {
+    const WIFI_CLK_EN: u32 = APB_CTRL + 0x14;
+    let mut mcu = idle();
+    let enables = mcu.get(WIFI_CLK_EN);
+    assert_eq!(enables >> 15 & 1, 1);
+    mcu.set(WIFI_CLK_EN, enables & !(1 << 15));
+    let what = "the random number generator without its clock";
+    assert_refuses(mcu.try_get(APB_CTRL + 0xB0), what);
+}

@@ -198,3 +198,15 @@ fn a_program_speeds_itself_up() {
     assert_eq!(period.as_ps() % 25_000, 0);
     assert_runs_at(&mut mcu, 40_000_000);
 }
+
+/// ESP-IDF v5.5.2 writes the registers of the PLL once more as its app starts,
+/// with ANA_CONFIG left as the boot ROM has it after another block.
+#[test]
+fn a_write_to_a_block_that_is_off_may_change_nothing() {
+    let mut mcu = idle();
+    pll_set(&mut mcu, 480);
+    mcu.set(ANA_I2C + 0x44, 0x3FF << 8);
+    ana_write(&mut mcu, 0x66, 4, 0x6B);
+    let what = "that ANA_CONFIG has off";
+    assert_refuses(mcu.try_set(ANA_I2C, 1 << 24 | 0x69 << 16 | 4 << 8 | 0x66), what);
+}

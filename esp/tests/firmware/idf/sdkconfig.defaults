@@ -1,0 +1,4 @@
+# 2 MB of the flash are enough, whichever the board has.
+CONFIG_IDF_TARGET="esp32c3"
+CONFIG_ESPTOOLPY_FLASHSIZE_2MB=y
+CONFIG_APP_REPRODUCIBLE_BUILD=y

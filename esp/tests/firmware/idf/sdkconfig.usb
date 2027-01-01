@@ -1,0 +1,2 @@
+# The console is the serial port over USB.
+CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y

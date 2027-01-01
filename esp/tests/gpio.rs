@@ -396,8 +396,18 @@ fn what_a_pin_cannot_do_yet_is_a_fault() {
         let text = idle().try_set(register, value).unwrap_err().to_string();
         assert!(text.contains(expected), "{text}");
     }
-    let text = idle().try_get(OUT_W1TS).unwrap_err().to_string();
-    assert!(text.contains("a read of a write-only register"), "{text}");
+}
+
+/// ESP-IDF 5.5 sets a bit of them as a bit field, which reads them first. Were
+/// what they read anything but 0, that would change other pins.
+#[test]
+fn the_registers_that_set_and_clear_bits_read_as_zero() {
+    let mut mcu = idle();
+    mcu.set(OUT_W1TS, 1 << 10);
+    mcu.set(ENABLE_W1TS, 1 << 3);
+    for register in [OUT_W1TS, OUT_W1TC, ENABLE_W1TS, ENABLE_W1TC, STATUS_W1TS, STATUS_W1TC] {
+        assert_eq!(mcu.get(register), 0);
+    }
 }
 
 /// Datasheet v2.5 table 1-1: the parts with 16 GPIOs do not have the pins of

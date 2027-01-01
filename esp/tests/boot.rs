@@ -10,13 +10,13 @@ use microsim_loader::{EM_RISCV, elf_parse};
 use crate::flash::flash_add;
 
 const ROM: &[u8] = include_bytes!("bootrom/esp32c3_rev3_rom.elf");
-const BOOTLOADER: &[u8] = include_bytes!("firmware/bootloader/esp32c3-bootloader.bin");
+pub const BOOTLOADER: &[u8] = include_bytes!("firmware/bootloader/esp32c3-bootloader.bin");
 
 /// What the boot ROM prints before the line that says where it boots from.
 const BANNER: &str = "ESP-ROM:esp32c3-api1-20210207\r\nBuild:Feb  7 2021\r\n";
 
 /// A chip with its boot ROM and a flash that holds `image`.
-fn board(image: &[u8]) -> Standalone {
+pub fn board(image: &[u8]) -> Standalone {
     let config = Config::new(device()).part("ESP32-C3FH4").rom(ROM);
     let mut mcu = Standalone::new(config).unwrap();
     flash_add(&mut mcu, image);
@@ -24,7 +24,7 @@ fn board(image: &[u8]) -> Standalone {
 }
 
 /// What U0TXD has sent, at 115200 Bd.
-fn console(mcu: &Standalone) -> String {
+pub fn console(mcu: &Standalone) -> String {
     const BIT: u64 = 1_000_000_000_000 / 115_200;
     let edges = mcu.nets().history(mcu.pad("GPIO21").unwrap());
     let level_at = |time: Time| {
@@ -41,12 +41,13 @@ fn console(mcu: &Standalone) -> String {
         text.push((0..8).fold(0, |byte, bit| byte | u8::from(level_at(middle(bit + 1))) << bit));
         free = middle(9);
     }
-    String::from_utf8(text).unwrap()
+    // A byte that the program cuts off is not text.
+    String::from_utf8_lossy(&text).into_owned()
 }
 
 /// Run until the console has `text` in it.
 #[track_caller]
-fn run_to(mcu: &mut Standalone, text: &str) -> String {
+pub fn run_to(mcu: &mut Standalone, text: &str) -> String {
     for _ in 0..40 {
         let end = mcu.sim.now() + Time::from_ms(10);
         mcu.advance_to(end).unwrap();
@@ -78,7 +79,7 @@ fn app_image(entry: u32, segments: &[(u32, Vec<u8>)]) -> Vec<u8> {
 }
 
 /// Two megabytes of an erased flash, with `parts` at their addresses.
-fn flash_image(parts: &[(usize, &[u8])]) -> Vec<u8> {
+pub fn flash_image(parts: &[(usize, &[u8])]) -> Vec<u8> {
     let mut image = vec![0xFF; 0x20_0000];
     for (address, data) in parts {
         image[*address..][..data.len()].copy_from_slice(data);

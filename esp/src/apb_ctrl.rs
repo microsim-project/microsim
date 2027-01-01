@@ -3,7 +3,8 @@
 //! own. TRM 1.4 section 16.3.1.1.
 //!
 //! The clock gates of the memories and what Light-sleep does to them keep what
-//! is written and do nothing, as an access takes the same time with any.
+//! is written and do nothing, as an access takes the same time with any. So do
+//! the clocks and resets of the radio, which has no model.
 //!
 //! # Not modelled
 //!
@@ -19,6 +20,12 @@ use crate::registers::Registers;
 /// The manual does not have it. Espressif's SVD has a divider in it, as
 /// SYSTEM_SYSCLK_CONF_REG has.
 const SYSCLK_CONF: u32 = 0x00;
+/// The clocks and resets of the radio. Only ESP-IDF has their bits, among them
+/// the clock of the random number generator.
+const WIFI_CLK_EN: u32 = 0x14;
+const WIFI_RST_EN: u32 = 0x18;
+/// `SYSTEM_WIFI_CLK_RNG_EN`.
+const CLK_RNG_EN: u32 = 1 << 15;
 /// The power of the radio's memories. The manual does not have it either.
 const FRONT_END_MEM_PD: u32 = 0x9C;
 /// SYSCON_CLKGATE_FORCE_ON_REG (register 16.21).
@@ -45,10 +52,12 @@ impl ApbCtrl {
 impl Model for ApbCtrl {
     fn read(&mut self, offset: u32, _: &mut BusCx) -> Result<u32, Refused> {
         match offset {
-            RND_DATA => Ok(self.random.next()),
-            SYSCLK_CONF | FRONT_END_MEM_PD | CLKGATE_FORCE_ON | MEM_POWER_DOWN | MEM_POWER_UP => {
-                self.registers.get(offset)
+            RND_DATA if self.registers.of(WIFI_CLK_EN) & CLK_RNG_EN == 0 => {
+                Err(Refused::Undefined("the random number generator without its clock"))
             }
+            RND_DATA => Ok(self.random.next()),
+            SYSCLK_CONF | WIFI_CLK_EN | WIFI_RST_EN | FRONT_END_MEM_PD | CLKGATE_FORCE_ON
+            | MEM_POWER_DOWN | MEM_POWER_UP => self.registers.get(offset),
             _ => Err(Refused::NoModel),
         }
     }
@@ -59,6 +68,7 @@ impl Model for ApbCtrl {
             // esp-hal clears the divider, which is 1 after a reset, and the
             // CPU runs on at the frequency of SYSTEM_SYSCLK_CONF_REG.
             SYSCLK_CONF if value <= 1 => self.registers.set(offset, value),
+            WIFI_CLK_EN | WIFI_RST_EN => self.registers.set(offset, value),
             SYSCLK_CONF => Err(Refused::Unmodelled("a divider in APB_CTRL's SYSCLK_CONF")),
             MEM_POWER_DOWN if value & 0x3F != 0 => {
                 Err(Refused::Unmodelled("memory in the retention state"))

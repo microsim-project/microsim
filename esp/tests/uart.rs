@@ -120,7 +120,7 @@ fn falls(mcu: &Standalone, pad: &str, from: Time) -> Vec<Time> {
 
 /// Have `driver` give its line the bits `frame`, each of `bit`, from 10 µs from
 /// now on, and run until a bit after the end. The line is high then.
-fn line_send(mcu: &mut Standalone, driver: DriverId, frame: &str, bit: Time) {
+pub fn line_send(mcu: &mut Standalone, driver: DriverId, frame: &str, bit: Time) {
     let start = mcu.now() + Time::from_us(10);
     for (n, level) in (0..).zip(frame.chars().chain(['1'])) {
         let drive = if level == '1' { Drive::High } else { Drive::Low };
@@ -131,7 +131,7 @@ fn line_send(mcu: &mut Standalone, driver: DriverId, frame: &str, bit: Time) {
 }
 
 /// The bits of `byte` in a frame without parity.
-fn frame(byte: u8) -> String {
+pub fn frame(byte: u8) -> String {
     let bits = (0..8).map(|n| if byte >> n & 1 != 0 { '1' } else { '0' });
     ['0'].into_iter().chain(bits).chain(['1']).collect()
 }
@@ -761,4 +761,22 @@ fn a_uart_needs_its_clock_and_that_of_its_ram() {
     assert_refuses(mcu.try_get(UART0 + STATUS), "clock is off");
     let what = "a reset of the UARTs' RAM";
     assert_refuses(mcu.try_set(PERIP_RST_EN0, 1 << 24), what);
+}
+
+/// ESP-IDF turns UART0 off and holds it in reset if its console is elsewhere,
+/// and prints through the boot ROM after that. This looks at STATUS for room
+/// and writes to the FIFO.
+#[test]
+fn a_uart_that_is_held_in_reset_takes_writes_without_effect() {
+    let mut mcu = uart0();
+    mcu.set(PERIP_CLK_EN0, ENABLES & !(1 << 2));
+    mcu.set(PERIP_RST_EN0, 1 << 2);
+    let begin = mcu.now();
+    mcu.set(UART0 + FIFO, 0x55);
+    assert_eq!(mcu.get(UART0 + STATUS) >> 16 & 0xFF, 0, "TXFIFO_CNT");
+    mcu.set(PERIP_RST_EN0, 0);
+    mcu.set(PERIP_CLK_EN0, ENABLES);
+    wait(&mut mcu, Time::from_ms(1));
+    assert_eq!(falls(&mcu, "GPIO21", begin), []);
+    assert_eq!(mcu.get(UART0 + STATUS) >> 16 & 0xFF, 0, "TXFIFO_CNT");
 }

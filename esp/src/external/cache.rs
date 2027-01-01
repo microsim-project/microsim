@@ -280,7 +280,12 @@ impl Cache {
             ICACHE_AUTOLOAD_CTRL => value | AUTOLOAD_DONE,
             ICACHE_FREEZE if value & FREEZE_ENA != 0 => value | FREEZE_DONE,
             // No access that would raise one goes on.
-            CACHE_ILG_INT_ST | CORE0_ACS_CACHE_INT_ST => 0,
+            // ESP-IDF reads those that clear it to set a bit, and no document
+            // says what they read as.
+            CACHE_ILG_INT_ST
+            | CORE0_ACS_CACHE_INT_ST
+            | CACHE_ILG_INT_CLR
+            | CORE0_ACS_CACHE_INT_CLR => 0,
             CACHE_STATE | CLOCK_GATE => 1,
             _ if kept_bits(offset).is_some() => value,
             _ => return Err(Refused::NoModel),

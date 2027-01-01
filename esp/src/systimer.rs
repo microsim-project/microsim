@@ -280,7 +280,11 @@ impl Model for Systimer {
             UNIT0_VALUE_HI..=UNIT1_VALUE_LO => {
                 part(self.units[index(UNIT0_VALUE_HI)].value, !offset.is_multiple_of(8))
             }
-            COMP0_LOAD..=UNIT1_LOAD | INT_CLR => return Err(WRITE_ONLY),
+            COMP0_LOAD..=UNIT1_LOAD => return Err(WRITE_ONLY),
+            // ESP-IDF sets a bit of it with a read before the write, which
+            // would clear other interrupts if it read anything but 0.
+            // TODO: measure on hardware.
+            INT_CLR => 0,
             INT_ENA => self.int_ena,
             INT_RAW => self.int_raw,
             INT_ST => self.requests(),

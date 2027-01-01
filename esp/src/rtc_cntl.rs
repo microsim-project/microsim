@@ -419,7 +419,13 @@ impl Watchdog {
     /// edge `edge`.
     fn update(&mut self, boots_from_flash: bool, edge: u64) {
         self.protects = boots_from_flash && self.conf[0] & WDT_FLASHBOOT_MOD_EN != 0;
-        self.count.set(self.protects || self.conf[0] & WDT_EN != 0, edge);
+        self.count.set(self.is_on(), edge);
+    }
+
+    /// Whether it counts. While it does not, no stage ends, whatever its
+    /// timeout is set to (section 12.2.2.1).
+    fn is_on(&self) -> bool {
+        self.protects || self.conf[0] & WDT_EN != 0
     }
 
     /// Write a register, whose key is right.
@@ -736,7 +742,9 @@ impl RtcCntl {
     fn watchdog_advance(&mut self, edge: u64, bus: &mut BusCx) {
         let watchdog = &mut self.watchdog;
         let count = watchdog.count.count(edge);
-        while let Some(stage) = watchdog.stages.expire(count, watchdog.holds()) {
+        while watchdog.is_on()
+            && let Some(stage) = watchdog.stages.expire(count, watchdog.holds())
+        {
             let action = watchdog.action(stage);
             if action == Action::Interrupt {
                 self.int_raw |= WDT_INT;

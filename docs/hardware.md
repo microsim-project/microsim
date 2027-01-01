@@ -132,7 +132,12 @@ UARTs without RS485, IrDA, flow control by software and the detection of the bau
 rate, and the USB Serial/JTAG without JTAG. So do the cache, the MMU and the two
 controllers of the flash, which is a part on the pins, the SHA accelerator
 without DMA, and the random number generator. The SAR ADC only serves that as a
-source of noise. No other peripheral has one yet.
+source of noise. The permissions of the CPU to the memories and the monitor of
+its stack pointer have models, where a violation of a permission is a fault. No
+other peripheral has one yet.
+
+Programs built with esp-hal and with ESP-IDF, which has FreeRTOS, run unmodified
+in the tests: they blink an LED, echo over UART0 and greet over USB.
 
 It needs an image of its boot ROM, which Espressif has in the [releases of
 esp-rom-elfs][esp-rom] as `esp32c3_rev3_rom.elf` for revision v0.3, or a program in

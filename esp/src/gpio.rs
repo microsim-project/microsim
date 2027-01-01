@@ -44,7 +44,7 @@ use microsim_core::sim::first;
 use microsim_core::sim::net::{Level, NetId};
 
 use crate::Shared;
-use crate::block::{Block, Model, READ_ONLY, Refused, WRITE_ONLY, is_chip_reset};
+use crate::block::{Block, Model, READ_ONLY, Refused, is_chip_reset};
 use crate::pads::{INPUTS, PINS, Pin, input_select_set, pin_change, select_set};
 
 const OUT: u32 = 0x004;
@@ -279,9 +279,10 @@ impl Model for Gpio {
         Ok(match offset {
             OUT => Gpio::bits(bus, |pin| pin.out),
             ENABLE => Gpio::bits(bus, |pin| pin.enable),
-            OUT_W1TS | OUT_W1TC | ENABLE_W1TS | ENABLE_W1TC | STATUS_W1TS | STATUS_W1TC => {
-                return Err(WRITE_ONLY);
-            }
+            // ESP-IDF sets a bit of them with a read before the write, which
+            // would change other pins if it read anything but 0.
+            // TODO: measure on hardware.
+            OUT_W1TS | OUT_W1TC | ENABLE_W1TS | ENABLE_W1TC | STATUS_W1TS | STATUS_W1TC => 0,
             STRAP => self.strap(bus),
             IN => Gpio::levels(bus, ALL, "GPIO_IN"),
             STATUS => self.status,

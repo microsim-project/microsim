@@ -13,6 +13,7 @@ mod esp32c3_description;
 mod flash;
 mod gpio;
 mod interrupts;
+mod programs;
 mod radio;
 mod random;
 mod rtc_cntl;

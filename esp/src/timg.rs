@@ -299,6 +299,12 @@ impl Watchdog {
         }
     }
 
+    /// Whether it counts, if its clock is on. While it does not, no stage ends,
+    /// whatever its timeout is set to (section 12.2.2.1).
+    fn is_on(&self) -> bool {
+        self.active[0] & WDT_EN != 0 || self.protects
+    }
+
     fn holds(&self) -> [u64; 4] {
         std::array::from_fn(|stage| self.active[2 + stage].into())
     }
@@ -381,7 +387,9 @@ impl Timg {
         }
         self.timer.log(is_active, clocks, now);
         let count = self.watchdog.ticker.ticks(clocks, now);
-        while let Some(stage) = self.watchdog.stages.expire(count, self.watchdog.holds()) {
+        while self.watchdog.is_on()
+            && let Some(stage) = self.watchdog.stages.expire(count, self.watchdog.holds())
+        {
             let action = self.watchdog.action(stage);
             if action == Action::Interrupt {
                 self.int_raw |= WDT_INT;
@@ -417,8 +425,7 @@ impl Timg {
         watchdog.protects = conf & WDT_FLASHBOOT_MOD_EN != 0
             && self.causes[0] == Cause::Watchdog0Cpu
             && shared.boots_from_flash;
-        let is_on =
-            (conf & WDT_EN != 0 || watchdog.protects) && self.regclk & WDT_CLK_IS_ACTIVE != 0;
+        let is_on = watchdog.is_on() && self.regclk & WDT_CLK_IS_ACTIVE != 0;
         let divider = watchdog.active[1] >> WDT_CLK_PRESCALE;
         watchdog.ticker.set(conf & WDT_USE_XTAL != 0, divider.into(), is_on, clocks, now);
     }
@@ -605,7 +612,11 @@ impl Model for Timg {
             T0LOADHI => (timer.load >> 32) as u32,
             WDTCONFIG0..=WDTCONFIG5 => self.watchdog.conf[((offset - WDTCONFIG0) / 4) as usize],
             WDTWPROTECT => self.watchdog.key,
-            T0LOAD | WDTFEED | INT_CLR => return Err(WRITE_ONLY),
+            // ESP-IDF sets a bit of it with a read before the write, which
+            // would clear other interrupts if it read anything but 0.
+            // TODO: measure on hardware.
+            INT_CLR => 0,
+            T0LOAD | WDTFEED => return Err(WRITE_ONLY),
             RTCCALICFG => {
                 self.cali_advance(bus)?;
                 let is_ready = matches!(self.calibration, Calibration::Done(_));

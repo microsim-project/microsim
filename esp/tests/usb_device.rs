@@ -63,9 +63,9 @@ const ENABLES: u32 = 0xF9C1_E06F;
 const GPIO_ENABLE_W1TS: u32 = 0x6000_4024;
 
 /// A chip whose firmware leaves the USB alone, and a host.
-struct Bench {
-    mcu: Standalone,
-    host: Host,
+pub struct Bench {
+    pub mcu: Standalone,
+    pub host: Host,
 }
 
 /// Plug a cable into the chip: a host on D+ and D-, which has done nothing yet.
@@ -79,7 +79,7 @@ fn pins(mcu: &mut Standalone) -> Pins {
     Pins { dp, dm }
 }
 
-fn plug(mcu: Standalone) -> Bench {
+pub fn plug(mcu: Standalone) -> Bench {
     let mut mcu = mcu;
     let pins = pins(&mut mcu);
     let mut part = mcu.sim.component_build("PC", None).on(mcu.rails);
@@ -127,8 +127,9 @@ impl Bench {
     }
 
     /// Have the host do `script`, to its end.
-    fn run<T: Send + 'static, F>(&mut self, script: impl FnOnce(Host) -> F + Send + 'static) -> T
+    pub fn run<T, F>(&mut self, script: impl FnOnce(Host) -> F + Send + 'static) -> T
     where
+        T: Send + 'static,
         F: Future<Output = T> + Send + 'static,
     {
         self.try_run(script).unwrap()

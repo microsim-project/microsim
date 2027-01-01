@@ -9,7 +9,7 @@ use microsim_core::sim::net::Level;
 use microsim_esp::esp32c3::Standalone;
 use microsim_parts::memory::p25q16h::{self, Flash, Pins, Timing};
 
-use crate::chip::{Bus, DRAM, assert_refuses, chip, iram, wait};
+use crate::chip::{Bus, DRAM, assert_refuses, chip, idle, iram, wait};
 
 const SPI1: u32 = 0x6000_2000;
 const SPI0: u32 = 0x6000_3000;
@@ -587,4 +587,15 @@ fn the_system_registers_reset_the_cache_and_stop_its_clock() {
     assert_eq!(transfers(&mut mcu, DATA), 1);
     mcu.set(CACHE_CONTROL, 4);
     assert_refuses(try_read(&mut mcu, DATA), "while the cache is off");
+}
+
+/// EXTMEM_CACHE_ILG_INT_CLR_REG and EXTMEM_CORE0_ACS_CACHE_INT_CLR_REG, which
+/// ESP-IDF v5.5.2 reads to set a bit of each.
+#[test]
+fn the_registers_that_clear_the_cache_s_interrupts_read_as_zero() {
+    let mut mcu = idle();
+    for register in [EXTMEM + 0x7C, EXTMEM + 0x88] {
+        mcu.set(register, 1);
+        assert_eq!(mcu.get(register), 0);
+    }
 }

@@ -160,6 +160,9 @@ model. Read what it says from the extract, never from memory.
 - So do those of the ESP32-C3's, whose image is in `esp/tests/bootrom`, with
   ESP-IDF's second stage boot loader in `esp/tests/firmware/bootloader`. Both are
   Espressif's, and for the tests alone too.
+  `esp/tests/firmware/build.sh` builds the programs behind it, which needs the
+  shell of ESP-IDF v5.5.2 and Rust for `riscv32imc-unknown-none-elf`. `nix develop`
+  has neither.
 - So is the test that runs the boot loader of the XIAO nRF52840, whose image has
   Nordic's SoftDevice in it. It needs `XIAO_NRF52840_BOOTLOADER` to name
   `xiao_nrf52840_ble_bootloader-0.11.0_s140_7.3.0.hex` of the release 0.11.0 of

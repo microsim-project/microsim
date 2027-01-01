@@ -341,3 +341,22 @@ fn the_super_watchdog_feeds_itself_or_does_not_reset() {
         assert_eq!(cause(&mut mcu), 1);
     }
 }
+
+/// "When enabled, the 32-bit counters of each watchdog will increment"
+/// (section 12.2.2.1). ESP-IDF sets a timeout that is below the count of
+/// before, and only then feeds and enables the watchdog.
+#[test]
+fn no_stage_of_a_watchdog_that_is_off_ends() {
+    let mut mcu = quiet();
+    start(&mut mcu, TIMG0, [(INTERRUPT, 10_000); 4]);
+    rtc_start(&mut mcu, [(INTERRUPT, 1_000); 4]);
+    wait(&mut mcu, Time::from_ms(1));
+    mcu.set(TIMG0 + WDTCONFIG0, INTERRUPT << 29 | UPDATE);
+    mcu.set(RTC_WDTCONFIG0, INTERRUPT << 28);
+    mcu.set(TIMG0 + WDTCONFIG2, 100);
+    mcu.set(TIMG0 + WDTCONFIG0, INTERRUPT << 29 | UPDATE);
+    mcu.set(RTC_WDTCONFIG0 + 4, 10);
+    wait(&mut mcu, Time::from_ms(1));
+    assert_eq!(mcu.get(TIMG0 + INT_RAW) & 2, 0);
+    assert_eq!(mcu.get(RTC_INT_RAW) >> 3 & 1, 0);
+}

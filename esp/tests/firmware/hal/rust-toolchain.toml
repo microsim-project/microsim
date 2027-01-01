@@ -1,0 +1,4 @@
+# The workspace's toolchain, with the target of the ESP32-C3's CPU.
+[toolchain]
+channel = "1.100.1"
+targets = ["riscv32imc-unknown-none-elf"]

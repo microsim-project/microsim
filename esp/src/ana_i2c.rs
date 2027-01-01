@@ -130,11 +130,15 @@ impl AnaI2c {
         if !block.registers.contains(&register) {
             return Err(Refused::Unmodelled("a register on the internal I2C bus"));
         }
-        if self.ana_config & block.off != 0 {
+        let held = self.registers[index][usize::from(register)];
+        // ESP-IDF v5.5.2 writes the registers of the PLL once more as the app
+        // starts, with the block off, and changes nothing by it.
+        // TODO: measure on hardware whether such a write arrives.
+        let changes_nothing = value & WR_CNTL != 0 && data == held;
+        if self.ana_config & block.off != 0 && !changes_nothing {
             let what = "a transfer on the internal I2C bus to a block that ANA_CONFIG has off";
             return Err(Refused::Undefined(what));
         }
-        let held = self.registers[index][usize::from(register)];
         if value & WR_CNTL == 0 {
             self.ctrl = value & 0xFFFF | u32::from(held) << 16;
             return Ok(());

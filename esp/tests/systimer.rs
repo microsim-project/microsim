@@ -254,3 +254,12 @@ fn a_reset_of_the_timer_alone_starts_it_again() {
     assert_eq!((mcu.get(CONF), mcu.get(INT_RAW)), (CONF_RESET, 0));
     assert!(count(&mut mcu, 0) < 4);
 }
+
+/// ESP-IDF sets one of its bits with a read before the write. Were it anything
+/// but 0, that would clear the other interrupts.
+#[test]
+fn the_register_that_clears_interrupts_reads_as_zero() {
+    let mut mcu = idle();
+    mcu.set(INT_CLR, 7);
+    assert_eq!(mcu.get(INT_CLR), 0);
+}

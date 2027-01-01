@@ -32,7 +32,8 @@ What changes for users of `microsim-esp`.
   the program counter.
 - ESP32-C3: the registers for the power and the clocks of the memories and the
   radio that ESP-IDF and esp-hal write as they start. They keep their values and
-  do nothing. The radio itself has no model.
+  do nothing, but for the clock of the random number generator. The radio itself
+  has no model.
 - ESP32-C3: the eFuses, which cannot be programmed. `Config::efuse` sets them, and
   `Config::revision` chooses the silicon revision, which is otherwise the last one
   that the boot ROM is for.

@@ -136,6 +136,11 @@ pub(crate) trait Model: Clone + Send + 'static {
     /// other peripheral it is a fault.
     const IS_SILENT_WITHOUT_CLOCK: bool = false;
 
+    /// An access while it is held in reset, or while its clock is off as well,
+    /// changes nothing, and reads what the register has after a reset. With any
+    /// other peripheral it is a fault.
+    const IS_SILENT_IN_RESET: bool = false;
+
     /// A write of a byte or a halfword changes only that. With any other
     /// peripheral it is a fault.
     const TAKES_NARROW_WRITES: bool = false;
@@ -204,11 +209,13 @@ impl<M: Model> Block<M> {
         Block { names: place.names(), gate: Gate::of(&place.name()), model }
     }
 
-    /// Whether an access reaches the peripheral. One while its clock is off is
-    /// refused.
+    /// Whether a read, or an access that `writes`, reaches the peripheral. One
+    /// while its clock is off is refused.
     // TODO: measure on hardware what an access does then.
-    fn is_reached(&self, addr: u32, bus: &BusCx) -> Result<bool, PeripheralFault> {
+    fn is_reached(&self, addr: u32, writes: bool, bus: &BusCx) -> Result<bool, PeripheralFault> {
         match self.gate {
+            // The registers are as the reset left them.
+            Some(gate) if gate.is_held(bus) && M::IS_SILENT_IN_RESET => Ok(!writes),
             Some(gate) if !gate.is_open(bus) && M::IS_SILENT_WITHOUT_CLOCK => Ok(false),
             Some(gate) if !gate.is_open(bus) => {
                 let what = "an access while the peripheral's clock is off (SYSTEM_PERIP_CLK_EN)";
@@ -240,8 +247,12 @@ impl<M: Model> MemoryMapped for Block<M> {
         self.model.peek((addr & !3) - self.names.base).map(|word| lanes(word, addr, size))
     }
 
+    fn is_reached_in_reset(&self) -> bool {
+        M::IS_SILENT_IN_RESET
+    }
+
     fn read(&mut self, addr: u32, size: Size, bus: &mut BusCx) -> Result<u32, PeripheralFault> {
-        if !self.is_reached(addr, bus)? {
+        if !self.is_reached(addr, false, bus)? {
             return Ok(0);
         }
         let offset = (addr & !3) - self.names.base;
@@ -256,7 +267,7 @@ impl<M: Model> MemoryMapped for Block<M> {
         value: u32,
         bus: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
-        if !self.is_reached(addr, bus)? {
+        if !self.is_reached(addr, true, bus)? {
             return Ok(());
         }
         let offset = (addr & !3) - self.names.base;
