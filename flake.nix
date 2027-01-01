@@ -222,8 +222,64 @@
               # Without GDB, which needs more libraries.
               installPhase = "rm bin/*-gdb* && cp -r . $out";
             };
+          # The Sail reference model of RISC-V, sail_riscv_sim, in the version
+          # that riscv/tests/arch/build.sh asks for. nixpkgs has an older one.
+          sail-riscv =
+            let
+              version = "0.17.1";
+              archive =
+                {
+                  x86_64-linux = {
+                    name = "Linux-x86_64";
+                    hash = "sha256-hAzG5Rg0rZ7ykGu5b5SK7m1eGN2+bUD8MDEMWLnYiT0=";
+                  };
+                  aarch64-linux = {
+                    name = "Linux-aarch64";
+                    hash = "sha256-ajIqYnu8svs3hURSHu3pD4plK8AYxBUod0GWYYydOdg=";
+                  };
+                  aarch64-darwin = {
+                    name = "Mac-arm64";
+                    hash = "sha256-1MtiADysTktncepgR33I1oughE4K+ssSuhRmu52AHzs=";
+                  };
+                }
+                .${pkgs.stdenv.hostPlatform.system}
+                  or (throw "Sail has no binary for ${pkgs.stdenv.hostPlatform.system}");
+            in
+            pkgs.stdenv.mkDerivation {
+              pname = "sail-riscv";
+              inherit version;
+              src = pkgs.fetchurl {
+                url = "https://github.com/riscv/sail-riscv/releases/download/${version}/sail-riscv-${archive.name}.tar.gz";
+                inherit (archive) hash;
+              };
+              nativeBuildInputs = pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [
+                pkgs.autoPatchelfHook
+              ];
+              buildInputs = pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [
+                pkgs.stdenv.cc.cc.lib
+              ];
+              dontConfigure = true;
+              dontBuild = true;
+              installPhase = "install -D bin/sail_riscv_sim $out/bin/sail_riscv_sim";
+            };
         in
         {
+          # What riscv/tests/arch/build.sh needs, on its own as only that needs
+          # Sail.
+          riscv-arch-test = pkgs.mkShell {
+            packages = [
+              sail-riscv
+              pkgs.uv
+              pkgs.python3
+              pkgs.gnumake
+              pkgs.pkgsCross.riscv32-embedded.buildPackages.gcc
+            ];
+            # Not a Python of the system, which uv may prefer.
+            UV_PYTHON = "${pkgs.python3}/bin/python3";
+            # Of the packages that uv builds, pyjson5 links to it.
+            LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath [ pkgs.stdenv.cc.cc.lib ];
+          };
+
           # What rp/tests/firmware/build.sh needs, on its own as Raspberry Pi's
           # toolchain is a large download.
           rpi-firmware = pkgs.mkShell {
