@@ -24,7 +24,7 @@
 //! table 12). The model has their edge detection, with TAMP_FLTCR's TAMPFLT
 //! 0. While TAMPxE is set, TAMP has the pad as an input: the port's output
 //! and pulls do not act on it, but IDR and EXTI still read it (see
-//! [`crate::gpio`]). A revision B STM32G071 on a NUCLEO-G071RB has it so on
+//! `crate::gpio`). A revision B STM32G071 on a NUCLEO-G071RB has it so on
 //! both, as section 30.3.3 gives it for PC13, "whatever the GPIO
 //! configuration". Where the package bonds another pad to the same pin, that
 //! pad's port drives it as before.
@@ -145,28 +145,59 @@ pub mod reg {
     pub const MISR: u32 = 0x34;
     pub const SCR: u32 = 0x3C;
     pub const BKP0R: u32 = 0x100;
-    pub const BKP4R: u32 = 0x110;
 }
 
-/// The bits of tamper inputs 1 to 3 in TAMP_CR1, TAMP_IER, TAMP_SR, TAMP_MISR
-/// and TAMP_SCR. Section 31.6.1.
-pub const TAMP: u32 = 0b111;
-/// The bits of internal tampers 3 to 6 there.
-pub const ITAMP: u32 = 0b1111 << 18;
-/// The bit of internal tamper 5, the calendar's overflow, there.
+/// What differs between the TAMPs of the chips that share this model.
+#[derive(Clone, Copy, Debug)]
+pub struct Layout {
+    /// The bits of the tamper inputs in TAMP_CR1, TAMP_IER, TAMP_SR, TAMP_MISR
+    /// and TAMP_SCR.
+    pub inputs: u32,
+    /// The bits of the internal tampers there.
+    pub internal: u32,
+    /// That of the calendar's overflow.
+    pub overflow: u32,
+    /// TAMP_CR1 after a reset. Its other bits are reserved.
+    pub cr1_reset: u32,
+    /// The bits of TAMP_FLTCR.
+    pub fltcr_bits: u32,
+    /// Those that the chip lacks and the detection takes as set.
+    pub fltcr_fixed: u32,
+    /// An input enabled at its active level in edge detection is an event.
+    pub at_enable: bool,
+    /// See [`Setup::at_sample`].
+    pub at_sample: bool,
+    /// Its line in EXTI, and the fault of Stop mode with that masked.
+    pub line: (u32, &'static str),
+}
+
+/// The STM32G071's.
+pub const G0: Layout = Layout {
+    inputs: 0b111,
+    internal: 0b1111 << 18,
+    overflow: ITAMP5,
+    cr1_reset: CR1_RESET,
+    fltcr_bits: 0xFF,
+    fltcr_fixed: 0,
+    // A revision B STM32G071 has none on PC13: see the module's documentation.
+    at_enable: false,
+    at_sample: false,
+    // Table 65.
+    line: (
+        21,
+        "Stop mode with an interrupt of TAMP on and its line 21 masked in EXTI_IMR1 and \
+         EXTI_EMR1, so that it does not wake the chip",
+    ),
+};
+
+/// The bit of internal tamper 5, the calendar's overflow, of the STM32G071.
+/// Section 31.6.1.
 pub const ITAMP5: u32 = 1 << 20;
 /// TAMP_CR1 after a reset, with the internal tampers enabled. Its other bits
 /// from 16 are reserved.
 pub const CR1_RESET: u32 = 0xFFFF_0000;
-/// TAMP_CR2's TAMPxTRG, TAMPxMSK and TAMPxNOER. Section 31.6.2.
-const CR2_BITS: u32 = TAMP << 24 | TAMP << 16 | TAMP;
-/// Section 31.6.3.
-const FLTCR_BITS: u32 = 0xFF;
 /// What findings of the tamper inputs name.
 const BY: &str = "a tamper input of TAMP";
-
-/// TAMP's line in EXTI. Table 65.
-const EXTI_LINE: u32 = 21;
 
 /// TAMP's registers, with their reset values after an RTC domain reset.
 pub const REGISTERS: &[ModelledRegister] = &[
@@ -181,28 +212,42 @@ pub const REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "BKP1R", offset: reg::BKP0R + 4, reset: Some(0) },
     ModelledRegister { name: "BKP2R", offset: reg::BKP0R + 8, reset: Some(0) },
     ModelledRegister { name: "BKP3R", offset: reg::BKP0R + 12, reset: Some(0) },
-    ModelledRegister { name: "BKP4R", offset: reg::BKP4R, reset: Some(0) },
+    ModelledRegister { name: "BKP4R", offset: reg::BKP0R + 16, reset: Some(0) },
 ];
 
-/// Add TAMP.
+/// Add the STM32G0's TAMP.
 pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    add_with(&G0, description, chip, cx);
+}
+
+/// Add TAMP, laid out as `layout`, with as many backup registers as the
+/// description gives.
+pub fn add_with(
+    layout: &'static Layout,
+    description: &PeripheralDescription,
+    chip: &Description,
+    cx: &mut Context,
+) {
     let &[irq] = description.interrupts.as_slice() else { panic!("TAMP has one interrupt") };
     let inputs = Inputs::new(chip, cx);
     let wakes = cx.signal(pwr::TAMP_WAKES);
     let event = cx.signal(rtc::TAMPER_EVENT);
     let flags = cx.signal(rtc::output::TAMPER_FLAGS);
+    let backups = description.registers.iter().filter(|register| register.name.starts_with("BKP"));
     let regs = Regs {
+        layout,
         base: description.base,
         names: Names::new(description),
         gate: cx.gate(&description.name),
         irq,
-        line: DirectLine::new(EXTI_LINE),
-        cr1: CR1_RESET,
+        line: DirectLine::new(layout.line.0),
+        cr1: layout.cr1_reset,
         cr2: 0,
         fltcr: 0,
         ier: 0,
         sr: 0,
-        bkp: [0; 5],
+        bkp: vec![0; backups.count()],
+        erases: 0,
         overflowed: None,
         domain_reset_at: Time::ZERO,
         nets: [cx.signal(RTC_DOMAIN_RESET), cx.signal(CALENDAR_OVERFLOW)],
@@ -237,6 +282,7 @@ async fn behaviour(cx: Cx<Regs>) {
 /// TAMP's registers.
 #[derive(Clone)]
 pub struct Regs {
+    layout: &'static Layout,
     base: u32,
     names: Names,
     gate: Gate,
@@ -248,7 +294,9 @@ pub struct Regs {
     fltcr: u32,
     ier: u32,
     sr: u32,
-    bkp: [u32; 5],
+    bkp: Vec<u32>,
+    /// The last of [`Shared::backup_erases`] seen.
+    erases: u32,
     /// The last overflow of the calendar seen.
     overflowed: Option<Time>,
     /// The last RTC domain reset seen.
@@ -269,16 +317,20 @@ impl Regs {
     /// Catch up with RCC and the RTC.
     fn sync(&mut self, cx: &BusCx) -> Result<(), PeripheralFault> {
         let shared = cx.shared::<Shared>();
+        if shared.backup_erases != self.erases {
+            self.erases = shared.backup_erases;
+            self.bkp.fill(0);
+        }
         let reset_at = shared.rtc.reset_at;
         if reset_at != self.domain_reset_at {
             let regs = self.clone();
             *self = Regs {
-                cr1: CR1_RESET,
+                cr1: self.layout.cr1_reset,
                 cr2: 0,
                 fltcr: 0,
                 ier: 0,
                 sr: 0,
-                bkp: [0; 5],
+                bkp: vec![0; self.bkp.len()],
                 domain_reset_at: reset_at,
                 ..regs
             };
@@ -288,15 +340,15 @@ impl Regs {
         let overflowed = shared.calendar_overflowed;
         if overflowed.is_some() && overflowed != self.overflowed {
             self.overflowed = overflowed;
-            if self.cr1 & ITAMP5 != 0 {
+            if self.cr1 & self.layout.overflow != 0 {
                 if shared.tampts {
                     return Err(PeripheralFault::Unmodelled {
                         what: "the timestamp of internal tamper 5, the calendar's overflow, with \
                                RTC_CR's TAMPTS",
                     });
                 }
-                self.sr |= ITAMP5;
-                self.bkp = [0; 5];
+                self.sr |= self.layout.overflow;
+                self.bkp.fill(0);
             }
         }
         Ok(())
@@ -305,21 +357,20 @@ impl Regs {
     /// The flags that erase the backup registers: all of them but those of the
     /// inputs with TAMPxNOER set.
     fn erasing(&self) -> u32 {
-        self.sr & !(self.cr2 & TAMP)
+        self.sr & !(self.cr2 & self.layout.inputs)
     }
 
     /// The setup of the tamper inputs.
     fn setup(&self, cx: &BusCx) -> Setup {
         let shared = cx.shared::<Shared>();
         Setup {
-            enabled: self.cr1 & TAMP,
-            trg: self.cr2 >> 24 & TAMP,
-            masked: self.cr2 >> 16 & TAMP,
-            fltcr: self.fltcr,
+            enabled: self.cr1 & self.layout.inputs,
+            trg: self.cr2 >> 24 & self.layout.inputs,
+            masked: self.cr2 >> 16 & self.layout.inputs,
+            fltcr: self.fltcr | self.layout.fltcr_fixed,
             tampts: shared.tampts,
-            // A revision B STM32G071 has none on PC13: see the module's
-            // documentation.
-            at_enable: false,
+            at_enable: self.layout.at_enable,
+            at_sample: self.layout.at_sample,
             prescaler: shared.rtc_prescaler,
             by: BY,
         }
@@ -327,7 +378,7 @@ impl Regs {
 
     /// Take the events of the tamper inputs in edge detection.
     fn detect(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        let found = self.inputs.detect(&self.setup(cx), self.sr & TAMP, cx)?;
+        let found = self.inputs.detect(&self.setup(cx), self.sr & self.layout.inputs, cx)?;
         self.take(found, cx);
         Ok(())
     }
@@ -337,7 +388,7 @@ impl Regs {
     fn take(&mut self, found: Found, cx: &mut BusCx) {
         self.sr |= found.flags;
         if self.erasing() != 0 {
-            self.bkp = [0; 5];
+            self.bkp.fill(0);
         }
         for edge in found.stamps {
             cx.shared_mut::<Shared>().tamper_events.push(edge);
@@ -361,7 +412,7 @@ impl Regs {
                 what: "the timestamp, with RTC_CR's TAMPTS, of a tamper input with TAMPxMSK set",
             });
         }
-        let found = self.inputs.follow(&setup, self.sr & TAMP, cx)?;
+        let found = self.inputs.follow(&setup, self.sr & self.layout.inputs, cx)?;
         cx.shared_mut::<Shared>().tamp_needs_clock = self.inputs.needs_clock();
         self.take(found, cx);
         Ok(())
@@ -380,8 +431,9 @@ impl Regs {
         (cr1, cr2, fltcr): (u32, u32, u32),
         clocked: bool,
     ) -> Result<(), PeripheralFault> {
-        let was = Control { cr1: self.cr1 & TAMP, cr2: self.cr2, fltcr: self.fltcr };
-        self.inputs.change_check(was, Control { cr1: cr1 & TAMP, cr2, fltcr }, clocked)
+        let inputs = self.layout.inputs;
+        let was = Control { cr1: self.cr1 & inputs, cr2: self.cr2, fltcr: self.fltcr };
+        self.inputs.change_check(was, Control { cr1: cr1 & inputs, cr2, fltcr }, clocked)
     }
 
     /// TAMP_MISR: the flags whose interrupt is enabled.
@@ -428,9 +480,17 @@ impl Regs {
             reg::MISR => self.misr(),
             // Write-only.
             reg::SCR => 0,
-            reg::BKP0R..=reg::BKP4R => self.bkp[((offset - reg::BKP0R) / 4) as usize],
-            _ => return Err(self.names.no_model(offset)),
+            _ => match self.backup(offset) {
+                Some(index) => self.bkp[index],
+                None => return Err(self.names.no_model(offset)),
+            },
         })
+    }
+
+    /// Which backup register is at `offset`, if one is.
+    fn backup(&self, offset: u32) -> Option<usize> {
+        let index = (offset.checked_sub(reg::BKP0R)? / 4) as usize;
+        (index < self.bkp.len()).then_some(index)
     }
 
     /// Take a write of `value` at `offset`. `clocked` says that RTCCLK runs.
@@ -441,48 +501,52 @@ impl Regs {
         clocked: bool,
     ) -> Result<(), PeripheralFault> {
         let refuse = |what| Err(PeripheralFault::Unmodelled { what });
+        let &Layout { inputs, internal, cr1_reset, fltcr_bits, .. } = self.layout;
+        let cr2_bits = inputs << 24 | inputs << 16 | inputs;
         match offset {
-            reg::CR1 if (value ^ CR1_RESET) & !(ITAMP | TAMP) != 0 => {
+            reg::CR1 if (value ^ cr1_reset) & !(internal | inputs) != 0 => {
                 return refuse("a reserved bit of TAMP_CR1");
             }
             reg::CR1 => {
                 self.inputs_check((value, self.cr2, self.fltcr), clocked)?;
                 self.cr1 = value;
             }
-            reg::CR2 if value & !CR2_BITS != 0 => return refuse("a reserved bit of TAMP_CR2"),
+            reg::CR2 if value & !cr2_bits != 0 => return refuse("a reserved bit of TAMP_CR2"),
             reg::CR2 => {
                 self.inputs_check((self.cr1, value, self.fltcr), clocked)?;
                 self.cr2 = value;
             }
-            reg::FLTCR if value & !FLTCR_BITS != 0 => {
+            reg::FLTCR if value & !fltcr_bits != 0 => {
                 return refuse("a reserved bit of TAMP_FLTCR");
             }
             reg::FLTCR => {
                 self.inputs_check((self.cr1, self.cr2, value), clocked)?;
                 self.fltcr = value;
             }
-            reg::IER if value & !(ITAMP | TAMP) != 0 => {
+            reg::IER if value & !(internal | inputs) != 0 => {
                 return refuse("a reserved bit of TAMP_IER");
             }
             reg::IER => self.ier = value,
             // Read-only.
             reg::SR | reg::MISR => {}
-            reg::SCR if value & !(ITAMP | TAMP) != 0 => {
+            reg::SCR if value & !(internal | inputs) != 0 => {
                 return refuse("a reserved bit of TAMP_SCR");
             }
             reg::SCR => self.sr &= !value,
-            reg::BKP0R..=reg::BKP4R => {
+            _ => {
+                let Some(index) = self.backup(offset) else {
+                    return Err(self.names.no_model(offset));
+                };
                 // Section 31.6.8: "It is forced to reset value as long as there
                 // is at least one internal or external tamper flag being set."
                 // The chip has it so only for the flags that erase them.
                 if self.erasing() == 0 {
-                    self.bkp[((offset - reg::BKP0R) / 4) as usize] = value;
+                    self.bkp[index] = value;
                 }
             }
-            _ => return Err(self.names.no_model(offset)),
         }
         // Sections 31.3.4 and 31.6.2.
-        if self.cr2 >> 16 & self.ier & TAMP != 0 {
+        if self.cr2 >> 16 & self.ier & inputs != 0 {
             return refuse("TAMP_IER's TAMPxIE with TAMP_CR2's TAMPxMSK set, which is not allowed");
         }
         Ok(())
@@ -517,7 +581,7 @@ impl MemoryMapped for Regs {
         let now = cx.time();
         let clocked = rtc::rtcclk(cx).is_some_and(|clock| clock.edge_at_or_before(now).is_some());
         if addr - self.base == reg::CR1 {
-            self.inputs.outputs_check(value & !self.cr1 & TAMP, cx)?;
+            self.inputs.outputs_check(value & !self.cr1 & self.layout.inputs, cx)?;
         }
         self.register_write(addr - self.base, value, clocked)?;
         self.detect(cx)?;
@@ -538,6 +602,7 @@ impl Registers for Regs {
             // Give back the pins that TAMP had.
             let inputs = self.inputs;
             self.clone_from(initial);
+            self.erases = cx.shared::<Shared>().backup_erases;
             self.inputs = inputs;
             self.inputs.domain_reset();
             self.inputs.pins_give(0, cx);
@@ -555,12 +620,9 @@ impl Registers for Regs {
             return Ok(false);
         }
         let shared = cx.shared::<Shared>();
-        let on = self.cr1 & self.ier & (ITAMP5 | TAMP) != 0;
+        let on = self.cr1 & self.ier & (self.layout.overflow | self.layout.inputs) != 0;
         if shared.standby.is_none() && on && !self.line.wakes(cx) {
-            return Err(PeripheralFault::Unmodelled {
-                what: "Stop mode with an interrupt of TAMP on and its line 21 masked in EXTI_IMR1 \
-                       and EXTI_EMR1, so that it does not wake the chip",
-            });
+            return Err(PeripheralFault::Unmodelled { what: self.layout.line.1 });
         }
         if self.misr() != 0 {
             return Err(PeripheralFault::Unmodelled {

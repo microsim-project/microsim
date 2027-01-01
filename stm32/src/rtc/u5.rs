@@ -86,7 +86,7 @@ pub fn hidden(offset: u32, reads: bool, functions: u32, by_privilege: bool) -> u
 pub const LAYOUT: Layout = Layout {
     dbp: Some("a write to the RTC while PWR_DBPR's DBP is clear"),
     signals: true,
-    direct_line: false,
+    direct_line: None,
     autonomous: true,
     cr_bits: G0_CR_BITS | SSRUIE | ALRAFCLR | ALRBFCLR,
     scr_bits: G0_SCR_BITS | SSRUF,
@@ -96,6 +96,7 @@ pub const LAYOUT: Layout = Layout {
     slow_wutwf: true,
     alarm_ssr_bits: U5_MASKSS | SSCLR | ALARM_SS,
     calr_bits: CALR_BITS | LPCAL,
+    shifts: true,
     write_cutoff: None,
     falling_ticks: false,
     ..G0

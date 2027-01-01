@@ -400,7 +400,7 @@ fn tamp_wakes_the_chip_and_keeps_its_registers() {
         let date = if overflows { 0x0099_9231 } else { 0x0098_7231 };
         b.set(RTC + rtc::reg::TR, 0x0023_5950).set(RTC + rtc::reg::DR, date);
         b.set(RTC + rtc::reg::ICSR, 0);
-        b.set(TAMP + tamp::reg::BKP4R, 0x1234_5678).set(TAMP + tamp::reg::IER, tamp::ITAMP5);
+        b.set(TAMP + tamp::reg::BKP0R + 16, 0x1234_5678).set(TAMP + tamp::reg::IER, tamp::ITAMP5);
         // The last second begins in 9 seconds of 125 µs.
         b.standby().after(Time::from_us(1_000));
         assert!(b.off());
@@ -413,7 +413,7 @@ fn tamp_wakes_the_chip_and_keeps_its_registers() {
         assert_eq!(b.read(TAMP + tamp::reg::IER), tamp::ITAMP5);
         let (flag, kept) = if overflows { (tamp::ITAMP5, 0) } else { (0, 0x1234_5678) };
         assert_eq!(b.read(TAMP + tamp::reg::SR), flag);
-        assert_eq!(b.read(TAMP + tamp::reg::BKP4R), kept);
+        assert_eq!(b.read(TAMP + tamp::reg::BKP0R + 16), kept);
         if overflows {
             b.set(PWR + reg::CR1, CR1_RESET | LPMS_STANDBY | DBP);
             let what = "Stop, Standby or Shutdown mode with a flag of TAMP and its interrupt \

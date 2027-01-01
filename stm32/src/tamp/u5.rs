@@ -52,7 +52,7 @@
 //! An access to SRAM2, or with ERCFG0 to the backup SRAM, is a fault then, as
 //! is the use of the PKA and of the hardware keys of the SAES. So is one while
 //! the erase runs, for as many cycles of HCLK as the memory has words (see
-//! [`crate::ramcfg::access`]). A stack in SRAM2 thus ends the run at a tamper.
+//! `crate::ramcfg::access`). A stack in SRAM2 thus ends the run at a tamper.
 //!
 //! Not modelled, and a fault: active tamper detection, ADC4's watchdogs,
 //! internal tampers 7, 12 and 13, an internal tamper with TAMPTS, whose flag no
@@ -506,6 +506,7 @@ impl Regs {
             fltcr: self.domain.fltcr,
             tampts: shared.tampts,
             at_enable: false,
+            at_sample: false,
             prescaler: shared.rtc_prescaler,
             by: BY,
         }

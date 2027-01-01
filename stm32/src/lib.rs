@@ -102,10 +102,8 @@ pub mod pka;
 mod pwr;
 #[cfg(feature = "stm32u5")]
 mod ramcfg;
-mod rtc;
 mod signal_interrupt;
 mod supply;
-mod tamp;
 mod trigger;
 #[cfg(feature = "stm32u5")]
 pub mod trustzone;
@@ -113,7 +111,7 @@ pub mod trustzone;
 // These are public for `microsim-py32`, whose chips share models with these,
 // and for tests. They are no part of the API, and may change in any release.
 #[doc(hidden)]
-pub use self::pwr::{pulls, wake_up};
+pub use self::pwr::{RTC_WAKES, TAMP_WAKES, pulls, wake_up};
 #[doc(hidden)]
 pub mod adc;
 #[doc(hidden)]
@@ -221,6 +219,8 @@ pub mod reset;
 #[doc(hidden)]
 #[cfg(feature = "stm32u5")]
 pub mod rng;
+#[doc(hidden)]
+pub mod rtc;
 #[cfg(feature = "stm32u5")]
 pub mod saes;
 #[doc(hidden)]
@@ -237,6 +237,8 @@ pub mod spi;
 pub mod strength;
 #[doc(hidden)]
 pub mod syscfg;
+#[doc(hidden)]
+pub mod tamp;
 #[doc(hidden)]
 pub mod timer;
 #[doc(hidden)]
@@ -374,6 +376,9 @@ pub struct Shared {
     /// The RTCCLK edges of the tamper events that take a timestamp, which TAMP
     /// tells the RTC of: see [`rtc::TAMPER_EVENT`].
     pub tamper_events: Vec<u64>,
+    /// How often the flash has erased the backup registers with itself, as its
+    /// read protection was taken back: it tells TAMP.
+    pub backup_erases: u32,
     /// When the RTC's calendar reached its largest value, at which it stands:
     /// the RTC tells TAMP.
     pub calendar_overflowed: Option<Time>,
@@ -572,6 +577,7 @@ impl Shared {
             rtc_protected: rtc::Protected::default(),
             tampts: false,
             tamper_events: Vec::new(),
+            backup_erases: 0,
             calendar_overflowed: None,
             dbp: false,
             ccipr: 0,
@@ -1852,8 +1858,9 @@ fn peripherals(family: Family, chip: &Chip) -> Result<Vec<PeripheralDescription>
     Ok(peripherals)
 }
 
-/// The pads of TAMP_IN1 to TAMP_IN8, or of an RTC with the tamper inputs,
-/// RTC_TAMP1 to RTC_TAMP3: see [`Description::tamper_inputs`].
+/// The pads of TAMP_IN1 to TAMP_IN8, or of the only one, TAMP_IN, or of an RTC
+/// with the tamper inputs, RTC_TAMP1 to RTC_TAMP3: see
+/// [`Description::tamper_inputs`].
 fn tamper_inputs(chip: &Chip, pins: &[String]) -> Result<[Option<String>; tamp::MOST], Error> {
     let mut inputs = [const { None }; tamp::MOST];
     for (number, input) in (1..).zip(&mut inputs) {
@@ -1861,6 +1868,9 @@ fn tamper_inputs(chip: &Chip, pins: &[String]) -> Result<[Option<String>; tamp::
             Some(pad) => Some(pad),
             None => pad_with(&format!("RTC_TAMP{number}"), chip, pins)?,
         };
+    }
+    if inputs[0].is_none() {
+        inputs[0] = pad_with("TAMP_IN", chip, pins)?;
     }
     Ok(inputs)
 }

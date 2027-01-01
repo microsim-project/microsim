@@ -563,76 +563,83 @@ pub const WUTR_RESET: u32 = 0xFFFF;
 #[derive(Clone, Copy, Debug)]
 pub struct Layout {
     /// How many events it has: alarm A, or alarms A and B and the wakeup timer.
-    events: usize,
+    pub events: usize,
     /// Its registers take writes only while [`Shared::dbp`] is set, and the
     /// fault of a write while it is clear.
-    dbp: Option<&'static str>,
+    pub dbp: Option<&'static str>,
     /// Its domain keeps its supply in Standby and Shutdown.
-    in_standby: bool,
+    pub in_standby: bool,
     /// It tells PWR of its interrupt request and TAMP of its prescaler and
-    /// overflow: see [`Signals`].
-    signals: bool,
+    /// overflow: see `Signals`.
+    pub signals: bool,
     /// Its interrupt requests are signals to lines of EXTI, which has their
     /// vectors: see [`ALARM_REQUEST`]. Otherwise it has its interrupt, and
     /// EXTI a direct line of it.
-    exti_requests: bool,
-    /// EXTI has a direct line of its interrupt: see [`EXTI_LINE`].
-    direct_line: bool,
+    pub exti_requests: bool,
+    /// The direct line of its interrupt in EXTI, if it has one, and the fault
+    /// of Stop mode with that masked.
+    pub direct_line: Option<(u32, &'static str)>,
     /// Its interrupt wakes the chip from Stop mode by itself, while
     /// RTCAPBAMEN in [`Shared::srdamr`] is set.
-    autonomous: bool,
+    pub autonomous: bool,
     /// PCLK has to be at least this many times RTCCLK, and the fault of a
     /// PCLK below it.
-    min_pclk: (u64, &'static str),
+    pub min_pclk: (u64, &'static str),
     /// A system reset resets it, by an erratum.
-    lost_at_reset: bool,
-    cr_bits: u32,
-    scr_bits: u32,
+    pub lost_at_reset: bool,
+    pub cr_bits: u32,
+    pub scr_bits: u32,
     /// What names the erratum of INIT set again too soon, if it has it.
-    init_erratum: Option<&'static str>,
+    pub init_erratum: Option<&'static str>,
     /// What names the erratum of reading RTC_SSR or RTC_TR an APB cycle before
     /// a copy, which does not keep the higher shadow registers, if it has it.
-    lock_erratum: Option<&'static str>,
+    pub lock_erratum: Option<&'static str>,
     /// It has a model of the timestamp, TSE.
-    timestamp: bool,
+    pub timestamp: bool,
     /// It has a model of the outputs: see [`output`].
-    outputs: bool,
+    pub outputs: bool,
     /// It has the tamper inputs, which RTC_TAFCR sets up, and no TAMP.
-    tafcr: Option<Tafcr>,
+    pub tafcr: Option<Tafcr>,
     /// Its ALRxWF fall while their alarm is enabled or in initialisation
     /// mode, as the manuals have them. Otherwise they always read 1.
-    alarm_write_flags: bool,
+    pub alarm_write_flags: bool,
     /// RTC_WUTR ignores a write while WUTE is set and WUTWF clear, and
     /// RTC_ALRMxR while its alarm is enabled, as on a revision B STM32G071.
     /// Otherwise such a write is a fault.
-    writes_ignored: bool,
+    pub writes_ignored: bool,
     /// RTC_WUTR, RTC_ALRMxR, RTC_ALRMxSSR and all of RTC_ICSR and RTC_CR take
     /// writes only with the keys in RTC_WPR. Otherwise only the bits of the
     /// latter two that set up or calibrate the calendar need them.
-    timers_protected: bool,
+    pub timers_protected: bool,
     /// WUTWF follows WUTE a period of ck_wut later than otherwise, or one of
     /// ck_apre while the wakeup timer counts ck_spre.
-    slow_wutwf: bool,
+    pub slow_wutwf: bool,
     /// The bits of its RTC_ALRMxSSR.
-    alarm_ssr_bits: u32,
+    pub alarm_ssr_bits: u32,
     /// How many cycles of the bus clock before an RTCCLK edge a write of
     /// INIT, ALRxE or WUTE must come for that edge to take it. Otherwise the
     /// first edge after the write takes it, whenever it comes.
-    write_cutoff: Option<u64>,
+    pub write_cutoff: Option<u64>,
     /// Its calendar ticks on RTCCLK's falling edges: the tick the model counts
     /// at an edge comes half a period before it. And it counts from the edge
     /// after the one that takes the clearing of INIT, where otherwise it
     /// counts from the fourth edge after the write.
-    falling_ticks: bool,
+    pub falling_ticks: bool,
     /// Its backup registers take accesses narrower than a word.
-    narrow_backup: bool,
+    pub narrow_backup: bool,
     /// The bits of its RTC_CALR, if it has a model of the smooth calibration.
-    calr_bits: u32,
+    pub calr_bits: u32,
+    /// It has a model of RTC_SHIFTR, and of RTC_CR's ADD1H and SUB1H.
+    pub shifts: bool,
+    /// How many RTCCLK edges a write of RTC_CR or INIT takes to synchronise,
+    /// with the one that takes it: INITF and the write flags follow at the
+    /// last.
+    pub sync_edges: u64,
 }
 
 /// What differs between RTC_TAFCR of the families that have it.
 #[derive(Clone, Copy, Debug)]
-struct Tafcr {
+pub struct Tafcr {
     /// The bits that the manual gives it.
     bits: u32,
     /// What names the erratum of an input disabled in edge detection of a
@@ -686,7 +693,7 @@ pub const C0: Layout = Layout {
     in_standby: false,
     signals: false,
     exti_requests: false,
-    direct_line: true,
+    direct_line: Some(G0_LINE),
     autonomous: false,
     min_pclk: TWICE_RTCCLK,
     lost_at_reset: true,
@@ -709,6 +716,8 @@ pub const C0: Layout = Layout {
     falling_ticks: false,
     narrow_backup: false,
     calr_bits: 0,
+    shifts: false,
+    sync_edges: 2,
 };
 
 pub const G0: Layout = Layout {
@@ -717,7 +726,7 @@ pub const G0: Layout = Layout {
     in_standby: true,
     signals: true,
     exti_requests: false,
-    direct_line: true,
+    direct_line: Some(G0_LINE),
     autonomous: false,
     min_pclk: TWICE_RTCCLK,
     lost_at_reset: false,
@@ -740,6 +749,8 @@ pub const G0: Layout = Layout {
     falling_ticks: true,
     narrow_backup: false,
     calr_bits: 0,
+    shifts: false,
+    sync_edges: 2,
 };
 
 /// The bits of the STM32F3's RTC_CR. RM0316 rev 10 section 27.6.3.
@@ -771,7 +782,7 @@ pub const F3: Layout = Layout {
     in_standby: true,
     signals: false,
     exti_requests: true,
-    direct_line: false,
+    direct_line: None,
     autonomous: false,
     // Section 27.3.8: "the APB1 clock frequency must never be lower than the
     // RTC clock frequency".
@@ -798,6 +809,8 @@ pub const F3: Layout = Layout {
     falling_ticks: false,
     narrow_backup: false,
     calr_bits: 0,
+    shifts: false,
+    sync_edges: 2,
 };
 
 /// The STM32F4's, RM0383 rev 4 chapter 17.
@@ -825,12 +838,18 @@ pub const F4: Layout = Layout {
     }),
     narrow_backup: true,
     calr_bits: CALR_BITS,
+    shifts: false,
+    sync_edges: 2,
     falling_ticks: true,
     ..F3
 };
 
 /// The RTC's line in EXTI. RM0490 rev 6 section 5.3 and table 60.
-const EXTI_LINE: u32 = 19;
+const G0_LINE: (u32, &str) = (
+    19,
+    "Stop mode with an interrupt of the RTC on and its line 19 masked in EXTI_IMR1 and EXTI_EMR1, \
+     so that it does not wake the chip",
+);
 
 /// The signal of the STM32F3's and F4's request of alarm A's or B's interrupt,
 /// which EXTI's line 17 sees. RM0316 rev 10 section 27.5 and table 82, and
@@ -1360,9 +1379,10 @@ enum Init {
 /// calendar. Those that calibrate it are at the next.
 const INITIALISES: usize = 0;
 
-/// What of the RTC is for secure code alone, and what for privileged code: the
-/// bits of the STM32U5's RTC_SECCFGR and RTC_PRIVCFGR (RM0456 rev 7 sections
-/// 63.6.8 and 63.6.9). The other families have neither.
+/// What of the RTC is for secure code alone, and what for privileged code.
+///
+/// Those are the bits of the STM32U5's RTC_SECCFGR and RTC_PRIVCFGR (RM0456 rev
+/// 7 sections 63.6.8 and 63.6.9). The other families have neither.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Protected {
     pub secure: u32,
@@ -1751,7 +1771,7 @@ impl Regs {
             registers,
             irq,
             secure_irq: None,
-            line: layout.direct_line.then(|| DirectLine::new(EXTI_LINE)),
+            line: layout.direct_line.map(|(line, _)| DirectLine::new(line)),
             apb: Apb::One,
             requests: None,
             backup,
@@ -2255,7 +2275,7 @@ impl Regs {
     // second that ADD1S adds sets its flag (the model: it does).
     fn shiftr_write(&mut self, value: u32, cx: &BusCx) -> Result<(), PeripheralFault> {
         let refuse = |what| Err(PeripheralFault::Unmodelled { what });
-        if !self.has_binary_mode() {
+        if !self.layout.shifts {
             return refuse("a shift of the RTC's calendar (RTC_SHIFTR)");
         }
         if value & !(ADD1S | SUBFS) != 0 {
@@ -2456,7 +2476,7 @@ impl Regs {
         } else {
             // The flag comes half a period before this edge: see
             // `Regs::wakeup_lead`.
-            Some(s + self.wakeup_count() * self.wakeup_divider() + 2)
+            Some(s + self.wakeup_count() * self.wakeup_divider() + self.layout.sync_edges)
         };
         Ok(())
     }
@@ -2657,6 +2677,7 @@ impl Regs {
             // RM0316 rev 10 section 27.3.14: "a tamper event is detected as
             // soon as TAMPERx is enabled".
             at_enable: self.layout.tafcr.as_ref().is_some_and(|tafcr| tafcr.event_at_enable),
+            at_sample: false,
             prescaler: self.prescaler(),
             by: "a tamper input of the RTC",
         }
@@ -2940,23 +2961,20 @@ impl Regs {
 
     /// The chip goes into Stop mode, where no copies are made.
     fn stop(&mut self, cx: &BusCx) -> Result<(), PeripheralFault> {
-        let masked = match &self.line {
-            Some(line) if line.wakes(cx) => None,
-            Some(_) => Some(
-                "Stop mode with an interrupt of the RTC on and its line 19 masked in EXTI_IMR1 and \
-                 EXTI_EMR1, so that it does not wake the chip",
-            ),
-            None if !self.layout.autonomous => {
+        let masked = match (&self.line, self.layout.direct_line) {
+            (Some(line), _) if line.wakes(cx) => None,
+            (Some(_), direct) => direct.map(|(_, masked)| masked),
+            _ if !self.layout.autonomous => {
                 return Err(PeripheralFault::Unmodelled {
                     what: "Stop and Standby mode with an RTC without a direct line of EXTI",
                 });
             }
-            None if let Some(with) = cx.shared::<Shared>().stop_3_with => (!with.rtc).then_some(
+            _ if let Some(with) = cx.shared::<Shared>().stop_3_with => (!with.rtc).then_some(
                 "Stop 3 mode with an interrupt of the RTC on and not as the source of WKUP7 \
                      (PWR_WUCR1 and PWR_WUCR3), so that it does not wake the chip",
             ),
-            None if cx.shared::<Shared>().srdamr & RTCAPBAMEN != 0 => None,
-            None => Some(
+            _ if cx.shared::<Shared>().srdamr & RTCAPBAMEN != 0 => None,
+            _ => Some(
                 "Stop mode with an interrupt of the RTC on and RCC_SRDAMR's RTCAPBAMEN clear, so \
                  that it does not wake the chip",
             ),
@@ -3241,7 +3259,7 @@ impl Regs {
         others
             | self.bin
             | flag(self.shifts(), SHPF)
-            | flag(self.has_binary_mode() && self.recalibrates(cx), RECALPF)
+            | flag(self.recalibrates(cx), RECALPF)
             | flag(self.init.is_some(), INIT)
             | flag(self.initf(cx), INITF)
             | flag(self.rsf(cx), RSF)
@@ -3264,10 +3282,7 @@ impl Regs {
         Ok(match self.register(offset) {
             Some(register @ (Tr | Dr | Ssr)) => self.calendar_read(register, cx)?,
             Some(Icsr) => self.icsr(cx),
-            Some(Isr) => {
-                let recalpf = if self.recalibrates(cx) { RECALPF } else { 0 };
-                self.icsr(cx) | self.sr() << ISR_FLAGS | recalpf
-            }
+            Some(Isr) => self.icsr(cx) | self.sr() << ISR_FLAGS,
             Some(Prer) => self.prer,
             Some(Cr) => self.cr,
             Some(Alrmar) => self.alarms[0].fields,
@@ -3427,8 +3442,8 @@ impl Regs {
         self.shadow = (tr, dr, ss);
         self.locked = None;
         self.rsf_kept = false;
-        // INITF rises at the edge after the one that takes the write, and
-        // the calendar stops there. With the erratum, it is at once.
+        // INITF rises at the last edge of the synchronisation, and the
+        // calendar stops there. With the erratum, it is at once.
         let initf = match self.low_power_from() {
             _ if too_soon => Regs::next_edge(cx) - 1,
             // RM0456 rev 7 section 63.3.11: "If LPCAL=1: INITF is set up to 2
@@ -3437,7 +3452,7 @@ impl Regs {
                 let edge = Regs::edge(cx).unwrap_or(0).max(from);
                 self.tick_after(edge, 2).expect("the calendar counts")
             }
-            None => self.taking_edge(cx) + 1,
+            None => self.taking_edge(cx) + self.layout.sync_edges - 1,
         };
         self.init = Some(Init::Pending(initf));
         if let Some(counter) = self.counter
@@ -3577,10 +3592,11 @@ impl Regs {
                 self.rsf_from = Regs::next_edge(cx);
             }
         }
+        let synced = self.layout.sync_edges - 1;
         for i in 0..self.layout.events {
             let on = ALRAE << i;
             if old & !value & on != 0 {
-                // WUTWF rises at the edge after the one that takes the write.
+                // The write flag rises at the last edge of the synchronisation.
                 let taken = match i {
                     WAKEUP => self.taking_edge(cx) + self.wutwf_delay(old),
                     _ => Regs::next_edge(cx),
@@ -3589,12 +3605,13 @@ impl Regs {
                 if i == WAKEUP {
                     self.events[i].clears = None;
                 }
-                self.events[i].write_from = taken + 1;
+                self.events[i].write_from = taken + synced;
                 self.events[i].write_until = 0;
             }
             if i == WAKEUP && value & !old & on != 0 {
                 self.events[i].write_from = 0;
-                self.events[i].write_until = self.taking_edge(cx) + self.wutwf_delay(value) + 1;
+                let taken = self.taking_edge(cx) + self.wutwf_delay(value);
+                self.events[i].write_until = taken + synced;
             }
             if value & !old & on != 0
                 && let Err(fault) = self.enable(i, cx)
@@ -3633,7 +3650,7 @@ impl Regs {
         if value & REFCKON != 0 {
             return refuse("the RTC's reference clock detection (RTC_CR REFCKON)");
         }
-        if value & (ADD1H | SUB1H) != 0 && !self.has_binary_mode() {
+        if value & (ADD1H | SUB1H) != 0 && !self.layout.shifts {
             return refuse("adding or subtracting an hour (RTC_CR ADD1H, SUB1H)");
         }
         if (value ^ self.cr) & FMT != 0 && !self.initf(cx) {

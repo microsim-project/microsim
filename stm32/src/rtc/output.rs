@@ -22,7 +22,7 @@
 //! The outputs are on the pads that the chip's description gives them, PC13
 //! and PA4 on the G071 (DS12232 rev 5 table 12). While one is on, the RTC
 //! drives its pad whatever the GPIO's setup, and the pad's input buffer is
-//! off: IDR reads 0 for it, as for a pin in analog mode (see [`crate::gpio`]).
+//! off: IDR reads 0 for it, as for a pin in analog mode (see `crate::gpio`).
 //! A revision B STM32G071 on a NUCLEO-G071RB has all of this on both pins,
 //! with the GPIO in input, analog and output mode, open drain floating
 //! whatever PUPDR says, and with TAMPALRM_PU pulled up, IDR at 0 whatever the

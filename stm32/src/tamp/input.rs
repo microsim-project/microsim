@@ -73,6 +73,9 @@ pub struct Setup {
     pub tampts: bool,
     /// An input enabled at its active level in edge detection is an event.
     pub at_enable: bool,
+    /// With filtering, the flag rises with the last of the samples, unless the
+    /// event takes a timestamp, and not `LATENCY` ticks of ck_apre later.
+    pub at_sample: bool,
     /// The RTC's prescaler, if the RTC has a calendar.
     pub prescaler: Option<Prescaler>,
     /// What findings of the inputs name.
@@ -505,7 +508,10 @@ impl Input {
             sampler.count += 1;
             if sampler.count == setup.samples() {
                 sampler.count = 0;
-                sampler.flags_at = Some(setup.ck_apre_tick_after(at, LATENCY, cx)?);
+                sampler.flags_at = Some(match setup.at_sample && !setup.tampts {
+                    true => at,
+                    false => setup.ck_apre_tick_after(at, LATENCY, cx)?,
+                });
                 if setup.tampts {
                     found.stamps.push(at);
                 }

@@ -13,6 +13,8 @@ use crate::rtc::testing::{Bench, FAST, RCC_APBENR1, dr, tr};
 use crate::rtc::{self, DR_RESET, reg as rtc_reg};
 
 const TAMP_BASE: u32 = 0x4000_B000;
+/// The bits of internal tampers 3 to 6. RM0444 rev 6 section 31.6.1.
+const ITAMP: u32 = G0.internal;
 /// The offsets of the backup registers.
 const BACKUP: [u32; 5] = [0x100, 0x104, 0x108, 0x10C, 0x110];
 
