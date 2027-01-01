@@ -149,6 +149,8 @@ fn pll_start(mcu: &mut Standalone, fbdiv: u32, [post_1, post_2]: [u32; 2]) {
             (PLL_SYS + PLL_PWR + CLR, 1 << 3),
         ],
     );
+    // It locks as an RP2040 B1 does, after 49 µs.
+    mcu.advance_to(mcu.now() + Time::from_us(50)).unwrap();
     assert_ne!(read(mcu, PLL_SYS) & STABLE, 0);
 }
 
@@ -544,7 +546,9 @@ fn the_resus_circuit_revives_a_chip_whose_pll_stops() {
     mcu.advance_to(mcu.now() + Time::from_us(1)).unwrap();
     assert!(runs_at(&mut mcu, 12_000_000));
     assert_eq!([RESUS_STATUS, INTS].map(|addr| read(&mut mcu, addr)), [1, 1]);
-    write_all(&mut mcu, &[(PLL_SYS + PLL_PWR + CLR, 1), (RESUS_CTRL + SET, 1 << 16)]);
+    write_all(&mut mcu, &[(PLL_SYS + PLL_PWR + CLR, 1)]);
+    mcu.advance_to(mcu.now() + Time::from_us(50)).unwrap();
+    write_all(&mut mcu, &[(RESUS_CTRL + SET, 1 << 16)]);
     assert!(runs_at(&mut mcu, 150_000_000));
     assert_eq!([RESUS_STATUS, INTS].map(|addr| read(&mut mcu, addr)), [0, 0]);
 }

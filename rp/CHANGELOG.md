@@ -69,6 +69,9 @@ What changes for users of `microsim-rp`.
   as fast as LOW, as measured, and not four thirds and two.
 - RP2040: CTRL of the ring oscillator reads 0xfffaa0 after reset, and BADWRITE
   is set, as on the chip.
+- A PLL takes 49 µs to lock, as on an RP2040 B1. LOCK is clear until then, and a
+  clock from the PLL is a fault. It locked at once before. VCOPD does not stop a
+  PLL that runs.
 - RP2040: a PLL can stop while `clk_rtc` is set to run from it, if the RTC does
   not need the clock. It was a fault.
 - RP2040: a DMA channel that reads or writes the SIO gets a bus error, as on the

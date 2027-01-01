@@ -258,10 +258,21 @@ enum Peri {
 pub(crate) enum Pll {
     /// Its oscillator is powered down.
     Off,
-    /// It is locked, with its post dividers powered down.
-    Locked,
-    /// It is locked, and its output has this frequency, in hertz.
-    Out(u64),
+    /// It is locked from this time on, with its post dividers powered down.
+    Locked(Time),
+    /// Its output has this frequency, in hertz, and it is locked from this time
+    /// on.
+    Out(u64, Time),
+}
+
+impl Pll {
+    /// When it is locked, if it is powered up.
+    pub(crate) fn locked_at(self) -> Option<Time> {
+        match self {
+            Pll::Off => None,
+            Pll::Locked(at) | Pll::Out(_, at) => Some(at),
+        }
+    }
 }
 
 /// Why nothing can run from the crystal oscillator.
@@ -270,6 +281,8 @@ pub(crate) const UNSTABLE: &str = "a clock from a crystal oscillator that is not
 /// Why nothing can run from a PLL that is off, or whose post dividers are, and
 /// from a generator without ENABLE.
 const NO_OUTPUT: &str = "a clock from a PLL that has no output";
+/// Why nothing can run from a PLL before it has locked.
+const UNLOCKED: &str = "a clock from a PLL that is not locked";
 const DISABLED: &str = "a clock from a generator that is disabled";
 
 /// Why nothing can run from the ring oscillator while it is disabled.
@@ -455,7 +468,8 @@ impl Tree {
     fn rate(&self, source: Source, now: Time) -> Result<Rate, &'static str> {
         let own = |hz| Ok(Rate { hz, divider: 1, even: true, on_pin: None });
         let pll = |index: usize| match self.plls[index] {
-            Pll::Out(hz) => own(hz),
+            Pll::Out(_, locked_at) if now < locked_at => Err(UNLOCKED),
+            Pll::Out(hz, _) => own(hz),
             _ => Err(NO_OUTPUT),
         };
         match source {
@@ -735,7 +749,7 @@ impl Tree {
                 continue;
             }
             match self.rate(self.aux(index)?, now) {
-                Err(NO_OUTPUT) if index == CLK_RTC => {}
+                Err(NO_OUTPUT | UNLOCKED) if index == CLK_RTC => {}
                 rate => _ = rate?,
             }
             if index < OUTPUTS && self.div[index] & self.variant.frac() != 0 {
@@ -1401,6 +1415,7 @@ mod tests {
             chip.write(pll + 0xC, Size::Word, prim).unwrap();
             chip.write(pll + 0x4, Size::Word, 0x04).unwrap();
         }
+        crate::tests::pll_lock(&mut chip);
         for (auxsrc, hz) in [(0, 125_000_000), (1, 48_000_000), (3, 12_000_000)] {
             chip.write(CLK_SYS_CTRL, Size::Word, auxsrc << 5).unwrap();
             chip.write(CLK_SYS_CTRL, Size::Word, auxsrc << 5 | 1).unwrap();
@@ -1427,6 +1442,7 @@ mod tests {
         // Locked, with the post dividers powered down.
         chip.write(PLL_USB + 0x8, Size::Word, 100).unwrap();
         chip.write(PLL_USB + 0x4, Size::Word, 0x0C).unwrap();
+        crate::tests::pll_lock(&mut chip);
         chip.write(CLK_SYS_CTRL, Size::Word, 1 << 5).unwrap();
         assert_eq!(chip.write(CLK_SYS_CTRL, Size::Word, 1 << 5 | 1), unmodelled(none));
         assert_eq!(chip.chip.clock().hz(), ROSC_HZ);
@@ -1444,6 +1460,7 @@ mod tests {
         chip.write(PLL_SYS + 0x8, Size::Word, 125).unwrap();
         chip.write(PLL_SYS + 0xC, Size::Word, 6 << 16 | 1 << 12).unwrap();
         chip.write(PLL_SYS + 0x4, Size::Word, 0x04).unwrap();
+        crate::tests::pll_lock(&mut chip);
         let fast = "a clk_sys of more than 133 MHz";
         assert_eq!(chip.write(CLK_SYS_CTRL, Size::Word, 1), unmodelled(fast));
         chip.write(CLK_SYS_DIV, Size::Word, 2 << 8).unwrap();
@@ -1485,6 +1502,7 @@ mod tests {
         chip.write(PLL_USB + 0x8, Size::Word, 100).unwrap();
         chip.write(PLL_USB + 0xC, Size::Word, 5 << 16 | 5 << 12).unwrap();
         chip.write(PLL_USB + 0x4, Size::Word, 0x04).unwrap();
+        crate::tests::pll_lock(&mut chip);
         chip.write(CLK_PERI_CTRL, Size::Word, 1 << 11).unwrap();
         assert_eq!(chip.read(CLK_PERI_CTRL, Size::Word), Ok(1 << 11));
         for ctrl in [CLK_USB_CTRL, CLK_ADC_CTRL] {
@@ -1565,6 +1583,7 @@ mod tests {
             chip.write(PLL_USB + 0x8, Size::Word, 100).unwrap();
             chip.write(PLL_USB + 0xC, Size::Word, 5 << 16 | 5 << 12).unwrap();
             chip.write(PLL_USB + 0x4, Size::Word, 0x04).unwrap();
+            crate::tests::pll_lock(&mut chip);
             // To 46875 Hz.
             chip.write(CLK_RTC_CTRL + 4, Size::Word, 1024 << 8).unwrap();
             chip.write(CLK_RTC_CTRL, Size::Word, 1 << 11).unwrap();

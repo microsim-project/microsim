@@ -158,6 +158,7 @@ fn the_reference_clock_runs_from_the_usb_pll_through_its_auxiliary_source() {
     write(&mut chip, PLL_USB + 0x8, 100);
     write(&mut chip, PLL_USB + 0xC, 5 << 16 | 5 << 12);
     write(&mut chip, PLL_USB + 0x4, 0x04);
+    crate::tests::pll_lock(&mut chip);
     write(&mut chip, CLK_REF_CTRL, AUX);
     wait(&mut chip, ns(500)).unwrap();
     assert_eq!(chip.chip.clock().hz(), 48 * MHZ);

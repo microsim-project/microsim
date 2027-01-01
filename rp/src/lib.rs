@@ -530,6 +530,12 @@ mod tests {
         chip
     }
 
+    /// Wait until a PLL that has just been powered up is locked.
+    pub(crate) fn pll_lock(chip: &mut Standalone) {
+        let locked = chip.now() + crate::pll::LOCK_TIME;
+        chip.advance_to(locked + microsim_core::sim::Time::from_us(1)).unwrap();
+    }
+
     /// An RP2040 with [`rom`] as its boot ROM, on a board with a W25Q16JV
     /// that holds `image`, wired as on a Raspberry Pi Pico.
     ///

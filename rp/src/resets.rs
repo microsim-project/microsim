@@ -414,6 +414,7 @@ mod tests {
         chip.write(0x4002_8008, Size::Word, 125).unwrap();
         chip.write(0x4002_800C, Size::Word, 6 << 16 | 2 << 12).unwrap();
         chip.write(0x4002_8004, Size::Word, 0x04).unwrap();
+        crate::tests::pll_lock(&mut chip);
         chip.write(0x4000_803C, Size::Word, 1).unwrap();
         let what = "a clock from a PLL that has no output";
         assert_eq!(

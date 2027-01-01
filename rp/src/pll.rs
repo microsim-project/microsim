@@ -8,16 +8,18 @@
 //! FOUTPOSTDIV can then be calculated as (FREF / REFDIV) × FBDIV /
 //! (POSTDIV1 × POSTDIV2)" (section 2.18.2).
 //!
-//! A PLL whose VCO is powered up is locked, if its dividers keep to the
-//! limits of section 2.18.2. Ones that do not are faults. With its post
-//! dividers powered up as well, it gives its output to the clock
-//! generators, through the [`Tree`](crate::clocks::Tree).
-// TODO: the datasheet does not say how long a PLL takes to lock. Here it
-// is locked at once.
+//! A PLL that is powered up with its VCO locks, if its dividers keep to the
+//! limits of section 2.18.2. Ones that do not are faults. The datasheet does
+//! not say how long that takes, and the model has what an RP2040 B1 took. With
+//! its post dividers powered up as well, the PLL then gives its output to the
+//! clock generators, through the [`Tree`](crate::clocks::Tree).
+//!
+//! The VCO of a PLL that runs cannot be powered down alone: an RP2040 B1 stayed
+//! locked with VCOPD set, and its output went on.
 //!
 //! The RP2350's CS has LOCK_N too, "PLL is not locked", and four registers of
-//! an interrupt that it requests. As the PLL locks at once, LOCK_N reads 0, and
-//! the registers have no model.
+//! an interrupt that it requests. A PLL here does not lose its lock, so LOCK_N
+//! reads 0, and the registers have no model.
 // TODO: check on hardware whether LOCK_N is set while the PLL is starting. Table
 // 669 of the RP2350's datasheet says that it "should never normally be set".
 //!
@@ -27,6 +29,7 @@
 //! of the output while `clk_sys` runs from it.
 
 use microsim_core::peripheral::BusCx;
+use microsim_core::sim::Time;
 
 use crate::bus::{Block, Modelled, Refused};
 use crate::{Shared, clocks};
@@ -57,6 +60,12 @@ const FBDIV: u32 = 0xFFF;
 /// 12.
 const POSTDIV1: u32 = 7 << 16;
 const POSTDIV2: u32 = 7 << 12;
+
+/// How long a PLL takes to lock.
+///
+/// An RP2040 B1 took 48.9 to 49.6 µs in eight runs, with the VCO at 1200 MHz or
+/// 1500 MHz.
+pub(crate) const LOCK_TIME: Time = Time::from_us(49);
 
 /// The registers the model implements.
 pub(crate) const REGISTERS: &[Modelled] = &[
@@ -89,17 +98,19 @@ impl Pll {
     }
 
     /// What the PLL gives with these registers and a reference of
-    /// `fref` hertz, or why it has none, or what about them has no model.
+    /// `fref` hertz, if it is locked from `locked_at` on, or why it has none,
+    /// or what about them has no model.
     ///
     /// The limits are those of section 2.18.2 and table 275: a reference
     /// of at least 5 MHz after its divider, a feedback divider of 16 to
     /// 320, and a VCO at 750 MHz to 1600 MHz.
-    fn gives(&self, fref: Result<u64, &'static str>) -> Result<clocks::Pll, &'static str> {
+    fn gives(
+        &self,
+        fref: Result<u64, &'static str>,
+        locked_at: Time,
+    ) -> Result<clocks::Pll, &'static str> {
         if self.cs & BYPASS != 0 {
             return Err("the bypass of a PLL");
-        }
-        if self.pwr & (PD | VCOPD) != 0 {
-            return Ok(clocks::Pll::Off);
         }
         let fref = fref?;
         let (refdiv, fbdiv) = (u64::from(self.cs & REFDIV), u64::from(self.fbdiv));
@@ -117,24 +128,25 @@ impl Pll {
             return Err("a PLL with its VCO outside 750 MHz to 1600 MHz");
         }
         if self.pwr & POSTDIVPD != 0 {
-            return Ok(clocks::Pll::Locked);
+            return Ok(clocks::Pll::Locked(locked_at));
         }
         let post =
             u64::from((self.prim & POSTDIV1) >> 16) * u64::from((self.prim & POSTDIV2) >> 12);
         if post == 0 {
             return Err("a post divider of 0");
         }
-        Ok(clocks::Pll::Out(vco / post))
+        Ok(clocks::Pll::Out(vco / post, locked_at))
     }
 }
 
 impl Block for Pll {
     fn read(&mut self, offset: u32, cx: &mut BusCx) -> Result<u32, Refused> {
         match offset {
-            CS => Ok(match cx.shared::<Shared>().clocks.plls[self.index] {
-                clocks::Pll::Off => self.cs,
-                _ => LOCK | self.cs,
-            }),
+            CS => {
+                let locked_at = cx.shared::<Shared>().clocks.plls[self.index].locked_at();
+                let locked = locked_at.is_some_and(|at| at <= cx.time());
+                Ok(self.cs | if locked { LOCK } else { 0 })
+            }
             PWR => Ok(self.pwr),
             FBDIV_INT => Ok(self.fbdiv),
             PRIM => Ok(self.prim),
@@ -152,13 +164,20 @@ impl Block for Pll {
         };
         let tree = cx.shared::<Shared>().clocks;
         let was = tree.plls[self.index];
-        let running = was != clocks::Pll::Off && new.pwr & (PD | VCOPD) == 0;
+        // VCOPD does not stop it.
+        let stopped_by = if was == clocks::Pll::Off { PD | VCOPD } else { PD };
+        let runs = new.pwr & stopped_by == 0;
+        let running = was != clocks::Pll::Off && runs;
         if running && (new.cs, new.fbdiv) != (self.cs, self.fbdiv) {
             return Err(Refused::Unmodelled("a change of REFDIV or FBDIV while the VCO runs"));
         }
-        let gives = new.gives(tree.pll_reference(cx));
+        let locked_at = was.locked_at().unwrap_or(cx.time() + LOCK_TIME);
+        let gives = match new.cs & BYPASS {
+            0 if !runs => Ok(clocks::Pll::Off),
+            _ => new.gives(tree.pll_reference(cx), locked_at),
+        };
         let gives = gives.map_err(Refused::Unmodelled)?;
-        let stops = !matches!(gives, clocks::Pll::Out(_));
+        let stops = !matches!(gives, clocks::Pll::Out(..));
         let changes = gives != was && !(stops && tree.survives_its_pll());
         if tree.runs_from_pll(self.index) && changes {
             return Err(Refused::Unmodelled("a change of the PLL that clk_sys runs from"));
@@ -178,9 +197,10 @@ impl Block for Pll {
 mod tests {
     use microsim_arm::mcu::Standalone;
     use microsim_core::peripheral::{Reset, Size};
+    use microsim_core::sim::Time;
     use microsim_core::{ComponentFault, Fault, PeripheralFault};
 
-    use crate::tests::in_u1;
+    use crate::tests::{in_u1, pll_lock};
 
     const PLL_SYS: u32 = 0x4002_8000;
     const PLL_USB: u32 = 0x4002_C000;
@@ -242,12 +262,52 @@ mod tests {
         chip.write(PLL_SYS + PWR, Size::Word, 0x2C).unwrap();
         assert_eq!(chip.read(PLL_SYS + CS, Size::Word), Ok(1));
         chip.write(PLL_SYS + PWR, Size::Word, VCO_ON).unwrap();
+        pll_lock(&mut chip);
         assert_eq!(chip.read(PLL_SYS + CS, Size::Word), Ok(LOCK | 1));
         assert_eq!(chip.read(PLL_SYS + PWR, Size::Word), Ok(VCO_ON));
         // The other PLL is its own.
         assert_eq!(chip.read(PLL_USB + CS, Size::Word), Ok(1));
         chip.write(PLL_SYS + PWR, Size::Word, 0x2D).unwrap();
         assert_eq!(chip.read(PLL_SYS + CS, Size::Word), Ok(1));
+    }
+
+    /// A PLL takes 49 µs to lock, before which nothing can run from it.
+    ///
+    /// Table 276: "wait for lock=1 before using it". An RP2040 B1 took 48.9 to
+    /// 49.6 µs.
+    #[test]
+    fn a_pll_takes_a_while_to_lock() {
+        let mut chip = chip();
+        chip.write(PLL_SYS + FBDIV_INT, Size::Word, 100).unwrap();
+        let start = chip.now();
+        chip.write(PLL_SYS + PWR, Size::Word, ON).unwrap();
+        // The post dividers change nothing about it.
+        chip.write(PLL_SYS + PRIM, Size::Word, 6 << 16 | 2 << 12).unwrap();
+        chip.advance_to(start + Time::from_ns(48_800)).unwrap();
+        assert_eq!(chip.read(PLL_SYS + CS, Size::Word), Ok(1));
+        let early = unmodelled("CLOCKS", "a clock from a PLL that is not locked");
+        assert_eq!(chip.write(CLK_SYS_CTRL, Size::Word, 1), early);
+        chip.advance_to(start + Time::from_ns(49_500)).unwrap();
+        assert_eq!(chip.read(PLL_SYS + CS, Size::Word), Ok(LOCK | 1));
+        assert_eq!(chip.write(CLK_SYS_CTRL, Size::Word, 1), Ok(()));
+    }
+
+    /// VCOPD of a PLL that runs does nothing.
+    ///
+    /// Table 277: VCOPD is "PLL VCO powerdown". An RP2040 B1 whose clk_sys ran
+    /// from the PLL went on at 125 MHz with it set, and had LOCK.
+    #[test]
+    fn a_running_pll_goes_on_with_its_vco_powered_down() {
+        let mut chip = chip();
+        chip.write(PLL_SYS + FBDIV_INT, Size::Word, 125).unwrap();
+        chip.write(PLL_SYS + PRIM, Size::Word, 6 << 16 | 2 << 12).unwrap();
+        chip.write(PLL_SYS + PWR, Size::Word, ON).unwrap();
+        pll_lock(&mut chip);
+        chip.write(CLK_SYS_CTRL, Size::Word, 1).unwrap();
+        assert_eq!(chip.write(PLL_SYS + PWR, Size::Word, ON | 1 << 5), Ok(()));
+        assert_eq!(chip.read(PLL_SYS + PWR, Size::Word), Ok(0x24));
+        assert_eq!(chip.read(PLL_SYS + CS, Size::Word), Ok(LOCK | 1));
+        assert_eq!(chip.chip.clock().hz(), 125_000_000);
     }
 
     /// A PLL's output is its reference times the feedback divider over the two
@@ -266,6 +326,7 @@ mod tests {
         chip.write(PLL_SYS + PWR, Size::Word, VCO_ON).unwrap();
         chip.write(PLL_SYS + PRIM, Size::Word, 6 << 16 | 2 << 12).unwrap();
         chip.write(PLL_SYS + PWR, Size::Word, ON).unwrap();
+        pll_lock(&mut chip);
         chip.write(CLK_SYS_CTRL, Size::Word, 1).unwrap();
         assert_eq!(chip.chip.clock().hz(), 100_000_000);
     }
@@ -283,6 +344,7 @@ mod tests {
         chip.write(PLL_SYS + FBDIV_INT, Size::Word, 200).unwrap();
         chip.write(PLL_SYS + PRIM, Size::Word, 4 << 16 | 3 << 12).unwrap();
         chip.write(PLL_SYS + PWR, Size::Word, ON).unwrap();
+        pll_lock(&mut chip);
         chip.write(CLK_SYS_CTRL, Size::Word, 1).unwrap();
         assert_eq!(chip.chip.clock().hz(), 100_000_000);
     }
@@ -362,6 +424,7 @@ mod tests {
         chip.write(PLL_SYS + FBDIV_INT, Size::Word, 100).unwrap();
         chip.write(PLL_SYS + PRIM, Size::Word, 6 << 16 | 2 << 12).unwrap();
         chip.write(PLL_SYS + PWR, Size::Word, ON).unwrap();
+        pll_lock(&mut chip);
         chip.write(CLK_SYS_CTRL, Size::Word, 1).unwrap();
         let what = "a change of the PLL that clk_sys runs from";
         assert_eq!(
@@ -387,6 +450,7 @@ mod tests {
         chip.write(PLL_SYS + FBDIV_INT, Size::Word, 100).unwrap();
         chip.write(PLL_SYS + PRIM, Size::Word, 6 << 16 | 2 << 12).unwrap();
         chip.write(PLL_SYS + PWR, Size::Word, ON).unwrap();
+        pll_lock(&mut chip);
         chip.write(CLK_SYS_CTRL, Size::Word, 1).unwrap();
         assert_eq!(chip.reset(Reset::External), Ok(()));
         assert_eq!(chip.chip.clock().hz(), 6_500_000);

@@ -126,6 +126,7 @@ fn build((mut sim, rails): (Sim, Rails), builder: MachineBuilder<Cpu>) -> Standa
     for (register, value) in [(0x8, 100), (0xC, 5 << 16 | 5 << 12), (0x4, 0x04)] {
         chip.write(PLL_USB + register, Size::Word, value).unwrap();
     }
+    crate::tests::pll_lock(&mut chip);
     // clk_adc starts a cycle of the ring oscillator before the system clock
     // changes to the PLL, so that their edges do not fall together.
     chip.write(CLK_ADC_CTRL, Size::Word, 1 << 11).unwrap();

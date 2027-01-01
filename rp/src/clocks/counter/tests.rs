@@ -81,6 +81,7 @@ fn pll_start(chip: &mut Standalone, base: u32, fbdiv: u32, post: [u32; 2]) {
     write(chip, base + 0x8, fbdiv);
     write(chip, base + 0xC, post[0] << 16 | post[1] << 12);
     write(chip, base + PLL_PWR, 0x04);
+    crate::tests::pll_lock(chip);
 }
 
 /// A chip whose clk_ref is the crystal's 12 MHz and whose clk_sys is the ring

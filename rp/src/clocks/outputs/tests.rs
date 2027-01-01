@@ -101,6 +101,7 @@ fn without_pins() -> Standalone {
         write(&mut chip, pll + 0xC, prim);
         write(&mut chip, pll + 0x4, 0x04);
     }
+    crate::tests::pll_lock(&mut chip);
     release(&mut chip, "IO_BANK0");
     release(&mut chip, "PADS_BANK0");
     chip

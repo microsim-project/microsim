@@ -82,6 +82,7 @@ fn pll_start(chip: &mut Standalone) {
     write(chip, PLL_SYS + 0x8, 125);
     write(chip, PLL_SYS + 0xC, 6 << 16 | 2 << 12);
     write(chip, PLL_SYS + 0x4, 0x04);
+    crate::tests::pll_lock(chip);
 }
 
 /// Section 2.16.1: "it is possible to drive an external clock directly into XIN

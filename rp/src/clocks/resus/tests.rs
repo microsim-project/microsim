@@ -70,6 +70,7 @@ fn chip() -> Standalone {
     write(&mut chip, PLL_SYS + 0x8, 125);
     write(&mut chip, PLL_SYS + 0xC, 6 << 16 | 2 << 12);
     write(&mut chip, PLL_PWR, PLL_ON);
+    crate::tests::pll_lock(&mut chip);
     write(&mut chip, CLK_SYS_CTRL, 1);
     chip
 }
@@ -138,6 +139,7 @@ fn clearing_the_resus_gives_the_system_clock_its_source_back() {
     write(&mut chip, PLL_PWR, PLL_OFF);
     wait(&mut chip, Time::from_us(2));
     write(&mut chip, PLL_PWR, PLL_ON);
+    crate::tests::pll_lock(&mut chip);
     wait(&mut chip, Time::from_us(2));
     assert_eq!(chip.chip.clock().hz(), 12 * MHZ);
     write(&mut chip, RESUS_CTRL, CLEAR | ENABLE | TIMEOUT);
@@ -173,6 +175,7 @@ fn a_clk_ref_that_stops_too_stops_the_run() {
     write(&mut chip, pll + 0x8, 100);
     write(&mut chip, pll + 0xC, 5 << 16 | 5 << 12);
     write(&mut chip, pll + 0x4, PLL_ON);
+    crate::tests::pll_lock(&mut chip);
     write(&mut chip, CLK_REF_CTRL, 1);
     write(&mut chip, RESUS_CTRL, ENABLE | TIMEOUT);
     assert_refused(&mut chip, pll + 0x4, PLL_OFF, "a change of the PLL that clk_sys runs from");

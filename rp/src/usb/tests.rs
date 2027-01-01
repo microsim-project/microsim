@@ -105,6 +105,7 @@ impl Bench {
             chip.write(pll + 0xC, Size::Word, prim).unwrap();
             chip.write(pll + 0x4, Size::Word, 0x4).unwrap();
         }
+        crate::tests::pll_lock(&mut chip);
         chip.write(CLK_SYS_CTRL, Size::Word, 1).unwrap();
         chip.write(CLK_USB_CTRL, Size::Word, CLK_USB_ON).unwrap();
         release(&mut chip, "USBCTRL");
