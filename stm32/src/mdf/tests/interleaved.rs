@@ -115,3 +115,16 @@ fn the_filters_need_the_same_configuration() {
     b.set(ONE + reg::DFLTCR, 0).pass(3).set(ONE + reg::DFLTCICR, SINC1 | 2 << 20);
     b.set(ONE + reg::DFLTCR, 2 << 4 | filter::FTH | 1);
 }
+
+/// A filter that starts anew has the samples start with those of DFLT0.
+#[test]
+fn a_restart_begins_with_the_first_filter() {
+    let mut b = stereo([0, 0]);
+    b.set(reg::GCR, TOGETHER | 1).pass(8);
+    assert_eq!(b.get(reg::DFLTDR) as i32 >> 8, 4);
+    for path in [0, ONE] {
+        b.set(path + reg::DFLTCR, 0).pass(3).set(path + reg::DFLTCR, SYNCHRONOUS | 1);
+    }
+    b.pass(3).set(reg::GCR, TOGETHER | 1).pass(8);
+    assert_eq!([b.get(reg::DFLTDR), b.get(reg::DFLTDR)].map(|sample| sample as i32 >> 8), [4, -2]);
+}

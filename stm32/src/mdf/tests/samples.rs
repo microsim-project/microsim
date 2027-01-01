@@ -51,6 +51,9 @@ fn a_gain_is_ignored_until_the_last_one_is_applied() {
     assert_eq!(b.get(reg::DFLTCICR), SINC5);
     b.set(reg::DFLTCICR, SINC5 | 2 << 20).pass(100);
     assert_eq!(b.get(reg::DFLTCICR), SINC5 | 1 << 20);
+    // One that is the same is not a change to wait for.
+    b.set(reg::DFLTCICR, SINC5 | 1 << 20).set(reg::DFLTCICR, SINC5 | 3 << 20).pass(100);
+    assert_eq!(b.get(reg::DFLTCICR), SINC5 | 3 << 20);
 }
 
 /// RM0456 rev 7 section 40.4.7: SATF tells of a sample beyond 24 bits.

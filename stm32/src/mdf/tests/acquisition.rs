@@ -147,6 +147,7 @@ fn the_fifo_has_four_samples() {
         let flags = if threshold == 1 { vec![0, two, full] } else { vec![0, one, two, full] };
         assert_eq!(seen, flags);
         assert_eq!(b.samples(4), expected);
+        assert_eq!(b.flags() & filter::RXNEF, 0);
         b.set(reg::DFLTISR, filter::DOVRF);
         assert_eq!(b.flags() & filter::DOVRF, 0);
     }
@@ -201,5 +202,27 @@ fn the_dma_takes_the_samples() {
         b.filter(SINC5, BARE, filter::DMAEN | fth).pass(60);
         let words: Vec<_> = (0..8).map(|n| b.peek(SRAM + 4 * n) as i32 >> 8).collect();
         assert_eq!(words, expected);
+    }
+}
+
+#[test]
+fn the_dma_has_no_request_without_dmaen() {
+    const SRAM: u32 = 0x2000_1000;
+    let mut b = listening(HALF, LF);
+    b.poke(SRAM, 0x1234_5678);
+    let source = ADF1 + reg::DFLTDR;
+    channel(&mut b.mcu, GPDMA, 0, [FIXED_WORDS | DINC, 98, 32, source, SRAM]).unwrap();
+    b.filter(SINC5, BARE, 0).pass(60);
+    assert_eq!(b.peek(SRAM), 0x1234_5678);
+}
+
+/// RM0456 rev 7 section 40.4.9: DFLTEN starts the single mode again, and in the
+/// synchronous modes only the trigger does.
+#[test]
+fn dflten_again_does_not_start_a_triggered_filter() {
+    for acqmod in [2, 3] {
+        let mut b = listening(HALF, LF);
+        b.filter(SINC5, BARE, mode(acqmod)).pass(5).set(reg::DFLTCR, mode(acqmod) | 1).pass(50);
+        assert_eq!((b.is_running(), b.flags()), (false, 0));
     }
 }

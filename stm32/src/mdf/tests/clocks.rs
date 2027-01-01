@@ -126,6 +126,8 @@ fn a_clock_above_the_limit_is_a_finding() {
     let fault = fast().write(reg::CKGCR, divided(6)).unwrap_err();
     assert_eq!(finding(fault), expected);
     fast().set(reg::CKGCR, divided(7)).pass(5);
+    // A clock that no pin has is not limited.
+    fast().set(reg::CKGCR, CKGDEN).pass(5);
     for (procdiv, is_too_fast) in [(3, true), (4, false)] {
         let mut b = fast();
         b.set(reg::CKGCR, (procdiv - 1) << 24 | divided(10)).pass(5);

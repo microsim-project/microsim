@@ -683,3 +683,62 @@ fn each_filter_has_its_interrupt() {
         }
     }
 }
+
+/// A floating SDI0 is a finding only while something takes its bits: the SCD,
+/// and the filter that runs and the OLD if they are not on the ADC.
+#[test]
+fn a_floating_sdi_matters_to_what_takes_its_bits() {
+    const ADC: u32 = 2;
+    for (cicr, dfltcr, oldcr, scdcr, is_found) in [
+        (SINC1, 0, 0, 0, false),
+        (SINC1, 1, 0, 0, true),
+        (SINC1, ACQMOD_TRIGGERED | 1, 0, 0, false),
+        (SINC1 | ADC, 1, 0, 0, false),
+        (SINC1, 0, 1, 0, true),
+        (SINC1 | ADC, 0, 1, 0, false),
+        (SINC1, 0, 0, 1, true),
+        (SINC1 | ADC, 0, 0, 1, true),
+    ] {
+        let mut b = mdf();
+        b.start(HALF, LF).set(reg::DFLTCICR, cicr).set(reg::DFLTRSFR, BARE);
+        b.set(reg::DFLTCR, dfltcr).set(reg::OLDCR, oldcr).set(reg::SCDCR, scdcr);
+        let case = format!("{cicr:#x} {dfltcr:#x} {oldcr} {scdcr}");
+        if is_found {
+            assert_eq!(b.stops(10), (FindingKind::FloatingInput, BY.into()), "{case}");
+        } else {
+            b.pass(10);
+        }
+    }
+}
+
+/// The event of the OLD is one of the sources of TRGSRC, and matters to the
+/// modes with a trigger.
+#[test]
+fn the_old_starts_no_other_filter() {
+    const SINGLE: u32 = 1 << 4;
+    for (dfltcr, samples) in [(ACQMOD_TRIGGERED, 0), (SINGLE | 1 << 12, 1)] {
+        let mut b = sensing(|n| n % 2 == 0 || n > 60);
+        b.set(reg::OLDTHHR, 3).set(reg::OLDCR, acic(1, 4) | 1);
+        b.filter(SINC1, BARE, dfltcr).pass(20);
+        for _ in 0..samples {
+            b.sample();
+        }
+        b.pass(30);
+        assert_ne!(b.flags() & filter::OLDF, 0);
+        assert!(!b.is_running());
+        assert_eq!(b.flags() & filter::RXNEF, 0);
+    }
+}
+
+/// A half-word leaves the flags and the bits in the other half alone.
+#[test]
+fn a_half_word_leaves_the_other_half() {
+    let mut b = sensing(|_| true);
+    b.set(reg::DFLTIER, 2).filter(SINC1, BARE, 0).set(reg::GCR, 1 << 4).pass(100);
+    assert_ne!(b.flags() & filter::DOVRF, 0);
+    for register in [reg::GCR, reg::DFLTISR, reg::DFLTIER] {
+        b.mcu.write(MDF1 + register + 2, Size::Half, 0).unwrap();
+    }
+    assert_eq!((b.get(reg::GCR), b.get(reg::DFLTIER)), (1 << 4, 2));
+    assert_ne!(b.flags() & filter::DOVRF, 0);
+}

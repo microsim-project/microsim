@@ -97,6 +97,10 @@ fn a_block_does_not_start_with_a_reserved_configuration() {
     let mut b = clocked(HALF);
     let threshold = "a reserved threshold of a SAD (ADF_SADCFGR SNTHR)";
     assert_eq!(b.set(reg::SADCFGR, 10).refused(reg::SADCR, 1), threshold);
+    clocked(HALF).set(reg::DFLTCICR, SINC5 | 1).set(reg::DFLTCR, 1);
+    for sadcr in [2 << 12, 1 << 12 | 1 << 7, 1 << 7] {
+        clocked(HALF).set(reg::SADCFGR, 9).set(reg::SADCR, sadcr | 1);
+    }
 }
 
 /// RM0456 rev 7 section 40.4.5: "The adf_proc_ck must be enabled (by CKGDEN =
@@ -112,6 +116,13 @@ fn the_blocks_need_the_clock_generator() {
     let active = "clearing CKGDEN of an MDF or ADF with an interface, a filter, a detector or its \
                   SAD active";
     assert_eq!(b.refused(reg::CKGCR, 0), active);
+    // Until the flag of the last block has followed too.
+    let mut b = bench();
+    b.set(reg::CKGCR, 99 << 24 | CKGDEN).pass(100).set(reg::SADCR, 1);
+    assert_eq!(b.refused(reg::CKGCR, 0), active);
+    b.pass(100).set(reg::SADCR, 0);
+    assert_eq!(b.refused(reg::CKGCR, 0), active);
+    b.pass(100).set(reg::CKGCR, 0);
 }
 
 /// RM0456 rev 7 table 401: the fields that are protected while an ACTIVE flag
@@ -191,4 +202,16 @@ fn hclk_can_be_the_kernel_clock() {
     b.microphone("PB3", |_| [true, true]);
     b.start(HALF, LF).filter(SINC5, BARE, 4 << 20);
     assert_eq!(b.samples(3), [FULL; 3]);
+}
+
+/// Two periods of HCLK are in that delay, which at 4 MHz are as long as those
+/// of a processing clock that is not divided.
+#[test]
+fn an_active_flag_waits_for_hclk_too() {
+    let mut b = bench();
+    b.set(reg::CKGCR, CKGDEN);
+    pass(&mut b.mcu, Time::from_ns(750));
+    assert_eq!(b.get(reg::CKGCR), CKGDEN);
+    pass(&mut b.mcu, Time::from_ns(250));
+    assert_eq!(b.get(reg::CKGCR), ACTIVE | CKGDEN);
 }
