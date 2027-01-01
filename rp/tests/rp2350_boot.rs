@@ -28,6 +28,8 @@ const RISCV: &[u8] = include_bytes!("firmware/pico2-riscv.elf");
 const ARM: &[u8] = include_bytes!("firmware/pico2-arm.elf");
 const SERIAL: &[u8] = include_bytes!("firmware/pico2-serial.elf");
 const SERIAL_ARM: &[u8] = include_bytes!("firmware/pico2-serial-arm.elf");
+const BLOCKS: &[u8] = include_bytes!("firmware/pico2-blocks.elf");
+const BLOCKS_ARM: &[u8] = include_bytes!("firmware/pico2-blocks-arm.elf");
 const SENSORS: &[u8] = include_bytes!("firmware/pico2-sensors.elf");
 const SENSORS_ARM: &[u8] = include_bytes!("firmware/pico2-sensors-arm.elf");
 const CORES: &[u8] = include_bytes!("firmware/pico2-cores.elf");
@@ -250,6 +252,18 @@ fn a_program_with_the_pico_sdk_runs_both_cores_of_an_a3() {
 #[test]
 fn a_program_with_the_pico_sdk_runs_both_cores_of_an_a4() {
     assert_runs_both_cores(A4);
+}
+
+/// The program of `firmware/sdk2350/blocks.c` moves words through a state
+/// machine with two channels of the DMA. Then PIO0 and PIO1 start together and
+/// answer each other by their IRQ flags, and PIO2 counts what PIO0 puts on
+/// GPIO2 into an entry of its RX FIFO, which the program reads.
+#[test]
+fn a_program_with_the_pico_sdk_uses_the_pio_blocks_and_the_dma() {
+    let expected = "reversed 64 of 64, 1 interrupt\r\ncounted 100 edges\r\ndone\r\n";
+    assert_prints(board(A4, &image(BLOCKS, EM_RISCV)), expected, 40);
+    let arm = board_with(A4, Architecture::Arm, &image(BLOCKS_ARM, EM_ARM));
+    assert_prints(arm, expected, 40);
 }
 
 /// The program of `firmware/sdk2350/double.c` computes with doubles, which the

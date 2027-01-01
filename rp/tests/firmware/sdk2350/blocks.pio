@@ -1,0 +1,46 @@
+.pio_version 1
+
+; Puts every word of the TX FIFO into the RX FIFO, with its bits reversed.
+.program reverse
+.out 32 right auto 32
+.in 32 left auto 32
+.wrap_target
+    out x, 32
+    mov y, ::x
+    in y, 32
+.wrap
+
+; Two programs for neighbouring blocks. The first drives its pin high and raises
+; a flag of the other's block, and that answers on its own pin.
+.program ask
+.set 1
+    set pindirs, 1
+.wrap_target
+    set pins, 1
+    irq next set 0
+    wait 1 irq 1
+    set pins, 0 [7]
+.wrap
+
+.program answer
+.set 1
+    set pindirs, 1
+.wrap_target
+    wait 1 irq 0
+    set pins, 1 [3]
+    set pins, 0
+    irq prev set 1
+.wrap
+
+; Counts the rising edges of the pin of JMP_PIN in entry 0 of the RX FIFO, for
+; the processor to read at any time.
+.program count
+.fifo txput
+.wrap_target
+    wait 0 jmppin
+    wait 1 jmppin
+    jmp x-- counted
+counted:
+    mov isr, ~x
+    mov rxfifo[0], isr
+.wrap
