@@ -7,13 +7,15 @@
 //!
 //! A field for each peripheral selects one of its mappings to pins. The ports
 //! follow the fields on signals of their own (see [`REMAPS`]).
+//! TIM1_IREMAP gives TIM1 the LSI as the input of channel 1. The channel is on
+//! no pin then, also as an output (the note under table 7-8).
 //! AFIO_EXTICR gives each line of EXTI its port: see [`crate::exti`].
 //!
 //! Not modelled, and a fault: the values of SWCFG that are "Invalid", the value
-//! 01 of a field of AFIO_EXTICR, TIM1_IREMAP, which gives TIM1 the LSI, moving
-//! a line that EXTI watches to another port, as the manual does not say whether
-//! that is an edge, reserved bits, clearing PA1PA2_RM while the HSE runs, and
-//! accesses other than words, as AFIO "must be operated as words".
+//! 01 of a field of AFIO_EXTICR, moving a line that EXTI watches to another
+//! port, as the manual does not say whether that is an edge, reserved bits,
+//! clearing PA1PA2_RM while the HSE runs, and accesses other than words, as
+//! AFIO "must be operated as words".
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
@@ -39,7 +41,8 @@ pub const REGISTERS: &[ModelledRegister] = &[
 const PA1PA2_RM: u32 = 1 << 15;
 const SWCFG: u32 = 0b111 << 24;
 const SWCFG_OFF: u32 = 0b100 << 24;
-const TIM1_IREMAP: u32 = 1 << 23;
+/// The bit of AFIO_PCFR1 that is TIM1_IREMAP.
+pub const TIM1_IREMAP: u32 = 23;
 
 /// The peripherals and the single signals that AFIO_PCFR1 maps to pins, with
 /// the bits of the field of each, the low one first: SPI1_RM, I2C1_RM and
@@ -55,10 +58,11 @@ pub const REMAPS: [(&str, &[u32]); 7] = [
     ("ADC1_AETR", &[18]),
 ];
 
-/// The bits of all of [`REMAPS`].
-const REMAP_BITS: u32 = 0b111 | 0b1111 << 6 | 0b11 << 17 | 0b11 << 21;
+/// The bits of all of [`REMAPS`], and TIM1_IREMAP.
+const REMAP_BITS: u32 = 0b111 | 0b1111 << 6 | 0b11 << 17 | 0b111 << 21;
 
-/// The signal that has bit `bit` of AFIO_PCFR1, one of [`REMAPS`].
+/// The signal that has bit `bit` of AFIO_PCFR1, TIM1_IREMAP or one of
+/// [`REMAPS`].
 pub fn remap_signal(bit: u32) -> String {
     format!("AFIO_PCFR1_{bit}")
 }
@@ -85,7 +89,8 @@ struct Regs {
     exticr: u32,
     /// The drivers of the signals of [`TAKEN`].
     taken: [DriverId; 2],
-    /// The drivers of the signals of [`REMAPS`], with the bit that each has.
+    /// The drivers of the signals of [`remap_signal`], with the bit that each
+    /// has.
     remaps: Vec<(DriverId, u32)>,
 }
 
@@ -100,7 +105,7 @@ pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Contex
         let net = cx.signal(signal);
         cx.sim.driver_add(net, Electrical::PLACEHOLDER)
     });
-    let bits = REMAPS.iter().flat_map(|(_, bits)| *bits);
+    let bits = REMAPS.iter().flat_map(|(_, bits)| *bits).chain(&[TIM1_IREMAP]);
     let remaps = bits.map(|&bit| {
         let net = cx.signal(&remap_signal(bit));
         (cx.sim.driver_add(net, Electrical::PLACEHOLDER), bit)
@@ -144,9 +149,6 @@ impl Regs {
 
     /// Take a new AFIO_PCFR1.
     fn pcfr1_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        if value & TIM1_IREMAP != 0 {
-            return refused("the LSI on channel 1 of TIM1 (AFIO_PCFR1 TIM1_IREMAP)");
-        }
         if value & !(REMAP_BITS | PA1PA2_RM | SWCFG) != 0 {
             return refused("setting a reserved bit in AFIO_PCFR1");
         }

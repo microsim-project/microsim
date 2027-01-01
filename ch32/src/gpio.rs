@@ -142,6 +142,9 @@ struct PinRoute {
     /// the value that selects this pin.
     field: Vec<NetId>,
     value: u32,
+    /// The net that is high while the peripheral has a clock inside the chip in
+    /// place of the pin, and that clock's.
+    clock: Option<(NetId, NetId)>,
     /// The signal that drives the pin, for an output.
     output: Option<NetId>,
     /// The peripheral lets the pin go when it does not drive that signal.
@@ -152,14 +155,26 @@ struct PinRoute {
     driven: Drive,
 }
 
+/// Where AFIO_PCFR1 has the signal of a [`PinRoute`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mapping {
+    /// Not on this pin.
+    Elsewhere,
+    Pin,
+    /// On no pin. The port gives the peripheral the clock on this net.
+    Clock(NetId),
+}
+
 impl PinRoute {
-    /// Whether AFIO_PCFR1 has the signal on this pin.
-    fn is_mapped(&self, nets: &Nets) -> bool {
+    fn mapping(&self, nets: &Nets) -> Mapping {
+        let is_high = |net| nets.level(net) == Level::High;
         let bits = self.field.iter().enumerate();
-        self.value
-            == bits.fold(0, |value, (bit, &net)| {
-                value | u32::from(nets.level(net) == Level::High) << bit
-            })
+        let value = bits.fold(0, |value, (bit, &net)| value | u32::from(is_high(net)) << bit);
+        match self.clock {
+            _ if value != self.value => Mapping::Elsewhere,
+            Some((selected, clock)) if is_high(selected) => Mapping::Clock(clock),
+            _ => Mapping::Pin,
+        }
     }
 }
 
@@ -254,6 +269,7 @@ fn pin_routes(chip: &Description, letter: char, cx: &mut Context) -> Vec<PinRout
             pin,
             field: Vec::new(),
             value: 0,
+            clock: None,
             output: Some(cx.signal(mco::MCO)),
             releases: false,
             input: None,
@@ -276,6 +292,8 @@ fn pin_routes(chip: &Description, letter: char, cx: &mut Context) -> Vec<PinRout
             pin,
             field: bits.iter().map(|&bit| cx.signal(&afio::remap_signal(bit))).collect(),
             value: route.af.into(),
+            clock: (route.signal == "TIM1_CH1")
+                .then(|| (cx.signal(&afio::remap_signal(afio::TIM1_IREMAP)), cx.signal(mco::LSI))),
             releases: peripheral.starts_with("SPI"),
             output: (both || route.direction == Direction::Out).then(|| cx.signal(&route.signal)),
             input: input.map(|net| cx.sim.driver_add(net, Electrical::PLACEHOLDER)),
@@ -291,7 +309,10 @@ async fn behaviour(cx: Cx<Regs>, mut pads: Pads) {
     // These always matter: a write, and what AFIO says.
     let mut waits = vec![cx.written()];
     waits.extend(pads.taken.iter().map(|&(net, _)| cx.changed(net)));
-    let mut fields: Vec<_> = pads.routes.iter().flat_map(|route| route.field.clone()).collect();
+    let fields = pads.routes.iter().flat_map(|route| {
+        route.field.iter().copied().chain(route.clock.map(|(selected, _)| selected))
+    });
+    let mut fields: Vec<_> = fields.collect();
     fields.sort_unstable();
     fields.dedup();
     waits.extend(fields.into_iter().map(|net| cx.changed(net)));
@@ -302,7 +323,7 @@ async fn behaviour(cx: Cx<Regs>, mut pads: Pads) {
     loop {
         let (cfglr, outdr, nrst) = cx.regs(|regs| (regs.cfglr, regs.outdr, regs.nrst));
         let mapped = cx.nets(|nets, _| {
-            let mapped: Vec<_> = pads.routes.iter().map(|route| route.is_mapped(nets)).collect();
+            let mapped: Vec<_> = pads.routes.iter().map(|route| route.mapping(nets)).collect();
             pads.drive(cfglr, outdr, nrst, &mapped, nets, &cx);
             mapped
         });
@@ -310,10 +331,16 @@ async fn behaviour(cx: Cx<Regs>, mut pads: Pads) {
         if now != followed {
             waits.truncate(always);
             let (_, mapped) = now.as_ref().expect("it was just set");
-            for (route, _) in pads.routes.iter().zip(mapped).filter(|&(_, &mapped)| mapped) {
-                // An output's clock is passed on whole.
-                waits.extend(route.output.map(|net| cx.wave_changed(net)));
-                waits.extend(route.input.map(|_| cx.changed(pads.pins[route.pin].net)));
+            for (route, mapping) in pads.routes.iter().zip(mapped) {
+                // A clock is passed on whole.
+                match *mapping {
+                    Mapping::Elsewhere => {}
+                    Mapping::Pin => {
+                        waits.extend(route.output.map(|net| cx.wave_changed(net)));
+                        waits.extend(route.input.map(|_| cx.changed(pads.pins[route.pin].net)));
+                    }
+                    Mapping::Clock(clock) => waits.push(cx.wave_changed(clock)),
+                }
             }
             followed = now;
         }
@@ -324,13 +351,13 @@ async fn behaviour(cx: Cx<Regs>, mut pads: Pads) {
 
 impl Pads {
     /// Drive every pin and every peripheral's input for which that has changed.
-    /// `mapped` says which routes AFIO_PCFR1 selects.
+    /// `mapped` says what AFIO_PCFR1 makes of each route.
     fn drive(
         &mut self,
         cfglr: u32,
         outdr: u32,
         nrst: u16,
-        mapped: &[bool],
+        mapped: &[Mapping],
         nets: &Nets,
         cx: &Cx<Regs>,
     ) {
@@ -356,7 +383,11 @@ impl Pads {
             let Some(driver) = route.input else { continue };
             let is_off = mode(cfglr, route.pin) == Mode::Analog || taken >> route.pin & 1 != 0;
             let drive = match nets.reading(self.pins[route.pin].input) {
-                _ if !mapped => Drive::HighZ,
+                _ if mapped == Mapping::Elsewhere => Drive::HighZ,
+                // A clock that is off is at a level that nobody knows.
+                _ if let Mapping::Clock(clock) = mapped => {
+                    nets.wave(clock).clock().map_or(Drive::Unknown, Drive::Clock)
+                }
                 _ if is_off => Drive::Unknown,
                 Level::High => Drive::High,
                 Level::Low => Drive::Low,
@@ -371,7 +402,14 @@ impl Pads {
     }
 
     /// What the port drives pin `pin` with.
-    fn drive_of(&self, cfglr: u32, outdr: u32, pin: usize, mapped: &[bool], nets: &Nets) -> Drive {
+    fn drive_of(
+        &self,
+        cfglr: u32,
+        outdr: u32,
+        pin: usize,
+        mapped: &[Mapping],
+        nets: &Nets,
+    ) -> Drive {
         let high = outdr >> pin & 1 != 0;
         match (mode(cfglr, pin), high) {
             // Section 7.3.1.3: "1: Pull-up input; 0: Pull-down input."
@@ -400,17 +438,17 @@ impl Pads {
 
     /// Whether a peripheral that can drive pin `pin` lets go of it when it does
     /// not.
-    fn is_released(&self, pin: usize, mapped: &[bool]) -> bool {
+    fn is_released(&self, pin: usize, mapped: &[Mapping]) -> bool {
         let mut routes = self.routes.iter().zip(mapped);
-        routes.any(|(route, &mapped)| mapped && route.pin == pin && route.releases)
+        routes.any(|(route, &mapped)| mapped == Mapping::Pin && route.pin == pin && route.releases)
     }
 
     /// What the peripherals make of pin `pin`: the signal of the one that
     /// drives it, a floating one if those that could do not, and None if two
     /// drive it or none can.
-    fn signal_of(&self, pin: usize, mapped: &[bool], nets: &Nets) -> Option<Wave> {
+    fn signal_of(&self, pin: usize, mapped: &[Mapping], nets: &Nets) -> Option<Wave> {
         let routes = self.routes.iter().zip(mapped);
-        let outputs = routes.filter(|&(route, &mapped)| mapped && route.pin == pin);
+        let outputs = routes.filter(|&(route, &mapped)| mapped == Mapping::Pin && route.pin == pin);
         let waves = outputs.filter_map(|(route, _)| Some(nets.wave(route.output?)));
         let (idle, driving): (Vec<_>, Vec<_>) =
             waves.partition(|wave| matches!(wave, Wave::Steady(Level::Floating)));

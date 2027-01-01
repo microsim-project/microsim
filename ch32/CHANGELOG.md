@@ -21,3 +21,5 @@ What changes for users of `microsim-ch32`.
   trims the HSI with HSITRIM.
 - EXTEN's operational amplifier drives PD4, which the ADC converts, from the
   circuit that the board has around it.
+- CAPOV and CAPLVL have the timers' captures show an overflow and the level of
+  the edge, and TIM1 captures the LSI with TIM1_IREMAP.

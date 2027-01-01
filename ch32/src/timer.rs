@@ -7,15 +7,16 @@
 //!
 //! The clock CK_INT is HCLK, "the HB bus clock" (sections 10.2.1 and 11.2.3.1).
 //!
-//! Not modelled, and a fault: CAPOV and CAPLVL in TIMx_CTLR1, which change what
-//! a capture leaves in TIMx_CHxCVR, encoder modes 1 and 2, as of ST's timers,
-//! and accesses to a byte. The manual names the registers R16, and does not say
-//! what the other half of a word gets, so a half-word is a fault if that half
-//! has bits. TIM1_BDTR's break by the clock security system does nothing, as
-//! the HSE does not fail here.
-// TODO: model CAPOV and CAPLVL. They are WCH's own, and the manual says that
-// CAPOV makes a capture 0xFFFF "when a counter overflow is generated before
-// capture", but not since when.
+//! CAPOV and CAPLVL in TIMx_CTLR1 change what a capture leaves in TIMx_CHxCVR:
+//! see `capture_mode` there. AFIO can give TIM1 the LSI as the input of channel
+//! 1 (see [`crate::afio`]).
+//!
+//! Not modelled, and a fault: CAPLVL of TIM2, which cannot capture at both
+//! edges, encoder modes 1 and 2, as of ST's timers, and accesses to a byte. The
+//! manual names the registers R16, and does not say what the other half of a
+//! word gets, so a half-word is a fault if that half has bits. TIM1_BDTR's
+//! break by the clock security system does nothing, as the HSE does not fail
+//! here.
 // TODO: measure on hardware: which input encoder modes 1 and 2 count, whether
 // CCxNP has a channel of TIM1 capture both edges, as the model does and figure
 // 10-3 suggests, whether the second of two matches at consecutive ticks is
@@ -23,17 +24,17 @@
 // from the DMA, as table 8-2 has no such request.
 
 use microsim_stm32::timer::{
-    self, AOE, ARPE, BKE, BKP, CCDS, CCPC, CCUS, CEN, CKD, CMS, COMDE, Capabilities, ClearInput,
-    DIR, DTG, Field, LOCK, MMS, MOE, OCCS, OPM, OSSI, OSSR, TDE, TI1S, Tisel, UDIS, URS, c0, ois,
-    oisn, reg,
+    self, AOE, ARPE, BKE, BKP, CAPLVL, CAPOV, CCDS, CCPC, CCUS, CEN, CKD, CMS, COMDE, Capabilities,
+    ClearInput, DIR, DTG, Field, LOCK, MMS, MOE, OCCS, OPM, OSSI, OSSR, TDE, TI1S, Tisel, UDIS,
+    URS, c0, ois, oisn, reg,
 };
 use microsim_stm32::{Context, Description, Direction, ModelledRegister, PeripheralDescription};
 
-/// CAPOV and CAPLVL in TIMx_CTLR1, sections 10.4.1 and 11.4.1.
-const CAPTURES: &[Field] = &[
-    (reg::CR1, 1 << 14, "a capture of 0xFFFF after an overflow (TIMx_CTLR1 CAPOV)"),
-    (reg::CR1, 1 << 15, "the level of a captured edge (TIMx_CTLR1 CAPLVL)"),
-];
+/// Section 11.4.1 has CAPLVL for the "double-edge capture mode", for which
+/// TIM2_CCER has no bits in section 11.4.9.
+// TODO: measure on hardware whether TIM2 has the mode after all.
+const TIM2_UNMODELLED: &[Field] =
+    &[(reg::CR1, CAPLVL, "the level of a captured edge on TIM2 (TIM2_CTLR1 CAPLVL)")];
 
 /// TIM1, chapter 10.
 pub const TIM1: Capabilities = Capabilities {
@@ -41,7 +42,7 @@ pub const TIM1: Capabilities = Capabilities {
     // Section 10.4.9: there is no CC4NP.
     negated: 3,
     // Section 10.4.1.
-    cr1: CEN | UDIS | URS | OPM | DIR | CMS | ARPE | CKD,
+    cr1: CEN | UDIS | URS | OPM | DIR | CMS | ARPE | CKD | CAPOV | CAPLVL,
     // Section 10.4.3: bit 3 is reserved.
     smcr: 0xFFFF & !OCCS,
     // Table 10-2.
@@ -84,7 +85,6 @@ pub const TIM1: Capabilities = Capabilities {
     // BRK, UP, TRG and CC, section 6.3.
     interrupts: 4,
     copies_halves: false,
-    unmodelled: CAPTURES,
     ..c0::TIM1
 };
 
@@ -109,7 +109,7 @@ pub const TIM2: Capabilities = Capabilities {
     tisel: Tisel::Absent,
     misses_matches: false,
     copies_halves: false,
-    unmodelled: CAPTURES,
+    unmodelled: TIM2_UNMODELLED,
     ..c0::TIM3
 };
 

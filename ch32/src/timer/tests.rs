@@ -531,8 +531,6 @@ fn what_is_not_modelled_is_refused_by_name() {
     let mut mcu = timers();
     for base in [TIM1_BASE, TIM2_BASE] {
         for (offset, value, text) in [
-            (reg::CR1, 1 << 14, "CAPOV"),
-            (reg::CR1, 1 << 15, "CAPLVL"),
             (reg::CR1, 1 << 11, "a reserved bit of TIMx_CR1"),
             (reg::SMCR, 1 << 3, "TIMx_SMCR"),
             (reg::CCER, 1 << 15, "TIMx_CCER"),
@@ -544,7 +542,7 @@ fn what_is_not_modelled_is_refused_by_name() {
     {
         assert!(mcu.write(TIM2_BASE + offset, Size::Word, value).is_err(), "{offset:#x}");
     }
-    refused(&mut mcu, AFIO_PCFR1, 1 << 23, "TIM1_IREMAP");
+    refused(&mut mcu, TIM2_BASE + reg::CR1, CAPLVL, "TIM2_CTLR1 CAPLVL");
 }
 
 /// RM sections 3.4.7 and 3.4.8: TIM1EN is in RCC_APB2PCENR, and TIM2EN in
@@ -566,3 +564,5 @@ fn cc1p_inverts_the_output() {
     set(&mut mcu, TIM2_BASE + reg::CCER, CC1E | CC1P);
     assert_eq!(level(&mcu, "PD4"), Level::Low);
 }
+
+mod capture_mode;

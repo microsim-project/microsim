@@ -410,10 +410,12 @@ use crate::{
 };
 
 mod capture;
+mod capture_mode;
 mod filter;
 mod line;
 pub mod slave;
 
+use capture_mode::{LEVEL, Overflow};
 use filter::{Filter, Sampling};
 use line::Line;
 
@@ -486,6 +488,9 @@ pub const ARPE: u32 = 1 << 7;
 pub const CKD: u32 = 0b11 << 8;
 pub const UIFREMAP: u32 = 1 << 11;
 pub const DITHEN: u32 = 1 << 12;
+/// WCH's: CH32V003 Reference Manual V1.9 section 10.4.1.
+pub const CAPOV: u32 = 1 << 14;
+pub const CAPLVL: u32 = 1 << 15;
 /// The bits of a 16-bit timer's TIMx_ARR and TIMx_CCRx that only dithering
 /// uses.
 const DITHERED: u32 = 0xF << 16;
@@ -3203,6 +3208,9 @@ struct Channel {
     filter: Filter,
     high: bool,
     events: u32,
+    /// For CAPOV and CAPLVL.
+    overflow: Overflow,
+    level: bool,
 }
 
 impl Channel {
@@ -3226,6 +3234,8 @@ impl Channel {
             filter: Filter::new(Level::Low),
             high: false,
             events: 0,
+            overflow: Overflow::None,
+            level: false,
         }
     }
 }
@@ -3356,6 +3366,8 @@ pub struct Regs {
     /// The channels that have captured since [`Regs::captures_check`] last
     /// looked, one bit each from bit 1.
     captured: u32,
+    /// Why one of them has no known result: see [`Regs::capture_value`].
+    capture_refused: Option<&'static str>,
 }
 
 /// What a channel reads its input for, in findings.
@@ -3487,6 +3499,7 @@ impl Regs {
             generator: PulseGenerator::default(),
             refs_seen: [false; 6],
             captured: 0,
+            capture_refused: None,
         }
     }
 
@@ -3685,8 +3698,12 @@ impl Regs {
     }
 
     /// Refuse a capture of a channel that triggers the ADC, as no document says
-    /// whether that starts a conversion.
+    /// whether that starts a conversion, and one whose result no document
+    /// gives.
     fn captures_check(&mut self, cx: &mut BusCx) {
+        if let Some(what) = self.capture_refused.take() {
+            cx.fault(PeripheralFault::Unmodelled { what });
+        }
         let captured = std::mem::take(&mut self.captured);
         if captured == 0 {
             return;
@@ -3813,6 +3830,9 @@ impl Regs {
                 !self.down
             }
         };
+        if wrapped && self.caps.cr1 & CAPOV != 0 {
+            self.overflow_note(!centre && !counting_down);
+        }
         if wrapped && self.repeated() && self.cr1 & UDIS == 0 {
             self.update();
             self.slave.sms_due = true;
@@ -4656,6 +4676,7 @@ impl Regs {
     /// trigger.
     fn capture_at(&mut self, index: usize, cycle: u64, rises: Option<bool>) {
         self.capture_now(index, cycle);
+        self.capture_level(index, rises);
         if let Some(rises) = rises
             && self.caps.shows_edges
         {
@@ -4685,7 +4706,7 @@ impl Regs {
         // RM0456 rev 7 section 54.6.16: "The register holds the capture in
         // CCR1\[19:4\]. The CCR1\[3:0\] bits are reset."
         let shift = if self.cr1 & DITHEN != 0 { 4 } else { 0 };
-        self.channels[index].ccr = self.cnt << shift;
+        self.channels[index].ccr = self.capture_value(index) << shift;
         if self.sr & ccif(n) != 0 {
             self.raise(ccof(n), cycle);
         }
@@ -4958,7 +4979,9 @@ impl Regs {
             reg::ARR => self.arr,
             register if self.channel_of(register).is_some() => {
                 let index = self.channel_of(register).unwrap();
-                self.channels[index].ccr | if index == 4 { self.grouped } else { 0 }
+                let level = self.is_input(index) && self.channels[index].level;
+                let grouped = if index == 4 { self.grouped } else { 0 };
+                self.channels[index].ccr | grouped | if level { LEVEL } else { 0 }
             }
             reg::TISEL if caps.tisel != Tisel::Absent => self.tisel,
             register if whole(register) => 0,
@@ -5155,6 +5178,7 @@ impl Regs {
             if value & ccg(index + 1) == 0 {
             } else if self.is_input(index) {
                 self.capture_now(index, cx.cycle);
+                self.capture_level(index, None);
             } else {
                 self.raise(ccif(index + 1), cx.cycle);
             }
@@ -5585,6 +5609,7 @@ impl Regs {
             }
         }
         self.cnt = value;
+        self.overflow_doubt();
         self.rematch(cycle);
         self.compare();
         Ok(())
@@ -5611,6 +5636,7 @@ impl Regs {
         }
         self.dither_follow();
         self.cnt = if self.down { self.arr_now } else { 0 };
+        self.overflow_doubt();
         self.rematch(cycle);
         self.prescaled = 0;
         if self.next_tick.is_some() {

@@ -13,7 +13,7 @@ const APB2PRSTR: u32 = 0x4002_100C;
 fn the_remap_fields_read_back() {
     let mut mcu = chip();
     assert_eq!(read(&mut mcu, AFIO_PCFR1), 0);
-    let remaps = [0, 1, 2, 6, 7, 8, 9, 17, 18, 21, 22];
+    let remaps = [0, 1, 2, 6, 7, 8, 9, 17, 18, 21, 22, 23];
     for bit in remaps {
         set(&mut mcu, AFIO_PCFR1, 1 << bit);
         assert_eq!(read(&mut mcu, AFIO_PCFR1), 1 << bit);

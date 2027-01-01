@@ -165,10 +165,11 @@ const POWER_ON_FLAGS: u32 = PORRSTF | PINRSTF;
 // TODO: measure on hardware. No document gives it.
 const PLL_LOCK: Time = Time::from_us(100);
 
-/// RCC's waits for the clock on PA1 to change, and for MCO to be low. Those for
-/// a ready flag have number 0.
+/// RCC's waits for the clock on PA1 to change, and for MCO and the LSI's net to
+/// be low. Those for a ready flag have number 0.
 const BYPASS_WAIT: u64 = 1;
 const MCO_WAIT: u64 = 2;
+const LSI_WAIT: u64 = 3;
 
 /// MCO lets go of its signal with no clock.
 const MCO_TRAITS: mco::Traits = mco::Traits { idle: Drive::HighZ, at_once: false };
@@ -268,6 +269,8 @@ struct Rcc {
     /// The clock that the HSE has in place of a crystal, if HSEBYP was set.
     bypass: Option<Bypass>,
     mco: Output,
+    /// The LSI, for TIM1 to capture: see [`crate::gpio`].
+    lsi: Output,
     /// How often SYSCLK has changed.
     sysclk_changes: u32,
     /// When PLLON was set, while it is.
@@ -289,6 +292,7 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         cx.sim.driver_add(net, Electrical::PLACEHOLDER)
     });
     let mco = Output::new(mco::MCO, MCO_WAIT, MCO_TRAITS, cx);
+    let lsi = Output::new(mco::LSI, LSI_WAIT, mco::Traits::UNMEASURED, cx);
     let enable = |offset| {
         let gates = chip.gates.iter().filter(|gate| gate.register == offset);
         let gates = gates.map(|gate| (1 << gate.bit, cx.gate(&gate.peripheral))).collect();
@@ -308,6 +312,7 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         hse: None,
         bypass: None,
         mco,
+        lsi,
         sysclk_changes: 0,
         pll_since: None,
         rstsckr: POWER_ON_FLAGS,
@@ -414,8 +419,9 @@ impl Rcc {
         }
     }
 
-    /// Refuse a change of the clock on PA1 while HSEON is set, and have MCO
-    /// carry its clock, as RCC is polled.
+    /// Refuse a change of the clock on PA1 while HSEON is set, and have MCO and
+    /// the LSI's net carry their clocks, as RCC is polled. The independent
+    /// watchdog also has it polled as it starts the LSI.
     fn clocks_follow(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if let Some(bypass) = self.bypass.filter(|_| self.ctlr & HSEON != 0) {
             bypass.check(cx.nets)?;
@@ -425,6 +431,9 @@ impl Rcc {
         }
         let source = self.output()?;
         self.mco.follow(source, self.ready.waker.as_ref(), cx);
+        let lsi = &cx.shared::<Shared>().lsi;
+        let source = lsi.ready_at().map(|ready| Source::from_ready((lsi.hz().into(), 1), ready));
+        self.lsi.follow(source, self.ready.waker.as_ref(), cx);
         Ok(())
     }
 
@@ -768,10 +777,6 @@ impl Peripheral for Rcc {
         self.ready.waker = Some(waker);
     }
 
-    fn polled_when_shared_changes(&self) -> bool {
-        false
-    }
-
     /// The registers go back to their reset values, but for the reset flags
     /// (section 3.2.2), which only a power reset clears. The clock and the
     /// gates are shared, and the chip puts those back itself.
@@ -780,6 +785,7 @@ impl Peripheral for Rcc {
         self.rstsckr = old | flags(cause);
         (self.ctlr, self.cfgr0, self.sw) = (CTLR_RESET, CFGR0_RESET, HSI);
         self.mco.reset(cx);
+        self.lsi.reset(cx);
         self.bypass = None;
         self.adc_tell(cx);
         (self.hsi_ready_at, self.hsi_ready_until) = (Some(Time::ZERO), Time::ZERO);

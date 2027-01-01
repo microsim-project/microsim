@@ -61,7 +61,8 @@ impl Regs {
         let Some(Stretch { wave, from, to }) = stretch else { return Vec::new() };
         let edges = self.active_edges(index, wave).expect("a clock between clear levels");
         let every = u64::from(self.capture_prescaler(index));
-        let each = self.acts_at_each_capture(index);
+        // With CAPOV a capture depends on when the one before it was.
+        let each = self.acts_at_each_capture(index) || self.cr1 & CAPOV != 0;
         let channel = &mut self.channels[index];
         let before = u64::from(channel.events);
         let counted = before + edges.between(from, to);
