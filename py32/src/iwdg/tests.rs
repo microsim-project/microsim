@@ -124,3 +124,5 @@ fn there_is_no_window() {
     assert!(b.unreadable(reg::WINR).contains("IWDG"));
     assert!(REGISTERS.iter().all(|register| register.name != "WINR"));
 }
+
+mod l090;

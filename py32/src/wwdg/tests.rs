@@ -68,3 +68,18 @@ fn a_hardware_window_watchdog_is_refused() {
     let error = Standalone::new(Config::new(device()).option("WWDG_SW", 0)).err().unwrap();
     assert!(error.to_string().contains("option WWDG_SW"), "{error}");
 }
+
+/// PY32L090 Reference Manual (Chinese) V0.2 sections 10.1.3, 26.3.5 and 26.4:
+/// the same watchdog, whose interrupt is number 0.
+#[test]
+fn the_py32l090s_is_the_same() {
+    for wdgtb in 0..4 {
+        let mut b = Bench::with(Config::new(crate::py32l090::device()), WWDG);
+        b.at(100).or(RCC_APBENR1, 1 << 11);
+        b.set(reg::CFR, EWI | wdgtb << 7 | 0x7F).set(reg::CR, WDGA | 0x42);
+        let step = 4096 << wdgtb;
+        assert!(!b.at(100 + 2 * step - 1).requests(0), "WDGTB {wdgtb}");
+        assert!(b.at(100 + 2 * step).requests(0), "WDGTB {wdgtb}");
+        assert_eq!(b.resets_at(100 + 3 * step), WWDGRSTF, "WDGTB {wdgtb}");
+    }
+}

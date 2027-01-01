@@ -128,3 +128,22 @@ fn the_py32f032_has_the_bits_of_its_peripherals() {
         }
     }
 }
+
+/// PY32L090 Reference Manual (Chinese) V0.2 sections 35.9.1 to 35.9.4: no value
+/// for DBG_IDCODE, DBG_STOP and DBG_SLEEP, the freeze bits of both LPTIMs, both
+/// I2Cs, the IWDG, the WWDG, the RTC, TIM7, TIM6, TIM3 and TIM2, and those of
+/// the PWM timer, TIM17 to TIM15 and TIM1.
+#[test]
+fn the_py32l090_has_the_bits_of_its_peripherals() {
+    let config = Config::new(crate::py32l090::device());
+    let mut b = Bench::with(config, DBG).enable(RCC_APBENR1, DBGEN);
+    assert!(b.unreadable(reg::IDCODE).contains("DBG_IDCODE"));
+    for (offset, bits) in
+        [(reg::CR, 0b11), (reg::APB_FZ1, 0xC060_1C33), (reg::APB_FZ2, 0x000F_0800)]
+    {
+        assert_eq!(b.set(offset, bits).read(offset), bits, "{offset:#x}");
+        for bit in (0..32).filter(|bit| bits >> bit & 1 == 0) {
+            assert!(b.refused(offset, 1 << bit).contains("reserved"), "{offset:#x} bit {bit}");
+        }
+    }
+}

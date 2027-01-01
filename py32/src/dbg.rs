@@ -21,11 +21,15 @@
 //!
 //! Nor has the PY32F032's. Its bit for TIM1 is in DBG_APB_FZ1 (PY32F032
 //! Reference Manual (Chinese) V0.3 section 32.9).
+//!
+//! The PY32L090's has no value either, and more freeze bits (PY32L090 Reference
+//! Manual (Chinese) V0.2 section 35.9).
 
 use microsim_stm32::dbg::{
-    Bits, DBG_I2C1_SMBUS_TIMEOUT, DBG_IWDG_STOP, DBG_LPTIM1_STOP, DBG_RTC_STOP, DBG_STOP,
-    DBG_TIM1_STOP, DBG_TIM2_STOP, DBG_TIM3_STOP, DBG_TIM6_STOP, DBG_TIM7_STOP, DBG_TIM14_STOP,
-    DBG_TIM15_STOP, DBG_TIM16_STOP, DBG_TIM17_STOP, DBG_WWDG_STOP, add_with,
+    Bits, DBG_I2C1_SMBUS_TIMEOUT, DBG_I2C2_SMBUS_TIMEOUT, DBG_IWDG_STOP, DBG_LPTIM1_STOP,
+    DBG_LPTIM2_STOP, DBG_RTC_STOP, DBG_STOP, DBG_TIM1_STOP, DBG_TIM2_STOP, DBG_TIM3_STOP,
+    DBG_TIM6_STOP, DBG_TIM7_STOP, DBG_TIM14_STOP, DBG_TIM15_STOP, DBG_TIM16_STOP, DBG_TIM17_STOP,
+    DBG_WWDG_STOP, add_with,
 };
 use microsim_stm32::{Context, PeripheralDescription};
 
@@ -70,6 +74,22 @@ const F032_BITS: Bits = Bits {
 };
 const F032_TIM1_STOP: u32 = 1 << 0;
 
+/// PY32L090 Reference Manual (Chinese) V0.2 sections 35.9.2 to 35.9.4.
+const L090_BITS: Bits = Bits {
+    cr: DBG_STOP | DBG_SLEEP,
+    fz: [
+        BITS.fz[0]
+            | DBG_LPTIM2_STOP
+            | DBG_I2C2_SMBUS_TIMEOUT
+            | DBG_I2C1_SMBUS_TIMEOUT
+            | DBG_TIM7_STOP
+            | DBG_TIM6_STOP
+            | DBG_TIM2_STOP,
+        L090_PWM_STOP | DBG_TIM17_STOP | DBG_TIM16_STOP | DBG_TIM15_STOP | DBG_TIM1_STOP,
+    ],
+};
+const L090_PWM_STOP: u32 = 1 << 19;
+
 /// Add DBG.
 pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
     add_with(description, cx, BITS, None);
@@ -102,6 +122,11 @@ pub fn f031_add(description: &PeripheralDescription, _: &Description, cx: &mut C
 /// Add the PY32F032's DBG.
 pub fn f032_add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
     add_with(description, cx, F032_BITS, None);
+}
+
+/// Add the PY32L090's DBG.
+pub fn l090_add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+    add_with(description, cx, L090_BITS, None);
 }
 
 /// Add the PY32F040-E's DBG, with the DBG_IDCODE of its description.

@@ -583,10 +583,13 @@ fn l020_model(kind: &str) -> Option<Parts> {
 fn l090_model(kind: &str) -> Option<Parts> {
     Some(match kind {
         "crc_l090" => (crc::l090_add, crc::L090_REGISTERS, &[]),
+        "dbg_l090" => (dbg::l090_add, microsim_stm32::dbg::REGISTERS, &[]),
         "dma_l090" => (dma::l090_add, dma::L090_REGISTERS, &[]),
         "exti_l090" => (exti::l090_add, exti::L090_REGISTERS, &[]),
         "flash_l090" => (flash::l090::add, flash::l090::REGISTERS, &[]),
         "gpio_l090" => (gpio::l090_add, microsim_stm32::gpio::REGISTERS, &[]),
+        "iwdg_l090" => (iwdg::l090_add, iwdg::L090_REGISTERS, &[]),
+        "lptim_l090" => (lptim::l090::add, lptim::l090::REGISTERS, lptim::l090::SIGNALS),
         "pwm_l090" => (pwm::add, pwm::REGISTERS, pwm::SIGNALS),
         "pwr_l090" => (pwr::l090::add, pwr::l090::REGISTERS, &[]),
         "rcc_l090" => (rcc::l090::add, rcc::l090::REGISTERS, rcc::SIGNALS),
