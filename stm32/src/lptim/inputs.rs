@@ -1,5 +1,6 @@
-//! The inputs of the STM32U5's LPTIMs: Input1 and Input2, the external trigger
-//! and the input captures (RM0456 rev 7 sections 58.4.3 and 58.4.5).
+//! The inputs of the LPTIMs of the STM32U5 and the PY32L090: Input1 and Input2,
+//! the external trigger and the input captures (RM0456 rev 7 sections 58.4.3
+//! and 58.4.5).
 //!
 //! The kernel clock samples Input1 and Input2 (section 58.4.12), so that a
 //! change that is over by its next edge is not seen. Without a filter "any
@@ -17,7 +18,7 @@ use microsim_core::sim::net::{Cursor, Level, NetId};
 
 /// What an input does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) enum Role {
+pub enum Role {
     Input1,
     Input2,
     Trigger,
@@ -70,9 +71,9 @@ impl Sampler {
 
 /// An input that the LPTIM follows.
 #[derive(Clone, Debug)]
-pub(super) struct Input {
-    pub(super) role: Role,
-    pub(super) net: NetId,
+pub struct Input {
+    pub role: Role,
+    pub net: NetId,
     /// Whether it is always at a level, so that an unclear one is a finding.
     driven: bool,
     seen: Cursor,
@@ -85,24 +86,24 @@ pub(super) struct Input {
 
 /// Which input to follow, and how.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Wanted {
-    pub(super) role: Role,
-    pub(super) net: NetId,
-    pub(super) driven: bool,
-    pub(super) samples: u64,
+pub struct Wanted {
+    pub role: Role,
+    pub net: NetId,
+    pub driven: bool,
+    pub samples: u64,
 }
 
 /// A level that has passed the filter of an input.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Passed {
-    pub(super) edge: u64,
-    pub(super) role: Role,
-    pub(super) high: bool,
+pub struct Passed {
+    pub edge: u64,
+    pub role: Role,
+    pub high: bool,
 }
 
 impl Input {
     /// Follow an input from now on, whose level now is no change.
-    pub(super) fn new(wanted: Wanted, cx: &mut BusCx) -> Self {
+    pub fn new(wanted: Wanted, cx: &mut BusCx) -> Self {
         let Wanted { role, net, driven, samples } = wanted;
         let now = cx.time();
         let seen = cx.nets.cursor(net, now);
@@ -114,7 +115,7 @@ impl Input {
     }
 
     /// Whether it is what `wanted` asks for.
-    pub(super) fn is(&self, wanted: &Wanted) -> bool {
+    pub fn is(&self, wanted: &Wanted) -> bool {
         (self.role, self.net, self.samples) == (wanted.role, wanted.net, wanted.samples)
     }
 
@@ -130,7 +131,7 @@ impl Input {
     }
 
     /// The changes up to `now` since the last call, each between low and high.
-    pub(super) fn changes(&mut self, now: Time, cx: &mut BusCx) -> Vec<(Time, bool)> {
+    pub fn changes(&mut self, now: Time, cx: &mut BusCx) -> Vec<(Time, bool)> {
         let changes: Vec<_> = cx.nets.changes_since(self.net, &mut self.seen, now).collect();
         let mut seen = Vec::new();
         for change in changes {
@@ -144,7 +145,7 @@ impl Input {
 
     /// The input is `high` for the samples from the edge `edge` on. What passes
     /// before that, or at once, joins `passed`.
-    pub(super) fn change(&mut self, edge: u64, high: bool, passed: &mut Vec<Passed>) {
+    pub fn change(&mut self, edge: u64, high: bool, passed: &mut Vec<Passed>) {
         let sampled = matches!(self.role, Role::Input1 | Role::Input2);
         if self.samples == 1 && !sampled {
             passed.push(Passed { edge, role: self.role, high });
@@ -155,19 +156,19 @@ impl Input {
     }
 
     /// What passes up to the edge `last` joins `passed`.
-    pub(super) fn pass(&mut self, last: u64, passed: &mut Vec<Passed>) {
+    pub fn pass(&mut self, last: u64, passed: &mut Vec<Passed>) {
         if let Some((edge, high)) = self.sampler.pass(last, self.samples) {
             passed.push(Passed { edge, role: self.role, high });
         }
     }
 
     /// The edge at which a level next passes if the input keeps it.
-    pub(super) fn due(&self) -> Option<u64> {
+    pub fn due(&self) -> Option<u64> {
         self.sampler.due(self.samples)
     }
 
     /// The level that has passed.
-    pub(super) fn is_high(&self) -> bool {
+    pub fn is_high(&self) -> bool {
         self.sampler.passed
     }
 }

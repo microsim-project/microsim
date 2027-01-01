@@ -44,6 +44,8 @@
 //!
 //! The STM32U5's has a model of its own: see [`u5`].
 //!
+//! The PY32L090's has an interrupt and no window: see [`early_interrupt_add`].
+//!
 //! Not modelled, and a fault: writing IWDG_PR, IWDG_RLR or IWDG_WINR before
 //! the watchdog is started, when the LSI need not run, but on the STM32F4, or
 //! while the update of a value before is under way, which section 22.4.4 rules
@@ -75,6 +77,7 @@ use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
 use microsim_core::sim::{Time, first};
 use microsim_core::{Finding, PeripheralFault};
 
+use crate::exti::DirectLine;
 use crate::oscillator::{Oscillator, Requester};
 use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared};
 
@@ -87,6 +90,9 @@ pub mod reg {
     pub const RLR: u32 = 0x08;
     pub const SR: u32 = 0x0C;
     pub const WINR: u32 = 0x10;
+    /// The PY32L090's, as is the next.
+    pub const ICNTR: u32 = 0x10;
+    pub const ICR: u32 = 0x14;
 }
 
 // Keys, section 22.4.1.
@@ -98,6 +104,13 @@ pub const RELOAD: u32 = 0xAAAA;
 pub const PVU: u32 = 1 << 0;
 pub const RVU: u32 = 1 << 1;
 pub const WVU: u32 = 1 << 2;
+/// The PY32L090's: the update of IWDG_ICNTR, and the interrupt's flag.
+pub const IVU: u32 = 1 << 3;
+pub const IF: u32 = 1 << 4;
+
+// IWDG_ICR, of the PY32L090.
+pub const IER: u32 = 1 << 0;
+pub const ICR: u32 = 1 << 1;
 
 /// The counter's value when the watchdog starts (section 22.3.1), and the
 /// reset value of IWDG_RLR and IWDG_WINR.
@@ -188,6 +201,28 @@ pub fn add_with(
     regs_add(description, cx, Regs::new(description, window, updates));
 }
 
+/// Add an IWDG without a window that can interrupt instead of resetting the
+/// chip, as the PY32L090's does.
+///
+/// With IER set in IWDG_ICR, the counter goes back to IWDG_RLR as it reaches
+/// IWDG_ICNTR, and sets IF in IWDG_SR, which ICR clears. The interrupt wakes
+/// the chip from Stop mode through the line `line` of EXTI.
+///
+/// A counter that starts at or below IWDG_ICNTR goes past it, and with IER set
+/// its end is a fault, as the chip's manual does not say what it does.
+pub fn early_interrupt_add(
+    description: &PeripheralDescription,
+    cx: &mut Context,
+    updates: Updates,
+    line: u32,
+) {
+    let &[irq] = description.interrupts.as_slice() else { panic!("this IWDG has an interrupt") };
+    let line = DirectLine::new(line);
+    let mut regs = Regs::new(description, false, updates);
+    regs.early = Some(Early { irq, line, count: 0, enabled: false, raised_at: None });
+    regs_add(description, cx, regs);
+}
+
 fn regs_add(description: &PeripheralDescription, cx: &mut Context, regs: Regs) {
     let last = description.base + description.size - 1;
     cx.builder.peripheral(&description.name, description.base, last, Async::new(regs, behaviour));
@@ -208,10 +243,18 @@ async fn behaviour(cx: Cx<Regs>) {
         let wake = cx.access(|regs, bus| {
             regs.sync(bus);
             if regs.expired(bus) {
+                if regs.early.is_some_and(|early| early.enabled) {
+                    bus.fault(PeripheralFault::Unmodelled {
+                        what: "the IWDG's counter running out with IER set in IWDG_ICR, from a \
+                               value not above IWDG_ICNTR",
+                    });
+                    return None;
+                }
                 bus.hold_in_reset(Reset::Watchdog);
                 return None;
             }
             regs.apb_check(bus);
+            regs.line_follow(bus);
             regs.next_wake(bus)
         });
         let waits = [cx.written(), cx.clock_changed()].into_iter();
@@ -225,6 +268,22 @@ enum Value {
     Prescaler,
     Reload,
     Window,
+    /// IWDG_ICNTR.
+    Early,
+}
+
+/// The interrupt that comes before the counter runs out.
+#[derive(Clone, Copy)]
+struct Early {
+    irq: u32,
+    /// The line in EXTI that it is on.
+    line: DirectLine,
+    /// IWDG_ICNTR.
+    count: u32,
+    /// IER.
+    enabled: bool,
+    /// The HCLK cycle at which IF was set, while it is.
+    raised_at: Option<u64>,
 }
 
 impl Value {
@@ -233,6 +292,7 @@ impl Value {
             Value::Prescaler => PVU,
             Value::Reload => RVU,
             Value::Window => WVU,
+            Value::Early => IVU,
         }
     }
 }
@@ -244,6 +304,8 @@ pub struct Regs {
     names: Names,
     /// Whether it has IWDG_WINR.
     window: bool,
+    /// The interrupt of one that has it.
+    early: Option<Early>,
     /// How long an update takes.
     timing: Updates,
     /// Whether an update needs PCLK at twice the LSI's frequency: see
@@ -287,6 +349,7 @@ impl Regs {
             base: description.base,
             names: Names::new(description),
             window,
+            early: None,
             timing,
             needs_fast_apb: false,
             waits_for_start: false,
@@ -309,7 +372,9 @@ impl Regs {
     /// whether that changed anything.
     fn freeze(&mut self, stop: bool, cx: &BusCx) -> bool {
         if stop {
-            let freezes = cx.shared::<Shared>().loaded.watchdog_freezes && self.started;
+            let shared = cx.shared::<Shared>();
+            let is_stop = shared.standby.is_none();
+            let freezes = shared.loaded.watchdog_freezes && is_stop && self.started;
             self.frozen = freezes.then(|| Regs::next_edge(cx));
             return freezes;
         }
@@ -374,6 +439,21 @@ impl Regs {
         Some(from + (u64::from(count) + 1) * self.divider())
     }
 
+    /// The LSI edge at which the counter reaches IWDG_ICNTR, with IER set.
+    fn interrupts_at(&self) -> Option<u64> {
+        let (from, count) = self.from?;
+        let early = self.early.filter(|early| early.enabled && early.count < count)?;
+        Some(from + u64::from(count - early.count) * self.divider())
+    }
+
+    /// Have the core see the interrupt's event, if EXTI lets it through.
+    fn line_follow(&mut self, cx: &mut BusCx) {
+        let requested = Registers::interrupts(self, cx.cycle) != 0;
+        if let Some(early) = &mut self.early {
+            early.line.follow(requested, cx);
+        }
+    }
+
     /// Place a hardware watchdog's counter, which counts from the last reset.
     fn place(&mut self, cx: &BusCx) {
         if self.started && self.from.is_none() {
@@ -387,13 +467,34 @@ impl Regs {
     /// Complete the updates that are due by the cycle being processed.
     fn sync(&mut self, cx: &BusCx) {
         self.place(cx);
+        if self.frozen.is_some() {
+            return;
+        }
         let Some(now) = Regs::lsi(cx).edge_at_or_before(Regs::now(cx)) else { return };
         self.updates.sort_by_key(|&(_, _, edge)| edge);
+        self.updates_sync(now, cx);
+        self.early_sync(now, cx);
+    }
+
+    /// Set IF and reload the counter each time that it has reached IWDG_ICNTR
+    /// by the LSI's edge `now`.
+    fn early_sync(&mut self, now: u64, cx: &BusCx) {
+        while let Some(edge) = self.interrupts_at().filter(|&edge| edge <= now) {
+            self.from = Some((edge, self.rlr));
+            let time = Regs::lsi(cx).edge(edge).expect("a started watchdog has the LSI");
+            let early = self.early.as_mut().expect("it interrupts");
+            early.raised_at.get_or_insert(cx.clock.edge_at_or_after(time));
+        }
+    }
+
+    /// Complete the updates that are due by the LSI's edge `now`.
+    fn updates_sync(&mut self, now: u64, cx: &BusCx) {
         while let Some(&(value, new, Some(edge))) = self.updates.first()
             && edge <= now
         {
             self.updates.remove(0);
             self.doubtful.retain(|&doubtful| doubtful != value);
+            self.early_sync(edge - 1, cx);
             match value {
                 Value::Prescaler => {
                     let count = self.count_at(edge).expect("a started watchdog is placed");
@@ -401,6 +502,7 @@ impl Regs {
                     self.pr = new;
                 }
                 Value::Reload => self.rlr = new,
+                Value::Early => self.early.as_mut().expect("it has IWDG_ICNTR").count = new,
                 Value::Window => {
                     // Section 22.3.2: "As soon as the window value is
                     // changed, a reload operation is performed".
@@ -441,14 +543,19 @@ impl Regs {
         }
         let lsi = Regs::lsi(cx);
         let updates = self.updates.iter().filter_map(|&(.., edge)| edge);
-        let edge = updates.chain(self.timeout()).min()?;
-        Some(cx.clock.edge_at_or_after(lsi.edge(edge)?))
+        let edge = updates.chain(self.timeout()).chain(self.interrupts_at()).min();
+        let event = edge.and_then(|edge| Some(cx.clock.edge_at_or_after(lsi.edge(edge)?)));
+        // A flag requests the interrupt from the cycle after it rises.
+        let raised = self.early.and_then(|early| early.raised_at).map(|cycle| cycle + 1);
+        event.into_iter().chain(raised.filter(|&cycle| cycle > cx.cycle)).min()
     }
 
     // ---- registers ----
 
     fn sr(&self) -> u32 {
-        self.updates.iter().fold(0, |sr, &(value, ..)| sr | value.bit())
+        let raised = self.early.is_some_and(|early| early.raised_at.is_some());
+        let sr = if raised { IF } else { 0 };
+        self.updates.iter().fold(sr, |sr, &(value, ..)| sr | value.bit())
     }
 
     /// Refuse to use `value` if Standby may have reset it.
@@ -460,12 +567,13 @@ impl Regs {
             what: match value {
                 Value::Prescaler => "IWDG_PR as Standby left it",
                 Value::Reload => {
-                    "IWDG_RLR as Standby left it, which RM0490 rev 6 sections 6.1.1 and 22.4.3 \
-                     disagree on: write it again first"
+                    "IWDG_RLR as Standby left it, on which the manual is not clear: write it again \
+                     first"
                 }
+                Value::Early => "IWDG_ICNTR as Standby left it: write it again first",
                 Value::Window => {
-                    "IWDG_WINR as Standby left it, which RM0490 rev 6 sections 6.1.1 and 22.4.5 \
-                     disagree on: write it again first"
+                    "IWDG_WINR as Standby left it, on which the manual is not clear: write it again \
+                     first"
                 }
             },
         })
@@ -484,6 +592,13 @@ impl Regs {
             reg::RLR => self.rlr,
             reg::SR => self.sr(),
             reg::WINR if self.window => self.winr,
+            reg::ICNTR if self.early.is_some() => {
+                self.settled(Value::Early)?;
+                self.early.map_or(0, |early| early.count)
+            }
+            reg::ICR if self.early.is_some() => {
+                u32::from(self.early.is_some_and(|early| early.enabled))
+            }
             offset => return Err(self.names.no_model(offset)),
         })
     }
@@ -531,7 +646,7 @@ impl Regs {
         let edges = match (self.timing, value) {
             (Updates::Lsi(edges), _) => edges,
             (Updates::CounterSteps, Value::Prescaler) => UPDATE_CYCLES,
-            (Updates::CounterSteps, Value::Reload | Value::Window) => {
+            (Updates::CounterSteps, Value::Reload | Value::Window | Value::Early) => {
                 UPDATE_CYCLES * self.divider()
             }
         };
@@ -555,6 +670,7 @@ impl Regs {
                     Value::Prescaler => "writing IWDG_PR while PVU is set",
                     Value::Reload => "writing IWDG_RLR while RVU is set",
                     Value::Window => "writing IWDG_WINR while WVU is set",
+                    Value::Early => "writing IWDG_ICNTR while IVU is set",
                 },
             });
         }
@@ -595,6 +711,19 @@ impl Regs {
             reg::WINR if self.window => {
                 reserved(FULL, "a reserved bit of IWDG_WINR")?;
                 self.update(Value::Window, value, cx)?;
+            }
+            reg::ICNTR if self.early.is_some() => {
+                reserved(FULL, "a reserved bit of IWDG_ICNTR")?;
+                self.update(Value::Early, value, cx)?;
+            }
+            reg::ICR if self.early.is_some() => {
+                reserved(IER | ICR, "a reserved bit of IWDG_ICR")?;
+                self.settled(Value::Early)?;
+                let early = self.early.as_mut().expect("it has IWDG_ICR");
+                early.enabled = value & IER != 0;
+                if value & ICR != 0 {
+                    early.raised_at = None;
+                }
             }
             offset => return Err(self.names.no_model(offset)),
         }
@@ -664,6 +793,13 @@ impl MemoryMapped for Regs {
 }
 
 impl Registers for Regs {
+    fn interrupts(&self, cycle: u64) -> u64 {
+        let requesting = self.early.filter(|early| {
+            early.enabled && early.raised_at.is_some_and(|raised_at| raised_at < cycle)
+        });
+        requesting.map_or(0, |early| 1 << early.irq)
+    }
+
     /// Section 22.4.4: it is "not necessary to wait until RVU or PVU or WVU is
     /// reset before continuing code execution except in case of low-power mode
     /// entry". The model takes that for deep sleep, as in Sleep mode the
@@ -674,6 +810,29 @@ impl Registers for Regs {
             return Err(PeripheralFault::Unmodelled {
                 what: "Stop, Standby or Shutdown mode while IWDG_SR shows an update under way",
             });
+        }
+        if mode.is_some()
+            && let Some(early) = self.early.filter(|early| early.enabled)
+        {
+            let in_standby = cx.shared::<Shared>().standby.is_some();
+            let refused = [
+                (
+                    in_standby,
+                    "Standby mode with IER set in IWDG_ICR, which has the IWDG not reset the chip",
+                ),
+                (
+                    early.raised_at.is_some(),
+                    "Stop mode with IF and IER of the IWDG set, which keeps the chip out of it",
+                ),
+                (
+                    !early.line.wakes(cx),
+                    "Stop mode with the IWDG's interrupt on and its line of EXTI masked in \
+                     EXTI_IMR and EXTI_EMR, so that it does not wake the chip",
+                ),
+            ];
+            if let Some(&(_, what)) = refused.iter().find(|&&(refused, _)| refused) {
+                return Err(PeripheralFault::Unmodelled { what });
+            }
         }
         let frozen = self.freeze(mode.is_some(), cx);
         if mode.is_some() && self.started && !frozen && cx.shared::<Shared>().deep_stop {
@@ -692,8 +851,13 @@ impl Registers for Regs {
     fn reset(&mut self, initial: &Self, cause: Reset, cx: &mut BusCx) {
         if cause == Reset::Standby {
             self.unlocked = false;
-            for (value, now) in [(Value::Reload, self.rlr), (Value::Window, self.winr)] {
-                if now != FULL && !self.doubtful.contains(&value) {
+            let count = self.early.map_or(0, |early| early.count);
+            for (value, now, reset) in [
+                (Value::Reload, self.rlr, FULL),
+                (Value::Window, self.winr, FULL),
+                (Value::Early, count, 0),
+            ] {
+                if now != reset && !self.doubtful.contains(&value) {
                     self.doubtful.push(value);
                 }
             }

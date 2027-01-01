@@ -104,17 +104,15 @@
 //! small time window around one LPTIM interrupt occurrence" keep the chip out
 //! of Stop mode. It does not say how small, and the model has none.
 
-mod inputs;
-
 use std::collections::BTreeMap;
 
-use inputs::{Input, Passed, Role, Wanted};
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim::net::{Drive, DriverId, NetId};
 use microsim_core::sim::{Time, first};
 use microsim_core::{Finding, PeripheralFault};
 
+use super::inputs::{Input, Passed, Role, Wanted};
 use super::{
     ARRM, ARROK, CKPOL, CKSEL, CNTSTRT, COUNTMODE, COUNTRST, ENABLE, ENC, EXTTRIG, INTERNAL,
     PRELOAD, PRESC, RSTARE, SNGSTRT, TIMOUT, TRIGEN, WAVE, WAVPOL,

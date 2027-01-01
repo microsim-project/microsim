@@ -416,10 +416,10 @@ fn the_watchdog_runs_on_after_the_wake_up() {
 /// IWDG_RLR and IWDG_WINR are "reset by Standby mode", to 0xFFF.
 #[test]
 fn the_watchdogs_values_are_in_doubt_after_standby() {
-    let reload = "IWDG_RLR as Standby left it, which RM0490 rev 6 sections 6.1.1 and 22.4.3 \
-                  disagree on: write it again first";
-    let window = "IWDG_WINR as Standby left it, which RM0490 rev 6 sections 6.1.1 and 22.4.5 \
-                  disagree on: write it again first";
+    let reload = "IWDG_RLR as Standby left it, on which the manual is not clear: write it again \
+                  first";
+    let window = "IWDG_WINR as Standby left it, on which the manual is not clear: write it again \
+                  first";
     for (offset, what) in [(0x08, reload), (0x10, window)] {
         let mut b = bench();
         b.set(IWDG, 0xCCCC).set(IWDG, 0x5555).set(IWDG + offset, 0x7FF).after(Time::from_ms(2));

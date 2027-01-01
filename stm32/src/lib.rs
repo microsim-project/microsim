@@ -97,7 +97,8 @@ mod icache;
 mod late;
 #[cfg(feature = "stm32u5")]
 mod lpgpio;
-mod lptim;
+#[doc(hidden)]
+pub mod lptim;
 #[cfg(feature = "stm32u5")]
 pub mod pka;
 mod pwr;
@@ -2653,7 +2654,8 @@ impl Config {
         let option = self.device.family.watchdog_option;
         let hardware_watchdog = self.option_value(option) == 0;
         let iwdg_modelled = self.device.peripherals.iter().any(|peripheral| {
-            peripheral.kind == "iwdg" && model(self.device.family, "iwdg").is_some()
+            peripheral.kind.starts_with("iwdg")
+                && model(self.device.family, &peripheral.kind).is_some()
         });
         if hardware_watchdog && !iwdg_modelled {
             return Err(refused(format!(
