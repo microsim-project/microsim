@@ -25,6 +25,9 @@ What changes for users of `microsim-parts`.
   advanced sector protection have no model.
 - New: the W956D8MBYA and W956A8MBYA, 64 Mbit HyperRAMs. The differential clock
   and the partial array refresh have no model.
+- New: the MT45W4MW16BCGB, a 4M × 16 pseudo-static RAM (CellularRAM) in three
+  speed grades, with page mode, bursts and its registers. An asynchronous access
+  after a burst without CE# high between them has no model.
 - New: the MP34DT05-A, a digital microphone with a PDM output, and the PCM5102A,
   PCM5101A and PCM5100A, stereo DACs with an I²S input, in the new group and
   feature `audio`. The de-emphasis of the DACs has no model, and their

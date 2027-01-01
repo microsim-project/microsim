@@ -25,6 +25,7 @@
 //! |              | [`memory::aps6408l`]: 64 Mbit pseudo-static RAM on eight lines          |
 //! |              | [`memory::as6c62256`]: 32K × 8 static RAM                               |
 //! |              | [`memory::at27c1024`], [`memory::m27c322`]: EPROMs                      |
+//! |              | [`memory::mt45w4mw16bcgb`]: 64 Mbit pseudo-static RAM, with bursts      |
 //! |              | [`memory::mx25lm51245g`]: 512 Mbit flash on one or eight lines          |
 //! |              | [`memory::w956x8mbya`]: 64 Mbit HyperRAM                                |
 //! |              | [`memory::sd_card`]: SD cards, on the SD bus or on SPI                  |
@@ -283,6 +284,12 @@ pub static DESCRIBED: &[&description::Description] = &[
     &memory::m27c322::M27C322_80,
     #[cfg(feature = "memory")]
     &memory::m27c322::M27C322_100,
+    #[cfg(feature = "memory")]
+    &memory::mt45w4mw16bcgb::MT45W4MW16BCGB_7013,
+    #[cfg(feature = "memory")]
+    &memory::mt45w4mw16bcgb::MT45W4MW16BCGB_701,
+    #[cfg(feature = "memory")]
+    &memory::mt45w4mw16bcgb::MT45W4MW16BCGB_708,
     #[cfg(feature = "memory")]
     &memory::mx25lm51245g::MX25LM51245G_XD,
     #[cfg(feature = "memory")]
