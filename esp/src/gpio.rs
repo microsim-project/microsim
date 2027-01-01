@@ -44,7 +44,7 @@ use microsim_core::sim::first;
 use microsim_core::sim::net::{Level, NetId};
 
 use crate::Shared;
-use crate::block::{Block, Model, READ_ONLY, Refused, WRITE_ONLY};
+use crate::block::{Block, Model, READ_ONLY, Refused, WRITE_ONLY, is_chip_reset};
 use crate::pads::{PINS, Pin, pin_change, select_set};
 
 const OUT: u32 = 0x004;
@@ -339,7 +339,7 @@ impl Model for Gpio {
     /// The strapping pins are sampled "during Chip Reset", and the latches hold
     /// "until the chip is powered down or shut down" (section 7.1).
     fn reset(&mut self, initial: &Self, cause: Reset, _: &mut BusCx) {
-        let straps = self.straps.filter(|_| cause != Reset::PowerOn);
+        let straps = self.straps.filter(|_| !is_chip_reset(cause));
         self.clone_from(initial);
         self.straps = straps;
     }
@@ -347,6 +347,7 @@ impl Model for Gpio {
 
 /// Look at the pins whenever one that has an interrupt changes.
 pub(crate) async fn run(cx: Cx<Block<Gpio>>) {
+    cx.running().await;
     cx.access(|block, bus| block.model.straps_sample(bus));
     loop {
         let nets = cx.access(|block, bus| {

@@ -6,15 +6,23 @@
 //!
 //! # What is modelled
 //!
-//! The ESP-RISC-V CPU at the 20 MHz that it starts with, the ROMs, the SRAM and
-//! the RTC fast memory. The RAM reads as zero after power-on.
+//! The ESP-RISC-V CPU, the ROMs, the SRAM and the RTC fast memory. The RAM
+//! reads as zero after power-on.
 //!
-//! Of the peripherals, the GPIO with its matrix, the IO MUX and the interrupt
-//! matrix have a model. The others are on the bus without one: touching a
-//! register stops the run with a fault that names it.
+//! Of the peripherals, these have a model:
+//!
+//! - the GPIO with its matrix, the IO MUX and the interrupt matrix
+//! - the system registers, with the clock of the CPU, the clocks and resets of
+//!   the peripherals and the interrupts of software
+//! - the RTC controller, with the resets, the clocks of the RTC and its timer,
+//!   and without sleep
+//! - the internal I2C bus, by which the PLL is set up
+//!
+//! The others are on the bus without one: touching a register stops the run
+//! with a fault that names it.
 //!
 //! A board can wire the pins that are GPIOs, by the names GPIO0 to GPIO21, and
-//! not the others yet, such as CHIP_EN and the crystal's. GPIO11 is the pin
+//! CHIP_EN, and not the others yet, such as the crystal's. GPIO11 is the pin
 //! VDD_SPI here.
 //!
 //! # How it starts
@@ -32,20 +40,24 @@ use microsim_core::chip::{BuildError, NoSuchPad, SupplyPin, Wiring};
 pub use microsim_core::param::Param;
 use microsim_core::param::{Parameter, Params};
 use microsim_core::part::SetupError;
-use microsim_core::peripheral::task::Async;
+use microsim_core::peripheral::task::{Async, Cx};
 use microsim_core::sim;
 pub use microsim_core::sim::Stop;
-use microsim_core::sim::net::{self, NetId};
+use microsim_core::sim::net::{self, InputId, NetId};
 use microsim_desc::{
     Chip, Core, Error, Package, PadDrivers, Part, Peripheral, Thresholds, param_set,
 };
 use microsim_riscv::esp_rv::{self, Builder, Describe, mcu};
 pub use microsim_riscv::esp_rv::{Mcu, Standalone};
 
-use crate::block::{Block, Place, Unmodelled, places};
+use crate::ana_i2c::AnaI2c;
+use crate::block::{Block, Model, Place, Unmodelled, places};
+use crate::clocks::Clocks;
 use crate::gpio::{self, Gpio};
 use crate::io_mux::IoMux;
 use crate::pads::{self, PINS, Pads};
+use crate::rtc_cntl::{self, CHIP_EN, RtcCntl};
+use crate::system::{ENABLES, Gate, System};
 use crate::{Shared, rom};
 
 /// The family file.
@@ -54,6 +66,7 @@ const FAMILY: &str = include_str!("../chips/esp32c3/family.toml");
 /// Every kind of peripheral on the chip, by name.
 const KINDS: &[(&str, &str)] = &[
     ("aes", include_str!("../chips/esp32c3/aes.toml")),
+    ("ana_i2c", include_str!("../chips/esp32c3/ana_i2c.toml")),
     ("apb_ctrl", include_str!("../chips/esp32c3/apb_ctrl.toml")),
     ("apb_saradc", include_str!("../chips/esp32c3/apb_saradc.toml")),
     ("assist_debug", include_str!("../chips/esp32c3/assist_debug.toml")),
@@ -255,10 +268,11 @@ impl Config {
         let refused = |why| BuildError::Config { chip: chip.name.clone(), why };
         let (part, package) = self.package().map_err(refused)?;
         let mut builder = self.core_and_memories(&part.name).map_err(refused)?;
-        let nets = pads_wire(sim, part, package, wiring)?;
+        let mut nets = pads_wire(sim, part, package, wiring)?;
         for (&pad, &net) in &nets {
             builder.pad(pad, net);
         }
+        let enable = nets.remove(CHIP_EN);
         let rails = sim.rails(sim.component()).expect("a chip is built on its rails");
         let (thresholds, drivers) = self.characteristics(sim).map_err(refused)?;
         let (gpio, gpio_base) = modelled(chip, "gpio").map_err(refused)?;
@@ -270,10 +284,21 @@ impl Config {
         let [mux, select] = resets.map(|resets| resets.map_err(refused));
         let resets = [&mux?, &select?];
         let pads = Pads::new(sim, rails, &nets, &thresholds, &drivers, resets);
-        for place in places(&chip.peripherals) {
-            peripheral_add(&mut builder, &place, gpio_base).map_err(refused)?;
+        // Table 5-4 of the datasheet has the same shares of the supply for the
+        // levels of CHIP_EN, VIH_nRST and VIL_nRST, as for the GPIOs'.
+        let now = sim.now();
+        let enable =
+            enable.map(|net| (net, sim.nets_mut().input_add(net, rails, thresholds.to_vec(), now)));
+        let places = places(&chip.peripherals);
+        let gates = places
+            .iter()
+            .filter_map(|place| Some((Gate::of(&place.name())?, place.first)))
+            .collect();
+        let mut add = Add { builder: &mut builder, gpio: gpio_base, enable, gates };
+        for place in &places {
+            add.peripheral(place).map_err(refused)?;
         }
-        builder.shared(Shared { pads });
+        builder.shared(Shared { pads, clocks: Clocks::new(ENABLES) });
         if self.entry.is_none() {
             builder.starts_as_built();
         }
@@ -322,7 +347,11 @@ fn pads_wire(
     wiring: Wiring,
 ) -> Result<BTreeMap<&'static str, NetId>, BuildError> {
     let mut board = wiring.pads;
-    let pads = package.pins.iter().flat_map(|(_, pads)| pads).filter(|pad| pad.starts_with("GPIO"));
+    let pads = package
+        .pins
+        .iter()
+        .flat_map(|(_, pads)| pads)
+        .filter(|pad| pad.starts_with("GPIO") || *pad == CHIP_EN);
     let pads: BTreeMap<&str, NetId> = pads
         .map(|pad| (&pad[..], board.remove(pad).unwrap_or_else(|| sim.net_add(&pad[..]))))
         .collect();
@@ -336,28 +365,54 @@ fn pads_wire(
     }
 }
 
-/// Put the peripheral at `place` on the bus, with its model if it has one. The
-/// GPIO is at `gpio`.
-fn peripheral_add(builder: &mut Builder, place: &Place, gpio: u32) -> Result<(), String> {
-    let (name, first, last) = (place.name(), place.first, place.last);
-    let interrupts = place.peripherals.iter().flat_map(|peripheral| &peripheral.interrupts);
-    let mut sources = interrupts.map(|interrupt| interrupt.number);
-    let kinds: Vec<_> = place.peripherals.iter().map(|peripheral| &peripheral.kind[..]).collect();
-    match kinds[..] {
-        // The core has its registers.
-        ["interrupt_core0"] => {}
-        ["gpio"] => {
-            let source = sources.next().ok_or("its GPIO has no interrupt")?;
-            let model = Async::new(Block::new(place, Gpio::new(source)), gpio::run);
-            builder.peripheral(&name, first, last, model);
+/// What puts the peripherals on the bus.
+struct Add<'a> {
+    builder: &'a mut Builder,
+    /// The address of the GPIO.
+    gpio: u32,
+    /// CHIP_EN.
+    enable: Option<(NetId, InputId)>,
+    /// The peripherals whose clocks and resets the system registers have, and
+    /// their addresses.
+    gates: Vec<(Gate, u32)>,
+}
+
+impl Add<'_> {
+    /// Put the peripheral at `place` on the bus, with its model if it has one.
+    fn peripheral(&mut self, place: &Place) -> Result<(), String> {
+        let interrupts = place.peripherals.iter().flat_map(|peripheral| &peripheral.interrupts);
+        let mut sources = interrupts.map(|interrupt| interrupt.number);
+        let mut source =
+            || sources.next().ok_or_else(|| format!("its {} has no interrupt", place.name()));
+        let kinds = place.peripherals.iter().map(|peripheral| &peripheral.kind[..]);
+        match kinds.collect::<Vec<_>>()[..] {
+            // The core has its registers.
+            ["interrupt_core0"] => {}
+            ["gpio"] => self.model(place, Gpio::new(source()?), gpio::run),
+            ["io_mux"] => self.model(place, IoMux::new(self.gpio), |_| async {}),
+            ["system"] => self.model(place, System::new(self.gates.clone()), |_| async {}),
+            ["ana_i2c"] => self.model(place, AnaI2c::new(), |_| async {}),
+            ["rtc_cntl"] => {
+                self.model(place, RtcCntl::new(source()?, self.enable), rtc_cntl::run);
+            }
+            _ => {
+                let (first, last) = (place.first, place.last);
+                self.builder.peripheral(&place.name(), first, last, Unmodelled(place.names()));
+            }
         }
-        ["io_mux"] => {
-            let model = Async::new(Block::new(place, IoMux::new(gpio)), |_| async {});
-            builder.peripheral(&name, first, last, model);
-        }
-        _ => _ = builder.peripheral(&name, first, last, Unmodelled(place.names())),
+        Ok(())
     }
-    Ok(())
+
+    /// Put `model` at `place`, which does `run` of its own.
+    fn model<M: Model, F: Future<Output = ()> + Send + 'static>(
+        &mut self,
+        place: &Place,
+        model: M,
+        run: impl Fn(Cx<Block<M>>) -> F + Send + 'static,
+    ) {
+        let peripheral = Async::new(Block::new(place, model), run);
+        self.builder.peripheral(&place.name(), place.first, place.last, peripheral);
+    }
 }
 
 impl Describe for Config {

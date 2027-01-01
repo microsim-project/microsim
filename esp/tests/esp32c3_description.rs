@@ -65,6 +65,8 @@ fn differences(chip: &Chip, svd: &Device) -> Vec<String> {
 /// Where the manual decides against the SVD.
 fn known_differences() -> Vec<String> {
     let mut known: Vec<String> = [
+        // ESP-IDF's headers have it.
+        "ANA_I2C: not in the SVD",
         // No chapter or table of the manual has a second UHCI.
         "UHCI1: only in the SVD",
         // Table 8.3-1 has no source 17. Section 5.14 ends at pin 21, and has no
@@ -131,9 +133,34 @@ fn the_esp32c3_matches_espressifs_svd_but_for_known_differences() {
 #[test]
 fn only_the_core_and_the_peripherals_without_a_model_are_unchecked() {
     let unchecked = device().unchecked();
-    let others: Vec<_> = unchecked.iter().filter(|name| !name.starts_with("peripheral ")).collect();
-    assert_eq!(others, ["core"]);
-    for name in ["GPIO", "IO_MUX", "INTERRUPT_CORE0"] {
+    for name in ["GPIO", "IO_MUX", "INTERRUPT_CORE0", "SYSTEM", "RTC_CNTL"] {
         assert!(!unchecked.contains(&format!("peripheral {name}")), "{name}");
     }
+    // The registers that only the SVD or ESP-IDF has.
+    let undocumented = [
+        "register ANA_I2C.",
+        "register SYSTEM.COMB_PVT_",
+        "register SYSTEM.MEM_PD_MASK",
+        "register SYSTEM.BT_LPCK_DIV_INT",
+        "register SYSTEM.EDMA_CTRL",
+        "register SYSTEM.REDUNDANT_ECO_CTRL",
+        "register SYSTEM.MEM_PVT",
+        "register RTC_CNTL.TIMER3",
+        "register RTC_CNTL.TIMER4",
+        "register RTC_CNTL.TIMER6",
+        "register RTC_CNTL.CPU_PERIOD_CONF",
+        "register RTC_CNTL.SDIO_CONF",
+        "register RTC_CNTL.BIAS_CONF",
+        "register RTC_CNTL.DIAG0",
+        "register RTC_CNTL.ULP_CP_TIMER_1",
+        "register RTC_CNTL.FIB_SEL",
+        "register RTC_CNTL.DBG_",
+        "register RTC_CNTL.PG_CTRL",
+        "register RTC_CNTL.DATE",
+    ];
+    let is_known = |name: &String| {
+        name.starts_with("peripheral ") || undocumented.iter().any(|known| name.starts_with(known))
+    };
+    let others: Vec<_> = unchecked.iter().filter(|name| !is_known(name)).collect();
+    assert_eq!(others, ["core"]);
 }

@@ -1,0 +1,11 @@
+# The master of the internal I2C bus to the analog parts of the ESP32-C3, which the
+# TRM does not have. The registers are those of ESP-IDF v5.5.2, in
+# components/soc/esp32c3/include/soc/regi2c_defs.h and
+# components/esp_rom/patches/esp_rom_regi2c_esp32s2.c. No document gives their
+# values after a reset.
+
+[register]
+I2C0_CTRL = { offset = 0x00, reset = 0x0000_0000 }
+ANA_CONF0 = { offset = 0x40, reset = 0x0000_0000 }
+ANA_CONFIG = { offset = 0x44, reset = 0x0000_0000 }
+ANA_CONFIG2 = { offset = 0x48, reset = 0x0000_0000 }

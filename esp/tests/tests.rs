@@ -4,7 +4,9 @@
 #![cfg(feature = "esp32c3")]
 
 mod chip;
+mod clocks;
 mod esp32c3_description;
 mod gpio;
 mod interrupts;
+mod rtc_cntl;
 mod start;

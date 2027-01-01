@@ -8,3 +8,6 @@ What changes for users of `microsim-esp`.
   `Config::rom` takes, on the ESP-RISC-V CPU, with the interrupt matrix, the GPIO
   and its matrix, and the IO MUX. What has no model is a fault that names the
   register.
+- ESP32-C3: the clocks, with the PLL and its set-up over the internal I2C bus,
+  the RTC controller with its timer and without sleep, the resets by software,
+  and the pin CHIP_EN.

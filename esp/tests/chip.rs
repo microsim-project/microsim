@@ -82,3 +82,27 @@ pub fn bench(mcu: &mut Standalone, pad: &str) -> DriverId {
     let mut bench = mcu.sim.component_build(format!("BENCH {pad}"), None).on(rails);
     bench.driver_add(net, Electrical::PLACEHOLDER)
 }
+
+/// Assert that `fault` is one of a peripheral, and that it says `what`.
+#[track_caller]
+pub fn assert_refuses<T: std::fmt::Debug>(result: Result<T, Fault>, what: &str) {
+    let text = result.expect_err("the access is a fault").to_string();
+    assert!(text.contains(what), "{text}");
+}
+
+pub const ANA_I2C: u32 = 0x6000_E000;
+
+/// Write `data` to a register of the block `block` on the internal I2C bus.
+pub fn ana_write(mcu: &mut Standalone, block: u32, register: u32, data: u32) {
+    mcu.set(ANA_I2C, 1 << 24 | data << 16 | register << 8 | block);
+}
+
+/// Set the PLL up for `mhz`, as ESP-IDF's `clk_ll_bbpll_set_config` does.
+pub fn pll_set(mcu: &mut Standalone, mhz: u32) {
+    let (mode, divider) = if mhz == 480 { (0x6B, 8) } else { (0x69, 4) };
+    for (register, data) in
+        [(4, mode), (2, 0x50), (3, divider), (5, 0), (6, 0x93), (9, 2), (6, 0xA3), (6, 0x63)]
+    {
+        ana_write(mcu, 0x66, register, data);
+    }
+}

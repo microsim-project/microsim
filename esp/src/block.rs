@@ -14,12 +14,17 @@ use microsim_core::peripheral::task::Registers as Behaviour;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Signal, Size};
 use microsim_desc::Peripheral as Description;
 
+use crate::system::Gate;
+
 /// The size of a peripheral's block of addresses (TRM 1.4 table 3.3-3).
 const BLOCK: u32 = 0x1000;
 
 /// The signal that has a peripheral's function look at what the peripherals
 /// share once more.
 pub(crate) const WAKE: u32 = 1;
+
+/// The signal that asks the RTC controller for a reset.
+pub(crate) const RESET: u32 = 2;
 
 /// Why a model refuses an access.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -101,6 +106,12 @@ pub(crate) fn places(peripherals: &[Description]) -> Vec<Place<'_>> {
     places
 }
 
+/// Whether a reset after `cause` is one of the whole chip (section 6.1.3),
+/// which comes from the supply or from CHIP_EN.
+pub(crate) fn is_chip_reset(cause: Reset) -> bool {
+    matches!(cause, Reset::PowerOn | Reset::External | Reset::BrownOut)
+}
+
 /// What a peripheral does of its own. It names registers by their offsets.
 pub(crate) trait Model: Clone + Send + 'static {
     fn read(&mut self, offset: u32, bus: &mut BusCx) -> Result<u32, Refused>;
@@ -112,6 +123,12 @@ pub(crate) trait Model: Clone + Send + 'static {
     fn interrupts(&self, cycle: u64) -> u64 {
         let _ = cycle;
         0
+    }
+
+    /// Another peripheral says `data` to it, by the signal [`RESET`].
+    fn signal(&mut self, data: [u32; 2], bus: &mut BusCx) {
+        let _ = (data, bus);
+        unreachable!("only the RTC controller takes a signal with data");
     }
 
     /// Return to the state after a reset by `cause`. `initial` is the model as
@@ -126,17 +143,32 @@ pub(crate) trait Model: Clone + Send + 'static {
 #[derive(Clone)]
 pub(crate) struct Block<M> {
     names: Names,
+    /// Its bits in the registers of [`crate::system`], if it has any.
+    gate: Option<Gate>,
     pub model: M,
 }
 
 impl<M: Model> Block<M> {
     pub fn new(place: &Place, model: M) -> Block<M> {
-        Block { names: place.names(), model }
+        Block { names: place.names(), gate: Gate::of(&place.name()), model }
+    }
+
+    /// Refuse an access while the peripheral's clock is off.
+    // TODO: measure on hardware what an access does then.
+    fn gate_check(&self, addr: u32, bus: &BusCx) -> Result<(), PeripheralFault> {
+        match self.gate {
+            Some(gate) if !gate.is_open(bus) => {
+                let what = "an access while the peripheral's clock is off (SYSTEM_PERIP_CLK_EN)";
+                Err(self.names.fault(addr, Refused::Undefined(what)))
+            }
+            _ => Ok(()),
+        }
     }
 }
 
 impl<M: Model> MemoryMapped for Block<M> {
     fn read(&mut self, addr: u32, size: Size, bus: &mut BusCx) -> Result<u32, PeripheralFault> {
+        self.gate_check(addr, bus)?;
         let offset = (addr & !3) - self.names.base;
         let word = self.model.read(offset, bus).map_err(|why| self.names.fault(addr, why))?;
         let part = word >> (8 * (addr & 3));
@@ -154,6 +186,7 @@ impl<M: Model> MemoryMapped for Block<M> {
         value: u32,
         bus: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
+        self.gate_check(addr, bus)?;
         let result = match size {
             Size::Word => self.model.write(addr - self.names.base, value, bus),
             _ => Err(Refused::Undefined("a write of less than a word to a peripheral")),
@@ -167,14 +200,24 @@ impl<M: Model> Behaviour for Block<M> {
         self.model.interrupts(cycle)
     }
 
-    /// Another peripheral has changed what they share.
-    fn signal(&mut self, signal: Signal, _: &mut BusCx) -> Result<(), PeripheralFault> {
-        assert_eq!(signal.number, WAKE, "the peripherals have no other signal");
+    /// Another peripheral has changed what they share, or asks for a reset.
+    fn signal(&mut self, signal: Signal, bus: &mut BusCx) -> Result<(), PeripheralFault> {
+        match signal.number {
+            WAKE => {}
+            RESET => self.model.signal(signal.data, bus),
+            _ => unreachable!("the peripherals have no other signal"),
+        }
         Ok(())
     }
 
     fn reset(&mut self, initial: &Self, cause: Reset, bus: &mut BusCx) {
         self.model.reset(&initial.model, cause, bus);
+    }
+
+    /// A reset of the peripheral by its bit in SYSTEM_PERIP_RST_ENn_REG.
+    fn reset_alone(&mut self, initial: &Self, _: &mut BusCx) -> Result<(), PeripheralFault> {
+        self.model.clone_from(&initial.model);
+        Ok(())
     }
 }
 

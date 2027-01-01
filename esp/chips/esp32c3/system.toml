@@ -1,29 +1,30 @@
-# SYSTEM of the ESP32-C3, drafted from Espressif's esp32c3.svd. Unchecked.
+# SYSTEM of the ESP32-C3. TRM 1.4 chapter 16. Registers that it does not have are
+# Espressif's SVD's, such as MEM_PD_MASK, and so is bit 7 of CPU_PERI_RST_EN.
 
 [register]
-CPU_PERI_CLK_EN = { offset = 0x00, reset = 0x0000_0000 }
-CPU_PERI_RST_EN = { offset = 0x04, reset = 0x0000_00C0 }
-CPU_PER_CONF = { offset = 0x08, reset = 0x0000_000C }
+CPU_PERI_CLK_EN = { offset = 0x00, reset = 0x0000_0000, checked = true }
+CPU_PERI_RST_EN = { offset = 0x04, reset = 0x0000_00C0, checked = true }
+CPU_PER_CONF = { offset = 0x08, reset = 0x0000_000C, checked = true }
 MEM_PD_MASK = { offset = 0x0C, reset = 0x0000_0001 }
-PERIP_CLK_EN0 = { offset = 0x10, reset = 0xF9C1_E06F }
-PERIP_CLK_EN1 = { offset = 0x14, reset = 0x0000_0200 }
-PERIP_RST_EN0 = { offset = 0x18, reset = 0x0000_0000 }
-PERIP_RST_EN1 = { offset = 0x1C, reset = 0x0000_01FE }
+PERIP_CLK_EN0 = { offset = 0x10, reset = 0xF9C1_E06F, checked = true }
+PERIP_CLK_EN1 = { offset = 0x14, reset = 0x0000_0200, checked = true }
+PERIP_RST_EN0 = { offset = 0x18, reset = 0x0000_0000, checked = true }
+PERIP_RST_EN1 = { offset = 0x1C, reset = 0x0000_01FE, checked = true }
 BT_LPCK_DIV_INT = { offset = 0x20, reset = 0x0000_00FF }
-BT_LPCK_DIV_FRAC = { offset = 0x24, reset = 0x0200_1001 }
-CPU_INTR_FROM_CPU_0 = { offset = 0x28, reset = 0x0000_0000 }
-CPU_INTR_FROM_CPU_1 = { offset = 0x2C, reset = 0x0000_0000 }
-CPU_INTR_FROM_CPU_2 = { offset = 0x30, reset = 0x0000_0000 }
-CPU_INTR_FROM_CPU_3 = { offset = 0x34, reset = 0x0000_0000 }
-RSA_PD_CTRL = { offset = 0x38, reset = 0x0000_0001 }
+BT_LPCK_DIV_FRAC = { offset = 0x24, reset = 0x0200_1001, checked = true }
+CPU_INTR_FROM_CPU_0 = { offset = 0x28, reset = 0x0000_0000, checked = true }
+CPU_INTR_FROM_CPU_1 = { offset = 0x2C, reset = 0x0000_0000, checked = true }
+CPU_INTR_FROM_CPU_2 = { offset = 0x30, reset = 0x0000_0000, checked = true }
+CPU_INTR_FROM_CPU_3 = { offset = 0x34, reset = 0x0000_0000, checked = true }
+RSA_PD_CTRL = { offset = 0x38, reset = 0x0000_0001, checked = true }
 EDMA_CTRL = { offset = 0x3C, reset = 0x0000_0001 }
-CACHE_CONTROL = { offset = 0x40, reset = 0x0000_0005 }
-EXTERNAL_DEVICE_ENCRYPT_DECRYPT_CONTROL = { offset = 0x44, reset = 0x0000_0000 }
-RTC_FASTMEM_CONFIG = { offset = 0x48, reset = 0x7FF0_0000 }
-RTC_FASTMEM_CRC = { offset = 0x4C, reset = 0x0000_0000 }
+CACHE_CONTROL = { offset = 0x40, reset = 0x0000_0005, checked = true }
+EXTERNAL_DEVICE_ENCRYPT_DECRYPT_CONTROL = { offset = 0x44, reset = 0x0000_0000, checked = true }
+RTC_FASTMEM_CONFIG = { offset = 0x48, reset = 0x7FF0_0000, checked = true }
+RTC_FASTMEM_CRC = { offset = 0x4C, reset = 0x0000_0000, checked = true }
 REDUNDANT_ECO_CTRL = { offset = 0x50, reset = 0x0000_0000 }
-CLOCK_GATE = { offset = 0x54, reset = 0x0000_0001 }
-SYSCLK_CONF = { offset = 0x58, reset = 0x0000_0001 }
+CLOCK_GATE = { offset = 0x54, reset = 0x0000_0001, checked = true }
+SYSCLK_CONF = { offset = 0x58, reset = 0x0000_0001, checked = true }
 MEM_PVT = { offset = 0x5C, reset = 0x0000_0003 }
 COMB_PVT_LVT_CONF = { offset = 0x60, reset = 0x0000_0003 }
 COMB_PVT_NVT_CONF = { offset = 0x64, reset = 0x0000_0003 }
@@ -40,4 +41,4 @@ COMB_PVT_ERR_HVT_SITE2 = { offset = 0x8C, reset = 0x0000_0000 }
 COMB_PVT_ERR_LVT_SITE3 = { offset = 0x90, reset = 0x0000_0000 }
 COMB_PVT_ERR_NVT_SITE3 = { offset = 0x94, reset = 0x0000_0000 }
 COMB_PVT_ERR_HVT_SITE3 = { offset = 0x98, reset = 0x0000_0000 }
-DATE = { offset = 0xFFC, reset = 0x0200_7150 }
+DATE = { offset = 0xFFC, reset = 0x0200_7150, checked = true }

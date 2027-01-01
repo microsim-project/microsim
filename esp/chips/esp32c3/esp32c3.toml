@@ -47,6 +47,12 @@ base = 0x6003_A000
 size = 0x1000
 interrupts = { global = 48 }
 
+# Unchecked as it is in no document: see its file.
+[peripheral.ANA_I2C]
+kind = "ana_i2c"
+base = 0x6000_E000
+size = 0x1000
+
 [peripheral.APB_CTRL]
 kind = "apb_ctrl"
 base = 0x6002_6000
@@ -170,6 +176,7 @@ kind = "rtc_cntl"
 base = 0x6000_8000
 size = 0x800
 interrupts = { RTC_CORE = 27 }
+checked = true
 
 [peripheral.SENSITIVE]
 kind = "sensitive"
@@ -204,6 +211,7 @@ interrupts = { global = 19 }
 kind = "system"
 base = 0x600C_0000
 size = 0x1000
+checked = true
 
 [peripheral.SYSTIMER]
 kind = "systimer"

@@ -5,9 +5,13 @@
 //! default.
 
 #[cfg(feature = "esp32c3")]
+mod ana_i2c;
+#[cfg(feature = "esp32c3")]
 mod block;
 #[cfg(feature = "esp32c3")]
 pub mod blueprint;
+#[cfg(feature = "esp32c3")]
+mod clocks;
 #[cfg(feature = "esp32c3")]
 pub mod esp32c3;
 #[cfg(feature = "esp32c3")]
@@ -19,7 +23,11 @@ mod pads;
 #[cfg(feature = "esp32c3")]
 mod rom;
 #[cfg(feature = "esp32c3")]
+mod rtc_cntl;
+#[cfg(feature = "esp32c3")]
 mod signals;
+#[cfg(feature = "esp32c3")]
+mod system;
 
 use microsim_desc::{Chip, Error};
 
@@ -35,4 +43,5 @@ pub const CHIPS: &[fn() -> Result<Chip, Error>] = &[
 #[derive(Clone)]
 struct Shared {
     pads: pads::Pads,
+    clocks: clocks::Clocks,
 }
