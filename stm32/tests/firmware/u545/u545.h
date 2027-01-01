@@ -5,6 +5,8 @@
 #define REG(addr) (*(volatile uint32_t *)(addr))
 
 #define RCC_CR REG(0x46020C00)
+#define RCC_CR_HSEON (1u << 16)
+#define RCC_CR_HSERDY (1u << 17)
 #define RCC_CR_HSI48ON (1u << 12)
 #define RCC_CR_HSI48RDY (1u << 13)
 #define RCC_CR_PLL1ON (1u << 24)
@@ -13,13 +15,19 @@
 #define RCC_CFGR1_SW_PLL1 (3u << 0)
 #define RCC_CFGR1_SWS (3u << 2)
 #define RCC_CFGR1_SWS_PLL1 (3u << 2)
+#define RCC_CFGR2 REG(0x46020C20)
+#define RCC_CFGR2_HPRE (15u << 0)
+#define RCC_CFGR2_HPRE_2 (8u << 0)
 #define RCC_PLL1CFGR REG(0x46020C28)
 #define RCC_PLL1CFGR_PLL1SRC_MSIS (1u << 0)
+#define RCC_PLL1CFGR_PLL1SRC_HSE (3u << 0)
+#define RCC_PLL1CFGR_PLL1M_4 (3u << 8)
 #define RCC_PLL1CFGR_PLL1REN (1u << 18)
 #define RCC_PLL1DIVR REG(0x46020C34)
 #define RCC_AHB2ENR1 REG(0x46020C8C)
 #define RCC_AHB2ENR1_GPIOAEN (1u << 0)
 #define RCC_AHB2ENR1_OTGEN (1u << 14)
+#define RCC_AHB2ENR1_OTGHSPHYEN (1u << 15)
 #define RCC_AHB3ENR REG(0x46020C94)
 #define RCC_AHB3ENR_PWREN (1u << 2)
 #define RCC_APB1ENR1 REG(0x46020C9C)
@@ -27,6 +35,13 @@
 #define RCC_APB2ENR REG(0x46020CA4)
 #define RCC_APB2ENR_USART1EN (1u << 14)
 #define RCC_APB2ENR_USBEN (1u << 24)
+
+#define RCC_APB3ENR REG(0x46020CA8)
+#define RCC_APB3ENR_SYSCFGEN (1u << 1)
+
+#define SYSCFG_OTGHSPHYCR REG(0x46000474)
+#define SYSCFG_OTGHSPHYCR_EN (1u << 0)
+#define SYSCFG_OTGHSPHYCR_CLKSEL_16MHZ (3u << 2)
 
 #define FLASH_ACR REG(0x40022000)
 #define FLASH_ACR_LATENCY (15u << 0)
@@ -38,10 +53,13 @@
 #define ICACHE_SR_BUSYF (1u << 0)
 
 #define PWR_VOSR REG(0x4602080C)
+#define PWR_VOSR_USBBOOSTRDY (1u << 13)
 #define PWR_VOSR_BOOSTRDY (1u << 14)
 #define PWR_VOSR_VOSRDY (1u << 15)
 #define PWR_VOSR_VOS_RANGE1 (3u << 16)
 #define PWR_VOSR_BOOSTEN (1u << 18)
+#define PWR_VOSR_USBPWREN (1u << 19)
+#define PWR_VOSR_USBBOOSTEN (1u << 20)
 #define PWR_SVMCR REG(0x46020810)
 #define PWR_SVMCR_USV (1u << 28)
 
@@ -114,10 +132,19 @@ __attribute__((section(".vectors"), used)) static const void *const vectors[16 +
 // HCLK at 160 MHz, from the MSIS over PLL1M 1, PLL1N 80 and PLL1R 2, in the
 // order of RM0456 rev 7 section 10.5.4: the booster's clock, voltage range 1
 // with the booster, and 4 wait states (table 54). With the ICACHE and the
-// prefetch.
+// prefetch. On the STM32U5A5 it is from a crystal of 16 MHz, over PLL1M 4, and
+// by way of 80 MHz, as HCLK may not change by more at once.
 static void clocks(void) {
     RCC_AHB3ENR |= RCC_AHB3ENR_PWREN;
+#ifdef STM32U5A5xx
+    RCC_CR |= RCC_CR_HSEON;
+    while (!(RCC_CR & RCC_CR_HSERDY)) {
+    }
+    RCC_PLL1CFGR = RCC_PLL1CFGR_PLL1SRC_HSE | RCC_PLL1CFGR_PLL1M_4 | RCC_PLL1CFGR_PLL1REN;
+    RCC_CFGR2 = (RCC_CFGR2 & ~RCC_CFGR2_HPRE) | RCC_CFGR2_HPRE_2;
+#else
     RCC_PLL1CFGR = RCC_PLL1CFGR_PLL1SRC_MSIS | RCC_PLL1CFGR_PLL1REN;
+#endif
     RCC_PLL1DIVR = (2u - 1) << 24 | (2u - 1) << 16 | (2u - 1) << 9 | (80u - 1);
     PWR_VOSR = PWR_VOSR_VOS_RANGE1 | PWR_VOSR_BOOSTEN;
     while (!(PWR_VOSR & PWR_VOSR_VOSRDY)) {
@@ -136,7 +163,28 @@ static void clocks(void) {
     RCC_CFGR1 = RCC_CFGR1_SW_PLL1;
     while ((RCC_CFGR1 & RCC_CFGR1_SWS) != RCC_CFGR1_SWS_PLL1) {
     }
+#ifdef STM32U5A5xx
+    // At least 5 us at 80 MHz.
+    for (volatile int i = 0; i < 200; i++) {
+    }
+    RCC_CFGR2 &= ~RCC_CFGR2_HPRE;
+#endif
 }
+
+#ifdef STM32U5A5xx
+// The supply and the clocks of the OTG_HS and its PHY, which runs from the
+// crystal: RM0456 rev 7 section 10.7.12. PA11 and PA12 stay in analog mode.
+static inline void usb_start(void) {
+    PWR_SVMCR |= PWR_SVMCR_USV;
+    PWR_VOSR |= PWR_VOSR_USBPWREN | PWR_VOSR_USBBOOSTEN;
+    while (!(PWR_VOSR & PWR_VOSR_USBBOOSTRDY)) {
+    }
+    RCC_APB3ENR |= RCC_APB3ENR_SYSCFGEN;
+    RCC_AHB2ENR1 |= RCC_AHB2ENR1_OTGEN | RCC_AHB2ENR1_OTGHSPHYEN;
+    SYSCFG_OTGHSPHYCR |= SYSCFG_OTGHSPHYCR_CLKSEL_16MHZ;
+    SYSCFG_OTGHSPHYCR |= SYSCFG_OTGHSPHYCR_EN;
+}
+#endif
 #else
 static void clocks(void) {}
 #endif

@@ -1,6 +1,5 @@
-// A serial port over the OTG_FS, which echoes in upper case, with the HAL's
-// driver for devices alone. The USB is on PA11 and PA12 and runs from the HSI48.
-// It senses no VBUS.
+// A serial port over the OTG_FS, or the OTG_HS at full speed, which echoes in
+// upper case, with the HAL's driver for devices alone. It senses no VBUS.
 #include "bench.h"
 
 // The endpoints, and the types of descriptors and requests: USB 2.0 tables 9-4
@@ -41,14 +40,14 @@ static const uint16_t language[] = {STRING << 8 | 4, 0x0409};
 static const uint16_t maker[] = {STRING << 8 | 18, 'm', 'i', 'c', 'r', 'o', 's', 'i', 'm'};
 static const uint16_t product[] = {STRING << 8 | 16, 'H', 'A', 'L', ' ', 'P', 'C', 'D'};
 
-static PCD_HandleTypeDef usb = {.Instance = USB_OTG_FS};
+static PCD_HandleTypeDef usb = {.Instance = USB_PORT};
 static uint8_t line_coding[7];
 static uint8_t packet[PACKET];
 // What is left to send of the data stage of a control transfer.
 static const uint8_t *rest;
 static uint32_t left;
 
-void OTG_FS_IRQHandler(void) {
+void USB_PORT_IRQHandler(void) {
     HAL_PCD_IRQHandler(&usb);
 }
 
@@ -153,31 +152,23 @@ void HAL_PCD_DataOutStageCallback(PCD_HandleTypeDef *of, uint8_t endpoint) {
 
 int main(void) {
     start();
-    RCC_OscInitTypeDef oscillator = {
-        .OscillatorType = RCC_OSCILLATORTYPE_HSI48,
-        .HSI48State = RCC_HSI48_ON,
-        .PLL = {.PLLState = RCC_PLL_NONE},
-    };
-    TRY(HAL_RCC_OscConfig(&oscillator));
-    RCC_PeriphCLKInitTypeDef clock = {
-        .PeriphClockSelection = RCC_PERIPHCLK_ICLK,
-        .IclkClockSelection = RCC_ICLK_CLKSOURCE_HSI48,
-    };
-    TRY(HAL_RCCEx_PeriphCLKConfig(&clock));
-    HAL_PWREx_EnableVddUSB();
-    setup(GPIOA, GPIO_PIN_11 | GPIO_PIN_12, GPIO_MODE_AF_PP, GPIO_NOPULL, GPIO_AF10_USB);
-    __HAL_RCC_USB_CLK_ENABLE();
+    start_usb();
+#if defined(USB_OTG_HS)
+    usb.Init.dev_endpoints = 9;
+    usb.Init.speed = PCD_SPEED_HIGH_IN_FULL;
+#else
     usb.Init.dev_endpoints = 6;
     usb.Init.speed = PCD_SPEED_FULL;
+#endif
     usb.Init.ep0_mps = PACKET;
-    usb.Init.phy_itface = PCD_PHY_EMBEDDED;
+    usb.Init.phy_itface = USB_PORT_PHY;
     TRY(HAL_PCD_Init(&usb));
     // In words, of the 320 that the FIFOs share.
     TRY(HAL_PCDEx_SetRxFiFo(&usb, 128));
     TRY(HAL_PCDEx_SetTxFiFo(&usb, 0, 64));
     TRY(HAL_PCDEx_SetTxFiFo(&usb, NOTIFICATION & 0xF, 16));
     TRY(HAL_PCDEx_SetTxFiFo(&usb, IN & 0xF, 64));
-    HAL_NVIC_EnableIRQ(OTG_FS_IRQn);
+    HAL_NVIC_EnableIRQ(USB_PORT_IRQn);
     TRY(HAL_PCD_Start(&usb));
     for (;;)
         ;

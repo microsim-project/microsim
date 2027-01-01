@@ -1,12 +1,15 @@
 // A serial port over the USB, with TinyUSB, that echoes in upper case. At 160
 // MHz, with the USB on the HSI48, which the CRS trims by the starts of the
-// frames.
+// frames, or on the crystal of the STM32U5A5.
 #include <string.h>
 
 #include "../u545.h"
 #include "tusb.h"
 
-#ifdef STM32U575xx
+#if defined(STM32U5A5xx)
+#define CHIP "5A5"
+#define PRODUCT 0x05A5
+#elif defined(STM32U575xx)
 #define CHIP "575"
 #define PRODUCT 0x0575
 #define USB_CLOCK_ENABLE() (RCC_AHB2ENR1 |= RCC_AHB2ENR1_OTGEN)
@@ -83,6 +86,9 @@ static void echo(void) {
 
 int main(void) {
     clocks();
+#ifdef STM32U5A5xx
+    usb_start();
+#else
     RCC_CR |= RCC_CR_HSI48ON;
     while (!(RCC_CR & RCC_CR_HSI48RDY)) {
     }
@@ -96,6 +102,7 @@ int main(void) {
 
     PWR_SVMCR |= PWR_SVMCR_USV;
     USB_CLOCK_ENABLE();
+#endif
     tusb_init();
     for (;;) {
         tud_task();

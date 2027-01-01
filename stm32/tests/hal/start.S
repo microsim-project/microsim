@@ -113,6 +113,8 @@
     others 1
 #if defined(STM32U545xx)
     handler USB_IRQHandler                  @ 73
+#elif defined(STM32U5A5xx)
+    handler OTG_HS_IRQHandler               @ 73
 #else
     handler OTG_FS_IRQHandler               @ 73
 #endif
@@ -130,6 +132,12 @@
     handler DMA2D_IRQHandler                @ 118
     handler DCMI_PSSI_IRQHandler
     others 6
+#if defined(STM32U5A5xx)
+    handler USART6_IRQHandler               @ 126
+    handler I2C5_ER_IRQHandler
+    handler I2C5_EV_IRQHandler
+    others 2
+#endif
 #endif
 
     .text

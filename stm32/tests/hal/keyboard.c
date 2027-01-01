@@ -1,7 +1,7 @@
 // The host of a USB keyboard, with the HAL's driver for hosts alone: on the USB
-// of the U545, and on the OTG_FS of the U575. The bus is on PA11 and PA12, and
-// both run from the HSI48. It reports the keys that are pressed, and switches
-// the keyboard's LED as its Caps Lock key is pressed.
+// of the U545, on the OTG_FS of the U575 and on the OTG_HS of the U5A5. It
+// reports the keys that are pressed, and switches the keyboard's LED as its
+// Caps Lock key is pressed.
 #include "bench.h"
 
 // The requests, and the types of descriptors: USB 2.0 tables 9-4 and 9-5, and
@@ -23,13 +23,7 @@ static volatile uint8_t is_connected, is_enabled;
 static uint8_t speed;
 static uint8_t data[64];
 
-#ifdef USB_DRD_FS
-#define USB_IRQ USB_IRQn
-void USB_IRQHandler(void) {
-#else
-#define USB_IRQ OTG_FS_IRQn
-void OTG_FS_IRQHandler(void) {
-#endif
+void USB_PORT_IRQHandler(void) {
     HAL_HCD_IRQHandler(&usb);
 }
 
@@ -168,32 +162,19 @@ static void keys(uint8_t interval) {
 
 int main(void) {
     start();
-    RCC_OscInitTypeDef oscillator = {
-        .OscillatorType = RCC_OSCILLATORTYPE_HSI48,
-        .HSI48State = RCC_HSI48_ON,
-        .PLL = {.PLLState = RCC_PLL_NONE},
-    };
-    TRY(HAL_RCC_OscConfig(&oscillator));
-    RCC_PeriphCLKInitTypeDef clock = {
-        .PeriphClockSelection = RCC_PERIPHCLK_ICLK,
-        .IclkClockSelection = RCC_ICLK_CLKSOURCE_HSI48,
-    };
-    TRY(HAL_RCCEx_PeriphCLKConfig(&clock));
-    HAL_PWREx_EnableVddUSB();
-    setup(GPIOA, GPIO_PIN_11 | GPIO_PIN_12, GPIO_MODE_AF_PP, GPIO_NOPULL, GPIO_AF10_USB);
-#ifdef USB_DRD_FS
-    __HAL_RCC_USB_FS_CLK_ENABLE();
-    usb.Instance = USB_DRD_FS;
+    start_usb();
+    usb.Instance = USB_PORT;
+#if defined(USB_DRD_FS)
     usb.Init.Host_channels = 8;
+#elif defined(USB_OTG_HS)
+    usb.Init.Host_channels = 16;
 #else
-    __HAL_RCC_USB_CLK_ENABLE();
-    usb.Instance = USB_OTG_FS;
     usb.Init.Host_channels = 12;
 #endif
     usb.Init.speed = HCD_SPEED_FULL;
-    usb.Init.phy_itface = HCD_PHY_EMBEDDED;
+    usb.Init.phy_itface = USB_PORT_PHY;
     TRY(HAL_HCD_Init(&usb));
-    HAL_NVIC_EnableIRQ(USB_IRQ);
+    HAL_NVIC_EnableIRQ(USB_PORT_IRQn);
     for (;;) {
         TRY(HAL_HCD_Start(&usb));
         say("ready\n");

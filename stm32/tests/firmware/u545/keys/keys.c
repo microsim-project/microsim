@@ -1,6 +1,7 @@
-// The host of a USB keyboard on the STM32U575's OTG_FS, with TinyUSB. It prints
-// what is typed on USART1 (PA9) at 115200 Bd, and switches the keyboard's LED
-// as its Caps Lock key is pressed. At 160 MHz, with the USB on the HSI48.
+// The host of a USB keyboard on the STM32U575's OTG_FS or the STM32U5A5's
+// OTG_HS, with TinyUSB. It prints what is typed on USART1 (PA9) at 115200 Bd,
+// and switches the keyboard's LED as its Caps Lock key is pressed. At 160 MHz,
+// with the OTG_FS on the HSI48.
 #include "../u545.h"
 #include "tusb.h"
 
@@ -74,9 +75,11 @@ void tuh_hid_report_received_cb(uint8_t device, uint8_t instance, const uint8_t 
 
 int main(void) {
     clocks();
+#ifndef STM32U5A5xx
     RCC_CR |= RCC_CR_HSI48ON;
     while (!(RCC_CR & RCC_CR_HSI48RDY)) {
     }
+#endif
     SYST_RVR = HCLK / 1000 - 1;
     SYST_CVR = 0;
     SYST_CSR = SYST_CSR_CLKSOURCE | SYST_CSR_TICKINT | SYST_CSR_ENABLE;
@@ -84,14 +87,23 @@ int main(void) {
     // PA9: AF7, USART1_TX. PA11 and PA12: AF10, OTG_FS_DM and OTG_FS_DP.
     RCC_AHB2ENR1 |= RCC_AHB2ENR1_GPIOAEN;
     RCC_APB2ENR |= RCC_APB2ENR_USART1EN;
+#ifdef STM32U5A5xx
+    GPIOA_AFRH = (GPIOA_AFRH & ~(0xF0u)) | 0x70u;
+    GPIOA_MODER = (GPIOA_MODER & ~(0x3u << 18)) | 0x2u << 18;
+#else
     GPIOA_AFRH = (GPIOA_AFRH & ~(0xFF0F0u)) | 0xAA070u;
     GPIOA_MODER = (GPIOA_MODER & ~(0xF3u << 18)) | 0xA2u << 18;
+#endif
     USART1_BRR = (PCLK2 + BAUD / 2) / BAUD;
     USART1_CR1 = USART_CR1_UE | USART_CR1_TE;
 
+#ifdef STM32U5A5xx
+    usb_start();
+#else
     PWR_SVMCR |= PWR_SVMCR_USV;
     RCC_AHB2ENR1 |= RCC_AHB2ENR1_OTGEN;
-    tuh_init(0);
+#endif
+    tusb_init();
     for (;;) {
         tuh_task();
         __asm__ volatile("cpsid i");

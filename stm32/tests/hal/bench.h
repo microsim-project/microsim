@@ -14,7 +14,8 @@
 #define RTC_IRQHandler RTC_TAMP_IRQHandler
 #elif defined(STM32U5)
 #include "stm32u5xx_hal.h"
-// SYSCLK, HCLK and the PCLKs in MHz: the MSIS's 4 through PLL1.
+// SYSCLK, HCLK and the PCLKs in MHz: the MSIS's 4 through PLL1, or on the U5A5
+// the 16 of a crystal, which its USB needs.
 #define MHZ 160
 // What the U5 has in other places, by the names of the C031 and the G071.
 #define GPIO_AF1_USART1 GPIO_AF7_USART1
@@ -41,6 +42,23 @@
 #define DMA_REQUEST_SPI1_RX GPDMA1_REQUEST_SPI1_RX
 #define DMA_REQUEST_I2C1_TX GPDMA1_REQUEST_I2C1_TX
 #define DMA_REQUEST_I2C1_RX GPDMA1_REQUEST_I2C1_RX
+// The USB on PA11 and PA12, its interrupt and its PHY by the HAL's number.
+#if defined(USB_DRD_FS)
+#define USB_PORT USB_DRD_FS
+#define USB_PORT_IRQn USB_IRQn
+#define USB_PORT_IRQHandler USB_IRQHandler
+#define USB_PORT_PHY PCD_PHY_EMBEDDED
+#elif defined(USB_OTG_HS)
+#define USB_PORT USB_OTG_HS
+#define USB_PORT_IRQn OTG_HS_IRQn
+#define USB_PORT_IRQHandler OTG_HS_IRQHandler
+#define USB_PORT_PHY PCD_PHY_UTMI
+#else
+#define USB_PORT USB_OTG_FS
+#define USB_PORT_IRQn OTG_FS_IRQn
+#define USB_PORT_IRQHandler OTG_FS_IRQHandler
+#define USB_PORT_PHY PCD_PHY_EMBEDDED
+#endif
 #endif
 
 // Stop with the line's number on the console unless the HAL returns HAL_OK.
@@ -59,6 +77,10 @@ extern UART_HandleTypeDef console;
 void start(void);
 // The console alone.
 void start_console(void);
+#if defined(STM32U5)
+// The supply, the clocks and the pins of the USB.
+void start_usb(void);
+#endif
 void say(const char *text);
 // `name`, a space, `value` in decimal and a new line.
 void report(const char *name, uint32_t value);

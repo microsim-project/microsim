@@ -1,10 +1,10 @@
-//! Programs that drive the peripherals of the STM32C031, the STM32G071, the
-//! STM32U535 and the STM32U545 through ST's HAL.
+//! Programs that drive the peripherals of the STM32C031, the STM32G071 and the
+//! STM32U5 through ST's HAL.
 //!
 //! Each checks what the HAL returns and reports on USART2, or on LPUART1 with
 //! the STM32U5. The tests work at the pins, with that console among them.
-//! They are in `c031`, `g071`, `u535`, `u545` and `u575`, by the chip they run
-//! on. Rebuild the programs with `tests/hal/build.sh`.
+//! They are in `c031`, `g071`, `u535`, `u545`, `u575` and `u5a5`, by the chip
+//! they run on. Rebuild the programs with `tests/hal/build.sh`.
 
 use std::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_8};
 use std::sync::mpsc;
@@ -53,6 +53,9 @@ const U545_LDO: Chip<v8m::Cpu> =
 
 const U575: Chip<v8m::Cpu> =
     Chip { name: "stm32u575", new: || chip(stm32u575::device()), mhz: 160.0, captured: "PA6" };
+
+const U5A5: Chip<v8m::Cpu> =
+    Chip { name: "stm32u5a5", new: crate::u5a5_firmware::board, mhz: 160.0, captured: "PA6" };
 
 /// A chip with typical parameters, with the core type that suits it.
 fn chip<C: Core>(device: &'static Description) -> Standalone<C>
@@ -141,6 +144,15 @@ tests_on!(
     the_dma2d_draws_with_an_sram_on_the_fsmc_and_a_flash_through_the_octospim,
     a_psram_on_the_fsmc_is_read_and_written_in_bursts,
     a_nand_flash_on_the_fsmc_keeps_pages,
+    the_usb_is_the_host_of_a_keyboard,
+);
+
+tests_on!(
+    u5a5,
+    U5A5,
+    the_usart6_echoes_and_the_i2c5_works_an_eeprom,
+    the_adcs_convert_together,
+    the_otg_hs_is_a_serial_port_at_full_speed,
     the_usb_is_the_host_of_a_keyboard,
 );
 
@@ -686,6 +698,19 @@ fn the_otg_fs_is_a_serial_port(chip: &Chip<v8m::Cpu>) {
     assert_eq!(b.mcu.sim.findings(), []);
 }
 
+/// The same driver, on the OTG_HS. It sets TRDT to 6 at full speed, as on the
+/// OTG_FS, which RM0456 rev 7 section 73.14.4 has not for this one.
+fn the_otg_hs_is_a_serial_port_at_full_speed(chip: &Chip<v8m::Cpu>) {
+    let mut b = Board::new(chip, "usb");
+    b.mcu.sim.allow(FindingKind::UndefinedRegister);
+    let (found, back) = serial_echo(&mut b.mcu, Time::from_ms(15));
+    assert_eq!((found.device.vendor, found.device.product), (0xCAFE, 0x0576));
+    assert_eq!((&*found.strings[&1], &*found.strings[&2]), ("microsim", "HAL PCD"));
+    assert_eq!(back, b"HELLO OVER USB! ".repeat(10));
+    let findings = b.mcu.sim.findings();
+    assert!(!findings.is_empty() && findings.iter().all(|found| found.by.contains("TRDT")));
+}
+
 /// The HAL's driver of USB hosts, which reads a keyboard at low speed, and then
 /// one at full speed in its place.
 fn the_usb_is_the_host_of_a_keyboard(chip: &Chip<v8m::Cpu>) {
@@ -931,6 +956,49 @@ fn the_i2c_works_an_eeprom_polled_by_interrupt_and_by_dma<C: Core>(chip: &Chip<C
     for (address, text) in [(0x100, b"by hand\0"), (0x200, b"by call\0"), (0x300, b"by wire\0")] {
         assert_eq!(&memory[address..address + 8], text);
     }
+}
+
+/// The two that the smaller STM32U5s lack.
+fn the_usart6_echoes_and_the_i2c5_works_an_eeprom(chip: &Chip<v8m::Cpu>) {
+    let mut b = Board::new(chip, "ports");
+    let mut port = b.port("PC3", "PC2", 1_000_000);
+    let eeprom = b.add_eeprom("PD1", "PD0");
+    b.run(Time::from_ms(60), |cx, mut console| async move {
+        for (way, text) in [("interrupt", b"by call!"), ("dma", b"by wire!")] {
+            console.expect(way).await;
+            cx.delay(Time::from_us(100)).await;
+            port.send(text).await;
+            assert_eq!(port.bytes_receive(8).await, text, "{way}");
+        }
+        console.expect("done").await;
+    });
+    let memory = eeprom.memory(&mut b.mcu.sim);
+    for (address, text) in [(0x200, b"by call\0"), (0x300, b"by wire\0")] {
+        assert_eq!(&memory[address..address + 8], text);
+    }
+    assert_eq!(b.mcu.sim.findings(), []);
+}
+
+/// 14 bits of the 3.3 V of VREF+: 1.1 V is 5461, and 2.2 V is 10923.
+fn the_adcs_convert_together(chip: &Chip<v8m::Cpu>) {
+    let mut b = Board::new(chip, "dual");
+    let gnd = b.mcu.rails.gnd;
+    for (name, volts) in [("PC0", 1.1), ("PC1", 2.2), ("VREF+", 3.3)] {
+        let pin = b.mcu.nets().find(name).unwrap();
+        b.mcu.sim.source_add(pin, gnd, volts);
+    }
+    b.run(Time::from_ms(60), |_, mut console| async move {
+        for (mode, first, second) in
+            [("simultaneous", 5461.3, 10922.7), ("interleaved", 5461.3, 5461.3)]
+        {
+            console.expect(mode).await;
+            for _ in 0..4 {
+                assert_near(f64::from(console.number("adc1").await), first, 40.0);
+                assert_near(f64::from(console.number("adc2").await), second, 40.0);
+            }
+        }
+    });
+    assert_eq!(b.mcu.sim.findings(), []);
 }
 
 /// TIM1 counts 1000 cycles, 250 of them high, and the complement follows each

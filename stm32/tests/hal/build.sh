@@ -68,3 +68,4 @@ build stm32c031 c0 cortex-m0plus 32K 12K gpio uart spi wires target i2c timers s
 build stm32g071 g0 cortex-m0plus 128K 36K gpio wires target timers stop second lpuart lptim rtc
 build stm32u545 u5 cortex-m33 512K 192K gpio uart spi target i2c timers stop sd sound camera keyboard
 build stm32u575 u5 cortex-m33 2048K 768K usb graphics keyboard psram nand
+build stm32u5a5 u5 cortex-m33 4096K 2496K usb keyboard ports dual

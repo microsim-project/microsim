@@ -135,15 +135,25 @@ static void fastest(void) {
 #elif defined(STM32U5)
     // A VCO of 320 MHz, which needs the booster, and 160 MHz from output R.
     RCC_OscInitTypeDef oscillator = {
+#if defined(STM32U5A5xx)
+        .OscillatorType = RCC_OSCILLATORTYPE_HSE,
+        .HSEState = RCC_HSE_ON,
+#else
         .OscillatorType = RCC_OSCILLATORTYPE_MSI,
         .MSIState = RCC_MSI_ON,
         .MSICalibrationValue = RCC_MSICALIBRATION_DEFAULT,
         .MSIClockRange = RCC_MSIRANGE_4,
+#endif
         .PLL = {
             .PLLState = RCC_PLL_ON,
+#if defined(STM32U5A5xx)
+            .PLLSource = RCC_PLLSOURCE_HSE,
+            .PLLM = 4,
+#else
             .PLLSource = RCC_PLLSOURCE_MSI,
-            .PLLMBOOST = RCC_PLLMBOOST_DIV1,
             .PLLM = 1,
+#endif
+            .PLLMBOOST = RCC_PLLMBOOST_DIV1,
             .PLLN = 80,
             .PLLP = 2,
             .PLLQ = 2,
@@ -168,6 +178,14 @@ static void fastest(void) {
     __HAL_FLASH_SET_LATENCY(latency);
 #endif
     TRY(HAL_RCC_OscConfig(&oscillator));
+#if defined(STM32U5A5xx)
+    // "the maximum system frequency increase or decrease in the VOS range 1 is
+    // 80 MHz": RM0456 rev 7 section 10.5.4. The HAL leaves that to its user.
+    clock.AHBCLKDivider = RCC_SYSCLK_DIV2;
+    TRY(HAL_RCC_ClockConfig(&clock, latency));
+    HAL_Delay(1);
+    clock.AHBCLKDivider = RCC_SYSCLK_DIV1;
+#endif
     TRY(HAL_RCC_ClockConfig(&clock, latency));
     EXPECT(HAL_RCC_GetSysClockFreq() == MHZ * 1000000);
 }
@@ -225,3 +243,47 @@ void fail(uint32_t line) {
     for (;;)
         ;
 }
+
+#if defined(STM32U5)
+#if defined(USB_OTG_HS)
+void start_usb(void) {
+    // The PHY of the OTG_HS runs from the crystal's 16 MHz.
+    RCC_PeriphCLKInitTypeDef clock = {
+        .PeriphClockSelection = RCC_PERIPHCLK_USBPHY,
+        .UsbPhyClockSelection = RCC_USBPHYCLKSOURCE_HSE,
+    };
+    TRY(HAL_RCCEx_PeriphCLKConfig(&clock));
+    HAL_PWREx_EnableVddUSB();
+    TRY(HAL_PWREx_EnableUSBHSTranceiverSupply());
+    while (!(PWR->VOSR & PWR_VOSR_USBBOOSTRDY))
+        ;
+    __HAL_RCC_SYSCFG_CLK_ENABLE();
+    // PA11 and PA12 stay in analog mode, as RM0456 rev 7 section 10.7.12 has it.
+    __HAL_RCC_USB_OTG_HS_CLK_ENABLE();
+    __HAL_RCC_USBPHYC_CLK_ENABLE();
+    HAL_SYSCFG_SetOTGPHYReferenceClockSelection(SYSCFG_OTG_HS_PHY_CLK_SELECT_1);
+    HAL_SYSCFG_EnableOTGPHY(SYSCFG_OTG_HS_PHY_ENABLE);
+}
+#else
+void start_usb(void) {
+    RCC_OscInitTypeDef oscillator = {
+        .OscillatorType = RCC_OSCILLATORTYPE_HSI48,
+        .HSI48State = RCC_HSI48_ON,
+        .PLL = {.PLLState = RCC_PLL_NONE},
+    };
+    TRY(HAL_RCC_OscConfig(&oscillator));
+    RCC_PeriphCLKInitTypeDef clock = {
+        .PeriphClockSelection = RCC_PERIPHCLK_ICLK,
+        .IclkClockSelection = RCC_ICLK_CLKSOURCE_HSI48,
+    };
+    TRY(HAL_RCCEx_PeriphCLKConfig(&clock));
+    HAL_PWREx_EnableVddUSB();
+    setup(GPIOA, GPIO_PIN_11 | GPIO_PIN_12, GPIO_MODE_AF_PP, GPIO_NOPULL, GPIO_AF10_USB);
+#if defined(USB_DRD_FS)
+    __HAL_RCC_USB_FS_CLK_ENABLE();
+#else
+    __HAL_RCC_USB_CLK_ENABLE();
+#endif
+}
+#endif
+#endif

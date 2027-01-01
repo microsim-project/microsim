@@ -1,14 +1,21 @@
-// What TinyUSB takes from ST's headers for the STM32U545 and the STM32U575, by
-// hand from RM0456 rev 7: the USB's registers in section 71.6, the OTG_FS's
-// address in table 5, and their interrupt in table 186.
+// What TinyUSB takes from ST's headers for the STM32U545, the STM32U575 and the
+// STM32U5A5, by hand from RM0456 rev 7: the USB's registers in section 71.6, the
+// address of the OTG in table 5, and their interrupt in table 186.
 #pragma once
 #include <stdint.h>
 
-#ifdef STM32U575xx
+#if defined(STM32U575xx) || defined(STM32U5A5xx)
+#ifdef STM32U5A5xx
+typedef enum { OTG_HS_IRQn = 73 } IRQn_Type;
+
+#define USB_OTG_HS_BASE 0x42040000u
+#define USB_OTG_HS ((void *)USB_OTG_HS_BASE)
+#else
 typedef enum { OTG_FS_IRQn = 73 } IRQn_Type;
 
 #define USB_OTG_FS_BASE 0x42040000u
 #define USB_OTG_FS ((void *)USB_OTG_FS_BASE)
+#endif
 
 // HCLK, as `clocks` sets it.
 #define SystemCoreClock 160000000u
