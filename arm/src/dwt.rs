@@ -10,9 +10,10 @@
 //! Only a power-on reset clears it and its enable bits.
 //!
 //! The rest of the unit faults when touched: the comparators, the other
-//! counters and what they have the unit trace. So does an access while
-//! DEMCR.TRCENA is clear. ARMv7-M has registers read UNKNOWN values then, and
-//! ARMv8-M does not say.
+//! counters and what they have the unit trace. So does an access on ARMv7-M
+//! while DEMCR.TRCENA is clear, as the registers read UNKNOWN values then. On
+//! ARMv8-M only the counter is "disabled when DEMCR.TRCENA == 0" (rule RXDVS of
+//! section B14.2.8), and the registers can be accessed.
 //
 // TODO: measure on hardware that the counter stands still in sleep.
 //
@@ -94,7 +95,7 @@ impl Dwt {
 
     /// Read the register at `offset` at `cycle`.
     pub(crate) fn read(&self, offset: u32, cycle: u64) -> Result<u32, ComponentFault> {
-        let implemented = self.implemented_check()?;
+        let implemented = self.implemented.ok_or(UNMODELLED)?;
         match offset {
             DWT_CTRL => Ok(implemented | if self.is_enabled { CYCCNTENA } else { 0 }),
             DWT_CYCCNT => Ok(self.count_at(cycle)),
@@ -109,7 +110,7 @@ impl Dwt {
         value: u32,
         cycle: u64,
     ) -> Result<(), ComponentFault> {
-        self.implemented_check()?;
+        self.implemented.ok_or(UNMODELLED)?;
         match offset {
             DWT_CTRL if value & !(IMPLEMENTED | RESERVED | CYCCNTENA) != 0 => {
                 let what = "the trace and the event counters of the DWT (DWT_CTRL)";
@@ -122,14 +123,14 @@ impl Dwt {
         Ok(())
     }
 
-    /// What the unit has, if it can be accessed.
-    fn implemented_check(&self) -> Result<u32, ComponentFault> {
-        let implemented = self.implemented.ok_or(UNMODELLED)?;
-        if !self.is_traced {
+    /// Check that an ARMv7-M core can access the unit as it is.
+    #[cfg(feature = "armv7m")]
+    pub(crate) fn traced_check(&self) -> Result<(), ComponentFault> {
+        if self.implemented.is_some() && !self.is_traced {
             let what = "an access to the DWT while DEMCR.TRCENA is clear";
             return Err(ComponentFault::Unmodelled { what });
         }
-        Ok(implemented)
+        Ok(())
     }
 }
 

@@ -1979,6 +1979,7 @@ impl Thumb2 for Cpu {
         }
         if (PPB_FIRST..=PPB_LAST).contains(&addr) {
             if let Some(offset) = self.dwt_access(addr, size, user)? {
+                self.scs.dwt.traced_check()?;
                 return Ok(Answer::Now(self.scs.dwt.read(offset, self.now + u64::from(cycle))?));
             }
             let offset = self.ppb_access(addr, size, user)?;
@@ -2006,6 +2007,7 @@ impl Thumb2 for Cpu {
         }
         if (PPB_FIRST..=PPB_LAST).contains(&addr) {
             if let Some(offset) = self.dwt_access(addr, size, user)? {
+                self.scs.dwt.traced_check()?;
                 self.scs.dwt.write(offset, value, self.now + u64::from(cycle))?;
                 return Ok(Answer::Now(()));
             }

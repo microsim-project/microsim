@@ -4,7 +4,6 @@
 //! 0553B.z.
 
 use microsim_asm::thumb_asm;
-use microsim_core::ComponentFault;
 use microsim_core::chip::{Core, Standalone};
 use microsim_core::peripheral::Reset;
 use microsim_core::sim::{Sim, Time};
@@ -75,12 +74,57 @@ fn dwt_ctrl_says_what_the_unit_has() {
 /// UNKNOWN values on reads. Whether the processor ignores writes to the DWT
 /// unit is IMPLEMENTATION DEFINED."
 #[test]
-fn an_access_without_trcena_is_a_fault() {
-    let mut dwt = Dwt::new(Some(CONTROL));
-    let what = "an access to the DWT while DEMCR.TRCENA is clear";
-    let fault = ComponentFault::Unmodelled { what };
-    assert_eq!(dwt.read(DWT_CTRL, 0), Err(fault.clone()));
-    assert_eq!(dwt.write(DWT_CYCCNT, 0, 0), Err(fault));
+fn an_access_without_trcena_is_a_fault_on_armv7m() {
+    for access in [
+        thumb_asm!(".cpu cortex-m4\n.word 0x20001000, 9\nldr r0, =0xE0001000\nldr r1, [r0]\nb ."),
+        thumb_asm!(".cpu cortex-m4\n.word 0x20001000, 9\nldr r0, =0xE0001000\nstr r1, [r0]\nb ."),
+    ] {
+        let mut machine = Machine::cortex_m4();
+        machine.load(&elf_parse(access, EM_ARM).unwrap()).unwrap();
+        machine.reset().unwrap();
+        let fault = machine.run(100).unwrap_err().to_string();
+        assert!(fault.contains("while DEMCR.TRCENA is clear"), "{fault}");
+    }
+}
+
+/// DDI 0553B.z section B14.2.8, rule RXDVS: "The cycle counter, DWT_CYCCNT, and
+/// the POSTCNT counter are disabled when DEMCR.TRCENA == 0". Nothing says that
+/// the registers are not there then.
+#[test]
+fn the_counter_stands_still_without_trcena_on_armv8m() {
+    let program = thumb_asm!(
+        "
+            .syntax unified
+            .cpu cortex-m33
+            .word 0x20001000, main
+            .thumb_func
+        main:
+            ldr r0, =0xE0001000
+            ldr r1, [r0]
+            orr r1, #1
+            str r1, [r0]
+            movs r2, #5
+            str r2, [r0, #4]
+            nop
+            nop
+            ldr r2, [r0, #4]
+            ldr r3, [r0]
+            ldr r4, =0xE000EDFC
+            mov r5, #0x1000000
+            str r5, [r4]
+            nop
+            nop
+            ldr r6, [r0, #4]
+            b .
+        "
+    );
+    let mut machine = Machine::cortex_m33();
+    machine.load(&elf_parse(program, EM_ARM).unwrap()).unwrap();
+    machine.reset().unwrap();
+    assert_eq!(machine.run(100), Ok(bare::Stop::Halted));
+    let r = machine.cpu.r;
+    assert_eq!((r[2], r[3]), (5, CONTROL | 1));
+    assert!((6..20).contains(&r[6]), "{}", r[6]);
 }
 
 /// The comparators, the other counters, the trace and DebugMonitor have no
