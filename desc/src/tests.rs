@@ -1040,6 +1040,25 @@ fn a_reset_value_must_fit_its_register() {
     assert!(message.contains("is not 0x"), "{message}");
 }
 
+/// A kind may have other interrupts in each variant, of which a peripheral
+/// numbers those of its own.
+#[test]
+fn a_kind_may_have_interrupts_by_variant() {
+    let of_kind = |interrupts: &str| {
+        let usart =
+            USART.replace(r#"interrupts = ["global"]"#, &format!("interrupts = {interrupts}"));
+        load(ARM_FAMILY, &[("usart", &usart), ("gpio", GPIO), ("rcc", RCC)], ARM_CHIP)
+    };
+    let chip = of_kind(r#"{ full = ["global"], basic = ["global"] }"#).unwrap();
+    assert_eq!(chip.peripheral("USART2").unwrap().interrupts[0].name, "global");
+    let message = of_kind(r#"{ full = ["global", "wake"], basic = ["global", "wake"] }"#);
+    assert!(message.unwrap_err().message.contains("numbers the interrupts"));
+    for interrupts in [r#"{ full = ["global"] }"#, r#"{ full = [], basic = [], other = [] }"#] {
+        let message = of_kind(interrupts).unwrap_err().message;
+        assert!(message.contains("the interrupts by variant are not those"), "{message}");
+    }
+}
+
 #[test]
 fn every_interrupt_of_the_kind_is_numbered_and_only_those() {
     let message = arm_error("interrupts = { global = 28 }", "interrupts = {}");

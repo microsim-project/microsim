@@ -35,11 +35,38 @@ pub struct Kind {
     pub variants: Vec<String>,
     pub widths: Option<Vec<u32>>,
     #[serde(default)]
-    pub interrupts: Vec<String>,
+    pub interrupts: Interrupts,
     #[serde(default)]
     pub signals: BTreeMap<String, Direction>,
     #[serde(default)]
     pub register: BTreeMap<String, Register>,
+}
+
+/// A kind's interrupts: one list for every variant, or one for each.
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub enum Interrupts {
+    All(Vec<String>),
+    ByVariant(BTreeMap<String, Vec<String>>),
+}
+
+impl Default for Interrupts {
+    fn default() -> Self {
+        Interrupts::All(Vec::new())
+    }
+}
+
+impl Interrupts {
+    /// Those of a peripheral that is `variant` of the kind, if the kind has
+    /// any.
+    pub fn of(&self, variant: Option<&str>) -> &[String] {
+        match self {
+            Interrupts::All(names) => names,
+            Interrupts::ByVariant(names) => {
+                variant.and_then(|variant| names.get(variant)).map_or(&[], Vec::as_slice)
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]

@@ -1219,6 +1219,11 @@ impl Family {
     fn kind_check(&self, name: &str, file: file::Kind) -> Result<Kind, Error> {
         let widths = file.widths.clone().unwrap_or_else(|| self.file.widths.clone());
         widths_check(name, "widths", &widths, 32)?;
+        if let file::Interrupts::ByVariant(names) = &file.interrupts
+            && !names.keys().eq(file.variants.iter().collect::<BTreeSet<_>>())
+        {
+            return invalid(name, "the interrupts by variant are not those of its variants");
+        }
         for (register, entry) in &file.register {
             let size = entry.size.unwrap_or(self.file.register_size);
             size_check(name, register, size)?;
@@ -2001,7 +2006,8 @@ impl Loader<'_> {
         cores: &[&Core],
     ) -> Result<Vec<Interrupt>, Error> {
         let given: BTreeSet<_> = peripheral.interrupts.keys().collect();
-        let named: BTreeSet<_> = kind.file.interrupts.iter().collect();
+        let names = kind.file.interrupts.of(peripheral.variant.as_deref());
+        let named: BTreeSet<_> = names.iter().collect();
         if given != named {
             return invalid(
                 CHIP,
@@ -2009,7 +2015,7 @@ impl Loader<'_> {
             );
         }
         let mut interrupts = Vec::new();
-        for interrupt in &kind.file.interrupts {
+        for interrupt in names {
             let entry = &peripheral.interrupts[interrupt];
             let written = entry.number();
             let Some(number) = written.checked_sub(self.family.file.interrupt_base) else {

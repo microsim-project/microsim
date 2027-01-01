@@ -38,6 +38,7 @@ What changes for users of `microsim-desc`.
   chip file a table `[core.qingkev2a]`.
 - Breaking: `Chip` has a new field, `alternative_thresholds`, and a chip file a
   table of the same name: input thresholds that a register selects.
+- A kind may give its `interrupts` by variant.
 
 ## 0.2.0
 
