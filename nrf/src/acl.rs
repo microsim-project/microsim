@@ -4,10 +4,10 @@
 //! 4413_417 v1.11 section 6.3. It shares its addresses with the NVMC, whose
 //! model has this one.
 //!
-//! A write to a protected region is a fault here, where the chip has a bus
-//! fault. So is an erase of one. On an nRF52840-QIAA-D that is a bus fault too,
-//! an imprecise one (IMPRECISERR of BFSR), and the page stays as it was.
-//! Protection from reads has no model, and faults.
+//! Of a write or an erase of a protected region, "the request is blocked and a
+//! Bus Fault exception is triggered". An erase of a page by an nRF52840-QIAA-D
+//! had an imprecise one, with IMPRECISERR of BFSR and no address, as the core
+//! has of any store. Protection from reads has no model, and faults.
 
 use microsim_core::PeripheralFault;
 
@@ -84,13 +84,12 @@ impl Acl {
         Some(self.0[region].write(register, value, flash, cycle))
     }
 
-    /// The fault of a write or an erase of any of `area` in `cycle`, if it is
+    /// Refuse a write or an erase of any of `area` in `cycle`, if it is
     /// protected.
     pub fn check(&self, area: Area, cycle: u64) -> Result<(), PeripheralFault> {
         let overlaps = |(first, size): Area| first < area.0 + area.1 && area.0 < first + size;
         if self.0.iter().filter_map(|region| region.area(cycle)).any(overlaps) {
-            let what = "a write or an erase of flash that the ACL protects, a bus fault,";
-            return Err(PeripheralFault::Unmodelled { what });
+            return Err(PeripheralFault::Refused { addr: area.0 });
         }
         Ok(())
     }

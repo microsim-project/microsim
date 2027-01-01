@@ -26,12 +26,16 @@ const UICR: u32 = 0x1000_1000;
 
 /// Runs a list of writes, each an address and a value, at 0x2000_1000. After
 /// each it waits until READY is 1. The list ends with an address of 1. Then it
-/// stores 0x600D at the start of the RAM. The code runs from the flash.
+/// stores 0x600D at the start of the RAM. A HardFault ends it too. The code
+/// runs from the flash.
 const FROM_FLASH: &[u8] = thumb_asm!(
     cpu = "cortex-m4",
     base = "0x0",
     "
-        .word 0x20040000, main
+        .word 0x20040000, main, 0, hard
+        .thumb_func
+    hard:
+        b .
         .thumb_func
     main:
         ldr r0, =0x20001000
@@ -270,11 +274,18 @@ const PROTECT: [(u32, u32); 3] = [(ACL[0], PAGE), (ACL[1], 0x2000), (ACL[2], 2)]
 fn the_acl_protects_flash_from_writes_and_erases() {
     let [addr, size, perm] = PROTECT;
     let last = PAGE + 0x1FFC;
-    let why = "a write or an erase of flash that the ACL protects, a bus fault,";
-    refused(FROM_FLASH, &[addr, size, perm, WRITE, (PAGE, 0)], why);
-    refused(FROM_FLASH, &[perm, size, addr, WRITE, (last, 0)], why);
-    refused(FROM_FLASH, &[addr, size, perm, ERASE, (ERASEPAGE, PAGE + 0x1000)], why);
-    refused(FROM_FLASH, &[addr, size, perm, ERASE, (ERASEALL, 1)], why);
+    // The BusFault is disabled, so that it is a HardFault.
+    for writes in [
+        [addr, size, perm, WRITE, (PAGE, 0)],
+        [perm, size, addr, WRITE, (last, 0)],
+        [addr, size, perm, ERASE, (ERASEPAGE, PAGE + 0x1000)],
+        [addr, size, perm, ERASE, (ERASEALL, 1)],
+    ] {
+        let mut mcu = load(FROM_FLASH, &writes);
+        mcu.run_until(Time::from_ms(200)).unwrap();
+        assert_eq!(mcu.cpu.ipsr, 3, "{writes:x?}");
+        assert_eq!([word(&mcu, PAGE), word(&mcu, last), word(&mcu, RAM)], [!0, !0, 0]);
+    }
     // The flash around it is not protected.
     let mcu = wrote(&[addr, size, perm, WRITE, (PAGE - 4, 5), (PAGE + 0x2000, 6)]);
     assert_eq!([word(&mcu, PAGE - 4), word(&mcu, PAGE + 0x2000)], [5, 6]);
@@ -283,6 +294,56 @@ fn the_acl_protects_flash_from_writes_and_erases() {
         let mcu = wrote(&[writes[0], writes[1], WRITE, (PAGE, 5)]);
         assert_eq!(word(&mcu, PAGE), 5);
     }
+}
+
+/// Section 6.3: "the request is blocked and a Bus Fault exception is
+/// triggered". On an nRF52840-QIAA-D an erase of a page had CFSR at 0x400,
+/// which is IMPRECISERR, and the page stayed as it was.
+#[test]
+fn an_erase_that_the_acl_forbids_raises_a_bus_fault() {
+    let program = thumb_asm!(
+        cpu = "cortex-m4",
+        base = "0x0",
+        "
+            .word 0x20040000, main, 0, 0, 0, bus
+            .thumb_func
+        bus:
+            ldr r0, =0xE000ED28
+            ldr r1, [r0]
+            str r1, [r6] // CFSR
+            str r1, [r0] // clears it
+            bx lr
+            .thumb_func
+        main:
+            ldr r6, =0x20002000
+            ldr r0, =0xE000ED24
+            mov r1, #0x20000 // BUSFAULTENA
+            str r1, [r0]
+            ldr r0, =0x4001E000
+            mov r1, #0x10000
+            movs r2, #1
+            str r2, [r0, #0x504]
+            str r2, [r1] // a word of the page
+        busy:
+            ldr r3, [r0, #0x400]
+            cmp r3, #1
+            bne busy
+            mov r3, #0x1000
+            movs r2, #2
+            str.w r1, [r0, #0x870]
+            str.w r3, [r0, #0x874]
+            str.w r2, [r0, #0x878]
+            str r2, [r0, #0x504]
+            str r1, [r0, #0x508]
+            ldr r3, [r0, #0x400] // READY
+            str r3, [r6, #4]
+            b .
+        "
+    );
+    let mut mcu = chip();
+    mcu.load(&elf_parse(program, EM_ARM).unwrap()).unwrap();
+    mcu.run_until(Time::from_ms(100)).unwrap();
+    assert_eq!([0x2000_2000, 0x2000_2004, PAGE].map(|at| word(&mcu, at)), [0x400, 1, 1]);
 }
 
 /// Section 6.3: "The ADDR, SIZE, and PERM registers can only be written once.
