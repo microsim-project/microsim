@@ -46,6 +46,10 @@ pub const F031_REGISTERS: &[ModelledRegister] = &[
 /// Bits 10:8 are reserved, and set after reset.
 const F031_CR2_RESET: u32 = 0b111 << 8;
 
+/// Those of the PY32L090: its reference manual (Chinese) V0.2 section 33.5,
+/// with the PY32F031's reset values.
+pub const L090_REGISTERS: &[ModelledRegister] = F031_REGISTERS;
+
 /// Those of the PY32F032: its reference manual (Chinese) V0.3 section 30.5.
 /// SPI2 has no I2S mode, so SPI_I2SPR of that one reads as 0.
 pub const F032_REGISTERS: &[ModelledRegister] = &[
@@ -87,6 +91,11 @@ pub fn f031_add(description: &PeripheralDescription, _: &Description, cx: &mut C
 pub fn f032_add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
     let traits = if description.name == "SPI1" { &F032_SPI1 } else { &F032_SPI2 };
     add_with(traits, Apb::One, description, cx);
+}
+
+/// Add one of the PY32L090's SPI interfaces.
+pub fn l090_add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+    add_with(&L090, Apb::One, description, cx);
 }
 
 /// Add the PY32F040's SPI interface.
@@ -206,6 +215,21 @@ const F032_SPI1: Traits = Traits {
 /// model has the CRC on it.
 // TODO: check on hardware.
 const F032_SPI2: Traits = Traits { has_i2s: false, null_registers: true, ..F032_SPI1 };
+
+/// The PY32L090's, both of which have I2S mode and the CRC: PY32L090 Reference
+/// Manual (Chinese) V0.2 chapter 33. PY32L090 Datasheet V1.4 table 5-54 has the
+/// limits: 36 MHz for a controller and for a target, whose SCK may be half of
+/// PCLK (section 33.2.1). Table 5-55 has a CK of 64 times fS, which is 192 kHz
+/// at most.
+const L090: Traits = Traits {
+    cr2_reserved: 0x78 << 8 | 1 << 3,
+    cr2: F031_CR2_RESET,
+    i2spr: 0,
+    target_fastest: None,
+    miso_release: 2,
+    request: Some(dma::l090_request_number),
+    ..F032_SPI1
+};
 
 #[cfg(test)]
 mod tests;

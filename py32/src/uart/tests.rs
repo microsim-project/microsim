@@ -12,6 +12,8 @@ use super::*;
 use crate::py32f032::{Config, device};
 use crate::testing::Bench;
 
+mod l090;
+
 const UART1: u32 = 0x4000_4800;
 /// RM section 12.1.3.
 const IRQ: u32 = 28;

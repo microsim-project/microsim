@@ -97,11 +97,17 @@ fn wait(b: &mut Bench, cycles: u64) {
 /// Send `words` from SPI1, each once TXE is set, and wait for BSY to clear.
 #[track_caller]
 pub(super) fn send(b: &mut Bench, words: &[u16]) {
+    send_from(b, SPI1, words);
+}
+
+/// The same from the interface at `spi`.
+#[track_caller]
+pub(super) fn send_from(b: &mut Bench, spi: u32, words: &[u16]) {
     for &word in words {
-        until(b, SPI1, TXE);
-        b.set(reg::DR, u32::from(word));
+        until(b, spi, TXE);
+        b.mcu.write(spi + reg::DR, Size::Word, u32::from(word)).unwrap();
     }
-    while sr(b, SPI1) & BSY != 0 {
+    while sr(b, spi) & BSY != 0 {
         wait(b, 1);
     }
 }
@@ -109,8 +115,13 @@ pub(super) fn send(b: &mut Bench, words: &[u16]) {
 /// The levels of `pin` at each rise of CK on PA5 after `from`, as a string of
 /// digits.
 pub(super) fn at_rises(b: &Bench, pin: &str, from: u64) -> String {
+    at_rises_of(b, "PA5", pin, from)
+}
+
+/// The same with CK on the pin `ck`.
+pub(super) fn at_rises_of(b: &Bench, ck: &str, pin: &str, from: u64) -> String {
     let from = b.mcu.time_of_cycle(from);
-    let [ck, pin] = ["PA5", pin].map(|pin| b.mcu.pad(pin).unwrap());
+    let [ck, pin] = [ck, pin].map(|pin| b.mcu.pad(pin).unwrap());
     let nets = b.mcu.nets();
     let rises = nets.history(ck).iter().filter(|&&(at, level)| at > from && level == Level::High);
     let digit = |level| match level {

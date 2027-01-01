@@ -1,6 +1,9 @@
 //! The low-power UART of the PY32F032: PY32F032 Reference Manual (Chinese) V0.3
 //! ("RM") chapter 29.
 //!
+//! The PY32L090's two are the same: PY32L090 Reference Manual (Chinese) V0.2
+//! chapter 32, whose sections have the same numbers after the chapter's.
+//!
 //! The registers and the timing are those of the STM32G0's LPUART. The model is
 //! [`microsim_stm32::usart`]'s, whose documentation has what differs. RCC
 //! selects its clock: see [`crate::rcc`].
@@ -46,6 +49,13 @@ pub const SIGNALS: &[(&str, Direction)] = &[
 /// Add the LPUART, with its signals.
 pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
     usart::puya_lpuart_add(LINE, description, cx);
+}
+
+/// Add one of the PY32L090's LPUARTs, whose lines of EXTI are in PY32L090
+/// Reference Manual (Chinese) V0.2 section 10.2.4.3.
+pub fn l090_add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+    let line = if description.name == "LPUART1" { 24 } else { 25 };
+    usart::puya_lpuart_add(line, description, cx);
 }
 
 #[cfg(test)]

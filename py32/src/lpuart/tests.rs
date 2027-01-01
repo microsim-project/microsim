@@ -15,6 +15,7 @@ use super::*;
 use crate::py32f032::{Config, device};
 use crate::testing::{Bench, LSE_PADS, crystal_add};
 
+mod l090;
 mod modes;
 
 const LPUART1: u32 = 0x4000_8000;

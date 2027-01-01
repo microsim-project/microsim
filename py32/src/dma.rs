@@ -294,6 +294,12 @@ pub(crate) fn l090_request(number: u32) -> Result<Option<u32>, ()> {
     }
 }
 
+/// The number of a request of the PY32L090's.
+pub(crate) fn l090_request_number(peripheral: &str, request: &str) -> u32 {
+    let known = L090_REQUESTS.iter().find(|&&(_, p, r)| (p, r) == (peripheral, request));
+    known.expect("the peripheral has the request").0
+}
+
 /// The PY32F040's, for SYSCFG_CFGR3 and SYSCFG_CFGR4: PY32F040 Reference Manual
 /// V0.2 section 10.1.3, whose RD and WR are RX and TX here. The DAC's and the
 /// USB device's are the PY32F07x's: PY32F07X Reference Manual V0.2 section

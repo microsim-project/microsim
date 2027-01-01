@@ -1,6 +1,9 @@
 //! The UART of the PY32F032: PY32F032 Reference Manual (Chinese) V0.3 ("RM")
 //! chapter 28.
 //!
+//! The PY32L090's two are the same: PY32L090 Reference Manual (Chinese) V0.2
+//! chapter 31, whose sections have the same numbers after the chapter's.
+//!
 //! It is no USART. Its registers, flags and formats are its own: 5 to 9 data
 //! bits, a parity bit that may be fixed, and 1, 1.5 or 2 stop bits. It has no
 //! enable bit either. With UART_BRR other than 0 it sends what UART_DR gets,

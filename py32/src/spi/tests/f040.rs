@@ -50,8 +50,13 @@ fn looped() -> Bench {
     looped_on(chip())
 }
 
-pub(super) fn looped_on(mut b: Bench) -> Bench {
-    let [miso, mosi] = [PINS[1], PINS[2]].map(|pin| b.mcu.pad(pin).unwrap());
+pub(super) fn looped_on(b: Bench) -> Bench {
+    looped_at(b, PINS[1], PINS[2])
+}
+
+/// The same with MISO and MOSI on other pins.
+pub(super) fn looped_at(mut b: Bench, miso: &str, mosi: &str) -> Bench {
+    let [miso, mosi] = [miso, mosi].map(|pin| b.mcu.pad(pin).unwrap());
     let component = b.mcu.sim.component_add("loop", None);
     b.mcu.sim.rails_set(component, b.mcu.rails);
     let mut board = b.mcu.sim.build(component);

@@ -6,8 +6,8 @@ interrupts = ["global"]
 
 # DS V1.4 tables 3-3 to 3-6.
 [signals]
-TX = "out"
-RX = "in"
+TX = "inout"
+RX = "inout"
 
 [register]
 DR = { offset = 0x00, reset = 0x0000_0000, checked = true }   # 31.6.1

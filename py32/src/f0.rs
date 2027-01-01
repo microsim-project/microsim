@@ -590,10 +590,12 @@ fn l090_model(kind: &str) -> Option<Parts> {
         "gpio_l090" => (gpio::l090_add, microsim_stm32::gpio::REGISTERS, &[]),
         "iwdg_l090" => (iwdg::l090_add, iwdg::L090_REGISTERS, &[]),
         "lptim_l090" => (lptim::l090::add, lptim::l090::REGISTERS, lptim::l090::SIGNALS),
+        "lpuart_l090" => (lpuart::l090_add, lpuart::REGISTERS, lpuart::SIGNALS),
         "pwm_l090" => (pwm::add, pwm::REGISTERS, pwm::SIGNALS),
         "pwr_l090" => (pwr::l090::add, pwr::l090::REGISTERS, &[]),
         "rcc_l090" => (rcc::l090::add, rcc::l090::REGISTERS, rcc::SIGNALS),
         "rtc_l090" => (rtc::l090::add, rtc::l090::REGISTERS, &[]),
+        "spi_l090" => (spi::l090_add, spi::L090_REGISTERS, spi::SIGNALS),
         "syscfg_l090" => (syscfg::l090::add, syscfg::l090::REGISTERS, &[]),
         "tamp_l090" => (tamp::add, tamp::REGISTERS, &[]),
         "tim15_l090" => (l090::tim15_add, l090::TIM15_REGISTERS, l090::TIM15_SIGNALS),
@@ -603,6 +605,7 @@ fn l090_model(kind: &str) -> Option<Parts> {
         "tim3_l090" => (l090::tim3_add, f032::TIM3_REGISTERS, f040::TIM2_SIGNALS),
         "tim6_l090" => (l090::tim6_add, f040::TIM6_REGISTERS, &[]),
         "tim7_l090" => (l090::tim7_add, f040::TIM6_REGISTERS, &[]),
+        "uart_l090" => (uart::add, uart::REGISTERS, uart::SIGNALS),
         _ => return None,
     })
 }
