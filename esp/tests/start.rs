@@ -6,7 +6,7 @@ use microsim_core::peripheral::Size;
 use microsim_core::{ComponentFault, Fault, PeripheralFault};
 use microsim_esp::esp32c3::{Config, Standalone, Stop, device};
 
-use crate::chip::{Bus, DRAM, IRAM, chip, idle, iram};
+use crate::chip::{Bus, DRAM, IRAM, assert_refuses, chip, idle, iram};
 
 const A0: usize = 10;
 const A1: usize = 11;
@@ -85,7 +85,7 @@ fn the_instruction_bus_has_no_bytes() {
 fn a_peripheral_without_a_model_is_a_fault_that_names_the_register() {
     for (program, peripheral, register) in [
         (iram!("lui a0, 0x60024\nlw a0, 0(a0)"), "SPI2", "CMD"),
-        (iram!("lui a0, 0x60026\nlw a0, 0xB0(a0)"), "APB_CTRL/RNG", "DATA"),
+        (iram!("lui a0, 0x60026\nlw a0, 4(a0)"), "APB_CTRL/RNG", "TICK_CONF"),
         (iram!("lui a0, 0x60009\nlw a0, -0x630(a0)"), "EFUSE", "STATUS"),
     ] {
         let Err(Fault::Component {
@@ -100,6 +100,22 @@ fn a_peripheral_without_a_model_is_a_fault_that_names_the_register() {
         };
         assert_eq!((&by[..], &named[..]), (peripheral, register));
     }
+}
+
+/// Register 17.31: no debugger reaches the CPU.
+#[test]
+fn the_cpu_is_not_in_its_debug_mode() {
+    let mut mcu = idle();
+    assert_eq!(mcu.get(0x600C_E098), 0);
+    assert_refuses(mcu.try_get(0x600C_E000), "CORE_0_MONTR_ENA");
+}
+
+/// Register 16.6 resets the SHA and its like until the firmware lets them out.
+#[test]
+fn an_access_to_a_peripheral_held_in_reset_is_a_fault() {
+    let mut mcu = idle();
+    mcu.set(0x600C_0014, 0x204);
+    assert_refuses(mcu.try_get(0x6003_B000), "while the peripheral is held in reset");
 }
 
 /// Why a chip of `config` is refused.

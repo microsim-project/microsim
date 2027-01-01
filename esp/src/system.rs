@@ -93,7 +93,9 @@ impl Gate {
             "TIMG1" => (0, 15),
             // The place of SPI1 too.
             "SPI0" => return Some(SPI01),
+            "SHA" => (1, 2),
             "USB_DEVICE" => return Some(USB_DEVICE),
+            "APB_SARADC" => (0, 28),
             "SYSTIMER" => (0, 29),
             _ => return None,
         };

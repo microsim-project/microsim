@@ -157,6 +157,9 @@ model. Read what it says from the extract, never from memory.
   They need `RP2040_BOOTROM` to name the 16 kB image of a B2 chip.
 - Those of the RP2350's boot ROM run by default. Its images are in
   `rp/tests/bootrom`, for the tests alone: no crate has them in it.
+- So do those of the ESP32-C3's, whose image is in `esp/tests/bootrom`, with
+  ESP-IDF's second stage boot loader in `esp/tests/firmware/bootloader`. Both are
+  Espressif's, and for the tests alone too.
 - So is the test that runs the boot loader of the XIAO nRF52840, whose image has
   Nordic's SoftDevice in it. It needs `XIAO_NRF52840_BOOTLOADER` to name
   `xiao_nrf52840_ble_bootloader-0.11.0_s140_7.3.0.hex` of the release 0.11.0 of

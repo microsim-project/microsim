@@ -3,6 +3,7 @@
 
 #![cfg(feature = "esp32c3")]
 
+mod boot;
 mod chip;
 mod clocks;
 mod efuse;
@@ -10,8 +11,10 @@ mod esp32c3_description;
 mod flash;
 mod gpio;
 mod interrupts;
+mod random;
 mod rtc_cntl;
 mod sensitive;
+mod sha;
 mod start;
 mod systimer;
 mod timg;

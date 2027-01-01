@@ -1,31 +1,32 @@
-# APB_SARADC of the ESP32-C3, drafted from Espressif's esp32c3.svd. Unchecked.
+# APB_SARADC of the ESP32-C3. TRM 1.4 chapter 34, which does not have the other
+# registers that are unchecked, and has bit 14 of APB_TSENS_CTRL2 as reserved.
 
 interrupts = ["APB_ADC"]
 
 [register]
-CTRL = { offset = 0x00, reset = 0x4003_8240 }
-CTRL2 = { offset = 0x04, reset = 0x0000_A1FE }
-FILTER_CTRL1 = { offset = 0x08, reset = 0x0000_0000 }
+CTRL = { offset = 0x00, reset = 0x4003_8240, checked = true }
+CTRL2 = { offset = 0x04, reset = 0x0000_A1FE, checked = true }
+FILTER_CTRL1 = { offset = 0x08, reset = 0x0000_0000, checked = true }
 FSM_WAIT = { offset = 0x0C, reset = 0x00FF_0808 }
 SAR1_STATUS = { offset = 0x10, reset = 0x0000_0000 }
 SAR2_STATUS = { offset = 0x14, reset = 0x0000_0000 }
-SAR_PATT_TAB1 = { offset = 0x18, reset = 0x0000_0000 }
-SAR_PATT_TAB2 = { offset = 0x1C, reset = 0x0000_0000 }
-ONETIME_SAMPLE = { offset = 0x20, reset = 0x1A00_0000 }
-ARB_CTRL = { offset = 0x24, reset = 0x0000_0900 }
-FILTER_CTRL0 = { offset = 0x28, reset = 0x0374_0000 }
-SAR1DATA_STATUS = { offset = 0x2C, reset = 0x0000_0000 }
-SAR2DATA_STATUS = { offset = 0x30, reset = 0x0000_0000 }
-THRES0_CTRL = { offset = 0x34, reset = 0x0003_FFED }
-THRES1_CTRL = { offset = 0x38, reset = 0x0003_FFED }
-THRES_CTRL = { offset = 0x3C, reset = 0x0000_0000 }
-INT_ENA = { offset = 0x40, reset = 0x0000_0000 }
-INT_RAW = { offset = 0x44, reset = 0x0000_0000 }
-INT_ST = { offset = 0x48, reset = 0x0000_0000 }
-INT_CLR = { offset = 0x4C, reset = 0x0000_0000 }
-DMA_CONF = { offset = 0x50, reset = 0x0000_00FF }
-CLKM_CONF = { offset = 0x54, reset = 0x0000_0004 }
-APB_TSENS_CTRL = { offset = 0x58, reset = 0x0001_8000 }
-TSENS_CTRL2 = { offset = 0x5C, reset = 0x0000_4002 }
-CALI = { offset = 0x60, reset = 0x0000_8000 }
-CTRL_DATE = { offset = 0x3FC, reset = 0x0200_7171 }
+SAR_PATT_TAB1 = { offset = 0x18, reset = 0x0000_0000, checked = true }
+SAR_PATT_TAB2 = { offset = 0x1C, reset = 0x0000_0000, checked = true }
+ONETIME_SAMPLE = { offset = 0x20, reset = 0x1A00_0000, checked = true }
+APB_ADC_ARB_CTRL = { offset = 0x24, reset = 0x0000_0900, checked = true }
+FILTER_CTRL0 = { offset = 0x28, reset = 0x0374_0000, checked = true }
+1_DATA_STATUS = { offset = 0x2C, reset = 0x0000_0000, checked = true }
+2_DATA_STATUS = { offset = 0x30, reset = 0x0000_0000, checked = true }
+THRES0_CTRL = { offset = 0x34, reset = 0x0003_FFED, checked = true }
+THRES1_CTRL = { offset = 0x38, reset = 0x0003_FFED, checked = true }
+THRES_CTRL = { offset = 0x3C, reset = 0x0000_0000, checked = true }
+INT_ENA = { offset = 0x40, reset = 0x0000_0000, checked = true }
+INT_RAW = { offset = 0x44, reset = 0x0000_0000, checked = true }
+INT_ST = { offset = 0x48, reset = 0x0000_0000, checked = true }
+INT_CLR = { offset = 0x4C, reset = 0x0000_0000, checked = true }
+DMA_CONF = { offset = 0x50, reset = 0x0000_00FF, checked = true }
+APB_ADC_CLKM_CONF = { offset = 0x54, reset = 0x0000_0004, checked = true }
+APB_TSENS_CTRL = { offset = 0x58, reset = 0x0001_8000, checked = true }
+APB_TSENS_CTRL2 = { offset = 0x5C, reset = 0x0000_4002 }
+CALI = { offset = 0x60, reset = 0x0000_8000, checked = true }
+APB_CTRL_DATE = { offset = 0x3FC, reset = 0x0200_7171, checked = true }

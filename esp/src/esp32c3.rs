@@ -24,6 +24,9 @@
 //! - SPI0, SPI1, the cache and the MMU, which read the flash and run programs
 //!   from it. Of the permission control, only which of the CPU and the cache
 //!   has SRAM 0
+//! - the SHA accelerator, without DMA
+//! - the random number generator, and the SAR ADC as its source of noise
+//! - of the debug assistant, the PC at the last reset of the CPU
 //!
 //! The others are on the bus without one: touching a register stops the run
 //! with a fault that names it.
@@ -40,7 +43,8 @@
 //! The chip runs its boot ROM first. Its contents are Espressif's and not part
 //! of Microsim: [`Config::rom`] takes the ELF file that Espressif publishes in
 //! [esp-rom-elfs](https://github.com/espressif/esp-rom-elfs/releases), such as
-//! `esp32c3_rev3_rom.elf`. A test of a
+//! `esp32c3_rev3_rom.elf`. The ROM loads the second stage boot loader from the
+//! start of the flash, or starts a program there by direct boot. A test of a
 //! program that is loaded into the SRAM needs no ROM: [`Config::entry`] has the
 //! chip start with it. The watchdogs of the flash boot protection and the super
 //! watchdog run then, as after any reset, and the program has to feed them or
@@ -65,6 +69,7 @@ use microsim_riscv::esp_rv::{self, Builder, Describe, mcu};
 pub use microsim_riscv::esp_rv::{Mcu, Standalone};
 
 use crate::ana_i2c::AnaI2c;
+use crate::assist_debug::AssistDebug;
 use crate::block::{Block, Model, Place, Unmodelled, places};
 use crate::clocks::Clocks;
 use crate::efuse::{Efuse, Efuses, RD_SYS_PART2_DATA7, RD_WR_DIS};
@@ -72,9 +77,12 @@ use crate::external::{self, External};
 use crate::gpio::{self, Gpio};
 use crate::io_mux::IoMux;
 use crate::pads::{self, PINS, Pads, USB_PINS};
+use crate::random::Random;
 use crate::registers::Registers;
 use crate::rtc_cntl::{self, CHIP_EN, RtcCntl};
+use crate::saradc::SarAdc;
 use crate::sensitive::{self, Sensitive};
+use crate::sha::Sha;
 use crate::system::{ENABLES, Gate, System};
 use crate::systimer::{self, Systimer};
 use crate::timg::{self, Timg};
@@ -351,6 +359,8 @@ impl Config {
         let (first, last) = external::WINDOWS[1];
         config.code.push(first..=last);
         config.matrix = Some(modelled(chip, "interrupt_core0")?.1);
+        // ASSIST_DEBUG_CORE_0_RCD_EN_REG (register 17.18).
+        config.pc_log = Some(modelled(chip, "assist_debug")?.1 + 0x44);
         let mut builder = Builder::new(name, config, core.reset_hz);
         for (name, ram) in [("sram0", "sram0"), ("sram1", "sram1"), ("rtc_fast", "rtc_fast")] {
             let (start, size) = memory(chip, name)?;
@@ -408,11 +418,14 @@ impl Config {
         let (sram0, _) = memory(chip, "sram0").map_err(refused)?;
         let [dm, dp] = USB_PINS.map(|pin| nets.get(&pads::name(pin)[..]).copied());
         let usb = dp.zip(dm).map(|(dp, dm)| Wires::new(sim, dp, dm));
+        let reference = &sim::Sim::component(sim, sim.component()).reference;
+        let random = Random::new(sim.seed(), reference);
         let mut add = Add {
             builder: &mut builder,
             gpio: gpio_base,
             rtc_cntl,
             efuses,
+            random,
             sram0,
             enable,
             usb,
@@ -523,6 +536,7 @@ struct Add<'a> {
     /// The address of the RTC controller.
     rtc_cntl: u32,
     efuses: Efuses,
+    random: Random,
     /// The address of SRAM 0.
     sram0: u32,
     /// CHIP_EN.
@@ -575,6 +589,13 @@ impl Add<'_> {
                 let registers = Registers::new(place.peripherals[0]);
                 self.model(place, Sensitive::new(registers, self.sram0), sensitive::run);
             }
+            ["assist_debug"] => self.model(place, AssistDebug, |_| async {}),
+            ["apb_saradc"] => {
+                let registers = Registers::new(place.peripherals[0]);
+                self.model(place, SarAdc::new(registers), |_| async {});
+            }
+            ["apb_ctrl", "rng"] => self.model(place, self.random.clone(), |_| async {}),
+            ["sha"] => self.model(place, Sha::new(), |_| async {}),
             ["ana_i2c"] => self.model(place, AnaI2c::new(), |_| async {}),
             ["systimer"] => self.model(place, Systimer::new(source()?), systimer::run),
             ["efuse"] => {

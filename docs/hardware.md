@@ -130,12 +130,15 @@ the RTC controller without sleep, the system timer, the timer groups, the
 watchdogs, the eFuses, the UARTs and the USB Serial/JTAG have models too, the
 UARTs without RS485, IrDA, flow control by software and the detection of the baud
 rate, and the USB Serial/JTAG without JTAG. So do the cache, the MMU and the two
-controllers of the flash, which is a part on the pins. No other peripheral has
-one yet.
+controllers of the flash, which is a part on the pins, the SHA accelerator
+without DMA, and the random number generator. The SAR ADC only serves that as a
+source of noise. No other peripheral has one yet.
 
 It needs an image of its boot ROM, which Espressif has in the [releases of
 esp-rom-elfs][esp-rom] as `esp32c3_rev3_rom.elf` for revision v0.3, or a program in
-its SRAM to start with. The boot ROM cannot start a program from the flash yet.
+its SRAM to start with. The boot ROM starts a program from the flash, behind
+ESP-IDF's second stage boot loader or by direct boot. Its download modes have not
+been run.
 
 ### Western Design Center, in `microsim-wdc`
 

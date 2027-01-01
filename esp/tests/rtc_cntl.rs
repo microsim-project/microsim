@@ -283,6 +283,26 @@ fn the_next_edge_of_the_slow_clock_clears_its_bit() {
     assert_eq!(mcu.get(SLOW_CLK_CONF), 1 << 22);
 }
 
+/// ESP-IDF's `rwdt_ll_feed` and `rwdt_ll_clear_intr_status` read these to set a
+/// bit, though section 9.5 has them as write-only.
+#[test]
+fn the_write_only_registers_read_0() {
+    let mut mcu = idle();
+    for offset in [0x04C, 0x0A4, 0x100, 0x104] {
+        assert_eq!(mcu.get(RTC_CNTL + offset), 0, "{offset:#x}");
+    }
+}
+
+/// Register 9.61: the power of the SAR ADC, which ESP-IDF's
+/// `bootloader_random_enable` forces on.
+#[test]
+fn the_power_of_the_sar_adc_keeps_what_is_written() {
+    let mut mcu = idle();
+    assert_eq!(mcu.get(RTC_CNTL + 0x11C), 0);
+    mcu.set(RTC_CNTL + 0x11C, 3 << 30);
+    assert_eq!(mcu.get(RTC_CNTL + 0x11C), 3 << 30);
+}
+
 #[test]
 fn what_has_no_model_is_refused() {
     let cases = [

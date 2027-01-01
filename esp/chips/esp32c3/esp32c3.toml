@@ -74,12 +74,14 @@ kind = "apb_saradc"
 base = 0x6004_0000
 size = 0x1000
 interrupts = { APB_ADC = 43 }
+checked = true
 
 [peripheral.ASSIST_DEBUG]
 kind = "assist_debug"
 base = 0x600C_E000
 size = 0x1000
 interrupts = { global = 54 }
+checked = true
 
 [peripheral.BB]
 kind = "bb"
@@ -175,6 +177,7 @@ kind = "rng"
 base = 0x6002_6000
 size = 0x1000
 shares = "APB_CTRL"
+checked = true
 
 [peripheral.RSA]
 kind = "rsa"
@@ -200,6 +203,7 @@ kind = "sha"
 base = 0x6003_B000
 size = 0x1000
 interrupts = { global = 49 }
+checked = true
 
 [peripheral.SPI0]
 kind = "spi0"

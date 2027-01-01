@@ -62,7 +62,7 @@ use microsim_core::sim::net::{InputId, Level, NetId};
 use microsim_core::sim::{Time, first};
 
 use crate::Shared;
-use crate::block::{Block, Model, READ_ONLY, RESET, Refused, WRITE_ONLY, cycle_of, is_chip_reset};
+use crate::block::{Block, Model, READ_ONLY, RESET, Refused, cycle_of, is_chip_reset};
 use crate::clocks::{Beat, Counted, Source};
 use crate::watchdog::{Action, Gated, KEY, Resets, Stages, reset_length};
 
@@ -121,6 +121,7 @@ const INT_ENA_W1TS: u32 = 0x100;
 const INT_ENA_W1TC: u32 = 0x104;
 const RETENTION_CTRL: u32 = 0x108;
 const FIB_SEL: u32 = 0x10C;
+const SENSOR_CTRL: u32 = 0x11C;
 const DATE: u32 = 0x1FC;
 
 /// The fields of RTC_CNTL_OPTIONS0_REG (register 9.1).
@@ -220,7 +221,7 @@ const fn free(offset: u32, reset: u32, free: u32) -> Kept {
     Kept { offset, reset, free, fixed: 0, what: "" }
 }
 
-const KEPT: [Kept; 27] = [
+const KEPT: [Kept; 28] = [
     Kept {
         offset: OPTIONS0,
         reset: 0x1C00_A000,
@@ -286,6 +287,7 @@ const KEPT: [Kept; 27] = [
     free(OPTION1, 0, 1),
     free(RETENTION_CTRL, 0xA0D0_0000, 0xFFFC_0000),
     free(FIB_SEL, 7, 7),
+    free(SENSOR_CTRL, 0, 0xF800_0000),
 ];
 
 /// The index of the register at `offset` among [`KEPT`].
@@ -795,12 +797,15 @@ impl Model for RtcCntl {
             TIME_HIGH0 => (self.times[0] >> 32) as u32,
             TIME_LOW1 => self.times[1] as u32,
             TIME_HIGH1 => (self.times[1] >> 32) as u32,
-            STATE0 | SLP_REJECT_CAUSE | SLP_WAKEUP_CAUSE => 0,
+            // Those that can only be written read 0: ESP-IDF's `rwdt_ll_feed`
+            // and `rwdt_ll_clear_intr_status` read and write them to set one
+            // bit.
+            STATE0 | SLP_REJECT_CAUSE | SLP_WAKEUP_CAUSE | INT_CLR | INT_ENA_W1TS
+            | INT_ENA_W1TC | WDTFEED => 0,
             RESET_STATE => STAT_VECTOR_SEL | self.cause as u32,
             INT_ENA => self.int_ena,
             INT_RAW => self.int_raw,
             INT_ST => self.requests(),
-            INT_CLR | INT_ENA_W1TS | INT_ENA_W1TC => return Err(WRITE_ONLY),
             STORE0..=STORE3 => self.stores[(offset - STORE0) as usize / 4],
             STORE4..=STORE7 => self.stores[4 + (offset - STORE4) as usize / 4],
             CLK_CONF => self.clk_conf,
@@ -810,7 +815,6 @@ impl Model for RtcCntl {
                 self.slow_clk_conf | if waits { SLOW_CLK_NEXT_EDGE } else { 0 }
             }
             WDTCONFIG0..=WDTCONFIG4 => self.watchdog.conf[((offset - WDTCONFIG0) / 4) as usize],
-            WDTFEED => return Err(WRITE_ONLY),
             WDTWPROTECT => self.watchdog.key,
             SWD_CONF => self.super_watchdog.read(),
             SWD_WPROTECT => self.super_watchdog.key,

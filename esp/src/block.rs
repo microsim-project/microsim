@@ -131,6 +131,10 @@ pub(crate) fn is_chip_reset(cause: Reset) -> bool {
 
 /// What a peripheral does of its own. It names registers by their offsets.
 pub(crate) trait Model: Clone + Send + 'static {
+    /// An access while its clock is off does nothing and reads 0. With any
+    /// other peripheral it is a fault.
+    const IS_SILENT_WITHOUT_CLOCK: bool = false;
+
     fn read(&mut self, offset: u32, bus: &mut BusCx) -> Result<u32, Refused>;
 
     fn write(&mut self, offset: u32, value: u32, bus: &mut BusCx) -> Result<(), Refused>;
@@ -186,10 +190,12 @@ impl<M: Model> Block<M> {
         Block { names: place.names(), gate: Gate::of(&place.name()), model }
     }
 
-    /// Refuse an access while the peripheral's clock is off.
+    /// Whether an access reaches the peripheral. One while its clock is off is
+    /// refused.
     // TODO: measure on hardware what an access does then.
-    fn gate_check(&self, addr: u32, bus: &BusCx) -> Result<(), PeripheralFault> {
+    fn is_reached(&self, addr: u32, bus: &BusCx) -> Result<bool, PeripheralFault> {
         match self.gate {
+            Some(gate) if !gate.is_open(bus) && M::IS_SILENT_WITHOUT_CLOCK => Ok(false),
             Some(gate) if !gate.is_open(bus) => {
                 let what = "an access while the peripheral's clock is off (SYSTEM_PERIP_CLK_EN)";
                 Err(self.names.fault(addr, Refused::Undefined(what)))
@@ -200,7 +206,7 @@ impl<M: Model> Block<M> {
                 let what = "an access while the peripheral is held in reset (SYSTEM_PERIP_RST_EN)";
                 Err(self.names.fault(addr, Refused::Undefined(what)))
             }
-            _ => Ok(()),
+            _ => Ok(true),
         }
     }
 }
@@ -217,7 +223,9 @@ pub(crate) fn lanes(word: u32, addr: u32, size: Size) -> u32 {
 
 impl<M: Model> MemoryMapped for Block<M> {
     fn read(&mut self, addr: u32, size: Size, bus: &mut BusCx) -> Result<u32, PeripheralFault> {
-        self.gate_check(addr, bus)?;
+        if !self.is_reached(addr, bus)? {
+            return Ok(0);
+        }
         let offset = (addr & !3) - self.names.base;
         let word = self.model.read(offset, bus).map_err(|why| self.names.fault(addr, why))?;
         Ok(lanes(word, addr, size))
@@ -230,7 +238,9 @@ impl<M: Model> MemoryMapped for Block<M> {
         value: u32,
         bus: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
-        self.gate_check(addr, bus)?;
+        if !self.is_reached(addr, bus)? {
+            return Ok(());
+        }
         let result = match size {
             Size::Word => self.model.write(addr - self.names.base, value, bus),
             _ => Err(Refused::Undefined("a write of less than a word to a peripheral")),

@@ -96,6 +96,44 @@ fn known_differences() -> Vec<String> {
         "INTERRUPT_CORE0: SVD has CPU_INT_PRI_0",
         // The manual's name is without the prefix of the peripheral.
         "SYSTEM.DATE: SVD SYSTEM_REG_DATE",
+        // Sections 17.5, 21.5 and 34.5 have these names.
+        "APB_SARADC.1_DATA_STATUS: SVD SAR1DATA_STATUS",
+        "APB_SARADC.2_DATA_STATUS: SVD SAR2DATA_STATUS",
+        "APB_SARADC.APB_ADC_ARB_CTRL: SVD ARB_CTRL",
+        "APB_SARADC.APB_ADC_CLKM_CONF: SVD CLKM_CONF",
+        "APB_SARADC.APB_CTRL_DATE: SVD CTRL_DATE",
+        "APB_SARADC.APB_TSENS_CTRL2: SVD TSENS_CTRL2",
+        "ASSIST_DEBUG.CORE_0_DEBUG_MODE: SVD C0RE_0_DEBUG_MODE",
+        "ASSIST_DEBUG.CORE_0_LASTPC_BEFORE_EXCEPTION: SVD C0RE_0_LASTPC_BEFORE_EXCEPTION",
+        "ASSIST_DEBUG.LOG_MEM_CURRENT_ADDR: SVD LOG_MEM_WRITING_ADDR",
+        "SHA.H_0: SVD H_MEM0",
+        "SHA.H_1: SVD H_MEM1",
+        "SHA.H_2: SVD H_MEM2",
+        "SHA.H_3: SVD H_MEM3",
+        "SHA.H_4: SVD H_MEM4",
+        "SHA.H_5: SVD H_MEM5",
+        "SHA.H_6: SVD H_MEM6",
+        "SHA.H_7: SVD H_MEM7",
+        "SHA.INT_CLEAR: SVD CLEAR_IRQ",
+        "SHA.INT_ENA: SVD IRQ_ENA",
+        "SHA.M_0: SVD M_MEM0",
+        "SHA.M_10: SVD M_MEM10",
+        "SHA.M_11: SVD M_MEM11",
+        "SHA.M_12: SVD M_MEM12",
+        "SHA.M_13: SVD M_MEM13",
+        "SHA.M_14: SVD M_MEM14",
+        "SHA.M_15: SVD M_MEM15",
+        "SHA.M_1: SVD M_MEM1",
+        "SHA.M_2: SVD M_MEM2",
+        "SHA.M_3: SVD M_MEM3",
+        "SHA.M_4: SVD M_MEM4",
+        "SHA.M_5: SVD M_MEM5",
+        "SHA.M_6: SVD M_MEM6",
+        "SHA.M_7: SVD M_MEM7",
+        "SHA.M_8: SVD M_MEM8",
+        "SHA.M_9: SVD M_MEM9",
+        // Section 21.5 has this value.
+        "SHA.DATE: Reset { value: 20190402, defined: FFFFFFFF } of 32 bits, SVD Reset { value: 20200616, defined: FFFFFFFF } of 32",
     ]
     .map(String::from)
     .into();
@@ -147,7 +185,11 @@ fn only_the_core_and_the_peripherals_without_a_model_are_unchecked() {
         "UART0",
         "UART1",
         "USB_DEVICE",
+        "SHA",
         "SENSITIVE",
+        "ASSIST_DEBUG",
+        "APB_SARADC",
+        "RNG",
     ] {
         assert!(!unchecked.contains(&format!("peripheral {name}")), "{name}");
     }
@@ -174,7 +216,15 @@ fn only_the_core_and_the_peripherals_without_a_model_are_unchecked() {
         "register RTC_CNTL.DBG_",
         "register RTC_CNTL.PG_CTRL",
         "register RTC_CNTL.DATE",
+        "register ASSIST_DEBUG.CORE_0_IRAM0_EXCEPTION_MONITOR_",
+        "register ASSIST_DEBUG.CORE_0_DRAM0_EXCEPTION_MONITOR_",
+        "register ASSIST_DEBUG.CORE_X_IRAM0_DRAM0_EXCEPTION_MONITOR_",
         "register SENSITIVE.",
+        "register SHA.T_",
+        "register APB_SARADC.FSM_WAIT",
+        "register APB_SARADC.SAR1_STATUS",
+        "register APB_SARADC.SAR2_STATUS",
+        "register APB_SARADC.APB_TSENS_CTRL2",
     ];
     let is_known = |name: &String| {
         name.starts_with("peripheral ") || undocumented.iter().any(|known| name.starts_with(known))
