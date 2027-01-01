@@ -31,6 +31,9 @@ What changes for users of `microsim-rp`.
   written still has its old level.
 - RP2040: the SIO's divider has its results 8 cycles after the write of an
   operand, and not 9, so that a fixed delay of 8 cycles is enough.
+- A division by zero, the signed one of 0x80000000 by -1, an addition of more
+  than 24 bits to an interpolator's accumulator and a write to FIFO_ST that does
+  not name its flags give what an RP2040 B1 gives. They were faults.
 - RP2040: models core 1, which runs from reset, as on the chip. The boot ROM has
   it sleep until core 0 launches it, as `multicore_launch_core1` of the Pico SDK
   does. It has its own CPUID, divider, interpolators and interrupts of

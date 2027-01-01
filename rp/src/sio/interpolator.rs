@@ -13,11 +13,10 @@
 //!
 //! - MASK_MSB below MASK_LSB, which "may cause chip to turn inside-out"
 //! - BLEND or CLAMP in a register that does not have it
-//! - adding more than 24 bits to an accumulator: tables 61 and 62 have
-//!   ACCUMx_ADD hold bits 23 to 0
 //! - clamping between bounds the wrong way around, for a value outside both
-// TODO: check on hardware what a write of more than 24 bits to ACCUMx_ADD adds,
-// and whether OVERF0 and OVERF1 follow CROSS_INPUT (the model: they do).
+//!
+//! Tables 61 and 62 have ACCUMx_ADD hold bits 23 to 0, but an RP2040 B1 adds
+//! all 32 bits of what is written there.
 
 use crate::bus::Refused;
 
@@ -230,11 +229,6 @@ impl Interpolator {
                 self.ctrl[lane] = value & (LANE | mode);
             }
             ACCUM0_ADD | ACCUM1_ADD => {
-                if value >> 24 != 0 {
-                    return Err(Refused::Unmodelled(
-                        "adding more than 24 bits to an interpolator's accumulator",
-                    ));
-                }
                 let accum = &mut self.accum[index(ACCUM0_ADD)];
                 *accum = accum.wrapping_add(value);
             }
@@ -496,7 +490,8 @@ mod tests {
     }
 
     /// Tables 61 and 62: "Values written here are atomically added to ACCUM0",
-    /// and to ACCUM1. Sums wrap at 32 bits.
+    /// and to ACCUM1. Sums wrap at 32 bits. They have the value in bits 23 to
+    /// 0, but an RP2040 B1 adds the others too.
     #[test]
     fn a_write_to_accum_add_adds_to_the_accumulator() {
         let mut interp = Interp::new(INTERP1);
@@ -505,6 +500,11 @@ mod tests {
         interp.write(ACCUM0_ADD, 3);
         interp.write(ACCUM1_ADD, 0xFF_FFFF);
         assert_eq!((interp.read(ACCUM0), interp.read(ACCUM1)), (2, 0x100_0004));
+        for (value, sum) in [(0x0100_0000, 0x0100_0100), (0xFF12_3456, 0xFF12_3556)] {
+            interp.write(ACCUM0, 0x100);
+            interp.write(ACCUM0_ADD, value);
+            assert_eq!(interp.read(ACCUM0), sum);
+        }
     }
 
     /// Table 63: "the lower 16 bits go to BASE0, upper bits to BASE1", and
@@ -681,12 +681,11 @@ mod tests {
     }
 
     /// Table 59 warns of MASK_MSB below MASK_LSB and has BLEND "Only present on
-    /// INTERP0", table 75 has CLAMP "Only present on INTERP1", tables 61 and 62
-    /// have 24 bits, tables 53 to 58 are read-only and table 63 is write-only.
+    /// INTERP0", table 75 has CLAMP "Only present on INTERP1", tables 53 to 58
+    /// are read-only and table 63 is write-only.
     #[test]
     fn what_the_datasheet_does_not_define_is_not_modelled() {
         let mode = "BLEND or CLAMP in an interpolator's CTRL that does not have it";
-        let more = "adding more than 24 bits to an interpolator's accumulator";
         let result = "a write to a read-only result of an interpolator";
         let inside_out = "an interpolator's MASK_MSB below its MASK_LSB";
         for (at, value, what) in [
@@ -695,7 +694,6 @@ mod tests {
             (INTERP1 + CTRL_LANE0, BLEND, mode),
             (INTERP1 + CTRL_LANE1, CLAMP, mode),
             (INTERP0 + CTRL_LANE0, mask(5, 4), inside_out),
-            (INTERP0 + ACCUM0_ADD, 0x0100_0000, more),
             (INTERP0 + POP_LANE0, 0, result),
             (INTERP1 + PEEK_FULL, 0, result),
         ] {

@@ -8,16 +8,13 @@
 //! The results are "undefined while CSR_READY is low" (tables 45 and 46). A
 //! read of one then is a finding.
 //!
-//! Not modelled, and a fault once the result is read:
+//! It does not say what a division by zero gives, nor the signed division of
+//! 0x8000_0000 by -1, whose quotient has no 32 bits. The model has what an
+//! RP2040 B1 gives.
 //!
-//! - a division by zero
-//! - the signed division of 0x8000_0000 by -1, whose quotient has no 32 bits
-//! - what a calculation leaves in one result when a write to the other stops it
-//!
-//! They fault no sooner because firmware starts them without wanting them:
-//! the first of its two writes starts a calculation with the old value of
-//! the other operand, which is 0 after reset.
-// TODO: check on hardware what a division by zero and 0x8000_0000 / -1 give.
+//! Not modelled, and a fault once the result is read: what a calculation leaves
+//! in one result when a write to the other stops it. An RP2040 B1 leaves there
+//! how far it had come.
 
 use microsim_core::Finding;
 use microsim_core::peripheral::BusCx;
@@ -77,24 +74,23 @@ impl Default for Divider {
 }
 
 /// The quotient and the remainder of a division.
-fn divide(dividend: u32, divisor: u32, signed: bool) -> (Value, Value) {
-    let what = if divisor == 0 {
-        "a result of a division by zero"
-    } else if !signed {
-        return (Ok(dividend / divisor), Ok(dividend % divisor));
-    } else {
-        // "QUOTIENT is negative when the signs of DIVIDEND and DIVISOR
-        // differ", and "REMAINDER is negative only when DIVIDEND is
-        // negative" (tables 45 and 46), as in C.
-        let (dividend, divisor) = (dividend.cast_signed(), divisor.cast_signed());
-        if let (Some(quotient), Some(remainder)) =
-            (dividend.checked_div(divisor), dividend.checked_rem(divisor))
-        {
-            return (Ok(quotient.cast_unsigned()), Ok(remainder.cast_unsigned()));
-        }
-        "a result of the signed division of 0x8000_0000 by -1"
-    };
-    (Err(what), Err(what))
+///
+/// One by zero has all ones as its quotient, or 1 if the dividend is negative,
+/// and the dividend as its remainder.
+fn divide(dividend: u32, divisor: u32, signed: bool) -> (u32, u32) {
+    if divisor == 0 {
+        let negative = signed && dividend.cast_signed() < 0;
+        return (if negative { 1 } else { u32::MAX }, dividend);
+    }
+    if !signed {
+        return (dividend / divisor, dividend % divisor);
+    }
+    // "QUOTIENT is negative when the signs of DIVIDEND and DIVISOR differ", and
+    // "REMAINDER is negative only when DIVIDEND is negative" (tables 45 and
+    // 46), as in C.
+    let (dividend, divisor) = (dividend.cast_signed(), divisor.cast_signed());
+    let (quotient, remainder) = (dividend.wrapping_div(divisor), dividend.wrapping_rem(divisor));
+    (quotient.cast_unsigned(), remainder.cast_unsigned())
 }
 
 impl Divider {
@@ -154,7 +150,8 @@ impl Divider {
         // operand register", and its signedness "is determined by whether
         // SDIVIDEND or UDIVIDEND is written" (section 2.3.1.5).
         let signed = matches!(offset, SDIVIDEND | SDIVISOR);
-        (self.quotient, self.remainder) = divide(self.dividend, self.divisor, signed);
+        let (quotient, remainder) = divide(self.dividend, self.divisor, signed);
+        (self.quotient, self.remainder) = (Ok(quotient), Ok(remainder));
         self.ready = cx.cycle + CYCLES;
         self.dirty = true;
         Ok(())
@@ -375,25 +372,26 @@ mod tests {
         assert_eq!(read(&mut chip, QUOTIENT), 14);
     }
 
-    /// Section 2.3.1.5 does not say what a division by zero gives, nor the one
-    /// whose quotient has no 32 bits.
+    /// Section 2.3.1.5 does not say what a division by zero gives. These are
+    /// the results of an RP2040 B1.
     #[test]
-    fn a_result_that_the_datasheet_does_not_give_is_not_modelled() {
-        let by_zero = "a result of a division by zero";
-        let overflow = "a result of the signed division of 0x8000_0000 by -1";
-        for (dividend, divisor, what) in [
-            ((UDIVIDEND, 1), (UDIVISOR, 0), by_zero),
-            ((SDIVIDEND, 1), (SDIVISOR, 0), by_zero),
-            ((SDIVIDEND, 0x8000_0000), (SDIVISOR, 0xFFFF_FFFF), overflow),
-        ] {
-            for result in [QUOTIENT, REMAINDER] {
-                let mut chip = chip();
-                write(&mut chip, dividend.0, dividend.1);
-                write(&mut chip, divisor.0, divisor.1);
-                wait(&mut chip, 9);
-                assert_eq!(chip.read(SIO + result, Size::Word), Err(unmodelled(what)));
-            }
+    fn a_division_by_zero_leaves_the_dividend_as_the_remainder() {
+        let dividends = [0, 1, 7, 0x7FFF_FFFF, 0x8000_0000, 0xFFFF_FFF9, 0xFFFF_FFFF, 0x1234_5678];
+        for dividend in dividends {
+            let unsigned = divided([UDIVIDEND, UDIVISOR], dividend, 0);
+            assert_eq!(unsigned, (0xFFFF_FFFF, dividend), "{dividend:#x}");
+            let quotient = if dividend >= 0x8000_0000 { 1 } else { 0xFFFF_FFFF };
+            let signed = divided([SDIVIDEND, SDIVISOR], dividend, 0);
+            assert_eq!(signed, (quotient, dividend), "{dividend:#x}");
         }
+    }
+
+    /// Nor does it say what the one gives whose quotient has no 32 bits. This
+    /// is the result of an RP2040 B1.
+    #[test]
+    fn the_most_negative_number_divided_by_minus_1_is_itself() {
+        let results = divided([SDIVIDEND, SDIVISOR], 0x8000_0000, 0xFFFF_FFFF);
+        assert_eq!(results, (0x8000_0000, 0));
     }
 
     /// Table 47 has DIV_CSR as read-only and does not say what a write does.

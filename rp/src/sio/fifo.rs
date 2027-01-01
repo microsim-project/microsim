@@ -8,8 +8,8 @@
 //! that read is a finding. The first read that processor 1 makes after its
 //! reset is none: it is the boot ROM's, which empties the FIFO by a read before
 //! it looks at the status, and does not use the word. That sets ROE too, so the
-//! flag is set after every start of the chip until firmware clears it.
-// TODO: check on hardware that ROE of processor 1 is set after its boot.
+//! flag is set after every start of the chip until firmware clears it, as on an
+//! RP2040 B1.
 // TODO: check on hardware how long after a write the other processor finds the
 // word, and gets the interrupt. The model has the word there for an access that
 // comes after the write in the order of the SIO, in which processor 0 is first
@@ -112,14 +112,8 @@ impl Fifos {
         let core = cx.core();
         match offset {
             // "The ROE and WOF flags are cleared by writing any value to
-            // FIFO_ST" (section 2.3.1.4), but table 37 has them as WC, which a
-            // write of 1 to their bit clears. The model takes a write on which
-            // the two agree.
-            ST if self.errors[core] & !value == 0 => self.errors[core] = 0,
-            ST => {
-                let what = "a write to FIFO_ST that does not name every error flag that is set";
-                return Err(Refused::Unmodelled(what));
-            }
+            // FIFO_ST" (section 2.3.1.4).
+            ST => self.errors[core] = 0,
             WR => match &mut self.incoming[1 - core] {
                 full if full.len() == WORDS => self.errors[core] |= WOF,
                 fifo => fifo.push_back(value),
@@ -324,24 +318,21 @@ mod tests {
         assert!(chip.run(40).is_err());
     }
 
-    /// A write to FIFO_ST that names the error flags clears them, and one that
-    /// leaves out a flag that is set is not modelled.
+    /// A write of any value to FIFO_ST clears the error flags.
     ///
     /// Section 2.3.1.4: "The ROE and WOF flags are cleared by writing any value
     /// to FIFO_ST". Table 37 has them as WC, which appendix A.2.2 has as
-    /// cleared by a write of 1. The two disagree on a write of 0, and
-    /// no test on hardware settles it.
+    /// cleared by a write of 1. On an RP2040 B1 a write of 0 cleared ROE.
     #[test]
-    fn a_write_that_names_the_error_flags_clears_them() {
+    fn a_write_of_any_value_clears_the_error_flags() {
         let mut chip = crate::tests::chip();
         chip.sim.allow(FindingKind::UndefinedRegister);
-        chip.write(SIO + ST, Size::Word, 0).unwrap();
-        chip.read(SIO + RD, Size::Word).unwrap();
-        let what = "a write to FIFO_ST that does not name every error flag that is set";
-        assert_eq!(chip.write(SIO + ST, Size::Word, WOF), Err(unmodelled(what)));
-        assert_eq!(chip.read(SIO + ST, Size::Word), Ok(RDY | ROE));
-        chip.write(SIO + ST, Size::Word, 0xFF).unwrap();
-        assert_eq!(chip.read(SIO + ST, Size::Word), Ok(RDY));
+        for value in [0, 0xFF] {
+            chip.read(SIO + RD, Size::Word).unwrap();
+            assert_eq!(chip.read(SIO + ST, Size::Word), Ok(RDY | ROE));
+            chip.write(SIO + ST, Size::Word, value).unwrap();
+            assert_eq!(chip.read(SIO + ST, Size::Word), Ok(RDY));
+        }
     }
 
     /// A read of FIFO_WR and a write to FIFO_RD are not modelled.
