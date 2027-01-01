@@ -546,22 +546,29 @@ fn a_channel_that_completes_starts_the_channel_chain_to_names() {
 }
 
 /// "Setting CHAIN_TO to a channel’s own index means no chaining will take
-/// place", and a channel's CHAIN_TO names itself after reset.
+/// place".
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f section 2.5.2.2. The reset value is
-/// rp2040.svd's, version 0.1: table 125 gives 0 for every channel.
+/// RP2040-datasheet build 4c5ccacb2c2f section 2.5.2.2.
 #[test]
 fn a_channel_that_chains_to_itself_chains_to_nothing() {
     let mut chip = chip();
-    for channel in 0..12 {
-        assert_eq!(ch_read(&mut chip, channel, AL1_CTRL), chain_to(channel), "{channel}");
-    }
     ch_write(&mut chip, 3, TRANS_COUNT, 1);
-    let ctrl = ch_read(&mut chip, 3, AL1_CTRL) | EN | PERMANENT | COPY;
-    ch_write(&mut chip, 3, CTRL_TRIG, ctrl);
+    ch_write(&mut chip, 3, CTRL_TRIG, EN | PERMANENT | COPY | chain_to(3));
     at(&mut chip, START + 7);
     assert_eq!(ch_read(&mut chip, 3, AL1_CTRL) & BUSY, 0);
     assert_eq!(ch_read(&mut chip, 3, TRANS_COUNT), 0);
+}
+
+/// CTRL resets to 0, so that CHAIN_TO names channel 0 for every channel.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f table 125, and an RP2040 B1. rp2040.svd,
+/// version 0.1, has CHAIN_TO name the channel itself.
+#[test]
+fn a_channels_chain_to_resets_to_channel_0() {
+    let mut chip = chip();
+    for channel in 0..12 {
+        assert_eq!(ch_read(&mut chip, channel, AL1_CTRL), 0, "{channel}");
+    }
 }
 
 /// Control blocks: one channel loads TRANS_COUNT and READ_ADDR_TRIG of
@@ -948,14 +955,36 @@ fn an_unaligned_transfer_is_not_modelled() {
     assert_eq!(stopped, Err(unmodelled("a DMA transfer at an unaligned address")));
 }
 
-/// What a channel started with no transfers does, the datasheet does not
-/// say.
+/// A channel that starts with no transfers completes without one: it raises its
+/// interrupt and starts the channel that it chains to.
+///
+/// The datasheet does not say so. Measured on an RP2040 B1.
 #[test]
-fn a_sequence_of_no_transfers_is_not_modelled() {
+fn a_sequence_of_no_transfers_completes_and_chains() {
     let mut chip = chip();
-    set_up(&mut chip, 0, FROM, TO, 0, COPY);
-    let written = chip.write(DMA + CTRL_TRIG, Size::Word, EN | PERMANENT | COPY);
-    assert_eq!(written, Err(unmodelled("starting a DMA channel with no transfers")));
+    fill(&mut chip, FROM, &[1, 2]);
+    set_up(&mut chip, 1, FROM, TO, 2, COPY);
+    start(&mut chip, 0, FROM + 0x100, TO + 0x100, 0, COPY | chain_to(1));
+    at(&mut chip, START + 20);
+    assert_eq!(ch_read(&mut chip, 0, AL1_CTRL) & BUSY, 0);
+    assert_eq!(ch_read(&mut chip, 0, READ_ADDR), FROM + 0x100);
+    assert_eq!(read(&mut chip, INTR), 0b11);
+    assert_eq!(words(&mut chip, TO, 2), [1, 2]);
+    assert_eq!(words(&mut chip, TO + 0x100, 1), [0]);
+}
+
+/// Two channels with no transfers that chain to each other keep doing so, and
+/// another copies next to them.
+/// That a channel completes so a cycle after it starts is the model's choice.
+#[test]
+fn channels_of_no_transfers_that_chain_to_each_other_do_not_stop_the_others() {
+    let mut chip = chip();
+    fill(&mut chip, FROM, &[1, 2, 3]);
+    ch_write(&mut chip, 1, AL1_CTRL, EN | PERMANENT | COPY | chain_to(0));
+    start(&mut chip, 0, FROM, TO, 0, COPY | chain_to(1));
+    start(&mut chip, 2, FROM, TO, 3, COPY);
+    at(&mut chip, START + 50);
+    assert_eq!(words(&mut chip, TO, 3), [1, 2, 3]);
 }
 
 /// FIFO_LEVELS has no model.
@@ -1585,8 +1614,8 @@ fn a_cores_access_to_a_fifo_the_dma_serves_is_not_modelled() {
     );
 }
 
-/// A pacing timer whose rate the datasheet does not give has no model: Y
-/// of 0, and X greater than Y, which would request more than once a
+/// A pacing timer whose rate the datasheet does not give has no model: X
+/// greater than Y, also with Y 0, which would request more than once a
 /// cycle. A channel paced by one faults when it starts, and a timer that
 /// paces a busy channel when it is written so. One that paces none may
 /// hold anything.
@@ -1599,12 +1628,7 @@ fn a_pacing_timer_without_a_rate_is_not_modelled() {
     let mut chip = chip();
     set_up(&mut chip, 0, FROM, TO, 10, COPY);
     let ctrl = EN | treq(TREQ_TIMER0) | COPY;
-    let written = chip.write(DMA + CTRL_TRIG, Size::Word, ctrl);
-    assert_eq!(written, Err(unmodelled("a DMA pacing timer with Y 0")));
-
-    let mut chip = self::chip();
     write(&mut chip, TIMER0, timer(2, 1));
-    set_up(&mut chip, 0, FROM, TO, 10, COPY);
     let written = chip.write(DMA + CTRL_TRIG, Size::Word, ctrl);
     assert_eq!(written, Err(unmodelled("a DMA pacing timer with X greater than Y")));
 
@@ -1614,7 +1638,28 @@ fn a_pacing_timer_without_a_rate_is_not_modelled() {
     ch_write(&mut chip, 0, CTRL_TRIG, ctrl);
     write(&mut chip, TIMER1, timer(5, 0));
     let written = chip.write(DMA + TIMER0, Size::Word, timer(5, 0));
-    assert_eq!(written, Err(unmodelled("a DMA pacing timer with Y 0")));
+    assert_eq!(written, Err(unmodelled("a DMA pacing timer with X greater than Y")));
+}
+
+/// A pacing timer never requests before it is written. The first write of the
+/// channel that waits for it comes Y/X and 5 cycles after that.
+///
+/// TIMER0 resets to 0 (RP2040-datasheet build 4c5ccacb2c2f table 145). The rest
+/// the datasheet does not say. Measured on an RP2040 B1.
+#[test]
+fn a_channel_waits_for_a_pacing_timer_to_be_written() {
+    let mut chip = chip();
+    fill(&mut chip, FROM, &[1]);
+    set_up(&mut chip, 0, FROM, TO, 1, COPY);
+    ch_write(&mut chip, 0, CTRL_TRIG, EN | treq(TREQ_TIMER0) | COPY);
+    at(&mut chip, START + 100);
+    assert_ne!(ch_read(&mut chip, 0, AL1_CTRL) & BUSY, 0);
+    write(&mut chip, TIMER0, timer(1, 4));
+    let written = START + 100;
+    at(&mut chip, written + 8);
+    assert_eq!(words(&mut chip, TO, 1), [0]);
+    at(&mut chip, written + 9);
+    assert_eq!(words(&mut chip, TO, 1), [1]);
 }
 
 /// What a busy channel does when its TREQ_SEL changes, the datasheet does

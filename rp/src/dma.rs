@@ -36,7 +36,12 @@
 //! FIFO changes, as measured on an RP2040 B1. A pacing timer requests X/Y times
 //! a cycle (table 145), from the cycle TIMERn was written, and a channel counts
 //! its requests from the cycle it starts, a cycle after each. So does a channel
-//! paced by the DREQ of a PWM slice's wraps, a pulse at each wrap.
+//! paced by the DREQ of a PWM slice's wraps, a pulse at each wrap. A timer with
+//! X 0 never requests, as after reset.
+//!
+//! A channel that starts with TRANS_COUNT 0 completes without a transfer, as on
+//! an RP2040 B1: it raises its interrupt and chains. That it does so a cycle
+//! after its start is the model's choice.
 //!
 //! The sniffer is in [`sniffer`]: it sees what the channel it selects reads, if
 //! that has SNIFF_EN, as the read ends.
@@ -46,8 +51,8 @@
 //!
 //! What has no model faults: a channel paced by the DREQ of a peripheral
 //! other than a PIO block, an SPI, a UART, an I2C, the ADC and the PWM, two
-//! busy channels paced by the same DREQ, a pacing timer with Y 0 or X greater
-//! than Y, a write to DBG_CTDREQ and FIFO_LEVELS.
+//! busy channels paced by the same DREQ, a pacing timer with X greater than Y,
+//! a write to DBG_CTDREQ and FIFO_LEVELS.
 // TODO: check on hardware what DBG_CTDREQ reads for a permanent request. On an
 // RP2040 B1 it was 0 just after the trigger, and 26 after an abort.
 
@@ -189,8 +194,7 @@ const TO_DREQ: u64 = 2;
 /// The cycles by which a channel counts a timer's requests later than they are.
 const TO_COUNT: u64 = 1;
 
-/// The registers of channel `$n`, its CTRL resetting to CHAIN_TO naming
-/// itself.
+/// The registers of channel `$n`.
 macro_rules! channel {
     ($n:literal) => {
         [
@@ -208,7 +212,7 @@ macro_rules! channel {
             Modelled {
                 name: concat!("CH", $n, "_CTRL_TRIG"),
                 offset: 0x40 * $n + 0x0C,
-                reset: Some($n << 11),
+                reset: Some(0),
             },
             alias!($n, 0x10, "_AL1_CTRL"),
             alias!($n, 0x14, "_AL1_READ_ADDR"),
@@ -374,11 +378,8 @@ struct Timer {
 impl Timer {
     /// Refuse a timer whose rate the datasheet does not give: it "can
     /// only generate TREQs at a rate of 1 per sys_clk (i.e. permanent
-    /// TREQ) or less" (table 145), and X/Y with Y 0 has none.
+    /// TREQ) or less" (table 145).
     fn check(&self) -> Result<(), Refused> {
-        if self.y == 0 {
-            return Err(Refused::Unmodelled("a DMA pacing timer with Y 0"));
-        }
         if self.x > self.y {
             return Err(Refused::Unmodelled("a DMA pacing timer with X greater than Y"));
         }
@@ -389,6 +390,10 @@ impl Timer {
     /// `cycle`, as a channel counts them, [`TO_COUNT`] late: an X/Y fraction of
     /// them.
     fn requests(&self, cycle: u64) -> u64 {
+        // Y can be 0 too, as after reset.
+        if self.x == 0 {
+            return 0;
+        }
         let cycles = u128::from(cycle.saturating_sub(self.since + TO_COUNT));
         (cycles * u128::from(self.x) / u128::from(self.y)) as u64
     }
@@ -450,6 +455,12 @@ impl Channel {
             1 => Size::Half,
             _ => Size::Word,
         }
+    }
+
+    /// Whether the channel has started with no transfers to do, and is still to
+    /// complete.
+    fn is_empty(&self) -> bool {
+        self.busy && self.count == 0 && self.in_flight == 0
     }
 
     /// Whether the channel has a transfer to issue, if its pacing allows.
@@ -547,13 +558,8 @@ impl Dma {
         dreqs: [Dreq; WORD_DREQS],
         wraps: [Pulse; PWM_DREQS],
     ) -> Self {
-        let mut channels = [Channel::default(); CHANNELS];
-        for (index, channel) in channels.iter_mut().enumerate() {
-            // CHAIN_TO is the channel itself: see the description.
-            channel.ctrl = (index as u32) << 11;
-        }
         Dma {
-            channels,
+            channels: [Channel::default(); CHANNELS],
             intr: 0,
             inte: [0; 2],
             intf: [0; 2],
@@ -774,9 +780,6 @@ impl Dma {
             }
             Pacing::Timer(timer) => self.timers[timer].check()?,
         }
-        if channel.reload == 0 {
-            return Err(Refused::Unmodelled("starting a DMA channel with no transfers"));
-        }
         let channel = &mut self.channels[index];
         channel.count = channel.reload;
         channel.busy = true;
@@ -886,10 +889,25 @@ impl Dma {
         Ok(())
     }
 
-    /// The cycle at which a transfer on its way next reads or writes.
+    /// The cycle at which a transfer on its way next reads or writes, or a
+    /// channel without transfers completes.
     fn next_due(&self) -> Option<u64> {
         let read = self.issued.front().map(|issued| issued.due);
-        read.into_iter().chain(self.reading.front().map(|reading| reading.due)).min()
+        let written = self.reading.front().map(|reading| reading.due);
+        let empty = self.channels.iter().filter(|channel| channel.is_empty());
+        let completed = empty.map(|channel| channel.started + 1);
+        read.into_iter().chain(written).chain(completed).min()
+    }
+
+    /// Complete the channels that started before `cycle` with no transfers.
+    fn empty_complete(&mut self, cycle: u64) -> Result<(), Refused> {
+        for index in 0..CHANNELS {
+            let channel = &self.channels[index];
+            if channel.is_empty() && channel.started < cycle {
+                self.complete(index, cycle)?;
+            }
+        }
+        Ok(())
     }
 
     /// The read of an issued transfer is over at `cycle`: what it read is to
@@ -1156,7 +1174,8 @@ fn on_io_port(addr: u32) -> bool {
 }
 
 /// One step: the oldest transfer that is to write does, the oldest that is to
-/// read does, and the next is issued.
+/// read does, channels without transfers complete, and the next transfer is
+/// issued.
 async fn step(cx: &Cx<Bus<Dma>>) -> Result<(), &'static str> {
     let now = cx.now();
     let (reading, issued) = cx.regs(|dma| {
@@ -1200,6 +1219,8 @@ async fn step(cx: &Cx<Bus<Dma>>) -> Result<(), &'static str> {
         // The accesses can have waited for their answers. The next step comes a
         // cycle after that.
         dma.block.stepped = Some(bus.cycle);
+        dma.block.empty_complete(bus.cycle)?;
+        dma.block.request(bus.cycle);
         dma.block.issue(bus)
     })
     .map_err(unmodelled)

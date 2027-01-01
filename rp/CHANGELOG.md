@@ -51,6 +51,12 @@ What changes for users of `microsim-rp`.
   A channel paced by a FIFO writes six cycles after its trigger or after the
   FIFO makes room, and one paced by a timer a cycle later than without pacing. A
   channel still makes a transfer each cycle.
+- RP2040: CTRL of each DMA channel resets to 0, as on an RP2040 B1, so that its
+  CHAIN_TO names channel 0 and not the channel itself. Firmware that leaves it so
+  starts channel 0 when another channel completes.
+- RP2040: a DMA channel that starts with no transfers completes at once and
+  chains, and a pacing timer that was not written yet never requests, as on an
+  RP2040 B1. Both were faults.
 - RP2040: the SIO's divider has its results 8 cycles after the write of an
   operand, and not 9, so that a fixed delay of 8 cycles is enough.
 - A division by zero, the signed one of 0x80000000 by -1, an addition of more

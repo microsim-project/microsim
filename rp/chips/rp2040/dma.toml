@@ -7,7 +7,8 @@
 #
 # The SVD gives CTRL_TRIG of channel n the reset value n << 11, CHAIN_TO
 # naming the channel itself, so that it chains to nothing. Table 125, which
-# is for every channel, gives 0. The values here are the SVD's.
+# is for every channel, gives 0, and so does an RP2040 B1. The values here are
+# those.
 
 interrupts = ["IRQ_0", "IRQ_1"]
 
@@ -31,7 +32,7 @@ CH0_AL3_READ_ADDR_TRIG = { offset = 0x3C, reset = "0xXXXX_XXXX", checked = true 
 CH1_READ_ADDR = { offset = 0x40, reset = 0x0000_0000, checked = true }
 CH1_WRITE_ADDR = { offset = 0x44, reset = 0x0000_0000, checked = true }
 CH1_TRANS_COUNT = { offset = 0x48, reset = 0x0000_0000, checked = true }
-CH1_CTRL_TRIG = { offset = 0x4C, reset = 0x0000_0800, checked = true }
+CH1_CTRL_TRIG = { offset = 0x4C, reset = 0x0000_0000, checked = true }
 CH1_AL1_CTRL = { offset = 0x50, reset = "0xXXXX_XXXX", checked = true }
 CH1_AL1_READ_ADDR = { offset = 0x54, reset = "0xXXXX_XXXX", checked = true }
 CH1_AL1_WRITE_ADDR = { offset = 0x58, reset = "0xXXXX_XXXX", checked = true }
@@ -47,7 +48,7 @@ CH1_AL3_READ_ADDR_TRIG = { offset = 0x7C, reset = "0xXXXX_XXXX", checked = true 
 CH2_READ_ADDR = { offset = 0x80, reset = 0x0000_0000, checked = true }
 CH2_WRITE_ADDR = { offset = 0x84, reset = 0x0000_0000, checked = true }
 CH2_TRANS_COUNT = { offset = 0x88, reset = 0x0000_0000, checked = true }
-CH2_CTRL_TRIG = { offset = 0x8C, reset = 0x0000_1000, checked = true }
+CH2_CTRL_TRIG = { offset = 0x8C, reset = 0x0000_0000, checked = true }
 CH2_AL1_CTRL = { offset = 0x90, reset = "0xXXXX_XXXX", checked = true }
 CH2_AL1_READ_ADDR = { offset = 0x94, reset = "0xXXXX_XXXX", checked = true }
 CH2_AL1_WRITE_ADDR = { offset = 0x98, reset = "0xXXXX_XXXX", checked = true }
@@ -63,7 +64,7 @@ CH2_AL3_READ_ADDR_TRIG = { offset = 0xBC, reset = "0xXXXX_XXXX", checked = true 
 CH3_READ_ADDR = { offset = 0xC0, reset = 0x0000_0000, checked = true }
 CH3_WRITE_ADDR = { offset = 0xC4, reset = 0x0000_0000, checked = true }
 CH3_TRANS_COUNT = { offset = 0xC8, reset = 0x0000_0000, checked = true }
-CH3_CTRL_TRIG = { offset = 0xCC, reset = 0x0000_1800, checked = true }
+CH3_CTRL_TRIG = { offset = 0xCC, reset = 0x0000_0000, checked = true }
 CH3_AL1_CTRL = { offset = 0xD0, reset = "0xXXXX_XXXX", checked = true }
 CH3_AL1_READ_ADDR = { offset = 0xD4, reset = "0xXXXX_XXXX", checked = true }
 CH3_AL1_WRITE_ADDR = { offset = 0xD8, reset = "0xXXXX_XXXX", checked = true }
@@ -79,7 +80,7 @@ CH3_AL3_READ_ADDR_TRIG = { offset = 0xFC, reset = "0xXXXX_XXXX", checked = true 
 CH4_READ_ADDR = { offset = 0x100, reset = 0x0000_0000, checked = true }
 CH4_WRITE_ADDR = { offset = 0x104, reset = 0x0000_0000, checked = true }
 CH4_TRANS_COUNT = { offset = 0x108, reset = 0x0000_0000, checked = true }
-CH4_CTRL_TRIG = { offset = 0x10C, reset = 0x0000_2000, checked = true }
+CH4_CTRL_TRIG = { offset = 0x10C, reset = 0x0000_0000, checked = true }
 CH4_AL1_CTRL = { offset = 0x110, reset = "0xXXXX_XXXX", checked = true }
 CH4_AL1_READ_ADDR = { offset = 0x114, reset = "0xXXXX_XXXX", checked = true }
 CH4_AL1_WRITE_ADDR = { offset = 0x118, reset = "0xXXXX_XXXX", checked = true }
@@ -95,7 +96,7 @@ CH4_AL3_READ_ADDR_TRIG = { offset = 0x13C, reset = "0xXXXX_XXXX", checked = true
 CH5_READ_ADDR = { offset = 0x140, reset = 0x0000_0000, checked = true }
 CH5_WRITE_ADDR = { offset = 0x144, reset = 0x0000_0000, checked = true }
 CH5_TRANS_COUNT = { offset = 0x148, reset = 0x0000_0000, checked = true }
-CH5_CTRL_TRIG = { offset = 0x14C, reset = 0x0000_2800, checked = true }
+CH5_CTRL_TRIG = { offset = 0x14C, reset = 0x0000_0000, checked = true }
 CH5_AL1_CTRL = { offset = 0x150, reset = "0xXXXX_XXXX", checked = true }
 CH5_AL1_READ_ADDR = { offset = 0x154, reset = "0xXXXX_XXXX", checked = true }
 CH5_AL1_WRITE_ADDR = { offset = 0x158, reset = "0xXXXX_XXXX", checked = true }
@@ -111,7 +112,7 @@ CH5_AL3_READ_ADDR_TRIG = { offset = 0x17C, reset = "0xXXXX_XXXX", checked = true
 CH6_READ_ADDR = { offset = 0x180, reset = 0x0000_0000, checked = true }
 CH6_WRITE_ADDR = { offset = 0x184, reset = 0x0000_0000, checked = true }
 CH6_TRANS_COUNT = { offset = 0x188, reset = 0x0000_0000, checked = true }
-CH6_CTRL_TRIG = { offset = 0x18C, reset = 0x0000_3000, checked = true }
+CH6_CTRL_TRIG = { offset = 0x18C, reset = 0x0000_0000, checked = true }
 CH6_AL1_CTRL = { offset = 0x190, reset = "0xXXXX_XXXX", checked = true }
 CH6_AL1_READ_ADDR = { offset = 0x194, reset = "0xXXXX_XXXX", checked = true }
 CH6_AL1_WRITE_ADDR = { offset = 0x198, reset = "0xXXXX_XXXX", checked = true }
@@ -127,7 +128,7 @@ CH6_AL3_READ_ADDR_TRIG = { offset = 0x1BC, reset = "0xXXXX_XXXX", checked = true
 CH7_READ_ADDR = { offset = 0x1C0, reset = 0x0000_0000, checked = true }
 CH7_WRITE_ADDR = { offset = 0x1C4, reset = 0x0000_0000, checked = true }
 CH7_TRANS_COUNT = { offset = 0x1C8, reset = 0x0000_0000, checked = true }
-CH7_CTRL_TRIG = { offset = 0x1CC, reset = 0x0000_3800, checked = true }
+CH7_CTRL_TRIG = { offset = 0x1CC, reset = 0x0000_0000, checked = true }
 CH7_AL1_CTRL = { offset = 0x1D0, reset = "0xXXXX_XXXX", checked = true }
 CH7_AL1_READ_ADDR = { offset = 0x1D4, reset = "0xXXXX_XXXX", checked = true }
 CH7_AL1_WRITE_ADDR = { offset = 0x1D8, reset = "0xXXXX_XXXX", checked = true }
@@ -143,7 +144,7 @@ CH7_AL3_READ_ADDR_TRIG = { offset = 0x1FC, reset = "0xXXXX_XXXX", checked = true
 CH8_READ_ADDR = { offset = 0x200, reset = 0x0000_0000, checked = true }
 CH8_WRITE_ADDR = { offset = 0x204, reset = 0x0000_0000, checked = true }
 CH8_TRANS_COUNT = { offset = 0x208, reset = 0x0000_0000, checked = true }
-CH8_CTRL_TRIG = { offset = 0x20C, reset = 0x0000_4000, checked = true }
+CH8_CTRL_TRIG = { offset = 0x20C, reset = 0x0000_0000, checked = true }
 CH8_AL1_CTRL = { offset = 0x210, reset = "0xXXXX_XXXX", checked = true }
 CH8_AL1_READ_ADDR = { offset = 0x214, reset = "0xXXXX_XXXX", checked = true }
 CH8_AL1_WRITE_ADDR = { offset = 0x218, reset = "0xXXXX_XXXX", checked = true }
@@ -159,7 +160,7 @@ CH8_AL3_READ_ADDR_TRIG = { offset = 0x23C, reset = "0xXXXX_XXXX", checked = true
 CH9_READ_ADDR = { offset = 0x240, reset = 0x0000_0000, checked = true }
 CH9_WRITE_ADDR = { offset = 0x244, reset = 0x0000_0000, checked = true }
 CH9_TRANS_COUNT = { offset = 0x248, reset = 0x0000_0000, checked = true }
-CH9_CTRL_TRIG = { offset = 0x24C, reset = 0x0000_4800, checked = true }
+CH9_CTRL_TRIG = { offset = 0x24C, reset = 0x0000_0000, checked = true }
 CH9_AL1_CTRL = { offset = 0x250, reset = "0xXXXX_XXXX", checked = true }
 CH9_AL1_READ_ADDR = { offset = 0x254, reset = "0xXXXX_XXXX", checked = true }
 CH9_AL1_WRITE_ADDR = { offset = 0x258, reset = "0xXXXX_XXXX", checked = true }
@@ -175,7 +176,7 @@ CH9_AL3_READ_ADDR_TRIG = { offset = 0x27C, reset = "0xXXXX_XXXX", checked = true
 CH10_READ_ADDR = { offset = 0x280, reset = 0x0000_0000, checked = true }
 CH10_WRITE_ADDR = { offset = 0x284, reset = 0x0000_0000, checked = true }
 CH10_TRANS_COUNT = { offset = 0x288, reset = 0x0000_0000, checked = true }
-CH10_CTRL_TRIG = { offset = 0x28C, reset = 0x0000_5000, checked = true }
+CH10_CTRL_TRIG = { offset = 0x28C, reset = 0x0000_0000, checked = true }
 CH10_AL1_CTRL = { offset = 0x290, reset = "0xXXXX_XXXX", checked = true }
 CH10_AL1_READ_ADDR = { offset = 0x294, reset = "0xXXXX_XXXX", checked = true }
 CH10_AL1_WRITE_ADDR = { offset = 0x298, reset = "0xXXXX_XXXX", checked = true }
@@ -191,7 +192,7 @@ CH10_AL3_READ_ADDR_TRIG = { offset = 0x2BC, reset = "0xXXXX_XXXX", checked = tru
 CH11_READ_ADDR = { offset = 0x2C0, reset = 0x0000_0000, checked = true }
 CH11_WRITE_ADDR = { offset = 0x2C4, reset = 0x0000_0000, checked = true }
 CH11_TRANS_COUNT = { offset = 0x2C8, reset = 0x0000_0000, checked = true }
-CH11_CTRL_TRIG = { offset = 0x2CC, reset = 0x0000_5800, checked = true }
+CH11_CTRL_TRIG = { offset = 0x2CC, reset = 0x0000_0000, checked = true }
 CH11_AL1_CTRL = { offset = 0x2D0, reset = "0xXXXX_XXXX", checked = true }
 CH11_AL1_READ_ADDR = { offset = 0x2D4, reset = "0xXXXX_XXXX", checked = true }
 CH11_AL1_WRITE_ADDR = { offset = 0x2D8, reset = "0xXXXX_XXXX", checked = true }
