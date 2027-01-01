@@ -35,6 +35,7 @@
 
 mod adc;
 mod args;
+mod attiny1614;
 mod benchmark;
 mod boards;
 mod can;
@@ -70,6 +71,7 @@ fn benchmarks() -> Vec<Benchmark> {
         rp2350::BENCHMARKS,
         ch32v003::BENCHMARKS,
         lpc55s69::BENCHMARKS,
+        attiny1614::BENCHMARKS,
         spi::BENCHMARKS,
         i2c::BENCHMARKS,
         uart::BENCHMARKS,

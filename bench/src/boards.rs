@@ -1,7 +1,7 @@
 //! Chips with what their firmware needs around them to run.
 
 use microsim_avr::chip::{Config as AvrConfig, Standalone as Avr};
-use microsim_avr::{atmega32u4, atmega328p};
+use microsim_avr::{atmega32u4, atmega328p, attiny1614};
 use microsim_ch32::ch32v003::{self, Standalone as Ch32v003};
 use microsim_core::chip::MachineBuilder;
 use microsim_core::chip::oscillator::{Pins, crystal_add};
@@ -32,6 +32,15 @@ fn avr(config: AvrConfig, xtal: [&str; 2], elf: &[u8]) -> Avr {
     let mut mcu = Avr::new(config.skip_start_up()).unwrap();
     let ends = xtal.map(|pin| mcu.pad(pin).unwrap());
     crystal_place(&mut mcu.sim, ends, mcu.rails.gnd, Frequency::from_mhz(16));
+    mcu.load(&elf_parse(elf, EM_AVR).unwrap()).unwrap();
+    mcu
+}
+
+/// An ATtiny1614 running `elf`. Its clock is 20 MHz divided by 6, until the
+/// program changes that.
+pub fn attiny1614(elf: &[u8]) -> attiny1614::Standalone {
+    let config = attiny1614::Config::new(attiny1614::device()).params(Param::Typical);
+    let mut mcu = attiny1614::Standalone::new(config.skip_start_up()).unwrap();
     mcu.load(&elf_parse(elf, EM_AVR).unwrap()).unwrap();
     mcu
 }

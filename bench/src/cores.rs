@@ -4,8 +4,8 @@
 //!
 //! - `arith`: the arithmetic program of `firmware/arith.c`, which checks what a
 //!   compiler makes of integers, floats, copies and calls. The Hazard3 and the
-//!   STM8 run it without its floats. The QingKe, the MSP430's own CPU and the
-//!   W65C02S do not have it: `bench/firmware/build.sh` says why.
+//!   STM8 run it without its floats. The QingKe, the AVRrc, the MSP430's own
+//!   CPU and the W65C02S do not have it: `bench/firmware/build.sh` says why.
 //! - `alu`: additions, XORs and a shift between registers.
 //! - `memory`: loads and stores.
 //! - `branch`: a conditional branch that is not taken and one that is.
@@ -42,6 +42,8 @@ pub fn benchmarks() -> Vec<Benchmark> {
     [
         arm::BENCHMARKS,
         avr::BENCHMARKS,
+        avr::rc::BENCHMARKS,
+        avr::xt::BENCHMARKS,
         riscv::BENCHMARKS,
         stm8::BENCHMARKS,
         msp430::BENCHMARKS,

@@ -1,7 +1,11 @@
-//! The AVR core, as the ATmega328P has it.
+//! The AVR cores: the classic one as the ATmega328P has it, and the others in
+//! their modules.
+
+pub mod rc;
+pub mod xt;
 
 use microsim_asm::avr_asm;
-use microsim_avr::cpu::{Config, Cpu};
+use microsim_avr::cpu::{AvrCpu, Config, Cpu, InstructionSet};
 use microsim_avr::{Bus, ComponentFault, Cycles};
 use microsim_core::FindingKind;
 use microsim_loader::{EM_AVR, elf_parse};
@@ -38,14 +42,7 @@ fn kernel(elf: &[u8]) -> Run {
 }
 
 fn run(elf: &[u8], check: fn(&[u8])) -> Run {
-    let mut flash = vec![0xFF; FLASH_WORDS * 2];
-    for segment in elf_parse(elf, EM_AVR).unwrap() {
-        let start = segment.addr as usize;
-        flash[start..start + segment.data.len()].copy_from_slice(&segment.data);
-    }
-    let flash = flash.chunks(2).map(|word| u16::from_le_bytes([word[0], word[1]])).collect();
-    let mut memory = Memory { flash, data: vec![0; usize::from(RAM_END) + 1] };
-    let mut cpu = Cpu::new(Config {
+    let cpu = Cpu::new(Config {
         pc_mask: FLASH_WORDS as u32 - 1,
         sp_reset: RAM_END,
         sph: true,
@@ -57,6 +54,12 @@ fn run(elf: &[u8], check: fn(&[u8])) -> Run {
         multiply: true,
         long_jumps: true,
     });
+    cpu_run(cpu, Memory::new(elf, FLASH_WORDS, RAM_END), check)
+}
+
+/// `cpu` with `memory`, run until an instruction jumps to itself, by when the
+/// data memory passes `check`.
+fn cpu_run<I: InstructionSet>(mut cpu: AvrCpu<I>, mut memory: Memory, check: fn(&[u8])) -> Run {
     Box::new(move || {
         let mut cycles = 0;
         for _ in 0..LIMIT {
@@ -75,6 +78,19 @@ fn run(elf: &[u8], check: fn(&[u8])) -> Run {
 struct Memory {
     flash: Vec<u16>,
     data: Vec<u8>,
+}
+
+impl Memory {
+    /// The program `elf` in `flash_words` of flash, and data up to `ram_end`.
+    fn new(elf: &[u8], flash_words: usize, ram_end: u16) -> Memory {
+        let mut flash = vec![0xFF; flash_words * 2];
+        for segment in elf_parse(elf, EM_AVR).unwrap() {
+            let start = segment.addr as usize;
+            flash[start..start + segment.data.len()].copy_from_slice(&segment.data);
+        }
+        let flash = flash.chunks(2).map(|word| u16::from_le_bytes([word[0], word[1]])).collect();
+        Memory { flash, data: vec![0; usize::from(ram_end) + 1] }
+    }
 }
 
 impl Bus for Memory {

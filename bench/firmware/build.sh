@@ -1,11 +1,11 @@
 #!/bin/sh
 # Rebuild the arithmetic program for the bare machines whose crates do not have
 # it themselves. Needs riscv32-none-elf-gcc and msp430-elf-gcc, both with
-# newlib, and SDCC.
+# newlib, avr-gcc with avr-libc, and SDCC.
 #
 # The QingKe and the MSP430's own CPU have none, as GCC's libraries are not for
-# RV32E and for the MSP430X only. The W65C02S has none, as cc65 does not take
-# C99.
+# RV32E and for the MSP430X only. The AVRrc has none, as the ATtiny10 has 1 kB of
+# flash. The W65C02S has none, as cc65 does not take C99.
 set -eu
 cd "$(dirname "$0")"
 
@@ -23,6 +23,12 @@ riscv32-none-elf-gcc -march=rv32imac_zicsr_zba_zbb_zbs -mabi=ilp32 -O2 -Wall -We
 msp430-elf-gcc -mcpu=msp430x -msmall -mhwmult=none -O2 -fno-tree-ter -Wall -Wextra \
     --param=min-pagesize=0     -nostartfiles -T msp430.ld -Wl,--nmagic -Wl,--no-warn-rwx-segments \
     -DRESULTS_ADDRESS=0x0200 -o arith-msp430x.elf msp430.S "$arith"
+
+# avr-gcc does not find the library and the start-up code of the AVRxt chips in
+# the avr-libc of nixpkgs, so this names their directory.
+avr_libc="$(dirname "$(avr-gcc -mmcu=atmega328p -print-file-name=crtatmega328p.o)")/.."
+avr-gcc -mmcu=attiny1614 -B"$avr_libc/avrxmega3/" -L"$avr_libc/avrxmega3" -O2 -Wall -Wextra \
+    -o arith-avrxt.elf "$arith"
 
 # SDCC's floats do not round as the host's do. Its warning 110 is about code that
 # it optimised.
