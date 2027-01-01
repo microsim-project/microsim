@@ -148,6 +148,9 @@ pub mod dbg;
 #[doc(hidden)]
 #[cfg(feature = "stm32u5")]
 pub mod dcache;
+#[doc(hidden)]
+#[cfg(feature = "stm32u5")]
+pub mod dcmi;
 #[cfg(feature = "stm32u5")]
 pub mod dlyb;
 #[doc(hidden)]

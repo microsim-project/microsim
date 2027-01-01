@@ -6,8 +6,9 @@
 //! IWDG, the WWDG, the CRC, the CRS, the CORDIC, the FMAC, the HASH, the AES,
 //! the SAES, the PKA, the RNG, OCTOSPI1, OTFDEC1, DCACHE1, ADC1, ADC4, COMP1,
 //! DAC1, OPAMP1, the USB as a device, FDCAN1, SDMMC1, SAI1, ADF1, MDF1, the
-//! delay blocks and VREFBUF have models. The other peripherals have none, and
-//! stop the run when touched, naming the register. So does the bootloader.
+//! DCMI, the PSSI, the delay blocks and VREFBUF have models. The other
+//! peripherals have none, and stop the run when touched, naming the register.
+//! So does the bootloader.
 //!
 //! It has all the low-power modes: Sleep, Stop 0 to Stop 3, Standby and
 //! Shutdown. Its pin NRST resets it, and is low during a reset of its own (see

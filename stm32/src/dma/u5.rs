@@ -400,6 +400,8 @@ const GPDMA_REQUESTS: Requests = &[
     (83, "TIM16", "UP"),
     (84, "TIM17", "CH1"),
     (85, "TIM17", "UP"),
+    // Also the PSSI's, which drives the same signal.
+    (86, "DCMI", ""),
     (87, "AES", "IN"),
     (88, "AES", "OUT"),
     (89, "HASH", "IN"),

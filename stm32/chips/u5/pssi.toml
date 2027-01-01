@@ -2,7 +2,7 @@
 # section 42.5.
 #
 # The registers, their offsets and their reset values are taken by script from
-# the manual, and unchecked until a model uses them.
+# the manual.
 
 # Section 42.5: an 8-bit or 16-bit write to any register but PSSI_DR is a bus
 # error.

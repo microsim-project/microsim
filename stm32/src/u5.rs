@@ -15,9 +15,9 @@ use crate::memory_map::{MemoryMap, Unmodelled};
 use crate::trustzone::aware;
 use crate::{
     Constructor, Context, Description, Direction, Error, Family, Model, ModelledRegister,
-    PeripheralDescription, adc, aes, backup_sram, comp, cordic, crc, crs, dac, dbg, dcache, dlyb,
-    dma, exti, fdcan, flash, fmac, gate, gpio, gtzc, hash, hsi, i2c, icache, iwdg, lpgpio, lptim,
-    mdf, octospi, opamp, otfdec, pka, pwr, ramcfg, rcc, reset, rng, rtc, saes, sai, sdmmc,
+    PeripheralDescription, adc, aes, backup_sram, comp, cordic, crc, crs, dac, dbg, dcache, dcmi,
+    dlyb, dma, exti, fdcan, flash, fmac, gate, gpio, gtzc, hash, hsi, i2c, icache, iwdg, lpgpio,
+    lptim, mdf, octospi, opamp, otfdec, pka, pwr, ramcfg, rcc, reset, rng, rtc, saes, sai, sdmmc,
     signature, spi, syscfg, tamp, timer, usart, usb, vrefbuf, wwdg,
 };
 
@@ -129,6 +129,7 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
         "dac" => (dac::u5::add, dac::u5::REGISTERS),
         "dbgmcu" => (dbg::u5::add, dbg::u5::REGISTERS),
         "dcache" => (dcache::add, dcache::REGISTERS),
+        "dcmi" => (dcmi::add, dcmi::REGISTERS),
         "dlyb" => (dlyb::add, dlyb::REGISTERS),
         "exti" => (exti::u5::add, exti::u5::REGISTERS),
         "flash" => (flash::u5::add, flash::u5::REGISTERS),
@@ -160,6 +161,7 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
         "opamp" => (opamp::add, opamp::REGISTERS),
         "otfdec" => (otfdec::add, otfdec::REGISTERS),
         "pka" => (pka::add, pka::REGISTERS),
+        "pssi" => (dcmi::pssi::add, dcmi::pssi::REGISTERS),
         "pwr" => (pwr::u5::add, pwr::u5::REGISTERS),
         "ramcfg" => (ramcfg::add, ramcfg::REGISTERS),
         "rcc" => (rcc::u5::add, rcc::u5::REGISTERS),
@@ -189,6 +191,7 @@ fn extras(kind: &str) -> Extras {
     match kind {
         "comp" => (&[], comp::SIGNALS),
         "crs" => (&[], &[("SYNC", Direction::In)]),
+        "dcmi" => (&[], dcmi::SIGNALS),
         "fdcan" => (&[], fdcan::SIGNALS),
         "gpio" => (gpio::U5_REGISTERS, &[]),
         // SMBA is SMBus's, which the model refuses.
@@ -199,6 +202,7 @@ fn extras(kind: &str) -> Extras {
         "octospi" => (&[], octospi::SIGNALS),
         "adf" => (&[], mdf::ADF_SIGNALS),
         "mdf" => (&[], mdf::MDF_SIGNALS),
+        "pssi" => (&[], dcmi::pssi::SIGNALS),
         "sai" => (&[], sai::SIGNALS),
         "sdmmc" => (&[], sdmmc::SIGNALS),
         "rcc" => (&[], &[("MCO", Direction::Out)]),
@@ -402,6 +406,8 @@ pub struct State {
     pub sysclk_in_stop: Option<Time>,
     /// What DCACHE1 holds of the memory behind the OCTOSPI: see [`dcache`].
     pub dcache: dcache::Lines,
+    /// What the DCMI and the PSSI tell each other: see [`dcmi`].
+    pub camera: dcmi::Camera,
     /// What OTFDEC1 decrypts of that memory: see [`otfdec`].
     pub otfdec: otfdec::Regions,
     /// The key that the U5's SAES shares with its AES: see [`saes`].
@@ -435,6 +441,7 @@ impl State {
             lse_tamper: false,
             delay_blocks: dlyb::Links::default(),
             dcache: dcache::Lines::default(),
+            camera: dcmi::Camera::default(),
             otfdec: otfdec::Regions::default(),
             saes: saes::Sharing::default(),
             booster: pwr::u5::Booster::default(),

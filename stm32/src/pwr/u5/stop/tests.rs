@@ -1697,6 +1697,7 @@ mod adf;
 mod comp;
 mod crs;
 mod dac;
+mod dcmi;
 mod dma;
 mod i2c;
 mod iwdg;

@@ -664,9 +664,17 @@ impl Pins {
         }
     }
 
-    /// The route `pin` is connected through, if any.
+    /// The route `pin` is connected through, if any. Of two peripherals with
+    /// one alternate function, such as the DCMI and the PSSI of the STM32U5, it
+    /// is the one that has an output.
     fn route(&self, pin: usize, setup: Setup) -> Option<&PinRoute> {
-        self.routes.iter().find(|route| route.pin == pin && setup.selects(route))
+        let mut routes =
+            self.routes.iter().filter(|route| route.pin == pin && setup.selects(route));
+        let first = routes.next()?;
+        if first.output.is_some() || first.unknown {
+            return Some(first);
+        }
+        Some(routes.find(|route| route.output.is_some()).unwrap_or(first))
     }
 
     /// What pin `pin` should be driven with.

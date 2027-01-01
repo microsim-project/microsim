@@ -313,6 +313,11 @@ What changes for users of `microsim-stm32`.
   Stop 0 and Stop 1. MDF1SEL selects its kernel clock. ADC1 gives it its results
   with DMNGT at 10, and its break signals reach TIM1 and TIM8 with BKCMP7E
   and BK2CMP7E, which were faults.
+- STM32U545: the DCMI and the PSSI have models. The DCMI captures frames of 8 to
+  14 data lines with HSYNC and VSYNC or with embedded codes, JPEG too, and has
+  the crop window and the selection of frames, lines and bytes. The PSSI
+  receives or sends 8 or 16 bits with DE and RDY, on a pin each or on one. Both
+  have their interrupt and the request of the GPDMA.
 - STM32U545: the system memory has TS_CAL1, TS_CAL2 and VREFINT_CAL.
 - STM32U545: the backup SRAM, which takes writes with DBP set. A backup domain
   reset erases it, and Standby keeps it with PWR_BDCR1's BREN or PWR_CR1's RRSB1

@@ -1,7 +1,7 @@
 # The camera interface of the STM32U5 series. RM0456 rev 7 section 41.5.
 #
 # The registers, their offsets and their reset values are taken by script from
-# the manual, and unchecked until a model uses them.
+# the manual.
 
 # RM0456 rev 7 table 186.
 interrupts = ["global"]
