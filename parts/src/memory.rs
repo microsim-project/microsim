@@ -17,4 +17,5 @@ pub mod sd_card;
 mod serial_nor;
 mod sparse;
 pub mod w25q16jv;
+pub mod w29n01hv;
 pub mod w956x8mbya;

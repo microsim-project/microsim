@@ -27,6 +27,7 @@
 //! |              | [`memory::at27c1024`], [`memory::m27c322`]: EPROMs                      |
 //! |              | [`memory::mt45w4mw16bcgb`]: 64 Mbit pseudo-static RAM, with bursts      |
 //! |              | [`memory::mx25lm51245g`]: 512 Mbit flash on one or eight lines          |
+//! |              | [`memory::w29n01hv`]: 1 Gbit NAND flash                                 |
 //! |              | [`memory::w956x8mbya`]: 64 Mbit HyperRAM                                |
 //! |              | [`memory::sd_card`]: SD cards, on the SD bus or on SPI                  |
 //! | [`io`]       | [`io::mcp23017`], [`io::mcp23s17`], [`io::pcf8574`]: I/O expanders.     |
@@ -300,6 +301,8 @@ pub static DESCRIBED: &[&description::Description] = &[
     &memory::w25q16jv::W25Q16JV_Q,
     #[cfg(feature = "memory")]
     &memory::w25q16jv::W25Q16JV_M,
+    #[cfg(feature = "memory")]
+    &memory::w29n01hv::W29N01HV,
     #[cfg(feature = "memory")]
     &memory::w956x8mbya::W956D8MBYA,
     #[cfg(feature = "memory")]
