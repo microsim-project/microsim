@@ -142,7 +142,10 @@ fn a_fault_ends_the_run_with_its_message() {
 #[test]
 fn what_ch32fun_prints_through_the_debug_module_is_printed() {
     let firmware = "../ch32/tests/third_party/ch32fun-systick-debugprintf.elf";
-    let run = ["run", "--chip", "CH32V003F4P6", firmware, "--swio", "--for", "120ms"];
+    // The program waits 100 ms before it prints, after a power-on reset of 1 to
+    // 21 ms, which the seed decides: CH32V003DS0 V1.8 table 3-4. It prints
+    // again 500 ms later.
+    let run = ["run", "--chip", "CH32V003F4P6", firmware, "--swio", "--for", "300ms"];
     let output = microsim(&run);
     assert!(output.status.success(), "{}", stderr(&output));
     let text = String::from_utf8_lossy(&output.stdout).into_owned();
