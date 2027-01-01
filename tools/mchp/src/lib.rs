@@ -73,6 +73,18 @@ const CARBON: Methods = Methods::Chip([
     "_ZN12Model_carbon14pokeMemoryByteEjj7Segment",
 ]);
 
+/// The methods of a Carbon model with the reduced core, which is a base class
+/// of the model. Its methods have thunks that take the core.
+const CARBON_REDUCED: Methods = Methods::Core([
+    "_ZN12Model_carbon5resetE9ResetType",
+    "_ZN12Model_carbon7getCoreEj",
+    "_ZThn8_N12Model_carbon4stepEm",
+    "_ZThn8_N12Model_carbon7peekRegEiPm",
+    "_ZThn8_N12Model_carbon7pokeRegEim",
+    "_ZThn8_N12Model_carbon10readMemoryEmmPh7Segment",
+    "_ZThn8_N12Model_carbon11writeMemoryEmmPKh7Segment",
+]);
+
 const ATMEGA256: &str = "ATmega_DFP/simulator/linux64/libatmega256.so";
 
 /// The cores. The ATmega168P's and the ATtiny1614's are Verilator models and
@@ -84,7 +96,7 @@ const ATMEGA256: &str = "ATmega_DFP/simulator/linux64/libatmega256.so";
 /// The copy of the ATmega2560's in `resources` has it patched to `$ORIGIN`. The
 /// ATtiny's have not: they take the `libcarbon5.so` that the ATmega2560's has
 /// loaded, which is the same file.
-const CORES: [Core; 6] = [
+const CORES: [Core; 8] = [
     Core {
         library: "ATmega_DFP/simulator/linux64/libatmega168p.so",
         after: None,
@@ -115,17 +127,19 @@ const CORES: [Core; 6] = [
         library: "ATtiny_DFP/simulator/linux64/libattiny10.so",
         after: Some(ATMEGA256),
         devices: &["ATtiny4", "ATtiny5", "ATtiny9", "ATtiny10"],
-        // The core is a base class of the model, whose methods have thunks
-        // that take it.
-        methods: Methods::Core([
-            "_ZN12Model_carbon5resetE9ResetType",
-            "_ZN12Model_carbon7getCoreEj",
-            "_ZThn8_N12Model_carbon4stepEm",
-            "_ZThn8_N12Model_carbon7peekRegEiPm",
-            "_ZThn8_N12Model_carbon7pokeRegEim",
-            "_ZThn8_N12Model_carbon10readMemoryEmmPh7Segment",
-            "_ZThn8_N12Model_carbon11writeMemoryEmmPKh7Segment",
-        ]),
+        methods: CARBON_REDUCED,
+    },
+    Core {
+        library: "ATtiny_DFP/simulator/linux64/libattiny20.so",
+        after: Some(ATMEGA256),
+        devices: &["ATtiny20"],
+        methods: CARBON_REDUCED,
+    },
+    Core {
+        library: "ATtiny_DFP/simulator/linux64/libattiny40.so",
+        after: Some(ATMEGA256),
+        devices: &["ATtiny40"],
+        methods: CARBON_REDUCED,
     },
     Core {
         library: "ATtiny_DFP/simulator/linux64/libattinyxc.so",
@@ -315,8 +329,8 @@ fn load(core: &Core) -> Result<Functions, Error> {
 pub enum Space {
     /// Program memory, by byte address.
     Flash = 0,
-    /// The data space: the CPU registers, but on the ATtiny10 and the
-    /// ATtiny1614, the I/O registers and SRAM.
+    /// The data space: the CPU registers, but on the ATtiny10, 20, 40 and
+    /// 1614, the I/O registers and SRAM.
     Data = 1,
     Eeprom = 2,
 }
@@ -373,6 +387,16 @@ impl Model {
     /// A model of an ATtiny10, held in reset until [`Model::reset`].
     pub fn attiny10() -> Result<Model, Error> {
         Model::new("ATtiny10")
+    }
+
+    /// A model of an ATtiny20, held in reset until [`Model::reset`].
+    pub fn attiny20() -> Result<Model, Error> {
+        Model::new("ATtiny20")
+    }
+
+    /// A model of an ATtiny40, held in reset until [`Model::reset`].
+    pub fn attiny40() -> Result<Model, Error> {
+        Model::new("ATtiny40")
     }
 
     /// A model of an ATtiny1614, held in reset until [`Model::reset`].
@@ -518,7 +542,7 @@ impl Model {
         }
     }
 
-    /// The CPU registers r0 to r31. The ATtiny10's core, which has r16 to r31
+    /// The CPU registers r0 to r31. The reduced core, which has r16 to r31
     /// alone, gives those as r0 to r15 too.
     pub fn registers(&self) -> [u8; 32] {
         std::array::from_fn(|r| match &self.functions.calls {
@@ -527,7 +551,7 @@ impl Model {
         })
     }
 
-    /// Set the CPU register r`number`. The ATtiny10's core has the value only
+    /// Set the CPU register r`number`. The reduced core has the value only
     /// until its next step.
     pub fn register_poke(&mut self, number: u8, value: u8) {
         match &self.functions.calls {
