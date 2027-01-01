@@ -22,8 +22,9 @@
 //! loopback and IrDA. A core's access to a FIFO while a busy DMA channel is
 //! paced by its DREQ is a fault too, as "the user must not access a FIFO which
 //! is currently being serviced by the DMA" (section 2.5.3.2). UARTRSR, UARTILPR
-//! and the identification registers have no model. The modem status inputs read
-//! as 0 in UARTFR.
+//! and the identification registers have no model. CTS, DSR, DCD and RI read as
+//! 1 in UARTFR, as on an RP2040 B1 without a pin for CTS. That pin has no
+//! model.
 //!
 //! # Timing model
 //!
@@ -32,7 +33,10 @@
 //! `clk_peri` divided by the baud rate divisor (section 4.2.3.2.1), and
 //! ends at an edge of `clk_peri`: Baud16 is "a stream of one UARTCLK wide
 //! pulses" (section 4.2.3.2.1). The divisor is the one that the last write
-//! of UARTLCR_H latched.
+//! of UARTLCR_H latched. Baud16 runs freely from a cycle after that write. The
+//! datasheet does not say so. On an RP2040 B1 six of eight characters start
+//! when that gives, and the time that the two others were written at is not
+//! known to the cycle.
 //!
 //! The system clock can change without a UART noticing. If `clk_peri`
 //! changes or stops, what is left of a character on the line goes at the
@@ -42,9 +46,12 @@
 //! `clk_peri` runs. So is a start bit that comes then, as the receiver
 //! misses it.
 //!
-//! Transmitter: a character written while nothing is being sent starts at
-//! the first edge of `clk_peri` at or after the write. The characters
-//! behind it follow without a gap.
+//! Transmitter: a character written while nothing is being sent starts with a
+//! period of Baud16, the first that is at least three cycles after the write.
+//! On an RP2040 B1 with a divisor of 4, characters start 3 to 6 cycles after
+//! the write, which the datasheet does not give. So does one that waits as the
+//! UART is enabled, which is the model's choice. The characters behind it
+//! follow without a gap.
 //!
 //! Receiver: a start bit is the receive data going low after it was high,
 //! at the first edge of `clk_peri` at or after it does.
@@ -55,17 +62,16 @@
 //!
 //! An interrupt that is raised at an edge of `clk_peri` is requested from
 //! its next.
-// TODO: measure on hardware: the delays of the "Synchronization registers
-// and handshaking logic" between the two clocks (section 4.2.2.10), which the
-// datasheet does not give, the phase of Baud16 against a write of UARTDR
-// and against the start bit's edge (the model: both begin a period), the
-// two samples besides the middle one that the majority is taken of,
+//!
+//! That the timeout begins at the stop bit's sample, and that a read of UARTDR
+//! that leaves characters does not begin it again, is as on an RP2040 B1. So is
+//! the transmit data's high level while the UART is disabled or in reset.
+// TODO: measure on hardware: the phase of Baud16
+// against the start bit's edge (the model: that begins a period), the two
+// samples besides the middle one that the majority is taken of,
 // whether a start bit needs the data to have been high after a framing
-// error, where the 32 bits of the receive timeout begin and whether a read
-// of UARTDR begins them again, the level of the transmit data while the
-// UART is disabled or in reset (the model: high), what the receive data is
-// while no pin has the function (the model: nothing is received), and
-// what the modem status inputs read as.
+// error, and what the receive data is while no pin has the function (the
+// model: nothing is received).
 
 use std::collections::VecDeque;
 
@@ -121,6 +127,13 @@ const RXFF: u32 = 1 << 6;
 const TXFF: u32 = 1 << 5;
 const RXFE: u32 = 1 << 4;
 const BUSY: u32 = 1 << 3;
+/// RI, DCD, DSR and CTS, each "the complement" of an input that is low.
+const MODEM_LOW: u32 = 1 << 8 | 1 << 2 | 1 << 1 | 1 << 0;
+
+/// The least cycles of `clk_peri` from a character's arrival in the empty
+/// transmit FIFO to its start bit, for the "Synchronization registers and
+/// handshaking logic" between the two clocks (section 4.2.2.10).
+const TO_START: u64 = 3;
 
 // UARTLCR_H (table 453).
 const WLEN: u32 = 3 << 5;
@@ -209,8 +222,10 @@ pub(crate) const TOO_FAST: &str = "a clk_peri of more than 5/3 of clk_sys";
 /// A character on the line, and what its bits are counted with.
 #[derive(Clone, Copy)]
 struct Frame {
-    /// The cycle of `clk_peri` that it began at.
+    /// The cycle of `clk_peri` from which the periods of Baud16 are counted.
     start: u64,
+    /// How many of them had passed as it began.
+    periods: u64,
     /// The baud rate divisor, in 64ths.
     divisor: u32,
 }
@@ -231,6 +246,8 @@ pub(crate) struct Uart {
     /// The baud rate divisor that the last write of UARTLCR_H latched, in
     /// 64ths.
     divisor: u32,
+    /// The cycle of `clk_peri` from which Baud16 counts with it.
+    counted_from: u64,
     cr: u32,
     ifls: u32,
     imsc: u32,
@@ -242,6 +259,8 @@ pub(crate) struct Uart {
     fresh: u32,
     raised_at: u64,
     tx: VecDeque<u8>,
+    /// The cycle of `clk_peri` from which the UART sends what `tx` holds.
+    ready_at: u64,
     /// The received characters, with their error bits as in UARTDR.
     rx: VecDeque<u16>,
     /// The characters the DREQs last carried, TX's and RX's.
@@ -269,6 +288,7 @@ impl Uart {
             fbrd: 0,
             lcr_h: 0,
             divisor: 0,
+            counted_from: 0,
             cr: CR_RESET,
             ifls: IFLS_RESET,
             imsc: 0,
@@ -277,6 +297,7 @@ impl Uart {
             fresh: 0,
             raised_at: 0,
             tx: VecDeque::new(),
+            ready_at: 0,
             rx: VecDeque::new(),
             offered: [0; 2],
             sending: false,
@@ -386,9 +407,16 @@ impl Uart {
         }
     }
 
-    /// The character that begins on the line at this cycle.
-    fn frame(&self, cx: &BusCx) -> Frame {
-        Frame { start: cx.cycle, divisor: self.divisor }
+    /// The character that begins on the line with the first period of Baud16 at
+    /// or after the cycle `cycle`.
+    fn frame_from(&self, cycle: u64) -> Frame {
+        let cycles = cycle.saturating_sub(self.counted_from);
+        // The fewest periods that last more than `cycles` - 1.
+        let periods = match cycles {
+            0 => 0,
+            _ => (cycles - 1) * 64 / u64::from(self.divisor) + 1,
+        };
+        Frame { start: self.counted_from, periods, divisor: self.divisor }
     }
 
     /// The edge of `clk_peri` at which the next character of the transmit
@@ -396,7 +424,8 @@ impl Uart {
     fn due(&mut self, cx: &BusCx) -> Option<u64> {
         self.sending = false;
         let enabled = self.cr & (UARTEN | TXE) == UARTEN | TXE;
-        (enabled && !self.tx.is_empty()).then(|| cx.next_edge())
+        (enabled && !self.tx.is_empty())
+            .then(|| edge(self.frame_from(cx.next_edge().max(self.ready_at)), 0))
     }
 
     /// Take the next character out of the transmit FIFO, if the
@@ -413,7 +442,7 @@ impl Uart {
         }
         self.sending = true;
         self.update(cx);
-        Some((character, self.frame(cx)))
+        Some((character, self.frame_from(cx.cycle)))
     }
 
     /// Whether the receiver is enabled, and the cycle its timeout ends
@@ -431,7 +460,7 @@ impl Uart {
     /// The character whose start bit begins at this cycle.
     fn begin(&mut self, cx: &BusCx) -> Frame {
         (self.receiving, self.timeout_at) = (true, None);
-        self.frame(cx)
+        Frame { start: cx.cycle, periods: 0, divisor: self.divisor }
     }
 
     /// Take in the character `data` of `frame`, at the sample of its stop
@@ -470,14 +499,14 @@ const START_SAMPLE: u64 = 8;
 const STOP_SAMPLE: u64 = START_SAMPLE + 9 * 16;
 
 /// The cycle of `clk_peri` at or after `periods` periods of Baud16 from the
-/// start of `frame`.
+/// one that `frame` began with.
 ///
 /// Baud16 has "a frequency of 16 times the baud rate" (section
 /// 4.2.2.3), and the divisor is UARTCLK / (16 × baud rate) (section
-/// 4.2.3.2.1). Worked out from the start each time, so that a period
+/// 4.2.3.2.1). Worked out from where they count each time, so that a period
 /// that is not a whole number of cycles does not add up to an error.
 fn edge(frame: Frame, periods: u64) -> u64 {
-    frame.start + (periods * u64::from(frame.divisor)).div_ceil(64)
+    frame.start + ((frame.periods + periods) * u64::from(frame.divisor)).div_ceil(64)
 }
 
 /// Send and receive characters, for as long as the chip runs.
@@ -609,7 +638,8 @@ impl Block for Uart {
                 // transmit FIFO is empty, and the last character has been
                 // transmitted from the shift register, including the stop
                 // bits" (section 4.2.3.2.2).
-                Ok(flag(self.tx.is_empty(), TXFE)
+                Ok(MODEM_LOW
+                    | flag(self.tx.is_empty(), TXFE)
                     | flag(self.rx.len() == DEPTH, RXFF)
                     | flag(self.tx.len() == DEPTH, TXFF)
                     | flag(self.rx.is_empty(), RXFE)
@@ -643,6 +673,7 @@ impl Block for Uart {
                     return Err(Refused::Unmodelled(full));
                 }
                 if self.tx.is_empty() {
+                    self.ready_at = cx.next_edge() + TO_START;
                     self.needs_clock(cx);
                 }
                 self.tx.push_back(value as u8);
@@ -665,6 +696,9 @@ impl Block for Uart {
                     ));
                 }
                 Uart::check(self.cr, lcr_h, divisor, cx)?;
+                if divisor != self.divisor {
+                    self.counted_from = cx.next_edge() + 1;
+                }
                 (self.lcr_h, self.divisor) = (lcr_h, divisor);
             }
             UARTCR => {
@@ -674,6 +708,7 @@ impl Block for Uart {
                 self.cr = cr;
                 self.share(cx);
                 if enables {
+                    self.ready_at = cx.next_edge() + TO_START;
                     self.needs_clock(cx);
                 }
             }
@@ -719,6 +754,8 @@ impl Block for Uart {
 
 #[cfg(all(test, feature = "rp2040"))]
 mod tests {
+    use std::collections::BTreeSet;
+
     use microsim_arm::mcu::{Mcu, Standalone};
     use microsim_arm::scs::exception::IRQ0;
     use microsim_core::peripheral::Size;
@@ -749,6 +786,8 @@ mod tests {
     const TXFF: u32 = 1 << 5;
     const RXFE: u32 = 1 << 4;
     const BUSY: u32 = 1 << 3;
+    /// RI, DCD, DSR and CTS.
+    const MODEM: u32 = 0x107;
     /// UARTLCR_H for 8 bits with the FIFOs enabled: WLEN of 3 and FEN.
     const FORMAT: u32 = 0x70;
     /// UARTCR with UARTEN, TXE and RXE.
@@ -841,6 +880,14 @@ mod tests {
         later.map(|&(time, level)| (since(time).unwrap(), level)).collect()
     }
 
+    /// [`levels_from`] with the cycles counted from the first of the levels,
+    /// the start bit of the first character after `cycle`.
+    fn bits_from(chip: &Standalone, pin: &str, cycle: u64) -> Vec<(u64, Level)> {
+        let levels = levels_from(chip, pin, cycle);
+        let start = levels[0].0;
+        levels.into_iter().map(|(at, level)| (at - start, level)).collect()
+    }
+
     /// Have the host send a frame with `data`, and a stop bit that is high
     /// or not, and run to the end of the stop bit.
     fn send(chip: &mut Standalone, host: DriverId, data: u8, stop: bool) {
@@ -868,7 +915,7 @@ mod tests {
         let (mut chip, _) = chip();
         for uart in [UART0, UART1] {
             for (register, value) in [
-                (FR, TXFE | RXFE),
+                (FR, MODEM | TXFE | RXFE),
                 (IBRD, 0),
                 (FBRD, 0),
                 (LCR_H, 0),
@@ -912,7 +959,42 @@ mod tests {
             (7 * BIT, Level::Low),
             (9 * BIT, Level::High),
         ];
-        assert_eq!(levels_from(&chip, "GPIO0", start), expected);
+        assert_eq!(bits_from(&chip, "GPIO0", start), expected);
+    }
+
+    /// A character starts with a period of Baud16, which runs freely, three
+    /// cycles or more after the write.
+    ///
+    /// Section 4.2.3.2.1: Baud16 is "a stream of one UARTCLK wide pulses with
+    /// an average frequency of 16 times the desired baud rate". The datasheet
+    /// does not give the delay. On an RP2040 B1 it was 3 to 6 cycles with a
+    /// divisor of 4, as the write fell.
+    #[test]
+    fn a_character_starts_with_a_period_of_baud16() {
+        let delays = [0, 1, 2, 3, 4, 5, 6, 7].map(|later| {
+            let (mut chip, _) = enabled();
+            run(&mut chip, 40 + later);
+            let written = chip.cycles();
+            write(&mut chip, DR, 0xFF);
+            run(&mut chip, BIT);
+            (written % 4, levels_from(&chip, "GPIO0", written)[0].0)
+        });
+        let starts = delays.map(|(written, delay)| (written + delay) % 4);
+        assert_eq!(starts, [starts[0]; 8], "{delays:?}");
+        let delays: BTreeSet<_> = delays.into_iter().map(|(_, delay)| delay).collect();
+        assert_eq!(delays, BTreeSet::from([3, 4, 5, 6]));
+    }
+
+    /// CTS, DSR, DCD and RI read as 1 in UARTFR, and raise no interrupt.
+    ///
+    /// Table 449: each "is the complement of" its modem status input. What the
+    /// inputs are without a pin, the datasheet does not say. Measured on an
+    /// RP2040 B1, where UARTFR of an idle UART reads 0x197 and UARTRIS 0.
+    #[test]
+    fn the_modem_status_inputs_are_asserted() {
+        let (mut chip, _) = enabled();
+        assert_eq!(read(&mut chip, FR), 0x197);
+        assert_eq!(read(&mut chip, RIS), 0);
     }
 
     /// The divisor has a fraction of 64ths.
@@ -920,8 +1002,8 @@ mod tests {
     /// Section 4.2.3.2.1: "The baud rate divisor is a 22-bit number consisting
     /// of a 16-bit integer and a 6-bit fractional part", and the fraction is "m
     /// = integer(BRDF × 2^n + 0.5)" with n the 6 bits of UARTFBRD. A divisor of
-    /// 3 and 34/64 makes a bit of 56.5 cycles of clk_peri, which the model
-    /// rounds up to edges of clk_peri.
+    /// 3 and 34/64 makes a bit of 56.5 cycles of clk_peri, whose ends are at
+    /// edges of clk_peri.
     #[test]
     fn the_baud_rate_divisor_has_a_fraction_of_64ths() {
         let (mut chip, _) = chip();
@@ -934,11 +1016,13 @@ mod tests {
         let start = chip.cycles();
         write(&mut chip, DR, 0x00);
         run(&mut chip, 600);
-        assert_eq!(levels_from(&chip, "GPIO0", start), [(0, Level::Low), (509, Level::High)]);
+        let bits = bits_from(&chip, "GPIO0", start)[1].0;
+        assert!(bits == 508 || bits == 509, "{bits}");
         let start = chip.cycles();
         write(&mut chip, DR, 0xFF);
         run(&mut chip, 600);
-        assert_eq!(levels_from(&chip, "GPIO0", start), [(0, Level::Low), (57, Level::High)]);
+        let bit = bits_from(&chip, "GPIO0", start)[1].0;
+        assert!(bit == 56 || bit == 57, "{bit}");
     }
 
     /// A write of the divisor takes effect with the next write of UARTLCR_H.
@@ -956,12 +1040,12 @@ mod tests {
         let start = chip.cycles();
         write(&mut chip, DR, 0xFF);
         run(&mut chip, 11 * BIT);
-        assert_eq!(levels_from(&chip, "GPIO0", start), [(0, Level::Low), (BIT, Level::High)]);
+        assert_eq!(bits_from(&chip, "GPIO0", start), [(0, Level::Low), (BIT, Level::High)]);
         write(&mut chip, LCR_H, FORMAT);
         let start = chip.cycles();
         write(&mut chip, DR, 0xFF);
         run(&mut chip, 22 * BIT);
-        assert_eq!(levels_from(&chip, "GPIO0", start), [(0, Level::Low), (2 * BIT, Level::High)]);
+        assert_eq!(bits_from(&chip, "GPIO0", start), [(0, Level::Low), (2 * BIT, Level::High)]);
     }
 
     /// Characters wait in the transmit FIFO of 32 and follow each other on the
@@ -978,8 +1062,9 @@ mod tests {
     fn characters_wait_in_the_transmit_fifo_of_32() {
         let (mut chip, _) = enabled();
         let start = chip.cycles();
-        // The first is in the shift register at once.
+        // The first is in the shift register within 6 cycles.
         write(&mut chip, DR, 0xFF);
+        run(&mut chip, 6);
         assert_eq!(read(&mut chip, FR) & (TXFE | TXFF | BUSY), TXFE | BUSY);
         for _ in 0..31 {
             write(&mut chip, DR, 0xFF);
@@ -995,7 +1080,7 @@ mod tests {
         assert_eq!(read(&mut chip, FR) & (TXFE | TXFF | BUSY), TXFE);
         // Each character is a start bit of 64 cycles, 10 bits after the one
         // before.
-        let levels = levels_from(&chip, "GPIO0", start);
+        let levels = bits_from(&chip, "GPIO0", start);
         assert_eq!(levels.len(), 66);
         for (character, edges) in levels.chunks(2).enumerate() {
             let at = character as u64 * 10 * BIT;
@@ -1044,7 +1129,7 @@ mod tests {
         run(&mut chip, 30 * BIT);
         let expected =
             [(0, Level::Low), (BIT, Level::High), (8 * BIT, Level::Low), (9 * BIT, Level::High)];
-        assert_eq!(levels_from(&chip, "GPIO0", start), expected);
+        assert_eq!(bits_from(&chip, "GPIO0", start), expected);
         assert_eq!(read(&mut chip, FR) & (TXFE | BUSY), BUSY);
     }
 
@@ -1309,7 +1394,7 @@ mod tests {
         }
         run(&mut chip, 11 * BIT);
         for pin in ["GPIO4", "GPIO8", "GPIO20", "GPIO24"] {
-            let levels = levels_from(&chip, pin, start);
+            let levels = bits_from(&chip, pin, start);
             assert_eq!(levels[..2], [(0, Level::Low), (BIT, Level::High)], "{pin}");
         }
         for pin in ["GPIO0", "GPIO12", "GPIO16", "GPIO28"] {
@@ -1462,8 +1547,8 @@ mod tests {
     ///
     /// The introduction of section 4.2: "The UARTCLK is driven from clk_peri",
     /// and section 4.2.3.2.1: the divisor is UARTCLK / (16 × baud rate). At 4
-    /// MHz and a divisor of 4 a bit is 16 µs. The character begins at the first
-    /// edge of `clk_peri` after the write.
+    /// MHz and a divisor of 4 a bit is 16 µs. The character begins 3 to 6
+    /// cycles of `clk_peri` after its first edge after the write.
     #[test]
     fn the_bits_on_the_pin_are_timed_by_clk_peri() {
         let (mut chip, _) = enabled_on_the_crystal();
@@ -1472,7 +1557,8 @@ mod tests {
         chip.advance_to(written + Time::from_us(200)).unwrap();
         let changes = changes(&chip, written);
         let start = changes[0].0;
-        assert!(start - written <= Time::from_ns(250), "{start} after {written}");
+        let waited = start - written;
+        assert!(waited > Time::from_ns(750) && waited <= Time::from_ns(1750), "{waited}");
         let expected: Vec<_> = (0..10)
             .map(|bit| {
                 let level = if bit % 2 == 0 { Level::Low } else { Level::High };
@@ -1525,7 +1611,7 @@ mod tests {
         let start = chip.cycles();
         write(&mut chip, DR, 0xFF);
         run(&mut chip, 11 * BIT);
-        assert_eq!(levels_from(&chip, "GPIO0", start), [(0, Level::Low), (BIT, Level::High)]);
+        assert_eq!(bits_from(&chip, "GPIO0", start), [(0, Level::Low), (BIT, Level::High)]);
         assert_eq!(chip.chip.clock().hz(), 3_250_000);
         assert_eq!(findings(&chip), []);
     }
@@ -1671,14 +1757,14 @@ mod tests {
         chip.write(CLK_PERI_CTRL, Size::Word, 1 << 11).unwrap();
         let held = chip.cycles() - stopped;
         run(&mut chip, 11 * BIT);
-        let levels = levels_from(&chip, "GPIO0", start);
+        let levels = bits_from(&chip, "GPIO0", start);
         assert_eq!(levels, [(0, Level::Low), (BIT + held, Level::High)]);
         assert_eq!(read(&mut chip, FR) & BUSY, 0);
         assert_eq!(findings(&chip).len(), 1);
     }
 
     /// Enabling a UART without `clk_peri` is a finding. Its registers work, and
-    /// it sends once `clk_peri` runs, from its first edge.
+    /// it sends once `clk_peri` runs.
     ///
     /// The introduction of section 4.2: the registers' clock, "PCLK is driven
     /// from the system clock clk_sys".
@@ -1703,7 +1789,9 @@ mod tests {
         chip.write(CLK_PERI_CTRL, Size::Word, 1 << 11).unwrap();
         run(&mut chip, 11 * BIT);
         let levels = levels_from(&chip, "GPIO0", runs);
-        assert_eq!(levels, [(1, Level::Low), (1 + BIT, Level::High)]);
+        let start = levels[0].0;
+        assert!((4..=7).contains(&start), "{start}");
+        assert_eq!(levels, [(start, Level::Low), (start + BIT, Level::High)]);
     }
 
     /// Giving an enabled UART a character to send after `clk_peri` was stopped
@@ -1769,6 +1857,7 @@ mod tests {
     fn the_line_control_cannot_change_while_a_character_is_on_the_line() {
         let (mut chip, _) = enabled();
         write(&mut chip, DR, 0x55);
+        run(&mut chip, 6);
         write(&mut chip, IBRD, 8);
         let what = "a change of the line control or the baud rate while a character is on the line";
         assert_eq!(chip.write(UART0 + LCR_H, Size::Word, FORMAT), Err(unmodelled(what)));
@@ -1815,7 +1904,9 @@ mod tests {
         write(&mut chip, IMSC, RT);
         chip.write(0x4000_C000 + 0x2000, Size::Word, 1 << 22).unwrap();
         release(&mut chip, "UART0");
-        for (register, value) in [(FR, TXFE | RXFE), (CR, 0x300), (LCR_H, 0), (IMSC, 0), (RIS, 0)] {
+        for (register, value) in
+            [(FR, MODEM | TXFE | RXFE), (CR, 0x300), (LCR_H, 0), (IMSC, 0), (RIS, 0)]
+        {
             assert_eq!(read(&mut chip, register), value, "{register:#x}");
         }
         // The clocks can change again.
