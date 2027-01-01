@@ -9,25 +9,34 @@
 //! through MULTI_CHAN_TRIGGER.
 //!
 //! The DMA issues a transfer a cycle, from one of the channels that are
-//! ready: it reads at that cycle, and writes what it read at the next,
-//! while the next transfer reads. A read that waits for its answer, as one of
-//! the flash does on a miss in the cache, holds up every channel. The channels
-//! take turns, those with HIGH_PRIORITY first (table 125). The datasheet gives
-//! the rate, "one read access and one write access, up to 32 bits in size,
-//! every clock cycle", but not how many cycles a transfer takes from its
-//! trigger to its write. READ_ADDR and WRITE_ADDR read as the addresses of the
-//! next transfer, less one transfer while one is in flight, also where they do
-//! not increment, as erratum RP2040-E12 has it.
+//! ready. It reads a cycle later, and writes what it read three cycles after
+//! that, while the transfers after it are on their way. An access that waits
+//! for its answer, as one of the flash does on a miss in the cache, holds up
+//! every other, of any channel. The channels take turns, those with
+//! HIGH_PRIORITY first (table 125). The datasheet gives the rate, "one read
+//! access and one write access, up to 32 bits in size, every clock cycle". It
+//! does not give the four cycles from a trigger to the first write, which are
+//! as measured on an RP2040 B1, as are those from the last write of a channel
+//! to the first of the one it chains to. Which of them comes before the read is
+//! the model's choice. READ_ADDR and WRITE_ADDR read as the addresses of the
+//! next transfer, less those that are in flight, also where they do not
+//! increment, as erratum RP2040-E12 has it.
+//!
+//! After a bus error they have the addresses of the transfer that failed. On an
+//! RP2040 B1 they are off by the transfers that were in flight, and TRANS_COUNT
+//! by those that were still written.
 //!
 //! A channel issues a transfer only while its TREQ_SEL allows: always for
 //! a permanent request, and otherwise while its counter of requests is not
 //! 0, which each transfer it issues lowers by one (section 2.5.3.2). The
 //! DREQs of the PIO blocks, the SPIs, the UARTs, the I2Cs and the ADC are in
 //! [`crate::dreq`]: the counter is worked out from the words a FIFO has room for
-//! or holds. A pacing timer requests X/Y times a cycle (table 145), from the
-//! cycle TIMERn was written, and a channel counts its requests from the cycle
-//! it starts. So does a channel paced by the DREQ of a PWM slice's wraps, a
-//! pulse at each wrap.
+//! or holds. A channel issues the first transfer for them two cycles after it
+//! starts, and one for a change of a FIFO two cycles after the one in which the
+//! FIFO changes, as measured on an RP2040 B1. A pacing timer requests X/Y times
+//! a cycle (table 145), from the cycle TIMERn was written, and a channel counts
+//! its requests from the cycle it starts, a cycle after each. So does a channel
+//! paced by the DREQ of a PWM slice's wraps, a pulse at each wrap.
 //!
 //! The sniffer is in [`sniffer`]: it sees what the channel it selects reads, if
 //! that has SNIFF_EN, as the read ends.
@@ -39,16 +48,10 @@
 //! other than a PIO block, an SPI, a UART, an I2C, the ADC and the PWM, two
 //! busy channels paced by the same DREQ, a pacing timer with Y 0 or X greater
 //! than Y, a write to DBG_CTDREQ and FIFO_LEVELS.
-// TODO: check on hardware how many cycles pass from a trigger to the first
-// read and from a read to its write, whether a trigger in a cycle at which
-// the DMA has issued a transfer waits for the next, whether a channel that
-// a bus error halts is still BUSY and chains, whether a write in flight
-// when its channel is aborted chains, and what a channel started with no
-// transfers does. And for pacing: how many cycles pass from a change of a
-// FIFO to a transfer it allows, at which cycle a pacing timer first
-// requests, whether a channel counts a timer's requests while it is not
-// busy, and what DBG_CTDREQ reads for a permanent request. Recorded with
-// the other questions about the RP2040's hardware.
+// TODO: check on hardware what DBG_CTDREQ reads for a permanent request. On an
+// RP2040 B1 it was 0 just after the trigger, and 26 after an abort.
+
+use std::collections::VecDeque;
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::Cx;
@@ -175,6 +178,16 @@ fn is_tx(dreq: usize) -> bool {
 /// The most a channel's counter of requests counts to: DBG_CTDREQ has six
 /// bits (table 152), and the counter saturates (section 2.5.3.2).
 const MAX_REQUESTS: u32 = 63;
+
+/// The cycles from the issue of a transfer to its read, and from its read to
+/// its write.
+const TO_READ: u64 = 1;
+const TO_WRITE: u64 = 3;
+/// The cycles from the start of a channel to the first transfer that a DREQ of
+/// a FIFO allows.
+const TO_DREQ: u64 = 2;
+/// The cycles by which a channel counts a timer's requests later than they are.
+const TO_COUNT: u64 = 1;
 
 /// The registers of channel `$n`, its CTRL resetting to CHAIN_TO naming
 /// itself.
@@ -318,15 +331,20 @@ struct Channel {
     /// READ_ERROR and WRITE_ERROR.
     errors: u32,
     busy: bool,
-    /// Transfers issued whose write is still to come: one at most.
+    /// Transfers issued whose write is still to come.
     in_flight: u32,
+    /// Those of them whose read is still to come.
+    unread: u32,
     /// For a channel paced by a pacing timer: the requests it has counted
     /// since it started, less the transfers it has issued, as DBG_CTDREQ
     /// reads.
     requests: u32,
     /// The cycle up to which it has counted them.
     counted: u64,
-    /// The cycle a transfer of its last wrote at.
+    /// The cycle it started at.
+    started: u64,
+    /// The cycles at which a transfer of its last read and wrote.
+    read: Option<u64>,
     wrote: Option<u64>,
 }
 
@@ -368,20 +386,21 @@ impl Timer {
     }
 
     /// The requests in the cycles from [`Timer::since`] to before
-    /// `cycle`: an X/Y fraction of them.
+    /// `cycle`, as a channel counts them, [`TO_COUNT`] late: an X/Y fraction of
+    /// them.
     fn requests(&self, cycle: u64) -> u64 {
-        let cycles = u128::from(cycle - self.since);
+        let cycles = u128::from(cycle.saturating_sub(self.since + TO_COUNT));
         (cycles * u128::from(self.x) / u128::from(self.y)) as u64
     }
 
-    /// The first edge after `cycle` with a request in the cycle before it,
-    /// if it ever requests.
+    /// The first edge after `cycle` by which a channel counts another request,
+    /// if the timer ever requests.
     fn next(&self, cycle: u64) -> Option<u64> {
         if self.x == 0 {
             return None;
         }
         let product = u128::from(self.requests(cycle) + 1) * u128::from(self.y);
-        Some(self.since + product.div_ceil(u128::from(self.x)) as u64)
+        Some(self.since + TO_COUNT + product.div_ceil(u128::from(self.x)) as u64)
     }
 }
 
@@ -461,18 +480,21 @@ impl Channel {
     }
 }
 
-/// A transfer the DMA has issued.
+/// A transfer the DMA has issued, which reads at the cycle `due`.
 #[derive(Clone, Copy)]
 struct Issued {
+    due: u64,
     channel: usize,
     read: u32,
     write: u32,
     size: Size,
 }
 
-/// A transfer that has read, and is to write `value` at `addr`.
+/// A transfer that has read, and is to write `value` at `addr` at the cycle
+/// `due`.
 #[derive(Clone, Copy)]
 struct Reading {
+    due: u64,
     channel: usize,
     addr: u32,
     size: Size,
@@ -507,10 +529,12 @@ pub(crate) struct Dma {
     low_served: bool,
     /// The low priority channel served last.
     last_low: usize,
-    /// The transfer that writes at the next step.
-    reading: Option<Reading>,
-    /// The cycle of the last step, which issues a transfer and writes the
-    /// one before.
+    /// The transfers that are to read, and those that have read and are to
+    /// write, the oldest first.
+    issued: VecDeque<Issued>,
+    reading: VecDeque<Reading>,
+    /// The cycle of the last step, which issues one transfer, and has one read
+    /// and one write.
     stepped: Option<u64>,
 }
 
@@ -543,7 +567,8 @@ impl Dma {
             round: 0,
             low_served: false,
             last_low: CHANNELS - 1,
-            reading: None,
+            issued: VecDeque::new(),
+            reading: VecDeque::new(),
             stepped: None,
         }
     }
@@ -580,20 +605,23 @@ impl Dma {
     ///
     /// For a DREQ of a PIO block, an SPI, a UART or an I2C, that is the words
     /// the FIFO has room for or holds, as the DMA sees them, less the transfers
-    /// to a TX FIFO that the words do not show yet: one that is in flight, or
-    /// that writes at this edge, which they show from the next.
+    /// that the words do not show yet: those that are still to access the FIFO,
+    /// and one that does at this edge, which they show from the next.
     fn credits(&self, index: usize, bus: &BusCx) -> u32 {
         let channel = &self.channels[index];
         match channel.pacing() {
             Ok(Pacing::Permanent) => u32::MAX,
             Ok(Pacing::Timer(_) | Pacing::Wrap(_)) => channel.requests,
             Ok(Pacing::Dreq(dreq)) => {
+                if bus.cycle < channel.started + TO_DREQ {
+                    return 0;
+                }
                 let words = self.dreqs[dreq].words_before(bus.nets, bus.clock, bus.cycle);
-                let unseen = match is_tx(dreq) {
-                    true => channel.in_flight + u32::from(channel.wrote == Some(bus.cycle)),
-                    false => 0,
+                let (coming, accessed) = match is_tx(dreq) {
+                    true => (channel.in_flight, channel.wrote),
+                    false => (channel.unread, channel.read),
                 };
-                words.saturating_sub(unseen)
+                words.saturating_sub(coming + u32::from(accessed == Some(bus.cycle)))
             }
             Err(_) => 0,
         }
@@ -612,7 +640,7 @@ impl Dma {
     /// for, after the edge `bus.cycle`: a change of the words of their
     /// DREQs, and the edge their timers next request at. The next edge if
     /// a DREQ's words changed at this one, as the DMA sees that only then,
-    /// or if the channel's transfer to a TX FIFO writes at this one, which
+    /// or if the channel accesses the FIFO at this one, which
     /// [`Dma::credits`] counts from the next. A FIFO that passes the word
     /// on at once, as an I2C does, shows no change of its words.
     fn waits(&mut self, bus: &BusCx) -> (Vec<NetId>, Option<u64>) {
@@ -624,8 +652,13 @@ impl Dma {
                     let dreq = &self.dreqs[index];
                     nets.extend(dreq.nets());
                     let seen = dreq.words_before(bus.nets, bus.clock, bus.cycle);
-                    let writing = is_tx(index) && channel.wrote == Some(bus.cycle);
-                    (dreq.words(bus.nets) != seen || writing).then_some(bus.cycle + 1)
+                    let accessed = if is_tx(index) { channel.wrote } else { channel.read };
+                    let changing = dreq.words(bus.nets) != seen || accessed == Some(bus.cycle);
+                    let first = channel.started + TO_DREQ;
+                    match bus.cycle < first {
+                        true => Some(first),
+                        false => changing.then_some(bus.cycle + 1),
+                    }
                 }
                 Ok(Pacing::Timer(timer)) => self.timers[timer].next(bus.cycle),
                 // A pulse driven at this edge is seen at the next.
@@ -741,7 +774,7 @@ impl Dma {
         let channel = &mut self.channels[index];
         channel.count = channel.reload;
         channel.busy = true;
-        (channel.requests, channel.counted) = (0, cycle);
+        (channel.requests, channel.counted, channel.started) = (0, cycle, cycle);
         Ok(())
     }
 
@@ -777,10 +810,14 @@ impl Dma {
 
     /// A bus error halts the channel and raises its interrupt, IRQ_QUIET or
     /// not (table 125).
+    /// Its transfers that are in flight end with it.
     fn halt(&mut self, index: usize, error: u32) {
         let channel = &mut self.channels[index];
         channel.errors |= error;
         channel.busy = false;
+        (channel.in_flight, channel.unread) = (0, 0);
+        self.issued.retain(|issued| issued.channel != index);
+        self.reading.retain(|reading| reading.channel != index);
         self.intr |= 1 << index;
     }
 
@@ -820,9 +857,9 @@ impl Dma {
     /// Issue a transfer at the edge `bus.cycle` for the next channel that
     /// requests one: its addresses move on to the next transfer, and its
     /// counter of requests goes down by one.
-    fn issue(&mut self, bus: &BusCx) -> Result<Option<Issued>, Refused> {
+    fn issue(&mut self, bus: &BusCx) -> Result<(), Refused> {
         let requesting = self.requesting(bus);
-        let Some(index) = self.pick(requesting) else { return Ok(None) };
+        let Some(index) = self.pick(requesting) else { return Ok(()) };
         let channel = &mut self.channels[index];
         let (read, write, bytes) = (channel.read_addr, channel.write_addr, channel.bytes());
         // "READ_ADDR and WRITE_ADDR must always be aligned to the current
@@ -834,36 +871,44 @@ impl Dma {
         channel.read_addr = channel.advance(read, channel.ctrl & INCR_READ != 0, !ring_write);
         channel.write_addr = channel.advance(write, channel.ctrl & INCR_WRITE != 0, ring_write);
         channel.in_flight += 1;
+        channel.unread += 1;
         if let Ok(Pacing::Timer(_) | Pacing::Wrap(_)) = channel.pacing() {
             channel.requests -= 1;
         }
-        Ok(Some(Issued { channel: index, read, write, size: channel.size() }))
+        let (due, size) = (bus.cycle + TO_READ, channel.size());
+        self.issued.push_back(Issued { due, channel: index, read, write, size });
+        Ok(())
     }
 
-    /// The read of an issued transfer is over: what it read is to be
-    /// written at the next step, swapped if the channel has BSWAP. The
-    /// sniffer sees it so.
-    fn read_done(&mut self, issued: Issued, read: Result<u32, BusError>) -> Result<(), Refused> {
+    /// The cycle at which a transfer on its way next reads or writes.
+    fn next_due(&self) -> Option<u64> {
+        let read = self.issued.front().map(|issued| issued.due);
+        read.into_iter().chain(self.reading.front().map(|reading| reading.due)).min()
+    }
+
+    /// The read of an issued transfer is over at `cycle`: what it read is to
+    /// be written, swapped if the channel has BSWAP. The sniffer sees it so.
+    fn read_done(&mut self, issued: Issued, read: Result<u32, BusError>, cycle: u64) {
         let channel = &mut self.channels[issued.channel];
         let value = match read {
             Ok(value) => value,
             Err(_) => {
                 // The channel halts at the read that failed.
-                channel.in_flight -= 1;
-                channel.read_addr = issued.read;
+                (channel.read_addr, channel.write_addr) = (issued.read, issued.write);
                 self.halt(issued.channel, READ_ERROR);
-                return Ok(());
+                return;
             }
         };
+        channel.unread -= 1;
+        channel.read = Some(cycle);
         let sniffed = channel.ctrl & SNIFF_EN != 0;
         let swapped = channel.ctrl & BSWAP != 0;
         let (channel, addr, size) = (issued.channel, issued.write, issued.size);
         let value = if swapped { bytes_swapped(value, size) } else { value };
-        self.reading = Some(Reading { channel, addr, size, value });
+        self.reading.push_back(Reading { due: cycle + TO_WRITE, channel, addr, size, value });
         if sniffed && self.sniffer.is_on(channel) {
             self.sniffer.observe(value, size);
         }
-        Ok(())
     }
 
     /// A transfer has written at `cycle`: the last of a sequence completes
@@ -876,12 +921,12 @@ impl Dma {
     ) -> Result<(), Refused> {
         let index = reading.channel;
         let channel = &mut self.channels[index];
-        channel.in_flight -= 1;
         if written.is_err() {
             channel.write_addr = reading.addr;
             self.halt(index, WRITE_ERROR);
             return Ok(());
         }
+        channel.in_flight -= 1;
         channel.wrote = Some(cycle);
         // An abort leaves the count at 0 with the write in flight.
         channel.count = channel.count.saturating_sub(1);
@@ -1066,17 +1111,19 @@ impl Dma {
 }
 
 /// What the DMA does over time: a step at each cycle at which it has a
-/// transfer to write or one to issue that its pacing allows, and none
-/// otherwise.
+/// transfer that is to read or write, or one to issue that its pacing allows,
+/// and none otherwise.
 pub(crate) async fn run(cx: Cx<Bus<Dma>>) {
     loop {
         let (work, stepped, (nets, next)) = cx.access(|dma, bus| {
             let dma = &mut dma.block;
             dma.serve(bus);
-            if dma.reading.is_some() || dma.requesting(bus) != 0 {
+            let due = dma.next_due();
+            if due.is_some_and(|due| due <= bus.cycle) || dma.requesting(bus) != 0 {
                 return (true, dma.stepped, (Vec::new(), None));
             }
-            (false, dma.stepped, dma.waits(bus))
+            let (nets, next) = dma.waits(bus);
+            (false, dma.stepped, (nets, next.into_iter().chain(due).min()))
         });
         let now = cx.now();
         if !work {
@@ -1102,13 +1149,14 @@ fn on_io_port(addr: u32) -> bool {
     addr >> 28 == 0xD
 }
 
-/// One step: the transfer that read at the last step writes, and the next
-/// transfer is issued and reads.
+/// One step: the oldest transfer that is to write does, the oldest that is to
+/// read does, and the next is issued.
 async fn step(cx: &Cx<Bus<Dma>>) -> Result<(), &'static str> {
     let now = cx.now();
-    let reading = cx.regs(|dma| {
-        dma.block.stepped = Some(now);
-        dma.block.reading.take()
+    let (reading, issued) = cx.regs(|dma| {
+        let dma = &mut dma.block;
+        let reading = dma.reading.pop_front_if(|reading| reading.due <= now);
+        (reading, dma.issued.front().is_some_and(|issued| issued.due <= now))
     });
     if let Some(reading) = reading {
         let written = match on_io_port(reading.addr) {
@@ -1126,8 +1174,9 @@ async fn step(cx: &Cx<Bus<Dma>>) -> Result<(), &'static str> {
         })
         .map_err(unmodelled)?;
     }
-    let issued = cx.access(|dma, bus| dma.block.issue(bus));
-    if let Some(issued) = issued.map_err(unmodelled)? {
+    // The write may have failed, and halted the channel that was to read.
+    let issued = cx.regs(|dma| issued.then(|| dma.block.issued.pop_front()).flatten());
+    if let Some(issued) = issued {
         let read = match on_io_port(issued.read) {
             true => Err(BusError { addr: issued.read }),
             false => {
@@ -1136,17 +1185,18 @@ async fn step(cx: &Cx<Bus<Dma>>) -> Result<(), &'static str> {
             }
         };
         cx.access(|dma, bus| {
-            let done = dma.block.read_done(issued, read);
-            // The read can have waited for its answer, as one of the flash
-            // does. The write comes a cycle after it.
-            dma.block.stepped = Some(bus.cycle);
+            dma.block.read_done(issued, read, bus.cycle);
             dma.block.request(bus.cycle);
             dma.block.serve(bus);
-            done
-        })
-        .map_err(unmodelled)?;
+        });
     }
-    Ok(())
+    cx.access(|dma, bus| {
+        // The accesses can have waited for their answers. The next step comes a
+        // cycle after that.
+        dma.block.stepped = Some(bus.cycle);
+        dma.block.issue(bus)
+    })
+    .map_err(unmodelled)
 }
 
 /// The wait states of an access of the DMA's.

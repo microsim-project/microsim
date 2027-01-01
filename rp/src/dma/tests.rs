@@ -177,18 +177,22 @@ fn unmodelled(what: &'static str) -> Fault {
 
 /// A channel copies one word a cycle, as the DMA "can perform one read
 /// access and one write access, up to 32 bits in size, every clock cycle".
-/// A transfer reads at one cycle and writes at the next.
+/// The first writes four cycles after the trigger.
 ///
 /// RP2040-datasheet build 4c5ccacb2c2f section 2.5. The datasheet does not
-/// give the cycles from the trigger to the first read, nor from a read to
-/// its write: those are the model's.
+/// give the cycles from the trigger to the first write, which are an RP2040
+/// B1's.
 #[test]
 fn a_channel_copies_a_word_a_cycle() {
     let mut chip = chip();
     fill(&mut chip, FROM, &[1, 2, 3, 4, 5, 6, 7, 8]);
     start(&mut chip, 0, FROM, TO, 8, COPY);
-    for written in 0..=8 {
-        at(&mut chip, START + written);
+    for cycle in START..START + 4 {
+        at(&mut chip, cycle);
+        assert_eq!(ch_read(&mut chip, 0, TRANS_COUNT), 8, "{cycle}");
+    }
+    for written in 1..=8 {
+        at(&mut chip, START + 3 + written);
         assert_eq!(ch_read(&mut chip, 0, TRANS_COUNT), 8 - written as u32, "{written}");
     }
     assert_eq!(words(&mut chip, TO, 9), [1, 2, 3, 4, 5, 6, 7, 8, 0]);
@@ -218,9 +222,10 @@ fn a_channel_waits_for_the_apb() {
         }
         ends
     };
-    assert_eq!(cycles(FROM, TO), [1, 2, 3, 4]);
-    assert_eq!(cycles(FROM, WDSEL), [4, 8, 12, 16]);
-    assert_eq!(cycles(WDSEL, TO), [3, 6, 9, 12]);
+    assert_eq!(cycles(FROM, TO), [4, 5, 6, 7]);
+    assert_eq!(cycles(FROM, WDSEL), [7, 11, 15, 19]);
+    // A write waits for the read of a later transfer, and the last for none.
+    assert_eq!(cycles(WDSEL, TO), [7, 10, 13, 15]);
 }
 
 /// BUSY "goes high when the channel starts a new transfer sequence, and
@@ -233,15 +238,15 @@ fn a_channel_is_busy_until_its_last_transfer_has_written() {
     assert_eq!(ch_read(&mut chip, 0, AL1_CTRL) & BUSY, 0);
     start(&mut chip, 0, FROM, TO, 3, COPY);
     assert_ne!(ch_read(&mut chip, 0, AL1_CTRL) & BUSY, 0);
-    at(&mut chip, START + 2);
+    at(&mut chip, START + 5);
     assert_ne!(ch_read(&mut chip, 0, AL1_CTRL) & BUSY, 0);
-    at(&mut chip, START + 3);
+    at(&mut chip, START + 6);
     assert_eq!(ch_read(&mut chip, 0, AL1_CTRL) & BUSY, 0);
 }
 
 /// READ_ADDR and WRITE_ADDR are "the next address to be read" and
 /// written, and TRANS_COUNT "the number of transfers remaining". They read
-/// less a transfer that has read and not written: erratum RP2040-E12 says
+/// less the transfers that are in flight: erratum RP2040-E12 says
 /// the value "is adjusted downward by the number of in-flight transfers".
 ///
 /// RP2040-datasheet build 4c5ccacb2c2f tables 122 to 124 and appendix
@@ -250,18 +255,18 @@ fn a_channel_is_busy_until_its_last_transfer_has_written() {
 fn the_registers_of_a_running_channel_show_its_progress() {
     let mut chip = chip();
     start(&mut chip, 0, FROM, TO, 4, COPY);
-    at(&mut chip, START + 2);
-    // Two transfers have written, and the third has read.
+    at(&mut chip, START + 5);
+    // Two transfers have written, and the others are in flight.
     assert_eq!(ch_read(&mut chip, 0, READ_ADDR), FROM + 8);
     assert_eq!(ch_read(&mut chip, 0, WRITE_ADDR), TO + 8);
     assert_eq!(ch_read(&mut chip, 0, TRANS_COUNT), 2);
-    at(&mut chip, START + 4);
+    at(&mut chip, START + 7);
     assert_eq!(ch_read(&mut chip, 0, READ_ADDR), FROM + 16);
     assert_eq!(ch_read(&mut chip, 0, WRITE_ADDR), TO + 16);
 }
 
-/// Where an address does not increment, it still reads less a transfer
-/// while one is in flight: erratum RP2040-E12, "This logic does not take
+/// Where an address does not increment, it still reads less the transfers
+/// that are in flight: erratum RP2040-E12, "This logic does not take
 /// into account that READ_ADDR and WRITE_ADDR do not increment linearly
 /// for some transfer modes".
 ///
@@ -270,10 +275,10 @@ fn the_registers_of_a_running_channel_show_its_progress() {
 fn an_address_that_does_not_increment_reads_wrong_while_a_transfer_is_in_flight() {
     let mut chip = chip();
     start(&mut chip, 0, FROM, TO, 4, SIZE_WORD);
-    at(&mut chip, START + 2);
-    assert_eq!(ch_read(&mut chip, 0, READ_ADDR), FROM - 4);
-    assert_eq!(ch_read(&mut chip, 0, WRITE_ADDR), TO - 4);
-    at(&mut chip, START + 4);
+    at(&mut chip, START + 5);
+    assert_eq!(ch_read(&mut chip, 0, READ_ADDR), FROM - 8);
+    assert_eq!(ch_read(&mut chip, 0, WRITE_ADDR), TO - 8);
+    at(&mut chip, START + 7);
     assert_eq!(ch_read(&mut chip, 0, READ_ADDR), FROM);
 }
 
@@ -287,11 +292,11 @@ fn an_address_increments_only_if_the_channel_says_so() {
     let mut chip = chip();
     fill(&mut chip, FROM, &[1, 2, 3]);
     start(&mut chip, 0, FROM, TO, 3, SIZE_WORD | INCR_READ);
-    at(&mut chip, START + 3);
+    at(&mut chip, START + 6);
     assert_eq!(words(&mut chip, TO, 2), [3, 0], "each read wrote the same word");
-    at(&mut chip, START + 5);
-    start(&mut chip, 1, FROM, TO + 0x10, 3, SIZE_WORD | INCR_WRITE);
     at(&mut chip, START + 8);
+    start(&mut chip, 1, FROM, TO + 0x10, 3, SIZE_WORD | INCR_WRITE);
+    at(&mut chip, START + 14);
     assert_eq!(words(&mut chip, TO + 0x10, 4), [1, 1, 1, 0], "each write read the same word");
 }
 
@@ -306,7 +311,7 @@ fn bytes_and_halfwords_move_the_addresses_by_their_size() {
     fill(&mut chip, FROM, &[0x4433_2211, 0x8877_6655]);
     start(&mut chip, 0, FROM, TO, 3, SIZE_BYTE | INCR_READ | INCR_WRITE);
     start(&mut chip, 1, FROM, TO + 0x10, 3, SIZE_HALFWORD | INCR_READ | INCR_WRITE);
-    at(&mut chip, START + 7);
+    at(&mut chip, START + 10);
     assert_eq!(words(&mut chip, TO, 1), [0x0033_2211]);
     assert_eq!(words(&mut chip, TO + 0x10, 2), [0x4433_2211, 0x6655]);
     assert_eq!(ch_read(&mut chip, 0, READ_ADDR), FROM + 3);
@@ -325,7 +330,7 @@ fn bswap_reverses_the_bytes_of_each_transfer() {
     start(&mut chip, 0, FROM, TO, 1, COPY | BSWAP);
     start(&mut chip, 1, FROM, TO + 4, 2, SIZE_HALFWORD | INCR_READ | INCR_WRITE | BSWAP);
     start(&mut chip, 2, FROM, TO + 8, 1, SIZE_BYTE | BSWAP);
-    at(&mut chip, START + 5);
+    at(&mut chip, START + 8);
     assert_eq!(words(&mut chip, TO, 3), [0x1122_3344, 0x3344_1122, 0x11]);
 }
 
@@ -339,12 +344,12 @@ fn a_ring_wraps_an_address_on_its_boundary() {
     fill(&mut chip, FROM, &[1, 2, 3, 4]);
     // An 8-byte ring of the read address: 1, 2, 1, 2, 1.
     start(&mut chip, 0, FROM, TO, 5, COPY | ring(3));
-    at(&mut chip, START + 5);
+    at(&mut chip, START + 8);
     assert_eq!(words(&mut chip, TO, 6), [1, 2, 1, 2, 1, 0]);
     // An 8-byte ring of the write address: 4 words onto 2.
-    at(&mut chip, START + 8);
+    at(&mut chip, START + 11);
     start(&mut chip, 1, FROM, TO + 0x20, 4, COPY | ring(3) | RING_SEL);
-    at(&mut chip, START + 12);
+    at(&mut chip, START + 18);
     assert_eq!(words(&mut chip, TO + 0x20, 3), [3, 4, 0]);
     assert_eq!(ch_read(&mut chip, 1, WRITE_ADDR), TO + 0x20);
 }
@@ -360,7 +365,7 @@ fn a_channel_writes_the_registers_of_a_peripheral() {
     let mut chip = chip();
     fill(&mut chip, FROM, &[0x1234_5678, 0x9ABC_DEF0]);
     start(&mut chip, 0, FROM, DMA + CHANNEL * 5 + READ_ADDR, 2, COPY);
-    at(&mut chip, START + 2);
+    at(&mut chip, START + 5);
     assert_eq!(ch_read(&mut chip, 5, READ_ADDR), 0x1234_5678);
     assert_eq!(ch_read(&mut chip, 5, WRITE_ADDR), 0x9ABC_DEF0);
 }
@@ -431,9 +436,9 @@ fn trans_count_sets_the_length_of_the_next_sequence() {
     start(&mut chip, 0, FROM, TO, 4, COPY);
     ch_write(&mut chip, 0, TRANS_COUNT, 2);
     assert_eq!(read(&mut chip, CH0_DBG_TCR), 2);
-    at(&mut chip, START + 1);
-    assert_eq!(ch_read(&mut chip, 0, TRANS_COUNT), 3, "the sequence in progress goes on");
     at(&mut chip, START + 4);
+    assert_eq!(ch_read(&mut chip, 0, TRANS_COUNT), 3, "the sequence in progress goes on");
+    at(&mut chip, START + 7);
     assert_eq!(ch_read(&mut chip, 0, AL1_CTRL) & BUSY, 0);
     ch_write(&mut chip, 0, AL3_READ_ADDR_TRIG, FROM);
     assert_eq!(ch_read(&mut chip, 0, TRANS_COUNT), 2, "the next is as long as written");
@@ -450,7 +455,7 @@ fn a_trigger_at_trans_count_starts_a_sequence_of_the_value_written() {
     set_up(&mut chip, 0, FROM, TO, 9, COPY);
     ch_write(&mut chip, 0, AL1_TRANS_COUNT_TRIG, 3);
     assert_eq!(ch_read(&mut chip, 0, TRANS_COUNT), 3);
-    at(&mut chip, START + 3);
+    at(&mut chip, START + 6);
     assert_eq!(ch_read(&mut chip, 0, AL1_CTRL) & BUSY, 0);
 }
 
@@ -471,10 +476,10 @@ fn a_trigger_does_not_start_a_disabled_or_running_channel() {
     assert_eq!(ch_read(&mut chip, 0, AL1_CTRL) & BUSY, 0, "disabled before");
 
     ch_write(&mut chip, 0, CTRL_TRIG, EN | PERMANENT | COPY);
-    at(&mut chip, START + 2);
+    at(&mut chip, START + 5);
     ch_write(&mut chip, 0, AL1_TRANS_COUNT_TRIG, 4);
     assert_eq!(ch_read(&mut chip, 0, TRANS_COUNT), 2, "the count is not reloaded");
-    at(&mut chip, START + 4);
+    at(&mut chip, START + 7);
     assert_eq!(ch_read(&mut chip, 0, AL1_CTRL) & BUSY, 0);
 }
 
@@ -515,7 +520,8 @@ fn a_null_trigger_starts_nothing_and_raises_the_interrupt_of_a_quiet_channel() {
 
 /// "When a channel completes, it can name a different channel to
 /// immediately be triggered", which starts the sequence its TRANS_COUNT
-/// was last written with.
+/// was last written with. The other's first write comes four cycles after the
+/// last of the first, as on an RP2040 B1.
 ///
 /// RP2040-datasheet build 4c5ccacb2c2f section 2.5.2.2.
 #[test]
@@ -528,9 +534,13 @@ fn a_channel_that_completes_starts_the_channel_chain_to_names() {
     ch_write(&mut chip, 2, WRITE_ADDR, TO);
     ch_write(&mut chip, 2, TRANS_COUNT, 2);
     ch_write(&mut chip, 2, CTRL_TRIG, EN | PERMANENT | COPY | chain_to(7));
-    at(&mut chip, START + 2);
+    at(&mut chip, START + 5);
     assert_ne!(ch_read(&mut chip, 7, AL1_CTRL) & BUSY, 0, "started as 2 completed");
-    at(&mut chip, START + 4);
+    at(&mut chip, START + 8);
+    assert_eq!(ch_read(&mut chip, 7, TRANS_COUNT), 2);
+    at(&mut chip, START + 9);
+    assert_eq!(ch_read(&mut chip, 7, TRANS_COUNT), 1);
+    at(&mut chip, START + 10);
     assert_eq!(words(&mut chip, TO, 4), [1, 2, 3, 4]);
     assert_eq!(ch_read(&mut chip, 7, AL1_CTRL) & BUSY, 0);
 }
@@ -549,7 +559,7 @@ fn a_channel_that_chains_to_itself_chains_to_nothing() {
     ch_write(&mut chip, 3, TRANS_COUNT, 1);
     let ctrl = ch_read(&mut chip, 3, AL1_CTRL) | EN | PERMANENT | COPY;
     ch_write(&mut chip, 3, CTRL_TRIG, ctrl);
-    at(&mut chip, START + 4);
+    at(&mut chip, START + 7);
     assert_eq!(ch_read(&mut chip, 3, AL1_CTRL) & BUSY, 0);
     assert_eq!(ch_read(&mut chip, 3, TRANS_COUNT), 0);
 }
@@ -596,7 +606,7 @@ fn channels_that_run_at_once_take_turns() {
         set_up(&mut chip, channel, FROM, TO + 0x100 * channel, 4, COPY);
     }
     write(&mut chip, MULTI_CHAN_TRIGGER, 0b111);
-    at(&mut chip, START + 6);
+    at(&mut chip, START + 9);
     let counts = [0, 1, 2].map(|channel| ch_read(&mut chip, channel, TRANS_COUNT));
     assert_eq!(counts, [2, 2, 2]);
 }
@@ -615,7 +625,7 @@ fn high_priority_channels_go_first_in_each_round() {
         set_up(&mut chip, channel, FROM, TO + 0x100 * channel, 4, COPY | priority);
     }
     write(&mut chip, MULTI_CHAN_TRIGGER, 0b1111);
-    at(&mut chip, START + 6);
+    at(&mut chip, START + 9);
     let counts = [0, 1, 2, 3].map(|channel| ch_read(&mut chip, channel, TRANS_COUNT));
     assert_eq!(counts, [3, 2, 2, 3]);
 }
@@ -633,11 +643,11 @@ fn clearing_en_pauses_a_channel() {
     at(&mut chip, START + 2);
     ch_write(&mut chip, 0, AL1_CTRL, PERMANENT | COPY);
     at(&mut chip, START + 10);
-    // The transfer that had read at START + 2 wrote at START + 3.
+    // The transfers issued at START, START + 1 and START + 2 have written.
     assert_eq!(ch_read(&mut chip, 0, TRANS_COUNT), 3);
     assert_ne!(ch_read(&mut chip, 0, AL1_CTRL) & BUSY, 0);
     ch_write(&mut chip, 0, AL1_CTRL, EN | PERMANENT | COPY);
-    at(&mut chip, START + 13);
+    at(&mut chip, START + 16);
     assert_eq!(ch_read(&mut chip, 0, AL1_CTRL) & BUSY, 0);
     assert_eq!(ch_read(&mut chip, 0, WRITE_ADDR), TO + 24);
 }
@@ -654,7 +664,7 @@ fn chan_abort_ends_a_paused_channels_sequence() {
     let mut chip = chip();
     start(&mut chip, 0, FROM, TO, 6, COPY);
     ch_write(&mut chip, 0, AL1_CTRL, PERMANENT | COPY);
-    at(&mut chip, START + 4);
+    at(&mut chip, START + 7);
     write(&mut chip, CHAN_ABORT, 1);
     assert_eq!(read(&mut chip, CHAN_ABORT), 0);
     assert_eq!(ch_read(&mut chip, 0, TRANS_COUNT), 0);
@@ -662,20 +672,20 @@ fn chan_abort_ends_a_paused_channels_sequence() {
     assert_eq!(read(&mut chip, INTR), 0);
 }
 
-/// A transfer in flight when its channel is aborted "cannot be revoked":
-/// the channel stays BUSY until it has written, and then completes as
+/// The transfers in flight when their channel is aborted "cannot be revoked":
+/// the channel stays BUSY until they have written, and then completes as
 /// normal, raising its interrupt, as erratum RP2040-E13 has it.
 ///
 /// RP2040-datasheet build 4c5ccacb2c2f section 2.5.5.3 and appendix B.3.2.
 #[test]
-fn an_aborted_channel_completes_with_its_transfer_in_flight() {
+fn an_aborted_channel_completes_with_its_transfers_in_flight() {
     let mut chip = chip();
     fill(&mut chip, FROM, &[1, 2, 3, 4]);
     start(&mut chip, 0, FROM, TO, 4, COPY);
     at(&mut chip, START + 1);
     write(&mut chip, CHAN_ABORT, 1);
     assert_ne!(ch_read(&mut chip, 0, AL1_CTRL) & BUSY, 0);
-    at(&mut chip, START + 2);
+    at(&mut chip, START + 5);
     assert_eq!(ch_read(&mut chip, 0, AL1_CTRL) & BUSY, 0);
     assert_eq!(read(&mut chip, INTR), 1);
     assert_eq!(words(&mut chip, TO, 3), [1, 2, 0]);
@@ -686,7 +696,8 @@ fn an_aborted_channel_completes_with_its_transfer_in_flight() {
 /// An address that nothing has is a bus error. The channel "halts when it
 /// encounters any bus error, and always raises its channel IRQ flag":
 /// READ_ERROR for a read, WRITE_ERROR for a write, and AHB_ERROR for
-/// either. The address register shows where.
+/// either. The address register shows where. On an RP2040 B1 it is off by the
+/// transfers that were in flight, which the model is not.
 ///
 /// RP2040-datasheet build 4c5ccacb2c2f table 125, AHB_ERROR, READ_ERROR
 /// and WRITE_ERROR.
@@ -696,7 +707,7 @@ fn a_bus_error_halts_the_channel_with_its_interrupt() {
     let mut chip = chip();
     start(&mut chip, 0, NOWHERE, TO, 4, COPY | IRQ_QUIET);
     start(&mut chip, 1, FROM, NOWHERE, 4, COPY | IRQ_QUIET);
-    at(&mut chip, START + 4);
+    at(&mut chip, START + 7);
     assert_eq!(ch_read(&mut chip, 0, AL1_CTRL) & !0xFF_FFFF, AHB_ERROR | READ_ERROR);
     assert_eq!(ch_read(&mut chip, 1, AL1_CTRL) & !0xFF_FFFF, AHB_ERROR | WRITE_ERROR);
     assert_eq!(ch_read(&mut chip, 0, READ_ADDR), NOWHERE);
@@ -721,7 +732,7 @@ fn an_access_to_the_sio_is_a_bus_error() {
     fill(&mut chip, FROM, &[1]);
     start(&mut chip, 0, SPINLOCK0, TO, 1, COPY);
     start(&mut chip, 1, FROM, GPIO_OUT, 1, COPY);
-    at(&mut chip, START + 4);
+    at(&mut chip, START + 7);
     assert_eq!(ch_read(&mut chip, 0, AL1_CTRL) & !0xFF_FFFF, AHB_ERROR | READ_ERROR);
     assert_eq!(ch_read(&mut chip, 1, AL1_CTRL) & !0xFF_FFFF, AHB_ERROR | WRITE_ERROR);
     assert_eq!(chip.read(SPINLOCK_ST, Size::Word), Ok(0), "not claimed");
@@ -780,7 +791,7 @@ fn a_channel_raises_its_interrupt_when_it_completes() {
     start(&mut chip, 2, FROM, TO, 1, COPY | IRQ_QUIET);
     write(&mut chip, INTE0, 1 << 1);
     write(&mut chip, INTE1, 1 << 0 | 1 << 1);
-    at(&mut chip, START + 4);
+    at(&mut chip, START + 7);
     assert_eq!(read(&mut chip, INTR), 0b011);
     assert_eq!(read(&mut chip, INTS0), 0b010);
     assert_eq!(read(&mut chip, INTS1), 0b011);
@@ -836,10 +847,10 @@ fn the_dma_requests_interrupts_11_and_12() {
     start(&mut chip, 0, FROM, TO, 2, COPY);
     write(&mut chip, INTE0, 1);
     write(&mut chip, INTE1, 1);
-    at(&mut chip, START + 2);
+    at(&mut chip, START + 5);
     let lines = |cycle| chip.chip.io.interrupts(cycle).low();
-    assert_eq!((lines(START + 2), lines(START + 3)), (0, 1 << 11 | 1 << 12));
-    at(&mut chip, START + 6);
+    assert_eq!((lines(START + 5), lines(START + 6)), (0, 1 << 11 | 1 << 12));
+    at(&mut chip, START + 9);
     let pending: Vec<u32> = (0..26).filter(|&n| chip.cpu.scs.is_pending(IRQ0 + n)).collect();
     assert_eq!(pending, [11, 12]);
 }
@@ -912,7 +923,7 @@ fn a_chained_channel_that_is_paced_by_another_peripheral_stops_the_run() {
     ch_write(&mut chip, 1, AL1_CTRL, EN | treq(DREQ_XIP_STREAM) | COPY);
     set_up(&mut chip, 0, FROM, TO, 1, COPY);
     ch_write(&mut chip, 0, CTRL_TRIG, EN | PERMANENT | COPY | chain_to(1));
-    let stopped = chip.advance_to(chip.time_of_cycle(START + 4));
+    let stopped = chip.advance_to(chip.time_of_cycle(START + 6));
     assert_eq!(stopped, Err(unmodelled("a DMA channel paced by DREQ_XIP_STREAM")));
 }
 
@@ -933,7 +944,7 @@ fn data_size_3_is_not_modelled() {
 fn an_unaligned_transfer_is_not_modelled() {
     let mut chip = chip();
     start(&mut chip, 0, FROM + 2, TO, 1, COPY);
-    let stopped = chip.advance_to(chip.time_of_cycle(START + 2));
+    let stopped = chip.advance_to(chip.time_of_cycle(START + 5));
     assert_eq!(stopped, Err(unmodelled("a DMA transfer at an unaligned address")));
 }
 
@@ -989,7 +1000,7 @@ fn sniffed(chip: &mut Standalone, count: u32, ctrl: u32, seed: u32, sniff: u32) 
     write(chip, SNIFF_CTRL, SNIFFER_EN | dmach(0) | sniff);
     start(chip, 0, DATA, TO, count, INCR_READ | INCR_WRITE | SNIFF_EN | ctrl);
     // A cycle more, as the channel before can have written at this one.
-    let done = chip.cycles() + u64::from(count) + 1;
+    let done = chip.cycles() + u64::from(count) + 4;
     at(chip, done);
     assert_eq!(ch_read(chip, 0, TRANS_COUNT), 0);
     read(chip, SNIFF_DATA)
@@ -1222,8 +1233,8 @@ fn a_reserved_setting_of_the_sniffer_is_not_modelled() {
 /// produces TREQ assertions at a rate set by ((X/Y) * sys_clk)". Section
 /// 2.5.3.2: a request counts at the cycle after it, and "the counter is
 /// decremented when the transfer is issued". The datasheet does not say
-/// when the first request comes: in the model, Y/X cycles after the write
-/// of TIMERn, in the cycle before.
+/// when the first request comes. On an RP2040 B1 the first write is Y/X + 5
+/// cycles after the write of TIMERn.
 #[test]
 fn a_pacing_timer_paces_a_channel_at_x_over_y_transfers_a_cycle() {
     let mut chip = chip();
@@ -1231,11 +1242,9 @@ fn a_pacing_timer_paces_a_channel_at_x_over_y_transfers_a_cycle() {
     fill(&mut chip, FROM, &[1, 2, 3, 4]);
     set_up(&mut chip, 0, FROM, TO, 4, COPY);
     ch_write(&mut chip, 0, CTRL_TRIG, EN | treq(TREQ_TIMER0) | chain_to(0) | COPY);
-    // A request in the cycles before START + 4, START + 8 and so on: each
-    // transfer reads at that edge and writes at the next.
-    for cycle in START..START + 18 {
+    for cycle in START..START + 23 {
         at(&mut chip, cycle);
-        let written = ((cycle - START).saturating_sub(1) / 4).min(4) as u32;
+        let written = ((cycle - START).saturating_sub(5) / 4).min(4) as u32;
         assert_eq!(ch_read(&mut chip, 0, TRANS_COUNT), 4 - written, "{cycle}");
     }
     assert_eq!(words(&mut chip, TO, 5), [1, 2, 3, 4, 0]);
@@ -1252,9 +1261,9 @@ fn a_pacing_timer_of_x_equal_to_y_requests_every_cycle() {
     write(&mut chip, TIMER1, timer(3, 3));
     set_up(&mut chip, 0, FROM, TO, 8, COPY);
     ch_write(&mut chip, 0, CTRL_TRIG, EN | treq(TREQ_TIMER1) | chain_to(0) | COPY);
-    at(&mut chip, START + 2);
+    at(&mut chip, START + 6);
     assert_eq!(ch_read(&mut chip, 0, TRANS_COUNT), 7);
-    at(&mut chip, START + 9);
+    at(&mut chip, START + 13);
     assert_eq!(ch_read(&mut chip, 0, TRANS_COUNT), 0);
 }
 
@@ -1279,8 +1288,8 @@ fn timern_holds_x_and_y() {
 /// RP2040-datasheet build 4c5ccacb2c2f section 2.5.3.2: "Each 1-clock
 /// pulse on the dreq signal will increment this counter (saturating)".
 /// Table 152: DBG_CTDREQ has six bits. The datasheet does not say whether
-/// a channel counts while it is not busy: in the model it counts from the
-/// cycle it starts.
+/// a channel counts while it is not busy. On an RP2040 B1 it does not. It
+/// counts from the cycle it starts, a cycle after each request.
 #[test]
 fn a_channel_counts_the_requests_it_has_not_served_up_to_63() {
     let mut chip = chip();
@@ -1289,7 +1298,7 @@ fn a_channel_counts_the_requests_it_has_not_served_up_to_63() {
     ch_write(&mut chip, 0, CTRL_TRIG, EN | treq(TREQ_TIMER0) | chain_to(0) | COPY);
     ch_write(&mut chip, 0, AL1_CTRL, treq(TREQ_TIMER0) | chain_to(0) | COPY);
     assert_eq!(read(&mut chip, CH0_DBG_CTDREQ), 0);
-    at(&mut chip, START + 10);
+    at(&mut chip, START + 11);
     assert_eq!(read(&mut chip, CH0_DBG_CTDREQ), 10);
     assert_eq!(ch_read(&mut chip, 0, TRANS_COUNT), 100, "paused");
     at(&mut chip, START + 100);
@@ -1353,7 +1362,9 @@ fn channels_paced_by_a_pio_blocks_dreqs_neither_overfill_nor_underrun_its_fifos(
 ///
 /// RP2040-datasheet build 4c5ccacb2c2f section 2.5.3.2: the scheme
 /// "enables full bus throughput (1 word per clock) through an 8-deep
-/// peripheral FIFO with no possibility of overflow or underflow".
+/// peripheral FIFO with no possibility of overflow or underflow". The first
+/// write comes six cycles after the trigger on an RP2040 B1, two more than
+/// without pacing.
 #[test]
 fn a_channel_paced_by_a_dreq_moves_a_word_a_cycle() {
     let mut chip = chip();
@@ -1361,7 +1372,7 @@ fn a_channel_paced_by_a_dreq_moves_a_word_a_cycle() {
     set_up(&mut chip, 0, FROM, PIO0 + TXF0, 10, SIZE_WORD | INCR_READ);
     let ctrl = EN | treq(DREQ_PIO0_TX0) | chain_to(0) | SIZE_WORD | INCR_READ;
     ch_write(&mut chip, 0, CTRL_TRIG, ctrl);
-    for (cycle, count) in (START + 1..).zip([9, 8, 7, 6, 6, 6]) {
+    for (cycle, count) in (START + 5..).zip([10, 9, 8, 7, 6, 6, 6]) {
         at(&mut chip, cycle);
         assert_eq!(ch_read(&mut chip, 0, TRANS_COUNT), count, "{cycle}");
     }
@@ -1378,16 +1389,14 @@ fn a_channel_paced_by_a_dreq_moves_a_word_a_cycle() {
     set_up(&mut chip, 0, PIO0 + RXF0, TO, 10, SIZE_WORD | INCR_WRITE);
     let ctrl = EN | treq(DREQ_PIO0_RX0) | chain_to(0) | SIZE_WORD | INCR_WRITE;
     ch_write(&mut chip, 0, CTRL_TRIG, ctrl);
-    for (cycle, count) in (START + 6..).zip([9, 8, 7, 6, 6, 6]) {
+    for (cycle, count) in (START + 10..).zip([10, 9, 8, 7, 6, 6, 6]) {
         at(&mut chip, cycle);
         assert_eq!(ch_read(&mut chip, 0, TRANS_COUNT), count, "{cycle}");
     }
 }
 
-/// A channel paced by a full TX FIFO writes again as soon as it sees room.
-/// The latency is the model's: room made in cycle `c` shows on the DREQ at
-/// the edge `c + 1`, the DMA sees it and issues at `c + 2`, and the
-/// transfer writes at `c + 3`.
+/// A channel paced by a full TX FIFO writes again as soon as it sees room:
+/// six cycles after the one in which the room is made, as on an RP2040 B1.
 ///
 /// RP2040-datasheet build 4c5ccacb2c2f section 2.5.3.2 and figure 13,
 /// where the counter follows each pulse by a cycle and a transfer is
@@ -1404,7 +1413,7 @@ fn a_channel_refills_a_tx_fifo_once_it_sees_room() {
     ch_write(&mut chip, 0, CTRL_TRIG, EN | treq(DREQ_PIO0_TX0) | chain_to(0) | SIZE_WORD);
     at(&mut chip, START + 2);
     pio(&mut chip, SM0_INSTR, pio_asm!("pull").instructions[0].into());
-    for (cycle, count) in (START + 2..).zip([10, 10, 10, 9, 9, 9]) {
+    for (cycle, count) in (START + 2..).zip([10, 10, 10, 10, 10, 10, 9, 9, 9]) {
         at(&mut chip, cycle);
         assert_eq!(ch_read(&mut chip, 0, TRANS_COUNT), count, "{cycle}");
     }
