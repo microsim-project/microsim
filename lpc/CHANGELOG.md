@@ -80,6 +80,8 @@ What changes for users of `microsim-lpc`.
   input without a clear level is a finding.
 - LPC55S69: the CRC engine, with its three polynomials and the time that a
   calculation takes.
+- LPC55S69: the random number generator, whose numbers follow from the
+  simulation's seed, with its chi squared test, which always passes.
 - LPC55S69: USB0 as a full-speed device, with double buffering, isochronous
   endpoints, suspend, remote wake-up and the adjustment of the FRO to the clock
   of the host. A clock that is too far off and a change of the endpoint list

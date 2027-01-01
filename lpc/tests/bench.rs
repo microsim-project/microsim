@@ -44,7 +44,11 @@ impl Bench {
     }
 
     pub fn with(config: Config) -> Bench {
-        let mut mcu = Standalone::new(config).unwrap();
+        Bench::idling(Standalone::new(config).unwrap())
+    }
+
+    /// Have `mcu` run "b .".
+    pub fn idling(mut mcu: Standalone) -> Bench {
         let mut words = [0xE7FE_E7FE_u32; 0x20];
         (words[0], words[1], words[9]) = (0x2001_0000, 0x41, 0);
         let data = words.iter().flat_map(|word| word.to_le_bytes()).collect();

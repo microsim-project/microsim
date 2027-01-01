@@ -122,8 +122,9 @@ fn the_lpc55s69_matches_nxps_svd_but_for_known_differences() {
 /// The registers whose bit tables in the manual decide against the SVD: FMCCR,
 /// table 113, CLOCK_CTRL, table 140, of which bit 0 is undefined, DEVICE_ID0,
 /// table 153, DIEID, table 154, and the match registers of the OS event timer,
-/// tables 593 and 594, and VERID of the ADC, table 714.
-const NOT_AS_IN_THE_SVD: [&str; 7] = [
+/// tables 593 and 594, VERID of the ADC, table 714, and of the RNG its number,
+/// which is random, and ONLINE_TEST_VAL, table 1014.
+const NOT_AS_IN_THE_SVD: [&str; 9] = [
     "SYSCON.FMCCR",
     "SYSCON.CLOCK_CTRL",
     "SYSCON.DEVICE_ID0",
@@ -131,6 +132,8 @@ const NOT_AS_IN_THE_SVD: [&str; 7] = [
     "OSTIMER.MATCH_L",
     "OSTIMER.MATCH_H",
     "ADC0.VERID",
+    "RNG.RANDOM_NUMBER",
+    "RNG.ONLINE_TEST_VAL",
 ];
 
 /// The same of the Flexcomm interfaces, without the number: the ID in PSELID,

@@ -97,6 +97,8 @@
 //!
 //! The CRC engine calculates the sums of its three polynomials.
 //!
+//! The RNG gives numbers that follow from the simulation's seed.
+//!
 //! The DMAs copy memory and serve the USARTs, SPIs and I2Cs, triggered by
 //! software, a pin interrupt, a CTIMER, the comparator or each other.
 //!
@@ -147,6 +149,7 @@ use crate::pfr::{self, Nmpa};
 use crate::pint::{self, Pint};
 use crate::plu::{self, Plu};
 use crate::pmc::{self, Pmc};
+use crate::rng::{self, Noise, Rng};
 use crate::rom::{self, Rom};
 use crate::rtc::{self, Rtc};
 use crate::security::{self, Security};
@@ -479,10 +482,10 @@ impl Config {
         let irq = irq.ok_or_else(|| refused("its PMC has no interrupt".into()))?.number;
         let has_hysteresis = silicon.has_hysteresis;
         let comparator = Comparator::new(sim, irq, rails, has_hysteresis, &lines, &signals);
-        let names = Names::new(0, BTreeMap::new());
-        builder.unmapped("CMP0", Bus::new(comparator, names, None));
+        builder.unmapped("CMP0", Bus::new(comparator, Names::new(0, BTreeMap::new()), None));
         let usb = usb_wires(sim, &pads, rails.gnd);
-        let wiring = Internal { pads: &pads, rails, lines, signals, usb };
+        let noise = Noise::of(sim);
+        let wiring = Internal { pads: &pads, rails, lines, signals, usb, noise };
         let added = self.peripherals_add(&mut builder, silicon, &wiring);
         let functions = added.map_err(refused)?;
         match self.trust_zone {
@@ -678,6 +681,10 @@ impl Config {
                 "MRT0" => {
                     bus::check(chip, "MRT0", mrt::REGISTERS)?;
                     self.group_add(builder, &group, Mrt::new(group.interrupt()?))
+                }
+                "RNG" => {
+                    bus::check(chip, "RNG", rng::REGISTERS)?;
+                    self.group_add(builder, &group, Rng::new(wiring.noise.clone()))
                 }
                 name if FUNCTION_KINDS.iter().any(|kind| name.starts_with(kind)) => {
                     let (function, id) = self.function_add(builder, &group, silicon, wiring)?;
@@ -984,6 +991,7 @@ struct Internal<'a> {
     signals: Signals,
     /// Where USB0 and USB1 are on their buses, if the package has the pins.
     usb: [Option<usb::Wires>; 2],
+    noise: Noise,
 }
 
 /// Where USB0 and USB1 are on their buses, if `pads` has theirs.

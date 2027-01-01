@@ -25,6 +25,7 @@ mod pin_interrupts;
 mod pll;
 mod plu;
 mod resets;
+mod rng;
 mod rom_api;
 mod rtc;
 mod secure_pins;

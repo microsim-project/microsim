@@ -33,6 +33,7 @@ mod pint;
 mod pll;
 mod plu;
 mod pmc;
+mod rng;
 mod rom;
 mod rtc;
 mod security;
