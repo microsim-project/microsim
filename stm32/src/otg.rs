@@ -5,7 +5,9 @@
 //! are [`Regs`], and the functions in `bus` take part in what happens on D+ and
 //! D-, which are PA12 and PA11. `endpoint` has the endpoints, `host` the port
 //! and the channels of host mode, and `fifo` the FIFOs. What it shares with the
-//! USB of the smaller chips is in `full_speed`.
+//! USB of the smaller chips is in `full_speed`. The OTG_HS of the STM32U595 and
+//! the STM32U5A5 is this model too: see [`hs`]. The sections are those of the
+//! OTG_FS.
 //!
 //! The protocol runs on the 48 MHz clock that RCC selects with ICLKSEL, as that
 //! of the [`usb`](crate::usb) does, and with the same limits. The registers and
@@ -135,17 +137,18 @@ mod bus;
 mod endpoint;
 mod fifo;
 mod host;
+pub mod hs;
 mod registers;
 #[cfg(test)]
 mod tests;
 
-use endpoint::{Endpoint, STUP, USBAEP, Way, XFRC};
+use endpoint::{B2BSTUP, Endpoint, STUP, USBAEP, Way, XFRC};
 use fifo::{Entry, Receive, Status, Transmit};
 use host::Host;
 use registers::{
-    BVALOEN, BVALOVAL, CIDSCHG, DAD, ENUMDNE, EOPF, ESUSP, FDMOD, FHMOD, IISOIXFR, INCOMPISOOUT,
-    PFIVL, PWRDWN, RSVD_DCFG, SDIS, SEDET, SOF, SRQINT, STPPCLK, TRDT, USBRST, USBSUSP, VBDEN,
-    WKUPINT,
+    BVALOEN, BVALOVAL, CIDSCHG, DAD, DSPD, ENUMDNE, EOPF, ESUSP, FDMOD, FHMOD, IISOIXFR,
+    INCOMPISOOUT, PFIVL, PHYLPC, PWRDWN, RSVD_DCFG, SDIS, SEDET, SOF, SRQINT, STPPCLK, TRDT,
+    USBRST, USBSUSP, VBDEN, VBVALOVAL, VBVALOVEN, WKUPINT,
 };
 pub use registers::{REGISTERS, reg};
 
@@ -153,16 +156,65 @@ pub use registers::{REGISTERS, reg};
 pub const SIGNALS: &[(&str, Direction)] =
     &[("ID", Direction::In), ("NOE", Direction::Out), ("SOF", Direction::Out)];
 
-/// The endpoints in each direction: section 72.2.
-const ENDPOINTS: usize = 6;
+/// What the OTG_FS and the OTG_HS have different.
+#[derive(Debug)]
+struct Variant {
+    /// It is the OTG_HS.
+    is_hs: bool,
+    /// The endpoints in each direction, and the channels of the host.
+    endpoints: usize,
+    channels: usize,
+    /// The words of the RAM for the FIFOs.
+    words: u32,
+    /// DSPD of OTG_DCFG and ENUMSPD of OTG_DSTS for full speed.
+    full_speed: u32,
+    /// The reset values of OTG_GUSBCFG, OTG_GRXFSIZ, OTG_HPTXFSIZ and OTG_CID,
+    /// and that of the flags in OTG_GINTSTS.
+    gusbcfg: u32,
+    grxfsiz: u32,
+    hptxfsiz: u32,
+    cid: u32,
+    gintsts: u32,
+    /// GSNPSID and GHWCFG1 to GHWCFG4.
+    core: [u32; 5],
+    /// The HCLK that it needs, in hertz, and what is wrong below that.
+    least_hclk: u64,
+    slow_hclk: &'static str,
+    /// The last LPMS of a Stop mode that it may be attached in, and what is
+    /// wrong beyond that.
+    last_stop: u32,
+    deep_stop: &'static str,
+}
+
+/// The OTG_FS: sections 72.2 and 72.15.
+static FS: Variant = Variant {
+    is_hs: false,
+    endpoints: 6,
+    channels: 12,
+    // Section 72.2, "1.25 Kbytes".
+    words: 320,
+    full_speed: 0b11,
+    gusbcfg: 0x1440,
+    grxfsiz: 0x200,
+    hptxfsiz: 0x0200_0400,
+    cid: 0x3000,
+    // ES0499 rev 12 section 2.25.5: "After a reset (from the RCC or from
+    // OTG_GRSTCTL.CSRST), the OTG_GINTSTS.CIDSCHG interrupt is set
+    // incorrectly."
+    gintsts: CIDSCHG,
+    core: [0x4F54_330A, 0, 0x229E_D520, 0x0200_D1E8, 0x17F0_8030],
+    // Section 72.4.3: "the AHB frequency must be higher than 14.2 MHz".
+    least_hclk: 14_200_000,
+    slow_hclk: "the OTG with HCLK below 14.2 MHz",
+    last_stop: 1,
+    deep_stop: "Stop 2 or Stop 3 mode, in which the OTG has no function, while it is attached or \
+                a host",
+};
 
 /// Sections 72.6.2 and 72.15.2: VBUS valid at 4.4 V, and the end of the session
 /// below 0.8 V.
 const VBUS_VALID: Voltage = Voltage::from_mv(4400);
 const VBUS_ENDS: Voltage = Voltage::from_mv(800);
-
-/// Section 72.4.3: "the AHB frequency must be higher than 14.2 MHz".
-const LEAST_HCLK: u64 = 14_200_000;
 
 /// Section 72.6.2: "After counting 3 ms of USB idleness", and "3 ms later".
 const EARLY: Time = Time::from_ms(3);
@@ -190,8 +242,8 @@ struct Wires {
     id: NetId,
     /// VBUS and its ground.
     vbus: [NetId; 2],
-    /// SOF to the pins, and what the CRS and TIM2 have of it.
-    sof: [DriverId; 2],
+    /// SOF to the pins and TIM2, and that of the OTG_FS to the CRS.
+    sof: [Option<DriverId>; 2],
 }
 
 /// How far the device is on its way to being suspended.
@@ -241,6 +293,7 @@ struct Pending {
 /// The registers, and what is behind them.
 #[derive(Clone)]
 pub struct Regs {
+    variant: &'static Variant,
     base: u32,
     names: Names,
     gate: Gate,
@@ -266,10 +319,10 @@ pub struct Regs {
     diepempmsk: u32,
     pcgcctl: u32,
     pending: Pending,
-    ins: [Endpoint; ENDPOINTS],
-    outs: [Endpoint; ENDPOINTS],
+    ins: Vec<Endpoint>,
+    outs: Vec<Endpoint>,
     receive: Receive,
-    transmit: [Transmit; ENDPOINTS],
+    transmit: Vec<Transmit>,
     /// GINSTS and GONSTS of OTG_DCTL.
     naks_in: bool,
     naks_out: bool,
@@ -294,8 +347,22 @@ pub struct Regs {
     request: Request,
 }
 
-/// Add the OTG.
+/// Add the OTG_FS.
 pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
+    let sof = ["OTG_FS_SOF", crs::SOF].map(|signal| Some(output_add(signal, Drive::Low, cx).1));
+    let phy = Phy::add("OTG_FS_NOE", cx);
+    add_as(&FS, phy, sof, "OTG_FS_ID", description, cx);
+}
+
+/// Add the OTG that `variant` is, with `phy` and the drivers of its SOF.
+fn add_as(
+    variant: &'static Variant,
+    phy: Phy,
+    sof: [Option<DriverId>; 2],
+    id: &str,
+    description: &PeripheralDescription,
+    cx: &mut Context,
+) {
     let name = &description.name;
     let &[irq] = description.interrupts.as_slice() else { panic!("the OTG has one interrupt") };
     let gnd = cx.sim.rails(cx.sim.component()).expect("a chip is built on its rails").gnd;
@@ -304,11 +371,10 @@ pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Contex
         // They wake the task that follows VBUS.
         let _: InputId = cx.sim.crossing_add(vbus, gnd, volts);
     }
-    let sof = ["OTG_FS_SOF", crs::SOF].map(|signal| output_add(signal, Drive::Low, cx).1);
-    let phy = Phy::add("OTG_FS_NOE", cx);
     let pull_downs = [phy.pins.dp, phy.pins.dm].map(|net| cx.sim.driver_add(net, PULL_DOWN));
-    let wires = Wires { phy, pull_downs, id: cx.signal("OTG_FS_ID"), vbus: [vbus, gnd], sof };
+    let wires = Wires { phy, pull_downs, id: cx.signal(id), vbus: [vbus, gnd], sof };
     let regs = Regs {
+        variant,
         base: description.base,
         names: Names::new(description),
         gate: cx.gate(name),
@@ -318,14 +384,11 @@ pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Contex
         gotgctl: 0,
         gotgint: 0,
         gahbcfg: 0,
-        gusbcfg: registers::GUSBCFG_RESET,
-        // ES0499 rev 12 section 2.25.5: "After a reset (from the RCC or from
-        // OTG_GRSTCTL.CSRST), the OTG_GINTSTS.CIDSCHG interrupt is set
-        // incorrectly."
-        gintsts: CIDSCHG,
+        gusbcfg: variant.gusbcfg,
+        gintsts: variant.gintsts,
         gintmsk: 0,
         gccfg: 0,
-        cid: 0x3000,
+        cid: variant.cid,
         dcfg: RSVD_DCFG,
         dctl: SDIS,
         diepmsk: 0,
@@ -335,10 +398,10 @@ pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Contex
         diepempmsk: 0,
         pcgcctl: registers::PCGCCTL_RESET,
         pending: Pending::default(),
-        ins: [Endpoint::default(); ENDPOINTS],
-        outs: [Endpoint::default(); ENDPOINTS],
-        receive: Receive::new(),
-        transmit: std::array::from_fn(|n| Transmit::new(n as u32)),
+        ins: vec![Endpoint::default(); variant.endpoints],
+        outs: vec![Endpoint::default(); variant.endpoints],
+        receive: Receive::new(variant.grxfsiz),
+        transmit: fifo::transmits(variant.endpoints),
         naks_in: false,
         naks_out: false,
         is_out_nak_read: false,
@@ -348,7 +411,7 @@ pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Contex
         session: false,
         is_attached: false,
         bus: BusState::default(),
-        host: Host::new(0),
+        host: Host::new(variant, 0),
         hosts: false,
         lacks_word: None,
         losses: 0,
@@ -365,6 +428,20 @@ impl Regs {
     /// STPPCLK.
     fn is_clocked(&self) -> bool {
         self.clock.runs && self.pcgcctl & STPPCLK == 0
+    }
+
+    /// The clock of the transceiver, which the host counts frames with. That of
+    /// the OTG_HS is at 48 MHz with PHYLPC, by section 73.14.4, and else at the
+    /// frequency that OTG_HFIR resets to a millisecond of.
+    fn phy_hz(&self) -> u64 {
+        let is_fast = self.variant.is_hs && self.gusbcfg & PHYLPC == 0;
+        if is_fast { hs::UTMI_HZ } else { crate::full_speed::CLOCK_HZ }
+    }
+
+    /// Whether the transceiver is on, which for that of the OTG_HS is SYSCFG's
+    /// and not a register's here.
+    fn is_powered(&self) -> bool {
+        self.variant.is_hs || self.gccfg & PWRDWN != 0
     }
 
     fn clock_follow(&mut self, cx: &mut BusCx) -> Result<(), &'static str> {
@@ -385,7 +462,7 @@ impl Regs {
             return;
         }
         let hclk = cx.shared::<Shared>().clocks.hclk();
-        let slower = hclk.min(crate::full_speed::CLOCK_HZ);
+        let slower = hclk.min(self.phy_hz());
         let span = Time::from_ps(1_000_000_000_000u64.div_ceil(slower) * self.pending.clocks);
         let end = *self.pending.end.get_or_insert(cx.time() + span);
         if cx.time() >= end {
@@ -418,10 +495,14 @@ impl Regs {
 
     /// Start or end the session, and attach the device or detach it.
     fn device_follow(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        let session = match self.gotgctl & BVALOEN {
-            _ if self.host.is_on => false,
-            0 => self.vbus,
-            _ => self.gotgctl & BVALOVAL != 0,
+        let session = if self.host.is_on {
+            false
+        } else if self.gotgctl & BVALOEN != 0 {
+            self.gotgctl & BVALOVAL != 0
+        } else if self.gccfg & VBVALOVEN != 0 {
+            self.gccfg & VBVALOVAL != 0
+        } else {
+            self.vbus
         };
         if std::mem::replace(&mut self.session, session) != session && !self.host.is_on {
             if session {
@@ -430,8 +511,7 @@ impl Regs {
                 self.gotgint |= SEDET;
             }
         }
-        let is_powered = self.gccfg & PWRDWN != 0;
-        let is_attached = is_powered && session && self.dctl & SDIS == 0;
+        let is_attached = self.is_powered() && session && self.dctl & SDIS == 0;
         if std::mem::replace(&mut self.is_attached, is_attached) == is_attached {
             return Ok(());
         }
@@ -444,7 +524,11 @@ impl Regs {
             if self.pcgcctl & STPPCLK != 0 {
                 return undefined("the OTG attached with STPPCLK of OTG_PCGCCTL set");
             }
-            if self.dcfg & 0b11 != 0b11 {
+            let speed = self.dcfg & DSPD;
+            if self.variant.is_hs && speed == 0 {
+                return unmodelled("high speed of the OTG_HS (DSPD of OTG_DCFG at 00)");
+            }
+            if speed != self.variant.full_speed {
                 return undefined("the OTG attached without DSPD of OTG_DCFG at full speed");
             }
         }
@@ -463,8 +547,8 @@ impl Regs {
     }
 
     fn ahb_check(&self, cx: &BusCx) -> Result<(), PeripheralFault> {
-        if cx.shared::<Shared>().clocks.hclk() < LEAST_HCLK {
-            return undefined("the OTG with HCLK below 14.2 MHz");
+        if cx.shared::<Shared>().clocks.hclk() < self.variant.least_hclk {
+            return undefined(self.variant.slow_hclk);
         }
         Ok(())
     }
@@ -476,8 +560,14 @@ impl Regs {
         let hclk = cx.shared::<Shared>().clocks.hclk();
         if !std::mem::replace(&mut self.bus.is_turnaround_checked, true) {
             let turnaround = (self.gusbcfg & TRDT) >> TRDT.trailing_zeros();
-            if turnaround < turnaround_least(hclk) {
-                let by = "TRDT of OTG_GUSBCFG below the least for HCLK (RM0456 rev 7 table 758)";
+            let (least, by) = match self.variant.is_hs {
+                true => (hs::LEAST_TRDT, hs::LOW_TRDT),
+                false => (
+                    turnaround_least(hclk),
+                    "TRDT of OTG_GUSBCFG below the least for HCLK (RM0456 rev 7 table 758)",
+                ),
+            };
+            if turnaround < least {
                 cx.report(Finding::undefined_register(cx.time(), by));
             }
         }
@@ -576,7 +666,7 @@ impl Regs {
         if self.bus.is_address_stale {
             return undefined("a token to the OTG with DAD of OTG_DCFG as before the reset");
         }
-        if u32::from(address) != self.bus.address || n >= ENDPOINTS {
+        if u32::from(address) != self.bus.address || n >= self.variant.endpoints {
             return Ok(None);
         }
         let endpoint = match way {
@@ -597,6 +687,11 @@ impl Regs {
         for endpoint in [&mut self.ins[0], &mut self.outs[0]] {
             (endpoint.naks, endpoint.stalls, endpoint.odd) = (true, false, true);
             endpoint.is_stale = endpoint.is_enabled;
+        }
+        if self.variant.is_hs && self.outs[0].count == 0 {
+            // "the core has received more than three back-to-back SETUP
+            // packets", section 73.14.55, which STUPCNT has room for.
+            self.outs[0].flags |= B2BSTUP;
         }
         self.outs[0].count = self.outs[0].count.saturating_sub(1);
         self.setup_ends = true;
@@ -653,7 +748,7 @@ impl Regs {
     /// endpoint `n` that `is_empty`.
     fn empty_check(&self, n: usize, is_empty: bool, cx: &mut BusCx) {
         const WITHIN: u64 = 2;
-        if is_empty && cx.cycle <= self.ins[n].enabled_at + WITHIN {
+        if !self.variant.is_hs && is_empty && cx.cycle <= self.ins[n].enabled_at + WITHIN {
             let by = "an empty packet of the OTG enabled within two cycles of the end of the \
                       token, in whose place other data may go (ES0499 rev 12 section 2.25.3)";
             cx.report(Finding::erratum(cx.time(), by));
@@ -791,7 +886,7 @@ impl Regs {
     /// "if the application accesses a CSR register of a different endpoint
     /// between the CSR accesses for the last two 32-bit pushes".
     fn interleaving_check(&mut self, offset: u32, cx: &mut BusCx) {
-        let Some(n) = self.lacks_word else { return };
+        let Some(n) = self.lacks_word.filter(|_| !self.variant.is_hs) else { return };
         let is_endpoints = (reg::DIEPCTL0..0xD00).contains(&offset);
         if is_endpoints && registers::endpoint_register(offset).1 != n {
             self.lacks_word = None;
@@ -842,11 +937,8 @@ impl Registers for Regs {
         // Standby and Shutdown reset it.
         let stops = mode.is_some() && shared.standby.is_none();
         if stops && (self.is_attached || self.hosts) {
-            if shared.lpms > 1 {
-                return unmodelled(
-                    "Stop 2 or Stop 3 mode, in which the OTG has no function, while it is \
-                     attached or a host",
-                );
+            if shared.lpms > self.variant.last_stop {
+                return unmodelled(self.variant.deep_stop);
             }
             if self.is_attached && self.pcgcctl & STPPCLK == 0 || self.host_needs_clock() {
                 return undefined(

@@ -11,6 +11,7 @@ use super::*;
 use crate::full_speed::device::{Device, Log, Reply, Seen};
 
 mod channels;
+mod hs;
 mod port;
 
 /// EPTYP of OTG_HCCHARx, section 72.15.28.
@@ -122,7 +123,7 @@ impl HostBench {
         let (clock, clocks) = if speed == Speed::Full { (MHZ_48, 48_000) } else { (MHZ_6, 6_000) };
         b.set(reg::HCFG, clock).set(reg::HFIR, clocks);
         b.set(reg::HPRT, PPWR | PCDET | PENCHNG);
-        for n in 0..CHANNELS as u32 {
+        for n in 0..FS.channels as u32 {
             b.set(channel(n, HCINTMSK), u32::MAX);
         }
     }

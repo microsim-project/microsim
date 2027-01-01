@@ -9,8 +9,10 @@ use microsim_core::{Fault, Lines};
 use microsim_loader::{EM_ARM, elf_parse};
 
 use super::*;
-use crate::rcc::u5::tests::{chip, refusal_of};
+use crate::adc::u5::tests::what;
+use crate::rcc::u5::tests::{chip, of, refusal_of};
 use crate::stm32u545::Standalone;
+use crate::{Config, Param};
 
 const SYSCFG: u32 = 0x4600_0400;
 /// Section 11.8.36: SYSCFGEN is bit 1.
@@ -262,4 +264,71 @@ fn a_reset_of_syscfg_alone_puts_back_its_registers() {
     mcu.write(APB3RSTR, Size::Word, 1 << 1).unwrap();
     let soon = mcu.sim.now() + Time::from_us(1);
     assert_eq!(mcu.advance_to(soon), refusal(what));
+}
+
+/// The STM32U595 with SYSCFG clocked.
+fn u595() -> Standalone {
+    let config = Config::new(crate::stm32u595::device()).params(Param::Typical).skip_start_up();
+    let mut mcu = of(config);
+    mcu.write(APB3ENR, Size::Word, 1 << 1).unwrap();
+    mcu
+}
+
+/// Sections 15.3.12 and 15.3.13: PDCTRL is bit 1, and the fields of
+/// SYSCFG_OTGHSPHYTUNER2 are among bits that are not all 0.
+#[test]
+fn the_registers_of_the_phy_keep_what_is_written_until_a_reset() {
+    let mut mcu = u595();
+    let read_both = |mcu: &mut Standalone| [OTGHSPHYCR, OTGHSPHYTUNER2].map(|at| read(mcu, at));
+    assert_eq!(read_both(&mut mcu), [0, TUNER2_RESET]);
+    let tune = TUNER2_RESET & !(SQRXTUNE | COMPDISTUNE) | 0b10 << 13 | 0b010;
+    write(&mut mcu, OTGHSPHYTUNER2, tune).unwrap();
+    write(&mut mcu, OTGHSPHYCR, 0b0011 << 2 | PDCTRL).unwrap();
+    write(&mut mcu, OTGHSPHYCR, 0b0011 << 2 | PDCTRL | PHY_EN).unwrap();
+    assert_eq!(read_both(&mut mcu), [0b0011 << 2 | PDCTRL | PHY_EN, tune]);
+    mcu.write(APB3RSTR, Size::Word, 1 << 1).unwrap();
+    mcu.write(APB3RSTR, Size::Word, 0).unwrap();
+    assert_eq!(read_both(&mut mcu), [0, TUNER2_RESET]);
+}
+
+/// Section 15.3.12: the values of CLKSEL, of which the others are reserved.
+#[test]
+fn clksel_has_six_frequencies() {
+    let hz = |clksel: u32| phy_clock_hz(clksel << 2);
+    for (clksel, khz) in [
+        (0b0011, 16_000),
+        (0b1000, 19_200),
+        (0b1001, 20_000),
+        (0b1010, 24_000),
+        (0b1110, 26_000),
+        (0b1011, 32_000),
+    ] {
+        assert_eq!(hz(clksel), Some(khz * 1000), "{clksel:#b}");
+    }
+    assert_eq!((0..16).filter(|&clksel| hz(clksel).is_some()).count(), 6);
+}
+
+/// Section 15.2.3 has CLKSEL set before EN.
+#[test]
+fn a_wrong_use_of_the_registers_of_the_phy_is_refused() {
+    let why = |offset, value| {
+        let mut mcu = u595();
+        write(&mut mcu, OTGHSPHYCR, 0b0011 << 2 | PHY_EN).unwrap();
+        what(write(&mut mcu, offset, value).unwrap_err())
+    };
+    for (offset, value, expected) in [
+        (OTGHSPHYCR, 1 << 6, "setting a reserved bit"),
+        (OTGHSPHYCR, 0b1011 << 2 | PHY_EN, "CLKSEL with EN set"),
+        (OTGHSPHYTUNER2, 0, "a change of a reserved bit"),
+        (OTGHSPHYTUNER2, TUNER2_RESET | COMPDISTUNE, "a reserved value of a field"),
+    ] {
+        let why = why(offset, value);
+        assert!(why.contains(expected), "{offset:#x} {value:#x}: {why}");
+    }
+    let error = write(&mut u595(), OTGHSPHYCR, PHY_EN).unwrap_err();
+    assert!(what(error).contains("reserved CLKSEL"));
+    // A chip without the OTG_HS has neither.
+    for offset in [OTGHSPHYCR, OTGHSPHYTUNER2] {
+        assert!(with_syscfg().read(SYSCFG + offset, Size::Word).is_err(), "{offset:#x}");
+    }
 }

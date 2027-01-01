@@ -9,7 +9,7 @@ use super::endpoint::{
     STALL, TXFE, TXFNUM, USBAEP, Way,
 };
 use super::fifo::{self, Entry, Status};
-use super::{ENDPOINTS, FLUSH_CLOCKS, Quiet, RESET_CLOCKS, Regs, undefined, unmodelled};
+use super::{FLUSH_CLOCKS, Quiet, RESET_CLOCKS, Regs, hs, undefined, unmodelled};
 use crate::ModelledRegister;
 
 /// The offsets.
@@ -35,10 +35,10 @@ pub mod reg {
     pub const GLPMCFG: u32 = 0x54;
     pub const GDFIFOCFG: u32 = 0x5C;
     pub const HPTXFSIZ: u32 = 0x100;
-    /// OTG_DIEPTXF1, with those of the endpoints 2 to 5 after it, and up to 15
+    /// OTG_DIEPTXF1, with those of the other endpoints after it, and up to 15
     /// those that there are none of.
     pub const DIEPTXF1: u32 = 0x104;
-    pub const DIEPTXF6: u32 = 0x118;
+    pub const DIEPTXF15: u32 = 0x13C;
     /// The first register of host mode, and the one after the last.
     pub const HCFG: u32 = 0x400;
     pub const HFIR: u32 = 0x404;
@@ -59,6 +59,8 @@ pub mod reg {
     pub const DAINTMSK: u32 = 0x81C;
     pub const DVBUSDIS: u32 = 0x828;
     pub const DVBUSPULSE: u32 = 0x82C;
+    /// Of the OTG_HS.
+    pub const DTHRCTL: u32 = 0x830;
     pub const DIEPEMPMSK: u32 = 0x834;
     pub const DEACHMSK: u32 = 0x83C;
     /// The registers of IN endpoint 0, with those of the others each
@@ -70,8 +72,12 @@ pub mod reg {
     /// endpoint, after its OTG_DIEPCTLx or OTG_DOEPCTLx.
     pub const INT: u32 = 0x08;
     pub const TSIZ: u32 = 0x10;
+    /// OTG_DIEPDMAx and OTG_DOEPDMAx, of the OTG_HS.
+    pub const DMA: u32 = 0x14;
     pub const DTXFSTS: u32 = 0x18;
     pub const PCGCCTL: u32 = 0xE00;
+    /// Of the OTG_HS.
+    pub const PCGCCTL1: u32 = 0xE04;
     /// The FIFO of endpoint 0, with those of the others each 0x1000 on.
     pub const FIFO: u32 = 0x1000;
 }
@@ -95,6 +101,9 @@ pub const SEDET: u32 = 1 << 2;
 // OTG_GAHBCFG, section 72.15.3.
 pub const PTXFELVL: u32 = 1 << 8;
 pub const TXFELVL: u32 = 1 << 7;
+/// Of the OTG_HS, section 73.14.3.
+const DMAEN: u32 = 1 << 5;
+const HBSTLEN: u32 = 0b1111 << 1;
 pub const GINTMSK: u32 = 1 << 0;
 
 // OTG_GUSBCFG, section 72.15.4.
@@ -105,7 +114,9 @@ pub const HNPCAP: u32 = 1 << 9;
 pub const SRPCAP: u32 = 1 << 8;
 pub const PHYSEL: u32 = 1 << 6;
 const TOCAL: u32 = 0b111;
-pub const GUSBCFG_RESET: u32 = 0x1440;
+/// Of the OTG_HS, section 73.14.4.
+const TSDPS: u32 = 1 << 22;
+pub const PHYLPC: u32 = 1 << 15;
 
 // OTG_GRSTCTL, section 72.15.5.
 pub const AHBIDL: u32 = 1 << 31;
@@ -156,13 +167,24 @@ pub const VBDEN: u32 = 1 << 21;
 pub const PWRDWN: u32 = 1 << 16;
 /// SDEN, PDEN, DCDEN and BCDEN.
 const DETECTION: u32 = 0b1111 << 17;
+// Those of the OTG_HS, section 73.14.18.
+pub const FORCEHOSTPD: u32 = 1 << 25;
+pub const VBVALOVEN: u32 = 1 << 24;
+pub const VBVALOVAL: u32 = 1 << 23;
+/// SDEN, PDEN, DCDEN, HVDMSRCEN, HCDPDETEN and HCDPEN.
+const HS_DETECTION: u32 = 1 << 22 | 0b1_1111 << 16;
+pub const SESSVLD: u32 = 1 << 3;
+const FSVMINUS: u32 = 1 << 2;
+const FSVPLUS: u32 = 1 << 1;
 
 // OTG_DCFG, section 72.15.33.
 pub const PFIVL: u32 = 0b11 << 11;
 pub const DAD: u32 = 0x7F << 4;
 pub const NZLSOHSK: u32 = 1 << 2;
 const ERRATIM: u32 = 1 << 15;
-const DSPD: u32 = 0b11;
+pub const DSPD: u32 = 0b11;
+/// Of the OTG_HS, section 73.14.38: the share of a frame for its DMA.
+const PERSCHIVL: u32 = 0b11 << 24;
 /// The reserved bits that are set after a reset.
 pub const RSVD_DCFG: u32 = 0x0220_0000;
 
@@ -181,12 +203,16 @@ pub const RWUSIG: u32 = 1 << 0;
 
 // OTG_DSTS, section 72.15.35.
 pub const SUSPSTS: u32 = 1 << 0;
-/// ENUMSPD for full speed.
-const FULL_SPEED: u32 = 0b11 << 1;
+const ENUMSPD_SHIFT: u32 = 1;
 
 /// The bits of OTG_DIEPMSK and OTG_DOEPMSK, sections 72.15.36 and 72.15.37.
 const DIEPMSK_BITS: u32 = 0b10_0000_0111_1011;
 const DOEPMSK_BITS: u32 = 0b11_0001_0011_1011;
+/// Those of the OTG_HS besides, sections 73.14.41 and 73.14.42: TXFURM and
+/// AHBERRM, and NYETMSK, B2BSTUPM and AHBERRM. Without its DMA and high speed
+/// only B2BSTUP is ever set.
+const HS_DIEPMSK_BITS: u32 = 1 << 8 | 1 << 2;
+const HS_DOEPMSK_BITS: u32 = 1 << 14 | 1 << 6 | 1 << 2;
 
 // OTG_PCGCCTL, section 72.15.54.
 pub const PHYSUSP: u32 = 1 << 4;
@@ -195,9 +221,6 @@ pub const STPPCLK: u32 = 1 << 0;
 /// SUSP, PHYSLEEP and PHYSUSP, which are read-only.
 const PCGCCTL_STATUS: u32 = 0b1101 << 4;
 pub const PCGCCTL_RESET: u32 = 0x200B_8000;
-
-/// GSNPSID and GHWCFG1 to GHWCFG4: see the docs of [`otg`](super).
-const CORE: [u32; 5] = [0x4F54_330A, 0, 0x229E_D520, 0x0200_D1E8, 0x17F0_8030];
 
 /// The flags that are always set in OTG_DIEPINTx and OTG_DOEPINTx, by their
 /// reset values.
@@ -209,7 +232,9 @@ macro_rules! modelled {
     };
 }
 
-/// The registers, with the reset values of section 72.15.55.
+pub(super) use modelled;
+
+/// The registers of the OTG_FS, with the reset values of section 72.15.55.
 ///
 /// OTG_HPTXSTS has 0x0100 free words after a reset by the manual, where
 /// OTG_HPTXFSIZ has 0x0200. The model has those of OTG_HPTXFSIZ.
@@ -221,7 +246,7 @@ pub const REGISTERS: &[ModelledRegister] = modelled![
     "GOTGCTL" reg::GOTGCTL, Some(CIDSTS);
     "GOTGINT" reg::GOTGINT, Some(0);
     "GAHBCFG" reg::GAHBCFG, Some(0);
-    "GUSBCFG" reg::GUSBCFG, Some(GUSBCFG_RESET);
+    "GUSBCFG" reg::GUSBCFG, Some(0x1440);
     "GRSTCTL" reg::GRSTCTL, Some(AHBIDL);
     "GINTSTS" reg::GINTSTS, None;
     "GINTMSK" reg::GINTMSK, Some(0);
@@ -359,7 +384,11 @@ pub(super) fn endpoint_register(offset: u32) -> (Way, usize, u32) {
 }
 
 /// Refuse the bits of `value` that are not in `known`, which are `what`.
-fn known_check(value: u32, known: u32, what: &'static str) -> Result<(), PeripheralFault> {
+pub(super) fn known_check(
+    value: u32,
+    known: u32,
+    what: &'static str,
+) -> Result<(), PeripheralFault> {
     if value & !known == 0 { Ok(()) } else { unmodelled(what) }
 }
 
@@ -404,7 +433,7 @@ impl Regs {
     /// OTG_DAINT.
     fn endpoint_interrupts(&self) -> u32 {
         let bits = |is_set: &dyn Fn(usize) -> bool| {
-            (0..ENDPOINTS).filter(|&n| is_set(n)).fold(0, |bits, n| bits | 1 << n)
+            (0..self.variant.endpoints).filter(|&n| is_set(n)).fold(0, |bits, n| bits | 1 << n)
         };
         let ins = bits(&|n| {
             let has_room = self.diepempmsk >> n & 1 != 0 && self.fifo_has_room(n);
@@ -482,15 +511,17 @@ impl Regs {
             reg::HNPTXSTS => {
                 return undefined("a read of OTG_HNPTXSTS, which device mode has not");
             }
+            reg::GCCFG if self.variant.is_hs => self.gccfg | self.gccfg_status(cx),
             reg::GCCFG => self.gccfg,
             reg::CID => self.cid,
-            reg::GSNPSID..=reg::GHWCFG4 => CORE[(offset - reg::GSNPSID) as usize / 4],
+            reg::GSNPSID..=reg::GHWCFG4 => self.variant.core[(offset - reg::GSNPSID) as usize / 4],
             reg::GLPMCFG | reg::GDFIFOCFG | reg::DEACHMSK => 0,
-            reg::DIEPTXF1..reg::DIEPTXF6 => {
-                self.transmit[1 + (offset - reg::DIEPTXF1) as usize / 4].config
+            reg::DIEPTXF1..=reg::DIEPTXF15 => {
+                let n = 1 + (offset - reg::DIEPTXF1) as usize / 4;
+                self.transmit.get(n).map_or(0, |fifo| fifo.config)
             }
-            // OTG_HPRT is there in both modes.
-            reg::DIEPTXF6..=0x13C | reg::HPRT => 0,
+            // It is there in both modes.
+            reg::HPRT => 0,
             reg::DCFG => self.dcfg,
             reg::DCTL => {
                 let naks = [(self.naks_in, GINSTS), (self.naks_out, GONSTS)];
@@ -502,7 +533,10 @@ impl Regs {
             reg::DOEPMSK => self.doepmsk,
             reg::DAINT => self.endpoint_interrupts(),
             reg::DAINTMSK => self.daintmsk,
-            reg::DVBUSDIS | reg::DVBUSPULSE => self.dvbus[(offset - reg::DVBUSDIS) as usize / 4],
+            reg::DTHRCTL | reg::PCGCCTL1 if self.variant.is_hs => 0,
+            reg::DVBUSDIS | reg::DVBUSPULSE if !self.variant.is_hs => {
+                self.dvbus[(offset - reg::DVBUSDIS) as usize / 4]
+            }
             reg::DIEPEMPMSK => self.diepempmsk,
             reg::DIEPCTL0..0xD00 => return self.endpoint_read(offset),
             reg::PCGCCTL => {
@@ -514,19 +548,29 @@ impl Regs {
         })
     }
 
+    /// The read-only bits of the OTG_HS's OTG_GCCFG. CHGDET stays clear without
+    /// a detection.
+    fn gccfg_status(&self, cx: &BusCx) -> u32 {
+        let [dp, dm] = self.wires.phy.connection.levels(cx.nets, cx.time());
+        let bits =
+            [(self.vbus, SESSVLD), (dm == Level::High, FSVMINUS), (dp == Level::High, FSVPLUS)];
+        bits.into_iter().filter(|(is_set, _)| *is_set).fold(0, |value, (_, bit)| value | bit)
+    }
+
     /// OTG_DSTS.
     fn device_status(&self, cx: &BusCx) -> u32 {
         let line = |level, bit| if level == Level::High { bit } else { 0 };
         let [dp, dm] = self.wires.phy.connection.levels(cx.nets, cx.time());
         let suspended = if self.bus.quiet == Quiet::Suspended { SUSPSTS } else { 0 };
         let frame = u32::from(self.bus.frame) << 8;
+        let speed = self.variant.full_speed << ENUMSPD_SHIFT;
         // Section 72.15.35: bit 23 for D+, and bit 22 for D-.
-        line(dp, 1 << 23) | line(dm, 1 << 22) | frame | FULL_SPEED | suspended
+        line(dp, 1 << 23) | line(dm, 1 << 22) | frame | speed | suspended
     }
 
     fn endpoint_read(&self, offset: u32) -> Result<u32, PeripheralFault> {
         let (way, n, which) = endpoint_register(offset);
-        if n >= ENDPOINTS {
+        if n >= self.variant.endpoints {
             return if which == reg::INT { Ok(0) } else { Err(self.names.no_model(offset)) };
         }
         let endpoint = self.endpoint(way, n);
@@ -539,6 +583,7 @@ impl Regs {
             (reg::INT, Way::In) => endpoint.flags | if self.fifo_has_room(n) { TXFE } else { 0 },
             (reg::INT, Way::Out) => endpoint.flags | OUT_FLAGS_RESET,
             (reg::TSIZ, _) => endpoint.size(),
+            (reg::DMA, _) if self.variant.is_hs => 0,
             (reg::DTXFSTS, Way::In) => {
                 self.transmit.get(endpoint.fifo()).map_or(0, fifo::Transmit::free)
             }
@@ -564,10 +609,7 @@ impl Regs {
         match offset {
             reg::GOTGCTL => return self.gotgctl_write(value, cx),
             reg::GOTGINT => self.gotgint &= !value,
-            reg::GAHBCFG => {
-                known_check(value, PTXFELVL | TXFELVL | GINTMSK, "a reserved bit of OTG_GAHBCFG")?;
-                self.gahbcfg = value;
-            }
+            reg::GAHBCFG => return self.gahbcfg_write(value),
             reg::GUSBCFG => return self.gusbcfg_write(value, cx),
             reg::GRSTCTL => return self.reset_write(value, cx),
             reg::GINTSTS => self.gintsts &= !value,
@@ -584,8 +626,11 @@ impl Regs {
             }
             reg::GRXFSIZ => self.receive.size = value & 0xFFFF,
             reg::DIEPTXF0 => return self.fifo_configure(0, value),
-            reg::DIEPTXF1..reg::DIEPTXF6 => {
-                return self.fifo_configure(1 + (offset - reg::DIEPTXF1) as usize / 4, value);
+            reg::DIEPTXF1..=reg::DIEPTXF15 => {
+                let n = 1 + (offset - reg::DIEPTXF1) as usize / 4;
+                if n < self.variant.endpoints {
+                    return self.fifo_configure(n, value);
+                }
             }
             reg::GCCFG => return self.gccfg_write(value, cx),
             reg::CID => self.cid = value,
@@ -600,25 +645,22 @@ impl Regs {
             | reg::GSNPSID..=reg::GHWCFG4
             | reg::GLPMCFG
             | reg::GDFIFOCFG
-            | reg::DIEPTXF6..=0x13C
             | reg::DSTS
             | reg::DAINT
             | reg::DEACHMSK => {}
             reg::DCFG => return self.dcfg_write(value),
             reg::DCTL => return self.dctl_write(value, cx),
-            reg::DIEPMSK => {
-                known_check(value, DIEPMSK_BITS, "a reserved bit of OTG_DIEPMSK")?;
-                self.diepmsk = value;
+            reg::DIEPMSK | reg::DOEPMSK | reg::DAINTMSK | reg::DIEPEMPMSK => {
+                return self.endpoint_mask_write(offset, value);
             }
-            reg::DOEPMSK => {
-                known_check(value, DOEPMSK_BITS, "a reserved bit of OTG_DOEPMSK")?;
-                self.doepmsk = value;
+            reg::DTHRCTL if self.variant.is_hs && value != 0 => return unmodelled(hs::DMA),
+            reg::PCGCCTL1 if self.variant.is_hs && value != 0 => {
+                return unmodelled("the clock gating of the OTG_HS (OTG_PCGCCTL1)");
             }
-            reg::DAINTMSK => self.daintmsk = value & 0x003F_003F,
-            reg::DVBUSDIS | reg::DVBUSPULSE => {
+            reg::DTHRCTL | reg::PCGCCTL1 if self.variant.is_hs => {}
+            reg::DVBUSDIS | reg::DVBUSPULSE if !self.variant.is_hs => {
                 self.dvbus[(offset - reg::DVBUSDIS) as usize / 4] = value;
             }
-            reg::DIEPEMPMSK => self.diepempmsk = value & 0x3F,
             reg::DIEPCTL0..0xD00 => return self.endpoint_write(offset, value, cx),
             reg::PCGCCTL => return self.pcgcctl_write(value, cx),
             reg::FIFO.. => {
@@ -633,9 +675,44 @@ impl Regs {
         Ok(())
     }
 
+    /// The bits `common`, and on the OTG_HS `of_hs` too.
+    fn known(&self, common: u32, of_hs: u32) -> u32 {
+        if self.variant.is_hs { common | of_hs } else { common }
+    }
+
+    fn gahbcfg_write(&mut self, value: u32) -> Result<(), PeripheralFault> {
+        if self.variant.is_hs && value & DMAEN != 0 {
+            return unmodelled(hs::DMA);
+        }
+        let known = self.known(PTXFELVL | TXFELVL | GINTMSK, HBSTLEN);
+        known_check(value, known, "a reserved bit of OTG_GAHBCFG")?;
+        self.gahbcfg = value;
+        Ok(())
+    }
+
+    /// Take a new value of one of the masks for the endpoints.
+    fn endpoint_mask_write(&mut self, offset: u32, value: u32) -> Result<(), PeripheralFault> {
+        let each = (1 << self.variant.endpoints) - 1;
+        match offset {
+            reg::DIEPMSK => {
+                let known = self.known(DIEPMSK_BITS, HS_DIEPMSK_BITS);
+                known_check(value, known, "a reserved bit of OTG_DIEPMSK")?;
+                self.diepmsk = value;
+            }
+            reg::DOEPMSK => {
+                let known = self.known(DOEPMSK_BITS, HS_DOEPMSK_BITS);
+                known_check(value, known, "a reserved bit of OTG_DOEPMSK")?;
+                self.doepmsk = value;
+            }
+            reg::DAINTMSK => self.daintmsk = value & (each << 16 | each),
+            _ => self.diepempmsk = value & each,
+        }
+        Ok(())
+    }
+
     fn dcfg_write(&mut self, value: u32) -> Result<(), PeripheralFault> {
-        const KNOWN: u32 = ERRATIM | PFIVL | DAD | NZLSOHSK | DSPD | RSVD_DCFG;
-        known_check(value, KNOWN, "a reserved bit of OTG_DCFG")?;
+        let known = self.known(ERRATIM | PFIVL | DAD | NZLSOHSK | DSPD | RSVD_DCFG, PERSCHIVL);
+        known_check(value, known, "a reserved bit of OTG_DCFG")?;
         self.dcfg = value;
         self.bus.is_address_stale = false;
         if !self.bus.is_in_control || value & DAD == 0 {
@@ -655,23 +732,38 @@ impl Regs {
     }
 
     fn gusbcfg_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        if value & (HNPCAP | SRPCAP) != 0 {
-            return unmodelled("HNP or SRP of the OTG (OTG_GUSBCFG)");
+        let old = self.gusbcfg;
+        if self.variant.is_hs {
+            if value & TSDPS != 0 {
+                return unmodelled("SRP of the OTG_HS (TSDPS of OTG_GUSBCFG)");
+            }
+            const KNOWN: u32 = FDMOD | FHMOD | TRDT | PHYLPC | TOCAL;
+            known_check(value, KNOWN, "a reserved bit of OTG_GUSBCFG")?;
+            if (old ^ value) & PHYLPC != 0 && (self.is_attached || self.hosts) {
+                return undefined("PHYLPC of OTG_GUSBCFG changed while the OTG_HS is on a bus");
+            }
+            self.gusbcfg = value;
+        } else {
+            if value & (HNPCAP | SRPCAP) != 0 {
+                return unmodelled("HNP or SRP of the OTG (OTG_GUSBCFG)");
+            }
+            const KNOWN: u32 = FDMOD | FHMOD | TRDT | PHYSEL | TOCAL;
+            known_check(value, KNOWN, "a reserved bit of OTG_GUSBCFG")?;
+            // "Always 1 with read-only access" for PHYSEL.
+            self.gusbcfg = value | PHYSEL;
         }
-        const KNOWN: u32 = FDMOD | FHMOD | TRDT | PHYSEL | TOCAL;
-        known_check(value, KNOWN, "a reserved bit of OTG_GUSBCFG")?;
-        // "Always 1 with read-only access" for PHYSEL.
-        let old = std::mem::replace(&mut self.gusbcfg, value | PHYSEL);
         self.mode_follow((old ^ value) & (FHMOD | FDMOD) != 0, cx)
     }
 
     fn gccfg_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        if value & DETECTION != 0 {
+        let is_hs = self.variant.is_hs;
+        if value & if is_hs { HS_DETECTION } else { DETECTION } != 0 {
             return unmodelled("battery charging detection of the OTG (OTG_GCCFG)");
         }
         // The detection's results are read-only.
-        known_check(value, VBDEN | PWRDWN | 0b1111, "a reserved bit of OTG_GCCFG")?;
-        self.gccfg = value & (VBDEN | PWRDWN);
+        let kept = VBDEN | if is_hs { FORCEHOSTPD | VBVALOVEN | VBVALOVAL } else { PWRDWN };
+        known_check(value, kept | 0b1111, "a reserved bit of OTG_GCCFG")?;
+        self.gccfg = value & kept;
         self.vbus_follow(cx)
     }
 
@@ -703,7 +795,7 @@ impl Regs {
             self.host_flush(which)?;
         } else if value & TXFFLSH != 0 {
             let n = which as usize;
-            if which != ALL_FIFOS && n >= ENDPOINTS {
+            if which != ALL_FIFOS && n >= self.variant.endpoints {
                 return undefined("a flush of a transmit FIFO that the OTG has not");
             }
             let is_flushed = |fifo| which == ALL_FIFOS || fifo == n;
@@ -735,25 +827,31 @@ impl Regs {
         self.gotgctl = 0;
         self.gotgint = 0;
         self.gahbcfg = 0;
-        self.gusbcfg = GUSBCFG_RESET;
+        // Section 73.14.5 has the OTG_HS keep more.
+        let kept = if self.variant.is_hs { FDMOD | FHMOD | PHYLPC } else { 0 };
+        self.gusbcfg = self.variant.gusbcfg | self.gusbcfg & kept;
         // ES0499 rev 12 section 2.25.5, as after a reset by RCC.
-        self.gintsts = CIDSCHG;
+        self.gintsts = self.variant.gintsts;
         self.gintmsk = 0;
-        self.cid = 0x3000;
+        self.cid = self.variant.cid;
         self.dcfg = RSVD_DCFG | self.dcfg & DSPD;
         self.dctl &= SDIS;
         (self.diepmsk, self.doepmsk, self.daintmsk, self.diepempmsk) = (0, 0, 0, 0);
         self.dvbus = [0x17D7, 0x5B8];
         self.pcgcctl = PCGCCTL_RESET | self.pcgcctl & (GATEHCLK | STPPCLK);
-        self.ins = [Endpoint::default(); ENDPOINTS];
-        self.outs = [Endpoint::default(); ENDPOINTS];
-        self.receive = fifo::Receive::new();
-        self.transmit = std::array::from_fn(|n| fifo::Transmit::new(n as u32));
+        self.ins = vec![Endpoint::default(); self.variant.endpoints];
+        self.outs = vec![Endpoint::default(); self.variant.endpoints];
+        self.receive = fifo::Receive::new(self.variant.grxfsiz);
+        self.transmit = fifo::transmits(self.variant.endpoints);
         (self.naks_in, self.naks_out, self.is_out_nak_read) = (false, false, false);
         (self.setup_ends, self.is_status_out, self.lacks_word) = (false, false, None);
-        // FHMOD and FDMOD are clear now.
-        self.host = self.host.reset();
-        self.host.is_on = self.is_cable_host(cx);
+        // Without FHMOD and FDMOD, the cable decides.
+        let (is_host, mode_due) = match self.gusbcfg & (FDMOD | FHMOD) {
+            0 => (self.is_cable_host(cx), None),
+            _ => (self.host.is_on, self.host.mode_due),
+        };
+        self.host = self.host.reset(self.variant);
+        (self.host.is_on, self.host.mode_due) = (is_host, mode_due);
         let (heard, is_resetting) = (cx.time(), self.bus.is_resetting);
         self.bus = super::BusState { heard, is_resetting, ..super::BusState::default() };
         self.vbus_follow(cx)
@@ -828,7 +926,7 @@ impl Regs {
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
         let (way, n, which) = endpoint_register(offset);
-        if n >= ENDPOINTS {
+        if n >= self.variant.endpoints {
             return if which == reg::INT { Ok(()) } else { Err(self.names.no_model(offset)) };
         }
         match (which, way) {
@@ -839,6 +937,8 @@ impl Regs {
             }
             (reg::TSIZ, _) => self.size_write(way, n, value),
             (reg::DTXFSTS, Way::In) => Ok(()),
+            (reg::DMA, _) if self.variant.is_hs && value != 0 => unmodelled(hs::DMA),
+            (reg::DMA, _) if self.variant.is_hs => Ok(()),
             _ => Err(self.names.no_model(offset)),
         }
     }
@@ -934,7 +1034,7 @@ impl Regs {
         if it.is_isochronous() && (it.packets > 1 || way == Way::In && it.count > 1) {
             return unmodelled("more than one isochronous packet in a transfer of the OTG");
         }
-        fifo::receive_check(&self.receive)?;
+        fifo::receive_check(&self.receive, self.variant.words)?;
         if way == Way::In {
             self.fifo_check(n)?;
             // Section 72.16.5: "If (sp > 0), then packet count[EPNUM] = x + 1.
@@ -957,17 +1057,17 @@ impl Regs {
     fn fifo_check(&self, n: usize) -> Result<(), PeripheralFault> {
         let which = self.ins[n].fifo();
         let Some(fifo) = self.transmit.get(which) else {
-            return undefined("TXFNUM of an endpoint of the OTG beyond its six FIFOs");
+            return undefined("TXFNUM of an endpoint of the OTG beyond its FIFOs");
         };
         let is_active = |other: usize| other == 0 || self.ins[other].config & USBAEP != 0;
-        let others = (0..ENDPOINTS).filter(|&other| other != n && is_active(other));
+        let others = (0..self.variant.endpoints).filter(|&other| other != n && is_active(other));
         let others: Vec<_> = others.map(|other| self.ins[other].fifo()).collect();
         if others.contains(&which) {
             return undefined("two IN endpoints of the OTG with the same TXFNUM");
         }
         let others = others.iter().filter_map(|&other| self.transmit.get(other));
         let others = others.map(|other| other.config);
-        fifo::transmit_check(fifo.config, &self.receive, others)?;
+        fifo::transmit_check(fifo.config, &self.receive, self.variant.words, others)?;
         if !fifo.is_empty() {
             return undefined(
                 "an IN transfer of the OTG with data of the last in its FIFO, without a flush",

@@ -100,3 +100,42 @@ fn stop_2_has_no_erratum_of_the_u585() {
         b.sleep(2).unwrap();
     }
 }
+
+/// RM0456 rev 7 section 10.7.12: in Stop 2 and Stop 3 mode "the OTG_HS PHY
+/// power is switched off by hardware and PA11 [...] and PA12 [...] are strongly
+/// pulled-down", unless FORCE_USBPWR is set.
+#[test]
+fn pa11_and_pa12_are_low_in_stop_2_and_3_without_force_usbpwr() {
+    const FORCE_USBPWR: u32 = 1 << 15;
+    for (lpms, force, is_low) in [
+        (0, 0, false),
+        (1, 0, false),
+        (2, 0, true),
+        (3, 0, true),
+        (2, FORCE_USBPWR, false),
+        (3, FORCE_USBPWR, false),
+    ] {
+        let mut b = of_revision("W");
+        b.set(PWR + pwr::WUCR1, 1).set(ISER2, S3WU_IRQ).stop(lpms | force);
+        let levels = |b: &Bench| ["PA11", "PA12"].map(|pad| b.level(pad));
+        let expected = if is_low { Level::Low } else { Level::Floating };
+        assert_eq!(levels(&b), [expected; 2], "{lpms} {force:#x}");
+        b.press();
+        assert_eq!(levels(&b), [Level::Floating; 2], "{lpms} {force:#x}");
+    }
+}
+
+/// The same in Standby mode. The manual does not say so of Shutdown mode.
+#[test]
+fn pa11_and_pa12_are_low_in_standby_without_force_usbpwr() {
+    for (lpms, is_low) in [(4, true), (4 | 1 << 15, false), (6, false)] {
+        let mut b = of_revision("W");
+        b.set(PWR + pwr::WUCR1, 1).stop(lpms);
+        let levels = |b: &Bench| ["PA11", "PA12"].map(|pad| b.level(pad));
+        let expected = if is_low { Level::Low } else { Level::Floating };
+        assert_eq!(levels(&b), [expected; 2], "{lpms:#x}");
+        b.mcu.drive(b.pa0, Drive::High);
+        b.after(Time::from_ms(2));
+        assert_eq!(levels(&b), [Level::Floating; 2], "{lpms:#x}");
+    }
+}

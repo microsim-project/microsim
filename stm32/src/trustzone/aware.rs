@@ -113,7 +113,8 @@ impl State {
             Some((line, port_of(&format!("GPIO{port}"))?, pin.parse().ok()?))
         });
         state.lines = lines.collect();
-        let has_memory = |(.., owner): &(u32, u32, Owner)| match owner {
+        let is_there = |(.., owner): &(u32, u32, Owner)| match owner {
+            Owner::Securable(_) => chip.peripheral("OTG_HS").is_some(),
             Owner::Sram(2) => chip.sram3.is_some(),
             Owner::Sram(4) => chip.sram5.is_some(),
             _ => true,
@@ -121,7 +122,7 @@ impl State {
         let gates = chip.gates.iter();
         let owned = gates
             .filter_map(|gate| Some((gate.register, 1 << gate.bit, Owner::of(&gate.peripheral)?)));
-        state.clocks = owned.chain(MEMORY_CLOCKS.into_iter().filter(has_memory)).collect();
+        state.clocks = owned.chain(MORE_CLOCKS.into_iter().filter(is_there)).collect();
         state
     }
 
@@ -264,10 +265,12 @@ mod rcc {
     const BANK: u32 = 0x24;
 }
 
-/// BKPSRAMEN, and SRAM1EN to SRAM5EN, sections 11.8.29 to 11.8.32.
-const MEMORY_CLOCKS: [(u32, u32, Owner); 6] = [
+/// BKPSRAMEN, SRAM1EN to SRAM5EN, and OTGHSPHYEN of the PHY of the OTG_HS,
+/// sections 11.8.29 to 11.8.32.
+const MORE_CLOCKS: [(u32, u32, Owner); 7] = [
     (rcc::AHB1ENR, 1 << 28, Owner::BackupSram),
     (rcc::AHB1ENR, 1 << 31, Owner::Sram(0)),
+    (rcc::AHB2ENR1, 1 << 15, Owner::Securable(gtzc::OTG)),
     (rcc::AHB2ENR1, 1 << 30, Owner::Sram(1)),
     (rcc::AHB2ENR1, 1 << 31, Owner::Sram(2)),
     (rcc::AHB3ENR, 1 << 31, Owner::Sram(3)),
@@ -394,6 +397,7 @@ const SELECTIONS: &[(u32, u32, &[&str])] = &[
     (rcc::CCIPR2, 0b11 << 20, &["OCTOSPI1", "OCTOSPI2"]),
     (rcc::CCIPR2, 0b11 << 24, &["I2C5"]),
     (rcc::CCIPR2, 0b11 << 26, &["I2C6"]),
+    (rcc::CCIPR2, 0b11 << 30, &["OTG_HS"]),
     (rcc::CCIPR3, 0b111, &["LPUART1"]),
     (rcc::CCIPR3, 0b11 << 3, &["SPI3"]),
     (rcc::CCIPR3, 0b11 << 6, &["I2C3"]),
@@ -495,10 +499,11 @@ const VBSEC: u32 = 1 << 14;
 const APCSEC: u32 = 1 << 15;
 const PWR_SECCFGR: u32 = WUPSEC | LPMSEC | VDMSEC | VBSEC | APCSEC;
 
-/// VOSRDY and BOOSTRDY of PWR_VOSR, section 10.10.4.
-const VOS_READY: u32 = 0b11 << 14;
-/// VOS and BOOSTEN.
-const VOS: u32 = 0b111 << 16;
+/// USBBOOSTRDY, BOOSTRDY and VOSRDY of PWR_VOSR, section 10.10.4.
+const VOS_READY: u32 = 0b111 << 13;
+/// VOS, BOOSTEN, USBPWREN, USBBOOSTEN and VDD11USBDIS. Table 109 lacks the
+/// last, which section 10.10.4 has with the others.
+const VOS: u32 = 0b11_1111 << 16;
 
 /// The bits of PWR's register at `offset` that are secure: table 109.
 fn pwr_secure(offset: u32, shared: &Shared) -> u32 {
@@ -608,6 +613,8 @@ mod syscfg {
     pub const CCVR: u32 = 0x20;
     pub const CCCR: u32 = 0x24;
     pub const RSSCMDR: u32 = 0x2C;
+    pub const OTGHSPHYCR: u32 = 0x74;
+    pub const OTGHSPHYTUNER2: u32 = 0x7C;
 }
 
 // SYSCFG_SECCFGR, section 15.3.1.
@@ -623,6 +630,7 @@ fn syscfg_verdict(offset: u32, rights: Rights, shared: &Shared) -> Verdict {
         syscfg::FPUIMR => secure & FPUSEC != 0,
         syscfg::CFGR2 => secure & CLASSBSEC != 0,
         syscfg::MESR | syscfg::CCCSR | syscfg::CCVR | syscfg::CCCR => secure & SYSCFGSEC != 0,
+        syscfg::OTGHSPHYCR | syscfg::OTGHSPHYTUNER2 => shared.u5.gtzc.is_secure(gtzc::OTG),
         _ => false,
     };
     let is_privileged = matches!(offset, syscfg::FPUIMR | syscfg::CNSLCKR | syscfg::CSLCKR);

@@ -15,7 +15,7 @@ fn registers_of_host_mode_have_their_reset_values() {
     let is_hosts =
         |offset| matches!(offset, reg::HNPTXSTS | reg::HPTXFSIZ | reg::HCFG..reg::HOST_END);
     let hosts: Vec<_> = REGISTERS.iter().filter(|register| is_hosts(register.offset)).collect();
-    assert_eq!(hosts.len(), 9 + 4 * CHANNELS);
+    assert_eq!(hosts.len(), 9 + 4 * FS.channels);
     for register in hosts {
         let value = b.read(register.offset);
         assert_eq!(value, register.reset.unwrap_or(value), "{}", register.name);

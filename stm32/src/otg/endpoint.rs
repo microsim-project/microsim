@@ -34,6 +34,8 @@ pub const TOC: u32 = 1 << 3;
 pub const OTEPDIS: u32 = 1 << 4;
 pub const ITTXFE: u32 = 1 << 4;
 pub const INEPNE: u32 = 1 << 6;
+/// Of OUT endpoint 0 of the OTG_HS.
+pub const B2BSTUP: u32 = 1 << 6;
 pub const TXFE: u32 = 1 << 7;
 pub const BERR: u32 = 1 << 12;
 pub const NAK: u32 = 1 << 13;

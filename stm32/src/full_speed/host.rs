@@ -82,14 +82,14 @@ pub async fn disconnected<R: 'static>(
 /// Let go of the bus, whatever the host was doing.
 pub fn release<R>(cx: Cx<R>, phy: &Phy) {
     phy.connection.release(&cx);
-    cx.drive(phy.noe, Drive::High);
+    phy.noe_drive(cx, Drive::High);
 }
 
 /// Reset the bus, until a write leaves the registers as `are` says.
 pub async fn reset_send<R>(cx: Cx<R>, phy: &Phy, bus: &mut Bus<R>, are: impl Fn(&R) -> bool) {
-    cx.drive(phy.noe, Drive::Low);
+    phy.noe_drive(cx, Drive::Low);
     bus.reset_send_until(waits(cx, are)).await;
-    cx.drive(phy.noe, Drive::High);
+    phy.noe_drive(cx, Drive::High);
 }
 
 /// Start the frame with the number `frame`: with a SOF, or for a low-speed
@@ -98,9 +98,9 @@ pub async fn frame_send<R>(cx: Cx<R>, phy: &Phy, bus: &mut Bus<R>, speed: Speed,
     match speed {
         Speed::Full => send(cx, phy, bus, speed, &Packet::Sof { frame }).await,
         Speed::Low => {
-            cx.drive(phy.noe, Drive::Low);
+            phy.noe_drive(cx, Drive::Low);
             bus.keep_alive_send().await;
-            cx.drive(phy.noe, Drive::High);
+            phy.noe_drive(cx, Drive::High);
         }
     }
 }
@@ -110,9 +110,9 @@ pub async fn send<R>(cx: Cx<R>, phy: &Phy, bus: &mut Bus<R>, speed: Speed, packe
     if let Some(end) = bus.last_end() {
         Context::until(&cx, end + speed.bits(GAP)).await;
     }
-    cx.drive(phy.noe, Drive::Low);
+    phy.noe_drive(cx, Drive::Low);
     bus.send(packet).await;
-    cx.drive(phy.noe, Drive::High);
+    phy.noe_drive(cx, Drive::High);
 }
 
 /// Wait for a write, which `written` does, for the time `until`, or for

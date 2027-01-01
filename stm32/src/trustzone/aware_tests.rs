@@ -559,9 +559,10 @@ fn pwr_seccfgr_hides_the_bits_of_its_functions() {
         }
     }
     b.poke(PWR + PWR_SECCFGR, 0);
-    // "RCC_SECCFGR SYSCLKSEC": VOS and BOOSTEN of PWR_VOSR.
+    // "RCC_SECCFGR SYSCLKSEC": VOS and BOOSTEN of PWR_VOSR, and USBPWREN and
+    // USBBOOSTEN, with VDD11USBDIS by section 10.10.4.
     b.poke(RCC + RCC_SECCFGR, 1 << SYSCLKSEC);
-    assert_eq!(b.hidden(Aware::Pwr, 0x0C, NON_SECURE), 0b111 << 16);
+    assert_eq!(b.hidden(Aware::Pwr, 0x0C, NON_SECURE), 0b11_1111 << 16);
     // PWR_PUCRB and PWR_PDCRB, by the pins of port B.
     b.poke(GPIOB + GPIO_SECCFGR, 0x0102);
     for (offset, expected) in [(0x58, 0x0102), (0x5C, 0x0102), (0x50, 0xFFFF)] {
@@ -647,6 +648,34 @@ fn a_secure_register_of_syscfg_takes_no_non_secure_access() {
     for offset in [0x1C, 0x20] {
         b.load(SYSCFG + offset);
         b.assert_event(gtzc::SYSCFG);
+    }
+}
+
+/// RM sections 15.3.12 and 15.3.13 of the STM32U595: the registers of the PHY
+/// are secure with OTGSEC of GTZC1_TZSC_SECCFGR3. By section 11.5.1 so are
+/// OTGEN and OTGHSPHYEN of RCC_AHB2ENR1, and OTGHSSEL.
+#[test]
+fn the_registers_of_the_phy_are_secure_with_the_otg_hs() {
+    let config = Config::new(crate::stm32u595::device()).option("TZEN", 1);
+    let mut b = Bench::protected_of(config);
+    clock(&mut b);
+    b.poke(SYSCFG, 0b1011);
+    for is_secure in [false, true] {
+        b.poke(TZSC1 + 0x18, u32::from(is_secure) << 10);
+        for offset in [0x74, 0x7C] {
+            b.poke(SYSCFG + 0x74, 1 << 1);
+            let reads = if is_secure { 0 } else { b.peek(SYSCFG + offset) };
+            assert_eq!(b.load(SYSCFG + offset), reads, "{offset:#x}");
+            if is_secure {
+                b.assert_event(gtzc::SYSCFG);
+            } else {
+                b.assert_quiet();
+            }
+        }
+        let hidden = if is_secure { 0b11 << 14 } else { 0 };
+        assert_eq!(b.hidden(Aware::Rcc, AHB2ENR1, NON_SECURE) & 0b11 << 14, hidden);
+        let selection = if is_secure { 0b11 << 30 } else { 0 };
+        assert_eq!(b.hidden(Aware::Rcc, 0xE4, NON_SECURE), selection);
     }
 }
 

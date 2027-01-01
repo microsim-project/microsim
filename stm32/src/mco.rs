@@ -77,6 +77,10 @@ pub const SAES: &str = "RCC_SAES";
 /// USB.
 pub const USB: &str = "RCC_USB";
 
+/// The signal of the clock that RCC_CCIPR2's OTGHSSEL has for the PHY of the
+/// OTG_HS.
+pub const OTG_HS_PHY: &str = "RCC_OTG_HS_PHY";
+
 /// What refuses Stop mode while an output has a clock.
 pub const IN_STOP: PeripheralFault = PeripheralFault::Unmodelled {
     what: "Stop mode with a clock output on (RCC_CFGR MCOSEL), whose level then the manual does \

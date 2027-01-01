@@ -1,12 +1,9 @@
-//! The receive FIFO and the transmit FIFOs, which share a RAM of 1.25 Kbytes:
-//! RM0456 rev 7 sections 72.11 and 72.16.5.
+//! The receive FIFO and the transmit FIFOs, which share a RAM: RM0456 rev 7
+//! sections 72.11 and 72.16.5.
 
 use std::collections::VecDeque;
 
 use microsim_core::PeripheralFault;
-
-/// The words of the RAM: section 72.2, "1.25 Kbytes".
-pub const WORDS: u32 = 320;
 
 /// The least size of a FIFO in words, by OTG_GRXFSIZ and OTG_DIEPTXFx.
 const LEAST: u32 = 16;
@@ -90,10 +87,15 @@ pub struct Receive {
     current: Option<(Entry, usize)>,
 }
 
+/// The transmit FIFOs of `endpoints` endpoints after a reset.
+pub fn transmits(endpoints: usize) -> Vec<Transmit> {
+    (0..endpoints as u32).map(Transmit::new).collect()
+}
+
 impl Receive {
-    /// The FIFO after a reset.
-    pub fn new() -> Receive {
-        Receive { size: 0x200, queue: VecDeque::new(), current: None }
+    /// The FIFO after a reset, with `size` words.
+    pub fn new(size: u32) -> Receive {
+        Receive { size, queue: VecDeque::new(), current: None }
     }
 
     pub fn flush(&mut self) {
@@ -234,10 +236,11 @@ impl Transmit {
     }
 }
 
-/// Check that the receive FIFO, which starts at the first word, is in the RAM.
-pub fn receive_check(receive: &Receive) -> Result<(), PeripheralFault> {
-    if !(LEAST..=WORDS).contains(&receive.size) {
-        return undefined("the OTG with OTG_GRXFSIZ below 16 words or beyond its RAM of 320");
+/// Check that the receive FIFO, which starts at the first word, is in the RAM
+/// of `words` words.
+pub fn receive_check(receive: &Receive, words: u32) -> Result<(), PeripheralFault> {
+    if !(LEAST..=words).contains(&receive.size) {
+        return undefined("the OTG with OTG_GRXFSIZ below 16 words or beyond its RAM");
     }
     Ok(())
 }
@@ -249,18 +252,17 @@ fn range(config: u32) -> [u32; 2] {
     [start, start + (config >> 16)]
 }
 
-/// Check that the transmit FIFO with `config` is in the RAM, and overlaps
-/// neither the receive FIFO nor one of `others`.
+/// Check that the transmit FIFO with `config` is in the RAM of `words` words,
+/// and overlaps neither the receive FIFO nor one of `others`.
 pub fn transmit_check(
     config: u32,
     receive: &Receive,
+    words: u32,
     mut others: impl Iterator<Item = u32>,
 ) -> Result<(), PeripheralFault> {
     let [start, end] = range(config);
-    if end - start < LEAST || end > WORDS {
-        return undefined(
-            "a transmit FIFO of the OTG with fewer than 16 words or beyond its RAM of 320",
-        );
+    if end - start < LEAST || end > words {
+        return undefined("a transmit FIFO of the OTG with fewer than 16 words or beyond its RAM");
     }
     let overlaps = |[other, its_end]: [u32; 2]| start < its_end && other < end;
     if overlaps([0, receive.size]) || others.any(|other| overlaps(range(other))) {

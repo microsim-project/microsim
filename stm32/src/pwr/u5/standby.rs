@@ -188,6 +188,7 @@ impl Pwr {
             return;
         }
         self.standby = Standby::No;
+        self.usb_pads_follow(false, cx);
         let time = if self.shutdown {
             self.kept_clear(cx);
             self.standby_times.shutdown

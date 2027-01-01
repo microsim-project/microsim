@@ -16,8 +16,9 @@
 //! The clocks that the timers and the LPTIMs capture are on nets of their own
 //! while they run (section 11.4.23), and TIMICSEL in RCC_CCIPR1 has the
 //! dividers of the HSI16 and the MSI run. So are the clocks of the RNG and
-//! of the USB, while those are clocked in RCC. They may be off, which the RNG
-//! and the USB check themselves. The HSI48 is on one for the CRS.
+//! of the USB, and of the PHY of the OTG_HS, while those are clocked in RCC.
+//! They may be off, which the RNG and the USB check themselves. The HSI48 is on
+//! one for the CRS.
 //!
 //! In Stop mode, MCO goes on with the LSI or the LSE. "In Stop modes, selection
 //! of available clock signals may be limited", so with another clock Stop mode
@@ -30,7 +31,8 @@ use microsim_core::sim::net::Drive;
 use microsim_core::sim::{Rate, Time};
 
 use super::backup::{LSCOEN, LSCOSEL};
-use super::{HSE, PLL1, Rcc, Tree, pll, refused};
+use super::pll::Pll;
+use super::{FROM_HSE, HSE, PLL1, Rcc, Tree, pll, refused};
 use crate::mco::{self, Carried, Output, Source, Traits};
 use crate::oscillator::Oscillator;
 use crate::{LscoPin, Shared};
@@ -64,9 +66,13 @@ pub const RNGSEL: u32 = 0b11 << 12;
 /// the output Q of PLL2 or of PLL1, or MSIK.
 pub const ICLKSEL: u32 = 0b11 << 26;
 
+/// OTGHSSEL in RCC_CCIPR2 (section 11.8.47), the clock of the OTG_HS's PHY: the
+/// HSE, the output P of PLL1, or either over 2.
+pub const OTGHSSEL: u32 = 0b11 << 30;
+
 /// The signals of the clocks that RCC gives the timers, the LPTIMs, the RNG,
-/// the CRS and the USB.
-pub const PERIPHERAL_CLOCKS: [&str; 13] = [
+/// the CRS, the USB, and the PHY of the OTG_HS.
+pub const PERIPHERAL_CLOCKS: [&str; 14] = [
     mco::LSI,
     mco::LSE,
     mco::HSE_32,
@@ -80,6 +86,7 @@ pub const PERIPHERAL_CLOCKS: [&str; 13] = [
     mco::HSI48,
     mco::USB,
     mco::SAES,
+    mco::OTG_HS_PHY,
 ];
 
 /// What these do as they change, which nothing outside the chip sees.
@@ -189,10 +196,21 @@ impl Rcc {
         };
         let usb = match (self.ccipr[0] & ICLKSEL) >> ICLKSEL.trailing_zeros() {
             0b00 => clock(Some(&self.hsi48)),
-            0b01 => self.pll_q(1),
-            0b10 => self.pll_q(0),
+            0b01 => self.pll_clock_source(1, pll::QEN, Pll::q),
+            0b10 => self.pll_clock_source(0, pll::QEN, Pll::q),
             _ => clock(Some(&self.msik)),
         };
+        let phy = self.ccipr[1] >> OTGHSSEL.trailing_zeros();
+        let phy_source = match phy & 1 {
+            0 => clock(self.hse.oscillator()),
+            // "If selecting this option, then only HSE input should be selected
+            // in PLL1SRC."
+            _ if self.tree.plls[0].cfgr & pll::SRC == FROM_HSE => {
+                self.pll_clock_source(0, pll::PEN, Pll::p)
+            }
+            _ => None,
+        };
+        let phy_source = phy_source.map(|source| source.divided_by(u64::from(1 + (phy >> 1 & 1))));
         let saes = clock(self.shsi.as_ref());
         let saes =
             saes.map(|shsi| shsi.divided_by(if self.ccipr[1] & SAESSEL == 0 { 1 } else { 2 }));
@@ -211,18 +229,25 @@ impl Rcc {
             clock(Some(&self.hsi48)),
             usb.filter(|_| is_clocked(self.usb_gate)),
             saes.filter(|_| is_clocked(self.saes_gate)),
+            phy_source.filter(|_| self.has_phy_clock),
         ];
         for (output, source) in self.peripheral_clocks.iter_mut().zip(sources) {
             output.follow(source, None, cx);
         }
     }
 
-    /// The output Q of the PLL with the index `index`, while it is on.
-    fn pll_q(&self, index: usize) -> Option<Source> {
+    /// An output of the PLL with the index `index`, while `enable` has it on.
+    /// `divides` is what it divides the source by.
+    fn pll_clock_source(
+        &self,
+        index: usize,
+        enable: u32,
+        divides: fn(Pll) -> u64,
+    ) -> Option<Source> {
         let pll = self.tree.plls[index];
-        let ready = self.plls[index].ready_at().filter(|_| pll.cfgr & pll::QEN != 0)?;
+        let ready = self.plls[index].ready_at().filter(|_| pll.cfgr & enable != 0)?;
         let (rate, divider) = self.pll_source(self.tree, pll)?;
-        let divider = divider * pll.q();
+        let divider = divider * divides(pll);
         let nominal_hz = (rate.nominal_hz * pll.factor() + divider / 2) / divider;
         Some(Source::from_ready((rate.derived(nominal_hz), 1), ready))
     }

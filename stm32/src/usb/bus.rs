@@ -108,7 +108,7 @@ async fn attached(cx: Cx<Regs>, wires: Wires) {
             [Box::pin(waits(cx, |regs| !regs.listens())), Box::pin(listen(cx, wires))];
         first(tasks).await;
         wires.phy.connection.release(&cx);
-        Cx::drive(&cx, wires.phy.noe, Drive::High);
+        wires.phy.noe_drive(cx, Drive::High);
     }
 }
 

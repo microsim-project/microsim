@@ -22,6 +22,10 @@
 //! The I/O compensation cells are off after reset (section 15.3.8), so that
 //! SYSCFG_CCVR reads 0, and the codes that software gives them are only kept.
 //!
+//! SYSCFG_OTGHSPHYCR sets up the PHY of the OTG_HS, on the chips that have it:
+//! see [`crate::otg::hs`]. The thresholds and the current in
+//! SYSCFG_OTGHSPHYTUNER2 are of high speed, and only kept.
+//!
 //! What stands in front of this model has SYSCFG_SECCFGR, SYSCFG_CSLCKR and
 //! SYSCFG_RSSCMDR, and says who reaches the other registers: see
 //! `crate::trustzone::aware`.
@@ -61,6 +65,22 @@ const CCCSR: u32 = 0x1C;
 const CCVR: u32 = 0x20;
 const CCCR: u32 = 0x24;
 const RSSCMDR: u32 = 0x2C;
+const OTGHSPHYCR: u32 = 0x74;
+const OTGHSPHYTUNER2: u32 = 0x7C;
+
+// SYSCFG_OTGHSPHYCR, section 15.3.12.
+pub const PHY_EN: u32 = 1 << 0;
+/// What the PHY does in suspend, which shows nowhere.
+const PDCTRL: u32 = 1 << 1;
+pub const CLKSEL: u32 = 0b1111 << 2;
+/// The signal that is high while EN is set.
+pub const PHY_ENABLED: &str = "SYSCFG_OTGHSPHY_EN";
+
+// SYSCFG_OTGHSPHYTUNER2, section 15.3.13, whose reserved bits are not all 0.
+const TUNER2_RESET: u32 = 0x81CD_06B1;
+const TXPREEMPAMPTUNE: u32 = 0b11 << 13;
+const SQRXTUNE: u32 = 0b111 << 4;
+const COMPDISTUNE: u32 = 0b111;
 
 /// The signals that are high while BOOSTEN and ANASWVDD are set, bits 8 and 9
 /// of SYSCFG_CFGR1: section 15.3.2.
@@ -157,6 +177,26 @@ pub const REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "RSSCMDR", offset: RSSCMDR, reset: Some(0) },
 ];
 
+/// Those of the PHY of the OTG_HS.
+pub const PHY_REGISTERS: &[ModelledRegister] = &[
+    ModelledRegister { name: "OTGHSPHYCR", offset: OTGHSPHYCR, reset: Some(0) },
+    ModelledRegister { name: "OTGHSPHYTUNER2", offset: OTGHSPHYTUNER2, reset: Some(TUNER2_RESET) },
+];
+
+/// The frequency of the clock that CLKSEL of SYSCFG_OTGHSPHYCR, `value`, has
+/// the PHY of the OTG_HS expect, unless it is reserved.
+pub fn phy_clock_hz(value: u32) -> Option<u64> {
+    Some(match (value & CLKSEL) >> CLKSEL.trailing_zeros() {
+        0b0011 => 16_000_000,
+        0b1000 => 19_200_000,
+        0b1001 => 20_000_000,
+        0b1010 => 24_000_000,
+        0b1110 => 26_000_000,
+        0b1011 => 32_000_000,
+        _ => return None,
+    })
+}
+
 /// What software has set, which a system reset puts back.
 #[derive(Clone, Copy)]
 struct Setup {
@@ -165,13 +205,24 @@ struct Setup {
     cfgr2: u32,
     cccsr: u32,
     cccr: u32,
+    /// SYSCFG_OTGHSPHYCR and SYSCFG_OTGHSPHYTUNER2.
+    phy: u32,
+    phy_tune: u32,
 }
 
 impl Setup {
     fn after_reset(is_u595: bool) -> Setup {
         let (cfgr1, cells) = if is_u595 { (SRAMCACHED, THREE_CELLS) } else { (0, TWO_CELLS) };
         let Cells { codes, cccr, .. } = cells;
-        Setup { cfgr1, fpuimr: FPUIMR_RESET, cfgr2: 0, cccsr: codes, cccr }
+        Setup {
+            cfgr1,
+            fpuimr: FPUIMR_RESET,
+            cfgr2: 0,
+            cccsr: codes,
+            cccr,
+            phy: 0,
+            phy_tune: TUNER2_RESET,
+        }
     }
 }
 
@@ -186,6 +237,9 @@ pub struct Syscfg {
     switches: Vec<DriverId>,
     /// The driver of [`PVD_LOCK`].
     pvd_lock: DriverId,
+    /// The driver of [`PHY_ENABLED`].
+    phy_enabled: DriverId,
+    has_otg_hs: bool,
     setup: Setup,
     /// The chip is an STM32U595 or STM32U5A5.
     is_u595: bool,
@@ -194,7 +248,7 @@ pub struct Syscfg {
     fp_flags: u32,
 }
 
-pub fn add(description: &PeripheralDescription, _chip: &Description, cx: &mut Context) {
+pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     let mut low = |signal: &str| {
         let net = cx.signal(signal);
         let driver = cx.sim.driver_add(net, INTERNAL);
@@ -205,6 +259,7 @@ pub fn add(description: &PeripheralDescription, _chip: &Description, cx: &mut Co
     let fast = FAST_MODE_PLUS.iter().map(|strength| low(strength.signal)).collect::<Vec<_>>();
     let switches = [BOOSTEN, ANASWVDD].map(&mut low).to_vec();
     let pvd_lock = low(PVD_LOCK);
+    let phy_enabled = low(PHY_ENABLED);
     let gate = cx.gate(&description.name);
     let names = Names::new(description);
     let base = description.base;
@@ -216,6 +271,8 @@ pub fn add(description: &PeripheralDescription, _chip: &Description, cx: &mut Co
         fast,
         switches,
         pvd_lock,
+        phy_enabled,
+        has_otg_hs: chip.peripheral("OTG_HS").is_some(),
         setup: Setup::after_reset(is_u595),
         is_u595,
         cells: if is_u595 { THREE_CELLS } else { TWO_CELLS },
@@ -238,7 +295,8 @@ impl Syscfg {
             return refused("SYSCFG with its clock disabled in RCC_APB3ENR");
         }
         let offset = addr - self.base;
-        if !REGISTERS.iter().any(|register| register.offset == offset & !3) {
+        let optional = if self.has_otg_hs { PHY_REGISTERS } else { &[] };
+        if !REGISTERS.iter().chain(optional).any(|register| register.offset == offset & !3) {
             return Err(self.names.no_model(offset));
         }
         if size != Size::Word {
@@ -284,6 +342,42 @@ impl Syscfg {
         Ok(())
     }
 
+    /// Take a new SYSCFG_OTGHSPHYCR. Section 15.2.3 has CLKSEL set before EN.
+    // TODO: measure on hardware what a change of CLKSEL does with EN set.
+    fn phy_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        if value & !(PHY_EN | PDCTRL | CLKSEL) != 0 {
+            return refused("setting a reserved bit of SYSCFG_OTGHSPHYCR");
+        }
+        if value & self.setup.phy & PHY_EN != 0 && (value ^ self.setup.phy) & CLKSEL != 0 {
+            return refused("a change of SYSCFG_OTGHSPHYCR's CLKSEL with EN set");
+        }
+        if value & PHY_EN != 0 && phy_clock_hz(value).is_none() {
+            return refused("the PHY of the OTG_HS with a reserved CLKSEL of SYSCFG_OTGHSPHYCR");
+        }
+        self.setup.phy = value;
+        self.phy_tell(cx);
+        Ok(())
+    }
+
+    /// Tell the OTG_HS how its PHY is set up.
+    fn phy_tell(&self, cx: &mut BusCx) {
+        cx.shared_mut::<Shared>().u5.otg_hs_phy = self.setup.phy;
+        let is_on = self.setup.phy & PHY_EN != 0;
+        cx.drive(self.phy_enabled, if is_on { Drive::High } else { Drive::Low });
+    }
+
+    fn phy_tune_write(&mut self, value: u32) -> Result<(), PeripheralFault> {
+        if (value ^ TUNER2_RESET) & !(TXPREEMPAMPTUNE | SQRXTUNE | COMPDISTUNE) != 0 {
+            return refused("a change of a reserved bit of SYSCFG_OTGHSPHYTUNER2");
+        }
+        let squelch = (value & SQRXTUNE) >> SQRXTUNE.trailing_zeros();
+        if !matches!(squelch, 0b000 | 0b011) || !matches!(value & COMPDISTUNE, 0b001 | 0b010) {
+            return refused("a reserved value of a field of SYSCFG_OTGHSPHYTUNER2");
+        }
+        self.setup.phy_tune = value;
+        Ok(())
+    }
+
     fn cccsr_write(&mut self, value: u32) -> Result<(), PeripheralFault> {
         let Cells { on, codes, ready, .. } = self.cells;
         if value & on != 0 {
@@ -307,6 +401,8 @@ impl MemoryMapped for Syscfg {
             MESR => return refused(ERASE_STATUS),
             CCCSR => self.setup.cccsr,
             CCCR => self.setup.cccr,
+            OTGHSPHYCR => self.setup.phy,
+            OTGHSPHYTUNER2 => self.setup.phy_tune,
             _ => 0,
         })
     }
@@ -335,6 +431,8 @@ impl MemoryMapped for Syscfg {
                 return refused("setting a reserved bit of SYSCFG_CCCR");
             }
             CCCR => self.setup.cccr = value,
+            OTGHSPHYCR => return self.phy_write(value, cx),
+            OTGHSPHYTUNER2 => return self.phy_tune_write(value),
             // Secure code's or read-only.
             _ => {}
         }
@@ -366,6 +464,7 @@ impl Peripheral for Syscfg {
         self.fp_flags = 0;
         self.cfgr1_drive(cx);
         cx.drive(self.pvd_lock, Drive::Low);
+        self.phy_tell(cx);
         Ok(())
     }
 
@@ -378,6 +477,7 @@ impl Peripheral for Syscfg {
         }
         self.setup = Setup::after_reset(self.is_u595);
         self.cfgr1_drive(cx);
+        self.phy_tell(cx);
         Ok(())
     }
 }

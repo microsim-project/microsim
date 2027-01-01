@@ -265,7 +265,8 @@ pub const DIFFERENCES: &[&str] = &[
     "SYSCFG.CCCSR: reset 0x0000000A/0xFFFFFFFF, SVD 0x0000002A/0xFFFFFFFF",
     "SYSCFG.CCCR: reset 0x00007878/0xFFFFFFFF, SVD 0x00787878/0xFFFFFFFF",
     // Sections 15.3.12 and 15.3.13: for the OTG_HS, which the chip does not
-    // have (table 6).
+    // have (table 6). On those that do, the model has them without a
+    // description.
     "SYSCFG: SVD has SYSCFG_OTGHSPHYCR at 0x74",
     "SYSCFG: SVD has SYSCFG_OTGHSPHYTUNER2 at 0x7C",
     // Sections 54.6.1, 54.6.6, 54.6.13 and 54.6.15 show 16 bits, as section

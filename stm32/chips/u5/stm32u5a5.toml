@@ -5,8 +5,7 @@
 # 11.8.36. The secure aliases, each 0x1000_0000 above, are not described: the
 # module `trustzone` adds them while TZEN is set.
 #
-# Not described: the RAM of the FDCAN1 at 0x4000_AC00, which its model adds, and
-# OTG_HS.
+# Not described: the RAM of the FDCAN1 at 0x4000_AC00, which its model adds.
 #
 # The chip has no HSPI1: DS13543 table 2 and ST's SVD have it for the STM32U5A9
 # alone. RM0456 table 262, table 27 of the datasheet and ST's header have it for
@@ -164,6 +163,9 @@ signals = [
   "TAMP_IN6",
   "TAMP_IN7",
   "TAMP_IN8",
+  "OTG_HS_DM",
+  "OTG_HS_DP",
+  "OTG_HS_VBUS",
   "UCPD1_CC1",
   "UCPD1_CC2",
   "UCPD1_DBCC1",
@@ -360,6 +362,7 @@ af.1 = "TIM1.CH1"
 af.3 = "SAI1.CK2"
 af.5 = "SPI1.RDY"
 af.7 = "USART1.CK"
+af.10 = "OTG_HS.SOF"
 af.12 = "TRACECLK"
 af.13 = "SAI1.SCK_A"
 af.14 = "LPTIM2.CH1"
@@ -374,6 +377,7 @@ af.7 = "USART1.TX"
 af.13 = "SAI1.FS_A"
 af.14 = "TIM15.BKIN"
 af.15 = "EVENTOUT"
+functions = ["OTG_HS_VBUS"]
 checked = true
 
 [pad.PA10]
@@ -383,6 +387,7 @@ af.2 = "LPTIM2.IN2"
 af.3 = "SAI1.D1"
 af.5 = ["DCMI.D1", "PSSI.D1"]
 af.7 = "USART1.RX"
+af.10 = "OTG_HS.ID"
 af.13 = "SAI1.SD_A"
 af.14 = "TIM17.BKIN"
 af.15 = "EVENTOUT"
@@ -395,6 +400,7 @@ af.5 = "SPI1.MISO"
 af.7 = "USART1.CTS"
 af.9 = "FDCAN1.RX"
 af.15 = "EVENTOUT"
+functions = ["OTG_HS_DM"]
 checked = true
 
 [pad.PA12]
@@ -404,6 +410,7 @@ af.6 = "OCTOSPIM.P2_NCS"
 af.7 = "USART1.RTS_DE"
 af.9 = "FDCAN1.TX"
 af.15 = "EVENTOUT"
+functions = ["OTG_HS_DP"]
 checked = true
 
 [pad.PA13]
@@ -418,6 +425,7 @@ af.0 = "SWCLK"
 af.1 = "LPTIM1.CH1"
 af.4 = "I2C1.SMBA"
 af.5 = "I2C4.SMBA"
+af.10 = "OTG_HS.SOF"
 af.13 = "SAI1.FS_B"
 af.15 = "EVENTOUT"
 checked = true
@@ -3740,6 +3748,14 @@ base = 0x4202_C400
 size = 0x400
 interrupts = { global = 119 }
 gate = { register = "RCC.AHB2ENR1", bit = 12 }
+checked = true
+
+[peripheral.OTG_HS]
+kind = "otg_hs"
+base = 0x4204_0000
+size = 0x2_0000
+interrupts = { global = 73 }
+gate = { register = "RCC.AHB2ENR1", bit = 14 }
 checked = true
 
 [peripheral.AES]

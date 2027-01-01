@@ -8,14 +8,14 @@ use microsim_core::units::Frequency;
 
 use super::super::backup::{LSEON, LSESYSEN, LSION};
 use super::super::pll::{FROM_MSIS, REN};
-use super::super::tests::{chip, one_wait_state, pass, read, refusal, with, write};
+use super::super::tests::{chip, of, one_wait_state, pass, read, refusal, with, write};
 use super::super::{
     HSEBYP, HSEON, HSI16 as SW_HSI16, HSI48ON, HSION, MSIKON, MSIRGSEL, MSISON, PLL1ON, reg,
 };
 use super::*;
-use crate::Param;
 use crate::stm32u545::Standalone;
 use crate::testing::crystal_place;
+use crate::{Config, Param};
 
 /// RM0456 rev 7 table 6.
 const PWR_VOSR: u32 = 0x4602_080C;
@@ -333,4 +333,33 @@ fn lsco_of_a_clock_that_is_off_is_refused() {
     assert!(refused(&mut mcu, on & !LSESYSEN | LSCOSEL));
     assert!(refused(&mut mcu, on & !LSEON | LSCOSEL));
     write(&mut mcu, reg::BDCR, on & !LSION | LSCOSEL).unwrap();
+}
+
+/// RM0456 rev 7 sections 11.8.30 and 11.8.47: OTGHSPHYEN is bit 15 of
+/// RCC_AHB2ENR1 and off after a reset, and OTGHSSEL is bits 31 and 30 of
+/// RCC_CCIPR2. Which clock that selects is a test of the OTG_HS.
+#[test]
+fn otghsphyen_gates_the_clock_of_the_phy() {
+    let mut mcu = of(Config::new(crate::stm32u595::device()).skip_start_up());
+    crystal_place(&mut mcu, ["PH0", "PH1"], 16 * MHZ, Time::from_us(100));
+    write(&mut mcu, reg::CR, CR | HSEON).unwrap();
+    pass(&mut mcu, Time::from_ms(1));
+    let net = mcu.nets().find(mco::OTG_HS_PHY).unwrap();
+    let clock = |mcu: &Standalone| {
+        let clock = mcu.nets().wave(net).clock()?;
+        Some((clock.frequency().as_hz(), clock.divider()))
+    };
+    let enabled = read(&mut mcu, reg::AHB2ENR1);
+    assert_eq!((enabled & 1 << 15, clock(&mcu)), (0, None));
+    write(&mut mcu, reg::AHB2ENR1, enabled | 1 << 15).unwrap();
+    assert_eq!(read(&mut mcu, reg::AHB2ENR1), enabled | 1 << 15);
+    assert_eq!(clock(&mcu), Some((16 * MHZ, 1)));
+    write(&mut mcu, reg::CCIPR2, 0b10 << 30).unwrap();
+    assert_eq!(clock(&mcu), Some((16 * MHZ, 2)));
+    write(&mut mcu, reg::AHB2ENR1, enabled).unwrap();
+    assert_eq!(clock(&mcu), None);
+    // A chip without the OTG_HS has neither.
+    let mut mcu = chip();
+    assert!(write(&mut mcu, reg::AHB2ENR1, enabled | 1 << 15).is_err());
+    assert!(write(&mut mcu, reg::CCIPR2, 0b10 << 30).is_err());
 }

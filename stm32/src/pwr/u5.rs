@@ -25,6 +25,8 @@
 // rev 5 does not say. The model takes the time from range 2 to range 1, from
 // when both the voltage and that clock are there.
 //!
+//! USBBOOSTEN is the same for the OTG_HS: see [`usb`].
+//!
 //! DBP lifts the write protection of the backup domain: see [`Shared::dbp`]. It
 //! does not protect PWR_BDCR1, against section 10.10.9 (ES0587 rev 6 section
 //! 2.2.8). BREN there keeps the backup SRAM in Standby mode, and changes only
@@ -86,6 +88,7 @@ use microsim_core::sim::net::{Drive, DriverId, Electrical};
 use microsim_core::{Finding, FindingKind, PeripheralFault};
 
 use self::monitor::Monitors;
+use self::stop::STOP_2;
 use self::wake_up::WakeUp;
 use super::Standby;
 use super::pulls::Pulls;
@@ -100,6 +103,7 @@ use crate::{
 pub mod monitor;
 pub mod standby;
 pub mod stop;
+pub mod usb;
 mod wake_up;
 
 /// The offsets of the registers.
@@ -134,6 +138,8 @@ mod reg {
 const LPMS: u32 = 0b111;
 const RRSB: u32 = 0b11 << 5;
 const ULPMEN: u32 = 1 << 7;
+/// On a chip with the OTG_HS.
+const FORCE_USBPWR: u32 = 1 << 15;
 /// SRAM1PD, SRAM2PD and SRAM4PD, and SRAM3PD on a chip with SRAM3.
 const SRAM_PD: u32 = 0b1011 << 8;
 const SRAM3PD: u32 = 1 << 10;
@@ -169,6 +175,11 @@ const BOOSTRDY: u32 = 1 << 14;
 const VOSRDY: u32 = 1 << 15;
 const VOS: u32 = 0b11 << 16;
 const BOOSTEN: u32 = 1 << 18;
+// Those of the OTG_HS, on a chip that has it.
+const USBBOOSTRDY: u32 = 1 << 13;
+const USBPWREN: u32 = 1 << 19;
+const USBBOOSTEN: u32 = 1 << 20;
+const VDD11USBDIS: u32 = 1 << 21;
 
 // PWR_SVMCR, section 10.10.5.
 /// PVDE and PVDLS.
@@ -283,33 +294,73 @@ pub const EXTRA_REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "CR4", offset: reg::CR4, reset: Some(0) },
 ];
 
-/// The booster of the core's supply, as PWR and RCC share it.
+/// The boosters of the core's supply, as PWR and RCC share them: that for a
+/// fast SYSCLK, and on a chip with the OTG_HS that of its PHY. They have one
+/// clock.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Booster {
-    /// The nominal frequency of the clock that RCC gives it, and when that is,
-    /// or was, ready, if it has one.
+    /// The nominal frequency of the clock that RCC gives them, and when that
+    /// is, or was, ready, if they have one.
     pub clock: Option<(u64, Time)>,
     /// SYSCLK's nominal frequency, once RCC has changed it.
     pub sysclk_hz: u64,
-    /// From when the booster may start, while BOOSTEN is set.
+    /// BOOSTEN's.
+    system: Switch,
+    /// USBBOOSTEN's.
+    usb: Switch,
+}
+
+/// The switch of a booster.
+#[derive(Clone, Copy, Debug, Default)]
+struct Switch {
+    /// From when the booster may start, while it is on.
     on_at: Option<Time>,
     /// How long it takes to start.
     start_up: Time,
 }
 
 impl Booster {
-    /// Whether BOOSTEN is set.
+    /// Whether BOOSTEN or USBBOOSTEN is set.
     pub fn is_on(&self) -> bool {
-        self.on_at.is_some()
+        self.system.on_at.or(self.usb.on_at).is_some()
     }
 
-    /// Whether BOOSTRDY is set. The booster needs its clock, which it loses
-    /// with an HSE that fails. It starts once it has one, as ST's HAL sets
-    /// BOOSTEN before it selects PLL1's source.
+    /// Whether USBBOOSTRDY is set.
+    fn is_usb_ready(&self, now: Time) -> bool {
+        self.is_ready(self.usb, now)
+    }
+
+    /// Whether the booster of `switch` is ready. It needs its clock, which it
+    /// loses with an HSE that fails. It starts once it has one, as ST's HAL
+    /// sets BOOSTEN before it selects PLL1's source.
     // TODO: measure on hardware whether BOOSTRDY drops as the clock stops.
-    fn is_ready(&self, now: Time) -> bool {
-        let starts = self.on_at.zip(self.clock).map(|(on, (_, clock))| on.max(clock));
-        starts.is_some_and(|at| now >= at + self.start_up)
+    fn is_ready(&self, switch: Switch, now: Time) -> bool {
+        let starts = switch.on_at.zip(self.clock).map(|(on, (_, clock))| on.max(clock));
+        starts.is_some_and(|at| now >= at + switch.start_up)
+    }
+
+    /// The booster bits of PWR_VOSR at `now`.
+    fn flags(&self, now: Time) -> u32 {
+        flag(BOOSTEN, self.system.on_at.is_some())
+            | flag(BOOSTRDY, self.is_ready(self.system, now))
+            | flag(USBBOOSTEN, self.usb.on_at.is_some())
+            | flag(USBBOOSTRDY, self.is_usb_ready(now))
+    }
+
+    /// Switch both off, as every Stop mode does.
+    fn stop(&mut self) {
+        (self.system.on_at, self.usb.on_at) = (None, None);
+    }
+}
+
+impl Switch {
+    /// Be on from `at`, if it is not yet, or off.
+    fn follow(&mut self, is_on: bool, at: Time, start_up: Time) {
+        if !is_on {
+            self.on_at = None;
+        } else if self.on_at.is_none() {
+            *self = Switch { on_at: Some(at), start_up };
+        }
     }
 }
 
@@ -321,7 +372,8 @@ impl Booster {
 /// booster off at 160 MHz, so that is a finding and not a fault.
 pub fn booster_check(sysclk_hz: u64, cx: &mut BusCx) {
     let now = cx.clock.time_of_edge(cx.cycle);
-    if sysclk_hz > BOOST_FROM_HZ && !cx.shared::<Shared>().u5.booster.is_ready(now) {
+    let booster = cx.shared::<Shared>().u5.booster;
+    if sysclk_hz > BOOST_FROM_HZ && !booster.is_ready(booster.system, now) {
         cx.report(Finding {
             kind: FindingKind::SpeedGrade,
             net: None,
@@ -410,6 +462,8 @@ pub struct Pwr {
     /// PWR_UCPDR's UCPD_DBDIS, and whether the chip has UCPD1.
     ucpd_dbdis: bool,
     has_ucpd: bool,
+    /// The drivers of PA11 and PA12, on a chip with the OTG_HS.
+    usb_pads: Option<[DriverId; 2]>,
     /// PWR_BDCR1's BREN.
     bren: bool,
     /// When the backup domain was reset, as last seen.
@@ -488,6 +542,7 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
             || cx.is_revision_of(Line::U595, &["X"]),
         has_ucpd: chip.peripheral("UCPD1").is_some(),
         ucpd_dbdis: false,
+        usb_pads: chip.peripheral("OTG_HS").map(|_| usb::pads_add(cx)),
         has_pka: chip.peripheral("PKA").is_some(),
         has_dma2d: chip.peripheral("DMA2D").is_some(),
         pins_off,
@@ -520,12 +575,12 @@ fn range(vosr: u32) -> usize {
     4 - ((vosr & VOS) >> 16) as usize
 }
 
-/// Whether BOOSTEN may be set in voltage range `range`.
+/// Whether a booster may be on in voltage range `range`.
 ///
 /// Section 10.5.4: PLL1's source is divided to 4 to 16 MHz.
 fn boosten_check(booster: &Booster, range: usize) -> Result<(), PeripheralFault> {
     if range > 2 {
-        return refused("the booster in voltage range 3 or 4 (PWR_VOSR BOOSTEN)");
+        return refused("the booster in voltage range 3 or 4 (PWR_VOSR BOOSTEN and USBBOOSTEN)");
     }
     match booster.clock {
         None | Some((4_000_000..=16_000_000, _)) => Ok(()),
@@ -618,7 +673,8 @@ impl Pwr {
         {
             return refused("switching off the power of an SRAM (PWR_CR1 SRAM1PD to SRAM5PD)");
         }
-        if value & !(LPMS | RRSB | ULPMEN) != 0 {
+        let usb = if self.usb_pads.is_some() { FORCE_USBPWR } else { 0 };
+        if value & !(LPMS | RRSB | ULPMEN | usb) != 0 {
             return refused("setting a reserved bit of PWR_CR1");
         }
         self.cr1 = value;
@@ -699,6 +755,7 @@ impl Pwr {
         for (driver, bit) in self.valid {
             cx.drive(driver, if value & bit != 0 { Drive::High } else { Drive::Low });
         }
+        cx.shared_mut::<Shared>().u5.usb_supply.usv = value & USV != 0;
         self.pulls_apply(cx)
     }
 
@@ -739,21 +796,26 @@ impl Pwr {
 
     /// Take a new PWR_VOSR, section 10.10.4, whose ready flags are read-only.
     fn vosr_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        if value & !(VOS | VOSRDY | BOOSTRDY | BOOSTEN) != 0 {
+        let usb = match self.usb_pads {
+            Some(_) => USBPWREN | USBBOOSTEN | USBBOOSTRDY | VDD11USBDIS,
+            None => 0,
+        };
+        if value & !(VOS | VOSRDY | BOOSTRDY | BOOSTEN | usb) != 0 {
             return refused("setting a reserved bit of PWR_VOSR");
         }
         let (old, new) = (range(self.vos), range(value));
         let now = cx.clock.time_of_edge(cx.cycle);
         let regulator = self.regulators[usize::from(self.smps)];
         let changes_regulator = self.changes_regulator(now);
-        let Shared { clocks, u5: State { booster, .. }, .. } = cx.shared_mut::<Shared>();
+        let Shared { clocks, u5: State { booster, usb_supply, .. }, .. } =
+            cx.shared_mut::<Shared>();
         if new != old && (clocks.is_rising() || changes_regulator) {
             return refused(
                 "another voltage range while the voltage or the regulator still changes",
             );
         }
-        let boosts = value & BOOSTEN != 0;
-        if boosts {
+        let (boosts, boosts_usb) = (value & BOOSTEN != 0, value & USBBOOSTEN != 0);
+        if boosts || boosts_usb {
             boosten_check(booster, new)?;
         }
         match new.cmp(&old) {
@@ -761,13 +823,11 @@ impl Pwr {
             Ordering::Less => clocks.range_raise(new, now + regulator.rise(old, new)),
             Ordering::Equal => {}
         }
-        let was_on = booster.is_on();
-        if boosts && !was_on {
-            booster.on_at = Some(clocks.rises_until().unwrap_or(now));
-            booster.start_up = regulator.step[0];
-        } else if !boosts {
-            booster.on_at = None;
-        }
+        let was_on = booster.system.on_at.is_some();
+        let (at, start_up) = (clocks.rises_until().unwrap_or(now), regulator.step[0]);
+        booster.system.follow(boosts, at, start_up);
+        booster.usb.follow(boosts_usb, at, start_up);
+        usb_supply.bits = value & (USBPWREN | VDD11USBDIS);
         let sysclk_hz = booster.sysclk_hz;
         self.vos = value & VOS;
         ramcfg::check(cx);
@@ -789,18 +849,14 @@ impl MemoryMapped for Pwr {
         let shared = cx.shared_mut::<Shared>();
         shared.clocks.settle(now)?;
         let ready = !shared.clocks.is_rising();
-        let booster = shared.u5.booster;
+        let (booster, usb) = (shared.u5.booster, shared.u5.usb_supply);
         Ok(match offset {
             reg::CR1 => self.cr1,
             reg::CR2 => self.cr2,
             reg::CR4 => self.cr4,
             reg::CR3 => flag(REGSEL, self.smps) | flag(FSTEN, self.fsten),
             reg::SVMCR => self.svmcr,
-            reg::VOSR => {
-                let booster =
-                    flag(BOOSTEN, booster.is_on()) | flag(BOOSTRDY, booster.is_ready(now));
-                self.vos | flag(VOSRDY, ready) | booster
-            }
+            reg::VOSR => self.vos | flag(VOSRDY, ready) | booster.flags(now) | usb.bits,
             reg::BDCR1 => flag(BREN, self.bren),
             reg::DBPR => flag(DBP, shared.dbp),
             reg::SVMSR => {
@@ -955,6 +1011,7 @@ impl Peripheral for Pwr {
         self.bus_clocks.iter_mut().for_each(|clock| clock.switch(true, cx));
         (self.cr2, self.cr4, self.svmcr, self.vos) = (0, 0, 0, 0);
         self.valid.iter().for_each(|&(driver, _)| cx.drive(driver, Drive::Low));
+        self.usb_pads_follow(cause == Reset::Standby, cx);
         self.regulator_at = Time::ZERO;
         // Section 10.10.9: "System reset: not affected".
         self.bren &= cause != Reset::PowerOn;

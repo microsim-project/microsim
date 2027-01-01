@@ -41,8 +41,24 @@ const ONLY_U545: &[&str] = &[
 /// The differences of both besides the STM32U545's. The sections and tables are
 /// RM0456 rev 7's.
 const DIFFERENCES: &[&str] = &[
-    // It has no model, and is not described.
-    "OTG_HS: only in the SVD",
+    // Section 73.14.19.
+    "OTG_HS.CID: reset 0x00005000/0xFFFFFFFF, SVD 0x00003100/0xFFFFFFFF",
+    // Section 73.14.21.
+    "OTG_HS.HPTXFSIZ: reset 0x04000800/0xFFFFFFFF, SVD 0x02000800/0xFFFFFFFF",
+    // Sections 73.14.47 to 73.14.52: there are nine endpoints.
+    "OTG_HS.DIEPCTL6: not in the SVD",
+    "OTG_HS.DIEPCTL7: not in the SVD",
+    "OTG_HS.DIEPCTL8: not in the SVD",
+    "OTG_HS.DTXFSTS6: not in the SVD",
+    "OTG_HS.DTXFSTS7: not in the SVD",
+    "OTG_HS.DTXFSTS8: not in the SVD",
+    "OTG_HS.DIEPDMA0: not in the SVD",
+    // Section 73.14.62.
+    "OTG_HS.PCGCCTL1: not in the SVD",
+    // The map of section 73.14.63 has none of these.
+    "OTG_HS: SVD has DVBUSDIS at 0x828",
+    "OTG_HS: SVD has DVBUSPULSE at 0x82C",
+    "OTG_HS: SVD has HS_DOEPEACHMSK1 at 0x884",
     // Section 75.12.4 has 0x3001 for revision X and 0x3003 for W.
     "DBGMCU.IDCODE: reset 0x30036481/0xFFFFFFFF, SVD 0x30026481/0xFFFFFFFF",
     // Table 6 and section 33.7: ADC2 is from 0x100 to 0x1FF of ADC12. Table 186

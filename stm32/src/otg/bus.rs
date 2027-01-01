@@ -51,6 +51,7 @@ pub(super) async fn behaviour(cx: Cx<Regs>) {
 async fn clock_follow(cx: Cx<Regs>, phy: Phy) {
     loop {
         let mut events = vec![cx.wave_changed(phy.clock)];
+        events.extend(phy.enable().map(|enable| cx.changed(enable)));
         if let Err(what) = cx.access(Regs::clock_follow) {
             let misses = cx.regs(|regs| regs.is_attached && regs.pcgcctl & STPPCLK == 0);
             let hosts = cx.regs(|regs| regs.host_needs_clock());
@@ -146,9 +147,9 @@ async fn sof_pulses(cx: Cx<Regs>, wires: Wires) {
         .await;
         let hclk = cx.access(|_, bus| bus.shared::<Shared>().clocks.hclk());
         let end = Context::now(&cx) + Time::from_ps(SOF_CYCLES * 1_000_000_000_000 / hclk);
-        wires.sof.into_iter().for_each(|driver| Cx::drive(&cx, driver, Drive::High));
+        wires.sof.into_iter().flatten().for_each(|driver| Cx::drive(&cx, driver, Drive::High));
         Context::until(&cx, end).await;
-        wires.sof.into_iter().for_each(|driver| Cx::drive(&cx, driver, Drive::Low));
+        wires.sof.into_iter().flatten().for_each(|driver| Cx::drive(&cx, driver, Drive::Low));
     }
 }
 
@@ -202,7 +203,7 @@ async fn attached(cx: Cx<Regs>, wires: Wires) {
             [Box::pin(waits(cx, |regs| !regs.is_attached)), Box::pin(listen(cx, wires))];
         first(tasks).await;
         wires.phy.connection.release(&cx);
-        Cx::drive(&cx, wires.phy.noe, Drive::High);
+        wires.phy.noe_drive(cx, Drive::High);
     }
 }
 

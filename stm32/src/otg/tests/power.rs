@@ -13,7 +13,7 @@ fn suspended() -> Bench {
     b
 }
 
-fn suspend(b: &mut Bench) {
+pub fn suspend(b: &mut Bench) {
     b.pass(Time::from_ms(2)).run(async |mut host| host.suspend().await);
     b.pass(Time::from_ms(7));
     assert_eq!(b.read(reg::GINTSTS) & USBSUSP, USBSUSP);

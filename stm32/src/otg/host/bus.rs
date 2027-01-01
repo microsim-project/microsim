@@ -46,7 +46,11 @@ pub(in crate::otg) async fn hosted(cx: Cx<Regs>, wires: Wires) {
 async fn run(cx: Cx<Regs>, phy: Phy) {
     loop {
         let speed = host::connected(cx, &phy, CONNECT).await;
-        act(cx, |regs, _| regs.port_connect(speed));
+        let levels = phy.levels(cx);
+        if let Err(fault) = act(cx, |regs, _| regs.port_connect(speed, levels)) {
+            cx.fault(fault);
+            return;
+        }
         let leaves = async move {
             host::disconnected(cx, &phy, DISCONNECT, |regs: &Regs| regs.host.port.resets).await;
         };
@@ -134,7 +138,10 @@ async fn serve(cx: Cx<Regs>, phy: Phy, speed: Speed) {
             Next::Resume => {
                 let done = |regs: &Regs| !regs.host.port.resumes;
                 full_speed::resume_send(cx, &phy, &mut bus, done).await;
-                act(cx, |regs, bus| regs.host.frames_restart(bus.time()));
+                act(cx, |regs, bus| {
+                    let phy_hz = regs.phy_hz();
+                    regs.host.frames_restart(bus.time(), phy_hz);
+                });
             }
             Next::Frame => {
                 host_check(cx);

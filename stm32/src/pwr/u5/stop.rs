@@ -229,7 +229,8 @@ impl Pwr {
                  clock there",
             );
         }
-        cx.shared_mut::<Shared>().u5.booster.on_at = None;
+        cx.shared_mut::<Shared>().u5.booster.stop();
+        self.usb_pads_follow(true, cx);
         self.stopf = true;
         if mode == STOP_3 {
             cx.drive(self.pins_off, Drive::High);
@@ -316,6 +317,7 @@ impl Pwr {
         if cx.cycle >= cycle {
             self.starts = None;
             cx.drive(self.pins_off, Drive::Low);
+            self.usb_pads_follow(false, cx);
             cx.gate(Pwr::stopped(cx), true);
             self.bus_clocks.iter_mut().for_each(|clock| clock.switch(true, cx));
             gate::oscillators_stop(false, cx);

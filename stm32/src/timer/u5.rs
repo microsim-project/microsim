@@ -523,7 +523,8 @@ pub const TIM8_U595: Capabilities = Capabilities {
     ..TIM8
 };
 
-/// TIM2 of the STM32U595 and STM32U5A5, with the sources of ETR of table 565.
+/// TIM2 of the STM32U595 and STM32U5A5, with the sources of ETR of table 565,
+/// and with the SOF of the OTG_HS as ITR11.
 pub const TIM2_U595: Capabilities = Capabilities {
     etr_sources: &[
         (0b0001, TiSource::Signal(COMP1)),
@@ -537,6 +538,16 @@ pub const TIM2_U595: Capabilities = Capabilities {
         (0b1011, TiSource::Signal(LSE)),
         VSYNC_ETR,
         HSYNC_ETR,
+    ],
+    further_triggers: &[
+        Some("TIM5_TRGO"),
+        Some("TIM8_TRGO"),
+        Some("TIM15_TRGO"),
+        Some("TIM16_CH1"),
+        Some("TIM17_CH1"),
+        None,
+        None,
+        Some("OTG_HS_SOF"),
     ],
     ..TIM2
 };

@@ -114,6 +114,8 @@ use microsim_core::{Finding, PeripheralFault};
 
 use self::guard::Guard;
 use crate::gate::Gate;
+#[cfg(feature = "stm32u5")]
+use crate::pwr::u5::usb::pads_check;
 use crate::strength::{self, Strong};
 use crate::{
     Context, Description, Direction, ModelledRegister, Names, PeripheralDescription, Pin,
@@ -256,6 +258,10 @@ pub struct Regs {
     off: u16,
     /// What TrustZone does to the pins, while it is on.
     guard: Option<Guard>,
+    /// PA11 and PA12, where they are pads of the OTG_HS's PHY: RM0456 rev 7
+    /// section 13.3.16.
+    #[cfg(feature = "stm32u5")]
+    usb_pins: u16,
 }
 
 /// A port's side of its pins and of the signals it can connect them to.
@@ -442,6 +448,11 @@ fn parts(
         off: off(&switches, cx.sim.nets()),
         switches,
         guard: Guard::new(chip, letter, cx),
+        #[cfg(feature = "stm32u5")]
+        usb_pins: match chip.peripheral("OTG_HS") {
+            Some(_) if letter == 'A' => 0b11 << 11,
+            _ => 0,
+        },
     };
     (regs, pins)
 }
@@ -1009,6 +1020,12 @@ impl Regs {
         }
         if (self.setup.moder, self.setup.afr) != (setup.moder, setup.afr) {
             self.modes_publish(cx);
+        }
+        #[cfg(feature = "stm32u5")]
+        let left = in_mode(ANALOG, setup.moder) & !in_mode(ANALOG, self.setup.moder);
+        #[cfg(feature = "stm32u5")]
+        if left & self.usb_pins != 0 {
+            pads_check(cx);
         }
         Ok(())
     }

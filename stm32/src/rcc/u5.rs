@@ -395,13 +395,14 @@ struct MemoryClock {
 
 /// The clocks of the memories, which run after reset: BKPSRAMEN and SRAM1EN,
 /// SRAM2EN and SRAM3EN, SRAM5EN, and SRAM4EN (sections 11.8.29 to 11.8.32), and
-/// [`DCACHE2EN`].
-const MEMORY_CLOCKS: [MemoryClock; 7] = [
+/// [`DCACHE2EN`]. And that of a PHY, [`OTGHSPHYEN`], which does not.
+const MEMORY_CLOCKS: [MemoryClock; 8] = [
     MemoryClock { offset: reg::AHB1ENR, bit: DCACHE2EN },
     MemoryClock { offset: reg::AHB1ENR, bit: BKPSRAMEN },
     MemoryClock { offset: reg::AHB1ENR, bit: 1 << 31 },
     MemoryClock { offset: reg::AHB2ENR1, bit: 1 << 30 },
     MemoryClock { offset: reg::AHB2ENR1, bit: SRAM3EN },
+    MemoryClock { offset: reg::AHB2ENR1, bit: OTGHSPHYEN },
     MemoryClock { offset: reg::AHB2ENR2, bit: SRAM5EN },
     MemoryClock { offset: reg::AHB3ENR, bit: 1 << 31 },
 ];
@@ -409,11 +410,14 @@ const MEMORY_CLOCKS: [MemoryClock; 7] = [
 /// The clocks of SRAM3 and SRAM5, on a chip that has them.
 const SRAM3EN: u32 = 1 << 31;
 const SRAM5EN: u32 = 1 << 31;
+/// OTGHSPHYEN of RCC_AHB2ENR1, the clock of the OTG_HS's PHY, which is off
+/// after a reset (section 11.8.30).
+const OTGHSPHYEN: u32 = 1 << 15;
 /// The clock of DCACHE2, which the STM32U59x and STM32U5Ax have in their reset
 /// value of RCC_AHB1ENR: "If not present, consider this bit as reserved and
 /// keep at reset value" (section 11.8.29).
 const DCACHE2EN: u32 = 1 << 21;
-/// The clock of the backup SRAM, which alone of these may stop.
+/// The clock of the backup SRAM, which alone of the memories' may stop.
 const BKPSRAMEN: u32 = 1 << 28;
 /// FLASHEN, which "can be disabled only when the flash memory is in power-down
 /// mode" (section 11.8.29).
@@ -443,12 +447,13 @@ const CCIPR: [(u32, u32); 3] =
     [(reg::CCIPR1, 0xEFFF_FFF3), (reg::CCIPR2, 0x0030_78E7), (reg::CCIPR3, 0x0007_FFDF)];
 /// The fields that a chip has with the peripheral: its place in [`CCIPR`] and
 /// the field.
-const OPTIONAL_CCIPR: [(&str, usize, u32); 5] = [
+const OPTIONAL_CCIPR: [(&str, usize, u32); 6] = [
     ("USART2", 0, 0b11 << 2),
     ("SAI2", 1, 0b111 << 8),
     ("USART6", 1, 0b11 << 16),
     ("I2C5", 1, 0b11 << 24),
     ("I2C6", 1, 0b11 << 26),
+    ("OTG_HS", 1, outputs::OTGHSSEL),
 ];
 /// An output of a PLL, with the index of that, its enable bit and what it
 /// divides the source by.
@@ -786,6 +791,8 @@ pub struct Rcc {
     rng_gate: Gate,
     usb_gate: Gate,
     saes_gate: Gate,
+    /// OTGHSPHYEN of RCC_AHB2ENR1.
+    has_phy_clock: bool,
     /// The output LSCO, from when RCC is first polled.
     lsco_output: Option<Output>,
     /// The clocks of [`outputs::PERIPHERAL_CLOCKS`].
@@ -864,12 +871,13 @@ fn enables(chip: &Description, cx: &mut Context) -> Vec<Enable> {
                 let memories = MEMORY_CLOCKS.iter().filter(|clock| clock.offset == offset);
                 let memories = memories.filter(|clock| match (clock.offset, clock.bit) {
                     (reg::AHB2ENR1, SRAM3EN) => chip.sram3.is_some(),
+                    (reg::AHB2ENR1, OTGHSPHYEN) => chip.peripheral("OTG_HS").is_some(),
                     (reg::AHB2ENR2, SRAM5EN) => chip.sram5.is_some(),
                     (reg::AHB1ENR, DCACHE2EN) => Line::of(chip) == Line::U595,
                     _ => true,
                 });
                 let memories = memories.fold(0, |bits, clock| bits | clock.bit);
-                let reset = reset | memories;
+                let reset = reset | memories & !OTGHSPHYEN;
                 enables.push(Enable { offset, value: 0, reset, memories, gates: vec![bit] });
             }
         }
@@ -900,6 +908,7 @@ impl Rcc {
             rng_gate: cx.gate("RNG"),
             usb_gate: cx.gate(if chip.peripheral("USB").is_some() { "USB" } else { "OTG_FS" }),
             saes_gate: cx.gate("SAES"),
+            has_phy_clock: false,
             mco_output: Output::new(mco::MCO, outputs::MCO_WAIT, Traits::UNMEASURED, cx),
             lsco_output: None,
             peripheral_clocks: outputs::PERIPHERAL_CLOCKS
@@ -951,6 +960,7 @@ impl Rcc {
         for enable in &mut self.enables {
             enable.value = enable.reset;
         }
+        self.has_phy_clock = false;
     }
 
     /// The HSI16's rate, trimmed as `tree` has it.
@@ -2195,7 +2205,7 @@ impl Rcc {
         if offset == reg::AHB1ENR && !value & enable.memories & DCACHE2EN != 0 {
             return refused("clearing RCC_AHB1ENR's DCACHE2EN, which is reserved without DCACHE2");
         }
-        if !value & enable.memories & !BKPSRAMEN != 0 {
+        if !value & enable.memories & !(BKPSRAMEN | OTGHSPHYEN) != 0 {
             return refused("switching off the clock of an SRAM");
         }
         if offset == reg::AHB1ENR && value & FLASHEN == 0 {
@@ -2214,6 +2224,9 @@ impl Rcc {
         self.kernels.open(&gates, &self.ccipr, &ready, cx)?;
         gate::switch(&gates, cx)?;
         enable.value = value;
+        if offset == reg::AHB2ENR1 {
+            self.has_phy_clock = value & enable.memories & OTGHSPHYEN != 0;
+        }
         self.backup_sram_follow(cx);
         Ok(())
     }

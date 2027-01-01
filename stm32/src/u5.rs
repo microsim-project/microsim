@@ -69,6 +69,7 @@ const KINDS: &[(&str, &str)] = &[
     ("mdf", include_str!("../chips/u5/mdf.toml")),
     ("octospim", include_str!("../chips/u5/octospim.toml")),
     ("otg_fs", include_str!("../chips/u5/otg_fs.toml")),
+    ("otg_hs", include_str!("../chips/u5/otg_hs.toml")),
     ("ucpd", include_str!("../chips/u5/ucpd.toml")),
     ("octospi", include_str!("../chips/u5/octospi.toml")),
     ("opamp", include_str!("../chips/u5/opamp.toml")),
@@ -214,6 +215,7 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
         "tim2" => (TIM2, timer::u5::TIM2_REGISTERS),
         "tim6" => (TIM6, timer::G0_TIM6_REGISTERS),
         "otg_fs" => (otg::add, otg::REGISTERS),
+        "otg_hs" => (otg::hs::add, otg::hs::REGISTERS),
         "usb" => (usb::add, usb::REGISTERS),
         "vrefbuf" => (vrefbuf::add, vrefbuf::REGISTERS),
         "wwdg" => (wwdg::add, wwdg::REGISTERS),
@@ -247,6 +249,7 @@ fn extras(kind: &str) -> Extras {
         "mdf" => (mdf::FILTER_REGISTERS, mdf::MDF_SIGNALS),
         "opamp" => (opamp::SECOND_REGISTERS, &[]),
         "pssi" => (&[], dcmi::pssi::SIGNALS),
+        "syscfg" => (syscfg::u5::PHY_REGISTERS, &[]),
         "sai" => (&[], sai::SIGNALS),
         "sdmmc" => (&[], sdmmc::SIGNALS),
         "pwr" => (pwr::u5::EXTRA_REGISTERS, &[]),
@@ -267,6 +270,7 @@ fn extras(kind: &str) -> Extras {
             (usart::U5_REGISTERS, signals)
         }
         "otg_fs" => (&[], otg::SIGNALS),
+        "otg_hs" => (&[], otg::hs::SIGNALS),
         "usb" => (&[], usb::SIGNALS),
         _ => (&[], &[]),
     }
@@ -486,6 +490,10 @@ pub struct State {
     pub saes: saes::Sharing,
     /// What PWR and RCC tell each other of the booster, on a chip that has one.
     pub booster: pwr::u5::Booster,
+    /// The supply of the OTG_HS, as PWR has it.
+    pub usb_supply: pwr::u5::usb::UsbSupply,
+    /// SYSCFG_OTGHSPHYCR, which sets up the PHY of the OTG_HS.
+    pub otg_hs_phy: u32,
     /// Whether SRAM1 and SRAM2 both have a wait state, on a chip with RAMCFG.
     pub srams_wait: bool,
     /// What keeps the U5's SRAMs from being reached, and their ECC: what
@@ -563,6 +571,8 @@ impl State {
             otfdecs: Default::default(),
             saes: saes::Sharing::default(),
             booster: pwr::u5::Booster::default(),
+            usb_supply: pwr::u5::usb::UsbSupply::default(),
+            otg_hs_phy: 0,
             srams_wait: false,
             srams: ramcfg::access::State::default(),
             gtzc: gtzc::State::default(),

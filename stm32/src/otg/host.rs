@@ -1,4 +1,4 @@
-//! Host mode: the port, the twelve channels and the two request queues, with
+//! Host mode: the port, the channels and the two request queues, with
 //! their registers. RM0456 rev 7 sections 72.7, 72.15.20 to 72.15.31 and
 //! 72.16.4.
 
@@ -12,17 +12,14 @@ use microsim_proto::usb::Speed;
 
 use super::fifo::{self, Entry, Status, Transmit, words};
 use super::registers::{
-    CMOD, DISCINT, FDMOD, FHMOD, HCINT, HPRTINT, IPXFR, NPTXFE, PTXFE, PTXFELVL, PWRDWN, RXFLVL,
-    SOF, STPPCLK, TXFELVL, WKUPINT, reg,
+    CMOD, DISCINT, FDMOD, FHMOD, FORCEHOSTPD, HCINT, HPRTINT, IPXFR, NPTXFE, PHYLPC, PTXFE,
+    PTXFELVL, RXFLVL, SOF, STPPCLK, TXFELVL, WKUPINT, known_check, reg,
 };
-use super::{Regs, undefined, unmodelled};
+use super::{Regs, Variant, hs, undefined, unmodelled};
 use crate::full_speed::CLOCK_HZ;
 use crate::gate::{self, Hold};
 
 pub(super) mod bus;
-
-/// Section 72.7.3: "The OTG_FS core instantiates 12 host channels."
-pub const CHANNELS: usize = 12;
 
 /// Section 72.7.4: "Each request queue can hold up to 8 entries."
 const REQUESTS: usize = 8;
@@ -38,6 +35,8 @@ const HALT: Time = Time::from_us(1);
 // OTG_HCFG, section 72.15.21.
 pub const FSLSPCS: u32 = 0b11;
 const FSLSS: u32 = 1 << 2;
+/// Of the OTG_HS.
+pub const MHZ_60: u32 = 0b00;
 pub const MHZ_48: u32 = 0b01;
 pub const MHZ_6: u32 = 0b10;
 
@@ -85,6 +84,9 @@ pub const BBERR: u32 = 1 << 8;
 pub const FRMOR: u32 = 1 << 9;
 pub const DTERR: u32 = 1 << 10;
 const HCINT_BITS: u32 = XFRC | CHH | STALL | NAK | ACK | TXERR | BBERR | FRMOR | DTERR;
+/// NYET and AHBERR of the OTG_HS, section 73.14.33, which are never set without
+/// its DMA and high speed.
+const HS_HCINT_BITS: u32 = 1 << 6 | 1 << 2;
 
 // OTG_HCTSIZx, section 72.15.31.
 const DOPNG: u32 = 1 << 31;
@@ -94,11 +96,13 @@ pub const DATA1: u32 = 0b10;
 pub const SETUP: u32 = 0b11;
 
 /// The registers of a channel, from [`reg::HCCHAR0`] on.
-const HCSPLT: u32 = 0x04;
+pub const HCSPLT: u32 = 0x04;
+/// COMPLSPLT, XACTPOS, HUBADDR and PRTADDR, section 73.14.32.
+const SPLIT: u32 = 0x1_FFFF;
 pub const HCINTX: u32 = 0x08;
 pub const HCINTMSK: u32 = 0x0C;
 pub const HCTSIZ: u32 = 0x10;
-const HCDMA: u32 = 0x14;
+pub const HCDMA: u32 = 0x14;
 
 /// The two request queues, each with its transmit FIFO.
 const NON_PERIODIC: usize = 0;
@@ -177,6 +181,8 @@ pub struct Channel {
     is_over: bool,
     /// OTG_HCTSIZx has been written since the last OUT transfer.
     is_sized: bool,
+    /// OTG_HCSPLTx of the OTG_HS, without SPLITEN.
+    split: u32,
 }
 
 impl Channel {
@@ -272,7 +278,7 @@ pub struct Host {
     /// OTG_HPTXFSIZ.
     periodic: u32,
     pub port: Port,
-    channels: [Channel; CHANNELS],
+    channels: Vec<Channel>,
     queues: [Queue; 2],
     /// The request on the bus, and its queue.
     busy: Option<(usize, Request)>,
@@ -283,7 +289,7 @@ pub struct Host {
 
 impl Host {
     /// The host after a reset, with `hcfg`.
-    pub fn new(hcfg: u32) -> Host {
+    pub(super) fn new(variant: &Variant, hcfg: u32) -> Host {
         Host {
             is_on: false,
             mode_due: None,
@@ -291,9 +297,9 @@ impl Host {
             hfir: HFIR_RESET,
             is_timed: false,
             haintmsk: 0,
-            periodic: 0x0200_0400,
+            periodic: variant.hptxfsiz,
             port: Port::default(),
-            channels: [Channel::default(); CHANNELS],
+            channels: vec![Channel::default(); variant.channels],
             queues: Default::default(),
             busy: None,
             frame: LAST_FRAME,
@@ -302,8 +308,8 @@ impl Host {
     }
 
     /// What a soft reset keeps: FSLSPCS of OTG_HCFG (section 72.15.5).
-    pub fn reset(&self) -> Host {
-        Host::new(self.hcfg)
+    pub(super) fn reset(&self, variant: &Variant) -> Host {
+        Host::new(variant, self.hcfg & FSLSPCS)
     }
 
     /// Have the next frame get the number 0, by FCRST of OTG_GRSTCTL.
@@ -311,9 +317,10 @@ impl Host {
         self.frame = LAST_FRAME;
     }
 
-    /// Have the next frame start an interval after `now`.
-    fn frames_restart(&mut self, now: Time) {
-        self.frame_end = Some(now + self.interval());
+    /// Have the next frame start an interval after `now`, with the PHY's clock
+    /// at `phy_hz`.
+    fn frames_restart(&mut self, now: Time, phy_hz: u64) {
+        self.frame_end = Some(now + self.interval(phy_hz));
     }
 
     /// Whether nothing is in its FIFOs.
@@ -336,19 +343,22 @@ impl Host {
         REQUESTS.saturating_sub(held)
     }
 
-    /// The clock that FSLSPCS has the host count frames with.
-    fn clock(&self) -> u64 {
-        if self.hcfg & FSLSPCS == MHZ_6 { CLOCK_HZ / 8 } else { CLOCK_HZ }
+    /// The clock that FSLSPCS has the host count frames with, of a PHY at
+    /// `phy_hz`.
+    fn clock(&self, phy_hz: u64) -> u64 {
+        if self.hcfg & FSLSPCS == MHZ_6 { CLOCK_HZ / 8 } else { phy_hz }
     }
 
     /// How long a frame is. "If no value is programmed, the core calculates the
     /// value" (section 72.15.22).
-    fn interval(&self) -> Time {
+    fn interval(&self, phy_hz: u64) -> Time {
         if !self.is_timed {
             return Time::from_ms(1);
         }
         let clocks = u64::from(self.hfir & FRIVL);
-        Time::from_ps((u128::from(clocks) * 1_000_000_000_000 / u128::from(self.clock())) as u64)
+        Time::from_ps(
+            (u128::from(clocks) * 1_000_000_000_000 / u128::from(self.clock(phy_hz))) as u64,
+        )
     }
 
     /// When the next frame starts, if the host sends any.
@@ -418,7 +428,7 @@ impl Regs {
 
     /// Whether the OTG is a host that has power.
     pub(super) fn is_hosting(&self) -> bool {
-        self.host.is_on && self.gccfg & PWRDWN != 0 && self.host.port.is_powered
+        self.host.is_on && self.is_powered() && self.host.port.is_powered
     }
 
     /// Take the mode that OTG_GUSBCFG and the ID pin ask for. One that firmware
@@ -447,7 +457,7 @@ impl Regs {
         let host = &mut self.host;
         (host.is_on, host.mode_due) = (!host.is_on, None);
         // The model's choice: what was in the FIFOs is of the other mode.
-        *host = Host { is_on: host.is_on, ..host.reset() };
+        *host = Host { is_on: host.is_on, ..host.reset(self.variant) };
         self.receive.flush();
         self.transmit.iter_mut().for_each(Transmit::flush);
         self.attach(cx)
@@ -457,7 +467,15 @@ impl Regs {
     pub(super) fn host_follow(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         // Section 72.7: "the integrated pulldown resistors are automatically
         // set on the DP/DM lines".
-        let pulls = self.host.is_on && self.gccfg & PWRDWN != 0;
+        let pulls = if self.variant.is_hs {
+            // Section 73.14.18 of FORCEHOSTPD: "If the ID pin functions are
+            // enabled, the host mode pull-downs on DP and DM activate
+            // automatically. However, whenever that is not the case, yet host
+            // mode is required, this bit must be used".
+            self.gccfg & FORCEHOSTPD != 0 || self.host.is_on && self.is_cable_host(cx)
+        } else {
+            self.host.is_on && self.is_powered()
+        };
         for driver in self.wires.pull_downs {
             cx.drive(driver, if pulls { Drive::PullDown } else { Drive::HighZ });
         }
@@ -480,10 +498,18 @@ impl Regs {
 
     // ---- the port ----
 
-    fn port_connect(&mut self, speed: Speed) {
+    /// Take a device at `speed`, with the lines at `levels`.
+    fn port_connect(&mut self, speed: Speed, levels: [Level; 2]) -> Result<(), PeripheralFault> {
+        if !levels.contains(&Level::Low) {
+            return undefined(
+                "a device on the port of the OTG_HS without pull-downs on D+ and D- (FORCEHOSTPD \
+                 of OTG_GCCFG)",
+            );
+        }
         let port = &mut self.host.port;
         port.speed = Some(speed);
         port.flags |= PCDET;
+        Ok(())
     }
 
     fn port_disconnect(&mut self) {
@@ -493,10 +519,11 @@ impl Regs {
 
     /// The reset is over, and the device still there.
     fn port_enable(&mut self, now: Time) {
+        let phy_hz = self.phy_hz();
         let host = &mut self.host;
         host.port.is_enabled = true;
         host.port.flags |= PENCHNG;
-        host.frames_restart(now);
+        host.frames_restart(now, phy_hz);
     }
 
     /// The device has started a remote wakeup.
@@ -508,6 +535,7 @@ impl Regs {
 
     /// Start a frame, and return its number.
     fn frame_start(&mut self) -> u16 {
+        let phy_hz = self.phy_hz();
         let host = &mut self.host;
         // What was for the frame that ends is late.
         let odd = host.frame % 2 == 1;
@@ -519,7 +547,7 @@ impl Regs {
         }
         queue.requests.retain(|request| !is_late(request));
         host.frame = if host.frame == LAST_FRAME { 0 } else { host.frame + 1 };
-        let (end, interval) = (host.frame_end, host.interval());
+        let (end, interval) = (host.frame_end, host.interval(phy_hz));
         host.frame_end = end.map(|end| end + interval);
         self.gintsts |= SOF;
         self.bus.sofs = self.bus.sofs.wrapping_add(1);
@@ -772,13 +800,14 @@ impl Regs {
 
     /// Check the FIFOs that a channel uses.
     fn host_fifos_check(&self, channel: &Channel) -> Result<(), PeripheralFault> {
-        fifo::receive_check(&self.receive)?;
+        fifo::receive_check(&self.receive, self.variant.words)?;
         if channel.is_in() {
             return Ok(());
         }
         let queue = channel.queue();
         let other = self.fifo_config(1 - queue);
-        fifo::transmit_check(self.fifo_config(queue), &self.receive, [other].into_iter())
+        let config = self.fifo_config(queue);
+        fifo::transmit_check(config, &self.receive, self.variant.words, [other].into_iter())
     }
 
     // ---- the registers ----
@@ -826,7 +855,8 @@ impl Regs {
                     HCINTX => channel.flags,
                     HCINTMSK => channel.mask,
                     HCTSIZ => channel.pid << 29 | channel.packets << 19 | channel.bytes,
-                    HCSPLT | HCDMA => 0,
+                    HCSPLT => channel.split,
+                    HCDMA => 0,
                     _ => return Err(self.names.no_model(offset)),
                 }
             }
@@ -838,7 +868,8 @@ impl Regs {
     fn frame_number(&self, cx: &BusCx) -> u32 {
         let host = &self.host;
         let left = host.frame_due().map_or(Time::ZERO, |end| end.max(cx.time()) - cx.time());
-        let clocks = u128::from(left.as_ps()) * u128::from(host.clock()) / 1_000_000_000_000;
+        let clocks =
+            u128::from(left.as_ps()) * u128::from(host.clock(self.phy_hz())) / 1_000_000_000_000;
         (clocks as u32) << 16 | u32::from(host.frame)
     }
 
@@ -881,6 +912,7 @@ impl Regs {
             reg::HCFG if value & !(FSLSS | FSLSPCS) != 0 => {
                 return unmodelled("a reserved bit of OTG_HCFG");
             }
+            reg::HCFG if self.variant.is_hs => host.hcfg = value,
             // FSLSS is read-only.
             reg::HCFG => host.hcfg = value & FSLSPCS,
             reg::HFIR => return self.interval_write(value),
@@ -958,6 +990,7 @@ impl Regs {
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
         let (n, which) = channel_register(offset);
+        let is_hs = self.variant.is_hs;
         let Some(channel) = self.host.channels.get_mut(n) else {
             // ST's HAL stops 16 channels.
             return if n < 16 { Ok(()) } else { Err(self.names.no_model(offset)) };
@@ -966,7 +999,7 @@ impl Regs {
             0 => return self.characteristics_write(n, value, cx),
             HCINTX => channel.flags &= !value,
             // ST's HAL and TinyUSB set bits that other chips have.
-            HCINTMSK => channel.mask = value & HCINT_BITS,
+            HCINTMSK => channel.mask = value & (HCINT_BITS | if is_hs { HS_HCINT_BITS } else { 0 }),
             HCTSIZ if value & DOPNG != 0 => {
                 return undefined("PING, which is of high speed (DOPNG of OTG_HCTSIZx)");
             }
@@ -982,6 +1015,11 @@ impl Regs {
             HCSPLT if value >> 31 != 0 => {
                 return undefined("a split transaction, which is of a high-speed host");
             }
+            HCSPLT if is_hs => {
+                known_check(value, SPLIT, "a reserved bit of OTG_HCSPLTx")?;
+                channel.split = value;
+            }
+            HCDMA if is_hs && value != 0 => return unmodelled(hs::DMA),
             HCSPLT | HCDMA => {}
             _ => return Err(self.names.no_model(offset)),
         }
@@ -1099,7 +1137,12 @@ impl Regs {
         }
         if self.host.port.is_enabled {
             let (speed, clock) = (self.host.port.speed, self.host.hcfg & FSLSPCS);
-            if clock != MHZ_48 && !(clock == MHZ_6 && speed == Some(Speed::Low)) {
+            // Section 73.14.24 has 00 reserved at full speed. ST's HAL leaves
+            // it so with PHYLPC clear, and so does Linux, for which it is a PHY
+            // at 30 or 60 MHz. 01 is for one "running at 48 MHz".
+            let is_fast = self.variant.is_hs && self.gusbcfg & PHYLPC == 0;
+            let fits = if is_fast { MHZ_60 } else { MHZ_48 };
+            if clock != fits && !(clock == MHZ_6 && speed == Some(Speed::Low)) {
                 return undefined(
                     "a transfer of the OTG without the FSLSPCS of OTG_HCFG for its speed",
                 );

@@ -1,7 +1,7 @@
-//! What the two full-speed USB peripherals of the STM32U5 series have in
-//! common: the transceiver on D+ and D-, which are PA12 and PA11, its clock and
-//! its supply, and the packets that it sends and receives. They are the USB and
-//! the OTG_FS.
+//! What the USB peripherals of the STM32U5 series have in common at full speed:
+//! the transceiver on D+ and D-, which are PA12 and PA11, its clock and its
+//! supply, and the packets that it sends and receives. They are the USB, the
+//! OTG_FS and the OTG_HS, whose transceiver is a PHY with a PLL of its own.
 //!
 //! DS14216 rev 5 table 138, DS13737 rev 10 table 150 and DS13086 rev 10 table
 //! 152 have the same values.
@@ -19,6 +19,8 @@ use microsim_proto::usb::packet::{DataPid, HandshakePid, Packet, PacketError};
 use microsim_proto::usb::{BIT_RATE, Connection, Event, Pins, Transceiver};
 
 use crate::pwr::u5::USV_SET;
+use crate::pwr::u5::usb::phy_check;
+use crate::syscfg::u5::{PHY_ENABLED, phy_clock_hz};
 use crate::{Context, PeripheralDescription, Shared, mco};
 
 #[cfg(test)]
@@ -59,6 +61,14 @@ pub const INTERNAL: Electrical = Electrical::PLACEHOLDER;
 /// ensured down to 2.7 V".
 const LEAST_VDDUSB: Voltage = Voltage::from_mv(2700);
 
+/// The same for the PHY of the OTG_HS: DS13633 rev 3 table 151, "ensured down
+/// to 3 V".
+const LEAST_VDDUSB_HS: Voltage = Voltage::from_mv(3000);
+
+/// How far the reference clock of that PHY may be from what it expects, in a
+/// millisecond: RM0456 rev 7 section 11.4.19, "with an accuracy of ± 400 ppm".
+const REFERENCE: Time = Time::from_ns(400);
+
 /// The PIDs of data with their check fields (USB 2.0 section 8.3.1, table 8-1).
 const DATA0: u8 = 0xC3;
 const DATA1: u8 = 0x4B;
@@ -75,62 +85,130 @@ pub struct Phy {
     pub pins: Pins,
     pub connection: Connection,
     pub pull_up: DriverId,
-    /// The net of the kernel clock.
+    /// The net of the kernel clock, or of the PHY's reference clock.
     pub clock: NetId,
+    kind: Kind,
     /// The net of PWR's USV.
     usv: NetId,
     /// VDDUSB against its ground, if the board has rails.
     supply: Option<(NetId, NetId)>,
-    /// The driver of NOE.
-    pub noe: DriverId,
+    /// The driver of NOE, which the OTG_HS has not.
+    noe: Option<DriverId>,
+}
+
+/// Which transceiver it is.
+#[derive(Clone, Copy)]
+enum Kind {
+    FullSpeed,
+    /// The PHY of the OTG_HS, with the net of EN in SYSCFG_OTGHSPHYCR.
+    HighSpeed(NetId),
 }
 
 impl Phy {
     /// The transceiver of a peripheral whose signal `noe` is low while it
     /// drives the bus.
     pub fn add(noe: &str, cx: &mut Context) -> Phy {
+        let noe = output_add(noe, Drive::High, cx).1;
+        Phy::with(Kind::FullSpeed, mco::USB, Some(noe), cx)
+    }
+
+    /// The PHY of the OTG_HS.
+    pub fn add_hs(cx: &mut Context) -> Phy {
+        let enable = cx.signal(PHY_ENABLED);
+        Phy::with(Kind::HighSpeed(enable), mco::OTG_HS_PHY, None, cx)
+    }
+
+    fn with(kind: Kind, clock: &str, noe: Option<DriverId>, cx: &mut Context) -> Phy {
         let [dp, dm] = PADS.map(|pad| cx.pin(pad));
         let pins = Pins { dp, dm };
         Phy {
             pins,
             connection: Connection::new(cx.sim, pins, "the USB device"),
             pull_up: cx.sim.driver_add(dp, PULL_UP),
-            clock: cx.signal(mco::USB),
+            clock: cx.signal(clock),
+            kind,
             usv: cx.signal(USV_SET),
             supply: cx.sim.rails(cx.sim.component()).map(|rails| (rails.vcc, rails.gnd)),
-            noe: output_add(noe, Drive::High, cx).1,
+            noe,
         }
     }
 
-    /// The next edge of the kernel clock, if its edges in a millisecond are
-    /// within `tolerance` of 48 MHz.
+    /// The net that is high while SYSCFG has the PHY of the OTG_HS enabled.
+    pub fn enable(&self) -> Option<NetId> {
+        match self.kind {
+            Kind::FullSpeed => None,
+            Kind::HighSpeed(enable) => Some(enable),
+        }
+    }
+
+    /// Drive NOE, if there is one.
+    pub fn noe_drive<R>(&self, cx: Cx<R>, drive: Drive) {
+        if let Some(noe) = self.noe {
+            cx.drive(noe, drive);
+        }
+    }
+
+    /// The next edge of the clock, if its edges in a millisecond are within
+    /// `tolerance` of 48 MHz, or for the PHY of the OTG_HS within its own of
+    /// what CLKSEL says.
+    // TODO: measure on hardware how long that PHY takes until its PLL runs. No
+    // document has it. The model has it run at once.
     fn clock_edge(&self, cx: &BusCx, tolerance: Time) -> Result<Time, &'static str> {
         let now = cx.time();
+        let (count, tolerance, none, off) = match self.kind {
+            Kind::FullSpeed => (
+                EDGES,
+                tolerance,
+                "the USB attached without USB_ker_ck, which RCC_CCIPR1's ICLKSEL selects",
+                "the USB attached with USB_ker_ck not at 48 MHz",
+            ),
+            Kind::HighSpeed(enable) => {
+                let setup = cx.shared::<Shared>().u5.otg_hs_phy;
+                let expected = phy_clock_hz(setup).filter(|_| cx.nets.level(enable) == Level::High);
+                let Some(hz) = expected else {
+                    return Err(
+                        "the OTG_HS on a bus with its PHY off (EN in SYSCFG_OTGHSPHYCR clear)",
+                    );
+                };
+                (
+                    hz / 1000,
+                    tolerance.min(REFERENCE),
+                    "the OTG_HS on a bus without the clock of its PHY, which OTGHSPHYEN of \
+                     RCC_AHB2ENR1 switches on and OTGHSSEL of RCC_CCIPR2 selects, where PLL1 has \
+                     to run from the HSE",
+                    "the OTG_HS on a bus with the clock of its PHY not within 400 ppm of what \
+                     CLKSEL in SYSCFG_OTGHSPHYCR says",
+                )
+            }
+        };
         let (_, wave) = cx.nets.wave_at(self.clock, now);
         let edges = wave.edges_to(Level::High);
         let edge = |n| edges.and_then(|edges| edges.nth_after(now, n));
-        let (Some(first), Some(last)) = (edge(1), edge(1 + EDGES)) else {
-            return Err("the USB attached without USB_ker_ck, which RCC_CCIPR1's ICLKSEL selects");
-        };
+        let (Some(first), Some(last)) = (edge(1), edge(1 + count)) else { return Err(none) };
         if last - first > FRAME + tolerance || last - first + tolerance < FRAME {
-            return Err("the USB attached with USB_ker_ck not at 48 MHz");
+            return Err(off);
         }
         Ok(first)
     }
 
-    /// Refuse a VDDUSB that is isolated or too low.
+    /// Refuse a VDDUSB that is isolated or too low, and for the OTG_HS a lack
+    /// of its own supply.
     pub fn supply_check(&self, cx: &BusCx) -> Result<(), PeripheralFault> {
+        let (least, low) = match self.kind {
+            Kind::FullSpeed => (LEAST_VDDUSB, "the USB attached with VDDUSB below 2.7 V"),
+            Kind::HighSpeed(_) => {
+                phy_check(cx).map_err(|what| PeripheralFault::Undefined { what })?;
+                (LEAST_VDDUSB_HS, "the OTG_HS on a bus with VDDUSB below 3.0 V")
+            }
+        };
         if cx.nets.level(self.usv) != Level::High {
             let what = "the USB attached with VDDUSB isolated (USV in PWR_SVMCR clear)";
             return Err(PeripheralFault::Undefined { what });
         }
-        let level = self.supply.map(|(vddusb, gnd)| cx.nets.crossing(vddusb, gnd, LEAST_VDDUSB));
+        let level = self.supply.map(|(vddusb, gnd)| cx.nets.crossing(vddusb, gnd, least));
         match level {
             Some(Level::High) => Ok(()),
-            Some(Level::Low) => {
-                let what = "the USB attached with VDDUSB below 2.7 V";
-                Err(PeripheralFault::Undefined { what })
-            }
+            Some(Level::Low) => Err(PeripheralFault::Undefined { what: low }),
             _ => {
                 let what = "the USB attached with no voltage known for VDDUSB";
                 Err(PeripheralFault::Unmodelled { what })
@@ -158,8 +236,8 @@ impl Phy {
         what: &'static str,
         cx: &BusCx,
     ) -> Result<(), PeripheralFault> {
-        let what = if self.clock_edge(cx, tolerance).is_err() {
-            what
+        let what = if let Err(why) = self.clock_edge(cx, tolerance) {
+            if self.enable().is_some() { why } else { what }
         } else if cx.shared::<Shared>().clocks.range() > 3 {
             "the USB in voltage range 4, in which it has no function"
         } else {
@@ -370,16 +448,16 @@ pub async fn send<R>(cx: Cx<R>, phy: &Phy, bus: &mut Bus<R>, packet: &Packet) {
     if let Some(end) = bus.last_end() {
         microsim_proto::Context::until(&cx, end + GAP).await;
     }
-    cx.drive(phy.noe, Drive::Low);
+    phy.noe_drive(cx, Drive::Low);
     bus.send(packet).await;
-    cx.drive(phy.noe, Drive::High);
+    phy.noe_drive(cx, Drive::High);
 }
 
 /// Wake the host, until a write leaves the registers as `are` says.
 pub async fn resume_send<R>(cx: Cx<R>, phy: &Phy, bus: &mut Bus<R>, are: impl Fn(&R) -> bool) {
-    cx.drive(phy.noe, Drive::Low);
+    phy.noe_drive(cx, Drive::Low);
     bus.resume_send_until(waits(cx, are)).await;
-    cx.drive(phy.noe, Drive::High);
+    phy.noe_drive(cx, Drive::High);
 }
 
 /// Report what the host does against USB 2.0.

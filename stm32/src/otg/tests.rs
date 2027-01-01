@@ -1,8 +1,9 @@
-//! Tests of the OTG on a whole STM32U585, with a USB host on D+ and D-, or
+//! Tests of the OTG_FS on a whole STM32U585, with a USB host on D+ and D-, or
 //! in `host` a device: RM0456 rev 7 chapter 72.
 //!
 //! The test reads and writes registers as a debugger would, while the core
-//! sleeps. SYSCLK is the HSI16, and the OTG has the HSI48.
+//! sleeps. SYSCLK is the HSI16, and the OTG has the HSI48. Those of the OTG_HS
+//! are in `hs`.
 
 use microsim_asm::thumb_asm;
 use microsim_core::peripheral::Reset;
@@ -24,6 +25,7 @@ mod clocks;
 mod control;
 mod errata;
 mod host;
+mod hs;
 mod isochronous;
 mod power;
 mod session;
@@ -108,6 +110,12 @@ impl Bench {
 
     /// The same around `mcu`.
     fn on(mut mcu: Standalone) -> Bench {
+        Bench::pulls_add(&mut mcu);
+        Bench::open(mcu)
+    }
+
+    /// Pull D+ and D- down.
+    fn pulls_add(mcu: &mut Standalone) {
         // USB 2.0 section 7.1.5.1: the pull-downs of a host.
         let pulls = Electrical { pull_down: 15_000.0, ..Electrical::PLACEHOLDER };
         let pads = ["PA12", "PA11"].map(|name| mcu.pad(name).unwrap());
@@ -116,16 +124,19 @@ impl Bench {
             let pull_down = cable.driver_add(pad, pulls);
             cable.drive(pull_down, Drive::PullDown);
         }
-        drop(cable);
-        Bench::open(mcu)
     }
 
-    /// The same with nothing that pulls D+ or D-.
-    fn open(mut mcu: Standalone) -> Bench {
+    /// The bench of `mcu` as it is.
+    fn around(mut mcu: Standalone) -> Bench {
         let pins = Pins { dp: mcu.pad("PA12").unwrap(), dm: mcu.pad("PA11").unwrap() };
         let mut j1 = mcu.sim.component_build("J1", None).on(mcu.rails);
         let host = Host::new(&mut j1, pins, "a USB host");
-        let mut b = Bench { mcu, host };
+        Bench { mcu, host }
+    }
+
+    /// A chip whose OTG is clocked, with nothing that pulls D+ or D-.
+    fn open(mcu: Standalone) -> Bench {
+        let mut b = Bench::around(mcu);
         b.modify(RCC + rcc::AHB2ENR1, 0, 1).modify(RCC + rcc::AHB3ENR, 0, 1 << 2);
         // Range 3, a wait state and the HSI16 as SYSCLK.
         b.modify(PWR + VOSR, 0, 1 << 16).pass(Time::from_us(100));

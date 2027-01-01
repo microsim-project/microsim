@@ -358,7 +358,11 @@ fn what_pwr_does_not_model_is_refused() {
         (reg::CR2, 1 << 10, "setting a reserved bit of PWR_CR2"),
         (reg::CR2, 1 << 15, "setting a reserved bit of PWR_CR2"),
         (reg::CR3, 1, "setting a reserved bit of PWR_CR3"),
-        (reg::VOSR, BOOSTEN, "the booster in voltage range 3 or 4 (PWR_VOSR BOOSTEN)"),
+        (
+            reg::VOSR,
+            BOOSTEN,
+            "the booster in voltage range 3 or 4 (PWR_VOSR BOOSTEN and USBBOOSTEN)",
+        ),
         (reg::VOSR, 1 << 19, "setting a reserved bit of PWR_VOSR"),
         (reg::SVMCR, IO2VMEN, "the monitor of VDDIO2 on a package without its pin (IO2VMEN)"),
         (reg::SVMCR, 1 << 31, "setting a reserved bit of PWR_SVMCR"),

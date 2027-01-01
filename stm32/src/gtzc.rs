@@ -93,6 +93,8 @@ const SRAM3: Source = source(3, 28);
 const SRAM4: Source = source(5, 24);
 const SRAM5: Source = source(3, 30);
 pub(crate) const GPDMA1: Source = source(3, 0);
+/// Of the OTG_FS or the OTG_HS.
+pub(crate) const OTG: Source = source(2, 10);
 pub(crate) const UCPD1: Source = source(0, 19);
 pub(crate) const OTFDEC1: Source = source(3, 3);
 pub(crate) const OTFDEC2: Source = source(3, 4);
@@ -156,7 +158,8 @@ const SOURCES: &[(&str, Source)] = &[
     ("ADC12", source(2, 8)),
     ("DCMI", source(2, 9)),
     ("PSSI", source(2, 9)),
-    ("OTG_FS", source(2, 10)),
+    ("OTG_FS", OTG),
+    ("OTG_HS", OTG),
     ("AES", source(2, 11)),
     ("HASH", source(2, 12)),
     ("RNG", source(2, 13)),

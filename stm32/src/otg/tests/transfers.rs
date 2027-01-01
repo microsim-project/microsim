@@ -399,7 +399,7 @@ fn a_wrong_use_of_the_registers_is_a_fault() {
         (|_| (), ins(1, 0), control & !MPSIZ | enable, "without USBAEP or MPSIZ"),
         (|_| (), ins(1, 0), control & !EPTYP | enable, "a control endpoint"),
         (|_| (), ins(1, 0), (control ^ 0b11 << 22) | enable, "the same TXFNUM"),
-        (|_| (), ins(1, 0), control | 7 << 22 | enable, "beyond its six FIFOs"),
+        (|_| (), ins(1, 0), control | 7 << 22 | enable, "beyond its FIFOs"),
         (|b| _ = b.in_start(1, &[1]), reg::DIEPTXF1, 0, "with data in it"),
         (|b| _ = b.set(reg::DCTL, SGONAK), reg::GRXFSIZ, 64, "with packets in"),
         (|_| (), reg::PCGCCTL, STPPCLK, "on a bus in use"),
