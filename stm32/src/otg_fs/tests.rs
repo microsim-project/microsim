@@ -1,5 +1,5 @@
-//! Tests of the OTG_FS on a whole STM32U585, with a USB host on D+ and D-:
-//! RM0456 rev 7 chapter 72.
+//! Tests of the OTG_FS on a whole STM32U585, with a USB host on D+ and D-, or
+//! in `host` a device: RM0456 rev 7 chapter 72.
 //!
 //! The test reads and writes registers as a debugger would, while the core
 //! sleeps. SYSCLK is the HSI16, and the OTG_FS has the HSI48.
@@ -16,12 +16,14 @@ use microsim_proto::usb::transaction::{Endpoint as Pipe, Failure};
 use super::endpoint::*;
 use super::registers::*;
 use super::*;
+use crate::ModelledRegister;
 use crate::rcc::u5::{HSI48ON, HSION, reg as rcc};
 use crate::stm32u585::{Config, Param, Standalone, device};
 
 mod clocks;
 mod control;
 mod errata;
+mod host;
 mod isochronous;
 mod power;
 mod session;
@@ -106,14 +108,22 @@ impl Bench {
 
     /// The same around `mcu`.
     fn on(mut mcu: Standalone) -> Bench {
-        let pins = Pins { dp: mcu.pad("PA12").unwrap(), dm: mcu.pad("PA11").unwrap() };
-        let mut j1 = mcu.sim.component_build("J1", None).on(mcu.rails);
         // USB 2.0 section 7.1.5.1: the pull-downs of a host.
         let pulls = Electrical { pull_down: 15_000.0, ..Electrical::PLACEHOLDER };
-        for net in [pins.dp, pins.dm] {
-            let pull_down = j1.driver_add(net, pulls);
-            j1.drive(pull_down, Drive::PullDown);
+        let pads = ["PA12", "PA11"].map(|name| mcu.pad(name).unwrap());
+        let mut cable = mcu.sim.component_build("the host's port", None).on(mcu.rails);
+        for pad in pads {
+            let pull_down = cable.driver_add(pad, pulls);
+            cable.drive(pull_down, Drive::PullDown);
         }
+        drop(cable);
+        Bench::open(mcu)
+    }
+
+    /// The same with nothing that pulls D+ or D-.
+    fn open(mut mcu: Standalone) -> Bench {
+        let pins = Pins { dp: mcu.pad("PA12").unwrap(), dm: mcu.pad("PA11").unwrap() };
+        let mut j1 = mcu.sim.component_build("J1", None).on(mcu.rails);
         let host = Host::new(&mut j1, pins, "a USB host");
         let mut b = Bench { mcu, host };
         b.modify(RCC + rcc::AHB2ENR1, 0, 1).modify(RCC + rcc::AHB3ENR, 0, 1 << 2);
@@ -346,11 +356,18 @@ impl Bench {
     }
 }
 
+/// The registers that are there in device mode.
+fn of_device_mode() -> impl Iterator<Item = &'static ModelledRegister> {
+    let is_hosts =
+        |offset| matches!(offset, reg::HNPTXSTS | reg::HPTXFSIZ | reg::HCFG..reg::HOST_END);
+    REGISTERS.iter().filter(move |register| !is_hosts(register.offset))
+}
+
 /// Section 72.15.55, and for OTG_GINTSTS ES0499 rev 12 section 2.25.5.
 #[test]
 fn registers_have_their_reset_values() {
     let mut b = Bench::new();
-    for register in REGISTERS {
+    for register in of_device_mode() {
         let value = b.read(register.offset);
         assert_eq!(value, register.reset.unwrap_or(value), "{}", register.name);
     }
@@ -412,7 +429,7 @@ fn only_words_can_be_accessed() {
 #[test]
 fn what_is_not_modelled_is_a_fault_by_name() {
     for (offset, value, why) in [
-        (reg::GUSBCFG, FHMOD, "FHMOD"),
+        (reg::GUSBCFG, FHMOD | FDMOD, "FHMOD and FDMOD"),
         (reg::GUSBCFG, HNPCAP, "HNP or SRP"),
         (reg::GUSBCFG, SRPCAP, "HNP or SRP"),
         (reg::GUSBCFG, 1 << 17, "a reserved bit of OTG_GUSBCFG"),
@@ -426,7 +443,6 @@ fn what_is_not_modelled_is_a_fault_by_name() {
         (reg::GCCFG, 1 << 20, "battery charging"),
         (reg::GCCFG, 1 << 22, "a reserved bit of OTG_GCCFG"),
         (reg::GLPMCFG, 1, "link power management"),
-        (reg::HPRT, 1, HOST),
         (reg::DCFG, 1 << 13, "a reserved bit of OTG_DCFG"),
         (reg::DCTL, 1 << 4, "test mode"),
         (reg::DCTL, 1 << 18, "link power management"),
@@ -462,12 +478,14 @@ fn the_masks_of_the_hosts_fifos_are_a_fault_in_device_mode() {
 /// an OKAY response, but is ignored by the core internally".
 #[test]
 fn an_access_to_a_register_of_host_mode_sets_mmis() {
-    for offset in [reg::HCFG, 0x404, 0x500, 0x66C, reg::HPTXFSIZ] {
+    for offset in [reg::HCFG, reg::HFIR, reg::HPRT, 0x500, 0x66C, reg::HPTXFSIZ] {
         let mut b = Bench::new();
         b.set(reg::GINTSTS, u32::MAX).set(offset, 5);
         assert_eq!(b.read(reg::GINTSTS) & MMIS, MMIS, "{offset:#x}");
         b.set(reg::GINTSTS, MMIS);
-        assert_eq!((b.read(offset), b.read(reg::GINTSTS) & MMIS), (0, MMIS), "{offset:#x}");
+        // OTG_HPRT is there in both modes (section 72.15.27).
+        let flag = if offset == reg::HPRT { 0 } else { MMIS };
+        assert_eq!((b.read(offset), b.read(reg::GINTSTS) & MMIS), (0, flag), "{offset:#x}");
     }
     let mut b = Bench::new();
     b.set(reg::HPRT, 0);
@@ -498,7 +516,7 @@ fn a_soft_reset_keeps_what_the_manual_lists() {
     assert_eq!(b.read(reg::GRSTCTL), AHBIDL | CSRST);
     b.pass(Time::from_us(1));
     assert_eq!(b.read(reg::GRSTCTL), AHBIDL);
-    for register in REGISTERS {
+    for register in of_device_mode() {
         let expected = match register.name {
             "DCFG" => RSVD_DCFG | 0b11,
             "GCCFG" => PWRDWN,

@@ -42,7 +42,9 @@ What changes for users of `microsim-stm32`.
   the SRAMBUSY of `HAL_RAMCFG_Init`, which were a fault.
 - STM32U575 and STM32U585: the OTG_FS has a model as a device, in `otg_fs`, with
   all endpoints, suspend and wakeup, the sessions of VBUS, and its SOF as a
-  trigger of TIM2. The host mode is a fault.
+  trigger of TIM2. It is also a host of a full-speed or low-speed device, with
+  all channels and types of transfer, suspend, resume and remote wakeup. Hubs,
+  HNP and SRP are a fault.
 - STM32U575 and STM32U585: the FSMC has a model, in `fsmc`. It reads and writes
   SRAM, PSRAM and NOR flash in the asynchronous modes, with the times of its
   registers at the pins, its write FIFO and NWAIT. The synchronous modes and NAND

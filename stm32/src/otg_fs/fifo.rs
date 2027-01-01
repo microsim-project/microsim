@@ -23,18 +23,26 @@ fn undefined<T>(what: &'static str) -> Result<T, PeripheralFault> {
 }
 
 /// The words that `bytes` bytes take.
-fn words(bytes: usize) -> u32 {
+pub(super) fn words(bytes: usize) -> u32 {
     bytes.div_ceil(4) as u32
 }
 
-/// PKTSTS of OTG_GRXSTSR in device mode, section 72.15.8.
+/// PKTSTS of OTG_GRXSTSR, sections 72.15.7 and 72.15.8. Those of data and of
+/// its end are the same in both modes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Status {
+    /// Of device mode.
     GlobalNak = 0b0001,
     Data = 0b0010,
     DataDone = 0b0011,
+    /// Of device mode.
     SetupDone = 0b0100,
+    /// Of host mode.
+    ToggleError = 0b0101,
+    /// Of device mode.
     Setup = 0b0110,
+    /// Of host mode.
+    Halted = 0b0111,
 }
 
 /// An entry of the receive FIFO.
@@ -115,6 +123,12 @@ impl Receive {
         self.free() >= reserved + 1 + words(bytes) + end
     }
 
+    /// Whether there is space for a packet of `bytes` bytes to the host, and
+    /// the word of the end of its transfer.
+    pub fn has_host_space(&self, bytes: usize) -> bool {
+        self.free() >= words(bytes) + 2
+    }
+
     pub fn push(&mut self, entry: Entry) {
         self.queue.push_back(entry);
     }
@@ -164,12 +178,6 @@ impl Transmit {
 
     fn depth(&self) -> u32 {
         self.config >> 16
-    }
-
-    /// Its words in the RAM, from the first to the one after the last.
-    fn range(&self) -> [u32; 2] {
-        let start = self.config & 0xFFFF;
-        [start, start + self.depth()]
     }
 
     pub fn flush(&mut self) {
@@ -234,21 +242,28 @@ pub fn receive_check(receive: &Receive) -> Result<(), PeripheralFault> {
     Ok(())
 }
 
-/// Check that the transmit FIFO `fifo` is in the RAM, and overlaps neither the
-/// receive FIFO nor one of `others`.
-pub fn transmit_check<'a>(
-    fifo: &Transmit,
+/// The words in the RAM of a transmit FIFO with `config`, from the first to the
+/// one after the last.
+fn range(config: u32) -> [u32; 2] {
+    let start = config & 0xFFFF;
+    [start, start + (config >> 16)]
+}
+
+/// Check that the transmit FIFO with `config` is in the RAM, and overlaps
+/// neither the receive FIFO nor one of `others`.
+pub fn transmit_check(
+    config: u32,
     receive: &Receive,
-    mut others: impl Iterator<Item = &'a Transmit>,
+    mut others: impl Iterator<Item = u32>,
 ) -> Result<(), PeripheralFault> {
-    let [start, end] = fifo.range();
-    if fifo.depth() < LEAST || end > WORDS {
+    let [start, end] = range(config);
+    if end - start < LEAST || end > WORDS {
         return undefined(
             "a transmit FIFO of the OTG_FS with fewer than 16 words or beyond its RAM of 320",
         );
     }
     let overlaps = |[other, its_end]: [u32; 2]| start < its_end && other < end;
-    if overlaps([0, receive.size]) || others.any(|other| overlaps(other.range())) {
+    if overlaps([0, receive.size]) || others.any(|other| overlaps(range(other))) {
         return undefined("a transmit FIFO of the OTG_FS that overlaps another FIFO");
     }
     Ok(())

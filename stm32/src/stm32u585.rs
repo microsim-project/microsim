@@ -6,7 +6,7 @@
 //! OPAMP2, SAI2, SDMMC2, OCTOSPI2 with OTFDEC2, the
 //! [OCTOSPIM](crate::octospim), the [DMA2D](crate::dma2d), the
 //! [FSMC](crate::fsmc), and four more filters in MDF1, which all have models. In
-//! place of the USB it has the [OTG_FS](crate::otg_fs), as a device.
+//! place of the USB it has the [OTG_FS](crate::otg_fs), as a device and a host.
 //!
 //! UCPD1 and the TSC have none, and stop the run when touched, naming the
 //! register.

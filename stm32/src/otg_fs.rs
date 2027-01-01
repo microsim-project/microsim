@@ -1,10 +1,11 @@
-//! The OTG_FS of the STM32U575 and the STM32U585, as a full-speed device:
-//! RM0456 rev 7 chapter 72.
+//! The OTG_FS of the STM32U575 and the STM32U585, as a full-speed device, or as
+//! a host of a full-speed or low-speed one: RM0456 rev 7 chapter 72.
 //!
 //! An async peripheral (see [`microsim_core::peripheral::task`]): the registers
 //! are [`Regs`], and the functions in `bus` take part in what happens on D+ and
-//! D-, which are PA12 and PA11. `endpoint` has the endpoints, and `fifo` the
-//! FIFOs. What it shares with the USB of the smaller chips is in `full_speed`.
+//! D-, which are PA12 and PA11. `endpoint` has the endpoints, `host` the port
+//! and the channels of host mode, and `fifo` the FIFOs. What it shares with the
+//! USB of the smaller chips is in `full_speed`.
 //!
 //! The protocol runs on the 48 MHz clock that RCC selects with ICLKSEL, as that
 //! of the [`usb`](crate::usb) does, and with the same limits. The registers and
@@ -17,6 +18,11 @@
 //! hysteresis that it mentions without values. A VBUS with no voltage known is
 //! no session.
 // TODO: measure on hardware where a session starts and ends.
+//!
+//! FHMOD of OTG_GUSBCFG, or OTG_FS_ID low, makes it a host, with pull-downs on
+//! D+ and D-. The board gives VBUS, and firmware says with PPWR of OTG_HPRT
+//! that it has. All twelve channels work, with every type of transfer, through
+//! the two request queues, with suspend, resume and remote wakeup.
 //!
 //! # Choices
 //!
@@ -44,21 +50,54 @@
 //!   writes, as do the OTG_DIEPTXFx and OTG_DIEPINTx of endpoints that there
 //!   are none of. ST's HAL and TinyUSB write them.
 //! - USBAEP of OTG_DIEPCTL0 is "always set to 1", against the reset value 0.
+//!
+//! Of host mode:
+//!
+//! - A change of the mode empties the FIFOs and resets the registers of host
+//!   mode, but for FSLSPCS of OTG_HCFG.
+//! - Each write of CHENA asks for one IN. A NAK or an error uses it up, and the
+//!   channel stays enabled for the next. Firmware such as ST's HAL writes CHENA
+//!   again after each.
+//! - After an OUT without an ACK, an IN with a STALL or babble, and the last
+//!   packet of a transfer, the channel's other requests do nothing.
+//! - An OUT channel, and that of a periodic IN with a PKTCNT of 0, disable
+//!   themselves with XFRC. That of another IN stays enabled until firmware
+//!   halts it, as section 72.16.4 asks for. CHH comes only from a halt.
+//! - A halt gives CHH on a channel that is not enabled too, which ST's HAL
+//!   waits for. It takes 1 µs from the front of its queue.
+//! - The requests of the periodic queue go in their order, each in a frame of
+//!   the parity of its ODDFRM. One that misses it sets FRMOR and IPXFR.
+//! - FRIVL of OTG_HFIR is the length of a frame in clocks of 48 MHz, or of 6
+//!   MHz with FSLSPCS at 10. A frame is 1 ms until firmware writes it after a
+//!   reset of the port.
+//! - FSLSPCS may change after the reset of the port, without the other one that
+//!   section 72.16.2 asks for, as ST's HAL does without it.
+//! - A disconnection sets DISCINT, and PENCHNG if the port was enabled, but not
+//!   PCDET.
+//! - OTG_HCINTMSKx ignores the bits that other chips have, and the OTG_HCSPLTx
+//!   and OTG_HCDMAx of those, and the channels 12 to 15, read as 0 and ignore
+//!   writes. ST's HAL and TinyUSB write them.
 // TODO: measure these on hardware.
 //!
 //! # Findings
 //!
 //! - TRDT of OTG_GUSBCFG below the least of table 758 for HCLK, once for each
 //!   reset of the USB. TRDT is 5 after a reset, which no HCLK allows.
-//! - what the host does against USB 2.0, as for the USB
+//! - what the host does against USB 2.0, as for the USB, or in host mode what
+//!   the device does
+//! - a periodic channel with MCNT of OTG_HCCHARx at 0, which "yields undefined
+//!   results". TinyUSB 0.18 has it so.
 //! - the errata 2.25.2 and 2.25.3 of ES0499 rev 12, and on revision X 2.2.15.
 //!   2.25.5, by which CIDSCHG is set after a reset, happens. Of 2.25.4 there is
 //!   nothing, as MULTVALCHG is never set.
 //!
 //! # Not modelled, which is a fault
 //!
-//! - host mode, by FHMOD or with OTG_FS_ID low, and the protocols of OTG, HNP
-//!   and SRP
+//! - the protocols of OTG, HNP and SRP
+//! - as a host, a low-speed device behind a hub, by LSDEV, more than one
+//!   periodic transaction in a frame, by MCNT, and more than one packet in a
+//!   periodic OUT. So the errata 2.25.1 and, for a host, 2.25.2 cannot happen.
+//! - an overcurrent, which has no input here
 //! - link power management, battery charging detection, the test modes and the
 //!   partial resets of OTG_GRSTCTL
 //! - an OUT to an endpoint whose NAK firmware cleared without EPENA. Section
@@ -69,19 +108,19 @@
 // TODO: measure on hardware.
 //! - more than one isochronous packet in a transfer
 //! - stopping its clock in RCC, and Stop 2 and Stop 3 mode, while it is
-//!   attached
+//!   attached or a host
 //! - losing the RAM of the FIFOs in a Stop mode, by PRAMPDS of PWR_CR2, with
 //!   something in it
 //!
-//! The registers of host mode are in another mode than the OTG_FS, so an access
-//! sets MMIS and does nothing else.
+//! An access to a register of the mode that the OTG_FS is not in sets MMIS and
+//! does nothing else. The manual does not say what a read gives, which is 0.
 
 use std::iter;
 
 use microsim_core::peripheral::task::{Async, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim::Time;
-use microsim_core::sim::net::{Drive, DriverId, InputId, Level, NetId};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, InputId, Level, NetId};
 use microsim_core::units::Voltage;
 use microsim_core::{Finding, PeripheralFault};
 
@@ -92,15 +131,18 @@ use crate::{Context, Description, Direction, Names, PeripheralDescription, Share
 mod bus;
 mod endpoint;
 mod fifo;
+mod host;
 mod registers;
 #[cfg(test)]
 mod tests;
 
 use endpoint::{Endpoint, STUP, USBAEP, Way, XFRC};
 use fifo::{Entry, Receive, Status, Transmit};
+use host::Host;
 use registers::{
-    BVALOEN, BVALOVAL, CIDSCHG, DAD, ENUMDNE, EOPF, ESUSP, FDMOD, IISOIXFR, INCOMPISOOUT, PFIVL,
-    PWRDWN, RSVD_DCFG, SDIS, SEDET, SOF, SRQINT, STPPCLK, TRDT, USBRST, USBSUSP, VBDEN, WKUPINT,
+    BVALOEN, BVALOVAL, CIDSCHG, DAD, ENUMDNE, EOPF, ESUSP, FDMOD, FHMOD, IISOIXFR, INCOMPISOOUT,
+    PFIVL, PWRDWN, RSVD_DCFG, SDIS, SEDET, SOF, SRQINT, STPPCLK, TRDT, USBRST, USBSUSP, VBDEN,
+    WKUPINT,
 };
 pub use registers::{REGISTERS, reg};
 
@@ -127,8 +169,9 @@ const EARLY: Time = Time::from_ms(3);
 const RESET_CLOCKS: u64 = 3;
 const FLUSH_CLOCKS: u64 = 8;
 
-/// What is refused, in more than one place.
-const HOST: &str = "host mode of the OTG_FS";
+/// The pull-downs on D+ and D- of a host, RPD: USB 2.0 section 7.1.5 has 15
+/// kilohms, 5% either way. DS13086 rev 10 has no value of its own.
+const PULL_DOWN: Electrical = Electrical { pull_down: 15_000.0, ..Electrical::PLACEHOLDER };
 
 fn undefined<T>(what: &'static str) -> Result<T, PeripheralFault> {
     Err(PeripheralFault::Undefined { what })
@@ -142,6 +185,8 @@ fn unmodelled<T>(what: &'static str) -> Result<T, PeripheralFault> {
 #[derive(Clone, Copy)]
 struct Wires {
     phy: Phy,
+    /// Those of host mode, on D+ and D-.
+    pull_downs: [DriverId; 2],
     /// OTG_FS_ID, which the transceiver pulls up.
     id: NetId,
     /// VBUS and its ground.
@@ -240,6 +285,9 @@ pub struct Regs {
     session: bool,
     is_attached: bool,
     bus: BusState,
+    host: Host,
+    /// It is a host with power.
+    hosts: bool,
     /// The endpoint whose packet lacks its last word: see erratum 2.25.2.
     lacks_word: Option<usize>,
     /// [`U5::pram_losses`](crate::u5::U5::pram_losses) as it saw it last.
@@ -259,7 +307,8 @@ pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Contex
     }
     let sof = ["OTG_FS_SOF", crs::SOF].map(|signal| output_add(signal, Drive::Low, cx).1);
     let phy = Phy::add("OTG_FS_NOE", cx);
-    let wires = Wires { phy, id: cx.signal("OTG_FS_ID"), vbus: [vbus, gnd], sof };
+    let pull_downs = [phy.pins.dp, phy.pins.dm].map(|net| cx.sim.driver_add(net, PULL_DOWN));
+    let wires = Wires { phy, pull_downs, id: cx.signal("OTG_FS_ID"), vbus: [vbus, gnd], sof };
     let regs = Regs {
         base: description.base,
         names: Names::new(description),
@@ -300,6 +349,8 @@ pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Contex
         session: false,
         is_attached: false,
         bus: BusState::default(),
+        host: Host::new(0),
+        hosts: false,
         lacks_word: None,
         losses: 0,
         request: Request::default(),
@@ -353,14 +404,27 @@ impl Regs {
         self.attach(cx)
     }
 
-    /// Start or end the session, and attach the device or detach it, as the
-    /// registers and VBUS now say.
+    /// Be a device or a host on the bus, or neither, as the registers and VBUS
+    /// now say.
     fn attach(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        // Let go of the other first.
+        if self.host.is_on {
+            self.device_follow(cx)?;
+            self.host_follow(cx)
+        } else {
+            self.host_follow(cx)?;
+            self.device_follow(cx)
+        }
+    }
+
+    /// Start or end the session, and attach the device or detach it.
+    fn device_follow(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let session = match self.gotgctl & BVALOEN {
+            _ if self.host.is_on => false,
             0 => self.vbus,
             _ => self.gotgctl & BVALOVAL != 0,
         };
-        if std::mem::replace(&mut self.session, session) != session {
+        if std::mem::replace(&mut self.session, session) != session && !self.host.is_on {
             if session {
                 self.gintsts |= SRQINT;
             } else {
@@ -368,9 +432,6 @@ impl Regs {
             }
         }
         let is_powered = self.gccfg & PWRDWN != 0;
-        if is_powered && self.gusbcfg & FDMOD == 0 && self.is_host(cx) {
-            return unmodelled("host mode of the OTG_FS (OTG_FS_ID low without FDMOD)");
-        }
         let is_attached = is_powered && session && self.dctl & SDIS == 0;
         if std::mem::replace(&mut self.is_attached, is_attached) == is_attached {
             return Ok(());
@@ -398,17 +459,22 @@ impl Regs {
     }
 
     /// Whether OTG_FS_ID says that it is the host.
-    fn is_host(&self, cx: &BusCx) -> bool {
+    fn is_cable_host(&self, cx: &BusCx) -> bool {
         cx.nets.level(self.wires.id) == Level::Low
+    }
+
+    fn ahb_check(&self, cx: &BusCx) -> Result<(), PeripheralFault> {
+        if cx.shared::<Shared>().clocks.hclk() < LEAST_HCLK {
+            return undefined("the OTG_FS with HCLK below 14.2 MHz");
+        }
+        Ok(())
     }
 
     /// Check what the device needs to answer the host.
     fn answer_check(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         self.wires.phy.answer_check(cx)?;
+        self.ahb_check(cx)?;
         let hclk = cx.shared::<Shared>().clocks.hclk();
-        if hclk < LEAST_HCLK {
-            return undefined("the OTG_FS with HCLK below 14.2 MHz");
-        }
         if !std::mem::replace(&mut self.bus.is_turnaround_checked, true) {
             let turnaround = (self.gusbcfg & TRDT) >> TRDT.trailing_zeros();
             if turnaround < turnaround_least(hclk) {
@@ -612,6 +678,10 @@ impl Regs {
         // Section 72.15.10: "The core ignores the receive status pop/read when
         // the receive FIFO is empty and returns a value of 0x0000 0000."
         let Some(entry) = self.receive.pop()? else { return Ok(0) };
+        if self.host.is_on {
+            self.host_status_popped(&entry);
+            return Ok(entry.word());
+        }
         let endpoint = &mut self.outs[entry.endpoint];
         match entry.status {
             Status::GlobalNak => self.is_out_nak_read = self.naks_out,
@@ -621,7 +691,7 @@ impl Regs {
                 endpoint.is_enabled &= !endpoint.is_stale;
             }
             Status::Data if entry.data.is_empty() => Regs::packet_read(endpoint, &entry),
-            Status::Data | Status::Setup => {}
+            Status::Data | Status::Setup | Status::ToggleError | Status::Halted => {}
         }
         Ok(entry.word())
     }
@@ -638,7 +708,10 @@ impl Regs {
     fn data_read(&mut self) -> Result<u32, PeripheralFault> {
         let (word, entry) = self.receive.read()?;
         if let Some(entry) = entry.filter(|entry| entry.status == Status::Data) {
-            Regs::packet_read(&mut self.outs[entry.endpoint], &entry);
+            match self.host.is_on {
+                true => self.host_packet_read(&entry),
+                false => Regs::packet_read(&mut self.outs[entry.endpoint], &entry),
+            }
         }
         Ok(word)
     }
@@ -665,7 +738,8 @@ impl Regs {
     fn memory_follow(&mut self, cx: &BusCx) -> Result<(), PeripheralFault> {
         let losses = cx.shared::<Shared>().u5.pram_losses;
         if std::mem::replace(&mut self.losses, losses) != losses {
-            let is_empty = self.receive.is_empty() && self.transmit.iter().all(Transmit::is_empty);
+            let sends = !self.transmit.iter().all(Transmit::is_empty) || !self.host.is_empty();
+            let is_empty = self.receive.is_empty() && !sends;
             if !is_empty {
                 return unmodelled(
                     "the OTG_FS with data in its FIFOs, whose RAM PRAMPDS had switched off in Stop",
@@ -703,6 +777,12 @@ impl Regs {
         // Without its clock it is at fault only once it is attached.
         let _ = self.clock_follow(cx);
         self.pending_follow(cx);
+        // OTG_FS_ID may have been low from the start, and without the clock no
+        // task follows it.
+        let is_free = self.gusbcfg & (FHMOD | FDMOD) == 0 && self.host.mode_due.is_none();
+        if is_free && self.is_cable_host(cx) != self.host.is_on {
+            self.mode_follow(false, cx)?;
+        }
         let offset = addr - self.base;
         self.interleaving_check(offset, cx);
         Ok(offset)
@@ -762,16 +842,16 @@ impl Registers for Regs {
         let shared = cx.shared::<Shared>();
         // Standby and Shutdown reset it.
         let stops = mode.is_some() && shared.standby.is_none();
-        if stops && self.is_attached {
+        if stops && (self.is_attached || self.hosts) {
             if shared.lpms > 1 {
                 return unmodelled(
                     "Stop 2 or Stop 3 mode, in which the OTG_FS has no function, while it is \
-                     attached",
+                     attached or a host",
                 );
             }
-            if self.pcgcctl & STPPCLK == 0 {
+            if self.is_attached && self.pcgcctl & STPPCLK == 0 || self.host_needs_clock() {
                 return undefined(
-                    "Stop mode with the OTG_FS attached and STPPCLK of OTG_PCGCCTL clear",
+                    "Stop mode with the OTG_FS on a bus and STPPCLK of OTG_PCGCCTL clear",
                 );
             }
         }

@@ -34,6 +34,9 @@ const EDGES: u64 = CLOCK_HZ / 1000;
 /// 7.1.11.
 const ANSWERS: Time = Time::from_ns(2500);
 
+/// How far they may be for a host to send: "0.05%" (the same).
+const HOSTS: Time = Time::from_ns(500);
+
 /// How far they may be for it to hear the host, so that the CRS can go by the
 /// SOF. A receiver finds its place again at each edge, which bit stuffing has
 /// at least every seventh bit, so this is half a bit in seven.
@@ -133,8 +136,26 @@ impl Phy {
 
     /// Check what an answer to the host needs.
     pub fn answer_check(&self, cx: &BusCx) -> Result<(), PeripheralFault> {
-        let what = if self.clock_edge(cx, ANSWERS).is_err() {
-            "an answer of the USB with USB_ker_ck not within 0.25% of 48 MHz"
+        let what = "an answer of the USB with USB_ker_ck not within 0.25% of 48 MHz";
+        self.sends_check(ANSWERS, what, cx)
+    }
+
+    /// Check what sending as the host needs.
+    pub fn host_check(&self, cx: &BusCx) -> Result<(), PeripheralFault> {
+        let what = "a USB host with USB_ker_ck not within 0.05% of 48 MHz";
+        self.sends_check(HOSTS, what, cx)
+    }
+
+    /// Check what sending needs, where a clock further off 48 MHz than
+    /// `tolerance` in a millisecond is at fault with `what`.
+    fn sends_check(
+        &self,
+        tolerance: Time,
+        what: &'static str,
+        cx: &BusCx,
+    ) -> Result<(), PeripheralFault> {
+        let what = if self.clock_edge(cx, tolerance).is_err() {
+            what
         } else if cx.shared::<Shared>().clocks.range() > 3 {
             "the USB in voltage range 4, in which it has no function"
         } else {

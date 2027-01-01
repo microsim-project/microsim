@@ -1,4 +1,5 @@
-//! The device's side of the bus, on the 48 MHz clock.
+//! What the OTG_FS does by itself, and the device's side of the bus, on the 48
+//! MHz clock. `host::bus` has the host's side.
 
 use std::future::poll_fn;
 use std::task::Poll;
@@ -14,7 +15,7 @@ use microsim_proto::usb::{Event, LineState, Role, Transceiver};
 
 use super::endpoint::{BERR, ITTXFE, NAK, OTEPDIS, TOC, Way};
 use super::registers::{CIDSCHG, ISOODRP, NZLSOHSK, RWUSIG, STPPCLK};
-use super::{Regs, Wires, undefined};
+use super::{Regs, Wires, host, undefined};
 use crate::Shared;
 use crate::full_speed::{self, Phy, Task, next_event, pid, waits};
 
@@ -28,12 +29,16 @@ const SOF_CYCLES: u64 = 20;
 pub(super) async fn behaviour(cx: Cx<Regs>) {
     let wires = cx.regs(|regs| regs.wires);
     // The timers come after what sets them.
-    let tasks: [Task; 8] = [
+    let tasks: [Task; 12] = [
         Box::pin(clock_follow(cx, wires.phy)),
         Box::pin(vbus_follow(cx, wires)),
         Box::pin(id_follow(cx, wires)),
+        Box::pin(mode_changes(cx)),
         Box::pin(wakes(cx, wires.phy)),
         Box::pin(attached(cx, wires)),
+        Box::pin(host::bus::wakes(cx, wires.phy)),
+        Box::pin(host::bus::hosted(cx, wires)),
+        Box::pin(halts_end(cx)),
         Box::pin(sof_pulses(cx, wires)),
         Box::pin(quiet_follow(cx, wires.phy)),
         Box::pin(period_end(cx)),
@@ -48,7 +53,8 @@ async fn clock_follow(cx: Cx<Regs>, phy: Phy) {
         let mut events = vec![cx.wave_changed(phy.clock)];
         if let Err(what) = cx.access(Regs::clock_follow) {
             let misses = cx.regs(|regs| regs.is_attached && regs.pcgcctl & STPPCLK == 0);
-            if misses && phy.levels(cx)[0] != Level::High {
+            let hosts = cx.regs(|regs| regs.host_needs_clock());
+            if hosts || misses && phy.levels(cx)[0] != Level::High {
                 cx.fault(PeripheralFault::Undefined { what });
             }
             events.push(cx.changed(phy.pins.dp));
@@ -80,12 +86,36 @@ async fn id_follow(cx: Cx<Regs>, wires: Wires) {
         let result = cx.access(|regs, bus| {
             regs.noting(bus.cycle, |regs| {
                 regs.gintsts |= CIDSCHG;
-                regs.attach(bus)
+                regs.mode_follow(false, bus)
             })
         });
         if let Err(fault) = result {
             cx.fault(fault);
         }
+    }
+}
+
+/// Change the mode once what firmware has forced takes effect.
+async fn mode_changes(cx: Cx<Regs>) {
+    loop {
+        due(cx, |regs| regs.host.mode_due).await;
+        // Firmware may have changed its mind since.
+        let is_due = |regs: &Regs, now| regs.host.mode_due.is_some_and(|due| due <= now);
+        let result = act(cx, |regs, bus| match is_due(regs, bus.time()) {
+            true => regs.mode_change(bus),
+            false => Ok(()),
+        });
+        if let Err(fault) = result {
+            cx.fault(fault);
+        }
+    }
+}
+
+/// Finish the halts of the host's channels.
+async fn halts_end(cx: Cx<Regs>) {
+    loop {
+        due(cx, |regs| regs.host.halt_due()).await;
+        act(cx, |regs, bus| regs.halts_end(bus.time()));
     }
 }
 
@@ -454,6 +484,6 @@ fn phy(cx: Cx<Regs>) -> Phy {
 }
 
 /// Change the registers as the bus has it.
-fn act<T>(cx: Cx<Regs>, change: impl FnOnce(&mut Regs, &mut BusCx) -> T) -> T {
+pub(super) fn act<T>(cx: Cx<Regs>, change: impl FnOnce(&mut Regs, &mut BusCx) -> T) -> T {
     cx.access(|regs, bus| regs.noting(bus.cycle, |regs| change(regs, bus)))
 }

@@ -118,7 +118,7 @@ fn rwusig_wakes_the_host() {
 
 /// Once the word at [`FLAG`] is set, the core enters the mode of LPMS, and then
 /// counts there. Its interrupts are masked, so that one only wakes it.
-const STOP: &[u8] = thumb_asm!(
+pub const STOP: &[u8] = thumb_asm!(
     "
         .word 0x20001000, main
         .thumb_func
@@ -142,7 +142,7 @@ const STOP: &[u8] = thumb_asm!(
     "
 );
 
-const FLAG: u32 = 0x2000_0100;
+pub const FLAG: u32 = 0x2000_0100;
 
 /// The chip with that program, and its device attached.
 fn stopping() -> Bench {
@@ -156,7 +156,7 @@ fn stopping() -> Bench {
 }
 
 /// Have the core enter Stop mode `lpms`, from range 4.
-fn stop(b: &mut Bench, lpms: u32) -> Result<(), String> {
+pub fn stop(b: &mut Bench, lpms: u32) -> Result<(), String> {
     b.modify(PWR + VOSR, 0b11 << 16, 0).modify(PWR + CR1, 0b111, lpms);
     b.mcu.write(FLAG, Size::Word, 1).unwrap();
     b.try_pass(Time::from_us(100))

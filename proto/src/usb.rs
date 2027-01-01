@@ -681,8 +681,15 @@ impl<C: Context> Transceiver<C> {
     /// (section 7.1.7.5). Returns at its end, with the bus let go and no
     /// longer suspended.
     pub async fn reset_send(&mut self, span: Time) {
+        let cx = self.cx;
+        self.reset_send_until(cx.delay(span)).await;
+    }
+
+    /// Drive SE0 until `done`, as [`Transceiver::reset_send`] does for a span:
+    /// for a host whose firmware ends the reset.
+    pub async fn reset_send_until(&mut self, done: impl Future<Output = ()>) {
         self.drive(LineState::Se0);
-        self.cx.delay(span).await;
+        done.await;
         self.release();
         self.last_end = None;
         self.suspended = false;

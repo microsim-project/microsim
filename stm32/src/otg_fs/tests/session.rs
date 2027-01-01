@@ -90,8 +90,13 @@ fn a_low_id_is_host_mode() {
     assert_eq!(b.read(reg::GINTSTS) & CIDSCHG, CIDSCHG);
     assert_eq!(b.read(reg::GOTGCTL) & CIDSTS, 0);
     // FDMOD has it as a device all the same.
-    b.set(reg::GCCFG, PWRDWN);
-    assert!(b.refused(reg::GUSBCFG, 0).contains("OTG_FS_ID low"));
+    assert_eq!(b.read(reg::GINTSTS) & CMOD, 0);
+    b.set(reg::GUSBCFG, 0).pass(Time::from_ms(26));
+    assert_eq!(b.read(reg::GINTSTS) & CMOD, CMOD);
+    assert_eq!(b.read(reg::GOTGCTL) >> 21 & 1, 1);
+    b.mcu.sim.drive(driver, Drive::HighZ);
+    b.pass(Time::from_us(10));
+    assert_eq!(b.read(reg::GINTSTS) & CMOD, 0);
 }
 
 /// What a case does to the bench.

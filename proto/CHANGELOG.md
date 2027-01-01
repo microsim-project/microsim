@@ -17,6 +17,8 @@ What changes for users of `microsim-proto`.
   that a board can have both pull-downs of a host. The level was unknown, which
   was a finding. `Connection::levels` gives what a receiver reads of the lines.
   A transceiver also works behind series resistors, as many boards have them.
+- USB: `Transceiver::reset_send_until` resets the bus until a future is done,
+  for a host whose firmware times the reset.
 - `can::Host` has `signals_errors`, for a node that takes an error as a protocol
   exception instead of signalling it, and `damaged`, which hears what arrived of
   a frame before its error, as a `can::Fragment`.

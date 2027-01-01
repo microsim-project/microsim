@@ -1,8 +1,8 @@
 # The USB OTG FS of the STM32U5 series. RM0456 rev 7 section 72.15.
 #
 # The registers, their offsets and their reset values are taken by script from
-# ST's STM32U585.svd, with the manual's names. Those of host mode have no model
-# and are unchecked.
+# ST's STM32U585.svd, with the manual's names. HPTXSTS has the reset value of
+# the manual, which is not the depth that HPTXFSIZ resets to.
 #
 # The FIFOs, from 0x1000, are not described.
 
@@ -24,71 +24,71 @@ GRXSTSR = { offset = 0x1C, reset = 0x0000_0000, checked = true }
 GRXSTSP = { offset = 0x20, reset = 0x0000_0000, checked = true }
 GRXFSIZ = { offset = 0x24, reset = 0x0000_0200, checked = true }
 HNPTXFSIZ = { offset = 0x28, reset = 0x0200_0200, checked = true }
-HNPTXSTS = { offset = 0x2C, reset = 0x0008_0200 }
+HNPTXSTS = { offset = 0x2C, reset = 0x0008_0200, checked = true }
 GCCFG = { offset = 0x38, reset = 0x0000_0000, checked = true }
 CID = { offset = 0x3C, reset = 0x0000_3000, checked = true }
 GLPMCFG = { offset = 0x54, reset = 0x0000_0000, checked = true }
-HPTXFSIZ = { offset = 0x100, reset = 0x0200_0400 }
+HPTXFSIZ = { offset = 0x100, reset = 0x0200_0400, checked = true }
 DIEPTXF1 = { offset = 0x104, reset = 0x0200_0400, checked = true }
 DIEPTXF2 = { offset = 0x108, reset = 0x0200_0600, checked = true }
 DIEPTXF3 = { offset = 0x10C, reset = 0x0200_0800, checked = true }
 DIEPTXF4 = { offset = 0x110, reset = 0x0200_0A00, checked = true }
 DIEPTXF5 = { offset = 0x114, reset = 0x0200_0C00, checked = true }
-HCFG = { offset = 0x400, reset = 0x0000_0000 }
-HFIR = { offset = 0x404, reset = 0x0000_EA60 }
-HFNUM = { offset = 0x408, reset = 0x0000_3FFF }
-HPTXSTS = { offset = 0x410, reset = 0x0008_0100 }
-HAINT = { offset = 0x414, reset = 0x0000_0000 }
-HAINTMSK = { offset = 0x418, reset = 0x0000_0000 }
-HPRT = { offset = 0x440, reset = 0x0000_0000 }
-HCCHAR0 = { offset = 0x500, reset = 0x0000_0000 }
-HCINT0 = { offset = 0x508, reset = 0x0000_0000 }
-HCINTMSK0 = { offset = 0x50C, reset = 0x0000_0000 }
-HCTSIZ0 = { offset = 0x510, reset = 0x0000_0000 }
-HCCHAR1 = { offset = 0x520, reset = 0x0000_0000 }
-HCINT1 = { offset = 0x528, reset = 0x0000_0000 }
-HCINTMSK1 = { offset = 0x52C, reset = 0x0000_0000 }
-HCTSIZ1 = { offset = 0x530, reset = 0x0000_0000 }
-HCCHAR2 = { offset = 0x540, reset = 0x0000_0000 }
-HCINT2 = { offset = 0x548, reset = 0x0000_0000 }
-HCINTMSK2 = { offset = 0x54C, reset = 0x0000_0000 }
-HCTSIZ2 = { offset = 0x550, reset = 0x0000_0000 }
-HCCHAR3 = { offset = 0x560, reset = 0x0000_0000 }
-HCINT3 = { offset = 0x568, reset = 0x0000_0000 }
-HCINTMSK3 = { offset = 0x56C, reset = 0x0000_0000 }
-HCTSIZ3 = { offset = 0x570, reset = 0x0000_0000 }
-HCCHAR4 = { offset = 0x580, reset = 0x0000_0000 }
-HCINT4 = { offset = 0x588, reset = 0x0000_0000 }
-HCINTMSK4 = { offset = 0x58C, reset = 0x0000_0000 }
-HCTSIZ4 = { offset = 0x590, reset = 0x0000_0000 }
-HCCHAR5 = { offset = 0x5A0, reset = 0x0000_0000 }
-HCINT5 = { offset = 0x5A8, reset = 0x0000_0000 }
-HCINTMSK5 = { offset = 0x5AC, reset = 0x0000_0000 }
-HCTSIZ5 = { offset = 0x5B0, reset = 0x0000_0000 }
-HCCHAR6 = { offset = 0x5C0, reset = 0x0000_0000 }
-HCINT6 = { offset = 0x5C8, reset = 0x0000_0000 }
-HCINTMSK6 = { offset = 0x5CC, reset = 0x0000_0000 }
-HCTSIZ6 = { offset = 0x5D0, reset = 0x0000_0000 }
-HCCHAR7 = { offset = 0x5E0, reset = 0x0000_0000 }
-HCINT7 = { offset = 0x5E8, reset = 0x0000_0000 }
-HCINTMSK7 = { offset = 0x5EC, reset = 0x0000_0000 }
-HCTSIZ7 = { offset = 0x5F0, reset = 0x0000_0000 }
-HCCHAR8 = { offset = 0x600, reset = 0x0000_0000 }
-HCINT8 = { offset = 0x608, reset = 0x0000_0000 }
-HCINTMSK8 = { offset = 0x60C, reset = 0x0000_0000 }
-HCTSIZ8 = { offset = 0x610, reset = 0x0000_0000 }
-HCCHAR9 = { offset = 0x620, reset = 0x0000_0000 }
-HCINT9 = { offset = 0x628, reset = 0x0000_0000 }
-HCINTMSK9 = { offset = 0x62C, reset = 0x0000_0000 }
-HCTSIZ9 = { offset = 0x630, reset = 0x0000_0000 }
-HCCHAR10 = { offset = 0x640, reset = 0x0000_0000 }
-HCINT10 = { offset = 0x648, reset = 0x0000_0000 }
-HCINTMSK10 = { offset = 0x64C, reset = 0x0000_0000 }
-HCTSIZ10 = { offset = 0x650, reset = 0x0000_0000 }
-HCCHAR11 = { offset = 0x660, reset = 0x0000_0000 }
-HCINT11 = { offset = 0x668, reset = 0x0000_0000 }
-HCINTMSK11 = { offset = 0x66C, reset = 0x0000_0000 }
-HCTSIZ11 = { offset = 0x670, reset = 0x0000_0000 }
+HCFG = { offset = 0x400, reset = 0x0000_0000, checked = true }
+HFIR = { offset = 0x404, reset = 0x0000_EA60, checked = true }
+HFNUM = { offset = 0x408, reset = 0x0000_3FFF, checked = true }
+HPTXSTS = { offset = 0x410, reset = 0x0008_0100, checked = true }
+HAINT = { offset = 0x414, reset = 0x0000_0000, checked = true }
+HAINTMSK = { offset = 0x418, reset = 0x0000_0000, checked = true }
+HPRT = { offset = 0x440, reset = 0x0000_0000, checked = true }
+HCCHAR0 = { offset = 0x500, reset = 0x0000_0000, checked = true }
+HCINT0 = { offset = 0x508, reset = 0x0000_0000, checked = true }
+HCINTMSK0 = { offset = 0x50C, reset = 0x0000_0000, checked = true }
+HCTSIZ0 = { offset = 0x510, reset = 0x0000_0000, checked = true }
+HCCHAR1 = { offset = 0x520, reset = 0x0000_0000, checked = true }
+HCINT1 = { offset = 0x528, reset = 0x0000_0000, checked = true }
+HCINTMSK1 = { offset = 0x52C, reset = 0x0000_0000, checked = true }
+HCTSIZ1 = { offset = 0x530, reset = 0x0000_0000, checked = true }
+HCCHAR2 = { offset = 0x540, reset = 0x0000_0000, checked = true }
+HCINT2 = { offset = 0x548, reset = 0x0000_0000, checked = true }
+HCINTMSK2 = { offset = 0x54C, reset = 0x0000_0000, checked = true }
+HCTSIZ2 = { offset = 0x550, reset = 0x0000_0000, checked = true }
+HCCHAR3 = { offset = 0x560, reset = 0x0000_0000, checked = true }
+HCINT3 = { offset = 0x568, reset = 0x0000_0000, checked = true }
+HCINTMSK3 = { offset = 0x56C, reset = 0x0000_0000, checked = true }
+HCTSIZ3 = { offset = 0x570, reset = 0x0000_0000, checked = true }
+HCCHAR4 = { offset = 0x580, reset = 0x0000_0000, checked = true }
+HCINT4 = { offset = 0x588, reset = 0x0000_0000, checked = true }
+HCINTMSK4 = { offset = 0x58C, reset = 0x0000_0000, checked = true }
+HCTSIZ4 = { offset = 0x590, reset = 0x0000_0000, checked = true }
+HCCHAR5 = { offset = 0x5A0, reset = 0x0000_0000, checked = true }
+HCINT5 = { offset = 0x5A8, reset = 0x0000_0000, checked = true }
+HCINTMSK5 = { offset = 0x5AC, reset = 0x0000_0000, checked = true }
+HCTSIZ5 = { offset = 0x5B0, reset = 0x0000_0000, checked = true }
+HCCHAR6 = { offset = 0x5C0, reset = 0x0000_0000, checked = true }
+HCINT6 = { offset = 0x5C8, reset = 0x0000_0000, checked = true }
+HCINTMSK6 = { offset = 0x5CC, reset = 0x0000_0000, checked = true }
+HCTSIZ6 = { offset = 0x5D0, reset = 0x0000_0000, checked = true }
+HCCHAR7 = { offset = 0x5E0, reset = 0x0000_0000, checked = true }
+HCINT7 = { offset = 0x5E8, reset = 0x0000_0000, checked = true }
+HCINTMSK7 = { offset = 0x5EC, reset = 0x0000_0000, checked = true }
+HCTSIZ7 = { offset = 0x5F0, reset = 0x0000_0000, checked = true }
+HCCHAR8 = { offset = 0x600, reset = 0x0000_0000, checked = true }
+HCINT8 = { offset = 0x608, reset = 0x0000_0000, checked = true }
+HCINTMSK8 = { offset = 0x60C, reset = 0x0000_0000, checked = true }
+HCTSIZ8 = { offset = 0x610, reset = 0x0000_0000, checked = true }
+HCCHAR9 = { offset = 0x620, reset = 0x0000_0000, checked = true }
+HCINT9 = { offset = 0x628, reset = 0x0000_0000, checked = true }
+HCINTMSK9 = { offset = 0x62C, reset = 0x0000_0000, checked = true }
+HCTSIZ9 = { offset = 0x630, reset = 0x0000_0000, checked = true }
+HCCHAR10 = { offset = 0x640, reset = 0x0000_0000, checked = true }
+HCINT10 = { offset = 0x648, reset = 0x0000_0000, checked = true }
+HCINTMSK10 = { offset = 0x64C, reset = 0x0000_0000, checked = true }
+HCTSIZ10 = { offset = 0x650, reset = 0x0000_0000, checked = true }
+HCCHAR11 = { offset = 0x660, reset = 0x0000_0000, checked = true }
+HCINT11 = { offset = 0x668, reset = 0x0000_0000, checked = true }
+HCINTMSK11 = { offset = 0x66C, reset = 0x0000_0000, checked = true }
+HCTSIZ11 = { offset = 0x670, reset = 0x0000_0000, checked = true }
 DCFG = { offset = 0x800, reset = 0x0220_0000, checked = true }
 DCTL = { offset = 0x804, reset = 0x0000_0002, checked = true }
 DSTS = { offset = 0x808, reset = 0x0000_0010, checked = true }
