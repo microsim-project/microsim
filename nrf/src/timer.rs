@@ -8,11 +8,20 @@
 //! triggers between two takes effect at the next, except that CAPTURE and COUNT
 //! act at once. A START has the prescaler start over, so that the first
 //! increment comes a whole period of the timer later. A CLEAR leaves the
-//! prescaler as it is.
+//! prescaler as it is, as it did on an nRF52840-QIAA-D.
 //!
-//! The SHUTDOWN task is a STOP here.
-// TODO: check on hardware whether CLEAR restarts the prescaler, and whether
-// SHUTDOWN clears the counter.
+//! By the document a STOP wins over a START "within the same period of
+//! PCLK16M". On that chip a START by the instruction after the one that
+//! triggers STOP counts all the same, so here only a STOP of the same cycle
+//! wins, as from the PPI.
+//!
+//! The SHUTDOWN task is a STOP that also clears the counter, as it did there.
+//!
+//! # A timer with four CC registers
+//!
+//! The registers of the fifth and the sixth read as 0 and ignore writes, as
+//! COMPARE\[4\] and CC\[4\] of TIMER0 did on that chip. The document does not
+//! have them, but nrfx's driver writes to COMPARE of them on every timer.
 //!
 //! # What is a fault
 //!
@@ -30,6 +39,7 @@ const SHUTDOWN: u32 = 0x010;
 const CAPTURE: u32 = 0x040;
 const CAPTURE_END: u32 = CAPTURE + 4 * CHANNELS as u32;
 const COMPARE: u32 = 0x140;
+const COMPARE_END: u32 = COMPARE + 4 * CHANNELS as u32;
 const MODE: u32 = 0x504;
 const BITMODE: u32 = 0x508;
 const PRESCALER: u32 = 0x510;
@@ -44,7 +54,7 @@ pub(crate) struct Timer {
     /// The number of CC registers, 4 or 6.
     channels: usize,
     started: bool,
-    /// The edge of the 16 MHz clock at which the last STOP took effect.
+    /// The cycle of the last STOP.
     stopped: Option<u64>,
     /// The counter at the cycle `since`, that of an increment or of the START.
     count: u32,
@@ -112,7 +122,7 @@ impl Timer {
     fn stop(&mut self, now: u64) {
         self.advance(now);
         self.started = false;
-        self.stopped = Some(edge(now));
+        self.stopped = Some(now);
     }
 
     /// Refuse `value` for one of the registers that must only change when the
@@ -151,12 +161,16 @@ impl Model for Timer {
             // "If the START task and the STOP task are triggered at the same
             // time, meaning within the same period of PCLK16M, the STOP task
             // will be prioritized."
-            START if self.started || self.stopped == Some(edge(now)) => {}
+            START if self.started || self.stopped == Some(now) => {}
             START => {
                 self.started = true;
                 self.since = edge(now);
             }
-            STOP | SHUTDOWN => self.stop(now),
+            STOP => self.stop(now),
+            SHUTDOWN => {
+                self.stop(now);
+                self.count = 0;
+            }
             // "the COUNT task has no effect in Timer mode."
             COUNT if self.started && self.mode != 0 => {
                 self.count = self.count.wrapping_add(1) & self.mask();
@@ -197,6 +211,9 @@ impl Model for Timer {
 
     fn read(&mut self, offset: u32, _: &mut Io) -> Result<u32, Refused> {
         Ok(match offset {
+            // Only those that the description does not have come here.
+            COMPARE..COMPARE_END => 0,
+            CC..CC_END if (offset - CC) as usize / 4 >= self.channels => 0,
             MODE => self.mode,
             BITMODE => self.bitmode,
             PRESCALER => self.prescaler,
@@ -222,6 +239,9 @@ impl Model for Timer {
                 self.check(value, 9, "a write of PRESCALER while the timer is started")?;
                 self.prescaler = value;
             }
+            // Those that it does not have.
+            COMPARE..COMPARE_END => {}
+            CC..CC_END if (offset - CC) as usize / 4 >= self.channels => {}
             CC..CC_END => {
                 self.advance(io.bus.cycle);
                 self.cc[(offset - CC) as usize / 4] = value;

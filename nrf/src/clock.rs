@@ -26,23 +26,26 @@
 //! # The calibration of the LFRC
 //!
 //! It changes nothing here, as the LFRC has its nominal frequency. The document
-//! gives no time for it, only that the accuracy holds for an averaging interval
-//! of more than 7.5 ms (section 5.4.4.4), so it takes [`CALIBRATION`]. The
+//! gives no time for it, so it takes [`CALIBRATION`], as measured. The
 //! calibration timer tells with CTSTARTED and CTSTOPPED at once that it was
 //! started or stopped.
-// TODO: measure on hardware how long a calibration takes.
+//!
+//! # A second start
+//!
+//! A start of an oscillator that runs already generates its event again at
+//! once, as it was seen to on an nRF52840-QIAA-D. The document does not say so.
 //!
 //! # What has no model, and faults
 //!
 //! LFRC's ultra-low power mode, an external clock on XL1, and the trace port.
 //!
 //! What the document does not allow or define is a fault too: starting an
-//! oscillator that is started, stopping the low frequency clock before it runs,
-//! and changing LFCLKSRC while it does. So are a calibration without the LFRC
-//! or the HFXO running, or stopping one of them before DONE, and the
+//! oscillator that still starts, stopping the low frequency clock before it
+//! runs, and changing LFCLKSRC while it does. So are a calibration without the
+//! LFRC or the HFXO running, or stopping one of them before DONE, and the
 //! calibration timer without the low frequency clock or with an interval of 0.
-// TODO: check on hardware what a second HFCLKSTART or LFCLKSTART does, such as
-// whether it generates the event again.
+// TODO: check on hardware what a second HFCLKSTART or LFCLKSTART does before
+// the event of the first.
 
 use microsim_core::chip::oscillator::{Pins, crystal_circuit};
 use microsim_core::peripheral::BusCx;
@@ -98,9 +101,9 @@ const HFXO_POWER_UP: Time = Time::from_us(50);
 const DEBOUNCE: u64 = 16;
 /// tSTART_LFXO, with a crystal that gives no time of its own.
 const LFXO_START: Time = Time::from_ms(250);
-/// The time that a calibration of the LFRC takes, of which the document has
-/// only a lower bound.
-const CALIBRATION: Time = Time::from_us(7500);
+/// The time that a calibration of the LFRC takes, as measured on an
+/// nRF52840-QIAA-D: 31 765 to 31 768 µs.
+const CALIBRATION: Time = Time::from_us(31_768);
 /// The unit of CTIV, "in multiple of 0.25 seconds".
 const INTERVAL: u64 = 250;
 
@@ -235,8 +238,15 @@ impl Clock {
     }
 
     fn hfxo_start(&mut self, io: &mut Io) -> Result<(), Refused> {
-        if self.hfxo != Hfxo::Off {
-            return Err(Refused::Undefined("HFCLKSTART while the HFXO is started"));
+        match self.hfxo {
+            Hfxo::Off => {}
+            Hfxo::On => {
+                io.event(HFCLKSTARTED);
+                return Ok(());
+            }
+            Hfxo::Starting(_) => {
+                return Err(Refused::Undefined("HFCLKSTART while the HFXO starts"));
+            }
         }
         let texts = [
             "the HFXO",
@@ -251,8 +261,13 @@ impl Clock {
 
     /// Start the low frequency clock from what LFCLKSRC says, by table 8.
     fn lfclk_start(&mut self, io: &mut Io) -> Result<(), Refused> {
-        if self.lfclk.is_some() {
-            return Err(Refused::Undefined("LFCLKSTART while the LFCLK is started"));
+        match self.lfclk {
+            None => {}
+            Some(Lfclk { told: true, .. }) => {
+                io.event(LFCLKSTARTED);
+                return Ok(());
+            }
+            Some(_) => return Err(Refused::Undefined("LFCLKSTART while the LFCLK starts")),
         }
         let source = match (self.lfclksrc & SRC, self.lfclksrc & (EXTERNAL | BYPASS)) {
             (0, 0) => Source::Rc,

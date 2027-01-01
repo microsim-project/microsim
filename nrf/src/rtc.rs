@@ -10,10 +10,12 @@
 //! counter is incremented from that edge on, for a START, and is cleared at
 //! that edge, for a CLEAR.
 //!
-//! A value written to a CC register counts from the second rising edge after
-//! the write on, and the one it had before until then. The document only says
-//! that a value of COUNTER + 1 "may not trigger" and that one of COUNTER + 2
-//! does (section 6.22.7).
+//! A value written to a CC register counts from that same edge on, and the one
+//! it had before until then. The document only says that a value of COUNTER + 1
+//! "may not trigger" and that one of COUNTER + 2 does (section 6.22.7). On an
+//! nRF52840-QIAA-D one of COUNTER + 1 did when it was written in the first half
+//! of the period. Less than 62.5 ns before a rising edge the document promises
+//! nothing, and there the value is late by one more period.
 //!
 //! A read of COUNTER takes the core five cycles of the 16 MHz clock (section
 //! 6.22.9).
@@ -290,9 +292,11 @@ impl Model for Rtc {
                 return Err(Refused::Undefined("a write of 1 to a reserved bit of CC"));
             }
             CC..CC_END => {
+                let (clock, cycle) = (lfclk(io), io.bus.cycle);
                 // Figure 144 has the write more than 62.5 ns, a period of the
                 // 16 MHz clock, before the edge that follows it.
-                let until = lfclk(io).edge_at(io.bus.cycle + PERIOD) + 1;
+                let is_late = clock.edge_at(cycle + PERIOD) > clock.edge_at(cycle);
+                let until = clock.edge_after_falling(cycle) - 1 + u64::from(is_late);
                 let cc = &mut self.cc[(offset - CC) as usize / 4];
                 let old = if self.done < cc.until { cc.old } else { cc.value };
                 *cc = Compare { value, old, until };

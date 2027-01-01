@@ -1,6 +1,7 @@
 //! The WDT. 4413_417 v1.11 section 6.36.
 
 use microsim_asm::thumb_asm;
+use microsim_core::FindingKind;
 use microsim_core::peripheral::Reset;
 use microsim_core::sim::Time;
 use microsim_loader::{EM_ARM, elf_parse};
@@ -293,11 +294,45 @@ fn the_watchdog_starts_the_low_frequency_clock() {
 /// What the document does not define.
 #[test]
 fn what_the_document_leaves_open_is_a_fault() {
-    for (register, value) in
-        [(CRV, 14), (RREN, 0x100), (CONFIG, 2), (rr(0), RELOAD), (RUNSTATUS, 0), (REQSTATUS, 0)]
-    {
+    for (register, value) in [(RREN, 0x100), (CONFIG, 2), (RUNSTATUS, 0), (REQSTATUS, 0)] {
         assert!(idle().try_set(register, value).is_err(), "{register:#x}");
     }
     assert!(idle().try_get(rr(0)).is_err());
-    assert!(started(100).try_set(START, 1).is_err());
+}
+
+/// The document does not define it. On an nRF52840-QIAA-D the watchdog with a
+/// second START half way still gave its reset a timeout after the first.
+#[test]
+fn a_second_start_does_not_reload_the_counter() {
+    let mut mcu = started(100);
+    periods(&mut mcu, 50);
+    mcu.set(START, 1);
+    periods(&mut mcu, 49);
+    assert_eq!(mcu.get(RUNSTATUS), 1);
+    periods(&mut mcu, 5);
+    assert_eq!([mcu.get(RUNSTATUS), mcu.get(RESETREAS)], [0, DOG]);
+}
+
+/// Section 6.36.4.7 has CRV from 0xF on. On an nRF52840-QIAA-D a 5 reads back
+/// as 15, and the reset came after about 600 µs.
+#[test]
+fn a_reload_value_below_15_becomes_15_and_is_a_finding() {
+    let mut mcu = idle();
+    mcu.sim.allow(FindingKind::Undocumented);
+    mcu.set(CRV, 15);
+    assert!(mcu.sim.findings().is_empty());
+    mcu.set(CRV, 5);
+    assert_eq!(mcu.get(CRV), 15);
+    assert_eq!(mcu.sim.findings()[0].by, "a CRV below 15");
+}
+
+/// The document does not define it. On an nRF52840-QIAA-D REQSTATUS still has
+/// the request open then.
+#[test]
+fn a_reload_request_before_the_start_does_nothing_and_is_a_finding() {
+    let mut mcu = idle();
+    mcu.sim.allow(FindingKind::Undocumented);
+    mcu.set(rr(0), RELOAD);
+    assert_eq!([mcu.get(REQSTATUS), mcu.get(RUNSTATUS)], [1, 0]);
+    assert_eq!(mcu.sim.findings()[0].by, "a reload request to a WDT that does not run");
 }

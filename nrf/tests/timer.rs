@@ -174,18 +174,30 @@ fn the_comparison_ignores_the_bits_above_the_width() {
 
 /// "When timing/counting is resumed, the timer will continue from the value it
 /// had prior to being stopped." SHUTDOWN is used "instead of the STOP task"
-/// (4413_679 v1.4 section 3.5).
+/// (4413_679 v1.4 section 3.5). That it clears the counter too is not in the
+/// document, but it did on an nRF52840-QIAA-D.
 #[test]
-fn a_stopped_timer_keeps_its_value_and_goes_on_from_it() {
-    for stop in [STOP, SHUTDOWN] {
+fn a_stopped_timer_keeps_its_value_and_goes_on_from_it_but_not_after_shutdown() {
+    for (stop, kept) in [(STOP, 10), (SHUTDOWN, 0)] {
         let mut mcu = started(&[(PRESCALER, 0)]);
         until(&mut mcu, 1042);
         mcu.set(TIMER0 + stop, 1);
         until(&mut mcu, 1500);
-        assert_eq!(counter(&mut mcu), 10);
+        assert_eq!(counter(&mut mcu), kept);
         mcu.set(TIMER0 + START, 1);
         until(&mut mcu, 1520);
-        assert_eq!(counter(&mut mcu), 15);
+        assert_eq!(counter(&mut mcu), kept + 5);
+    }
+}
+
+/// TIMER0 has four CC registers (section 6.30.5). On an nRF52840-QIAA-D
+/// its CC\[4\] and COMPARE\[4\] read as 0 after a write.
+#[test]
+fn the_registers_of_a_cc_that_a_timer_does_not_have_read_as_0() {
+    let mut mcu = idle();
+    for register in [CC + 16, COMPARE + 16] {
+        mcu.set(TIMER0 + register, 0x1234);
+        assert_eq!(mcu.get(TIMER0 + register), 0);
     }
 }
 
@@ -224,12 +236,16 @@ fn a_task_takes_effect_at_the_edge_of_the_16_mhz_clock_that_follows() {
 
 /// Section 6.30.4: "If the START task and the STOP task are triggered at the
 /// same time, meaning within the same period of PCLK16M, the STOP task will be
-/// prioritized."
+/// prioritized." On an nRF52840-QIAA-D a START by the instruction after that of
+/// the STOP still counts, so the two only have to be at the same cycle, as from
+/// the PPI.
 #[test]
-fn a_stop_wins_over_a_start_in_the_same_period() {
+fn a_stop_wins_over_a_start_at_the_same_time() {
     for (tasks, counts) in [
         ([(1001, START), (1003, STOP)], false),
-        ([(1001, STOP), (1003, START)], false),
+        ([(1001, START), (1001, STOP)], false),
+        ([(1001, STOP), (1001, START)], false),
+        ([(1001, STOP), (1002, START)], true),
         ([(1004, STOP), (1005, START)], true),
     ] {
         let mut mcu = idle();

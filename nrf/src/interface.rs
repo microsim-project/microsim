@@ -38,7 +38,7 @@ use microsim_core::peripheral::task::{Cx, Registers as Behaviour};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Signal, Size};
 use microsim_core::sim::first;
 use microsim_core::sim::net::NetId;
-use microsim_core::{ComponentId, PeripheralFault};
+use microsim_core::{ComponentId, Finding, PeripheralFault};
 
 use crate::nvmc::Area;
 use crate::ppi::{EVENT, event_tell};
@@ -318,6 +318,12 @@ impl Io<'_, '_> {
         } else {
             self.interface.generated |= self.interface.enabled & event_bit(event);
         }
+    }
+
+    /// Report that firmware did `by`, which the document does not define, where
+    /// the model does what the chip was measured to do.
+    pub fn undocumented(&mut self, by: &'static str) {
+        self.bus.report(Finding::undocumented(self.bus.time(), by));
     }
 
     /// Have the peripheral's function look at its registers once more, as it

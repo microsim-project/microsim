@@ -111,10 +111,23 @@ fn the_shortcut_stops_after_a_number() {
     assert_eq!(mcu.get(VALRDY), 0);
 }
 
+/// The document does not define it. On an nRF52840-QIAA-D the next number came
+/// as if there had been no second START.
+#[test]
+fn a_second_start_does_nothing() {
+    let mut mcu = idle();
+    mcu.set(START, 1);
+    numbers(&mut mcu, 1);
+    wait(&mut mcu, Time::from_us(20));
+    mcu.set(START, 1);
+    wait(&mut mcu, Time::from_us(11));
+    assert_eq!(mcu.get(VALRDY), 1);
+}
+
 /// What the document does not define.
 #[test]
 fn what_the_document_leaves_open_is_a_fault() {
-    for (register, value) in [(START, 1), (CONFIG, 1), (CONFIG, 2), (VALUE, 0)] {
+    for (register, value) in [(CONFIG, 1), (CONFIG, 2), (VALUE, 0)] {
         let mut mcu = idle();
         mcu.set(START, 1);
         assert!(mcu.try_set(register, value).is_err(), "{register:#x}");

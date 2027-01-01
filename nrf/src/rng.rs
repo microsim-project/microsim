@@ -14,9 +14,9 @@
 //!
 //! # What is a fault
 //!
-//! What the document does not define: a START while the RNG runs, and changing
-//! CONFIG then.
-// TODO: check on hardware what a second START does.
+//! Changing CONFIG while the RNG runs, which the document does not define. It
+//! does not define a START then either, which did nothing on an
+//! nRF52840-QIAA-D, and does nothing here.
 
 use microsim_core::peripheral::{BusCx, Reset};
 use microsim_core::sim::Time;
@@ -76,9 +76,7 @@ impl Model for Rng {
 
     fn task(&mut self, task: u32, io: &mut Io) -> Result<(), Refused> {
         match task {
-            START if self.ready.is_some() => {
-                return Err(Refused::Undefined("a START of the RNG while it runs"));
-            }
+            START if self.ready.is_some() => {}
             START => self.ready = Some(io.bus.time() + START_UP + self.byte()),
             STOP => self.ready = None,
             _ => return Err(Refused::NoModel),

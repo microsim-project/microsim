@@ -14,12 +14,12 @@
 //! The two periods between TIMEOUT and the reset go on. HALT does nothing, as
 //! there is no debugger that halts the core.
 //!
-//! # What is a fault
+//! # What the document does not define
 //!
-//! What the document does not define: a CRV below 15, a START while the
-//! watchdog runs, and a reload request while it does not.
-// TODO: check on hardware what these do. Firmware may well START it again after
-// a soft reset.
+//! Here the watchdog does what it did on an nRF52840-QIAA-D. A START while it
+//! runs does nothing, and does not reload the counter. A reload request while
+//! it does not run does nothing either, and a CRV below 15 becomes 15. The last
+//! two are findings.
 
 use microsim_core::peripheral::{BusCx, Reset};
 
@@ -40,6 +40,9 @@ const RR_END: u32 = RR + 4 * 8;
 /// SLEEP and HALT of CONFIG.
 const SLEEP: u32 = 1;
 const HALT: u32 = 1 << 3;
+
+/// The lowest value of CRV.
+const CRV_MIN: u32 = 0xF;
 
 /// What requests a reload.
 const RELOAD: u32 = 0x6E52_4635;
@@ -118,9 +121,7 @@ impl Model for Wdt {
 
     fn task(&mut self, task: u32, io: &mut Io) -> Result<(), Refused> {
         match task {
-            START if self.is_running() => {
-                return Err(Refused::Undefined("a START of the WDT while it runs"));
-            }
+            START if self.is_running() => {}
             START => {
                 self.load(io.bus);
                 lfclk_force(io.bus);
@@ -173,7 +174,10 @@ impl Model for Wdt {
         match offset {
             // They "will be blocked for further configuration."
             CRV | RREN | CONFIG if self.is_running() => {}
-            CRV if value < 0xF => return Err(Refused::Undefined("a CRV below 15")),
+            CRV if value < CRV_MIN => {
+                io.undocumented("a CRV below 15");
+                self.crv = CRV_MIN;
+            }
             CRV => self.crv = value,
             RREN if value & !0xFF == 0 => self.rren = value,
             CONFIG if value & !(SLEEP | HALT) == 0 => self.config = value,
@@ -181,7 +185,7 @@ impl Model for Wdt {
                 return Err(Refused::Undefined("a write of 1 to a reserved bit of the WDT"));
             }
             RR..RR_END if !self.is_running() => {
-                return Err(Refused::Undefined("a reload request to a WDT that does not run"));
+                io.undocumented("a reload request to a WDT that does not run");
             }
             // "Once the TIMEOUT event has been generated, the impending
             // watchdog reset will always be effectuated."

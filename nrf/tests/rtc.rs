@@ -283,16 +283,23 @@ fn a_counter_that_is_set_to_the_value_generates_no_event() {
 /// "If the COUNTER is N, writing N+2 to a CC register is guaranteed to trigger
 /// a COMPARE event at N+2", if it is written more than 62.5 ns before the
 /// counter is N+1 (figure 144). "writing N or N+1 to a CC register may not
-/// trigger a COMPARE event" (figure 145), and it never does here.
+/// trigger a COMPARE event" (figure 145). On an nRF52840-QIAA-D N+1 did in 21
+/// and 22 of 32 writes spread over the first 25 µs of a period of 30.5 µs,
+/// which is those before the LFCLK falls. N never did, and N+2 always.
 #[test]
 fn a_value_that_is_too_close_to_the_counter_is_missed() {
     let last = rising(11) - 5;
+    let falling = (rising(10) + rising(11)) / 2;
     for (cycle, ahead, comes) in [
         (rising(10), 2, true),
         (last, 2, true),
         (last + 1, 2, false),
-        (rising(10), 1, false),
+        (rising(10), 1, true),
+        (falling - 2, 1, true),
+        (falling + 2, 1, false),
+        (last, 1, false),
         (rising(10), 0, false),
+        (last, 0, false),
     ] {
         let mut mcu = started(&[(EVTENSET, COMPARE_BIT)]);
         until(&mut mcu, cycle);
@@ -304,14 +311,18 @@ fn a_value_that_is_too_close_to_the_counter_is_missed() {
 
 /// "If the COUNTER is N and the current CC register value is N+1 or N+2 when a
 /// new CC value is written, a match may trigger on the previous CC value before
-/// the new value takes effect." For N+1 it does here (figure 146). "If the
-/// current CC value is greater than N+2 when the new value is written, there
-/// will be no event due to the old value."
+/// the new value takes effect." For N+1 it does here if the new one is written
+/// in the second half of a period (figure 146). "If the current CC value is
+/// greater than N+2 when the new value is written, there will be no event due
+/// to the old value."
 #[test]
 fn the_value_before_can_still_match() {
-    for (before, comes) in [(11, true), (12, false), (13, false)] {
+    let [first, second] = [rising(10), rising(11) - 100];
+    for (cycle, before, comes) in
+        [(first, 11, false), (second, 11, true), (second, 12, false), (second, 13, false)]
+    {
         let mut mcu = started(&[(EVTENSET, COMPARE_BIT), (CC, before)]);
-        until(&mut mcu, rising(10));
+        until(&mut mcu, cycle);
         mcu.set(RTC0 + CC, 100);
         assert_eq!(mcu.get(RTC0 + CC), 100);
         until(&mut mcu, rising(20));

@@ -87,6 +87,33 @@ fn the_hfxo_starts_after_its_power_up_and_debounce_times() {
     }
 }
 
+/// The document does not say what a start of an oscillator that runs does. On
+/// an nRF52840-QIAA-D the event came again within a microsecond, and the clock
+/// went on.
+#[test]
+fn a_second_start_of_an_oscillator_generates_its_event_at_once() {
+    let mut mcu = started(0);
+    for (start, event, stat, state) in [
+        (HFCLKSTART, HFCLKSTARTED, HFCLKSTAT, RUNNING | 1),
+        (LFCLKSTART, LFCLKSTARTED, LFCLKSTAT, RUNNING),
+    ] {
+        mcu.set(event, 0);
+        mcu.set(start, 1);
+        assert_eq!([mcu.get(event), mcu.get(stat)], [1, state]);
+    }
+}
+
+/// Neither the document nor a measurement says what it does.
+#[test]
+fn a_second_start_of_an_oscillator_that_still_starts_is_a_fault() {
+    let mut mcu = with_crystal(XC, 32_000_000, None);
+    mcu.set(HFCLKSTART, 1);
+    refuses(&mut mcu, HFCLKSTART, 1, "HFCLKSTART while the HFXO starts");
+    let mut mcu = idle();
+    mcu.set(LFCLKSTART, 1);
+    refuses(&mut mcu, LFCLKSTART, 1, "LFCLKSTART while the LFCLK starts");
+}
+
 /// Section 5.4.3.14: HFCLKSTARTED is bit 0 of INTENSET, of interrupt 0.
 #[test]
 fn the_start_of_the_hfxo_requests_the_interrupt() {
@@ -260,19 +287,19 @@ fn started(source: u32) -> Standalone {
 }
 
 /// Section 5.4.2.2: "A DONE event will be generated when calibration has
-/// finished." The document has no number for its time, only an averaging
-/// interval of more than 7.5 ms (section 5.4.4.4).
+/// finished." The document has no number for its time. On an nRF52840-QIAA-D
+/// three took 31 765 to 31 768 µs.
 #[test]
 fn a_calibration_of_the_lfrc_ends_with_done() {
     let mut mcu = started(0);
     mcu.set(INTENSET, 1 << 3);
     mcu.set(CAL, 1);
     assert!(!mcu.requested(0));
-    comes_after(&mut mcu, DONE, Time::from_us(7500) - Time::from_ps(6 * 15_625));
+    comes_after(&mut mcu, DONE, Time::from_us(31_768) - Time::from_ps(6 * 15_625));
     assert!(mcu.requested(0));
     mcu.set(DONE, 0);
     mcu.set(CAL, 1);
-    wait(&mut mcu, Time::from_ms(8));
+    wait(&mut mcu, Time::from_ms(32));
     assert_eq!(mcu.get(DONE), 1);
 }
 
