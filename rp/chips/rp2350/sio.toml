@@ -2,7 +2,7 @@
 # 3.1.11.
 #
 # Those that are checked are checked against tables 17 to
-# 39.
+# 84.
 
 interrupts = [
   "IRQ_FIFO",
@@ -35,82 +35,82 @@ GPIO_HI_OE_XOR = { offset = 0x04C, reset = 0x0000_0000, checked = true }
 FIFO_ST = { offset = 0x050, reset = 0x0000_0002, checked = true }
 FIFO_WR = { offset = 0x054, reset = 0x0000_0000, checked = true }
 FIFO_RD = { offset = 0x058, reset = "0xXXXX_XXXX", checked = true }
-SPINLOCK_ST = { offset = 0x05C, reset = 0x0000_0000 }
-INTERP0_ACCUM0 = { offset = 0x080, reset = 0x0000_0000 }
-INTERP0_ACCUM1 = { offset = 0x084, reset = 0x0000_0000 }
-INTERP0_BASE0 = { offset = 0x088, reset = 0x0000_0000 }
-INTERP0_BASE1 = { offset = 0x08C, reset = 0x0000_0000 }
-INTERP0_BASE2 = { offset = 0x090, reset = 0x0000_0000 }
-INTERP0_POP_LANE0 = { offset = 0x094, reset = 0x0000_0000 }
-INTERP0_POP_LANE1 = { offset = 0x098, reset = 0x0000_0000 }
-INTERP0_POP_FULL = { offset = 0x09C, reset = 0x0000_0000 }
-INTERP0_PEEK_LANE0 = { offset = 0x0A0, reset = 0x0000_0000 }
-INTERP0_PEEK_LANE1 = { offset = 0x0A4, reset = 0x0000_0000 }
-INTERP0_PEEK_FULL = { offset = 0x0A8, reset = 0x0000_0000 }
-INTERP0_CTRL_LANE0 = { offset = 0x0AC, reset = 0x0000_0000 }
-INTERP0_CTRL_LANE1 = { offset = 0x0B0, reset = 0x0000_0000 }
-INTERP0_ACCUM0_ADD = { offset = 0x0B4, reset = 0x0000_0000 }
-INTERP0_ACCUM1_ADD = { offset = 0x0B8, reset = 0x0000_0000 }
-INTERP0_BASE_1AND0 = { offset = 0x0BC, reset = 0x0000_0000 }
-INTERP1_ACCUM0 = { offset = 0x0C0, reset = 0x0000_0000 }
-INTERP1_ACCUM1 = { offset = 0x0C4, reset = 0x0000_0000 }
-INTERP1_BASE0 = { offset = 0x0C8, reset = 0x0000_0000 }
-INTERP1_BASE1 = { offset = 0x0CC, reset = 0x0000_0000 }
-INTERP1_BASE2 = { offset = 0x0D0, reset = 0x0000_0000 }
-INTERP1_POP_LANE0 = { offset = 0x0D4, reset = 0x0000_0000 }
-INTERP1_POP_LANE1 = { offset = 0x0D8, reset = 0x0000_0000 }
-INTERP1_POP_FULL = { offset = 0x0DC, reset = 0x0000_0000 }
-INTERP1_PEEK_LANE0 = { offset = 0x0E0, reset = 0x0000_0000 }
-INTERP1_PEEK_LANE1 = { offset = 0x0E4, reset = 0x0000_0000 }
-INTERP1_PEEK_FULL = { offset = 0x0E8, reset = 0x0000_0000 }
-INTERP1_CTRL_LANE0 = { offset = 0x0EC, reset = 0x0000_0000 }
-INTERP1_CTRL_LANE1 = { offset = 0x0F0, reset = 0x0000_0000 }
-INTERP1_ACCUM0_ADD = { offset = 0x0F4, reset = 0x0000_0000 }
-INTERP1_ACCUM1_ADD = { offset = 0x0F8, reset = 0x0000_0000 }
-INTERP1_BASE_1AND0 = { offset = 0x0FC, reset = 0x0000_0000 }
-SPINLOCK0 = { offset = 0x100, reset = 0x0000_0000 }
-SPINLOCK1 = { offset = 0x104, reset = 0x0000_0000 }
-SPINLOCK2 = { offset = 0x108, reset = 0x0000_0000 }
-SPINLOCK3 = { offset = 0x10C, reset = 0x0000_0000 }
-SPINLOCK4 = { offset = 0x110, reset = 0x0000_0000 }
-SPINLOCK5 = { offset = 0x114, reset = 0x0000_0000 }
-SPINLOCK6 = { offset = 0x118, reset = 0x0000_0000 }
-SPINLOCK7 = { offset = 0x11C, reset = 0x0000_0000 }
-SPINLOCK8 = { offset = 0x120, reset = 0x0000_0000 }
-SPINLOCK9 = { offset = 0x124, reset = 0x0000_0000 }
-SPINLOCK10 = { offset = 0x128, reset = 0x0000_0000 }
-SPINLOCK11 = { offset = 0x12C, reset = 0x0000_0000 }
-SPINLOCK12 = { offset = 0x130, reset = 0x0000_0000 }
-SPINLOCK13 = { offset = 0x134, reset = 0x0000_0000 }
-SPINLOCK14 = { offset = 0x138, reset = 0x0000_0000 }
-SPINLOCK15 = { offset = 0x13C, reset = 0x0000_0000 }
-SPINLOCK16 = { offset = 0x140, reset = 0x0000_0000 }
-SPINLOCK17 = { offset = 0x144, reset = 0x0000_0000 }
-SPINLOCK18 = { offset = 0x148, reset = 0x0000_0000 }
-SPINLOCK19 = { offset = 0x14C, reset = 0x0000_0000 }
-SPINLOCK20 = { offset = 0x150, reset = 0x0000_0000 }
-SPINLOCK21 = { offset = 0x154, reset = 0x0000_0000 }
-SPINLOCK22 = { offset = 0x158, reset = 0x0000_0000 }
-SPINLOCK23 = { offset = 0x15C, reset = 0x0000_0000 }
-SPINLOCK24 = { offset = 0x160, reset = 0x0000_0000 }
-SPINLOCK25 = { offset = 0x164, reset = 0x0000_0000 }
-SPINLOCK26 = { offset = 0x168, reset = 0x0000_0000 }
-SPINLOCK27 = { offset = 0x16C, reset = 0x0000_0000 }
-SPINLOCK28 = { offset = 0x170, reset = 0x0000_0000 }
-SPINLOCK29 = { offset = 0x174, reset = 0x0000_0000 }
-SPINLOCK30 = { offset = 0x178, reset = 0x0000_0000 }
-SPINLOCK31 = { offset = 0x17C, reset = 0x0000_0000 }
-DOORBELL_OUT_SET = { offset = 0x180, reset = 0x0000_0000 }
-DOORBELL_OUT_CLR = { offset = 0x184, reset = 0x0000_0000 }
-DOORBELL_IN_SET = { offset = 0x188, reset = 0x0000_0000 }
-DOORBELL_IN_CLR = { offset = 0x18C, reset = 0x0000_0000 }
-PERI_NONSEC = { offset = 0x190, reset = 0x0000_0000 }
-RISCV_SOFTIRQ = { offset = 0x1A0, reset = 0x0000_0000 }
-MTIME_CTRL = { offset = 0x1A4, reset = 0x0000_000D }
-MTIME = { offset = 0x1B0, reset = 0x0000_0000 }
-MTIMEH = { offset = 0x1B4, reset = 0x0000_0000 }
-MTIMECMP = { offset = 0x1B8, reset = 0xFFFF_FFFF }
-MTIMECMPH = { offset = 0x1BC, reset = 0xFFFF_FFFF }
+SPINLOCK_ST = { offset = 0x05C, reset = 0x0000_0000, checked = true }
+INTERP0_ACCUM0 = { offset = 0x080, reset = 0x0000_0000, checked = true }
+INTERP0_ACCUM1 = { offset = 0x084, reset = 0x0000_0000, checked = true }
+INTERP0_BASE0 = { offset = 0x088, reset = 0x0000_0000, checked = true }
+INTERP0_BASE1 = { offset = 0x08C, reset = 0x0000_0000, checked = true }
+INTERP0_BASE2 = { offset = 0x090, reset = 0x0000_0000, checked = true }
+INTERP0_POP_LANE0 = { offset = 0x094, reset = 0x0000_0000, checked = true }
+INTERP0_POP_LANE1 = { offset = 0x098, reset = 0x0000_0000, checked = true }
+INTERP0_POP_FULL = { offset = 0x09C, reset = 0x0000_0000, checked = true }
+INTERP0_PEEK_LANE0 = { offset = 0x0A0, reset = 0x0000_0000, checked = true }
+INTERP0_PEEK_LANE1 = { offset = 0x0A4, reset = 0x0000_0000, checked = true }
+INTERP0_PEEK_FULL = { offset = 0x0A8, reset = 0x0000_0000, checked = true }
+INTERP0_CTRL_LANE0 = { offset = 0x0AC, reset = 0x0000_0000, checked = true }
+INTERP0_CTRL_LANE1 = { offset = 0x0B0, reset = 0x0000_0000, checked = true }
+INTERP0_ACCUM0_ADD = { offset = 0x0B4, reset = 0x0000_0000, checked = true }
+INTERP0_ACCUM1_ADD = { offset = 0x0B8, reset = 0x0000_0000, checked = true }
+INTERP0_BASE_1AND0 = { offset = 0x0BC, reset = 0x0000_0000, checked = true }
+INTERP1_ACCUM0 = { offset = 0x0C0, reset = 0x0000_0000, checked = true }
+INTERP1_ACCUM1 = { offset = 0x0C4, reset = 0x0000_0000, checked = true }
+INTERP1_BASE0 = { offset = 0x0C8, reset = 0x0000_0000, checked = true }
+INTERP1_BASE1 = { offset = 0x0CC, reset = 0x0000_0000, checked = true }
+INTERP1_BASE2 = { offset = 0x0D0, reset = 0x0000_0000, checked = true }
+INTERP1_POP_LANE0 = { offset = 0x0D4, reset = 0x0000_0000, checked = true }
+INTERP1_POP_LANE1 = { offset = 0x0D8, reset = 0x0000_0000, checked = true }
+INTERP1_POP_FULL = { offset = 0x0DC, reset = 0x0000_0000, checked = true }
+INTERP1_PEEK_LANE0 = { offset = 0x0E0, reset = 0x0000_0000, checked = true }
+INTERP1_PEEK_LANE1 = { offset = 0x0E4, reset = 0x0000_0000, checked = true }
+INTERP1_PEEK_FULL = { offset = 0x0E8, reset = 0x0000_0000, checked = true }
+INTERP1_CTRL_LANE0 = { offset = 0x0EC, reset = 0x0000_0000, checked = true }
+INTERP1_CTRL_LANE1 = { offset = 0x0F0, reset = 0x0000_0000, checked = true }
+INTERP1_ACCUM0_ADD = { offset = 0x0F4, reset = 0x0000_0000, checked = true }
+INTERP1_ACCUM1_ADD = { offset = 0x0F8, reset = 0x0000_0000, checked = true }
+INTERP1_BASE_1AND0 = { offset = 0x0FC, reset = 0x0000_0000, checked = true }
+SPINLOCK0 = { offset = 0x100, reset = 0x0000_0000, checked = true }
+SPINLOCK1 = { offset = 0x104, reset = 0x0000_0000, checked = true }
+SPINLOCK2 = { offset = 0x108, reset = 0x0000_0000, checked = true }
+SPINLOCK3 = { offset = 0x10C, reset = 0x0000_0000, checked = true }
+SPINLOCK4 = { offset = 0x110, reset = 0x0000_0000, checked = true }
+SPINLOCK5 = { offset = 0x114, reset = 0x0000_0000, checked = true }
+SPINLOCK6 = { offset = 0x118, reset = 0x0000_0000, checked = true }
+SPINLOCK7 = { offset = 0x11C, reset = 0x0000_0000, checked = true }
+SPINLOCK8 = { offset = 0x120, reset = 0x0000_0000, checked = true }
+SPINLOCK9 = { offset = 0x124, reset = 0x0000_0000, checked = true }
+SPINLOCK10 = { offset = 0x128, reset = 0x0000_0000, checked = true }
+SPINLOCK11 = { offset = 0x12C, reset = 0x0000_0000, checked = true }
+SPINLOCK12 = { offset = 0x130, reset = 0x0000_0000, checked = true }
+SPINLOCK13 = { offset = 0x134, reset = 0x0000_0000, checked = true }
+SPINLOCK14 = { offset = 0x138, reset = 0x0000_0000, checked = true }
+SPINLOCK15 = { offset = 0x13C, reset = 0x0000_0000, checked = true }
+SPINLOCK16 = { offset = 0x140, reset = 0x0000_0000, checked = true }
+SPINLOCK17 = { offset = 0x144, reset = 0x0000_0000, checked = true }
+SPINLOCK18 = { offset = 0x148, reset = 0x0000_0000, checked = true }
+SPINLOCK19 = { offset = 0x14C, reset = 0x0000_0000, checked = true }
+SPINLOCK20 = { offset = 0x150, reset = 0x0000_0000, checked = true }
+SPINLOCK21 = { offset = 0x154, reset = 0x0000_0000, checked = true }
+SPINLOCK22 = { offset = 0x158, reset = 0x0000_0000, checked = true }
+SPINLOCK23 = { offset = 0x15C, reset = 0x0000_0000, checked = true }
+SPINLOCK24 = { offset = 0x160, reset = 0x0000_0000, checked = true }
+SPINLOCK25 = { offset = 0x164, reset = 0x0000_0000, checked = true }
+SPINLOCK26 = { offset = 0x168, reset = 0x0000_0000, checked = true }
+SPINLOCK27 = { offset = 0x16C, reset = 0x0000_0000, checked = true }
+SPINLOCK28 = { offset = 0x170, reset = 0x0000_0000, checked = true }
+SPINLOCK29 = { offset = 0x174, reset = 0x0000_0000, checked = true }
+SPINLOCK30 = { offset = 0x178, reset = 0x0000_0000, checked = true }
+SPINLOCK31 = { offset = 0x17C, reset = 0x0000_0000, checked = true }
+DOORBELL_OUT_SET = { offset = 0x180, reset = 0x0000_0000, checked = true }
+DOORBELL_OUT_CLR = { offset = 0x184, reset = 0x0000_0000, checked = true }
+DOORBELL_IN_SET = { offset = 0x188, reset = 0x0000_0000, checked = true }
+DOORBELL_IN_CLR = { offset = 0x18C, reset = 0x0000_0000, checked = true }
+PERI_NONSEC = { offset = 0x190, reset = 0x0000_0000, checked = true }
+RISCV_SOFTIRQ = { offset = 0x1A0, reset = 0x0000_0000, checked = true }
+MTIME_CTRL = { offset = 0x1A4, reset = 0x0000_000D, checked = true }
+MTIME = { offset = 0x1B0, reset = 0x0000_0000, checked = true }
+MTIMEH = { offset = 0x1B4, reset = 0x0000_0000, checked = true }
+MTIMECMP = { offset = 0x1B8, reset = 0xFFFF_FFFF, checked = true }
+MTIMECMPH = { offset = 0x1BC, reset = 0xFFFF_FFFF, checked = true }
 TMDS_CTRL = { offset = 0x1C0, reset = 0x0000_0000 }
 TMDS_WDATA = { offset = 0x1C4, reset = 0x0000_0000 }
 TMDS_PEEK_SINGLE = { offset = 0x1C8, reset = 0x0000_0000 }

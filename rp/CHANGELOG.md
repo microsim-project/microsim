@@ -122,8 +122,11 @@ What changes for users of `microsim-rp`.
   needs it. The Cortex-M33 has the coprocessors GPIOC, DCP and RCP, and its
   accesses are checked against what ACCESSCTRL holds after reset. Both cores run
   from reset, and the boot ROM has core 1 sleep until core 0 launches it. They
-  have the FIFOs between them, and interrupts of the pins and an NMI mask each.
-  An RCP fault of one is an NMI of both. The chip has
+  have the FIFOs and doorbells between them, and interrupts of the pins and an
+  NMI mask each. An RCP fault of one is an NMI of both. The SIO has the
+  spinlocks, the interpolators, and the platform timer and software interrupts
+  of RISC-V too. A write to one of its registers that releases a spinlock by
+  erratum RP2350-E2 is a finding. The chip has
   the boot ROM, whose image whoever builds the chip supplies, the SRAM, the boot
   RAM with its write-once bits and locks, the resets, the power-on state
   machine, the clock generators, the crystal, ring and low-power oscillators,

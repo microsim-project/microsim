@@ -43,8 +43,9 @@
 //! slow each other down at the memories, as they do on the chip when both
 //! access the same bank. Each has its own interrupts of the pins' banks and the
 //! FIFOs, its own NMI mask, and its own bit of ARCHSEL. The FIFOs between them
-//! pass four words each way. An event of one wakes the other, an RCP fault of
-//! one is an NMI of both, and the power-on state machine resets core 1 alone.
+//! pass four words each way, and the doorbells eight flags. An event of one
+//! wakes the other, an RCP fault of one is an NMI of both, and the power-on
+//! state machine resets core 1 alone.
 //!
 //! What gets the chip to its full speed: RESETS, the power-on state machine,
 //! the clock generators, the crystal and ring oscillators, both PLLs and the
@@ -62,13 +63,18 @@
 //! RP2350-E9): a pin that only its pad's pull-down is to bring back to low is a
 //! finding when it is read. Other functions, the override of an input and that
 //! of an interrupt, bus keeper mode, the status registers, the USB controller's
-//! pins as GPIOs and the rest of the SIO have no model. VOLTAGE_SELECT selects
+//! pins as GPIOs have no model. VOLTAGE_SELECT selects
 //! a bank's input thresholds for 1.8 V, and doing so at a higher IOVDD is a
 //! finding.
 //!
 //! The pin RUN, the chip's external reset, and the watchdog with the resets
 //! that WDSEL of the power-on state machine selects, from the clock generators
 //! and RESETS on.
+//!
+//! Of the SIO beside that the spinlocks, which a write to a register above them
+//! releases too (erratum RP2350-E2), the interpolators, and the platform timer
+//! and software interrupts of RISC-V. The TMDS encoders and the Non-secure SIO
+//! have no model.
 //!
 //! The timers TIMER0 and TIMER1, each on its own tick generator or on
 //! `clk_sys`. The PWM with its twelve slices, on the pins that have it as their
@@ -174,7 +180,7 @@ use crate::pads_qspi::{self, PadsQspi};
 use crate::pll::{self, Pll};
 use crate::powman::{self, Powman};
 pub use crate::processor::{Architecture, Processor};
-use crate::processor::{Setup, Socket, arm_config, core_line};
+use crate::processor::{Setup, Socket, arm_config, core_line, software_line};
 use crate::psm::{self, Psm};
 use crate::pwm::{self, Pwm};
 use crate::qmi::ctrl::XipCtrl;
@@ -781,8 +787,7 @@ impl Model<'_> {
             "sha256" => self.on_bus(names, Sha256::default(), builder),
             "i2c" | "spi" | "uart" => self.serial(names, builder, domains),
             "sio" => {
-                let fifo = [0, 1].map(|core| self.core_line("IRQ_FIFO", core));
-                self.on_bus(names, Sio::new(&sio::RP2350, fifo), builder);
+                self.on_bus(names, Sio::new(&sio::RP2350, self.sio_lines()), builder);
             }
             "syscfg" => self.on_bus(names, Rp2350Syscfg::default(), builder),
             "usbctrl_regs" => self.on_bus(names, UsbOff::default(), builder),
@@ -877,6 +882,17 @@ impl Model<'_> {
         let found = self.peripheral.interrupts.iter().find(|interrupt| interrupt.name == name);
         let found = found.unwrap_or_else(|| panic!("the description has no interrupt {name}"));
         core_line(core, found.number)
+    }
+
+    /// The chip's lines of the SIO's interrupts.
+    fn sio_lines(&self) -> sio::Lines {
+        let lines = |name| [0, 1].map(|core| self.core_line(name, core));
+        sio::Lines {
+            fifo: lines("IRQ_FIFO"),
+            bell: lines("IRQ_BELL"),
+            timer: lines("IRQ_MTIMECMP"),
+            software: [0, 1].map(software_line),
+        }
     }
 
     /// A bank of pins, which has its Secure interrupt before the Non-secure

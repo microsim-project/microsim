@@ -633,10 +633,9 @@ fn pads_bank0_add(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules)
 
 /// Add the SIO, with the interrupts of its FIFOs for each core.
 fn sio_add(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
-    let interrupts =
-        rules.interrupts[..].try_into().expect("the SIO's description has two interrupts");
+    let fifo = rules.interrupts[..].try_into().expect("the SIO's description has two interrupts");
     let sio = Bus {
-        block: Sio::new(&sio::RP2040, interrupts),
+        block: Sio::new(&sio::RP2040, sio::Lines { fifo, ..Default::default() }),
         names: rules.names,
         reset: rules.reset,
         gate: rules.gate,

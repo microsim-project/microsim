@@ -78,10 +78,11 @@ The [RP2350][rp2350], with both of its cores, each a [Cortex-M33][cortex-m33]
 with its coprocessors or a [Hazard3][hazard3], the SRAM, the boot RAM with its
 registers, the resets, the power-on state machine, the clocks with their
 oscillators and PLLs, the tick generators, and the GPIOs with their pad
-isolation and interrupts, which the SIO drives and reads. The QMI and the XIP
-cache read the external flash. It has the UARTs, the SPIs, the I2Cs, the ADC,
-the two timers, the PWM, the OTP, the TRNG, the SHA-256 accelerator, the
-watchdog and what its boot ROM uses of the power manager too.
+isolation and interrupts, which the SIO drives and reads. The SIO also has the
+FIFOs, doorbells and spinlocks between the cores, and the RISC-V timer. The QMI
+and the XIP cache read the external flash. It has the UARTs, the SPIs, the I2Cs,
+the ADC, the two timers, the PWM, the OTP, the TRNG, the SHA-256 accelerator,
+the watchdog and what its boot ROM uses of the power manager too.
 
 It needs an image of its boot ROM, which Raspberry Pi has in the [releases of
 pico-bootrom-rp2350][rp2350-rom] as `bootrom-combined.bin`, or a program in its

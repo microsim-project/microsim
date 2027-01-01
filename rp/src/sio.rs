@@ -1,11 +1,12 @@
 //! The SIO, the single-cycle IO block: RP2040 datasheet section 2.3.1, and
-//! section 3.1 of the RP2350's, of whose registers only CPUID and those of the
-//! pins and the FIFOs have a model.
+//! section 3.1 of the RP2350's.
 //!
 //! It is on the I/O port of both processors. The registers of the pins and the
 //! spinlocks are the same for both. CPUID, the FIFOs between the processors, in
 //! [`fifo`], the integer divider, in [`divider`], and the interpolators, in
-//! [`interpolator`], are each processor's own at the same addresses. Of two
+//! [`interpolator`], are each processor's own at the same addresses. The RP2350
+//! has no divider. It has the doorbells, in [`doorbell`], and the platform
+//! timer of RISC-V, in [`platform`]. Of two
 //! accesses in one cycle the SIO takes that of core 0 first (sections 2.3.1.2
 //! and 2.3.1.3).
 //!
@@ -24,21 +25,35 @@
 //! so is setting that of a pin that the package does not have.
 //!
 //! A spinlock is claimed by a read and released by a write (section
-//! 2.3.1.3).
+//! 2.3.1.3). On every revision of the RP2350 a write to one of the registers
+//! from 0x180 on releases the spinlock 0x80 below it too (erratum RP2350-E2).
+//! That is a finding if the lock was claimed.
+//!
+//! Of the RP2350's the TMDS encoders and the Non-secure SIO have no model, and
+//! so PERI_NONSEC, which gives that a core's interpolators and encoder, takes
+//! only 0.
 
 mod divider;
+mod doorbell;
 mod fifo;
 mod interpolator;
+mod platform;
 
-use microsim_core::peripheral::BusCx;
+use std::task::Waker;
+
+use microsim_core::Finding;
+use microsim_core::peripheral::{BusCx, Reset};
 
 use self::divider::Divider;
+use self::doorbell::Doorbells;
 use self::fifo::Fifos;
 use self::interpolator::Interpolator;
+use self::platform::Platform;
 use crate::Shared;
 use crate::bus::{Block, Modelled, Refused};
 use crate::pad::Pad;
 use crate::pio::just_before;
+use crate::wake::Wake;
 
 const CPUID: u32 = 0x000;
 const GPIO_IN: u32 = 0x004;
@@ -49,6 +64,12 @@ const GPIO_HI_OE_XOR: u32 = 0x04C;
 const SPINLOCK_ST: u32 = 0x05C;
 const SPINLOCK0: u32 = 0x100;
 const SPINLOCK31: u32 = 0x17C;
+/// PERI_NONSEC (table 78): TMDS, INTERP1 and INTERP0.
+const PERI_NONSEC: u32 = 0x190;
+const PERI_NONSEC_BITS: u32 = 1 << 5 | 1 << 1 | 1 << 0;
+/// The registers of the RP2350 whose writes release a spinlock too.
+const ALIASED: u32 = 0x180;
+const ALIASED_LAST: u32 = 0x1FC;
 
 /// The registers of the RP2040's that the model implements. The others are
 /// faults.
@@ -173,12 +194,89 @@ pub(crate) const RP2350_REGISTERS: &[Modelled] = &[
     Modelled { name: "FIFO_ST", offset: 0x050, reset: Some(0x2) },
     Modelled { name: "FIFO_WR", offset: 0x054, reset: Some(0) },
     Modelled { name: "FIFO_RD", offset: 0x058, reset: None },
+    Modelled { name: "SPINLOCK_ST", offset: SPINLOCK_ST, reset: Some(0) },
+    Modelled { name: "INTERP0_ACCUM0", offset: 0x080, reset: Some(0) },
+    Modelled { name: "INTERP0_ACCUM1", offset: 0x084, reset: Some(0) },
+    Modelled { name: "INTERP0_BASE0", offset: 0x088, reset: Some(0) },
+    Modelled { name: "INTERP0_BASE1", offset: 0x08c, reset: Some(0) },
+    Modelled { name: "INTERP0_BASE2", offset: 0x090, reset: Some(0) },
+    Modelled { name: "INTERP0_POP_LANE0", offset: 0x094, reset: Some(0) },
+    Modelled { name: "INTERP0_POP_LANE1", offset: 0x098, reset: Some(0) },
+    Modelled { name: "INTERP0_POP_FULL", offset: 0x09c, reset: Some(0) },
+    Modelled { name: "INTERP0_PEEK_LANE0", offset: 0x0a0, reset: Some(0) },
+    Modelled { name: "INTERP0_PEEK_LANE1", offset: 0x0a4, reset: Some(0) },
+    Modelled { name: "INTERP0_PEEK_FULL", offset: 0x0a8, reset: Some(0) },
+    Modelled { name: "INTERP0_CTRL_LANE0", offset: 0x0ac, reset: Some(0) },
+    Modelled { name: "INTERP0_CTRL_LANE1", offset: 0x0b0, reset: Some(0) },
+    Modelled { name: "INTERP0_ACCUM0_ADD", offset: 0x0b4, reset: Some(0) },
+    Modelled { name: "INTERP0_ACCUM1_ADD", offset: 0x0b8, reset: Some(0) },
+    Modelled { name: "INTERP0_BASE_1AND0", offset: 0x0bc, reset: None },
+    Modelled { name: "INTERP1_ACCUM0", offset: 0x0c0, reset: Some(0) },
+    Modelled { name: "INTERP1_ACCUM1", offset: 0x0c4, reset: Some(0) },
+    Modelled { name: "INTERP1_BASE0", offset: 0x0c8, reset: Some(0) },
+    Modelled { name: "INTERP1_BASE1", offset: 0x0cc, reset: Some(0) },
+    Modelled { name: "INTERP1_BASE2", offset: 0x0d0, reset: Some(0) },
+    Modelled { name: "INTERP1_POP_LANE0", offset: 0x0d4, reset: Some(0) },
+    Modelled { name: "INTERP1_POP_LANE1", offset: 0x0d8, reset: Some(0) },
+    Modelled { name: "INTERP1_POP_FULL", offset: 0x0dc, reset: Some(0) },
+    Modelled { name: "INTERP1_PEEK_LANE0", offset: 0x0e0, reset: Some(0) },
+    Modelled { name: "INTERP1_PEEK_LANE1", offset: 0x0e4, reset: Some(0) },
+    Modelled { name: "INTERP1_PEEK_FULL", offset: 0x0e8, reset: Some(0) },
+    Modelled { name: "INTERP1_CTRL_LANE0", offset: 0x0ec, reset: Some(0) },
+    Modelled { name: "INTERP1_CTRL_LANE1", offset: 0x0f0, reset: Some(0) },
+    Modelled { name: "INTERP1_ACCUM0_ADD", offset: 0x0f4, reset: Some(0) },
+    Modelled { name: "INTERP1_ACCUM1_ADD", offset: 0x0f8, reset: Some(0) },
+    Modelled { name: "INTERP1_BASE_1AND0", offset: 0x0fc, reset: None },
+    Modelled { name: "SPINLOCK0", offset: 0x100, reset: Some(0) },
+    Modelled { name: "SPINLOCK1", offset: 0x104, reset: Some(0) },
+    Modelled { name: "SPINLOCK2", offset: 0x108, reset: Some(0) },
+    Modelled { name: "SPINLOCK3", offset: 0x10c, reset: Some(0) },
+    Modelled { name: "SPINLOCK4", offset: 0x110, reset: Some(0) },
+    Modelled { name: "SPINLOCK5", offset: 0x114, reset: Some(0) },
+    Modelled { name: "SPINLOCK6", offset: 0x118, reset: Some(0) },
+    Modelled { name: "SPINLOCK7", offset: 0x11c, reset: Some(0) },
+    Modelled { name: "SPINLOCK8", offset: 0x120, reset: Some(0) },
+    Modelled { name: "SPINLOCK9", offset: 0x124, reset: Some(0) },
+    Modelled { name: "SPINLOCK10", offset: 0x128, reset: Some(0) },
+    Modelled { name: "SPINLOCK11", offset: 0x12c, reset: Some(0) },
+    Modelled { name: "SPINLOCK12", offset: 0x130, reset: Some(0) },
+    Modelled { name: "SPINLOCK13", offset: 0x134, reset: Some(0) },
+    Modelled { name: "SPINLOCK14", offset: 0x138, reset: Some(0) },
+    Modelled { name: "SPINLOCK15", offset: 0x13c, reset: Some(0) },
+    Modelled { name: "SPINLOCK16", offset: 0x140, reset: Some(0) },
+    Modelled { name: "SPINLOCK17", offset: 0x144, reset: Some(0) },
+    Modelled { name: "SPINLOCK18", offset: 0x148, reset: Some(0) },
+    Modelled { name: "SPINLOCK19", offset: 0x14c, reset: Some(0) },
+    Modelled { name: "SPINLOCK20", offset: 0x150, reset: Some(0) },
+    Modelled { name: "SPINLOCK21", offset: 0x154, reset: Some(0) },
+    Modelled { name: "SPINLOCK22", offset: 0x158, reset: Some(0) },
+    Modelled { name: "SPINLOCK23", offset: 0x15c, reset: Some(0) },
+    Modelled { name: "SPINLOCK24", offset: 0x160, reset: Some(0) },
+    Modelled { name: "SPINLOCK25", offset: 0x164, reset: Some(0) },
+    Modelled { name: "SPINLOCK26", offset: 0x168, reset: Some(0) },
+    Modelled { name: "SPINLOCK27", offset: 0x16c, reset: Some(0) },
+    Modelled { name: "SPINLOCK28", offset: 0x170, reset: Some(0) },
+    Modelled { name: "SPINLOCK29", offset: 0x174, reset: Some(0) },
+    Modelled { name: "SPINLOCK30", offset: 0x178, reset: Some(0) },
+    Modelled { name: "SPINLOCK31", offset: 0x17c, reset: Some(0) },
+    Modelled { name: "DOORBELL_OUT_SET", offset: 0x180, reset: Some(0) },
+    Modelled { name: "DOORBELL_OUT_CLR", offset: 0x184, reset: Some(0) },
+    Modelled { name: "DOORBELL_IN_SET", offset: 0x188, reset: Some(0) },
+    Modelled { name: "DOORBELL_IN_CLR", offset: 0x18c, reset: Some(0) },
+    Modelled { name: "PERI_NONSEC", offset: 0x190, reset: Some(0) },
+    Modelled { name: "RISCV_SOFTIRQ", offset: 0x1a0, reset: Some(0) },
+    Modelled { name: "MTIME_CTRL", offset: 0x1a4, reset: Some(0xD) },
+    Modelled { name: "MTIME", offset: 0x1b0, reset: Some(0) },
+    Modelled { name: "MTIMEH", offset: 0x1b4, reset: Some(0) },
+    Modelled { name: "MTIMECMP", offset: 0x1b8, reset: Some(!0) },
+    Modelled { name: "MTIMECMPH", offset: 0x1bc, reset: Some(!0) },
 ];
 
 /// What differs between the SIOs of the chips.
 pub(crate) struct Variant {
-    /// The offset of the last register with a model.
-    last: u32,
+    /// It is the RP2350's, which has the registers from DOORBELL_OUT_SET on and
+    /// no divider, and whose interpolators rotate.
+    is_rp2350: bool,
     /// What the output register at an offset from GPIO_OUT is.
     output: fn(u32) -> Output,
     /// The pins of the GPIO registers, and of the GPIO_HI registers.
@@ -191,7 +289,7 @@ pub(crate) struct Variant {
 
 /// The RP2040's: tables 17, 19 and 20.
 pub(crate) static RP2040: Variant = Variant {
-    last: SPINLOCK31,
+    is_rp2350: false,
     // GPIO_OUT, then its aliases that set, clear and toggle bits. GPIO_OE and
     // its aliases follow in the same order, and then both again for the QSPI
     // bank.
@@ -211,7 +309,7 @@ pub(crate) static RP2040: Variant = Variant {
 
 /// The RP2350's: tables 17 and 19 to 22 of its datasheet.
 pub(crate) static RP2350: Variant = Variant {
-    last: fifo::LAST,
+    is_rp2350: true,
     // Each register for GPIO0 to GPIO31 is followed by that for the others.
     output: |from_out| Output {
         hi: from_out & 4 != 0,
@@ -320,22 +418,34 @@ fn interpolator(offset: u32) -> (usize, u32) {
 }
 
 /// What the SIO has for each processor.
-#[derive(Default)]
 struct Own {
     divider: Divider,
     /// INTERP0 and INTERP1.
     interpolators: [Interpolator; 2],
 }
 
+/// The chip's lines of the SIO's interrupts, each for processor 0 and 1. The
+/// RP2040 has those of the FIFOs alone.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Lines {
+    pub(crate) fifo: [u32; 2],
+    pub(crate) bell: [u32; 2],
+    pub(crate) timer: [u32; 2],
+    /// The software interrupts of the Hazard3s.
+    pub(crate) software: [u32; 2],
+}
+
 pub(crate) struct Sio {
     variant: &'static Variant,
-    /// The chip's lines of the FIFOs' interrupts, for processor 0 and 1.
-    interrupts: [u32; 2],
+    lines: Lines,
     /// The spinlocks that are claimed, one bit each.
     locks: u32,
     fifos: Fifos,
     /// What processors 0 and 1 have for themselves.
     own: [Own; 2],
+    doorbells: Doorbells,
+    platform: Platform,
+    wake: Wake,
     /// How often the power-on state machine had reset the SIO when its
     /// registers were last accessed.
     resets: u32,
@@ -352,20 +462,52 @@ fn held(cx: &BusCx) -> Result<(), Refused> {
     }
 }
 
+/// The bit of the spinlock whose register is at `offset`, or 0x80 below it.
+fn lock(offset: u32) -> u32 {
+    1 << (offset / 4 % 32)
+}
+
 impl Sio {
-    pub(crate) fn new(variant: &'static Variant, interrupts: [u32; 2]) -> Sio {
-        let (fifos, own) = (Fifos::new(variant.fifo_words), Default::default());
-        Sio { variant, interrupts, locks: 0, fifos, own, resets: 0 }
+    pub(crate) fn new(variant: &'static Variant, lines: Lines) -> Sio {
+        let interpolator = |_| Interpolator::new(variant.is_rp2350);
+        let own = |_| Own { divider: Divider::default(), interpolators: [0, 1].map(interpolator) };
+        Sio {
+            variant,
+            lines,
+            locks: 0,
+            fifos: Fifos::new(variant.fifo_words),
+            own: [0, 1].map(own),
+            doorbells: Doorbells::default(),
+            platform: Platform::new(),
+            wake: Wake::default(),
+            resets: 0,
+        }
     }
 
     /// Return to the state after reset if the power-on state machine has
     /// reset the SIO since the last access.
     fn catch_up(&mut self, cx: &BusCx) {
+        // Only the RP2040's can, so the platform timer needs nothing here.
         let resets = cx.shared::<Shared>().sio_resets;
         if resets != self.resets {
-            let fifos = self.fifos.after_reset();
-            *self = Sio { resets, fifos, ..Sio::new(self.variant, self.interrupts) };
+            let (fifos, wake) = (self.fifos.after_reset(), std::mem::take(&mut self.wake));
+            *self = Sio { resets, fifos, wake, ..Sio::new(self.variant, self.lines) };
         }
+    }
+
+    /// Release the spinlock of the register at `offset`.
+    fn unlock(&mut self, offset: u32) {
+        self.locks &= !lock(offset);
+    }
+
+    /// "The SIO address decoder detects writes to spinlocks by decoding on bit
+    /// 8 of the address" (erratum RP2350-E2).
+    fn unlock_aliased(&mut self, offset: u32, cx: &mut BusCx) {
+        if self.locks & lock(offset) != 0 {
+            let by = "RP2350-E2, a write to a register of the SIO that released a spinlock";
+            cx.report(Finding::erratum(cx.time(), by));
+        }
+        self.unlock(offset);
     }
 
     /// Take a write of `value` to the output register at `offset`.
@@ -416,9 +558,8 @@ impl Block for Sio {
     fn read(&mut self, offset: u32, cx: &mut BusCx) -> Result<u32, Refused> {
         held(cx)?;
         self.catch_up(cx);
-        let Variant { last, output, pins, .. } = *self.variant;
+        let Variant { is_rp2350, output, pins, .. } = *self.variant;
         match offset {
-            _ if offset > last => Err(Refused::NoModel),
             // "Value is 0 when read from processor core 0, and 1 when read
             // from processor core 1" (table 18).
             CPUID => Ok(cx.core() as u32),
@@ -445,17 +586,22 @@ impl Block for Sio {
             // nonzero, and simultaneously claim the lock", and "The value
             // returned on success is 0x1 << lock number" (table 80).
             SPINLOCK0..=SPINLOCK31 => {
-                let lock = 1 << ((offset - SPINLOCK0) / 4);
+                let lock = lock(offset);
                 let free = self.locks & lock == 0;
                 self.locks |= lock;
                 Ok(if free { lock } else { 0 })
             }
             fifo::FIRST..=fifo::LAST => self.fifos.read(offset, cx),
-            divider::FIRST..=divider::LAST => self.own[cx.core()].divider.read(offset, cx),
+            divider::FIRST..=divider::LAST if !is_rp2350 => {
+                self.own[cx.core()].divider.read(offset, cx)
+            }
             interpolator::FIRST..=interpolator::LAST => {
                 let (number, register) = interpolator(offset);
                 self.own[cx.core()].interpolators[number].read(register)
             }
+            doorbell::FIRST..=doorbell::LAST if is_rp2350 => self.doorbells.read(offset, cx),
+            PERI_NONSEC if is_rp2350 => Ok(0),
+            platform::FIRST..=platform::LAST if is_rp2350 => self.platform.read(offset, cx),
             _ => Err(Refused::NoModel),
         }
     }
@@ -463,8 +609,11 @@ impl Block for Sio {
     fn write(&mut self, offset: u32, value: u32, cx: &mut BusCx) -> Result<(), Refused> {
         held(cx)?;
         self.catch_up(cx);
+        let is_rp2350 = self.variant.is_rp2350;
+        if is_rp2350 && (ALIASED..=ALIASED_LAST).contains(&offset) {
+            self.unlock_aliased(offset, cx);
+        }
         match offset {
-            _ if offset > self.variant.last => Err(Refused::NoModel),
             // Read-only in table 18, which does not say what a write does.
             CPUID => Err(Refused::Unmodelled("a write to the read-only CPUID")),
             // Read-only in tables 19 and 20, likewise.
@@ -474,16 +623,26 @@ impl Block for Sio {
             SPINLOCK_ST => Err(Refused::Unmodelled("a write to the read-only SPINLOCK_ST")),
             // "Writing (any value) releases the lock" (table 80).
             SPINLOCK0..=SPINLOCK31 => {
-                self.locks &= !(1 << ((offset - SPINLOCK0) / 4));
+                self.unlock(offset);
                 Ok(())
             }
             fifo::FIRST..=fifo::LAST => self.fifos.write(offset, value, cx),
-            divider::FIRST..=divider::LAST => self.own[cx.core()].divider.write(offset, value, cx),
+            divider::FIRST..=divider::LAST if !is_rp2350 => {
+                self.own[cx.core()].divider.write(offset, value, cx)
+            }
             interpolator::FIRST..=interpolator::LAST => {
                 let (number, register) = interpolator(offset);
                 self.own[cx.core()].interpolators[number].write(number, register, value)
             }
             GPIO_OUT..=GPIO_HI_OE_XOR => self.output(offset, value, cx),
+            doorbell::FIRST..=doorbell::LAST if is_rp2350 => {
+                self.doorbells.write(offset, value, cx)
+            }
+            PERI_NONSEC if is_rp2350 => match value & PERI_NONSEC_BITS {
+                0 => Ok(()),
+                _ => Err(Refused::Unmodelled("a peripheral of the Non-secure SIO")),
+            },
+            platform::FIRST..=platform::LAST if is_rp2350 => self.platform.write(offset, value, cx),
             _ => Err(Refused::NoModel),
         }
     }
@@ -492,19 +651,39 @@ impl Block for Sio {
     /// once, without an access.
     fn poll(&mut self, cx: &mut BusCx) {
         self.catch_up(cx);
+        if self.variant.is_rp2350 {
+            self.platform.poll(&mut self.wake, cx);
+        }
+    }
+
+    fn waker_set(&mut self, waker: Waker) {
+        self.wake.waker_set(waker);
     }
 
     fn interrupts(&self, cycle: u64) -> u64 {
-        let requested = self.fifos.requested(cycle);
-        let line = |core: usize| u64::from(requested >> core & 1) << self.interrupts[core];
-        line(0) | line(1)
+        let Lines { fifo, bell, timer, software } = self.lines;
+        let on = |lines: [u32; 2], cores: u32| {
+            u64::from(cores & 1) << lines[0] | u64::from(cores >> 1 & 1) << lines[1]
+        };
+        let fifos = on(fifo, self.fifos.requested(cycle));
+        if !self.variant.is_rp2350 {
+            return fifos;
+        }
+        fifos
+            | on(bell, self.doorbells.requested(cycle))
+            | on(timer, self.platform.timer_requested(cycle))
+            | on(software, self.platform.software_requested(cycle))
     }
 
     /// RESETS has no reset for the SIO. A reset of the chip releases the
     /// spinlocks, empties the FIFOs and resets the dividers and the
-    /// interpolators.
-    fn reset(&mut self) {
-        *self = Sio { resets: self.resets, ..Sio::new(self.variant, self.interrupts) };
+    /// interpolators, and the rest that the RP2350 has.
+    fn reset(&mut self) {}
+
+    fn chip_reset(&mut self, _: Reset, _: &mut BusCx) {
+        let mut wake = std::mem::take(&mut self.wake);
+        wake.chip_reset();
+        *self = Sio { resets: self.resets, wake, ..Sio::new(self.variant, self.lines) };
     }
 }
 

@@ -69,6 +69,17 @@ pub(crate) fn core_line(core: usize, number: u32) -> u32 {
     number + core as u32 * CORE_1_OWN
 }
 
+/// The interrupt of the platform timer, which a Hazard3 has as mip.MTIP too
+/// (section 3.1.8).
+const MTIMECMP: u32 = 29;
+
+/// The chip's line of the software interrupt of `core`, which only a Hazard3
+/// has, as mip.MSIP: it "is not routed to a normal system-level interrupt line"
+/// (table 79). It is past those of [`core_line`].
+pub(crate) fn software_line(core: usize) -> u32 {
+    61 + core as u32
+}
+
 /// What the processors share with each other and with the chip's registers.
 #[derive(Debug)]
 pub(crate) struct Socket {
@@ -228,8 +239,14 @@ impl Processor {
         if nmi { lines | Lines::line(NMI_LINE) } else { lines }
     }
 
-    fn hazard3_lines(&self, lines: &Lines) -> Lines {
-        Lines::from_word(self.requests(lines), 0)
+    /// The requests as the Hazard3 gets them, with its timer and software
+    /// interrupts set.
+    fn hazard3_lines(&mut self, lines: &Lines) -> Lines {
+        let requests = self.requests(lines);
+        let software = lines.low() >> software_line(self.core) & 1 != 0;
+        self.hazard3.timer_interrupt_set(requests >> MTIMECMP & 1 != 0);
+        self.hazard3.software_interrupt_set(software);
+        Lines::from_word(requests, 0)
     }
 
     /// The core is reset, and no more than that. The processor that ARCHSEL
@@ -327,7 +344,10 @@ impl Core for Processor {
                 let step = Core::advance(&mut self.arm, &lines, mem, chip)?;
                 self.arm_step(step, mem, chip)
             }
-            Architecture::RiscV => self.hazard3.advance(&self.hazard3_lines(lines), mem, chip),
+            Architecture::RiscV => {
+                let lines = self.hazard3_lines(lines);
+                self.hazard3.advance(&lines, mem, chip)
+            }
         }
     }
 

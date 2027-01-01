@@ -1,5 +1,5 @@
 //! An interpolator of a processor: RP2040 datasheet sections 2.3.1.6 to
-//! 2.3.1.9.
+//! 2.3.1.9, and section 3.1.10 of the RP2350's.
 //!
 //! Each of its two lanes shifts, masks and sign-extends an accumulator and adds
 //! a base to it. Reading a result at PEEK leaves the accumulators, and at POP
@@ -8,6 +8,10 @@
 //! "The results are ready on the next cycle" (section 2.3.1.6) after a write,
 //! which is the soonest a processor can read one. So they are worked out as
 //! they are read.
+//!
+//! The RP2350's rotates where the RP2040's shifts, "so that left shifts can be
+//! synthesised" (erratum RP2350-E1). Bits that it rotates to above the mask set
+//! OVERF0 and OVERF1 as any other do, which the erratum is about.
 //!
 //! Not modelled, and faults:
 //!
@@ -63,8 +67,10 @@ struct Results {
     full: u32,
 }
 
-#[derive(Default)]
 pub(super) struct Interpolator {
+    /// SHIFT is a "Right-rotate applied to accumulator before masking" (RP2350
+    /// table 52).
+    rotates: bool,
     accum: [u32; 2],
     base: [u32; 3],
     /// The fields of CTRL_LANE0 and CTRL_LANE1 that can be written.
@@ -72,6 +78,11 @@ pub(super) struct Interpolator {
 }
 
 impl Interpolator {
+    /// One after reset, which rotates an accumulator or else shifts it.
+    pub(super) fn new(rotates: bool) -> Interpolator {
+        Interpolator { rotates, accum: [0; 2], base: [0; 3], ctrl: [0; 2] }
+    }
+
     /// The accumulator that `lane` works on.
     fn input(&self, lane: usize) -> u32 {
         self.accum[if self.ctrl[lane] & CROSS_INPUT != 0 { 1 - lane } else { lane }]
@@ -82,7 +93,9 @@ impl Interpolator {
     fn shifted(&self, lane: usize) -> (u32, u32, u32) {
         let ctrl = self.ctrl[lane];
         let (shift, lsb, msb) = (ctrl & 0x1F, ctrl >> 5 & 0x1F, ctrl >> 10 & 0x1F);
-        (self.input(lane) >> shift, u32::MAX >> (31 - msb), u32::MAX << lsb)
+        let input = self.input(lane);
+        let shifted = if self.rotates { input.rotate_right(shift) } else { input >> shift };
+        (shifted, u32::MAX >> (31 - msb), u32::MAX << lsb)
     }
 
     /// The accumulator of `lane` shifted, masked and, with SIGNED,

@@ -46,6 +46,9 @@ macro_rules! riscv {
     };
 }
 
+pub(crate) use riscv;
+pub(crate) use thumb;
+
 /// A ROM that starts a Cortex-M33 at the start of the SRAM, and a Hazard3 at
 /// 0x2000_1000.
 fn rom() -> Vec<u8> {
@@ -58,7 +61,7 @@ fn rom() -> Vec<u8> {
     rom
 }
 
-fn chip(architecture: Architecture) -> Standalone {
+pub(crate) fn chip(architecture: Architecture) -> Standalone {
     let config = Config::new(device(), &rom()).part("RP2350A").params(Param::Typical);
     let mut mcu = Standalone::new(config.boot_arch(architecture)).unwrap();
     mcu.write(RESETS + CLR, Word, BANK0).unwrap();
@@ -66,7 +69,7 @@ fn chip(architecture: Architecture) -> Standalone {
 }
 
 /// Two Cortex-M33s with `elf` in the SRAM, after `cycles`.
-fn arms(elf: &[u8], cycles: u64) -> Standalone {
+pub(crate) fn arms(elf: &[u8], cycles: u64) -> Standalone {
     let mut mcu = chip(Architecture::Arm);
     mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
     mcu.run(cycles).unwrap();
@@ -74,18 +77,18 @@ fn arms(elf: &[u8], cycles: u64) -> Standalone {
 }
 
 /// The registers of `core`, a Cortex-M33.
-fn r(mcu: &Standalone, core: usize) -> [u32; 13] {
+pub(crate) fn r(mcu: &Standalone, core: usize) -> [u32; 13] {
     let cpu = mcu.core(core).cortex_m33().expect("the core is a Cortex-M33");
     cpu.r[..13].try_into().unwrap()
 }
 
 /// The register x`register` of `core`, a Hazard3.
-fn x(mcu: &Standalone, core: usize, register: usize) -> u32 {
+pub(crate) fn x(mcu: &Standalone, core: usize, register: usize) -> u32 {
     mcu.core(core).hazard3().expect("the core is a Hazard3").x(register)
 }
 
 /// What register `register` of each Cortex-M33 holds.
-fn both(mcu: &Standalone, register: usize) -> [u32; 2] {
+pub(crate) fn both(mcu: &Standalone, register: usize) -> [u32; 2] {
     [0, 1].map(|core| r(mcu, core)[register])
 }
 

@@ -33,6 +33,8 @@ mod rp2350_pwm;
 #[cfg(feature = "rp2350")]
 mod rp2350_random;
 #[cfg(feature = "rp2350")]
+mod rp2350_sio;
+#[cfg(feature = "rp2350")]
 mod rp2350_spi;
 #[cfg(feature = "rp2350")]
 mod rp2350_timer;

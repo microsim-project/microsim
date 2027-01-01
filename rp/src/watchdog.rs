@@ -56,10 +56,11 @@
 use std::task::Waker;
 
 use microsim_core::PeripheralFault;
-use microsim_core::peripheral::{BusCx, Reset, WaitFor, WaitRequest};
+use microsim_core::peripheral::{BusCx, Reset};
 
 use crate::bus::{Block, Modelled, Refused};
 use crate::clocks::{Tree, WATCHDOG_TICK, gates};
+use crate::wake::Wake;
 use crate::{Shared, ticks};
 
 const CTRL: u32 = 0x000;
@@ -159,12 +160,7 @@ pub(crate) struct Watchdog {
     since: u64,
     /// The clocks that the watchdog's reset leaves, once it has fired.
     leaves: Option<Tree>,
-    /// The cycle that the chip is to poll the block at.
-    waits: Option<u64>,
-    /// How often the system clock had changed when the block last asked for a
-    /// poll at its next change.
-    clock_waits: Option<usize>,
-    waker: Option<Waker>,
+    wake: Wake,
 }
 
 impl Watchdog {
@@ -177,9 +173,7 @@ impl Watchdog {
             count: 0,
             since: 0,
             leaves: None,
-            waits: None,
-            clock_waits: None,
-            waker: None,
+            wake: Wake::default(),
         }
     }
 
@@ -313,10 +307,10 @@ impl Block for Watchdog {
     ///
     /// After a reset by the watchdog the clocks are as it leaves them.
     fn chip_reset(&mut self, cause: Reset, cx: &mut BusCx) {
-        // The chip has forgotten the waits.
-        (self.waits, self.clock_waits) = (None, None);
+        self.wake.chip_reset();
         if matches!(cause, Reset::PowerOn | Reset::External) {
-            *self = Watchdog { waker: self.waker.take(), ..Watchdog::new(self.variant) };
+            let wake = std::mem::take(&mut self.wake);
+            *self = Watchdog { wake, ..Watchdog::new(self.variant) };
         }
         if let Some(clocks) = self.leaves.take() {
             clocks.set(cx).unwrap_or_else(|_| unreachable!("clk_sys runs from the oscillator"));
@@ -335,29 +329,11 @@ impl Block for Watchdog {
             return cx.fault(PeripheralFault::Unmodelled { what });
         }
         let at = self.expires_at(cx);
-        let Some(waker) = &self.waker else { return };
-        // The edges after a change of the system clock fall at other times.
-        let changes = cx.clock.changes();
-        if at.is_some() && self.clock_waits != Some(changes) {
-            cx.wait(WaitRequest::Wait(1, WaitFor::Clock, waker.clone()));
-            self.clock_waits = Some(changes);
-        }
-        // A wait whose cycle has come is over.
-        let waits = self.waits.filter(|&cycle| cycle > cx.cycle);
-        if at == waits {
-            return;
-        }
-        if let Some(cycle) = waits {
-            cx.wait(WaitRequest::Cancel(0, WaitFor::Cycle(cycle)));
-        }
-        if let Some(cycle) = at {
-            cx.wait(WaitRequest::Wait(0, WaitFor::Cycle(cycle), waker.clone()));
-        }
-        self.waits = at;
+        self.wake.set(at, cx);
     }
 
     fn waker_set(&mut self, waker: Waker) {
-        self.waker = Some(waker);
+        self.wake.waker_set(waker);
     }
 }
 

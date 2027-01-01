@@ -4,8 +4,7 @@
 //! watchdog and the RISC-V platform timer. Each divides `clk_ref` by its CYCLES
 //! "to generate a tick signal for each destination". They are part of the
 //! clocks' [`Tree`](crate::clocks::Tree), which counts the ticks they make.
-//! Of the destinations the [watchdog](crate::watchdog) and the
-//! [timers](crate::timer) have a model.
+//! Of the destinations the SysTicks have no model.
 //!
 //! A watchdog reset stops them all, as it resets what is after RESETS in the
 //! power-on sequence. The datasheet does not say so of them.
@@ -38,6 +37,8 @@ const CYCLES_BITS: u32 = 0x1FF;
 pub(crate) const TIMER0: usize = 2;
 /// The watchdog's generator.
 pub(crate) const WATCHDOG: usize = 4;
+/// That of the RISC-V platform timer, in the SIO.
+pub(crate) const RISCV: usize = 5;
 
 /// The generators, in the order of their registers (table 649).
 const GENERATORS: u32 = 6;
