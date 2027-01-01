@@ -340,6 +340,18 @@ fn the_crystals_are_system_clocks() {
     assert!(b.refused(BDCR, BDCR_RESET).contains("SYSCLK"));
 }
 
+/// RM section 6.4.18 has the factory's trim of the LSI at 0x1FFF_1F30. The
+/// PY32T090's Reference Manual V0.3 has it at 0x1FFF_1F24, from where Puya's
+/// firmware package 0.5.9 writes it to LSI_TRIMCR.
+#[test]
+fn the_lsis_trim_is_at_both_of_its_documented_addresses() {
+    let mut b = bench();
+    for address in [0x1FFF_1F24, 0x1FFF_1F30] {
+        let trim = b.mcu.read(address, Size::Word).unwrap();
+        assert_eq!(trim << 17, BDCR_RESET & 0x1FF << 17, "{address:#x}");
+    }
+}
+
 /// RM section 6.4.18: a system reset leaves RCC_BDCR. BDRST resets all but
 /// LSE_RDYSEL, LSEDRV and LSI_TRIMCR, which only a power-on resets.
 #[test]

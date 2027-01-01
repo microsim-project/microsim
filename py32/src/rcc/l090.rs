@@ -120,7 +120,14 @@ const HSI: [u64; 6] = [8_000_000, 16_000_000, 22_120_000, 24_000_000, 48_000_000
 ///
 /// Each chip has its own. No document gives a typical one, so these have the
 /// reset values of the trims.
-pub const FACTORY: [(u32, u32); 7] = [
+///
+/// The documents disagree on where the LSI's is. Section 6.4.18 has the
+/// hardware load it from 0x1FFF_1F30, which is what the model does. That
+/// section of the PY32T090's Reference Manual V0.3 has 0x1FFF_1F24, from where
+/// `SystemInit` of Puya's firmware package 0.5.9 copies it to RCC_BDCR. So both
+/// words have it.
+// TODO: check on hardware.
+pub const FACTORY: [(u32, u32); 8] = [
     (0x1FFF_1E04, 0x1100),
     (0x1FFF_1E08, 0x1100),
     (0x1FFF_1E0C, 0x1100),
@@ -128,6 +135,7 @@ pub const FACTORY: [(u32, u32); 7] = [
     (0x1FFF_1E14, 0x1100),
     (0x1FFF_1E18, 0x1100),
     (0x1FFF_1F30, 0x100),
+    (0x1FFF_1F24, 0x100),
 ];
 
 /// fPLL_IN and fPLL_OUT, DS table 5-25.
