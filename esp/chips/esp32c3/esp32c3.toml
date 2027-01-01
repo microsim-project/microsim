@@ -4,6 +4,16 @@
 
 name = "ESP32-C3"
 
+# Errata v1.4 table 1.1. The number has the major one in bits 15 to 8 and the minor
+# one below. Every erratum is of all of them.
+[revisions]
+"v0.0" = 0x000
+"v0.1" = 0x001
+"v0.2" = 0x002
+"v0.3" = 0x003
+"v0.4" = 0x004
+"v1.1" = 0x101
+
 # TRM section 6.2.4.1: "By default, the CPU clock is sourced from XTAL_CLK with a
 # divider of 2, i.e. the CPU clock is 20 MHz."
 #
@@ -93,6 +103,7 @@ size = 0x1000
 kind = "efuse"
 base = 0x6000_8800
 size = 0x800
+checked = true
 interrupts = { global = 24 }
 
 [peripheral.EXTMEM]

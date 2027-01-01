@@ -13,6 +13,9 @@ What changes for users of `microsim-esp`.
   and the pin CHIP_EN.
 - ESP32-C3: the system timer, and the timer groups with the measurement of the
   RTC's clocks.
+- ESP32-C3: the eFuses, which cannot be programmed. `Config::efuse` sets them, and
+  `Config::revision` chooses the silicon revision, which is otherwise the last one
+  that the boot ROM is for.
 - ESP32-C3: the watchdogs of the timer groups and of the RTC, with the flash boot
   protection, and the super watchdog. As on the chip, a program in the SRAM has
   to feed them or turn them off.

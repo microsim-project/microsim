@@ -358,6 +358,8 @@ impl Cause {
 /// The RTC watchdog.
 #[derive(Clone)]
 struct Watchdog {
+    /// EFUSE_WDT_DELAY_SEL.
+    delay_sel: u32,
     /// RTC_CNTL_WDTCONFIG0_REG to RTC_CNTL_WDTCONFIG4_REG.
     conf: [u32; 5],
     key: u32,
@@ -369,8 +371,9 @@ struct Watchdog {
 }
 
 impl Watchdog {
-    fn new() -> Watchdog {
+    fn new(delay_sel: u32) -> Watchdog {
         Watchdog {
+            delay_sel,
             // The TRM's reset values of registers 9.31 to 9.35.
             conf: [0x0001_3214, 200_000, 80_000, 0xFFF, 0xFFF],
             key: 0,
@@ -382,10 +385,9 @@ impl Watchdog {
 
     /// The timeouts. "Thold0 = RTC_CNTL_WDT_STG0_HOLD << (EFUSE_WDT_DELAY_SEL +
     /// 1)" (section 12.2.2.2).
-    // TODO: EFUSE_WDT_DELAY_SEL, which is 0 here, from the eFuses.
     fn holds(&self) -> [u64; 4] {
         let [_, hold_0, hold_1, hold_2, hold_3] = self.conf.map(u64::from);
-        [hold_0 << 1, hold_1, hold_2, hold_3]
+        [hold_0 << (self.delay_sel + 1), hold_1, hold_2, hold_3]
     }
 
     fn field(conf: u32, stage: usize) -> Option<Action> {
@@ -533,7 +535,8 @@ pub(crate) struct RtcCntl {
 }
 
 impl RtcCntl {
-    pub fn new(source: u32, enable: Option<(NetId, InputId)>) -> RtcCntl {
+    /// `delay_sel` is EFUSE_WDT_DELAY_SEL.
+    pub fn new(source: u32, enable: Option<(NetId, InputId)>, delay_sel: u32) -> RtcCntl {
         RtcCntl {
             source,
             enable,
@@ -550,7 +553,7 @@ impl RtcCntl {
             times: [0; 2],
             int_ena: 0,
             int_raw: 0,
-            watchdog: Watchdog::new(),
+            watchdog: Watchdog::new(delay_sel),
             super_watchdog: SuperWatchdog::new(),
             cause: Cause::Chip,
             resetting: None,

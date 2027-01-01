@@ -17,6 +17,7 @@
 //! - the RTC controller, with the resets, the clocks of the RTC, its timer and
 //!   its watchdogs, and without sleep
 //! - the system timer, and the timer groups with their watchdogs
+//! - the eFuses, which cannot be programmed
 //! - the internal I2C bus, by which the PLL is set up
 //!
 //! The others are on the bus without one: touching a register stops the run
@@ -42,13 +43,13 @@ use std::sync::OnceLock;
 use microsim_core::chip::{BuildError, NoSuchPad, SupplyPin, Wiring};
 pub use microsim_core::param::Param;
 use microsim_core::param::{Parameter, Params};
-use microsim_core::part::SetupError;
+use microsim_core::part::{Item, SetupError};
 use microsim_core::peripheral::task::{Async, Cx};
 use microsim_core::sim;
 pub use microsim_core::sim::Stop;
 use microsim_core::sim::net::{self, InputId, NetId};
 use microsim_desc::{
-    Chip, Core, Error, Package, PadDrivers, Part, Peripheral, Thresholds, param_set,
+    Chip, Core, Error, Package, PadDrivers, Part, Peripheral, Revision, Thresholds, param_set,
 };
 use microsim_riscv::esp_rv::{self, Builder, Describe, mcu};
 pub use microsim_riscv::esp_rv::{Mcu, Standalone};
@@ -56,6 +57,7 @@ pub use microsim_riscv::esp_rv::{Mcu, Standalone};
 use crate::ana_i2c::AnaI2c;
 use crate::block::{Block, Model, Place, Unmodelled, places};
 use crate::clocks::Clocks;
+use crate::efuse::{Efuse, Efuses, RD_SYS_PART2_DATA7, RD_WR_DIS};
 use crate::gpio::{self, Gpio};
 use crate::io_mux::IoMux;
 use crate::pads::{self, PINS, Pads};
@@ -130,6 +132,11 @@ pub struct Config {
     rom: Option<Vec<u8>>,
     /// Where the chip starts in place of its reset vector.
     entry: Option<u32>,
+    /// The silicon revision.
+    revision: Option<&'static Revision>,
+    /// The eFuses that were set, by the offsets of the registers that show
+    /// them.
+    efuses: BTreeMap<u32, u32>,
     params: Params,
 }
 
@@ -137,7 +144,15 @@ impl Config {
     /// The chip `device`. Building it fails until it is given its part, and its
     /// boot ROM or another entry.
     pub fn new(device: &'static Chip) -> Config {
-        Config { device, part: None, rom: None, entry: None, params: Params::default() }
+        Config {
+            device,
+            part: None,
+            rom: None,
+            entry: None,
+            revision: None,
+            efuses: BTreeMap::new(),
+            params: Params::default(),
+        }
     }
 
     /// The part, such as `ESP32-C3FH4`, whose package decides which of the
@@ -162,6 +177,47 @@ impl Config {
     pub fn entry(mut self, address: u32) -> Config {
         self.entry = Some(address);
         self
+    }
+
+    /// Build the chip as its silicon revision `name`, such as `"v0.4"`, which
+    /// firmware reads from the eFuses.
+    ///
+    /// Without it, the chip is of the last revision that its boot ROM is for,
+    /// or of the last of all if the ROM does not say. Building the chip with
+    /// another revision's boot ROM fails.
+    pub fn revision(mut self, name: &str) -> Result<Config, SetupError> {
+        let revisions = &self.device.revisions;
+        let revision = revisions.iter().find(|revision| revision.name == name);
+        self.revision = Some(revision.ok_or_else(|| {
+            let known = revisions.iter().map(|revision| &revision.name[..]);
+            SetupError::unknown(&self.device.name, Item::Revision, name, known)
+        })?);
+        Ok(self)
+    }
+
+    /// Set 32 of the chip's eFuses to `value`: those that the register `name`
+    /// shows, without its prefix EFUSE_, such as `"RD_REPEAT_DATA1"`.
+    ///
+    /// Those that are not set are 0, as on a chip that is not calibrated. The
+    /// MAC address is 02:00:00:00:00:01, and the bits of the revision follow
+    /// [`Config::revision`] in any case. Building the chip fails with an eFuse
+    /// whose effect has no model.
+    pub fn efuse(mut self, name: &str, value: u32) -> Result<Config, SetupError> {
+        let efuse = self.device.peripherals.iter().filter(|peripheral| peripheral.kind == "efuse");
+        let registers = efuse.flat_map(|efuse| {
+            let base = efuse.base.unwrap_or_default();
+            let registers = efuse.registers.iter();
+            registers.map(move |register| (register.address - base, &register.name[..]))
+        });
+        let fuses: Vec<_> = registers
+            .filter(|(offset, _)| (RD_WR_DIS..=RD_SYS_PART2_DATA7).contains(offset))
+            .collect();
+        let Some(&(offset, _)) = fuses.iter().find(|(_, register)| *register == name) else {
+            let known = fuses.iter().map(|&(_, register)| register);
+            return Err(SetupError::unknown(&self.device.name, Item::Fuse, name, known));
+        };
+        self.efuses.insert(offset, value);
+        Ok(self)
     }
 
     /// Set the parameter `symbol` of the chip's description, such as `"RPU"`,
@@ -236,6 +292,32 @@ impl Config {
         Ok((part, package))
     }
 
+    /// The contents of the boot ROM, ROM 0 and then ROM 1.
+    fn rom_contents(&self) -> Result<Option<Vec<u8>>, String> {
+        let Some(image) = &self.rom else { return Ok(None) };
+        let ((start, size0), (_, size1)) =
+            (memory(self.device, "rom0")?, memory(self.device, "rom1")?);
+        rom::contents(image, start, (size0 + size1) as usize).map(Some)
+    }
+
+    /// The silicon revision that the chip is built as.
+    fn revision_built(&self) -> Result<&'static Revision, String> {
+        let revisions = &self.device.revisions;
+        let version = self.rom_contents()?.and_then(|rom| rom::version(&rom));
+        let is_for = |revision: &&Revision| {
+            version.is_none_or(|version| rom::is_for(version, revision.number))
+        };
+        match self.revision {
+            Some(revision) if !is_for(&revision) => {
+                Err(format!("its boot ROM is another revision's, and the chip a {}", revision.name))
+            }
+            Some(revision) => Ok(revision),
+            None => revisions.iter().rfind(is_for).ok_or_else(|| {
+                "its boot ROM is of a version that no revision of the chip has".into()
+            }),
+        }
+    }
+
     /// The core, and the chip's memories around it.
     fn core_and_memories(&self, name: &str) -> Result<Builder, String> {
         let chip = self.device;
@@ -257,9 +339,8 @@ impl Config {
             builder.memory(ram, start, size, true, 0);
         }
         builder.alias(memory(chip, "iram")?.0, "sram1");
-        if let Some(image) = &self.rom {
-            let ((start, size0), (_, size1)) = (memory(chip, "rom0")?, memory(chip, "rom1")?);
-            let mut rom0 = rom::contents(image, start, (size0 + size1) as usize)?;
+        if let Some(mut rom0) = self.rom_contents()? {
+            let (start, size0) = memory(chip, "rom0")?;
             let rom1 = rom0.split_off(size0 as usize);
             builder.rom("rom0", start, rom0).rom("rom1", start + size0, rom1);
             builder.alias(memory(chip, "rom1_data")?.0, "rom1");
@@ -299,8 +380,11 @@ impl Config {
             .iter()
             .filter_map(|place| Some((Gate::of(&place.name())?, place.first)))
             .collect();
+        let revision = self.revision_built().map_err(refused)?;
+        let efuses = Efuses::new(revision.number, &self.efuses).map_err(refused)?;
         let (_, rtc_cntl) = modelled(chip, "rtc_cntl").map_err(refused)?;
-        let mut add = Add { builder: &mut builder, gpio: gpio_base, rtc_cntl, enable, gates };
+        let mut add =
+            Add { builder: &mut builder, gpio: gpio_base, rtc_cntl, efuses, enable, gates };
         for place in &places {
             add.peripheral(place).map_err(refused)?;
         }
@@ -378,6 +462,7 @@ struct Add<'a> {
     gpio: u32,
     /// The address of the RTC controller.
     rtc_cntl: u32,
+    efuses: Efuses,
     /// CHIP_EN.
     enable: Option<(NetId, InputId)>,
     /// The peripherals whose clocks and resets the system registers have, and
@@ -401,13 +486,20 @@ impl Add<'_> {
             ["system"] => self.model(place, System::new(self.gates.clone()), |_| async {}),
             ["ana_i2c"] => self.model(place, AnaI2c::new(), |_| async {}),
             ["systimer"] => self.model(place, Systimer::new(source()?), systimer::run),
+            ["efuse"] => {
+                self.model(place, Efuse::new(source()?, self.efuses.clone()), |_| async {});
+            }
             ["timg"] => {
                 let group = usize::from(place.name() == "TIMG1");
                 let timg = Timg::new(group, [source()?, source()?], self.rtc_cntl);
                 self.model(place, timg, timg::run);
             }
             ["rtc_cntl"] => {
-                self.model(place, RtcCntl::new(source()?, self.enable), rtc_cntl::run);
+                self.model(
+                    place,
+                    RtcCntl::new(source()?, self.enable, self.efuses.wdt_delay_sel()),
+                    rtc_cntl::run,
+                );
             }
             _ => {
                 let (first, last) = (place.first, place.last);

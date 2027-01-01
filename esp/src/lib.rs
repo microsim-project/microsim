@@ -13,6 +13,8 @@ pub mod blueprint;
 #[cfg(feature = "esp32c3")]
 mod clocks;
 #[cfg(feature = "esp32c3")]
+mod efuse;
+#[cfg(feature = "esp32c3")]
 pub mod esp32c3;
 #[cfg(feature = "esp32c3")]
 mod gpio;

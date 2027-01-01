@@ -33,6 +33,27 @@ pub(crate) fn contents(image: &[u8], start: u32, size: usize) -> Result<Vec<u8>,
     }
 }
 
+/// The version of Espressif's boot ROM with `contents`, if it is one.
+///
+/// The three that Espressif publishes have the number of the chip, 5, at 0x10,
+/// and at 0x14 their version: 0 in `esp32c3_rev0_rom.elf`, 3 in
+/// `esp32c3_rev3_rom.elf` and 7 in `esp32c3_rev101_rom.elf`.
+pub(crate) fn version(contents: &[u8]) -> Option<u32> {
+    let word = |at: usize| Some(u32::from_le_bytes(*contents.get(at..)?.first_chunk()?));
+    word(0x14).filter(|_| word(0x10) == Some(5))
+}
+
+/// Whether the boot ROM of `version` is that of the silicon revision
+/// `revision`, which has its major number in bits 15 to 8 and its minor number
+/// below.
+pub(crate) fn is_for(version: u32, revision: u32) -> bool {
+    match revision {
+        0..3 => version < 3,
+        3..0x100 => version == 3,
+        _ => version == 7,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use microsim_asm::riscv_asm;

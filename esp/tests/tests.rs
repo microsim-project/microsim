@@ -5,6 +5,7 @@
 
 mod chip;
 mod clocks;
+mod efuse;
 mod esp32c3_description;
 mod gpio;
 mod interrupts;

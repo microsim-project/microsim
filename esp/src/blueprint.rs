@@ -58,9 +58,15 @@ impl Blueprint for Esp {
         None
     }
 
-    /// The eFuses have no model yet.
-    fn fuse(&mut self, name: &str, _: u32) -> Result<(), SetupError> {
-        Err(SetupError::unknown(&self.config.device.name, Item::Fuse, name, [""; 0]))
+    /// The eFuses, by the registers that show them: see [`Config::efuse`].
+    fn fuse(&mut self, name: &str, value: u32) -> Result<(), SetupError> {
+        self.config = self.config.clone().efuse(name, value)?;
+        Ok(())
+    }
+
+    fn revision(&mut self, name: &str) -> Result<(), SetupError> {
+        self.config = self.config.clone().revision(name)?;
+        Ok(())
     }
 
     fn param(

@@ -86,7 +86,7 @@ fn a_peripheral_without_a_model_is_a_fault_that_names_the_register() {
     for (program, peripheral, register) in [
         (iram!("lui a0, 0x60000\nlw a0, 0x1C(a0)"), "UART0", "STATUS"),
         (iram!("lui a0, 0x60026\nlw a0, 0xB0(a0)"), "APB_CTRL/RNG", "DATA"),
-        (iram!("lui a0, 0x60009\nsw a0, -0x800(a0)"), "EFUSE", "PGM_DATA0"),
+        (iram!("lui a0, 0x60009\nlw a0, -0x630(a0)"), "EFUSE", "STATUS"),
     ] {
         let Err(Fault::Component {
             fault: ComponentFault::Peripheral { peripheral: by, fault },
