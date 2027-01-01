@@ -261,8 +261,16 @@ PA5 = { functions = [
   "TCB0.WO",
   "TCD0.WOB",
 ], checked = true }
-PA6 = { functions = ["ADC0.AIN6", "AC0.N0", "DAC0.OUT"], af = { 1 = "SPI0.MOSI" }, checked = true }
-PA7 = { functions = ["ADC0.AIN7", "AC0.P0", "CCL.LUT1_OUT"], af = { 1 = "SPI0.MISO" }, checked = true }
+PA6 = { functions = [
+  "ADC0.AIN6",
+  "AC0.N0",
+  "DAC0.OUT",
+], af = { 1 = "SPI0.MOSI" }, checked = true }
+PA7 = { functions = [
+  "ADC0.AIN7",
+  "AC0.P0",
+  "CCL.LUT1_OUT",
+], af = { 1 = "SPI0.MISO" }, checked = true }
 PB3 = { functions = [
   "CLKCTRL.TOSC1",
   "USART0.RXD",
