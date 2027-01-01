@@ -16,12 +16,14 @@ fn the_registers_have_their_reset_values_and_hold_what_is_written() {
         assert_eq!(b.peek(FMC + register.offset), register.reset.unwrap(), "{}", register.name);
     }
     for bank in 1..=4 {
-        let (bcr, btr, bwtr) = (BCR & !CCLKEN, 0x1234_5678 * bank, BWTR_RESERVED | 0xF000_0000);
+        let (bcr, btr, bwtr) = (BCR, 0x1234_5678 * bank, BWTR_RESERVED | 0xF000_0000);
         let at = FMC + 8 * (bank - 1);
         b.bank(bank, bcr, btr, bwtr);
         let read = [reg::BCR1, reg::BTR1, reg::BWTR1].map(|offset| b.peek(at + offset));
         assert_eq!(read, [bcr, btr, bwtr]);
     }
+    b.poke(FMC + reg::PCSCNTR, 0xF_1234);
+    assert_eq!(b.peek(FMC + reg::PCSCNTR), 0xF_1234);
 }
 
 #[test]
@@ -32,8 +34,7 @@ fn what_the_registers_do_not_take_is_a_fault() {
         (reg::BCR1, bcr(SRAM) & !BIT_7, "a reserved bit"),
         (reg::BCR1, bcr(SRAM) | 1 << 24, "a reserved bit"),
         (reg::BWTR1, 0, "a reserved bit"),
-        (reg::BCR1, bcr(SRAM) | CCLKEN, "the continuous FMC_CLK"),
-        (reg::PCSCNTR, 1 << 16 | 100, "the chip select counter"),
+        (reg::PCSCNTR, 1 << 20, "a reserved bit"),
         (0x80, 0, "PCR"),
         (0x88, 0, "PMEM"),
     ] {
@@ -41,7 +42,6 @@ fn what_the_registers_do_not_take_is_a_fault() {
         assert!(fault.contains(what), "{fault}");
     }
     assert!(b.mcu.read(FMC + 0x88, Size::Word).is_err());
-    b.poke(FMC + reg::PCSCNTR, 0);
     for size in [Size::Byte, Size::Half] {
         assert!(b.mcu.read(FMC + reg::BCR1, size).is_err());
         assert!(b.mcu.write(FMC + reg::BCR1, size, 0).is_err());
@@ -86,8 +86,6 @@ fn what_the_manual_rules_out_is_a_fault() {
     let mode = |mode: u32| FAST | mode << 28;
     for (bcr, btr, op, what) in [
         (bcr(SRAM) & !FMCEN, FAST, HALF_READ, "FMCEN"),
-        (bcr(SRAM) | BURSTEN, FAST, HALF_READ, "the synchronous mode"),
-        (bcr(PSRAM) | CBURSTRW, FAST, HALF_WRITE, "the synchronous mode"),
         (bcr(3), FAST, HALF_READ, "MTYP"),
         (bcr(SRAM) | MWID, FAST, HALF_READ, "MWID"),
         (bcr(SRAM) | EXTMOD, mode(1), HALF_READ, "ACCMOD"),
@@ -110,6 +108,41 @@ fn what_the_manual_rules_out_is_a_fault() {
         let fault = b.stops(op);
         assert!(fault.contains(what), "{what}: {fault}");
     }
+}
+
+/// RM0456 rev 7 tables 239 to 242 for a synchronous access: the type of the
+/// memory, EXTMOD, ASYNCWAIT, ACCMOD, and WAITCFG in a write. Section 27.6.6
+/// for CPSIZE, and for CCLKEN: "Bank 1 must be configured in Synchronous mode".
+/// The model has no FMC_CLK at the frequency of HCLK.
+#[test]
+fn what_a_synchronous_access_does_not_have_is_a_fault() {
+    let both = BURSTEN | CBURSTRW;
+    let psram = bcr(PSRAM) | both;
+    let times = FAST & !CLKDIV | 1 << 20;
+    for (bcr, btr, op, what) in [
+        (bcr(SRAM) | both, times, HALF_READ, "that type of memory"),
+        (bcr(NOR) | both, times, HALF_WRITE, "that type of memory"),
+        (psram | EXTMOD, times, HALF_READ, "EXTMOD"),
+        (psram | ASYNCWAIT, times, HALF_READ, "ASYNCWAIT"),
+        (psram, times & !ACCMOD | 1 << 28, HALF_READ, "ACCMOD"),
+        (psram | WAITEN | WAITCFG, times, HALF_WRITE, "WAITCFG"),
+        (psram | 5 << 16, times, HALF_READ, "CPSIZE"),
+        (psram & !MWID | MUXEN, times, HALF_READ, "MUXEN"),
+        (psram, times & !CLKDIV, HALF_READ, "CLKDIV at 0"),
+    ] {
+        let mut b = bench();
+        b.bank(1, bcr, btr, TIMES_RESET);
+        let fault = b.stops(op);
+        assert!(fault.contains(what), "{what}: {fault}");
+    }
+    let mut b = bench();
+    b.bank(1, bcr(PSRAM) | CCLKEN, times, TIMES_RESET).bank(2, psram, times, TIMES_RESET);
+    let fault = b.stops(Read(Size::Half, WINDOW + BANK_SIZE));
+    assert!(fault.contains("bank 1 asynchronous"), "{fault}");
+    b = bench();
+    b.poke(FMC + reg::BTR1, times & !CLKDIV);
+    let fault = b.mcu.write(FMC + reg::BCR1, Size::Word, psram | CCLKEN).unwrap_err().to_string();
+    assert!(fault.contains("CLKDIV at 0"), "{fault}");
 }
 
 /// Section 27.6.4: "DATAST ≥ 4 × HCLK" at least, with an NWAIT that is not

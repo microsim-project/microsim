@@ -1,17 +1,29 @@
 //! The accesses of the FSMC to a memory, as its pins have them: figures 121 to
-//! 135 of RM0456 rev 7.
+//! 135 of RM0456 rev 7, and for the synchronous ones figures 57 to 60 of
+//! DS13086 rev 10.
+
+use std::pin::Pin;
 
 use microsim_core::Finding;
 use microsim_core::peripheral::task::Cx;
-use microsim_core::sim::Time;
-use microsim_core::sim::net::{Drive, DriverId};
+use microsim_core::sim::net::{Drive, DriverId, NetId};
+use microsim_core::sim::{Time, first};
 
-use super::{BY, Drivers, FIFO, Phases, Regs, Waiting};
+use super::{BY, Clock, Drivers, FIFO, Phases, Regs, Waiting};
 use crate::Shared;
 
 /// How data is read: table 128 of DS13086 rev 10 has 15 ns for tsu(Data_NOE),
 /// and 0 for th(Data_NOE).
 const SETUP: Time = Time::from_ns(15);
+
+/// Tables 136 to 139: tsu(DV-CLKH), and tsu(NWAIT-CLKH) for a read and for a
+/// write.
+const CLOCK_SETUP: Time = Time::from_ns(3);
+const WAIT_SETUP: [Time; 2] = [Time::from_ns(1), Time::from_ns(3)];
+
+/// The cycles of FMC_CLK after the data of a synchronous read: ES0499 rev 12
+/// section 2.5.1.
+const DUMMIES: u64 = 2;
 
 /// The FSMC ends an access that long after NWAIT, or looks at it that long
 /// before the end.
@@ -41,6 +53,36 @@ impl Mode {
     }
 }
 
+/// How an asynchronous access goes.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Asynchronous {
+    pub mode: Mode,
+    pub phases: Phases,
+    /// The level of NWAIT that has the FSMC wait, if it looks at it.
+    pub wait: Option<bool>,
+}
+
+/// How a synchronous access goes.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Burst {
+    /// The period of FMC_CLK, in cycles of HCLK.
+    pub period: u64,
+    /// The rising edge of FMC_CLK that the first data come with, if the one
+    /// that has the address is 0.
+    pub first: u64,
+    /// The level of NWAIT that has the FSMC wait, if it looks at it.
+    pub wait: Option<bool>,
+    /// NWAIT speaks of the next edge.
+    pub is_early: bool,
+    pub is_multiplexed: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Manner {
+    Asynchronous(Asynchronous),
+    Synchronous(Burst),
+}
+
 /// An access of the bus.
 #[derive(Clone, Debug)]
 pub(super) struct Access {
@@ -53,15 +95,27 @@ pub(super) struct Access {
     pub bank: usize,
     /// The bytes that the memory has at an address.
     pub width: usize,
-    pub mode: Mode,
-    pub phases: Phases,
+    pub manner: Manner,
+    /// NE stays high for that long after the access.
+    pub turn: u64,
+    /// The cycles after which NE has to rise, if they are counted.
+    pub count: Option<u64>,
     /// The memory takes NBL.
     pub has_lanes: bool,
-    /// The level of NWAIT that has the FSMC wait, if it looks at it.
-    pub wait: Option<bool>,
+    /// A write that arrives while this one is made corrupts it.
+    pub is_suspect: bool,
 }
 
 impl Access {
+    pub fn is_synchronous(&self) -> bool {
+        matches!(self.manner, Manner::Synchronous(_))
+    }
+
+    /// The address in the memory. Table 214: one of 16 bits gets HADDR\[25:1\].
+    fn place(&self, address: u32) -> u32 {
+        (address & (super::BANK_SIZE - 1)) / self.width as u32
+    }
+
     /// The part of the access at `address`: the bytes of it on D0 to D7 and on
     /// D8 to D15, as indices of its own.
     fn lanes(&self, address: u32) -> [Option<usize>; 2] {
@@ -72,9 +126,45 @@ impl Access {
     }
 }
 
-/// Make the accesses, one after the other.
+/// Make the accesses, and run FMC_CLK if CCLKEN has it run by itself.
 pub(super) async fn behaviour(cx: Cx<Regs>) {
-    let mut bus = Bus::new(&cx);
+    let both: [Pin<Box<dyn Future<Output = ()> + Send + '_>>; 2] =
+        [Box::pin(clock(&cx)), Box::pin(accesses(&cx))];
+    first(both).await;
+}
+
+/// How long FMC_CLK is low in a period.
+fn low(period: u64) -> u64 {
+    period - period / 2
+}
+
+/// Run FMC_CLK while CCLKEN is set.
+async fn clock(cx: &Cx<Regs>) {
+    let clk = cx.regs(|regs| regs.drivers.clk);
+    cx.drive(clk, Drive::Low);
+    loop {
+        let falls = cx.now();
+        let clock = cx.regs(|regs| {
+            regs.clock = regs.period().map(|period| Clock { falls, period });
+            regs.clock
+        });
+        let Some(Clock { period, .. }) = clock else {
+            cx.written().await;
+            continue;
+        };
+        cx.until(falls + low(period)).await;
+        // Without its clock in RCC, the controller stands still.
+        if cx.access(|regs, bus| regs.gate.is_on(bus)) {
+            cx.drive(clk, Drive::High);
+        }
+        cx.until(falls + period).await;
+        cx.drive(clk, Drive::Low);
+    }
+}
+
+/// Make the accesses, one after the other.
+async fn accesses(cx: &Cx<Regs>) {
+    let mut bus = Bus::new(cx);
     loop {
         let Some(access) = cx.regs(|regs| regs.next()) else {
             cx.written().await;
@@ -84,7 +174,7 @@ pub(super) async fn behaviour(cx: Cx<Regs>) {
         bus.make(&access).await;
         cx.regs(|regs| regs.is_busy = false);
         if access.value.is_some() {
-            written(&cx).await;
+            written(cx).await;
         }
         cx.access(Regs::note);
     }
@@ -125,14 +215,16 @@ struct Bus<'a> {
     /// The bank of the last access, when its NE rose, and how long it has to
     /// stay high.
     last: Option<(usize, u64, u64)>,
+    /// When the NE that is low fell.
+    selected_at: u64,
 }
 
 impl<'a> Bus<'a> {
     /// The pins as they are between accesses.
     fn new(cx: &'a Cx<Regs>) -> Self {
         let drivers = cx.regs(|regs| regs.drivers);
-        let bus = Bus { cx, drivers, last: None };
-        let Drivers { address, data, ne, nbl, noe, nwe, nl } = drivers;
+        let bus = Bus { cx, drivers, last: None, selected_at: 0 };
+        let Drivers { address, data, ne, nbl, noe, nwe, nl, clk: _ } = drivers;
         address.iter().for_each(|&driver| cx.drive(driver, Drive::Low));
         data.iter().for_each(|&driver| cx.drive(driver, Drive::HighZ));
         ne.into_iter().chain(nbl).chain([noe, nwe, nl]).for_each(|driver| bus.set(driver, true));
@@ -151,6 +243,25 @@ impl<'a> Bus<'a> {
 
     /// Make `access`, in as many parts as the width of the memory asks for.
     async fn make(&mut self, access: &Access) {
+        match access.manner {
+            Manner::Asynchronous(manner) => self.make_asynchronous(access, manner).await,
+            Manner::Synchronous(burst) => self.make_synchronous(access, burst).await,
+        }
+    }
+
+    /// Whether NE has been low for as long as FMC_PCSCNTR has it.
+    fn is_counted_out(&self, access: &Access) -> bool {
+        access.count.is_some_and(|count| self.cx.now() - self.selected_at >= count)
+    }
+
+    /// Have NE and NBL rise after an access, or after a part of it.
+    fn deselect(&mut self, access: &Access) {
+        self.set(self.drivers.ne[access.bank], true);
+        self.drivers.nbl.iter().for_each(|&driver| self.set(driver, true));
+        self.last = Some((access.bank, self.cx.now(), access.turn));
+    }
+
+    async fn make_asynchronous(&mut self, access: &Access, manner: Asynchronous) {
         let start = access.addr & !(access.width as u32 - 1);
         let end = access.addr + access.bytes as u32;
         let (mut read, mut is_selected) = (0, false);
@@ -158,18 +269,16 @@ impl<'a> Bus<'a> {
             if !is_selected {
                 self.turn(access).await;
             }
-            read |= self.part(access, address, is_selected).await;
+            read |= self.part(access, manner, address, is_selected).await;
             let is_last = address + access.width as u32 >= end;
             if is_last && access.value.is_none() {
                 self.answer(access, read).await;
             }
-            self.pass(access.phases.data_hold).await;
+            self.pass(manner.phases.data_hold).await;
             self.data_release();
-            is_selected = !is_last && !access.phases.splits;
+            is_selected = !is_last && !manner.phases.splits && !self.is_counted_out(access);
             if !is_selected {
-                self.set(self.drivers.ne[access.bank], true);
-                self.drivers.nbl.iter().for_each(|&driver| self.set(driver, true));
-                self.last = Some((access.bank, self.cx.now(), access.phases.turn));
+                self.deselect(access);
             }
         }
     }
@@ -186,13 +295,19 @@ impl<'a> Bus<'a> {
 
     /// Make the part of `access` at `address` until NOE or NWE rises, and
     /// return the bytes that it read. NE is low already if `is_selected`.
-    async fn part(&self, access: &Access, address: u32, is_selected: bool) -> u32 {
-        let (phases, pins) = (access.phases, &self.drivers);
+    async fn part(
+        &mut self,
+        access: &Access,
+        manner: Asynchronous,
+        address: u32,
+        is_selected: bool,
+    ) -> u32 {
+        let Asynchronous { mode, phases, .. } = manner;
+        let pins = self.drivers;
         let lanes = access.lanes(address);
         let is_write = access.value.is_some();
-        let is_multiplexed = access.mode == Mode::Multiplexed;
-        // Table 214: a memory of 16 bits gets HADDR[25:1].
-        let place = (address & (super::BANK_SIZE - 1)) / access.width as u32;
+        let is_multiplexed = mode == Mode::Multiplexed;
+        let place = access.place(address);
         self.address_set(place, is_multiplexed);
         if access.has_lanes {
             for (lane, &driver) in pins.nbl.iter().enumerate() {
@@ -205,20 +320,19 @@ impl<'a> Bus<'a> {
         if !is_selected {
             self.pass(phases.lanes).await;
             self.set(pins.ne[access.bank], false);
+            self.selected_at = self.cx.now();
         }
         if is_multiplexed {
-            for (bit, &driver) in pins.data.iter().enumerate() {
-                self.set(driver, place >> bit & 1 != 0);
-            }
+            self.data_address_set(place);
         }
-        if is_write && access.mode == Mode::B {
+        if is_write && mode == Mode::B {
             self.set(pins.nwe, false);
         }
-        if !is_write && access.mode.reads_at_once() {
+        if !is_write && mode.reads_at_once() {
             self.set(pins.noe, false);
         }
         if phases.address > 0 {
-            self.set(pins.nl, !access.mode.has_valid());
+            self.set(pins.nl, !mode.has_valid());
             self.pass(phases.address).await;
             self.set(pins.nl, true);
         }
@@ -233,14 +347,142 @@ impl<'a> Bus<'a> {
             self.data_release();
             self.set(pins.noe, false);
         }
-        self.data_pass(access).await;
+        self.data_pass(manner).await;
         if is_write {
             self.set(pins.nwe, true);
             return 0;
         }
-        let value = self.data_read(lanes);
+        let value = self.data_read(lanes, SETUP);
         self.set(pins.noe, true);
         value
+    }
+
+    async fn make_synchronous(&mut self, access: &Access, burst: Burst) {
+        let mut address = access.addr & !(access.width as u32 - 1);
+        let end = access.addr + access.bytes as u32;
+        let mut read = 0;
+        while address < end {
+            self.turn(access).await;
+            address = self.burst(access, burst, address, &mut read).await;
+        }
+    }
+
+    /// Wait for FMC_CLK to fall, if it runs by itself, and return whether it
+    /// does.
+    async fn clock_fall(&self) -> bool {
+        let Some(Clock { falls, period }) = self.cx.regs(|regs| regs.clock) else { return false };
+        let passed = (self.cx.now() - falls).next_multiple_of(period);
+        self.cx.until(falls + passed).await;
+        true
+    }
+
+    /// Put out the address and the control signals with which a burst begins.
+    fn burst_begin(&mut self, access: &Access, burst: Burst, address: u32) {
+        let pins = self.drivers;
+        self.selected_at = self.cx.now();
+        self.address_set(access.place(address), burst.is_multiplexed);
+        if burst.is_multiplexed {
+            self.data_address_set(access.place(address));
+        }
+        // "for NOR access, they are held high, and, for PSRAM (CRAM) access,
+        // they are held low"
+        if access.has_lanes && access.value.is_none() {
+            pins.nbl.iter().take(access.width).for_each(|&driver| self.set(driver, false));
+        }
+        for driver in [pins.ne[access.bank], pins.nl] {
+            self.set(driver, false);
+        }
+        self.set(pins.nwe, access.value.is_none());
+    }
+
+    /// Make the part of `access` from `address` on that one burst can have, and
+    /// return where the next one starts. The bytes of a read go to `read`, and
+    /// to the bus with the last.
+    async fn burst(&mut self, access: &Access, burst: Burst, address: u32, read: &mut u32) -> u32 {
+        let is_running = self.clock_fall().await;
+        let (pins, cx) = (self.drivers, self.cx);
+        let (began, end) = (cx.now(), access.addr + access.bytes as u32);
+        let is_write = access.value.is_some();
+        self.burst_begin(access, burst, address);
+        let mut next = address;
+        // The edge that had the last data.
+        let mut last = None;
+        let mut is_ready = true;
+        for edge in 0.. {
+            cx.until(began + edge * burst.period + low(burst.period)).await;
+            let was_ready = is_ready;
+            if edge + 1 >= burst.first
+                && let Some(active) = burst.wait
+            {
+                is_ready = self.wait_read(WAIT_SETUP[usize::from(is_write)]) != Some(active);
+            }
+            let has_data = if burst.is_early { was_ready } else { is_ready };
+            if last.is_none() && edge >= burst.first && has_data {
+                if !is_write {
+                    *read |= self.data_read(access.lanes(next), CLOCK_SETUP);
+                }
+                next += access.width as u32;
+                if next >= end || self.is_counted_out(access) {
+                    last = Some(edge);
+                }
+                if next >= end && !is_write {
+                    self.answer(access, *read).await;
+                }
+            }
+            if !is_running {
+                self.set(pins.clk, true);
+            }
+            cx.until(began + (edge + 1) * burst.period).await;
+            if !is_running {
+                self.set(pins.clk, false);
+            }
+            if edge == 0 {
+                self.set(pins.nl, true);
+            }
+            if edge == 1 {
+                self.data_release();
+                self.set(pins.noe, is_write);
+            }
+            let dummies = if is_write { 0 } else { DUMMIES };
+            if last.is_some_and(|last| edge == last + dummies) {
+                break;
+            }
+            // The data of the next edge, if that takes any.
+            let is_next = edge + 1 == burst.first || edge >= burst.first && is_ready;
+            if let Some(value) = access.value
+                && last.is_none()
+                && (edge == 0 || is_next)
+            {
+                let lanes = access.lanes(next);
+                if access.has_lanes {
+                    for (driver, lane) in pins.nbl.into_iter().zip(lanes) {
+                        self.set(driver, lane.is_none());
+                    }
+                }
+                if is_next {
+                    self.data_drive(value, lanes, access.width);
+                }
+            }
+        }
+        for driver in [pins.noe, pins.nwe] {
+            self.set(driver, true);
+        }
+        self.data_release();
+        self.deselect(access);
+        next
+    }
+
+    /// Sample NWAIT as FMC_CLK rises.
+    fn wait_read(&self, setup: Time) -> Option<bool> {
+        let nwait = self.cx.regs(|regs| regs.nwait);
+        self.sample(nwait, setup, "FMC_NWAIT")
+    }
+
+    /// Drive D0 to D15 with the address in the memory.
+    fn data_address_set(&self, place: u32) {
+        for (bit, &driver) in self.drivers.data.iter().enumerate() {
+            self.set(driver, place >> bit & 1 != 0);
+        }
     }
 
     /// Drive A0 to A25 with `place`, the address in the memory.
@@ -272,9 +514,9 @@ impl<'a> Bus<'a> {
     /// Pass the data phase, which NWAIT may extend: "WAIT can be detected 4
     /// HCLK cycles before the end of the memory transaction", and that ends 4
     /// cycles after it, of which the last are the data hold phase (figure 135).
-    async fn data_pass(&self, access: &Access) {
-        let Phases { data, data_hold, .. } = access.phases;
-        let Some(active) = access.wait else { return self.pass(data).await };
+    async fn data_pass(&self, manner: Asynchronous) {
+        let Phases { data, data_hold, .. } = manner.phases;
+        let Some(active) = manner.wait else { return self.pass(data).await };
         self.pass(data + data_hold - WAIT).await;
         let nwait = self.cx.regs(|regs| regs.nwait);
         loop {
@@ -294,26 +536,34 @@ impl<'a> Bus<'a> {
         self.pass(WAIT - data_hold).await;
     }
 
-    /// Read the bytes `lanes`, each at its place in the access.
-    fn data_read(&self, lanes: [Option<usize>; 2]) -> u32 {
+    /// Read the bytes `lanes`, each at its place in the access. They have to be
+    /// there for `setup`.
+    fn data_read(&self, lanes: [Option<usize>; 2], setup: Time) -> u32 {
         let inputs = self.cx.regs(|regs| regs.data_in);
-        let now = self.cx.access(|_, bus| bus.moment());
         let mut value = 0;
         for (bit, net) in inputs.into_iter().enumerate() {
             let Some(index) = lanes[bit / 8] else { continue };
-            let level = self.cx.level(net);
-            let finding = self.cx.nets(|nets, _| {
-                let change = nets.changes_in(net, ..=now).next_back();
-                let is_late = change.is_some_and(|change| change.time + SETUP > now);
-                Finding::unclear_input(level, net, now, BY)
-                    .or_else(|| is_late.then(|| Finding::setup_time(net, now, BY)))
-            });
-            if let Some(finding) = finding {
-                self.cx.report(finding);
-            }
-            value |= u32::from(level.bit() == Some(true)) << (8 * index + bit % 8);
+            let is_high = self.sample(net, setup, BY) == Some(true);
+            value |= u32::from(is_high) << (8 * index + bit % 8);
         }
         value
+    }
+
+    /// Sample an input, and report a level that is unclear or that came less
+    /// than `setup` before.
+    fn sample(&self, net: NetId, setup: Time, by: &'static str) -> Option<bool> {
+        let now = self.cx.access(|_, bus| bus.moment());
+        let level = self.cx.level(net);
+        let finding = self.cx.nets(|nets, _| {
+            let change = nets.changes_in(net, ..=now).next_back();
+            let is_late = change.is_some_and(|change| change.time + setup > now);
+            Finding::unclear_input(level, net, now, by)
+                .or_else(|| is_late.then(|| Finding::setup_time(net, now, by)))
+        });
+        if let Some(finding) = finding {
+            self.cx.report(finding);
+        }
+        level.bit()
     }
 
     /// Give the bus what `access` has read. DCACHE1 has what the core reads.

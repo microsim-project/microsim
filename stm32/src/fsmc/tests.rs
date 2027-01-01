@@ -17,6 +17,7 @@ use crate::stm32u585::{Config, Param, Standalone, device};
 mod control;
 mod fifo;
 mod memories;
+mod synchronous;
 mod waves;
 
 /// RM0456 rev 7 table 6.
@@ -52,6 +53,7 @@ const NOE: &str = "PD4";
 const NWE: &str = "PD5";
 const NWAIT: &str = "PD6";
 const NL: &str = "PB7";
+const CLK: &str = "PD3";
 
 /// A period of HCLK.
 const CYCLE: Time = Time::from_ns(250);
@@ -171,7 +173,7 @@ fn board(config: Config) -> Bench {
     let mut b = Bench { mcu, data, nwait, answer: None, seen: 0 };
     b.or(AHB2ENR1, 0b111_1111).or(AHB3ENR, PWREN).or(AHB2ENR2, FSMCEN).or(PWR_SVMCR, IO2SV);
     let pads = ADDRESS.into_iter().chain(DATA).chain(NE).chain(NBL);
-    for pad in pads.chain([NOE, NWE, NWAIT, NL]) {
+    for pad in pads.chain([NOE, NWE, NWAIT, NL, CLK]) {
         b.pin_start(pad);
     }
     b.pass(CYCLE);

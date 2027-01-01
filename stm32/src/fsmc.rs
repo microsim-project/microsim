@@ -6,11 +6,17 @@
 //! on the pins. The 256 Mbytes from 0x6000_0000 are four banks of 64 Mbytes,
 //! each with a chip select, a type of memory, a width and times of its own.
 //!
-//! The model has the asynchronous modes: 1, 2, A, B, C, D and the multiplexed
-//! one. An access has the phases of figures 121 to 133. Changes of the outputs
-//! are at the edges of HCLK, without the few nanoseconds of tables 128 to 135
-//! of DS13086 rev 10. Data that changes in the 15 ns before NOE rises, which is
+//! The model has the asynchronous modes, 1, 2, A, B, C, D and the multiplexed
+//! one, and the synchronous ones, multiplexed and not. An asynchronous access
+//! has the phases of figures 121 to 133. Changes of the outputs are at the
+//! edges of HCLK, without the few nanoseconds of tables 128 to 139 of DS13086
+//! rev 10. Data that changes in the 15 ns before NOE rises, which is
 //! tsu(Data_NOE) there, is a finding.
+//!
+//! A synchronous access is as in figures 59 and 60 of DS13086. Data and NWAIT
+//! that change right before FMC_CLK rises, within tsu(DV-CLKH) and
+//! tsu(NWAIT-CLKH), are a finding. The hold times after it are not checked, nor
+//! the 80 MHz that FMC_CLK has at most.
 //!
 //! An access that is wider than the memory is split. A write goes into a FIFO
 //! of 16 entries, unless WFDIS is set, and a read waits until that is empty.
@@ -32,14 +38,27 @@
 //!   nothing is in its way, and a read is answered as its data is read.
 //! - Between accesses NE, NOE, NWE, NL and NBL are high, D is at high
 //!   impedance, and A keeps the last address.
+//! - Figures 59 and 60 of DS13086 take the first data at the third edge of
+//!   FMC_CLK after the one that has the address, for a DATLAT of 0. Figures 136
+//!   and 137 of the manual have it one later. The model goes by the datasheet,
+//!   which fits "the number of memory clock cycles (+2) to issue to the memory
+//!   before reading/writing the first data".
+//! - With an odd count of cycles in a period of FMC_CLK, its low phase is the
+//!   longer one.
+//! - CSCOUNT counts cycles of HCLK, as the description of FMC_PCSCNTR has it.
+//!   Section 27.6.4 has cycles of FMC_CLK "for synchronous accesses". NE rises
+//!   after the word with which the count is over, or before the next one. A
+//!   word that takes longer by itself is not cut short.
+//! - Each access of the bus is one of its own to the memory, also the beats of
+//!   a burst of the GPDMA. It is aligned, so none crosses a page, and CPSIZE
+//!   has nothing to split.
 //! - In the multiplexed mode A0 to A15 are at a level nobody knows, and so is
 //!   the half of D that a byte write leaves out.
 // TODO: measure these on hardware.
 //!
 //! Not modelled, and a fault:
 //!
-//! - the synchronous modes (BURSTEN, CBURSTRW), and FMC_CLK (CCLKEN)
-//! - the chip select counter (FMC_PCSCNTR)
+//! - FMC_CLK at the frequency of HCLK (CLKDIV at 0)
 //! - the NAND flash controller
 //! - accesses to the registers that are narrower than a word.
 //!
@@ -47,7 +66,12 @@
 //! the type of the memory, a phase with a reserved length, and a byte write to
 //! a NOR flash of 16 bits. Table 222 has that as not allowed, while section
 //! 27.4.1 says that "Write transactions and Read transactions are allowed". So
-//! is changing the settings of a bank before its writes are through.
+//! is changing the settings of a bank before its writes are through, and what
+//! tables 239 to 242 do not have for a synchronous access, such as EXTMOD.
+//!
+//! Of the errata in ES0499 rev 12, a synchronous read has the two dummy cycles
+//! of section 2.5.1, and a write that section 2.5.3 is about is a finding on
+//! revision X.
 //!
 //! Section 27.2 has firmware clear FMCEN before it changes more than MBKEN,
 //! FMCEN and WREN. The model takes the changes without it too, as ST's
@@ -55,10 +79,10 @@
 
 use std::collections::VecDeque;
 
-use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim::net::{DriverId, Electrical, NetId};
+use microsim_core::{Finding, PeripheralFault};
 
 use crate::gate::{Gate, Hold};
 use crate::{
@@ -68,7 +92,7 @@ use crate::{
 
 mod access;
 
-use access::{Access, Mode, behaviour};
+use access::{Access, Asynchronous, Burst, Manner, Mode, behaviour};
 
 /// The electrical characteristics of the drivers on nets inside the chip.
 const INTERNAL: Electrical = Electrical::PLACEHOLDER;
@@ -127,11 +151,19 @@ pub const ADDSET: u32 = 0xF;
 pub const ADDHLD: u32 = 0xF << 4;
 pub const DATAST: u32 = 0xFF << 8;
 pub const BUSTURN: u32 = 0xF << 16;
+pub const CLKDIV: u32 = 0xF << 20;
+pub const DATLAT: u32 = 0xF << 24;
 pub const ACCMOD: u32 = 0b11 << 28;
 pub const DATAHLD: u32 = 0b11 << 30;
 /// "Reserved, must be kept at reset value" in FMC_BWTRx, where that is 1.
 /// FMC_BTRx has DATLAT and CLKDIV there, for the synchronous modes.
 const BWTR_RESERVED: u32 = 0xFF << 20;
+
+// FMC_PCSCNTR.
+pub const CSCOUNT: u32 = 0xFFFF;
+/// CNTB1EN. Those of the next banks follow.
+pub const CNTB1EN: u32 = 1 << 16;
+const PCSCNTR: u32 = CSCOUNT | 0xF << 16;
 
 // The values of MTYP.
 pub const SRAM: u32 = 0;
@@ -206,6 +238,7 @@ pub const SIGNALS: &[(&str, Direction)] = &[
     ("NL", Direction::Out),
     ("NBL0", Direction::Out),
     ("NBL1", Direction::Out),
+    ("CLK", Direction::Out),
     ("NWAIT", Direction::In),
 ];
 
@@ -248,6 +281,7 @@ pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Contex
         noe: driver("NOE"),
         nwe: driver("NWE"),
         nl: driver("NL"),
+        clk: driver("CLK"),
     };
     let mut input = |signal: &str| cx.signal(&format!("{name}_{}", input_signal(signal)));
     let data_in = std::array::from_fn(|bit| input(&format!("D{bit}")));
@@ -262,10 +296,13 @@ pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Contex
         bcr: BCR_RESET,
         btr: [TIMES_RESET; 4],
         bwtr: [TIMES_RESET; 4],
+        pcscntr: 0,
+        clock: None,
         fifo: VecDeque::new(),
         waiting: None,
         is_busy: false,
         drops_byte_bursts: cx.is_revision(&["W", "U"]),
+        places: cx.is_revision(&["X"]).then(Places::default),
     };
     let last = description.base + description.size - 1;
     let id = cx.builder.peripheral(name, description.base, last, Async::new(regs, behaviour));
@@ -283,6 +320,40 @@ struct Drivers {
     noe: DriverId,
     nwe: DriverId,
     nl: DriverId,
+    clk: DriverId,
+}
+
+/// FMC_CLK while it runs by itself.
+#[derive(Clone, Copy, Debug)]
+struct Clock {
+    /// A cycle in which it falls, and its period in cycles.
+    falls: u64,
+    period: u64,
+}
+
+/// What was last written to each place of the FIFO, for ES0499 rev 12 section
+/// 2.5.3.
+#[derive(Clone, Debug, Default)]
+struct Places {
+    next: usize,
+    /// The first of several writes to consecutive addresses.
+    starts: [bool; FIFO],
+    /// The end of the last write, if that was not a byte of the sequence.
+    end: Option<u32>,
+}
+
+impl Places {
+    /// Note a write. Returns whether it is a byte at the place of the first
+    /// write of a burst.
+    fn note(&mut self, addr: u32, bytes: usize) -> bool {
+        let place = self.next;
+        if self.end == Some(addr) {
+            self.starts[(place + FIFO - 1) % FIFO] = true;
+        }
+        self.next = (place + 1) % FIFO;
+        self.end = Some(addr + bytes as u32);
+        std::mem::take(&mut self.starts[place]) && bytes == 1
+    }
 }
 
 /// An access that the bus waits for.
@@ -309,6 +380,9 @@ pub struct Regs {
     bcr: [u32; 4],
     btr: [u32; 4],
     bwtr: [u32; 4],
+    pcscntr: u32,
+    /// FMC_CLK, as CCLKEN has it run.
+    clock: Option<Clock>,
     /// The writes that are not through yet. The first one is under way.
     fifo: VecDeque<Access>,
     waiting: Option<Waiting>,
@@ -316,6 +390,8 @@ pub struct Regs {
     is_busy: bool,
     /// ES0499 rev 12 section 2.5.4, which has revisions W and U.
     drops_byte_bursts: bool,
+    /// Revision X has section 2.5.3.
+    places: Option<Places>,
 }
 
 fn refused<T>(what: &'static str) -> Result<T, PeripheralFault> {
@@ -382,19 +458,33 @@ impl Regs {
         // Those that only BCR1 has are for all the banks.
         let (Register::Control(bank) | Register::Times(bank) | Register::WriteTimes(bank)) =
             register;
-        let is_common = register == Register::Control(0) && changed & (FMCEN | WFDIS) != 0;
+        let is_common = match register {
+            Register::Control(0) => changed & (FMCEN | WFDIS | CCLKEN) != 0,
+            Register::Times(0) => self.bcr[0] & CCLKEN != 0,
+            _ => false,
+        };
         if self.fifo.iter().any(|access| access.bank == bank || is_common) {
             return undefined("a change of the settings of a bank of the FSMC during an access");
         }
-        if register == Register::Control(0) && value & CCLKEN != 0 {
-            return refused("the continuous FMC_CLK (FMC_BCR1 CCLKEN)");
-        }
         *self.register(register) = value;
+        if self.period() == Some(1) {
+            return refused(UNDIVIDED);
+        }
         let psram = std::array::from_fn(|bank| {
             self.drops_byte_bursts && field(self.bcr[bank], MTYP) == PSRAM
         });
         cx.shared_mut::<Shared>().u5.fsmc_drops_byte_bursts = psram;
         Ok(())
+    }
+
+    /// The period of FMC_CLK in cycles, if it runs all the time: "Bank 1 must
+    /// be configured in Synchronous mode to generate the FMC_CLK continuous
+    /// clock".
+    fn period(&self) -> Option<u64> {
+        let bcr = self.bcr[0];
+        let is_running =
+            bcr & (FMCEN | CCLKEN) == FMCEN | CCLKEN && bcr & (BURSTEN | CBURSTRW) != 0;
+        is_running.then(|| u64::from(field(self.btr[0], CLKDIV)) + 1)
     }
 
     /// Check an access to one of the banks, and find out how to make it.
@@ -420,9 +510,6 @@ impl Regs {
         if is_refused {
             return Err(PeripheralFault::BadDataAddress { addr });
         }
-        if bcr & if is_write { CBURSTRW } else { BURSTEN } != 0 {
-            return refused("the synchronous mode of the FSMC (FMC_BCRx BURSTEN, CBURSTRW)");
-        }
         let width = match field(bcr, MWID) {
             0 => 1,
             1 => 2,
@@ -431,9 +518,20 @@ impl Regs {
         if is_nor && is_write && bytes < width {
             return undefined("a byte write to a NOR flash of 16 bits");
         }
+        let is_synchronous = bcr & if is_write { CBURSTRW } else { BURSTEN } != 0;
         let times = if is_write && bcr & EXTMOD != 0 { self.bwtr[bank] } else { self.btr[bank] };
-        let mode = mode(bcr, times)?;
-        let phases = phases(bcr, times, mode, is_write)?;
+        let manner = if is_synchronous {
+            Manner::Synchronous(self.burst(bcr, times, is_write)?)
+        } else {
+            let mode = mode(bcr, times)?;
+            Manner::Asynchronous(Asynchronous {
+                mode,
+                phases: phases(bcr, times, mode, is_write)?,
+                wait: (bcr & ASYNCWAIT != 0).then_some(bcr & WAITPOL != 0),
+            })
+        };
+        let is_counted = self.pcscntr & CNTB1EN << bank != 0;
+        let count = u64::from(self.pcscntr & CSCOUNT);
         Ok(Access {
             addr,
             bytes,
@@ -441,10 +539,51 @@ impl Regs {
             by_core: !cx.outside(),
             bank,
             width,
-            mode,
-            phases,
+            manner,
+            turn: u64::from(field(times, BUSTURN)) + 1,
+            count: (is_counted && count != 0).then_some(count),
             has_lanes: !is_nor,
-            wait: (bcr & ASYNCWAIT != 0).then_some(bcr & WAITPOL != 0),
+            is_suspect: false,
+        })
+    }
+
+    /// How a synchronous access goes: section 27.6.5, and tables 239 to 242.
+    fn burst(&self, bcr: u32, times: u32, is_write: bool) -> Result<Burst, PeripheralFault> {
+        let kind = field(bcr, MTYP);
+        if !(kind == PSRAM || kind == NOR && !is_write) {
+            return undefined("a synchronous access of the FSMC to that type of memory");
+        }
+        if bcr & (EXTMOD | ASYNCWAIT) != 0 || field(times, ACCMOD) != 0 {
+            return undefined("a synchronous access of the FSMC with EXTMOD, ASYNCWAIT or ACCMOD");
+        }
+        let is_multiplexed = bcr & MUXEN != 0;
+        if is_multiplexed && field(bcr, MWID) == 0 {
+            return undefined("a memory of 8 bits with FMC_BCRx's MUXEN");
+        }
+        if is_write && bcr & WAITEN != 0 && bcr & WAITCFG != 0 {
+            // "The memory must issue NWAIT signal one cycle in advance,
+            // accordingly WAITCFG must be programmed to 0."
+            return undefined("a synchronous write of the FSMC with WAITCFG");
+        }
+        if field(bcr, CPSIZE) > 4 {
+            return undefined("a reserved CPSIZE in FMC_BCRx");
+        }
+        let period = match (self.bcr[0] & CCLKEN != 0, self.period()) {
+            (false, _) => u64::from(field(times, CLKDIV)) + 1,
+            (true, Some(period)) => period,
+            (true, None) => {
+                return undefined("a synchronous access with CCLKEN and bank 1 asynchronous");
+            }
+        };
+        if period == 1 {
+            return refused(UNDIVIDED);
+        }
+        Ok(Burst {
+            period,
+            first: u64::from(field(times, DATLAT)) + 3,
+            wait: (bcr & WAITEN != 0).then_some(bcr & WAITPOL != 0),
+            is_early: bcr & WAITCFG == 0,
+            is_multiplexed,
         })
     }
 
@@ -457,12 +596,21 @@ impl Regs {
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
         let bytes = size.bytes() as usize;
-        let access = self.access(addr, bytes, value, cx)?;
+        let mut access = self.access(addr, bytes, value, cx)?;
         let Some(value) = value else {
             cx.defer()?;
             self.waiting = Some(Waiting::Read(access));
             return Ok(());
         };
+        if self.bcr[0] & WFDIS == 0
+            && let Some(places) = &mut self.places
+        {
+            access.is_suspect = places.note(addr, bytes) && access.is_synchronous();
+            if self.is_busy && self.fifo.front().is_some_and(|access| access.is_suspect) {
+                let by = "a write while the FSMC sends a byte to a synchronous PSRAM (ES0499 rev 12 section 2.5.3)";
+                cx.report(Finding::erratum(cx.time(), by));
+            }
+        }
         if self.fifo.len() == FIFO {
             cx.defer()?;
             self.waiting = Some(Waiting::Write(access));
@@ -551,8 +699,6 @@ struct Phases {
     address_hold: u64,
     data: u64,
     data_hold: u64,
-    /// NE stays high for that long after the access.
-    turn: u64,
     /// NE is high for that long between the parts of an access too.
     splits: bool,
 }
@@ -585,7 +731,6 @@ fn phases(bcr: u32, times: u32, mode: Mode, is_write: bool) -> Result<Phases, Pe
         address_hold: if has_hold { time(ADDHLD) } else { 0 },
         data: time(DATAST),
         data_hold: time(DATAHLD) + u64::from(is_write),
-        turn: time(BUSTURN) + 1,
         // Sections 27.4 and 27.4.1.
         splits: time(BUSTURN) != 0 || mode == Mode::D,
     })
@@ -605,7 +750,7 @@ impl MemoryMapped for Regs {
         }
         match Register::at(offset) {
             Some(register) => Ok(*self.register(register)),
-            None if offset == reg::PCSCNTR => Ok(0),
+            None if offset == reg::PCSCNTR => Ok(self.pcscntr),
             None => Err(self.names.no_model(offset)),
         }
     }
@@ -629,15 +774,22 @@ impl MemoryMapped for Regs {
         }
         match Register::at(offset) {
             Some(register) => self.register_write(register, value, cx),
-            None if offset == reg::PCSCNTR && value == 0 => Ok(()),
+            None if offset == reg::PCSCNTR && value & !PCSCNTR != 0 => {
+                refused("changing a reserved bit in a register of the FSMC")
+            }
+            None if offset == reg::PCSCNTR && !self.fifo.is_empty() => {
+                undefined("a change of FMC_PCSCNTR during an access")
+            }
             None if offset == reg::PCSCNTR => {
-                refused("the chip select counter of the FSMC (FMC_PCSCNTR)")
+                self.pcscntr = value;
+                Ok(())
             }
             None => Err(self.names.no_model(offset)),
         }
     }
 }
 
+const UNDIVIDED: &str = "an FMC_CLK at the frequency of HCLK (FMC_BTRx CLKDIV at 0)";
 const NARROW: &str = "a byte or halfword access to a register of the FSMC";
 
 impl Registers for Regs {
