@@ -262,7 +262,8 @@ fn a_single_error_is_corrected_and_a_double_one_detected() {
             // Writing 1 clears a flag.
             set(&mut mcu, registers + ICR, flags ^ 0b11);
             assert_eq!(get(&mut mcu, registers + ISR), flags);
-            set(&mut mcu, registers + ICR, flags);
+            // With SRAMBUSY, as ST's `HAL_RAMCFG_Init` writes it.
+            set(&mut mcu, registers + ICR, flags | 1 << 8);
             assert_eq!(get(&mut mcu, registers + ISR), 0);
         }
     }

@@ -37,6 +37,9 @@ What changes for users of `microsim-stm32`.
   STM32U585, and for the STM32U575 as for the STM32U535. Both have USART2, COMP2
   with the window comparator, OPAMP2, SAI2, SDMMC2, OCTOSPI2, the ports F and I
   and four more filters in MDF1. UCPD1 is a fault.
+- STM32U5: PWR_WUCR2 takes the bits of WUSELx that ST's
+  `HAL_PWR_EnableWakeUpPin` writes to it besides the polarity, and RAMCFG_MxICR
+  the SRAMBUSY of `HAL_RAMCFG_Init`, which were a fault.
 - STM32U575 and STM32U585: the OTG_FS has a model as a device, in `otg_fs`, with
   all endpoints, suspend and wakeup, the sessions of VBUS, and its SOF as a
   trigger of TIM2. The host mode is a fault.

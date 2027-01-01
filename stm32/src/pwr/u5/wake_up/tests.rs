@@ -181,7 +181,7 @@ fn a_reserved_bit_of_the_wake_up_and_pull_registers_is_refused() {
     let pulls = "setting a reserved bit of PWR_PUCRx or PWR_PDCRx";
     for (offset, bit, what) in [
         (reg::WUCR1, 8, "setting a reserved bit of PWR_WUCR1"),
-        (reg::WUCR2, 8, "setting a reserved bit of PWR_WUCR2"),
+        (reg::WUCR2, 24, "setting a reserved bit of PWR_WUCR2"),
         (reg::WUCR3, 16, "setting a reserved bit of PWR_WUCR3"),
         (reg::WUSCR, 8, "setting a reserved bit of PWR_WUSCR"),
         (reg::APCR, 1, "setting a reserved bit of PWR_APCR"),
@@ -192,6 +192,17 @@ fn a_reserved_bit_of_the_wake_up_and_pull_registers_is_refused() {
         (reg::PUCRA + 0x38, 2, pulls),
     ] {
         assert_eq!(write(&mut mcu, offset, 1 << bit), refusal("PWR", what), "{offset:#x}");
+    }
+}
+
+/// ST's `HAL_PWR_EnableWakeUpPin` writes `pin >> 8` to PWR_WUCR2, which for
+/// WKUP2 on PC13 has WUSEL2 at bit 10, and on an active low pin WUPP2 too.
+#[test]
+fn pwr_wucr2_takes_what_the_hal_writes_besides_the_polarity() {
+    let mut mcu = chip();
+    for low in [0, 0b10] {
+        put(&mut mcu, reg::WUCR2, 1 << 10 | low);
+        assert_eq!(read(&mut mcu, reg::WUCR2), low);
     }
 }
 

@@ -447,7 +447,8 @@ impl MemoryMapped for Ramcfg {
             // PxWP are too.
             WPR1 => self.protected |= u64::from(value),
             WPR2 => self.protected |= u64::from(value) << 32,
-            ICR if value & !(DED | SEDC) != 0 => {
+            // ST's `HAL_RAMCFG_Init` writes all flags of RAMCFG_MxISR to it.
+            ICR if value & !(DED | SEDC | SRAMBUSY) != 0 => {
                 return refused("setting a reserved bit of RAMCFG_MxICR");
             }
             ICR => {

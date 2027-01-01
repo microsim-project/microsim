@@ -138,10 +138,14 @@ impl WakeUp {
     }
 
     /// Take a new PWR_WUCR2.
+    ///
+    /// ST's `HAL_PWR_EnableWakeUpPin` writes WUSELx to it too, from bit 8 on,
+    /// where its bits are reserved.
     pub fn low_write(&mut self, value: u32) -> Result<(), PeripheralFault> {
-        if value & !WKUP != 0 {
+        if value & !(WKUP | WUSEL << 8) != 0 {
             return refused("setting a reserved bit of PWR_WUCR2");
         }
+        let value = value & WKUP;
         if (value ^ self.low) & self.enabled != 0 {
             return refused("another polarity for a wake-up event that is enabled (PWR_WUCR2)");
         }
