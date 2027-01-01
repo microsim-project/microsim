@@ -30,6 +30,8 @@ const SERIAL: &[u8] = include_bytes!("firmware/pico2-serial.elf");
 const SERIAL_ARM: &[u8] = include_bytes!("firmware/pico2-serial-arm.elf");
 const SENSORS: &[u8] = include_bytes!("firmware/pico2-sensors.elf");
 const SENSORS_ARM: &[u8] = include_bytes!("firmware/pico2-sensors-arm.elf");
+const CORES: &[u8] = include_bytes!("firmware/pico2-cores.elf");
+const CORES_ARM: &[u8] = include_bytes!("firmware/pico2-cores-arm.elf");
 const DOUBLE_ARM: &[u8] = include_bytes!("firmware/pico2-double-arm.elf");
 
 const FLASH: u32 = 0x1000_0000;
@@ -205,12 +207,57 @@ fn assert_uses_the_sensors(mut mcu: Standalone) {
     assert_eq!(latched, PORT);
 }
 
+/// What `mcu` prints on UART0 at 115200 baud within `ms` milliseconds, which is
+/// as long as `expected`.
+fn assert_prints(mut mcu: Standalone, expected: &str, ms: u64) {
+    let (rails, [tx, rx]) = (mcu.rails, ["GPIO0", "GPIO1"].map(|pin| mcu.pad(pin).unwrap()));
+    let mut port = {
+        let mut adapter = mcu.sim.component_build("adapter", None).on(rails);
+        SerialPort::new(&mut adapter, rx, tx, 115_200)
+    };
+    let length = expected.len();
+    let mut bench = mcu.sim.component_build("bench", None).on(rails);
+    let session = bench.spawn(|_| async move { port.bytes_receive(length).await });
+    run(&mut mcu, ms).unwrap();
+    let printed = mcu.sim.result_take(&session).expect("the program printed its results");
+    assert_eq!(String::from_utf8(printed).unwrap(), expected);
+}
+
+/// The program of `firmware/sdk2350/cores.c` launches core 1 through the boot
+/// ROM of the revision, which has it "Wait for core 0 to provide an entry point
+/// through Secure SIO FIFO" (section 5.2.2). The two then count together, with
+/// atomic instructions and under a spin lock, ring a doorbell and wait for the
+/// platform timer, and core 0 resets core 1 and launches it again.
+fn assert_runs_both_cores(rom: &[u8]) {
+    let expected = "1000000\r\n1002001\r\n1004004\r\ncounted 2000 2000\r\n\
+                    doorbell of core 1\r\ndoorbell of core 1\r\nwaited 1 1\r\n\
+                    core 1 has 42\r\ncore 0 is done\r\n";
+    assert_prints(board(rom, &image(CORES, EM_RISCV)), expected, 60);
+    let arm = board_with(rom, Architecture::Arm, &image(CORES_ARM, EM_ARM));
+    assert_prints(arm, expected, 60);
+}
+
+#[test]
+fn a_program_with_the_pico_sdk_runs_both_cores_of_an_a2() {
+    assert_runs_both_cores(A2);
+}
+
+#[test]
+fn a_program_with_the_pico_sdk_runs_both_cores_of_an_a3() {
+    assert_runs_both_cores(A3);
+}
+
+#[test]
+fn a_program_with_the_pico_sdk_runs_both_cores_of_an_a4() {
+    assert_runs_both_cores(A4);
+}
+
 /// The program of `firmware/sdk2350/double.c` computes with doubles, which the
 /// SDK's pico_double has the DCP do on the Cortex-M33. "All operations are
 /// correctly rounded" in round-to-nearest, as they are here.
 #[test]
 fn a_program_with_the_pico_sdk_computes_with_doubles() {
-    let mut mcu = board_with(A4, Architecture::Arm, &image(DOUBLE_ARM, EM_ARM));
+    let mcu = board_with(A4, Architecture::Arm, &image(DOUBLE_ARM, EM_ARM));
     let (x, y) = (1234.5678_f64, -0.009_876_543_21_f64);
     let results = [
         ("add", x + y),
@@ -223,15 +270,5 @@ fn a_program_with_the_pico_sdk_computes_with_doubles() {
     ];
     let lines = results.map(|(name, value)| format!("{name} {:016x}\r\n", value.to_bits()));
     let expected = format!("{}less 0\r\ndone 1234.568\r\n", lines.concat());
-    let (rails, [tx, rx]) = (mcu.rails, ["GPIO0", "GPIO1"].map(|pin| mcu.pad(pin).unwrap()));
-    let mut port = {
-        let mut adapter = mcu.sim.component_build("adapter", None).on(rails);
-        SerialPort::new(&mut adapter, rx, tx, 115_200)
-    };
-    let length = expected.len();
-    let mut bench = mcu.sim.component_build("bench", None).on(rails);
-    let session = bench.spawn(|_| async move { port.bytes_receive(length).await });
-    run(&mut mcu, 60).unwrap();
-    let printed = mcu.sim.result_take(&session).expect("the program printed its results");
-    assert_eq!(String::from_utf8(printed).unwrap(), expected);
+    assert_prints(mcu, &expected, 60);
 }
