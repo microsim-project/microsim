@@ -7,6 +7,10 @@
 //! waits for the next, or is the one that a command with WAIT_TRIG waits for.
 //! One with a higher priority interrupts a sequence where TPRICTRL says.
 //!
+//! A trigger with RSYNC has no sequence. It aborts the one of the trigger that
+//! its TCMD names, and clears the FIFOs of that (section 38.7.5.2), here at
+//! once. The manual has it happen "after some synchronization delay".
+//!
 //! A result is the nearest one to the voltage over VREFH, of which 0x10000 is
 //! the whole. An average is rounded down. VDDA and VREFP are one net here, the
 //! chip's supply.
@@ -45,21 +49,28 @@
 //!
 //! # What is a fault
 //!
-//! The temperature sensor, resynchronizing triggers (RSYNC), the triggers of
-//! the SCTimer, the core's events and the pattern match, a
-//! software trigger within 3 clocks of ADCEN, changing what controls a
-//! conversion under way, and a conversion without the 1 V reference
-//! (PDEN_AUXBIAS and VREF1VENABLE), which the manual says "must be" on.
+//! The temperature sensor, the triggers of the core's events and the pattern
+//! match, a software trigger within 3 clocks of ADCEN, changing what controls a
+//! conversion under way, and a resynchronization with TRES, which restarts the
+//! sequence (erratum ADC.1). Those of the SCTimer can be enabled, but never
+//! come, as an access to it is a fault.
+//!
+//! A conversion without the 1 V reference (PDEN_AUXBIAS and VREF1VENABLE),
+//! which the manual says "must be" on, is a finding, and gives what it would
+//! with it.
 // TODO: measure on hardware: how long a conversion takes for either MODE, how
 // long the calibrations take and what GAIN_CAL is, the rounding of an average,
 // what becomes of a trigger that comes again while its sequence runs, whether
-// CAL_REQ clears the RDY bits of GCRn, how many bus clocks ADC.2 has, and
-// whether section 38.7.1.1 is needed, by which PWREN has to be 0 until the ADC
-// is enabled, where table 720 has CFG ignore writes from then on.
+// CAL_REQ clears the RDY bits of GCRn, how many bus clocks ADC.2 has, whether a
+// resynchronization sets TEXC_INT, which it does not here, how long it takes,
+// what a conversion gives without the 1 V reference, and whether section
+// 38.7.1.1 is needed, by which PWREN has to be 0 until the ADC is enabled,
+// where table 720 has CFG ignore writes from then on.
 
 use std::array::from_fn;
 use std::collections::VecDeque;
 use std::future::poll_fn;
+use std::ops::RangeInclusive;
 use std::pin::{Pin, pin};
 use std::task::Poll;
 
@@ -202,7 +213,7 @@ const TPRI_AT: u32 = 8;
 const RSYNC: u32 = 1 << 15;
 const TDLY_AT: u32 = 16;
 const TCMD_AT: u32 = 24;
-const TCTRL_BITS: u32 = 0x0F0F_0F07;
+const TCTRL_BITS: u32 = 0x0F0F_8F07;
 /// FCTRLn (table 726).
 const FCOUNT: u32 = 0x1F;
 const FWMARK_AT: u32 = 16;
@@ -232,6 +243,8 @@ const CMDH_BITS: u32 = 0x0F0F_7784;
 const VALID: u32 = 1 << 31;
 
 const TRIGGERS: usize = 16;
+/// The triggers of the SCTimer (table 738).
+const SCTIMER: RangeInclusive<usize> = 2..=4;
 const COMMANDS: usize = 15;
 const COMPARES: usize = 4;
 const FIFO_SIZE: usize = 16;
@@ -278,6 +291,8 @@ enum End {
     Complete,
     /// A trigger with a higher priority came.
     Interrupted,
+    /// A trigger with RSYNC came for it.
+    Resynchronized,
     /// A FIFO had no room for a result.
     Overflow,
 }
@@ -349,6 +364,10 @@ struct State {
     active: Option<(usize, usize)>,
     /// The sequence waits for its trigger to come again.
     is_waiting: bool,
+    /// The sequence has begun its last conversion.
+    is_last: bool,
+    /// A trigger with RSYNC has come for the sequence.
+    is_resynchronized: bool,
     is_calibrating: bool,
     /// The clock at which the analog circuits have powered up, if they are on.
     ready_at: Option<u64>,
@@ -379,6 +398,8 @@ impl State {
             pending: 0,
             active: None,
             is_waiting: false,
+            is_last: false,
+            is_resynchronized: false,
             is_calibrating: false,
             ready_at: None,
             enabled_at: 0,
@@ -434,6 +455,16 @@ impl State {
             && self.cfg & TPRICTRL <= at
             && matches!(next, Some(Next::Trigger(other))
                 if self.priority(other) < self.priority(trigger))
+    }
+
+    /// Have the trigger `n` end the sequence of `target`, if that runs with a
+    /// lower priority and has "at least one conversion left to begin" (section
+    /// 38.7.5.2). If not, the trigger "will be ignored".
+    fn resynchronize(&mut self, n: usize, target: usize) {
+        let runs = self.active.is_some_and(|(trigger, _)| trigger == target);
+        if runs && !self.is_last && self.priority(n) < self.priority(target) {
+            self.is_resynchronized = true;
+        }
     }
 
     /// Have the analog circuits power up at `now`, if they are off.
@@ -572,10 +603,17 @@ impl Adc {
     /// The trigger `n` comes.
     fn trigger(&mut self, n: usize, cx: &mut BusCx) {
         let state = &mut self.state;
-        // "Trigger event is ignored" without a command, and "no new triggers
-        // are detected until the overflow flag is cleared".
         let command = state.triggers[n] >> TCMD_AT & 0xF;
-        if !state.is_enabled() || state.flags & FOFS != 0 || command == 0 {
+        // "No new triggers are detected until the overflow flag is cleared."
+        if !state.is_enabled() || state.flags & FOFS != 0 {
+            return;
+        }
+        if state.triggers[n] & RSYNC != 0 {
+            state.resynchronize(n, command as usize);
+            return;
+        }
+        // "Trigger event is ignored."
+        if command == 0 {
             return;
         }
         state.pending |= 1 << n;
@@ -620,10 +658,10 @@ impl Adc {
     }
 
     fn trigger_control_write(&mut self, n: usize, value: u32) -> Result<(), Refused> {
-        check(value, TCTRL_BITS, &[(RSYNC, "a trigger of the ADC to resynchronize (RSYNC)")])?;
-        if value & HTEN != 0 && self.sources[n].is_none() {
+        check(value, TCTRL_BITS, &[])?;
+        let has_source = self.sources[n].is_some() || SCTIMER.contains(&n);
+        if value & HTEN != 0 && !has_source {
             return Err(Refused::Unmodelled(match n {
-                2..=4 => "a trigger of the ADC by the SCTimer",
                 11 => "a trigger of the ADC by the core's events",
                 12 => "a trigger of the ADC by the pattern match",
                 _ => "a hardware trigger of the ADC without a source",
@@ -795,10 +833,6 @@ impl Adc {
         let (shared, time) = (cx.shared::<Shared>(), cx.time());
         let is_biased =
             shared.aux_bias & VREF1VENABLE != 0 && shared.clocks.powered_down & PDEN_AUXBIAS == 0;
-        if !is_biased {
-            return Err("a conversion of the ADC without its 1 V reference (PDEN_AUXBIAS of \
-                        PDRUNCFG0, VREF1VENABLE of AUX_BIAS)");
-        }
         if !matches!(self.state.cfg >> REFSEL_AT & 3, 1 | 2) {
             return Err("a conversion of the ADC with a reserved REFSEL");
         }
@@ -807,6 +841,11 @@ impl Adc {
         let mut report = |kind, by| {
             cx.report(Finding { kind, net: None, time, by, component: () });
         };
+        if !is_biased {
+            let by = "a conversion of the ADC without its 1 V reference (PDEN_AUXBIAS of \
+                      PDRUNCFG0, VREF1VENABLE of AUX_BIAS)";
+            report(FindingKind::UnknownVoltage, by);
+        }
         if hz > MAX_HZ {
             report(FindingKind::SpeedGrade, "a clock of the ADC above 24 MHz");
         }
@@ -906,6 +945,16 @@ impl Adc {
             End::Interrupted => {
                 state.tstat |= 1 << trigger;
                 state.flags |= TEXC_INT;
+            }
+            End::Resynchronized if state.cfg & TRES != 0 => {
+                return Err("the ADC restarting a resynchronized sequence (TRES), which erratum \
+                            ADC.1 says is not supported");
+            }
+            End::Resynchronized => {
+                for side in 0..2 {
+                    let fifo = state.triggers[trigger] >> (FIFO_SEL_AT + side) & 1;
+                    state.fifos[fifo as usize].clear();
+                }
             }
             // "All pending trigger events are discarded."
             End::Overflow => state.pending = 0,
@@ -1088,6 +1137,7 @@ async fn trigger_serve(cx: &Cx<Bus<Adc>>, trigger: usize) -> Result<(), &'static
         let state = &mut bus.block.state;
         state.trigger_take(trigger);
         state.active = Some((trigger, 0));
+        (state.is_last, state.is_resynchronized) = (false, false);
         state.power_up(now);
         bus.block.sequence_check(cx)
     })?;
@@ -1100,8 +1150,12 @@ async fn trigger_serve(cx: &Cx<Bus<Adc>>, trigger: usize) -> Result<(), &'static
         state_give(cx, come).await;
         Ok(End::Interrupted)
     };
-    let tasks: [Task<Result<End, &'static str>>; 2] =
-        [Box::pin(sequence(cx, trigger)), Box::pin(interrupted)];
+    let resynchronized = async {
+        state_give(cx, |state| state.is_resynchronized.then_some(())).await;
+        Ok(End::Resynchronized)
+    };
+    let tasks: [Task<Result<End, &'static str>>; 3] =
+        [Box::pin(sequence(cx, trigger)), Box::pin(resynchronized), Box::pin(interrupted)];
     let (_, end) = first(tasks).await;
     let end = end?;
     cx.regs(|bus| bus.block.sequence_end(trigger, &end))
@@ -1149,8 +1203,9 @@ async fn command_run(
     let mut count = 0;
     loop {
         let offset = if command.high & LWI != 0 { count } else { 0 };
-        let results = convert(cx, (command.low & ADCH) + offset, command).await?;
         let repeats = command.high & CMPEN == 3;
+        let ends = count == loops && command.next() == 0 && !repeats;
+        let results = convert(cx, (command.low & ADCH) + offset, command, ends).await?;
         if repeats {
             cx.clocks(COMPARISON).await;
         }
@@ -1190,11 +1245,12 @@ async fn command_run(
 }
 
 /// Convert `channel`, as often as AVGS says: the results, as the bits D of
-/// RESFIFOn.
+/// RESFIFOn. The sequence `ends` with it.
 async fn convert(
     cx: &Cx<Bus<Adc>>,
     channel: u32,
     command: Command,
+    ends: bool,
 ) -> Result<[Option<u16>; 2], &'static str> {
     let averages = command.high >> AVGS_AT & 7;
     let sample = SAMPLE
@@ -1203,7 +1259,8 @@ async fn convert(
             power => 1 << power,
         };
     let mut sums = [None; 2];
-    for _ in 0..1 << averages {
+    for left in (0..1 << averages).rev() {
+        cx.regs(|bus| bus.block.state.is_last = ends && left == 0);
         cx.clocks(sample).await;
         let codes = cx.access(|bus, cx| bus.block.sample(channel, command, cx))?;
         for (sum, code) in sums.iter_mut().zip(codes) {

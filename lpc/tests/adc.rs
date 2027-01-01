@@ -87,6 +87,7 @@ const CONFIG: u32 = VREFP | pudly(2);
 const PAUSEEN: u32 = 1 << 31;
 /// TCTRLn (table 725).
 const HTEN: u32 = 1;
+const RSYNC: u32 = 1 << 15;
 const TO_FIFO1: u32 = 1 << 1;
 const B_TO_FIFO1: u32 = 1 << 2;
 const fn priority(priority: u32) -> u32 {
@@ -631,6 +632,104 @@ fn resuming_an_interrupted_sequence_is_a_fault() {
     assert!(fault.contains("ADC.1"), "{fault}");
 }
 
+/// The sequence of trigger 0 that the tests of RSYNC abort, which has three
+/// conversions and a priority of 2, after its first result. Trigger 1 has
+/// `control`.
+fn resynchronized(cfg: u32, control: u32) -> Bench {
+    let mut b = adc_with(CONFIG | cfg);
+    b.command_set(BANDGAP, loops(2));
+    b.write(tctrl(0), command(1) | priority(2));
+    b.write(tctrl(1), control);
+    b.write(SWTRIG, 1);
+    b.results_wait(1);
+    b
+}
+
+/// Section 38.7.5.2: "If CFG\[TRES\] = 0b0 then the target sequence will be
+/// aborted and the FIFO will be cleared after the RESYNC occurs." Figure 143
+/// has trigger 1 do so to trigger 0, with a TCMD of 0. After it, "the ADC will
+/// run the next trigger pending with the highest priority".
+#[test]
+fn a_trigger_with_rsync_aborts_a_sequence_and_clears_its_fifo() {
+    let mut b = resynchronized(0, RSYNC | priority(1));
+    b.write(SWTRIG, 1 << 1);
+    b.wait(clocks(2)).unwrap();
+    assert_eq!((b.results(0), b.read(STAT) & ADC_ACTIVE), (0, 0));
+    b.wait(clocks(100)).unwrap();
+    assert_eq!(b.results(0), 0);
+    let mut b = resynchronized(0, RSYNC | priority(1));
+    b.write(cmdl(2), BANDGAP);
+    b.write(tctrl(2), command(2) | priority(3));
+    b.write(SWTRIG, 1 << 1 | 1 << 2);
+    b.wait(clocks(100)).unwrap();
+    assert_eq!((b.results(0), b.read(resfifo(0)) >> 16 & 0xF), (1, 2));
+}
+
+/// Section 38.7.5.2: "The FIFO(s) cleared are based on the resync target".
+#[test]
+fn a_trigger_with_rsync_leaves_the_other_fifo() {
+    let mut b = resynchronized(0, RSYNC | priority(1));
+    b.wait(clocks(100)).unwrap();
+    // FIFO 0 has three results, and the sequence is now for FIFO 1 alone.
+    b.write(tctrl(0), command(1) | priority(2) | 3 << 1);
+    b.write(SWTRIG, 1);
+    b.wait(clocks(30)).unwrap();
+    assert_eq!((b.results(0), b.results(1)), (3, 1));
+    b.write(SWTRIG, 1 << 1);
+    b.wait(clocks(100)).unwrap();
+    assert_eq!((b.results(0), b.results(1)), (3, 0));
+}
+
+/// Section 38.7.5.2: "TCTRLn\[TPRI\] must be less than TCTRLm\[TPRI\]", the
+/// target "must be equal to TCTRLn\[TCMD\]" and "must be executing commands",
+/// with "at least one conversion left to begin". If not, "the trigger source n
+/// will be ignored".
+#[test]
+fn a_trigger_with_rsync_is_ignored_without_its_target() {
+    for control in [priority(2), priority(3), command(2) | priority(1)] {
+        let mut b = resynchronized(0, RSYNC | control);
+        b.write(SWTRIG, 1 << 1);
+        b.wait(clocks(100)).unwrap();
+        assert_eq!(b.results(0), 3, "{control:#x}");
+    }
+    // The last conversion has begun.
+    let mut b = resynchronized(0, RSYNC | priority(1));
+    b.results_wait(2);
+    b.wait(clocks(4)).unwrap();
+    b.write(SWTRIG, 1 << 1);
+    b.wait(clocks(100)).unwrap();
+    assert_eq!(b.results(0), 3);
+    // Nothing runs, and what comes next is not affected.
+    b.write(SWTRIG, 1 << 1);
+    b.wait(clocks(4)).unwrap();
+    b.write(SWTRIG, 1);
+    b.wait(clocks(100)).unwrap();
+    assert_eq!(b.results(0), 6);
+}
+
+/// Section 38.7.5.2: with TRES "the sequence will restart after the resync
+/// occurs", of which ES_LPC55S6x rev 2.9 section 3.13, ADC.1, says "Trigger
+/// can't restart when it is configured to do so".
+#[test]
+fn restarting_a_resynchronized_sequence_is_a_fault() {
+    let mut b = resynchronized(TRES, RSYNC | priority(1));
+    b.write(SWTRIG, 1 << 1);
+    let fault = b.wait(clocks(4)).unwrap_err().to_string();
+    assert!(fault.contains("ADC.1"), "{fault}");
+}
+
+/// Table 738: the triggers 2 to 4 are the SCTimer's, which has no model. They
+/// can be enabled, and software can give them too.
+#[test]
+fn the_triggers_of_the_sctimer_can_be_enabled() {
+    let mut b = adc();
+    b.command_set(BANDGAP, 0);
+    for n in 2..=4 {
+        b.write(tctrl(n), HTEN | command(1));
+        assert_eq!(b.convert(1 << n) >> 16 & 0xF, n);
+    }
+}
+
 /// Section 38.7.9 and table 740: a result outside the range from CVL to CVH, or
 /// with a CVL above CVH inside it, is stored, and others are not.
 #[test]
@@ -1093,14 +1192,17 @@ fn the_adc_does_nothing_without_a_clock() {
 /// Section 38.2: the reference has to be on, with PDEN_AUXBIAS and
 /// VREF1VENABLE.
 #[test]
-fn a_conversion_without_the_reference_is_a_fault() {
+fn a_conversion_without_the_reference_is_a_finding() {
     for (register, value) in [(PDRUNCFGSET0, PDEN_AUXBIAS), (AUX_BIAS, 0x0007_03A0)] {
         let mut b = adc();
         b.command_set(BANDGAP, 0);
         b.write(register, value);
-        b.write(SWTRIG, 1);
-        let fault = b.wait(clocks(4)).unwrap_err().to_string();
-        assert!(fault.contains("without its 1 V reference"), "{fault}");
+        assert!(b.refusal(SWTRIG, 1).contains("without its 1 V reference"));
+        let mut b = adc();
+        b.0.sim.allow(FindingKind::UnknownVoltage);
+        b.write(register, value);
+        assert_eq!(b.code(BANDGAP | HIGH, 0), bandgap());
+        assert_eq!(b.kinds(), [FindingKind::UnknownVoltage]);
     }
     assert!(adc().refusal(AUX_BIAS, 0).contains("the reserved bits of AUX_BIAS"));
 }
@@ -1108,8 +1210,7 @@ fn a_conversion_without_the_reference_is_a_fault() {
 #[test]
 fn what_the_adc_has_no_model_for_is_a_fault() {
     let refusals = [
-        (tctrl(0), 1 << 15, "RSYNC"),
-        (tctrl(3), HTEN, "by the SCTimer"),
+        (tctrl(0), 1 << 14, "a reserved bit"),
         (tctrl(11), HTEN, "by the core's events"),
         (tctrl(12), HTEN, "by the pattern match"),
         (tctrl(13), HTEN, "without a source"),

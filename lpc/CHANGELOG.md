@@ -67,9 +67,11 @@ What changes for users of `microsim-lpc`.
   faults.
 - LPC55S69: the ADC, with its calibration, sequences of commands, priorities,
   averages, compares, FIFOs and DMA requests, triggered by software, pin
-  interrupts, CTIMERs and the comparator. A conversion before the calibration and an input that
-  IOCON does not connect are findings. The temperature sensor and the other
-  triggers are faults. On revision 0A the analog switches of eight pins are
+  interrupts, CTIMERs and the comparator. A trigger can abort the sequence of
+  another and clear its FIFO. To restart that is a fault, as erratum ADC.1 says
+  that it does not work. A conversion before the calibration, one without the 1 V
+  reference and an input that IOCON does not connect are findings. The
+  temperature sensor and the other triggers are faults. On revision 0A the analog switches of eight pins are
   inverted, and an offset calibration needs accesses to end, as erratum ADC.2
   describes.
 - LPC55S69: the comparator, with its voltage ladder, hysteresis, delays and
