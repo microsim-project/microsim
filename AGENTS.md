@@ -84,7 +84,8 @@ Only what the names do not say:
   Nordic's nrfx, `nrf/tests/firmware/build.sh` builds the nRF52840's programs,
   one of them with TinyUSB, and from the two parts of NXP's MCUXpresso SDK,
   `lpc/tests/firmware/build.sh` builds the LPC55S69's, two of them with TinyUSB
-  too:
+  too. `lpc/tests/solo2/build.sh` builds the firmware of Solo 2, a security key,
+  with rustup and flip-link:
 
   ```sh
   git submodule update --init vendor
@@ -177,6 +178,8 @@ model. Read what it says from the extract, never from memory.
 - So is the test of the CH32V003's description against WCH's SVD, which comes
   without a licence too. It needs `CH32V003_SVD` to name `CH32V003xx.svd`, which
   comes with WCH's SDK.
+- So is the test that runs the firmware of Solo 2 on an LPC55S69, `solo2::` of
+  `microsim-lpc`, which takes two minutes. CI runs it.
 
 ## Checks
 

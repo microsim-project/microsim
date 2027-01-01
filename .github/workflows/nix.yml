@@ -46,4 +46,5 @@ jobs:
       - run: nix develop --command cargo nextest run --workspace --all-features --locked --no-fail-fast
       # The differential tests, which are #[ignore]d, are in modules named after
       # their reference, such as simavr_diff.
-      - run: nix develop --command cargo nextest run --workspace --all-features --locked --no-fail-fast --run-ignored only -E 'test(/_diff::/)'
+      # That of Solo 2's firmware is #[ignore]d as it is slow.
+      - run: nix develop --command cargo nextest run --workspace --all-features --locked --no-fail-fast --run-ignored only -E 'test(/_diff::|solo2::/)'

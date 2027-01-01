@@ -28,6 +28,8 @@ microsim-asm.workspace = true
 microsim-devices.workspace = true
 microsim-parts.workspace = true
 microsim-svd.workspace = true
+# Checks the signatures of the security key that the tests run.
+p256 = { version = "0.14", default-features = false, features = ["ecdsa"] }
 
 [[test]]
 name = "tests"

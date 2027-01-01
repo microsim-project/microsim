@@ -33,6 +33,7 @@ mod rom_api;
 mod rtc;
 mod secure_pins;
 mod security;
+mod solo2;
 mod spi;
 mod usart;
 mod usb;
