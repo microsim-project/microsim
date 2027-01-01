@@ -59,7 +59,7 @@ All of [these][py32f0] have a Cortex-M0+.
 | PY32L020 | TIM1's channel 4 as the ADC's hardware trigger, Deep_stop mode while the LSI clocks something or a comparator is on |
 | PY32F021, PY32F031 | see the crate's documentation |
 | PY32F032 | most peripherals |
-| PY32L090 | most peripherals |
+| PY32L090 | see the crate's documentation |
 | PY32F040, PY32F040-E | some peripherals, such as the CTC |
 | PY32F071, PY32F071-E, PY32F072, PY32F072-E | some peripherals, such as the CTC |
 

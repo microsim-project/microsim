@@ -59,6 +59,8 @@
 // TODO: check on the PY32F031: the waveforms, mode 1 at more than 1/2 duty, and
 // Stop mode.
 //!
+//! The PY32L090's has other registers, in [`l090`].
+//!
 //! Not modelled, and a fault:
 //!
 //! - the external divider, BSEL 000, with the pins VLCDH and VLCD1 to VLCD3
@@ -91,6 +93,8 @@ use microsim_stm32::{
 
 use crate::kernel::Kernel;
 use crate::syscfg::f040::analog2_of;
+
+pub mod l090;
 
 pub mod reg {
     pub const CR0: u32 = 0x00;
