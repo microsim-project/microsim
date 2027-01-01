@@ -71,7 +71,7 @@ use crate::gate::{Gate, Hold};
 use crate::gtzc::{self, Source};
 use crate::{
     Context, Description, Direction, ModelledRegister, Names, PeripheralDescription, Shared,
-    input_signal, late,
+    input_signal, instance_index, late,
 };
 
 mod bus;
@@ -300,6 +300,7 @@ pub fn add(description: &PeripheralDescription, _chip: &Description, cx: &mut Co
         delay,
     };
     let regs = Regs {
+        index: instance_index(name),
         base: description.base,
         names: Names::new(description),
         gate: cx.gate(name),
@@ -395,6 +396,8 @@ enum Work {
 
 #[derive(Clone)]
 pub struct Regs {
+    /// Which of the SDMMCs it is, from 0.
+    index: usize,
     base: u32,
     names: Names,
     gate: Gate,
@@ -953,7 +956,7 @@ impl Registers for Regs {
 
     fn reset_alone(&mut self, initial: &Self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         cx.shared_mut::<Shared>().gates.hold_set(self.gate, Hold::Idle);
-        cx.shared_mut::<Shared>().u5.delay_blocks.sdmmc1.input = None;
+        cx.shared_mut::<Shared>().u5.delay_blocks.sdmmcs[self.index].input = None;
         self.clone_from(initial);
         Ok(())
     }

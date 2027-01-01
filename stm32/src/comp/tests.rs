@@ -103,8 +103,8 @@ impl Bench {
         self
     }
 
-    /// Switch COMP1 on with `csr`, and wait for the longest that it takes to
-    /// start.
+    /// Switch a comparator on with `csr`, and wait for the longest that it
+    /// takes to start.
     #[track_caller]
     fn on(&mut self, csr: u32) -> &mut Self {
         self.put(COMP, csr | EN).after(Time::from_us(221))
@@ -359,17 +359,17 @@ fn a_timers_output_blanks_the_comparator() {
 /// Table 358: BLANKSEL 01xxx and 1xxxx are reserved.
 #[test]
 fn what_comp1_does_not_have_is_refused() {
-    let input = "an input of COMP1 that the package has no pin for";
+    let input = "an input of a comparator that the package has no pin for";
     let window = "the window mode of COMP1, on a chip with one comparator";
-    let reserved = "setting a reserved bit of COMP1_CSR";
-    let blank = "a reserved blanking source of COMP1_CSR's BLANKSEL";
+    let reserved = "setting a reserved bit of COMPx_CSR";
+    let blank = "a reserved blanking source of a comparator's BLANKSEL (COMPx_CSR)";
     let mut b = bench();
     for (value, what) in [
         // PC5 and PC4, which the LQFP64_SMPS lacks.
         (PB1 | EN, input),
         (PB2 | 0b0111 << 4 | EN, input),
-        (PB1 | 6 << 8 | EN, "a reserved input of COMP1_CSR's INPSEL"),
-        (PB2 | 8 << 4 | EN, "a reserved input of COMP1_CSR's INMSEL"),
+        (PB1 | 6 << 8 | EN, "a reserved input of a comparator's INPSEL (COMPx_CSR)"),
+        (PB2 | 8 << 4 | EN, "a reserved input of a comparator's INMSEL (COMPx_CSR)"),
         (1 << 11, window),
         (1 << 14, window),
         (1 << 1, reserved),
@@ -477,7 +477,7 @@ fn vdda_may_be_on_a_net_of_its_own() {
     assert!(b.value());
     let now = b.mcu.sim.now();
     b.mcu.nets_mut().source_set(supply.unwrap(), 1.5, now);
-    let what = "COMP1 on with VDDA below 1.58 V";
+    let what = "a comparator on with VDDA below 1.58 V";
     let fault = b.fault(Time::from_us(1));
     assert_eq!(fault, faulted(PeripheralFault::Undefined { what }));
 }

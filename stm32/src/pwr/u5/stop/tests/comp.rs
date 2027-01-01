@@ -47,7 +47,7 @@ fn comp1_wakes_the_chip_from_stop_0_to_stop_2() {
 /// Table 100: the comparators have no function in Stop 3.
 #[test]
 fn stop_3_with_comp1_on_is_refused() {
-    let what = "Stop 3 mode, in which COMP1 has no function, with COMP1_CSR's EN set";
+    let what = "Stop 3 mode, in which the comparators have no function, with EN of COMPx_CSR set";
     let (mut b, _) = comparing();
     assert_eq!(b.sleep(3), refusal_of("COMP", what));
     let (mut b, _) = comparing();

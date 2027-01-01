@@ -1,5 +1,4 @@
-//! The system configuration controller of the STM32U5: RM0456 rev 7 chapter 15,
-//! as on the STM32U535 and U545.
+//! The system configuration controller of the STM32U5: RM0456 rev 7 chapter 15.
 //!
 //! The Fm+ bits of SYSCFG_CFGR1 raise the drive of PB6 to PB9 (section 15.3.2).
 //! SYSCFG drives a net for each, which has the GPIO port drive the pin through

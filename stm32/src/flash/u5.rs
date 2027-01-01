@@ -92,12 +92,12 @@
 //!
 //! # Protection by page
 //!
-//! A bit of FLASH_PRIVBB1R1 or FLASH_PRIVBB2R1 closes a page to unprivileged
+//! A bit of FLASH_PRIVBB1Rx or FLASH_PRIVBB2Rx closes a page to unprivileged
 //! code, and NSPRIV in FLASH_PRIVCFGR the registers (sections 7.5.6 and 7.7).
 //! A read that is not permitted gives 0, and a write or an erase sets WRPERR.
 //!
 //! With TrustZone on (see [`crate::trustzone`]), a page is secure if the option
-//! bytes or FLASH_SECBB1R1 or FLASH_SECBB2R1 say so. Each Security state
+//! bytes or FLASH_SECBB1Rx or FLASH_SECBB2Rx say so. Each Security state
 //! reaches the pages of its own alone. Secure code programs and erases with
 //! FLASH_SECKEYR, FLASH_SECCR and FLASH_SECSR, which request the interrupt
 //! FLASH_S. HDP1_ACCDIS and HDP2_ACCDIS in FLASH_SECHDPCR close the area under
@@ -140,10 +140,10 @@
 //! hold anything, so firmware that runs code it has erased reads what is in the
 //! flash.
 
-use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Deferred, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, MemoryRequest, Reset, Rights, Size};
 use microsim_core::sim::{Time, first};
+use microsim_core::{Finding, PeripheralFault};
 
 use self::areas::{Areas, BANKS, OTP, OTP_SIZE, OTP_START};
 use self::options::{Options, Refusal};
@@ -179,8 +179,7 @@ pub mod reg {
     pub const OPSR: u32 = 0x34;
     /// The first of the option registers.
     pub const OPTR: u32 = 0x40;
-    /// The first of each kind has the bits of all pages of the STM32U535 and
-    /// STM32U545.
+    /// The first of each kind, with the bits of 32 pages.
     pub const SECBB1R1: u32 = 0x80;
     pub const SECBB2R1: u32 = 0xA0;
     pub const SECHDPCR: u32 = 0xC0;
@@ -299,6 +298,25 @@ pub const REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "PRIVBB2R1", offset: reg::PRIVBB2R1, reset: Some(0) },
 ];
 
+/// Those of banks with more than 32 pages too.
+pub const LARGE_REGISTERS: &[ModelledRegister] = &[
+    ModelledRegister { name: "SECBB1R2", offset: reg::SECBB1R1 + 4, reset: Some(0) },
+    ModelledRegister { name: "SECBB1R3", offset: reg::SECBB1R1 + 8, reset: Some(0) },
+    ModelledRegister { name: "SECBB1R4", offset: reg::SECBB1R1 + 12, reset: Some(0) },
+    ModelledRegister { name: "SECBB2R2", offset: reg::SECBB2R1 + 4, reset: Some(0) },
+    ModelledRegister { name: "SECBB2R3", offset: reg::SECBB2R1 + 8, reset: Some(0) },
+    ModelledRegister { name: "SECBB2R4", offset: reg::SECBB2R1 + 12, reset: Some(0) },
+    ModelledRegister { name: "PRIVBB1R2", offset: reg::PRIVBB1R1 + 4, reset: Some(0) },
+    ModelledRegister { name: "PRIVBB1R3", offset: reg::PRIVBB1R1 + 8, reset: Some(0) },
+    ModelledRegister { name: "PRIVBB1R4", offset: reg::PRIVBB1R1 + 12, reset: Some(0) },
+    ModelledRegister { name: "PRIVBB2R2", offset: reg::PRIVBB2R1 + 4, reset: Some(0) },
+    ModelledRegister { name: "PRIVBB2R3", offset: reg::PRIVBB2R1 + 8, reset: Some(0) },
+    ModelledRegister { name: "PRIVBB2R4", offset: reg::PRIVBB2R1 + 12, reset: Some(0) },
+];
+
+/// A set of a bank's pages, a bit each.
+type Pages = u128;
+
 /// Which of the option registers is at `offset`, if one is.
 fn option_index(offset: u32) -> Option<usize> {
     let index = (offset.checked_sub(reg::OPTR)? / 4) as usize;
@@ -333,6 +351,7 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         base: description.base,
         names: Names::new(description),
         gate: cx.gate(&description.name),
+        may_hang: cx.is_revision(&["X", "W"]),
         irqs,
         flash: chip.flash,
         times: Times {
@@ -527,6 +546,8 @@ pub struct Regs {
     base: u32,
     names: Names,
     gate: Gate,
+    /// The chip has the erratum of the prefetch in the low-power modes.
+    may_hang: bool,
     /// The interrupts of each side.
     irqs: [u32; 2],
     /// Where the flash is, and its size.
@@ -1266,9 +1287,19 @@ impl Registers for Regs {
         requested.fold(0, |lines, (_, irq)| lines | 1 << irq)
     }
 
-    fn sleep(&mut self, mode: Option<u32>, _: &mut BusCx) -> Result<bool, PeripheralFault> {
+    /// ES0499 rev 12 section 2.2.26, on revisions X and W: entering a low-power
+    /// mode with the prefetch on and "Flash latency ≥ 5 wait-states" may hang
+    /// the chip. At four it does not if the WFI is at the start of a line,
+    /// which the flash does not know: the model reports nothing then.
+    fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<bool, PeripheralFault> {
         if mode.is_some() && self.is_busy() {
             return unmodelled("a low-power mode while FLASH_NSSR's BSY is set");
+        }
+        let has_risk = self.may_hang && self.acr & PRFTEN != 0 && self.acr & LATENCY >= 5;
+        if mode.is_some() && has_risk {
+            let by = "a low-power mode with the flash's prefetch on and five wait states or more, \
+                      which may hang the chip (ES0499 rev 12 section 2.2.26)";
+            cx.report(Finding::erratum(cx.time(), by));
         }
         Ok(false)
     }

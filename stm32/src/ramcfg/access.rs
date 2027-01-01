@@ -12,15 +12,16 @@
 use microsim_core::peripheral::{BusCx, Guard, MemoryRequest};
 
 use super::ecc::{self, Ecc};
-use crate::memory_map::{SRAM1_PAGE, SRAM2_PAGE_1};
+use crate::memory_map::{SRAM1_PAGE, SRAM2_PAGE_1, SRAM3_PAGE, sram3_pages};
 use crate::{Description, Shared};
 
 /// The indices of the SRAMs and the backup SRAM among RAMCFG's memories.
 pub const SRAM1: usize = 0;
 pub const SRAM2: usize = 1;
+pub const SRAM3: usize = 2;
 pub const SRAM4: usize = 3;
 pub const BACKUP: usize = 4;
-/// How many memories RAMCFG numbers, of which the STM32U545 has no third.
+/// How many memories RAMCFG numbers. The STM32U535 and STM32U545 have no SRAM3.
 pub const MEMORIES: usize = 5;
 
 /// The size of a page of SRAM2 that RAMCFG_M2WPR1 and RAMCFG_M2WPR2 protect.
@@ -78,7 +79,7 @@ pub fn regions(chip: &Description) -> [Vec<(u32, u32)>; MEMORIES] {
     [
         pages.collect(),
         vec![(sram2, page_1), (sram2 + page_1, size - page_1)],
-        Vec::new(),
+        sram3_pages(chip).map(|(_, base)| (base, SRAM3_PAGE)).collect(),
         chip.sram4.into_iter().collect(),
         chip.backup_sram.into_iter().collect(),
     ]

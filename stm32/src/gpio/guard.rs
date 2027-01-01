@@ -26,9 +26,14 @@ impl Guard {
         if !cx.trustzone {
             return None;
         }
+        let is_revision_x = cx.is_revision(&["X"]);
         let functions = chip.routes.iter().filter_map(|route| {
             let pin = route.pin.strip_prefix('P')?.strip_prefix(letter)?.parse().ok()?;
-            let (peripheral, _) = route.signal.split_once('_')?;
+            let (peripheral, signal) = route.signal.split_once('_')?;
+            // ES0499 rev 12 section 2.3.1, on revision X only: the inputs of
+            // LPTIM3 are "protected by LPTIM1SEC instead of LPTIM3SEC".
+            let is_misled = is_revision_x && peripheral == "LPTIM3" && signal.starts_with("IN");
+            let peripheral = if is_misled { "LPTIM1" } else { peripheral };
             Some((pin, route.af.into(), gtzc::securable(peripheral)?))
         });
         let functions = functions.collect();

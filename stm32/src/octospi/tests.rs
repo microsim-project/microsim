@@ -40,6 +40,8 @@ const GPIOC: u32 = 0x4202_0800;
 const AHB2ENR1: u32 = 0x4602_0C8C;
 const AHB2ENR2: u32 = 0x4602_0C90;
 const OCTOSPI1EN: u32 = 1 << 4;
+/// The window of OCTOSPI1.
+pub const WINDOW: u32 = WINDOWS[0];
 /// Its delay block, table 6.
 pub const DLYBOS1: u32 = 0x420C_F000;
 /// OCTOSPI1's interrupt: section 22 table 186.

@@ -346,7 +346,7 @@ fn what_the_timers_of_the_u545_add_is_refused_by_name() {
         (0x58, 1, "a timer's index input (TIMx_ECR)"),
         (0x5C, 6, "a reserved TIMx_TISEL value"),
         (0x60, 0b0110 << 14, "a reserved TIMx_AF1 ETRSEL value"),
-        (0x64, 1 << 16, "a source of the timer's OCREF clear other than COMP1 (TIMx_AF2 OCRSEL)"),
+        (0x64, 1 << 16, "a reserved TIMx_AF2 OCRSEL value"),
         (0x3DC, 0b0110 << 16, "a reserved DBSS value in TIMx_DCR"),
         (0x3DC, 26 << 8, "a reserved DBL value in TIMx_DCR"),
     ] {
@@ -448,8 +448,10 @@ fn tim15_of_the_u545_counts_the_periods_of_tim16() {
 /// RM0456 rev 7 sections 56.7 and 56.8, by the offsets of tables 590 and 592.
 #[test]
 fn what_tim15_and_tim16_of_the_u545_add_is_refused_by_name() {
-    let breaks = "a timer break input other than its pin and COMP1 (BKCMP2E to BKCMP8E, \
-                  BK2CMP2E to BK2CMP8E)";
+    let breaks = "a timer break input other than its pin and the comparators (BKCMP3E to BKCMP8E, \
+                  BK2CMP3E to BK2CMP8E)";
+    let absent = "a comparator that the chip does not have as a timer break input (BKCMPxE, \
+                  BK2CMPxE)";
     for (timer, offset, value, what) in [
         (TIM15, 0x08, 0b0011, "a reserved TIMx_SMCR SMS value"),
         (TIM15, 0x08, 1 << 25, "a reserved bit of TIMx_SMCR"),
@@ -458,7 +460,7 @@ fn what_tim15_and_tim16_of_the_u545_add_is_refused_by_name() {
         (TIM15, 0x38, 1 << 16, "bits 19:16 of TIMx_CCRx, which a timer uses for dithering alone"),
         (TIM15, 0x54, 1 << 18, "a reserved bit of TIMx_DTR2"),
         (TIM15, 0x5C, 3, "a reserved TIMx_TISEL value"),
-        (TIM15, 0x60, 1 << 2, breaks),
+        (TIM15, 0x60, 1 << 2, absent),
         (TIM16, 0x5C, 10, "a reserved TIMx_TISEL value"),
         (TIM16, 0x5C, 1, "a reserved TIMx_TISEL value"),
         (TIM16, 0x60, 1 << 8, breaks),
@@ -577,16 +579,18 @@ fn lock_of_the_u545_protects_the_off_states_from_level_2() {
 #[test]
 fn what_tim1_of_the_u545_adds_is_refused_by_name() {
     let dithered = "bits 19:16 of TIMx_CCRx, which a timer uses for dithering alone";
-    let breaks = "a timer break input other than its pin, COMP1 and MDF1 (BKCMP2E to BKCMP6E, \
-                  BKCMP8E, BK2CMP2E to BK2CMP6E, BK2CMP8E)";
+    let breaks = "a timer break input other than its pin, the comparators and MDF1 (BKCMP3E to \
+                  BKCMP6E, BKCMP8E, BK2CMP3E to BK2CMP6E, BK2CMP8E)";
+    let absent = "a comparator that the chip does not have as a timer break input (BKCMPxE, \
+                  BK2CMPxE)";
     for (offset, value, what) in [
         (0x34, 1 << 16, dithered),
         (0x4C, 1 << 19, dithered),
         (0x54, 1 << 8, "a reserved bit of TIMx_DTR2"),
         (0x58, 1, "a timer's index input (TIMx_ECR)"),
         (0x60, 1 << 8, breaks),
-        (0x64, 1 << 2, breaks),
-        (0x64, 1 << 16, "a source of the timer's OCREF clear other than COMP1 (TIMx_AF2 OCRSEL)"),
+        (0x64, 1 << 2, absent),
+        (0x64, 1 << 16, "a reserved TIMx_AF2 OCRSEL value"),
         (0x3DC, 0b1000 << 16, "a reserved DBSS value in TIMx_DCR"),
     ] {
         let mut mcu = chip();

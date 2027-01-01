@@ -6,7 +6,7 @@
 
 use microsim_core::PeripheralFault;
 
-use super::PAGE;
+use super::{PAGE, Pages};
 use crate::{Fuse, LoadedOptions};
 
 /// The option registers: FLASH_OPTR to FLASH_WRP2BR, sections 7.9.13 to 7.9.24.
@@ -14,8 +14,9 @@ pub const COUNT: usize = 12;
 type Words = [u32; COUNT];
 
 /// Why an area of write protection is refused that ends beyond its bank. A bank
-/// has 8 pages with 128 Kbytes of flash and 16 with 256, but section 7.9.19
-/// gives 5 bits for a page and does not say what the others do.
+/// of the STM32U535 has 8 pages with 128 Kbytes of flash and 16 with 256, and
+/// one of the STM32U575 64 with 1 Mbyte, but section 7.9.19 gives more bits for
+/// a page and does not say what the others do.
 pub const BEYOND_BANK: &str = "an area of write protection (the options WRP1A, WRP1B, WRP2A and \
                                WRP2B) with pages that the bank does not have";
 
@@ -109,39 +110,53 @@ pub struct Options {
     pages: u32,
 }
 
-/// The pages that the WRP register `area` protects, a bit each: section 7.6.1
-/// and table 63.
-fn area_pages(area: u32) -> u32 {
-    let (first, last) = (area & 0x1F, area >> 16 & 0x1F);
+/// The bits of a page's number in the option bytes of a flash with banks of
+/// `pages`: 5 on the STM32U535 and STM32U545, and 7 on those with up to 128
+/// (sections 7.9.17 to 7.9.19).
+fn number_mask(pages: u32) -> u32 {
+    if pages > 32 { 0x7F } else { 0x1F }
+}
+
+/// The pages that the WRP register `area` protects in a bank of `pages`:
+/// section 7.6.1 and table 63.
+fn area_pages(area: u32, pages: u32) -> Pages {
+    let mask = number_mask(pages);
+    let (first, last) = (area & mask, area >> 16 & mask);
     (first..=last).fold(0, |pages, page| pages | 1 << page)
+}
+
+/// Whether `set` has pages that a bank of `pages` does not have.
+pub fn is_beyond(set: Pages, pages: u32) -> bool {
+    set.checked_shr(pages).is_some_and(|beyond| beyond != 0)
 }
 
 /// Whether an area of the option bytes `words` has pages beyond a bank of
 /// `pages`.
 pub fn is_beyond_bank(words: &[u32], pages: u32) -> bool {
-    let has = |area: usize| pages < 32 && area_pages(words[area]) >> pages != 0;
+    let has = |area: usize| is_beyond(area_pages(words[area], pages), pages);
     WRP.into_iter().flatten().any(has)
 }
 
-/// The pages of `bank` that the watermark in the option bytes `words` makes
-/// secure, a bit each: section 7.5.2 and table 59.
+/// The pages of `bank`, which has `pages`, that the watermark in the option
+/// bytes `words` makes secure: section 7.5.2 and table 59.
 ///
-/// Section 7.9.17 limits a page to 5 bits. As shipped, the area ends at page
-/// 31, and "all flash memory is secure" (section 7.5.1), so an area may go
-/// beyond the end of a smaller bank.
-fn secure_pages(words: &[u32], bank: usize) -> u32 {
-    area_pages(words[SECWM[bank][0]])
+/// As shipped, the area ends at the last page that its bits can name, and "all
+/// flash memory is secure" (section 7.5.1), so an area may go beyond the end of
+/// a smaller bank.
+fn secure_pages(words: &[u32], bank: usize, pages: u32) -> Pages {
+    area_pages(words[SECWM[bank][0]], pages)
 }
 
-/// The pages of `bank` that the hide protection has, a bit each: section 7.5.3
-/// and table 60. None if the area is not in the secure one.
-fn hide_area(words: &[u32], bank: usize) -> Option<u32> {
+/// The pages of `bank`, which has `pages`, that the hide protection has:
+/// section 7.5.3 and table 60. None if the area is not in the secure one.
+fn hide_area(words: &[u32], bank: usize, pages: u32) -> Option<Pages> {
     let [watermark, hide] = SECWM[bank].map(|index| words[index]);
     if hide & HDPEN == 0 {
         return Some(0);
     }
-    let [first, last, end] = [watermark, watermark >> 16, hide >> 16].map(|page| page & 0x1F);
-    let area = area_pages(end << 16 | first);
+    let mask = number_mask(pages);
+    let [first, last, end] = [watermark, watermark >> 16, hide >> 16].map(|page| page & mask);
+    let area = area_pages(end << 16 | first, pages);
     (first <= end && end <= last).then_some(area)
 }
 
@@ -151,7 +166,7 @@ pub fn trustzone_check(words: &[u32], start: u32, pages: u32) -> Result<(), Stri
     if words[OPTR] & RDP == LEVEL_0_5 {
         return Err(LEVEL_0_5_UNMODELLED.into());
     }
-    if (0..2).any(|bank| hide_area(words, bank).is_none()) {
+    if (0..2).any(|bank| hide_area(words, bank, pages).is_none()) {
         return Err("the hide protection (the options HDP1_PEND and HDP2_PEND) has to end in the \
                     secure area of its bank"
             .into());
@@ -160,7 +175,7 @@ pub fn trustzone_check(words: &[u32], start: u32, pages: u32) -> Result<(), Stri
     let boot = words[SECBOOTADD0R] & !0x7F;
     let page = boot.checked_sub(start).map(|offset| offset / PAGE);
     let is_secure =
-        |page: u32| secure_pages(words, (page / pages) as usize) >> (page % pages) & 1 != 0;
+        |page: u32| secure_pages(words, (page / pages) as usize, pages) >> (page % pages) & 1 != 0;
     match page.filter(|&page| page < 2 * pages) {
         Some(page) if is_secure(page) => Ok(()),
         _ => Err(format!(
@@ -257,20 +272,19 @@ impl Options {
         let banks = SECWM.into_iter().zip(hidden).enumerate();
         let areas = |(bank, (indices, hidden)): (usize, ([usize; 2], bool))| {
             hidden && indices.into_iter().any(|index| changes(index) != 0)
-                || hide_area(new, bank).is_none()
+                || hide_area(new, bank, self.pages).is_none()
         };
         unlocks || moves || banks.into_iter().any(areas)
     }
 
-    /// The pages of `bank`, 0 or 1, that the watermark makes secure, a bit
-    /// each.
-    pub fn secure_pages(&self, bank: usize) -> u32 {
-        secure_pages(&self.loaded, bank)
+    /// The pages of `bank`, 0 or 1, that the watermark makes secure.
+    pub fn secure_pages(&self, bank: usize) -> Pages {
+        secure_pages(&self.loaded, bank, self.pages)
     }
 
-    /// The pages of `bank`, 0 or 1, under hide protection, a bit each.
-    pub fn hide_pages(&self, bank: usize) -> u32 {
-        hide_area(&self.loaded, bank).unwrap_or(0)
+    /// The pages of `bank`, 0 or 1, under hide protection.
+    pub fn hide_pages(&self, bank: usize) -> Pages {
+        hide_area(&self.loaded, bank, self.pages).unwrap_or(0)
     }
 
     /// The flash holds `words` from now on.
@@ -302,10 +316,10 @@ impl Options {
         self.loaded[OPTR] & RDP
     }
 
-    /// The pages of `bank`, 0 or 1, that are under write protection, a bit
-    /// each.
-    pub fn protected(&self, bank: usize) -> u32 {
-        WRP[bank].into_iter().fold(0, |all, area| all | area_pages(self.loaded[area]))
+    /// The pages of `bank`, 0 or 1, that are under write protection.
+    pub fn protected(&self, bank: usize) -> Pages {
+        let areas = WRP[bank].into_iter();
+        areas.fold(0, |all, area| all | area_pages(self.loaded[area], self.pages))
     }
 
     /// Whether the page at `offset` of `bank` is under write protection.

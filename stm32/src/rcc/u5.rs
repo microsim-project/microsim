@@ -1,5 +1,5 @@
-//! Reset and clock control on the STM32U5: RM0456 rev 7 chapter 11, as on the
-//! STM32U545, with the limits of DS14216 rev 5, its datasheet.
+//! Reset and clock control on the STM32U5: RM0456 rev 7 chapter 11, with
+//! the limits of DS14216 rev 5, the STM32U545's datasheet.
 //!
 //! The system clock after reset is the MSIS at 4 MHz (section 11.4.9).
 //! RCC_CFGR1's SW asks for another, and SWS shows the one in use, which follows
@@ -144,12 +144,12 @@
 
 use std::task::Waker;
 
-use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{
     BusCx, MemoryMapped, Peripheral, Reset, Size, WaitFor, WaitRequest,
 };
 use microsim_core::sim::{Rate, Time};
 use microsim_core::units::{Frequency, Ratio};
+use microsim_core::{Finding, PeripheralFault};
 
 use self::backup::{Backup, LSCOEN, LSEON, LSESYSEN};
 use self::css::Failures;
@@ -378,14 +378,17 @@ struct MemoryClock {
 }
 
 /// The clocks of the memories, which run after reset: BKPSRAMEN and SRAM1EN,
-/// SRAM2EN, and SRAM4EN (sections 11.8.29, 11.8.30 and 11.8.32).
-const MEMORY_CLOCKS: [MemoryClock; 4] = [
+/// SRAM2EN and SRAM3EN, and SRAM4EN (sections 11.8.29, 11.8.30 and 11.8.32).
+const MEMORY_CLOCKS: [MemoryClock; 5] = [
     MemoryClock { offset: reg::AHB1ENR, bit: BKPSRAMEN },
     MemoryClock { offset: reg::AHB1ENR, bit: 1 << 31 },
     MemoryClock { offset: reg::AHB2ENR1, bit: 1 << 30 },
+    MemoryClock { offset: reg::AHB2ENR1, bit: SRAM3EN },
     MemoryClock { offset: reg::AHB3ENR, bit: 1 << 31 },
 ];
 
+/// The clock of SRAM3, on a chip that has it.
+const SRAM3EN: u32 = 1 << 31;
 /// The clock of the backup SRAM, which alone of these may stop.
 const BKPSRAMEN: u32 = 1 << 28;
 /// FLASHEN, which "can be disabled only when the flash memory is in power-down
@@ -410,10 +413,13 @@ const FIXED: [(u32, u32, &str); 9] = [
 const SLEEP_CLOCKS: &str =
     "a change of a peripheral's clock in Sleep and Stop mode (an RCC SMENR register)";
 
-/// The bits of RCC_CCIPR1 to RCC_CCIPR3 that the STM32U545 has (sections
-/// 11.8.46 to 11.8.48).
+/// The bits of RCC_CCIPR1 to RCC_CCIPR3 that every chip has (sections 11.8.46
+/// to 11.8.48).
 const CCIPR: [(u32, u32); 3] =
     [(reg::CCIPR1, 0xEFFF_FFF3), (reg::CCIPR2, 0x0030_78E7), (reg::CCIPR3, 0x0007_FFDF)];
+/// USART2SEL and SAI2SEL, which a chip has with the peripheral: its place in
+/// [`CCIPR`] and the field.
+const OPTIONAL_CCIPR: [(&str, usize, u32); 2] = [("USART2", 0, 0b11 << 2), ("SAI2", 1, 0b111 << 8)];
 /// An output of a PLL, with the index of that, its enable bit and what it
 /// divides the source by.
 type KernelOutput = (Source, usize, u32, fn(Pll) -> u64);
@@ -772,6 +778,8 @@ pub struct Rcc {
     fracen_cleared: [Time; 3],
     backup: Backup,
     pc13: Pc13,
+    /// The chip has the erratum of the clocks in Stop 2 and Stop 3 mode.
+    may_hang: bool,
     cier: u32,
     cifr: u32,
     /// When each enable of RCC_CIER was last set, in the order of [`FLAGS`].
@@ -785,6 +793,8 @@ pub struct Rcc {
     resets: PeripheralResets,
     /// RCC_CCIPR1 to RCC_CCIPR3.
     ccipr: Ccipr,
+    /// The bits that they have.
+    ccipr_bits: [u32; 3],
     srdamr: u32,
     /// The peripherals whose kernel clocks these select.
     kernels: Kernels,
@@ -804,6 +814,7 @@ impl Rcc {
     /// RCC as after power-on.
     fn new(description: &PeripheralDescription, chip: &Description, cx: &mut Context) -> Rcc {
         let mut enables: Vec<Enable> = vec![];
+        let has_sram3 = chip.sram3.is_some();
         for gate in &chip.gates {
             let bit = (1 << gate.bit, cx.gate(&gate.peripheral));
             let reset = if gate.reset { bit.0 } else { 0 };
@@ -815,6 +826,9 @@ impl Rcc {
                 None => {
                     let offset = gate.register;
                     let memories = MEMORY_CLOCKS.iter().filter(|clock| clock.offset == offset);
+                    let memories = memories.filter(|clock| {
+                        has_sram3 || clock.offset != reg::AHB2ENR1 || clock.bit != SRAM3EN
+                    });
                     let memories = memories.fold(0, |bits, clock| bits | clock.bit);
                     let reset = reset | memories;
                     enables.push(Enable { offset, value: 0, reset, memories, gates: vec![bit] });
@@ -858,9 +872,10 @@ impl Rcc {
             plls: [(); 3].map(|()| pll_off(Time::ZERO)),
             locks: ["tLOCK", "tLOCK(fractional)"].map(|symbol| cx.time(symbol)),
             fracen_cleared: [Time::ZERO; 3],
-            backup: Backup::new(cx),
+            backup: Backup::new(chip, cx),
             backup_sram: chip.backup_sram,
             pc13: Pc13::new(chip, cx),
+            may_hang: cx.is_revision(&["X", "W"]),
             cier: 0,
             cifr: 0,
             enabled_at: [Time::ZERO; FLAGS.len()],
@@ -869,6 +884,7 @@ impl Rcc {
             enables,
             resets: PeripheralResets::with(chip, &peripheral_reset::U5),
             ccipr: [0; 3],
+            ccipr_bits: ccipr_bits(chip),
             srdamr: 0,
             kernels: Kernels::new(cx),
             csr: CSR_RESET | flags(Reset::PowerOn),
@@ -1332,6 +1348,7 @@ impl Rcc {
                  wants clear",
             );
         }
+        self.stop_clocks_check(cx);
         self.kernels.stop_check(&self.ccipr, &self.kept(), cx)?;
         let has_fast_msik = self.tree.msi_ranges()[1] == 0;
         if has_fast_msik && self.kernels.is_for_stop(Source::Msik, &self.ccipr, cx) {
@@ -1368,6 +1385,19 @@ impl Rcc {
         self.counted_publish(cx.shared_mut::<Shared>());
         self.publish(cx);
         Ok(())
+    }
+
+    /// Report a clock that is on as the chip goes into Stop 2 or Stop 3 mode,
+    /// where a wake-up request then may hang it.
+    ///
+    /// ES0499 rev 12 section 2.2.5, on revisions X and W (table 3).
+    fn stop_clocks_check(&self, cx: &mut BusCx) {
+        let is_on = self.tree.cr & (PLL2ON | PLL3ON | HSI48ON | SHSION) != 0;
+        if self.may_hang && is_on && cx.shared::<Shared>().lpms >= 2 {
+            let by = "Stop 2 or Stop 3 mode with PLL2, PLL3, the HSI48 or the SHSI on, which may \
+                      hang the chip (ES0499 rev 12 section 2.2.5)";
+            cx.report(Finding::erratum(cx.time(), by));
+        }
     }
 
     /// The oscillators that HSIKERON and MSIKERON keep on in Stop mode.
@@ -2156,7 +2186,7 @@ impl Rcc {
             }
             _ => {
                 if let Some(index) = CCIPR.iter().position(|register| register.0 == offset) {
-                    if new & !CCIPR[index].1 != 0 {
+                    if new & !self.ccipr_bits[index] != 0 {
                         return refused(RESERVED);
                     }
                     if offset == reg::CCIPR2 && new & outputs::RNGSEL == outputs::RNGSEL {
@@ -2184,6 +2214,16 @@ impl Rcc {
             }
         }
     }
+}
+
+/// The bits of RCC_CCIPR1 to RCC_CCIPR3 that `chip` has.
+fn ccipr_bits(chip: &Description) -> [u32; 3] {
+    let mut bits = CCIPR.map(|(_, bits)| bits);
+    for (_, index, field) in OPTIONAL_CCIPR.iter().filter(|(of, ..)| chip.peripheral(of).is_some())
+    {
+        bits[*index] |= field;
+    }
+    bits
 }
 
 /// Refuse a byte access to RCC_PLL1FRACR to RCC_PLL3FRACR.

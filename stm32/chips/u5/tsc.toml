@@ -6,7 +6,8 @@
 # RM0456 rev 7 table 186.
 interrupts = ["global"]
 
-# DS14216 rev 5 tables 28 and 29.
+# DS14216 rev 5 tables 28 and 29. Group 8 is only on the chips of DS13737 rev 10
+# and DS13086 rev 10.
 [signals]
 G1_IO1 = "inout"
 G1_IO2 = "inout"
@@ -34,6 +35,10 @@ G7_IO1 = "inout"
 G7_IO2 = "inout"
 G7_IO3 = "inout"
 G7_IO4 = "inout"
+G8_IO1 = "inout"
+G8_IO2 = "inout"
+G8_IO3 = "inout"
+G8_IO4 = "inout"
 SYNC = "in"
 
 [register]

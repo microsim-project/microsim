@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 
 use microsim_desc::{Chip, Fuse, Peripheral};
 
-use crate::u545_description::{DIFFERENCES, differences, svd, unchecked};
+use crate::u545_description::{DIFFERENCES, differences_of_first, svd, unchecked};
 
 /// The peripherals of the U545 that DS14217 rev 5 table 2 does not have.
 const MISSING: [&str; 4] = ["AES", "OTFDEC1", "PKA", "SAES"];
@@ -28,7 +28,7 @@ fn is_missing(name: &str) -> bool {
 fn the_description_differs_from_the_svd_where_that_of_the_u545_does() {
     let of_both = |line: &&&str| !is_missing(line.split(['.', ':']).next().unwrap());
     let expected: Vec<_> = DIFFERENCES.iter().filter(of_both).copied().collect();
-    assert_eq!(differences(&description(), &svd("STM32U535.svd")), expected);
+    assert_eq!(differences_of_first(&description(), &svd("STM32U535.svd")), expected);
 }
 
 #[test]

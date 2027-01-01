@@ -219,6 +219,8 @@ fn access(mcu: &mut Standalone, addr: u32, value: Option<u32>) -> Result<(), Fau
     let idle = mcu.cpu.r[0];
     (mcu.cpu.r[2], mcu.cpu.r[3]) = (value.unwrap_or(0), u32::from(value.is_some()));
     mcu.cpu.r[0] = addr;
+    // `main`, so that what the core was about to do does not see them.
+    mcu.cpu.pc = 0x0800_0008;
     let result = cycles(mcu, 20);
     (mcu.cpu.r[0], mcu.cpu.r[3]) = (idle, 0);
     result
@@ -471,8 +473,8 @@ fn what_ramcfg_does_not_model_is_refused() {
     let mut mcu = with_ramcfg();
     let narrow = "an access to RAMCFG narrower than a word";
     assert_eq!(mcu.read(RAMCFG, Size::Byte), refusal(narrow));
-    let ecc = "the ECC of SRAM2 (RAMCFG_M2CR ECCE) on a chip built without the option SRAM2_ECC \
-               at 0";
+    let ecc = "the ECC of SRAM2 or SRAM3 (RAMCFG_MxCR ECCE) on a chip built without the option \
+               SRAM2_ECC or SRAM3_ECC at 0";
     let reserved = "setting a reserved bit of RAMCFG_MxCR";
     for (offset, value, what) in [
         (M2 + CR, ECCE, ecc),

@@ -1,22 +1,27 @@
-//! The operational amplifier OPAMP1 of the STM32U545: RM0456 rev 7 chapter 38,
-//! with the limits of DS14216 rev 5 table 119.
+//! The operational amplifiers OPAMP1 and OPAMP2 of the STM32U5: RM0456 rev 7
+//! chapter 38, with the limits of DS14216 rev 5 table 119. The STM32U535 and
+//! STM32U545 have OPAMP1 only (section 38.1).
 //!
 //! An async peripheral (see [`microsim_core::peripheral::task`]): the registers
 //! are [`Regs`], and the function wakes when an input, a supply or the settings
-//! change, and when the output has got to where it goes.
+//! change, and when an output has got to where it goes.
 //!
-//! OPAMP1_CSR selects the inputs (table 363). The positive one is PA0, or
-//! channel 1 of the DAC inside the chip with VP_SEL. OPAMODE selects what the
-//! negative one is on:
+//! OPAMPx_CSR selects the inputs (table 363). The positive one is PA0 or PA6,
+//! or with VP_SEL the amplifier's own channel of the DAC inside the chip.
+//! OPAMODE selects what the negative one is on:
 //!
 //! - the output itself, as a follower
 //! - the middle of the resistors of the programmable gain, R2 from the output
-//!   and R1 from ground, for a gain of 2, 4, 8 or 16. With VM_SEL 00, the
-//!   middle is on PA1 too, where a circuit outside changes the gain.
-//! - PA1, with the circuit between it and the output outside the chip. How that
-//!   settles is that of [`Feedback`].
+//!   and R1 from ground, for a gain of 2, 4, 8 or 16. With VM_SEL 00 or 01, the
+//!   middle is on a pin too, where a circuit outside changes the gain.
+//! - a pin, with the circuit between it and the output outside the chip. How
+//!   that settles is that of [`Feedback`].
 //!
-//! The output drives PA3, whose voltage ADC1 converts as its channel 8. It gets
+//! The pin is PA1 or PA7 with VM_SEL 00, and with 01 the dedicated one that the
+//! packages with the most pins have. That is no GPIO, and has no analog switch.
+//!
+//! The output drives PA3 or PB0, whose voltage ADC1 converts as its channel 8
+//! or 15, and ADC4 the latter as its channel 18. It gets
 //! to within 100 mV of either supply, or 50 mV in low-power mode, which is what
 //! DS14216 has for the largest load. More than the current that it may drive is
 //! a finding. The pins have to be in analog mode (section 38.3.2), and an input
@@ -42,7 +47,7 @@
 //! the pair of transistors that CALSEL selects and the mode that OPALPM does.
 //! It has that 1 ms after a change of any of these, and its last value until
 //! then (section 38.3.5). The output is unknown meanwhile. The chip comes
-//! trimmed, and OPAMP1_OTR and OPAMP1_LPOTR have those values after a reset.
+//! trimmed, and OPAMPx_OTR and OPAMPx_LPOTR have those values after a reset.
 //! With USERTRIM, a value next to the right one does as well, as it is within
 //! the 1.5 mV that a calibration is good for.
 // TODO: measure on hardware in which direction CALOUT changes with CALSEL set.
@@ -58,16 +63,18 @@
 //!
 //! # Not modelled, and a fault
 //!
-//! - VM_SEL 01, for a pin that no package of the STM32U545 has, and 1x without
-//!   feedback inside the chip, which leaves the input open
-//! - an amplifier that is on without OPA_RANGE, whose 0 is reserved
+//! - VM_SEL 01 on a package without the pin for it, and 1x without feedback
+//!   inside the chip, which leaves the input open
+//! - an amplifier that is on without OPA_RANGE, whose 0 is reserved. The bit is
+//!   in OPAMP1_CSR for both.
 //! - a change of OPALPM while the amplifier is on, but in a calibration, whose
 //!   procedure has one
 //! - a calibration with OPAHSM, with the programmable gain, or without USERTRIM
 //! - USERTRIM with another trimming than the chip's
 //! - an amplifier that is on with VDDA isolated (PWR_SVMCR's ASV clear) or
 //!   below 1.6 V, or with an input outside 0 V to VDDA
-//! - a capacitor on PA1, such as that of a filter, which the nets do not solve
+//! - a capacitor on the negative input, such as that of a filter, which the
+//!   nets do not solve
 //! - Stop 3 with the amplifier on. Table 365 has it disabled there, and does
 //!   not say whether it starts again by itself.
 
@@ -92,14 +99,16 @@ use crate::syscfg::u5::{ANASWVDD, BOOSTEN};
 use crate::trustzone::aware::is_switch_blocked;
 use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, gpio};
 
-/// Offsets of the registers: section 38.5.
+/// Offsets of the registers from OPAMP1_CSR or OPAMP2_CSR: section 38.5.
 pub mod reg {
     pub const CSR: u32 = 0x00;
     pub const OTR: u32 = 0x04;
     pub const LPOTR: u32 = 0x08;
+    /// From the registers of OPAMP1 to those of OPAMP2.
+    pub const SECOND: u32 = 0x10;
 }
 
-// OPAMP1_CSR, section 38.5.1.
+// OPAMPx_CSR, sections 38.5.1 and 38.5.4.
 const OPAEN: u32 = 1 << 0;
 const OPALPM: u32 = 1 << 1;
 const OPAMODE: u32 = 0b11 << 2;
@@ -111,37 +120,61 @@ const CALSEL: u32 = 1 << 13;
 const USERTRIM: u32 = 1 << 14;
 const CALOUT: u32 = 1 << 15;
 const OPAHSM: u32 = 1 << 30;
+/// In OPAMP1_CSR, for both.
 const OPA_RANGE: u32 = 1 << 31;
-const WRITABLE: u32 = OPAEN
-    | OPALPM
-    | OPAMODE
-    | PGA_GAIN
-    | VM_SEL
-    | VP_SEL
-    | CALON
-    | CALSEL
-    | USERTRIM
-    | OPAHSM
-    | OPA_RANGE;
+const WRITABLE: u32 =
+    OPAEN | OPALPM | OPAMODE | PGA_GAIN | VM_SEL | VP_SEL | CALON | CALSEL | USERTRIM | OPAHSM;
 
 /// A trimming value, as TRIMOFFSETN has it. TRIMOFFSETP is 8 bits further up.
 const TRIM: u32 = 0x1F;
 
-/// The registers, with the reset values of section 38.5. The STM32U545 has no
-/// OPAMP2 (section 38.1).
+/// The registers, with the reset values of section 38.5.
 pub const REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "OPAMP1_CSR", offset: reg::CSR, reset: Some(0) },
     ModelledRegister { name: "OPAMP1_OTR", offset: reg::OTR, reset: None },
     ModelledRegister { name: "OPAMP1_LPOTR", offset: reg::LPOTR, reset: None },
 ];
 
-/// OPAMP1_OTR and OPAMP1_LPOTR as this chip comes. Neither is in a document, as
-/// they differ from chip to chip.
-const TRIMS: [u32; 2] = [0x110E, 0x0D13];
+/// Those of a chip with both amplifiers too. Section 38.5.4 calls the first
+/// OPAMP2_CRS, and the rest of the chapter OPAMP2_CSR.
+pub const SECOND_REGISTERS: &[ModelledRegister] = &[
+    ModelledRegister { name: "OPAMP2_CSR", offset: reg::SECOND + reg::CSR, reset: Some(0) },
+    ModelledRegister { name: "OPAMP2_OTR", offset: reg::SECOND + reg::OTR, reset: None },
+    ModelledRegister { name: "OPAMP2_LPOTR", offset: reg::SECOND + reg::LPOTR, reset: None },
+];
 
-/// The additional functions of the pins of the positive input, the negative
-/// input and the output.
-const PINS: [&str; 3] = ["OPAMP1_VINP", "OPAMP1_VINM", "OPAMP1_VOUT"];
+/// The variant of the peripheral with both amplifiers.
+const BOTH: &str = "two";
+
+/// What differs between the two.
+struct Traits {
+    /// OPAMPx_OTR and OPAMPx_LPOTR as this chip comes. Neither is in a
+    /// document, as they differ from chip to chip.
+    trims: [u32; 2],
+    /// The additional functions of the pins of the positive input, the negative
+    /// input and the output: table 363.
+    pins: [&'static str; 3],
+    /// That of the dedicated pin of the negative input, as the packages with it
+    /// have it.
+    dedicated: &'static str,
+    /// The channel of the DAC, from 0.
+    dac: usize,
+}
+
+const TRAITS: [Traits; 2] = [
+    Traits {
+        trims: [0x110E, 0x0D13],
+        pins: ["OPAMP1_VINP", "OPAMP1_VINM", "OPAMP1_VOUT"],
+        dedicated: "OPAMP1_VINM1",
+        dac: 0,
+    },
+    Traits {
+        trims: [0x0F12, 0x140B],
+        pins: ["OPAMP2_VINP", "OPAMP2_VINM", "OPAMP2_VOUT"],
+        dedicated: "OPAMP2_VINM1",
+        dac: 1,
+    },
+];
 
 /// The gain by PGA_GAIN, and the resistance of R1 and R2 in parallel: 80 and
 /// 80, 40 and 120, 20 and 140, and 10 and 150 kΩ.
@@ -172,8 +205,8 @@ const SLEW: [[&str; 2]; 2] = [["1/SR(N)", "1/SR(LP)"], ["1/SR(N,HS)", "1/SR(LP,H
 /// What reads of the inputs are reported as.
 const BY: &str = "an operational amplifier's input";
 
-const SWITCHES: &str = "OPAMP1, whose I/O analog switches do not work without ANASWVDD set and \
-                        BOOSTEN clear in SYSCFG_CFGR1 (ES0587 rev 6 section 2.9.1)";
+const SWITCHES: &str = "an OPAMP, whose I/O analog switches do not work without ANASWVDD set \
+                        and BOOSTEN clear in SYSCFG_CFGR1 (ES0587 rev 6 section 2.9.1)";
 
 /// The output on its pin, which may carry `most` amperes. DS14216 does not give
 /// its resistance, for which the feedback of a real one makes up.
@@ -181,15 +214,19 @@ const fn output(most: f64) -> Electrical {
     Electrical { low: 1.0, high: 1.0, max_sink: most, max_source: most, ..Electrical::PLACEHOLDER }
 }
 
-/// Add the amplifier.
+/// The drivers of an amplifier: its output, by [`LOADS`], and the resistors of
+/// the programmable gain on the pin of the negative input and on the dedicated
+/// one, by PGA_GAIN.
+const DRIVERS: usize = 12;
+
+/// Add the amplifiers.
 pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
-    let regs = Regs {
-        base: description.base,
-        names: Names::new(description),
-        gate: cx.gate(&description.name),
-        wiring: Wiring::new(chip, cx).map(Arc::new),
+    let count = if description.variant.as_deref() == Some(BOTH) { 2 } else { 1 };
+    let amplifiers = TRAITS[..count].iter().map(|traits| Amplifier {
+        wiring: Wiring::new(traits, chip, cx).map(Arc::new),
         csr: 0,
-        trims: TRIMS,
+        factory: traits.trims,
+        trims: traits.trims,
         since: None,
         volts: None,
         moving: None,
@@ -199,8 +236,16 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         has_warned: false,
         trimmed_at: Time::ZERO,
         was_calibrated: false,
-        driven: [None; 8],
+        driven: [None; DRIVERS],
         watched: [None; 2],
+    });
+    let amplifiers = amplifiers.collect();
+    let regs = Regs {
+        base: description.base,
+        names: Names::new(description),
+        gate: cx.gate(&description.name),
+        range: 0,
+        amplifiers,
     };
     let last = description.base + description.size - 1;
     cx.builder.peripheral(&description.name, description.base, last, Async::new(regs, behaviour));
@@ -213,16 +258,17 @@ struct Pin {
     pad: (char, usize),
 }
 
-/// What the amplifier is connected to, on a chip with rails and its pins.
+/// What an amplifier is connected to, on a chip with rails and its pins.
 struct Wiring {
     plus: Pin,
     minus: Pin,
+    /// The dedicated pin of the negative input, if the package has it.
+    dedicated: Option<NetId>,
     out: Pin,
-    /// Channel 1 of the DAC.
+    /// Its channel of the DAC.
     dac: NetId,
-    /// The output, by [`LOADS`], and the resistors of the programmable gain on
-    /// the pin of the negative input, by PGA_GAIN.
-    drivers: [DriverId; 8],
+    /// See [`DRIVERS`], of which the last four are for the dedicated pin.
+    drivers: Vec<DriverId>,
     gnd: NetId,
     vdda: NetId,
     /// Two that see the positive input move, and two that see VDDA do.
@@ -239,16 +285,19 @@ struct Wiring {
 }
 
 impl Wiring {
-    fn new(chip: &Description, cx: &mut Context) -> Option<Wiring> {
+    fn new(traits: &Traits, chip: &Description, cx: &mut Context) -> Option<Wiring> {
         let rails = cx.sim.rails(cx.sim.component())?;
         let mut pin = |signal: &str| {
             let pad = chip.pad_of(signal)?;
             Some(Pin { net: cx.pin(pad), pad: gpio(pad).expect("a GPIO") })
         };
-        let [plus, minus, out] = [pin(PINS[0])?, pin(PINS[1])?, pin(PINS[2])?];
+        let [plus, minus, out] = traits.pins.map(&mut pin);
+        let (plus, minus, out) = (plus?, minus?, out?);
+        let dedicated = chip.pad_of(traits.dedicated).map(|pad| cx.pin_of_part(pad));
         let outputs = LOADS.into_iter().flatten().map(|most| (out.net, output(most)));
-        let networks = NETWORKS.map(|ohms| {
-            (minus.net, Electrical { low: ohms, high: ohms, ..Electrical::PLACEHOLDER })
+        let networks = [Some(minus.net), dedicated].into_iter().flatten().flat_map(|net| {
+            NETWORKS
+                .map(|ohms| (net, Electrical { low: ohms, high: ohms, ..Electrical::PLACEHOLDER }))
         });
         let drivers: Vec<DriverId> = outputs
             .chain(networks)
@@ -260,9 +309,10 @@ impl Wiring {
         Some(Wiring {
             plus,
             minus,
+            dedicated,
             out,
-            dac: cx.signal(OUTPUTS[0]),
-            drivers: drivers.try_into().expect("four of each"),
+            dac: cx.signal(OUTPUTS[traits.dac]),
+            drivers,
             gnd,
             vdda,
             watch,
@@ -287,19 +337,25 @@ fn microvolts(volts: f64) -> i64 {
 async fn behaviour(cx: Cx<Regs>) {
     loop {
         let wake = cx.access(|regs, bus| {
-            let wake = regs.step(bus).unwrap_or_else(|fault| {
-                bus.fault(fault);
-                None
+            let steps = regs.amplifiers.iter_mut().map(|amplifier| {
+                let wake = amplifier.step(bus).unwrap_or_else(|fault| {
+                    bus.fault(fault);
+                    None
+                });
+                amplifier.drive(bus);
+                wake
             });
-            regs.drive(bus);
-            wake
+            steps.collect::<Vec<_>>().into_iter().flatten().min()
         });
         let nets = cx.regs(|regs| {
-            let wiring = regs.wiring.as_ref().filter(|_| regs.since.is_some())?;
-            let [on_vdd, booster] = wiring.switches;
-            Some([regs.plus(wiring), wiring.vdda, wiring.asv, on_vdd, booster])
+            let nets = regs.amplifiers.iter().filter_map(|amplifier| {
+                let wiring = amplifier.wiring.as_ref().filter(|_| amplifier.since.is_some())?;
+                let [on_vdd, booster] = wiring.switches;
+                Some([amplifier.plus(wiring), wiring.vdda, wiring.asv, on_vdd, booster])
+            });
+            nets.flatten().collect::<Vec<_>>()
         });
-        let nets = nets.into_iter().flatten().map(|net| cx.changed(net));
+        let nets = nets.into_iter().map(|net| cx.changed(net));
         let wake = wake.map(|cycle| cx.until(cycle));
         first([cx.written(), cx.clock_changed()].into_iter().chain(wake).chain(nets)).await;
     }
@@ -350,17 +406,26 @@ impl Move {
     }
 }
 
-/// The registers, and the amplifier behind them.
+/// The registers, and the amplifiers behind them.
 #[derive(Clone)]
 pub struct Regs {
     base: u32,
     names: Names,
     gate: Gate,
+    /// OPA_RANGE of OPAMP1_CSR.
+    range: u32,
+    amplifiers: Vec<Amplifier>,
+}
+
+/// One of the amplifiers.
+#[derive(Clone)]
+struct Amplifier {
     wiring: Option<Arc<Wiring>>,
-    /// OPAMP1_CSR, but for CALOUT.
+    /// OPAMPx_CSR, but for CALOUT and OPA_RANGE.
     csr: u32,
-    /// OPAMP1_OTR and OPAMP1_LPOTR.
+    /// OPAMPx_OTR and OPAMPx_LPOTR, and as the chip comes.
     trims: [u32; 2],
+    factory: [u32; 2],
     /// Since when it amplifies, or since when it is calibrated.
     since: Option<Time>,
     /// The output, once it has started, and where it goes.
@@ -378,7 +443,7 @@ pub struct Regs {
     trimmed_at: Time,
     was_calibrated: bool,
     /// What the drivers last drove.
-    driven: [Option<Drive>; 8],
+    driven: [Option<Drive>; DRIVERS],
     /// What the crossings of [`Wiring::watch`] watch for: a voltage above
     /// another net, in microvolts.
     watched: [Option<(NetId, NetId, i64)>; 2],
@@ -399,6 +464,8 @@ enum Minus {
     Inside(f64),
     /// The pin, on which the resistors for this PGA_GAIN may be too.
     Pin(Option<usize>),
+    /// The same for the dedicated pin.
+    Dedicated(Option<usize>),
 }
 
 /// What the negative input is on with `csr`.
@@ -410,13 +477,13 @@ fn minus(csr: u32) -> Result<Minus, PeripheralFault> {
     };
     match (csr & VM_SEL) >> 8 {
         0b00 => Ok(Minus::Pin(is_programmable.then_some(gain))),
-        0b01 => refused("the dedicated input of OPAMP1, for which the package has no pin"),
+        0b01 => Ok(Minus::Dedicated(is_programmable.then_some(gain))),
         _ if is_programmable => Ok(Minus::Inside(GAINS[gain])),
-        _ => undefined("OPAMP1 without PGA and with VM_SEL 1x, which leaves its input open"),
+        _ => undefined("an OPAMP without PGA and with VM_SEL 1x, which leaves its input open"),
     }
 }
 
-impl Regs {
+impl Amplifier {
     fn wiring(&self) -> Arc<Wiring> {
         self.wiring.clone().expect("OPAEN needs it")
     }
@@ -456,7 +523,11 @@ impl Regs {
         let range = [near, microvolts(vdda) - near];
         match minus {
             Minus::Inside(gain) => self.inside_follow(gain, range, vdda, cx),
-            Minus::Pin(_) => self.outside_follow(range, vdda, cx),
+            Minus::Pin(_) => self.outside_follow(self.wiring().minus.net, range, vdda, cx),
+            Minus::Dedicated(_) => {
+                let net = self.wiring().dedicated.expect("the settings have been checked");
+                self.outside_follow(net, range, vdda, cx)
+            }
         }
     }
 
@@ -491,9 +562,11 @@ impl Regs {
         Ok(self.arrive(cx))
     }
 
-    /// Move the output by what a circuit outside does to the inputs.
+    /// Move the output by what a circuit outside does to the inputs, of which
+    /// the negative one is `minus`.
     fn outside_follow(
         &mut self,
+        minus: NetId,
         range: [i64; 2],
         vdda: f64,
         cx: &mut BusCx,
@@ -513,7 +586,7 @@ impl Regs {
         if cx.cycle < self.seen_at {
             return Ok(Some(self.seen_at));
         }
-        let (plus, minus) = (self.plus(&wiring), wiring.minus.net);
+        let plus = self.plus(&wiring);
         let inputs = self.inputs([plus, minus], vdda, cx)?;
         let above = if let [Some(plus), Some(minus)] = inputs { Some(plus - minus) } else { None };
         let aim = (plus, minus, above.map_or(0, microvolts));
@@ -573,7 +646,7 @@ impl Regs {
         }
         // A microvolt is less than anything here is known to.
         if volts.iter().flatten().any(|volts| !(-1e-6..=vdda + 1e-6).contains(volts)) {
-            return undefined("an input of OPAMP1 outside 0 V to VDDA");
+            return undefined("an input of an OPAMP outside 0 V to VDDA");
         }
         Ok(volts)
     }
@@ -603,15 +676,15 @@ impl Regs {
         let wiring = self.wiring();
         let is_high = |net| cx.nets.level(net) == Level::High;
         if !is_high(wiring.asv) {
-            return undefined("OPAMP1 on with VDDA isolated (ASV in PWR_SVMCR clear)");
+            return undefined("an OPAMP on with VDDA isolated (ASV in PWR_SVMCR clear)");
         }
         let [on_vdd, booster] = wiring.switches.map(is_high);
         let vdda = match cx.nets.voltage(wiring.vdda, wiring.gnd) {
             Some(volts) if volts < LEAST_VDDA => {
-                return undefined("OPAMP1 on with VDDA below 1.6 V");
+                return undefined("an OPAMP on with VDDA below 1.6 V");
             }
             Some(volts) => volts,
-            None => return refused("OPAMP1 with no voltage known for VDDA"),
+            None => return refused("an OPAMP with no voltage known for VDDA"),
         };
         let works = on_vdd && !booster;
         if !works && !self.has_warned {
@@ -629,13 +702,13 @@ impl Regs {
         let shared = cx.shared::<Shared>();
         let is_analog = |Pin { pad: (port, pin), .. }| shared.inputs[&port].analog >> pin & 1 != 0;
         if ![plus, minus, Some(wiring.out)].into_iter().flatten().all(is_analog) {
-            return undefined("OPAMP1 on a pin that is not in analog mode (GPIOx_MODER)");
+            return undefined("an OPAMP on a pin that is not in analog mode (GPIOx_MODER)");
         }
         // Table 13 has its inputs alone.
         let is_blocked = |Pin { pad, .. }| is_switch_blocked(pad, "OPAMP", shared);
         if [plus, minus].into_iter().flatten().any(is_blocked) {
             return undefined(
-                "OPAMP1, which is not secure, on a secure pin, whose switch stays open",
+                "an OPAMP, which is not secure, on a secure pin, whose switch stays open",
             );
         }
         Ok(())
@@ -644,7 +717,7 @@ impl Regs {
     /// Drive the output, and the resistors on the pin of the negative input.
     fn drive(&mut self, cx: &mut BusCx) {
         let Some(wiring) = self.wiring.clone() else { return };
-        let mut drives = [Drive::HighZ; 8];
+        let mut drives = [Drive::HighZ; DRIVERS];
         if self.since.is_some() {
             let volts = |volts: f64| Drive::Voltage(Voltage::from_uv(microvolts(volts)));
             let is_programmable = (self.csr & OPAMODE) >> 2 == 0b10;
@@ -652,64 +725,53 @@ impl Regs {
             // In a calibration, section 38.3 has the output disconnected, and
             // table 364 has it analog.
             drives[load] = self.volts.map_or(Drive::Unknown, volts);
-            if let (Some(out), Ok(Minus::Pin(Some(gain)))) = (self.volts, minus(self.csr)) {
-                drives[4 + gain] = volts(out / GAINS[gain]);
+            let network = match minus(self.csr) {
+                Ok(Minus::Pin(Some(gain))) => Some((4, gain)),
+                Ok(Minus::Dedicated(Some(gain))) => Some((8, gain)),
+                _ => None,
+            };
+            if let (Some(out), Some((first, gain))) = (self.volts, network) {
+                drives[first + gain] = volts(out / GAINS[gain]);
             }
         }
-        let changed = iter::zip(&mut self.driven, drives).zip(wiring.drivers);
+        let changed = iter::zip(&mut self.driven, drives).zip(&wiring.drivers);
         for ((driven, drive), driver) in changed {
             if *driven != Some(drive) {
                 *driven = Some(drive);
-                cx.drive(driver, drive);
+                cx.drive(*driver, drive);
             }
         }
-    }
-
-    // ---- registers ----
-
-    fn offset(&self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
-        if !self.gate.is_on(cx) {
-            return refused("OPAMP with its clock disabled in RCC_APB3ENR");
-        }
-        let offset = addr - self.base;
-        if !matches!(offset & !3, reg::CSR | reg::OTR | reg::LPOTR) {
-            return Err(self.names.no_model(offset));
-        }
-        if size != Size::Word {
-            return undefined("an access to OPAMP narrower than a word");
-        }
-        Ok(offset)
     }
 
     /// What the amplifier needs of `csr` and `trims` while it is on.
     fn settings_check(&self, csr: u32, trims: [u32; 2]) -> Result<(), PeripheralFault> {
         if self.wiring.is_none() {
-            return refused("OPAMP1 on a chip without rails or without its pins");
-        }
-        if csr & OPA_RANGE == 0 {
-            return undefined("OPAMP1 on with OPA_RANGE clear, which is reserved");
+            return refused("an OPAMP on a chip without rails or without its pins");
         }
         if csr & CALON != 0 {
             return match csr {
-                _ if csr & OPAHSM != 0 => undefined("a calibration of OPAMP1 with OPAHSM set"),
+                _ if csr & OPAHSM != 0 => undefined("a calibration of an OPAMP with OPAHSM set"),
                 _ if (csr & OPAMODE) >> 2 == 0b10 => {
-                    undefined("a calibration of OPAMP1 with its PGA enabled")
+                    undefined("a calibration of an OPAMP with its PGA enabled")
                 }
                 _ if csr & USERTRIM == 0 => {
-                    refused("a calibration of OPAMP1 with its factory trimming (USERTRIM clear)")
+                    refused("a calibration of an OPAMP with its factory trimming (USERTRIM clear)")
                 }
                 _ => Ok(()),
             };
         }
         let mode = usize::from(csr & OPALPM != 0);
         let is_near = |shift: u32| {
-            let [set, right] = [trims, TRIMS].map(|trims| trims[mode] >> shift & TRIM);
+            let [set, right] = [trims, self.factory].map(|trims| trims[mode] >> shift & TRIM);
             set.abs_diff(right) <= 1
         };
         if csr & USERTRIM != 0 && !(is_near(0) && is_near(8)) {
-            return refused("OPAMP1 with a user trimming that is not its calibration's");
+            return refused("an OPAMP with a user trimming that is not its calibration's");
         }
-        minus(csr)?;
+        let has_dedicated = self.wiring().dedicated.is_some();
+        if matches!(minus(csr)?, Minus::Dedicated(_)) && !has_dedicated {
+            return refused("the dedicated input of an OPAMP, for which the package has no pin");
+        }
         Ok(())
     }
 
@@ -726,7 +788,7 @@ impl Regs {
             self.settings_check(csr, trims)?;
             let has_changed = (self.csr ^ csr) & OPALPM != 0;
             if was_on && has_changed && !(self.is_calibrating() && csr & CALON != 0) {
-                return undefined("a change of OPAMP1's OPALPM while it is on");
+                return undefined("a change of an OPAMP's OPALPM while it is on");
             }
         }
         // What CALOUT was so far.
@@ -757,7 +819,8 @@ impl Regs {
             return self.was_calibrated;
         }
         let shift = if self.csr & CALSEL != 0 { 8 } else { 0 };
-        let [set, right] = [self.trims, TRIMS].map(|trims| trims[self.mode()] >> shift & TRIM);
+        let [set, right] =
+            [self.trims, self.factory].map(|trims| trims[self.mode()] >> shift & TRIM);
         set >= right
     }
 }
@@ -767,12 +830,42 @@ fn supply(wiring: &Wiring, vdda: f64) -> (NetId, NetId, i64) {
     (wiring.vdda, wiring.gnd, microvolts(vdda))
 }
 
+impl Regs {
+    /// The amplifier whose register is at `addr`, and the register's offset in
+    /// [`reg`].
+    fn place(
+        &self,
+        addr: u32,
+        size: Size,
+        cx: &mut BusCx,
+    ) -> Result<(usize, u32), PeripheralFault> {
+        if !self.gate.is_on(cx) {
+            return refused("OPAMP with its clock disabled in RCC_APB3ENR");
+        }
+        let offset = addr - self.base;
+        let (index, register) = ((offset / reg::SECOND) as usize, offset % reg::SECOND);
+        let is_register = matches!(register & !3, reg::CSR | reg::OTR | reg::LPOTR);
+        if index >= self.amplifiers.len() || !is_register {
+            return Err(self.names.no_model(offset));
+        }
+        if size != Size::Word {
+            return undefined("an access to OPAMP narrower than a word");
+        }
+        Ok((index, register))
+    }
+}
+
 impl MemoryMapped for Regs {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
-        Ok(match self.offset(addr, size, cx)? {
-            reg::CSR => self.csr | if self.calout(cx.time()) { CALOUT } else { 0 },
-            reg::OTR => self.trims[0],
-            _ => self.trims[1],
+        let (index, register) = self.place(addr, size, cx)?;
+        let amplifier = &self.amplifiers[index];
+        Ok(match register {
+            reg::CSR => {
+                let range = if index == 0 { self.range } else { 0 };
+                amplifier.csr | range | if amplifier.calout(cx.time()) { CALOUT } else { 0 }
+            }
+            reg::OTR => amplifier.trims[0],
+            _ => amplifier.trims[1],
         })
     }
 
@@ -783,25 +876,33 @@ impl MemoryMapped for Regs {
         value: u32,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
-        let offset = self.offset(addr, size, cx)?;
-        let (mut csr, mut trims, writable) = (
-            self.csr,
-            self.trims,
-            match offset {
-                // CALOUT is read-only.
-                reg::CSR => WRITABLE | CALOUT,
-                _ => TRIM | TRIM << 8,
-            },
-        );
+        let (index, register) = self.place(addr, size, cx)?;
+        let has_range = index == 0 && register == reg::CSR;
+        let writable = match register {
+            // CALOUT is read-only.
+            reg::CSR if has_range => WRITABLE | CALOUT | OPA_RANGE,
+            reg::CSR => WRITABLE | CALOUT,
+            _ => TRIM | TRIM << 8,
+        };
         if value & !writable != 0 {
             return refused("setting a reserved bit of an OPAMP register");
         }
-        match offset {
+        let amplifier = &self.amplifiers[index];
+        let (mut csr, mut trims) = (amplifier.csr, amplifier.trims);
+        match register {
             reg::CSR => csr = value & WRITABLE,
             reg::OTR => trims[0] = value,
             _ => trims[1] = value,
         }
-        self.settings_set(csr, trims, cx)
+        let range = if has_range { value & OPA_RANGE } else { self.range };
+        let others = self.amplifiers.iter().enumerate().filter(|&(other, _)| other != index);
+        let csrs = others.map(|(_, amplifier)| amplifier.csr).chain([csr]);
+        if range == 0 && csrs.fold(0, |all, csr| all | csr) & OPAEN != 0 {
+            return undefined("an OPAMP on with OPA_RANGE clear, which is reserved");
+        }
+        self.amplifiers[index].settings_set(csr, trims, cx)?;
+        self.range = range;
+        Ok(())
     }
 }
 
@@ -810,8 +911,8 @@ impl Registers for Regs {
         let shared = cx.shared::<Shared>();
         // Standby and Shutdown reset it.
         let stops = mode.is_some() && shared.standby.is_none();
-        if stops && shared.lpms > STOP_2 && self.since.is_some() {
-            return refused("Stop 3 mode with OPAMP1 on, which it disables");
+        if stops && shared.lpms > STOP_2 && self.amplifiers.iter().any(|it| it.since.is_some()) {
+            return refused("Stop 3 mode with an OPAMP on, which it disables");
         }
         Ok(false)
     }

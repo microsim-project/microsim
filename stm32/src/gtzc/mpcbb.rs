@@ -32,7 +32,8 @@ const fn blocks(name: &'static str, offset: u32) -> ModelledRegister {
     ModelledRegister { name, offset, reset: None }
 }
 
-/// The registers of MPCBB1. MPCBB2 has those of its first four super-blocks.
+/// The registers of MPCBB1. MPCBB2 has those of its first four super-blocks,
+/// and MPCBB3 those of [`REGISTERS_3`] too.
 pub const REGISTERS_1: &[ModelledRegister] = &[
     tzsc::register("CR", CR),
     tzsc::register("CFGLOCKR1", CFGLOCKR1),
@@ -60,6 +61,50 @@ pub const REGISTERS_1: &[ModelledRegister] = &[
     blocks("PRIVCFGR9", PRIVCFGR0 + 36),
     blocks("PRIVCFGR10", PRIVCFGR0 + 40),
     blocks("PRIVCFGR11", PRIVCFGR0 + 44),
+];
+
+/// The registers that an SRAM3 of 512 Kbytes has besides.
+pub const REGISTERS_3: &[ModelledRegister] = &[
+    blocks("SECCFGR12", SECCFGR0 + 48),
+    blocks("SECCFGR13", SECCFGR0 + 52),
+    blocks("SECCFGR14", SECCFGR0 + 56),
+    blocks("SECCFGR15", SECCFGR0 + 60),
+    blocks("SECCFGR16", SECCFGR0 + 64),
+    blocks("SECCFGR17", SECCFGR0 + 68),
+    blocks("SECCFGR18", SECCFGR0 + 72),
+    blocks("SECCFGR19", SECCFGR0 + 76),
+    blocks("SECCFGR20", SECCFGR0 + 80),
+    blocks("SECCFGR21", SECCFGR0 + 84),
+    blocks("SECCFGR22", SECCFGR0 + 88),
+    blocks("SECCFGR23", SECCFGR0 + 92),
+    blocks("SECCFGR24", SECCFGR0 + 96),
+    blocks("SECCFGR25", SECCFGR0 + 100),
+    blocks("SECCFGR26", SECCFGR0 + 104),
+    blocks("SECCFGR27", SECCFGR0 + 108),
+    blocks("SECCFGR28", SECCFGR0 + 112),
+    blocks("SECCFGR29", SECCFGR0 + 116),
+    blocks("SECCFGR30", SECCFGR0 + 120),
+    blocks("SECCFGR31", SECCFGR0 + 124),
+    blocks("PRIVCFGR12", PRIVCFGR0 + 48),
+    blocks("PRIVCFGR13", PRIVCFGR0 + 52),
+    blocks("PRIVCFGR14", PRIVCFGR0 + 56),
+    blocks("PRIVCFGR15", PRIVCFGR0 + 60),
+    blocks("PRIVCFGR16", PRIVCFGR0 + 64),
+    blocks("PRIVCFGR17", PRIVCFGR0 + 68),
+    blocks("PRIVCFGR18", PRIVCFGR0 + 72),
+    blocks("PRIVCFGR19", PRIVCFGR0 + 76),
+    blocks("PRIVCFGR20", PRIVCFGR0 + 80),
+    blocks("PRIVCFGR21", PRIVCFGR0 + 84),
+    blocks("PRIVCFGR22", PRIVCFGR0 + 88),
+    blocks("PRIVCFGR23", PRIVCFGR0 + 92),
+    blocks("PRIVCFGR24", PRIVCFGR0 + 96),
+    blocks("PRIVCFGR25", PRIVCFGR0 + 100),
+    blocks("PRIVCFGR26", PRIVCFGR0 + 104),
+    blocks("PRIVCFGR27", PRIVCFGR0 + 108),
+    blocks("PRIVCFGR28", PRIVCFGR0 + 112),
+    blocks("PRIVCFGR29", PRIVCFGR0 + 116),
+    blocks("PRIVCFGR30", PRIVCFGR0 + 120),
+    blocks("PRIVCFGR31", PRIVCFGR0 + 124),
 ];
 
 pub const REGISTERS_2: &[ModelledRegister] = &[
@@ -91,7 +136,8 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
     let (sram, memory) = match description.name.as_str() {
         "GTZC1_MPCBB1" => (0, access::SRAM1),
         "GTZC1_MPCBB2" => (1, access::SRAM2),
-        "GTZC2_MPCBB4" => (2, access::SRAM4),
+        "GTZC1_MPCBB3" => (2, access::SRAM3),
+        "GTZC2_MPCBB4" => (3, access::SRAM4),
         name => panic!("{name} is no MPCBB that the model has"),
     };
     let regions = &access::regions(chip)[memory];

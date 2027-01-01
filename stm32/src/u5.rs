@@ -189,11 +189,14 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
 /// of its model.
 fn extras(kind: &str) -> Extras {
     match kind {
-        "comp" => (&[], comp::SIGNALS),
+        "comp" => (comp::SECOND_REGISTERS, comp::SIGNALS),
         "crs" => (&[], &[("SYNC", Direction::In)]),
         "dcmi" => (&[], dcmi::SIGNALS),
         "fdcan" => (&[], fdcan::SIGNALS),
+        "flash" => (flash::u5::LARGE_REGISTERS, &[]),
         "gpio" => (gpio::U5_REGISTERS, &[]),
+        "gtzc1_mpcbb" => (gtzc::mpcbb::REGISTERS_3, &[]),
+        "gtzc1_tzsc" => (gtzc::tzsc::WATERMARKS, &[]),
         // SMBA is SMBus's, which the model refuses.
         "i2c" => (i2c::U5_REGISTERS, &[("SCL", Direction::Both), ("SDA", Direction::Both)]),
         "iwdg" => (iwdg::u5::EXTRA_REGISTERS, &[]),
@@ -201,10 +204,13 @@ fn extras(kind: &str) -> Extras {
         "lptim" => (&[], lptim::u5::SIGNALS),
         "octospi" => (&[], octospi::SIGNALS),
         "adf" => (&[], mdf::ADF_SIGNALS),
-        "mdf" => (&[], mdf::MDF_SIGNALS),
+        "mdf" => (mdf::FILTER_REGISTERS, mdf::MDF_SIGNALS),
+        "opamp" => (opamp::SECOND_REGISTERS, &[]),
         "pssi" => (&[], dcmi::pssi::SIGNALS),
         "sai" => (&[], sai::SIGNALS),
         "sdmmc" => (&[], sdmmc::SIGNALS),
+        "pwr" => (pwr::u5::EXTRA_REGISTERS, &[]),
+        "ramcfg" => (ramcfg::SRAM3_REGISTERS, &[]),
         "rcc" => (&[], &[("MCO", Direction::Out)]),
         "spi" => (&[], spi::u5::SIGNALS),
         "tim1" => (&[], timer::u5::TIM1_SIGNALS),
@@ -263,7 +269,7 @@ const TIM1: Constructor = |description, chip, cx| {
 };
 
 impl MemoryMap {
-    /// RM0456 rev 7 table 6 and figure 3, for the STM32U535 and STM32U545.
+    /// RM0456 rev 7 table 6 and figure 3.
     ///
     /// The core reaches SRAM1 and SRAM2 "through the system bus, or through the
     /// C-bus depending on the selected address" (section 2.3.3). Bit 28 of an
@@ -325,6 +331,7 @@ impl Family {
             "WRP2B_PSTRT",
             "WRP2B_PEND",
             "SRAM2_ECC",
+            "SRAM3_ECC",
             "BKPRAM_ECC",
             "TZEN",
             "SECBOOTADD0",
@@ -408,8 +415,8 @@ pub struct State {
     pub dcache: dcache::Lines,
     /// What the DCMI and the PSSI tell each other: see [`dcmi`].
     pub camera: dcmi::Camera,
-    /// What OTFDEC1 decrypts of that memory: see [`otfdec`].
-    pub otfdec: otfdec::Regions,
+    /// What OTFDEC1 and OTFDEC2 decrypt of that memory: see [`otfdec`].
+    pub otfdecs: [otfdec::Regions; 2],
     /// The key that the U5's SAES shares with its AES: see [`saes`].
     pub saes: saes::Sharing,
     /// What PWR and RCC tell each other of the booster, on a chip that has one.
@@ -442,7 +449,7 @@ impl State {
             delay_blocks: dlyb::Links::default(),
             dcache: dcache::Lines::default(),
             camera: dcmi::Camera::default(),
-            otfdec: otfdec::Regions::default(),
+            otfdecs: Default::default(),
             saes: saes::Sharing::default(),
             booster: pwr::u5::Booster::default(),
             srams_wait: false,

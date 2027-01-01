@@ -688,8 +688,7 @@ fn an_overlap_of_two_sub_regions_takes_the_weaker_rule() {
     let part = |config, start, length| SubRegion { config: config | tzsc::SREN, start, length };
     for [a, b] in [[0, 0], [0, 1], [1, 0], [1, 1]] {
         for (bit, denied) in [(tzsc::SEC, NON_SECURE), (tzsc::PRIV, USER)] {
-            state.watermarked[OCTOSPI1_WATERMARKS].parts =
-                [part(a * bit, 1, 2), part(b * bit, 2, 2)];
+            state.watermarked[0].parts = [part(a * bit, 1, 2), part(b * bit, 2, 2)];
             for (at, bits) in [(1, a), (2, a & b), (3, b)] {
                 for addr in [base + at * unit, base + (at + 1) * unit - 4] {
                     let (source, verdict) = state.memory(addr, denied).unwrap();

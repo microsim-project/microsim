@@ -7,7 +7,7 @@ use crate::stm32u545::nrst_tests::nrst_button;
 const PINRSTF: u32 = 1 << 26;
 
 /// Pull NRST low for 5 µs.
-fn nrst_press(b: &mut Bench) -> Result<Stop, Fault> {
+pub(super) fn nrst_press(b: &mut Bench) -> Result<Stop, Fault> {
     let button = nrst_button(&mut b.mcu);
     b.mcu.drive(button, Drive::Low);
     b.run(Time::from_us(5))?;

@@ -332,7 +332,7 @@ fn a_move_slews_and_then_settles() {
 fn a_calibration_finds_the_factory_trimming() {
     let mut b = bench();
     let factory = [b.get(reg::OTR), b.get(reg::LPOTR)];
-    assert_eq!(factory, TRIMS);
+    assert_eq!(factory, TRAITS[0].trims);
     b.volts("PA0", 1.0).set(reg::OTR, 0).set(reg::LPOTR, 0);
     let mut found = [0; 2];
     for (register, mode) in [(0, 0), (1, OPALPM)] {
@@ -356,7 +356,7 @@ fn a_calibration_finds_the_factory_trimming() {
 #[test]
 fn calout_follows_after_a_millisecond() {
     let mut b = bench();
-    let right = TRIMS[0];
+    let right = TRAITS[0].trims[0];
     let is_set = |b: &mut Bench| b.get(reg::CSR) & CALOUT != 0;
     b.set(reg::CSR, CALIBRATING).us(995);
     assert!(!is_set(&mut b));
@@ -396,7 +396,7 @@ fn a_calibration_does_not_see_the_inputs() {
 /// mV", and table 119 has steps of 1.25 mV at most.
 #[test]
 fn a_user_trimming_is_that_of_the_calibration_or_next_to_it() {
-    let what = "OPAMP1 with a user trimming that is not its calibration's";
+    let what = "an OPAMP with a user trimming that is not its calibration's";
     for (register, mode) in [(reg::OTR, 0), (reg::LPOTR, OPALPM)] {
         let mut b = bench();
         let right = b.get(register);
@@ -424,11 +424,11 @@ fn a_user_trimming_is_that_of_the_calibration_or_next_to_it() {
 fn a_calibration_needs_its_settings() {
     let mut b = bench();
     for (csr, what) in [
-        (CALIBRATING | OPAHSM, "a calibration of OPAMP1 with OPAHSM set"),
-        (CALIBRATING | 0b10 << 2, "a calibration of OPAMP1 with its PGA enabled"),
+        (CALIBRATING | OPAHSM, "a calibration of an OPAMP with OPAHSM set"),
+        (CALIBRATING | 0b10 << 2, "a calibration of an OPAMP with its PGA enabled"),
         (
             CALIBRATING & !USERTRIM,
-            "a calibration of OPAMP1 with its factory trimming (USERTRIM clear)",
+            "a calibration of an OPAMP with its factory trimming (USERTRIM clear)",
         ),
     ] {
         assert_eq!(b.refused(reg::CSR, csr), what);
@@ -448,16 +448,16 @@ fn a_calibration_needs_its_settings() {
 #[test]
 fn what_the_settings_rule_out_is_refused() {
     let mut b = bench();
-    let what = "OPAMP1 on with OPA_RANGE clear, which is reserved";
+    let what = "an OPAMP on with OPA_RANGE clear, which is reserved";
     assert_eq!(b.refused(reg::CSR, FOLLOWER & !OPA_RANGE), what);
-    let what = "OPAMP1 without PGA and with VM_SEL 1x, which leaves its input open";
+    let what = "an OPAMP without PGA and with VM_SEL 1x, which leaves its input open";
     assert_eq!(b.refused(reg::CSR, ON | 0b10 << 8), what);
-    let what = "the dedicated input of OPAMP1, for which the package has no pin";
+    let what = "the dedicated input of an OPAMP, for which the package has no pin";
     assert_eq!(b.refused(reg::CSR, ON | 0b01 << 8), what);
     assert_eq!(b.refused(reg::CSR, PGA & !VM_SEL | 0b01 << 8), what);
     // "These bits are used only when OPAMODE = 00, 01 or 10."
     b.set(reg::CSR, FOLLOWER | 0b01 << 8);
-    let what = "a change of OPAMP1's OPALPM while it is on";
+    let what = "a change of an OPAMP's OPALPM while it is on";
     assert_eq!(b.refused(reg::CSR, FOLLOWER | OPALPM), what);
     b.set(reg::CSR, OPALPM).set(reg::CSR, FOLLOWER | OPALPM);
     b.set(reg::CSR, 0).set(reg::CSR, CALIBRATING).set(reg::CSR, CALIBRATING | OPALPM);
@@ -483,7 +483,7 @@ fn the_registers_need_words_and_the_clock() {
     let base = 0x4600_5000;
     assert_eq!(b.mcu.read(base, Size::Half), refusal_of_undefined(narrow));
     assert_eq!(b.mcu.write(base + 4, Size::Byte, 0), refusal_of_undefined(narrow));
-    assert!(b.mcu.read(base + 0x10, Size::Word).unwrap_err().to_string().contains("OPAMP2_CRS"));
+    assert!(b.mcu.read(base + 0x10, Size::Word).unwrap_err().to_string().contains("OPAMP"));
     b.volts("PA0", 1.0).set(reg::CSR, FOLLOWER);
     b.put(APB3ENR, 1 << 1).us(20).assert_out(1.0);
     b.volts("PA0", 2.0).us(10).assert_out(2.0);
@@ -520,7 +520,7 @@ fn the_pins_have_to_be_in_analog_mode() {
         b.or(AHB2ENR1, 1).us(1).put(GPIOA, 0xABFF_FFFF & !(0b11 << (2 * pin)));
         b.set(reg::CSR, csr);
         if is_used {
-            let what = "OPAMP1 on a pin that is not in analog mode (GPIOx_MODER)";
+            let what = "an OPAMP on a pin that is not in analog mode (GPIOx_MODER)";
             assert_eq!(b.fault(Time::from_us(12)), what, "PA{pin}, {csr:#x}");
         } else {
             b.us(12);
@@ -533,7 +533,7 @@ fn the_pins_have_to_be_in_analog_mode() {
 fn an_amplifier_without_vdda_is_a_fault() {
     let mut b = bench();
     b.volts("PA0", 1.0).put(PWR_SVMCR, 0).set(reg::CSR, FOLLOWER);
-    let what = "OPAMP1 on with VDDA isolated (ASV in PWR_SVMCR clear)";
+    let what = "an OPAMP on with VDDA isolated (ASV in PWR_SVMCR clear)";
     assert_eq!(b.fault(Time::from_us(12)), what);
     let mut b = bench();
     b.volts("PA0", 1.0).set(reg::CSR, FOLLOWER).us(12).put(PWR_SVMCR, 0);
@@ -557,7 +557,7 @@ fn an_amplifier_without_vdda_is_a_fault() {
     }
     let now = b.mcu.sim.now();
     b.mcu.nets_mut().source_set(supply.unwrap(), 1.59, now);
-    assert_eq!(b.fault(Time::from_us(1)), "OPAMP1 on with VDDA below 1.6 V");
+    assert_eq!(b.fault(Time::from_us(1)), "an OPAMP on with VDDA below 1.6 V");
 }
 
 /// DS14216 rev 5 table 119: CMIR is 0 to VDDA.
@@ -566,7 +566,7 @@ fn an_input_outside_the_supplies_is_a_fault() {
     for volts in [-0.1, VDDA + 0.1] {
         let mut b = bench();
         b.volts("PA0", volts).set(reg::CSR, FOLLOWER);
-        let what = "an input of OPAMP1 outside 0 V to VDDA";
+        let what = "an input of an OPAMP outside 0 V to VDDA";
         assert_eq!(b.fault(Time::from_us(12)), what);
     }
 }
@@ -641,6 +641,9 @@ fn a_reset_by_rcc_switches_the_amplifier_off() {
     b.set(reg::OTR, 0).set(reg::LPOTR, 0).volts("PA0", 1.0).set(reg::CSR, FOLLOWER).us(12);
     b.put(APB3RSTR, OPAMPEN).put(APB3RSTR, 0).us(1);
     assert_eq!(b.at("PA3"), None);
-    assert_eq!([b.get(reg::CSR), b.get(reg::OTR), b.get(reg::LPOTR)], [0, TRIMS[0], TRIMS[1]]);
+    assert_eq!(
+        [b.get(reg::CSR), b.get(reg::OTR), b.get(reg::LPOTR)],
+        [0, TRAITS[0].trims[0], TRAITS[0].trims[1]]
+    );
     b.set(reg::CSR, FOLLOWER).us(12).assert_out(1.0);
 }

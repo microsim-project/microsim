@@ -46,24 +46,29 @@
 
 use std::ops::RangeInclusive;
 
-use microsim_core::PeripheralFault;
 use microsim_core::peripheral::BusCx;
 use microsim_core::sim::Time;
 use microsim_core::sim::net::{Drive, DriverId, Electrical};
+use microsim_core::{Finding, PeripheralFault};
 
 use super::{RESERVED, refused};
 use crate::bypass::{self, Bypass};
 use crate::crystal::{self, Accepts};
+use crate::memory_map::SRAM2_PAGE_1;
 use crate::oscillator::{Oscillator, Requester};
 use crate::pwr::u5::standby;
+use crate::ramcfg::ecc;
 use crate::rcc::lsco::lsco_pin_give;
 use crate::rcc::{RTC_DOMAIN_RESET, RtcClock, RtcDomain};
-use crate::{Context, Shared};
+use crate::tamp::u5::ERASE;
+use crate::{Context, Description, Shared};
 
 pub const LSEON: u32 = 1 << 0;
 pub const LSERDY: u32 = 1 << 1;
 pub const LSEBYP: u32 = 1 << 2;
 pub const LSEDRV: u32 = 0b11 << 3;
+/// Medium-high or high drive.
+const LSEDRV_HIGH: u32 = 0b10 << 3;
 pub const LSECSSON: u32 = 1 << 5;
 pub const LSECSSD: u32 = 1 << 6;
 pub const LSESYSEN: u32 = 1 << 7;
@@ -131,6 +136,9 @@ pub struct Backup {
     reset_at: Time,
     /// The driver of [`RTC_DOMAIN_RESET`], and whether it is high.
     reset: Option<(DriverId, bool)>,
+    /// On revision X of the STM32U575 and STM32U585, where the pages of SRAM2
+    /// and the PKA are, if the chip has one.
+    erased: Option<([u32; 2], Option<u32>)>,
 }
 
 /// RTCCLK, as RTCSEL and RTCEN in `bdcr` give it.
@@ -146,15 +154,21 @@ fn rtc_clock(bdcr: u32) -> Option<RtcClock> {
 
 impl Backup {
     /// The register with the signal of its domain's reset.
-    pub fn new(cx: &mut Context) -> Self {
+    pub fn new(chip: &Description, cx: &mut Context) -> Self {
         let net = cx.signal(RTC_DOMAIN_RESET);
         let driver = cx.sim.driver_add(net, Electrical::PLACEHOLDER);
-        Backup { reset: Some((driver, false)), ..Backup::default() }
+        let is_revision_x = cx.is_revision(&["X"]);
+        let erased = is_revision_x.then(|| {
+            let sram2 = chip.sram2.map(|(base, _)| base).expect("a U5 has SRAM2");
+            ([sram2, sram2 + SRAM2_PAGE_1], chip.peripheral("PKA").map(|pka| pka.base))
+        });
+        Backup { reset: Some((driver, false)), erased, ..Backup::default() }
     }
 
     /// Reset the register at power-on, and the backup domain with it.
     pub fn power_on(&mut self, now: Time) {
-        *self = Backup { reset: self.reset, reset_at: now, ..Backup::default() };
+        let (reset, erased) = (self.reset, self.erased);
+        *self = Backup { reset, erased, reset_at: now, ..Backup::default() };
     }
 
     /// The RTC domain as the register sets it.
@@ -349,6 +363,12 @@ impl Backup {
             finding.into_iter().for_each(|finding| cx.report(finding));
             (self.lse, self.bypass) = (Some(lse), Some(clock));
         } else {
+            if self.erased.is_some() && value & LSEDRV & LSEDRV_HIGH == 0 {
+                let by = "the LSE in low or medium-low drive mode, which may not start or may stop \
+                          (ES0499 rev 12 sections 2.2.3 and 2.2.16)";
+                cx.report(Finding::erratum(now, by));
+            }
+            let shared = cx.shared::<Shared>();
             let (lse, findings) = CRYSTAL.find(shared.lse_pins.as_ref(), cx.nets, now)?;
             findings.into_iter().for_each(|finding| cx.report(finding));
             (self.lse, self.bypass) = (Some(lse), None);
@@ -385,6 +405,15 @@ impl Backup {
         lsi_request(&mut shared.lsi, Requester::Rtc, on_lsi, now);
         self.rtc_lsi_since = shared.lsi.started().filter(|_| on_lsi);
         shared.rtc = self.rtc_domain();
+        // ES0499 rev 12 section 2.2.24, on revision X only: BDRST erases
+        // "SRAM2, PKA SRAM, and ICACHE", of which the model has no content of
+        // the last.
+        if let (true, Some((sram2, pka))) = (starts & BDRST != 0, self.erased) {
+            sram2.into_iter().for_each(|page| ecc::erase(page, cx));
+            if let Some(pka) = pka {
+                cx.peripheral_signal(pka, ERASE);
+            }
+        }
         // The signal wakes them to see the reset.
         if let (true, Some((driver, high))) = (starts & BDRST != 0, &mut self.reset) {
             *high = !*high;

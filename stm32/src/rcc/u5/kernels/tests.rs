@@ -12,7 +12,7 @@ use super::super::pll::{FROM_MSIS, PEN, QEN, REN};
 use super::super::tests::{chip, pass, read, refusal, write};
 use super::super::{HSEON, HSION, MSIKON, MSIRGSEL, PLL1ON, PLL2ON, PLL3ON, reg};
 use super::*;
-use crate::stm32u545::Standalone;
+use crate::stm32u545::{Standalone, device};
 use crate::testing::crystal_place;
 
 const NOT_READY: &str =
@@ -96,7 +96,9 @@ pub fn select(mcu: &mut Standalone, enable: (u32, u32), offset: u32, field: u32,
 #[test]
 fn the_selections_read_back() {
     let mut mcu = chip();
-    for selection in SELECTIONS.iter().chain(LPTIMS) {
+    let on_chip = |peripheral: &str| device().peripheral(peripheral).is_some();
+    let selections = SELECTIONS.iter().chain(LPTIMS);
+    for selection in selections.filter(|selection| on_chip(selection.peripheral)) {
         let offset = [reg::CCIPR1, reg::CCIPR2, reg::CCIPR3][selection.register];
         let values = (selection.field >> selection.field.trailing_zeros()) + 1;
         for value in 0..values {

@@ -5,6 +5,8 @@ use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
 
 use crate::Context;
+#[cfg(feature = "stm32u5")]
+use crate::Description;
 
 /// The size of a page of SRAM1 on a chip with an SRAM2, whose pages each have a
 /// supply of their own: RM0456 rev 7 section 10.10.2.
@@ -13,6 +15,35 @@ pub(crate) const SRAM1_PAGE: u32 = 0x1_0000;
 /// The size of SRAM2's first page, which PWR_CR1's RRSB1 is for: RM0456 rev 7
 /// section 10.10.1. RRSB2 is for the rest.
 pub(crate) const SRAM2_PAGE_1: u32 = 0x2000;
+
+/// The size of a page of SRAM3, whose pages each have a supply of their own:
+/// RM0456 rev 7 table 45.
+#[cfg(feature = "stm32u5")]
+pub(crate) const SRAM3_PAGE: u32 = 0x1_0000;
+
+/// The names of the pages of SRAM1 and SRAM3.
+pub(crate) const SRAM1_PAGES: [&str; 3] = ["ram", "sram1 page 2", "sram1 page 3"];
+#[cfg(feature = "stm32u5")]
+pub(crate) const SRAM3_PAGES: [&str; 8] = [
+    "sram3 page 1",
+    "sram3 page 2",
+    "sram3 page 3",
+    "sram3 page 4",
+    "sram3 page 5",
+    "sram3 page 6",
+    "sram3 page 7",
+    "sram3 page 8",
+];
+
+/// The name and the base of each of SRAM3's pages in `chip`.
+#[cfg(feature = "stm32u5")]
+pub(crate) fn sram3_pages(chip: &Description) -> impl Iterator<Item = (&'static str, u32)> {
+    let bases = chip
+        .sram3
+        .into_iter()
+        .flat_map(|(base, size)| (base..base + size).step_by(SRAM3_PAGE as usize));
+    SRAM3_PAGES.into_iter().zip(bases)
+}
 
 /// What a family's memory map has besides the flash, the main SRAM and the
 /// peripherals.

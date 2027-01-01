@@ -129,7 +129,7 @@ use microsim_core::{Finding, PeripheralFault};
 use target::Target;
 
 use crate::clocks::{Apb, apb_of};
-use crate::comp::COMP1;
+use crate::comp::{COMP1, COMP2};
 use crate::dmamux::Requests;
 use crate::gate::{self, Gate, Hold, InStop, is_unclocked};
 use crate::rtc::{ALARM_TRIGGERS, WAKE_UP};
@@ -245,6 +245,7 @@ const TRIGGERS: &[(u32, Input)] = &[
     (6, Input::Signal("LPTIM1_CH1")),
     (7, Input::Signal("LPTIM2_CH1")),
     (8, Input::Signal(COMP1)),
+    (9, Input::Signal(COMP2)),
     (10, Input::Signal(ALARM_TRIGGERS[0])),
     (11, Input::Signal(WAKE_UP)),
 ];
@@ -260,6 +261,7 @@ const SPI3_TRIGGERS: &[(u32, Input)] = &[
     (6, Input::Signal("LPTIM1_CH1")),
     (7, Input::Signal("LPTIM3_CH1")),
     (8, Input::Signal(COMP1)),
+    (9, Input::Signal(COMP2)),
     (10, Input::Signal(ALARM_TRIGGERS[0])),
     (11, Input::Signal(WAKE_UP)),
 ];

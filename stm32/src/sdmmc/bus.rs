@@ -145,7 +145,9 @@ fn delay_block_tell(cx: &Cx<Regs>, cycle: Option<[u64; 3]>) {
         let [edge, falls, end] = cx.nets(|_, clock| cycle.map(|edge| clock.time_of_edge(edge)));
         Input { edge, period: end - edge, high: falls - edge }
     });
-    cx.access(|_, bus| bus.shared_mut::<Shared>().u5.delay_blocks.sdmmc1.input = input);
+    cx.access(|regs, bus| {
+        bus.shared_mut::<Shared>().u5.delay_blocks.sdmmcs[regs.index].input = input;
+    });
 }
 
 /// How long SDMMC_CK is high, and low.

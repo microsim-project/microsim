@@ -35,7 +35,7 @@
 //! by a flag of PWR_WUSR. The pages of SRAM2 lose what they hold unless RRSB1
 //! or RRSB2 keeps them.
 //!
-//! PWR_CR2's SRAMxPDSy switch off the supply of SRAM1 and SRAM2 by the page and
+//! PWR_CR2's SRAMxPDSy switch off the supply of SRAM1 to SRAM3 by the page and
 //! of SRAM4 in Stop mode, and they lose what they hold. The datasheet has a
 //! shorter time from Stop 0 and Stop 1 with FLASHFWU and SRAM4FWU set, and from
 //! Stop 2 with SRAM4FWU, for MSIS at 24 MHz. The model takes the difference off
@@ -81,9 +81,7 @@ use microsim_core::peripheral::{BusCx, WaitFor, WaitRequest};
 use microsim_core::sim::Time;
 use microsim_core::sim::net::{Drive, DriverId, Electrical};
 
-use super::{
-    DC1RAMPDS, FLASHFWU, LPMS, PKARAMPDS, PRAMPDS, Pwr, SRAM_PDS, SRAM4FWU, SRDRUN, refused,
-};
+use super::{DC1RAMPDS, FLASHFWU, LPMS, PKARAMPDS, PRAMPDS, Pwr, SRAM4FWU, SRDRUN, refused};
 use crate::gate::{self, Gate, InStop};
 use crate::ramcfg::ecc;
 use crate::{Context, Description, Shared, ramcfg};
@@ -293,11 +291,13 @@ impl Pwr {
     /// Report a reset out of Stop 2 mode on the LDO with a RAM switched off,
     /// which may lock the chip until its supply is taken away.
     ///
-    /// ES0587 rev 6 section 2.2.12, on revision Z only (table 3).
+    /// ES0587 rev 6 section 2.2.12, on revision Z only, and ES0499 rev 12
+    /// section 2.2.22, on revision W only (table 3 of both).
     pub(super) fn stop_2_reset_check(&self, cx: &mut BusCx) {
-        let has_ram_off = self.cr2 & (SRAM_PDS | PRAMPDS | DC1RAMPDS | PKARAMPDS) != 0;
-        if self.is_revision_z && self.cr1 & LPMS == STOP_2 && !self.smps && has_ram_off {
-            let by = "a reset in Stop 2 mode with a RAM off (ES0587 rev 6 section 2.2.12)";
+        let has_ram_off = self.cr2 & (self.srams_off | PRAMPDS | DC1RAMPDS | PKARAMPDS) != 0;
+        if self.may_lock_up && self.cr1 & LPMS == STOP_2 && !self.smps && has_ram_off {
+            let by = "a reset in Stop 2 mode with a RAM off (ES0587 rev 6 section 2.2.12, \
+                      ES0499 rev 12 section 2.2.22)";
             cx.report(Finding::erratum(cx.clock.time_of_edge(cx.cycle), by));
         }
     }

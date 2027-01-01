@@ -15,8 +15,9 @@ use microsim_core::{Finding, PeripheralFault};
 use crate::exti::{Seen, Source};
 use crate::{Context, Pin, Shared};
 
-/// The output of the comparator COMP1, after POLARITY and blanking.
+/// The outputs of the comparators, after POLARITY and blanking.
 pub const COMP1: &str = "COMP_COMP1_OUT";
+pub const COMP2: &str = "COMP_COMP2_OUT";
 
 /// The edges of a source to one level, from when it is first watched.
 #[derive(Clone, Debug)]
@@ -119,7 +120,7 @@ pub struct Triggers {
     /// by.
     base: u32,
     by: &'static str,
-    /// The inputs that have a model, by TRIGSEL.
+    /// The inputs that the chip has and that have a model, by TRIGSEL.
     inputs: Vec<(u32, Wire)>,
     /// The one that it watches, and its line if it is one of EXTI's.
     watched: Option<(Edges, Option<usize>)>,
@@ -128,12 +129,11 @@ pub struct Triggers {
 impl Triggers {
     /// The multiplexer of the peripheral at `base`, whose findings name `by`.
     pub fn new(base: u32, by: &'static str, inputs: &[(u32, Input)], cx: &mut Context) -> Self {
-        let wire = |input| match input {
-            Input::Exti(line) => Wire::Exti(line),
-            Input::Signal(signal) => Wire::Signal(cx.signal(signal)),
+        let wire = |&(id, input): &(u32, Input)| match input {
+            Input::Exti(line) => Some((id, Wire::Exti(line))),
+            Input::Signal(signal) => Some((id, Wire::Signal(cx.signal_of_chip(signal)?))),
         };
-        let mut wire = wire;
-        let inputs = inputs.iter().map(|&(id, input)| (id, wire(input))).collect();
+        let inputs = inputs.iter().filter_map(wire).collect();
         Triggers { base, by, inputs, watched: None }
     }
 

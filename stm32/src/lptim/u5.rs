@@ -118,7 +118,7 @@ use super::{
     PRELOAD, PRESC, RSTARE, SNGSTRT, TIMOUT, TRIGEN, WAVE, WAVPOL,
 };
 use crate::clocks::Apb;
-use crate::comp::COMP1;
+use crate::comp::{COMP1, COMP2};
 use crate::gate::{Gate, Hold};
 use crate::oscillator::Oscillator;
 use crate::rcc::u5::kernels::{self, Selection, Source};
@@ -265,11 +265,20 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
     let pins = pins.into_iter();
     let pins = pins.map(|(role, signal)| ((role, 0), cx.signal(&format!("{name}_{signal}"))));
     let mut sources: BTreeMap<_, _> = pins.collect();
-    // Tables 604, 605 and 607. LPTIM4 has no captures.
+    // Tables 604 to 607. LPTIM4 has no captures.
     sources.insert((Role::Trigger, 6), cx.signal(COMP1));
     sources.insert((Role::Input1, 1), cx.signal(COMP1));
     if name != "LPTIM4" {
         sources.insert((Role::Capture(0), 1), cx.signal(COMP1));
+    }
+    if let Some(second) = cx.signal_of_chip(COMP2) {
+        sources.insert((Role::Trigger, 7), second);
+        if has_encoder(name) {
+            sources.insert((Role::Input2, 1), second);
+        }
+        if name != "LPTIM4" {
+            sources.insert((Role::Capture(0), 2), second);
+        }
     }
     for (select, signal) in (1..).zip(ALARM_TRIGGERS) {
         sources.insert((Role::Trigger, select), cx.signal(signal));

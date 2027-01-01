@@ -1,5 +1,5 @@
 //! The tamper and backup registers, TAMP, of the STM32U5: RM0456 rev 7 chapter
-//! 64, as on the STM32U545.
+//! 64.
 //!
 //! The 32 backup registers keep what firmware writes to them until a power-on
 //! reset or RCC_BDCR's BDRST resets the backup domain, which the other
@@ -42,7 +42,7 @@
 //!
 //! A tamper in confirmed mode, TAMPxNOER at 0, erases them, and so does
 //! BKERASE (table 644): the backup registers with BHKLOCK, SRAM2, the backup
-//! SRAM if ERCFG0 is set, the lines of the DCACHE1, the keys of the OTFDEC1,
+//! SRAM if ERCFG0 is set, the lines of the DCACHE1, the keys of the OTFDECs,
 //! and the SAES, the AES, the HASH and the PKA with its RAM, which are reset. A
 //! tamper in potential mode or BKBLOCK erases of these only the last four, and
 //! the ICACHE, whose content the model does not have.
@@ -82,6 +82,7 @@ use microsim_core::sim::{Time, first};
 use super::input::{Control, Found, Inputs, Setup};
 use crate::gate::Gate;
 use crate::gtzc::{self, Verdict};
+use crate::otfdec::Regions;
 use crate::ramcfg::access::{BACKUP, Banks, SRAM2};
 use crate::rcc::RTC_DOMAIN_RESET;
 use crate::rtc::{self, CALENDAR_OVERFLOW, RTCAPBAMEN};
@@ -554,7 +555,7 @@ impl Regs {
         }
         let shared = cx.shared_mut::<Shared>();
         shared.u5.dcache.erase();
-        shared.u5.otfdec.keys_erase();
+        shared.u5.otfdecs.iter_mut().for_each(Regions::keys_erase);
         self.crypto_erase(cx);
     }
 

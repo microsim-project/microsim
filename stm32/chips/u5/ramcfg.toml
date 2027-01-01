@@ -2,8 +2,8 @@
 # 6.6.
 #
 # The registers, their offsets and their reset values are taken by script from
-# the manual. Those of SRAM3, SRAM5 and SRAM6, memories 3, 6 and 7, are unchecked
-# until a chip has them.
+# the manual. Those of SRAM5 and SRAM6, memories 6 and 7, are unchecked until a
+# chip has them. SRAM3, memory 3, is not on every chip.
 
 # RM0456 rev 7 table 186.
 interrupts = ["global"]
@@ -22,14 +22,14 @@ M2WPR1 = { offset = 0x58, reset = 0x0000_0000, checked = true }
 M2WPR2 = { offset = 0x5C, reset = 0x0000_0000, checked = true }
 M2ECCKEYR = { offset = 0x64, reset = 0x0000_0000, checked = true }
 M2ERKEYR = { offset = 0x68, reset = 0x0000_0000, checked = true }
-M3CR = { offset = 0x80, reset = "0x0000_000X" }
-M3IER = { offset = 0x84, reset = 0x0000_0000 }
-M3ISR = { offset = 0x88, reset = 0x0000_0000 }
-M3SEAR = { offset = 0x8C, reset = 0x0000_0000 }
-M3DEAR = { offset = 0x90, reset = 0x0000_0000 }
-M3ICR = { offset = 0x94, reset = 0x0000_0000 }
-M3ECCKEYR = { offset = 0xA4, reset = 0x0000_0000 }
-M3ERKEYR = { offset = 0xA8, reset = 0x0000_0000 }
+M3CR = { offset = 0x80, reset = "0x0000_000X", checked = true }
+M3IER = { offset = 0x84, reset = 0x0000_0000, checked = true }
+M3ISR = { offset = 0x88, reset = 0x0000_0000, checked = true }
+M3SEAR = { offset = 0x8C, reset = 0x0000_0000, checked = true }
+M3DEAR = { offset = 0x90, reset = 0x0000_0000, checked = true }
+M3ICR = { offset = 0x94, reset = 0x0000_0000, checked = true }
+M3ECCKEYR = { offset = 0xA4, reset = 0x0000_0000, checked = true }
+M3ERKEYR = { offset = 0xA8, reset = 0x0000_0000, checked = true }
 M4CR = { offset = 0xC0, reset = "0x0000_000X", checked = true }
 M4ISR = { offset = 0xC8, reset = 0x0000_0000, checked = true }
 M4ERKEYR = { offset = 0xE8, reset = 0x0000_0000, checked = true }

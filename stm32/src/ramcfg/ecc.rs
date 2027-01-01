@@ -1,5 +1,5 @@
-//! The error code correction of SRAM2 and the backup SRAM: RM0456 rev 7 section
-//! 6.3.2.
+//! The error code correction of SRAM2, SRAM3 and the backup SRAM: RM0456 rev 7
+//! section 6.3.2.
 //!
 //! The accesses to a memory with ECC go through a peripheral, which knows for
 //! each word what its check bits were made from. While RAMCFG_MxCR's ECCE is
@@ -15,13 +15,15 @@
 //! the data.
 //!
 //! SRAM2 is such a memory if the chip is built with the option SRAM2_ECC at 0,
-//! as every access costs time. The backup SRAM always is.
+//! as every access costs time, and the first 256 Kbytes of SRAM3 with SRAM3_ECC
+//! at 0. The backup SRAM always is.
 //!
 //! Not modelled, and a fault: a byte or halfword written into a word with two
-//! wrong bits, of which the manual gives no result. The cycles that a write of
-//! a byte or a halfword takes more are not modelled, as those of a wait state.
-//! What a loader puts into the memory has no check bits, and the ECC does not
-//! see it.
+//! wrong bits, of which the manual gives no result, and the last 64 Kbytes of
+//! SRAM3 with SRAM3_ECC at 0, which store the check bits. The cycles that a
+//! write of a byte or a halfword takes more are not modelled, as those of a
+//! wait state. What a loader puts into the memory has no check bits, and the
+//! ECC does not see it.
 // TODO: measure on hardware:
 //
 // - whether an erased word has check bits that fit, as here
@@ -33,8 +35,8 @@ use microsim_core::peripheral::{
 };
 use microsim_core::{Finding, FindingKind, PeripheralFault};
 
-use super::access::{BACKUP, SRAM2};
-use crate::memory_map::SRAM2_PAGE_1;
+use super::access::{BACKUP, SRAM2, SRAM3};
+use crate::memory_map::{SRAM2_PAGE_1, SRAM3_PAGE, sram3_pages};
 use crate::{Context, Description, Shared};
 
 /// The signals to the peripheral of a memory with ECC, whose region from
@@ -42,9 +44,10 @@ use crate::{Context, Description, Shared};
 const ERASE: u32 = 0;
 const LOSE: u32 = 1;
 
-/// SRAM2_ECC and BKPRAM_ECC of FLASH_OPTR, which switch the ECC on if they are
-/// clear: section 7.9.13.
+/// SRAM2_ECC, SRAM3_ECC and BKPRAM_ECC of FLASH_OPTR, which switch the ECC on
+/// if they are clear: section 7.9.13.
 const SRAM2_ECC: u32 = 1 << 24;
+const SRAM3_ECC: u32 = 1 << 23;
 const BKPRAM_ECC: u32 = 1 << 22;
 
 /// What RAMCFG and a memory with ECC tell each other.
@@ -78,6 +81,7 @@ impl Ecc {
 pub fn is_on(memory: usize, options: &[u32]) -> bool {
     let bit = match memory {
         SRAM2 => SRAM2_ECC,
+        SRAM3 => SRAM3_ECC,
         BACKUP => BKPRAM_ECC,
         _ => return false,
     };
@@ -152,7 +156,11 @@ impl Sram {
         let word = Word { data: 0, coded: (memory == BACKUP).then_some(0) };
         let sram = Sram {
             memory,
-            by: if memory == SRAM2 { "the ECC of SRAM2" } else { "the ECC of the backup SRAM" },
+            by: match memory {
+                SRAM2 => "the ECC of SRAM2",
+                SRAM3 => "the ECC of SRAM3",
+                _ => "the ECC of the backup SRAM",
+            },
             base,
             regions: regions.iter().map(|&(_, base, size)| (base, size)).collect(),
             alias,
@@ -311,8 +319,35 @@ impl Peripheral for Sram {
     }
 }
 
-/// Add SRAM2's ECC, if the option bytes of a U5 switch it on.
+/// Add the ECC of SRAM2 and SRAM3, if the option bytes of a U5 switch it on.
 pub fn add(chip: &Description, cx: &mut Context) {
+    let (ram, _) = chip.ram;
+    let alias = chip.family.memory_map.sram_alias.map_or(0, |alias| ram - alias);
+    sram2_add(chip, alias, cx);
+    if chip.sram3.is_some() && is_on(SRAM3, &cx.options) {
+        sram3_add(chip, alias, cx);
+    }
+}
+
+/// The names of the models of SRAM3's pages with ECC, and of the page with
+/// their check bits.
+pub const SRAM3_MODELS: [&str; 2] = ["SRAM3", "SRAM3's check bits"];
+/// The pages of SRAM3 with ECC.
+pub const SRAM3_ECC_PAGES: usize = 4;
+
+/// Add the ECC of SRAM3. "When the ECC is enabled for SRAM3, only the first 256
+/// Kbytes of SRAM3 are with ECC. The next 192 Kbytes for STM32U575/585 [...]
+/// are without ECC, and the last block is used to store the ECC, so cannot be
+/// used for application."
+fn sram3_add(chip: &Description, alias: u32, cx: &mut Context) {
+    let pages: Vec<_> = sram3_pages(chip).map(|(name, base)| (name, base, SRAM3_PAGE)).collect();
+    let (coded, last) = (&pages[..SRAM3_ECC_PAGES], &pages[pages.len() - 1..]);
+    Sram::add(SRAM3_MODELS[0], SRAM3, coded, alias, |_, _| None, cx);
+    let check: Check = |_, _| Some("an access to the last 64 Kbytes of SRAM3, which has its ECC");
+    Sram::add(SRAM3_MODELS[1], SRAM3, last, alias, check, cx);
+}
+
+fn sram2_add(chip: &Description, alias: u32, cx: &mut Context) {
     let Some((base, size)) = chip.sram2 else { return };
     if !is_on(SRAM2, &cx.options) {
         return;
@@ -321,8 +356,6 @@ pub fn add(chip: &Description, cx: &mut Context) {
         ("sram2 page 1", base, SRAM2_PAGE_1),
         ("sram2 page 2", base + SRAM2_PAGE_1, size - SRAM2_PAGE_1),
     ];
-    let (ram, _) = chip.ram;
-    let alias = chip.family.memory_map.sram_alias.map_or(0, |alias| ram - alias);
     Sram::add("SRAM2", SRAM2, &regions, alias, |_, _| None, cx);
 }
 

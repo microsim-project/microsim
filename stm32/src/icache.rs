@@ -20,11 +20,11 @@
 //! external memories, an invalidation while another runs, reserved bits, and
 //! accesses narrower than a word, of which the manual says nothing.
 
-use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
+use microsim_core::{Finding, PeripheralFault};
 
-use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription};
+use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared};
 
 pub mod reg {
     pub const CR: u32 = 0x00;
@@ -63,7 +63,15 @@ pub const REGISTERS: &[ModelledRegister] = &[
 pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
     let &[irq] = description.interrupts.as_slice() else { panic!("ICACHE has one interrupt") };
     let names = Names::new(description);
-    let regs = Regs { base: description.base, names, irq, cr: WAYSEL, sr: BUSYF, ier: 0 };
+    let regs = Regs {
+        base: description.base,
+        names,
+        irq,
+        cr: WAYSEL,
+        sr: BUSYF,
+        ier: 0,
+        is_revision_x: cx.is_revision(&["X"]),
+    };
     let last = description.base + description.size - 1;
     cx.builder.peripheral(&description.name, description.base, last, Async::new(regs, behaviour));
 }
@@ -89,6 +97,8 @@ pub struct Regs {
     cr: u32,
     sr: u32,
     ier: u32,
+    /// The STM32U575 and STM32U585 of revision X.
+    is_revision_x: bool,
 }
 
 fn unmodelled<T>(what: &'static str) -> Result<T, PeripheralFault> {
@@ -170,5 +180,19 @@ impl Registers for Regs {
     /// Section 8.6: each flag with its enable bit requests the one interrupt.
     fn interrupts(&self, _: u64) -> u64 {
         if self.sr & self.ier != 0 { 1 << self.irq } else { 0 }
+    }
+
+    /// ES0499 rev 12 section 2.2.11, on revision X only: after Stop 2 and Stop
+    /// 3 mode, a fetch from the line that was the last before is corrupted. The
+    /// instruction after the WFI is likely in that line.
+    fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<bool, PeripheralFault> {
+        let shared = cx.shared::<Shared>();
+        let is_deep = mode.is_some() && shared.standby.is_none() && shared.lpms >= 2;
+        if self.is_revision_x && self.cr & EN != 0 && is_deep {
+            let by = "Stop 2 or Stop 3 mode with the ICACHE on, whose first line may be corrupted \
+                      after it (ES0499 rev 12 section 2.2.11)";
+            cx.report(Finding::erratum(cx.time(), by));
+        }
+        Ok(false)
     }
 }

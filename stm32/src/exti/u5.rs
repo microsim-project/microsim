@@ -1,11 +1,11 @@
-//! The EXTI of the STM32U5: RM0456 rev 7 chapter 23, as on the STM32U535 and
-//! U545.
+//! The EXTI of the STM32U5: RM0456 rev 7 chapter 23.
 //!
 //! It works as that of the STM32C0 and G0: see [`super`]. Each GPIO line has an
 //! interrupt of its own, and EXTI_EXTICRx selects ports A to H. All lines are
 //! configurable, and masked after reset (section 23.6.10). Line 16 is the PVD's
 //! and lines 19 to 22 are the supply monitors', which share PVD_PVM (tables 186
-//! and 189): see `pwr::u5::monitor`. Line 17 is the output of COMP1.
+//! and 189): see `pwr::u5::monitor`. Lines 17 and 18 are the
+//! outputs of COMP1 and COMP2.
 //! Line 24 is LSECSS, a failure of the LSE that its clock security system
 //! finds. Line 25 is the IWDG's early interrupt, and requests the IWDG's vector
 //! as the IWDG does.
@@ -20,7 +20,7 @@
 
 use super::f3::WithoutModel;
 use super::{PVD_LINE, Traits, add_with, reg};
-use crate::comp::COMP1;
+use crate::comp::{COMP1, COMP2};
 use crate::iwdg::u5::EARLY;
 use crate::pwr::u5::monitor::{PVD_OUT, VDDA1_READY, VDDA2_READY, VDDIO2_READY, VDDUSB_READY};
 use crate::rcc::u5::css::LSE_FAILURE;
@@ -48,8 +48,8 @@ pub const REGISTERS: &[ModelledRegister] = &[
 /// the 64 lines of a peripheral.
 pub const UNRAISED: &[&str] = &["COMP", "LSECSS"];
 
-/// The line of COMP1's output. Table 189.
-const COMP_LINE: usize = 17;
+/// The lines of the outputs of COMP1 and COMP2. Table 189.
+const COMP_LINES: [usize; 2] = [17, 18];
 
 /// The line of the LSE's clock security system. Table 189.
 const LSECSS_LINE: usize = 24;
@@ -85,7 +85,7 @@ const TRAITS: Traits = Traits {
         ("EXTI13", 1 << 13),
         ("EXTI14", 1 << 14),
         ("EXTI15", 1 << 15),
-        ("COMP", 1 << COMP_LINE),
+        ("COMP", 1 << COMP_LINES[0] | 1 << COMP_LINES[1]),
         ("LSECSS", 1 << LSECSS_LINE),
         ("IWDG", 1 << IWDG_LINE),
     ],
@@ -100,7 +100,8 @@ const TRAITS: Traits = Traits {
     event_lines: 0,
     signals: &[
         (PVD_LINE.trailing_zeros() as usize, PVD_OUT),
-        (COMP_LINE, COMP1),
+        (COMP_LINES[0], COMP1),
+        (COMP_LINES[1], COMP2),
         (19, VDDUSB_READY),
         (20, VDDIO2_READY),
         (21, VDDA1_READY),

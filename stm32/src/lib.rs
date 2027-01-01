@@ -859,6 +859,10 @@ pub struct Description {
     /// Standby mode can keep its pages.
     #[doc(hidden)]
     pub sram2: Option<(u32, u32)>,
+    /// SRAM3, the memory right after [`Description::sram2`], on a chip that has
+    /// it.
+    #[doc(hidden)]
+    pub sram3: Option<(u32, u32)>,
     /// SRAM4, a memory apart from the others, on a chip that has it.
     #[doc(hidden)]
     pub sram4: Option<(u32, u32)>,
@@ -1120,6 +1124,18 @@ const UNMODELLED_OUTPUTS: &[&str] =
 #[doc(hidden)]
 pub fn input_signal(signal: &str) -> String {
     format!("{signal}_IN")
+}
+
+/// The place of the peripheral `name` among those of its kind, from 0: the
+/// number at its end less one.
+///
+/// # Panics
+///
+/// If it has none.
+#[cfg(feature = "stm32u5")]
+pub(crate) fn instance_index(name: &str) -> usize {
+    let number = name.chars().next_back().and_then(|last| last.to_digit(10));
+    number.and_then(|number| number.checked_sub(1)).expect("a name with a number") as usize
 }
 
 /// One peripheral of a chip.
@@ -1499,6 +1515,7 @@ impl Description {
             ram: memory("sram")?,
             ccm: has("ccm").then(|| memory("ccm")).transpose()?,
             sram2: has("sram2").then(|| memory("sram2")).transpose()?,
+            sram3: has("sram3").then(|| memory("sram3")).transpose()?,
             sram4: has("sram4").then(|| memory("sram4")).transpose()?,
             backup_sram: has("bkpsram").then(|| memory("bkpsram")).transpose()?,
             gates: gates(family, chip, &peripherals)?,
@@ -1997,6 +2014,9 @@ pub struct Context<'a, 'b> {
     /// TrustZone is on: see [`trustzone`].
     #[cfg(feature = "stm32u5")]
     pub trustzone: bool,
+    /// The signals that only other chips of the series have, such as COMP2's
+    /// output: see [`Context::signal_of_chip`].
+    pub absent: Vec<&'static str>,
 }
 
 impl<'a, 'b> Context<'a, 'b> {
@@ -2041,6 +2061,7 @@ impl<'a, 'b> Context<'a, 'b> {
             own_clocks: Vec::new(),
             #[cfg(feature = "stm32u5")]
             trustzone: false,
+            absent: Vec::new(),
         }
     }
 
@@ -2164,12 +2185,17 @@ impl<'a, 'b> Context<'a, 'b> {
 
     /// The reset pin, on `pad`, on whose net the pad's port may be already.
     fn nrst(&mut self, pad: &str, thresholds: &InputThresholds) -> Pin {
-        let net = self.pins.get(pad).copied().unwrap_or_else(|| {
+        let net = self.pin_of_part(pad);
+        self.input(net, thresholds)
+    }
+
+    /// The net of `pad`, which the part has whether a port does or not.
+    pub fn pin_of_part(&mut self, pad: &str) -> NetId {
+        self.pins.get(pad).copied().unwrap_or_else(|| {
             let net = self.pin(pad);
             self.builder.pad(pad, net);
             net
-        });
-        self.input(net, thresholds)
+        })
     }
 
     /// The pin on `net`, which the chip reads by `thresholds` against its own
@@ -2192,6 +2218,12 @@ impl<'a, 'b> Context<'a, 'b> {
         let net = self.sim.net_add(name);
         self.signals.insert(name.into(), net);
         net
+    }
+
+    /// The same, if the chip has what drives the signal. Tables of sources are
+    /// those of a whole series.
+    pub fn signal_of_chip(&mut self, name: &str) -> Option<NetId> {
+        (!self.absent.contains(&name)).then(|| self.signal(name))
     }
 
     /// The pins of a crystal oscillator of `chip` on the pads `pads`, if the
@@ -3004,6 +3036,9 @@ fn peripherals_add(chip: &Description, cx: &mut Context) {
     // Only a U5 has a backup SRAM, and a GTZC.
     #[cfg(feature = "stm32u5")]
     if chip.backup_sram.is_some() {
+        if !comp::is_second_on(chip) {
+            cx.absent.push(comp::COMP2);
+        }
         cx.shared.u5.gtzc = gtzc::State::new(chip, cx.trustzone);
         cx.shared.u5.aware = trustzone::aware::State::new(chip, cx.trustzone);
     }
@@ -3040,7 +3075,7 @@ fn memories<K>(chip: &Description, builder: &mut Builder<K>) {
     // A region for each page of the SRAM1 and SRAM2 of a U5, as each has a
     // supply of its own.
     let page = if chip.sram2.is_some() { memory_map::SRAM1_PAGE } else { ram_size };
-    let names = ["ram", "sram1 page 2", "sram1 page 3"];
+    let names = memory_map::SRAM1_PAGES;
     assert!(ram_size.div_ceil(page) <= 3, "SRAM1 has three pages");
     for (name, base) in names.into_iter().zip((ram..ram + ram_size).step_by(page as usize)) {
         let size = page.min(ram + ram_size - base);
@@ -3068,6 +3103,13 @@ fn memories<K>(chip: &Description, builder: &mut Builder<K>) {
             if let Some(alias) = chip.family.memory_map.sram_alias {
                 builder.alias(alias + (base - ram), name);
             }
+        }
+    }
+    #[cfg(feature = "stm32u5")]
+    for (name, base) in memory_map::sram3_pages(chip) {
+        builder.memory(name, base, memory_map::SRAM3_PAGE, true, 0);
+        if let Some(alias) = chip.family.memory_map.sram_alias {
+            builder.alias(alias + (base - ram), name);
         }
     }
     if let Some((base, size)) = chip.sram4 {

@@ -96,7 +96,7 @@ use super::{INTERNAL, Line, Target};
 use crate::adc::adc1;
 use crate::adc::adc4::AWD;
 use crate::clocks::Apb;
-use crate::comp::COMP1;
+use crate::comp::{COMP1, COMP2};
 use crate::dmamux::{Progress, progress_tell};
 use crate::exti::Source;
 use crate::gate::{self, Gate, Hold, InStop};
@@ -345,6 +345,8 @@ const GPDMA_REQUESTS: Requests = &[
     (23, "I2C4", "EVC"),
     (24, "USART1", "RX"),
     (25, "USART1", "TX"),
+    (26, "USART2", "RX"),
+    (27, "USART2", "TX"),
     (28, "USART3", "RX"),
     (29, "USART3", "TX"),
     (30, "UART4", "RX"),
@@ -355,7 +357,10 @@ const GPDMA_REQUESTS: Requests = &[
     (35, "LPUART1", "TX"),
     (36, "SAI1", "A"),
     (37, "SAI1", "B"),
+    (38, "SAI2", "A"),
+    (39, "SAI2", "B"),
     (40, "OCTOSPI1", "DR"),
+    (41, "OCTOSPI2", "DR"),
     (42, "TIM1", "CH1"),
     (43, "TIM1", "CH2"),
     (44, "TIM1", "CH3"),
@@ -407,6 +412,10 @@ const GPDMA_REQUESTS: Requests = &[
     (89, "HASH", "IN"),
     (92, "MDF1", "FLT0"),
     (93, "MDF1", "FLT1"),
+    (94, "MDF1", "FLT2"),
+    (95, "MDF1", "FLT3"),
+    (96, "MDF1", "FLT4"),
+    (97, "MDF1", "FLT5"),
     (98, "ADF1", "FLT0"),
     (99, "FMAC", "READ"),
     (100, "FMAC", "WRITE"),
@@ -456,6 +465,7 @@ const GPDMA_TRIGGERS: &[(u32, &str)] = &[
     (14, "LPTIM2_CH2"),
     (15, "LPTIM4_OUT"),
     (16, COMP1),
+    (17, COMP2),
     (18, ALARM_TRIGGERS[0]),
     (19, ALARM_TRIGGERS[1]),
     (20, WAKE_UP),
@@ -472,6 +482,7 @@ const LPDMA_TRIGGERS: &[(u32, &str)] = &[
     (10, "LPTIM3_CH1"),
     (11, "LPTIM4_OUT"),
     (12, COMP1),
+    (13, COMP2),
     (14, ALARM_TRIGGERS[0]),
     (15, ALARM_TRIGGERS[1]),
     (16, WAKE_UP),
@@ -512,7 +523,14 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         (16, GPDMA_REQUESTS, GPDMA_TRIGGERS)
     };
     assert_eq!(description.interrupts.len(), count, "a DMA has an interrupt for each channel");
-    let requests = requests.iter().filter(|(_, name, _)| chip.peripheral(name).is_some());
+    // An MDF has the filters that it has interrupts for.
+    let is_on_chip = |(_, name, request): &&(u32, &str, &str)| {
+        let peripheral = chip.peripheral(name);
+        peripheral.is_some_and(|it| {
+            *name != "MDF1" || it.interrupt_names.iter().any(|filter| filter == request)
+        })
+    };
+    let requests = requests.iter().filter(is_on_chip);
     let requests = requests.map(|&(id, name, request)| {
         let signal = dmamux::request_of(name, request);
         Request {
@@ -532,7 +550,9 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
     let mut signals: Vec<_> =
         triggers.iter().map(|&(id, signal)| (id, signal.to_owned())).collect();
     signals.extend(events(lpdma).into_iter().map(|(id, dma, x)| (id, event_of(dma, x))));
-    let triggers = signals.iter().map(|(id, signal)| (*id, cx.signal(signal))).collect();
+    let triggers =
+        signals.iter().filter_map(|(id, signal)| Some((*id, cx.signal_of_chip(signal)?)));
+    let triggers = triggers.collect();
     let events = (0..count as u32).map(|x| {
         let net = cx.signal(&event_of(&description.name, x));
         Event { driver: cx.sim.driver_add(net, INTERNAL), until: None }

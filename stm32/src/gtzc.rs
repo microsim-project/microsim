@@ -4,7 +4,7 @@
 //! chip asks through [`State`]:
 //!
 //! - a TZSC ([`tzsc`]) makes each securable peripheral secure or privileged,
-//!   and has watermarks for the memory of OCTOSPI1 and the backup SRAM
+//!   and has watermarks for the external memories and the backup SRAM
 //! - an MPCBB ([`mpcbb`]) does the same for each block of 512 bytes of an SRAM
 //! - a TZIC ([`tzic`]) has a flag and an interrupt for each illegal access
 //!
@@ -26,7 +26,7 @@
 //!
 //! - an illegal access while the TZIC has no clock. No document says whether
 //!   its flag is set
-//! - a halfword that the core may not read from the memory of OCTOSPI1. A fetch
+//! - a halfword that the core may not read from an external memory. A fetch
 //!   looks the same to the model, and is a bus error on the chip
 //! - the registers of memories that the chip does not have, reserved bits, and
 //!   accesses to the registers narrower than a word
@@ -42,6 +42,7 @@ use std::ops::Range;
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{Allowed, Block, BusCx, Partition, Rights, Signal, Size};
 
+use crate::octospi::{WINDOW_SIZE, WINDOWS};
 use crate::{Description, Shared};
 
 pub mod mpcbb;
@@ -62,7 +63,7 @@ pub enum Verdict {
 // ---- the sources ----
 
 /// What an illegal access was to: a bit of a register of a TZIC.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Source {
     /// Which of IER1 to IER4 of GTZC1's TZIC, from 0, or IER1 or IER2 of
     /// GTZC2's, from [`GTZC2`].
@@ -82,12 +83,18 @@ const fn source(register: usize, bit: u32) -> Source {
 pub(crate) const FLASH_REGISTERS: Source = source(3, 1);
 pub(crate) const FLASH_MEMORY: Source = source(3, 2);
 const OCTOSPI1_MEMORY: Source = source(3, 16);
+/// For MPCWM2 and MPCWM3.
+const FSMC_MEMORY: Source = source(3, 17);
+const OCTOSPI2_MEMORY: Source = source(3, 19);
 const BACKUP_SRAM: Source = source(3, 18);
 pub(crate) const SRAM1: Source = source(3, 24);
 pub(crate) const SRAM2: Source = source(3, 26);
+const SRAM3: Source = source(3, 28);
 const SRAM4: Source = source(5, 24);
 pub(crate) const GPDMA1: Source = source(3, 0);
+pub(crate) const UCPD1: Source = source(0, 19);
 pub(crate) const OTFDEC1: Source = source(3, 3);
+pub(crate) const OTFDEC2: Source = source(3, 4);
 pub(crate) const SYSCFG: Source = source(5, 0);
 pub(crate) const RTC: Source = source(5, 1);
 pub(crate) const TAMP: Source = source(5, 2);
@@ -111,6 +118,7 @@ const SOURCES: &[(&str, Source)] = &[
     ("WWDG", source(0, 6)),
     ("IWDG", source(0, 7)),
     ("SPI2", source(0, 8)),
+    ("USART2", source(0, 9)),
     ("USART3", source(0, 10)),
     ("UART4", source(0, 11)),
     ("UART5", source(0, 12)),
@@ -120,6 +128,7 @@ const SOURCES: &[(&str, Source)] = &[
     ("I2C4", source(0, 16)),
     ("LPTIM2", source(0, 17)),
     ("FDCAN1", source(0, 18)),
+    ("UCPD1", UCPD1),
     ("TIM1", source(1, 0)),
     ("SPI1", source(1, 1)),
     ("TIM8", source(1, 2)),
@@ -128,31 +137,41 @@ const SOURCES: &[(&str, Source)] = &[
     ("TIM16", source(1, 5)),
     ("TIM17", source(1, 6)),
     ("SAI1", source(1, 7)),
+    ("SAI2", source(1, 8)),
     ("USB", source(1, 9)),
     ("MDF1", source(2, 0)),
     ("CORDIC", source(2, 1)),
     ("FMAC", source(2, 2)),
     ("CRC", source(2, 3)),
     ("TSC", source(2, 4)),
+    ("DMA2D", source(2, 5)),
     ("ICACHE", source(2, 6)),
     ("DCACHE1", source(2, 7)),
     ("ADC1", source(2, 8)),
     ("ADC12", source(2, 8)),
     ("DCMI", source(2, 9)),
     ("PSSI", source(2, 9)),
+    ("OTG_FS", source(2, 10)),
     ("AES", source(2, 11)),
     ("HASH", source(2, 12)),
     ("RNG", source(2, 13)),
     ("PKA", source(2, 14)),
     ("SAES", source(2, 15)),
+    ("OCTOSPIM", source(2, 16)),
     ("SDMMC1", source(2, 17)),
+    ("SDMMC2", source(2, 18)),
+    ("FMC", source(2, 19)),
+    ("FMC", FSMC_MEMORY),
     ("OCTOSPI1", source(2, 20)),
     ("OCTOSPI1", OCTOSPI1_MEMORY),
+    ("OCTOSPI2", source(2, 21)),
+    ("OCTOSPI2", OCTOSPI2_MEMORY),
     ("RAMCFG", source(2, 22)),
     ("GPDMA1", GPDMA1),
     ("FLASH", FLASH_REGISTERS),
     ("FLASH", FLASH_MEMORY),
     ("OTFDEC1", OTFDEC1),
+    ("OTFDEC2", OTFDEC2),
     ("GTZC1_TZSC", source(3, 14)),
     ("GTZC1_TZSC", BACKUP_SRAM),
     ("GTZC1_TZIC", source(3, 15)),
@@ -160,6 +179,8 @@ const SOURCES: &[(&str, Source)] = &[
     ("GTZC1_MPCBB1", SRAM1),
     ("GTZC1_MPCBB2", source(3, 27)),
     ("GTZC1_MPCBB2", SRAM2),
+    ("GTZC1_MPCBB3", source(3, 29)),
+    ("GTZC1_MPCBB3", SRAM3),
     ("SPI3", source(4, 0)),
     ("LPUART1", source(4, 1)),
     ("I2C3", source(4, 2)),
@@ -250,8 +271,9 @@ impl Sram {
     }
 }
 
-/// The SRAMs with an MPCBB, by their place in [`State`].
-const SRAMS: [Source; 3] = [SRAM1, SRAM2, SRAM4];
+/// The SRAMs with an MPCBB, by their place in [`State`]. SRAM3 is empty on a
+/// chip without it.
+const SRAMS: [Source; 4] = [SRAM1, SRAM2, SRAM3, SRAM4];
 
 /// A part of a watermarked memory.
 #[derive(Clone, Copy, Debug, Default)]
@@ -263,20 +285,22 @@ struct SubRegion {
     length: u32,
 }
 
-/// A memory that MPCWMx of GTZC1's TZSC has in up to two parts.
-#[derive(Clone, Copy, Debug)]
+/// A memory that MPCWMx of GTZC1's TZSC has in up to two parts. Its size is 0
+/// on a chip without it.
+#[derive(Clone, Copy, Debug, Default)]
 struct Watermarked {
     source: Source,
     base: u32,
     size: u32,
     /// What START and LENGTH count: table 31.
     unit: u32,
+    /// How many parts it has: table 31.
+    count: usize,
     parts: [SubRegion; 2],
 }
 
-/// The watermarked memories, by their place in [`State`].
-const OCTOSPI1_WATERMARKS: usize = 0;
-const BACKUP_WATERMARKS: usize = 1;
+/// The place in [`State`] of the backup SRAM, which MPCWM4 has.
+const BACKUP_WATERMARKS: usize = 3;
 
 impl Watermarked {
     /// Tables 36 and 37: where two parts overlap, one that is not secure or not
@@ -306,9 +330,10 @@ pub struct State {
     /// The bits that the chip has.
     present: [u32; REGISTERS],
     srams: [Sram; SRAMS.len()],
-    /// Where the C-bus has SRAM1, and SRAM2 behind it.
+    /// Where the C-bus has SRAM1, and SRAM2 and SRAM3 behind it.
     on_c_bus: Range<u32>,
-    watermarked: Vec<Watermarked>,
+    /// The memories of MPCWM1 to MPCWM5.
+    watermarked: [Watermarked; 5],
     /// The addresses of the two TZICs.
     tzics: [u32; 2],
 }
@@ -320,23 +345,32 @@ impl State {
         for (_, source) in SOURCES.iter().filter(|(name, _)| chip.peripheral(name).is_some()) {
             present[source.register] |= 1 << source.bit;
         }
-        let srams = [Some(chip.ram), chip.sram2, chip.sram4].map(|sram| {
-            let (base, size) = sram.expect("a U5 has SRAM1, SRAM2 and SRAM4");
-            Sram::new(base, size, has_trustzone)
-        });
-        let behind = srams[1].end() - srams[0].base;
+        let (sram2, size) = chip.sram2.expect("a U5 has SRAM2");
+        let sram3 = chip.sram3.unwrap_or((sram2 + size, 0));
+        let sram4 = chip.sram4.expect("a U5 has SRAM4");
+        let srams = [chip.ram, (sram2, size), sram3, sram4]
+            .map(|(base, size)| Sram::new(base, size, has_trustzone));
+        let behind = srams[2].end() - srams[0].base;
         let start = chip.family.memory_map.sram_alias.expect("a U5 has its SRAMs on the C-bus");
         let on_c_bus = start..start + behind;
         let (backup, backup_size) = chip.backup_sram.expect("a U5 has a backup SRAM");
+        // Table 31, and table 6 for the addresses. Section 5.7.4 has MPCWM2 for
+        // the FSMC's NAND and MPCWM3 for its NOR memories, but table 9 has them
+        // the other way around, as does table 31.
+        let size_of = |name: &str| if chip.peripheral(name).is_some() { WINDOW_SIZE } else { 0 };
         let watermarked = [
-            (OCTOSPI1_MEMORY, crate::octospi::WINDOW, crate::octospi::WINDOW_SIZE, 0x2_0000),
-            (BACKUP_SRAM, backup, backup_size, 32),
+            (OCTOSPI1_MEMORY, WINDOWS[0], size_of("OCTOSPI1"), 0x2_0000, 2),
+            (FSMC_MEMORY, 0x6000_0000, size_of("FMC"), 0x2_0000, 2),
+            (FSMC_MEMORY, 0x8000_0000, size_of("FMC"), 0x2_0000, 1),
+            (BACKUP_SRAM, backup, backup_size, 32, 1),
+            (OCTOSPI2_MEMORY, WINDOWS[1], size_of("OCTOSPI2"), 0x2_0000, 2),
         ];
-        let watermarked = watermarked.map(|(source, base, size, unit)| Watermarked {
+        let watermarked = watermarked.map(|(source, base, size, unit, count)| Watermarked {
             source,
             base,
             size,
             unit,
+            count,
             parts: Default::default(),
         });
         let tzics = ["GTZC1_TZIC", "GTZC2_TZIC"]
@@ -348,7 +382,7 @@ impl State {
             present,
             srams,
             on_c_bus,
-            watermarked: watermarked.into(),
+            watermarked,
             tzics,
         }
     }

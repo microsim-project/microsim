@@ -782,9 +782,9 @@ fn reserved_bits_are_refused() {
 fn a_start_needs_a_channel_that_the_chip_has() {
     for (chselr, what) in [
         (0, "a start of ADC4 without a channel in ADC4_CHSELR"),
-        (1 << 5, "a reserved channel of ADC4 (5 to 8)"),
-        (1 << 8, "a reserved channel of ADC4 (5 to 8)"),
-        (1 << 15, "a channel of ADC4 that the package has no pin for"),
+        (1 << 5, "a channel of ADC4 that is reserved or that the package has no pin for"),
+        (1 << 8, "a channel of ADC4 that is reserved or that the package has no pin for"),
+        (1 << 15, "a channel of ADC4 that is reserved or that the package has no pin for"),
     ] {
         assert_eq!(ready().set(reg::CHSELR, chselr).refused(reg::CR, ADVREGEN | ADSTART), what);
     }

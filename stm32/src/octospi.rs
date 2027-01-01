@@ -9,8 +9,9 @@
 //! writing the last register that it needs, and moves the data through the
 //! FIFO. In automatic status-polling mode the interface repeats a read until
 //! the status matches. In memory-mapped mode a read of the 256 Mbytes from
-//! 0x9000_0000 is a read of the memory, which goes on into the FIFO for the
-//! next ones. The bus waits for what is not there yet.
+//! 0x9000_0000, or for OCTOSPI2 from 0x7000_0000, is a read of the memory,
+//! which goes on into the FIFO for the next ones. The bus waits for what is not
+//! there yet.
 //!
 //! A phase may be at double transfer rate, with a level at each edge of CLK.
 //! The outputs then change a while after the edge, or a quarter of a cycle with
@@ -26,10 +27,10 @@
 //! has it. An abort that loses data is a fault. DQSE is needed in OCTOSPI_WCCR
 //! for any write, as section 2.3.1 of ES0587 rev 6 has it.
 //!
-//! The delay block DLYBOS1 delays DQS, or without it the interface's own
-//! sampling clock, unless DLYBYP is set: see [`crate::dlyb`]. FRCK has CLK run
-//! on for its calibration, until an abort. A command is a fault until FRCK is
-//! clear again.
+//! The delay block, such as DLYBOS1, delays DQS, or without it the interface's
+//! own sampling clock, unless DLYBYP is set: see [`crate::dlyb`]. FRCK has CLK
+//! run on for its calibration, until an abort. A command is a fault until FRCK
+//! is clear again.
 //!
 //! The time that the interface needs between a register write and NCS, the pins
 //! outside a command, and how it takes a read that skips bytes, are in no
@@ -49,12 +50,12 @@
 //! - DQS in a read that is not on eight lines at double transfer rate, and such
 //!   a read without DQS from a memory of type 1
 //! - two memories (DMM), and one on IO4 to IO7 (MSEL)
-//! - writes in the window to a region that OTFDEC1 decrypts
+//! - writes in the window to a region that an OTFDEC decrypts
 //! - PRESCALER at 0, as the model does not follow the high time of a kernel
 //!   clock
 //! - an undefined length (DLR at its most) without an address
-//! - a read without DQS whose sampling DLYBOS1 delays to the next edge of CLK
-//!   or beyond, at double transfer rate or with SSHIFT
+//! - a read without DQS whose sampling the delay block delays to the next edge
+//!   of CLK or beyond, at double transfer rate or with SSHIFT
 //! - accesses narrower than a word but for OCTOSPI_DR, and those not at its
 //!   lowest byte.
 //!
@@ -97,7 +98,7 @@ use crate::gate::{Gate, Hold};
 use crate::otfdec::Event;
 use crate::{
     Context, Description, Direction, ModelledRegister, Names, PeripheralDescription, Shared,
-    input_signal, late,
+    input_signal, instance_index, late,
 };
 
 mod command;
@@ -224,9 +225,9 @@ const MEMORY_MAPPED: u32 = 3;
 /// The size of the FIFO in bytes, section 28.4.9.
 const FIFO: usize = 32;
 
-/// Where the memory is in memory-mapped mode, and how much of it: section
-/// 28.4.11 and table 6.
-pub const WINDOW: u32 = 0x9000_0000;
+/// Where the memories of OCTOSPI1 and OCTOSPI2 are in memory-mapped mode, and
+/// how much of each: section 28.4.11 and table 6.
+pub const WINDOWS: [u32; 2] = [0x9000_0000, 0x7000_0000];
 pub const WINDOW_SIZE: u32 = 0x1000_0000;
 
 /// What the findings name.
@@ -343,7 +344,10 @@ pub fn add(description: &PeripheralDescription, _chip: &Description, cx: &mut Co
         dqs_in,
         delay,
     };
+    let index = instance_index(name);
     let regs = Regs {
+        index,
+        window: WINDOWS[index],
         base: description.base,
         names: Names::new(description),
         gate: cx.gate(name),
@@ -355,7 +359,7 @@ pub fn add(description: &PeripheralDescription, _chip: &Description, cx: &mut Co
         flags: 0,
         stored: [0; STORED.len()],
         is_ar_new: false,
-        otfdec_event: Event::new(cx),
+        otfdec_event: Event::new(index, cx),
         fifo: VecDeque::new(),
         head: 0,
         is_writing: false,
@@ -368,10 +372,12 @@ pub fn add(description: &PeripheralDescription, _chip: &Description, cx: &mut Co
         stopping: None,
         waiting: None,
         free_at: 0,
+        skipped: None,
+        is_revision_x: cx.is_revision(&["X"]),
     };
     let last = description.base + description.size - 1;
     let id = cx.builder.peripheral(name, description.base, last, Async::new(regs, behaviour));
-    cx.builder.claim(id, WINDOW, WINDOW + (WINDOW_SIZE - 1));
+    cx.builder.claim(id, WINDOWS[index], WINDOWS[index] + (WINDOW_SIZE - 1));
 }
 
 const LINES: [&str; 8] = ["IO0", "IO1", "IO2", "IO3", "IO4", "IO5", "IO6", "IO7"];
@@ -445,6 +451,10 @@ enum Trigger {
 
 #[derive(Clone)]
 pub struct Regs {
+    /// Which of the OCTOSPIs it is, from 0.
+    index: usize,
+    /// Where its memory is in memory-mapped mode.
+    window: u32,
     base: u32,
     names: Names,
     gate: Gate,
@@ -459,7 +469,7 @@ pub struct Regs {
     stored: [u32; STORED.len()],
     /// OCTOSPI_AR was written since the last command took it.
     is_ar_new: bool,
-    /// Tells OTFDEC1 of its flags.
+    /// Tells the OTFDEC of its flags.
     otfdec_event: Event,
     fifo: VecDeque<u8>,
     /// In memory-mapped mode, the address of the first byte in the FIFO.
@@ -485,6 +495,11 @@ pub struct Regs {
     waiting: Option<Waiting>,
     /// The first cycle at which NCS may fall again.
     free_at: u64,
+    /// The word of the memory after the one that the last read was of, if that
+    /// left the last bytes of its own.
+    skipped: Option<u32>,
+    /// The STM32U575 and STM32U585 of revision X.
+    is_revision_x: bool,
 }
 
 fn refused<T>(what: &'static str) -> Result<T, PeripheralFault> {
@@ -794,12 +809,12 @@ impl Regs {
                 // Section 28.4.17: "An abort is received while a read or write
                 // burst is ongoing."
                 None if !self.running => {
-                    Err(PeripheralFault::BadDataAddress { addr: WINDOW + address })
+                    Err(PeripheralFault::BadDataAddress { addr: self.window + address })
                 }
                 None => return None,
             },
             Waiting::MemoryWrite(address, ..) if !self.running => {
-                Err(PeripheralFault::BadDataAddress { addr: WINDOW + address })
+                Err(PeripheralFault::BadDataAddress { addr: self.window + address })
             }
             Waiting::MemoryWrite(address, value, bytes)
                 if self.memory_put(address, value, bytes) =>
@@ -967,7 +982,7 @@ impl Regs {
         // Section 28.4.17 has "an AHB slave error" for these.
         let has_data = self.get(reg::CCR) & DMODE != 0;
         if !self.is_mapped(address, bytes) || !has_data {
-            return Err(PeripheralFault::BadDataAddress { addr: WINDOW + address });
+            return Err(PeripheralFault::BadDataAddress { addr: self.window + address });
         }
         let is_refill = !cx.outside() && cx.shared::<Shared>().u5.dcache.is_enabled();
         if is_refill && self.get(reg::DCR2) & WRAPSIZE != 0 {
@@ -986,10 +1001,20 @@ impl Regs {
             self.memory_read_from(address);
             self.start(Job::MemoryMapped);
         }
+        let word = address & !3;
+        let is_skipped = self.skipped.replace(word + 4) == Some(word);
+        if (address + bytes as u32).is_multiple_of(4) || is_refill {
+            self.skipped = None;
+        }
         if let Some(value) = self.memory_take(address, bytes) {
             // The FIFO may have room again.
             cx.wake();
             return self.memory_pass(address, bytes, !cx.outside(), value, cx);
+        }
+        if is_skipped && self.is_revision_x {
+            let by = "a read of an OCTOSPI's memory right after one that left bytes of the word \
+                      before, which may return wrong data (ES0499 rev 12 sections 2.6.5 and 2.6.7)";
+            cx.report(Finding::erratum(cx.time(), by));
         }
         cx.defer()?;
         self.waiting = Some(Waiting::Memory(address, bytes, !cx.outside()));
@@ -1010,6 +1035,7 @@ impl Regs {
         self.head = address & !(unit - 1);
         self.fifo.clear();
         self.is_writing = false;
+        self.skipped = None;
     }
 
     /// Write the memory in memory-mapped mode.
@@ -1020,15 +1046,15 @@ impl Regs {
         value: u32,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
-        let addr = WINDOW + address;
+        let addr = self.window + address;
         // ES0587 rev 6 section 2.3.1: with DQSE clear, there is "an error
         // response for every memory-mapped write request".
         let is_writable = self.get(reg::WCCR) & DMODE != 0 && self.get(reg::WCCR) & DQSE != 0;
         if !self.is_mapped(address, bytes) || !is_writable {
             return Err(PeripheralFault::BadDataAddress { addr });
         }
-        if cx.shared::<Shared>().u5.otfdec.decrypts(addr)? {
-            return refused("a write to an OCTOSPI's memory in a region that OTFDEC1 decrypts");
+        if cx.shared::<Shared>().u5.otfdecs[self.index].decrypts(addr)? {
+            return refused("a write to an OCTOSPI's memory in a region that an OTFDEC decrypts");
         }
         if !self.running || !self.is_writing {
             if self.write_format()?.address.is_none() {
@@ -1054,7 +1080,7 @@ impl Regs {
         Ok(())
     }
 
-    /// Pass what the memory has at `address` on to the bus: OTFDEC1 decrypts
+    /// Pass what the memory has at `address` on to the bus: the OTFDEC decrypts
     /// it, and DCACHE1 has what the core reads.
     fn memory_pass(
         &mut self,
@@ -1064,10 +1090,10 @@ impl Regs {
         value: u32,
         cx: &mut BusCx,
     ) -> Result<u32, PeripheralFault> {
-        let addr = WINDOW + address;
+        let addr = self.window + address;
         self.otfdec_event.clock_check(addr, cx)?;
         let shared = cx.shared_mut::<Shared>();
-        let value = shared.u5.otfdec.decrypt(addr, bytes as u32, value)?;
+        let value = shared.u5.otfdecs[self.index].decrypt(addr, bytes as u32, value)?;
         if by_core {
             shared.u5.dcache.read(addr, bytes, value)?;
         }
@@ -1075,8 +1101,8 @@ impl Regs {
         Ok(value)
     }
 
-    /// Take an access to the window while OTFDEC1 encrypts, which cuts the bus
-    /// off from the OCTOSPI (RM0456 rev 7 section 52.5.3).
+    /// Take an access to the window while the OTFDEC encrypts, which cuts the
+    /// bus off from the OCTOSPI (RM0456 rev 7 section 52.5.3).
     fn encrypt(
         &mut self,
         address: u32,
@@ -1084,15 +1110,15 @@ impl Regs {
         plain: Option<u32>,
         cx: &mut BusCx,
     ) -> Result<u32, PeripheralFault> {
-        let addr = WINDOW + address;
+        let addr = self.window + address;
         self.otfdec_event.clock_check(addr, cx)?;
         let shared = cx.shared_mut::<Shared>();
         if shared.u5.dcache.is_enabled() {
-            return undefined("an access to a region that OTFDEC1 encrypts with DCACHE1 enabled");
+            return undefined("an access to a region that an OTFDEC encrypts with DCACHE1 enabled");
         }
         let value = match plain {
-            Some(value) => shared.u5.otfdec.plain_write(addr, size, value).map(|()| 0),
-            None => shared.u5.otfdec.cipher_read(addr, size),
+            Some(value) => shared.u5.otfdecs[self.index].plain_write(addr, size, value).map(|()| 0),
+            None => shared.u5.otfdecs[self.index].cipher_read(addr, size),
         }?;
         self.otfdec_event.pass_on(cx);
         Ok(value)
@@ -1103,13 +1129,13 @@ impl Regs {
         if !self.gate.is_on(cx) {
             return refused("an OCTOSPI with its clock disabled in RCC");
         }
-        if (WINDOW..WINDOW + WINDOW_SIZE).contains(&addr) {
-            return Ok(match cx.shared::<Shared>().u5.otfdec.encrypts() {
-                true => Target::Encrypted(addr - WINDOW),
-                false => Target::Memory(addr - WINDOW),
+        if (self.window..self.window + WINDOW_SIZE).contains(&addr) {
+            return Ok(match cx.shared::<Shared>().u5.otfdecs[self.index].encrypts() {
+                true => Target::Encrypted(addr - self.window),
+                false => Target::Memory(addr - self.window),
             });
         }
-        if cx.shared::<Shared>().u5.otfdec.encrypts() {
+        if cx.shared::<Shared>().u5.otfdecs[self.index].encrypts() {
             // Section 52.6.1: "When ENC bit is set, no access to OCTOSPI must
             // be done".
             return undefined("an access to an OCTOSPI's registers with OTFDEC_CR's ENC set");
@@ -1133,7 +1159,7 @@ enum Target {
     /// OCTOSPI_DR.
     Data,
     Memory(u32),
-    /// The same, while OTFDEC1 encrypts.
+    /// The same, while the OTFDEC encrypts.
     Encrypted(u32),
 }
 
@@ -1199,7 +1225,7 @@ impl Registers for Regs {
 
     fn reset_alone(&mut self, initial: &Self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         cx.shared_mut::<Shared>().gates.hold_set(self.gate, Hold::Idle);
-        cx.shared_mut::<Shared>().u5.delay_blocks.octospi1.input = None;
+        cx.shared_mut::<Shared>().u5.delay_blocks.octospis[self.index].input = None;
         self.clone_from(initial);
         Ok(())
     }

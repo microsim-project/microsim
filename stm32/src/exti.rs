@@ -239,10 +239,14 @@ fn add_with(
     cx: &mut Context,
 ) {
     let remaps = syscfg::remaps(chip).iter().map(|remap| cx.signal(&remap.signal())).collect();
-    let mut regs = Regs::new(traits, description, remaps);
-    regs.signals = traits.signals.iter().map(|&(line, name)| (line, cx.signal(name))).collect();
+    let signals = traits.signals.iter().map(|&(line, name)| (line, cx.signal_of_chip(name)));
+    let signals: Vec<_> = signals.collect();
+    let absent = signals.iter().filter(|(_, net)| net.is_none());
+    let absent = absent.fold(0, |lines, (line, _)| lines | 1 << line);
+    let mut regs = Regs::new(traits, description, absent, remaps);
+    regs.signals = signals.into_iter().filter_map(|(line, net)| Some((line, net?))).collect();
     for (&irq, name) in description.interrupts.iter().zip(&description.interrupt_names) {
-        let lines = traits.lines_of(name);
+        let lines = traits.lines_of(name) & !absent;
         if irq >= 64 && lines != 0 {
             let name = format!("{}_{name}", description.name);
             let net = cx.signal(&name);
@@ -440,9 +444,11 @@ pub struct Regs {
 }
 
 impl Regs {
+    /// The registers of a chip that lacks the sources of the lines `absent`.
     fn new(
         traits: &'static Traits,
         description: &PeripheralDescription,
+        absent: u32,
         remaps: Vec<NetId>,
     ) -> Self {
         let lines = bits(description, "RTSR1");
@@ -453,7 +459,7 @@ impl Regs {
             .interrupts
             .iter()
             .zip(&description.interrupt_names)
-            .map(|(&irq, name)| (irq, traits.lines_of(name)))
+            .map(|(&irq, name)| (irq, traits.lines_of(name) & !absent))
             .collect();
         let grouped = groups.iter().fold(0, |lines, (_, group)| lines | group);
         let foreign = traits.without_model.iter().filter(|source| source.trigger.is_some());

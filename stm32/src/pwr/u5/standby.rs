@@ -39,7 +39,7 @@ use microsim_core::sim::Time;
 use microsim_core::sim::net::Drive;
 
 use super::{LPMS, Pwr, RRSB, refused};
-use crate::memory_map::{SRAM1_PAGE, SRAM2_PAGE_1};
+use crate::memory_map::{SRAM1_PAGE, SRAM2_PAGE_1, sram3_pages};
 use crate::pwr::Standby;
 use crate::ramcfg::ecc;
 use crate::{Context, Description, Shared};
@@ -108,8 +108,11 @@ pub fn srams(chip: &Description) -> Vec<Sram> {
         Sram { base: sram2, stop_off: 1 << 4, standby_on: 1 << 5 },
         Sram { base: sram2 + SRAM2_PAGE_1, stop_off: 1 << 5, standby_on: 1 << 6 },
     ];
+    let sram3 = sram3_pages(chip).enumerate();
+    let sram3 =
+        sram3.map(|(page, (_, base))| Sram { base, stop_off: 1 << (16 + page), standby_on: 0 });
     let sram4 = chip.sram4.map(|(base, _)| Sram { base, stop_off: 1 << 6, standby_on: 0 });
-    sram1.chain(sram2).chain(sram4).collect()
+    sram1.chain(sram2).chain(sram3).chain(sram4).collect()
 }
 
 /// The reset that the mode `cr1` selects is left by, if it is Standby or

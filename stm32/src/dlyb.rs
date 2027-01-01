@@ -1,5 +1,5 @@
-//! The delay blocks of the STM32U5, DLYBOS1 of OCTOSPI1 and DLYBSD1 of SDMMC1:
-//! RM0456 rev 7 chapter 32.
+//! The delay blocks of the STM32U5, a DLYBOSx for each OCTOSPI and a DLYBSDx
+//! for each SDMMC: RM0456 rev 7 chapter 32.
 //!
 //! A block delays the clock that its peripheral samples what it receives with,
 //! by SEL of its twelve unit delays. A unit delay is tinit + UNIT × t∆ (DS14216
@@ -27,7 +27,9 @@ use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim::Time;
 
 use crate::gate::Gate;
-use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared};
+use crate::{
+    Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, instance_index,
+};
 
 pub mod reg {
     pub const CR: u32 = 0x00;
@@ -79,12 +81,26 @@ impl Link {
 /// The [`Link`]s of the blocks, for [`Shared`].
 #[derive(Clone, Debug, Default)]
 pub struct Links {
-    pub octospi1: Link,
-    pub sdmmc1: Link,
+    /// By the number of the OCTOSPI or the SDMMC, from 0.
+    pub octospis: [Link; 2],
+    pub sdmmcs: [Link; 2],
 }
 
 /// Which of the [`Links`] is a block's.
-type Select = fn(&mut Links) -> &mut Link;
+#[derive(Clone, Copy, Debug)]
+enum Select {
+    Octospi(usize),
+    Sdmmc(usize),
+}
+
+impl Select {
+    fn of(self, links: &mut Links) -> &mut Link {
+        match self {
+            Select::Octospi(index) => &mut links.octospis[index],
+            Select::Sdmmc(index) => &mut links.sdmmcs[index],
+        }
+    }
+}
 
 /// The registers of a delay block.
 #[derive(Clone)]
@@ -105,11 +121,10 @@ pub struct Regs {
 
 /// Add a delay block.
 pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
-    let link: Select = match &description.name[..] {
-        "DLYBOS1" => |links| &mut links.octospi1,
-        "DLYBSD1" => |links| &mut links.sdmmc1,
-        name => panic!("{name} is no delay block that the model has"),
-    };
+    let name = &description.name;
+    let index = instance_index(name);
+    let link =
+        if name.starts_with("DLYBOS") { Select::Octospi(index) } else { Select::Sdmmc(index) };
     let regs = Regs {
         base: description.base,
         names: Names::new(description),
@@ -168,7 +183,7 @@ impl Regs {
     fn tell(&self, cx: &mut BusCx) {
         let is_on = self.cr & DEN != 0;
         let delay = if is_on { self.unit() * u64::from(self.cfgr & SEL) } else { Time::ZERO };
-        let link = (self.link)(&mut cx.shared_mut::<Shared>().u5.delay_blocks);
+        let link = self.link.of(&mut cx.shared_mut::<Shared>().u5.delay_blocks);
         (link.is_stopped, link.delay) = (self.cr & SEN != 0, delay);
     }
 
@@ -185,7 +200,7 @@ impl Regs {
             reg::CR => Ok(self.cr),
             reg::CFGR => {
                 let now = cx.time();
-                let input = (self.link)(&mut cx.shared_mut::<Shared>().u5.delay_blocks).input;
+                let input = self.link.of(&mut cx.shared_mut::<Shared>().u5.delay_blocks).input;
                 Ok(self.cfgr | self.sampled(input, now))
             }
             _ => Err(self.names.no_model(offset)),

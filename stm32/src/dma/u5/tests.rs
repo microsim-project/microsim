@@ -665,10 +665,10 @@ fn the_requests_have_the_numbers_of_the_manual() {
         (10, "spi3_rx spi3_tx"),
         (12, "i2c1_rx i2c1_tx i2c1_evc i2c2_rx i2c2_tx i2c2_evc"),
         (18, "i2c3_rx i2c3_tx i2c3_evc i2c4_rx i2c4_tx i2c4_evc"),
-        (24, "usart1_rx usart1_tx"),
+        (24, "usart1_rx usart1_tx usart2_rx usart2_tx"),
         (28, "usart3_rx usart3_tx uart4_rx uart4_tx uart5_rx uart5_tx lpuart1_rx lpuart1_tx"),
-        (36, "sai1_a sai1_b"),
-        (40, "octospi1_dma"),
+        (36, "sai1_a sai1_b sai2_a sai2_b"),
+        (40, "octospi1_dma octospi2_dma"),
         (42, "tim1_cc1 tim1_cc2 tim1_cc3 tim1_cc4 tim1_upd tim1_trg tim1_com"),
         (49, "tim8_cc1 tim8_cc2 tim8_cc3 tim8_cc4 tim8_upd tim8_trg tim8_com"),
         (56, "tim2_cc1 tim2_cc2 tim2_cc3 tim2_cc4 tim2_upd"),
@@ -678,7 +678,7 @@ fn the_requests_have_the_numbers_of_the_manual() {
         (78, "tim15_cc1 tim15_upd tim15_trg tim15_com"),
         (82, "tim16_cc1 tim16_upd tim17_cc1 tim17_upd"),
         (86, "dcmi aes_in aes_out hash_in"),
-        (92, "mdf1_flt0 mdf1_flt1"),
+        (92, "mdf1_flt0 mdf1_flt1 mdf1_flt2 mdf1_flt3 mdf1_flt4 mdf1_flt5"),
         (98, "adf1_flt0"),
         (99, "fmac_read fmac_write cordic_read cordic_write saes_in saes_out"),
         (105, "lptim1_ic1 lptim1_ic2 lptim1_ue lptim2_ic1 lptim2_ic2 lptim2_ue"),
@@ -696,7 +696,7 @@ fn the_requests_have_the_numbers_of_the_manual() {
         };
         let named = |&(id, name, request): &(u32, &str, &str)| {
             let request = request.replace("CH", "cc").replace("UP", "upd").replace("TRGI", "trg");
-            let request = if name == "OCTOSPI1" { "dma" } else { &request };
+            let request = if name.starts_with("OCTOSPI") { "dma" } else { &request };
             (id, format!("{name}_{request}").trim_end_matches('_').to_lowercase())
         };
         let manual: Vec<_> = manual.iter().flat_map(numbered).collect();

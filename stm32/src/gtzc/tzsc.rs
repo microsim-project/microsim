@@ -5,8 +5,8 @@
 //! privileged code alone the second. A bit of a peripheral that is both is for
 //! Secure and privileged code. LCK keeps them all until the next reset.
 //!
-//! GTZC1's has the watermarks of OCTOSPI1's memory and of the backup SRAM too,
-//! for Secure and privileged code alone.
+//! GTZC1's has the watermarks of the external memories and of the backup SRAM
+//! too, for Secure and privileged code alone.
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{
@@ -15,8 +15,8 @@ use microsim_core::peripheral::{
 use microsim_core::sim::net::{Drive, DriverId, Electrical};
 
 use super::{
-    BACKUP_WATERMARKS, DOCUMENTED, GTZC2, OCTOSPI1_WATERMARKS, RESERVED, Source, SubRegion,
-    Watermarked, access_check, refused, source_of, trusted_passes,
+    BACKUP_WATERMARKS, DOCUMENTED, GTZC2, RESERVED, Source, SubRegion, Watermarked, access_check,
+    refused, source_of, trusted_passes,
 };
 use crate::gate::Gate;
 use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared};
@@ -60,6 +60,20 @@ pub const REGISTERS_1: &[ModelledRegister] = &[
     register("MPCWM1BR", MPCWM1 + 0xC),
     register("MPCWM4ACFGR", MPCWM1 + 0x30),
     register("MPCWM4AR", MPCWM1 + 0x34),
+];
+
+/// The watermarks of GTZC1's for memories that only some chips have.
+pub const WATERMARKS: &[ModelledRegister] = &[
+    register("MPCWM2ACFGR", MPCWM1 + 0x10),
+    register("MPCWM2AR", MPCWM1 + 0x14),
+    register("MPCWM2BCFGR", MPCWM1 + 0x18),
+    register("MPCWM2BR", MPCWM1 + 0x1C),
+    register("MPCWM3ACFGR", MPCWM1 + 0x20),
+    register("MPCWM3AR", MPCWM1 + 0x24),
+    register("MPCWM5ACFGR", MPCWM1 + 0x40),
+    register("MPCWM5AR", MPCWM1 + 0x44),
+    register("MPCWM5BCFGR", MPCWM1 + 0x48),
+    register("MPCWM5BR", MPCWM1 + 0x4C),
 ];
 
 pub const REGISTERS_2: &[ModelledRegister] =
@@ -136,11 +150,11 @@ impl Tzsc {
             SECCFGR1 if index < self.count => Register::Secure(self.first + index),
             PRIVCFGR1 if index < self.count => Register::Privileged(self.first + index),
             MPCWM1..MPCWM_END if self.has_memories => {
-                let memory = match (offset - MPCWM1) / 0x10 {
-                    0 => OCTOSPI1_WATERMARKS,
-                    3 if index < 2 => BACKUP_WATERMARKS,
-                    _ => return Err(self.names.no_model(offset)),
-                };
+                let memory = ((offset - MPCWM1) / 0x10) as usize;
+                let found = cx.shared::<Shared>().u5.gtzc.watermarked.get(memory);
+                if !found.is_some_and(|found| found.size > 0 && index / 2 < found.count) {
+                    return Err(self.names.no_model(offset));
+                }
                 match index % 2 {
                     0 => Register::Config(memory, index / 2),
                     _ => Register::Extent(memory, index / 2),

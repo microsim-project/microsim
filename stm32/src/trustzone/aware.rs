@@ -81,7 +81,7 @@ pub struct State {
     /// the bit and the owner.
     clocks: Vec<(u32, u32, Owner)>,
     /// PRIV of OTFDEC_PRIVCFGR.
-    is_otfdec_privileged: bool,
+    are_otfdecs_privileged: [bool; 2],
     /// The lines of LPGPIO1, each with its port and its pin there.
     lines: Vec<(usize, usize, usize)>,
     /// The flash's security attribute, which the flash tells: section 7.5.5.
@@ -188,7 +188,7 @@ impl Owner {
             "LPDMA1" => Some(Owner::Lpdma),
             "RTC" | "TAMP" => Some(Owner::RtcAndTamp),
             "LPGPIO1" => Some(Owner::Lpgpio),
-            "OTFDEC1" => Some(Owner::Always),
+            "OTFDEC1" | "OTFDEC2" => Some(Owner::Always),
             _ if name.starts_with("GTZC") => Some(Owner::Always),
             _ => port_of(name).map(Owner::Port),
         }
@@ -258,13 +258,14 @@ mod rcc {
     const BANK: u32 = 0x24;
 }
 
-/// BKPSRAMEN, SRAM1EN, SRAM2EN and SRAM4EN, sections 11.8.29, 11.8.30 and
+/// BKPSRAMEN, and SRAM1EN to SRAM4EN, sections 11.8.29, 11.8.30 and
 /// 11.8.32.
-const MEMORY_CLOCKS: [(u32, u32, Owner); 4] = [
+const MEMORY_CLOCKS: [(u32, u32, Owner); 5] = [
     (rcc::AHB1ENR, 1 << 28, Owner::BackupSram),
     (rcc::AHB1ENR, 1 << 31, Owner::Sram(0)),
     (rcc::AHB2ENR1, 1 << 30, Owner::Sram(1)),
-    (rcc::AHB3ENR, 1 << 31, Owner::Sram(2)),
+    (rcc::AHB2ENR1, 1 << 31, Owner::Sram(2)),
+    (rcc::AHB3ENR, 1 << 31, Owner::Sram(3)),
 ];
 
 /// RTCAPBAMEN, LPGPIO1AMEN, LPDMA1AMEN and SRAM4AMEN of RCC_SRDAMR, section
@@ -273,7 +274,7 @@ const AUTONOMOUS: [(u32, Owner); 4] = [
     (1 << 21, Owner::RtcAndTamp),
     (1 << 26, Owner::Lpgpio),
     (1 << 28, Owner::Lpdma),
-    (1 << 31, Owner::Sram(2)),
+    (1 << 31, Owner::Sram(3)),
 ];
 
 /// RTCSEL, RTCEN and BDRST of RCC_BDCR, section 11.8.49.
@@ -365,6 +366,7 @@ const SELECTIONS: &[(u32, u32, &[&str])] = &[
     (rcc::SRDAMR, 1 << 27, &["DAC1"]),
     (rcc::SRDAMR, 1 << 29, &["ADF1"]),
     (rcc::CCIPR1, 0b11, &["USART1"]),
+    (rcc::CCIPR1, 0b11 << 2, &["USART2"]),
     (rcc::CCIPR1, 0b11 << 4, &["USART3"]),
     (rcc::CCIPR1, 0b11 << 6, &["UART4"]),
     (rcc::CCIPR1, 0b11 << 8, &["UART5"]),
@@ -378,10 +380,11 @@ const SELECTIONS: &[(u32, u32, &[&str])] = &[
     (rcc::CCIPR1, 0b111 << 29, &["TIM16", "TIM17", "LPTIM2"]),
     (rcc::CCIPR2, 0b111, &["MDF1"]),
     (rcc::CCIPR2, 0b111 << 5, &["SAI1"]),
+    (rcc::CCIPR2, 0b111 << 8, &["SAI2"]),
     (rcc::CCIPR2, 1 << 11, &["SAES"]),
     (rcc::CCIPR2, 0b11 << 12, &["RNG"]),
-    (rcc::CCIPR2, 1 << 14, &["SDMMC1"]),
-    (rcc::CCIPR2, 0b11 << 20, &["OCTOSPI1"]),
+    (rcc::CCIPR2, 1 << 14, &["SDMMC1", "SDMMC2"]),
+    (rcc::CCIPR2, 0b11 << 20, &["OCTOSPI1", "OCTOSPI2"]),
     (rcc::CCIPR3, 0b111, &["LPUART1"]),
     (rcc::CCIPR3, 0b11 << 3, &["SPI3"]),
     (rcc::CCIPR3, 0b11 << 6, &["I2C3"]),
@@ -461,6 +464,7 @@ mod pwr {
     pub const WUCR3: u32 = 0x1C;
     pub const BDCR1: u32 = 0x20;
     pub const DBPR: u32 = 0x28;
+    pub const UCPDR: u32 = 0x2C;
     pub const SECCFGR: u32 = 0x30;
     pub const PRIVCFGR: u32 = 0x34;
     pub const SR: u32 = 0x38;
@@ -487,7 +491,8 @@ const VOS_READY: u32 = 0b11 << 14;
 const VOS: u32 = 0b111 << 16;
 
 /// The bits of PWR's register at `offset` that are secure: table 109.
-fn pwr_secure(offset: u32, state: &State) -> u32 {
+fn pwr_secure(offset: u32, shared: &Shared) -> u32 {
+    let state = &shared.u5.aware;
     let secure = state.pwr.secure;
     let all_if = |function: u32| if secure & function != 0 { u32::MAX } else { 0 };
     match offset {
@@ -496,6 +501,8 @@ fn pwr_secure(offset: u32, state: &State) -> u32 {
         pwr::SR => all_if(LPMSEC) & 1,
         pwr::CR3 | pwr::SVMCR => all_if(VDMSEC),
         pwr::BDCR1..=pwr::DBPR => all_if(VBSEC),
+        // "When UCPD1SEC = 1 in TZSC_SECCFGR", section 10.10.12.
+        pwr::UCPDR if shared.u5.gtzc.is_secure(gtzc::UCPD1) => u32::MAX,
         pwr::APCR => all_if(APCSEC),
         pwr::WUCR1 | pwr::WUCR2 | pwr::WUSCR => secure & WUPSEC,
         pwr::WUCR3 => fields(secure & WUPSEC, 2),
@@ -631,14 +638,14 @@ fn cfgr1_secure(shared: &Shared) -> u32 {
 /// The offset of OTFDEC_PRIVCFGR.
 const OTFDEC_PRIVCFGR: u32 = 0x10;
 
-/// What becomes of an access to a register of OTFDEC1 but OTFDEC_PRIVCFGR. "Any
-/// application (secure or nonsecure) can verify the initialization context"
-/// (section 3.5.5), and "Nonsecure AHB write access […] is discarded" (section
-/// 52.6.3).
-fn otfdec_verdict(reads: bool, rights: Rights, shared: &Shared) -> Verdict {
+/// What becomes of an access to a register of an OTFDEC but OTFDEC_PRIVCFGR.
+/// "Any application (secure or nonsecure) can verify the initialization
+/// context" (section 3.5.5), and "Nonsecure AHB write access […] is discarded"
+/// (section 52.6.3).
+fn otfdec_verdict(index: usize, reads: bool, rights: Rights, shared: &Shared) -> Verdict {
     if !reads && !rights.secure && shared.u5.gtzc.has_trustzone() {
         Verdict::Illegal
-    } else if shared.u5.aware.is_otfdec_privileged && !rights.privileged {
+    } else if shared.u5.aware.are_otfdecs_privileged[index] && !rights.privileged {
         Verdict::Denied
     } else {
         Verdict::Open
@@ -717,7 +724,8 @@ pub(super) enum Aware {
     Syscfg,
     Exti,
     Rtc,
-    Otfdec,
+    /// OTFDEC1 or OTFDEC2, by its place.
+    Otfdec(usize),
     Lpgpio,
     Dbgmcu,
     /// A GPIO port, by its place among them.
@@ -745,7 +753,7 @@ impl Aware {
             "syscfg" => Some(Aware::Syscfg),
             "exti" => Some(Aware::Exti),
             "rtc" => Some(Aware::Rtc),
-            "otfdec" => Some(Aware::Otfdec),
+            "otfdec" => Some(Aware::Otfdec(crate::instance_index(&peripheral.name))),
             "lpgpio" if has_trustzone => Some(Aware::Lpgpio),
             "dbgmcu" if has_trustzone => Some(Aware::Dbgmcu),
             "gpio" if has_trustzone => port_of(&peripheral.name).map(Aware::Port),
@@ -762,7 +770,7 @@ impl Aware {
             Aware::Syscfg => gtzc::SYSCFG,
             Aware::Exti => gtzc::EXTI,
             Aware::Rtc => gtzc::RTC,
-            Aware::Otfdec => gtzc::OTFDEC1,
+            Aware::Otfdec(index) => [gtzc::OTFDEC1, gtzc::OTFDEC2][index],
             Aware::Lpgpio | Aware::Dbgmcu | Aware::Port(_) => {
                 unreachable!("a peripheral without illegal accesses")
             }
@@ -779,7 +787,7 @@ impl Aware {
             }
             Aware::Exti => matches!(offset, exti::SECCFGR1 | exti::PRIVCFGR1 | exti::LOCKR),
             Aware::Rtc => matches!(offset, rtc::u5::reg::SECCFGR | rtc::u5::reg::PRIVCFGR),
-            Aware::Otfdec => offset == OTFDEC_PRIVCFGR,
+            Aware::Otfdec(_) => offset == OTFDEC_PRIVCFGR,
             Aware::Lpgpio | Aware::Dbgmcu => false,
             Aware::Port(_) => offset == gpio::SECCFGR,
         }
@@ -789,7 +797,7 @@ impl Aware {
     fn verdict(self, offset: u32, reads: bool, rights: Rights, shared: &Shared) -> Verdict {
         match self {
             Aware::Syscfg => syscfg_verdict(offset, rights, shared),
-            Aware::Otfdec => otfdec_verdict(reads, rights, shared),
+            Aware::Otfdec(index) => otfdec_verdict(index, reads, rights, shared),
             Aware::Rtc => rtc_verdict(offset, reads, rights, shared),
             _ => Verdict::Open,
         }
@@ -805,10 +813,10 @@ impl Aware {
             Aware::Rcc => state.rcc.hidden(if_on(rcc_secure(offset, shared)), rights),
             Aware::Pwr => {
                 let readable = if reads { pwr_readable(offset) } else { 0 };
-                state.pwr.hidden(if_on(pwr_secure(offset, state)), rights) & !readable
+                state.pwr.hidden(if_on(pwr_secure(offset, shared)), rights) & !readable
             }
             Aware::Syscfg if offset == syscfg::CFGR1 && !rights.secure => cfgr1_secure(shared),
-            Aware::Syscfg | Aware::Otfdec => 0,
+            Aware::Syscfg | Aware::Otfdec(_) => 0,
             Aware::Exti => {
                 let secure = if rights.secure { 0 } else { state.secure_lines };
                 let privileged = if rights.privileged { 0 } else { state.privileged_lines };
@@ -918,7 +926,7 @@ impl Aware {
     ) -> Result<(), PeripheralFault> {
         let quiet = match self {
             Aware::Rtc => rtc::u5::reg::PRIVCFGR,
-            Aware::Otfdec => OTFDEC_PRIVCFGR,
+            Aware::Otfdec(_) => OTFDEC_PRIVCFGR,
             _ => syscfg::SECCFGR,
         };
         inner.read(base + quiet + (offset & 3), size, cx)?;
@@ -949,7 +957,7 @@ impl Aware {
             (Aware::Port(port), _) => state.pins[port].into(),
             (Aware::Rtc, rtc::u5::reg::SECCFGR) => cx.shared::<Shared>().rtc_protected.secure,
             (Aware::Rtc, _) => cx.shared::<Shared>().rtc_protected.privileged,
-            (Aware::Otfdec, _) => state.is_otfdec_privileged.into(),
+            (Aware::Otfdec(index), _) => state.are_otfdecs_privileged[index].into(),
             (Aware::Lpgpio | Aware::Dbgmcu, _) => unreachable!("it has no register here"),
             // The model has nothing in SYSCFG_CSLCKR and SYSCFG_RSSCMDR.
             (Aware::Syscfg, _) => {
@@ -1026,14 +1034,14 @@ impl Aware {
             }
             (Aware::Exti, _) => self.exti_write(offset, mask, value, cx),
             (Aware::Rtc, _) => self.rtc_write(offset, value, cx),
-            (Aware::Otfdec, _) => {
+            (Aware::Otfdec(index), _) => {
                 if has_trustzone && !self.secure_passes(cx) || !rights.privileged {
                     return Ok(());
                 }
                 if value & !1 != 0 {
                     return refused("setting a reserved bit of OTFDEC_PRIVCFGR");
                 }
-                cx.shared_mut::<Shared>().u5.aware.is_otfdec_privileged = value != 0;
+                cx.shared_mut::<Shared>().u5.aware.are_otfdecs_privileged[index] = value != 0;
                 Ok(())
             }
             (Aware::Lpgpio | Aware::Dbgmcu, _) => unreachable!("it has no register here"),
@@ -1168,7 +1176,7 @@ impl Aware {
                 (state.secure_lines, state.privileged_lines) = (0, 0);
                 state.are_lines_locked = false;
             }
-            Aware::Otfdec => state.is_otfdec_privileged = false,
+            Aware::Otfdec(index) => state.are_otfdecs_privileged[index] = false,
             Aware::Port(port) => state.pins[port] = state.pins_reset[port],
             Aware::Rtc | Aware::Lpgpio | Aware::Dbgmcu => {}
         }

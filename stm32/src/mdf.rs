@@ -14,11 +14,12 @@
 //! order, and the sound activity detector SAD, which compares the samples with
 //! a threshold or with the noise around: see `sad`.
 //!
-//! The MDF, for motors and sensors too, has two on the STM32U545, and each of
-//! the filters takes the bits of any interface, or the results of ADC1. It has
-//! also CIC filters of lower orders, the integrator, the offset compensation
-//! OEC, and the detectors OLD and SCD, with break signals to TIM1 and TIM8: see
-//! `watch`. Its filters can share one data register, the interleaved transfer.
+//! The MDF, for motors and sensors too, has two on the STM32U535 and STM32U545
+//! and six on the others, and each of the filters takes the bits of any
+//! interface, or the results of ADC1. It has also CIC filters of lower orders,
+//! the integrator, the offset compensation OEC, and the detectors OLD and SCD,
+//! with break signals to TIM1 and TIM8: see `watch`. Its filters can share one
+//! data register, the interleaved transfer.
 //!
 //! All the modes of acquisition have a model, and so have the discarded samples
 //! (NBDIS), the skipped bits (SKPDLY), the triggers, TRGO, the interrupts and
@@ -182,14 +183,22 @@ const BY_OLD: u32 = 1;
 /// The signals of the model of the ADF.
 pub const ADF_SIGNALS: &[(&str, Direction)] =
     &[("CCK0", Direction::Both), ("CCK1", Direction::Both), ("SDI0", Direction::In)];
-/// Those of the MDF with two filters.
+/// Those of the MDF with six filters, of which another has the first.
 pub const MDF_SIGNALS: &[(&str, Direction)] = &[
     ("CCK0", Direction::Both),
     ("CCK1", Direction::Both),
     ("CKI0", Direction::In),
     ("CKI1", Direction::In),
+    ("CKI2", Direction::In),
+    ("CKI3", Direction::In),
+    ("CKI4", Direction::In),
+    ("CKI5", Direction::In),
     ("SDI0", Direction::In),
     ("SDI1", Direction::In),
+    ("SDI2", Direction::In),
+    ("SDI3", Direction::In),
+    ("SDI4", Direction::In),
+    ("SDI5", Direction::In),
 ];
 
 /// The registers the model of the ADF has, for the description's tests.
@@ -211,43 +220,46 @@ pub const ADF_REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "DFLT0DR", offset: reg::DFLTDR, reset: None },
 ];
 
-/// Those of the MDF with two filters.
+/// The registers of the filters, and of the serial interfaces beside them,
+/// whose numbers are given.
+macro_rules! filter_registers {
+    ($($index:literal)*) => {
+        &[$(
+            filter_registers!(@ $index "SITF" "CR", SITFCR, Some(0x1F00)),
+            filter_registers!(@ $index "BSMX" "CR", BSMXCR, Some(0)),
+            filter_registers!(@ $index "DFLT" "CR", DFLTCR, Some(0)),
+            filter_registers!(@ $index "DFLT" "CICR", DFLTCICR, Some(0)),
+            filter_registers!(@ $index "DFLT" "RSFR", DFLTRSFR, Some(0)),
+            filter_registers!(@ $index "DFLT" "INTR", DFLTINTR, Some(0)),
+            filter_registers!(@ $index "OLD" "CR", OLDCR, Some(0)),
+            filter_registers!(@ $index "OLD" "THLR", OLDTHLR, Some(0)),
+            filter_registers!(@ $index "OLD" "THHR", OLDTHHR, Some(0)),
+            filter_registers!(@ $index "DLY" "CR", DLYCR, Some(0)),
+            filter_registers!(@ $index "SCD" "CR", SCDCR, Some(0)),
+            filter_registers!(@ $index "DFLT" "IER", DFLTIER, Some(0)),
+            filter_registers!(@ $index "DFLT" "ISR", DFLTISR, Some(0)),
+            filter_registers!(@ $index "OEC" "CR", OECCR, Some(0)),
+            filter_registers!(@ $index "SNPS" "DR", SNPSDR, Some(0)),
+            filter_registers!(@ $index "DFLT" "DR", DFLTDR, None),
+        )*]
+    };
+    (@ $index:literal $block:literal $name:literal, $offset:ident, $reset:expr) => {
+        ModelledRegister {
+            name: concat!($block, $index, $name),
+            offset: reg::$offset + $index * reg::FILTER,
+            reset: $reset,
+        }
+    };
+}
+
+/// Those of every MDF, but for its filters.
 pub const MDF_REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "GCR", offset: reg::GCR, reset: Some(0) },
     ModelledRegister { name: "CKGCR", offset: reg::CKGCR, reset: Some(0) },
-    ModelledRegister { name: "SITF0CR", offset: reg::SITFCR, reset: Some(0x1F00) },
-    ModelledRegister { name: "BSMX0CR", offset: reg::BSMXCR, reset: Some(0) },
-    ModelledRegister { name: "DFLT0CR", offset: reg::DFLTCR, reset: Some(0) },
-    ModelledRegister { name: "DFLT0CICR", offset: reg::DFLTCICR, reset: Some(0) },
-    ModelledRegister { name: "DFLT0RSFR", offset: reg::DFLTRSFR, reset: Some(0) },
-    ModelledRegister { name: "DFLT0INTR", offset: reg::DFLTINTR, reset: Some(0) },
-    ModelledRegister { name: "OLD0CR", offset: reg::OLDCR, reset: Some(0) },
-    ModelledRegister { name: "OLD0THLR", offset: reg::OLDTHLR, reset: Some(0) },
-    ModelledRegister { name: "OLD0THHR", offset: reg::OLDTHHR, reset: Some(0) },
-    ModelledRegister { name: "DLY0CR", offset: reg::DLYCR, reset: Some(0) },
-    ModelledRegister { name: "SCD0CR", offset: reg::SCDCR, reset: Some(0) },
-    ModelledRegister { name: "DFLT0IER", offset: reg::DFLTIER, reset: Some(0) },
-    ModelledRegister { name: "DFLT0ISR", offset: reg::DFLTISR, reset: Some(0) },
-    ModelledRegister { name: "OEC0CR", offset: reg::OECCR, reset: Some(0) },
-    ModelledRegister { name: "SNPS0DR", offset: reg::SNPSDR, reset: Some(0) },
-    ModelledRegister { name: "DFLT0DR", offset: reg::DFLTDR, reset: None },
-    ModelledRegister { name: "SITF1CR", offset: reg::SITFCR + reg::FILTER, reset: Some(0x1F00) },
-    ModelledRegister { name: "BSMX1CR", offset: reg::BSMXCR + reg::FILTER, reset: Some(0) },
-    ModelledRegister { name: "DFLT1CR", offset: reg::DFLTCR + reg::FILTER, reset: Some(0) },
-    ModelledRegister { name: "DFLT1CICR", offset: reg::DFLTCICR + reg::FILTER, reset: Some(0) },
-    ModelledRegister { name: "DFLT1RSFR", offset: reg::DFLTRSFR + reg::FILTER, reset: Some(0) },
-    ModelledRegister { name: "DFLT1INTR", offset: reg::DFLTINTR + reg::FILTER, reset: Some(0) },
-    ModelledRegister { name: "OLD1CR", offset: reg::OLDCR + reg::FILTER, reset: Some(0) },
-    ModelledRegister { name: "OLD1THLR", offset: reg::OLDTHLR + reg::FILTER, reset: Some(0) },
-    ModelledRegister { name: "OLD1THHR", offset: reg::OLDTHHR + reg::FILTER, reset: Some(0) },
-    ModelledRegister { name: "DLY1CR", offset: reg::DLYCR + reg::FILTER, reset: Some(0) },
-    ModelledRegister { name: "SCD1CR", offset: reg::SCDCR + reg::FILTER, reset: Some(0) },
-    ModelledRegister { name: "DFLT1IER", offset: reg::DFLTIER + reg::FILTER, reset: Some(0) },
-    ModelledRegister { name: "DFLT1ISR", offset: reg::DFLTISR + reg::FILTER, reset: Some(0) },
-    ModelledRegister { name: "OEC1CR", offset: reg::OECCR + reg::FILTER, reset: Some(0) },
-    ModelledRegister { name: "SNPS1DR", offset: reg::SNPSDR + reg::FILTER, reset: Some(0) },
-    ModelledRegister { name: "DFLT1DR", offset: reg::DFLTDR + reg::FILTER, reset: None },
 ];
+
+/// Those of up to six filters.
+pub const FILTER_REGISTERS: &[ModelledRegister] = filter_registers!(0 1 2 3 4 5);
 
 const RESERVED: &str = "setting a reserved bit in an MDF or ADF register";
 

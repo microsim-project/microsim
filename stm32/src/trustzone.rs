@@ -43,10 +43,10 @@ use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Rights, 
 use self::aware::Aware;
 use crate::front::{Filter, Front};
 use crate::gtzc::{self, Source};
-use crate::memory_map::{SRAM1_PAGE, SRAM2_PAGE_1};
-use crate::ramcfg::access::{SRAM1, SRAM2, SRAM4, regions};
+use crate::memory_map::{SRAM1_PAGE, SRAM1_PAGES, SRAM2_PAGE_1, sram3_pages};
+use crate::ramcfg::access::{SRAM1, SRAM2, SRAM3, SRAM4, regions};
 use crate::ramcfg::ecc;
-use crate::{Context, Description, PeripheralDescription, Shared, backup_sram, octospi};
+use crate::{Context, Description, PeripheralDescription, Shared, backup_sram};
 
 pub(crate) mod aware;
 
@@ -110,14 +110,14 @@ pub(crate) fn core(core: v8m::Config, boot: u32) -> v8m::Config {
 /// Show the flash and the SRAMs of `chip` at their secure aliases too.
 pub(crate) fn memories_alias(chip: &Description, cx: &mut Context) {
     cx.secure_alias("flash", chip.flash.0);
-    let names = ["ram", "sram1 page 2", "sram1 page 3"].into_iter();
+    let names = SRAM1_PAGES.into_iter();
     let sram1 = names.zip((chip.ram.0..chip.ram.0 + chip.ram.1).step_by(SRAM1_PAGE as usize));
     let sram2 = chip
         .sram2
         .into_iter()
         .flat_map(|(base, _)| [("sram2 page 1", base), ("sram2 page 2", base + SRAM2_PAGE_1)]);
     let on_c_bus = chip.family.memory_map.sram_alias;
-    for (name, base) in sram1.chain(sram2) {
+    for (name, base) in sram1.chain(sram2).chain(sram3_pages(chip)) {
         cx.secure_alias(name, base);
         if let Some(start) = on_c_bus {
             cx.secure_alias(name, start + (base - chip.ram.0));
@@ -164,6 +164,9 @@ fn policy(peripheral: &PeripheralDescription, has_trustzone: bool) -> Policy {
     }
 }
 
+/// The first address of the external memories: table 3.
+const EXTERNAL: u32 = 0x6000_0000;
+
 /// Takes the accesses to a peripheral at either of its addresses, and has its
 /// model see those that may reach it, outside the secure alias.
 struct Firewall {
@@ -194,7 +197,7 @@ impl Firewall {
             }),
             Policy::Open | Policy::Aware(_) | Policy::Trusted => Ok(true),
             Policy::Memory => Ok(memory_passes(addr, cx)),
-            Policy::WithMemory(_) if addr >= octospi::WINDOW => {
+            Policy::WithMemory(_) if addr >= EXTERNAL => {
                 let passes = memory_passes(addr, cx);
                 if !passes && reads && size == Size::Half && !cx.outside() {
                     return Err(PeripheralFault::Unmodelled {
@@ -319,13 +322,20 @@ impl Peripheral for Srams {
 /// Have the accesses that the SRAMs of `chip` refuse, as the GTZC has them do,
 /// answered as those to a protected peripheral.
 pub(crate) fn srams_add(chip: &Description, cx: &mut Context) {
-    // SRAM2 with ECC and the backup SRAM have models, which take the accesses
-    // that the memory does not.
+    // SRAM2 and SRAM3 with ECC and the backup SRAM have models, which take the
+    // accesses that the memory does not.
     let regions = regions(chip);
-    let mut without_model = vec![(&regions[SRAM1], true), (&regions[SRAM4], false)];
+    let mut without_model = vec![(&regions[SRAM1][..], true), (&regions[SRAM4], false)];
     if !ecc::is_on(SRAM2, &cx.options) {
         without_model.push((&regions[SRAM2], true));
     }
+    let sram3 = match &regions[SRAM3][..] {
+        [.., _] if ecc::is_on(SRAM3, &cx.options) => {
+            &regions[SRAM3][ecc::SRAM3_ECC_PAGES..regions[SRAM3].len() - 1]
+        }
+        all => all,
+    };
+    without_model.push((sram3, true));
     let (sram1, _) = chip.ram;
     let on_c_bus = chip.family.memory_map.sram_alias;
     let mut claims = Vec::new();
@@ -342,7 +352,8 @@ pub(crate) fn srams_add(chip: &Description, cx: &mut Context) {
     for (first, size) in claims {
         cx.builder.claim(id, first, first + (size - 1));
     }
-    for name in ["SRAM2", backup_sram::NAME] {
+    let [sram3, check_bits] = ecc::SRAM3_MODELS;
+    for name in ["SRAM2", sram3, check_bits, backup_sram::NAME] {
         let Some(id) = cx.builder.find(name) else { continue };
         let filter = Firewall { policy: Policy::Memory, has_trustzone: cx.trustzone, base: 0 };
         cx.builder.wrap(id, |inner| Front { inner, filter });

@@ -37,7 +37,13 @@ fn is_secure_alias(peripheral: &microsim_svd::Peripheral) -> bool {
     peripheral.name.starts_with("SEC_")
 }
 
-/// The SVD's name for a peripheral, where it differs from RM0456's.
+/// Whether `theirs`, a name in an SVD, is the peripheral `name` of RM0456.
+fn is_named(theirs: &str, name: &str) -> bool {
+    theirs == name || theirs == svd_name(name)
+}
+
+/// The name of a peripheral in some of the SVDs, where that differs from
+/// RM0456's.
 fn svd_name(name: &str) -> &str {
     match name {
         "ADC12" => "ADC12_Common",
@@ -58,12 +64,12 @@ fn show(reset: Reset) -> String {
 pub fn differences(chip: &Chip, svd: &microsim_svd::Device) -> Vec<String> {
     let mut differences = Vec::new();
     for theirs in &svd.peripherals {
-        if !chip.peripherals.iter().any(|ours| svd_name(&ours.name) == theirs.name) {
+        if !chip.peripherals.iter().any(|ours| is_named(&theirs.name, &ours.name)) {
             differences.push(format!("{}: only in the SVD", theirs.name));
         }
     }
     for ours in &chip.peripherals {
-        let Some(theirs) = svd.peripherals.iter().find(|p| p.name == svd_name(&ours.name)) else {
+        let Some(theirs) = svd.peripherals.iter().find(|p| is_named(&p.name, &ours.name)) else {
             differences.push(format!("{}: not in the SVD", ours.name));
             continue;
         };
@@ -117,6 +123,30 @@ pub fn differences(chip: &Chip, svd: &microsim_svd::Device) -> Vec<String> {
             }
         }
     }
+    differences
+}
+
+/// The differences of a chip with one comparator, one amplifier and the filters
+/// 0 and 1, but for what the SVD has of the others, which are not on the
+/// STM32U535 and STM32U545: RM0456 rev 7 tables 6, 353 and 367.
+pub fn differences_of_first(chip: &Chip, svd: &microsim_svd::Device) -> Vec<String> {
+    let is_other = |name: &str| {
+        let filter = name
+            .strip_prefix("MDF_")
+            .and_then(|name| name.find(|c: char| c.is_ascii_digit()).map(|at| &name[at..at + 1]));
+        name.starts_with("COMP2_")
+            || name.starts_with("OPAMP2_")
+            || filter.is_some_and(|filter| filter > "1")
+    };
+    let mut differences = differences(chip, svd);
+    let before = differences.len();
+    differences.retain(|line| {
+        let name =
+            line.split_once(": SVD has ").and_then(|(_, register)| register.split(' ').next());
+        !name.is_some_and(is_other)
+    });
+    // Four filters of 16 registers, COMP2_CSR, and three of OPAMP2.
+    assert_eq!(before - differences.len(), 4 * 16 + 1 + 3);
     differences
 }
 
@@ -283,7 +313,7 @@ pub const DIFFERENCES: &[&str] = &[
 
 #[test]
 fn the_description_differs_from_the_svd_only_where_the_manual_says_so() {
-    let differences = differences(&description(), &svd("STM32U545.svd"));
+    let differences = differences_of_first(&description(), &svd("STM32U545.svd"));
     assert_eq!(differences, DIFFERENCES);
 }
 

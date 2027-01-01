@@ -1,5 +1,5 @@
-//! The power controller of the STM32U5: RM0456 rev 7 chapter 10, as on the
-//! STM32U545, with the timing of DS14216 rev 5, its datasheet.
+//! The power controller of the STM32U5: RM0456 rev 7 chapter 10, with the
+//! timing of DS14216 rev 5, the STM32U545's datasheet.
 //!
 //! PWR_VOSR's VOS selects the voltage range of the core's supply, which limits
 //! HCLK and the clocks (sections 10.5.4 and 11.4.10): see
@@ -115,6 +115,7 @@ mod reg {
     pub const BDCR1: u32 = 0x20;
     pub const BDCR2: u32 = 0x24;
     pub const DBPR: u32 = 0x28;
+    pub const UCPDR: u32 = 0x2C;
     pub const SECCFGR: u32 = 0x30;
     pub const PRIVCFGR: u32 = 0x34;
     pub const SR: u32 = 0x38;
@@ -132,12 +133,15 @@ mod reg {
 const LPMS: u32 = 0b111;
 const RRSB: u32 = 0b11 << 5;
 const ULPMEN: u32 = 1 << 7;
-/// SRAM1PD, SRAM2PD and SRAM4PD. The STM32U545 has no other SRAMs.
+/// SRAM1PD, SRAM2PD and SRAM4PD, and SRAM3PD on a chip with SRAM3.
 const SRAM_PD: u32 = 0b1011 << 8;
+const SRAM3PD: u32 = 1 << 10;
 
 // PWR_CR2, section 10.10.2.
 /// SRAM1PDS1 to SRAM1PDS3, SRAM2PDS1, SRAM2PDS2 and SRAM4PDS.
 const SRAM_PDS: u32 = 0b111_0111;
+/// SRAM3PDS1 to SRAM3PDS8, on a chip with SRAM3.
+const SRAM3_PDS: u32 = 0xFF << 16;
 const ICRAMPDS: u32 = 1 << 8;
 /// For the SRAMs of the FMAC, the USB and the FDCAN.
 const PRAMPDS: u32 = 1 << 11;
@@ -197,6 +201,15 @@ const SBF: u32 = 1 << 2;
 const REGS: u32 = 1 << 1;
 const ACTVOSRDY: u32 = 1 << 15;
 
+// PWR_UCPDR, section 10.10.12. The pull-downs that UCPD_DBDIS disables are off
+// already: the option PA15_PUPEN, which the model has as shipped, is "1: USB
+// power delivery dead-battery disabled" (section 7.9.13), and the UCPD needs it
+// "to guarantee the correct behavior of the Rd resistors" at 0 (section 74.4.6,
+// which calls it USBPD_DIS). Section 10.10.12 has them enabled "After exiting
+// reset", and names no option.
+const UCPD_DBDIS: u32 = 1 << 0;
+const UCPD_STBY: u32 = 1 << 1;
+
 // PWR_APCR, section 10.10.20.
 const APC: u32 = 1 << 0;
 
@@ -246,6 +259,15 @@ pub const REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "PDCRG", offset: reg::PUCRA + 0x34, reset: Some(0) },
     ModelledRegister { name: "PUCRH", offset: reg::PUCRA + 0x38, reset: Some(0) },
     ModelledRegister { name: "PDCRH", offset: reg::PUCRA + 0x3c, reset: Some(0) },
+];
+
+/// Those of UCPD1 and of the ports, which only some chips have.
+pub const EXTRA_REGISTERS: &[ModelledRegister] = &[
+    ModelledRegister { name: "UCPDR", offset: reg::UCPDR, reset: Some(0) },
+    ModelledRegister { name: "PUCRF", offset: reg::PUCRA + 0x28, reset: Some(0) },
+    ModelledRegister { name: "PDCRF", offset: reg::PUCRA + 0x2c, reset: Some(0) },
+    ModelledRegister { name: "PUCRI", offset: reg::PUCRA + 0x40, reset: Some(0) },
+    ModelledRegister { name: "PDCRI", offset: reg::PUCRA + 0x44, reset: Some(0) },
 ];
 
 /// The booster of the core's supply, as PWR and RCC share it.
@@ -366,8 +388,13 @@ pub struct Pwr {
     wake_up_times: [[stop::WakeUpTimes; 4]; 2],
     standby_times: standby::WakeUpTimes,
     srams: Vec<standby::Sram>,
+    /// The bits of PWR_CR2 that switch off SRAMs of the chip in Stop mode.
+    srams_off: u32,
     /// The address and the size of the backup SRAM.
     backup_sram: Option<(u32, u32)>,
+    /// PWR_UCPDR's UCPD_DBDIS, and whether the chip has UCPD1.
+    ucpd_dbdis: bool,
+    has_ucpd: bool,
     /// PWR_BDCR1's BREN.
     bren: bool,
     /// When the backup domain was reset, as last seen.
@@ -377,7 +404,7 @@ pub struct Pwr {
     shutdown: bool,
     /// PWR requests the interrupt PWR_S3WU.
     requests: bool,
-    is_revision_z: bool,
+    may_lock_up: bool,
     has_pka: bool,
     /// The driver of [`gpio::PINS_OFF`].
     pins_off: DriverId,
@@ -431,13 +458,16 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         wake_up_times: stop::WakeUpTimes::new(cx),
         standby_times: standby::WakeUpTimes::new(cx),
         srams: standby::srams(chip),
+        srams_off: SRAM_PDS | if chip.sram3.is_some() { SRAM3_PDS } else { 0 },
         backup_sram: chip.backup_sram,
         bren: false,
         backup_reset_at: Time::ZERO,
         standby: Standby::No,
         shutdown: false,
         requests: false,
-        is_revision_z: cx.revision.as_ref().is_some_and(|revision| revision.name == "Z"),
+        may_lock_up: cx.is_revision(&["Z", "W"]),
+        has_ucpd: chip.peripheral("UCPD1").is_some(),
+        ucpd_dbdis: false,
         has_pka: chip.peripheral("PKA").is_some(),
         pins_off,
         has_smps: has_pin("VDDSMPS"),
@@ -495,6 +525,7 @@ impl Pwr {
         let offset = addr - self.base;
         let modelled = match offset & !3 {
             offset @ reg::PUCRA..=reg::PDCRJ => self.pulls.bits(offset - reg::PUCRA).is_some(),
+            reg::UCPDR => self.has_ucpd,
             offset => REGISTERS.iter().any(|register| register.offset == offset),
         };
         if !modelled {
@@ -549,6 +580,7 @@ impl Pwr {
     fn kept_clear(&mut self, cx: &mut BusCx) {
         self.cr1 = 0;
         self.smps = false;
+        self.ucpd_dbdis = false;
         self.wake_up.clear();
         self.apc = false;
         self.pulls.clear();
@@ -557,7 +589,8 @@ impl Pwr {
 
     /// Take a new PWR_CR1, section 10.10.1.
     fn cr1_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        if value & SRAM_PD != 0 {
+        let has_sram3 = self.srams_off & SRAM3_PDS != 0;
+        if value & SRAM_PD != 0 || has_sram3 && value & SRAM3PD != 0 {
             return refused("switching off the power of an SRAM (PWR_CR1 SRAM1PD to SRAM4PD)");
         }
         if value & !(LPMS | RRSB | ULPMEN) != 0 {
@@ -605,8 +638,8 @@ impl Pwr {
         if value & ICRAMPDS != 0 {
             return refused("the ICACHE's SRAM switched off in Stop mode (PWR_CR2 ICRAMPDS)");
         }
-        if value & !(SRAM_PDS | PRAMPDS | DC1RAMPDS | PKARAMPDS | SRAM4FWU | FLASHFWU | SRDRUN) != 0
-        {
+        let others = PRAMPDS | DC1RAMPDS | PKARAMPDS | SRAM4FWU | FLASHFWU | SRDRUN;
+        if value & !(self.srams_off | others) != 0 {
             return refused("setting a reserved bit of PWR_CR2");
         }
         self.cr2 = value;
@@ -740,6 +773,7 @@ impl MemoryMapped for Pwr {
             reg::WUCR2 => self.wake_up.low,
             reg::WUCR3 => self.wake_up.selected,
             reg::WUSR => self.wake_up.status(cx),
+            reg::UCPDR => flag(UCPD_DBDIS, self.ucpd_dbdis),
             reg::APCR => flag(APC, self.apc),
             reg::PUCRA..=reg::PDCRJ => self.pulls.value(offset - reg::PUCRA),
             // PWR_BDCR2, PWR_SECCFGR and PWR_PRIVCFGR, and
@@ -787,6 +821,16 @@ impl MemoryMapped for Pwr {
                 if value & CSSF != 0 {
                     (self.stopf, self.sbf) = (false, false);
                 }
+                Ok(())
+            }
+            reg::UCPDR if value & UCPD_STBY != 0 => refused(
+                "keeping the setup of UCPD1 in Stop 3 and Standby mode (PWR_UCPDR UCPD_STBY)",
+            ),
+            reg::UCPDR if value & !UCPD_DBDIS != 0 => {
+                refused("setting a reserved bit of PWR_UCPDR")
+            }
+            reg::UCPDR => {
+                self.ucpd_dbdis = value & UCPD_DBDIS != 0;
                 Ok(())
             }
             reg::WUCR1 => {

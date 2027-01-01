@@ -1,14 +1,18 @@
 # The comparators of the STM32U5 series. RM0456 rev 7 section 37.7.
 #
-# The STM32U535 and STM32U545 have COMP1 only (table 6 note 1). The comparators'
-# interrupt goes through the EXTI.
+# The comparators' interrupt goes through the EXTI.
 #
 # The registers, their offsets and their reset values are taken by script from
-# the manual. Those of COMP2 are unchecked, as no described chip has it.
+# the manual.
 
-# DS14216 rev 5 tables 28 and 29.
-signals = { COMP1_OUT = "out" }
+# Table 6 note 1: the STM32U535 and STM32U545 have COMP1 only.
+variants = ["one", "two"]
+
+# DS14216 rev 5 tables 28 and 29, and DS13737 rev 10 tables 27 and 28.
+signals = { COMP1_OUT = "out", COMP2_OUT = "out" }
 
 [register]
 COMP1_CSR = { offset = 0x00, reset = 0x0000_0000, checked = true }
-COMP2_CSR = { offset = 0x04, reset = 0x0000_0000 }
+COMP2_CSR = { offset = 0x04, reset = 0x0000_0000, variants = [
+  "two",
+], checked = true }

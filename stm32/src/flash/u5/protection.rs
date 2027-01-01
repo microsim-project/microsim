@@ -2,16 +2,16 @@
 //! 7.7.
 //!
 //! A page is secure if a watermark of the option bytes has it, or its bit in
-//! FLASH_SECBB1R1 or FLASH_SECBB2R1. It takes Secure accesses alone, and one
+//! FLASH_SECBB1Rx or FLASH_SECBB2Rx. It takes Secure accesses alone, and one
 //! that is not secure takes Non-secure ones alone. A page whose bit is set in
-//! FLASH_PRIVBB1R1 or FLASH_PRIVBB2R1 takes privileged accesses alone, with
+//! FLASH_PRIVBB1Rx or FLASH_PRIVBB2Rx takes privileged accesses alone, with
 //! TrustZone off too.
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{Allowed, Block, BusCx, MemoryRequest, Partition, Rights};
 
-use super::options::Options;
-use super::{PAGE, reg};
+use super::options::{Options, is_beyond};
+use super::{PAGE, Pages, reg};
 use crate::gtzc::Verdict;
 
 /// FLASH_PRIVCFGR, section 7.9.32.
@@ -26,16 +26,23 @@ pub struct Protection {
     trustzone: bool,
     /// The pages of a bank.
     pages: u32,
-    /// FLASH_SECBB1R1 and FLASH_SECBB2R1.
-    secure: [u32; 2],
-    /// FLASH_PRIVBB1R1 and FLASH_PRIVBB2R1.
-    privileged: [u32; 2],
+    /// FLASH_SECBB1Rx and FLASH_SECBB2Rx, x from 1 up in the lowest bits.
+    secure: [Pages; 2],
+    /// FLASH_PRIVBB1Rx and FLASH_PRIVBB2Rx, the same.
+    privileged: [Pages; 2],
     /// HDP1_ACCDIS and HDP2_ACCDIS of FLASH_SECHDPCR.
     hidden: [bool; 2],
     /// FLASH_PRIVCFGR.
     config: u32,
     /// The partition that the flash's memory has.
     told: Option<Partition>,
+}
+
+/// The sets of pages that the registers of the blocks hold.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Set {
+    Secure,
+    Privileged,
 }
 
 impl Protection {
@@ -64,8 +71,8 @@ impl Protection {
 
     // ---- pages ----
 
-    /// The pages of `bank`, 0 or 1, that are secure, a bit each.
-    fn secure_pages(&self, options: &Options, bank: usize) -> u32 {
+    /// The pages of `bank`, 0 or 1, that are secure.
+    fn secure_pages(&self, options: &Options, bank: usize) -> Pages {
         options.secure_pages(bank) | self.secure[bank]
     }
 
@@ -77,7 +84,7 @@ impl Protection {
     /// What becomes of an access with `rights` to `page` of `bank`: tables 68
     /// and 73.
     pub fn page(&self, options: &Options, bank: usize, page: u32, rights: Rights) -> Verdict {
-        let has = |pages: u32| pages >> page & 1 != 0;
+        let has = |pages: Pages| pages >> page & 1 != 0;
         if self.trustzone {
             if has(self.secure_pages(options, bank)) != rights.secure {
                 return Verdict::Illegal;
@@ -122,14 +129,34 @@ impl Protection {
 
     // ---- registers ----
 
+    /// The set, the bank and the place in the set of the register of the blocks
+    /// at `offset`, if it is one.
+    ///
+    /// Of the eight for each set and bank, the STM32U535 and STM32U545 have
+    /// one, and chips with up to 128 pages in a bank four (sections 7.9.29,
+    /// 7.9.30, 7.9.33 and 7.9.34).
+    fn block(&self, offset: u32) -> Option<(Set, usize, u32)> {
+        let count = if self.pages > 32 { 4 } else { 1 };
+        let blocks = [
+            (reg::SECBB1R1, Set::Secure, 0),
+            (reg::SECBB2R1, Set::Secure, 1),
+            (reg::PRIVBB1R1, Set::Privileged, 0),
+            (reg::PRIVBB2R1, Set::Privileged, 1),
+        ];
+        blocks.into_iter().find_map(|(first, set, bank)| {
+            let word = offset.checked_sub(first)? / 4;
+            (word < count).then_some((set, bank, 32 * word))
+        })
+    }
+
     /// What becomes of an access with `rights` to the register at `offset`:
     /// table 72. The registers of the blocks and FLASH_PRIVCFGR have rules of
     /// their own.
     pub fn register(&self, offset: u32, rights: Rights) -> Verdict {
+        if offset == reg::PRIVCFGR || self.block(offset).is_some() {
+            return Verdict::Open;
+        }
         let (is_privileged, is_secure) = match offset {
-            reg::SECBB1R1 | reg::SECBB2R1 | reg::PRIVBB1R1 | reg::PRIVBB2R1 | reg::PRIVCFGR => {
-                return Verdict::Open;
-            }
             reg::SECKEYR | reg::SECSR | reg::SECCR | reg::SECHDPCR => (SPRIV, true),
             _ if super::option_index(offset).is_some_and(Options::is_secure) => (SPRIV, true),
             _ => (NSPRIV, false),
@@ -150,11 +177,11 @@ impl Protection {
     /// Read the register at `offset`, if it is one of these. Tables 75 to 77:
     /// everybody may read those of the blocks.
     pub fn read(&self, offset: u32) -> Option<u32> {
+        if let Some((set, bank, shift)) = self.block(offset) {
+            let sets = if set == Set::Secure { self.secure } else { self.privileged };
+            return Some((sets[bank] >> shift) as u32);
+        }
         Some(match offset {
-            reg::SECBB1R1 => self.secure[0],
-            reg::SECBB2R1 => self.secure[1],
-            reg::PRIVBB1R1 => self.privileged[0],
-            reg::PRIVBB2R1 => self.privileged[1],
             reg::SECHDPCR => u32::from(self.hidden[0]) | u32::from(self.hidden[1]) << 1,
             reg::PRIVCFGR => self.config,
             _ => return None,
@@ -170,11 +197,21 @@ impl Protection {
         rights: Rights,
         options: &Options,
     ) -> Result<(), PeripheralFault> {
+        if let Some((set, bank, shift)) = self.block(offset) {
+            let value = Pages::from(value) << shift;
+            let written = Pages::from(u32::MAX) << shift;
+            if is_beyond(value, self.pages) {
+                let what =
+                    "a page that the bank does not have in FLASH_SECBBxRx or FLASH_PRIVBBxRx";
+                return Err(PeripheralFault::Unmodelled { what });
+            }
+            match set {
+                Set::Secure => self.secure_write(bank, written, value, rights),
+                Set::Privileged => self.privileged_write(bank, written, value, rights, options),
+            }
+            return Ok(());
+        }
         match offset {
-            reg::SECBB1R1 => self.secure_write(0, value, rights),
-            reg::SECBB2R1 => self.secure_write(1, value, rights),
-            reg::PRIVBB1R1 => self.privileged_write(0, value, rights, options),
-            reg::PRIVBB2R1 => self.privileged_write(1, value, rights, options),
             reg::SECHDPCR if value & !0b11 != 0 => {
                 Err(PeripheralFault::Unmodelled { what: "a reserved bit of FLASH_SECHDPCR" })
             }
@@ -199,47 +236,32 @@ impl Protection {
         }
     }
 
-    fn pages_check(&self, value: u32) -> Result<(), PeripheralFault> {
-        if self.pages < 32 && value >> self.pages != 0 {
-            let what = "a page that the bank does not have in FLASH_SECBBxR1 or FLASH_PRIVBBxR1";
-            return Err(PeripheralFault::Unmodelled { what });
-        }
-        Ok(())
-    }
-
-    /// Write FLASH_SECBBxR1: table 75. Unprivileged code writes the bits of the
-    /// pages that are not privileged.
-    fn secure_write(
-        &mut self,
-        bank: usize,
-        value: u32,
-        rights: Rights,
-    ) -> Result<(), PeripheralFault> {
+    /// Write `value` to the pages `written` of FLASH_SECBBxRx: table 75.
+    /// Unprivileged code writes the bits of the pages that are not privileged.
+    fn secure_write(&mut self, bank: usize, written: Pages, value: Pages, rights: Rights) {
         if !self.is_secure(rights) {
-            return Ok(());
+            return;
         }
-        self.pages_check(value)?;
-        let kept = if rights.privileged { 0 } else { self.privileged[bank] };
+        let guarded = if rights.privileged { 0 } else { self.privileged[bank] };
+        let kept = !written | guarded;
         self.secure[bank] = self.secure[bank] & kept | value & !kept;
-        Ok(())
     }
 
-    /// Write FLASH_PRIVBBxR1: tables 76 and 77. Non-secure code writes the bits
-    /// of the pages that are not secure.
+    /// The same for FLASH_PRIVBBxRx: tables 76 and 77. Non-secure code writes
+    /// the bits of the pages that are not secure.
     fn privileged_write(
         &mut self,
         bank: usize,
-        value: u32,
+        written: Pages,
+        value: Pages,
         rights: Rights,
         options: &Options,
-    ) -> Result<(), PeripheralFault> {
+    ) {
         if !rights.privileged {
-            return Ok(());
+            return;
         }
-        self.pages_check(value)?;
         let guarded = self.trustzone && !rights.secure;
-        let kept = if guarded { self.secure_pages(options, bank) } else { 0 };
+        let kept = !written | if guarded { self.secure_pages(options, bank) } else { 0 };
         self.privileged[bank] = self.privileged[bank] & kept | value & !kept;
-        Ok(())
     }
 }

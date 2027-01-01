@@ -52,7 +52,7 @@ fn opamp1_works_in_stop_0_to_stop_2() {
 #[test]
 fn stop_3_with_opamp1_on_is_refused() {
     let (mut b, _) = following();
-    assert_eq!(b.sleep(3), refusal_of("OPAMP", "Stop 3 mode with OPAMP1 on, which it disables"));
+    assert_eq!(b.sleep(3), refusal_of("OPAMP", "Stop 3 mode with an OPAMP on, which it disables"));
     let (mut b, _) = following();
     b.set(OPAMP, 0).stop(3);
 }

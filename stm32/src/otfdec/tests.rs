@@ -6,8 +6,8 @@ use microsim_core::Fault;
 use microsim_core::sim::Time;
 
 use super::*;
-use crate::octospi::tests::{Bench, READER, board, board_of, ccr, chip, image, what, word};
-use crate::octospi::{self, WINDOW, reg as ospi};
+use crate::octospi::tests::{Bench, READER, WINDOW, board, board_of, ccr, chip, image, what, word};
+use crate::octospi::{self, reg as ospi};
 
 /// RM0456 rev 7 table 6, and RCC_AHB2ENR1 (section 11.8.31).
 const OTFDEC1: u32 = 0x420C_5000;
@@ -383,7 +383,7 @@ fn what_has_no_model_is_refused() {
     let clocks = b.peek(AHB2ENR1);
     b.poke(AHB2ENR1, clocks & !OTFDEC1EN);
     let fault = b.mcu.read(OTFDEC1, Size::Word).unwrap_err();
-    assert_eq!(what(fault), "OTFDEC1 with its clock disabled in RCC");
+    assert_eq!(what(fault), "an OTFDEC with its clock disabled in RCC");
 }
 
 /// Writes in the window are not encrypted, so one to a region has no model:
@@ -396,7 +396,7 @@ fn a_write_to_a_region_is_refused() {
     b.set(ospi::WCCR, wccr).set(ospi::WIR, 0x02).map(0);
     for address in [START, START + 0xFFC] {
         let fault = b.mcu.write(WINDOW + address, Size::Word, 0).unwrap_err();
-        assert!(what(fault).contains("OTFDEC1 decrypts"), "{address:#x}");
+        assert!(what(fault).contains("an OTFDEC decrypts"), "{address:#x}");
     }
     b.mcu.write(WINDOW + START + 0x1000, Size::Word, 0).unwrap();
 }

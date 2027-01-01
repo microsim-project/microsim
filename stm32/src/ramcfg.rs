@@ -1,11 +1,11 @@
-//! The RAM configuration controller of the STM32U5: RM0456 rev 7 chapter 6, as
-//! on the STM32U545, which has SRAM1, SRAM2 and SRAM4 and the backup SRAM.
+//! The RAM configuration controller of the STM32U5: RM0456 rev 7 chapter 6, for
+//! SRAM1 to SRAM4, of which not every chip has SRAM3, and the backup SRAM.
 //!
 //! WSC in RAMCFG_MxCR has the wait states of a read. In voltage range 4, the
-//! SRAMs need one above 16 MHz (table 47). SRAM1 or SRAM2 without it is a
-//! finding, once HCLK or the voltage range makes it one: "To correctly read
+//! SRAMs need one above 16 MHz (table 47). SRAM1, SRAM2 or SRAM3 without it is
+//! a finding, once HCLK or the voltage range makes it one: "To correctly read
 //! data from SRAMs, the number of wait states must be correctly programmed"
-//! (section 6.3.4). The model does not check SRAM4 and the backup SRAM, which
+//! (section 6.3.4). The model does not check the others, which
 //! firmware may leave unused, and WSC does not change how long an access takes.
 //!
 //! SRAMER erases a memory, once the keys in RAMCFG_MxERKEYR have unlocked it,
@@ -14,13 +14,13 @@
 //! reached meanwhile, and the pages in RAMCFG_M2WPR1 and RAMCFG_M2WPR2 from
 //! being written.
 //!
-//! SRAM2 and the backup SRAM have the ECC of [`ecc`], which the options
-//! SRAM2_ECC and BKPRAM_ECC switch on at reset, and ECCE. Its errors set SEDC
-//! and DED, which RAMCFG_MxIER has request the interrupt or the NMI, and DED is
-//! a break of the timers with SYSCFG_CFGR2's SPL. "The associated ECC single
-//! error address RAMCFG_MxSEAR is updated only if the single error interrupt is
-//! enabled [...], and if the ALE bit is set" (section 6.3.2), and so is
-//! RAMCFG_MxDEAR with DEIE or ECCNMI (ES0587 rev 6 section 2.2.13).
+//! SRAM2, SRAM3 and the backup SRAM have the ECC of [`ecc`], which the options
+//! SRAM2_ECC, SRAM3_ECC and BKPRAM_ECC switch on at reset, and ECCE. Its errors
+//! set SEDC and DED, which RAMCFG_MxIER has request the interrupt or the NMI,
+//! and DED is a break of the timers with SYSCFG_CFGR2's SPL. "The associated
+//! ECC single error address RAMCFG_MxSEAR is updated only if the single error
+//! interrupt is enabled [...], and if the ALE bit is set" (section 6.3.2), and
+//! so is RAMCFG_MxDEAR with DEIE or ECCNMI (ES0587 rev 6 section 2.2.13).
 //!
 //! The flags themselves are set whether the interrupts are enabled or not, as
 //! section 6.3.2 has it. ES0587's title and workaround have it otherwise: "SRAM
@@ -31,9 +31,9 @@
 //! ECCE without a new sequence of keys after the last, of which it does not say
 //! whether it takes one, an erase of the backup SRAM without its clock or DBP,
 //! or of an SRAM2 that TAMP blocks or that has protected pages, one while
-//! another runs, Stop mode during an erase, the ECC of SRAM2 on a chip built
-//! without SRAM2_ECC, the registers of the SRAMs that the chip does not have,
-//! and reserved bits.
+//! another runs, Stop mode during an erase, the ECC of SRAM2 or SRAM3 on a
+//! chip built without SRAM2_ECC or SRAM3_ECC, the registers of the SRAMs that
+//! the chip does not have, and reserved bits.
 // TODO: measure on hardware:
 //
 // - what the wait states cost, and model them with those of the flash
@@ -50,7 +50,7 @@ use microsim_core::peripheral::{
 use microsim_core::sim::net::{Drive, DriverId, Electrical};
 use microsim_core::{Finding, FindingKind, PeripheralFault};
 
-use self::access::{BACKUP, Guards, MEMORIES, SRAM2};
+use self::access::{BACKUP, Guards, MEMORIES, SRAM2, SRAM3};
 use crate::gate::Gate;
 use crate::pwr::u5::monitor::BREAK_TIMERS;
 use crate::timer::internal_break_of;
@@ -142,12 +142,24 @@ pub fn check(cx: &mut BusCx) {
             kind: FindingKind::SpeedGrade,
             net: None,
             time: cx.clock.time_of_edge(cx.cycle),
-            by: "HCLK above 16 MHz in voltage range 4, with no wait state of SRAM1 or SRAM2 \
-                 (RAMCFG_MxCR WSC)",
+            by: "HCLK above 16 MHz in voltage range 4, with no wait state of SRAM1, \
+                 SRAM2 or SRAM3 (RAMCFG_MxCR WSC)",
             component: (),
         });
     }
 }
+
+/// The registers of SRAM3, on a chip that has it.
+pub const SRAM3_REGISTERS: &[ModelledRegister] = &[
+    register("M3CR", 3, CR),
+    register("M3IER", 3, IER),
+    register("M3ISR", 3, ISR),
+    register("M3SEAR", 3, SEAR),
+    register("M3DEAR", 3, DEAR),
+    register("M3ICR", 3, ICR),
+    register("M3ECCKEYR", 3, ECCKEYR),
+    register("M3ERKEYR", 3, ERKEYR),
+];
 
 /// The write protection of SRAMER or ECCE.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -207,7 +219,8 @@ pub struct Ramcfg {
     names: Names,
     gate: Gate,
     irq: u32,
-    /// The registers of memories 1 to 5. The chip has no memory 3.
+    has_sram3: bool,
+    /// The registers of memories 1 to 5.
     memories: [Registers; MEMORIES],
     /// The pages of SRAM2 in RAMCFG_M2WPR1 and RAMCFG_M2WPR2.
     protected: u64,
@@ -244,6 +257,7 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         names: Names::new(description),
         gate: cx.gate(&description.name),
         irq,
+        has_sram3: chip.sram3.is_some(),
         memories: Default::default(),
         protected: 0,
         ecc_at_reset,
@@ -270,7 +284,9 @@ impl Ramcfg {
             return refused("RAMCFG with its clock disabled in RCC_AHB1ENR");
         }
         let offset = addr - self.base;
-        if !REGISTERS.iter().any(|register| register.offset == offset & !3) {
+        let of_sram3 = if self.has_sram3 { SRAM3_REGISTERS } else { &[] };
+        let mut registers = REGISTERS.iter().chain(of_sram3);
+        if !registers.any(|register| register.offset == offset & !3) {
             return Err(self.names.no_model(offset));
         }
         if size != Size::Word {
@@ -285,16 +301,16 @@ impl Ramcfg {
         value: u32,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
-        let ecc = if memory == SRAM2 || memory == BACKUP { ALE | ECCE } else { 0 };
+        let ecc = if matches!(memory, SRAM2 | SRAM3 | BACKUP) { ALE | ECCE } else { 0 };
         if value & !(WSC | SRAMER | ecc) != 0 {
             return refused("setting a reserved bit of RAMCFG_MxCR");
         }
         let was_on = cx.shared::<Shared>().u5.srams.ecc[memory].on;
         let on = value & ECCE != 0;
-        if on && !was_on && memory == SRAM2 && !self.has_sram2_ecc() {
+        if on && !was_on && memory != BACKUP && !self.ecc_at_reset[memory] {
             return refused(
-                "the ECC of SRAM2 (RAMCFG_M2CR ECCE) on a chip built without the option SRAM2_ECC \
-                 at 0",
+                "the ECC of SRAM2 or SRAM3 (RAMCFG_MxCR ECCE) on a chip built without the option \
+                 SRAM2_ECC or SRAM3_ECC at 0",
             );
         }
         if on != was_on && (on || self.memories[memory].ecc_lock.open()?) {
@@ -309,10 +325,6 @@ impl Ramcfg {
             self.erase(memory, cx)?;
         }
         Ok(())
-    }
-
-    fn has_sram2_ecc(&self) -> bool {
-        self.ecc_at_reset[SRAM2]
     }
 
     /// Start the erase of `memory` that SRAMER asks for.
@@ -339,7 +351,8 @@ impl Ramcfg {
     }
 
     fn waits_publish(&self, cx: &mut BusCx) {
-        let waits = self.memories[..2].iter().all(|memory| memory.cr & WSC != 0);
+        let count = if self.has_sram3 { 3 } else { 2 };
+        let waits = self.memories[..count].iter().all(|memory| memory.cr & WSC != 0);
         cx.shared_mut::<Shared>().u5.srams_wait = waits;
         check(cx);
     }

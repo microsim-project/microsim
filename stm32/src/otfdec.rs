@@ -1,8 +1,8 @@
-//! OTFDEC1, the on-the-fly decryption engine of the STM32U5: RM0456 rev 7
-//! chapter 52.
+//! The on-the-fly decryption engines of the STM32U5: RM0456 rev 7 chapter 52.
 //!
-//! It is between the bus and OCTOSPI1's window, and decrypts what is read from
-//! its four regions there, with AES-128 in counter mode. [`Regions`] does that
+//! OTFDEC1 is between the bus and OCTOSPI1's window, and OTFDEC2 before that of
+//! OCTOSPI2. Each decrypts what is read from its four regions there, with
+//! AES-128 in counter mode. [`Regions`] does that
 //! for the OCTOSPI's model. With ENC set it encrypts instead: a word written to
 //! an address in a region reads back encrypted, and never reaches the OCTOSPI.
 //!
@@ -26,7 +26,7 @@
 //!
 //! - the enhanced encryption (MODE at 11), which is proprietary, and reading a
 //!   region with a reserved MODE
-//! - an access to a region with OTFDEC1's clock disabled in RCC
+//! - an access to a region with the OTFDEC's clock disabled in RCC
 //! - regions that overlap, and those that end before they start
 //! - another MODE with KEYLOCK set, for which sections 52.6.3 and 52.6.8 give
 //!   no answer
@@ -42,7 +42,10 @@ use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim::net::{Drive, DriverId, Electrical, NetId};
 
 use crate::aes::cipher::Key;
-use crate::{Context, Description, Gate, ModelledRegister, Names, PeripheralDescription, Shared};
+use crate::{
+    Context, Description, Gate, ModelledRegister, Names, PeripheralDescription, Shared,
+    instance_index,
+};
 
 pub mod reg {
     pub const CR: u32 = 0x000;
@@ -84,16 +87,16 @@ pub const XONEIF: u32 = 1 << 1;
 pub const KEIF: u32 = 1 << 2;
 const FLAGS: u32 = SEIF | XONEIF | KEIF;
 
-/// The signal that inverts as an access to the window sets a flag, which
-/// [`Regions::flags`] has.
-const EVENT: &str = "OTFDEC_EVT";
+/// The signals that invert as an access to the window of an OCTOSPI sets a
+/// flag, which [`Regions::flags`] has.
+const EVENTS: [&str; 2] = ["OTFDEC1_EVT", "OTFDEC2_EVT"];
 
 /// One of the registers, with its reset value.
 const fn register(name: &'static str, offset: u32, reset: u32) -> ModelledRegister {
     ModelledRegister { name, offset, reset: Some(reset) }
 }
 
-/// The registers of OTFDEC1, with the reset values of section 52.6.
+/// The registers of an OTFDEC, with the reset values of section 52.6.
 pub const REGISTERS: &[ModelledRegister] = &[
     register("CR", reg::CR, 0),
     register("PRIVCFGR", reg::PRIVCFGR, 0),
@@ -202,14 +205,15 @@ fn key_crc(key: [u32; 4]) -> u8 {
     })
 }
 
-/// What OTFDEC1 makes of the accesses to OCTOSPI1's window.
+/// What an OTFDEC makes of the accesses to its OCTOSPI's window.
 #[derive(Clone, Debug, Default)]
 pub struct Regions {
     regions: [Region; 4],
     encrypts: bool,
     /// The word that was written last with ENC, and its address.
     plain: Option<(u32, u32)>,
-    /// The flags of OTFDEC_ISR that an access has set since OTFDEC1 took them.
+    /// The flags of OTFDEC_ISR that an access has set since the OTFDEC took
+    /// them.
     flags: u32,
 }
 
@@ -240,18 +244,18 @@ impl Regions {
         let mut found = None;
         for (index, region) in (0..).zip(&self.regions).filter(|(_, r)| r.cfgr & REG_EN != 0) {
             if region.end < region.start {
-                return undefined("a region of OTFDEC1 that ends before it starts");
+                return undefined("a region of an OTFDEC that ends before it starts");
             }
             if !(region.start..=region.end).contains(&(addr & PAGE)) {
                 continue;
             }
             match region.cfgr & MODE {
                 STANDARD => {}
-                MODE => return unmodelled("OTFDEC1's enhanced encryption (MODE at 11)"),
-                _ => return undefined("a region of OTFDEC1 with a reserved MODE"),
+                MODE => return unmodelled("an OTFDEC's enhanced encryption (MODE at 11)"),
+                _ => return undefined("a region of an OTFDEC with a reserved MODE"),
             }
             if found.replace((index, *region)).is_some() {
-                return undefined("regions of OTFDEC1 that overlap");
+                return undefined("regions of an OTFDEC that overlap");
             }
         }
         Ok(found)
@@ -300,55 +304,64 @@ impl Regions {
         }
         match self.find(addr)? {
             Some(_) => Ok(()),
-            None => undefined("an access outside the regions of OTFDEC1 with OTFDEC_CR's ENC set"),
+            None => {
+                undefined("an access outside the regions of an OTFDEC with OTFDEC_CR's ENC set")
+            }
         }
     }
 }
 
-/// How the OCTOSPI's model tells OTFDEC1 of the flags that an access sets.
+/// How an OCTOSPI's model tells its OTFDEC of the flags that an access sets.
 #[derive(Clone, Debug)]
 pub struct Event {
+    /// Which of the OTFDECs it is, from 0.
+    index: usize,
     gate: Gate,
     driver: DriverId,
     is_high: bool,
 }
 
 impl Event {
-    pub fn new(cx: &mut Context) -> Event {
-        let net = cx.signal(EVENT);
+    /// That for the OCTOSPI, and so the OTFDEC, with the number `index`, from
+    /// 0.
+    pub fn new(index: usize, cx: &mut Context) -> Event {
+        let net = cx.signal(EVENTS[index]);
         let driver = cx.sim.driver_add(net, Electrical::PLACEHOLDER);
         cx.sim.drive(driver, Drive::Low);
-        Event { gate: cx.gate("OTFDEC1"), driver, is_high: false }
+        let gate = cx.gate(&format!("OTFDEC{}", index + 1));
+        Event { index, gate, driver, is_high: false }
     }
 
-    /// Refuse an access to a region at `addr` while OTFDEC1 has no clock, of
+    /// Refuse an access to a region at `addr` while the OTFDEC has no clock, of
     /// which the manual says nothing.
     pub fn clock_check(&self, addr: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let is_on = self.gate.is_on(cx);
-        if !is_on && cx.shared::<Shared>().u5.otfdec.find(addr)?.is_some() {
-            return unmodelled("a region of OTFDEC1 with its clock disabled in RCC");
+        if !is_on && cx.shared::<Shared>().u5.otfdecs[self.index].find(addr)?.is_some() {
+            return unmodelled("a region of an OTFDEC with its clock disabled in RCC");
         }
         Ok(())
     }
 
-    /// Tell OTFDEC1 of flags that an access has set.
+    /// Tell the OTFDEC of flags that an access has set.
     pub fn pass_on(&mut self, cx: &mut BusCx) {
-        if cx.shared::<Shared>().u5.otfdec.flags != 0 {
+        if cx.shared::<Shared>().u5.otfdecs[self.index].flags != 0 {
             self.is_high = !self.is_high;
             cx.drive(self.driver, if self.is_high { Drive::High } else { Drive::Low });
         }
     }
 }
 
-/// Add OTFDEC1.
+/// Add an OTFDEC.
 pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
-    let &[irq] = description.interrupts.as_slice() else { panic!("OTFDEC1 has one interrupt") };
+    let &[irq] = description.interrupts.as_slice() else { panic!("an OTFDEC has one interrupt") };
+    let index = instance_index(&description.name);
     let regs = Regs {
+        index,
         base: description.base,
         names: Names::new(description),
         gate: cx.gate(&description.name),
         irq,
-        event: cx.signal(EVENT),
+        event: cx.signal(EVENTS[index]),
         isr: 0,
         ier: 0,
     };
@@ -358,8 +371,8 @@ pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Contex
 
 /// Take the flags that the accesses to the window set.
 async fn behaviour(cx: Cx<Regs>) {
-    cx.access(|_, bus| {
-        bus.shared_mut::<Shared>().u5.otfdec = Regions::default();
+    cx.access(|regs, bus| {
+        bus.shared_mut::<Shared>().u5.otfdecs[regs.index] = Regions::default();
     });
     let event = cx.regs(|regs| regs.event);
     loop {
@@ -368,9 +381,11 @@ async fn behaviour(cx: Cx<Regs>) {
     }
 }
 
-/// OTFDEC1's registers. Those of the regions are in [`Shared`].
+/// An OTFDEC's registers. Those of the regions are in [`Shared`].
 #[derive(Clone)]
 pub struct Regs {
+    /// Which of the OTFDECs it is, from 0.
+    index: usize,
     base: u32,
     names: Names,
     gate: Gate,
@@ -398,17 +413,17 @@ fn region_at(offset: u32) -> Option<(usize, u32)> {
 
 impl Regs {
     fn flags_take(&mut self, cx: &mut BusCx) {
-        self.isr |= std::mem::take(&mut cx.shared_mut::<Shared>().u5.otfdec.flags);
+        self.isr |= std::mem::take(&mut cx.shared_mut::<Shared>().u5.otfdecs[self.index].flags);
     }
 
     /// The offset of an access of `size` at `addr`.
     fn offset(&self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         if !self.gate.is_on(cx) {
-            return unmodelled("OTFDEC1 with its clock disabled in RCC");
+            return unmodelled("an OTFDEC with its clock disabled in RCC");
         }
         match size {
             Size::Word => Ok(addr - self.base),
-            _ => unmodelled("an access to OTFDEC1 narrower than a word"),
+            _ => unmodelled("an access to an OTFDEC narrower than a word"),
         }
     }
 
@@ -458,7 +473,7 @@ fn cfgr_write(region: &mut Region, value: u32) -> Result<(), PeripheralFault> {
     }
     if (region.cfgr ^ value) & MODE != 0 {
         if region.cfgr & KEYLOCK != 0 {
-            return undefined("changing MODE of a region of OTFDEC1 with KEYLOCK set");
+            return undefined("changing MODE of a region of an OTFDEC with KEYLOCK set");
         }
         // Section 52.6.3: "When either of the MODE bits are changed, the region
         // key and associated CRC are zeroed."
@@ -475,7 +490,7 @@ fn cfgr_write(region: &mut Region, value: u32) -> Result<(), PeripheralFault> {
 impl MemoryMapped for Regs {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         match self.offset(addr, size, cx)? {
-            reg::CR => Ok(cx.shared::<Shared>().u5.otfdec.encrypts.into()),
+            reg::CR => Ok(cx.shared::<Shared>().u5.otfdecs[self.index].encrypts.into()),
             // Write-only, or kept by what takes the accesses before the model.
             reg::PRIVCFGR | reg::ICR => Ok(0),
             reg::ISR => {
@@ -487,7 +502,7 @@ impl MemoryMapped for Regs {
                 let Some((index, register)) = region_at(offset) else {
                     return Err(self.names.no_model(offset));
                 };
-                let region = cx.shared::<Shared>().u5.otfdec.regions[index];
+                let region = cx.shared::<Shared>().u5.otfdecs[self.index].regions[index];
                 Ok(self.region_read(&region, register))
             }
         }
@@ -504,7 +519,7 @@ impl MemoryMapped for Regs {
         match offset {
             reg::CR if value & !ENC != 0 => unmodelled("a reserved bit of OTFDEC_CR"),
             reg::CR => {
-                let regions = &mut cx.shared_mut::<Shared>().u5.otfdec;
+                let regions = &mut cx.shared_mut::<Shared>().u5.otfdecs[self.index];
                 regions.encrypts = value & ENC != 0;
                 regions.plain = None;
                 Ok(())
@@ -527,9 +542,9 @@ impl MemoryMapped for Regs {
                 let Some((index, register)) = region_at(offset) else {
                     return Err(self.names.no_model(offset));
                 };
-                let mut region = cx.shared::<Shared>().u5.otfdec.regions[index];
+                let mut region = cx.shared::<Shared>().u5.otfdecs[self.index].regions[index];
                 self.region_write(&mut region, register, value)?;
-                cx.shared_mut::<Shared>().u5.otfdec.regions[index] = region;
+                cx.shared_mut::<Shared>().u5.otfdecs[self.index].regions[index] = region;
                 Ok(())
             }
         }

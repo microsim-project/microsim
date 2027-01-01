@@ -299,7 +299,8 @@ pub const REGISTERS: &[ModelledRegister] = &[
 ];
 
 /// The common registers. Those of dual mode are "available only the devices
-/// that support dual mode", which the STM32U545 does not (table 301).
+/// that support dual mode", which the chips with one ADC of this kind do not
+/// (table 301).
 pub const COMMON_REGISTERS: &[ModelledRegister] =
     &[ModelledRegister { name: "CCR", offset: reg::CCR - reg::COMMON, reset: Some(0) }];
 

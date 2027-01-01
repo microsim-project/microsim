@@ -105,7 +105,7 @@ use crate::clocks::{Apb, apb_of};
 use crate::dmamux::{Requests, request_of};
 use crate::gate::{self, Gate, Hold, InStop, is_unclocked};
 use crate::rtc::{ALARM_TRIGGERS, WAKE_UP};
-use crate::trigger::{COMP1, Input, Triggers};
+use crate::trigger::{COMP1, COMP2, Input, Triggers};
 use crate::{
     Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, input_signal,
 };
@@ -346,6 +346,7 @@ const TRIGGERS: &[(u32, Input)] = &[
     (6, Input::Signal("LPTIM1_CH1")),
     (7, Input::Signal("LPTIM2_CH1")),
     (8, Input::Signal(COMP1)),
+    (9, Input::Signal(COMP2)),
     (10, Input::Signal(ALARM_TRIGGERS[0])),
     (11, Input::Signal(WAKE_UP)),
 ];
@@ -361,6 +362,7 @@ const I2C3_TRIGGERS: &[(u32, Input)] = &[
     (6, Input::Signal("LPTIM1_CH1")),
     (7, Input::Signal("LPTIM3_CH1")),
     (8, Input::Signal(COMP1)),
+    (9, Input::Signal(COMP2)),
     (10, Input::Signal(ALARM_TRIGGERS[0])),
     (11, Input::Signal(WAKE_UP)),
 ];

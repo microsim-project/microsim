@@ -280,8 +280,6 @@ const VCORE: usize = 12;
 const VSENSE: usize = 13;
 const VBAT: usize = 14;
 const DAC: usize = 21;
-/// Channels 5 to 8 "are reserved on STM32U535/545 devices" (figure 283).
-const RESERVED_CHANNELS: std::ops::RangeInclusive<usize> = 5..=8;
 
 /// Half cycles of the ADC's clock for which SMP1 or SMP2 has a channel sampled:
 /// section 34.7.6.
@@ -828,11 +826,10 @@ impl Regs {
             VSENSE => self.common.channel_check(Inside::Vsense),
             VBAT => self.common.channel_check(Inside::Vbat),
             VCORE | DAC => Ok(()),
-            channel if RESERVED_CHANNELS.contains(&channel) => {
-                refused("a reserved channel of ADC4 (5 to 8)")
-            }
+            // Channels 5 to 8 "are reserved on STM32U535/545 devices" (figure
+            // 283).
             channel if wiring.pins[channel].is_none() => {
-                refused("a channel of ADC4 that the package has no pin for")
+                refused("a channel of ADC4 that is reserved or that the package has no pin for")
             }
             _ => Ok(()),
         }

@@ -344,13 +344,13 @@
 //! it. With TI1S and the reset mode, that is the interface to Hall sensors
 //! (section 17.3.25).
 //!
-//! On the second generation COMP1's output can be TIx, ETR, the source of OCREF
-//! clear and, with BKCMP1E and BK2CMP1E, a break (RM0456 rev 7 tables 534 to
-//! 544). With BKCMP7E and BK2CMP7E, the MDF breaks TIM1 and TIM8. BKCMP1P
-//! inverts it before BKP selects, as on the G071. A break with more than one of
-//! its pin, COMP1 and the MDF as sources is a fault while it is active low or
-//! filtered, as the manual leaves open how they go together. OC5 is the signal
-//! `<TIMx>_OC5`, which blanks a comparator.
+//! On the second generation the comparators' outputs can be TIx, ETR, the
+//! source of OCREF clear and, with BKCMPxE and BK2CMPxE, a break (RM0456 rev 7
+//! tables 534 to 544). With BKCMP7E and BK2CMP7E, the MDF breaks TIM1 and TIM8.
+//! BKCMPxP inverts one before BKP selects, as on the G071. A break with more
+//! than one of its pin, the comparators and the MDF as sources is a fault while
+//! it is active low or filtered, as the manual leaves open how they go
+//! together. OC5 is the signal `<TIMx>_OC5`, which blanks a comparator.
 //!
 //! The second generation has dithering, which lengthens some of 16 periods of
 //! ARR and CCRx by a cycle (RM0456 rev 7 section 54.3.13).
@@ -2713,7 +2713,7 @@ fn breaks(caps: &Capabilities, name: &str, cx: &mut Context) -> Vec<Break> {
         breaks.push(Break::new(BreakSource::Internal, net, None));
     }
     for (index, signal) in caps.break_signals.iter().enumerate() {
-        let net = cx.signal(signal);
+        let Some(net) = cx.signal_of_chip(signal) else { continue };
         let sources = [BreakSource::Comparator(index), BreakSource::Comparator2(index)];
         let sources = sources.into_iter().take(caps.break_inputs);
         breaks.extend(sources.map(|source| Break::new(source, net, None)));
@@ -2784,7 +2784,9 @@ pub fn add_on(
     let mut etr_sources = source_nets(caps.etr_sources, cx);
     etr_sources.extend(etr.map(|pin| (0, pin)));
     let clear_sources = match caps.clear_input {
-        ClearInput::Selected(signals) => signals.iter().map(|signal| cx.signal(signal)).collect(),
+        ClearInput::Selected(signals) => {
+            signals.iter().filter_map(|signal| cx.signal_of_chip(signal)).collect()
+        }
         _ => Vec::new(),
     };
     let pins = Pins {
@@ -2848,7 +2850,7 @@ fn ti_sources(caps: &Capabilities, index: usize) -> &'static [(u32, TiSource)] {
 /// The nets of the signals among `sources`, by the value that selects each.
 fn source_nets(sources: &[(u32, TiSource)], cx: &mut Context) -> Vec<(u32, NetId)> {
     let nets = sources.iter().filter_map(|&(value, source)| match source {
-        TiSource::Signal(name) => Some((value, cx.signal(name))),
+        TiSource::Signal(name) => Some((value, cx.signal_of_chip(name)?)),
         TiSource::Pin | TiSource::Unmodelled(_) => None,
     });
     nets.collect()
@@ -3405,13 +3407,18 @@ fn reserved(value: u32, bits: u32, what: &'static str) -> Result<(), PeripheralF
 }
 
 /// Refuse a `value` of a field that selects a TIx from its pin, 0, and
-/// `sources` if it is not one of them, as `reserved`, or has no model.
+/// `sources` if it is not one of them, as `reserved`, or has no model. Of the
+/// signals, those with one of `nets` are on the chip.
 fn source_check(
     value: u32,
     sources: &[(u32, TiSource)],
+    nets: &[(u32, NetId)],
     reserved: &'static str,
 ) -> Result<(), PeripheralFault> {
     match sources.iter().find(|&&(source, _)| source == value) {
+        Some((_, TiSource::Signal(_))) if nets.iter().all(|&(source, _)| source != value) => {
+            Err(PeripheralFault::Unmodelled { what: reserved })
+        }
         Some((_, TiSource::Signal(_) | TiSource::Pin)) => Ok(()),
         Some(&(_, TiSource::Unmodelled(what))) => Err(PeripheralFault::Unmodelled { what }),
         None if value == 0 => Ok(()),
@@ -4504,6 +4511,15 @@ impl Regs {
         if self.caps.break_signals.is_empty() {
             return Ok(());
         }
+        for index in 0..self.caps.break_signals.len() {
+            let is_source = |source: &Break| source.source == BreakSource::Comparator(index);
+            if (af1 | af2) & BKCMP1E << index != 0 && !self.breaks.iter().any(is_source) {
+                return Err(PeripheralFault::Unmodelled {
+                    what: "a comparator that the chip does not have as a timer break input \
+                           (BKCMPxE, BK2CMPxE)",
+                });
+            }
+        }
         let several = |af: u32| (af & (BKINE | BREAK_SOURCES)).count_ones() > 1;
         for (af, enable, polarity, filter) in [(af1, BKE, BKP, BKF), (af2, BK2E, BK2P, BK2F)] {
             if !several(af) || bdtr & enable == 0 {
@@ -5055,7 +5071,8 @@ impl Regs {
                     return Err(PeripheralFault::Unmodelled { what });
                 }
                 reserved(value, caps.bits(reg::OR), "a reserved bit of TIMx_OR")?;
-                source_check(value, caps.ti1_rmp, "a reserved TI1_RMP value in TIMx_OR")?;
+                let nets = &self.ti_sources[0];
+                source_check(value, caps.ti1_rmp, nets, "a reserved TI1_RMP value in TIMx_OR")?;
                 self.ti_free_check(0, value != self.or1)?;
                 self.or1 = value;
             }
@@ -5081,7 +5098,8 @@ impl Regs {
             return Ok(());
         }
         let etrsel = (value & ETRSEL) >> ETRSEL.trailing_zeros();
-        source_check(etrsel, caps.etr_sources, "a reserved TIMx_AF1 ETRSEL value")?;
+        let nets = &self.etr_sources;
+        source_check(etrsel, caps.etr_sources, nets, "a reserved TIMx_AF1 ETRSEL value")?;
         if value & caps.break_comparators != 0 {
             return Err(PeripheralFault::Unmodelled { what: BREAK_COMPARATORS });
         }
@@ -5306,10 +5324,10 @@ impl Regs {
             Tisel::Absent => unreachable!("a timer without TIMx_TISEL has no register there"),
             Tisel::Reserved => reserved(value, 0, "a reserved TIMx_TISEL value")?,
             Tisel::Sources(inputs) => {
-                for input in 0..4 {
+                for (input, nets) in self.ti_sources.iter().enumerate() {
                     let field = value >> (8 * input) & 0xFF;
                     let sources = inputs.get(input).copied().unwrap_or_default();
-                    source_check(field, sources, "a reserved TIMx_TISEL value")?;
+                    source_check(field, sources, nets, "a reserved TIMx_TISEL value")?;
                 }
             }
         }

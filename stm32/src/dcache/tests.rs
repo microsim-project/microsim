@@ -5,8 +5,8 @@ use microsim_core::sim::Time;
 use microsim_core::{ComponentFault, Fault};
 
 use super::*;
-use crate::octospi::tests::{Bench, READER, bench, ccr, chip, what, word};
-use crate::octospi::{self, WINDOW, reg as ospi};
+use crate::octospi::tests::{Bench, READER, WINDOW, bench, ccr, chip, what, word};
+use crate::octospi::{self, reg as ospi};
 use crate::rcc::u5::tests::pass;
 
 /// RM0456 rev 7 table 6, and RCC_AHB1ENR (section 11.8.30).

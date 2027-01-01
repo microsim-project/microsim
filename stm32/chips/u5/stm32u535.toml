@@ -2622,6 +2622,7 @@ checked = true
 
 [peripheral.MDF1]
 kind = "mdf"
+variant = "two"
 base = 0x4002_5000
 size = 0x1000
 interrupts = { FLT0 = 102, FLT1 = 103 }
@@ -2823,6 +2824,7 @@ checked = true
 
 [peripheral.OPAMP]
 kind = "opamp"
+variant = "one"
 base = 0x4600_5000
 size = 0x400
 gate = { register = "RCC.APB3ENR", bit = 14 }
@@ -2830,6 +2832,7 @@ checked = true
 
 [peripheral.COMP]
 kind = "comp"
+variant = "one"
 base = 0x4600_5400
 size = 0x400
 gate = { register = "RCC.APB3ENR", bit = 15 }
@@ -2904,6 +2907,8 @@ kind = "exti"
 base = 0x4602_2000
 size = 0x400
 interrupts = { PVD_PVM = 1, EXTI0 = 11, EXTI1 = 12, EXTI2 = 13, EXTI3 = 14, EXTI4 = 15, EXTI5 = 16, EXTI6 = 17, EXTI7 = 18, EXTI8 = 19, EXTI9 = 20, EXTI10 = 21, EXTI11 = 22, EXTI12 = 23, EXTI13 = 24, EXTI14 = 25, EXTI15 = 26, COMP = 72, LSECSS = 125, IWDG = 27 }
+# RM0456 rev 7 table 189: there is no line 18, of COMP2.
+bits = { RTSR1 = 0x03FB_FFFF, FTSR1 = 0x03FB_FFFF, SWIER1 = 0x03FB_FFFF, RPR1 = 0x03FB_FFFF, FPR1 = 0x03FB_FFFF, SECCFGR1 = 0x03FB_FFFF, PRIVCFGR1 = 0x03FB_FFFF, IMR1 = 0x03FB_FFFF, EMR1 = 0x03FB_FFFF }
 checked = true
 
 [peripheral.GTZC2_TZSC]
