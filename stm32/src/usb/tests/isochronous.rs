@@ -35,7 +35,8 @@ fn an_in_sends_its_buffers_in_turn_as_data0() {
     }
 }
 
-/// The first buffer of a reception is that of USB_CHEP_RXTXBD_n.
+/// A reception starts with USB_CHEP_TXRXBD_n too. Table 737 has it start with
+/// USB_CHEP_RXTXBD_n, but RM0316 rev 10 table 181 and TinyUSB do not.
 #[test]
 fn an_out_fills_its_buffers_in_turn() {
     let mut b = Bench::ready();
@@ -44,7 +45,7 @@ fn an_out_fills_its_buffers_in_turn() {
     assert_eq!(b.chep(1), VTRX | ISOCHRONOUS | DTOGRX | rx(VALID) | 1);
     try_send(&mut b, pipe(64), &[2; 2]).unwrap();
     assert_eq!(b.chep(1), VTRX | ISOCHRONOUS | rx(VALID) | 1);
-    assert_eq!((b.unload(1, 1), b.unload(1, 0)), (vec![1], vec![2; 2]));
+    assert_eq!((b.unload(1, 0), b.unload(1, 1)), (vec![1], vec![2; 2]));
 }
 
 /// Section 71.6.7: SBUF_ISO has the endpoint use one buffer.
@@ -75,7 +76,7 @@ fn an_out_with_a_crc_error_counts() {
     b.run(async move |mut host| host.exchange(&steps).await);
     b.pass(Time::from_us(1));
     assert_eq!(b.read(reg::ISTR) & (CTR | ERR), CTR | ERR);
-    assert_eq!(b.unload(1, 1), [0x11, 2]);
+    assert_eq!(b.unload(1, 0), [0x11, 2]);
 }
 
 /// The same of a buffer that is too short.
@@ -83,11 +84,11 @@ fn an_out_with_a_crc_error_counts() {
 fn an_out_that_does_not_fit_counts() {
     let mut b = Bench::ready();
     // One block of two bytes.
-    b.set(reg::SRAM + 12, 1 << 26 | buffer(1, 1)).describe(1, 0, 0);
+    b.set(reg::SRAM + 8, 1 << 26 | buffer(1, 0)).describe(1, 1, 0);
     b.chep_set(1, ISOCHRONOUS | rx(VALID) | 1);
     try_send(&mut b, pipe(64), &[1, 2, 3]).unwrap();
     assert_eq!(b.chep(1) & VTRX, VTRX);
-    assert_eq!(b.unload(1, 1), [1, 2]);
+    assert_eq!(b.unload(1, 0), [1, 2]);
 }
 
 /// Section 71.5.5: such endpoints "are forced to be used as unidirectional

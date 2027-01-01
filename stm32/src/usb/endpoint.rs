@@ -156,11 +156,16 @@ impl Endpoint {
     /// Which of its two buffer descriptors a transaction of `way` uses: 0 for
     /// USB_CHEP_TXRXBD_n, or 1 for USB_CHEP_RXTXBD_n.
     ///
-    /// Tables 735 and 737: a double buffer starts with the descriptor that a
-    /// single one has.
+    /// A double buffer starts with the first, whatever its direction: "the
+    /// relationship between the buffer flag value and the used packet buffer is
+    /// the same in both cases" (section 71.5.3). Tables 735 to 738 have a
+    /// reception start with the second. The same USB in the STM32F303 starts
+    /// with the first (RM0316 rev 10 table 180 and section 32.6.2), and both
+    /// ST's HAL and TinyUSB read the packets so.
+    // TODO: measure that on hardware.
     pub fn descriptor(self, way: Way) -> usize {
         let is_double = self.is_double() || self.is_isochronous() && self.value & EPKIND == 0;
-        usize::from((way == Way::Out) ^ (is_double && self.toggle(way)))
+        usize::from(if is_double { self.toggle(way) } else { way == Way::Out })
     }
 
     /// A transaction of `way` has ended as it should.

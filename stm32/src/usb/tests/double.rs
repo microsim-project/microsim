@@ -28,8 +28,10 @@ fn an_in_takes_the_buffer_that_the_application_has_not() {
     assert_eq!(b.r#in(&mut pipe), Ok(vec![3; 3]));
 }
 
-/// The same for a reception, whose first buffer is that of
-/// USB_CHEP_RXTXBD_n (table 735).
+/// The same for a reception: "the relationship between the buffer flag value
+/// and the used packet buffer is the same in both cases". Table 735 has the
+/// buffers the other way around, but RM0316 rev 10 table 180 and ST's HAL do
+/// not.
 #[test]
 fn an_out_takes_the_buffer_that_the_application_has_not() {
     let mut b = Bench::ready();
@@ -42,12 +44,12 @@ fn an_out_takes_the_buffer_that_the_application_has_not() {
     b.chep_set(1, DOUBLE | DTOGRX | rx(VALID) | 1);
     assert_eq!(b.out(&mut pipe, &[2; 2]), Ok(()));
     taken.push([0, 1].map(|which| b.count(1, which)));
-    assert_eq!(taken, [[0, 1], [2, 1]]);
+    assert_eq!(taken, [[1, 0], [1, 2]]);
     assert_eq!(b.chep(1), VTRX | DOUBLE | rx(VALID) | 1);
     assert_eq!(b.out(&mut pipe, &[3; 3]), Err(Failure::Nak));
     b.chep_set(1, DOUBLE | DTOGTX | rx(VALID) | 1);
     assert_eq!(b.out(&mut pipe, &[3; 3]), Ok(()));
-    assert_eq!(b.unload(1, 1), [3; 3]);
+    assert_eq!(b.unload(1, 0), [3; 3]);
 }
 
 /// Section 71.5.3: "only one STAT bit pair must be set at a value different
