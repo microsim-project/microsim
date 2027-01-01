@@ -64,9 +64,6 @@
 //! interrupt enabled, is then a finding, unless something else drives it low. A
 //! resistor on the pin is taken to be the 8.2 kohm or less that overcome the
 //! leakage.
-// TODO: check on hardware what a pad with its input disabled reads as.
-// The RP2040's datasheet does not say, so reading one is a fault. On the
-// RP2350 it reads as 0: see `Variant::disabled_is_low`.
 // TODO: check on hardware when a write reaches the pin. The model changes
 // the pin at the edge that ends the write.
 
@@ -123,8 +120,6 @@ pub(crate) struct Variant {
     /// IO_QSPI. Each has two bits.
     outover: u32,
     oeover: u32,
-    /// The chip sees a pad whose input is disabled as low.
-    disabled_is_low: bool,
     /// The controls of the QSPI bank's pads after reset, in the order of
     /// [`QSPI`], and that of the user bank's.
     pub qspi_reset: [u16; 6],
@@ -141,7 +136,6 @@ pub(crate) static RP2040: Variant = Variant {
     control: 0xFF,
     outover: 8,
     oeover: 12,
-    disabled_is_low: false,
     // Tables 351 to 356: all have their input enabled, 4 mA drive and the
     // Schmitt trigger. SCLK is pulled down, SS pulled up, and SD0 to SD3 have
     // no pull.
@@ -160,9 +154,6 @@ pub(crate) static RP2350: Variant = Variant {
     // Table 683.
     outover: 12,
     oeover: 14,
-    // Table 19 has GPIO_IN as 0 after reset, when every pad of the user bank
-    // has its input disabled, whatever is on the pins.
-    disabled_is_low: true,
     // Section 9.3: SCK, SD0 and SD1 are pulled down, and SD2, SD3 and CSn up.
     // Tables 937 to 942: isolated, input enabled, 4 mA, Schmitt trigger.
     qspi_reset: [0x156, 0x15A, 0x156, 0x156, 0x15A, 0x15A],
@@ -739,23 +730,23 @@ impl Pad {
     /// at, although it reads the whole register. A pin at a voltage between
     /// the pad's thresholds, or driven to a level nobody knows, reads as 0
     /// and is always a finding.
-    pub fn input(&self, by: &'static str, cx: &mut BusCx) -> Result<bool, Refused> {
+    ///
+    /// A pad whose input is disabled gives a 0, whatever is on its pin. On an
+    /// RP2040 B1 GPIO_IN reads as 0 then, and GPIOx_STATUS has INFROMPAD and
+    /// INTOPERI clear. The RP2350's GPIO_IN is 0 after reset, when every pad of
+    /// its user bank has its input disabled (table 19 of its datasheet).
+    pub fn input(&self, by: &'static str, cx: &mut BusCx) -> bool {
         self.input_at(by, cx.time(), cx)
     }
 
     /// The level the chip saw on the pin at `time`, which is not in the
     /// future, read by `by` as [`Pad::input`] reads it.
-    pub fn input_at(&self, by: &'static str, time: Time, cx: &mut BusCx) -> Result<bool, Refused> {
+    pub fn input_at(&self, by: &'static str, time: Time, cx: &mut BusCx) -> bool {
         if !self.input_enabled() {
-            return match self.variant.disabled_is_low {
-                true => Ok(false),
-                false => {
-                    Err(Refused::Unmodelled("a read of a pin whose pad has its input disabled"))
-                }
-            };
+            return false;
         }
         match cx.nets.reading_at(self.reads, time) {
-            Level::High => return Ok(true),
+            Level::High => return true,
             Level::Low if self.leaks && self.is_held_by_leakage(time, cx.nets) => {
                 cx.report(Finding::unknown_input(self.net, time, by));
             }
@@ -769,7 +760,7 @@ impl Pad {
                 cx.report(Finding::unknown_input(self.net, time, by));
             }
         }
-        Ok(false)
+        false
     }
 
     /// Whether the leakage of the pad's input may move the pin's voltage now.

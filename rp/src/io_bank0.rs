@@ -123,6 +123,7 @@ pub(crate) static RP2040: Variant = Variant {
         // And the wake from the DORMANT state.
         processors: 3,
         summary: None,
+        disabled_measured: true,
     }),
 };
 
@@ -139,6 +140,7 @@ pub(crate) static RP2350: Variant = Variant {
         first_pin: 0,
         processors: 1,
         summary: Some(0x200),
+        disabled_measured: false,
     }),
 };
 
@@ -298,11 +300,7 @@ impl IoBank {
             inputs.extend(pad.follows_spi());
             inputs.extend(pad.follows_i2c());
             clocks.extend(pad.follows_clock());
-            // A pad with its input disabled gives the B input nothing, which
-            // the PWM refuses if it counts the input.
-            if let (Some(_), Some(slice)) = (pad.follows_pwm(), pwm::b_input_of_gpio(pin))
-                && pad.input_enabled()
-            {
+            if let (Some(_), Some(slice)) = (pad.follows_pwm(), pwm::b_input_of_gpio(pin)) {
                 let (drive, whole) = b_input(&pad, slice, cx);
                 if whole { &mut clocks } else { &mut inputs }.push(pad.net);
                 b_drives[slice] = match (b_drives[slice], drive) {
@@ -310,7 +308,7 @@ impl IoBank {
                     (Drive::Clock(_), Drive::Clock(_)) => {
                         let other = cx.shared::<Shared>().bank0[b_pins[slice].unwrap_or(pin)];
                         inputs.extend([other.net, pad.net]);
-                        let mut high = |pad: Pad| pad.input(B_INPUTS[slice], cx) == Ok(true);
+                        let mut high = |pad: Pad| pad.input(B_INPUTS[slice], cx);
                         driven(high(other) | high(pad))
                     }
                     (Drive::High, _) => Drive::High,
@@ -326,11 +324,7 @@ impl IoBank {
             let Some(uart) = pad.receives_for() else { continue };
             inputs.push(pad.net);
             let by = ["UART0's receive data", "UART1's receive data"][uart];
-            let level = pad.input(by, cx).unwrap_or_else(|_| {
-                self.fail("a UART's receive data from a pad with its input disabled");
-                false
-            });
-            levels[uart] = Some(levels[uart].unwrap_or(false) | level);
+            levels[uart] = Some(levels[uart].unwrap_or(false) | pad.input(by, cx));
         }
         let rx_drives = levels.map(|level| level.map_or(Drive::HighZ, driven));
         let (rx, b) = (wires.rx.iter().zip(rx_drives), wires.b.iter().zip(b_drives));
@@ -352,12 +346,16 @@ fn driven(high: bool) -> Drive {
 /// pin carries something else, and not only until its level changes.
 ///
 /// It does for a clock, which is passed on whole, unless the pad reads it as
-/// something other than high and low.
+/// something other than high and low. So does the 0 of a pad with its input
+/// disabled.
 fn b_input(pad: &Pad, slice: usize, cx: &mut BusCx) -> (Drive, bool) {
+    if !pad.input_enabled() {
+        return (Drive::Low, true);
+    }
     match cx.nets.reading_wave(pad.reads) {
         Wave::Clock { clock, high: Level::High, low: Level::Low } => (Drive::Clock(clock), true),
         wave => {
-            let level = pad.input(B_INPUTS[slice], cx).unwrap_or(false);
+            let level = pad.input(B_INPUTS[slice], cx);
             (driven(level), wave.clock().is_none())
         }
     }
@@ -623,20 +621,6 @@ mod tests {
                 "GPIO{pin}"
             );
         }
-    }
-
-    /// A UART's receive data from a pad whose input is disabled faults at the
-    /// next access.
-    ///
-    /// Table 346: IE, bit 6 of a pad's control, is "Input enable". What a
-    /// peripheral gets from a pad without it, the datasheet does not say.
-    #[test]
-    fn receive_data_from_a_pad_with_its_input_disabled_is_not_modelled() {
-        let mut chip = chip();
-        chip.write(0x4001_C008, Size::Word, 0x16).unwrap();
-        chip.write(IO_BANK0 + 0x0C, Size::Word, 2).unwrap();
-        let what = "a UART's receive data from a pad with its input disabled";
-        assert_eq!(chip.read(IO_BANK0 + 0x0C, Size::Word), Err(unmodelled(what)));
     }
 
     /// Selecting a function other than the SIO, an SPI, a UART, an I2C, PWM,
@@ -1027,20 +1011,55 @@ mod interrupt_tests {
         assert_eq!(read(&mut chip, INTR1) & GPIO15, EDGE_LOW | LEVEL_LOW);
     }
 
-    /// The interrupts of a pad whose input is disabled fault.
+    /// A pad whose input is disabled is low to the interrupts, with an edge as
+    /// the input of a high pin is disabled and enabled, and none of the pin's
+    /// own between.
     ///
     /// Table 346: IE, bit 6 of a pad's control, is "Input enable". What the
     /// pin's level is to the interrupts without it, the datasheet does not say.
+    /// It is as on an RP2040 B1.
     #[test]
-    fn the_interrupts_of_a_pad_with_its_input_disabled_are_not_modelled() {
-        let (mut chip, _) = chip();
-        chip.write(GPIO15_PAD, Size::Word, 0x16).unwrap();
-        let disabled = "a read of INTR for a pad with its input disabled";
-        assert_eq!(chip.read(INTR1, Size::Word), Err(unmodelled(disabled)));
-        assert_eq!(chip.read(INTR3, Size::Word), Ok(0x0011_1111));
-        chip.write(INTE1, Size::Word, EDGE_LOW).unwrap();
-        let enabled = "an interrupt of a pad with its input disabled";
-        assert_eq!(chip.read(INTS1, Size::Word), Err(unmodelled(enabled)));
+    fn a_pad_with_its_input_disabled_is_low_to_the_interrupts() {
+        // With no interrupt enabled the edges wait for the read of INTR.
+        for inte in [0, EDGE_LOW | EDGE_HIGH] {
+            let (mut chip, host) = chip();
+            chip.write(INTE1, Size::Word, inte).unwrap();
+            drive(&mut chip, host, Drive::High);
+            chip.write(INTR1, Size::Word, GPIO15).unwrap();
+            assert_eq!(read(&mut chip, INTR1) & GPIO15, LEVEL_HIGH);
+            chip.write(GPIO15_PAD, Size::Word, 0x16).unwrap();
+            assert_eq!(read(&mut chip, INTR1) & GPIO15, EDGE_LOW | LEVEL_LOW);
+            assert_eq!(read(&mut chip, INTS1), EDGE_LOW & inte);
+            chip.write(INTR1, Size::Word, GPIO15).unwrap();
+            drive(&mut chip, host, Drive::Low);
+            drive(&mut chip, host, Drive::High);
+            assert_eq!(read(&mut chip, INTR1) & GPIO15, LEVEL_LOW);
+            chip.write(GPIO15_PAD, Size::Word, 0x56).unwrap();
+            assert_eq!(read(&mut chip, INTR1) & GPIO15, EDGE_HIGH | LEVEL_HIGH);
+            assert_eq!(read(&mut chip, INTS1), EDGE_HIGH & inte);
+        }
+    }
+
+    /// The edges of a pin from before its pad's input was disabled, and from
+    /// after it was enabled again, are held although INTR was not read between.
+    #[test]
+    fn the_edges_of_a_pin_count_while_its_input_is_enabled() {
+        for (within, edges) in [(true, EDGE_LOW | EDGE_HIGH), (false, 0)] {
+            let (mut chip, host) = chip();
+            drive(&mut chip, host, Drive::Low);
+            chip.write(INTR1, Size::Word, GPIO15).unwrap();
+            let pulse = |chip: &mut Standalone| {
+                drive(chip, host, Drive::High);
+                drive(chip, host, Drive::Low);
+            };
+            if within {
+                pulse(&mut chip);
+            }
+            chip.write(GPIO15_PAD, Size::Word, 0x16).unwrap();
+            pulse(&mut chip);
+            chip.write(GPIO15_PAD, Size::Word, 0x56).unwrap();
+            assert_eq!(read(&mut chip, INTR1) & GPIO15, edges | LEVEL_LOW);
+        }
     }
 
     /// An interrupt enabled on a pin that floats with something connected to it

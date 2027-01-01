@@ -31,6 +31,11 @@ What changes for users of `microsim-rp`.
 - GPIO_IN and GPIO_HI_IN read a pin as it was two cycles before, as on the chip,
   whose inputs have synchronisers. A pin that is read right after GPIO_OUT was
   written still has its old level.
+- RP2040: a pin whose pad has its input disabled, as `adc_gpio_init` of the Pico
+  SDK leaves it, reads as 0 in GPIO_IN and GPIO_HI_IN and is low to the
+  peripherals and the interrupts, as on an RP2040 B1. It was a fault, and still
+  is for an I2C. A high pin has a falling edge as its input is disabled, and a
+  rising one as it is enabled.
 - RP2040: the SIO's divider has its results 8 cycles after the write of an
   operand, and not 9, so that a fixed delay of 8 cycles is enough.
 - A division by zero, the signed one of 0x80000000 by -1, an addition of more

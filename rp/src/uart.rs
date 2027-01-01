@@ -1789,6 +1789,20 @@ mod tests {
         assert_eq!(chip.read(UART0 + FR, Size::Word), Err(unmodelled(what)));
     }
 
+    /// Receive data from a pad with its input disabled is low, and so a break.
+    ///
+    /// Table 346: IE, bit 6 of a pad's control, is "Input enable". What a
+    /// peripheral gets from a pad without it, the datasheet does not say. On an
+    /// RP2040 B1 INTOPERI of GPIOx_STATUS is clear then.
+    #[test]
+    fn receive_data_from_a_pad_with_its_input_disabled_is_low() {
+        let (mut chip, _) = enabled();
+        chip.write(PADS_BANK0 + 8, Size::Word, 0x16).unwrap();
+        run(&mut chip, 11 * BIT);
+        let what = "a break on the receive data";
+        assert_eq!(chip.read(UART0 + FR, Size::Word), Err(unmodelled(what)));
+    }
+
     /// A UART put into reset stops, and comes out of it with its registers as
     /// after reset.
     ///

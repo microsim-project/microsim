@@ -723,7 +723,7 @@ impl<const SLICES: usize, const LINES: usize> Pwm<SLICES, LINES> {
             match input {
                 Some(level) => slice.input = level,
                 None if slice.enabled() && slice.b_is_input() => {
-                    let what = "a B input that no pin with its input enabled drives";
+                    let what = "a B input that no pin drives";
                     return Err(Refused::Unmodelled(what));
                 }
                 None => slice.input = false,

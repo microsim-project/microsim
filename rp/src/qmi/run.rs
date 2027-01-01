@@ -160,8 +160,7 @@ impl Wires<'_> {
             lines.iter().fold(0, |received, &line| {
                 let pad = bus.shared::<Shared>().qspi[SD0 + line];
                 let bit = pad.input_at("the QMI's receive data", time, bus);
-                // The RP2350 sees a pad whose input is disabled as low.
-                received << 1 | u32::from(bit.unwrap_or(false))
+                received << 1 | u32::from(bit)
             })
         })
     }

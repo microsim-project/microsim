@@ -11,6 +11,11 @@
 //! net has had since the bank came out of reset, whether an interrupt is
 //! enabled or not. A pin that is neither high nor low counts as low.
 //!
+//! So does one whose pad has its input disabled, as on an RP2040 B1: a pin that
+//! is high has a falling edge as its input is disabled, and a rising one as it
+//! is enabled again. Of the RP2350 this is not known, and so reading INTR of
+//! such a pad, or enabling an interrupt of it, is a fault there.
+//!
 //! The RP2350's summary registers have a bit for each pin that requests an
 //! interrupt. Every pin's interrupts are the Secure ones, as after reset:
 //! ACCESSCTRL, which can make them Non-secure, has no model. Neither has
@@ -24,9 +29,9 @@
 // is requested. The model has the level of the cycle the change falls
 // into, and requests the interrupt from the next, without the delay of
 // the synchroniser inputs have on the chip.
-// TODO: a pad whose input is disabled has its pin's edges all the same.
-// Reading them, or enabling an interrupt of the pin, is a fault while the
-// input is disabled, but not once it is enabled again.
+// TODO: check on an RP2350 what the interrupts see of a pad whose input is
+// disabled. What it does to the edges is as on the RP2040 once the input is
+// enabled again.
 
 use std::ops::Bound;
 
@@ -90,6 +95,8 @@ pub(crate) struct Interrupts {
     /// The summary for processor 0: a bit for each pin with a Secure interrupt,
     /// and then as many registers for the Non-secure ones.
     pub summary: Option<u32>,
+    /// Whether it is known that a pad with its input disabled is low to them.
+    pub disabled_measured: bool,
 }
 
 /// The place of the wake from the DORMANT state after the two processors, with
@@ -196,6 +203,9 @@ pub(crate) struct IoBank {
     synced: Option<Time>,
     /// Whether each pad's pin was high then, one bit each.
     levels: u64,
+    /// Whether each pad's input was enabled then, one bit each. A pad without
+    /// is low.
+    inputs: u64,
     /// The edges that the INTR registers hold.
     edges: Each,
     processors: [Processor; 3],
@@ -210,6 +220,7 @@ impl IoBank {
             lines,
             synced: None,
             levels: 0,
+            inputs: 0,
             edges: [0; REGISTERS],
             processors: Default::default(),
             failed: None,
@@ -232,18 +243,26 @@ impl IoBank {
         // Between two edges, what follows until the next has yet to come.
         let now = cx.moment();
         let (pads, released) = (self.variant.bank)(cx.shared::<Shared>());
+        let inputs = inputs(pads);
         let from = match self.synced {
             Some(synced) if synced >= released => synced,
-            _ => {
+            synced => {
+                let before = synced.map_or(inputs, |_| self.inputs);
                 self.reset();
                 let high = |pad: &Pad| cx.nets.reading_at(pad.reads, released) == Level::High;
                 let pins = pads.iter().enumerate();
-                self.levels =
-                    pins.fold(0, |levels, (pin, pad)| levels | u64::from(high(pad)) << pin);
+                self.levels = before
+                    & pins.fold(0, |levels, (pin, pad)| levels | u64::from(high(pad)) << pin);
+                self.inputs = before;
                 released
             }
         };
         for (pin, pad) in pads.iter().enumerate() {
+            // PADS_BANK0 has the bank look as it enables or disables an input,
+            // so the input was until now what it was then.
+            if self.inputs >> pin & 1 == 0 {
+                continue;
+            }
             let (register, shift) = self.place(pin);
             // A pin can change at `from` after it was looked at then. A change
             // that was seen is to the level that is known.
@@ -256,14 +275,28 @@ impl IoBank {
                     break;
                 }
                 let high = change.to == Level::High;
-                if high != (self.levels >> pin & 1 != 0) {
-                    self.levels ^= 1 << pin;
-                    let edge = if high { EDGE_HIGH } else { EDGE_LOW };
-                    self.edges[register] |= edge << shift;
-                }
+                self.level_set(pin, high);
             }
         }
+        let mut changed = self.inputs ^ inputs;
+        while changed != 0 {
+            let pin = changed.trailing_zeros() as usize;
+            changed &= changed - 1;
+            let high = cx.nets.reading_at(pads[pin].reads, now) == Level::High;
+            self.level_set(pin, high && inputs >> pin & 1 != 0);
+        }
+        self.inputs = inputs;
         self.synced = Some(now);
+    }
+
+    /// Have the pad `pin` high or low, with the edge if it was not.
+    fn level_set(&mut self, pin: usize, high: bool) {
+        if high != (self.levels >> pin & 1 != 0) {
+            self.levels ^= 1 << pin;
+            let (register, shift) = self.place(pin);
+            let edge = if high { EDGE_HIGH } else { EDGE_LOW };
+            self.edges[register] |= edge << shift;
+        }
     }
 
     /// The raw interrupts of the pins of each INTR register: the edges
@@ -298,16 +331,18 @@ impl IoBank {
         self.variant.interrupts.as_ref().is_some_and(|layout| layout.processors > WAKE)
     }
 
-    /// Have the interrupts as the pins are, if any pin has one enabled or the
-    /// bank was in reset. While none has, the edges can wait in the nets'
-    /// history until a register is accessed.
+    /// Have the interrupts as the pins are, if any pin has one enabled, the
+    /// bank was in reset or a pad's input was enabled or disabled. While none
+    /// has, the edges can wait in the nets' history until a register is
+    /// accessed.
     ///
     /// Returns the pads with an interrupt enabled, one bit each.
     pub(crate) fn refresh(&mut self, cx: &mut BusCx) -> u64 {
-        let released = (self.variant.bank)(cx.shared::<Shared>()).1;
+        let (pads, released) = (self.variant.bank)(cx.shared::<Shared>());
+        let inputs_changed = inputs(pads) != self.inputs;
         let in_reset_since = self.synced.is_none_or(|synced| synced < released);
         let any = self.inte() != [0; REGISTERS];
-        if in_reset_since || any {
+        if in_reset_since || inputs_changed || any {
             self.sync(cx);
             self.update(cx);
         }
@@ -332,15 +367,11 @@ impl IoBank {
     /// Look at a pin with an interrupt enabled, whose pad is `pad`. One that
     /// floats with something connected to it is a finding.
     pub(crate) fn look(&mut self, pad: &Pad, cx: &mut BusCx) {
-        let by = self.variant.interrupts.as_ref().map_or("", |layout| layout.by);
-        if !pad.input_enabled() || pad.input(by, cx).is_err() {
-            self.fail("an interrupt of a pad with its input disabled");
+        let Some(layout) = &self.variant.interrupts else { return };
+        pad.input(layout.by, cx);
+        if !pad.input_enabled() && !layout.disabled_measured {
+            self.failed = Some("an interrupt of a pad with its input disabled");
         }
-    }
-
-    /// Have the next access of a register fail with `what`, which has no model.
-    pub(crate) fn fail(&mut self, what: &'static str) {
-        self.failed = Some(what);
     }
 
     /// The place of the pad whose control register is at `offset`.
@@ -366,8 +397,12 @@ impl IoBank {
             Kind::Raw => {
                 let (pads, _) = (self.variant.bank)(cx.shared());
                 self.all_present(register, !0, pads.len())?;
+                let measured =
+                    self.variant.interrupts.as_ref().is_some_and(|it| it.disabled_measured);
                 let mut of_register = pads.iter().enumerate();
-                if of_register.any(|(pad, it)| self.place(pad).0 == register && !it.input_enabled())
+                if !measured
+                    && of_register
+                        .any(|(pad, it)| self.place(pad).0 == register && !it.input_enabled())
                 {
                     let disabled = "a read of INTR for a pad with its input disabled";
                     return Err(Refused::Unmodelled(disabled));
@@ -437,6 +472,12 @@ impl IoBank {
     fn interrupt_register(&self, offset: u32) -> Option<(Kind, usize)> {
         self.variant.interrupts.as_ref()?.find(offset)
     }
+}
+
+/// Whether each of `pads` has its input enabled, one bit each.
+fn inputs(pads: &[Pad]) -> u64 {
+    let pads = pads.iter().enumerate();
+    pads.fold(0, |inputs, (pin, pad)| inputs | u64::from(pad.input_enabled()) << pin)
 }
 
 /// Raise the interrupts of a bank whose pins have no other signals to pass on.

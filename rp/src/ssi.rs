@@ -591,14 +591,11 @@ impl Wires<'_> {
 
     /// The levels at the pads of the data lines in `lines`.
     fn sample(&self, lines: &[usize]) -> u32 {
-        self.cx.access(|xip, bus| {
+        self.cx.access(|_, bus| {
             let mut received = 0;
             for &line in lines {
                 let pad = bus.shared::<Shared>().qspi[SD0 + line];
-                let bit = pad.input("the SSI's receive data", bus).unwrap_or_else(|_| {
-                    xip.ssi.block.failed = Some("receive data from a pad with its input disabled");
-                    false
-                });
+                let bit = pad.input("the SSI's receive data", bus);
                 received = received << 1 | u32::from(bit);
             }
             received

@@ -613,11 +613,11 @@ fn the_b_input_is_the_or_of_its_pins() {
 }
 
 /// A pad gives the B input its pin once its input is enabled, also after the
-/// function was selected, and no longer once RESETS or the firmware disables
-/// it.
+/// function was selected, and a low level while the firmware has it disabled.
 ///
 /// RP2040-datasheet build 4c5ccacb2c2f table 346: IE, bit 6 of a pad's control,
-/// is "Input enable". A pad resets with it set.
+/// is "Input enable". A pad resets with it set. What a peripheral gets without
+/// it is as on an RP2040 B1, where INTOPERI of GPIOx_STATUS is clear then.
 #[test]
 fn a_pads_input_can_be_enabled_after_the_function() {
     let (mut chip, host) = chip_with_host();
@@ -631,9 +631,10 @@ fn a_pads_input_can_be_enabled_after_the_function() {
     run_to(&mut chip, at + 50);
     assert_eq!(read(&mut chip, slice(1, CTR)), 10);
     write(&mut chip, pad, 0x16);
-    let stopped = chip.advance_to(chip.time_of_cycle(chip.cycles() + 2));
-    let what = "a B input that no pin with its input enabled drives";
-    assert_eq!(stopped, Err(unmodelled(what)));
+    let at = chip.cycles();
+    pulse(&mut chip, host, at + 10, at + 20);
+    run_to(&mut chip, at + 50);
+    assert_eq!(read(&mut chip, slice(1, CTR)), 10, "the input disabled");
 }
 
 /// A reset of the pads by RESETS enables their inputs again.
@@ -660,7 +661,7 @@ fn a_b_input_without_a_pin_is_not_modelled() {
     let mut chip = chip();
     write(&mut chip, slice(2, CSR), 1 << 4 | CSR_EN);
     let stopped = chip.advance_to(chip.time_of_cycle(chip.cycles() + 2));
-    let what = "a B input that no pin with its input enabled drives";
+    let what = "a B input that no pin drives";
     assert_eq!(stopped, Err(unmodelled(what)));
 }
 

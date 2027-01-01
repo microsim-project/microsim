@@ -61,7 +61,6 @@
 
 use std::collections::VecDeque;
 
-use microsim_core::PeripheralFault;
 use microsim_core::peripheral::BusCx;
 use microsim_core::peripheral::task::Cx;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, NetId};
@@ -425,7 +424,7 @@ impl Spi {
 
     /// The level of RX: the OR of the pins with it as their function
     /// (section 2.19.2).
-    fn sample(&self, cx: &mut BusCx) -> Result<bool, &'static str> {
+    fn sample(&self, cx: &mut BusCx) -> bool {
         let by = ["SPI0's receive data", "SPI1's receive data"][self.index];
         let mut high = false;
         for pin in 0..cx.shared::<Shared>().bank0.len() {
@@ -433,11 +432,9 @@ impl Spi {
             if pad.receives_for_spi() != Some(self.index) {
                 continue;
             }
-            high |= pad
-                .input(by, cx)
-                .map_err(|_| "an SPI's receive data from a pad with its input disabled")?;
+            high |= pad.input(by, cx);
         }
-        Ok(high)
+        high
     }
 
     /// Take in the word `data`, received at its last capture.
@@ -557,12 +554,7 @@ async fn send(cx: &Cx<Bus<Spi>>, mut frame: Frame) {
             set(cx, outputs.sck, active == frame.sph);
             until(&frame, halves + 2).await;
             set(cx, outputs.sck, active != frame.sph);
-            let high = cx.access(|spi, bus| {
-                spi.block.sample(bus).unwrap_or_else(|what| {
-                    bus.fault(PeripheralFault::Unmodelled { what });
-                    false
-                })
-            });
+            let high = cx.access(|spi, bus| spi.block.sample(bus));
             data = data << 1 | u16::from(high);
         }
         let last = 2 * u64::from(bits);

@@ -47,6 +47,7 @@ pub(crate) static RP2350: Variant = Variant {
         first_pin: 2,
         processors: 1,
         summary: Some(0x200),
+        disabled_measured: false,
     }),
 };
 

@@ -603,10 +603,12 @@ impl I2c {
             if pad.follows_i2c() != Some(line) {
                 continue;
             }
-            let high = pad
-                .input(by, cx)
-                .map_err(|_| "an I2C's SCL or SDA from a pad with its input disabled")?;
-            level = Some(level.unwrap_or(false) | high);
+            // The line would be low for good, which a transfer has no model
+            // for.
+            if !pad.input_enabled() {
+                return Err("an I2C's SCL or SDA from a pad with its input disabled");
+            }
+            level = Some(level.unwrap_or(false) | pad.input(by, cx));
         }
         Ok(level)
     }

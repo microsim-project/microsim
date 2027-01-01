@@ -102,7 +102,7 @@ impl Block for PadsBank0 {
         pad.control_set(value, cx.nets, cx.time())?;
         cx.shared_mut::<Shared>().bank0[index] = pad;
         pad.settle(cx);
-        if pad.has_inner_signal() && pad.input_enabled() != enabled {
+        if pad.input_enabled() != enabled {
             cx.peripheral_signal(self.io_bank0, INPUTS_CHANGED);
         }
         Ok(())

@@ -361,11 +361,8 @@ impl Pio {
     /// model, then or before.
     fn catch_up(&mut self, cx: &mut BusCx) -> Result<(), Refused> {
         let until = cx.cycle;
-        let mut pins = Sampled { by: self.name(), cx: &mut *cx, failed: None };
+        let mut pins = Sampled { by: self.name(), cx: &mut *cx };
         self.advance(until, &mut pins);
-        if let Some(what) = pins.failed {
-            self.failed.get_or_insert(what);
-        }
         self.publish(cx);
         self.request(cx.cycle);
         self.failed.map_or(Ok(()), |what| Err(Refused::Unmodelled(what)))
@@ -591,20 +588,13 @@ impl Pio {
 struct Sampled<'a, 'b> {
     by: &'static str,
     cx: &'a mut BusCx<'b>,
-    /// A read of a pad that refused it.
-    failed: Option<&'static str>,
 }
 
 impl Pins for Sampled<'_, '_> {
     fn sample(&mut self, pin: u32, edge: u64) -> bool {
         let time = just_before(self.cx.clock, edge);
         let pad = self.cx.shared::<Shared>().bank0[pin as usize];
-        pad.input_at(self.by, time, self.cx).unwrap_or_else(|refused| {
-            if let Refused::Unmodelled(what) = refused {
-                self.failed.get_or_insert(what);
-            }
-            false
-        })
+        pad.input_at(self.by, time, self.cx)
     }
 }
 

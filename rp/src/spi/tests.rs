@@ -351,20 +351,21 @@ fn an_spi_receives_what_the_board_drives() {
     assert_eq!(read(&mut chip, SPI0 + DR), 0xFF);
 }
 
-/// RX from a pad with its input disabled faults.
+/// RX from a pad with its input disabled is low.
 ///
 /// RP2040-datasheet build 4c5ccacb2c2f table 346: IE, bit 6 of a pad's
 /// control, is "Input enable". What a peripheral gets from a pad without
-/// it, the datasheet does not say.
+/// it, the datasheet does not say. On an RP2040 B1 INTOPERI of GPIOx_STATUS
+/// is clear then.
 #[test]
-fn rx_from_a_pad_with_its_input_disabled_is_not_modelled() {
-    let (mut chip, _) = chip_with_host();
+fn rx_from_a_pad_with_its_input_disabled_is_low() {
+    let (mut chip, host) = chip_with_host();
+    chip.sim.drive(host, Drive::High);
     write(&mut chip, PADS_BANK0 + 0x04, 0x16);
     enable(&mut chip, BITS8);
     let at = send(&mut chip, 0);
-    let time = chip.time_of_cycle(at + 40);
-    let what = "an SPI's receive data from a pad with its input disabled";
-    assert_eq!(chip.advance_to(time), Err(unmodelled(what)));
+    run_to(&mut chip, at + 40);
+    assert_eq!(read(&mut chip, SPI0 + DR), 0);
 }
 
 /// With SPH 1, the words of the transmit FIFO follow each other with CSn

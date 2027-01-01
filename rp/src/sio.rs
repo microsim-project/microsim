@@ -292,16 +292,16 @@ fn outputs(cx: &BusCx, pins: &[Pins], enables: bool) -> u32 {
 /// to the pin from three cycles after the store, and not two, which agrees with
 /// two flip-flops. The first takes the level just before the cycle that
 /// precedes the read.
-fn inputs(pins: &[Pins], by: &'static str, cx: &mut BusCx) -> Result<u32, Refused> {
+fn inputs(pins: &[Pins], by: &'static str, cx: &mut BusCx) -> u32 {
     let time = just_before(cx.clock, cx.cycle.saturating_sub(1));
     let mut value = 0;
     for pins in pins {
         for index in 0..pins.pads(cx.shared()).len() {
             let pad = pins.pads(cx.shared())[index];
-            value |= u32::from(pad.input_at(by, time, cx)?) << (pins.bit + index);
+            value |= u32::from(pad.input_at(by, time, cx)) << (pins.bit + index);
         }
     }
-    Ok(value)
+    value
 }
 
 /// Which interpolator the register at `offset` is in, and where in it.
@@ -415,10 +415,10 @@ impl Block for Sio {
             // from processor core 1" (table 18).
             CPUID => Ok(cx.core() as u32),
             // "Input value for GPIO0...29" (table 19).
-            GPIO_IN => inputs(pins[0], "the SIO's GPIO_IN", cx),
+            GPIO_IN => Ok(inputs(pins[0], "the SIO's GPIO_IN", cx)),
             // "Input value on QSPI IO in order 0..5: SCLK, SSn, SD0, SD1,
             // SD2, SD3" (table 20).
-            GPIO_HI_IN => inputs(pins[1], "the SIO's GPIO_HI_IN", cx),
+            GPIO_HI_IN => Ok(inputs(pins[1], "the SIO's GPIO_HI_IN", cx)),
             GPIO_OUT..=GPIO_HI_OE_XOR => match output(offset - GPIO_OUT) {
                 // "Reading back gives the last value written, NOT the input
                 // value from the pins" (tables 21 and 29), and likewise
@@ -849,23 +849,22 @@ mod pin_tests {
         );
     }
 
-    /// Reading a pin whose pad has its input disabled faults as not modelled.
+    /// A pin whose pad has its input disabled reads as 0, whatever it carries.
     ///
     /// Tables 351 to 356: IE, bit 6, is "Input enable". What the SIO reads of a
-    /// pad without it, the datasheet does not say.
+    /// pad without it, the datasheet does not say. It is as on an RP2040 B1.
     #[test]
-    fn reading_a_pin_whose_input_is_disabled_is_not_modelled() {
+    fn a_pin_whose_input_is_disabled_reads_as_0() {
         let mut chip = crate::tests::chip();
         release(&mut chip, "PADS_QSPI");
-        chip.write(PADS_QSPI + 0x08, Size::Word, 0x12).unwrap();
-        let what = "a read of a pin whose pad has its input disabled";
-        assert_eq!(
-            chip.read(GPIO_HI_IN, Size::Word),
-            Err(in_u1(ComponentFault::Peripheral {
-                peripheral: "SIO".into(),
-                fault: PeripheralFault::Unmodelled { what }
-            }))
-        );
+        // SD3 is pulled up, and bit 5.
+        let (sd3, settle) = (PADS_QSPI + 0x14, Time::from_us(1));
+        for (control, level) in [(0x5A, 1), (0x1A, 0), (0x5A, 1)] {
+            chip.write(sd3, Size::Word, control).unwrap();
+            let at = chip.now() + settle;
+            chip.advance_to(at).unwrap();
+            assert_eq!(chip.read(GPIO_HI_IN, Size::Word).unwrap() >> 5 & 1, level, "{control:#x}");
+        }
     }
 
     /// A write to GPIO_HI_IN faults as not modelled.

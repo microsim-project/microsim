@@ -1504,25 +1504,27 @@ fn a_fifo_joined_to_rx_takes_eight_words() {
     assert_eq!(read(&mut chip, FSTAT), 0x0F01_0E01, "TX0 full and empty, RX0 full");
 }
 
-/// A state machine reading a pin whose pad has its input disabled stops its
-/// block.
+/// A pin whose pad has its input disabled is low to a state machine, which
+/// sees the pin once the input is enabled.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f table 346: IE, bit 6 of a pad's
+/// control, is "Input enable". What a peripheral gets without it is as on an
+/// RP2040 B1, where INTOPERI of GPIOx_STATUS is clear then.
 #[test]
-fn a_read_of_a_pad_with_its_input_disabled_is_not_modelled() {
+fn a_pad_with_its_input_disabled_is_low_to_a_state_machine() {
     let (mut chip, _) = chip();
-    // GPIO2 without its input.
-    chip.write(PADS_BANK0 + 4 + 4 * OUT, Size::Word, 0x12).unwrap();
-    let program = pio_asm!(
-        "
-            wait 1 gpio 2
-        "
-    );
-    load(&mut chip, &program.instructions);
+    // GPIO2 pulled up, without its input.
+    let pad = PADS_BANK0 + 4 + 4 * OUT;
+    chip.write(pad, Size::Word, 0x1A).unwrap();
+    // WAIT 1 GPIO 2, and IRQ SET 0.
+    load(&mut chip, &[0x2082, 0xC000]);
     let start = enable(&mut chip, 1);
-    run_to(&mut chip, start + 4);
-    assert_eq!(
-        chip.read(PIO0 + CTRL, Size::Word),
-        Err(unmodelled("PIO0", "a read of a pin whose pad has its input disabled"))
-    );
+    run_to(&mut chip, start + 40);
+    assert_eq!(read(&mut chip, IRQ), 0);
+    chip.write(pad, Size::Word, 0x5A).unwrap();
+    let at = chip.cycles();
+    run_to(&mut chip, at + 10);
+    assert_eq!(read(&mut chip, IRQ), 1);
 }
 
 /// SIDESET_COUNT and SET_COUNT above 5 and OUT_COUNT above 32 fault.
