@@ -108,8 +108,7 @@ impl Reader<'_> {
                 Kind::Resistor { .. }
                 | Kind::Capacitor(_)
                 | Kind::Crystal(_)
-                | Kind::Resonator { .. }
-                | Kind::Transistor(_) => {}
+                | Kind::Resonator { .. } => {}
             }
         }
         Ok(Tree { scope: place.scope.clone(), file, boards, parts })

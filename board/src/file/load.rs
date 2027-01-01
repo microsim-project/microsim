@@ -9,7 +9,6 @@ use microsim_core::sim::Sim;
 use microsim_core::sim::net::{Crystal, Drive, NetId, Rails, SourceId};
 use microsim_core::{FindingKind, Part as Placed};
 use microsim_loader::{LoadError, Segment, elf_parse, ihex_parse};
-use microsim_parts::discrete::ssm3j372r;
 use microsim_parts::passive::resistor::Resistor;
 use microsim_parts::passive::{capacitor, crystal, resistor};
 use microsim_registry::registry::Source as Described;
@@ -17,7 +16,7 @@ use microsim_registry::{PartBuilder, PartError};
 
 use super::join::{Joined, Point};
 use super::tree::{Firmware, Placement, Read, Reader, Tree, in_scope, within};
-use super::{Component, Error, File, Kind, On, Part, Transistor, Value, invalid};
+use super::{Component, Error, File, Kind, On, Part, Value, invalid};
 use crate::ELECTRICAL;
 
 /// Builds a board from its file. Made with [`load`](crate::load).
@@ -196,7 +195,7 @@ impl Board {
     }
 
     /// The part that is the component `reference`. Resistors, capacitors,
-    /// crystals, resonators and transistors are none.
+    /// crystals and resonators are none.
     pub fn part(&self, reference: &str) -> Option<&Placed> {
         self.parts.get(reference)
     }
@@ -362,12 +361,6 @@ impl Build<'_> {
                     let mut sim = self.sim.component_build(name, Some(&value));
                     let pins = Pins { input, output, ground };
                     crystal_add(&mut sim, pins, Crystal::new(*frequency), *capacitors);
-                }
-                Kind::Transistor(Transistor::Ssm3j372r) => {
-                    let [gate, source, drain] = self.ends(&name, ["1", "2", "3"]);
-                    let mut sim = self.sim.component_build(name, Some("SSM3J372R"));
-                    let pins = ssm3j372r::Pins { gate, source, drain };
-                    ssm3j372r::add(&mut sim, pins, &Parameters::new(ssm3j372r::PARAMETERS));
                 }
                 // Its components are placed as those of a board of their own.
                 Kind::Board { .. } => {}

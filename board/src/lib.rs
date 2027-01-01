@@ -622,7 +622,7 @@ impl<'a> Builder<'a> {
             nets.push(net);
         }
         let Model::Described(description, _) = part.model else { return Ok(nets) };
-        let Supply { vcc, gnd, .. } = description.supply;
+        let Some(Supply { vcc, gnd, .. }) = description.supply else { return Ok(nets) };
         let supplies = (description.numbers(vcc).map(|pin| (pin, &self.vcc)))
             .chain(description.numbers(gnd).map(|pin| (pin, &self.gnd)));
         for (pin, supply) in supplies {

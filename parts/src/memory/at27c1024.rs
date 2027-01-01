@@ -167,7 +167,7 @@ const fn column(rows: &'static [Row]) -> Column {
 pub static AT27C1024_45: Description = Description {
     names: &[("AT27C1024-45PU", "40P6")],
     pins: PINS,
-    supply: SUPPLY,
+    supply: Some(SUPPLY),
     outputs: &[&eprom::OUTPUT],
     contents: CONTENTS,
     columns: &[column(&[
@@ -183,7 +183,7 @@ pub static AT27C1024_45: Description = Description {
 pub static AT27C1024_70: Description = Description {
     names: &[("AT27C1024-70PU", "40P6")],
     pins: PINS,
-    supply: SUPPLY,
+    supply: Some(SUPPLY),
     outputs: &[&eprom::OUTPUT],
     contents: CONTENTS,
     columns: &[column(&[

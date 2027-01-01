@@ -182,7 +182,7 @@ pub static CD74HC283: Description = Description {
         "S1", "B1", "A1", "S0", "A0", "B0", "CIN", "GND", "COUT", "S3", "B3", "A3", "S2", "A2",
         "B2", "VCC",
     ],
-    supply: HC,
+    supply: Some(HC),
     outputs: &[&CD74_STANDARD],
     contents: None,
     columns: &[

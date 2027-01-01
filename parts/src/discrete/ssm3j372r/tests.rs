@@ -1,13 +1,15 @@
 //! Tests of the SSM3J372R. They cite Toshiba's datasheet, revision 8.0 of
 //! 2026-10-23.
 
+use microsim_core::chip::Wiring;
 use microsim_core::param::{Param, Parameters};
 use microsim_core::sim::net::{Element, Level, NetId, SourceId};
 use microsim_core::sim::{Sim, Time};
 use microsim_core::units::Resistance;
 use microsim_core::{ComponentFault, Fault, FindingKind};
 
-use super::{PARAMETERS, Pins, add};
+use super::{PARAMETERS, Pins, SSM3J372R, add};
+use crate::blueprint::blueprint;
 
 const fn ns(ns: u64) -> Time {
     Time::from_ns(ns)
@@ -138,4 +140,43 @@ fn a_gate_that_nothing_drives_leaves_the_drain_at_a_level_nobody_knows() {
     add(&mut sim.component_build("Q1", None), pins, &Parameters::new(PARAMETERS));
     sim.run_until(ns(100)).unwrap();
     assert_eq!(sim.nets().level(drain), Level::Unknown);
+}
+
+/// Section 3: 1 is the gate, 2 the source and 3 the drain.
+#[test]
+fn its_pins_are_those_of_its_package() {
+    let pin = |name| SSM3J372R.numbers(name).collect::<Vec<_>>();
+    assert_eq!(["GATE", "SOURCE", "DRAIN"].map(pin), [[1], [2], [3]]);
+}
+
+/// How the SSM3J372R is wired with its gate on GND, its source on VDD and its
+/// drain on a net of its own.
+fn wired(sim: &mut Sim, volts: f64) -> Wiring {
+    let rails = sim.supply_add("VDD", "GND", volts);
+    let pads = [("GATE", rails.gnd), ("SOURCE", rails.vcc), ("DRAIN", sim.net_add("DRAIN"))];
+    Wiring { pads: pads.map(|(pin, net)| (pin.to_owned(), net)).into(), ..Wiring::default() }
+}
+
+/// A transistor is not powered, so a source at 0 V is no finding. It is off
+/// then, as Vth is 0.5 V at least (section 6.1).
+#[test]
+fn a_source_without_power_is_no_finding() {
+    for (volts, level) in [(5.0, Level::High), (0.0, Level::Floating)] {
+        let mut sim = Sim::new();
+        let wiring = wired(&mut sim, volts);
+        let drain = wiring.pads["DRAIN"];
+        blueprint(&SSM3J372R, "SSM3J372R").build("Q1", wiring, &[], &mut sim).unwrap();
+        sim.run_until(ns(100)).unwrap();
+        assert_eq!(sim.nets().level(drain), level, "{volts} V");
+        assert!(sim.findings().is_empty());
+    }
+}
+
+#[test]
+fn a_supply_pin_is_refused() {
+    let mut sim = Sim::new();
+    let mut wiring = wired(&mut sim, 5.0);
+    wiring.supplies.insert("2".to_owned(), wiring.pads["SOURCE"]);
+    let built = blueprint(&SSM3J372R, "SSM3J372R").build("Q1", wiring, &[], &mut sim);
+    assert_eq!(built.unwrap_err().to_string(), "cannot build Q1: it has no supply pin 2");
 }

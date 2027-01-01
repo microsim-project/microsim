@@ -418,7 +418,7 @@ pub static SN74LS173A: Description = Description {
         "M", "N", "1Q", "2Q", "3Q", "4Q", "CLK", "GND", "G1", "G2", "4D", "3D", "2D", "1D", "CLR",
         "VCC",
     ],
-    supply: LS,
+    supply: Some(LS),
     outputs: &[&LS_BUS],
     contents: None,
     columns: &[Column {

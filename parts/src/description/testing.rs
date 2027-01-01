@@ -43,7 +43,7 @@ impl Bench {
     /// its highest, with the longest times and `contents`. The drivers drive
     /// nothing yet.
     pub fn new(description: &'static Description, contents: Option<&[u8]>) -> Bench {
-        let range = description.supply.range;
+        let range = description.supply.expect("a part with a supply").range;
         let volts = range.typical.or(range.maximum).expect("a supply").as_volts();
         Bench::at(description, volts, contents)
     }

@@ -88,7 +88,7 @@ pub static SN74LS04: Description = Description {
         ("SN74LS04NS", "NS14"),
     ],
     pins: &["1A", "1Y", "2A", "2Y", "3A", "3Y", "GND", "4Y", "4A", "5Y", "5A", "6Y", "6A", "VCC"],
-    supply: LS,
+    supply: Some(LS),
     outputs: &[&OUTPUT],
     contents: None,
     columns: &[Column { from: Voltage::from_mv(4750), parameters: TABLE, add: ADD }],

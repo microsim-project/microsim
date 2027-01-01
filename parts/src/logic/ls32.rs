@@ -78,7 +78,7 @@ const ADD: Add = |sim, pin, parameters, _| {
 pub static SN74LS32: Description = Description {
     names: &[("SN74LS32D", "D14"), ("SN74LS32N", "N14")],
     pins: &["1A", "1B", "1Y", "2A", "2B", "2Y", "GND", "3Y", "3A", "3B", "4Y", "4A", "4B", "VCC"],
-    supply: LS,
+    supply: Some(LS),
     outputs: &[&LS_STANDARD],
     contents: None,
     columns: &[Column { from: Voltage::from_mv(4750), parameters: TABLE, add: ADD }],

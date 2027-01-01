@@ -80,7 +80,7 @@ pub static SN74HC10: Description = Description {
         ("SN74HC10PW", "PW14"),
     ],
     pins: &["1A", "1B", "2A", "2B", "2C", "2Y", "GND", "3Y", "3A", "3B", "3C", "1Y", "1C", "VCC"],
-    supply: HC,
+    supply: Some(HC),
     outputs: &[&HC_STANDARD],
     contents: None,
     columns: &[

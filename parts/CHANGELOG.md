@@ -10,6 +10,7 @@ What changes for users of `microsim-parts`.
 - Breaking: the W25Q16JV's `add` and `add_with_unique_id` return a `Flash`,
   which reads the memory without the bus. `Timing` has `cycles`, for how long a
   write takes, and `Requirements` has `write_deselect`.
+- Breaking: the `supply` of a `Description` is optional, as a transistor has none.
 - The W25Q16JV programs and erases its memory, its status registers and its
   security registers, with their times and what protects them, reads on two and
   four data lines, wraps bursts, powers down and resets. Read SFDP Register and

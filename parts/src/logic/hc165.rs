@@ -470,7 +470,7 @@ pub static SN74HC165: Description = Description {
         "SH/LD", "CLK", "E", "F", "G", "H", "QH_BAR", "GND", "QH", "SER", "A", "B", "C", "D",
         "CLK INH", "VCC",
     ],
-    supply: HC,
+    supply: Some(HC),
     outputs: &[&HC_STANDARD],
     contents: None,
     columns: &[

@@ -200,7 +200,7 @@ pub static CD74HCT151: Description = Description {
     pins: &[
         "D3", "D2", "D1", "D0", "Y", "W", "G", "GND", "C", "B", "A", "D7", "D6", "D5", "D4", "VCC",
     ],
-    supply: HCT,
+    supply: Some(HCT),
     outputs: &[&CD74_STANDARD],
     contents: None,
     columns: &[Column { from: Voltage::from_mv(4500), parameters: CD74_4V5, add: ADD }],

@@ -177,7 +177,7 @@ pub static M27C322_80: Description = Description {
         ("M27C322-80S6", "SDIP42"),
     ],
     pins: PINS,
-    supply: SUPPLY,
+    supply: Some(SUPPLY),
     outputs: &[&eprom::OUTPUT],
     contents: CONTENTS,
     columns: &[column(&[
@@ -203,7 +203,7 @@ pub static M27C322_100: Description = Description {
         ("M27C322-100S6", "SDIP42"),
     ],
     pins: PINS,
-    supply: SUPPLY,
+    supply: Some(SUPPLY),
     outputs: &[&eprom::OUTPUT],
     contents: CONTENTS,
     columns: &[column(&[

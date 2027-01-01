@@ -66,7 +66,7 @@ pub(super) fn pinout(pin: &dyn Fn(&str) -> NetId) -> Pins {
 pub static W956D8MBYA: Description = Description {
     names: &[("W956D8MBYA5I", "TFBGA24")],
     pins: PINS,
-    supply: supply(1_700, 2_000),
+    supply: Some(supply(1_700, 2_000)),
     outputs: &[&OUTPUT_1V8],
     contents: None,
     columns: &[Column {
@@ -83,7 +83,7 @@ pub static W956D8MBYA: Description = Description {
 pub static W956A8MBYA: Description = Description {
     names: &[("W956A8MBYA5I", "TFBGA24")],
     pins: PINS,
-    supply: supply(2_700, 3_600),
+    supply: Some(supply(2_700, 3_600)),
     outputs: &[&OUTPUT_3V],
     contents: None,
     columns: &[Column {

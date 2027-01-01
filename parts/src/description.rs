@@ -6,8 +6,8 @@ use std::collections::BTreeMap;
 
 use microsim_core::ComponentFault;
 use microsim_core::chip::{
-    BuildError, NoSuchPad, Supplied, Supply as Kind, SupplyPin, Wiring, backed_up_watch, power,
-    supplies_watch,
+    BuildError, NoSuchPad, Power, Supplied, Supply as Kind, SupplyPin, Wiring, backed_up_watch,
+    power, supplies_watch,
 };
 use microsim_core::param::{Limits, Parameters, Row, Table};
 use microsim_core::part::{Handle, Item, Part, SetupError};
@@ -29,7 +29,10 @@ pub struct Description {
     /// pin, gets the letter Q. A pin without a connection inside is
     /// [`UNCONNECTED`].
     pub pins: &'static [&'static str],
-    pub supply: Supply,
+    /// How it is supplied. A part without a supply, such as a transistor, has
+    /// none, and then a single column. Its model sets the rails that it drives
+    /// to.
+    pub supply: Option<Supply>,
     /// The kinds of output it has. Its model drives through the same.
     pub outputs: &'static [&'static Output],
     /// What it holds before the board has power for the first time, if it is a
@@ -48,7 +51,7 @@ pub struct Column {
     /// or the part's lowest if the datasheet has a single timing. It is used up
     /// to that of the next column:
     /// a higher supply only makes a part faster, so the model is at worst
-    /// slower than the part.
+    /// slower than the part. It is zero for a part without a supply.
     pub from: Voltage,
     pub parameters: Table,
     /// Adds the model with this timing. Everything it starts has to stop
@@ -126,10 +129,8 @@ impl Description {
 
     /// Whether `name` is of a pin that is connected, and is no supply.
     fn is_signal(&self, name: &str) -> bool {
-        let Supply { vcc, gnd, io, backup, .. } = self.supply;
-        let others = [vcc, gnd, UNCONNECTED];
-        let is_second = io.iter().chain(&backup).any(|second| second.name == name);
-        self.pins.contains(&name) && !others.contains(&name) && !is_second
+        let is_supply = self.supply.is_some_and(|supply| supply.names().any(|pin| pin == name));
+        self.pins.contains(&name) && name != UNCONNECTED && !is_supply
     }
 
     /// Its pins that are connected, and are no supply, by name.
@@ -153,7 +154,7 @@ impl Description {
 
     /// Its supply pins, as a chip has them.
     fn supply_pins(&self) -> Vec<SupplyPin> {
-        let Supply { vcc, gnd, range, io, backup } = self.supply;
+        let Some(Supply { vcc, gnd, range, io, backup }) = self.supply else { return Vec::new() };
         let pin = |name: &str, kind, range| {
             let name = name.to_owned();
             move |number: u8| SupplyPin {
@@ -176,6 +177,24 @@ impl Description {
         positive.chain(ground).chain(seconds).collect()
     }
 
+    /// What supplies a part wired as `wiring` says, unless it has no supply.
+    fn power(
+        &self,
+        reference: &str,
+        wiring: &Wiring,
+    ) -> Result<Option<(Supply, Power)>, BuildError> {
+        let Some(supply) = self.supply else {
+            return match wiring.supplies.keys().next() {
+                Some(pin) => {
+                    let why = format!("it has no supply pin {pin}");
+                    Err(BuildError::Power { reference: reference.to_owned(), why })
+                }
+                None => Ok(None),
+            };
+        };
+        Ok(Some((supply, power(reference, &self.supply_pins(), wiring)?)))
+    }
+
     /// The column for a part wired as `wiring` says, by the supply it has now.
     ///
     /// That is the last one whose voltage the supply reaches. A part whose
@@ -188,9 +207,13 @@ impl Description {
         wiring: &Wiring,
         sim: &Sim,
     ) -> Result<&'static Column, BuildError> {
-        let Rails { vcc, gnd } = power(reference, &self.supply_pins(), wiring)?.rails;
+        let Some((supply, Power { rails: Rails { vcc, gnd }, .. })) =
+            self.power(reference, wiring)?
+        else {
+            return Ok(&self.columns[0]);
+        };
         let reaches = |volts: Voltage| sim.nets().crossing(vcc, gnd, volts) == Level::High;
-        let typical = self.supply.range.typical;
+        let typical = supply.range.typical;
         let on = reaches(ON);
         let in_use = |column: &&Column| match (on, typical) {
             (true, _) => reaches(column.from),
@@ -218,7 +241,8 @@ impl Description {
     ///
     /// While the simulation runs, the supply is checked as a chip's is: see
     /// [`supplies_watch`]. Without power, the part does nothing and forgets
-    /// what it held: see [`Builder::power_from`].
+    /// what it held: see [`Builder::power_from`]. None of that is done for a
+    /// part without a supply.
     pub fn place(
         &self,
         sim: &mut Sim,
@@ -236,7 +260,7 @@ impl Description {
         assert_eq!(parameters.rows(), self.parameters(column), "{reference} has another column's");
         let refused = |why| BuildError::Config { chip: name.to_owned(), why };
         let contents = self.contents(contents).map_err(refused)?;
-        let power = power(reference, &self.supply_pins(), wiring)?;
+        let power = self.power(reference, wiring)?;
         let pins: BTreeMap<String, NetId> = self
             .signals()
             .map(|pin| {
@@ -244,16 +268,43 @@ impl Description {
                 (pin.to_owned(), net.unwrap_or_else(|| sim.net_add(format!("{reference} {pin}"))))
             })
             .collect();
-        let Rails { vcc, gnd } = power.rails;
-        let supply = |name: &str| {
-            let number = self.numbers(name).next()?;
-            power.pins.get(&number.to_string()).copied()
-        };
-        let io = self.supply.io.and_then(|io| supply(io.name)).unwrap_or(vcc);
         let component = sim.component_add(reference, Some(name));
-        let mut part = sim.build(component).choosing(parameters).on(Rails { vcc: io, gnd });
-        if let Some(Second { name, range }) = self.supply.backup {
-            let net = supply(name).unwrap_or(gnd);
+        let mut part = sim.build(component).choosing(parameters);
+        let supplies = match power {
+            Some((supply, power)) => self.supply_connect(supply, power, column.from, &mut part),
+            None => BTreeMap::new(),
+        };
+        let net = |pin: &str| match pins.get(pin).or_else(|| supplies.get(pin)) {
+            Some(&net) => net,
+            None => panic!("the {name} has no pin {pin}"),
+        };
+        let handle = (column.add)(&mut part, &net, parameters, &contents);
+        Ok(Part::new(component, name, pins, None).with_handle(handle))
+    }
+
+    /// Supply `part` with `power`, and check that while the simulation runs.
+    /// `from` is the voltage of its column. Returns the nets of its supplies,
+    /// by name.
+    fn supply_connect(
+        &self,
+        supply: Supply,
+        power: Power,
+        from: Voltage,
+        part: &mut Builder,
+    ) -> BTreeMap<&'static str, NetId> {
+        let Rails { vcc, gnd } = power.rails;
+        // A supply that is on no net is a backup that the part does without.
+        let net = |name| {
+            let number = self.numbers(name).next();
+            let net = number.and_then(|number| power.pins.get(&number.to_string()));
+            (name, net.copied().unwrap_or(gnd))
+        };
+        let nets: BTreeMap<_, _> = supply.names().map(net).collect();
+        let io = supply.io.map_or(vcc, |io| nets[io.name]);
+        let component = part.component();
+        part.rails_set(component, Rails { vcc: io, gnd });
+        if let Some(Second { name, range }) = supply.backup {
+            let net = nets[name];
             let backup = Supplied {
                 name: name.to_owned(),
                 net,
@@ -263,16 +314,13 @@ impl Description {
                 backup: true,
             };
             part.power_from_any(&[vcc, net], gnd);
-            backed_up_watch(&mut part, power.supplies, backup, gnd);
+            backed_up_watch(part, power.supplies, backup, gnd);
         } else {
             part.power_from(vcc, gnd);
-            supplies_watch(&mut part, power.supplies, gnd);
+            supplies_watch(part, power.supplies, gnd);
         }
-        self.supply.timing_watch(column.from, &mut part, power.rails);
-        // A supply that is on no net is a backup that the part does without.
-        let net = |pin: &str| pins.get(pin).copied().or_else(|| supply(pin)).unwrap_or(gnd);
-        let handle = (column.add)(&mut part, &net, parameters, &contents);
-        Ok(Part::new(component, name, pins, None).with_handle(handle))
+        supply.timing_watch(from, part, power.rails);
+        nets
     }
 
     /// What the part holds when it is given `contents`, or is new.
@@ -309,6 +357,12 @@ impl Supply {
     pub const fn vcc_to_gnd_between(minimum: i64, maximum: i64) -> Supply {
         let supply = Supply::vcc_to_gnd(minimum, minimum, maximum);
         Supply { range: Limits { typical: None, ..supply.range }, ..supply }
+    }
+
+    /// The names of its pins.
+    fn names(self) -> impl Iterator<Item = &'static str> {
+        let seconds = self.io.into_iter().chain(self.backup).map(|second| second.name);
+        [self.vcc, self.gnd].into_iter().chain(seconds)
     }
 
     /// Stop the run when the supply is within its range, but below `from`, the

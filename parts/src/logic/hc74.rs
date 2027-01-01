@@ -333,7 +333,7 @@ pub static SN74HC74: Description = Description {
         "1CLR", "1D", "1CLK", "1PRE", "1Q", "1Q_BAR", "GND", "2Q_BAR", "2Q", "2PRE", "2CLK", "2D",
         "2CLR", "VCC",
     ],
-    supply: HC,
+    supply: Some(HC),
     outputs: &[&HC_STANDARD],
     contents: None,
     columns: &[

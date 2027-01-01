@@ -93,10 +93,10 @@ fn place(
 pub static MX25LM51245G_XD: Description = Description {
     names: &[("MX25LM51245GXDI00", "XD")],
     pins: BALLS,
-    supply: Supply {
+    supply: Some(Supply {
         io: Some(Second { name: "VCCQ", range: SUPPLY.range }),
         ..Supply::vcc_to_gnd_between(2_700, 3_600)
-    },
+    }),
     outputs: &[&OUTPUT],
     contents: CONTENTS,
     columns: &[Column {
@@ -110,7 +110,7 @@ pub static MX25LM51245G_XD: Description = Description {
 pub static MX25LM51245G_M: Description = Description {
     names: &[("MX25LM51245GMI00", "M")],
     pins: PINS,
-    supply: SUPPLY,
+    supply: Some(SUPPLY),
     outputs: &[&OUTPUT],
     contents: CONTENTS,
     columns: &[Column {

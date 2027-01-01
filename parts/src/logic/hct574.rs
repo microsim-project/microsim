@@ -304,7 +304,7 @@ pub static CD74HCT574: Description = Description {
         "OE", "D0", "D1", "D2", "D3", "D4", "D5", "D6", "D7", "GND", "CP", "Q7", "Q6", "Q5", "Q4",
         "Q3", "Q2", "Q1", "Q0", "VCC",
     ],
-    supply: HCT,
+    supply: Some(HCT),
     outputs: &[&OUTPUT],
     contents: None,
     columns: &[Column {

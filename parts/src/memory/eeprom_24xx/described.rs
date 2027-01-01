@@ -77,7 +77,7 @@ macro_rules! eeprom {
         pub static $part: Description = Description {
             names: names!($device, $($grade)+, $($package)+),
             pins: PINS,
-            supply: Supply { gnd: "VSS", ..Supply::vcc_to_gnd_between($minimum, 5_500) },
+            supply: Some(Supply { gnd: "VSS", ..Supply::vcc_to_gnd_between($minimum, 5_500) }),
             outputs: &[Size::$size.output()],
             contents: Some(contents(Size::$size)),
             columns: &[$(Column {

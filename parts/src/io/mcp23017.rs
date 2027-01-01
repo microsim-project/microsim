@@ -288,7 +288,7 @@ macro_rules! parameters {
 pub static MCP23017: Description = Description {
     names: &[("MCP23017-E/SO", "SO"), ("MCP23017-E/SP", "SP"), ("MCP23017-E/SS", "SS")],
     pins: mcp23x17::pins!("NC" "SCL" "SDA" "NC"),
-    supply: mcp23x17::SUPPLY,
+    supply: Some(mcp23x17::SUPPLY),
     outputs: &[&mcp23x17::GPIO, &mcp23x17::INT, &SDA],
     contents: None,
     columns: &[

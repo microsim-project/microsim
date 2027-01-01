@@ -38,7 +38,8 @@
 //! A [`Description`](description::Description) has what a board needs to know
 //! of a part: its names, its pins, its supply, its parameters and whether it
 //! has contents. It places the part with its supplies checked. The parts of
-//! [`DESCRIBED`] have one, which are all but the passive and the discrete ones.
+//! [`DESCRIBED`] have one, which are all but the passive ones, the oscillator
+//! and the SD card.
 //!
 //! Parts on a bus share its protocol, which is in `microsim-proto`:
 //! [`i2c`](microsim_proto::i2c) for I²C, [`i2s`](microsim_proto::i2s) for I²S,
@@ -86,6 +87,8 @@ pub static DESCRIBED: &[&description::Description] = &[
     &audio::mp34dt05a::MP34DT05A,
     #[cfg(feature = "audio")]
     &audio::pcm5102a::PCM5102A,
+    #[cfg(feature = "discrete")]
+    &discrete::ssm3j372r::SSM3J372R,
     #[cfg(feature = "io")]
     &io::fm6047::FM6047,
     #[cfg(feature = "io")]

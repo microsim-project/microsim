@@ -129,7 +129,7 @@ pub static SN74HC138: Description = Description {
         "A", "B", "C", "G2A", "G2B", "G1", "Y7", "GND", "Y6", "Y5", "Y4", "Y3", "Y2", "Y1", "Y0",
         "VCC",
     ],
-    supply: HC,
+    supply: Some(HC),
     outputs: &[&HC_STANDARD],
     contents: None,
     columns: &[

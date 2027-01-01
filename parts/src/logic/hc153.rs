@@ -176,7 +176,7 @@ pub static SN74HC153: Description = Description {
         "1G", "B", "1C3", "1C2", "1C1", "1C0", "1Y", "GND", "2Y", "2C0", "2C1", "2C2", "2C3", "A",
         "2G", "VCC",
     ],
-    supply: HC,
+    supply: Some(HC),
     outputs: &[&HC_BUS],
     contents: None,
     columns: &[

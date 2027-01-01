@@ -341,7 +341,7 @@ pub static CD74HCT161: Description = Description {
         "MR", "CP", "P0", "P1", "P2", "P3", "PE", "GND", "SPE", "TE", "Q3", "Q2", "Q1", "Q0", "TC",
         "VCC",
     ],
-    supply: HCT,
+    supply: Some(HCT),
     outputs: &[&CD74_STANDARD],
     contents: None,
     columns: &[Column {

@@ -255,7 +255,7 @@ pub static SN74LS273: Description = Description {
         "CLR", "1Q", "1D", "2D", "2Q", "3Q", "3D", "4D", "4Q", "GND", "CLK", "5Q", "5D", "6D",
         "6Q", "7Q", "7D", "8D", "8Q", "VCC",
     ],
-    supply: LS,
+    supply: Some(LS),
     outputs: &[&LS_STANDARD],
     contents: None,
     columns: &[Column {

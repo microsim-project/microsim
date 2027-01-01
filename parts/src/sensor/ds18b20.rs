@@ -366,7 +366,7 @@ macro_rules! ds18b20 {
         pub static $part: Description = Description {
             names: &[($code, $package), (concat!($code, "+"), $package)],
             pins: $pins,
-            supply: Supply { vcc: "VDD", ..Supply::vcc_to_gnd_between(3_000, 5_500) },
+            supply: Some(Supply { vcc: "VDD", ..Supply::vcc_to_gnd_between(3_000, 5_500) }),
             outputs: &[&OUTPUT],
             contents: Some(Contents { bytes: Setup::BYTES, new: None }),
             columns: &[Column {

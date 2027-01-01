@@ -56,7 +56,7 @@ pub static P25Q16H: Description = Description {
     ],
     // Section 3.1. IO0 to IO3 are SI, SO, WP and HOLD.
     pins: &["CS", "SO", "WP", "GND", "SI", "SCLK", "HOLD", "VCC"],
-    supply: Supply::vcc_to_gnd_between(2_300, 3_600),
+    supply: Some(Supply::vcc_to_gnd_between(2_300, 3_600)),
     outputs: &[&OUTPUT],
     // "Initial Delivery State", section 5.5: "all bits are set to 1".
     contents: Some(Contents { bytes: SIZE, new: Some(0xFF) }),

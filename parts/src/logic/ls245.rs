@@ -164,7 +164,7 @@ pub static SN74LS245: Description = Description {
         "DIR", "A1", "A2", "A3", "A4", "A5", "A6", "A7", "A8", "GND", "B8", "B7", "B6", "B5", "B4",
         "B3", "B2", "B1", "OE", "VCC",
     ],
-    supply: LS,
+    supply: Some(LS),
     outputs: &[&OUTPUT],
     contents: None,
     columns: &[Column { from: Voltage::from_mv(4750), parameters: TABLE, add: ADD }],

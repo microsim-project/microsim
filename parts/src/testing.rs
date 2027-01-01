@@ -343,9 +343,10 @@ pub fn pin_number(net: NetId) -> u8 {
     u8::try_from(net.index() + 1).expect("a package has at most 255 pins")
 }
 
-/// The VCC pins and the GND pins of the part that `description` describes.
+/// The VCC pins and the GND pins of the part that `description` describes. A
+/// part without a supply has none.
 pub fn supply_pins(description: &Description) -> [Vec<u8>; 2] {
-    let Supply { vcc, gnd, .. } = description.supply;
+    let Some(Supply { vcc, gnd, .. }) = description.supply else { return Default::default() };
     [vcc, gnd].map(|name| description.numbers(name).collect())
 }
 

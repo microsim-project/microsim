@@ -78,7 +78,7 @@ fn place(
 pub static APS6408L_3OBM: Description = Description {
     names: &[("APS6408L-3OBM-BA", "BA")],
     pins: PINS,
-    supply: SUPPLY,
+    supply: Some(SUPPLY),
     outputs: &[&OUTPUT],
     contents: None,
     columns: &[Column {
@@ -92,7 +92,7 @@ pub static APS6408L_3OBM: Description = Description {
 pub static APS6408L_3OBMX: Description = Description {
     names: &[("APS6408L-3OBMX-BA", "BA")],
     pins: PINS,
-    supply: SUPPLY,
+    supply: Some(SUPPLY),
     outputs: &[&OUTPUT],
     contents: None,
     columns: &[Column {

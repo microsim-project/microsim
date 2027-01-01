@@ -285,9 +285,10 @@ fn the_pull_up_of_an_sn74ls593_is_25_kilohms() {
 }
 
 #[test]
-fn every_part_that_is_described_has_outputs() {
+fn every_part_with_a_supply_has_outputs() {
     // The outputs of a DAC have a voltage, and no VOL and VOH.
-    for part in DESCRIBED.iter().filter(|part| part.names[0].0 != "PCM5102A") {
+    let supplied = DESCRIBED.iter().filter(|part| part.supply.is_some());
+    for part in supplied.filter(|part| part.names[0].0 != "PCM5102A") {
         assert!(!part.outputs.is_empty(), "{}", part.names[0].0);
         assert!(part.outputs.iter().all(|output| !output.voltages.is_empty()));
     }

@@ -7,6 +7,7 @@ use microsim_core::param::{Param, Parameters};
 use microsim_core::part::Part;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Rails, SourceId};
 use microsim_core::sim::{Sim, Time};
+use microsim_core::units::Voltage;
 use microsim_core::{ComponentFault, Fault, FindingKind};
 
 use super::{Column, Contents, Description};
@@ -187,7 +188,12 @@ fn a_supply_that_falls_below_that_of_the_timing_stops_the_run() {
 fn every_description_has_columns_in_its_supply_range_with_the_same_parameters() {
     for description in crate::DESCRIBED {
         let (name, columns) = (description.names[0].0, description.columns);
-        let range = description.supply.range;
+        let Some(supply) = description.supply else {
+            assert_eq!(columns.len(), 1, "{name}");
+            assert_eq!(columns[0].from, Voltage::from_uv(0), "{name}");
+            continue;
+        };
+        let range = supply.range;
         assert!(Some(columns[0].from) >= range.minimum, "{name}");
         assert!(range.maximum >= columns.last().map(|column| column.from), "{name}");
         assert!(columns.is_sorted_by(|one, next| one.from < next.from), "{name}");
@@ -267,12 +273,12 @@ fn a_part_is_refused_a_pin_it_does_not_have_and_a_supply_it_does_not_get() {
     );
 }
 
-/// Each part of [`DESCRIBED`](crate::DESCRIBED), at each voltage it has a
+/// Each part of [`DESCRIBED`](crate::DESCRIBED) with a supply, at each voltage it has a
 /// column for, drives its outputs, unless it is a memory on a bus. Without its
 /// power, it drives nothing, and a supply that it makes is at 0 V.
 #[test]
 fn every_description_places_a_part_that_stops_without_power() {
-    for description in crate::DESCRIBED {
+    for description in crate::DESCRIBED.iter().filter(|part| part.supply.is_some()) {
         for column in description.columns {
             let name = description.names[0].0;
             let mut sim = Sim::new();

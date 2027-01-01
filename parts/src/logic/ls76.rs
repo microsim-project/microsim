@@ -221,7 +221,7 @@ pub static SN74LS76A: Description = Description {
         "1CLK", "1PRE", "1CLR", "1J", "VCC", "2CLK", "2PRE", "2CLR", "2J", "2Q_BAR", "2Q", "2K",
         "GND", "1Q_BAR", "1Q", "1K",
     ],
-    supply: LS,
+    supply: Some(LS),
     outputs: &[&LS_STANDARD],
     contents: None,
     columns: &[Column {

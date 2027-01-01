@@ -474,6 +474,7 @@ fn the_standard_catalogue_has_each_part_with_a_package() {
             "74LS86",
             "AS6C62256",
             "CD4017B",
+            "SSM3J372R",
         ]
     );
 }
@@ -540,11 +541,7 @@ fn an_ssm3j372r_from_the_catalogue_switches_its_drain_to_its_source() {
         &[("Q1", "SSM3J372R")],
         &[("VCC", &[("Q1", 2)]), ("GND", &[("Q1", 1)]), ("/OUT", &[("Q1", 3)])],
     );
-    let mut catalogue = Catalogue::new();
-    catalogue.insert("SSM3J372R", catalogue::ssm3j372r());
-    let mut sim = Sim::new();
-    let board =
-        Builder::new(&netlist, &catalogue, "VCC", "GND").volts(5.0).build(&mut sim).unwrap();
+    let (sim, board) = build(&netlist).unwrap();
     assert_eq!(settled(sim, board.net("/OUT").unwrap()), Level::High);
 }
 
@@ -813,13 +810,13 @@ fn a_third_gnd_pin_off_gnd_is_an_error() {
     static PART: Description = Description {
         names: &[],
         pins: &["VCC", "GND", "GND", "GND"],
-        supply: Supply {
+        supply: Some(Supply {
             vcc: "VCC",
             gnd: "GND",
             range: Limits { minimum: None, typical: None, maximum: None },
             io: None,
             backup: None,
-        },
+        }),
         outputs: &[],
         contents: None,
         columns: &[],

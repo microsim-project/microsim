@@ -79,7 +79,7 @@ pub static SN74HCT04: Description = Description {
         ("SN74HCT04PW", "PW14"),
     ],
     pins: &["1A", "1Y", "2A", "2Y", "3A", "3Y", "GND", "4Y", "4A", "5Y", "5A", "6Y", "6A", "VCC"],
-    supply: HCT,
+    supply: Some(HCT),
     outputs: &[&HC_STANDARD],
     contents: None,
     columns: &[Column { from: Voltage::from_mv(4500), parameters: SN74_4V5, add: ADD }],

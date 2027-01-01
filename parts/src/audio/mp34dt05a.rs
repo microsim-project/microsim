@@ -126,7 +126,7 @@ impl Mp34dt05a {
 pub static MP34DT05A: Description = Description {
     names: &[("MP34DT05-A", "HCLGA-4"), ("MP34DT05TR-A", "HCLGA-4")],
     pins: &["VDD", "LR", "CLK", "DOUT", "GND"],
-    supply: Supply { vcc: "VDD", ..Supply::vcc_to_gnd(1_600, 1_800, 3_600) },
+    supply: Some(Supply { vcc: "VDD", ..Supply::vcc_to_gnd(1_600, 1_800, 3_600) }),
     outputs: &[&OUTPUT],
     contents: None,
     columns: &[Column {

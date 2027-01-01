@@ -511,7 +511,7 @@ pub static F189: Description = Description {
         "A0", "CS", "WE", "D0", "O0", "D1", "O1", "GND", "O2", "D2", "O3", "D3", "A3", "A2", "A1",
         "VCC",
     ],
-    supply: Supply::vcc_to_gnd(4_500, 5_000, 5_500),
+    supply: Some(Supply::vcc_to_gnd(4_500, 5_000, 5_500)),
     outputs: &[&OUTPUT],
     contents: None,
     columns: &[Column {

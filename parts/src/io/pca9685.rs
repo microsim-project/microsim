@@ -1104,7 +1104,7 @@ pub static PCA9685: Description = Description {
         "LED7", "VSS", "LED8", "LED9", "LED10", "LED11", "LED12", "LED13", "LED14", "LED15", "OE",
         "A5", "EXTCLK", "SCL", "SDA", "VDD",
     ],
-    supply: Supply { vcc: "VDD", gnd: "VSS", ..Supply::vcc_to_gnd_between(2_300, 5_500) },
+    supply: Some(Supply { vcc: "VDD", gnd: "VSS", ..Supply::vcc_to_gnd_between(2_300, 5_500) }),
     outputs: &[&LED_OUTPUT, &SDA],
     contents: None,
     columns: &[Column {

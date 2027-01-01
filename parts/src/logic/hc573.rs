@@ -287,7 +287,7 @@ pub static SN74HC573A: Description = Description {
         "OE", "1D", "2D", "3D", "4D", "5D", "6D", "7D", "8D", "GND", "LE", "8Q", "7Q", "6Q", "5Q",
         "4Q", "3Q", "2Q", "1Q", "VCC",
     ],
-    supply: HC,
+    supply: Some(HC),
     outputs: &[&HC_BUS],
     contents: None,
     columns: &[

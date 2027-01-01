@@ -199,7 +199,7 @@ pub static FM6047: Description = Description {
         "OUT8", "OUT9", "OUT10", "OUT11", "OUT12", "OUT13", "OUT14", "OUT15", "OE", "SDO", "REXT",
         "VDD",
     ],
-    supply: Supply { vcc: "VDD", ..Supply::vcc_to_gnd(3_300, 5_000, 5_500) },
+    supply: Some(Supply { vcc: "VDD", ..Supply::vcc_to_gnd(3_300, 5_000, 5_500) }),
     outputs: &[&SINK, &SERIAL],
     contents: None,
     columns: &[Column {

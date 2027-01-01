@@ -156,7 +156,7 @@ pub static SN74HC540: Description = Description {
         "OE1", "A1", "A2", "A3", "A4", "A5", "A6", "A7", "A8", "GND", "Y8", "Y7", "Y6", "Y5", "Y4",
         "Y3", "Y2", "Y1", "OE2", "VCC",
     ],
-    supply: HC,
+    supply: Some(HC),
     outputs: &[&HC_BUS],
     contents: None,
     columns: &[

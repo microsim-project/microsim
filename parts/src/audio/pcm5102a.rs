@@ -143,12 +143,12 @@ pub static PCM5102A: Description = Description {
         "CPVDD", "CAPP", "CPGND", "CAPM", "VNEG", "OUTL", "OUTR", "AVDD", "AGND", "DEMP", "FLT",
         "SCK", "BCK", "DIN", "LRCK", "FMT", "XSMT", "LDOO", "DGND", "DVDD",
     ],
-    supply: Supply {
+    supply: Some(Supply {
         vcc: "AVDD",
         gnd: "AGND",
         io: Some(Second { name: "DVDD", range: Supply::vcc_to_gnd(3_100, 3_300, 3_460).range }),
         ..Supply::vcc_to_gnd(3_000, 3_300, 3_460)
-    },
+    }),
     outputs: &[],
     contents: None,
     columns: &[Column {

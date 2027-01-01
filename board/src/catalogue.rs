@@ -13,8 +13,7 @@
 //! not part numbers: [`resistor()`], [`capacitor()`] and [`crystal()`] make
 //! one, to insert under the value the netlist gives it, such as `10K`, `100nF`
 //! or `16MHz`. Resistors can also be read from the netlist: see
-//! [`Catalogue::resistors_read`]. [`ssm3j372r()`] makes a transistor, which has
-//! no supply pins to check.
+//! [`Catalogue::resistors_read`].
 
 use microsim_core::sim::net::Crystal;
 use microsim_core::units::Capacitance;
@@ -79,6 +78,7 @@ pub fn standard() -> Catalogue {
     catalogue.insert("CD4017B", Part::described(&cd4017::CD4017B));
     catalogue.insert("74F189", Part::described(&f189::F189));
     catalogue.insert("AS6C62256", Part::described(&as6c62256::AS6C62256_55));
+    catalogue.insert("SSM3J372R", Part::described(&ssm3j372r::SSM3J372R));
     catalogue
 }
 
@@ -105,14 +105,4 @@ pub fn capacitor(capacitance: Capacitance) -> Part {
 /// [`mod@crystal`] for what of it is modelled.
 pub fn crystal(crystal: Crystal) -> Part {
     Part::new(2, move |sim, pin| crystal::add(sim, [pin(1), pin(2)], crystal))
-}
-
-/// The P-channel MOSFET SSM3J372R, to place on a board. Its gate is on the pin
-/// 1, its source on 2 and its drain on 3. See [`mod@ssm3j372r`] for what of it
-/// is modelled.
-pub fn ssm3j372r() -> Part {
-    Part::with_parameters(3, ssm3j372r::PARAMETERS, |sim, pin, parameters| {
-        let pins = ssm3j372r::Pins { gate: pin(1), source: pin(2), drain: pin(3) };
-        ssm3j372r::add(sim, pins, parameters);
-    })
 }

@@ -509,7 +509,7 @@ const PARAMETERS: Table = Table {
 pub static PCF8574: Description = Description {
     names: &[("PCF8574P", "SOT38-4"), ("PCF8574T/3", "SOT162-1")],
     pins: PINS,
-    supply: SUPPLY,
+    supply: Some(SUPPLY),
     outputs: &[&PORT, &SDA, &INT],
     contents: None,
     columns: &[Column {
@@ -526,7 +526,7 @@ pub static PCF8574: Description = Description {
 pub static PCF8574A: Description = Description {
     names: &[("PCF8574AP", "SOT38-4"), ("PCF8574AT/3", "SOT162-1")],
     pins: PINS,
-    supply: SUPPLY,
+    supply: Some(SUPPLY),
     outputs: &[&PORT, &SDA, &INT],
     contents: None,
     columns: &[Column {

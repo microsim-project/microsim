@@ -441,50 +441,50 @@ G1 = "GND"
 G2 = "LA_CTRL_3"
 
 # The transistors that connect the anodes of a row to VLED while its output of the
-# decoder is low. The gate is on the pin 1, the source on 2 and the drain on 3.
+# decoder is low.
 [component.Q1]
-transistor = "SSM3J372R"
-pin = { 1 = "U11.Y0", 2 = "VLED", 3 = "LA00" }
+part = "SSM3J372R"
+pin = { GATE = "U11.Y0", SOURCE = "VLED", DRAIN = "LA00" }
 
 [component.Q2]
-transistor = "SSM3J372R"
-pin = { 1 = "U11.Y1", 2 = "VLED", 3 = "LA01" }
+part = "SSM3J372R"
+pin = { GATE = "U11.Y1", SOURCE = "VLED", DRAIN = "LA01" }
 
 [component.Q3]
-transistor = "SSM3J372R"
-pin = { 1 = "U11.Y2", 2 = "VLED", 3 = "LA02" }
+part = "SSM3J372R"
+pin = { GATE = "U11.Y2", SOURCE = "VLED", DRAIN = "LA02" }
 
 [component.Q4]
-transistor = "SSM3J372R"
-pin = { 1 = "U11.Y3", 2 = "VLED", 3 = "LA03" }
+part = "SSM3J372R"
+pin = { GATE = "U11.Y3", SOURCE = "VLED", DRAIN = "LA03" }
 
 [component.Q5]
-transistor = "SSM3J372R"
-pin = { 1 = "U11.Y4", 2 = "VLED", 3 = "LA04" }
+part = "SSM3J372R"
+pin = { GATE = "U11.Y4", SOURCE = "VLED", DRAIN = "LA04" }
 
 [component.Q6]
-transistor = "SSM3J372R"
-pin = { 1 = "U11.Y5", 2 = "VLED", 3 = "LA05" }
+part = "SSM3J372R"
+pin = { GATE = "U11.Y5", SOURCE = "VLED", DRAIN = "LA05" }
 
 [component.Q7]
-transistor = "SSM3J372R"
-pin = { 1 = "U11.Y6", 2 = "VLED", 3 = "LA06" }
+part = "SSM3J372R"
+pin = { GATE = "U11.Y6", SOURCE = "VLED", DRAIN = "LA06" }
 
 [component.Q8]
-transistor = "SSM3J372R"
-pin = { 1 = "U11.Y7", 2 = "VLED", 3 = "LA07" }
+part = "SSM3J372R"
+pin = { GATE = "U11.Y7", SOURCE = "VLED", DRAIN = "LA07" }
 
 [component.Q9]
-transistor = "SSM3J372R"
-pin = { 1 = "U12.Y0", 2 = "VLED", 3 = "LA08" }
+part = "SSM3J372R"
+pin = { GATE = "U12.Y0", SOURCE = "VLED", DRAIN = "LA08" }
 
 [component.Q10]
-transistor = "SSM3J372R"
-pin = { 1 = "U12.Y1", 2 = "VLED", 3 = "LA09" }
+part = "SSM3J372R"
+pin = { GATE = "U12.Y1", SOURCE = "VLED", DRAIN = "LA09" }
 
 [component.Q11]
-transistor = "SSM3J372R"
-pin = { 1 = "U12.Y2", 2 = "VLED", 3 = "LA10" }
+part = "SSM3J372R"
+pin = { GATE = "U12.Y2", SOURCE = "VLED", DRAIN = "LA10" }
 
 # The resistor networks that pull the rows down while they are off.
 [component.RN1-1]

@@ -763,7 +763,7 @@ const AT28C256_15_COLUMN: Column = {
 pub static AT28C256_15: Description = Description {
     names: &[("AT28C256-15PU", "28P6"), ("AT28C256-15SU", "28S"), ("AT28C256E-15SU", "28S")],
     pins: PINS,
-    supply: Supply::vcc_to_gnd(4_500, 5_000, 5_500),
+    supply: Some(Supply::vcc_to_gnd(4_500, 5_000, 5_500)),
     outputs: &[&OUTPUT],
     contents: CONTENTS,
     columns: &[AT28C256_15_COLUMN],
@@ -795,7 +795,7 @@ const AT28C256F_15_COLUMN: Column = {
 pub static AT28C256F_15: Description = Description {
     names: &[("AT28C256F-15SU", "28S")],
     pins: PINS,
-    supply: Supply::vcc_to_gnd(4_500, 5_000, 5_500),
+    supply: Some(Supply::vcc_to_gnd(4_500, 5_000, 5_500)),
     outputs: &[&OUTPUT],
     contents: CONTENTS,
     columns: &[AT28C256F_15_COLUMN],

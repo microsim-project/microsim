@@ -127,7 +127,7 @@ pub static CD74HC154: Description = Description {
         "Y0", "Y1", "Y2", "Y3", "Y4", "Y5", "Y6", "Y7", "Y8", "Y9", "Y10", "GND", "Y11", "Y12",
         "Y13", "Y14", "Y15", "E1", "E2", "A3", "A2", "A1", "A0", "VCC",
     ],
-    supply: HC,
+    supply: Some(HC),
     outputs: &[&CD74_STANDARD],
     contents: None,
     columns: &[

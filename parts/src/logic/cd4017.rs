@@ -478,7 +478,7 @@ pub static CD4017B: Description = Description {
         "RESET",
         "VDD",
     ],
-    supply: SUPPLY,
+    supply: Some(SUPPLY),
     outputs: &[&OUTPUT],
     contents: None,
     columns: &[

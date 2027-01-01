@@ -77,12 +77,10 @@ Exactly one key says what it is:
 | `capacitor` | a capacitor, by its capacitance                               |
 | `crystal`   | a crystal, or a resonator without capacitors, by its frequency |
 | `resonator` | a ceramic resonator with its load capacitors in it, by its frequency |
-| `transistor` | a transistor, by its part number, which is `"SSM3J372R"`      |
 
 A resistor, a capacitor and a crystal have the pins `1` and `2`. A resonator has
-the pins `1` and `3` at its ends, and `2`, to which its capacitors go. An
-SSM3J372R has its gate on the pin `1`, its source on `2` and its drain on `3`. A
-value is not zero.
+the pins `1` and `3` at its ends, and `2`, to which its capacitors go. A value
+is not zero.
 
 The other keys are optional, but for `capacitors`:
 

@@ -157,7 +157,7 @@ pub static SN74HC245: Description = Description {
         "DIR", "A1", "A2", "A3", "A4", "A5", "A6", "A7", "A8", "GND", "B8", "B7", "B6", "B5", "B4",
         "B3", "B2", "B1", "OE", "VCC",
     ],
-    supply: HC,
+    supply: Some(HC),
     outputs: &[&HC_BUS],
     contents: None,
     columns: &[

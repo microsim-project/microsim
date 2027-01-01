@@ -399,7 +399,7 @@ fn a_transistor_switches_its_drain_to_its_source_while_its_gate_is_low() {
             "name = \"switch\"
              [power.5V]\nvoltage = \"5 V\"\nreference = \"GND\"
              [pin]\nOUT = \"Q1.3\"
-             [component.Q1]\ntransistor = \"SSM3J372R\"\npin = {{ 1 = \"{gate}\", 2 = \"5V\" }}
+             [component.Q1]\npart = \"SSM3J372R\"\npin = {{ GATE = \"{gate}\", 2 = \"5V\" }}
              [component.R1]\nresistor = \"1 kohm\"\npin = {{ 1 = \"Q1.3\", 2 = \"GND\" }}"
         );
         let (mut sim, board) = build(load(&text).unwrap());

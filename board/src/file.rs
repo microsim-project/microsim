@@ -136,16 +136,6 @@ pub enum Kind {
         /// What there is from either end of it to the pin 2.
         capacitors: Capacitance,
     },
-    Transistor(Transistor),
-}
-
-/// A transistor, by its part number.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum Transistor {
-    /// Toshiba's P-channel MOSFET, with its gate on the pin 1, its source on 2
-    /// and its drain on 3. See [`ssm3j372r`](microsim_parts::discrete::ssm3j372r).
-    Ssm3j372r,
 }
 
 /// A part, with what the file sets of it.
@@ -333,7 +323,7 @@ impl Kind {
     fn pins(&self) -> Option<&'static [&'static str]> {
         match self {
             Kind::Resistor { .. } | Kind::Capacitor(_) | Kind::Crystal(_) => Some(&["1", "2"]),
-            Kind::Resonator { .. } | Kind::Transistor(_) => Some(&["1", "2", "3"]),
+            Kind::Resonator { .. } => Some(&["1", "2", "3"]),
             Kind::Part(_) | Kind::Board { .. } => None,
         }
     }

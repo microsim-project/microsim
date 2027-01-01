@@ -82,7 +82,7 @@ pub static W25Q16JV_Q: Description = Description {
         ("W25Q16JVZPJQ", "ZP"),
     ],
     pins: PINS,
-    supply: SUPPLY,
+    supply: Some(SUPPLY),
     outputs: &[&OUTPUT],
     contents: CONTENTS,
     columns: &[
@@ -120,7 +120,7 @@ pub static W25Q16JV_M: Description = Description {
         ("W25Q16JVZPJM", "ZP"),
     ],
     pins: PINS,
-    supply: SUPPLY,
+    supply: Some(SUPPLY),
     outputs: &[&OUTPUT],
     contents: CONTENTS,
     columns: &[

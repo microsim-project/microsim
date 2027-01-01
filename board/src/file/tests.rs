@@ -320,17 +320,6 @@ fn a_resonator_has_three_pins_and_capacitors() {
     assert_eq!(refused(&format!("{y1}capacitors = \"0 F\"")).0, "component.Y1.capacitors");
 }
 
-/// SSM3J372R datasheet, revision 8.0, section 3: pins 1 to 3.
-#[test]
-fn a_transistor_has_three_pins_and_a_part_number() {
-    let q1 = "[component.Q1]\ntransistor = \"SSM3J372R\"\n";
-    assert!(parse(&format!("{q1}pin = {{ 1 = \"A\", 3 = \"A\" }}")).is_ok());
-    assert_eq!(refused(&format!("{q1}pin = {{ 4 = \"A\" }}")).0, "component.Q1.pin.4");
-    let (key, message) = refused("[component.Q1]\ntransistor = \"BC547\"");
-    assert_eq!(key, "component.Q1.transistor");
-    assert_eq!(message, "there is no transistor BC547, only SSM3J372R");
-}
-
 #[test]
 fn a_net_with_one_connection_is_refused() {
     let r1 = "[component.R1]\nresistor = \"1 kohm\"\npin = { 1 = \"LED\" }\n";

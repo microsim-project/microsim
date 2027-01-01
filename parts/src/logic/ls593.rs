@@ -744,7 +744,7 @@ pub static SN74LS593: Description = Description {
         "G",
         "VCC",
     ],
-    supply: LS,
+    supply: Some(LS),
     outputs: &[&LS_BUS, &RIPPLE_CARRY],
     contents: None,
     columns: &[Column {

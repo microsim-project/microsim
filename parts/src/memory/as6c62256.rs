@@ -636,7 +636,7 @@ pub static AS6C62256_55: Description = Description {
         "DQ3", "DQ4", "DQ5", "DQ6", "DQ7", "CE#", "A10", "OE#", "A11", "A9", "A8", "A13", "WE#",
         "VCC",
     ],
-    supply: Supply { gnd: "VSS", ..Supply::vcc_to_gnd(2_700, 3_300, 5_500) },
+    supply: Some(Supply { gnd: "VSS", ..Supply::vcc_to_gnd(2_700, 3_300, 5_500) }),
     outputs: &[&OUTPUT],
     contents: None,
     columns: &[Column {

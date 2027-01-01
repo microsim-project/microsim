@@ -544,10 +544,10 @@ pub static UM245R: Description = Description {
         "DB0", "DB4", "DB2", "VIO", "DB1", "DB7", "GND", "DB5", "DB6", "DB3", "PWE", "RD", "SLD",
         "USB", "VCC", "PU2", "PU1", "WR", "3V3", "RST", "VCC", "TXE", "RXF", "GND",
     ],
-    supply: Supply {
+    supply: Some(Supply {
         io: Some(Second { name: "VIO", range: Supply::vcc_to_gnd_between(1_800, 5_250).range }),
         ..Supply::vcc_to_gnd_between(4_000, 5_250)
-    },
+    }),
     outputs: &[&OUTPUT],
     contents: None,
     columns: &[Column {

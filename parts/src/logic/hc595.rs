@@ -227,7 +227,7 @@ pub static SN74HC595: Description = Description {
         "QB", "QC", "QD", "QE", "QF", "QG", "QH", "GND", "QH'", "SRCLR", "SRCLK", "RCLK", "OE",
         "SER", "QA", "VCC",
     ],
-    supply: HC,
+    supply: Some(HC),
     outputs: &[&HC_BUS, &SERIAL],
     contents: None,
     columns: &[

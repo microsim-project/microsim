@@ -820,13 +820,13 @@ macro_rules! ds3231 {
                 "32kHz", "VCC", "INT/SQW", "RST", "NC", "NC", "NC", "NC", "NC", "NC", "NC", "NC",
                 "GND", "VBAT", "SDA", "SCL",
             ],
-            supply: Supply {
+            supply: Some(Supply {
                 backup: Some(Second {
                     name: "VBAT",
                     range: Supply::vcc_to_gnd(2_300, 3_000, 5_500).range,
                 }),
                 ..Supply::vcc_to_gnd(2_300, 3_300, 5_500)
-            },
+            }),
             outputs: &[&OUTPUT, &RST],
             contents: None,
             columns: &[Column {

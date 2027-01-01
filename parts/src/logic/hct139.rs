@@ -128,7 +128,7 @@ pub static CD74HCT139: Description = Description {
         "1E", "1A0", "1A1", "1Y0", "1Y1", "1Y2", "1Y3", "GND", "2Y3", "2Y2", "2Y1", "2Y0", "2A1",
         "2A0", "2E", "VCC",
     ],
-    supply: HCT,
+    supply: Some(HCT),
     outputs: &[&CD74_STANDARD],
     contents: None,
     columns: &[Column { from: Voltage::from_mv(4500), parameters: CD74_4V5, add: ADD }],

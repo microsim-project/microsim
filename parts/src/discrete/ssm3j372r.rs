@@ -37,6 +37,8 @@ use microsim_core::sim::net::{Drive, Electrical, InputId, Level, NetId, Rails};
 use microsim_core::sim::{Builder, TaskCx, Time};
 use microsim_core::units::{Resistance, Voltage};
 
+use crate::description::{Column, Description};
+
 /// The nets of its pins, which are 1, 2 and 3 of the package SOT-23F (section
 /// 3).
 #[derive(Clone, Copy, Debug)]
@@ -85,6 +87,24 @@ pub const PARAMETERS: Table = Table {
         Row::typical("ton", Time::from_ns(15)),
         Row::typical("toff", Time::from_ns(75)),
     ],
+};
+
+/// Toshiba's SSM3J372R. Its pins are those of section 3.
+pub static SSM3J372R: Description = Description {
+    names: &[("SSM3J372R", "SOT-23F")],
+    pins: &["GATE", "SOURCE", "DRAIN"],
+    supply: None,
+    outputs: &[],
+    contents: None,
+    columns: &[Column {
+        from: Voltage::from_uv(0),
+        parameters: PARAMETERS,
+        add: |sim, pin, parameters, _| {
+            let pins = Pins { gate: pin("GATE"), source: pin("SOURCE"), drain: pin("DRAIN") };
+            add(sim, pins, parameters);
+            None
+        },
+    }],
 };
 
 /// Put an SSM3J372R on the board, with `parameters`, which are of
