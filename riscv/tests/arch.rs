@@ -1,6 +1,6 @@
-//! The core against riscv-arch-test, the RISC-V architectural certification
-//! tests: self-checking programs that end by writing a pass or fail status
-//! to the test bench.
+//! The Hazard3 core against riscv-arch-test, the RISC-V architectural
+//! certification tests: self-checking programs that end by writing a pass or
+//! fail status to the test bench.
 //!
 //! The suite is in the submodule `vendor/riscv-arch-test`. Its ACT4
 //! framework builds the programs for a configuration of the core, with the
@@ -8,6 +8,7 @@
 //! configuration is in `tests/arch/rp2350`, and the programs it gives are
 //! checked in, under `tests/arch/elfs`, so that these tests run without the
 //! submodule or Sail. `tests/arch/build.sh` rebuilds them.
+//! `arch_qingke` runs those for the QingKe V2A.
 //!
 //! The test bench has the IO registers of Hazard3's own Verilator
 //! testbench, which the suite's configuration for Hazard3 uses: Wren6991/
@@ -25,7 +26,7 @@ use microsim_riscv::hazard3::{Answer, Bus, Config, Cpu, Cycles, Exclusive, Progr
 /// RAM, where the programs are linked and run.
 ///
 /// `link.ld` and `sail.json` in the configuration agree on it.
-const RAM_BASE: u32 = 0x8000_0000;
+pub const RAM_BASE: u32 = 0x8000_0000;
 const RAM_SIZE: u32 = 0x0100_0000;
 
 /// The test bench's IO registers.
@@ -47,13 +48,13 @@ const IO_MTIMECMPH: u32 = 0x10C;
 const GRANULE: u32 = 64;
 
 /// The most instructions a program runs before the test gives up on it.
-const MAX_STEPS: u64 = 10_000_000;
+pub const MAX_STEPS: u64 = 10_000_000;
 
 /// RAM and the test bench's IO registers.
-struct Bench {
+pub struct Bench {
     ram: Vec<u8>,
     /// What the program printed.
-    console: Vec<u8>,
+    pub console: Vec<u8>,
     /// The status the program wrote to IO_EXIT: 0 for a pass.
     exit: Option<u32>,
     softirq: bool,
@@ -70,8 +71,9 @@ struct Bench {
 }
 
 impl Bench {
-    fn new() -> Self {
-        Bench {
+    /// A bench with the program `elf` in RAM.
+    pub fn new(elf: &[u8]) -> Self {
+        let mut bench = Bench {
             ram: vec![0; RAM_SIZE as usize],
             console: Vec::new(),
             exit: None,
@@ -83,7 +85,20 @@ impl Bench {
             mtime_offset: 0,
             // The timer does not fire until a program sets mtimecmp.
             mtimecmp: u64::MAX,
+        };
+        for segment in elf_parse(elf, EM_RISCV).unwrap() {
+            let offset = Self::ram_offset(segment.addr, Size::Byte).expect("a segment outside RAM");
+            bench.ram[offset..offset + segment.data.len()].copy_from_slice(&segment.data);
         }
+        bench
+    }
+
+    /// How the program ended, if it has: with what it wrote to IO_EXIT.
+    pub fn outcome(&self) -> Option<Result<(), String>> {
+        self.exit.map(|status| match status {
+            0 => Ok(()),
+            _ => Err(format!("failed with status {status}")),
+        })
     }
 
     fn mtime(&self) -> u64 {
@@ -195,15 +210,12 @@ impl Bus for Bench {
     }
 }
 
-/// Run the program `elf` on the core in the test bench, and say how it
-/// ended if not with a pass, with what it printed.
-fn run(elf: &[u8]) -> (Result<(), String>, String) {
-    let mut bench = Bench::new();
-    let segments = elf_parse(elf, EM_RISCV).unwrap();
-    for segment in &segments {
-        let offset = Bench::ram_offset(segment.addr, Size::Byte).expect("a segment outside RAM");
-        bench.ram[offset..offset + segment.data.len()].copy_from_slice(&segment.data);
-    }
+/// How a program ended if not with a pass, and what it printed.
+pub type Ending = (Result<(), String>, String);
+
+/// Run the program `elf` on the core in the test bench.
+fn run(elf: &[u8]) -> Ending {
+    let mut bench = Bench::new(elf);
     let config = Config { reset_vector: RAM_BASE, mtvec_reset: RAM_BASE, hart_id: 0, irqs: 52 };
     let mut cpu = Cpu::new(config);
     let result = 'run: {
@@ -226,10 +238,8 @@ fn run(elf: &[u8]) -> (Result<(), String>, String) {
                 Ok(Progress::Waiting(never)) => match never {},
                 Err(fault) => break 'run Err(format!("{fault:?}")),
             }
-            match bench.exit {
-                Some(0) => break 'run Ok(()),
-                Some(status) => break 'run Err(format!("failed with status {status}")),
-                None => {}
+            if let Some(outcome) = bench.outcome() {
+                break 'run outcome;
             }
         }
         Err(format!("not done after {MAX_STEPS} instructions"))
@@ -242,10 +252,15 @@ fn elfs() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/arch/elfs")
 }
 
-/// Run every program of the suite `suite`, such as `rv32i/I`, and fail with
-/// the list of those that did not pass, other than those in `known`, which
-/// must fail.
+/// Run every program of the suite `suite` on the core.
 fn suite(suite: &str, known: &[&str]) {
+    suite_run(suite, known, run);
+}
+
+/// Run every program of the suite `suite`, such as `rv32i/I`, with `run`, and
+/// fail with the list of those that did not pass, other than those in `known`,
+/// which must fail.
+pub fn suite_run(suite: &str, known: &[&str], run: fn(&[u8]) -> Ending) {
     let dir = elfs().join(suite);
     let mut names: Vec<_> = fs::read_dir(&dir)
         .unwrap_or_else(|e| panic!("cannot read {}: {e}", dir.display()))

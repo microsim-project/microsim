@@ -55,9 +55,9 @@ Test suites that others wrote are witnesses too:
   and every bus cycle.
 - **Klaus Dormann's functional tests** for the W65C02S core: programs that
   test every instruction and run to a trap at success or at the failed check.
-- **riscv-arch-test**, the RISC-V certification tests, for the Hazard3 core
-  and the ESP-RISC-V CPU: programs that check themselves against results of the
-  Sail reference model.
+- **riscv-arch-test**, the RISC-V certification tests, for the Hazard3 core,
+  the ESP-RISC-V CPU and the QingKe V2A: programs that check themselves against
+  results of the Sail reference model.
 
 The first two are read from submodules in `vendor`, so their tests are
 `#[ignore]`d. The programs of riscv-arch-test are checked in.

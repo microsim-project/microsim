@@ -5,7 +5,7 @@
 //! registers, so from the same state both must end in the same one.
 //!
 //! The two share their arithmetic and the decoder of the C extension. What this
-//! compares is what they do with them.
+//! compares is what they do with them. `arch_qingke` checks the whole.
 
 use std::convert::Infallible;
 
