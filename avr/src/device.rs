@@ -634,6 +634,8 @@ pub(crate) enum Model {
         ain: Vec<Pin>,
         /// The port pin that AREF shares, if it does.
         aref: Option<Pin>,
+        /// The pin of the comparator's output, if it has one.
+        aco: Option<Pin>,
     },
     Xmem {
         layout: Layout,
@@ -789,7 +791,7 @@ type Plan = fn(&mut Planner, &desc::Peripheral) -> Result<(), Error>;
 
 /// The models, by the kind they model. The ports come first: other models
 /// take pins over.
-const MODELS: [(&str, Plan); 45] = [
+const MODELS: [(&str, Plan); 46] = [
     ("port", port_plan),
     ("jtag", jtag_plan),
     ("xmem", xmem_plan),
@@ -808,6 +810,7 @@ const MODELS: [(&str, Plan); 45] = [
     ("adc_battery", adc_plan),
     ("adc_8_bits", adc_plan),
     ("adc_8_channels", adc_plan),
+    ("adc_4_references", adc_plan),
     ("ac", ac_plan),
     ("ac_pins", ac_plan),
     ("tc8", timer8_plan),
@@ -1067,16 +1070,42 @@ fn eeprom_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(
     Ok(())
 }
 
+/// Which ADC `peripheral` is, whose comparator has as many pins for its inputs
+/// as `inputs`.
+fn adc_kind(peripheral: &desc::Peripheral, inputs: usize) -> adc::Kind {
+    let has_didr2 = peripheral.registers.iter().any(|register| register.name == "DIDR2");
+    match (&peripheral.kind[..], has_didr2, inputs) {
+        ("adc_single_ended", ..) => adc::Kind::Attiny13,
+        ("adc_bipolar", ..) => adc::Kind::Attiny24,
+        ("adc_polarity", ..) => adc::Kind::Attiny25,
+        ("adc_internal", ..) => adc::Kind::Attiny48,
+        ("adc_gain", ..) => adc::Kind::Attiny261,
+        ("adc_two_comparators", ..) => adc::Kind::Attiny441,
+        ("adc_28_channels", ..) => adc::Kind::Attiny828,
+        ("adc_12_channels", true, _) => adc::Kind::Attiny1634,
+        ("adc_12_channels", false, _) => adc::Kind::Attiny40,
+        ("adc_8_channels", ..) => adc::Kind::Attiny20,
+        ("adc_xref", ..) => adc::Kind::Attiny167,
+        ("adc_battery", ..) => adc::Kind::Attiny43,
+        ("adc_8_bits", ..) => adc::Kind::Attiny10,
+        ("adc_4_references", ..) => adc::Kind::Attiny102,
+        (_, true, 2..) => adc::Kind::Atmega640,
+        (_, true, _) => adc::Kind::Atmega16u4,
+        (_, false, _) => adc::Kind::Atmega48,
+    }
+}
+
 /// The ADC of the ATmega640 family (DS40002211A chapter 26), that of the
 /// ATmega48 family (DS40002061B chapter 24), which has no DIDR2, or that of the
 /// ATmega16U4/32U4 (Atmel-7766J chapter 24), whose comparator has no AIN1, or
 /// that of the ATtiny24A (DS40002269A chapter 16) or ATtiny25 (doc2586Q chapter
 /// 17) family, of the ATtiny13A (DS40002307A chapter 14) or of the ATtiny48 and
 /// 88 (doc8008H chapter 17), or that of the ATtiny5 and 10 (DS40002060A chapter
-/// 14). With it comes the analog comparator, the
-/// peripheral of kind `ac` or `ac_pins`, which shares its multiplexer
-/// (DS40002211A section 25.1, DS40002061B section 23.2, Atmel-7766J section
-/// 23.2).
+/// 14) or of the ATtiny102 and 104 (doc42505D chapter 19).
+///
+/// With it comes the analog comparator, the peripheral of kind `ac` or
+/// `ac_pins`, which shares its multiplexer (DS40002211A section 25.1,
+/// DS40002061B section 23.2, Atmel-7766J section 23.2).
 fn adc_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), Error> {
     let name = &peripheral.name;
     let chip = planner.chip;
@@ -1094,25 +1123,7 @@ fn adc_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), 
         }
         ain
     };
-    let has_didr2 = peripheral.registers.iter().any(|register| register.name == "DIDR2");
-    let kind = match (&peripheral.kind[..], has_didr2, ain.len()) {
-        ("adc_single_ended", ..) => adc::Kind::Attiny13,
-        ("adc_bipolar", ..) => adc::Kind::Attiny24,
-        ("adc_polarity", ..) => adc::Kind::Attiny25,
-        ("adc_internal", ..) => adc::Kind::Attiny48,
-        ("adc_gain", ..) => adc::Kind::Attiny261,
-        ("adc_two_comparators", ..) => adc::Kind::Attiny441,
-        ("adc_28_channels", ..) => adc::Kind::Attiny828,
-        ("adc_12_channels", true, _) => adc::Kind::Attiny1634,
-        ("adc_12_channels", false, _) => adc::Kind::Attiny40,
-        ("adc_8_channels", ..) => adc::Kind::Attiny20,
-        ("adc_xref", ..) => adc::Kind::Attiny167,
-        ("adc_battery", ..) => adc::Kind::Attiny43,
-        ("adc_8_bits", ..) => adc::Kind::Attiny10,
-        (_, true, 2..) => adc::Kind::Atmega640,
-        (_, true, _) => adc::Kind::Atmega16u4,
-        (_, false, _) => adc::Kind::Atmega48,
-    };
+    let kind = adc_kind(peripheral, ain.len());
     let mut inputs = Vec::new();
     for channel in 0..kind.pins() {
         if !kind.has_pin(channel) {
@@ -1137,12 +1148,13 @@ fn adc_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), 
         | adc::Kind::Attiny167 => &comparator::WITHOUT_DIDR1[..],
         adc::Kind::Attiny261 => &comparator::WITH_ACSRB[..],
         adc::Kind::Attiny441 => &comparator::TWO[..],
-        // The ADC has its DIDR1, or the DIDR0 of the ATtiny20 and 40 is for its
-        // inputs too.
+        // The ADC has its DIDR1, or the DIDR0 of the ATtiny20, 40 and 102 is
+        // for its inputs too.
         adc::Kind::Attiny828
         | adc::Kind::Attiny1634
         | adc::Kind::Attiny20
-        | adc::Kind::Attiny40 => &comparator::WITH_ACSRB[..2],
+        | adc::Kind::Attiny40
+        | adc::Kind::Attiny102 => &comparator::WITH_ACSRB[..2],
         _ => &comparator::WITH_ADC[..],
     };
     let parts = [(peripheral, kind.registers()), (ac, compares)];
@@ -1158,7 +1170,9 @@ fn adc_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), 
         kind if kind.has_aref_on_port() => Some(planner.signal(peripheral, "AREF")?),
         _ => None,
     };
-    let model = Model::Adc { layout, vector, kind, inputs, comparator, second, ain, aref };
+    // The ATtiny441's output is not modelled.
+    let aco = (kind == adc::Kind::Attiny102).then(|| planner.signal(ac, "ACO")).transpose()?;
+    let model = Model::Adc { layout, vector, kind, inputs, comparator, second, ain, aref, aco };
     planner.add(name, addresses, model);
     Ok(())
 }

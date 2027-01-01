@@ -20,7 +20,7 @@ known.
 | ATtiny4, ATtiny5, ATtiny9, [ATtiny10][attiny10] | |
 | [ATtiny20][attiny20] | the TWI's collisions, the comparator's hysteresis, the hardware for touch sensing |
 | [ATtiny40][attiny40] | the TWI's collisions, the comparator's hysteresis, the hardware for touch sensing |
-| [ATtiny102][attiny102], [ATtiny104][attiny104] | the ADC, the analog comparator, self-programming |
+| [ATtiny102][attiny102], [ATtiny104][attiny104] | self-programming |
 | [ATtiny13A][attiny13a] | |
 | ATtiny2313A, [ATtiny4313][attiny4313] | |
 | ATtiny24A, ATtiny44A, [ATtiny84A][attiny84a] | |

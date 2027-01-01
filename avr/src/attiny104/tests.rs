@@ -14,7 +14,7 @@ use crate::asm::Asm;
 use crate::cpu::Reduced;
 use crate::device::{Model, Pin, SignalPin, Timer16Pins};
 use crate::testing::{Board, in_peripheral, in_u1, reduced_build_for, run_to_halt, step_to};
-use crate::{attiny102, attiny102_family, exint, timer16, usart, wdt};
+use crate::{adc, attiny102, attiny102_family, exint, timer16, usart, wdt};
 
 mod serial;
 mod timer;
@@ -270,6 +270,14 @@ fn the_models_have_the_attiny104s_vectors_and_pins() {
     assert_eq!(*vectors, usart::Vectors { rx: 13, udre: 14, tx: 15 });
     assert_eq!((*start, *bit_access), (Some(12), false));
     assert_eq!([*txd, *rxd, *xck], [pb(2), pb(3), pb(1)]);
+
+    let Model::Adc { vector, kind, inputs, comparator, ain, aco, .. } = model("ADC") else {
+        panic!()
+    };
+    assert_eq!((*vector, *kind, *comparator), (11, adc::Kind::Attiny102, 8));
+    let channels = [pa(0), pa(1), pa(5), pa(6), pb(0), pb(1), pb(2), pb(3)];
+    assert_eq!(*inputs, channels.map(|pin| Some(SignalPin::Port(pin))));
+    assert_eq!((&ain[..], *aco), (&channels[..2], Some(pb(3))));
 
     assert_eq!(device.reset_pin, Some(SignalPin::Port(pa(2))));
     assert_eq!((device.xtal1, device.xtal2), (SignalPin::Port(pa(0)), None));

@@ -19,6 +19,8 @@ mod atmega16u4;
 mod atmega48;
 #[cfg(feature = "rc")]
 mod attiny10;
+#[cfg(feature = "rc")]
+mod attiny104;
 mod attiny13;
 mod attiny1634;
 mod attiny167;

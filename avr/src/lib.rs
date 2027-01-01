@@ -52,11 +52,12 @@
 //! ATtiny40 has the same with a third port, 12 channels, and a Timer/Counter1
 //! of 8 or 16 bits without outputs. The ATtiny102 and ATtiny104 have that core
 //! with two ports, external interrupts, a Timer/Counter0 of 16 bits with two
-//! sets of pins, the watchdog, a USART and the VCC level monitor. The
-//! ATtiny1614, ATtiny1616 and ATtiny1617, of the tinyAVR 1-series, have another
-//! core and other peripherals than these, in [`xt`]. All of those are modelled
-//! but for the touch controller and UPDI. The chips' other peripherals fault
-//! when the firmware touches them.
+//! sets of pins, the watchdog, a USART, the VCC level monitor, the ADC, and the
+//! analog comparator with its output. The ATtiny1614, ATtiny1616 and
+//! ATtiny1617, of the tinyAVR 1-series, have another core and other peripherals
+//! than these, in [`xt`]. All of those are modelled but for the touch
+//! controller and UPDI. The chips' other peripherals fault when the firmware
+//! touches them.
 //!
 //! Each chip has a module, such as [`atmega328p`], with its parts and what
 //! it takes to use one:

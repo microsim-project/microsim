@@ -186,10 +186,12 @@ fn the_overflow_and_the_matches_take_their_vectors() {
 }
 
 /// Section 11.3: a peripheral whose clock PRR stops has registers that "can not
-/// be read or written". Section 11.6.2: PRTIM0 is bit 0 and PRUSART0 bit 2.
+/// be read or written". Section 11.6.2: PRTIM0 is bit 0, PRADC bit 1
+/// and PRUSART0 bit 2.
 #[test]
-fn prr_shuts_the_timer_and_the_usart_down() {
-    let registers = [(0, TCNT0L), (2, serial::UCSR0A)];
+fn prr_shuts_the_timer_the_adc_and_the_usart_down() {
+    // ADMUX.
+    let registers = [(0, TCNT0L), (1, 0x1B), (2, serial::UCSR0A)];
     for (bit, _) in registers {
         for (other, addr) in registers {
             let mut mcu = reduced_build_for(board(), |a| {

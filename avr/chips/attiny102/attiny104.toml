@@ -493,6 +493,22 @@ typical = "1.1 V"
 maximum = "1.2 V"
 checked = true
 
+# Table 19-3: the ADC's internal references. Table 22-8 has the errors with them.
+[parameter.VINT1]
+type = "voltage"
+typical = "1.1 V"
+checked = true
+
+[parameter.VINT2]
+type = "voltage"
+typical = "2.2 V"
+checked = true
+
+[parameter.VINT3]
+type = "voltage"
+typical = "4.3 V"
+checked = true
+
 # Table 22-7: the analog comparator's propagation delay, there tAPD, from saturation
 # to an overdrive of 100 mV.
 [parameter.tACID]

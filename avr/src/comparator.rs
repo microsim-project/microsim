@@ -65,6 +65,16 @@
 //! part of the ADC's 2.56 V reference on the negative input (DS40002167A
 //! section 18.1).
 //!
+//! The ATtiny102 and 104 have ACPMUX in ACSRB, which puts the bandgap reference
+//! on the positive input in place of AIN0 once ACBG has enabled it (doc42505D
+//! section 18.4). Without ACBG there is no positive input. No time is given for
+//! the reference to start. ACOE has the pin of ACO be an output with ACO's
+//! level, whatever DDRx and the USART's RXD have it be: DDOE of table 14-9 is
+//! garbled there, and DDOV and PVOE are ACOE alone. An ACO that nobody knows is
+//! an unknown level on the pin.
+// TODO: measure on an ATtiny104 the pin of ACO with RXEN0, and when it changes
+// against the bit ACO.
+//!
 //! Reading ACO is a finding where the datasheet does not say what it is: with
 //! the bandgap reference on both inputs, with a negative input that is not
 //! defined, or with the reference on the negative input and nothing to switch
@@ -73,13 +83,13 @@
 //! DIDR1 disables the digital inputs of the comparator's pins (see
 //! [`crate::didr`]).
 //!
-//! Not modelled, and a fault: the hysteresis that HSEL of ACSRB switches on,
-//! whose level the datasheet gives without saying how it lies about the
-//! crossing, and ACIC on a chip without a Timer/Counter1 to
-//! capture it. What section 25.2.2 warns can raise an interrupt is a fault too:
-//! a change of ACD or ACIS while ACIE is set. A write that sets ACIE changes
-//! them before it is. The reserved ACIS 01 and the reserved bits and inputs of
-//! ACMUX fault as well.
+//! Not modelled, and a fault: the outputs of the ATtiny441 and 841, and the
+//! hysteresis that HSEL of ACSRB switches on, whose level the datasheet gives
+//! without saying how it lies about the crossing, and ACIC on a chip without a
+//! Timer/Counter1 to capture it. What section 25.2.2 warns can raise an
+//! interrupt is a fault too: a change of ACD or ACIS while ACIE is set. A write
+//! that sets ACIE changes them before it is. The reserved ACIS 01 and the
+//! reserved bits and inputs of ACMUX fault as well.
 //!
 //! The tests of what the ADC's comparator shares with [`Regs`] are with the
 //! ADC's.
@@ -136,6 +146,10 @@ const ACNMUX: u8 = 0b11 << 2;
 const ACNMUX_ADC: u8 = 0b01 << 2;
 const ACPMUX: u8 = 0b11;
 const ACME1: u8 = 1 << 2;
+
+// ACSRB of the ATtiny102 and 104, doc42505D section 18.4.2.
+const ACOE_102: u8 = 1 << 1;
+const ACPMUX_102: u8 = 1 << 0;
 
 /// The bits of ACSRB that are "reserved for QTouch, always write as zero" on
 /// the ATtiny1634, the ATtiny20 and the ATtiny40: ACLP, ACCE, ACIRS1 and ACIRS0
@@ -214,7 +228,7 @@ pub(crate) enum Negative {
 /// The inputs of a comparator, as the registers select them.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Inputs {
-    /// The positive input without ACBG.
+    /// The positive input, unless it is the bandgap reference.
     pub positive: NetId,
     pub negative: Negative,
 }
@@ -325,6 +339,21 @@ pub struct Comparator {
     /// they were last asked to do: ACIC, then ACO.
     capture: Option<Capture>,
     capturing: Option<(bool, bool)>,
+    /// The output, with ACSRB, on a chip that has the model's.
+    output: Option<Output>,
+    /// Whether the comparison was of two inputs with known voltages, or the
+    /// comparator off, when last looked at.
+    known: bool,
+}
+
+/// The output of the ATtiny102 and 104's comparator, and their ACSRB.
+#[derive(Clone, Copy, Debug)]
+struct Output {
+    /// The driver of the net that has the pin while it is driven.
+    driver: DriverId,
+    driven: Drive,
+    acoe: bool,
+    acpmux: bool,
 }
 
 impl Comparator {
@@ -356,7 +385,43 @@ impl Comparator {
             has_acme: false,
             capture: None,
             capturing: None,
+            output: None,
+            known: true,
         }
+    }
+
+    /// The comparator with ACOE and ACPMUX in ACSRB, and its output through
+    /// `driver`, if there is one.
+    pub(crate) fn with_output(mut self, driver: Option<DriverId>) -> Self {
+        self.output = driver.map(|driver| Output {
+            driver,
+            driven: Drive::HighZ,
+            acoe: false,
+            acpmux: false,
+        });
+        self
+    }
+
+    /// Read ACSRB, on a chip with the output.
+    pub(crate) fn acsrb_read(&self) -> u8 {
+        self.output.map_or(0, |output| {
+            let bit = |set: bool, bit: u8| if set { bit } else { 0 };
+            bit(output.acoe, ACOE_102) | bit(output.acpmux, ACPMUX_102)
+        })
+    }
+
+    /// Write ACSRB, on a chip with the output. Its reserved bits read as zero.
+    pub(crate) fn acsrb_write(&mut self, value: u8) {
+        if let Some(output) = &mut self.output {
+            output.acoe = value & ACOE_102 != 0;
+            output.acpmux = value & ACPMUX_102 != 0;
+        }
+    }
+
+    /// Whether the bandgap reference is to be the positive input: with ACBG, or
+    /// with ACPMUX on a chip that has it.
+    fn selects_bandgap(&self) -> bool {
+        self.output.map_or(self.acbg && !self.has_acirs, |output| output.acpmux)
     }
 
     /// The comparator with Timer/Counter1 capturing it through `capture`,
@@ -401,13 +466,24 @@ impl Comparator {
         self
     }
 
-    /// Drive the ADC's trigger as ACI is, and Timer/Counter1's nets as ACIC
-    /// and ACO are.
+    /// Drive the ADC's trigger as ACI is, the output as ACO is, and
+    /// Timer/Counter1's nets as ACIC and ACO are.
     pub(crate) fn drive(&mut self, cx: &mut BusCx) {
         let level = |high: bool| if high { Drive::High } else { Drive::Low };
         if let Some(driver) = self.trigger.filter(|_| self.aci != self.triggering) {
             cx.drive(driver, level(self.aci));
             self.triggering = self.aci;
+        }
+        if let Some(output) = &mut self.output {
+            let drive = match output.acoe {
+                true if self.known => level(self.aco),
+                true => Drive::Unknown,
+                false => Drive::HighZ,
+            };
+            if drive != output.driven {
+                output.driven = drive;
+                cx.drive(output.driver, drive);
+            }
         }
         let Some(capture) = self.capture else { return };
         let (acic, aco) = self.capturing.unzip();
@@ -463,15 +539,19 @@ impl Comparator {
     }
 
     /// What the registers have the comparator compare of `inputs`, or `None`
-    /// with ACD, with the bandgap reference on both inputs or with a
-    /// negative input that nobody knows.
+    /// with ACD, with the bandgap reference on both inputs, with a negative
+    /// input that nobody knows or with the bandgap reference selected and off.
     fn aim(&self, inputs: Inputs) -> Option<Aim> {
         if self.acd {
             return None;
         }
         let Inputs { positive: net, negative } = inputs;
         let gnd = self.wires.gnd;
-        let positive = self.bandgap.filter(|_| self.acbg && !self.has_acirs);
+        let selected = self.selects_bandgap();
+        if selected && !self.acbg {
+            return None;
+        }
+        let positive = self.bandgap.filter(|_| selected);
         match (positive, negative) {
             (Some(Bandgap { volts, .. }), Negative::Net(net)) => {
                 Some(Aim { net, against: gnd, volts, inverted: true })
@@ -510,7 +590,10 @@ impl Comparator {
         }
         // Switched off, the comparison is low.
         let compared = aim.is_some_and(|aim| self.comparison(aim, cx));
-        if let Some(aim) = aim.filter(|_| triggers || self.acie || self.is_captured()) {
+        self.known = self.acd || aim.is_some() && self.clear;
+        let is_output = self.output.is_some_and(|output| output.acoe);
+        let is_used = triggers || is_output || self.acie || self.is_captured();
+        if let Some(aim) = aim.filter(|_| is_used) {
             self.unknown_report(aim, cx);
         }
         if !self.started {
@@ -610,7 +693,7 @@ impl Comparator {
             if self.clear {
                 cx.report(undefined("the analog comparator's ACO with the bandgap reference off"));
             }
-        } else if self.acbg || positive_only && self.clear {
+        } else if self.selects_bandgap() || positive_only && self.clear {
             let by = "the analog comparator's ACO with the bandgap within tBG";
             bandgap.check(bandgap_since, by, cx);
         }

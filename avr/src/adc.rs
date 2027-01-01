@@ -173,6 +173,22 @@
 //! ADC11, as the ATtiny1634 (table 15-4). ADC8D to ADC11D are in PORTCR
 //! (`portcr.rs`).
 //!
+//! The ATtiny102 and 104 have one by chapter 19 of doc42505D:
+//!
+//! - ADC0 to ADC7 are all its channels (table 19-2).
+//! - VCC, or internal references of 1.1 V, 2.2 V and 4.3 V (table 19-3). The
+//!   datasheet does not say what VCC the last two need, and a conversion with
+//!   VCC below its reference is a fault. It advises to discard the first result
+//!   after a change of REFS (section 19.9), and gives no time for a reference
+//!   to settle.
+//! - The ATtiny841's timing (table 19-1), and the ATtiny10's trigger sources
+//!   (table 19-5). ADLAR is bit 7 of ADCSRB.
+//! - A clock of the ADC outside 50 to 1000 kHz is a finding (table 22-8).
+//! - The comparator has an output: see [`crate::comparator`].
+// TODO: measure on an ATtiny104 how long the first conversion takes, which is
+// 26 cycles by table 19-1 and 29 in Microchip's simulator core, and its
+// references with a low VCC.
+//!
 //! What their datasheets do not say is as on the ATmega2560: when differential
 //! conversions start, which Microchip's simulator core for the ATtiny84A has as
 //! the ATmega2560 does, and the cycles of the chip's clock around a conversion.
@@ -495,6 +511,9 @@ const GROUND_20: u8 = 0b1000;
 const INTERNAL_20: u8 = 0b1001;
 const TEMPERATURE_20: u8 = 0b1010;
 
+/// ADLAR in ADCSRB of the ATtiny102 and 104 (doc42505D section 19.15.3).
+const ADLAR_102: u8 = 1 << 7;
+
 /// The bits of the ATtiny1634's, 20's and 40's ADMUX and ADCSRB that are
 /// reserved for QTouch: REFEN and ADC0EN, and VDEN and VDPD (doc8303H sections
 /// 19.13.1 and 19.13.4, doc8235F and doc8263B sections 15.13.1 and 15.13.4).
@@ -530,7 +549,8 @@ const TIMING: Timing = Timing {
     synchronising: 3,
 };
 /// Those of the ATtiny441 and 841 (doc8495H section 16.5 and table 16-1), and
-/// of the ATtiny828 (doc8371A section 15.5 and table 49).
+/// of the ATtiny828 (doc8371A section 15.5 and table 49) and of the ATtiny102
+/// and 104 (doc42505D table 19-1).
 const TIMING_441: Timing = Timing {
     cycles: 15,
     sample_halves: 8,
@@ -599,6 +619,9 @@ const DIFFERENTIAL_HZ: std::ops::RangeInclusive<u64> = 50_000..=200_000;
 const HZ_10: std::ops::RangeInclusive<u64> = 50_000..=200_000;
 const MIN_VCC_10: f64 = 2.5;
 
+/// The clock of the ATtiny102 and 104's ADC (doc42505D table 22-8).
+const HZ_102: std::ops::RangeInclusive<u64> = 50_000..=1_000_000;
+
 /// What reads the pins and the result, in findings.
 const BY: &str = "the ADC";
 
@@ -657,6 +680,9 @@ pub enum Kind {
     /// ADC0 to ADC11 and a temperature sensor, and a reference of 1.1 V besides
     /// VCC (doc8263B tables 15-3 and 15-4).
     Attiny40,
+    /// ADC0 to ADC7, and references of 1.1 V, 2.2 V and 4.3 V besides VCC
+    /// (doc42505D tables 19-2 and 19-3).
+    Attiny102,
 }
 
 impl Kind {
@@ -665,7 +691,9 @@ impl Kind {
         match self {
             Kind::Attiny13 | Kind::Attiny25 | Kind::Attiny43 | Kind::Attiny10 => 4,
             Kind::Atmega640 => 16,
-            Kind::Atmega48 | Kind::Attiny24 | Kind::Attiny48 | Kind::Attiny20 => 8,
+            Kind::Atmega48 | Kind::Attiny24 | Kind::Attiny48 | Kind::Attiny20 | Kind::Attiny102 => {
+                8
+            }
             Kind::Atmega16u4 => 14,
             Kind::Attiny261 | Kind::Attiny167 => 11,
             Kind::Attiny441 | Kind::Attiny1634 | Kind::Attiny40 => 12,
@@ -696,7 +724,7 @@ impl Kind {
             Kind::Attiny441 => &SOURCES_441,
             Kind::Attiny167 => &SOURCES_167,
             Kind::Attiny43 => &SOURCES_43,
-            Kind::Attiny10 => &SOURCES_10,
+            Kind::Attiny10 | Kind::Attiny102 => &SOURCES_10,
         }
     }
 
@@ -732,6 +760,7 @@ impl Kind {
             Kind::Attiny43 => REFS0 | MUX2_0,
             Kind::Attiny10 => 0b11,
             Kind::Attiny20 | Kind::Attiny40 => REFS0 | MUX3_0,
+            Kind::Attiny102 => REFS1 | REFS0 | MUX2_0,
         }
     }
 
@@ -762,6 +791,7 @@ impl Kind {
             Kind::Attiny167 => BIN | ACME | ACIR_167 | ADTS,
             Kind::Attiny43 => ACME | ADLAR_24 | ADTS,
             Kind::Attiny10 => ADTS,
+            Kind::Attiny102 => ADLAR_102 | ADTS,
         }
     }
 
@@ -823,7 +853,7 @@ impl Kind {
 
     fn timing(self) -> Timing {
         match self {
-            Kind::Attiny441 | Kind::Attiny828 => TIMING_441,
+            Kind::Attiny441 | Kind::Attiny828 | Kind::Attiny102 => TIMING_441,
             Kind::Attiny10 => TIMING_10,
             _ => TIMING,
         }
@@ -858,7 +888,8 @@ const SOURCES_167: [&str; 7] = ["ACI", "INTF0", "OCF1A", "TOV1", "OCF1B", "ICF1"
 /// The auto trigger sources of the ATtiny43U (doc8048C table 16-6).
 const SOURCES_43: [&str; 7] = ["ACI", "INTF0", "OCF0A", "TOV0", "OCF1A", "TOV1", "OCF1B"];
 
-/// The auto trigger sources of the ATtiny5 and 10 (DS40002060A table 14-4).
+/// The auto trigger sources of the ATtiny5 and 10 (DS40002060A table 14-4), and
+/// of the ATtiny102 and 104 (doc42505D table 19-5).
 const SOURCES_10: [&str; 7] = ["ACI", "INTF0", "OCF0A", "TOV0", "OCF0B", "PCIF", "ICF0"];
 
 const REGISTERS_10: [ModelledRegister; 5] = [
@@ -955,6 +986,9 @@ pub struct Wires {
     pub second: Option<(InputId, Option<comparator::Capture>)>,
     /// The battery's pin, where there is one.
     pub battery: Option<Battery>,
+    /// The driver of the net through which the comparator has its pin ACO,
+    /// where there is one that the model drives.
+    pub output: Option<DriverId>,
 }
 
 /// The pin of the battery that feeds the ATtiny43U's boost converter.
@@ -985,7 +1019,8 @@ pub struct Trigger {
 pub struct References {
     /// The internal references that REFS 10 and 11 select, in volts, if they
     /// are not reserved, or REFS 010 and 110 on a chip with REFS2, or REFS1:0
-    /// 01 to 11 on the ATtiny441, or REFS 01 and 11 on the ATtiny167.
+    /// 01 to 11 on the ATtiny441 and the ATtiny102, or REFS 01 and 11 on the
+    /// ATtiny167.
     pub internal: [Option<f64>; 3],
     /// VBG, on a chip that has it.
     pub bandgap: Option<Bandgap>,
@@ -1134,7 +1169,7 @@ pub fn placed(
     references: References,
 ) -> Adc {
     let compared = comparator::Wires { crossing: wires.crossing, gnd: wires.rails.gnd };
-    let (aci, capture) = (wires.aci, wires.capture);
+    let (aci, capture, output) = (wires.aci, wires.capture, wires.output);
     let second = second.zip(wires.second).map(|(vector, (crossing, capture))| {
         let compared = comparator::Wires { crossing, gnd: wires.rails.gnd };
         Comparator::new(vector, compared, references.bandgap, references.comparator_delay)
@@ -1156,7 +1191,8 @@ pub fn placed(
         .with_trigger(aci)
         .with_capture(capture)
         .with_acme(kind == Kind::Attiny261)
-        .with_acirs(kind == Kind::Attiny167),
+        .with_acirs(kind == Kind::Attiny167)
+        .with_output(output),
         second,
         selections: [Selection::default(); 2],
         references,
@@ -1198,7 +1234,7 @@ async fn behaviour(cx: Cx<Regs>) {
         if matches!(regs.kind, Kind::Attiny13 | Kind::Attiny25 | Kind::Attiny261) {
             didr::interrupts_undecided(bus);
         }
-        if regs.kind == Kind::Attiny10 {
+        if matches!(regs.kind, Kind::Attiny10 | Kind::Attiny102) {
             didr::external_interrupts_keep(bus);
         }
         regs.aref_take(bus);
@@ -1597,6 +1633,7 @@ impl Regs {
             | Kind::Attiny1634
             | Kind::Attiny20
             | Kind::Attiny40 => self.adcsrb & ADLAR_441 != 0,
+            Kind::Attiny102 => self.adcsrb & ADLAR_102 != 0,
             _ => self.admux & ADLAR != 0,
         }
     }
@@ -1616,6 +1653,12 @@ impl Regs {
         }
         if self.kind == Kind::Attiny828 {
             return if self.admuxb & REFS_828 == 0 { Ok(Reference::Avcc) } else { internal(0) };
+        }
+        if self.kind == Kind::Attiny102 {
+            return match usize::from(self.admux >> REFS_SHIFT).checked_sub(1) {
+                None => Ok(Reference::Avcc),
+                Some(which) => internal(which),
+            };
         }
         if self.kind == Kind::Attiny167 {
             return match (self.admux & (REFS1 | REFS0), self.amiscr & AREFEN != 0) {
@@ -1891,6 +1934,7 @@ impl Regs {
             },
             Kind::Atmega16u4 => self.input_16u4(),
             Kind::Attiny13 | Kind::Attiny10 => Ok(Input::Pin(usize::from(self.admux & 0b11))),
+            Kind::Attiny102 => Ok(Input::Pin(usize::from(self.admux & MUX2_0))),
             Kind::Attiny24 => Ok(match self.admux & MUX5_0 {
                 channel @ 0..=7 => Input::Pin(channel.into()),
                 GROUND_24 => Input::Ground,
@@ -2000,6 +2044,35 @@ impl Regs {
         Ok(Input::Differential { positive, negative, gain })
     }
 
+    /// Check that VCC is enough for `reference`, which REFS selects, and that
+    /// nothing else holds the pin of its capacitor.
+    fn reference_check(&self, reference: Reference, cx: &BusCx) -> Result<(), PeripheralFault> {
+        if self.is_256() && self.vcc(cx)? < MIN_VCC_256 {
+            return undefined("the ADC's 2.56 V reference with VCC below 3 V (REFS)");
+        }
+        if let Some(which @ 1..) = self.internal_441()
+            && self.vcc(cx)? < MIN_VCC_441[which - 1]
+        {
+            return undefined(
+                "the ADC's 2.2 V reference with VCC below 2.3 V, or that of 4.096 V with VCC \
+                 below 4.2 V (REFS)",
+            );
+        }
+        if self.kind == Kind::Attiny102
+            && let Reference::Internal(volts) = reference
+            && self.vcc(cx)? < volts
+        {
+            return undefined("an internal reference of the ADC above VCC (REFS)");
+        }
+        if self.is_bypassed() && cx.nets.voltage(self.wires.aref, self.wires.rails.gnd).is_some() {
+            return undefined(
+                "an internal reference of the ADC on a pin that something else holds at a voltage \
+                 (REFS)",
+            );
+        }
+        Ok(())
+    }
+
     /// Start a conversion: latch its channel and reference.
     fn begin(&mut self, triggered: bool, cx: &mut BusCx) -> Result<Latched, PeripheralFault> {
         let input = self.input()?;
@@ -2017,23 +2090,7 @@ impl Regs {
                 return undefined("the ADC's temperature sensor with auto triggering (ADATE)");
             }
         }
-        if self.is_256() && self.vcc(cx)? < MIN_VCC_256 {
-            return undefined("the ADC's 2.56 V reference with VCC below 3 V (REFS)");
-        }
-        if let Some(which @ 1..) = self.internal_441()
-            && self.vcc(cx)? < MIN_VCC_441[which - 1]
-        {
-            return undefined(
-                "the ADC's 2.2 V reference with VCC below 2.3 V, or that of 4.096 V with VCC \
-                 below 4.2 V (REFS)",
-            );
-        }
-        if self.is_bypassed() && cx.nets.voltage(self.wires.aref, self.wires.rails.gnd).is_some() {
-            return undefined(
-                "an internal reference of the ADC on a pin that something else holds at a voltage \
-                 (REFS)",
-            );
-        }
+        self.reference_check(reference, cx)?;
         if self.kind == Kind::Attiny10 && self.vcc(cx)? < MIN_VCC_10 {
             let (kind, time) = (FindingKind::SupplyRange, cx.time());
             let (net, by) = (Some(self.wires.rails.vcc), "an ADC conversion, below 2.5 V");
@@ -2063,6 +2120,9 @@ impl Regs {
         let by = match () {
             () if self.kind == Kind::Attiny10 => {
                 (!HZ_10.contains(&hz)).then_some("the ADC's clock, outside 50 to 200 kHz")
+            }
+            () if self.kind == Kind::Attiny102 => {
+                (!HZ_102.contains(&hz)).then_some("the ADC's clock, outside 50 to 1000 kHz")
             }
             () if hz > MAX_HZ && !high_speed => Some("the ADC's clock, above 1000 kHz"),
             () if synchronised && !DIFFERENTIAL_HZ.contains(&hz) => {
@@ -2475,6 +2535,7 @@ impl MemoryMapped for Regs {
             AMISCR => self.amiscr,
             ACSR => self.comparator.read(self.inputs(0), self.bandgap_since(cx), cx),
             ACSRB if self.kind.has_admuxb() || self.kind.has_qtouch() => self.selections[0].read(),
+            ACSRB if self.kind == Kind::Attiny102 => self.comparator.acsrb_read(),
             ACSRB => self.acsrb.read(),
             ACSR1A => {
                 let (inputs, since) = (self.inputs(1), self.bandgap_since(cx));
@@ -2551,6 +2612,11 @@ impl MemoryMapped for Regs {
             ACSRB if self.kind == Kind::Attiny828 => self.selections[0].single_write(value),
             ACSRB if self.kind.has_qtouch() => self.selections[0].acme_write(value),
             ACSRB if self.second.is_some() => self.selections[0].write(0, value),
+            ACSRB if self.kind == Kind::Attiny102 => {
+                self.comparator.acsrb_write(value);
+                self.comparator.drive(cx);
+                Ok(())
+            }
             ACSRB => self.acsrb.write(value),
             ACSR1A => {
                 let written = self.comparator(1).write(value, cx);
@@ -2605,7 +2671,10 @@ impl Registers for Regs {
                     "a sleep mode that stops the ADC's clock with INT0 triggering it (ADTS)",
                 );
             }
-            let has_pcint = matches!(self.kind, Kind::Attiny13 | Kind::Attiny25 | Kind::Attiny10);
+            let has_pcint = matches!(
+                self.kind,
+                Kind::Attiny13 | Kind::Attiny25 | Kind::Attiny10 | Kind::Attiny102
+            );
             let by_pcint = has_pcint && self.selection() == Some(BY_PCINT_25);
             if self.aden && by_pcint {
                 return undefined(

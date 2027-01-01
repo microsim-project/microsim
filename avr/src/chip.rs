@@ -507,7 +507,9 @@ impl Config {
             | adc::Kind::Attiny1634
             | adc::Kind::Attiny20
             | adc::Kind::Attiny40 => [reference("VINT")?, None, None],
-            adc::Kind::Attiny441 => [reference("VINT1")?, reference("VINT2")?, reference("VINT3")?],
+            adc::Kind::Attiny441 | adc::Kind::Attiny102 => {
+                [reference("VINT1")?, reference("VINT2")?, reference("VINT3")?]
+            }
             adc::Kind::Attiny10 => [None; 3],
         };
         Ok(Some(adc::References {
@@ -544,7 +546,13 @@ impl Config {
     /// 10.3.1), which all its bits unprogrammed disable (DS40002211A table
     /// 31-6, Atmel-7799E table 26-4).
     fn bandgap(&self, sim: &Builder) -> Result<comparator::Bandgap, String> {
-        let start_up = self.parameter("tBG")?.time_in(&self.params, sim, sim.component())?;
+        // Doc42505D gives the ATtiny102 and 104 no time, only that the voltage
+        // takes "a certain time" to stabilise (section 18.4.2).
+        let start_up = if self.device.has_adc(adc::Kind::Attiny102) {
+            Time::ZERO
+        } else {
+            self.parameter("tBG")?.time_in(&self.params, sim, sim.component())?
+        };
         let always_on = self.bodlevel().is_some();
         Ok(comparator::Bandgap { volts: self.reference("VBG", sim)?, start_up, always_on })
     }
@@ -2118,7 +2126,8 @@ fn usb_wires(
 /// above ADC3 in DIDR0 (doc8048C section 16.13.5). The ATtiny10 has ADC0 to
 /// ADC3 alone (DS40002060A section 14.12.5). The ATtiny40 has ADC0 to ADC7 in
 /// DIDR0, and ADC8 to ADC11 in PORTCR (doc8263B sections 15.13.5 and 15.13.6),
-/// which is the last here.
+/// which is the last here. The ATtiny102 has ADC0 to ADC7, of which the first
+/// two are AIN0 and AIN1 too (doc42505D sections 18.4.3 and 19.15.6).
 fn disabled_by_didr(device: &Device) -> [[Option<Pin>; 8]; 5] {
     let mut pins = [[None; 8]; 5];
     for planned in &device.models {
@@ -2134,7 +2143,7 @@ fn disabled_by_didr(device: &Device) -> [[Option<Pin>; 8]; 5] {
                     pins[0][..4].copy_from_slice(&std::array::from_fn::<_, 4, _>(adc));
                     continue;
                 }
-                if *kind == adc::Kind::Attiny40 {
+                if matches!(kind, adc::Kind::Attiny40 | adc::Kind::Attiny102) {
                     pins[0] = std::array::from_fn(adc);
                     continue;
                 }
@@ -2213,7 +2222,7 @@ fn adc_wires(
     didr: [didr::Bits; 4],
     [capture, second_capture]: [Option<Capture>; 2],
     aref: Option<NetId>,
-    aref_taken: Option<DriverId>,
+    [aref_taken, output]: [Option<DriverId>; 2],
     sim: &mut Builder,
 ) -> (adc::Wires, Triggers) {
     let planned = device.models.iter().find(|planned| matches!(planned.model, Model::Adc { .. }));
@@ -2268,6 +2277,7 @@ fn adc_wires(
         aref: aref.unwrap_or_else(|| sim.net_add("AREF")),
         aref_taken,
         battery,
+        output,
         crossing,
         rails,
         triggers,
@@ -2909,6 +2919,23 @@ fn aref_pin(
     let port = pins.get_mut(&pin.port).expect("a pin is on a port");
     port.take_over(pin.bit, Takeover::Detached { enabled, pull_up: false, reads: true });
     Some(sim.driver_add(enabled, INTERNAL))
+}
+
+/// The driver with which the analog comparator has the pin of ACO as an output,
+/// if it has one (doc42505D table 14-9).
+fn aco_pin(
+    device: &Device,
+    sim: &mut Builder,
+    pins: &mut BTreeMap<char, Pins>,
+) -> Option<DriverId> {
+    let pin = device.models.iter().find_map(|planned| match planned.model {
+        Model::Adc { aco, .. } => aco,
+        _ => None,
+    })?;
+    let net = sim.net_add("ACO OUTPUT");
+    let port = pins.get_mut(&pin.port).expect("a pin is on a port");
+    port.take_over(pin.bit, Takeover::Output(net));
+    Some(sim.driver_add(net, INTERNAL))
 }
 
 /// The external memory interface's wires, if the chip has one, and the
@@ -3788,7 +3815,7 @@ impl<S: InstructionSet> Core for AvrCpu<S> {
         let usarts = usarts.unwrap_or_else(|| usart_pins(device, sim, &mut pins, &mut output_nets));
         let lin = lin_pins(device, sim, &mut pins);
         let captures = comparator_captures(device, sim);
-        let aref_taken = aref_pin(device, sim, &mut pins);
+        let taken = [aref_pin(device, sim, &mut pins), aco_pin(device, sim, &mut pins)];
 
         let reset_input = reset_net.map(|(_, input)| input);
         let reset_on_port = reset_pin.and_then(SignalPin::on_port).zip(reset_input);
@@ -3817,8 +3844,7 @@ impl<S: InstructionSet> Core for AvrCpu<S> {
         let adc = adc_references.map(|references| {
             let aref = device.supplies.iter().find(|supply| supply.name == "AREF");
             let aref = aref.and_then(|supply| wiring.supplies.get(&supply.pin).copied());
-            let (wires, triggers) =
-                adc_wires(device, &names, didrn, captures, aref, aref_taken, sim);
+            let (wires, triggers) = adc_wires(device, &names, didrn, captures, aref, taken, sim);
             ((wires, references), triggers)
         });
         let (adc, triggers) = adc.unzip();

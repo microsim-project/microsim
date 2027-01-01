@@ -34,9 +34,9 @@ What changes for users of `microsim-avr`.
   the reduced core too, with their ports and pull-ups in PUEx, external
   interrupts, 16-bit Timer/Counter0 on the pins that REMAP selects, watchdog,
   USART with start frame detection, VCC level monitor, clock switching with
-  CLKMSR, configuration change protection, and the non-volatile memories in data
-  memory with the serial number. Their ADC, analog comparator and
-  self-programming fault.
+  CLKMSR, configuration change protection, ADC, analog comparator with its
+  output, and the non-volatile memories in data memory with the serial number.
+  Their self-programming faults.
 - Adds the ATtiny13A, in `attiny13a`, with its port, external interrupts, EEPROM,
   Timer/Counter0, watchdog, ADC, analog comparator and self-programming. A write
   of its EEPROM below 1.9 V, which its errata say might fail, is a finding.
