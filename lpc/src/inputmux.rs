@@ -1,6 +1,7 @@
 //! INPUTMUX, the input multiplexing: UM11126 rev 2.8 chapter 18.
 //!
-//! It has the pins of the pin interrupts, PINTSEL0 to PINTSEL7, and the capture
+//! It has the pins of the pin interrupts, PINTSEL0 to PINTSEL7, those of the
+//! secure pin interrupts, PINTSECSEL0 and PINTSECSEL1, and the capture
 //! inputs of the CTIMERs, TIMER0CAPTSEL0 to TIMER4CAPTSEL3, and the triggers
 //! and the enables of the DMAs. The inputs of the SCTimer and the frequency
 //! measurement have no model, and neither have captures of the USBs and the
@@ -13,24 +14,33 @@ use crate::Shared;
 use crate::bus::{Block, Modelled, Refused};
 use crate::clocks::{RESERVED, TIMERS};
 use crate::inputs::INPUTS;
-use crate::pads::NAMES;
+use crate::pads::{NAMES, PORT};
 use crate::signals::{CHANNELS, DMAS, Inputs, OUTPUTS, Source, sources};
 
 const PINTSEL: u32 = 0xC0;
+const PINTSECSEL: u32 = 0x1E0;
 /// The output of the comparator, for a TIMERnCAPTSELm (table 373).
 pub(crate) const COMP_OUTPUT: u32 = 0x16;
 
-/// The pins that PINTSEL0 to PINTSEL7 select, by their numbers through both
-/// ports, or [`NO_PIN`].
-pub(crate) type Selected = [u32; 8];
+/// The pins that PINTSEL0 to PINTSEL7 and then PINTSECSEL0 and PINTSECSEL1
+/// select, by their numbers through both ports, or that of no pin.
+pub(crate) type Selected = [u32; 10];
+/// The first of the secure ones.
+pub(crate) const SECURE_INPUT: usize = 8;
 
 /// "Pin number select [...] PIO0_0 to PIO1_31 correspond to numbers 0 to 63"
 /// (table 374), and the value after reset, which none has.
 const NO_PIN: u32 = 0x7F;
+/// The same of the secure ones (table 375).
+const NO_SECURE_PIN: u32 = 0x3F;
 
 /// Table 374. By table 371 PINTSEL7 resets to 0x1F, which would select PIO0_31.
 /// Table 374 and the SVD have all eight as 0x7F.
-pub(crate) const RESET: Selected = [NO_PIN; 8];
+pub(crate) const RESET: Selected = {
+    let mut selected = [NO_PIN; 10];
+    (selected[SECURE_INPUT], selected[SECURE_INPUT + 1]) = (NO_SECURE_PIN, NO_SECURE_PIN);
+    selected
+};
 
 /// The values of the registers TIMERiCAPTSELj, by i and j (table 373).
 pub(crate) type Captures = [[u32; INPUTS]; TIMERS];
@@ -148,6 +158,8 @@ pub(crate) const REGISTERS: &[Modelled] = &[
     Modelled { name: "PINTSEL5", offset: PINTSEL + 20, reset: Some(NO_PIN) },
     Modelled { name: "PINTSEL6", offset: PINTSEL + 24, reset: Some(NO_PIN) },
     Modelled { name: "PINTSEL7", offset: PINTSEL + 28, reset: Some(NO_PIN) },
+    Modelled { name: "PINTSECSEL0", offset: PINTSECSEL, reset: Some(NO_SECURE_PIN) },
+    Modelled { name: "PINTSECSEL1", offset: PINTSECSEL + 4, reset: Some(NO_SECURE_PIN) },
 ];
 
 /// INPUTMUX, with the base addresses of the DMAs, which hear of what it has for
@@ -242,10 +254,11 @@ fn dma_write(inputs: &mut Inputs, dma: usize, register: OfDma, value: u32) -> Re
     Ok(())
 }
 
-/// The input whose register is at `offset`.
+/// The input whose register is at `offset`, by its place in [`Selected`].
 fn input(offset: u32) -> Result<usize, Refused> {
-    let input = offset.checked_sub(PINTSEL).map(|from_first| from_first as usize / 4);
-    input.filter(|&input| input < RESET.len()).ok_or(Refused::NoModel)
+    let of = |first: u32, count: u32| Some(offset.checked_sub(first)? / 4).filter(|&n| n < count);
+    let secure = || Some(of(PINTSECSEL, 2)? as usize + SECURE_INPUT);
+    of(PINTSEL, 8).map(|input| input as usize).or_else(secure).ok_or(Refused::NoModel)
 }
 
 /// The timer and the number of its capture input whose register is at
@@ -257,10 +270,11 @@ fn capture(offset: u32) -> Option<(usize, usize)> {
     })
 }
 
-/// The pin that the input `input` of the pin interrupts has, by its number.
+/// The pin that the input `input` of the pin interrupts has, by its number. The
+/// secure ones come from [`SECURE_INPUT`] on.
 pub(crate) fn pin_selected(cx: &BusCx, input: usize) -> Option<usize> {
     let pin = cx.shared::<Shared>().pin_inputs[input];
-    (pin != NO_PIN).then_some(pin as usize)
+    (pin != RESET[input]).then_some(pin as usize)
 }
 
 impl Inputmux {
@@ -303,7 +317,10 @@ impl Block for Inputmux {
         }
         let input = input(offset)?;
         let shared = cx.shared_mut::<Shared>();
-        if value != NO_PIN {
+        if value != RESET[input] {
+            if input >= SECURE_INPUT && value as usize >= PORT {
+                return Err(Refused::Unmodelled("a pin number of 32 or more"));
+            }
             if value as usize >= NAMES.len() {
                 return Err(Refused::Unmodelled("a pin number of 64 or more"));
             }

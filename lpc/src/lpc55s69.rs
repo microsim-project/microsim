@@ -123,7 +123,7 @@ use microsim_desc::{Armv8mCore, Chip, Core, Error, PadDrivers, Part, Thresholds,
 
 use crate::adc::{self, Adc};
 use crate::anactrl::{self, Anactrl};
-use crate::bus::{self, Block, Bus, Names, Unmodelled};
+use crate::bus::{self, Block, Bus, Modelled, Names, Unmodelled};
 use crate::clocks::{self, FUNCTIONS, Fros, Function, Tree};
 use crate::comparator::{self, Comparator};
 use crate::crc::{self, Crc};
@@ -641,21 +641,15 @@ impl Config {
                     bus::check(chip, "IOCON", iocon::REGISTERS)?;
                     self.group_add(builder, &group, Iocon)
                 }
-                "GPIO" => {
-                    bus::check(chip, "GPIO", gpio::REGISTERS)?;
-                    self.group_add(builder, &group, Gpio)
-                }
+                "GPIO" => self.gpio_add(builder, &group, gpio::REGISTERS, Gpio::GPIO),
+                "SECGPIO" => self.gpio_add(builder, &group, gpio::SECURE_REGISTERS, Gpio::SECURE),
                 "INPUTMUX" => {
                     bus::check(chip, "INPUTMUX", inputmux::REGISTERS)?;
                     bus::check_all(chip, "INPUTMUX", &inputmux::DMA_REGISTERS)?;
                     self.group_add(builder, &group, Inputmux(wiring.signals.dmas))
                 }
-                "PINT" => {
-                    bus::check(chip, "PINT", pint::REGISTERS)?;
-                    let irqs = group.interrupts().try_into();
-                    let irqs = irqs.map_err(|_| "its PINT does not have eight interrupts")?;
-                    self.group_add(builder, &group, Pint::new(irqs, &wiring.signals))
-                }
+                "PINT" => self.pint_add(builder, &group, pint::PINT, &wiring.signals),
+                "SECPINT" => self.pint_add(builder, &group, pint::SECPINT, &wiring.signals),
                 "DMA0" => self.dma_add(builder, &group, 0, wiring.signals),
                 "DMA1" => self.dma_add(builder, &group, 1, wiring.signals),
                 "CRC_ENGINE" => self.crc_add(builder, &group),
@@ -903,6 +897,30 @@ impl Config {
         let block = Flexcomm::new(number, irq, &functions, lines, &wiring.signals);
         let bus = Bus::new(block, Names::new(group.first, group.registers()), group.gate()?);
         self.peripheral_add(builder, group, Async::new(bus, flexcomm::run))
+    }
+
+    /// Put `gpio`, which has `registers`, on the bus.
+    fn gpio_add(
+        &self,
+        builder: &mut Builder<v8m::Config>,
+        group: &Group,
+        registers: &[Modelled],
+        gpio: Gpio,
+    ) -> Result<PeripheralId, String> {
+        bus::check(self.device, &group.name(), registers)?;
+        self.group_add(builder, group, gpio)
+    }
+
+    /// Put the PINT of `kind` on the bus.
+    fn pint_add(
+        &self,
+        builder: &mut Builder<v8m::Config>,
+        group: &Group,
+        kind: pint::Kind,
+        signals: &Signals,
+    ) -> Result<PeripheralId, String> {
+        bus::check(self.device, &group.name(), pint::REGISTERS)?;
+        self.group_add(builder, group, Pint::new(kind, &group.interrupts(), signals)?)
     }
 
     /// Put `block` on the bus, as the registers of `group`.

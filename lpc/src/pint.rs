@@ -1,6 +1,10 @@
-//! PINT, the pin interrupts and the pattern match: UM11126 rev 2.8 chapter 19.
+//! PINT, the pin interrupts and the pattern match, and the secure one:
+//! UM11126 rev 2.8 chapter 19.
 //!
 //! INPUTMUX gives each of the eight inputs a pin, whatever the pin's function.
+//! The secure PINT has two inputs, both on port 0. In its pattern match, the
+//! others are low, and only the slices 0 and 1 have an interrupt (section
+//! 19.6.13).
 //! RISE and FALL hold its edges, "regardless of whether they are
 //! interrupt-enabled". An input without a pin is low. Selecting a pin that is
 //! high, or turning on its digital input, is a rising edge.
@@ -20,6 +24,7 @@
 // an edge, and what the edges do without a clock.
 
 use std::ops::Bound;
+use std::sync::Arc;
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{BusCx, Reset, WaitFor};
@@ -27,7 +32,7 @@ use microsim_core::sim::Time;
 
 use crate::Shared;
 use crate::bus::{Block, Modelled, Refused, Requests};
-use crate::inputmux::pin_selected;
+use crate::inputmux::{SECURE_INPUT, pin_selected};
 use crate::pads::{Doubts, Pin};
 use crate::signals::{PINS, Signals, Trigger, Wire};
 use crate::syscon::Gate;
@@ -74,10 +79,27 @@ const SLICES_AT: u32 = 8;
 /// end point". NXP's driver may set it.
 const ENDPOINT_7: u32 = 1 << 7;
 
-/// The bit of PINT in AHBCLKCTRL0 and PRESETCTRL0.
-const GATE: Gate = Gate::new(0, 18);
+/// Which of the two it is.
+#[derive(Clone, Copy)]
+pub(crate) struct Kind {
+    name: &'static str,
+    /// Its bit in AHBCLKCTRL and PRESETCTRL.
+    gate: Gate,
+    /// Its first input among those of INPUTMUX, and how many it has.
+    first: usize,
+    inputs: usize,
+}
 
-const BY: &str = "PINT";
+pub(crate) const PINT: Kind = Kind { name: "PINT", gate: Gate::new(0, 18), first: 0, inputs: 8 };
+pub(crate) const SECPINT: Kind =
+    Kind { name: "SECPINT", gate: Gate::new(2, 30), first: SECURE_INPUT, inputs: 2 };
+
+impl Kind {
+    /// The registers' bits for the inputs.
+    fn mask(&self) -> u32 {
+        (1 << self.inputs) - 1
+    }
+}
 
 /// For how many cycles a match by a non-sticky edge requests its interrupt.
 ///
@@ -128,10 +150,12 @@ struct Input {
 }
 
 pub(crate) struct Pint {
+    kind: Kind,
     /// The IRQ of each input.
-    irqs: [u32; 8],
-    /// The triggers of the DMAs, and those that are high, one bit each.
-    triggers: [Wire; PINS],
+    irqs: Arc<[u32]>,
+    /// The triggers of the DMAs, which the secure one has none of, and those
+    /// that are high, one bit each.
+    triggers: Option<[Wire; PINS]>,
     triggering: u32,
     /// Up to when the pins have been looked at.
     seen: Time,
@@ -159,16 +183,26 @@ pub(crate) struct Pint {
 }
 
 impl Pint {
-    /// PINT, whose inputs request the interrupts `irqs` and drive the triggers
-    /// among `signals`.
-    pub fn new(irqs: [u32; 8], signals: &Signals) -> Pint {
-        let triggers = std::array::from_fn(|input| signals.trigger(Trigger::Pin(input)));
-        Pint::reset_as(irqs, triggers, 0)
+    /// The one of `kind`, whose inputs request the interrupts `irqs` and, for
+    /// PINT, drive the triggers among `signals`.
+    pub fn new(kind: Kind, irqs: &[u32], signals: &Signals) -> Result<Pint, String> {
+        if irqs.len() != kind.inputs {
+            return Err(format!("its {} does not have {} interrupts", kind.name, kind.inputs));
+        }
+        let trigger = |input| signals.trigger(Trigger::Pin(input));
+        let triggers = (kind.inputs > PINS).then(|| std::array::from_fn(trigger));
+        Ok(Pint::reset_as(kind, irqs.into(), triggers, 0))
     }
 
-    /// PINT after reset, while `triggering` are the triggers that are high.
-    fn reset_as(irqs: [u32; 8], triggers: [Wire; PINS], triggering: u32) -> Pint {
+    /// The same after reset, while `triggering` are the triggers that are high.
+    fn reset_as(
+        kind: Kind,
+        irqs: Arc<[u32]>,
+        triggers: Option<[Wire; PINS]>,
+        triggering: u32,
+    ) -> Pint {
         Pint {
+            kind,
             irqs,
             triggers,
             triggering,
@@ -190,6 +224,11 @@ impl Pint {
             requests: Requests::default(),
             doubts: Doubts::default(),
         }
+    }
+
+    /// The pin that `input` has, by its number.
+    fn pin_of(&self, input: usize, cx: &BusCx) -> Option<usize> {
+        pin_selected(cx, self.kind.first + input)
     }
 
     /// The input and the term of each slice.
@@ -258,9 +297,10 @@ impl Pint {
             (self.events, self.events_at) = (0, cx.cycle);
         }
         let shared = cx.shared::<Shared>();
-        let counts = GATE.check(&shared.gates).is_ok() && !GATE.is_held(&shared.gates);
+        let gate = self.kind.gate;
+        let counts = gate.check(&shared.gates).is_ok() && !gate.is_held(&shared.gates);
         let mut lost = 0;
-        for input in 0..8 {
+        for input in 0..self.kind.inputs {
             let was = self.inputs[input];
             // As the pin was configured until now.
             if let Some((pin, (_, reads))) = was.pin.and_then(|pin| Some((pin, pin.input()?))) {
@@ -274,7 +314,7 @@ impl Pint {
                     }
                 }
             }
-            let pin = pin_selected(cx, input).map(|pin| *shared.pads.pin(pin));
+            let pin = self.pin_of(input, cx).map(|pin| *shared.pads.pin(pin));
             let level = pin.is_some_and(|pin| pin.level_at(now, cx));
             self.level_set(input, level, counts);
             self.inputs[input].pin = pin;
@@ -327,7 +367,7 @@ impl Pint {
     fn triggers_drive(&mut self, cx: &mut BusCx) {
         let wanted = self.wanted();
         let changed = wanted ^ std::mem::replace(&mut self.triggering, wanted);
-        for (input, wire) in self.triggers.iter().enumerate() {
+        for (input, wire) in self.triggers.iter().flatten().enumerate() {
             if changed >> input & 1 != 0 {
                 wire.drive(wanted >> input & 1 != 0, cx);
             }
@@ -367,7 +407,7 @@ impl Block for Pint {
 
     fn write(&mut self, offset: u32, value: u32, cx: &mut BusCx) -> Result<(), Refused> {
         let reserved = match offset {
-            ISEL..=IST => !0xFF,
+            ISEL..=IST => !self.kind.mask(),
             // ENA_RXEV has a fault of its own, and PMAT is only read.
             PMCTRL => !(PMAT | 3),
             PMSRC => 0xFF,
@@ -424,16 +464,17 @@ impl Block for Pint {
         let lost = self.sync(cx);
         self.triggers_drive(cx);
         let used = self.used();
+        let inputs = 0..self.kind.inputs;
         let without_pin =
-            (0..8).filter(|&n| self.inputs[n].pin.is_none()).fold(0, |bits, n| bits | 1 << n);
+            inputs.filter(|&n| self.inputs[n].pin.is_none()).fold(0, |bits, n| bits | 1 << n);
         let fault = if lost & used != 0 {
-            "a pin interrupt while the clock of PINT is off or it is held in reset"
+            "a pin interrupt while its clock is off or it is held in reset"
         } else if without_pin & self.used_by_level() != 0 {
-            "a level of an input without a pin (PINTSEL)"
+            "a level of an input without a pin in INPUTMUX"
         } else {
-            let pins = (0..8).filter(|n| used >> n & 1 != 0);
-            let pins: Vec<_> = pins.filter_map(|input| pin_selected(cx, input)).collect();
-            self.doubts.report(&pins, BY, cx);
+            let pins = (0..self.kind.inputs).filter(|n| used >> n & 1 != 0);
+            let pins: Vec<_> = pins.filter_map(|input| self.pin_of(input, cx)).collect();
+            self.doubts.report(&pins, self.kind.name, cx);
             return;
         };
         cx.fault(PeripheralFault::Unmodelled { what: fault });
@@ -455,7 +496,7 @@ impl Block for Pint {
     }
 
     fn reset(&mut self, _: Reset, _: &mut BusCx) {
-        *self = Pint::reset_as(self.irqs, self.triggers, self.triggering);
+        *self = Pint::reset_as(self.kind, self.irqs.clone(), self.triggers, self.triggering);
     }
 
     fn reset_alone(&mut self, cx: &mut BusCx) -> Result<(), &'static str> {

@@ -1,77 +1,122 @@
-# The secure GPIO. UM11126 rev 2.8 table 357.
+# The secure GPIO. UM11126 rev 2.8 table 357. A pin reads as its level after
+# reset, and CLR, NOT, DIRSET, DIRCLR and DIRNOT are only written.
 
 [register]
-B0_0 = { offset = 0x00, size = 8, widths = [8], reset = "0bXXXX_XXX0" }
-B0_1 = { offset = 0x01, size = 8, widths = [8], reset = "0bXXXX_XXX0" }
-B0_2 = { offset = 0x02, size = 8, widths = [8], reset = "0bXXXX_XXX0" }
-B0_3 = { offset = 0x03, size = 8, widths = [8], reset = "0bXXXX_XXX0" }
-B0_4 = { offset = 0x04, size = 8, widths = [8], reset = "0bXXXX_XXX0" }
-B0_5 = { offset = 0x05, size = 8, widths = [8], reset = "0bXXXX_XXX0" }
-B0_6 = { offset = 0x06, size = 8, widths = [8], reset = "0bXXXX_XXX0" }
-B0_7 = { offset = 0x07, size = 8, widths = [8], reset = "0bXXXX_XXX0" }
-B0_8 = { offset = 0x08, size = 8, widths = [8], reset = "0bXXXX_XXX0" }
-B0_9 = { offset = 0x09, size = 8, widths = [8], reset = "0bXXXX_XXX0" }
-B0_10 = { offset = 0x0A, size = 8, widths = [8], reset = "0bXXXX_XXX0" }
-B0_11 = { offset = 0x0B, size = 8, widths = [8], reset = "0bXXXX_XXX0" }
-B0_12 = { offset = 0x0C, size = 8, widths = [8], reset = "0bXXXX_XXX0" }
-B0_13 = { offset = 0x0D, size = 8, widths = [8], reset = "0bXXXX_XXX0" }
-B0_14 = { offset = 0x0E, size = 8, widths = [8], reset = "0bXXXX_XXX0" }
-B0_15 = { offset = 0x0F, size = 8, widths = [8], reset = "0bXXXX_XXX0" }
-B0_16 = { offset = 0x10, size = 8, widths = [8], reset = "0bXXXX_XXX0" }
-B0_17 = { offset = 0x11, size = 8, widths = [8], reset = "0bXXXX_XXX0" }
-B0_18 = { offset = 0x12, size = 8, widths = [8], reset = "0bXXXX_XXX0" }
-B0_19 = { offset = 0x13, size = 8, widths = [8], reset = "0bXXXX_XXX0" }
-B0_20 = { offset = 0x14, size = 8, widths = [8], reset = "0bXXXX_XXX0" }
-B0_21 = { offset = 0x15, size = 8, widths = [8], reset = "0bXXXX_XXX0" }
-B0_22 = { offset = 0x16, size = 8, widths = [8], reset = "0bXXXX_XXX0" }
-B0_23 = { offset = 0x17, size = 8, widths = [8], reset = "0bXXXX_XXX0" }
-B0_24 = { offset = 0x18, size = 8, widths = [8], reset = "0bXXXX_XXX0" }
-B0_25 = { offset = 0x19, size = 8, widths = [8], reset = "0bXXXX_XXX0" }
-B0_26 = { offset = 0x1A, size = 8, widths = [8], reset = "0bXXXX_XXX0" }
-B0_27 = { offset = 0x1B, size = 8, widths = [8], reset = "0bXXXX_XXX0" }
-B0_28 = { offset = 0x1C, size = 8, widths = [8], reset = "0bXXXX_XXX0" }
-B0_29 = { offset = 0x1D, size = 8, widths = [8], reset = "0bXXXX_XXX0" }
-B0_30 = { offset = 0x1E, size = 8, widths = [8], reset = "0bXXXX_XXX0" }
-B0_31 = { offset = 0x1F, size = 8, widths = [8], reset = "0bXXXX_XXX0" }
-W0_0 = { offset = 0x1000, reset = 0x0000_0000 }
-W0_1 = { offset = 0x1004, reset = 0x0000_0000 }
-W0_2 = { offset = 0x1008, reset = 0x0000_0000 }
-W0_3 = { offset = 0x100C, reset = 0x0000_0000 }
-W0_4 = { offset = 0x1010, reset = 0x0000_0000 }
-W0_5 = { offset = 0x1014, reset = 0x0000_0000 }
-W0_6 = { offset = 0x1018, reset = 0x0000_0000 }
-W0_7 = { offset = 0x101C, reset = 0x0000_0000 }
-W0_8 = { offset = 0x1020, reset = 0x0000_0000 }
-W0_9 = { offset = 0x1024, reset = 0x0000_0000 }
-W0_10 = { offset = 0x1028, reset = 0x0000_0000 }
-W0_11 = { offset = 0x102C, reset = 0x0000_0000 }
-W0_12 = { offset = 0x1030, reset = 0x0000_0000 }
-W0_13 = { offset = 0x1034, reset = 0x0000_0000 }
-W0_14 = { offset = 0x1038, reset = 0x0000_0000 }
-W0_15 = { offset = 0x103C, reset = 0x0000_0000 }
-W0_16 = { offset = 0x1040, reset = 0x0000_0000 }
-W0_17 = { offset = 0x1044, reset = 0x0000_0000 }
-W0_18 = { offset = 0x1048, reset = 0x0000_0000 }
-W0_19 = { offset = 0x104C, reset = 0x0000_0000 }
-W0_20 = { offset = 0x1050, reset = 0x0000_0000 }
-W0_21 = { offset = 0x1054, reset = 0x0000_0000 }
-W0_22 = { offset = 0x1058, reset = 0x0000_0000 }
-W0_23 = { offset = 0x105C, reset = 0x0000_0000 }
-W0_24 = { offset = 0x1060, reset = 0x0000_0000 }
-W0_25 = { offset = 0x1064, reset = 0x0000_0000 }
-W0_26 = { offset = 0x1068, reset = 0x0000_0000 }
-W0_27 = { offset = 0x106C, reset = 0x0000_0000 }
-W0_28 = { offset = 0x1070, reset = 0x0000_0000 }
-W0_29 = { offset = 0x1074, reset = 0x0000_0000 }
-W0_30 = { offset = 0x1078, reset = 0x0000_0000 }
-W0_31 = { offset = 0x107C, reset = 0x0000_0000 }
+B0_0 = { offset = 0x00, size = 8, widths = [8], reset = "0xXX", checked = true }
+B0_1 = { offset = 0x01, size = 8, widths = [8], reset = "0xXX", checked = true }
+B0_2 = { offset = 0x02, size = 8, widths = [8], reset = "0xXX", checked = true }
+B0_3 = { offset = 0x03, size = 8, widths = [8], reset = "0xXX", checked = true }
+B0_4 = { offset = 0x04, size = 8, widths = [8], reset = "0xXX", checked = true }
+B0_5 = { offset = 0x05, size = 8, widths = [8], reset = "0xXX", checked = true }
+B0_6 = { offset = 0x06, size = 8, widths = [8], reset = "0xXX", checked = true }
+B0_7 = { offset = 0x07, size = 8, widths = [8], reset = "0xXX", checked = true }
+B0_8 = { offset = 0x08, size = 8, widths = [8], reset = "0xXX", checked = true }
+B0_9 = { offset = 0x09, size = 8, widths = [8], reset = "0xXX", checked = true }
+B0_10 = { offset = 0x0A, size = 8, widths = [
+  8,
+], reset = "0xXX", checked = true }
+B0_11 = { offset = 0x0B, size = 8, widths = [
+  8,
+], reset = "0xXX", checked = true }
+B0_12 = { offset = 0x0C, size = 8, widths = [
+  8,
+], reset = "0xXX", checked = true }
+B0_13 = { offset = 0x0D, size = 8, widths = [
+  8,
+], reset = "0xXX", checked = true }
+B0_14 = { offset = 0x0E, size = 8, widths = [
+  8,
+], reset = "0xXX", checked = true }
+B0_15 = { offset = 0x0F, size = 8, widths = [
+  8,
+], reset = "0xXX", checked = true }
+B0_16 = { offset = 0x10, size = 8, widths = [
+  8,
+], reset = "0xXX", checked = true }
+B0_17 = { offset = 0x11, size = 8, widths = [
+  8,
+], reset = "0xXX", checked = true }
+B0_18 = { offset = 0x12, size = 8, widths = [
+  8,
+], reset = "0xXX", checked = true }
+B0_19 = { offset = 0x13, size = 8, widths = [
+  8,
+], reset = "0xXX", checked = true }
+B0_20 = { offset = 0x14, size = 8, widths = [
+  8,
+], reset = "0xXX", checked = true }
+B0_21 = { offset = 0x15, size = 8, widths = [
+  8,
+], reset = "0xXX", checked = true }
+B0_22 = { offset = 0x16, size = 8, widths = [
+  8,
+], reset = "0xXX", checked = true }
+B0_23 = { offset = 0x17, size = 8, widths = [
+  8,
+], reset = "0xXX", checked = true }
+B0_24 = { offset = 0x18, size = 8, widths = [
+  8,
+], reset = "0xXX", checked = true }
+B0_25 = { offset = 0x19, size = 8, widths = [
+  8,
+], reset = "0xXX", checked = true }
+B0_26 = { offset = 0x1A, size = 8, widths = [
+  8,
+], reset = "0xXX", checked = true }
+B0_27 = { offset = 0x1B, size = 8, widths = [
+  8,
+], reset = "0xXX", checked = true }
+B0_28 = { offset = 0x1C, size = 8, widths = [
+  8,
+], reset = "0xXX", checked = true }
+B0_29 = { offset = 0x1D, size = 8, widths = [
+  8,
+], reset = "0xXX", checked = true }
+B0_30 = { offset = 0x1E, size = 8, widths = [
+  8,
+], reset = "0xXX", checked = true }
+B0_31 = { offset = 0x1F, size = 8, widths = [
+  8,
+], reset = "0xXX", checked = true }
+W0_0 = { offset = 0x1000, reset = "0xXXXX_XXXX", checked = true }
+W0_1 = { offset = 0x1004, reset = "0xXXXX_XXXX", checked = true }
+W0_2 = { offset = 0x1008, reset = "0xXXXX_XXXX", checked = true }
+W0_3 = { offset = 0x100C, reset = "0xXXXX_XXXX", checked = true }
+W0_4 = { offset = 0x1010, reset = "0xXXXX_XXXX", checked = true }
+W0_5 = { offset = 0x1014, reset = "0xXXXX_XXXX", checked = true }
+W0_6 = { offset = 0x1018, reset = "0xXXXX_XXXX", checked = true }
+W0_7 = { offset = 0x101C, reset = "0xXXXX_XXXX", checked = true }
+W0_8 = { offset = 0x1020, reset = "0xXXXX_XXXX", checked = true }
+W0_9 = { offset = 0x1024, reset = "0xXXXX_XXXX", checked = true }
+W0_10 = { offset = 0x1028, reset = "0xXXXX_XXXX", checked = true }
+W0_11 = { offset = 0x102C, reset = "0xXXXX_XXXX", checked = true }
+W0_12 = { offset = 0x1030, reset = "0xXXXX_XXXX", checked = true }
+W0_13 = { offset = 0x1034, reset = "0xXXXX_XXXX", checked = true }
+W0_14 = { offset = 0x1038, reset = "0xXXXX_XXXX", checked = true }
+W0_15 = { offset = 0x103C, reset = "0xXXXX_XXXX", checked = true }
+W0_16 = { offset = 0x1040, reset = "0xXXXX_XXXX", checked = true }
+W0_17 = { offset = 0x1044, reset = "0xXXXX_XXXX", checked = true }
+W0_18 = { offset = 0x1048, reset = "0xXXXX_XXXX", checked = true }
+W0_19 = { offset = 0x104C, reset = "0xXXXX_XXXX", checked = true }
+W0_20 = { offset = 0x1050, reset = "0xXXXX_XXXX", checked = true }
+W0_21 = { offset = 0x1054, reset = "0xXXXX_XXXX", checked = true }
+W0_22 = { offset = 0x1058, reset = "0xXXXX_XXXX", checked = true }
+W0_23 = { offset = 0x105C, reset = "0xXXXX_XXXX", checked = true }
+W0_24 = { offset = 0x1060, reset = "0xXXXX_XXXX", checked = true }
+W0_25 = { offset = 0x1064, reset = "0xXXXX_XXXX", checked = true }
+W0_26 = { offset = 0x1068, reset = "0xXXXX_XXXX", checked = true }
+W0_27 = { offset = 0x106C, reset = "0xXXXX_XXXX", checked = true }
+W0_28 = { offset = 0x1070, reset = "0xXXXX_XXXX", checked = true }
+W0_29 = { offset = 0x1074, reset = "0xXXXX_XXXX", checked = true }
+W0_30 = { offset = 0x1078, reset = "0xXXXX_XXXX", checked = true }
+W0_31 = { offset = 0x107C, reset = "0xXXXX_XXXX", checked = true }
 DIR = { offset = 0x2000, reset = 0x0000_0000, checked = true }
 MASK = { offset = 0x2080, reset = 0x0000_0000, checked = true }
-PIN = { offset = 0x2100, reset = 0x0000_0000 }
-MPIN = { offset = 0x2180, reset = 0x0000_0000 }
+PIN = { offset = 0x2100, reset = "0xXXXX_XXXX", checked = true }
+MPIN = { offset = 0x2180, reset = "0xXXXX_XXXX", checked = true }
 SET = { offset = 0x2200, reset = 0x0000_0000, checked = true }
-CLR = { offset = 0x2280, reset = "0xXXXX_XXXX" }
-NOT = { offset = 0x2300, reset = "0xXXXX_XXXX" }
+CLR = { offset = 0x2280, reset = "0xXXXX_XXXX", checked = true }
+NOT = { offset = 0x2300, reset = "0xXXXX_XXXX", checked = true }
 DIRSET = { offset = 0x2380, reset = "0xXXXX_XXXX", checked = true }
-DIRCLR = { offset = 0x2400, reset = "0xXXXX_XXXX" }
-DIRNOT = { offset = 0x2480, reset = "0xXXXX_XXXX" }
+DIRCLR = { offset = 0x2400, reset = "0xXXXX_XXXX", checked = true }
+DIRNOT = { offset = 0x2480, reset = "0xXXXX_XXXX", checked = true }

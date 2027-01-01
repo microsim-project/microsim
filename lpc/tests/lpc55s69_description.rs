@@ -141,10 +141,10 @@ const NOT_AS_IN_THE_SVD_OF_A_FLEXCOMM: [&str; 6] =
     ["FLEXCOMM.PSELID", "USART.STAT", "USART.FIFOSIZE", "SPI.FIFOCFG", "I2C.INTSTAT", "I2C.ID"];
 
 /// Whether the manual decides against the SVD for the register `name`: also for
-/// those of the GPIO that read the pins, table 344, for whose reset value the
-/// manual has "ext".
+/// those of the GPIO and the secure GPIO that read the pins, tables 344 and
+/// 357, for whose reset value the manual has "ext".
 fn is_not_as_in_the_svd(name: &str) -> bool {
-    let of_pins = name.strip_prefix("GPIO.").is_some_and(|register| {
+    let of_pins = name.trim_start_matches("SEC").strip_prefix("GPIO.").is_some_and(|register| {
         ["B", "W", "PIN", "MPIN"].iter().any(|name| register.starts_with(name))
     });
     let (peripheral, register) = name.split_once('.').unwrap();

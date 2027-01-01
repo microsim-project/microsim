@@ -174,20 +174,16 @@ fn a_register_without_a_model_is_a_fault_that_names_it() {
 #[test]
 fn every_peripheral_names_its_registers_at_both_addresses() {
     let mut mcu = Standalone::new(config()).unwrap();
-    for (addr, bits) in [(0x4000_0224, 1 << 11), (0x4000_0228, 7 << 28)] {
+    for (addr, bits) in [(0x4000_0224, 1 << 2), (0x4000_0228, 1 << 18)] {
         mcu.write(addr, Size::Word, bits).unwrap();
     }
     let mut fault_at = |addr, size| mcu.read(addr, size).unwrap_err().to_string();
-    for (addr, name) in
-        [(0x4000_5000, "SECPINT: ISEL".to_owned()), (0x400A_8000, "SECGPIO: B0_0".to_owned())]
-    {
+    for (addr, name) in [(0x4008_5000, "SCT0: CONFIG"), (0x400A_4000, "HASHCRYPT: CTRL")] {
         for addr in [addr, addr | 1 << 28] {
             let fault = fault_at(addr, Size::Word);
             assert!(fault.contains(&format!("{name} is not modelled yet")), "{addr:#x}: {fault}");
         }
     }
-    let fault = fault_at(0x400A_8001, Size::Byte);
-    assert!(fault.contains("SECGPIO: B0_1 is not modelled yet"), "{fault}");
     let fault = fault_at(0x4000_0004, Size::Word);
     assert!(fault.contains("SYSCON: offset 0x4, where it has no register"), "{fault}");
 }

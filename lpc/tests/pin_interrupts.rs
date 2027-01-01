@@ -339,7 +339,7 @@ fn a_pin_interrupt_without_its_clock_is_a_fault() {
     b.write(AHBCLKCTRLCLR0, PINT_BIT);
     b.drive(pin, Drive::High);
     let fault = b.wait(Time::from_us(1)).unwrap_err().to_string();
-    assert!(fault.contains("while the clock of PINT is off"), "{fault}");
+    assert!(fault.contains("PINT: a pin interrupt while its clock is off"), "{fault}");
 }
 
 /// Section 4.5.6: PRESETCTRL0 has a bit for PINT and for INPUTMUX.

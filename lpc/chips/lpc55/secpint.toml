@@ -6,11 +6,11 @@ interrupts = ["PINT0", "PINT1"]
 [register]
 ISEL = { offset = 0x00, reset = "0xXXXX_XX00", checked = true }
 IENR = { offset = 0x04, reset = "0xXXXX_XX00", checked = true }
-SIENR = { offset = 0x08, reset = "0xXXXX_XXXX" }
-CIENR = { offset = 0x0C, reset = "0xXXXX_XXXX" }
+SIENR = { offset = 0x08, reset = "0xXXXX_XXXX", checked = true }
+CIENR = { offset = 0x0C, reset = "0xXXXX_XXXX", checked = true }
 IENF = { offset = 0x10, reset = "0xXXXX_XX00", checked = true }
-SIENF = { offset = 0x14, reset = "0xXXXX_XXXX" }
-CIENF = { offset = 0x18, reset = "0xXXXX_XXXX" }
+SIENF = { offset = 0x14, reset = "0xXXXX_XXXX", checked = true }
+CIENF = { offset = 0x18, reset = "0xXXXX_XXXX", checked = true }
 RISE = { offset = 0x1C, reset = "0xXXXX_XX00", checked = true }
 FALL = { offset = 0x20, reset = "0xXXXX_XX00", checked = true }
 IST = { offset = 0x24, reset = "0xXXXX_XX00", checked = true }

@@ -26,6 +26,7 @@ mod plu;
 mod resets;
 mod rom_api;
 mod rtc;
+mod secure_pins;
 mod security;
 mod spi;
 mod usart;

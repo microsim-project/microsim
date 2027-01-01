@@ -2,7 +2,8 @@
 //!
 //! UM11126 rev 2.8 chapter 15. A pin's register in IOCON selects its function
 //! and configures its pull, its output and its digital input. With the GPIO as
-//! its function, the pin is driven as DIR and the output bit of its port say.
+//! its function, the pin is driven as DIR and the output bit of its port say,
+//! and with the secure GPIO as the registers of that one say.
 //! The pins are in the chip's shared state.
 //!
 //! With a line of a Flexcomm interface, a timer or the PLU as its function, the
@@ -52,6 +53,12 @@ use crate::clocks::TIMERS;
 /// The pins of a port.
 pub(crate) const PORT: usize = 32;
 
+/// The ports as the GPIO and then the secure GPIO have them. The latter has
+/// port 0 again.
+pub(crate) const PORTS: usize = 3;
+/// The one of the secure GPIO.
+pub(crate) const SECURE_PORT: usize = 2;
+
 /// The names of the pins, whether or not the package has them.
 pub(crate) const NAMES: [&str; 2 * PORT] = [
     "PIO0_0", "PIO0_1", "PIO0_2", "PIO0_3", "PIO0_4", "PIO0_5", "PIO0_6", "PIO0_7", "PIO0_8",
@@ -83,6 +90,9 @@ const ECS: u32 = 1 << 13;
 const EGP: u32 = 1 << 14;
 const I2CFILTER: u32 = 1 << 15;
 const I2C_BITS: u32 = SSEL | FILTEROFF | ECS | EGP | I2CFILTER;
+
+/// The function of the pins of port 0 for the secure GPIO (table 342).
+const SECURE_GPIO: u32 = 10;
 
 /// The function of SWCLK and SWDIO, on PIO0_11 and PIO0_12. No debugger drives
 /// them here.
@@ -341,16 +351,18 @@ pub(crate) struct Pin {
     pub iocon: u32,
     /// The line that is its function, if one is.
     line: Option<LineId>,
-    /// The pin's direction and output bit in the GPIO.
+    /// What the GPIO and the secure GPIO have it do.
+    pub io: [Output; 2],
+}
+
+/// The direction and the output bit of a pin.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Output {
     pub dir: bool,
     pub out: bool,
 }
 
 impl Pin {
-    fn has_function(&self, function: u32) -> bool {
-        self.iocon & FUNC == function
-    }
-
     pub fn is_bonded(&self) -> bool {
         self.pad.is_some()
     }
@@ -395,12 +407,15 @@ impl Pin {
             _ => Drive::HighZ,
         };
         let open_drain = self.iocon & OD != 0 || is_i2c(number) && self.iocon & EGP == 0;
+        let io = match self.iocon & FUNC {
+            0 => self.io[0],
+            SECURE_GPIO => self.io[1],
+            _ => Output::default(),
+        };
         let level = match self.line {
             Some(id) => nets.level(lines.line(id).out.0),
-            None if self.dir && self.has_function(0) => match self.out {
-                true => Level::High,
-                false => Level::Low,
-            },
+            None if io.dir && io.out => Level::High,
+            None if io.dir => Level::Low,
             None => Level::Floating,
         };
         match level {
@@ -430,7 +445,13 @@ fn iocon_check(pin: usize, value: u32, is_line: bool) -> Result<(), Refused> {
     if value & !bits != 0 {
         return refused("setting a reserved bit");
     }
-    if !(is_line || value & FUNC == 0 || value & FUNC == SWD && matches!(pin, 11 | 12)) {
+    let is_modelled = match value & FUNC {
+        0 => true,
+        SECURE_GPIO => pin < PORT,
+        SWD => matches!(pin, 11 | 12),
+        _ => false,
+    };
+    if !(is_line || is_modelled) {
         return refused("a function of a pin without a model");
     }
     if value & MODE == MODE {
@@ -445,11 +466,11 @@ fn iocon_check(pin: usize, value: u32, is_line: bool) -> Result<(), Refused> {
     Ok(())
 }
 
-/// The pins, and the MASK registers of the two ports.
+/// The pins, and the MASK registers of the [`PORTS`].
 #[derive(Clone)]
 pub(crate) struct Pads {
     pins: Vec<Pin>,
-    pub mask: [u32; 2],
+    pub mask: [u32; PORTS],
     lines: Lines,
     functions: Functions,
     /// The pins that have a line, by their numbers.
@@ -477,7 +498,7 @@ impl Pads {
                 Pad { net, input, driver: sim.driver_add(net, drivers.of(name)) }
             });
             let iocon = iocon_reset(number);
-            let pin = Pin { pad, iocon, line: None, dir: false, out: false };
+            let pin = Pin { pad, iocon, line: None, io: [Output::default(); 2] };
             if let Some(pad) = pad {
                 let drive = pin.drive(number, &lines, sim.nets_mut());
                 sim.nets_mut().drive(pad.driver, drive, now);
@@ -486,7 +507,7 @@ impl Pads {
         };
         let pins = NAMES.into_iter().enumerate().map(pin).collect();
         let (functions, on_lines) = (functions(chip)?, Vec::new());
-        Ok(Pads { pins, mask: [0; 2], lines, functions, on_lines, inverted_switches: &[] })
+        Ok(Pads { pins, mask: [0; PORTS], lines, functions, on_lines, inverted_switches: &[] })
     }
 
     /// The pin with the number `pin`, counted through both ports.
@@ -494,7 +515,7 @@ impl Pads {
         &self.pins[pin]
     }
 
-    /// The pins of `port`.
+    /// The pins of `port` of the GPIO.
     pub fn port(&self, port: usize) -> &[Pin] {
         &self.pins[port * PORT..][..PORT]
     }
@@ -632,10 +653,11 @@ pub(crate) fn iocon_clear(cx: &mut BusCx, pin: usize) {
     pin_change(cx, pin, |state| (state.iocon, state.line) = (iocon_reset(pin), None));
 }
 
-/// Reset the GPIO's registers of `port`.
+/// Reset the registers of `port`, one of the [`PORTS`].
 pub(crate) fn port_reset(cx: &mut BusCx, port: usize) {
-    for pin in port * PORT..(port + 1) * PORT {
-        pin_change(cx, pin, |pin| (pin.dir, pin.out) = (false, false));
+    let (first, io) = (port % 2 * PORT, port / 2);
+    for pin in first..first + PORT {
+        pin_change(cx, pin, |pin| pin.io[io] = Output::default());
     }
     cx.shared_mut::<Shared>().pads.mask[port] = 0;
 }

@@ -53,6 +53,8 @@ What changes for users of `microsim-lpc`.
   faults.
 - LPC55S69: the pin interrupts and the pattern match of PINT, with the pins that
   INPUTMUX selects, and the group interrupts of GINT0 and GINT1.
+- LPC55S69: the secure GPIO and the secure pin interrupts, for the pins of port
+  0.
 - LPC55S69: the CTIMERs, with their function clocks, matches, PWM and match
   outputs, captures and counter mode.
 - LPC55S69: the DMAs, DMA0 and DMA1, with linked descriptors, bursts, priorities
