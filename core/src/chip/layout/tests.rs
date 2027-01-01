@@ -390,6 +390,9 @@ fn a_write_by_another_ends_a_cores_reservation() {
         reserve(&mut mem);
         mem.master_write(RAM + 4, Size::Half, 0).unwrap().unwrap();
         assert!(!mem.has_reservation(core));
+        let lost = [0, 1].map(|one| one == core);
+        assert_eq!(mem.reservations_lost_take(), lost, "for the chip to send it an event");
+        assert_eq!(mem.reservations_lost_take(), [false; 2]);
         reserve(&mut mem);
         mem.debug_write(RAM + 4, Size::Half, 0).unwrap().unwrap();
         assert!(!mem.has_reservation(core));

@@ -93,6 +93,8 @@ pub struct Io {
     queued: Vec<(PeripheralId, Asker, IoAccess, Rights)>,
     /// The cycles to halt each core for that its queued accesses asked for.
     halts: [u64; CORES],
+    /// The cores that lost a reservation to an access of a bus master's.
+    events: [bool; CORES],
     /// The peripherals not polled since power-on or their last reset, a bit
     /// for each. The next poll reaches them whatever their clock does, so that
     /// they drive their outputs.
@@ -328,6 +330,7 @@ impl Io {
             pending: Vec::new(),
             queued: Vec::new(),
             halts: [0; CORES],
+            events: [false; CORES],
             wakes_through,
             woken: vec![0; words],
             requests_changed: true,
@@ -856,7 +859,11 @@ impl Io {
                 _ if mem.master_refused(access, rights) && !own() => None,
                 IoAccess::Read(addr, size) => mem.master_read(addr, size),
                 IoAccess::Write(addr, size, value) => {
-                    mem.master_write(addr, size, value).map(|written| written.map(|()| 0))
+                    let written = mem.master_write(addr, size, value);
+                    for (event, lost) in self.events.iter_mut().zip(mem.reservations_lost_take()) {
+                        *event |= lost;
+                    }
+                    written.map(|written| written.map(|()| 0))
                 }
                 IoAccess::WriteBit(..) => None,
             };
@@ -1127,7 +1134,8 @@ impl Io {
         for (halt, queued) in halts.iter_mut().zip(std::mem::take(&mut self.halts)) {
             *halt += queued;
         }
-        let event = cx.event_take();
+        let sent = cx.event_take();
+        let events = std::mem::take(&mut self.events).map(|own| own || sent);
         let asked = cx.has_asked()
             || frequency.is_some()
             || self.fault.is_some()
@@ -1148,7 +1156,7 @@ impl Io {
                 fault: self.fault.take(),
             })
         });
-        Performed { result, halts, event, deferred, asked }
+        Performed { result, halts, events, deferred, asked }
     }
 
     /// The interrupt requests visible at `cycle`.
@@ -1460,8 +1468,9 @@ pub(super) struct Performed<R> {
     pub(super) result: R,
     /// The cycles to halt each core for.
     pub(super) halts: [u64; CORES],
-    /// Whether a peripheral sent the core an event.
-    pub(super) event: bool,
+    /// Whether each core gets an event: a peripheral sent one, or a bus master
+    /// ended its reservation.
+    pub(super) events: [bool; CORES],
     /// Whether `act` deferred its answer.
     pub(super) deferred: bool,
     /// What is rarely asked for, if any of it was.

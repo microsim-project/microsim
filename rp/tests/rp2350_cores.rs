@@ -15,6 +15,7 @@ use crate::rp2350::{CLR, SRAM, fault};
 const SIO: u32 = 0xD000_0000;
 const RESETS: u32 = 0x4002_0000;
 const IO_BANK0: u32 = 0x4002_8000;
+const DMA_CH0: u32 = 0x5000_0000;
 /// The bits of IO_BANK0 and PADS_BANK0 (table 545).
 const BANK0: u32 = 1 << 6 | 1 << 9;
 
@@ -262,6 +263,71 @@ fn an_event_wakes_the_other_core_of_either_architecture() {
     assert_eq!([r(&mcu, 0)[7], x(&mcu, 1, 10)], [0, 0]);
     mcu.run(1_000).unwrap();
     assert_eq!([r(&mcu, 0)[7], x(&mcu, 1, 10)], [1, 1]);
+}
+
+/// Have DMA channel 0 write a word of its own to `to`.
+fn dma_write(mcu: &mut Standalone, to: u32) {
+    mcu.write(RESETS + CLR, Word, 1 << 2).unwrap();
+    for (offset, value) in [(0x0, SRAM), (0x4, to), (0x8, 1), (0xC, 0x3F << 17 | 2 << 2 | 1)] {
+        mcu.write(DMA_CH0 + offset, Word, value).unwrap();
+    }
+}
+
+/// Section 3.3: "Processors also receive an event signal from the global
+/// monitor if their reservation is lost due to a write by a different master".
+/// Section 3.4 has it for h3.block, for "another core or the system DMA". A
+/// core that keeps its reservation sleeps on.
+#[test]
+fn a_write_of_the_dma_wakes_the_core_whose_reservation_it_ends() {
+    // With EXTEXCLALL of ACTLR, without which the SRAM is not shared.
+    let arm = thumb!(
+        "
+        ldr r0, =0xE000E008
+        ldr r1, =1 << 29
+        str r1, [r0]
+        dsb
+        ldr r0, =0xD0000000
+        ldr r1, [r0]
+        ldr r0, =0x20002000
+        add r0, r0, r1, lsl #8
+        ldrex r2, [r0]
+        wfe
+        movs r7, #1
+        b .
+        "
+    );
+    let riscv = riscv!(
+        "
+        csrr a0, mhartid
+        slli a0, a0, 8
+        lui a1, 0x20002
+        add a0, a0, a1
+        lr.w a1, (a0)
+        slt x0, x0, x0      # h3.block
+        li a7, 1
+        j .
+        "
+    );
+    let woke = |mcu: &Standalone, arch| match arch {
+        Architecture::Arm => both(mcu, 7),
+        Architecture::RiscV => [x(mcu, 0, 17), x(mcu, 1, 17)],
+    };
+    for arch in [Architecture::Arm, Architecture::RiscV] {
+        let mut mcu = chip(arch);
+        let (elf, machine) = match arch {
+            Architecture::Arm => (arm, EM_ARM),
+            Architecture::RiscV => (riscv, EM_RISCV),
+        };
+        mcu.load(&elf_parse(elf, machine).unwrap()).unwrap();
+        mcu.run(100).unwrap();
+        assert_eq!(woke(&mcu, arch), [0, 0], "{arch:?}");
+        dma_write(&mut mcu, SRAM + 0x2100);
+        mcu.run(100).unwrap();
+        assert_eq!(woke(&mcu, arch), [0, 1], "{arch:?}");
+        dma_write(&mut mcu, SRAM + 0x2000);
+        mcu.run(100).unwrap();
+        assert_eq!(woke(&mcu, arch), [1, 1], "{arch:?}");
+    }
 }
 
 // ---- the FIFOs ----

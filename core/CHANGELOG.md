@@ -31,8 +31,10 @@ What changes for users of `microsim-core`.
   with a single core.
 - `chip::layout::Memory` keeps the reservations of a chip's global exclusive
   monitor, which a write of the other core or of a bus master ends:
-  `reservation_set`, `has_reservation` and `reservations_end`.
-  `Chip::core_number` tells which core executes.
+  `reservation_set`, `has_reservation` and `reservations_end`. A core whose
+  reservation a bus master ends gets an event, by
+  `chip::Memory::reservations_lost_take`. `Chip::core_number` tells which core
+  executes.
 - Breaking: `Step` has the new variant `Paused`, with which an instruction of
   several accesses lets the other core go in between, and `sim::Cpu::step` takes
   the time until which nothing else happens.

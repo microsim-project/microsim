@@ -596,7 +596,7 @@ impl Chip {
     ) -> R {
         self.io.wake_through(cx.waker());
         let polled = self.polled.take();
-        let Performed { result, mut halts, mut event, deferred, mut asked } =
+        let Performed { result, mut halts, mut events, deferred, mut asked } =
             self.perform_once(cx, mem, cycle, polled, act);
 
         // What the peripherals asked for is in cycles, so it still holds,
@@ -621,7 +621,9 @@ impl Chip {
             for (halt, more) in halts.iter_mut().zip(again.halts) {
                 *halt += more;
             }
-            event |= again.event;
+            for (event, more) in events.iter_mut().zip(again.events) {
+                *event |= more;
+            }
             if let Some(again) = again.asked {
                 clocks.frequency = again.frequency;
                 clocks.gates = again.gates;
@@ -637,7 +639,7 @@ impl Chip {
         }
 
         self.for_cores[self.core].deferred |= deferred;
-        for (core, halt) in self.for_cores.iter_mut().zip(halts) {
+        for ((core, halt), event) in self.for_cores.iter_mut().zip(halts).zip(events) {
             core.halt += halt;
             core.event |= event;
         }
@@ -1249,6 +1251,13 @@ pub trait Memory: Send + 'static {
         _value: u32,
     ) -> Option<Result<(), ComponentFault>> {
         self.debug_read(addr, size).map(|_| Err(ComponentFault::Unmodelled { what: MASTER }))
+    }
+
+    /// The cores whose reservation with a global exclusive monitor the writes
+    /// of bus masters have ended since this was last asked. The chip sends each
+    /// of them an event.
+    fn reservations_lost_take(&mut self) -> [bool; 2] {
+        [false; 2]
     }
 
     /// Whether the memory refuses an access of a bus master's that has these

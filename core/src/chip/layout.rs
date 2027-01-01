@@ -254,6 +254,9 @@ pub struct Memory {
     is_reserved: bool,
     /// The region with wait states, if one has them.
     waits: Option<(usize, Box<dyn WaitStates>)>,
+    /// The cores that have lost theirs to a bus master since the chip last
+    /// asked.
+    reservations_lost: [bool; CORES],
 }
 
 impl Memory {
@@ -619,8 +622,18 @@ impl super::Memory for Memory {
         if let Err(fault) = self.check(addr, size, None, true) {
             return Some(Err(fault));
         }
-        self.reservations_end(None, addr, size);
+        if self.is_reserved {
+            let had = self.reservations;
+            self.reservations_end(None, addr, size);
+            for (core, lost) in self.reservations_lost.iter_mut().enumerate() {
+                *lost |= had[core].is_some() && self.reservations[core].is_none();
+            }
+        }
         self.store(addr, size, value)
+    }
+
+    fn reservations_lost_take(&mut self) -> [bool; CORES] {
+        std::mem::take(&mut self.reservations_lost)
     }
 
     fn master_refused(&self, access: IoAccess, rights: Rights) -> bool {
