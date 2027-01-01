@@ -232,8 +232,10 @@ pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Contex
 
 // ---- the lines ----
 
-/// The set-up and hold times of DS14216 rev 5 table 122.
+/// The set-up and hold times of DS14216 rev 5 table 122, and of the data in
+/// DS13086 rev 10 table 122.
 const DATA: Window = Window { setup: Time::from_ps(2_500), hold: Time::from_ps(1_500) };
+const DATA_U585: Window = Window { setup: Time::from_ns(2), hold: Time::from_ns(1) };
 const SYNC: Window = Window { setup: Time::from_ns(2), hold: Time::from_ns(1) };
 /// The fastest PIXCLK of the same.
 const FASTEST: u64 = 64_000_000;
@@ -326,7 +328,8 @@ fn with_codes(cx: Cx<Regs>, pins: &Pins, lines: &mut Lines<Regs>) -> Result<(), 
 /// Read the data lines that EDM selects.
 fn data(cx: Cx<Regs>, pins: &Pins, lines: &mut Lines<Regs>) -> u32 {
     let bits = cx.regs(|regs| regs.capture.bits());
-    lines.bus_read(&pins.data[..bits as usize], DATA)
+    let window = if lines.is_u585 { DATA_U585 } else { DATA };
+    lines.bus_read(&pins.data[..bits as usize], window)
 }
 
 // ---- the registers ----

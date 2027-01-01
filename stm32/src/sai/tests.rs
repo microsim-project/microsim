@@ -19,8 +19,9 @@ use crate::octospi::tests::{finding, what};
 use crate::rcc::u5::hse_tests::with_clock;
 use crate::rcc::u5::kernels::tests::hsi16_start;
 use crate::rcc::u5::reg as rcc;
-use crate::rcc::u5::tests::{pass, read, write};
-use crate::stm32u545::Standalone;
+use crate::rcc::u5::tests::{of, pass, read, write};
+use crate::stm32u545::{Config, Param, Standalone};
+use crate::stm32u585;
 use crate::testing::spurs_refuse;
 
 mod clocks;
@@ -82,7 +83,16 @@ const PADS: [[&str; 4]; 2] = [["PA3", "PA8", "PA9", "PA10"], ["PB4", "PB3", "PB6
 
 /// The chip, with SAI1 clocked and both blocks on their pins.
 fn bench() -> Bench {
-    let (mut mcu, _) = with_clock(4_000_000);
+    bench_of(with_clock(4_000_000).0)
+}
+
+/// The same with the STM32U585, whose times are those of DS13086 rev 10.
+fn larger() -> Bench {
+    bench_of(of(Config::new(stm32u585::device()).params(Param::Typical).skip_start_up()))
+}
+
+/// The same for the chip `mcu`.
+fn bench_of(mut mcu: Standalone) -> Bench {
     hsi16_start(&mut mcu);
     write(&mut mcu, rcc::CCIPR2, 0b100 << 5).unwrap();
     let ports = read(&mut mcu, rcc::AHB2ENR1);

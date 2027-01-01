@@ -324,7 +324,8 @@ impl Regs {
 /// 2.7 V in microvolts, which table 136 has the faster SCKs from.
 pub(super) const VDD_2V7: i64 = 2_700_000;
 
-/// The fastest SCK of a controller in voltage range 1: DS14216 rev 5 table 136.
+/// The fastest SCK of a controller in voltage range 1: DS14216 rev 5 table 136
+/// and DS13086 rev 10 table 150.
 ///
 /// Below 2.7 V it is 50 MHz on some pins, which the model does not tell apart.
 /// The other ranges have an HCLK that is too slow for more than theirs.

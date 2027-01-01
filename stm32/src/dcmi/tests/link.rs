@@ -1,7 +1,7 @@
 //! Tests of the PSSI, with the other side of the bus.
 
 use super::pssi::{
-    CKPOL, DEPOL, DERDYCFG, DMAEN, EDM, ENABLE, OUTEN, OVR, RDYPOL, RTT1B, RTT4B, reg,
+    CKPOL, DEPOL, DERDYCFG, DMAEN, EDM, ENABLE, OUTEN, OVR, RDYPOL, RTT1B, RTT4B, fastest, reg,
 };
 use super::*;
 use crate::dma::u5::tests::{FIXED_WORDS, GPDMA, channel};
@@ -21,7 +21,10 @@ const RDY: &str = VSYNC_PAD.0;
 
 /// A bench with the PSSI enabled with `cr`, and the clock low.
 fn enabled(cr: u32) -> Bench {
-    let mut b = bench();
+    enabled_on(bench(), cr)
+}
+
+fn enabled_on(mut b: Bench, cr: u32) -> Bench {
     b.set(PSSI + reg::CR, cr).set(PSSI + reg::CR, cr | ENABLE).pass(HALF);
     b
 }
@@ -420,50 +423,76 @@ fn the_gpdma_serves_the_fifo() {
 
 /// DS14216 rev 5 table 123: the data are there 14 ns after the edge at the
 /// latest, and 21 ns below 2.7 V, and hold for 7 ns. DE has 13.5 ns and 6 ns,
-/// and by table 124 RDY 13 ns and 6 ns.
+/// and by table 124 RDY 13 ns and 6 ns. In DS13086 rev 10 DE has 12.5 ns, and
+/// RDY 12 ns.
 #[test]
 fn the_outputs_come_after_the_edge() {
     let ps = |ps| Time::from_ps(ps);
-    for (volts, valid) in [(3.3, 14_000), (1.8, 21_000)] {
-        let mut b = bench();
+    for (volts, valid, is_u585) in
+        [(3.3, 14_000, false), (1.8, 21_000, false), (3.3, 14_000, true), (1.8, 21_000, true)]
+    {
+        let mut b = bench_of(if is_u585 { u585() } else { with_vref() });
         b.mcu.volts_set(volts);
         b.set(PSSI + reg::CR, OUTEN | DE_ONLY | ENABLE).set(PSSI + reg::DR, 0xFF00).pass(HALF);
         let first = b.mcu.now();
         b.period(|_| {});
         assert_eq!(b.edges(D0, first), [(first + ps(valid), Level::Low)]);
-        let de = [(first + ps(6_000), Level::Unknown), (first + ps(13_500), Level::Low)];
+        let de_valid = first + ps(if is_u585 { 12_500 } else { 13_500 });
+        let de = [(first + ps(6_000), Level::Unknown), (de_valid, Level::Low)];
         assert_eq!(b.edges(DE, first), de);
         let second = b.mcu.now();
         b.period(|_| {});
         let data = [(second + ps(7_000), Level::Unknown), (second + ps(valid), Level::High)];
         assert_eq!(b.edges(D0, second), data);
     }
-    let mut b = enabled(RDY_ONLY);
-    for n in 0..32 {
-        b.put(n, 8);
+    for (chip, valid) in [(with_vref(), 13_000), (u585(), 12_000)] {
+        let mut b = enabled_on(bench_of(chip), RDY_ONLY);
+        for n in 0..32 {
+            b.put(n, 8);
+        }
+        let edge = b.mcu.now();
+        b.period(|_| {});
+        let rdy = [(edge + ps(6_000), Level::Unknown), (edge + ps(valid), Level::High)];
+        assert_eq!(b.edges(RDY, edge), rdy);
     }
-    let edge = b.mcu.now();
-    b.period(|_| {});
-    let rdy = [(edge + ps(6_000), Level::Unknown), (edge + ps(13_000), Level::High)];
-    assert_eq!(b.edges(RDY, edge), rdy);
+}
+
+/// DS14216 rev 5 tables 123 and 124: PDCK runs at up to 64 MHz, or 48.5 MHz to
+/// send below 2.7 V. In DS13086 rev 10 the latter is 47 MHz.
+#[test]
+fn pdck_is_slower_to_send_at_a_low_voltage() {
+    for (is_u585, slow) in [(false, 48_500_000), (true, 47_000_000)] {
+        let limits = |sends| [false, true].map(|is_low| fastest(sends, is_low, is_u585));
+        assert_eq!(limits(false), [64_000_000; 2]);
+        assert_eq!(limits(true), [64_000_000, slow]);
+    }
 }
 
 /// DS14216 rev 5 table 124: the data need 2 ns before the edge and 2.5 ns after
-/// it, and DE 1 ns and 2.5 ns. RDY needs neither (table 123).
+/// it, and DE 1 ns and 2.5 ns. RDY needs neither (table 123). In DS13086 rev 10
+/// the data need 2 and 1.5 ns, and DE 0.5 and 2 ns.
 #[test]
 fn the_inputs_have_set_up_and_hold_times() {
     use FindingKind::{HoldTime, SetupTime};
-    for (is_data, offset, kind) in [
-        (true, -2_000, None),
-        (true, -1_999, Some(SetupTime)),
-        (true, 2_499, Some(HoldTime)),
-        (true, 2_500, None),
-        (false, -1_000, None),
-        (false, -999, Some(SetupTime)),
-        (false, 2_499, Some(HoldTime)),
-        (false, 2_500, None),
+    for (is_u585, is_data, offset, kind) in [
+        (false, true, -2_000, None),
+        (false, true, -1_999, Some(SetupTime)),
+        (false, true, 2_499, Some(HoldTime)),
+        (false, true, 2_500, None),
+        (false, false, -1_000, None),
+        (false, false, -999, Some(SetupTime)),
+        (false, false, 2_499, Some(HoldTime)),
+        (false, false, 2_500, None),
+        (true, true, -2_000, None),
+        (true, true, -1_999, Some(SetupTime)),
+        (true, true, 1_499, Some(HoldTime)),
+        (true, true, 1_500, None),
+        (true, false, -500, None),
+        (true, false, -499, Some(SetupTime)),
+        (true, false, 1_999, Some(HoldTime)),
+        (true, false, 2_000, None),
     ] {
-        let mut b = bench();
+        let mut b = bench_of(if is_u585 { u585() } else { with_vref() });
         b.drive(Line::Hsync, true).data_drive(0, 8).pass(HALF);
         b.set(PSSI + reg::CR, DE_ONLY | DEPOL | ENABLE).put(0, 8);
         let edge = b.mcu.now() + HALF + HALF;

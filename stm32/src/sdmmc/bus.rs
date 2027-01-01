@@ -18,7 +18,7 @@ use microsim_core::sim::net::{Drive, Level, NetId};
 use super::{BY, CLKDIV, DISABLED, Line, NEGEDGE, PWRSAV, Regs, command, data, idma, sdio};
 use crate::dlyb::Input;
 use crate::late::Delay;
-use crate::{Shared, supply};
+use crate::{Shared, supply, u5};
 
 /// The idle cycles after which power saving stops SDMMC_CK, section 31.5.4.
 const IDLE: u32 = 8;
@@ -166,17 +166,30 @@ fn is_high_vdd(cx: &Cx<Regs>) -> bool {
 ///
 /// DS14216 rev 5 table 131: with SD's default mode, they are valid after 2 ns
 /// at most and hold for 0. In the high-speed modes these are 7 and 3 ns, which
-/// is 2 ns around half a cycle of a kernel clock at 100 MHz.
+/// is 2 ns around half a cycle of a kernel clock at 100 MHz. DS13086 rev 10
+/// table 145 has 6 and 4 ns there, and the same in the default mode, of which
+/// the model takes the latter. Below 2.7 V, its table 146 has them valid after
+/// 13 ns, or 15 ns for SDMMC2, and hold for 7 ns, with half a cycle of 84 MHz
+/// in them.
 fn settings_take(cx: &Cx<Regs>, clkcr: u32) {
     let hz = cx.nets(|_, clock| clock.hz());
-    let fastest = if is_high_vdd(cx) { 100_000_000 } else { 84_000_000 };
+    let is_high = is_high_vdd(cx);
+    let fastest = if is_high { 100_000_000 } else { 84_000_000 };
     if hz > fastest * 2 * u64::from(clkcr & CLKDIV) {
         let net = cx.regs(|regs| regs.pins.ck_out);
         cx.report(Finding::clock_frequency(net, time(cx), BY));
     }
     let after = if clkcr & NEGEDGE == 0 { 500_000_000_000 / hz } else { 0 };
-    let hold = Time::from_ps(after.saturating_sub(2_000));
-    cx.regs(|regs| regs.pins.delay.set(Delay { hold, valid: Time::from_ps(after + 2_000) }));
+    let is_slow = !is_high && cx.access(|_, bus| u5::is_u585(bus));
+    cx.regs(|regs| {
+        let (hold, valid) = match (is_slow, regs.index) {
+            (false, _) => (after.saturating_sub(2_000), after + 2_000),
+            (true, 0) => (after + 1_000, after + 7_000),
+            (true, _) => (after + 1_000, after + 9_000),
+        };
+        let [hold, valid] = [hold, valid].map(Time::from_ps);
+        regs.pins.delay.set(Delay { hold, valid });
+    });
 }
 
 /// Drive the lines to what the paths want.

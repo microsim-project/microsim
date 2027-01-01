@@ -77,6 +77,34 @@ fn a_slave_sends_to_a_controller() {
     }
 }
 
+/// DS14216 rev 5 table 137: the SD of a slave is held for 8 ns after its edge
+/// of SCK, and valid after 18 ns, or 27.5 ns below 2.7 V. In DS13086 rev 10
+/// table 151 it is valid after 16.5 and 24 ns.
+#[test]
+fn the_sd_of_a_slave_changes_after_its_edge_of_sck() {
+    for (is_u585, volts, valid) in
+        [(false, 3.3, 18_000), (false, 2.6, 27_500), (true, 3.3, 16_500), (true, 2.6, 24_000)]
+    {
+        let mut b = if is_u585 { larger() } else { bench() };
+        b.mcu.volts_set(volts);
+        b.setup(A, SLAVE_SENDS, I2S, STEREO).fill(A, &[0x5555, 0x5555]).enable(A);
+        b.controller(A, i2s::Format::i2s(16, 16), |controller| async move {
+            controller.lead_in().await;
+            controller.receive().await;
+        });
+        b.pass(40);
+        let clocks = b.edges("PA8", Time::ZERO);
+        let mut seen = 0;
+        for (time, level) in b.edges("PA10", clocks[4].0) {
+            let fall = clocks.iter().rev().find(|edge| edge.0 <= time && edge.1 == Level::Low);
+            let expected = if level == Level::Unknown { 8_000 } else { valid };
+            assert_eq!((time - fall.unwrap().0).as_ps(), expected, "{is_u585} {volts}");
+            seen += 1;
+        }
+        assert!(seen > 20);
+    }
+}
+
 /// RM0456 rev 7 section 69.4.3: a block that is enabled during a frame waits
 /// for the next one.
 #[test]

@@ -17,7 +17,7 @@ use crate::adc::u5::tests::with_vref;
 use crate::octospi::tests::{finding, what};
 use crate::rcc::u5::reg as rcc;
 use crate::rcc::u5::tests::{of, pass, read, write};
-use crate::stm32u545::Standalone;
+use crate::stm32u545::{Config, Param, Standalone};
 
 mod camera;
 mod codes;
@@ -79,7 +79,18 @@ struct Bench {
 /// The chip, with both interfaces clocked and the pins at their alternate
 /// functions. The other side drives the clock low, and nothing else.
 fn bench() -> Bench {
-    let mut mcu = of(with_vref());
+    bench_of(with_vref())
+}
+
+/// The STM32U585 with the same pins, whose times are those of DS13086 rev 10.
+fn u585() -> Config {
+    let part = Box::leak(Box::new(crate::stm32u585::part("STM32U585VIT").unwrap()));
+    Config::new(part).params(Param::Typical).skip_start_up()
+}
+
+/// The same board for the chip of `config`.
+fn bench_of(config: Config) -> Bench {
+    let mut mcu = of(config);
     let ports = read(&mut mcu, rcc::AHB2ENR1);
     write(&mut mcu, rcc::AHB2ENR1, ports | 0b1111 | CLOCK).unwrap();
     let pads = DATA_PADS.into_iter().chain([CLOCK_PAD, HSYNC_PAD, VSYNC_PAD]);

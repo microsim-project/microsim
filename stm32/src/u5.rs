@@ -7,6 +7,7 @@
 //! The series has a Cortex-M33 core, so its chips are built as a
 //! [`v8m::Mcu`](microsim_arm::v8m::Mcu).
 
+use microsim_core::peripheral::BusCx;
 use microsim_core::sim::Time;
 use microsim_desc::Chip;
 
@@ -15,10 +16,10 @@ use crate::memory_map::{MemoryMap, Unmodelled};
 use crate::trustzone::aware;
 use crate::{
     Constructor, Context, Description, Direction, Error, Family, Model, ModelledRegister,
-    PeripheralDescription, adc, aes, backup_sram, comp, cordic, crc, crs, dac, dbg, dcache, dcmi,
-    dlyb, dma, exti, fdcan, flash, fmac, gate, gpio, gtzc, hash, hsi, i2c, icache, iwdg, lpgpio,
-    lptim, mdf, octospi, octospim, opamp, otfdec, pka, pwr, ramcfg, rcc, reset, rng, rtc, saes,
-    sai, sdmmc, signature, spi, syscfg, tamp, timer, usart, usb, vrefbuf, wwdg,
+    PeripheralDescription, Shared, adc, aes, backup_sram, comp, cordic, crc, crs, dac, dbg, dcache,
+    dcmi, dlyb, dma, exti, fdcan, flash, fmac, gate, gpio, gtzc, hash, hsi, i2c, icache, iwdg,
+    lpgpio, lptim, mdf, octospi, octospim, opamp, otfdec, pka, pwr, ramcfg, rcc, reset, rng, rtc,
+    saes, sai, sdmmc, signature, spi, syscfg, tamp, timer, usart, usb, vrefbuf, wwdg,
 };
 
 /// The family file.
@@ -391,6 +392,7 @@ impl Family {
         unique_id: Some(signature::U5),
         memory_map: MemoryMap::U5,
         memories_add: |chip, cx| {
+            cx.shared.u5.is_u585 = chip.peripheral("OCTOSPIM").is_some();
             backup_sram::add(chip, cx);
             ramcfg::ecc::add(chip, cx);
         },
@@ -403,6 +405,8 @@ impl Family {
 #[doc(hidden)]
 #[derive(Clone, Debug)]
 pub struct State {
+    /// What [`is_u585`] says.
+    pub is_u585: bool,
     /// The clocks that the U5's LPTIMs count.
     pub counted: rcc::u5::kernels::Counted,
     /// ADC1's sampling phases on the U5: it tells ADC4.
@@ -455,10 +459,18 @@ pub struct State {
     pub aware: aware::State,
 }
 
+/// Whether the chip has the electrical characteristics of DS13086 rev 10 and
+/// DS13737 rev 10, which agree, as the STM32U575 and STM32U585. The others have
+/// those of DS14216 rev 5 and DS14217 rev 5.
+pub(crate) fn is_u585(cx: &BusCx) -> bool {
+    cx.shared::<Shared>().u5.is_u585
+}
+
 impl State {
     /// As after a power-on reset.
     pub(crate) fn new() -> State {
         State {
+            is_u585: false,
             wakes_on_hsi16: false,
             sysclk_in_stop: None,
             counted: rcc::u5::kernels::Counted::default(),

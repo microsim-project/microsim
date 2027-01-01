@@ -427,6 +427,8 @@ fn a_target_that_sends_has_a_slower_sck() {
             p.b.at(start + 100).clean();
         }
     }
-    let limit = |vdd| super::super::target::fastest(Some(vdd));
-    assert_eq!([limit(2_699_999), limit(2_700_000)], [37_000_000, 35_500_000]);
+    let limit = |vdd, is_u585| super::super::target::fastest(Some(vdd), is_u585);
+    assert_eq!([2_699_999, 2_700_000].map(|vdd| limit(vdd, false)), [37_000_000, 35_500_000]);
+    // DS13086 rev 10 table 150.
+    assert_eq!([2_699_999, 2_700_000].map(|vdd| limit(vdd, true)), [41_500_000, 38_500_000]);
 }

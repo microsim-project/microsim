@@ -19,6 +19,7 @@ use microsim_core::{Finding, PeripheralFault};
 
 use super::{BY, CCK0DIR, CCK0EN, CCK1DIR, CCK1EN, CCKDIV, Enable, Kind, Regs, field, undefined};
 use crate::trigger::Triggers;
+use crate::u5;
 
 // MDF_SITFxCR, sections 39.8.3 and 40.8.3.
 pub const SITFEN: u32 = 1 << 0;
@@ -288,8 +289,8 @@ async fn interface(cx: Cx<Regs>, index: usize) {
 }
 
 /// The last time at which SDI was read, and the times for which it has to be
-/// stable around that: tsu(SDI) and th(SDI) of DS14216 rev 5 tables 120 and
-/// 121.
+/// stable around that: tsu(SDI) and th(SDI) of DS14216 rev 5 and DS13086 rev 10
+/// tables 120 and 121.
 struct Reader {
     cx: Cx<Regs>,
     index: usize,
@@ -421,13 +422,22 @@ async fn changed_within(cx: Cx<Regs>, net: NetId, count: u32) -> bool {
 /// and whether the clock is the generator's own.
 async fn spi(cx: Cx<Regs>, index: usize, (net, is_own): (NetId, bool)) {
     let (kind, threshold) = cx.regs(|regs| (regs.kind, field(regs.paths[index].serial.cr, STH)));
-    let times = match (kind, is_own) {
-        (Kind::Adf, true) => [5_500, 3_000],
-        (Kind::Adf, false) => [4_500, 1_500],
-        (Kind::Mdf, true) => [3_500, 3_000],
-        (Kind::Mdf, false) => [1_500, 2_500],
+    let is_u585 = cx.access(|_, bus| u5::is_u585(bus));
+    let setup = match (kind, is_own) {
+        (Kind::Adf, true) => 5_500,
+        (Kind::Adf, false) => 4_500,
+        (Kind::Mdf, true) => 3_500,
+        (Kind::Mdf, false) => 1_500,
     };
-    let mut reader = Reader::new(cx, index, times);
+    let hold = match (kind, is_own, is_u585) {
+        (Kind::Adf | Kind::Mdf, true, false) => 3_000,
+        (Kind::Adf, false, false) | (Kind::Mdf, true, true) => 1_500,
+        (Kind::Mdf, false, false) => 2_500,
+        (Kind::Adf, true, true) => 0,
+        (Kind::Adf, false, true) => 1_000,
+        (Kind::Mdf, false, true) => 500,
+    };
+    let mut reader = Reader::new(cx, index, [setup, hold]);
     let fastest = processed_time(cx, 4).max(Time::from_ns(40));
     let mut was = cx.level(net).bit();
     let mut risen_at = None::<Time>;

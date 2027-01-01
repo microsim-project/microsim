@@ -60,7 +60,7 @@ use crate::gate::{Gate, Hold};
 use crate::late::{self, Delay};
 use crate::{
     Context, Description, Direction, ModelledRegister, Names, PeripheralDescription, Shared,
-    input_signal, supply,
+    input_signal, supply, u5,
 };
 
 mod bus;
@@ -492,6 +492,7 @@ impl Regs {
         let block = &self.blocks[index];
         let format = Format::of(block);
         let is_low = is_low(supply::vdd(cx));
+        let is_u585 = u5::is_u585(cx);
         if block.is_master() {
             if block.cr1 & SYNCEN != 0 {
                 return undefined("a synchronous block of an SAI (SAI_xCR1 SYNCEN) as a master");
@@ -518,7 +519,7 @@ impl Regs {
             if 2 * hz > self.pclk(cx) {
                 return undefined("an SAI with an SCK above half of its APB clock");
             }
-            self.frequency_check(block.pins.sck_out, hz, fastest(block, is_low), cx);
+            self.frequency_check(block.pins.sck_out, hz, fastest(block.cr1, is_low, is_u585), cx);
         } else {
             format.check()?;
             let other = &self.blocks[1 - index];
@@ -526,11 +527,15 @@ impl Regs {
                 return undefined("two blocks of an SAI that are synchronous with each other");
             }
         }
-        // DS14216 rev 5 table 137: tv(FS), th(FS), tv(SD) and th(SD).
-        let (fs, sd) = match (is_low, block.is_master()) {
-            (false, true) => (16_000, 19_000),
-            (false, false) => (16_000, 18_000),
-            (true, _) => (23_000, 27_500),
+        // DS14216 rev 5 table 137 and DS13086 rev 10 table 151: tv(FS), th(FS),
+        // tv(SD) and th(SD).
+        let fs = if is_low { 23_000 } else { 16_000 };
+        let sd = match (is_low, block.is_master(), is_u585) {
+            (false, true, _) => 19_000,
+            (false, false, false) => 18_000,
+            (false, false, true) => 16_500,
+            (true, false, true) => 24_000,
+            (true, _, _) => 27_500,
         };
         let delay = |hold, valid| Delay { hold: Time::from_ps(hold), valid: Time::from_ps(valid) };
         block.pins.delays[0].set(delay(7_000, fs));
@@ -671,11 +676,19 @@ fn is_low(vdd: Option<i64>) -> bool {
     matches!(vdd, Some(..2_700_000))
 }
 
-/// The fastest SCK of DS14216 rev 5 table 137, with VDDIOX below 2.7 V or not.
-fn fastest(block: &Block, is_low: bool) -> u64 {
-    match (block.is_master(), block.receives()) {
+/// The fastest SCK of DS14216 rev 5 table 137, or with `is_u585` of DS13086 rev
+/// 10 table 151, with VDDIOX below 2.7 V or not.
+fn fastest(cr1: u32, is_low: bool, is_u585: bool) -> u64 {
+    match (cr1 & SLAVE == 0, cr1 & RECEIVE != 0) {
         (true, true) => 21_500_000,
         (false, true) => 50_000_000,
+        (false, false) if is_u585 => {
+            if is_low {
+                20_500_000
+            } else {
+                30_000_000
+            }
+        }
         _ if is_low => 18_000_000,
         (true, false) => 26_000_000,
         (false, false) => 27_500_000,

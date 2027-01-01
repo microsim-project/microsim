@@ -168,6 +168,19 @@ fn the_limits_depend_on_vdd() {
     assert_eq!([Some(2_699_999), Some(2_700_000), None].map(is_low), [true, false, false]);
 }
 
+/// DS14216 rev 5 table 137 and DS13086 rev 10 table 151: the fastest SCK, which
+/// differs for a slave that sends.
+#[test]
+fn sck_has_a_limit_for_each_direction() {
+    let limits = |cr1: u32| {
+        [false, true].map(|is_u585| [false, true].map(|is_low| fastest(cr1, is_low, is_u585)))
+    };
+    assert_eq!(limits(0), [[26_000_000, 18_000_000]; 2]);
+    assert_eq!(limits(RECEIVE), [[21_500_000; 2]; 2]);
+    assert_eq!(limits(SLAVE), [[27_500_000, 18_000_000], [30_000_000, 20_500_000]]);
+    assert_eq!(limits(SLAVE | RECEIVE), [[50_000_000; 2]; 2]);
+}
+
 /// RM0456 rev 7 figure 865: SCK comes from MCLK, and so has its edges, also if
 /// the block is enabled long after MCLK has started.
 #[test]

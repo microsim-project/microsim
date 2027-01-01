@@ -41,6 +41,9 @@ What changes for users of `microsim-stm32`.
 - STM32U575 and STM32U585: the OCTOSPIM has a model, in `octospim`. It puts the
   signals of both OCTOSPIs on its two ports, or has them share a bus in
   multiplexed mode, where MAXTRAN and REFRESH end a command for the other one.
+- STM32U575 and STM32U585: the SPIs, the SAIs, the SDMMCs, the DCMI, the PSSI,
+  MDF1 and ADF1 have the limits and delays of these chips' datasheets, where
+  they differ from the STM32U545's.
 - STM32U545: OC1CE of TIM16 and TIM17 clears OCREF, which was ignored without a
   fault.
 - STM32U545: the core runs the FPU's arithmetic, which stopped the run before,

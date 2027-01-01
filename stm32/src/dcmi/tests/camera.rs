@@ -9,14 +9,20 @@ use crate::dma::u5::tests::{FIXED_WORDS, GPDMA, channel};
 
 /// A bench with the camera between two frames.
 fn blanking() -> Bench {
-    let mut b = bench();
+    between_frames(bench())
+}
+
+fn between_frames(mut b: Bench) -> Bench {
     b.drive(Line::Vsync, true).drive(Line::Hsync, true).pass(HALF);
     b
 }
 
 /// The same, which captures with `cr` besides [`CAMERA`].
 fn capturing(cr: u32) -> Bench {
-    let mut b = blanking();
+    capturing_on(blanking(), cr)
+}
+
+fn capturing_on(mut b: Bench, cr: u32) -> Bench {
     b.set(DCMI + reg::CR, CAMERA | cr).set(DCMI + reg::CR, CAMERA | cr | CAPTURE);
     b
 }
@@ -382,22 +388,28 @@ fn a_clock_that_is_too_fast_is_a_finding() {
 }
 
 /// DS14216 rev 5 table 122: the data are there 2.5 ns before the edge of PIXCLK
-/// and 1.5 ns after it, and HSYNC and VSYNC 2 ns and 1 ns.
+/// and 1.5 ns after it, and HSYNC and VSYNC 2 ns and 1 ns. DS13086 rev 10 table
+/// 122 has 2 ns and 1 ns for the data too.
 #[test]
 fn the_lines_have_set_up_and_hold_times() {
     use FindingKind::{HoldTime, SetupTime};
     let after = Time::from_us(1);
-    for (is_data, offset, kind) in [
-        (true, -2_500, None),
-        (true, -2_499, Some(SetupTime)),
-        (true, 1_499, Some(HoldTime)),
-        (true, 1_500, None),
-        (false, -2_000, None),
-        (false, -1_999, Some(SetupTime)),
-        (false, 999, Some(HoldTime)),
-        (false, 1_000, None),
+    for (is_u585, is_data, offset, kind) in [
+        (false, true, -2_500, None),
+        (false, true, -2_499, Some(SetupTime)),
+        (false, true, 1_499, Some(HoldTime)),
+        (false, true, 1_500, None),
+        (false, false, -2_000, None),
+        (false, false, -1_999, Some(SetupTime)),
+        (false, false, 999, Some(HoldTime)),
+        (false, false, 1_000, None),
+        (true, true, -2_000, None),
+        (true, true, -1_999, Some(SetupTime)),
+        (true, true, 999, Some(HoldTime)),
+        (true, true, 1_000, None),
     ] {
-        let mut b = capturing(0);
+        let chip = if is_u585 { u585() } else { with_vref() };
+        let mut b = capturing_on(between_frames(bench_of(chip)), 0);
         b.blank().pixel(false, false, 0);
         let edge = b.mcu.now() + after;
         let line = if is_data { Line::Data(3) } else { Line::Hsync };

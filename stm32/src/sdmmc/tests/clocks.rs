@@ -7,7 +7,10 @@ use crate::dlyb::LNGF;
 use crate::octospi::tests::line_measure;
 use crate::rcc::u5::hse_tests::range_set;
 use crate::rcc::u5::pll::{FROM_MSIS, PEN, QEN};
+use crate::rcc::u5::tests::of;
 use crate::rcc::u5::{HSI48ON, PLL1ON, PLL2ON, reg as rcc};
+use crate::stm32u545::{Config, Param};
+use crate::stm32u585;
 
 fn finding(fault: &Fault) -> FindingKind {
     match fault {
@@ -76,11 +79,22 @@ fn power_saving_stops_an_idle_clock() {
 /// falling edge of SDMMC_CK, and otherwise half a cycle of the kernel clock
 /// after the rising one. DS14216 rev 5 tables 131 and 132: they are valid 2 ns
 /// later at most, and hold for 0 ns, or in the high-speed modes until 2 ns
-/// before.
+/// before. DS13086 rev 10 table 146 has them valid after 13 ns below 2.7 V in
+/// the high-speed modes, and hold for 7 ns, with half a cycle of 84 MHz in
+/// them.
 #[test]
 fn negedge_moves_the_outputs() {
-    for (negedge, hold, valid) in [(0, 123, 127), (NEGEDGE, 500, 502)] {
-        let mut b = bench();
+    let larger = || Config::new(stm32u585::device()).params(Param::Typical).skip_start_up();
+    for (is_u585, volts, negedge, hold, valid) in [
+        (false, 3.3, 0, 123, 127),
+        (false, 3.3, NEGEDGE, 500, 502),
+        (false, 2.6, 0, 123, 127),
+        (true, 3.3, 0, 123, 127),
+        (true, 2.6, 0, 126, 132),
+        (true, 2.6, NEGEDGE, 501, 507),
+    ] {
+        let mut b = if is_u585 { bench_of(of(larger()), 0) } else { bench() };
+        b.mcu.volts_set(volts);
         // Two cycles of the kernel clock high, and two low.
         b.set(reg::CLKCR, 2 | negedge).cycles(4);
         let from = b.now();

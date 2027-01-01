@@ -30,7 +30,7 @@ use crate::gate::{Gate, Hold};
 use crate::late::{self, Delay};
 use crate::{
     Context, Description, Direction, ModelledRegister, Names, PeripheralDescription, Shared,
-    input_signal, supply,
+    input_signal, supply, u5,
 };
 
 pub mod reg {
@@ -206,13 +206,22 @@ pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Contex
 
 // ---- the lines ----
 
-/// The set-up and hold times of DS14216 rev 5 tables 123 and 124.
+/// The set-up and hold times of DS14216 rev 5 tables 123 and 124, and where
+/// those of DS13086 rev 10 differ.
 const DATA: Window = Window { setup: Time::from_ns(2), hold: Time::from_ps(2_500) };
 const DE: Window = Window { setup: Time::from_ns(1), hold: Time::from_ps(2_500) };
+const DATA_U585: Window = Window { setup: Time::from_ns(2), hold: Time::from_ps(1_500) };
+const DE_U585: Window = Window { setup: Time::from_ps(500), hold: Time::from_ns(2) };
 const RDY: Window = Window { setup: Time::ZERO, hold: Time::ZERO };
-/// The fastest PDCK of the same, and that to send below 2.7 V.
-const FASTEST: u64 = 64_000_000;
-const FASTEST_LOW: u64 = 48_500_000;
+
+/// The fastest PDCK of the same, which is slower to send below 2.7 V.
+pub(super) fn fastest(sends: bool, is_low: bool, is_u585: bool) -> u64 {
+    match (sends && is_low, is_u585) {
+        (false, _) => 64_000_000,
+        (true, false) => 48_500_000,
+        (true, true) => 47_000_000,
+    }
+}
 
 fn level(high: bool) -> Drive {
     if high { Drive::High } else { Drive::Low }
@@ -256,13 +265,14 @@ async fn behaviour(cx: Cx<Regs>) {
 fn receive(cx: Cx<Regs>, lines: &mut Lines<Regs>) {
     let (pins, control, cr, says) =
         cx.regs(|regs| (regs.pins.clone(), Control::of(regs.cr), regs.cr, regs.says));
+    let (data, de) = if lines.is_u585 { (DATA_U585, DE_U585) } else { (DATA, DE) };
     let is_valid =
-        control.de.is_none_or(|pin| lines.read(pins.control_in[pin], DE) == Some(cr & DEPOL != 0));
+        control.de.is_none_or(|pin| lines.read(pins.control_in[pin], de) == Some(cr & DEPOL != 0));
     if !is_valid || control.rdy.is_some() && !says {
         return;
     }
     let width = cx.regs(|regs| regs.width());
-    let value = lines.bus_read(&pins.data_in[..8 * width], DATA);
+    let value = lines.bus_read(&pins.data_in[..8 * width], data);
     cx.access(|regs, bus| {
         if regs.fifo.len() + width > FIFO {
             // "In this case, the input data is lost."
@@ -295,15 +305,22 @@ impl Regs {
 
     /// ENABLE was set. Returns the fastest PDCK, in hertz.
     ///
-    /// DS14216 rev 5 tables 123 and 124: tOV and tOH of the data, DE and RDY.
-    /// The model takes the shorter times and the faster clock without a
-    /// voltage.
+    /// DS14216 rev 5 and DS13086 rev 10 tables 123 and 124: tOV and tOH of the
+    /// data, DE and RDY. The model takes the shorter times and the faster clock
+    /// without a voltage.
     fn start(&mut self, cx: &mut BusCx) -> u64 {
         let is_low = matches!(supply::vdd(cx), Some(..2_700_000));
         let sends = self.cr & OUTEN != 0;
         let delay = |hold, valid| Delay { hold: Time::from_ps(hold), valid: Time::from_ps(valid) };
         self.pins.delays[0].set(delay(7_000, if is_low { 21_000 } else { 14_000 }));
-        self.pins.delays[1].set(delay(6_000, if sends { 13_500 } else { 13_000 }));
+        let is_u585 = u5::is_u585(cx);
+        let control = match (sends, is_u585) {
+            (true, false) => 13_500,
+            (false, false) => 13_000,
+            (true, true) => 12_500,
+            (false, true) => 12_000,
+        };
+        self.pins.delays[1].set(delay(6_000, control));
         self.is_taken = true;
         if sends {
             self.say(false, cx);
@@ -311,7 +328,7 @@ impl Regs {
         } else {
             self.say(true, cx);
         }
-        if sends && is_low { FASTEST_LOW } else { FASTEST }
+        fastest(sends, is_low, is_u585)
     }
 
     /// Drive RDY, for a PSSI that receives, or DE.

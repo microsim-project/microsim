@@ -33,7 +33,7 @@ use microsim_core::{Finding, PeripheralFault};
 
 use super::controller::VDD_2V7;
 use super::{BY_TARGET as BY, COMM, CPHA, CPOL, Frame, Regs, SSM, UDR, UDRCFG, refused};
-use crate::{Shared, supply};
+use crate::{Shared, supply, u5};
 
 /// What a target keeps besides the registers.
 #[derive(Clone, Copy)]
@@ -328,14 +328,14 @@ impl Regs {
     }
 
     /// Check the frequency of SCK over a frame, whose last leading edge is at
-    /// `time`, against what the model can follow and table 136.
+    /// `time`, against what the model can follow and [`fastest`].
     pub(super) fn speed_check(&self, time: Time, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let periods = u64::from(self.target.frame.bits - 1);
         if !self.target.is_timed {
             // Section 68.4.15: in Stop mode, "all the data flow between the SPI
             // interface and associated FIFOs is handled by an external SCK".
             let taken = u128::from((time - self.target.first_edge).as_ps());
-            let most = u128::from(fastest(supply::vdd(cx))) * taken;
+            let most = u128::from(fastest(supply::vdd(cx), u5::is_u585(cx))) * taken;
             if self.sends() && u128::from(periods) * 1_000_000_000_000 > most {
                 cx.report(Finding::clock_frequency(self.pins.sck.input, time, BY));
             }
@@ -349,7 +349,9 @@ impl Regs {
                 "an SPI target with an SCK faster than a quarter of the clock it runs on",
             );
         }
-        if self.sends() && periods * cx.clock.hz() > fastest(supply::vdd(cx)) * (taken + 1) {
+        if self.sends()
+            && periods * cx.clock.hz() > fastest(supply::vdd(cx), u5::is_u585(cx)) * (taken + 1)
+        {
             cx.report(Finding::clock_frequency(self.pins.sck.input, time, BY));
         }
         Ok(())
@@ -357,12 +359,15 @@ impl Regs {
 }
 
 /// The fastest SCK of a target that sends, in voltage range 1: DS14216 rev 5
-/// table 136. It is 25 MHz below 2.7 V on some pins, which the model does not
-/// tell apart. One that only receives can have a faster one than HCLK / 4.
-pub(super) fn fastest(vdd: Option<i64>) -> u64 {
-    match vdd {
-        Some(vdd) if vdd < VDD_2V7 => 37_000_000,
-        _ => 35_500_000,
+/// table 136, and with `is_u585` DS13086 rev 10 table 150. It is 25 or 25.5 MHz
+/// below 2.7 V on some pins, which the model does not tell apart. One that only
+/// receives can have a faster one than HCLK / 4.
+pub(super) fn fastest(vdd: Option<i64>, is_u585: bool) -> u64 {
+    match (vdd, is_u585) {
+        (Some(..VDD_2V7), false) => 37_000_000,
+        (_, false) => 35_500_000,
+        (Some(..VDD_2V7), true) => 41_500_000,
+        (_, true) => 38_500_000,
     }
 }
 

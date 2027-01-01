@@ -8,8 +8,7 @@
 use super::*;
 use crate::adc::u5::tests::with_vref;
 use crate::rcc::u5::tests::of;
-use crate::stm32u545::{Config, Param};
-use crate::stm32u585;
+use crate::stm32u545::Config;
 use crate::timer::{BK2E, BK2P, BKE, BKP, MOE, OSSI, OSSR, reg as tim};
 
 const MDF1: u32 = 0x4002_5000;
@@ -239,12 +238,13 @@ fn an_interface_has_a_clock_input_of_its_own() {
 }
 
 /// DS14216 rev 5 table 121: tSUCKI is 1.5 ns and tHDCKI 2.5 ns, and tSUCCKO
-/// 3.5 ns and tHDCCKO 3 ns.
+/// 3.5 ns and tHDCCKO 3 ns. DS13086 rev 10 has 0 ns for tHDCKI and 0.5 ns for
+/// tHDCCKI, of which the model takes the latter.
 #[test]
 fn sdi_has_setup_and_hold_times() {
     // SDI changes at `offset` picoseconds from a rising edge of CKI0.
-    let found = |offset: i64| {
-        let mut b = mdf();
+    let found = |is_u585: bool, offset: i64| {
+        let mut b = if is_u585 { mdf_of(u585()) } else { mdf() };
         let (clock, data) = (b.driver("PB2"), b.driver("PB1"));
         b.mcu.drive(clock, Drive::Low);
         b.mcu.drive(data, Drive::Low);
@@ -260,10 +260,12 @@ fn sdi_has_setup_and_hold_times() {
         let until = edge + Time::from_us(3);
         b.mcu.advance_to(until).err().map(|fault| finding(fault).0)
     };
-    assert_eq!(found(-1_500), None);
-    assert!(matches!(found(-1_499), Some(FindingKind::SetupTime)));
-    assert!(matches!(found(2_499), Some(FindingKind::HoldTime)));
-    assert_eq!(found(2_500), None);
+    for (is_u585, hold) in [(false, 2_500), (true, 500)] {
+        assert_eq!(found(is_u585, -1_500), None);
+        assert!(matches!(found(is_u585, -1_499), Some(FindingKind::SetupTime)));
+        assert!(matches!(found(is_u585, hold - 1), Some(FindingKind::HoldTime)));
+        assert_eq!(found(is_u585, hold), None);
+    }
 }
 
 /// RM0456 rev 7 section 39.4.8: OFFSET is subtracted before SCALE. "If the
@@ -705,7 +707,7 @@ fn each_filter_has_its_interrupt() {
 fn six_interfaces_feed_six_filters() {
     const IRQS: [u32; 6] = [102, 103, 104, 105, 121, 122];
     let pads = ["PB1", "PB12", "PB14", "PC7", "PC0", "PB6"];
-    let mut b = mdf_of(Config::new(stm32u585::device()).params(Param::Typical).skip_start_up());
+    let mut b = mdf_of(u585());
     for (port, pin) in [(GPIOB, 14), (GPIOC, 7), (GPIOC, 0), (GPIOB, 6)] {
         b.alternate(port, pin, 6);
     }

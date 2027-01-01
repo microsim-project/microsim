@@ -17,8 +17,9 @@ use super::*;
 use crate::octospi::tests::{finding, what};
 use crate::rcc::u5::hse_tests::with_clock;
 use crate::rcc::u5::reg as rcc;
-use crate::rcc::u5::tests::{pass, read, write};
-use crate::stm32u545::Standalone;
+use crate::rcc::u5::tests::{of, pass, read, write};
+use crate::stm32u545::{Config, Param, Standalone};
+use crate::stm32u585;
 use crate::testing::spurs_refuse;
 
 mod acquisition;
@@ -70,6 +71,11 @@ struct Bench {
 /// The chip, with ADF1 clocked by `source` and on its pins.
 fn bench_on(source: u32) -> Bench {
     bench_of(with_clock(4_000_000).0, source)
+}
+
+/// The STM32U585, whose times are those of DS13086 rev 10.
+fn u585() -> Config {
+    Config::new(stm32u585::device()).params(Param::Typical).skip_start_up()
 }
 
 /// The same for the chip `mcu`.
