@@ -66,6 +66,15 @@ Only what the names do not say:
   <https://microsim-project.github.io/microsim/>, in the folder `main` of the
   site that `scripts/site.sh` builds, with the API documentation next to it. The
   other folders are the documentation of the releases.
+- Each chip and part has a page in the book, under "Supported hardware". Its
+  hand-written half is in the `docs` folder of its crate, such as
+  `avr/docs/atmega328p.md`: what the part is, what is not modelled and what a user
+  has to know. A line `<!-- hardware: ATmega328P -->` stands for the other half,
+  which `tools/mdbook-hardware` makes from the description as mdBook runs it: the
+  ordering codes, pins, parameters and documents. A new chip or part needs a page.
+  Take the gaps from the code, not from `docs/hardware.md`. Those that have no page
+  yet are in `tools/mdbook-hardware/missing.txt`. A crate's first page needs the
+  folder in `extra-watch-dirs` of `book.toml`.
 - `resources` is a git submodule with the Microchip device packs and SVDs of
   other vendors. Some tests need it:
 

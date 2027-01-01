@@ -30,6 +30,7 @@ members = [
   "tools/atdf",
   "tools/atdf2chipdesc",
   "tools/mchp",
+  "tools/mdbook-hardware",
   "tools/msp430-gcc",
   "tools/msp430gcc2chipdesc",
   "tools/svd",
@@ -47,8 +48,8 @@ license = "MIT OR Apache-2.0"
 repository = "https://github.com/microsim-project/microsim"
 # The published crates leave out their tests, which need tools that are not
 # published, and the vendor files that only tests read. Some of these files are
-# under licences of their own.
-exclude = ["/tests", "/atdf"]
+# under licences of their own. The pages in docs are for the book.
+exclude = ["/tests", "/atdf", "/docs"]
 
 [workspace.dependencies]
 # The published crates need a version beside their path, kept the same as the

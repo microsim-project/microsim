@@ -11,6 +11,13 @@ src = "docs"
 build-dir = "target/book"
 # A page that SUMMARY.md names and that does not exist is an error.
 create-missing = false
+# The hand-written halves of the pages of the chips and parts. `just book-serve`
+# rebuilds the book when they change too.
+extra-watch-dirs = ["avr/docs", "parts/docs", "stm32/docs"]
+
+# Adds the pages of the chips and parts, from those folders and the descriptions.
+[preprocessor.hardware]
+command = "cargo run --locked --package mdbook-hardware --"
 
 [output.html]
 theme = "docs/theme"
@@ -22,6 +29,11 @@ additional-css = ["docs/theme/microsim.css"]
 additional-js = ["docs/theme/diagrams.js", "docs/theme/versions.js"]
 git-repository-url = "https://github.com/microsim-project/microsim"
 edit-url-template = "https://github.com/microsim-project/microsim/edit/main/{path}"
+
+# The pages of the chips and parts are folded away but for the one that is open.
+[output.html.fold]
+enable = true
+level = 1
 
 # The examples need Microsim, which Rust's playground does not have.
 [output.html.playground]

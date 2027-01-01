@@ -1,0 +1,24 @@
+[package]
+name = "mdbook-hardware"
+description = "Adds a page for each chip and part to Microsim's book"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+license.workspace = true
+repository.workspace = true
+# The tests are one binary, tests/tests.rs.
+autotests = false
+
+[dependencies]
+microsim-core.workspace = true
+microsim-desc.workspace = true
+microsim-parts.workspace = true
+microsim-registry = { workspace = true, features = ["full"] }
+serde_json = "1"
+
+[[test]]
+name = "tests"
+path = "tests/tests.rs"
+
+[lints]
+workspace = true

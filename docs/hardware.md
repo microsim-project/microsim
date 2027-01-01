@@ -1,7 +1,11 @@
 # Supported hardware
 
 Firmware that uses something that is not modelled stops the run with a fault
-that names it. The documentation of each crate has the detail.
+that names it. The documentation of each crate has the detail. Some chips and
+parts have a page of their own, with their pins, their parameters and what is not
+modelled: the [ATmega328P](../avr/docs/atmega328p.md), the
+[STM32C031](../stm32/docs/stm32c031.md) and the
+[74HC595](../parts/docs/74hc595.md).
 
 ## Chips
 
@@ -39,7 +43,7 @@ known.
 
 | Chip | Core | Not modelled |
 |---|---|---|
-| [STM32C031][stm32c031] | Cortex-M0+ | the ADC |
+| [STM32C031][stm32c031] | Cortex-M0+ | the ADC, and some functions of other peripherals: see [its page](../stm32/docs/stm32c031.md) |
 | STM32G071 | Cortex-M0+ | the ADC, the DAC, the comparators, VREFBUF, the DMA and its DMAMUX, the CEC, the UCPDs |
 | STM32F303xD/E | Cortex-M4 | some peripherals, such as the ADCs |
 | STM32F411xE | Cortex-M4 | some peripherals, such as the USB |
