@@ -5,7 +5,7 @@
 # and STM32U545 have filters 0 and 1 only (table 6 note 3).
 #
 # The registers, their offsets and their reset values are taken by script from
-# the manual, and unchecked until a model uses them.
+# the manual.
 
 # Section 39.8: "accessed either in word (32-bit) or half-word (16-bit)
 # formats".

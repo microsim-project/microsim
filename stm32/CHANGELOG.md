@@ -306,6 +306,13 @@ What changes for users of `microsim-stm32`.
   the requests of both DMAs. It works in Stop 0 to Stop 2. ADF1SEL selects its
   kernel clock. The last bits of a sample from the reshape and the high-pass
   filter may differ from the chip's, as their coefficients are not published.
+- STM32U545: MDF1 has a model. It has two filters with all that the ADF's has,
+  and also FastSinc and the filters of lower orders, the integrator, the offset
+  compensation, the out-of-limit and the short-circuit detector, the snapshot
+  mode, the triggers from the timers, and the interleaved transfer. It works in
+  Stop 0 and Stop 1. MDF1SEL selects its kernel clock. ADC1 gives it its results
+  with DMNGT at 10, and its break signals reach TIM1 and TIM8 with BKCMP7E
+  and BK2CMP7E, which were faults.
 - STM32U545: the system memory has TS_CAL1, TS_CAL2 and VREFINT_CAL.
 - STM32U545: the backup SRAM, which takes writes with DBP set. A backup domain
   reset erases it, and Standby keeps it with PWR_BDCR1's BREN or PWR_CR1's RRSB1

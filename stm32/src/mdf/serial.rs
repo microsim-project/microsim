@@ -1,12 +1,13 @@
-//! The clocks on the pins and the serial interface of the ADF: RM0456 rev 7
-//! sections 40.4.3 and 40.4.5.
+//! The clocks on the pins and the serial interfaces: RM0456 rev 7 sections
+//! 39.4.3, 39.4.5, 40.4.3 and 40.4.5.
 //!
-//! The interface takes a bit at each edge of the clock that the filter wants:
+//! An interface takes a bit at each edge of its clock that a filter wants:
 //! of the clock generator's own one as the LF_MASTER, or of the one on the pin
-//! in the normal SPI mode. In the Manchester modes it tells long gaps between
-//! two transitions from short ones by STH, and has the bits from that.
+//! in the normal SPI mode, which may be the interface's own in the MDF. In the
+//! Manchester modes it tells long gaps between two transitions from short ones
+//! by STH, and has the bits from that.
 
-use std::future::{Future, poll_fn};
+use std::future::{Future, pending, poll_fn};
 use std::pin::pin;
 use std::task::{Context, Poll};
 
@@ -16,9 +17,10 @@ use microsim_core::sim::{Time, first};
 use microsim_core::units::Frequency;
 use microsim_core::{Finding, PeripheralFault};
 
-use super::{BY, CCK0DIR, CCK0EN, CCK1DIR, CCK1EN, CCKDIV, Enable, Regs, field, undefined};
+use super::{BY, CCK0DIR, CCK0EN, CCK1DIR, CCK1EN, CCKDIV, Enable, Kind, Regs, field, undefined};
+use crate::trigger::Triggers;
 
-// MDF_SITFxCR, section 40.8.3.
+// MDF_SITFxCR, sections 39.8.3 and 40.8.3.
 pub const SITFEN: u32 = 1 << 0;
 pub const SCKSRC: u32 = 0b11 << 1;
 pub const SITFMOD: u32 = 0b11 << 4;
@@ -33,11 +35,26 @@ pub struct Serial {
     /// code.
     pub is_silent: bool,
     sdi: NetId,
+    /// The clock input CKIx of the MDF.
+    cki: Option<NetId>,
+}
+
+/// Where an interface has its clock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    /// In the LF_MASTER SPI mode, the clock generator's for a pin.
+    Generator(usize),
+    /// In the normal SPI mode, CCK0 or CCK1.
+    Pin(usize),
+    /// In the normal SPI mode, CKIx.
+    Own,
+    /// The code itself.
+    Manchester,
 }
 
 impl Serial {
-    pub fn new(sdi: NetId) -> Serial {
-        Serial { cr: STH, enable: Enable::default(), is_silent: false, sdi }
+    pub fn new(sdi: NetId, cki: Option<NetId>) -> Serial {
+        Serial { cr: STH, enable: Enable::default(), is_silent: false, sdi, cki }
     }
 
     /// Whether the interface detects that there is no clock: "The clock absence
@@ -45,49 +62,59 @@ impl Serial {
     pub fn has_absence(&self) -> bool {
         field(self.cr, SITFMOD) != 0
     }
+
+    /// Check what SITFEN starts the interface with.
+    pub fn check(&self, cr: u32, ckgcr: u32) -> Result<Source, PeripheralFault> {
+        let mode = field(cr, SITFMOD);
+        if mode != 0 && field(cr, STH) < 4 {
+            return undefined("a threshold of a serial interface of less than 4 (SITFxCR STH)");
+        }
+        if mode > 1 {
+            return Ok(Source::Manchester);
+        }
+        let pin = field(cr, SCKSRC) as usize;
+        let Some(&direction) = [CCK0DIR, CCK1DIR].get(pin) else {
+            if self.cki.is_some() && mode == 1 {
+                return Ok(Source::Own);
+            }
+            // "1x: Serial clock source is MDF_CKIx (not allowed in LF_MASTER
+            // SPI mode)". The ADF has none.
+            return undefined("a reserved clock of a serial interface (SITFxCR SCKSRC)");
+        };
+        // Tables 374 and 393.
+        let divider = field(ckgcr, CCKDIV) + 1;
+        if mode == 0 && divider < 2 || mode == 1 && ckgcr & direction != 0 && divider < 4 {
+            return undefined(
+                "a processing clock that is less than twice the clock of a serial interface in \
+                 the LF_MASTER SPI mode, or less than four times in the normal one",
+            );
+        }
+        Ok(if mode == 0 { Source::Generator(pin) } else { Source::Pin(pin) })
+    }
 }
 
-/// Check what SITFEN starts the interface with, and give the pin whose clock it
-/// takes.
-pub fn check(cr: u32, ckgcr: u32) -> Result<Option<usize>, PeripheralFault> {
-    let mode = field(cr, SITFMOD);
-    if mode != 0 && field(cr, STH) < 4 {
-        return undefined("a threshold of a serial interface of less than 4 (SITFxCR STH)");
-    }
-    if mode > 1 {
-        return Ok(None);
-    }
-    let pin = field(cr, SCKSRC) as usize;
-    let Some(&direction) = [CCK0DIR, CCK1DIR].get(pin) else {
-        return undefined("a reserved clock of a serial interface (SITFxCR SCKSRC)");
-    };
-    // Table 393.
-    let divider = field(ckgcr, CCKDIV) + 1;
-    if mode == 0 && divider < 2 || mode == 1 && ckgcr & direction != 0 && divider < 4 {
-        return undefined(
-            "a processing clock that is less than twice the clock of a serial interface in the \
-             LF_MASTER SPI mode, or less than four times in the normal one",
-        );
-    }
-    Ok(Some(pin))
-}
-
-/// Run the ADF.
+/// Run the MDF or ADF.
 pub(super) async fn behaviour(cx: Cx<Regs>) {
     cx.access(|regs, bus| {
-        bus.drive(regs.trgo, Drive::Low);
-        bus.drive(regs.detection, Drive::Low);
+        for &driver in [regs.trgo].iter().chain(&regs.detection).chain(&regs.breaks) {
+            bus.drive(driver, Drive::Low);
+        }
     });
     let mut controls = Controls::new(&cx);
     let mut pins = [0, 1].map(|index| Box::pin(clock_pin(cx, index)));
-    let mut interface = Box::pin(interface(cx));
+    let count = cx.regs(|regs| regs.paths.len());
+    let mut interfaces: Vec<_> = (0..count).map(|index| Box::pin(interface(cx, index))).collect();
+    let mut results = Box::pin(results(cx));
     poll_fn(|context| {
         loop {
             controls.work();
             for pin in &mut pins {
                 let _: Poll<()> = pin.as_mut().poll(context);
             }
-            let _: Poll<()> = interface.as_mut().poll(context);
+            for interface in &mut interfaces {
+                let _: Poll<()> = interface.as_mut().poll(context);
+            }
+            let _: Poll<()> = results.as_mut().poll(context);
             // What the others have changed.
             controls.work();
             if controls.poll(context).is_pending() {
@@ -103,16 +130,17 @@ struct Controls<'a> {
     cx: &'a Cx<Regs>,
     due: Option<(u64, Wait<'a, Regs>)>,
     /// The nets of the triggers.
-    nets: [Option<NetId>; 3],
+    nets: Vec<Option<NetId>>,
     waits: Vec<Wait<'a, Regs>>,
-    /// The frequency of the kernel clock with which the ADF has started.
+    /// The frequency of the kernel clock with which the clock generator has
+    /// started.
     hz: Option<u64>,
 }
 
 impl<'a> Controls<'a> {
     fn new(cx: &'a Cx<Regs>) -> Controls<'a> {
         let waits = vec![cx.written(), cx.clock_changed()];
-        Controls { cx, due: None, nets: [None; 3], waits, hz: None }
+        Controls { cx, due: None, nets: vec![], waits, hz: None }
     }
 
     fn work(&mut self) {
@@ -126,12 +154,12 @@ impl<'a> Controls<'a> {
                 }
             }
             let due = regs.catch_up(bus);
-            let nets = [0, 1, 2].map(|index| regs.triggers[index].net());
+            let nets: Vec<_> = regs.triggers.iter().map(Triggers::net).collect();
             (due, nets, (!regs.clock.is_off()).then(|| bus.clock.hz()))
         });
         if self.hz.is_some() && hz.is_some() && self.hz != hz {
             cx.fault(PeripheralFault::Unmodelled {
-                what: "a change of the kernel clock of an ADF with CKGDEN set",
+                what: "a change of the kernel clock of an MDF or ADF with CKGDEN set",
             });
         }
         self.hz = hz;
@@ -142,7 +170,7 @@ impl<'a> Controls<'a> {
         if self.nets != nets {
             self.nets = nets;
             self.waits.truncate(2);
-            self.waits.extend(nets.iter().flatten().map(|&net| cx.changed(net)));
+            self.waits.extend(self.nets.iter().flatten().map(|&net| cx.changed(net)));
         }
     }
 
@@ -209,22 +237,44 @@ async fn clock_pin(cx: Cx<Regs>, index: usize) {
     }
 }
 
-// ---- the serial interface ----
+// ---- the results of ADC1 ----
 
-/// Take the bits while the interface is active.
-async fn interface(cx: Cx<Regs>) {
+/// Take each result that ADC1 gives the MDF.
+async fn results(cx: Cx<Regs>) {
+    let Some(net) = cx.regs(|regs| regs.adc) else { return pending().await };
     loop {
-        when(cx, |regs| regs.serial.enable.is_active()).await;
-        let mode = cx.regs(|regs| field(regs.serial.cr, SITFMOD));
+        cx.changed(net).await;
+        cx.access(Regs::result_take);
+    }
+}
+
+// ---- the serial interfaces ----
+
+/// Take the bits of the interface `index` while it is active.
+async fn interface(cx: Cx<Regs>, index: usize) {
+    let is_active = move |regs: &Regs| regs.paths[index].serial.enable.is_active();
+    loop {
+        when(cx, is_active).await;
+        let source = cx.regs(|regs| {
+            let serial = &regs.paths[index].serial;
+            serial.check(serial.cr, regs.ckgcr)
+        });
         let mut bits = pin!(async {
-            match mode {
-                0 => master(cx).await,
-                1 => spi(cx).await,
-                _ => manchester(cx, mode == 3).await,
+            match source.expect("SITFEN has checked it") {
+                Source::Generator(pin) => master(cx, index, pin).await,
+                Source::Pin(pin) => {
+                    let pad = cx.regs(|regs| (regs.pins[pin].input, pin_state(regs, pin).1));
+                    spi(cx, index, pad).await;
+                }
+                Source::Own => {
+                    let cki = cx.regs(|regs| regs.paths[index].serial.cki);
+                    spi(cx, index, (cki.expect("SITFEN has checked it"), false)).await;
+                }
+                Source::Manchester => manchester(cx, index).await,
             }
         });
         poll_fn(|context| {
-            if cx.regs(|regs| !regs.serial.enable.is_active()) {
+            if !cx.regs(|regs| is_active(regs)) {
                 return Poll::Ready(());
             }
             bits.as_mut().poll(context)
@@ -234,9 +284,11 @@ async fn interface(cx: Cx<Regs>) {
 }
 
 /// The last time at which SDI was read, and the times for which it has to be
-/// stable around that: tsu(SDI) and th(SDI) of DS14216 rev 5 table 120.
+/// stable around that: tsu(SDI) and th(SDI) of DS14216 rev 5 tables 120 and
+/// 121.
 struct Reader {
     cx: Cx<Regs>,
+    index: usize,
     sdi: NetId,
     setup: Time,
     hold: Time,
@@ -244,29 +296,30 @@ struct Reader {
 }
 
 impl Reader {
-    fn new(cx: Cx<Regs>, setup: Time, hold: Time) -> Reader {
-        Reader { cx, sdi: cx.regs(|regs| regs.serial.sdi), setup, hold, read_at: None }
+    /// A reader for the interface `index`, with the setup and the hold time in
+    /// picoseconds.
+    fn new(cx: Cx<Regs>, index: usize, [setup, hold]: [u64; 2]) -> Reader {
+        let sdi = cx.regs(|regs| regs.paths[index].serial.sdi);
+        let [setup, hold] = [setup, hold].map(Time::from_ps);
+        Reader { cx, index, sdi, setup, hold, read_at: None }
     }
 
-    /// Take the bit at an edge of the clock, which was at `time`, if the filter
+    /// Take the bit at an edge of the clock, which was at `time`, if a filter
     /// wants it.
     fn read(&mut self, is_falling: bool, time: Time) {
-        let cx = self.cx;
+        let (cx, index) = (self.cx, self.index);
         self.check();
-        let is_wanted = cx.regs(|regs| {
-            regs.filter.enable.is_active() && regs.filter.bssel == u32::from(is_falling)
-        });
-        if !is_wanted {
+        if !cx.regs(|regs| regs.streams(index)[usize::from(is_falling)]) {
             return;
         }
         let level = cx.nets(|nets, _| nets.level_at(self.sdi, time));
-        if cx.regs(|regs| regs.filter.runs) {
+        if cx.regs(|regs| regs.stream_is_taken(index, is_falling)) {
             if let Some(finding) = Finding::unclear_input(level, self.sdi, time, BY) {
                 cx.report(finding);
             }
             self.read_at = Some(time);
         }
-        cx.access(|regs, bus| regs.bit_take(is_falling, level.bit() == Some(true), bus));
+        cx.access(|regs, bus| regs.bit_take(index, is_falling, level.bit() == Some(true), bus));
     }
 
     /// Check the setup and the hold time of the last bit.
@@ -288,23 +341,45 @@ impl Reader {
     }
 }
 
+/// The next edge after `cycle` of a clock on the pins that one of `streams`
+/// takes its bits at, and whether that is a falling one. The first rising edge
+/// was at `since`. With an odd divider, CCK falls between two edges of the
+/// kernel clock, and this gives the second.
+fn edge_after(cycle: u64, since: u64, divider: u64, streams: [bool; 2]) -> Option<(u64, bool)> {
+    let edge = |offset: u64| {
+        let passed = (cycle + 1).saturating_sub(since + offset);
+        since + offset + passed.next_multiple_of(divider)
+    };
+    let edges = [(edge(0), false), (edge(divider.div_ceil(2)), true)];
+    edges.into_iter().filter(|&(_, is_falling)| streams[usize::from(is_falling)]).min()
+}
+
 /// The LF_MASTER SPI mode: "the selected clock source is the clock directly
 /// provided by the CCKDIV".
-async fn master(cx: Cx<Regs>) {
-    let index = cx.regs(|regs| field(regs.serial.cr, SCKSRC) as usize);
-    let mut reader = Reader::new(cx, Time::from_ps(19_500), Time::ZERO);
+async fn master(cx: Cx<Regs>, index: usize, pin: usize) {
+    let mut reader = Reader::new(cx, index, [19_500, 0]);
+    let has_clock = move |regs: &Regs| pin_state(regs, pin).0 && regs.pins[pin].since.is_some();
     loop {
-        when(cx, |regs| pin_state(regs, index).0 && regs.pins[index].since.is_some()).await;
-        let (since, divider, is_falling) = cx.regs(|regs| {
-            let since = regs.pins[index].since.expect("the pin has the clock");
-            (since, regs.pins_divider(), regs.filter.bssel != 0)
+        when(cx, |regs| has_clock(regs) && regs.streams(index) != [false; 2]).await;
+        let (since, divider, streams) = cx.regs(|regs| {
+            let since = regs.pins[pin].since.expect("the pin has the clock");
+            (since, regs.pins_divider(), regs.streams(index))
         });
-        // With an odd divider, CCK falls between two edges of the kernel clock.
-        let half = if is_falling { divider.div_ceil(2) } else { 0 };
-        let passed = (cx.now() + 1).saturating_sub(since + half);
-        let edge = since + half + passed.next_multiple_of(divider);
-        cx.until(edge).await;
-        if cx.regs(|regs| regs.pins[index].since != Some(since)) {
+        let (edge, is_falling) =
+            edge_after(cx.now(), since, divider, streams).expect("a stream is selected");
+        let is_as_before = move |regs: &Regs| {
+            regs.pins[pin].since == Some(since) && regs.streams(index) == streams
+        };
+        let mut wait = pin!(cx.until(edge));
+        poll_fn(|context| {
+            if !cx.regs(|regs| is_as_before(regs)) {
+                Poll::Ready(())
+            } else {
+                wait.as_mut().poll(context)
+            }
+        })
+        .await;
+        if cx.now() < edge || !cx.regs(|regs| is_as_before(regs)) {
             continue;
         }
         let time = cx.nets(|_, clock| {
@@ -338,28 +413,30 @@ async fn changed_within(cx: Cx<Regs>, net: NetId, count: u32) -> bool {
     index == 0
 }
 
-/// The normal SPI mode: "a copy of the clock present on the ADF_CCK0 or
-/// ADF_CCK1 pin".
-async fn spi(cx: Cx<Regs>) {
-    let (net, is_own, threshold) = cx.regs(|regs| {
-        let index = field(regs.serial.cr, SCKSRC) as usize;
-        (regs.pins[index].input, pin_state(regs, index).1, field(regs.serial.cr, STH))
-    });
-    let (setup, hold) = if is_own { (5_500, 3_000) } else { (4_500, 1_500) };
-    let mut reader = Reader::new(cx, Time::from_ps(setup), Time::from_ps(hold));
+/// The normal SPI mode: "a copy of the clock present on" a pin. `pad` has that,
+/// and whether the clock is the generator's own.
+async fn spi(cx: Cx<Regs>, index: usize, (net, is_own): (NetId, bool)) {
+    let (kind, threshold) = cx.regs(|regs| (regs.kind, field(regs.paths[index].serial.cr, STH)));
+    let times = match (kind, is_own) {
+        (Kind::Adf, true) => [5_500, 3_000],
+        (Kind::Adf, false) => [4_500, 1_500],
+        (Kind::Mdf, true) => [3_500, 3_000],
+        (Kind::Mdf, false) => [1_500, 2_500],
+    };
+    let mut reader = Reader::new(cx, index, times);
     let fastest = processed_time(cx, 4).max(Time::from_ns(40));
     let mut was = cx.level(net).bit();
     let mut risen_at = None::<Time>;
     loop {
         if !changed_within(cx, net, threshold).await {
-            cx.regs(|regs| regs.silence(true));
+            cx.regs(|regs| regs.paths[index].silence(true));
             cx.changed(net).await;
         }
         let Some(level) = cx.level(net).bit() else { continue };
         if was.replace(level).is_none_or(|was| was == level) {
             continue;
         }
-        cx.regs(|regs| regs.silence(false));
+        cx.regs(|regs| regs.paths[index].silence(false));
         let time = moment(cx);
         if level && let Some(last) = risen_at.replace(time) {
             // To the picosecond of a clock that is just that fast.
@@ -374,8 +451,11 @@ async fn spi(cx: Cx<Regs>) {
 /// The Manchester modes. The level changes in the middle of each bit, so that a
 /// long gap, of a whole bit, ends in the middle of one, and a short one there
 /// or between two bits.
-async fn manchester(cx: Cx<Regs>, rising_is_one: bool) {
-    let (sdi, threshold) = cx.regs(|regs| (regs.serial.sdi, field(regs.serial.cr, STH)));
+async fn manchester(cx: Cx<Regs>, index: usize) {
+    let (sdi, threshold, rising_is_one) = cx.regs(|regs| {
+        let serial = &regs.paths[index].serial;
+        (serial.sdi, field(serial.cr, STH), field(serial.cr, SITFMOD) == 3)
+    });
     let long = processed_time(cx, threshold);
     let fastest = processed_time(cx, 6).max(Time::from_ns(50));
     let mut was = cx.level(sdi).bit();
@@ -385,7 +465,7 @@ async fn manchester(cx: Cx<Regs>, rising_is_one: bool) {
     loop {
         if !changed_within(cx, sdi, 2 * threshold).await {
             (last, is_middle) = (None, None);
-            cx.regs(|regs| regs.silence(true));
+            cx.regs(|regs| regs.paths[index].silence(true));
             cx.changed(sdi).await;
         }
         let Some(level) = cx.level(sdi).bit() else { continue };
@@ -399,12 +479,12 @@ async fn manchester(cx: Cx<Regs>, rising_is_one: bool) {
                 cx.report(Finding::clock_frequency(sdi, time, BY));
             }
             is_middle = Some(true);
-            cx.regs(|regs| regs.silence(false));
+            cx.regs(|regs| regs.paths[index].silence(false));
         } else {
             is_middle = is_middle.map(|is_middle| !is_middle);
         }
         if is_middle == Some(true) {
-            cx.access(|regs, bus| regs.bit_take(false, level == rising_is_one, bus));
+            cx.access(|regs, bus| regs.bit_take(index, false, level == rising_is_one, bus));
         }
     }
 }

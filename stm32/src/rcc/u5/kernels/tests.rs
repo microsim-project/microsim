@@ -91,8 +91,8 @@ pub fn select(mcu: &mut Standalone, enable: (u32, u32), offset: u32, field: u32,
     write(mcu, enable.0, enables | enable.1).unwrap();
 }
 
-/// Every value of every field reads back, but for LPUART1SEL's, SAI1SEL's
-/// and ADF1SEL's 101 to 111 and FDCAN1SEL's 11, which are reserved.
+/// Every value of every field reads back, but for LPUART1SEL's, SAI1SEL's,
+/// MDF1SEL's and ADF1SEL's 101 to 111 and FDCAN1SEL's 11, which are reserved.
 #[test]
 fn the_selections_read_back() {
     let mut mcu = chip();
@@ -105,7 +105,10 @@ fn the_selections_read_back() {
                 write(&mut mcu, offset, bits).unwrap();
                 assert_eq!(read(&mut mcu, offset), bits, "{}", selection.peripheral);
             } else {
-                assert!(matches!(selection.peripheral, "FDCAN1" | "LPUART1" | "SAI1" | "ADF1"));
+                assert!(matches!(
+                    selection.peripheral,
+                    "FDCAN1" | "LPUART1" | "SAI1" | "ADF1" | "MDF1"
+                ));
                 assert_eq!(write(&mut mcu, offset, bits), refusal(RESERVED));
             }
         }
@@ -310,5 +313,39 @@ fn the_adf_runs_from_hclk_a_pll_or_msik() {
         write(&mut mcu, reg::CCIPR3, value << 16).unwrap();
         write(&mut mcu, reg::AHB3ENR, 1 << 31 | ADF1EN).unwrap();
         write(&mut mcu, reg::AHB3ENR, 1 << 31).unwrap();
+    }
+}
+
+/// RM0456 rev 7 section 11.8.47: MDF1SEL in RCC_CCIPR2 selects among the same
+/// clocks for MDF1.
+#[test]
+fn the_mdf_runs_from_hclk_a_pll_or_msik() {
+    const MDF1EN: u32 = 1 << 3;
+    for (value, cfgr, divr, on, output) in [
+        (0b001, reg::PLL1CFGR, reg::PLL1DIVR, PLL1ON, PEN),
+        (0b010, reg::PLL3CFGR, reg::PLL3DIVR, PLL3ON, QEN),
+    ] {
+        let mut mcu = chip();
+        write(&mut mcu, reg::AHB3ENR, 1 << 31 | 1 << 2).unwrap();
+        range_set(&mut mcu, 1);
+        write(&mut mcu, reg::CCIPR2, value).unwrap();
+        write(&mut mcu, cfgr, FROM_MSIS | output).unwrap();
+        write(&mut mcu, divr, 13 << 16 | 13 << 9 | 42).unwrap();
+        let enable = read(&mut mcu, reg::AHB1ENR) | MDF1EN;
+        assert_eq!(write(&mut mcu, reg::AHB1ENR, enable), refusal(NOT_READY));
+        let cr = read(&mut mcu, reg::CR);
+        write(&mut mcu, reg::CR, cr | on).unwrap();
+        pass(&mut mcu, Time::from_us(100));
+        write(&mut mcu, reg::AHB1ENR, enable).unwrap();
+        assert!(write(&mut mcu, cfgr, FROM_MSIS).is_err());
+    }
+    let mut mcu = chip();
+    let enable = read(&mut mcu, reg::AHB1ENR);
+    write(&mut mcu, reg::CCIPR2, 0b011).unwrap();
+    assert_eq!(write(&mut mcu, reg::AHB1ENR, enable | MDF1EN), refusal(NOT_READY));
+    for value in [0b000, 0b100] {
+        write(&mut mcu, reg::CCIPR2, value).unwrap();
+        write(&mut mcu, reg::AHB1ENR, enable | MDF1EN).unwrap();
+        write(&mut mcu, reg::AHB1ENR, enable).unwrap();
     }
 }

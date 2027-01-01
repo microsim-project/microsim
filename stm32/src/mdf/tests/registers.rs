@@ -42,7 +42,7 @@ fn a_half_word_leaves_the_other_half() {
     b.pass(10);
     assert!(b.is_running());
     let fault = b.mcu.read(ADF1 + reg::CKGCR, Size::Byte).unwrap_err();
-    assert_eq!(what(fault), "an access to a register of an ADF that is of a byte");
+    assert_eq!(what(fault), "an access to a register of an MDF or ADF that is of a byte");
 }
 
 #[test]
@@ -103,13 +103,14 @@ fn a_block_does_not_start_with_a_reserved_configuration() {
 /// 1) before enabling other blocks".
 #[test]
 fn the_blocks_need_the_clock_generator() {
-    let needs = "enabling a block of an ADF without its processing clock (CKGDEN)";
+    let needs = "enabling a block of an MDF or ADF without its processing clock (CKGDEN)";
     assert_eq!(bench().refused(reg::SITFCR, LF), needs);
     assert_eq!(bench().refused(reg::SADCR, 1), needs);
     assert_eq!(bench().set(reg::DFLTCICR, SINC5).refused(reg::DFLTCR, 1), needs);
     assert_eq!(bench().refused(reg::GCR, 1), needs);
     let mut b = listening(HALF, LF);
-    let active = "clearing CKGDEN of an ADF with its interface, filter or SAD active";
+    let active = "clearing CKGDEN of an MDF or ADF with an interface, a filter, a detector or its \
+                  SAD active";
     assert_eq!(b.refused(reg::CKGCR, 0), active);
 }
 
@@ -161,8 +162,7 @@ fn an_active_flag_follows_its_enable_bit() {
         }
         b.set(offset, on);
         let hurried = b.refused(offset, on & !1);
-        let expected =
-            "a change of an enable bit of an ADF before its ACTIVE flag has followed the last";
+        let expected = "a change of an enable bit of an MDF or ADF before its ACTIVE flag has followed the last";
         assert_eq!(hurried, expected);
     }
 }
@@ -171,7 +171,7 @@ fn an_active_flag_follows_its_enable_bit() {
 #[test]
 fn rcc_clocks_and_resets_the_adf() {
     let mut b = listening(HALF, LF);
-    let stops = "stopping the clock of an ADF with CKGDEN set";
+    let stops = "stopping the clock of an MDF or ADF with CKGDEN set";
     let ahb3enr = read(&mut b.mcu, rcc::AHB3ENR);
     assert_eq!(what(write(&mut b.mcu, rcc::AHB3ENR, ahb3enr & !ADF1EN).unwrap_err()), stops);
     write(&mut b.mcu, AHB3RSTR, ADF1EN).unwrap();
@@ -181,7 +181,7 @@ fn rcc_clocks_and_resets_the_adf() {
     assert_eq!(b.pad_level("PB3"), Level::Floating);
     write(&mut b.mcu, rcc::AHB3ENR, ahb3enr & !ADF1EN).unwrap();
     let fault = b.mcu.read(ADF1 + reg::CKGCR, Size::Word).unwrap_err();
-    assert_eq!(what(fault), "an ADF with its clock disabled in RCC");
+    assert_eq!(what(fault), "an MDF or ADF with its clock disabled in RCC");
 }
 
 /// The ADF works from HCLK too.

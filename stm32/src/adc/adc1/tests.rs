@@ -474,12 +474,9 @@ fn registers_keep_their_bits_and_refuse_reserved_ones() {
 #[test]
 fn modes_without_a_model_are_refused() {
     let modes = "BULB, SMPTRIG or SWTRIG in ADC1_CFGR2";
-    for (register, value, expected) in [
-        (reg::CFGR1, CFGR1_RESET | 0b10, "the MDF as the reader of ADC1's results (DMNGT)"),
-        (reg::CFGR2, BULB, modes),
-        (reg::CFGR2, SMPTRIG, modes),
-        (reg::CFGR2, SWTRIG, modes),
-    ] {
+    for (register, value, expected) in
+        [(reg::CFGR2, BULB, modes), (reg::CFGR2, SMPTRIG, modes), (reg::CFGR2, SWTRIG, modes)]
+    {
         assert_eq!(bench().refused(register, value), expected);
     }
 }

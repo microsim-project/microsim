@@ -678,6 +678,7 @@ fn the_requests_have_the_numbers_of_the_manual() {
         (78, "tim15_cc1 tim15_upd tim15_trg tim15_com"),
         (82, "tim16_cc1 tim16_upd tim17_cc1 tim17_upd"),
         (87, "aes_in aes_out hash_in"),
+        (92, "mdf1_flt0 mdf1_flt1"),
         (98, "adf1_flt0"),
         (99, "fmac_read fmac_write cordic_read cordic_write saes_in saes_out"),
         (105, "lptim1_ic1 lptim1_ic2 lptim1_ue lptim2_ic1 lptim2_ic2 lptim2_ue"),

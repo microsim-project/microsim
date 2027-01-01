@@ -40,7 +40,7 @@ fn the_direction_bits_make_outputs() {
     b.set(reg::CKGCR, CCK0DIR | CCK1DIR | CCK1EN | CKGDEN).pass(5);
     assert_eq!(b.pad_level("PB3"), Level::Low);
     assert!(frequency(&b, "PC10").is_some());
-    let input = "the clock of an ADF on a pin that is an input (CCKyDIR)";
+    let input = "the clock of an MDF or ADF on a pin that is an input (CCKyDIR)";
     assert_eq!(bench().refused(reg::CKGCR, CCK0EN), input);
     assert_eq!(bench().refused(reg::CKGCR, CCK1EN | CCK0DIR), input);
 }
@@ -119,7 +119,7 @@ fn a_clock_above_the_limit_is_a_finding() {
         let mut mcu = to_160_mhz(chip());
         let ahb3enr = read(&mut mcu, rcc::AHB3ENR);
         write(&mut mcu, rcc::AHB3ENR, ahb3enr | ADF1EN).unwrap();
-        Bench { mcu, parts: 0 }
+        Bench { mcu, parts: 0, base: ADF1 }
     };
     let divided = |by: u32| CCK0DIR | CCK0EN | CKGDEN | (by - 1) << 16;
     let expected = (FindingKind::ClockFrequency, BY.to_owned());
@@ -142,7 +142,7 @@ fn the_processing_clock_is_not_faster_than_hclk() {
     let mut b = bench();
     // HPRE at 2.
     write(&mut b.mcu, rcc::CFGR2, 0b1000).unwrap();
-    let faster = "an ADF with a processing clock faster than HCLK (RM0456 rev 7 table 393)";
+    let faster = "an MDF or ADF with a processing clock faster than HCLK (RM0456 rev 7 table 393)";
     assert_eq!(b.refused(reg::CKGCR, CKGDEN), faster);
     let mut b = bench();
     write(&mut b.mcu, rcc::CFGR2, 0b1000).unwrap();

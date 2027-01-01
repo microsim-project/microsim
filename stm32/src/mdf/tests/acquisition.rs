@@ -156,7 +156,7 @@ fn the_fifo_has_four_samples() {
 fn an_empty_fifo_is_not_read() {
     let addr = ADF1 + reg::DFLTDR;
     let fault = bench().mcu.read(addr, Size::Word).unwrap_err();
-    assert_eq!(what(fault), "a read of ADF_DFLT0DR without a sample");
+    assert_eq!(what(fault), "a read of DFLTxDR without a sample");
 }
 
 /// RM0456 rev 7 section 40.8: a sample has the upper 24 bits of ADF_DFLT0DR,
@@ -169,7 +169,7 @@ fn a_half_word_has_the_upper_bits_of_a_sample() {
     assert_eq!(b.get(reg::DFLTDR), sample << 8);
     assert_eq!(b.mcu.read(ADF1 + reg::DFLTDR + 2, Size::Half).unwrap(), sample >> 8);
     let fault = b.mcu.read(ADF1 + reg::DFLTDR, Size::Half).unwrap_err();
-    assert_eq!(what(fault), "a read of the lower half-word of ADF_DFLT0DR");
+    assert_eq!(what(fault), "a read of the lower half-word of DFLTxDR");
 }
 
 /// RM0456 rev 7 table 403: the flags with their enables.

@@ -345,6 +345,8 @@ pub struct Shared {
     /// The channels of timers that trigger the F4's ADC, by the timer's base
     /// address and the channel's number.
     pub adc_channels: [Option<(u32, usize)>; 2],
+    /// The last result that ADC1 of the U5 gave its MDF.
+    pub adc_data: i16,
     pub rtc: rcc::RtcDomain,
     /// Whether the RTC needs RTCCLK's edges, while its calendar counts:
     /// RCC refuses to change RTCCLK then (see [`rtc`]).
@@ -552,6 +554,7 @@ impl Shared {
             dma: dmamux::Routes::default(),
             exti_ports: [Some('A'); 16],
             exti_triggers: BTreeMap::new(),
+            adc_data: 0,
             adc_channels: [None; 2],
             rtc: rcc::RtcDomain::default(),
             rtc_needs_clock: false,

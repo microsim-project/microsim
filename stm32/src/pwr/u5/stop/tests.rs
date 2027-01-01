@@ -1701,6 +1701,7 @@ mod dma;
 mod i2c;
 mod iwdg;
 mod lpgpio;
+mod mdf;
 mod monitor;
 mod nrst;
 mod octospi;

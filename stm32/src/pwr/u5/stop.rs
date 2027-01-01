@@ -146,7 +146,7 @@ impl BusClock {
 /// Whether a peripheral of `kind` may ask for its clocks in Stop mode. RM0456
 /// rev 7 table 116. An LPTIM refuses the mode itself.
 fn is_autonomous(kind: &str) -> bool {
-    matches!(kind, "usart" | "lpuart" | "spi" | "i2c" | "gpdma" | "lpdma" | "adf")
+    matches!(kind, "usart" | "lpuart" | "spi" | "i2c" | "gpdma" | "lpdma" | "adf" | "mdf")
 }
 
 /// The gates of the chip's peripherals that may ask for their clocks in Stop

@@ -346,8 +346,9 @@
 //!
 //! On the second generation COMP1's output can be TIx, ETR, the source of OCREF
 //! clear and, with BKCMP1E and BK2CMP1E, a break (RM0456 rev 7 tables 534 to
-//! 544). BKCMP1P inverts it before BKP selects, as on the G071. A break with
-//! both its pin and COMP1 as sources is a fault while it is active low or
+//! 544). With BKCMP7E and BK2CMP7E, the MDF breaks TIM1 and TIM8. BKCMP1P
+//! inverts it before BKP selects, as on the G071. A break with more than one of
+//! its pin, COMP1 and the MDF as sources is a fault while it is active low or
 //! filtered, as the manual leaves open how they go together. OC5 is the signal
 //! `<TIMx>_OC5`, which blanks a comparator.
 //!
@@ -743,6 +744,9 @@ pub const BK2INP: u32 = 1 << 9;
 pub const BKCMPE: u32 = 0b11 << 1;
 pub const BKCMP1E: u32 = 1 << 1;
 pub const BKCMP1P: u32 = 1 << 10;
+/// The bits of TIMx_AF1 and TIMx_AF2 that enable a break by a comparator or, on
+/// the STM32U5, by MDF1. Others have fewer of them.
+const BREAK_SOURCES: u32 = 0xFF << 1;
 /// The G0's BKCMP1P and BKCMP2P, and BK2CMP1P and BK2CMP2P.
 pub const BKCMPP: u32 = 0b11 << 10;
 
@@ -1003,6 +1007,9 @@ pub struct Capabilities {
     /// break, and BK2CMP1E and BK2CMP2E in TIMx_AF2 ones of break 2, as far as
     /// the model has them: the comparators' outputs.
     pub break_signals: &'static [&'static str],
+    /// The signals of the MDF that BKCMP7E in TIMx_AF1 makes a source of the
+    /// break, and BK2CMP7E in TIMx_AF2 one of break 2.
+    pub modulator_breaks: Option<[&'static str; 2]>,
     /// Whether it has TIMx_OR1, with OCREF_CLR on the first generation and
     /// HSE32EN on the second.
     pub or1: bool,
@@ -1157,6 +1164,7 @@ pub mod c0 {
         etr_sources: &[(0b0011, ADC_AWD), (0b0100, ADC_AWD), (0b0101, ADC_AWD)],
         break_comparators: 0,
         break_signals: &[],
+        modulator_breaks: None,
         or1: false,
         ti1_rmp: &[],
         remaps: &[],
@@ -1235,6 +1243,7 @@ pub mod c0 {
         etr_sources: &[],
         break_comparators: 0,
         break_signals: &[],
+        modulator_breaks: None,
         or1: false,
         ti1_rmp: &[],
         remaps: &[],
@@ -1295,6 +1304,7 @@ pub mod c0 {
         etr_sources: &[],
         break_comparators: 0,
         break_signals: &[],
+        modulator_breaks: None,
         or1: false,
         ti1_rmp: &[],
         remaps: &[],
@@ -1365,6 +1375,7 @@ pub mod c0 {
         etr_sources: &[],
         break_comparators: 0,
         break_signals: &[],
+        modulator_breaks: None,
         or1: false,
         ti1_rmp: &[],
         remaps: &[],
@@ -1446,6 +1457,7 @@ pub mod g0 {
         ],
         break_comparators: BKCMPE,
         break_signals: &[],
+        modulator_breaks: None,
         or1: true,
         clear_input: COMPARATOR_CLEAR,
         selected_input: None,
@@ -1534,6 +1546,7 @@ pub mod g0 {
         etr_sources: &[],
         break_comparators: 0,
         break_signals: &[],
+        modulator_breaks: None,
         or1: false,
         ti1_rmp: &[],
         remaps: &[],
@@ -1606,6 +1619,7 @@ pub mod g0 {
         etr_sources: &[],
         break_comparators: BKCMPE,
         break_signals: &[],
+        modulator_breaks: None,
         or1: false,
         ti1_rmp: &[],
         remaps: &[],
@@ -1643,6 +1657,7 @@ pub mod g0 {
         af1: Some(BKINE | BKCMPE | BKINP | BKCMPP),
         break_comparators: BKCMPE,
         break_signals: &[],
+        modulator_breaks: None,
         tisel: Tisel::Sources(&[&[
             (0b0001, TiSource::Signal(LSI)),
             (0b0010, TiSource::Signal(LSE)),
@@ -1768,6 +1783,7 @@ pub mod f3 {
         af1: None,
         break_comparators: 0,
         break_signals: &[],
+        modulator_breaks: None,
         tisel: Tisel::Absent,
         misses_matches: false,
         misses_breaks: false,
@@ -2697,6 +2713,14 @@ fn breaks(caps: &Capabilities, name: &str, cx: &mut Context) -> Vec<Break> {
         let sources = sources.into_iter().take(caps.break_inputs);
         breaks.extend(sources.map(|source| Break::new(source, net, None)));
     }
+    let [first, second] = [BreakSource::Comparator, BreakSource::Comparator2];
+    for (source, signal) in
+        [first, second].into_iter().zip(caps.modulator_breaks.unwrap_or([""; 2]))
+    {
+        if !signal.is_empty() {
+            breaks.push(Break::new(source(MODULATOR), cx.signal(signal), None));
+        }
+    }
     breaks
 }
 
@@ -2988,6 +3012,9 @@ impl TriggerOutput {
     }
 }
 
+/// The index of the MDF's signals among the sources that BKCMPxE enable.
+const MODULATOR: usize = 6;
+
 /// Where a break comes from.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BreakSource {
@@ -2995,8 +3022,8 @@ enum BreakSource {
     Bkin2,
     /// The chip's internal sources.
     Internal,
-    /// The one of [`Capabilities::break_signals`] with this index, as a source
-    /// of the break.
+    /// The one of [`Capabilities::break_signals`] with this index, or the MDF's
+    /// for [`MODULATOR`], as a source of the break.
     Comparator(usize),
     /// The same as a source of break 2.
     Comparator2(usize),
@@ -4346,6 +4373,10 @@ impl Regs {
             if source.is_second() { (self.af2, BK2E, BK2P) } else { (self.af1, BKE, BKP) };
         // The bits of the second break are where those of the first are.
         let (input, inverted) = match source {
+            // It has no bit for its polarity.
+            BreakSource::Comparator(MODULATOR) | BreakSource::Comparator2(MODULATOR) => {
+                (BKCMP1E << MODULATOR, 0)
+            }
             BreakSource::Comparator(index) | BreakSource::Comparator2(index) => {
                 (BKCMP1E << index, BKCMP1P << index)
             }
@@ -4453,7 +4484,7 @@ impl Regs {
         if self.caps.break_signals.is_empty() {
             return Ok(());
         }
-        let several = |af: u32| (af & (BKINE | BKCMPE)).count_ones() > 1;
+        let several = |af: u32| (af & (BKINE | BREAK_SOURCES)).count_ones() > 1;
         for (af, enable, polarity, filter) in [(af1, BKE, BKP, BKF), (af2, BK2E, BK2P, BK2F)] {
             if !several(af) || bdtr & enable == 0 {
                 continue;

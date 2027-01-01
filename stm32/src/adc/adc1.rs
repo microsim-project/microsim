@@ -94,8 +94,7 @@
 //! # Not modelled, and a fault
 //!
 //! - calibration factors other than the chip's or the default ones
-//! - BULB and SMPTRIG, whose sampling times the manual leaves open, and the MDF
-//!   as the reader of the results
+//! - BULB and SMPTRIG, whose sampling times the manual leaves open
 //! - TROVS without ROVSE, without a trigger, or with JOVSE or DISCNUM
 //! - a regular trigger with AUTDLY during injected conversions, or before JEOS
 //!   is cleared
@@ -114,7 +113,7 @@ use std::sync::Arc;
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
-use microsim_core::sim::net::{Drive, DriverId, Electrical};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
 use microsim_core::sim::{Time, first};
 use microsim_core::{Finding, PeripheralFault};
 
@@ -128,7 +127,7 @@ use crate::gate::{self, Gate, Hold};
 use crate::limits::{StartUp, Started};
 use crate::rcc::lanes;
 use crate::trigger::{self, Triggers};
-use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared};
+use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, mdf};
 
 /// Offsets of the registers: sections 33.6 and 33.7.
 pub mod reg {
@@ -199,6 +198,7 @@ const POWER: u32 = ADCALLIN | ADVREGEN | DEEPPWD;
 pub const DMNGT: u32 = 0b11;
 pub const DMA_ONE_SHOT: u32 = 0b01;
 pub const DMA_CIRCULAR: u32 = 0b11;
+pub const MDF: u32 = 0b10;
 pub const RES: u32 = 0b11 << 2;
 pub const EXTSEL: u32 = 0x1F << 5;
 pub const EXTEN: u32 = 0b11 << 10;
@@ -508,6 +508,8 @@ struct Wiring {
     regulator: StartUp,
     request: DriverId,
     request_signal: String,
+    /// The signal whose changes tell the MDF of a result.
+    modulator: (NetId, DriverId),
     outs: Outs,
 }
 
@@ -516,12 +518,14 @@ impl Wiring {
         let analog = Analog::new(name, chip, cx)?;
         let request_signal = request_of(name, "");
         let net = cx.signal(&request_signal);
+        let modulator = cx.signal(mdf::ADC_SIGNAL);
         Some(Wiring {
             pins: std::array::from_fn(|channel| input(name, channel, chip, cx)),
             analog,
             regulator: StartUp::of(chip, "tADCVREG_STUP(ADC1)", cx),
             request: cx.sim.driver_add(net, Electrical::PLACEHOLDER),
             request_signal,
+            modulator: (modulator, cx.sim.driver_add(modulator, Electrical::PLACEHOLDER)),
             outs: Outs::new(AWD, cx),
         })
     }
@@ -1097,6 +1101,7 @@ impl Regs {
         let data = result.map(|(data, _)| data);
         let group = self.groups[job.group];
         let is_last = group.position + 1 == self.sequence(job.group).len();
+        let is_for_mdf = job.group == REGULAR && self.cfgr1 & DMNGT == MDF;
         if job.group == REGULAR {
             self.store(data);
         } else {
@@ -1105,6 +1110,9 @@ impl Regs {
             self.isr |= JEOC;
         }
         self.advance(job.group, is_last);
+        if is_for_mdf {
+            self.modulator_give(cx)?;
+        }
         self.proceed(job.done_at, cx)
     }
 
@@ -1326,6 +1334,19 @@ impl Regs {
             let drive = if requesting { Drive::High } else { Drive::Low };
             cx.drive(self.wiring().request, drive);
         }
+    }
+
+    /// Give the MDF the "16 least significant bits of the regular data
+    /// register", which "resets the EOC flag": section 33.4.27.
+    fn modulator_give(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        let Some(data) = self.fifo.pop_front() else { return Ok(()) };
+        self.dr = data;
+        self.isr &= !EOC;
+        cx.shared_mut::<Shared>().adc_data = defined(data, cx) as i16;
+        let (net, driver) = self.wiring().modulator;
+        let is_high = cx.nets.level(net) == Level::High;
+        cx.drive(driver, if is_high { Drive::Low } else { Drive::High });
+        self.taken(REGULAR, cx)
     }
 
     /// Read ADC_DR.
@@ -1622,9 +1643,6 @@ impl Regs {
             return refused(RESERVED);
         }
         self.change_check([self.cfgr1, value], [!CFGR1_INJECTED, !CFGR1_REGULAR])?;
-        if value & DMNGT == 0b10 {
-            return refused("the MDF as the reader of ADC1's results (DMNGT)");
-        }
         if value & DMNGT == 0 {
             self.is_over = false;
         }

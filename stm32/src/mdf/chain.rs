@@ -1,10 +1,14 @@
-//! The digital processing of a filter: RM0456 rev 7 section 40.4.7.
+//! The digital processing of a filter: RM0456 rev 7 sections 39.4.8 and
+//! 40.4.7.
 //!
 //! The samples are whole numbers from the CIC filter to the saturation after
 //! SCALE, as the manual has them. It gives the reshape filter and the
 //! high-pass filter by their frequency responses alone, and these calculate
 //! with fractions, so that a sample from them may differ from the chip's in its
 //! last bits.
+//!
+//! The tables and figures cited are those of the ADF, which the MDF's chapter
+//! repeats.
 
 /// The largest sample of 24 bits.
 pub const MAX: i32 = (1 << 23) - 1;
@@ -21,16 +25,20 @@ fn saturate(value: i64) -> (i32, bool) {
 #[derive(Clone, Debug)]
 pub struct Cic {
     order: usize,
+    /// FastSinc: a Sinc2 whose samples each have the one before the last added.
+    last: Option<[i64; 2]>,
     decimation: u32,
-    /// How many samples it has taken towards the next.
+    /// The samples since the last that it gave, with the one of that.
     pub count: u32,
     integrators: [i64; 5],
     combs: [i64; 5],
 }
 
 impl Cic {
+    /// A filter of `order`, or FastSinc for an order of 0.
     pub fn new(order: usize, decimation: u32) -> Cic {
-        Cic { order, decimation, count: 0, integrators: [0; 5], combs: [0; 5] }
+        let (order, last) = if order == 0 { (2, Some([0; 2])) } else { (order, None) };
+        Cic { order, last, decimation, count: 0, integrators: [0; 5], combs: [0; 5] }
     }
 
     /// Take a sample. What it gives wraps around at 26 bits, its "26-bit CIC
@@ -41,16 +49,47 @@ impl Cic {
             *integrator = integrator.wrapping_add(value);
             value = *integrator;
         }
+        if self.count == self.decimation {
+            self.count = 0;
+        }
         self.count += 1;
         if self.count < self.decimation {
             return None;
         }
-        self.count = 0;
         for comb in &mut self.combs[..self.order] {
             let before = std::mem::replace(comb, value);
             value = value.wrapping_sub(before);
         }
+        if let Some([older, last]) = &mut self.last {
+            let sum = value.wrapping_add(*older);
+            (*older, *last) = (*last, value);
+            value = sum;
+        }
         Some(((value << 38) >> 38) as i32)
+    }
+}
+
+/// The integrator, which gives the sum of some samples for them.
+#[derive(Clone, Debug, Default)]
+pub struct Integrator {
+    sum: i64,
+    /// The samples since the last sum, with those of that.
+    pub count: u32,
+}
+
+/// The shifts of INTDIV: the sum is "divided by 128", 32, 4 or not.
+const DIVISIONS: [u32; 4] = [7, 5, 2, 0];
+
+impl Integrator {
+    /// Take a sample, of `length` for a sum, and give the sum divided as
+    /// `division` has it, rounded down, and whether 24 bits do not hold that.
+    pub fn push(&mut self, sample: i32, length: u32, division: u32) -> Option<(i32, bool)> {
+        if self.count == length {
+            *self = Integrator::default();
+        }
+        self.sum += i64::from(sample);
+        self.count += 1;
+        (self.count == length).then(|| saturate(self.sum >> DIVISIONS[division as usize]))
     }
 }
 

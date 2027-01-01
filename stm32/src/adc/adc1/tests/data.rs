@@ -234,3 +234,32 @@ fn nothing_follows_the_dmas_last_item_in_one_shot_mode() {
     assert_eq!((b.get(reg::ISR) & EOC, b.get(reg::DR), b.get(reg::DR)), (0, 0x400, 0x400));
     assert_eq!(b.get(reg::CR) & ADSTART, ADSTART);
 }
+
+/// RM0456 rev 7 section 33.4.27: with DMNGT at 10 the "16 least significant
+/// bits of the regular data register" go to the MDF, as signed samples, and
+/// "the transfer resets the EOC flag". Filter 1 has them by its DATSRC of 10.
+#[test]
+fn the_mdf_takes_the_results() {
+    const MDF1: u32 = 0x4002_5000;
+    let (one, adcitf1) = (mdf::reg::FILTER, 0b10);
+    let mut b = ready();
+    b.or(0x4602_0C88, 1 << 3).put(MDF1 + mdf::reg::CKGCR, mdf::CKGDEN).us(1);
+    // A Sinc1 that decimates by 4, without the other filters.
+    b.put(MDF1 + one + mdf::reg::DFLTCICR, 3 << 8 | 1 << 4 | adcitf1);
+    b.put(MDF1 + one + mdf::reg::DFLTRSFR, 0x81).put(MDF1 + one + mdf::reg::DFLTCR, 1).us(1);
+    b.four().regular(&[1, 2, 3, 4]).set(reg::OFR[0], 0x3500 | 1 << 27);
+    b.set(reg::CFGR1, CFGR1_RESET | MDF).command(ADSTART);
+    b.cycles(LATENCY + 4 * CONVERSION);
+    assert_eq!(b.get(reg::ISR) & (EOC | EOS | OVR), EOS);
+    b.us(1);
+    let sum = 0x400 - 0x3500 + 0x800 + 0xC00 + 0x1000;
+    let sample = b.mcu.read(MDF1 + one + mdf::reg::DFLTDR, Size::Word).unwrap();
+    assert_eq!(sample as i32 >> 8, sum);
+    // ADC_DR keeps the last, and the ADC does not overrun.
+    assert_eq!(b.get(reg::DR), 0x1000);
+    b.set(reg::ISR, EOS);
+    for _ in 0..3 {
+        b.command(ADSTART).cycles(LATENCY + 4 * CONVERSION);
+    }
+    assert_eq!(b.get(reg::ISR) & OVR, 0);
+}

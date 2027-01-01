@@ -1,5 +1,8 @@
-//! Tests of ADF1 on a whole STM32U545, with a digital microphone that sends
-//! given bits.
+//! Tests of ADF1 and MDF1 on a whole STM32U545, with digital microphones and
+//! other modulators that send given bits.
+//!
+//! The ADF has all that it shares with the MDF tested, and `motor` and
+//! `interleaved` what the MDF has more.
 //!
 //! CCK0 is on PB3, CCK1 on PC10 and SDI0 on PB4, with AF3 (DS14216 rev 5 tables
 //! 28 and 29). The kernel clock is MSIK at 4 MHz where a test does not say
@@ -20,6 +23,8 @@ use crate::stm32u545::Standalone;
 mod acquisition;
 mod clocks;
 mod inputs;
+mod interleaved;
+mod motor;
 mod registers;
 mod samples;
 mod sound;
@@ -55,18 +60,24 @@ const DELAY: Time = Time::from_ns(50);
 
 struct Bench {
     mcu: Standalone,
+    /// The peripheral that the offsets of registers are for.
+    base: u32,
     parts: u32,
 }
 
 /// The chip, with ADF1 clocked by `source` and on its pins.
 fn bench_on(source: u32) -> Bench {
-    let (mut mcu, _) = with_clock(4_000_000);
+    bench_of(with_clock(4_000_000).0, source)
+}
+
+/// The same for the chip `mcu`.
+fn bench_of(mut mcu: Standalone, source: u32) -> Bench {
     write(&mut mcu, rcc::CCIPR3, source).unwrap();
     let ports = read(&mut mcu, rcc::AHB2ENR1);
     write(&mut mcu, rcc::AHB2ENR1, ports | 0b110).unwrap();
     let ahb3enr = read(&mut mcu, rcc::AHB3ENR);
     write(&mut mcu, rcc::AHB3ENR, ahb3enr | ADF1EN).unwrap();
-    let mut b = Bench { mcu, parts: 0 };
+    let mut b = Bench { mcu, base: ADF1, parts: 0 };
     for (port, pin) in [(GPIOB, 3), (GPIOB, 4), (GPIOC, 10)] {
         let (afr, shift) = (port + 0x20 + pin / 8 * 4, pin % 8 * 4);
         let value = b.peek(afr) & !(0xF << shift) | 3 << shift;
@@ -113,7 +124,7 @@ impl Bench {
     }
 
     fn write(&mut self, offset: u32, value: u32) -> Result<(), Fault> {
-        self.mcu.write(ADF1 + offset, Size::Word, value)
+        self.mcu.write(self.base + offset, Size::Word, value)
     }
 
     #[track_caller]
@@ -124,7 +135,7 @@ impl Bench {
 
     #[track_caller]
     fn get(&mut self, offset: u32) -> u32 {
-        self.peek(ADF1 + offset)
+        self.peek(self.base + offset)
     }
 
     /// What the model refuses in writing `value` to a register.
@@ -200,7 +211,12 @@ impl Bench {
     /// for each rising edge, and the other one for each falling one. `bits`
     /// gives both for the n-th period.
     fn microphone(&mut self, cck: &str, bits: impl Fn(u32) -> [bool; 2] + Send + 'static) {
-        let [cck, sdi] = [cck, "PB4"].map(|pad| self.mcu.pad(pad).unwrap());
+        self.sender([cck, "PB4"], bits);
+    }
+
+    /// The same with its clock and its data on the two pads.
+    fn sender(&mut self, pads: [&str; 2], bits: impl Fn(u32) -> [bool; 2] + Send + 'static) {
+        let [cck, sdi] = pads.map(|pad| self.mcu.pad(pad).unwrap());
         let mut part = self.part();
         let driver = part.driver_add(sdi, Electrical::PLACEHOLDER);
         part.spawn(move |cx| async move {

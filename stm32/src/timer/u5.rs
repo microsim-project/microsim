@@ -10,6 +10,7 @@ use crate::adc::adc1;
 use crate::adc::adc4::AWD;
 use crate::comp::COMP1;
 use crate::mco::{HSI_256, HSI16, MSI_4, MSI_1024, MSIK, MSIS};
+use crate::mdf;
 use crate::rtc::WAKE_UP;
 
 /// The DMA requests of the trigger and the commutation event, which are one on
@@ -189,12 +190,16 @@ pub const TIM2_REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "DMAR", offset: 0x3E0, reset: Some(0) },
 ];
 
-/// The bits of TIMx_AF1 and TIMx_AF2 that enable a break by a comparator or
-/// MDF1, and those of them but COMP1's.
-const BREAK_SOURCES: u32 = 0xFF << 1;
+/// The [`BREAK_SOURCES`] but COMP1's.
 const OTHER_BREAKS: u32 = BREAK_SOURCES & !BKCMP1E;
+/// The bit of MDF1, and those that are left on TIM1 and TIM8: tables 541 and
+/// 542.
+const BKCMP7E: u32 = BKCMP1E << 6;
+const OTHER_BREAKS_1: u32 = OTHER_BREAKS & !BKCMP7E;
 const BREAK_SOURCE: &str =
     "a timer break input other than its pin and COMP1 (BKCMP2E to BKCMP8E, BK2CMP2E to BK2CMP8E)";
+const MORE_BREAKS: &str = "a timer break input other than its pin, COMP1 and MDF1 (BKCMP2E to \
+                           BKCMP6E, BKCMP8E, BK2CMP2E to BK2CMP6E, BK2CMP8E)";
 /// The bits of TIMx_AF1 that set the polarity of the comparators.
 const BREAK_POLARITIES: u32 = 0xF << 10;
 
@@ -368,6 +373,7 @@ pub const TIM1: Capabilities = Capabilities {
     system_flag: true,
     break_comparators: 0,
     break_signals: &[COMP1],
+    modulator_breaks: Some([mdf::BREAKS[0], mdf::BREAKS[1]]),
     or1: false,
     // Tables 534 to 537.
     tisel: Tisel::Sources(&[&[(0b0001, TiSource::Signal(COMP1))], &[], &[], &[]]),
@@ -382,8 +388,8 @@ pub const TIM1: Capabilities = Capabilities {
         (reg::SMCR, SMSPS, INDEX_PRELOAD),
         (reg::DIER, 0b101 << 20, INDEX_INTERRUPTS),
         INDEX_INPUT,
-        (reg::AF1, OTHER_BREAKS, BREAK_SOURCE),
-        (reg::AF2, OTHER_BREAKS, BREAK_SOURCE),
+        (reg::AF1, OTHER_BREAKS_1, MORE_BREAKS),
+        (reg::AF2, OTHER_BREAKS_1, MORE_BREAKS),
         (reg::AF2, OCRSEL, CLEAR_SELECTION),
     ],
     without_clock: true,
@@ -400,6 +406,7 @@ pub const TIM8: Capabilities = Capabilities {
         Some("TIM16_CH1"),
         Some("TIM17_CH1"),
     ],
+    modulator_breaks: Some([mdf::BREAKS[2], mdf::BREAKS[3]]),
     ..TIM1
 };
 

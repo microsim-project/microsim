@@ -577,14 +577,14 @@ fn lock_of_the_u545_protects_the_off_states_from_level_2() {
 #[test]
 fn what_tim1_of_the_u545_adds_is_refused_by_name() {
     let dithered = "bits 19:16 of TIMx_CCRx, which a timer uses for dithering alone";
-    let breaks = "a timer break input other than its pin and COMP1 (BKCMP2E to BKCMP8E, \
-                  BK2CMP2E to BK2CMP8E)";
+    let breaks = "a timer break input other than its pin, COMP1 and MDF1 (BKCMP2E to BKCMP6E, \
+                  BKCMP8E, BK2CMP2E to BK2CMP6E, BK2CMP8E)";
     for (offset, value, what) in [
         (0x34, 1 << 16, dithered),
         (0x4C, 1 << 19, dithered),
         (0x54, 1 << 8, "a reserved bit of TIMx_DTR2"),
         (0x58, 1, "a timer's index input (TIMx_ECR)"),
-        (0x60, 1 << 7, breaks),
+        (0x60, 1 << 8, breaks),
         (0x64, 1 << 2, breaks),
         (0x64, 1 << 16, "a source of the timer's OCREF clear other than COMP1 (TIMx_AF2 OCRSEL)"),
         (0x3DC, 0b1000 << 16, "a reserved DBSS value in TIMx_DCR"),

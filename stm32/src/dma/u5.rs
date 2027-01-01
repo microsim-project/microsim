@@ -25,8 +25,9 @@
 //!
 //! A burst at the peripheral waits for the request that REQSEL selects, or for
 //! none with SWREQ. The U(S)ARTs, LPUART1, the SPIs, the I2Cs, the SAI, the
-//! ADF, the timers, LPTIM1 to LPTIM3 and the DAC make requests. An update event
-//! of an LPTIM requests a whole block, with BREQ (sections 17.3.4 and 18.3.4).
+//! MDF, the ADF, the timers, LPTIM1 to LPTIM3 and the DAC make requests. An
+//! update event of an LPTIM requests a whole block, with BREQ (sections 17.3.4
+//! and 18.3.4).
 //!
 //! TRIGSEL selects a trigger that a block, an item, a link transfer or a burst
 //! waits for. It is the pin that EXTI has on one of its first lines, an alarm
@@ -402,6 +403,8 @@ const GPDMA_REQUESTS: Requests = &[
     (87, "AES", "IN"),
     (88, "AES", "OUT"),
     (89, "HASH", "IN"),
+    (92, "MDF1", "FLT0"),
+    (93, "MDF1", "FLT1"),
     (98, "ADF1", "FLT0"),
     (99, "FMAC", "READ"),
     (100, "FMAC", "WRITE"),
