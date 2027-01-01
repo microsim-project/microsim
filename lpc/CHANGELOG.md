@@ -35,7 +35,8 @@ What changes for users of `microsim-lpc`.
   call of another function is a fault that names it.
 - LPC55S69: the protected flash region, with the pages of the CFPA, the CMPA and
   the key store, and the ROM's functions that read and write them. They can be
-  loaded like firmware. Settings there that change how the program starts are
+  loaded like firmware. A start copies a newer scratch page of the CFPA to the
+  older of its other two. Settings there that change how the program starts are
   faults. `Config::uuid` sets the UUID.
 - LPC55S69: SYSCON's software reset and the cause of the last reset, which the
   PMC shows. `Config::revision` builds the chip as silicon revision 0A or 1B, of

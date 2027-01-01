@@ -869,15 +869,44 @@ fn a_command_on_the_end_of_the_flash_is_a_fault() {
     assert_eq!(run(&mut b, ERASE_RANGE), DONE);
 }
 
-/// Table 163, and tables 160 and 161: reserved bits. RST resets the controller.
+/// Table 163: RST resets "the controller and flash". Section 5.7.3: "all
+/// controller registers will be initialized", and after that comes the
+/// initialization. `lpc55-hal` waits for DONE then, "seems immediate".
 #[test]
-fn a_reserved_bit_or_a_reset_by_event_is_a_fault() {
-    for (register, value, what) in [
-        (EVENT, 1, "EVENT"),
-        (EVENT, 1 << 3, "reserved"),
-        (STARTA, 1 << 18, "reserved"),
-        (STOPA, 1 << 18, "reserved"),
-    ] {
+fn rst_of_event_resets_the_registers_and_ends_with_done() {
+    let mut b = Bench::new();
+    page_program(&mut b, PAGE);
+    b.write(INT_SET_ENABLE, 0xF);
+    b.write(DATAW0, 5);
+    b.write(INT_CLR_STATUS, 0xF);
+    b.write(EVENT, 1);
+    let registers = [STARTA, STOPA, DATAW0, INT_ENABLE, INT_STATUS];
+    assert_eq!(registers.map(|register| b.read(register)), [0, 0, 0, 0, DONE]);
+    // The flash is as it was.
+    assert_eq!(b.read(PAGE * 512), 0);
+    assert!(read_fault(&mut b, (PAGE + 1) * 512).contains(ERASED));
+    // It works as before.
+    page_program(&mut b, PAGE + 1);
+    assert_eq!(b.read((PAGE + 1) * 512), 0);
+}
+
+/// Section 5.7.3: a command in progress "is interrupted as well, with no
+/// regards for data integrity".
+#[test]
+fn rst_of_event_during_a_command_is_a_fault() {
+    let mut b = Bench::new();
+    range(&mut b, PAGE * WORDS, PAGE * WORDS);
+    start(&mut b, ERASE_RANGE);
+    b.wait(Time::from_us(500)).unwrap();
+    assert!(b.refusal(EVENT, 1).contains("during a command"));
+}
+
+/// Table 163, and tables 160 and 161: reserved bits.
+#[test]
+fn a_reserved_bit_is_a_fault() {
+    for (register, value, what) in
+        [(EVENT, 1 << 3, "reserved"), (STARTA, 1 << 18, "reserved"), (STOPA, 1 << 18, "reserved")]
+    {
         let fault = Bench::new().refusal(register, value);
         assert!(fault.contains(what), "{fault}");
     }

@@ -24,6 +24,11 @@
 //! CFPA, of which the manual has only the name. A read of an erased page of the
 //! CFPA or CMPA is the error 133, "Blank page cannot be read".
 //!
+//! `ffr_infield_page_write` writes the scratch page of the CFPA, which the next
+//! start makes the active one: see [`crate::pfr`]. It compares the version of
+//! the page with that of the active one, and the error for a page that is not
+//! newer is what the manual has as "CFPA page version is out of date".
+//!
 //! The functions turn FMCCR's prefetch off for each command and then back on,
 //! as the controller needs it off. The manual does not say who does that, but
 //! NXP's SDK turns it on at the start and leaves it on for the calls.
@@ -31,9 +36,9 @@
 //! # What is a fault
 //!
 //! - a call of a function without a model, which the fault names: the start of
-//!   the boot loader, `ffr_deinit`, `ffr_infield_page_write` and the two that
-//!   read the key store, of whose layout the manual says little, and the
-//!   functions of the boot loader's API and of the authentication of images
+//!   the boot loader, `ffr_deinit` and the two that read the key store, of
+//!   whose layout the manual says little, and the functions of the boot
+//!   loader's API and of the authentication of images
 //! - `ffr_cust_factory_page_write` with `seal_part`, which needs a SHA-256
 //! - what the manual leaves open: an erase, a program or a verification of no
 //!   bytes or of the protected flash region, a read that is not of whole words
@@ -48,6 +53,8 @@
 // - the calls that are left open above
 // - what flash_erase and flash_program return for the protected flash region
 //   (without a chip to lose, only by a wrong key)
+// - whether ffr_infield_page_write takes a page with the version of the active
+//   one, and what else of the page it checks
 // - which page ffr_init picks of a ping and a pong page of the same version
 // - what flash_verify_program returns for an erased page, and whether
 //   flash_program checks that its pages are erased
@@ -71,12 +78,11 @@ const UNMODELLED: u32 = 0x0301_F000;
 pub(crate) const PRESET: u32 = 0x1301_0100;
 
 /// Their names, in the order of `rom/rom.h`.
-const NAMES: [&str; 17] = [
+const NAMES: [&str; 16] = [
     "the boot ROM's runBootloader",
     "the boot ROM's ffr_deinit",
     "the boot ROM's ffr_keystore_get_ac",
     "the boot ROM's ffr_keystore_get_kc",
-    "the boot ROM's ffr_infield_page_write",
     "the boot ROM's iap_api_init",
     "the boot ROM's iap_api_deinit",
     "the boot ROM's iap_api_execute",

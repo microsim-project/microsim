@@ -9,7 +9,7 @@ use microsim_core::sim::Time;
 use microsim_loader::Segment;
 use microsim_lpc::lpc55s69::Config;
 
-use crate::bench::{Bench, config};
+use crate::bench::{Bench, PMC, SYSCON, config};
 
 /// The tree of the ROM's functions, by `fsl_iap.c`. The example of section
 /// 9.3.2.1 has the flash driver as its fourth word, where `fsl_iap.c` has the
@@ -32,6 +32,7 @@ const FACTORY_PAGE_WRITE: u32 = 12;
 const GET_UUID: u32 = 13;
 const GET_CUSTOMER_DATA: u32 = 14;
 const KEYSTORE_WRITE: u32 = 15;
+const INFIELD_PAGE_WRITE: u32 = 18;
 const GET_INFIELD_DATA: u32 = 19;
 
 /// `FLASH_Read` of `fsl_iap.c`, which is not in the tree.
@@ -46,6 +47,7 @@ const UNKNOWN_PROPERTY: u32 = 106;
 const ERASE_KEY_ERROR: u32 = 107;
 const ECC_ERROR: u32 = 116;
 const COMPARE_ERROR: u32 = 117;
+const OUT_OF_DATE_PAGE: u32 = 132;
 const BLANK_PAGE: u32 = 133;
 const SEALED: u32 = 137;
 
@@ -303,7 +305,6 @@ fn a_function_without_a_model_is_a_fault_that_names_it() {
         (FFR_INIT + 1, "ffr_deinit"),
         (FFR_INIT + 6, "ffr_keystore_get_ac"),
         (FFR_INIT + 7, "ffr_keystore_get_kc"),
-        (FFR_INIT + 8, "ffr_infield_page_write"),
     ];
     for (function, name) in names {
         let mut b = bench();
@@ -385,6 +386,50 @@ fn the_newer_page_of_the_cfpa_is_the_one_that_is_read() {
         let fault = b.call_fault(address, &[CONFIG, TO, 0, 16]);
         assert!(fault.contains("without a page chosen by ffr_init"), "{fault}");
     }
+}
+
+/// Section 9.3.3.9 writes the page, and by section 10.2.2 that is the scratch
+/// page, which "On subsequent boot" the ROM makes the active one. Table 260:
+/// "CFPA page version is out of date".
+#[test]
+fn a_new_page_of_the_cfpa_is_active_after_the_next_start() {
+    let mut b = bench();
+    b.pattern_set(FROM, 512);
+    // What a digest and the counters of the other page leave open.
+    b.0.load(&[Segment { addr: FROM + 0x1C, data: vec![0; 20] }]).unwrap();
+    b.0.load(&[Segment { addr: FROM + 0x1E0, data: vec![0; 32] }]).unwrap();
+    b.write(FROM + 4, 0);
+    assert_eq!(b.call(INFIELD_PAGE_WRITE, &[CONFIG, FROM, 512]), OUT_OF_DATE_PAGE);
+    assert_eq!(b.read(CFPA + 8), 0);
+    b.write(FROM + 4, 1);
+    let start = b.0.now();
+    assert_eq!(b.call(INFIELD_PAGE_WRITE, &[CONFIG, FROM, 512]), SUCCESS);
+    // An erase and a program of a page (LPC55S6x rev 2.5 table 26).
+    assert!(b.0.now() - start > Time::from_us(3090));
+    let expected = [0, 4, 0x100, 0x1DC].map(|offset| b.read(FROM + offset));
+    let page =
+        |b: &mut Bench, n: u32| [0, 4, 0x100, 0x1DC].map(|offset| b.read(CFPA + 512 * n + offset));
+    assert_eq!((page(&mut b, 0), page(&mut b, 1), page(&mut b, 2)), (expected, [0; 4], [0; 4]));
+    b.write(PMC + 0x8, 1 << 3);
+    b.write(SYSCON + 0x160, 0x5A00_0001);
+    b.wait(Time::from_ms(4)).unwrap();
+    assert_eq!((page(&mut b, 1), page(&mut b, 2)), (expected, [0; 4]));
+    assert_eq!(b.call(FFR_INIT, &[CONFIG]), SUCCESS);
+    assert_eq!((b.read(CONFIG + 32), b.read(CONFIG + 36)), (1, 1));
+    // The same page again is not newer.
+    assert_eq!(b.call(INFIELD_PAGE_WRITE, &[CONFIG, FROM, 512]), OUT_OF_DATE_PAGE);
+}
+
+/// Table 269: "The length must equal the page size", and `fsl_iap_ffr.h`: "An
+/// invalid argument is provided".
+#[test]
+fn a_page_of_the_cfpa_has_the_size_of_a_page() {
+    let mut b = bench();
+    b.write(FROM + 4, 1);
+    for arguments in [[CONFIG, FROM, 256], [CONFIG, 0, 512], [0, FROM, 512], [CONFIG, FROM, 1024]] {
+        assert_eq!(b.call(INFIELD_PAGE_WRITE, &arguments), INVALID_ARGUMENT);
+    }
+    assert_eq!(b.read(CFPA + 4), 0);
 }
 
 /// Sections 9.3.3.3, 9.3.3.5 and 9.3.3.6.

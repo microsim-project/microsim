@@ -16,12 +16,22 @@
 //! is not. The chip here has none of the trims that `POWER_SetVoltageForFreq`
 //! reads.
 //!
+//! # Updates of the CFPA
+//!
+//! If the scratch page has a higher version than the ping and the pong page,
+//! the boot ROM erases the older of these and copies the scratch page there
+//! (section 10.2.2), which [`crate::boot`] does before the program starts. Of
+//! two pages with the same version it takes the ping page, as `FFR_Init` of
+//! NXP's SDK then has the pong page as the active one. The manual does not say
+//! what makes a scratch page "valid", or what the ROM does with one that is
+//! not.
+//!
 //! # What is a fault
 //!
 //! - the start of a chip whose pages have [`SETTINGS`] that change it, such as
 //!   secure boot or another boot speed, or are erased
-//! - the start after a program has put a new version into the scratch page,
-//!   which the boot ROM copies to the ping or pong page
+//! - an update of the CFPA with a digest, with a counter that goes down, or
+//!   with another VENDOR_USAGE, whose counter the ROM has wrong (erratum ROM.8)
 //! - an erase or a program of a page that a digest seals. The digest of the
 //!   CMPA seals all pages but the scratch page, as in "Tier 2 development" of
 //!   table 274, and that of a ping or pong page itself. Table 274 has the pages
@@ -34,6 +44,9 @@
 //! in-system programming have no effect.
 // TODO: measure on hardware, without a write to the region:
 // - what the pages of a new chip hold
+// TODO: measure on a chip that may be lost:
+// - what the ROM checks of a scratch page, and which page it erases of two with
+//   the same version
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
@@ -42,9 +55,14 @@ use crate::flash::PAGE;
 use crate::{SECURE, security};
 
 /// The pages, by their offsets.
-const SCRATCH: u32 = 0;
+pub(crate) const SCRATCH: u32 = 0;
 const PING: u32 = PAGE;
 const PONG: u32 = 2 * PAGE;
+/// The words of a page of the CFPA: its version, the monotonic counters of the
+/// firmware's versions and of the revoked image keys, and VENDOR_USAGE.
+const VERSION: u32 = 0x04;
+const COUNTERS: [u32; 3] = [0x08, 0x0C, 0x10];
+const VENDOR_USAGE: u32 = 0x1C;
 const CMPA: u32 = 3 * PAGE;
 
 /// Where the digest of a page is, of 8 words.
@@ -77,9 +95,9 @@ const IN_PROGRESS: &str = "a start with CMPA_PROG_IN_PROGRESS of the CFPA set";
 /// The words of figure 13 that matter to the start of a program. First the
 /// versions of the scratch, ping and pong pages.
 pub(crate) const SETTINGS: [Setting; 24] = [
-    setting(SCRATCH + 0x04, 0, ""),
-    setting(PING + 0x04, 0, ""),
-    setting(PONG + 0x04, 0, ""),
+    setting(SCRATCH + VERSION, 0, ""),
+    setting(PING + VERSION, 0, ""),
+    setting(PONG + VERSION, 0, ""),
     setting(PING + 0x28, !0, FA_MODE),
     setting(PONG + 0x28, !0, FA_MODE),
     setting(PING + 0x2C, !0, IN_PROGRESS),
@@ -120,9 +138,38 @@ pub(crate) fn check(words: [Option<u32>; SETTINGS.len()]) -> Result<(), Peripher
             Some(_) => {}
         }
     }
-    let [scratch, ping, pong, ..] = words;
-    if scratch > ping.max(pong) {
-        return unmodelled("the update of the CFPA from its scratch page");
+    Ok(())
+}
+
+/// An update of the CFPA from its scratch page.
+pub(crate) struct Update {
+    /// The page that is active so far, and the older one, which takes the
+    /// contents of the scratch page.
+    pub active: u32,
+    pub target: u32,
+}
+
+/// The update that the versions of the pages ask for, which are in the words of
+/// [`SETTINGS`].
+pub(crate) fn update(words: [Option<u32>; SETTINGS.len()]) -> Option<Update> {
+    let [Some(scratch), Some(ping), Some(pong), ..] = words else { return None };
+    let (active, target) = if ping > pong { (PING, PONG) } else { (PONG, PING) };
+    (scratch > ping.max(pong)).then_some(Update { active, target })
+}
+
+/// Check that the ROM takes the scratch page with these words after the active
+/// page with those.
+pub(crate) fn update_check(scratch: &[u32], active: &[u32]) -> Result<(), PeripheralFault> {
+    let word = |offset: u32| offset as usize / 4;
+    let unmodelled = |what| Err(PeripheralFault::Unmodelled { what });
+    if scratch[word(DIGEST)..].iter().any(|&word| word != 0) {
+        return unmodelled("an update of the CFPA with a page that has a digest");
+    }
+    if COUNTERS.iter().any(|&counter| scratch[word(counter)] < active[word(counter)]) {
+        return unmodelled("an update of the CFPA that has one of its counters go down");
+    }
+    if scratch[word(VENDOR_USAGE)] != active[word(VENDOR_USAGE)] {
+        return unmodelled("an update of VENDOR_USAGE of the CFPA (erratum ROM.8)");
     }
     Ok(())
 }

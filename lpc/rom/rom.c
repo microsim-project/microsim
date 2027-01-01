@@ -54,6 +54,7 @@ enum {
     ERASE_KEY_ERROR = 107,
     ECC_ERROR = 116,
     COMPARE_ERROR = 117,
+    OUT_OF_DATE_PAGE = 132,
     BLANK_PAGE = 133,
     SEALED_REGION = 137,
 };
@@ -377,6 +378,25 @@ static status_t ffr_get_customer_infield_data(config_t *config, uint8_t *data, u
     return ffr_page_read(CFPA + config->cfpa_page_offset * PAGE, data, offset, length);
 }
 
+/* "The length must equal the page size" (table 269). "Application code uses API
+ * to update the scratch page" (section 10.2.2), and the next start takes it if it
+ * has a higher version. */
+static status_t ffr_infield_page_write(config_t *config, const uint8_t *data, uint32_t length) {
+    if (data == NULL || length != PAGE) {
+        return INVALID_ARGUMENT;
+    }
+    config_t active;
+    status_t status = config == NULL ? INVALID_ARGUMENT : ffr_init(&active);
+    if (status != SUCCESS) {
+        return status;
+    }
+    if (word_load(data + VERSION) <= active.cfpa_page_version) {
+        return OUT_OF_DATE_PAGE;
+    }
+    status = pages_command(ERASE_RANGE, CFPA, PAGE);
+    return status == SUCCESS ? pages_program(CFPA, data, PAGE) : status;
+}
+
 /* Whether "the SHA256 value in the page has non-zero value" (`fsl_iap_ffr.h`). An
  * erased page has none. */
 static int cmpa_is_sealed(void) {
@@ -434,7 +454,7 @@ __attribute__((section(".driver_ffr"), used)) static const void *const driver_ff
     ffr_keystore_write,
     FFR_KEYSTORE_GET_AC,
     FFR_KEYSTORE_GET_KC,
-    FFR_INFIELD_PAGE_WRITE,
+    ffr_infield_page_write,
     ffr_get_customer_infield_data,
 };
 __attribute__((section(".rodata.kb"))) static const void *const kb[] = {

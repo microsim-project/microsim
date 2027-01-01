@@ -1,6 +1,7 @@
 //! The protected flash region, against the user manual, UM11126 rev 2.8
 //! chapter 10 and figure 13.
 
+use microsim_asm::thumb_asm;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::Time;
 use microsim_loader::Segment;
@@ -87,19 +88,115 @@ fn a_setting_that_does_not_change_the_start_has_no_effect() {
     assert_eq!(start_fault(&words), None);
 }
 
-/// Section 10.2.2: "On subsequent boot, ROM checks if the scratch page is valid
-/// and has higher version", and copies it.
-#[test]
-fn a_start_with_a_new_version_in_the_scratch_page_is_a_fault() {
-    let versions = |scratch, ping, pong| {
-        start_fault(&[(SCRATCH + 4, scratch), (PING + 4, ping), (PONG + 4, pong)])
-    };
-    assert_eq!(versions(2, 2, 1), None);
-    assert_eq!(versions(2, 1, 2), None);
-    for (ping, pong) in [(2, 1), (1, 2), (2, 2)] {
-        let fault = versions(3, ping, pong).unwrap();
-        assert!(fault.contains("the update of the CFPA from its scratch page"), "{fault}");
+/// A chip whose program counts in its RAM from the start on.
+fn counting() -> Bench {
+    Bench::running(thumb_asm!(
+        cpu = "cortex-m33",
+        base = "0x0",
+        "
+            .word 0x20010000, main
+            .fill 0x38, 1, 0
+            .thumb_func
+        main:
+            ldr r0, =0x20000000
+            movs r1, #0
+        again:
+            adds r1, #1
+            str r1, [r0]
+            b again
+        "
+    ))
+}
+
+/// Have a page of the CFPA start with these words, and end with a mark, which
+/// is its version too.
+fn page_load(b: &mut Bench, page: u32, words: &[u32]) {
+    for (addr, &word) in (page..).step_by(4).zip(words) {
+        load(b, addr, word);
     }
+    load(b, page + 0x1DC, words[1]);
+}
+
+/// Section 10.2.2: "On subsequent boot, ROM checks if the scratch page is valid
+/// and has higher version. ROM erases the oldest of the two protected pages
+/// (ping pong pages). Copies the scratch page contents to the erased area." Of
+/// two with the same version it is the ping page here, which the manual leaves
+/// open.
+#[test]
+fn a_start_copies_a_newer_scratch_page_to_the_older_page() {
+    for (scratch, ping, pong, after) in [
+        (3, 2, 1, (2, 3)),
+        (3, 1, 2, (3, 2)),
+        (1, 0, 0, (1, 0)),
+        (2, 2, 1, (2, 1)),
+        (2, 1, 3, (1, 3)),
+    ] {
+        let mut b = Bench::new();
+        for (page, version) in [(SCRATCH, scratch), (PING, ping), (PONG, pong)] {
+            page_load(&mut b, page, &[0, version, 0, 0]);
+        }
+        b.wait(Time::from_ms(4)).unwrap();
+        for offset in [4, 0x1DC] {
+            let versions = [SCRATCH, PING, PONG].map(|page| b.read(page + offset));
+            assert_eq!(versions, [scratch, after.0, after.1], "{offset:#x}");
+        }
+    }
+}
+
+/// The program waits for the 2 ms of the erase and the 1.09 ms of the program
+/// (LPC55S6x rev 2.5 table 26), and finds the flash controller as after a
+/// reset.
+#[test]
+fn a_program_starts_after_the_update_of_the_cfpa() {
+    let mut b = counting();
+    b.wait(Time::from_ms(3)).unwrap();
+    let count = b.read(0x2000_0000);
+    page_load(&mut b, SCRATCH, &[0, 1]);
+    b.write(PMC + 0x8, 1 << 3);
+    b.write(SYSCON + 0x160, 0x5A00_0001);
+    let start = b.0.now();
+    b.0.advance_to(start + Time::from_us(3090)).unwrap();
+    assert!(b.read(0x2000_0000) >= count);
+    b.0.advance_to(start + Time::from_us(3200)).unwrap();
+    assert!((1..count / 2).contains(&b.read(0x2000_0000)));
+    // STARTA, STOPA and INT_STATUS.
+    assert_eq!([0x10, 0x14, 0xFE0].map(|register| b.read(0x4003_4000 + register)), [0, 0, 4]);
+    assert_eq!(b.read(PING + 4), 1);
+    // It is not copied again.
+    b.write(PMC + 0x8, 1 << 3);
+    b.write(SYSCON + 0x160, 0x5A00_0001);
+    b.wait(Time::from_us(1000)).unwrap();
+    assert!(b.read(0x2000_0000) > count / 4);
+}
+
+/// Section 10.2.2: the version of a counter "must be higher (increment only) or
+/// equal". The manual does not say what the ROM does with a page that is not
+/// valid. ES_LPC55S6x rev 2.9 section 3.27, ROM.8: the counter of VENDOR_USAGE
+/// is not checked as it should be.
+#[test]
+fn an_update_of_the_cfpa_that_may_not_be_valid_is_a_fault() {
+    let fault = |offset: u32, active, value| {
+        start_fault(&[(SCRATCH + 4, 1), (PONG + offset, active), (SCRATCH + offset, value)])
+    };
+    for counter in [0x08, 0x0C, 0x10] {
+        let fault = fault(counter, 3, 1).unwrap();
+        assert!(fault.contains("counters go down"), "{fault}");
+    }
+    assert!(fault(0x1C, 0, 1).unwrap().contains("VENDOR_USAGE"));
+    assert!(fault(0x1FC, 0, 1).unwrap().contains("a digest"));
+    for (counter, value) in [(0x08, 3), (0x0C, 4), (0x10, 7)] {
+        assert_eq!(fault(counter, 3, value), None);
+    }
+}
+
+/// The settings of the page that was copied count.
+#[test]
+fn a_setting_of_a_new_page_changes_the_start() {
+    let mut b = Bench::new();
+    load(&mut b, SCRATCH + 4, 1);
+    load(&mut b, SCRATCH + 0x28, 0xC33C_A55A);
+    let fault = b.wait(Time::from_ms(4)).unwrap_err().to_string();
+    assert!(fault.contains("ENABLE_FA_MODE"), "{fault}");
 }
 
 /// The settings count at each start, not only at the first. The manual does not

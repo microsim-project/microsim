@@ -21,6 +21,10 @@
 //! written is a fault. The exception is CMD_SET_READ_MODE, after which NXP's
 //! SDK writes back what it reads.
 //!
+//! The reset by EVENT takes no time here, and sets DONE as that of the chip
+//! does. Table 166 has DONE as 0 after reset, but firmware that runs on the
+//! chip waits for it after this one: the HAL of the Solo 2, `lpc55-hal`.
+//!
 //! # Erased pages
 //!
 //! An erased page has an uncorrectable ECC error in each of its words. A bus
@@ -41,7 +45,7 @@
 //!
 //! # What has no model, and faults
 //!
-//! - CMD_INIT and CMD_POWERDOWN, and the reset by EVENT
+//! - CMD_INIT and CMD_POWERDOWN, and the reset by EVENT during a command
 //! - CMD_CHECKSUM, as the manual does not have its algorithm
 //! - commands on NXP's part of the protected flash region and on the pages from
 //!   0x9D800 to 0x9DDFF
@@ -92,17 +96,17 @@ use crate::clocks::RESERVED;
 use crate::prince::{Cipher, Coding};
 use crate::{SECURE, Shared, pfr, security};
 
-const CMD: u32 = 0x00;
-const EVENT: u32 = 0x04;
-const STARTA: u32 = 0x10;
-const STOPA: u32 = 0x14;
-const DATAW0: u32 = 0x80;
+pub(crate) const CMD: u32 = 0x00;
+pub(crate) const EVENT: u32 = 0x04;
+pub(crate) const STARTA: u32 = 0x10;
+pub(crate) const STOPA: u32 = 0x14;
+pub(crate) const DATAW0: u32 = 0x80;
 const DATAW3: u32 = 0x8C;
 const INT_CLR_ENABLE: u32 = 0xFD8;
 const INT_SET_ENABLE: u32 = 0xFDC;
-const INT_STATUS: u32 = 0xFE0;
+pub(crate) const INT_STATUS: u32 = 0xFE0;
 const INT_ENABLE: u32 = 0xFE4;
-const INT_CLR_STATUS: u32 = 0xFE8;
+pub(crate) const INT_CLR_STATUS: u32 = 0xFE8;
 const INT_SET_STATUS: u32 = 0xFEC;
 const MODULE_ID: u32 = 0xFFC;
 
@@ -121,7 +125,7 @@ const PROGRAM_TIME: Time = Time::from_us(1090);
 const MAX_HZ: u64 = 100_000_000;
 
 /// RST, WAKEUP and ABORT of EVENT (table 163).
-const RST: u32 = 1;
+pub(crate) const RST: u32 = 1;
 const EVENTS: u32 = 0x7;
 const ABORT: u32 = 1 << 2;
 
@@ -163,10 +167,10 @@ const HIDDEN: PeripheralFault = PeripheralFault::Unmodelled {
 pub(crate) const CODING: u32 = 0;
 
 /// FAIL, ERR, DONE and ECC_ERR of the interrupt registers (table 166).
-const INTERRUPTS: u32 = 0xF;
+pub(crate) const INTERRUPTS: u32 = 0xF;
 const FAIL: u32 = 1 << 0;
 const ERR: u32 = 1 << 1;
-const DONE: u32 = 1 << 2;
+pub(crate) const DONE: u32 = 1 << 2;
 const ECC_ERR: u32 = 1 << 3;
 /// Firmware can clear a fifth flag, which is not there: section 5.7.4 has
 /// "INT_CLR_ENABLE = 0x1f; //clear all interrupt enables", and the SDK the same
@@ -196,6 +200,11 @@ pub(crate) const REGISTERS: &[Modelled] = &[
     Modelled { name: "MODULE_ID", offset: MODULE_ID, reset: Some(ID) },
 ];
 
+/// Those of the commands that the boot ROM needs (table 171).
+pub(crate) const CMD_ERASE_RANGE: u32 = 4;
+pub(crate) const CMD_WRITE: u32 = 8;
+pub(crate) const CMD_PROGRAM: u32 = 12;
+
 /// The commands with a model (table 171).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Command {
@@ -215,12 +224,12 @@ impl Command {
         Ok(match code {
             2 => Command::SetReadMode,
             3 => Command::ReadSingleWord,
-            4 => Command::EraseRange,
+            CMD_ERASE_RANGE => Command::EraseRange,
             5 => Command::BlankCheck,
             6 => Command::MarginCheck,
-            8 => Command::Write,
+            CMD_WRITE => Command::Write,
             10 => Command::WriteProgram,
-            12 => Command::Program,
+            CMD_PROGRAM => Command::Program,
             13 => Command::ReportEcc,
             0 => return Err(Refused::Unmodelled("CMD_INIT of the flash controller")),
             1 => return Err(Refused::Unmodelled("CMD_POWERDOWN of the flash controller")),
@@ -354,6 +363,17 @@ impl Flash {
     /// Update the interrupt.
     fn request(&mut self, cx: &BusCx) {
         self.requests.set(cx.cycle, (self.status & self.enabled != 0).into());
+    }
+
+    /// Leave reset, with the registers as they are after it.
+    fn initialize(&mut self) {
+        *self = Flash {
+            damaged: std::mem::take(&mut self.damaged),
+            encrypted: std::mem::take(&mut self.encrypted),
+            hidden: std::mem::take(&mut self.hidden),
+            is_recoded: true,
+            ..Flash::new(self.irq, self.memories)
+        };
     }
 
     /// The word at `address` has an ECC error.
@@ -542,7 +562,11 @@ impl Block for Flash {
                 self.command = Some(command);
             }
             EVENT if bits(EVENTS)? & RST != 0 => {
-                return Err(Refused::Unmodelled("a reset of the flash controller by EVENT"));
+                if self.command.is_some() {
+                    let what = "a reset of the flash controller by EVENT during a command";
+                    return Err(Refused::Unmodelled(what));
+                }
+                self.initialize();
             }
             // Only an erase and a program can be aborted. Nothing is asleep
             // that WAKEUP could wake.
@@ -573,13 +597,7 @@ impl Block for Flash {
     }
 
     fn reset(&mut self, _: Reset, _: &mut BusCx) {
-        *self = Flash {
-            damaged: std::mem::take(&mut self.damaged),
-            encrypted: std::mem::take(&mut self.encrypted),
-            hidden: std::mem::take(&mut self.hidden),
-            is_recoded: true,
-            ..Flash::new(self.irq, self.memories)
-        };
+        self.initialize();
     }
 
     /// PRINCE or its keys changed.

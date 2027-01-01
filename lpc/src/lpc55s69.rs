@@ -561,7 +561,8 @@ impl Config {
     fn boot(&self) -> Result<Async<Boot>, String> {
         let (flash, _) = memory(self.device, "flash")?;
         let (pfr, _) = memory(self.device, "pfr")?;
-        Ok(boot::new([flash, pfr, self.base("PUF")?], self.trust_zone, self.preset_table()))
+        let blocks = [flash, pfr, self.base("PUF")?, self.base("FLASH")?];
+        Ok(boot::new(blocks, self.trust_zone, self.preset_table()))
     }
 
     /// The comparator, whose interrupt the PMC has.

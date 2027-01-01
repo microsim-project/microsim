@@ -21,6 +21,9 @@
 //! waits for a CRC, a cycle for each 1 kB, and for the code that applies a
 //! preset.
 //!
+//! A new version of the CFPA in its scratch page is copied before all that, for
+//! which CPU0 waits as long as the flash takes (section 10.2.2).
+//!
 //! If the protected flash region has a key store, the ROM starts the PUF with
 //! its activation code (section 7.2.6.2), and the program finds the PUF
 //! started. Here that takes the program no time. The key codes of the store are
@@ -52,6 +55,7 @@ use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Signal, Size};
 
+use crate::flash::{self, PAGE};
 use crate::puf::ACTIVATION_WORDS;
 use crate::{SECURE, Shared, pfr, security};
 
@@ -73,6 +77,17 @@ const KIND: u32 = 0xFF;
 const PLAIN: u32 = 0;
 const SIGNED: u32 = 4;
 const CRC: u32 = 5;
+
+/// The bytes of a word of the flash controller's addresses, and how many cycles
+/// pass between looks at whether a command of it is done.
+const FLASH_WORD: u32 = 16;
+const POLL: u64 = 10;
+
+const UPDATE_FAILED: PeripheralFault =
+    PeripheralFault::Undefined { what: "an update of the CFPA that fails" };
+
+/// The words of [`pfr::SETTINGS`].
+type Settings = [Option<u32>; pfr::SETTINGS.len()];
 
 /// CPU0's number among the chip's cores.
 const CPU0: usize = 0;
@@ -127,8 +142,9 @@ pub(crate) struct Boot {
     trust_zone: bool,
     /// The vector table of the code that applies a preset, if the chip has it.
     preset: Option<u32>,
-    /// Where the PUF is.
+    /// Where the PUF and the flash controller are.
     puf: u32,
+    controller: u32,
 }
 
 impl MemoryMapped for Boot {
@@ -145,13 +161,13 @@ impl Registers for Boot {}
 
 /// The boot of a chip whose flash is at `flash` and its protected flash region
 /// at `pfr`, and which applies a preset by the program with its vector table at
-/// `preset`. Its PUF is at `puf`.
+/// `preset`. Its PUF is at `puf` and its flash controller at `controller`.
 pub(crate) fn new(
-    [flash, pfr, puf]: [u32; 3],
+    [flash, pfr, puf, controller]: [u32; 4],
     trust_zone: bool,
     preset: Option<u32>,
 ) -> Async<Boot> {
-    Async::new(Boot { flash, pfr, trust_zone, preset, puf }, run)
+    Async::new(Boot { flash, pfr, trust_zone, preset, puf, controller }, run)
 }
 
 async fn run(cx: Cx<Boot>) {
@@ -164,47 +180,118 @@ async fn run(cx: Cx<Boot>) {
 async fn start(cx: &Cx<Boot>) -> Result<(), PeripheralFault> {
     let boot = cx.regs(|boot| boot.clone());
     let is_reset = cx.running_since().is_none();
-    let kind = boot.image_check(cx).await?;
+    let mut settings = boot.settings_read(cx).await;
+    let update = pfr::update(settings);
+    if let Some(update) = &update {
+        cx.access(|_, bus| bus.core_reset(CPU0, true));
+        boot.cfpa_update(cx, update).await?;
+        settings = boot.settings_read(cx).await;
+    }
+    let kind = boot.image_check(cx, settings).await?;
     boot.puf_start(cx).await;
-    if kind & KIND != CRC {
-        if is_reset {
-            cx.clocks(1).await;
-            cx.access(|_, bus| bus.reset_release());
-        }
-        return Ok(());
-    }
-    // It waits for the CRC and the preset.
-    cx.access(|_, bus| bus.core_reset(CPU0, true));
-    let length = boot.crc_check(cx).await?;
+    let has_crc = kind & KIND == CRC;
     let mut preset = None;
-    if kind & TZM_PRESET != 0 {
-        preset = Some(boot.preset_read(cx, length).await?);
+    if has_crc {
+        // It waits for the CRC and the preset.
+        cx.access(|_, bus| bus.core_reset(CPU0, true));
+        let length = boot.crc_check(cx).await?;
+        if kind & TZM_PRESET != 0 {
+            preset = Some(boot.preset_read(cx, length).await?);
+        }
     }
-    cx.clocks(1).await;
+    let is_held = has_crc || update.is_some();
+    if is_reset || is_held {
+        cx.clocks(1).await;
+    }
     cx.access(|_, bus| {
         if is_reset {
             bus.reset_release();
         }
         match preset {
             Some(table) => bus.core_release_with(CPU0, table),
-            None => bus.core_reset(CPU0, false),
+            None if is_held => bus.core_reset(CPU0, false),
+            None => {}
         }
     });
     Ok(())
 }
 
 impl Boot {
+    /// The words of [`pfr::SETTINGS`], which are `None` in an erased page.
+    async fn settings_read(&self, cx: &Cx<Boot>) -> Settings {
+        let mut settings = [None; pfr::SETTINGS.len()];
+        for (word, setting) in settings.iter_mut().zip(pfr::SETTINGS) {
+            *word = cx.bus_read(self.pfr + setting.offset, Size::Word).await.ok();
+        }
+        settings
+    }
+
+    /// Copy the scratch page of the CFPA to the page that `update` says.
+    async fn cfpa_update(
+        &self,
+        cx: &Cx<Boot>,
+        update: &pfr::Update,
+    ) -> Result<(), PeripheralFault> {
+        let scratch = self.page_read(cx, pfr::SCRATCH).await?;
+        pfr::update_check(&scratch, &self.page_read(cx, update.active).await?)?;
+        let target = (self.pfr + update.target) / FLASH_WORD;
+        self.controller_write(cx, flash::STARTA, target).await?;
+        self.controller_write(cx, flash::STOPA, target).await?;
+        self.flash_command(cx, flash::CMD_ERASE_RANGE).await?;
+        for (address, words) in (target..).zip(scratch.chunks(4)) {
+            self.controller_write(cx, flash::STARTA, address).await?;
+            for (register, &word) in (flash::DATAW0..).step_by(4).zip(words) {
+                self.controller_write(cx, register, word).await?;
+            }
+            self.flash_command(cx, flash::CMD_WRITE).await?;
+        }
+        self.flash_command(cx, flash::CMD_PROGRAM).await?;
+        // The program finds the controller as after a reset.
+        self.controller_write(cx, flash::EVENT, flash::RST).await
+    }
+
+    /// The words of the page at `page` in the protected flash region.
+    async fn page_read(&self, cx: &Cx<Boot>, page: u32) -> Result<Vec<u32>, PeripheralFault> {
+        let mut words = vec![0; PAGE as usize / 4];
+        for (word, addr) in words.iter_mut().zip((self.pfr + page..).step_by(4)) {
+            let read = cx.bus_read(addr, Size::Word).await;
+            *word = read.map_err(|_| UPDATE_FAILED)?;
+        }
+        Ok(words)
+    }
+
+    /// Have the flash controller do `command`, and wait for it.
+    async fn flash_command(&self, cx: &Cx<Boot>, command: u32) -> Result<(), PeripheralFault> {
+        self.controller_write(cx, flash::INT_CLR_STATUS, flash::INTERRUPTS).await?;
+        self.controller_write(cx, flash::CMD, command).await?;
+        loop {
+            cx.clocks(1).await;
+            let status = cx.bus_read(self.controller + flash::INT_STATUS, Size::Word).await;
+            match status {
+                Ok(0) => cx.clocks(POLL).await,
+                Ok(flash::DONE) => return Ok(()),
+                _ => return Err(UPDATE_FAILED),
+            }
+        }
+    }
+
+    async fn controller_write(
+        &self,
+        cx: &Cx<Boot>,
+        register: u32,
+        value: u32,
+    ) -> Result<(), PeripheralFault> {
+        let write = cx.bus_write(self.controller + register, Size::Word, value).await;
+        write.map_err(|_| UPDATE_FAILED)
+    }
+
     /// Check the header of the image in flash and the settings. Returns the
     /// type of the image.
-    async fn image_check(&self, cx: &Cx<Boot>) -> Result<u32, PeripheralFault> {
+    async fn image_check(&self, cx: &Cx<Boot>, settings: Settings) -> Result<u32, PeripheralFault> {
         let mut header = [0; 3];
         for (word, offset) in header.iter_mut().zip([STACK, START, TYPE]) {
             // An erased page is a bus error.
             *word = cx.bus_read(self.flash + offset, Size::Word).await.unwrap_or(u32::MAX);
-        }
-        let mut settings = [None; pfr::SETTINGS.len()];
-        for (word, setting) in settings.iter_mut().zip(pfr::SETTINGS) {
-            *word = cx.bus_read(self.pfr + setting.offset, Size::Word).await.ok();
         }
         check(header, self.trust_zone)?;
         pfr::check(settings)?;
