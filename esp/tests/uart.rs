@@ -613,6 +613,23 @@ fn the_synchronous_registers_wait_for_reg_update() {
     assert_eq!(mcu.get(UART0 + ID), 0x8000_0500);
 }
 
+/// Section 26.4.1 has no source for a SCLK_SEL of 0. The boot ROM writes it on
+/// its way to another, and sends nothing until then.
+#[test]
+fn a_uart_has_no_clock_to_send_with_while_none_is_selected() {
+    let mut mcu = uart0();
+    mcu.set(UART0 + CLK_CONF, CLOCKS_ON);
+    assert_eq!(mcu.get(UART0 + CLK_CONF), CLOCKS_ON);
+    assert_refuses(mcu.try_set(UART0 + FIFO, 0), "a SCLK_SEL of 0");
+    let mut mcu = uart0();
+    mcu.set(UART0 + CLK_CONF, CLOCKS_ON);
+    mcu.set(UART0 + CLK_CONF, XTAL);
+    let from = mcu.now();
+    mcu.set(UART0 + FIFO, 0);
+    wait(&mut mcu, Time::from_us(10));
+    assert_eq!(falls(&mcu, "GPIO21", from).len(), 1);
+}
+
 /// Section 26.4.1: "The clock for the UART transmitter and the UART receiver
 /// can be controlled independently".
 #[test]

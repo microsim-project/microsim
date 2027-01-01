@@ -300,9 +300,10 @@ impl Config {
     /// The contents of the boot ROM, ROM 0 and then ROM 1.
     fn rom_contents(&self) -> Result<Option<Vec<u8>>, String> {
         let Some(image) = &self.rom else { return Ok(None) };
-        let ((start, size0), (_, size1)) =
-            (memory(self.device, "rom0")?, memory(self.device, "rom1")?);
-        rom::contents(image, start, (size0 + size1) as usize).map(Some)
+        let (start, size0) = memory(self.device, "rom0")?;
+        let (rom1, size1) = memory(self.device, "rom1")?;
+        let data = (memory(self.device, "rom1_data")?.0, rom1);
+        rom::contents(image, rom::Place { start, size: (size0 + size1) as usize, data }).map(Some)
     }
 
     /// The silicon revision that the chip is built as.

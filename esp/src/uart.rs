@@ -325,7 +325,10 @@ impl Uart {
         let source = match clk_conf >> SCLK_SEL & 3 {
             1 => Some(clocks.apb.beat()),
             2 => clocks.rc_fast,
-            _ => Some(Beat::XTAL),
+            3 => Some(Beat::XTAL),
+            // The manual has no such source. The boot ROM passes through it as
+            // it chooses another.
+            _ => None,
         };
         let source = source.filter(|_| clk_conf & SCLK_EN != 0)?;
         Some(source.divided(u64::from(clk_conf >> SCLK_DIV_NUM & 0xFF) + 1))
@@ -616,16 +619,10 @@ impl Uart {
         if value & SCLK_DIV_A != 0 {
             return Err(Refused::Unmodelled("a fraction in the divider of a UART's core clock"));
         }
-        if value & SCLK_EN != 0 {
-            match value >> SCLK_SEL & 3 {
-                0 => return Err(Refused::Undefined("a SCLK_SEL of 0")),
-                2 if bus.shared::<Shared>().clocks.rc_fast.is_none() => {
-                    return Err(Refused::Undefined(
-                        "RC_FAST_CLK as a UART's clock while it is off",
-                    ));
-                }
-                _ => {}
-            }
+        let selected = value >> SCLK_SEL & 3;
+        if value & SCLK_EN != 0 && selected == 2 && bus.shared::<Shared>().clocks.rc_fast.is_none()
+        {
+            return Err(Refused::Undefined("RC_FAST_CLK as a UART's clock while it is off"));
         }
         self.clk_conf = value & 0x0FFF_FFFF;
         if value & (RST_CORE | TX_RST_CORE) != 0 {
@@ -702,6 +699,9 @@ impl Model for Uart {
         match offset {
             FIFO => {
                 Uart::ram_check(bus)?;
+                if self.clk_conf & SCLK_EN != 0 && self.clk_conf >> SCLK_SEL & 3 == 0 {
+                    return Err(Refused::Undefined("a UART that sends with a SCLK_SEL of 0"));
+                }
                 if self.tx.len() == DEPTH {
                     return Err(Refused::Undefined("a write to a UART's TX FIFO while it is full"));
                 }
