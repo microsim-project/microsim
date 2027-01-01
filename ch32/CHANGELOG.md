@@ -31,3 +31,4 @@ What changes for users of `microsim-ch32`.
   the factory's. It starts at power-on as the option `START_MODE` says, and
   after a software reset as `MODE` in `FLASH_STATR` says. Without one the chip
   starts in the main flash.
+- The chip ID at 0x1FFF_F7C4 is the one that WCH's SDK lists for the part.

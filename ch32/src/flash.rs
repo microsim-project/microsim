@@ -92,7 +92,7 @@
 //! - programming or erasing the main flash from the RAM under read protection,
 //!   but for the erase of all of it
 //! - a wrong key, which is a bus error, and a key while what it unlocks is
-//!   unlocked
+//!   unlocked, but for the right ones in FLASH_KEYR, which do nothing
 //! - a write of another size than PG and FTPG take, which is a bus error for PG
 //! - a write to a register while BSY is set, which section 16.4.3 prohibits
 //! - programming flash that is not erased, of which the manual says nothing
@@ -861,10 +861,11 @@ impl Regs {
     }
 
     /// Write FLASH_KEYR, section 16.4.2.
+    ///
+    /// The section does not say what the keys do while LOCK is clear. twiboot
+    /// writes them then, before it sets LOCK and resets the chip.
+    // TODO: measure on hardware that they leave LOCK clear.
     fn key_write(&mut self, value: u32) -> Result<(), PeripheralFault> {
-        if self.ctlr & LOCK == 0 {
-            return refused("a key in FLASH_KEYR while FLASH_CTLR is not locked");
-        }
         let wrong = "a wrong key in FLASH_KEYR, which is a bus error,";
         if key_take(value, &mut self.first_key, wrong)? {
             self.ctlr &= !LOCK;

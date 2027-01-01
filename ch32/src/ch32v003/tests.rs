@@ -42,6 +42,25 @@ fn the_electronic_signature_can_be_read_at_every_width() {
     assert_eq!(read(&mut mcu, 0x1FFF_F7F0), u32::from_le_bytes(*b"89AB"));
 }
 
+/// DBGMCU_GetCHIPID in WCH's SDK lists them. The other vendor's bytes have no
+/// model.
+#[test]
+fn each_part_has_its_chip_id() {
+    for (name, id) in [
+        ("CH32V003F4P6", 0x0030_0500),
+        ("CH32V003F4U6", 0x0031_0500),
+        ("CH32V003A4M6", 0x0032_0500),
+        ("CH32V003J4M6", 0x0033_0500),
+    ] {
+        let device = Box::leak(Box::new(part(name).unwrap()));
+        let mut mcu = chip_of(Config::new(device));
+        assert_eq!(read(&mut mcu, 0x1FFF_F7C4), id, "{name}");
+        for addr in [0x1FFF_F7C0, 0x1FFF_F7C8, 0x1FFF_F7DC] {
+            assert!(mcu.read(addr, Size::Word).is_err(), "{addr:#x}");
+        }
+    }
+}
+
 /// Every peripheral of the description has a model, and a register that it
 /// lacks is refused.
 #[test]

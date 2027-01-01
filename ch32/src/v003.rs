@@ -58,7 +58,10 @@ pub const FAMILY: Family = Family {
     factory: &[],
     // Reference manual V1.9 section 15.2.1: the size of the flash in Kbytes.
     // TODO: check on hardware what the half-word after it reads. It is 0 here.
-    calibration: |device, _| vec![(0x1FFF_F7E0, device.flash.1 >> 10)],
+    calibration: |device, _| {
+        let id = chip_id(&device.name).map(|id| (0x1FFF_F7C4, id));
+        id.into_iter().chain([(0x1FFF_F7E0, device.flash.1 >> 10)]).collect()
+    },
     // Section 15.2.2. The ID is made up.
     unique_id: Some(UniqueId { address: 0x1FFF_F7E8, default: b"SIM000000001" }),
     memory_map: MemoryMap {
@@ -66,7 +69,7 @@ pub const FAMILY: Family = Family {
         unmodelled: &[
             Unmodelled {
                 name: "vendor bytes",
-                ranges: &[(0x1FFF_F7C0, 0x1FFF_F7DF)],
+                ranges: &[(0x1FFF_F7C0, 0x1FFF_F7C3)],
                 what: "the vendor's bytes, which no document describes",
             },
             // DMSTATUS_SENTINEL in ch32fun's ch32v003hw.h, which it has read 0
@@ -117,6 +120,23 @@ fn model(kind: &str) -> Option<Model> {
         _ => &[],
     };
     Some(Model { add, registers, signals, optional: &[], unraised: &[] })
+}
+
+/// The chip ID of the part `name`, among the vendor's bytes, which the manual
+/// does not describe.
+///
+/// DBGMCU_GetCHIPID in `ch32v00x_dbgmcu.c` V1.0.1 of WCH's SDK has it, such as
+/// 0x003005x0 for a CH32V003F4P. It does not say what the x is, which is 0
+/// here.
+// TODO: read it on hardware.
+fn chip_id(name: &str) -> Option<u32> {
+    let parts = [
+        ("CH32V003F4P", 0x0030_0500),
+        ("CH32V003F4U", 0x0031_0500),
+        ("CH32V003A4M", 0x0032_0500),
+        ("CH32V003J4M", 0x0033_0500),
+    ];
+    parts.into_iter().find(|(part, _)| name.starts_with(part)).map(|(_, id)| id)
 }
 
 /// What RST_MODE makes of PD7: reference manual V1.9 table 16-4. The other

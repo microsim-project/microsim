@@ -273,6 +273,15 @@ fn the_two_keys_unlock_the_control_register_until_lock_is_set() {
     assert_eq!(b.get(reg::CTLR), LOCK | FLOCK);
 }
 
+/// twiboot writes them again before it starts the user's program.
+#[test]
+fn the_two_keys_again_leave_the_control_register_unlocked() {
+    let mut b = Bench::new();
+    b.unlock(&[reg::KEYR]);
+    assert_eq!(b.get(reg::CTLR), UNLOCKED);
+    b.refuses(reg::KEYR, KEYS[1], "a wrong key");
+}
+
 /// RM section 16.4.5.
 #[test]
 fn the_fast_modes_have_a_lock_of_their_own() {
@@ -502,7 +511,6 @@ fn what_has_no_model_in_flash_is_refused_by_name() {
     for (register, value, text) in [
         (reg::CTLR, 1 << 3, "reserved bit in FLASH_CTLR"),
         (reg::STATR, 1 << 6, "reserved bit in FLASH_STATR"),
-        (reg::KEYR, KEYS[0], "not locked"),
         (reg::MODEKEYR, KEYS[0], "not locked"),
         (reg::OBR, 0, "read-only"),
         (reg::WPR, 0, "read-only"),
