@@ -55,7 +55,9 @@ What changes for users of `microsim-rp`.
   `low_power_sleep_until_irq` and its like use: a core can go to deep sleep, and
   WAKE_EN0 to SLEEP_EN1 say which peripherals have their clocks while the chip
   is awake or asleep. One without its clock stands still, and an access to it is
-  a fault. Deep sleep and a cleared enable were faults. Waking in code that is
+  a finding of the kind `ClockStopped`, or a fault for those that an RP2040 B1
+  was not tried with. If the finding is allowed, a write is lost and a read gives
+  the register or 0, as on the chip. Deep sleep and a cleared enable were faults. Waking in code that is
   in the SRAM, whose clock or the bus fabric's was off, is a finding of the kind
   `ClockStopped`, as the chip may then run a wrong instruction.
 - RP2040: models the DORMANT state, which the Pico SDK's

@@ -76,6 +76,22 @@ fn gated(peripheral: &str) -> Fault {
     unmodelled(peripheral, "an access while its clock is gated")
 }
 
+/// Check that the read of a register of `peripheral` that gave `read` found it
+/// without its clock.
+#[track_caller]
+fn assert_gated(read: Result<u32, Fault>, peripheral: &str) {
+    let fault = read.expect_err(peripheral);
+    match (super::without_clock(super::of_registers(peripheral)), &fault) {
+        (
+            Some((by, _)),
+            Fault::Component { fault: ComponentFault::Finding { kind, by: named, .. }, .. },
+        ) => {
+            assert_eq!((*kind, *named), (FindingKind::ClockStopped, by));
+        }
+        _ => assert_eq!(fault, gated(peripheral)),
+    }
+}
+
 /// Have the chip run from a 12 MHz crystal, with a tick every microsecond.
 fn tick_start(chip: &mut Standalone) {
     use microsim_core::sim::net::Crystal;
@@ -124,7 +140,8 @@ fn the_sleep_enables_are_all_set_after_reset_and_hold_what_is_written() {
 }
 
 /// Each peripheral with a gate cannot be accessed while that is closed, and can
-/// again once it is open.
+/// again once it is open. An access is a fault, or a finding for those of
+/// [`an_access_without_the_clock_does_what_it_does_on_the_chip`].
 ///
 /// Tables 248 and 249 have the bits. What an access does without the clock, the
 /// datasheet does not say.
@@ -165,19 +182,59 @@ fn a_peripheral_without_its_clock_cannot_be_accessed() {
         (1, 12, "WATCHDOG", WATCHDOG),
         (1, 14, "XOSC", XOSC),
     ];
-    let mut chip = chip_running(LOOP);
-    tick_start(&mut chip);
-    write(&mut chip, 0x4000_F000, 0x01FF_FFFF);
     for (register, bit, name, address) in peripherals {
+        // A finding stops a chip only once.
+        let mut chip = chip_running(LOOP);
+        tick_start(&mut chip);
+        write(&mut chip, 0x4000_F000, 0x01FF_FFFF);
         let register = WAKE_EN0 + 4 * register;
         let before = chip.read(address, Size::Word);
         assert!(before.is_ok(), "{name}: {before:?}");
         // The atomic clear and set.
         write(&mut chip, register + 0x3000, 1 << bit);
-        assert_eq!(chip.read(address, Size::Word), Err(gated(name)));
-        assert_eq!(chip.write(address, Size::Word, 0), Err(gated(name)));
+        assert_gated(chip.read(address, Size::Word), name);
+        if super::without_clock(super::of_registers(name)).is_none() {
+            assert_eq!(chip.write(address, Size::Word, 0), Err(gated(name)));
+        }
         write(&mut chip, register + 0x2000, 1 << bit);
         assert!(chip.read(address, Size::Word).is_ok(), "{name}");
+    }
+}
+
+/// Without the clock a write is lost, and a read gives the register or 0.
+///
+/// The datasheet does not say so. These are the registers and the values of a
+/// program that showed it on an RP2040 B1.
+#[test]
+fn an_access_without_the_clock_does_what_it_does_on_the_chip() {
+    let peripherals = [
+        (0, 17, PWM + 0x10, 0x1234, 0x5678, true),
+        (0, 6, 0x4004_4004, 0x55, 0x2A, true),
+        (0, 22, 0x4005_C004, 0x1214, 0x5618, true),
+        (0, 11, 0x4001_C00C, 0x56, 0x5A, true),
+        (0, 8, IO_BANK0 + 0x14, 5, 6, true),
+        (1, 5, TIMER + 0x38, 1, 2, true),
+        (0, 23, 0xD000_0010, 4, 8, true),
+        (0, 12, PIO0 + 0xDC, 0x1234, 0x5678, false),
+        (0, 25, 0x4003_C010, 0x12, 0x34, false),
+        (0, 2, 0x4004_C010, 0x1200, 0x3400, false),
+        (1, 9, 0x4003_8024, 0x12, 0x34, false),
+    ];
+    let mut chip = chip_running(LOOP);
+    chip.sim.allow(FindingKind::ClockStopped);
+    write(&mut chip, 0x4000_F000, 0x01FF_FFFF);
+    for (register, bit, address, first, second, reads) in peripherals {
+        let register = WAKE_EN0 + 4 * register;
+        write(&mut chip, address, first);
+        write(&mut chip, register + 0x3000, 1 << bit);
+        cycles(&mut chip, 100);
+        let value = if reads { first } else { 0 };
+        assert_eq!(read(&mut chip, address), value, "{address:#x}");
+        write(&mut chip, address, second);
+        assert_eq!(read(&mut chip, address), value, "{address:#x}");
+        write(&mut chip, register + 0x2000, 1 << bit);
+        cycles(&mut chip, 100);
+        assert_eq!(read(&mut chip, address), first, "{address:#x}");
     }
 }
 
@@ -218,15 +275,15 @@ fn gating_the_clock_of_a_memory_while_awake_is_not_modelled() {
 /// ENABLED0 and ENABLED1 read which clocks are enabled: "indicates the state of
 /// the clock enable" (tables 252 and 253).
 ///
-/// What the bit of a clock reads whose generator is disabled, the datasheet
-/// does not say.
+/// They reset to 0. What the bit of a clock reads whose generator stops, the
+/// datasheet does not say: on an RP2040 B1 it stayed set.
 #[test]
 fn the_enabled_registers_read_which_clocks_are_enabled() {
     let mut chip = chip_running(LOOP);
-    let off = "a read of ENABLED0 or ENABLED1 while a generator gives no clock";
-    for register in [ENABLED0, ENABLED1] {
-        assert_eq!(chip.read(register, Size::Word), Err(unmodelled("CLOCKS", off)));
-    }
+    // No generator but those of clk_ref and clk_sys has run.
+    let others = (1 << 1 | 1 << 21 | 1 << 24 | 1 << 26, 1 << 6 | 1 << 8 | 1 << 11);
+    let enabled = |chip: &mut Standalone| (read(chip, ENABLED0), read(chip, ENABLED1));
+    assert_eq!(enabled(&mut chip), (ALL0 & !others.0, ALL1 & !others.1));
     // The ring oscillator is a source of each generator: clk_peri has it as
     // AUXSRC 3, and the others as 2.
     write(&mut chip, CLK_PERI_CTRL, 1 << 11 | 3 << 5);
@@ -239,6 +296,12 @@ fn the_enabled_registers_read_which_clocks_are_enabled() {
     assert_eq!(read(&mut chip, ENABLED0), ALL0 & !(1 << 12));
     assert_eq!(read(&mut chip, ENABLED1), ALL1 & !(1 << 5));
     assert!(chip.write(ENABLED0, Size::Word, 0).is_err());
+    write(&mut chip, WAKE_EN0, ALL0);
+    write(&mut chip, WAKE_EN1, ALL1);
+    for ctrl in [CLK_PERI_CTRL - CLOCKS, 0x54, 0x60, 0x6C] {
+        write(&mut chip, CLOCKS + ctrl, 0);
+        assert_eq!(enabled(&mut chip), (ALL0, ALL1));
+    }
 }
 
 /// The PWM stands still while its clock is gated, and goes on from there.
@@ -418,7 +481,7 @@ fn both_cores_in_deep_sleep_give_the_sleep_state() {
     pwm_start(&mut chip);
     assert!(chip.read(PWM_COUNTER, Size::Word).is_ok(), "the cores have not started");
     cycles(&mut chip, 200);
-    assert_eq!(chip.read(PWM_COUNTER, Size::Word), Err(gated("PWM")));
+    assert_gated(chip.read(PWM_COUNTER, Size::Word), "PWM");
     assert!(chip.read(PSM_FRCE_OFF, Size::Word).is_ok(), "the PSM has its clock");
 }
 
@@ -435,7 +498,7 @@ fn both_cores_in_light_sleep_give_the_sleep_state() {
     write(&mut chip, SLEEP_EN0, ALL0 & !(1 << 17));
     pwm_start(&mut chip);
     cycles(&mut chip, 200);
-    assert_eq!(chip.read(PWM_COUNTER, Size::Word), Err(gated("PWM")));
+    assert_gated(chip.read(PWM_COUNTER, Size::Word), "PWM");
 }
 
 /// A core that wakes with its code in the SRAM is a finding if that or the bus
@@ -521,7 +584,7 @@ fn an_interrupt_ends_the_sleep_state() {
     write(&mut chip, SLEEP_EN0, 1);
     write(&mut chip, SLEEP_EN1, 1 << 5);
     run(&mut chip, Time::from_us(900));
-    assert_eq!(chip.read(PWM_COUNTER, Size::Word), Err(gated("PWM")));
+    assert_gated(chip.read(PWM_COUNTER, Size::Word), "PWM");
     run(&mut chip, Time::from_us(200));
     assert!(chip.read(PWM_COUNTER, Size::Word).is_ok());
     assert_eq!(read(&mut chip, TIMER + 0x34), 1, "the alarm has fired");
@@ -544,7 +607,7 @@ fn a_pin_ends_the_sleep_state_without_the_clock_of_its_bank() {
     write(&mut chip, SLEEP_EN0, 0);
     write(&mut chip, SLEEP_EN1, 0);
     cycles(&mut chip, 300);
-    assert_eq!(chip.read(PWM_COUNTER, Size::Word), Err(gated("PWM")));
+    assert_gated(chip.read(PWM_COUNTER, Size::Word), "PWM");
     chip.sim.drive(host, Drive::High);
     cycles(&mut chip, 10);
     assert!(chip.read(PWM_COUNTER, Size::Word).is_ok());

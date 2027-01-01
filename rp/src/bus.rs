@@ -8,10 +8,10 @@ use microsim_core::chip::oscillator::Unrecognised;
 use microsim_core::chip::{Wiring, oscillator::Pins};
 use microsim_core::peripheral::task::Registers;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Signal, Size};
-use microsim_core::{ComponentId, PeripheralFault};
+use microsim_core::{ComponentId, Finding, PeripheralFault};
 use microsim_desc::Peripheral as Described;
 
-use crate::clocks::gates::Mask;
+use crate::clocks::gates::{self, Mask};
 use crate::{BLOCK, Shared};
 
 /// The fault of an access to the RP2350's second copy of a peripheral.
@@ -314,7 +314,7 @@ pub(crate) trait Block: Send + 'static {
 /// clears the NMI masks while SYSCFG is still in reset. The block can take
 /// others that are known to do no harm.
 ///
-/// An access while the peripheral's clock is gated is a fault: see
+/// An access while the peripheral's clock is gated is a finding or a fault: see
 /// [`gates`](crate::clocks::gates).
 #[derive(Clone)]
 pub(crate) struct Bus<B> {
@@ -336,6 +336,19 @@ impl<B: Block> Bus<B> {
                 Err(PeripheralFault::Unmodelled { what: "an access while its clock is gated" })
             }
         }
+    }
+
+    /// Report an access while the peripheral's clock is gated. Returns whether
+    /// a read gives the register then, as [`gates::without_clock`] has it, or
+    /// None if the clock runs. An access of which that is not known is refused.
+    fn without_clock(&self, cx: &mut BusCx) -> Result<Option<bool>, PeripheralFault> {
+        let refused = self.clock_check(cx);
+        let Some((by, reads)) = refused.is_err().then(|| gates::without_clock(self.gate)).flatten()
+        else {
+            return refused.map(|()| None);
+        };
+        cx.report(Finding::clock_stopped(cx.time(), by));
+        Ok(Some(reads))
     }
 
     /// Whether RESETS holds the peripheral in reset, which resets the
@@ -385,7 +398,9 @@ impl<B: Block> Bus<B> {
         size: Size,
         cx: &mut BusCx,
     ) -> Result<u32, PeripheralFault> {
-        self.clock_check(cx)?;
+        if let Some(false) = self.without_clock(cx)? {
+            return Ok(0);
+        }
         if self.in_reset(cx) && !self.block.reads_in_reset() {
             let what = "a read while RESETS holds it in reset";
             return Err(PeripheralFault::Unmodelled { what });
@@ -428,7 +443,9 @@ impl<B: Block> Bus<B> {
         if offset >= 4 * BLOCK {
             return Err(PeripheralFault::Unmodelled { what: UNREPLICATED });
         }
-        self.clock_check(cx)?;
+        if self.without_clock(cx)?.is_some() {
+            return Ok(());
+        }
         let (alias, offset) = (offset / BLOCK, offset % BLOCK);
         let in_reset = self.in_reset(cx);
         if !self

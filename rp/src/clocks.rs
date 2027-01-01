@@ -850,6 +850,7 @@ impl Tree {
                 "a change of clk_rtc while the RTC is enabled or a write is on its way to it",
             ));
         }
+        self.gates = self.gates.with_running(|to| self.runs_to(to, now));
         cx.shared_mut::<Shared>().clocks = self;
         match edges.and_then(|clock| clock.rise_at_or_after(starts)) {
             Some(edge) => cx.clock_switch(cx.cycle, hz, edge),
@@ -1093,11 +1094,7 @@ impl Block for Clocks {
             CLK_PERI_NO_DIV => Ok(0),
             _ if let Some(register) = self.gate_register(offset) => match register {
                 0..4 => Ok(tree.gates.register(register)),
-                _ => {
-                    let now = cx.clock.time_of_edge(cx.cycle);
-                    let runs = |to| tree.runs_to(to, now);
-                    tree.gates.enabled(register - 4, runs).map_err(Refused::Unmodelled)
-                }
+                _ => Ok(tree.gates.enabled(register - 4)),
             },
             // Every clock is enabled, as a write of anything else is
             // refused.

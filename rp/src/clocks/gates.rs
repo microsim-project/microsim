@@ -16,12 +16,14 @@
 //!
 //! A peripheral whose clock is gated "will be in the same state as prior to the
 //! clock being disabled" once that runs again (section 2.11.1). What an access
-//! to its registers does until then, the datasheet does not say, so that is a
-//! fault. What counts cycles stands still: the PIO blocks, the PWM, the I2Cs
-//! and the timer, which are each in a clock domain of their own, and the UARTs,
-//! the SPIs, the USB controller and the ADC, whose domains have the gate of the
-//! other clock that they have. The timer does not count the ticks that come
-//! while it has no clock.
+//! to its registers does until then, the datasheet does not say. It is a
+//! finding for the peripherals that an RP2040 B1 was tried with: it lost a
+//! write, and a read gave the register or 0, see [`without_clock`]. For the
+//! others it is a fault. What counts cycles stands still: the PIO blocks, the
+//! PWM, the I2Cs and the timer, which are each in a clock domain of their own,
+//! and the UARTs, the SPIs, the USB controller and the ADC, whose domains have
+//! the gate of the other clock that they have. The timer does not count the
+//! ticks that come while it has no clock.
 //!
 //! The others work on without `clk_sys`, as the Pico SDK (`pico_low_power`)
 //! needs: it wakes the chip with an interrupt of IO_BANK0, or of the RTC with
@@ -39,9 +41,13 @@
 //! The gates act from the next edge of the system clock. The RP2350 has these
 //! registers too, but only WAKE_EN0 and WAKE_EN1 have a model there, with every
 //! clock enabled.
-// TODO: an access to a peripheral without clk_sys, ENABLED0 and ENABLED1 while
-// a generator is off, and an edge on a pin of IO_BANK0 without clk_sys as on an
-// RP2040 B1, whose measurements are there.
+//!
+//! ENABLED0 and ENABLED1 show the state of each enable as the clock itself has
+//! it. So the bit of a generator that is stopped stays as it was: on an RP2040
+//! B1 those of `clk_adc`, `clk_rtc`, `clk_usb` and `clk_peri` stayed set. It is
+//! 0 until the generator first runs, as after reset (tables 252 and 253). The
+//! time that an enable takes, which the chip showed for the slow `clk_rtc`, has
+//! no model.
 // TODO: check on hardware whether a core that wakes with its code in the flash
 // or the ROM fetches a wrong word too, or reads a wrong vector from the SRAM.
 
@@ -128,6 +134,35 @@ pub(crate) fn of_registers(name: &str) -> Mask {
     }
 }
 
+/// What an access does to the registers of the RP2040's peripheral that `gate`
+/// gates while that is closed, as on an RP2040 B1: the peripheral, for a
+/// finding, and whether a read gives the register. If not, it gives 0. A write
+/// is lost. None for one that has not been tried.
+///
+/// Of two that are alike, one has been tried.
+pub(crate) fn without_clock(gate: Mask) -> Option<(&'static str, bool)> {
+    [
+        ("I2C0", "the accessed I2C0", true),
+        ("I2C1", "the accessed I2C1", true),
+        ("IO_BANK0", "the accessed IO_BANK0 or IO_QSPI", true),
+        ("PADS_BANK0", "the accessed PADS_BANK0 or PADS_QSPI", true),
+        ("PWM", "the accessed PWM", true),
+        ("RTC", "the accessed RTC", true),
+        ("SIO", "the accessed SIO", true),
+        ("TIMER", "the accessed TIMER", true),
+        ("ADC", "the accessed ADC", false),
+        ("PIO0", "the accessed PIO0", false),
+        ("PIO1", "the accessed PIO1", false),
+        ("SPI0", "the accessed SPI0", false),
+        ("SPI1", "the accessed SPI1", false),
+        ("UART0", "the accessed UART0", false),
+        ("UART1", "the accessed UART1", false),
+    ]
+    .into_iter()
+    .find(|&(name, ..)| of_registers(name) == gate)
+    .map(|(_, by, reads)| (by, reads))
+}
+
 /// A destination of a clock other than `clk_sys`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum To {
@@ -144,6 +179,9 @@ pub(crate) enum To {
 pub(crate) const PERI: [To; 4] = [To::Uart(0), To::Uart(1), To::Spi(0), To::Spi(1)];
 
 impl To {
+    const ALL: [To; 7] =
+        [To::Uart(0), To::Uart(1), To::Spi(0), To::Spi(1), To::Usb, To::Adc, To::Rtc];
+
     /// Its place among those of `clk_peri`.
     pub(crate) fn peri(self) -> usize {
         PERI.iter().position(|&to| to == self).expect("it is a destination of clk_peri")
@@ -221,12 +259,14 @@ pub(crate) struct Gates {
     sleep: Mask,
     /// The system is in the SLEEP state.
     asleep: bool,
+    /// The bits of [`To`] in ENABLED0 and ENABLED1.
+    enabled: Mask,
 }
 
 impl Gates {
     /// As after reset: "by default all clocks are enabled" (section
     /// 2.15.3.5).
-    pub(crate) const RESET: Gates = Gates { wake: ALL, sleep: ALL, asleep: false };
+    pub(crate) const RESET: Gates = Gates { wake: ALL, sleep: ALL, asleep: false, enabled: 0 };
 
     /// The gates that are open.
     fn open(&self) -> Mask {
@@ -300,19 +340,22 @@ impl Gates {
     }
 
     /// ENABLED0 or ENABLED1, "the state of the clock enable" (RP2040 tables 252
-    /// and 253), where `runs` says whether the clock of a destination does.
-    pub(super) fn enabled(
-        &self,
-        register: u32,
-        runs: impl Fn(To) -> bool,
-    ) -> Result<u32, &'static str> {
-        let others = PERI.into_iter().chain([To::Usb, To::Adc, To::Rtc]);
-        let at = 32 * register;
-        let here = |to: &To| to.mask() >> at & 0xFFFF_FFFF != 0;
-        if others.filter(here).any(|to| self.reaches(to) && !runs(to)) {
-            return Err("a read of ENABLED0 or ENABLED1 while a generator gives no clock");
+    /// and 253).
+    pub(super) fn enabled(&self, register: u32) -> u32 {
+        let others = To::ALL.into_iter().fold(0, |others, to| others | to.mask());
+        ((self.open() & !others | self.enabled) >> (32 * register)) as u32
+    }
+
+    /// With the enables of the clocks that run, as `runs` says, as the gates
+    /// are now.
+    pub(super) fn with_running(mut self, runs: impl Fn(To) -> bool) -> Gates {
+        for to in To::ALL.into_iter().filter(|&to| runs(to)) {
+            self.enabled &= !to.mask();
+            if self.reaches(to) {
+                self.enabled |= to.mask();
+            }
         }
-        Ok((self.open() >> at) as u32)
+        self
     }
 
     /// Whether the model has what these gates do to what is `at_work`.
