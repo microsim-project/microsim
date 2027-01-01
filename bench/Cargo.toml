@@ -16,6 +16,7 @@ microsim-ch32.workspace = true
 microsim-core.workspace = true
 microsim-devices.workspace = true
 microsim-loader.workspace = true
+microsim-lpc.workspace = true
 microsim-msp430.workspace = true
 microsim-nrf.workspace = true
 microsim-parts.workspace = true

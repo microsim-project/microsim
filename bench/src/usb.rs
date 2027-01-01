@@ -21,6 +21,8 @@ use crate::boards;
 pub const BENCHMARKS: &[Benchmark] = &[
     Benchmark { name: "stm32u545/usb-bulk", prepare: || stm32u545(Case::Bulk) },
     Benchmark { name: "stm32u545/usb-idle", prepare: || stm32u545(Case::Idle) },
+    Benchmark { name: "lpc55s69/usb-bulk", prepare: || lpc55s69(Case::Bulk) },
+    Benchmark { name: "lpc55s69/usb-idle", prepare: || lpc55s69(Case::Idle) },
     Benchmark { name: "atmega32u4/usb-bulk", prepare: || atmega32u4(Case::Bulk) },
     Benchmark { name: "atmega32u4/usb-idle", prepare: || atmega32u4(Case::Idle) },
 ];
@@ -40,13 +42,29 @@ const IDLE: Time = Time::from_ms(10);
 /// The address that the host gives the device.
 const ADDRESS: u8 = 5;
 
-/// TinyUSB as a serial port, which answers in upper case.
+/// TinyUSB as a serial port.
 fn stm32u545(case: Case) -> Run {
     let config = stm32u545::Config::new(stm32u545::device()).skip_start_up();
     let mut mcu = stm32u545::Standalone::new(config).unwrap();
     let elf = firmware("stm32/tests/firmware/u545/serial.elf");
     mcu.load(&elf_parse(&elf, EM_ARM).unwrap()).unwrap();
-    run(mcu, ["PA12", "PA11"], case, |socket, mut host| {
+    serial_port(mcu, ["PA12", "PA11"], None, case)
+}
+
+/// The same on USB0.
+fn lpc55s69(case: Case) -> Run {
+    let mcu = boards::lpc55s69(&firmware("lpc/tests/firmware/serial.elf"));
+    serial_port(mcu, ["USB0_DP", "USB0_DM"], Some("PIO0_22"), case)
+}
+
+/// `mcu`, whose firmware is a serial port that answers in upper case.
+fn serial_port<C: Core + 'static>(
+    mcu: Standalone<C>,
+    pins: [&str; 2],
+    vbus: Option<&str>,
+    case: Case,
+) -> Run {
+    run(mcu, pins, vbus, case, |socket, mut host| {
         let mut port = AcmPort::new(socket, &host);
         socket.spawn(move |cx| async move {
             cx.until(Time::from_ms(5)).await;
@@ -69,7 +87,7 @@ fn stm32u545(case: Case) -> Run {
 /// A device in C, which answers with each byte plus one.
 fn atmega32u4(case: Case) -> Run {
     let mcu = boards::atmega32u4(&firmware("avr/tests/firmware/usb-device-32u4.elf"));
-    run(mcu, ["DP", "DM"], case, |socket, mut host| {
+    run(mcu, ["DP", "DM"], Some("VBUS"), case, |socket, mut host| {
         socket.spawn(move |cx| async move {
             cx.until(Time::from_ms(5)).await;
             let mut control = host.enumerate(ADDRESS).await.unwrap().control;
@@ -98,16 +116,18 @@ fn atmega32u4(case: Case) -> Run {
     })
 }
 
-/// `mcu` with a host on its pins `[dp, dm]`, whose task is `script`. That calls
-/// [`prepared`], and stops the run after the transfers of [`Case::Bulk`].
+/// `mcu` with a host on its pins `[dp, dm]`, and its supply on `vbus`, whose
+/// task is `script`. That calls [`prepared`], and stops the run after the
+/// transfers of [`Case::Bulk`].
 fn run<C: Core + 'static>(
     mut mcu: Standalone<C>,
     pins: [&str; 2],
+    vbus: Option<&str>,
     case: Case,
     script: impl FnOnce(&mut Builder<'_>, Host),
 ) -> Run {
     let [dp, dm] = pins.map(|pin| mcu.pad(pin).unwrap());
-    let vbus = mcu.pad("VBUS").ok();
+    let vbus = vbus.map(|pin| mcu.pad(pin).unwrap());
     let mut socket = mcu.sim.component_build("J1", None).on(mcu.rails);
     if let Some(vbus) = vbus {
         let driver = socket.driver_add(vbus, Electrical::PLACEHOLDER);

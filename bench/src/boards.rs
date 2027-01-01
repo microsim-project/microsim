@@ -10,6 +10,7 @@ use microsim_core::sim::Sim;
 use microsim_core::sim::net::{Crystal, NetId, Rails};
 use microsim_core::units::{Capacitance, Frequency};
 use microsim_loader::{EM_ARM, EM_AVR, EM_MSP430, EM_RISCV, elf_parse};
+use microsim_lpc::lpc55s69::{self, Standalone as Lpc55s69};
 use microsim_msp430::chip::{Config as Msp430Config, Standalone as Msp430};
 use microsim_msp430::msp430g2553::{self, Calibrated};
 use microsim_nrf::nrf52840::{self, Standalone as Nrf};
@@ -62,6 +63,22 @@ macro_rules! ch32v003_asm {
     };
 }
 pub(crate) use ch32v003_asm;
+
+/// An LPC55S69 running `elf` on its FRO of 12 MHz, as after reset.
+pub fn lpc55s69(elf: &[u8]) -> Lpc55s69 {
+    let config = lpc55s69::Config::new(lpc55s69::device()).part("LPC55S69JBD100");
+    let mut mcu = Lpc55s69::new(config.params(Param::Typical)).unwrap();
+    mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
+    mcu
+}
+
+/// Assembles a program for the LPC55S69, whose vector table comes first.
+macro_rules! lpc55s69_asm {
+    ($text:literal) => {
+        microsim_asm::thumb_asm!(cpu = "cortex-m33", base = "0x0", $text)
+    };
+}
+pub(crate) use lpc55s69_asm;
 
 /// An nRF52840 running `elf`, with both of its crystals.
 pub fn nrf52840(elf: &[u8]) -> Nrf {

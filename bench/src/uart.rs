@@ -23,6 +23,7 @@ pub const BENCHMARKS: &[Benchmark] = &[
     Benchmark { name: "stm32f411/uart", prepare: stm32f411 },
     Benchmark { name: "rp2040/uart", prepare: rp2040 },
     Benchmark { name: "nrf52840/uarte", prepare: nrf52840 },
+    Benchmark { name: "lpc55s69/usart", prepare: lpc55s69 },
     Benchmark { name: "atmega328p/usart", prepare: atmega328p },
     Benchmark { name: "ch32v003/usart", prepare: ch32v003 },
     Benchmark { name: "stm8s103/uart", prepare: stm8s103 },
@@ -68,6 +69,11 @@ fn rp2040() -> Run {
 fn nrf52840() -> Run {
     let mcu = boards::nrf52840(&firmware("nrf/tests/firmware/echo.elf"));
     echo(mcu, ["P1.12", "P1.11"], 250_000)
+}
+
+/// The USART of Flexcomm 0, polled.
+fn lpc55s69() -> Run {
+    echo(boards::lpc55s69(LPC55S69), ["PIO0_29", "PIO0_30"], 115_200)
 }
 
 /// USART0, from interrupts.
@@ -149,6 +155,47 @@ const RP2040: &[u8] = thumb_asm!(
         blo 2f
         subs r1, r1, #0x20
     2:  str r1, [r0]            @ the FIFO has room
+        b 1b
+    "
+);
+
+/// The FRO gives 12 MHz, of which 13 times 8 make 115 385 Bd.
+const LPC55S69: &[u8] = boards::lpc55s69_asm!(
+    "
+        .word 0x20008000, main
+        .fill 62, 4, 0
+        .thumb_func
+    main:
+        mov r0, #0x40000000     @ SYSCON
+        mov r1, #0x2000
+        str r1, [r0, #0x220]    @ AHBCLKCTRLSET0: IOCON
+        mov r1, #0x800
+        str r1, [r0, #0x224]    @ AHBCLKCTRLSET1: Flexcomm 0
+        movs r1, #2
+        str r1, [r0, #0x2B0]    @ FCCLKSEL0: the FRO of 12 MHz
+        ldr r0, =0x40001000     @ IOCON
+        ldr r1, =0x101          @ function 1, digital
+        str r1, [r0, #0x74]     @ PIO0_29: RXD
+        str r1, [r0, #0x78]     @ PIO0_30: TXD
+        ldr r0, =0x40086000     @ Flexcomm 0
+        movs r1, #1
+        str r1, [r0, #0xFF8]    @ PSELID: a USART
+        movs r1, #12
+        str r1, [r0, #0x20]     @ BRG: 13 clocks
+        movs r1, #7
+        str r1, [r0, #0x28]     @ OSR: 8 of them a bit
+        movs r1, #3
+        str r1, [r0, #0xE00]    @ FIFOCFG: both
+        movs r1, #5
+        str r1, [r0]            @ CFG: 8 bits, ENABLE
+    1:  ldr r1, [r0, #0xE04]    @ FIFOSTAT
+        tst r1, #0x40           @ RXNOTEMPTY
+        beq 1b
+        ldrb r1, [r0, #0xE30]   @ FIFORD
+        cmp r1, #'a'
+        blo 2f
+        subs r1, r1, #0x20
+    2:  str r1, [r0, #0xE20]    @ FIFOWR, which has room
         b 1b
     "
 );

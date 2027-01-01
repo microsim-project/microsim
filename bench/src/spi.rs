@@ -5,6 +5,7 @@
 
 mod atmega328p;
 mod ch32v003;
+mod lpc55s69;
 mod msp430g2553;
 mod nrf52840;
 mod rp2040;
@@ -33,6 +34,8 @@ pub const BENCHMARKS: &[Benchmark] = &[
     Benchmark { name: "rp2350/spi", prepare: rp2350::polled },
     Benchmark { name: "nrf52840/spi", prepare: nrf52840::spi },
     Benchmark { name: "nrf52840/spim", prepare: nrf52840::spim },
+    Benchmark { name: "lpc55s69/spi", prepare: lpc55s69::polled },
+    Benchmark { name: "lpc55s69/spi-dma", prepare: lpc55s69::dma },
     Benchmark { name: "atmega328p/spi", prepare: atmega328p::polled },
     Benchmark { name: "ch32v003/spi", prepare: ch32v003::polled },
     Benchmark { name: "stm8s103/spi", prepare: stm8s103::polled },
