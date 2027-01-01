@@ -4,9 +4,13 @@
 //! date and a time in seven fields (table 572), and raises its interrupt
 //! while they match the alarm. Its registers are in the `clk_sys` domain,
 //! and what they set reaches the RTC "2 clk_rtc clock periods" after the
-//! write (section 4.8.4): the enable, a LOAD of the setup registers,
-//! FORCE_NOTLEAPYEAR and the alarm's MATCH_ENA. RTC_ACTIVE and
-//! MATCH_ACTIVE show when they have arrived.
+//! write (section 4.8.4): the enable, FORCE_NOTLEAPYEAR and the alarm's
+//! MATCH_ENA. RTC_ACTIVE and MATCH_ACTIVE show when they have arrived. A
+//! LOAD takes the setup registers a period later.
+//!
+//! An RP2040 B1 showed that, and how the seconds count: the first ends two
+//! periods of `clk_rtc` after the RTC starts, whatever CLKDIV_M1 is, and a
+//! LOAD while the RTC runs does not change when a second ends.
 //!
 //! The RTC works out its state up to the time of each access, as the
 //! timer does. [`run`], an `async` function, wakes for what is on its way
@@ -39,12 +43,11 @@
 //! arrives with one of them, and so the seconds end with one too: with a clock
 //! of 1 Hz, at each of its rising edges.
 // TODO: measure on hardware: the phase of any other clk_rtc against the write
-// that crosses to it, when the first second ends after the RTC starts or a
-// LOAD (the model: a whole second after either), whether a LOAD takes the
-// setup registers as they are at the write or when it arrives (the model:
-// at the write), how old the time is that a read returns (the model: the
-// RTC's at the read), and whether INTR is a level or is held until
-// MATCH_ENA is cleared (the model: a level).
+// that crosses to it (the model: as late as it can be), when the first second
+// ends after the RTC was disabled and starts again (the model: as from reset),
+// how old the time is that a read returns (the model: the RTC's at the read),
+// and whether INTR is a level or is held until MATCH_ENA is cleared (the
+// model: a level).
 
 use std::collections::VecDeque;
 
@@ -119,6 +122,18 @@ const RTC: u32 = 1;
 /// The fastest `clk_rtc`: "any integer frequency in the range 1…65536 Hz"
 /// (section 4.8.4).
 const MAX_HZ: u64 = 65_536;
+
+/// The periods of `clk_rtc` that a write takes to arrive: "2 clk_rtc clock
+/// periods" (section 4.8.4).
+const ARRIVAL: u64 = 2;
+
+/// Those after which a LOAD has set the time. On an RP2040 B1, the time changed
+/// 2.2 to 2.9 periods after the write.
+const LOADED: u64 = 3;
+
+/// Those after which the first second ends, from when the RTC starts. On an
+/// RP2040 B1, it ended 3.1 to 3.9 periods after the write of RTC_ENABLE.
+const FIRST_SECOND: u64 = 2;
 
 /// Picoseconds in a second.
 const PS: u128 = 1_000_000_000_000;
@@ -249,20 +264,21 @@ impl RtcClock {
         Time::from_ps(ps.div_ceil(u128::from(self.src_hz)) as u64)
     }
 
-    /// When a write at `now` arrives at the RTC: "2 clk_rtc clock periods"
-    /// later (section 4.8.4). With a clock on a pin as its source, that is the
-    /// source's last rising edge within them.
-    fn arrival(&self, now: Time) -> Time {
-        let edge = self.on_pin.and_then(|clock| clock.rises().nth_after(now, 2 * self.div));
-        edge.unwrap_or_else(|| now + self.periods(2))
+    /// The end of `periods` periods of `clk_rtc` from `now`. With a clock on a
+    /// pin as its source, that is the source's last rising edge within them.
+    fn after(&self, now: Time, periods: u64) -> Time {
+        let edge = self.on_pin.and_then(|clock| clock.rises().nth_after(now, periods * self.div));
+        edge.unwrap_or_else(|| now + self.periods(periods))
     }
 }
 
 /// A write on its way to the RTC's domain.
 #[derive(Clone, Copy, Debug)]
 enum Crossing {
-    /// A write of CTRL, with the setup registers if it LOADs them.
-    Ctrl { value: u32, load: Option<DateTime> },
+    /// A write of RTC_ENABLE and FORCE_NOTLEAPYEAR.
+    Ctrl(u32),
+    /// A LOAD of the setup registers.
+    Load,
     /// A write of MATCH_ENA.
     Match(bool),
 }
@@ -295,8 +311,8 @@ pub(crate) struct Rtc {
     not_leap: bool,
     /// MATCH_ACTIVE.
     matching: bool,
-    /// The time the seconds count from, and how many have been counted.
-    start: Time,
+    /// The time that the first second ends at, and how many have been counted.
+    first: Time,
     seconds: u64,
     /// The date RTC_0 latched for RTC_1.
     latched: Option<u32>,
@@ -323,7 +339,7 @@ impl Rtc {
             active: false,
             not_leap: false,
             matching: false,
-            start: Time::ZERO,
+            first: Time::ZERO,
             seconds: 0,
             latched: None,
             intr: 0,
@@ -344,11 +360,11 @@ impl Rtc {
         (periods * u128::from(clock.div) * PS, u128::from(clock.src_hz))
     }
 
-    /// The time the second `n` after `self.start` ends at, rounded up.
-    fn end_of_second(&self, n: u64) -> Option<Time> {
+    /// The time that the next second ends at, rounded up.
+    fn end_of_second(&self) -> Option<Time> {
         let (ps, hz) = self.second(self.clock?);
-        let after = (u128::from(n) * ps).div_ceil(hz);
-        Some(self.start + Time::from_ps(after as u64))
+        let after = (u128::from(self.seconds) * ps).div_ceil(hz);
+        Some(self.first + Time::from_ps(after as u64))
     }
 
     /// Count the seconds that end by `until`.
@@ -357,8 +373,11 @@ impl Rtc {
             return Ok(());
         };
         let (ps, hz) = self.second(clock);
-        let elapsed = u128::from((until - self.start).as_ps());
-        let seconds = (elapsed * hz / ps) as u64;
+        if until < self.first {
+            return Ok(());
+        }
+        let elapsed = u128::from((until - self.first).as_ps());
+        let seconds = 1 + (elapsed * hz / ps) as u64;
         while self.seconds < seconds {
             self.seconds += 1;
             if let Some(now) = self.now.as_mut() {
@@ -369,22 +388,28 @@ impl Rtc {
     }
 
     /// Have the write `crossing` arrive at `at`.
-    fn arrive(&mut self, at: Time, crossing: Crossing) {
+    fn arrive(&mut self, at: Time, crossing: Crossing) -> Result<(), &'static str> {
         match crossing {
-            Crossing::Ctrl { value, load } => {
+            Crossing::Ctrl(value) => {
                 self.not_leap = value & FORCE_NOTLEAPYEAR != 0;
                 let enable = value & RTC_ENABLE != 0;
-                // The seconds count again from a LOAD and from the start.
-                if load.is_some() || enable && !self.active {
-                    (self.start, self.seconds) = (at, 0);
-                }
-                if load.is_some() {
-                    self.now = load;
+                if let (true, false, Some(clock)) = (enable, self.active, self.clock) {
+                    (self.first, self.seconds) = (clock.after(at, FIRST_SECOND), 0);
                 }
                 self.active = enable;
             }
+            Crossing::Load => {
+                let load = DateTime::from_registers(self.setup_0, self.setup_1);
+                if !load.legal(self.not_leap) {
+                    // "Illegal values may cause unexpected behaviour"
+                    // (section 4.8.1).
+                    return Err("a LOAD of the RTC with a value out of range");
+                }
+                self.now = Some(load);
+            }
             Crossing::Match(enable) => self.matching = enable,
         }
+        Ok(())
     }
 
     /// Work the RTC out up to `cx.cycle`, and have INTR and the interrupt
@@ -402,7 +427,7 @@ impl Rtc {
                 break;
             }
             self.count(at)?;
-            self.arrive(at, crossing);
+            self.arrive(at, crossing)?;
             self.crossing.pop_front();
         }
         self.count(until)?;
@@ -432,8 +457,7 @@ impl Rtc {
         }
     }
 
-    /// Send the write `crossing` on its way to the RTC: it arrives "2
-    /// clk_rtc clock periods" later (section 4.8.4).
+    /// Send the write `crossing` on its way to the RTC.
     fn cross(&mut self, crossing: Crossing, cx: &mut BusCx) -> Result<(), Refused> {
         let now = cx.clock.time_of_edge(cx.cycle);
         let clock = match self.clock {
@@ -448,7 +472,10 @@ impl Rtc {
             }
         };
         self.clock = Some(clock);
-        self.crossing.push_back((clock.arrival(now), crossing));
+        let periods = if matches!(crossing, Crossing::Load) { LOADED } else { ARRIVAL };
+        let at = clock.after(now, periods);
+        let behind = self.crossing.iter().take_while(|&&(other, _)| other <= at).count();
+        self.crossing.insert(behind, (at, crossing));
         self.share(cx);
         Ok(())
     }
@@ -458,7 +485,7 @@ impl Rtc {
     fn next_at(&self) -> Option<Time> {
         let arrival = self.crossing.front().map(|&(at, _)| at);
         let second = (self.active && (self.matching || self.irq_setup_0 & MATCH_ENA != 0))
-            .then(|| self.end_of_second(self.seconds + 1))
+            .then(|| self.end_of_second())
             .flatten();
         [arrival, second].into_iter().flatten().min()
     }
@@ -564,25 +591,21 @@ impl Block for Rtc {
             SETUP_1 => self.setup_1 = value & TIME_BITS,
             CTRL => {
                 let value = value & (FORCE_NOTLEAPYEAR | LOAD | RTC_ENABLE);
-                let load = (value & LOAD != 0)
-                    .then(|| DateTime::from_registers(self.setup_0, self.setup_1));
-                if load.is_some_and(|load| !load.legal(value & FORCE_NOTLEAPYEAR != 0)) {
-                    // "Illegal values may cause unexpected behaviour"
-                    // (section 4.8.1).
-                    return Err(Refused::Unmodelled("a LOAD of the RTC with a value out of range"));
-                }
-                let changes = load.is_some() || (value ^ self.ctrl) & !LOAD != 0;
                 // LOAD is "SC", self-clearing (table 577).
-                self.ctrl = value & !LOAD;
+                let (load, value) = (value & LOAD != 0, value & !LOAD);
+                let changes = value != self.ctrl;
+                self.ctrl = value;
+                let now = cx.clock.time_of_edge(cx.cycle);
+                let clock = cx.shared::<Shared>().clocks.rtc_clock(now);
+                let fast = clock.is_some_and(|clock| clock.src_hz > MAX_HZ * clock.div);
+                if fast && (load || changes) && value & RTC_ENABLE != 0 {
+                    return Err(Refused::Unmodelled("a clk_rtc above 65536 Hz"));
+                }
                 if changes {
-                    if value & RTC_ENABLE != 0 {
-                        let now = cx.clock.time_of_edge(cx.cycle);
-                        let clock = cx.shared::<Shared>().clocks.rtc_clock(now);
-                        if clock.is_some_and(|clock| clock.src_hz > MAX_HZ * clock.div) {
-                            return Err(Refused::Unmodelled("a clk_rtc above 65536 Hz"));
-                        }
-                    }
-                    self.cross(Crossing::Ctrl { value, load }, cx)?;
+                    self.cross(Crossing::Ctrl(value), cx)?;
+                }
+                if load {
+                    self.cross(Crossing::Load, cx)?;
                 }
             }
             IRQ_SETUP_0 | IRQ_SETUP_1 => {

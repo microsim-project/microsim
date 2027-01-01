@@ -76,13 +76,14 @@ fn time(dotw: u32, hour: u32, min: u32, sec: u32) -> u32 {
 }
 
 /// Load `date` and `time` with `ctrl` besides, and enable the RTC. Returns
-/// the cycle it starts at, two periods of `clk_rtc` after the writes.
+/// the cycle that the first second ends at: two periods of `clk_rtc` for the
+/// write to arrive, and two more.
 fn start(chip: &mut Standalone, date: u32, time: u32, ctrl: u32) -> u64 {
     write(chip, RTC + SETUP_0, date);
     write(chip, RTC + SETUP_1, time);
     write(chip, RTC + CTRL, LOAD | ctrl);
     write(chip, RTC + CTRL, RTC_ENABLE | ctrl);
-    chip.cycles() + 2 * PERIOD
+    chip.cycles() + 4 * PERIOD
 }
 
 fn write(chip: &mut Standalone, address: u32, value: u32) {
@@ -161,22 +162,25 @@ fn rtc_active_follows_rtc_enable_two_clk_rtc_periods_later() {
     assert_eq!(read(&mut chip, RTC + CTRL), 0);
 }
 
-/// The time counts a second every CLKDIV_M1 + 1 periods of `clk_rtc`, from
-/// when the RTC starts.
+/// The time counts a second every CLKDIV_M1 + 1 periods of `clk_rtc`, and the
+/// first ends two periods after the RTC starts.
 ///
 /// RP2040-datasheet build 4c5ccacb2c2f section 4.8.4: "The internal 1 Hz
 /// reference is created by an internal clock divider which divides
 /// clk_rtc by an integer value. The divide value minus 1 is set in
-/// CLKDIV_M1."
+/// CLKDIV_M1." It does not say when the first ends. On an RP2040 B1 with a
+/// CLKDIV_M1 of 47, it was 3.1 to 3.9 periods of `clk_rtc` after the write of
+/// RTC_ENABLE, which takes two to arrive, and the next ones were 48 periods
+/// each.
 #[test]
 fn a_second_is_clkdiv_m1_plus_1_periods_of_clk_rtc() {
     let mut chip = chip();
-    let started = start(&mut chip, date(2026, 12, 16), time(3, 17, 30, 10), 0);
-    run_to(&mut chip, started + SECOND - 1);
+    let first = start(&mut chip, date(2026, 12, 16), time(3, 17, 30, 10), 0);
+    run_to(&mut chip, first - 1);
     assert_eq!(now(&mut chip), (date(2026, 12, 16), time(3, 17, 30, 10)));
-    run_to(&mut chip, started + SECOND);
+    run_to(&mut chip, first);
     assert_eq!(now(&mut chip), (date(2026, 12, 16), time(3, 17, 30, 11)));
-    run_to(&mut chip, started + 50 * SECOND);
+    run_to(&mut chip, first + 49 * SECOND);
     assert_eq!(now(&mut chip), (date(2026, 12, 16), time(3, 17, 31, 0)));
 }
 
@@ -197,8 +201,8 @@ fn the_time_carries_into_the_next_day_month_and_year() {
     ];
     for (date, time, next_date, next_time) in cases {
         let mut chip = chip();
-        let started = start(&mut chip, date, time, 0);
-        run_to(&mut chip, started + SECOND);
+        let first = start(&mut chip, date, time, 0);
+        run_to(&mut chip, first);
         assert_eq!(now(&mut chip), (next_date, next_time), "from {date:#x} {time:#x}");
     }
 }
@@ -220,8 +224,8 @@ fn february_has_29_days_in_a_year_divisible_by_4() {
     ];
     for (year, ctrl, next) in cases {
         let mut chip = chip();
-        let started = start(&mut chip, date(year, 2, 28), time(1, 23, 59, 59), ctrl);
-        run_to(&mut chip, started + SECOND);
+        let first = start(&mut chip, date(year, 2, 28), time(1, 23, 59, 59), ctrl);
+        run_to(&mut chip, first);
         assert_eq!(now(&mut chip), (next, time(2, 0, 0, 0)), "{year} {ctrl:#x}");
     }
 }
@@ -234,33 +238,56 @@ fn february_has_29_days_in_a_year_divisible_by_4() {
 #[test]
 fn reading_rtc_0_latches_rtc_1() {
     let mut chip = chip();
-    let started = start(&mut chip, date(2026, 12, 31), time(4, 23, 59, 59), 0);
-    run_to(&mut chip, started + SECOND - 1);
+    let first = start(&mut chip, date(2026, 12, 31), time(4, 23, 59, 59), 0);
+    run_to(&mut chip, first - 1);
     assert_eq!(read(&mut chip, RTC + RTC_0), time(4, 23, 59, 59));
-    run_to(&mut chip, started + SECOND);
+    run_to(&mut chip, first);
     assert_eq!(read(&mut chip, RTC + RTC_1), date(2026, 12, 31), "latched");
     assert_eq!(now(&mut chip), (date(2027, 1, 1), time(5, 0, 0, 0)));
 }
 
-/// A LOAD while the RTC runs sets the time, and the seconds count again
-/// from it.
+/// A LOAD while the RTC runs sets the time within three periods of `clk_rtc`,
+/// and the seconds end when they did before.
 ///
 /// RP2040-datasheet build 4c5ccacb2c2f section 4.8.5.2: "It is possible to
 /// change the current time while the RTC is running. Write the desired
-/// values, then set the LOAD bit in the CTRL register."
+/// values, then set the LOAD bit in the CTRL register." On an RP2040 B1, the
+/// time changed 2.2 to 2.9 periods after the write, and the next second ended
+/// the sooner, the later in the second the LOAD was.
 #[test]
 fn a_load_while_running_sets_the_time() {
     let mut chip = chip();
-    let started = start(&mut chip, date(2026, 12, 16), time(3, 8, 0, 0), 0);
-    run_to(&mut chip, started + SECOND + SECOND / 2);
+    let first = start(&mut chip, date(2026, 12, 16), time(3, 8, 0, 0), 0);
+    run_to(&mut chip, first + SECOND / 2);
     write(&mut chip, RTC + SETUP_1, time(3, 9, 0, 0));
-    let loaded = chip.cycles() + 2 * PERIOD;
+    let loaded = chip.cycles() + 3 * PERIOD;
     write(&mut chip, RTC + CTRL, LOAD | RTC_ENABLE);
     assert_eq!(read(&mut chip, RTC + CTRL), RTC_ENABLE | RTC_ACTIVE, "LOAD clears itself");
+    run_to(&mut chip, loaded - 1);
+    assert_eq!(now(&mut chip).1, time(3, 8, 0, 1));
     run_to(&mut chip, loaded);
     assert_eq!(now(&mut chip).1, time(3, 9, 0, 0));
-    run_to(&mut chip, loaded + SECOND);
+    run_to(&mut chip, first + SECOND - 1);
+    assert_eq!(now(&mut chip).1, time(3, 9, 0, 0));
+    run_to(&mut chip, first + SECOND);
     assert_eq!(now(&mut chip).1, time(3, 9, 0, 1));
+}
+
+/// A LOAD takes the setup registers as they are when it arrives.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f section 4.8.5.2 has the LOAD bit set
+/// after the values are written, and does not say what a later write does. An
+/// RP2040 B1 loaded the seconds that were written to SETUP_1 right after LOAD.
+#[test]
+fn a_load_takes_the_setup_registers_as_it_arrives() {
+    let mut chip = chip();
+    write(&mut chip, RTC + SETUP_0, date(2026, 1, 1));
+    write(&mut chip, RTC + SETUP_1, time(4, 0, 0, 5));
+    write(&mut chip, RTC + CTRL, LOAD);
+    write(&mut chip, RTC + SETUP_1, time(4, 0, 0, 40));
+    let at = chip.cycles();
+    run_to(&mut chip, at + 3 * PERIOD);
+    assert_eq!(now(&mut chip), (date(2026, 1, 1), time(4, 0, 0, 40)));
 }
 
 /// A disabled RTC holds its time.
@@ -270,8 +297,8 @@ fn a_load_while_running_sets_the_time() {
 #[test]
 fn a_disabled_rtc_holds_its_time() {
     let mut chip = chip();
-    let started = start(&mut chip, date(2026, 12, 16), time(3, 8, 0, 0), 0);
-    run_to(&mut chip, started + 2 * SECOND);
+    let first = start(&mut chip, date(2026, 12, 16), time(3, 8, 0, 0), 0);
+    run_to(&mut chip, first + SECOND);
     write(&mut chip, RTC + CTRL, 0);
     let at = chip.cycles();
     run_to(&mut chip, at + 3 * SECOND);
@@ -291,7 +318,7 @@ fn a_disabled_rtc_holds_its_time() {
 #[test]
 fn the_alarm_interrupts_while_the_time_matches() {
     let mut chip = chip();
-    let started = start(&mut chip, date(2026, 12, 16), time(3, 8, 0, 0), 0);
+    let first = start(&mut chip, date(2026, 12, 16), time(3, 8, 0, 0), 0);
     write(&mut chip, RTC + IRQ_SETUP_1, SEC_ENA | 2);
     write(&mut chip, RTC + INTE, 1);
     let at = chip.cycles();
@@ -300,15 +327,15 @@ fn the_alarm_interrupts_while_the_time_matches() {
     assert_eq!(read(&mut chip, RTC + IRQ_SETUP_0), MATCH_ENA);
     run_to(&mut chip, at + 2 * PERIOD);
     assert_eq!(read(&mut chip, RTC + IRQ_SETUP_0), MATCH_ENA | MATCH_ACTIVE);
-    run_to(&mut chip, started + 2 * SECOND - 1);
+    run_to(&mut chip, first + SECOND - 1);
     assert_eq!(read(&mut chip, RTC + INTR), 0);
     assert!(!chip.cpu.scs.is_pending(IRQ0 + IRQ));
-    run_to(&mut chip, started + 2 * SECOND + 2);
+    run_to(&mut chip, first + SECOND + 2);
     assert!(chip.cpu.scs.is_pending(IRQ0 + IRQ));
     assert_eq!([INTR, INTS].map(|register| read(&mut chip, RTC + register)), [1, 1]);
-    run_to(&mut chip, started + 3 * SECOND);
+    run_to(&mut chip, first + 2 * SECOND);
     assert_eq!(read(&mut chip, RTC + INTR), 0, "the second after");
-    run_to(&mut chip, started + 62 * SECOND);
+    run_to(&mut chip, first + 61 * SECOND);
     assert_eq!(read(&mut chip, RTC + INTR), 1, "a minute later");
 }
 
@@ -319,10 +346,10 @@ fn the_alarm_interrupts_while_the_time_matches() {
 #[test]
 fn the_alarm_matches_every_enabled_field() {
     let mut chip = chip();
-    let started = start(&mut chip, date(2026, 12, 16), time(3, 8, 0, 58), 0);
+    let first = start(&mut chip, date(2026, 12, 16), time(3, 8, 0, 58), 0);
     write(&mut chip, RTC + IRQ_SETUP_1, MIN_ENA | 1 << 8);
     write(&mut chip, RTC + IRQ_SETUP_0, MATCH_ENA | DAY_ENA | 17);
-    run_to(&mut chip, started + 3 * SECOND);
+    run_to(&mut chip, first + 2 * SECOND);
     assert_eq!(read(&mut chip, RTC + INTR), 0, "the wrong day");
     // Clear MATCH_ENA alone, then change the day.
     write(&mut chip, RTC + IRQ_SETUP_0, DAY_ENA | 17);
@@ -357,8 +384,8 @@ fn intf_forces_the_interrupt_and_inte_masks_it() {
 #[test]
 fn a_reset_resets_the_rtc() {
     let mut chip = chip();
-    let started = start(&mut chip, date(2026, 12, 16), time(3, 8, 0, 0), 0);
-    run_to(&mut chip, started + 1);
+    let first = start(&mut chip, date(2026, 12, 16), time(3, 8, 0, 0), 0);
+    run_to(&mut chip, first);
     let bit = 1 << 15;
     write(&mut chip, RESETS + 0x2000, bit);
     write(&mut chip, RESETS + 0x3000, bit);
@@ -406,8 +433,9 @@ fn a_load_out_of_range_is_not_modelled() {
         let mut chip = chip();
         write(&mut chip, RTC + SETUP_0, date);
         write(&mut chip, RTC + SETUP_1, time);
-        let loaded = chip.write(RTC + CTRL, Size::Word, LOAD | ctrl);
-        assert_eq!(loaded, Err(unmodelled(what)), "{date:#x} {time:#x}");
+        write(&mut chip, RTC + CTRL, LOAD | ctrl);
+        let loaded = chip.time_of_cycle(chip.cycles() + 3 * PERIOD + 1);
+        assert_eq!(chip.advance_to(loaded), Err(unmodelled(what)), "{date:#x} {time:#x}");
     }
 }
 
@@ -418,8 +446,8 @@ fn a_load_out_of_range_is_not_modelled() {
 #[test]
 fn the_year_past_4095_is_not_modelled() {
     let mut chip = chip();
-    let started = start(&mut chip, date(4095, 12, 31), time(0, 23, 59, 59), 0);
-    run_to(&mut chip, started + SECOND);
+    let first = start(&mut chip, date(4095, 12, 31), time(0, 23, 59, 59), 0);
+    run_to(&mut chip, first);
     let read = chip.read(RTC + RTC_0, Size::Word);
     assert_eq!(read, Err(unmodelled("the RTC's year past 4095")));
 }
@@ -524,10 +552,11 @@ fn the_rtc_counts_the_pulses_of_a_gps_on_gpin0() {
     chip.advance_to(ms(1_251)).unwrap();
     assert_eq!(read(&mut chip, RTC + CTRL), RTC_ENABLE | RTC_ACTIVE);
     for (at, expected) in [
-        (2_249, time(3, 11, 59, 58)),
-        (2_251, time(3, 11, 59, 59)),
-        (3_249, time(3, 11, 59, 59)),
-        (3_251, time(3, 12, 0, 0)),
+        (2_251, time(3, 11, 59, 58)),
+        (3_249, time(3, 11, 59, 58)),
+        (3_251, time(3, 11, 59, 59)),
+        (4_249, time(3, 11, 59, 59)),
+        (4_251, time(3, 12, 0, 0)),
     ] {
         chip.advance_to(ms(at)).unwrap();
         assert_eq!(read(&mut chip, RTC + RTC_0), expected, "{at} ms");

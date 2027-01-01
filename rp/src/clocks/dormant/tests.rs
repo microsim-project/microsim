@@ -334,9 +334,9 @@ fn an_alarm_of_the_rtc_wakes_the_chip() {
     rtc_start(&mut chip, 3);
     let cycle = chip.cycles();
     write(&mut chip, XOSC_DORMANT, DORMANT);
-    // The writes arrive with the clock's second edge after them, and four
-    // seconds later it is three past midnight.
-    let edge = from + MS * 6000;
+    // The writes arrive with the clock's second edge after them. The first
+    // second ends with the fourth, and three later it is three past midnight.
+    let edge = from + MS * 7000;
     chip.advance_to(edge - MS).unwrap();
     assert!(chip.cycles() <= cycle + 3);
     chip.advance_to(edge + Time::from_us(30)).unwrap();

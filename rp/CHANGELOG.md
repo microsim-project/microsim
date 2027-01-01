@@ -74,6 +74,10 @@ What changes for users of `microsim-rp`.
 - A PLL takes 49 µs to lock, as on an RP2040 B1. LOCK is clear until then, and a
   clock from the PLL is a fault. It locked at once before. VCOPD does not stop a
   PLL that runs.
+- RP2040: the RTC's first second ends two cycles of `clk_rtc` after the RTC
+  starts, as on the chip, and not a whole second. A LOAD takes three cycles and
+  not two, takes the setup registers as they are then, and does not begin a new
+  second.
 - RP2040: a PLL can stop while `clk_rtc` is set to run from it, if the RTC does
   not need the clock. It was a fault.
 - RP2040: a DMA channel that reads or writes the SIO gets a bus error, as on the
