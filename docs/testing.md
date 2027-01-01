@@ -31,9 +31,10 @@ hardware has shown it wrong.
   end. The RTL is the design itself, so where it and the datasheet disagree
   on what the RP2350 does, the RTL is the likelier to be right. Random
   programs and random encodings exercise it beyond the hand-written tests.
-- **The Hazard3 core** for the QingKe V2A core: every 16-bit instruction of the C
-  extension and the base instructions with random operands, from random registers. The two share
-  their arithmetic, which this does not check.
+- **The Hazard3 core** for the QingKe V2A core and the ESP-RISC-V CPU: every
+  16-bit instruction of the C extension and the base instructions with random
+  operands, from random registers. They share their arithmetic, which this does
+  not check.
 - **ucsim_stm8**, SDCC's simulator, for the STM8 core: registers and the cycle
   count, and RAM at the end. The instructions whose cycles it counts otherwise
   than the manual are listed in the test.
@@ -54,8 +55,9 @@ Test suites that others wrote are witnesses too:
   and every bus cycle.
 - **Klaus Dormann's functional tests** for the W65C02S core: programs that
   test every instruction and run to a trap at success or at the failed check.
-- **riscv-arch-test**, the RISC-V certification tests, for the Hazard3 core:
-  programs that check themselves against results of the Sail reference model.
+- **riscv-arch-test**, the RISC-V certification tests, for the Hazard3 core
+  and the ESP-RISC-V CPU: programs that check themselves against results of the
+  Sail reference model.
 
 The first two are read from submodules in `vendor`, so their tests are
 `#[ignore]`d. The programs of riscv-arch-test are checked in.

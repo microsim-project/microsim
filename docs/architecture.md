@@ -120,9 +120,10 @@ are in the crate of their family.
   RP2350. What the two run alike is shared as functions.
 - `microsim-riscv` (`riscv`) has [RISC-V][riscv] cores, each in a module of its
   own with a bare machine with only flash and RAM: the [Hazard3][hazard3] in
-  `hazard3`, and the QingKe V2A in `qingke`. Each also has the microcontroller
-  that a chip is built on: the [RP2350][rp2350] in `microsim-rp`, and the
-  [CH32V003][ch32v003] in `microsim-ch32`. What the cores run alike is shared as
+  `hazard3`, the QingKe V2A in `qingke`, and the ESP-RISC-V CPU of the ESP32-C3
+  in `esp_rv`. Each also has the microcontroller that a chip is built on: the
+  [RP2350][rp2350] in `microsim-rp`, and the [CH32V003][ch32v003] in
+  `microsim-ch32`. What the cores run alike is shared as
   functions.
 - `microsim-stm8` (`stm8`) has the [STM8][stm8] core, a bare machine, and its
   chips.

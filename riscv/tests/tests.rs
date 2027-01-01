@@ -3,6 +3,10 @@
 
 #[cfg(feature = "hazard3")]
 mod arch;
+#[cfg(feature = "esp-rv")]
+mod esp_rv_arch;
+#[cfg(all(feature = "esp-rv", feature = "hazard3"))]
+mod esp_rv_diff;
 #[cfg(feature = "hazard3")]
 mod hazard3_diff;
 #[cfg(all(feature = "hazard3", feature = "qingke"))]

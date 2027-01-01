@@ -1,0 +1,426 @@
+//! The generic chip in a simulation, with test peripherals: an LED register
+//! that drives a net, one that answers slowly, a timer, and a flash that code
+//! runs from. The clock runs at 1 MHz, so a cycle is a microsecond. The cycles
+//! are the core's provisional ones.
+
+use microsim_core::chip::{BuildError, SecondCore, Wiring};
+use microsim_core::peripheral::task::{Async, Cx, Registers};
+use microsim_core::peripheral::{BusCx, MemoryMapped, PeekCx, Peripheral, Reset};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
+use microsim_core::sim::{self, Sim, Stop, Time};
+use microsim_core::{Component, ComponentFault, Fault, FindingKind, PeripheralFault};
+use microsim_loader::{EM_RISCV, elf_parse};
+
+use super::{Builder, Describe, Mcu, Standalone, mcu};
+use crate::Size;
+
+const FLASH: u32 = 0x4200_0000;
+const RAM: u32 = 0x3FC8_0000;
+const LED: u32 = 0x6000_0000;
+const SLOW: u32 = 0x6000_1000;
+const TIMER: u32 = 0x6000_2000;
+/// The window of the flash that answers as a peripheral.
+const WINDOW: u32 = 0x4300_0000;
+
+const A1: usize = 11;
+const A2: usize = 12;
+
+macro_rules! asm {
+    ($text:literal) => {
+        microsim_asm::riscv_asm!(march = "rv32im_zicsr_zifencei", base = "0x42000000", $text)
+    };
+}
+
+/// A chip that a closure describes, adding the nets and drivers of its
+/// peripherals to the chip's component.
+struct Described<F>(F);
+
+impl<F> Describe for Described<F>
+where
+    F: FnOnce(&mut sim::Builder) -> Builder + Send + 'static,
+{
+    fn describe(self: Box<Self>, sim: &mut sim::Builder, _: Wiring) -> Result<Builder, BuildError> {
+        Ok((self.0)(sim))
+    }
+}
+
+struct Led {
+    driver: DriverId,
+}
+
+impl MemoryMapped for Led {
+    fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
+        Ok(0)
+    }
+
+    fn write(
+        &mut self,
+        _: u32,
+        _: Size,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
+        cx.drive(self.driver, if value & 1 != 0 { Drive::High } else { Drive::Low });
+        Ok(())
+    }
+}
+
+impl Peripheral for Led {
+    fn poll(&mut self, _: &mut BusCx) {}
+
+    fn reset(&mut self, _: Reset, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        cx.drive(self.driver, Drive::HighZ);
+        Ok(())
+    }
+}
+
+/// A register that takes 25 cycles to answer. A read reads the cycle of the
+/// answer.
+#[derive(Clone, Default)]
+struct SlowRegs;
+
+impl MemoryMapped for SlowRegs {
+    fn read(&mut self, _: u32, _: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
+        cx.defer()?;
+        Ok(0)
+    }
+
+    fn write(&mut self, _: u32, _: Size, _: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        cx.defer()
+    }
+}
+
+impl Registers for SlowRegs {}
+
+async fn answer_slowly(cx: Cx<SlowRegs>) {
+    loop {
+        let access = cx.deferred().await;
+        cx.clocks(25).await;
+        cx.answer(access, Ok(cx.now() as u32));
+    }
+}
+
+/// A timer that requests interrupt 7 the written number of cycles after the
+/// write, until the next write.
+#[derive(Clone, Default)]
+struct TimerRegs {
+    cycles: u64,
+    flag: bool,
+}
+
+impl MemoryMapped for TimerRegs {
+    fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
+        Ok(0)
+    }
+
+    fn write(&mut self, _: u32, _: Size, value: u32, _: &mut BusCx) -> Result<(), PeripheralFault> {
+        *self = TimerRegs { cycles: value.into(), flag: false };
+        Ok(())
+    }
+}
+
+impl Registers for TimerRegs {
+    fn interrupts(&self, _: u64) -> u64 {
+        u64::from(self.flag) << 7
+    }
+}
+
+async fn time(cx: Cx<TimerRegs>) {
+    loop {
+        let cycles = cx.regs(|regs| std::mem::take(&mut regs.cycles));
+        if cycles == 0 {
+            cx.written().await;
+            continue;
+        }
+        cx.clocks(cycles).await;
+        cx.regs(|regs| regs.flag = true);
+    }
+}
+
+/// The program in the window: `li a2, 5` and `jr ra`.
+const WINDOW_CODE: [u32; 2] = [0x0050_0613, 0x0000_8067];
+
+/// The flash behind the window, which answers whole words, 10 cycles later the
+/// first time.
+#[derive(Clone, Default)]
+struct WindowRegs {
+    cached: [bool; 2],
+}
+
+fn window_index(addr: u32) -> usize {
+    (addr - WINDOW) as usize / 4
+}
+
+impl MemoryMapped for WindowRegs {
+    fn peek(&self, addr: u32, size: Size, _: &PeekCx) -> Option<u32> {
+        let index = window_index(addr);
+        let word = self.cached[index].then_some(WINDOW_CODE[index])?;
+        Some(word >> (8 * (addr & 3)) & (u64::MAX >> (64 - 8 * size.bytes())) as u32)
+    }
+
+    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
+        assert_eq!(size, Size::Word);
+        cx.defer()?;
+        self.cached[window_index(addr)] = true;
+        Ok(0)
+    }
+
+    fn write(&mut self, _: u32, _: Size, _: u32, _: &mut BusCx) -> Result<(), PeripheralFault> {
+        Err(PeripheralFault::Unmodelled { what: "a write to the window" })
+    }
+}
+
+impl Registers for WindowRegs {}
+
+async fn fill(cx: Cx<WindowRegs>) {
+    loop {
+        let access = cx.deferred().await;
+        cx.clocks(10).await;
+        cx.answer(access, Ok(0));
+    }
+}
+
+/// Something that has work to do every 1,000,003 cycles, so that the chip never
+/// halts.
+async fn tick(cx: Cx<SlowRegs>) {
+    loop {
+        cx.clocks(1_000_003).await;
+    }
+}
+
+/// A chip without peripherals.
+fn plain() -> Builder {
+    let mut config = mcu::Config::new(super::Config { reset_vector: FLASH });
+    config.code.push(WINDOW..=WINDOW + 7);
+    let mut builder = Builder::new("TEST", config, 1_000_000);
+    builder.memory("flash", FLASH, 0x1000, false, 0xFF).memory("ram", RAM, 0x1000, true, 0);
+    builder
+}
+
+/// The chip with the peripherals, and a program in its flash, reset. Returns it
+/// and the LED's net.
+fn chip(elf: &[u8]) -> (Standalone, NetId) {
+    chip_with(elf, false)
+}
+
+/// The chip of [`chip`], with [`tick`] if `ticks`.
+fn chip_with(elf: &[u8], ticks: bool) -> (Standalone, NetId) {
+    let mut sim = Sim::new();
+    let rails = sim.rails_add("VCC", "GND");
+    let net = sim.net_add("LED");
+    let described = Described(move |sim: &mut sim::Builder| {
+        let mut builder = plain();
+        let driver = sim.driver_add(net, Electrical::PLACEHOLDER);
+        builder.peripheral("LED", LED, LED + 3, Led { driver });
+        builder.peripheral("SLOW", SLOW, SLOW + 3, Async::new(SlowRegs, answer_slowly));
+        builder.peripheral("TIMER", TIMER, TIMER + 3, Async::new(TimerRegs::default(), time));
+        let window = Async::new(WindowRegs::default(), fill);
+        builder.peripheral("WINDOW", WINDOW, WINDOW + 7, window);
+        if ticks {
+            builder.unmapped("TICK", Async::new(SlowRegs, tick));
+        }
+        builder.pad("LED", net);
+        builder
+    });
+    let id = Mcu::builder("U1", described).rails(rails).build(&mut sim).unwrap();
+    let mut mcu = Standalone { sim, id, rails };
+    mcu.load(&elf_parse(elf, EM_RISCV).unwrap()).unwrap();
+    let net = mcu.pad("LED").unwrap();
+    (mcu, net)
+}
+
+/// The fault `fault` in the chip.
+fn in_u1(fault: ComponentFault) -> Fault {
+    let component = Component { reference: "U1".into(), value: Some("TEST".into()) };
+    Fault::Component { component, fault }
+}
+
+fn us(us: u64) -> Time {
+    Time::from_us(us)
+}
+
+#[test]
+fn a_peripheral_write_takes_effect_at_the_end_of_its_cycle() {
+    let (mut mcu, led) = chip(asm!("lui a0, 0x60000\nli a1, 1\nsw a1, 0(a0)\nj ."));
+    assert_eq!(mcu.run(1_000), Ok(Stop::Halted));
+    // SW takes cycles 2 and 3. Its access is in the last and takes effect at
+    // the edge that ends it.
+    assert_eq!(mcu.nets().history(led).last(), Some(&(us(4), Level::High)));
+}
+
+#[test]
+fn an_instruction_waits_for_a_peripheral_that_answers_later() {
+    let (mut mcu, led) = chip(asm!(
+        "
+        lui a0, 0x60000
+        lui a3, 0x60001
+        lw a2, 0(a3)
+        sw a2, 0(a3)
+        li a1, 1
+        sw a1, 0(a0)
+        j .
+        "
+    ));
+    assert_eq!(mcu.run(1_000), Ok(Stop::Halted));
+    // The access of LW is in cycle 3, and its answer comes 25 cycles later.
+    assert_eq!(mcu.cpu.x(A2), 28);
+    let (lit, _) = *mcu.nets().history(led).last().unwrap();
+    assert_eq!(lit, us(59));
+}
+
+/// A fetch from a peripheral waits for the word, and then starts again.
+#[test]
+fn code_runs_from_a_peripheral() {
+    let (mut mcu, _) = chip(asm!(
+        "
+        lui a0, 0x43000
+        jalr a0
+        jalr a0
+        j .
+        "
+    ));
+    assert_eq!(mcu.run(1_000), Ok(Stop::Halted));
+    assert_eq!(mcu.cpu.x(A2), 5);
+    // Two words take a wait the first time, and none the second time.
+    let now = mcu.now();
+    assert!((us(34)..us(45)).contains(&now), "{now:?}");
+}
+
+#[test]
+fn time_passes_in_a_loop_that_changes_nothing() {
+    for elf in [asm!("j ."), asm!(".option rvc\nc.j .")] {
+        assert_eq!(chip(elf).0.run(1_000), Ok(Stop::Halted));
+        let (mut mcu, _) = chip_with(elf, true);
+        // Too long to go round one by one within the test.
+        assert_eq!(mcu.run_until(Time::from_ms(3_600_000)), Ok(Stop::Deadline));
+        assert_eq!(mcu.now(), Time::from_ms(3_600_000));
+    }
+}
+
+/// The performance counter has the jumps of a loop that the simulation skips.
+#[test]
+fn the_counter_counts_the_jumps_that_are_skipped() {
+    let (mut mcu, _) = chip(asm!(
+        "
+        la a0, vectors
+        csrw mtvec, a0
+        csrwi 0x7e0, 2
+        csrwi 0x7e2, 0
+        lui a3, 0x60002
+        li a1, 3000
+        sw a1, 0(a3)
+        csrsi mstatus, 8
+        j .
+        .balign 256
+        vectors:
+        .org vectors + 4 * 7
+        csrr a2, 0x7e2
+        sw zero, 0(a3)
+        j .
+        "
+    ));
+    assert_eq!(mcu.run_until(us(10_000)), Ok(Stop::Halted));
+    // A jump takes 3 cycles.
+    assert!((1_000..1_010).contains(&mcu.cpu.x(A2)), "{}", mcu.cpu.x(A2));
+}
+
+/// The timer's interrupt wakes the core, which runs its handler.
+#[test]
+fn a_peripherals_interrupt_wakes_the_core() {
+    let (mut mcu, led) = chip(asm!(
+        "
+        la a0, vectors
+        csrw mtvec, a0
+        lui a3, 0x60002
+        li a1, 1000
+        sw a1, 0(a3)
+        csrsi mstatus, 8
+        wfi
+        j .
+        .balign 256
+        vectors:
+        .org vectors + 4 * 7
+        sw zero, 0(a3)
+        csrr a1, mcause
+        lui a0, 0x60000
+        li a2, 1
+        sw a2, 0(a0)
+        mret
+        "
+    ));
+    assert_eq!(mcu.run_until(us(10_000)), Ok(Stop::Halted));
+    assert_eq!(mcu.cpu.x(A1), 0x8000_0007);
+    let (lit, _) = *mcu.nets().history(led).last().unwrap();
+    assert!((us(1_010)..us(1_030)).contains(&lit), "{lit:?}");
+}
+
+#[test]
+fn what_goes_astray_stops_the_run() {
+    let cases = [
+        (
+            asm!("lui a0, 0x50000\nlw a0, 0(a0)"),
+            ComponentFault::BadDataAddress { addr: 0x5000_0000 },
+        ),
+        // A peripheral that code does not run from.
+        (
+            asm!("lui a0, 0x60000\njr a0"),
+            ComponentFault::BadProgramAddress { word_addr: 0x6000_0000 },
+        ),
+    ];
+    for (elf, fault) in cases {
+        assert_eq!(chip(elf).0.run(10), Err(in_u1(fault)));
+    }
+}
+
+/// It is a finding, and traps if the simulation allows that.
+#[test]
+fn an_illegal_instruction_is_a_finding() {
+    let elf = asm!(
+        "
+        la a0, vectors
+        csrw mtvec, a0
+        .word 0
+        .balign 256
+        vectors:
+        csrr a1, mcause
+        csrr a2, mepc
+        j .
+        "
+    );
+    let Err(Fault::Component { fault: ComponentFault::Finding { kind, by, .. }, .. }) =
+        chip(elf).0.run(100)
+    else {
+        panic!("the run stops with a finding");
+    };
+    assert_eq!((kind, by), (FindingKind::IllegalInstruction, "an ESP-RISC-V CPU"));
+    let (mut mcu, _) = chip(elf);
+    mcu.sim.allow(FindingKind::IllegalInstruction);
+    assert_eq!(mcu.run(100), Ok(Stop::Halted));
+    assert_eq!((mcu.cpu.x(A1), mcu.cpu.x(A2)), (2, FLASH + 12));
+    assert_eq!(mcu.sim.findings().len(), 1);
+}
+
+/// Why the chip that `builder` describes is refused.
+fn refused(builder: Builder) -> String {
+    match Standalone::new(builder) {
+        Err(BuildError::Config { why, .. }) => why,
+        Err(other) => panic!("refused with {other}"),
+        Ok(_) => panic!("the chip is built"),
+    }
+}
+
+#[test]
+fn a_chip_that_the_core_does_not_fit_is_refused() {
+    let config = mcu::Config::new(super::Config { reset_vector: 0 });
+    let mut builder = Builder::new("TEST", config, 1_000_000);
+    builder.memory("flash", FLASH, 0x1000, false, 0xFF);
+    assert_eq!(refused(builder), "the core starts at 0x00000000, where there is no memory");
+    let mut builder = plain();
+    builder.second_core(SecondCore::default());
+    assert_eq!(refused(builder), "a second core is not modelled for an ESP-RISC-V CPU");
+    let mut builder = plain();
+    let hearer = builder.unmapped("HEARER", Async::new(SlowRegs, answer_slowly));
+    builder.hears_core(hearer);
+    let why = "a peripheral hears the core, but an ESP-RISC-V CPU tells it nothing";
+    assert_eq!(refused(builder), why);
+}

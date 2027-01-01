@@ -1,14 +1,15 @@
 //! RISC-V support for Microsim.
 //!
 //! Each core is a type of its own, in a module of its own: [`hazard3`] has the
-//! Hazard3 of the RP2350, and [`qingke`] the QingKe V2A of the CH32V003. What
-//! the cores have in common is shared as functions.
+//! Hazard3 of the RP2350, [`qingke`] the QingKe V2A of the CH32V003, and
+//! [`esp_rv`] the ESP-RISC-V CPU of the ESP32-C3. What the cores have in common
+//! is shared as functions.
 //!
-//! Each core needs the feature with the name of its module. None is on by
-//! default.
+//! Each core needs the feature with the name of its module, with `esp-rv` for
+//! `esp_rv`. None is on by default.
 
 #![cfg_attr(
-    not(all(feature = "hazard3", feature = "qingke")),
+    not(all(feature = "esp-rv", feature = "hazard3", feature = "qingke")),
     allow(dead_code, reason = "the shared modules have what only some of the cores use")
 )]
 
@@ -17,6 +18,8 @@ pub use microsim_core::peripheral::Size;
 mod alu;
 mod compressed;
 mod encoding;
+#[cfg(feature = "esp-rv")]
+pub mod esp_rv;
 #[cfg(feature = "hazard3")]
 pub mod hazard3;
 #[cfg(feature = "qingke")]

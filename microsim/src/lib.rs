@@ -24,7 +24,8 @@
 //! | `armv6m`  | `arm`       | of these, only the Cortex-M0+                 |
 //! | `armv7m`  | `arm`       | of these, only the Cortex-M4                  |
 //! | `armv8m`  | `arm`       | of these, only the Cortex-M33                 |
-//! | `riscv`   | `riscv`     | the Hazard3 and QingKe V2A cores              |
+//! | `riscv`   | `riscv`     | the Hazard3, QingKe V2A and ESP-RISC-V cores  |
+//! | `esp-rv`  | `riscv`     | of these, only the ESP-RISC-V CPU             |
 //! | `hazard3` | `riscv`     | of these, only the Hazard3                    |
 //! | `qingke`  | `riscv`     | of these, only the QingKe V2A                 |
 //! | `stm8`    | `stm8`      | the STM8 core, a bare machine and STM8S chips |
@@ -123,10 +124,10 @@ pub use microsim_proto as proto;
 #[cfg(feature = "py32")]
 pub use microsim_py32 as py32;
 pub use microsim_registry::{PartBuilder, PartError, part, registry};
-/// RISC-V: the Hazard3 core of the RP2350 and the QingKe V2A core of the
-/// CH32V003, if their features are on, each with a bare machine with only flash
-/// and RAM. See [`microsim_riscv`].
-#[cfg(any(feature = "hazard3", feature = "qingke"))]
+/// RISC-V: the Hazard3 core of the RP2350, the QingKe V2A core of the CH32V003
+/// and the ESP-RISC-V CPU of the ESP32-C3, if their features are on, each with
+/// a bare machine with only flash and RAM. See [`microsim_riscv`].
+#[cfg(any(feature = "esp-rv", feature = "hazard3", feature = "qingke"))]
 pub use microsim_riscv as riscv;
 /// Raspberry Pi microcontrollers. See [`microsim_rp`].
 #[cfg(any(feature = "rp2040", feature = "rp2350"))]

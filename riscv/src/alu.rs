@@ -1,6 +1,7 @@
-//! What the base instructions compute, the same for each core.
+//! What the instructions of the base ISA and the M extension compute, the same
+//! for each core.
 //!
-//! RISC-V unprivileged ISA 20191213, sections 2.4 to 2.6.
+//! RISC-V unprivileged ISA 20191213, sections 2.4 to 2.6 and chapter 7.
 
 use crate::Size;
 use crate::encoding::{funct3, funct7, imm_i, sign_extend};
@@ -41,6 +42,27 @@ pub(crate) fn op(op: u32, rs1: u32, rs2: u32) -> Option<u32> {
         (0b000_0000, 0b111) => rs1 & rs2,
         _ => return None,
     })
+}
+
+/// The result of the M extension's instruction `funct3` on `a` and `b`.
+///
+/// Division rounds towards zero, and the remainder takes the sign of the
+/// dividend. Division by zero and signed overflow give the results of
+/// RISC-V unprivileged ISA 20191213, table 7.1, without a trap.
+pub(crate) fn muldiv(funct3: u32, a: u32, b: u32) -> u32 {
+    let (signed_a, signed_b) = (i64::from(a as i32), i64::from(b as i32));
+    match funct3 {
+        0b000 => a.wrapping_mul(b),
+        0b001 => ((signed_a * signed_b) >> 32) as u32,
+        0b010 => ((signed_a * i64::from(b)) >> 32) as u32,
+        0b011 => ((u64::from(a) * u64::from(b)) >> 32) as u32,
+        0b100 if b == 0 => u32::MAX,
+        0b100 => (a as i32).wrapping_div(b as i32) as u32,
+        0b101 => a.checked_div(b).unwrap_or(u32::MAX),
+        0b110 if b == 0 => a,
+        0b110 => (a as i32).wrapping_rem(b as i32) as u32,
+        _ => a.checked_rem(b).unwrap_or(a),
+    }
 }
 
 /// Whether the branch `op` is taken, or `None` if it is no branch.

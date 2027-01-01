@@ -4,8 +4,8 @@ What changes for users of `microsim-riscv`.
 
 ## 0.3.0 (unreleased)
 
-- Breaking: each core needs its feature, `hazard3` or `qingke`, and none is on by
-  default.
+- Breaking: each core needs its feature, `esp-rv`, `hazard3` or `qingke`, and none
+  is on by default.
 - Breaking: the Hazard3 core and its bare machine are in the module `hazard3`,
   such as `hazard3::Cpu` for `Cpu`.
 - The QingKe V2A core of the CH32V003 and a bare machine, in the module `qingke`.
@@ -37,6 +37,11 @@ What changes for users of `microsim-riscv`.
 - `qingke::Mcu`, a microcontroller with a QingKe V2A core, and
   `qingke::Describe` and `qingke::Builder`, which describe one. With
   `qingke::Config::deep_sleep` it leaves deep sleep to the chip's peripherals.
+- The ESP-RISC-V CPU of the ESP32-C3, in the module `esp_rv`, with a bare machine
+  and the microcontroller that a chip is built on. It runs RV32IMC in M-mode and
+  U-mode, with the PMP and the performance counter. Its cycle counts are
+  provisional. A store right after a misaligned load from read-only memory stops
+  the run, by the erratum CPU-863.
 - Breaking: the noun comes first in the names of functions.
 - Breaking: uses `microsim-core` 0.3.0 and `microsim-loader` 0.3.0.
 - Needs Rust 1.95 or later. It was 1.91.

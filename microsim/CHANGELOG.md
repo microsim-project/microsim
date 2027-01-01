@@ -7,8 +7,8 @@ re-exports. The crates' own changelogs have the detail.
 
 - Each ARM architecture has a feature: `armv6m`, `armv7m` and `armv8m`. `arm`
   turns on all of them, as before.
-- Each RISC-V core has a feature: `hazard3` and `qingke`. `riscv` turns on both,
-  as before.
+- Each RISC-V core has a feature: `esp-rv`, `hazard3` and `qingke`. `riscv`
+  turns on all of them.
 - Breaking: the features of the chips turn on only the ARM architecture of their
   cores, no longer `arm`. Turn on `arm` too to use the other cores of
   `microsim::arm`.
@@ -28,7 +28,8 @@ re-exports. The crates' own changelogs have the detail.
   classic core, `avr-rc` those and the ATtiny4, ATtiny5, ATtiny9, ATtiny10,
   ATtiny20, ATtiny40, ATtiny102 and ATtiny104, `avr-xt` only the tinyAVR
   1-series, and `avr` all of them.
-- riscv: Bump to 0.3.0, which adds the QingKe V2A core of the CH32V003.
+- riscv: Bump to 0.3.0, which adds the QingKe V2A core of the CH32V003 and the
+  ESP-RISC-V CPU of the ESP32-C3.
 - stm8: Bump to 0.3.0.
 - stm32: Bump to 0.3.0.
 - py32: Bump to 0.3.0.
