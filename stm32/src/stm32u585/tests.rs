@@ -110,7 +110,7 @@ fn what_peripherals_without_a_model_give_the_gpdma_is_refused() {
 /// What has no model stops the run, and is named.
 #[test]
 fn a_peripheral_without_a_model_faults_by_name() {
-    for name in ["OTG_FS", "UCPD1", "TSC"] {
+    for name in ["UCPD1", "TSC"] {
         let base = device().peripheral(name).unwrap().base;
         let mut mcu = chip("U");
         for result in [mcu.read(base, Size::Word).map(|_| ()), mcu.write(base, Size::Word, 0)] {

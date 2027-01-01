@@ -36,7 +36,10 @@ What changes for users of `microsim-stm32`.
   revision X, W or U. What the entries below say of the STM32U545 holds for the
   STM32U585, and for the STM32U575 as for the STM32U535. Both have USART2, COMP2
   with the window comparator, OPAMP2, SAI2, SDMMC2, OCTOSPI2, the ports F and I
-  and four more filters in MDF1. The OTG_FS and UCPD1 are a fault.
+  and four more filters in MDF1. UCPD1 is a fault.
+- STM32U575 and STM32U585: the OTG_FS has a model as a device, in `otg_fs`, with
+  all endpoints, suspend and wakeup, the sessions of VBUS, and its SOF as a
+  trigger of TIM2. The host mode is a fault.
 - STM32U575 and STM32U585: the FSMC has a model, in `fsmc`. It reads and writes
   SRAM, PSRAM and NOR flash in the asynchronous modes, with the times of its
   registers at the pins, its write FIFO and NWAIT. The synchronous modes and NAND

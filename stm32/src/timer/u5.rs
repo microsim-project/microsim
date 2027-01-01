@@ -44,9 +44,6 @@ const HSI_ETR: (u32, TiSource) = (0b0100, TiSource::Signal(HSI16));
 const MSIS_ETR: (u32, TiSource) = (0b0101, TiSource::Signal(MSIS));
 
 /// TIM2 (chapter 55): the G0's, with the additions of the generation.
-///
-/// Its TS also selects ITR11, the SOF of the OTG_FS of the larger chips, which
-/// has no model (table 563).
 pub const TIM2: Capabilities = Capabilities {
     // Table 563.
     triggers: [Some("TIM1_TRGO"), None, Some("TIM3_TRGO"), Some("TIM4_TRGO")],
@@ -91,6 +88,21 @@ pub const TIM2: Capabilities = Capabilities {
     // Section 55.5.25.
     af2: OCRSEL,
     ..g0::TIM2
+};
+
+/// TIM2 of a chip with the OTG_FS, whose SOF is ITR11.
+pub const TIM2_WITH_OTG_FS: Capabilities = Capabilities {
+    further_triggers: &[
+        Some("TIM5_TRGO"),
+        Some("TIM8_TRGO"),
+        Some("TIM15_TRGO"),
+        Some("TIM16_CH1"),
+        Some("TIM17_CH1"),
+        None,
+        None,
+        Some("OTG_FS_SOF"),
+    ],
+    ..TIM2
 };
 
 /// TIM3 (chapter 55): TIM2 but for its sources. Its counter is 32 bits too

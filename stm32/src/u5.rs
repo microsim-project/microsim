@@ -18,9 +18,9 @@ use crate::{
     Constructor, Context, Description, Direction, Error, Family, Model, ModelledRegister,
     PeripheralDescription, Shared, adc, aes, backup_sram, comp, cordic, crc, crs, dac, dbg, dcache,
     dcmi, dlyb, dma, dma2d, exti, fdcan, flash, fmac, fsmc, gate, gpio, gtzc, hash, hsi, i2c,
-    icache, iwdg, lpgpio, lptim, mdf, octospi, octospim, opamp, otfdec, pka, pwr, ramcfg, rcc,
-    reset, rng, rtc, saes, sai, sdmmc, signature, spi, syscfg, tamp, timer, usart, usb, vrefbuf,
-    wwdg,
+    icache, iwdg, lpgpio, lptim, mdf, octospi, octospim, opamp, otfdec, otg_fs, pka, pwr, ramcfg,
+    rcc, reset, rng, rtc, saes, sai, sdmmc, signature, spi, syscfg, tamp, timer, usart, usb,
+    vrefbuf, wwdg,
 };
 
 /// The family file.
@@ -198,6 +198,7 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
         "tim16" => (TIM16, timer::u5::TIM16_REGISTERS),
         "tim2" => (TIM2, timer::u5::TIM2_REGISTERS),
         "tim6" => (TIM6, timer::G0_TIM6_REGISTERS),
+        "otg_fs" => (otg_fs::add, otg_fs::REGISTERS),
         "usb" => (usb::add, usb::REGISTERS),
         "vrefbuf" => (vrefbuf::add, vrefbuf::REGISTERS),
         "wwdg" => (wwdg::add, wwdg::REGISTERS),
@@ -250,6 +251,7 @@ fn extras(kind: &str) -> Extras {
             ];
             (usart::U5_REGISTERS, signals)
         }
+        "otg_fs" => (&[], otg_fs::SIGNALS),
         "usb" => (&[], usb::SIGNALS),
         _ => (&[], &[]),
     }
@@ -272,6 +274,7 @@ const TIM2: Constructor = |description, chip, cx| {
         "TIM3" => &timer::u5::TIM3,
         "TIM4" => &timer::u5::TIM4,
         "TIM5" => &timer::u5::TIM5,
+        _ if chip.peripheral("OTG_FS").is_some() => &timer::u5::TIM2_WITH_OTG_FS,
         _ => &timer::u5::TIM2,
     };
     timer_add(caps, description, chip, cx);

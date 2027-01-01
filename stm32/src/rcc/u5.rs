@@ -200,6 +200,7 @@ pub mod reg {
     pub const CIER: u32 = 0x50;
     pub const CIFR: u32 = 0x54;
     pub const CICR: u32 = 0x58;
+    pub const AHB2RSTR1: u32 = 0x64;
     pub const AHB1ENR: u32 = 0x88;
     pub const AHB2ENR1: u32 = 0x8C;
     pub const AHB2ENR2: u32 = 0x90;
@@ -751,7 +752,7 @@ pub struct Rcc {
     /// RCC_CFGR1's MCOSEL and MCOPRE.
     mco: u32,
     mco_output: Output,
-    /// The clock gates of the RNG, of the USB and of the SAES.
+    /// The clock gates of the RNG, of the USB or the OTG_FS, and of the SAES.
     rng_gate: Gate,
     usb_gate: Gate,
     saes_gate: Gate,
@@ -780,6 +781,9 @@ pub struct Rcc {
     pc13: Pc13,
     /// The chip has the erratum of the clocks in Stop 2 and Stop 3 mode.
     may_hang: bool,
+    /// The OTG_FS's reset is in two halves, of which the DCMI's has one: see
+    /// [`Rcc::otg_reset_check`].
+    halves_otg_reset: bool,
     cier: u32,
     cifr: u32,
     /// When each enable of RCC_CIER was last set, in the order of [`FLAGS`].
@@ -810,31 +814,36 @@ pub struct Rcc {
     waker: Option<Waker>,
 }
 
+/// The registers that enable the clocks of the peripherals, as after a reset.
+fn enables(chip: &Description, cx: &mut Context) -> Vec<Enable> {
+    let mut enables: Vec<Enable> = vec![];
+    let has_sram3 = chip.sram3.is_some();
+    for gate in &chip.gates {
+        let bit = (1 << gate.bit, cx.gate(&gate.peripheral));
+        let reset = if gate.reset { bit.0 } else { 0 };
+        match enables.iter_mut().find(|enable| enable.offset == gate.register) {
+            Some(enable) => {
+                enable.gates.push(bit);
+                enable.reset |= reset;
+            }
+            None => {
+                let offset = gate.register;
+                let memories = MEMORY_CLOCKS.iter().filter(|clock| clock.offset == offset);
+                let memories = memories.filter(|clock| {
+                    has_sram3 || clock.offset != reg::AHB2ENR1 || clock.bit != SRAM3EN
+                });
+                let memories = memories.fold(0, |bits, clock| bits | clock.bit);
+                let reset = reset | memories;
+                enables.push(Enable { offset, value: 0, reset, memories, gates: vec![bit] });
+            }
+        }
+    }
+    enables
+}
+
 impl Rcc {
     /// RCC as after power-on.
     fn new(description: &PeripheralDescription, chip: &Description, cx: &mut Context) -> Rcc {
-        let mut enables: Vec<Enable> = vec![];
-        let has_sram3 = chip.sram3.is_some();
-        for gate in &chip.gates {
-            let bit = (1 << gate.bit, cx.gate(&gate.peripheral));
-            let reset = if gate.reset { bit.0 } else { 0 };
-            match enables.iter_mut().find(|enable| enable.offset == gate.register) {
-                Some(enable) => {
-                    enable.gates.push(bit);
-                    enable.reset |= reset;
-                }
-                None => {
-                    let offset = gate.register;
-                    let memories = MEMORY_CLOCKS.iter().filter(|clock| clock.offset == offset);
-                    let memories = memories.filter(|clock| {
-                        has_sram3 || clock.offset != reg::AHB2ENR1 || clock.bit != SRAM3EN
-                    });
-                    let memories = memories.fold(0, |bits, clock| bits | clock.bit);
-                    let reset = reset | memories;
-                    enables.push(Enable { offset, value: 0, reset, memories, gates: vec![bit] });
-                }
-            }
-        }
         let msi = Msi::of(cx);
         // DS14216 rev 5 tables 84 and 85.
         // TODO: measure on hardware when HSI48RDY drops after HSI48ON is
@@ -853,7 +862,7 @@ impl Rcc {
             stop_wake_up: 0,
             mco: 0,
             rng_gate: cx.gate("RNG"),
-            usb_gate: cx.gate("USB"),
+            usb_gate: cx.gate(if chip.peripheral("USB").is_some() { "USB" } else { "OTG_FS" }),
             saes_gate: cx.gate("SAES"),
             mco_output: Output::new(mco::MCO, outputs::MCO_WAIT, Traits::UNMEASURED, cx),
             lsco_output: None,
@@ -876,12 +885,13 @@ impl Rcc {
             backup_sram: chip.backup_sram,
             pc13: Pc13::new(chip, cx),
             may_hang: cx.is_revision(&["X", "W"]),
+            halves_otg_reset: cx.is_revision(&["X"]) && chip.peripheral("OTG_FS").is_some(),
             cier: 0,
             cifr: 0,
             enabled_at: [Time::ZERO; FLAGS.len()],
             flagged: [None; FLAGS.len()],
             flag_wait: None,
-            enables,
+            enables: enables(chip, cx),
             resets: PeripheralResets::with(chip, &peripheral_reset::U5),
             ccipr: [0; 3],
             ccipr_bits: ccipr_bits(chip),
@@ -2070,6 +2080,22 @@ impl Rcc {
         Ok(())
     }
 
+    /// Report erratum 2.2.15 of ES0499 rev 12 as RCC_AHB2RSTR1 becomes `new`,
+    /// with the bits `sets` set: "OTG_FS is fully reset when both OTGRST and
+    /// DCMI_PSSIRST bits are set", and only in part with one of them.
+    fn otg_reset_check(&self, sets: u32, new: u32, cx: &mut BusCx) {
+        const DCMI_PSSIRST: u32 = 1 << 12;
+        const OTGRST: u32 = 1 << 14;
+        const BOTH: u32 = DCMI_PSSIRST | OTGRST;
+        // That of the DCMI matters to an OTG_FS in use.
+        let matters = sets & OTGRST != 0 || sets & DCMI_PSSIRST != 0 && self.usb_gate.is_on(cx);
+        if self.halves_otg_reset && matters && new & BOTH != BOTH {
+            let by = "the OTG_FS reset in part, by OTGRST or DCMI_PSSIRST of RCC_AHB2RSTR1 \
+                      without the other (ES0499 rev 12 section 2.2.15)";
+            cx.report(Finding::erratum(cx.time(), by));
+        }
+    }
+
     /// Take a new value of the enable register at `offset`.
     fn write_enable(
         &mut self,
@@ -2203,7 +2229,10 @@ impl Rcc {
                     self.counted_publish(cx.shared_mut::<Shared>());
                     return Ok(());
                 }
-                if self.resets.read(offset).is_some() {
+                if let Some(old) = self.resets.read(offset) {
+                    if offset == reg::AHB2RSTR1 {
+                        self.otg_reset_check(new & !old, new, cx);
+                    }
                     return self.resets.write(offset, new, cx);
                 }
                 match FIXED.iter().find(|register| register.0 == offset) {

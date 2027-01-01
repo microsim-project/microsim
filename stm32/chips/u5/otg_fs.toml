@@ -1,8 +1,8 @@
 # The USB OTG FS of the STM32U5 series. RM0456 rev 7 section 72.15.
 #
 # The registers, their offsets and their reset values are taken by script from
-# ST's STM32U585.svd, with the manual's names, and unchecked until a model uses
-# them.
+# ST's STM32U585.svd, with the manual's names. Those of host mode have no model
+# and are unchecked.
 #
 # The FIFOs, from 0x1000, are not described.
 
@@ -13,27 +13,27 @@ interrupts = ["global"]
 signals = { ID = "in", NOE = "out", SOF = "out" }
 
 [register]
-GOTGCTL = { offset = 0x00, reset = 0x0001_0000 }
-GOTGINT = { offset = 0x04, reset = 0x0000_0000 }
-GAHBCFG = { offset = 0x08, reset = 0x0000_0000 }
-GUSBCFG = { offset = 0x0C, reset = 0x0000_1440 }
-GRSTCTL = { offset = 0x10, reset = 0x8000_0000 }
-GINTSTS = { offset = 0x14, reset = 0x0400_0020 }
-GINTMSK = { offset = 0x18, reset = 0x0000_0000 }
-GRXSTSR = { offset = 0x1C, reset = 0x0000_0000 }
-GRXSTSP = { offset = 0x20, reset = 0x0000_0000 }
-GRXFSIZ = { offset = 0x24, reset = 0x0000_0200 }
-HNPTXFSIZ = { offset = 0x28, reset = 0x0200_0200 }
+GOTGCTL = { offset = 0x00, reset = 0x0001_0000, checked = true }
+GOTGINT = { offset = 0x04, reset = 0x0000_0000, checked = true }
+GAHBCFG = { offset = 0x08, reset = 0x0000_0000, checked = true }
+GUSBCFG = { offset = 0x0C, reset = 0x0000_1440, checked = true }
+GRSTCTL = { offset = 0x10, reset = 0x8000_0000, checked = true }
+GINTSTS = { offset = 0x14, reset = 0x0400_0020, checked = true }
+GINTMSK = { offset = 0x18, reset = 0x0000_0000, checked = true }
+GRXSTSR = { offset = 0x1C, reset = 0x0000_0000, checked = true }
+GRXSTSP = { offset = 0x20, reset = 0x0000_0000, checked = true }
+GRXFSIZ = { offset = 0x24, reset = 0x0000_0200, checked = true }
+HNPTXFSIZ = { offset = 0x28, reset = 0x0200_0200, checked = true }
 HNPTXSTS = { offset = 0x2C, reset = 0x0008_0200 }
-GCCFG = { offset = 0x38, reset = 0x0000_0000 }
-CID = { offset = 0x3C, reset = 0x0000_3000 }
-GLPMCFG = { offset = 0x54, reset = 0x0000_0000 }
+GCCFG = { offset = 0x38, reset = 0x0000_0000, checked = true }
+CID = { offset = 0x3C, reset = 0x0000_3000, checked = true }
+GLPMCFG = { offset = 0x54, reset = 0x0000_0000, checked = true }
 HPTXFSIZ = { offset = 0x100, reset = 0x0200_0400 }
-DIEPTXF1 = { offset = 0x104, reset = 0x0200_0400 }
-DIEPTXF2 = { offset = 0x108, reset = 0x0200_0600 }
-DIEPTXF3 = { offset = 0x10C, reset = 0x0200_0800 }
-DIEPTXF4 = { offset = 0x110, reset = 0x0200_0A00 }
-DIEPTXF5 = { offset = 0x114, reset = 0x0200_0C00 }
+DIEPTXF1 = { offset = 0x104, reset = 0x0200_0400, checked = true }
+DIEPTXF2 = { offset = 0x108, reset = 0x0200_0600, checked = true }
+DIEPTXF3 = { offset = 0x10C, reset = 0x0200_0800, checked = true }
+DIEPTXF4 = { offset = 0x110, reset = 0x0200_0A00, checked = true }
+DIEPTXF5 = { offset = 0x114, reset = 0x0200_0C00, checked = true }
 HCFG = { offset = 0x400, reset = 0x0000_0000 }
 HFIR = { offset = 0x404, reset = 0x0000_EA60 }
 HFNUM = { offset = 0x408, reset = 0x0000_3FFF }
@@ -89,56 +89,56 @@ HCCHAR11 = { offset = 0x660, reset = 0x0000_0000 }
 HCINT11 = { offset = 0x668, reset = 0x0000_0000 }
 HCINTMSK11 = { offset = 0x66C, reset = 0x0000_0000 }
 HCTSIZ11 = { offset = 0x670, reset = 0x0000_0000 }
-DCFG = { offset = 0x800, reset = 0x0220_0000 }
-DCTL = { offset = 0x804, reset = 0x0000_0002 }
-DSTS = { offset = 0x808, reset = 0x0000_0010 }
-DIEPMSK = { offset = 0x810, reset = 0x0000_0000 }
-DOEPMSK = { offset = 0x814, reset = 0x0000_0000 }
-DAINT = { offset = 0x818, reset = 0x0000_0000 }
-DAINTMSK = { offset = 0x81C, reset = 0x0000_0000 }
-DVBUSDIS = { offset = 0x828, reset = 0x0000_17D7 }
-DVBUSPULSE = { offset = 0x82C, reset = 0x0000_05B8 }
-DIEPEMPMSK = { offset = 0x834, reset = 0x0000_0000 }
-DIEPCTL0 = { offset = 0x900, reset = 0x0000_0000 }
-DIEPINT0 = { offset = 0x908, reset = 0x0000_0080 }
-DIEPTSIZ0 = { offset = 0x910, reset = 0x0000_0000 }
-DTXFSTS0 = { offset = 0x918, reset = 0x0000_0200 }
-DIEPCTL1 = { offset = 0x920, reset = 0x0000_0000 }
-DIEPINT1 = { offset = 0x928, reset = 0x0000_0080 }
-DIEPTSIZ1 = { offset = 0x930, reset = 0x0000_0000 }
-DTXFSTS1 = { offset = 0x938, reset = 0x0000_0200 }
-DIEPCTL2 = { offset = 0x940, reset = 0x0000_0000 }
-DIEPINT2 = { offset = 0x948, reset = 0x0000_0080 }
-DIEPTSIZ2 = { offset = 0x950, reset = 0x0000_0000 }
-DTXFSTS2 = { offset = 0x958, reset = 0x0000_0200 }
-DIEPCTL3 = { offset = 0x960, reset = 0x0000_0000 }
-DIEPINT3 = { offset = 0x968, reset = 0x0000_0080 }
-DIEPTSIZ3 = { offset = 0x970, reset = 0x0000_0000 }
-DTXFSTS3 = { offset = 0x978, reset = 0x0000_0200 }
-DIEPCTL4 = { offset = 0x980, reset = 0x0000_0000 }
-DIEPINT4 = { offset = 0x988, reset = 0x0000_0080 }
-DIEPTSIZ4 = { offset = 0x990, reset = 0x0000_0000 }
-DTXFSTS4 = { offset = 0x998, reset = 0x0000_0200 }
-DIEPCTL5 = { offset = 0x9A0, reset = 0x0000_0000 }
-DIEPINT5 = { offset = 0x9A8, reset = 0x0000_0080 }
-DIEPTSIZ5 = { offset = 0x9B0, reset = 0x0000_0000 }
-DTXFSTS5 = { offset = 0x9B8, reset = 0x0000_0200 }
-DOEPCTL0 = { offset = 0xB00, reset = 0x0000_8000 }
-DOEPINT0 = { offset = 0xB08, reset = 0x0000_0080 }
-DOEPTSIZ0 = { offset = 0xB10, reset = 0x0000_0000 }
-DOEPCTL1 = { offset = 0xB20, reset = 0x0000_0000 }
-DOEPINT1 = { offset = 0xB28, reset = 0x0000_0080 }
-DOEPTSIZ1 = { offset = 0xB30, reset = 0x0000_0000 }
-DOEPCTL2 = { offset = 0xB40, reset = 0x0000_0000 }
-DOEPINT2 = { offset = 0xB48, reset = 0x0000_0080 }
-DOEPTSIZ2 = { offset = 0xB50, reset = 0x0000_0000 }
-DOEPCTL3 = { offset = 0xB60, reset = 0x0000_0000 }
-DOEPINT3 = { offset = 0xB68, reset = 0x0000_0080 }
-DOEPTSIZ3 = { offset = 0xB70, reset = 0x0000_0000 }
-DOEPCTL4 = { offset = 0xB80, reset = 0x0000_0000 }
-DOEPINT4 = { offset = 0xB88, reset = 0x0000_0080 }
-DOEPTSIZ4 = { offset = 0xB90, reset = 0x0000_0000 }
-DOEPCTL5 = { offset = 0xBA0, reset = 0x0000_0000 }
-DOEPINT5 = { offset = 0xBA8, reset = 0x0000_0080 }
-DOEPTSIZ5 = { offset = 0xBB0, reset = 0x0000_0000 }
-PCGCCTL = { offset = 0xE00, reset = 0x200B_8000 }
+DCFG = { offset = 0x800, reset = 0x0220_0000, checked = true }
+DCTL = { offset = 0x804, reset = 0x0000_0002, checked = true }
+DSTS = { offset = 0x808, reset = 0x0000_0010, checked = true }
+DIEPMSK = { offset = 0x810, reset = 0x0000_0000, checked = true }
+DOEPMSK = { offset = 0x814, reset = 0x0000_0000, checked = true }
+DAINT = { offset = 0x818, reset = 0x0000_0000, checked = true }
+DAINTMSK = { offset = 0x81C, reset = 0x0000_0000, checked = true }
+DVBUSDIS = { offset = 0x828, reset = 0x0000_17D7, checked = true }
+DVBUSPULSE = { offset = 0x82C, reset = 0x0000_05B8, checked = true }
+DIEPEMPMSK = { offset = 0x834, reset = 0x0000_0000, checked = true }
+DIEPCTL0 = { offset = 0x900, reset = 0x0000_0000, checked = true }
+DIEPINT0 = { offset = 0x908, reset = 0x0000_0080, checked = true }
+DIEPTSIZ0 = { offset = 0x910, reset = 0x0000_0000, checked = true }
+DTXFSTS0 = { offset = 0x918, reset = 0x0000_0200, checked = true }
+DIEPCTL1 = { offset = 0x920, reset = 0x0000_0000, checked = true }
+DIEPINT1 = { offset = 0x928, reset = 0x0000_0080, checked = true }
+DIEPTSIZ1 = { offset = 0x930, reset = 0x0000_0000, checked = true }
+DTXFSTS1 = { offset = 0x938, reset = 0x0000_0200, checked = true }
+DIEPCTL2 = { offset = 0x940, reset = 0x0000_0000, checked = true }
+DIEPINT2 = { offset = 0x948, reset = 0x0000_0080, checked = true }
+DIEPTSIZ2 = { offset = 0x950, reset = 0x0000_0000, checked = true }
+DTXFSTS2 = { offset = 0x958, reset = 0x0000_0200, checked = true }
+DIEPCTL3 = { offset = 0x960, reset = 0x0000_0000, checked = true }
+DIEPINT3 = { offset = 0x968, reset = 0x0000_0080, checked = true }
+DIEPTSIZ3 = { offset = 0x970, reset = 0x0000_0000, checked = true }
+DTXFSTS3 = { offset = 0x978, reset = 0x0000_0200, checked = true }
+DIEPCTL4 = { offset = 0x980, reset = 0x0000_0000, checked = true }
+DIEPINT4 = { offset = 0x988, reset = 0x0000_0080, checked = true }
+DIEPTSIZ4 = { offset = 0x990, reset = 0x0000_0000, checked = true }
+DTXFSTS4 = { offset = 0x998, reset = 0x0000_0200, checked = true }
+DIEPCTL5 = { offset = 0x9A0, reset = 0x0000_0000, checked = true }
+DIEPINT5 = { offset = 0x9A8, reset = 0x0000_0080, checked = true }
+DIEPTSIZ5 = { offset = 0x9B0, reset = 0x0000_0000, checked = true }
+DTXFSTS5 = { offset = 0x9B8, reset = 0x0000_0200, checked = true }
+DOEPCTL0 = { offset = 0xB00, reset = 0x0000_8000, checked = true }
+DOEPINT0 = { offset = 0xB08, reset = 0x0000_0080, checked = true }
+DOEPTSIZ0 = { offset = 0xB10, reset = 0x0000_0000, checked = true }
+DOEPCTL1 = { offset = 0xB20, reset = 0x0000_0000, checked = true }
+DOEPINT1 = { offset = 0xB28, reset = 0x0000_0080, checked = true }
+DOEPTSIZ1 = { offset = 0xB30, reset = 0x0000_0000, checked = true }
+DOEPCTL2 = { offset = 0xB40, reset = 0x0000_0000, checked = true }
+DOEPINT2 = { offset = 0xB48, reset = 0x0000_0080, checked = true }
+DOEPTSIZ2 = { offset = 0xB50, reset = 0x0000_0000, checked = true }
+DOEPCTL3 = { offset = 0xB60, reset = 0x0000_0000, checked = true }
+DOEPINT3 = { offset = 0xB68, reset = 0x0000_0080, checked = true }
+DOEPTSIZ3 = { offset = 0xB70, reset = 0x0000_0000, checked = true }
+DOEPCTL4 = { offset = 0xB80, reset = 0x0000_0000, checked = true }
+DOEPINT4 = { offset = 0xB88, reset = 0x0000_0080, checked = true }
+DOEPTSIZ4 = { offset = 0xB90, reset = 0x0000_0000, checked = true }
+DOEPCTL5 = { offset = 0xBA0, reset = 0x0000_0000, checked = true }
+DOEPINT5 = { offset = 0xBA8, reset = 0x0000_0080, checked = true }
+DOEPTSIZ5 = { offset = 0xBB0, reset = 0x0000_0000, checked = true }
+PCGCCTL = { offset = 0xE00, reset = 0x200B_8000, checked = true }

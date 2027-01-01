@@ -1,0 +1,863 @@
+//! The registers: RM0456 rev 7 section 72.15.
+
+use microsim_core::PeripheralFault;
+use microsim_core::peripheral::BusCx;
+use microsim_core::sim::net::Level;
+
+use super::endpoint::{
+    CNAK, EPDIS, EPDISD, EPENA, EPTYP, Endpoint, INEPNE, MPSIZ, SET_EVEN, SET_ODD, SNAK, SNPM,
+    STALL, TXFE, TXFNUM, USBAEP, Way,
+};
+use super::fifo::{self, Entry, Status};
+use super::{
+    ENDPOINTS, FLUSH_CLOCKS, HOST, Quiet, RESERVED, RESET_CLOCKS, Regs, undefined, unmodelled,
+};
+use crate::ModelledRegister;
+
+/// The offsets.
+pub mod reg {
+    pub const GOTGCTL: u32 = 0x00;
+    pub const GOTGINT: u32 = 0x04;
+    pub const GAHBCFG: u32 = 0x08;
+    pub const GUSBCFG: u32 = 0x0C;
+    pub const GRSTCTL: u32 = 0x10;
+    pub const GINTSTS: u32 = 0x14;
+    pub const GINTMSK: u32 = 0x18;
+    pub const GRXSTSR: u32 = 0x1C;
+    pub const GRXSTSP: u32 = 0x20;
+    pub const GRXFSIZ: u32 = 0x24;
+    pub const DIEPTXF0: u32 = 0x28;
+    pub const HNPTXSTS: u32 = 0x2C;
+    pub const GCCFG: u32 = 0x38;
+    pub const CID: u32 = 0x3C;
+    /// Of the core that ST's is made with, as the next four.
+    pub const GSNPSID: u32 = 0x40;
+    pub const GHWCFG1: u32 = 0x44;
+    pub const GHWCFG4: u32 = 0x50;
+    pub const GLPMCFG: u32 = 0x54;
+    pub const GDFIFOCFG: u32 = 0x5C;
+    pub const HPTXFSIZ: u32 = 0x100;
+    /// OTG_DIEPTXF1, with those of the endpoints 2 to 5 after it, and up to 15
+    /// those that there are none of.
+    pub const DIEPTXF1: u32 = 0x104;
+    pub const DIEPTXF6: u32 = 0x118;
+    /// The first register of host mode, and the one after the last.
+    pub const HCFG: u32 = 0x400;
+    pub const HPRT: u32 = 0x440;
+    pub const HOST_END: u32 = 0x800;
+    pub const DCFG: u32 = 0x800;
+    pub const DCTL: u32 = 0x804;
+    pub const DSTS: u32 = 0x808;
+    pub const DIEPMSK: u32 = 0x810;
+    pub const DOEPMSK: u32 = 0x814;
+    pub const DAINT: u32 = 0x818;
+    pub const DAINTMSK: u32 = 0x81C;
+    pub const DVBUSDIS: u32 = 0x828;
+    pub const DVBUSPULSE: u32 = 0x82C;
+    pub const DIEPEMPMSK: u32 = 0x834;
+    pub const DEACHMSK: u32 = 0x83C;
+    /// The registers of IN endpoint 0, with those of the others each
+    /// [`STRIDE`] on.
+    pub const DIEPCTL0: u32 = 0x900;
+    pub const DOEPCTL0: u32 = 0xB00;
+    pub const STRIDE: u32 = 0x20;
+    /// OTG_DIEPINTx, OTG_DIEPTSIZx and OTG_DTXFSTSx, and those of an OUT
+    /// endpoint, after its OTG_DIEPCTLx or OTG_DOEPCTLx.
+    pub const INT: u32 = 0x08;
+    pub const TSIZ: u32 = 0x10;
+    pub const DTXFSTS: u32 = 0x18;
+    pub const PCGCCTL: u32 = 0xE00;
+    /// The FIFO of endpoint 0, with those of the others each 0x1000 on.
+    pub const FIFO: u32 = 0x1000;
+}
+
+// OTG_GOTGCTL, section 72.15.1.
+pub const OTGVER: u32 = 1 << 20;
+pub const BSVLD: u32 = 1 << 19;
+pub const CIDSTS: u32 = 1 << 16;
+pub const BVALOVAL: u32 = 1 << 7;
+pub const BVALOEN: u32 = 1 << 6;
+/// CURMOD, ASVLD, DBCT, CIDSTS, BSVLD, HNGSCS and SRQSCS, which are read-only.
+const GOTGCTL_STATUS: u32 = 1 << 21 | 0b1111 << 16 | 1 << 8 | 1 << 0;
+
+/// Section 72.15.2: SEDET, the only flag of OTG_GOTGINT that is set.
+pub const SEDET: u32 = 1 << 2;
+
+// OTG_GAHBCFG, section 72.15.3.
+pub const PTXFELVL: u32 = 1 << 8;
+pub const TXFELVL: u32 = 1 << 7;
+pub const GINTMSK: u32 = 1 << 0;
+
+// OTG_GUSBCFG, section 72.15.4.
+pub const FDMOD: u32 = 1 << 30;
+pub const FHMOD: u32 = 1 << 29;
+pub const TRDT: u32 = 0b1111 << 10;
+pub const HNPCAP: u32 = 1 << 9;
+pub const SRPCAP: u32 = 1 << 8;
+pub const PHYSEL: u32 = 1 << 6;
+const TOCAL: u32 = 0b111;
+pub const GUSBCFG_RESET: u32 = 0x1440;
+
+// OTG_GRSTCTL, section 72.15.5.
+pub const AHBIDL: u32 = 1 << 31;
+/// TXFNUM of OTG_GRSTCTL.
+const FLUSHED: u32 = 0b1_1111 << 6;
+/// Its value for all FIFOs.
+const ALL_FIFOS: u32 = 0b1_0000;
+pub const TXFFLSH: u32 = 1 << 5;
+pub const RXFFLSH: u32 = 1 << 4;
+pub const FCRST: u32 = 1 << 2;
+pub const PSRST: u32 = 1 << 1;
+pub const CSRST: u32 = 1 << 0;
+
+// OTG_GINTSTS, section 72.15.6, and OTG_GINTMSK with the same places.
+pub const WKUPINT: u32 = 1 << 31;
+pub const SRQINT: u32 = 1 << 30;
+pub const CIDSCHG: u32 = 1 << 28;
+pub const PTXFE: u32 = 1 << 26;
+pub const INCOMPISOOUT: u32 = 1 << 21;
+pub const IISOIXFR: u32 = 1 << 20;
+pub const OEPINT: u32 = 1 << 19;
+pub const IEPINT: u32 = 1 << 18;
+pub const EOPF: u32 = 1 << 15;
+pub const ISOODRP: u32 = 1 << 14;
+pub const ENUMDNE: u32 = 1 << 13;
+pub const USBRST: u32 = 1 << 12;
+pub const USBSUSP: u32 = 1 << 11;
+pub const ESUSP: u32 = 1 << 10;
+pub const GONAKEFF: u32 = 1 << 7;
+pub const GINAKEFF: u32 = 1 << 6;
+pub const NPTXFE: u32 = 1 << 5;
+pub const RXFLVL: u32 = 1 << 4;
+pub const SOF: u32 = 1 << 3;
+pub const OTGINT: u32 = 1 << 2;
+pub const MMIS: u32 = 1 << 1;
+/// Those that host mode alone sets, or never: PTXFE and NPTXFE are levels there
+/// and mean nothing here.
+const HOST_FLAGS: u32 = PTXFE | NPTXFE;
+
+// OTG_GCCFG, section 72.15.15.
+pub const VBDEN: u32 = 1 << 21;
+pub const PWRDWN: u32 = 1 << 16;
+/// SDEN, PDEN, DCDEN and BCDEN.
+const DETECTION: u32 = 0b1111 << 17;
+
+// OTG_DCFG, section 72.15.33.
+pub const PFIVL: u32 = 0b11 << 11;
+pub const DAD: u32 = 0x7F << 4;
+pub const NZLSOHSK: u32 = 1 << 2;
+const ERRATIM: u32 = 1 << 15;
+const DSPD: u32 = 0b11;
+/// The reserved bits that are set after a reset.
+pub const RSVD_DCFG: u32 = 0x0220_0000;
+
+// OTG_DCTL, section 72.15.34.
+const DSBESLRJCT: u32 = 1 << 18;
+const POPRGDNE: u32 = 1 << 11;
+pub const CGONAK: u32 = 1 << 10;
+pub const SGONAK: u32 = 1 << 9;
+pub const CGINAK: u32 = 1 << 8;
+pub const SGINAK: u32 = 1 << 7;
+const TCTL: u32 = 0b111 << 4;
+pub const GONSTS: u32 = 1 << 3;
+pub const GINSTS: u32 = 1 << 2;
+pub const SDIS: u32 = 1 << 1;
+pub const RWUSIG: u32 = 1 << 0;
+
+// OTG_DSTS, section 72.15.35.
+pub const SUSPSTS: u32 = 1 << 0;
+/// ENUMSPD for full speed.
+const FULL_SPEED: u32 = 0b11 << 1;
+
+/// The bits of OTG_DIEPMSK and OTG_DOEPMSK, sections 72.15.36 and 72.15.37.
+const DIEPMSK_BITS: u32 = 0b10_0000_0111_1011;
+const DOEPMSK_BITS: u32 = 0b11_0001_0011_1011;
+
+// OTG_PCGCCTL, section 72.15.54.
+pub const PHYSUSP: u32 = 1 << 4;
+pub const GATEHCLK: u32 = 1 << 1;
+pub const STPPCLK: u32 = 1 << 0;
+/// SUSP, PHYSLEEP and PHYSUSP, which are read-only.
+const PCGCCTL_STATUS: u32 = 0b1101 << 4;
+pub const PCGCCTL_RESET: u32 = 0x200B_8000;
+
+/// GSNPSID and GHWCFG1 to GHWCFG4: see the docs of [`otg_fs`](super).
+const CORE: [u32; 5] = [0x4F54_330A, 0, 0x229E_D520, 0x0200_D1E8, 0x17F0_8030];
+
+/// The flags that are always set in OTG_DIEPINTx and OTG_DOEPINTx, by their
+/// reset values.
+const OUT_FLAGS_RESET: u32 = 1 << 7;
+
+macro_rules! modelled {
+    ($($name:literal $offset:expr, $reset:expr;)*) => {
+        &[$(ModelledRegister { name: $name, offset: $offset, reset: $reset },)*]
+    };
+}
+
+/// The registers of device mode, with the reset values of section 72.15.55.
+///
+/// OTG_GINTSTS has CIDSCHG set after a reset by the erratum 2.25.5 of ES0499
+/// rev 12. OTG_DIEPCTL0 resets to 0 by its description, whose USBAEP is "always
+/// set to 1".
+pub const REGISTERS: &[ModelledRegister] = modelled![
+    "GOTGCTL" reg::GOTGCTL, Some(CIDSTS);
+    "GOTGINT" reg::GOTGINT, Some(0);
+    "GAHBCFG" reg::GAHBCFG, Some(0);
+    "GUSBCFG" reg::GUSBCFG, Some(GUSBCFG_RESET);
+    "GRSTCTL" reg::GRSTCTL, Some(AHBIDL);
+    "GINTSTS" reg::GINTSTS, None;
+    "GINTMSK" reg::GINTMSK, Some(0);
+    "GRXSTSR" reg::GRXSTSR, Some(0);
+    "GRXSTSP" reg::GRXSTSP, Some(0);
+    "GRXFSIZ" reg::GRXFSIZ, Some(0x200);
+    "HNPTXFSIZ" reg::DIEPTXF0, Some(0x0200_0200);
+    "GCCFG" reg::GCCFG, Some(0);
+    "CID" reg::CID, Some(0x3000);
+    "GLPMCFG" reg::GLPMCFG, Some(0);
+    "DIEPTXF1" reg::DIEPTXF1, Some(0x0200_0400);
+    "DIEPTXF2" reg::DIEPTXF1 + 0x04, Some(0x0200_0600);
+    "DIEPTXF3" reg::DIEPTXF1 + 0x08, Some(0x0200_0800);
+    "DIEPTXF4" reg::DIEPTXF1 + 0x0C, Some(0x0200_0A00);
+    "DIEPTXF5" reg::DIEPTXF1 + 0x10, Some(0x0200_0C00);
+    "DCFG" reg::DCFG, Some(RSVD_DCFG);
+    "DCTL" reg::DCTL, Some(SDIS);
+    "DSTS" reg::DSTS, None;
+    "DIEPMSK" reg::DIEPMSK, Some(0);
+    "DOEPMSK" reg::DOEPMSK, Some(0);
+    "DAINT" reg::DAINT, Some(0);
+    "DAINTMSK" reg::DAINTMSK, Some(0);
+    "DVBUSDIS" reg::DVBUSDIS, Some(0x17D7);
+    "DVBUSPULSE" reg::DVBUSPULSE, Some(0x5B8);
+    "DIEPEMPMSK" reg::DIEPEMPMSK, Some(0);
+    "DIEPCTL0" 0x900, None;
+    "DIEPINT0" 0x908, Some(0x80);
+    "DIEPTSIZ0" 0x910, Some(0);
+    "DTXFSTS0" 0x918, Some(0x200);
+    "DIEPCTL1" 0x920, Some(0);
+    "DIEPINT1" 0x928, Some(0x80);
+    "DIEPTSIZ1" 0x930, Some(0);
+    "DTXFSTS1" 0x938, Some(0x200);
+    "DIEPCTL2" 0x940, Some(0);
+    "DIEPINT2" 0x948, Some(0x80);
+    "DIEPTSIZ2" 0x950, Some(0);
+    "DTXFSTS2" 0x958, Some(0x200);
+    "DIEPCTL3" 0x960, Some(0);
+    "DIEPINT3" 0x968, Some(0x80);
+    "DIEPTSIZ3" 0x970, Some(0);
+    "DTXFSTS3" 0x978, Some(0x200);
+    "DIEPCTL4" 0x980, Some(0);
+    "DIEPINT4" 0x988, Some(0x80);
+    "DIEPTSIZ4" 0x990, Some(0);
+    "DTXFSTS4" 0x998, Some(0x200);
+    "DIEPCTL5" 0x9A0, Some(0);
+    "DIEPINT5" 0x9A8, Some(0x80);
+    "DIEPTSIZ5" 0x9B0, Some(0);
+    "DTXFSTS5" 0x9B8, Some(0x200);
+    "DOEPCTL0" 0xB00, Some(USBAEP);
+    "DOEPINT0" 0xB08, Some(0x80);
+    "DOEPTSIZ0" 0xB10, Some(0);
+    "DOEPCTL1" 0xB20, Some(0);
+    "DOEPINT1" 0xB28, Some(0x80);
+    "DOEPTSIZ1" 0xB30, Some(0);
+    "DOEPCTL2" 0xB40, Some(0);
+    "DOEPINT2" 0xB48, Some(0x80);
+    "DOEPTSIZ2" 0xB50, Some(0);
+    "DOEPCTL3" 0xB60, Some(0);
+    "DOEPINT3" 0xB68, Some(0x80);
+    "DOEPTSIZ3" 0xB70, Some(0);
+    "DOEPCTL4" 0xB80, Some(0);
+    "DOEPINT4" 0xB88, Some(0x80);
+    "DOEPTSIZ4" 0xB90, Some(0);
+    "DOEPCTL5" 0xBA0, Some(0);
+    "DOEPINT5" 0xBA8, Some(0x80);
+    "DOEPTSIZ5" 0xBB0, Some(0);
+    "PCGCCTL" reg::PCGCCTL, Some(PCGCCTL_RESET);
+];
+
+/// What an offset in the registers of the endpoints is.
+pub(super) fn endpoint_register(offset: u32) -> (Way, usize, u32) {
+    let (way, first) = match offset {
+        ..reg::DOEPCTL0 => (Way::In, reg::DIEPCTL0),
+        _ => (Way::Out, reg::DOEPCTL0),
+    };
+    (way, ((offset - first) / reg::STRIDE) as usize, offset % reg::STRIDE)
+}
+
+/// Refuse the bits of `value` that are not in `known`.
+fn known_check(value: u32, known: u32) -> Result<(), PeripheralFault> {
+    if value & !known == 0 { Ok(()) } else { unmodelled(RESERVED) }
+}
+
+impl Regs {
+    fn endpoint(&self, way: Way, n: usize) -> &Endpoint {
+        match way {
+            Way::In => &self.ins[n],
+            Way::Out => &self.outs[n],
+        }
+    }
+
+    fn endpoint_mut(&mut self, way: Way, n: usize) -> &mut Endpoint {
+        match way {
+            Way::In => &mut self.ins[n],
+            Way::Out => &mut self.outs[n],
+        }
+    }
+
+    // ---- the flags ----
+
+    pub(super) fn interrupts_now(&self) -> bool {
+        self.gahbcfg & GINTMSK != 0 && self.interrupt_status() & self.gintmsk != 0
+    }
+
+    /// OTG_GINTSTS.
+    pub(super) fn interrupt_status(&self) -> u32 {
+        let bit = |is_set, bit| if is_set { bit } else { 0 };
+        let daint = self.endpoint_interrupts() & self.daintmsk;
+        self.gintsts
+            | HOST_FLAGS
+            | bit(daint >> 16 != 0, OEPINT)
+            | bit(daint & 0xFFFF != 0, IEPINT)
+            | bit(self.is_out_nak_read, GONAKEFF)
+            | bit(self.naks_in, GINAKEFF)
+            | bit(self.receive.first().is_some(), RXFLVL)
+            | bit(self.gotgint != 0, OTGINT)
+    }
+
+    /// OTG_DAINT.
+    fn endpoint_interrupts(&self) -> u32 {
+        let bits = |is_set: &dyn Fn(usize) -> bool| {
+            (0..ENDPOINTS).filter(|&n| is_set(n)).fold(0, |bits, n| bits | 1 << n)
+        };
+        let ins = bits(&|n| {
+            let has_room = self.diepempmsk >> n & 1 != 0 && self.fifo_has_room(n);
+            self.ins[n].flags & self.diepmsk != 0 || has_room
+        });
+        let outs: u32 = bits(&|n| self.outs[n].flags & self.doepmsk != 0);
+        ins | outs << 16
+    }
+
+    /// TXFE of OTG_DIEPINTx.
+    fn fifo_has_room(&self, n: usize) -> bool {
+        let fifo = self.transmit.get(self.ins[n].fifo());
+        fifo.is_some_and(|fifo| fifo.has_room(self.gahbcfg & TXFELVL != 0))
+    }
+
+    // ---- reads ----
+
+    pub(super) fn register_read(
+        &mut self,
+        offset: u32,
+        cx: &BusCx,
+    ) -> Result<u32, PeripheralFault> {
+        Ok(match offset {
+            reg::GOTGCTL => {
+                let session = if self.session { BSVLD } else { 0 };
+                self.gotgctl | session | if self.is_host(cx) { 0 } else { CIDSTS }
+            }
+            reg::GOTGINT => self.gotgint,
+            reg::GAHBCFG => self.gahbcfg,
+            reg::GUSBCFG => self.gusbcfg,
+            reg::GRSTCTL => AHBIDL | self.pending.bits,
+            reg::GINTSTS => self.interrupt_status(),
+            reg::GINTMSK => self.gintmsk,
+            reg::GRXSTSR => self.receive.first().map_or(0, Entry::word),
+            reg::GRXSTSP => return self.status_pop(),
+            reg::GRXFSIZ => self.receive.size,
+            reg::DIEPTXF0 => self.transmit[0].config,
+            reg::HNPTXSTS => {
+                return undefined("a read of OTG_HNPTXSTS, which device mode has not");
+            }
+            reg::GCCFG => self.gccfg,
+            reg::CID => self.cid,
+            reg::GSNPSID..=reg::GHWCFG4 => CORE[(offset - reg::GSNPSID) as usize / 4],
+            reg::GLPMCFG | reg::GDFIFOCFG | reg::DEACHMSK => 0,
+            reg::DIEPTXF1..reg::DIEPTXF6 => {
+                self.transmit[1 + (offset - reg::DIEPTXF1) as usize / 4].config
+            }
+            reg::DIEPTXF6..=0x13C => 0,
+            reg::HPTXFSIZ | reg::HCFG..reg::HOST_END if self.names.at(offset).is_some() => {
+                // OTG_HPRT is there in both modes.
+                if offset != reg::HPRT {
+                    self.gintsts |= MMIS;
+                }
+                0
+            }
+            reg::DCFG => self.dcfg,
+            reg::DCTL => {
+                let naks = [(self.naks_in, GINSTS), (self.naks_out, GONSTS)];
+                let naks = naks.into_iter().filter(|(is_set, _)| *is_set);
+                naks.fold(self.dctl, |value, (_, bit)| value | bit)
+            }
+            reg::DSTS => self.device_status(cx),
+            reg::DIEPMSK => self.diepmsk,
+            reg::DOEPMSK => self.doepmsk,
+            reg::DAINT => self.endpoint_interrupts(),
+            reg::DAINTMSK => self.daintmsk,
+            reg::DVBUSDIS | reg::DVBUSPULSE => self.dvbus[(offset - reg::DVBUSDIS) as usize / 4],
+            reg::DIEPEMPMSK => self.diepempmsk,
+            reg::DIEPCTL0..0xD00 => return self.endpoint_read(offset),
+            reg::PCGCCTL => {
+                let is_stopped = self.pcgcctl & STPPCLK != 0;
+                self.pcgcctl | if is_stopped { PHYSUSP } else { 0 }
+            }
+            reg::FIFO.. => return self.data_read(),
+            _ => return Err(self.names.no_model(offset)),
+        })
+    }
+
+    /// OTG_DSTS.
+    fn device_status(&self, cx: &BusCx) -> u32 {
+        let line = |level, bit| if level == Level::High { bit } else { 0 };
+        let [dp, dm] = self.wires.phy.connection.levels(cx.nets, cx.time());
+        let suspended = if self.bus.quiet == Quiet::Suspended { SUSPSTS } else { 0 };
+        let frame = u32::from(self.bus.frame) << 8;
+        // Section 72.15.35: bit 23 for D+, and bit 22 for D-.
+        line(dp, 1 << 23) | line(dm, 1 << 22) | frame | FULL_SPEED | suspended
+    }
+
+    fn endpoint_read(&self, offset: u32) -> Result<u32, PeripheralFault> {
+        let (way, n, which) = endpoint_register(offset);
+        if n >= ENDPOINTS {
+            return if which == reg::INT { Ok(0) } else { Err(self.names.no_model(offset)) };
+        }
+        let endpoint = self.endpoint(way, n);
+        Ok(match (which, way) {
+            (0, Way::Out) if n == 0 => {
+                // Its MPSIZ is that of OTG_DIEPCTL0.
+                endpoint.control() | USBAEP | self.ins[0].config & 0b11
+            }
+            (0, _) => endpoint.control() | if n == 0 { USBAEP } else { 0 },
+            (reg::INT, Way::In) => endpoint.flags | if self.fifo_has_room(n) { TXFE } else { 0 },
+            (reg::INT, Way::Out) => endpoint.flags | OUT_FLAGS_RESET,
+            (reg::TSIZ, _) => endpoint.size(),
+            (reg::DTXFSTS, Way::In) => {
+                self.transmit.get(endpoint.fifo()).map_or(0, fifo::Transmit::free)
+            }
+            _ => return Err(self.names.no_model(offset)),
+        })
+    }
+
+    // ---- writes ----
+
+    pub(super) fn register_write(
+        &mut self,
+        offset: u32,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
+        match offset {
+            reg::GOTGCTL => return self.gotgctl_write(value, cx),
+            reg::GOTGINT => self.gotgint &= !value,
+            reg::GAHBCFG => {
+                known_check(value, PTXFELVL | TXFELVL | GINTMSK)?;
+                self.gahbcfg = value;
+            }
+            reg::GUSBCFG => return self.gusbcfg_write(value, cx),
+            reg::GRSTCTL => return self.reset_write(value, cx),
+            reg::GINTSTS => self.gintsts &= !value,
+            reg::GINTMSK => {
+                // Section 72.16.5: "NPTXFEM and RXFLVLM in the OTG_GINTMSK
+                // register must be cleared", though its steps set RXFLVLM.
+                if value & HOST_FLAGS != 0 {
+                    return undefined("NPTXFEM or PTXFEM of OTG_GINTMSK set in device mode");
+                }
+                self.gintmsk = value;
+            }
+            reg::GRXFSIZ if !self.receive.is_empty() => {
+                return undefined("a write to OTG_GRXFSIZ with packets in the receive FIFO");
+            }
+            reg::GRXFSIZ => self.receive.size = value & 0xFFFF,
+            reg::DIEPTXF0 => return self.fifo_configure(0, value),
+            reg::DIEPTXF1..reg::DIEPTXF6 => {
+                return self.fifo_configure(1 + (offset - reg::DIEPTXF1) as usize / 4, value);
+            }
+            reg::GCCFG => return self.gccfg_write(value, cx),
+            reg::CID => self.cid = value,
+            reg::GLPMCFG if value != 0 => {
+                return unmodelled("link power management of the OTG_FS (OTG_GLPMCFG)");
+            }
+            reg::HPRT if value != 0 => return unmodelled(HOST),
+            reg::HPTXFSIZ | reg::HCFG..reg::HPRT | 0x444..reg::HOST_END
+                if self.names.at(offset).is_some() =>
+            {
+                self.gintsts |= MMIS;
+            }
+            // Read-only, or not there: see the docs of the module.
+            reg::GRXSTSR
+            | reg::GRXSTSP
+            | reg::HNPTXSTS
+            | reg::GSNPSID..=reg::GHWCFG4
+            | reg::GLPMCFG
+            | reg::GDFIFOCFG
+            | reg::DIEPTXF6..=0x13C
+            | reg::HPRT
+            | reg::DSTS
+            | reg::DAINT
+            | reg::DEACHMSK => {}
+            reg::DCFG => {
+                known_check(value, ERRATIM | PFIVL | DAD | NZLSOHSK | DSPD | RSVD_DCFG)?;
+                let moves = (self.dcfg ^ value) & DAD != 0;
+                self.dcfg = value;
+                self.bus.is_address_stale = false;
+                if moves && !self.bus.is_in_control || value & DAD == 0 {
+                    self.bus.address = (value & DAD) >> DAD.trailing_zeros();
+                }
+            }
+            reg::DCTL => return self.dctl_write(value, cx),
+            reg::DIEPMSK => {
+                known_check(value, DIEPMSK_BITS)?;
+                self.diepmsk = value;
+            }
+            reg::DOEPMSK => {
+                known_check(value, DOEPMSK_BITS)?;
+                self.doepmsk = value;
+            }
+            reg::DAINTMSK => self.daintmsk = value & 0x003F_003F,
+            reg::DVBUSDIS | reg::DVBUSPULSE => {
+                self.dvbus[(offset - reg::DVBUSDIS) as usize / 4] = value;
+            }
+            reg::DIEPEMPMSK => self.diepempmsk = value & 0x3F,
+            reg::DIEPCTL0..0xD00 => return self.endpoint_write(offset, value, cx),
+            reg::PCGCCTL => return self.pcgcctl_write(value, cx),
+            reg::FIFO.. => {
+                let n = (offset / reg::FIFO - 1) as usize;
+                return self.data_write(n, value);
+            }
+            _ => return Err(self.names.no_model(offset)),
+        }
+        Ok(())
+    }
+
+    fn gotgctl_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        if value & !(OTGVER | BVALOVAL | BVALOEN | GOTGCTL_STATUS) != 0 {
+            return unmodelled("host mode, HNP or SRP of the OTG_FS (OTG_GOTGCTL)");
+        }
+        self.gotgctl = value & (OTGVER | BVALOVAL | BVALOEN);
+        self.attach(cx)
+    }
+
+    fn gusbcfg_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        if value & FHMOD != 0 {
+            return unmodelled("host mode of the OTG_FS (FHMOD of OTG_GUSBCFG)");
+        }
+        if value & (HNPCAP | SRPCAP) != 0 {
+            return unmodelled("HNP or SRP of the OTG_FS (OTG_GUSBCFG)");
+        }
+        known_check(value, FDMOD | TRDT | PHYSEL | TOCAL)?;
+        // "Always 1 with read-only access" for PHYSEL.
+        self.gusbcfg = value | PHYSEL;
+        self.attach(cx)
+    }
+
+    fn gccfg_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        if value & DETECTION != 0 {
+            return unmodelled("battery charging detection of the OTG_FS (OTG_GCCFG)");
+        }
+        // The detection's results are read-only.
+        known_check(value, VBDEN | PWRDWN | 0b1111)?;
+        self.gccfg = value & (VBDEN | PWRDWN);
+        self.vbus_follow(cx)
+    }
+
+    /// A write to OTG_GRSTCTL.
+    fn reset_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        if value & (FCRST | PSRST) != 0 {
+            return unmodelled("FCRST or PSRST of OTG_GRSTCTL");
+        }
+        known_check(value, AHBIDL | FLUSHED | TXFFLSH | RXFFLSH | CSRST)?;
+        if value & CSRST != 0 {
+            self.soft_reset(cx)?;
+            self.pend(CSRST, RESET_CLOCKS, cx);
+            return Ok(());
+        }
+        let busy = self.bus.busy;
+        if value & TXFFLSH != 0 {
+            let which = (value & FLUSHED) >> FLUSHED.trailing_zeros();
+            let n = which as usize;
+            if which != ALL_FIFOS && n >= ENDPOINTS {
+                return undefined("a flush of a transmit FIFO that the OTG_FS has not");
+            }
+            let is_flushed = |fifo| which == ALL_FIFOS || fifo == n;
+            if let Some((Way::In, busy)) = busy
+                && is_flushed(self.ins[busy].fifo())
+            {
+                return undefined(
+                    "a flush of a transmit FIFO of the OTG_FS that it is sending from",
+                );
+            }
+            let flushed = self.transmit.iter_mut().enumerate().filter(|(n, _)| is_flushed(*n));
+            flushed.for_each(|(_, fifo)| fifo.flush());
+            self.lacks_word = None;
+        }
+        if value & RXFFLSH != 0 {
+            if let Some((Way::Out, _)) = busy {
+                return undefined("a flush of the receive FIFO of the OTG_FS as it receives");
+            }
+            self.receive.flush();
+        }
+        let flushes = value & (TXFFLSH | RXFFLSH);
+        if flushes != 0 {
+            self.pend(flushes | value & FLUSHED, FLUSH_CLOCKS, cx);
+        }
+        Ok(())
+    }
+
+    /// CSRST of OTG_GRSTCTL.
+    fn soft_reset(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        self.gotgctl = 0;
+        self.gotgint = 0;
+        self.gahbcfg = 0;
+        self.gusbcfg = GUSBCFG_RESET;
+        // ES0499 rev 12 section 2.25.5, as after a reset by RCC.
+        self.gintsts = CIDSCHG;
+        self.gintmsk = 0;
+        self.cid = 0x3000;
+        self.dcfg = RSVD_DCFG | self.dcfg & DSPD;
+        self.dctl &= SDIS;
+        (self.diepmsk, self.doepmsk, self.daintmsk, self.diepempmsk) = (0, 0, 0, 0);
+        self.dvbus = [0x17D7, 0x5B8];
+        self.pcgcctl = PCGCCTL_RESET | self.pcgcctl & (GATEHCLK | STPPCLK);
+        self.ins = [Endpoint::default(); ENDPOINTS];
+        self.outs = [Endpoint::default(); ENDPOINTS];
+        self.receive = fifo::Receive::new();
+        self.transmit = std::array::from_fn(|n| fifo::Transmit::new(n as u32));
+        (self.naks_in, self.naks_out, self.is_out_nak_read) = (false, false, false);
+        (self.setup_ends, self.is_status_out, self.lacks_word) = (false, false, None);
+        let (heard, is_resetting) = (cx.time(), self.bus.is_resetting);
+        self.bus = super::BusState { heard, is_resetting, ..super::BusState::default() };
+        self.vbus_follow(cx)
+    }
+
+    fn fifo_configure(&mut self, n: usize, value: u32) -> Result<(), PeripheralFault> {
+        let fifo = &mut self.transmit[n];
+        if !fifo.is_empty() {
+            return undefined(
+                "a write to the size of a transmit FIFO of the OTG_FS with data in it",
+            );
+        }
+        fifo.config = value;
+        Ok(())
+    }
+
+    fn dctl_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        if value & TCTL != 0 {
+            return unmodelled("a test mode of the OTG_FS (TCTL of OTG_DCTL)");
+        }
+        if value & DSBESLRJCT != 0 {
+            return unmodelled("link power management of the OTG_FS (DSBESLRJCT of OTG_DCTL)");
+        }
+        let naks = CGONAK | SGONAK | CGINAK | SGINAK | GONSTS | GINSTS;
+        known_check(value, POPRGDNE | naks | SDIS | RWUSIG)?;
+        if value & CGINAK != 0 {
+            self.naks_in = false;
+        }
+        if value & SGINAK != 0 {
+            self.naks_in = true;
+        }
+        if value & CGONAK != 0 {
+            (self.naks_out, self.is_out_nak_read) = (false, false);
+        }
+        if value & SGONAK != 0 && !self.naks_out {
+            self.naks_out = true;
+            self.receive.push(Entry::of(Status::GlobalNak, 0));
+        }
+        let old = std::mem::replace(&mut self.dctl, value & (POPRGDNE | SDIS | RWUSIG));
+        if value & !old & RWUSIG != 0 {
+            if !self.is_attached || !self.is_suspended() {
+                return undefined("RWUSIG of OTG_DCTL on a device that is not suspended");
+            }
+            if !self.is_clocked() {
+                return undefined("RWUSIG of OTG_DCTL without the clock of the transceiver");
+            }
+            self.heard(cx.time());
+        }
+        self.attach(cx)
+    }
+
+    fn pcgcctl_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        known_check(value, PCGCCTL_RESET | PCGCCTL_STATUS | GATEHCLK | STPPCLK)?;
+        let starts = self.pcgcctl & !value & STPPCLK != 0;
+        if value & (STPPCLK | GATEHCLK) != 0 && self.is_attached && !self.is_suspended() {
+            return undefined("the clock of the OTG_FS stopped (OTG_PCGCCTL) on a bus in use");
+        }
+        self.pcgcctl = value & !PCGCCTL_STATUS;
+        if starts {
+            self.pending_follow(cx);
+        }
+        Ok(())
+    }
+
+    // ---- endpoints ----
+
+    fn endpoint_write(
+        &mut self,
+        offset: u32,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
+        let (way, n, which) = endpoint_register(offset);
+        if n >= ENDPOINTS {
+            return if which == reg::INT { Ok(()) } else { Err(self.names.no_model(offset)) };
+        }
+        match (which, way) {
+            (0, _) => self.control_write(way, n, value, cx),
+            (reg::INT, _) => {
+                self.endpoint_mut(way, n).flags &= !value;
+                Ok(())
+            }
+            (reg::TSIZ, _) => self.size_write(way, n, value),
+            (reg::DTXFSTS, Way::In) => Ok(()),
+            _ => Err(self.names.no_model(offset)),
+        }
+    }
+
+    /// A write to OTG_DIEPTSIZx or OTG_DOEPTSIZx.
+    fn size_write(&mut self, way: Way, n: usize, value: u32) -> Result<(), PeripheralFault> {
+        let masks = match (way, n) {
+            (Way::In, 0) => [0, 0b11, 0x7F],
+            (Way::Out, 0) => [0b11, 0b1, 0x7F],
+            _ => [0b11, 0x3FF, 0x7_FFFF],
+        };
+        let known = masks[0] << 29 | masks[1] << 19 | masks[2];
+        known_check(value, known)?;
+        let fifo = (way == Way::In).then(|| self.ins[n].fifo());
+        let fifo = fifo.and_then(|fifo| self.transmit.get(fifo)).cloned();
+        let endpoint = self.endpoint_mut(way, n);
+        // Section 72.6.3: "Once the endpoint is enabled, these fields are
+        // read-only". Embassy gives a packet that the host did not collect to
+        // the next frame so.
+        if endpoint.is_enabled && !endpoint.is_stale && !endpoint.is_isochronous() {
+            return undefined("a write to the transfer size of an enabled endpoint of the OTG_FS");
+        }
+        endpoint.size_set(value, masks, fifo.as_ref());
+        endpoint.room = endpoint.bytes;
+        Ok(())
+    }
+
+    /// A write to OTG_DIEPCTLx or OTG_DOEPCTLx.
+    fn control_write(
+        &mut self,
+        way: Way,
+        n: usize,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
+        if value & SNPM != 0 {
+            return match way {
+                Way::In => unmodelled(RESERVED),
+                Way::Out => unmodelled("Snoop mode of an endpoint of the OTG_FS"),
+            };
+        }
+        if value & (SNAK | CNAK) == SNAK | CNAK || value & SET_EVEN != 0 && value & SET_ODD != 0 {
+            return undefined("a bit of an endpoint of the OTG_FS set and cleared at once");
+        }
+        let fifo = if way == Way::In { TXFNUM } else { 0 };
+        let endpoint = self.endpoint_mut(way, n);
+        let old = *endpoint;
+        endpoint.config = match (way, n) {
+            (Way::In, 0) => value & (TXFNUM | 0b11),
+            // Its MPSIZ is that of OTG_DIEPCTL0.
+            (Way::Out, 0) => 0,
+            _ => value & (fifo | EPTYP | USBAEP | MPSIZ),
+        };
+        // "The application can only set this bit, and the core clears it", of a
+        // control endpoint.
+        endpoint.stalls = value & STALL != 0 || n == 0 && old.stalls;
+        if value & SET_ODD != 0 && way == Way::In && !endpoint.is_isochronous() {
+            return undefined("SODDFRM of an IN endpoint of the OTG_FS that is not isochronous");
+        }
+        if value & (SET_ODD | SET_EVEN) != 0 {
+            endpoint.odd = value & SET_ODD != 0;
+        }
+        if value & SNAK != 0 {
+            endpoint.naks = true;
+            endpoint.flags |= if way == Way::In { INEPNE } else { 0 };
+        }
+        if value & CNAK != 0 {
+            endpoint.naks = false;
+            endpoint.flags &= if way == Way::In { !INEPNE } else { u32::MAX };
+        }
+        // EPENA is still 1 in what was read before a change to other bits.
+        if value & EPENA != 0 && (!old.is_enabled || old.is_stale) {
+            self.endpoint_enable(way, n, cx)?;
+        }
+        if value & EPDIS != 0 {
+            self.endpoint_disable(way, n)?;
+        }
+        Ok(())
+    }
+
+    /// Start a transfer, by EPENA.
+    fn endpoint_enable(&mut self, way: Way, n: usize, cx: &BusCx) -> Result<(), PeripheralFault> {
+        let it = *self.endpoint(way, n);
+        let most = it.most(n);
+        if n != 0 && (it.config & USBAEP == 0 || most == 0) {
+            return undefined("an endpoint of the OTG_FS enabled without USBAEP or MPSIZ");
+        }
+        if n != 0 && it.config & EPTYP == 0 {
+            return unmodelled("a control endpoint of the OTG_FS other than endpoint 0");
+        }
+        if it.is_isochronous() && (it.packets > 1 || way == Way::In && it.count > 1) {
+            return unmodelled("more than one isochronous packet in a transfer of the OTG_FS");
+        }
+        fifo::receive_check(&self.receive)?;
+        if way == Way::In {
+            self.fifo_check(n)?;
+            // Section 72.16.5: "If (sp > 0), then packet count[EPNUM] = x + 1.
+            // Otherwise, packet count[EPNUM] = x".
+            if it.packets != it.bytes.div_ceil(most).max(1) {
+                return undefined("an IN transfer of the OTG_FS whose PKTCNT does not fit XFRSIZ");
+            }
+        } else if n != 0 && it.packets == 0 {
+            return undefined("an OUT transfer of the OTG_FS with a PKTCNT of 0");
+        }
+        let cycle = cx.cycle;
+        let endpoint = self.endpoint_mut(way, n);
+        (endpoint.is_enabled, endpoint.is_stale) = (true, false);
+        endpoint.sends_empty = way == Way::In && it.bytes == 0;
+        (endpoint.room, endpoint.enabled_at) = (it.bytes, cycle);
+        Ok(())
+    }
+
+    /// Check the transmit FIFO of IN endpoint `n`.
+    fn fifo_check(&self, n: usize) -> Result<(), PeripheralFault> {
+        let which = self.ins[n].fifo();
+        let Some(fifo) = self.transmit.get(which) else {
+            return undefined("TXFNUM of an endpoint of the OTG_FS beyond its six FIFOs");
+        };
+        let is_active = |other: usize| other == 0 || self.ins[other].config & USBAEP != 0;
+        let others = (0..ENDPOINTS).filter(|&other| other != n && is_active(other));
+        let others: Vec<_> = others.map(|other| self.ins[other].fifo()).collect();
+        if others.contains(&which) {
+            return undefined("two IN endpoints of the OTG_FS with the same TXFNUM");
+        }
+        let others = others.iter().filter_map(|&other| self.transmit.get(other));
+        fifo::transmit_check(fifo, &self.receive, others)?;
+        if !fifo.is_empty() {
+            return undefined(
+                "an IN transfer of the OTG_FS with data of the last in its FIFO, without a flush",
+            );
+        }
+        Ok(())
+    }
+
+    /// End a transfer, by EPDIS.
+    fn endpoint_disable(&mut self, way: Way, n: usize) -> Result<(), PeripheralFault> {
+        if way == Way::Out && n == 0 {
+            // Section 72.15.49: "The application cannot disable control OUT
+            // endpoint 0."
+            return Ok(());
+        }
+        let is_busy = self.bus.busy == Some((way, n));
+        let endpoint = self.endpoint_mut(way, n);
+        if !endpoint.is_enabled {
+            return undefined("EPDIS of an endpoint of the OTG_FS that is not enabled");
+        }
+        if is_busy {
+            endpoint.is_disabling = true;
+        } else {
+            endpoint.finish(EPDISD);
+        }
+        Ok(())
+    }
+}

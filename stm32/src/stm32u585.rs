@@ -5,10 +5,11 @@
 //! flash and SRAM3, and besides the STM32U545's peripherals USART2, COMP2,
 //! OPAMP2, SAI2, SDMMC2, OCTOSPI2 with OTFDEC2, the
 //! [OCTOSPIM](crate::octospim), the [DMA2D](crate::dma2d), the
-//! [FSMC](crate::fsmc), and four more filters in MDF1, which all have models.
+//! [FSMC](crate::fsmc), and four more filters in MDF1, which all have models. In
+//! place of the USB it has the [OTG_FS](crate::otg_fs), as a device.
 //!
-//! The OTG_FS, UCPD1 and the TSC have none, and stop the run when touched,
-//! naming the register.
+//! UCPD1 and the TSC have none, and stop the run when touched, naming the
+//! register.
 //!
 //! The errata sheet ES0499 rev 12 has more for revision X than for W and U, and
 //! [`Config::revision`] selects one. Without a model are what depends on the
