@@ -191,6 +191,34 @@
 // how the baud rate comes from the edges with ABRMOD 2 and 3, and bit 31 of
 // USART_SR, which is reserved and 1 in the reset value.
 //!
+//! # The PY32L090's
+//!
+//! Its USARTs have all of that and the modes above, and more for smartcards
+//! (PY32L090 Reference Manual (Chinese) V0.2 section 30.3.15), with
+//! [`Traits::card_extended`].
+//!
+//! - TXLSEF is set while the shift register is empty, from the end of a frame's
+//!   stop bits on, before the guard time. Writing USART_DR clears it (section
+//!   30.5.1).
+//! - The guard time passes between two characters as well, whatever data waits.
+//! - A NACK lasts as long as ERSW has it, half a bit into the stop bits on. The
+//!   character is in USART_DR as it ends. From its start until the next start
+//!   bit or transmission, WAIT_RPT is set.
+//! - TXPE is set with FE for a character that is answered with a NACK. Both
+//!   need RE.
+//! - EOBF is set with each character from the one on that makes BLEN + 4 of
+//!   them. In smartcard mode a write of USART_DR starts the count anew, and the
+//!   characters that the USART itself sends do not count. In the other modes RE
+//!   at 0 and writing 0 to EOBF do (section 30.5.8).
+//! - With MSBFIRST, the most significant of the eight data bits comes first and
+//!   the parity bit last, for the inverse convention. That is for smartcard
+//!   mode alone, and DATAINV inverts the parity bit too (section 30.3.15.2).
+//! - The receiver timeout with SCEN is a fault, as the manual has it count from
+//!   characters that are sent, and not how.
+// TODO: measure on hardware: when RXNE and PE rise with a NACK of more than a
+// bit, whether TXLSEF is set in an idle frame and while CTS holds data back,
+// and whether a character that is answered with a NACK or lost counts for EOBF.
+//!
 //! # Flags
 //!
 //! Reading USART_SR and then USART_DR clears PE, FE, NE, ORE and IDLE, and
@@ -317,10 +345,16 @@ pub const CTS: u32 = 1 << 9;
 pub const ABRF: u32 = 1 << 10;
 pub const ABRE: u32 = 1 << 11;
 pub const ABRRQ: u32 = 1 << 12;
+/// Only on a series with [`Traits::card_extended`], as are TXPE, WAIT_RPT and
+/// TXLSEF.
+pub const EOBF: u32 = 1 << 18;
 /// These are only on a series with [`Traits::extended`].
 pub const RTOF: u32 = 1 << 19;
+pub const TXPE: u32 = 1 << 20;
 pub const RXBUSY: u32 = 1 << 21;
 pub const TXBUSY: u32 = 1 << 22;
+pub const WAIT_RPT: u32 = 1 << 23;
+pub const TXLSEF: u32 = 1 << 31;
 /// The flags of what is wrong with a frame.
 pub const ERRORS: u32 = PE | FE | NE | ORE;
 /// Bit 31 of USART_SR, reserved and 1 in the reset value of F032 RM section
@@ -350,8 +384,6 @@ pub const OVER8: u32 = 1 << 15;
 pub const MSBFIRST: u32 = 1 << 15;
 pub const SWAP: u32 = 1 << 18;
 pub const DATAINV: u32 = 1 << 27;
-/// What changes with UE clear only on such a series.
-const LOCKED: u32 = M | WAKE | PCE | PS | MSBFIRST | SWAP | DATAINV;
 /// The bits of CR1 that a frame's format depends on.
 const FORMAT: u32 = M | PCE | PS;
 const CR1_REFUSED: &[(u32, &str)] = &[(!0xBFFF, "a reserved bit of USART_CR1")];
@@ -370,6 +402,8 @@ pub const STOP: u32 = 1 << 13;
 pub const LINEN: u32 = 1 << 14;
 /// Only on a series with [`Traits::extended`].
 pub const RTOEN: u32 = 1 << 25;
+/// The length of a NACK, only on a series with [`Traits::card_extended`].
+pub const ERSW: u32 = 0b11 << 26;
 const CR2_REFUSED: &[(u32, &str)] = &[
     (LINEN, "USART LIN mode (USART_CR2 LINEN)"),
     (LBDL | LBDIE, "USART LIN break detection (USART_CR2 LBDL and LBDIE)"),
@@ -401,6 +435,9 @@ pub const ABRMOD: u32 = 1 << 13;
 pub const ABRMOD_LONG: u32 = 1 << 14;
 /// Only on such a series.
 pub const RTOIE: u32 = 1 << 29;
+/// These are only on a series with [`Traits::card_extended`].
+pub const EOBIE: u32 = 1 << 30;
+pub const TXLSEIE: u32 = 1 << 31;
 const CR3_REFUSED: &[(u32, &str)] = &[
     (SCEN | NACK, "USART smartcard mode (USART_CR3 SCEN and NACK)"),
     (IREN | IRLP, "USART IrDA mode (USART_CR3 IREN and IRLP)"),
@@ -409,6 +446,8 @@ const CR3_REFUSED: &[(u32, &str)] = &[
 
 // USART_RTOR.
 pub const RTO: u32 = 0xFF_FFFF;
+/// Only on a series with [`Traits::card_extended`].
+pub const BLEN: u32 = 0xFF << 24;
 
 // USART_GTPR.
 const PSC: u32 = 0xFF;
@@ -463,6 +502,12 @@ pub struct Traits {
     /// timeout, SWAP, MSBFIRST, DATAINV, the long modes of automatic baud rate
     /// detection, and TXBUSY and RXBUSY.
     pub extended: bool,
+    /// Whether it has what the PY32L090's has more, which is for smartcards:
+    /// the length of a NACK, the count of a block's characters, the guard time
+    /// between characters, MSBFIRST with parity, and TXLSEF, TXPE and WAIT_RPT.
+    pub card_extended: bool,
+    /// The bits of USART_CR1 that change with UE clear only.
+    pub cr1_locked: Refused,
 }
 
 /// The STM32F4's.
@@ -485,6 +530,8 @@ const TRAITS: Traits = Traits {
     bytes: true,
     modes: false,
     extended: false,
+    card_extended: false,
+    cr1_locked: &[],
 };
 
 /// The registers of the STM32F4's USART.
@@ -598,6 +645,8 @@ async fn transmit(cx: &Cx<Regs>) {
                 cx.drive(tx, cx.regs(|regs| regs.tx_in_stop_bits()));
                 cx.clocks(frame.stop()).await;
             }
+            let now = cx.now();
+            cx.regs(|regs| regs.shifter_empties(now));
             if frame.is_card() {
                 smartcard::guard(cx, frame).await;
             }
@@ -643,6 +692,8 @@ async fn bit_send(cx: &Cx<Regs>, tx: DriverId, high: bool, frame: Frame) {
 async fn break_send(cx: &Cx<Regs>, tx: DriverId) {
     let (frame, length) = cx.regs(|regs| {
         regs.sending = true;
+        regs.shifting = true;
+        regs.clear(TXLSEF);
         let frame = regs.frame();
         (frame, if regs.cr2 & LINEN != 0 { lin::BREAK * frame.bit() } else { frame.length() })
     });
@@ -653,7 +704,11 @@ async fn break_send(cx: &Cx<Regs>, tx: DriverId) {
     // Section 26.3.2.4 has SBK reset "during the stop bits after the break
     // character", and section 26.5.4 "after the stop bit of the break frame is
     // sent".
-    cx.regs(|regs| regs.cr1 &= !SBK);
+    let now = cx.now();
+    cx.regs(|regs| {
+        regs.cr1 &= !SBK;
+        regs.shifter_empties(now);
+    });
 }
 
 /// Wait while data waits that CTS holds back, and no break is due.
@@ -720,6 +775,7 @@ async fn receive(cx: &Cx<Regs>) {
         };
         let (epoch, detects, silent_from) = cx.regs(|regs| {
             regs.receiving = true;
+            regs.clear(WAIT_RPT);
             regs.measuring = regs.detects_baud_rate();
             (regs.rx_epoch, regs.measuring, regs.silent_from.take())
         });
@@ -790,6 +846,8 @@ struct Received {
     noise: bool,
     /// The stop bit read low.
     framing_error: bool,
+    /// The transmitter sent it, in smartcard mode.
+    own: bool,
 }
 
 /// How many of the samples `samples` of a bit are high, in the frame whose
@@ -835,7 +893,12 @@ async fn frame_receive(
     if !still_on() {
         return None;
     }
-    let mut received = Received { data: 0, noise: noise && !frame.one_bit, framing_error: false };
+    let mut received = Received {
+        data: 0,
+        noise: noise && !frame.one_bit,
+        framing_error: false,
+        own: frame.is_card() && cx.regs(|regs| regs.shifting),
+    };
     let sampled = if frame.is_card() { frame.data_bits } else { frame.stop_bit() };
     for bit in 1..=sampled {
         if bit == frame.stop_bit() && frame.whole_stop_bit {
@@ -1024,11 +1087,15 @@ pub struct Regs {
     rdr: u16,
     /// A frame was lost since RXNE was set.
     lost: bool,
+    /// The characters received of a block: see [`Traits::card_extended`].
+    block: u32,
     /// What becomes of the frame whose stop bit is coming in: see
     /// [`Traits::whole_stop_bit`].
     arrival: Option<Arrival>,
     /// The transmitter is sending an idle frame or a data frame.
     sending: bool,
+    /// The shift register has a data frame or a break.
+    shifting: bool,
     /// An idle frame is due: the transmitter was just enabled.
     idle_frame: bool,
     /// An idle frame is going out.
@@ -1057,7 +1124,7 @@ pub struct Regs {
     /// seen what RX did in it.
     slept_at: Option<u64>,
     /// The cycle at which each flag of USART_SR was last set, by bit number.
-    raised_at: [u64; 20],
+    raised_at: [u64; 32],
     /// The cycle up to which changes of CTS are in the flag.
     cts_seen: u64,
 }
@@ -1128,7 +1195,7 @@ impl Regs {
             pins,
             requests,
             rts_driven: Drive::HighZ,
-            sr: TXE | TC,
+            sr: if traits.card_extended { TXLSEF } else { 0 } | TXE | TC,
             brr: 0,
             cr1: 0,
             cr2: 0,
@@ -1141,8 +1208,10 @@ impl Regs {
             // clear flags, so reading it is no fault.
             rdr: 0,
             lost: false,
+            block: 0,
             arrival: None,
             sending: false,
+            shifting: false,
             idle_frame: false,
             idling: false,
             receiving: false,
@@ -1155,7 +1224,7 @@ impl Regs {
             character_end: None,
             silent_from: None,
             slept_at: None,
-            raised_at: [0; 20],
+            raised_at: [0; 32],
             cts_seen: 0,
         }
     }
@@ -1218,7 +1287,8 @@ impl Regs {
     fn load_shifter(&mut self, cycle: u64) -> Option<(u16, Frame)> {
         let data = self.tdr.take()?;
         self.raise(TXE, cycle);
-        self.sending = true;
+        self.clear(TXLSEF | WAIT_RPT);
+        (self.sending, self.shifting) = (true, true);
         let frame = self.frame();
         let mut data = data & ((1 << frame.data_bits) - 1);
         if self.cr1 & PCE != 0 {
@@ -1231,14 +1301,28 @@ impl Regs {
         Some((self.in_line_order(data), frame))
     }
 
+    /// The stop bits of a data frame or a break are over, which sets TXLSEF on
+    /// a series that has it.
+    fn shifter_empties(&mut self, cycle: u64) {
+        self.shifting = false;
+        if self.traits.card_extended {
+            self.raise(TXLSEF, cycle);
+        }
+    }
+
     /// The data bits of a frame as the line has them, the first one lowest,
     /// from those of USART_DR, or the other way round: DATAINV and MSBFIRST of
-    /// USART_CR1.
+    /// USART_CR1. The parity bit is the last one either way.
     fn in_line_order(&self, data: u16) -> u16 {
-        let bits = if self.cr1 & M != 0 { 9 } else { 8 };
+        let bits = if self.cr1 & M != 0 { 9_u32 } else { 8 };
         let set = |bit| self.traits.extended && self.cr1 & bit != 0;
         let data = if set(DATAINV) { !data & ((1 << bits) - 1) } else { data };
-        if set(MSBFIRST) { data.reverse_bits() >> (16 - bits) } else { data }
+        if !set(MSBFIRST) {
+            return data;
+        }
+        let bits = bits - u32::from(self.cr1 & PCE != 0);
+        let reversed = data & ((1 << bits) - 1);
+        data >> bits << bits | reversed.reverse_bits() >> (16 - bits)
     }
 
     /// A data frame has been sent, which sets TC if no data waits.
@@ -1467,6 +1551,21 @@ impl Regs {
         }
     }
 
+    /// Count a character of a block, or set TXPE for one of its own that a NACK
+    /// answers.
+    fn block_count(&mut self, received: &Received, cycle: u64) {
+        if received.own {
+            if received.framing_error {
+                self.raise(TXPE, cycle);
+            }
+            return;
+        }
+        self.block = self.block.saturating_add(1);
+        if self.block >= (self.rtor >> BLEN.trailing_zeros()) + 4 {
+            self.raise(EOBF, cycle);
+        }
+    }
+
     /// Take a received frame into USART_DR, or lose it to an overrun.
     ///
     /// Section 26.5.1, FE: with an overrun as well, the hardware "will ... only
@@ -1487,6 +1586,9 @@ impl Regs {
         // be set".
         if self.cr1 & RWU != 0 {
             return;
+        }
+        if self.traits.card_extended {
+            self.block_count(received, cycle);
         }
         if arrival == Some(Arrival::Lost) {
             self.lost = true;
@@ -1565,7 +1667,13 @@ impl Regs {
                 "USART LIN mode (LINEN) with CLKEN, STOP, HDSEL or IREN set",
             ),
             (cr2(LINEN) && cr1(M), "USART LIN mode (LINEN) with M set"),
-            (self.traits.extended && cr1(MSBFIRST) && cr1(PCE), "a USART's MSBFIRST with PCE set"),
+            (
+                self.traits.extended
+                    && cr1(MSBFIRST)
+                    && cr1(PCE)
+                    && !(self.traits.card_extended && cr3(SCEN)),
+                "a USART's MSBFIRST with PCE set",
+            ),
             (
                 cr2(RTOEN) && (cr2(CLKEN) || cr1(RWU)),
                 "a USART's receiver timeout (RTOEN) with CLKEN or RWU set",
@@ -1585,16 +1693,12 @@ impl Regs {
         }
     }
 
-    /// A fault if `value` changes what USART_CR1 only takes with UE clear on a
-    /// series with [`Traits::extended`].
+    /// A fault if `value` changes what USART_CR1 only takes with UE clear.
     fn locked_check(&self, value: u32) -> Result<(), PeripheralFault> {
-        let changed = self.cr1 ^ value;
-        if self.traits.extended && changed & LOCKED != 0 && self.cr1 & value & UE != 0 {
-            return Err(unmodelled(
-                "changing USART_CR1's M, WAKE, PCE, PS, MSBFIRST, SWAP or DATAINV while UE is set",
-            ));
+        if self.cr1 & value & UE == 0 {
+            return Ok(());
         }
-        Ok(())
+        check(self.cr1 ^ value, self.traits.cr1_locked)
     }
 
     /// Exchange the pins of TX and RX if SWAP is not what it was in `old`.
@@ -1607,6 +1711,16 @@ impl Regs {
         cx.drive(self.pins.tx, Drive::HighZ);
         std::mem::swap(&mut self.pins.tx, rx_out);
         std::mem::swap(&mut self.pins.tx_in, &mut self.pins.rx);
+    }
+
+    /// Drop the frame that comes in, as the receiver is disabled.
+    fn receiver_stops(&mut self) {
+        self.rx_epoch += 1;
+        self.arrival = None;
+        self.heard = false;
+        self.character_end = None;
+        self.receiving = false;
+        self.in_break = false;
     }
 
     fn cr1_write(&mut self, mut value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
@@ -1673,13 +1787,11 @@ impl Regs {
             self.idle_frame = true;
             self.sending = true;
         }
+        if value & RE == 0 && self.cr3 & SCEN == 0 {
+            self.block = 0;
+        }
         if was_receiving && !receiving {
-            self.rx_epoch += 1;
-            self.arrival = None;
-            self.heard = false;
-            self.character_end = None;
-            self.receiving = false;
-            self.in_break = false;
+            self.receiver_stops();
         }
         if value & UE == 0 {
             self.silent_from = None;
@@ -1698,6 +1810,36 @@ impl Regs {
             };
         }
         Ok(())
+    }
+
+    fn cr2_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        check(value, self.traits.cr2)?;
+        let changed = self.cr2 ^ value;
+        if changed & (STOP | STOP_HALF | LINEN) != 0 {
+            self.between_frames()?;
+        }
+        if changed & (LINEN | LBDL) != 0 && self.in_break {
+            return Err(unmodelled("changing USART_CR2's LINEN or LBDL during a break"));
+        }
+        if changed & LINEN != 0 {
+            self.break_from = cx.cycle;
+        }
+        if changed & ERSW != 0 && self.cr3 & SCEN == 0 {
+            return Err(unmodelled("changing USART_CR2's ERSW without SCEN"));
+        }
+        let clock = |cr2: u32| match cr2 & CLKEN {
+            0 => 0,
+            _ => cr2 & (CLKEN | CPOL | CPHA | LBCL),
+        };
+        // Section 26.3.8: "these bits cannot be changed when the
+        // transmitter or receiver is enabled".
+        if clock(self.cr2) != clock(value) && (self.transmitter_on() || self.receiver_on()) {
+            return Err(unmodelled(
+                "changing a USART's CLKEN, CPOL, CPHA or LBCL while it is enabled",
+            ));
+        }
+        self.cr2 = value;
+        self.settings_check()
     }
 
     /// A fault if the bits `changed` of USART_CR3 cannot change now.
@@ -1790,21 +1932,28 @@ impl Regs {
         })
     }
 
-    /// TXBUSY and RXBUSY, and bit 31, on a series that has them.
+    /// TXBUSY and RXBUSY, and bit 31 where it is no flag, on a series that has
+    /// them.
     fn busy_flags(&self) -> u32 {
         if !self.traits.extended {
             return 0;
         }
-        let sending = if self.sending && !self.idle() { TXBUSY } else { 0 };
+        let sending = if self.shifting { TXBUSY } else { 0 };
         let receiving = if self.receiving { RXBUSY } else { 0 };
-        SR_RESERVED | sending | receiving
+        let reserved = if self.traits.card_extended { 0 } else { SR_RESERVED };
+        reserved | sending | receiving
     }
 
     /// The bits of a register above bit 15 that a narrow write reaches with a
     /// copy of its data.
     fn upper(&self, offset: u32) -> u32 {
+        let card = self.traits.card_extended;
         match offset {
             _ if !self.traits.extended => 0,
+            reg::SR if card => RTOF | TXPE | EOBF,
+            reg::CR2 if card => RTOEN | ERSW,
+            reg::CR3 if card => RTOIE | EOBIE | TXLSEIE,
+            reg::RTOR if card => RTO | BLEN,
             reg::SR => RTOF,
             reg::CR1 => SWAP | DATAINV,
             reg::CR2 => RTOEN,
@@ -1831,14 +1980,21 @@ impl Regs {
                     return Err(unmodelled("writing 0 to USART_SR's ABRF without ABRRQ"));
                 }
                 let requested = if value & ABRRQ != 0 { ABRF | ABRE } else { 0 };
-                self.clear(!value & (TC | RXNE | LBD | CTS | RTOF) | requested);
+                let cleared = TC | RXNE | LBD | CTS | RTOF | TXPE | EOBF;
+                self.clear(!value & cleared | requested);
+                if value & EOBF == 0 && self.cr3 & SCEN == 0 {
+                    self.block = 0;
+                }
             }
             reg::DR => {
                 if !self.transmitter_on() {
                     return Err(unmodelled("writing USART_DR while the transmitter is disabled"));
                 }
                 let pe = if self.traits.write_clears_pe { PE } else { 0 };
-                self.clear(TXE | self.seen & (TC | pe));
+                self.clear(TXE | TXLSEF | self.seen & (TC | pe));
+                if self.cr3 & SCEN != 0 {
+                    self.block = 0;
+                }
                 self.tdr = Some((value & 0x1FF) as u16);
             }
             reg::BRR => {
@@ -1856,33 +2012,7 @@ impl Regs {
                 self.cr1_write(value, cx)?;
                 self.settings_check()?;
             }
-            reg::CR2 => {
-                check(value, self.traits.cr2)?;
-                let changed = self.cr2 ^ value;
-                if changed & (STOP | STOP_HALF | LINEN) != 0 {
-                    self.between_frames()?;
-                }
-                if changed & (LINEN | LBDL) != 0 && self.in_break {
-                    return Err(unmodelled("changing USART_CR2's LINEN or LBDL during a break"));
-                }
-                if changed & LINEN != 0 {
-                    self.break_from = cx.cycle;
-                }
-                let clock = |cr2: u32| match cr2 & CLKEN {
-                    0 => 0,
-                    _ => cr2 & (CLKEN | CPOL | CPHA | LBCL),
-                };
-                // Section 26.3.8: "these bits cannot be changed when the
-                // transmitter or receiver is enabled".
-                if clock(self.cr2) != clock(value) && (self.transmitter_on() || self.receiver_on())
-                {
-                    return Err(unmodelled(
-                        "changing a USART's CLKEN, CPOL, CPHA or LBCL while it is enabled",
-                    ));
-                }
-                self.cr2 = value;
-                self.settings_check()?;
-            }
+            reg::CR2 => self.cr2_write(value, cx)?,
             reg::CR3 => {
                 check(value, self.traits.cr3)?;
                 self.cr3_change_check(self.cr3 ^ value)?;
@@ -1900,7 +2030,8 @@ impl Regs {
                 self.gtpr = value;
             }
             reg::RTOR if self.traits.extended => {
-                check(value, &[(!RTO, "a reserved bit of USART_RTOR")])?;
+                let blen = if self.traits.card_extended { BLEN } else { 0 };
+                check(value, &[(!(RTO | blen), "a reserved bit of USART_RTOR")])?;
                 self.rtor = value;
             }
             _ => return Err(self.names.no_model(offset)),
@@ -1963,14 +2094,18 @@ impl Registers for Regs {
             (LBD, self.cr2 & LBDIE != 0),
             (CTS, self.cr3 & CTSIE != 0),
             (RTOF, self.cr3 & RTOIE != 0),
-            (PE, self.cr1 & PEIE != 0),
+            (EOBF, self.cr3 & EOBIE != 0),
+            (TXLSEF, self.cr3 & TXLSEIE != 0),
+            (PE | TXPE, self.cr1 & PEIE != 0),
             (ORE, self.cr1 & RXNEIE != 0 || by_dma),
             (FE, by_dma),
             (NE, by_dma),
         ]
         .iter()
         .any(|&(flag, enabled)| {
-            enabled && self.sr & flag != 0 && self.raised_at[flag.trailing_zeros() as usize] < cycle
+            let set = self.sr & flag;
+            enabled
+                && (0..32).any(|bit| set >> bit & 1 != 0 && self.raised_at[bit as usize] < cycle)
         });
         if requested { 1 << self.irq } else { 0 }
     }

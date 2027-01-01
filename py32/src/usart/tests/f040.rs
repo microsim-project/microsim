@@ -61,7 +61,7 @@ pub(super) struct Wired {
 }
 
 /// Give pad `pad` of port A alternate function `af`.
-fn route(bench: &mut testing::Bench, pad: u32, af: u32) {
+pub(super) fn route(bench: &mut testing::Bench, pad: u32, af: u32) {
     for (register, width, value) in [(0x20 + pad / 8 * 4, 4, af), (0x00, 2, 0b10)] {
         let shift = pad * width % 32;
         let old = bench.mcu.read(GPIOA + register, Size::Word).unwrap();
@@ -84,13 +84,18 @@ pub(super) fn wired_on(device: &'static Description, usart: &Usart) -> Wired {
     for pad in usart.pads {
         route(&mut bench, pad, usart.af);
     }
+    wired_to(bench, usart.pads.map(|pad| format!("PA{pad}")), usart.irq)
+}
+
+/// `bench` with a sender on the second of `pads`, which has RX.
+pub(super) fn wired_to(mut bench: testing::Bench, pads: [String; 2], irq: u32) -> Wired {
     let mcu = &mut bench.mcu;
-    let [tx, rx] = usart.pads.map(|pad| mcu.pad(&format!("PA{pad}")).unwrap());
+    let [tx, rx] = pads.map(|pad| mcu.pad(&pad).unwrap());
     let outside = mcu.sim.component_add("bench", None);
     mcu.sim.rails_set(outside, mcu.rails);
     let sender = mcu.nets_mut().driver_add(rx, outside, Electrical::PLACEHOLDER);
     mcu.drive(sender, Drive::High);
-    Wired { bench, tx, sender, irq: usart.irq }
+    Wired { bench, tx, sender, irq }
 }
 
 impl Wired {
@@ -166,11 +171,12 @@ fn usart3_sends_and_has_usart4s_interrupt() {
 #[test]
 fn the_dma_serves_each_usart() {
     for usart in [USART1, USART2, USART4] {
-        dma_check(wired(&usart), &usart);
+        dma_check(wired(&usart), &usart, 1 << 4);
     }
 }
 
-pub(super) fn dma_check(mut w: Wired, usart: &Usart) {
+/// `dir` is DIR in DMA_CCRx.
+pub(super) fn dma_check(mut w: Wired, usart: &Usart, dir: u32) {
     let [rx, tx] = usart.requests;
     w.bench.or(0x4002_1038, 1); // RCC_AHBENR: DMA
     w.bench.or(APBENR2, 1); // SYSCFG
@@ -185,7 +191,8 @@ pub(super) fn dma_check(mut w: Wired, usart: &Usart) {
         (0x4002_0020, 1), // channel 2: one byte to it
         (0x4002_0024, dr),
         (0x4002_0028, 0x2000_0100),
-        (0x4002_001C, 1 << 4 | 1),
+        (0x4002_001C, dir),
+        (0x4002_001C, dir | 1),
     ] {
         w.bench.mcu.write(address, Size::Word, value).unwrap();
     }
@@ -329,7 +336,7 @@ fn irda(cr3: u32, psc: u32) -> Wired {
 
 impl Wired {
     /// Pulses of low on RX, `width` cycles long, from each of `starts`.
-    fn pulses(&mut self, starts: impl IntoIterator<Item = u64>, width: u64) {
+    pub(super) fn pulses(&mut self, starts: impl IntoIterator<Item = u64>, width: u64) {
         for start in starts {
             for (cycle, drive) in [(start, Drive::Low), (start + width, Drive::High)] {
                 let time = self.bench.mcu.time_of_cycle(cycle);
@@ -340,7 +347,7 @@ impl Wired {
 }
 
 /// The starts of the bits that are 0 in a frame from cycle `start`.
-fn zeros(start: u64, data: u8) -> Vec<u64> {
+pub(super) fn zeros(start: u64, data: u8) -> Vec<u64> {
     let bits = levels(data).into_iter().zip((start..).step_by(64));
     bits.filter(|&(high, _)| !high).map(|(_, start)| start).collect()
 }
@@ -449,12 +456,16 @@ fn irda_mode_is_refused_with_the_settings_that_it_excludes() {
 // ---- smartcard mode ----
 
 /// The settings of smartcard mode: 8 bits with even parity, and 1.5 stop bits.
-const CARD: [u32; 2] = [UE | M | PCE, STOP | STOP_HALF];
+pub(super) const CARD: [u32; 2] = [UE | M | PCE, STOP | STOP_HALF];
 
-/// USART1 in smartcard mode from cycle 100, with a card on PA9: the sender,
-/// which releases the line, and a pull-up.
+/// USART1 in smartcard mode from cycle 100, as [`card_on`] has it.
 fn card(cr1: u32, cr3: u32, gtpr: u32) -> Wired {
-    let mut w = wired(&USART1);
+    card_on(wired(&USART1), cr1, 0, cr3, gtpr)
+}
+
+/// `w` in smartcard mode from cycle 100, with a card on PA9, its TX: the
+/// sender, which releases the line, and a pull-up.
+pub(super) fn card_on(mut w: Wired, cr1: u32, cr2: u32, cr3: u32, gtpr: u32) -> Wired {
     let mcu = &mut w.bench.mcu;
     // GPIOA_OTYPER and GPIOA_PUPDR: PA9 is an open drain with a pull-up.
     mcu.write(GPIOA + 0x04, Size::Word, 1 << 9).unwrap();
@@ -463,12 +474,12 @@ fn card(cr1: u32, cr3: u32, gtpr: u32) -> Wired {
     mcu.sim.rails_set(outside, mcu.rails);
     w.sender = mcu.nets_mut().driver_add(w.tx, outside, Electrical::PLACEHOLDER);
     w.bench.at(100).set(reg::BRR, 16).set(reg::GTPR, gtpr);
-    w.bench.set(reg::CR2, CARD[1]).set(reg::CR3, SCEN | cr3).set(reg::CR1, CARD[0] | cr1);
+    w.bench.set(reg::CR3, SCEN | cr3).set(reg::CR2, CARD[1] | cr2).set(reg::CR1, CARD[0] | cr1);
     w
 }
 
 /// The bits of a frame with even parity, or the wrong one.
-fn card_levels(data: u8, right: bool) -> Vec<bool> {
+pub(super) fn card_levels(data: u8, right: bool) -> Vec<bool> {
     let bits = (0..8).map(|index| data >> index & 1 != 0);
     let parity = (data.count_ones() % 2 == 1) == right;
     [false].into_iter().chain(bits).chain([parity]).collect()
@@ -476,7 +487,7 @@ fn card_levels(data: u8, right: bool) -> Vec<bool> {
 
 impl Wired {
     /// The card pulls the line low for each bit that is not in `levels`.
-    fn card_sends(&mut self, start: u64, levels: impl IntoIterator<Item = bool>) {
+    pub(super) fn card_sends(&mut self, start: u64, levels: impl IntoIterator<Item = bool>) {
         for (cycle, high) in (start..).step_by(BIT as usize).zip(levels) {
             let time = self.bench.mcu.time_of_cycle(cycle);
             let drive = if high { Drive::HighZ } else { Drive::Low };

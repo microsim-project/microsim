@@ -2,7 +2,7 @@
 //! (Chinese) V0.3 ("RM"), on a whole PY32F032. What it shares with the
 //! PY32F030's is tested there, and LIN mode with the PY32F040's.
 
-use super::f040::{Usart, Wired, levels, wired_on};
+use super::f040::{Usart, Wired, levels, route, wired_on};
 use super::*;
 use crate::py32f032;
 
@@ -252,6 +252,29 @@ fn the_busy_flags_tell_of_a_frame_under_way() {
     assert_eq!(w.bench.read(reg::SR) & (TXBUSY | RXBUSY), RXBUSY);
     w.bench.at(600 + 10 * BIT);
     assert_eq!(w.bench.read(reg::SR) & (TXBUSY | RXBUSY), 0);
+}
+
+/// The same section: nothing is in the shift register while CTS holds the data
+/// back (section 27.3.12.2).
+#[test]
+fn txbusy_is_clear_while_cts_holds_the_data_back() {
+    let mut w = wired_on(py32f032::device(), &USART1);
+    route(&mut w.bench, 11, 1); // PA11: USART1_CTS
+    let cts = w.bench.mcu.pad("PA11").unwrap();
+    let outside = w.bench.mcu.sim.component_add("other side", None);
+    w.bench.mcu.sim.rails_set(outside, w.bench.mcu.rails);
+    let driver = w.bench.mcu.nets_mut().driver_add(cts, outside, Electrical::PLACEHOLDER);
+    w.bench.mcu.drive(driver, Drive::Low);
+    let mut w = enabled(w, TE, 0, CTSE);
+    w.bench.at(300).set(reg::DR, 0x55).set(reg::DR, 0x55);
+    w.bench.at(310).mcu.drive(driver, Drive::High);
+    w.bench.at(300 + 9 * BIT);
+    assert_eq!(w.bench.read(reg::SR) & TXBUSY, TXBUSY);
+    w.bench.at(300 + 12 * BIT);
+    assert_eq!(w.bench.read(reg::SR) & (TXBUSY | TXE), 0);
+    w.bench.mcu.drive(driver, Drive::Low);
+    w.bench.at(300 + 13 * BIT);
+    assert_eq!(w.bench.read(reg::SR) & (TXBUSY | TXE), TXBUSY | TXE);
 }
 
 /// RM figure 27-20: FE requests the interrupt with EIE alone.

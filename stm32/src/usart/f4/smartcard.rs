@@ -10,15 +10,15 @@
 //! when the stop bit ends)". Section 30.3.3 has the transmitter sample it in
 //! the middle of the last of the 1.5 stop bits, so that is where it is here.
 //! ISO 7816-3 agrees. A receiver that sends one does not set FE itself, and
-//! has the character with PE and RXNE.
+//! has the character with PE and RXNE, as the NACK ends.
 // TODO: measure on hardware whether a receiver that sends a NACK sets FE, and
 // whether CK runs with UE alone and how it starts.
 
 use microsim_core::PeripheralFault;
 
 use super::{
-    ABREN, CLKEN, Cx, Drive, Frame, GT, HDSEL, IREN, LINEN, M, NetId, PCE, PSC, RWU, Regs, SBK,
-    SCEN, STOP, STOP_HALF, UE, first, highs, unmodelled,
+    ABREN, CLKEN, Cx, Drive, ERSW, Frame, GT, HDSEL, IREN, LINEN, M, NetId, PCE, PSC, RTOEN, RWU,
+    Regs, SBK, SCEN, STOP, STOP_HALF, UE, WAIT_RPT, first, highs, unmodelled,
 };
 
 /// The bits of PSC that divide the card's clock.
@@ -49,6 +49,9 @@ pub(super) fn settings_check(regs: &Regs) -> Result<(), PeripheralFault> {
             regs.cr2 & CLKEN != 0 && regs.gtpr & DIVIDER == 0,
             "USART smartcard mode (SCEN) with CLKEN set and PSC 0",
         ),
+        // The manual has the timeout count from the character that is sent
+        // too, and does not say how.
+        (regs.cr2 & RTOEN != 0, "USART smartcard mode (SCEN) with RTOEN set"),
     ];
     match refused.iter().find(|&&(is_so, _)| is_so) {
         Some(&(_, what)) => Err(unmodelled(what)),
@@ -91,12 +94,26 @@ pub(super) async fn wait_for_line(cx: &Cx<Regs>, frame: Frame) {
     }
 }
 
-/// Wait for the guard time after a frame, or for data to send.
+/// Wait for the guard time after a frame. Data to send ends it, but for a
+/// series with [`Traits::card_extended`](super::Traits::card_extended): the
+/// USART "inserts" it between two characters (PY32L090 Reference Manual
+/// (Chinese) V0.2 section 30.3.15).
 pub(super) async fn guard(cx: &Cx<Regs>, frame: Frame) {
-    let bits = cx.regs(|regs| u64::from((regs.gtpr & GT) >> 8));
+    let (bits, whole) =
+        cx.regs(|regs| (u64::from((regs.gtpr & GT) >> 8), regs.traits.card_extended));
     let end = cx.now() + bits * frame.bit();
-    while cx.now() < end && cx.regs(|regs| regs.tdr.is_none()) {
+    while cx.now() < end && (whole || cx.regs(|regs| regs.tdr.is_none())) {
         first([cx.until(end), cx.written()]).await;
+    }
+}
+
+/// The length of a NACK in half bits. PY32L090 Reference Manual (Chinese) V0.2
+/// section 30.5.5, ERSW: 1 bit with 3, 1.5 bits with 2, and 2 bits with 0 or 1.
+fn nack_halves(regs: &Regs) -> u64 {
+    match (regs.cr2 & ERSW) >> ERSW.trailing_zeros() {
+        3 => 2,
+        2 => 3,
+        _ => 4,
     }
 }
 
@@ -112,8 +129,10 @@ pub(super) async fn stop_receive(
     data: u16,
 ) -> Option<bool> {
     let still_on = || cx.regs(|regs| regs.rx_epoch == epoch);
-    let (tx, nacks) =
-        cx.regs(|regs| (regs.pins.tx, regs.cr3 & super::NACK != 0 && !regs.parity_holds(data)));
+    let (tx, nacks) = cx.regs(|regs| {
+        let wrong = !regs.parity_holds(regs.in_line_order(data));
+        (regs.pins.tx, regs.cr3 & super::NACK != 0 && wrong)
+    });
     // The start bit began a cycle before its sample 1.
     let stop = start - 1 + frame.stop_bit() * frame.bit();
     if nacks {
@@ -122,7 +141,15 @@ pub(super) async fn stop_receive(
             return None;
         }
         cx.drive(tx, Drive::Low);
-        cx.until(stop + frame.stop()).await;
+        let now = cx.now();
+        let halves = cx.regs(|regs| {
+            if !regs.traits.card_extended {
+                return 2;
+            }
+            regs.raise(WAIT_RPT, now);
+            nack_halves(regs)
+        });
+        cx.until(stop + (1 + halves) * frame.bit() / 2).await;
         cx.drive(tx, Drive::HighZ);
         return still_on().then_some(false);
     }

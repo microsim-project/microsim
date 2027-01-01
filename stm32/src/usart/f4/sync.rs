@@ -64,7 +64,7 @@ impl Sync {
     pub(super) async fn exchange(self, cx: &Cx<Regs>, tx: DriverId, data: u16, frame: Frame) {
         let on = || cx.regs(|regs| regs.receiver_on().then_some(regs.rx_epoch));
         let epoch = on();
-        let mut received = Received { data: 0, noise: false, framing_error: false };
+        let mut received = Received { data: 0, noise: false, framing_error: false, own: false };
         for index in 0..frame.data_bits {
             cx.drive(tx, if data >> index & 1 != 0 { Drive::High } else { Drive::Low });
             let pulse = self.lbcl || index + 1 < frame.data_bits;

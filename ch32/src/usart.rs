@@ -66,6 +66,8 @@ const TRAITS: Traits = Traits {
     bytes: false,
     modes: true,
     extended: false,
+    card_extended: false,
+    cr1_locked: &[],
 };
 
 /// Add a USART, with its signals.

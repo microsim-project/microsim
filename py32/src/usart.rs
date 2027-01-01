@@ -70,6 +70,8 @@ const F030: Traits = Traits {
     bytes: true,
     modes: false,
     extended: false,
+    card_extended: false,
+    cr1_locked: &[],
 };
 
 /// The PY32F040's USART1 and USART2, which have all functions.
@@ -109,6 +111,10 @@ const F032: Traits = Traits {
     cr3: &[(!(0x7FFF | RTOIE) | 0b11 << 4 | 0b11 << 1, "a reserved bit of USART_CR3")],
     modes: true,
     extended: true,
+    cr1_locked: &[(
+        M | WAKE | PCE | PS | MSBFIRST | SWAP | DATAINV,
+        "changing USART_CR1's M, WAKE, PCE, PS, MSBFIRST, SWAP or DATAINV while UE is set",
+    )],
     ..F030
 };
 

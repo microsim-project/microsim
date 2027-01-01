@@ -88,7 +88,6 @@ pub(super) fn settings_check(regs: &Regs) -> Result<(), PeripheralFault> {
 
 /// Drive `decoded` with what the pulses on RX say.
 pub(super) async fn decode(cx: &Cx<Regs>, decoded: DriverId) {
-    let rx = cx.regs(|regs| regs.pins.rx);
     // The cycle at which the pulse on RX is long enough, and that up to which
     // the last one keeps `decoded` low.
     let (mut valid_at, mut low_until) = (None, None);
@@ -96,6 +95,8 @@ pub(super) async fn decode(cx: &Cx<Regs>, decoded: DriverId) {
     let mut seen = Time::ZERO;
     loop {
         let now = cx.now();
+        // SWAP gives it another pin.
+        let rx = cx.regs(|regs| regs.pins.rx);
         let (on, sending, period, bit) = cx.regs(|regs| {
             let on = regs.cr3 & IREN != 0 && regs.receiver_on();
             (on, regs.sending, psc(regs) * regs.apb_divider, regs.frame().bit())

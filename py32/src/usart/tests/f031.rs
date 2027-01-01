@@ -64,7 +64,7 @@ fn each_usart_sends_and_receives_and_interrupts() {
 #[test]
 fn the_dma_serves_each_usart() {
     for usart in [USART1, USART2, USART3] {
-        dma_check(wired(&usart), &usart);
+        dma_check(wired(&usart), &usart, 1 << 4);
     }
 }
 
