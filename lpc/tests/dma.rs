@@ -612,7 +612,6 @@ fn what_a_dma_has_no_model_for_is_a_fault() {
         assert!(refused.contains(what), "{refused}");
     }
     let enabled = [
-        (PERIPHREQEN, transfers(1), "the request of the Hash-Crypt engine"),
         (HWTRIGEN | LEVEL, transfers(1), "a level trigger of a DMA channel without an input"),
         (HWTRIGEN | TRIGBURST | burst_power(2), transfers(6), "not a multiple of its burst"),
     ];

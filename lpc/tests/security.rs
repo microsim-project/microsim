@@ -12,6 +12,7 @@ use crate::cpu1;
 use crate::dma::{
     self, DMA0, DMA1, DSTINC, ENABLESET, ERRINT, FROM, NOW, SRCINC, TO, WORDS, transfers,
 };
+use crate::hashcrypt::{self, MEMADDR, MEMCTRL, SHA256, STATUS};
 
 /// The registers of table 873.
 const BASE: u32 = 0x400A_C000;
@@ -692,6 +693,29 @@ fn a_dma_has_the_level_that_it_is_given() {
 /// Section 46.3.3.3: a Secure master "must output the address with AHB address
 /// bit 28 to be 1". Table 946: a level "Must be equal to" the inverse of that
 /// in the other register.
+/// Table 945 has the level of the hash engine at bits 21:20, and table 927 its
+/// number.
+#[test]
+fn the_hash_engine_has_the_level_that_it_is_given() {
+    for (level, rule, admitted) in
+        [(NS_USER, NS_USER, true), (NS_USER, S_USER, false), (S_PRIV, S_USER, true)]
+    {
+        let mut b = checking(CHECKED);
+        b.write(SYSCON + 0x228, 1 << 18);
+        b.write(RAM0_SLAVE_RULE, rule);
+        master_level(&mut b, 20, level);
+        b.write(hashcrypt::CTRL, hashcrypt::NEW_HASH | SHA256);
+        b.wait(Time::from_us(1)).unwrap();
+        b.write(MEMADDR, at(level, FROM));
+        b.write(MEMCTRL, 1 << 16 | 1);
+        b.wait(Time::from_us(20)).unwrap();
+        assert_eq!(b.read(STATUS) & hashcrypt::ERROR != 0, !admitted, "{level} {rule}");
+        let seen = (b.read(VIO_INFO_VALID), b.read(VIO_ADDR0 + 8), b.read(VIO_MISC_INFO0 + 8));
+        let info = 10 << 8 | (level ^ 3) << 6 | level << 4 | 0b10;
+        assert_eq!(seen, if admitted { (0, 0, 0) } else { (1 << 2, at(level, FROM), info) });
+    }
+}
+
 #[test]
 fn a_dma_that_breaks_the_rules_for_its_level_stops_the_run() {
     let mut b = checking(CHECKED);

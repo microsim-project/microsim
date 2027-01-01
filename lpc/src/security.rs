@@ -232,6 +232,7 @@ fn level(bits: u32) -> Rights {
 pub(crate) enum Master {
     Usb0 = 8,
     Dma0 = 10,
+    Hash = 20,
     Dma1 = 24,
 }
 
@@ -241,6 +242,7 @@ impl Master {
         match self {
             Master::Usb0 => 4,
             Master::Dma0 => 5,
+            Master::Hash => 10,
             Master::Dma1 => 12,
         }
     }

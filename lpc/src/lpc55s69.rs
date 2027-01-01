@@ -65,9 +65,9 @@
 //! which the chip applies before the program starts. A plain image with one and
 //! a signed image are faults.
 //!
-//! The secure AHB controller checks the accesses of the CPUs, the DMAs and USB0
-//! by its rules once firmware turns that on, and hides interrupts from CPU1 and
-//! pins from the GPIO.
+//! The secure AHB controller checks the accesses of the CPUs, the DMAs, USB0
+//! and the hash engine by its rules once firmware turns that on, and hides
+//! interrupts from CPU1 and pins from the GPIO.
 //!
 //! The RAM reads as zero after power-on, where the chip's holds what the boot
 //! ROM left there.
@@ -96,6 +96,9 @@
 //! The PLU has the logic that its LUTs and flip-flops are programmed with.
 //!
 //! The CRC engine calculates the sums of its three polynomials.
+//!
+//! The hash and AES engine has SHA-1, SHA-256 and AES, but not with a hidden
+//! key and without ICB-AES.
 //!
 //! The RNG gives numbers that follow from the simulation's seed.
 //!
@@ -139,6 +142,7 @@ use crate::flexcomm::{self, Flexcomm};
 use crate::gint::{self, Gint};
 use crate::gpio::{self, Gpio};
 use crate::groups::{Area, Group, groups};
+use crate::hashcrypt::{self, Hashcrypt};
 use crate::inputmux::{self, Inputmux};
 use crate::iocon::{self, Iocon};
 use crate::mailbox::{self, Mailbox};
@@ -668,6 +672,7 @@ impl Config {
                 "DMA0" => self.dma_add(builder, &group, 0, wiring.signals),
                 "DMA1" => self.dma_add(builder, &group, 1, wiring.signals),
                 "CRC_ENGINE" => self.crc_add(builder, &group),
+                "HASHCRYPT" => self.hashcrypt_add(builder, &group, &wiring.signals),
                 "MAILBOX" => self.mailbox_add(builder, &group),
                 "PLU" => {
                     bus::check_all(chip, "PLU", &plu::REGISTERS)?;
@@ -732,6 +737,19 @@ impl Config {
         let names = Names::new(group.first, group.registers());
         let bus = Bus::new(Crc::new(), names, group.gate()?);
         self.peripheral_add(builder, group, Async::new(bus, crc::run))
+    }
+
+    /// Put the hash and AES engine, which `group` is, on the bus.
+    fn hashcrypt_add(
+        &self,
+        builder: &mut Builder<v8m::Config>,
+        group: &Group,
+        signals: &Signals,
+    ) -> Result<PeripheralId, String> {
+        bus::check(self.device, "HASHCRYPT", hashcrypt::REGISTERS)?;
+        let block = Hashcrypt::new(group.interrupt()?, signals);
+        let bus = Bus::new(block, Names::new(group.first, group.registers()), group.gate()?);
+        self.peripheral_add(builder, group, Async::new(bus, hashcrypt::run))
     }
 
     /// Put the mailbox, which `group` is, on the bus, with the second core that

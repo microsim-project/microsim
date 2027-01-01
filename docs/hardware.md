@@ -104,12 +104,12 @@ them, the flash, the RAM, the clocks and peripheral resets of SYSCON, the
 oscillators and PLLs, which the PMC powers up, the pins with IOCON and the GPIO,
 the secure GPIO, their interrupts in PINT, the secure PINT and the GINTs, the
 Flexcomm interfaces as USARTs, SPIs and I2Cs, USB0 and USB1 as devices at full
-speed, the DMAs, the ADC, the comparator, the PLU, the CRC engine, the random
-number generator, the CTIMERs, the MRT, the micro-tick timer, the RTC, the OS
-event timer, the watchdog, the secure AHB controller and the flash controller,
-with the protected flash region and the boot ROM's functions that program them.
-It starts plain images and those with a CRC, which can have a TrustZone preset.
-No other peripheral has a model yet.
+speed, the DMAs, the ADC, the comparator, the PLU, the CRC engine, the hash and
+AES engine, the random number generator, the CTIMERs, the MRT, the micro-tick
+timer, the RTC, the OS event timer, the watchdog, the secure AHB controller and
+the flash controller, with the protected flash region and the boot ROM's
+functions that program them. It starts plain images and those with a CRC, which
+can have a TrustZone preset. No other peripheral has a model yet.
 
 ### WCH CH32V, in `microsim-ch32`
 

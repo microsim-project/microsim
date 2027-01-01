@@ -13,10 +13,10 @@ What changes for users of `microsim-lpc`.
 - LPC55S69: CPU1, which SYSCON starts and stops, and the mailbox between the
   CPUs.
 - LPC55S69: the secure AHB controller, whose rules decide which accesses of the
-  CPUs, the DMAs and USB0 the memories and peripherals take. One that they refuse
-  is a bus error, and a violation in its registers and interrupt. Its masks hide
-  interrupts from CPU1 and pins from the GPIO. The locks of the CPUs' registers
-  are faults.
+  CPUs, the DMAs, USB0 and the hash engine the memories and peripherals take.
+  One that they refuse is a bus error, and a violation in its registers and
+  interrupt. Its masks hide interrupts from CPU1 and pins from the GPIO. The
+  locks of the CPUs' registers are faults.
 - LPC55S69: SYSCON's clock enables and peripheral resets. Using a peripheral or a
   RAM is a fault while its clock is off or it is held in reset. After reset, that
   is all of the RAM but SRAM 0, SRAM 3 and SRAM X.
@@ -80,6 +80,9 @@ What changes for users of `microsim-lpc`.
   input without a clear level is a finding.
 - LPC55S69: the CRC engine, with its three polynomials and the time that a
   calculation takes.
+- LPC55S69: the hash and AES engine, HASHCRYPT, with SHA-1, SHA-256 and AES in
+  the modes ECB, CBC and CTR, fed by the CPU, a DMA or its own bus master.
+  ICB-AES, hidden keys, output by a DMA and the lock are faults.
 - LPC55S69: the random number generator, whose numbers follow from the
   simulation's seed, with its chi squared test, which always passes.
 - LPC55S69: USB0 as a full-speed device, with double buffering, isochronous

@@ -523,6 +523,7 @@ dependencies = [
 name = "microsim-lpc"
 version = "0.1.0"
 dependencies = [
+ "aes",
  "microsim-arm",
  "microsim-asm",
  "microsim-core",
@@ -532,6 +533,8 @@ dependencies = [
  "microsim-parts",
  "microsim-proto",
  "microsim-svd",
+ "sha1",
+ "sha2",
 ]
 
 [[package]]

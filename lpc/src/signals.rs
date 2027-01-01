@@ -23,11 +23,14 @@ pub(crate) enum Request {
     Transmit(usize),
     /// That of a FIFO of the ADC.
     Adc(usize),
+    /// That of the hash and AES engine.
+    Hash,
 }
 
 /// The FIFOs of the ADC.
 pub(crate) const ADC_FIFOS: usize = 2;
-const REQUESTS: usize = 2 * INTERFACES + ADC_FIFOS;
+const HASH: usize = 2 * INTERFACES + ADC_FIFOS;
+const REQUESTS: usize = HASH + 1;
 
 impl Request {
     fn index(self) -> usize {
@@ -35,11 +38,13 @@ impl Request {
             Request::Receive(interface) => 2 * interface,
             Request::Transmit(interface) => 2 * interface + 1,
             Request::Adc(fifo) => 2 * INTERFACES + fifo,
+            Request::Hash => HASH,
         }
     }
 
     fn name(index: usize) -> String {
         match index.checked_sub(2 * INTERFACES) {
+            Some(_) if index == HASH => "HASHCRYPT_REQUEST".into(),
             Some(fifo) => format!("ADC0_FIFO{fifo}_REQUEST"),
             None => {
                 let way = if index.is_multiple_of(2) { "RX" } else { "TX" };

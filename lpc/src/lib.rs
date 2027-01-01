@@ -19,6 +19,7 @@ mod flexcomm;
 mod gint;
 mod gpio;
 mod groups;
+mod hashcrypt;
 mod i2c;
 mod inputmux;
 mod inputs;

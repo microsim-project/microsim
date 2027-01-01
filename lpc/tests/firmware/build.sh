@@ -26,7 +26,8 @@ chip=$devices/LPC55S69
 drivers=$sdk/drivers
 build=../../../target/tmp/mcux-build
 cmsis=$build/cmsis
-mkdir -p "$cmsis" "$build/objects/logic" "$build/objects/meter" "$build/objects/update" \
+mkdir -p "$cmsis" "$build/objects/digest" "$build/objects/logic" "$build/objects/meter" \
+    "$build/objects/update" \
     "$build/objects/serial" "$build/objects/serial1"
 
 # The core's headers, of CMSIS 5.9.0.
@@ -57,7 +58,8 @@ cc="arm-none-eabi-gcc -mcpu=cortex-m33 -mthumb -mfloat-abi=hard -mfpu=fpv5-sp-d1
     -isystem $drivers/mailbox
     -isystem $drivers/lpadc -isystem $drivers/lpc_crc -isystem $drivers/lpc_dma -isystem $drivers/lpc_gpio -isystem $drivers/lpc_iocon -isystem $drivers/mrt
     -isystem $drivers/lpc_rtc -isystem $drivers/ostimer -isystem $drivers/pint -isystem $drivers/plu
-    -isystem $drivers/utick -isystem $drivers/wwdt"
+    -isystem $drivers/utick -isystem $drivers/wwdt
+    -isystem $drivers/hashcrypt -isystem $drivers/rng_1"
 
 # The SDK is not free of warnings.
 compile() {
@@ -90,6 +92,9 @@ for source in "$drivers"/cmp_1/fsl_cmp.c "$drivers"/lpc_crc/fsl_crc.c "$drivers"
 done
 
 compile "$build/objects/update" "$drivers"/iap1/fsl_iap.c
+for source in "$drivers"/hashcrypt/fsl_hashcrypt.c "$drivers"/rng_1/fsl_rng.c; do
+    compile "$build/objects/digest" "$source"
+done
 
 # A serial port over USB, with TinyUSB, for USB0 and for USB1. The program is in a
 # directory of its own, with TinyUSB's configuration.
@@ -114,7 +119,7 @@ $second -w -nostartfiles -nostdlib -T "$chip/gcc/LPC55S69_cm33_core1_ram.ld" \
 arm-none-eabi-objcopy -O binary "$build/cpu1.elf" "$build/cpu1.bin"
 $cc -c -I"$build" -o "$build/objects/pair/image.o" pair/image.S
 
-for program in blink eeprom flash hello logic meter pair serial serial1 timers update watch; do
+for program in blink digest eeprom flash hello logic meter pair serial serial1 timers update watch; do
     source=$program.c
     extra=
     [ ! -d "$program" ] || source=$program/$program.c

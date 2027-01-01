@@ -13,6 +13,7 @@ mod dma;
 mod firmware;
 mod flash_controller;
 mod gpio;
+mod hashcrypt;
 mod i2c;
 mod lpc55s69;
 mod lpc55s69_description;

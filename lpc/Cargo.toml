@@ -18,6 +18,10 @@ microsim-core.workspace = true
 microsim-desc.workspace = true
 microsim-loader.workspace = true
 microsim-proto.workspace = true
+# The block cipher and the compression functions for the hash and AES engine.
+aes = { version = "0.9", default-features = false }
+sha1 = { version = "0.11", default-features = false }
+sha2 = { version = "0.11", default-features = false }
 
 [dev-dependencies]
 microsim-asm.workspace = true

@@ -30,13 +30,13 @@
 //!
 //! # What is not modelled
 //!
-//! A fault: the triggers by the SCTimer and the Hash-Crypt
-//! engine, and the request of the latter, a software trigger of a channel with
-//! a level trigger and no burst, a level trigger without an input, another
-//! XFERCFG for an active channel, an abort of one that is enabled or busy,
-//! SWTRIG in a linked descriptor after CLRTRIG, an address that is not aligned,
-//! and a number of transfers that is not a multiple of a burst. So is a DMA
-//! whose clock is off while it has a transfer to make.
+//! A fault: the triggers by the SCTimer and the Hash-Crypt engine, a software
+//! trigger of a channel with a level trigger and no burst, a level trigger
+//! without an input, another XFERCFG for an active channel, an abort of one
+//! that is enabled or busy, SWTRIG in a linked descriptor after CLRTRIG, an
+//! address that is not aligned, and a number of transfers that is not a
+//! multiple of a burst. So is a DMA whose clock is off while it has a transfer
+//! to make.
 // TODO: measure on hardware: how many cycles a transfer, a descriptor and a
 // reload take, whether TRIG is cleared at the end without CLRTRIG and RELOAD
 // (table 440 says so, table 441, which the model follows, does not), whether an
@@ -187,19 +187,19 @@ const LEVEL_BY_SOFTWARE: &str =
     "a software trigger of a DMA channel with a level trigger and no burst";
 
 /// What a channel has as its request (tables 413 and 414), if one is connected.
-fn request_of(channel: usize) -> Result<Option<Request>, &'static str> {
+fn request_of(channel: usize) -> Option<Request> {
     const INTERFACES: [usize; 9] = [8, 0, 1, 3, 2, 4, 5, 6, 7];
     match channel {
-        0 => Err("the request of the Hash-Crypt engine for a DMA"),
+        0 => Some(Request::Hash),
         2..=19 => {
             let interface = INTERFACES[(channel - 2) / 2];
-            Ok(Some(match channel % 2 {
+            Some(match channel % 2 {
                 0 => Request::Receive(interface),
                 _ => Request::Transmit(interface),
-            }))
+            })
         }
-        21 | 22 => Ok(Some(Request::Adc(channel - 21))),
-        _ => Ok(None),
+        21 | 22 => Some(Request::Adc(channel - 21)),
+        _ => None,
     }
 }
 
@@ -472,7 +472,7 @@ impl Dma {
     /// The channel `n`'s request, if it waits for one.
     fn request_wire(&self, n: usize) -> Option<Wire> {
         let paced = self.channels[n].cfg & PERIPHREQEN != 0;
-        let request = request_of(n).ok().flatten().filter(|_| paced);
+        let request = request_of(n).filter(|_| paced);
         request.map(|request| self.signals.request(request))
     }
 
@@ -511,11 +511,6 @@ impl Dma {
         let refused = |what| Err(Refused::Unmodelled(what));
         if channel.state == State::Idle || !channel.enabled {
             return Ok(());
-        }
-        if channel.cfg & PERIPHREQEN != 0
-            && let Err(what) = request_of(n)
-        {
-            return refused(what);
         }
         let inputs = &cx.shared::<Shared>().dma_inputs[self.number];
         let source = sources(self.number).get(inputs.triggers[n] as usize);

@@ -234,6 +234,19 @@ fn firmware_with_the_sdk_uses_the_plu_the_comparator_and_the_crc_engine() {
     assert_eq!(b.findings(), []);
 }
 
+/// `firmware/digest.c`: NXP's `fsl_hashcrypt.c` and `fsl_rng.c` give the
+/// digests of FIPS 180's "abc" and of 1000 times "a", the results of NIST SP
+/// 800-38A, and what was encrypted with a random key back.
+#[test]
+fn firmware_with_the_sdk_hashes_and_encrypts() {
+    let mut b = Bench::running(include_bytes!("firmware/digest.elf"));
+    b.wait(Time::from_ms(12)).unwrap();
+    let expected = "AA9993E36\nB41EDECE4\nC41EDECE4\nDF5D3D585\nE9806F66B\nF00000001\nG00000001\n\
+                    HAE2D8A57\n";
+    assert_eq!(text(&b, Time::ZERO), expected);
+    assert_eq!(b.findings(), []);
+}
+
 /// `firmware/update.c`: NXP's `fsl_iap.c` calls the functions of the boot ROM,
 /// with which the program counts its starts in the flash. `FFR_Init` reads the
 /// ping and the pong page of a new chip.
