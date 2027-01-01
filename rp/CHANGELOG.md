@@ -18,7 +18,8 @@ What changes for users of `microsim-rp`.
   the temperature sensor, once, free-running or in a round robin, with its FIFO,
   interrupt and DREQ_ADC. `rp2040::Config::temperature`, or the `Die` that is
   the handle of a part built by name, gives the chip's temperature. Before,
-  touching the ADC was a fault.
+  touching the ADC was a fault. Its delays beyond the 96 cycles of a conversion
+  are as on an RP2040 B1.
 - RP2040: a load or store of the SIO takes one cycle, as on the chip, and not
   two. Firmware that toggles pins or counts cycles there runs at another speed.
 - RP2040: a load or store of a peripheral on the APB takes 4 or 5 cycles, as on

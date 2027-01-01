@@ -31,15 +31,21 @@
 //! # Timing model
 //!
 //! CS.READY rises [`POWER_UP`] cycles after a write sets CS.EN. A start by a
-//! write begins the conversion at the next edge of `clk_adc`, READY is low from
-//! the write, and the result comes [`CONVERSION`] cycles later. The input is
-//! sampled as the conversion begins.
+//! write begins the conversion [`START`] cycles later, READY is low from the
+//! write, and the result comes [`CONVERSION`] cycles after the beginning. READY
+//! rises [`SETTLE`] cycles after the result. The input is sampled as the
+//! conversion begins. An RP2040 B1 has given these delays, and the RP2350's are
+//! taken to be the same.
 //!
-//! In free-running mode the pacing timer triggers as CS.START_MANY is set, and
-//! from there as DIV has it. A write to DIV begins a new period. A trigger
-//! during a conversion is lost, and one at the edge that ends a conversion
-//! begins the next. A write that clears START_MANY lets the conversion under
-//! way finish, and one that clears EN ends it without a result.
+//! START_ONCE while READY is low does nothing, on the RP2040 B1 too.
+//!
+//! In free-running mode the pacing timer triggers the conversions. It counts
+//! from the last write to DIV, whatever START_MANY is. A trigger during a
+//! conversion is lost, and on the RP2040 B1 so was one at the edge that ends a
+//! conversion: with INT at 95 it converted every 192 cycles. With DIV at 0,
+//! each conversion begins as the last one ends. A write that clears START_MANY
+//! lets the conversion under way finish, and one that clears EN ends it without
+//! a result.
 //!
 //! The FIFO's interrupt is requested from the edge after the one that the FIFO
 //! reaches the threshold at.
@@ -50,26 +56,19 @@
 //!
 //! - enabling the ADC while `clk_adc` is not at 48 MHz, and a change of
 //!   `clk_adc` while it is enabled
-//! - a start before READY, in the write that sets EN or without EN
-//! - START_ONCE during a conversion
-//! - an input that the chip does not have, in AINSEL or RROBIN
+//! - a start without EN, and START_MANY in the write that sets EN or before the
+//!   ADC is powered up
+//! - an input that the chip does not have, in AINSEL or RROBIN. On an RP2040
+//!   B1, inputs 5 to 7 gave about what the input before them had
 //! - the temperature sensor with TS_EN clear, or without a temperature
 //! - DREQ_EN with a THRESH other than 1, as the threshold "should be set to 1"
 //!   (section 4.9.2.5)
 //! - a core's read of the FIFO while the DMA serves it, as "the user must not
 //!   access a FIFO which is currently being serviced by the DMA" (section
 //!   2.5.3.2)
-// TODO: measure on hardware: how many "clock cycles" READY takes to rise, how
-// long after a start the input is sampled, whether the pacing timer runs
-// while START_MANY is clear and when it triggers after START_MANY is set and
-// after a write to DIV, whether a trigger at the end of a conversion counts,
-// whether the round robin moves AINSEL after a one-shot conversion too
-// (section 4.9.2.3 has it for free-running sampling, table 589 "after each
-// conversion", as the model does), what START_ONCE does during a conversion and
-// before READY, what AINSEL 5 to 7 select, what the FIFO reads when it is
-// empty, what INTR reads with THRESH 0 and an empty FIFO (the model: 0, its
-// reset value, though the level is not below the threshold), and what the
-// DREQ does with a THRESH other than 1.
+// TODO: measure on hardware: how long after a start the input is sampled, what
+// START_MANY does before the ADC is powered up, and what the DREQ does with a
+// THRESH other than 1.
 
 use std::collections::{BTreeMap, VecDeque};
 
@@ -140,8 +139,17 @@ const DIV_RW: u32 = 0x00FF_FFFF;
 /// The one interrupt of INTR, INTE, INTF and INTS (tables 594 to 597).
 const FIFO_INTERRUPT: u32 = 1 << 0;
 
-/// The "few clock cycles" from CS.EN to CS.READY (section 4.9.2).
-const POWER_UP: u64 = 4;
+/// The "few clock cycles" from CS.EN to CS.READY (section 4.9.2): 11 to 13 on
+/// an RP2040 B1.
+const POWER_UP: u64 = 12;
+/// The cycles from a write that starts a conversion to its beginning. On an
+/// RP2040 B1, the first sample of free-running conversions reached the FIFO
+/// about 7 cycles after the 96 of its conversion.
+const START: u64 = 7;
+/// The cycles from the result to CS.READY. On an RP2040 B1, READY was low for
+/// 14 cycles more than the 96 of a conversion, of which [`START`] are before
+/// it.
+const SETTLE: u64 = 7;
 /// "Capturing a sample takes 96 clock cycles" (section 4.9.2).
 const CONVERSION: u64 = 96;
 /// The "8-entry FIFO" (section 4.9.2.4).
@@ -239,9 +247,13 @@ pub(crate) struct Adc {
     /// The samples that the DREQ last carried.
     offered: usize,
     /// The edge at which the ADC is powered up.
-    ready_at: u64,
-    /// The edge at which a conversion begins that a write has started.
+    powered_at: u64,
+    /// The edge at which READY rises again after a conversion.
+    settled_at: u64,
+    /// The edge at which a conversion begins that START_ONCE has started.
     starting: Option<u64>,
+    /// The first edge at which the pacing timer can trigger a conversion.
+    free_from: u64,
     /// The result of the conversion under way.
     converting: Option<u16>,
     /// The edge of the pacing timer's first trigger.
@@ -273,8 +285,10 @@ impl Adc {
             result: 0,
             fifo: VecDeque::new(),
             offered: 0,
-            ready_at: 0,
+            powered_at: 0,
+            settled_at: 0,
             starting: None,
+            free_from: 0,
             converting: None,
             pace: 0,
             raised_at: None,
@@ -284,15 +298,18 @@ impl Adc {
     /// Whether the ADC is powered up and converts nothing.
     fn ready(&self, cx: &BusCx) -> bool {
         self.cs & EN != 0
-            && cx.cycle >= self.ready_at
+            && cx.cycle >= self.powered_at.max(self.settled_at)
             && self.starting.is_none()
             && self.converting.is_none()
     }
 
     /// The raw interrupt: "DREQ/IRQ asserted when level >= threshold" (table
-    /// 591). An empty FIFO asserts nothing.
+    /// 591). With a threshold of 0 an RP2040 B1 asserts it for an empty FIFO
+    /// too, if FCS.EN is set. INTR is 0 after reset (table 594), and so without
+    /// it.
     fn raw(&self) -> bool {
-        self.fifo.len() >= (self.fcs >> 24).max(1) as usize
+        let level = self.fifo.len();
+        level >= (self.fcs >> 24) as usize && (level > 0 || self.fcs & FCS_EN != 0)
     }
 
     /// The first trigger of the pacing timer at or after the edge `edge`.
@@ -317,7 +334,8 @@ impl Adc {
     /// The edge at which the next conversion begins, if one is to.
     fn due(&mut self, cx: &BusCx) -> Option<u64> {
         let free_running = self.cs & (EN | START_MANY) == EN | START_MANY;
-        self.starting.or_else(|| free_running.then(|| self.trigger(cx.next_edge())))
+        let from = cx.next_edge().max(self.free_from);
+        self.starting.or_else(|| free_running.then(|| self.trigger(from)))
     }
 
     /// Begin a conversion at this edge. Returns the edge it ends at.
@@ -372,6 +390,10 @@ impl Adc {
     fn finish(&mut self, cx: &mut BusCx) {
         let Some(code) = self.converting.take() else { return };
         self.result = code;
+        self.settled_at = cx.cycle + SETTLE;
+        if self.div != 0 {
+            self.free_from = cx.cycle + 1;
+        }
         // "AINSEL will be updated after each conversion with the
         // newly-selected channel" (table 589).
         let inputs = self.variant.sensor + 1;
@@ -441,24 +463,21 @@ impl Adc {
             if !cx.shared::<Shared>().clocks.adc_runs(cx.time()) {
                 return Err(Refused::Unmodelled("enabling the ADC without a clk_adc of 48 MHz"));
             }
-            if once || value & START_MANY != 0 {
+            if value & START_MANY != 0 {
                 return Err(Refused::Unmodelled("a start of the ADC in the write that enables it"));
             }
-            self.ready_at = edge + POWER_UP;
+            self.powered_at = edge + POWER_UP;
         } else if many || once {
             if !enable {
                 return Err(Refused::Unmodelled("a start of the ADC without EN in CS"));
             }
-            if cx.cycle < self.ready_at {
-                return Err(Refused::Unmodelled("a start of the ADC before it is ready"));
+            if many && cx.cycle < self.powered_at {
+                return Err(Refused::Unmodelled("START_MANY of the ADC before it is ready"));
             }
-            let ready = self.ready(cx);
-            if once && !ready {
-                return Err(Refused::Unmodelled("START_ONCE during a conversion of the ADC"));
-            }
-            self.pace = edge;
-            if ready {
-                self.starting = Some(edge);
+            if many {
+                self.free_from = edge + START;
+            } else if self.ready(cx) {
+                self.starting = Some(edge + START);
             }
         }
         if !enable {
@@ -539,7 +558,7 @@ impl Block for Adc {
                 self.div = value & DIV_RW;
                 // "The divider is reset when either of these fields are
                 // written" (table 593).
-                self.pace = cx.next_edge() + self.period() / 256;
+                self.pace = cx.next_edge() + START + self.period() / 256;
             }
             INTE => self.inte = value & FIFO_INTERRUPT,
             INTF => self.intf = value & FIFO_INTERRUPT,

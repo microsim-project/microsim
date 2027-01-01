@@ -53,8 +53,10 @@ const DMA: u32 = 0x5000_0000;
 const SRAM: u32 = 0x2000_0000;
 
 /// The cycles from a write that starts a conversion to its result: one to the
-/// next edge of `clk_adc`, and the 96 of the conversion.
-const TO_RESULT: u64 = 97;
+/// next edge of `clk_adc`, 7 more to the conversion, and its 96.
+const TO_RESULT: u64 = 104;
+/// Those to READY, 7 after the result.
+const TO_READY: u64 = TO_RESULT + 7;
 
 /// The ROM's code: wfi, and a branch back to it. A core that sleeps lets time
 /// pass by single cycles.
@@ -162,7 +164,7 @@ fn ready() -> Standalone {
         chip.sim.source_add(net, gnd, volts);
     }
     write(&mut chip, CS, EN);
-    run(&mut chip, 10);
+    run(&mut chip, 13);
     assert_eq!(read(&mut chip, CS), EN | READY);
     chip
 }
@@ -170,7 +172,7 @@ fn ready() -> Standalone {
 /// Convert `input` once, and return the result.
 fn convert(chip: &mut Standalone, input: u32) -> u32 {
     write(chip, CS, EN | TS_EN | ainsel(input) | START_ONCE);
-    run(chip, TO_RESULT + 1);
+    run(chip, TO_READY);
     assert_eq!(read(chip, CS) & READY, READY);
     read(chip, RESULT)
 }
@@ -190,13 +192,14 @@ fn drain(chip: &mut Standalone) -> Vec<u32> {
 ///
 /// Section 4.9.2: "After a few clock cycles, CS.READY will go high, indicating
 /// the ADC is ready to start its first conversion." It does not say how many:
-/// the model has 4, from the edge after the write.
+/// it was 11 to 13 on an RP2040 B1. The model has 12, from the edge after the
+/// write.
 #[test]
 fn the_adc_is_ready_a_few_cycles_after_it_is_enabled() {
     let mut chip = chip();
     write(&mut chip, CS, EN);
     assert_eq!(read(&mut chip, CS), EN);
-    run(&mut chip, 4);
+    run(&mut chip, 12);
     assert_eq!(read(&mut chip, CS), EN);
     run(&mut chip, 1);
     assert_eq!(read(&mut chip, CS), EN | READY);
@@ -235,19 +238,33 @@ fn clk_adc_cannot_change_while_the_adc_is_enabled() {
 }
 
 /// Table 589, READY: "1 if the ADC is ready to start a new conversion." What a
-/// start does before, the datasheet does not say.
+/// start does before, the datasheet does not say. On an RP2040 B1, START_ONCE
+/// in the write that set EN gave no sample.
 #[test]
-fn a_start_before_the_adc_is_ready_faults() {
+fn start_once_before_the_adc_is_ready_does_nothing() {
+    let mut chip = chip();
+    write(&mut chip, FCS, FCS_EN);
+    write(&mut chip, CS, EN | START_ONCE);
+    write(&mut chip, CS, EN | START_ONCE);
+    run(&mut chip, 13);
+    assert_eq!(read(&mut chip, CS), EN | READY);
+    run(&mut chip, 200);
+    assert_eq!(level(&mut chip), 0);
+}
+
+/// As above, for what is not measured: START_MANY, and a start without EN.
+#[test]
+fn start_many_before_the_adc_is_ready_faults() {
+    let mut chip = chip();
+    let what = "a start of the ADC in the write that enables it";
+    assert_eq!(chip.write(ADC + CS, Size::Word, EN | START_MANY), Err(unmodelled(what)));
+    let what = "a start of the ADC without EN in CS";
     for start in [START_ONCE, START_MANY] {
-        let mut chip = chip();
-        let what = "a start of the ADC in the write that enables it";
-        assert_eq!(chip.write(ADC + CS, Size::Word, EN | start), Err(unmodelled(what)));
-        let what = "a start of the ADC without EN in CS";
         assert_eq!(chip.write(ADC + CS, Size::Word, start), Err(unmodelled(what)));
-        write(&mut chip, CS, EN);
-        let what = "a start of the ADC before it is ready";
-        assert_eq!(chip.write(ADC + CS, Size::Word, EN | start), Err(unmodelled(what)));
     }
+    write(&mut chip, CS, EN);
+    let what = "START_MANY of the ADC before it is ready";
+    assert_eq!(chip.write(ADC + CS, Size::Word, EN | START_MANY), Err(unmodelled(what)));
 }
 
 // ---- one-shot conversions ----
@@ -256,7 +273,8 @@ fn a_start_before_the_adc_is_ready_faults() {
 /// conversion. CS.READY will go low, to show that a conversion is currently in
 /// progress. After 96 cycles of clk_adc, CS.READY will go high. The 12-bit
 /// conversion result is available in RESULT." Table 589: START_ONCE is
-/// "Self-clearing".
+/// "Self-clearing". On an RP2040 B1 READY was low for 14 cycles more, and the
+/// model has 7 on each side of the conversion.
 #[test]
 fn a_one_shot_conversion_takes_96_cycles() {
     let mut chip = ready();
@@ -265,7 +283,11 @@ fn a_one_shot_conversion_takes_96_cycles() {
     run(&mut chip, TO_RESULT - 1);
     assert_eq!((read(&mut chip, CS), read(&mut chip, RESULT)), (EN, 0));
     run(&mut chip, 1);
-    assert_eq!((read(&mut chip, CS), read(&mut chip, RESULT)), (EN | READY, CODES[0]));
+    assert_eq!((read(&mut chip, CS), read(&mut chip, RESULT)), (EN, CODES[0]));
+    run(&mut chip, TO_READY - TO_RESULT - 1);
+    assert_eq!(read(&mut chip, CS), EN);
+    run(&mut chip, 1);
+    assert_eq!(read(&mut chip, CS), EN | READY);
     // One conversion, and no more.
     run(&mut chip, 1000);
     assert_eq!(read(&mut chip, CS), EN | READY);
@@ -314,7 +336,7 @@ fn the_adc_measures_against_adc_avdd() {
     let net = pin(&chip, 0);
     chip.sim.source_add(net, rails.gnd, 1.5);
     write(&mut chip, CS, EN);
-    run(&mut chip, 10);
+    run(&mut chip, 13);
     assert_eq!(convert(&mut chip, 0), 2048);
 }
 
@@ -326,7 +348,7 @@ fn a_conversion_of_a_floating_pin_is_a_finding() {
     chip.sim.allow(FindingKind::FloatingInput);
     release(&mut chip, "PADS_BANK0");
     write(&mut chip, CS, EN);
-    run(&mut chip, 10);
+    run(&mut chip, 13);
     assert_eq!(convert(&mut chip, 0), 0);
     assert!(chip.sim.findings().is_empty());
     // GPIO26's pad without pulls, input or output.
@@ -337,15 +359,20 @@ fn a_conversion_of_a_floating_pin_is_a_finding() {
     assert_eq!(finding.net, Some(pin(&chip, 0)));
 }
 
-/// The datasheet does not say what START_ONCE does during a conversion.
+/// The datasheet does not say what START_ONCE does during a conversion. On an
+/// RP2040 B1, two of them a microsecond apart gave one sample.
 #[test]
-fn a_one_shot_start_during_a_conversion_faults() {
+fn start_once_during_a_conversion_does_nothing() {
     let mut chip = ready();
+    write(&mut chip, FCS, FCS_EN);
     write(&mut chip, CS, EN | START_ONCE);
-    let what = "START_ONCE during a conversion of the ADC";
-    assert_eq!(chip.write(ADC + CS, Size::Word, EN | START_ONCE), Err(unmodelled(what)));
-    run(&mut chip, 50);
-    assert_eq!(chip.write(ADC + CS, Size::Word, EN | START_ONCE), Err(unmodelled(what)));
+    write(&mut chip, CS, EN | START_ONCE);
+    run(&mut chip, 48);
+    write(&mut chip, CS, EN | START_ONCE);
+    run(&mut chip, TO_READY - 48);
+    assert_eq!(read(&mut chip, CS), EN | READY);
+    run(&mut chip, 200);
+    assert_eq!(level(&mut chip), 1);
 }
 
 /// Section 4.9.2: "The ADC can be disabled again at any time by clearing
@@ -357,7 +384,7 @@ fn disabling_the_adc_ends_the_conversion_without_a_result() {
     run(&mut chip, 50);
     write(&mut chip, CS, 0);
     write(&mut chip, CS, EN);
-    run(&mut chip, 10);
+    run(&mut chip, 13);
     assert_eq!(read(&mut chip, CS), EN | READY);
     // A new conversion takes its full time.
     write(&mut chip, CS, EN | ainsel(1) | START_ONCE);
@@ -391,20 +418,23 @@ fn free_running_conversions_follow_each_other_every_96_cycles() {
     let mut chip = ready();
     write(&mut chip, FCS, FCS_EN);
     write(&mut chip, SET + CS, START_MANY);
-    assert_eq!(sample_cycles(&mut chip, 4), [97, 193, 289, 385]);
+    assert_eq!(sample_cycles(&mut chip, 4), [104, 200, 296, 392]);
     assert_eq!(read(&mut chip, CS), EN | START_MANY);
 }
 
 /// Section 4.9.2.2: "Setting DIV.INT to some positive value n will trigger the
 /// ADC once per n + 1 cycles, though the ADC ignores this if a conversion is
-/// currently in progress".
+/// currently in progress". On an RP2040 B1 it ignored one at the end of a
+/// conversion too: with INT at 95 a sample came every 192 cycles, and with 96
+/// every 97.
 #[test]
 fn div_sets_the_interval_of_free_running_conversions() {
     for (int, samples) in [
-        (199, [97, 297, 497]),
-        (95, [97, 193, 289]),
-        // Every other trigger comes during a conversion.
-        (59, [97, 217, 337]),
+        (199, [304, 504, 704]),
+        (96, [201, 298, 395]),
+        // Every other trigger comes during a conversion, or at its end.
+        (95, [200, 392, 584]),
+        (59, [164, 284, 404]),
     ] {
         let mut chip = ready();
         write(&mut chip, FCS, FCS_EN);
@@ -435,7 +465,7 @@ fn a_write_to_div_begins_a_new_interval() {
     write(&mut chip, FCS, FCS_EN);
     write(&mut chip, DIV, 999 << 8);
     write(&mut chip, CS, EN | START_MANY);
-    run(&mut chip, 500);
+    run(&mut chip, 1500);
     assert_eq!(level(&mut chip), 1);
     write(&mut chip, DIV, 999 << 8);
     let start = chip.cycles();
@@ -443,6 +473,18 @@ fn a_write_to_div_begins_a_new_interval() {
         run(&mut chip, 1);
     }
     assert_eq!(chip.cycles() - start, 1000 + TO_RESULT);
+}
+
+/// As above. On an RP2040 B1 the first trigger after START_MANY came at another
+/// time for each DIV, which fits a timer that runs from the write to DIV on.
+#[test]
+fn the_pacing_timer_runs_while_start_many_is_clear() {
+    let mut chip = ready();
+    write(&mut chip, FCS, FCS_EN);
+    write(&mut chip, DIV, 999 << 8);
+    run(&mut chip, 700);
+    write(&mut chip, CS, EN | START_MANY);
+    assert_eq!(sample_cycles(&mut chip, 2), [300 + TO_RESULT, 1300 + TO_RESULT]);
 }
 
 /// Section 4.9.2.5: "After clearing CS.START_MANY to halt the ADC, software
@@ -454,7 +496,7 @@ fn clearing_start_many_lets_the_last_conversion_finish() {
     run(&mut chip, 50);
     write(&mut chip, CLEAR + CS, START_MANY);
     assert_eq!((read(&mut chip, CS), read(&mut chip, RESULT)), (EN, 0));
-    run(&mut chip, 47);
+    run(&mut chip, TO_READY - 50);
     assert_eq!((read(&mut chip, CS), read(&mut chip, RESULT)), (EN | READY, CODES[0]));
     run(&mut chip, 200);
     assert_eq!(read(&mut chip, CS), EN | READY);
@@ -468,7 +510,7 @@ fn start_once_is_ignored_with_start_many() {
     write(&mut chip, CS, EN | START_MANY | START_ONCE);
     run(&mut chip, 50);
     write(&mut chip, CS, EN | START_MANY | START_ONCE);
-    run(&mut chip, 97);
+    run(&mut chip, 100);
     assert_eq!(level(&mut chip), 1);
 }
 
@@ -481,7 +523,7 @@ fn the_round_robin_goes_through_the_inputs_it_names() {
     let mut chip = ready();
     write(&mut chip, FCS, FCS_EN);
     write(&mut chip, CS, EN | rrobin(0x06) | START_MANY);
-    run(&mut chip, 6 * 96 + 1);
+    run(&mut chip, 6 * 96 + 8);
     assert_eq!(read(&mut chip, CS) & ainsel(7), ainsel(2));
     assert_eq!(drain(&mut chip), [0, 1, 2, 1, 2, 1].map(|input| CODES[input]));
 }
@@ -496,7 +538,7 @@ fn a_sample_that_finds_the_fifo_full_is_lost() {
     let mut chip = ready();
     write(&mut chip, FCS, FCS_EN);
     write(&mut chip, CS, EN | rrobin(0x03) | START_MANY);
-    run(&mut chip, 8 * 96 + 1);
+    run(&mut chip, 8 * 96 + 8);
     assert_eq!(read(&mut chip, FCS), FCS_EN | FULL | 8 << 16);
     run(&mut chip, 96);
     write(&mut chip, CS, EN);
@@ -509,7 +551,8 @@ fn a_sample_that_finds_the_fifo_full_is_lost() {
 }
 
 /// Table 591, UNDER: "1 if the FIFO has been underflowed. Write 1 to clear."
-/// What the read gives, the datasheet does not say.
+/// What the read gives, the datasheet does not say. On an RP2040 B1 it was an
+/// old sample.
 #[test]
 fn a_read_of_the_empty_fifo_is_an_underflow_and_a_finding() {
     let mut chip = ready();
@@ -556,6 +599,18 @@ fn the_fifo_requests_an_interrupt_at_its_threshold() {
     write(&mut chip, INTE, 1);
     read(&mut chip, FIFO);
     assert_eq!((read(&mut chip, INTR), read(&mut chip, INTS)), (0, 0));
+}
+
+/// The datasheet does not say what a threshold of 0 does. On an RP2040 B1, INTR
+/// was set for the empty FIFO.
+#[test]
+fn a_threshold_of_0_sets_intr_for_the_empty_fifo() {
+    let mut chip = ready();
+    assert_eq!(read(&mut chip, INTR), 0);
+    write(&mut chip, FCS, FCS_EN);
+    assert_eq!(read(&mut chip, INTR), 1);
+    write(&mut chip, FCS, FCS_EN | thresh(1));
+    assert_eq!(read(&mut chip, INTR), 0);
 }
 
 /// The interrupt is requested from the edge of `clk_adc` after the one that the
@@ -608,7 +663,7 @@ fn the_dma_fetches_the_samples_of_a_round_robin() {
     write(&mut chip, FCS, FCS_EN | DREQ_EN | SHIFT | thresh(1));
     dma(&mut chip, 20, 0);
     write(&mut chip, CS, EN | rrobin(0x0F) | START_MANY);
-    run(&mut chip, 20 * 96 + 10);
+    run(&mut chip, 20 * 96 + 17);
     let samples: Vec<_> =
         (0..20).map(|index| chip.read(SRAM + index, Size::Byte).unwrap()).collect();
     let expected: Vec<_> = (0..20).map(|index| CODES[index % 4] >> 4).collect();
@@ -694,7 +749,7 @@ fn input_4_measures_the_temperature_of_the_die() {
     let config = asleep().temperature(temperature.clone());
     let mut chip = build((sim, rails), Mcu::builder("U1", config));
     write(&mut chip, CS, EN | TS_EN);
-    run(&mut chip, 10);
+    run(&mut chip, 13);
     for (celsius, code) in [(27.0, 876), (20.1, 891), (85.0, 752), (-20.0, 977)] {
         temperature.set_now(&mut chip.sim, celsius);
         run(&mut chip, 1);
@@ -708,7 +763,7 @@ fn input_4_measures_the_temperature_of_the_die() {
 fn the_temperature_sensor_needs_ts_en_and_a_temperature() {
     let stopped = |chip: &mut Standalone, cs: u32| {
         write(chip, CS, EN | cs);
-        run(chip, 10);
+        run(chip, 13);
         write(chip, CS, EN | cs | ainsel(4) | START_ONCE);
         chip.advance_to(chip.now() + Time::from_us(1))
     };
@@ -729,11 +784,11 @@ fn the_temperature_sensor_needs_ts_en_and_a_temperature() {
 fn the_adc_comes_out_of_reset_with_its_reset_values() {
     let mut chip = ready();
     write(&mut chip, FCS, FCS_EN | DREQ_EN | thresh(1));
-    write(&mut chip, DIV, 0x12_3456);
-    assert_eq!(read(&mut chip, DIV), 0x12_3456);
+    write(&mut chip, DIV, 0x3456);
+    assert_eq!(read(&mut chip, DIV), 0x3456);
     write(&mut chip, INTE, 1);
     write(&mut chip, CS, EN | ainsel(2) | START_MANY);
-    run(&mut chip, 150);
+    run(&mut chip, 200);
     assert_eq!(level(&mut chip), 1);
     chip.write(0x4000_C000 + SET, Size::Word, 1).unwrap();
     // The clock may change again.
