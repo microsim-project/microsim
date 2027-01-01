@@ -155,7 +155,7 @@ runs RV32EC and XW, WCH's own 16-bit loads and stores. That machine has no debug
 module. The core's cycle counts are provisional.
 
 The third is the ESP-RISC-V CPU of the ESP32-C3, which runs RV32IMC in M-mode
-and U-mode, with the PMP. Its trigger module, its debug mode and its own GPIO
+and U-mode, with the PMP and the trigger units. Its debug mode and its own GPIO
 are not modelled, and its cycle counts are provisional.
 
 ## Boards

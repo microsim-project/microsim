@@ -12,6 +12,7 @@ mod csr;
 mod matrix;
 pub mod mcu;
 mod pmp;
+mod trigger;
 
 #[cfg(test)]
 mod mcu_tests;

@@ -8,7 +8,10 @@
 //! An illegal instruction traps too, but the core reports it, as firmware that
 //! runs one has almost always gone astray. An access the PMP refuses traps. One
 //! the bus fails stops the run, and so does a CSR of what is not modelled: the
-//! trigger module, the debug mode and the CPU's own GPIO.
+//! debug mode and the CPU's own GPIO.
+//!
+//! The trigger units raise a breakpoint exception before the instruction that
+//! they match. No debugger can use them.
 //!
 //! The chip's interrupt controller, whose registers are among its peripherals,
 //! chooses the interrupt by priority and threshold, and requests it on the line
@@ -308,14 +311,17 @@ impl Cpu {
             return Ok(Progress::Done(self.pass(JUMP)));
         }
         self.at = self.pc;
-        let result = match self.fetch(bus) {
-            Ok(Answer::Now(op)) => self.run(bus, op),
-            Ok(Answer::Io(io)) => {
-                self.pending = Some(Pending::Fetch);
-                return Ok(Progress::Waiting(io));
-            }
-            Err(trap) => Err(trap),
-        };
+        // A trigger fires before the instruction's other exceptions. RISC-V
+        // privileged architecture 20211203, table 3.7.
+        let result =
+            match self.trigger_check(self.at, 1, Access::Fetch).and_then(|()| self.fetch(bus)) {
+                Ok(Answer::Now(op)) => self.run(bus, op),
+                Ok(Answer::Io(io)) => {
+                    self.pending = Some(Pending::Fetch);
+                    return Ok(Progress::Waiting(io));
+                }
+                Err(trap) => Err(trap),
+            };
         match result {
             Ok(progress) => Ok(progress),
             Err(Trap::Fault(fault)) => Err(fault),
@@ -526,6 +532,7 @@ impl Cpu {
 
     /// Start a load. A misaligned one reads the word it is in, or both words.
     fn load<B: Bus>(&mut self, bus: &mut B, load: Load) -> Result<Progress<B::Io>, Trap> {
+        self.trigger_check(load.addr, load.size.bytes(), Access::Load)?;
         self.data_check(load.addr, load.size, Access::Load)
             .map_err(|addr| Trap::Exception(Exception::Load(addr)))?;
         self.bus_check(load.addr, load.size)?;
@@ -588,6 +595,7 @@ impl Cpu {
         size: Size,
         value: u32,
     ) -> Result<Progress<B::Io>, Trap> {
+        self.trigger_check(addr, size.bytes(), Access::Store)?;
         self.data_check(addr, size, Access::Store)
             .map_err(|addr| Trap::Exception(Exception::Store(addr)))?;
         self.bus_check(addr, size)?;
@@ -609,6 +617,14 @@ impl Cpu {
             }
         }
         Ok(self.finish(ACCESS + Cycles::from(is_split), counter::STORE))
+    }
+
+    /// Raise a breakpoint exception if a trigger matches an access.
+    fn trigger_check(&mut self, addr: u32, len: u32, access: Access) -> Result<(), Trap> {
+        if self.csrs.triggers.fires(access, addr, len, self.is_user) {
+            return Err(Trap::Exception(Exception::Breakpoint));
+        }
+        Ok(())
     }
 
     /// Check a load or store with the PMP. An error is the address that it
@@ -673,6 +689,7 @@ impl Cpu {
         self.csrs.mepc = mepc;
         self.csrs.mcause = mcause;
         self.csrs.mtval = mtval;
+        self.csrs.triggers.trap_enter();
         self.is_user = false;
         self.split_load = None;
         self.pc = self.csrs.mtvec + 4 * id;
@@ -686,6 +703,7 @@ impl Cpu {
         let old = self.csrs.mstatus;
         let enabled = if old & MSTATUS_MPIE != 0 { MSTATUS_MIE } else { 0 };
         self.csrs.mstatus = old & MSTATUS_TW | enabled;
+        self.csrs.triggers.trap_return();
         self.is_user = old & MSTATUS_MPP == 0;
         self.pc = self.csrs.mepc;
     }

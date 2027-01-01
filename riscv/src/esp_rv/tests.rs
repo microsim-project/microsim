@@ -339,9 +339,6 @@ fn ustatus_takes_what_the_boot_rom_writes_and_no_more() {
 #[test]
 fn a_csr_of_what_is_not_modelled_stops_the_run() {
     let unsupported = |what| ComponentFault::Unsupported { pc: FLASH_BASE, what };
-    let trigger = unsupported("a CSR of the trigger module");
-    assert_eq!(fault(asm!("csrr a0, 0x7a0")), trigger);
-    assert_eq!(fault(asm!("csrr a0, 0x7a5")), trigger);
     assert_eq!(fault(asm!("csrr a0, 0x7b0")), unsupported("a CSR of the debug mode"));
     assert_eq!(fault(asm!("csrr a0, 0x803")), unsupported("a CSR of the CPU's own GPIO"));
 }
@@ -778,4 +775,214 @@ fn an_interrupt_is_taken_in_u_mode_with_mie_clear() {
     machine.cpu.lines_set(1 << 1);
     assert_eq!(machine.run(1_000), Ok(Stop::Halted));
     assert_eq!((machine.cpu.is_user(), machine.cpu.x(A1)), (false, 0x8000_0001));
+}
+
+// ---- the trigger module ----
+
+// The fields of mcontrol. TRM register 1.26.
+const ON_LOAD: u32 = 1 << 0;
+const ON_STORE: u32 = 1 << 1;
+const ON_EXECUTE: u32 = 1 << 2;
+const IN_USER: u32 = 1 << 3;
+const IN_MACHINE: u32 = 1 << 6;
+const NAPOT: u32 = 1 << 7;
+const HIT: u32 = 1 << 20;
+
+/// Where the program of [`triggered`] has its store of a byte at `RAM_BASE` +
+/// 5, which its store of a word at + 8 and its load of a halfword at + 12
+/// follow.
+const TARGET: u32 = FLASH_BASE + 0x100;
+
+/// Run a program with mcontrol and maddress of trigger 2 as given, in U-mode if
+/// `user`.
+///
+/// It returns mcause, which is 0 if nothing traps, mepc, and the trigger's
+/// mcontrol and tcontrol in the handler.
+fn triggered(control: u32, address: u32, user: bool) -> [u32; 4] {
+    let mut machine = machine(asm!(
+        "
+        lui s1, 0x3fc80
+        la t0, vectors
+        csrw mtvec, t0
+        li t0, -1
+        csrw pmpaddr0, t0
+        csrwi pmpcfg0, 0x0f
+        csrwi 0x7a0, 2
+        csrw 0x7a1, a0
+        csrw 0x7a2, a1
+        li t0, 0x88
+        csrw 0x7a5, t0
+        csrw mstatus, a2
+        la t0, target
+        csrw mepc, t0
+        mret
+        .org 0x100
+        target:
+        sb zero, 5(s1)
+        sw zero, 8(s1)
+        lh t0, 12(s1)
+        j .
+        .org 0x200
+        vectors:
+        csrr a3, mcause
+        csrr a4, mepc
+        csrr a5, 0x7a1
+        csrr s0, 0x7a5
+        j .
+        "
+    ));
+    machine.cpu.set_x(A0, control);
+    machine.cpu.set_x(A1, address);
+    machine.cpu.set_x(A2, if user { 0 } else { 0x1800 });
+    assert_eq!(machine.run(1_000), Ok(Stop::Halted));
+    [A3, A4, A5, S0].map(|n| machine.cpu.x(n))
+}
+
+/// Where a trigger of M-mode fires, as the offset from the first store.
+fn fired(control: u32, address: u32) -> Option<u32> {
+    let [cause, at, ..] = triggered(control | IN_MACHINE, address, false);
+    assert!(matches!(cause, 0 | 3), "mcause is {cause}");
+    (cause == 3).then(|| at - TARGET)
+}
+
+/// TRM section 1.7.3: mcause is 3, mepc the instruction, hit is set, and mte
+/// moves to mpte.
+#[test]
+fn a_trigger_raises_a_breakpoint_exception_before_the_instruction() {
+    let control = ON_EXECUTE | IN_MACHINE;
+    let [cause, at, mcontrol, tcontrol] = triggered(control, TARGET + 4, false);
+    assert_eq!((cause, at), (3, TARGET + 4));
+    assert_eq!(mcontrol, 0x23E0_0000 | HIT | control);
+    assert_eq!(tcontrol, 1 << 7);
+}
+
+/// TRM register 1.26: execute, store and load.
+#[test]
+fn a_trigger_fires_at_the_accesses_it_is_set_to() {
+    assert_eq!(fired(ON_STORE, RAM_BASE + 5), Some(0));
+    assert_eq!(fired(ON_STORE, RAM_BASE + 8), Some(4));
+    assert_eq!(fired(ON_LOAD, RAM_BASE + 12), Some(8));
+    assert_eq!(fired(ON_LOAD, RAM_BASE + 8), None);
+    assert_eq!(fired(ON_STORE, RAM_BASE + 12), None);
+    assert_eq!(fired(ON_EXECUTE, RAM_BASE + 8), None);
+    assert_eq!(fired(0, RAM_BASE + 8), None);
+}
+
+/// TRM register 1.26: "address corresponding to one of the bytes in an access
+/// must match the value of maddress exactly".
+#[test]
+fn an_exact_match_is_of_any_byte_of_an_access() {
+    assert_eq!(fired(ON_STORE, RAM_BASE + 4), None);
+    assert_eq!(fired(ON_STORE, RAM_BASE + 6), None);
+    assert_eq!(fired(ON_STORE, RAM_BASE + 11), Some(4));
+    assert_eq!(fired(ON_LOAD, RAM_BASE + 13), Some(8));
+    assert_eq!(fired(ON_LOAD, RAM_BASE + 14), None);
+}
+
+/// TRM table 1.7-1.
+#[test]
+fn a_napot_match_is_of_a_region() {
+    // 2 bytes at 4.
+    assert_eq!(fired(ON_STORE | NAPOT, RAM_BASE + 4), Some(0));
+    // 2 bytes at 6.
+    assert_eq!(fired(ON_STORE | NAPOT, RAM_BASE + 6), None);
+    // 4 bytes at 8.
+    assert_eq!(fired(ON_STORE | NAPOT, RAM_BASE + 0b1001), Some(4));
+    // 8 bytes at 8, and at 0.
+    assert_eq!(fired(ON_LOAD | NAPOT, RAM_BASE + 0b1011), Some(8));
+    assert_eq!(fired(ON_LOAD | NAPOT, RAM_BASE + 0b0011), None);
+    // 1 GiB at 0.
+    assert_eq!(fired(ON_STORE | NAPOT, 0x1FFF_FFFF), Some(0));
+    assert_eq!(fired(ON_EXECUTE | NAPOT, 0x1FFF_FFFF), None);
+}
+
+/// TRM register 1.26: m and u.
+#[test]
+fn a_trigger_fires_in_the_modes_it_is_set_to() {
+    let address = RAM_BASE + 8;
+    for (mode, user, cause) in
+        [(IN_USER, true, 3), (IN_USER, false, 0), (IN_MACHINE, true, 0), (IN_MACHINE, false, 3)]
+    {
+        assert_eq!(triggered(ON_STORE | mode, address, user)[0], cause, "{mode:#x} {user}");
+    }
+}
+
+/// TRM register 1.25: with mte clear the triggers "are disabled globally", and
+/// MRET moves mpte to it, so that mpte "becomes 0".
+#[test]
+fn triggers_are_off_in_a_handler_and_on_again_after_it() {
+    let machine = run(asm!(
+        "
+        lui s1, 0x3fc80
+        la t0, vectors
+        csrw mtvec, t0
+        csrw 0x7a2, s1
+        li t0, 0x42
+        csrw 0x7a1, t0
+        sw zero, 0(s1)
+        csrwi 0x7a5, 8
+        ecall
+        csrr a1, 0x7a5
+        sw zero, 0(s1)
+        j .
+        .org 0x100
+        vectors:
+        addi a0, a0, 1
+        csrr a2, mcause
+        sw zero, 0(s1)
+        csrr t0, mepc
+        addi t0, t0, 4
+        csrw mepc, t0
+        mret
+        "
+    ));
+    assert_eq!(machine.cpu.x(A0), 2, "the ECALL and the second store trap");
+    assert_eq!((machine.cpu.x(A1), machine.cpu.x(A2)), (1 << 3, 3));
+}
+
+/// TRM section 1.7.2: a larger index than the last, 7, selects that, and each
+/// unit has registers of its own.
+#[test]
+fn tselect_selects_one_of_eight_units() {
+    let machine = run(asm!(
+        "
+        csrwi 0x7a0, 3
+        csrwi 0x7a2, 5
+        csrwi 0x7a0, 9
+        csrr a0, 0x7a0
+        csrr a1, 0x7a2
+        csrwi 0x7a0, 3
+        csrr a2, 0x7a2
+        j .
+        "
+    ));
+    assert_eq!([A0, A1, A2].map(|n| machine.cpu.x(n)), [7, 0, 5]);
+}
+
+/// TRM registers 1.22 to 1.26. Only the debug mode writes dmode, and without
+/// that an action of 1 is invalid, which "will set this to the default value
+/// 0x0". A larger match than 1 becomes 1.
+#[test]
+fn the_trigger_registers_keep_only_their_fields() {
+    let machine = run(asm!(
+        "
+        csrr a0, 0x7a1
+        li t0, -1
+        csrw 0x7a1, t0
+        csrr a1, 0x7a1
+        csrw 0x7a2, t0
+        csrr a2, 0x7a2
+        csrw 0x7a1, zero
+        csrr a4, 0x7a1
+        csrw 0x7a5, t0
+        csrr a3, 0x7a5
+        j .
+        "
+    ));
+    let fields = HIT | NAPOT | IN_MACHINE | IN_USER | ON_EXECUTE | ON_STORE | ON_LOAD;
+    assert_eq!(machine.cpu.x(A0), 0x23E0_0000);
+    assert_eq!(machine.cpu.x(A1), 0x23E0_0000 | fields);
+    assert_eq!(machine.cpu.x(A2), u32::MAX);
+    assert_eq!(machine.cpu.x(A3), 0x88);
+    assert_eq!(machine.cpu.x(A4), 0x23E0_0000);
 }

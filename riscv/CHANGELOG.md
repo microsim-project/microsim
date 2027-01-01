@@ -39,12 +39,12 @@ What changes for users of `microsim-riscv`.
   `qingke::Config::deep_sleep` it leaves deep sleep to the chip's peripherals.
 - The ESP-RISC-V CPU of the ESP32-C3, in the module `esp_rv`, with a bare machine
   and the microcontroller that a chip is built on. It runs RV32IMC in M-mode and
-  U-mode, with the PMP, and the performance counter with the CSRs that the manual
-  leaves out. Its cycle counts are provisional. A store right after a
-  misaligned load from read-only memory stops the run, by the erratum CPU-863.
-  The microcontroller has the interrupt matrix, the interrupt controller and the
-  log of the PC at a reset. Data on the instruction bus is accessed as aligned
-  words only.
+  U-mode, with the PMP, the trigger units, which raise breakpoint exceptions,
+  and the performance counter with the CSRs that the manual leaves out. Its cycle
+  counts are provisional. A store right after a misaligned load from read-only
+  memory stops the run, by the erratum CPU-863. The microcontroller has the
+  interrupt matrix, the interrupt controller and the log of the PC at a reset.
+  Data on the instruction bus is accessed as aligned words only.
 - Breaking: the noun comes first in the names of functions.
 - Breaking: uses `microsim-core` 0.3.0 and `microsim-loader` 0.3.0.
 - Needs Rust 1.95 or later. It was 1.91.

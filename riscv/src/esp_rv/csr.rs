@@ -4,6 +4,7 @@
 
 use super::counter::Counter;
 use super::pmp::{self, Pmp};
+use super::trigger::{TCONTROL, TDATA1, TDATA2, TSELECT, Triggers};
 
 /// The CSR addresses. Section 1.4.1.
 mod addr {
@@ -16,9 +17,6 @@ mod addr {
     pub const MEPC: u16 = 0x341;
     pub const MCAUSE: u16 = 0x342;
     pub const MTVAL: u16 = 0x343;
-    pub const TSELECT: u16 = 0x7A0;
-    pub const TDATA2: u16 = 0x7A2;
-    pub const TCONTROL: u16 = 0x7A5;
     pub const DCSR: u16 = 0x7B0;
     pub const DSCRATCH1: u16 = 0x7B3;
     pub const MPCER: u16 = 0x7E0;
@@ -98,6 +96,7 @@ pub struct Csrs {
     pub mcause: u32,
     pub mtval: u32,
     pub pmp: Pmp,
+    pub triggers: Triggers,
     /// The performance counter, which U-mode can access too, by the CSRs 0x800
     /// to 0x802.
     ///
@@ -121,6 +120,7 @@ impl Csrs {
             mcause: 0,
             mtval: 0,
             pmp: Pmp::default(),
+            triggers: Triggers::default(),
             counter: Counter::new(now),
         }
     }
@@ -190,9 +190,7 @@ impl Csrs {
             MARCHID => MARCHID_VALUE,
             MIMPID => MIMPID_VALUE,
             MHARTID => 0,
-            TSELECT..=TDATA2 | TCONTROL => {
-                return Err(Refused::Unmodelled("a CSR of the trigger module"));
-            }
+            TSELECT | TDATA1 | TDATA2 | TCONTROL => self.triggers.read(addr),
             DCSR..=DSCRATCH1 => return Err(Refused::Unmodelled("a CSR of the debug mode")),
             CPU_GPIO_OEN..=CPU_GPIO_OUT => {
                 return Err(Refused::Unmodelled("a CSR of the CPU's own GPIO"));
@@ -223,6 +221,7 @@ impl Csrs {
             pmp::PMPCFG0..=pmp::PMPCFG3 | pmp::PMPADDR0..=pmp::PMPADDR15 => {
                 self.pmp.write(addr, value).map_err(Refused::Undefined)?;
             }
+            TSELECT | TDATA1 | TDATA2 | TCONTROL => self.triggers.write(addr, value),
             MPCER | UPCER => self.counter.events_set(value, now).map_err(Refused::Unmodelled)?,
             MPCMR | UPCMR => self.counter.mode_set(value, now),
             MPCCR | UPCCR => self.counter.write(value, now),
