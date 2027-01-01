@@ -18,8 +18,8 @@ all-features = true
 [features]
 # The ATmega and ATtiny chips with the classic core, AVRe or AVRe+.
 classic = []
-# The ATtiny4, 5, 9, 10, 20 and 40, with the reduced core, AVRrc. They share
-# the machinery and most peripherals of the classic chips.
+# The ATtiny4, 5, 9, 10, 20, 40, 102 and 104, with the reduced core, AVRrc.
+# They share the machinery and most peripherals of the classic chips.
 rc = ["classic"]
 # The tinyAVR 1-series, with the AVRxt core.
 xt = []

@@ -24,12 +24,14 @@
 //!
 //! # Silicon errata
 //!
-//! Every revision has those of DS80000886C section 2.8. CAPT is cleared by a
-//! read of CCMPH in place of CCMPL (2.8.2), a RESTART of TCA0 does not restart
-//! the counter (2.8.4), and CNT and CCMP are 16-bit registers in 8-bit PWM mode
-//! too (2.8.5). An event that is shorter than the clock that CLKSEL selects
-//! faults in the modes that may miss it (2.8.1), and so does the mode FRQPW
-//! with a prescaled clock, in which it may get stuck (2.8.3).
+//! Every chip has those of DS80000886C sections 2.8.1, 2.8.4 and 2.8.5. An
+//! event that is shorter than the clock that CLKSEL selects faults in the modes
+//! that may miss it, a RESTART of TCA0 does not restart the counter, and CNT
+//! and CCMP are 16-bit registers in 8-bit PWM mode too.
+//!
+//! With [`Erratum::TcbCaptureHigh`] CAPT is cleared by a read of CCMPH in place
+//! of CCMPL. With [`Erratum::TcbPrescaledClock`] the mode FRQPW faults with a
+//! prescaled clock, in which it may get stuck.
 //!
 //! # Not modelled
 //!
@@ -49,6 +51,7 @@ use microsim_core::{Finding, PeripheralFault};
 
 use super::description::ModelledRegister;
 use super::divider::Divider;
+use super::errata::{Errata, Erratum};
 use super::events::{Generators, HEARD, USED};
 use super::pins::{Drives, Output, Shared};
 use super::slpctrl::Mode as SleepMode;
@@ -186,6 +189,7 @@ struct Sampled {
 #[derive(Clone, Debug)]
 pub struct Regs {
     base: u32,
+    errata: Errata,
     /// Which TCB it is.
     number: u32,
     irq: u32,
@@ -232,9 +236,10 @@ pub type Tcb = Async<Regs>;
 
 /// The timer at `base` that is number `number` of its kind, requesting the
 /// interrupt `irq`.
-pub fn new(base: u16, number: u32, irq: u32, wires: Wires) -> Tcb {
+pub fn new(base: u16, number: u32, irq: u32, wires: Wires, errata: Errata) -> Tcb {
     let regs = Regs {
         base: base.into(),
+        errata,
         number,
         irq,
         wires,
@@ -385,8 +390,8 @@ impl Regs {
         let is_fragile = matches!(self.mode(), Mode::TimeOut | Mode::Frequency | Mode::PulseWidth);
         if is_fragile && since < self.clock().period() {
             self.undecided = Some(
-                "an event that is shorter than the clock of a timer/counter B, which the silicon \
-                 may miss (DS80000886C section 2.8.1)",
+                "an event that is shorter than the clock of a timer/counter B, which it may miss \
+                 by an erratum (TCB.CTRLA.CLKSEL)",
             );
         }
         if self.evctrl & FILTER == 0 {
@@ -601,10 +606,11 @@ impl Regs {
             return Ok(());
         }
         let (mode, clksel) = (self.mode(), self.ctrla & CLKSEL);
-        if mode == Mode::FrequencyAndPulseWidth && clksel != 0 {
+        let may_stick = self.errata.has(Erratum::TcbPrescaledClock);
+        if mode == Mode::FrequencyAndPulseWidth && clksel != 0 && may_stick {
             return unmodelled(
-                "the mode FRQPW with a prescaled clock, in which the silicon may get stuck \
-                 (DS80000886C section 2.8.3)",
+                "the mode FRQPW with a prescaled clock, in which an erratum may have the timer \
+                 get stuck (TCB.CTRLA.CLKSEL)",
             );
         }
         if clksel == CLKTCA && self.follows_events {
@@ -677,7 +683,9 @@ impl MemoryMapped for Regs {
             TEMP => self.temp.0,
             CNT..CCMP => self.temp.read(self.count, is_high),
             CCMP..=0x0D => {
-                if is_high && self.mode().captures() {
+                // Section 21.3.3.1.3 has a read of the low byte do so.
+                let clears = is_high == self.errata.has(Erratum::TcbCaptureHigh);
+                if clears && self.mode().captures() {
                     self.capt = None;
                 }
                 self.temp.read(self.compare, is_high)

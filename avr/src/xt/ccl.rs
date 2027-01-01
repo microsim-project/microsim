@@ -14,9 +14,9 @@
 //! and goes unseen. The edge detector's pulse lasts one cycle (figure 28-6).
 //! With CLKSRC the rising edges of IN\[2\] clock all that in place of CLK_PER.
 //!
-//! The sequential logic takes what the LUTs have before the edge. Its RS latch
-//! has no clock, and its output is unknown after both S and R were high, the
-//! "forbidden state" (table 28-6).
+//! The sequential logic takes what the LUTs have before the edge. Its two
+//! latches have no clock. The output of the RS latch is unknown after both S
+//! and R were high, the "forbidden state" (table 28-6).
 //!
 //! # Outputs
 //!
@@ -40,13 +40,12 @@
 //!
 //! # Silicon errata
 //!
-//! Of DS80000886C, on silicon revisions A and B:
-//!
-//! - 2.5.1: a LUT that another has as its input by LINK needs OUTEN. Without it
-//!   that faults.
-//! - 2.5.2: the D latch does not work. Selecting it faults.
-//! - 2.5.3: the CCL has to be disabled to change the configuration of a LUT. A
-//!   change while it is enabled is a finding, and does nothing.
+//! - On every chip, the CCL has to be disabled to change the configuration of a
+//!   LUT (DS80000886C section 2.5.3). A change while it is enabled is a
+//!   finding, and does nothing.
+//! - [`Erratum::CclLink`]: a LUT that another has as its input by LINK needs
+//!   OUTEN. Without it that faults.
+//! - [`Erratum::CclLatch`]: the D latch does not work. Selecting it faults.
 //!
 //! Not settled, and a fault: what FEEDBACK is without the sequential logic.
 // TODO: test on an ATtiny1614 what FEEDBACK is without the sequential logic,
@@ -59,6 +58,7 @@ use microsim_core::sim::net::{Level, NetId};
 use microsim_core::{Finding, PeripheralFault};
 
 use super::description::ModelledRegister;
+use super::errata::{Errata, Erratum};
 use super::events::{self, Generators, USED};
 use super::pins::{Drives, Input, Output, Shared};
 use super::slpctrl::Mode;
@@ -265,6 +265,7 @@ impl Lut {
 #[derive(Clone, Debug)]
 pub struct Regs {
     base: u32,
+    errata: Errata,
     wires: Wires,
     ctrla: u8,
     seqctrl: u8,
@@ -281,9 +282,10 @@ pub struct Regs {
 pub type Ccl = Async<Regs>;
 
 /// The CCL at `base`.
-pub fn new(base: u16, wires: Wires) -> Ccl {
+pub fn new(base: u16, wires: Wires, errata: Errata) -> Ccl {
     let regs = Regs {
         base: base.into(),
+        errata,
         wires,
         ctrla: 0,
         seqctrl: DISABLE,
@@ -402,10 +404,11 @@ impl Regs {
             FEEDBACK => self.sequential,
             LINK => {
                 let other = 1 - lut;
-                if self.is_enabled(other) && !self.luts[other].has(OUTEN) {
+                let is_shown = self.luts[other].has(OUTEN) || !self.errata.has(Erratum::CclLink);
+                if self.is_enabled(other) && !is_shown {
                     return Err(Unclear::Fault(PeripheralFault::Undefined {
-                        what: "a LUT linked to one without OUTEN, which does not work on silicon \
-                               (DS80000886C section 2.5.1)",
+                        what: "a LUT linked to one without OUTEN, which does not work by an \
+                               erratum (CCL.LUTnCTRLB or LUTnCTRLC)",
                     }));
                 }
                 self.output(other)
@@ -499,6 +502,22 @@ impl Regs {
         }
     }
 
+    /// What the sequential logic has of the outputs as they are, which only
+    /// changes a latch. Tables 28-5 and 28-6.
+    fn latched(&self) -> Bit {
+        let held = self.sequential;
+        match (self.seqctrl, self.pair()) {
+            (LATCH, [d, Some(true)]) => d,
+            (LATCH, [d, None]) => held.filter(|_| d == held),
+            (RS, [Some(true), Some(false)]) => Some(true),
+            (RS, [Some(false), Some(true)]) => Some(false),
+            (RS, [Some(false), None]) => held.filter(|&high| !high),
+            (RS, [None, Some(false)]) => held.filter(|&high| high),
+            (RS, [Some(true) | None, _]) => None,
+            _ => held,
+        }
+    }
+
     /// What the truth table of `lut` gives, and whether its inputs clock it.
     fn look_up(&mut self, lut: usize, cx: &mut BusCx) -> (Bit, bool) {
         let mut inputs = [0, 1, 2].map(|input| self.input(lut, input, cx));
@@ -531,7 +550,7 @@ impl Regs {
         if level.is_none() {
             // Whether that is an edge, nobody knows.
             self.luts[lut].flip_flops = FlipFlops { filter: [None; 4], edge: None };
-            if lut == 0 && self.seqctrl != RS {
+            if lut == 0 && matches!(self.seqctrl, DFF | JK) {
                 self.sequential = None;
             }
         }
@@ -556,16 +575,9 @@ impl Regs {
         for (lut, decoded) in self.luts.iter_mut().zip(decoded) {
             lut.decoded = decoded;
         }
-        // The latch waits until the tables agree with their inputs.
-        if self.seqctrl == RS && self.is_enabled(0) && before == state(self) {
-            self.sequential = match self.pair() {
-                [Some(false), Some(false)] => self.sequential,
-                [Some(true), Some(false)] => Some(true),
-                [Some(false), Some(true)] => Some(false),
-                [Some(false), None] => self.sequential.filter(|&high| !high),
-                [None, Some(false)] => self.sequential.filter(|&high| high),
-                _ => None,
-            };
+        // The latches wait until the tables agree with their inputs.
+        if self.is_enabled(0) && before == state(self) {
+            self.sequential = self.latched();
         }
         before != state(self)
     }
@@ -632,7 +644,7 @@ impl Regs {
         }
         let is_erratum = changes && self.ctrla & ENABLE != 0;
         if is_erratum {
-            let by = "the CCL's 2.5.3, a LUT's configuration that changes while the CCL is enabled";
+            let by = "a change of a LUT's configuration while the CCL is enabled";
             cx.report(Finding::erratum(cx.time(), by));
         }
         is_erratum
@@ -737,10 +749,10 @@ impl MemoryMapped for Regs {
         match addr - self.base {
             CTRLA => self.ctrla = value & (RUNSTDBY | ENABLE),
             SEQCTRL0 => match value & SEQSEL {
-                LATCH => {
+                LATCH if self.errata.has(Erratum::CclLatch) => {
                     return Err(PeripheralFault::Unmodelled {
-                        what: "the D latch, which does not work on silicon (DS80000886C section \
-                               2.5.2),",
+                        what: "the D latch, which does not work by an erratum \
+                               (CCL.SEQCTRL0.SEQSEL),",
                     });
                 }
                 value if value > RS => {

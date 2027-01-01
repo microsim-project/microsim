@@ -9,6 +9,7 @@ use microsim_core::sim::Time;
 use microsim_core::sim::net::Drive::{self, High, HighZ, Low};
 use microsim_core::sim::net::Level;
 
+use crate::xt::errata::Erratum;
 use crate::xt::testing::{Bench, assert_fault};
 
 const CTRLA: u32 = 0x1C0;
@@ -39,6 +40,7 @@ const RUNSTDBY: u8 = 1 << 6;
 const ENABLE: u8 = 1 << 0;
 const DFF: u8 = 1;
 const JK: u8 = 2;
+const LATCH: u8 = 3;
 const RS: u8 = 4;
 const EDGEDET: u8 = 1 << 7;
 const CLKSRC: u8 = 1 << 6;
@@ -77,7 +79,10 @@ fn set(mcu: &mut Bench, writes: &[(u32, u8)]) {
 /// A chip with the program `elf`, which has run a little, with IN1 and IN2 low
 /// and `writes` made. The CCL is on.
 fn with(elf: &[u8], writes: &[(u32, u8)]) -> Bench {
-    let mut mcu = Bench::new(elf);
+    started(Bench::new(elf), writes)
+}
+
+fn started(mut mcu: Bench, writes: &[(u32, u8)]) -> Bench {
     mcu.pin(PIN1, Low);
     mcu.pin(PIN2, Low);
     mcu.run_to(9);
@@ -340,7 +345,27 @@ fn an_rs_latch_that_is_set_and_reset_is_unknown() {
 #[test]
 fn the_d_latch_faults() {
     let mut mcu = Bench::new(IDLE);
-    assert_fault(&mcu.put(SEQCTRL0, 3).unwrap_err(), "CCL", "2.5.2");
+    assert_fault(&mcu.put(SEQCTRL0, LATCH).unwrap_err(), "CCL", "the D latch");
+}
+
+/// DS40002205A table 28-5: the latch has D while G is high, and holds while it
+/// is low. It has no clock.
+#[test]
+fn without_the_erratum_a_d_latch_follows_d_while_g_is_high() {
+    let latch = || Bench::without(Erratum::CclLatch, IDLE);
+    let mut mcu = started(latch(), &sequential(LATCH, ONE));
+    let between = mcu.time_of_cycle(30) + Time::from_ns(100);
+    mcu.pin_from(PIN1, High, between);
+    mcu.run_to(34);
+    assert_eq!((mcu.changed(OUT0), mcu.level(OUT0)), (between, Level::High));
+    input(&mut mcu, Low, 40);
+    mcu.run_to(42);
+    assert_eq!(mcu.level(OUT0), Level::Low);
+    // Without G it stays cleared.
+    let mut mcu = started(latch(), &sequential(LATCH, 0));
+    input(&mut mcu, High, 30);
+    mcu.run_to(34);
+    assert_eq!(mcu.level(OUT0), Level::Low);
 }
 
 /// Section 28.3.2.3, figure 28-3.
@@ -361,7 +386,20 @@ fn a_link_to_a_lut_without_outen_faults() {
     let mut mcu = Bench::new(IDLE);
     set(&mut mcu, &[(LUT1CTRLA, ENABLE), (LUT0CTRLB, LINK), (TRUTH0, IN0)]);
     set(&mut mcu, &[(LUT0CTRLA, ENABLE), (CTRLA, ENABLE)]);
-    assert_fault(&mcu.fault(), "CCL", "2.5.1");
+    assert_fault(&mcu.fault(), "CCL", "without OUTEN");
+}
+
+/// DS40002205A section 28.3.2.3 says nothing of OUTEN, and DS80000887C section
+/// 2.4.1 has revision C without the erratum.
+#[test]
+fn without_the_erratum_a_link_needs_no_outen() {
+    let mut writes = vec![(LUT0CTRLB, IO << 4), (TRUTH0, IN1), (LUT0CTRLA, ENABLE)];
+    writes.extend([(LUT1CTRLB, LINK), (TRUTH1, NOT_IN0), (LUT1CTRLA, OUTEN | ENABLE)]);
+    let mut mcu = started(Bench::without(Erratum::CclLink, IDLE), &writes);
+    assert_eq!(mcu.level(OUT1), Level::High);
+    input(&mut mcu, High, 30);
+    mcu.run_to(32);
+    assert_eq!(mcu.level(OUT1), Level::Low);
 }
 
 /// DS80000886C section 2.5.3.

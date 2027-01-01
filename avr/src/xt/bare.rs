@@ -81,6 +81,7 @@ impl Machine {
             pc_mask: (flash / 2 - 1) as u32,
             ram_start: mem.ram_start(),
             ram_end: RAM_END,
+            lost_writes: None,
         };
         Machine { cpu: Cpu::new(config), mem }
     }
@@ -110,7 +111,7 @@ impl Machine {
                 Step::Waiting { access, .. } => access,
             };
             let answer = match access {
-                Access::Sleep | Access::WatchdogRestart => Ok(0),
+                Access::Sleep | Access::WatchdogRestart | Access::Lost => Ok(0),
                 Access::Read(addr) | Access::Write(addr, _) | Access::WriteBit(addr, ..) => {
                     Err(ComponentFault::BadDataAddress { addr: addr.into() })
                 }

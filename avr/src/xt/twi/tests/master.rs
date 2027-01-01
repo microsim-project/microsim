@@ -15,6 +15,8 @@ const ARBLOST: u8 = 1 << 3;
 const IDLE_BUS: u8 = 1;
 const OWNER: u8 = 2;
 const BUSY: u8 = 3;
+/// QCEN of MCTRLA.
+const QCEN: u8 = 1 << 4;
 
 /// MSTATUS once a byte has gone out or come in.
 const SENT: u8 = WIF | CLKHOLD | OWNER;
@@ -249,8 +251,11 @@ fn smart_mode_acknowledges_as_mdata_is_read() {
 #[test]
 fn smart_mode_gives_a_clock_pulse_more_after_a_nack() {
     // The clocks of the address, the byte and the STOP.
-    for (mctrla, clocks) in [(0, 19), (SMEN, 20)] {
-        let mut mcu = master(mctrla);
+    let without = || set_up(Bench::without(Erratum::TwiExtraPulse, IDLE));
+    for (mut mcu, mctrla, clocks) in
+        [(chip(IDLE), 0, 19), (chip(IDLE), SMEN, 20), (without(), SMEN, 19)]
+    {
+        enable(&mut mcu, mctrla);
         target(&mut mcu);
         let before = times(&mcu, SCL, Level::High).len();
         mcu.put(MADDR, ADDRESS | READ).unwrap();
@@ -537,15 +542,60 @@ fn timeout_and_qcen_read_as_0() {
     assert_eq!(mcu.get(MCTRLA), 0xC3);
 }
 
+/// DS40002205A section 26.5.3: "If the bus is inactive for longer than the
+/// TIMEOUT setting". What counts as that, it does not say.
+#[test]
+fn without_the_erratum_the_time_out_is_not_modelled() {
+    let mut mcu = set_up(Bench::without(Erratum::TwiTimeOut, IDLE));
+    assert_fault(&mcu.put(MCTRLA, 1 << 2).unwrap_err(), "TWI0", "TIMEOUT");
+    mcu.put(MCTRLA, ENABLE).unwrap();
+}
+
+/// DS40002205A section 26.3.3.4: "After the master receives an ACK from the
+/// slave, either the Read Interrupt Flag (RIF) or Write Interrupt Flag (WIF)
+/// will be set, depending on the value of the R/W bit", and then "the TWI will
+/// accept a Stop command". "There are no data sent or received."
+#[test]
+fn without_the_erratum_a_quick_command_ends_after_the_address() {
+    let quick = || {
+        let mut mcu = set_up(Bench::without(Erratum::TwiQuickCommand, IDLE));
+        enable(&mut mcu, QCEN);
+        assert_eq!(mcu.get(MCTRLA), QCEN | ENABLE);
+        mcu
+    };
+    for (read, status) in [(0, SENT), (READ, RECEIVED)] {
+        let mut mcu = quick();
+        let before = times(&mcu, SCL, Level::High).len();
+        let log = target(&mut mcu);
+        mcu.put(MADDR, ADDRESS | read).unwrap();
+        assert_eq!(flag(&mut mcu), status);
+        // The clocks of the address.
+        assert_eq!(times(&mcu, SCL, Level::High).len() - before, 9);
+        assert_eq!(*log.lock().unwrap(), [Event::Address(ADDRESS | read)]);
+        for command in [(MCTRLB, 1), (MCTRLB, RECVTRANS), (MADDR, ADDRESS)] {
+            let fault = mcu.put(command.0, command.1).unwrap_err();
+            assert_fault(&fault, "TWI0", "anything but a STOP");
+        }
+    }
+    let mut mcu = quick();
+    target(&mut mcu);
+    mcu.put(MADDR, ADDRESS).unwrap();
+    flag(&mut mcu);
+    stop(&mut mcu, 0);
+    // Nobody acknowledges another address.
+    mcu.put(MADDR, 0x10).unwrap();
+    assert_eq!(flag(&mut mcu), SENT | RXACK);
+}
+
 /// DS80000886C section 2.10.2: "wait for at least two clock cycles after
 /// enabling the TWI Master before writing to the TWI.MADDR register".
 #[test]
 fn an_address_right_after_the_master_is_enabled_faults() {
+    let at_once =
+        avr_asm!(mcu = "attiny1614", "ldi r16, 1\n sts 0x813, r16\n sts 0x817, r16\n rjmp .-2");
+    set_up_early(Bench::without(Erratum::TwiStart, at_once)).halt();
     for (elf, faults) in [
-        (
-            avr_asm!(mcu = "attiny1614", "ldi r16, 1\n sts 0x813, r16\n sts 0x817, r16\n rjmp .-2"),
-            true,
-        ),
+        (at_once, true),
         (
             avr_asm!(
                 mcu = "attiny1614",
@@ -554,15 +604,20 @@ fn an_address_right_after_the_master_is_enabled_faults() {
             false,
         ),
     ] {
-        let mut mcu = Bench::new(elf);
-        mcu.put(PB0CTRL, PULLUPEN).unwrap();
-        mcu.put(PB1CTRL, PULLUPEN).unwrap();
+        let mut mcu = set_up_early(Bench::new(elf));
         if faults {
-            assert_fault(&mcu.fault(), "TWI0", "2.10.2");
+            assert_fault(&mcu.fault(), "TWI0", "right after the master is enabled");
         } else {
             mcu.halt();
         }
     }
+}
+
+/// `mcu` with its pull-ups on before its program starts.
+fn set_up_early(mut mcu: Bench) -> Bench {
+    mcu.put(PB0CTRL, PULLUPEN).unwrap();
+    mcu.put(PB1CTRL, PULLUPEN).unwrap();
+    mcu
 }
 
 #[test]

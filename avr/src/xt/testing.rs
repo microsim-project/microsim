@@ -15,6 +15,7 @@ use microsim_core::{ComponentFault, ComponentId, Fault};
 use microsim_loader::{EM_AVR, elf_parse};
 
 use super::chip::{Config, Standalone};
+use super::errata::Erratum;
 use crate::attiny1614;
 
 /// The most cycles that a test program runs.
@@ -61,6 +62,12 @@ impl Bench {
     /// The chip of [`config`] with the program `elf`.
     pub fn new(elf: &[u8]) -> Bench {
         Bench::with(config(), elf)
+    }
+
+    /// The chip of [`config`] with the program `elf`, whose silicon does not
+    /// have `erratum`.
+    pub fn without(erratum: Erratum, elf: &[u8]) -> Bench {
+        Bench::with(config().without(erratum), elf)
     }
 
     /// The bench's driver on the pin `name`.

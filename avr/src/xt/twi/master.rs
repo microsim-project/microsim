@@ -20,12 +20,15 @@ use microsim_core::peripheral::BusCx;
 use microsim_core::peripheral::task::Cx;
 use microsim_core::sim::net::Level;
 
-use super::{BUSERR, BusState, Line, MADDR, MBAUD, MCTRLA, MCTRLB, MSTATUS, Seen, Side, wake};
+use super::{
+    BUSERR, BusState, Erratum, Line, MADDR, MBAUD, MCTRLA, MCTRLB, MSTATUS, Seen, Side, wake,
+};
 
-/// The bits of MCTRLA. Section 26.5.3. TIMEOUT and QCEN are not there by the
-/// errata.
+/// The bits of MCTRLA. Section 26.5.3.
 const RIEN: u8 = 1 << 7;
 const WIEN: u8 = 1 << 6;
+const QCEN: u8 = 1 << 4;
+const TIMEOUT: u8 = 0b11 << 2;
 const SMEN: u8 = 1 << 1;
 const ENABLE: u8 = 1 << 0;
 
@@ -47,8 +50,15 @@ const BUSSTATE: u8 = 0b11;
 const IDLE: u8 = 1;
 
 /// The cycles from the write that enables the master to the first in which a
-/// write of MADDR works. DS80000886C section 2.10.2.
+/// write of MADDR works, with [`Erratum::TwiStart`]. DS80000886C section
+/// 2.10.2.
 const ENABLING: u64 = 3;
+
+/// What a quick command does not do: "the TWI will accept a Stop command"
+/// (section 26.3.3.4).
+const QUICK: PeripheralFault = PeripheralFault::Undefined {
+    what: "anything but a STOP after a quick command (TWI.MCTRLA.QCEN)",
+};
 
 /// What the master holds SCL low for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,6 +69,8 @@ enum Held {
     Read,
     /// The slave that it wants to read from did not acknowledge.
     Refused,
+    /// The STOP of a quick command.
+    Quick,
 }
 
 /// What the master is doing.
@@ -209,8 +221,10 @@ impl<'a> Bus<'a> {
     async fn act(&mut self, Order { acknowledge, action }: Order) -> Result<(), Cut> {
         if let Some(acknowledge) = acknowledge {
             self.clock(!acknowledge, true).await?;
-            if !acknowledge && self.cx.regs(|regs| regs.master.is_smart()) {
-                // DS80000886C section 2.10.3.
+            let has_pulse = self
+                .cx
+                .regs(|regs| regs.master.is_smart() && regs.errata.has(Erratum::TwiExtraPulse));
+            if !acknowledge && has_pulse {
                 self.clock(true, false).await?;
             }
         }
@@ -222,6 +236,16 @@ impl<'a> Bus<'a> {
                     self.start().await?;
                 }
                 let is_acknowledged = self.send(address).await?;
+                if is_acknowledged && self.cx.regs(|regs| regs.master.mctrla & QCEN != 0) {
+                    // Section 26.3.3.4.
+                    let now = self.cx.now();
+                    let flag = if address & 1 == 0 { WIF } else { RIF };
+                    self.cx.regs(|regs| {
+                        regs.master.flags &= !RXACK;
+                        regs.master.raise(flag, Held::Quick, now);
+                    });
+                    return Ok(());
+                }
                 if is_acknowledged && address & 1 != 0 {
                     return self.receive().await;
                 }
@@ -432,7 +456,15 @@ impl super::Regs {
         match offset {
             MCTRLA => {
                 let was_on = self.master.is_on();
-                self.master.mctrla = value & (RIEN | WIEN | SMEN | ENABLE);
+                let has = |erratum, bits| if self.errata.has(erratum) { 0 } else { bits };
+                let timeout = has(Erratum::TwiTimeOut, TIMEOUT);
+                if value & timeout != 0 {
+                    return Err(PeripheralFault::Unmodelled {
+                        what: "the time-out of an inactive bus (TWI.MCTRLA.TIMEOUT)",
+                    });
+                }
+                let quick = has(Erratum::TwiQuickCommand, QCEN);
+                self.master.mctrla = value & (RIEN | WIEN | quick | SMEN | ENABLE);
                 if self.master.is_on() != was_on {
                     self.master_stop(BusState::Unknown, cx);
                     self.master.enabled = cx.cycle;
@@ -464,16 +496,19 @@ impl super::Regs {
                 what: "a write of TWI.MADDR with the master disabled",
             });
         }
-        if cx.cycle - master.enabled < ENABLING {
+        if self.errata.has(Erratum::TwiStart) && cx.cycle - master.enabled < ENABLING {
             return Err(PeripheralFault::Undefined {
-                what: "a write of TWI.MADDR right after the master is enabled, whose START the \
-                       silicon takes for a STOP (DS80000886C section 2.10.2)",
+                what: "a write of TWI.MADDR right after the master is enabled, whose START an \
+                       erratum has it take for a STOP",
             });
         }
         if master.phase == Phase::Shifting {
             return Err(PeripheralFault::Undefined {
                 what: "a write of TWI.MADDR while a byte is on the bus",
             });
+        }
+        if master.phase == Phase::Held(Held::Quick) {
+            return Err(QUICK);
         }
         master.flags &= !(RIF | WIF | ARBLOST | BUSERR);
         (master.maddr, master.mdata) = (value, value);
@@ -503,6 +538,7 @@ impl super::Regs {
                     what: "a command to the master while it does not hold SCL (TWI.MCTRLB.MCMD)",
                 });
             }
+            (REPSTART | RECVTRANS, Phase::Held(Held::Quick)) => return Err(QUICK),
             (REPSTART, _) => {
                 return Err(PeripheralFault::Unmodelled {
                     what: "the command REPSTART, for which no document says what address follows \

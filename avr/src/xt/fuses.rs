@@ -104,9 +104,9 @@ impl Selected {
         if value("CRCSRC")? != 3 {
             return unmodelled("a check of the flash before the program starts (CRCSRC)");
         }
-        // DS80000886C section 2.2.1.
+        // DS80000886C section 2.2.1, which every chip has.
         if value("OSCLOCK")? != 0 {
-            return Err("OSCLOCK = 1 has the chip not start: DS80000886C section 2.2.1".to_owned());
+            return Err("OSCLOCK = 1 leaves OSC20M uncalibrated by an erratum".to_owned());
         }
         let mhz = match value("FREQSEL")? {
             1 => 16,

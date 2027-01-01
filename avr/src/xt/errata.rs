@@ -1,0 +1,157 @@
+//! The silicon errata of the tinyAVR 1-series, by chip and silicon revision.
+//!
+//! An erratum is modelled in the peripheral that it is of, which asks
+//! [`Errata::has`] where the silicon does otherwise than its datasheet. Those
+//! that every revision of every chip has are not here: the models have them
+//! without asking. The documents number the errata differently, so that faults
+//! and findings name them by their titles.
+//!
+//! # Not modelled
+//!
+//! - The false triggers of the analog comparator, and its coupling through the
+//!   pins.
+//! - The drift of the 16/20 MHz oscillator "at High Supply and High
+//!   Temperature", as the simulation has no temperature.
+//! - "Full Range Duty Cycle Not Supported When Validating LIN Sync Field", and
+//!   the other one of the auto-baud modes, which fault themselves.
+//! - "ADC Wake-Up with WCMP": the ADC starts anew after standby mode whatever
+//!   wakes the chip.
+
+/// An erratum that some of the silicon has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Erratum {
+    /// "AC Interrupt Flag Not Set Unless Interrupt is Enabled".
+    AcFlag,
+    /// "SAMPDLY and ASDV Does Not Work Together With SAMPLEN".
+    AdcSampleLength,
+    /// "Pending Event Stuck When Disabling the ADC".
+    AdcPendingEvent,
+    /// "ADC Interrupt Flags Cleared When Reading RESH".
+    AdcResultHigh,
+    /// "Changing ADC Control Bits During Free-Running Mode not Working".
+    AdcFreeRunning,
+    /// "Connecting LUTs in Linked Mode Requires OUTEN Set to '1'".
+    CclLink,
+    /// "D-latch is Not Functional".
+    CclLatch,
+    /// "Write Operation Lost if Consecutive Writes to Specific Address Spaces".
+    LostWrite,
+    /// "Any Write to the RTC.CTRLA Register Resets the RTC and PIT Prescaler".
+    RtcPrescaler,
+    /// Of [`Erratum::RtcPrescaler`], that "the next count occurs ½ prescaler
+    /// period after the reset", which DS80000886C does not say.
+    RtcHalfPeriod,
+    /// "Disabling the RTC Stops the PIT".
+    RtcStopsPit,
+    /// "The TCB Interrupt Flag is Cleared When Reading CCMPH".
+    TcbCaptureHigh,
+    /// "TCB Input Capture Frequency and Pulse-Width Measurement Mode Not
+    /// Working with Prescaled Clock".
+    TcbPrescaledClock,
+    /// "TCD Auto-Update Not Working".
+    TcdAutoUpdate,
+    /// "TCD Event Output Lines May Give False Events".
+    TcdFalseEvents,
+    /// "TWI Smart Mode Gives Extra Clock Pulse".
+    TwiExtraPulse,
+    /// "The TWI Master Enable Quick Command is Not Accessible".
+    TwiQuickCommand,
+    /// "TWI Master Mode Wrongly Detects the Start Bit as a Stop Bit".
+    TwiStart,
+    /// "TIMEOUT Bits in the TWI.MCTRLA Register are Not Accessible".
+    TwiTimeOut,
+    /// "Frame Error on a Previous Message May Cause False Start Bit Detection".
+    UsartFalseStart,
+    /// "Start-of-Frame Detection Can Unintentionally Be Triggered in Active
+    /// Mode".
+    UsartStartOfFrame,
+}
+
+use Erratum::{
+    AcFlag, AdcFreeRunning, AdcPendingEvent, AdcResultHigh, AdcSampleLength, CclLatch, CclLink,
+    RtcPrescaler, RtcStopsPit, TcbCaptureHigh, TcbPrescaledClock, TcdAutoUpdate, TcdFalseEvents,
+    TwiExtraPulse, TwiQuickCommand, TwiStart, TwiTimeOut, UsartFalseStart,
+};
+
+/// Each erratum of a document with the silicon revisions that have it.
+type Table = &'static [(Erratum, &'static str)];
+
+/// The tables of the chips that each is of.
+const TABLES: &[(&[&str], Table)] =
+    &[(&["ATtiny1614", "ATtiny1616", "ATtiny1617"], ATTINY1614_1616_1617)];
+
+/// DS80000886C table 2-1.
+const ATTINY1614_1616_1617: Table = &[
+    (AcFlag, "AB"),
+    (AdcSampleLength, "AB"),
+    (AdcPendingEvent, "AB"),
+    (AdcResultHigh, "AB"),
+    (AdcFreeRunning, "AB"),
+    (CclLink, "AB"),
+    (CclLatch, "AB"),
+    (RtcPrescaler, "AB"),
+    (RtcStopsPit, "AB"),
+    (TcbCaptureHigh, "AB"),
+    (TcbPrescaledClock, "AB"),
+    (TcdFalseEvents, "AB"),
+    (TcdAutoUpdate, "A"),
+    (TwiTimeOut, "AB"),
+    (TwiStart, "AB"),
+    (TwiExtraPulse, "AB"),
+    (TwiQuickCommand, "AB"),
+    (UsartFalseStart, "AB"),
+];
+
+/// The errata that a chip has, one bit each.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Errata(u32);
+
+impl Errata {
+    /// Those of the silicon revision `revision` of `chip`, or that its document
+    /// is not known.
+    pub fn of(chip: &str, revision: &str) -> Result<Errata, String> {
+        let found = TABLES.iter().find(|(chips, _)| chips.contains(&chip));
+        let Some((_, table)) = found else {
+            return Err(format!("the errata of {chip} are not known"));
+        };
+        let had = table.iter().filter(|(_, revisions)| revisions.contains(revision));
+        Ok(had.fold(Errata(0), |errata, &(erratum, _)| errata.with(erratum)))
+    }
+
+    pub fn has(self, erratum: Erratum) -> bool {
+        self.0 >> erratum as u32 & 1 != 0
+    }
+
+    #[must_use]
+    pub fn with(self, erratum: Erratum) -> Errata {
+        Errata(self.0 | 1 << erratum as u32)
+    }
+
+    /// For the tests of what the silicon does without the erratum.
+    #[cfg(test)]
+    #[must_use]
+    pub fn without(self, erratum: Erratum) -> Errata {
+        Errata(self.0 & !(1 << erratum as u32))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// DS80000886C table 2-1: revision A alone has the erratum of AUPDATE, and
+    /// both have that of LINK.
+    #[test]
+    fn a_revision_has_the_errata_that_its_document_lists() {
+        let has = |revision, erratum| Errata::of("ATtiny1614", revision).unwrap().has(erratum);
+        assert!(has("A", TcdAutoUpdate) && !has("B", TcdAutoUpdate));
+        assert!(has("A", CclLink) && has("B", CclLink));
+        assert!(!has("B", Erratum::LostWrite));
+    }
+
+    #[test]
+    fn a_chip_without_a_document_is_refused() {
+        let why = Errata::of("ATtiny1604", "A").unwrap_err();
+        assert!(why.contains("ATtiny1604"), "{why}");
+    }
+}

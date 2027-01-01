@@ -32,8 +32,7 @@
 //!
 //! # Silicon errata
 //!
-//! CMP is only set while INTCTRL.CMP is (DS80000886C section 2.3.1). The false
-//! triggers of revision A (2.3.2, 2.3.3) are not modelled.
+//! With [`Erratum::AcFlag`] CMP is only set while INTCTRL.CMP is.
 // TODO: measure on an ATtiny1614 how the hysteresis lies about the crossing,
 // whether the start sets CMP, and whether a change during standby mode sets it
 // once the chip is awake.
@@ -48,6 +47,7 @@ use microsim_core::units::Voltage;
 use microsim_core::{Finding, FindingKind, PeripheralFault};
 
 use super::description::ModelledRegister;
+use super::errata::{Errata, Erratum};
 use super::events::{Generators, HEARD, USED};
 use super::pins::{Drives, Output, Shared};
 use super::slpctrl::Mode;
@@ -137,6 +137,7 @@ struct Aim {
 #[derive(Clone, Debug)]
 pub struct Regs {
     base: u32,
+    errata: Errata,
     irq: u32,
     number: usize,
     wires: Wires,
@@ -176,9 +177,11 @@ pub fn new(
     wires: Wires,
     levels: Levels,
     parameters: Parameters,
+    errata: Errata,
 ) -> Ac {
     let regs = Regs {
         base: base.into(),
+        errata,
         irq,
         number,
         wires,
@@ -381,7 +384,7 @@ impl Regs {
             }
         }
         while let Some(at) = self.flagging.pop_front_if(|at| *at <= last) {
-            if self.intctrl & CMP != 0 {
+            if self.intctrl & CMP != 0 || !self.errata.has(Erratum::AcFlag) {
                 self.flagged.get_or_insert(at);
             }
         }

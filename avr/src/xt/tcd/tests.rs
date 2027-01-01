@@ -14,6 +14,7 @@ use microsim_core::sim::net::Level;
 use microsim_core::sim::{Stop, Time};
 
 use super::*;
+use crate::xt::errata::Erratum;
 use crate::xt::testing::{Bench, assert_fault, config};
 
 const TCD: u32 = 0xA80;
@@ -305,7 +306,7 @@ fn aupdate_loads_them_after_cmpbclr() {
     start(&mut mcu, 0);
     mcu.run_for(20);
     put(&mut mcu, CMPBCLR, 24);
-    assert_erratum(&mcu.put(TCD + CMPBCLR_HIGH, 0).unwrap_err(), "2.9.2");
+    assert_erratum(&mcu.put(TCD + CMPBCLR_HIGH, 0).unwrap_err(), "AUPDATE");
 }
 
 /// Section 22.5.3: with FIFTY a value is written to both registers of a kind.
@@ -761,7 +762,7 @@ fn an_event_without_a_delay_is_a_finding() {
         let mut mcu = bench(&[(DLYCTRL, dlyctrl), (DLYVAL, dlyval)]);
         mcu.put(ASYNCCH0, event).unwrap();
         start(&mut mcu, 0);
-        assert_erratum(&mcu.fault(), "2.9.1");
+        assert_erratum(&mcu.fault(), "without a delay");
         // The event is there all the same, for a cycle.
         mcu.sim.allow(FindingKind::Erratum);
         mcu.run_for(50);
@@ -772,13 +773,33 @@ fn an_event_without_a_delay_is_a_finding() {
     assert_fault(&mcu.fault(), "TCD0", "PROGEV without the delay");
 }
 
+/// Section 22.3.4, for the chips whose document has no erratum of it, such as
+/// DS80000887C.
+#[test]
+fn without_the_erratum_an_event_needs_no_delay() {
+    let mut mcu = with(config().without(Erratum::TcdFalseEvents), IDLE, &[]);
+    mcu.put(ASYNCCH0, 5).unwrap();
+    start(&mut mcu, 0);
+    mcu.run_for(50);
+}
+
 /// DS80000886C sections 2.9.3 and 2.9.4.
 #[test]
 fn input_events_that_silicon_gets_wrong_are_findings() {
     for (registers, ctrla, values, text) in [
-        (vec![(EVCTRLB, ASYNCON | RISING), (INPUTCTRLB, 10)], 1 << 3, VALUES, "2.9.3"),
-        (vec![(EVCTRLA, RISING), (INPUTCTRLA, 7)], 0, [0, 7, 13, 19], "2.9.4"),
-        (vec![(EVCTRLA, RISING), (INPUTCTRLA, 7), (CTRLB, DUAL_SLOPE)], 0, [2, 7, 13, 19], "2.9.4"),
+        (
+            vec![(EVCTRLB, ASYNCON | RISING), (INPUTCTRLB, 10)],
+            1 << 3,
+            VALUES,
+            "a counter prescaler",
+        ),
+        (vec![(EVCTRLA, RISING), (INPUTCTRLA, 7)], 0, [0, 7, 13, 19], "input mode 7"),
+        (
+            vec![(EVCTRLA, RISING), (INPUTCTRLA, 7), (CTRLB, DUAL_SLOPE)],
+            0,
+            [2, 7, 13, 19],
+            "input mode 7",
+        ),
     ] {
         let mut mcu = bench(&registers);
         compare(&mut mcu, values);

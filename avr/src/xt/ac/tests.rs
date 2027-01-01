@@ -11,6 +11,7 @@ use microsim_core::sim::net::Drive::{self, HighZ, Unknown};
 use microsim_core::sim::net::Level;
 use microsim_core::units::Voltage;
 
+use crate::xt::errata::Erratum;
 use crate::xt::testing::{Bench, assert_fault, of_u1};
 
 const CTRLA: u32 = 0x680;
@@ -63,7 +64,10 @@ fn set(mcu: &mut Bench, writes: &[(u32, u8)]) {
 /// An idle chip whose AC0 is on with `ctrla` and has started. It has 2 V at P0
 /// and 2.5 V at N0, and its output's pin is an output.
 fn bench(ctrla: u8) -> Bench {
-    let mut mcu = Bench::new(IDLE);
+    started(Bench::new(IDLE), ctrla)
+}
+
+fn started(mut mcu: Bench, ctrla: u8) -> Bench {
     mcu.volts_set(5.0);
     mcu.pin(POSITIVE, volts(2.0));
     mcu.pin(NEGATIVE, volts(2.5));
@@ -233,6 +237,15 @@ fn the_flag_is_only_set_with_its_interrupt_enabled() {
     mcu.put(INTCTRL, CMP).unwrap();
     mcu.run_for(6);
     assert_eq!(mcu.get(STATUS), STATE);
+}
+
+/// DS40002205A section 29.5.4: CMP is "the interrupt flag for AC". DS80000887C
+/// has no erratum of it, so that INTCTRL has no say.
+#[test]
+fn without_the_erratum_the_flag_needs_no_interrupt() {
+    let mut mcu = started(Bench::without(Erratum::AcFlag, IDLE), 0);
+    input(&mut mcu, 3.0);
+    assert_eq!(mcu.get(STATUS), STATE | CMP);
 }
 
 /// Table 8-2: the vectors of AC0 to AC2 are 17 to 19.

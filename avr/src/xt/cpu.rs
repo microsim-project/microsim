@@ -82,6 +82,9 @@ pub struct Config {
     pub ram_start: u16,
     /// The last address of SRAM, where SP is after reset.
     pub ram_end: u16,
+    /// The address of SLPCTRL.CTRLA, if the silicon loses a write of ST or STD
+    /// to it or to an address below 64 right after a store to another.
+    pub lost_writes: Option<u16>,
 }
 
 /// What [`Bus::read`] and [`Bus::write`] come to.
@@ -129,6 +132,9 @@ pub enum Access {
     Sleep,
     /// WDR.
     WatchdogRestart,
+    /// A write that the silicon loses, by [`Config::lost_writes`]. The answer
+    /// does not matter.
+    Lost,
 }
 
 /// What a step of the core came to.
@@ -222,6 +228,8 @@ pub struct Cpu {
     /// There is more to do as the instruction in progress ends than to count
     /// its cycles.
     attention: bool,
+    /// The cycle in which the last store to 0x40 or above ended.
+    stored: u64,
     /// I was set when the instruction in progress began.
     enabled: bool,
     /// Nothing but I keeps an interrupt from being taken now.
@@ -252,6 +260,7 @@ impl Cpu {
             stack_change: 0,
             marks: Marks::default(),
             attention: false,
+            stored: u64::MAX,
             enabled: false,
             ready: true,
             at: 0,
@@ -733,10 +742,22 @@ impl Cpu {
     fn store<B: Bus>(&mut self, bus: &mut B, addr: u16, value: u8, cycles: Cycles) -> Outcome {
         if (self.config.ram_start..=self.config.ram_end).contains(&addr) {
             self.window.stored = true;
+            self.stored = self.cycles + u64::from(cycles);
             return self.memory_write(bus, addr, value, 0, cycles);
         }
         let added = addr < IO_LOW || bus.is_nvm(addr);
         let cycles = cycles + Cycles::from(added);
+        if let Some(sleep_control) = self.config.lost_writes {
+            // STS has the cycle that the work-around adds.
+            let is_sts = self.op & 0xFE0F == 0x9200;
+            let is_exposed = (addr < IO_LOW || addr == sleep_control) && !is_sts;
+            if is_exposed && self.stored == self.cycles {
+                return self.wait(0, Access::Lost, Pending::Done(cycles));
+            }
+            if addr >= IO_LOW {
+                self.stored = self.cycles + u64::from(cycles);
+            }
+        }
         // It writes in its first cycle, or in its last with the one added.
         self.io_write(bus, addr, value, if added { cycles - 1 } else { 0 }, cycles)
     }

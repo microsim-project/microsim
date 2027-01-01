@@ -25,13 +25,14 @@
 //!
 //! # Silicon errata
 //!
-//! Every revision has those of DS80000886C section 2.4. SAMPLEN together with
-//! SAMPDLY or ASDV faults (2.4.1), and so does disabling the ADC during a
-//! conversion that an event started (2.4.2), a write of CTRLB, CTRLC, SAMPCTRL,
-//! MUXPOS, WINLT or WINHT in free-running mode (2.4.6) and clearing FREERUN
-//! during a conversion (2.4.7). CLK_ADC above 1.5 MHz is a finding with DUTYCYC
-//! set (2.4.3) or VDD below 2.7 V (2.4.4). The flags are cleared by a read of
-//! RESH, not of RESL (2.4.5).
+//! Every chip has those of DS80000886C sections 2.4.3, 2.4.4 and 2.4.7. CLK_ADC
+//! above 1.5 MHz is a finding with DUTYCYC set or VDD below 2.7 V, and clearing
+//! FREERUN during a conversion faults.
+//!
+//! [`Errata`] has the others. SAMPLEN together with SAMPDLY or ASDV faults, and
+//! so does disabling the ADC during a conversion that an event started, and a
+//! write of CTRLB, CTRLC, SAMPCTRL, MUXPOS, WINLT or WINHT in free-running
+//! mode. The flags are cleared by a read of RESH, not of RESL.
 //!
 //! # Sleep
 //!
@@ -54,6 +55,7 @@ use microsim_core::sim::net::{Level, NetId, Rails};
 use microsim_core::{Finding, FindingKind, PeripheralFault};
 
 use super::description::ModelledRegister;
+use super::errata::{Errata, Erratum};
 use super::pins::Shared;
 use super::slpctrl::Mode;
 use super::temp::Temp;
@@ -170,6 +172,7 @@ pub struct Interrupts {
 #[derive(Clone, Debug)]
 pub struct Regs {
     base: u32,
+    errata: Errata,
     number: usize,
     interrupts: Interrupts,
     wires: Wires,
@@ -213,9 +216,17 @@ pub struct Regs {
 pub type Adc = Async<Regs>;
 
 /// The ADC with the number `number` at `base`.
-pub fn new(base: u16, number: usize, interrupts: Interrupts, wires: Wires, levels: Levels) -> Adc {
+pub fn new(
+    base: u16,
+    number: usize,
+    interrupts: Interrupts,
+    wires: Wires,
+    levels: Levels,
+    errata: Errata,
+) -> Adc {
     let regs = Regs {
         base: base.into(),
+        errata,
         number,
         interrupts,
         wires,
@@ -362,10 +373,11 @@ impl Regs {
     /// Check the settings of a conversion that begins. How many cycles CLK_ADC
     /// has.
     fn check(&mut self, cx: &mut BusCx) -> Result<u64, PeripheralFault> {
-        if self.sampctrl != 0 && self.ctrld & (ASDV | SAMPDLY) != 0 {
+        let has_delay = self.ctrld & (ASDV | SAMPDLY) != 0;
+        if self.sampctrl != 0 && has_delay && self.errata.has(Erratum::AdcSampleLength) {
             return undefined(
-                "a conversion with SAMPLEN and SAMPDLY or ASDV, whose length is unpredictable \
-                 (DS80000886C section 2.4.1)",
+                "a conversion with SAMPLEN and SAMPDLY or ASDV, whose length an erratum makes \
+                 unpredictable (ADC.SAMPCTRL)",
             );
         }
         let source = Source::Adc(self.number);
@@ -518,25 +530,30 @@ impl Regs {
     }
 
     /// Refuse a write of a register that a conversion in progress depends on.
-    /// In free-running mode an erratum has one of a register `is_named` there
-    /// go wrong.
-    fn still(&self, is_named: bool) -> Result<(), PeripheralFault> {
-        match (self.is_converting, self.is_free_running()) {
-            (false, _) => Ok(()),
-            (true, true) if is_named => undefined(
-                "a write of CTRLB, CTRLC, SAMPCTRL, MUXPOS, WINLT or WINHT of the ADC in \
-                 free-running mode, which is not sure to work (DS80000886C section 2.4.6)",
-            ),
-            (true, _) => undefined("a change of the ADC's settings during a conversion"),
+    fn still(&self) -> Result<(), PeripheralFault> {
+        match self.is_converting {
+            true => undefined("a change of the ADC's settings during a conversion"),
+            false => Ok(()),
         }
     }
 
-    /// Refuse a write of MUXPOS or REFSEL while a conversion may take it or
-    /// not.
-    fn unlocked(&self, cycle: u64) -> Result<(), PeripheralFault> {
-        if self.is_free_running() {
-            return self.still(true);
+    /// Refuse a write of a register that an erratum has go wrong in
+    /// free-running mode.
+    fn free_running_still(&self) -> Result<(), PeripheralFault> {
+        let is_running = self.is_converting && self.is_free_running();
+        if is_running && self.errata.has(Erratum::AdcFreeRunning) {
+            return undefined(
+                "a write of CTRLB, CTRLC, SAMPCTRL, MUXPOS, WINLT or WINHT of the ADC in \
+                 free-running mode, which an erratum has not sure to work",
+            );
         }
+        Ok(())
+    }
+
+    /// Refuse a write of MUXPOS or REFSEL while a conversion may take it or
+    /// not. In free-running mode the conversion after the one in progress is
+    /// the first to take it. Section 30.3.2.4.1.
+    fn unlocked(&self, cycle: u64) -> Result<(), PeripheralFault> {
         if self.is_converting && cycle < self.unlocked {
             return undefined(
                 "a change of MUXPOS or REFSEL within a cycle of CLK_ADC of the start of a \
@@ -549,19 +566,19 @@ impl Regs {
     fn ctrla_write(&mut self, value: u8) -> Result<(), PeripheralFault> {
         let value = value & (RUNSTBY | RESSEL | FREERUN | ENABLE);
         if self.is_converting && value & ENABLE == 0 {
-            if self.is_by_event {
+            if self.is_by_event && self.errata.has(Erratum::AdcPendingEvent) {
                 return undefined(
-                    "disabling the ADC during a conversion that an event started, which stays \
-                     pending (DS80000886C section 2.4.2)",
+                    "disabling the ADC during a conversion that an event started, which an \
+                     erratum has stay pending (ADC.CTRLA.ENABLE)",
                 );
             }
             self.cut();
         } else if self.is_converting && (self.ctrla ^ value) & RESSEL != 0 {
-            return self.still(false);
+            return self.still();
         } else if self.is_converting && self.ctrla & !value & FREERUN != 0 {
             return undefined(
-                "clearing FREERUN during a conversion, after which there may be one more \
-                 (DS80000886C section 2.4.7)",
+                "clearing FREERUN during a conversion, after which an erratum may have one more \
+                 (ADC.CTRLA.FREERUN)",
             );
         }
         self.starts |= !self.is_enabled() && value & ENABLE != 0;
@@ -571,8 +588,9 @@ impl Regs {
 
     fn ctrlc_write(&mut self, value: u8, cycle: u64) -> Result<(), PeripheralFault> {
         let value = value & (SAMPCAP | REFSEL | PRESC);
+        self.free_running_still()?;
         if (self.ctrlc ^ value) & !REFSEL != 0 {
-            self.still(true)?;
+            self.still()?;
         }
         self.unlocked(cycle)?;
         if value & REFSEL == REFSEL {
@@ -625,9 +643,11 @@ impl MemoryMapped for Regs {
             DBGCTRL => self.dbgctrl,
             TEMP => self.temp.0,
             RES..WINLT => {
-                if is_high {
+                // Section 30.5.12 has a read of RES clear them.
+                if is_high == self.errata.has(Erratum::AdcResultHigh) {
                     self.intflags = 0;
-                } else if self.result.is_none() {
+                }
+                if !is_high && self.result.is_none() {
                     let by = "RES of the ADC after a conversion of an unknown voltage";
                     cx.report(Finding::undefined_register(cx.time(), by));
                 }
@@ -654,7 +674,8 @@ impl MemoryMapped for Regs {
         match offset {
             CTRLA => self.ctrla_write(value)?,
             CTRLB => {
-                self.still(true)?;
+                self.free_running_still()?;
+                self.still()?;
                 if value & 0b111 == 0b111 {
                     return undefined("a reserved number of samples (ADC.CTRLB.SAMPNUM)");
                 }
@@ -662,7 +683,7 @@ impl MemoryMapped for Regs {
             }
             CTRLC => self.ctrlc_write(value, cx.cycle)?,
             CTRLD => {
-                self.still(false)?;
+                self.still()?;
                 if value >> INITDLY_SHIFT > 5 {
                     return undefined("a reserved initialisation delay (ADC.CTRLD.INITDLY)");
                 }
@@ -675,10 +696,12 @@ impl MemoryMapped for Regs {
                 self.ctrle = value & 0b111;
             }
             SAMPCTRL => {
-                self.still(true)?;
+                self.free_running_still()?;
+                self.still()?;
                 self.sampctrl = value & 0b1_1111;
             }
             MUXPOS => {
+                self.free_running_still()?;
                 self.unlocked(cx.cycle)?;
                 self.muxpos = value & 0b1_1111;
             }
@@ -690,15 +713,13 @@ impl MemoryMapped for Regs {
             TEMP => self.temp.0 = value,
             RES..WINLT => return undefined("a write of the ADC's result (ADC.RES)"),
             WINLT..CALIB => {
-                if self.is_free_running() {
-                    self.still(true)?;
-                }
+                self.free_running_still()?;
                 if let Some(value) = self.temp.write(value, offset & 1 != 0) {
                     *self.wide(offset) = value;
                 }
             }
             CALIB => {
-                self.still(false)?;
+                self.still()?;
                 self.has_short_duty = value & 1 != 0;
             }
             _ => return Err(PeripheralFault::BadDataAddress { addr }),

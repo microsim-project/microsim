@@ -72,6 +72,7 @@ use super::cpu::{self, Access, Cpu, Protection, Step};
 use super::cpuint::{self, Cpuint, Interrupt, Level};
 use super::crcscan::{self, Crcscan};
 use super::description::{Description, Memories, PeripheralDescription};
+use super::errata::{Errata, Erratum};
 use super::events::EventNets;
 use super::fuses::{self, Selected};
 use super::identity::{Identity, SERIAL_NUMBER};
@@ -94,6 +95,10 @@ const INTERNAL: Electrical = Electrical::PLACEHOLDER;
 
 /// What the core reports itself as, in findings.
 const BY: &str = "the AVRxt core";
+
+/// What [`Erratum::LostWrite`] has met.
+const LOST: &str = "ST or STD to an address below 64 or to SLPCTRL.CTRLA, right after a store to \
+                    another, which is lost,";
 
 /// The serial number of a chip whose test chooses none, the same in every chip.
 ///
@@ -143,6 +148,8 @@ pub struct Config {
     /// What SYSCFG.REVID reads.
     revision: u8,
     serial: [u8; SERIAL_NUMBER],
+    /// The errata that it has, if not those of its revision, for tests.
+    errata: Option<Errata>,
 }
 
 impl Config {
@@ -157,6 +164,7 @@ impl Config {
             skip_start_up: false,
             revision: newest.1,
             serial: SERIAL,
+            errata: None,
         }
     }
 
@@ -179,6 +187,30 @@ impl Config {
         };
         self.revision = *number;
         Ok(self)
+    }
+
+    /// The errata of the chip's silicon revision. Or why they are not known.
+    fn errata(&self) -> Result<Errata, String> {
+        if let Some(errata) = self.errata {
+            return Ok(errata);
+        }
+        let mut revisions = self.device.revisions.iter();
+        let found = revisions.find(|(_, number)| *number == self.revision);
+        Errata::of(&self.device.chip, &found.expect("it is one of them").0)
+    }
+
+    /// Have the chip do as its datasheet says where `erratum` has it not.
+    #[cfg(test)]
+    pub(crate) fn without(mut self, erratum: Erratum) -> Config {
+        self.errata = Some(self.errata().unwrap().without(erratum));
+        self
+    }
+
+    /// Have the chip have `erratum` too.
+    #[cfg(test)]
+    pub(crate) fn with(mut self, erratum: Erratum) -> Config {
+        self.errata = Some(self.errata().unwrap().with(erratum));
+        self
     }
 
     /// Set the chip's serial number to `id`, the bytes SERNUM0 to SERNUM9 of
@@ -313,7 +345,7 @@ impl Values {
         sim: &Sim,
         component: ComponentId,
     ) -> Result<Values, String> {
-        let Config { device, params, revision, .. } = config;
+        let Config { device, params, .. } = config;
         let time = |symbol: &str| device.parameter(symbol)?.time_in(params, sim, component);
         let volts = |symbol: &str| {
             let voltage = device.parameter(symbol)?.voltage_in(params, sim, component)?;
@@ -361,11 +393,7 @@ impl Values {
                 eeprom_erase: time("tPROG(EEER)")?,
             },
             analog: analog::Values::of(device, params, sim, component)?,
-            tcd: tcd::Settings {
-                osc20m,
-                fault: selected.fault_control,
-                has_auto_update: *revision != 0,
-            },
+            tcd: tcd::Settings { osc20m, fault: selected.fault_control, errata: config.errata()? },
         })
     }
 }
@@ -386,6 +414,8 @@ enum Waiting {
     Located(u64, u16, u8),
     /// The peripherals, or CPUINT, hearing something from the core.
     Told,
+    /// The instruction, whose write is lost, with the finding of that.
+    Lost,
     /// For CPUINT to know that the handler of this vector is entered, which the
     /// peripherals get to know after it.
     Entered(u32),
@@ -637,6 +667,11 @@ impl Processor {
                     }
                     None => 0,
                 },
+                Access::Lost => {
+                    self.waiting = Some(Waiting::Lost);
+                    let report = Request::Report(FindingKind::Erratum, LOST);
+                    return Ok(CoreStep::Waiting(at, report));
+                }
                 Access::WriteBit(addr, bit, value) => {
                     self.waiting = Some(Waiting::Instruction);
                     let write = IoAccess::WriteBit(addr.into(), bit, value);
@@ -700,6 +735,8 @@ fn input(sim: &mut Builder, net: NetId, thresholds: &[(f64, Thresholds)]) -> Inp
 /// on them.
 struct Pads<'a> {
     device: &'a Description,
+    /// What the peripherals on them do otherwise than the datasheet says.
+    errata: Errata,
     /// Which port each pad of the device belongs to, of PORTA to PORTC, and
     /// what is on it.
     pads: Vec<(usize, port::Pin)>,
@@ -712,6 +749,7 @@ impl<'a> Pads<'a> {
     /// The pads of `device` on the nets `pins`, driven as `drivers` say.
     fn new(
         device: &'a Description,
+        errata: Errata,
         drivers: &PadDrivers,
         pins: &BTreeMap<String, NetId>,
         sim: &mut Builder,
@@ -727,7 +765,7 @@ impl<'a> Pads<'a> {
         let mut signals: Vec<_> = functions.map(|(name, _)| &name[..]).collect();
         signals.sort_unstable();
         signals.dedup();
-        Pads { device, pads, signals }
+        Pads { device, errata, pads, signals }
     }
 
     /// Where the registers of the port are that is number `number`.
@@ -830,7 +868,7 @@ impl<'a> Pads<'a> {
                 let irqs = [peripheral.interrupt("CNT")?, peripheral.interrupt("PIT")?];
                 let generators = events.generators(rtc::EVENTS);
                 let hz = values.osculp32k.rate.hz;
-                peripherals.push(name, rtc::new(peripheral.base, irqs, hz, generators))
+                peripherals.push(name, rtc::new(peripheral.base, irqs, hz, generators, self.errata))
             }
             "spi" => peripherals.push(name, self.spi(peripheral, events)?),
             "tca" => peripherals.push(name, self.tca(peripheral, events)?),
@@ -872,7 +910,7 @@ impl<'a> Pads<'a> {
             sources: sources.map(|other| other.base).collect(),
             generators: events.generators(["CCL_LUT0", "CCL_LUT1"]),
         };
-        Ok(ccl::new(peripheral.base, wires))
+        Ok(ccl::new(peripheral.base, wires, self.errata))
     }
 
     /// The event system that `peripheral` describes.
@@ -969,7 +1007,8 @@ impl<'a> Pads<'a> {
             waveforms: events.waveform_generators([&format!("{name}.WO")[..]]),
             tca: self.device.peripheral("tca").map(|tca| tca.base),
         };
-        Ok(tcb::new(peripheral.base, number as u32, peripheral.interrupt("INT")?, wires))
+        let irq = peripheral.interrupt("INT")?;
+        Ok(tcb::new(peripheral.base, number as u32, irq, wires, self.errata))
     }
 
     /// The TCD that `peripheral` describes.
@@ -1014,7 +1053,7 @@ impl<'a> Pads<'a> {
             slave: peripheral.interrupt("TWIS")?,
             master: peripheral.interrupt("TWIM")?,
         };
-        Ok(twi::new(peripheral.base, interrupts, wires))
+        Ok(twi::new(peripheral.base, interrupts, wires, self.errata))
     }
 
     /// The USART that `peripheral` describes.
@@ -1038,7 +1077,7 @@ impl<'a> Pads<'a> {
             empty: peripheral.interrupt("DRE")?,
             transmit: peripheral.interrupt("TXC")?,
         };
-        Ok(usart::new(peripheral.base, interrupts, wires, clock_start_up))
+        Ok(usart::new(peripheral.base, interrupts, wires, clock_start_up, self.errata))
     }
 }
 
@@ -1123,10 +1162,13 @@ impl Core for Processor {
         let (clkctrl, bod, wdt) = (id("clkctrl")?, id("bod")?, id("wdt")?);
         let (nvmctrl, crcscan) = (id("nvmctrl")?, id("crcscan")?);
         let sram = device.memories.sram;
+        let errata = config.errata().map_err(refuse)?;
+        let sleep_control = device.peripheral("slpctrl").expect("it has one").base;
         let cpu = Cpu::new(cpu::Config {
             pc_mask: u32::from(device.memories.flash.size) / 2 - 1,
             ram_start: sram.start,
             ram_end: sram.start + (sram.size - 1),
+            lost_writes: errata.has(Erratum::LostWrite).then_some(sleep_control),
         });
         let processor = Processor {
             cpu,
@@ -1249,6 +1291,7 @@ impl Core for Processor {
             Waiting::Eeprom(addr) => {
                 answer.map(|_| mem.peek(addr).expect("it is the EEPROM or the user row"))
             }
+            Waiting::Lost => Ok(0),
             Waiting::Unwritten(addr) => Ok(mem.peek(addr).expect("it is SRAM")),
         };
         let step = self.cpu.resume(mem, answer)?;
@@ -1296,7 +1339,7 @@ fn peripherals(
     config: &Config,
     pins: &BTreeMap<String, NetId>,
 ) -> Result<(Peripherals, AddressMap, Start), String> {
-    let Config { device, fuses, params, skip_start_up, revision, serial } = config;
+    let Config { device, fuses, params, skip_start_up, revision, serial, .. } = config;
     let component = sim.component();
     let selected = Selected::of(device, fuses)?;
     let values = Values::of(config, &selected, sim, component)?;
@@ -1304,7 +1347,7 @@ fn peripherals(
     let (outputs, parameters) = (&device.outputs, &device.parameters);
     let drivers =
         PadDrivers::new(["RP", "RPD"], &pads, outputs, parameters, params, sim, component)?;
-    let bonded = Pads::new(device, &drivers, pins, sim);
+    let bonded = Pads::new(device, config.errata()?, &drivers, pins, sim);
     let events = EventNets::new(sim);
     let analog = Analog::new(&bonded, &drivers, &values.analog, sim);
     let pin_0_off = Time::from_ps(PIN_0_CYCLES * 1_000_000_000_000 / values.osculp32k.rate.hz);

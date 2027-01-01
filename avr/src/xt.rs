@@ -21,6 +21,7 @@ mod crcscan;
 mod dac;
 pub(crate) mod description;
 mod divider;
+mod errata;
 mod events;
 mod evsys;
 mod fuses;

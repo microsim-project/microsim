@@ -10,6 +10,7 @@ use microsim_core::peripheral::Size;
 use microsim_core::sim::net::Drive::{self, High, HighZ, Low, Unknown};
 use microsim_core::units::Voltage;
 
+use crate::xt::errata::Erratum;
 use crate::xt::testing::{Bench, assert_fault};
 
 const CTRLA: u32 = 0x600;
@@ -65,7 +66,14 @@ fn volts(volts: f64) -> Drive {
 /// An idle chip on 5 V whose ADC0 is on with VDD as its reference, and
 /// converts PA1, which is at 2 V.
 fn bench() -> Bench {
-    let mut mcu = Bench::new(IDLE);
+    started(Bench::new(IDLE))
+}
+
+fn without(erratum: Erratum) -> Bench {
+    started(Bench::without(erratum, IDLE))
+}
+
+fn started(mut mcu: Bench) -> Bench {
     mcu.volts_set(5.0);
     mcu.pin("PA1", volts(2.0));
     mcu.run_for(10);
@@ -350,6 +358,17 @@ fn a_read_of_the_high_byte_clears_the_flags() {
     assert_eq!(mcu.get(INTFLAGS), 0);
 }
 
+/// DS40002205A section 30.5.12: the flags are cleared by "reading the Result
+/// (ADCn.RES) register", whose low byte comes first.
+#[test]
+fn without_the_erratum_a_read_of_the_low_byte_clears_the_flags() {
+    let mut mcu = without(Erratum::AdcResultHigh);
+    mcu.put(COMMAND, 1).unwrap();
+    mcu.run_for(CONVERSION);
+    mcu.get(RES);
+    assert_eq!(mcu.get(INTFLAGS), 0);
+}
+
 /// Table 30-2: RESRDY and WCOMP have vectors of their own.
 #[test]
 fn a_result_requests_the_interrupts_of_its_flags() {
@@ -532,20 +551,46 @@ fn a_sample_length_with_a_sample_delay_faults() {
     for ctrld in [1, ASDV] {
         let mut mcu = bench();
         set(&mut mcu, &[(SAMPCTRL, 1), (CTRLD, ctrld), (COMMAND, 1)]);
-        assert_fault(&mcu.fault(), "ADC0", "section 2.4.1");
+        assert_fault(&mcu.fault(), "ADC0", "SAMPLEN and SAMPDLY");
     }
+}
+
+/// DS40002205A section 30.3.2.3: a sample takes "2 + SAMPDLY + SAMPLEN" cycles
+/// of CLK_ADC.
+#[test]
+fn without_the_erratum_the_sample_length_and_delay_add_up() {
+    let mut mcu = without(Erratum::AdcSampleLength);
+    set(&mut mcu, &[(SAMPCTRL, 3), (CTRLD, 2)]);
+    assert_eq!(convert(&mut mcu, 0).0, CONVERSION + 5 * 4);
+}
+
+/// Have an event start a conversion, and disable the ADC during it.
+fn disabled_during_an_event(mcu: &mut Bench) -> Result<(), ComponentFault> {
+    mcu.pin("PA2", Low);
+    mcu.run_for(1);
+    set(mcu, &[(ASYNCCH0, 0x0C), (ASYNCUSER1, 3), (EVCTRL, 1)]);
+    mcu.pin("PA2", High);
+    mcu.run_for(10);
+    assert_eq!(mcu.get(COMMAND), 1);
+    mcu.put(CTRLA, 0)
 }
 
 /// DS80000886C section 2.4.2.
 #[test]
 fn disabling_the_adc_during_a_conversion_by_an_event_faults() {
-    let mut mcu = bench();
-    mcu.pin("PA2", Low);
-    mcu.run_for(1);
-    set(&mut mcu, &[(ASYNCCH0, 0x0C), (ASYNCUSER1, 3), (EVCTRL, 1)]);
-    mcu.pin("PA2", High);
-    mcu.run_for(10);
-    assert_fault(&mcu.put(CTRLA, 0).unwrap_err(), "ADC0", "section 2.4.2");
+    let fault = disabled_during_an_event(&mut bench()).unwrap_err();
+    assert_fault(&fault, "ADC0", "an event started");
+}
+
+/// The event is over with its conversion: DS80000887C section 2.3.1 has
+/// revision C without the erratum.
+#[test]
+fn without_the_erratum_disabling_the_adc_ends_a_conversion_by_an_event() {
+    let mut mcu = without(Erratum::AdcPendingEvent);
+    disabled_during_an_event(&mut mcu).unwrap();
+    mcu.put(CTRLA, ENABLE).unwrap();
+    mcu.run_for(2 * CONVERSION);
+    assert_eq!((mcu.get(INTFLAGS), mcu.get(COMMAND)), (0, 0));
 }
 
 /// DS80000886C sections 2.4.6 and 2.4.7.
@@ -555,9 +600,29 @@ fn changing_the_settings_in_free_running_mode_faults() {
     set(&mut mcu, &[(CTRLA, FREERUN | ENABLE), (COMMAND, 1)]);
     mcu.run_for(20);
     for register in [CTRLB, CTRLC, SAMPCTRL, MUXPOS, WINLT, WINHT] {
-        assert_fault(&mcu.put(register, 0).unwrap_err(), "ADC0", "section 2.4.6");
+        assert_fault(&mcu.put(register, 0).unwrap_err(), "ADC0", "in free-running mode");
     }
-    assert_fault(&mcu.put(CTRLA, ENABLE).unwrap_err(), "ADC0", "section 2.4.7");
+    assert_fault(&mcu.put(CTRLA, ENABLE).unwrap_err(), "ADC0", "clearing FREERUN");
+}
+
+/// DS40002205A section 30.3.2.4.1: "Since the next conversion has already
+/// started automatically, the next result will reflect the previous channel
+/// selection. The subsequent conversions will reflect the new channel
+/// selection." The thresholds have their effect at once.
+#[test]
+fn without_the_erratum_the_conversion_after_the_next_has_another_input() {
+    let mut mcu = without(Erratum::AdcFreeRunning);
+    mcu.pin("PA2", volts(4.0));
+    set(&mut mcu, &[(CTRLA, FREERUN | ENABLE), (COMMAND, 1)]);
+    mcu.run_for(CONVERSION + 4);
+    set(&mut mcu, &[(INTFLAGS, 0xFF), (MUXPOS, 2), (CTRLE, 2)]);
+    put16(&mut mcu, WINHT, 800);
+    for (code, flags) in [(409, RESRDY), (819, WCMP | RESRDY)] {
+        mcu.run_for(13 * 4);
+        assert_eq!((mcu.get(INTFLAGS), get16(&mut mcu, RES)), (flags, code));
+    }
+    let fault = mcu.put(CTRLB, 1).unwrap_err();
+    assert_fault(&fault, "ADC0", "settings during a conversion");
 }
 
 /// The datasheet does not say what else a change does during a conversion.

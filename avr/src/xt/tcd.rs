@@ -45,15 +45,17 @@
 //!
 //! # Silicon errata
 //!
-//! Of DS80000886C, on silicon revisions A and B but for the second. Each is a
-//! finding:
+//! Each is a finding. Those of every chip, by the sections of DS80000886C:
 //!
-//! - 2.9.1: its events can come falsely. One that a channel has is a finding,
-//!   but for PROGEV with a delay of a cycle or more.
-//! - 2.9.2: AUPDATE does not work on revision A.
 //! - 2.9.3: asynchronous events can be missed with CNTPRES.
 //! - 2.9.4: input mode 7 does not work with a CMPASET of 0 or in dual slope
 //!   mode.
+//!
+//! Those of some:
+//!
+//! - [`Erratum::TcdFalseEvents`]: its events can come falsely. One that a
+//!   channel has is a finding, but for PROGEV with a delay of a cycle or more.
+//! - [`Erratum::TcdAutoUpdate`]: AUPDATE does nothing.
 //!
 //! EXTCLK is not modelled and faults. The documents do not say what CMPOVR does
 //! in dual slope mode, nor what blanking does to an asynchronous event.
@@ -73,6 +75,7 @@ use microsim_core::{Finding, PeripheralFault};
 
 use super::clkctrl::Oscillator;
 use super::description::ModelledRegister;
+use super::errata::{Errata, Erratum};
 use super::events::{Generators, HEARD, USED};
 use super::pins::{Drives, Output, Shared};
 use super::temp::Temp;
@@ -215,8 +218,7 @@ pub struct Settings {
     pub osc20m: Oscillator,
     /// The fuse TCD0CFG.
     pub fault: u8,
-    /// AUPDATE works, as it does on silicon revision B.
-    pub has_auto_update: bool,
+    pub errata: Errata,
 }
 
 /// What is on its way to the counter.
@@ -673,8 +675,9 @@ impl Regs {
         }
         let is_delayed = delay.delay == Delay::Event && delay.delay_ticks != 0;
         let is_false = used & !PROGEV != 0 || !is_delayed;
+        let is_false = is_false && self.settings.errata.has(Erratum::TcdFalseEvents);
         if is_false && !std::mem::replace(&mut self.is_reported, true) {
-            let by = "the TCD's 2.9.1, an event of it without a delay, which can come falsely";
+            let by = "an event of the TCD without a delay, which can come falsely,";
             cx.report(Finding::erratum(cx.moment(), by));
         }
     }
@@ -744,10 +747,10 @@ impl Regs {
             }
             let mut report = |by| cx.report(Finding::erratum(cx.time(), by));
             if setup.is_asynchronous && self.evctrl[input] & TRIGEI != 0 && config.division != 1 {
-                report("the TCD's 2.9.3, asynchronous events with a counter prescaler");
+                report("asynchronous events for the TCD with a counter prescaler");
             }
             if setup.action == Action::WaitSoftware && (is_dual || self.compares[ASET] == 0) {
-                report("the TCD's 2.9.4, input mode 7 with a CMPASET of 0 or in dual slope mode");
+                report("input mode 7 of the TCD with a CMPASET of 0 or in dual slope mode");
             }
         }
         self.check_values()
@@ -901,11 +904,11 @@ impl Regs {
         if self.ctrlc & AUPDATE == 0 || at != BCLR && !(is_fifty && at == ACLR) {
             return;
         }
-        if self.settings.has_auto_update {
-            self.command(SYNCEOC, cx);
-        } else {
-            let by = "the TCD's 2.9.2, AUPDATE, which does not work on silicon revision A";
+        if self.settings.errata.has(Erratum::TcdAutoUpdate) {
+            let by = "AUPDATE of the TCD, which does not work,";
             cx.report(Finding::erratum(cx.time(), by));
+        } else {
+            self.command(SYNCEOC, cx);
         }
     }
 

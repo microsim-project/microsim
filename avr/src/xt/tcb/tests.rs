@@ -7,6 +7,7 @@ use microsim_core::ComponentFault;
 use microsim_core::sim::Time;
 use microsim_core::sim::net::Drive::{High, Low};
 
+use crate::xt::errata::Erratum;
 use crate::xt::testing::{Bench, assert_fault};
 
 const CTRLA: u32 = 0xA40;
@@ -71,7 +72,10 @@ fn get16(mcu: &mut Bench, addr: u32) -> u16 {
 /// An idle chip whose TCB0 is set up but not on, and gets the level of PA1,
 /// which is low. PA5 is an output.
 fn bench(ctrlb: u8, compare: u16, evctrl: u8) -> Bench {
-    let mut mcu = Bench::new(IDLE);
+    set_up(Bench::new(IDLE), ctrlb, compare, evctrl)
+}
+
+fn set_up(mut mcu: Bench, ctrlb: u8, compare: u16, evctrl: u8) -> Bench {
     mcu.pin(EVENT, Low);
     mcu.run_for(10);
     mcu.put(PORTA_DIR, 1 << 5).unwrap();
@@ -195,6 +199,33 @@ fn a_read_of_the_high_byte_of_a_capture_clears_its_flag() {
     assert_eq!(mcu.get(INTFLAGS), 1);
     mcu.get(CCMP + 1);
     assert_eq!(mcu.get(INTFLAGS), 0);
+}
+
+/// DS40002205A section 21.3.3.1.3: the flag is cleared "after the low byte of
+/// the Compare/Capture (TCBn.CCMP) register has been read".
+#[test]
+fn without_the_erratum_a_read_of_the_low_byte_clears_the_flag() {
+    let mcu = Bench::without(Erratum::TcbCaptureHigh, IDLE);
+    let mut mcu = set_up(mcu, CAPTURE, 0, CAPTEI);
+    let start = start(&mut mcu, 0);
+    events(&mut mcu, start, &[20]);
+    mcu.run_to(start + 30);
+    assert_eq!(mcu.get(INTFLAGS), 1);
+    mcu.get(CCMP);
+    assert_eq!(mcu.get(INTFLAGS), 0);
+}
+
+/// Section 21.3.3.1.6 with CLKDIV2: pulses of 40 cycles, 100 apart, are 20 of
+/// 50 counts.
+#[test]
+fn without_the_erratum_frqpw_measures_with_a_prescaled_clock() {
+    let mcu = Bench::without(Erratum::TcbPrescaledClock, IDLE);
+    let mut mcu = set_up(mcu, FRQPW, 0, CAPTEI);
+    let start = start(&mut mcu, CLKDIV2);
+    events(&mut mcu, start, &[20, 60, 120]);
+    mcu.run_to(start + 200);
+    assert_eq!(mcu.get(INTFLAGS), 1);
+    assert_eq!([get16(&mut mcu, CCMP), get16(&mut mcu, CNT)], [20, 50]);
 }
 
 /// Section 21.3.3.1.4: each rising edge captures the counter and restarts it.
@@ -473,7 +504,7 @@ fn an_event_shorter_than_the_selected_clock_faults() {
         let from = start(&mut mcu, CLKDIV2);
         events(&mut mcu, from, &[20, 22, 40, 41]);
         mcu.run_to(from + 38);
-        assert_fault(&mcu.fault(), "TCB0", "2.8.1");
+        assert_fault(&mcu.fault(), "TCB0", "shorter than the clock");
     }
 }
 
@@ -482,7 +513,7 @@ fn what_no_document_settles_faults() {
     let refused =
         |ctrlb, evctrl, ctrla| bench(ctrlb, 5, evctrl).put(CTRLA, ctrla | ENABLE).unwrap_err();
     assert_fault(&refused(PERIODIC, 0, 3 << 1), "TCB0", "reserved clock");
-    assert_fault(&refused(FRQPW, 0, CLKDIV2), "TCB0", "2.8.3");
+    assert_fault(&refused(FRQPW, 0, CLKDIV2), "TCB0", "FRQPW");
     assert_fault(&refused(SINGLE, 0, SYNCUPD), "TCB0", "SYNCUPD");
     assert_fault(&refused(PERIODIC, 0, SYNCUPD | CLKDIV2), "TCB0", "SYNCUPD");
     assert_fault(&refused(SINGLE | ASYNC, CAPTEI | FILTER, 0), "TCB0", "noise canceller");

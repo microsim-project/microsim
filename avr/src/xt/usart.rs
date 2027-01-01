@@ -37,13 +37,20 @@
 //!
 //! # Errata
 //!
-//! Of DS80000886C, on silicon revisions A and B:
+//! Those of every chip, by the sections of DS80000886C:
+//!
 //! - 2.11.1: a transmitter that is disabled with the receiver off keeps TXD
 //!   until a register of the USART is written.
-//! - 2.11.3: a read of RXDATAL that takes a frame with FERR while RXD is still
-//!   low starts a frame.
 //! - 2.11.4: in open-drain mode TXD is driven high all the same if DIR has it
 //!   as an output.
+//!
+//! Those of some:
+//!
+//! - [`Erratum::UsartFalseStart`]: a read of RXDATAL that takes a frame with
+//!   FERR while RXD is still low starts a frame.
+//! - [`Erratum::UsartStartOfFrame`]: a read that clears RXCIF while the next
+//!   frame comes in, with SFDEN set, has that frame start again at the next
+//!   falling edge. That faults.
 //!
 //! # Not modelled
 //!
@@ -70,6 +77,7 @@ use microsim_core::sim::{Time, first, join};
 use microsim_core::{Finding, PeripheralFault};
 
 use super::description::ModelledRegister;
+use super::errata::{Errata, Erratum};
 use super::pins::{Drives, Input, Output, Pin, Shared};
 use super::slpctrl::Mode;
 use super::temp::Temp;
@@ -245,6 +253,7 @@ const SENT: usize = 3;
 #[derive(Clone, Debug)]
 pub struct Regs {
     base: u32,
+    errata: Errata,
     interrupts: Interrupts,
     wires: Wires,
     /// How long the main clock may take to start from standby mode.
@@ -293,9 +302,16 @@ pub type Usart = Async<Regs>;
 
 /// The USART at `base`, on a chip whose main clock may take `clock_start_up` to
 /// start from standby mode.
-pub fn new(base: u16, interrupts: Interrupts, wires: Wires, clock_start_up: Time) -> Usart {
+pub fn new(
+    base: u16,
+    interrupts: Interrupts,
+    wires: Wires,
+    clock_start_up: Time,
+    errata: Errata,
+) -> Usart {
     let regs = Regs {
         base: base.into(),
+        errata,
         interrupts,
         wires,
         clock_start_up,
@@ -742,9 +758,21 @@ impl Regs {
         self.overflow = false;
         let taken = self.received.pop_front();
         self.received.extend(self.shifted.take());
-        // DS80000886C section 2.11.3.
         let is_asynchronous = matches!(self.setup, Setup::Asynchronous(_));
+        let has = |erratum| self.errata.has(erratum);
+        if has(Erratum::UsartStartOfFrame)
+            && self.is_on(SFDEN)
+            && self.receiving
+            && taken.is_some()
+            && self.received.is_empty()
+        {
+            return Err(PeripheralFault::Undefined {
+                what: "a read of USART.RXDATA with SFDEN set while a frame comes in, which an \
+                       erratum has start again",
+            });
+        }
         if taken.is_some_and(|frame| frame.frame_error)
+            && has(Erratum::UsartFalseStart)
             && is_asynchronous
             && !self.receiving
             && self.rxd(cx)?.now(cx.nets) == Ok(false)

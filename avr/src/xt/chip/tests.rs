@@ -10,7 +10,7 @@ use microsim_loader::{LoadError, Segment};
 
 use super::*;
 use crate::attiny1614;
-use crate::xt::testing::{Bench, assert_fault, config, of_u1};
+use crate::xt::testing::{Bench, MAX_CYCLES, assert_fault, config, of_u1};
 
 const IDLE: &[u8] = avr_asm!(mcu = "attiny1614", "rjmp .-2");
 
@@ -161,6 +161,48 @@ fn an_elf_file_whose_fuses_differ_from_the_chips_is_refused() {
             mcu.load(&[segment(addr, &vec![0; len])]),
             Err(LoadError::OutOfRange { addr, len })
         );
+    }
+}
+
+/// DS80000887C section 2.2.2: "An ST/STD/STS instruction to address ≥ 64
+/// followed by an ST/STD instruction to address < 64 or SLPCTRL.CTRLA register
+/// will cause loss of the last write". A NOP or OUT is the way around it.
+#[test]
+fn a_store_to_a_low_address_right_after_another_is_lost() {
+    // Each stores to SRAM at Z and then r16 to GPIOR0 or SLPCTRL.CTRLA.
+    let second = |elf: &[u8], addr, erratum| {
+        let config = if erratum { config().with(Erratum::LostWrite) } else { config() };
+        let mut mcu = Bench::with(config, elf);
+        let first = mcu.run(MAX_CYCLES);
+        mcu.sim.allow(FindingKind::Erratum);
+        mcu.halt();
+        (first.is_ok(), mcu.get(addr))
+    };
+    let st = avr_asm!(
+        mcu = "attiny1614",
+        "ldi r16, 5\n ldi r30, 0\n ldi r31, 0x39\n ldi r28, 0x1C\n ldi r29, 0
+        st Z, r16\n st Y, r16\n rjmp .-2"
+    );
+    let std = avr_asm!(
+        mcu = "attiny1614",
+        "ldi r16, 5\n ldi r28, 0x1C\n ldi r29, 0
+        sts 0x3900, r16\n std Y+0x34, r16\n rjmp .-2"
+    );
+    for (elf, addr) in [(st, 0x1C), (std, 0x50)] {
+        assert_eq!(second(elf, addr, false), (true, 5));
+        assert_eq!(second(elf, addr, true), (false, 0));
+    }
+    let nop = avr_asm!(
+        mcu = "attiny1614",
+        "ldi r16, 5\n ldi r30, 0\n ldi r31, 0x39\n ldi r28, 0x1C\n ldi r29, 0
+        st Z, r16\n nop\n st Y, r16\n rjmp .-2"
+    );
+    let out =
+        avr_asm!(mcu = "attiny1614", "ldi r16, 5\n sts 0x3900, r16\n out 0x1C, r16\n rjmp .-2");
+    let sts =
+        avr_asm!(mcu = "attiny1614", "ldi r16, 5\n sts 0x3900, r16\n sts 0x1C, r16\n rjmp .-2");
+    for elf in [nop, out, sts] {
+        assert_eq!(second(elf, 0x1C, true), (true, 5));
     }
 }
 
@@ -629,7 +671,7 @@ fn a_chip_whose_fuses_cannot_run_is_not_built() {
         ("SLEEP", 2, "sampled"),
         ("SLEEP", 1, "in sleep alone"),
         // DS80000886C section 2.2.1.
-        ("OSCLOCK", 1, "2.2.1"),
+        ("OSCLOCK", 1, "uncalibrated"),
     ] {
         let Err(error) = Standalone::new(config().fuse(fuse, value)) else { panic!("{fuse}") };
         let BuildError::Config { why: found, .. } = &error else { panic!("{error}") };

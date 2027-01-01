@@ -23,20 +23,23 @@
 //!
 //! # Silicon errata
 //!
-//! Every revision has those of DS80000886C section 2.10. TIMEOUT and QCEN of
-//! MCTRLA read as 0 whatever is written (2.10.1, 2.10.4). A write of MADDR
-//! within two cycles of the one that enables the master faults (2.10.2). A
-//! master in smart mode gives a clock pulse more after it has sent a NACK
-//! (2.10.3), with SDA let go, which the errata do not say.
+//! - [`Erratum::TwiTimeOut`] and [`Erratum::TwiQuickCommand`]: TIMEOUT and QCEN
+//!   of MCTRLA read as 0 whatever is written.
+//! - [`Erratum::TwiStart`]: a write of MADDR within two cycles of the one that
+//!   enables the master faults.
+//! - [`Erratum::TwiExtraPulse`]: a master in smart mode gives a clock pulse
+//!   more after it has sent a NACK, with SDA let go, which the errata do not
+//!   say.
 //!
 //! # Not modelled
 //!
-//! These fault: the command REPSTART, as no document says which address
-//! follows, clearing RIF, WIF, DIF or APIF by writing a one while SCL is held
-//! for them, a collision of the slave, the general call address with the read
-//! bit, a START on a bus that is idle and low, sleep modes that stop the clock
-//! while the master is at work, and settings that are to be made before the TWI
-//! is enabled. The filter of the inputs is not modelled.
+//! These fault: TIMEOUT, as no document says what an inactive bus is and how
+//! the time depends on the baud rate, the command REPSTART, as none says which
+//! address follows, clearing RIF, WIF, DIF or APIF by writing a one while SCL
+//! is held for them, a collision of the slave, the general call address with
+//! the read bit, a START on a bus that is idle and low, sleep modes that stop
+//! the clock while the master is at work, and settings that are to be made
+//! before the TWI is enabled. The filter of the inputs is not modelled.
 
 mod master;
 mod slave;
@@ -48,6 +51,7 @@ use microsim_core::sim::{Time, first, join};
 use microsim_core::{Finding, PeripheralFault};
 
 use super::description::ModelledRegister;
+use super::errata::{Errata, Erratum};
 use super::pins::{Drives, Input, Output, Shared};
 
 const CTRLA: u32 = 0x00;
@@ -138,6 +142,7 @@ enum BusState {
 #[derive(Clone, Debug)]
 pub struct Regs {
     base: u32,
+    errata: Errata,
     interrupts: Interrupts,
     wires: Wires,
     ctrla: u8,
@@ -158,9 +163,10 @@ pub struct Regs {
 pub type Twi = Async<Regs>;
 
 /// The TWI at `base`.
-pub fn new(base: u16, interrupts: Interrupts, wires: Wires) -> Twi {
+pub fn new(base: u16, interrupts: Interrupts, wires: Wires, errata: Errata) -> Twi {
     let regs = Regs {
         base: base.into(),
+        errata,
         interrupts,
         wires,
         ctrla: 0,

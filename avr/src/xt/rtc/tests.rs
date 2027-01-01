@@ -5,6 +5,8 @@ use microsim_asm::avr_asm;
 use microsim_core::peripheral::Size;
 use microsim_core::sim::Time;
 
+use crate::xt::chip::Config;
+use crate::xt::errata::Erratum;
 use crate::xt::testing::{Bench, assert_fault, config, of_u1};
 
 const CTRLA: u32 = 0x140;
@@ -25,8 +27,12 @@ const COMPARE: u8 = 2;
 
 /// A chip that never idles, half an edge after power-on.
 fn chip() -> Bench {
+    of(config())
+}
+
+fn of(config: Config) -> Bench {
     let program = avr_asm!(mcu = "attiny1614", "loop: sts 0x3800, r0\n rjmp loop");
-    let mut mcu = Bench::with(config(), program);
+    let mut mcu = Bench::with(config, program);
     run_to(&mut mcu, 0.5);
     mcu
 }
@@ -181,6 +187,22 @@ fn a_write_of_ctrla_resets_the_prescaler() {
     assert_eq!(mcu.get(PITINTFLAGS), 1);
 }
 
+/// DS80000887C section 2.6.1: "The next count occurs ½ prescaler period after
+/// the reset, resulting in a period length of 0.5 to 1.5 times the expected
+/// period". DS80000886C section 2.6.1 has "a longer period" alone.
+#[test]
+fn a_count_can_come_half_a_period_after_a_write_of_ctrla() {
+    for (mut mcu, first) in [(chip(), 18.0), (of(config().with(Erratum::RtcHalfPeriod)), 10.0)] {
+        mcu.put(CTRLA, 4 << 3 | 1).unwrap();
+        for (count, edge) in [(0, first), (1, first + 16.0)] {
+            run_to(&mut mcu, edge - 0.1);
+            assert_eq!(get16(&mut mcu, CNT), count);
+            run_to(&mut mcu, edge + 0.1);
+            assert_eq!(get16(&mut mcu, CNT), count + 1);
+        }
+    }
+}
+
 /// DS80000886C section 2.6.2.
 #[test]
 fn disabling_one_of_the_two_stops_the_other() {
@@ -192,7 +214,7 @@ fn disabling_one_of_the_two_stops_the_other() {
     run_to(&mut mcu, 20.5);
     // It counted to edge 12.
     assert_eq!(get16(&mut mcu, CNT), 10);
-    assert_fault(&mcu.put(PITCTRLA, 1).unwrap_err(), "RTC", "2.6.2");
+    assert_fault(&mcu.put(PITCTRLA, 1).unwrap_err(), "RTC", "has stopped the other");
     mcu.put(CTRLA, 1).unwrap();
     run_to(&mut mcu, 25.1);
     assert_eq!(get16(&mut mcu, CNT), 13);
@@ -206,6 +228,32 @@ fn disabling_one_of_the_two_stops_the_other() {
     mcu.put(PITINTFLAGS, 1).unwrap();
     run_to(&mut mcu, 100.5);
     assert_eq!(mcu.get(PITINTFLAGS), 0);
+}
+
+/// DS40002205A section 23.5.2.2: the prescaler is the PIT's too and "is OFF
+/// when both functions are OFF". DS80000887C section 2.6 has revision C without
+/// the errata.
+#[test]
+fn without_the_errata_the_counter_and_the_pit_leave_each_other_alone() {
+    let mut mcu = of(config().without(Erratum::RtcPrescaler).without(Erratum::RtcStopsPit));
+    // The flag comes every 16 edges, first at 10.
+    mcu.put(PITCTRLA, 3 << 3 | 1).unwrap();
+    run_to(&mut mcu, 7.5);
+    mcu.put(CTRLA, 1).unwrap();
+    run_to(&mut mcu, 9.9);
+    assert_eq!(mcu.get(PITINTFLAGS), 0);
+    run_to(&mut mcu, 10.1);
+    assert_eq!(mcu.get(PITINTFLAGS), 1);
+    // The counter counts from edge 9 on.
+    mcu.put(PITCTRLA, 0).unwrap();
+    run_to(&mut mcu, 20.5);
+    assert_eq!(get16(&mut mcu, CNT), 11);
+    mcu.put(PITCTRLA, 3 << 3 | 1).unwrap();
+    mcu.put(CTRLA, 0).unwrap();
+    run_to(&mut mcu, 25.9);
+    mcu.put(PITINTFLAGS, 1).unwrap();
+    run_to(&mut mcu, 42.1);
+    assert_eq!((mcu.get(PITINTFLAGS), get16(&mut mcu, CNT)), (1, 13));
 }
 
 /// Section 23.8 and table 11-1: the PIT wakes the chip from power-down mode, in

@@ -9,10 +9,12 @@
 use microsim_asm::avr_asm;
 use microsim_core::ComponentFault;
 use microsim_core::finding::FindingKind;
+use microsim_core::peripheral::Size;
 use microsim_core::sim::net::Drive::{self, High, HighZ, Low};
 use microsim_core::sim::net::Level;
 
-use crate::xt::testing::{Bench, assert_fault};
+use crate::xt::errata::Erratum;
+use crate::xt::testing::{Bench, assert_fault, config, of_u1};
 
 const RXDATAL: u32 = 0x800;
 const RXDATAH: u32 = 0x801;
@@ -61,7 +63,10 @@ fn write(mcu: &mut Bench, writes: &[(u32, u8)]) {
 /// An idle chip with a USART at a baud rate setting of `baud` that CTRLB and
 /// CTRLC say to have `ctrlb` and `ctrlc`, all of its outputs on, and RXD high.
 fn bench(baud: u16, ctrlb: u8, ctrlc: u8) -> Bench {
-    let mut mcu = Bench::new(IDLE);
+    set_up(Bench::new(IDLE), baud, ctrlb, ctrlc)
+}
+
+fn set_up(mut mcu: Bench, baud: u16, ctrlb: u8, ctrlc: u8) -> Bench {
     mcu.run_for(10);
     mcu.pin(RXD, High);
     mcu.run_for(10);
@@ -371,8 +376,11 @@ fn disabling_the_receiver_flushes_it() {
 /// RxD line goes high".
 #[test]
 fn reading_a_frame_with_an_error_from_a_low_line_starts_another() {
-    for (rises, frames) in [(300, 2), (170, 1)] {
-        let mut mcu = bench(64, RXEN, 0x03);
+    let without = || Bench::without(Erratum::UsartFalseStart, IDLE);
+    for (mcu, rises, frames) in
+        [(Bench::new(IDLE), 300, 2), (Bench::new(IDLE), 170, 1), (without(), 300, 1)]
+    {
+        let mut mcu = set_up(mcu, 64, RXEN, 0x03);
         let start = mcu.cycles() + 5;
         mcu.pin_at(RXD, Low, start);
         mcu.pin_at(RXD, High, start + rises);
@@ -713,6 +721,34 @@ fn a_frame_in_standby_mode_is_lost_without_its_detection() {
     send(&mut mcu, RXD, start + 5, 16, frame(1), 10);
     mcu.run_for(300);
     assert_eq!(mcu.get(STATUS), 0x20);
+}
+
+/// DS80000887C section 2.10.5: with SFDEN, "if the Receive Data (RXDATA)
+/// registers are read while receiving new data", the next falling edge starts
+/// the frame again.
+#[test]
+fn a_read_during_a_frame_with_sfden_faults_by_an_erratum() {
+    let erratum = || Bench::with(config().with(Erratum::UsartStartOfFrame), IDLE);
+    for (mcu, ctrlb, faults) in [
+        (erratum(), RXEN | SFDEN, true),
+        (erratum(), RXEN, false),
+        (Bench::new(IDLE), RXEN | SFDEN, false),
+    ] {
+        let mut mcu = set_up(mcu, 64, ctrlb, 0x03);
+        let start = mcu.cycles() + 5;
+        send(&mut mcu, RXD, start, 16, frame(0x35), 10);
+        send(&mut mcu, RXD, start + 160, 16, frame(0x53), 10);
+        mcu.run_to(start + 200);
+        mcu.get(RXDATAH);
+        let read = mcu.read(RXDATAL, Size::Byte).map_err(of_u1);
+        if faults {
+            assert_fault(&read.unwrap_err(), "USART0", "SFDEN set while a frame comes in");
+            continue;
+        }
+        assert_eq!(read, Ok(0x35));
+        mcu.run_for(200);
+        assert_eq!((mcu.get(RXDATAH), mcu.get(RXDATAL)), (0x80, 0x53));
+    }
 }
 
 /// Table 36-20: the oscillator takes 12 us to start, typically 8 and more, so a

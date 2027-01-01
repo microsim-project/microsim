@@ -6,6 +6,7 @@ use microsim_core::peripheral::Size;
 use microsim_core::sim::net::Drive::{HighZ, Low};
 use microsim_core::sim::net::Level;
 
+use crate::xt::errata::Erratum;
 use crate::xt::testing::{Bench, assert_fault, of_u1};
 
 mod master;
@@ -48,7 +49,10 @@ const IDLE: &[u8] = avr_asm!(mcu = "attiny1614", "rjmp .-2");
 
 /// A chip with the program `elf` and the pull-ups of its port on the bus.
 fn chip(elf: &[u8]) -> Bench {
-    let mut mcu = Bench::new(elf);
+    set_up(Bench::new(elf))
+}
+
+fn set_up(mut mcu: Bench) -> Bench {
     mcu.pin(SCL, HighZ);
     mcu.pin(SDA, HighZ);
     mcu.put(PB0CTRL, PULLUPEN).unwrap();

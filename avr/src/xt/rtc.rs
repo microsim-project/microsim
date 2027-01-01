@@ -21,10 +21,12 @@
 //!
 //! # Errata
 //!
-//! DS80000886C section 2.6, on every revision: a write of CTRLA resets the
-//! prescaler, and clearing RTCEN stops the PIT, and clearing PITEN the counter.
-//! What starts the stopped one again is not said. A write that enables it does
-//! in the model, and one that enables the other faults.
+//! With [`Erratum::RtcPrescaler`] a write of CTRLA resets the prescaler. The
+//! counter counts a period of it after that, or half a one with
+//! [`Erratum::RtcHalfPeriod`]. With
+//! [`Erratum::RtcStopsPit`] clearing RTCEN stops the PIT, and clearing PITEN
+//! the counter. What starts the stopped one again is not said. A write that
+//! enables it does in the model, and one that enables the other faults.
 //!
 //! # Not modelled
 //!
@@ -50,6 +52,7 @@ use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Signal, Size};
 use microsim_core::sim::first;
 
 use super::description::ModelledRegister;
+use super::errata::{Errata, Erratum};
 use super::events::Generators;
 use super::slpctrl::Mode;
 use super::temp::Temp;
@@ -160,6 +163,7 @@ enum State {
 #[derive(Clone, Debug)]
 pub struct Regs {
     base: u32,
+    errata: Errata,
     irqs: [u32; 2],
     clk_rtc: Ulp,
     hz: u64,
@@ -197,10 +201,11 @@ pub type Rtc = Async<Regs>;
 /// The RTC at `base` of a chip whose OSCULP32K runs at `hz`, requesting the
 /// interrupts CNT and PIT of `irqs`, and generating the events of `generators`:
 /// OVF, CMP, and PIT_DIV8192 to PIT_DIV64.
-pub fn new(base: u16, irqs: [u32; 2], hz: u64, generators: Generators) -> Rtc {
+pub fn new(base: u16, irqs: [u32; 2], hz: u64, generators: Generators, errata: Errata) -> Rtc {
     let start = [0, 0, 0xFFFF, 0, 0];
     let regs = Regs {
         base: base.into(),
+        errata,
         irqs,
         clk_rtc: Ulp::new(hz, 1),
         hz,
@@ -257,6 +262,12 @@ impl Regs {
         1 << ((self.active(Synced::Ctrla) as u8 & PRESCALER) >> PRESCALER_SHIFT)
     }
 
+    /// What the prescaler is ahead by for the counter: that counts as it gets
+    /// to a multiple of the division.
+    fn ahead(&self) -> u64 {
+        if self.errata.has(Erratum::RtcHalfPeriod) { self.division() / 2 } else { 0 }
+    }
+
     /// The PIT's period in edges, unless it is off.
     fn period(&self) -> Option<u64> {
         let period = (self.active(Synced::Pitctrla) as u8 & PERIOD) >> PERIOD_SHIFT;
@@ -276,7 +287,7 @@ impl Regs {
     fn next_edge(&self) -> Option<u64> {
         let counted = self.counter_runs().then(|| {
             let division = self.division();
-            self.edge + self.counts() * division - self.prescaler % division
+            self.edge + self.counts() * division - (self.prescaler + self.ahead()) % division
         });
         let interrupt = self.period().map(|period| {
             // The bit goes to 1 half a period after each multiple of it.
@@ -350,7 +361,8 @@ impl Regs {
             self.pi.get_or_insert(cycle);
         }
         if self.counter_runs() {
-            let counts = self.prescaler / self.division() - before / self.division();
+            let periods = |prescaler| (prescaler + self.ahead()) / self.division();
+            let counts = periods(self.prescaler) - periods(before);
             let count = u64::from(self.active(Synced::Cnt));
             if counts > 0 {
                 let last = (count + counts - 1) as u16;
@@ -380,26 +392,29 @@ impl Regs {
     /// A write of `register` has its effect.
     fn synchronised(&mut self, register: Synced) {
         let switched = |bit: u8, value: u16| value as u8 & bit != 0;
+        // "The prescaler is OFF when both functions are OFF": section 23.5.2.2.
+        let is_off = self.pit == State::Off && self.counter == State::Off;
         match register {
             Synced::Ctrla => {
-                // DS80000886C sections 2.6.1 and 2.6.2.
-                self.prescaler = 0;
+                if is_off || self.errata.has(Erratum::RtcPrescaler) {
+                    self.prescaler = 0;
+                }
                 if switched(RTCEN, self.active(register)) {
                     self.counter = State::On;
                 } else {
                     self.counter = State::Off;
-                    self.pit = stopped(self.pit);
+                    self.pit = self.stopped(self.pit);
                 }
             }
             Synced::Pitctrla => {
                 if switched(PITEN, self.active(register)) {
-                    if self.pit == State::Off && self.counter == State::Off {
+                    if is_off {
                         self.prescaler = 0;
                     }
                     self.pit = State::On;
                 } else {
                     self.pit = State::Off;
-                    self.counter = stopped(self.counter);
+                    self.counter = self.stopped(self.counter);
                 }
             }
             Synced::Cnt | Synced::Per | Synced::Cmp => {}
@@ -467,22 +482,26 @@ impl Regs {
         Ok(self.active(Synced::Cnt))
     }
 
-    /// Refuse to enable one of the two while erratum 2.6.2 has the other,
+    /// What disabling the other of the two leaves one that was `state`.
+    fn stopped(&self, state: State) -> State {
+        if state == State::Off || !self.errata.has(Erratum::RtcStopsPit) {
+            state
+        } else {
+            State::Stopped
+        }
+    }
+
+    /// Refuse to enable one of the two while the erratum has the other,
     /// `other`, stopped.
     fn enable(other: State) -> Result<(), PeripheralFault> {
         if other == State::Stopped {
             return Err(PeripheralFault::Unmodelled {
                 what: "enabling the RTC or the PIT after disabling it has stopped the other one \
-                       (DS80000886C section 2.6.2)",
+                       by an erratum (RTC.CTRLA or PITCTRLA)",
             });
         }
         Ok(())
     }
-}
-
-/// What disabling the other of the two leaves one that was `state`.
-fn stopped(state: State) -> State {
-    if state == State::Off { State::Off } else { State::Stopped }
 }
 
 /// The byte of flags that `flags` are.

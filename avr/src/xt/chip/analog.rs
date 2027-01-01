@@ -163,7 +163,8 @@ impl<'a> Analog<'a> {
             waveforms: events.waveform_generators([&format!("{name}.OUT")[..]]),
         };
         let irq = peripheral.interrupt("AC")?;
-        Ok(ac::new(peripheral.base, irq, number, wires, self.values.dac, self.values.ac))
+        let errata = self.pads.errata;
+        Ok(ac::new(peripheral.base, irq, number, wires, self.values.dac, self.values.ac, errata))
     }
 
     /// The ADC that `peripheral` describes.
@@ -187,7 +188,8 @@ impl<'a> Analog<'a> {
             window: peripheral.interrupt("WCOMP")?,
         };
         let number = number(peripheral)?;
-        Ok(adc::new(peripheral.base, number, interrupts, wires, self.values.adc))
+        let errata = self.pads.errata;
+        Ok(adc::new(peripheral.base, number, interrupts, wires, self.values.adc, errata))
     }
 }
 
