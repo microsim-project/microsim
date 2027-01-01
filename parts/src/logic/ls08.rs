@@ -11,6 +11,7 @@
 //! open tend to read high, but the datasheet gives them no level.
 
 use microsim_core::param::{Row, Table};
+use microsim_core::part::Document;
 use microsim_core::pin::{In, Out};
 use microsim_core::sim::{Builder, Time};
 use microsim_core::units::Voltage;
@@ -81,6 +82,16 @@ pub static SN74LS08: Description = Description {
     supply: Some(LS),
     outputs: &[&LS_STANDARD],
     contents: None,
+    documents: &[Document::new(
+        "SDLS033",
+        "1988-03",
+        "SN5408, SN54LS08, SN54S08, SN7408, SN74LS08, SN74S08 quadruple 2-input positive-AND gates, datasheet",
+        "https://www.ti.com/lit/ds/symlink/sn74ls08.pdf",
+    )],
+    symbols: &[
+        ("tPLH", "Delay from A or B to Y rising"),
+        ("tPHL", "Delay from A or B to Y falling"),
+    ],
     columns: &[Column { from: Voltage::from_mv(4750), parameters: TABLE, add: ADD }],
 };
 

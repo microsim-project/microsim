@@ -819,6 +819,8 @@ fn a_third_gnd_pin_off_gnd_is_an_error() {
         }),
         outputs: &[],
         contents: None,
+        documents: &[],
+        symbols: &[],
         columns: &[],
     };
     let netlist = netlist(

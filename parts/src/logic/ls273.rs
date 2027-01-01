@@ -31,6 +31,7 @@
 
 use microsim_core::Finding;
 use microsim_core::param::{Parameters, Row, Table};
+use microsim_core::part::Document;
 use microsim_core::pin::check::pulse_check;
 use microsim_core::pin::{Delays, In, Out};
 use microsim_core::sim::net::{Level, NetId};
@@ -258,6 +259,17 @@ pub static SN74LS273: Description = Description {
     supply: Some(LS),
     outputs: &[&LS_STANDARD],
     contents: None,
+    documents: &[Document::new(
+        "SDLS090",
+        "1988-03",
+        "SN54273, SN54LS273, SN74273, SN74LS273 octal D-type flip-flop with clear, datasheet",
+        "https://www.ti.com/lit/ds/symlink/sn74ls273.pdf",
+    )],
+    symbols: &[
+        ("tPLH", "Delay from CLK to Q rising"),
+        ("tPHL(CLK-Q)", "Delay from CLK to Q falling"),
+        ("tPHL(CLR-Q)", "Delay from CLR to Q falling"),
+    ],
     columns: &[Column {
         from: Voltage::from_mv(4750),
         parameters: TABLE,

@@ -26,6 +26,7 @@
 //! an output follows after the longest of their delays.
 
 use microsim_core::param::{Parameters, Row, Table};
+use microsim_core::part::Document;
 use microsim_core::pin::{Delays, In, Out};
 use microsim_core::sim::net::NetId;
 use microsim_core::sim::{Builder, Time};
@@ -158,6 +159,22 @@ pub static SN74LS138: Description = Description {
     supply: Some(LS),
     outputs: &[&LS_STANDARD],
     contents: None,
+    documents: &[Document::new(
+        "SDLS014",
+        "1988-03",
+        "SN54LS138, SN54S138, SN74LS138, SN74S138A 3-line to 8-line decoders/demultiplexers, datasheet",
+        "https://www.ti.com/lit/ds/symlink/sn74ls138.pdf",
+    )],
+    symbols: &[
+        ("tPLH(A,B,C-Y,2)", "Delay from A, B or C to Y rising, through 2 levels of logic"),
+        ("tPHL(A,B,C-Y,2)", "Delay from A, B or C to Y falling, through 2 levels of logic"),
+        ("tPLH(A,B,C-Y,3)", "Delay from A, B or C to Y rising, through 3 levels of logic"),
+        ("tPHL(A,B,C-Y,3)", "Delay from A, B or C to Y falling, through 3 levels of logic"),
+        ("tPLH(G2A,G2B-Y)", "Delay from G2A or G2B to Y rising"),
+        ("tPHL(G2A,G2B-Y)", "Delay from G2A or G2B to Y falling"),
+        ("tPLH(G1-Y)", "Delay from G1 to Y rising"),
+        ("tPHL(G1-Y)", "Delay from G1 to Y falling"),
+    ],
     columns: &[Column { from: Voltage::from_mv(4750), parameters: TABLE, add: ADD }],
 };
 

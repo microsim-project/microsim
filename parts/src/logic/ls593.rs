@@ -66,6 +66,7 @@
 
 use microsim_core::Finding;
 use microsim_core::param::{Parameters, Row, Table};
+use microsim_core::part::Document;
 use microsim_core::pin::check::{frequency_check, pulse_check};
 use microsim_core::pin::{Delays, In, Out};
 use microsim_core::sim::net::{Drive, Electrical, Level, NetId};
@@ -747,6 +748,34 @@ pub static SN74LS593: Description = Description {
     supply: Some(LS),
     outputs: &[&LS_BUS, &RIPPLE_CARRY],
     contents: None,
+    documents: &[Document::new(
+        "SDLS004",
+        "1988-03",
+        "SN54LS592, SN54LS593, SN74LS592, SN74LS593 8-bit binary counters with input registers, datasheet",
+        "https://www.ti.com/lit/ds/symlink/sn74ls593.pdf",
+    )],
+    symbols: &[
+        ("tPLH(CCK-Q)", "Delay from CCK to Q rising"),
+        ("tPHL(CCK-Q)", "Delay from CCK to Q falling"),
+        ("tPLH(CLOAD-Q)", "Delay from CLOAD to Q rising"),
+        ("tPHL(CLOAD-Q)", "Delay from CLOAD to Q falling"),
+        ("tPHL(CCLR-Q)", "Delay from CCLR to Q falling"),
+        ("tPZH(G-Q)", "Delay from G to Q driven high"),
+        ("tPZL(G-Q)", "Delay from G to Q driven low"),
+        ("tPZH(G_BAR-Q)", "Delay from G_BAR to Q driven high"),
+        ("tPZL(G_BAR-Q)", "Delay from G_BAR to Q driven low"),
+        ("tPHZ(G-Q)", "Delay from G to Q released from high"),
+        ("tPLZ(G-Q)", "Delay from G to Q released from low"),
+        ("tPHZ(G_BAR-Q)", "Delay from G_BAR to Q released from high"),
+        ("tPLZ(G_BAR-Q)", "Delay from G_BAR to Q released from low"),
+        ("tPLH(CCK-RCO)", "Delay from CCK to RCO rising"),
+        ("tPHL(CCK-RCO)", "Delay from CCK to RCO falling"),
+        ("tPLH(CLOAD-RCO)", "Delay from CLOAD to RCO rising"),
+        ("tPHL(CLOAD-RCO)", "Delay from CLOAD to RCO falling"),
+        ("tPLH(CCLR-RCO)", "Delay from CCLR to RCO rising"),
+        ("tPLH(RCK-RCO)", "Delay from RCK to RCO rising"),
+        ("tPHL(RCK-RCO)", "Delay from RCK to RCO falling"),
+    ],
     columns: &[Column {
         from: Voltage::from_mv(4750),
         parameters: TABLE,

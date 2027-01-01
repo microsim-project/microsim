@@ -1,7 +1,7 @@
 //! The descriptions of the W25Q16JV, by its ordering options.
 
 use microsim_core::param::{Parameters, Row, Table};
-use microsim_core::part::Handle;
+use microsim_core::part::{Document, Handle};
 use microsim_core::sim::net::NetId;
 use microsim_core::sim::{Builder, Time};
 use microsim_core::units::Voltage;
@@ -63,6 +63,27 @@ fn place(
     Some(Handle::new(add_with_unique_id(sim, pinout(pin), part, timing, contents, id)))
 }
 
+/// The documents of the parts.
+const DOCUMENTS: &[Document] = &[Document::new(
+    "W25Q16JV",
+    "H",
+    "W25Q16JV 3V 16M-bit serial flash memory with dual/quad SPI",
+    "https://www.winbond.com/resource-files/w25q16jv%20spi%20revh%2004082019%20plus.pdf",
+)];
+
+/// What the symbols of the parameters stand for.
+const SYMBOLS: &[(&str, &str)] = &[
+    ("tCLQV", "Delay from CLK low to the outputs valid"),
+    ("tSHQZ", "Delay from CS high to the outputs released"),
+    ("tW", "Time to write the status registers"),
+    ("tPP", "Time to program a page or a security register"),
+    ("tSE", "Time to erase a sector or a security register"),
+    ("tBE1", "Time to erase a block of 32 Kbyte"),
+    ("tBE2", "Time to erase a block of 64 Kbyte"),
+    ("tCE", "Time to erase the whole memory"),
+    ("UID", "Unique ID"),
+];
+
 /// Winbond's W25Q16JV-IQ and -JQ, whose Quad Enable is fixed at 1.
 ///
 /// Its names are the product numbers of page 72, without the WLCSP.
@@ -85,6 +106,8 @@ pub static W25Q16JV_Q: Description = Description {
     supply: Some(SUPPLY),
     outputs: &[&OUTPUT],
     contents: CONTENTS,
+    documents: DOCUMENTS,
+    symbols: SYMBOLS,
     columns: &[
         Column {
             from: Voltage::from_mv(2_700),
@@ -123,6 +146,8 @@ pub static W25Q16JV_M: Description = Description {
     supply: Some(SUPPLY),
     outputs: &[&OUTPUT],
     contents: CONTENTS,
+    documents: DOCUMENTS,
+    symbols: SYMBOLS,
     columns: &[
         Column {
             from: Voltage::from_mv(2_700),

@@ -68,7 +68,7 @@
 //! the power returns after one.
 
 use microsim_core::param::{Parameters, Row, Table};
-use microsim_core::part::Handle;
+use microsim_core::part::{Document, Handle};
 use microsim_core::pin::{In, Out};
 use microsim_core::sim::net::{Drive, Level, NetId};
 use microsim_core::sim::task::Wait;
@@ -630,6 +630,23 @@ const AT28C16_15_COLUMN: Column = {
     }
 };
 
+/// The documents of the parts.
+const DOCUMENTS: &[Document] = &[Document::new(
+    "0540",
+    "B",
+    "AT28C16 16K (2K x 8) parallel EEPROM, datasheet",
+    "https://ww1.microchip.com/downloads/en/DeviceDoc/doc0540.pdf",
+)];
+
+/// What the symbols of the parameters stand for.
+const SYMBOLS: &[(&str, &str)] = &[
+    ("tACC", "Delay from the address to the outputs valid"),
+    ("tCE", "Delay from CE low to the outputs valid"),
+    ("tOE", "Delay from OE low to the outputs valid"),
+    ("tDF", "Delay from CE or OE high to the outputs released"),
+    ("tWC", "Time of a write cycle"),
+];
+
 /// Atmel's AT28C16-15.
 ///
 /// Its names are those of page 9 without the PLCC, its supply that of page 4.
@@ -645,6 +662,8 @@ pub static AT28C16_15: Description = Description {
     supply: Some(Supply::vcc_to_gnd(4_500, 5_000, 5_500)),
     outputs: &[&OUTPUT],
     contents: CONTENTS,
+    documents: DOCUMENTS,
+    symbols: SYMBOLS,
     columns: &[AT28C16_15_COLUMN],
 };
 
@@ -681,6 +700,8 @@ pub static AT28C16E_15: Description = Description {
     supply: Some(Supply::vcc_to_gnd(4_500, 5_000, 5_500)),
     outputs: &[&OUTPUT],
     contents: CONTENTS,
+    documents: DOCUMENTS,
+    symbols: SYMBOLS,
     columns: &[AT28C16E_15_COLUMN],
 };
 

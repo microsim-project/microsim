@@ -32,6 +32,7 @@
 
 use microsim_core::Finding;
 use microsim_core::param::{Parameters, Row, Table};
+use microsim_core::part::Document;
 use microsim_core::pin::check::pulse_check;
 use microsim_core::pin::{In, Out};
 use microsim_core::sim::net::{Drive, Level, NetId};
@@ -290,6 +291,18 @@ pub static SN74HC573A: Description = Description {
     supply: Some(HC),
     outputs: &[&HC_BUS],
     contents: None,
+    documents: &[Document::new(
+        "SCLS147",
+        "G",
+        "SNx4HC573A octal transparent D-type latches with 3-state outputs, datasheet",
+        "https://www.ti.com/lit/ds/symlink/sn74hc573a.pdf",
+    )],
+    symbols: &[
+        ("tpd(D-Q)", "Delay from D to Q"),
+        ("tpd(LE-Q)", "Delay from LE to Q"),
+        ("ten", "Delay from OE to Q driven"),
+        ("tdis", "Delay from OE to Q released"),
+    ],
     columns: &[
         Column {
             from: Voltage::from_volts(2),

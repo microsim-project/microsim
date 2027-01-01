@@ -33,6 +33,7 @@
 //! happen, and the model does not look at VPP and PGM.
 
 use microsim_core::param::{Parameters, Row, Table};
+use microsim_core::part::Document;
 use microsim_core::sim::net::NetId;
 use microsim_core::sim::{Builder, Time};
 use microsim_core::units::Voltage;
@@ -161,6 +162,23 @@ const fn column(rows: &'static [Row]) -> Column {
     }
 }
 
+/// The documents of the parts.
+const DOCUMENTS: &[Document] = &[Document::new(
+    "0019",
+    "N",
+    "AT27C1024 1-Mbit (64K x 16) OTP EPROM, datasheet",
+    "https://ww1.microchip.com/downloads/en/DeviceDoc/doc0019.pdf",
+)];
+
+/// What the symbols of the parameters stand for.
+const SYMBOLS: &[(&str, &str)] = &[
+    ("tACC", "Delay from the address to the outputs valid"),
+    ("tCE", "Delay from CE low to the outputs valid"),
+    ("tOE", "Delay from OE low to the outputs valid"),
+    ("tDF", "Delay from CE or OE high to the outputs released"),
+    ("tOH", "Time that the outputs hold their levels after a change of the address, CE or OE"),
+];
+
 /// Atmel's AT27C1024-45.
 ///
 /// Its names are those of section 7 without the PLCC.
@@ -170,6 +188,8 @@ pub static AT27C1024_45: Description = Description {
     supply: Some(SUPPLY),
     outputs: &[&eprom::OUTPUT],
     contents: CONTENTS,
+    documents: DOCUMENTS,
+    symbols: SYMBOLS,
     columns: &[column(&[
         Row::at_most("tACC", Timing::AT27C1024_45.address_to_output),
         Row::at_most("tCE", Timing::AT27C1024_45.ce_to_output),
@@ -186,6 +206,8 @@ pub static AT27C1024_70: Description = Description {
     supply: Some(SUPPLY),
     outputs: &[&eprom::OUTPUT],
     contents: CONTENTS,
+    documents: DOCUMENTS,
+    symbols: SYMBOLS,
     columns: &[column(&[
         Row::at_most("tACC", Timing::AT27C1024_70.address_to_output),
         Row::at_most("tCE", Timing::AT27C1024_70.ce_to_output),

@@ -12,6 +12,7 @@
 //! them no level.
 
 use microsim_core::param::{Row, Table};
+use microsim_core::part::Document;
 use microsim_core::pin::{In, Out};
 use microsim_core::sim::{Builder, Time};
 use microsim_core::units::Voltage;
@@ -82,6 +83,16 @@ pub static SN74LS02: Description = Description {
     supply: Some(LS),
     outputs: &[&LS_STANDARD],
     contents: None,
+    documents: &[Document::new(
+        "SDLS027",
+        "1988-03",
+        "SN5402, SN54LS02, SN54S02, SN7402, SN74LS02, SN74S02 quadruple 2-input positive-NOR gates, datasheet",
+        "https://www.ti.com/lit/ds/symlink/sn74ls02.pdf",
+    )],
+    symbols: &[
+        ("tPLH", "Delay from A or B to Y rising"),
+        ("tPHL", "Delay from A or B to Y falling"),
+    ],
     columns: &[Column { from: Voltage::from_mv(4750), parameters: TABLE, add: ADD }],
 };
 

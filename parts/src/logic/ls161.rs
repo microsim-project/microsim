@@ -44,6 +44,7 @@
 //! the delay from CLR to Q.
 
 use microsim_core::param::{Parameters, Row, Table};
+use microsim_core::part::Document;
 use microsim_core::pin::Delays;
 use microsim_core::sim::net::NetId;
 use microsim_core::sim::{Builder, Time};
@@ -252,6 +253,21 @@ pub static SN74LS161A: Description = Description {
     supply: Some(LS),
     outputs: &[&LS_STANDARD],
     contents: None,
+    documents: &[Document::new(
+        "SDLS060",
+        "1988-03",
+        "SN54160 thru SN54163, SN54LS160A thru SN54LS163A, SN54S162, SN54S163, SN74160 thru SN74163, SN74LS160A thru SN74LS163A, SN74S162, SN74S163 synchronous 4-bit counters, datasheet",
+        "https://www.ti.com/lit/ds/symlink/sn74ls161a.pdf",
+    )],
+    symbols: &[
+        ("tPLH(CLK-RCO)", "Delay from CLK to RCO rising"),
+        ("tPHL(CLK-RCO)", "Delay from CLK to RCO falling"),
+        ("tPLH(CLK-Q)", "Delay from CLK to Q rising"),
+        ("tPHL(CLK-Q)", "Delay from CLK to Q falling"),
+        ("tPLH(ENT-RCO)", "Delay from ENT to RCO rising"),
+        ("tPHL(ENT-RCO)", "Delay from ENT to RCO falling"),
+        ("tPHL(CLR-Q)", "Delay from CLR to Q falling"),
+    ],
     columns: &[Column {
         from: Voltage::from_mv(4750),
         parameters: TABLE,

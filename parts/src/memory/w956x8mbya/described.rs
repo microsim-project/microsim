@@ -1,7 +1,7 @@
 //! The descriptions of the W956D8MBYA and the W956A8MBYA.
 
 use microsim_core::param::{Parameters, Row, Table};
-use microsim_core::part::Handle;
+use microsim_core::part::{Document, Handle};
 use microsim_core::sim::Time;
 use microsim_core::sim::net::NetId;
 use microsim_core::units::Voltage;
@@ -62,6 +62,23 @@ pub(super) fn pinout(pin: &dyn Fn(&str) -> NetId) -> Pins {
     Pins { cs: pin("CS"), ck: pin("CK"), dq, rwds: pin("RWDS"), reset: pin("RESET") }
 }
 
+/// The documents of the parts.
+const DOCUMENTS: &[Document] = &[Document::new(
+    "W956x8MBYA",
+    "A01-006",
+    "W956D8MBYA/W956A8MBYA 64 Mbit HyperBus pSRAM (HyperRAM), datasheet",
+    "https://www.winbond.com/resource-files/W956x8MBYA_64Mb_HyperBus_pSRAM_TFBGA24_datasheet_A01-006_20220729.pdf",
+)];
+
+/// What the symbols of the parameters stand for.
+const SYMBOLS: &[(&str, &str)] = &[
+    ("tDSV", "Delay from CS low to RWDS valid"),
+    ("tCKDSR", "Delay from CK to RWDS low, after the command and the address of a read"),
+    ("tCKDS", "Delay from CK to RWDS in a read"),
+    ("tDSS", "Delay from RWDS to the data"),
+    ("tDSZ", "Delay from CS high to the outputs released"),
+];
+
 /// Winbond's W956D8MBYA in a package, for 1.8 V.
 pub static W956D8MBYA: Description = Description {
     names: &[("W956D8MBYA5I", "TFBGA24")],
@@ -69,6 +86,8 @@ pub static W956D8MBYA: Description = Description {
     supply: Some(supply(1_700, 2_000)),
     outputs: &[&OUTPUT_1V8],
     contents: None,
+    documents: DOCUMENTS,
+    symbols: SYMBOLS,
     columns: &[Column {
         from: Voltage::from_mv(1_700),
         parameters: Table { rows: &rows(&Timing::LOW_VOLTAGE) },
@@ -86,6 +105,8 @@ pub static W956A8MBYA: Description = Description {
     supply: Some(supply(2_700, 3_600)),
     outputs: &[&OUTPUT_3V],
     contents: None,
+    documents: DOCUMENTS,
+    symbols: SYMBOLS,
     columns: &[Column {
         from: Voltage::from_mv(2_700),
         parameters: Table { rows: &rows(&Timing::STANDARD) },

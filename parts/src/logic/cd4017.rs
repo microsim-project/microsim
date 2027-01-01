@@ -33,6 +33,7 @@
 
 use microsim_core::Finding;
 use microsim_core::param::{Limits, Parameters, Row, Table};
+use microsim_core::part::Document;
 use microsim_core::pin::check::{frequency_check, pulse_check};
 use microsim_core::pin::{In, Out};
 use microsim_core::sim::net::{Drive, Level, NetId};
@@ -481,6 +482,17 @@ pub static CD4017B: Description = Description {
     supply: Some(SUPPLY),
     outputs: &[&OUTPUT],
     contents: None,
+    documents: &[Document::new(
+        "SCHS027",
+        "C",
+        "CD4017B, CD4022B CMOS counter/dividers, datasheet",
+        "https://www.ti.com/lit/ds/symlink/cd4017b.pdf",
+    )],
+    symbols: &[
+        ("tPHL,tPLH(CLOCK-Q)", "Delay from CLOCK to a decoded output"),
+        ("tPHL,tPLH(CLOCK-CARRY OUT)", "Delay from CLOCK to CARRY OUT"),
+        ("tPHL,tPLH(RESET-Q,CARRY OUT)", "Delay from RESET to a decoded output or CARRY OUT"),
+    ],
     columns: &[
         Column {
             from: Voltage::from_volts(5),

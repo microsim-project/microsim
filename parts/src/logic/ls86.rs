@@ -13,6 +13,7 @@
 //! them no level.
 
 use microsim_core::param::{Row, Table};
+use microsim_core::part::Document;
 use microsim_core::pin::{Delays, In, Out};
 use microsim_core::sim::net::Drive;
 use microsim_core::sim::{Builder, Time, first};
@@ -121,6 +122,18 @@ pub static SN74LS86A: Description = Description {
     supply: Some(LS),
     outputs: &[&LS_STANDARD],
     contents: None,
+    documents: &[Document::new(
+        "SDLS124",
+        "1988-03",
+        "SN5486, SN54LS86A, SN54S86, SN7486, SN74LS86A, SN74S86 quadruple 2-input exclusive-OR gates, datasheet",
+        "https://www.ti.com/lit/ds/symlink/sn74ls86a.pdf",
+    )],
+    symbols: &[
+        ("tPLH(other input low)", "Delay from A or B to Y rising, with the other input low"),
+        ("tPHL(other input low)", "Delay from A or B to Y falling, with the other input low"),
+        ("tPLH(other input high)", "Delay from A or B to Y rising, with the other input high"),
+        ("tPHL(other input high)", "Delay from A or B to Y falling, with the other input high"),
+    ],
     columns: &[Column { from: Voltage::from_mv(4750), parameters: TABLE, add: ADD }],
 };
 

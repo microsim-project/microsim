@@ -50,6 +50,7 @@
 
 use microsim_core::Finding;
 use microsim_core::param::{Parameters, Row, Table};
+use microsim_core::part::Document;
 use microsim_core::pin::{Delays, In};
 use microsim_core::sim::net::{Level, NetId};
 use microsim_core::sim::{Builder, Time, first};
@@ -344,6 +345,19 @@ pub static CD74HCT161: Description = Description {
     supply: Some(HCT),
     outputs: &[&CD74_STANDARD],
     contents: None,
+    documents: &[Document::new(
+        "SCHS154",
+        "D",
+        "CD54/74HC161, CD54/74HCT161, CD54/74HC163, CD54/74HCT163 presettable counters, datasheet",
+        "https://www.ti.com/lit/ds/symlink/cd74hct161.pdf",
+    )],
+    symbols: &[
+        ("tPHL,tPLH(CP-TC)", "Delay from CP to TC"),
+        ("tPHL,tPLH(CP-Q)", "Delay from CP to Q"),
+        ("tPHL,tPLH(TE-TC)", "Delay from TE to TC"),
+        ("tPHL(MR-Q)", "Delay from MR to Q"),
+        ("tPHL(MR-TC)", "Delay from MR to TC"),
+    ],
     columns: &[Column {
         from: Voltage::from_mv(4500),
         parameters: CD74_4V5,

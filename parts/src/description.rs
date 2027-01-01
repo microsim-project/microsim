@@ -10,7 +10,7 @@ use microsim_core::chip::{
     power, supplies_watch,
 };
 use microsim_core::param::{Limits, Parameters, Row, Table};
-use microsim_core::part::{Handle, Item, Part, SetupError};
+use microsim_core::part::{Document, Handle, Item, Part, SetupError};
 use microsim_core::sim::net::{Level, NetId, Rails};
 use microsim_core::sim::{Builder, Sim};
 use microsim_core::units::Voltage;
@@ -38,6 +38,10 @@ pub struct Description {
     /// What it holds before the board has power for the first time, if it is a
     /// memory that keeps it.
     pub contents: Option<Contents>,
+    /// Its datasheet, and then what else its model follows.
+    pub documents: &'static [Document],
+    /// What the symbols of the parameters of its columns stand for, each once.
+    pub symbols: &'static [(&'static str, &'static str)],
     /// What its datasheet gives for each supply voltage, from the lowest on.
     /// A supply that it runs on, but which is below the first, stops the run.
     pub columns: &'static [Column],
@@ -230,6 +234,13 @@ impl Description {
         let mut rows = column.parameters.rows.to_vec();
         rows.extend(output::parameters(self.outputs));
         rows
+    }
+
+    /// What the parameter `symbol` stands for, such as "Delay from A to Y", if
+    /// the part has it.
+    pub fn meaning(&self, symbol: &str) -> Option<&'static str> {
+        let own = self.symbols.iter().find(|(own, _)| *own == symbol);
+        own.map(|&(_, meaning)| meaning).or_else(|| output::meaning(self.outputs, symbol))
     }
 
     /// Place the part called `name` in `sim` as the component `reference`,

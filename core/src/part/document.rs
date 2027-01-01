@@ -9,7 +9,8 @@ pub struct Document {
     /// tests cite it by.
     pub id: Cow<'static, str>,
     /// The revision that the model was written from, as the document spells it,
-    /// such as `"6"` or `"V1.4"`.
+    /// such as `"6"` or `"V1.4"`. One without revisions has its date here, such
+    /// as `"1988-03"`.
     pub revision: Cow<'static, str>,
     pub title: Cow<'static, str>,
     /// Where its vendor has it. There may be a later revision by now.

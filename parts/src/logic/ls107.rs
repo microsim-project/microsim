@@ -33,6 +33,7 @@
 //! but the datasheet gives them no level.
 
 use microsim_core::param::{Parameters, Row, Table};
+use microsim_core::part::Document;
 use microsim_core::pin::Delays;
 use microsim_core::sim::net::NetId;
 use microsim_core::sim::{Builder, Time};
@@ -210,6 +211,16 @@ pub static SN74LS107A: Description = Description {
     supply: Some(LS),
     outputs: &[&LS_STANDARD],
     contents: None,
+    documents: &[Document::new(
+        "SDLS036",
+        "1988-03",
+        "SN54107, SN54LS107A, SN74107, SN74LS107A dual J-K flip-flops with clear, datasheet",
+        "https://www.ti.com/lit/ds/symlink/sn74ls107a.pdf",
+    )],
+    symbols: &[
+        ("tPLH", "Delay from CLK or CLR to Q or its complement rising"),
+        ("tPHL", "Delay from CLK or CLR to Q or its complement falling"),
+    ],
     columns: &[Column {
         from: Voltage::from_mv(4750),
         parameters: TABLE,

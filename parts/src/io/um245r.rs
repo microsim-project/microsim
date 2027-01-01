@@ -78,7 +78,7 @@ use std::collections::VecDeque;
 use std::future::pending;
 
 use microsim_core::param::{Parameters, Row, Table};
-use microsim_core::part::Handle;
+use microsim_core::part::{Document, Handle};
 use microsim_core::pin::{In, Out};
 use microsim_core::sim::net::{Drive, Electrical, Level, NetId, Rails};
 use microsim_core::sim::task::Wait;
@@ -550,6 +550,27 @@ pub static UM245R: Description = Description {
     }),
     outputs: &[&OUTPUT],
     contents: None,
+    documents: &[
+        Document::new(
+            "FT_000202",
+            "1.05",
+            "UM245R USB - parallel FIFO development module datasheet",
+            "https://ftdichip.com/wp-content/uploads/2020/08/DS_UM245R.pdf",
+        ),
+        Document::new(
+            "FT_000052",
+            "2.15",
+            "FT245R USB FIFO IC datasheet",
+            "https://ftdichip.com/wp-content/uploads/2020/08/DS_FT245R.pdf",
+        ),
+    ],
+    symbols: &[
+        ("T3", "Delay from RD active to valid data"),
+        ("T5", "Delay from RD inactive to RXF inactive"),
+        ("T6", "Time that RXF stays inactive after a read"),
+        ("T11", "Delay from WR inactive to TXE inactive"),
+        ("T12", "Time that TXE stays inactive after a write"),
+    ],
     columns: &[Column {
         from: Voltage::from_mv(4_000),
         parameters: Table {

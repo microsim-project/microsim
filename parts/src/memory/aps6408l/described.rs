@@ -1,7 +1,7 @@
 //! The descriptions of the APS6408L-3OBMx, by its temperature range.
 
 use microsim_core::param::{Parameters, Row, Table};
-use microsim_core::part::Handle;
+use microsim_core::part::{Document, Handle};
 use microsim_core::sim::net::NetId;
 use microsim_core::sim::{Builder, Time};
 use microsim_core::units::Voltage;
@@ -74,6 +74,23 @@ fn place(
     Some(Handle::new(add(sim, pinout(pin), timing)))
 }
 
+/// The documents of the parts.
+const DOCUMENTS: &[Document] = &[Document::new(
+    "APS6408L-3OBMx",
+    "4.0",
+    "APS6408L-3OBMx 64 Mbit double-data-rate OPI Xccela PSRAM, datasheet",
+    "https://www.apmemory.com/tw/downloadFiles/0324112221b2583847",
+)];
+
+/// What the symbols of the parameters stand for.
+const SYMBOLS: &[(&str, &str)] = &[
+    ("tDQSCK", "Delay from CLK to DQS/DM"),
+    ("tDQSQ", "Delay from DQS/DM to the data"),
+    ("tCQLZ", "Delay from CLK rising to DQS/DM low"),
+    ("tHZ", "Delay from CE rising to the outputs released"),
+    ("tRBXwait", "Time that a read waits between two rows"),
+];
+
 /// AP Memory's APS6408L-3OBM in a package, for -40 °C to 85 °C.
 pub static APS6408L_3OBM: Description = Description {
     names: &[("APS6408L-3OBM-BA", "BA")],
@@ -81,6 +98,8 @@ pub static APS6408L_3OBM: Description = Description {
     supply: Some(SUPPLY),
     outputs: &[&OUTPUT],
     contents: None,
+    documents: DOCUMENTS,
+    symbols: SYMBOLS,
     columns: &[Column {
         from: Voltage::from_mv(2_700),
         parameters: PARAMETERS,
@@ -95,6 +114,8 @@ pub static APS6408L_3OBMX: Description = Description {
     supply: Some(SUPPLY),
     outputs: &[&OUTPUT],
     contents: None,
+    documents: DOCUMENTS,
+    symbols: SYMBOLS,
     columns: &[Column {
         from: Voltage::from_mv(2_700),
         parameters: PARAMETERS,

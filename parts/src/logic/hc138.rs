@@ -12,6 +12,7 @@
 //! enable input, unless another enable is inactive.
 
 use microsim_core::param::{Parameters, Row, Table};
+use microsim_core::part::Document;
 use microsim_core::pin::{In, Out};
 use microsim_core::sim::net::NetId;
 use microsim_core::sim::{Builder, Time};
@@ -132,6 +133,16 @@ pub static SN74HC138: Description = Description {
     supply: Some(HC),
     outputs: &[&HC_STANDARD],
     contents: None,
+    documents: &[Document::new(
+        "SCLS107",
+        "G",
+        "SNx4HC138 3-line to 8-line decoders/demultiplexers, datasheet",
+        "https://www.ti.com/lit/ds/symlink/sn74hc138.pdf",
+    )],
+    symbols: &[
+        ("tpd(A,B,C-Y)", "Delay from A, B or C to Y"),
+        ("tpd(G1,G2A,G2B-Y)", "Delay from G1, G2A or G2B to Y"),
+    ],
     columns: &[
         Column { from: Voltage::from_volts(2), parameters: SN74_2V, add: ADD },
         Column { from: Voltage::from_mv(4500), parameters: SN74_4V5, add: ADD },

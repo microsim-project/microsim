@@ -1,7 +1,7 @@
 //! The description of the W29N01HV.
 
 use microsim_core::param::{Parameters, Row, Table};
-use microsim_core::part::Handle;
+use microsim_core::part::{Document, Handle};
 use microsim_core::sim::Time;
 use microsim_core::sim::net::NetId;
 use microsim_core::units::Voltage;
@@ -32,6 +32,26 @@ const ROWS: &[Row] = &[
     Row::delay("tBERS", Time::from_ms(2), Cycles::MAX.erase),
 ];
 
+/// The documents of the part.
+const DOCUMENTS: &[Document] = &[Document::new(
+    "W29N01HV",
+    "C",
+    "W29N01HV 1 Gbit 3.3V SLC NAND flash memory, datasheet",
+    "https://docs.rs-online.com/b32b/0900766b81704014.pdf",
+)];
+
+/// What the symbols of the parameters stand for.
+const SYMBOLS: &[(&str, &str)] = &[
+    ("tREA", "Delay from #RE falling to the data"),
+    ("tCEA", "Delay from #CE falling to the data"),
+    ("tRHZ", "Delay from #RE rising to the outputs released"),
+    ("tCHZ", "Delay from #CE rising to the outputs released"),
+    ("tWB", "Delay from #WE rising to RY/#BY low"),
+    ("tR", "Time to read a page of the array"),
+    ("tPROG", "Time to program a page"),
+    ("tBERS", "Time to erase a block"),
+];
+
 /// The nets of the chip's pins, from the net on each pin of [`PINS`] by name.
 pub(super) fn pinout(pin: &dyn Fn(&str) -> NetId) -> Pins {
     Pins {
@@ -53,6 +73,8 @@ pub static W29N01HV: Description = Description {
     supply: Some(Supply { vcc: "VCC", gnd: "VSS", ..Supply::vcc_to_gnd_between(2_700, 3_600) }),
     outputs: &[&OUTPUT],
     contents: Some(Contents { bytes: SIZE, new: Some(0xFF) }),
+    documents: DOCUMENTS,
+    symbols: SYMBOLS,
     columns: &[Column {
         from: Voltage::from_mv(2_700),
         parameters: Table { rows: ROWS },

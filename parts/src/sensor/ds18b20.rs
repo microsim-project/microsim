@@ -65,7 +65,7 @@
 
 use microsim_core::ComponentFault;
 use microsim_core::param::{Parameters, Row, Table};
-use microsim_core::part::Handle;
+use microsim_core::part::{Document, Handle};
 use microsim_core::sim::net::NetId;
 use microsim_core::sim::task::Signal;
 use microsim_core::sim::{Builder, Quantity, Sim, State, TaskCx, Time};
@@ -354,6 +354,21 @@ pub fn add(
     Ds18b20 { chip, rom, temperature: quantity }
 }
 
+/// The documents of the parts.
+const DOCUMENTS: &[Document] = &[Document::new(
+    "DS18B20",
+    "6",
+    "DS18B20 Programmable Resolution 1-Wire Digital Thermometer datasheet (19-7487)",
+    "https://www.analog.com/media/en/technical-documentation/data-sheets/DS18B20.pdf",
+)];
+
+/// What the symbols of the parameters stand for.
+const SYMBOLS: &[(&str, &str)] = &[
+    ("serial", "Serial number, a part of the ROM code"),
+    ("tWR", "Time to write the scratchpad to the EEPROM"),
+    ("tCONV", "Time of a conversion at 12 bits"),
+];
+
 /// Describes the DS18B20 in one package, with its ordering codes, that
 /// package's name, and its pins.
 ///
@@ -369,6 +384,8 @@ macro_rules! ds18b20 {
             supply: Some(Supply { vcc: "VDD", ..Supply::vcc_to_gnd_between(3_000, 5_500) }),
             outputs: &[&OUTPUT],
             contents: Some(Contents { bytes: Setup::BYTES, new: None }),
+            documents: DOCUMENTS,
+            symbols: SYMBOLS,
             columns: &[Column {
                 from: Voltage::from_mv(3_000),
                 parameters: Table {

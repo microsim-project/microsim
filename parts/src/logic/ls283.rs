@@ -25,6 +25,7 @@
 //! logic (page 2, logic diagram).
 
 use microsim_core::param::{Parameters, Row, Table};
+use microsim_core::part::Document;
 use microsim_core::pin::Delays;
 use microsim_core::sim::Builder;
 use microsim_core::sim::net::NetId;
@@ -147,6 +148,22 @@ pub static SN74LS283: Description = Description {
     supply: Some(LS),
     outputs: &[&LS_STANDARD],
     contents: None,
+    documents: &[Document::new(
+        "SDLS095",
+        "A",
+        "SN54283, SN54LS283, SN74283, SN74LS283 4-bit binary full adders with fast carry, datasheet",
+        "https://www.ti.com/lit/ds/symlink/sn74ls283.pdf",
+    )],
+    symbols: &[
+        ("tPLH(C0-S)", "Delay from C0 to S rising"),
+        ("tPHL(C0-S)", "Delay from C0 to S falling"),
+        ("tPLH(A,B-S)", "Delay from A or B to S rising"),
+        ("tPHL(A,B-S)", "Delay from A or B to S falling"),
+        ("tPLH(C0-C4)", "Delay from C0 to C4 rising"),
+        ("tPHL(C0-C4)", "Delay from C0 to C4 falling"),
+        ("tPLH(A,B-C4)", "Delay from A or B to C4 rising"),
+        ("tPHL(A,B-C4)", "Delay from A or B to C4 falling"),
+    ],
     columns: &[Column { from: Voltage::from_mv(4750), parameters: TABLE, add: ADD }],
 };
 

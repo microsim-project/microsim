@@ -20,6 +20,7 @@
 //! and enable times from OE for them.
 
 use microsim_core::param::{Parameters, Row, Table};
+use microsim_core::part::Document;
 use microsim_core::pin::{In, Out};
 use microsim_core::sim::net::{Level, NetId};
 use microsim_core::sim::{Builder, Time};
@@ -160,6 +161,17 @@ pub static SN74HC245: Description = Description {
     supply: Some(HC),
     outputs: &[&HC_BUS],
     contents: None,
+    documents: &[Document::new(
+        "SCLS131",
+        "F",
+        "SNx4HC245 octal bus transceivers with 3-state outputs, datasheet",
+        "https://www.ti.com/lit/ds/symlink/sn74hc245.pdf",
+    )],
+    symbols: &[
+        ("tpd", "Delay from A or B to the other side"),
+        ("ten", "Delay from OE to A or B driven"),
+        ("tdis", "Delay from OE to A or B released"),
+    ],
     columns: &[
         Column { from: Voltage::from_volts(2), parameters: SN74_2V, add: ADD },
         Column { from: Voltage::from_mv(4500), parameters: SN74_4V5, add: ADD },

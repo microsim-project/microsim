@@ -104,9 +104,10 @@ grouped by what they are for, such as logic chips like the 74HC595 and memories
 like the W25Q16JV flash.
 
 A part's `Description` says what a board needs to know of it: its names, its
-pins, its supply and its parameters. A part placed from it is checked against
-its supply as a chip is (see [Chips](chips.md)). Without power, its outputs are
-released and its tasks end. They begin anew when the power returns, so what the
+pins, its supply and its parameters, with what their symbols stand for. It names
+the part's datasheet too. A part placed from it is checked against its supply as
+a chip is (see [Chips](chips.md)). Without power, its outputs are released and
+its tasks end. They begin anew when the power returns, so what the
 part held is lost, unless it is a memory that keeps it. Every part has a
 description but the passive ones, the oscillator, the SD card and the USB
 keyboard. That of a part without a supply, such as a transistor, says so, and

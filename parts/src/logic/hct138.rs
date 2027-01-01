@@ -25,6 +25,7 @@
 //! unless a test sets them.
 
 use microsim_core::param::{Parameters, Row, Table};
+use microsim_core::part::Document;
 use microsim_core::pin::{In, Out};
 use microsim_core::sim::net::NetId;
 use microsim_core::sim::{Builder, Time};
@@ -149,6 +150,17 @@ pub static CD74HCT138: Description = Description {
     supply: Some(HCT),
     outputs: &[&CD74_STANDARD],
     contents: None,
+    documents: &[Document::new(
+        "SCHS147",
+        "J",
+        "CD54HC138, CD74HC138, CD54HCT138, CD74HCT138, CD54HC238, CD74HC238, CD54HCT238, CD74HCT238 3- to 8-line decoders/demultiplexers, datasheet",
+        "https://www.ti.com/lit/ds/symlink/cd74hct138.pdf",
+    )],
+    symbols: &[
+        ("tpd(A-Y)", "Delay from A0, A1 or A2 to Y"),
+        ("tpd(G2-Y)", "Delay from G2 to Y"),
+        ("tpd(G0,G1-Y)", "Delay from G0 or G1 to Y"),
+    ],
     columns: &[Column { from: Voltage::from_mv(4500), parameters: CD74_4V5, add: ADD }],
 };
 

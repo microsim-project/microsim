@@ -87,6 +87,7 @@
 //! suppression and the edge rate control of the outputs are not modelled.
 
 use microsim_core::param::{Parameters, Row, Table};
+use microsim_core::part::Document;
 use microsim_core::pin::{In, Out};
 use microsim_core::sim::net::{Drive, Level, NetId};
 use microsim_core::sim::{Builder, Signal, State, TaskCx, Time, first};
@@ -1107,6 +1108,21 @@ pub static PCA9685: Description = Description {
     supply: Some(Supply { vcc: "VDD", gnd: "VSS", ..Supply::vcc_to_gnd_between(2_300, 5_500) }),
     outputs: &[&LED_OUTPUT, &SDA],
     contents: None,
+    documents: &[Document::new(
+        "PCA9685",
+        "4",
+        "PCA9685 16-channel, 12-bit PWM Fm+ I2C-bus LED controller, product data sheet",
+        "https://www.nxp.com/docs/en/data-sheet/PCA9685.pdf",
+    )],
+    symbols: &[
+        ("tVD;DAT", "Delay from SCL low to SDA valid"),
+        ("tPLZ", "Delay of an LED output from low to off"),
+        ("tPZL", "Delay of an LED output from off to low"),
+        ("tPHZ", "Delay of an LED output from high to off"),
+        ("tPZH", "Delay of an LED output from off to high"),
+        ("tPLH", "Delay of an LED output from low to high"),
+        ("tPHL", "Delay of an LED output from high to low"),
+    ],
     columns: &[Column {
         from: Voltage::from_mv(2_300),
         parameters: PARAMETERS,

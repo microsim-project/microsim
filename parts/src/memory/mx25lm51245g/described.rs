@@ -1,7 +1,7 @@
 //! The descriptions of the MX25LM51245G, by its package.
 
 use microsim_core::param::{Parameters, Row, Table};
-use microsim_core::part::Handle;
+use microsim_core::part::{Document, Handle};
 use microsim_core::sim::net::NetId;
 use microsim_core::sim::{Builder, Time};
 use microsim_core::units::Voltage;
@@ -89,6 +89,28 @@ fn place(
     Some(Handle::new(add(sim, pins, timing, contents)))
 }
 
+/// The documents of the parts.
+const DOCUMENTS: &[Document] = &[Document::new(
+    "PM2357",
+    "1.1",
+    "MX25LM51245G 3 V 512 Mbit octaflash memory, datasheet",
+    "https://www.macronix.com/Lists/Datasheet/Attachments/8729/MX25LM51245G,%203V,%20512Mb,%20v1.1.pdf",
+)];
+
+/// What the symbols of the parameters stand for.
+const SYMBOLS: &[(&str, &str)] = &[
+    ("tCLQV", "Delay from SCLK to the data"),
+    ("tDQSQ", "Delay from DQS to the data"),
+    ("tSHQZ", "Delay from CS rising to the outputs released"),
+    ("tECSV", "Delay from SCLK to ECS"),
+    ("tW", "Time to write the status or the configuration register"),
+    ("tW2N", "Time to write a non-volatile bit of Configuration Register 2"),
+    ("tPP", "Time to program a page"),
+    ("tSE", "Time to erase a sector"),
+    ("tBE", "Time to erase a block"),
+    ("tCE", "Time to erase the whole memory"),
+];
+
 /// Macronix's MX25LM51245G in the BGA with 24 balls.
 pub static MX25LM51245G_XD: Description = Description {
     names: &[("MX25LM51245GXDI00", "XD")],
@@ -99,6 +121,8 @@ pub static MX25LM51245G_XD: Description = Description {
     }),
     outputs: &[&OUTPUT],
     contents: CONTENTS,
+    documents: DOCUMENTS,
+    symbols: SYMBOLS,
     columns: &[Column {
         from: Voltage::from_mv(2_700),
         parameters: PARAMETERS,
@@ -113,6 +137,8 @@ pub static MX25LM51245G_M: Description = Description {
     supply: Some(SUPPLY),
     outputs: &[&OUTPUT],
     contents: CONTENTS,
+    documents: DOCUMENTS,
+    symbols: SYMBOLS,
     columns: &[Column {
         from: Voltage::from_mv(2_700),
         parameters: PARAMETERS,

@@ -26,6 +26,7 @@
 //! rising and falling outputs take the same time.
 
 use microsim_core::param::{Parameters, Row, Table};
+use microsim_core::part::Document;
 use microsim_core::pin::{In, Out};
 use microsim_core::sim::net::NetId;
 use microsim_core::sim::{Builder, Time, first};
@@ -203,6 +204,20 @@ pub static CD74HCT151: Description = Description {
     supply: Some(HCT),
     outputs: &[&CD74_STANDARD],
     contents: None,
+    documents: &[Document::new(
+        "SCHS150",
+        "D",
+        "CD54HC151, CD74HC151, CD54HCT151, CD74HCT151 8-input multiplexers, datasheet",
+        "https://www.ti.com/lit/ds/symlink/cd74hct151.pdf",
+    )],
+    symbols: &[
+        ("tpd(D-Y)", "Delay from a data input to Y"),
+        ("tpd(A,B,C-Y)", "Delay from a select input to Y"),
+        ("tpd(G-Y)", "Delay from G to Y"),
+        ("tpd(D-W)", "Delay from a data input to W, the complement of Y"),
+        ("tpd(A,B,C-W)", "Delay from a select input to W, the complement of Y"),
+        ("tpd(G-W)", "Delay from G to W, the complement of Y"),
+    ],
     columns: &[Column { from: Voltage::from_mv(4500), parameters: CD74_4V5, add: ADD }],
 };
 

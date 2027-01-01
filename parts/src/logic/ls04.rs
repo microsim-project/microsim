@@ -12,6 +12,7 @@
 //! for "all unused inputs" to be held at VCC or GND.
 
 use microsim_core::param::{Row, Table};
+use microsim_core::part::Document;
 use microsim_core::pin::{In, Out};
 use microsim_core::sim::{Builder, Time};
 use microsim_core::units::Voltage;
@@ -91,6 +92,13 @@ pub static SN74LS04: Description = Description {
     supply: Some(LS),
     outputs: &[&OUTPUT],
     contents: None,
+    documents: &[Document::new(
+        "SDLS029",
+        "C",
+        "SN5404, SN54LS04, SN54S04, SN7404, SN74LS04, SN74S04 hex inverters, datasheet",
+        "https://www.ti.com/lit/ds/symlink/sn74ls04.pdf",
+    )],
+    symbols: &[("tPLH", "Delay from A to Y rising"), ("tPHL", "Delay from A to Y falling")],
     columns: &[Column { from: Voltage::from_mv(4750), parameters: TABLE, add: ADD }],
 };
 

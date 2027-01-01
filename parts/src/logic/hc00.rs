@@ -9,6 +9,7 @@
 //! nobody knows.
 
 use microsim_core::param::{Row, Table};
+use microsim_core::part::Document;
 use microsim_core::pin::{In, Out};
 use microsim_core::sim::{Builder, Time};
 use microsim_core::units::Voltage;
@@ -82,6 +83,13 @@ pub static SN74HC00: Description = Description {
     supply: Some(HC),
     outputs: &[&HC_STANDARD],
     contents: None,
+    documents: &[Document::new(
+        "SCLS181",
+        "H",
+        "SNx4HC00 quadruple 2-input NAND gates, datasheet",
+        "https://www.ti.com/lit/ds/symlink/sn74hc00.pdf",
+    )],
+    symbols: &[("tpd", "Delay from A or B to Y")],
     columns: &[
         Column { from: Voltage::from_volts(2), parameters: SN74_2V, add: ADD },
         Column { from: Voltage::from_mv(4500), parameters: SN74_4V5, add: ADD },

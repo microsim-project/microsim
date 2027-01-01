@@ -31,6 +31,7 @@
 
 use microsim_core::Finding;
 use microsim_core::param::{Parameters, Row, Table};
+use microsim_core::part::Document;
 use microsim_core::pin::check::pulse_check;
 use microsim_core::pin::{In, Out};
 use microsim_core::sim::net::{Level, NetId};
@@ -473,6 +474,17 @@ pub static SN74HC165: Description = Description {
     supply: Some(HC),
     outputs: &[&HC_STANDARD],
     contents: None,
+    documents: &[Document::new(
+        "SCLS116",
+        "H",
+        "SNx4HC165 8-bit parallel-load shift registers, datasheet",
+        "https://www.ti.com/lit/ds/symlink/sn74hc165.pdf",
+    )],
+    symbols: &[
+        ("tpd(SH/LD-QH)", "Delay from SH/LD to QH or its complement"),
+        ("tpd(CLK-QH)", "Delay from CLK to QH or its complement"),
+        ("tpd(H-QH)", "Delay from H to QH or its complement"),
+    ],
     columns: &[
         Column {
             from: Voltage::from_volts(2),

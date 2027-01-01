@@ -27,6 +27,7 @@
 //! falling outputs take the same time.
 
 use microsim_core::param::{Parameters, Row, Table};
+use microsim_core::part::Document;
 use microsim_core::pin::Delays;
 use microsim_core::sim::net::NetId;
 use microsim_core::sim::{Builder, Time};
@@ -185,6 +186,21 @@ pub static CD74HC283: Description = Description {
     supply: Some(HC),
     outputs: &[&CD74_STANDARD],
     contents: None,
+    documents: &[Document::new(
+        "SCHS176",
+        "E",
+        "CD54HC283, CD74HC283, CD54HCT283, CD74HCT283 4-bit binary full adder with fast carry, datasheet",
+        "https://www.ti.com/lit/ds/symlink/cd74hc283.pdf",
+    )],
+    symbols: &[
+        ("tPLH,tPHL(CIN-S0)", "Delay from CIN to S0"),
+        ("tPLH,tPHL(CIN-S1)", "Delay from CIN to S1"),
+        ("tPLH,tPHL(CIN-S2)", "Delay from CIN to S2"),
+        ("tPLH,tPHL(CIN-S3)", "Delay from CIN to S3"),
+        ("tPLH,tPHL(A,B-S)", "Delay from A or B to its S"),
+        ("tPLH,tPHL(CIN-COUT)", "Delay from CIN to COUT"),
+        ("tPLH,tPHL(A,B-COUT)", "Delay from A or B to COUT"),
+    ],
     columns: &[
         Column { from: Voltage::from_volts(2), parameters: CD74_2V, add: ADD },
         Column { from: Voltage::from_mv(4500), parameters: CD74_4V5, add: ADD },

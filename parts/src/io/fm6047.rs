@@ -58,6 +58,7 @@
 //! slope.
 
 use microsim_core::param::{Parameters, Row, Table};
+use microsim_core::part::Document;
 use microsim_core::pin::check::pulse_check;
 use microsim_core::pin::{In, Out};
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
@@ -202,6 +203,16 @@ pub static FM6047: Description = Description {
     supply: Some(Supply { vcc: "VDD", ..Supply::vcc_to_gnd(3_300, 5_000, 5_500) }),
     outputs: &[&SINK, &SERIAL],
     contents: None,
+    documents: &[Document::new(
+        "FM6047 Datasheet (Chinese)",
+        "1.0",
+        "FM6047 16-channel constant current LED driver, datasheet (Chinese)",
+        "https://datasheet.lcsc.com/datasheet/pdf/a50ffd9a0de2996a25a68731fb47fb57.pdf?productCode=C2887412",
+    )],
+    symbols: &[
+        ("tpd(OE-OUT)", "Delay from OE to an output"),
+        ("tpd(CLK-SDO)", "Delay from CLK to SDO"),
+    ],
     columns: &[Column {
         from: Voltage::from_mv(3_300),
         parameters: PARAMETERS,

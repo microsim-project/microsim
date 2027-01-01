@@ -16,6 +16,7 @@
 //! other logic chips: an input reads the level of its net.
 
 use microsim_core::param::{Parameters, Row, Table};
+use microsim_core::part::Document;
 use microsim_core::pin::{In, Out};
 use microsim_core::sim::net::NetId;
 use microsim_core::sim::{Builder, Time};
@@ -143,6 +144,16 @@ pub static SN74HCS138: Description = Description {
     supply: Some(HC),
     outputs: &[&OUTPUT],
     contents: None,
+    documents: &[Document::new(
+        "SCLS832",
+        "B",
+        "SN74HCS138 3- to 8-line decoder/demultiplexer with Schmitt-trigger inputs, datasheet",
+        "https://www.ti.com/lit/ds/symlink/sn74hcs138.pdf",
+    )],
+    symbols: &[
+        ("tpd(A-Y)", "Delay from A0, A1 or A2 to Y"),
+        ("tpd(G-Y)", "Delay from G0, G1 or G2 to Y"),
+    ],
     columns: &[
         Column { from: Voltage::from_volts(2), parameters: AT_2V, add: ADD },
         Column { from: Voltage::from_mv(4500), parameters: AT_4V5, add: ADD },

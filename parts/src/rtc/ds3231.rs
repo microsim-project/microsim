@@ -119,7 +119,7 @@ use std::pin::Pin;
 
 use microsim_core::ComponentFault;
 use microsim_core::param::{Limits, Parameters, Row, Table};
-use microsim_core::part::Handle;
+use microsim_core::part::{Document, Handle};
 use microsim_core::pin::{In, Out};
 use microsim_core::sim::net::{Drive, NetId};
 use microsim_core::sim::{Builder, Quantity, Signal, Sim, State, TaskCx, Time, first};
@@ -806,6 +806,22 @@ async fn forget(cx: TaskCx, mut registers: State<Registers>) {
     }
 }
 
+/// The documents of the parts.
+const DOCUMENTS: &[Document] = &[Document::new(
+    "DS3231",
+    "10",
+    "DS3231 Extremely Accurate I2C-Integrated RTC/TCXO/Crystal datasheet (19-5170)",
+    "https://www.analog.com/media/en/technical-documentation/data-sheets/DS3231.pdf",
+)];
+
+/// What the symbols of the parameters stand for.
+const SYMBOLS: &[(&str, &str)] = &[
+    ("tHD:DAT", "Delay from SCL low to a change of SDA"),
+    ("tREC", "Time from power-on to RST released"),
+    ("PBDB", "Time that RST is held low after the press of a button"),
+    ("tRST", "Time that RST is held low after the release of a button"),
+];
+
 /// Describes the DS3231 of one temperature range, in °C, by its ordering codes.
 ///
 /// The supplies are those of Recommended Operating Conditions, and the
@@ -829,6 +845,8 @@ macro_rules! ds3231 {
             }),
             outputs: &[&OUTPUT, &RST],
             contents: None,
+            documents: DOCUMENTS,
+            symbols: SYMBOLS,
             columns: &[Column {
                 from: Voltage::from_mv(2_300),
                 parameters: Table {

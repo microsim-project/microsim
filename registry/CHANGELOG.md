@@ -27,6 +27,7 @@ What changes for users of `microsim-registry`.
 - The feature `esp32c3` has the ESP32-C3 of `microsim-esp` 0.1.0, as
   `Family::Esp`, and `esp` turns it on. It needs the image of its boot ROM as the
   memory `rom`.
+- Adds `Listing::documents`, the datasheet and the other documents of a part.
 
 ## 0.1.0
 

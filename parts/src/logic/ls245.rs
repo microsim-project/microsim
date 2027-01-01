@@ -21,6 +21,7 @@
 //! and enable times from OE for them.
 
 use microsim_core::param::{Parameters, Row, Table};
+use microsim_core::part::Document;
 use microsim_core::pin::{Delays, In, Out};
 use microsim_core::sim::net::{Level, NetId};
 use microsim_core::sim::{Builder, Time};
@@ -167,6 +168,20 @@ pub static SN74LS245: Description = Description {
     supply: Some(LS),
     outputs: &[&OUTPUT],
     contents: None,
+    documents: &[Document::new(
+        "SDLS146",
+        "B",
+        "SN54LS245, SN74LS245 octal bus transceivers with 3-state outputs, datasheet",
+        "https://www.ti.com/lit/ds/symlink/sn74ls245.pdf",
+    )],
+    symbols: &[
+        ("tPLH", "Delay from A or B to the other side rising"),
+        ("tPHL", "Delay from A or B to the other side falling"),
+        ("tPZH", "Delay from OE to A or B driven high"),
+        ("tPZL", "Delay from OE to A or B driven low"),
+        ("tPHZ", "Delay from OE to A or B released from high"),
+        ("tPLZ", "Delay from OE to A or B released from low"),
+    ],
     columns: &[Column { from: Voltage::from_mv(4750), parameters: TABLE, add: ADD }],
 };
 

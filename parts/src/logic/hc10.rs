@@ -10,6 +10,7 @@
 //! input no level of its own (section 8.3.2).
 
 use microsim_core::param::{Row, Table};
+use microsim_core::part::Document;
 use microsim_core::pin::{In, Out};
 use microsim_core::sim::{Builder, Time};
 use microsim_core::units::Voltage;
@@ -83,6 +84,13 @@ pub static SN74HC10: Description = Description {
     supply: Some(HC),
     outputs: &[&HC_STANDARD],
     contents: None,
+    documents: &[Document::new(
+        "SCLS083",
+        "E",
+        "SN54HC10, SN74HC10 triple 3-input NAND gates, datasheet",
+        "https://www.ti.com/lit/ds/symlink/sn74hc10.pdf",
+    )],
+    symbols: &[("tpd", "Delay from A, B or C to Y")],
     columns: &[
         Column { from: Voltage::from_volts(2), parameters: SN74_2V, add: ADD },
         Column { from: Voltage::from_mv(4500), parameters: SN74_4V5, add: ADD },

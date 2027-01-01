@@ -12,6 +12,7 @@
 use std::fmt;
 use std::sync::OnceLock;
 
+use microsim_core::part::Document;
 use microsim_desc::{Chip, Package};
 #[cfg(feature = "parts")]
 use microsim_parts::description::{Description, UNCONNECTED};
@@ -77,6 +78,15 @@ impl Listing {
     /// The name of its package, such as `"32A"`.
     pub fn package(&self) -> &'static str {
         &self.pinout.name
+    }
+
+    /// Its datasheet, and then its manuals, errata and application notes.
+    pub fn documents(&self) -> &'static [Document] {
+        match self.source {
+            Source::Chip(chip) => &chip.documents,
+            #[cfg(feature = "parts")]
+            Source::Part(description) => description.documents,
+        }
     }
 
     /// The description of its chip, if it is a chip that has one.

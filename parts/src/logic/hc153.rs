@@ -25,6 +25,7 @@
 //! take the same time.
 
 use microsim_core::param::{Parameters, Row, Table};
+use microsim_core::part::Document;
 use microsim_core::pin::{In, Out};
 use microsim_core::sim::net::NetId;
 use microsim_core::sim::{Builder, Time, first};
@@ -179,6 +180,17 @@ pub static SN74HC153: Description = Description {
     supply: Some(HC),
     outputs: &[&HC_BUS],
     contents: None,
+    documents: &[Document::new(
+        "SCLS112",
+        "E",
+        "SN54HC153, SN74HC153 dual 4-line to 1-line data selectors/multiplexers, datasheet",
+        "https://www.ti.com/lit/ds/symlink/sn74hc153.pdf",
+    )],
+    symbols: &[
+        ("tpd(A,B-Y)", "Delay from A or B to Y"),
+        ("tpd(C-Y)", "Delay from a data input C to Y"),
+        ("tpd(G-Y)", "Delay from G to Y"),
+    ],
     columns: &[
         Column { from: Voltage::from_volts(2), parameters: SN74_2V, add: ADD },
         Column { from: Voltage::from_mv(4500), parameters: SN74_4V5, add: ADD },

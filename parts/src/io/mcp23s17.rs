@@ -51,6 +51,7 @@
 //! whether CS has been toggled.
 
 use microsim_core::param::{Parameters, Row, Table};
+use microsim_core::part::Document;
 use microsim_core::pin::In;
 use microsim_core::sim::net::{Level, NetId};
 use microsim_core::sim::{Builder, TaskCx, Time};
@@ -315,6 +316,23 @@ pub static MCP23S17: Description = Description {
     supply: Some(mcp23x17::SUPPLY),
     outputs: &[&mcp23x17::GPIO, &mcp23x17::INT, &SO],
     contents: None,
+    documents: &[Document::new(
+        "DS20001952",
+        "D",
+        "MCP23017/MCP23S17 16-Bit I/O Expander with Serial Interface data sheet",
+        "https://ww1.microchip.com/downloads/aemDocuments/documents/APID/ProductDocuments/DataSheets/MCP23017-Data-Sheet-DS20001952.pdf",
+    )],
+    symbols: &[
+        ("TV", "Delay from SCK low to SO valid"),
+        ("TDIS", "Delay from CS high to SO released"),
+        ("TGPOV", "Delay from the last bit of a written byte to a GP output valid"),
+        ("TGPIV", "Delay from a change of a GP input to GPIO reading it"),
+        (
+            "TINTD,TGPINT",
+            "Delay from an interrupt-on-change event, or the read that clears it, to INT",
+        ),
+        ("TIOZ", "Delay from RESET low to the outputs released"),
+    ],
     columns: &[
         Column {
             from: Voltage::from_mv(1_800),

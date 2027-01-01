@@ -68,6 +68,7 @@
 //! power-on reset sets them when the power returns (section 8.4).
 
 use microsim_core::param::{Limits, Parameters, Row, Table};
+use microsim_core::part::Document;
 use microsim_core::pin::{In, Out};
 use microsim_core::sim::net::{Drive, NetId};
 use microsim_core::sim::{Builder, State, TaskCx, Time, first};
@@ -502,6 +503,22 @@ const PARAMETERS: Table = Table {
     ],
 };
 
+/// The documents of the parts.
+const DOCUMENTS: &[Document] = &[Document::new(
+    "PCF8574",
+    "5",
+    "PCF8574; PCF8574A remote 8-bit I/O expander for I2C-bus with interrupt, product data sheet",
+    "https://www.nxp.com/docs/en/data-sheet/PCF8574_PCF8574A.pdf",
+)];
+
+/// What the symbols of the parameters stand for.
+const SYMBOLS: &[(&str, &str)] = &[
+    ("tVD;DAT", "Delay from SCL low to SDA valid"),
+    ("tv(Q)", "Delay from the write pulse to the pins valid"),
+    ("tv(INT)", "Delay from a change on the pins to INT valid"),
+    ("trst(INT)", "Delay from SCL to INT reset"),
+];
+
 /// NXP's PCF8574, at addresses 20h to 27h.
 ///
 /// Its names are those of table 1 without the SSOP20, whose pins are numbered
@@ -512,6 +529,8 @@ pub static PCF8574: Description = Description {
     supply: Some(SUPPLY),
     outputs: &[&PORT, &SDA, &INT],
     contents: None,
+    documents: DOCUMENTS,
+    symbols: SYMBOLS,
     columns: &[Column {
         from: Voltage::from_mv(2_500),
         parameters: PARAMETERS,
@@ -529,6 +548,8 @@ pub static PCF8574A: Description = Description {
     supply: Some(SUPPLY),
     outputs: &[&PORT, &SDA, &INT],
     contents: None,
+    documents: DOCUMENTS,
+    symbols: SYMBOLS,
     columns: &[Column {
         from: Voltage::from_mv(2_500),
         parameters: PARAMETERS,

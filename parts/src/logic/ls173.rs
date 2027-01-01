@@ -39,6 +39,7 @@
 
 use microsim_core::Finding;
 use microsim_core::param::{Parameters, Row, Table};
+use microsim_core::part::Document;
 use microsim_core::pin::check::pulse_check;
 use microsim_core::pin::{Delays, In, Out};
 use microsim_core::sim::net::{Electrical, Level, NetId};
@@ -421,6 +422,21 @@ pub static SN74LS173A: Description = Description {
     supply: Some(LS),
     outputs: &[&LS_BUS],
     contents: None,
+    documents: &[Document::new(
+        "SDLS067",
+        "A",
+        "SN54173, SN54LS173A, SN74173, SN74LS173A 4-bit D-type registers, datasheet",
+        "https://www.ti.com/lit/ds/symlink/sn74ls173a.pdf",
+    )],
+    symbols: &[
+        ("tPLH", "Delay from CLK to Q rising"),
+        ("tPHL(CLK-Q)", "Delay from CLK to Q falling"),
+        ("tPHL(CLR-Q)", "Delay from CLR to Q falling"),
+        ("tPZH", "Delay from M or N to Q driven high"),
+        ("tPZL", "Delay from M or N to Q driven low"),
+        ("tPHZ", "Delay from M or N to Q released from high"),
+        ("tPLZ", "Delay from M or N to Q released from low"),
+    ],
     columns: &[Column {
         from: Voltage::from_mv(4750),
         parameters: TABLE,

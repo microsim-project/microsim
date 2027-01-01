@@ -45,6 +45,7 @@
 
 use microsim_core::Finding;
 use microsim_core::param::{Parameters, Row, Table};
+use microsim_core::part::Document;
 use microsim_core::pin::{Delays, In, Out};
 use microsim_core::sim::net::{Drive, Level, NetId};
 use microsim_core::sim::{Builder, TaskCx, Time, first};
@@ -514,6 +515,24 @@ pub static F189: Description = Description {
     supply: Some(Supply::vcc_to_gnd(4_500, 5_000, 5_500)),
     outputs: &[&OUTPUT],
     contents: None,
+    documents: &[Document::new(
+        "DS009493",
+        "2002-06",
+        "74F189 64-Bit Random Access Memory with 3-STATE Outputs",
+        "https://web.archive.org/web/20031213194544id_/http://www.fairchildsemi.com:80/ds/74/74F189.pdf",
+    )],
+    symbols: &[
+        ("tPLH(A-O)", "Delay from the address to O rising"),
+        ("tPHL(A-O)", "Delay from the address to O falling"),
+        ("tPZH(CS-O)", "Delay from CS to O driven high"),
+        ("tPZL(CS-O)", "Delay from CS to O driven low"),
+        ("tPHZ(CS-O)", "Delay from CS to O released from high"),
+        ("tPLZ(CS-O)", "Delay from CS to O released from low"),
+        ("tPZH(WE-O)", "Delay from WE to O driven high"),
+        ("tPZL(WE-O)", "Delay from WE to O driven low"),
+        ("tPHZ(WE-O)", "Delay from WE to O released from high"),
+        ("tPLZ(WE-O)", "Delay from WE to O released from low"),
+    ],
     columns: &[Column {
         from: Voltage::from_mv(4500),
         parameters: DELAYS,

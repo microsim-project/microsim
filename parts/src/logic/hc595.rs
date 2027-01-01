@@ -30,6 +30,7 @@
 
 use microsim_core::Finding;
 use microsim_core::param::{Parameters, Row, Table};
+use microsim_core::part::Document;
 use microsim_core::pin::check::pulse_check;
 use microsim_core::pin::{In, Out};
 use microsim_core::sim::net::{Drive, Level, NetId};
@@ -230,6 +231,19 @@ pub static SN74HC595: Description = Description {
     supply: Some(HC),
     outputs: &[&HC_BUS, &SERIAL],
     contents: None,
+    documents: &[Document::new(
+        "SCLS041",
+        "J",
+        "SNx4HC595 8-bit shift registers with 3-state output registers, datasheet",
+        "https://www.ti.com/lit/ds/symlink/sn74hc595.pdf",
+    )],
+    symbols: &[
+        ("tpd(SRCLK-QH')", "Delay from SRCLK to QH'"),
+        ("tpd(RCLK-Q)", "Delay from RCLK to the outputs QA to QH"),
+        ("tPHL", "Delay from SRCLR to QH' low"),
+        ("ten", "Delay from OE to the outputs QA to QH driven"),
+        ("tdis", "Delay from OE to the outputs QA to QH released"),
+    ],
     columns: &[
         Column {
             from: Voltage::from_volts(2),

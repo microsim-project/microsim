@@ -19,6 +19,7 @@
 //! knows. Section 9.1 says that inputs "must not ever be left floating".
 
 use microsim_core::param::{Parameters, Row, Table};
+use microsim_core::part::Document;
 use microsim_core::pin::{In, Out};
 use microsim_core::sim::net::{Level, NetId};
 use microsim_core::sim::{Builder, Time};
@@ -159,6 +160,17 @@ pub static SN74HC540: Description = Description {
     supply: Some(HC),
     outputs: &[&HC_BUS],
     contents: None,
+    documents: &[Document::new(
+        "SCLS007",
+        "F",
+        "SN54HC540, SN74HC540 octal buffers and line drivers with 3-state outputs, datasheet",
+        "https://www.ti.com/lit/ds/symlink/sn74hc540.pdf",
+    )],
+    symbols: &[
+        ("tpd", "Delay from A to Y"),
+        ("ten", "Delay from OE to Y driven"),
+        ("tdis", "Delay from OE to Y released"),
+    ],
     columns: &[
         Column { from: Voltage::from_volts(2), parameters: SN74_2V, add: ADD },
         Column { from: Voltage::from_mv(4500), parameters: SN74_4V5, add: ADD },

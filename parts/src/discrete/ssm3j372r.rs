@@ -32,6 +32,7 @@
 
 use microsim_core::ComponentFault;
 use microsim_core::param::{Limits, Parameters, Row, Table, Values};
+use microsim_core::part::Document;
 use microsim_core::pin::Out;
 use microsim_core::sim::net::{Drive, Electrical, InputId, Level, NetId, Rails};
 use microsim_core::sim::{Builder, TaskCx, Time};
@@ -96,6 +97,29 @@ pub static SSM3J372R: Description = Description {
     supply: None,
     outputs: &[],
     contents: None,
+    documents: &[Document::new(
+        "SSM3J372R",
+        "8.0",
+        "SSM3J372R silicon P-channel MOSFET, datasheet",
+        "https://toshiba.semicon-storage.com/info/docget.jsp?did=59199&prodName=SSM3J372R",
+    )],
+    symbols: &[
+        (
+            "RDS(ON)(-1.8V)",
+            "Resistance from drain to source with the gate at -1.8 V from the source",
+        ),
+        (
+            "RDS(ON)(-2.5V)",
+            "Resistance from drain to source with the gate at -2.5 V from the source",
+        ),
+        (
+            "RDS(ON)(-4.5V)",
+            "Resistance from drain to source with the gate at -4.5 V from the source",
+        ),
+        ("RDS(ON)(-10V)", "Resistance from drain to source with the gate at -10 V from the source"),
+        ("ton", "Time to switch on"),
+        ("toff", "Time to switch off"),
+    ],
     columns: &[Column {
         from: Voltage::from_uv(0),
         parameters: PARAMETERS,

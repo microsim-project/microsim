@@ -31,6 +31,7 @@
 //! can happen.
 
 use microsim_core::param::{Parameters, Row, Table};
+use microsim_core::part::Document;
 use microsim_core::sim::net::NetId;
 use microsim_core::sim::{Builder, Time};
 use microsim_core::units::Voltage;
@@ -160,6 +161,23 @@ const fn column(rows: &'static [Row]) -> Column {
     }
 }
 
+/// The documents of the parts.
+const DOCUMENTS: &[Document] = &[Document::new(
+    "M27C322",
+    "3",
+    "M27C322 32 Mbit (2Mb x16) UV EPROM and OTP EPROM, datasheet",
+    "https://datasheet.octopart.com/M27C322-100F1-STMicroelectronics-datasheet-84247.pdf",
+)];
+
+/// What the symbols of the parameters stand for.
+const SYMBOLS: &[(&str, &str)] = &[
+    ("tAVQV", "Delay from the address to the outputs valid"),
+    ("tELQV", "Delay from E low to the outputs valid"),
+    ("tGLQV", "Delay from G low to the outputs valid"),
+    ("tEHQZ,tGHQZ", "Delay from E or G high to the outputs released"),
+    ("tAXQX", "Time that the outputs hold their levels after a change of the address"),
+];
+
 /// ST's M27C322-80.
 ///
 /// Its names follow the scheme of table 15. The datasheet does not say which of
@@ -180,6 +198,8 @@ pub static M27C322_80: Description = Description {
     supply: Some(SUPPLY),
     outputs: &[&eprom::OUTPUT],
     contents: CONTENTS,
+    documents: DOCUMENTS,
+    symbols: SYMBOLS,
     columns: &[column(&[
         Row::at_most("tAVQV", Timing::M27C322_80.address_to_output),
         Row::at_most("tELQV", Timing::M27C322_80.e_to_output),
@@ -206,6 +226,8 @@ pub static M27C322_100: Description = Description {
     supply: Some(SUPPLY),
     outputs: &[&eprom::OUTPUT],
     contents: CONTENTS,
+    documents: DOCUMENTS,
+    symbols: SYMBOLS,
     columns: &[column(&[
         Row::at_most("tAVQV", Timing::M27C322_100.address_to_output),
         Row::at_most("tELQV", Timing::M27C322_100.e_to_output),

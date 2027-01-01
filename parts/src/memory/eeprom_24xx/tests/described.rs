@@ -47,6 +47,16 @@ fn the_pinout_follows_the_datasheet() {
     }
 }
 
+/// The titles of the data sheets name their three devices.
+#[test]
+fn a_part_has_the_data_sheet_of_its_size() {
+    for part in described() {
+        let device = part.names[0].0.split('-').next().unwrap();
+        let [data_sheet] = part.documents else { panic!("{device} has one data sheet") };
+        assert!(data_sheet.title.contains(device), "{device} has {}", data_sheet.title);
+    }
+}
+
 /// The ordering codes have the device, the temperature range and the package,
 /// such as "24LC256-I/P".
 ///

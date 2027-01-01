@@ -42,6 +42,7 @@
 
 use microsim_core::Finding;
 use microsim_core::param::{Parameters, Row, Table};
+use microsim_core::part::Document;
 use microsim_core::pin::check::{frequency_check, pulse_check};
 use microsim_core::pin::{In, Out};
 use microsim_core::sim::net::{Drive, Level, NetId};
@@ -307,6 +308,17 @@ pub static CD74HCT574: Description = Description {
     supply: Some(HCT),
     outputs: &[&OUTPUT],
     contents: None,
+    documents: &[Document::new(
+        "SCHS183",
+        "E",
+        "CD54HC374, CD74HC374, CD54HCT374, CD74HCT374, CD54HC574, CD74HC574, CD54HCT574, CD74HCT574 octal D-type flip-flops, 3-state, positive-edge triggered, datasheet",
+        "https://www.ti.com/lit/ds/symlink/cd74hct574.pdf",
+    )],
+    symbols: &[
+        ("tPLH,tPHL", "Delay from CP to Q"),
+        ("tPZL,tPZH", "Delay from OE to Q driven"),
+        ("tPLZ,tPHZ", "Delay from OE to Q released"),
+    ],
     columns: &[Column {
         from: Voltage::from_mv(4500),
         parameters: CD74_4V5,

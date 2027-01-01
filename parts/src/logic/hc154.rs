@@ -12,6 +12,7 @@
 //! enable input, unless the other enable is high.
 
 use microsim_core::param::{Parameters, Row, Table};
+use microsim_core::part::Document;
 use microsim_core::pin::{In, Out};
 use microsim_core::sim::net::NetId;
 use microsim_core::sim::{Builder, Time};
@@ -130,6 +131,16 @@ pub static CD74HC154: Description = Description {
     supply: Some(HC),
     outputs: &[&CD74_STANDARD],
     contents: None,
+    documents: &[Document::new(
+        "SCHS152",
+        "D",
+        "CD54HC154, CD74HC154, CD54HCT154, CD74HCT154 4- to 16-line decoder/demultiplexer, datasheet",
+        "https://www.ti.com/lit/ds/symlink/cd74hc154.pdf",
+    )],
+    symbols: &[
+        ("tPLH,tPHL(A-Y)", "Delay from the address to an output"),
+        ("tPLH,tPHL(E1,E2-Y)", "Delay from E1 or E2 to an output"),
+    ],
     columns: &[
         Column { from: Voltage::from_volts(2), parameters: CD74_2V, add: ADD },
         Column { from: Voltage::from_mv(4500), parameters: CD74_4V5, add: ADD },

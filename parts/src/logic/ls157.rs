@@ -24,6 +24,7 @@
 //! inputs change at once, it follows after the longest of their delays.
 
 use microsim_core::param::{Parameters, Row, Table};
+use microsim_core::part::Document;
 use microsim_core::pin::{Delays, In, Out};
 use microsim_core::sim::net::{Drive, NetId};
 use microsim_core::sim::{Builder, Time, first};
@@ -174,6 +175,20 @@ pub static SN74LS157: Description = Description {
     supply: Some(LS),
     outputs: &[&LS_STANDARD],
     contents: None,
+    documents: &[Document::new(
+        "SDLS058",
+        "1988-03",
+        "SN54157, SN54LS157, SN54LS158, SN54S157, SN54S158, SN74157, SN74LS157, SN74LS158, SN74S157, SN74S158 quadruple 2-line to 1-line data selectors/multiplexers, datasheet",
+        "https://www.ti.com/lit/ds/symlink/sn74ls157.pdf",
+    )],
+    symbols: &[
+        ("tPLH(A,B-Y)", "Delay from A or B to Y rising"),
+        ("tPHL(A,B-Y)", "Delay from A or B to Y falling"),
+        ("tPLH(G-Y)", "Delay from G to Y rising"),
+        ("tPHL(G-Y)", "Delay from G to Y falling"),
+        ("tPLH(A/B-Y)", "Delay from A/B to Y rising"),
+        ("tPHL(A/B-Y)", "Delay from A/B to Y falling"),
+    ],
     columns: &[Column { from: Voltage::from_mv(4750), parameters: TABLE, add: ADD }],
 };
 

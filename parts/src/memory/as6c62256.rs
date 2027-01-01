@@ -71,7 +71,7 @@ use std::collections::VecDeque;
 
 use microsim_core::Finding;
 use microsim_core::param::{Parameters, Row, Table};
-use microsim_core::part::Handle;
+use microsim_core::part::{Document, Handle};
 use microsim_core::pin::{In, Out};
 use microsim_core::sim::net::{Drive, Level, NetId};
 use microsim_core::sim::task::Wait;
@@ -639,6 +639,24 @@ pub static AS6C62256_55: Description = Description {
     supply: Some(Supply { gnd: "VSS", ..Supply::vcc_to_gnd(2_700, 3_300, 5_500) }),
     outputs: &[&OUTPUT],
     contents: None,
+    documents: &[Document::new(
+        "AS6C62256",
+        "1.2",
+        "AS6C62256 256K (32K x 8) low power CMOS SRAM, datasheet",
+        "https://web.archive.org/web/20191017042536id_/https://www.alliancememory.com/wp-content/uploads/pdf/AS6C62256%2023%20March%202016%20rev1.2.pdf",
+    )],
+    symbols: &[
+        ("tAA", "Delay from the address to the outputs valid"),
+        ("tACE", "Delay from CE low to the outputs valid"),
+        ("tOE", "Delay from OE low to the outputs valid"),
+        ("tCLZ", "Delay from CE low to the outputs driven"),
+        ("tOLZ", "Delay from OE low to the outputs driven"),
+        ("tCHZ", "Delay from CE high to the outputs released"),
+        ("tOHZ", "Delay from OE high to the outputs released"),
+        ("tOH", "Time that the outputs hold their levels after a change of the address"),
+        ("tOW", "Delay from the end of a write to the outputs driven"),
+        ("tWHZ", "Delay from the start of a write to the outputs released"),
+    ],
     columns: &[Column {
         from: Voltage::from_mv(2700),
         parameters: DELAYS,

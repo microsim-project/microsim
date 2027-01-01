@@ -185,5 +185,16 @@ pub(crate) fn parameters(outputs: &[&Output]) -> Vec<Row> {
     rows.into_iter().flatten().collect()
 }
 
+/// What `symbol` stands for, if it is one of the [`parameters`] of a part with
+/// `outputs`.
+pub(crate) fn meaning(outputs: &[&Output], symbol: &str) -> Option<&'static str> {
+    let row = parameters(outputs).into_iter().find(|row| row.symbol == symbol)?;
+    match row.symbol {
+        LOW => Some("Resistance of an output that drives low"),
+        HIGH => Some("Resistance of an output that drives high"),
+        _ => Some("Pull-up of an output"),
+    }
+}
+
 #[cfg(test)]
 mod tests;

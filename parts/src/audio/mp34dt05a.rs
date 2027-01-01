@@ -37,7 +37,7 @@
 use std::f64::consts::FRAC_1_SQRT_2;
 
 use microsim_core::param::{Parameters, Row, Table};
-use microsim_core::part::Handle;
+use microsim_core::part::{Document, Handle};
 use microsim_core::pin::{In, Out};
 use microsim_core::sim::net::{Drive, DriverId, Electrical, NetId};
 use microsim_core::sim::{Builder, Quantity, Sim, TaskCx, Time};
@@ -129,6 +129,17 @@ pub static MP34DT05A: Description = Description {
     supply: Some(Supply { vcc: "VDD", ..Supply::vcc_to_gnd(1_600, 1_800, 3_600) }),
     outputs: &[&OUTPUT],
     contents: None,
+    documents: &[Document::new(
+        "DS12239",
+        "5",
+        "MP34DT05-A MEMS digital microphone with PDM output, datasheet",
+        "https://www.st.com/resource/en/datasheet/mp34dt05-a.pdf",
+    )],
+    symbols: &[
+        ("Ton", "Turn-on time, from the first edge of CLK to valid data"),
+        ("Tdv", "Delay from an edge of CLK to valid data"),
+        ("Tdis", "Delay from the other edge of CLK to DOUT released"),
+    ],
     columns: &[Column {
         from: Voltage::from_mv(1_600),
         parameters: Table {

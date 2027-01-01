@@ -99,7 +99,7 @@
 //! the power returns after one.
 
 use microsim_core::param::{Parameters, Row, Table};
-use microsim_core::part::Handle;
+use microsim_core::part::{Document, Handle};
 use microsim_core::pin::{In, Out};
 use microsim_core::sim::net::{Drive, Level, NetId};
 use microsim_core::sim::task::Wait;
@@ -756,6 +756,23 @@ const AT28C256_15_COLUMN: Column = {
     }
 };
 
+/// The documents of the parts.
+const DOCUMENTS: &[Document] = &[Document::new(
+    "DS20006386",
+    "B",
+    "AT28C256 Industrial Grade 256-Kbit (32,768 x 8) paged parallel EEPROM, datasheet",
+    "https://ww1.microchip.com/downloads/aemDocuments/documents/MPD/ProductDocuments/DataSheets/AT28C256-Industrial-Grade-256-Kbit-Paged-Parallel-EEPROM-Data-Sheet-DS20006386.pdf",
+)];
+
+/// What the symbols of the parameters stand for.
+const SYMBOLS: &[(&str, &str)] = &[
+    ("tACC", "Delay from the address to the outputs valid"),
+    ("tCE", "Delay from CE low to the outputs valid"),
+    ("tOE", "Delay from OE low to the outputs valid"),
+    ("tDF", "Delay from CE or OE high to the outputs released"),
+    ("tWC", "Time of a write cycle"),
+];
+
 /// Microchip's AT28C256-15, and the AT28C256E-15, which endures more writes.
 ///
 /// Its names are those of tables 9-1 and 9-2 without the PLCC, its supply that
@@ -766,6 +783,8 @@ pub static AT28C256_15: Description = Description {
     supply: Some(Supply::vcc_to_gnd(4_500, 5_000, 5_500)),
     outputs: &[&OUTPUT],
     contents: CONTENTS,
+    documents: DOCUMENTS,
+    symbols: SYMBOLS,
     columns: &[AT28C256_15_COLUMN],
 };
 
@@ -798,6 +817,8 @@ pub static AT28C256F_15: Description = Description {
     supply: Some(Supply::vcc_to_gnd(4_500, 5_000, 5_500)),
     outputs: &[&OUTPUT],
     contents: CONTENTS,
+    documents: DOCUMENTS,
+    symbols: SYMBOLS,
     columns: &[AT28C256F_15_COLUMN],
 };
 

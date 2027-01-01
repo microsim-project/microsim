@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use microsim_core::chip::{BuildError, Wiring};
 use microsim_core::param::{Param, Parameters};
-use microsim_core::part::Part;
+use microsim_core::part::{Document, Part};
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Rails, SourceId};
 use microsim_core::sim::{Sim, Time};
 use microsim_core::units::Voltage;
@@ -204,6 +204,47 @@ fn every_description_has_columns_in_its_supply_range_with_the_same_parameters() 
         assert!(columns.iter().all(|column| symbols(column) == first), "{name}");
         let once: BTreeSet<_> = first.iter().collect();
         assert_eq!(once.len(), first.len(), "{name} has a symbol twice");
+    }
+}
+
+#[test]
+fn every_description_says_what_its_parameters_stand_for() {
+    for part in crate::DESCRIBED {
+        let name = part.names[0].0;
+        let rows = || part.columns.iter().flat_map(|column| part.parameters(column));
+        let unknown: BTreeSet<_> =
+            rows().map(|row| row.symbol).filter(|symbol| part.meaning(symbol).is_none()).collect();
+        assert!(unknown.is_empty(), "{name} does not say what {unknown:?} are");
+        let own: BTreeSet<_> = part
+            .columns
+            .iter()
+            .flat_map(|column| column.parameters.rows)
+            .map(|row| row.symbol)
+            .collect();
+        let symbols: Vec<_> = part.symbols.iter().map(|(symbol, _)| *symbol).collect();
+        assert_eq!(symbols.len(), own.len(), "{name} has {own:?}, and describes {symbols:?}");
+        assert_eq!(BTreeSet::from_iter(symbols), own, "{name}");
+        assert!(part.symbols.iter().all(|(_, meaning)| !meaning.is_empty()), "{name}");
+    }
+}
+
+#[test]
+fn the_resistances_of_a_parts_outputs_have_a_meaning() {
+    assert_eq!(SN74HC595.meaning("ROL"), Some("Resistance of an output that drives low"));
+    assert_eq!(SN74HC595.meaning("ROH"), Some("Resistance of an output that drives high"));
+    assert_eq!(SN74HC595.meaning("RPU"), None, "it has no pull-up");
+    assert_eq!(SN74HC595.meaning("tpd(RCLK-Q)"), Some("Delay from RCLK to the outputs QA to QH"));
+}
+
+#[test]
+fn every_description_has_documents_with_a_revision_a_title_and_a_url() {
+    for part in crate::DESCRIBED {
+        let name = part.names[0].0;
+        assert!(!part.documents.is_empty(), "{name} names no document");
+        for Document { id, revision, title, url } in part.documents {
+            let given = [id, revision, title].iter().all(|text| !text.is_empty());
+            assert!(given && url.starts_with("http"), "{name} has {id} {revision} {title} {url}");
+        }
     }
 }
 

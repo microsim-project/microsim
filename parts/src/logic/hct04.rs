@@ -10,6 +10,7 @@
 //! nobody knows.
 
 use microsim_core::param::{Row, Table};
+use microsim_core::part::Document;
 use microsim_core::pin::{In, Out};
 use microsim_core::sim::{Builder, Time};
 use microsim_core::units::Voltage;
@@ -82,6 +83,13 @@ pub static SN74HCT04: Description = Description {
     supply: Some(HCT),
     outputs: &[&HC_STANDARD],
     contents: None,
+    documents: &[Document::new(
+        "SCLS042",
+        "F",
+        "SN54HCT04, SN74HCT04 hex inverters, datasheet",
+        "https://www.ti.com/lit/ds/symlink/sn74hct04.pdf",
+    )],
+    symbols: &[("tpd", "Delay from A to Y")],
     columns: &[Column { from: Voltage::from_mv(4500), parameters: SN74_4V5, add: ADD }],
 };
 

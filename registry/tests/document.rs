@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use microsim_registry::registry::{Listing, parts};
+use microsim_registry::registry::{Listing, find, parts};
 
 /// The directories of the chip families, such as `stm32/chips/c0`, and that of
 /// the W65C02S board.
@@ -47,6 +47,15 @@ fn a_family_describes_only_symbols_and_documents_that_its_chips_have() {
     }
 }
 
+/// A chip and a part around it both give their datasheet first.
+#[test]
+fn a_part_has_its_documents() {
+    let first = |name: &str| &find(name).unwrap().documents()[0].id;
+    assert_eq!(first("ATmega328P-PU"), "DS40002061");
+    assert_eq!(first("SN74HC595N"), "SCLS041");
+    assert!(parts().iter().all(|part| !part.documents().is_empty()));
+}
+
 /// Each document is in the `datasheets` repository, in the revision and from
 /// the address that the part gives.
 #[test]
@@ -58,10 +67,12 @@ fn the_documents_of_the_parts_are_in_the_datasheets_repository() {
     let mut entries: BTreeMap<&str, Vec<(&str, &str)>> = BTreeMap::new();
     for entry in index["document"].as_array().unwrap() {
         let text = |key: &str| entry.get(key).and_then(toml::Value::as_str).unwrap_or_default();
-        entries.entry(text("id")).or_default().push((text("revision"), text("source")));
+        let revision = Some(text("revision")).filter(|revision| !revision.is_empty());
+        let revision = revision.unwrap_or_else(|| text("date"));
+        entries.entry(text("id")).or_default().push((revision, text("source")));
     }
     let mut wrong = BTreeSet::new();
-    for document in parts().iter().filter_map(Listing::chip).flat_map(|chip| &chip.documents) {
+    for document in parts().iter().flat_map(Listing::documents) {
         let known = entries.get(&*document.id).map_or(&[][..], |entries| entries);
         if !known.contains(&(&*document.revision, &*document.url)) {
             wrong.insert(format!("{} {}: {}", document.id, document.revision, document.url));

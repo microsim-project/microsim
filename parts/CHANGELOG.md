@@ -11,6 +11,9 @@ What changes for users of `microsim-parts`.
   which reads the memory without the bus. `Timing` has `cycles`, for how long a
   write takes, and `Requirements` has `write_deselect`.
 - Breaking: the `supply` of a `Description` is optional, as a transistor has none.
+- Breaking: a `Description` has the new fields `documents`, its datasheet and what
+  else its model follows, and `symbols`, what the symbols of its parameters stand
+  for. `Description::meaning` looks a symbol up, those of the outputs too.
 - The W25Q16JV programs and erases its memory, its status registers and its
   security registers, with their times and what protects them, reads on two and
   four data lines, wraps bursts, powers down and resets. Read SFDP Register and

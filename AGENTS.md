@@ -120,7 +120,8 @@ model. Read what it says from the extract, never from memory.
 
 The family file of a chip has the same id, revision and URL in `[document]`, and
 the chip file names it. A parameter's symbol needs a description in the family
-file's `[symbols]`. Chips that lack either do not load.
+file's `[symbols]`. Chips that lack either do not load. Parts off the chip have
+both in their `Description`, as `documents` and `symbols`.
 
 ## Code
 

@@ -48,6 +48,7 @@ use std::collections::VecDeque;
 use std::f64::consts::SQRT_2;
 
 use microsim_core::param::Table;
+use microsim_core::part::Document;
 use microsim_core::pin::In;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, NetId};
 use microsim_core::sim::task::Signal;
@@ -151,6 +152,13 @@ pub static PCM5102A: Description = Description {
     }),
     outputs: &[],
     contents: None,
+    documents: &[Document::new(
+        "SLAS859",
+        "C",
+        "PCM5100A/PCM5101A/PCM5102A audio stereo DAC with I2S input, datasheet",
+        "https://www.ti.com/lit/ds/symlink/pcm5102a.pdf",
+    )],
+    symbols: &[],
     columns: &[Column {
         // That of DVDD, which is on the same supply on most boards.
         from: Voltage::from_mv(3_100),

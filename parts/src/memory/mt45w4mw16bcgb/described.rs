@@ -1,7 +1,7 @@
 //! The descriptions of the grades of the MT45W4MW16BCGB.
 
 use microsim_core::param::{Parameters, Row, Table};
-use microsim_core::part::Handle;
+use microsim_core::part::{Document, Handle};
 use microsim_core::sim::Time;
 use microsim_core::sim::net::NetId;
 use microsim_core::units::Voltage;
@@ -93,6 +93,29 @@ const fn rows(timing: &Timing) -> [Row; 11] {
     ]
 }
 
+/// The documents of the part.
+const DOCUMENTS: &[Document] = &[Document::new(
+    "MT45W4MW16BCGB",
+    "F",
+    "MT45W4MW16BCGB 64 Mbit (4M x 16) async/page/burst CellularRAM 1.5 memory, datasheet",
+    "https://media.digikey.com/pdf/Data%20Sheets/Micron%20Technology%20Inc%20PDFs/MT45W4MW16BCGB.pdf",
+)];
+
+/// What the symbols of the parameters stand for.
+const SYMBOLS: &[(&str, &str)] = &[
+    ("tAA", "Delay from the address to the data"),
+    ("tAADV", "Delay from ADV# falling to the data"),
+    ("tAPA", "Delay from the address to the data within a page"),
+    ("tBA", "Delay from LB# or UB# falling to the data"),
+    ("tCO", "Delay from CE# falling to the data"),
+    ("tOE", "Delay from OE# falling to the data"),
+    ("tBOE", "Delay from OE# falling to the data in a burst"),
+    ("tACLK", "Delay from CLK to the data of a burst"),
+    ("tKOH", "Time that the data of a burst hold after CLK"),
+    ("tOH", "Time that the data hold after a change of the address"),
+    ("tCEW", "Delay from CE# falling to WAIT"),
+];
+
 /// The nets of the chip's pins, from the net on each pin of [`PINS`] by name.
 pub(super) fn pinout(pin: &dyn Fn(&str) -> NetId) -> Pins {
     Pins {
@@ -118,6 +141,8 @@ macro_rules! grade {
             supply: Some(SUPPLY),
             outputs: &[&OUTPUT],
             contents: None,
+            documents: DOCUMENTS,
+            symbols: SYMBOLS,
             columns: &[Column {
                 from: Voltage::from_mv(1_700),
                 parameters: Table { rows: &rows(&Timing::$timing) },

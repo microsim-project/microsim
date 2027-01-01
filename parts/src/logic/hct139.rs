@@ -20,6 +20,7 @@
 //! figure.
 
 use microsim_core::param::{Parameters, Row, Table};
+use microsim_core::part::Document;
 use microsim_core::pin::{In, Out};
 use microsim_core::sim::net::NetId;
 use microsim_core::sim::{Builder, Time};
@@ -131,6 +132,16 @@ pub static CD74HCT139: Description = Description {
     supply: Some(HCT),
     outputs: &[&CD74_STANDARD],
     contents: None,
+    documents: &[Document::new(
+        "SCHS148",
+        "D",
+        "CD54HC139, CD74HC139, CD54HCT139, CD74HCT139 dual 2- to 4-line decoders/demultiplexers, datasheet",
+        "https://www.ti.com/lit/ds/symlink/cd74hct139.pdf",
+    )],
+    symbols: &[
+        ("tPLH,tPHL(A-Y)", "Delay from A0 or A1 to Y"),
+        ("tPLH,tPHL(E-Y)", "Delay from E to Y"),
+    ],
     columns: &[Column { from: Voltage::from_mv(4500), parameters: CD74_4V5, add: ADD }],
 };
 

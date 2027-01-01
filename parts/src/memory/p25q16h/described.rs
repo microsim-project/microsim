@@ -1,7 +1,7 @@
 //! The description of the P25Q16H.
 
 use microsim_core::param::{Row, Table};
-use microsim_core::part::Handle;
+use microsim_core::part::{Document, Handle};
 use microsim_core::sim::Time;
 use microsim_core::sim::net::NetId;
 use microsim_core::units::Voltage;
@@ -60,6 +60,24 @@ pub static P25Q16H: Description = Description {
     outputs: &[&OUTPUT],
     // "Initial Delivery State", section 5.5: "all bits are set to 1".
     contents: Some(Contents { bytes: SIZE, new: Some(0xFF) }),
+    documents: &[Document::new(
+        "P25Q16H Datasheet",
+        "V2.1",
+        "P25Q16H ultra low power 16 Mbit serial multi I/O flash memory datasheet",
+        "https://www.puyasemi.com/download_path/%E6%95%B0%E6%8D%AE%E6%89%8B%E5%86%8C/Flash/P25Q16H_Datasheet_V2.1.pdf",
+    )],
+    symbols: &[
+        ("tCLQV", "Delay from SCLK low to the outputs valid"),
+        ("tSHQZ", "Delay from CS high to the outputs released"),
+        ("tW", "Time to write the status or the configure register"),
+        ("tPP", "Time to program a page or a security register"),
+        ("tPE", "Time to erase a page"),
+        ("tSE", "Time to erase a sector or a security register"),
+        ("tBE1", "Time to erase a block of 32 Kbyte"),
+        ("tBE2", "Time to erase a block of 64 Kbyte"),
+        ("tCE", "Time to erase the whole memory"),
+        ("UID", "Unique ID"),
+    ],
     columns: &[Column {
         from: Voltage::from_mv(2_300),
         parameters: PARAMETERS,

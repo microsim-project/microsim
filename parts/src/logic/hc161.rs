@@ -46,6 +46,7 @@
 //! same time.
 
 use microsim_core::param::{Parameters, Row, Table};
+use microsim_core::part::Document;
 use microsim_core::pin::Delays;
 use microsim_core::sim::net::NetId;
 use microsim_core::sim::{Builder, Time};
@@ -312,6 +313,19 @@ pub static SN74HC161: Description = Description {
     supply: Some(HC),
     outputs: &[&HC_STANDARD],
     contents: None,
+    documents: &[Document::new(
+        "SCLS297",
+        "D",
+        "SN54HC161, SN74HC161 4-bit synchronous binary counters, datasheet",
+        "https://www.ti.com/lit/ds/symlink/sn74hc161.pdf",
+    )],
+    symbols: &[
+        ("tpd(CLK-RCO)", "Delay from CLK to RCO"),
+        ("tpd(CLK-Q)", "Delay from CLK to Q"),
+        ("tpd(ENT-RCO)", "Delay from ENT to RCO"),
+        ("tPHL(CLR-Q)", "Delay from CLR to Q"),
+        ("tPHL(CLR-RCO)", "Delay from CLR to RCO"),
+    ],
     columns: &[
         Column {
             from: Voltage::from_volts(2),
