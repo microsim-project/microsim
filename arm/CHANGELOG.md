@@ -23,6 +23,8 @@ What changes for users of `microsim-arm`.
   either state interrupts code of either, with r4 to r11 and the floating-point
   state of Secure code stacked and cleared for a Non-secure handler. The cycles
   that this adds are provisional.
+- NSACR of an ARMv8-M core without the Security Extension has its fixed value.
+  Touching it stopped the run.
 - VLSTM and VLLDM move the floating-point state on an ARMv8-M core with the
   Security Extension, and FPCCR.TS adds S16 to S31 to what an exception stacks.
 - An exception entry, a return or a lazy save on an ARMv8-M core that would move

@@ -96,6 +96,9 @@ pub(super) mod aircr {
 /// NSACR's CP10 and CP11 (section D1.2.181). The bits of the other
 /// coprocessors, which the core does not have, are RAZ/WI.
 const NSACR_FPU: u32 = 3 << 10;
+/// "If the Security Extension is not implemented this register returns a value
+/// of 0x00000CFF."
+pub(super) const NSACR_ABSENT: u32 = 0xCFF;
 
 /// SAU_CTRL's bits (section D1.2.225).
 const ENABLE: u32 = 1 << 0;

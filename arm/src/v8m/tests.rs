@@ -256,6 +256,7 @@ fn registers_without_a_model_fault_by_name() {
                 | 0xD00..=0xD2C
                 | 0xD34..=0xD44
                 | 0xD88
+                | 0xD8C
                 | 0xD90..=0xDB8
                 | 0xDC0
                 | 0xDC4
@@ -273,7 +274,6 @@ fn registers_without_a_model_fault_by_name() {
         (0xE000_E104, "the core's NVIC_ISERn"),
         (0xE000_ED30, "the core's DFSR"),
         (0xE000_EDFC, "the core's DEMCR"),
-        (0xE000_ED8C, "the core's NSACR"),
         (0xE000_EDD0, "the core's SAU_CTRL"),
         (0xE000_E000, "a reserved address in the System Control Space"),
     ];

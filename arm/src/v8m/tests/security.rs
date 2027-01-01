@@ -256,13 +256,28 @@ fn id_pfr1_tells_whether_the_core_has_the_extension() {
 }
 
 /// Section D1.2: NSACR, the SAU's registers, SFSR and SFAR are "RAZ/WI when
-/// accessed as Non-secure". Without the extension they fault here.
+/// accessed as Non-secure". Without the extension they fault here, but for
+/// NSACR.
 #[test]
 fn the_registers_of_the_secure_state_read_as_zero_from_the_non_secure_one() {
     for addr in SECURE_ONLY {
         let mut m = write_in(Security::NonSecure, addr, u32::MAX).unwrap();
         assert_eq!(peek(&mut m, addr), 0, "{addr:#x}");
-        assert!(matches!(read_in(Security::Absent, addr), Err(ComponentFault::Unmodelled { .. })));
+        if addr != NSACR {
+            let fault = read_in(Security::Absent, addr);
+            assert!(matches!(fault, Err(ComponentFault::Unmodelled { .. })));
+        }
+    }
+}
+
+/// Section D1.2.181: "If the Security Extension is not implemented this
+/// register returns a value of 0x00000CFF". The start-up code of NXP's LPC55S69
+/// writes to that of such a core.
+#[test]
+fn nsacr_has_a_fixed_value_without_the_extension() {
+    for value in [0, 0xCFF] {
+        let mut m = write_in(Security::Absent, NSACR, value).unwrap();
+        assert_eq!(peek(&mut m, NSACR), 0xCFF);
     }
 }
 
@@ -275,6 +290,8 @@ fn a_byte_access_to_a_register_of_the_secure_state_is_unpredictable() {
         for security in [Security::NonSecure, SECURE] {
             assert!(is_unpredictable(&run_in(security, &ldrb, |m| m.cpu.r[1] = addr)));
         }
+        let absent = run_in(Security::Absent, &ldrb, |m| m.cpu.r[1] = addr);
+        assert_eq!(is_unpredictable(&absent), addr == NSACR);
     }
 }
 

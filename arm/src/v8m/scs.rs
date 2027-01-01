@@ -109,6 +109,7 @@ pub fn takes(offset: u32, size: Size, security: Security) -> bool {
     size == Size::Word
         || matches!(offset, nvic::IPR0..=0x5EF | reg::SHPR1..=0xD23 | faults::reg::CFSR..=0xD2B)
         || !(is_modelled(offset & !3)
+            || offset & !3 == security::reg::NSACR
             || security.is_present() && security::is_secure_only(offset & !3))
 }
 
@@ -847,6 +848,7 @@ impl Scs {
                     None => 0,
                 }
             }
+            security::reg::NSACR => security::NSACR_ABSENT,
             mpu::reg::TYPE..=mpu::reg::RLAR_A3 | mpu::reg::MAIR0..=mpu::reg::MAIR1 => {
                 self.own.mpu.read(offset)
             }
@@ -935,6 +937,7 @@ impl Scs {
             _ if self.config.security.is_present() && security::is_secure_only(offset) => {
                 self.secure_write(offset, value, pc)?;
             }
+            security::reg::NSACR => {}
             mpu::reg::TYPE..=mpu::reg::RLAR_A3 | mpu::reg::MAIR0..=mpu::reg::MAIR1 => {
                 self.own.mpu.write(offset, value, pc)?;
             }
