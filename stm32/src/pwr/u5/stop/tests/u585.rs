@@ -36,13 +36,45 @@ fn pwr_cr2_switches_the_pages_of_sram3_off_in_stop_mode() {
     }
 }
 
+/// RM0456 rev 7 section 10.10.2: with DMA2DRAMPDS, bit 10 of PWR_CR2, the SRAM
+/// of the DMA2D is off in Stop modes. Its CLUTs are unknown after that.
+#[test]
+fn dma2drampds_has_the_dma2d_lose_its_cluts_in_stop_mode() {
+    const CLUT: u32 = 0x4002_B400;
+    for (cr2, is_kept) in [(0, true), (1 << 11, true), (1 << 10, false)] {
+        let mut b = of_revision("U");
+        b.modify(RCC + rcc::AHB1ENR, 0, 1 << 18).set(CLUT, 5);
+        b.set(PWR + pwr::CR2, cr2).stop(1).press();
+        assert_eq!(b.mcu.read(CLUT, Size::Word).is_ok(), is_kept, "{cr2:#x}");
+        b.set(CLUT, 6);
+        assert_eq!(b.read(CLUT), 6);
+    }
+}
+
+/// Stop mode during a transfer is not covered by the manual.
+#[test]
+fn stop_mode_during_a_transfer_of_the_dma2d_is_refused() {
+    const DMA2D: u32 = 0x4002_B000;
+    let mut b = of_revision("U");
+    b.modify(RCC + rcc::AHB1ENR, 0, 1 << 18);
+    // DMA2D_OMAR, DMA2D_NLR with many pixels, DMA2D_AMTCR, and DMA2D_CR.
+    b.set(DMA2D + 0x3C, 0x2001_0000).set(DMA2D + 0x44, 100 << 16 | 1);
+    b.set(DMA2D + 0x4C, 0xFF01).set(DMA2D, 0b011 << 16 | 1);
+    let fault = b.sleep(1).unwrap_err().to_string();
+    assert!(fault.contains("the DMA2D"), "{fault}");
+}
+
 /// ES0499 rev 12 section 2.2.22, on revision W only. SRAM3's pages are RAMs
 /// too.
 #[test]
 fn a_reset_in_stop_2_with_a_ram_off_is_a_finding_on_revision_w() {
-    for (revision, cr2, strikes) in
-        [("X", 1 << 16, false), ("W", 1 << 16, true), ("W", 0, false), ("U", 1 << 16, false)]
-    {
+    for (revision, cr2, strikes) in [
+        ("X", 1 << 16, false),
+        ("W", 1 << 16, true),
+        ("W", 1 << 10, true),
+        ("W", 0, false),
+        ("U", 1 << 16, false),
+    ] {
         let mut b = of_revision(revision);
         b.set(PWR + pwr::CR2, cr2).stop(2);
         let found = section(nrst_press(&mut b));

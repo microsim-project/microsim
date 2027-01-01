@@ -4,10 +4,10 @@
 //! peripherals, the low-power modes, the core and TrustZone. It has 2 MiB of
 //! flash and SRAM3, and besides the STM32U545's peripherals USART2, COMP2,
 //! OPAMP2, SAI2, SDMMC2, OCTOSPI2 with OTFDEC2, the
-//! [OCTOSPIM](crate::octospim), and four more filters in MDF1, which all have
+//! [OCTOSPIM](crate::octospim), the [DMA2D](crate::dma2d), and four more filters in MDF1, which all have
 //! models.
 //!
-//! The DMA2D, the FSMC, the OTG_FS, UCPD1 and the TSC have none, and stop the
+//! The FSMC, the OTG_FS, UCPD1 and the TSC have none, and stop the
 //! run when touched, naming the register.
 //!
 //! The errata sheet ES0499 rev 12 has more for revision X than for W and U, and

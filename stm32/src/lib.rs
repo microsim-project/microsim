@@ -162,6 +162,8 @@ pub mod dcmi;
 pub mod dlyb;
 #[doc(hidden)]
 pub mod dma;
+#[cfg(feature = "stm32u5")]
+pub mod dma2d;
 #[doc(hidden)]
 pub mod dmamux;
 #[doc(hidden)]

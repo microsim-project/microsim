@@ -83,8 +83,9 @@ fn idcode_gives_the_device_and_its_revision() {
     assert_eq!(mcu.read(0xE004_4000, Size::Word), Ok(0x3007_6482));
 }
 
-/// RM0456 rev 7 tables 137 and 139: 90 and 91 are UCPD1's requests, and 50 to
-/// 52 are triggers of the DMA2D. Neither has a model.
+/// RM0456 rev 7 table 137: 90 and 91 are UCPD1's requests, which has no model.
+/// Table 139 has 50 to 52 as triggers of the DMA2D, and table 157 has them
+/// "Only available on STM32U59x/5Ax products".
 #[test]
 fn what_peripherals_without_a_model_give_the_gpdma_is_refused() {
     let gpdma1 = 0x4002_0000;
@@ -109,7 +110,7 @@ fn what_peripherals_without_a_model_give_the_gpdma_is_refused() {
 /// What has no model stops the run, and is named.
 #[test]
 fn a_peripheral_without_a_model_faults_by_name() {
-    for name in ["DMA2D", "FMC", "OTG_FS", "UCPD1", "TSC"] {
+    for name in ["FMC", "OTG_FS", "UCPD1", "TSC"] {
         let base = device().peripheral(name).unwrap().base;
         let mut mcu = chip("U");
         for result in [mcu.read(base, Size::Word).map(|_| ()), mcu.write(base, Size::Word, 0)] {

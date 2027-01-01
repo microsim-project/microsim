@@ -17,9 +17,9 @@ use crate::trustzone::aware;
 use crate::{
     Constructor, Context, Description, Direction, Error, Family, Model, ModelledRegister,
     PeripheralDescription, Shared, adc, aes, backup_sram, comp, cordic, crc, crs, dac, dbg, dcache,
-    dcmi, dlyb, dma, exti, fdcan, flash, fmac, gate, gpio, gtzc, hash, hsi, i2c, icache, iwdg,
-    lpgpio, lptim, mdf, octospi, octospim, opamp, otfdec, pka, pwr, ramcfg, rcc, reset, rng, rtc,
-    saes, sai, sdmmc, signature, spi, syscfg, tamp, timer, usart, usb, vrefbuf, wwdg,
+    dcmi, dlyb, dma, dma2d, exti, fdcan, flash, fmac, gate, gpio, gtzc, hash, hsi, i2c, icache,
+    iwdg, lpgpio, lptim, mdf, octospi, octospim, opamp, otfdec, pka, pwr, ramcfg, rcc, reset, rng,
+    rtc, saes, sai, sdmmc, signature, spi, syscfg, tamp, timer, usart, usb, vrefbuf, wwdg,
 };
 
 /// The family file.
@@ -149,6 +149,7 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
         "dcache" => (dcache::add, dcache::REGISTERS),
         "dcmi" => (dcmi::add, dcmi::REGISTERS),
         "dlyb" => (dlyb::add, dlyb::REGISTERS),
+        "dma2d" => (dma2d::add, dma2d::REGISTERS),
         "exti" => (exti::u5::add, exti::u5::REGISTERS),
         "flash" => (flash::u5::add, flash::u5::REGISTERS),
         "gpdma" => (dma::u5::add, dma::u5::REGISTERS),
@@ -417,6 +418,8 @@ pub struct State {
     /// How often a Stop mode switched off the RAM of the U5's PKA, by PWR_CR2's
     /// PKARAMPDS.
     pub pka_ram_losses: u32,
+    /// The same of the CLUTs of the DMA2D, by DMA2DRAMPDS.
+    pub dma2d_ram_losses: u32,
     /// The U5's RNG gives numbers, as it last had its clock.
     pub rng_has_numbers: bool,
     /// RCC_AHB1ENR's BKPSRAMEN on the U5: the backup SRAM has its clock.
@@ -479,6 +482,7 @@ impl State {
             adc1_samplings: adc::u5::Samplings::default(),
             pram_losses: 0,
             pka_ram_losses: 0,
+            dma2d_ram_losses: 0,
             rng_has_numbers: false,
             backup_sram_clocked: true,
             lse_tamper: false,

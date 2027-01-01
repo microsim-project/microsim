@@ -147,6 +147,7 @@ const ICRAMPDS: u32 = 1 << 8;
 const PRAMPDS: u32 = 1 << 11;
 const DC1RAMPDS: u32 = 1 << 9;
 const PKARAMPDS: u32 = 1 << 12;
+const DMA2DRAMPDS: u32 = 1 << 10;
 const SRAM4FWU: u32 = 1 << 13;
 const FLASHFWU: u32 = 1 << 14;
 const SRDRUN: u32 = 1 << 31;
@@ -406,6 +407,7 @@ pub struct Pwr {
     requests: bool,
     may_lock_up: bool,
     has_pka: bool,
+    has_dma2d: bool,
     /// The driver of [`gpio::PINS_OFF`].
     pins_off: DriverId,
     /// Whether the package has the SMPS, and a pin for VDDIO2.
@@ -469,6 +471,7 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         has_ucpd: chip.peripheral("UCPD1").is_some(),
         ucpd_dbdis: false,
         has_pka: chip.peripheral("PKA").is_some(),
+        has_dma2d: chip.peripheral("DMA2D").is_some(),
         pins_off,
         has_smps: has_pin("VDDSMPS"),
         has_vddio2: has_pin("VDDIO2"),
@@ -638,7 +641,8 @@ impl Pwr {
         if value & ICRAMPDS != 0 {
             return refused("the ICACHE's SRAM switched off in Stop mode (PWR_CR2 ICRAMPDS)");
         }
-        let others = PRAMPDS | DC1RAMPDS | PKARAMPDS | SRAM4FWU | FLASHFWU | SRDRUN;
+        let dma2d = if self.has_dma2d { DMA2DRAMPDS } else { 0 };
+        let others = PRAMPDS | DC1RAMPDS | PKARAMPDS | SRAM4FWU | FLASHFWU | SRDRUN | dma2d;
         if value & !(self.srams_off | others) != 0 {
             return refused("setting a reserved bit of PWR_CR2");
         }

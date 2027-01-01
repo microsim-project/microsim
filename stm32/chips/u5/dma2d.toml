@@ -1,32 +1,28 @@
 # The Chrom-ART accelerator of the STM32U5 series. RM0456 rev 7 section 19.5.
 #
-# The registers, their offsets and their reset values are taken by script from
-# ST's STM32U585.svd, with the manual's names, and unchecked until a model uses
-# them.
-#
 # The CLUTs, from 0x400 and 0x800, are not described.
 
 # RM0456 rev 7 table 186.
 interrupts = ["global"]
 
 [register]
-CR = { offset = 0x00, reset = 0x0000_0000 }
-ISR = { offset = 0x04, reset = 0x0000_0000 }
-IFCR = { offset = 0x08, reset = 0x0000_0000 }
-FGMAR = { offset = 0x0C, reset = 0x0000_0000 }
-FGOR = { offset = 0x10, reset = 0x0000_0000 }
-BGMAR = { offset = 0x14, reset = 0x0000_0000 }
-BGOR = { offset = 0x18, reset = 0x0000_0000 }
-FGPFCCR = { offset = 0x1C, reset = 0x0000_0000 }
-FGCOLR = { offset = 0x20, reset = 0x0000_0000 }
-BGPFCCR = { offset = 0x24, reset = 0x0000_0000 }
-BGCOLR = { offset = 0x28, reset = 0x0000_0000 }
-FGCMAR = { offset = 0x2C, reset = 0x0000_0000 }
-BGCMAR = { offset = 0x30, reset = 0x0000_0000 }
-OPFCCR = { offset = 0x34, reset = 0x0000_0000 }
-OCOLR = { offset = 0x38, reset = 0x0000_0000 }
-OMAR = { offset = 0x3C, reset = 0x0000_0000 }
-OOR = { offset = 0x40, reset = 0x0000_0000 }
-NLR = { offset = 0x44, reset = 0x0000_0000 }
-LWR = { offset = 0x48, reset = 0x0000_0000 }
-AMTCR = { offset = 0x4C, reset = 0x0000_0000 }
+CR = { offset = 0x00, reset = 0x0000_0000, checked = true }
+ISR = { offset = 0x04, reset = 0x0000_0000, checked = true }
+IFCR = { offset = 0x08, reset = 0x0000_0000, checked = true }
+FGMAR = { offset = 0x0C, reset = 0x0000_0000, checked = true }
+FGOR = { offset = 0x10, reset = 0x0000_0000, checked = true }
+BGMAR = { offset = 0x14, reset = 0x0000_0000, checked = true }
+BGOR = { offset = 0x18, reset = 0x0000_0000, checked = true }
+FGPFCCR = { offset = 0x1C, reset = 0x0000_0000, checked = true }
+FGCOLR = { offset = 0x20, reset = 0x0000_0000, checked = true }
+BGPFCCR = { offset = 0x24, reset = 0x0000_0000, checked = true }
+BGCOLR = { offset = 0x28, reset = 0x0000_0000, checked = true }
+FGCMAR = { offset = 0x2C, reset = 0x0000_0000, checked = true }
+BGCMAR = { offset = 0x30, reset = 0x0000_0000, checked = true }
+OPFCCR = { offset = 0x34, reset = 0x0000_0000, checked = true }
+OCOLR = { offset = 0x38, reset = 0x0000_0000, checked = true }
+OMAR = { offset = 0x3C, reset = 0x0000_0000, checked = true }
+OOR = { offset = 0x40, reset = 0x0000_0000, checked = true }
+NLR = { offset = 0x44, reset = 0x0000_0000, checked = true }
+LWR = { offset = 0x48, reset = 0x0000_0000, checked = true }
+AMTCR = { offset = 0x4C, reset = 0x0000_0000, checked = true }

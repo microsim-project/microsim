@@ -163,3 +163,36 @@ fn pwr_ucpdr_is_as_secure_as_ucpd1() {
         assert_eq!([non_secure, secure, b.load(ucpdr + ALIAS)], reads, "{ucpd1sec} {privileged}");
     }
 }
+
+/// RM section 3.5.4: the DMA2D makes Secure accesses if DMA2DSEC is set, and
+/// privileged ones if DMA2DPRIV is. An SRAM takes both after a reset. MPCBB3
+/// tells of a Non-secure access.
+#[test]
+fn the_dma2d_has_the_rights_of_its_registers() {
+    const DMA2D: u32 = 0x4002_B000;
+    const BIT: u32 = 1 << 5;
+    for (base, rights, expected, events) in [
+        (DMA2D, [0, BIT], 5, [0, 0, 0, 1 << 28, 0, 0]),
+        (DMA2D + ALIAS, [BIT, 0], 5, [0; 6]),
+        (DMA2D + ALIAS, [BIT, BIT], 0x1234, [0; 6]),
+    ] {
+        let mut b = Bench::protected_of(secure());
+        let ahb1enr = b.peek(0x4602_0C88);
+        b.poke(0x4602_0C88, ahb1enr | 1 << 18);
+        b.poke(TZSC1 + SECCFGR1 + 8, rights[0]);
+        b.poke(TZSC1 + PRIVCFGR1 + 8, rights[1]);
+        b.poke(SRAM3_BASE, 5);
+        b.events();
+        // DMA2D_OCOLR, DMA2D_OMAR, DMA2D_NLR, and DMA2D_CR for a fill.
+        for (offset, value) in
+            [(0x38, 0x1234), (0x3C, SRAM3_BASE), (0x44, 1 << 16 | 1), (0, 0b011 << 16 | 1)]
+        {
+            b.poke(base + offset, value);
+        }
+        while b.peek(base) & 1 != 0 {
+            b.pass(1);
+        }
+        assert_eq!(b.peek(SRAM3_BASE), expected, "{rights:?}");
+        assert_eq!(b.events(), events);
+    }
+}

@@ -40,8 +40,8 @@
 //! shorter time from Stop 0 and Stop 1 with FLASHFWU and SRAM4FWU set, and from
 //! Stop 2 with SRAM4FWU, for MSIS at 24 MHz. The model takes the difference off
 //! at every clock. With only one of the two set, Stop 0 and Stop 1 have the
-//! time of neither. PRAMPDS has the FMAC lose its memory, and PKARAMPDS the
-//! PKA.
+//! time of neither. PRAMPDS has the FMAC lose its memory, PKARAMPDS the PKA
+//! and DMA2DRAMPDS the DMA2D its CLUTs.
 //!
 //! The datasheet has a longer time from Stop 3 with FSTEN clear, for MSIS at 24
 //! MHz. The model adds the difference at every clock.
@@ -81,7 +81,9 @@ use microsim_core::peripheral::{BusCx, WaitFor, WaitRequest};
 use microsim_core::sim::Time;
 use microsim_core::sim::net::{Drive, DriverId, Electrical};
 
-use super::{DC1RAMPDS, FLASHFWU, LPMS, PKARAMPDS, PRAMPDS, Pwr, SRAM4FWU, SRDRUN, refused};
+use super::{
+    DC1RAMPDS, DMA2DRAMPDS, FLASHFWU, LPMS, PKARAMPDS, PRAMPDS, Pwr, SRAM4FWU, SRDRUN, refused,
+};
 use crate::gate::{self, Gate, InStop};
 use crate::ramcfg::ecc;
 use crate::{Context, Description, Shared, ramcfg};
@@ -250,6 +252,9 @@ impl Pwr {
         if self.cr2 & PKARAMPDS != 0 {
             cx.shared_mut::<Shared>().u5.pka_ram_losses += 1;
         }
+        if self.cr2 & DMA2DRAMPDS != 0 {
+            cx.shared_mut::<Shared>().u5.dma2d_ram_losses += 1;
+        }
         cx.gate(Pwr::stopped(cx), false);
         self.bus_clocks.iter_mut().for_each(|clock| clock.switch(false, cx));
         self.is_stopped = true;
@@ -294,7 +299,8 @@ impl Pwr {
     /// ES0587 rev 6 section 2.2.12, on revision Z only, and ES0499 rev 12
     /// section 2.2.22, on revision W only (table 3 of both).
     pub(super) fn stop_2_reset_check(&self, cx: &mut BusCx) {
-        let has_ram_off = self.cr2 & (self.srams_off | PRAMPDS | DC1RAMPDS | PKARAMPDS) != 0;
+        let rams = self.srams_off | PRAMPDS | DC1RAMPDS | PKARAMPDS | DMA2DRAMPDS;
+        let has_ram_off = self.cr2 & rams != 0;
         if self.may_lock_up && self.cr1 & LPMS == STOP_2 && !self.smps && has_ram_off {
             let by = "a reset in Stop 2 mode with a RAM off (ES0587 rev 6 section 2.2.12, \
                       ES0499 rev 12 section 2.2.22)";
