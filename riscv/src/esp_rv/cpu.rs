@@ -272,7 +272,7 @@ impl Cpu {
     pub(super) fn spin_until(&mut self, cycle: u64, period: Cycles) {
         let rounds = cycle.saturating_sub(self.now) / u64::from(period);
         let events = self.jump_events();
-        self.csrs.counter.instructions(events, rounds);
+        self.csrs.instructions_count(events, rounds);
         self.skip_until(cycle);
     }
 
@@ -299,7 +299,7 @@ impl Cpu {
             if self.lines == 0 {
                 return Ok(Progress::Asleep);
             }
-            self.csrs.counter.cycles_skip(since, self.now);
+            self.csrs.cycles_skip(since, self.now);
             self.asleep = None;
         }
         if self.interrupt_is_next() {
@@ -396,7 +396,7 @@ impl Cpu {
     /// Count the instruction, in which `events` occurred.
     fn count(&mut self, events: u32) {
         let events = events | self.length_events();
-        self.csrs.counter.instructions(events, 1);
+        self.csrs.instructions_count(events, 1);
     }
 
     fn length_events(&self) -> u32 {

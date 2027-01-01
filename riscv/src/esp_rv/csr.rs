@@ -7,6 +7,8 @@ use super::pmp::{self, Pmp};
 
 /// The CSR addresses. Section 1.4.1.
 mod addr {
+    /// Not in the manual. See [`Csrs::access`](super::Csrs::access).
+    pub const USTATUS: u16 = 0x000;
     pub const MSTATUS: u16 = 0x300;
     pub const MISA: u16 = 0x301;
     pub const MTVEC: u16 = 0x305;
@@ -22,6 +24,10 @@ mod addr {
     pub const MPCER: u16 = 0x7E0;
     pub const MPCMR: u16 = 0x7E1;
     pub const MPCCR: u16 = 0x7E2;
+    /// The counter of U-mode. Not in the manual.
+    pub const UPCER: u16 = 0x800;
+    pub const UPCMR: u16 = 0x801;
+    pub const UPCCR: u16 = 0x802;
     pub const CPU_GPIO_OEN: u16 = 0x803;
     pub const CPU_GPIO_OUT: u16 = 0x805;
     pub const MVENDORID: u16 = 0xF11;
@@ -31,6 +37,9 @@ mod addr {
 }
 
 use addr::*;
+
+/// The UIE of ustatus, which enables interrupts in U-mode.
+const USTATUS_UIE: u32 = 1 << 0;
 
 // The fields of mstatus. Register 1.5.
 pub const MSTATUS_MIE: u32 = 1 << 3;
@@ -89,7 +98,16 @@ pub struct Csrs {
     pub mcause: u32,
     pub mtval: u32,
     pub pmp: Pmp,
-    pub counter: Counter,
+    counter: Counter,
+    /// A second counter, whose CSRs U-mode can access too.
+    ///
+    /// The manual does not list them, at 0x800 to 0x802. The boot ROM of the
+    /// ESP32-C3 sets them up and waits by them, in M-mode. ESP-IDF's
+    /// `rv_utils.h` calls 0x802 `CSR_PCCR_USER`. Espressif's QEMU has a counter
+    /// of its own for it, as this does.
+    // TODO: measure on hardware: whether it is a counter of its own, and its
+    // reset values.
+    user_counter: Counter,
 }
 
 impl Csrs {
@@ -104,7 +122,22 @@ impl Csrs {
             mtval: 0,
             pmp: Pmp::default(),
             counter: Counter::new(now),
+            user_counter: Counter::new(now),
         }
+    }
+
+    /// Count `n` instructions, in each of which `events` occurred.
+    #[inline]
+    pub fn instructions_count(&mut self, events: u32, n: u64) {
+        self.counter.instructions(events, n);
+        self.user_counter.instructions(events, n);
+    }
+
+    /// Leave the cycles from `start` to `end`, in which the core slept, out of
+    /// the counters.
+    pub fn cycles_skip(&mut self, start: u64, end: u64) {
+        self.counter.cycles_skip(start, end);
+        self.user_counter.cycles_skip(start, end);
     }
 
     /// Access CSR `addr` at cycle `now`: read it, update it, and return what it
@@ -112,6 +145,11 @@ impl Csrs {
     ///
     /// The access is checked before anything changes, so that one that is
     /// refused has no effect.
+    ///
+    /// The manual has no ustatus, and a misa without user-level interrupts. But
+    /// the ESP32-C3's boot ROM writes 0 to it as it starts and then sets its
+    /// UIE, and goes on, so those writes do nothing here.
+    // TODO: measure on hardware what ustatus reads as, and which writes trap.
     pub fn access(
         &mut self,
         addr: u16,
@@ -123,6 +161,9 @@ impl Csrs {
         // a CSR. RISC-V privileged architecture 20211203, section 2.1.
         if user && addr >> 8 & 0b11 != 0 {
             return Err(Refused::Illegal);
+        }
+        if addr == USTATUS && matches!(update, Update::Write(0 | USTATUS_UIE)) {
+            return Ok(0);
         }
         let old = self.read(addr, now)?;
         let new = match update {
@@ -148,6 +189,9 @@ impl Csrs {
             MPCER => self.counter.events(),
             MPCMR => self.counter.mode(),
             MPCCR => self.counter.read(now),
+            UPCER => self.user_counter.events(),
+            UPCMR => self.user_counter.mode(),
+            UPCCR => self.user_counter.read(now),
             MVENDORID => MVENDORID_VALUE,
             MARCHID => MARCHID_VALUE,
             MIMPID => MIMPID_VALUE,
@@ -188,6 +232,9 @@ impl Csrs {
             MPCER => self.counter.events_set(value, now).map_err(Refused::Unmodelled)?,
             MPCMR => self.counter.mode_set(value, now),
             MPCCR => self.counter.write(value, now),
+            UPCER => self.user_counter.events_set(value, now).map_err(Refused::Unmodelled)?,
+            UPCMR => self.user_counter.mode_set(value, now),
+            UPCCR => self.user_counter.write(value, now),
             // "if write/set/clear operation is attempted on any of the CSRs
             // which are read-only (RO) [...] the CPU will generate illegal
             // instruction exception".

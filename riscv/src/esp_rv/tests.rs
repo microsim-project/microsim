@@ -324,6 +324,18 @@ fn a_csr_instruction_writes_sets_and_clears() {
     assert_eq!(x, [0, 0xF0, 0xFF, 0xEE, 3, 7]);
 }
 
+/// The manual does not list ustatus. The ESP32-C3's boot ROM clears it as it
+/// starts, and then sets its UIE.
+#[test]
+fn ustatus_takes_what_the_boot_rom_writes_and_no_more() {
+    let machine = run(asm!("csrw ustatus, zero\nli a0, 1\ncsrw ustatus, a0\nj ."));
+    assert_eq!(machine.cpu.x(A0), 1);
+    let what = "a CSR that the ESP32-C3 Technical Reference Manual does not list";
+    for program in [asm!("csrr a0, ustatus"), asm!("csrwi ustatus, 2")] {
+        assert_eq!(fault(program), ComponentFault::Unpredictable { pc: FLASH_BASE, what });
+    }
+}
+
 #[test]
 fn a_csr_of_what_is_not_modelled_stops_the_run() {
     let unsupported = |what| ComponentFault::Unsupported { pc: FLASH_BASE, what };
@@ -437,6 +449,39 @@ fn the_counter_saturates_or_wraps() {
     ));
     assert_eq!(machine.cpu.x(A1), u32::MAX);
     assert!(machine.cpu.x(A2) < 8, "{:#x}", machine.cpu.x(A2));
+}
+
+/// The manual does not list the CSRs 0x800 to 0x802. The ESP32-C3's boot ROM
+/// counts cycles with them, and ESP-IDF's `rv_utils.h` reads 0x802 in U-mode.
+#[test]
+fn a_second_counter_is_open_to_u_mode() {
+    let machine = run(asm!(
+        "
+        csrwi 0x800, 1
+        csrwi 0x801, 1
+        li a0, 0x14000000
+        csrw pmpaddr0, a0
+        csrwi pmpcfg0, 0x0F
+        la a0, user
+        csrw mepc, a0
+        csrwi 0x802, 0
+        mret
+        user:
+        csrr a1, 0x802
+        nop
+        csrr a2, 0x802
+        csrwi 0x802, 0
+        csrr a3, 0x802
+        j .
+        "
+    ));
+    assert!(machine.cpu.is_user());
+    assert_eq!(machine.cpu.x(A2) - machine.cpu.x(A1), 2);
+    // The write of the counter ends its own cycle.
+    assert_eq!(machine.cpu.x(A3), 1);
+    // The other counter has nothing to count.
+    let machine = run(asm!("csrwi 0x800, 1\ncsrwi 0x801, 1\nnop\ncsrr a1, 0x7e2\nj ."));
+    assert_eq!(machine.cpu.x(A1), 0);
 }
 
 /// They take a model of the pipeline.

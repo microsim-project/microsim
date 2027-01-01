@@ -39,9 +39,9 @@ What changes for users of `microsim-riscv`.
   `qingke::Config::deep_sleep` it leaves deep sleep to the chip's peripherals.
 - The ESP-RISC-V CPU of the ESP32-C3, in the module `esp_rv`, with a bare machine
   and the microcontroller that a chip is built on. It runs RV32IMC in M-mode and
-  U-mode, with the PMP and the performance counter. Its cycle counts are
-  provisional. A store right after a misaligned load from read-only memory stops
-  the run, by the erratum CPU-863.
+  U-mode, with the PMP, the performance counter and the one of U-mode that the
+  manual leaves out. Its cycle counts are provisional. A store right after a
+  misaligned load from read-only memory stops the run, by the erratum CPU-863.
   The microcontroller has the interrupt matrix and the interrupt controller.
   Data on the instruction bus is accessed as aligned words only.
 - Breaking: the noun comes first in the names of functions.
