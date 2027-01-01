@@ -126,8 +126,9 @@ const PINCTRL: u32 = 0x14;
 /// FSTAT after reset, with every FIFO empty (table 378).
 const FSTAT_RESET: u32 = 0x0F00_0F00;
 
-/// INTR after reset, with every TX FIFO not full. Table 408 gives 0, but
-/// INTR is status, and FSTAT's reset in table 378 has the TX FIFOs empty.
+/// INTR after reset, with every TX FIFO not full, as an RP2040 B1 has it.
+/// Table 408 gives 0, but INTR is status, and FSTAT's reset in table 378 has
+/// the TX FIFOs empty.
 const INTR_RESET: u32 = 0x0F0;
 
 /// What DBG_CFGINFO reads as: IMEM_SIZE, SM_COUNT and FIFO_DEPTH (table
@@ -413,10 +414,12 @@ impl Pio {
         }
     }
 
-    /// The state machines that may execute something: those enabled, and
-    /// those with an instruction written to SMx_INSTR.
+    /// The state machines that may do something: those enabled, those with an
+    /// instruction written to SMx_INSTR, and those that OUT_STICKY has write
+    /// the pins.
     fn active(&self) -> u8 {
-        let forced = self.sms.iter().enumerate().filter(|(_, sm)| sm.forced.is_some());
+        let sms = self.sms.iter().enumerate();
+        let forced = sms.filter(|(_, sm)| sm.forced.is_some() || sm.is_sticky());
         forced.fold(self.enabled, |active, (index, _)| active | 1 << index)
     }
 

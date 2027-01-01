@@ -42,6 +42,10 @@ What changes for users of `microsim-rp`.
   stalled PUSH completes a cycle later after a read of the RX FIFO, and the
   interrupts are requested a cycle later. An instruction written to SMx_INSTR
   does not wait for the clock divider.
+- RP2040: a PIO's SET and MOV to the pins with INLINE_OUT_EN work, which were a
+  fault. The enable bit holds for the MOV and not for the SET, as on an RP2040 B1.
+  As there, a disabled state machine goes on writing the pins with OUT_STICKY,
+  and a stalled instruction side-sets again after one written to SMx_INSTR.
 - RP2040: the SIO's divider has its results 8 cycles after the write of an
   operand, and not 9, so that a fixed delay of 8 cycles is enough.
 - A division by zero, the signed one of 0x80000000 by -1, an addition of more

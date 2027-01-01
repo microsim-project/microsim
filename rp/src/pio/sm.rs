@@ -262,6 +262,11 @@ impl StateMachine {
         }
     }
 
+    /// Whether OUT_STICKY has the state machine write the pins in every cycle.
+    pub fn is_sticky(&self) -> bool {
+        self.execctrl & OUT_STICKY != 0 && self.latest != (None, None)
+    }
+
     /// Whether a push in `cycle` meets a full RX FIFO.
     fn rx_full(&self, cycle: u64) -> bool {
         self.rx.len() + usize::from(self.rx_read == Some(cycle)) >= self.depths().1
@@ -290,8 +295,10 @@ impl StateMachine {
     ///
     /// The side-set of an instruction "is not affected by stalls, and
     /// always takes place on the first cycle of the attached instruction"
-    /// (section 3.2.4), including one written to SMx_INSTR. A cycle that
-    /// does not execute an OUT may autopull (section 3.5.4.2).
+    /// (section 3.2.4), including one written to SMx_INSTR. An instruction of
+    /// the program that stalls begins anew after one written to SMx_INSTR, and
+    /// side-sets again, as measured on an RP2040 B1. A cycle that does not
+    /// execute an OUT may autopull (section 3.5.4.2).
     ///
     /// `pulse` says whether the clock divider pulses. Without it, only an
     /// instruction written to SMx_INSTR executes.
@@ -322,21 +329,22 @@ impl StateMachine {
                 Outcome::Done { jump, exec } => {
                     self.pc = jump.unwrap_or(self.pc);
                     self.latch = exec;
-                    self.stalled &= exec.is_none();
+                    self.stalled = false;
                 }
             }
-            self.pins_write(enabled, Some(instruction), &mut fx);
+            self.pins_write(Some(instruction), &mut fx);
             if enabled && pulse && !is_out(instruction) {
                 self.autopull();
             }
             return Ok(fx);
         }
         if !enabled {
+            self.pins_write(None, &mut fx);
             return Ok(fx);
         }
         if self.delay > 0 {
             self.delay -= 1;
-            self.pins_write(true, None, &mut fx);
+            self.pins_write(None, &mut fx);
             self.autopull();
             return Ok(fx);
         }
@@ -364,7 +372,7 @@ impl StateMachine {
                 None => (self.pc + 1) % INSTRUCTIONS as u8,
             };
         }
-        self.pins_write(true, first.then_some(instruction), &mut fx);
+        self.pins_write(first.then_some(instruction), &mut fx);
         if !is_out(instruction) {
             self.autopull();
         }
@@ -375,16 +383,15 @@ impl StateMachine {
     /// side-set of `side`, given the OUT, SET or MOV write in `fx`.
     ///
     /// OUT_STICKY: "Continuously assert the most recent OUT/SET to the
-    /// pins" (table 391), on the cycles that the state machine is enabled.
+    /// pins" (table 391). A disabled state machine does so too, as measured on
+    /// an RP2040 B1.
     /// "If a side-set overlaps with an OUT / SET performed by that state
     /// machine on the same cycle, the side-set takes precedence in the
     /// overlapping region" (section 3.5.6).
-    // TODO: check on hardware whether a disabled state machine asserts its
-    // most recent OUT/SET with OUT_STICKY. The model has it not.
-    fn pins_write(&mut self, enabled: bool, side: Option<u16>, fx: &mut Effects) {
+    fn pins_write(&mut self, side: Option<u16>, fx: &mut Effects) {
         if fx.out.is_some() || fx.oe.is_some() {
             self.latest = (fx.out, fx.oe);
-        } else if enabled && self.execctrl & OUT_STICKY != 0 {
+        } else if self.is_sticky() {
             (fx.out, fx.oe) = self.latest;
         }
         if let Some((mask, levels)) = side.and_then(|instruction| self.side_set(instruction)) {
@@ -540,8 +547,7 @@ impl StateMachine {
                 // auxiliary write enable. When used in conjunction with
                 // OUT_STICKY, writes with an enable of 0 will deassert the
                 // latest pin write" (table 391).
-                let write = self.execctrl & INLINE_OUT_EN == 0
-                    || data >> (self.execctrl >> OUT_EN_SEL & 0x1F) & 1 != 0;
+                let write = self.writes_pins(data);
                 match arg >> 5 {
                     0 | 4 if !write => self.latest = (None, None),
                     0 => fx.out = Some(self.out_pins(data)),
@@ -593,10 +599,9 @@ impl StateMachine {
                 Ok(DONE)
             }
             _ => {
+                // INLINE_OUT_EN does not stop a SET, as measured on an
+                // RP2040 B1.
                 let data = arg & 0x1F;
-                if arg >> 5 & 3 == 0 && self.execctrl & INLINE_OUT_EN != 0 {
-                    return Err("SET to the pins or pin directions with INLINE_OUT_EN");
-                }
                 match arg >> 5 {
                     0 => fx.out = Some(self.pins_set(data)),
                     1 => self.x = data,
@@ -749,9 +754,9 @@ impl StateMachine {
             _ => return Err("MOV with the reserved operation 11"),
         };
         match arg >> 5 {
-            0 if self.execctrl & INLINE_OUT_EN != 0 => {
-                return Err("MOV to the pins with INLINE_OUT_EN");
-            }
+            // INLINE_OUT_EN, whose description has only OUT, holds for a MOV
+            // too, as measured on an RP2040 B1.
+            0 if !self.writes_pins(data) => self.latest = (None, None),
             0 => fx.out = Some(self.out_pins(data)),
             1 => self.x = data,
             2 => self.y = data,
@@ -762,6 +767,12 @@ impl StateMachine {
             _ => return Err("MOV with the reserved destination 011"),
         }
         Ok(DONE)
+    }
+
+    /// Whether an OUT or MOV of `data` writes the pins, as INLINE_OUT_EN has
+    /// it.
+    fn writes_pins(&self, data: u32) -> bool {
+        self.execctrl & INLINE_OUT_EN == 0 || data >> (self.execctrl >> OUT_EN_SEL & 0x1F) & 1 != 0
     }
 
     /// The pins an OUT or MOV writes `data` to: "The least-significant bit

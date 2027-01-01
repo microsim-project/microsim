@@ -2249,29 +2249,78 @@ fn a_mov_from_the_osr_with_autopull_is_not_modelled() {
     );
 }
 
-/// A SET or MOV to the pins with INLINE_OUT_EN stops the block: the datasheet
-/// gives the enable for OUT data only.
+/// INLINE_OUT_EN holds for a MOV to the pins as for an OUT, and not for a SET.
 ///
 /// RP2040-datasheet build 4c5ccacb2c2f table 391: INLINE_OUT_EN, "If 1, use a
-/// bit of OUT data as an auxiliary write enable".
+/// bit of OUT data as an auxiliary write enable". It does not mention MOV and
+/// SET, which are as an RP2040 B1 has them.
 #[test]
-fn set_and_mov_to_the_pins_with_inline_out_en_are_not_modelled() {
-    for (instruction, what) in [
-        // SET PINS, 1, SET PINDIRS, 1 and MOV PINS, X.
-        (0xE001, "SET to the pins or pin directions with INLINE_OUT_EN"),
-        (0xE081, "SET to the pins or pin directions with INLINE_OUT_EN"),
-        (0xA001, "MOV to the pins with INLINE_OUT_EN"),
-    ] {
+fn inline_out_en_enables_a_mov_to_the_pins_but_not_a_set() {
+    for value in 0..4 {
         let (mut chip, _) = chip();
-        write(&mut chip, SM0_EXECCTRL, EXECCTRL_RESET | INLINE_OUT_EN);
-        write(&mut chip, SM0_INSTR, instruction);
-        run_for(&mut chip, 2);
-        assert_eq!(
-            chip.read(PIO0 + CTRL, Size::Word),
-            Err(unmodelled("PIO0", what)),
-            "{instruction:#x}"
-        );
+        write(&mut chip, SM0_PINCTRL, pins(OUT, 2));
+        // The enable is bit 1 of the data.
+        write(&mut chip, SM0_EXECCTRL, EXECCTRL_RESET | INLINE_OUT_EN | 1 << OUT_EN_SEL);
+        // SET X, SET PINS, MOV PINS, X after SET PINS, 0.
+        for (instruction, expected) in [
+            (0xE020 | value, 0),
+            (0xE000 | value, value),
+            (0xE000, 0),
+            (0xA001, if value & 2 != 0 { value } else { 0 }),
+        ] {
+            write(&mut chip, SM0_INSTR, instruction);
+            run_for(&mut chip, 2);
+            let out = read(&mut chip, DBG_PADOUT) >> OUT;
+            assert_eq!(out, expected, "{instruction:#x} with {value}");
+        }
     }
+}
+
+/// With OUT_STICKY, a state machine that is disabled goes on writing its latest
+/// SET.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f table 391: OUT_STICKY, "Continuously
+/// assert the most recent OUT/SET to the pins". It does not say what a disabled
+/// state machine does, which is as an RP2040 B1 has it.
+#[test]
+fn a_disabled_state_machine_goes_on_writing_with_out_sticky() {
+    for (sticky, expected) in [(0, 0), (OUT_STICKY, 1)] {
+        let (mut chip, _) = chip();
+        write(&mut chip, SM0_PINCTRL, pins(OUT, 1));
+        write(&mut chip, SM0_PINCTRL + SM1, pins(OUT, 1));
+        write(&mut chip, SM0_EXECCTRL, EXECCTRL_RESET | sticky);
+        // SET PINS, 1 on SM0, and then SET PINS, 0 on SM1.
+        write(&mut chip, SM0_INSTR, 0xE001);
+        run_for(&mut chip, 2);
+        write(&mut chip, SM0_INSTR + SM1, 0xE000);
+        run_for(&mut chip, 4);
+        assert_eq!(read(&mut chip, DBG_PADOUT) >> OUT, expected, "{sticky:#x}");
+    }
+}
+
+/// A stalled instruction side-sets again after one that was written to
+/// SMx_INSTR.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f section 3.2.4: side-set "always takes
+/// place on the first cycle of the attached instruction". It does not say
+/// whether the instruction begins anew, which an RP2040 B1 has it do.
+#[test]
+fn a_stalled_instruction_side_sets_again_after_one_written_to_instr() {
+    let (mut chip, _) = chip();
+    // PULL with a side-set of 1, of one bit.
+    load(&mut chip, &[0x90A0]);
+    write(&mut chip, SM0_PINCTRL, pins(OUT, 1) & !(0x1F << 20) | side_set(1, OUT));
+    enable(&mut chip, 1);
+    run_for(&mut chip, 4);
+    assert_eq!(read(&mut chip, DBG_PADOUT) >> OUT, 1);
+    enable(&mut chip, 0);
+    // SET PINS, 0, with a side-set of 0.
+    write(&mut chip, SM0_INSTR, 0xE000);
+    run_for(&mut chip, 4);
+    assert_eq!(read(&mut chip, DBG_PADOUT) >> OUT, 0);
+    enable(&mut chip, 1);
+    run_for(&mut chip, 4);
+    assert_eq!(read(&mut chip, DBG_PADOUT) >> OUT, 1);
 }
 
 /// CLKDIV_RESTART of SM0 in CTRL (table 377).
