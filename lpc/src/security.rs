@@ -114,6 +114,16 @@ const OPEN: u32 = 2;
 /// Where the field is that locks the register it is in.
 const LOCK: u32 = 30;
 
+/// Whether the value `control` of `MISC_CTRL_REG` or its duplicate locks both.
+pub(crate) fn is_write_locked(control: u32) -> bool {
+    field(control, WRITE_LOCK) != OPEN
+}
+
+/// Whether the value `control` of one of them has the accesses checked.
+pub(crate) fn is_checking(control: u32) -> bool {
+    field(control, SECURE_CHECKING) != OPEN
+}
+
 pub(crate) const REGISTERS: &[Modelled] = &[
     Modelled { name: "SEC_CTRL_FLASH_ROM_SLAVE_RULE", offset: 0x00, reset: Some(0) },
     Modelled { name: "SEC_CTRL_FLASH_MEM_RULE0", offset: 0x10, reset: Some(0) },

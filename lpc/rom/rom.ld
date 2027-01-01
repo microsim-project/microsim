@@ -19,6 +19,6 @@ SECTIONS {
     driver_start = 0x13010000;
     .driver 0x13010004 : { KEEP(*(.driver)) } :functions
     .driver_ffr 0x13010028 : { KEEP(*(.driver_ffr)) } :ffr
-    .text 0x13010100 : { *(.text*) *(.rodata*) } :code
+    .text 0x13010100 : { KEEP(*(.preset)) *(.text*) *(.rodata*) } :code
     /DISCARD/ : { *(.comment) *(.ARM.*) *(.note*) }
 }

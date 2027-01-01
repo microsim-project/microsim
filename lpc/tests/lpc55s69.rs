@@ -223,7 +223,7 @@ fn the_voltage_trims_are_those_of_a_chip_without_any() {
 fn an_image_that_the_boot_rom_does_not_start_is_a_fault() {
     for (header, what) in [
         ([0x2000_1000, 0x41, 4], "starting a signed image"),
-        ([0x2000_1000, 0x41, 5], "starting an image with a CRC"),
+        ([0x2000_1000, 0x41, 0x2000], "a plain image that presets TrustZone"),
         ([0x2000_1000, 0x41, 1], "a reserved image type"),
         ([0x2004_0000, 0x41, 0], "erratum ROM.7"),
         ([0xFFFF_FFFF; 3], "the flash has no image"),

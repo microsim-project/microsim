@@ -1,5 +1,6 @@
 /* A stand-in for the boot ROM of the LPC55S69 of revision 1B: the functions that
- * firmware calls to erase and program the flash.
+ * firmware calls to erase and program the flash, and what sets TrustZone up
+ * before the program starts.
  *
  * It is not NXP's ROM and has no code of it. It does what UM11126 rev 2.8
  * chapter 9 says, with the types and the addresses of `fsl_iap.c` of NXP's SDK,
@@ -469,3 +470,116 @@ __attribute__((section(".tree_skboot"), used)) static const void *const tree_skb
 __attribute__((section(".read"), naked, used)) static void flash_read_entry(void) {
     __asm__("b.w %c0" : : "i"(flash_read));
 }
+
+/* The TrustZone preset, the last words of an image (UM11126 section 7.5.3.2):
+ * the offset of a word in `tzm_secure_config_t`, and the register that it goes
+ * to. Those of the structure's words that are not here are in `preset`, or have
+ * no register in the manual, and `../src/boot.rs` checks them. */
+typedef struct {
+    volatile uint32_t *to;
+    uint32_t from;
+} preset_t;
+/* A word that is not in the structure. */
+#define VALUE(value) (0x80000000u | (value))
+#define WORD_TO(to, from) {(volatile uint32_t *)(to), (from)}
+#define WORDS_2(to, from) WORD_TO(to, from), WORD_TO((to) + 4u, (from) + 4u)
+#define WORDS_3(to, from) WORDS_2(to, from), WORD_TO((to) + 8u, (from) + 8u)
+#define WORDS_4(to, from) WORDS_2(to, from), WORDS_2((to) + 8u, (from) + 8u)
+#define WORDS_8(to, from) WORDS_4(to, from), WORDS_4((to) + 16u, (from) + 16u)
+/* MPU_RNR, and RBAR and RLAR of four regions from it on. */
+#define MPU(base, from)                                                                            \
+    WORDS_2((base) + 0xDC0u, (from)), WORD_TO((base) + 0xD98u, VALUE(0)),                          \
+        WORDS_8((base) + 0xD9Cu, (from) + 0x08u), WORD_TO((base) + 0xD98u, VALUE(4)),              \
+        WORDS_8((base) + 0xD9Cu, (from) + 0x28u)
+/* SAU_RNR, SAU_RBAR and SAU_RLAR. */
+#define SAU(n) WORD_TO(0xE000EDD8u, VALUE(n)), WORDS_2(0xE000EDDCu, 0xB0u + 8u * (n))
+/* The secure AHB controller. */
+#define AHB(offset) (0x500AC000u + (offset))
+
+__attribute__((used)) static const preset_t preset_words[] = {
+    WORD_TO(0xE000ED08u, 0x00u),  /* VTOR */
+    WORD_TO(0xE002ED08u, 0x04u),  /* VTOR_NS */
+    WORDS_2(0xE000E380u, 0x08u),  /* NVIC_ITNS0 and 1 */
+    WORD_TO(0x50000804u, 0x10u),  /* CPBOOT */
+    MPU(0xE000E000u, 0x18u),      /* its own, without MPU_CTRL */
+    WORD_TO(0xE002ED94u, 0x60u),  /* MPU_CTRL_NS */
+    MPU(0xE002E000u, 0x64u),
+    SAU(0), SAU(1), SAU(2), SAU(3), SAU(4), SAU(5), SAU(6), SAU(7),
+    WORD_TO(AHB(0x000u), 0x0F0u), /* FLASH_ROM_SLAVE_RULE */
+    WORDS_3(AHB(0x010u), 0x0F4u), /* FLASH_MEM_RULE */
+    WORDS_4(AHB(0x020u), 0x100u), /* ROM_MEM_RULE */
+    WORD_TO(AHB(0x030u), 0x110u), /* RAMX */
+    WORD_TO(AHB(0x040u), 0x114u),
+    WORD_TO(AHB(0x050u), 0x118u), /* RAM0 */
+    WORDS_2(AHB(0x060u), 0x11Cu),
+    WORD_TO(AHB(0x070u), 0x124u), /* RAM1 */
+    WORDS_2(AHB(0x080u), 0x128u),
+    WORD_TO(AHB(0x090u), 0x130u), /* RAM2 */
+    WORDS_2(AHB(0x0A0u), 0x134u),
+    WORD_TO(AHB(0x0B0u), 0x13Cu), /* RAM3 */
+    WORDS_2(AHB(0x0C0u), 0x140u),
+    WORD_TO(AHB(0x0D0u), 0x148u), /* RAM4 */
+    WORD_TO(AHB(0x0E0u), 0x14Cu),
+    WORD_TO(AHB(0x0F0u), 0x150u), /* APB_BRIDGE_SLAVE_RULE */
+    WORDS_3(AHB(0x100u), 0x154u), /* APB_BRIDGE0_MEM_CTRL */
+    WORDS_4(AHB(0x110u), 0x164u), /* APB_BRIDGE1_MEM_CTRL */
+    WORDS_2(AHB(0x120u), 0x174u), /* AHB_LAYER8_SLAVE0_RULE and 1 */
+    WORDS_2(AHB(0x130u), 0x17Cu), /* AHB_LAYER9_SLAVE0_RULE and 1 */
+    WORDS_2(AHB(0x140u), 0x184u), /* AHB_LAYER10_SLAVE0_RULE and 1 */
+    WORD_TO(AHB(0x150u), 0x18Cu), /* AHB_SEC_CTRL_MEM_RULE */
+    WORD_TO(AHB(0x160u), 0x190u), /* USB_HS_SLAVE_RULE */
+    WORD_TO(AHB(0x170u), 0x194u), /* USB_HS_MEM_RULE */
+    WORDS_2(AHB(0xF80u), 0x198u), /* SEC_GPIO_MASK0 and 1 */
+    WORDS_2(AHB(0xF90u), 0x1A8u), /* SEC_CPU_INT_MASK0 and 1 */
+    WORD_TO(AHB(0xFBCu), 0x1B0u), /* SEC_MASK_LOCK */
+    WORDS_2(AHB(0xFD0u), 0x1B4u), /* MASTER_SEC_LEVEL and its inverse */
+    WORDS_2(AHB(0xFECu), 0x1BCu), /* CPU0_LOCK_REG and CPU1_LOCK_REG */
+};
+_Static_assert(sizeof(preset_t) == 8, "a word and where it goes");
+
+/* Copy the preset and start the image. What turns the checks on comes last, when
+ * nothing of the image is left to read but its first instruction. It uses no
+ * RAM, which a program may keep something in through a reset. */
+__attribute__((naked, used)) static void preset(void) {
+    __asm__(
+        "ldr r4, =0x10000000\n"
+        "ldr r0, [r4, #0x20]\n" /* the image's length */
+        "add r0, r0, r4\n"
+        "sub r0, r0, #0x1D0\n" /* sizeof(tzm_secure_config_t) */
+        "ldr r1, =preset_words\n"
+        "ldr r2, =preset_words + %c0\n"
+        "0: ldrd r3, r5, [r1], #8\n"
+        "cmp r5, #0\n"
+        "ite lt\n"
+        "uxthlt r5, r5\n"
+        "ldrge r5, [r0, r5]\n"
+        "str r5, [r3]\n"
+        "cmp r1, r2\n"
+        "bne 0b\n"
+        "ldr r1, =0xE000ED00\n"
+        "ldr r2, [r0, #0x1CC]\n" /* SECUREFAULTENA of misc_tzm_settings */
+        "lsls r2, r2, #19\n"
+        "str r2, [r1, #0x24]\n" /* SHCSR */
+        "ldr r2, [r0, #0x14]\n"
+        "ldr r3, [r0, #0xAC]\n"
+        "ldr r5, [r0, #0x1C4]\n"
+        "ldr r6, [r0, #0x1C8]\n"
+        "ldrd r7, r12, [r4]\n"
+        "ldr r0, =0x500ACFF8\n"
+        "str r3, [r1, #0xD0]\n"  /* SAU_CTRL */
+        "strd r5, r6, [r0]\n"    /* MISC_CTRL_DP_REG and MISC_CTRL_REG */
+        "str r2, [r1, #0x94]\n"  /* MPU_CTRL */
+        "dsb\n"
+        "isb\n"
+        "msr msp, r7\n"
+        "bx r12\n"
+        ".ltorg\n"
+        : : "i"(sizeof(preset_words)));
+}
+
+/* The vector table with which `../src/boot.rs` starts it. The stack is not used:
+ * it is that of the RAM that NXP's ROM keeps for itself (section 7.4.1). */
+__attribute__((section(".preset"), used)) static const void *const preset_table[] = {
+    (void *)0x30004000,
+    preset,
+};

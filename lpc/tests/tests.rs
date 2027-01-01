@@ -3,6 +3,7 @@
 
 mod adc;
 mod bench;
+mod boot;
 mod clocks;
 mod comparator;
 mod cpu1;

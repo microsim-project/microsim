@@ -7,6 +7,9 @@ What changes for users of `microsim-lpc`.
 - LPC55S69: runs a plain image from the flash and the RAM on CPU0, a Cortex-M33
   with TrustZone, in Secure or in Non-secure state. Touching a peripheral
   without a model is a fault that names it and the register.
+- LPC55S69: runs an image with a CRC, if the CRC is right, and on revision 1B sets
+  TrustZone up by the preset at its end. A signed image and a plain one with a
+  preset are faults.
 - LPC55S69: CPU1, which SYSCON starts and stops, and the mailbox between the
   CPUs.
 - LPC55S69: the secure AHB controller, whose rules decide which accesses of the

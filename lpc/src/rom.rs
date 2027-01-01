@@ -11,6 +11,9 @@
 //! which are only in `fsl_iap.c`, and no model. Neither has a call by a program
 //! in Non-secure state, as the functions are at Secure addresses.
 //!
+//! It also has the code that sets TrustZone up by the preset of an image, which
+//! [`crate::boot`] runs before the program.
+//!
 //! # What differs from the ROM
 //!
 //! `flash_init` does not set the wait states of the controller, and the size of
@@ -62,6 +65,10 @@ const IMAGE: &[u8] = include_bytes!("../rom/rom.elf");
 
 /// Where the functions without a model are, a word for each.
 const UNMODELLED: u32 = 0x0301_F000;
+
+/// The vector table of the code that sets TrustZone up by the preset of an
+/// image, `preset_table` in `rom/rom.c`.
+pub(crate) const PRESET: u32 = 0x1301_0100;
 
 /// Their names, in the order of `rom/rom.h`.
 const NAMES: [&str; 17] = [
@@ -149,6 +156,16 @@ mod tests {
             number.strip_suffix(')')?.parse::<usize>().ok()
         });
         assert!(numbers.eq(0..NAMES.len()));
+    }
+
+    /// `preset_table` is where the boot starts it.
+    #[test]
+    fn the_code_for_a_preset_is_first() {
+        let segments = elf_parse(IMAGE, EM_ARM).unwrap();
+        let code = segments.iter().find(|segment| segment.addr == PRESET).unwrap();
+        let word = |at: usize| u32::from_le_bytes(code.data[at..at + 4].try_into().unwrap());
+        assert_eq!(word(0), 0x3000_4000);
+        assert!(word(4) & 1 == 1 && word(4) > PRESET);
     }
 
     #[test]

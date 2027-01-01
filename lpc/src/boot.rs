@@ -9,19 +9,53 @@
 //! settings of the protected flash region that change the start: see
 //! [`crate::pfr`].
 //!
-//! A reset by the program is one of the whole chip, and takes a cycle.
+//! Of an image with a CRC, the CRC is checked. The manual says "CRC32" without
+//! which one. NXP's SPSDK calculates CRC-32/MPEG-2, and so does the boot here.
+//!
+//! An image with a CRC can have a TrustZone preset at its end, with which the
+//! ROM sets TrustZone up before the program starts (section 7.5.3.2). The code
+//! that does so on revision 1B is in `rom/rom.c` of this crate. In what order
+//! it writes the registers is a choice of this model.
+//!
+//! A reset by the program is one of the whole chip, and takes a cycle. CPU0
+//! waits for a CRC, a cycle for each 1 kB, and for the code that applies a
+//! preset.
+//!
+//! # Not modelled
+//!
+//! A fault:
+//!
+//! - a signed image
+//! - a preset of a plain image, as the manual has the length of such an image
+//!   as 0, and so does SPSDK, which leaves open where its end is
+//! - a preset on revision 0A, and one with a vector table other than the
+//!   image's, a lock of the secure AHB controller or a value for a register
+//!   that the manual does not have
+// TODO: measure on hardware:
+// - the CRC, and where a plain image has its preset
+// - whether the start goes by the preset's vector table or the image's
+// - how the ROM locks the secure AHB controller, which has two registers for
+//   that, either of which locks both
+// - whether the rules of the ROM matter while the checking is off
+
+use std::ops::RangeInclusive;
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 
-use crate::{SECURE, pfr};
+use crate::{SECURE, pfr, security};
 
-/// Offsets in the image: the first stack pointer, the reset vector and the
-/// type (table 177).
+/// Offsets in the image: the first stack pointer, the reset vector, the length
+/// of the image, its type, its CRC and its address (table 177).
 const STACK: u32 = 0x00;
 const START: u32 = 0x04;
+const LENGTH: u32 = 0x20;
 pub(crate) const TYPE: u32 = 0x24;
+const CHECKSUM: u32 = 0x28;
+const ADDRESS: u32 = 0x34;
+/// Where the last of them ends.
+const HEADER_END: u32 = 0x38;
 
 /// The fields of the type (table 188).
 const TZM_DISABLED: u32 = 1 << 14;
@@ -31,9 +65,37 @@ const PLAIN: u32 = 0;
 const SIGNED: u32 = 4;
 const CRC: u32 = 5;
 
+/// CPU0's number among the chip's cores.
+const CPU0: usize = 0;
+
 /// ES_LPC55S6x rev 2.9 section 5.2, erratum ROM.7: the ROM takes no image whose
 /// stack is at this address or above.
 const STACK_END: u32 = 0x2004_0000;
+
+/// The words of a preset, `tzm_secure_config_t` (section 7.5.3.2.1), which is
+/// the end of the image.
+const PRESET_WORDS: usize = 116;
+const PRESET_SIZE: u32 = PRESET_WORDS as u32 * 4;
+
+/// The offsets in it that are checked here.
+const PRESET_VTOR: usize = 0x000;
+const PRESET_MPU_CTRL: usize = 0x014;
+const PRESET_MPU_REGIONS: usize = 0x020;
+const PRESET_ROM_RULES: usize = 0x100;
+const PRESET_MISC_CTRL_DP: usize = 0x1C4;
+const PRESET_MISC_CTRL: usize = 0x1C8;
+const PRESET_SETTINGS: usize = 0x1CC;
+
+/// Its words for registers that the manual does not have, and the values that
+/// SPSDK gives them: `apb_grp0_mem_rule3`, `sec_gp_reg2` and `sec_gp_reg3`.
+const PRESET_NOWHERE: [(usize, u32); 3] = [(0x160, 0), (0x1A0, !0), (0x1A4, !0)];
+
+/// The ROM, which a preset has to leave to Secure privileged code (section
+/// 7.5.3.2.1).
+const ROM: RangeInclusive<u32> = 0x1300_0000..=0x1301_FFFF;
+
+/// How many bytes of the CRC are read in a cycle.
+const CRC_STEP: u32 = 0x400;
 
 /// Whether an image of type `word` is a TrustZone disabled one, which starts in
 /// Non-secure state (UM11126 section 7.5.3.1.1).
@@ -48,6 +110,8 @@ pub(crate) struct Boot {
     pfr: u32,
     /// The chip is built for a TrustZone enabled image.
     trust_zone: bool,
+    /// The vector table of the code that applies a preset, if the chip has it.
+    preset: Option<u32>,
 }
 
 impl MemoryMapped for Boot {
@@ -63,30 +127,181 @@ impl MemoryMapped for Boot {
 impl Registers for Boot {}
 
 /// The boot of a chip whose flash is at `flash` and its protected flash region
-/// at `pfr`.
-pub(crate) fn new(flash: u32, pfr: u32, trust_zone: bool) -> Async<Boot> {
-    Async::new(Boot { flash, pfr, trust_zone }, run)
+/// at `pfr`, and which applies a preset by the program with its vector table at
+/// `preset`.
+pub(crate) fn new(flash: u32, pfr: u32, trust_zone: bool, preset: Option<u32>) -> Async<Boot> {
+    Async::new(Boot { flash, pfr, trust_zone, preset }, run)
 }
 
 async fn run(cx: Cx<Boot>) {
-    let Boot { flash, pfr, trust_zone } = cx.regs(|boot| boot.clone());
-    let mut header = [0; 3];
-    for (word, offset) in header.iter_mut().zip([STACK, START, TYPE]) {
-        // An erased page is a bus error.
-        *word = cx.bus_read(flash + offset, Size::Word).await.unwrap_or(u32::MAX);
-    }
-    let mut settings = [None; pfr::SETTINGS.len()];
-    for (word, setting) in settings.iter_mut().zip(pfr::SETTINGS) {
-        *word = cx.bus_read(pfr + setting.offset, Size::Word).await.ok();
-    }
-    if let Err(fault) = check(header, trust_zone).and_then(|()| pfr::check(settings)) {
+    if let Err(fault) = start(&cx).await {
         cx.fault(fault);
-        return;
     }
-    if cx.running_since().is_none() {
-        cx.clocks(1).await;
-        cx.access(|_, bus| bus.reset_release());
+}
+
+/// Start the image in flash, or return why the ROM or the model does not.
+async fn start(cx: &Cx<Boot>) -> Result<(), PeripheralFault> {
+    let boot = cx.regs(|boot| boot.clone());
+    let is_reset = cx.running_since().is_none();
+    let kind = boot.image_check(cx).await?;
+    if kind & KIND != CRC {
+        if is_reset {
+            cx.clocks(1).await;
+            cx.access(|_, bus| bus.reset_release());
+        }
+        return Ok(());
     }
+    // It waits for the CRC and the preset.
+    cx.access(|_, bus| bus.core_reset(CPU0, true));
+    let length = boot.crc_check(cx).await?;
+    let mut preset = None;
+    if kind & TZM_PRESET != 0 {
+        preset = Some(boot.preset_read(cx, length).await?);
+    }
+    cx.clocks(1).await;
+    cx.access(|_, bus| {
+        if is_reset {
+            bus.reset_release();
+        }
+        match preset {
+            Some(table) => bus.core_release_with(CPU0, table),
+            None => bus.core_reset(CPU0, false),
+        }
+    });
+    Ok(())
+}
+
+impl Boot {
+    /// Check the header of the image in flash and the settings. Returns the
+    /// type of the image.
+    async fn image_check(&self, cx: &Cx<Boot>) -> Result<u32, PeripheralFault> {
+        let mut header = [0; 3];
+        for (word, offset) in header.iter_mut().zip([STACK, START, TYPE]) {
+            // An erased page is a bus error.
+            *word = cx.bus_read(self.flash + offset, Size::Word).await.unwrap_or(u32::MAX);
+        }
+        let mut settings = [None; pfr::SETTINGS.len()];
+        for (word, setting) in settings.iter_mut().zip(pfr::SETTINGS) {
+            *word = cx.bus_read(self.pfr + setting.offset, Size::Word).await.ok();
+        }
+        check(header, self.trust_zone)?;
+        pfr::check(settings)?;
+        Ok(header[2])
+    }
+
+    /// Check the preset of an image of `length` bytes. Returns the vector table
+    /// of the code that applies it.
+    async fn preset_read(&self, cx: &Cx<Boot>, length: u32) -> Result<u32, PeripheralFault> {
+        if !length.is_multiple_of(4) || length < HEADER_END + PRESET_SIZE {
+            let what = "an image whose length leaves no place for its TrustZone preset";
+            return Err(PeripheralFault::Undefined { what });
+        }
+        let mut preset = [0; PRESET_WORDS];
+        for (word, offset) in preset.iter_mut().zip((length - PRESET_SIZE..).step_by(4)) {
+            *word = self.word(cx, offset).await?;
+        }
+        preset_check(&preset, self.flash)?;
+        let what = "an image that presets TrustZone on revision 0A";
+        self.preset.ok_or(PeripheralFault::Unmodelled { what })
+    }
+
+    /// Check the CRC of the image, and return its length.
+    async fn crc_check(&self, cx: &Cx<Boot>) -> Result<u32, PeripheralFault> {
+        let length = self.word(cx, LENGTH).await?;
+        if length < HEADER_END {
+            let what = "an image with a CRC that is shorter than its header";
+            return Err(PeripheralFault::Undefined { what });
+        }
+        if self.word(cx, ADDRESS).await? & !SECURE != self.flash {
+            let what = "an image with a CRC that is for another address than that of the flash";
+            return Err(PeripheralFault::Undefined { what });
+        }
+        let mut crc = !0;
+        for offset in (0..length).step_by(4).filter(|&offset| offset != CHECKSUM) {
+            let bytes = self.word(cx, offset).await?.to_le_bytes();
+            let bytes = &bytes[..bytes.len().min((length - offset) as usize)];
+            crc = bytes.iter().fold(crc, |crc, &byte| crc32_mpeg2(crc, byte));
+            // The bus takes only so many accesses in a cycle.
+            if offset % CRC_STEP == 0 {
+                cx.clocks(1).await;
+            }
+        }
+        if crc != self.word(cx, CHECKSUM).await? {
+            let what = "in-system programming, as the image does not have the CRC of its header";
+            return Err(PeripheralFault::Unmodelled { what });
+        }
+        Ok(length)
+    }
+
+    /// The word at `offset` in the image.
+    async fn word(&self, cx: &Cx<Boot>, offset: u32) -> Result<u32, PeripheralFault> {
+        let what = "an image whose length goes into erased pages or past the flash";
+        let word = cx.bus_read(self.flash.wrapping_add(offset), Size::Word).await;
+        word.map_err(|_| PeripheralFault::Undefined { what })
+    }
+}
+
+/// Add `byte` to a CRC-32/MPEG-2: the polynomial 0x04C11DB7 from the highest
+/// bit on, which starts from all ones and is not inverted.
+fn crc32_mpeg2(crc: u32, byte: u8) -> u32 {
+    (0..8).fold(crc ^ u32::from(byte) << 24, |crc, _| {
+        crc << 1 ^ if crc >> 31 == 1 { 0x04C1_1DB7 } else { 0 }
+    })
+}
+
+/// Whether the model applies the preset of an image at `flash`.
+fn preset_check(preset: &[u32; PRESET_WORDS], flash: u32) -> Result<(), PeripheralFault> {
+    let word = |offset: usize| preset[offset / 4];
+    let undefined = |what| Err(PeripheralFault::Undefined { what });
+    if word(PRESET_VTOR) & !SECURE != flash {
+        return undefined("a TrustZone preset with a vector table other than the image's");
+    }
+    if PRESET_NOWHERE.iter().any(|&(offset, value)| word(offset) != value) {
+        return undefined("a TrustZone preset for registers that the manual does not have");
+    }
+    if word(PRESET_SETTINGS) & !1 != 0 {
+        return undefined("a TrustZone preset with reserved bits of misc_tzm_settings set");
+    }
+    let control = [word(PRESET_MISC_CTRL_DP), word(PRESET_MISC_CTRL)];
+    if control.iter().any(|&control| security::is_write_locked(control)) {
+        let what = "a TrustZone preset that locks the secure AHB controller";
+        return Err(PeripheralFault::Unmodelled { what });
+    }
+    let fails = "a TrustZone preset with which the boot ROM cannot run, as it is not Secure \
+                 privileged or not executable";
+    // "Whole ROM space (0x13000000-0x1301FFFF) must be configured as secure
+    // privilege". The presets that SPSDK makes do not without the checking,
+    // when the rules have no effect.
+    let rules = &preset[PRESET_ROM_RULES / 4..][..4];
+    let is_checked = control.iter().any(|&control| security::is_checking(control));
+    if is_checked && rules.iter().any(|rule| !rule & 0x3333_3333 != 0) {
+        return undefined(fails);
+    }
+    let regions = &preset[PRESET_MPU_REGIONS / 4..][..16];
+    if !mpu_runs(word(PRESET_MPU_CTRL), regions) {
+        return undefined(fails);
+    }
+    Ok(())
+}
+
+/// Whether privileged code can run from all of the ROM with these values of
+/// MPU_CTRL and of each region's MPU_RBAR and MPU_RLAR (DDI 0553B.z, sections
+/// D1.2.168, D1.2.171 and D1.2.173).
+fn mpu_runs(control: u32, regions: &[u32]) -> bool {
+    let is_on = |bit: u32| control & 1 << bit != 0;
+    let (enable, default_map) = (is_on(0), is_on(2));
+    !enable
+        || ROM.step_by(32).all(|addr| {
+            let mut regions = regions.chunks(2).filter(|region| {
+                region[1] & 1 != 0 && (region[0] & !31..=region[1] | 31).contains(&addr)
+            });
+            match (regions.next(), regions.next()) {
+                (None, _) => default_map,
+                // Two regions at an address are a fault.
+                (Some(region), None) => region[0] & 1 == 0,
+                _ => false,
+            }
+        })
 }
 
 /// Whether the ROM starts the image whose header this is, on a chip that is
@@ -97,16 +312,19 @@ fn check([stack, start, kind]: [u32; 3], trust_zone: bool) -> Result<(), Periphe
         return unmodelled("in-system programming, as the flash has no image");
     }
     match kind & KIND {
-        PLAIN => {}
+        PLAIN if kind & TZM_PRESET != 0 => {
+            return unmodelled("a plain image that presets TrustZone, as it has no length");
+        }
+        PLAIN | CRC => {}
         SIGNED => return unmodelled("starting a signed image"),
-        CRC => return unmodelled("starting an image with a CRC"),
         _ => return Err(PeripheralFault::Undefined { what: "a reserved image type" }),
     }
     if kind & !(TZM_DISABLED | TZM_PRESET | KIND) != 0 {
         return Err(PeripheralFault::Undefined { what: "an image type with reserved bits set" });
     }
-    if kind & TZM_PRESET != 0 {
-        return unmodelled("an image that presets TrustZone");
+    if kind & TZM_PRESET != 0 && is_trust_zone_disabled(kind) {
+        let what = "an image that presets TrustZone and does not use it";
+        return Err(PeripheralFault::Undefined { what });
     }
     if stack & !SECURE >= STACK_END {
         return unmodelled(
@@ -156,14 +374,14 @@ mod tests {
         }
     }
 
-    /// UM11126 rev 2.8 table 188: 4 is signed, 5 has a CRC, and bit 13 has the
-    /// ROM set TrustZone up.
+    /// UM11126 rev 2.8 table 188: 4 is signed, and bit 13 has the ROM set
+    /// TrustZone up by data at the end of the image. Table 177 has 0 for the
+    /// length of a plain one.
     #[test]
     fn an_image_that_the_rom_does_more_for_does_not_start() {
         for (kind, what) in [
             (4, "starting a signed image"),
-            (5, "starting an image with a CRC"),
-            (0x2000, "an image that presets TrustZone"),
+            (0x2000, "a plain image that presets TrustZone, as it has no length"),
         ] {
             let fault = PeripheralFault::Unmodelled { what };
             assert_eq!(check([0x2000_1000, 0x101, kind], true), Err(fault));
@@ -178,5 +396,30 @@ mod tests {
         for stack in [0x2004_0000, 0x3004_0000, 0x2004_4000] {
             assert!(check([stack, 0x101, 0], true).is_err(), "{stack:#x}");
         }
+    }
+
+    /// The check value of CRC-32/MPEG-2, by which its definitions tell it from
+    /// others.
+    #[test]
+    fn the_crc_of_an_image_is_that_of_mpeg_2() {
+        assert_eq!(b"123456789".iter().fold(!0, |crc, &byte| crc32_mpeg2(crc, byte)), 0x0376_E6E7);
+    }
+
+    /// UM11126 rev 2.8 section 7.5.3.2.1: "In the case, that secure MPU is
+    /// used, whole ROM space (0x13000000-0x1301FFFF) must be configured for
+    /// code execution."
+    #[test]
+    fn a_preset_has_to_leave_the_rom_executable() {
+        let whole = [0x1300_0000, 0x1301_FFE1];
+        let halves = [0x1300_0000, 0x1300_FFE1, 0x1301_0000, 0x1301_FFE1];
+        assert!(mpu_runs(0, &[]), "without the MPU");
+        assert!(mpu_runs(0b101, &[]), "by PRIVDEFENA");
+        assert!(mpu_runs(0b001, &whole));
+        assert!(mpu_runs(0b001, &halves));
+        assert!(!mpu_runs(0b001, &[]));
+        assert!(!mpu_runs(0b001, &halves[..2]), "half of it");
+        assert!(!mpu_runs(0b001, &[0x1300_0000, 0x1301_FFE0]), "a region that is off");
+        assert!(!mpu_runs(0b101, &[0x1300_0001, 0x1301_FFE1]), "XN");
+        assert!(!mpu_runs(0b101, &[whole, [0x1301_0000, 0x1301_FFE1]].concat()), "two regions");
     }
 }

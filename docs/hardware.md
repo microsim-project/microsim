@@ -106,7 +106,8 @@ Flexcomm interfaces as USARTs, SPIs and I2Cs, USB0 and USB1 as devices at full
 speed, the DMAs, the ADC, the comparator, the PLU, the CRC engine, the CTIMERs,
 the MRT, the micro-tick timer, the RTC, the OS event timer, the watchdog, the
 secure AHB controller and the flash controller, with the protected flash region
-and the boot ROM's functions that program them. No other peripheral has a model
+and the boot ROM's functions that program them. It starts plain images and those
+with a CRC, which can have a TrustZone preset. No other peripheral has a model
 yet.
 
 ### WCH CH32V, in `microsim-ch32`

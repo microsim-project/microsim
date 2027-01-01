@@ -57,10 +57,13 @@
 //! call of another function is a fault that names it.
 //!
 //! Of the ROM's work before the program starts there is only its choice of how
-//! to start the image. A plain image starts, in Secure state or, if its type
-//! says that it is a TrustZone disabled one, in Non-secure state (UM11126
-//! section 7.5.3.1). [`Config::trust_zone`] has to say which. A chip that the
-//! registry builds takes it from the image.
+//! to start the image. A plain image or one with a CRC, which is checked,
+//! starts in Secure state or, if its type says that it is a TrustZone disabled
+//! one, in Non-secure state (UM11126 section 7.5.3.1). [`Config::trust_zone`]
+//! has to say which. A chip that the registry builds takes it from the image.
+//! On revision 1B, one with a CRC can have a preset for TrustZone at its end,
+//! which the chip applies before the program starts. A plain image with one and
+//! a signed image are faults.
 //!
 //! The secure AHB controller checks the accesses of the CPUs, the DMAs and USB0
 //! by its rules once firmware turns that on, and hides interrupts from CPU1 and
@@ -521,8 +524,19 @@ impl Config {
                 max_hz,
             }
         });
-        builder.unmapped("BOOT", boot::new(flash, pfr, self.trust_zone));
+        builder.unmapped("BOOT", boot::new(flash, pfr, self.trust_zone, self.preset_table()));
         Ok(builder)
+    }
+
+    /// Whether the boot ROM's functions are on the bus. They are at the Secure
+    /// addresses, and those of revision 0A elsewhere.
+    fn has_rom_functions(&self) -> bool {
+        self.revision == syscon::REVISION_1B.number && self.trust_zone
+    }
+
+    /// The vector table of the code that applies the preset of an image.
+    fn preset_table(&self) -> Option<u32> {
+        self.has_rom_functions().then_some(rom::PRESET)
     }
 
     /// Add the flash, its protected region and the RAMs.
@@ -557,9 +571,7 @@ impl Config {
                 builder.claim(id, start | SECURE, (start | SECURE) + (size - 1));
             }
         }
-        // The ROM's functions are at the Secure addresses, and those of
-        // revision 0A elsewhere.
-        if self.revision == syscon::REVISION_1B.number && self.trust_zone {
+        if self.has_rom_functions() {
             return rom::add(builder);
         }
         Ok(Vec::new())
