@@ -103,11 +103,56 @@ mapped_calibration = { space = "data", start = 0x3F80, size = 0x0002, checked = 
 mapped_device_id = { space = "data", start = 0x3FC0, size = 0x0004, checked = true }
 mapped_flash = { space = "data", start = 0x4000, size = 0x0400, checked = true }
 
-# Section 2.4, with the packages' drawing codes. ATtiny10-TS8R, for up to 125 °C,
-# is not here, as its limits are in an appendix of its own.
+# Section 2.4, with the packages' drawing codes.
 [part]
 ATtiny10-TSHR = { package = "6ST1", checked = true }
 ATtiny10-MAHR = { package = "8MA4", checked = true }
+
+# The part for up to 125 °C, whose limits are in appendix A of the datasheet, 8127D.
+# Its figure 1-1 has the maximum frequency linear from 4 MHz at 1.8 V to 10 MHz at
+# 4.5 V, which is 6 MHz at 2.7 V. Its table 1-3 has an external clock of up to 8 MHz
+# there. The figure's, the lower one, is here.
+[part.ATtiny10-TS8R]
+package = "6ST1"
+supply = { VCC = { speed = { "1.8 V" = "4 MHz", "4.5 V" = "10 MHz" } } }
+output = "up_to_125_degrees"
+checked = true
+
+# Appendix A tables 1-5 and 1-6. What they have alike for every part is below.
+[part.ATtiny10-TS8R.parameter."VPOT(rising)"]
+type = "voltage"
+minimum = "1.1 V"
+typical = "1.4 V"
+maximum = "1.7 V"
+checked = true
+
+[part.ATtiny10-TS8R.parameter."VPOT(falling)"]
+type = "voltage"
+minimum = "0.6 V"
+typical = "1.3 V"
+maximum = "1.7 V"
+checked = true
+
+[part.ATtiny10-TS8R.parameter.VLM1L]
+type = "voltage"
+minimum = "1.1 V"
+typical = "1.4 V"
+maximum = "1.7 V"
+checked = true
+
+[part.ATtiny10-TS8R.parameter.VLM1H]
+type = "voltage"
+minimum = "1.4 V"
+typical = "1.6 V"
+maximum = "1.9 V"
+checked = true
+
+[part.ATtiny10-TS8R.parameter.VLM3]
+type = "voltage"
+minimum = "3.0 V"
+typical = "3.7 V"
+maximum = "4.5 V"
+checked = true
 
 # Interrupts by vector number, table 10-1. Those that wake the chip are in table
 # 8-1. Gates are the bits of PRR, section 8.4.2, which stop a peripheral's clock
@@ -335,6 +380,24 @@ checked = true
 vcc = 5.0
 low = { volts = 0.6, current = "10 mA" }
 high = { volts = 4.3, current = "10 mA" }
+checked = true
+
+# Appendix A table 1-1: the same of the part for up to 125 °C.
+[output.up_to_125_degrees]
+max_sink = "40 mA"
+max_source = "40 mA"
+checked = true
+
+[[output.up_to_125_degrees.levels]]
+vcc = 3.0
+low = { volts = 0.6, current = "5 mA" }
+high = { volts = 2.4, current = "5 mA" }
+checked = true
+
+[[output.up_to_125_degrees.levels]]
+vcc = 5.0
+low = { volts = 0.7, current = "10 mA" }
+high = { volts = 4.2, current = "10 mA" }
 checked = true
 
 # PB3, the RESET pin. The datasheet gives it no limits, only typical curves: these

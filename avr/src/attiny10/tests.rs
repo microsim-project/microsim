@@ -199,7 +199,7 @@ fn every_part_is_built_from_its_description() {
         (family::attiny10(), 512),
     ] {
         let chip = chip.unwrap();
-        assert_eq!(chip.parts.len(), 2);
+        assert_eq!(chip.parts.len(), 3);
         for part in &chip.parts {
             let device = Device::new(&chip, &part.name).unwrap();
             assert_eq!(device.flash_words, words, "{}", part.name);
@@ -209,6 +209,31 @@ fn every_part_is_built_from_its_description() {
     }
     assert_eq!((FLASH_WORDS, attiny9::FLASH_WORDS), (512, 512));
     assert_eq!((attiny4::FLASH_WORDS, attiny5::FLASH_WORDS), (256, 256));
+}
+
+/// 8127D, appendix A of the datasheet for up to 125 °C: table 1-1 has VOL and
+/// VOH at 5 V, and tables 1-5 and 1-6 the thresholds. DS40002060A tables 17-1,
+/// 17-5 and 17-6 have those of the other parts.
+#[test]
+fn the_parts_for_up_to_125_degrees_have_limits_of_their_own() {
+    let chips = [family::attiny4(), family::attiny5(), family::attiny9(), family::attiny10()];
+    for chip in chips.map(Result::unwrap) {
+        let limits = |ending: &str| {
+            let device = Device::new(&chip, &format!("{}-{ending}", chip.name)).unwrap();
+            let highest = |symbol: &str| {
+                let found = device.parameters.iter().find(|parameter| parameter.symbol == symbol);
+                found.unwrap().voltage().unwrap().maximum.unwrap().as_volts()
+            };
+            let symbols = ["VPOT(rising)", "VPOT(falling)", "VLM1L", "VLM1H", "VLM2", "VLM3"];
+            let output = device.outputs.of("PB0").unwrap().levels[1];
+            let levels = [output.low, output.high.unwrap()].map(|level| level.at.at(5.0));
+            (symbols.map(highest), levels)
+        };
+        let usual = ([1.6, 1.6, 1.6, 1.8, 2.7, 4.5], [0.6, 4.3]);
+        assert_eq!((limits("TSHR"), limits("MAHR")), (usual, usual));
+        let hot = ([1.7, 1.7, 1.7, 1.9, 2.7, 4.5], [0.7, 4.2]);
+        assert_eq!(limits("TS8R"), hot, "{}", chip.name);
+    }
 }
 
 /// Table 10-1 has the vectors, counted from 0 here as the core counts them, and

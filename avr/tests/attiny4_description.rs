@@ -22,7 +22,6 @@ fn has_adc(chip: &Chip) -> bool {
 #[test]
 fn the_chips_differ_from_their_atdfs_only_where_the_datasheet_says_so() {
     for chip in chips() {
-        let part = format!("ATDF has part {}-TS8R", chip.name);
         let expected = [
             // Table 10-1: RESET is vector 1, of no peripheral.
             "RESET: no peripheral's",
@@ -31,9 +30,6 @@ fn the_chips_differ_from_their_atdfs_only_where_the_datasheet_says_so() {
             "PB1: CPU.XTAL1, not in the ATDF",
             "PB1: TC0.ICP, not in the ATDF",
             "PB3: RESET, not in the ATDF",
-            // Sections 2.1 to 2.4 have it too, but its limits, up to 125 °C,
-            // are in an appendix of its own.
-            &part[..],
         ];
         assert_eq!(differences(&chip, &atdf(&chip.name)), expected, "{}", chip.name);
     }
@@ -164,13 +160,19 @@ fn a_flash_page_has_8_words() {
     }
 }
 
-/// Figure 17-1: 4 MHz at 1.8 V, 8 MHz at 2.7 V and 12 MHz at 4.5 V.
+/// Figure 17-1: 4 MHz at 1.8 V, 8 MHz at 2.7 V and 12 MHz at 4.5 V. Figure 1-1
+/// of appendix A, 8127D, for the parts up to 125 °C: "linear between 1.8V < VCC
+/// < 4.5V", from 4 MHz to 10 MHz.
 #[test]
-fn the_speed_grade_is_that_of_figure_17_1() {
+fn the_speed_grades_are_those_of_figure_17_1_and_of_appendix_a() {
     for chip in chips() {
         for part in &chip.parts {
             let grade = speed_grade(&chip, &part.name);
-            assert_eq!(grade, [(1800, 4), (2700, 8), (4500, 12)], "{}", part.name);
+            if part.name.ends_with("-TS8R") {
+                assert_eq!(grade, [(1800, 4), (4500, 10)], "{}", part.name);
+            } else {
+                assert_eq!(grade, [(1800, 4), (2700, 8), (4500, 12)], "{}", part.name);
+            }
         }
     }
 }
