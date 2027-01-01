@@ -10,7 +10,6 @@ use microsim_stm32::dma::*;
 use microsim_stm32::timer;
 use microsim_stm32::usart::f4 as usart;
 
-use super::*;
 use crate::ch32v003::Standalone;
 use crate::testing::*;
 

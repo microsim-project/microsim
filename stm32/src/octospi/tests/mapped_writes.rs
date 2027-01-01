@@ -1,6 +1,6 @@
 //! Tests of writes in memory-mapped mode, with a stand-in for a RAM.
 
-use super::octal::*;
+use super::octal::{SIZE, *};
 use super::*;
 
 /// The mailbox of [`ACCESSES`] in SRAM1: a count, and from 0x20001010 on what
@@ -312,7 +312,7 @@ fn an_abort_needs_a_read_after_a_write() {
         b.clean();
         // So it does at the end of the memory, where no write can follow.
         let mut b = mapped(DOUBLE);
-        b.access(&[Word(octal::SIZE as u32 - 4, 5)]);
+        b.access(&[Word(SIZE as u32 - 4, 5)]);
         b.pass(Time::from_us(50)).set(reg::CR, stop);
         b.clean();
     }
@@ -333,8 +333,8 @@ fn a_write_that_cannot_be_served_is_a_bus_error() {
         assert_eq!(fault, PeripheralFault::BadDataAddress { addr });
     };
     let mut b = mapped(SINGLE);
-    error(&mut b, octal::SIZE as u32);
-    error(&mut b, octal::SIZE as u32 - 2);
+    error(&mut b, SIZE as u32);
+    error(&mut b, SIZE as u32 - 2);
     let mut b = octal(SINGLE);
     error(&mut b, 0);
     b.map_all(0);
