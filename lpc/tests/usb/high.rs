@@ -123,8 +123,8 @@ impl Usb {
     }
 }
 
-/// Table 818. That of DATABUFSTART, which it does not have, is not known. By
-/// table 819 Speed is 01b after reset, which table 818 contradicts.
+/// Table 818, and NXP's SVD for DATABUFSTART, which the manual does not have.
+/// By table 819 Speed is 01b after reset, which table 818 contradicts.
 #[test]
 fn the_registers_reset_to_the_values_of_the_manual() {
     let mut b = Bench::sleeping();
@@ -133,6 +133,7 @@ fn the_registers_reset_to_the_values_of_the_manual() {
         (DEVCMDSTAT, 0x800),
         (INFO, 0x0200_0000),
         (EPLISTSTART, 0),
+        (DATABUFSTART, 0x4100_0000),
         (LPM, 0),
         (EPSKIP, 0),
         (EPINUSE, 0),
@@ -145,7 +146,6 @@ fn the_registers_reset_to_the_values_of_the_manual() {
     for (register, value) in registers {
         assert_eq!(b.read(register + 0x1_0000), value, "{register:#x}");
     }
-    assert!(b.0.read(DATABUFSTART + 0x1_0000, Size::Word).is_err());
 }
 
 /// Tables 821 to 827: two bits more than USB0 for its sixth endpoint, of which
@@ -166,6 +166,18 @@ fn the_registers_have_bits_for_six_endpoints() {
     assert_eq!(b.read(DEVCMDSTAT), LPM_SUP | FORCE_VBUS | FORCE_FS | VBUS_DEBOUNCED);
 }
 
+/// Table 754 has the low 22 bits of USB0's register fixed to 0. `lpc55-hal`
+/// writes the address of the USB RAM, and transfers go there.
+#[test]
+fn the_buffers_can_be_given_by_the_address_of_the_usb_ram() {
+    let mut b = Usb::high();
+    b.write(DATABUFSTART, RAM);
+    assert_eq!(b.read(DATABUFSTART), 0x4000_0000);
+    let mut b = b.attach();
+    b.setup();
+    b.assert_clean();
+}
+
 #[test]
 fn what_has_no_model_is_a_fault() {
     for (register, value, what) in [
@@ -176,7 +188,8 @@ fn what_has_no_model_is_a_fault() {
         (INFO, 0, "only reads"),
         // "Bits 31:20 are hard coded to 0x401."
         (EPLISTSTART, PAGE, "outside the USB RAM"),
-        (DATABUFSTART, 0x4100_0000, "DATABUFSTART"),
+        (DATABUFSTART, 0x4040_0000, "DATABUFSTART"),
+        (DATABUFSTART, 0x3FFF_FFFF, "DATABUFSTART"),
         (PORTMODE, 1, "more than a device needs"),
     ] {
         let fault = Usb::high().refusal(register, value);
@@ -254,8 +267,8 @@ fn a_device_without_what_it_needs_is_a_fault() {
         (PLL_SIC, PLL_REST & !PLL_BYPASS | PLL_REG_ENABLE | PLL_POWER | 1 << 6, clock),
         (PLL_SIC + SET, PLL_BYPASS, clock),
     ];
-    // TXPWDFS, TXPWDIBIAS, TXPWDV2I, RXPWD1PT1 and RXPWDRX.
-    cases.extend([10, 11, 12, 18, 20].map(|bit| (PWD, 1 << bit, power)));
+    // TXPWDFS, TXPWDIBIAS, RXPWD1PT1 and RXPWDRX.
+    cases.extend([10, 11, 18, 20].map(|bit| (PWD, 1 << bit, power)));
     let pll = [PLL_EN_USB_CLKS, PLL_POWER, PLL_ENABLE, PLL_REG_ENABLE];
     cases.extend(pll.map(|bit| (PLL_SIC + CLR, bit, clock)));
     for (register, value, what) in cases {
@@ -265,8 +278,11 @@ fn a_device_without_what_it_needs_is_a_fault() {
         assert!(fault.contains(what), "{register:#x} {value:#x}: {fault}");
     }
     // PORTMODE either has software power the PHY down or the hardware. RXPWDENV
-    // and RXPWDDIFF are for high speed.
-    for (register, value) in [(PORTMODE, DEV_ENABLE | SW_CTRL_PDCOM), (PWD, 1 << 17 | 1 << 19)] {
+    // and RXPWDDIFF are for high speed. TXPWDV2I "does not power-down the
+    // circuits" alone.
+    for (register, value) in
+        [(PORTMODE, DEV_ENABLE | SW_CTRL_PDCOM), (PWD, 1 << 17 | 1 << 19), (PWD, 1 << 12)]
+    {
         let mut b = Usb::high();
         b.write(register, value);
         b.write(DEVCMDSTAT, ON);

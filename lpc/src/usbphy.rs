@@ -14,6 +14,11 @@
 // TODO: measure on hardware whether the pull-downs are on after reset. The
 // reset value of ANACTRL in table 832 is the same as that of TX.
 //!
+//! TXPWDV2I of PWD "does not power-down the circuits unless the corresponding
+//! bit in the battery charge control is also set" (table 833), which the manual
+//! has no register for. A program can set it to have the device stay at full
+//! speed, as `lpc55-hal` does, and that changes nothing here.
+//!
 //! PLL_LOCK is set as soon as the PLL has its clock and its power, as the
 //! documents give no time.
 // TODO: measure it on hardware.
@@ -79,9 +84,9 @@ pub(crate) const REGISTERS: &[Modelled] = &[
     Modelled { name: "ANACTRL_TOG", offset: ANACTRL + TOG, reset: Some(ANACTRL_RESET) },
 ];
 
-/// PWD (table 833): TXPWDFS, TXPWDIBIAS, TXPWDV2I, RXPWD1PT1 and RXPWDRX, which
-/// full speed needs, and with RXPWDENV and RXPWDDIFF all of them.
-const FULL_SPEED: u32 = 0x7 << 10 | 1 << 18 | 1 << 20;
+/// PWD (table 833): TXPWDFS, TXPWDIBIAS, RXPWD1PT1 and RXPWDRX, which full
+/// speed needs, and with TXPWDV2I, RXPWDENV and RXPWDDIFF all of them.
+const FULL_SPEED: u32 = 0x3 << 10 | 1 << 18 | 1 << 20;
 const PWD_BITS: u32 = PWD_RESET;
 /// TX (table 837): D_CAL, TXCAL45DM and TXCAL45DP.
 const TX_BITS: u32 = 0x000F_0F0F;

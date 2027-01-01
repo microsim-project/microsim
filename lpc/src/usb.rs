@@ -105,8 +105,11 @@
 //! isochronous, the test modes of USB1, and the functions FRAME and LEDN of
 //! pins. NEEDCLK, for waking the chip from deep sleep, has no model, and
 //! FORCE_NEEDCLK does nothing. DATABUFSTART of USB1 is not in the manual, but
-//! in NXP's SVD. It only takes 0x4000_0000, which NXP's and TinyUSB's drivers
-//! write.
+//! in NXP's SVD, which has it as 0x4100_0000 after reset. It takes only
+//! addresses in the 4 MB that the USB RAM is in, of which it leaves out the low
+//! 22 bits as that of USB0 does (table 754): NXP's and TinyUSB's drivers write
+//! 0x4000_0000, and that of the Solo 2, `lpc55-hal`, 0x4010_0000.
+// TODO: read it on hardware after such writes.
 
 use microsim_core::Finding;
 use microsim_core::peripheral::task::Cx;
@@ -293,7 +296,12 @@ const DEV_INT: u32 = 1 << 31;
 /// The USB RAM, which has the list and the buffers of USB1: "Bits 31:20 are
 /// hard coded to 0x401" (section 43.6.3).
 const USB_RAM: u32 = 0x4010_0000;
-/// The only DATABUFSTART of USB1 that has a model.
+/// DATABUFSTART of USB1 after reset, by the SVD.
+const BUFFERS_RESET: u32 = 0x4100_0000;
+/// The bits of DATABUFSTART: "the location resides on a 4 MB boundary" (section
+/// 40.7.4).
+const BUFFERS_PAGE: u32 = 0xFFC0_0000;
+/// The only 4 MB for DATABUFSTART of USB1 that have a model.
 const USB_RAM_REGION: u32 = 0x4000_0000;
 /// The voltage of VBUS that USB1 takes for a supply.
 const VBUS_VALID: Voltage = Voltage::from_mv(4400);
@@ -348,8 +356,8 @@ struct State {
     frame: u32,
     error: Error,
     list: u32,
-    /// DATABUFSTART. That of USB1 cannot be read before a write.
-    buffers: Option<u32>,
+    /// DATABUFSTART.
+    buffers: u32,
     skip: u32,
     in_use: u32,
     double: u32,
@@ -379,7 +387,7 @@ impl State {
             frame: 0,
             error: Error::None,
             list: 0,
-            buffers: (!kind.is_high_speed).then_some(0),
+            buffers: if kind.is_high_speed { BUFFERS_RESET } else { 0 },
             skip: 0,
             in_use: 0,
             double: 0,
@@ -400,7 +408,7 @@ impl State {
 
     /// Where the buffers are, which the words have offsets from.
     fn buffers(&self) -> u32 {
-        if self.kind.is_high_speed { USB_RAM } else { self.buffers.unwrap_or_default() }
+        if self.kind.is_high_speed { USB_RAM } else { self.buffers }
     }
 
     /// The pull-up is on.
@@ -610,9 +618,7 @@ impl Usb {
             DEVCMDSTAT => state.devcmdstat | if state.vbus { VBUS_DEBOUNCED } else { 0 },
             INFO => state.kind.revision | (state.error as u32) << ERR_CODE_AT | state.frame,
             EPLISTSTART => state.list,
-            DATABUFSTART => state.buffers.ok_or(Refused::Unmodelled(
-                "a read of DATABUFSTART of USB1 before a write, which the manual has not",
-            ))?,
+            DATABUFSTART => state.buffers,
             LPM => 0,
             EPSKIP => state.skip,
             EPINUSE => state.in_use,
@@ -635,10 +641,11 @@ impl Usb {
             }
             // The start addresses have their low bits "hard coded to 0".
             EPLISTSTART => state.list = value & !0xFF,
-            DATABUFSTART if state.kind.is_high_speed && value != USB_RAM_REGION => {
-                return Err(Refused::Unmodelled("a DATABUFSTART of USB1 but 0x4000_0000"));
+            DATABUFSTART if state.kind.is_high_speed && value & BUFFERS_PAGE != USB_RAM_REGION => {
+                let what = "a DATABUFSTART of USB1 outside the 4 MB with the USB RAM";
+                return Err(Refused::Unmodelled(what));
             }
-            DATABUFSTART => state.buffers = Some(value & 0xFFC0_0000),
+            DATABUFSTART => state.buffers = value & BUFFERS_PAGE,
             LPM if value == 0 => {}
             LPM => return Err(Refused::Unmodelled("USB link power management")),
             // TinyUSB's driver sets all of its bits.
