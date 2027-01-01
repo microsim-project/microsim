@@ -264,16 +264,17 @@ async fn run(cx: &SerialCx, mut bus: TwiBus) {
                 Ok(())
             });
         }
-        cx.regs(|block| {
-            let serial = &mut block.model;
-            if let Some(buffer) = serial.twi.buffer.take() {
-                match direction {
-                    Direction::Write => serial.txd.amount = buffer.done,
-                    Direction::Read => serial.rxd.amount = buffer.done,
-                }
-            }
-        });
-        if !next_wait(cx).await {
+        let has_failed = state(cx, |twi| twi.has_failed);
+        // On an nRF52840-QIAA-D the last transfer's AMOUNT was still there
+        // after the ERROR of a byte that was not acknowledged, before a STOP.
+        if !has_failed {
+            amount_update(cx, direction);
+        }
+        let goes_on = next_wait(cx).await;
+        if has_failed {
+            amount_update(cx, direction);
+        }
+        if !goes_on {
             break;
         }
         act(cx, |serial, io| match serial.twi.pending {
@@ -285,6 +286,19 @@ async fn run(cx: &SerialCx, mut bus: TwiBus) {
     bus.stop(cx).await;
     let free = cx.now() + bus.free;
     state(cx, |twi| twi.free = free);
+}
+
+/// Have AMOUNT count what the TWIM transferred.
+fn amount_update(cx: &SerialCx, direction: Direction) {
+    cx.regs(|block| {
+        let serial = &mut block.model;
+        if let Some(buffer) = serial.twi.buffer.take() {
+            match direction {
+                Direction::Write => serial.txd.amount = buffer.done,
+                Direction::Read => serial.rxd.amount = buffer.done,
+            }
+        }
+    });
 }
 
 async fn data(cx: &SerialCx, bus: &mut TwiBus, direction: Direction) {

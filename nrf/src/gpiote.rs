@@ -7,16 +7,19 @@
 //! # Timing
 //!
 //! A task drives its pin at the cycle at which it is triggered. An event comes
-//! at the next cycle after the edge, for a pulse of any length too. PORT comes
-//! with the DETECT signal of each port by itself.
-// TODO: check on hardware whether PORT comes for a port while the other's
-// DETECT is high, and how long a pulse must be.
+//! at the next cycle after the edge, for a pulse of any length too, as for one
+//! of a cycle on an nRF52840-QIAA-D.
+//!
+//! # Without the input buffer
+//!
+//! An event also comes for a pin in event mode whose input buffer is
+//! disconnected in PIN_CNF, as it did on that chip. The document does not say
+//! so, and it is a finding.
 //!
 //! # What is a fault
 //!
-//! A pin that two channels have, or that another peripheral drives, reserved
-//! values of CONFIG, and an edge of a pin in event mode whose input buffer is
-//! disconnected in PIN_CNF, as nothing says whether the event comes.
+//! A pin that two channels have, or that another peripheral drives, and
+//! reserved values of CONFIG.
 //!
 //! # What has no model
 //!
@@ -150,7 +153,7 @@ impl Gpiote {
     }
 
     /// Look at the levels of the pins since the last time.
-    fn sense(&mut self, io: &mut Io) -> Result<(), Refused> {
+    fn sense(&mut self, io: &mut Io) {
         let now = io.bus.time();
         let since = (Bound::Excluded(self.seen), Bound::Included(now));
         self.seen = now;
@@ -178,19 +181,16 @@ impl Gpiote {
             }
             self.channels[n].level = level;
             if edges != 0 && !is_connected {
-                return Err(Refused::Undefined("an edge of a pin without its input buffer"));
+                io.undocumented("the GPIOTE with a pin without its input buffer");
             }
             // TOGGLE has the bits of both.
             if edges & channel.polarity() != 0 {
                 io.event(IN + 4 * n as u32);
             }
-            if is_connected
-                && let Some(finding) = Finding::unclear_input(reads, net, stable, "a GPIOTE event")
-            {
+            if let Some(finding) = Finding::unclear_input(reads, net, stable, "a GPIOTE event") {
                 io.bus.report(finding);
             }
         }
-        Ok(())
     }
 }
 
@@ -235,7 +235,8 @@ impl Model for Gpiote {
     }
 
     fn wake(&mut self, io: &mut Io) -> Result<(), Refused> {
-        self.sense(io)
+        self.sense(io);
+        Ok(())
     }
 
     fn read(&mut self, offset: u32, _: &mut Io) -> Result<u32, Refused> {
@@ -249,7 +250,7 @@ impl Model for Gpiote {
         match offset {
             CONFIG..CONFIG_END => {
                 // What the pins did until now.
-                self.sense(io)?;
+                self.sense(io);
                 self.config_write((offset - CONFIG) as usize / 4, value, io.bus)
             }
             ERRATUM_155..ERRATUM_155_END if offset.is_multiple_of(4) && value <= 1 => Ok(()),

@@ -57,6 +57,9 @@ const M8: u32 = 0x8000_0000;
 const BYTE: u64 = 64;
 /// tSPIM,START, 1 µs.
 const DELAY: u64 = 64;
+/// The same on SPIM3, as on an nRF52840-QIAA-D: there CSN fell 0.44 µs earlier
+/// than the document's microsecond, and END came as much earlier.
+const DELAY_3: u64 = 36;
 
 const P0: u32 = 0x5000_0000;
 const SCK: &str = "P0.13";
@@ -96,7 +99,7 @@ fn start(mcu: &mut Standalone, base: u32, tx: &[u8], rx: u32) -> u64 {
     {
         mcu.set(base + register, value);
     }
-    let first = mcu.cycles() + DELAY;
+    let first = mcu.cycles() + if base == SPIM3 { DELAY_3 } else { DELAY };
     mcu.set(base + START, 1);
     first
 }
@@ -114,7 +117,8 @@ fn event_cycle(mcu: &mut Standalone, event: u32) -> u64 {
     mcu.cycles()
 }
 
-/// Section 6.25.7.1: "Time from START task to transmission started" is 1 µs.
+/// Section 6.25.7.1: "Time from START task to transmission started" is 1 µs. On
+/// an nRF52840-QIAA-D it is less on SPIM3.
 /// Table 45 and the description of CONFIG: with CPOL of 0 SCK is active high,
 /// and with CPHA of 0 data is sampled at the leading edge. The most significant
 /// bit is first.
@@ -125,7 +129,9 @@ fn a_transaction_starts_after_a_microsecond_and_shifts_out_the_msb_first() {
     for base in [SPIM0, SPIM1, SPIM2, SPIM3] {
         let mut mcu = enabled(base, &[]);
         let first = start(&mut mcu, base, &[0b1010_0110], 0);
-        assert_eq!(trace(&mut mcu, [SCK, MOSI], DELAY), ["0".repeat(64), "0".repeat(64)]);
+        let delay = first - mcu.cycles();
+        let low = "0".repeat(delay as usize);
+        assert_eq!(trace(&mut mcu, [SCK, MOSI], delay), [low.clone(), low]);
         assert_eq!(mcu.cycles(), first - 1);
         skip(&mut mcu, if base == SPIM3 { 3 } else { 1 });
         let [sck, mosi] = trace(&mut mcu, [SCK, MOSI], BYTE);
@@ -477,14 +483,43 @@ fn a_flash_chip_answers_with_its_id() {
     }
 }
 
-/// Section 6.25.6: SPIM0 to SPIM2 have no CSNPOL, D/CX, IFTIMING or CSN.
+/// Section 6.25.6: SPIM0 to SPIM2 have no CSNPOL, D/CX, IFTIMING or CSN. On an
+/// nRF52840-QIAA-D RXDELAY, CSNDUR and PSELDCX of SPIM0 read as 0 after a write
+/// of 5. nrfx's driver writes CSNPOL too.
 #[test]
 fn only_spim3_has_its_registers() {
     let mut mcu = idle();
-    for register in [RXDELAY, CSNDUR, CSNPOL, PSELDCX, DCXCNT] {
-        assert!(mcu.try_get(SPIM0 + register).is_err());
-        assert!(mcu.try_get(SPIM3 + register).is_ok());
+    for register in [RXDELAY, CSNDUR, CSNPOL, PSELDCX] {
+        mcu.set(SPIM0 + register, 1);
+        mcu.set(SPIM3 + register, 1);
+        assert_eq!([SPIM0, SPIM3].map(|base| mcu.get(base + register)), [0, 1]);
     }
+    assert!(mcu.try_get(SPIM0 + DCXCNT).is_err());
+}
+
+/// nrfx's driver writes the slaves of the RAM that the buffer is in to this
+/// register, against erratum 198, and then what it read before. No document has
+/// it. On an nRF52840-QIAA-D it read as 0.
+#[test]
+fn the_workaround_for_erratum_198_is_let_through() {
+    const UNDOCUMENTED: u32 = 0x4000_0E00;
+    let mut mcu = idle();
+    assert_eq!(mcu.get(UNDOCUMENTED), 0);
+    mcu.set(UNDOCUMENTED, 3);
+    assert!(mcu.try_get(UNDOCUMENTED).is_err());
+    mcu.set(UNDOCUMENTED, 0);
+    assert_eq!(mcu.get(UNDOCUMENTED), 0);
+}
+
+/// The document does not define it. nRF52840-QIAA-D: after the END of a
+/// transaction that was suspended in its last byte a RESUME did nothing.
+#[test]
+fn a_resume_without_a_suspend_does_nothing() {
+    let mut mcu = enabled(SPIM0, &[]);
+    mcu.set(SPIM0 + RESUME, 1);
+    let first = start(&mut mcu, SPIM0, &[1], 0);
+    mcu.set(SPIM0 + RESUME, 1);
+    assert_eq!(event_cycle(&mut mcu, SPIM0 + END), first + BYTE);
 }
 
 /// What the document does not define.
@@ -505,7 +540,7 @@ fn what_the_document_leaves_open_is_a_fault() {
     refused(&[(CONFIG, 8)], &[(START, 1)]);
     refused(&[], &[(PSEL_SCK, 1)]);
     refused(&[], &[(SUSPEND, 1)]);
-    refused(&[], &[(RESUME, 1)]);
+
     refused(&[], &[(START, 1), (START, 1)]);
     refused(&[], &[(START, 1), (ENABLE, 0)]);
     refused(&[], &[(START, 1), (FREQUENCY, M8)]);

@@ -232,7 +232,8 @@ fn a_nack_of_a_byte_is_an_error() {
         }
     }
     assert_eq!(event_cycle(&mut mcu, TWIM0 + ERROR), first + 27 * 160);
-    assert_eq!(mcu.get(TWIM0 + ERRORSRC), DNACK);
+    // An nRF52840-QIAA-D has the AMOUNT of the last transfer before the STOP.
+    assert_eq!([mcu.get(TWIM0 + ERRORSRC), mcu.get(TWIM0 + TXD_AMOUNT)], [DNACK, 0]);
     mcu.set(TWIM0 + STOP, 1);
     event_cycle(&mut mcu, TWIM0 + STOPPED);
     assert_eq!(mcu.get(TWIM0 + TXD_AMOUNT), 2);

@@ -124,6 +124,12 @@ impl Pin {
         self.cnf & DISCONNECT == 0
     }
 
+    /// Whether the GPIO's IN reads the pin: with its input buffer connected, or
+    /// while a peripheral has it as an input, as on an nRF52840-QIAA-D.
+    pub fn is_read(&self) -> bool {
+        self.is_connected() || self.inputs != 0
+    }
+
     /// Whether the drive strength is S0D1 or H0D1, which disconnect the pin for
     /// a high level.
     pub fn is_open_drain(&self) -> bool {

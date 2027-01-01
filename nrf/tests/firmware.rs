@@ -129,6 +129,21 @@ fn firmware_with_nrfx_talks_over_spi() {
     assert_eq!(mcu.sim.findings(), []);
 }
 
+/// `firmware/each.c`: the driver of the SPIM on each SPIM, with MOSI wired to
+/// MISO, and that of the TIMER on each TIMER. The first writes registers that
+/// only SPIM3 has to all of them, and an undocumented one for SPIM3. The second
+/// writes events of six channels also to the timers that have four.
+#[test]
+fn firmware_with_nrfx_uses_each_spim_and_each_timer() {
+    let mut mcu = xiao_wired(include_bytes!("firmware/each.elf"), 25.0, [["P1.15", "P1.14"]]);
+    let received = adapter(&mut mcu, 1_000_000, b"");
+    runs(&mut mcu, Time::from_ms(3));
+    let spims = "SPIM0 hello\r\nSPIM1 hello\r\nSPIM2 hello\r\nSPIM3 hello\r\n";
+    let timers = "TIMER0 100\r\nTIMER1 100\r\nTIMER2 100\r\nTIMER3 100\r\nTIMER4 100\r\n";
+    assert_eq!(text(&mut mcu, &received), format!("{spims}{timers}"));
+    assert_eq!(mcu.sim.findings(), []);
+}
+
 /// `firmware/qspi.c`: the driver of the QSPI, with the flash of the XIAO
 /// nRF52840 on its pins. It sends custom instructions, erases, writes and reads
 /// on four lines at 32 MHz, and the CPU runs a function from the flash.

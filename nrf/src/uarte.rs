@@ -16,7 +16,11 @@
 //!
 //! TXSTARTED and RXSTARTED come with the tasks, as PTR and MAXCNT are taken
 //! over then. The document gives no time for them, and nrfx's driver counts on
-//! RXSTARTED within a few cycles.
+//! RXSTARTED within a few cycles. On an nRF52840-QIAA-D they came an eighth of
+//! a microsecond later.
+// TODO: measure at the pin when a frame starts and ends. On that chip TXDRDY
+// came 9.6 µs after STARTTX at 1 Mbaud, 1.4 µs before the end of a frame that
+// starts after 1 µs.
 //!
 //! STOPRX has the receiver go on for the time of four frames. Bytes that come
 //! until then go to the buffer, if it has room, or stay in the FIFO.
@@ -24,11 +28,18 @@
 //! # The FIFO
 //!
 //! The UART's has six bytes (section 6.33.5). Of the UARTE's the document says
-//! only that a buffer for all of it needs more than four, and it has five here.
-//! A byte that comes while it is full is lost, as section 6.34.3 says. The
-//! description of ERRORSRC has the previous one lost.
-// TODO: check on hardware how many bytes the UARTE's FIFO has, and which one an
-// overrun loses.
+//! only that a buffer for all of it needs more than four, and on an
+//! nRF52840-QIAA-D it had six too. A byte that comes while it is full is lost,
+//! as section 6.34.3 says and as there. The description of ERRORSRC has the
+//! previous one lost.
+//!
+//! A FLUSHRX that finds the FIFO empty leaves RXD.AMOUNT as it was, as there.
+//!
+//! # Without the input buffer
+//!
+//! RXD works with its pin's input buffer disconnected in PIN_CNF, as it did
+//! there. The document does not say so, and it is a finding. For CTS it is a
+//! fault.
 //!
 //! # What is a fault
 //!
@@ -125,10 +136,9 @@ const RATES: [u32; 18] = [
 /// (section 6.34.10.1), in cycles.
 const START: u64 = 64;
 
-/// "Data received when the internal RX FIFO is filled up, will be lost."
-const UARTE_FIFO: usize = 5;
-/// "a FIFO capable of storing six incoming RXD bytes".
-const UART_FIFO: usize = 6;
+/// "a FIFO capable of storing six incoming RXD bytes", of the UART. "Data
+/// received when the internal RX FIFO is filled up, will be lost."
+const FIFO: usize = 6;
 /// The UART "will deactivate the RTS signal when there is only space for four
 /// more bytes in the receiver FIFO".
 const SPARE: usize = 4;
@@ -274,11 +284,16 @@ impl Uarte {
         bus.shared::<Shared>().pads.pin(self.pin(signal)?)?.input()
     }
 
-    /// Refuse to read `signal` if the input buffer of its pin is disconnected.
-    fn input_check(&self, signal: usize, bus: &BusCx) -> Result<(), Refused> {
+    /// Whether the input buffer of the pin of `signal` is disconnected.
+    fn is_disconnected(&self, signal: usize, bus: &BusCx) -> bool {
         let pin = self.pin(signal).and_then(|pin| bus.shared::<Shared>().pads.pin(pin));
-        if pin.is_some_and(|pin| !pin.is_connected()) {
-            return Err(Refused::Undefined("an input of a UART without its input buffer"));
+        pin.is_some_and(|pin| !pin.is_connected())
+    }
+
+    /// Refuse to read CTS if the input buffer of its pin is disconnected.
+    fn cts_check(&self, bus: &BusCx) -> Result<(), Refused> {
+        if self.is_disconnected(CTS_IN, bus) {
+            return Err(Refused::Undefined("the CTS of a UART without its input buffer"));
         }
         Ok(())
     }
@@ -288,7 +303,7 @@ impl Uarte {
         if !self.flow_control() {
             return Ok(true);
         }
-        self.input_check(CTS_IN, bus)?;
+        self.cts_check(bus)?;
         let Some(input) = self.input(CTS_IN, bus) else {
             return Err(Refused::Undefined("flow control without a pin for CTS"));
         };
@@ -297,11 +312,10 @@ impl Uarte {
 
     /// Drive RTS, which is active low.
     fn rts_drive(&mut self, bus: &mut BusCx) {
-        let size = if self.mode == Mode::Uart { UART_FIFO } else { UARTE_FIFO };
         let held = self.rx.fifo.len();
         // "The RTS signal will first be activated again when the FIFO has been
         // emptied".
-        self.rx.full = held + SPARE >= size || self.rx.full && held != 0;
+        self.rx.full = held + SPARE >= FIFO || self.rx.full && held != 0;
         let is_active = self.rx.from.is_some() && self.rx.stops.is_none() && !self.rx.full;
         if self.flow_control()
             && self.mode != Mode::Off
@@ -424,8 +438,7 @@ impl Uarte {
 
     /// A byte has come.
     fn receive(&mut self, byte: u8, io: &mut Io) {
-        let size = if self.mode == Mode::Uart { UART_FIFO } else { UARTE_FIFO };
-        if self.rx.fifo.len() == size {
+        if self.rx.fifo.len() == FIFO {
             self.error(OVERRUN, io);
             return;
         }
@@ -514,7 +527,7 @@ impl Model for Uarte {
         };
         let before = self.cts.replace(level);
         if before.is_some_and(|before| before != level) {
-            self.input_check(CTS_IN, io.bus)?;
+            self.cts_check(io.bus)?;
             io.event(event);
         }
         Ok(())
@@ -747,7 +760,11 @@ async fn receiver_step(cx: &Uart) {
         // filled up."
         act(cx, |uarte, io| {
             uarte.rx.flushing = None;
+            let amount = uarte.rxd.amount;
             uarte.buffer_end(true, io);
+            if uarte.rxd.amount == 0 {
+                uarte.rxd.amount = amount;
+            }
             Ok(())
         });
     } else {
@@ -815,7 +832,12 @@ async fn line_listen(cx: &Uart, line: (NetId, InputId)) {
             Level::High => was_high = true,
             Level::Low if was_high => {
                 let start = cx.now();
-                act(cx, |uarte, io| uarte.input_check(RX, io.bus));
+                act(cx, |uarte, io| {
+                    if uarte.is_disconnected(RX, io.bus) {
+                        io.undocumented("the RXD of a UART without its input buffer");
+                    }
+                    Ok(())
+                });
                 was_high = frame_receive(cx, line, start, listens).await;
                 continue;
             }

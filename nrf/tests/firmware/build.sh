@@ -52,7 +52,8 @@ for source in "$chip"/gcc_startup_nrf52840.S "$chip"/system_nrf52840.c \
     "$nrfx"/drivers/src/nrfx_pwm.c "$nrfx"/drivers/src/nrfx_qdec.c \
     "$nrfx"/drivers/src/nrfx_rng.c \
     "$nrfx"/drivers/src/nrfx_rtc.c "$nrfx"/drivers/src/nrfx_saadc.c \
-    "$nrfx"/drivers/src/nrfx_spi.c "$nrfx"/drivers/src/nrfx_spis.c \
+    "$nrfx"/drivers/src/nrfx_spi.c "$nrfx"/drivers/src/nrfx_spim.c \
+    "$nrfx"/drivers/src/nrfx_spis.c \
     "$nrfx"/drivers/src/nrfx_temp.c "$nrfx"/drivers/src/nrfx_timer.c \
     "$nrfx"/drivers/src/nrfx_twi_twim.c "$nrfx"/drivers/src/nrfx_twim.c \
     "$nrfx"/drivers/src/nrfx_twis.c "$nrfx"/drivers/src/nrfx_uarte.c \
@@ -60,7 +61,7 @@ for source in "$chip"/gcc_startup_nrf52840.S "$chip"/system_nrf52840.c \
     $cc -w -c -o "$build/objects/$(basename "${source%.*}").o" "$source"
 done
 
-for program in analog blink echo guard hello knob ping qspi spi threshold twi usb; do
+for program in analog blink each echo guard hello knob ping qspi spi threshold twi usb; do
     # The drivers of the comparators, the QSPI and the USBD have the handlers of
     # their interrupts, by which they would be in every program.
     case $program in

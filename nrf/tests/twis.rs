@@ -267,7 +267,9 @@ fn suspend_stretches_the_clock_after_a_byte() {
 }
 
 /// Section 6.32.3: "the extra bytes are discarded and NACKed by the slave. If
-/// this happens, an ERROR event will be generated."
+/// this happens, an ERROR event will be generated." On an nRF52840-QIAA-D
+/// ERRORSRC has OVERFLOW and DNACK, and RXD.AMOUNT the bytes in the buffer
+/// before the STOP.
 #[test]
 fn bytes_beyond_the_receive_buffer_are_not_acknowledged() {
     let mut rig = rig(TWIS0);
@@ -277,6 +279,7 @@ fn bytes_beyond_the_receive_buffer_are_not_acknowledged() {
     assert_eq!(rig.get(ERROR), 0);
     assert!(!rig.send(2));
     assert_eq!((rig.get(ERROR), rig.get(ERRORSRC)), (1, OVERFLOW | DNACK));
+    assert_eq!(rig.get(RXD_AMOUNT), 1);
     rig.stop();
     assert_eq!((word(&rig.mcu, RX), rig.get(RXD_AMOUNT)), (1, 1));
     rig.set(ERRORSRC, OVERFLOW);

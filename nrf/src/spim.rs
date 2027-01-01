@@ -6,13 +6,21 @@
 //!
 //! # Timing
 //!
-//! STARTED comes with START, as PTR and MAXCNT are taken over then. CSN is
-//! asserted 1 µs after it, and CSNDUR later the first bit starts. The bytes
+//! STARTED comes with START, as PTR and MAXCNT are taken over then. On an
+//! nRF52840-QIAA-D it came an eighth of a microsecond later. The transaction
+//! starts 1 µs after START, or [`START_3`] on SPIM3: CSN is asserted then, and
+//! CSNDUR later the first bit starts. The bytes
 //! follow each other without a gap, and [`crate::spi`] has how each is sent.
 //! CSNDUR after the last bit CSN is released, and the transaction ends. ENDTX
 //! and ENDRX come with the end of the last byte of each buffer, and with the
-//! start of the first one for a buffer without any.
-// TODO: check on hardware when STARTED comes, and when END does relative to CSN.
+//! start of the first one for a buffer without any. All of these were within an
+//! eighth of a microsecond on that chip.
+//!
+//! # The registers of SPIM3 on the others
+//!
+//! Section 6.25.6 has them as "Not supported" there. nrfx's driver for the SPIM
+//! writes RXDELAY, CSNDUR, CSNPOL and PSELDCX on each. They read as 0 and
+//! ignore writes, as all of them but CSNPOL were seen to on SPIM0 of that chip.
 //!
 //! # Errata
 //!
@@ -23,19 +31,15 @@
 //! - 195: it goes on drawing current once disabled, until firmware writes 1 to
 //!   an address without a register. That write is let through.
 //! - 198: it can send wrong data if the CPU uses the same slave of the RAM as
-//!   the buffer is in. Nothing says which, and it does not happen here.
+//!   the buffer is in. Nothing says which, and it does not happen here. The
+//!   workaround of nrfx's driver is in [`crate::clock_power`].
 //!
 //! # What is a fault
 //!
 //! What the document does not define: a START before END or STOPPED, a SUSPEND
-//! without a transaction, a RESUME without a SUSPEND, a buffer outside the RAM,
-//! and receiving without a pin for MISO. STALLSTAT has no model.
-//!
-//! So are the registers of SPIM3 on the others, which section 6.25.6 has as
-//! "Not supported" there. nrfx's driver for the SPIM writes them on each, and
-//! on SPIM3 it goes around erratum 198 with a register at 0x4000_0E00 that no
-//! document has. It runs on neither.
-// TODO: check on hardware what the other SPIMs do when those are written.
+//! without a transaction, a buffer outside the RAM, and receiving without a pin
+//! for MISO. STALLSTAT has no model. A RESUME without a SUSPEND does nothing,
+//! as on that chip after the end of a suspended transaction.
 
 use microsim_core::peripheral::task::Cx;
 use microsim_core::peripheral::{BusCx, Size};
@@ -67,6 +71,11 @@ pub(crate) const END_START: Short = (17, END, TASK_START);
 
 /// The number of CSN's PSEL register.
 const CSN: usize = 3;
+
+/// The time from START to CSN on SPIM3, in cycles. The document has 1 µs for
+/// every SPIM. An nRF52840-QIAA-D asserted CSN 0.44 µs earlier than that, and
+/// END came as much earlier.
+pub(crate) const START_3: u64 = 36;
 
 /// DCXCNT: "Value 0xF indicates that all bytes are command bytes."
 const ALL_COMMANDS: u32 = 0xF;
@@ -133,6 +142,7 @@ impl Spim {
     /// Read a register that only SPIM3 has.
     pub fn read(&self, offset: u32) -> Result<u32, Refused> {
         Ok(match offset {
+            RXDELAY..=PSELDCX if !self.is_full => 0,
             _ if !self.is_full => return Err(Refused::NoModel),
             RXDELAY => self.rxdelay,
             CSNDUR => self.csndur,
@@ -155,11 +165,13 @@ impl Serial {
         csn.into_iter().chain(dcx).collect()
     }
 
-    /// Write a register that only SPIM3 has.
+    /// Whether `offset` has a register of SPIM3 that the others ignore.
+    pub fn spim_ignores(offset: u32) -> bool {
+        (RXDELAY..=PSELDCX).contains(&offset)
+    }
+
+    /// Write a register that only SPIM3 has, on SPIM3.
     pub fn spim_write(&mut self, offset: u32, value: u32, bus: &mut BusCx) -> Result<(), Refused> {
-        if !self.spim.is_full {
-            return Err(Refused::NoModel);
-        }
         if offset == ERRATUM_195 && value == 1 && self.mode == Mode::Off {
             return Ok(());
         }
@@ -216,7 +228,8 @@ impl Serial {
                 // "If END-START shortcut is used, minimum duration CSN will
                 // stay high between transactions."
                 let released = self.spim.released + u64::from(self.spim.csndur);
-                let start = released.max(io.bus.cycle + START);
+                let lead = if self.spim.is_full { START_3 } else { START };
+                let start = released.max(io.bus.cycle + lead);
                 self.spim.transaction = Some(Transaction { tx, rx, start });
                 io.event(STARTED);
             }
@@ -230,9 +243,7 @@ impl Serial {
                 ));
             }
             TASK_SUSPEND => self.spim.is_suspended = true,
-            TASK_RESUME if !spim.is_suspended => {
-                return Err(Refused::Undefined("RESUME without SUSPEND"));
-            }
+
             TASK_RESUME => self.spim.is_suspended = false,
             _ => return Err(Refused::Undefined("a task of another interface than the SPIM")),
         }

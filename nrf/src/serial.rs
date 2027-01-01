@@ -290,6 +290,7 @@ impl Model for Serial {
             }
             ORC => self.orc = value as u8,
             _ if self.spim.is_full => self.spim_write(offset, value, io.bus)?,
+            _ if Serial::spim_ignores(offset) => {}
             _ if self.has("twis") && Twis::has(offset) => self.twis.write(offset, value)?,
             _ => self.spis.write(offset, value, self.mode == Mode::Off)?,
         }

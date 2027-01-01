@@ -1,6 +1,5 @@
 /* UARTE0 echoes what it receives in upper case, at 250 kbaud. TIMER3 has the LED
- * on for 100 µs after each byte. It has all six channels that nrfx's driver
- * writes to, also on TIMER0 to TIMER2, which have four. */
+ * on for 100 µs after each byte. */
 
 #include <nrfx_timer.h>
 #include <nrfx_uarte.h>

@@ -437,6 +437,7 @@ impl Config {
             lfclk: Lfclk::default(),
             pads: Pads::new(sim, rails, &pads, &thresholds, &drivers),
             kept: None,
+            detect: 0,
             pofwarn: false,
             hfxo: false,
             usb: Usb::default(),

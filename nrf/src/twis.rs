@@ -15,8 +15,8 @@
 //! # Errors
 //!
 //! A byte beyond the receive buffer is not acknowledged, and sets both OVERFLOW
-//! and DNACK, "NACK sent after receiving a data byte".
-// TODO: check on hardware whether it sets DNACK.
+//! and DNACK, "NACK sent after receiving a data byte", as on an
+//! nRF52840-QIAA-D. RXD.AMOUNT has the bytes in the buffer from then on.
 //!
 //! # What is a fault
 //!
@@ -413,6 +413,7 @@ impl Slave<'_> {
                 stored.expect("the buffer is in the RAM");
                 buffer.done += 1;
             } else {
+                self.cx.regs(|block| block.model.rxd.amount = buffer.done);
                 self.error(OVERFLOW | DNACK);
             }
             self.put(!has_room).await;

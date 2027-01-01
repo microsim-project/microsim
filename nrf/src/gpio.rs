@@ -1,19 +1,24 @@
 //! GPIO, the ports P0 and P1.
 //!
 //! 4413_417 v1.11 section 6.9. The pins are in [`crate::pads`]. A write
-//! reaches them at the edge that ends it, and IN reads their level at the start
-//! of the cycle of the read.
+//! reaches them at the edge that ends it. IN reads their level a cycle before
+//! the read, as on an nRF52840-QIAA-D: there the load after a store to OUTSET
+//! did not see the new level yet, and one a cycle later did.
 //!
 //! IN reads 0 for a pin whose input buffer is disconnected, of which the
-//! document only says that the value is not valid. Reading a pin that floats,
-//! or whose level lies between the thresholds, is a finding, if something is
-//! connected to it.
+//! document only says that the value is not valid. It reads the pin if a
+//! peripheral has it as an input, as it did there with the GPIOTE. Reading a
+//! pin that floats, or whose level lies between the thresholds, is a finding,
+//! if something is connected to it.
 //!
 //! A pin whose sense mechanism waits for its level sets its bit in LATCH, for
-//! a pulse of any length too, from the next edge of the clock. The pin whose
-//! level it is must not float.
-// TODO: measure on hardware how long a pulse must be to be sensed, and how old
-// the level is that IN reads.
+//! a pulse of any length too, from the next edge of the clock. The DETECT
+//! signal goes high once the level has been there for a cycle. On that chip a
+//! pulse of one cycle set LATCH without a PORT event, and one of two cycles
+//! gave both. The pin whose level it is must not float.
+//!
+//! PORT comes with the first port whose signal is high, and not for the other
+//! meanwhile, also as on that chip.
 //!
 //! What is a fault: reserved values of PIN_CNF, and using a pin as a GPIO that
 //! the UICR gives to the NFC antenna or to the reset. "The GPIO function on
@@ -59,8 +64,12 @@ pub(crate) struct Gpio {
     power: u32,
     latch: u32,
     detectmode: u32,
-    /// The pins whose DETECT signal is high.
+    /// The pins at the level that they are sensed for, and those of them whose
+    /// DETECT signal is high, as they have been for a cycle.
+    high: u32,
     detect: u32,
+    /// The cycle at which a pin may have been at its level for long enough.
+    held: Option<u64>,
     /// The cycle from which the pins have settled, after a change of what the
     /// chip does with them.
     settled: u64,
@@ -76,7 +85,9 @@ impl Gpio {
             power,
             latch: 0,
             detectmode: 0,
+            high: 0,
             detect: 0,
+            held: None,
             settled: 0,
             seen: Time::ZERO,
         }
@@ -131,11 +142,11 @@ impl Gpio {
     }
 
     fn levels(&self, bus: &mut BusCx) -> u32 {
-        let time = bus.time();
+        let time = bus.clock.time_of_edge(bus.cycle.saturating_sub(1));
         let mut value = 0;
         let mut findings = Vec::new();
         for (n, pin) in self.pins(bus).iter().enumerate() {
-            let Some((net, input)) = pin.input().filter(|_| pin.is_connected()) else { continue };
+            let Some((net, input)) = pin.input().filter(|_| pin.is_read()) else { continue };
             const BY: &str = "a GPIO's IN";
             match bus.nets.reading_at(input, time) {
                 Level::High => value |= 1 << n,
@@ -159,16 +170,34 @@ impl Gpio {
         bus.peripheral_signal(to, Signal { number: DETECT, data: [to, 0] });
     }
 
+    /// Whether the DETECT signal is high, or LDETECT if that is in its place.
+    fn signal(&self) -> bool {
+        [self.detect, self.latch][self.detectmode as usize] != 0
+    }
+
+    /// The DETECT signal may have changed, or has a rising edge in any case if
+    /// it `rises`.
+    fn signal_update(&self, rises: bool, bus: &mut BusCx) {
+        let signal = self.signal();
+        let bit = 1 << self.port;
+        let detect = &mut bus.shared_mut::<Shared>().detect;
+        let before = *detect;
+        *detect = before & !bit | if signal { bit } else { 0 };
+        if signal && before & !bit == 0 && (rises || before & bit == 0) {
+            self.detect_tell(bus);
+        }
+    }
+
     /// Look at the levels of the pins that are sensed since the last time.
     fn sense(&mut self, bus: &mut BusCx) {
         if bus.cycle < self.settled {
             return;
         }
         let now = bus.time();
+        let before = bus.clock.time_of_edge(bus.cycle.saturating_sub(1));
         let mut findings = Vec::new();
         let mut met = 0;
-        let before = [self.detect, self.latch];
-        self.detect = 0;
+        (self.high, self.detect) = (0, 0);
         for (n, pin) in self.pins(bus).iter().enumerate() {
             let (Some(level), Some((net, input))) = (pin.sensed(), pin.input()) else { continue };
             let since = (Bound::Excluded(self.seen), Bound::Included(now));
@@ -178,21 +207,25 @@ impl Gpio {
             }
             let (since, reads) = bus.nets.reading_stretch_at(input, now);
             if reads == level {
-                self.detect |= 1 << n;
+                self.high |= 1 << n;
+                self.detect |= u32::from(since <= before) << n;
             }
             let by = "a GPIO's sense mechanism";
             findings.extend(Finding::unclear_input(reads, net, since, by));
         }
         findings.into_iter().for_each(|finding| bus.report(finding));
-        self.latch |= met | self.detect;
+        self.latch |= met | self.high;
         self.seen = now;
-        // The DETECT signal, or LDETECT in its place, has risen.
-        let after = [met | self.detect, self.latch];
-        let signal = self.detectmode as usize;
+        self.held = (self.high != self.detect).then_some(bus.cycle + 1);
         // "Setting the system to System OFF while DETECT is high will cause a
-        // wakeup from System OFF reset" (section 6.10.2).
-        if (before[signal] == 0 || is_off(bus)) && after[signal] != 0 {
-            self.detect_tell(bus);
+        // wakeup from System OFF reset" (section 6.10.2). There is no clock
+        // there that a pulse could fall between two edges of.
+        if is_off(bus) {
+            if met | self.high != 0 || self.signal() {
+                self.detect_tell(bus);
+            }
+        } else {
+            self.signal_update(false, bus);
         }
     }
 }
@@ -240,24 +273,19 @@ impl Model for Gpio {
             // in the LATCH register will not be cleared."
             LATCH => {
                 self.sense(bus);
-                self.latch = self.latch & !value | self.detect;
+                self.latch = self.latch & !value | self.high;
                 // "If one or more bits in the LATCH register are 1 after the
                 // CPU has performed a clear operation on the LATCH register, a
                 // rising edge will be generated on the LDETECT signal."
-                if self.detectmode == LDETECT && value != 0 && self.latch != 0 {
-                    self.detect_tell(bus);
-                }
+                self.signal_update(self.detectmode == LDETECT && value != 0, bus);
             }
             DETECTMODE if value > 1 => {
                 return Err(Refused::Undefined("a reserved value of DETECTMODE"));
             }
             DETECTMODE => {
                 self.sense(bus);
-                let was_low = [self.detect, self.latch][self.detectmode as usize] == 0;
                 self.detectmode = value;
-                if was_low && [self.detect, self.latch][value as usize] != 0 {
-                    self.detect_tell(bus);
-                }
+                self.signal_update(false, bus);
             }
             PIN_CNF..PIN_CNF_END => {
                 let n = (offset - PIN_CNF) as usize / 4;
@@ -268,7 +296,9 @@ impl Model for Gpio {
                 self.sense(bus);
                 self.cnf_write(n, value, bus)?;
                 if self.pins(bus)[n].sensed().is_none() {
+                    self.high &= !(1 << n);
                     self.detect &= !(1 << n);
+                    self.signal_update(false, bus);
                 }
                 self.settled = bus.cycle + 1;
             }
@@ -278,7 +308,14 @@ impl Model for Gpio {
     }
 
     fn next(&self, io: &Io) -> Option<u64> {
-        (io.bus.cycle < self.settled).then_some(self.settled)
+        let settled = (io.bus.cycle < self.settled).then_some(self.settled);
+        settled.into_iter().chain(self.held).min()
+    }
+
+    fn step(&mut self, io: &mut Io) -> Result<(), Refused> {
+        self.held = None;
+        self.sense(io.bus);
+        Ok(())
     }
 
     fn nets(&self, bus: &BusCx) -> Vec<NetId> {
@@ -300,6 +337,8 @@ impl Model for Gpio {
             for (n, kept) in kept.iter().flat_map(|kept| kept.port(self.port)).enumerate() {
                 pin_change(bus, self.port * PORT + n, |pin| pin.restore(kept));
             }
+            let signal = u8::from(self.signal()) << self.port;
+            bus.shared_mut::<Shared>().detect |= signal;
             return;
         }
         self.clone_from(initial);

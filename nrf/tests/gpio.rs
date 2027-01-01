@@ -6,7 +6,7 @@ use microsim_core::sim::net::{Drive, Element, Level};
 use microsim_core::units::Resistance;
 use microsim_nrf::nrf52840::{Config, Param, Standalone, device};
 
-use crate::chip::{Bus, bench, chip, idle, level, program, wait};
+use crate::chip::{Bus, bench, chip, idle, level, program, skip, wait};
 
 const P0: u32 = 0x5000_0000;
 const P1: u32 = 0x5000_0300;
@@ -94,15 +94,32 @@ fn in_reads_the_pins_whose_input_buffer_is_connected() {
     let mut mcu = idle();
     let pin = bench(&mut mcu, "P0.13");
     mcu.sim.drive(pin, Drive::High);
+    skip(&mut mcu, 2);
     assert_eq!(mcu.get(P0 + IN), 0);
     mcu.set(P0 + cnf(13), 0);
     assert_eq!(mcu.get(P0 + IN), 1 << 13);
     mcu.sim.drive(pin, Drive::Low);
+    skip(&mut mcu, 2);
     assert_eq!(mcu.get(P0 + IN), 0);
     // An output reads its own pin.
     mcu.set(P0 + OUTSET, 1 << 14);
     mcu.set(P0 + cnf(14), OUTPUT);
+    skip(&mut mcu, 2);
     assert_eq!(mcu.get(P0 + IN), 1 << 14);
+}
+
+/// The document gives no time. On an nRF52840-QIAA-D the load right after a
+/// store to OUTSET read the old level, and one with a NOP between the new one.
+#[test]
+fn in_reads_the_level_a_cycle_before() {
+    let mut mcu = idle();
+    mcu.set(P0 + cnf(13), OUTPUT);
+    skip(&mut mcu, 2);
+    mcu.set(P0 + OUTSET, 1 << 13);
+    for read in [0, 1 << 13] {
+        assert_eq!(mcu.get(P0 + IN), read);
+        skip(&mut mcu, 1);
+    }
 }
 
 #[test]
@@ -110,13 +127,16 @@ fn reading_a_pin_that_floats_is_a_finding() {
     let mut mcu = idle();
     bench(&mut mcu, "P0.13");
     mcu.set(P0 + cnf(13), 0);
+    skip(&mut mcu, 2);
     let text = mcu.try_get(P0 + IN).unwrap_err().to_string();
     assert!(text.contains("P0.13"), "{text}");
     let mut mcu = idle();
     bench(&mut mcu, "P0.13");
     mcu.set(P0 + cnf(13), PULLUP);
+    skip(&mut mcu, 2);
     assert_eq!(mcu.get(P0 + IN), 1 << 13);
     mcu.set(P0 + cnf(13), PULLDOWN);
+    skip(&mut mcu, 2);
     assert_eq!(mcu.get(P0 + IN), 0);
 }
 

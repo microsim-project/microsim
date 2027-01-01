@@ -1,5 +1,6 @@
 //! The GPIOTE. 4413_417 v1.11 section 6.10.
 
+use microsim_core::FindingKind;
 use microsim_core::peripheral::Reset;
 use microsim_core::sim::Time;
 use microsim_core::sim::net::{Drive, DriverId, Level};
@@ -229,17 +230,20 @@ fn a_pin_can_follow_another_through_the_ppi() {
 }
 
 /// A pin in event mode whose input buffer is disconnected. The document says
-/// only that the GPIO needs it for IN and SENSE (section 6.9.1).
+/// only that the GPIO needs it for IN and SENSE (section 6.9.1). On an
+/// nRF52840-QIAA-D the events came, and IN read the pin.
 #[test]
-fn an_edge_without_the_input_buffer_is_a_fault() {
+fn an_edge_without_the_input_buffer_gives_its_event_and_a_finding() {
     let mut mcu = idle();
     let pin = bench(&mut mcu, "P0.13");
     mcu.sim.drive(pin, Drive::Low);
     mcu.set(CONFIG, EVENT | psel(13) | TOGGLE);
     wait(&mut mcu, Time::from_us(1));
     mcu.sim.drive(pin, Drive::High);
-    let text = mcu.advance_to(Time::from_ms(1)).unwrap_err().to_string();
-    assert!(text.contains("GPIOTE: an edge of a pin without its input buffer"), "{text}");
+    mcu.sim.allow(FindingKind::Undocumented);
+    wait(&mut mcu, Time::from_us(1));
+    assert_eq!([mcu.get(IN), mcu.get(P0 + 0x510)], [1, 1 << 13]);
+    assert_eq!(mcu.sim.findings()[0].by, "the GPIOTE with a pin without its input buffer");
 }
 
 /// "A pin can only be assigned to one GPIOTE channel at a time. Failing to do
@@ -315,6 +319,42 @@ fn port_comes_as_the_first_pin_meets_its_level() {
     assert!(!port(&mut mcu, one, Drive::Low));
     assert!(!port(&mut mcu, two, Drive::Low));
     assert!(port(&mut mcu, two, Drive::High));
+}
+
+/// The document does not say how the signals of the ports make one event. On an
+/// nRF52840-QIAA-D PORT did not come for a pin of P1 while one of P0 was at its
+/// level.
+#[test]
+fn port_does_not_come_for_a_port_while_the_others_signal_is_high() {
+    let (mut mcu, [one, _]) = sensing(0);
+    let other = bench(&mut mcu, "P1.01");
+    mcu.sim.drive(other, Drive::Low);
+    mcu.set(P1 + cnf(1), SENSE_HIGH);
+    assert!(port(&mut mcu, one, Drive::High));
+    assert!(!port(&mut mcu, other, Drive::High));
+    assert!(!port(&mut mcu, one, Drive::Low));
+    assert!(!port(&mut mcu, one, Drive::High));
+    assert!(!port(&mut mcu, other, Drive::Low));
+    assert!(!port(&mut mcu, one, Drive::Low));
+    assert!(port(&mut mcu, other, Drive::High));
+}
+
+/// The document does not say how long a pulse has to be. On an nRF52840-QIAA-D
+/// one of a cycle of the CPU set LATCH but gave no PORT, and one of two cycles
+/// gave both.
+#[test]
+fn a_pulse_of_one_cycle_is_latched_without_a_port_event() {
+    for (cycles, event) in [(1, 0), (2, 1), (4, 1)] {
+        let (mut mcu, [pin, _]) = sensing(0);
+        wait(&mut mcu, Time::from_us(1));
+        let start = mcu.cycles() + 100;
+        for (cycle, drive) in [(start, Drive::High), (start + cycles, Drive::Low)] {
+            let at = mcu.time_of_cycle(cycle);
+            mcu.driver_schedule(pin, drive, at);
+        }
+        wait(&mut mcu, Time::from_us(3));
+        assert_eq!([mcu.get(P0 + LATCH), mcu.get(PORT)], [1 << 13, event], "{cycles}");
+    }
 }
 
 /// Figure 50, with DETECTMODE as LDETECT: the signal stays high until LATCH is

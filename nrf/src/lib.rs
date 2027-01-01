@@ -63,6 +63,9 @@ struct Shared {
     pads: pads::Pads,
     /// The pins as they were when the chip went into System OFF, for the GPIO.
     kept: Option<pads::Pads>,
+    /// The ports whose DETECT signal is high, or whose LDETECT is in its place:
+    /// bit 0 for P0 and bit 1 for P1.
+    detect: u8,
     /// The power-fail comparator warns.
     pofwarn: bool,
     /// The HFXO runs.

@@ -1,8 +1,8 @@
 //! The UARTEs, and the UART that shares UARTE0's registers. 4413_417 v1.11
 //! sections 6.33 and 6.34.
 
+use microsim_core::FindingKind;
 use microsim_core::peripheral::Reset;
-use microsim_core::sim::Time;
 use microsim_core::sim::net::{Drive, DriverId, Level};
 use microsim_nrf::nrf52840::Standalone;
 
@@ -374,14 +374,15 @@ fn reception_goes_on_in_the_next_buffer() {
 }
 
 /// "Data received when the internal RX FIFO is filled up, will be lost." Bytes
-/// that come after ENDRX wait there for the next buffer.
+/// that come after ENDRX wait there for the next buffer. On an nRF52840-QIAA-D
+/// six did, and from the seventh on they were lost, with OVERRUN.
 #[test]
 fn bytes_without_a_buffer_wait_in_the_fifo() {
     let (mut mcu, line) = receiving(0, 1);
-    let end = bytes_send(&mut mcu, line, 2000, &[1, 2, 3, 4, 5, 6]);
+    let end = bytes_send(&mut mcu, line, 2000, &[1, 2, 3, 4, 5, 6, 7]);
     until(&mut mcu, end);
     assert_eq!(events(&mut mcu, [ERROR]), [0]);
-    let end = bytes_send(&mut mcu, line, end, &[7]);
+    let end = bytes_send(&mut mcu, line, end, &[0xFF]);
     until(&mut mcu, end);
     assert_eq!(events(&mut mcu, [ERROR]), [1]);
     assert_eq!(mcu.get(UARTE0 + ERRORSRC), OVERRUN);
@@ -390,7 +391,7 @@ fn bytes_without_a_buffer_wait_in_the_fifo() {
     let end = mcu.cycles();
     let end = bytes_send(&mut mcu, line, end, &[8]);
     until(&mut mcu, end);
-    assert_eq!([word(&mcu, RAM + 4), word(&mcu, RAM + 8)], [0x0504_0302, 0x0806]);
+    assert_eq!([word(&mcu, RAM + 4), word(&mcu, RAM + 8)], [0x0504_0302, 0x08_0706]);
 }
 
 /// "the UARTE will generate the ENDRX event explicitly even though the RX
@@ -415,7 +416,8 @@ fn a_stopped_receiver_ends_its_buffer() {
 }
 
 /// Figure 199: the bytes that come after STOPRX without a buffer are moved by
-/// FLUSHRX, whose ENDRX comes "even if the RX FIFO was empty".
+/// FLUSHRX, whose ENDRX comes "even if the RX FIFO was empty". On an
+/// nRF52840-QIAA-D RXD.AMOUNT then kept the value of the transfer before.
 #[test]
 fn flushing_moves_what_came_after_the_stop() {
     let (mut mcu, line) = receiving(0, 1);
@@ -428,11 +430,11 @@ fn flushing_moves_what_came_after_the_stop() {
     assert_eq!(events(&mut mcu, [ENDRX, RXTO]), [1, 1]);
     mcu.set(UARTE0 + RXD_PTR, RAM + 4);
     mcu.set(UARTE0 + RXD_MAXCNT, 5);
-    for amount in [4, 0] {
+    for _ in 0..2 {
         mcu.set(UARTE0 + FLUSHRX, 1);
         skip(&mut mcu, 10);
         assert_eq!(events(&mut mcu, [ENDRX, RXTO]), [1, 0]);
-        assert_eq!(mcu.get(UARTE0 + RXD_AMOUNT), amount);
+        assert_eq!(mcu.get(UARTE0 + RXD_AMOUNT), 4);
         assert_eq!(word(&mcu, RAM + 4), 0x0E0D_0C0B);
     }
 }
@@ -565,10 +567,14 @@ fn rts_is_active_while_there_is_room() {
     let end = bytes_send(&mut mcu, line, 2000, &[1]);
     until(&mut mcu, end);
     assert!(rts(&mcu));
-    // There is no buffer for this one.
+    // There is no buffer for these.
     let end = bytes_send(&mut mcu, line, end, &[2]);
     until(&mut mcu, end);
+    assert!(rts(&mcu));
+    let end = bytes_send(&mut mcu, line, end, &[3]);
+    until(&mut mcu, end);
     assert!(!rts(&mcu));
+    mcu.set(UARTE0 + RXD_MAXCNT, 2);
     mcu.set(UARTE0 + STARTRX, 1);
     skip(&mut mcu, START);
     assert!(rts(&mcu));
@@ -764,14 +770,17 @@ fn what_the_document_does_not_allow_is_a_fault() {
     undefined(&[(TXD_MAXCNT, 1), (STARTTX, 1)], "an EasyDMA buffer outside the RAM");
 }
 
-/// PIN_CNF has the input buffer disconnected after reset.
+/// PIN_CNF has the input buffer disconnected after reset. The document does not
+/// say whether the UARTE needs it. On an nRF52840-QIAA-D it received without.
 #[test]
-fn a_byte_without_the_input_buffer_is_a_fault() {
+fn a_byte_without_the_input_buffer_is_received_and_a_finding() {
     let (mut mcu, line) = receiving(0, 1);
     mcu.set(P0 + 0x700 + 4 * 8, 1 << 1);
-    bytes_send(&mut mcu, line, 2000, &[1]);
-    let text = why(mcu.advance_to(Time::from_ms(1)));
-    assert!(text.contains("an input of a UART without its input buffer"), "{text}");
+    let end = bytes_send(&mut mcu, line, 2000, &[1]);
+    mcu.sim.allow(FindingKind::Undocumented);
+    until(&mut mcu, end);
+    assert_eq!((events(&mut mcu, [ENDRX]), word(&mcu, RAM)), ([1], 1));
+    assert_eq!(mcu.sim.findings()[0].by, "the RXD of a UART without its input buffer");
 }
 
 #[test]
