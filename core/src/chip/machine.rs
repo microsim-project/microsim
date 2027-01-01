@@ -838,8 +838,15 @@ impl<C: Core> Machine<C> {
             }
             Request::Sleep(mode) => {
                 self.chip.clock_stopped = mode.is_some_and(C::stops_clock);
-                let mem = &mut self.mem;
-                self.chip.perform(cx, mem, cycle, |io, bus| io.sleep(mode, bus)).map(|()| 0)
+                let wakes_at = match mode {
+                    Some(_) => None,
+                    None => self.core(core).wakes_at(),
+                };
+                let sleep = |io: &mut Io, bus: &mut BusCx| {
+                    bus.wakes_at_set(wakes_at);
+                    io.sleep(mode, bus)
+                };
+                self.chip.perform(cx, &mut self.mem, cycle, sleep).map(|()| 0)
             }
             Request::Signal(id, signal) => {
                 let mem = &mut self.mem;

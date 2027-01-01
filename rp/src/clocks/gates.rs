@@ -3,10 +3,16 @@
 //!
 //! WAKE_EN0 and WAKE_EN1 have an enable for each destination of a clock, for
 //! while the system is awake, and SLEEP_EN0 and SLEEP_EN1 one for the SLEEP
-//! state. The system is in it while both processors are in deep sleep and the
-//! DMA has no channel busy: "It is necessary to enable deep sleep on both
-//! proc0 and proc1" (section 2.11.5.1). Sections 2.11.2 and 2.15.3.5.2 only
-//! have both in sleep, in which the model has the system awake.
+//! state. The system is in it while both processors are asleep and the DMA has
+//! no channel busy. Section 2.11.5.1 has it "necessary to enable deep sleep on
+//! both proc0 and proc1", and sections 2.11.2 and 2.15.3.5.2 only have both in
+//! sleep, which is enough on an RP2040 B1.
+//!
+//! A core that wakes may fetch a wrong word from the SRAM, if that or the bus
+//! fabric had no clock. On an RP2040 B1 the first word that it fetched was: it
+//! skipped the two instructions there in one case, and had a HardFault in the
+//! others. That is a finding, and the model runs the right code. Each time all
+//! banks of the SRAM were without their clock.
 //!
 //! A peripheral whose clock is gated "will be in the same state as prior to the
 //! clock being disabled" once that runs again (section 2.11.1). What an access
@@ -33,10 +39,11 @@
 //! The gates act from the next edge of the system clock. The RP2350 has these
 //! registers too, but only WAKE_EN0 and WAKE_EN1 have a model there, with every
 //! clock enabled.
-// TODO: check on hardware whether sleep without SLEEPDEEP gives the SLEEP
-// state, what an access to a peripheral without clk_sys does, what ENABLED0 and
-// ENABLED1 read while a generator is off, and whether an edge on a pin raises
-// IO_BANK0's interrupt without clk_sys.
+// TODO: an access to a peripheral without clk_sys, ENABLED0 and ENABLED1 while
+// a generator is off, and an edge on a pin of IO_BANK0 without clk_sys as on an
+// RP2040 B1, whose measurements are there.
+// TODO: check on hardware whether a core that wakes with its code in the flash
+// or the ROM fetches a wrong word too, or reads a wrong vector from the SRAM.
 
 #[cfg(all(test, feature = "rp2040"))]
 mod tests;
@@ -239,6 +246,21 @@ impl Gates {
     /// Whether the SLEEP state has other gates open than the system has awake.
     pub(crate) fn sleep_differs(&self) -> bool {
         Gates { asleep: true, ..*self }.open() != Gates { asleep: false, ..*self }.open()
+    }
+
+    /// Whether the SLEEP state, if the system is in it, leaves the SRAM at
+    /// `address` or the way there without a clock. An address elsewhere never
+    /// is.
+    pub(crate) fn sleeps_without_sram(&self, address: u32) -> bool {
+        // The banks 0 to 3 have the words in turn, and the banks 4 and 5 are
+        // 4 kB each (section 2.6.2).
+        let banks = match address {
+            0x2000_0000..0x2004_0000 => 0xF << SRAM.trailing_zeros(),
+            0x2004_0000..0x2004_1000 => 1 << (SRAM.trailing_zeros() + 4),
+            0x2004_1000..0x2004_2000 => 1 << (SRAM.trailing_zeros() + 5),
+            _ => return false,
+        };
+        self.asleep && !self.has(banks | BUSFABRIC)
     }
 
     /// With the system in the SLEEP state, or awake.

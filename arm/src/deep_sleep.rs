@@ -23,6 +23,9 @@
 //! Nordic's nRF52840, where the "SysTick's clock will only tick when the CPU is
 //! running" (4413_417 v1.11 section 4.1).
 //!
+//! An ARMv6-M core whose config has `sleeps_alike` tells them of both too, but
+//! has SysTick count on in both, as on the RP2040.
+//!
 //! [`BusCx::core_halt`]: microsim_core::peripheral::BusCx::core_halt
 
 use microsim_core::ComponentFault;
@@ -34,8 +37,8 @@ use crate::mcu::Cortex;
 /// is, is for the peripherals to know.
 pub const DEEP_SLEEP: u32 = 0;
 
-/// Sleep that is not deep, as a chip whose core has `hears_sleep` tells the
-/// peripherals.
+/// Sleep that is not deep, as a chip whose core has `hears_sleep` or
+/// `sleeps_alike` tells the peripherals.
 pub const SLEEP: u32 = 1;
 
 /// The fault of a core that goes into deep sleep in a chip that does not

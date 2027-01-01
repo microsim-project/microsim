@@ -429,6 +429,47 @@ const SLEEPS_LIGHTLY: &[u8] = thumb_asm!(
     "
 );
 
+/// A chip can hear of sleep and of deep sleep alike, and keep SysTick's clock
+/// in both, whose exception then wakes the core.
+#[test]
+fn systick_counts_on_in_the_sleep_of_a_chip_that_keeps_its_clock() {
+    let program = thumb_asm!(
+        "
+            .word 0x20001000, main
+            .org 0x100
+            .thumb_func
+        main:
+            cpsid i
+            ldr r3, =0xE000E010 // SYST_CSR
+            ldr r5, =0x20000000
+            ldr r0, =0xE000ED10 // SCR
+            ldr r1, [r5, #4]
+            str r1, [r0]
+            movs r1, #50
+            str r1, [r3, #4] // SYST_RVR
+            str r1, [r3, #8] // SYST_CVR
+            movs r1, #7
+            str r1, [r3]
+            wfi
+            str r1, [r5]
+            movs r1, #0
+            str r1, [r3]
+            b .
+        "
+    );
+    for (scr, mode) in [(0, SLEEP), (4, DEEP_SLEEP)] {
+        let config = Config { deep_sleep: true, sleeps_alike: true, ..Config::cortex_m0plus() };
+        let mut bench: Bench<Cpu> = bench(config, program, Some(0), mode);
+        bench.mcu.write(RAM + 4, Size::Word, scr).unwrap();
+        assert_eq!(bench.run(), Ok(Stop::Halted));
+        let (slept, woke) =
+            (bench.went(bench.asleep, Level::High), bench.went(bench.asleep, Level::Low));
+        assert_eq!((slept.len(), bench.word(0)), (1, 7), "{scr}");
+        let cycles = (woke[woke.len() - 1] - slept[0]).as_ps() / 1_000_000;
+        assert!((45..=51).contains(&cycles), "{scr}: {cycles}");
+    }
+}
+
 /// A chip can hear of the core's other sleep too, which then stops SysTick, as
 /// for one whose core has no clock while it sleeps.
 #[test]

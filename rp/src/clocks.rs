@@ -76,7 +76,7 @@ use microsim_core::peripheral::task::Cx;
 use microsim_core::peripheral::{BusCx, Reset};
 use microsim_core::sim::Time;
 use microsim_core::sim::net::Square;
-use microsim_core::{Finding, PeripheralFault};
+use microsim_core::{Finding, FindingKind, PeripheralFault};
 use outputs::{Output, Wire};
 use resus::Resus;
 use variant::Variant;
@@ -925,7 +925,7 @@ pub(crate) struct Clocks {
     interrupt: u32,
     requests: Requests,
     counter: Counter,
-    /// The cores that are in deep sleep, with how often the power-on state
+    /// The cores that are asleep, with how often the power-on state
     /// machine had reset core 1 as it went there.
     asleep: [Option<u32>; 2],
     outputs: [Output; 4],
@@ -970,7 +970,7 @@ impl Clocks {
         (self.variant.has_gates && register < 6).then_some(register)
     }
 
-    /// Have the system in the SLEEP state while both cores are in deep sleep
+    /// Have the system in the SLEEP state while both cores are asleep
     /// and no channel of the DMA is busy. See [`gates`].
     fn sleep_follow(&mut self, cx: &mut BusCx) -> Result<(), Refused> {
         let shared = cx.shared::<Shared>();
@@ -979,7 +979,7 @@ impl Clocks {
         self.asleep[1] = self.asleep[1].filter(|&resets| resets == shared.core_1_resets);
         let [core_0, core_1] = self.asleep.map(|core| core.is_some());
         if core_0 && shared.core_1_held && tree.gates.sleep_differs() {
-            return Err(Refused::Unmodelled("deep sleep while processor 1 is held in reset"));
+            return Err(Refused::Unmodelled("sleep while processor 1 is held in reset"));
         }
         let gates = tree.gates.with_asleep(core_0 && core_1 && !shared.dma_busy);
         // Without gates of its own, the SLEEP state "will do nothing" (section
@@ -1194,7 +1194,14 @@ impl Block for Clocks {
     }
 
     fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<(), Refused> {
-        let resets = cx.shared::<Shared>().core_1_resets;
+        let shared = cx.shared::<Shared>();
+        let resets = shared.core_1_resets;
+        if cx.wakes_at().is_some_and(|address| shared.clocks.gates.sleeps_without_sram(address)) {
+            let by = "the first fetch from the SRAM after the SLEEP state, without the clock of \
+                      the SRAM or the bus fabric there (SLEEP_EN0, SLEEP_EN1)";
+            let kind = FindingKind::ClockStopped;
+            cx.report(Finding { kind, net: None, time: cx.time(), by, component: () });
+        }
         self.asleep[cx.core()] = mode.map(|_| resets);
         self.sleep_follow(cx)
     }

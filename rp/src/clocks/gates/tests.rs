@@ -422,6 +422,56 @@ fn both_cores_in_deep_sleep_give_the_sleep_state() {
     assert!(chip.read(PSM_FRCE_OFF, Size::Word).is_ok(), "the PSM has its clock");
 }
 
+/// Sleep without SLEEPDEEP gives the SLEEP state too.
+///
+/// Section 2.11.2 only says "Both processors are asleep". Measured on an RP2040
+/// B1, whose PWM stood still while both cores were in WFI with SLEEPDEEP clear.
+#[test]
+fn both_cores_in_light_sleep_give_the_sleep_state() {
+    let mut program = DEEP_SLEEP.to_vec();
+    // movs r1, #0 in place of #4.
+    program[4] = 0;
+    let mut chip = both_running(&program);
+    write(&mut chip, SLEEP_EN0, ALL0 & !(1 << 17));
+    pwm_start(&mut chip);
+    cycles(&mut chip, 200);
+    assert_eq!(chip.read(PWM_COUNTER, Size::Word), Err(gated("PWM")));
+}
+
+/// A core that wakes with its code in the SRAM is a finding if that or the bus
+/// fabric had no clock in the SLEEP state, and not if it is another bank.
+///
+/// Measured on an RP2040 B1: without the clock of all banks the core had a
+/// HardFault, and without that of the bus fabric it did not execute the first
+/// two instructions that it fetched.
+#[test]
+fn waking_in_the_sram_without_its_clock_is_a_finding() {
+    let (sram_5, fabric) = (1 << 1, 1 << 4);
+    for (enable0, enable1, found) in [
+        (ALL0, ALL1, 0),
+        (ALL0, ALL1 & !sram_5, 0),
+        (ALL0 & !(0xF << 28), ALL1, 1),
+        (ALL0 & !fabric, ALL1, 1),
+    ] {
+        // ldr r0, [pc, #0], bx r0 and the address of the program.
+        let mut chip = both_running(&[0x00, 0x48, 0x00, 0x47, 0x01, 0x00, 0x00, 0x20]);
+        chip.sim.allow(FindingKind::ClockStopped);
+        for (address, word) in (SRAM..).step_by(4).zip(DEEP_SLEEP.chunks(4)) {
+            write(&mut chip, address, u32::from_le_bytes(word.try_into().unwrap()));
+        }
+        write(&mut chip, SLEEP_EN0, enable0);
+        write(&mut chip, SLEEP_EN1, enable1);
+        release(&mut chip, "TIMER");
+        cycles(&mut chip, 200);
+        assert_eq!(chip.sim.findings().len(), 0);
+        // The timer's interrupt, forced.
+        write(&mut chip, TIMER + 0x3C, 1);
+        cycles(&mut chip, 200);
+        let kinds: Vec<_> = chip.sim.findings().iter().map(|finding| finding.kind).collect();
+        assert_eq!(kinds, vec![FindingKind::ClockStopped; found], "{enable0:x} {enable1:x}");
+    }
+}
+
 /// One core in deep sleep does not: "Both processors are asleep" (section
 /// 2.11.2).
 #[test]
@@ -500,16 +550,16 @@ fn a_pin_ends_the_sleep_state_without_the_clock_of_its_bank() {
     assert!(chip.read(PWM_COUNTER, Size::Word).is_ok());
 }
 
-/// Deep sleep while the power-on state machine holds processor 1 in reset is a
+/// Sleep while the power-on state machine holds processor 1 in reset is a
 /// fault if the sleep enables matter: whether a core in reset counts as asleep,
 /// the datasheet does not say.
 #[test]
-fn deep_sleep_with_processor_1_in_reset_is_not_modelled() {
+fn sleep_with_processor_1_in_reset_is_not_modelled() {
     let mut chip = both_running(DEEP_SLEEP);
     write(&mut chip, PSM_FRCE_OFF, 1 << 16);
     cycles(&mut chip, 100);
     // Every sleep enable is set until here, so that nothing would change.
-    let what = "deep sleep while processor 1 is held in reset";
+    let what = "sleep while processor 1 is held in reset";
     write(&mut chip, SLEEP_EN0, 0);
     let to = chip.now() + Time::from_us(1);
     assert_eq!(chip.advance_to(to), Err(unmodelled("CLOCKS", what)));

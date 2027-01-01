@@ -112,7 +112,8 @@ pub enum FindingKind {
     /// Firmware stopped the clock of a peripheral that was at work, where
     /// its datasheet says to disable the peripheral first. On hardware the
     /// peripheral freezes where it was, and what it drives holds until its
-    /// clock runs again, which the firmware may not expect.
+    /// clock runs again, which the firmware may not expect. Or it stopped the
+    /// clock of a memory in a sleep mode, and ran code from there after it.
     ClockStopped,
     /// Firmware changed the frequency of the clock of a peripheral that was
     /// at work, such as a UART with a character on its line. On hardware the

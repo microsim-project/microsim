@@ -71,6 +71,10 @@ pub struct Config {
     /// core's clock: see [`crate::deep_sleep`]. Without it, going into deep
     /// sleep is a fault, as it has to be on a core with no chip around it.
     pub deep_sleep: bool,
+    /// Whether the chip treats sleep that is not deep as deep sleep, so that
+    /// its peripherals hear of both, and keeps SysTick's clock in both: see
+    /// [`crate::deep_sleep`]. It needs `deep_sleep`.
+    pub sleeps_alike: bool,
     /// The first and the last address of the single-cycle I/O port, if the
     /// core has it: a load or store there takes one cycle and not two, and
     /// the core cannot run code from there.
@@ -100,6 +104,7 @@ impl Config {
             systick_calib: 0xC000_0000,
             stop_on_hard_fault: false,
             deep_sleep: false,
+            sleeps_alike: false,
             io_port: None,
             wait_states: None,
         }
@@ -198,7 +203,7 @@ pub struct Cpu {
     pub(crate) reset_requested: bool,
     /// The System Control Space: NVIC, SysTick, System Control Block.
     pub scs: Scs,
-    config: Config,
+    pub(crate) config: Config,
     /// Cycles since power-on. Reset keeps it: time does not go back.
     now: u64,
     /// The address of the instruction being executed.
@@ -804,6 +809,8 @@ impl Cpu {
                 return Err(deep_sleep::UNMODELLED);
             }
             self.deep_sleep = Some(DeepSleep::Entering(deep_sleep::DEEP_SLEEP));
+        } else if self.config.sleeps_alike {
+            self.deep_sleep = Some(DeepSleep::Entering(deep_sleep::SLEEP));
         }
         self.sleep = Some(sleep);
         Ok(())

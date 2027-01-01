@@ -79,6 +79,9 @@ What changes for users of `microsim-arm`.
 - Breaking: `Config` has a new field, `io_port`: the addresses of a Cortex-M0+'s
   single-cycle I/O port. A single load or store there takes one cycle, and code
   does not run from there.
+- Breaking: `Config` has a new field, `sleeps_alike`, with which the peripherals
+  hear of each sleep of the core and not only of deep sleep, and SysTick counts
+  on in both.
 - Breaking: `Config` has a new field, `wait_states`: a function that gives the
   wait states of a Cortex-M0+'s data access to an address. Its instruction takes
   as many cycles more.

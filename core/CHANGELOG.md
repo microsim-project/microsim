@@ -40,6 +40,8 @@ What changes for users of `microsim-core`.
 - `FindingKind` has the new variant `Assertion`, for an assertion that the
   hardware checks for the firmware, such as a coprocessor, and that does not
   hold.
+- `BusCx::wakes_at` tells a peripheral where a core goes on that wakes, if the
+  core has the new `Core::wakes_at`.
 - `Nets::change_take` returns a net that changed several times only once.
 - `FindingKind` has the new variant `IllegalInstruction`, for a CPU that runs an
   illegal instruction and takes the exception for it.

@@ -820,11 +820,13 @@ impl Describe for Config {
             systick_divider: core.systick.map(|systick| systick.divider),
             systick_calib: core.systick.map_or(0, |systick| systick.calibration),
             stop_on_hard_fault: false,
-            // What sleeps with the cores in deep sleep is what the clocks'
+            // What sleeps with the cores is what the clocks'
             // sleep enables say: see [`crate::clocks::gates`].
             // TODO: "It can take a few cycles to wake from a DEEPSLEEP state"
             // (section 2.4.2.8.4). Check on hardware how many.
             deep_sleep: true,
+            // As on an RP2040 B1, where SysTick counts on in both.
+            sleeps_alike: true,
         };
         let rosc_hz = crate::oscillator_hz(chip, &self.params, "fROSC", sim).or_else(error)?;
         let mut builder = Builder::new(&chip.name, config, rosc_hz);

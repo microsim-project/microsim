@@ -275,7 +275,7 @@ pub(crate) trait Block: Send + 'static {
         0
     }
 
-    /// The core that `cx` has has gone to deep sleep, or woken with `None`. See
+    /// The core that `cx` has has gone to sleep, or woken with `None`. See
     /// [`Peripheral::sleep`].
     fn sleep(&mut self, _mode: Option<u32>, _cx: &mut BusCx) -> Result<(), Refused> {
         Ok(())

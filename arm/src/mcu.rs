@@ -418,7 +418,9 @@ impl Cortex for Cpu {
     }
 
     fn systick_stop(&mut self) {
-        self.scs.systick_stop(Cpu::now(self));
+        if !self.config.sleeps_alike {
+            self.scs.systick_stop(Cpu::now(self));
+        }
     }
 
     fn systick_start(&mut self) {
@@ -787,6 +789,10 @@ impl Core for Cpu {
 
     fn event_sent_take(&mut self) -> bool {
         std::mem::take(&mut self.event_sent)
+    }
+
+    fn wakes_at(&self) -> Option<u32> {
+        Some(self.pc)
     }
 
     fn has_work(&mut self, lines: &Lines) -> bool {

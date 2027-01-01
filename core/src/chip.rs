@@ -1180,6 +1180,13 @@ pub trait Core: Sized + Send + 'static {
         false
     }
 
+    /// The address of the next instruction of a core that wakes, once it has
+    /// taken what woke it, for [`BusCx::wakes_at`]. `None` if the core does not
+    /// tell.
+    fn wakes_at(&self) -> Option<u32> {
+        None
+    }
+
     /// Whether an idle core has something to do with these interrupt
     /// requests.
     fn has_work(&mut self, lines: &Lines) -> bool;

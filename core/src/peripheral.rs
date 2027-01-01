@@ -92,6 +92,7 @@ pub struct BusCx<'a> {
     event: bool,
     /// The core whose access is under way.
     core: usize,
+    wakes_at: Option<u32>,
     deferred: bool,
     /// Who makes the access under way.
     accessor: Accessor,
@@ -392,6 +393,7 @@ impl<'a> BusCx<'a> {
             halt: 0,
             event: false,
             core: 0,
+            wakes_at: None,
             deferred: false,
             accessor: Accessor::Core,
             rights: Rights::ALL,
@@ -986,6 +988,19 @@ impl<'a> BusCx<'a> {
     /// the sleep of each core too, with this core.
     pub fn core(&self) -> usize {
         self.core
+    }
+
+    /// The address of the instruction at which the core that wakes goes on,
+    /// once it has taken what woke it.
+    ///
+    /// Only for [`Peripheral::sleep`] with no mode, and `None` if the core does
+    /// not tell.
+    pub fn wakes_at(&self) -> Option<u32> {
+        self.wakes_at
+    }
+
+    pub(crate) fn wakes_at_set(&mut self, address: Option<u32>) {
+        self.wakes_at = address;
     }
 
     /// With `core` as the core that makes the access.
@@ -1708,7 +1723,8 @@ pub trait Peripheral: MemoryMapped + Any + Send {
     fn acknowledge(&mut self, _vector: u32, _cx: &mut BusCx) {}
 
     /// The core has gone to sleep in `mode`, which the chip numbers, or
-    /// woken with `None`, at `cx.cycle`. See [`Request::Sleep`].
+    /// woken with `None`, at `cx.cycle`. See [`Request::Sleep`] and
+    /// [`BusCx::wakes_at`].
     ///
     /// A peripheral whose model cannot do what the mode asks of it, such as
     /// stopping its clock, faults, and the chip names it.
