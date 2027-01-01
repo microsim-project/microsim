@@ -12,8 +12,10 @@ What changes for users of `microsim-rp`.
 - RP2040: a write at the alias for the atomic clear clears the flags it names of
   a register whose bits a write of 1 clears, such as the timer's INTR. Before,
   it cleared all the others instead. That was so for the timer, the PWM, the
-  PIOs, the DMA, IO_BANK0 and the XOSC. An atomic XOR or set of such a flag is a
-  fault.
+  PIOs, the DMA, IO_BANK0 and the XOSC. An atomic XOR of such a flag clears it
+  too, and an atomic set does nothing to it, as on an RP2040 B1.
+- RP2040: a read at an alias for atomic access gives 0, as on an RP2040 B1. It was
+  a fault.
 - RP2040: models the ADC, which converts the voltages of GPIO26 to GPIO29 and of
   the temperature sensor, once, free-running or in a round robin, with its FIFO,
   interrupt and DREQ_ADC. `rp2040::Config::temperature`, or the `Die` that is

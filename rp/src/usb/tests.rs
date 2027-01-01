@@ -25,7 +25,6 @@ mod transfers;
 const DPSRAM: u32 = 0x5010_0000;
 const REGS: u32 = 0x5011_0000;
 const RESET: u32 = 0x4000_C000;
-const XOR: u32 = 0x1000;
 const SET: u32 = 0x2000;
 const CLEAR: u32 = 0x3000;
 const USBCTRL: u32 = 1 << 24;

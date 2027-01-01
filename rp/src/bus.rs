@@ -295,10 +295,13 @@ pub(crate) trait Block: Send + 'static {
 /// A block that the chip gives 16 kB has itself again at 0x1000, 0x2000 and
 /// 0x3000, where a write is an "atomic XOR", "atomic bitmask set" and "atomic
 /// bitmask clear" of the register (section 2.1.2). The datasheet does not
-/// say what a read there gives, so that is a fault, but for a block that is
-/// known to be read there on the chip. The change is made
-/// from what a read of the register gives. A bit that a write of 1 clears
-/// only has a model for the bitmask clear: see [`Block::clears`].
+/// say what a read there gives. It is 0 on an RP2040 B1, in BUS_PRIORITY. On
+/// the RP2350 it is a fault, but for a block that is known to be read there on
+/// the chip. The change is made from what a read of the register gives.
+///
+/// A bit that a write of 1 clears is cleared by the bitmask clear and the XOR
+/// that name it, and by no bitmask set, as in the timer's INTR on an RP2040 B1.
+/// On the RP2350 the XOR and the set are faults. See [`Block::clears`].
 ///
 /// The RP2350 has all four once more from 0x4000 on, where narrow data is not
 /// replicated. That has no model.
@@ -392,9 +395,12 @@ impl<B: Block> Bus<B> {
             return Err(PeripheralFault::Unmodelled { what: UNREPLICATED });
         }
         if offset >= BLOCK && !self.block.reads_at_aliases() {
-            return Err(PeripheralFault::Unmodelled {
-                what: "a read at an alias for atomic access",
-            });
+            return match cx.shared::<Shared>().accesses_measured {
+                true => Ok(0),
+                false => Err(PeripheralFault::Unmodelled {
+                    what: "a read at an alias for atomic access",
+                }),
+            };
         }
         let register =
             self.block.read(offset % BLOCK, cx).map_err(|refused| self.fault(address, refused))?;
@@ -438,14 +444,15 @@ impl<B: Block> Bus<B> {
         let clears = self.block.clears(offset);
         let new = match alias {
             0 => replicated,
-            1 | 2 if replicated & clears != 0 => {
+            1 | 2 if replicated & clears != 0 && !cx.shared::<Shared>().accesses_measured => {
                 return Err(PeripheralFault::Unmodelled {
                     what: "an atomic XOR or set of a bit that a write of 1 clears",
                 });
             }
+            2 if clears == !0 => 0,
             _ if clears == !0 => replicated,
             1 => held(self, cx)? & !clears ^ replicated,
-            2 => held(self, cx)? & !clears | replicated,
+            2 => (held(self, cx)? | replicated) & !clears,
             _ => held(self, cx)? & !clears & !replicated | replicated & clears,
         };
         if in_reset {
@@ -775,15 +782,16 @@ mod tests {
         assert_eq!(chip.read(BASE + MIXED, Size::Word), Ok(0x0730));
     }
 
-    /// An atomic XOR or set of a flag that a write of 1 clears faults as not
-    /// modelled. The datasheet does not say what it does.
+    /// An atomic XOR clears the flags it names of those that a write of 1
+    /// clears, and an atomic set clears none. The datasheet does not say so: an
+    /// RP2040 B1 did with two flags of the timer's INTR.
     #[test]
-    fn an_atomic_xor_or_set_of_a_flag_that_a_1_clears_is_not_modelled() {
-        let mut chip = chip(false);
-        let what = "an atomic XOR or set of a bit that a write of 1 clears";
-        for alias in [0x1000, 0x2000] {
-            let written = chip.write(BASE + alias + MIXED, Size::Word, 0x0100);
-            assert_eq!(written, Err(unmodelled(what)));
+    fn an_atomic_xor_clears_a_flag_that_a_1_clears_and_a_set_does_not() {
+        for (alias, left) in [(0x1000, 0x0201), (0x2000, 0x0301)] {
+            let mut chip = chip(false);
+            chip.write(BASE + RAISE, Size::Word, 0x0300).unwrap();
+            chip.write(BASE + alias + MIXED, Size::Word, 0x0101).unwrap();
+            assert_eq!(chip.read(BASE + MIXED, Size::Word), Ok(left), "{alias:#x}");
         }
     }
 
@@ -798,16 +806,18 @@ mod tests {
         assert_eq!(chip.read(BASE + MIXED, Size::Word), Ok(0));
     }
 
-    /// A read at an alias for atomic access faults as not modelled.
+    /// A read at an alias for atomic access gives 0.
     ///
     /// Section 2.1.2 gives the aliases for writes only, and does not say what a
-    /// read returns.
+    /// read returns. On an RP2040 B1 it was 0 at all three of BUS_PRIORITY,
+    /// which had 0x1010 in it.
     #[test]
-    fn a_read_at_an_alias_is_not_modelled() {
-        assert_eq!(
-            chip(false).read(BASE + 0x2004, Size::Word),
-            Err(unmodelled("a read at an alias for atomic access"))
-        );
+    fn a_read_at_an_alias_gives_0() {
+        let mut chip = chip(false);
+        chip.write(BASE + 4, Size::Word, 0x1010).unwrap();
+        for alias in [0x1000, 0x2000, 0x3000] {
+            assert_eq!(chip.read(BASE + alias + 4, Size::Word), Ok(0));
+        }
     }
 
     /// A register the block refuses faults with its name, at an alias too.

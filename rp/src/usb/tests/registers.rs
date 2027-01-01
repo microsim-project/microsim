@@ -171,9 +171,9 @@ fn a_host_with_trimmed_pull_downs_is_not_modelled() {
     bench.set(SIE_CTRL, PULLDOWN_EN);
 }
 
-/// Tables 425, 427, 430 and 433 have these registers' bits as WC. A set or an
-/// XOR of one is a fault, and the atomic clear clears the bits it names, as the
-/// datasheet's example has it (section 4.1.3.2.2).
+/// Tables 425, 427, 430 and 433 have these registers' bits as WC. The
+/// atomic clear clears the bits it names, as the datasheet's example has it
+/// (section 4.1.3.2.2).
 #[test]
 fn a_1_clears_a_status_bit_and_so_does_the_atomic_clear() {
     let mut bench = Bench::new();
@@ -187,11 +187,10 @@ fn a_1_clears_a_status_bit_and_so_does_the_atomic_clear() {
         bench.set(EP_ABORT, 0);
     }
     for register in [SIE_STATUS, BUFF_STATUS, EP_ABORT_DONE, EP_STATUS_STALL_NAK] {
-        for alias in [XOR, SET] {
-            let error = bench.refused(register + alias, 1);
-            let what = "an atomic XOR or set of a bit that a write of 1 clears";
-            assert!(error.contains(what), "{error}");
-        }
+        // An atomic set clears none, as in the timer's INTR on an RP2040 B1.
+        let flags = bench.get(register);
+        bench.set(register + SET, 0xFFFF_FFFF);
+        assert_eq!(bench.get(register), flags);
     }
 }
 

@@ -174,6 +174,9 @@ struct Shared {
     watchdog_resets: psm::WatchdogResets,
     /// WDSEL of RESETS.
     resets_wdsel: u32,
+    /// It is known from a chip what an access does that the datasheet says
+    /// nothing of. It is for an RP2040.
+    accesses_measured: bool,
     /// How often the power-on state machine has put the SIO into reset.
     sio_resets: u32,
     /// It holds processor 1 in reset, and how often it has put it there.
@@ -263,6 +266,7 @@ impl Shared {
             sio_held: false,
             watchdog_resets: psm::WatchdogResets::default(),
             resets_wdsel: 0,
+            accesses_measured: false,
             sio_resets: 0,
             core_1_held: false,
             core_1_resets: 0,
@@ -310,7 +314,8 @@ impl Shared {
             (pad.i2c, pad.clock) = (i2c, clock);
             pad
         });
-        Shared::new(common, Box::new(qspi), Box::new(bank0))
+        let shared = Shared::new(common, Box::new(qspi), Box::new(bank0));
+        Shared { accesses_measured: true, ..shared }
     }
 
     /// Have RESETS hold the peripherals `held` in reset, and no others.
