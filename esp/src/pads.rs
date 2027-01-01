@@ -18,9 +18,7 @@
 //! - both pulls of a pin at once
 //! - the filter of an input
 //!
-//! What sleep does to a pin has no effect, as no sleep has a model. The pins of
-//! the flash float, but for their pulls, as long as they have the function that
-//! they have after a reset.
+//! What sleep does to a pin has no effect, as no sleep has a model.
 
 use std::collections::BTreeMap;
 
@@ -62,6 +60,19 @@ const STRENGTHS: [&str; 4] = ["drive_5", "drive_10", "drive_20", "drive_40"];
 pub(crate) const U0TXD: usize = 6;
 /// The last of them.
 const U1DTR: usize = 11;
+
+/// The pins that have the signals 0 to 5 as their function 0: SPIQ, SPID,
+/// SPIHD, SPIWP, SPICLK and SPICS0 (table 5.12-1).
+const FLASH_PINS: [usize; 6] = [17, 16, 12, 13, 15, 14];
+
+/// Those signals while the chip has no transfer with the flash: SPIQ and SPID
+/// are released, SPICLK is low and the others are high. CTRL has SPIWP high
+/// after a reset.
+pub(crate) const FLASH_IDLE: [Output; 6] = {
+    let released = Output { level: false, is_enabled: false };
+    let high = Output { level: true, is_enabled: true };
+    [released, released, high, high, Output { level: false, is_enabled: true }, high]
+};
 
 /// The fields of GPIO_FUNCn_IN_SEL_CFG_REG (register 5.16).
 const IN_SEL: u32 = 0x1F;
@@ -284,6 +295,7 @@ impl Pads {
         // Table 5.11-1 has the outputs of the UARTs always enabled. They are
         // high while nothing is sent, by the reset value of UART_STATUS_REG.
         outputs[U0TXD..=U1DTR].fill(Output { level: true, is_enabled: true });
+        outputs[..FLASH_IDLE.len()].copy_from_slice(&FLASH_IDLE);
         let now = sim.now();
         let pins = std::array::from_fn(|number| {
             let name = name(number);
@@ -328,6 +340,10 @@ impl Pads {
             }
         } else if signal == U0TXD && self.pins[U0RXD_PIN].function(U0RXD_PIN) == Function::Input {
             (U0RXD_PIN, false)
+        } else if let Some(&pin) = FLASH_PINS.get(signal)
+            && self.pins[pin].function(pin) == Function::Output(signal)
+        {
+            (pin, false)
         } else {
             return Input::Constant(false);
         };
@@ -423,6 +439,21 @@ pub(crate) fn output_set(bus: &mut BusCx, signal: usize, level: bool) {
         .flat_map(|(number, pin)| driven(pin, number, &before).zip(driven(pin, number, outputs)));
     let changed = drives.filter(|(before, after)| before != after).map(|(_, after)| after);
     for (driver, drive) in changed.collect::<Vec<_>>() {
+        bus.drive(driver, drive);
+    }
+}
+
+/// Set the output signal with the number `signal`, which is one of the flash's.
+/// It has a single pin, as [`select_set`] gives it to no other.
+pub(crate) fn flash_output_set(bus: &mut BusCx, signal: usize, output: Output) {
+    let Pads { pins, outputs, .. } = &mut bus.shared_mut::<Shared>().pads;
+    let number = FLASH_PINS[signal];
+    let pin = pins[number];
+    let before = driven(&pin, number, outputs);
+    outputs[signal] = output;
+    let drives = before.zip(driven(&pin, number, outputs));
+    let changed = drives.filter(|(before, after)| before != after).map(|(_, after)| after);
+    for (driver, drive) in changed {
         bus.drive(driver, drive);
     }
 }

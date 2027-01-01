@@ -71,12 +71,16 @@ fn the_pins_have_the_reset_values_of_table_5_12_1() {
 
 /// Table 5.12-1: what a pin does to its net after a reset. U0TXD has its output
 /// enabled, and an idle UART sends a high level. GPIO19 has the USB's pull-up.
+/// GPIO15 is SPICLK, which SPI0 drives low between transfers.
 #[test]
 fn the_pins_pull_as_table_5_12_1_has_it_after_a_reset() {
     let mcu = idle();
     for n in (0..22).filter(|&n| n != 11) {
-        let high = matches!(n, 6 | 9 | 12..=17 | 19..=21);
-        let expected = if high { Level::High } else { Level::Floating };
+        let expected = match n {
+            15 => Level::Low,
+            6 | 9 | 12..=17 | 19..=21 => Level::High,
+            _ => Level::Floating,
+        };
         assert_eq!(level(&mcu, &format!("GPIO{n}")), expected, "GPIO{n}");
     }
 }

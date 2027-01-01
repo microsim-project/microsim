@@ -15,7 +15,10 @@
 //! to it without a wait.
 // TODO: measure on hardware how long the PLL takes to lock.
 
+use microsim_core::chip::DomainId;
 use microsim_core::sim::{Rate, Time};
+
+use crate::system::{CACHE_CONTROL_RESET, ICACHE_CLK_ON, ICACHE_RESET, RESETS};
 
 /// XTAL_CLK.
 pub(crate) const XTAL_HZ: u64 = 40_000_000;
@@ -50,7 +53,12 @@ impl Beat {
 
     /// Its rate, to the hertz.
     pub fn rate(self) -> Rate {
-        ((self.hz + self.divider / 2) / self.divider).into()
+        self.hz().into()
+    }
+
+    /// Its frequency, to the hertz.
+    pub fn hz(self) -> u64 {
+        (self.hz + self.divider / 2) / self.divider
     }
 
     /// The number of its edges up to `time`, after the one at the start.
@@ -119,6 +127,12 @@ pub(crate) struct Clocks {
     pub apb: Counted,
     /// SYSTEM_PERIP_CLK_EN0_REG and SYSTEM_PERIP_CLK_EN1_REG.
     pub enables: [u32; 2],
+    /// SYSTEM_PERIP_RST_EN0_REG and SYSTEM_PERIP_RST_EN1_REG.
+    pub resets: [u32; 2],
+    /// SYSTEM_CACHE_CONTROL_REG.
+    pub cache: u32,
+    /// The clock that the controllers of the flash run from, once it is added.
+    pub flash: Option<DomainId>,
     /// RC_FAST_CLK, if it is on. [`crate::rtc_cntl`] sets it, and the next
     /// three.
     pub rc_fast: Option<Beat>,
@@ -140,12 +154,20 @@ impl Clocks {
             source: Source::Xtal,
             apb: Counted { beat: Beat::XTAL.divided(2), base: 0, from: 0 },
             enables,
+            resets: RESETS,
+            cache: CACHE_CONTROL_RESET,
+            flash: None,
             rc_fast: None,
             rc_fast_div: None,
             rtc_slow: Beat::RC_SLOW,
             pll_is_on: false,
             pll_hz: None,
         }
+    }
+
+    /// Whether the cache has its clock and is not held in reset.
+    pub fn cache_runs(&self) -> bool {
+        self.cache & (ICACHE_CLK_ON | ICACHE_RESET) == ICACHE_CLK_ON
     }
 
     /// The frequency of the PLL, if it runs.

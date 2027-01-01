@@ -1,25 +1,27 @@
-# SENSITIVE of the ESP32-C3, drafted from Espressif's esp32c3.svd. Unchecked.
+# SENSITIVE of the ESP32-C3. TRM 1.4 chapter 14, which calls it PMS. Unchecked are
+# the registers that it does not have, and those with fields that it has as
+# reserved and the SVD does not.
 
 [register]
 ROM_TABLE_LOCK = { offset = 0x00, reset = 0x0000_0000 }
 ROM_TABLE = { offset = 0x04, reset = 0x0000_0000 }
-PRIVILEGE_MODE_SEL_LOCK = { offset = 0x08, reset = 0x0000_0000 }
-PRIVILEGE_MODE_SEL = { offset = 0x0C, reset = 0x0000_0000 }
-APB_PERIPHERAL_ACCESS_0 = { offset = 0x10, reset = 0x0000_0000 }
-APB_PERIPHERAL_ACCESS_1 = { offset = 0x14, reset = 0x0000_0001 }
-INTERNAL_SRAM_USAGE_0 = { offset = 0x18, reset = 0x0000_0000 }
-INTERNAL_SRAM_USAGE_1 = { offset = 0x1C, reset = 0x0000_000F }
+PRIVILEGE_MODE_SEL_LOCK = { offset = 0x08, reset = 0x0000_0000, checked = true }
+PRIVILEGE_MODE_SEL = { offset = 0x0C, reset = 0x0000_0000, checked = true }
+APB_PERIPHERAL_ACCESS_0 = { offset = 0x10, reset = 0x0000_0000, checked = true }
+APB_PERIPHERAL_ACCESS_1 = { offset = 0x14, reset = 0x0000_0001, checked = true }
+INTERNAL_SRAM_USAGE_0 = { offset = 0x18, reset = 0x0000_0000, checked = true }
+INTERNAL_SRAM_USAGE_1 = { offset = 0x1C, reset = 0x0000_000F, checked = true }
 INTERNAL_SRAM_USAGE_3 = { offset = 0x20, reset = 0x0000_0000 }
-INTERNAL_SRAM_USAGE_4 = { offset = 0x24, reset = 0x0000_0000 }
+INTERNAL_SRAM_USAGE_4 = { offset = 0x24, reset = 0x0000_0000, checked = true }
 CACHE_TAG_ACCESS_0 = { offset = 0x28, reset = 0x0000_0000 }
 CACHE_TAG_ACCESS_1 = { offset = 0x2C, reset = 0x0000_000F }
 CACHE_MMU_ACCESS_0 = { offset = 0x30, reset = 0x0000_0000 }
 CACHE_MMU_ACCESS_1 = { offset = 0x34, reset = 0x0000_0003 }
-DMA_APBPERI_SPI2_PMS_CONSTRAIN_0 = { offset = 0x38, reset = 0x0000_0000 }
+DMA_APBPERI_SPI2_PMS_CONSTRAIN_0 = { offset = 0x38, reset = 0x0000_0000, checked = true }
 DMA_APBPERI_SPI2_PMS_CONSTRAIN_1 = { offset = 0x3C, reset = 0x000F_F0FF }
-DMA_APBPERI_UCHI0_PMS_CONSTRAIN_0 = { offset = 0x40, reset = 0x0000_0000 }
+DMA_APBPERI_UCHI0_PMS_CONSTRAIN_0 = { offset = 0x40, reset = 0x0000_0000, checked = true }
 DMA_APBPERI_UCHI0_PMS_CONSTRAIN_1 = { offset = 0x44, reset = 0x000F_F0FF }
-DMA_APBPERI_I2S0_PMS_CONSTRAIN_0 = { offset = 0x48, reset = 0x0000_0000 }
+DMA_APBPERI_I2S0_PMS_CONSTRAIN_0 = { offset = 0x48, reset = 0x0000_0000, checked = true }
 DMA_APBPERI_I2S0_PMS_CONSTRAIN_1 = { offset = 0x4C, reset = 0x000F_F0FF }
 DMA_APBPERI_MAC_PMS_CONSTRAIN_0 = { offset = 0x50, reset = 0x0000_0000 }
 DMA_APBPERI_MAC_PMS_CONSTRAIN_1 = { offset = 0x54, reset = 0x000F_F0FF }
@@ -27,35 +29,35 @@ DMA_APBPERI_BACKUP_PMS_CONSTRAIN_0 = { offset = 0x58, reset = 0x0000_0000 }
 DMA_APBPERI_BACKUP_PMS_CONSTRAIN_1 = { offset = 0x5C, reset = 0x000F_F0FF }
 DMA_APBPERI_LC_PMS_CONSTRAIN_0 = { offset = 0x60, reset = 0x0000_0000 }
 DMA_APBPERI_LC_PMS_CONSTRAIN_1 = { offset = 0x64, reset = 0x000F_F0FF }
-DMA_APBPERI_AES_PMS_CONSTRAIN_0 = { offset = 0x68, reset = 0x0000_0000 }
+DMA_APBPERI_AES_PMS_CONSTRAIN_0 = { offset = 0x68, reset = 0x0000_0000, checked = true }
 DMA_APBPERI_AES_PMS_CONSTRAIN_1 = { offset = 0x6C, reset = 0x000F_F0FF }
-DMA_APBPERI_SHA_PMS_CONSTRAIN_0 = { offset = 0x70, reset = 0x0000_0000 }
+DMA_APBPERI_SHA_PMS_CONSTRAIN_0 = { offset = 0x70, reset = 0x0000_0000, checked = true }
 DMA_APBPERI_SHA_PMS_CONSTRAIN_1 = { offset = 0x74, reset = 0x000F_F0FF }
-DMA_APBPERI_ADC_DAC_PMS_CONSTRAIN_0 = { offset = 0x78, reset = 0x0000_0000 }
+DMA_APBPERI_ADC_DAC_PMS_CONSTRAIN_0 = { offset = 0x78, reset = 0x0000_0000, checked = true }
 DMA_APBPERI_ADC_DAC_PMS_CONSTRAIN_1 = { offset = 0x7C, reset = 0x000F_F0FF }
-DMA_APBPERI_PMS_MONITOR_0 = { offset = 0x80, reset = 0x0000_0000 }
-DMA_APBPERI_PMS_MONITOR_1 = { offset = 0x84, reset = 0x0000_0003 }
-DMA_APBPERI_PMS_MONITOR_2 = { offset = 0x88, reset = 0x0000_0000 }
-DMA_APBPERI_PMS_MONITOR_3 = { offset = 0x8C, reset = 0x0000_0000 }
-CORE_X_IRAM0_DRAM0_DMA_SPLIT_LINE_CONSTRAIN_0 = { offset = 0x90, reset = 0x0000_0000 }
-CORE_X_IRAM0_DRAM0_DMA_SPLIT_LINE_CONSTRAIN_1 = { offset = 0x94, reset = 0x0000_0000 }
-CORE_X_IRAM0_DRAM0_DMA_SPLIT_LINE_CONSTRAIN_2 = { offset = 0x98, reset = 0x0000_0000 }
-CORE_X_IRAM0_DRAM0_DMA_SPLIT_LINE_CONSTRAIN_3 = { offset = 0x9C, reset = 0x0000_0000 }
-CORE_X_IRAM0_DRAM0_DMA_SPLIT_LINE_CONSTRAIN_4 = { offset = 0xA0, reset = 0x0000_0000 }
-CORE_X_IRAM0_DRAM0_DMA_SPLIT_LINE_CONSTRAIN_5 = { offset = 0xA4, reset = 0x0000_0000 }
-CORE_X_IRAM0_PMS_CONSTRAIN_0 = { offset = 0xA8, reset = 0x0000_0000 }
-CORE_X_IRAM0_PMS_CONSTRAIN_1 = { offset = 0xAC, reset = 0x001C_7FFF }
-CORE_X_IRAM0_PMS_CONSTRAIN_2 = { offset = 0xB0, reset = 0x001C_7FFF }
-CORE_0_IRAM0_PMS_MONITOR_0 = { offset = 0xB4, reset = 0x0000_0000 }
-CORE_0_IRAM0_PMS_MONITOR_1 = { offset = 0xB8, reset = 0x0000_0003 }
-CORE_0_IRAM0_PMS_MONITOR_2 = { offset = 0xBC, reset = 0x0000_0000 }
-CORE_X_DRAM0_PMS_CONSTRAIN_0 = { offset = 0xC0, reset = 0x0000_0000 }
+DMA_APBPERI_PMS_MONITOR_0 = { offset = 0x80, reset = 0x0000_0000, checked = true }
+DMA_APBPERI_PMS_MONITOR_1 = { offset = 0x84, reset = 0x0000_0003, checked = true }
+DMA_APBPERI_PMS_MONITOR_2 = { offset = 0x88, reset = 0x0000_0000, checked = true }
+DMA_APBPERI_PMS_MONITOR_3 = { offset = 0x8C, reset = 0x0000_0000, checked = true }
+CORE_X_IRAM0_DRAM0_DMA_SPLIT_LINE_CONSTRAIN_0 = { offset = 0x90, reset = 0x0000_0000, checked = true }
+CORE_X_IRAM0_DRAM0_DMA_SPLIT_LINE_CONSTRAIN_1 = { offset = 0x94, reset = 0x0000_0000, checked = true }
+CORE_X_IRAM0_DRAM0_DMA_SPLIT_LINE_CONSTRAIN_2 = { offset = 0x98, reset = 0x0000_0000, checked = true }
+CORE_X_IRAM0_DRAM0_DMA_SPLIT_LINE_CONSTRAIN_3 = { offset = 0x9C, reset = 0x0000_0000, checked = true }
+CORE_X_IRAM0_DRAM0_DMA_SPLIT_LINE_CONSTRAIN_4 = { offset = 0xA0, reset = 0x0000_0000, checked = true }
+CORE_X_IRAM0_DRAM0_DMA_SPLIT_LINE_CONSTRAIN_5 = { offset = 0xA4, reset = 0x0000_0000, checked = true }
+CORE_X_IRAM0_PMS_CONSTRAIN_0 = { offset = 0xA8, reset = 0x0000_0000, checked = true }
+CORE_X_IRAM0_PMS_CONSTRAIN_1 = { offset = 0xAC, reset = 0x001C_7FFF, checked = true }
+CORE_X_IRAM0_PMS_CONSTRAIN_2 = { offset = 0xB0, reset = 0x001C_7FFF, checked = true }
+CORE_0_IRAM0_PMS_MONITOR_0 = { offset = 0xB4, reset = 0x0000_0000, checked = true }
+CORE_0_IRAM0_PMS_MONITOR_1 = { offset = 0xB8, reset = 0x0000_0003, checked = true }
+CORE_0_IRAM0_PMS_MONITOR_2 = { offset = 0xBC, reset = 0x0000_0000, checked = true }
+CORE_X_DRAM0_PMS_CONSTRAIN_0 = { offset = 0xC0, reset = 0x0000_0000, checked = true }
 CORE_X_DRAM0_PMS_CONSTRAIN_1 = { offset = 0xC4, reset = 0x0F0F_F0FF }
-CORE_0_DRAM0_PMS_MONITOR_0 = { offset = 0xC8, reset = 0x0000_0000 }
-CORE_0_DRAM0_PMS_MONITOR_1 = { offset = 0xCC, reset = 0x0000_0003 }
-CORE_0_DRAM0_PMS_MONITOR_2 = { offset = 0xD0, reset = 0x0000_0000 }
-CORE_0_DRAM0_PMS_MONITOR_3 = { offset = 0xD4, reset = 0x0000_0000 }
-CORE_0_PIF_PMS_CONSTRAIN_0 = { offset = 0xD8, reset = 0x0000_0000 }
+CORE_0_DRAM0_PMS_MONITOR_0 = { offset = 0xC8, reset = 0x0000_0000, checked = true }
+CORE_0_DRAM0_PMS_MONITOR_1 = { offset = 0xCC, reset = 0x0000_0003, checked = true }
+CORE_0_DRAM0_PMS_MONITOR_2 = { offset = 0xD0, reset = 0x0000_0000, checked = true }
+CORE_0_DRAM0_PMS_MONITOR_3 = { offset = 0xD4, reset = 0x0000_0000, checked = true }
+CORE_0_PIF_PMS_CONSTRAIN_0 = { offset = 0xD8, reset = 0x0000_0000, checked = true }
 CORE_0_PIF_PMS_CONSTRAIN_1 = { offset = 0xDC, reset = 0xCF0F_FFFF }
 CORE_0_PIF_PMS_CONSTRAIN_2 = { offset = 0xE0, reset = 0xFCC3_0CF3 }
 CORE_0_PIF_PMS_CONSTRAIN_3 = { offset = 0xE4, reset = 0x3CC0_CC33 }
@@ -64,26 +66,26 @@ CORE_0_PIF_PMS_CONSTRAIN_5 = { offset = 0xEC, reset = 0xCF0F_FFFF }
 CORE_0_PIF_PMS_CONSTRAIN_6 = { offset = 0xF0, reset = 0xFCC3_0CF3 }
 CORE_0_PIF_PMS_CONSTRAIN_7 = { offset = 0xF4, reset = 0x3CC0_CC33 }
 CORE_0_PIF_PMS_CONSTRAIN_8 = { offset = 0xF8, reset = 0xFFFF_F3FC }
-CORE_0_PIF_PMS_CONSTRAIN_9 = { offset = 0xFC, reset = 0x003F_FFFF }
-CORE_0_PIF_PMS_CONSTRAIN_10 = { offset = 0x100, reset = 0x0000_0FFF }
-REGION_PMS_CONSTRAIN_0 = { offset = 0x104, reset = 0x0000_0000 }
-REGION_PMS_CONSTRAIN_1 = { offset = 0x108, reset = 0x0000_3FFF }
-REGION_PMS_CONSTRAIN_2 = { offset = 0x10C, reset = 0x0000_3FFF }
-REGION_PMS_CONSTRAIN_3 = { offset = 0x110, reset = 0x0000_0000 }
-REGION_PMS_CONSTRAIN_4 = { offset = 0x114, reset = 0x0000_0000 }
-REGION_PMS_CONSTRAIN_5 = { offset = 0x118, reset = 0x0000_0000 }
-REGION_PMS_CONSTRAIN_6 = { offset = 0x11C, reset = 0x0000_0000 }
-REGION_PMS_CONSTRAIN_7 = { offset = 0x120, reset = 0x0000_0000 }
-REGION_PMS_CONSTRAIN_8 = { offset = 0x124, reset = 0x0000_0000 }
-REGION_PMS_CONSTRAIN_9 = { offset = 0x128, reset = 0x0000_0000 }
-REGION_PMS_CONSTRAIN_10 = { offset = 0x12C, reset = 0x0000_0000 }
-CORE_0_PIF_PMS_MONITOR_0 = { offset = 0x130, reset = 0x0000_0000 }
-CORE_0_PIF_PMS_MONITOR_1 = { offset = 0x134, reset = 0x0000_0003 }
-CORE_0_PIF_PMS_MONITOR_2 = { offset = 0x138, reset = 0x0000_0000 }
-CORE_0_PIF_PMS_MONITOR_3 = { offset = 0x13C, reset = 0x0000_0000 }
-CORE_0_PIF_PMS_MONITOR_4 = { offset = 0x140, reset = 0x0000_0003 }
-CORE_0_PIF_PMS_MONITOR_5 = { offset = 0x144, reset = 0x0000_0000 }
-CORE_0_PIF_PMS_MONITOR_6 = { offset = 0x148, reset = 0x0000_0000 }
+CORE_0_PIF_PMS_CONSTRAIN_9 = { offset = 0xFC, reset = 0x003F_FFFF, checked = true }
+CORE_0_PIF_PMS_CONSTRAIN_10 = { offset = 0x100, reset = 0x0000_0FFF, checked = true }
+REGION_PMS_CONSTRAIN_0 = { offset = 0x104, reset = 0x0000_0000, checked = true }
+REGION_PMS_CONSTRAIN_1 = { offset = 0x108, reset = 0x0000_3FFF, checked = true }
+REGION_PMS_CONSTRAIN_2 = { offset = 0x10C, reset = 0x0000_3FFF, checked = true }
+REGION_PMS_CONSTRAIN_3 = { offset = 0x110, reset = 0x0000_0000, checked = true }
+REGION_PMS_CONSTRAIN_4 = { offset = 0x114, reset = 0x0000_0000, checked = true }
+REGION_PMS_CONSTRAIN_5 = { offset = 0x118, reset = 0x0000_0000, checked = true }
+REGION_PMS_CONSTRAIN_6 = { offset = 0x11C, reset = 0x0000_0000, checked = true }
+REGION_PMS_CONSTRAIN_7 = { offset = 0x120, reset = 0x0000_0000, checked = true }
+REGION_PMS_CONSTRAIN_8 = { offset = 0x124, reset = 0x0000_0000, checked = true }
+REGION_PMS_CONSTRAIN_9 = { offset = 0x128, reset = 0x0000_0000, checked = true }
+REGION_PMS_CONSTRAIN_10 = { offset = 0x12C, reset = 0x0000_0000, checked = true }
+CORE_0_PIF_PMS_MONITOR_0 = { offset = 0x130, reset = 0x0000_0000, checked = true }
+CORE_0_PIF_PMS_MONITOR_1 = { offset = 0x134, reset = 0x0000_0003, checked = true }
+CORE_0_PIF_PMS_MONITOR_2 = { offset = 0x138, reset = 0x0000_0000, checked = true }
+CORE_0_PIF_PMS_MONITOR_3 = { offset = 0x13C, reset = 0x0000_0000, checked = true }
+CORE_0_PIF_PMS_MONITOR_4 = { offset = 0x140, reset = 0x0000_0003, checked = true }
+CORE_0_PIF_PMS_MONITOR_5 = { offset = 0x144, reset = 0x0000_0000, checked = true }
+CORE_0_PIF_PMS_MONITOR_6 = { offset = 0x148, reset = 0x0000_0000, checked = true }
 BACKUP_BUS_PMS_CONSTRAIN_0 = { offset = 0x14C, reset = 0x0000_0000 }
 BACKUP_BUS_PMS_CONSTRAIN_1 = { offset = 0x150, reset = 0xCF0F_FFFF }
 BACKUP_BUS_PMS_CONSTRAIN_2 = { offset = 0x154, reset = 0xFCC3_0CF3 }
@@ -93,5 +95,5 @@ BACKUP_BUS_PMS_MONITOR_0 = { offset = 0x160, reset = 0x0000_0000 }
 BACKUP_BUS_PMS_MONITOR_1 = { offset = 0x164, reset = 0x0000_0003 }
 BACKUP_BUS_PMS_MONITOR_2 = { offset = 0x168, reset = 0x0000_0000 }
 BACKUP_BUS_PMS_MONITOR_3 = { offset = 0x16C, reset = 0x0000_0000 }
-CLOCK_GATE = { offset = 0x170, reset = 0x0000_0001 }
-DATE = { offset = 0xFFC, reset = 0x0201_0200 }
+CLOCK_GATE = { offset = 0x170, reset = 0x0000_0001, checked = true }
+DATE = { offset = 0xFFC, reset = 0x0201_0200, checked = true }

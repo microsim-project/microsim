@@ -193,6 +193,7 @@ checked = true
 kind = "sensitive"
 base = 0x600C_1000
 size = 0x1000
+checked = true
 
 [peripheral.SHA]
 kind = "sha"

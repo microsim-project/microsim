@@ -17,15 +17,21 @@ mod efuse;
 #[cfg(feature = "esp32c3")]
 pub mod esp32c3;
 #[cfg(feature = "esp32c3")]
+mod external;
+#[cfg(feature = "esp32c3")]
 mod gpio;
 #[cfg(feature = "esp32c3")]
 mod io_mux;
 #[cfg(feature = "esp32c3")]
 mod pads;
 #[cfg(feature = "esp32c3")]
+mod registers;
+#[cfg(feature = "esp32c3")]
 mod rom;
 #[cfg(feature = "esp32c3")]
 mod rtc_cntl;
+#[cfg(feature = "esp32c3")]
+mod sensitive;
 #[cfg(feature = "esp32c3")]
 mod signals;
 #[cfg(feature = "esp32c3")]
@@ -59,4 +65,6 @@ struct Shared {
     /// The strapping pins have the chip boot from the flash, and with it the
     /// flash boot protection of the watchdogs. The GPIO samples them.
     boots_from_flash: bool,
+    /// SRAM 0 is the cache's. [`sensitive`] sets it.
+    cache_has_sram0: bool,
 }

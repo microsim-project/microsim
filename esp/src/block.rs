@@ -64,8 +64,13 @@ pub(crate) struct Names {
 }
 
 impl Names {
+    /// The address of the first register.
+    pub fn base(&self) -> u32 {
+        self.base
+    }
+
     /// The fault for what a model refuses at `addr`.
-    fn fault(&self, addr: u32, refused: Refused) -> PeripheralFault {
+    pub fn fault(&self, addr: u32, refused: Refused) -> PeripheralFault {
         match refused {
             Refused::NoModel => {
                 let register = self.names.get(&(addr & !3)).cloned();
@@ -189,8 +194,24 @@ impl<M: Model> Block<M> {
                 let what = "an access while the peripheral's clock is off (SYSTEM_PERIP_CLK_EN)";
                 Err(self.names.fault(addr, Refused::Undefined(what)))
             }
+            // The chip itself only knows of a reset that a write began, and
+            // some peripherals are held in reset from the start.
+            Some(gate) if gate.is_held(bus) => {
+                let what = "an access while the peripheral is held in reset (SYSTEM_PERIP_RST_EN)";
+                Err(self.names.fault(addr, Refused::Undefined(what)))
+            }
             _ => Ok(()),
         }
+    }
+}
+
+/// What an access of `size` at `addr` reads of `word`, the word around it.
+pub(crate) fn lanes(word: u32, addr: u32, size: Size) -> u32 {
+    let part = word >> (8 * (addr & 3));
+    match size {
+        Size::Byte => part & 0xFF,
+        Size::Half => part & 0xFFFF,
+        Size::Word => part,
     }
 }
 
@@ -199,12 +220,7 @@ impl<M: Model> MemoryMapped for Block<M> {
         self.gate_check(addr, bus)?;
         let offset = (addr & !3) - self.names.base;
         let word = self.model.read(offset, bus).map_err(|why| self.names.fault(addr, why))?;
-        let part = word >> (8 * (addr & 3));
-        Ok(match size {
-            Size::Byte => part & 0xFF,
-            Size::Half => part & 0xFFFF,
-            Size::Word => part,
-        })
+        Ok(lanes(word, addr, size))
     }
 
     fn write(

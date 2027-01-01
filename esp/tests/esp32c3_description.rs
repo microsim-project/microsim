@@ -129,7 +129,8 @@ fn the_esp32c3_matches_espressifs_svd_but_for_known_differences() {
 }
 
 /// The CPU's reset vector is in no document: the chip file says where it is
-/// from. The registers of a peripheral without a model are the SVD's.
+/// from. The registers of a peripheral without a model are the SVD's, and so
+/// are those of SPI0, SPI1 and EXTMEM, of which the manual has no chapter.
 #[test]
 fn only_the_core_and_the_peripherals_without_a_model_are_unchecked() {
     let unchecked = device().unchecked();
@@ -146,6 +147,7 @@ fn only_the_core_and_the_peripherals_without_a_model_are_unchecked() {
         "UART0",
         "UART1",
         "USB_DEVICE",
+        "SENSITIVE",
     ] {
         assert!(!unchecked.contains(&format!("peripheral {name}")), "{name}");
     }
@@ -172,6 +174,7 @@ fn only_the_core_and_the_peripherals_without_a_model_are_unchecked() {
         "register RTC_CNTL.DBG_",
         "register RTC_CNTL.PG_CTRL",
         "register RTC_CNTL.DATE",
+        "register SENSITIVE.",
     ];
     let is_known = |name: &String| {
         name.starts_with("peripheral ") || undocumented.iter().any(|known| name.starts_with(known))

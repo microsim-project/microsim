@@ -623,6 +623,7 @@ dependencies = [
  "microsim-desc",
  "microsim-devices",
  "microsim-loader",
+ "microsim-parts",
  "microsim-proto",
  "microsim-riscv",
  "microsim-svd",

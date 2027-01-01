@@ -129,8 +129,9 @@ interrupts and the strapping pins. The clocks, with the PLL, the resets, CHIP_EN
 the RTC controller without sleep, the system timer, the timer groups, the
 watchdogs, the eFuses, the UARTs and the USB Serial/JTAG have models too, the
 UARTs without RS485, IrDA, flow control by software and the detection of the baud
-rate, and the USB Serial/JTAG without JTAG. No other peripheral has one yet, such
-as the flash controller.
+rate, and the USB Serial/JTAG without JTAG. So do the cache, the MMU and the two
+controllers of the flash, which is a part on the pins. No other peripheral has
+one yet.
 
 It needs an image of its boot ROM, which Espressif has in the [releases of
 esp-rom-elfs][esp-rom] as `esp32c3_rev3_rom.elf` for revision v0.3, or a program in

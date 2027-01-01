@@ -18,8 +18,7 @@
 //!   PLL_FREQ_SEL is not its frequency
 //! - RC_FAST_CLK as the CPU's clock if it is off or divided
 //! - a reset of the UARTs' RAM
-//! - the control of the caches, the CRC of the RTC memory, and the encryption
-//!   of the flash
+//! - the CRC of the RTC memory, and the encryption of the flash
 //!
 //! With CPU_WAIT_MODE_FORCE_ON clear, the CPU's clock stops while it waits for
 //! an interrupt. That changes nothing here.
@@ -30,7 +29,7 @@ use microsim_core::peripheral::{BusCx, Signal};
 use microsim_core::sim::Time;
 
 use crate::Shared;
-use crate::block::{CLOCK_OFF, Model, RELEASED, Refused};
+use crate::block::{CLOCK_OFF, Model, RELEASED, Refused, WAKE};
 use crate::clocks::{Beat, Source, XTAL_HZ};
 
 const CPU_PERI_CLK_EN: u32 = 0x000;
@@ -46,6 +45,7 @@ const BT_LPCK_DIV_FRAC: u32 = 0x024;
 const CPU_INTR_FROM_CPU_0: u32 = 0x028;
 const CPU_INTR_FROM_CPU_3: u32 = 0x034;
 const RSA_PD_CTRL: u32 = 0x038;
+const CACHE_CONTROL: u32 = 0x040;
 const CLOCK_GATE: u32 = 0x054;
 const SYSCLK_CONF: u32 = 0x058;
 const DATE: u32 = 0xFFC;
@@ -53,6 +53,12 @@ const DATE: u32 = 0xFFC;
 /// The fields of SYSTEM_CPU_PER_CONF_REG (register 16.8).
 const CPUPERIOD_SEL: u32 = 3;
 const PLL_FREQ_SEL: u32 = 1 << 2;
+
+/// The fields of SYSTEM_CACHE_CONTROL_REG (register 16.7). Those of the DCACHE,
+/// which the chip does not have, do nothing.
+pub(crate) const ICACHE_CLK_ON: u32 = 1 << 0;
+pub(crate) const ICACHE_RESET: u32 = 1 << 1;
+pub(crate) const CACHE_CONTROL_RESET: u32 = 0x5;
 
 /// The fields of SYSTEM_SYSCLK_CONF_REG (register 16.10).
 const PRE_DIV_CNT: u32 = 0x3FF;
@@ -67,7 +73,7 @@ const FROM_CPU_0: u32 = 50;
 pub(crate) const ENABLES: [u32; 2] = [0xF9C1_E06F, 0x200];
 /// SYSTEM_PERIP_RST_EN0_REG and SYSTEM_PERIP_RST_EN1_REG after a reset
 /// (registers 16.5 and 16.6).
-const RESETS: [u32; 2] = [0, 0x1FE];
+pub(crate) const RESETS: [u32; 2] = [0, 0x1FE];
 
 /// The bit of a peripheral in the registers that enable its clock and reset it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,6 +91,8 @@ impl Gate {
             "UART1" => (0, 5),
             "TIMG0" => (0, 13),
             "TIMG1" => (0, 15),
+            // The place of SPI1 too.
+            "SPI0" => return Some(SPI01),
             "USB_DEVICE" => return Some(USB_DEVICE),
             "SYSTIMER" => (0, 29),
             _ => return None,
@@ -96,10 +104,18 @@ impl Gate {
     pub fn is_open(self, bus: &BusCx) -> bool {
         bus.shared::<Shared>().clocks.enables[self.register] >> self.bit & 1 != 0
     }
+
+    /// Whether the peripheral is held in reset.
+    pub fn is_held(self, bus: &BusCx) -> bool {
+        bus.shared::<Shared>().clocks.resets[self.register] >> self.bit & 1 != 0
+    }
 }
 
 /// That of the USB Serial/JTAG.
 pub(crate) const USB_DEVICE: Gate = Gate { register: 0, bit: 23 };
+
+/// That of SPI0 and SPI1.
+pub(crate) const SPI01: Gate = Gate { register: 0, bit: 1 };
 
 /// That of the RAM of the UARTs.
 pub(crate) const UART_MEM: Gate = Gate { register: 0, bit: 24 };
@@ -108,7 +124,9 @@ pub(crate) const UART_MEM: Gate = Gate { register: 0, bit: 24 };
 pub(crate) struct System {
     /// The peripherals with a model, and their addresses.
     gates: Vec<(Gate, u32)>,
-    resets: [u32; 2],
+    /// The address of the flash's controllers, which follow the clocks and the
+    /// cache's reset.
+    flash: u32,
     cpu_per_conf: u32,
     sysclk_conf: u32,
     /// A bit for each of SYSTEM_CPU_INTR_FROM_CPU_n_REG.
@@ -123,10 +141,10 @@ pub(crate) struct System {
 }
 
 impl System {
-    pub fn new(gates: Vec<(Gate, u32)>) -> System {
+    pub fn new(gates: Vec<(Gate, u32)>, flash: u32) -> System {
         System {
             gates,
-            resets: RESETS,
+            flash,
             cpu_per_conf: 0xC,
             sysclk_conf: 1,
             from_cpu: 0,
@@ -195,6 +213,7 @@ impl System {
         if clocks.apb.beat() != apb {
             clocks.apb.switch(apb, now);
         }
+        bus.peripheral_signal(self.flash, Signal { number: WAKE, data: [0; 2] });
         Ok(())
     }
 
@@ -214,8 +233,8 @@ impl System {
         if register == UART_MEM.register && value >> UART_MEM.bit & 1 != 0 {
             return Err(Refused::Unmodelled("a reset of the UARTs' RAM (SYSTEM_UART_MEM_RST)"));
         }
-        let changed = self.resets[register] ^ value;
-        self.resets[register] = value;
+        let resets = &mut bus.shared_mut::<Shared>().clocks.resets[register];
+        let changed = std::mem::replace(resets, value) ^ value;
         for &(gate, address) in &self.gates {
             if gate.register == register && changed >> gate.bit & 1 != 0 {
                 let is_held = value >> gate.bit & 1 != 0;
@@ -238,14 +257,15 @@ impl Model for System {
             MEM_PD_MASK => self.mem_pd_mask,
             PERIP_CLK_EN0 => bus.shared::<Shared>().clocks.enables[0],
             PERIP_CLK_EN1 => bus.shared::<Shared>().clocks.enables[1],
-            PERIP_RST_EN0 => self.resets[0],
-            PERIP_RST_EN1 => self.resets[1],
+            PERIP_RST_EN0 => bus.shared::<Shared>().clocks.resets[0],
+            PERIP_RST_EN1 => bus.shared::<Shared>().clocks.resets[1],
             BT_LPCK_DIV_INT => self.bt_lpck_div_int,
             BT_LPCK_DIV_FRAC => self.bt_lpck_div_frac,
             CPU_INTR_FROM_CPU_0..=CPU_INTR_FROM_CPU_3 => {
                 self.from_cpu >> ((offset - CPU_INTR_FROM_CPU_0) / 4) & 1
             }
             RSA_PD_CTRL => self.rsa_pd_ctrl,
+            CACHE_CONTROL => bus.shared::<Shared>().clocks.cache,
             CLOCK_GATE => 1,
             // "This field is used to read XTAL frequency in MHz."
             // TODO: measure on hardware. The same register has it reset to 0.
@@ -274,6 +294,10 @@ impl Model for System {
                 self.from_cpu = self.from_cpu & !(1 << bit) | (value & 1) << bit;
             }
             RSA_PD_CTRL => self.rsa_pd_ctrl = value & 7,
+            CACHE_CONTROL => {
+                bus.shared_mut::<Shared>().clocks.cache = value & 0xF;
+                bus.peripheral_signal(self.flash, Signal { number: WAKE, data: [0; 2] });
+            }
             CLOCK_GATE if value & 1 == 0 => {
                 return Err(Refused::Unmodelled("the system registers with their clock stopped"));
             }

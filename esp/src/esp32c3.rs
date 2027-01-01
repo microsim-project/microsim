@@ -21,6 +21,9 @@
 //! - the USB Serial/JTAG, with its serial port and without JTAG
 //! - the eFuses, which cannot be programmed
 //! - the internal I2C bus, by which the PLL is set up
+//! - SPI0, SPI1, the cache and the MMU, which read the flash and run programs
+//!   from it. Of the permission control, only which of the CPU and the cache
+//!   has SRAM 0
 //!
 //! The others are on the bus without one: touching a register stops the run
 //! with a fault that names it.
@@ -29,15 +32,19 @@
 //! CHIP_EN, and not the others yet, such as the crystal's. GPIO11 is the pin
 //! VDD_SPI here.
 //!
+//! The flash is a part of its own, wired to GPIO12 to GPIO17, also for the
+//! parts that have one in the package: datasheet table 2-12 has its pins.
+//!
 //! # How it starts
 //!
 //! The chip runs its boot ROM first. Its contents are Espressif's and not part
 //! of Microsim: [`Config::rom`] takes the ELF file that Espressif publishes in
 //! [esp-rom-elfs](https://github.com/espressif/esp-rom-elfs/releases), such as
-//! `esp32c3_rev3_rom.elf`. A test of a program that is loaded into the SRAM
-//! needs no ROM: [`Config::entry`] has the chip start with it. The watchdogs of
-//! the flash boot protection and the super watchdog run then, as after any
-//! reset, and the program has to feed them or turn them off within a second.
+//! `esp32c3_rev3_rom.elf`. A test of a
+//! program that is loaded into the SRAM needs no ROM: [`Config::entry`] has the
+//! chip start with it. The watchdogs of the flash boot protection and the super
+//! watchdog run then, as after any reset, and the program has to feed them or
+//! turn them off within a second.
 
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
@@ -61,10 +68,13 @@ use crate::ana_i2c::AnaI2c;
 use crate::block::{Block, Model, Place, Unmodelled, places};
 use crate::clocks::Clocks;
 use crate::efuse::{Efuse, Efuses, RD_SYS_PART2_DATA7, RD_WR_DIS};
+use crate::external::{self, External};
 use crate::gpio::{self, Gpio};
 use crate::io_mux::IoMux;
 use crate::pads::{self, PINS, Pads, USB_PINS};
+use crate::registers::Registers;
 use crate::rtc_cntl::{self, CHIP_EN, RtcCntl};
+use crate::sensitive::{self, Sensitive};
 use crate::system::{ENABLES, Gate, System};
 use crate::systimer::{self, Systimer};
 use crate::timg::{self, Timg};
@@ -338,6 +348,8 @@ impl Config {
         let mut config = esp_rv::Config::new(self.entry.unwrap_or(core.reset_vector));
         config.instruction_bus = Some(INSTRUCTION_BUS);
         let mut config = mcu::Config::new(config);
+        let (first, last) = external::WINDOWS[1];
+        config.code.push(first..=last);
         config.matrix = Some(modelled(chip, "interrupt_core0")?.1);
         let mut builder = Builder::new(name, config, core.reset_hz);
         for (name, ram) in [("sram0", "sram0"), ("sram1", "sram1"), ("rtc_fast", "rtc_fast")] {
@@ -388,9 +400,12 @@ impl Config {
             .iter()
             .filter_map(|place| Some((Gate::of(&place.name())?, place.first)))
             .collect();
+        let place = |kind| place_of(&places, kind).map_err(refused);
+        let flash = [place("spi0")?, place("spi1")?, place("extmem")?];
         let revision = self.revision_built().map_err(refused)?;
         let efuses = Efuses::new(revision.number, &self.efuses).map_err(refused)?;
         let (_, rtc_cntl) = modelled(chip, "rtc_cntl").map_err(refused)?;
+        let (sram0, _) = memory(chip, "sram0").map_err(refused)?;
         let [dm, dp] = USB_PINS.map(|pin| nets.get(&pads::name(pin)[..]).copied());
         let usb = dp.zip(dm).map(|(dp, dm)| Wires::new(sim, dp, dm));
         let mut add = Add {
@@ -398,20 +413,33 @@ impl Config {
             gpio: gpio_base,
             rtc_cntl,
             efuses,
+            sram0,
             enable,
             usb,
             usb_device: None,
+            flash,
+            external: None,
             gates,
         };
         for place in &places {
             add.peripheral(place).map_err(refused)?;
         }
-        let usb_device = add.usb_device;
-        let shared = Shared { pads, clocks: Clocks::new(ENABLES), boots_from_flash: false };
+        let (usb_device, external) = (add.usb_device, add.external);
+        let mut shared = Shared {
+            pads,
+            clocks: Clocks::new(ENABLES),
+            boots_from_flash: false,
+            cache_has_sram0: false,
+        };
         builder.shared_with(move |chip| {
             if let Some(usb_device) = usb_device {
                 let clock = chip.oscillator_add(usb_device::HZ, true);
                 chip.place(usb_device, clock);
+            }
+            if let Some(external) = external {
+                let clock = chip.oscillator_add(external::HZ, true);
+                chip.place(external, clock);
+                shared.clocks.flash = Some(clock);
             }
             shared
         });
@@ -431,6 +459,12 @@ fn memory(chip: &Chip, name: &str) -> Result<(u32, u32), String> {
     let memory = memory.ok_or_else(|| format!("its description has no memory {name}"))?;
     let size = memory.size.ok_or_else(|| format!("its description gives no size of {name}"))?;
     Ok((memory.start, size))
+}
+
+/// Where the peripheral of `kind` is among `places`.
+fn place_of<'a>(places: &'a [Place<'a>], kind: &str) -> Result<&'a Place<'a>, String> {
+    let place = places.iter().find(|place| place.peripherals[0].kind == kind);
+    place.ok_or_else(|| format!("its description has no {kind}"))
 }
 
 /// The peripheral of `kind`, of which there is one and whose description the
@@ -489,12 +523,18 @@ struct Add<'a> {
     /// The address of the RTC controller.
     rtc_cntl: u32,
     efuses: Efuses,
+    /// The address of SRAM 0.
+    sram0: u32,
     /// CHIP_EN.
     enable: Option<(NetId, InputId)>,
     /// D+ and D-, if the package has them.
     usb: Option<Wires>,
     /// The USB Serial/JTAG, which has a clock of its own.
     usb_device: Option<PeripheralId>,
+    /// SPI0, SPI1 and EXTMEM, and the peripheral that they are, which has a
+    /// clock of its own too.
+    flash: [&'a Place<'a>; 3],
+    external: Option<PeripheralId>,
     /// The peripherals whose clocks and resets the system registers have, and
     /// their addresses.
     gates: Vec<(Gate, u32)>,
@@ -509,11 +549,32 @@ impl Add<'_> {
             || sources.next().ok_or_else(|| format!("its {} has no interrupt", place.name()));
         let kinds = place.peripherals.iter().map(|peripheral| &peripheral.kind[..]);
         match kinds.collect::<Vec<_>>()[..] {
-            // The core has its registers.
-            ["interrupt_core0"] => {}
+            // The core has the registers of the first, and the others are with
+            // SPI0.
+            ["interrupt_core0" | "spi1" | "extmem"] => {}
             ["gpio"] => self.model(place, Gpio::new(source()?), gpio::run),
             ["io_mux"] => self.model(place, IoMux::new(self.gpio), |_| async {}),
-            ["system"] => self.model(place, System::new(self.gates.clone()), |_| async {}),
+            ["system"] => {
+                let system = System::new(self.gates.clone(), self.flash[0].first);
+                self.model(place, system, |_| async {});
+            }
+            ["spi0"] => {
+                let interrupts = self.flash[1].peripherals[0].interrupts.iter();
+                let source = interrupts.map(|interrupt| interrupt.number).next();
+                let source = source.ok_or("its SPI1 has no interrupt")?;
+                const NAME: &str = "SPI0/SPI1/EXTMEM";
+                let external = Async::new(External::new(self.flash, source), external::run);
+                let id = self.builder.peripheral(NAME, place.first, place.last, external);
+                let others = self.flash[1..].iter().map(|place| (place.first, place.last));
+                for (first, last) in others.chain([external::MMU]).chain(external::WINDOWS) {
+                    self.builder.claim(id, first, last);
+                }
+                self.external = Some(id);
+            }
+            ["sensitive"] => {
+                let registers = Registers::new(place.peripherals[0]);
+                self.model(place, Sensitive::new(registers, self.sram0), sensitive::run);
+            }
             ["ana_i2c"] => self.model(place, AnaI2c::new(), |_| async {}),
             ["systimer"] => self.model(place, Systimer::new(source()?), systimer::run),
             ["efuse"] => {
