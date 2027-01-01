@@ -52,9 +52,9 @@ family. The façade re-exports both.
 ## Parts and devices
 
 The `microsim-proto` crate has the protocols that parts and chips on a bus
-share: [I²C][i2c], [SPI][spi], [1-Wire][1wire], USB and CAN, at the
-level of the pins. I²C, SPI and 1-Wire come with a bench that stands in for the
-controller.
+share: [I²C][i2c], [I²S][i2s], [SPI][spi], [1-Wire][1wire], USB and CAN, at the
+level of the pins. I²C, I²S, SPI and 1-Wire come with a bench that stands in for
+the controller.
 
 The `microsim-parts` crate has models of real parts, held to their datasheets,
 and the [gates][gate], [buffers][buffer] and [decoders][decoder] that they are
@@ -167,6 +167,7 @@ not depend on them.
 [7400]: https://en.wikipedia.org/wiki/7400-series_integrated_circuits
 [4000]: https://en.wikipedia.org/wiki/4000-series_integrated_circuits
 [i2c]: https://en.wikipedia.org/wiki/I2C
+[i2s]: https://en.wikipedia.org/wiki/I2S
 [1wire]: https://en.wikipedia.org/wiki/1-Wire
 [pwm]: https://en.wikipedia.org/wiki/Pulse-width_modulation
 [rtc]: https://en.wikipedia.org/wiki/Real-time_clock
