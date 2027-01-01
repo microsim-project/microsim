@@ -137,8 +137,9 @@ const ACNMUX_ADC: u8 = 0b01 << 2;
 const ACPMUX: u8 = 0b11;
 const ACME1: u8 = 1 << 2;
 
-/// The bits of the ATtiny1634's ACSRB that are "reserved for QTouch, always
-/// write as zero": ACLP, ACCE, ACIRS1 and ACIRS0 (doc8303H section 18.2.2).
+/// The bits of the ATtiny1634's and the ATtiny20's ACSRB that are "reserved for
+/// QTouch, always write as zero": ACLP, ACCE, ACIRS1 and ACIRS0 (doc8303H
+/// section 18.2.2, doc8235F section 14.2.2).
 const QTOUCH: u8 = 0b0010_1011;
 
 const ACSR_REGISTER: ModelledRegister =
@@ -738,8 +739,8 @@ impl Selection {
         self.write(0, value & !ACOE)
     }
 
-    /// Write ACSRB of the ATtiny1634, whose ACME is where ACSR1B has ACME1
-    /// (doc8303H section 18.2.2).
+    /// Write ACSRB of the ATtiny1634 or the ATtiny20, whose ACME is where
+    /// ACSR1B has ACME1 (doc8303H section 18.2.2, doc8235F section 14.2.2).
     pub(crate) fn acme_write(&mut self, value: u8) -> Result<(), PeripheralFault> {
         if value & HSEL != 0 {
             return unmodelled("the analog comparator's hysteresis (ACSRB HSEL)");
@@ -753,7 +754,7 @@ impl Selection {
         Ok(())
     }
 
-    /// ACME of the ATtiny1634's ACSRB.
+    /// ACME of that ACSRB.
     pub(crate) fn acme(self) -> bool {
         self.0 & ACME1 != 0
     }

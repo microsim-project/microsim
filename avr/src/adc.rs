@@ -161,6 +161,14 @@
 //! - A clock of the ADC outside 50 to 200 kHz is a finding (table 17-8), and so
 //!   is a conversion with VCC below 2.5 V (section 14.1).
 //!
+//! The ATtiny20 has the ATtiny1634's, by chapter 15 of doc8235F, with these
+//! differences:
+//!
+//! - ADC0 to ADC7, GND, the 1.1 V reference and the temperature sensor (table
+//!   15-4), whose codes are the ATtiny841's (table 15-2).
+//! - VCC or the 1.1 V reference (table 15-3). There is no AREF.
+//! - DIDR0 alone, whose ADC1D and ADC2D are for AIN0 and AIN1 too.
+//!
 //! What their datasheets do not say is as on the ATmega2560: when differential
 //! conversions start, which Microchip's simulator core for the ATtiny84A has as
 //! the ATmega2560 does, and the cycles of the chip's clock around a conversion.
@@ -477,8 +485,15 @@ const INTERNAL_43: u8 = 0b101;
 const BATTERY_43: u8 = 0b110;
 const TEMPERATURE_43: u8 = 0b111;
 
-/// The bits of the ATtiny1634's ADMUX and ADCSRB that are reserved for QTouch:
-/// REFEN and ADC0EN, and VDEN and VDPD (doc8303H sections 19.13.1 and 19.13.4).
+/// The channels of the ATtiny20's MUX3:0 that are not pins. Those above are
+/// reserved (doc8235F table 15-4).
+const GROUND_20: u8 = 0b1000;
+const INTERNAL_20: u8 = 0b1001;
+const TEMPERATURE_20: u8 = 0b1010;
+
+/// The bits of the ATtiny1634's and the ATtiny20's ADMUX and ADCSRB that are
+/// reserved for QTouch: REFEN and ADC0EN, and VDEN and VDPD (doc8303H sections
+/// 19.13.1 and 19.13.4, doc8235F sections 15.13.1 and 15.13.4).
 const QTOUCH_ADMUX: u8 = 0b11 << 4;
 const QTOUCH_ADCSRB: u8 = 0b11 << 6;
 
@@ -632,6 +647,9 @@ pub enum Kind {
     Attiny43,
     /// ADC0 to ADC3 at 8 bits, against VCC (DS40002060A chapter 14).
     Attiny10,
+    /// ADC0 to ADC7 and a temperature sensor, and a reference of 1.1 V besides
+    /// VCC (doc8235F tables 15-3 and 15-4).
+    Attiny20,
 }
 
 impl Kind {
@@ -640,7 +658,7 @@ impl Kind {
         match self {
             Kind::Attiny13 | Kind::Attiny25 | Kind::Attiny43 | Kind::Attiny10 => 4,
             Kind::Atmega640 => 16,
-            Kind::Atmega48 | Kind::Attiny24 | Kind::Attiny48 => 8,
+            Kind::Atmega48 | Kind::Attiny24 | Kind::Attiny48 | Kind::Attiny20 => 8,
             Kind::Atmega16u4 => 14,
             Kind::Attiny261 | Kind::Attiny167 => 11,
             Kind::Attiny441 | Kind::Attiny1634 => 12,
@@ -662,7 +680,8 @@ impl Kind {
             | Kind::Attiny24
             | Kind::Attiny48
             | Kind::Attiny828
-            | Kind::Attiny1634 => &SOURCES[..7],
+            | Kind::Attiny1634
+            | Kind::Attiny20 => &SOURCES[..7],
             Kind::Atmega16u4 => &SOURCES,
             Kind::Attiny13 | Kind::Attiny25 => &SOURCES_25,
             Kind::Attiny261 => &SOURCES_261,
@@ -704,6 +723,7 @@ impl Kind {
             Kind::Attiny1634 => REFS1 | REFS0 | MUX3_0,
             Kind::Attiny43 => REFS0 | MUX2_0,
             Kind::Attiny10 => 0b11,
+            Kind::Attiny20 => REFS0 | MUX3_0,
         }
     }
 
@@ -726,7 +746,9 @@ impl Kind {
             Kind::Attiny24 => 0xFF,
             Kind::Attiny25 => BIN | ACME | IPR_25 | ADTS,
             Kind::Attiny261 => BIN | GSEL_261 | REFS2_261 | MUX5 | ADTS,
-            Kind::Attiny441 | Kind::Attiny828 | Kind::Attiny1634 => ADLAR_441 | ADTS,
+            Kind::Attiny441 | Kind::Attiny828 | Kind::Attiny1634 | Kind::Attiny20 => {
+                ADLAR_441 | ADTS
+            }
             Kind::Attiny167 => BIN | ACME | ACIR_167 | ADTS,
             Kind::Attiny43 => ACME | ADLAR_24 | ADTS,
             Kind::Attiny10 => ADTS,
@@ -762,7 +784,13 @@ impl Kind {
 
     /// Whether a change of REFS makes the next conversion a long one.
     fn has_long_after_refs(self) -> bool {
-        self.has_refs_24() || self == Kind::Attiny167
+        self.has_refs_24() || matches!(self, Kind::Attiny167 | Kind::Attiny20)
+    }
+
+    /// Whether ADMUX, ADCSRB and ACSRB have bits that are reserved for QTouch,
+    /// and ACSRB has ACME.
+    pub fn has_qtouch(self) -> bool {
+        matches!(self, Kind::Attiny1634 | Kind::Attiny20)
     }
 
     /// Whether AREF shares its pin with a port.
@@ -778,7 +806,9 @@ impl Kind {
 
     /// Whether its internal reference has to settle once it is selected.
     fn has_settling(self) -> bool {
-        self.has_refs_24() || self.has_admuxb() || matches!(self, Kind::Attiny48 | Kind::Attiny43)
+        self.has_refs_24()
+            || self.has_admuxb()
+            || matches!(self, Kind::Attiny48 | Kind::Attiny43 | Kind::Attiny20)
     }
 
     fn timing(self) -> Timing {
@@ -1493,10 +1523,10 @@ fn sensor_volts_167(celsius: f64) -> f64 {
     (code + 0.5) * 1.1 / 1024.0
 }
 
-/// The ATtiny441, 841 and 828's typical result for their temperature sensor at
-/// `celsius`: 235 at -40 °C, 300 at 25 °C and 360 at 85 °C (doc8495H table
-/// 16-2, doc8371A table 50). The voltage is in the middle of the code, against
-/// 1.1 V.
+/// The ATtiny441, 841, 828 and 20's typical result for their temperature sensor
+/// at `celsius`: 235 at -40 °C, 300 at 25 °C and 360 at 85 °C (doc8495H table
+/// 16-2, doc8371A table 50, doc8235F table 15-2). The voltage is in the middle
+/// of the code, against 1.1 V.
 fn sensor_volts_441(celsius: f64) -> f64 {
     (275.0 + celsius + 0.5) * 1.1 / 1024.0
 }
@@ -1521,7 +1551,7 @@ impl Regs {
             Kind::Attiny441 | Kind::Attiny828 => {
                 (0..2).any(|index| self.selections[index].is_multiplexed(index, false))
             }
-            Kind::Attiny1634 => self.selections[0].acme(),
+            kind if kind.has_qtouch() => self.selections[0].acme(),
             _ => self.adcsrb & ACME != 0,
         }
     }
@@ -1552,7 +1582,9 @@ impl Regs {
     fn adlar(&self) -> bool {
         match self.kind {
             Kind::Attiny24 | Kind::Attiny43 => self.adcsrb & ADLAR_24 != 0,
-            Kind::Attiny441 | Kind::Attiny828 | Kind::Attiny1634 => self.adcsrb & ADLAR_441 != 0,
+            Kind::Attiny441 | Kind::Attiny828 | Kind::Attiny1634 | Kind::Attiny20 => {
+                self.adcsrb & ADLAR_441 != 0
+            }
             _ => self.admux & ADLAR != 0,
         }
     }
@@ -1589,8 +1621,12 @@ impl Regs {
         }
         match (self.kind, self.admux >> REFS_SHIFT) {
             (kind, 0) if kind.has_refs_24() => Ok(Reference::Avcc),
-            (Kind::Attiny13 | Kind::Attiny43 | Kind::Attiny10, 0) => Ok(Reference::Avcc),
-            (Kind::Attiny13 | Kind::Attiny43, _) | (Kind::Attiny48, 0) => internal(0),
+            (Kind::Attiny13 | Kind::Attiny43 | Kind::Attiny10 | Kind::Attiny20, 0) => {
+                Ok(Reference::Avcc)
+            }
+            (Kind::Attiny13 | Kind::Attiny43 | Kind::Attiny20, _) | (Kind::Attiny48, 0) => {
+                internal(0)
+            }
             (_, 0) => Ok(Reference::Aref),
             (kind, 1) if kind.has_refs_24() => Ok(Reference::Aref),
             (_, 1) => Ok(Reference::Avcc),
@@ -1620,6 +1656,7 @@ impl Regs {
                 Kind::Attiny828 => self.internal_441().is_some() || self.channel() == INTERNAL_828,
                 Kind::Attiny1634 => refs == REFS1 || self.admux & MUX3_0 == INTERNAL_1634,
                 Kind::Attiny43 => refs == REFS0 || self.admux & MUX2_0 == INTERNAL_43,
+                Kind::Attiny20 => refs == REFS0 || self.admux & MUX3_0 == INTERNAL_20,
                 _ => false,
             }
     }
@@ -1886,6 +1923,13 @@ impl Regs {
                 TEMPERATURE_1634 => Ok(Input::Temperature),
                 _ => undefined("an ADC conversion of a reserved channel (MUX3:0)"),
             },
+            Kind::Attiny20 => match self.admux & MUX3_0 {
+                channel @ 0..=7 => Ok(Input::Pin(channel.into())),
+                GROUND_20 => Ok(Input::Ground),
+                INTERNAL_20 => Ok(Input::Internal),
+                TEMPERATURE_20 => Ok(Input::Temperature),
+                _ => undefined("an ADC conversion of a reserved channel (MUX3:0)"),
+            },
             Kind::Attiny167 => input_167(self.channel()),
             Kind::Attiny43 => Ok(match self.admux & MUX2_0 {
                 GROUND_43 => Input::Ground,
@@ -2069,7 +2113,7 @@ impl Regs {
                 };
                 Some(match self.kind {
                     Kind::Atmega48 => sensor_volts(celsius),
-                    Kind::Attiny441 | Kind::Attiny828 => sensor_volts_441(celsius),
+                    Kind::Attiny441 | Kind::Attiny828 | Kind::Attiny20 => sensor_volts_441(celsius),
                     Kind::Attiny1634 => sensor_volts_1634(celsius),
                     Kind::Attiny167 => sensor_volts_167(celsius),
                     _ => sensor_volts_24(celsius),
@@ -2381,7 +2425,7 @@ impl Regs {
             Kind::Attiny24 if self.admux & MUX5_0 > 0b111 => return Negative::Unknown,
             Kind::Attiny13 | Kind::Attiny25 => pin & 0b11,
             Kind::Attiny261 | Kind::Attiny828 => self.channel().into(),
-            Kind::Attiny1634 => (self.admux & MUX3_0).into(),
+            Kind::Attiny1634 | Kind::Attiny20 => (self.admux & MUX3_0).into(),
             Kind::Attiny441 => self.admux.into(),
             _ => usize::from(mux5) << 3 | pin,
         };
@@ -2415,9 +2459,7 @@ impl MemoryMapped for Regs {
             ADMUXB => self.admuxb,
             AMISCR => self.amiscr,
             ACSR => self.comparator.read(self.inputs(0), self.bandgap_since(cx), cx),
-            ACSRB if self.kind.has_admuxb() || self.kind == Kind::Attiny1634 => {
-                self.selections[0].read()
-            }
+            ACSRB if self.kind.has_admuxb() || self.kind.has_qtouch() => self.selections[0].read(),
             ACSRB => self.acsrb.read(),
             ACSR1A => {
                 let (inputs, since) = (self.inputs(1), self.bandgap_since(cx));
@@ -2444,13 +2486,13 @@ impl MemoryMapped for Regs {
         let value = value as u8;
         match self.layout.model(addr as u16) {
             ADCSRA => self.adcsra_write(value, cx),
-            ADCSRB if self.kind == Kind::Attiny1634 && value & QTOUCH_ADCSRB != 0 => {
+            ADCSRB if self.kind.has_qtouch() && value & QTOUCH_ADCSRB != 0 => {
                 unmodelled("the hardware for capacitive touch sensing (ADCSRB VDEN, VDPD)")
             }
             ADCSRB if self.kind == Kind::Attiny43 && value & RESERVED_43 != 0 => {
                 undefined("a one written to a reserved bit of ADCSRB")
             }
-            ADMUX if self.kind == Kind::Attiny1634 && value & QTOUCH_ADMUX != 0 => {
+            ADMUX if self.kind.has_qtouch() && value & QTOUCH_ADMUX != 0 => {
                 unmodelled("the hardware for capacitive touch sensing (ADMUX REFEN, ADC0EN)")
             }
             ADCSRB => self.adcsrb_write(value, cx),
@@ -2492,7 +2534,7 @@ impl MemoryMapped for Regs {
                 written
             }
             ACSRB if self.kind == Kind::Attiny828 => self.selections[0].single_write(value),
-            ACSRB if self.kind == Kind::Attiny1634 => self.selections[0].acme_write(value),
+            ACSRB if self.kind.has_qtouch() => self.selections[0].acme_write(value),
             ACSRB if self.second.is_some() => self.selections[0].write(0, value),
             ACSRB => self.acsrb.write(value),
             ACSR1A => {

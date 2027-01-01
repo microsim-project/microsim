@@ -502,7 +502,8 @@ impl Config {
             | adc::Kind::Attiny24
             | adc::Kind::Attiny48
             | adc::Kind::Attiny828
-            | adc::Kind::Attiny1634 => [reference("VINT")?, None, None],
+            | adc::Kind::Attiny1634
+            | adc::Kind::Attiny20 => [reference("VINT")?, None, None],
             adc::Kind::Attiny441 => [reference("VINT1")?, reference("VINT2")?, reference("VINT3")?],
             adc::Kind::Attiny10 => [None; 3],
         };
@@ -2044,7 +2045,8 @@ fn usb_wires(
 /// The channels that are pins of their own, ADC6 and ADC7 of the ATmega328P,
 /// have no digital input (DS40002061B section 24.9.5). The ATtiny84A has DIDR0
 /// alone, whose ADC1D and ADC2D are for AIN0 and AIN1 too (DS40002269A section
-/// 15.2.3). So have the ATtiny85 and the ATtiny13A, in an order of their own
+/// 15.2.3), and so has the ATtiny20 (doc8235F section 14.2.3). So have the
+/// ATtiny85 and the ATtiny13A, in an order of their own
 /// (doc2586Q section 17.13.5, DS40002307A section 14.12.5). The ATtiny861A has
 /// AREF in DIDR0, and ADC7 to ADC10 in the high bits of DIDR1 (doc8197C
 /// sections 15.13.5 and 15.13.6). The ATtiny841 has ADC8 to ADC11 in an order
@@ -2107,7 +2109,7 @@ fn disabled_by_didr(device: &Device) -> [[Option<Pin>; 8]; 4] {
                     let register = if channel < 8 { 0 } else { 2 };
                     pins[register][channel % 8] = pin.and_then(SignalPin::on_port);
                 }
-                if *kind != adc::Kind::Attiny24 {
+                if !matches!(kind, adc::Kind::Attiny24 | adc::Kind::Attiny20) {
                     for (bit, pin) in pins[1].iter_mut().zip(ain) {
                         *bit = Some(*pin);
                     }

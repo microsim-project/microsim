@@ -600,6 +600,42 @@ type = "voltage"
 typical = "85 mV"
 checked = true
 
+# Table 20-4: the bandgap reference.
+[parameter.VBG]
+type = "voltage"
+minimum = "1 V"
+typical = "1.1 V"
+maximum = "1.2 V"
+conditions = "VCC = 2.7 V, 25 C"
+checked = true
+
+# How long the bandgap reference takes to start. Section 8.3.1 refers to section
+# 20.5 for it, which does not have it. This is the time that the ADC's internal
+# reference, which an amplifier makes from it, takes to be stable: table 15-4,
+# note 1.
+[parameter.tBG]
+type = "time"
+typical = "1 ms"
+checked = true
+
+# Table 20-7, tAPD: the analog comparator's propagation delay from saturation to
+# a slight overdrive. It is 500 ns at 4 V.
+[parameter.tACID]
+type = "time"
+typical = "750 ns"
+conditions = "VCC = 2.7 V"
+checked = true
+
+# Table 15-3: the ADC's internal reference, for which table 20-8 has no limits.
+# Section 15.6.2: it "is generated from the internal bandgap reference (VBG)",
+# whose limits these are.
+[parameter.VINT]
+type = "voltage"
+minimum = "1 V"
+typical = "1.1 V"
+maximum = "1.2 V"
+checked = true
+
 # Table 20-1: the pull-up of an I/O pin.
 [parameter.RPU]
 type = "resistance"

@@ -22,6 +22,8 @@ mod attiny10;
 mod attiny13;
 mod attiny1634;
 mod attiny167;
+#[cfg(feature = "rc")]
+mod attiny20;
 mod attiny24;
 mod attiny25;
 mod attiny261;

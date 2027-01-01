@@ -23,8 +23,9 @@ What changes for users of `microsim-avr`.
   The ATtiny5 and ATtiny10 have their ADC of 8 bits too.
 - Adds the ATtiny20, in `attiny20`, which has the reduced core too, with its two
   ports and pull-ups in PUEx, external interrupts, Timer/Counter0 and 1,
-  watchdog, brown-out detector, SPI, TWI slave, clock switching with CLKMSR,
-  configuration change protection, and the non-volatile memories in data memory.
+  watchdog, brown-out detector, ADC with 8 channels, analog comparator, SPI, TWI
+  slave, clock switching with CLKMSR, configuration change protection, and the
+  non-volatile memories in data memory.
 - Adds the ATtiny13A, in `attiny13a`, with its port, external interrupts, EEPROM,
   Timer/Counter0, watchdog, ADC, analog comparator and self-programming. A write
   of its EEPROM below 1.9 V, which its errata say might fail, is a finding.

@@ -754,7 +754,7 @@ type Plan = fn(&mut Planner, &desc::Peripheral) -> Result<(), Error>;
 
 /// The models, by the kind they model. The ports come first: other models
 /// take pins over.
-const MODELS: [(&str, Plan); 44] = [
+const MODELS: [(&str, Plan); 45] = [
     ("port", port_plan),
     ("jtag", jtag_plan),
     ("xmem", xmem_plan),
@@ -772,6 +772,7 @@ const MODELS: [(&str, Plan); 44] = [
     ("adc_xref", adc_plan),
     ("adc_battery", adc_plan),
     ("adc_8_bits", adc_plan),
+    ("adc_8_channels", adc_plan),
     ("ac", ac_plan),
     ("ac_pins", ac_plan),
     ("tc8", timer8_plan),
@@ -1068,6 +1069,7 @@ fn adc_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), 
         ("adc_two_comparators", ..) => adc::Kind::Attiny441,
         ("adc_28_channels", ..) => adc::Kind::Attiny828,
         ("adc_12_channels", ..) => adc::Kind::Attiny1634,
+        ("adc_8_channels", ..) => adc::Kind::Attiny20,
         ("adc_xref", ..) => adc::Kind::Attiny167,
         ("adc_battery", ..) => adc::Kind::Attiny43,
         ("adc_8_bits", ..) => adc::Kind::Attiny10,
@@ -1099,8 +1101,10 @@ fn adc_plan(planner: &mut Planner, peripheral: &desc::Peripheral) -> Result<(), 
         | adc::Kind::Attiny167 => &comparator::WITHOUT_DIDR1[..],
         adc::Kind::Attiny261 => &comparator::WITH_ACSRB[..],
         adc::Kind::Attiny441 => &comparator::TWO[..],
-        // The ADC has its DIDR1.
-        adc::Kind::Attiny828 | adc::Kind::Attiny1634 => &comparator::WITH_ACSRB[..2],
+        // The ADC has its DIDR1, or the ATtiny20's DIDR0 is for its inputs too.
+        adc::Kind::Attiny828 | adc::Kind::Attiny1634 | adc::Kind::Attiny20 => {
+            &comparator::WITH_ACSRB[..2]
+        }
         _ => &comparator::WITH_ADC[..],
     };
     let parts = [(peripheral, kind.registers()), (ac, compares)];

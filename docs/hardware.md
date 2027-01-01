@@ -18,7 +18,7 @@ known.
 | [ATmega2560][atmega2560] | timer 2's asynchronous operation, the TWI's arbitration and bus errors |
 | [ATmega16U2][atmega16u2] | the comparator's digital input disable, the watchdog's clock dividers above 7, the unique serial number, direct drive and reading of D+ and D- |
 | ATtiny4, ATtiny5, ATtiny9, [ATtiny10][attiny10] | |
-| [ATtiny20][attiny20] | the ADC, the analog comparator, the TWI's collisions, the hardware for touch sensing |
+| [ATtiny20][attiny20] | the TWI's collisions, the comparator's hysteresis, the hardware for touch sensing |
 | [ATtiny13A][attiny13a] | |
 | ATtiny2313A, [ATtiny4313][attiny4313] | |
 | ATtiny24A, ATtiny44A, [ATtiny84A][attiny84a] | |

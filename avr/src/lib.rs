@@ -45,11 +45,12 @@
 //! Timer/Counter0 of 16 bits, the watchdog, the analog comparator and the VCC
 //! level monitor, and the ATtiny5 and ATtiny10 an ADC of 8 bits. The ATtiny20
 //! has that core too, with two ports, external interrupts, an 8-bit and a
-//! 16-bit timer, the watchdog, the brown-out detector, the ATmega328P's SPI and
-//! the ATtiny841's TWI. The ATtiny1614, ATtiny1616 and ATtiny1617, of the
-//! tinyAVR 1-series, have another core and other peripherals than these, in
-//! [`xt`]. All of those are modelled but for the touch controller and UPDI. The
-//! chips' other peripherals fault when the firmware touches them.
+//! 16-bit timer, the watchdog, the brown-out detector, an ADC with 8 channels,
+//! the analog comparator, the ATmega328P's SPI and the ATtiny841's TWI. The
+//! ATtiny1614, ATtiny1616 and ATtiny1617, of the tinyAVR 1-series, have another
+//! core and other peripherals than these, in [`xt`]. All of those are modelled
+//! but for the touch controller and UPDI. The chips' other peripherals fault
+//! when the firmware touches them.
 //!
 //! Each chip has a module, such as [`atmega328p`], with its parts and what
 //! it takes to use one:

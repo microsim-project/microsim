@@ -1,5 +1,6 @@
 //! The ATtiny20 at its pins, from doc8235F. What it has in common with the
-//! ATtiny10 is tested there, such as the cycles of the reduced core.
+//! ATtiny10 is tested there, such as the cycles of the reduced core. The ADC
+//! and the comparator are in `adc/tests/attiny20.rs`.
 
 use microsim_core::param::Param;
 use microsim_core::peripheral::Size;
@@ -13,7 +14,7 @@ use crate::asm::Asm;
 use crate::cpu::Reduced;
 use crate::device::{Model, Pin, SignalPin};
 use crate::testing::{Board, in_peripheral, in_u1, reduced_build_for, run_to_halt, step_to};
-use crate::{exint, timer8, timer16, wdt};
+use crate::{adc, exint, timer8, timer16, wdt};
 
 mod serial;
 
@@ -32,6 +33,7 @@ const PCMSK0: u16 = 0x09;
 const PCMSK1: u16 = 0x0A;
 const GIFR: u16 = 0x0B;
 const GIMSK: u16 = 0x0C;
+const ADMUX: u16 = 0x10;
 const OCR0B: u16 = 0x15;
 const OCR0A: u16 = 0x16;
 const TCNT0: u16 = 0x17;
@@ -274,6 +276,14 @@ fn the_models_have_the_attiny20s_vectors_and_pins() {
 
     let Model::Spi { vector, ss, sck, mosi, miso, .. } = model("SPI") else { panic!() };
     assert_eq!((*vector, [*ss, *sck, *mosi, *miso]), (15, [pa(6), pa(7), pb(1), pb(2)]));
+
+    let Model::Adc { vector, comparator, inputs, ain, kind, aref, .. } = model("ADC") else {
+        panic!()
+    };
+    assert_eq!((*vector, *comparator, *kind), (13, 12, adc::Kind::Attiny20));
+    let expected = (0..8).map(|bit| Some(SignalPin::Port(pa(bit))));
+    assert_eq!(*inputs, Vec::from_iter(expected));
+    assert_eq!((&ain[..], *aref), (&[pa(1), pa(2)][..], None));
 
     assert_eq!(device.reset_pin, Some(SignalPin::Port(pb(3))));
     assert_eq!((device.xtal1, device.xtal2), (SignalPin::Port(pb(0)), None));
@@ -713,7 +723,7 @@ fn the_control_registers_have_the_bits_of_their_sections() {
 /// "associated registers can not be read or written" (section 7.3).
 #[test]
 fn prr_shuts_each_peripheral_down() {
-    let registers = [(4, TWSCRA), (3, SPCR), (2, TCNT1L), (1, TCNT0)];
+    let registers = [(4, TWSCRA), (3, SPCR), (2, TCNT1L), (1, TCNT0), (0, ADMUX)];
     for (bit, _) in registers {
         for (other, addr) in registers {
             let mut mcu = reduced_build_for(board(), |a| {
