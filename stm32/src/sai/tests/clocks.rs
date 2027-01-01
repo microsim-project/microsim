@@ -112,6 +112,18 @@ fn mclk_ends_after_a_whole_period() {
     assert_eq!(b.pad_level("PA3"), Level::Low);
 }
 
+/// Have PLL1 make its output P of 4 MHz × `n` / `p`.
+pub(super) fn pll1_start(b: &mut Bench, n: u32, p: u32) {
+    let ahb3enr = read(&mut b.mcu, rcc::AHB3ENR);
+    write(&mut b.mcu, rcc::AHB3ENR, ahb3enr | 1 << 2).unwrap();
+    range_set(&mut b.mcu, 1);
+    write(&mut b.mcu, rcc::PLL1CFGR, pll::FROM_MSIS | pll::PEN).unwrap();
+    write(&mut b.mcu, rcc::PLL1DIVR, (p - 1) << 9 | (n - 1)).unwrap();
+    let cr = read(&mut b.mcu, rcc::CR);
+    write(&mut b.mcu, rcc::CR, cr | PLL1ON).unwrap();
+    b.pass(100);
+}
+
 /// DS14216 rev 5 table 137: MCLK has 50 MHz at most, and the SCK of a master
 /// that receives 21.5 MHz, for which PLL1 makes the kernel clock here.
 #[test]
@@ -119,14 +131,7 @@ fn clocks_above_the_limits_are_findings() {
     let fast = |n: u32, p: u32| {
         let mut b = bench();
         write(&mut b.mcu, APB2ENR, 0).unwrap();
-        let ahb3enr = read(&mut b.mcu, rcc::AHB3ENR);
-        write(&mut b.mcu, rcc::AHB3ENR, ahb3enr | 1 << 2).unwrap();
-        range_set(&mut b.mcu, 1);
-        write(&mut b.mcu, rcc::PLL1CFGR, pll::FROM_MSIS | pll::PEN).unwrap();
-        write(&mut b.mcu, rcc::PLL1DIVR, (p - 1) << 9 | (n - 1)).unwrap();
-        let cr = read(&mut b.mcu, rcc::CR);
-        write(&mut b.mcu, rcc::CR, cr | PLL1ON).unwrap();
-        b.pass(100);
+        pll1_start(&mut b, n, p);
         write(&mut b.mcu, rcc::CCIPR2, 0b010 << 5).unwrap();
         write(&mut b.mcu, APB2ENR, SAI1EN).unwrap();
         b

@@ -15,7 +15,7 @@ use microsim_core::sim::net::{Drive, NetId, Square};
 use microsim_core::sim::{Time, first};
 use microsim_core::units::Frequency;
 
-use super::{AFSDET, BY, Block, Format, LFSDET, Regs, SYNCHRONOUS, fastest, is_low};
+use super::{AFSDET, BY, Block, Format, LFSDET, Regs, fastest, is_low};
 use crate::{supply, u5};
 
 /// Run both blocks.
@@ -261,16 +261,9 @@ impl Lines {
 
     async fn slave(&mut self) {
         let cx = self.cx;
-        // The nets of SCK and FS, and the cycles of an SCK that does not come
-        // from a pin.
-        let (sck, fs, cycles) = cx.regs(|regs| {
-            let (block, other) = (&regs.blocks[self.index], &regs.blocks[1 - self.index]);
-            let source = if block.cr1 & SYNCHRONOUS != 0 { other } else { block };
-            match source.is_master() {
-                true => (source.pins.sck_out, source.pins.fs_out, Some(source.sck_cycles())),
-                false => (source.pins.sck_in, source.pins.fs_in, None),
-            }
-        });
+        let source = cx.access(|regs, bus| regs.clocks_of(self.index, bus));
+        let source = source.expect("`start` has checked it");
+        let (sck, fs, is_inside) = (source.sck, source.fs, source.is_master);
         let Format { early, active_high, samples_rising, .. } = self.format;
         let is_active = |high: bool| high == active_high;
         let mut sck_was = cx.level(sck).bit();
@@ -286,8 +279,9 @@ impl Lines {
         let (mut fs_read_at, mut shifted_at) = (None, None);
         // When the frame is over if the master stops with it. "the one that is
         // the master must be disabled first" (section 69.4.15), and then no
-        // edge ends the last bit of this block.
-        let mut over = None;
+        // edge ends the last bit of this block. A period of SCK is measured in
+        // the kernel clock, which another SAI may not have.
+        let (mut over, mut read_cycle) = (None, cx.now());
         loop {
             let end = over.filter(|_| self.ends()).map(|over| cx.until(over));
             let waits = [cx.changed(sck), cx.changed(fs), cx.written()];
@@ -297,7 +291,7 @@ impl Lines {
                 return;
             }
             let level = cx.level(sck).bit();
-            if level.is_none() && cycles.is_some() {
+            if level.is_none() && is_inside {
                 // The other block has stopped, and released SCK.
                 continue;
             }
@@ -319,12 +313,14 @@ impl Lines {
                 self.change(|block| block.flags |= flags);
                 self.read(track.bit);
                 let is_last = track.bit == Some(self.format.bits - 1);
-                over = cycles.filter(|_| is_last).map(|cycles| cx.now() + cycles);
+                let now = cx.now();
+                let cycles = (now - std::mem::replace(&mut read_cycle, now)).max(1);
+                over = (is_last && is_inside).then(|| now + cycles);
                 continue;
             }
             over = None;
             self.sd_check(Time::from_ns(3), Time::from_ns(1));
-            if let Some(edge) = fs_read_at.take().filter(|_| cycles.is_none()) {
+            if let Some(edge) = fs_read_at.take().filter(|_| !is_inside) {
                 self.input_check(fs, edge, Time::from_ps(2_500), Time::from_ns(1));
             }
             self.period_check(sck, shifted_at.replace(self.time()));

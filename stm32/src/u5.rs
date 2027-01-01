@@ -439,6 +439,8 @@ pub struct State {
     pub sysclk_in_stop: Option<Time>,
     /// What DCACHE1 holds of the memory behind the OCTOSPI: see [`dcache`].
     pub dcache: dcache::Lines,
+    /// The clocks that the two SAIs of a chip have for each other: see [`sai`].
+    pub sais: [sai::External; 2],
     /// What the DCMI and the PSSI tell each other: see [`dcmi`].
     pub camera: dcmi::Camera,
     /// What OTFDEC1 and OTFDEC2 decrypt of that memory: see [`otfdec`].
@@ -483,6 +485,7 @@ impl State {
             octospim: None,
             delay_blocks: dlyb::Links::default(),
             dcache: dcache::Lines::default(),
+            sais: Default::default(),
             camera: dcmi::Camera::default(),
             otfdecs: Default::default(),
             saes: saes::Sharing::default(),

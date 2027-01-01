@@ -2,11 +2,11 @@
 
 use super::*;
 
-const SLAVE_SENDS: u32 = BITS_16 | CKSTR | SLAVE;
-const SLAVE_RECEIVES: u32 = SLAVE_SENDS | RECEIVE;
+pub(super) const SLAVE_SENDS: u32 = BITS_16 | CKSTR | SLAVE;
+pub(super) const SLAVE_RECEIVES: u32 = SLAVE_SENDS | RECEIVE;
 
 /// The frame of a slave for `format`, which FS may end early in PCM.
-fn frcr(format: &i2s::Format) -> u32 {
+pub(super) fn frcr(format: &i2s::Format) -> u32 {
     let Sync { active_high, length, early, sides } = format.sync;
     let bit = |is: bool, bit: u32| if is { bit } else { 0 };
     bit(early, FSOFF)
@@ -16,7 +16,7 @@ fn frcr(format: &i2s::Format) -> u32 {
         | (format.bits - 1)
 }
 
-const FORMATS: [i2s::Format; 4] = [
+pub(super) const FORMATS: [i2s::Format; 4] = [
     i2s::Format::i2s(16, 16),
     i2s::Format::left(16, 16),
     i2s::Format::tdm(2, 16, 16),
@@ -276,7 +276,10 @@ fn a_synchronous_block_is_a_slave_of_the_other() {
     let mut b = bench();
     b.setup(B, SENDS, I2S, STEREO).setup(A, SLAVE_SENDS | SYNCHRONOUS, I2S, STEREO).enable(A);
     let what = b.refused(B, reg::CR1, SLAVE_SENDS);
-    assert_eq!(what, "changing MODE of an SAI block that the other one is synchronous with");
+    assert_eq!(
+        what,
+        "changing MODE or SYNCEN of an SAI block that the other one is synchronous with"
+    );
     let mut b = bench();
     let what = b.refused(A, reg::CR1, SLAVE_SENDS | 0b10 << 10);
     assert_eq!(what, "an SAI synchronous with another (SAI_xCR1 SYNCEN), which is not there");

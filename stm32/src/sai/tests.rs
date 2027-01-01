@@ -27,20 +27,24 @@ use crate::testing::spurs_refuse;
 mod clocks;
 mod controller;
 mod dac;
+mod external;
 mod flags;
 mod registers;
 mod target;
 
 const SAI1: u32 = 0x4001_5400;
 const GPIOA: u32 = 0x4202_0000;
-const GPIOB: u32 = 0x4202_0400;
 
 /// RCC_APB2ENR with SAI1's enable (RM0456 rev 7 section 11.8.35).
 const APB2ENR: u32 = 0xA4;
 const SAI1EN: u32 = 1 << 21;
+const SAI2EN: u32 = 1 << 22;
 
 const A: usize = 0;
 const B: usize = 1;
+/// The blocks of SAI2.
+const A2: usize = 2;
+const B2: usize = 3;
 
 /// An SCK of 1 MHz from the HSI16.
 const MHZ: u32 = NODIV | 16 << 20;
@@ -79,7 +83,12 @@ struct Bench {
 }
 
 /// The pads of MCLK, SCK, FS and SD of a block.
-const PADS: [[&str; 4]; 2] = [["PA3", "PA8", "PA9", "PA10"], ["PB4", "PB3", "PB6", "PB5"]];
+const PADS: [[&str; 4]; 4] = [
+    ["PA3", "PA8", "PA9", "PA10"],
+    ["PB4", "PB3", "PB6", "PB5"],
+    ["PB14", "PB13", "PB12", "PB15"],
+    ["PC11", "PC10", "PA15", "PC12"],
+];
 
 /// The chip, with SAI1 clocked and both blocks on their pins.
 fn bench() -> Bench {
@@ -99,19 +108,38 @@ fn bench_of(mut mcu: Standalone) -> Bench {
     write(&mut mcu, rcc::AHB2ENR1, ports | 0b11).unwrap();
     write(&mut mcu, APB2ENR, SAI1EN).unwrap();
     let mut b = Bench { mcu, parts: 0 };
-    for (port, pins) in [(GPIOA, [3, 8, 9, 10]), (GPIOB, [4, 3, 6, 5])] {
-        for pin in pins {
-            let (afr, shift) = (port + 0x20 + pin / 8 * 4, pin % 8 * 4);
-            let value = b.peek(afr) & !(0xF << shift) | 13 << shift;
-            b.poke(afr, value);
-            let value = b.peek(port) & !(0b11 << (2 * pin)) | 0b10 << (2 * pin);
-            b.poke(port, value);
-        }
-    }
+    b.pins_start(A).pins_start(B);
+    b
+}
+
+/// The STM32U585 with SAI2 clocked and on its pins too, by DS13086 rev 10
+/// tables 28 and 29 with AF13. Its kernel clock is the HSI16 as well.
+fn both() -> Bench {
+    let mut b = larger();
+    let ccipr2 = read(&mut b.mcu, rcc::CCIPR2);
+    write(&mut b.mcu, rcc::CCIPR2, ccipr2 | 0b100 << 8).unwrap();
+    let ports = read(&mut b.mcu, rcc::AHB2ENR1);
+    write(&mut b.mcu, rcc::AHB2ENR1, ports | 0b111).unwrap();
+    write(&mut b.mcu, APB2ENR, SAI1EN | SAI2EN).unwrap();
+    b.pins_start(A2).pins_start(B2);
     b
 }
 
 impl Bench {
+    /// Put a block on its pins, with AF13.
+    fn pins_start(&mut self, block: usize) -> &mut Self {
+        for pad in PADS[block] {
+            let port = GPIOA + 0x400 * u32::from(pad.as_bytes()[1] - b'A');
+            let pin: u32 = pad[2..].parse().unwrap();
+            let (afr, shift) = (port + 0x20 + pin / 8 * 4, pin % 8 * 4);
+            let value = self.peek(afr) & !(0xF << shift) | 13 << shift;
+            self.poke(afr, value);
+            let value = self.peek(port) & !(0b11 << (2 * pin)) | 0b10 << (2 * pin);
+            self.poke(port, value);
+        }
+        self
+    }
+
     fn poke(&mut self, addr: u32, value: u32) -> &mut Self {
         self.mcu.write(addr, Size::Word, value).unwrap();
         self
@@ -324,11 +352,17 @@ impl Bench {
     }
 
     fn interrupt(&mut self) -> bool {
-        // RM0456 rev 7 table 186.
-        self.mcu.chip.io.interrupts(self.mcu.cycles()).contains(90)
+        self.interrupts()[0]
+    }
+
+    /// The interrupts of SAI1 and SAI2: RM0456 rev 7 table 186.
+    fn interrupts(&mut self) -> [bool; 2] {
+        let pending = self.mcu.chip.io.interrupts(self.mcu.cycles());
+        [90, 91].map(|irq| pending.contains(irq))
     }
 }
 
 fn address(block: usize, offset: u32) -> u32 {
-    SAI1 + offset + block as u32 * reg::BLOCK
+    let (sai, block) = (block as u32 / 2, block as u32 % 2);
+    SAI1 + 0x400 * sai + offset + block * reg::BLOCK
 }

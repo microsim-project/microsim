@@ -1,14 +1,17 @@
-//! SAI1, the serial audio interface of the STM32U5: RM0456 rev 7 chapter 69.
+//! The SAIs, the serial audio interfaces of the STM32U5: RM0456 rev 7 chapter
+//! 69.
 //!
 //! It has two blocks, A and B, each of which sends or receives the samples of
 //! audio frames over SD, with a FIFO of eight samples. A frame goes by the bit
 //! clock SCK and the frame synchronisation FS. A master makes both, and a slave
-//! follows them, from its pins or with SYNCEN from the other block. The
+//! follows them, from its pins, with SYNCEN from the other block, or on a chip
+//! with two SAIs from the block that SYNCOUT of the other one selects. The
 //! registers give a frame its bits, its slots, and where in them the samples
 //! are, which makes I2S, the justified formats, TDM and PCM: `frame` has
 //! that, and `bus` the lines.
 //!
-//! A master divides the kernel clock that SAI1SEL in RCC_CCIPR2 selects. MCLK
+//! A master divides the kernel clock that SAI1SEL or SAI2SEL in RCC_CCIPR2
+//! selects. MCLK
 //! has it over MCKDIV. SCK has the same with NODIV, and is otherwise made from
 //! MCLK, of which a frame then has 256 or 512 cycles.
 //!
@@ -41,10 +44,10 @@
 // TODO: measure these on hardware.
 //!
 //! Not modelled, and a fault: the SPDIF output and AC'97 (PRTCFG), companding
-//! (COMP), the PDM interface (SAI_PDMCR), the synchronisation with another SAI,
-//! which the chips do not have, an SCK as fast as the kernel clock, a clock
-//! on the pin AUDIOCLK, and Stop mode or a stopped clock while a block is
-//! enabled.
+//! (COMP), the PDM interface (SAI_PDMCR), a SYNCIN other than that of table
+//! 707, taking the clocks of a block that is synchronous itself, or of none, an
+//! SCK as fast as the kernel clock, a clock on the pin AUDIOCLK, and Stop mode
+//! or a stopped clock while a block is enabled.
 
 use std::collections::VecDeque;
 
@@ -84,6 +87,10 @@ pub mod reg {
     pub const PDMDLY: u32 = 0x48;
 }
 
+// SAI_GCR, section 69.6.1.
+pub const SYNCIN: u32 = 0b11;
+pub const SYNCOUT: u32 = 0b11 << 4;
+
 // SAI_xCR1, section 69.6.2.
 /// MODE's low bit: the block receives.
 pub const RECEIVE: u32 = 1 << 0;
@@ -98,6 +105,8 @@ pub const CKSTR: u32 = 1 << 9;
 const SYNCEN: u32 = 0b11 << 10;
 /// SYNCEN at 01: the block goes by the clocks of the other one.
 pub const SYNCHRONOUS: u32 = 0b01 << 10;
+/// SYNCEN at 10: it goes by those of the other SAI.
+pub const EXTERNAL: u32 = 0b10 << 10;
 pub const MONO: u32 = 1 << 12;
 pub const OUTDRIV: u32 = 1 << 13;
 pub const SAIEN: u32 = 1 << 16;
@@ -262,6 +271,27 @@ impl Pins {
     }
 }
 
+/// What an SAI tells the other one of the chip, for the synchronisation between
+/// them (section 69.4.4).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct External {
+    /// The block that SYNCOUT selects, if any.
+    source: Option<Source>,
+    /// It has a block enabled that goes by the clocks of the other SAI.
+    follows: bool,
+}
+
+/// Where a block that is not synchronous has its clocks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Source {
+    sck: NetId,
+    fs: NetId,
+    /// Whether it makes them, so that they do not come from pins.
+    is_master: bool,
+    /// It is synchronous itself, and has none.
+    is_synchronous: bool,
+}
+
 /// A block.
 #[derive(Clone)]
 struct Block {
@@ -308,6 +338,15 @@ impl Block {
 
     fn receives(&self) -> bool {
         self.cr1 & RECEIVE != 0
+    }
+
+    fn source(&self) -> Source {
+        let is_master = self.is_master();
+        let (sck, fs) = match is_master {
+            true => (self.pins.sck_out, self.pins.fs_out),
+            false => (self.pins.sck_in, self.pins.fs_in),
+        };
+        Source { sck, fs, is_master, is_synchronous: self.cr1 & SYNCEN != 0 }
     }
 
     /// Whether MCLK runs: table 708. The value of NODIV is ignored in a slave
@@ -366,6 +405,9 @@ pub struct Regs {
     told: Hold,
     irq: u32,
     requests: Requests,
+    /// Which of the two SAIs of the chip it is, if there are two.
+    place: Option<usize>,
+    gcr: u32,
     blocks: [Block; 2],
 }
 
@@ -373,6 +415,7 @@ pub struct Regs {
 pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     let name = &description.name;
     let &[irq] = description.interrupts.as_slice() else { panic!("an SAI has an interrupt") };
+    let has_two = chip.peripheral("SAI2").is_some();
     let regs = Regs {
         base: description.base,
         names: Names::new(description),
@@ -381,6 +424,8 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         told: Hold::Idle,
         irq,
         requests: Requests::named(name, ["A", "B"], cx),
+        place: has_two.then(|| usize::from(name == "SAI2")),
+        gcr: 0,
         blocks: ['A', 'B'].map(|block| Block::new(Pins::add(name, block, cx))),
     };
     let last = description.base + description.size - 1;
@@ -428,6 +473,83 @@ impl Regs {
         cx.drive(block.pins.sd, level(sends, false));
     }
 
+    // ---- the synchronisation with the other SAI ----
+
+    /// What the other SAI of the chip tells this one.
+    fn other<'a>(&self, cx: &'a BusCx) -> Option<&'a External> {
+        self.place.map(|place| &cx.shared::<Shared>().u5.sais[1 - place])
+    }
+
+    /// The block whose clocks the other SAI may take.
+    fn source(&self) -> Option<Source> {
+        match field(self.gcr, SYNCOUT) {
+            0 => None,
+            number => Some(self.blocks[number as usize - 1].source()),
+        }
+    }
+
+    /// Tell the other SAI what there is for it.
+    fn publish(&self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        let Some(place) = self.place else { return Ok(()) };
+        let is_followed = self.other(cx).is_some_and(|other| other.follows);
+        let is_follower = |block: &Block| block.is_enabled() && block.cr1 & SYNCEN == EXTERNAL;
+        let mine = &mut cx.shared_mut::<Shared>().u5.sais[place];
+        let old = mine.source;
+        *mine = External { source: self.source(), follows: self.blocks.iter().any(is_follower) };
+        if is_followed && mine.source != old {
+            return undefined(
+                "changing SYNCOUT, MODE or SYNCEN of an SAI that the other one is synchronous with",
+            );
+        }
+        Ok(())
+    }
+
+    /// Where a block that is a slave has its clocks.
+    fn clocks_of(&self, index: usize, cx: &BusCx) -> Option<Source> {
+        let (block, other) = (&self.blocks[index], &self.blocks[1 - index]);
+        let block = if block.cr1 & SYNCEN == SYNCHRONOUS { other } else { block };
+        match block.cr1 & SYNCEN {
+            EXTERNAL => self.other(cx)?.source,
+            _ => Some(block.source()),
+        }
+    }
+
+    fn gcr_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        if self.place.is_none() {
+            return match value {
+                0 => Ok(()),
+                _ => refused("the synchronisation of an SAI with another (SAI_GCR)"),
+            };
+        }
+        if value & !(SYNCIN | SYNCOUT) != 0 {
+            return refused(RESERVED);
+        }
+        if field(value, SYNCOUT) == 3 {
+            return undefined("a reserved synchronisation output of an SAI (SAI_GCR SYNCOUT)");
+        }
+        if value != self.gcr && self.blocks.iter().any(Block::is_enabled) {
+            return undefined("a change of SAI_GCR while a block of the SAI is enabled");
+        }
+        self.gcr = value;
+        self.publish(cx)
+    }
+
+    /// Whether there are clocks of the other SAI for a block that is enabled
+    /// with SYNCEN at 10.
+    fn external_check(&self, cx: &BusCx) -> Result<(), PeripheralFault> {
+        // Table 707: SAI1 has SYNCIN at 1 for SAI2, and SAI2 at 0 for SAI1.
+        if self.place.is_some_and(|place| field(self.gcr, SYNCIN) as usize != 1 - place) {
+            return undefined("a reserved synchronisation input of an SAI (SAI_GCR SYNCIN)");
+        }
+        match self.other(cx).and_then(|other| other.source) {
+            None => undefined("an SAI synchronous with another whose SYNCOUT selects no block"),
+            Some(source) if source.is_synchronous => {
+                undefined("an SAI synchronous with a block of another that is synchronous itself")
+            }
+            Some(_) => Ok(()),
+        }
+    }
+
     // ---- SAI_xCR1 ----
 
     fn cr1_write(
@@ -446,7 +568,10 @@ impl Regs {
             2 => return refused("the AC'97 protocol of an SAI (SAI_xCR1 PRTCFG)"),
             _ => return undefined("a reserved protocol of an SAI (SAI_xCR1 PRTCFG)"),
         }
-        if value & SYNCEN > SYNCHRONOUS {
+        if value & SYNCEN == SYNCEN && self.place.is_some() {
+            return undefined("a reserved synchronisation of an SAI block (SAI_xCR1 SYNCEN)");
+        }
+        if value & SYNCEN > SYNCHRONOUS && self.place.is_none() {
             return undefined(
                 "an SAI synchronous with another (SAI_xCR1 SYNCEN), which is not there",
             );
@@ -469,15 +594,19 @@ impl Regs {
             return Ok(());
         }
         let other = &self.blocks[1 - index];
-        if (old ^ value) & SLAVE != 0 && other.is_enabled() && other.cr1 & SYNCEN == SYNCHRONOUS {
+        if (old ^ value) & (SLAVE | SYNCEN) != 0
+            && other.is_enabled()
+            && other.cr1 & SYNCEN == SYNCHRONOUS
+        {
             return undefined(
-                "changing MODE of an SAI block that the other one is synchronous with",
+                "changing MODE or SYNCEN of an SAI block that the other one is synchronous with",
             );
         }
         self.blocks[index].cr1 = value;
         if value & SAIEN != 0 {
             self.start(index, cx)?;
         }
+        self.publish(cx)?;
         self.outputs_rest(index, cx);
         if self.blocks[index].has_mclk() {
             let hz = cx.clock.hz() / self.blocks[index].mclk_cycles();
@@ -522,9 +651,16 @@ impl Regs {
             self.frequency_check(block.pins.sck_out, hz, fastest(block.cr1, is_low, is_u585), cx);
         } else {
             format.check()?;
-            let other = &self.blocks[1 - index];
-            if block.cr1 & other.cr1 & SYNCEN != 0 {
-                return undefined("two blocks of an SAI that are synchronous with each other");
+            let others = self.blocks[1 - index].cr1 & SYNCEN;
+            match block.cr1 & SYNCEN {
+                SYNCHRONOUS if others == SYNCHRONOUS => {
+                    return undefined("two blocks of an SAI that are synchronous with each other");
+                }
+                EXTERNAL => self.external_check(cx)?,
+                // "The other audio block is then configured as synchronous with
+                // the second SAI audio block through SYNCEN[1:0] bits."
+                SYNCHRONOUS if others == EXTERNAL => self.external_check(cx)?,
+                _ => {}
             }
         }
         // DS14216 rev 5 table 137 and DS13086 rev 10 table 151: tv(FS), th(FS),
@@ -562,6 +698,8 @@ impl Regs {
         let block = &mut self.blocks[index];
         block.ends = false;
         block.cr1 &= !SAIEN;
+        // Its source stays what it is.
+        let _: Result<(), PeripheralFault> = self.publish(cx);
         self.outputs_rest(index, cx);
         self.note(cx);
     }
@@ -706,7 +844,8 @@ impl MemoryMapped for Regs {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         let offset = self.offset(addr, size, cx)?;
         let value = match (offset, block_of(offset)) {
-            (reg::GCR | reg::PDMCR | reg::PDMDLY, _) => 0,
+            (reg::GCR, _) => self.gcr,
+            (reg::PDMCR | reg::PDMDLY, _) => 0,
             (_, Some((index, offset))) => self.block_read(index, offset)?,
             _ => return Err(self.names.no_model(offset)),
         };
@@ -724,10 +863,8 @@ impl MemoryMapped for Regs {
         self.gate.kernel_check(cx)?;
         let offset = self.offset(addr, size, cx)?;
         match (offset, block_of(offset)) {
-            (reg::GCR | reg::PDMCR | reg::PDMDLY, _) if value == 0 => {}
-            (reg::GCR, _) => {
-                return refused("the synchronisation of an SAI with another (SAI_GCR)");
-            }
+            (reg::GCR, _) => self.gcr_write(value, cx)?,
+            (reg::PDMCR | reg::PDMDLY, _) if value == 0 => {}
             (reg::PDMCR | reg::PDMDLY, _) => {
                 return refused("the PDM interface of an SAI (SAI_PDMCR and SAI_PDMDLY)");
             }
@@ -756,7 +893,7 @@ impl Registers for Regs {
     fn reset_alone(&mut self, initial: &Self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         cx.shared_mut::<Shared>().gates.hold_set(self.gate, Hold::Idle);
         self.clone_from(initial);
-        Ok(())
+        self.publish(cx)
     }
 }
 
