@@ -21,6 +21,12 @@
 //!   it that way.
 //! - RXFIFO_TOUT only comes while there is something in the RX FIFO. The manual
 //!   does not say so. ESP-IDF's driver leaves a byte there to have it come.
+//! - TX_IDLE_NUM keeps the line idle after the last byte of the TX FIFO.
+//!   ESP-IDF has that, as the "idle interval after tx FIFO is empty" of
+//!   `uart_set_tx_idle_num`. Section 26.4.4 has "the minimum interval between
+//!   data frames". The boot ROM leaves its reset value of 256 bits. Between all
+//!   frames, that would have a boot log take most of a second, and the second
+//!   stage's first line comes within some 30 ms on a chip.
 //! - TX_BRK_NUM is in bits, as in ESP-IDF's `uart_write_bytes_with_break` and
 //!   by "the number of 0 to be sent" (register 26.15). Section 26.4.4 has NULL
 //!   characters.
@@ -372,11 +378,17 @@ impl Uart {
             .collect()
     }
 
+    /// Whether the other side takes data. CTS is low for "allowed to send data"
+    /// (section 26.4.9.1).
+    fn may_send(&self) -> bool {
+        self.core.conf0 & TX_FLOW_EN == 0 || !self.levels()[1]
+    }
+
     /// What the transmitter is to send next.
     fn next(&mut self) -> Next {
-        // CTS is low for "allowed to send data" (section 26.4.9.1).
-        let may_send = self.core.conf0 & TX_FLOW_EN == 0 || !self.levels()[1];
-        if may_send && let Some(byte) = self.tx.pop_front() {
+        if self.may_send()
+            && let Some(byte) = self.tx.pop_front()
+        {
             self.is_sending = true;
             return Next::Byte(byte);
         }
@@ -419,7 +431,10 @@ impl Uart {
             else {
                 return;
             };
-            let space = u64::from(self.idle_conf >> 10 & 0x3FF);
+            let space = match self.tx.is_empty() || !self.may_send() {
+                true => u64::from(self.idle_conf >> 10 & 0x3FF),
+                false => 0,
+            };
             match self.transmitter.step(format, space) {
                 Some(Ended::Frame) if self.tx.is_empty() => {
                     self.int_raw |= TX_DONE;

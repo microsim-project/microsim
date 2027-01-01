@@ -377,22 +377,29 @@ fn tx_done_comes_after_the_last_stop_bit() {
     assert_eq!((mcu.get(UART0 + INT_RAW) & TX_DONE, mcu.get(UART0 + FSM_STATUS)), (TX_DONE, 0));
 }
 
-/// Section 26.4.4: "The minimum interval between data frames can be configured
-/// using UART_TX_IDLE_NUM. If the transmitter stays idle for UART_TX_IDLE_NUM
-/// or more time, a UART_TX_BRK_IDLE_DONE_INT interrupt is generated".
+/// Section 26.4.4: "If the transmitter stays idle for UART_TX_IDLE_NUM or more
+/// time, a UART_TX_BRK_IDLE_DONE_INT interrupt is generated". ESP-IDF's
+/// `uart_set_tx_idle_num` has it as the "idle interval after tx FIFO is empty",
+/// where the manual has "the minimum interval between data frames".
 #[test]
-fn tx_idle_num_keeps_two_frames_apart() {
+fn tx_idle_num_keeps_the_line_idle_once_the_fifo_is_empty() {
     let mut mcu = uart0();
     mcu.set(UART0 + IDLE_CONF, 7 << 10 | 0x100);
     let from = mcu.now();
     mcu.set(UART0 + FIFO, 0xFF);
     mcu.set(UART0 + FIFO, 0xFF);
-    wait(&mut mcu, Time::from_us(339));
+    wait(&mut mcu, Time::from_us(210));
     assert_eq!(mcu.get(UART0 + INT_RAW) & (TX_DONE | TX_BRK_IDLE_DONE), TX_DONE);
-    wait(&mut mcu, Time::from_us(2));
+    mcu.set(UART0 + FIFO, 0xFF);
+    wait(&mut mcu, Time::from_us(229));
+    assert_eq!(mcu.get(UART0 + INT_RAW) & TX_BRK_IDLE_DONE, 0);
+    wait(&mut mcu, Time::from_us(5));
     assert_eq!(mcu.get(UART0 + INT_RAW) & TX_BRK_IDLE_DONE, TX_BRK_IDLE_DONE);
-    let falls = falls(&mcu, "GPIO21", from);
-    assert_eq!(levels(&mcu, "GPIO21", falls[0])[2], (1700, Level::Low));
+    let start = falls(&mcu, "GPIO21", from)[0];
+    let levels = levels(&mcu, "GPIO21", start);
+    // Each start bit: that of the second byte right after the first, and that
+    // of the third after seven bits.
+    assert_eq!((levels[2], levels[4]), ((1000, Level::Low), (2700, Level::Low)));
 }
 
 /// Section 26.4.4: with UART_TXD_BRK the transmitter holds its line low once
