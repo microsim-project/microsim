@@ -24,6 +24,10 @@ What changes for users of `microsim-parts`.
   advanced sector protection have no model.
 - New: the W956D8MBYA and W956A8MBYA, 64 Mbit HyperRAMs. The differential clock
   and the partial array refresh have no model.
+- New: the MP34DT05-A, a digital microphone with a PDM output, and the PCM5102A,
+  PCM5101A and PCM5100A, stereo DACs with an I²S input, in the new group and
+  feature `audio`. The de-emphasis of the DACs has no model, and their
+  interpolation filter only its delay.
 - New: an SD card, SDSC, SDHC or SDXC, in SD and in SPI mode, with the default
   and the high speed, write protection and the lock with its password. CMD56, the
   security commands and UHS have no model.

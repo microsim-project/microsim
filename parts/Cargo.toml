@@ -14,6 +14,7 @@ autotests = false
 
 [features]
 default = [
+  "audio",
   "clock",
   "discrete",
   "io",
@@ -23,6 +24,8 @@ default = [
   "rtc",
   "sensor",
 ]
+# Microphones and audio converters.
+audio = []
 # Clock sources, such as oscillators.
 clock = []
 # Discrete semiconductors, such as transistors.

@@ -14,6 +14,7 @@
 //!
 //! | Group        | Parts                                                                   |
 //! |--------------|-------------------------------------------------------------------------|
+//! | [`audio`]    | [`audio::mp34dt05a`]: PDM microphone. [`audio::pcm5102a`]: I²S DAC       |
 //! | [`clock`]    | [`clock::oscillator`]: a clock from outside                             |
 //! | [`discrete`] | [`discrete::ssm3j372r`]: P-channel MOSFET                               |
 //! | [`logic`]    | 74-series and 4000-series logic chips, such as [`logic::hc595`]         |
@@ -40,7 +41,7 @@
 //! [`DESCRIBED`] have one, which are all but the passive and the discrete ones.
 //!
 //! Parts on a bus share its protocol, which is in `microsim-proto`:
-//! [`i2c`](microsim_proto::i2c) for I²C,
+//! [`i2c`](microsim_proto::i2c) for I²C, [`i2s`](microsim_proto::i2s) for I²S,
 //! [`onewire`](microsim_proto::onewire) for 1-Wire and
 //! [`spi`](microsim_proto::spi) for SPI.
 //!
@@ -52,6 +53,8 @@
 //! registers that may not be known. [`testing`] has benches that test a part
 //! at its pins.
 
+#[cfg(feature = "audio")]
+pub mod audio;
 pub mod bits;
 pub mod blueprint;
 pub mod buffer;
@@ -79,6 +82,10 @@ pub mod testing;
 
 /// The description of every part that has one, in the enabled groups.
 pub static DESCRIBED: &[&description::Description] = &[
+    #[cfg(feature = "audio")]
+    &audio::mp34dt05a::MP34DT05A,
+    #[cfg(feature = "audio")]
+    &audio::pcm5102a::PCM5102A,
     #[cfg(feature = "io")]
     &io::fm6047::FM6047,
     #[cfg(feature = "io")]

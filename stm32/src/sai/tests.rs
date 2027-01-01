@@ -24,6 +24,7 @@ use crate::stm32u545::Standalone;
 
 mod clocks;
 mod controller;
+mod dac;
 mod flags;
 mod registers;
 mod target;

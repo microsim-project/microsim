@@ -2,6 +2,7 @@
 
 #![cfg_attr(
     not(all(
+        feature = "audio",
         feature = "clock",
         feature = "io",
         feature = "logic",

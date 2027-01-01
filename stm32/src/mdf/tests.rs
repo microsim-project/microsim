@@ -24,6 +24,7 @@ mod acquisition;
 mod clocks;
 mod inputs;
 mod interleaved;
+mod microphones;
 mod motor;
 mod registers;
 mod samples;
