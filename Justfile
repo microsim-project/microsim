@@ -45,6 +45,10 @@ book *args:
 book-serve *args:
   mdbook serve {{args}}
 
+# Build the site of GitHub Pages into target/site, which has the book in a folder for its version
+site:
+  scripts/site.sh
+
 # Build with the oldest supported Rust
 msrv:
   cargo +{{msrv}} check --workspace --all-targets --all-features --locked

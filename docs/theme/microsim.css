@@ -124,6 +124,24 @@ html:not(.js) {
     border-inline-start: 4px solid var(--quote-border);
 }
 
+/* The list of versions, in the menu bar. */
+.versions {
+    margin-inline: 10px;
+    padding: 2px 4px;
+    font: inherit;
+    font-size: 0.875em;
+    color: var(--fg);
+    background: var(--bg);
+    border: 1px solid var(--theme-popup-border);
+    border-radius: 3px;
+}
+
+.version-notice {
+    padding: 0.5em 1em;
+    background: var(--quote-bg);
+    border-inline-start: 4px solid var(--quote-border);
+}
+
 /* The themes that have no colours of ours. */
 #mdbook-theme-list li:has(#mdbook-theme-rust, #mdbook-theme-navy, #mdbook-theme-ayu) {
     display: none;
