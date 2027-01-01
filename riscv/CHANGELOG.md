@@ -38,6 +38,9 @@ What changes for users of `microsim-riscv`.
 - Hazard3: mepc of an exception at an instruction where the core predicted a
   branch is what the chip has, and a division that a jump squashes counts as
   retired.
+- Breaking: `hazard3::Config` has the new field `power_up`, with which a core
+  can release its power while it sleeps, as MSLEEP.POWERDOWN has it. It stopped
+  the run.
 - `qingke::Mcu`, a microcontroller with a QingKe V2A core, and
   `qingke::Describe` and `qingke::Builder`, which describe one. With
   `qingke::Config::deep_sleep` it leaves deep sleep to the chip's peripherals.

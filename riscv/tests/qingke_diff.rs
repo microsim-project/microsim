@@ -143,7 +143,8 @@ fn outcomes(op: u32, rng: &mut Rng) -> (Outcome, Outcome) {
     let ours = Outcome { legal: legal_, pc: cpu.pc, x: x_after, writes: bench.writes };
 
     let mut bench = Bench { op, writes: Vec::new() };
-    let config = hazard3::Config { reset_vector: PC, mtvec_reset: 0, hart_id: 0, irqs: 0 };
+    let config =
+        hazard3::Config { reset_vector: PC, mtvec_reset: 0, hart_id: 0, irqs: 0, power_up: None };
     let mut cpu = hazard3::Cpu::new(config);
     x.iter().enumerate().for_each(|(n, value)| cpu.set_x(n, *value));
     let legal_ = legal(&cpu.step(&mut bench).unwrap());

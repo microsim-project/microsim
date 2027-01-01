@@ -23,7 +23,8 @@ macro_rules! asm {
 
 /// A chip whose RAM, and nothing else, has exclusive support.
 fn described() -> Builder {
-    let core = super::Config { reset_vector: 0, mtvec_reset: 0, hart_id: 0, irqs: 52 };
+    let core =
+        super::Config { reset_vector: 0, mtvec_reset: 0, hart_id: 0, irqs: 52, power_up: None };
     let mut config = Config::new(core);
     config.exclusive = Some(RAM..=RAM + 0xFFF);
     let mut builder = Builder::new("TEST", config, 1_000_000);
@@ -55,7 +56,8 @@ fn the_second_core_is_the_next_hart() {
 #[test]
 fn the_second_core_need_not_be_like_the_first() {
     let mut builder = described();
-    let core = super::Config { reset_vector: 0, mtvec_reset: 0x40, hart_id: 7, irqs: 52 };
+    let core =
+        super::Config { reset_vector: 0, mtvec_reset: 0x40, hart_id: 7, irqs: 52, power_up: None };
     builder.second_config(Config::new(core));
     let mut chip = Standalone::new(builder).unwrap();
     let program = asm!("csrr a0, mhartid\ncsrr a1, mtvec\nj .");

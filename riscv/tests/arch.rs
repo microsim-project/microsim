@@ -216,7 +216,13 @@ pub type Ending = (Result<(), String>, String);
 /// Run the program `elf` on the core in the test bench.
 fn run(elf: &[u8]) -> Ending {
     let mut bench = Bench::new(elf);
-    let config = Config { reset_vector: RAM_BASE, mtvec_reset: RAM_BASE, hart_id: 0, irqs: 52 };
+    let config = Config {
+        reset_vector: RAM_BASE,
+        mtvec_reset: RAM_BASE,
+        hart_id: 0,
+        irqs: 52,
+        power_up: None,
+    };
     let mut cpu = Cpu::new(config);
     let result = 'run: {
         for _ in 0..MAX_STEPS {

@@ -233,7 +233,8 @@ async fn ring(cx: Cx<Alarm>) {
 /// Memory only: 4 kB at 0, where the core starts, and 4 kB of RAM with
 /// exclusive support.
 fn plain() -> Builder {
-    let core = super::Config { reset_vector: 0, mtvec_reset: 0, hart_id: 0, irqs: 52 };
+    let core =
+        super::Config { reset_vector: 0, mtvec_reset: 0, hart_id: 0, irqs: 52, power_up: None };
     let mut config = Config::new(core);
     config.exclusive = Some(RAM..=RAM + 0xFFF);
     config.code = vec![EXTERNAL..=EXTERNAL + 0xFFF, NO_MODEL..=NO_MODEL + 3];
@@ -736,7 +737,13 @@ fn refused(builder: Builder) -> String {
 
 #[test]
 fn a_chip_without_memory_at_the_reset_vector_is_refused() {
-    let core = super::Config { reset_vector: 0x7DFC, mtvec_reset: 0, hart_id: 0, irqs: 52 };
+    let core = super::Config {
+        reset_vector: 0x7DFC,
+        mtvec_reset: 0,
+        hart_id: 0,
+        irqs: 52,
+        power_up: None,
+    };
     let builder = Builder::new("TEST", Config::new(core), 1_000_000);
     assert_eq!(refused(builder), "the core starts at 0x00007dfc, where there is no memory");
 }

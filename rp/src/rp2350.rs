@@ -452,6 +452,11 @@ impl Config {
             mtvec_reset: core.mtvec,
             hart_id: 0,
             irqs: core.interrupts,
+            // Section 6.5.2: "A system-level clock request handshake holds the
+            // processors off the bus until the clocks are re-enabled." It does
+            // not say for how long, and here no clock is ever gated.
+            // TODO: measure it on hardware.
+            power_up: Some(0),
         });
         // Section 2.1.6: the monitor "observes all transfers on SRAM".
         config.exclusive = Some(memory(self.device, "sram")?);

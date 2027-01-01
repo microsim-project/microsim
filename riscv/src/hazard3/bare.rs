@@ -169,7 +169,13 @@ impl Machine {
     /// mtvec resets to 0x7ffc, a BASE of 0x1fff. RP2350 datasheet
     /// f6dffdf503a8, tables 387, 394 and 442.
     pub fn new() -> Self {
-        let config = Config { reset_vector: FLASH_BASE, mtvec_reset: 0x7FFC, hart_id: 0, irqs: 52 };
+        let config = Config {
+            reset_vector: FLASH_BASE,
+            mtvec_reset: 0x7FFC,
+            hart_id: 0,
+            irqs: 52,
+            power_up: None,
+        };
         Machine { cpu: Cpu::new(config), mem: Memory::new(), allow_illegal: false }
     }
 

@@ -39,7 +39,8 @@ const HALT: u32 = 0x0000_006F;
 
 /// A core that starts at 0, with mtvec at 0x7ffc as after reset on the
 /// RP2350.
-const CONFIG: Config = Config { reset_vector: 0, mtvec_reset: 0x7FFC, hart_id: 0, irqs: 52 };
+const CONFIG: Config =
+    Config { reset_vector: 0, mtvec_reset: 0x7FFC, hart_id: 0, irqs: 52, power_up: None };
 
 /// `j .` as gas compresses it, `c.j .`.
 const HALT_COMPRESSED: u16 = 0xA001;
@@ -4416,6 +4417,38 @@ fn h3_block_sleeps_until_an_unblock_signal() {
     // h3.block's two cycles, the sleep, and the cycle the wake takes.
     assert_eq!(machine.cpu.x(A0), 2 + 100 + 1);
     assert_eq!(machine.cpu.pc, 12);
+}
+
+/// With msleep.POWERDOWN, and SLEEPONBLOCK for h3.block, the core wakes later,
+/// by a cycle and those that the chip takes to give it its power.
+///
+/// RP2350 datasheet f6dffdf503a8, table 433. The cycles are those of Hazard3's
+/// hdl/hazard3_power_ctrl.v at commit 86fc4e3.
+#[test]
+fn a_core_that_released_its_power_wakes_once_it_has_it_back() {
+    for (msleep, late) in [(0, 0), (2, 0), (6, 1 + 5)] {
+        let elf = riscv_asm!(
+            march = "rv32i_zicsr",
+            "
+            csrw mcountinhibit, zero
+            csrw 0xbf0, a0
+            slt x0, x0, x0
+            csrr a0, mcycle
+            j .
+            "
+        );
+        let mut machine = machine(elf);
+        machine.cpu = Cpu::new(Config { power_up: Some(5), ..CONFIG });
+        machine.cpu.set_x(A0, msleep);
+        assert_eq!(machine.run(MAX_STEPS as u64), Ok(Stop::Asleep));
+        assert_eq!(machine.step(), Ok(0));
+        let now = machine.cycles();
+        machine.cpu.skip_until(now + 100);
+        machine.cpu.unblock();
+        assert_eq!(machine.run(MAX_STEPS as u64), Ok(Stop::Halted));
+        // As in the test above, with the write of msleep.
+        assert_eq!(machine.cpu.x(A0), 3 + 100 + 1 + late, "{msleep}");
+    }
 }
 
 /// h3.block wakes, or falls through, for an interrupt that would end a

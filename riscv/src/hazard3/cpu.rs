@@ -57,6 +57,10 @@ pub struct Config {
     pub hart_id: u32,
     /// The number of external interrupts, which Xh3irq takes: 64 at most.
     pub irqs: u32,
+    /// How many cycles the chip takes to give back the power that the core
+    /// released to sleep with msleep.POWERDOWN, from the cycle after the core
+    /// wakes. Without it that sleep stops the run.
+    pub power_up: Option<Cycles>,
 }
 
 /// An exception that an instruction raises, other than the
@@ -368,6 +372,8 @@ pub struct Cpu {
     pending: Option<Pending>,
     /// WFI or h3.block put the core to sleep.
     asleep: bool,
+    /// How many cycles later than from a plain stall it will wake.
+    powering_up: Cycles,
     /// The core sleeps on h3.block, which an unblock signal also wakes.
     blocked: bool,
     /// An unblock signal came since the last h3.block that slept or fell
@@ -410,6 +416,7 @@ impl Cpu {
             squashing: false,
             pending: None,
             asleep: false,
+            powering_up: 0,
             blocked: false,
             unblocked: false,
             unblocking: false,
@@ -591,6 +598,8 @@ impl Cpu {
                 self.unblocked = false;
             }
             self.asleep = false;
+            let power_up = std::mem::take(&mut self.powering_up);
+            self.skip_until(self.now + u64::from(power_up));
             self.frontend.as_mut().expect("the frontend has started").idle(bus, u64::MAX);
         }
         self.start_fetching(bus);
@@ -1038,37 +1047,54 @@ impl Cpu {
     /// through at once if one is.
     ///
     /// It takes a cycle, and what comes next a stall cycle more, after the
-    /// sleep if it sleeps. msleep's deeper sleep states, which gate the clock
-    /// or power down, are not modelled, and stop the run. RP2350 datasheet
-    /// f6dffdf503a8, sections 3.8.1.23 and 3.8.6.3, and table 384.
+    /// sleep if it sleeps. RP2350 datasheet f6dffdf503a8, sections 3.8.1.23 and
+    /// 3.8.6.3, and table 384. See [`Cpu::power_up`] for msleep.
     fn wfi(&mut self) -> Result<(), Trap> {
-        if self.csrs.msleep & (MSLEEP_DEEPSLEEP | MSLEEP_POWERDOWN) != 0 {
-            return Err(self.unsupported("WFI with msleep.DEEPSLEEP or msleep.POWERDOWN"));
-        }
+        let power_up = self.power_up("WFI with msleep.DEEPSLEEP or msleep.POWERDOWN")?;
         self.asleep = self.csrs.ready() == 0;
+        self.powering_up = if self.asleep { power_up } else { 0 };
         self.released = true;
         Ok(())
+    }
+
+    /// How many cycles later the core wakes than from a plain stall, for the
+    /// sleep state that msleep selects.
+    ///
+    /// With msleep.POWERDOWN the core asks the chip for power as it wakes, and
+    /// goes on the cycle after it has that: [`Config::power_up`]. Hazard3's
+    /// hdl/hazard3_power_ctrl.v at commit 86fc4e3. What wakes it in the first
+    /// three cycles, in which it gives up the power, does so later still, which
+    /// the model leaves out. msleep.DEEPSLEEP, which gates the core's clock,
+    /// has no model, and stops the run with `what`. So does POWERDOWN on a chip
+    /// that does not say how long it takes.
+    fn power_up(&self, what: &'static str) -> Result<Cycles, Trap> {
+        match (self.csrs.msleep & (MSLEEP_DEEPSLEEP | MSLEEP_POWERDOWN), self.config.power_up) {
+            (0, _) => Ok(0),
+            (MSLEEP_POWERDOWN, Some(cycles)) => Ok(1 + cycles),
+            _ => Err(self.unsupported(what)),
+        }
     }
 
     /// h3.block: sleep as WFI does, until an interrupt would end a WFI or
     /// an unblock signal comes, or fall through at once if one has.
     ///
     /// Either way it takes the unblock signal. With msleep.SLEEPONBLOCK
-    /// clear it is a plain stall, whatever the deeper sleep states say.
-    /// Those are not modelled, and stop the run. RP2350 datasheet
-    /// f6dffdf503a8, sections 3.4 and 3.8.6.3.1, and table 433.
+    /// clear it is a plain stall, whatever the deeper sleep states say. See
+    /// [`Cpu::power_up`] for those. RP2350 datasheet f6dffdf503a8, sections 3.4
+    /// and 3.8.6.3.1, and table 433.
     fn block(&mut self) -> Result<(), Trap> {
-        let deep = self.csrs.msleep & (MSLEEP_DEEPSLEEP | MSLEEP_POWERDOWN) != 0;
-        if deep && self.csrs.msleep & MSLEEP_SLEEPONBLOCK != 0 {
-            return Err(self.unsupported(
+        let power_up = match self.csrs.msleep & MSLEEP_SLEEPONBLOCK {
+            0 => 0,
+            _ => self.power_up(
                 "h3.block with msleep.SLEEPONBLOCK and msleep.DEEPSLEEP or msleep.POWERDOWN",
-            ));
-        }
+            )?,
+        };
         if self.unblocked || self.csrs.ready() != 0 {
             self.unblocked = false;
         } else {
             self.asleep = true;
             self.blocked = true;
+            self.powering_up = power_up;
         }
         self.released = true;
         Ok(())
