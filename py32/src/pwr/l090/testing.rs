@@ -44,7 +44,7 @@ const FIRMWARE: &[u8] = thumb_asm!(
         ldr r1, =0xFFFFF7FF   @ MODER: PB5 an output
         str r1, [r0]
         ldr r1, =0xE000E100   @ NVIC_ISER
-        movs r2, #0x20        @ EXTI0_1
+        movs r2, #0x24        @ RTC_TAMP and EXTI0_1
         str r2, [r1]
         ldr r1, =0xE000ED10   @ SCR
         movs r2, #4           @ SLEEPDEEP

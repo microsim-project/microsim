@@ -93,14 +93,16 @@ use microsim_core::PeripheralFault;
 use microsim_core::chip::DomainId;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, MemoryRequest, Reset, Size};
-use microsim_core::sim::net::{Drive, DriverId, Electrical};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
 use microsim_core::sim::{Time, first};
 use microsim_stm32::gate::{self, Gate};
 use microsim_stm32::pulls::Pulls;
 use microsim_stm32::rcc::lanes;
 use microsim_stm32::reset::{NrstMode, WOKEN};
 use microsim_stm32::wake_up::WakeUpPins;
-use microsim_stm32::{Context, ModelledRegister, Names, PeripheralDescription, Shared};
+use microsim_stm32::{
+    Context, ModelledRegister, Names, PeripheralDescription, RTC_WAKES, Shared, TAMP_WAKES,
+};
 
 use super::low_power_run::{Flag, VR_MODE_LPR};
 use super::pvd::Pvd;
@@ -233,6 +235,8 @@ struct Pwr {
     /// The last reset was one that low-power run mode does not support.
     reset_in_low_power_run: bool,
     wake_up_pins: WakeUpPins,
+    /// The nets of [`RTC_WAKES`] and [`TAMP_WAKES`].
+    lines: [NetId; 2],
     pulls: Pulls,
     standby: Standby,
     /// The driver of [`WOKEN`], and whether it drives it high.
@@ -273,6 +277,7 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         in_low_power_run: false,
         reset_in_low_power_run: false,
         wake_up_pins: WakeUpPins::of(chip, 0, cx),
+        lines: [RTC_WAKES, TAMP_WAKES].map(|line| cx.signal(line)),
         pulls,
         standby: Standby::No,
         standby_wait: 0,
@@ -308,7 +313,8 @@ async fn behaviour(cx: Cx<Pwr>) {
             let flag = pwr.flags_follow(bus);
             pwr.pins_read(bus);
             pwr.standby_follow(bus);
-            let nets = pwr.wake_up_pins.nets().chain(pwr.pvd.input()).collect::<Vec<_>>();
+            let nets = pwr.wake_up_pins.nets().chain(pwr.lines).chain(pwr.pvd.input());
+            let nets = nets.collect::<Vec<_>>();
             (pwr.start(bus).into_iter().chain(due).chain(flag).min(), nets)
         });
         let wake = wake.map(|cycle| cx.until(cycle));
@@ -604,7 +610,8 @@ impl Pwr {
     }
 
     /// While the chip is in Standby mode, take the supply from the SRAM, and
-    /// wake the chip once a wake-up pin has set its flag.
+    /// wake the chip once a wake-up pin has set its flag, or the RTC or TAMP
+    /// requests its interrupt.
     fn standby_follow(&mut self, cx: &mut BusCx) {
         if self.standby == Standby::Entering {
             self.standby = Standby::Asleep;
@@ -615,7 +622,8 @@ impl Pwr {
                 _ => MemoryRequest::PowerOff(sram1),
             });
         }
-        if self.standby == Standby::Asleep && self.flags & WUF != 0 {
+        let requested = self.lines.iter().any(|&line| cx.nets.level(line) == Level::High);
+        if self.standby == Standby::Asleep && (self.flags & WUF != 0 || requested) {
             self.standby = Standby::No;
             self.pulls.apply(false, cx);
             let wait = Time::from_us(STANDBY_WAIT_US[self.standby_wait]);
@@ -767,6 +775,6 @@ mod standby_tests;
 #[cfg(test)]
 mod stop_tests;
 #[cfg(test)]
-mod testing;
+pub mod testing;
 #[cfg(test)]
 mod tests;

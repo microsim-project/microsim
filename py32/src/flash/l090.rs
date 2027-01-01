@@ -542,6 +542,8 @@ impl Regs {
             Operation::Options { options, erase: all } => {
                 if all {
                     erase(self.flash, cx);
+                    // Section 28.3.4.1: the backup registers are erased too.
+                    cx.shared_mut::<Shared>().backup_erases += 1;
                 }
                 self.programmed = options;
                 // Section 4.3.10.2: the registers go on showing the options

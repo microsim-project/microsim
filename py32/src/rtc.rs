@@ -117,6 +117,8 @@ use microsim_stm32::{
 
 use crate::{Description, exti};
 
+pub mod l090;
+
 pub mod reg {
     pub const CRH: u32 = 0x00;
     pub const CRL: u32 = 0x04;

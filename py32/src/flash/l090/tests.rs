@@ -382,14 +382,22 @@ fn new_options_count_once_they_are_loaded() {
 }
 
 /// RM section 4.7.2: RDP at anything but 0xAA is level 1, which leaves the
-/// flash to the program in it. Back to level 0 erases both banks.
+/// flash to the program in it. Back to level 0 erases both banks, and by
+/// section 28.3.4.1 the backup registers.
 #[test]
 fn taking_back_the_read_protection_erases_both_banks() {
     let mut rig = unlocked();
+    // RCC_APBENR1's PWREN, PWR_CR1's DBP and TAMP_BKP7R.
+    let backup = 0x4000_B11C;
+    for (register, value) in [(0x4002_103C, 1 << 28), (0x4000_7000, 1 << 8), (backup, 1)] {
+        let value = rig.word(register) | value;
+        rig.mcu.write(register, Size::Word, value).unwrap();
+    }
     rig.program(TARGET, 1);
     rig.relaunch(reg::OPTR, USER_RESET & !RDP | 0xCC);
     assert_eq!(rig.get(reg::OPTR), USER_RESET & !RDP | 0xCC);
     rig.program(OTHER, 1);
+    assert_eq!(rig.word(backup), 1);
     rig.options_unlock();
     rig.set(reg::OPTR, USER_RESET);
     rig.set(reg::CR, OPTSTRT);
@@ -397,6 +405,7 @@ fn taking_back_the_read_protection_erases_both_banks() {
     assert_eq!(rig.get(reg::SR), BUSY[0] | BUSY[1]);
     let _ = rig.wait_us(OPTIONS_TIME + 7_000);
     assert_eq!([TARGET, FLASH, OTHER].map(|at| rig.word(at)), [u32::MAX; 3]);
+    assert_eq!(rig.word(backup), 0);
 }
 
 /// RM section 4.7.1: FLASH_PCROPR0 and FLASH_PCROPR1 have the first and the

@@ -28,8 +28,8 @@ use microsim_stm32::{Constructor, Direction, Error, Family, Model, ModelledRegis
 use crate::timer::{f032, f040};
 use crate::{
     adc, can, comp, cordic, crc, ctc, dac, dbg, div, dma, exti, f002a, f002b, f002b_c, flash, gpio,
-    i2c, iwdg, lcd, led, lptim, lpuart, opa, pwr, rcc, rtc, spi, syscfg, timer, uart, usart, usb,
-    vrefbuf, wwdg,
+    i2c, iwdg, lcd, led, lptim, lpuart, opa, pwr, rcc, rtc, spi, syscfg, tamp, timer, uart, usart,
+    usb, vrefbuf, wwdg,
 };
 
 /// The PY32F030's family.
@@ -231,6 +231,8 @@ pub const L090_FAMILY: Family = Family {
     modelled_options: &["IWDG_STOP", "SWD_MODE", "BOR_EN", "BOR_LEV", "BOOT_LOCK", "NBOOT1", "RDP"],
     strengths: syscfg::l090::STRENGTHS,
     factory: &rcc::l090::FACTORY,
+    // PA6 to PA8 are in the backup domain: sections 5.4.7 and 27.3.3.
+    rtc_domain_output: Some("backup"),
     // Section 4.2.1 has it in the 256 bytes from 0x1FFF_1C00, and gives no
     // layout. The model takes the PY32F030's.
     // TODO: check on hardware.
@@ -587,7 +589,9 @@ fn l090_model(kind: &str) -> Option<Parts> {
         "gpio_l090" => (gpio::l090_add, microsim_stm32::gpio::REGISTERS, &[]),
         "pwr_l090" => (pwr::l090::add, pwr::l090::REGISTERS, &[]),
         "rcc_l090" => (rcc::l090::add, rcc::l090::REGISTERS, rcc::SIGNALS),
+        "rtc_l090" => (rtc::l090::add, rtc::l090::REGISTERS, &[]),
         "syscfg_l090" => (syscfg::l090::add, syscfg::l090::REGISTERS, &[]),
+        "tamp_l090" => (tamp::add, tamp::REGISTERS, &[]),
         _ => return None,
     })
 }
