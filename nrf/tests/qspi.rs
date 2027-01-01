@@ -86,6 +86,9 @@ const IO: [&str; 4] = ["P0.20", "P0.24", "P0.22", "P0.23"];
 const P0_PIN_CNF: u32 = 0x5000_0700;
 const PULL_DOWN: u32 = 1 << 2;
 
+/// The reserved bit of STATUS that reads as 1.
+const STATUS_RESERVED: u32 = 1 << 1;
+
 /// Where the tests have their buffer.
 const RAM: u32 = 0x2000_0400;
 
@@ -328,10 +331,10 @@ fn a_read_waits_for_the_erase_before_it() {
     skip(&mut mcu, 10_000);
     assert_eq!(mcu.get(READY), 0);
     // SREG has WIP and WEL, and READY is 0.
-    assert_eq!(mcu.get(STATUS), 3 << 24);
+    assert_eq!(mcu.get(STATUS), 3 << 24 | STATUS_RESERVED);
     ready(&mut mcu);
     assert_eq!(word(&mcu, RAM), u32::MAX);
-    assert_eq!(mcu.get(STATUS), 1 << 3);
+    assert_eq!(mcu.get(STATUS), 1 << 3 | STATUS_RESERVED);
 }
 
 /// Figures 93 to 97 and 102 to 106.
@@ -605,17 +608,18 @@ fn activate_waits_for_the_memory() {
 }
 
 /// Section 6.19.10.28: with STATUS.READY of 1 "it is allowed to trigger new
-/// tasks". It is 0 after reset.
+/// tasks". It is 0 after reset. Bit 1 is reserved, and read as 1 on an
+/// nRF52840-QIAA-D.
 #[test]
 fn status_says_whether_the_qspi_is_ready() {
     let mut mcu = alone(&[]);
-    assert_eq!(mcu.get(STATUS), 1 << 3);
+    assert_eq!(mcu.get(STATUS), 1 << 3 | STATUS_RESERVED);
     mcu.set(ERASESTART, 1);
-    assert_eq!(mcu.get(STATUS), 0);
+    assert_eq!(mcu.get(STATUS), STATUS_RESERVED);
     ready(&mut mcu);
-    assert_eq!(mcu.get(STATUS), 1 << 3);
+    assert_eq!(mcu.get(STATUS), 1 << 3 | STATUS_RESERVED);
     done(&mut mcu, DEACTIVATE);
-    assert_eq!(mcu.get(STATUS), 0);
+    assert_eq!(mcu.get(STATUS), STATUS_RESERVED);
 }
 
 /// `nrfx_qspi.c` waits for READY with the pins disconnected, and the QSPI
@@ -649,6 +653,51 @@ fn an_enabled_qspi_has_its_pins() {
     assert_eq!([CSN, "P0.26"].map(|pad| level(&mcu, pad)), [Level::Floating, Level::High]);
     mcu.set(ENABLE, 0);
     assert_eq!([SCK, "P0.26"].map(|pad| level(&mcu, pad)), [Level::Floating; 2]);
+}
+
+/// The document does not say what the data lines do between instructions. An
+/// nRF52840-QIAA-D drove IO0 and IO2 low and IO3 high, against the pulls of the
+/// pins, and left IO1 alone.
+#[test]
+fn the_data_lines_but_io1_are_driven_between_instructions() {
+    let (mut mcu, _) = with_flash(&[]);
+    let idle = [Level::Low, Level::Floating, Level::Low, Level::High];
+    assert_eq!(IO.map(|pad| level(&mcu, pad)), idle);
+    // Whatever the instruction had on them.
+    custom(&mut mcu, &[0x9F, 0xFF, 0xFF, 0xFF], LIO2 | LIO3);
+    ready(&mut mcu);
+    skip(&mut mcu, 2);
+    assert_eq!(IO.map(|pad| level(&mcu, pad)), idle);
+}
+
+/// Section 6.19.1 gives no time. An nRF52840-QIAA-D had READY 7.7 µs after the
+/// first of the writes that set the QSPI up, which leaves 4 to 6 µs for it.
+#[test]
+fn activate_takes_about_5_us() {
+    let (mut mcu, _) = with_flash(&[]);
+    done(&mut mcu, DEACTIVATE);
+    let start = mcu.now();
+    done(&mut mcu, ACTIVATE);
+    let time = mcu.now() - start;
+    assert!(time > Time::from_us(4) && time < Time::from_us(6), "{time:?}");
+}
+
+/// Section 6.19.10.32 has CINSTRDAT0 as "Custom instruction data register 0",
+/// without what a read gives. On an nRF52840-QIAA-D the bytes beyond a response
+/// were those of the one before it, and not what firmware had written.
+#[test]
+fn a_short_response_leaves_the_rest_of_the_one_before() {
+    let (mut mcu, _) = with_flash(&[]);
+    custom(&mut mcu, &[0x9F, 0, 0, 0], LIO3);
+    ready(&mut mcu);
+    custom(&mut mcu, &[0x05, 0], LIO3);
+    ready(&mut mcu);
+    assert_eq!(mcu.get(CINSTRDAT0), 0x15_6000);
+    // Reading it before the next one is sent was not measured.
+    mcu.sim.allow(FindingKind::Undocumented);
+    mcu.set(CINSTRDAT0, 1);
+    mcu.get(CINSTRDAT0);
+    assert_eq!(mcu.sim.findings().len(), 1);
 }
 
 /// Section 4.2.4: the QSPI has ID 41.
@@ -788,11 +837,11 @@ fn dpmen_enters_and_leaves_deep_power_down() {
     for (dpmen, opcode, units, before, after) in [(DPMEN, 0xB9, 3, 0, DPM), (0, 0xAB, 2, DPM, 0)] {
         let start = mcu.cycles();
         mcu.set(IFCONFIG1, FAST | dpmen);
-        assert_eq!(mcu.get(STATUS), before);
+        assert_eq!(mcu.get(STATUS), STATUS_RESERVED | before);
         assert_eq!(frames(&mut mcu), [one(&[opcode])]);
         let passed = mcu.cycles() - start;
         assert!((units * 1024..units * 1024 + 40).contains(&passed), "{passed}");
-        assert_eq!(mcu.get(STATUS), ready | after);
+        assert_eq!(mcu.get(STATUS), STATUS_RESERVED | ready | after);
     }
 }
 
@@ -1095,7 +1144,7 @@ fn a_register_above_0x600_after_an_access_to_the_xip_region_is_a_fault() {
     let conf = mcu.get(IFCONFIG1);
     mcu.set(IFCONFIG1, conf);
     done(&mut mcu, ACTIVATE);
-    assert_eq!(mcu.get(STATUS), 1 << 3);
+    assert_eq!(mcu.get(STATUS), 1 << 3 | STATUS_RESERVED);
 }
 
 /// 4413_679 v1.4 section 3.39, erratum 216: the data is incorrect if code in

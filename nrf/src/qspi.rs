@@ -24,6 +24,15 @@
 // TODO: check on hardware when the QSPI reads the status register, and that
 // READY does not wait for the last page.
 //!
+//! Between instructions an nRF52840-QIAA-D drove IO0 and IO2 low and IO3 high,
+//! and left IO1 alone. So does this from ENABLE on, and after an instruction
+//! from two cycles after CSN has risen: see [`TURNAROUND`].
+//!
+//! CINSTRDAT has two sides, by that chip: what firmware writes is sent, and
+//! what it reads is the response. The bytes beyond a response are those of an
+//! earlier one. A read after a write that nothing has sent is a finding, as it
+//! was not measured.
+//!
 //! # Timing
 //!
 //! CSN falls half a period of SCK before the first bit and rises half a period
@@ -67,8 +76,13 @@
 //! nrfx's workaround for erratum 215 waits for it then: "Disconnect pins to not
 //! wait for response from external memory." A line without a pin reads as 0.
 //!
-//! STATUS.READY is 0 until the QSPI is activated, as after reset.
-// TODO: check that on hardware.
+//! STATUS.READY is 0 until the QSPI is activated, as after reset. Bit 1, which
+//! the document has as reserved, read as 1 on an nRF52840-QIAA-D.
+//!
+//! On that chip READY came 7.7 µs after firmware began to set the QSPI up,
+//! where the read of the status register takes 1 µs. That leaves 4 to 6 µs for
+//! the activation, and it takes 5 here: see [`ACTIVATION`].
+// TODO: measure the time from ACTIVATE to READY by the PPI.
 //!
 //! # Errata
 //!
@@ -170,7 +184,16 @@ const SCKDELAY_UNIT: u64 = 4;
 /// The cycles of the unit of DPMDUR, "256 * 62.5 ns".
 const DPMDUR_UNIT: u64 = 1024;
 
+/// The cycles from the rise of CSN until the QSPI drives the data lines again.
+/// A memory takes a few nanoseconds to release them.
+// TODO: measure when the QSPI does so.
+const TURNAROUND: u64 = 2;
+
+/// The cycles of an activation before the memory's status register is read.
+const ACTIVATION: u64 = 256;
+
 /// STATUS.
+const STATUS_RESERVED: u32 = 1 << 1;
 const STATUS_DPM: u32 = 1 << 2;
 const STATUS_READY: u32 = 1 << 3;
 const SREG: u32 = 24;
@@ -217,6 +240,10 @@ const LINES: usize = 4;
 /// The levels of IO2 and IO3 where an instruction does not use them, by the
 /// figures.
 const UNUSED: [bool; 2] = [false, true];
+
+/// The levels of the data lines between instructions, where the QSPI drives
+/// them.
+const IDLE: [Option<bool>; LINES] = [Some(false), None, Some(UNUSED[0]), Some(UNUSED[1])];
 
 /// A block transfer.
 #[derive(Clone, Copy, Default)]
@@ -270,7 +297,11 @@ pub(crate) struct Qspi {
     dpmdur: u32,
     addrconf: u32,
     cinstrconf: u32,
+    /// What CINSTRDAT sends.
     cinstrdat: [u8; 8],
+    /// What came back, and whether CINSTRDAT was written since.
+    response: [u8; 8],
+    is_unsent: bool,
     rxdelay: u32,
     /// What the QSPI read last from the memory's status register.
     sreg: u8,
@@ -282,6 +313,8 @@ pub(crate) struct Qspi {
     unclear: Option<Finding<()>>,
     /// The cycle at which CSN rose last.
     released: u64,
+    /// The cycle at which the QSPI drives the data lines again after that.
+    idle_due: Option<u64>,
     /// The memory is in deep power-down.
     is_down: bool,
     /// The address of the byte that comes next in the instruction of the last
@@ -311,12 +344,15 @@ impl Qspi {
             addrconf: ADDRCONF_RESET,
             cinstrconf: CINSTRCONF_RESET,
             cinstrdat: [0; 8],
+            response: [0; 8],
+            is_unsent: false,
             rxdelay: 2,
             sreg: 0,
             operation: None,
             long: None,
             unclear: None,
             released: 0,
+            idle_due: None,
             is_down: false,
             stream: None,
             is_halting: false,
@@ -334,7 +370,6 @@ impl Qspi {
     }
 
     /// How the QSPI has the pin of `signal` between instructions.
-    // TODO: check on hardware whether it drives IO0 to IO3 then.
     fn uses(&self, signal: usize) -> Use {
         match signal {
             SCK => Use::Output(self.is_mode_3()),
@@ -345,7 +380,14 @@ impl Qspi {
 
     /// Take the pin of `signal` from the GPIO, if there is one.
     fn signal_take(&self, signal: usize, bus: &mut BusCx) -> Result<(), Refused> {
-        self.pin(signal).map_or(Ok(()), |pin| pin_take(bus, pin, self.uses(signal)))
+        let Some(pin) = self.pin(signal) else { return Ok(()) };
+        pin_take(bus, pin, self.uses(signal))?;
+        if self.idle_due.is_none()
+            && let Some(high) = signal.checked_sub(IO).and_then(|line| IDLE[line])
+        {
+            pin_output(bus, pin, high);
+        }
+        Ok(())
     }
 
     /// Give the pin of `signal` back.
@@ -416,9 +458,9 @@ impl Qspi {
     }
 
     /// End the instruction that a read in the XIP region left open.
-    fn stream_end(&mut self, bus: &mut BusCx) {
+    fn stream_end(&mut self, io: &mut Io) {
         if self.stream.take().is_some() {
-            self.lines_release(bus);
+            self.lines_release(io);
         }
     }
 
@@ -450,24 +492,26 @@ impl Qspi {
 
     fn deactivate(&mut self, io: &mut Io) {
         if self.long.take().is_some() {
-            self.lines_release(io.bus);
+            self.lines_release(io);
         }
         self.is_active = false;
         io.event(READY);
     }
 
     /// End an instruction: CSN rises.
-    fn lines_release(&mut self, bus: &mut BusCx) {
+    fn lines_release(&mut self, io: &mut Io) {
         if let Some(sck) = self.pin(SCK) {
-            pin_output(bus, sck, self.is_mode_3());
+            pin_output(io.bus, sck, self.is_mode_3());
         }
         if let Some(csn) = self.pin(CSN) {
-            pin_output(bus, csn, true);
+            pin_output(io.bus, csn, true);
         }
         for pin in (IO..SIGNALS).filter_map(|signal| self.pin(signal)) {
-            pin_float(bus, pin);
+            pin_float(io.bus, pin);
         }
-        self.released = bus.cycle;
+        self.released = io.bus.cycle;
+        self.idle_due = Some(io.bus.cycle + TURNAROUND);
+        io.wake();
     }
 
     fn erase(&self) -> Result<Operation, Refused> {
@@ -608,7 +652,7 @@ impl Model for Qspi {
         if self.long.is_some() && task != DEACTIVATE {
             return Err(Refused::Undefined("a task of the QSPI in a long frame"));
         }
-        self.stream_end(io.bus);
+        self.stream_end(io);
         let operation = match task {
             ACTIVATE => Operation::Activate,
             READSTART => {
@@ -631,6 +675,21 @@ impl Model for Qspi {
         };
         self.operation = Some(operation);
         io.wake();
+        Ok(())
+    }
+
+    fn next(&self, _: &Io) -> Option<u64> {
+        self.idle_due
+    }
+
+    /// Drive the data lines again after an instruction.
+    fn step(&mut self, io: &mut Io) -> Result<(), Refused> {
+        self.idle_due = None;
+        for (line, level) in IDLE.into_iter().enumerate() {
+            if let (Some(pin), Some(high)) = (self.pin(IO + line), level) {
+                pin_output(io.bus, pin, high);
+            }
+        }
         Ok(())
     }
 
@@ -670,7 +729,8 @@ impl Model for Qspi {
             IFCONFIG1 => self.ifconfig[1],
             STATUS => {
                 let is_ready = self.is_active && self.operation.is_none();
-                u32::from(self.sreg) << SREG
+                STATUS_RESERVED
+                    | u32::from(self.sreg) << SREG
                     | if is_ready { STATUS_READY } else { 0 }
                     | if self.is_down { STATUS_DPM } else { 0 }
             }
@@ -684,7 +744,10 @@ impl Model for Qspi {
                 if let Some(finding) = self.unclear.take() {
                     io.bus.report(finding);
                 }
-                let bytes = self.cinstrdat.as_chunks().0;
+                if self.is_unsent {
+                    io.undocumented("the QSPI's CINSTRDAT, read after a write that was not sent,");
+                }
+                let bytes = self.response.as_chunks().0;
                 u32::from_le_bytes(bytes[(offset - CINSTRDAT0) as usize / 4])
             }
             IFTIMING => self.rxdelay << RXDELAY,
@@ -700,7 +763,7 @@ impl Model for Qspi {
         if self.operation.is_some() {
             return Err(Refused::Undefined("a write of a register of a QSPI that is busy"));
         }
-        self.stream_end(io.bus);
+        self.stream_end(io);
         if let Some(signal) = signal_of(offset) {
             return self.psel_write(signal, value, io.bus);
         }
@@ -722,8 +785,11 @@ impl Model for Qspi {
             }
             ADDRCONF => self.addrconf = value,
             CINSTRCONF => self.custom(value, io)?,
-            CINSTRDAT0 => self.cinstrdat[..4].copy_from_slice(&value.to_le_bytes()),
-            CINSTRDAT1 => self.cinstrdat[4..].copy_from_slice(&value.to_le_bytes()),
+            CINSTRDAT0 | CINSTRDAT1 => {
+                let bytes = self.cinstrdat.as_chunks_mut().0;
+                bytes[(offset - CINSTRDAT0) as usize / 4] = value.to_le_bytes();
+                self.is_unsent = true;
+            }
             IFTIMING if value & !(7 << RXDELAY) != 0 => {
                 return Err(Refused::Undefined("a write of 1 to a reserved bit of IFTIMING"));
             }
@@ -858,10 +924,11 @@ impl Port {
     /// Begin an instruction, once CSN has been high for long enough.
     async fn select(&mut self, cx: &QspiCx) {
         cx.until(cx.regs(|block| block.model.released) + self.gap).await;
-        cx.access(|_, bus| {
+        cx.access(|block, bus| {
+            block.model.idle_due = None;
             self.hfxo = bus.shared::<Shared>().hfxo;
             self.drive(bus, CSN, false);
-            self.lines_drive(bus, [None, None, Some(self.unused[0]), Some(self.unused[1])]);
+            self.lines_drive(bus, [Some(false), None, Some(self.unused[0]), Some(self.unused[1])]);
         });
         cx.clocks(self.half).await;
     }
@@ -876,7 +943,7 @@ impl Port {
         self.rest(cx);
         cx.clocks(self.half).await;
         act(cx, |qspi, io| {
-            qspi.lines_release(io.bus);
+            qspi.lines_release(io);
             Ok(())
         });
         self.clock_check(cx);
@@ -1004,6 +1071,7 @@ impl Port {
 
     async fn activate(&mut self, cx: &QspiCx) {
         let conf = cx.regs(|block| block.model.addrconf);
+        cx.clocks(ACTIVATION).await;
         // The opcode and as many of the bytes after it as MODE says.
         let bytes = &conf.to_le_bytes()[..(conf >> ADDRCONF_MODE & 3) as usize];
         if !bytes.is_empty() {
@@ -1161,7 +1229,8 @@ impl Port {
         let unused = self.unused;
         cx.regs(|block| {
             let qspi = &mut block.model;
-            qspi.cinstrdat = data;
+            qspi.response[..length].copy_from_slice(&data[..length]);
+            qspi.is_unsent = false;
             qspi.unclear = unclear.filter(|_| clear == 0);
             qspi.long = is_long.then_some(unused);
         });
