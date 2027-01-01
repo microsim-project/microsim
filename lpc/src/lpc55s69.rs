@@ -31,8 +31,14 @@
 //! change how the program starts for a fault.
 //! Of the latter, the trims that NXP's `POWER_SetVoltageForFreq` reads are
 //! those of a chip without any, for which it takes the voltages of an average
-//! one. CPU1 is not there: it is held in reset until firmware starts it through
-//! SYSCON.
+//! one.
+//!
+//! CPU1, a Cortex-M33 without TrustZone, the MPU, the FPU and the DSP
+//! extension, is held in reset until firmware starts it with CPUCTRL, CPBOOT
+//! and CPUCFG of SYSCON, whose bits are as NXP's code has them where the manual
+//! disagrees. It has every interrupt that CPU0 has, and the mailbox between
+//! them interrupts each of them alone. Turning its clock off while it runs is a
+//! fault.
 //!
 //! The clocks are the internal oscillators, FRO 96 MHz, 12 MHz, 1 MHz and 32
 //! kHz, the two crystal oscillators, the two PLLs, the selection of the main
@@ -54,8 +60,10 @@
 //! to start the image. A plain image starts, in Secure state or, if its type
 //! says that it is a TrustZone disabled one, in Non-secure state (UM11126
 //! section 7.5.3.1). [`Config::trust_zone`] has to say which. A chip that the
-//! registry builds takes it from the image. The core cannot change its state
-//! yet, which stops the run.
+//! registry builds takes it from the image.
+//!
+//! Every address takes accesses of either state, as no rule of the AHB secure
+//! controller is modelled.
 //!
 //! The RAM reads as zero after power-on, where the chip's holds what the boot
 //! ROM left there.
@@ -101,7 +109,7 @@ use std::sync::OnceLock;
 use microsim_arm::mcu::{Builder, Describe};
 use microsim_arm::v8m::{self, Attribute, Idau};
 use microsim_core::chip::oscillator::Pins;
-use microsim_core::chip::{BuildError, NoSuchPad, SupplyPin, Wiring};
+use microsim_core::chip::{BuildError, NoSuchPad, SecondCore, SupplyPin, Wiring};
 pub use microsim_core::param::Param;
 use microsim_core::param::{Parameter, Params};
 use microsim_core::part::{Item, SetupError};
@@ -127,6 +135,7 @@ use crate::gpio::{self, Gpio};
 use crate::groups::{Area, Group, groups};
 use crate::inputmux::{self, Inputmux};
 use crate::iocon::{self, Iocon};
+use crate::mailbox::{self, Mailbox};
 use crate::mrt::{self, Mrt};
 use crate::ostimer::{self, Ostimer};
 use crate::pads::{self, INTERFACES, LineId, Lines, Pads};
@@ -143,7 +152,7 @@ use crate::usbhost::{self, Host};
 use crate::usbphy::{self, Usbphy};
 use crate::utick::{self, Utick};
 use crate::wwdt::{self, Wwdt};
-use crate::{SECURE, Shared, boot};
+use crate::{SECURE, Shared, boot, cpu1};
 
 /// An LPC55S69 in a simulation.
 pub type Mcu = microsim_core::chip::Machine<v8m::Cpu>;
@@ -450,6 +459,7 @@ impl Config {
             return Err(refused("its core does not start from the 12 MHz FRO".into()));
         }
         let mut builder = Builder::new(&part.name, config, system);
+        builder.second_config(second_config(config));
         for (&pad, &net) in &pads {
             builder.pad(pad, net);
         }
@@ -563,7 +573,7 @@ impl Config {
         for group in groups(&chip.peripherals)? {
             match &group.name()[..] {
                 "SYSCON" => {
-                    let registers = [syscon::REGISTERS, clocks::SYSCON_REGISTERS];
+                    let registers = [syscon::REGISTERS, clocks::SYSCON_REGISTERS, cpu1::REGISTERS];
                     bus::check_all(chip, "SYSCON", &registers)?;
                     let syscon = Syscon::new(chip, silicon)?;
                     self.group_add(builder, &group, syscon)
@@ -606,6 +616,7 @@ impl Config {
                 "DMA0" => self.dma_add(builder, &group, 0, wiring.signals),
                 "DMA1" => self.dma_add(builder, &group, 1, wiring.signals),
                 "CRC_ENGINE" => self.crc_add(builder, &group),
+                "MAILBOX" => self.mailbox_add(builder, &group),
                 "PLU" => {
                     bus::check_all(chip, "PLU", &plu::REGISTERS)?;
                     self.group_add(builder, &group, Plu::new(group.interrupt()?, &wiring.lines))
@@ -665,6 +676,24 @@ impl Config {
         let names = Names::new(group.first, group.registers());
         let bus = Bus::new(Crc::new(), names, group.gate()?);
         self.peripheral_add(builder, group, Async::new(bus, crc::run))
+    }
+
+    /// Put the mailbox, which `group` is, on the bus, with the second core that
+    /// it is there for. Each core has an interrupt line of its own from it.
+    fn mailbox_add(
+        &self,
+        builder: &mut Builder<v8m::Config>,
+        group: &Group,
+    ) -> Result<PeripheralId, String> {
+        bus::check(self.device, "MAILBOX", mailbox::REGISTERS)?;
+        let Core::Armv8m(core) = &self.device.core else {
+            return Err("its description does not have an ARMv8-M core".into());
+        };
+        let (irq, own_from) = (group.interrupt()?, core.interrupts);
+        let id = self.group_add(builder, group, Mailbox::new(own_from))?;
+        builder.lines_place(id, irq);
+        builder.second_core(SecondCore { own: 1 << irq, own_from, held: true });
+        Ok(id)
     }
 
     /// Put the DMA `number` on the bus, as the registers of `group`, with
@@ -856,6 +885,20 @@ impl Config {
             builder.claim(id, group.first | SECURE, group.last | SECURE);
         }
         Ok(id)
+    }
+}
+
+/// How CPU1 is configured next to CPU0, which is as `first`: without the MPU,
+/// the FPU, the DSP extension and the Security Extension (UM11126 section 1.7).
+/// SYST_CALIB is CPU1TCKCAL (section 4.5.5), which is 0 after reset too.
+fn second_config(first: v8m::Config) -> v8m::Config {
+    v8m::Config {
+        systick_calib: SYST_CALIB,
+        dsp: false,
+        fpu: false,
+        mpu_regions: 0,
+        security: v8m::Security::Absent,
+        ..first
     }
 }
 

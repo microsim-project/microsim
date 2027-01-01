@@ -100,7 +100,7 @@ PLL0PDEC = { offset = 0x58C, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX00_0000"
 PLL0SSCG0 = { offset = 0x590, reset = 0x0000_0000, checked = true }
 PLL0SSCG1 = { offset = 0x594, reset = "0bXXX0_0000_0000_0000_0000_0000_0000_0000", checked = true }
 FUNCRETENTIONCTRL = { offset = 0x704, reset = "0xXX50_C000", checked = true }
-CPUCTRL = { offset = 0x800, reset = 0x0000_0000 }                                                         # The SVD has 0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX10_11X0.
+CPUCTRL = { offset = 0x800, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XX10_11X0", checked = true }         # Table 136 and the SVD. Table 38 has 0x0.
 CPBOOT = { offset = 0x804, reset = 0x0000_0000, checked = true }
 CPSTAT = { offset = 0x80C, reset = "0xXXXX_XXX0", checked = true }
 DICE_REG0 = { offset = 0x900, reset = 0x0000_0000, checked = true }
@@ -123,6 +123,6 @@ SWD_ACCESS_CPU0 = { offset = 0xFB4, reset = 0x0000_0000, checked = true }
 SWD_ACCESS_CPU1 = { offset = 0xFB8, reset = 0x0000_0000, checked = true }
 KEY_BLOCK = { offset = 0xFBC, reset = 0x0000_0000 }                                                       # The SVD has 0x3CC3_5AA5.
 DEBUG_AUTH_BEACON = { offset = 0xFC0, reset = 0x0000_0000, checked = true }
-CPUCFG = { offset = 0xFD4, reset = 0x0000_0000 }                                                          # The SVD has 0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_X010.
+CPUCFG = { offset = 0xFD4, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_X010", checked = true }          # Table 152 and the SVD. Table 38 has 0x0.
 DEVICE_ID0 = { offset = 0xFF8, reset = 0x5010_00C5, checked = true }
 DIEID = { offset = 0xFFC, reset = "0xXXXX_XXX1", checked = true }

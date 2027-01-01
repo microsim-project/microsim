@@ -333,3 +333,23 @@ fn firmware_with_tinyusb_is_a_serial_port_on_usb1() {
     assert_eq!(texts, [name, &"HELLO, USB! ".repeat(12), name, "AND AGAIN"]);
     assert_eq!(b.findings(), []);
 }
+
+/// `firmware/pair`: CPU0 starts CPU1, which answers numbers with their squares
+/// through the mailbox and toggles PIO1_6 every millisecond, until CPU0 stops
+/// it.
+#[test]
+fn firmware_with_the_sdk_runs_on_both_cpus() {
+    let mut b = Bench::running(include_bytes!("firmware/pair.elf"));
+    b.wait(Time::from_ms(20)).unwrap();
+    assert_eq!(text(&b, Time::ZERO), "1 4 9 16 25 ");
+    assert_eq!(b.level("PIO1_7"), Level::High);
+    let pad = b.0.pad("PIO1_6").unwrap();
+    let toggles: Vec<_> =
+        b.0.sim.nets().changes_in(pad, Time::ZERO..).map(|change| change.time).collect();
+    assert!((9..=12).contains(&toggles.len()), "{toggles:?}");
+    for pair in toggles.windows(2).skip(1) {
+        let apart = (pair[1] - pair[0]).as_ps().abs_diff(Time::from_ms(1).as_ps());
+        assert!(apart < Time::from_us(1).as_ps(), "{apart} ps");
+    }
+    assert_eq!(b.findings(), []);
+}

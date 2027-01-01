@@ -98,14 +98,15 @@ the AAR, the PPI, the EGUs and the FPU's interrupt.
 
 ### NXP LPC, in `microsim-lpc`
 
-The [LPC55S69][lpc55s69], with the first of its Cortex-M33 cores, the flash, the
-RAM, the clocks and peripheral resets of SYSCON, the oscillators and PLLs, which
-the PMC powers up, the pins with IOCON and the GPIO, their interrupts in PINT
-and the GINTs, the Flexcomm interfaces as USARTs, SPIs and I2Cs, USB0 and USB1
-as devices at full speed, the DMAs, the ADC, the comparator, the PLU, the CRC
-engine, the CTIMERs, the MRT, the micro-tick timer, the RTC, the OS event timer,
-the watchdog and the flash controller, with the protected flash region and the
-boot ROM's functions that program them. No other peripheral has a model yet.
+The [LPC55S69][lpc55s69], with its two Cortex-M33 cores and the mailbox between
+them, the flash, the RAM, the clocks and peripheral resets of SYSCON, the
+oscillators and PLLs, which the PMC powers up, the pins with IOCON and the GPIO,
+their interrupts in PINT and the GINTs, the Flexcomm interfaces as USARTs, SPIs
+and I2Cs, USB0 and USB1 as devices at full speed, the DMAs, the ADC, the
+comparator, the PLU, the CRC engine, the CTIMERs, the MRT, the micro-tick timer,
+the RTC, the OS event timer, the watchdog and the flash controller, with the
+protected flash region and the boot ROM's functions that program them. No other
+peripheral has a model yet.
 
 ### WCH CH32V, in `microsim-ch32`
 

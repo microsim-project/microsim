@@ -54,6 +54,7 @@ cc="arm-none-eabi-gcc -mcpu=cortex-m33 -mthumb -mfloat-abi=hard -mfpu=fpv5-sp-d1
     -isystem $drivers/anactrl -isystem $drivers/cmp_1 -isystem $drivers/common -isystem $drivers/ctimer -isystem $drivers/flexcomm
     -isystem $drivers/flexcomm/i2c -isystem $drivers/flexcomm/spi
     -isystem $drivers/flexcomm/usart -isystem $drivers/gint -isystem $drivers/iap1 -isystem $drivers/inputmux
+    -isystem $drivers/mailbox
     -isystem $drivers/lpadc -isystem $drivers/lpc_crc -isystem $drivers/lpc_dma -isystem $drivers/lpc_gpio -isystem $drivers/lpc_iocon -isystem $drivers/mrt
     -isystem $drivers/lpc_rtc -isystem $drivers/ostimer -isystem $drivers/pint -isystem $drivers/plu
     -isystem $drivers/utick -isystem $drivers/wwdt"
@@ -99,7 +100,21 @@ for source in src/tusb.c src/common/tusb_fifo.c src/device/usbd.c src/device/usb
     cc="$cc -DUSB_PORT=1" compile "$build/objects/serial1" "$tinyusb/$source"
 done
 
-for program in blink eeprom flash hello logic meter serial serial1 timers update watch; do
+# The program of CPU1 is linked for the RAM that NXP's linker script gives it, and
+# is in the flash as a part of that of CPU0, which copies it.
+mkdir -p "$build/objects/pair"
+second="arm-none-eabi-gcc -mcpu=cortex-m33+nodsp+nofp -mthumb -mfloat-abi=soft
+    ${cc#*-mfpu=fpv5-sp-d16}"
+second=$(echo "$second" | sed 's/CPU_LPC55S69JBD100_cm33_core0/CPU_LPC55S69JBD100_cm33_core1/')
+$second -w -nostartfiles -nostdlib -T "$chip/gcc/LPC55S69_cm33_core1_ram.ld" \
+    -Wl,--gc-sections,--nmagic,--no-warn-rwx-segments -o "$build/cpu1.elf" pair/cpu1.c \
+    "$chip"/gcc/startup_LPC55S69_cm33_core1.S "$chip"/system_LPC55S69_cm33_core1.c \
+    "$chip"/drivers/fsl_clock.c "$chip"/drivers/fsl_reset.c "$drivers"/common/fsl_common.c \
+    "$drivers"/common/fsl_common_arm.c "$drivers"/lpc_gpio/fsl_gpio.c -lc_nano -lgcc
+arm-none-eabi-objcopy -O binary "$build/cpu1.elf" "$build/cpu1.bin"
+$cc -c -I"$build" -o "$build/objects/pair/image.o" pair/image.S
+
+for program in blink eeprom flash hello logic meter pair serial serial1 timers update watch; do
     source=$program.c
     extra=
     [ ! -d "$program" ] || source=$program/$program.c

@@ -7,6 +7,8 @@ What changes for users of `microsim-lpc`.
 - LPC55S69: runs a plain image from the flash and the RAM on CPU0, a Cortex-M33
   with TrustZone, in Secure or in Non-secure state. Touching a peripheral
   without a model is a fault that names it and the register.
+- LPC55S69: CPU1, which SYSCON starts and stops, and the mailbox between the
+  CPUs.
 - LPC55S69: SYSCON's clock enables and peripheral resets. Using a peripheral or a
   RAM is a fault while its clock is off or it is held in reset. After reset, that
   is all of the RAM but SRAM 0, SRAM 3 and SRAM X.

@@ -14,7 +14,8 @@
 //! SWR_RESET resets the chip, if the PMC's RESETCTRL lets it. DEVICE_ID0 and
 //! DIEID name the silicon revision.
 //!
-//! The registers of the clocks are in [`crate::clocks`].
+//! The registers of the clocks are in [`crate::clocks`], and those of CPU1 in
+//! [`crate::cpu1`].
 //!
 //! Not modelled, and faults: turning the clocks of the flash and its controller
 //! off, or resetting them, and an SWR_RESET that RESETCTRL does not let
@@ -27,6 +28,7 @@ use microsim_core::peripheral::{BusCx, Guard, MemoryRequest, Reset};
 use microsim_desc::{Chip, Peripheral};
 
 use crate::bus::{Block, Modelled, Refused};
+use crate::cpu1::Cpu1;
 use crate::pads::port_reset;
 use crate::{Shared, comparator, gpio};
 
@@ -210,6 +212,7 @@ pub(crate) struct Syscon {
     resets: Vec<(usize, u32, u32)>,
     rams: Vec<Ram>,
     silicon: Silicon,
+    cpu1: Cpu1,
 }
 
 /// One of the [`RAMS`].
@@ -237,7 +240,7 @@ impl Syscon {
             Ok(Ram { start: ram.start, register, mask, refuses: None })
         });
         let rams = rams.collect::<Result<_, String>>()?;
-        Ok(Syscon { resets, rams, silicon })
+        Ok(Syscon { resets, rams, silicon, cpu1: Cpu1::RESET })
     }
 
     /// Have the clocks and the resets be `new`.
@@ -294,6 +297,9 @@ impl Block for Syscon {
         if let Some(value) = clocks.read(offset, cx.time()) {
             return Ok(value);
         }
+        if let Some(value) = self.cpu1.read(offset) {
+            return Ok(value);
+        }
         if let Some(index) = index(offset, PRESETCTRL) {
             return Ok(gates.held[index]);
         }
@@ -337,6 +343,9 @@ impl Block for Syscon {
         if let Some(clocks) = clocks.written(offset, value) {
             return clocks.map_err(Refused::Unmodelled)?.set(cx);
         }
+        if let Some(written) = self.cpu1.write(offset, value, cx) {
+            return written;
+        }
         if let Some(index) = index(offset, PRESETCTRL) {
             gates.held[index] = value;
         } else if let Some(index) = index(offset, PRESETCTRLSET) {
@@ -357,7 +366,9 @@ impl Block for Syscon {
 
     /// The chip lets go of the peripherals and puts back what they share
     /// itself.
-    fn reset(&mut self, _: Reset, _: &mut BusCx) {}
+    fn reset(&mut self, _: Reset, cx: &mut BusCx) {
+        self.cpu1.reset(cx);
+    }
 
     /// Tell the RAMs whose clock or reset changed, which a poll can only do.
     fn poll(&mut self, cx: &mut BusCx) {
