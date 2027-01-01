@@ -766,6 +766,7 @@ dependencies = [
  "microsim-rp",
  "microsim-stm32",
  "microsim-stm8",
+ "toml",
 ]
 
 [[package]]

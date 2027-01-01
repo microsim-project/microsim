@@ -4,6 +4,7 @@
 # described.
 
 name = "MSP430G2553"
+documents = ["SLAS735", "SLAU144", "SLAZ440"]
 
 # Signals of no peripheral: reset and NMI, Spy-Bi-Wire and JTAG. SLAS735J
 # table 2.

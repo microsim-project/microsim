@@ -3,6 +3,7 @@
 # brackets, chapter 33.
 
 name = "ATmega2560"
+documents = ["DS40002211", "DS40002198"]
 
 # Section 2.3.14: RESET is a pin of its own.
 signals = ["RESET"]

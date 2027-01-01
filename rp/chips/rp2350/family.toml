@@ -15,3 +15,34 @@ widths = [32]
 
 # Interrupts as table 95 counts them.
 interrupt_base = 0
+
+[symbols]
+fROSC = "Frequency of the ring oscillator during boot"
+fLPOSC = "Initial frequency of the low-power oscillator"
+RPU = "Pull-up of a pad"
+RPD = "Pull-down of a pad"
+
+[document.RP2350-datasheet]
+revision = "f6dffdf503a8"
+title = "RP2350 datasheet"
+url = "https://datasheets.raspberrypi.com/rp2350/rp2350-datasheet.pdf"
+
+[document.100230]
+revision = "0004-00"
+title = "Arm Cortex-M33 Processor Technical Reference Manual, r0p4"
+url = "https://documentation-service.arm.com/static/5e7c99b47158f500bd5c329c"
+
+[document.Hazard3]
+revision = "86fc4e3"
+title = "Hazard3 RISC-V processor documentation"
+url = "https://raw.githubusercontent.com/Wren6991/Hazard3/86fc4e3f2dbe457ba289921b9985c76bf16d9b8f/doc/hazard3.pdf"
+
+[document.RISCV-Unprivileged]
+revision = "20191213"
+title = "The RISC-V Instruction Set Manual, Volume I: Unprivileged ISA"
+url = "https://github.com/riscv/riscv-isa-manual/releases/download/Ratified-IMAFDQC/riscv-spec-20191213.pdf"
+
+[document.RISCV-Privileged]
+revision = "20211203"
+title = "The RISC-V Instruction Set Manual, Volume II: Privileged Architecture"
+url = "https://github.com/riscv/riscv-isa-manual/releases/download/Priv-v1.12/riscv-privileged-20211203.pdf"

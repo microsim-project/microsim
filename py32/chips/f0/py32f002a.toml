@@ -10,6 +10,13 @@
 # section 11.1.3, and its gate from RM sections 8.5.12 to 8.5.15.
 
 name = "PY32F002A"
+documents = [
+  "PY32F002A Datasheet",
+  "PY32F002A Reference Manual",
+  "AN1065",
+  "DDI0484",
+  "DDI0419",
+]
 
 # Signals of no peripheral with registers. DS sections 3.1 to 3.3 give the
 # core's EVENTOUT and the debug port's SWDIO and SWCLK. The others are

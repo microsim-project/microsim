@@ -8,6 +8,15 @@
 # Not described: the RAM of the FDCAN1 at 0x4000_AC00, which its model adds.
 
 name = "STM32U585"
+documents = [
+  "DS13086",
+  "RM0456",
+  "ES0499",
+  "AN5593",
+  "PM0264",
+  "100230",
+  "SDEN-756493",
+]
 
 # Signals of no peripheral with registers. DS13086 rev 10 table 27: OSC_IN and
 # OSC_OUT are the HSE oscillator's pins and OSC32_IN and OSC32_OUT the LSE's.

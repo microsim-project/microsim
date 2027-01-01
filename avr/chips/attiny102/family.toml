@@ -24,3 +24,34 @@ port = "PORT{port}"
 
 # Chapter 24 names a 16-bit register's bytes such as TCNT0L and TCNT0H.
 byte_names = ["L", "H"]
+
+[symbols]
+fRC = "Frequency of the calibrated internal RC oscillator"
+fWDT = "Frequency of the watchdog oscillator"
+tTOUT = "Start-up time after a reset"
+tRST = "Shortest pulse on RESET that resets the chip for sure"
+"VPOT(rising)" = "Threshold of the power-on reset for a rising VCC"
+"VPOT(falling)" = "Threshold of the power-on reset for a falling VCC"
+VBG = "Voltage of the bandgap reference"
+VINT1 = "Internal reference of 1.1 V of the ADC"
+VINT2 = "Internal reference of 2.2 V of the ADC"
+VINT3 = "Internal reference of 4.3 V of the ADC"
+tACID = "Propagation delay of the analog comparator"
+VLM1L = "Trigger level VLM1L of the VCC level monitor"
+VLM1H = "Trigger level VLM1H of the VCC level monitor"
+VLM2 = "Trigger level VLM2 of the VCC level monitor"
+VLM3 = "Trigger level VLM3 of the VCC level monitor"
+tVLM1 = "Settling time of the VCC level monitor at VLM1L and VLM1H"
+tVLM2 = "Settling time of the VCC level monitor at VLM2 and VLM3"
+RPU = "Pull-up of an I/O pin"
+RRST = "Pull-up of RESET"
+
+[document.42505]
+revision = "D"
+title = "ATtiny102/104 8-bit AVR microcontroller, datasheet"
+url = "https://ww1.microchip.com/downloads/en/devicedoc/atmel-42505-8-bit-avr-microcontrollers-attiny102-attiny104_datasheet.pdf"
+
+[document.DS40002198]
+revision = "B"
+title = "AVR Instruction Set Manual"
+url = "https://ww1.microchip.com/downloads/en/DeviceDoc/AVR-InstructionSet-Manual-DS40002198.pdf"

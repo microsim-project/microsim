@@ -5,6 +5,7 @@
 # peripherals are those that table 1 and DS12232 table 2 give the G071.
 
 name = "STM32G071"
+documents = ["DS12232", "RM0444", "ES0418", "AN2548", "DDI0484", "DDI0419"]
 
 # Signals of no peripheral with registers. RM0444 rev 6 section 7.3.2 gives the
 # core's EVENTOUT, chapter 27 the IRTIM's IR_OUT and table 258 the debug port's

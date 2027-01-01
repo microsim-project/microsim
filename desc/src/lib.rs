@@ -7,6 +7,7 @@ use microsim_core::ComponentId;
 use microsim_core::chip::{SpeedGrade, SupplyPin};
 use microsim_core::param::{self, Params};
 pub use microsim_core::param::{Limits, Values};
+pub use microsim_core::part::Document;
 use microsim_core::part::{Item, SetupError};
 use microsim_core::sim::{Sim, Time, net};
 use microsim_core::units::{Frequency, Ratio, Resistance, Voltage};
@@ -26,6 +27,8 @@ pub const STANDARD: &str = "standard";
 pub struct Chip {
     /// Such as `"STM32C031"`.
     pub name: String,
+    /// Its datasheet, and then its manuals, errata and application notes.
+    pub documents: Vec<Document>,
     /// Its silicon revisions that a model can be built as, in the order of
     /// their numbers.
     pub revisions: Vec<Revision>,
@@ -87,6 +90,9 @@ pub struct Revision {
 pub struct Parameter {
     /// The datasheet's symbol in ASCII, such as `"tRSTTEMPO"`.
     pub symbol: String,
+    /// What it stands for, such as `"Reset temporization after the power-on
+    /// reset"`.
+    pub description: String,
     pub values: Values,
     /// The conditions the values hold under, as the datasheet gives them.
     pub conditions: Option<String>,
@@ -1238,6 +1244,17 @@ impl Family {
         if matches!(file.port_bits, Some(0) | Some(33..)) {
             return invalid(FAMILY, "a port has 1 to 32 port_bits");
         }
+        if let Some((symbol, _)) = file.symbols.iter().find(|(_, text)| text.trim().is_empty()) {
+            return invalid(FAMILY, format!("symbols has no description of {symbol}"));
+        }
+        for (id, file::Document { revision, title, url }) in &file.document {
+            if [revision, title].iter().any(|text| text.trim().is_empty()) {
+                return invalid(FAMILY, format!("document {id} has no revision or no title"));
+            }
+            if !url.starts_with("https://") && !url.starts_with("http://") {
+                return invalid(FAMILY, format!("document {id} has {url:?}, which is no URL"));
+            }
+        }
         Ok(Family { file })
     }
 
@@ -1723,12 +1740,14 @@ impl Loader<'_> {
         }
         let thresholds = thresholds("thresholds", &chip.thresholds)?;
         let outputs = output::outputs(chip)?;
-        let mut parameters = parameters(&chip.parameter)?;
+        let resistances = resistances(&chip.parameter, &outputs)?;
+        let mut parameters = parameters(&chip.parameter, &self.family.file.symbols)?;
         let parts = self.parts(chip, &memories, &fuses, &locks, &supplies, &parameters)?;
-        parameters.extend(resistances(&chip.parameter, &outputs)?);
+        parameters.extend(resistances);
         parameters.sort_by(|a, b| a.symbol.cmp(&b.symbol));
         let chip = Chip {
             name: chip.name.clone(),
+            documents: documents(&chip.documents, &self.family.file)?,
             revisions: revisions(&chip.revisions)?,
             core,
             alternative_core,
@@ -1836,7 +1855,7 @@ impl Loader<'_> {
                 locks: part.locks.clone(),
                 speeds: part_speeds(name, part, supplies, &ranges)?,
                 supplies: ranges,
-                parameters: part_parameters(name, part, parameters)?,
+                parameters: part_parameters(name, part, parameters, &self.family.file.symbols)?,
                 output: part_output(name, part, chip)?,
                 checked: part.checked,
             });
@@ -2572,9 +2591,37 @@ fn revisions(file: &BTreeMap<String, u32>) -> Result<Vec<Revision>, Error> {
     Ok(revisions)
 }
 
-/// The datasheet's parameters. Each needs a symbol in ASCII and at least one
-/// value, and none of its values above the next.
-fn parameters(file: &BTreeMap<String, file::Parameter>) -> Result<Vec<Parameter>, Error> {
+/// The documents that the chip file names, each of which the family file has to
+/// have.
+fn documents(ids: &[String], family: &file::Family) -> Result<Vec<Document>, Error> {
+    if ids.is_empty() {
+        return invalid(CHIP, "documents names none");
+    }
+    let mut documents: Vec<Document> = Vec::new();
+    for id in ids {
+        let Some(file::Document { revision, title, url }) = family.document.get(id) else {
+            return invalid(CHIP, format!("document {id} is not in the family file"));
+        };
+        if documents.iter().any(|document| document.id == *id) {
+            return invalid(CHIP, format!("document {id} is given twice"));
+        }
+        documents.push(Document {
+            id: id.clone().into(),
+            revision: revision.clone().into(),
+            title: title.clone().into(),
+            url: url.clone().into(),
+        });
+    }
+    Ok(documents)
+}
+
+/// The datasheet's parameters, with what `symbols` of the family file has them
+/// stand for. Each needs a symbol in ASCII and at least one value, and none of
+/// its values above the next.
+fn parameters(
+    file: &BTreeMap<String, file::Parameter>,
+    symbols: &BTreeMap<String, String>,
+) -> Result<Vec<Parameter>, Error> {
     let mut parameters = Vec::new();
     for (symbol, parameter) in file {
         if symbol.is_empty() || !symbol.chars().all(|c| c.is_ascii_graphic()) {
@@ -2583,6 +2630,10 @@ fn parameters(file: &BTreeMap<String, file::Parameter>) -> Result<Vec<Parameter>
                 format!("parameter {symbol:?} is not a symbol in ASCII, without spaces"),
             );
         }
+        let Some(description) = symbols.get(symbol).cloned() else {
+            let message = format!("parameter {symbol} has no description in the family's symbols");
+            return invalid(CHIP, message);
+        };
         let (values, conditions, checked) = match parameter {
             file::Parameter::Time(given) => {
                 (Values::Time(limits(symbol, given)?), &given.conditions, given.checked)
@@ -2605,8 +2656,8 @@ fn parameters(file: &BTreeMap<String, file::Parameter>) -> Result<Vec<Parameter>
                 (Values::Ratio(limits(symbol, given)?), &given.conditions, given.checked)
             }
         };
-        let conditions = conditions.clone();
-        parameters.push(Parameter { symbol: symbol.clone(), values, conditions, checked });
+        let (symbol, conditions) = (symbol.clone(), conditions.clone());
+        parameters.push(Parameter { symbol, description, values, conditions, checked });
     }
     Ok(parameters)
 }
@@ -2631,13 +2682,16 @@ fn part_parameters(
     name: &str,
     part: &file::Part,
     parameters: &[Parameter],
+    symbols: &BTreeMap<String, String>,
 ) -> Result<Vec<Parameter>, Error> {
-    let own = self::parameters(&part.parameter)?;
+    let chips = |symbol: &str| parameters.iter().find(|parameter| parameter.symbol == symbol);
+    if let Some(symbol) = part.parameter.keys().find(|symbol| chips(symbol).is_none()) {
+        let message = format!("part {name} has a parameter {symbol}, which the chip lacks");
+        return invalid(CHIP, message);
+    }
+    let own = self::parameters(&part.parameter, symbols)?;
     for Parameter { symbol, values, .. } in &own {
-        let Some(chips) = parameters.iter().find(|parameter| &parameter.symbol == symbol) else {
-            let message = format!("part {name} has a parameter {symbol}, which the chip lacks");
-            return invalid(CHIP, message);
-        };
+        let Some(chips) = chips(symbol) else { continue };
         let (quantity, chips) = (values.quantity(), chips.values.quantity());
         if quantity != chips {
             let message =

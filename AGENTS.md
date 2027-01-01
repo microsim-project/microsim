@@ -118,6 +118,10 @@ the private `../datasheets` repository: the PDF, a `pdftotext -layout` extract
 and an entry in `index.toml`. Add the document before or together with the
 model. Read what it says from the extract, never from memory.
 
+The family file of a chip has the same id, revision and URL in `[document]`, and
+the chip file names it. A parameter's symbol needs a description in the family
+file's `[symbols]`. Chips that lack either do not load.
+
 ## Code
 
 - Prefer simple, clear code over clever code. Cleverness has to earn its place:
@@ -184,6 +188,8 @@ model. Read what it says from the extract, never from memory.
   Puya's pack `Puya.PY32F0xx_DFP.1.2.8.pack`, and `PY32L020_SVD` and
   `PY32L090_SVD` to name `PY32L020xx.svd` and `PY32L090xx.svd` in that of
   `Puya.PY32L0xx_DFP.1.0.3.pack`.
+- So is the test of the parts' documents against the `datasheets` repository. It
+  needs `DATASHEETS_INDEX` to name its `index.toml`.
 - So is the test of the CH32V003's description against WCH's SVD, which comes
   without a licence too. It needs `CH32V003_SVD` to name `CH32V003xx.svd`, which
   comes with WCH's SDK.

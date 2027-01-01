@@ -141,6 +141,7 @@ fn the_u575_is_the_u585_without_its_crypto_peripherals() {
     assert_eq!(ours.fuses, theirs.fuses);
     let rest = |chip: Chip| Chip {
         name: String::new(),
+        documents: Vec::new(),
         parts: Vec::new(),
         peripherals: Vec::new(),
         parameters: Vec::new(),

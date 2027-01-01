@@ -3,6 +3,7 @@
 # chapter 21.
 
 name = "ATtiny861A"
+documents = ["8197", "DS40002198"]
 
 # Table 10-6: PB7 is the RESET pin unless the RSTDISBL fuse is programmed.
 signals = ["RESET"]

@@ -15,6 +15,24 @@ widths = [8, 16, 32]
 interrupt_base = 0
 port = "GPIO{port}"
 sleep_modes = ["sleep", "stop"]
+
+[symbols]
+tRSTTEMPO = "Reset temporization"
+fHSI48 = "Frequency of the HSI48 oscillator"
+VPOR = "Threshold of the power-on reset"
+"V(BOR)" = "Threshold of the brown-out reset"
+RPU = "Pull-up of a pad"
+DUTY = "Duty cycle"
+
+[document.DS1]
+revision = "4"
+title = "SAMPLE32 datasheet"
+url = "https://example.com/ds1.pdf"
+
+[document.RM1]
+revision = "6"
+title = "SAMPLE32 reference manual"
+url = "https://example.com/rm1.pdf"
 "#;
 
 const USART: &str = r#"
@@ -47,6 +65,7 @@ APBENR2 = { offset = 0x40, reset = 0, checked = true }
 
 const ARM_CHIP: &str = r#"
 name = "SAMPLE32"
+documents = ["DS1", "RM1"]
 signals = ["EVENTOUT"]
 
 [core.arm]
@@ -133,6 +152,15 @@ widths = [8]
 interrupt_base = 1
 port = "PORT{port}"
 byte_names = ["L", "H"]
+
+[symbols]
+VPOR = "Threshold of the power-on reset"
+RPU = "Pull-up of a pad"
+
+[document.DS8]
+revision = "B"
+title = "SAMPLE8 datasheet"
+url = "https://example.com/ds8.pdf"
 "#;
 
 const AVR_USART: &str = r#"
@@ -175,6 +203,7 @@ PCICR = { offset = 0, reset = 0x00, checked = true }
 
 const AVR_CHIP: &str = r#"
 name = "SAMPLE8"
+documents = ["DS8"]
 signals = ["RESET"]
 
 [core.avr]
@@ -315,6 +344,13 @@ fn with(text: &str, old: &str, new: &str) -> String {
 fn arm_error(old: &str, new: &str) -> String {
     let error = load(ARM_FAMILY, &arm_kinds(), &with(ARM_CHIP, old, new)).unwrap_err();
     assert_eq!(error.file, "the chip file");
+    error.message
+}
+
+/// As [`arm_error`], with the change in its family file.
+fn family_error(old: &str, new: &str) -> String {
+    let error = load(&with(ARM_FAMILY, old, new), &arm_kinds(), ARM_CHIP).unwrap_err();
+    assert_eq!(error.file, "the family file");
     error.message
 }
 
@@ -954,7 +990,7 @@ fn a_register_is_checked_only_if_its_peripheral_is() {
 
 #[test]
 fn unknown_keys_are_refused_in_every_file() {
-    let error = load(&format!("{ARM_FAMILY}\nendian = \"little\""), &arm_kinds(), ARM_CHIP);
+    let error = load(&format!("endian = \"little\"\n{ARM_FAMILY}"), &arm_kinds(), ARM_CHIP);
     assert!(error.unwrap_err().message.contains("endian"));
     let gpio = with(GPIO, "IDR = { offset", "IDR = { access = \"r\", offset");
     let kinds = [("usart", USART), ("gpio", &gpio), ("rcc", RCC)];
@@ -2192,6 +2228,63 @@ fn revisions_are_in_the_order_of_their_numbers() {
 fn two_revisions_with_one_number_are_refused() {
     let revisions = "[revisions]\nA = 0x1000\nZ = 0x1000\n\n[core.arm]";
     assert_eq!(arm_error("[core.arm]", revisions), "revisions A and Z are both 0x1000");
+}
+
+#[test]
+fn a_parameter_has_the_description_of_its_symbol_in_the_family_file() {
+    let mut chip = arm();
+    assert_eq!(chip.parameter("tRSTTEMPO").unwrap().description, "Reset temporization");
+    let part = "{ package = \"TSSOP20\", memory = { flash = 0x8000 } }";
+    let own = "{ package = \"TSSOP20\", memory = { flash = 0x8000 }, \
+               parameter.VPOR = { type = \"voltage\", typical = \"1 V\" } }";
+    chip = load(ARM_FAMILY, &arm_kinds(), &with(ARM_CHIP, part, own)).unwrap();
+    let part = chip.parts.iter().find(|part| part.name == "SAMPLE32F6").unwrap();
+    assert_eq!(part.parameters[0].description, "Threshold of the power-on reset");
+}
+
+#[test]
+fn a_parameter_without_a_description_is_refused() {
+    let family = with(ARM_FAMILY, "VPOR = \"Threshold of the power-on reset\"\n", "");
+    let error = load(&family, &arm_kinds(), ARM_CHIP).unwrap_err();
+    assert_eq!(error.file, "the chip file");
+    assert_eq!(error.message, "parameter VPOR has no description in the family's symbols");
+}
+
+#[test]
+fn a_symbol_with_an_empty_description_is_refused() {
+    assert_eq!(family_error("\"Duty cycle\"", "\" \""), "symbols has no description of DUTY");
+}
+
+#[test]
+fn a_chip_has_the_documents_that_it_names_in_their_order() {
+    let chip =
+        load(ARM_FAMILY, &arm_kinds(), &with(ARM_CHIP, "[\"DS1\", \"RM1\"]", "[\"RM1\", \"DS1\"]"))
+            .unwrap();
+    let url = "https://example.com/rm1.pdf";
+    let manual = Document::new("RM1", "6", "SAMPLE32 reference manual", url);
+    let url = "https://example.com/ds1.pdf";
+    let datasheet = Document::new("DS1", "4", "SAMPLE32 datasheet", url);
+    assert_eq!(chip.documents, [manual, datasheet]);
+}
+
+#[test]
+fn a_chip_names_documents_of_the_family_file_and_each_once() {
+    let documents = "[\"DS1\", \"RM1\"]";
+    assert_eq!(arm_error(documents, "[]"), "documents names none");
+    let message = arm_error(documents, "[\"DS1\", \"RM2\"]");
+    assert_eq!(message, "document RM2 is not in the family file");
+    assert_eq!(arm_error(documents, "[\"DS1\", \"DS1\"]"), "document DS1 is given twice");
+    let message = arm_error("documents = [\"DS1\", \"RM1\"]\n", "");
+    assert!(message.contains("missing field `documents`"), "{message}");
+}
+
+#[test]
+fn a_document_has_a_revision_a_title_and_a_url() {
+    let message = "document DS1 has no revision or no title";
+    assert_eq!(family_error("revision = \"4\"", "revision = \"\""), message);
+    assert_eq!(family_error("title = \"SAMPLE32 datasheet\"", "title = \" \""), message);
+    let message = family_error("https://example.com/ds1.pdf", "ds1.pdf");
+    assert_eq!(message, "document DS1 has \"ds1.pdf\", which is no URL");
 }
 
 #[test]

@@ -473,6 +473,12 @@ widths = [8]
 interrupt_base = 1
 port = \"PORT{{port}}\"
 byte_names = [\"L\", \"H\"]
+
+# TODO: replace by the documents that the description is checked against.
+[document.TODO]
+revision = \"TODO\"
+title = \"TODO\"
+url = \"https://TODO\"
 ",
         spaces.join(", ")
     )
@@ -546,6 +552,7 @@ fn chip_head(atdf: &Device, source: &str, memories: &[Memory]) -> String {
 # Nothing is checked.
 
 name = {:?}
+documents = [\"TODO\"]
 
 # The ATDF says the architecture is {}. It does not give the instruction set.
 [core.avr]

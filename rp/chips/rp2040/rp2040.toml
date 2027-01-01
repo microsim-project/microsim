@@ -6,6 +6,7 @@
 # the core models those.
 
 name = "RP2040"
+documents = ["RP2040-datasheet", "DDI0194", "DDI0484", "DDI0419"]
 
 # Table 105 gives the CPUID register's reset value field by field. Section
 # 2.4.1.2 gives "Fast multiplier (MULS 32x32 single cycle)"

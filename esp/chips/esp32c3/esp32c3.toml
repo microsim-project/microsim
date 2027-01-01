@@ -3,6 +3,7 @@
 # from Espressif's esp32c3.svd, and those that are checked compared with the TRM.
 
 name = "ESP32-C3"
+documents = ["ESP32-C3 TRM", "ESP32-C3 Datasheet", "ESP32-C3 Errata"]
 
 # Errata v1.4 table 1.1. The number has the major one in bits 15 to 8 and the minor
 # one below. Every erratum is of all of them.

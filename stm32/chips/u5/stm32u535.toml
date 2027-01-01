@@ -15,6 +15,15 @@
 # 0x4001_6400, which their models add.
 
 name = "STM32U535"
+documents = [
+  "DS14217",
+  "RM0456",
+  "ES0587",
+  "AN5593",
+  "PM0264",
+  "100230",
+  "SDEN-756493",
+]
 
 # Signals of no peripheral with registers. DS14217 rev 5 table 26: OSC_IN and
 # OSC_OUT are the HSE oscillator's pins and OSC32_IN and OSC32_OUT the LSE's.

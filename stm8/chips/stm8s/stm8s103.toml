@@ -5,6 +5,7 @@
 # the same datasheet is not described.
 
 name = "STM8S103"
+documents = ["DS6120", "RM0016", "ES0102", "PM0044"]
 
 # The stack pointer after reset, SPH and SPL in table 9. The stack is the top
 # 513 bytes of RAM, section 6.1.

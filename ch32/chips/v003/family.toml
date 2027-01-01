@@ -14,3 +14,68 @@ interrupt_base = 0
 
 # R32_GPIOx_* registers, x = A, C and D. Section 7.3.1.
 port = "GPIO{port}"
+
+[symbols]
+tRSTTEMPO = "Reset temporization after the power-on reset"
+"tRSTTEMPO(other)" = "Reset temporization after every other reset"
+fHSI = "Frequency of the HSI oscillator"
+"tSU(HSI)" = "Start-up time of the HSI oscillator"
+fLSI = "Frequency of the LSI oscillator"
+"tSU(LSI)" = "Start-up time of the LSI oscillator"
+"VPVD0(rising)" = "Threshold 0 of the voltage detector for a rising VDD"
+"VPVD0(falling)" = "Threshold 0 of the voltage detector for a falling VDD"
+"VPVD1(rising)" = "Threshold 1 of the voltage detector for a rising VDD"
+"VPVD1(falling)" = "Threshold 1 of the voltage detector for a falling VDD"
+"VPVD2(rising)" = "Threshold 2 of the voltage detector for a rising VDD"
+"VPVD2(falling)" = "Threshold 2 of the voltage detector for a falling VDD"
+"VPVD3(rising)" = "Threshold 3 of the voltage detector for a rising VDD"
+"VPVD3(falling)" = "Threshold 3 of the voltage detector for a falling VDD"
+"VPVD4(rising)" = "Threshold 4 of the voltage detector for a rising VDD"
+"VPVD4(falling)" = "Threshold 4 of the voltage detector for a falling VDD"
+"VPVD5(rising)" = "Threshold 5 of the voltage detector for a rising VDD"
+"VPVD5(falling)" = "Threshold 5 of the voltage detector for a falling VDD"
+"VPVD6(rising)" = "Threshold 6 of the voltage detector for a rising VDD"
+"VPVD6(falling)" = "Threshold 6 of the voltage detector for a falling VDD"
+"VPVD7(rising)" = "Threshold 7 of the voltage detector for a rising VDD"
+"VPVD7(falling)" = "Threshold 7 of the voltage detector for a falling VDD"
+tWUSTDBY = "Wake-up time from Standby mode"
+VREFINT = "Internal reference voltage"
+tWAKUP = "Wake-up time of the operational amplifier from shutdown"
+tSTAB = "Power-up time of the ADC"
+tERASE_64 = "Time to program a page of 64 bytes of the flash memory"
+tERASE = "Time to erase a page of the flash memory"
+tprog = "Time to program a page of the flash memory"
+tME = "Time to erase the whole flash memory"
+RPU = "Pull-up of a pad"
+RPD = "Pull-down of a pad"
+"RPU(NRST)" = "Pull-up of NRST"
+
+[document.CH32V003DS0]
+revision = "V1.8"
+title = "CH32V003 datasheet"
+url = "https://www.wch-ic.com/download/file?id=359"
+
+[document.CH32V003RM]
+revision = "V1.9"
+title = "CH32V003 reference manual"
+url = "https://www.wch-ic.com/download/file?id=358"
+
+[document.QingKeV2_Processor_Manual]
+revision = "V1.3"
+title = "QingKeV2 microprocessor manual"
+url = "https://www.wch-ic.com/download/file?id=369"
+
+[document."QingKeV2 Debug Manual"]
+revision = "V1.0"
+title = "QingKeV2 microprocessor debug manual"
+url = "https://raw.githubusercontent.com/openwch/ch32v003/ecfdc63e248140b3ead6b13d527b959bb10b5ff7/RISC-V%20QingKeV2%20Microprocessor%20Debug%20Manual.pdf"
+
+[document.RISCV-Unprivileged]
+revision = "20191213"
+title = "The RISC-V Instruction Set Manual, Volume I: Unprivileged ISA"
+url = "https://github.com/riscv/riscv-isa-manual/releases/download/Ratified-IMAFDQC/riscv-spec-20191213.pdf"
+
+[document.RISCV-Privileged]
+revision = "20211203"
+title = "The RISC-V Instruction Set Manual, Volume II: Privileged Architecture"
+url = "https://github.com/riscv/riscv-isa-manual/releases/download/Priv-v1.12/riscv-privileged-20211203.pdf"

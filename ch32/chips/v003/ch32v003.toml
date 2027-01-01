@@ -3,6 +3,14 @@
 # "RM" is the CH32V003 Reference Manual V1.9 and "DS" the CH32V003 Datasheet
 # V1.8.
 name = "CH32V003"
+documents = [
+  "CH32V003DS0",
+  "CH32V003RM",
+  "QingKeV2_Processor_Manual",
+  "QingKeV2 Debug Manual",
+  "RISCV-Unprivileged",
+  "RISCV-Privileged",
+]
 
 # Signals of no peripheral with registers, or that AFIO does not map: the clock
 # output, the HSE's pins, the reset pin and the single wire of the debug

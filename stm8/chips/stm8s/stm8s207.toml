@@ -15,6 +15,7 @@
 # vector, and what it leaves in the registers.
 
 name = "STM8S207"
+documents = ["DS5839", "RM0016", "ES036", "PM0044"]
 
 # The stack pointer after reset: SPH 0x17 and SPL 0xFF in table 10, the end
 # of RAM as section 6.1 has it.

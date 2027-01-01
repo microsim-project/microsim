@@ -4,6 +4,7 @@
 # It has no ADC (section 3.1), and PRADC of PRR stops nothing.
 
 name = "ATtiny9"
+documents = ["DS40002060", "8127 Appendix A", "DS80000957", "DS40002198"]
 
 # Section 11.3.1: PB3 is the RESET pin unless the RSTDISBL fuse is programmed.
 signals = ["RESET"]

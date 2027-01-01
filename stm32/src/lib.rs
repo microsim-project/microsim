@@ -3384,6 +3384,19 @@ register_size = 32
 widths = [32]
 interrupt_base = 0
 port = "GPIO{port}"
+
+[symbols]
+tRSTTEMPO = "Reset temporization after the power-on reset"
+"VNF(NRST)" = "Shortest pulse on NRST that is not filtered"
+fHSI48 = "Frequency of the HSI48 oscillator"
+"tsu(HSI48)" = "Start-up time of the HSI48 oscillator"
+fLSI = "Frequency of the LSI oscillator"
+"tSU(LSI)" = "Start-up time of the LSI oscillator"
+
+[document.DS1]
+revision = "1"
+title = "SAMPLE32 datasheet"
+url = "https://example.com/ds1.pdf"
 "#;
 
     const RCC: &str = r#"
@@ -3417,6 +3430,7 @@ signals = { TX = "out", RX = "in", CK = "inout" }
 
     const CHIP: &str = r#"
 name = "SAMPLE32"
+documents = ["DS1"]
 signals = ["EVENTOUT"]
 
 [core.arm]
@@ -3471,7 +3485,7 @@ fLSI = { type = "frequency", typical = "32 kHz", checked = true }
     /// The sample chip, with `edit` applied to its files.
     fn sample(edit: impl Fn(&str) -> String) -> Result<Description, Error> {
         let kinds = [("clocks", &edit(RCC)[..]), ("port", &edit(GPIO)), ("usart", &edit(&usart()))];
-        let chip = microsim_desc::load(FAMILY, &kinds, &edit(CHIP))?;
+        let chip = microsim_desc::load(&edit(FAMILY), &kinds, &edit(CHIP))?;
         Description::new(Family::C0, &chip, "SAMPLE32F6")
     }
 
@@ -3512,7 +3526,7 @@ fLSI = { type = "frequency", typical = "32 kHz", checked = true }
             )
         };
         assert_eq!(sample(voltage).unwrap_err().message, needs);
-        let none = |text: &str| text.replace("[parameter]\ntRSTTEMPO", "[parameter]\ntRSTTEMP");
+        let none = |text: &str| text.replace("tRSTTEMPO =", "tRSTTEMP =");
         assert_eq!(sample(none).unwrap_err().message, needs);
         let no_maximum = |text: &str| text.replace(", maximum = \"2 us\"", "");
         let maximum = sample(no_maximum).unwrap().temporization.maximum;

@@ -7,6 +7,7 @@
 # might fail". VEEPROM below gives a finding for it.
 
 name = "ATtiny13A"
+documents = ["DS40002307", "DS80000857", "DS40002198"]
 
 # Table 10-3: PB5 is the RESET pin unless the RSTDISBL fuse is programmed.
 signals = ["RESET"]

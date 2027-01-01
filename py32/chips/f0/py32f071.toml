@@ -6,6 +6,13 @@
 # 8.5.16.
 
 name = "PY32F071"
+documents = [
+  "PY32F071 Datasheet",
+  "PY32F07X Reference Manual",
+  "AN1033E",
+  "DDI0484",
+  "DDI0419",
+]
 
 # Signals of no peripheral with registers. DS tables 3-3 to 3-5 give the core's
 # EVENTOUT, IR_OUT and the debug port's SWDIO and SWCLK. The others are of DS

@@ -73,6 +73,9 @@ microsim-rp = { workspace = true, optional = true }
 microsim-stm32 = { workspace = true, optional = true }
 microsim-stm8 = { workspace = true, optional = true }
 
+[dev-dependencies]
+toml.workspace = true
+
 [[test]]
 name = "tests"
 path = "tests/tests.rs"

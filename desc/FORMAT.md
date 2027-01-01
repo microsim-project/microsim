@@ -93,6 +93,26 @@ byte_names = ["L", "H"]
 # Optional: the names of the family's sleep modes, which an interrupt may wake
 # the chip from.
 sleep_modes = ["stop"]
+
+# What the symbols of the chips' parameters stand for. Every parameter of a chip
+# needs its symbol here, and a part's values share it.
+[symbols]
+tRSTTEMPO = "Reset temporization after the power-on reset"
+fHSI48 = "Frequency of the HSI48 oscillator"
+RPU = "Pull-up of a pad"
+
+# The documents of the chips: datasheets, manuals, errata and application notes,
+# each under its number, with the revision that the description was written from
+# and where its vendor has it.
+[document.RM0490]
+revision = "6"
+title = "STM32C0 series advanced Arm-based 32-bit MCUs, reference manual"
+url = "https://www.st.com/resource/en/reference_manual/rm0490-stm32c0x1-advanced-armbased-32bit-mcus-stmicroelectronics.pdf"
+
+[document.DS13867]
+revision = "4"
+title = "STM32C031x4/x6 datasheet"
+url = "https://www.st.com/resource/en/datasheet/stm32c031c6.pdf"
 ```
 
 # A kind file
@@ -147,6 +167,9 @@ LCKR = { offset = 0x1C, reset = 0x0000_0000, widths = [32], checked = true }
 # The STM32C031x4/x6. DS13867 rev 4, RM0490 rev 6.
 
 name = "STM32C031"
+
+# The chip's documents, of those in the family file, its datasheet first.
+documents = ["DS13867", "RM0490"]
 
 # Optional: signals that belong to no peripheral, which pads may carry.
 signals = ["EVENTOUT"]

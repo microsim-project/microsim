@@ -104,6 +104,8 @@ What changes for users of `microsim-core`.
   receives only by luck.
 - `FindingKind` has the new variant `Undocumented`, for firmware that does what
   a datasheet does not define and a chip was seen to take.
+- Adds `part::Document`, a document of a part, such as its datasheet, with its
+  revision and where its vendor has it.
 
 ## 0.2.0
 

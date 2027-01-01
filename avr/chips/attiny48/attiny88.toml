@@ -3,6 +3,7 @@
 # brackets, chapter 24.
 
 name = "ATtiny88"
+documents = ["8008", "DS40002198"]
 
 # Table 10-8: PC6 is the RESET pin unless the RSTDISBL fuse is programmed.
 signals = ["RESET"]

@@ -19,3 +19,69 @@ sleep_modes = ["halt", "active_halt"]
 
 # Px_* registers, x = A to I. RM0016 rev 14 section 11.9.
 port = "P{port}"
+
+[symbols]
+tTEMP = "Reset temporization after the power-on reset"
+"tINFP(NRST)" = "Shortest pulse on NRST that is not filtered"
+"tOP(NRST)" = "Time that the chip drives NRST low for an internal reset"
+fHSI = "Frequency of the HSI oscillator"
+"tsu(HSI)" = "Start-up time of the HSI oscillator"
+fLSI = "Frequency of the LSI oscillator"
+"tsu(LSI)" = "Start-up time of the LSI oscillator"
+"tWU(H)(HALT=0)" = "Wake-up time from Halt mode with the flash memory powered down"
+"tWU(H)(HALT=1)" = "Wake-up time from Halt mode with the flash memory operating"
+"tWU(AH)(REGAH=0,AHALT=0)" = "Wake-up time from Active-halt mode with the main regulator on and the flash memory operating"
+"tWU(AH)(REGAH=0,AHALT=1)" = "Wake-up time from Active-halt mode with the main regulator on and the flash memory powered down"
+"tWU(AH)(REGAH=1,AHALT=0)" = "Wake-up time from Active-halt mode with the main regulator off and the flash memory operating"
+"tWU(AH)(REGAH=1,AHALT=1)" = "Wake-up time from Active-halt mode with the main regulator off and the flash memory powered down"
+tprog = "Time to program a byte, a word or a block of the flash memory, with erasing it"
+"tprog(FPRG=1)" = "Time to program a block of the flash memory that is erased"
+terase = "Time to erase a block of the flash memory"
+tSTAB = "Wake-up time of the ADC from standby"
+Rpu = "Pull-up of a pad"
+"RPU(NRST)" = "Pull-up of NRST"
+
+[document.DS7147]
+revision = "10"
+title = "STM8S003F3/STM8S003K3 value line 8-bit MCU datasheet"
+url = "https://www.st.com/resource/en/datasheet/stm8s003f3.pdf"
+
+[document.RM0016]
+revision = "14"
+title = "STM8S Series and STM8AF Series 8-bit microcontrollers, reference manual"
+url = "https://www.st.com/resource/en/reference_manual/rm0016-stm8s-series-and-stm8af-series-8bit-microcontrollers-stmicroelectronics.pdf"
+
+[document.ES0102]
+revision = "8"
+title = "STM8S001J3, STM8S003xx, STM8S103xx and STM8S903xx device limitations"
+url = "https://www.st.com/resource/en/errata_sheet/es0102-stm8s001j3-stm8s003xx-stm8s103xx-and-stm8s903xx-device-limitations-stmicroelectronics.pdf"
+
+[document.PM0044]
+revision = "3"
+title = "STM8 CPU programming manual"
+url = "https://www.st.com/resource/en/programming_manual/pm0044-stm8-cpu-programming-manual-stmicroelectronics.pdf"
+
+[document.DS6120]
+revision = "15"
+title = "STM8S103F2/STM8S103F3/STM8S103K3 access line 8-bit MCU datasheet"
+url = "https://www.st.com/resource/en/datasheet/stm8s103f3.pdf"
+
+[document.DS5855]
+revision = "16"
+title = "STM8S105C4/6, STM8S105K4/6, STM8S105S4/6 access line 8-bit MCU datasheet"
+url = "https://www.st.com/resource/en/datasheet/stm8s105c6.pdf"
+
+[document.ES0110]
+revision = "10"
+title = "STM8S005xx and STM8S105xx device limitations"
+url = "https://www.st.com/resource/en/errata_sheet/cd00270741-stm8s005xx-and-stm8s105xx-device-limitations-stmicroelectronics.pdf"
+
+[document.DS5839]
+revision = "13"
+title = "STM8S207xx, STM8S208xx performance line 8-bit MCU datasheet"
+url = "https://www.st.com/resource/en/datasheet/stm8s207c8.pdf"
+
+[document.ES036]
+revision = "10"
+title = "STM8S007xx and STM8S20xxx device limitations"
+url = "https://www.st.com/resource/en/errata_sheet/cd00244749.pdf"

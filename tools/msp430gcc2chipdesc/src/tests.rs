@@ -11,6 +11,11 @@ register_size = 8
 widths = [8]
 interrupt_base = 0
 port = "P{port}"
+
+[document.DS1]
+revision = "2"
+title = "MSP430TEST datasheet"
+url = "https://example.com/ds1.pdf"
 "#;
 
 const PORT: &str = r#"
@@ -55,6 +60,7 @@ interrupts = ["ccr0", "taiv"]
 
 const REFERENCE: &str = r#"
 name = "MSP430TEST"
+documents = ["DS1"]
 
 [core.msp430]
 

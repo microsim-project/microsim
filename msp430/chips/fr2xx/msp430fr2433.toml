@@ -1,6 +1,7 @@
 # The MSP430FR2433. SLASE59F and SLAU445I.
 
 name = "MSP430FR2433"
+documents = ["SLASE59", "SLAU445", "SLAZ664"]
 
 # Signals of no peripheral: reset and NMI, Spy-Bi-Wire and JTAG. SLASE59F
 # table 4-2.

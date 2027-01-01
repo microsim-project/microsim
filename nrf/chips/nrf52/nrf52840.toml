@@ -2,6 +2,7 @@
 # and tables below are of, and 4413_679 v1.4, the errata of its revision 3.
 
 name = "nRF52840"
+documents = ["4413_417", "4413_679", "100166"]
 
 # What a pin has besides its port's bit, which peripherals do not choose by
 # their PSEL registers. Tables 61 to 63.

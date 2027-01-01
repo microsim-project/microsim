@@ -3,6 +3,7 @@
 # brackets, chapter 31.
 
 name = "ATmega32U4"
+documents = ["7766", "DS40002198"]
 
 # Section 2.2.14: RESET is a pin of its own. Sections 27.5.3 and 2.2.6: with
 # the HWBE fuse programmed, PE2 is sampled as HWB as the reset ends, and a low

@@ -236,7 +236,9 @@ pub fn draft(
         chip.name
     )
     .unwrap();
-    writeln!(text, "name = \"{name}\"\n").unwrap();
+    writeln!(text, "name = \"{name}\"").unwrap();
+    let documents: Vec<_> = chip.documents.iter().map(|document| &document.id[..]).collect();
+    writeln!(text, "# TODO: these are the {}'s.\ndocuments = {documents:?}\n", chip.name).unwrap();
     if let Some(core) = raw.get("core").and_then(toml::Value::as_table) {
         for key in core.keys() {
             writeln!(text, "[core.{key}]\n").unwrap();

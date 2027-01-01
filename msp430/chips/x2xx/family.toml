@@ -18,3 +18,47 @@ interrupt_base = 0
 
 # Px*, x = 1 to 8. The pads are P1.0 and so on. SLAU144K section 8.3.
 port = "P{port}"
+
+[symbols]
+"V(B_IT-)" = "Threshold of the brown-out reset for a falling VCC"
+"Vhys(B_IT-)" = "Hysteresis of the brown-out reset"
+"V(RAMh)" = "Lowest VCC at which the RAM keeps its data"
+"td(BOR)" = "Delay from the release of the brown-out reset to the first instruction"
+"t(reset)" = "Shortest pulse on RST/NMI that resets the chip"
+"fDCO(7,3)" = "Frequency of the DCO with RSEL = 7 and DCO = 3, as after a reset"
+fADC10OSC = "Frequency of the ADC10's oscillator"
+"VREF+(1.5V)" = "Internal reference of 1.5 V"
+"VREF+(2.5V)" = "Internal reference of 2.5 V"
+tREFON = "Settling time of the internal reference"
+"tSensor(sample)" = "Shortest sampling time of the ADC for the temperature sensor"
+"tVMID(sample)" = "Shortest sampling time of the ADC for VMID"
+"V(Ref025)" = "Comparator_A+'s reference of 0.25 VCC, as a part of VCC"
+"V(Ref050)" = "Comparator_A+'s reference of 0.5 VCC, as a part of VCC"
+"V(offset)" = "Input offset voltage of Comparator_A+"
+"t(response)(CAF=0)" = "Response time of Comparator_A+ without its filter"
+"t(response)(CAF=1)" = "Response time of Comparator_A+ with its filter"
+fVLO = "Frequency of the VLO oscillator"
+"DC(LFXT1,LF)" = "Duty cycle of LFXT1 in low-frequency mode"
+RPull = "Pull-up or pull-down of a pad"
+"foP1.x(CL=10pF)" = "Frequency of the pin oscillator of port P1 with a load of 10 pF"
+"foP1.x(CL=20pF)" = "Frequency of the pin oscillator of port P1 with a load of 20 pF"
+"foP2.x(CL=10pF)" = "Frequency of the pin oscillator of P2.0 to P2.5 with a load of 10 pF"
+"foP2.x(CL=20pF)" = "Frequency of the pin oscillator of P2.0 to P2.5 with a load of 20 pF"
+"foP2.6/7(CL=20pF)" = "Frequency of the pin oscillator of P2.6 and P2.7 with a load of 20 pF"
+"foP3.x(CL=10pF)" = "Frequency of the pin oscillator of port P3 with a load of 10 pF"
+"foP3.x(CL=20pF)" = "Frequency of the pin oscillator of port P3 with a load of 20 pF"
+
+[document.SLAS735]
+revision = "J"
+title = "MSP430G2x53, MSP430G2x13 mixed-signal microcontroller, datasheet"
+url = "https://www.ti.com/lit/ds/slas735j/slas735j.pdf"
+
+[document.SLAU144]
+revision = "K"
+title = "MSP430F2xx, MSP430G2xx family user's guide"
+url = "https://www.ti.com/lit/ug/slau144k/slau144k.pdf"
+
+[document.SLAZ440]
+revision = "K"
+title = "MSP430G2553 microcontroller errata"
+url = "https://www.ti.com/lit/er/slaz440k/slaz440k.pdf"

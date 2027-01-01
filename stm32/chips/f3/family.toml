@@ -14,3 +14,45 @@ interrupt_base = 0
 
 # GPIOx_* registers, x = A to H. Section 11.4.
 port = "GPIO{port}"
+
+[symbols]
+tRSTTEMPO = "Reset temporization after the power-on reset"
+"VNF(NRST)" = "Shortest pulse on NRST that is not filtered"
+fHSI = "Frequency of the HSI oscillator"
+"tSU(HSI)" = "Start-up time of the HSI oscillator"
+tLOCK = "Lock time of a PLL"
+fLSI = "Frequency of the LSI oscillator"
+"tsu(LSI)" = "Start-up time of the LSI oscillator"
+RPU = "Pull-up of a pad"
+RPD = "Pull-down of a pad"
+"RPU(NRST)" = "Pull-up of NRST"
+
+[document.DocID026415]
+revision = "5"
+title = "STM32F303xD/xE datasheet"
+url = "https://www.st.com/resource/en/datasheet/stm32f303re.pdf"
+
+[document.RM0316]
+revision = "10"
+title = "STM32F303xB/C/D/E, STM32F303x6/8, STM32F328x8, STM32F358xC, STM32F398xE advanced Arm-based MCUs, reference manual"
+url = "https://www.st.com/resource/en/reference_manual/rm0316-stm32f303xbcde-stm32f303x68-stm32f328x8-stm32f358xc-stm32f398xe-advanced-armbased-mcus-stmicroelectronics.pdf"
+
+[document.ES0261]
+revision = "5"
+title = "STM32F303xD/xE rev Y device limitations"
+url = "https://www.st.com/resource/en/errata_sheet/es0261-stm32f303xd-stm32f303xe-rev-y-device-limitations-stmicroelectronics.pdf"
+
+[document.AN2548]
+revision = "9"
+title = "Introduction to DMA controller for STM32 MCUs, application note"
+url = "https://www.st.com/resource/en/application_note/an2548-introduction-to-dma-controller-for-stm32-mcus-stmicroelectronics.pdf"
+
+[document.PM0214]
+revision = "10"
+title = "STM32 Cortex-M4 MCUs and MPUs programming manual"
+url = "https://www.st.com/resource/en/programming_manual/pm0214-stm32-cortexm4-mcus-and-mpus-programming-manual-stmicroelectronics.pdf"
+
+[document.100166]
+revision = "0001-04"
+title = "Arm Cortex-M4 Processor Technical Reference Manual, r0p1"
+url = "https://documentation-service.arm.com/static/5fce431be167456a35b36ade"

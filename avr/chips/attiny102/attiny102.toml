@@ -2,6 +2,7 @@
 # Addresses are in data memory, which starts with the I/O registers.
 
 name = "ATtiny102"
+documents = ["42505", "DS40002198"]
 
 # Table 6-1: PA2 is the RESET pin unless the RSTDISBL configuration bit is
 # programmed.

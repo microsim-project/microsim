@@ -50,6 +50,7 @@ fn the_chip_is_the_u545_without_its_crypto_peripherals() {
     assert_eq!(ours.fuses.iter().collect::<Vec<_>>(), theirs.fuses.iter().collect::<Vec<&Fuse>>());
     let rest = |chip: Chip| Chip {
         name: String::new(),
+        documents: Vec::new(),
         parts: Vec::new(),
         peripherals: Vec::new(),
         parameters: Vec::new(),

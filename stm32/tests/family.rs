@@ -129,6 +129,18 @@ register_size = 32
 widths = [32]
 interrupt_base = 0
 port = "GPIO{port}"
+
+[symbols]
+tRSTTEMPO = "Reset temporization after the power-on reset"
+fLSI = "Frequency of the LSI oscillator"
+fHSI = "Frequency of the HSI oscillator"
+tHSI = "Start-up time of the HSI oscillator"
+tLSI = "Start-up time of the LSI oscillator"
+
+[document.DS1]
+revision = "1"
+title = "OTHER1 datasheet"
+url = "https://example.com/ds1.pdf"
 "#;
 
 const RCC: &str = r#"
@@ -139,6 +151,7 @@ ENR = { offset = 0x34, reset = 0, checked = true }
 
 const CHIP: &str = r#"
 name = "OTHER1"
+documents = ["DS1"]
 signals = ["NRST", "SPARE"]
 
 [core.arm]

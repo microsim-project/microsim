@@ -1,5 +1,6 @@
 //! Parts: what is placed in a simulation, as a bill of materials lists it.
 
+mod document;
 mod setup;
 
 use std::any::{Any, type_name};
@@ -7,6 +8,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 
+pub use document::Document;
 use microsim_loader::Segment;
 pub use setup::{Item, SetupError};
 

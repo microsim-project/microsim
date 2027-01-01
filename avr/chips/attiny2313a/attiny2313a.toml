@@ -3,6 +3,7 @@
 # brackets, chapter 24.
 
 name = "ATtiny2313A"
+documents = ["8246", "DS40002198"]
 
 # Table 10-3: PA2 is the RESET pin unless the RSTDISBL fuse is programmed.
 signals = ["RESET"]

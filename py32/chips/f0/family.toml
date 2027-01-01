@@ -16,3 +16,266 @@ interrupt_base = 0
 
 # GPIOx_* registers, x = A, B, F. RM section 9.4.
 port = "GPIO{port}"
+
+[symbols]
+tRSTTEMPO = "Reset temporization after the power-on reset"
+"VNF(NRST)" = "Shortest pulse on NRST that is not filtered"
+tprog = "Time to program a page of the flash memory"
+tERASE = "Time to erase a page, a sector or the whole flash memory"
+fHSI = "Frequency of the HSI oscillator"
+"tStab(HSI)" = "Stabilisation time of the HSI oscillator"
+fLSI = "Frequency of the LSI oscillator"
+"tStab(LSI)" = "Stabilisation time of the LSI oscillator"
+VREFINT = "Internal reference voltage"
+RPU = "Pull-up of a pad"
+RPD = "Pull-down of a pad"
+"RPU(NRST)" = "Pull-up of NRST"
+V30 = "Voltage of the temperature sensor at 30 °C"
+Avg_Slope = "Average slope of the temperature sensor, for each degree Celsius"
+tS_temp = "Shortest sampling time of the ADC for the temperature sensor"
+"tSTART(HS)" = "Start-up time of a comparator in high-speed mode"
+"tSTART(MS)" = "Start-up time of a comparator in medium mode"
+tSTART_SCALER = "Start-up time of the comparators' voltage scaler"
+"tD(HS)" = "Propagation delay of a comparator in high-speed mode"
+"tD(MS)" = "Propagation delay of a comparator in medium mode"
+"tSTART(TS)" = "Start-up time of the temperature sensor"
+tstart_VREFINT = "Start-up time of the internal reference voltage"
+VBOR1 = "Threshold 1 of the brown-out reset for a rising VCC"
+VBOR2 = "Threshold 2 of the brown-out reset for a rising VCC"
+VBOR3 = "Threshold 3 of the brown-out reset for a rising VCC"
+VBOR4 = "Threshold 4 of the brown-out reset for a rising VCC"
+VBOR5 = "Threshold 5 of the brown-out reset for a rising VCC"
+VBOR6 = "Threshold 6 of the brown-out reset for a rising VCC"
+VBOR7 = "Threshold 7 of the brown-out reset for a rising VCC"
+VBOR8 = "Threshold 8 of the brown-out reset for a rising VCC"
+VREF15 = "Buffered reference of 1.5 V"
+VREF20 = "Buffered reference of 2.048 V"
+VREF25 = "Buffered reference of 2.5 V"
+tS_setup = "Shortest sampling time of the ADC for the temperature sensor"
+"tSTART(COMP)" = "Start-up time of a comparator"
+"tD(rise)" = "Propagation delay of a comparator for a rising output"
+"tD(fall)" = "Propagation delay of a comparator for a falling output"
+tsamp_int = "Shortest sampling time of the ADC for its internal channels but the temperature sensor"
+tstart_VREFBUF = "Start-up time of the ADC's buffered reference"
+tstart_VREFCMP = "Start-up time of the comparators' reference"
+VPVD0 = "Threshold 0 of the voltage detector for a rising VCC"
+VPVD1 = "Threshold 1 of the voltage detector for a rising VCC"
+VPVD2 = "Threshold 2 of the voltage detector for a rising VCC"
+VPVD3 = "Threshold 3 of the voltage detector for a rising VCC"
+VPVD4 = "Threshold 4 of the voltage detector for a rising VCC"
+VPVD5 = "Threshold 5 of the voltage detector for a rising VCC"
+VPVD6 = "Threshold 6 of the voltage detector for a rising VCC"
+VPVD7 = "Threshold 7 of the voltage detector for a rising VCC"
+tLOCK = "Lock time of the PLL"
+VREF10 = "Buffered reference of 1.024 V"
+tstart_OPA = "Start-up time of an operational amplifier"
+VREF1024 = "Buffered reference of 1.024 V"
+"tSU(OPA)" = "Start-up time of an operational amplifier"
+VREFBUF21 = "Buffered reference of 2.14 V"
+VREFBUF26 = "Buffered reference of 2.66 V"
+VREFBUF15 = "Buffered reference of 1.5 V"
+VREFBUF20 = "Buffered reference of 2.048 V"
+VREFBUF25 = "Buffered reference of 2.5 V"
+tSETTLING = "Settling time of the DAC for a full-scale step"
+tWAKEUP = "Wake-up time of the DAC"
+VPOR = "Threshold of the power-on reset for a rising VCC"
+VPDR = "Threshold of the power-down reset for a falling VCC"
+fMSI = "Frequency of the MSI oscillator"
+"tStab(MSI)" = "Stabilisation time of the MSI oscillator"
+VREF06 = "Buffered reference of 0.6 V"
+"tWAKEUP(DAC)" = "Wake-up time of the DAC"
+
+[document."PY32F002A Datasheet"]
+revision = "V0.2"
+title = "PY32F002A datasheet"
+url = "https://www.puyasemi.com/download_path/%E6%95%B0%E6%8D%AE%E6%89%8B%E5%86%8C/MCU%20%E5%BE%AE%E5%A4%84%E7%90%86%E5%99%A8/PY32F002A_Datasheet_V0.2.pdf"
+
+[document."PY32F002A Reference Manual"]
+revision = "V1.4"
+title = "PY32F002A reference manual"
+url = "https://www.puyasemi.com/download_path/%E7%94%A8%E6%88%B7%E6%89%8B%E5%86%8C/MCU%20%E5%BE%AE%E5%A4%84%E7%90%86%E5%99%A8/PY32F002A_Reference_Manual_V1.4.pdf"
+
+[document.AN1065]
+revision = "V1.6"
+title = "PY32F030/PY32F003/PY32F002A series, usage notes for each module (application note)"
+url = "https://www.puyasemi.com/download_path/%E5%BA%94%E7%94%A8%E7%AC%94%E8%AE%B0/MCU%20%E5%BE%AE%E5%A4%84%E7%90%86%E5%99%A8/AN1065_PY32F030_PY32F003_PY32F002A%E7%B3%BB%E5%88%97_%E5%BA%94%E7%94%A8%E6%B3%A8%E6%84%8F%E4%BA%8B%E9%A1%B9V1.6.pdf"
+
+[document.DDI0484]
+revision = "C"
+title = "Cortex-M0+ Technical Reference Manual, r0p1"
+url = "https://documentation-service.arm.com/static/60411750ee937942ba301773"
+
+[document.DDI0419]
+revision = "E"
+title = "ARMv6-M Architecture Reference Manual"
+url = "https://documentation-service.arm.com/static/5f8ff05ef86e16515cdbf826"
+
+[document."PY32F002B Datasheet"]
+revision = "V1.8"
+title = "PY32F002B datasheet"
+url = "https://www.puyasemi.com/download_path/%E6%95%B0%E6%8D%AE%E6%89%8B%E5%86%8C/MCU%20%E5%BE%AE%E5%A4%84%E7%90%86%E5%99%A8/PY32F002B_Datasheet_V1.8.pdf"
+
+[document."PY32F002B Reference Manual"]
+revision = "V1.0"
+title = "PY32F002B reference manual"
+url = "https://www.puyasemi.com/download_path/%E7%94%A8%E6%88%B7%E6%89%8B%E5%86%8C/MCU%20%E5%BE%AE%E5%A4%84%E7%90%86%E5%99%A8/PY32F002B_Reference_Manual_V1.0.pdf"
+
+[document."PY32F002B-C Datasheet"]
+revision = "V1.1"
+title = "PY32F002B-C datasheet"
+url = "https://www.puyasemi.com/download_path/%E6%95%B0%E6%8D%AE%E6%89%8B%E5%86%8C/MCU%20%E5%BE%AE%E5%A4%84%E7%90%86%E5%99%A8/PY32F002B-C_Datasheet_V1.1.pdf"
+
+[document."PY32F002B-C Reference Manual"]
+revision = "V1.0"
+title = "PY32F002B-C reference manual"
+url = "https://www.puyasemi.com/download_path/%E7%94%A8%E6%88%B7%E6%89%8B%E5%86%8C/MCU%20%E5%BE%AE%E5%A4%84%E7%90%86%E5%99%A8/PY32F002B-C_Reference_Manual_V1.0.pdf"
+
+[document."PY32F003 Datasheet"]
+revision = "V1.9"
+title = "PY32F003 datasheet"
+url = "https://www.puyasemi.com/download_path/%E6%95%B0%E6%8D%AE%E6%89%8B%E5%86%8C/MCU%20%E5%BE%AE%E5%A4%84%E7%90%86%E5%99%A8/PY32F003_Datasheet_V1.9.pdf"
+
+[document."PY32F003 Reference Manual"]
+revision = "V1.5"
+title = "PY32F003 reference manual"
+url = "https://www.puyasemi.com/download_path/%E7%94%A8%E6%88%B7%E6%89%8B%E5%86%8C/MCU%20%E5%BE%AE%E5%A4%84%E7%90%86%E5%99%A8/PY32F003_Reference_Manual_V1.5.pdf"
+
+[document."PY32F021 Datasheet (Chinese)"]
+revision = "V0.5"
+title = "PY32F021 series datasheet (Chinese)"
+url = "https://www.yongchangmcu.com/userfile/productPic/20250326180542.pdf"
+
+[document."PY32F021 Reference Manual (Chinese)"]
+revision = "V0.5"
+title = "PY32F021 series reference manual (Chinese)"
+url = "https://www.yongchangmcu.com/userfile/productPic/20250326180615.pdf"
+
+[document."PY32F030 Datasheet"]
+revision = "V1.8"
+title = "PY32F030 series 32-bit ARM Cortex-M0+ microcontroller datasheet"
+url = "https://www.puyasemi.com/download_path/%E6%95%B0%E6%8D%AE%E6%89%8B%E5%86%8C/MCU%20%E5%BE%AE%E5%A4%84%E7%90%86%E5%99%A8/PY32F030_Datasheet_V1.8.pdf"
+
+[document."PY32F030 Reference Manual"]
+revision = "V1.6"
+title = "PY32F030 reference manual"
+url = "https://www.puyasemi.com/download_path/%E7%94%A8%E6%88%B7%E6%89%8B%E5%86%8C/MCU%20%E5%BE%AE%E5%A4%84%E7%90%86%E5%99%A8/PY32F030_Reference_Manual_V1.6.pdf"
+
+[document."PY32F031 Datasheet"]
+revision = "V1.1"
+title = "PY32F031 datasheet"
+url = "https://www.puyasemi.com/download_path/%E6%95%B0%E6%8D%AE%E6%89%8B%E5%86%8C/MCU/PY32F031_Datasheet_V1.1.pdf"
+
+[document."PY32F031 Reference Manual"]
+revision = "V0.6"
+title = "PY32F031 reference manual"
+url = "https://www.puyasemi.com/download_path/%E7%94%A8%E6%88%B7%E6%89%8B%E5%86%8C/MCU/PY32F031_Reference_Manual_V0.6.pdf"
+
+[document.AN1038]
+revision = "V1.6"
+title = "PY32F031 series, usage notes for each module (application note)"
+url = "https://www.puyasemi.com/download_path/%E5%BA%94%E7%94%A8%E7%AC%94%E8%AE%B0/MCU/AN1038_PY32F031%E7%B3%BB%E5%88%97_%E5%BA%94%E7%94%A8%E6%B3%A8%E6%84%8F%E4%BA%8B%E9%A1%B9V1.6.pdf"
+
+[document."PY32F032 Datasheet"]
+revision = "V0.11"
+title = "PY32F032 datasheet"
+url = "https://www.puyasemi.com/download_path/%E6%95%B0%E6%8D%AE%E6%89%8B%E5%86%8C/MCU/PY32F032_Datasheet_V0.11.pdf"
+
+[document."PY32F032 Reference Manual (Chinese)"]
+revision = "V0.3"
+title = "PY32F032 series reference manual (Chinese)"
+url = "https://www.puyasemi.com/download_path/%E7%94%A8%E6%88%B7%E6%89%8B%E5%86%8C/MCU/PY32F032%E7%B3%BB%E5%88%97%E5%8F%82%E8%80%83%E6%89%8B%E5%86%8C_V0.3.pdf"
+
+[document.AN1113]
+revision = "V1.2"
+title = "PY32F032 series, usage notes for each module (application note)"
+url = "https://www.puyasemi.com/download_path/%E5%BA%94%E7%94%A8%E7%AC%94%E8%AE%B0/MCU/AN1113_PY32F032%E7%B3%BB%E5%88%97_%E5%BA%94%E7%94%A8%E6%B3%A8%E6%84%8F%E4%BA%8B%E9%A1%B9V1.2.pdf"
+
+[document."PY32F040 Datasheet"]
+revision = "V1.1"
+title = "PY32F040 datasheet"
+url = "https://www.puyasemi.com/download_path/%E6%95%B0%E6%8D%AE%E6%89%8B%E5%86%8C/MCU%20%E5%BE%AE%E5%A4%84%E7%90%86%E5%99%A8/PY32F040_Datasheet_V1.1.pdf"
+
+[document."PY32F040 Reference Manual"]
+revision = "V0.2"
+title = "PY32F040 reference manual"
+url = "https://www.puyasemi.com/download_path/%E7%94%A8%E6%88%B7%E6%89%8B%E5%86%8C/MCU%20%E5%BE%AE%E5%A4%84%E7%90%86%E5%99%A8/PY32F040_Reference_Manual_V0.2.pdf"
+
+[document.AN1034E]
+revision = "V1.7"
+title = "PY32F040 series application notes"
+url = "https://www.puyasemi.com/download_path/%E5%BA%94%E7%94%A8%E7%AC%94%E8%AE%B0/MCU%20%E5%BE%AE%E5%A4%84%E7%90%86%E5%99%A8/AN1034E_PY32F040%20Series_Application_NotesV1.7.pdf"
+
+[document."PY32F040-E Datasheet"]
+revision = "V1.2"
+title = "PY32F040-E datasheet"
+url = "https://www.puyasemi.com/download_path/%E6%95%B0%E6%8D%AE%E6%89%8B%E5%86%8C/MCU/PY32F040-E_Datasheet_V1.2.pdf"
+
+[document."PY32F040-E Reference Manual"]
+revision = "V0.2"
+title = "PY32F040-E reference manual"
+url = "https://www.puyasemi.com/download_path/%E7%94%A8%E6%88%B7%E6%89%8B%E5%86%8C/MCU/PY32F040-E_Reference_Manual_V0.2.pdf"
+
+[document."PY32F071 Datasheet"]
+revision = "V0.8"
+title = "PY32F071 datasheet"
+url = "https://www.puyasemi.com/download_path/%E6%95%B0%E6%8D%AE%E6%89%8B%E5%86%8C/MCU%20%E5%BE%AE%E5%A4%84%E7%90%86%E5%99%A8/PY32F071_Datasheet_V0.8.pdf"
+
+[document."PY32F07X Reference Manual"]
+revision = "V0.2"
+title = "PY32F07X reference manual"
+url = "https://www.puyasemi.com/download_path/%E7%94%A8%E6%88%B7%E6%89%8B%E5%86%8C/MCU%20%E5%BE%AE%E5%A4%84%E7%90%86%E5%99%A8/PY32F07X_Reference_Manual_V0.2.pdf"
+
+[document.AN1033E]
+revision = "V1.7"
+title = "PY32F071/PY32F072 series application notes"
+url = "https://www.puyasemi.com/download_path/%E5%BA%94%E7%94%A8%E7%AC%94%E8%AE%B0/MCU%20%E5%BE%AE%E5%A4%84%E7%90%86%E5%99%A8/AN1033E_PY32F071_PY32F072%20Series_Application_NotesV1.7.pdf"
+
+[document."PY32F071-E Datasheet"]
+revision = "V1.4"
+title = "PY32F071-E datasheet"
+url = "https://www.puyasemi.com/download_path/%E6%95%B0%E6%8D%AE%E6%89%8B%E5%86%8C/MCU%20%E5%BE%AE%E5%A4%84%E7%90%86%E5%99%A8/PY32F071-E_Datasheet_V1.4.pdf"
+
+[document."PY32F07x-E Reference Manual"]
+revision = "V0.2"
+title = "PY32F07x-E reference manual"
+url = "https://www.puyasemi.com/download_path/%E7%94%A8%E6%88%B7%E6%89%8B%E5%86%8C/MCU/PY32F07X-E_Reference_Manual_V0.2.pdf"
+
+[document."PY32F072 Datasheet"]
+revision = "V1.3"
+title = "PY32F072 datasheet"
+url = "https://www.puyasemi.com/download_path/%E6%95%B0%E6%8D%AE%E6%89%8B%E5%86%8C/MCU%20%E5%BE%AE%E5%A4%84%E7%90%86%E5%99%A8/PY32F072_Datasheet_V1.3.pdf"
+
+[document."PY32F072-E Datasheet"]
+revision = "V1.2"
+title = "PY32F072-E datasheet"
+url = "https://www.puyasemi.com/download_path/%E6%95%B0%E6%8D%AE%E6%89%8B%E5%86%8C/MCU/PY32F072-E_Datasheet_V1.2.pdf"
+
+[document."PY32L020 Datasheet"]
+revision = "V2.0"
+title = "PY32L020 datasheet"
+url = "https://www.puyasemi.com/download_path/%E6%95%B0%E6%8D%AE%E6%89%8B%E5%86%8C/MCU/PY32L020_Datasheet_V2.0.pdf"
+
+[document."PY32L020 Reference Manual"]
+revision = "V1.3"
+title = "PY32L020 reference manual"
+url = "https://www.puyasemi.com/download_path/%E7%94%A8%E6%88%B7%E6%89%8B%E5%86%8C/MCU/PY32L020_Reference_Manual_V1.3.pdf"
+
+[document."PY32L090 Datasheet"]
+revision = "V1.4"
+title = "PY32L090 datasheet"
+url = "https://www.puyasemi.com/download_path/%E6%95%B0%E6%8D%AE%E6%89%8B%E5%86%8C/MCU/PY32L090_Datasheet_V1.4.pdf"
+
+[document."PY32L090 Reference Manual (Chinese)"]
+revision = "V0.2"
+title = "PY32L090 series reference manual (Chinese)"
+url = "https://www.puyasemi.com/download_path/%E7%94%A8%E6%88%B7%E6%89%8B%E5%86%8C/MCU/PY32L090%E7%B3%BB%E5%88%97%E5%8F%82%E8%80%83%E6%89%8B%E5%86%8C_V0.2.pdf"
+
+[document."PY32T090 Reference Manual"]
+revision = "V0.3"
+title = "PY32T090 reference manual"
+url = "https://www.puyasemi.com/download_path/%E7%94%A8%E6%88%B7%E6%89%8B%E5%86%8C/MCU/PY32T090_ReferenceManual_V0.3.pdf"
+
+[document.AN1112]
+revision = "V1.1"
+title = "PY32L090 series, usage notes for each module (application note)"
+url = "https://www.puyasemi.com/download_path/%E5%BA%94%E7%94%A8%E7%AC%94%E8%AE%B0/MCU/AN1112_PY32L090%E7%B3%BB%E5%88%97_%E5%BA%94%E7%94%A8%E6%B3%A8%E6%84%8F%E4%BA%8B%E9%A1%B9V1.1.pdf"

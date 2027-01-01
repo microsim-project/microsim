@@ -3,6 +3,7 @@
 # brackets, chapter 36.
 
 name = "ATmega328P"
+documents = ["DS40002061", "DS80000855", "DS40002198"]
 
 # Section 14.3.2: PC6 is the reset pin unless the RSTDISBL fuse is programmed.
 signals = ["RESET"]

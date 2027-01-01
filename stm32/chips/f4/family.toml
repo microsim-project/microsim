@@ -14,3 +14,67 @@ interrupt_base = 0
 
 # GPIOx_* registers, x = A to E and H. Section 8.4.
 port = "GPIO{port}"
+
+[symbols]
+tRSTTEMPO = "Reset temporization after the power-on reset"
+"VNF(NRST)" = "Shortest pulse on NRST that is not filtered"
+fHSI = "Frequency of the HSI oscillator"
+"tsu(HSI)" = "Start-up time of the HSI oscillator"
+tLOCK = "Lock time of a PLL"
+fLSI = "Frequency of the LSI oscillator"
+"tsu(LSI)" = "Start-up time of the LSI oscillator"
+tSTAB = "Power-up time of the ADC"
+V25 = "Voltage of the temperature sensor at 25 °C"
+Avg_Slope = "Average slope of the temperature sensor, for each degree Celsius"
+"tSTART(TS)" = "Start-up time of the temperature sensor"
+TS_temp = "Shortest sampling time of the ADC for the temperature sensor"
+TS_vbat = "Shortest sampling time of the ADC for VBAT"
+VREFINT = "Internal reference voltage"
+"tSTART(VREFINT)" = "Start-up time of the internal reference voltage"
+TS_vrefint = "Shortest sampling time of the ADC for the internal reference voltage"
+RPU = "Pull-up of a pad"
+RPD = "Pull-down of a pad"
+"RPU(NRST)" = "Pull-up of NRST"
+tprog = "Time to program a byte, a half-word or a word of the flash memory"
+"tERASE16KB(x8)" = "Time to erase a sector of 16 Kbytes of the flash memory, 8 bits at a time"
+"tERASE16KB(x16)" = "Time to erase a sector of 16 Kbytes of the flash memory, 16 bits at a time"
+"tERASE16KB(x32)" = "Time to erase a sector of 16 Kbytes of the flash memory, 32 bits at a time"
+"tERASE64KB(x8)" = "Time to erase a sector of 64 Kbytes of the flash memory, 8 bits at a time"
+"tERASE64KB(x16)" = "Time to erase a sector of 64 Kbytes of the flash memory, 16 bits at a time"
+"tERASE64KB(x32)" = "Time to erase a sector of 64 Kbytes of the flash memory, 32 bits at a time"
+"tERASE128KB(x8)" = "Time to erase a sector of 128 Kbytes of the flash memory, 8 bits at a time"
+"tERASE128KB(x16)" = "Time to erase a sector of 128 Kbytes of the flash memory, 16 bits at a time"
+"tERASE128KB(x32)" = "Time to erase a sector of 128 Kbytes of the flash memory, 32 bits at a time"
+"tME(x8)" = "Time to erase the whole flash memory, 8 bits at a time"
+"tME(x16)" = "Time to erase the whole flash memory, 16 bits at a time"
+"tME(x32)" = "Time to erase the whole flash memory, 32 bits at a time"
+
+[document.DS10314]
+revision = "8"
+title = "STM32F411xC/xE datasheet"
+url = "https://www.st.com/resource/en/datasheet/stm32f411ce.pdf"
+
+[document.RM0383]
+revision = "4"
+title = "STM32F411xC/E advanced Arm-based 32-bit MCUs, reference manual"
+url = "https://www.st.com/resource/en/reference_manual/rm0383-stm32f411xce-advanced-armbased-32bit-mcus-stmicroelectronics.pdf"
+
+[document.ES0287]
+revision = "6"
+title = "STM32F411xC/xE device errata"
+url = "https://www.st.com/resource/en/errata_sheet/es0287-stm32f411xcxe-device-errata-stmicroelectronics.pdf"
+
+[document.AN4031]
+revision = "3"
+title = "Using the STM32F2, STM32F4 and STM32F7 Series DMA controller, application note"
+url = "https://www.st.com/resource/en/application_note/an4031-using-the-stm32f2-stm32f4-and-stm32f7-series-dma-controller-stmicroelectronics.pdf"
+
+[document.PM0214]
+revision = "10"
+title = "STM32 Cortex-M4 MCUs and MPUs programming manual"
+url = "https://www.st.com/resource/en/programming_manual/pm0214-stm32-cortexm4-mcus-and-mpus-programming-manual-stmicroelectronics.pdf"
+
+[document.100166]
+revision = "0001-04"
+title = "Arm Cortex-M4 Processor Technical Reference Manual, r0p1"
+url = "https://documentation-service.arm.com/static/5fce431be167456a35b36ade"

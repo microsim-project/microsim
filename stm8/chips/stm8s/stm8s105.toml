@@ -11,6 +11,7 @@
 # vector, and what it leaves in the registers.
 
 name = "STM8S105"
+documents = ["DS5855", "RM0016", "ES0110", "PM0044"]
 
 # The stack pointer after reset: the end of RAM. DS5855 section 6.1: "The top
 # of the stack is at the RAM end address", and RM0016 section 3.1.2 and PM0044

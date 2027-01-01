@@ -28,3 +28,123 @@ port = "PORT{port}"
 
 # Section 23.11 and others name a 16-bit register's bytes CNTL and CNTH.
 byte_names = ["L", "H"]
+
+[symbols]
+RP = "Pull-up of an I/O pin"
+"RP(PA0)" = "Pull-up of PA0, the RESET pin"
+"fOSC20M(16)" = "Frequency of the 16/20 MHz oscillator with 16 MHz selected"
+"fOSC20M(20)" = "Frequency of the 16/20 MHz oscillator with 20 MHz selected"
+"tSTART(OSC20M)" = "Start-up time of the 16/20 MHz oscillator"
+fOSCULP32K = "Frequency of the 32.768 kHz oscillator"
+"tSTART(OSCULP32K)" = "Start-up time of the 32.768 kHz oscillator"
+tWAKEUP = "Start-up time after the release of a reset"
+tRST = "Shortest pulse on RESET that resets the chip for sure"
+"VPOR(rising)" = "Threshold of the power-on reset for a rising VDD"
+"VPOR(falling)" = "Threshold of the power-on reset for a falling VDD"
+"VBOD(0)" = "Level of the brown-out detector at BODLEVEL0"
+"VBOD(2)" = "Level of the brown-out detector at BODLEVEL2"
+"VBOD(7)" = "Level of the brown-out detector at BODLEVEL7"
+"VHYS(0)" = "Hysteresis of the brown-out detector at BODLEVEL0"
+"VHYS(2)" = "Hysteresis of the brown-out detector at BODLEVEL2"
+"VHYS(7)" = "Hysteresis of the brown-out detector at BODLEVEL7"
+tBOD = "Time that VCC has to be too low for the brown-out detector to reset the chip"
+"tSTART(BOD)" = "Start-up time of the brown-out detector"
+"VVLM(0)" = "Threshold of the voltage level monitor above the level of the brown-out detector, with VLMLVL = 0"
+"VVLM(1)" = "Threshold of the voltage level monitor above the level of the brown-out detector, with VLMLVL = 1"
+"VVLM(2)" = "Threshold of the voltage level monitor above the level of the brown-out detector, with VLMLVL = 2"
+"tPROG(WP)" = "Time to write a page of the flash memory or the EEPROM"
+"tPROG(ER)" = "Time to erase a page of the flash memory or the EEPROM"
+"tPROG(ERWP)" = "Time to erase and write a page of the flash memory or the EEPROM"
+"tPROG(EEER)" = "Time to erase the whole EEPROM"
+"tSTART(VREF)" = "Start-up time of a voltage reference"
+VDDINT055V = "Lowest VDD for the reference of 0.55 V"
+VDDINT11V = "Lowest VDD for the reference of 1.1 V"
+VDDINT15V = "Lowest VDD for the reference of 1.5 V"
+VDDINT25V = "Lowest VDD for the reference of 2.5 V"
+VDDINT43V = "Lowest VDD for the reference of 4.3 V"
+"INT055V(ADC)" = "Reference of 0.55 V of the ADCs"
+"INT11V(ADC)" = "Reference of 1.1 V of the ADCs"
+"INT15V(ADC)" = "Reference of 1.5 V of the ADCs"
+"INT25V(ADC)" = "Reference of 2.5 V of the ADCs"
+"INT43V(ADC)" = "Reference of 4.3 V of the ADCs"
+"INT055V(DAC)" = "Reference of 0.55 V of the DACs and analog comparators"
+"INT11V(DAC)" = "Reference of 1.1 V of the DACs and analog comparators"
+"INT15V(DAC)" = "Reference of 1.5 V of the DACs and analog comparators"
+"INT25V(DAC)" = "Reference of 2.5 V of the DACs and analog comparators"
+"INT43V(DAC)" = "Reference of 4.3 V of the DACs and analog comparators"
+"tSTART(AC)" = "Start-up time of an analog comparator"
+"tPD(AC)" = "Propagation delay of an analog comparator"
+"tPD(AC,LP)" = "Propagation delay of an analog comparator in low-power mode"
+"VHYS(AC0)" = "Hysteresis of an analog comparator with HYSMODE = 0"
+"VHYS(AC1)" = "Hysteresis of an analog comparator with HYSMODE = 1"
+"VHYS(AC2)" = "Hysteresis of an analog comparator with HYSMODE = 2"
+"VHYS(AC3)" = "Hysteresis of an analog comparator with HYSMODE = 3"
+"VHYS(AC0,LP)" = "Hysteresis of an analog comparator with HYSMODE = 0 in low-power mode"
+"VHYS(AC1,LP)" = "Hysteresis of an analog comparator with HYSMODE = 1 in low-power mode"
+"VHYS(AC2,LP)" = "Hysteresis of an analog comparator with HYSMODE = 2 in low-power mode"
+"VHYS(AC3,LP)" = "Hysteresis of an analog comparator with HYSMODE = 3 in low-power mode"
+
+[document.DS40002204]
+revision = "A"
+title = "ATtiny1614/1616/1617 datasheet"
+url = "https://ww1.microchip.com/downloads/en/DeviceDoc/ATtiny1614-16-17-DataSheet-DS40002204A.pdf"
+
+[document.DS80000886]
+revision = "C"
+title = "ATtiny1614/1616/1617 silicon errata and data sheet clarifications"
+url = "https://ww1.microchip.com/downloads/aemDocuments/documents/MCU08/ProductDocuments/Errata/ATtiny1614-16-17-SilConErrataClarif-DS80000886C.pdf"
+
+[document.DS40002205]
+revision = "A"
+title = "ATtiny3216/3217 datasheet"
+url = "https://ww1.microchip.com/downloads/aemDocuments/documents/MCU08/ProductDocuments/DataSheets/ATtiny3216-17-DataSheet-DS40002205A.pdf"
+
+[document.DS40002287]
+revision = "A"
+title = "ATtiny212/214/412/414/416 datasheet"
+url = "https://ww1.microchip.com/downloads/en/DeviceDoc/ATtiny212-214-412-414-416-DataSheet-DS40002287A.pdf"
+
+[document.DS40002288]
+revision = "A"
+title = "ATtiny417/814/816/817 datasheet"
+url = "https://ww1.microchip.com/downloads/aemDocuments/documents/MCU08/ProductDocuments/DataSheets/ATtiny417-814-816-817-DataSheet-DS40002288A.pdf"
+
+[document.DS40002312]
+revision = "A"
+title = "ATtiny804/806/807/1604/1606/1607 datasheet"
+url = "https://ww1.microchip.com/downloads/aemDocuments/documents/MCU08/ProductDocuments/DataSheets/ATtiny804-06-07-1604-06-07-DataSheet-DS40002312A.pdf"
+
+[document.DS40002318]
+revision = "A"
+title = "ATtiny202/204/402/404/406 datasheet"
+url = "https://ww1.microchip.com/downloads/aemDocuments/documents/MCU08/ProductDocuments/DataSheets/ATtiny202-204-402-404-406-DataSheet-DS40002318A.pdf"
+
+[document.DS80000887]
+revision = "C"
+title = "ATtiny3216/3217 silicon errata and data sheet clarifications"
+url = "https://ww1.microchip.com/downloads/aemDocuments/documents/MCU08/ProductDocuments/Errata/ATtiny3216-17-SilConErrataClarif-DS80000887.pdf"
+
+[document.DS80000933]
+revision = "D"
+title = "ATtiny212/214/412/414/416 silicon errata and data sheet clarifications"
+url = "https://ww1.microchip.com/downloads/aemDocuments/documents/MCU08/ProductDocuments/Errata/ATtiny212-214-412-414-416-SilConErrataClarif-DS80000933.pdf"
+
+[document.DS80000934]
+revision = "B"
+title = "ATtiny417/814/816/817 silicon errata and data sheet clarifications"
+url = "https://ww1.microchip.com/downloads/aemDocuments/documents/MCU08/ProductDocuments/Errata/ATtiny417-814-816-817-SilConErrataClarif-DS80000934.pdf"
+
+[document.DS80000951]
+revision = "A"
+title = "ATtiny804/806/807/1604/1606/1607 silicon errata and data sheet clarification"
+url = "https://ww1.microchip.com/downloads/aemDocuments/documents/MCU08/ProductDocuments/Errata/ATtiny804-06-07-1604-06-07-SilConErrataClarif-DS80000951A.pdf"
+
+[document.DS80000956]
+revision = "C"
+title = "ATtiny202/204/402/404/406 silicon errata and data sheet clarifications"
+url = "https://ww1.microchip.com/downloads/aemDocuments/documents/MCU08/ProductDocuments/Errata/ATtiny202-204-402-404-406-SilConErrataClarif-DS80000956.pdf"
+
+[document.DS40002198]
+revision = "B"
+title = "AVR Instruction Set Manual"
+url = "https://ww1.microchip.com/downloads/en/DeviceDoc/AVR-InstructionSet-Manual-DS40002198.pdf"

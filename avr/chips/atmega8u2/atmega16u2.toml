@@ -3,6 +3,7 @@
 # brackets, chapter 28.
 
 name = "ATmega16U2"
+documents = ["7799", "DS40002198"]
 
 # Section 2.2.12 and table 12-6: PC1 is the RESET pin unless the RSTDISBL fuse
 # is programmed. Section 23.6.3: with the HWBE fuse programmed, PD7 is sampled

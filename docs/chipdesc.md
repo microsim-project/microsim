@@ -9,10 +9,11 @@ a chip. [Chip description format](chip-format.md) defines every key.
 
 A description is three kinds of file. A **family file**, `family.toml`, has
 the rules every chip of a family follows, such as the default register size
-and the access widths. A **kind file** describes one kind of peripheral, such
+and the access widths, and says what the symbols of the parameters stand for and
+which documents there are. A **kind file** describes one kind of peripheral, such
 as the STM32C0's USART, with its registers, interrupts and signals. A **chip
 file** says which peripheral of which kind sits where, and has the chip's
-core, memories, parts, pads, packages and fuses.
+documents, core, memories, parts, pads, packages, fuses and parameters.
 
 The files are with the crates that model each family:
 

@@ -14,3 +14,51 @@ interrupt_base = 0
 
 # GPIOx_* registers, x = A, B, C, D, F. Section 8.5.
 port = "GPIO{port}"
+
+[symbols]
+tRSTTEMPO = "Reset temporization after the power-on reset"
+"VNF(NRST)" = "Shortest pulse on NRST that is not filtered"
+"tWULPSTOP(FPD_STOP=0)" = "Wake-up time from Stop mode with the flash memory powered on"
+"tWULPSTOP(FPD_STOP=1)" = "Wake-up time from Stop mode with the flash memory powered down"
+tWUSTBY = "Wake-up time from Standby mode"
+tWUSHDN = "Wake-up time from Shutdown mode"
+fHSI48 = "Frequency of the HSI48 oscillator"
+"tsu(HSI48)" = "Start-up time of the HSI48 oscillator"
+fLSI = "Frequency of the LSI oscillator"
+"tSU(LSI)" = "Start-up time of the LSI oscillator"
+RPU = "Pull-up of a pad"
+RPD = "Pull-down of a pad"
+"RPU(NRST)" = "Pull-up of NRST"
+tprog = "Time to program 64 bits of the flash memory"
+tERASE = "Time to erase a page of the flash memory"
+tME = "Time to erase the whole flash memory"
+
+[document.DS13867]
+revision = "4"
+title = "STM32C031x4/x6 datasheet"
+url = "https://www.st.com/resource/en/datasheet/stm32c031c6.pdf"
+
+[document.RM0490]
+revision = "6"
+title = "STM32C0 series advanced Arm-based 32-bit MCUs, reference manual"
+url = "https://www.st.com/resource/en/reference_manual/rm0490-stm32c0x1-advanced-armbased-32bit-mcus-stmicroelectronics.pdf"
+
+[document.ES0568]
+revision = "4"
+title = "STM32C031x4/x6 device errata"
+url = "https://www.st.com/resource/en/errata_sheet/es0568-stm32c031x4x6-device-errata-stmicroelectronics.pdf"
+
+[document.AN2548]
+revision = "9"
+title = "Introduction to DMA controller for STM32 MCUs, application note"
+url = "https://www.st.com/resource/en/application_note/an2548-introduction-to-dma-controller-for-stm32-mcus-stmicroelectronics.pdf"
+
+[document.DDI0484]
+revision = "C"
+title = "Cortex-M0+ Technical Reference Manual, r0p1"
+url = "https://documentation-service.arm.com/static/60411750ee937942ba301773"
+
+[document.DDI0419]
+revision = "E"
+title = "ARMv6-M Architecture Reference Manual"
+url = "https://documentation-service.arm.com/static/5f8ff05ef86e16515cdbf826"

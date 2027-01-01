@@ -5,6 +5,7 @@
 # peripherals are those of DS13867 figure 1.
 
 name = "STM32C031"
+documents = ["DS13867", "RM0490", "ES0568", "AN2548", "DDI0484", "DDI0419"]
 
 # Signals of no peripheral with registers. RM0490 rev 6 section 8.3.2 gives the
 # core's EVENTOUT, chapter 21 the IRTIM's IR_OUT and table 171 the debug port's

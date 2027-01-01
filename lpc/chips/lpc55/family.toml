@@ -16,3 +16,35 @@ interrupt_base = 0
 port = "GPIO"
 pad = "PIO{port}_{bit}"
 port_bits = 32
+
+[symbols]
+Rpu = "Pull-up of a pad"
+Rpd = "Pull-down of a pad"
+fFRO_HF = "Frequency of the FRO's 96 MHz output"
+fFRO_1M = "Frequency of the 1 MHz FRO"
+fFRO_32K = "Frequency of the 32 kHz FRO"
+
+[document.LPC55S6x]
+revision = "2.5"
+title = "LPC55S6x 32-bit Arm Cortex-M33 microcontroller, data sheet"
+url = "https://www.nxp.com/docs/en/data-sheet/LPC55S6x.pdf"
+
+[document.UM11126]
+revision = "2.8"
+title = "LPC55S6x/LPC55S2x/LPC552x user manual"
+url = "https://www.nxp.com/products/LPC55S6x"
+
+[document.ES_LPC55S6x]
+revision = "2.9"
+title = "LPC55S6x errata sheet"
+url = "https://www.nxp.com/docs/en/errata/ES_LPC55S6X.pdf"
+
+[document.100230]
+revision = "0003-00"
+title = "Arm Cortex-M33 Processor Technical Reference Manual, r0p3"
+url = "https://documentation-service.arm.com/static/5e7c93a716d2907d594071bc"
+
+[document.SDEN-756493]
+revision = "14.0"
+title = "Cortex-M33 (AT623) and Cortex-M33 with FPU (AT624) Software Developers Errata Notice"
+url = "https://documentation-service.arm.com/static/624ffc3364e3265f7c90ab1e"

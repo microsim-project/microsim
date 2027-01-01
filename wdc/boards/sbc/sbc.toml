@@ -2,6 +2,7 @@
 # and 32 KiB of ROM. The board is Microsim's own design, so this file is its schematic.
 
 name = "W65C02S-SBC"
+documents = ["W65C02S", "W65C22", "W65C51N"]
 
 [core.w65c02s]
 checked = true

@@ -8,6 +8,14 @@
 # to 6.4.16.
 
 name = "PY32L090"
+documents = [
+  "PY32L090 Datasheet",
+  "PY32L090 Reference Manual (Chinese)",
+  "PY32T090 Reference Manual",
+  "AN1112",
+  "DDI0484",
+  "DDI0419",
+]
 
 # Signals of no peripheral with registers. DS tables 3-3 to 3-6 give the core's
 # EVENTOUT, IR_OUT and the debug port's SWDIO and SWCLK. The others are of DS

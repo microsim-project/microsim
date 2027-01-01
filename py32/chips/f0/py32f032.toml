@@ -8,6 +8,13 @@
 # The chip has two versions. The parts of version B end in "-B".
 
 name = "PY32F032"
+documents = [
+  "PY32F032 Datasheet",
+  "PY32F032 Reference Manual (Chinese)",
+  "AN1113",
+  "DDI0484",
+  "DDI0419",
+]
 
 # Signals of no peripheral with registers. DS tables 3-3 to 3-5 give the core's
 # EVENTOUT, IR_OUT and the debug port's SWDIO and SWCLK. The others are of DS

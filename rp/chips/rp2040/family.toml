@@ -11,3 +11,35 @@ widths = [32]
 
 # Interrupts as the "IRQ" column of table 81 counts them, section 2.3.2.
 interrupt_base = 0
+
+[symbols]
+fROSC = "Frequency of the ring oscillator during boot"
+"DVDDTH.POR" = "Threshold of DVDD for the power-on reset"
+"tPOR.ASSERT" = "Delay until the power-on reset asserts"
+"DVDDTH.BOD" = "Threshold of DVDD for the brown-out detector, as a part of the level that VSEL selects"
+"tBOD.ACTIVE" = "Delay until the brown-out detector is active after a reset"
+"tBOD.ASSERT" = "Delay until the brown-out detector asserts"
+"tBOD.ENABLE" = "Delay until the brown-out detector is active after its enabling"
+"tBOD.PROG" = "Delay until the brown-out detector is active after a change of its level"
+RPU = "Pull-up of a pad"
+RPD = "Pull-down of a pad"
+
+[document.RP2040-datasheet]
+revision = "4c5ccacb2c2f"
+title = "RP2040 datasheet"
+url = "https://datasheets.raspberrypi.com/rp2040/rp2040-datasheet.pdf"
+
+[document.DDI0194]
+revision = "H"
+title = "ARM PrimeCell Synchronous Serial Port (PL022) Technical Reference Manual, r1p4"
+url = "https://documentation-service.arm.com/static/5e8e3bc7fd977155116a9361"
+
+[document.DDI0484]
+revision = "C"
+title = "Cortex-M0+ Technical Reference Manual, r0p1"
+url = "https://documentation-service.arm.com/static/60411750ee937942ba301773"
+
+[document.DDI0419]
+revision = "E"
+title = "ARMv6-M Architecture Reference Manual"
+url = "https://documentation-service.arm.com/static/5f8ff05ef86e16515cdbf826"

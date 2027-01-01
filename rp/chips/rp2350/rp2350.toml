@@ -8,6 +8,13 @@
 # components from 0x4014_0000 on, which are for a debugger.
 
 name = "RP2350"
+documents = [
+  "RP2350-datasheet",
+  "100230",
+  "Hazard3",
+  "RISCV-Unprivileged",
+  "RISCV-Privileged",
+]
 
 # Section 3.9: each of the two processor sockets has "either a Cortex-M33
 # processor" "or a Hazard3 processor", and by default, "on devices where both

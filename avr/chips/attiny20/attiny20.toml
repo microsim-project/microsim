@@ -2,6 +2,7 @@
 # Addresses are in data memory, which starts with the I/O registers.
 
 name = "ATtiny20"
+documents = ["8235", "DS40002198"]
 
 # Table 10-7: PB3 is the RESET pin unless the RSTDISBL fuse is programmed.
 signals = ["RESET"]

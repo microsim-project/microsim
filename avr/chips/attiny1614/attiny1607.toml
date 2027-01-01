@@ -2,6 +2,7 @@
 # Instruction Set Manual DS40002198B.
 
 name = "ATtiny1607"
+documents = ["DS40002312", "DS80000951", "DS40002198"]
 
 # Table 5-1: PA0 is the UPDI pin as shipped, and RESET or a pin of the port as
 # FUSE.SYSCFG0 selects.

@@ -5,6 +5,7 @@
 # Revision C, the newest of the errata, chapter 27.
 
 name = "ATtiny85"
+documents = ["2586", "DS40002198"]
 
 # Table 10-3: PB5 is the RESET pin unless the RSTDISBL fuse is programmed.
 signals = ["RESET"]

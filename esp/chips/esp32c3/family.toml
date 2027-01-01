@@ -14,3 +14,22 @@ interrupt_base = 0
 port = "GPIO"
 pad = "GPIO{bit}"
 port_bits = 32
+
+[symbols]
+RPU = "Pull-up of an I/O pin"
+RPD = "Pull-down of an I/O pin"
+
+[document."ESP32-C3 TRM"]
+revision = "1.4"
+title = "ESP32-C3 Technical Reference Manual"
+url = "https://documentation.espressif.com/esp32-c3_technical_reference_manual_en.pdf"
+
+[document."ESP32-C3 Datasheet"]
+revision = "2.5"
+title = "ESP32-C3 Series Datasheet"
+url = "https://documentation.espressif.com/esp32-c3_datasheet_en.pdf"
+
+[document."ESP32-C3 Errata"]
+revision = "1.4"
+title = "ESP32-C3 Series SoC Errata"
+url = "https://docs.espressif.com/projects/esp-chip-errata/en/latest/esp32c3/esp-chip-errata-en-master-esp32c3.pdf"

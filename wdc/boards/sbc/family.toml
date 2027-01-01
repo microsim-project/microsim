@@ -10,3 +10,18 @@ widths = [8]
 
 # The core's interrupts are its pins, IRQB and NMIB, not numbered vectors.
 interrupt_base = 0
+
+[document.W65C02S]
+revision = "2022-04-08"
+title = "W65C02S 8-bit microprocessor"
+url = "https://www.westerndesigncenter.com/wdc/documentation/w65c02s.pdf"
+
+[document.W65C22]
+revision = "2010-09-13"
+title = "W65C22 (W65C22N and W65C22S) Versatile Interface Adapter (VIA) datasheet"
+url = "https://www.westerndesigncenter.com/wdc/documentation/w65c22.pdf"
+
+[document.W65C51N]
+revision = "2024-03-18"
+title = "W65C51N Asynchronous Communications Interface Adapter (ACIA) datasheet"
+url = "https://www.westerndesigncenter.com/wdc/documentation/w65c51n.pdf"

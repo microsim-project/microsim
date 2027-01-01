@@ -3,6 +3,7 @@
 # brackets, chapter 26.
 
 name = "ATtiny828"
+documents = ["8371", "DS40002198"]
 
 # Table 27: PD2 is the RESET pin unless the RSTDISBL fuse is programmed.
 signals = ["RESET"]

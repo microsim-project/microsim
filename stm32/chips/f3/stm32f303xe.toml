@@ -13,6 +13,7 @@
 # 0x6000_0000 are left to a model of the FMC.
 
 name = "STM32F303xE"
+documents = ["DocID026415", "RM0316", "ES0261", "AN2548", "PM0214", "100166"]
 
 # Signals of no peripheral with registers. DocID026415 rev 5 table 13: OSC_IN
 # and OSC_OUT are the HSE oscillator's pins and OSC32_IN and OSC32_OUT the

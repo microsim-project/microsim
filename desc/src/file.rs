@@ -26,6 +26,20 @@ pub struct Family {
     pub byte_names: Vec<String>,
     #[serde(default)]
     pub sleep_modes: Vec<String>,
+    /// What the symbols of the chips' parameters stand for.
+    #[serde(default)]
+    pub symbols: BTreeMap<String, String>,
+    /// The documents of the chips, by their numbers.
+    #[serde(default)]
+    pub document: BTreeMap<String, Document>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Document {
+    pub revision: String,
+    pub title: String,
+    pub url: String,
 }
 
 #[derive(Deserialize)]
@@ -111,6 +125,7 @@ pub enum Reset {
 #[serde(deny_unknown_fields)]
 pub struct Chip {
     pub name: String,
+    pub documents: Vec<String>,
     #[serde(default)]
     pub signals: Vec<String>,
     #[serde(default)]

@@ -9,6 +9,13 @@
 # section 12.1.3, and its gate from RM sections 8.6.12 to 8.6.15.
 
 name = "PY32F003"
+documents = [
+  "PY32F003 Datasheet",
+  "PY32F003 Reference Manual",
+  "AN1065",
+  "DDI0484",
+  "DDI0419",
+]
 
 # Signals of no peripheral with registers. DS sections 3.1 and 3.2 give the
 # core's EVENTOUT, IR_OUT and the debug port's SWDIO and SWCLK. The others are

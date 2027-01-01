@@ -42,6 +42,12 @@ What changes for users of `microsim-desc`.
 - Breaking: `Chip` has a new field, `alternative_thresholds`, and a chip file a
   table of the same name: input thresholds that a register selects.
 - A kind may give its `interrupts` by variant.
+- Breaking: `Parameter` has a new field, `description`, and a family file a table
+  `[symbols]`, which says what each symbol of its chips' parameters stands for. A
+  chip with a parameter that it lacks is refused.
+- Breaking: `Chip` has a new field, `documents`, its datasheet, manuals and
+  errata. A chip file has to name them with the key of the same name, and the
+  family file describes each in a table such as `[document.RM0490]`.
 
 ## 0.2.0
 

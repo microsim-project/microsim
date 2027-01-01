@@ -138,10 +138,11 @@ pub(crate) fn resistances(outputs: &Outputs) -> Vec<Parameter> {
     let levels = || outputs.kinds.values().flat_map(|kind| &kind.levels);
     let checked =
         outputs.kinds.values().all(|kind| kind.checked) && levels().all(|row| row.checked);
-    let highest = |symbol: &str, ohms: Option<f64>| {
+    let highest = |symbol: &str, level: &str, ohms: Option<f64>| {
         let maximum = Some(Resistance::from_uohms((ohms? * 1e6).round() as u64));
         Some(Parameter {
             symbol: symbol.to_owned(),
+            description: format!("Resistance of an output that drives {level}"),
             values: Values::Resistance(Limits { minimum: None, typical: None, maximum }),
             conditions: None,
             checked,
@@ -149,7 +150,7 @@ pub(crate) fn resistances(outputs: &Outputs) -> Vec<Parameter> {
     };
     let low = levels().map(Levels::low_ohms).reduce(f64::max);
     let high = levels().filter_map(Levels::high_ohms).reduce(f64::max);
-    [highest(LOW, low), highest(HIGH, high)].into_iter().flatten().collect()
+    [highest(LOW, "low", low), highest(HIGH, "high", high)].into_iter().flatten().collect()
 }
 
 /// The parameter for the resistance of an output that drives low, and that of

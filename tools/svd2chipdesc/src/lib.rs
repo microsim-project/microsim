@@ -320,6 +320,12 @@ register_size = {register_size}
 widths = [{register_size}]
 interrupt_base = 0
 port = \"GPIO{{port}}\"
+
+# TODO: replace by the documents that the description is checked against.
+[document.TODO]
+revision = \"TODO\"
+title = \"TODO\"
+url = \"https://TODO\"
 "
     )
 }
@@ -408,6 +414,7 @@ fn chip_head(svd: &Device, source: &str) -> String {
 # Nothing is checked.
 
 name = {:?}
+documents = [\"TODO\"]
 
 # The SVD says the CPU is {cpu}, revision {revision}. It gives no CPUID, VTOR,
 # multiplier, SysTick or clock: those are 0 until written from the manual.

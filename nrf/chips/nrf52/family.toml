@@ -13,3 +13,22 @@ interrupt_base = 0
 
 # P0.13 is bit 13 of P0. Section 6.9.
 port = "P{port}"
+
+[symbols]
+RPU = "Pull-up of a pad"
+RPD = "Pull-down of a pad"
+
+[document.4413_417]
+revision = "1.11"
+title = "nRF52840 Product Specification"
+url = "https://docs.nordicsemi.com/api/khub/maps/de~7rocmcN70bRHnA4~zJA/attachments/E732R5Ad4Sh6oiV1o_OaJg-de~7rocmcN70bRHnA4~zJA/content"
+
+[document.4413_679]
+revision = "1.4"
+title = "nRF52840 Revision 3 Errata"
+url = "https://docs.nordicsemi.com/api/khub/maps/BXkfxmdfBx5JJ9pQdp2FLQ/attachments/9vupWuaGq1uCX~P2UzOjGA-BXkfxmdfBx5JJ9pQdp2FLQ/content"
+
+[document.100166]
+revision = "0001-04"
+title = "Arm Cortex-M4 Processor Technical Reference Manual, r0p1"
+url = "https://documentation-service.arm.com/static/5fce431be167456a35b36ade"

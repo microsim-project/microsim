@@ -6,6 +6,7 @@
 # 2.1.3): everything is at the address 0x1000_0000 above too.
 
 name = "LPC55S69"
+documents = ["LPC55S6x", "UM11126", "ES_LPC55S6x", "100230", "SDEN-756493"]
 
 # The pins of no port. Data sheet table 3.
 signals = [

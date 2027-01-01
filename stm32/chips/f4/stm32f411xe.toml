@@ -7,6 +7,7 @@
 # own FPSCR raise.
 
 name = "STM32F411xE"
+documents = ["DS10314", "RM0383", "ES0287", "AN4031", "PM0214", "100166"]
 
 # Signals of no peripheral with registers. DS10314 rev 8 table 8: OSC_IN and
 # OSC_OUT are the HSE oscillator's pins and OSC32_IN and OSC32_OUT the LSE's.

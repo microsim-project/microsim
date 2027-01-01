@@ -23,3 +23,36 @@ port = "PORT{port}"
 # The register summary, chapter 26, names a 16-bit register's bytes such as
 # TCNT1L and TCNT1H.
 byte_names = ["L", "H"]
+
+[symbols]
+fRC = "Frequency of the calibrated internal RC oscillator"
+tEEPROM = "Time to erase and write a byte of the EEPROM"
+tEEPROM_ERASE = "Time to only erase a byte of the EEPROM"
+tEEPROM_WRITE = "Time to only write a byte of the EEPROM"
+tSPM = "Time that SPM takes to erase or write a page of the flash memory, or to write the lock bits"
+fWDT = "Frequency of the watchdog oscillator"
+tRST = "Shortest pulse on RESET that resets the chip for sure"
+"VPOT(rising)" = "Threshold of the power-on reset for a rising VCC"
+"VPOT(falling)" = "Threshold of the power-on reset for a falling VCC"
+VHYST = "Hysteresis of the brown-out detector"
+tBOD = "Time that VCC has to be too low for the brown-out detector to reset the chip"
+"VBOT(111)" = "Level of the brown-out detector with BODLEVEL = 111"
+"VBOT(110)" = "Level of the brown-out detector with BODLEVEL = 110"
+"VBOT(101)" = "Level of the brown-out detector with BODLEVEL = 101"
+"VBOT(100)" = "Level of the brown-out detector with BODLEVEL = 100"
+VBG = "Voltage of the bandgap reference"
+tBG = "Start-up time of the bandgap reference"
+tACID = "Propagation delay of the analog comparator"
+VINT = "Internal reference of the ADC"
+RPU = "Pull-up of an I/O pin"
+RRST = "Pull-up of RESET"
+
+[document.8371]
+revision = "A"
+title = "ATtiny828 8-bit AVR microcontroller, datasheet"
+url = "https://ww1.microchip.com/downloads/en/DeviceDoc/doc8371.pdf"
+
+[document.DS40002198]
+revision = "B"
+title = "AVR Instruction Set Manual"
+url = "https://ww1.microchip.com/downloads/en/DeviceDoc/AVR-InstructionSet-Manual-DS40002198.pdf"
