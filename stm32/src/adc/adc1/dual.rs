@@ -579,6 +579,11 @@ impl Regs {
         let (Some(dual), false, 0) = (dual, Common::is_reserved(value), value & !bits) else {
             return refused(RESERVED[0]);
         };
+        // "The software is allowed to write" them "only when the ADCs are
+        // disabled", but this changes nothing. Embassy does so for ADC2.
+        if value == self.ccr() {
+            return Ok(());
+        }
         for adc in &self.adcs {
             adc.disabled_check()?;
         }

@@ -613,6 +613,16 @@ fn ccr_is_written_with_both_adcs_disabled() {
     assert_eq!(DUAL | DELAY | DAMDF, 0xCF1F);
 }
 
+/// The same value changes nothing: Embassy writes one for ADC2 while ADC1 is
+/// enabled.
+#[test]
+fn ccr_takes_the_value_that_it_has_at_any_time() {
+    let mut b = dual(SIMULTANEOUS);
+    b.set(reg::CCR, SIMULTANEOUS);
+    assert_eq!(b.get(reg::CCR), SIMULTANEOUS);
+    b.regular(&[1]).regular_2(&[3]).command(ADSTART).set(reg::CCR, SIMULTANEOUS);
+}
+
 /// What the manual leaves open, or forbids, is refused.
 #[test]
 fn what_a_dual_mode_does_not_do_faults() {
