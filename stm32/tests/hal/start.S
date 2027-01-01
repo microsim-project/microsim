@@ -116,7 +116,9 @@
 #else
     handler OTG_FS_IRQHandler               @ 73
 #endif
-    others 4
+    others 1
+    handler FMC_IRQHandler                  @ 75
+    others 2
     handler SDMMC1_IRQHandler               @ 78
     others 11
     handler SAI1_IRQHandler                 @ 90

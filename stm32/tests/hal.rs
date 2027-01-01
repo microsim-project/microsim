@@ -17,7 +17,7 @@ use microsim_core::{ComponentId, FindingKind};
 use microsim_devices::serial::SerialPort;
 use microsim_loader::{EM_ARM, elf_parse};
 use microsim_parts::audio::{mp34dt05a, pcm5102a};
-use microsim_parts::memory::{as6c62256, eeprom_24xx, sd_card, w25q16jv};
+use microsim_parts::memory::{as6c62256, eeprom_24xx, mt45w4mw16bcgb, sd_card, w25q16jv, w29n01hv};
 use microsim_parts::usb::keyboard;
 use microsim_proto::{spi, usb};
 use microsim_stm32::{
@@ -139,6 +139,8 @@ tests_on!(
     U575,
     the_otg_fs_is_a_serial_port,
     the_dma2d_draws_with_an_sram_on_the_fsmc_and_a_flash_through_the_octospim,
+    a_psram_on_the_fsmc_is_read_and_written_in_bursts,
+    a_nand_flash_on_the_fsmc_keeps_pages,
     the_usb_is_the_host_of_a_keyboard,
 );
 
@@ -762,6 +764,106 @@ fn the_dma2d_draws_with_an_sram_on_the_fsmc_and_a_flash_through_the_octospim(
         }
     });
     assert_eq!(b.mcu.sim.findings(), []);
+}
+
+/// The FSMC's data lines.
+const FSMC_DATA: [&str; 16] = [
+    "PD14", "PD15", "PD0", "PD1", "PE7", "PE8", "PE9", "PE10", "PE11", "PE12", "PE13", "PE14",
+    "PE15", "PD8", "PD9", "PD10",
+];
+
+/// The PSRAM is refreshed in the way of some of the reads, which WAIT puts off.
+fn a_psram_on_the_fsmc_is_read_and_written_in_bursts(chip: &Chip<v8m::Cpu>) {
+    let mut b = Board::new(chip, "psram");
+    let address = [
+        "PF0", "PF1", "PF2", "PF3", "PF4", "PF5", "PF12", "PF13", "PF14", "PF15", "PG0", "PG1",
+        "PG2", "PG3", "PG4", "PG5", "PD11", "PD12", "PD13", "PE3", "PE4", "PE5",
+    ];
+    let pins = mt45w4mw16bcgb::Pins {
+        address: address.map(|name| b.pin(name)),
+        data: FSMC_DATA.map(|name| b.pin(name)),
+        clk: b.pin("PD3"),
+        adv: b.pin("PB7"),
+        cre: b.pin("PE6"),
+        ce: b.pin("PD7"),
+        oe: b.pin("PD4"),
+        we: b.pin("PD5"),
+        bytes: ["PE0", "PE1"].map(|name| b.pin(name)),
+        wait: b.pin("PD6"),
+    };
+    for net in [pins.ce, pins.wait] {
+        b.drive(net, Drive::PullUp);
+    }
+    b.drive(pins.cre, Drive::PullDown);
+    let rails = b.mcu.rails;
+    let mut part = b.mcu.sim.component_build("U6", Some("MT45W4MW16BCGB-7013")).on(rails);
+    let timing = mt45w4mw16bcgb::Timing {
+        refresh: mt45w4mw16bcgb::Refresh::Random,
+        ..mt45w4mw16bcgb::Timing::MT45W4MW16BCGB_7013
+    };
+    let ram = mt45w4mw16bcgb::add(&mut part, pins, timing);
+    drop(part);
+    b.run(Time::from_ms(20), move |_, mut console| async move {
+        for line in ["register", "bytes", "halfwords", "words", "dma", "done"] {
+            console.expect(line).await;
+        }
+    });
+    assert_eq!(b.mcu.sim.findings(), []);
+    // FMC_CLK at 80 MHz.
+    let clk = b.changes("PD3", Time::from_ms(2));
+    let rises: Vec<_> =
+        clk.iter().filter(|edge| edge.1 == Level::High).map(|edge| edge.0).collect();
+    let periods = rises.windows(2).map(|pair| pair[1] - pair[0]);
+    assert_eq!(periods.min(), Some(Time::from_ns(12) + Time::from_ps(500)));
+    // The program's bytes, A7h times 1 to 6, and its last halfwords.
+    let sim = &mut b.mcu.sim;
+    assert_eq!(ram.memory(sim, 0, 3), [Some(0x4EA7), Some(0x9CF5), Some(0xEA43)]);
+    assert_eq!(ram.memory(sim, 0x3F_FFFE, 2), [Some(0x89AB), Some(0xCDEF)]);
+}
+
+/// Block 2 is bad from the factory and block 6 is worn.
+fn a_nand_flash_on_the_fsmc_keeps_pages(chip: &Chip<v8m::Cpu>) {
+    let mut b = Board::new(chip, "nand");
+    let wp = b.mcu.sim.net_add("FLASH_WP");
+    let pins = w29n01hv::Pins {
+        io: std::array::from_fn(|bit| b.pin(FSMC_DATA[bit])),
+        cle: b.pin("PD11"),
+        ale: b.pin("PD12"),
+        ce: b.pin("PG9"),
+        we: b.pin("PD5"),
+        re: b.pin("PD4"),
+        wp,
+        ready: b.pin("PD6"),
+    };
+    for net in [pins.ce, pins.we, pins.re, pins.wp, pins.ready] {
+        b.drive(net, Drive::PullUp);
+    }
+    b.wire_add("PD6", "PG7");
+    let rails = b.mcu.rails;
+    let mut part = b.mcu.sim.component_build("U7", Some("W29N01HV")).on(rails);
+    let flash = w29n01hv::add(&mut part, pins, w29n01hv::Timing::MAX, &[]);
+    drop(part);
+    flash.block_invalidate(&mut b.mcu.sim, 2);
+    flash.block_wear(&mut b.mcu.sim, 6);
+    b.run(Time::from_ms(100), move |_, mut console| async move {
+        // EFh and F1h, by Winbond's datasheet.
+        for line in [
+            "maker 239",
+            "device 241",
+            "bad 2",
+            "pages",
+            "byte 1234",
+            "bit 5",
+            "interrupt",
+            "worn",
+            "done",
+        ] {
+            console.expect(line).await;
+        }
+    });
+    assert_eq!(b.mcu.sim.findings(), []);
+    // The spare area of the last page of block 3, which the program erased.
+    assert_eq!(flash.page(&mut b.mcu.sim, 3 * 64 + 63)[2048], Some(0xFF));
 }
 
 /// NSS goes high between the bytes with NSSP, and before each byte in TI mode.
