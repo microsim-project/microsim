@@ -4,7 +4,7 @@
 
 use microsim_avr::Device;
 use microsim_avr::chip::Config;
-use microsim_avr::cpu::{AvrCpu, Classic, InstructionSet};
+use microsim_avr::cpu::{AvrCpu, InstructionSet};
 use microsim_core::FindingKind;
 use microsim_core::chip::Standalone;
 use microsim_core::param::Param;
@@ -104,8 +104,8 @@ fn both<S: InstructionSet>(
 
 /// The cycles that each side, ours first, takes to run the program `elf` until
 /// it halts, apart from the other.
-pub fn cycles_to_halt(chip: &Chip, elf: &[u8], r: &[(u8, u8)]) -> [u64; 2] {
-    let (mut mcu, mut model) = both::<Classic>(chip, elf, r);
+pub fn cycles_to_halt<S: InstructionSet>(chip: &Chip, elf: &[u8], r: &[(u8, u8)]) -> [u64; 2] {
+    let (mut mcu, mut model) = both::<S>(chip, elf, r);
     while mcu.mem.flash_word(mcu.cpu.pc).unwrap() != HALT {
         mcu.step().unwrap();
         assert!(mcu.cycles() < 1_000_000, "it does not halt on ours");

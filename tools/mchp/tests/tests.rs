@@ -6,6 +6,7 @@
 mod atmega2560;
 mod attiny;
 mod attiny10;
+mod attiny104;
 mod attiny20;
 mod attiny40;
 mod attiny4313;

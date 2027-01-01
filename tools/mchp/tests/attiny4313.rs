@@ -167,7 +167,7 @@ fn four_frames_of_the_usart_last_as_long_as_in_microchips_core() {
     for ubrr in [1, 3] {
         for (ucsrc, bits) in [(0b0000_0110, 10), (0b0011_1110, 12), (0b0010_0000, 8)] {
             let r = [(17, ubrr), (18, ucsrc)];
-            let [ours, theirs] = cycles_to_halt(&chip(), SEND, &r);
+            let [ours, theirs] = cycles_to_halt::<Classic>(&chip(), SEND, &r);
             let bit = 16 * (u64::from(ubrr) + 1);
             let what = format!("UBRR {ubrr}, UCSRC {ucsrc:#010b}: {ours} and {theirs}");
             assert!(ours.abs_diff(theirs) <= bit, "{what}");
