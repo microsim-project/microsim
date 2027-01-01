@@ -251,6 +251,7 @@ pub(crate) const INTERNAL: Electrical = Electrical::PLACEHOLDER;
 
 pub mod f032;
 pub mod f040;
+pub mod l090;
 
 pub mod reg {
     pub const ISR: u32 = 0x00;

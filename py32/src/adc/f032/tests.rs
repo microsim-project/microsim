@@ -116,7 +116,7 @@ fn jsqr(channels: &[u32]) -> u32 {
 
 impl Adc {
     fn source(&mut self, channel: usize, volts: f64) {
-        let (port, pin) = PINS[channel];
+        let (port, pin) = PINS[channel].unwrap();
         let (net, gnd) = (self.mcu.pad(&format!("P{port}{pin}")).unwrap(), self.mcu.rails.gnd);
         self.mcu.sim.source_add(net, gnd, volts);
     }
@@ -1270,7 +1270,7 @@ fn the_thresholds_have_no_bits_below_the_resolution() {
     let mut b = with_inputs(&[(0, 1.65)]);
     b.set(reg::CFGR, 0b10 << 3 | AWDEN).set(reg::TR, 0x808 << 16);
     b.enabled().set(reg::CR, ADSTART);
-    assert!(b.stops_within(50).contains("table 14-2"));
+    assert!(b.stops_within(50).contains("bits below the resolution"));
 }
 
 /// RM sections 14.3.23.1 and 14.4.8: AWDFILT 001 is "two in a row", up to 111

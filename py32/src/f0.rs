@@ -230,7 +230,8 @@ pub const L090_FAMILY: Family = Family {
     // 4.9.7.
     modelled_options: &["IWDG_STOP", "SWD_MODE", "BOR_EN", "BOR_LEV", "BOOT_LOCK", "NBOOT1", "RDP"],
     strengths: syscfg::l090::STRENGTHS,
-    factory: &rcc::l090::FACTORY,
+    factory: &L090_FACTORY,
+    calibration: adc::l090::calibration,
     // PA6 to PA8 are in the backup domain: sections 5.4.7 and 27.3.3.
     rtc_domain_output: Some("backup"),
     // Section 4.2.1 has it in the 256 bytes from 0x1FFF_1C00, and gives no
@@ -265,6 +266,23 @@ const F032_FACTORY: [(u32, u32); 13] = {
         words[index] = match index {
             0..7 => rcc::F032_FACTORY[index],
             _ => adc::f032::FACTORY[index - 7],
+        };
+        index += 1;
+    }
+    words
+};
+
+/// The factory configuration bytes of the PY32L090 that have a model:
+/// [`rcc::l090::FACTORY`] and [`adc::l090::FACTORY`].
+const L090_FACTORY: [(u32, u32); rcc::l090::FACTORY.len() + 2] = {
+    let mut words = [(0, 0); rcc::l090::FACTORY.len() + 2];
+    let mut index = 0;
+    while index < words.len() {
+        let clocks = rcc::l090::FACTORY.len();
+        words[index] = if index < clocks {
+            rcc::l090::FACTORY[index]
+        } else {
+            adc::l090::FACTORY[index - clocks]
         };
         index += 1;
     }
@@ -582,7 +600,9 @@ fn l020_model(kind: &str) -> Option<Parts> {
 /// The same for the kinds that only the PY32L090 has.
 fn l090_model(kind: &str) -> Option<Parts> {
     Some(match kind {
+        "adc_l090" => (adc::l090::add, adc::l090::REGISTERS, &[]),
         "crc_l090" => (crc::l090_add, crc::L090_REGISTERS, &[]),
+        "dac_l090" => (dac::l090_add, dac::L090_REGISTERS, &[]),
         "dbg_l090" => (dbg::l090_add, microsim_stm32::dbg::REGISTERS, &[]),
         "dma_l090" => (dma::l090_add, dma::L090_REGISTERS, &[]),
         "exti_l090" => (exti::l090_add, exti::L090_REGISTERS, &[]),
@@ -607,6 +627,7 @@ fn l090_model(kind: &str) -> Option<Parts> {
         "tim6_l090" => (l090::tim6_add, f040::TIM6_REGISTERS, &[]),
         "tim7_l090" => (l090::tim7_add, f040::TIM6_REGISTERS, &[]),
         "uart_l090" => (uart::add, uart::REGISTERS, uart::SIGNALS),
+        "vrefbuf_l090" => (vrefbuf::l090_add, vrefbuf::REGISTERS, &[]),
         "usart_l090" => (usart::l090_add, usart::L090_REGISTERS, usart::SWAP_SIGNALS),
         _ => return None,
     })

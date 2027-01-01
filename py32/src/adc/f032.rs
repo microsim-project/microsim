@@ -86,6 +86,9 @@
 // changes (the model: no time), and whether AWDFILT holds it back (the model:
 // no).
 //!
+//! The PY32L090's ADC is this one with more channels, an oversampler and
+//! corrections of the result: see [`super::l090`].
+//!
 //! # Not modelled, and a fault
 //!
 //! - triggers but TRGO of TIM1 and TIM3: the "CC1" to "CC6" of the timers, of
@@ -122,8 +125,9 @@ use microsim_stm32::{
 use super::{
     BY, INTERNAL, JUNCTION, Sensor, code, drive, hasty, millivolts_in_bcd, refused, undefined,
 };
-use crate::opa::output_of;
-use crate::{limits, vrefbuf};
+use crate::{limits, opa, vrefbuf};
+
+mod data;
 
 /// Offsets of the registers: section 14.4.
 pub mod reg {
@@ -132,16 +136,20 @@ pub mod reg {
     pub const CR: u32 = 0x08;
     pub const CFGR: u32 = 0x0C;
     pub const CFGR2: u32 = 0x10;
-    /// ADC_SMPR1 and ADC_SMPR2.
-    pub const SMPR: [u32; 2] = [0x14, 0x18];
+    /// ADC_SMPR1 and ADC_SMPR2, and the PY32L090's ADC_SMPR3 and ADC_SMPR4.
+    pub const SMPR: [u32; 4] = [0x14, 0x18, 0x1C, 0x20];
     pub const TR: u32 = 0x24;
     /// ADC_SQR1 to ADC_SQR4.
     pub const SQR: [u32; 4] = [0x30, 0x34, 0x38, 0x3C];
     pub const DR: u32 = 0x40;
     pub const JSQR: u32 = 0x4C;
+    /// ADC_OFR1 to ADC_OFR4, on the PY32L090 only.
+    pub const OFR: [u32; 4] = [0x60, 0x64, 0x68, 0x6C];
     /// ADC_JDR1 to ADC_JDR4.
     pub const JDR: [u32; 4] = [0x80, 0x84, 0x88, 0x8C];
     pub const CALFACT: u32 = 0xB4;
+    /// On the PY32L090 only.
+    pub const GCOMP: u32 = 0xC0;
     pub const CCR: u32 = 0x308;
 }
 
@@ -191,19 +199,39 @@ pub const AWDSGL: u32 = 1 << 22;
 pub const AWDEN: u32 = 1 << 23;
 pub const JAWDEN: u32 = 1 << 24;
 pub const JAUTO: u32 = 1 << 25;
+/// Without the two bits that only the PY32L090 has.
 pub const AWDCH: u32 = 0xF << 26;
-const CFGR_BOTH: u32 = DMAEN | DMACFG | RES | AUTDLY | ALIGN | AWDSGL | JAUTO | AWDCH;
+const CFGR_BOTH: u32 = DMAEN | DMACFG | RES | AUTDLY | ALIGN | AWDSGL | JAUTO;
 const CFGR_REGULAR: u32 = EXTSEL | EXTEN | OVRMOD | CONT | DISCEN | DISCNUM | AWDEN;
 const CFGR_INJECTED: u32 = JDISCEN | JAWDEN;
 
 /// `CALNUM` in ADC_CFGR2, section 14.4.5.
 pub const CALNUM: u32 = 0b111 << 28;
 
+// The PY32L090's bits in ADC_CFGR2, and its ADC_OFRx and ADC_GCOMP: PY32L090
+// Reference Manual (Chinese) V0.2 sections 12.5.5, 12.5.17 and 12.5.20.
+pub const ROVSE: u32 = 1 << 0;
+pub const JOVSE: u32 = 1 << 1;
+pub const OVSR: u32 = 0b111 << 2;
+pub const OVSS: u32 = 0xF << 5;
+pub const TROVS: u32 = 1 << 9;
+pub const ROVSM: u32 = 1 << 10;
+pub const GCOMP: u32 = 1 << 16;
+pub const OFFSET: u32 = 0xFFF;
+/// In ADC_OFR1 only, for all four.
+pub const OFFSETPOS: u32 = 1 << 23;
+pub const SATEN: u32 = 1 << 24;
+pub const OFFSET_CH: u32 = 0x3F << 25;
+pub const OFFSET_EN: u32 = 1 << 31;
+const OFR_BITS: u32 = OFFSET | OFFSET_CH | OFFSET_EN;
+const OFR1_BITS: u32 = OFR_BITS | OFFSETPOS | SATEN;
+pub const GCOMPCOEFF: u32 = 0x3FFF;
+
 // ADC_TR, section 14.4.8.
 pub const LT: u32 = 0xFFF;
 pub const AWDFILT: u32 = 0b111 << 12;
 pub const HT: u32 = 0xFFF << 16;
-const TR_RESET: u32 = HT;
+pub(super) const TR_RESET: u32 = HT;
 
 /// The bits of ADC_SQR1 to ADC_SQR4, sections 14.4.9 to 14.4.12: fields of four
 /// bits, six bits apart. The first of ADC_SQR1 is L.
@@ -229,7 +257,9 @@ pub const TSEN: u32 = 1 << 23;
 /// The current of the ADC's comparator, which changes nothing here.
 pub const PWR_MODE: u32 = 0b111 << 25;
 pub const VREFSEL: u32 = 1 << 28;
-const CCR_BITS: u32 = CKMODE | PRESC | VREFINT_EN | TSEN | PWR_MODE | VREFSEL;
+/// On the PY32L090 only.
+pub const DIFF_EN: u32 = 1 << 29;
+pub(super) const CCR_BITS: u32 = CKMODE | PRESC | VREFINT_EN | TSEN | PWR_MODE | VREFSEL;
 /// What PRESC divides by.
 const DIVIDERS: [u64; 12] = [1, 2, 4, 6, 8, 10, 12, 16, 32, 64, 128, 256];
 
@@ -237,27 +267,22 @@ const DIVIDERS: [u64; 12] = [1, 2, 4, 6, 8, 10, 12, 16, 32, 64, 128, 256];
 const TRIGGERS: [(u32, &str); 2] = [(0, "TIM1"), (8, "TIM3")];
 
 /// The pins of channels 0 to 9: section 14.4.9.
-const PINS: [(char, usize); 10] = [
-    ('A', 0),
-    ('A', 1),
-    ('A', 2),
-    ('A', 3),
-    ('A', 4),
-    ('A', 5),
-    ('A', 6),
-    ('A', 7),
-    ('B', 0),
-    ('B', 1),
+const PINS: [Option<(char, usize)>; 10] = [
+    Some(('A', 0)),
+    Some(('A', 1)),
+    Some(('A', 2)),
+    Some(('A', 3)),
+    Some(('A', 4)),
+    Some(('A', 5)),
+    Some(('A', 6)),
+    Some(('A', 7)),
+    Some(('B', 0)),
+    Some(('B', 1)),
 ];
-// Those inside the chip.
-const TEMPERATURE: usize = 10;
-const VREFINT: usize = 11;
-const SUPPLY: usize = 12;
-const AMPLIFIERS: [usize; 2] = [13, 14];
 
 /// Half cycles of the ADC's clock for which SMPx has a channel sampled: section
 /// 14.4.6.
-const SAMPLING: [u64; 8] = [5, 13, 25, 49, 95, 185, 495, 1281];
+pub(super) const SAMPLING: [u64; 8] = [5, 13, 25, 49, 95, 185, 495, 1281];
 /// Those that a conversion then takes, by RES: section 14.3.17.
 const CONVERTING: [u64; 4] = [25, 21, 17, 13];
 /// Those of a calibration, tCAL, for each of the times of CALNUM: DS table
@@ -282,6 +307,78 @@ const VREFINT_CAL: u32 = 0x1FFF_0F20;
 const VREFBUF_CAL: [u32; 3] = [0x1FFF_0F28, 0x1FFF_0F2C, 0x1FFF_0F30];
 const TS_CAL1: u32 = 0x1FFF_1120;
 const TS_CAL2: u32 = 0x1FFF_1124;
+
+/// Where the chips differ.
+pub(super) struct Traits {
+    /// The pins of the channels from 0 on.
+    pub pins: &'static [Option<(char, usize)>],
+    /// The channels inside the chip: those of the temperature sensor, VREFINT,
+    /// a third of VCC, the DAC's output and the outputs of the operational
+    /// amplifiers.
+    pub temperature: usize,
+    pub vrefint: usize,
+    pub supply: usize,
+    pub dac: Option<usize>,
+    pub amplifiers: &'static [usize],
+    /// The timers whose TRGO is a trigger, by EXTSEL and JEXTSEL, and the
+    /// values of those with a timer's channel and with a line of EXTI.
+    pub triggers: &'static [(u32, &'static str)],
+    pub compares: &'static [u32],
+    pub lines: &'static [u32],
+    /// Half cycles of the ADC's clock by SMPx: 0 for a reserved value.
+    pub sampling: [u64; 8],
+    /// The bits of ADC_SMPRx and of ADC_SQRx, and those of a place there.
+    pub smpr: &'static [u32],
+    pub sqr: [u32; 4],
+    pub place: u32,
+    pub awdch: u32,
+    pub tr: u32,
+    pub ccr: u32,
+    /// The bits of ADC_CFGR2, without which there is no oversampler, offset or
+    /// gain.
+    pub cfgr2: u32,
+    /// The parameters with VREFBUF's voltages.
+    pub vrefbuf: &'static [&'static str],
+    /// The least VCC, in volts, and what the ADC below it is.
+    pub least_vcc: (f64, &'static str),
+    /// The highest frequency of the ADC's clock, in Hz, and that on VREFBUF if
+    /// it has a range of its own.
+    pub fastest: u64,
+    pub fastest_on_vrefbuf: Option<u64>,
+    /// The ADC's clock may be faster than PCLK, within limits.
+    pub may_outrun_pclk: bool,
+    /// RES is locked while ADEN is set.
+    pub res_needs_off: bool,
+    /// What Puya's application note AN1112 rules out is a finding.
+    pub an1112: bool,
+}
+
+pub(super) const F032: Traits = Traits {
+    pins: &PINS,
+    temperature: 10,
+    vrefint: 11,
+    supply: 12,
+    dac: None,
+    amplifiers: &[13, 14],
+    triggers: &TRIGGERS,
+    compares: &[1, 2, 3, 4, 5, 6, 7],
+    lines: &[9, 10],
+    sampling: SAMPLING,
+    smpr: &[0x3FFF_FFFF, 0x7FFF],
+    sqr: SQR_BITS,
+    place: 0xF,
+    awdch: AWDCH,
+    tr: LT | AWDFILT | HT,
+    ccr: CCR_BITS,
+    cfgr2: CALNUM,
+    vrefbuf: vrefbuf::VOLTAGES,
+    least_vcc: (1.7, "the ADC with VCC below 1.7 V"),
+    fastest: 48_000_000,
+    fastest_on_vrefbuf: Some(2_000_000),
+    may_outrun_pclk: true,
+    res_needs_off: false,
+    an1112: false,
+};
 
 /// What production measures of a chip with the parameters `voltages`, as the
 /// words of [`FACTORY`] have it: RM table 4-4.
@@ -334,8 +431,7 @@ pub const REGISTERS: &[ModelledRegister] = &{
 };
 
 const RESERVED: &str = "a reserved bit or value of an ADC register";
-const STARTED: &str =
-    "a change of the ADC's settings of a group while ADSTART or JADSTART is set (RM section 14.4)";
+const STARTED: &str = "a change of the ADC's settings of a group while ADSTART or JADSTART is set";
 const ENABLED: &str = "a change of ADC_CCR while the ADC is enabled or calibrates";
 
 /// The two groups of channels.
@@ -345,52 +441,39 @@ const INJECTED: usize = 1;
 /// Add the ADC, with its DMA request `<name>_DMA`, the signal of its watchdog
 /// `<name>_AWD_OUT`, and those for the comparators.
 pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    static TRAITS: Traits = F032;
+    add_with(&TRAITS, None, description, chip, cx);
+}
+
+/// The same with `traits`, and the net of the reference voltage if it is not
+/// VCC.
+pub(super) fn add_with(
+    traits: &'static Traits,
+    reference: Option<NetId>,
+    description: &PeripheralDescription,
+    chip: &Description,
+    cx: &mut Context,
+) {
     let name = &description.name;
     let &[irq] = description.interrupts.as_slice() else { panic!("the ADC has one interrupt") };
-    let volts = |symbol, cx: &Context| {
-        cx.voltages.get(symbol).expect("the chip has the reference").as_volts()
-    };
-    let request_signal = format!("{name}_DMA");
-    let outputs = [
-        request_signal.clone(),
-        format!("{name}_AWD_OUT"),
-        format!("{name}_TSEN"),
-        format!("{name}_VREFEN"),
-    ]
-    .map(|signal| {
-        let net = cx.signal(&signal);
-        cx.sim.driver_add(net, INTERNAL)
-    });
-    let wiring = Wiring {
-        outputs,
-        request_signal,
-        triggers: TRIGGERS.map(|(select, timer)| (select, cx.signal(&trigger_output_of(timer)))),
-        amplifiers: [0, 1].map(|which| cx.signal(&output_of("OPA", which))),
-        vrefbuf: vrefbuf::SIGNALS.map(|signal| cx.signal(signal)),
-        rails: cx.sim.rails(cx.sim.component()),
-        vrefint: volts("VREFINT", cx),
-        vrefbuf_volts: vrefbuf::VOLTAGES.map(|symbol| volts(symbol, cx)),
-        sensor: Sensor::new(&cx.voltages),
-        internal_sampling: limits::least(chip, "tsamp_int"),
-        vrefint_start: limits::longest(chip, "tstart_VREFINT"),
-        sensor_start: limits::longest(chip, "tSTART(TS)"),
-        vrefbuf_start: limits::longest(chip, "tstart_VREFBUF"),
-        temperature: cx.temperature.clone(),
-    };
+    let wiring = Wiring::new(name, traits, reference, chip, cx);
     let regs = Regs {
         base: description.base,
         names: Names::new(description),
         gate: cx.gate(name),
         irq,
+        traits,
         wiring: Arc::new(wiring),
         isr: 0,
         ier: 0,
         cfgr: 0,
         cfgr2: 0,
-        smpr: [0; 2],
+        smpr: [0; 4],
         tr: TR_RESET,
         sqr: [0; 4],
         jsqr: 0,
+        ofr: [0; 4],
+        gcomp: 0,
         calfact: 0,
         ccr: 0,
         since: [Time::ZERO; 2],
@@ -420,21 +503,32 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
     cx.builder.peripheral(name, description.base, last, Async::new(regs, behaviour));
 }
 
+/// The channels of the DAC and of the operational amplifiers, with their nets.
+fn outputs_inside(traits: &Traits, cx: &mut Context) -> Vec<(usize, NetId)> {
+    let amplifiers = traits.amplifiers.iter().enumerate();
+    let amplifiers = amplifiers.map(|(which, &channel)| (channel, opa::output_of("OPA", which)));
+    let dac = traits.dac.map(|channel| (channel, opa::output_of("DAC", 0)));
+    amplifiers.chain(dac).map(|(channel, name)| (channel, cx.signal(&name))).collect()
+}
+
 /// What the ADC is connected to.
 struct Wiring {
     /// The DMA request, the watchdog, and TSEN and VREFINT_EN.
     outputs: [DriverId; 4],
     request_signal: String,
-    /// The nets of [`TRIGGERS`].
-    triggers: [(u32, NetId); 2],
-    amplifiers: [NetId; 2],
+    /// The nets of [`Traits::triggers`].
+    triggers: Vec<(u32, NetId)>,
+    /// The channels on outputs of the DAC and of the operational amplifiers.
+    outputs_inside: Vec<(usize, NetId)>,
+    /// VREFP, if it is not VCC.
+    reference: Option<NetId>,
     /// [`vrefbuf::SIGNALS`].
-    vrefbuf: [NetId; 3],
+    vrefbuf: [NetId; 4],
     rails: Option<Rails>,
     /// This chip's references, in volts: VREFINT, and VREFBUF by
     /// VREFBUF_OUT_SEL.
     vrefint: f64,
-    vrefbuf_volts: [f64; 3],
+    vrefbuf_volts: Vec<f64>,
     sensor: Sensor,
     /// tsamp_setup, the least sampling time of a channel inside the chip.
     internal_sampling: Time,
@@ -444,6 +538,52 @@ struct Wiring {
     vrefbuf_start: Time,
     /// The temperature of the die, in °C, if the test gives it.
     temperature: Option<Measured<f64>>,
+}
+
+impl Wiring {
+    fn new(
+        name: &str,
+        traits: &Traits,
+        reference: Option<NetId>,
+        chip: &Description,
+        cx: &mut Context,
+    ) -> Wiring {
+        let volts = |symbol, cx: &Context| {
+            cx.voltages.get(symbol).expect("the chip has the reference").as_volts()
+        };
+        let request_signal = format!("{name}_DMA");
+        let outputs = [
+            request_signal.clone(),
+            format!("{name}_AWD_OUT"),
+            format!("{name}_TSEN"),
+            format!("{name}_VREFEN"),
+        ]
+        .map(|signal| {
+            let net = cx.signal(&signal);
+            cx.sim.driver_add(net, INTERNAL)
+        });
+        Wiring {
+            outputs,
+            request_signal,
+            triggers: traits
+                .triggers
+                .iter()
+                .map(|&(select, timer)| (select, cx.signal(&trigger_output_of(timer))))
+                .collect(),
+            outputs_inside: outputs_inside(traits, cx),
+            reference,
+            vrefbuf: vrefbuf::SIGNALS.map(|signal| cx.signal(signal)),
+            rails: cx.sim.rails(cx.sim.component()),
+            vrefint: volts("VREFINT", cx),
+            vrefbuf_volts: traits.vrefbuf.iter().map(|symbol| volts(symbol, cx)).collect(),
+            sensor: Sensor::new(&cx.voltages),
+            internal_sampling: limits::least(chip, "tsamp_int"),
+            vrefint_start: limits::longest(chip, "tstart_VREFINT"),
+            sensor_start: limits::longest(chip, "tSTART(TS)"),
+            vrefbuf_start: limits::longest(chip, "tstart_VREFBUF"),
+            temperature: cx.temperature.clone(),
+        }
+    }
 }
 
 /// Take the ADC through its steps, and start it on its triggers.
@@ -511,7 +651,7 @@ impl Trigger {
 }
 
 /// A group of channels, and how far its sequence is.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug)]
 struct Group {
     /// ADSTART or JADSTART.
     started: bool,
@@ -521,6 +661,16 @@ struct Group {
     position: usize,
     /// With AUTDLY, firmware has not taken the last results yet.
     waits: bool,
+    /// What the oversampler has of the channel there: how many conversions, and
+    /// their sum unless one is not known.
+    samples: u32,
+    sum: Option<u32>,
+}
+
+impl Default for Group {
+    fn default() -> Self {
+        Group { started: false, left: 0, position: 0, waits: false, samples: 0, sum: Some(0) }
+    }
 }
 
 /// A conversion under way, by ticks of [`Clock`].
@@ -541,15 +691,18 @@ pub struct Regs {
     names: Names,
     gate: Gate,
     irq: u32,
+    traits: &'static Traits,
     wiring: Arc<Wiring>,
     isr: u32,
     ier: u32,
     cfgr: u32,
     cfgr2: u32,
-    smpr: [u32; 2],
+    smpr: [u32; 4],
     tr: u32,
     sqr: [u32; 4],
     jsqr: u32,
+    ofr: [u32; 4],
+    gcomp: u32,
     /// OFFSUC and CAPSUC.
     calfact: u32,
     ccr: u32,
@@ -611,7 +764,7 @@ impl Regs {
 
     /// The half cycles of the ADC's clock that SMPx has `channel` sampled for.
     fn sampling(&self, channel: usize) -> u64 {
-        SAMPLING[(self.smpr[channel / 10] >> (3 * (channel % 10)) & 0b111) as usize]
+        self.traits.sampling[(self.smpr[channel / 10] >> (3 * (channel % 10)) & 0b111) as usize]
     }
 
     /// The channels of `group` in the order of their conversion.
@@ -624,7 +777,8 @@ impl Regs {
         }
         // L is in the place of the first field of ADC_SQR1.
         let count = (self.sqr[0] & 0xF) as usize + 1;
-        (1..=count).map(|place| (self.sqr[place / 5] >> (6 * (place % 5)) & 0xF) as usize).collect()
+        let places = (1..=count).map(|place| self.sqr[place / 5] >> (6 * (place % 5)));
+        places.map(|place| (place & self.traits.place) as usize).collect()
     }
 
     // ---- the clock ----
@@ -660,12 +814,13 @@ impl Regs {
             return undefined("PCLK as the ADC's clock with HPRE or PPRE of RCC_CFGR dividing");
         }
         let (clock, vcc) = (self.clock(cx), self.vcc(cx)?);
-        let range = match vcc {
-            _ if self.ccr & VREFSEL != 0 => 0..=2_000_000,
-            ..1.7 => return undefined("the ADC with VCC below 1.7 V"),
-            ..2.5 => 4_000_000..=8_000_000,
-            ..2.7 => 4_000_000..=16_000_000,
-            _ => 4_000_000..=48_000_000,
+        let (least, what) = self.traits.least_vcc;
+        let range = match (self.traits.fastest_on_vrefbuf, vcc) {
+            (Some(fastest), _) if self.ccr & VREFSEL != 0 => 0..=fastest,
+            _ if vcc < least => return undefined(what),
+            (_, ..2.5) => 4_000_000..=8_000_000,
+            (_, ..2.7) => 4_000_000..=16_000_000,
+            _ => 4_000_000..=self.traits.fastest,
         };
         if !range.contains(&clock.hz(cx.shared::<Shared>().clocks.hclk())) {
             let (kind, time) = (FindingKind::ClockFrequency, cx.time());
@@ -718,9 +873,7 @@ impl Regs {
 
     /// See whether VREFBUF was switched on or off, or to another voltage.
     fn vrefbuf_follow(&mut self, cx: &BusCx) {
-        let [on, low, high] =
-            self.wiring.vrefbuf.map(|net| usize::from(cx.nets.level(net) == Level::High));
-        let select = (on != 0).then_some(high << 1 | low);
+        let select = vrefbuf::select_of(self.wiring.vrefbuf, cx);
         if select != self.vrefbuf.map(|(select, _)| select) {
             self.vrefbuf = select.map(|select| (select, cx.time()));
         }
@@ -781,8 +934,8 @@ impl Regs {
         let [regular, injected] = self.groups;
         if injected.left > 0 && self.has(AUTDLY) && !self.has(JAUTO) {
             return refused(
-                "a regular trigger of the ADC with AUTDLY during injected conversions, which \
-                 section 14.3.22.1 calls ignored and pending",
+                "a regular trigger of the ADC with AUTDLY during injected conversions, which the \
+                 manual calls ignored and pending",
             );
         }
         if self.is_over || regular.left > 0 || regular.waits || injected.waits {
@@ -790,6 +943,9 @@ impl Regs {
         }
         if injected.left == 0 {
             return self.start(REGULAR, cx);
+        }
+        if self.cfgr2 & TROVS != 0 {
+            return Ok(());
         }
         // Section 14.3.12.1: "the regular sequence is executed at the end of
         // the injected sequence". With JAUTO they are one.
@@ -804,6 +960,7 @@ impl Regs {
         let left = self.sequence(group).len() - self.groups[group].position;
         match group {
             INJECTED if self.has(JDISCEN) => 1,
+            REGULAR if self.cfgr2 & TROVS != 0 => 1,
             REGULAR if self.has(DISCEN) => left.min(((self.cfgr & DISCNUM) >> 17) as usize + 1),
             _ => left,
         }
@@ -813,6 +970,9 @@ impl Regs {
     fn start(&mut self, group: usize, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let clock = self.start_check(group, cx)?;
         self.groups[group].left = self.length(group);
+        if group == INJECTED {
+            self.oversampler_interrupt();
+        }
         let mut from = cx.cycle;
         if let Some(ready) = self.ready_at {
             cx.report(Finding::busy(cx.time(), "the ADC, before ADRDY is set"));
@@ -828,10 +988,19 @@ impl Regs {
         if sequence.len() > 1 && self.tr & AWDFILT != 0 && self.has([AWDEN, JAWDEN][group]) {
             return undefined("AWDFILT in ADC_TR with several channels (RM section 14.3.23.1)");
         }
+        if sequence.iter().any(|&channel| self.sampling(channel) == 0) {
+            return undefined("a conversion with a reserved value of SMPx in ADC_SMPRx");
+        }
         let clock = self.clock_check(cx)?;
         // How many times PCLK the ADC's clock is, by half: section 14.3.6.
         let apb = cx.shared::<Shared>().clocks.apb_divider();
         let is_from = |times: u64| clock.per * apb >= 2 * times * clock.half;
+        if !self.traits.may_outrun_pclk {
+            if clock.per * apb > 2 * clock.half {
+                return undefined("the ADC's clock faster than PCLK");
+            }
+            return Ok(clock);
+        }
         let is_short = || sequence.iter().any(|&channel| self.sampling(channel) <= SAMPLING[1]);
         // The note on RES in section 14.4.4 rules 6 bits out from PCLK itself
         // on, and section 14.3.6 only above it.
@@ -850,16 +1019,24 @@ impl Regs {
 
     /// Refuse a channel that the chip lacks or that is off.
     fn channel_check(&self, channel: usize) -> Result<(), PeripheralFault> {
-        match channel {
-            TEMPERATURE if self.ccr & TSEN == 0 => {
-                undefined("a conversion of the temperature sensor with TSEN in ADC_CCR clear")
-            }
-            VREFINT if self.ccr & VREFINT_EN == 0 => {
-                undefined("a conversion of VREFINT with VREFINT_EN in ADC_CCR clear")
-            }
-            0..=14 => Ok(()),
-            _ => refused("a reserved channel of the ADC"),
+        let Traits { temperature, vrefint, supply, .. } = *self.traits;
+        if channel == temperature && self.ccr & TSEN == 0 {
+            return undefined("a conversion of the temperature sensor with TSEN in ADC_CCR clear");
         }
+        if channel == vrefint && self.ccr & VREFINT_EN == 0 {
+            return undefined("a conversion of VREFINT with VREFINT_EN in ADC_CCR clear");
+        }
+        let is_inside = [temperature, vrefint, supply].contains(&channel)
+            || self.wiring.outputs_inside.iter().any(|&(inside, _)| inside == channel);
+        if self.pin(channel).is_none() && !is_inside {
+            return refused("a reserved channel of the ADC");
+        }
+        Ok(())
+    }
+
+    /// The pin of `channel`, if it has one.
+    fn pin(&self, channel: usize) -> Option<(char, usize)> {
+        self.traits.pins.get(channel).copied().flatten()
     }
 
     // ---- conversions ----
@@ -907,8 +1084,12 @@ impl Regs {
         code: Option<u16>,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
-        self.watch(job, code, cx)?;
-        let data = code.map(|code| self.aligned(code));
+        let Some(sum) = self.oversample(job.group, code) else {
+            return self.proceed(job.done_at, cx);
+        };
+        let result = sum.map(|sum| self.result(job, sum)).transpose()?;
+        self.watch(job, result.map(|(_, compared)| compared), cx)?;
+        let data = result.map(|(data, _)| data);
         let Group { position, .. } = self.groups[job.group];
         let is_last = position + 1 == self.sequence(job.group).len();
         if job.group == REGULAR {
@@ -920,18 +1101,6 @@ impl Regs {
         }
         self.advance(job.group, is_last);
         self.proceed(job.done_at, cx)
-    }
-
-    /// The result of `code`, whose 12 bits RES cuts, as ALIGN has it in the
-    /// data register: section 14.3.21.1.
-    fn aligned(&self, code: u16) -> u16 {
-        let res = self.res();
-        let value = code >> (2 * res);
-        if !self.has(ALIGN) {
-            return value;
-        }
-        // 6 bits are "aligned on a byte".
-        value << [4, 6, 8, 2][res]
     }
 
     /// Put a regular result into ADC_DR: section 14.3.21.2.
@@ -974,15 +1143,15 @@ impl Regs {
         }
     }
 
-    /// Compare `code` with the window, if the watchdog guards the channel of
-    /// `job`: section 14.3.23.
+    /// Compare `result`, as 12 bits, with the window, if the watchdog guards
+    /// the channel of `job`: section 14.3.23.
     fn watch(
         &mut self,
         job: Job,
-        code: Option<u16>,
+        result: Option<i64>,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
-        let single = (self.cfgr & AWDCH) >> 26;
+        let single = self.cfgr >> 26;
         if !self.has([AWDEN, JAWDEN][job.group])
             || self.has(AWDSGL) && single as usize != job.channel
         {
@@ -990,17 +1159,24 @@ impl Regs {
         }
         // Table 14-2. A reset sets the bits of HT, which then is above every
         // result.
-        let unused = (1 << (2 * self.res())) - 1;
+        let fewer = if self.is_oversampled(job.group) { 0 } else { 2 * self.res() };
+        let unused = (1 << fewer) - 1;
         let (low, high) = (self.tr & LT, (self.tr & HT) >> 16);
         if low & unused != 0 || high & unused != 0 && high != 0xFFF {
-            return undefined("a threshold in ADC_TR with bits below the resolution (table 14-2)");
+            return undefined("a threshold in ADC_TR with bits below the resolution");
         }
-        let Some(code) = code else {
+        let Some(result) = result else {
             let by = "the ADC's watchdog after a conversion of an unknown voltage";
             cx.report(Finding::undefined_register(cx.time(), by));
             return Ok(());
         };
-        self.is_outside = !(low..=high).contains(&(u32::from(code) & !unused));
+        let Some(result) = u32::try_from(result).ok().filter(|&result| result <= 0xFFF) else {
+            return undefined(
+                "the ADC's watchdog on a result that an offset or the gain takes below 0 or above \
+                 the full scale",
+            );
+        };
+        self.is_outside = !(low..=high).contains(&result);
         self.outside = if self.is_outside { self.outside + 1 } else { 0 };
         if self.outside > (self.tr & AWDFILT) >> 12 {
             self.isr |= AWD;
@@ -1042,7 +1218,7 @@ impl Regs {
     /// The voltage of the full scale, with VCC at `vcc`: VREFBUF by VREFSEL.
     fn full_scale(&self, vcc: f64, cx: &mut BusCx) -> Result<f64, PeripheralFault> {
         if self.ccr & VREFSEL == 0 {
-            return Ok(vcc);
+            return self.reference(vcc, cx);
         }
         let Some((select, since)) = self.vrefbuf else {
             return undefined("an ADC conversion on VREFBUF with VREFBUF_EN clear");
@@ -1055,6 +1231,21 @@ impl Regs {
             hasty("an ADC conversion within tstart_VREFBUF of VREFBUF's start", cx);
         }
         Ok(volts)
+    }
+
+    /// The voltage of VREFP, with VCC at `vcc`: PY32L090 Datasheet V1.4 table
+    /// 5-33.
+    fn reference(&self, vcc: f64, cx: &BusCx) -> Result<f64, PeripheralFault> {
+        let Some(net) = self.wiring.reference else { return Ok(vcc) };
+        let volts = self.wiring.rails.and_then(|rails| cx.nets.voltage(net, rails.gnd));
+        // A microvolt is less than anything here is known to.
+        match volts {
+            None => refused("the ADC with no voltage known for VREFP"),
+            Some(volts) if !(1.8 - 1e-6..=vcc + 1e-6).contains(&volts) => {
+                undefined("the ADC with VREFP below 1.8 V or above VCC")
+            }
+            Some(volts) => Ok(volts),
+        }
     }
 
     /// The voltage of a net against GND, if it is known.
@@ -1093,29 +1284,34 @@ impl Regs {
         let vcc = self.vcc(cx)?;
         let hz = self.clock(cx).hz(cx.shared::<Shared>().clocks.hclk());
         let lasting = Time::from_ps(self.sampling(channel) * 500_000_000_000 / hz);
-        if channel >= TEMPERATURE && lasting < self.wiring.internal_sampling {
+        let pin = self.pin(channel);
+        if pin.is_none() && lasting < self.wiring.internal_sampling {
             hasty("an ADC sample of an internal channel shorter than tsamp_setup", cx);
         }
-        let volts = match channel {
-            TEMPERATURE => Some(self.sensor(cx)?),
-            VREFINT => {
-                if cx.time() < self.since[1] + self.wiring.vrefint_start {
-                    hasty("an ADC conversion of VREFINT within tstart_VREFINT of VREFINT_EN", cx);
-                }
-                Some(self.wiring.vrefint)
-            }
-            SUPPLY => Some(vcc / 3.0),
-            _ => {
-                let amplifier = AMPLIFIERS.iter().position(|&amplifier| amplifier == channel);
-                let net = amplifier.map(|which| self.wiring.amplifiers[which]);
-                let net = net.unwrap_or_else(|| {
-                    let (port, pin) = PINS[channel];
-                    cx.shared::<Shared>().inputs[&port].pads[pin].net
-                });
-                self.outside_volts(net, cx)
-            }
-        };
         let full = self.full_scale(vcc, cx)?;
+        let Traits { temperature, vrefint, .. } = *self.traits;
+        let inside = self.wiring.outputs_inside.iter().find(|&&(inside, _)| inside == channel);
+        let volts = if let Some((port, pin)) = pin {
+            let net = cx.shared::<Shared>().inputs[&port].pads[pin].net;
+            let volts = self.outside_volts(net, cx);
+            if let Some(negative) = self.negative(channel, cx) {
+                let negative = self.outside_volts(negative, cx);
+                volts.zip(negative).map(|(positive, negative)| (full + positive - negative) / 2.0)
+            } else {
+                volts
+            }
+        } else if channel == temperature {
+            Some(self.sensor(cx)?)
+        } else if channel == vrefint {
+            if cx.time() < self.since[1] + self.wiring.vrefint_start {
+                hasty("an ADC conversion of VREFINT within tstart_VREFINT of VREFINT_EN", cx);
+            }
+            Some(self.wiring.vrefint)
+        } else if let Some(&(_, net)) = inside {
+            self.outside_volts(net, cx)
+        } else {
+            Some(vcc / 3.0)
+        };
         Ok(volts.map(|volts| code(volts, full)))
     }
 
@@ -1218,10 +1414,7 @@ impl Regs {
             return undefined("ADEN in ADC_CR during a calibration");
         }
         if cx.cycle < self.disabled_until {
-            return undefined(
-                "ADEN in ADC_CR within four cycles of the ADC's clock after ADDIS (RM section \
-                 14.4.3)",
-            );
+            return undefined("ADEN in ADC_CR within four cycles of the ADC's clock after ADDIS");
         }
         self.clock_check(cx)?;
         if cx.cycle >= self.settled_at {
@@ -1258,6 +1451,10 @@ impl Regs {
         }
         if self.has(DISCEN) && self.has(CONT | JDISCEN) {
             return undefined("DISCEN in ADC_CFGR together with CONT or JDISCEN");
+        }
+        self.oversampler_check(group)?;
+        if self.traits.an1112 && group == INJECTED {
+            self.an1112_check(cx);
         }
         if self.is_triggered(group) {
             self.trigger_select(group, cx)?;
@@ -1302,11 +1499,13 @@ impl Regs {
         };
         let known = self.wiring.triggers.iter().find(|&&(known, _)| known == select);
         let Some(&(_, net)) = known else {
-            return match select {
-                0..=7 => refused("a timer's channel as the ADC's trigger (EXTSEL or JEXTSEL)"),
-                9 | 10 => refused("EXTI's line 11 or 15 as the ADC's trigger (EXTSEL or JEXTSEL)"),
-                _ => refused(RESERVED),
-            };
+            return refused(if self.traits.compares.contains(&select) {
+                "a timer's channel as the ADC's trigger (EXTSEL or JEXTSEL)"
+            } else if self.traits.lines.contains(&select) {
+                "EXTI's line 11 or 15 as the ADC's trigger (EXTSEL or JEXTSEL)"
+            } else {
+                RESERVED
+            });
         };
         self.triggers[group] = Some(Trigger { net, level: cx.nets.level(net), edges });
         Ok(())
@@ -1351,11 +1550,23 @@ impl Regs {
     /// of sections 14.4.8 and 14.4.14 only with the start bits clear.
     fn setting(&mut self, offset: u32) -> Option<(&mut u32, u32, [u32; 2])> {
         const BOTH: [u32; 2] = [u32::MAX; 2];
-        if let Some(which) = reg::SMPR.iter().position(|&at| at == offset) {
-            return Some((&mut self.smpr[which], [0x3FFF_FFFF, 0x7FFF][which], BOTH));
+        let traits = self.traits;
+        if let Some((which, &bits)) =
+            (0..).zip(traits.smpr).find(|&(which, _)| reg::SMPR[which] == offset)
+        {
+            return Some((&mut self.smpr[which], bits, BOTH));
         }
         if let Some(which) = reg::SQR.iter().position(|&at| at == offset) {
-            return Some((&mut self.sqr[which], SQR_BITS[which], [u32::MAX, 0]));
+            return Some((&mut self.sqr[which], traits.sqr[which], [u32::MAX, 0]));
+        }
+        if traits.corrects() {
+            if let Some(which) = reg::OFR.iter().position(|&at| at == offset) {
+                let bits = if which == 0 { OFR1_BITS } else { OFR_BITS };
+                return Some((&mut self.ofr[which], bits, BOTH));
+            }
+            if offset == reg::GCOMP {
+                return Some((&mut self.gcomp, GCOMPCOEFF, BOTH));
+            }
         }
         match offset {
             reg::IER => {
@@ -1363,10 +1574,11 @@ impl Regs {
                 Some((&mut self.ier, FLAGS, locked))
             }
             reg::CFGR => {
-                let locked = [CFGR_BOTH | CFGR_REGULAR, CFGR_BOTH | CFGR_INJECTED];
-                Some((&mut self.cfgr, CFGR_BOTH | CFGR_REGULAR | CFGR_INJECTED, locked))
+                let both = CFGR_BOTH | traits.awdch;
+                let locked = [both | CFGR_REGULAR, both | CFGR_INJECTED];
+                Some((&mut self.cfgr, both | CFGR_REGULAR | CFGR_INJECTED, locked))
             }
-            reg::TR => Some((&mut self.tr, LT | AWDFILT | HT, BOTH)),
+            reg::TR => Some((&mut self.tr, traits.tr, BOTH)),
             reg::JSQR => Some((&mut self.jsqr, u32::MAX, [0, u32::MAX])),
             _ => None,
         }
@@ -1378,10 +1590,20 @@ impl Regs {
             return refused(RESERVED);
         }
         self.change_check([old, value], locked)?;
+        if offset == reg::CFGR
+            && self.traits.res_needs_off
+            && self.enabled
+            && (old ^ value) & RES != 0
+        {
+            return undefined("a change of RES in ADC_CFGR with ADEN set");
+        }
         *self.setting(offset).expect("it is one").0 = value;
         match offset {
             // Another sequence begins with its first channel.
-            offset if reg::SQR.contains(&offset) => self.groups[REGULAR].position = 0,
+            offset if reg::SQR.contains(&offset) => {
+                self.groups[REGULAR].position = 0;
+                self.oversampler_clear();
+            }
             reg::JSQR => self.groups[INJECTED].position = 0,
             reg::CFGR => {
                 self.is_over &= value & DMAEN != 0;
@@ -1399,7 +1621,7 @@ impl Regs {
     }
 
     fn ccr_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        if value & !CCR_BITS != 0 || (value & PRESC) >> 18 >= DIVIDERS.len() as u32 {
+        if value & !self.traits.ccr != 0 || (value & PRESC) >> 18 >= DIVIDERS.len() as u32 {
             return refused(RESERVED);
         }
         if value != self.ccr && (self.enabled || self.calibrated_at.is_some()) {
@@ -1411,6 +1633,23 @@ impl Regs {
             }
         }
         self.ccr = value;
+        Ok(())
+    }
+
+    fn cfgr2_write(&mut self, value: u32) -> Result<(), PeripheralFault> {
+        let is_bad = (value & CALNUM) >> 28 > 5 || (value & OVSS) >> 5 > 8;
+        if value & !self.traits.cfgr2 != 0 || is_bad {
+            return refused(RESERVED);
+        }
+        if (value ^ self.cfgr2) & CALNUM != 0 && self.calibrated_at.is_some() {
+            return undefined("a change of CALNUM in ADC_CFGR2 during a calibration");
+        }
+        let both = ROVSE | JOVSE | OVSR | OVSS;
+        self.change_check([self.cfgr2, value], [both | TROVS | ROVSM | GCOMP, both])?;
+        if (value ^ self.cfgr2) & !CALNUM != 0 {
+            self.oversampler_clear();
+        }
+        self.cfgr2 = value;
         Ok(())
     }
 
@@ -1435,15 +1674,7 @@ impl Regs {
                 }
             }
             reg::CR => self.cr_write(value, cx)?,
-            reg::CFGR2 => {
-                if value & !CALNUM != 0 || (value & CALNUM) >> 28 > 5 {
-                    return refused(RESERVED);
-                }
-                if value != self.cfgr2 && self.calibrated_at.is_some() {
-                    return undefined("a change of CALNUM in ADC_CFGR2 during a calibration");
-                }
-                self.cfgr2 = value;
-            }
+            reg::CFGR2 => self.cfgr2_write(value)?,
             reg::CALFACT => {
                 if value & !(OFFSUC | CAPSUC) != 0 {
                     return refused("the ADC's calibration factors (RDVLD, WRVLD in ADC_CALFACT)");

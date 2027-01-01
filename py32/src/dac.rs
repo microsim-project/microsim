@@ -50,6 +50,21 @@
 //! - The output is VCCA × DOR / 4095 (section 15.3.5).
 //! - AN1033E is not about it, so a change of DHR during a wave is no finding.
 //!
+//! The PY32L090's ([`l090_add`]) has one channel, on PC6, by the PY32L090
+//! Reference Manual (Chinese) V0.2 chapter 13 and the PY32L090 Datasheet V1.4
+//! tables 5-39 and 5-40:
+//!
+//! - DAC_CR1 is the lower half of DAC_CR. SWTRIG is in DAC_CR2, with VREFSEL,
+//!   which puts VREFBUF in the place of VREFP, or of VCC on a package without a
+//!   pin for that. VREFBUF has to be at 2.5 V then, and VCC at 2.8 V or more.
+//! - The output is on PC6, or without its buffer and with INTEREN inside the
+//!   chip. With DACCEN it is on both, for the ADC to calibrate it.
+//! - A triangle wave turns as it gets to 4095 (section 13.3.11).
+//! - A change of DHR during a wave is no finding. Puya's application note
+//!   AN1112 does not have it.
+//! - The model's DAC has no offset. The trimming of one, in DAC_CALR, and
+//!   BUF_CAL, the calibration by the buffer, are a fault.
+//!
 //! Not modelled, and a fault:
 //!
 //! - EXTI line 9 as a trigger. RM does not say whether it needs the line's
@@ -88,8 +103,8 @@ use microsim_stm32::{
     Context, Description, ModelledRegister, Names, PeripheralDescription, Shared,
 };
 
-use crate::limits;
 use crate::opa::output_of;
+use crate::{limits, vrefbuf};
 
 /// Offsets of the registers.
 pub mod reg {
@@ -101,6 +116,10 @@ pub mod reg {
     pub const DHRD: [u32; 3] = [0x20, 0x24, 0x28];
     pub const DOR: [u32; 2] = [0x2C, 0x30];
     pub const SR: u32 = 0x34;
+
+    // The PY32L090's, which has DAC_SWTRIGR's in DAC_CR2.
+    pub const CR2: u32 = 0x04;
+    pub const CALR: u32 = 0x38;
 }
 
 // DAC_CR (section 15.4.1), for channel 1. Those of channel 2 are 16 bits up.
@@ -115,6 +134,8 @@ pub const DMAEN: u32 = 1 << 12;
 pub const DMAUDRIE: u32 = 1 << 13;
 /// The output is on the signal inside the chip.
 pub const DACCEN: u32 = 1 << 14;
+/// The calibration by the output buffer, on the PY32L090 only.
+pub const BUF_CAL: u32 = 1 << 15;
 /// Those of either channel.
 const CR_BITS: u32 = 0x7FFF;
 
@@ -129,6 +150,11 @@ pub const NOISE: u32 = 0b01 << 6;
 
 /// DMAUDR1 in DAC_SR. DMAUDR2 is 16 bits up.
 pub const DMAUDR: u32 = 1 << 13;
+
+// DAC_CR2 of the PY32L090: section 13.4.2 of its manual.
+pub const SWTRIG: u32 = 1 << 0;
+pub const VREFSEL: u32 = 1 << 1;
+pub const INTEREN: u32 = 1 << 2;
 
 /// The registers, with the reset values of section 15.4.
 pub const REGISTERS: &[ModelledRegister] = &[
@@ -148,8 +174,22 @@ pub const REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "SR", offset: reg::SR, reset: Some(0) },
 ];
 
+/// Those of the PY32L090, with the reset values of section 13.4 of its manual.
+pub const L090_REGISTERS: &[ModelledRegister] = &[
+    ModelledRegister { name: "CR1", offset: reg::CR, reset: Some(0) },
+    ModelledRegister { name: "CR2", offset: reg::CR2, reset: Some(0) },
+    ModelledRegister { name: "DHR12R", offset: reg::DHR[0][0], reset: Some(0) },
+    ModelledRegister { name: "DHR12L", offset: reg::DHR[0][1], reset: Some(0) },
+    ModelledRegister { name: "DHR8R", offset: reg::DHR[0][2], reset: Some(0) },
+    ModelledRegister { name: "DOR", offset: reg::DOR[0], reset: Some(0) },
+    ModelledRegister { name: "SR", offset: reg::SR, reset: Some(0) },
+    ModelledRegister { name: "CALR", offset: reg::CALR, reset: Some(0) },
+];
+
 /// DAC_OUT1 and DAC_OUT2: DS table 3-1.
-const PINS: [&str; 2] = ["PA4", "PA5"];
+const PINS: &[&str] = &["PA4", "PA5"];
+/// DAC_OUT of the PY32L090: its datasheet's table 3-1.
+const L090_PINS: &[&str] = &["PC6"];
 
 /// The PCLK cycles from a write of DHR, from SWTRIG and from TRGO to DOR
 /// (section 15.3.4), and from then to DAC_CLK (section 15.3.11).
@@ -158,6 +198,10 @@ const AFTER_SWTRIG: [u64; 2] = [1, 2];
 const AFTER_TRGO: [u64; 2] = [3, 2];
 
 const LEAST_VCC: f64 = 2.2;
+/// The same with VREFBUF as the reference, and VREFBUF_OUT_SEL for 2.5 V, which
+/// it has to be at: PY32L090 Datasheet V1.4 table 5-40 and section 2.12.
+const LEAST_VCC_ON_VREFBUF: f64 = 2.8;
+const VREFBUF_SELECT: usize = 3;
 /// How near the output gets to GND and to VCC, in microvolts, with its buffer
 /// and without.
 const BUFFERED: [i64; 2] = [200_000, 200_000];
@@ -183,17 +227,30 @@ struct Traits {
     full_scale: f64,
     /// AN1033E is about the chip.
     has_an1033: bool,
+    /// The pin of each channel.
+    pins: &'static [&'static str],
+    /// It is the PY32L090's.
+    is_l090: bool,
 }
+
+const F07X: Traits = Traits { full_scale: 4096.0, has_an1033: true, pins: PINS, is_l090: false };
+const F07X_E: Traits = Traits { full_scale: 4095.0, has_an1033: false, ..F07X };
+const L090: Traits = Traits { has_an1033: false, pins: L090_PINS, is_l090: true, ..F07X };
 
 /// Add the DAC, with its outputs inside the chip, the signals of
 /// [`output_of`], and its DMA requests.
 pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
-    add_with(&Traits { full_scale: 4096.0, has_an1033: true }, description, chip, cx);
+    add_with(&F07X, description, chip, cx);
 }
 
 /// Add that of the PY32F071-E or the PY32F072-E.
 pub fn f07x_e_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
-    add_with(&Traits { full_scale: 4095.0, has_an1033: false }, description, chip, cx);
+    add_with(&F07X_E, description, chip, cx);
+}
+
+/// Add that of the PY32L090.
+pub fn l090_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    add_with(&L090, description, chip, cx);
 }
 
 fn add_with(
@@ -205,10 +262,13 @@ fn add_with(
     let name = &description.name;
     let &[irq] = description.interrupts.as_slice() else { panic!("the DAC has one interrupt") };
     let rails = cx.sim.rails(cx.sim.component()).expect("the chip has rails");
-    let outputs = [0, 1].map(|which| {
-        let pin = cx.pin(PINS[which]);
+    let outputs = (0..traits.pins.len()).map(|which| {
+        let pin = cx.pin(traits.pins[which]);
         let inside = cx.signal(&output_of(name, which));
-        let signal = format!("{name}{}_DMA", which + 1);
+        let signal = match traits.pins {
+            [_] => format!("{name}_DMA"),
+            _ => format!("{name}{}_DMA", which + 1),
+        };
         let request = cx.signal(&signal);
         Output {
             drivers: [
@@ -220,6 +280,13 @@ fn add_with(
             acknowledge: cx.signal(&acknowledge_of(&signal)),
         }
     });
+    let outputs = outputs.collect();
+    let vrefbuf = traits.is_l090.then(|| Vrefbuf {
+        nets: vrefbuf::SIGNALS.map(|signal| cx.signal(signal)),
+        volts: cx.voltages[vrefbuf::L090_VOLTAGES[VREFBUF_SELECT]].as_volts(),
+        start_up: limits::longest(chip, "tstart_VREFBUF"),
+    });
+    let reference = if traits.is_l090 { cx.reference(chip) } else { None };
     let mut crossing =
         || cx.sim.nets_mut().crossing_add_movable(rails.gnd, rails.gnd, 1.0, Time::ZERO);
     let supply = [crossing(), crossing()];
@@ -227,9 +294,11 @@ fn add_with(
         outputs,
         triggers: TIMERS.map(|timer| cx.signal(&trigger_output_of(timer))),
         rails,
+        reference: reference.unwrap_or(rails.vcc),
+        vrefbuf,
         supply,
         settling: cx.time("tSETTLING"),
-        wake_up: limits::longest(chip, "tWAKEUP"),
+        wake_up: limits::longest(chip, if traits.is_l090 { "tWAKEUP(DAC)" } else { "tWAKEUP" }),
     };
     let regs = Regs {
         traits,
@@ -239,6 +308,8 @@ fn add_with(
         irq,
         wiring: Arc::new(wiring),
         cr: 0,
+        cr2: 0,
+        vrefbuf: None,
         sr: 0,
         channels: [Channel::default(), Channel::default()],
         watched: None,
@@ -251,15 +322,29 @@ fn add_with(
 
 /// What the DAC is connected to.
 struct Wiring {
-    outputs: [Output; 2],
+    outputs: Vec<Output>,
     /// TRGO of [`TIMERS`].
     triggers: [NetId; 5],
     rails: Rails,
-    /// Two that see VCC move.
+    /// VREFP, which is VCC where the package has no pin for it.
+    reference: NetId,
+    /// The other reference, if the chip has it for the DAC.
+    vrefbuf: Option<Vrefbuf>,
+    /// Two that see the reference move.
     supply: [InputId; 2],
     /// This chip's tSETTLING, and the longest tWAKEUP.
     settling: Time,
     wake_up: Time,
+}
+
+/// VREFBUF as the DAC sees it.
+struct Vrefbuf {
+    /// [`vrefbuf::SIGNALS`].
+    nets: [NetId; 4],
+    /// This chip's 2.5 V.
+    volts: f64,
+    /// The longest that it takes to start.
+    start_up: Time,
 }
 
 /// What a channel is connected to.
@@ -273,9 +358,12 @@ struct Output {
 
 /// Load and convert, and again when something that matters changes.
 async fn behaviour(cx: Cx<Regs>) {
-    let (acknowledges, vcc) = cx.regs(|regs| {
+    let (always, supplies) = cx.regs(|regs| {
         let wiring = &regs.wiring;
-        (wiring.outputs.each_ref().map(|output| output.acknowledge), wiring.rails.vcc)
+        let acknowledges = wiring.outputs.iter().map(|output| output.acknowledge);
+        let vrefbuf = wiring.vrefbuf.iter().flat_map(|vrefbuf| vrefbuf.nets);
+        let always: Vec<NetId> = acknowledges.chain(vrefbuf).collect();
+        (always, [wiring.rails.vcc, wiring.reference])
     });
     loop {
         let wake = cx.access(|regs, bus| {
@@ -286,7 +374,8 @@ async fn behaviour(cx: Cx<Regs>) {
         });
         let (is_on, triggers) =
             cx.regs(|regs| (regs.is_on(), [0, 1].map(|which| regs.trigger(which))));
-        let nets = triggers.into_iter().flatten().chain(acknowledges).chain(is_on.then_some(vcc));
+        let supplies = supplies.into_iter().filter(|_| is_on);
+        let nets = triggers.into_iter().flatten().chain(always.iter().copied()).chain(supplies);
         first(
             [cx.written(), cx.clock_changed()]
                 .into_iter()
@@ -304,6 +393,12 @@ enum Step {
     Load { clock: u64, by: Source },
     /// DAC_CLK rises.
     Clock,
+}
+
+/// The voltage of a reference, or when it will have one.
+enum Reference {
+    At(f64),
+    From(Time),
 }
 
 /// What loads DOR.
@@ -347,13 +442,16 @@ struct Channel {
 
 impl Channel {
     /// The value for DOR after a trigger with `cr`, the bits of DAC_CR as
-    /// channel 1 has them, and the wave's next step.
-    fn next(&mut self, cr: u32) -> Result<u16, PeripheralFault> {
+    /// channel 1 has them, and the wave's next step. A triangle wave `turns` at
+    /// 4095.
+    fn next(&mut self, cr: u32, turns: bool) -> Result<u16, PeripheralFault> {
         let amplitude = Wave::amplitude((cr & MAMP) >> 8);
         match cr & WAVE {
             0 => Ok(self.dhr),
             // Figure 15-5.
             NOISE => Ok((self.dhr + self.wave.noise(amplitude)).min(MOST)),
+            _ if turns && self.dhr == MOST => Ok(MOST),
+            _ if turns => Ok(self.dhr + self.wave.triangle(amplitude.min(MOST - self.dhr))),
             _ => match self.dhr + self.wave.triangle(amplitude) {
                 sum @ ..=MOST => Ok(sum),
                 _ if self.dhr == MOST => Ok(MOST),
@@ -362,12 +460,12 @@ impl Channel {
         }
     }
 
-    /// The output of a converter with `cr` at `vcc` volts, in microvolts, if
-    /// that would be VCC at `full_scale`.
-    fn target(&self, cr: u32, vcc: f64, full_scale: f64) -> i64 {
+    /// The output of a converter with `cr` and a reference of `volts`, in
+    /// microvolts, if that would be the reference at `full_scale`.
+    fn target(&self, cr: u32, volts: f64, full_scale: f64) -> i64 {
         let [low, high] = if cr & BOFF == 0 { BUFFERED } else { UNBUFFERED };
-        let volts = microvolts(vcc * f64::from(self.converted) / full_scale);
-        volts.clamp(low, microvolts(vcc) - high)
+        let output = microvolts(volts * f64::from(self.converted) / full_scale);
+        output.clamp(low, microvolts(volts) - high)
     }
 }
 
@@ -381,9 +479,13 @@ pub struct Regs {
     irq: u32,
     wiring: Arc<Wiring>,
     cr: u32,
+    /// VREFSEL and INTEREN of DAC_CR2.
+    cr2: u32,
+    /// VREFBUF_OUT_SEL, and since when VREFBUF has been on with it.
+    vrefbuf: Option<(usize, Time)>,
     sr: u32,
     channels: [Channel; 2],
-    /// The VCC that the crossings watch, in microvolts.
+    /// The reference that the crossings watch, in microvolts.
     watched: Option<i64>,
     /// The interrupt request before its last change, and the cycle of that.
     interrupted_before: bool,
@@ -434,6 +536,11 @@ impl Regs {
         self.channels.iter().any(|channel| channel.ready.is_some())
     }
 
+    /// The channels that the chip has.
+    fn all(&self) -> std::ops::Range<usize> {
+        0..self.traits.pins.len()
+    }
+
     /// The TRGO that triggers channel `which`, if one does.
     fn trigger(&self, which: usize) -> Option<NetId> {
         let cr = self.cr(which);
@@ -444,12 +551,17 @@ impl Regs {
     /// Do what is due by the cycle being processed. The next cycle at which
     /// something is.
     fn catch_up(&mut self, cx: &mut BusCx) -> Result<Option<u64>, PeripheralFault> {
-        let result = self.noting(cx.cycle, |regs| {
-            [0, 1].into_iter().try_for_each(|which| regs.follow(which, cx))
-        });
+        if let Some(Vrefbuf { nets, .. }) = self.wiring.vrefbuf {
+            let select = vrefbuf::select_of(nets, cx);
+            if select != self.vrefbuf.map(|(select, _)| select) {
+                self.vrefbuf = select.map(|select| (select, cx.time()));
+            }
+        }
+        let result =
+            self.noting(cx.cycle, |regs| regs.all().try_for_each(|which| regs.follow(which, cx)));
         self.supply_watch(cx);
         let mut wake = None;
-        for which in [0, 1] {
+        for which in self.all() {
             wake = wake.into_iter().chain(self.convert(which, cx)?).min();
             let steps = self.channels[which].steps.iter().map(|&(cycle, _)| cycle);
             wake = wake.into_iter().chain(steps).min();
@@ -526,11 +638,13 @@ impl Regs {
         now: Time,
     ) -> Result<(), PeripheralFault> {
         let (cr, settling) = (self.cr(which), self.wiring.settling);
+        let turns = self.traits.is_l090;
         let channel = &mut self.channels[which];
         match step {
             Step::Load { clock, by } => {
                 let before = channel.dor;
-                channel.dor = if by == Source::Write { channel.dhr } else { channel.next(cr)? };
+                channel.dor =
+                    if by == Source::Write { channel.dhr } else { channel.next(cr, turns)? };
                 if by != Source::Write || channel.dor != before {
                     channel.steps.push((cycle + clock, Step::Clock));
                 }
@@ -568,6 +682,31 @@ impl Regs {
             self.drive(which, Drive::Unknown, cx);
             return Ok(Some(cx.clock.edge_at_or_after(ready)));
         }
+        let volts = match self.reference(cx)? {
+            Reference::At(volts) => volts,
+            Reference::From(time) => {
+                self.drive(which, Drive::Unknown, cx);
+                return Ok(Some(cx.clock.edge_at_or_after(time)));
+            }
+        };
+        let channel = &mut self.channels[which];
+        if channel.stale {
+            channel.motion = None;
+            self.drive(which, Drive::Unknown, cx);
+            return Ok(None);
+        }
+        let to = channel.target(cr, volts, self.traits.full_scale);
+        let motion = channel.motion.get_or_insert(Motion::resting(to, now));
+        if motion.to != to {
+            *motion = motion.onwards(to, volts * 1e6, self.wiring.settling, now);
+        }
+        let (output, end) = (motion.output(now), motion.end);
+        self.drive(which, Drive::Voltage(Voltage::from_uv(output)), cx);
+        Ok((now < end).then(|| cx.clock.edge_at_or_after(end)))
+    }
+
+    /// The voltage of the reference that VREFSEL selects.
+    fn reference(&self, cx: &BusCx) -> Result<Reference, PeripheralFault> {
         let Rails { vcc, gnd } = self.wiring.rails;
         let Some(vcc) = cx.nets.voltage(vcc, gnd) else {
             return refused("the DAC with no voltage known for VCC");
@@ -575,34 +714,55 @@ impl Regs {
         if vcc < LEAST_VCC {
             return undefined("the DAC with VCC below 2.2 V");
         }
-        let channel = &mut self.channels[which];
-        if channel.stale {
-            channel.motion = None;
-            self.drive(which, Drive::Unknown, cx);
-            return Ok(None);
+        let Some(vrefbuf) = self.wiring.vrefbuf.as_ref().filter(|_| self.cr2 & VREFSEL != 0) else {
+            return match cx.nets.voltage(self.wiring.reference, gnd) {
+                None => refused("the DAC with no voltage known for VREFP"),
+                // A microvolt is less than anything here is known to.
+                Some(volts) if !(1.8 - 1e-6..=vcc + 1e-6).contains(&volts) => {
+                    undefined("the DAC with VREFP below 1.8 V or above VCC")
+                }
+                Some(volts) => Ok(Reference::At(volts)),
+            };
+        };
+        if vcc < LEAST_VCC_ON_VREFBUF {
+            return undefined("the DAC on VREFBUF with VCC below 2.8 V");
         }
-        let to = channel.target(cr, vcc, self.traits.full_scale);
-        let motion = channel.motion.get_or_insert(Motion::resting(to, now));
-        if motion.to != to {
-            *motion = motion.onwards(to, vcc * 1e6, self.wiring.settling, now);
+        match self.vrefbuf {
+            None => undefined("the DAC on VREFBUF with VREFBUF_EN clear"),
+            Some((VREFBUF_SELECT, since)) if cx.time() < since + vrefbuf.start_up => {
+                Ok(Reference::From(since + vrefbuf.start_up))
+            }
+            Some((VREFBUF_SELECT, _)) => Ok(Reference::At(vrefbuf.volts)),
+            Some(_) => undefined("the DAC on VREFBUF at another voltage than 2.5 V"),
         }
-        let (volts, end) = (motion.output(now), motion.end);
-        self.drive(which, Drive::Voltage(Voltage::from_uv(volts)), cx);
-        Ok((now < end).then(|| cx.clock.edge_at_or_after(end)))
+    }
+
+    /// Whether an output with `cr` is on its pin with the buffer, on it without
+    /// and inside the chip.
+    fn places(&self, cr: u32) -> [bool; 3] {
+        if !self.traits.is_l090 {
+            return match cr & (DACCEN | BOFF) {
+                0 => [true, false, false],
+                BOFF => [false, true, false],
+                _ => [false, false, true],
+            };
+        }
+        // Section 13.3.13 of the PY32L090's manual.
+        let is_inside = self.cr2 & INTEREN != 0;
+        if cr & BOFF == 0 {
+            [true, false, cr & DACCEN != 0]
+        } else {
+            [false, !is_inside, is_inside]
+        }
     }
 
     /// Drive the output of channel `which` where DAC_CR has it.
     fn drive(&mut self, which: usize, output: Drive, cx: &mut BusCx) {
-        let cr = self.cr(which);
-        let selected = match cr & (DACCEN | BOFF) {
-            0 => 0,
-            BOFF => 1,
-            _ => 2,
-        };
+        let places = self.places(self.cr(which));
         let drivers = self.wiring.outputs[which].drivers;
         let driven = iter::zip(&mut self.channels[which].driven, drivers).enumerate();
         for (index, (driven, driver)) in driven {
-            let drive = if index == selected { output } else { Drive::HighZ };
+            let drive = if places[index] { output } else { Drive::HighZ };
             if *driven != Some(drive) {
                 *driven = Some(drive);
                 cx.drive(driver, drive);
@@ -610,17 +770,20 @@ impl Regs {
         }
     }
 
-    /// Have the crossings wake the function once VCC is another.
+    /// Have the crossings wake the function once VREFP, or VCC, is another.
     fn supply_watch(&mut self, cx: &mut BusCx) {
-        let Rails { vcc, gnd } = self.wiring.rails;
-        let volts = self.is_on().then(|| cx.nets.voltage(vcc, gnd)).flatten().map(microvolts);
+        let (reference, gnd) = (self.wiring.reference, self.wiring.rails.gnd);
+        let volts = self.is_on().then(|| cx.nets.voltage(reference, gnd)).flatten();
+        let volts = volts.map(microvolts);
         if self.watched == volts {
             return;
         }
         self.watched = volts;
         for (crossing, aside) in iter::zip(self.wiring.supply, [-10, 10]) {
             match volts {
-                Some(volts) => cx.crossing_aim(crossing, vcc, gnd, Voltage::from_uv(volts + aside)),
+                Some(volts) => {
+                    cx.crossing_aim(crossing, reference, gnd, Voltage::from_uv(volts + aside));
+                }
                 // What never changes.
                 None => cx.crossing_aim(crossing, gnd, gnd, Voltage::from_volts(1)),
             }
@@ -648,6 +811,17 @@ impl Regs {
     // ---- registers ----
 
     fn cr_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        if self.traits.is_l090 {
+            if value & BUF_CAL != 0 {
+                return refused("the calibration of the DAC by its buffer (DAC_CR1 BUF_CAL)");
+            }
+            if value >> 16 != 0 {
+                return refused(RESERVED);
+            }
+            if value & (EN | BOFF | DACCEN) == EN | BOFF | DACCEN {
+                return undefined("the DAC on with BOFF and DACCEN, which has no output");
+            }
+        }
         if value & !both([CR_BITS; 2]) != 0 {
             return refused(RESERVED);
         }
@@ -719,6 +893,9 @@ impl Regs {
         value: u32,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
+        if self.is_absent(offset) {
+            return Err(self.names.no_model(offset));
+        }
         for (which, registers) in reg::DHR.iter().enumerate() {
             if let Some(form) = registers.iter().position(|&at| at == offset) {
                 self.dhr_write(which, unaligned(value, form)?, cx);
@@ -738,10 +915,19 @@ impl Regs {
         }
         match offset {
             reg::CR => self.cr_write(value, cx)?,
+            reg::CALR if self.traits.is_l090 => {
+                if value != 0 {
+                    return refused("the trimming of the DAC's offset (DAC_CALR)");
+                }
+            }
             reg::SWTRIGR => {
-                if value & !0b11 != 0 {
+                let triggers = if self.traits.is_l090 { SWTRIG } else { 0b11 };
+                let settings = if self.traits.is_l090 { VREFSEL | INTEREN } else { 0 };
+                if value & !(triggers | settings) != 0 {
                     return refused(RESERVED);
                 }
+                self.cr2 = value & settings;
+                let value = value & triggers;
                 for which in (0..2).filter(|which| value >> which & 1 != 0) {
                     if self.cr(which) & (TEN | TSEL) != TEN | SOFTWARE {
                         return undefined("SWTRIGx without TENx and TSELx for it in DAC_CR");
@@ -751,7 +937,8 @@ impl Regs {
                 }
             }
             reg::SR => {
-                if value & !both([DMAUDR; 2]) != 0 {
+                let second = if self.traits.is_l090 { 0 } else { DMAUDR };
+                if value & !both([DMAUDR, second]) != 0 {
                     return refused(RESERVED);
                 }
                 self.sr &= !value;
@@ -761,6 +948,14 @@ impl Regs {
             offset => return Err(self.names.no_model(offset)),
         }
         Ok(())
+    }
+
+    /// Whether `offset` has a register for the second channel, and the chip has
+    /// one channel.
+    fn is_absent(&self, offset: u32) -> bool {
+        let is_second =
+            offset == reg::DOR[1] || reg::DHR[1].contains(&offset) || reg::DHRD.contains(&offset);
+        self.traits.is_l090 && is_second
     }
 
     /// The offset of the register that an access is to.
@@ -778,6 +973,9 @@ impl Regs {
 impl MemoryMapped for Regs {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         let offset = self.access_check(addr, size, cx)?;
+        if self.is_absent(offset) {
+            return Err(self.names.no_model(offset));
+        }
         self.catch_up(cx)?;
         let dhr = |form| self.channels.each_ref().map(|channel| aligned(channel.dhr, form));
         for (which, registers) in reg::DHR.iter().enumerate() {
@@ -793,7 +991,7 @@ impl MemoryMapped for Regs {
             reg::SWTRIGR => {
                 let [first, second] =
                     self.channels.each_ref().map(|channel| u32::from(channel.software));
-                Ok(first | second << 1)
+                Ok(first | second << 1 | self.cr2)
             }
             _ if offset == reg::DHRD[2] => {
                 let [first, second] = dhr(2);
@@ -802,6 +1000,7 @@ impl MemoryMapped for Regs {
             _ if offset == reg::DHRD[0] => Ok(both(dhr(0))),
             _ if offset == reg::DHRD[1] => Ok(both(dhr(1))),
             reg::SR => Ok(self.sr),
+            reg::CALR if self.traits.is_l090 => Ok(0),
             offset => Err(self.names.no_model(offset)),
         }
     }
@@ -841,8 +1040,9 @@ impl Registers for Regs {
             let Channel { driven, requested, acknowledged, .. } = self.channels[which].clone();
             Channel { driven, requested, acknowledged, ..Channel::default() }
         });
-        let watched = self.watched;
+        let (watched, vrefbuf) = (self.watched, self.vrefbuf);
         self.clone_from(initial);
+        self.vrefbuf = vrefbuf;
         (self.channels, self.watched) = (channels, watched);
         self.catch_up(cx)?;
         Ok(())

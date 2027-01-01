@@ -12,6 +12,8 @@ use crate::Param;
 use crate::py32f072::{Config, device};
 use crate::testing::{Bench, RCC_APBENR1};
 
+mod l090;
+
 const DAC: u32 = 0x4000_7400;
 const RCC_APBRSTR1: u32 = 0x4002_102C;
 const RCC_APBENR2: u32 = 0x4002_1040;
