@@ -2934,6 +2934,12 @@ fn a_core_takes_no_event_unless_it_says() {
     Bare.event_receive();
 }
 
+#[test]
+#[should_panic(expected = "a peripheral gave signal 1 to a core that takes none")]
+fn a_core_takes_no_signal_unless_it_says() {
+    Bare.signal(SIGNAL);
+}
+
 /// A peripheral that wakes itself whenever it is polled.
 #[derive(Default)]
 struct Restless(Option<Waker>);

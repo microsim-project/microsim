@@ -7,7 +7,9 @@ use microsim_core::Lines;
 use microsim_core::chip::{SecondCore, SharedState, Standalone};
 use microsim_core::fault::{ComponentFault, Fault, PeripheralFault};
 use microsim_core::peripheral::task::{Async, Cx, Registers};
-use microsim_core::peripheral::{AddressMap, BusCx, MemoryMapped, Peripherals, Reset, Size};
+use microsim_core::peripheral::{
+    AddressMap, BusCx, MemoryMapped, Peripherals, Reset, Signal, Size,
+};
 use microsim_core::sim::{Builder, Stop, Time, join};
 
 use crate::toy;
@@ -35,6 +37,8 @@ const COUNT: u32 = DEV + 0x14;
 const REQUEST: u32 = DEV + 0x18;
 /// A register whose write sends the cores an event.
 const SEND: u32 = DEV + 0x1C;
+/// A register whose write tells core 1 signal 5.
+const TELL: u32 = DEV + 0x38;
 /// A register that reads as 1 from the cycle of [`Dev::irq`].
 const CAME: u32 = DEV + 0x20;
 /// A register whose read makes the interrupt of [`Dev::irq`] last one cycle.
@@ -92,6 +96,7 @@ impl MemoryMapped for Dev {
             SHOW => cx.core_lines_hide(1, Lines::NONE),
             COUNT => self.count += 1,
             SEND => cx.event_send(),
+            TELL => cx.core_signal(1, Signal { number: 5, data: [0; 2] }),
             REQUEST => self.irq = Some((cx.cycle, 1)),
             _ => return Err(PeripheralFault::NoModel { register: None, offset: addr - DEV }),
         }
@@ -241,6 +246,15 @@ fn an_event_that_a_peripheral_sends_reaches_an_idle_core_while_the_other_runs() 
     let mut chip = chip(&first, running(&[]), None);
     run_out(&mut chip);
     assert_eq!(chip.core(1).done, [(5, Done::Event)]);
+}
+
+/// Only that core hears it.
+#[test]
+fn a_signal_reaches_the_idle_core_that_it_is_for() {
+    let first = [Op::Run(4), Op::Write(TELL), Op::Run(3)];
+    let mut chip = chip(&first, running(&[]), None);
+    run_out(&mut chip);
+    assert_eq!(done(&chip), [&[][..], &[(5, Done::Signal(5))]]);
 }
 
 /// The first core is about to write in cycle 5, in which something happens. The

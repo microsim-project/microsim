@@ -1144,6 +1144,7 @@ impl Io {
                 reset: cx.reset_take(),
                 core_resets: cx.core_resets_take(),
                 core_settings: cx.core_settings_take(),
+                core_signals: cx.core_signals_take(),
                 fault: self.fault.take(),
             })
         });
@@ -1484,6 +1485,8 @@ pub(super) struct AskedOfChip {
     pub(super) core_resets: Vec<(usize, CoreReset)>,
     /// What to change about cores, in order.
     pub(super) core_settings: Vec<(usize, CoreSetting)>,
+    /// What to tell cores, in order.
+    pub(super) core_signals: Vec<(usize, Signal)>,
     /// A fault a peripheral stopped the machine with from a poll, or that
     /// a bus master's access met.
     pub(super) fault: Option<ComponentFault>,

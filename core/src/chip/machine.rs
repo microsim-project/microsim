@@ -741,10 +741,20 @@ impl<C: Core> Machine<C> {
     }
 
     /// Give the core numbered `core` the event that a peripheral, or the other
-    /// core, sent it, if one did.
+    /// core, sent it, if one did, and what peripherals told it.
     fn event_pass(&mut self, core: usize) {
         if std::mem::take(&mut self.chip.for_cores[core].event) {
             self.part(core).0.event_receive();
+        }
+        if !self.chip.for_cores[core].signals.is_empty() {
+            self.signals_pass(core);
+        }
+    }
+
+    #[cold]
+    fn signals_pass(&mut self, core: usize) {
+        for signal in std::mem::take(&mut self.chip.for_cores[core].signals) {
+            self.part(core).0.signal(signal);
         }
     }
 
@@ -967,6 +977,7 @@ impl<C: Core> Machine<C> {
         let Some(seen) = &second.seen else { return false };
         second.progress.state == State::Idle
             && !self.chip.for_cores[core].event
+            && self.chip.for_cores[core].signals.is_empty()
             && !self.chip.io.memory_changed[core]
             && self.chip.io.interrupts(cycle) == seen
     }

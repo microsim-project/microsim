@@ -130,6 +130,8 @@ struct Asked {
     core_resets: Vec<(usize, CoreReset)>,
     /// What to change about cores, by number, in order.
     core_settings: Vec<(usize, CoreSetting)>,
+    /// What to tell cores, by number, in order.
+    core_signals: Vec<(usize, Signal)>,
     answer: Option<Result<u32, PeripheralFault>>,
     reset: Option<ResetRequest>,
     /// See [`BusCx::peripheral_reset`].
@@ -1019,6 +1021,25 @@ impl<'a> BusCx<'a> {
         self.asked_take(|asked| &mut asked.core_settings)
     }
 
+    /// Tell `core` something other than by an interrupt, as a debug module does
+    /// that has its core halt. The core hears of it before its next
+    /// instruction, or at once if it is idle, and of several in order.
+    ///
+    /// A reset of the chip drops what the core has yet to hear. A peripheral
+    /// whose signal is to outlast that gives it again in
+    /// [`Peripheral::reset`], and the core hears of it as it starts.
+    ///
+    /// Only a core that takes signals may be given one: see
+    /// [`Core::signal`](crate::chip::Core::signal).
+    pub fn core_signal(&mut self, core: usize, signal: Signal) {
+        self.asked().core_signals.push((core, signal));
+    }
+
+    /// What to tell cores, in order.
+    pub(crate) fn core_signals_take(&mut self) -> Vec<(usize, Signal)> {
+        self.asked_take(|asked| &mut asked.core_signals)
+    }
+
     /// Leave this access unanswered for now, as a peripheral that stalls
     /// the bus does. What the access returns is ignored, unless it is a
     /// fault. The instruction that made it, or the bus master, waits until the
@@ -1540,17 +1561,17 @@ pub enum Reset {
 }
 
 /// Something the core or another peripheral tells one peripheral other than by
-/// an access to its registers.
+/// an access to its registers, or that a peripheral tells a core.
 ///
 /// An instruction for one peripheral does this, such as an AVR's WDR, which
 /// restarts the watchdog. See [`Request::Signal`]. So does a register write
 /// that another peripheral has to answer for, such as one that stops its clock.
-/// See [`BusCx::peripheral_signal`].
+/// See [`BusCx::peripheral_signal`]. For a core, see [`BusCx::core_signal`].
 ///
 /// [`Request::Signal`]: crate::chip::Request::Signal
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Signal {
-    /// What is told. Each peripheral numbers its own.
+    /// What is told. Each peripheral numbers its own, and so does each core.
     pub number: u32,
     /// What belongs to it, as the number says.
     // Two words are enough so far, and keep a request `Copy` and comparable.

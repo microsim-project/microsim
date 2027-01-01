@@ -14,7 +14,8 @@ use microsim_core::fault::PeripheralFault;
 use microsim_core::param::Limits;
 use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{
-    AddressMap, BusCx, MemoryMapped, Peripheral, Peripherals, Reset, Size, WaitFor, WaitRequest,
+    AddressMap, BusCx, MemoryMapped, Peripheral, Peripherals, Reset, Signal, Size, WaitFor,
+    WaitRequest,
 };
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Rails, SourceId, Square};
 use microsim_core::sim::{Builder, Cpu, Id, Rate, Sim, Stop, Time, join};
@@ -43,6 +44,11 @@ const OTHER: u32 = 0xC;
 const EVENT: u32 = 0x10;
 /// As [`EVENT`], but the read changes the frequency of the chip's clock too.
 const EVENT_AND_CLOCK: u32 = 0x14;
+/// A register of a [`Dev`] whose read has it tell the core signals 1 and 2, and
+/// change the frequency of the chip's clock.
+const SIGNALS: u32 = 0x18;
+/// As [`SIGNALS`], but the read has the chip reset too.
+const SIGNALS_AND_RESET: u32 = 0x1C;
 
 const VALUE_READ: u32 = 0x1234;
 const OTHER_READ: u32 = 0x9ABC;
@@ -57,6 +63,8 @@ struct Dev {
     base: u32,
     /// The cycle from which it requests interrupts, and their lines.
     irq: Option<(u64, u64)>,
+    /// It tells the core signal 3 in the next reset.
+    tells: bool,
 }
 
 impl MemoryMapped for Dev {
@@ -81,6 +89,19 @@ impl MemoryMapped for Dev {
                 cx.frequency_set(cx.cycle + 1, 2_000_000);
                 Ok(0)
             }
+            offset @ (SIGNALS | SIGNALS_AND_RESET) => {
+                for number in [1, 2] {
+                    cx.core_signal(0, Signal { number, data: [0; 2] });
+                }
+                match offset {
+                    SIGNALS => cx.frequency_set(cx.cycle + 1, 2_000_000),
+                    _ => {
+                        self.tells = true;
+                        cx.hold_in_reset(Reset::Software);
+                    }
+                }
+                Ok(0)
+            }
             offset => Err(PeripheralFault::NoModel { register: None, offset }),
         }
     }
@@ -91,6 +112,14 @@ impl MemoryMapped for Dev {
 }
 
 impl Registers for Dev {
+    /// Lets the chip go if it has the reset itself.
+    fn reset(&mut self, _: &Dev, _: Reset, cx: &mut BusCx) {
+        if std::mem::take(&mut self.tells) {
+            cx.core_signal(0, Signal { number: 3, data: [0; 2] });
+            cx.reset_release();
+        }
+    }
+
     fn interrupts(&self, cycle: u64) -> u64 {
         self.irq.filter(|&(at, _)| cycle >= at).map_or(0, |(_, lines)| lines)
     }
@@ -169,7 +198,8 @@ fn config(ops: &[Op], devs: &[(u32, Option<(u64, u64)>)], dma: Option<Dma>) -> C
         let mut peripherals = Peripherals::new();
         let mut map = AddressMap::new();
         for (index, (base, irq)) in devs.into_iter().enumerate() {
-            let dev = peripherals.push(format!("DEV{index}"), Async::new(Dev { base, irq }, run));
+            let dev = peripherals
+                .push(format!("DEV{index}"), Async::new(Dev { base, irq, tells: false }, run));
             map.claim(base, base + 0xff, dev);
         }
         if let Some(dma) = dma {
@@ -311,6 +341,30 @@ fn an_event_reaches_the_core_through_a_change_of_the_clock() {
     let mut chip = chip(&[Op::Read(DEV + EVENT_AND_CLOCK), Op::Run(3)], None);
     run_out(&mut chip);
     assert_eq!(chip.cpu.done, [(0, Done::Read(0)), (1, Done::Event)]);
+}
+
+/// The core hears what a peripheral tells it in order, before its next
+/// instruction, also if the clock changes with that.
+#[test]
+fn a_core_hears_the_signals_of_a_peripheral_in_order() {
+    let mut chip = chip(&[Op::Read(DEV + SIGNALS), Op::Run(3), Op::Read(DEV + VALUE)], None);
+    run_out(&mut chip);
+    let done = [
+        (0, Done::Read(0)),
+        (1, Done::Signal(1)),
+        (1, Done::Signal(2)),
+        (4, Done::Read(VALUE_READ)),
+    ];
+    assert_eq!(chip.cpu.done, done);
+}
+
+/// What a peripheral tells the core in the reset itself reaches the core as it
+/// starts.
+#[test]
+fn a_reset_drops_the_signals_that_the_core_has_yet_to_hear() {
+    let mut chip = chip(&[Op::Run(2), Op::Read(DEV + SIGNALS_AND_RESET)], None);
+    assert_eq!(chip.run_until(Time::from_us(5)), Ok(Stop::Deadline));
+    assert_eq!(chip.cpu.done.first(), Some(&(2, Done::Signal(3))));
 }
 
 /// A line is requested if any peripheral requests it.

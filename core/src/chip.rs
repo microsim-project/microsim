@@ -116,6 +116,9 @@ struct ForCore {
     /// A peripheral had the core held in reset, or let out, at this cycle. See
     /// [`BusCx::core_reset`].
     reset: Option<(u64, CoreReset)>,
+    /// What peripherals told the core that it has yet to hear. See
+    /// [`BusCx::core_signal`].
+    signals: Vec<Signal>,
 }
 
 /// A clock that a chip gets from its board.
@@ -628,6 +631,7 @@ impl Chip {
                 clocks.reset = clocks.reset.or(again.reset);
                 clocks.core_resets.extend(again.core_resets);
                 clocks.core_settings.extend(again.core_settings);
+                clocks.core_signals.extend(again.core_signals);
             }
         }
 
@@ -655,6 +659,9 @@ impl Chip {
                 }
                 // Have an idle core look at its lines again.
                 self.io.memory_changed[core] = true;
+            }
+            for (core, signal) in asked.core_signals {
+                self.for_cores[core].signals.push(signal);
             }
             reset = asked.reset;
         }
@@ -1158,6 +1165,12 @@ pub trait Core: Sized + Send + 'static {
     /// core that waits for events takes it.
     fn event_receive(&mut self) {
         panic!("a peripheral sent an event to a core that takes none");
+    }
+
+    /// A peripheral told the core something, with [`BusCx::core_signal`]. Only
+    /// a core that takes signals takes it.
+    fn signal(&mut self, signal: Signal) {
+        panic!("a peripheral gave signal {} to a core that takes none", signal.number);
     }
 
     /// Whether the core has sent an event to the chip's other core since this

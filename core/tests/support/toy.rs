@@ -9,7 +9,7 @@ use microsim_core::chip::{
     SupplyPin, Wiring,
 };
 use microsim_core::fault::ComponentFault;
-use microsim_core::peripheral::{AddressMap, Peripherals, Size};
+use microsim_core::peripheral::{AddressMap, Peripherals, Signal, Size};
 use microsim_core::sim::net::NetId;
 use microsim_core::sim::{Builder, Rate};
 use microsim_loader::{LoadError, Segment};
@@ -65,6 +65,8 @@ pub enum Done {
     ResetWith(u32),
     /// An event that a peripheral, or the other core, sent.
     Event,
+    /// A peripheral told the core the signal with this number.
+    Signal(u32),
     /// Memory was reached.
     Moved,
 }
@@ -257,6 +259,10 @@ impl Core for Toy {
 
     fn event_receive(&mut self) {
         self.done.push((self.cycle, Done::Event));
+    }
+
+    fn signal(&mut self, signal: Signal) {
+        self.done.push((self.cycle, Done::Signal(signal.number)));
     }
 
     fn event_sent_take(&mut self) -> bool {
