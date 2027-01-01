@@ -100,11 +100,8 @@ impl Cpu {
         let (operation, target) = self.cp_operation(op1, op2)?;
         let instruction = Instruction { second: op1 & 1 << 12 != 0, operation };
         let context = Context { rights: self.own_rights(false), now: self.now, pc: self.at };
-        let coprocessor = &mut self.coprocessors[port].coprocessor;
-        let outcome = coprocessor.execute(instruction, context)?;
-        if coprocessor.nmi() {
-            self.nmi_hold();
-        }
+        let outcome = self.coprocessors[port].coprocessor.execute(instruction, context)?;
+        self.cp_signals(port);
         match outcome {
             Outcome::Done(values) => self.cp_values_set(target, values),
             Outcome::Undefined => {
@@ -163,8 +160,9 @@ impl Cpu {
                         (Operation::Mcr { opc1, crn, crm, opc2, value }, Target::None)
                     }
                     false => {
-                        let target = if t == 15 { Target::Flags } else { Target::One(t) };
-                        (Operation::Mrc { opc1, crn, crm, opc2 }, target)
+                        let flags = t == 15;
+                        let target = if flags { Target::Flags } else { Target::One(t) };
+                        (Operation::Mrc { opc1, crn, crm, opc2, flags }, target)
                     }
                 }
             }
@@ -187,17 +185,21 @@ impl Cpu {
 
     /// Tell the coprocessor on `port` that the core no longer waits for it.
     pub(super) fn cp_abandon(&mut self, port: usize) {
-        let coprocessor = &mut self.coprocessors[port].coprocessor;
-        coprocessor.abandoned();
-        if coprocessor.nmi() {
-            self.nmi_hold();
-        }
+        self.coprocessors[port].coprocessor.abandoned();
+        self.cp_signals(port);
     }
 
-    /// Request the NMI from now on, for a coprocessor.
-    fn nmi_hold(&mut self) {
-        self.nmi = true;
-        self.event |= self.scs.nvic.nmi_line_raise();
+    /// Hear what the coprocessor on `port` has for the core besides its answer:
+    /// a finding, and a request of the NMI, which stays from now on.
+    fn cp_signals(&mut self, port: usize) {
+        let coprocessor = &mut self.coprocessors[port].coprocessor;
+        if let Some(finding) = coprocessor.finding() {
+            self.finding = Some(finding);
+        }
+        if coprocessor.nmi() {
+            self.nmi = true;
+            self.event |= self.scs.nvic.nmi_line_raise();
+        }
     }
 }
 

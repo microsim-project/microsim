@@ -9,7 +9,7 @@
 
 use std::fmt::Debug;
 
-use microsim_core::ComponentFault;
+use microsim_core::{ComponentFault, FindingKind};
 
 use crate::Rights;
 
@@ -40,6 +40,13 @@ pub trait Coprocessor: Debug + Send {
     fn nmi(&self) -> bool {
         false
     }
+
+    /// What the coprocessor found that is probably a mistake, once: a finding
+    /// of this kind, by this. The core asks when it asks for
+    /// [`Coprocessor::nmi`].
+    fn finding(&mut self) -> Option<(FindingKind, &'static str)> {
+        None
+    }
 }
 
 /// An instruction for a coprocessor.
@@ -60,9 +67,9 @@ pub enum Operation {
     Mcr { opc1: u8, crn: u8, crm: u8, opc2: u8, value: u32 },
     /// MCRR: take the values of Rt and Rt2.
     Mcrr { opc1: u8, crm: u8, values: [u32; 2] },
-    /// MRC: give the value for a register, or for the condition flags in its
-    /// bits 31 to 28.
-    Mrc { opc1: u8, crn: u8, crm: u8, opc2: u8 },
+    /// MRC: give the value for a register, or with `flags` for the condition
+    /// flags, which take only its bits 31 to 28.
+    Mrc { opc1: u8, crn: u8, crm: u8, opc2: u8, flags: bool },
     /// MRRC: give the values for Rt and Rt2.
     Mrrc { opc1: u8, crm: u8 },
 }

@@ -130,7 +130,7 @@ fn a_coprocessor_gets_the_fields_of_each_instruction() {
             Operation::Cdp { opc1: 9, crd: 1, crn: 2, crm: 3, opc2: 4 },
             Operation::Mcr { opc1: 5, crn: 6, crm: 7, opc2: 3, value: 111 },
             Operation::Mcrr { opc1: 10, crm: 11, values: [111, 222] },
-            Operation::Mrc { opc1: 6, crn: 12, crm: 13, opc2: 2 },
+            Operation::Mrc { opc1: 6, crn: 12, crm: 13, opc2: 2, flags: false },
             Operation::Mrrc { opc1: 11, crm: 14 },
         ];
         assert_eq!(asked(), operations.map(|operation| Instruction { second, operation }));
@@ -183,6 +183,8 @@ fn mrc_to_the_flags_writes_n_z_c_and_v() {
     answers([Outcome::Done([0xAFFF_FFFF, 0])]);
     let m = run_with(&code, |m| m.cpu.apsr = 0x5801_0000).unwrap();
     assert_eq!(m.cpu.apsr, 0xA801_0000);
+    let operation = Operation::Mrc { opc1: 0, crn: 0, crm: 0, opc2: 0, flags: true };
+    assert_eq!(asked(), [Instruction { second: false, operation }]);
 }
 
 /// Section C2.4.123: "If no coprocessor can execute the instruction, a

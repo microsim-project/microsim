@@ -13,7 +13,7 @@ use microsim_core::peripheral::{
 };
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
 use microsim_core::sim::{self, Sim, Stop, Time};
-use microsim_core::{Component, ComponentFault, Fault, PeripheralFault};
+use microsim_core::{Component, ComponentFault, Fault, FindingKind, PeripheralFault};
 use microsim_loader::{EM_ARM, Segment, elf_parse};
 
 use crate::exception_tests::label;
@@ -2894,4 +2894,60 @@ fn a_segment_loads_into_adjacent_memories() {
     }
     let error = build().load(&[Segment { addr: RAM + 0x0C, data: data(21) }]).unwrap_err();
     assert_eq!(error, microsim_loader::LoadError::OutOfRange { addr: RAM + 0x0C, len: 21 });
+}
+
+/// A coprocessor that finds something, and stalls the core.
+#[derive(Debug)]
+struct Alarm(bool);
+
+impl v8m::Coprocessor for Alarm {
+    fn execute(
+        &mut self,
+        _: v8m::Instruction,
+        _: v8m::Context,
+    ) -> Result<v8m::Outcome, ComponentFault> {
+        Ok(v8m::Outcome::Stall(None))
+    }
+
+    fn finding(&mut self) -> Option<(FindingKind, &'static str)> {
+        std::mem::take(&mut self.0).then_some((FindingKind::Assertion, "a coprocessor"))
+    }
+}
+
+/// What a coprocessor of the chip finds is the chip's finding, also while it
+/// stalls the core.
+#[test]
+fn a_coprocessor_reports_a_finding() {
+    let elf = thumb_asm!(
+        cpu = "cortex-m33",
+        "
+            .word 0x20001000, main
+            .thumb_func
+        main:
+            ldr r0, =0xE000ED88
+            movs r1, #3
+            str r1, [r0]
+            cdp p0, #0, c0, c0, c0, #0
+            b .
+        "
+    );
+    let coprocessors =
+        || vec![v8m::Port { number: 0, secure_only: false, coprocessor: Box::new(Alarm(true)) }];
+    let config = v8m::Config { init_vtor: FLASH, coprocessors, ..v8m::Config::cortex_m33() };
+    let mut builder = Builder::new("TEST", config, 1_000_000);
+    builder.memory("flash", FLASH, 0x1000, false, 0xFF).memory("ram", RAM, 0x1000, true, 0);
+    let mut sim = Sim::new();
+    let rails = sim.rails_add("VCC", "GND");
+    let id = v8m::Mcu::builder("U1", builder).rails(rails).build(&mut sim).unwrap();
+    let mut mcu = v8m::Standalone { sim, id, rails };
+    mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
+    let Err(Fault::Component { fault: ComponentFault::Finding { kind, by, .. }, .. }) =
+        mcu.run(1_000)
+    else {
+        panic!("no finding")
+    };
+    assert_eq!((kind, by), (FindingKind::Assertion, "a coprocessor"));
+    mcu.sim.allow(FindingKind::Assertion);
+    mcu.run(1_000).unwrap();
+    assert_eq!(mcu.sim.findings().len(), 1);
 }

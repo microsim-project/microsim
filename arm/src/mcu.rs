@@ -22,7 +22,7 @@ use microsim_core::chip::{
 };
 pub use microsim_core::chip::{Chip, Io};
 use microsim_core::peripheral::{PeripheralId, Rights};
-use microsim_core::{ComponentFault, Lines, sim};
+use microsim_core::{ComponentFault, FindingKind, Lines, sim};
 
 use crate::deep_sleep::{self, DeepSleep};
 use crate::fp_flags::{self, FpOutput};
@@ -351,6 +351,15 @@ pub(crate) trait Cortex: Sized + Send + 'static {
     fn paused(&mut self) -> Option<&mut Option<Pause>> {
         None
     }
+    /// What the core has found, for the chip to be told. It waits for that,
+    /// until [`Cortex::reported`].
+    fn finding_take(&mut self) -> Option<(FindingKind, &'static str)> {
+        None
+    }
+    /// Whether the answer the core waited for is that to a finding.
+    fn reported(&mut self) -> bool {
+        false
+    }
     /// Whether something wakes the core, with its lines as they were set.
     fn wakes(&mut self) -> bool;
     /// Stop SysTick's clocks at the current cycle.
@@ -535,6 +544,16 @@ impl Cortex for v8m::Cpu {
         (self.pc, self.sp(), self.ipsr, self.scs.lspact(self.is_secure()))
     }
 
+    fn finding_take(&mut self) -> Option<(FindingKind, &'static str)> {
+        let finding = self.finding.take();
+        self.reporting = finding.is_some();
+        finding
+    }
+
+    fn reported(&mut self) -> bool {
+        std::mem::take(&mut self.reporting)
+    }
+
     fn paused(&mut self) -> Option<&mut Option<Pause>> {
         Some(&mut self.paused)
     }
@@ -636,6 +655,9 @@ fn advance<C: Cortex>(
         let what = "a system reset request (AIRCR.SYSRESETREQ)";
         return Ok(Step::Waiting(core.now(), Request::Reset(what)));
     }
+    if let Some((kind, by)) = core.finding_take() {
+        return Ok(Step::Waiting(core.now(), Request::Report(kind, by)));
+    }
     core.lines_set(lines);
     if let Some(step) = fp_flags::advance(core) {
         return Ok(step);
@@ -675,7 +697,7 @@ fn resume<C: Cortex>(
     mem: &mut Memory,
     chip: &Chip,
 ) -> Result<Step, ComponentFault> {
-    if fp_flags::heard(core) {
+    if core.reported() || fp_flags::heard(core) {
         return answer.map(|_| Step::Running);
     }
     if let Some(step) = deep_sleep::heard(core) {
@@ -920,7 +942,7 @@ impl Core for v8m::Cpu {
 
     fn has_work(&mut self, lines: &Lines) -> bool {
         Cortex::lines_set(self, lines);
-        v8m::Cpu::has_work(self)
+        self.finding.is_some() || v8m::Cpu::has_work(self)
     }
 
     fn next_event(&self) -> Option<u64> {

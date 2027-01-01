@@ -28,6 +28,8 @@ mod fp;
 mod protection;
 mod security;
 
+use microsim_core::FindingKind;
+
 use super::coprocessor::{Port, Present};
 use super::mpu::is_device;
 use super::priority::{StateMasks, Target};
@@ -380,6 +382,11 @@ pub struct Cpu {
     coprocessors: Vec<Port>,
     /// One of them has requested the NMI.
     nmi: bool,
+    /// What one of them has found, which the chip is to be told after the
+    /// instruction.
+    pub(crate) finding: Option<(FindingKind, &'static str)>,
+    /// The chip is being told, and the core waits for that.
+    pub(crate) reporting: bool,
     /// Where the core stands in deep sleep, if it sleeps that way.
     pub(crate) deep_sleep: Option<DeepSleep>,
     /// The event register of WFE and SEV.
@@ -464,6 +471,8 @@ impl Cpu {
             sleep: None,
             coprocessors,
             nmi: false,
+            finding: None,
+            reporting: false,
             deep_sleep: None,
             event: false,
             event_sent: false,

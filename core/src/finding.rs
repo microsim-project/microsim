@@ -135,6 +135,9 @@ pub enum FindingKind {
     /// on an oscillator that is still locking. On hardware it comes sooner or
     /// later, by an amount nobody can say.
     UnknownFrequency,
+    /// An assertion that the hardware checks for the firmware does not hold,
+    /// and the hardware brings the firmware to a stop.
+    Assertion,
 }
 
 impl fmt::Display for FindingKind {
@@ -168,6 +171,7 @@ impl fmt::Display for FindingKind {
             FindingKind::NoClock => "had no clock",
             FindingKind::Erratum => "met the conditions of an erratum",
             FindingKind::UnknownFrequency => "timed something on a clock of unknown frequency",
+            FindingKind::Assertion => "reported a failed assertion",
         })
     }
 }
