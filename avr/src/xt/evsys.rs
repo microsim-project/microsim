@@ -13,6 +13,10 @@
 //!
 //! An event output overrides OUT of its pin. Whether it makes it an output is
 //! not documented: it faults once an event is high while DIR says otherwise.
+//!
+//! The chips of the tinyAVR 0-series have the channels ASYNCCH0, ASYNCCH1 and
+//! SYNCCH0 alone. Their settings are numbered like those of the others.
+//! DS40002312A sections 14.5.3 to 14.5.6.
 // TODO: measure on an ATtiny1614 how long a pin's event takes on a synchronous
 // channel, and whether EVOUT needs DIR.
 
@@ -21,6 +25,7 @@ use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Signal, Size};
 use microsim_core::sim::first;
 use microsim_core::sim::net::{Drive, DriverId, InputId, NetId};
 use microsim_core::{Finding, PeripheralFault};
+use microsim_desc::Register;
 
 use super::description::ModelledRegister;
 use super::events::{self, event};
@@ -143,6 +148,30 @@ impl Source {
     }
 }
 
+/// The channel that a user with the setting `value` has. Sections 14.5.5 and
+/// 14.5.6.
+fn channel_of(value: u8) -> Option<usize> {
+    match value {
+        0 => None,
+        1 | 2 => Some(FIRST_SYNCHRONOUS + usize::from(value - 1)),
+        _ => Some(usize::from(value - 3)),
+    }
+}
+
+/// The channels that have a register among `registers`, one bit each.
+pub fn channels(registers: &[Register]) -> u8 {
+    let bit = |register: &Register| match &register.name[..] {
+        "ASYNCCH0" => 1,
+        "ASYNCCH1" => 1 << 1,
+        "ASYNCCH2" => 1 << 2,
+        "ASYNCCH3" => 1 << 3,
+        "SYNCCH0" => 1 << FIRST_SYNCHRONOUS,
+        "SYNCCH1" => 1 << (FIRST_SYNCHRONOUS + 1),
+        _ => 0,
+    };
+    registers.iter().map(bit).sum()
+}
+
 /// Where what a user gets goes.
 #[derive(Clone, Debug)]
 pub enum User {
@@ -152,11 +181,15 @@ pub enum User {
     Pin(Output),
     /// Nowhere yet.
     Unmodelled,
+    /// Of a peripheral that the chip does not have.
+    Missing,
 }
 
 /// What the event system is connected to.
 #[derive(Clone, Debug)]
 pub struct Wires {
+    /// The channels that the chip has, one bit each.
+    pub channels: u8,
     /// The pins of PORTA to PORTC.
     pub pins: [[Option<(NetId, InputId)>; 8]; 3],
     /// The nets of the events, by their places in [`events::EVENTS`].
@@ -300,7 +333,7 @@ impl Regs {
             *level ^= strobed >> channel & 1 != 0;
         }
         for user in 0..USERS.len() {
-            let level = self.channel_of(user).is_some_and(|channel| levels[channel]);
+            let level = channel_of(self.users[user]).is_some_and(|channel| levels[channel]);
             if self.given[user] == Some(level) {
                 continue;
             }
@@ -310,19 +343,15 @@ impl Regs {
                     cx.pass_on(*driver, if level { Drive::High } else { Drive::Low });
                 }
                 User::Pin(output) => output.drive(Drives::value(level), cx),
-                User::Unmodelled => {}
+                User::Unmodelled | User::Missing => {}
             }
         }
         is_busy
     }
 
-    /// The channel that `user` has. Sections 14.5.5 and 14.5.6.
-    fn channel_of(&self, user: usize) -> Option<usize> {
-        match self.users[user] {
-            0 => None,
-            value @ (1 | 2) => Some(FIRST_SYNCHRONOUS + usize::from(value - 1)),
-            value => Some(usize::from(value - 3)),
-        }
+    /// Whether the chip has the channel `channel`.
+    fn has(&self, channel: usize) -> bool {
+        self.wires.channels >> channel & 1 != 0
     }
 
     /// Have `channel` get what `value` selects.
@@ -373,9 +402,15 @@ impl Regs {
     /// Have `user` get the channel that `value` selects.
     fn user_write(&mut self, user: usize, value: u8) -> Result<(), PeripheralFault> {
         let last = if user < FIRST_SYNCHRONOUS_USER { 6 } else { 2 };
-        if value > last {
+        let is_there = channel_of(value).is_none_or(|channel| self.has(channel));
+        if value > last || !is_there {
             return Err(PeripheralFault::Undefined {
                 what: "a reserved event channel (EVSYS.ASYNCUSERn or SYNCUSERn)",
+            });
+        }
+        if value != 0 && matches!(self.wires.users[user], User::Missing) {
+            return Err(PeripheralFault::Undefined {
+                what: "a channel for a peripheral that the chip does not have (EVSYS.ASYNCUSERn)",
             });
         }
         if value != 0 && matches!(self.wires.users[user], User::Unmodelled) {
@@ -391,7 +426,7 @@ impl Regs {
     /// Invert the channels `channels` for a cycle.
     fn strobe(&mut self, channels: u8, cx: &BusCx) {
         let others = if self.strobed.0 == cx.cycle { self.strobed.1 } else { 0 };
-        self.strobed = (cx.cycle, others | channels);
+        self.strobed = (cx.cycle, others | channels & self.wires.channels);
     }
 }
 

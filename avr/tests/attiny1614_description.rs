@@ -1,7 +1,8 @@
-//! The descriptions of the chips of the tinyAVR 1-series against Microchip's
-//! ATDFs of them, the witnesses. Every difference is a mistake in one of the
-//! two, or a choice of what to describe, and is listed here with the section of
-//! the datasheet that decides which: DS40002204A unless it says otherwise.
+//! The descriptions of the chips of the tinyAVR 0- and 1-series against
+//! Microchip's ATDFs of them, the witnesses. Every difference is a mistake in
+//! one of the two, or a choice of what to describe, and is listed here with the
+//! section of the datasheet that decides which: DS40002204A unless it says
+//! otherwise.
 
 use microsim_desc::Chip;
 
@@ -10,8 +11,14 @@ use crate::witness::{
 };
 
 /// Each chip with the last two bytes of its signature, which is the device ID
-/// of section 6.10.2.1, and of table 6-4 in DS40002205A.
-const CHIPS: [(&str, [u8; 2]); 14] = [
+/// of section 6.10.2.1, and of table 6-4 in DS40002205A and DS40002312A.
+const CHIPS: [(&str, [u8; 2]); 20] = [
+    ("ATtiny804", [0x93, 0x25]),
+    ("ATtiny806", [0x93, 0x24]),
+    ("ATtiny807", [0x93, 0x23]),
+    ("ATtiny1604", [0x94, 0x25]),
+    ("ATtiny1606", [0x94, 0x24]),
+    ("ATtiny1607", [0x94, 0x23]),
     ("ATtiny212", [0x91, 0x21]),
     ("ATtiny214", [0x91, 0x20]),
     ("ATtiny412", [0x92, 0x23]),
@@ -236,10 +243,89 @@ fn the_other_chips_differ_from_their_atdfs_like_the_attiny1614() {
     }
 }
 
+/// The chips of the 0-series differ in what the ATtiny1614 does, but for what
+/// they do not have. Sections are DS40002312A's.
+#[test]
+fn the_chips_of_the_0_series_differ_from_their_atdfs_like_the_attiny1614() {
+    // Figure 2-1 has no TCD, DAC or second of any peripheral. Table 5-1 has no
+    // VREFA and only the positive inputs PA7 and PB5.
+    let absent = ["ADC1.", "AC1.", "AC2.", "TCB1.", "DAC0.", "TCD0", "ADC0.VREFA", "AC0.P2"];
+    let all = [
+        // Section 23.5.11.
+        "USART0.CTRLD: not in the ATDF",
+        // Section 14.5.5: the users are ASYNCUSER0 to ASYNCUSER10.
+        "ATDF has EVSYS.ASYNCUSER11 at 0x19D",
+        "ATDF has EVSYS.ASYNCUSER12 at 0x19E",
+        // Section 10.4: there is no crystal oscillator.
+        "PB3: the ATDF's CLKCTRL.TOSC1, not ours",
+        "PB2: the ATDF's CLKCTRL.TOSC2, not ours",
+    ];
+    // Table 5-1: the chips with 14 pins have no port C.
+    let without_port_c = [
+        "ATDF has PORTC.DIR at 0x440",
+        "ATDF has PORTC.DIRSET at 0x441",
+        "ATDF has PORTC.DIRCLR at 0x442",
+        "ATDF has PORTC.DIRTGL at 0x443",
+        "ATDF has PORTC.OUT at 0x444",
+        "ATDF has PORTC.OUTSET at 0x445",
+        "ATDF has PORTC.OUTCLR at 0x446",
+        "ATDF has PORTC.OUTTGL at 0x447",
+        "ATDF has PORTC.IN at 0x448",
+        "ATDF has PORTC.INTFLAGS at 0x449",
+        "PORT: no peripheral's",
+    ];
+    // Table 5-1: CLKOUT, and the outputs without a number.
+    let with_port_c = [
+        "PB4: CCL.LUT0_OUT, not in the ATDF",
+        "PB5: CLKCTRL.CLKOUT, not in the ATDF",
+        "PB5: AC0.P1, not in the ATDF",
+        "PC0: TCB0.WO, not in the ATDF",
+        "PC1: CCL.LUT1_OUT, not in the ATDF",
+        "PB4: the ATDF's CCL.LUT0_OUT0, not ours",
+        "PC1: the ATDF's CCL.LUT1_OUT0, not ours",
+        "PB5: the ATDF's CLKCTRL.CLKO, not ours",
+        "PC0: the ATDF's TCB0.WO0, not ours",
+    ];
+    // The datasheet has no BREAK.
+    let with_24_pins = ["PC4: the ATDF's CPU.BREAK, not ours"];
+    // Section 35.1: the codes with an R are the same parts on tape and reel,
+    // which it has as MFR.
+    for (name, codes, in_atdf) in [
+        ("ATtiny804", &["SSF", "SSN"][..], &["SSFR", "SSNR"][..]),
+        ("ATtiny806", &["MF", "MN", "SF", "SN"], &["MFR", "MNR", "SFR", "SNR"]),
+        ("ATtiny807", &["MF", "MN"], &["MRF", "MNR"]),
+        ("ATtiny1604", &["SSF", "SSN"], &["SSFR", "SSNR"]),
+        ("ATtiny1606", &["MF", "MN", "SF", "SN"], &["MFR", "MNR", "SFR", "SNR"]),
+        ("ATtiny1607", &["MF", "MN"], &["MRF", "MNR"]),
+    ] {
+        let has_port_c = !name.ends_with('4');
+        let has_24_pins = name.ends_with('7');
+        // The ATDFs have the reset value of CRCSCAN.STATUS as it is.
+        let is_shared = |other: &&&str| {
+            !other.contains("part ")
+                && !other.starts_with("CRCSCAN.STATUS")
+                && !(has_port_c && other.starts_with("ATDF has VPORTC."))
+                && !absent.iter().any(|what| other.contains(what))
+        };
+        let own = if has_port_c { &with_port_c[..] } else { &without_port_c };
+        let pins = with_24_pins.iter().filter(|_| has_24_pins);
+        let shared = DIFFERENCES.iter().filter(is_shared);
+        let mut expected: Vec<_> =
+            shared.chain(&all).chain(own).chain(pins).map(|&other| other.to_owned()).collect();
+        expected.extend(codes.iter().map(|code| format!("part {name}-{code}: not in the ATDF")));
+        expected.extend(in_atdf.iter().map(|code| format!("ATDF has part {name}-{code}")));
+        let mut found = differences(&description(name), &atdf(name));
+        found.retain(|difference| !is_systematic(difference));
+        found.sort();
+        expected.sort();
+        assert_eq!(found, expected, "{name}");
+    }
+}
+
 /// Sections 6.10.4.3 to 6.10.4.6 of DS40002204A give the fuses' default values
 /// with the reserved bits at 0. The ATDF has those at 1. Section 3.1.1 of
-/// DS80000887C and section 6.10.4.5 of DS40002287A and DS40002288A have the
-/// values of SYSCFG0 as shipped like the ATDF.
+/// DS80000887C, section 6.10.4.5 of DS40002287A and DS40002288A, and section
+/// 6.10.4.4 of DS40002312A have the values of SYSCFG0 as shipped like the ATDF.
 #[test]
 fn the_fuses_differ_from_the_atdf_only_where_the_datasheet_says_so() {
     // Section 6.10.3: at offset 0x0A, after the fuses.
@@ -293,6 +379,38 @@ fn the_interrupts_are_the_vectors_of_table_7_2() {
         let chip = description(name);
         let interrupts = &chip.peripheral("PORTC").unwrap().interrupts;
         assert_eq!((interrupts[0].number, &interrupts[0].name[..]), (5, "PORT"));
+    }
+}
+
+/// DS40002312A table 7-2: the numbers, which leave out those of the peripherals
+/// that only the ATtiny1617 has.
+///
+/// For the chips with 8 KB of flash, the table gives AC0 the program address
+/// 0x10 and those after it the next ones, which are not the numbers. The ATDFs,
+/// Microchip's headers and its simulator have the numbers.
+#[test]
+fn the_chips_of_the_0_series_have_the_vectors_of_the_attiny1617() {
+    for (name, words) in [
+        ("ATtiny804", 1),
+        ("ATtiny806", 1),
+        ("ATtiny807", 1),
+        ("ATtiny1604", 2),
+        ("ATtiny1606", 2),
+        ("ATtiny1607", 2),
+    ] {
+        let chip = description(name);
+        assert_eq!(avr_core(&chip).vector_words, words, "{name}");
+        let largest = description("ATtiny1617");
+        for peripheral in &chip.peripherals {
+            let interrupts = &largest.peripheral(&peripheral.name).unwrap().interrupts;
+            assert_eq!(&peripheral.interrupts, interrupts, "{name} {}", peripheral.name);
+        }
+        let number = |name: &str| chip.peripheral(name).unwrap().interrupts[0].number;
+        assert_eq!(
+            ["TCB0", "AC0", "ADC0", "TWI0", "SPI0", "USART0", "NVMCTRL"].map(number),
+            [13, 17, 20, 24, 26, 27, 30],
+            "{name}"
+        );
     }
 }
 

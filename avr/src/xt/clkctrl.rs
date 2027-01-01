@@ -127,6 +127,8 @@ pub struct Regs {
     base: u32,
     /// OSC20M and OSCULP32K.
     oscillators: [Oscillator; 2],
+    /// Whether the chip has XOSC32K, which the 0-series has not.
+    has_crystal: bool,
     /// When each of them has started that RUNSTDBY keeps on.
     kept: [Option<Time>; 2],
     source: Source,
@@ -139,11 +141,12 @@ pub struct Regs {
 pub type Clkctrl = Async<Regs>;
 
 /// The clock controller at `base`, as after a reset, with the oscillators
-/// OSC20M and OSCULP32K.
-pub fn new(base: u16, osc20m: Oscillator, osculp32k: Oscillator) -> Clkctrl {
+/// OSC20M and OSCULP32K, and the one for a crystal if `has_crystal`.
+pub fn new(base: u16, osc20m: Oscillator, osculp32k: Oscillator, has_crystal: bool) -> Clkctrl {
     let regs = Regs {
         base: base.into(),
         oscillators: [osc20m, osculp32k],
+        has_crystal,
         kept: [None; 2],
         source: Source::Osc20m,
         switching: None,
@@ -237,6 +240,11 @@ impl Regs {
         let source = match value & CLKSEL {
             0 => Source::Osc20m,
             1 => Source::Osculp32k,
+            2 if !self.has_crystal => {
+                return Err(PeripheralFault::Undefined {
+                    what: "a reserved source of the main clock (CLKCTRL.MCLKCTRLA.CLKSEL)",
+                });
+            }
             _ => return unmodelled("a main clock from EXTCLK or XOSC32K (CLKCTRL.MCLKCTRLA)"),
         };
         match self.switching {

@@ -1,5 +1,5 @@
-//! The descriptions of the tinyAVR 1-series chips that come with the crate, in
-//! the files of `chips/attiny1614`.
+//! The descriptions of the tinyAVR 0- and 1-series chips that come with the
+//! crate, in the files of `chips/attiny1614`.
 
 use microsim_desc::{Chip, Error};
 
@@ -36,6 +36,24 @@ const KINDS: [(&str, &str); 28] = [
     ("vref", include_str!("../chips/attiny1614/vref.toml")),
     ("wdt", include_str!("../chips/attiny1614/wdt.toml")),
 ];
+
+/// The chip file of the ATtiny804.
+pub const ATTINY804: &str = include_str!("../chips/attiny1614/attiny804.toml");
+
+/// The chip file of the ATtiny806.
+pub const ATTINY806: &str = include_str!("../chips/attiny1614/attiny806.toml");
+
+/// The chip file of the ATtiny807.
+pub const ATTINY807: &str = include_str!("../chips/attiny1614/attiny807.toml");
+
+/// The chip file of the ATtiny1604.
+pub const ATTINY1604: &str = include_str!("../chips/attiny1614/attiny1604.toml");
+
+/// The chip file of the ATtiny1606.
+pub const ATTINY1606: &str = include_str!("../chips/attiny1614/attiny1606.toml");
+
+/// The chip file of the ATtiny1607.
+pub const ATTINY1607: &str = include_str!("../chips/attiny1614/attiny1607.toml");
 
 /// The chip file of the ATtiny212.
 pub const ATTINY212: &str = include_str!("../chips/attiny1614/attiny212.toml");
@@ -83,6 +101,36 @@ pub const ATTINY3217: &str = include_str!("../chips/attiny1614/attiny3217.toml")
 /// [`ATTINY1614`] or an altered copy of it.
 pub fn chip(text: &str) -> Result<Chip, Error> {
     microsim_desc::load(FAMILY, &KINDS, text)
+}
+
+/// The ATtiny804's description.
+pub fn attiny804() -> Result<Chip, Error> {
+    chip(ATTINY804)
+}
+
+/// The ATtiny806's description.
+pub fn attiny806() -> Result<Chip, Error> {
+    chip(ATTINY806)
+}
+
+/// The ATtiny807's description.
+pub fn attiny807() -> Result<Chip, Error> {
+    chip(ATTINY807)
+}
+
+/// The ATtiny1604's description.
+pub fn attiny1604() -> Result<Chip, Error> {
+    chip(ATTINY1604)
+}
+
+/// The ATtiny1606's description.
+pub fn attiny1606() -> Result<Chip, Error> {
+    chip(ATTINY1606)
+}
+
+/// The ATtiny1607's description.
+pub fn attiny1607() -> Result<Chip, Error> {
+    chip(ATTINY1607)
 }
 
 /// The ATtiny212's description.

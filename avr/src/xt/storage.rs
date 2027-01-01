@@ -48,13 +48,16 @@ impl Storage {
     /// sections 15.3.1 to 15.3.4. CTRLD has a bit for each TCB.
     ///
     /// CTRLC has none for WO4 and WO5 by DS40002287A section 15.3.3, whose
-    /// chips have the erratum, or have no pins for them.
+    /// chips have the erratum, or have no pins for them. CTRLB has none for the
+    /// TWI on the chips of the 0-series, which have no TCD either: DS40002312A
+    /// section 15.3.2.
     pub fn portmux(base: u16, device: &Description, errata: Errata) -> Storage {
         let timers = device.peripherals.iter().filter(|other| other.kind == "tcb").count();
         let mut functions = device.pads.iter().flat_map(|pad| &pad.functions);
         let has_six = functions.any(|(signal, _)| signal == "TCA0.WO5")
             && !errata.has(Erratum::PortmuxWaveforms);
-        let bits = [0x37, 0x15, if has_six { 0x3F } else { 0x0F }, (1 << timers) - 1];
+        let ctrlb = if device.peripheral("tcd").is_some() { 0x15 } else { 0x05 };
+        let bits = [0x37, ctrlb, if has_six { 0x3F } else { 0x0F }, (1 << timers) - 1];
         Storage { ports: device.port_bases(), ..Storage::new(base, &bits) }
     }
 

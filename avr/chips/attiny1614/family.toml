@@ -1,7 +1,10 @@
-# The tinyAVR 1-series: the ATtiny212 to ATtiny416 by DS40002287A, the ATtiny417
-# and the chips with 8 KB of flash by DS40002288A, those with 16 KB by
-# DS40002204A, and those with 32 KB by DS40002205A. The files of the kinds name the
-# sections of the third, which the others have too but where they say so.
+# The tinyAVR 0- and 1-series. Of the 1-series the ATtiny212 to ATtiny416 are by
+# DS40002287A, the ATtiny417 and the chips with 8 KB of flash by DS40002288A, those
+# with 16 KB by DS40002204A, and those with 32 KB by DS40002205A. Of the 0-series the
+# ATtiny804 to ATtiny1607 are by DS40002312A. The files of the kinds name the
+# sections of DS40002204A, which the others have too, but where they say so. In
+# DS40002312A the chapters from the RTC to the ADC have a number that is one lower,
+# as it has none for TCD0.
 
 # Section 6.2: one space for data has the registers and every memory, the flash
 # from 0x8000. The CPU fetches from the flash by its offset.

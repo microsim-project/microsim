@@ -1,4 +1,4 @@
-//! What a tinyAVR 1-series chip is built from: one part of a chip, as its
+//! What a tinyAVR 0- or 1-series chip is built from: one part of a chip, as its
 //! description files give it, checked against what the models implement.
 
 use microsim_core::chip::SupplyPin;
@@ -204,7 +204,8 @@ pub fn model(kind: &str) -> Option<&'static [ModelledRegister]> {
 /// one byte each.
 fn only_some_have(kind: &str) -> &'static [&'static str] {
     match kind {
-        "evsys" => &["ASYNCUSER11", "ASYNCUSER12"],
+        "clkctrl" => &["XOSC32KCTRLA"],
+        "evsys" => &["ASYNCCH2", "ASYNCCH3", "SYNCCH1", "ASYNCUSER11", "ASYNCUSER12"],
         "usart" => &["CTRLD"],
         "vref" => &["CTRLC", "CTRLD"],
         _ => &[],
@@ -292,6 +293,18 @@ impl Description {
     /// The peripheral of the kind `kind`, the first if there are several.
     pub(crate) fn peripheral(&self, kind: &str) -> Option<&PeripheralDescription> {
         self.peripherals.iter().find(|peripheral| peripheral.kind == kind)
+    }
+
+    /// Whether it has the 32.768 kHz crystal oscillator, which the chips of the
+    /// 0-series do not have.
+    pub(crate) fn has_crystal(&self) -> bool {
+        self.peripheral("clkctrl").is_some_and(|clkctrl| clkctrl.register("XOSC32KCTRLA").is_some())
+    }
+
+    /// Whether the comparator has its low-power mode, and so the parameters of
+    /// it.
+    pub(crate) fn has_low_power_comparator(&self) -> bool {
+        self.parameters.iter().any(|parameter| parameter.symbol == "tPD(AC,LP)")
     }
 
     /// Where the registers of its ports are.

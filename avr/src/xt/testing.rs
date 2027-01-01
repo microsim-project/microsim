@@ -1,5 +1,5 @@
-//! What the tests of a tinyAVR 1-series chip share: an ATtiny1614 on a test
-//! bench.
+//! What the tests of a tinyAVR 0- or 1-series chip share: an ATtiny1614 on a
+//! test bench.
 //!
 //! Its parameters are typical and it starts at once, so it runs at 20 MHz / 6
 //! until its program changes that.

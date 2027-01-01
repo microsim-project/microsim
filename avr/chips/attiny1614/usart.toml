@@ -3,8 +3,9 @@
 # CTRLC has other fields in master SPI mode, section 24.5.9. Section 24.5.5 has
 # STATUS reset to 0x00, but its bit DREIF to 1.
 #
-# DS40002205A section 24.5.11: the ATtiny3216 and ATtiny3217 have CTRLD, with the
-# window of the auto-baud modes. Those are the variant "window".
+# DS40002205A section 24.5.11 and DS40002312A section 23.5.11: the ATtiny3216,
+# the ATtiny3217 and the ATtiny804 to ATtiny1607 have CTRLD, with the window of the
+# auto-baud modes. Those are the variant "window".
 
 variants = ["plain", "window"]
 

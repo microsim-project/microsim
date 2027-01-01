@@ -51,13 +51,16 @@ impl Values {
             Ok::<_, String>(Levels { volts: voltages, supply, start_up })
         };
         let mut hysteresis = [[0.0; 4]; 2];
-        for (mode, hysteresis) in ["", ",LP"].into_iter().zip(&mut hysteresis) {
+        let has_low_power = device.has_low_power_comparator();
+        let low_power = if has_low_power { ",LP" } else { "" };
+        for (mode, hysteresis) in ["", low_power].into_iter().zip(&mut hysteresis) {
             for (setting, hysteresis) in hysteresis.iter_mut().enumerate() {
                 *hysteresis = volts(&format!("VHYS(AC{setting}{mode})"))?;
             }
         }
         let ac = ac::Parameters {
-            delay: [time("tPD(AC)")?, time("tPD(AC,LP)")?],
+            has_low_power,
+            delay: [time("tPD(AC)")?, time(&format!("tPD(AC{low_power})"))?],
             start_up: time("tSTART(AC)")?,
             hysteresis,
         };
@@ -113,7 +116,9 @@ impl<'a> Analog<'a> {
                 let users = users.map(|user| user.base).collect();
                 let references = others.filter_map(|other| match &other.kind[..] {
                     "adc" => Some(number(other).map(Source::Adc)),
-                    "dac" => Some(number(other).map(Source::Dac)),
+                    // A comparator has that of its DAC, and one of its own on
+                    // the chips without a DAC.
+                    "dac" | "ac" => Some(number(other).map(Source::Dac)),
                     _ => None,
                 });
                 let references = references.collect::<Result<_, _>>()?;

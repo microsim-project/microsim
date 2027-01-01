@@ -1,4 +1,4 @@
-//! The memories of a tinyAVR 1-series chip, which share one data space:
+//! The memories of a tinyAVR 0- or 1-series chip, which share one data space:
 //! DS40002204A chapter 6.
 //!
 //! SRAM holds no known value at power-on, so a read of a byte that nothing has

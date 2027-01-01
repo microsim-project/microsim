@@ -1,6 +1,6 @@
 //! Microsim's AVRxt core against Microchip's simulator cores for the tinyAVR
-//! 1-series: both run random programs, and after every instruction the CPU
-//! state and the cycle count must agree. At the end, so must SRAM.
+//! 0- and 1-series: both run random programs, and after every instruction the
+//! CPU state and the cycle count must agree. At the end, so must SRAM.
 //!
 //! The programs leave out what the two are known to differ in, which
 //! `the_simulator_takes_longer_for_the_stack_pointer_and_sleep` and
@@ -25,14 +25,15 @@ struct Chip {
 }
 
 /// One chip for each of Microchip's cores. DS40002204A, DS40002205A,
-/// DS40002287A and DS40002288A, tables 6-1 and 6-2.
+/// DS40002287A, DS40002288A and DS40002312A, tables 6-1 and 6-2.
 ///
 /// Of the ATtiny3217, with 32 KB of flash and 2 KB of SRAM, only 8 KB and 512
 /// bytes are compared. Its simulator acts as a chip of that size: it wraps the
 /// program counter, reads zeros from the flash above and mirrors the SRAM. Only
 /// its debugger's interface has the whole memories.
-const CHIPS: [Chip; 4] = [
+const CHIPS: [Chip; 5] = [
     Chip { name: "ATtiny1614", flash: 0x4000, ram: 0x800, shown: 0x3800 },
+    Chip { name: "ATtiny1606", flash: 0x4000, ram: 0x400, shown: 0x3C00 },
     Chip { name: "ATtiny3217", flash: 0x2000, ram: 0x200, shown: 0x3800 },
     Chip { name: "ATtiny416", flash: 0x1000, ram: 0x100, shown: 0x3F00 },
     Chip { name: "ATtiny817", flash: 0x2000, ram: 0x200, shown: 0x3E00 },
@@ -383,4 +384,30 @@ fn a_write_to_sram_leaves_the_simulators_window_open() {
     let program =
         [ldi(16, 0xD8), out(0x34, 16), 0x9300, 0x3800, 0xB744, 0xB754, 0xB764, 0xB774, HALT];
     compare(CHIPS[0], &program);
+}
+
+/// DS40002312A table 7-2: USART0_DRE has the vector number 28. For the chips
+/// with 8 KB of flash, whose vectors are one word each, the table gives it the
+/// program address 0x17 all the same.
+#[test]
+fn the_simulator_has_a_vector_at_its_number_times_its_size() {
+    for (name, flash, expected) in [
+        ("ATtiny804", 0x2000, 28),
+        ("ATtiny806", 0x2000, 28),
+        ("ATtiny807", 0x2000, 28),
+        ("ATtiny1607", 0x4000, 2 * 28),
+    ] {
+        const START: usize = 0x80;
+        let mut program = vec![HALT; START];
+        program[0] = 0xC000 | (START as u16 - 1);
+        // USART0.CTRLA: DREIE. Then SEI.
+        program.extend([ldi(16, 0x20), 0x9300, 0x0805, 0x9478, HALT]);
+        let chip = Chip { name, flash, ram: 0x200, shown: 0x3E00 };
+        let (_, mut model) = both(chip, &program);
+        let vector = (0..20).find_map(|_| {
+            model.step();
+            (1..START as u32).contains(&model.pc()).then(|| model.pc())
+        });
+        assert_eq!(vector, Some(expected), "{name}");
+    }
 }

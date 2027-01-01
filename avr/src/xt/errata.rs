@@ -1,4 +1,5 @@
-//! The silicon errata of the tinyAVR 1-series, by chip and silicon revision.
+//! The silicon errata of the tinyAVR 0- and 1-series, by chip and silicon
+//! revision.
 //!
 //! An erratum is modelled in the peripheral that it is of, which asks
 //! [`Errata::has`] where the silicon does otherwise than its datasheet. Those
@@ -87,6 +88,10 @@ const TABLES: &[(&[&str], Table)] = &[
     (&["ATtiny417", "ATtiny814", "ATtiny816", "ATtiny817"], ATTINY417_814_816_817),
     (&["ATtiny1614", "ATtiny1616", "ATtiny1617"], ATTINY1614_1616_1617),
     (&["ATtiny3216", "ATtiny3217"], ATTINY3216_3217),
+    (
+        &["ATtiny804", "ATtiny806", "ATtiny807", "ATtiny1604", "ATtiny1606", "ATtiny1607"],
+        ATTINY804_806_807_1604_1606_1607,
+    ),
 ];
 
 /// DS80000933D chapter 1, but for the erratum that those with 8 pins do not
@@ -173,6 +178,16 @@ const ATTINY3216_3217: Table = &[
     (UsartStartOfFrame, "C"),
 ];
 
+/// DS80000951A chapter 1. Revision A is the only one.
+const ATTINY804_806_807_1604_1606_1607: Table = &[
+    (AdcPendingEvent, "A"),
+    (CclLink, "A"),
+    (CclLatch, "A"),
+    (RtcPrescaler, "A"),
+    (RtcStopsPit, "A"),
+    (UsartStartOfFrame, "A"),
+];
+
 /// The errata that a chip has, one bit each.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Errata(u32);
@@ -252,9 +267,24 @@ mod tests {
         }
     }
 
+    /// DS80000951A chapter 1, and section 2.5.2, which does not say when the
+    /// next count occurs.
+    #[test]
+    fn the_chips_of_the_0_series_have_the_errata_of_their_document() {
+        let errata = Errata::of("ATtiny1607", "A").unwrap();
+        for erratum in
+            [AdcPendingEvent, CclLink, CclLatch, RtcPrescaler, RtcStopsPit, UsartStartOfFrame]
+        {
+            assert!(errata.has(erratum), "{erratum:?}");
+        }
+        for erratum in [LostWrite, PortmuxWaveforms, RtcHalfPeriod, TwiStart, UsartFalseStart] {
+            assert!(!errata.has(erratum), "{erratum:?}");
+        }
+    }
+
     #[test]
     fn a_chip_without_a_document_is_refused() {
-        let why = Errata::of("ATtiny1604", "A").unwrap_err();
-        assert!(why.contains("ATtiny1604"), "{why}");
+        let why = Errata::of("ATtiny1624", "A").unwrap_err();
+        assert!(why.contains("ATtiny1624"), "{why}");
     }
 }

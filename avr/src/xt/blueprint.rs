@@ -1,5 +1,5 @@
-//! The parts of the tinyAVR 1-series as blueprints, as [`crate::blueprint`] has
-//! those of the classic AVRs.
+//! The parts of the tinyAVR 0- and 1-series as blueprints, as
+//! [`crate::blueprint`] has those of the classic AVRs.
 
 use std::collections::BTreeMap;
 use std::sync::{Mutex, PoisonError};

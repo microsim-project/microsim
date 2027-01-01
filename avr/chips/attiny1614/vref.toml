@@ -1,5 +1,6 @@
-# The voltage references. DS40002204A chapter 18. The chips with up to 8 KB of
-# flash, the variant "basic", have those of ADC0 and DAC0 alone.
+# The voltage references. DS40002204A chapter 18. The chips of the 1-series with
+# up to 8 KB of flash and those of the 0-series, the variant "basic", have those of
+# ADC0 and of DAC0 with AC0 alone.
 
 variants = ["full", "basic"]
 

@@ -1,5 +1,5 @@
-//! The fuses of a tinyAVR 1-series chip: what they configure, and how an ELF
-//! file's go with them. DS40002204A section 6.10.4.
+//! The fuses of a tinyAVR 0- or 1-series chip: what they configure, and how an
+//! ELF file's go with them. DS40002204A section 6.10.4.
 //!
 //! A fuse bit is 1 where the datasheet says so, and not the other way round as
 //! on the classic AVRs. The bits that no fuse has are not looked at.
@@ -132,6 +132,7 @@ impl Selected {
             0 => 0,
             sut => 1 << (sut - 1),
         };
+        let has_tcd = device.peripheral("tcd").is_some();
         let detector = detector(value("ACTIVE")?, value("SLEEP")?, value("LVL")?)?;
         let sampfreq = value("SAMPFREQ")? << 4;
         let flash = device.memories.flash.size.into();
@@ -142,7 +143,7 @@ impl Selected {
             pin_0,
             blocks_writes,
             watchdog,
-            fault_control: value("TCD0CFG")?,
+            fault_control: if has_tcd { value("TCD0CFG")? } else { 0 },
             detector: bod::Settings { sampfreq, ..detector },
             application: if sections.boot < flash { sections.boot / 2 } else { 0 },
             sections,

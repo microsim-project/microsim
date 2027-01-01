@@ -30,6 +30,11 @@
 //! peripheral keeps the clock running (section 29.3.5). STATE follows once the
 //! chip is awake again.
 //!
+//! # The tinyAVR 0-series
+//!
+//! Its comparator has neither the low-power mode nor a DAC as an input.
+//! DS40002312A sections 28.5.1 and 28.5.2.
+//!
 //! # Silicon errata
 //!
 //! With [`Erratum::AcFlag`] CMP is only set while INTCTRL.CMP is.
@@ -102,6 +107,8 @@ const BY: &str = "the analog comparator";
 /// The parameters of a comparator, each without and with the low-power mode.
 #[derive(Clone, Copy, Debug)]
 pub struct Parameters {
+    /// Those of the low-power mode are not used without `has_low_power`.
+    pub has_low_power: bool,
     pub delay: [Time; 2],
     pub start_up: Time,
     /// In volts, by HYSMODE.
@@ -247,7 +254,13 @@ impl Regs {
                 let (volts, ready) = self.levels.voltage(source, self.wires.rails, cx)?;
                 (gnd, volts, ready.max(started))
             }
-            DAC => (self.wires.dac.ok_or_else(missing)?, 0.0, started),
+            DAC => {
+                let dac = self.wires.dac.ok_or(PeripheralFault::Undefined {
+                    what: "a DAC that the chip does not have as an input of the comparator \
+                           (AC.MUXCTRLA.MUXNEG)",
+                })?;
+                (dac, 0.0, started)
+            }
             pin => (self.wires.negative[usize::from(pin)].ok_or_else(missing)?, 0.0, started),
         };
         let hysteresis = self.parameters.hysteresis[self.mode()];
@@ -445,7 +458,8 @@ impl MemoryMapped for Regs {
                         what: "a reserved interrupt mode of the comparator (AC.CTRLA.INTMODE)",
                     });
                 }
-                self.ctrla = value;
+                let bits = if self.parameters.has_low_power { 0xFF } else { !LPMODE };
+                self.ctrla = value & bits;
             }
             MUXCTRLA => self.muxctrla = value & (INVERT | MUXPOS | MUXNEG),
             INTCTRL => self.intctrl = value & CMP,

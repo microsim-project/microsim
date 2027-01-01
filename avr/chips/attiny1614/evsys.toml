@@ -1,7 +1,8 @@
-# The event system. DS40002204A chapter 14. The chips with up to 8 KB of flash,
-# the variant "basic", lack the users of TCB1 and ADC1.
+# The event system. DS40002204A chapter 14. The chips of the 1-series with up to
+# 8 KB of flash, the variant "basic", lack the users of TCB1 and ADC1. Those of the
+# 0-series, the variant "small", have three channels by DS40002312A section 14.4.
 
-variants = ["full", "basic"]
+variants = ["full", "basic", "small"]
 
 signals = { EVOUT0 = "out", EVOUT1 = "out", EVOUT2 = "out" }
 
@@ -10,10 +11,19 @@ ASYNCSTROBE = { offset = 0x00, reset = 0x00, checked = true } # 14.5.1
 SYNCSTROBE = { offset = 0x01, reset = 0x00, checked = true } # 14.5.2
 ASYNCCH0 = { offset = 0x02, reset = 0x00, checked = true } # 14.5.3
 ASYNCCH1 = { offset = 0x03, reset = 0x00, checked = true } # 14.5.3
-ASYNCCH2 = { offset = 0x04, reset = 0x00, checked = true } # 14.5.3
-ASYNCCH3 = { offset = 0x05, reset = 0x00, checked = true } # 14.5.3
+ASYNCCH2 = { offset = 0x04, reset = 0x00, variants = [
+  "full",
+  "basic",
+], checked = true } # 14.5.3
+ASYNCCH3 = { offset = 0x05, reset = 0x00, variants = [
+  "full",
+  "basic",
+], checked = true } # 14.5.3
 SYNCCH0 = { offset = 0x0A, reset = 0x00, checked = true } # 14.5.4
-SYNCCH1 = { offset = 0x0B, reset = 0x00, checked = true } # 14.5.4
+SYNCCH1 = { offset = 0x0B, reset = 0x00, variants = [
+  "full",
+  "basic",
+], checked = true } # 14.5.4
 ASYNCUSER0 = { offset = 0x12, reset = 0x00, checked = true } # 14.5.5
 ASYNCUSER1 = { offset = 0x13, reset = 0x00, checked = true } # 14.5.5
 ASYNCUSER2 = { offset = 0x14, reset = 0x00, checked = true } # 14.5.5

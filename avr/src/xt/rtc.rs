@@ -51,7 +51,7 @@ use microsim_core::peripheral::task::{Async, Cx, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Signal, Size};
 use microsim_core::sim::first;
 
-use super::description::ModelledRegister;
+use super::description::{Description, ModelledRegister};
 use super::errata::{Errata, Erratum};
 use super::events::Generators;
 use super::slpctrl::Mode;
@@ -167,6 +167,8 @@ pub struct Regs {
     irqs: [u32; 2],
     clk_rtc: Ulp,
     hz: u64,
+    /// Whether the chip has XOSC32K.
+    has_crystal: bool,
     clksel: u8,
     temp: Temp,
     /// CTRLA, CNT, PER, CMP and PITCTRLA as last written, by [`Synced`].
@@ -201,7 +203,14 @@ pub type Rtc = Async<Regs>;
 /// The RTC at `base` of a chip whose OSCULP32K runs at `hz`, requesting the
 /// interrupts CNT and PIT of `irqs`, and generating the events of `generators`:
 /// OVF, CMP, and PIT_DIV8192 to PIT_DIV64.
-pub fn new(base: u16, irqs: [u32; 2], hz: u64, generators: Generators, errata: Errata) -> Rtc {
+pub fn new(
+    base: u16,
+    irqs: [u32; 2],
+    hz: u64,
+    generators: Generators,
+    device: &Description,
+    errata: Errata,
+) -> Rtc {
     let start = [0, 0, 0xFFFF, 0, 0];
     let regs = Regs {
         base: base.into(),
@@ -209,6 +218,7 @@ pub fn new(base: u16, irqs: [u32; 2], hz: u64, generators: Generators, errata: E
         irqs,
         clk_rtc: Ulp::new(hz, 1),
         hz,
+        has_crystal: device.has_crystal(),
         clksel: 0,
         temp: Temp::default(),
         written: start,
@@ -459,6 +469,11 @@ impl Regs {
         let divider = match value {
             0 => 1,
             1 => INT1K_DIVIDER,
+            2 if !self.has_crystal => {
+                return Err(PeripheralFault::Undefined {
+                    what: "a reserved source of the RTC's clock (RTC.CLKSEL)",
+                });
+            }
             _ => {
                 return Err(PeripheralFault::Unmodelled {
                     what: "the RTC's clock from a crystal or a pin (RTC.CLKSEL)",

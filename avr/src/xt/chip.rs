@@ -1,5 +1,5 @@
-//! A tinyAVR 1-series chip: the core, its memories and its peripherals, built
-//! from a [`Description`].
+//! A tinyAVR 0- or 1-series chip: the core, its memories and its peripherals,
+//! built from a [`Description`].
 //!
 //! # Peripherals
 //!
@@ -119,10 +119,10 @@ const TIME_OUT_CYCLES: u64 = 768;
 /// clock runs. DS40002204A section 13.3.2.3.
 const WAKE_UP_CYCLES: u64 = 5;
 
-/// A tinyAVR 1-series chip in a simulation.
+/// A tinyAVR 0- or 1-series chip in a simulation.
 pub type Mcu = Machine<Processor>;
 
-/// A simulation with a single tinyAVR 1-series chip in it.
+/// A simulation with a single tinyAVR 0- or 1-series chip in it.
 pub type Standalone = microsim_core::chip::Standalone<Processor>;
 
 /// What a chip is built from: the part, its fuses, its silicon revision and the
@@ -884,7 +884,10 @@ impl<'a> Pads<'a> {
                 let irqs = [peripheral.interrupt("CNT")?, peripheral.interrupt("PIT")?];
                 let generators = events.generators(rtc::EVENTS);
                 let hz = values.osculp32k.rate.hz;
-                peripherals.push(name, rtc::new(peripheral.base, irqs, hz, generators, self.errata))
+                peripherals.push(
+                    name,
+                    rtc::new(peripheral.base, irqs, hz, generators, self.device, self.errata),
+                )
             }
             "spi" => peripherals.push(name, self.spi(peripheral, events)?),
             "tca" => peripherals.push(name, self.tca(peripheral, events)?),
@@ -935,18 +938,24 @@ impl<'a> Pads<'a> {
         for (pad, &(port, pin)) in self.device.pads.iter().zip(&self.pads) {
             pins[port][usize::from(pad.bit)] = Some((pin.net, pin.input));
         }
+        let has = |user: &str| {
+            let owner = user.split('_').next().unwrap_or(user);
+            self.device.peripherals.iter().any(|other| other.name == owner)
+        };
         let users = evsys::USERS.iter().map(|user| match events.user(user) {
             Some((_, driver)) => evsys::User::Net(driver),
             None if user.starts_with("EVOUT") => {
                 evsys::User::Pin(self.output(&format!("{}.{user}", peripheral.name)))
             }
-            None => evsys::User::Unmodelled,
+            None if has(user) => evsys::User::Unmodelled,
+            None => evsys::User::Missing,
         });
         let generators = self.device.peripherals.iter();
         let generators = generators.filter(|other| {
             matches!(&other.kind[..], "ac" | "ccl" | "rtc" | "tca" | "tcb" | "tcd")
         });
         let wires = evsys::Wires {
+            channels: evsys::channels(&peripheral.registers),
             pins,
             events: events.events(),
             users: users.collect(),
@@ -1403,9 +1412,10 @@ fn peripherals(
                 detector = brown_out;
                 peripherals.push(name, registers)
             }
-            "clkctrl" => {
-                peripherals.push(name, clkctrl::new(*base, values.osc20m, values.osculp32k))
-            }
+            "clkctrl" => peripherals.push(
+                name,
+                clkctrl::new(*base, values.osc20m, values.osculp32k, device.has_crystal()),
+            ),
             "cpuint" => peripherals.push(name, Cpuint::new(*base)),
             "crcscan" => peripherals.push(name, crcscan::new(*base, device, selected.sections)),
             "gpio" => peripherals.push(name, Storage::gpior(*base)),

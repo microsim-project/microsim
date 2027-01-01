@@ -7,7 +7,7 @@ What changes for users of `microsim-avr`.
 - Breaking: the chips need the feature of their core, `classic` for the ATmega
   and ATtiny chips with the AVRe or AVRe+ core, `rc` for the ATtiny4, ATtiny5,
   ATtiny9, ATtiny10, ATtiny20, ATtiny40, ATtiny102 and ATtiny104, and `xt` for
-  the tinyAVR 1-series. None is on by default.
+  the tinyAVR 0- and 1-series. None is on by default.
 - Breaking: the noun comes first in the names of functions.
 - Breaking: uses `microsim-core` 0.3.0, `microsim-desc` 0.3.0, `microsim-loader`
   0.3.0 and `microsim-proto` 0.3.0.
@@ -93,16 +93,17 @@ What changes for users of `microsim-avr`.
   it stops.
 - Adds the AVRxt core of the newer tinyAVR, in `xt`, with a bare machine to run
   programs on.
-- Adds the tinyAVR 1-series: the ATtiny212, ATtiny214, ATtiny412, ATtiny414,
-  ATtiny416, ATtiny417, ATtiny814, ATtiny816, ATtiny817, ATtiny1614, ATtiny1616,
-  ATtiny1617, ATtiny3216 and ATtiny3217, each in a module of its name, with their
-  ports, port multiplexer, clock, reset, sleep and interrupt controllers,
-  brown-out detector with the voltage level monitor, watchdog, real-time counter
-  with the periodic interrupt timer, event system, TCA0, TCBs, TCD0, USART, SPI,
-  TWI, voltage references, ADCs, DACs, analog comparators, configurable custom
-  logic, CRCSCAN, self-programming, EEPROM, user row, signature row and fuses. The
-  peripheral touch controller, UPDI and the check of the flash before the program
-  starts are not modelled.
+- Adds the tinyAVR 0- and 1-series: the ATtiny804, ATtiny806, ATtiny807,
+  ATtiny1604, ATtiny1606, ATtiny1607, ATtiny212, ATtiny214, ATtiny412,
+  ATtiny414, ATtiny416, ATtiny417, ATtiny814, ATtiny816, ATtiny817, ATtiny1614,
+  ATtiny1616, ATtiny1617, ATtiny3216 and ATtiny3217, each in a module of its
+  name, with their ports, port multiplexer, clock, reset, sleep and interrupt
+  controllers, brown-out detector with the voltage level monitor, watchdog,
+  real-time counter with the periodic interrupt timer, event system, TCA0, TCBs,
+  TCD0, USART, SPI, TWI, voltage references, ADCs, DACs, analog comparators,
+  configurable custom logic, CRCSCAN, self-programming, EEPROM, user row,
+  signature row and fuses. The peripheral touch controller, UPDI and the check
+  of the flash before the program starts are not modelled.
 - `Config::revision` builds an ATtiny25, ATtiny45 or ATtiny85 as an older silicon
   revision, with its power-on reset and without BODS where that revision has
   none.

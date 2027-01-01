@@ -100,7 +100,8 @@ const USERS: [&str; 11] = [
 pub struct EventNets {
     /// By the places of the events in [`EVENTS`].
     events: Vec<Option<(NetId, DriverId)>>,
-    users: Vec<(NetId, DriverId)>,
+    /// By the places of the users in [`USERS`].
+    users: Vec<Option<(NetId, DriverId)>>,
     /// By the places of the waveforms in [`WAVEFORMS`].
     waveforms: Vec<Option<(NetId, DriverId)>>,
 }
@@ -124,7 +125,9 @@ impl EventNets {
         let events =
             EVENTS.iter().map(|event| has(event).then(|| net((*event).to_owned(), Drive::Low)));
         let events = events.collect();
-        let users = USERS.iter().map(|user| net(format!("EVSYS.{user}"), Drive::Low)).collect();
+        let users = USERS.iter();
+        let users = users.map(|user| has(user).then(|| net(format!("EVSYS.{user}"), Drive::Low)));
+        let users = users.collect();
         let waveforms = WAVEFORMS.iter().map(|name| {
             let is_known = !name.starts_with("USART") && !name.starts_with("SPI");
             let drive = if is_known { Drive::Low } else { Drive::Unknown };
@@ -166,10 +169,11 @@ impl EventNets {
         Generators { events: waveforms.collect(), used: 0, high: 0 }
     }
 
-    /// The net of what the user `name` gets, and what drives it.
+    /// The net of what the user `name` gets, and what drives it, if the chip
+    /// has that user.
     pub fn user(&self, name: &str) -> Option<(NetId, DriverId)> {
         let user = USERS.iter().position(|&user| user == name)?;
-        Some(self.users[user])
+        self.users[user]
     }
 }
 

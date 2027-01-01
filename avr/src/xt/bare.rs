@@ -1,8 +1,8 @@
 //! A bare machine: an AVRxt core with flash and SRAM and nothing else.
 //!
-//! The memories are where the tinyAVR 1-series has them: SRAM ends at 0x3FFF,
-//! and flash is at 0x8000 of the data space too. Everything else in the data
-//! space faults, SLEEP does not sleep and WDR does nothing.
+//! The memories are where the tinyAVR 0- and 1-series has them: SRAM ends at
+//! 0x3FFF, and flash is at 0x8000 of the data space too. Everything else in the
+//! data space faults, SLEEP does not sleep and WDR does nothing.
 //!
 //! For running programs, and comparing the core against Microchip's simulator.
 

@@ -75,6 +75,7 @@ checked = true
 
 [peripheral.CLKCTRL]
 kind = "clkctrl"
+variant = "full"
 base = 0x0060
 checked = true
 
