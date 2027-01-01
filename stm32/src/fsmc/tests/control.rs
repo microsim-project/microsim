@@ -40,6 +40,7 @@ fn what_the_registers_do_not_take_is_a_fault() {
         let fault = b.mcu.write(FMC + offset, Size::Word, value).unwrap_err().to_string();
         assert!(fault.contains(what), "{fault}");
     }
+    assert!(b.mcu.read(FMC + 0x88, Size::Word).is_err());
     b.poke(FMC + reg::PCSCNTR, 0);
     for size in [Size::Byte, Size::Half] {
         assert!(b.mcu.read(FMC + reg::BCR1, size).is_err());
@@ -109,6 +110,18 @@ fn what_the_manual_rules_out_is_a_fault() {
         let fault = b.stops(op);
         assert!(fault.contains(what), "{what}: {fault}");
     }
+}
+
+/// Section 27.6.4: "DATAST ≥ 4 × HCLK" at least, with an NWAIT that is not
+/// active.
+#[test]
+fn a_datast_of_4_is_enough_for_asyncwait() {
+    let mut b = bench();
+    b.answer = Some(0x55AA);
+    b.bank(1, bcr(SRAM) | ASYNCWAIT, times([1, 1, 4, 0], 0), TIMES_RESET);
+    let nwait = b.nwait;
+    b.mcu.sim.drive(nwait, Drive::High);
+    assert_eq!(b.run(&[HALF_READ]), [0x55AA]);
 }
 
 /// BURSTEN is for reads, and CBURSTRW for writes: the others are asynchronous.

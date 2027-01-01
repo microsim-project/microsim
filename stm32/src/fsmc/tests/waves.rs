@@ -283,6 +283,22 @@ fn the_address_phase_can_be_left_out() {
     assert_eq!(b.waves(WRITE, 4), waves("0011", "0011", "1111", "1111", "0111", "1234 1234 z z"));
 }
 
+/// Table 224 has an ADDSET of 0 for mode 1, which section 27.6.6 takes from
+/// PSRAM alone.
+#[test]
+fn mode_1_of_an_sram_needs_no_address_phase() {
+    let mut b = answering(bcr(SRAM), times([0, 15, 1, 0], 0), TIMES_RESET);
+    assert_eq!(b.waves(READ, 3), waves("011", "011", "111", "011", "111", "beef z z"));
+}
+
+/// NBL1 is for D8 to D15, which a memory of 8 bits does not have.
+#[test]
+fn a_memory_of_8_bits_uses_nbl0_alone() {
+    let mut b = answering(bcr(SRAM) & !MWID, times([1, 1, 1, 0], 0), TIMES_RESET);
+    let seen = b.waves(Read(Size::Byte, SRAM_1), 3);
+    assert_eq!(seen.nbl, ["001", "111"]);
+}
+
 /// Section 27.5.1 and table 214: a memory of 16 bits gets HADDR[25:1], and one
 /// of 8 bits HADDR[25:0].
 #[test]

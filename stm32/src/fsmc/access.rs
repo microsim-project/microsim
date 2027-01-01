@@ -178,10 +178,9 @@ impl<'a> Bus<'a> {
     async fn turn(&self, access: &Access) {
         let free = match self.last {
             Some((bank, at, turn)) if bank == access.bank => at + turn,
-            Some((_, at, _)) => at + 1,
-            None => 0,
+            _ => 0,
         };
-        // The access came at some point of this cycle.
+        // The access came, or the one of another bank ended, in this cycle.
         self.cx.until(free.max(self.cx.now() + 1)).await;
     }
 
