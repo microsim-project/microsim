@@ -167,6 +167,7 @@ enum Writes {
 }
 
 /// An address range that shows a region.
+#[derive(Clone, Copy)]
 struct Place {
     base: u32,
     len: u32,
@@ -183,16 +184,43 @@ impl Place {
     }
 }
 
-/// The places that reach into each 16 MB of the address space, a bit for each.
+/// The places that reach into each 16 MB of the address space, in their order.
 ///
 /// Every access of the core looks for its memory, also one that turns out to be
 /// of a peripheral, and some chips have dozens of places. Looking only at those
 /// near the address spares the LPC55S69 a tenth of its time.
-struct Near([u64; 256]);
+struct Near {
+    /// Those of each 16 MB, one after the other. One that reaches into several
+    /// is there for each.
+    places: Vec<Place>,
+    /// Where in `places` those of each 16 MB start, and the last ones end.
+    starts: [u32; 257],
+}
+
+impl Near {
+    fn new(places: &[Place]) -> Near {
+        let mut near = Near::default();
+        for top in 0..256 {
+            let reaches = |place: &&Place| {
+                let last = place.base + place.len.saturating_sub(1);
+                place.len > 0 && (place.base >> 24..=last >> 24).contains(&top)
+            };
+            near.places.extend(places.iter().filter(reaches));
+            near.starts[top as usize + 1] = near.places.len() as u32;
+        }
+        near
+    }
+
+    /// Those of the 16 MB with `addr`.
+    fn at(&self, addr: u32) -> &[Place] {
+        let top = (addr >> 24) as usize;
+        &self.places[self.starts[top] as usize..self.starts[top + 1] as usize]
+    }
+}
 
 impl Default for Near {
     fn default() -> Near {
-        Near([0; 256])
+        Near { places: Vec::new(), starts: [0; 257] }
     }
 }
 
@@ -363,28 +391,18 @@ impl Memory {
 
     /// The region and offset an access of `size` at `addr` lands in.
     fn locate(&self, addr: u32, size: Size) -> Option<(usize, usize)> {
-        let mut near = self.near.0[(addr >> 24) as usize];
-        while near != 0 {
-            let place = &self.places[near.trailing_zeros() as usize];
+        for place in self.near.at(addr) {
             let offset = addr.wrapping_sub(place.base);
             if offset < place.len && place.len - offset >= size.bytes() {
                 return Some((place.region as usize, (offset + place.from) as usize));
             }
-            near &= near - 1;
         }
         None
     }
 
     /// Work out [`Self::near`], after a change of the places.
     fn near_update(&mut self) {
-        assert!(self.places.len() <= 64, "a chip has at most 64 memories and aliases");
-        self.near = Near::default();
-        for (n, place) in self.places.iter().enumerate().filter(|(_, place)| place.len > 0) {
-            let last = place.base + (place.len - 1);
-            for near in &mut self.near.0[(place.base >> 24) as usize..=(last >> 24) as usize] {
-                *near |= 1 << n;
-            }
-        }
+        self.near = Near::new(&self.places);
     }
 
     /// Add `region`, with its place before those of the aliases.

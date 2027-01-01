@@ -47,6 +47,25 @@ fn an_alias_that_shows_a_part_of_a_region_ends_where_that_does() {
     assert_eq!(mem.fetch(8, Size::Byte), None);
 }
 
+/// The STM32U595 with TrustZone has more than 128: the pages of its SRAMs, each
+/// also in the code area, and the Secure aliases of both.
+#[test]
+fn a_chip_may_have_hundreds_of_memories_and_aliases() {
+    let mut builder = builder();
+    for n in 0..200 {
+        let name: &str = Box::leak(format!("page {n}").into_boxed_str());
+        builder.memory(name, 0x3000_0000 + 0x100 * n, 0x100, true, n as u8);
+        builder.alias(0x4000_0000 + 0x100 * n, name);
+    }
+    let mem = memory(builder);
+    for n in 0..200 {
+        for base in [0x3000_0000, 0x4000_0000] {
+            assert_eq!(mem.fetch(base + 0x100 * n + 0xFF, Size::Byte), Some(n), "{base:#x}");
+        }
+    }
+    assert_eq!(mem.fetch(0x3000_0000 + 0x100 * 200, Size::Byte), None);
+}
+
 #[test]
 fn a_region_is_found_at_all_of_its_addresses() {
     let mut builder = builder();
