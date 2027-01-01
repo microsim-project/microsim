@@ -1,6 +1,7 @@
 //! Firmware written with NXP's MCUXpresso SDK, whose start-up code and drivers
 //! run unchanged. `firmware/build.sh` builds it.
 
+use microsim_core::peripheral::Size as AccessSize;
 use microsim_core::sim::Time;
 use microsim_core::sim::net::{Drive, DriverId, Level};
 use microsim_core::units::Voltage;
@@ -257,6 +258,21 @@ fn firmware_with_the_sdk_wraps_its_keys_with_the_puf() {
     let successes: String = ('A'..='N').map(|name| format!("{name}00000001\n")).collect();
     assert_eq!(text(&b, Time::ZERO), successes + "O3AD77BB4\n");
     assert_eq!(b.findings(), []);
+}
+
+/// `firmware/secret.c`: with NXP's `fsl_prince.c` the program reads what PRINCE
+/// has encrypted in the flash, with a key and an IV of the PUF.
+#[test]
+fn firmware_with_the_sdk_encrypts_its_flash() {
+    let mut b = Bench::running(include_bytes!("firmware/secret.elf"));
+    b.wait(Time::from_ms(800)).unwrap();
+    let successes: String = ('A'..='I').map(|name| format!("{name}00000001\n")).collect();
+    assert_eq!(text(&b, Time::ZERO), successes);
+    assert_eq!(b.findings(), []);
+    // SR_ENABLE1.
+    b.write(0x4003_502C, 0);
+    let fault = b.0.read(0x4_8000, AccessSize::Word).unwrap_err().to_string();
+    assert!(fault.contains("PRINCE does not decrypt"), "{fault}");
 }
 
 /// `firmware/update.c`: NXP's `fsl_iap.c` calls the functions of the boot ROM,

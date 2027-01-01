@@ -10,37 +10,37 @@ use crate::dma::{DMA0, ENABLESET, ERRINT, NOW, TO, WORDS as DMA_WORDS, xfercfg};
 
 const FMCCR: u32 = 0x4000_0400;
 const FLASH: u32 = 0x4003_4000;
-const CMD: u32 = FLASH;
+pub const CMD: u32 = FLASH;
 const EVENT: u32 = FLASH + 0x4;
-const STARTA: u32 = FLASH + 0x10;
-const STOPA: u32 = FLASH + 0x14;
-const DATAW0: u32 = FLASH + 0x80;
+pub const STARTA: u32 = FLASH + 0x10;
+pub const STOPA: u32 = FLASH + 0x14;
+pub const DATAW0: u32 = FLASH + 0x80;
 const INT_CLR_ENABLE: u32 = FLASH + 0xFD8;
 const INT_SET_ENABLE: u32 = FLASH + 0xFDC;
-const INT_STATUS: u32 = FLASH + 0xFE0;
+pub const INT_STATUS: u32 = FLASH + 0xFE0;
 const INT_ENABLE: u32 = FLASH + 0xFE4;
 const INT_CLR_STATUS: u32 = FLASH + 0xFE8;
 const INT_SET_STATUS: u32 = FLASH + 0xFEC;
-const FAIL: u32 = 1 << 0;
+pub const FAIL: u32 = 1 << 0;
 const ERR: u32 = 1 << 1;
-const DONE: u32 = 1 << 2;
+pub const DONE: u32 = 1 << 2;
 const ECC_ERR: u32 = 1 << 3;
 
 /// The commands of table 171.
-const SET_READ_MODE: u32 = 2;
-const READ_SINGLE_WORD: u32 = 3;
-const ERASE_RANGE: u32 = 4;
-const BLANK_CHECK: u32 = 5;
-const MARGIN_CHECK: u32 = 6;
-const WRITE: u32 = 8;
+pub const SET_READ_MODE: u32 = 2;
+pub const READ_SINGLE_WORD: u32 = 3;
+pub const ERASE_RANGE: u32 = 4;
+pub const BLANK_CHECK: u32 = 5;
+pub const MARGIN_CHECK: u32 = 6;
+pub const WRITE: u32 = 8;
 const WRITE_PROG: u32 = 10;
-const PROGRAM: u32 = 12;
+pub const PROGRAM: u32 = 12;
 const REPORT_ECC: u32 = 13;
 
 /// A clock of the 12 MHz after reset, or a little more.
 const CLOCK: Time = Time::from_ns(84);
 /// The words of 16 bytes in a page.
-const WORDS: u32 = 32;
+pub const WORDS: u32 = 32;
 /// A page that the program of the bench is not in.
 const PAGE: u32 = 0x100;
 
@@ -57,7 +57,7 @@ fn start(b: &mut Bench, command: u32) {
 }
 
 /// The flags once `command` is over.
-fn run(b: &mut Bench, command: u32) -> u32 {
+pub fn run(b: &mut Bench, command: u32) -> u32 {
     start(b, command);
     while b.read(INT_STATUS) & DONE == 0 {
         b.wait(Time::from_us(10)).unwrap();
@@ -65,7 +65,7 @@ fn run(b: &mut Bench, command: u32) -> u32 {
     b.read(INT_STATUS)
 }
 
-fn range(b: &mut Bench, from: u32, to: u32) {
+pub fn range(b: &mut Bench, from: u32, to: u32) {
     b.write(STARTA, from);
     b.write(STOPA, to);
 }
@@ -74,14 +74,14 @@ fn data(b: &mut Bench) -> [u32; 4] {
     [0, 4, 8, 12].map(|offset| b.read(DATAW0 + offset))
 }
 
-fn data_write(b: &mut Bench, words: [u32; 4]) {
+pub fn data_write(b: &mut Bench, words: [u32; 4]) {
     for (n, word) in (0..).zip(words) {
         b.write(DATAW0 + 4 * n, word);
     }
 }
 
 /// What the tests program at the column `column`.
-fn word(column: u32) -> [u32; 4] {
+pub fn word(column: u32) -> [u32; 4] {
     [0, 1, 2, 3].map(|n| column << 8 | n)
 }
 
@@ -95,7 +95,7 @@ fn columns_write(b: &mut Bench) {
 }
 
 /// Program the page `page`.
-fn page_program(b: &mut Bench, page: u32) {
+pub fn page_program(b: &mut Bench, page: u32) {
     columns_write(b);
     b.write(STARTA, page * WORDS);
     assert_eq!(run(b, PROGRAM), DONE);
@@ -143,12 +143,12 @@ fn in_ram(program: &[u8]) -> Bench {
 }
 
 /// What a read of the flash stops the run with.
-fn read_fault(b: &mut Bench, addr: u32) -> String {
+pub fn read_fault(b: &mut Bench, addr: u32) -> String {
     b.0.read(addr, Size::Word).unwrap_err().to_string()
 }
 
 /// What the run stops with after `command`.
-fn command_fault(b: &mut Bench, command: u32) -> String {
+pub fn command_fault(b: &mut Bench, command: u32) -> String {
     start(b, command);
     b.wait(Time::from_ms(3)).unwrap_err().to_string()
 }

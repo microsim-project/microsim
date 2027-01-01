@@ -45,10 +45,10 @@ use microsim_core::peripheral::{BusCx, Reset, Signal};
 use microsim_core::sim::{Time, first};
 use sha2::{Digest, Sha256};
 
-use crate::Shared;
 use crate::bus::{Block, Bus, Modelled, Refused, Requests};
 use crate::fifos::check;
 use crate::rng::Noise;
+use crate::{Shared, flash};
 
 const CTRL: u32 = 0x00;
 const KEYINDEX: u32 = 0x04;
@@ -311,6 +311,9 @@ fn step(command: u32, words: usize) -> u64 {
 #[derive(Clone)]
 pub(crate) struct Puf {
     irq: u32,
+    /// The address of the flash controller, which it tells of a change of the
+    /// hold registers, as those have the keys of PRINCE.
+    controller: u32,
     noise: Noise,
     /// How many random values it has drawn, which a reset does not start over.
     count: u64,
@@ -341,10 +344,12 @@ pub(crate) struct Puf {
 }
 
 impl Puf {
-    /// The PUF, which requests the interrupt `irq`, as after power-on.
-    pub fn new(irq: u32, noise: Noise) -> Puf {
+    /// The PUF, which requests the interrupt `irq`, as after power-on. The
+    /// flash controller is at `controller`.
+    pub fn new(irq: u32, controller: u32, noise: Noise) -> Puf {
         Puf {
             irq,
+            controller,
             noise,
             count: 0,
             state: State::Unpowered,
@@ -605,6 +610,7 @@ impl Puf {
                 }
                 hold.clone_from(&key);
             }
+            self.keys_changed(cx);
             return Ok(());
         }
         if self.is_blocked(index) {
@@ -617,6 +623,10 @@ impl Puf {
             (operation.key_index, operation.output) = (Some(index), key.into());
         }
         Ok(())
+    }
+
+    fn keys_changed(&self, cx: &mut BusCx) {
+        cx.peripheral_signal(self.controller, Signal { number: flash::CODING, data: [0; 2] });
     }
 
     fn is_blocked(&self, index: u32) -> bool {
@@ -681,6 +691,7 @@ impl Puf {
                         hold.clear();
                     }
                 }
+                self.keys_changed(cx);
             }
             IDXBLK_L | IDXBLK_H | IDXBLK_L_DP | IDXBLK_H_DP => {
                 let half = usize::from(matches!(offset, IDXBLK_H | IDXBLK_H_DP));

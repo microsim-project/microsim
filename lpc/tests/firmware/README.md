@@ -9,6 +9,7 @@ with the ADC, a timer and a DMA. `logic.c` has logic in the PLU, the interrupts
 of it and of the comparator, and a sum of the CRC engine. `digest.c` hashes and
 encrypts with the engine for that, with a key of the random number generator.
 `vault.c` enrolls the PUF, wraps keys with it and encrypts with a hidden one.
+`secret.c` has PRINCE encrypt a part of the flash, with a key of the PUF.
 `update.c` counts its starts in the flash, with the functions of the boot ROM.
 `watch.c` runs the low-power timers and feeds the watchdog until an alarm of the
 RTC. `pair` runs on both CPUs, which talk through the mailbox: `pair.c` on CPU0,

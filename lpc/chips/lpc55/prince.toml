@@ -1,19 +1,19 @@
 # The PRINCE on-the-fly decryption. UM11126 rev 2.8 table 1016.
 
 [register]
-ENC_ENABLE = { offset = 0x00, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXX0" }
-MASK_LSB = { offset = 0x04, reset = 0x0000_0000 }
-MASK_MSB = { offset = 0x08, reset = 0x0000_0000 }
-LOCK = { offset = 0x0C, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXX0_XXXX_X000" }
-IV_LSB0 = { offset = 0x10, reset = 0x0000_0000 }
-IV_MSB0 = { offset = 0x14, reset = 0x0000_0000 }
-BASE_ADDR0 = { offset = 0x18, reset = "0xXXX0_0000" }
-SR_ENABLE0 = { offset = 0x1C, reset = 0x0000_0000 }
-IV_LSB1 = { offset = 0x20, reset = 0x0000_0000 }
-IV_MSB1 = { offset = 0x24, reset = 0x0000_0000 }
-BASE_ADDR1 = { offset = 0x28, reset = "0xXXX4_0000" }
-SR_ENABLE1 = { offset = 0x2C, reset = 0x0000_0000 }
-IV_LSB2 = { offset = 0x30, reset = 0x0000_0000 }
-IV_MSB2 = { offset = 0x34, reset = 0x0000_0000 }
-BASE_ADDR2 = { offset = 0x38, reset = "0xXXX8_0000" }
-SR_ENABLE2 = { offset = 0x3C, reset = 0x0000_0000 }
+ENC_ENABLE = { offset = 0x00, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXX0", checked = true }
+MASK_LSB = { offset = 0x04, reset = 0x0000_0000, checked = true }
+MASK_MSB = { offset = 0x08, reset = 0x0000_0000, checked = true }
+LOCK = { offset = 0x0C, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXX0_XXXX_X000", checked = true }
+IV_LSB0 = { offset = 0x10, reset = 0x0000_0000, checked = true }
+IV_MSB0 = { offset = 0x14, reset = 0x0000_0000, checked = true }
+BASE_ADDR0 = { offset = 0x18, reset = "0xXXX0_0000", checked = true }
+SR_ENABLE0 = { offset = 0x1C, reset = 0x0000_0000, checked = true }
+IV_LSB1 = { offset = 0x20, reset = 0x0000_0000, checked = true }
+IV_MSB1 = { offset = 0x24, reset = 0x0000_0000, checked = true }
+BASE_ADDR1 = { offset = 0x28, reset = "0xXXX4_0000", checked = true }
+SR_ENABLE1 = { offset = 0x2C, reset = 0x0000_0000, checked = true }
+IV_LSB2 = { offset = 0x30, reset = 0x0000_0000, checked = true }
+IV_MSB2 = { offset = 0x34, reset = 0x0000_0000, checked = true }
+BASE_ADDR2 = { offset = 0x38, reset = "0xXXX8_0000", checked = true }
+SR_ENABLE2 = { offset = 0x3C, reset = 0x0000_0000, checked = true }

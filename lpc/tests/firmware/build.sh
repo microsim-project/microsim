@@ -27,7 +27,7 @@ drivers=$sdk/drivers
 build=../../../target/tmp/mcux-build
 cmsis=$build/cmsis
 mkdir -p "$cmsis" "$build/objects/digest" "$build/objects/logic" "$build/objects/meter" \
-    "$build/objects/update" "$build/objects/vault" \
+    "$build/objects/secret" "$build/objects/update" "$build/objects/vault" \
     "$build/objects/serial" "$build/objects/serial1"
 
 # The core's headers, of CMSIS 5.9.0.
@@ -59,7 +59,7 @@ cc="arm-none-eabi-gcc -mcpu=cortex-m33 -mthumb -mfloat-abi=hard -mfpu=fpv5-sp-d1
     -isystem $drivers/lpadc -isystem $drivers/lpc_crc -isystem $drivers/lpc_dma -isystem $drivers/lpc_gpio -isystem $drivers/lpc_iocon -isystem $drivers/mrt
     -isystem $drivers/lpc_rtc -isystem $drivers/ostimer -isystem $drivers/pint -isystem $drivers/plu
     -isystem $drivers/utick -isystem $drivers/wwdt
-    -isystem $drivers/hashcrypt -isystem $drivers/puf -isystem $drivers/rng_1"
+    -isystem $drivers/hashcrypt -isystem $drivers/prince -isystem $drivers/puf -isystem $drivers/rng_1"
 
 # The SDK is not free of warnings.
 compile() {
@@ -98,6 +98,9 @@ done
 for source in "$drivers"/hashcrypt/fsl_hashcrypt.c "$drivers"/puf/fsl_puf.c; do
     compile "$build/objects/vault" "$source"
 done
+for source in "$drivers"/iap1/fsl_iap.c "$drivers"/prince/fsl_prince.c "$drivers"/puf/fsl_puf.c; do
+    compile "$build/objects/secret" "$source"
+done
 
 # A serial port over USB, with TinyUSB, for USB0 and for USB1. The program is in a
 # directory of its own, with TinyUSB's configuration.
@@ -122,7 +125,7 @@ $second -w -nostartfiles -nostdlib -T "$chip/gcc/LPC55S69_cm33_core1_ram.ld" \
 arm-none-eabi-objcopy -O binary "$build/cpu1.elf" "$build/cpu1.bin"
 $cc -c -I"$build" -o "$build/objects/pair/image.o" pair/image.S
 
-for program in blink digest eeprom flash hello logic meter pair serial serial1 timers update vault watch; do
+for program in blink digest eeprom flash hello logic meter pair secret serial serial1 timers update vault watch; do
     source=$program.c
     extra=
     [ ! -d "$program" ] || source=$program/$program.c

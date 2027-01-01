@@ -34,6 +34,7 @@ mod pint;
 mod pll;
 mod plu;
 mod pmc;
+mod prince;
 mod puf;
 mod rng;
 mod rom;
@@ -92,6 +93,8 @@ struct Shared {
     /// The keys that the PUF has put into the hold registers of the AES engine
     /// and PRINCE, in the order of their words, the least significant first.
     keys: [Vec<u32>; puf::KEYS],
+    /// The registers of PRINCE.
+    prince: prince::Registers,
     /// What the boot ROM starts the PUF with.
     activation_code: Option<Vec<u32>>,
     /// SWR_RESET resets the chip, by SWRRESETENABLE of the PMC.

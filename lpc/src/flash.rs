@@ -31,6 +31,14 @@
 //!
 //! The controller's own read of an erased word gives 0 and the ECC error.
 //!
+//! # Encrypted pages
+//!
+//! [`crate::prince`] says what PRINCE does with an address. What is written to
+//! a DATAWx is encrypted, if at all, for the address in STARTA at that time,
+//! and a page remembers the key and the IV. While PRINCE would decrypt it
+//! otherwise, or a page that is not encrypted, the page is hidden, and a read
+//! of it comes here and is a fault.
+//!
 //! # What has no model, and faults
 //!
 //! - CMD_INIT and CMD_POWERDOWN, and the reset by EVENT
@@ -39,6 +47,9 @@
 //!   0x9D800 to 0x9DDFF
 //! - an erase or a program of a page of the protected flash region that a
 //!   digest seals: see [`crate::pfr`]
+//!
+//! - CMD_READ_SINGLE_WORD of a page that PRINCE has encrypted or decrypts, as
+//!   its bytes in the flash are not known
 //!
 //! FMCCR's prefetch can read into an erased page and set ECC_ERR on the chip,
 //! which it does not here.
@@ -53,6 +64,10 @@
 //! reset or an abort cut short, until the page is erased. CMD_MARGIN_CHECK
 //! fails for it.
 //!
+//! With PRINCE it is also a page or a word that is encrypted in part, STARTA at
+//! another page or word than the one that the DATAWx were encrypted for, and a
+//! DATAWx that is encrypted, but read or the parameter of a command.
+//!
 //! FMCCR of SYSCON has the wait states of the reads through the bus, in
 //! [`crate::clocks`].
 // TODO: measure on hardware:
@@ -65,7 +80,7 @@
 //   example of section 5.7.10 contradicts
 // - how many ECC events a read of an erased word through the bus logs
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Cx, Registers};
@@ -74,6 +89,7 @@ use microsim_core::sim::{Time, first};
 
 use crate::bus::{Block, Bus, Modelled, Refused, Requests};
 use crate::clocks::RESERVED;
+use crate::prince::{Cipher, Coding};
 use crate::{SECURE, Shared, pfr, security};
 
 const CMD: u32 = 0x00;
@@ -137,6 +153,14 @@ const ERASED: PeripheralFault =
 const DAMAGED: PeripheralFault = PeripheralFault::Undefined {
     what: "the contents of a page of the flash whose erase or program was cut short",
 };
+
+const HIDDEN: PeripheralFault = PeripheralFault::Unmodelled {
+    what: "a read of a page of the flash that PRINCE does not decrypt as it was encrypted, whose \
+           contents are not known,",
+};
+
+/// The [`Signal`] that the registers or the keys of PRINCE changed.
+pub(crate) const CODING: u32 = 0;
 
 /// FAIL, ERR, DONE and ECC_ERR of the interrupt registers (table 166).
 const INTERRUPTS: u32 = 0xF;
@@ -241,6 +265,21 @@ impl Outcome {
     }
 }
 
+/// What a DATAWx was encrypted for: the word of the flash in STARTA, and with
+/// what.
+#[derive(Clone, PartialEq, Eq)]
+struct Sealed {
+    word: u32,
+    cipher: Cipher,
+}
+
+/// A word of the page register, and what it was encrypted for.
+#[derive(Clone)]
+struct Column {
+    data: [u32; 4],
+    sealed: Option<Sealed>,
+}
+
 /// The registers of the flash controller.
 #[derive(Clone)]
 pub(crate) struct Flash {
@@ -252,6 +291,8 @@ pub(crate) struct Flash {
     stop: u32,
     /// None where undefined.
     data: [Option<u32>; 4],
+    /// Of which PRINCE has encrypted these.
+    sealed: [Option<Sealed>; 4],
     status: u32,
     enabled: u32,
     requests: Requests,
@@ -263,10 +304,17 @@ pub(crate) struct Flash {
     waiting: Option<bool>,
     wait_states: u32,
     /// The words of the page register that were written since the last program.
-    columns: [Option<[u32; 4]>; WORDS as usize],
+    columns: [Option<Column>; WORDS as usize],
     log: EccLog,
     /// The pages with undefined contents.
     damaged: BTreeSet<u32>,
+    /// The pages that PRINCE has encrypted.
+    encrypted: BTreeMap<u32, Cipher>,
+    /// The pages that are hidden, as PRINCE does not decrypt them as they are
+    /// encrypted.
+    hidden: BTreeSet<u32>,
+    /// PRINCE or its keys changed since the pages were looked at.
+    is_recoded: bool,
 }
 
 impl Flash {
@@ -279,6 +327,7 @@ impl Flash {
             start: 0,
             stop: 0,
             data: [Some(0); 4],
+            sealed: [const { None }; 4],
             status: DONE,
             enabled: 0,
             requests: Requests::default(),
@@ -286,9 +335,12 @@ impl Flash {
             aborted: false,
             waiting: None,
             wait_states: 0,
-            columns: [None; WORDS as usize],
+            columns: [const { None }; WORDS as usize],
             log: EccLog::default(),
             damaged: BTreeSet::new(),
+            encrypted: BTreeMap::new(),
+            hidden: BTreeSet::new(),
+            is_recoded: false,
         }
     }
 
@@ -318,6 +370,9 @@ impl Flash {
         if self.damaged.contains(&(offset / PAGE)) {
             return DAMAGED;
         }
+        if self.hidden.contains(&(offset / PAGE)) {
+            return HIDDEN;
+        }
         if !master {
             return ERASED;
         }
@@ -328,6 +383,10 @@ impl Flash {
 
     /// The parameter in DATAW0 and the registers after it.
     fn parameters<const N: usize>(&self) -> Result<[u32; N], PeripheralFault> {
+        if self.sealed[..N].iter().any(Option::is_some) {
+            let what = "a parameter of a flash command that PRINCE has encrypted (ENC_ENABLE)";
+            return Err(PeripheralFault::Undefined { what });
+        }
         let mut words = [0; N];
         for (word, data) in words.iter_mut().zip(self.data) {
             *word = data.ok_or(PeripheralFault::Undefined {
@@ -375,8 +434,42 @@ impl Flash {
 
     /// CMD_WRITE: "only the column part of the address is significant".
     fn column_write(&mut self) -> Result<Outcome, PeripheralFault> {
-        self.columns[(self.start % WORDS) as usize] = Some(self.parameters()?);
+        let undefined = |what| Err(PeripheralFault::Undefined { what });
+        let [sealed, others @ ..] = std::mem::take(&mut self.sealed);
+        if others.iter().any(|other| *other != sealed) {
+            return undefined("a word for the flash of which PRINCE has encrypted a part");
+        }
+        if sealed.as_ref().is_some_and(|sealed| sealed.word != self.start) {
+            return undefined("a STARTA other than the one that PRINCE has encrypted DATAWx for");
+        }
+        let data = self.parameters()?;
+        self.columns[(self.start % WORDS) as usize] = Some(Column { data, sealed });
         Ok(Outcome::undefined())
+    }
+
+    /// What PRINCE encrypts a word for that is written to a DATAWx now, if it
+    /// does.
+    fn sealed(&self, cx: &BusCx) -> Result<Option<Sealed>, Refused> {
+        let shared = cx.shared::<Shared>();
+        let word = self.start;
+        if !shared.prince.encrypts || self.memory(word * 16).is_none() {
+            return Ok(None);
+        }
+        match shared.prince.coding(&shared.keys, word * 16) {
+            Coding::Plain => Ok(None),
+            Coding::Cipher(cipher) => Ok(Some(Sealed { word, cipher })),
+            Coding::Keyless => Err(Refused::Unmodelled("an encryption by PRINCE without a key")),
+        }
+    }
+
+    /// Whether a read of the page `page` gives what was programmed.
+    fn is_readable(&self, page: u32, cx: &BusCx) -> bool {
+        let shared = cx.shared::<Shared>();
+        match (shared.prince.coding(&shared.keys, page * PAGE), self.encrypted.get(&page)) {
+            (Coding::Plain, None) => true,
+            (Coding::Cipher(now), Some(then)) => now == *then,
+            _ => false,
+        }
     }
 
     /// CMD_REPORT_ECC. There are no correctable errors here.
@@ -393,6 +486,7 @@ impl Flash {
         self.status |= outcome.status | DONE;
         if let Some(data) = outcome.data {
             self.data = data;
+            self.sealed = Default::default();
         }
         self.request(cx);
     }
@@ -408,6 +502,9 @@ impl Block for Flash {
             }
             STARTA => Ok(self.start),
             STOPA => Ok(self.stop),
+            DATAW0..=DATAW3 if self.sealed[(offset - DATAW0) as usize / 4].is_some() => {
+                Err(Refused::Unmodelled("a read of a DATAWx that PRINCE has encrypted"))
+            }
             DATAW0..=DATAW3 => {
                 let data = self.data[(offset - DATAW0) as usize / 4];
                 data.ok_or(Refused::Unmodelled(undefined))
@@ -452,7 +549,10 @@ impl Block for Flash {
             EVENT => self.aborted = value & ABORT != 0 && self.command.is_some(),
             STARTA => self.start = bits(ADDRESS)?,
             STOPA => self.stop = bits(ADDRESS)?,
-            DATAW0..=DATAW3 => self.data[(offset - DATAW0) as usize / 4] = Some(value),
+            DATAW0..=DATAW3 => {
+                let n = (offset - DATAW0) as usize / 4;
+                (self.data[n], self.sealed[n]) = (Some(value), self.sealed(cx)?);
+            }
             INT_CLR_ENABLE => self.enabled &= !bits(CLEARED)?,
             INT_SET_ENABLE => self.enabled |= bits(INTERRUPTS)?,
             INT_CLR_STATUS => self.status &= !bits(CLEARED)?,
@@ -473,8 +573,19 @@ impl Block for Flash {
     }
 
     fn reset(&mut self, _: Reset, _: &mut BusCx) {
-        let damaged = std::mem::take(&mut self.damaged);
-        *self = Flash { damaged, ..Flash::new(self.irq, self.memories) };
+        *self = Flash {
+            damaged: std::mem::take(&mut self.damaged),
+            encrypted: std::mem::take(&mut self.encrypted),
+            hidden: std::mem::take(&mut self.hidden),
+            is_recoded: true,
+            ..Flash::new(self.irq, self.memories)
+        };
+    }
+
+    /// PRINCE or its keys changed.
+    fn signal(&mut self, _: Signal, _: &mut BusCx) -> Result<(), Refused> {
+        self.is_recoded = true;
+        Ok(())
     }
 
     /// The core may run from the flash, which the manual does not say more
@@ -563,6 +674,9 @@ pub(crate) async fn run(cx: Cx<Controller>) {
     // It is still closed after a reset during a command.
     cx.access(|flash, bus| flash.open(bus));
     loop {
+        if cx.regs(|flash| std::mem::take(&mut flash.0.block.is_recoded)) {
+            pages_recode(&cx).await;
+        }
         if let Some(command) = cx.regs(|flash| flash.0.block.command) {
             match perform(&cx, command).await {
                 Ok(outcome) => cx.access(|flash, bus| flash.0.block.finish(&outcome, bus)),
@@ -627,7 +741,43 @@ async fn perform(cx: &Cx<Controller>, command: Command) -> Result<Outcome, Perip
 
 /// Whether the page `page` is erased.
 async fn is_erased(cx: &Cx<Controller>, page: u32) -> bool {
-    cx.bus_read(page * PAGE, Size::Word).await.is_err()
+    let is_hidden = cx.regs(|flash| flash.0.block.hidden.contains(&page));
+    !is_hidden && cx.bus_read(page * PAGE, Size::Word).await.is_err()
+}
+
+/// Hide the pages that cannot be read as PRINCE is now, and show those again
+/// that can.
+async fn pages_recode(cx: &Cx<Controller>) {
+    let pages = cx.access(|flash, bus| {
+        let flash = &flash.0.block;
+        let decrypted = bus.shared::<Shared>().prince.subregions();
+        let decrypted = decrypted.flat_map(|(start, size)| start / PAGE..(start + size) / PAGE);
+        let mut pages: BTreeSet<u32> = decrypted.collect();
+        pages.extend(flash.encrypted.keys().chain(&flash.hidden));
+        pages.retain(|page| flash.memory(page * PAGE).is_some());
+        pages
+    });
+    for page in pages {
+        page_recode(cx, page).await;
+    }
+}
+
+/// The same for the page `page`.
+async fn page_recode(cx: &Cx<Controller>, page: u32) {
+    let (is_hidden, is_readable) = cx.access(|flash, bus| {
+        let flash = &flash.0.block;
+        (flash.hidden.contains(&page), flash.is_readable(page, bus))
+    });
+    // A read of an erased page is not one of a page that is hidden.
+    if is_hidden != is_readable || !is_hidden && is_erased(cx, page).await {
+        return;
+    }
+    cx.access(|flash, bus| {
+        let hidden = !is_readable;
+        bus.memory(MemoryRequest::Hide { addr: page * PAGE, len: PAGE, hidden });
+        let pages = &mut flash.0.block.hidden;
+        _ = if hidden { pages.insert(page) } else { pages.remove(&page) };
+    });
 }
 
 /// A fault if a digest seals the page `page`: section 9.3.3, "FFR write and
@@ -660,6 +810,14 @@ async fn word_read(cx: &Cx<Controller>) -> Result<Outcome, PeripheralFault> {
     }
     if is_damaged {
         return Err(DAMAGED);
+    }
+    let is_plain = cx.access(|flash, bus| {
+        let flash = &flash.0.block;
+        flash.is_readable(page, bus) && !flash.encrypted.contains_key(&page)
+    });
+    if !is_plain {
+        let what = "CMD_READ_SINGLE_WORD of a page that PRINCE has encrypted or decrypts";
+        return Err(PeripheralFault::Unmodelled { what });
     }
     let mut data = [Some(0); 4];
     if is_erased(cx, page).await {
@@ -720,7 +878,10 @@ async fn pages_erase(cx: &Cx<Controller>) -> Result<Outcome, PeripheralFault> {
     cx.access(|flash, bus| {
         flash.close(bus);
         bus.memory(MemoryRequest::Erase { addr: from * PAGE, len: (to - from + 1) * PAGE });
-        flash.0.block.damaged.extend(from..=to);
+        let flash = &mut flash.0.block;
+        flash.damaged.extend(from..=to);
+        flash.encrypted.retain(|page, _| !(from..=to).contains(page));
+        flash.hidden.retain(|page| !(from..=to).contains(page));
     });
     let is_done = change(cx, ERASE_TIME).await?;
     if is_done {
@@ -734,20 +895,29 @@ async fn pages_erase(cx: &Cx<Controller>) -> Result<Outcome, PeripheralFault> {
 async fn page_program(cx: &Cx<Controller>) -> Result<Outcome, PeripheralFault> {
     let undefined = |what| Err(PeripheralFault::Undefined { what });
     let (page, is_damaged) = cx.regs(|flash| flash.0.block.page(flash.0.block.start))?;
-    let columns =
-        cx.regs(|flash| std::mem::replace(&mut flash.0.block.columns, [None; WORDS as usize]));
+    let columns = cx.regs(|flash| {
+        std::mem::replace(&mut flash.0.block.columns, [const { None }; WORDS as usize])
+    });
     if is_damaged || !is_erased(cx, page).await {
         return undefined("a program of a page of the flash that is not erased");
     }
     seal_check(cx, page).await?;
     let mut data = Vec::with_capacity(PAGE as usize);
+    let mut ciphers = Vec::with_capacity(WORDS as usize);
     for column in columns {
-        let Some(words) = column else {
+        let Some(Column { data: words, sealed }) = column else {
             return undefined(
                 "a program of a flash page without all 32 words of the page register",
             );
         };
         data.extend(words.iter().flat_map(|word| word.to_le_bytes()));
+        if sealed.as_ref().is_some_and(|sealed| sealed.word / WORDS != page) {
+            return undefined("a page of the flash that PRINCE has encrypted for another");
+        }
+        ciphers.push(sealed.map(|sealed| sealed.cipher));
+    }
+    if ciphers.windows(2).any(|pair| pair[0] != pair[1]) {
+        return undefined("a page of the flash of which PRINCE has encrypted a part");
     }
     cx.access(|flash, bus| {
         flash.close(bus);
@@ -757,8 +927,13 @@ async fn page_program(cx: &Cx<Controller>) -> Result<Outcome, PeripheralFault> {
     if is_done {
         cx.access(|flash, bus| {
             bus.memory(MemoryRequest::Program { addr: page * PAGE, data });
-            flash.0.block.damaged.remove(&page);
+            let flash = &mut flash.0.block;
+            flash.damaged.remove(&page);
+            if let Some(cipher) = ciphers.pop().flatten() {
+                flash.encrypted.insert(page, cipher);
+            }
         });
+        page_recode(cx, page).await;
     }
     let status = if is_done { 0 } else { FAIL };
     Ok(Outcome { status, ..Outcome::undefined() })

@@ -37,7 +37,7 @@ const PWRCTRL: u32 = PUF + 0x108;
 const CFG: u32 = PUF + 0x10C;
 const KEYLOCK: u32 = PUF + 0x200;
 const KEYENABLE: u32 = PUF + 0x204;
-const KEYRESET: u32 = PUF + 0x208;
+pub const KEYRESET: u32 = PUF + 0x208;
 const IDXBLK_L: u32 = PUF + 0x20C;
 const IDXBLK_H_DP: u32 = PUF + 0x210;
 const KEYMASK0: u32 = PUF + 0x214;
@@ -99,7 +99,7 @@ fn cold() -> Bench {
 }
 
 /// A PUF that is started with the activation code of its chip.
-fn started() -> Bench {
+pub fn started() -> Bench {
     let code = cold().enroll();
     let mut b = cold();
     b.start(&code);
@@ -120,13 +120,13 @@ impl Bench {
         self.power_up();
     }
 
-    fn puf_reset(&mut self) {
+    pub fn puf_reset(&mut self) {
         self.write(PRESETCTRLSET2, PUF_BIT);
         self.write(PRESETCTRLCLR2, PUF_BIT);
     }
 
     /// Reset the chip, by SWRRESETENABLE of the PMC and SWR_RESET of SYSCON.
-    fn chip_reset(&mut self) {
+    pub fn chip_reset(&mut self) {
         self.write(RESETCTRL, 1 << 3);
         self.write(SWR_RESET, 0x5A00_0001);
         self.wait(Time::from_us(10)).unwrap();
@@ -207,7 +207,7 @@ impl Bench {
     }
 
     /// Put `key` into the hold registers that `enable` has as enabled.
-    fn key_hide(&mut self, enable: u32, key: &[u32]) {
+    pub fn key_hide(&mut self, enable: u32, key: &[u32]) {
         let code = self.key_set(0, key);
         self.write(KEYENABLE, enable);
         assert_eq!(self.key_get(&code), []);

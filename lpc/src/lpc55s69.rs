@@ -104,6 +104,10 @@
 //! codes have a format of this model. A key store in the protected flash region
 //! has the boot start the PUF.
 //!
+//! PRINCE encrypts pages of the flash as they are written, and decrypts them as
+//! they are read. The cipher text has no model. A page that is read without the
+//! key and the IV that it was encrypted with is a fault.
+//!
 //! The RNG gives numbers that follow from the simulation's seed.
 //!
 //! The DMAs copy memory and serve the USARTs, SPIs and I2Cs, triggered by
@@ -158,6 +162,7 @@ use crate::pfr::{self, Nmpa};
 use crate::pint::{self, Pint};
 use crate::plu::{self, Plu};
 use crate::pmc::{self, Pmc};
+use crate::prince::{self, Prince};
 use crate::puf::{self, Puf};
 use crate::rng::{self, Noise, Rng};
 use crate::rom::{self, Rom};
@@ -509,7 +514,6 @@ impl Config {
         let pads = Pads::new(sim, chip, lines, &pads, (rails, &thresholds), &drivers);
         let mut pads = pads.map_err(refused)?;
         pads.inverted_switches = silicon.inverted_switches;
-        let max_hz = silicon.max_hz;
         builder.shared_with(move |chip| {
             // They are off after reset, and get their frequency as they start.
             let function_clocks = functions.map(|id| {
@@ -533,20 +537,26 @@ impl Config {
                 software_reset: false,
                 security,
                 keys: Default::default(),
+                prince: prince::Registers::BOOTED,
                 activation_code: None,
-                max_hz,
+                max_hz: silicon.max_hz,
             }
         });
         builder.unmapped("BOOT", self.boot().map_err(refused)?);
         Ok(builder)
     }
 
+    /// The address of the peripheral `name`.
+    fn base(&self, name: &str) -> Result<u32, String> {
+        let base = self.device.peripheral(name).and_then(|peripheral| peripheral.base);
+        base.ok_or_else(|| format!("it has no {name}"))
+    }
+
     /// What the boot ROM does before the program.
     fn boot(&self) -> Result<Async<Boot>, String> {
         let (flash, _) = memory(self.device, "flash")?;
         let (pfr, _) = memory(self.device, "pfr")?;
-        let puf = self.device.peripheral("PUF").and_then(|puf| puf.base).ok_or("it has no PUF")?;
-        Ok(boot::new([flash, pfr, puf], self.trust_zone, self.preset_table()))
+        Ok(boot::new([flash, pfr, self.base("PUF")?], self.trust_zone, self.preset_table()))
     }
 
     /// The comparator, whose interrupt the PMC has.
@@ -715,6 +725,7 @@ impl Config {
                     bus::check(chip, "MRT0", mrt::REGISTERS)?;
                     self.group_add(builder, &group, Mrt::new(group.interrupt()?))
                 }
+                "PRINCE" => self.prince_add(builder, &group),
                 "PUF" => self.puf_add(builder, &group, wiring.noise.clone()),
                 "RNG" => {
                     bus::check(chip, "RNG", rng::REGISTERS)?;
@@ -782,6 +793,17 @@ impl Config {
         self.peripheral_add(builder, group, Async::new(bus, hashcrypt::run))
     }
 
+    /// Put PRINCE, which `group` is, on the bus.
+    fn prince_add(
+        &self,
+        builder: &mut Builder<v8m::Config>,
+        group: &Group,
+    ) -> Result<PeripheralId, String> {
+        bus::check(self.device, "PRINCE", prince::REGISTERS)?;
+        let (start, size) = memory(self.device, "pfr")?;
+        self.group_add(builder, group, Prince::new(self.base("FLASH")?, start + size))
+    }
+
     /// Put the PUF controller, which `group` is, on the bus.
     fn puf_add(
         &self,
@@ -790,7 +812,7 @@ impl Config {
         noise: Noise,
     ) -> Result<PeripheralId, String> {
         bus::check(self.device, "PUF", puf::REGISTERS)?;
-        let block = Puf::new(group.interrupt()?, noise);
+        let block = Puf::new(group.interrupt()?, self.base("FLASH")?, noise);
         let bus = Bus::new(block, Names::new(group.first, group.registers()), group.gate()?);
         self.peripheral_add(builder, group, Async::new(bus, puf::run))
     }

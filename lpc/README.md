@@ -11,8 +11,8 @@ and PLLs with their controls in ANACTRL and the PMC, the pins with IOCON, the
 GPIO and the secure GPIO, their interrupts in PINT, the secure PINT and the
 GINTs, the Flexcomm interfaces as USARTs, SPIs and I2Cs, both USB ports as
 devices at full speed, the DMAs, the ADC, the comparator, the PLU, the CRC
-engine, the hash and AES engine, the random number generator, the PUF, the
-CTIMERs, the MRT, the micro-tick timer, the RTC, the OS event timer, the
+engine, the hash and AES engine, the random number generator, the PUF, PRINCE,
+the CTIMERs, the MRT, the micro-tick timer, the RTC, the OS event timer, the
 watchdog, the mailbox between the cores, the secure AHB controller, which checks
 the accesses to all of them, and the flash controller, which erases and programs
 the flash. Another stops the run with a fault that names it and its register

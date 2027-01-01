@@ -89,6 +89,10 @@ What changes for users of `microsim-lpc`.
   code is of use in every simulation with that seed. The format of the codes is
   not NXP's. A key store in the protected flash region has the boot start the
   PUF.
+- LPC55S69: PRINCE, which encrypts pages of the flash as a program writes them and
+  decrypts them as it reads them. A page that PRINCE does not decrypt with the key
+  and the IV that it was encrypted with is a fault to read, and so is a plain page
+  that it decrypts. An image that another tool has encrypted does not run.
 - LPC55S69: the random number generator, whose numbers follow from the
   simulation's seed, with its chi squared test, which always passes.
 - LPC55S69: USB0 as a full-speed device, with double buffering, isochronous
