@@ -91,7 +91,7 @@ fn l2res_on_a_device_that_was_not_suspended_is_a_fault() {
 fn a_suspended_device_needs_no_clock_until_it_wakes() {
     let mut b = suspended();
     b.set(reg::CNTR, SUSPEN | WKUP).modify(RCC + rcc::CR, HSI48ON, 0).pass(Time::from_ms(5));
-    let mut host = b.host.clone();
+    let mut host = b.host.clone().unwrap();
     b.mcu.sim.component_build("a script", None).spawn(move |_| async move { host.resume().await });
     while b.read(reg::ISTR) & WKUP == 0 {
         b.pass(Time::from_us(1));
@@ -107,7 +107,7 @@ fn a_suspended_device_needs_no_clock_until_it_wakes() {
 
 /// Once the word at 0x2000_0100 is set, the core enters the mode of LPMS, and
 /// then counts there. Its interrupts are masked, so that one only wakes it.
-const STOP: &[u8] = thumb_asm!(
+pub(super) const STOP: &[u8] = thumb_asm!(
     "
         .word 0x20001000, main
         .thumb_func
@@ -131,7 +131,7 @@ const STOP: &[u8] = thumb_asm!(
     "
 );
 
-const FLAG: u32 = 0x2000_0100;
+pub(super) const FLAG: u32 = 0x2000_0100;
 
 /// The chip with that program, before its USB is clocked.
 fn stopping() -> Bench {
@@ -142,7 +142,7 @@ fn stopping() -> Bench {
 }
 
 /// Have the core enter Stop mode `lpms`, from range 4.
-fn stop(b: &mut Bench, lpms: u32) -> Result<(), String> {
+pub(super) fn stop(b: &mut Bench, lpms: u32) -> Result<(), String> {
     b.modify(PWR + VOSR, 0b11 << 16, 0).modify(PWR + CR1, 0b111, lpms);
     b.mcu.write(FLAG, Size::Word, 1).unwrap();
     b.try_pass(Time::from_us(100))
@@ -160,7 +160,7 @@ fn a_resume_by_the_host_wakes_the_chip_from_stop_mode() {
         stop(&mut b, lpms).unwrap();
         b.pass(Time::from_ms(5));
         assert_eq!(b.mcu.read(FLAG, Size::Word), Ok(1));
-        let mut host = b.host.clone();
+        let mut host = b.host.clone().unwrap();
         let mut part = b.mcu.sim.component_build("a script", None);
         part.spawn(move |_| async move { host.resume().await });
         b.pass(Time::from_us(300));

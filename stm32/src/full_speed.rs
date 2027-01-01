@@ -21,6 +21,10 @@ use microsim_proto::usb::{BIT_RATE, Connection, Event, Pins, Transceiver};
 use crate::pwr::u5::USV_SET;
 use crate::{Context, PeripheralDescription, Shared, mco};
 
+#[cfg(test)]
+pub mod device;
+pub mod host;
+
 /// The pads of D+ and D-, DS14216 rev 5 table 27.
 const PADS: [&str; 2] = ["PA12", "PA11"];
 
@@ -287,12 +291,52 @@ pub async fn next_event<R: Send + 'static>(
     event
 }
 
-/// The data of a packet from the host.
+/// The data of a packet.
 pub struct Data {
     pub pid: DataPid,
     pub bytes: Vec<u8>,
     /// Its CRC finds no error.
     pub is_intact: bool,
+}
+
+/// What comes after a packet.
+pub enum Response {
+    Nothing,
+    /// A packet with an error, which is a finding.
+    Broken,
+    /// Data, whose CRC may find an error, which is a finding too.
+    Data(Data),
+    Other(Packet),
+}
+
+/// Take the packet that follows the last one.
+pub async fn response_receive<R>(
+    cx: Cx<R>,
+    phy: &Phy,
+    bus: &mut Bus<R>,
+) -> Result<Response, PeripheralFault> {
+    let bytes = match bus.response_bytes_receive().await {
+        None => return Ok(Response::Nothing),
+        Some(Err(_)) => return Ok(Response::Broken),
+        Some(Ok(bytes)) => bytes,
+    };
+    match Packet::from_bytes(&bytes) {
+        Ok(Packet::Data { pid, data }) => {
+            Ok(Response::Data(Data { pid, bytes: data, is_intact: true }))
+        }
+        Ok(packet) => Ok(Response::Other(packet)),
+        Err(PacketError::Unmodelled(what)) => Err(PeripheralFault::Unmodelled { what }),
+        Err(PacketError::Crc) if matches!(bytes[0], DATA0 | DATA1) => {
+            report(cx, phy, PacketError::Crc.describe());
+            let pid = pid(bytes[0] == DATA1);
+            let bytes = bytes[1..bytes.len() - 2].to_vec();
+            Ok(Response::Data(Data { pid, bytes, is_intact: false }))
+        }
+        Err(other) => {
+            report(cx, phy, other.describe());
+            Ok(Response::Broken)
+        }
+    }
 }
 
 /// Take the data packet that follows a token, if there is one without an error
@@ -302,22 +346,14 @@ pub async fn data_receive<R>(
     phy: &Phy,
     bus: &mut Bus<R>,
 ) -> Result<Option<Data>, PeripheralFault> {
-    let Some(Ok(bytes)) = bus.response_bytes_receive().await else { return Ok(None) };
-    match Packet::from_bytes(&bytes) {
-        Ok(Packet::Data { pid, data }) => {
-            return Ok(Some(Data { pid, bytes: data, is_intact: true }));
+    Ok(match response_receive(cx, phy, bus).await? {
+        Response::Data(data) => Some(data),
+        Response::Other(_) => {
+            report(cx, phy, "USB, a packet other than data after a SETUP or OUT token");
+            None
         }
-        Ok(_) => report(cx, phy, "USB, a packet other than data after a SETUP or OUT token"),
-        Err(PacketError::Unmodelled(what)) => return Err(PeripheralFault::Unmodelled { what }),
-        Err(PacketError::Crc) if matches!(bytes[0], DATA0 | DATA1) => {
-            report(cx, phy, PacketError::Crc.describe());
-            let pid = pid(bytes[0] == DATA1);
-            let bytes = bytes[1..bytes.len() - 2].to_vec();
-            return Ok(Some(Data { pid, bytes, is_intact: false }));
-        }
-        Err(other) => report(cx, phy, other.describe()),
-    }
-    Ok(None)
+        Response::Nothing | Response::Broken => None,
+    })
 }
 
 /// The PID of a data packet whose toggle is DATA1 if `toggle`.

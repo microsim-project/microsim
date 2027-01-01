@@ -275,8 +275,12 @@ What changes for users of `microsim-stm32`.
   control, bulk, interrupt and isochronous transfers, double buffers, suspend,
   resume and the wake-up from Stop 0 and Stop 1 modes. Firmware with TinyUSB is
   a serial port on it, with the HSI48 trimmed by the CRS. A packet read within
-  the 800 ns that ES0587 asks for is a finding. Host mode, link power management
-  and battery charging detection are a fault.
+  the 800 ns that ES0587 asks for is a finding. Link power management and battery
+  charging detection are a fault.
+- STM32U545: host mode of the USB, for a full-speed or low-speed device on its
+  pins. It has the eight channels in both directions, the frame scheduler,
+  double buffers, retries, suspend and remote wakeup. A low-speed device behind a
+  hub is a fault.
 - STM32U545: firmware programs the option bytes, which OBL_LAUNCH loads with a
   reset. Pages can be under write protection, the readout protection can be
   raised, and IWDG_SW selects the hardware watchdog. Another option is a fault

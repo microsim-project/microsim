@@ -1,15 +1,14 @@
 //! Host mode, with a device on D+ and D- that answers as the test says:
 //! sections 72.7 and 72.16.4.
 
-use std::collections::VecDeque;
-use std::sync::{Arc, Mutex};
+use std::sync::MutexGuard;
 
-use microsim_core::sim::TaskCx;
-use microsim_proto::usb::packet::{DataPid, HandshakePid, Packet, TokenPid};
-use microsim_proto::usb::{Connection, Event, Role, Speed, Transceiver};
+use microsim_proto::usb::Speed;
+use microsim_proto::usb::packet::{DataPid, TokenPid};
 
 use super::super::host::{NAK, STALL, XFRC, *};
 use super::*;
+use crate::full_speed::device::{Device, Log, Reply, Seen};
 
 mod channels;
 mod port;
@@ -20,45 +19,10 @@ const ISOCHRONOUS: u32 = 0b01 << 18;
 /// MCNT for one transaction in a frame.
 const ONCE: u32 = 0b01 << 20;
 
-/// What the device does with a token.
-#[derive(Clone, Debug)]
-enum Reply {
-    Ack,
-    Nak,
-    Stall,
-    Data(DataPid, Vec<u8>),
-    /// Bytes that are no packet.
-    Bytes(Vec<u8>),
-    Nothing,
-}
-
-/// A token that the device has seen.
-#[derive(Clone, Debug)]
-struct Seen {
-    /// The number of the last SOF.
-    frame: u16,
-    pid: TokenPid,
-    to: (u8, u8),
-    data: Option<(DataPid, Vec<u8>)>,
-    /// The host has acknowledged what the device sent.
-    is_acknowledged: bool,
-}
-
-#[derive(Debug, Default)]
-struct Log {
-    /// The next answers, with a NAK after the last.
-    replies: VecDeque<Reply>,
-    seen: Vec<Seen>,
-    frames: Vec<(Time, u16)>,
-    resets: usize,
-    resumes: usize,
-}
-
 /// A chip that is a host, and the device on its bus.
 struct HostBench {
     b: Bench,
-    log: Arc<Mutex<Log>>,
-    pull_up: DriverId,
+    device: Device,
 }
 
 impl std::ops::Deref for HostBench {
@@ -102,31 +66,13 @@ impl HostBench {
         mcu.load(&elf_parse(program, EM_ARM).unwrap()).unwrap();
         let mut b = Bench::open(mcu);
         let pins = Pins { dp: b.mcu.pad("PA12").unwrap(), dm: b.mcu.pad("PA11").unwrap() };
-        let mut part = b.mcu.sim.component_build("U2", None).on(b.mcu.rails);
-        let line = if speed == Speed::Full { pins.dp } else { pins.dm };
-        // USB 2.0 section 7.1.5.1.
-        let pull = Electrical { pull_up: 1500.0, ..Electrical::PLACEHOLDER };
-        let pull_up = part.driver_add(line, pull);
-        let connection = Connection::new(&mut part, pins, "a USB device").with_speed(speed);
-        let log = Arc::new(Mutex::new(Log::default()));
-        let _ = part.spawn({
-            let log = log.clone();
-            async move |cx| {
-                // Until then nothing may hold the lines.
-                let index = usize::from(speed == Speed::Low);
-                let levels = || cx.nets(|nets| connection.levels(nets, cx.now()));
-                while levels()[index] != Level::High {
-                    cx.changed(line).await;
-                }
-                device(cx, Transceiver::connect(cx, connection, Role::Device), log, speed).await;
-            }
-        });
-        drop(part);
+        let rails = b.mcu.rails;
+        let device = Device::add(&mut b.mcu.sim, rails, pins, speed);
         b.set(reg::GUSBCFG, FHMOD | 0xD << 10 | PHYSEL).pass(Time::from_ms(26));
         b.set(reg::GINTSTS, u32::MAX).set(reg::GCCFG, PWRDWN);
         b.set(reg::GRXFSIZ, 128).set(reg::DIEPTXF0, NON_PERIODIC).set(reg::HPTXFSIZ, PERIODIC);
         b.set(reg::HPRT, PPWR).pass(Time::from_us(10));
-        HostBench { b, log, pull_up }
+        HostBench { b, device }
     }
 
     // As those of the bench, for a chain that goes on with the device's.
@@ -150,13 +96,13 @@ impl HostBench {
     }
 
     fn plug(&mut self) {
-        let pull_up = self.pull_up;
+        let pull_up = self.device.pull_up;
         self.b.mcu.sim.drive(pull_up, Drive::PullUp);
         self.pass(Time::from_us(10));
     }
 
     fn unplug(&mut self) {
-        let pull_up = self.pull_up;
+        let pull_up = self.device.pull_up;
         self.b.mcu.sim.drive(pull_up, Drive::HighZ);
         self.pass(Time::from_us(10));
     }
@@ -182,17 +128,8 @@ impl HostBench {
     }
 
     /// Have the device drive K, as for a remote wakeup.
-    fn wake_drive(&mut self, speed: Speed) -> [DriverId; 2] {
-        let b = &mut self.b;
-        let pads = ["PA12", "PA11"].map(|name| b.mcu.pad(name).unwrap());
-        let mut part = b.mcu.sim.component_build("a wakeup", None).on(b.mcu.rails);
-        let drivers = pads.map(|pad| part.driver_add(pad, Electrical::PLACEHOLDER));
-        let k = match speed {
-            Speed::Full => [Drive::Low, Drive::High],
-            Speed::Low => [Drive::High, Drive::Low],
-        };
-        iter::zip(drivers, k).for_each(|(driver, level)| part.drive(driver, level));
-        drivers
+    fn wake_drive(&mut self) -> [DriverId; 2] {
+        self.device.wake_drive(&mut self.b.mcu.sim)
     }
 
     fn wake_release(&mut self, drivers: [DriverId; 2]) {
@@ -204,8 +141,8 @@ impl HostBench {
         self.set(reg::HPRT, PPWR).pass(Time::from_us(5));
     }
 
-    fn log(&self) -> std::sync::MutexGuard<'_, Log> {
-        self.log.lock().unwrap()
+    fn log(&self) -> MutexGuard<'_, Log> {
+        self.device.log()
     }
 
     fn replies(&mut self, replies: impl IntoIterator<Item = Reply>) -> &mut HostBench {
@@ -231,58 +168,5 @@ impl HostBench {
     /// The times of the SOFs in the log that are after `from`.
     fn frames(&self, from: Time) -> Vec<(Time, u16)> {
         self.log().frames.iter().copied().filter(|&(at, _)| at > from).collect()
-    }
-}
-
-/// Be the device.
-async fn device(cx: TaskCx, mut bus: Transceiver, log: Arc<Mutex<Log>>, speed: Speed) {
-    let mut last = 0;
-    loop {
-        let (pid, address, endpoint) = match bus.next_event().await {
-            Event::Packet(Ok(Packet::Sof { frame })) => {
-                last = frame;
-                log.lock().unwrap().frames.push((bus.last_end().unwrap(), frame));
-                continue;
-            }
-            Event::Packet(Ok(Packet::Token { pid, address, endpoint })) => (pid, address, endpoint),
-            Event::Reset => {
-                log.lock().unwrap().resets += 1;
-                continue;
-            }
-            Event::Resume => {
-                log.lock().unwrap().resumes += 1;
-                continue;
-            }
-            _ => continue,
-        };
-        let data = match pid {
-            TokenPid::In => None,
-            _ => match bus.response_receive().await {
-                Some(Ok(Packet::Data { pid, data })) => Some((pid, data)),
-                other => panic!("{other:?} after a token"),
-            },
-        };
-        let reply = log.lock().unwrap().replies.pop_front().unwrap_or(Reply::Nak);
-        let sends = matches!(reply, Reply::Data(..));
-        match reply {
-            Reply::Ack => bus.send_next(&Packet::Handshake(HandshakePid::Ack)).await,
-            Reply::Nak => bus.send_next(&Packet::Handshake(HandshakePid::Nak)).await,
-            Reply::Stall => bus.send_next(&Packet::Handshake(HandshakePid::Stall)).await,
-            Reply::Data(pid, data) => bus.send_next(&Packet::Data { pid, data }).await,
-            Reply::Bytes(bytes) => {
-                let end = bus.last_end().unwrap();
-                cx.until(end + speed.bits(2)).await;
-                bus.bytes_send(&bytes).await;
-            }
-            Reply::Nothing => {}
-        }
-        let is_acknowledged = sends
-            && matches!(
-                bus.response_receive().await,
-                Some(Ok(Packet::Handshake(HandshakePid::Ack)))
-            );
-        let to = (address, endpoint);
-        let seen = Seen { frame: last, pid, to, data, is_acknowledged };
-        log.lock().unwrap().seen.push(seen);
     }
 }

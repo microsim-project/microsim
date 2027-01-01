@@ -4,14 +4,15 @@ use std::future::poll_fn;
 use std::task::Poll;
 
 use microsim_core::peripheral::task::Cx;
-use microsim_core::sim::net::{Drive, Level};
+use microsim_core::sim::net::Level;
 use microsim_core::sim::{Time, first};
 use microsim_proto::Context;
 use microsim_proto::usb::packet::{DataPid, HandshakePid, Packet, TokenPid};
 use microsim_proto::usb::{Role, Speed, Transceiver};
 
 use super::{DATA0, DATA1, Outcome, Request, SETUP, Work};
-use crate::full_speed::{self, Phy, Task, pid, waits};
+use crate::full_speed::host::{self, TIMEOUT, becomes, is_gone, release, send, transaction_time};
+use crate::full_speed::{self, Phy, Task, pid};
 use crate::otg_fs::bus::act;
 use crate::otg_fs::{Regs, Wires};
 
@@ -28,20 +29,6 @@ const DISCONNECT: Time = Time::from_us(2);
 /// How often the host looks whether firmware has read the receive FIFO.
 const LOOKS: Time = Time::from_us(1);
 
-/// The bit times between two packets, and those after which the host gives up
-/// on an answer (USB 2.0 sections 7.1.18.1 and 7.1.19.1).
-const GAP: u64 = 2;
-const TIMEOUT: u64 = 18;
-
-/// The time that a transaction with `bytes` bytes of data may take at most: a
-/// token, the data and a handshake, each with a stuffed bit after every six,
-/// and the gaps.
-fn transaction_time(speed: Speed, bytes: u32) -> Time {
-    let packet = |bits: u64| (16 + bits) * 7 / 6 + 4;
-    let data = packet(8 * u64::from(bytes) + 16);
-    speed.bits(packet(16) + data + packet(0) + 2 * TIMEOUT)
-}
-
 /// Be the host, while the OTG_FS is one that has power.
 pub(in crate::otg_fs) async fn hosted(cx: Cx<Regs>, wires: Wires) {
     let phy = wires.phy;
@@ -56,58 +43,17 @@ pub(in crate::otg_fs) async fn hosted(cx: Cx<Regs>, wires: Wires) {
     }
 }
 
-/// Wait until the registers are as `are` says, whether a write has them so or
-/// another task.
-async fn becomes(cx: Cx<Regs>, are: fn(&Regs) -> bool) {
-    poll_fn(|_| if cx.regs(|regs| are(regs)) { Poll::Ready(()) } else { Poll::Pending }).await;
-}
-
-fn release(cx: Cx<Regs>, phy: &Phy) {
-    phy.connection.release(&cx);
-    Cx::drive(&cx, phy.noe, Drive::High);
-}
-
 async fn run(cx: Cx<Regs>, phy: Phy) {
     loop {
-        let speed = connected(cx, &phy).await;
+        let speed = host::connected(cx, &phy, CONNECT).await;
         act(cx, |regs, _| regs.port_connect(speed));
-        let tasks: [Task; 2] = [Box::pin(disconnected(cx, phy)), Box::pin(serve(cx, phy, speed))];
+        let leaves = async move {
+            host::disconnected(cx, &phy, DISCONNECT, |regs: &Regs| regs.host.port.resets).await;
+        };
+        let tasks: [Task; 2] = [Box::pin(leaves), Box::pin(serve(cx, phy, speed))];
         first(tasks).await;
         release(cx, &phy);
         act(cx, |regs, _| regs.port_disconnect());
-    }
-}
-
-/// Wait for a device, which pulls D+ up at full speed and D- at low speed.
-async fn connected(cx: Cx<Regs>, phy: &Phy) -> Speed {
-    loop {
-        let speed = match phy.levels(cx).map(|level| level == Level::High) {
-            [true, false] => Speed::Full,
-            [false, true] => Speed::Low,
-            _ => {
-                phy.changed(cx).await;
-                continue;
-            }
-        };
-        if Context::within(&cx, CONNECT, phy.changed(cx)).await.is_none() {
-            return speed;
-        }
-    }
-}
-
-fn is_gone(cx: Cx<Regs>, phy: &Phy) -> bool {
-    phy.levels(cx).iter().all(|&level| level != Level::High)
-}
-
-/// Wait for the device to go, but for while the host resets the bus.
-async fn disconnected(cx: Cx<Regs>, phy: Phy) {
-    loop {
-        let resets = cx.regs(|regs| regs.host.port.resets);
-        if resets || !is_gone(cx, &phy) {
-            phy.changed(cx).await;
-        } else if Context::within(&cx, DISCONNECT, phy.changed(cx)).await.is_none() {
-            return;
-        }
     }
 }
 
@@ -177,9 +123,7 @@ async fn serve(cx: Cx<Regs>, phy: Phy, speed: Speed) {
         match act(cx, |regs, _| regs.host_next(now, speed)) {
             Next::Reset => {
                 host_check(cx);
-                Cx::drive(&cx, phy.noe, Drive::Low);
-                bus.reset_send_until(waits(cx, |regs| !regs.host.port.resets)).await;
-                Cx::drive(&cx, phy.noe, Drive::High);
+                host::reset_send(cx, &phy, &mut bus, |regs| !regs.host.port.resets).await;
                 // The device's pull-up acts at once, if it is still there.
                 Context::delay(&cx, DISCONNECT).await;
                 if is_gone(cx, &phy) {
@@ -188,25 +132,14 @@ async fn serve(cx: Cx<Regs>, phy: Phy, speed: Speed) {
                 act(cx, |regs, bus| regs.port_enable(bus.time()));
             }
             Next::Resume => {
-                Cx::drive(&cx, phy.noe, Drive::Low);
-                bus.resume_send_until(waits(cx, |regs| !regs.host.port.resumes)).await;
-                Cx::drive(&cx, phy.noe, Drive::High);
+                let done = |regs: &Regs| !regs.host.port.resumes;
+                full_speed::resume_send(cx, &phy, &mut bus, done).await;
                 act(cx, |regs, bus| regs.host.frames_restart(bus.time()));
             }
             Next::Frame => {
                 host_check(cx);
                 let frame = act(cx, |regs, _| regs.frame_start());
-                match speed {
-                    Speed::Full => {
-                        send(cx, &phy, &mut bus, speed, &Packet::Sof { frame: frame & 0x7FF })
-                            .await;
-                    }
-                    Speed::Low => {
-                        Cx::drive(&cx, phy.noe, Drive::Low);
-                        bus.keep_alive_send().await;
-                        Cx::drive(&cx, phy.noe, Drive::High);
-                    }
-                }
+                host::frame_send(cx, &phy, &mut bus, speed, frame & 0x7FF).await;
             }
             Next::Transaction(request) => {
                 let outcome = transaction(cx, &phy, &mut bus, speed, request).await;
@@ -218,19 +151,10 @@ async fn serve(cx: Cx<Regs>, phy: Phy, speed: Speed) {
                 });
             }
             Next::Wait(until) => {
-                let waits = async {
-                    match until {
-                        Some(until) => Context::until(&cx, until).await,
-                        None => std::future::pending().await,
-                    }
-                };
                 // `wakes` changes this without a write.
-                let resumes = becomes(cx, |regs| regs.host.port.resumes && regs.is_clocked());
-                let any: [std::pin::Pin<Box<dyn Future<Output = ()> + Send + '_>>; 3] =
-                    [Box::pin(written), Box::pin(waits), Box::pin(resumes)];
-                first(any).await;
-                // What a write changes on the pins acts from here on.
-                cx.clocks(1).await;
+                let resumes =
+                    becomes(cx, |regs: &Regs| regs.host.port.resumes && regs.is_clocked());
+                host::next_wait(cx, written, until, resumes).await;
             }
         }
     }
@@ -241,16 +165,6 @@ fn host_check(cx: Cx<Regs>) {
     if let Err(fault) = cx.access(|regs, bus| regs.host_check(bus)) {
         cx.fault(fault);
     }
-}
-
-/// Send a packet as soon as the bus allows, with NOE low.
-async fn send(cx: Cx<Regs>, phy: &Phy, bus: &mut Bus, speed: Speed, packet: &Packet) {
-    if let Some(end) = bus.last_end() {
-        Context::until(&cx, end + speed.bits(GAP)).await;
-    }
-    Cx::drive(&cx, phy.noe, Drive::Low);
-    bus.send(packet).await;
-    Cx::drive(&cx, phy.noe, Drive::High);
 }
 
 /// Do what a request asks for: a token, data one way or the other, and a

@@ -216,7 +216,7 @@ fn a_remote_wakeup_sets_pres() {
         b.pass(MS(3)).set(reg::HPRT, PPWR | PSUSP).pass(MS(8));
         b.set(reg::PCGCCTL, STPPCLK).set(reg::GINTSTS, u32::MAX);
         assert!(b.log().replies.is_empty());
-        let drivers = b.wake_drive(speed);
+        let drivers = b.wake_drive();
         b.pass(Time::from_us(5));
         assert_eq!(b.read(reg::GINTSTS) & WKUPINT, WKUPINT);
         assert_eq!(b.read(reg::HPRT) & (PRES | PSUSP), PRES);
@@ -286,7 +286,7 @@ fn a_host_on_a_suspended_bus_allows_stop_mode() {
     b.set(reg::PCGCCTL, STPPCLK).set(reg::GINTSTS, u32::MAX);
     power::stop(&mut b, 0).unwrap();
     assert_eq!(b.mcu.read(power::FLAG, Size::Word), Ok(1));
-    let drivers = b.wake_drive(Speed::Full);
+    let drivers = b.wake_drive();
     b.pass(Time::from_us(300));
     assert_eq!(b.mcu.read(power::FLAG, Size::Word), Ok(2));
     assert_eq!(b.read(reg::GINTSTS) & WKUPINT, WKUPINT);

@@ -334,7 +334,7 @@ fn reading_a_packet_within_800_ns_of_ctr_is_an_erratum() {
         let (mut b, pipe) = pipe(BULK | rx(VALID));
         b.mcu.sim.allow(FindingKind::Erratum);
         b.set(reg::SRAM + buffer(2, 1) + 4, 0);
-        let mut host = b.host.clone();
+        let mut host = b.host.clone().unwrap();
         let mut part = b.mcu.sim.component_build("a script", None);
         let mut own = pipe;
         part.spawn(move |_| async move { host.out(&mut own, &[1, 2, 3]).await });
@@ -405,7 +405,7 @@ fn usb_noe_is_low_while_the_device_drives_the_bus() {
     b.modify(0x4202_0800 + 0x24, 0, 0xA << 4).modify(0x4202_0800, 0b01 << 18, 0);
     b.pass(Time::from_us(1));
     assert_eq!(b.level("PC9"), Level::High);
-    let mut host = b.host.clone();
+    let mut host = b.host.clone().unwrap();
     let mut part = b.mcu.sim.component_build("a script", None);
     let mut own = pipe;
     let task = part.spawn(move |_| async move { host.r#in(&mut own).await });
@@ -437,7 +437,7 @@ fn firmware_ends_a_transaction_by_a_reset_or_by_pdwn() {
     for reset in [USBRST, USBRST | PDWN] {
         let (mut b, pipe) = pipe(BULK | tx(VALID));
         b.load(2, 0, &[1; 64]);
-        let mut host = b.host.clone();
+        let mut host = b.host.clone().unwrap();
         let mut part = b.mcu.sim.component_build("a script", None);
         let mut own = pipe;
         part.spawn(move |_| async move { host.r#in(&mut own).await });

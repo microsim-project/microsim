@@ -1,4 +1,5 @@
-//! The device's side of the bus, on USB_ker_ck.
+//! What the USB does by itself, and the device's side of the bus, on
+//! USB_ker_ck.
 
 use std::future::poll_fn;
 use std::task::Poll;
@@ -13,7 +14,7 @@ use microsim_proto::usb::packet::{DataPid, HandshakePid, Packet, TokenPid};
 use microsim_proto::usb::{Event, LineState, Role, Transceiver};
 
 use super::endpoint::{Endpoint, NAK, STALL, Way};
-use super::{ERR, L2RES, Regs, SUSPEN, Wires, memory};
+use super::{ERR, L2RES, Regs, SUSPEN, Wires, host, memory};
 use crate::full_speed::{self, Data, Phy, Task, next_event, pid, waits};
 
 type Bus = full_speed::Bus<Regs>;
@@ -25,10 +26,12 @@ const SOF_CYCLES: u64 = 24;
 pub(super) async fn behaviour(cx: Cx<Regs>) {
     let wires = cx.regs(|regs| regs.wires);
     // The frame timer comes after what sets it.
-    let tasks: [Task; 5] = [
+    let tasks: [Task; 7] = [
         Box::pin(clock_follow(cx, wires)),
         Box::pin(wakes(cx, wires)),
         Box::pin(attached(cx, wires)),
+        Box::pin(host::bus::hosted(cx, wires)),
+        Box::pin(host::bus::wakes(cx, wires)),
         Box::pin(sof_pulses(cx, wires)),
         Box::pin(frames_miss(cx)),
     ];
@@ -36,13 +39,14 @@ pub(super) async fn behaviour(cx: Cx<Regs>) {
 }
 
 /// Follow the clock from RCC. Signalling that the device misses without it is a
-/// fault, but for what wakes it.
+/// fault, but for what wakes it. A host that is not suspended needs it anyway.
 async fn clock_follow(cx: Cx<Regs>, wires: Wires) {
     loop {
         let mut events = vec![cx.wave_changed(wires.phy.clock)];
         if let Err(what) = cx.access(Regs::clock_follow) {
-            let misses = cx.regs(|regs| regs.listens() && !regs.sleeps);
-            if misses && wires.phy.levels(cx)[0] != Level::High {
+            let (misses, is_host) = cx.regs(|regs| (!regs.sleeps, regs.is_hosting()));
+            let hears = || cx.regs(|regs| regs.listens()) && wires.phy.levels(cx)[0] != Level::High;
+            if misses && (is_host || hears()) {
                 cx.fault(PeripheralFault::Undefined { what });
             }
             events.push(cx.changed(wires.phy.pins.dp));
@@ -146,7 +150,7 @@ async fn listen(cx: Cx<Regs>, wires: Wires) {
 /// Take part in the transaction that a token to an endpoint starts, if the
 /// device has the endpoint.
 async fn transact(cx: Cx<Regs>, bus: &mut Bus, pid: TokenPid, to: (u8, u8)) {
-    let way = if pid == TokenPid::In { Way::In } else { Way::Out };
+    let way = if pid == TokenPid::In { Way::Tx } else { Way::Rx };
     let found = cx.access(|regs, bus| {
         let n = regs.endpoint_at(to, way, pid == TokenPid::Setup)?;
         if n.is_some() {
@@ -192,7 +196,7 @@ impl Transaction {
     }
 
     fn store(&self, cx: Cx<Regs>, data: &[u8]) -> Result<bool, PeripheralFault> {
-        let descriptor = self.descriptor(Way::Out);
+        let descriptor = self.descriptor(Way::Rx);
         cx.access(|regs, bus| {
             regs.memory_follow(bus);
             regs.memory.store(descriptor, data)
@@ -205,7 +209,7 @@ impl Transaction {
     /// One that is not 8 bytes of DATA0 is none (USB 2.0 sections 8.5.3 and
     /// 9.3): it is a finding, and gets no answer either.
     async fn setup(self, cx: Cx<Regs>, bus: &mut Bus) -> Result<(), PeripheralFault> {
-        if self.endpoint.has_ended(Way::Out) {
+        if self.endpoint.has_ended(Way::Rx) {
             return Ok(());
         }
         let Some(data) = data_receive(cx, bus).await? else { return Ok(()) };
@@ -223,7 +227,7 @@ impl Transaction {
         }
         handshake(cx, bus, HandshakePid::Ack).await;
         self.end(cx, |regs, endpoint, now| {
-            regs.memory.count_set(self.descriptor(Way::Out), 8, now);
+            regs.memory.count_set(self.descriptor(Way::Rx), 8, now);
             endpoint.set_up();
         });
         Ok(())
@@ -231,7 +235,7 @@ impl Transaction {
 
     /// Answer the data of an OUT. Data with an error gets no answer.
     async fn out(self, cx: Cx<Regs>, bus: &mut Bus) -> Result<(), PeripheralFault> {
-        let answer = self.endpoint.answer(Way::Out)?;
+        let answer = self.endpoint.answer(Way::Rx)?;
         let Some(data) = data_receive(cx, bus).await? else { return Ok(()) };
         if let NAK | STALL = answer {
             if data.is_intact {
@@ -245,7 +249,7 @@ impl Transaction {
             return Ok(());
         }
         let is_refused = self.endpoint.is_status_out() && !data.bytes.is_empty();
-        if data.pid != pid(self.endpoint.toggle(Way::Out)) {
+        if data.pid != pid(self.endpoint.toggle(Way::Rx)) {
             // The host sends it again as it did not see the last ACK.
             handshake(cx, bus, HandshakePid::Ack).await;
         } else if is_refused || !fits {
@@ -253,8 +257,8 @@ impl Transaction {
         } else {
             handshake(cx, bus, HandshakePid::Ack).await;
             self.end(cx, |regs, endpoint, now| {
-                regs.memory.count_set(self.descriptor(Way::Out), data.bytes.len(), now);
-                endpoint.ended(Way::Out);
+                regs.memory.count_set(self.descriptor(Way::Rx), data.bytes.len(), now);
+                endpoint.ended(Way::Rx);
             });
         }
         Ok(())
@@ -264,15 +268,15 @@ impl Transaction {
     /// DATA1, without a handshake (USB 2.0 section 8.5.5). Data that has an
     /// error or does not fit counts too (section 71.5.5).
     async fn isochronous_out(self, cx: Cx<Regs>, bus: &mut Bus) -> Result<(), PeripheralFault> {
-        self.endpoint.answer(Way::Out)?;
+        self.endpoint.answer(Way::Rx)?;
         let Some(data) = data_receive(cx, bus).await? else { return Ok(()) };
-        isochronous_check(data.bytes.len())?;
+        memory::isochronous_check(data.bytes.len())?;
         self.store(cx, &data.bytes)?;
-        let room = cx.regs(|regs| regs.memory.room(self.descriptor(Way::Out)))?;
+        let room = cx.regs(|regs| regs.memory.room(self.descriptor(Way::Rx)))?;
         self.end(cx, |regs, endpoint, now| {
             let count = data.bytes.len().min(room);
-            regs.memory.count_set(self.descriptor(Way::Out), count, now);
-            endpoint.ended(Way::Out);
+            regs.memory.count_set(self.descriptor(Way::Rx), count, now);
+            endpoint.ended(Way::Rx);
         });
         Ok(())
     }
@@ -280,7 +284,7 @@ impl Transaction {
     /// Answer an IN, and wait for the host to acknowledge data. Without that
     /// the data goes again with the next IN (USB 2.0 section 8.6.4).
     async fn r#in(self, cx: Cx<Regs>, bus: &mut Bus) -> Result<(), PeripheralFault> {
-        match self.endpoint.answer(Way::In)? {
+        match self.endpoint.answer(Way::Tx)? {
             NAK => {
                 handshake(cx, bus, HandshakePid::Nak).await;
                 return Ok(());
@@ -295,19 +299,19 @@ impl Transaction {
         let most = if is_isochronous { memory::SIZE } else { memory::MAX_PACKET };
         let data = cx.access(|regs, bus| {
             regs.memory_follow(bus);
-            regs.memory.packet(self.descriptor(Way::In), most)
+            regs.memory.packet(self.descriptor(Way::Tx), most)
         })?;
         if is_isochronous {
-            isochronous_check(data.len())?;
+            memory::isochronous_check(data.len())?;
             full_speed::send(cx, &phy(cx), bus, &Packet::Data { pid: DataPid::Data0, data }).await;
-            self.end(cx, |_, endpoint, _| endpoint.ended(Way::In));
+            self.end(cx, |_, endpoint, _| endpoint.ended(Way::Tx));
             return Ok(());
         }
-        let pid = pid(self.endpoint.toggle(Way::In));
+        let pid = pid(self.endpoint.toggle(Way::Tx));
         full_speed::send(cx, &phy(cx), bus, &Packet::Data { pid, data }).await;
         match bus.response_receive().await {
             Some(Ok(Packet::Handshake(HandshakePid::Ack))) => {
-                self.end(cx, |_, endpoint, _| endpoint.ended(Way::In));
+                self.end(cx, |_, endpoint, _| endpoint.ended(Way::Tx));
             }
             Some(Ok(_)) => {
                 report(cx, "USB, a response from the host other than ACK");
@@ -318,15 +322,6 @@ impl Transaction {
         }
         Ok(())
     }
-}
-
-/// Refuse a packet for which THR512 is set as it goes.
-fn isochronous_check(count: usize) -> Result<(), PeripheralFault> {
-    if count < 512 {
-        return Ok(());
-    }
-    let what = "an isochronous packet of 512 bytes or more, for which USB_ISTR has THR512";
-    Err(PeripheralFault::Unmodelled { what })
 }
 
 /// Take the data packet that follows a token. Without one, or with one that has
@@ -353,10 +348,10 @@ fn error(cx: Cx<Regs>) {
 }
 
 /// Change the registers as the bus has it.
-fn act(cx: Cx<Regs>, change: impl FnOnce(&mut Regs, &mut BusCx)) {
-    cx.access(|regs, bus| regs.noting(bus.cycle, |regs| change(regs, bus)));
+pub(super) fn act<T>(cx: Cx<Regs>, change: impl FnOnce(&mut Regs, &mut BusCx) -> T) -> T {
+    cx.access(|regs, bus| regs.noting(bus.cycle, |regs| change(regs, bus)))
 }
 
-fn report(cx: Cx<Regs>, by: &'static str) {
+pub(super) fn report(cx: Cx<Regs>, by: &'static str) {
     full_speed::report(cx, &phy(cx), by);
 }

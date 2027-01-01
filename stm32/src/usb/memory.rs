@@ -138,3 +138,12 @@ impl Memory {
 pub fn size_check(is_word: bool) -> Result<(), PeripheralFault> {
     if is_word { Ok(()) } else { unmodelled("an access to the USB SRAM that is not of a word") }
 }
+
+/// Refuse a packet for which THR512 is set as it goes.
+pub fn isochronous_check(count: usize) -> Result<(), PeripheralFault> {
+    if count < 512 {
+        return Ok(());
+    }
+    let what = "an isochronous packet of 512 bytes or more, for which USB_ISTR has THR512";
+    Err(PeripheralFault::Unmodelled { what })
+}

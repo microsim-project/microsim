@@ -23,6 +23,7 @@ use crate::stm32u545::{Config, Param, Standalone, device};
 mod clocks;
 mod double;
 mod frames;
+mod host;
 mod isochronous;
 mod power;
 mod transfers;
@@ -56,7 +57,8 @@ const SLEEP: &[u8] = thumb_asm!(
 
 struct Bench {
     mcu: Standalone,
-    host: Host,
+    /// The host on its bus, if it is a device.
+    host: Option<Host>,
 }
 
 fn config() -> Config {
@@ -87,7 +89,13 @@ impl Bench {
             j1.drive(pull_down, Drive::PullDown);
         }
         let host = Host::new(&mut j1, pins, "a USB host");
-        let mut b = Bench { mcu, host };
+        drop(j1);
+        Bench { host: Some(host), ..Bench::open(mcu) }
+    }
+
+    /// The same with nothing on D+ and D-.
+    fn open(mcu: Standalone) -> Bench {
+        let mut b = Bench { mcu, host: None };
         b.modify(RCC + rcc::AHB2ENR1, 0, 1).modify(RCC + rcc::AHB3ENR, 0, 1 << 2);
         // PA11 and PA12 on AF10.
         b.modify(GPIOA + 0x24, 0, 0xAA << 12).modify(GPIOA, 0b0101 << 22, 0);
@@ -198,7 +206,7 @@ impl Bench {
     where
         F: Future<Output = T> + Send + 'static,
     {
-        let host = self.host.clone();
+        let host = self.host.clone().unwrap();
         let mut part = self.mcu.sim.component_build("the test's script", None);
         let task = part.spawn(move |_| script(host));
         for _ in 0..20_000 {
@@ -350,7 +358,6 @@ fn the_memory_keeps_words_and_ends_after_2048_bytes() {
 #[test]
 fn what_is_not_modelled_is_a_fault_by_name() {
     for (offset, value, why) in [
-        (reg::CNTR, HOST, "Host mode of the USB"),
         (reg::CNTR, L1RES, "link power management"),
         (reg::CNTR, 1 << 6, RESERVED),
         (reg::CNTR, 1 << 18, RESERVED),
@@ -409,14 +416,14 @@ fn an_endpoints_bits_are_written_toggled_or_cleared() {
 fn setting_dbl_buf_again_starts_the_flow_control_anew() {
     let mut endpoint = Endpoint::default();
     endpoint.write(BULK | EPKIND | DTOGRX | tx(VALID)).unwrap();
-    endpoint.ended(Way::In);
-    assert_eq!(endpoint.status(Way::In), NAK);
+    endpoint.ended(Way::Tx);
+    assert_eq!(endpoint.status(Way::Tx), NAK);
     endpoint.write(BULK).unwrap();
     endpoint.write(BULK | EPKIND | tx(VALID ^ NAK)).unwrap();
     // Both toggles are at 1.
-    assert_eq!(endpoint.answer(Way::In), Ok(VALID));
-    endpoint.ended(Way::In);
-    assert_eq!(endpoint.status(Way::In), NAK);
+    assert_eq!(endpoint.answer(Way::Tx), Ok(VALID));
+    endpoint.ended(Way::Tx);
+    assert_eq!(endpoint.status(Way::Tx), NAK);
 }
 
 /// Section 71.6.7 of SETUP: "This bit is kept frozen while VTRX bit is at 1".
@@ -425,10 +432,10 @@ fn setup_keeps_its_value_while_vtrx_is_set() {
     let mut endpoint = Endpoint::default();
     endpoint.write(CONTROL).unwrap();
     endpoint.set_up();
-    endpoint.ended(Way::Out);
+    endpoint.ended(Way::Rx);
     assert_eq!(endpoint.value & SETUP, SETUP);
     endpoint.write(CONTROL).unwrap();
-    endpoint.ended(Way::Out);
+    endpoint.ended(Way::Rx);
     assert_eq!(endpoint.value & SETUP, 0);
 }
 

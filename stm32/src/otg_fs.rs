@@ -120,10 +120,11 @@ use std::iter;
 use microsim_core::peripheral::task::{Async, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
 use microsim_core::sim::Time;
-use microsim_core::sim::net::{Drive, DriverId, Electrical, InputId, Level, NetId};
+use microsim_core::sim::net::{Drive, DriverId, InputId, Level, NetId};
 use microsim_core::units::Voltage;
 use microsim_core::{Finding, PeripheralFault};
 
+use crate::full_speed::host::PULL_DOWN;
 use crate::full_speed::{KernelClock, Phy, Request, output_add};
 use crate::gate::{self, Gate, Hold};
 use crate::{Context, Description, Direction, Names, PeripheralDescription, Shared, crs};
@@ -168,10 +169,6 @@ const EARLY: Time = Time::from_ms(3);
 /// flush: "8 clocks (slowest of PHY or AHB clock)".
 const RESET_CLOCKS: u64 = 3;
 const FLUSH_CLOCKS: u64 = 8;
-
-/// The pull-downs on D+ and D- of a host, RPD: USB 2.0 section 7.1.5 has 15
-/// kilohms, 5% either way. DS13086 rev 10 has no value of its own.
-const PULL_DOWN: Electrical = Electrical { pull_down: 15_000.0, ..Electrical::PLACEHOLDER };
 
 fn undefined<T>(what: &'static str) -> Result<T, PeripheralFault> {
     Err(PeripheralFault::Undefined { what })
