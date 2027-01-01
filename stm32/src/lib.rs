@@ -2155,10 +2155,10 @@ impl<'a, 'b> Context<'a, 'b> {
     /// The net of VREF+: that of VDDA on a package that has both on one pin,
     /// and otherwise the board's, or one of its own if the board has none.
     pub fn reference(&mut self, chip: &Description) -> Option<NetId> {
-        if chip.supplies.iter().any(|pin| pin.name == "VREF+") {
-            Some(self.vref.unwrap_or_else(|| self.signal("VREF+")))
-        } else {
-            self.vdda
+        let pin = chip.supplies.iter().find(|pin| REFERENCES.contains(&pin.name.as_str()));
+        match pin {
+            Some(pin) => Some(self.vref.unwrap_or_else(|| self.signal(&pin.name))),
+            None => self.vdda,
         }
     }
 
@@ -2324,6 +2324,10 @@ pub struct Config {
     /// The temperature of the chip's die, in °C.
     temperature: Option<Measured<f64>>,
 }
+
+/// What the chips call the pin of the reference voltage: the PY32L090 has
+/// VREFP.
+const REFERENCES: [&str; 2] = ["VREF+", "VREFP"];
 
 /// The options whose effect is modelled, besides the family's
 /// [`Family::nrst_option`], [`Family::watchdog_option`] and
@@ -2707,7 +2711,7 @@ impl Config {
         // So is VDDA.
         let vdda =
             named("VDDA").and_then(|pin| on_board(pin).or(wiring.rails.map(|rails| rails.vcc)));
-        let vref = named("VREF+").and_then(on_board);
+        let vref = REFERENCES.into_iter().find_map(named).and_then(on_board);
         let options = Options {
             nrst_mode,
             irhen,
