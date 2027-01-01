@@ -137,6 +137,27 @@ fn a_fault_ends_the_run_with_its_message() {
     assert!(stderr(&output).contains("FLASH_ACR LATENCY"), "{}", stderr(&output));
 }
 
+/// ch32fun's printf() writes to the debug module by default, and its example
+/// prints how many of SysTick's interrupts a delay of 500 ms took.
+#[test]
+fn what_ch32fun_prints_through_the_debug_module_is_printed() {
+    let firmware = "../ch32/tests/third_party/ch32fun-systick-debugprintf.elf";
+    let run = ["run", "--chip", "CH32V003F4P6", firmware, "--swio", "--for", "120ms"];
+    let output = microsim(&run);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    let start = "\n\nsystick_irq example\ninitializing systick...done.\nBeginning Loop...\n";
+    assert_eq!(text, start, "{}", stderr(&output));
+}
+
+#[test]
+fn a_part_without_swio_is_refused() {
+    let firmware = "../stm32/tests/firmware/blink.elf";
+    let output = microsim(&["run", "--chip", "STM32C031C6T", firmware, "--swio"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stderr(&output).contains("has no SWIO pin"), "{}", stderr(&output));
+}
+
 /// ch32fun's blink has PC0 high for 250 ms and then low.
 #[test]
 fn a_ch32v003_blinks_into_a_vcd_file() {

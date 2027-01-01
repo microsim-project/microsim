@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use microsim::chip::oscillator::{Pins, crystal_add};
 use microsim::desc::Chip;
 use microsim::devices::serial::{Frame, SerialPort};
+use microsim::devices::swio::Terminal;
 use microsim::loader::ihex_parse;
 use microsim::registry::{self, Family, Listing};
 use microsim::sim::net::{Crystal, NetId, Rails};
@@ -42,6 +43,11 @@ pub struct Args {
     #[arg(long, value_name = "RX,TX", value_delimiter = ',', requires = "uart")]
     uart_pins: Vec<String>,
 
+    /// Attach a debug probe to the SWIO pin of a CH32V003, and print what
+    /// the firmware prints through the debug module, as ch32fun's does.
+    #[arg(long, conflicts_with = "uart")]
+    swio: bool,
+
     /// Write the waveforms of the part's pins to this VCD file.
     #[arg(long, value_name = "FILE")]
     vcd: Option<PathBuf>,
@@ -63,8 +69,8 @@ pub struct Args {
 /// Arduino Uno, Mega 2560 or Leonardo.
 const AVR_CLOCK_HZ: u64 = 16_000_000;
 
-/// How much simulated time runs between two looks at the serial port. It
-/// only sets how often output appears: the run is the same whatever it is.
+/// How much simulated time runs between two looks at what the firmware sent.
+/// It only sets how often output appears: the run is the same whatever it is.
 const SLICE: Time = Time::from_ms(10);
 
 pub fn run(args: &Args) -> Result<(), String> {
@@ -187,6 +193,14 @@ fn serial_pads(listing: &Listing, chip: &Chip, args: &Args) -> Result<(String, S
     Ok((pad_of(["RXD", "RX"])?, pad_of(["TXD", "TX"])?))
 }
 
+/// The pad of the debug interface's single wire.
+fn swio_pad<'a>(listing: &Listing, chip: &'a Chip) -> Result<&'a str, String> {
+    let carries = |pad: &&microsim::desc::Pad| pad.functions.iter().any(|f| f.signal == "SWIO");
+    let pad = chip.pads.iter().find(carries);
+    let pad = pad.ok_or_else(|| format!("the {} has no SWIO pin", listing.name()))?;
+    Ok(&pad.name)
+}
+
 fn simulate(
     mut sim: Sim,
     rails: Rails,
@@ -197,8 +211,7 @@ fn simulate(
     let traced = traced_pins(part, &args.trace)?;
     let cpu = part.cpu().ok_or_else(|| format!("the {} runs no firmware", part.name()))?;
 
-    // A task takes every frame that arrives and keeps it until the loop
-    // below prints it.
+    // A task takes what arrives and keeps it until the loop below prints it.
     let received = sim.state(Vec::<Frame>::new());
     if let Some(baud) = args.uart {
         let (rxd, txd) = serial_pads(listing, chip, args)?;
@@ -210,6 +223,20 @@ fn simulate(
             loop {
                 let frame = port.receive().await;
                 received.with(|frames| frames.push(frame));
+            }
+        });
+    }
+
+    let printed = sim.state(Vec::<u8>::new());
+    if args.swio {
+        let swio = pin(part, swio_pad(listing, chip)?)?;
+        let mut probe = sim.component_build("probe", None).on(rails);
+        let mut terminal = Terminal::new(&mut probe, swio);
+        let mut printed = printed.clone();
+        probe.spawn(|_| async move {
+            loop {
+                let text = terminal.receive().await;
+                printed.with(|printed| printed.extend(text));
             }
         });
     }
@@ -229,6 +256,9 @@ fn simulate(
             let _ = out.write_all(&[frame.byte]);
             open_line = frame.byte != b'\n';
         }
+        let text = sim.with_state(&printed, std::mem::take);
+        let _ = out.write_all(&text);
+        open_line = text.last().map_or(open_line, |&last| last != b'\n');
         let _ = out.flush();
         match stopped {
             Ok(Stop::Deadline) if until < end => continue,

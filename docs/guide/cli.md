@@ -1,7 +1,8 @@
 # Command line
 
 The `microsim` command runs firmware on a part with nothing else on the board,
-without writing any code. It has the AVR and STM32 chips and the nRF52840.
+without writing any code. It has the AVR and STM32 chips, the CH32V003, the
+nRF52840 and the LPC55S69.
 
 ```sh
 cargo install microsim-cli
@@ -31,6 +32,14 @@ error: U1 (STM32C031C6T): data access outside memory at 0x20008ff8, after 412.8 
 If the serial port is not on the first USART, or that has a choice of pins,
 `--uart-pins` names them, where the part receives first: `--uart-pins PA3,PA2`.
 
+Firmware for the CH32V003 that is built with [ch32fun][ch32fun] prints through
+the chip's debug module by default. `--swio` attaches a debug probe to the SWIO
+pin and prints that:
+
+```sh
+microsim run --chip CH32V003F4P6 firmware.elf --swio
+```
+
 An AVR has the 16 MHz crystal, the 5 V supply and the clock fuses of an Arduino
 Uno. The other chips run at 3.3 V, and the nRF52840 has its two crystals.
 
@@ -51,6 +60,7 @@ which it prints at the end. Give it back with `--seed` to repeat the run.
 
 `microsim run --help` lists every option.
 
+[ch32fun]: https://github.com/cnlohr/ch32fun
 [vcd]: https://en.wikipedia.org/wiki/Value_change_dump
 [gtkwave]: https://gtkwave.github.io/gtkwave/
 [surfer]: https://surfer-project.org/
