@@ -39,6 +39,9 @@ firmware and electronic circuits like ordinary software.
 
 ## Contents
 
+[How it compares](comparison.md) has the differences to other simulators, and when
+to use which.
+
 How to use it:
 
 - [Getting started](guide/getting-started.md): a first test.

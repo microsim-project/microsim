@@ -2,6 +2,8 @@
 
 [Introduction](README.md)
 
+[How it compares](comparison.md)
+
 # Guide
 
 - [Getting started](guide/getting-started.md)

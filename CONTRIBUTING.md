@@ -79,10 +79,14 @@ has a unit test, with a comment that cites the document and the section.
 
 ## Changing the code
 
-`nix develop` opens a shell with all the tools. [AGENTS.md](AGENTS.md) has the
-conventions for code, tests, changelogs and commit messages, for people as well
-as for agents. Before you open a pull request, run the checks, and the tests of
-the crates that you touched:
+`nix develop` opens a shell with everything for working on Microsim: the Rust
+toolchain of `rust-toolchain.toml`, the compilers for the test firmware, the
+tools that `scripts/check.sh` needs, and the reference simulators that the
+differential tests compare against.
+
+[AGENTS.md](AGENTS.md) has the conventions for code, tests, changelogs and
+commit messages, for people as well as for agents. Before you open a pull
+request, run the checks, and the tests of the crates that you touched:
 
 ```sh
 scripts/check.sh
@@ -90,7 +94,15 @@ just test-crate microsim-stm32
 ```
 
 Some tests need the `resources` submodule, which
-`git submodule update --init resources` fetches.
+`git submodule update --init resources` fetches. In the shell of `nix develop`,
+this runs the differential tests too:
+
+```sh
+cargo test --workspace --no-fail-fast -- --include-ignored
+```
+
+Some of these need files that we cannot distribute, such as boot ROMs, and fail
+without them. AGENTS.md lists which, and how to provide them.
 
 Contributions are dual licensed under MIT and Apache 2.0, as the
 [README](README.md#license) describes.
