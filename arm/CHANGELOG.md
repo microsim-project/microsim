@@ -85,6 +85,10 @@ What changes for users of `microsim-arm`.
   up to its own cycle, also in the middle of an LDM or STM.
 - A load or a store on an ARMv8-M core that a peripheral answers with
   `PeripheralFault::Refused` raises a precise BusFault.
+- Breaking: `v7m::Config` and `v8m::Config` have the new field `dwt_ctrl`, what
+  DWT_CTRL says that the chip's DWT has. With it a core has the cycle counter,
+  CYCCNT, and DEMCR.TRCENA, which stopped the run. The rest of the DWT still
+  does. The counter stands still while the core sleeps.
 
 ## 0.2.0
 

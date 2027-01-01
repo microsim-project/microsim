@@ -344,6 +344,9 @@ pub(crate) fn arm_config(
         // The reference is a tick from TICKS, which has no model.
         systick_divider: None,
         systick_calib: SYST_CALIB,
+        // The SVD has 0x73741824, which is this in decimal, written as
+        // hexadecimal.
+        dwt_ctrl: Some(0x4000_0000),
         dsp: core.dsp,
         fpu: core.fpu,
         mpu_regions: core.mpu_regions,

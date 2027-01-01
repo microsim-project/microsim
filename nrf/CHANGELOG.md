@@ -12,3 +12,4 @@ What changes for users of `microsim-nrf`.
   TEMP, the RNG, the RADIO at 1 and 2 Mbit/s, the ECB, the CCM, the AAR, the
   PPI, the EGUs and the FPU's interrupt. Touching any other peripheral is a
   fault that names it and the register.
+- nRF52840: the cycle counter of the DWT, CYCCNT.

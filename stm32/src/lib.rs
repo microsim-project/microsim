@@ -1630,6 +1630,9 @@ fn core_config(chip: &Chip, deep_sleep: bool, flash: u32) -> Result<(CoreConfig,
                 cpuid: core.cpuid,
                 systick_divider: core.systick.map(|systick| systick.divider),
                 systick_calib: core.systick.map_or(0, |systick| systick.calibration),
+                // "The DWT unit consists of four comparators", with trace
+                // (RM0316 rev 10 section 33.13 and RM0383 rev 4 section 23.13).
+                dwt_ctrl: Some(0x4000_0000),
                 dsp: core.dsp,
                 fpu: core.fpu,
                 mpu: core.mpu,
@@ -1656,6 +1659,8 @@ fn core_config(chip: &Chip, deep_sleep: bool, flash: u32) -> Result<(CoreConfig,
                 init_vtor: flash,
                 systick_divider: core.systick.map(|systick| systick.divider),
                 systick_calib: core.systick.map_or(0, |systick| systick.calibration),
+                // Four comparators, with trace (RM0456 rev 7 section 75.6).
+                dwt_ctrl: Some(0x4000_0000),
                 dsp: core.dsp,
                 fpu: core.fpu,
                 mpu_regions: core.mpu_regions,

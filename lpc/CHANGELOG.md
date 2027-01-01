@@ -110,3 +110,4 @@ What changes for users of `microsim-lpc`.
 - LPC55S69: the OS event timer, but for its capture by SEV.
 - LPC55S69: the windowed watchdog, with its warning interrupt. Starting it without
   its clock is a finding.
+- LPC55S69: the cycle counter of each CPU's DWT, CYCCNT.

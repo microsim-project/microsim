@@ -832,6 +832,11 @@ impl Core for v7m::Cpu {
         v7m::Cpu::reset(self, &mut MemoryBus(mem)).expect("the vector table is readable");
     }
 
+    fn power_on(&mut self, mem: &mut Memory) {
+        v7m::Cpu::power_on(self);
+        Core::reset(self, mem);
+    }
+
     fn advance(
         &mut self,
         lines: &Lines,
@@ -897,6 +902,11 @@ impl Core for v8m::Cpu {
         // Reset only reads the vector table's two words from memory, which
         // the builder made sure exists.
         v8m::Cpu::reset(self, &mut MemoryBus(mem)).expect("the vector table is readable");
+    }
+
+    fn power_on(&mut self, mem: &mut Memory) {
+        v8m::Cpu::power_on(self);
+        Core::reset(self, mem);
     }
 
     /// From the vector table at `table`, as the INITNSVTOR input or INITSVTOR

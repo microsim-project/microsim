@@ -44,6 +44,7 @@ pub(super) mod pipeline;
 use self::pipeline::{Pipeline, Port};
 use super::scs::{self, Fault, Masks, Scs, exception};
 use crate::deep_sleep::{self, DeepSleep};
+use crate::dwt::{self, Dwt};
 use crate::fp_flags::FpOutput;
 use crate::step::{self, Cx, Finished, Stepping, Waiting};
 use crate::thumb2::it::ItState;
@@ -110,6 +111,10 @@ pub struct Config {
     pub systick_divider: Option<u32>,
     /// What SYST_CALIB reads as.
     pub systick_calib: u32,
+    /// What DWT_CTRL resets to, of which bits 31 to 24 say what the Data
+    /// Watchpoint and Trace unit has. `None` has the unit, and DEMCR, stop the
+    /// run.
+    pub dwt_ctrl: Option<u32>,
     /// Whether the core has the DSP extension, as ARMv7E-M cores such as
     /// the Cortex-M4 do: its instructions and the GE bits of APSR.
     pub dsp: bool,
@@ -153,6 +158,8 @@ impl Config {
             systick_divider: None,
             // NOREF: no reference clock. SKEW: no exact 10 ms value.
             systick_calib: 0xC000_0000,
+            // Four comparators, with trace.
+            dwt_ctrl: Some(0x4000_0000),
             dsp: true,
             fpu: true,
             mpu: true,
@@ -731,7 +738,10 @@ impl Cpu {
     /// vector table at address 0 (DDI 0403E.e B1.5.5, TakeReset()).
     pub fn reset(&mut self, bus: &mut impl Bus<Io = Infallible>) -> Result<(), ComponentFault> {
         let (now, id, fp_output) = (self.now, self.id, self.fp_output);
+        let dwt = self.scs.dwt;
         *self = Cpu { now, id, fp_output, ..Cpu::new(self.config) };
+        // The debug logic has its reset at power-on alone.
+        self.scs.dwt = dwt;
         // SysTick starts out disabled, counting from here.
         self.scs.sync(now);
         let read =
@@ -745,6 +755,11 @@ impl Cpu {
         self.thumb = entry & 1 != 0;
         self.pc = entry & !1;
         Ok(())
+    }
+
+    /// Put back what only a power-on reset does, before [`Cpu::reset`].
+    pub(crate) fn power_on(&mut self) {
+        self.scs.dwt = Dwt::new(self.config.dwt_ctrl);
     }
 
     /// Cycles since power-on.
@@ -869,6 +884,20 @@ impl Cpu {
             ));
         }
         Ok(offset)
+    }
+
+    /// Check an access to the Data Watchpoint and Trace unit, and return the
+    /// offset into it, if `addr` is there. `user` as [`Cpu::ppb_access`] takes
+    /// it.
+    fn dwt_access(&self, addr: u32, size: Size, user: bool) -> Result<Option<u32>, Trap> {
+        if !(dwt::BASE..=dwt::LAST).contains(&addr) {
+            return Ok(None);
+        }
+        self.vendor_access(addr, user)?;
+        if size != Size::Word {
+            return Err(self.unpredictable("an access to the DWT that is not of a word"));
+        }
+        Ok(Some(addr - dwt::BASE))
     }
 
     /// Check an access to the vendor's part of the private peripheral bus, at
@@ -1230,6 +1259,9 @@ impl Cpu {
     /// while the core sleeps, or goes round a loop that changes nothing
     /// and `cycle` is where an iteration would have ended.
     pub fn skip_until(&mut self, cycle: u64) {
+        if self.sleeping() {
+            self.scs.dwt.sleep(cycle.saturating_sub(self.now));
+        }
         self.now = self.now.max(cycle);
     }
 
@@ -1946,6 +1978,9 @@ impl Thumb2 for Cpu {
             return vendor_answer(bus.read(addr, size, &all, cycle));
         }
         if (PPB_FIRST..=PPB_LAST).contains(&addr) {
+            if let Some(offset) = self.dwt_access(addr, size, user)? {
+                return Ok(Answer::Now(self.scs.dwt.read(offset, self.now + u64::from(cycle))?));
+            }
             let offset = self.ppb_access(addr, size, user)?;
             let value = self.scs.read(offset, size, self.now + u64::from(cycle), self.ipsr)?;
             return Ok(Answer::Now(value));
@@ -1970,6 +2005,10 @@ impl Thumb2 for Cpu {
             return vendor_answer(bus.write(addr, size, value, &all, cycle));
         }
         if (PPB_FIRST..=PPB_LAST).contains(&addr) {
+            if let Some(offset) = self.dwt_access(addr, size, user)? {
+                self.scs.dwt.write(offset, value, self.now + u64::from(cycle))?;
+                return Ok(Answer::Now(()));
+            }
             let offset = self.ppb_access(addr, size, user)?;
             // "Software must not change the value of the ASPEN bit or LSPEN
             // bit while" CONTROL.FPCA is set (DDI 0403E.e B3.2.21).

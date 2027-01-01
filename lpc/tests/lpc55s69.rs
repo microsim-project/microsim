@@ -263,6 +263,48 @@ fn a_software_reset_starts_the_program_again() {
     assert_eq!(mcu.read(0x4002_0084, Size::Word).unwrap(), 1 << 7);
 }
 
+/// Section 50.2: both CPUs have the DWT, with four comparators and trace, which
+/// DWT_CTRL says. DDI 0553B.z section D1.2.59: CYCCNT counts the clock. Eight
+/// more NOPs take 8 more cycles.
+#[test]
+fn a_program_counts_its_cycles_with_the_dwt() {
+    let (mcu, stop) = run(thumb_asm!(
+        cpu = "cortex-m33",
+        base = "0x0",
+        "
+            .word 0x20010000, main
+            .fill 0x38, 1, 0
+            .thumb_func
+        main:
+            ldr r0, =0xE000EDFC
+            mov r1, #1 << 24
+            str r1, [r0]
+            ldr r0, =0xE0001000
+            ldr r4, [r0]
+            add r1, r4, #1
+            str r1, [r0]
+            .balign 16
+            ldr r1, [r0, #4]
+            .rept 2
+            nop
+            .endr
+            ldr r2, [r0, #4]
+            .rept 10
+            nop
+            .endr
+            ldr r3, [r0, #4]
+            subs r3, r2
+            subs r2, r1
+            subs r3, r2
+            ldr r0, =0x20000000
+            strd r4, r3, [r0]
+            b .
+        "
+    ));
+    assert_eq!(stop, Ok(Stop::Deadline));
+    assert_eq!((word(&mcu, 0x2000_0000), word(&mcu, 0x2000_0004)), (0x4000_0000, 8));
+}
+
 /// Section 4.5 gives MAINCLKSELA's reset value, FRO 12 MHz, as the one that a
 /// program finds. Section 6.4.1 has the boot ROM choose 48 or 96 MHz. No
 /// measurement on hardware settles it yet.

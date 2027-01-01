@@ -146,6 +146,7 @@ What changes for users of `microsim-rp`.
 - RP2040: firmware with embassy-rp can let go of a pin, which clears the pin's
   bits of DORMANT_WAKE_INTE0 to DORMANT_WAKE_INTE3. That was a fault. To enable
   a wake from dormant mode still is one.
+- RP2350: the cycle counter of the Cortex-M33's DWT, CYCCNT, which was a fault.
 
 ## 0.2.0
 

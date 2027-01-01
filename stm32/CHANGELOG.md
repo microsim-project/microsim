@@ -468,6 +468,8 @@ What changes for users of `microsim-stm32`.
   and one in a reserved bit has no effect. Byte writes stay a fault.
 - STM32F411: A write that sets the bit of OC1M[3] in TIMx_CCMRx, which its
   timers do not have, is refused as one of a reserved bit.
+- STM32F3, STM32F411 and STM32U5: the cycle counter of the DWT, CYCCNT, which
+  was a fault.
 
 ## 0.2.0
 

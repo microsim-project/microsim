@@ -362,6 +362,9 @@ fn core_config(core: &Armv7mCore) -> v7m::Config {
         cpuid: core.cpuid,
         systick_divider: core.systick.map(|systick| systick.divider),
         systick_calib: core.systick.map_or(SYST_CALIB, |systick| systick.calibration),
+        // "Data watchpoint and trace (DWT) unit with four comparators"
+        // (4413_417 v1.11 section 4.8).
+        dwt_ctrl: Some(0x4000_0000),
         dsp: core.dsp,
         fpu: core.fpu,
         mpu: core.mpu,

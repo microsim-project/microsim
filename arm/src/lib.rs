@@ -23,6 +23,8 @@ pub mod bare;
 pub mod cpu;
 pub mod deep_sleep;
 #[cfg(any(feature = "armv7m", feature = "armv8m"))]
+mod dwt;
+#[cfg(any(feature = "armv7m", feature = "armv8m"))]
 mod faults;
 pub mod fp_flags;
 pub mod mcu;

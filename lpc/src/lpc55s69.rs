@@ -408,6 +408,9 @@ impl Config {
             init_vtor: flash,
             systick_divider: core.systick.map(|systick| systick.divider),
             systick_calib: core.systick.map_or(SYST_CALIB, |systick| systick.calibration),
+            // Both CPUs have "four data watch-points that can also be used as
+            // triggers", and trace (UM11126 section 50.2).
+            dwt_ctrl: Some(0x4000_0000),
             dsp: core.dsp,
             fpu: core.fpu,
             mpu_regions,

@@ -9,8 +9,8 @@
 //! only one of them sees (DDI 0553B.z section D1.2).
 //!
 //! Any without a model faults when touched, naming the register (DDI 0553B.z
-//! section D1.1): debug, and most of the identification registers. So do the
-//! NVIC registers past the interrupts the chip has.
+//! section D1.1): debug but for DEMCR.TRCENA, and most of the identification
+//! registers. So do the NVIC registers past the interrupts the chip has.
 
 use microsim_core::ComponentFault;
 
@@ -19,6 +19,7 @@ use super::coprocessor::Present;
 use super::mpu::{self, Mpu};
 use super::security::{self, NSACR_FPU, SecureRegisters, Security, aircr};
 use crate::Size;
+use crate::dwt::Dwt;
 use crate::faults::{self, BFSR, BUSFAULTENA, Fault, Faults, SFARVALID, Violation};
 use crate::nvic::exception::*;
 use crate::nvic::{self as nvic_state, MAX_IRQS, Nvic, Set, StateBit, reg as nvic};
@@ -58,6 +59,7 @@ pub mod reg {
     pub const ID_PFR0: u32 = 0xD40;
     pub const ID_PFR1: u32 = 0xD44;
     pub const CPACR: u32 = 0xD88;
+    pub const DEMCR: u32 = 0xDFC;
     pub const STIR: u32 = 0xF00;
     pub const FPCCR: u32 = 0xF34;
     pub const FPCAR: u32 = 0xF38;
@@ -261,7 +263,7 @@ names! {
     0xDF0 => "DHCSR",
     0xDF4 => "DCRSR",
     0xDF8 => "DCRDR",
-    0xDFC => "DEMCR",
+    reg::DEMCR => "DEMCR",
     0xE00 => "DSCEMCR",
     0xE04 => "DAUTHCTRL",
     0xE08 => "DSCSR",
@@ -290,6 +292,7 @@ fn is_modelled(offset: u32) -> bool {
             | reg::CPUID..=faults::reg::HFSR
             | faults::reg::MMFAR..=reg::ID_PFR1
             | reg::CPACR
+            | reg::DEMCR
             | mpu::reg::TYPE..=mpu::reg::RLAR_A3
             | mpu::reg::MAIR0..=mpu::reg::MAIR1
             | reg::STIR
@@ -371,6 +374,8 @@ pub(super) struct Both {
 #[derive(Clone, Debug)]
 pub struct Scs {
     config: Config,
+    /// DWT_CYCCNT, and DEMCR.
+    pub(super) dwt: Dwt,
     /// The exceptions' states and priorities. Of the system exceptions that
     /// each Security state has, they are the ones of the state that the core is
     /// in.
@@ -414,6 +419,7 @@ impl Scs {
         };
         Scs {
             config,
+            dwt: Dwt::new(config.dwt_ctrl),
             nvic: Nvic::new(config.irq_count, config.priority_bits),
             own: Bank::new(&config),
             sleep_deep: false,
@@ -899,6 +905,7 @@ impl Scs {
             reg::MVFR0 => MVFR0,
             reg::MVFR1 => MVFR1,
             reg::MVFR2 => MVFR2,
+            reg::DEMCR => self.dwt.demcr_read().ok_or(unmodelled)?,
             _ => return Err(unmodelled),
         })
     }
@@ -994,6 +1001,7 @@ impl Scs {
             }
             reg::FPDSCR => self.own.fpdscr = value,
             reg::STIR => requests.event = self.nvic.stir_write(value),
+            reg::DEMCR if self.dwt.demcr_write(value, cycle).is_some() => {}
             _ => return unmodelled(name),
         }
         Ok(requests)

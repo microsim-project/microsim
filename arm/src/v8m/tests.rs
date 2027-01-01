@@ -267,6 +267,7 @@ fn registers_without_a_model_fault_by_name() {
                 | 0xD90..=0xDB8
                 | 0xDC0
                 | 0xDC4
+                | 0xDFC
                 | 0xF00
                 | 0xF34..=0xF48
         )
@@ -280,7 +281,7 @@ fn registers_without_a_model_fault_by_name() {
     let names = [
         (0xE000_E104, "the core's NVIC_ISERn"),
         (0xE000_ED30, "the core's DFSR"),
-        (0xE000_EDFC, "the core's DEMCR"),
+        (0xE000_EDF0, "the core's DHCSR"),
         (0xE000_EDD0, "the core's SAU_CTRL"),
         (0xE000_E000, "a reserved address in the System Control Space"),
     ];
@@ -289,13 +290,13 @@ fn registers_without_a_model_fault_by_name() {
     }
 }
 
-/// The rest of the private peripheral bus has the DWT, the ITM and the
+/// The rest of the private peripheral bus has the ITM and the
 /// Non-secure alias of the System Control Space, none of which has a model.
 #[test]
 fn the_private_peripheral_bus_faults_outside_the_system_control_space() {
     let what = "the private peripheral bus outside the System Control Space";
     // From 0xE004_4000 on it is the chip's, which has nothing there.
-    for addr in [0xE000_1000, 0xE002_ED00, 0xE004_3FFC, 0xE004_4000, 0xE00F_FFFC] {
+    for addr in [0xE000_0000, 0xE002_ED00, 0xE004_3FFC, 0xE004_4000, 0xE00F_FFFC] {
         assert_eq!(read(addr), Err(ComponentFault::Unmodelled { what }), "{addr:#x}");
         assert_eq!(write(addr, 0).err(), read(addr).err(), "{addr:#x}");
     }

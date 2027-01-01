@@ -103,6 +103,39 @@ fn a_chip_as_it_is_sold_starts_with_a_cortex_m33_r1p0() {
     assert_eq!([ARCHSEL, ARCHSEL_STATUS].map(|register| read(&mut mcu, register)), [0; 2]);
 }
 
+/// DDI 0553B.z section D1.2.59: CYCCNT counts the clock, so eight more NOPs
+/// take 8 more cycles. Table 149 of the data sheet has a reset value for
+/// DWT_CTRL that says that there is no cycle counter, 0x73741824. That is
+/// 0x4000_0000 in decimal, which says that there is one, and four comparators.
+#[test]
+fn the_dwt_counts_cycles() {
+    let mcu = run(thumb!(
+        "
+        ldr r0, =0xE000EDFC
+        mov r1, #1 << 24
+        str r1, [r0]
+        ldr r0, =0xE0001000
+        ldr r1, [r0]
+        add r2, r1, #1
+        str r2, [r0]
+        ldr r2, [r0, #4]
+        .rept 2
+        nop
+        .endr
+        ldr r3, [r0, #4]
+        .rept 10
+        nop
+        .endr
+        ldr r4, [r0, #4]
+        subs r4, r3
+        subs r3, r2
+        subs r2, r4, r3
+        b .
+        "
+    ));
+    assert_eq!(r(&mcu)[1..3], [0x4000_0000, 8]);
+}
+
 /// Section 8.5: the SysTicks count a tick from the tick generators, or the
 /// processor's clock. The former has no model.
 #[test]

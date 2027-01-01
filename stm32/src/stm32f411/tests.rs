@@ -54,6 +54,15 @@ fn systick_has_the_calibration_value_10500_and_hclk_divided_by_8() {
     assert_eq!((core.systick_calib, core.systick_divider), (10_500, Some(8)));
 }
 
+/// RM0383 rev 4 section 23.13: "The DWT unit consists of four comparators", and
+/// it has a counter of clock cycles. DDI 0403E.e section C1.8.7: DWT_CTRL has
+/// their number in its top bits, and a 1 for each counter that is missing.
+#[test]
+fn the_dwt_has_four_comparators_and_the_cycle_counter() {
+    let CoreConfig::Armv7m(core) = device().core else { panic!("not an ARMv7-M core") };
+    assert_eq!(core.dwt_ctrl, Some(0x4000_0000));
+}
+
 /// RM0383 rev 4 section 3.8.6: FLASH_OPTCR resets to 0x0FFF_AAED. By table 9,
 /// that is read protection level 0, no reset in Stop or Standby mode, the
 /// software watchdog, BOR off, and every sector without protection.

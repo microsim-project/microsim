@@ -8,15 +8,16 @@
 //! Cortex-M4 TRM (100166 0001-04) tables 4-1, 5-1 and 7-4.
 //!
 //! Registers that belong to features not modelled yet fault when touched:
-//! debug (DFSR, DEMCR). So does enabling the MPU, whose registers keep what
-//! is written. So do the NVIC registers past the interrupts the chip has,
-//! which are reserved, and the registers of the FPU or the MPU on a core
-//! without one.
+//! debug (DFSR, and DEMCR but for TRCENA). So does enabling the MPU, whose
+//! registers keep what is written. So do the NVIC registers past the interrupts
+//! the chip has, which are reserved, and the registers of the FPU or the MPU on
+//! a core without one.
 
 use microsim_core::ComponentFault;
 
 use super::Config;
 use crate::Size;
+use crate::dwt::Dwt;
 pub use crate::faults::Fault;
 use crate::faults::{self, Faults};
 pub use crate::nvic::{MAX_IRQS, Masks, Set, exception};
@@ -58,6 +59,7 @@ mod reg {
     pub const MPU_RNR: u32 = 0xD98;
     pub const MPU_RBAR: u32 = 0xD9C;
     pub const MPU_RASR_A3: u32 = 0xDB8;
+    pub const DEMCR: u32 = 0xDFC;
     pub const STIR: u32 = 0xF00;
     pub const FPCCR: u32 = 0xF34;
     pub const FPCAR: u32 = 0xF38;
@@ -203,6 +205,8 @@ pub struct Requests {
 #[derive(Clone, Debug)]
 pub struct Scs {
     config: Config,
+    /// DWT_CYCCNT, and DEMCR.
+    pub(super) dwt: Dwt,
     /// The exceptions' states and priorities.
     pub nvic: Nvic,
     pub vtor: u32,
@@ -244,6 +248,7 @@ impl Scs {
     pub fn new(config: Config) -> Scs {
         Scs {
             config,
+            dwt: Dwt::new(config.dwt_ctrl),
             nvic: Nvic::new(config.irq_count, config.priority_bits),
             vtor: 0,
             sleep_on_exit: false,
@@ -468,6 +473,7 @@ impl Scs {
                     what: "a read of STIR, which is write-only",
                 });
             }
+            reg::DEMCR => self.dwt.demcr_read().ok_or(UNMODELLED)?,
             _ => return Err(UNMODELLED),
         })
     }
@@ -580,6 +586,11 @@ impl Scs {
                 self.nvic.shpr_write((offset - reg::SHPR1) / 4 + 1, value);
             }
             reg::STIR => requests.event = self.nvic.stir_write(value),
+            reg::DEMCR => {
+                let what = "a write to DEMCR but for TRCENA";
+                let written = self.dwt.demcr_write(value, cycle);
+                written.ok_or(ComponentFault::Unmodelled { what })?;
+            }
             _ => return Err(UNMODELLED),
         }
         let pends = matches!(offset, reg::ICSR | reg::STIR | nvic::ISPR0..=nvic::ISPR15);

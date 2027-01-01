@@ -37,6 +37,7 @@ use super::priority::{StateMasks, Target};
 use super::scs::{self, Scs};
 use super::security::{Security, SpecialRegisters};
 use crate::deep_sleep::DeepSleep;
+use crate::dwt::{self, Dwt};
 use crate::faults::{Fault, Violation};
 use crate::fp_flags::FpOutput;
 use crate::mcu::Pause;
@@ -132,6 +133,10 @@ pub struct Config {
     pub systick_divider: Option<u32>,
     /// What SYST_CALIB reads as.
     pub systick_calib: u32,
+    /// What DWT_CTRL resets to, of which bits 31 to 24 say what the Data
+    /// Watchpoint and Trace unit has. `None` has the unit, and DEMCR, stop the
+    /// run.
+    pub dwt_ctrl: Option<u32>,
     /// Whether the core has the DSP extension.
     pub dsp: bool,
     /// Whether the core has the floating-point extension, FPv5-SP.
@@ -176,6 +181,8 @@ impl Config {
             systick_divider: None,
             // NOREF: no reference clock. SKEW: no exact 10 ms value.
             systick_calib: 0xC000_0000,
+            // Four comparators, with trace.
+            dwt_ctrl: Some(0x4000_0000),
             dsp: true,
             fpu: true,
             mpu_regions: 8,
@@ -507,7 +514,10 @@ impl Cpu {
     /// vector table at [`Config::init_vtor`] (DDI 0553B.z, TakeReset()).
     pub fn reset(&mut self, bus: &mut impl Bus<Io = Infallible>) -> Result<(), ComponentFault> {
         let (now, id, fp_output) = (self.now, self.id, self.fp_output);
+        let dwt = self.scs.dwt;
         *self = Cpu { now, id, fp_output, ..Cpu::new(self.config) };
+        // The debug logic has its reset at power-on alone.
+        self.scs.dwt = dwt;
         // SysTick starts out disabled, counting from here.
         self.scs.sync(now);
         let read =
@@ -522,6 +532,11 @@ impl Cpu {
         self.thumb = entry & 1 != 0;
         self.pc = entry & !1;
         Ok(())
+    }
+
+    /// Put back what only a power-on reset does, before [`Cpu::reset`].
+    pub(crate) fn power_on(&mut self) {
+        self.scs.dwt = Dwt::new(self.config.dwt_ctrl);
     }
 
     /// Cycles since power-on.
@@ -721,6 +736,20 @@ impl Cpu {
         Ok((offset, non_secure))
     }
 
+    /// Check an access to the Data Watchpoint and Trace unit, and return the
+    /// offset into it, if `addr` is there. `user` as [`Cpu::ppb_access`] takes
+    /// it.
+    fn dwt_access(&self, addr: u32, size: Size, user: bool) -> Result<Option<u32>, Trap> {
+        if !(dwt::BASE..=dwt::LAST).contains(&addr) {
+            return Ok(None);
+        }
+        self.external_ppb_access(addr, user)?;
+        if size != Size::Word {
+            return Err(self.unpredictable("an access to the DWT that is not of a word"));
+        }
+        Ok(Some(addr - dwt::BASE))
+    }
+
     /// Check an access to the external private peripheral bus, at `addr`:
     /// "The PPB space is privileged access only" (100230 0004-00
     /// section B1.4). `user` as [`Cpu::ppb_access`] takes it.
@@ -740,6 +769,9 @@ impl Cpu {
     /// while the core sleeps, or goes round a loop that changes nothing
     /// and `cycle` is where an iteration would have ended.
     pub fn skip_until(&mut self, cycle: u64) {
+        if self.sleeping() {
+            self.scs.dwt.sleep(cycle.saturating_sub(self.now));
+        }
         self.now = self.now.max(cycle);
     }
 
@@ -1555,6 +1587,9 @@ impl Thumb2 for Cpu {
             return external_answer(bus.read(addr, size, &rights, cycle));
         }
         if (PPB_FIRST..=PPB_LAST).contains(&addr) {
+            if let Some(offset) = self.dwt_access(addr, size, user)? {
+                return Ok(Answer::Now(self.scs.dwt.read(offset, self.now + u64::from(cycle))?));
+            }
             let (offset, non_secure) = self.ppb_access(addr, size, user)?;
             let value = match non_secure {
                 false => self.scs.read(offset, size, self.now + u64::from(cycle), self.ipsr)?,
@@ -1590,6 +1625,10 @@ impl Thumb2 for Cpu {
             return external_answer(bus.write(addr, size, value, &rights, cycle));
         }
         if (PPB_FIRST..=PPB_LAST).contains(&addr) {
+            if let Some(offset) = self.dwt_access(addr, size, user)? {
+                self.scs.dwt.write(offset, value, self.now + u64::from(cycle))?;
+                return Ok(Answer::Now(()));
+            }
             let (offset, non_secure) = self.ppb_access(addr, size, user)?;
             let now = self.now + u64::from(cycle);
             let requests = match non_secure {

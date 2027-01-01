@@ -487,9 +487,9 @@ fn secure_software_sets_up_the_registers_of_the_non_secure_state() {
     }
     assert!(is_unpredictable(&write_in(SECURE, VTOR_NS, 0x40)));
     // A register without a model names itself.
-    let what = "the core's DEMCR of the Non-secure state";
-    assert_eq!(read_in(SECURE, 0xE002_EDFC).err(), unmodelled(what));
-    assert_eq!(write_in(SECURE, 0xE002_EDFC, 0).err(), unmodelled(what));
+    let what = "the core's DHCSR of the Non-secure state";
+    assert_eq!(read_in(SECURE, 0xE002_EDF0).err(), unmodelled(what));
+    assert_eq!(write_in(SECURE, 0xE002_EDF0, 0).err(), unmodelled(what));
 }
 
 /// Section D1.2.14, for CPACR and its alias: "Unprivileged accesses generate a
