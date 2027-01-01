@@ -412,6 +412,19 @@ fn an_array_takes_the_indices_that_it_lists() {
     );
 }
 
+/// CMSIS-SVD, `dimIndexType`: a range of numbers.
+#[test]
+fn an_array_takes_the_indices_of_a_range() {
+    let registers = timer_with(
+        "<register><dim>2</dim><dimIncrement>4</dimIncrement><dimIndex>2-3</dimIndex>
+           <name>CC%s</name><addressOffset>0x10</addressOffset></register>",
+    );
+    assert_eq!(
+        registers.unwrap(),
+        named(&[("TIM14_CR1", 0), ("CC2", 0x10), ("CC3", 0x14), ("TIM14_CNT", 0x24)])
+    );
+}
+
 #[test]
 fn an_array_of_clusters_repeats_its_registers_and_arrays() {
     let registers = timer_with(
@@ -458,7 +471,7 @@ fn what_cannot_be_flattened_is_refused() {
     for (extra, what) in [
         (
             register(
-                "<dim>2</dim><dimIncrement>4</dimIncrement><dimIndex>0-1</dimIndex>\
+                "<dim>2</dim><dimIncrement>4</dimIncrement><dimIndex>0-2</dimIndex>\
                  <name>R%s</name>",
             ),
             "register R%s, whose <dimIndex> lists no 2",

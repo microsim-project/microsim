@@ -31,13 +31,12 @@
 //! outermost first, joined by underscores, and an array's index in the place
 //! of `%s` or `[%s]`: register `EEP` of cluster `CH[%s]` becomes `CH0_EEP`,
 //! `CH1_EEP` and so on. An array may list its indices in `<dimIndex>`, such as
-//! `A,B`.
+//! `A,B`, or a range of numbers, such as `0-3`.
 //!
 //! Only what Microsim uses is read. Fields, enumerated values, access rights
-//! and vendor extensions are skipped. Arrays of peripherals, arrays with a
-//! range of indices (`<dimIndex>0-3</dimIndex>`), and derived registers and
-//! clusters are refused with [`Error::Unsupported`] rather than skipped, so
-//! that no register goes missing unnoticed.
+//! and vendor extensions are skipped. Arrays of peripherals, and derived
+//! registers and clusters are refused with [`Error::Unsupported`] rather than
+//! skipped, so that no register goes missing unnoticed.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -515,7 +514,7 @@ impl<'a, 'input> Cx<'a, 'input> {
         }
         let indices: Vec<String> = match self.optional_text(node, "dimIndex") {
             None => (0..count).map(|index| index.to_string()).collect(),
-            Some(list) => list.split(',').map(|index| index.trim().to_owned()).collect(),
+            Some(list) => dim_index(list),
         };
         if indices.len() != count as usize {
             return Err(unsupported(format!("{kind} {name}, whose <dimIndex> lists no {count},")));
@@ -596,6 +595,19 @@ impl<'a, 'input> Cx<'a, 'input> {
         }
         let (low, width) = (at("bitOffset")?, at("bitWidth")?);
         Some((low.checked_add(width)?.checked_sub(1)?, low))
+    }
+}
+
+/// The indices that a `<dimIndex>` lists, such as `A,7`, or the numbers of a
+/// range, such as `0-3`.
+fn dim_index(list: &str) -> Vec<String> {
+    let range = list.split_once('-').and_then(|(first, last)| {
+        let first: u32 = first.trim().parse().ok()?;
+        Some(first..=last.trim().parse().ok()?)
+    });
+    match range {
+        Some(range) => range.map(|index| index.to_string()).collect(),
+        None => list.split(',').map(|index| index.trim().to_owned()).collect(),
     }
 }
 
