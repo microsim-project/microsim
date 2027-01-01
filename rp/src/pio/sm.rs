@@ -15,11 +15,6 @@ pub(super) const INSTRUCTIONS: usize = 32;
 pub(super) const DEPTH: usize = 4;
 const JOINED: usize = 2 * DEPTH;
 
-/// The GPIOs a PIO block sees on the RP2040: "If fewer than 32 GPIOs are
-/// present, the PIO input is padded with zeroes up to 32 bits" (section
-/// 3.5.6.2).
-pub(super) const GPIOS: u32 = 30;
-
 // Fields of SMx_EXECCTRL (table 391).
 const SIDE_EN: u32 = 1 << 30;
 const SIDE_PINDIR: u32 = 1 << 29;
@@ -84,13 +79,17 @@ impl Fifo {
 
 /// What the state machines see of the pins.
 pub(super) trait Pins {
-    /// Whether GPIO `pin` was high when it was sampled at the clock edge
-    /// `edge`: the level just before it.
-    fn sample(&mut self, pin: u32, edge: u64) -> bool;
+    /// Whether GPIO `pin` was high when the block `by` sampled it at the clock
+    /// edge `edge`: the level just before it. "If fewer than 32 GPIOs are
+    /// present, the PIO input is padded with zeroes up to 32 bits" (section
+    /// 3.5.6.2).
+    fn sample(&mut self, by: &'static str, pin: u32, edge: u64) -> bool;
 }
 
 /// What a state machine sees of its block while it executes a cycle.
 pub(super) struct Env<'a> {
+    /// The name of the block.
+    pub by: &'static str,
     pub instructions: &'a [u16; INSTRUCTIONS],
     /// The IRQ flags at the start of the cycle.
     pub irq: u8,
@@ -110,14 +109,11 @@ impl Env<'_> {
     /// standard 2-flipflop synchroniser", which "adds two cycles of
     /// latency" unless INPUT_SYNC_BYPASS bypasses it (section 3.5.6.3).
     fn input(&mut self, pin: u32) -> bool {
-        if pin >= GPIOS {
-            return false;
-        }
         let edge = match self.bypass >> pin & 1 {
             1 => self.cycle,
             _ => self.cycle.saturating_sub(2),
         };
-        self.pins.sample(pin, edge)
+        self.pins.sample(self.by, pin, edge)
     }
 
     /// The IN data bus: "a right-rotate of the GPIO input values, by

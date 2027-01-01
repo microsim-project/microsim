@@ -389,7 +389,7 @@ struct Context<'a, 'b> {
     /// The nets of their receive data.
     uart_rx: [NetId; 2],
     /// The outputs of PIO0 and PIO1 to the pads.
-    pio: [pio::Outputs; 2],
+    pio: [pio::Outputs<{ GPIOS.len() }>; 2],
     /// The PWM's outputs to the pads.
     pwm: pwm::Outputs<{ pwm::RP2040_SLICES }>,
     /// The SPIs' outputs to the pads.
@@ -648,10 +648,11 @@ fn pio_add(cx: &mut Context, name: &str, range: (u32, u32), rules: Rules) {
     let index = usize::from(name != "PIO0");
     let interrupts =
         rules.interrupts[..].try_into().expect("a PIO block's description has two interrupts");
-    let block = Pio::new(index, cx.pio[index], cx.dreqs[index], interrupts);
+    let block = Pio::new(["PIO0", "PIO1"][index], cx.pio[index], cx.dreqs[index], interrupts);
     let gate = rules.gate;
     let pio = Bus { block, names: rules.names, reset: rules.reset, gate: rules.gate };
-    let id = cx.builder.peripheral(name, range.0, range.1, Async::new(pio, pio::run));
+    let id =
+        cx.builder.peripheral(name, range.0, range.1, Async::new(pio::Blocks([pio]), pio::run));
     cx.on_clk_sys.push((gate, id, range.0));
 }
 

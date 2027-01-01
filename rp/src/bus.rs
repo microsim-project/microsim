@@ -36,6 +36,11 @@ impl Names {
         Names { base, registers }
     }
 
+    /// The address of the peripheral.
+    pub(crate) fn base(&self) -> u32 {
+        self.base
+    }
+
     /// The offset of `address` from the peripheral's base.
     pub(crate) fn offset(&self, address: u32) -> u32 {
         address - self.base

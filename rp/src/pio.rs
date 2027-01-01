@@ -1,8 +1,8 @@
 //! A programmable I/O block, PIO0 or PIO1: RP2040 datasheet chapter 3.
 //!
 //! An async peripheral (see [`microsim_core::peripheral::task`]): the
-//! registers are [`Pio`], with its four state machines ([`sm`]), and what
-//! happens over time is [`run`].
+//! registers of a block are [`Pio`], with its four state machines ([`sm`]) in
+//! its [`state`], and what happens over time is [`run`].
 //!
 //! # What is modelled
 //!
@@ -67,15 +67,19 @@
 
 mod clkdiv;
 mod sm;
+mod state;
 #[cfg(all(test, feature = "rp2040"))]
 mod tests;
 
 use clkdiv::Divider;
-use microsim_core::peripheral::BusCx;
-use microsim_core::peripheral::task::Cx;
+use microsim_core::PeripheralFault;
+use microsim_core::peripheral::task::{Cx, Registers};
+use microsim_core::peripheral::{BusCx, MemoryMapped, Signal, Size};
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Nets};
 use microsim_core::sim::{self, Clock, Time, first};
-use sm::{DEPTH, Env, FJOIN_RX, FJOIN_TX, GPIOS, INSTRUCTIONS, Pins, StateMachine};
+use sm::{DEPTH, FJOIN_RX, FJOIN_TX, INSTRUCTIONS, Pins};
+pub(crate) use state::RESET_WORDS;
+use state::{LateWrite, State, advance, next_change};
 
 use crate::Shared;
 use crate::bus::{Block, Bus, Modelled, Refused, Requests};
@@ -135,10 +139,6 @@ const INTR_RESET: u32 = 0x0F0;
 /// 388), whose reset is "undef". They are the RP2040's, from sections
 /// 3.2.2, 3.1 and 3.2.3.5: 32 instructions, four state machines and FIFOs
 /// four words deep.
-/// The words the DREQs carry after reset, with every FIFO empty: those
-/// the TX FIFOs have room for, then those the RX FIFOs hold.
-pub(crate) const RESET_WORDS: [usize; 8] = [DEPTH, DEPTH, DEPTH, DEPTH, 0, 0, 0, 0];
-
 const CFGINFO: u32 = (INSTRUCTIONS as u32) << 16 | 4 << 8 | DEPTH as u32;
 
 /// The registers the model implements. The others are faults.
@@ -233,25 +233,17 @@ const EXECCTRL_BITS: u32 = 0x7FFF_FF9F;
 const SHIFTCTRL_BITS: u32 = 0xFFFF_0000;
 const CLKDIV_BITS: u32 = 0xFFFF_FF00;
 
-/// How many cycles of a state machine depend on levels sampled before
-/// they began: the synchroniser's two and the register stage's one.
-const SETTLE: u64 = 3;
-
-/// How far [`run`] looks ahead for a change of the pins, in cycles in
-/// which a state machine executes, before it looks again.
-const LOOKAHEAD: u64 = 4096;
-
 /// A PIO block's output levels and output enables for the GPIOs: nets
 /// inside the chip, and the block's drivers on them.
 #[derive(Clone, Copy)]
-pub(crate) struct Outputs {
-    out: [(NetId, DriverId); GPIOS as usize],
-    oe: [(NetId, DriverId); GPIOS as usize],
+pub(crate) struct Outputs<const GPIOS: usize> {
+    out: [(NetId, DriverId); GPIOS],
+    oe: [(NetId, DriverId); GPIOS],
 }
 
-impl Outputs {
+impl<const GPIOS: usize> Outputs<GPIOS> {
     /// The outputs of PIO`block`, low as after reset.
-    pub(crate) fn new(sim: &mut sim::Builder, block: usize) -> Outputs {
+    pub(crate) fn new(sim: &mut sim::Builder, block: usize) -> Self {
         let mut net = |name: String| {
             let net = sim.net_add(&name);
             let driver = sim.driver_add(net, INTERNAL);
@@ -269,335 +261,81 @@ impl Outputs {
         PioNets { out: self.out[pin].0, oe: self.oe[pin].0 }
     }
 
-    /// Drive the levels `out` and the enables `oe`, a bit for each GPIO.
-    pub(crate) fn drive(&self, out: u32, oe: u32, cx: &mut BusCx) {
-        for (bits, nets) in [(out, &self.out), (oe, &self.oe)] {
+    /// Drive the levels and the enables `now`, a bit for each GPIO, where they
+    /// differ from those `driven` before.
+    fn drive(&self, driven: [u64; 2], now: [u64; 2], cx: &mut BusCx) {
+        for (nets, (driven, now)) in
+            [&self.out, &self.oe].into_iter().zip(driven.into_iter().zip(now))
+        {
             for (pin, &(_, driver)) in nets.iter().enumerate() {
-                let drive = if bits >> pin & 1 != 0 { Drive::High } else { Drive::Low };
-                if cx.nets.drive_of(driver) != drive {
-                    cx.drive(driver, drive);
+                if (driven ^ now) >> pin & 1 != 0 {
+                    cx.drive(driver, if now >> pin & 1 != 0 { Drive::High } else { Drive::Low });
                 }
             }
         }
     }
 }
 
-/// A write that the state machines see from the cycle `from` on, of `value` to
-/// the register at `offset`.
-#[derive(Clone, Copy)]
-struct Late {
-    from: u64,
-    offset: u32,
-    value: u32,
-}
-
+/// The registers of a PIO block.
 #[derive(Clone)]
-pub(crate) struct Pio {
-    /// 0 for PIO0 and 1 for PIO1.
-    index: usize,
-    outputs: Outputs,
+pub(crate) struct Pio<const GPIOS: usize> {
+    state: State,
+    outputs: Outputs<GPIOS>,
+    /// The output levels and output enables the GPIOs were last driven with.
+    /// The nets show a drive only once the access is over, so they cannot say.
+    driven: [u64; 2],
     /// The DREQs of the TX FIFOs and then of the RX FIFOs.
     dreqs: [Dreq; 8],
-    /// The words the DREQs were last driven with. The nets show a drive
-    /// only once the access is over, so they cannot say.
+    /// The words the DREQs were last driven with.
     offered: [usize; 8],
-    instructions: [u16; INSTRUCTIONS],
-    sms: [StateMachine; 4],
-    /// SM_ENABLE of CTRL.
-    enabled: u8,
-    /// A write of CTRL or SMx_CLKDIV that the state machines do not see yet.
-    late: Option<Late>,
-    /// The IRQ flags.
-    irq: u8,
-    bypass: u32,
-    /// The output levels and output enables the block drives the GPIOs
-    /// with, as DBG_PADOUT and DBG_PADOE read.
-    out: u32,
-    oe: u32,
-    fdebug: u32,
-    /// The clock dividers of the state machines.
-    dividers: [Divider; 4],
     /// The numbers of the block's interrupts, IRQ_0 and IRQ_1, among the
     /// chip's.
     interrupts: [u32; 2],
-    /// IRQ0_INTE and IRQ1_INTE.
-    inte: [u32; 2],
-    /// IRQ0_INTF and IRQ1_INTF.
-    intf: [u32; 2],
     requests: Requests,
-    /// The next cycle the state machines execute.
-    cycle: u64,
-    /// What a state machine met that has no model.
-    failed: Option<&'static str>,
 }
 
-impl Pio {
-    /// PIO`index` as after reset, with `outputs`, the DREQs `dreqs` of its
-    /// TX FIFOs and then its RX FIFOs, and the interrupts `interrupts`,
-    /// IRQ_0 and IRQ_1.
+impl<const GPIOS: usize> Pio<GPIOS> {
+    /// The block called `name` as after reset, with `outputs`, the DREQs
+    /// `dreqs` of its TX FIFOs and then its RX FIFOs, and the interrupts
+    /// `interrupts`, IRQ_0 and IRQ_1.
     pub(crate) fn new(
-        index: usize,
-        outputs: Outputs,
+        name: &'static str,
+        outputs: Outputs<GPIOS>,
         dreqs: [Dreq; 8],
         interrupts: [u32; 2],
-    ) -> Pio {
+    ) -> Self {
         Pio {
-            index,
+            state: State::new(name, 0),
             outputs,
+            driven: [0; 2],
             dreqs,
             offered: RESET_WORDS,
-            instructions: [0; INSTRUCTIONS],
-            sms: [0, 1, 2, 3].map(StateMachine::new),
-            enabled: 0,
-            late: None,
-            irq: 0,
-            bypass: 0,
-            out: 0,
-            oe: 0,
-            fdebug: 0,
-            dividers: [Divider::restarted(0); 4],
             interrupts,
-            inte: [0; 2],
-            intf: [0; 2],
             requests: Requests::default(),
-            cycle: 0,
-            failed: None,
         }
     }
 
-    /// The name the block's findings give.
-    fn name(&self) -> &'static str {
-        ["PIO0", "PIO1"][self.index]
-    }
-
-    /// Execute the cycles before `cx.cycle`, and have the pins driven as
-    /// the block says. Fails if a state machine met something without a
-    /// model, then or before.
-    fn catch_up(&mut self, cx: &mut BusCx) -> Result<(), Refused> {
-        let until = cx.cycle;
-        let mut pins = Sampled { by: self.name(), cx: &mut *cx };
-        self.advance(until, &mut pins);
-        self.publish(cx);
-        self.request(cx.cycle);
-        self.failed.map_or(Ok(()), |what| Err(Refused::Unmodelled(what)))
-    }
-
-    /// Execute the cycles up to `until`, reading the pins from `pins`.
-    ///
-    /// Only the cycles in which a state machine's clock divider pulses
-    /// are executed: in the others nothing happens. A state machine whose
-    /// cycle changes nothing, once the levels sampled before the first
-    /// have passed the synchronisers, would change nothing again until
-    /// something else changes: a register access, a change of a pin it
-    /// reads, or what another state machine does. Once that holds for
-    /// every state machine that executes, the cycles up to `until` are
-    /// skipped.
-    fn advance(&mut self, until: u64, pins: &mut dyn Pins) {
-        let (start, mut quiet) = (self.cycle, 0);
-        while self.failed.is_none() && (self.active() & !quiet != 0 || self.late.is_some()) {
-            match self.next_cycle() {
-                Some(next) if next < until => self.cycle = next,
-                _ => break,
-            }
-            if self.late_take(self.cycle) {
-                quiet = 0;
-            }
-            let (changed, executed) = self.step(pins);
-            if changed {
-                quiet = 0;
-            } else if self.cycle > start + SETTLE {
-                quiet |= executed;
-            }
-        }
-        if self.failed.is_none() {
-            self.cycle = self.cycle.max(until);
-        }
-    }
-
-    /// The state machines that may do something: those enabled, those with an
-    /// instruction written to SMx_INSTR, and those that OUT_STICKY has write
-    /// the pins.
-    fn active(&self) -> u8 {
-        let sms = self.sms.iter().enumerate();
-        let forced = sms.filter(|(_, sm)| sm.forced.is_some() || sm.is_sticky());
-        forced.fold(self.enabled, |active, (index, _)| active | 1 << index)
-    }
-
-    /// The first cycle from [`Pio::cycle`] on in which a state machine
-    /// executes, as its clock divider pulses or it has an instruction written
-    /// to SMx_INSTR, or in which they see a late write.
-    fn next_cycle(&mut self) -> Option<u64> {
-        let (active, cycle) = (self.active(), self.cycle);
-        let executing = (0..4).filter(|index| active >> index & 1 != 0);
-        let executing = executing.map(|index| match self.sms[index].forced {
-            Some(_) => cycle,
-            None => self.dividers[index].next(cycle, self.sms[index].clkdiv),
-        });
-        executing.chain(self.late.map(|late| late.from.max(cycle))).min()
-    }
-
-    /// Have the state machines see a late write if they do by `cycle`, and say
-    /// whether there was one.
-    fn late_take(&mut self, cycle: u64) -> bool {
-        let Some(Late { from, offset, value }) = self.late.take_if(|late| late.from <= cycle)
-        else {
-            return false;
-        };
-        if let Some((index, _)) = sm_register(offset) {
-            // The divider runs on from where it is, with the new divisor from
-            // its next pulse.
-            let sm = &mut self.sms[index];
-            self.dividers[index].next(from, sm.clkdiv);
-            sm.clkdiv = value;
-            return true;
-        }
-        self.enabled = (value & 0xF) as u8;
-        for (index, sm) in self.sms.iter_mut().enumerate() {
-            if value >> (4 + index) & 1 != 0 {
-                sm.restart();
-            }
-        }
-        true
-    }
-
-    /// Have the state machines see a write of `value` to the register at
-    /// `offset` from the cycle after `cycle`. One that they do not see yet,
-    /// written in the same cycle, is seen at once.
-    fn late_write(&mut self, offset: u32, value: u32, cycle: u64) {
-        self.late_take(u64::MAX);
-        self.late = Some(Late { from: cycle + 1, offset, value });
-    }
-
-    /// The write of the register at `offset` that the state machines do not see
-    /// yet.
-    fn late_at(&self, offset: u32) -> Option<u32> {
-        self.late.filter(|late| late.offset == offset).map(|late| late.value)
-    }
-
-    /// Execute one cycle, and say whether it changed anything.
-    ///
-    /// "For each GPIO, PIO collates the writes from all four state
-    /// machines, and applies the write from the highest-numbered state
-    /// machine", and "If no state machine asserts a write to a GPIO's level
-    /// or direction, the value does not change" (section 3.5.6.1). "When a
-    /// flag is both set and cleared on the same cycle, the set takes
-    /// precedence and the clear is ignored" (section 3.2.7).
-    ///
-    /// Only the state machines whose clock divider pulses in the cycle
-    /// execute: "The state machine is completely idle on cycles where clock
-    /// enable is low" (section 3.5.5). An instruction written to SMx_INSTR does
-    /// not wait for that, as measured on an RP2040 B1. Returns whether the
-    /// cycle changed anything, and which state machines executed.
-    fn step(&mut self, pins: &mut dyn Pins) -> (bool, u8) {
-        let before = (self.sms, self.irq, self.out, self.oe, self.fdebug);
-        let (cycle, mut executed) = (self.cycle, 0);
-        let mut env = Env {
-            instructions: &self.instructions,
-            irq: self.irq,
-            bypass: self.bypass,
-            cycle: self.cycle,
-            pins,
-        };
-        let (mut set, mut clear) = (0, 0);
-        for (index, sm) in self.sms.iter_mut().enumerate() {
-            let pulse = self.dividers[index].pulses(cycle, sm.clkdiv);
-            if !pulse && sm.forced.is_none() {
-                continue;
-            }
-            executed |= 1 << index;
-            match sm.step(self.enabled >> index & 1 != 0, pulse, &mut env) {
-                Ok(fx) => {
-                    if let Some((mask, levels)) = fx.out {
-                        self.out = self.out & !mask | levels;
-                    }
-                    if let Some((mask, enables)) = fx.oe {
-                        self.oe = self.oe & !mask | enables;
-                    }
-                    (set, clear) = (set | fx.irq_set, clear | fx.irq_clear);
-                    self.fdebug |= fx.fdebug;
-                }
-                Err(what) => {
-                    self.failed = Some(what);
-                    break;
-                }
-            }
-        }
-        self.irq = self.irq & !clear | set;
-        self.cycle += 1;
-        (before != (self.sms, self.irq, self.out, self.oe, self.fdebug), executed)
-    }
-
-    /// The edge at which the block next changes its pins or its
-    /// interrupts, if nothing else happens first, and the pins it reads
-    /// until then. See [`Pio::advance`].
-    fn next_change(&self, nets: &Nets, clock: &Clock, pads: &[Pad]) -> (Option<u64>, u32) {
-        if self.failed.is_some() {
-            return (None, 0);
-        }
-        let mut pins = Lookahead { nets, clock, pads, read: 0 };
-        let mut ahead = self.clone();
-        let (start, mut quiet) = (ahead.cycle, 0);
-        for _ in 0..LOOKAHEAD {
-            if ahead.active() & !quiet == 0 && ahead.late.is_none() {
-                return (None, pins.read);
-            }
-            let Some(next) = ahead.next_cycle() else {
-                return (None, pins.read);
-            };
-            ahead.cycle = next;
-            if ahead.late_take(next) {
-                quiet = 0;
-            }
-            let outputs = (ahead.out, ahead.oe, ahead.lines(), ahead.words());
-            let (changed, executed) = ahead.step(&mut pins);
-            // A failure, at the edge after it, for the block to meet it.
-            let now = (ahead.out, ahead.oe, ahead.lines(), ahead.words());
-            if ahead.failed.is_some() || now != outputs {
-                return (Some(ahead.cycle), pins.read);
-            }
-            if changed {
-                quiet = 0;
-            } else if ahead.cycle > start + SETTLE {
-                quiet |= executed;
-            }
-        }
-        (Some(ahead.cycle), pins.read)
-    }
-
-    /// INTR: the IRQ flags 0 to 3, TX FIFOs not full and RX FIFOs not
-    /// empty (table 408).
-    fn intr(&self) -> u32 {
-        let fstat = self.fstat();
-        u32::from(self.irq & 0xF) << 8 | (!fstat >> 16 & 0xF) << 4 | (!fstat >> 8 & 0xF)
-    }
-
-    /// IRQ0_INTS or IRQ1_INTS: "Interrupt status after masking & forcing"
-    /// (tables 411 and 414).
-    fn ints(&self, line: usize) -> u32 {
-        self.intr() & self.inte[line] | self.intf[line]
-    }
-
-    /// The interrupts the block requests, one bit per number: IRQ_0 and
-    /// IRQ_1 while their INTS is not 0.
-    fn lines(&self) -> u32 {
-        if self.inte == [0; 2] && self.intf == [0; 2] {
-            return 0;
-        }
-        let lines = (0..2).filter(|&line| self.ints(line) != 0);
-        lines.fold(0, |lines, line| lines | 1 << self.interrupts[line])
+    /// Refuse an access once a state machine met something without a model.
+    fn check(&self) -> Result<(), Refused> {
+        self.state.failed.map_or(Ok(()), |what| Err(Refused::Unmodelled(what)))
     }
 
     /// Request the block's interrupts as they are at the edge `cycle`, from the
     /// second edge after it.
     fn request(&mut self, cycle: u64) {
-        let lines = self.lines();
-        self.requests.set(cycle + 1, lines);
+        let lines = self.state.lines();
+        let line = |index: usize| u32::from(lines >> index & 1) << self.interrupts[index];
+        self.requests.set(cycle + 1, line(0) | line(1));
     }
 
     /// Drive the block's outputs, its DREQs included.
     fn publish(&mut self, cx: &mut BusCx) {
-        self.outputs.drive(self.out, self.oe, cx);
-        let words = self.words();
+        let now = [self.state.out, self.state.oe].map(u64::from);
+        if now != self.driven {
+            self.outputs.drive(self.driven, now, cx);
+            self.driven = now;
+        }
+        let words = self.state.words();
         for (index, dreq) in self.dreqs.iter().enumerate() {
             if words[index] != self.offered[index] {
                 dreq.offer(words[index], cx);
@@ -605,78 +343,46 @@ impl Pio {
         }
         self.offered = words;
     }
+}
 
-    /// What the DREQs carry: the words each TX FIFO has room for, and
-    /// then those each RX FIFO holds.
-    fn words(&self) -> [usize; 8] {
-        std::array::from_fn(|index| {
-            let sm = &self.sms[index % 4];
-            match index {
-                0..4 => sm.depths().0 - sm.tx.len(),
-                _ => sm.rx.len(),
-            }
-        })
+/// Refuse a core's access to the FIFO with the DREQ `dreq` while a busy
+/// DMA channel is paced by it: "the user must not access a FIFO which
+/// is currently being serviced by the DMA" (RP2040-datasheet build
+/// 4c5ccacb2c2f section 2.5.3.2).
+fn check_served(dreq: &Dreq, cx: &BusCx) -> Result<(), Refused> {
+    if !cx.outside() && dreq.served(cx.nets) {
+        return Err(Refused::Unmodelled("a core's access to a PIO FIFO that the DMA serves"));
     }
-
-    /// Refuse a core's access to the FIFO with the DREQ `dreq` while a busy
-    /// DMA channel is paced by it: "the user must not access a FIFO which
-    /// is currently being serviced by the DMA" (RP2040-datasheet build
-    /// 4c5ccacb2c2f section 2.5.3.2).
-    fn check_served(&self, dreq: usize, cx: &BusCx) -> Result<(), Refused> {
-        if !cx.outside() && self.dreqs[dreq].served(cx.nets) {
-            return Err(Refused::Unmodelled("a core's access to a PIO FIFO that the DMA serves"));
-        }
-        Ok(())
-    }
-
-    /// FSTAT: a FIFO of no depth, the other of a joined pair, is "both
-    /// full and empty" (table 392).
-    fn fstat(&self) -> u32 {
-        self.sms.iter().enumerate().fold(0, |fstat, (index, sm)| {
-            let (tx, rx) = sm.depths();
-            let flags = u32::from(sm.tx.len() == 0) << 24
-                | u32::from(sm.tx.len() == tx) << 16
-                | u32::from(sm.rx.len() == 0) << 8
-                | u32::from(sm.rx.len() == rx);
-            fstat | flags << index
-        })
-    }
-
-    fn flevel(&self) -> u32 {
-        self.sms.iter().enumerate().fold(0, |flevel, (index, sm)| {
-            flevel | ((sm.rx.len() as u32) << 4 | sm.tx.len() as u32) << (8 * index)
-        })
-    }
+    Ok(())
 }
 
 /// The pins as a state machine sees them while it catches up: from the
 /// nets' histories, with the findings of a read.
 struct Sampled<'a, 'b> {
-    by: &'static str,
     cx: &'a mut BusCx<'b>,
 }
 
 impl Pins for Sampled<'_, '_> {
-    fn sample(&mut self, pin: u32, edge: u64) -> bool {
+    fn sample(&mut self, by: &'static str, pin: u32, edge: u64) -> bool {
+        let Some(&pad) = self.cx.shared::<Shared>().bank0.get(pin as usize) else { return false };
         let time = just_before(self.cx.clock, edge);
-        let pad = self.cx.shared::<Shared>().bank0[pin as usize];
-        pad.input_at(self.by, time, self.cx)
+        pad.input_at(by, time, self.cx)
     }
 }
 
-/// The pins as [`Pio::next_change`] sees them ahead: as they are now, for
+/// The pins as [`next_change`] sees them ahead: as they are now, for
 /// times to come. It notes which it reads.
 struct Lookahead<'a> {
     nets: &'a Nets,
     clock: &'a Clock,
     pads: &'a [Pad],
-    read: u32,
+    read: u64,
 }
 
 impl Pins for Lookahead<'_> {
-    fn sample(&mut self, pin: u32, edge: u64) -> bool {
+    fn sample(&mut self, _: &'static str, pin: u32, edge: u64) -> bool {
+        let Some(pad) = self.pads.get(pin as usize) else { return false };
         self.read |= 1 << pin;
-        let pad = &self.pads[pin as usize];
         let time = just_before(self.clock, edge);
         pad.input_enabled() && self.nets.reading_at(pad.reads, time) == Level::High
     }
@@ -687,22 +393,101 @@ pub(crate) fn just_before(clock: &Clock, edge: u64) -> Time {
     Time::from_ps(clock.time_of_edge(edge).as_ps().saturating_sub(1))
 }
 
+/// The `N` PIO blocks of a chip that see each other's IRQ flags, as one
+/// peripheral, which executes them together.
+#[derive(Clone)]
+pub(crate) struct Blocks<const N: usize, const GPIOS: usize>(pub [Bus<Pio<GPIOS>>; N]);
+
+impl<const N: usize, const GPIOS: usize> Blocks<N, GPIOS> {
+    /// The block with a register at `address`.
+    fn of(&mut self, address: u32) -> &mut Bus<Pio<GPIOS>> {
+        let found = self.0.iter_mut().rfind(|bus| bus.names.base() <= address);
+        found.expect("an access is to one of the blocks")
+    }
+
+    /// Execute the cycles before `cx.cycle`, and have the pins driven as
+    /// the blocks say.
+    fn catch_up(&mut self, cx: &mut BusCx) {
+        let (until, mut pins) = (cx.cycle, Sampled { cx: &mut *cx });
+        let mut states = self.0.each_mut().map(|bus| &mut bus.block.state);
+        advance(&mut states, until, &mut pins);
+        for bus in &mut self.0 {
+            bus.block.publish(cx);
+            bus.block.request(cx.cycle);
+        }
+    }
+
+    /// The edge at which a block next changes its pins, its interrupts or what
+    /// it requests, if nothing else happens first, and the nets of the pins
+    /// they read until then.
+    fn next_change(&self, cx: &BusCx) -> (Option<u64>, Vec<NetId>) {
+        let pads = &cx.shared::<Shared>().bank0;
+        let mut pins = Lookahead { nets: cx.nets, clock: cx.clock, pads, read: 0 };
+        let next = next_change(self.0.each_ref().map(|bus| &bus.block.state), &mut pins);
+        let coming = self.0.iter().filter_map(|bus| bus.block.requests.coming(cx.cycle));
+        let next = coming.chain(next).min();
+        let read = pads.iter().enumerate().filter(|(pin, _)| pins.read >> pin & 1 != 0);
+        (next, read.map(|(_, pad)| pad.net).collect())
+    }
+}
+
+impl<const N: usize, const GPIOS: usize> MemoryMapped for Blocks<N, GPIOS> {
+    fn read(&mut self, address: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
+        if self.of(address).clock_check(cx).is_ok() {
+            self.catch_up(cx);
+        }
+        self.of(address).read(address, size, cx)
+    }
+
+    fn write(
+        &mut self,
+        address: u32,
+        size: Size,
+        value: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), PeripheralFault> {
+        if self.of(address).clock_check(cx).is_ok() {
+            self.catch_up(cx);
+        }
+        self.of(address).write(address, size, value, cx)
+    }
+}
+
+impl<const N: usize, const GPIOS: usize> Registers for Blocks<N, GPIOS> {
+    fn interrupts(&self, cycle: u64) -> u64 {
+        self.0.iter().fold(0, |lines, bus| lines | u64::from(bus.block.requests.at(cycle)))
+    }
+
+    /// RESETS puts some of the blocks into reset. The others go on, and drive
+    /// what they did.
+    fn reset_alone(&mut self, initial: &Self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        for (bus, initial) in self.0.iter_mut().zip(&initial.0) {
+            if bus.in_reset(cx) {
+                bus.clone_from(initial);
+            } else {
+                (bus.block.driven, bus.block.offered) = ([0; 2], RESET_WORDS);
+                bus.block.publish(cx);
+            }
+        }
+        Ok(())
+    }
+
+    /// A clock that runs again. The function looks at the pins, as after a
+    /// write.
+    fn signal(&mut self, _: Signal, _: &mut BusCx) -> Result<(), PeripheralFault> {
+        Ok(())
+    }
+}
+
 /// Run the state machines, for as long as the chip runs: drive the pins
 /// when they change, and look ahead again whenever a register is written
 /// or a pin the state machines read changes.
-pub(crate) async fn run(cx: Cx<Bus<Pio>>) {
+pub(crate) async fn run<const N: usize, const GPIOS: usize>(cx: Cx<Blocks<N, GPIOS>>) {
     loop {
-        let (next, inputs) = cx.access(|pio, bus| {
-            if pio.in_reset(bus) {
-                return (None, Vec::new());
-            }
-            // A failure waits for the next access to the registers.
-            let _ = pio.block.catch_up(bus);
-            let pads = &bus.shared::<Shared>().bank0;
-            let (next, read) = pio.block.next_change(bus.nets, bus.clock, pads);
-            let next = next.into_iter().chain(pio.block.requests.coming(bus.cycle)).min();
-            let inputs = (0..GPIOS).filter(|pin| read >> pin & 1 != 0);
-            (next, inputs.map(|pin| pads[pin as usize].net).collect::<Vec<NetId>>())
+        // A failure waits for the next access to the registers.
+        let (next, inputs) = cx.access(|blocks, bus| {
+            blocks.catch_up(bus);
+            blocks.next_change(bus)
         });
         let mut waits: Vec<_> = inputs.into_iter().map(|net| cx.changed(net)).collect();
         waits.push(cx.written());
@@ -719,55 +504,56 @@ fn sm_register(offset: u32) -> Option<(usize, u32)> {
     (index < 4).then_some((index, offset % SM_REGISTERS))
 }
 
-impl Block for Pio {
+impl<const GPIOS: usize> Block for Pio<GPIOS> {
     fn read(&mut self, offset: u32, cx: &mut BusCx) -> Result<u32, Refused> {
-        self.catch_up(cx)?;
+        self.check()?;
+        let state = &mut self.state;
         match offset {
-            CTRL => Ok(self.late_at(CTRL).map_or(u32::from(self.enabled), |value| value & 0xF)),
-            FSTAT => Ok(self.fstat()),
-            FDEBUG => Ok(self.fdebug),
-            FLEVEL => Ok(self.flevel()),
+            CTRL => Ok(u32::from(state.enabled())),
+            FSTAT => Ok(state.fstat()),
+            FDEBUG => Ok(state.fdebug),
+            FLEVEL => Ok(state.flevel()),
             TXF0..RXF0 => Err(Refused::Unmodelled("a read of the write-only TXFn")),
             RXF0..IRQ => {
                 let index = ((offset - RXF0) / 4) as usize;
-                self.check_served(4 + index, cx)?;
+                check_served(&self.dreqs[4 + index], cx)?;
                 // "The data returned to the system on a read from an empty
                 // FIFO is undefined" (table 382).
-                let word = self.sms[index].rx.pop().ok_or(Refused::Unmodelled(
+                let word = state.sms[index].rx.pop().ok_or(Refused::Unmodelled(
                     "a read of RXFn with the RX FIFO empty, whose data is undefined",
                 ))?;
-                self.sms[index].rx_read = Some(cx.cycle);
+                state.sms[index].rx_read = Some(cx.cycle);
                 // A state machine may wait for the room.
                 cx.wake();
                 Ok(word)
             }
-            IRQ => Ok(u32::from(self.irq)),
+            IRQ => Ok(u32::from(state.irq)),
             IRQ_FORCE => Err(Refused::Unmodelled("a read of the write-only IRQ_FORCE")),
-            INPUT_SYNC_BYPASS => Ok(self.bypass),
-            DBG_PADOUT => Ok(self.out),
-            DBG_PADOE => Ok(self.oe),
+            INPUT_SYNC_BYPASS => Ok(state.bypass),
+            DBG_PADOUT => Ok(state.out),
+            DBG_PADOE => Ok(state.oe),
             DBG_CFGINFO => Ok(CFGINFO),
             INSTR_MEM0..SM0_CLKDIV => {
                 Err(Refused::Unmodelled("a read of the write-only instruction memory"))
             }
-            INTR => Ok(self.intr()),
-            IRQ0_INTE => Ok(self.inte[0]),
-            IRQ0_INTF => Ok(self.intf[0]),
-            IRQ0_INTS => Ok(self.ints(0)),
-            IRQ1_INTE => Ok(self.inte[1]),
-            IRQ1_INTF => Ok(self.intf[1]),
-            IRQ1_INTS => Ok(self.ints(1)),
+            INTR => Ok(state.intr()),
+            IRQ0_INTE => Ok(state.inte[0]),
+            IRQ0_INTF => Ok(state.intf[0]),
+            IRQ0_INTS => Ok(state.ints(0)),
+            IRQ1_INTE => Ok(state.inte[1]),
+            IRQ1_INTF => Ok(state.intf[1]),
+            IRQ1_INTS => Ok(state.ints(1)),
             _ => {
                 let (index, register) = sm_register(offset).ok_or(Refused::NoModel)?;
-                let sm = &self.sms[index];
+                let sm = &state.sms[index];
                 match register {
-                    CLKDIV => Ok(self.late_at(offset).unwrap_or(sm.clkdiv)),
+                    CLKDIV => Ok(state.clkdiv(index)),
                     EXECCTRL => Ok(sm.execctrl | if sm.exec_stalled { EXEC_STALLED } else { 0 }),
                     SHIFTCTRL => Ok(sm.shiftctrl),
                     ADDR => Ok(u32::from(sm.pc)),
                     // "Read to see the instruction currently addressed by
                     // state machine 0's program counter" (table 376).
-                    INSTR => Ok(u32::from(self.instructions[usize::from(sm.pc)])),
+                    INSTR => Ok(u32::from(state.instructions[usize::from(sm.pc)])),
                     PINCTRL => Ok(sm.pinctrl),
                     _ => Err(Refused::NoModel),
                 }
@@ -776,40 +562,42 @@ impl Block for Pio {
     }
 
     fn write(&mut self, offset: u32, value: u32, cx: &mut BusCx) -> Result<(), Refused> {
-        self.catch_up(cx)?;
+        self.check()?;
+        let state = &mut self.state;
         match offset {
             CTRL => {
-                self.late_write(CTRL, value, cx.cycle);
-                for (index, divider) in self.dividers.iter_mut().enumerate() {
+                let (enabled, restarted) = ((value & 0xF) as u8, (value >> 4 & 0xF) as u8);
+                state.late_write(LateWrite::Ctrl { enabled, restarted }, cx.cycle);
+                for (index, divider) in state.dividers.iter_mut().enumerate() {
                     if value >> (8 + index) & 1 != 0 {
                         *divider = Divider::restarted(cx.cycle + 1);
                     }
                 }
             }
-            FDEBUG => self.fdebug &= !(value & 0x0F0F_0F0F),
+            FDEBUG => state.fdebug &= !(value & 0x0F0F_0F0F),
             TXF0..RXF0 => {
                 // "Attempting to write to a full FIFO has no effect on the
                 // FIFO state or contents, and sets the sticky
                 // FDEBUG_TXOVER error flag for this FIFO" (table 381).
                 let index = ((offset - TXF0) / 4) as usize;
-                self.check_served(index, cx)?;
-                let sm = &mut self.sms[index];
+                check_served(&self.dreqs[index], cx)?;
+                let sm = &mut state.sms[index];
                 if sm.tx.len() == sm.depths().0 {
-                    self.fdebug |= 1 << (16 + index);
+                    state.fdebug |= 1 << (16 + index);
                 } else {
                     sm.tx.push(value);
                 }
             }
-            IRQ => self.irq &= !(value as u8),
-            IRQ_FORCE => self.irq |= value as u8,
-            INPUT_SYNC_BYPASS => self.bypass = value,
+            IRQ => state.irq &= !(value as u8),
+            IRQ_FORCE => state.irq |= value as u8,
+            INPUT_SYNC_BYPASS => state.bypass = value,
             INSTR_MEM0..SM0_CLKDIV => {
-                self.instructions[((offset - INSTR_MEM0) / 4) as usize] = value as u16;
+                state.instructions[((offset - INSTR_MEM0) / 4) as usize] = value as u16;
             }
-            IRQ0_INTE => self.inte[0] = value & INT_BITS,
-            IRQ0_INTF => self.intf[0] = value & INT_BITS,
-            IRQ1_INTE => self.inte[1] = value & INT_BITS,
-            IRQ1_INTF => self.intf[1] = value & INT_BITS,
+            IRQ0_INTE => state.inte[0] = value & INT_BITS,
+            IRQ0_INTF => state.intf[0] = value & INT_BITS,
+            IRQ1_INTE => state.inte[1] = value & INT_BITS,
+            IRQ1_INTF => state.intf[1] = value & INT_BITS,
             FSTAT
             | FLEVEL
             | RXF0..IRQ
@@ -823,7 +611,7 @@ impl Block for Pio {
             }
             _ => {
                 let (index, register) = sm_register(offset).ok_or(Refused::NoModel)?;
-                let sm = &mut self.sms[index];
+                let sm = &mut state.sms[index];
                 match register {
                     CLKDIV => {
                         // "If INT is 0, FRAC must also be 0" (table 390).
@@ -832,7 +620,8 @@ impl Block for Pio {
                                 "a clock divider with INT 0 and FRAC not 0",
                             ));
                         }
-                        self.late_write(offset, value & CLKDIV_BITS, cx.cycle);
+                        let value = value & CLKDIV_BITS;
+                        state.late_write(LateWrite::Clkdiv { index, value }, cx.cycle);
                     }
                     EXECCTRL => sm.execctrl = value & EXECCTRL_BITS,
                     SHIFTCTRL => {
@@ -871,13 +660,7 @@ impl Block for Pio {
     }
 
     fn reset(&mut self) {
-        *self = Pio {
-            offered: self.offered,
-            cycle: self.cycle,
-            dividers: [Divider::restarted(self.cycle); 4],
-            requests: self.requests,
-            ..Pio::new(self.index, self.outputs, self.dreqs, self.interrupts)
-        };
+        self.state = State::new(self.state.name, self.state.cycle);
     }
 
     fn interrupts(&self, cycle: u64) -> u64 {

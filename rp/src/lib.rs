@@ -226,7 +226,7 @@ struct Outputs {
     /// The UARTs' transmit data and DREQs.
     uart: [uart::Outputs; 2],
     /// The PIO blocks' output levels and output enables.
-    pio: [pio::Outputs; 2],
+    pio: [pio::Outputs<{ rp2040::GPIOS.len() }>; 2],
     /// The PWM's outputs.
     pwm: pwm::Outputs<{ pwm::RP2040_SLICES }>,
     /// The SPIs' outputs.
