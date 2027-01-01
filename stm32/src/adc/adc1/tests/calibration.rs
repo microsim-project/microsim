@@ -143,12 +143,12 @@ fn an_extended_calibration_resets_its_mode() {
 /// factors may be accessed.
 #[test]
 fn an_access_to_a_factor_needs_the_adc_on_and_idle() {
-    assert_eq!(powered().refused(reg::CALFACT2, FACTORS[0]), IDLE);
-    assert_eq!(powered().refused(reg::CALFACT, LATCH_COEF), IDLE);
+    assert_eq!(powered().refused(reg::CALFACT2, FACTORS[0]), IDLE[0]);
+    assert_eq!(powered().refused(reg::CALFACT, LATCH_COEF), IDLE[0]);
     let mut b = ready();
     b.four().regular(&[1]).set(reg::CALFACT, CAPTURE_COEF).command(ADSTART);
-    assert_eq!(b.refused(reg::CALFACT2, FACTORS[0]), IDLE);
-    assert_eq!(what(b.mcu.read(ADC + reg::CALFACT2, Size::Word).unwrap_err()), IDLE);
+    assert_eq!(b.refused(reg::CALFACT2, FACTORS[0]), IDLE[0]);
+    assert_eq!(what(b.mcu.read(ADC + reg::CALFACT2, Size::Word).unwrap_err()), IDLE[0]);
     let reserved = "a reserved calibration factor or mode of ADC1 (table 309)";
     for (index, value) in [(8, FACTORS[8]), (9, 0x0302_1200)] {
         let mut b = ready();

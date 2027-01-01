@@ -124,6 +124,7 @@
 //!   autonomous mode, and Stop 3 with ADEN set, in which the ADC has no
 //!   function (table 100)
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use microsim_core::peripheral::task::{Async, Cx, Registers};
@@ -619,8 +620,10 @@ impl Regs {
             Hold::Idle
         };
         gate::hold_tell(self.gate, hold, cx);
-        if cx.shared::<Shared>().u5.adc1_samplings.is_heard != self.enabled {
-            cx.shared_mut::<Shared>().u5.adc1_samplings.is_heard = self.enabled;
+        if cx.shared::<Shared>().u5.adc_samplings[0].is_heard != self.enabled {
+            for samplings in &mut cx.shared_mut::<Shared>().u5.adc_samplings {
+                samplings.is_heard = self.enabled;
+            }
         }
     }
 
@@ -893,7 +896,7 @@ impl Regs {
         Ok(volts.map(|volts| code(volts, vref, self.bits())))
     }
 
-    /// The cycles for which a sampling of ADC1 still holds `job` in its
+    /// The cycles for which a sampling of ADC1 or ADC2 still holds `job` in its
     /// conversion phase: section 34.4.29.
     fn hold(&self, job: &Job, cx: &BusCx) -> Result<u64, PeripheralFault> {
         let most = match self.pwrr & (VREFPROT | VREFSECSMP) {
@@ -903,23 +906,31 @@ impl Regs {
         };
         let clock = self.clock(cx)?;
         let converting = clock.time(job.sampled_at, cx)..clock.time(job.done_at, cx);
-        let samplings = &cx.shared::<Shared>().u5.adc1_samplings.recent;
-        let starts = samplings.iter().filter(|(start, _)| converting.contains(start)).count();
-        Ok(most.min(starts as u64) - job.held)
+        // ADC1 and ADC2 may start one together.
+        let samplings = cx.shared::<Shared>().u5.adc_samplings.iter().flat_map(|adc| &adc.recent);
+        let starts: BTreeSet<_> =
+            samplings.map(|&(start, _)| start).filter(|start| converting.contains(start)).collect();
+        // A new one may take the place of an old one among the recent.
+        Ok(most.min(starts.len() as u64).saturating_sub(job.held))
     }
 
-    /// Report a conversion that a sampling of ADC1 disturbs: ES0587 rev 6
-    /// section 2.6.1.
+    /// Report a conversion that a sampling of ADC1 or ADC2 disturbs: ES0587
+    /// rev 6 section 2.6.1 and ES0553 rev 6 section 2.7.1.
     fn disturbed_check(&self, job: &Job, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        let samplings = &cx.shared::<Shared>().u5.adc1_samplings;
-        if self.common.divider() == 1 && !samplings.is_divided {
+        let samplings = &cx.shared::<Shared>().u5.adc_samplings;
+        let is_divided = samplings.iter().any(|adc| adc.is_divided);
+        if self.common.divider() == 1 && !is_divided {
             return Ok(());
         }
         let clock = self.clock(cx)?;
         let (from, to) = (clock.time(job.started_at, cx), clock.time(job.done_at, cx));
-        if samplings.recent.iter().any(|&(start, end)| start < to && end > from) {
-            let by = "ADC4, whose conversion a sampling of ADC1 disturbs without 0 in both PRESC \
-                      (ES0587 rev 6 section 2.6.1)";
+        if samplings
+            .iter()
+            .flat_map(|adc| &adc.recent)
+            .any(|&(start, end)| start < to && end > from)
+        {
+            let by = "ADC4, whose conversion a sampling of ADC1 or ADC2 disturbs without 0 in \
+                      both PRESC (ES0587 rev 6 section 2.6.1)";
             cx.report(Finding::erratum(cx.time(), by));
         }
         Ok(())

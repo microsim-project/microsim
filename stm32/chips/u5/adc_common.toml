@@ -2,8 +2,8 @@
 # 33.7.
 #
 # The registers, their offsets and their reset values are taken by script from
-# the manual. CSR, CDR and CDR2 are of dual mode, and unchecked until a model uses
-# them.
+# the manual. CSR, CDR and CDR2 are of dual mode, which the chips with one of these
+# ADCs do not have: adc_common_dual.toml.
 
 [register]
 CSR = { offset = 0x00, reset = 0x0000_0000 }

@@ -1,10 +1,13 @@
-//! ADC1, the 14-bit ADC of the STM32U5: RM0456 rev 7 chapter 33, with the
-//! limits of DS14216 rev 5 tables 105, 111 and 113.
+//! ADC1 and ADC2, the 14-bit ADCs of the STM32U5: RM0456 rev 7 chapter 33, with
+//! the limits of DS14216 rev 5 tables 105, 111 and 113.
+//!
+//! The STM32U595 and STM32U5A5 have ADC2, which is as ADC1. What the two do
+//! together is in the module `dual`.
 //!
 //! An async peripheral (see [`microsim_core::peripheral::task`]): the registers
-//! are [`Regs`], and the function wakes for the next step of what the ADC does
-//! and for its triggers. The common registers, the peripheral `ADC12`, are of
-//! the same model.
+//! are [`Regs`], and the function wakes for the next step of what the ADCs do
+//! and for their triggers. Both ADCs and the common registers, the peripheral
+//! `ADC12`, are one peripheral.
 //!
 //! # Clock
 //!
@@ -64,10 +67,10 @@
 //! multiplies it, and LSHIFT shifts it to the left.
 //!
 //! Regular results go through a FIFO of eight, or with OVRMOD through a single
-//! register. One that finds no room sets OVR. The DMA request of `ADC1_DMA` is
-//! high while there is a result, but not while OVR is set. In one-shot mode,
-//! the last item of the DMA's block ends the conversions, and ADC_DR keeps its
-//! value until firmware clears DMNGT.
+//! register. One that finds no room sets OVR. The DMA request, `ADC1_DMA` or
+//! `ADC2_DMA`, is high while there is a result, but not while OVR is set. In
+//! one-shot mode, the last item of the DMA's block ends the conversions, and
+//! ADC_DR keeps its value until firmware clears DMNGT.
 // TODO: measure on hardware: what a clear of EOC without a read of ADC_DR
 // leaves in the FIFO (the model: the result), and ADSTP (the model: all).
 //!
@@ -131,6 +134,25 @@ use crate::trigger::{self, Triggers};
 use crate::u5::{self, Line};
 use crate::{Context, Description, ModelledRegister, Names, PeripheralDescription, Shared, mdf};
 
+/// A message about each of the ADCs, whose name goes between the parts.
+macro_rules! both {
+    ($first:literal $(, $part:literal)*) => {
+        [concat!($first $(, "ADC1", $part)*), concat!($first $(, "ADC2", $part)*)]
+    };
+}
+
+/// The same about the ADC `$adc` alone.
+macro_rules! of {
+    ($adc:expr, $($part:literal),+ $(,)?) => {
+        both!($($part),+)[$adc.index]
+    };
+}
+
+mod dual;
+
+use dual::Dual;
+pub use dual::Regs;
+
 /// Offsets of the registers: sections 33.6 and 33.7.
 pub mod reg {
     pub const ISR: u32 = 0x00;
@@ -159,8 +181,11 @@ pub mod reg {
     pub const DIFSEL: u32 = 0xC0;
     pub const CALFACT: u32 = 0xC4;
     pub const CALFACT2: u32 = 0xC8;
-    /// ADC12_CCR, from the base of ADC1.
+    /// ADC12_CSR, ADC12_CCR, ADC12_CDR and ADC12_CDR2, from the base of ADC1.
+    pub const CSR: u32 = COMMON;
     pub const CCR: u32 = COMMON + 0x08;
+    pub const CDR: u32 = COMMON + 0x0C;
+    pub const CDR2: u32 = COMMON + 0x10;
     /// The common registers.
     pub const COMMON: u32 = 0x300;
 }
@@ -306,8 +331,19 @@ pub const REGISTERS: &[ModelledRegister] = &[
 pub const COMMON_REGISTERS: &[ModelledRegister] =
     &[ModelledRegister { name: "CCR", offset: reg::CCR - reg::COMMON, reset: Some(0) }];
 
+/// The common registers of a chip with ADC2.
+pub const DUAL_REGISTERS: &[ModelledRegister] = &[
+    ModelledRegister { name: "CSR", offset: reg::CSR - reg::COMMON, reset: Some(0) },
+    ModelledRegister { name: "CCR", offset: reg::CCR - reg::COMMON, reset: Some(0) },
+    ModelledRegister { name: "CDR", offset: reg::CDR - reg::COMMON, reset: Some(0) },
+    ModelledRegister { name: "CDR2", offset: reg::CDR2 - reg::COMMON, reset: Some(0) },
+];
+
 /// The signals ADC_AWDx_OUT, for the timers.
 pub const AWD: [&str; 3] = ["ADC1_AWD1", "ADC1_AWD2", "ADC1_AWD3"];
+pub const AWD_ADC2: [&str; 3] = ["ADC2_AWD1", "ADC2_AWD2", "ADC2_AWD3"];
+
+const NAMES: [&str; 2] = ["ADC1", "ADC2"];
 
 /// The regular triggers by EXTSEL: table 307.
 const TRIGGERS: &[(u32, trigger::Input)] = &[
@@ -417,90 +453,48 @@ const FACTORS: [u32; 9] = [
 /// The calibration mode that is the extended one: section 33.4.8.
 const EXTENDED: u32 = 0x0302_1100;
 
-const RESERVED: &str = "a reserved bit or value of an ADC1 register";
-const STARTED: &str = "a change of ADC1's settings of a group while ADSTART or JADSTART is set";
-const ENABLED: &str =
-    "a change of DEEPPWD, ADVREGEN, ADCALLIN, ADC1_DIFSEL or ADC12_CCR while ADC1 is not disabled";
-const IDLE: &str = "an access to a calibration factor of ADC1 without ADEN or while it converts";
+const RESERVED: [&str; 2] = both!("a reserved bit or value of an ", " register");
+const STARTED: [&str; 2] =
+    both!("a change of ", "'s settings of a group while ADSTART or JADSTART is set");
+const ENABLED: [&str; 2] = both!(
+    "a change of DEEPPWD, ADVREGEN, ADCALLIN, ",
+    "_DIFSEL or ADC12_CCR while ",
+    " is not disabled"
+);
+const IDLE: [&str; 2] =
+    both!("an access to a calibration factor of ", " without ADEN or while it converts");
 
 /// The two groups of channels.
 const REGULAR: usize = 0;
 const INJECTED: usize = 1;
 
-/// Add the ADC.
+/// Add ADC1, with the common registers, and ADC2 on a chip that has it: one
+/// peripheral, as they share those, the interrupt and the clock.
 ///
 /// # Panics
 ///
 /// If the description lacks what it needs.
 pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
-    let name = &description.name;
+    if description.name != NAMES[0] {
+        return;
+    }
     let &[irq] = description.interrupts.as_slice() else { panic!("ADC1 has one interrupt") };
-    let base = description.base;
-    // Any four addresses of the ADC's own do.
-    let mut triggers = |which: u32, by, table| {
-        [0u32, 1].map(|edge| Triggers::new(base + 2 * which + edge, by, table, cx))
-    };
-    let triggers = [
-        triggers(0, "ADC1's trigger", TRIGGERS),
-        triggers(1, "ADC1's injected trigger", INJECTED_TRIGGERS),
-    ];
-    let regs = Regs {
-        base,
-        names: Names::new(description),
-        gate: cx.gate(name),
-        irq,
-        wiring: Wiring::new(name, chip, cx).map(Arc::new),
-        isr: 0,
-        ier: 0,
-        cfgr1: CFGR1_RESET,
-        cfgr2: 0,
-        smpr: [0; 2],
-        pcsel: 0,
-        sqr: [0; 4],
-        jsqr: 0,
-        ofr: [0; 4],
-        gcomp: 0,
-        awdcr: [0; 2],
-        ltr: [0; 3],
-        htr: [THRESHOLD; 3],
-        difsel: 0,
-        common: Common::RESET,
-        power: DEEPPWD,
-        calindex: 0,
-        regulator: None,
-        regulator_due: None,
-        is_regulated: false,
-        has_waited: false,
-        calibrated_at: None,
-        factors: DEFAULTS,
-        written: [None; 10],
-        calfact: 0,
-        calfact2: 0,
-        enabled: false,
-        ready_at: None,
-        triggers,
-        groups: [Group::default(); 2],
-        is_pending: false,
-        job: None,
-        fifo: VecDeque::new(),
-        dr: Some(0),
-        jdr: [Some(0); 4],
-        injected_last: None,
-        outside: 0,
-        masked: [false; 3],
-        is_over: false,
-        requested: None,
-        interrupted_before: false,
-        changed_at: 0,
-        user: User::default(),
-    };
-    let size = description.size;
-    let id = cx.builder.peripheral(name, base, base + (size - 1), Async::new(regs, behaviour));
-    let common = base + reg::COMMON;
-    cx.claim(id, common, common + (size - 1));
+    let (base, size) = (description.base, description.size);
+    let descriptions = NAMES.iter().filter_map(|name| chip.peripheral(name));
+    let adcs: Vec<Adc> = descriptions
+        .enumerate()
+        .map(|(index, description)| Adc::new(index, description, chip, cx))
+        .collect();
+    let others = [base + 0x100, base + reg::COMMON];
+    let others = if adcs.len() > 1 { &others[..] } else { &others[1..] };
+    let regs = Regs::new(base, irq, adcs);
+    let id = cx.builder.peripheral(NAMES[0], base, base + (size - 1), Async::new(regs, behaviour));
+    for &first in others {
+        cx.claim(id, first, first + (size - 1));
+    }
 }
 
-/// Add the common registers, which are the ADC's.
+/// Add the common registers, which are the ADCs'.
 pub fn common_add(_: &PeripheralDescription, _: &Description, _: &mut Context) {}
 
 /// What the ADC is connected to, on a chip with rails.
@@ -517,29 +511,31 @@ struct Wiring {
 }
 
 impl Wiring {
-    fn new(name: &str, chip: &Description, cx: &mut Context) -> Option<Wiring> {
+    fn new(index: usize, chip: &Description, cx: &mut Context) -> Option<Wiring> {
+        let name = NAMES[index];
         let analog = Analog::new(name, chip, cx)?;
         let request_signal = request_of(name, "");
         let net = cx.signal(&request_signal);
-        let modulator = cx.signal(mdf::ADC_SIGNAL);
+        let modulator = cx.signal(mdf::ADC_SIGNALS[index]);
         Some(Wiring {
             pins: std::array::from_fn(|channel| input(name, channel, chip, cx)),
             analog,
+            // DS13633 rev 3 table 117 has one value for both.
             regulator: StartUp::of(chip, "tADCVREG_STUP(ADC1)", cx),
             request: cx.sim.driver_add(net, Electrical::PLACEHOLDER),
             request_signal,
             modulator: (modulator, cx.sim.driver_add(modulator, Electrical::PLACEHOLDER)),
-            outs: Outs::new(AWD, cx),
+            outs: Outs::new([AWD, AWD_ADC2][index], cx),
         })
     }
 }
 
-/// Take the ADC through its steps, and start it on its triggers.
+/// Take the ADCs through their steps, and start them on their triggers.
 async fn behaviour(cx: Cx<Regs>) {
-    if cx.regs(|regs| regs.wiring.is_none()) {
+    if cx.regs(|regs| !regs.has_rails()) {
         return;
     }
-    cx.access(|regs, bus| regs.wiring().outs.reset(bus));
+    cx.access(|regs, bus| regs.outs_reset(bus));
     loop {
         let wake = cx.access(|regs, bus| {
             regs.catch_up(bus).unwrap_or_else(|fault| {
@@ -547,8 +543,7 @@ async fn behaviour(cx: Cx<Regs>) {
                 None
             })
         });
-        let nets: Vec<_> =
-            cx.regs(|regs| regs.triggers.as_flattened().iter().filter_map(Triggers::net).collect());
+        let nets = cx.regs(|regs| regs.nets());
         first(
             [cx.written(), cx.clock_changed()]
                 .into_iter()
@@ -594,11 +589,11 @@ struct Job {
 
 /// The registers, and what the ADC does.
 #[derive(Clone)]
-pub struct Regs {
-    base: u32,
+pub(super) struct Adc {
+    /// 0 for ADC1, the master, and 1 for ADC2.
+    index: usize,
     names: Names,
     gate: Gate,
-    irq: u32,
     wiring: Option<Arc<Wiring>>,
     /// The flags of ADC_ISR but LDORDY.
     isr: u32,
@@ -657,16 +652,97 @@ pub struct Regs {
     is_over: bool,
     /// The level that the DMA request was last driven to.
     requested: Option<bool>,
-    /// The interrupt request before its last change, and the cycle of that.
-    interrupted_before: bool,
-    changed_at: u64,
+    /// The dual mode, and whether a trigger starts the groups of ADC1, for an
+    /// ADC2 that is started with it.
+    dual: Dual,
+    is_led_by_trigger: [bool; 2],
+    /// The starts that [`Regs`] is to make, as they are of both ADCs: the group
+    /// and the time.
+    asked: Vec<(usize, Time)>,
+    /// The regular conversions wait for the injected ones of either ADC.
+    is_held: bool,
+    /// The tick since which the ADC has been free.
+    free_at: u64,
+    /// When the next regular conversions begin, asked for during the last ones,
+    /// for an interleaved ADC2.
+    follows_at: Option<u64>,
     /// The clock that RCC has to keep for it.
     user: User,
 }
 
-impl Regs {
+impl Adc {
+    fn new(
+        index: usize,
+        description: &PeripheralDescription,
+        chip: &Description,
+        cx: &mut Context,
+    ) -> Adc {
+        let base = description.base;
+        // Any four addresses of the ADC's own do.
+        let mut triggers = |which: u32, by, table| {
+            [0u32, 1].map(|edge| Triggers::new(base + 2 * which + edge, by, table, cx))
+        };
+        let triggers = [
+            triggers(0, both!("", "'s trigger")[index], TRIGGERS),
+            triggers(1, both!("", "'s injected trigger")[index], INJECTED_TRIGGERS),
+        ];
+        Adc {
+            index,
+            names: Names::new(description),
+            gate: cx.gate(&description.name),
+            wiring: Wiring::new(index, chip, cx).map(Arc::new),
+            isr: 0,
+            ier: 0,
+            cfgr1: CFGR1_RESET,
+            cfgr2: 0,
+            smpr: [0; 2],
+            pcsel: 0,
+            sqr: [0; 4],
+            jsqr: 0,
+            ofr: [0; 4],
+            gcomp: 0,
+            awdcr: [0; 2],
+            ltr: [0; 3],
+            htr: [THRESHOLD; 3],
+            difsel: 0,
+            common: Common::RESET,
+            power: DEEPPWD,
+            calindex: 0,
+            regulator: None,
+            regulator_due: None,
+            is_regulated: false,
+            has_waited: false,
+            calibrated_at: None,
+            factors: DEFAULTS,
+            written: [None; 10],
+            calfact: 0,
+            calfact2: 0,
+            enabled: false,
+            ready_at: None,
+            triggers,
+            groups: [Group::default(); 2],
+            is_pending: false,
+            job: None,
+            fifo: VecDeque::new(),
+            dr: Some(0),
+            jdr: [Some(0); 4],
+            injected_last: None,
+            outside: 0,
+            masked: [false; 3],
+            is_over: false,
+            requested: None,
+            dual: Dual::default(),
+            is_led_by_trigger: [false; 2],
+            asked: Vec::new(),
+            is_held: false,
+            free_at: 0,
+            follows_at: None,
+            user: User::default(),
+        }
+    }
+
     fn wiring(&self) -> Arc<Wiring> {
-        self.wiring.clone().expect("a chip without rails has no access to ADC1")
+        self.wiring.clone().expect("a chip without rails has no access to an ADC")
     }
 
     /// RES.
@@ -686,6 +762,9 @@ impl Regs {
 
     /// Whether a hardware trigger starts `group`, and not software.
     fn is_triggered(&self, group: usize) -> bool {
+        if self.index == 1 && self.dual.couples(group) {
+            return self.is_led_by_trigger[group];
+        }
         if group == REGULAR { self.has(EXTEN) } else { self.jsqr & JEXTEN != 0 }
     }
 
@@ -741,7 +820,11 @@ impl Regs {
     fn user_follow(&mut self, cx: &mut BusCx) {
         self.user.follow(self.regulator.is_some(), self.gate, cx);
         let hold = if self.enabled || self.calibrated_at.is_some() {
-            Hold::Unstoppable("stopping the clock of ADC1 while it is enabled or calibrates")
+            Hold::Unstoppable(of!(
+                self,
+                "stopping the clock of ",
+                " while it is enabled or calibrates"
+            ))
         } else {
             Hold::Idle
         };
@@ -749,19 +832,6 @@ impl Regs {
     }
 
     // ---- what happens by itself ----
-
-    /// Do what is due by the cycle being processed. The next cycle at which
-    /// something is.
-    fn catch_up(&mut self, cx: &mut BusCx) -> Result<Option<u64>, PeripheralFault> {
-        let result = self.noting(cx.cycle, |regs| {
-            regs.steps_take(cx)?;
-            regs.triggers_take(cx)?;
-            regs.steps_take(cx)
-        });
-        self.request_drive(cx);
-        result?;
-        self.next(cx)
-    }
 
     /// The next cycle at which something happens by itself.
     fn next(&self, cx: &BusCx) -> Result<Option<u64>, PeripheralFault> {
@@ -835,7 +905,9 @@ impl Regs {
         for (time, group) in times {
             if group == REGULAR {
                 self.regular_trigger(time, cx)?;
-            } else if self.groups[INJECTED].left == 0 && !self.groups[INJECTED].waits {
+            } else if self.dual.couples(INJECTED)
+                || self.groups[INJECTED].left == 0 && !self.groups[INJECTED].waits
+            {
                 self.start(INJECTED, time, cx)?;
             }
         }
@@ -849,14 +921,19 @@ impl Regs {
         if self.is_over || regular.left > 0 || regular.waits {
             return Ok(());
         }
+        if self.dual.couples(REGULAR) {
+            return self.start(REGULAR, time, cx);
+        }
         if injected.waits || injected.left > 0 && self.has(AUTDLY) {
             // Section 33.4.28: "The conversion then starts at the end of the
             // delay of the injected sequence." In figure 245 it starts right
             // after the injected conversions, with JEOS set.
-            return refused(
-                "a regular trigger of ADC1 with AUTDLY during the injected conversions or before \
-                 JEOS is cleared, for which section 33.4.28 and figure 245 differ",
-            );
+            return refused(of!(
+                self,
+                "a regular trigger of ",
+                " with AUTDLY during the injected conversions or before \
+                 JEOS is cleared, for which section 33.4.28 and figure 245 differ"
+            ));
         }
         if injected.left == 0 {
             return self.start(REGULAR, time, cx);
@@ -889,18 +966,27 @@ impl Regs {
     }
 
     /// Start converting `group` for a trigger at `time`, or for its start bit.
+    ///
+    /// Where that is of both ADCs, or interrupts both, [`Regs`] does it.
     fn start(&mut self, group: usize, time: Time, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        if self.dual.couples(group) || self.dual.couples(REGULAR) {
+            self.asked.push((group, time));
+            return Ok(());
+        }
         self.start_check(group, cx)?;
         let clock = self.clock(cx)?;
         self.groups[group].left = self.length(group);
-        let mut resets = false;
-        if group == INJECTED {
-            resets = self.abort(cx);
-            if self.is_resumed() {
-                (self.groups[REGULAR].samples, self.groups[REGULAR].sum) = (0, Some(0));
-            }
-        }
+        let resets = group == INJECTED && self.regular_cut(cx);
         self.begin(group, clock.tick(time, cx) + Self::latency(&clock, resets), &clock, cx)
+    }
+
+    /// Have an injected start reset the regular conversion under way. Whether
+    /// there was one.
+    fn regular_cut(&mut self, cx: &mut BusCx) -> bool {
+        if self.is_resumed() {
+            (self.groups[REGULAR].samples, self.groups[REGULAR].sum) = (0, Some(0));
+        }
+        self.job.is_some_and(|job| job.group == REGULAR) && self.abort(cx)
     }
 
     /// Check what a start of `group` needs.
@@ -911,7 +997,11 @@ impl Regs {
             self.channel_check(channel, &wiring)?;
         }
         if sequence.len() > 1 && self.htr[0] & AWDFILT1 != 0 && self.is_guarded(0, group, None) {
-            return undefined("AWDFILT1 in ADC1_HTR1 with several channels in the sequence");
+            return undefined(of!(
+                self,
+                "AWDFILT1 in ",
+                "_HTR1 with several channels in the sequence"
+            ));
         }
         if group == INJECTED
             && self.gcomp & GCOMP != 0
@@ -931,12 +1021,16 @@ impl Regs {
         };
         let (offsets, linearity) = ([OFFSETS, INTERNAL_OFFSET], LINEARITY.collect::<Vec<usize>>());
         if is(&DEFAULTS, &offsets) {
-            hasty("an ADC1 conversion without a calibration (ADCAL, ADC1_CALFACT2)", cx);
+            hasty(of!(self, "an ", " conversion without a calibration (ADCAL, ", "_CALFACT2)"), cx);
         } else if !is(&FACTORS, &offsets) {
-            return refused("an ADC1 conversion with calibration factors of another chip");
+            return refused(of!(
+                self,
+                "an ",
+                " conversion with calibration factors of another chip"
+            ));
         }
         if !is(&DEFAULTS, &linearity) && !is(&FACTORS, &linearity) {
-            return refused("an ADC1 conversion with linearity factors of another chip");
+            return refused(of!(self, "an ", " conversion with linearity factors of another chip"));
         }
         Ok(())
     }
@@ -944,7 +1038,7 @@ impl Regs {
     /// Refuse a channel that the chip lacks, that is off or not preselected.
     fn channel_check(&self, channel: usize, wiring: &Wiring) -> Result<(), PeripheralFault> {
         match channel {
-            CHANNELS.. => return refused(RESERVED),
+            CHANNELS.. => return refused(RESERVED[self.index]),
             VREFINT => self.common.channel_check(Inside::Vrefint)?,
             VBAT => self.common.channel_check(Inside::Vbat)?,
             VSENSE => self.common.channel_check(Inside::Vsense)?,
@@ -952,12 +1046,16 @@ impl Regs {
                 let is_differential = self.difsel >> channel & 1 != 0;
                 let last = channel + usize::from(is_differential);
                 if wiring.pins[channel..=last].iter().any(Option::is_none) {
-                    return refused("a channel of ADC1 that the package has no pin for");
+                    return refused(of!(self, "a channel of ", " that the package has no pin for"));
                 }
             }
         }
         if self.pcsel >> channel & 1 == 0 {
-            return undefined("a conversion of a channel whose bit in ADC1_PCSEL is clear");
+            return undefined(of!(
+                self,
+                "a conversion of a channel whose bit in ",
+                "_PCSEL is clear"
+            ));
         }
         Ok(())
     }
@@ -966,14 +1064,17 @@ impl Regs {
     fn ready_check(&self, cx: &mut BusCx) {
         let Some(since) = self.regulator else { return };
         if !self.has_waited && cx.time() < Started::after(since, self.wiring().regulator).latest {
-            cx.report(Finding::busy(cx.time(), "ADC1, whose regulator may not be ready yet"));
+            cx.report(Finding::busy(
+                cx.time(),
+                of!(self, "", ", whose regulator may not be ready yet"),
+            ));
         }
     }
 
     /// Report an ADC clock outside its range.
-    fn speed_check(clock: &Clock, cx: &mut BusCx) {
+    fn speed_check(&self, clock: &Clock, cx: &mut BusCx) {
         if !CLOCK.contains(&clock.hz(cx)) {
-            off_speed("ADC1, whose clock is outside 5 to 55 MHz", cx);
+            off_speed(of!(self, "", ", whose clock is outside 5 to 55 MHz"), cx);
         }
     }
 
@@ -988,16 +1089,20 @@ impl Regs {
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
         let Some(&channel) = self.sequence(group).get(self.groups[group].position) else {
-            return undefined("a sequence of ADC1 that was made shorter than where it is");
+            return undefined(of!(
+                self,
+                "a sequence of ",
+                " that was made shorter than where it is"
+            ));
         };
         self.masked = [false; 3];
         let sampled_at = tick + Self::ticks(clock, self.sampling(channel));
         let done_at = sampled_at + Self::ticks(clock, CONVERTING[self.res()]);
         self.job = Some(Job { group, channel, sampled_at, done_at, code: None });
-        if cx.shared::<Shared>().u5.adc1_samplings.is_heard {
+        if cx.shared::<Shared>().u5.adc_samplings[self.index].is_heard {
             let sampling = (clock.time(tick, cx), clock.time(sampled_at, cx));
             let is_divided = clock.divider > 1;
-            cx.shared_mut::<Shared>().u5.adc1_samplings.push(sampling, is_divided);
+            cx.shared_mut::<Shared>().u5.adc_samplings[self.index].push(sampling, is_divided);
         }
         Ok(())
     }
@@ -1005,9 +1110,9 @@ impl Regs {
     /// End the conversion under way, if there is one. Whether there was.
     fn abort(&mut self, cx: &mut BusCx) -> bool {
         let Some(job) = self.job.take() else { return false };
-        if job.code.is_none() && cx.shared::<Shared>().u5.adc1_samplings.is_heard {
+        if job.code.is_none() && cx.shared::<Shared>().u5.adc_samplings[self.index].is_heard {
             let now = cx.time();
-            cx.shared_mut::<Shared>().u5.adc1_samplings.cut(now);
+            cx.shared_mut::<Shared>().u5.adc_samplings[self.index].cut(now);
         }
         true
     }
@@ -1022,6 +1127,10 @@ impl Regs {
         if injected.left > 0 {
             return self.begin(INJECTED, tick, &clock, cx);
         }
+        self.free_at = tick;
+        if self.is_held {
+            return Ok(());
+        }
         if regular.left > 0 {
             // Section 33.4.28: "in auto-injected mode …, a new regular
             // conversion can start only when the automatic delay of the
@@ -1031,6 +1140,10 @@ impl Regs {
         }
         if std::mem::take(&mut self.is_pending) {
             self.start_check(REGULAR, cx)?;
+            self.groups[REGULAR].left = self.length(REGULAR);
+            return self.begin(REGULAR, tick, &clock, cx);
+        }
+        if let Some(tick) = self.follows_at.take() {
             self.groups[REGULAR].left = self.length(REGULAR);
             return self.begin(REGULAR, tick, &clock, cx);
         }
@@ -1063,10 +1176,12 @@ impl Regs {
                         // DS14216 table 105: VCMIV is VREF+ / 2 ± 10 %.
                         let common = f64::midpoint(positive, negative) / (vref / 2.0);
                         if !(0.9..=1.1).contains(&common) {
-                            return undefined(
-                                "a differential conversion of ADC1 whose inputs are not biased at \
-                                 VREF+ / 2 within 10 %",
-                            );
+                            return undefined(of!(
+                                self,
+                                "a differential conversion of ",
+                                " whose inputs are not biased at \
+                                 VREF+ / 2 within 10 %"
+                            ));
                         }
                         Some(f64::midpoint(vref, positive - negative))
                     }
@@ -1141,7 +1256,7 @@ impl Regs {
         }
         if which == REGULAR && self.has(CONT) {
             self.groups[REGULAR].left = self.sequence(REGULAR).len();
-        } else if !is_triggered {
+        } else if !is_triggered && (which == INJECTED || self.follows_at.is_none()) {
             self.groups[which].started = false;
         }
     }
@@ -1162,14 +1277,18 @@ impl Regs {
                 // Table 313, and "the offset value must be lower than the
                 // maximum conversion value".
                 if offset > 0x3FFF || offset & ((1 << fewer) - 1) != 0 {
-                    return undefined("an offset in ADC1_OFRy with bits outside its resolution");
+                    return undefined(of!(
+                        self,
+                        "an offset in ",
+                        "_OFRy with bits outside its resolution"
+                    ));
                 }
                 offset >>= fewer;
             }
             value += if ofr & POSOFF != 0 { offset } else { -offset };
             let saturation = ofr & (SSAT | USAT);
             if saturation != 0 && is_oversampled {
-                return refused("SSAT or USAT in ADC1_OFRy with the oversampler");
+                return refused(of!(self, "SSAT or USAT in ", "_OFRy with the oversampler"));
             }
             // Table 315. It has 0xE000 for 0 - 0x2000 with USAT, unlike its
             // other rows and table 314, which end at 0.
@@ -1177,7 +1296,7 @@ impl Regs {
                 0 => value,
                 SSAT => value.clamp(-(1 << (bits - 1)), (1 << (bits - 1)) - 1),
                 USAT => value.clamp(0, (1 << bits) - 1),
-                _ => return undefined("SSAT together with USAT in ADC1_OFRy"),
+                _ => return undefined(of!(self, "SSAT together with USAT in ", "_OFRy")),
             };
         }
         let mut compared = value << if is_oversampled { 0 } else { fewer };
@@ -1187,13 +1306,13 @@ impl Regs {
         }
         if self.gcomp & GCOMP != 0 {
             if value.unsigned_abs() >= 1 << 17 {
-                return undefined("GCOMP of ADC1_GCOMP on a result of 18 bits or more");
+                return undefined(of!(self, "GCOMP of ", "_GCOMP on a result of 18 bits or more"));
             }
             value = (value * i64::from(self.gcomp & GCOMPCOEFF) + (1 << 11)) >> 12;
             // The gain comes after the shift, and the comparison before it but
             // after the gain.
             if is_oversampled && (0..3).any(|which| self.is_guarded(which, job.group, None)) {
-                return refused("a watchdog of ADC1 on the oversampler with GCOMP");
+                return refused(of!(self, "a watchdog of ", " on the oversampler with GCOMP"));
             }
             compared = value << fewer;
         }
@@ -1261,17 +1380,19 @@ impl Regs {
             let unused = (1 << self.bits().1) - 1;
             let is_bad = |threshold| threshold & unused != 0 && threshold != THRESHOLD;
             if !self.is_oversampled(job.group) && (is_bad(low) || is_bad(high)) {
-                return undefined(
-                    "a threshold of ADC1's watchdogs with bits below its resolution (table 317)",
-                );
+                return undefined(of!(
+                    self,
+                    "a threshold of ",
+                    "'s watchdogs with bits below its resolution (table 317)"
+                ));
             }
             let Some(value) = value else {
-                let by = "ADC1's watchdog after a conversion of an unknown voltage";
+                let by = of!(self, "", "'s watchdog after a conversion of an unknown voltage");
                 cx.report(Finding::undefined_register(cx.time(), by));
                 continue;
             };
             if value < 0 {
-                return refused("a negative result under a watchdog of ADC1");
+                return refused(of!(self, "a negative result under a watchdog of ", ""));
             }
             let is_outside = !(i64::from(low)..=i64::from(high)).contains(&value);
             let mut is_event = is_outside;
@@ -1302,6 +1423,7 @@ impl Regs {
         self.groups[group] = Group::default();
         if group == REGULAR {
             self.is_pending = false;
+            (self.is_held, self.follows_at) = (false, None);
             if self.has(JAUTO) {
                 self.stop(INJECTED, cx);
             }
@@ -1317,24 +1439,17 @@ impl Regs {
         self.isr & self.ier != 0
     }
 
-    /// Change something at `cycle`, keeping the interrupt request from before
-    /// for that cycle: a flag requests the interrupt from the next.
-    fn noting<T>(&mut self, cycle: u64, change: impl FnOnce(&mut Self) -> T) -> T {
-        let before = self.interrupts_now();
-        let result = change(self);
-        if self.interrupts_now() != before && self.changed_at != cycle {
-            (self.interrupted_before, self.changed_at) = (before, cycle);
-        }
-        result
-    }
-
     /// Whether the DMA is to read the results.
     fn is_for_dma(&self) -> bool {
         matches!(self.cfgr1 & DMNGT, DMA_ONE_SHOT | DMA_CIRCULAR) && !self.is_over
     }
 
-    fn request_drive(&mut self, cx: &mut BusCx) {
-        let requesting = self.is_for_dma() && !self.fifo.is_empty() && self.isr & OVR == 0;
+    /// Whether the DMA is to read a result that there is.
+    fn is_requesting(&self) -> bool {
+        self.is_for_dma() && !self.fifo.is_empty() && self.isr & OVR == 0
+    }
+
+    fn request_drive(&mut self, requesting: bool, cx: &mut BusCx) {
         if self.requested != Some(requesting) {
             self.requested = Some(requesting);
             let drive = if requesting { Drive::High } else { Drive::Low };
@@ -1348,7 +1463,7 @@ impl Regs {
         let Some(data) = self.fifo.pop_front() else { return Ok(()) };
         self.dr = data;
         self.isr &= !EOC;
-        cx.shared_mut::<Shared>().adc_data = defined(data, cx) as i16;
+        cx.shared_mut::<Shared>().adc_data[self.index] = self.defined(data, cx) as i16;
         let (net, driver) = self.wiring().modulator;
         let is_high = cx.nets.level(net) == Level::High;
         cx.drive(driver, if is_high { Drive::Low } else { Drive::High });
@@ -1361,7 +1476,11 @@ impl Regs {
             let dma = &cx.shared::<Shared>().dma;
             let progress = dma.progress(&self.wiring().request_signal, None);
             if progress.is_some() && self.fifo.is_empty() {
-                return refused("a DMA burst from ADC1_DR of more results than there are");
+                return refused(of!(
+                    self,
+                    "a DMA burst from ",
+                    "_DR of more results than there are"
+                ));
             }
             let is_last = progress.is_some_and(|dma| dma.left == 1 && !dma.is_followed);
             if is_last && self.cfgr1 & DMNGT == DMA_ONE_SHOT {
@@ -1374,14 +1493,19 @@ impl Regs {
                 self.dr = self.fifo.pop_front().expect("checked above");
                 self.fifo.clear();
                 self.isr &= !EOC;
-                return Ok(defined(self.dr, cx));
+                return Ok(self.defined(self.dr, cx));
             }
         }
+        self.result_pop(cx)
+    }
+
+    /// Take the next result from the FIFO, and clear EOC.
+    fn result_pop(&mut self, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
         if let Some(data) = self.fifo.pop_front() {
             self.dr = data;
         }
         self.isr &= !EOC;
-        let data = defined(self.dr, cx);
+        let data = self.defined(self.dr, cx);
         self.taken(REGULAR, cx)?;
         Ok(data)
     }
@@ -1401,12 +1525,12 @@ impl Regs {
     fn cr_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let calindex = (value & CALINDEX) >> 24;
         if value & !(COMMANDS | POWER | CALINDEX) != 0 || calindex > MODE as u32 {
-            return refused(RESERVED);
+            return refused(RESERVED[self.index]);
         }
         let commands = value & !self.cr() & COMMANDS;
         let is_pair = [ADSTART | JADSTART, ADSTP | JADSTP].contains(&commands);
         if commands.count_ones() > 1 && !is_pair {
-            return undefined("several commands in one write of ADC1_CR");
+            return undefined(of!(self, "several commands in one write of ", "_CR"));
         }
         self.calindex = calindex as usize;
         if (value ^ self.power) & POWER != 0 {
@@ -1434,11 +1558,11 @@ impl Regs {
     /// DEEPPWD, ADVREGEN and ADCALLIN: section 33.4.6.
     fn power_set(&mut self, mut value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if self.enabled || self.calibrated_at.is_some() {
-            return undefined(ENABLED);
+            return undefined(ENABLED[self.index]);
         }
         if value & DEEPPWD != 0 {
             if value & !self.power & ADVREGEN != 0 {
-                return undefined("ADVREGEN set in ADC1_CR together with DEEPPWD");
+                return undefined(of!(self, "ADVREGEN set in ", "_CR together with DEEPPWD"));
             }
             // "Setting DEEPPWD automatically disables the ADC voltage
             // regulator", and the calibration is lost.
@@ -1461,13 +1585,16 @@ impl Regs {
     /// "Make sure CAPTURE_COEF and LATCH_COEF in ADC_CALFACT are cleared", it
     /// says, but ST's HAL leaves LATCH_COEF set, so the model does not mind.
     fn calibrate(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        if self.dual.is_on() {
+            return undefined(of!(self, "ADCAL in ", "_CR with DUAL in ADC12_CCR not 0"));
+        }
         if self.regulator.is_none() || self.enabled {
-            return undefined("ADCAL in ADC1_CR without ADVREGEN, or with ADEN set");
+            return undefined(of!(self, "ADCAL in ", "_CR without ADVREGEN, or with ADEN set"));
         }
         self.ready_check(cx);
         self.wiring().analog.supply(cx)?;
         let clock = self.clock(cx)?;
-        Self::speed_check(&clock, cx);
+        self.speed_check(&clock, cx);
         let cycles = if self.power & ADCALLIN != 0 { CALIBRATION } else { OFFSET_CALIBRATION };
         self.calibrated_at = Some(clock.tick(cx.time(), cx) + Self::ticks(&clock, cycles));
         Ok(())
@@ -1476,12 +1603,16 @@ impl Regs {
     /// ADEN: section 33.4.9.
     fn enable(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if self.regulator.is_none() || self.calibrated_at.is_some() {
-            return undefined("ADEN in ADC1_CR with ADVREGEN clear or during a calibration");
+            return undefined(of!(
+                self,
+                "ADEN in ",
+                "_CR with ADVREGEN clear or during a calibration"
+            ));
         }
         self.ready_check(cx);
         self.wiring().analog.supply(cx)?;
         let clock = self.clock(cx)?;
-        Self::speed_check(&clock, cx);
+        self.speed_check(&clock, cx);
         let start_up = STABILISING + SAMPLING[0] + CONVERTING[self.res()];
         self.enabled = true;
         self.ready_at = Some(clock.tick(cx.time(), cx) + Self::ticks(&clock, start_up));
@@ -1491,7 +1622,7 @@ impl Regs {
     /// ADDIS.
     fn disable(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if !self.enabled || self.groups.iter().any(|group| group.started) {
-            return undefined("ADDIS in ADC1_CR with ADEN clear or a start bit set");
+            return undefined(of!(self, "ADDIS in ", "_CR with ADEN clear or a start bit set"));
         }
         self.stop(REGULAR, cx);
         self.stop(INJECTED, cx);
@@ -1503,19 +1634,27 @@ impl Regs {
     /// Check what both start bits need.
     fn go_check(&self) -> Result<(), PeripheralFault> {
         if !self.enabled || self.ready_at.is_some() {
-            return undefined("a start of ADC1 before it is enabled and ADRDY set");
+            return undefined(of!(self, "a start of ", " before it is enabled and ADRDY set"));
         }
         if self.has(JAUTO) {
             if self.has(DISCEN | JDISCEN) || self.jsqr & JEXTEN != 0 {
-                return undefined("JAUTO in ADC1_CFGR1 with DISCEN, JDISCEN or JEXTEN set");
+                return undefined(of!(
+                    self,
+                    "JAUTO in ",
+                    "_CFGR1 with DISCEN, JDISCEN or JEXTEN set"
+                ));
             }
             let oversampled = self.cfgr2 & (ROVSE | JOVSE);
             if !matches!(oversampled, 0 | 0b11) {
-                return undefined("JAUTO in ADC1_CFGR1 with only one of ROVSE and JOVSE");
+                return undefined(of!(
+                    self,
+                    "JAUTO in ",
+                    "_CFGR1 with only one of ROVSE and JOVSE"
+                ));
             }
         }
         if self.cfgr2 & (ROVSE | JOVSE) == 0 && self.cfgr2 & OVSS != 0 {
-            return refused("OVSS in ADC1_CFGR2 without the oversampler");
+            return refused(of!(self, "OVSS in ", "_CFGR2 without the oversampler"));
         }
         Ok(())
     }
@@ -1526,31 +1665,43 @@ impl Regs {
         let is_triggered = self.is_triggered(REGULAR);
         let is_discontinuous = self.has(DISCEN) || self.cfgr2 & TROVS != 0;
         if self.has(CONT) && is_discontinuous {
-            return undefined("CONT together with DISCEN or TROVS in ADC1_CFGR1 and ADC1_CFGR2");
+            return undefined(of!(
+                self,
+                "CONT together with DISCEN or TROVS in ",
+                "_CFGR1 and ",
+                "_CFGR2"
+            ));
         }
         if self.cfgr2 & TROVS != 0
             && (self.cfgr2 & (ROVSE | JOVSE) != ROVSE || !is_triggered || self.has(DISCNUM))
         {
-            return refused(
-                "TROVS in ADC1_CFGR2 without ROVSE or a hardware trigger, or with JOVSE or DISCNUM",
-            );
+            return refused(of!(
+                self,
+                "TROVS in ",
+                "_CFGR2 without ROVSE or a hardware trigger, or with JOVSE or DISCNUM"
+            ));
         }
         self.groups[REGULAR].started = true;
         if is_triggered {
             return self.triggers_select(cx);
         }
         if self.is_over {
-            return refused(
-                "a start of ADC1 by software after the DMA's last item, with DMNGT still in \
-                 one-shot mode",
-            );
+            return refused(of!(
+                self,
+                "a start of ",
+                " by software after the DMA's last item, with DMNGT still in \
+                 one-shot mode"
+            ));
         }
         if self.isr & EOC != 0 && !self.has(AUTDLY) {
-            cx.report(Finding::busy(cx.time(), "ADC1, started by software while EOC is set"));
+            cx.report(Finding::busy(
+                cx.time(),
+                of!(self, "", ", started by software while EOC is set"),
+            ));
         }
         self.groups[REGULAR].waits = false;
         self.groups[INJECTED].waits &= !self.has(JAUTO);
-        if self.groups[INJECTED].left > 0 {
+        if self.groups[INJECTED].left > 0 && !self.dual.couples(REGULAR) {
             self.is_pending = true;
             return Ok(());
         }
@@ -1561,7 +1712,7 @@ impl Regs {
     fn injected_go(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         self.go_check()?;
         if self.has(JAUTO) {
-            return undefined("JADSTART in ADC1_CR with JAUTO set");
+            return undefined(of!(self, "JADSTART in ", "_CR with JAUTO set"));
         }
         self.groups[INJECTED].started = true;
         if self.is_triggered(INJECTED) {
@@ -1576,7 +1727,7 @@ impl Regs {
         let stops = [commands & ADSTP != 0, commands & JADSTP != 0];
         for group in [REGULAR, INJECTED] {
             if stops[group] && !self.groups[group].started {
-                return undefined("ADSTP or JADSTP in ADC1_CR with its start bit clear");
+                return undefined(of!(self, "ADSTP or JADSTP in ", "_CR with its start bit clear"));
             }
         }
         if stops[INJECTED] {
@@ -1594,13 +1745,19 @@ impl Regs {
 
     /// ES0587 rev 6 section 2.5.2: JADSTP "at the end of an injected
     /// conversion, exactly when the data are available" has them stored in
-    /// ADC_JDR1, if HCLK is faster than ten times the ADC's clock.
+    /// ADC_JDR1, if HCLK is faster than ten times the ADC's clock. So does
+    /// ES0553 rev 6 section 2.8.2.
     fn injected_misplace(&mut self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let Some((cycle, place, before)) = self.injected_last else { return Ok(()) };
         if cycle == cx.cycle && place > 0 && cx.clock.hz() > 10 * self.clock(cx)?.hz(cx) {
             self.jdr[0] = std::mem::replace(&mut self.jdr[place], before);
-            let by = "ADC1, whose JADSTP as an injected result comes puts it into ADC1_JDR1 \
-                      (ES0587 rev 6 section 2.5.2)";
+            let by = of!(
+                self,
+                "",
+                ", whose JADSTP as an injected result comes puts it into ",
+                "_JDR1 \
+                      (ES0587 rev 6 section 2.5.2)"
+            );
             cx.report(Finding::erratum(cx.time(), by));
         }
         Ok(())
@@ -1615,7 +1772,9 @@ impl Regs {
         ];
         for (group, (edges, select)) in selections.into_iter().enumerate() {
             let is_watching = self.triggers[group].iter().any(|triggers| triggers.net().is_some());
-            let started = self.groups[group].started;
+            // The triggers of ADC1 start ADC2 in a dual mode.
+            let is_led = self.index == 1 && self.dual.couples(group);
+            let started = self.groups[group].started && !is_led;
             // A new selection forgets the edges of this cycle.
             if is_watching == (started && edges != 0) {
                 continue;
@@ -1638,32 +1797,31 @@ impl Regs {
         let changed = old ^ new;
         let is_locked = |bits, group: usize| changed & bits != 0 && self.groups[group].started;
         if is_locked(regular, REGULAR) || is_locked(injected, INJECTED) {
-            return undefined(STARTED);
+            return undefined(STARTED[self.index]);
         }
         Ok(())
     }
 
-    fn cfgr1_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn cfgr1_write(&mut self, value: u32) -> Result<(), PeripheralFault> {
         if (value ^ CFGR1_RESET) & CFGR1_RESERVED != 0 || (value & AWD1CH) >> 26 >= CHANNELS as u32
         {
-            return refused(RESERVED);
+            return refused(RESERVED[self.index]);
         }
         self.change_check([self.cfgr1, value], [!CFGR1_INJECTED, !CFGR1_REGULAR])?;
         if value & DMNGT == 0 {
             self.is_over = false;
         }
         self.cfgr1 = value;
-        self.request_drive(cx);
         Ok(())
     }
 
     fn cfgr2_write(&mut self, value: u32) -> Result<(), PeripheralFault> {
         if value & !CFGR2_BITS != 0 || (value & OVSS) >> 5 > 10 {
-            return refused(RESERVED);
+            return refused(RESERVED[self.index]);
         }
         self.change_check([self.cfgr2, value], [u32::MAX, ROVSE | JOVSE])?;
         if value & (BULB | SMPTRIG | SWTRIG) != 0 {
-            return refused("BULB, SMPTRIG or SWTRIG in ADC1_CFGR2");
+            return refused(of!(self, "BULB, SMPTRIG or SWTRIG in ", "_CFGR2"));
         }
         self.cfgr2 = value;
         Ok(())
@@ -1684,14 +1842,18 @@ impl Regs {
     /// Whether the ADC is enabled and does not convert, as an access to a
     /// calibration factor needs it.
     fn idle_check(&self) -> Result<(), PeripheralFault> {
-        if self.enabled && self.is_idle() { Ok(()) } else { undefined(IDLE) }
+        if self.enabled && self.is_idle() { Ok(()) } else { undefined(IDLE[self.index]) }
     }
 
     /// CAPTURE_COEF and LATCH_COEF: section 33.4.8.
     fn calfact_write(&mut self, value: u32) -> Result<(), PeripheralFault> {
         // VALIDITY is read-only, and the fields below it have no use.
         if value & !(CAPTURE_COEF | LATCH_COEF | VALIDITY) != 0 {
-            return refused("a reserved bit or a field of delayed accesses in ADC1_CALFACT");
+            return refused(of!(
+                self,
+                "a reserved bit or a field of delayed accesses in ",
+                "_CALFACT"
+            ));
         }
         if value & LATCH_COEF != 0 {
             let has_factors = self.written[..=*LINEARITY.end()].iter().any(Option::is_some);
@@ -1699,7 +1861,11 @@ impl Regs {
                 self.idle_check()?;
                 self.factors_latch();
             } else if has_factors {
-                return undefined("LATCH_COEF in ADC1_CALFACT set again without being cleared");
+                return undefined(of!(
+                    self,
+                    "LATCH_COEF in ",
+                    "_CALFACT set again without being cleared"
+                ));
             }
         }
         self.calfact = value & (CAPTURE_COEF | LATCH_COEF) | self.calfact & VALIDITY;
@@ -1728,7 +1894,7 @@ impl Regs {
         if self.calindex == INTERNAL_OFFSET
             || self.calindex == MODE && !is_mode(EXTENDED) && !is_mode(DEFAULTS[MODE])
         {
-            return refused("a reserved calibration factor or mode of ADC1 (table 309)");
+            return refused(of!(self, "a reserved calibration factor or mode of ", " (table 309)"));
         }
         self.written[self.calindex] = Some(value);
         self.calfact2 = value;
@@ -1747,7 +1913,11 @@ impl Regs {
 
     /// Check what may only change while the ADC is disabled.
     fn disabled_check(&self) -> Result<(), PeripheralFault> {
-        if self.enabled || self.calibrated_at.is_some() { undefined(ENABLED) } else { Ok(()) }
+        if self.enabled || self.calibrated_at.is_some() {
+            undefined(ENABLED[self.index])
+        } else {
+            Ok(())
+        }
     }
 
     /// The registers that hold settings, with their bits and those that ADSTART
@@ -1795,7 +1965,7 @@ impl Regs {
     ) -> Result<(), PeripheralFault> {
         if let Some((&mut old, bits, locked)) = self.setting(offset) {
             if value & !bits != 0 {
-                return refused(RESERVED);
+                return refused(RESERVED[self.index]);
             }
             self.change_check([old, value], locked)?;
             *self.setting(offset).expect("it is one").0 = value;
@@ -1811,24 +1981,21 @@ impl Regs {
         match offset {
             reg::ISR => self.isr_write(value, cx)?,
             reg::CR => self.cr_write(value, cx)?,
-            reg::CFGR1 => self.cfgr1_write(value, cx)?,
+            reg::CFGR1 => self.cfgr1_write(value)?,
             reg::CFGR2 => self.cfgr2_write(value)?,
             reg::DIFSEL => {
                 self.disabled_check()?;
                 if value & !DIFFERENTIAL != 0 {
-                    return refused("a differential channel of ADC1 whose negative input is VSSA");
+                    return refused(of!(
+                        self,
+                        "a differential channel of ",
+                        " whose negative input is VSSA"
+                    ));
                 }
                 self.difsel = value;
             }
             reg::CALFACT => self.calfact_write(value)?,
             reg::CALFACT2 => self.calfact2_write(value)?,
-            reg::CCR => {
-                if value & !CCR_BITS != 0 || Common::is_reserved(value) {
-                    return refused(RESERVED);
-                }
-                self.disabled_check()?;
-                self.common.set(value, cx.time());
-            }
             // Read-only.
             offset if offset == reg::DR || reg::JDR.contains(&offset) => {}
             offset => return Err(self.names.no_model(offset)),
@@ -1845,13 +2012,10 @@ impl Regs {
             if self.injected_last.is_some_and(|(_, place, _)| place == which) {
                 self.isr &= !JEOC;
             }
-            return Ok(defined(self.jdr[which], cx));
+            return Ok(self.defined(self.jdr[which], cx));
         }
         Ok(match offset {
-            reg::ISR => {
-                self.has_waited |= self.is_regulated;
-                self.isr | if self.is_regulated { LDORDY } else { 0 }
-            }
+            reg::ISR => self.status(),
             reg::CR => self.cr(),
             reg::CFGR1 => self.cfgr1,
             reg::CFGR2 => self.cfgr2,
@@ -1859,80 +2023,38 @@ impl Regs {
             reg::DIFSEL => self.difsel,
             reg::CALFACT => self.calfact,
             reg::CALFACT2 => self.calfact2_read()?,
-            reg::CCR => self.common.ccr,
             offset => return Err(self.names.no_model(offset)),
         })
     }
 
-    fn access_check(&self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        if !self.gate.is_on(cx) {
-            return refused("ADC1 with its clock disabled in RCC_AHB2ENR1");
+    /// What ADC_ISR reads as.
+    fn status(&mut self) -> u32 {
+        self.has_waited |= self.is_regulated;
+        self.isr | if self.is_regulated { LDORDY } else { 0 }
+    }
+
+    /// What a data register with `data` reads as.
+    fn defined(&self, data: Option<u32>, cx: &mut BusCx) -> u32 {
+        if data.is_none() {
+            let by = of!(self, "", "'s result of a conversion of an unknown voltage");
+            cx.report(Finding::undefined_register(cx.time(), by));
         }
-        if self.wiring.is_none() {
-            return refused("ADC1 on a chip without rails");
+        data.unwrap_or(0)
+    }
+
+    /// Check for Stop mode. Standby and Shutdown reset the ADC.
+    fn stop_check(&self) -> Result<(), PeripheralFault> {
+        if self.enabled || self.calibrated_at.is_some() {
+            return undefined(of!(
+                self,
+                "Stop mode with ",
+                " enabled or calibrating, in which it has no function"
+            ));
         }
         Ok(())
     }
-}
 
-/// What a data register with `data` reads as.
-fn defined(data: Option<u32>, cx: &mut BusCx) -> u32 {
-    if data.is_none() {
-        let by = "ADC1's result of a conversion of an unknown voltage";
-        cx.report(Finding::undefined_register(cx.time(), by));
-    }
-    data.unwrap_or(0)
-}
-
-impl MemoryMapped for Regs {
-    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
-        self.access_check(cx)?;
-        self.catch_up(cx)?;
-        let offset = (addr & !3) - self.base;
-        let word = self.noting(cx.cycle, |regs| regs.register_read(offset, cx))?;
-        self.catch_up(cx)?;
-        let (mask, shift) = lanes(addr, size);
-        Ok((word & mask) >> shift)
-    }
-
-    fn write(
-        &mut self,
-        addr: u32,
-        size: Size,
-        value: u32,
-        cx: &mut BusCx,
-    ) -> Result<(), PeripheralFault> {
-        self.access_check(cx)?;
-        if size != Size::Word {
-            return refused("a byte or half-word write to an ADC1 register");
-        }
-        self.catch_up(cx)?;
-        let offset = addr - self.base;
-        self.noting(cx.cycle, |regs| regs.register_write(offset, value, cx))?;
-        self.catch_up(cx)?;
-        Ok(())
-    }
-}
-
-impl Registers for Regs {
-    fn interrupts(&self, cycle: u64) -> u64 {
-        let requested =
-            if cycle > self.changed_at { self.interrupts_now() } else { self.interrupted_before };
-        if requested { 1 << self.irq } else { 0 }
-    }
-
-    fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<bool, PeripheralFault> {
-        // Standby and Shutdown reset it.
-        let is_stop = mode.is_some() && cx.shared::<Shared>().standby.is_none();
-        if is_stop && (self.enabled || self.calibrated_at.is_some()) {
-            return undefined(
-                "Stop mode with ADC1 enabled or calibrating, in which it has no function",
-            );
-        }
-        Ok(false)
-    }
-
-    fn reset_alone(&mut self, initial: &Self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn reset(&mut self, initial: &Self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let shared = cx.shared_mut::<Shared>();
         shared.gates.hold_set(self.gate, Hold::Idle);
         shared.u5.counted.user_remove(self.gate);
@@ -1944,7 +2066,17 @@ impl Registers for Regs {
         self.requested = requested;
         if self.wiring.is_some() {
             self.wiring().outs.reset(cx);
-            self.request_drive(cx);
+            self.request_drive(false, cx);
+        }
+        Ok(())
+    }
+
+    fn access_check(&self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        if !self.gate.is_on(cx) {
+            return refused(of!(self, "", " with its clock disabled in RCC_AHB2ENR1"));
+        }
+        if self.wiring.is_none() {
+            return refused(of!(self, "", " on a chip without rails"));
         }
         Ok(())
     }

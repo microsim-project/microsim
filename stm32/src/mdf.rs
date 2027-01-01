@@ -16,10 +16,10 @@
 //!
 //! The MDF, for motors and sensors too, has two on the STM32U535 and STM32U545
 //! and six on the others, and each of the filters takes the bits of any
-//! interface, or the results of ADC1. It has also CIC filters of lower orders,
-//! the integrator, the offset compensation OEC, and the detectors OLD and SCD,
-//! with break signals to TIM1 and TIM8: see `watch`. Its filters can share one
-//! data register, the interleaved transfer.
+//! interface, or the results of ADC1 or ADC2. It has also CIC filters of lower
+//! orders, the integrator, the offset compensation OEC, and the detectors OLD
+//! and SCD, with break signals to TIM1 and TIM8: see `watch`. Its filters can
+//! share one data register, the interleaved transfer.
 //!
 //! All the modes of acquisition have a model, and so have the discarded samples
 //! (NBDIS), the skipped bits (SKPDLY), the triggers, TRGO, the interrupts and
@@ -57,7 +57,7 @@
 //!   0 before that, as the sample is.
 //! - The OLD does not get the bits that SKPDLY skips, and the SCD does, as
 //!   figure 335 has the former after DLY.
-//! - ADC1's results arrive at once.
+//! - The results of ADC1 and ADC2 arrive at once.
 //! - Of the triggers of the ADF, EXTI line 15 is the only one, as table 391 has
 //!   it. Section 16.3.5 has the MDF as another.
 // TODO: measure these on hardware.
@@ -66,7 +66,7 @@
 //! changes before its ACTIVE flag has followed it, a block enabled without the
 //! processing clock, a change of HCLK while it is the kernel clock, a sum of
 //! the integrator that 24 bits do not hold, the OLD with CICMOD at 1xx or as
-//! the trigger of a window, ADCITF2, which the chip does not connect, and
+//! the trigger of a window, ADCITF2 on a chip without ADC2, and
 //! interleaved filters that differ or are not in a synchronous mode.
 
 use microsim_core::peripheral::task::{Async, Registers};
@@ -153,9 +153,9 @@ pub const MDF_TRGO: &str = "MDF1_TRGO";
 pub const DETECTION_SIGNAL: &str = "ADF1_SAD_DET";
 /// The break signals of the MDF, mdf_break0 to mdf_break3.
 pub const BREAKS: [&str; 4] = ["MDF1_BREAK0", "MDF1_BREAK1", "MDF1_BREAK2", "MDF1_BREAK3"];
-/// It changes with each result of ADC1 that is for the MDF, which
-/// [`Shared::adc_data`] has.
-pub const ADC_SIGNAL: &str = "ADC1_DAT";
+/// Each changes with a result of ADC1 or ADC2 that is for the MDF, which
+/// [`Shared::adc_data`] has. They are ADCITF1 and ADCITF2.
+pub const ADC_SIGNALS: [&str; 2] = ["ADC1_DAT", "ADC2_DAT"];
 
 /// The inputs of the trigger multiplexers of the ADF by TRGSRC: table 391.
 const ADF_TRIGGERS: &[(u32, Input)] = &[(0, Input::Signal(ADF_TRGO)), (2, Input::Exti(15))];
@@ -395,8 +395,8 @@ impl Path {
     /// Whether something takes the bits of the interface that BSSEL selects.
     fn takes_bits(&self) -> bool {
         let takes = self.filter.runs && self.filter.enable.is_active();
-        takes && !self.filter.is_on_adc() || self.scd.enable.is_active() || {
-            self.old.enable.is_active() && !self.filter.is_on_adc()
+        takes && self.filter.adc().is_none() || self.scd.enable.is_active() || {
+            self.old.enable.is_active() && self.filter.adc().is_none()
         }
     }
 }
@@ -435,8 +435,8 @@ pub struct Regs {
     /// The break signals of the MDF, and which are high.
     breaks: Vec<DriverId>,
     breaks_high: u32,
-    /// Where the results of ADC1 come, if they do.
-    adc: Option<NetId>,
+    /// Where the results of ADC1 and ADC2 come, if they do.
+    adcs: [Option<NetId>; 2],
     /// The sound detector of the ADF.
     sad: Sad,
     /// What ADF_SADSDLVR and ADF_SADANLVR show.
@@ -447,17 +447,17 @@ pub struct Regs {
 }
 
 /// Add an ADF.
-pub fn adf_add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
-    add(Kind::Adf, description, cx);
+pub fn adf_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    add(Kind::Adf, description, chip, cx);
 }
 
 /// Add an MDF.
-pub fn mdf_add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
-    add(Kind::Mdf, description, cx);
+pub fn mdf_add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
+    add(Kind::Mdf, description, chip, cx);
 }
 
 /// Add either, with a filter for each of its interrupts.
-fn add(kind: Kind, description: &PeripheralDescription, cx: &mut Context) {
+fn add(kind: Kind, description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     let name = &description.name;
     let pins = ["CCK0", "CCK1"].map(|pin| {
         let signal = format!("{name}_{pin}");
@@ -483,11 +483,14 @@ fn add(kind: Kind, description: &PeripheralDescription, cx: &mut Context) {
         Kind::Adf => vec![],
         Kind::Mdf => BREAKS.into_iter().map(driver).collect(),
     };
+    let is_connected = |name| kind == Kind::Mdf && chip.peripheral(name).is_some();
+    let adcs = [("ADC1", ADC_SIGNALS[0]), ("ADC2", ADC_SIGNALS[1])]
+        .map(|(name, signal)| is_connected(name).then(|| cx.signal(signal)));
     let paths = (0..count).map(|index| {
         let cki = (kind == Kind::Mdf).then(|| cx.signal(&format!("{name}_CKI{index}")));
         Path {
             serial: Serial::new(cx.signal(&format!("{name}_SDI{index}")), cki),
-            filter: Filter::default(),
+            filter: Filter::new(adcs[1].is_some()),
             old: Old::default(),
             scd: Scd::default(),
             request: Requests::named(name, [&format!("FLT{index}")], cx),
@@ -516,7 +519,7 @@ fn add(kind: Kind, description: &PeripheralDescription, cx: &mut Context) {
         paths,
         breaks,
         breaks_high: 0,
-        adc: (kind == Kind::Mdf).then(|| cx.signal(ADC_SIGNAL)),
+        adcs,
         sad: Sad::default(),
         levels: [0; 2],
         detection,
@@ -709,17 +712,17 @@ impl Regs {
             if path.scd.is_met() {
                 path.filter.flags |= filter::SCDF;
             }
-            if !path.filter.is_on_adc() {
+            if path.filter.adc().is_none() {
                 self.input_take(index, if is_high { 1 } else { -1 }, cx);
             }
         }
     }
 
-    /// Take a result of ADC1.
-    fn result_take(&mut self, cx: &mut BusCx) {
-        let result = cx.shared::<Shared>().adc_data;
+    /// Take a result of ADC1, whose number here is 0, or ADC2.
+    fn result_take(&mut self, adc: usize, cx: &mut BusCx) {
+        let result = cx.shared::<Shared>().adc_data[adc];
         for index in 0..self.paths.len() {
-            if self.paths[index].filter.is_on_adc() {
+            if self.paths[index].filter.adc() == Some(adc) {
                 self.input_take(index, result.into(), cx);
             }
         }

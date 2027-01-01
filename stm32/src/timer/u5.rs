@@ -476,3 +476,121 @@ pub const TIM1_SIGNALS: &[(&str, Direction)] = &[
     ("BKIN2", Direction::Both),
     ("ETR", Direction::In),
 ];
+
+/// What DCMI_VSYNC and DCMI_HSYNC are as sources of ETR on the STM32U595.
+const VSYNC_ETR: (u32, TiSource) = (0b0110, TiSource::Signal("DCMI_VSYNC"));
+const HSYNC_ETR: (u32, TiSource) = (0b1110, TiSource::Signal("DCMI_HSYNC"));
+
+/// TIM1 of the STM32U595 and STM32U5A5, with the sources of ETR of table 540.
+pub const TIM1_U595: Capabilities = Capabilities {
+    etr_sources: &[
+        (0b0001, TiSource::Signal(COMP1)),
+        (0b0010, TiSource::Signal(COMP2)),
+        MSIK_ETR,
+        HSI_ETR,
+        MSIS_ETR,
+        (0b1000, TiSource::Signal(adc1::AWD[0])),
+        (0b1001, TiSource::Signal(adc1::AWD[1])),
+        (0b1010, TiSource::Signal(adc1::AWD[2])),
+        (0b1011, TiSource::Signal(AWD[0])),
+        (0b1100, TiSource::Signal(AWD[1])),
+        (0b1101, TiSource::Signal(AWD[2])),
+        (0b0110, TiSource::Signal(adc1::AWD_ADC2[1])),
+        (0b0111, TiSource::Signal(adc1::AWD_ADC2[2])),
+        (0b1110, TiSource::Signal(adc1::AWD_ADC2[0])),
+    ],
+    ..TIM1
+};
+
+/// TIM8 of the STM32U595 and STM32U5A5, with the sources of ETR of table 540.
+pub const TIM8_U595: Capabilities = Capabilities {
+    etr_sources: &[
+        (0b0001, TiSource::Signal(COMP1)),
+        (0b0010, TiSource::Signal(COMP2)),
+        MSIK_ETR,
+        HSI_ETR,
+        MSIS_ETR,
+        (0b1000, TiSource::Signal(adc1::AWD[0])),
+        (0b1001, TiSource::Signal(adc1::AWD[1])),
+        (0b1010, TiSource::Signal(adc1::AWD[2])),
+        (0b1011, TiSource::Signal(AWD[0])),
+        (0b1100, TiSource::Signal(AWD[1])),
+        (0b1101, TiSource::Signal(AWD[2])),
+        (0b0110, TiSource::Signal(adc1::AWD_ADC2[1])),
+        (0b0111, TiSource::Signal(adc1::AWD_ADC2[2])),
+        (0b1110, TiSource::Signal(adc1::AWD_ADC2[0])),
+    ],
+    ..TIM8
+};
+
+/// TIM2 of the STM32U595 and STM32U5A5, with the sources of ETR of table 565.
+pub const TIM2_U595: Capabilities = Capabilities {
+    etr_sources: &[
+        (0b0001, TiSource::Signal(COMP1)),
+        (0b0010, TiSource::Signal(COMP2)),
+        MSIK_ETR,
+        HSI_ETR,
+        MSIS_ETR,
+        (0b1000, TiSource::Signal("TIM3_ETR")),
+        (0b1001, TiSource::Signal("TIM4_ETR")),
+        (0b1010, TiSource::Signal("TIM5_ETR")),
+        (0b1011, TiSource::Signal(LSE)),
+        VSYNC_ETR,
+        HSYNC_ETR,
+    ],
+    ..TIM2
+};
+
+/// TIM3 of the STM32U595 and STM32U5A5, with the sources of ETR of table 565.
+pub const TIM3_U595: Capabilities = Capabilities {
+    etr_sources: &[
+        (0b0001, TiSource::Signal(COMP1)),
+        (0b0010, TiSource::Signal(COMP2)),
+        MSIK_ETR,
+        HSI_ETR,
+        MSIS_ETR,
+        (0b1000, TiSource::Signal("TIM2_ETR")),
+        (0b1001, TiSource::Signal("TIM4_ETR")),
+        (0b1011, TiSource::Signal(adc1::AWD[0])),
+        (0b1100, TiSource::Signal(adc1::AWD[1])),
+        (0b1101, TiSource::Signal(adc1::AWD[2])),
+        VSYNC_ETR,
+        HSYNC_ETR,
+    ],
+    ..TIM3
+};
+
+/// TIM4 of the STM32U595 and STM32U5A5, with the sources of ETR of table 565.
+pub const TIM4_U595: Capabilities = Capabilities {
+    etr_sources: &[
+        (0b0001, TiSource::Signal(COMP1)),
+        (0b0010, TiSource::Signal(COMP2)),
+        MSIK_ETR,
+        HSI_ETR,
+        MSIS_ETR,
+        (0b1000, TiSource::Signal("TIM3_ETR")),
+        (0b1001, TiSource::Signal("TIM5_ETR")),
+        (0b1011, TiSource::Signal(adc1::AWD_ADC2[0])),
+        (0b1100, TiSource::Signal(adc1::AWD_ADC2[1])),
+        (0b1101, TiSource::Signal(adc1::AWD_ADC2[2])),
+        VSYNC_ETR,
+        HSYNC_ETR,
+    ],
+    ..TIM4
+};
+
+/// TIM5 of the STM32U595 and STM32U5A5, with the sources of ETR of table 565.
+pub const TIM5_U595: Capabilities = Capabilities {
+    etr_sources: &[
+        (0b0001, TiSource::Signal(COMP1)),
+        (0b0010, TiSource::Signal(COMP2)),
+        MSIK_ETR,
+        HSI_ETR,
+        MSIS_ETR,
+        (0b1000, TiSource::Signal("TIM2_ETR")),
+        (0b1001, TiSource::Signal("TIM3_ETR")),
+        VSYNC_ETR,
+        HSYNC_ETR,
+    ],
+    ..TIM5
+};

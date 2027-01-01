@@ -53,7 +53,7 @@ impl<const BASE: u32> Bench<BASE> {
         mcu.volts_set(VDDA);
         let mut b = Bench { mcu, sources: BTreeMap::new() };
         b.or(AHB3ENR, 1 << 2).or(APB3ENR, 1 << 1).us(1);
-        b.put(PWR_SVMCR, ASV).put(SYSCFG_CFGR1, ON_VDD).us(1);
+        b.put(PWR_SVMCR, ASV).or(SYSCFG_CFGR1, ON_VDD).us(1);
         b
     }
 

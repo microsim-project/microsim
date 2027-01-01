@@ -1,4 +1,4 @@
-//! What ADC1 and ADC4 of the STM32U5 share: their kernel clock, the voltages
+//! What the ADCs of the STM32U5 share: their kernel clock, the voltages
 //! that they convert, and what they need to do it.
 //!
 //! The sections and tables cited are those of RM0456 rev 7, unless they name
@@ -30,7 +30,7 @@ pub const CCR_BITS: u32 = PRESC | VREFEN | VSENSESEL | VBATEN;
 /// What PRESC divides by.
 pub const DIVIDERS: [u64; 12] = [1, 2, 4, 6, 8, 10, 12, 16, 32, 64, 128, 256];
 
-/// The least VDDA of either ADC: DS14216 tables 105 and 108.
+/// The least VDDA of the ADCs: DS14216 tables 105 and 108.
 const LEAST_VDDA: f64 = 1.62;
 
 /// How near two voltages are that count as the same, in volts.
@@ -391,14 +391,14 @@ pub fn sample_check(sampled: Time, least: Time, cx: &mut BusCx) {
     }
 }
 
-/// The last sampling phases of ADC1, which disturb ADC4 through VREF+.
+/// The last sampling phases of ADC1 or ADC2, which disturb ADC4 through VREF+.
 #[derive(Clone, Debug, Default)]
 pub struct Samplings {
-    /// ADC4 is enabled, and ADC1 has to tell it of them.
+    /// ADC4 is enabled, and the ADC has to tell it of them.
     pub is_heard: bool,
     /// From when until when each is, the last ones only.
     pub recent: VecDeque<(Time, Time)>,
-    /// ADC1's PRESC divides.
+    /// The ADC's PRESC divides.
     pub is_divided: bool,
 }
 

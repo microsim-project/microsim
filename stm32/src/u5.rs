@@ -32,6 +32,7 @@ const KINDS: &[(&str, &str)] = &[
     ("adc", include_str!("../chips/u5/adc.toml")),
     ("adc4", include_str!("../chips/u5/adc4.toml")),
     ("adc_common", include_str!("../chips/u5/adc_common.toml")),
+    ("adc_common_dual", include_str!("../chips/u5/adc_common_dual.toml")),
     ("adf", include_str!("../chips/u5/adf.toml")),
     ("aes", include_str!("../chips/u5/aes.toml")),
     ("comp", include_str!("../chips/u5/comp.toml")),
@@ -153,6 +154,7 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
     let (add, registers): (Constructor, _) = match kind {
         "adc" => (adc::adc1::add, adc::adc1::REGISTERS),
         "adc_common" => (adc::adc1::common_add, adc::adc1::COMMON_REGISTERS),
+        "adc_common_dual" => (adc::adc1::common_add, adc::adc1::DUAL_REGISTERS),
         "adc4" => (adc::adc4::add, adc::adc4::REGISTERS),
         "comp" => (comp::add, comp::REGISTERS),
         "cordic" => (cordic::add, cordic::REGISTERS),
@@ -283,10 +285,15 @@ fn timer_add(
 
 /// TIM2 to TIM5, which share their kind, but not their triggers and sources.
 const TIM2: Constructor = |description, chip, cx| {
+    let is_u595 = chip.peripheral("ADC2").is_some();
     let caps = match description.name.as_str() {
+        "TIM3" if is_u595 => &timer::u5::TIM3_U595,
+        "TIM4" if is_u595 => &timer::u5::TIM4_U595,
+        "TIM5" if is_u595 => &timer::u5::TIM5_U595,
         "TIM3" => &timer::u5::TIM3,
         "TIM4" => &timer::u5::TIM4,
         "TIM5" => &timer::u5::TIM5,
+        _ if is_u595 => &timer::u5::TIM2_U595,
         _ if chip.peripheral("OTG_FS").is_some() => &timer::u5::TIM2_WITH_OTG_FS,
         _ => &timer::u5::TIM2,
     };
@@ -304,7 +311,12 @@ const RTC: Constructor = |description, chip, cx| rtc::add(&rtc::u5::LAYOUT, desc
 
 /// TIM1 and TIM8, which share their kind, but not their triggers.
 const TIM1: Constructor = |description, chip, cx| {
-    let caps = if description.name == "TIM8" { &timer::u5::TIM8 } else { &timer::u5::TIM1 };
+    let caps = match (description.name.as_str(), chip.peripheral("ADC2").is_some()) {
+        ("TIM8", false) => &timer::u5::TIM8,
+        ("TIM8", true) => &timer::u5::TIM8_U595,
+        (_, false) => &timer::u5::TIM1,
+        (_, true) => &timer::u5::TIM1_U595,
+    };
     timer_add(caps, description, chip, cx);
 };
 
@@ -429,8 +441,8 @@ pub struct State {
     pub(crate) line: Line,
     /// The clocks that the U5's LPTIMs count.
     pub counted: rcc::u5::kernels::Counted,
-    /// ADC1's sampling phases on the U5: it tells ADC4.
-    pub adc1_samplings: adc::u5::Samplings,
+    /// The sampling phases of ADC1 and ADC2, which tell ADC4.
+    pub adc_samplings: [adc::u5::Samplings; 2],
     /// How often a Stop mode switched off the SRAMs of the peripherals of the
     /// U5, by PWR_CR2's PRAMPDS.
     pub pram_losses: u32,
@@ -535,7 +547,7 @@ impl State {
             wakes_on_hsi16: false,
             sysclk_in_stop: None,
             counted: rcc::u5::kernels::Counted::default(),
-            adc1_samplings: adc::u5::Samplings::default(),
+            adc_samplings: Default::default(),
             pram_losses: 0,
             pka_ram_losses: 0,
             dma2d_ram_losses: 0,

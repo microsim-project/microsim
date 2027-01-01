@@ -199,7 +199,7 @@ fn a_channel_has_to_be_there_and_preselected() {
     let what = "a conversion of a channel whose bit in ADC1_PCSEL is clear";
     assert_eq!(b.refused(reg::CR, ADVREGEN | ADSTART), what);
     let mut b = ready();
-    assert_eq!(b.set(reg::SQR[0], 20 << 6).refused(reg::CR, ADVREGEN | ADSTART), RESERVED);
+    assert_eq!(b.set(reg::SQR[0], 20 << 6).refused(reg::CR, ADVREGEN | ADSTART), RESERVED[0]);
 }
 
 /// Section 13.3.2 has an ADC's pin in analog mode. One that floats is a

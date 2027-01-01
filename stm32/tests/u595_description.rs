@@ -41,11 +41,14 @@ const ONLY_U545: &[&str] = &[
 /// The differences of both besides the STM32U545's. The sections and tables are
 /// RM0456 rev 7's.
 const DIFFERENCES: &[&str] = &[
-    // They have no model, and are not described.
-    "ADC2: only in the SVD",
+    // It has no model, and is not described.
     "OTG_HS: only in the SVD",
     // Section 75.12.4 has 0x3001 for revision X and 0x3003 for W.
     "DBGMCU.IDCODE: reset 0x30036481/0xFFFFFFFF, SVD 0x30026481/0xFFFFFFFF",
+    // Table 6 and section 33.7: ADC2 is from 0x100 to 0x1FF of ADC12. Table 186
+    // has it on vector 37, of ADC1.
+    "ADC2: size Some(100), SVD Some(CC)",
+    "ADC2: interrupts [37], SVD []",
     // Sections 19.5.24 and 19.5.25: the memories of the two CLUTs, which are no
     // registers.
     "DMA2D: SVD has FGCLUT at 0x400",

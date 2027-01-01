@@ -106,7 +106,7 @@ pub(super) async fn behaviour(cx: Cx<Regs>) {
     let mut pins = [0, 1].map(|index| Box::pin(clock_pin(cx, index)));
     let count = cx.regs(|regs| regs.paths.len());
     let mut interfaces: Vec<_> = (0..count).map(|index| Box::pin(interface(cx, index))).collect();
-    let mut results = Box::pin(results(cx));
+    let mut results = [0, 1].map(|adc| Box::pin(results(cx, adc)));
     poll_fn(|context| {
         loop {
             controls.work();
@@ -116,7 +116,9 @@ pub(super) async fn behaviour(cx: Cx<Regs>) {
             for interface in &mut interfaces {
                 let _: Poll<()> = interface.as_mut().poll(context);
             }
-            let _: Poll<()> = results.as_mut().poll(context);
+            for results in &mut results {
+                let _: Poll<()> = results.as_mut().poll(context);
+            }
             // What the others have changed.
             controls.work();
             if controls.poll(context).is_pending() {
@@ -243,14 +245,14 @@ async fn clock_pin(cx: Cx<Regs>, index: usize) {
     }
 }
 
-// ---- the results of ADC1 ----
+// ---- the results of the ADCs ----
 
-/// Take each result that ADC1 gives the MDF.
-async fn results(cx: Cx<Regs>) {
-    let Some(net) = cx.regs(|regs| regs.adc) else { return pending().await };
+/// Take each result that ADC1, whose number here is 0, or ADC2 gives the MDF.
+async fn results(cx: Cx<Regs>, adc: usize) {
+    let Some(net) = cx.regs(|regs| regs.adcs[adc]) else { return pending().await };
     loop {
         cx.changed(net).await;
-        cx.access(Regs::result_take);
+        cx.access(|regs, bus| regs.result_take(adc, bus));
     }
 }
 

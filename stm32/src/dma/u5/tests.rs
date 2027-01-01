@@ -689,6 +689,7 @@ fn the_requests_have_the_numbers_of_the_manual() {
         (105, "lptim1_ic1 lptim1_ic2 lptim1_ue lptim2_ic1 lptim2_ic2 lptim2_ue"),
         (111, "lptim3_ic1 lptim3_ic2"),
         (115, "i2c5_rx i2c5_tx i2c5_evc i2c6_rx i2c6_tx i2c6_evc usart6_rx usart6_tx"),
+        (123, "adc2"),
     ];
     let lpdma = [
         (0, "lpuart1_rx lpuart1_tx spi3_rx spi3_tx i2c3_rx i2c3_tx i2c3_evc"),

@@ -443,6 +443,7 @@ const GPDMA_REQUESTS: Requests = &[
     (120, "I2C6", "EVC"),
     (121, "USART6", "RX"),
     (122, "USART6", "TX"),
+    (123, "ADC2", ""),
 ];
 
 /// Table 148, for the same.

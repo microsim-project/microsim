@@ -3,12 +3,12 @@
 //! It is a larger [STM32U575](crate::stm32u575), whose module and that of the
 //! [STM32U545](crate::stm32u545) say more of the peripherals, the low-power
 //! modes, the core and TrustZone. It has up to 4 MiB of flash, 2.5 MiB of SRAM,
-//! with SRAM5, a larger cache for data, and USART6, I2C5 and I2C6 besides. No
-//! package has pins of port J.
+//! with SRAM5, a larger cache for data, and USART6, I2C5, I2C6 and ADC2, with
+//! the dual modes of the ADCs, besides. No package has pins of port J.
 //!
 //! UCPD1 and the TSC have no model, and stop the run when touched, naming the
-//! register. ADC2, HSPI1 and the OTG_HS are not described yet: an access to one
-//! is to an address without anything.
+//! register. HSPI1 and the OTG_HS are not described yet: an access to one is to
+//! an address without anything.
 //!
 //! The errata sheet is ES0553 rev 6, and [`Config::revision`] selects a
 //! revision, X or W. Without a model are what depends on the temperature or the

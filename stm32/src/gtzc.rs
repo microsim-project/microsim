@@ -152,6 +152,7 @@ const SOURCES: &[(&str, Source)] = &[
     ("ICACHE", source(2, 6)),
     ("DCACHE1", source(2, 7)),
     ("ADC1", source(2, 8)),
+    ("ADC2", source(2, 8)),
     ("ADC12", source(2, 8)),
     ("DCMI", source(2, 9)),
     ("PSSI", source(2, 9)),

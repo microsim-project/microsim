@@ -331,3 +331,65 @@ fn a_trigger_and_a_commutation_have_the_dma_write_a_burst() {
         assert_eq!(ccrs.map(|ccr| TIM1.read(&mut mcu, ccr)), [11, 12, 13], "{source:#06b}");
     }
 }
+
+/// RM0456 rev 7 tables 540 and 565: the sources of ETR of the STM32U595, whose
+/// AWDs of ADC2 the STM32U545 lacks. Those of the LTDC and the DSI host are of
+/// other chips.
+#[test]
+fn the_u595_has_the_etr_sources_of_the_manual() {
+    use crate::timer::u5::{TIM1_U595, TIM2_U595, TIM3_U595, TIM4_U595, TIM5_U595, TIM8_U595};
+    let adc4 = ["ADC4_AWD1", "ADC4_AWD2", "ADC4_AWD3"];
+    let adc1 = ["ADC1_AWD1", "ADC1_AWD2", "ADC1_AWD3"];
+    let adc2 = ["ADC2_AWD1", "ADC2_AWD2", "ADC2_AWD3"];
+    let advanced = [
+        (6, adc2[1]),
+        (7, adc2[2]),
+        (8, adc1[0]),
+        (9, adc1[1]),
+        (10, adc1[2]),
+        (11, adc4[0]),
+        (12, adc4[1]),
+        (13, adc4[2]),
+        (14, adc2[0]),
+    ];
+    let (vsync, hsync) = ((6, "DCMI_VSYNC"), (14, "DCMI_HSYNC"));
+    let tim2 = [(8, "TIM3_ETR"), (9, "TIM4_ETR"), (10, "TIM5_ETR"), vsync, hsync];
+    let tim3 = [
+        (8, "TIM2_ETR"),
+        (9, "TIM4_ETR"),
+        (11, adc1[0]),
+        (12, adc1[1]),
+        (13, adc1[2]),
+        vsync,
+        hsync,
+    ];
+    let tim4 = [
+        (8, "TIM3_ETR"),
+        (9, "TIM5_ETR"),
+        (11, adc2[0]),
+        (12, adc2[1]),
+        (13, adc2[2]),
+        vsync,
+        hsync,
+    ];
+    let tim5 = [(8, "TIM2_ETR"), (9, "TIM3_ETR"), vsync, hsync];
+    let mcu = Standalone::new(crate::Config::new(crate::stm32u595::device())).unwrap();
+    for (name, capabilities, expected) in [
+        ("TIM1", &TIM1_U595, &advanced[..]),
+        ("TIM8", &TIM8_U595, &advanced),
+        ("TIM2", &TIM2_U595, &tim2),
+        ("TIM3", &TIM3_U595, &tim3),
+        ("TIM4", &TIM4_U595, &tim4),
+        ("TIM5", &TIM5_U595, &tim5),
+    ] {
+        for &(select, signal) in expected {
+            let found = capabilities.etr_sources.iter().find(|source| source.0 == select);
+            let Some((_, TiSource::Signal(found))) = found else { panic!("{name} {select}") };
+            assert_eq!(*found, signal, "{name} {select}");
+            assert!(mcu.nets().find(signal).is_some(), "{signal}");
+        }
+        // And 1 to 5, and the LSE of TIM2.
+        let others = 5 + usize::from(name == "TIM2");
+        assert_eq!(capabilities.etr_sources.len(), expected.len() + others, "{name}");
+    }
+}

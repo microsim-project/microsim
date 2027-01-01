@@ -13,7 +13,7 @@
 # for all chips of the series, without a note.
 #
 # Not described: the RAM of the FDCAN1 at 0x4000_AC00, which its model adds, and
-# ADC2, HSPI1 and OTG_HS.
+# HSPI1 and OTG_HS.
 
 name = "STM32U595"
 documents = [
@@ -76,6 +76,23 @@ signals = [
   "ADC1_IN15",
   "ADC1_IN16",
   "ADC1_IN17",
+  "ADC2_IN1",
+  "ADC2_IN2",
+  "ADC2_IN3",
+  "ADC2_IN4",
+  "ADC2_IN5",
+  "ADC2_IN6",
+  "ADC2_IN7",
+  "ADC2_IN8",
+  "ADC2_IN9",
+  "ADC2_IN10",
+  "ADC2_IN11",
+  "ADC2_IN12",
+  "ADC2_IN13",
+  "ADC2_IN14",
+  "ADC2_IN15",
+  "ADC2_IN16",
+  "ADC2_IN17",
   "ADC4_IN1",
   "ADC4_IN2",
   "ADC4_IN3",
@@ -247,7 +264,7 @@ af.12 = "SDMMC2.CMD"
 af.13 = "RCC.AUDIOCLK"
 af.14 = "TIM2.ETR"
 af.15 = "EVENTOUT"
-functions = ["ADC1_IN5", "OPAMP1_VINP", "WKUP1_0", "TAMP_IN2"]
+functions = ["ADC1_IN5", "ADC2_IN5", "OPAMP1_VINP", "WKUP1_0", "TAMP_IN2"]
 checked = true
 
 [pad.PA1]
@@ -262,7 +279,7 @@ af.10 = "OCTOSPIM.P1_DQS"
 af.11 = "LPGPIO1.P0"
 af.14 = "TIM15.CH1N"
 af.15 = "EVENTOUT"
-functions = ["ADC1_IN6", "OPAMP1_VINM", "WKUP3_1", "TAMP_IN5"]
+functions = ["ADC1_IN6", "ADC2_IN6", "OPAMP1_VINM", "WKUP3_1", "TAMP_IN5"]
 checked = true
 
 [pad.PA2]
@@ -275,7 +292,7 @@ af.10 = "OCTOSPIM.P1_NCS"
 af.11 = "UCPD1.FRSTX1"
 af.14 = "TIM15.CH1"
 af.15 = "EVENTOUT"
-functions = ["ADC1_IN7", "COMP1_INP3", "WKUP4_0", "LSCO"]
+functions = ["ADC1_IN7", "ADC2_IN7", "COMP1_INP3", "WKUP4_0", "LSCO"]
 checked = true
 
 [pad.PA3]
@@ -289,7 +306,7 @@ af.11 = "LPGPIO1.P1"
 af.13 = "SAI1.MCLK_A"
 af.14 = "TIM15.CH2"
 af.15 = "EVENTOUT"
-functions = ["ADC1_IN8", "OPAMP1_VOUT", "WKUP5_1"]
+functions = ["ADC1_IN8", "ADC2_IN8", "OPAMP1_VOUT", "WKUP5_1"]
 checked = true
 
 [pad.PA4]
@@ -301,7 +318,7 @@ af.10 = ["DCMI.HSYNC", "PSSI.DE"]
 af.13 = "SAI1.FS_B"
 af.14 = "LPTIM2.CH1"
 af.15 = "EVENTOUT"
-functions = ["ADC1_IN9", "ADC4_IN9", "DAC1_OUT1", "WKUP2_0"]
+functions = ["ADC1_IN9", "ADC2_IN9", "ADC4_IN9", "DAC1_OUT1", "WKUP2_0"]
 checked = true
 
 [pad.PA5]
@@ -314,7 +331,7 @@ af.5 = "SPI1.SCK"
 af.7 = "USART3.RX"
 af.14 = "LPTIM2.ETR"
 af.15 = "EVENTOUT"
-functions = ["ADC1_IN10", "ADC4_IN10", "DAC1_OUT2", "WKUP6_1"]
+functions = ["ADC1_IN10", "ADC2_IN10", "ADC4_IN10", "DAC1_OUT2", "WKUP6_1"]
 checked = true
 
 [pad.PA6]
@@ -330,7 +347,7 @@ af.10 = "OCTOSPIM.P1_IO3"
 af.11 = "LPGPIO1.P2"
 af.14 = "TIM16.CH1"
 af.15 = "EVENTOUT"
-functions = ["ADC1_IN11", "ADC4_IN11", "OPAMP2_VINP", "WKUP7_1"]
+functions = ["ADC1_IN11", "ADC2_IN11", "ADC4_IN11", "OPAMP2_VINP", "WKUP7_1"]
 checked = true
 
 [pad.PA7]
@@ -345,7 +362,7 @@ af.10 = "OCTOSPIM.P1_IO2"
 af.13 = "LPTIM2.CH2"
 af.14 = "TIM17.CH1"
 af.15 = "EVENTOUT"
-functions = ["ADC1_IN12", "ADC4_IN20", "OPAMP2_VINM", "WKUP8_1"]
+functions = ["ADC1_IN12", "ADC2_IN12", "ADC4_IN20", "OPAMP2_VINM", "WKUP8_1"]
 checked = true
 
 [pad.PA8]
@@ -442,7 +459,7 @@ af.11 = "LPGPIO1.P9"
 af.12 = "COMP.COMP1_OUT"
 af.13 = "RCC.AUDIOCLK"
 af.15 = "EVENTOUT"
-functions = ["ADC1_IN15", "ADC4_IN18", "OPAMP2_VOUT"]
+functions = ["ADC1_IN15", "ADC2_IN15", "ADC4_IN18", "OPAMP2_VOUT"]
 checked = true
 
 [pad.PB1]
@@ -457,7 +474,7 @@ af.10 = "OCTOSPIM.P1_IO0"
 af.11 = "LPGPIO1.P3"
 af.14 = "LPTIM2.IN1"
 af.15 = "EVENTOUT"
-functions = ["ADC1_IN16", "ADC4_IN19", "COMP1_INM1", "WKUP4_1"]
+functions = ["ADC1_IN16", "ADC2_IN16", "ADC4_IN19", "COMP1_INM1", "WKUP4_1"]
 checked = true
 
 [pad.PB2]
@@ -469,7 +486,7 @@ af.6 = "MDF1.CKI0"
 af.10 = "OCTOSPIM.P1_DQS"
 af.11 = "UCPD1.FRSTX1"
 af.15 = "EVENTOUT"
-functions = ["ADC1_IN17", "COMP1_INP2", "WKUP1_1", "RTC_OUT2"]
+functions = ["ADC1_IN17", "ADC2_IN17", "COMP1_INP2", "WKUP1_1", "RTC_OUT2"]
 checked = true
 
 [pad.PB3]
@@ -694,7 +711,7 @@ af.12 = "SDMMC1.D5"
 af.13 = "SAI2.FS_A"
 af.14 = "LPTIM2.IN1"
 af.15 = "EVENTOUT"
-functions = ["ADC1_IN1", "ADC4_IN1"]
+functions = ["ADC1_IN1", "ADC2_IN1", "ADC4_IN1"]
 checked = true
 
 [pad.PC1]
@@ -709,7 +726,7 @@ af.10 = "OCTOSPIM.P1_IO4"
 af.12 = "SDMMC2.CK"
 af.13 = "SAI1.SD_A"
 af.15 = "EVENTOUT"
-functions = ["ADC1_IN2", "ADC4_IN2"]
+functions = ["ADC1_IN2", "ADC2_IN2", "ADC4_IN2"]
 checked = true
 
 [pad.PC2]
@@ -720,7 +737,7 @@ af.7 = "USART6.RX"
 af.10 = "OCTOSPIM.P1_IO5"
 af.11 = "LPGPIO1.P5"
 af.15 = "EVENTOUT"
-functions = ["ADC1_IN3", "ADC4_IN3"]
+functions = ["ADC1_IN3", "ADC2_IN3", "ADC4_IN3"]
 checked = true
 
 [pad.PC3]
@@ -733,7 +750,7 @@ af.10 = "OCTOSPIM.P1_IO6"
 af.13 = "SAI1.SD_A"
 af.14 = "LPTIM2.ETR"
 af.15 = "EVENTOUT"
-functions = ["ADC1_IN4", "ADC4_IN4"]
+functions = ["ADC1_IN4", "ADC2_IN4", "ADC4_IN4"]
 checked = true
 
 [pad.PC4]
@@ -741,7 +758,7 @@ af.2 = "I2C6.SMBA"
 af.7 = "USART3.TX"
 af.10 = "OCTOSPIM.P1_IO7"
 af.15 = "EVENTOUT"
-functions = ["ADC1_IN13", "ADC4_IN22", "COMP1_INM2"]
+functions = ["ADC1_IN13", "ADC2_IN13", "ADC4_IN22", "COMP1_INM2"]
 checked = true
 
 [pad.PC5]
@@ -750,7 +767,14 @@ af.3 = "SAI1.D3"
 af.4 = "PSSI.D15"
 af.7 = "USART3.RX"
 af.15 = "EVENTOUT"
-functions = ["ADC1_IN14", "ADC4_IN23", "COMP1_INP1", "WKUP5_0", "TAMP_IN4"]
+functions = [
+  "ADC1_IN14",
+  "ADC2_IN14",
+  "ADC4_IN23",
+  "COMP1_INP1",
+  "WKUP5_0",
+  "TAMP_IN4",
+]
 checked = true
 
 [pad.PC6]
@@ -3687,7 +3711,7 @@ gate = { register = "RCC.AHB1ENR", bit = 24 }
 checked = true
 
 # Table 6 has one block for ADC12. ADC1 is at its start and the common registers
-# at 0x300 (section 33.7). Not described: ADC2, at 0x100.
+# at 0x300 (section 33.7). ADC2 is at 0x100, and by table 186 on ADC1's vector.
 [peripheral.ADC1]
 kind = "adc"
 base = 0x4202_8000
@@ -3696,8 +3720,16 @@ interrupts = { global = 37 }
 gate = { register = "RCC.AHB2ENR1", bit = 10 }
 checked = true
 
+[peripheral.ADC2]
+kind = "adc"
+base = 0x4202_8100
+size = 0x100
+interrupts = { global = 37 }
+gate = { register = "RCC.AHB2ENR1", bit = 10 }
+checked = true
+
 [peripheral.ADC12]
-kind = "adc_common"
+kind = "adc_common_dual"
 base = 0x4202_8300
 size = 0x100
 gate = { register = "RCC.AHB2ENR1", bit = 10 }

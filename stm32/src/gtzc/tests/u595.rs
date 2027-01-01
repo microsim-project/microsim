@@ -93,3 +93,12 @@ fn usart6_i2c5_and_i2c6_are_securable() {
     b.poke(TZSC1 + SECCFGR1, DOCUMENTED[0]);
     assert_eq!(b.peek(TZSC1 + SECCFGR1), 0x00EF_FFFF);
 }
+
+/// RM sections 5.6.4 and 5.7.5: ADC2 shares the bit of ADC1.
+#[test]
+fn adc2_is_secure_with_adc1() {
+    let mut b = Bench::protected_of(secure());
+    b.poke(TZSC1 + 0x18, 1 << 8);
+    assert_eq!(b.try_load(stm32u595::device().peripheral("ADC2").unwrap().base), Ok(0));
+    b.assert_event(source(2, 8));
+}

@@ -90,6 +90,8 @@ pub enum Mode {
 
 #[derive(Clone, Debug)]
 pub struct Filter {
+    /// ADCITF2 is connected.
+    pub has_adc2: bool,
     pub bssel: u32,
     /// MDF_DFLTxCR, without DFLTEN, which is write-only, and the flags.
     pub cr: u32,
@@ -135,6 +137,7 @@ pub struct Filter {
 impl Default for Filter {
     fn default() -> Filter {
         Filter {
+            has_adc2: false,
             bssel: 0,
             cr: 0,
             cicr: 0,
@@ -167,6 +170,11 @@ impl Default for Filter {
 }
 
 impl Filter {
+    /// One at reset, which ADCITF2 reaches if `has_adc2`.
+    pub fn new(has_adc2: bool) -> Filter {
+        Filter { has_adc2, ..Filter::default() }
+    }
+
     pub fn mode(&self) -> Mode {
         match field(self.cr, ACQMOD) {
             1 => Mode::Single,
@@ -195,7 +203,7 @@ impl Filter {
 
     /// Check DATSRC of the MDF.
     pub fn source_check(&self) -> Result<(), PeripheralFault> {
-        if field(self.cicr, DATSRC) == 3 {
+        if field(self.cicr, DATSRC) == 3 && !self.has_adc2 {
             return refused(
                 "ADCITF2 as the source of a filter of the MDF, which the chip does not connect",
             );
@@ -203,10 +211,10 @@ impl Filter {
         Ok(())
     }
 
-    /// Whether the samples of the input come from ADC1, and not from a serial
-    /// interface.
-    pub fn is_on_adc(&self) -> bool {
-        field(self.cicr, DATSRC) > 1
+    /// The ADC that the samples of the input come from, 0 for ADC1 and 1 for
+    /// ADC2, if they do not come from a serial interface.
+    pub fn adc(&self) -> Option<usize> {
+        (field(self.cicr, DATSRC) as usize).checked_sub(2)
     }
 
     /// Whether CICMOD splits the CIC filter in two, one of them for the OLD.

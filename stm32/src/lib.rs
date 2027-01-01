@@ -374,8 +374,8 @@ pub struct Shared {
     /// The channels of timers that trigger the F4's ADC, by the timer's base
     /// address and the channel's number.
     pub adc_channels: [Option<(u32, usize)>; 2],
-    /// The last result that ADC1 of the U5 gave its MDF.
-    pub adc_data: i16,
+    /// The last result that ADC1 of the U5, and ADC2, gave its MDF.
+    pub adc_data: [i16; 2],
     pub rtc: rcc::RtcDomain,
     /// Whether the RTC needs RTCCLK's edges, while its calendar counts:
     /// RCC refuses to change RTCCLK then (see [`rtc`]).
@@ -589,7 +589,7 @@ impl Shared {
             dma: dmamux::Routes::default(),
             exti_ports: [Some('A'); 16],
             exti_triggers: BTreeMap::new(),
-            adc_data: 0,
+            adc_data: [0; 2],
             adc_channels: [None; 2],
             rtc: rcc::RtcDomain::default(),
             rtc_needs_clock: false,
@@ -3172,7 +3172,9 @@ impl Clocked {
             let stopped = chip.peripherals.iter().filter(|peripheral| stops(&peripheral.kind));
             stopped.map(|peripheral| id(&peripheral.name)).collect()
         });
-        let gated = chip.gates.iter().filter_map(|gate| {
+        // ADC2 of the STM32U595 is in the peripheral of ADC1.
+        let gates = chip.gates.iter().filter(|gate| gate.peripheral != "ADC2");
+        let gated = gates.filter_map(|gate| {
             let name = &gate.peripheral;
             let freezes = (chip.family.freezes)(&chip.peripheral(name)?.kind);
             freezes.then(|| (id(name), cx.gate(name), gate.reset))

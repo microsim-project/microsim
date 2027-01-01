@@ -374,9 +374,9 @@ pub struct Kernels {
     /// Those with an oscillator each.
     clocked: Vec<(Gate, &'static Selection)>,
     lptims: Vec<(Gate, &'static Selection)>,
-    /// The ADCs, ADC4 first, and the DAC, which count the edges of [`ADC_DAC`]
-    /// and [`DAC_HOLD`].
-    adcs: [Gate; 2],
+    /// The ADCs, ADC4 first and ADC2 [`Gate::ALWAYS_ON`] without one, and the
+    /// DAC, which count the edges of [`ADC_DAC`] and [`DAC_HOLD`].
+    adcs: [Gate; 3],
     dac: Gate,
 }
 
@@ -394,7 +394,7 @@ impl Kernels {
         Kernels {
             clocked,
             lptims,
-            adcs: ["ADC4", "ADC1"].map(|name| cx.gate(name)),
+            adcs: ["ADC4", "ADC1", "ADC2"].map(|name| cx.gate(name)),
             dac: cx.gate("DAC1"),
         }
     }

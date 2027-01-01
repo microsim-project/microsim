@@ -19,6 +19,7 @@ use crate::stm32u545::Standalone;
 
 mod calibration;
 mod data;
+mod dual;
 mod injected;
 mod oversampling;
 mod starts;
@@ -317,7 +318,7 @@ fn some_settings_need_the_adc_disabled() {
             (reg::DIFSEL, 1 << 1),
             (reg::CCR, 1 << 18),
         ] {
-            assert_eq!(b.refused(register, value), ENABLED, "{register:#x}");
+            assert_eq!(b.refused(register, value), ENABLED[0], "{register:#x}");
         }
     }
 }
@@ -451,7 +452,7 @@ fn registers_keep_their_bits_and_refuse_reserved_ones() {
         for bit in (0..32).map(|bit| 1 << bit).filter(|bit| bits & bit == 0) {
             let what = match register {
                 reg::DIFSEL => "a differential channel of ADC1 whose negative input is VSSA",
-                _ => RESERVED,
+                _ => RESERVED[0],
             };
             let reset = if register == reg::CFGR1 { CFGR1_RESET } else { 0 };
             assert_eq!(bench().refused(register, reset ^ bit), what, "{register:#x}, {bit:#x}");
@@ -466,7 +467,7 @@ fn registers_keep_their_bits_and_refuse_reserved_ones() {
         (reg::CFGR2, 11 << 5),
         (reg::CCR, 12 << 18),
     ] {
-        assert_eq!(bench().refused(register, value), RESERVED);
+        assert_eq!(bench().refused(register, value), RESERVED[0]);
     }
 }
 
@@ -527,7 +528,8 @@ fn settings_of_a_group_are_locked_while_it_is_started() {
             for &(register, bit) in settings {
                 let value = b.get(register);
                 let write = b.mcu.write(ADC + register, Size::Word, value ^ bit).map_err(what);
-                let expected = if locks[usize::from(is_injected)] { Err(STARTED) } else { Ok(()) };
+                let expected =
+                    if locks[usize::from(is_injected)] { Err(STARTED[0]) } else { Ok(()) };
                 assert_eq!(write, expected, "{register:#x}, {bit:#x}");
                 b.set(register, value);
             }

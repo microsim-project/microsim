@@ -6,22 +6,37 @@ use crate::adc::adc1;
 use crate::adc::adc1::tests::asleep;
 
 const ADC1: u32 = 0x4202_8000;
+const CR: u32 = adc1::reg::CR;
+const ADVREGEN: u32 = adc1::ADVREGEN;
 
 /// Both ADCs calibrated on, on an HCLK of 16 MHz, with a channel each: PC0 for
 /// ADC4 and PC3 for ADC1, whose injected channel is the same.
 fn both(presc: [u32; 2]) -> Bench {
-    let mut mcu = asleep(config());
+    both_of(config(), ADC1, presc)
+}
+
+/// The same on the chip of `config`, with the ADC at `base` in ADC1's place.
+fn both_of(config: Config, base: u32, presc: [u32; 2]) -> Bench {
+    let mut mcu = asleep(config);
     one_wait_state(&mut mcu);
     hsi16_start(&mut mcu);
     let mut b = bench_of(mcu);
+    if b.mcu.nets().find("VREF+").is_some() {
+        b.vref(VDDA);
+    }
     b.allow(FindingKind::Erratum).allow(FindingKind::ClockFrequency);
     b.put(0x4602_0C1C, 1).or(AHB2ENR1, 1 << 10).us(1);
     b.put(ADC1 + adc1::reg::CCR, presc[1] << 18);
-    b.put(ADC1 + adc1::reg::CR, 0).adc1(0).us(18).adc1(adc1::ADCAL).us(120).adc1(adc1::ADEN);
+    b.put(base + CR, 0)
+        .put(base + CR, ADVREGEN)
+        .us(18)
+        .put(base + CR, ADVREGEN | adc1::ADCAL)
+        .us(120)
+        .put(base + CR, ADVREGEN | adc1::ADEN);
     b.us(5).set(reg::CCR, presc[0] << 18).command(0).us(30).command(ADCAL).us(40);
     b.command(ADEN).us(10).four().set(reg::CHSELR, 0b10).set(reg::SMPR, 3).set(reg::ISR, FLAGS);
-    b.put(ADC1 + adc1::reg::PCSEL, 1 << 4).put(ADC1 + adc1::reg::SQR[0], 4 << 6);
-    b.put(ADC1 + adc1::reg::JSQR, 4 << 9);
+    b.put(base + adc1::reg::PCSEL, 1 << 4).put(base + adc1::reg::SQR[0], 4 << 6);
+    b.put(base + adc1::reg::JSQR, 4 << 9);
     b
 }
 
@@ -103,4 +118,22 @@ fn a_sampling_of_adc1_disturbs_adc4_with_a_prescaler() {
     b.put(ADC1 + adc1::reg::SMPR[0], 7 << 12).adc1(adc1::ADSTART).us(5).adc1(adc1::ADSTP);
     b.command(ADSTART).us(10);
     assert_eq!(b.kinds(), []);
+}
+
+/// ES0553 rev 6 section 2.7.1 and RM0456 section 34.4.29 have the same of ADC2
+/// of the STM32U595.
+#[test]
+fn a_sampling_of_adc2_holds_and_disturbs_adc4_too() {
+    const ADC2: u32 = ADC1 + 0x100;
+    let config = || Config::new(crate::stm32u595::device()).params(Param::Typical).skip_start_up();
+    let start = ADVREGEN | adc1::ADSTART;
+    for (presc, findings) in [([0, 0], 0), ([1, 1], 1)] {
+        let mut b = both_of(config(), ADC2, presc);
+        b.command(ADSTART).cycles(10).put(ADC2 + CR, start).us(10);
+        assert_eq!(b.kinds(), vec![FindingKind::Erratum; findings], "{presc:?}");
+    }
+    let mut b = both_of(config(), ADC2, [0; 2]);
+    b.command(ADDIS).set(reg::PWRR, VREFPROT).command(ADEN).us(10).command(ADSTART).cycles(17);
+    b.put(ADC2 + CR, start);
+    assert_eq!(b.taken(), 29 - 17 + 1);
 }

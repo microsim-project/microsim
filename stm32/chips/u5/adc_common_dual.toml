@@ -1,0 +1,11 @@
+# The common registers of the 14-bit ADCs of the chips of the STM32U5 series that
+# have two, and so dual mode: RM0456 rev 7 section 33.7 and table 301.
+#
+# The registers, their offsets and their reset values are taken by script from
+# the manual.
+
+[register]
+CSR = { offset = 0x00, reset = 0x0000_0000, checked = true }
+CCR = { offset = 0x08, reset = 0x0000_0000, checked = true }
+CDR = { offset = 0x0C, reset = 0x0000_0000, checked = true }
+CDR2 = { offset = 0x10, reset = 0x0000_0000, checked = true }
