@@ -8,6 +8,8 @@
 //! If the CPU goes to sleep first, the scan comes once it is awake again,
 //! before the handler of the interrupt that woke it (section 27.3.4).
 //!
+//! With [`Erratum::CrcscanPart`] a scan of a part of the flash faults.
+//!
 //! # Not modelled
 //!
 //! The scan before the program starts, which the fuse CRCSRC asks for, and a
@@ -20,6 +22,7 @@ use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Signal, Size};
 
 use super::cpuint;
 use super::description::{Description, ModelledRegister};
+use super::errata::{Errata, Erratum};
 use super::nvmctrl::Sections;
 
 pub const CTRLA: u32 = 0;
@@ -57,6 +60,7 @@ pub struct Regs {
     base: u32,
     /// How many bytes of flash there are to check, by SRC.
     lengths: [u32; 3],
+    errata: Errata,
     ctrla: u8,
     source: u8,
     ok: bool,
@@ -69,10 +73,11 @@ pub struct Regs {
 pub type Crcscan = Async<Regs>;
 
 /// The CRCSCAN at `base` of the flash of `device`, which is in `sections`.
-pub fn new(base: u16, device: &Description, sections: Sections) -> Crcscan {
+pub fn new(base: u16, device: &Description, sections: Sections, errata: Errata) -> Crcscan {
     let regs = Regs {
         base: base.into(),
         lengths: [device.memories.flash.size.into(), sections.code, sections.boot],
+        errata,
         ctrla: 0,
         source: 0,
         ok: true,
@@ -159,6 +164,13 @@ impl MemoryMapped for Regs {
             CTRLA if !self.is_busy() => {
                 self.ctrla |= value & (NMIEN | ENABLE);
                 if value & ENABLE != 0 {
+                    let is_part = self.lengths[usize::from(self.source)] != self.lengths[0];
+                    if is_part && self.errata.has(Erratum::CrcscanPart) {
+                        return Err(PeripheralFault::Undefined {
+                            what: "a scan of a part of the flash, which an erratum has not \
+                                   working (CRCSCAN.CTRLB.SRC)",
+                        });
+                    }
                     self.begins = Some(cx.cycle + START_CYCLES);
                     self.ok = true;
                 }

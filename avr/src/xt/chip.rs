@@ -1445,7 +1445,8 @@ fn peripherals(
                 clkctrl::new(*base, values.osc20m, values.osculp32k, device.has_crystal()),
             ),
             "cpuint" => peripherals.push(name, Cpuint::new(*base)),
-            "crcscan" => peripherals.push(name, crcscan::new(*base, device, selected.sections)),
+            "crcscan" => peripherals
+                .push(name, crcscan::new(*base, device, selected.sections, bonded.errata)),
             "gpio" => peripherals.push(name, Storage::gpior(*base)),
             "nvmctrl" => {
                 let irq = peripheral.interrupt("EE")?;

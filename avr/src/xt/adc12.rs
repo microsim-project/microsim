@@ -42,6 +42,9 @@
 //! RUNSTDBY too, and with FREERUN or LOWLAT the ADC does not interrupt while
 //! the chip is in standby or power-down mode.
 //!
+//! Some have [`Erratum::AdcLowLatency`] and [`Erratum::AdcAmplifierDelay`]. A
+//! conversion that starts before what it uses has is a finding then.
+//!
 //! # Sleep
 //!
 //! In standby mode with RUNSTDBY the clock is taken to run on while the ADC
@@ -67,6 +70,7 @@ use microsim_core::sim::net::{Level, NetId, Rails};
 use microsim_core::{Finding, FindingKind, PeripheralFault};
 
 use super::description::ModelledRegister;
+use super::errata::{Errata, Erratum};
 use super::events::{Generators, USED};
 use super::pins::Shared;
 use super::slpctrl::Mode;
@@ -270,6 +274,10 @@ pub struct Regs {
     cuts: u32,
     /// The modules that LOWLAT keeps on, and from which cycle each is.
     since: [Option<u64>; MODULES.len()],
+    errata: Errata,
+    /// Of those, the ones whose initialisation is not waited for:
+    /// [`Erratum::AdcLowLatency`].
+    hasty: u8,
     /// The level of the event, and how often it had changed.
     event: (bool, u64),
     asleep: Option<u32>,
@@ -279,7 +287,14 @@ pub type Adc = Async<Regs>;
 
 /// The ADC at `base`, with the references `levels`, and `dacref` for the
 /// comparator's.
-pub fn new(base: u16, interrupts: Interrupts, wires: Wires, levels: Levels, dacref: Levels) -> Adc {
+pub fn new(
+    base: u16,
+    interrupts: Interrupts,
+    wires: Wires,
+    levels: Levels,
+    dacref: Levels,
+    errata: Errata,
+) -> Adc {
     let regs = Regs {
         base: base.into(),
         interrupts,
@@ -312,6 +327,8 @@ pub fn new(base: u16, interrupts: Interrupts, wires: Wires, levels: Levels, dacr
         is_converting: false,
         cuts: 0,
         since: [None; MODULES.len()],
+        errata,
+        hasty: 0,
         event: (false, 0),
         asleep: None,
     };
@@ -514,6 +531,7 @@ impl Regs {
             let is_wanted = wanted >> module & 1 != 0;
             *since = is_wanted.then(|| since.unwrap_or(cx.cycle));
         }
+        self.hasty &= if self.ctrla & LOWLAT != 0 { self.modules() | amplifier } else { 0 };
         let uses = self.is_enabled()
             && self.has_input(DACREF0)
             && (self.is_converting || wanted & DIVIDER != 0);
@@ -579,12 +597,31 @@ impl Regs {
         let hold = HOLDS[usize::from(self.pgactrl >> ADCPGASAMPDUR_SHIFT & 0b11)];
         self.clock_check(cx.clock.nominal_hz(), division, hold.1, cx);
         let modules = (0..MODULES.len()).filter(|&module| self.modules() >> module & 1 != 0);
-        let ready = modules
-            .map(|module| self.since[module].unwrap_or(from) + self.initialisation(module, cx));
-        let (taken, ready, start) = (
+        let mut hasty = self.hasty;
+        if self.ctrla & LOWLAT == 0 && self.errata.has(Erratum::AdcAmplifierDelay) {
+            hasty |= AMPLIFIER;
+        }
+        let (mut start, mut late) = (from, from);
+        for module in modules {
+            let at = self.since[module].unwrap_or(from) + self.initialisation(module, cx);
+            let end = if hasty >> module & 1 != 0 { &mut late } else { &mut start };
+            *end = at.max(*end);
+        }
+        if late > start {
+            let by = match self.ctrla & LOWLAT {
+                0 => {
+                    "a conversion through the ADC's amplifier, which does not wait for its start                       without LOWLAT,"
+                }
+                _ => {
+                    "a conversion of the ADC, which does not wait for what was selected before                       LOWLAT,"
+                }
+            };
+            let (kind, time) = (FindingKind::Erratum, cx.time());
+            cx.report(Finding { kind, net: None, time, by, component: () });
+        }
+        let (taken, ready) = (
             if uses_amplifier { 2 * sampdur + 2 } else { 2 * sampdur + 1 },
             if uses_amplifier { 2 * (sampdur + hold.0) + 31 } else { 2 * sampdur + 30 },
-            ready.fold(from, u64::max),
         );
         Ok(Plan {
             half: division / 2,
@@ -843,6 +880,13 @@ impl Regs {
     }
 
     fn ctrla_write(&mut self, value: u8, cx: &mut BusCx) {
+        if value & !self.ctrla & LOWLAT != 0 && self.errata.has(Erratum::AdcLowLatency) {
+            let amplifier = if self.pgactrl & PGAEN != 0 { AMPLIFIER } else { 0 };
+            self.hasty = self.modules() | amplifier;
+            if self.ctrlc >> TIMEBASE_SHIFT == 0 {
+                self.hasty &= !CONVERTER;
+            }
+        }
         self.ctrla = value & (RUNSTDBY | LOWLAT | ENABLE);
         if !self.is_enabled() {
             self.cut();
@@ -858,6 +902,7 @@ impl Regs {
         if (self.ctrlc ^ value) & REFSEL != 0 {
             // "Changing to one of the internal references".
             self.since[REFERENCE.trailing_zeros() as usize] = None;
+            self.hasty &= !REFERENCE;
         }
         self.ctrlc = value;
         self.modules_follow(cx);
@@ -974,7 +1019,10 @@ impl MemoryMapped for Regs {
             STATUS => {
                 let mut since = self.since.iter().enumerate();
                 let settles = since.any(|(module, since)| {
-                    since.is_some_and(|since| since + self.initialisation(module, cx) > cx.cycle)
+                    let is_waited_for = self.hasty >> module & 1 == 0;
+                    is_waited_for
+                        && since
+                            .is_some_and(|since| since + self.initialisation(module, cx) > cx.cycle)
                 });
                 (self.is_converting || settles).into()
             }

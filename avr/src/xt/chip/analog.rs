@@ -214,7 +214,7 @@ impl<'a> Analog<'a> {
             sample: peripheral.interrupt("SAMPRDY")?,
         };
         let Values { adc, dac, .. } = *self.values;
-        Ok(adc12::new(peripheral.base, interrupts, wires, adc, dac))
+        Ok(adc12::new(peripheral.base, interrupts, wires, adc, dac, self.pads.errata))
     }
 
     /// The ADC of the 0- and 1-series that `peripheral` describes.

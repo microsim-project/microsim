@@ -6,7 +6,7 @@ use microsim_loader::Segment;
 
 use super::checksum;
 use crate::xt::chip::Config;
-use crate::xt::testing::{Bench, assert_fault, config};
+use crate::xt::testing::{Bench, assert_fault, config, config_of_32_kb};
 
 const CTRLA: u32 = 0x120;
 const CTRLB: u32 = 0x121;
@@ -186,4 +186,37 @@ fn reserved_settings_fault() {
         let mut mcu = Bench::new(avr_asm!(mcu = "attiny1614", "rjmp .-2"));
         assert_fault(&mcu.put(CTRLB, value).unwrap_err(), "CRCSCAN", "a reserved mode or source");
     }
+}
+
+/// DS40002342C section 2.5.1: "Running CRC Scan on Part of The Flash is
+/// Non-Functional" on an ATtiny3227. The whole flash is scanned, also by a SRC
+/// of a boot section that is all of it.
+#[test]
+fn with_the_erratum_only_the_whole_flash_is_scanned() {
+    let program = avr_asm!(
+        mcu = "attiny3227",
+        "lds r19, 0x1D
+        sts 0x121, r19
+        ldi r18, 1
+        sts 0x120, r18
+        nop
+        nop
+        lds r21, 0x122
+        rjmp .-2"
+    );
+    let bench = |bootend, source| {
+        let config = config_of_32_kb().fuse("BOOTEND", bootend);
+        let mut mcu = Bench::with(config, program);
+        let data = checksum(mcu.mem.flash_start(0x3FFF).unwrap()).to_be_bytes().to_vec();
+        mcu.load(&[Segment { addr: 0x7FFE, data }]).unwrap();
+        mcu.put(0x1D, source).unwrap();
+        mcu
+    };
+    for (bootend, source) in [(0, 0), (1, 0), (0, 2)] {
+        let mut mcu = bench(bootend, source);
+        mcu.halt();
+        assert_eq!(mcu.r(21), OK, "BOOTEND {bootend}, SRC {source}");
+    }
+    let fault = bench(1, 2).fault();
+    assert!(fault.to_string().contains("erratum"), "{fault}");
 }

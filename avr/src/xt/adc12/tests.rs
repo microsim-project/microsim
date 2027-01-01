@@ -11,7 +11,7 @@ use microsim_core::sim::net::Drive::{High, HighZ, Low, Unknown};
 
 use crate::attiny1624;
 use crate::xt::chip::Config;
-use crate::xt::testing::{Bench, assert_fault, volts};
+use crate::xt::testing::{Bench, assert_fault, config_of_32_kb, volts};
 
 const CTRLA: u32 = 0x600;
 const CTRLB: u32 = 0x601;
@@ -585,6 +585,61 @@ fn the_initialisation_takes_the_timebase_that_is_written_later() {
     mcu.set(&[(CTRLA, 0), (CTRLC, 0), (CTRLA, LOWLAT | ENABLE), (CTRLC, VDD)]);
     assert_eq!(mcu.get(STATUS), 1);
     assert_eq!(events(&mut mcu, SINGLE, LONG), [START_UP + CONVERSION]);
+}
+
+/// The same on an ATtiny3227.
+fn bench_of_32_kb() -> Bench {
+    started(Bench::with(config_of_32_kb(), avr_asm!(mcu = "attiny3227", "rjmp .-2")))
+}
+
+/// DS40002342C section 2.3.1: what is selected before LOWLAT is not waited for,
+/// which "may result in a conversion starting before the initialization time
+/// has ended". The ATtiny1627 does not have the erratum.
+#[test]
+fn with_the_erratum_low_latency_mode_has_to_come_first() {
+    let selected: [Writes; 3] =
+        [&[], &[(CTRLC, INTERNAL + 2)], &[(MUXPOS, PGA | 1), (PGACTRL, 1 << 1 | PGAEN)]];
+    for writes in selected {
+        let start = |mut mcu: Bench, is_first| {
+            let lowlat = [(CTRLA, LOWLAT | ENABLE)];
+            mcu.set(&[(CTRLA, 0), (CTRLC, 0)]);
+            if is_first {
+                mcu.set(&lowlat);
+            }
+            mcu.put(CTRLC, VDD).unwrap();
+            mcu.set(writes);
+            if !is_first {
+                mcu.set(&lowlat);
+            }
+            mcu
+        };
+        convert(&mut start(bench(), false), SINGLE);
+        convert(&mut start(bench_of_32_kb(), true), SINGLE);
+        assert_eq!(finding(&mut start(bench_of_32_kb(), false)), FindingKind::Erratum);
+        // Once the time has passed, all is well.
+        let mut mcu = start(bench_of_32_kb(), false);
+        mcu.run_for(6 * START_UP);
+        convert(&mut mcu, SINGLE);
+    }
+}
+
+/// DS40002342C section 2.3.2: the amplifier is not waited for without LOWLAT.
+/// "When using the internal references, this is not an issue because of a
+/// slower initialization delay."
+#[test]
+fn with_the_erratum_the_amplifier_needs_low_latency_mode() {
+    let amplified = [(MUXPOS, PGA | 1), (PGACTRL, 1 << 1 | PGAEN)];
+    for (reference, is_fine) in [(VDD, false), (INTERNAL + 2, true)] {
+        for (mut mcu, has_erratum) in [(bench(), false), (bench_of_32_kb(), true)] {
+            mcu.set(&amplified);
+            mcu.put(CTRLC, reference).unwrap();
+            if has_erratum && !is_fine {
+                assert_eq!(finding(&mut mcu), FindingKind::Erratum);
+            } else {
+                convert(&mut mcu, SINGLE);
+            }
+        }
+    }
 }
 
 /// Figures 30-6 and 30-7: the input is taken after SAMPDUR + 1/2 cycles of

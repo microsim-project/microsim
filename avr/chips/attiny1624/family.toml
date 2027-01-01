@@ -1,5 +1,6 @@
 # The tinyAVR 2-series, by DS40002234B with the errata of DS80000902F. The files
-# of the kinds name its sections.
+# of the kinds name its sections. DS40002311B, of the chips with 4 KB and 8 KB,
+# and DS40002345B, of those with 32 KB, have the same sections.
 
 # Section 7.2: one space for data has the registers and every memory, the flash
 # from 0x8000. The CPU fetches from the flash by its offset.
@@ -84,6 +85,26 @@ url = "https://ww1.microchip.com/downloads/aemDocuments/documents/MCU08/ProductD
 revision = "F"
 title = "ATtiny1624/1626/1627 silicon errata and data sheet clarifications"
 url = "https://ww1.microchip.com/downloads/aemDocuments/documents/MCU08/ProductDocuments/Errata/ATtiny1624-26-27-SilConErrataClarif-DS80000902.pdf"
+
+[document.DS40002311]
+revision = "B"
+title = "ATtiny424/426/427/824/826/827 datasheet"
+url = "https://ww1.microchip.com/downloads/aemDocuments/documents/MCU08/ProductDocuments/DataSheets/ATtiny424-426-427-824-826-827-DataSheet-DS40002311B.pdf"
+
+[document.DS80000955]
+revision = "D"
+title = "ATtiny424/426/427/824/826/827 silicon errata and data sheet clarifications"
+url = "https://ww1.microchip.com/downloads/aemDocuments/documents/MCU08/ProductDocuments/Errata/ATtiny424-426-427-824-826-827-SilConErrataClarif-DS80000955.pdf"
+
+[document.DS40002345]
+revision = "B"
+title = "ATtiny3224/3226/3227 datasheet"
+url = "https://ww1.microchip.com/downloads/aemDocuments/documents/MCU08/ProductDocuments/DataSheets/ATtiny3224-3226-3227-Data-Sheet-DS40002345B.pdf"
+
+[document.DS40002342]
+revision = "C"
+title = "ATtiny3224/3226/3227 silicon errata and data sheet clarifications"
+url = "https://ww1.microchip.com/downloads/aemDocuments/documents/MCU08/ProductDocuments/Errata/ATtiny3224-3226-3227-SilConErrataClarif-DS40002342.pdf"
 
 [document.DS40002198]
 revision = "B"

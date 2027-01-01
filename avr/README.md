@@ -9,7 +9,9 @@ ATtiny841, ATtiny828, ATtiny1634, ATtiny87, ATtiny167, ATtiny43U, ATtiny202,
 ATtiny204, ATtiny402, ATtiny404, ATtiny406, ATtiny804, ATtiny806, ATtiny807,
 ATtiny1604, ATtiny1606, ATtiny1607, ATtiny212, ATtiny214, ATtiny412, ATtiny414,
 ATtiny416, ATtiny417, ATtiny814, ATtiny816, ATtiny817, ATtiny1614, ATtiny1616,
-ATtiny1617, ATtiny3216, ATtiny3217, ATtiny1624, ATtiny1626 and ATtiny1627.
+ATtiny1617, ATtiny3216, ATtiny3217, ATtiny424, ATtiny426, ATtiny427, ATtiny824,
+ATtiny826, ATtiny827, ATtiny1624, ATtiny1626, ATtiny1627, ATtiny3224, ATtiny3226
+and ATtiny3227.
 
 The chips need the feature of their core: `rc` for the ATtiny4, ATtiny5,
 ATtiny9, ATtiny10, ATtiny20, ATtiny40, ATtiny102 and ATtiny104, `xt` for the

@@ -55,8 +55,8 @@
 //! # The tinyAVR 2-series
 //!
 //! DS40002234B chapter 24. RS485 is a single bit, which has XDIR go with the
-//! frames. XCK as a master's clock is an event. It has the erratum of
-//! open-drain mode, DS80000902F section 2.8.1, and not that of a disabled
+//! frames. XCK as a master's clock is an event. Some have the erratum of
+//! open-drain mode, [`Erratum::UsartOpenDrain`], and none that of a disabled
 //! transmitter.
 //!
 //! # Not modelled
@@ -631,10 +631,18 @@ impl Regs {
     }
 
     /// Have TXD high or low. In open-drain mode it is only pulled low, unless
-    /// DIR has it as an output: DS80000886C section 2.11.4.
+    /// DIR has it as an output: DS80000886C section 2.11.4, and
+    /// [`Erratum::UsartOpenDrain`].
     fn txd_put(&mut self, high: bool, cx: &mut BusCx) {
-        let sinks = self.is_on(ODME) && !high;
-        self.wires.txd.drive(Drives { sinks, ..Drives::value(high) }, cx);
+        let has_erratum =
+            self.series == Series::ZeroAndOne || self.errata.has(Erratum::UsartOpenDrain);
+        self.wires.txd.drive(
+            match self.is_on(ODME) {
+                true if !has_erratum => Drives { sinks: !high, ..Drives::INPUT },
+                is_open => Drives { sinks: is_open && !high, ..Drives::value(high) },
+            },
+            cx,
+        );
     }
 
     /// Let go of TXD if the transmitter is off and has nothing more to send.

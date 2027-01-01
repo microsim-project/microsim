@@ -5,7 +5,8 @@
 use microsim_core::sim::net::Drive::{self, High};
 use microsim_core::sim::net::Level;
 
-use crate::xt::testing::{Bench, SLEEPER};
+use crate::xt::errata::Erratum;
+use crate::xt::testing::{Bench, SLEEPER, config_two};
 
 const TXDATAL: u32 = 0x802;
 const CTRLA: u32 = 0x805;
@@ -25,7 +26,10 @@ const RXD: &str = "PB3";
 /// An idle chip whose USART0 sends at 16 cycles a bit, with the pins of `dir`
 /// as outputs.
 fn bench(dir: u8, ctrlb: u8) -> Bench {
-    let mut mcu = Bench::two(SLEEPER);
+    set_up(Bench::two(SLEEPER), dir, ctrlb)
+}
+
+fn set_up(mut mcu: Bench, dir: u8, ctrlb: u8) -> Bench {
     mcu.pin(RXD, High);
     mcu.run_for(10);
     mcu.put(PORTB_DIR, dir).unwrap();
@@ -64,6 +68,24 @@ fn open_drain_mode_drives_an_output_high() {
     mcu.run_for(5);
     assert_eq!(mcu.level(TXD), Level::High);
     mcu.put(PORTB_DIR, 0).unwrap();
+    mcu.run_for(5);
+    assert_eq!(mcu.level(TXD), Level::Low);
+}
+
+/// DS80000955D and DS40002342C do not have that erratum. Section 24.5.7: in
+/// open-drain mode TXD is not driven high.
+#[test]
+fn without_the_erratum_open_drain_mode_only_pulls_low() {
+    let config = config_two().without(Erratum::UsartOpenDrain);
+    let mut mcu = set_up(Bench::with(config, SLEEPER), 0b100, TXEN | ODME);
+    mcu.pin(TXD, Drive::PullUp);
+    mcu.run_for(5);
+    assert_eq!(mcu.level(TXD), Level::High);
+    let start = mcu.cycles();
+    mcu.put(TXDATAL, 0x55).unwrap();
+    mcu.run_for(200);
+    assert_eq!(mcu.edges_after(TXD, start).len(), 10);
+    mcu.pin(TXD, Drive::PullDown);
     mcu.run_for(5);
     assert_eq!(mcu.level(TXD), Level::Low);
 }

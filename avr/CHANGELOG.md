@@ -105,10 +105,11 @@ What changes for users of `microsim-avr`.
   CRCSCAN, self-programming, EEPROM, user row, signature row and fuses. The
   peripheral touch controller, UPDI and the check of the flash before the
   program starts are not modelled.
-- Adds the ATtiny1624, ATtiny1626 and ATtiny1627 of the tinyAVR 2-series, each
-  in a module of its name, with their peripherals, among them the differential
-  12-bit ADC and its amplifier. UPDI and the ADC's temperature sensor are not
-  modelled.
+- Adds the chips of the tinyAVR 2-series, the ATtiny424, ATtiny426, ATtiny427,
+  ATtiny824, ATtiny826, ATtiny827, ATtiny1624, ATtiny1626, ATtiny1627,
+  ATtiny3224, ATtiny3226 and ATtiny3227, each in a module of its name, with their
+  peripherals, among them the differential 12-bit ADC and its amplifier. UPDI and
+  the ADC's temperature sensor are not modelled.
 - `Config::revision` builds an ATtiny25, ATtiny45 or ATtiny85 as an older silicon
   revision, with its power-on reset and without BODS where that revision has
   none.

@@ -1,7 +1,8 @@
 //! The descriptions of the chips of the tinyAVR 2-series against Microchip's
 //! ATDFs of them, the witnesses. Every difference is a mistake in one of the
 //! two, or a choice of what to describe, and is listed here with the section of
-//! the datasheet that decides which: DS40002234B.
+//! the datasheet that decides which: DS40002234B, DS40002311B and DS40002345B,
+//! which have the same sections.
 
 use microsim_desc::Chip;
 
@@ -11,8 +12,20 @@ use crate::witness::{
 
 /// Each chip with the last two bytes of its signature, which is the device ID
 /// of table 7-6.
-const CHIPS: [(&str, [u8; 2]); 3] =
-    [("ATtiny1624", [0x94, 0x2A]), ("ATtiny1626", [0x94, 0x29]), ("ATtiny1627", [0x94, 0x28])];
+const CHIPS: [(&str, [u8; 2]); 12] = [
+    ("ATtiny424", [0x92, 0x2C]),
+    ("ATtiny426", [0x92, 0x2B]),
+    ("ATtiny427", [0x92, 0x2A]),
+    ("ATtiny824", [0x93, 0x29]),
+    ("ATtiny826", [0x93, 0x28]),
+    ("ATtiny827", [0x93, 0x27]),
+    ("ATtiny1624", [0x94, 0x2A]),
+    ("ATtiny1626", [0x94, 0x29]),
+    ("ATtiny1627", [0x94, 0x28]),
+    ("ATtiny3224", [0x95, 0x28]),
+    ("ATtiny3226", [0x95, 0x27]),
+    ("ATtiny3227", [0x95, 0x26]),
+];
 
 fn chip() -> Chip {
     description("ATtiny1627")
@@ -115,37 +128,36 @@ const WITHOUT_PORT_C: [&str; 17] = [
     "PORT: no peripheral's",
 ];
 
+/// The last digit of a chip's name, the packages of its ATDF's parts by their
+/// pins, what the ATDF alone has and what ours alone has.
+type Parts = (char, [&'static str; 2], &'static [&'static str], &'static [&'static str]);
+
 /// Table 35-1 has the codes of the parts and their packages. The ATDF has parts
 /// that are named by the packages, and some packages by their pins alone.
-const PARTS: [(&str, &[&str], &[&str]); 3] = [
+const PARTS: [Parts; 3] = [
     (
-        "ATtiny1624",
-        &["ATDF has part ATtiny1624-SOIC/TSSOP", "ATDF has package DIP14"],
+        '4',
+        ["SOIC/TSSOP", ""],
+        &["ATDF has package DIP14"],
         &["SSF", "SSU", "XF", "XU", "SOIC14", "TSSOP14"],
     ),
     (
-        "ATtiny1626",
-        &[
-            "ATDF has part ATtiny1626-SOIC/SSOP",
-            "ATDF has part ATtiny1626-VQFN",
-            "ATDF has package DIP20",
-            "ATDF has package QFP20",
-        ],
+        '6',
+        ["SOIC/SSOP", "VQFN"],
+        &["ATDF has package DIP20", "ATDF has package QFP20"],
         &["MF", "MU", "SF", "SU", "XF", "XU", "SOIC20", "SSOP20", "VQFN20"],
     ),
-    (
-        "ATtiny1627",
-        &["ATDF has part ATtiny1627-VQFN", "ATDF has package QFP24"],
-        &["MF", "MU", "VQFN24"],
-    ),
+    ('7', ["VQFN", ""], &["ATDF has package QFP24"], &["MF", "MU", "VQFN24"]),
 ];
 
 #[test]
 fn the_chips_differ_from_their_atdfs_only_where_the_datasheet_says_so() {
     // Table 3-1. The datasheet has no BREAK.
     let with_24_pins = ["PB6: AC0.P3, not in the ATDF", "PC4: the ATDF's CPU.BREAK_ALT, not ours"];
-    for (name, in_atdf, ours) in PARTS {
-        let (has_port_c, has_24_pins) = (name != "ATtiny1624", name == "ATtiny1627");
+    for (name, _) in CHIPS {
+        let of = |&(digit, ..): &Parts| name.ends_with(digit);
+        let (digit, parts, in_atdf, ours) = PARTS.into_iter().find(of).unwrap();
+        let (has_port_c, has_24_pins) = (digit != '4', digit == '7');
         let is_shared =
             |other: &&&str| has_port_c || !["PB4", "PB5"].iter().any(|pin| other.starts_with(pin));
         let mut expected: Vec<_> = DIFFERENCES.iter().filter(is_shared).copied().collect();
@@ -156,6 +168,17 @@ fn the_chips_differ_from_their_atdfs_only_where_the_datasheet_says_so() {
         expected.extend((0..8).filter(|_| !has_port_c).map(|pin| {
             format!("ATDF has PORTC.PIN{pin}CTRL at {:#X}", 0x450 + pin).replace("0X", "0x")
         }));
+        expected.extend(
+            parts
+                .into_iter()
+                .filter(|part| !part.is_empty())
+                .map(|part| format!("ATDF has part {name}-{part}"))
+                .map(|part| match name {
+                    // A slip of their ATDFs.
+                    "ATtiny426" | "ATtiny427" | "ATtiny826" => part.replace("VQFN", "VFQN"),
+                    _ => part,
+                }),
+        );
         expected.extend(ours.iter().map(|ours| {
             let is_package = ours.ends_with(|last: char| last.is_ascii_digit());
             match is_package {
@@ -199,7 +222,8 @@ fn the_signature_is_the_device_id() {
     }
 }
 
-/// Table 8-3: the vectors, two words each.
+/// Table 8-3: the vectors, two words each, or one on the chips with up to 8 KB
+/// of flash.
 #[test]
 fn the_interrupts_are_the_vectors_of_table_8_3() {
     const VECTORS: [(u32, &str); 29] = [
@@ -235,8 +259,9 @@ fn the_interrupts_are_the_vectors_of_table_8_3() {
     ];
     for (name, _) in CHIPS {
         let chip = description(name);
-        assert_eq!(avr_core(&chip).vector_words, 2);
-        let has_port_c = name != "ATtiny1624";
+        let is_small = name.starts_with("ATtiny4") || name.starts_with("ATtiny8");
+        assert_eq!(avr_core(&chip).vector_words, if is_small { 1 } else { 2 }, "{name}");
+        let has_port_c = !name.ends_with('4');
         let expected: Vec<_> = VECTORS
             .iter()
             .filter(|(number, _)| has_port_c || *number != 24)

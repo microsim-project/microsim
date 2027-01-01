@@ -294,10 +294,18 @@ impl Regs {
         eeprom.or_else(|| user_row.offset(addr).map(|_| Area::UserRow))
     }
 
-    /// The size of a page of `area`. "The User Row is one extra page of
-    /// EEPROM": section 9.3.1.3.
+    /// The size of a page of `area`. One of EEPROM is half as long as one of
+    /// flash: section 6.5.
+    ///
+    /// "The User Row is one extra page of EEPROM" (section 9.3.1.3), but that
+    /// of the ATtiny3224, ATtiny3226 and ATtiny3227 has 32 bytes, half of one,
+    /// by the overview of DS40002345B and the ATDFs.
     fn page_of(&self, area: Area) -> u16 {
-        if matches!(area, Area::Flash(_)) { self.page } else { self.memories.user_row.size }
+        match area {
+            Area::Flash(_) => self.page,
+            Area::UserRow => self.memories.user_row.size,
+            _ => self.page / 2,
+        }
     }
 
     /// Whether a store to a memory or a command is one that the controller

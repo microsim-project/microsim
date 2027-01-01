@@ -18,7 +18,9 @@
 //! ATtiny1607, ATtiny212, ATtiny214, ATtiny412, ATtiny414, ATtiny416,
 //! ATtiny417, ATtiny814, ATtiny816, ATtiny817, ATtiny1614, ATtiny1616,
 //! ATtiny1617, ATtiny3216 and ATtiny3217 in `chips/attiny1614`, and the
-//! ATtiny1624, ATtiny1626 and ATtiny1627 in `chips/attiny1624`.
+//! ATtiny424, ATtiny426, ATtiny427, ATtiny824, ATtiny826, ATtiny827,
+//! ATtiny1624, ATtiny1626, ATtiny1627, ATtiny3224, ATtiny3226 and ATtiny3227 in
+//! `chips/attiny1624`.
 //!
 //! Each ATmega has its ports, external interrupts, EEPROM, Timer/Counter0 and
 //! 1, USARTs, SPI, watchdog and self-programming of the flash modelled. The
@@ -171,6 +173,12 @@ mod attiny261a_family;
 pub mod attiny3216;
 #[cfg(feature = "xt")]
 pub mod attiny3217;
+#[cfg(feature = "xt")]
+pub mod attiny3224;
+#[cfg(feature = "xt")]
+pub mod attiny3226;
+#[cfg(feature = "xt")]
+pub mod attiny3227;
 #[cfg(feature = "rc")]
 pub mod attiny4;
 #[cfg(feature = "rc")]
@@ -189,6 +197,12 @@ pub mod attiny414;
 pub mod attiny416;
 #[cfg(feature = "xt")]
 pub mod attiny417;
+#[cfg(feature = "xt")]
+pub mod attiny424;
+#[cfg(feature = "xt")]
+pub mod attiny426;
+#[cfg(feature = "xt")]
+pub mod attiny427;
 #[cfg(feature = "classic")]
 pub mod attiny4313;
 #[cfg(feature = "classic")]
@@ -223,6 +237,12 @@ pub mod attiny814;
 pub mod attiny816;
 #[cfg(feature = "xt")]
 pub mod attiny817;
+#[cfg(feature = "xt")]
+pub mod attiny824;
+#[cfg(feature = "xt")]
+pub mod attiny826;
+#[cfg(feature = "xt")]
+pub mod attiny827;
 #[cfg(feature = "classic")]
 pub mod attiny828;
 #[cfg(feature = "classic")]
@@ -459,11 +479,29 @@ pub const CHIPS: &[fn() -> Result<microsim_desc::Chip, microsim_desc::Error>] = 
     #[cfg(feature = "xt")]
     attiny1614_family::attiny3217,
     #[cfg(feature = "xt")]
+    attiny1624_family::attiny424,
+    #[cfg(feature = "xt")]
+    attiny1624_family::attiny426,
+    #[cfg(feature = "xt")]
+    attiny1624_family::attiny427,
+    #[cfg(feature = "xt")]
+    attiny1624_family::attiny824,
+    #[cfg(feature = "xt")]
+    attiny1624_family::attiny826,
+    #[cfg(feature = "xt")]
+    attiny1624_family::attiny827,
+    #[cfg(feature = "xt")]
     attiny1624_family::attiny1624,
     #[cfg(feature = "xt")]
     attiny1624_family::attiny1626,
     #[cfg(feature = "xt")]
     attiny1624_family::attiny1627,
+    #[cfg(feature = "xt")]
+    attiny1624_family::attiny3224,
+    #[cfg(feature = "xt")]
+    attiny1624_family::attiny3226,
+    #[cfg(feature = "xt")]
+    attiny1624_family::attiny3227,
     #[cfg(feature = "classic")]
     attiny1634::description,
     #[cfg(feature = "classic")]

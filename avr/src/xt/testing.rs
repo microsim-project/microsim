@@ -1,5 +1,6 @@
 //! What the tests of an AVRxt chip share: an ATtiny1614 on a test bench, or an
-//! ATtiny1627 for what is different on the tinyAVR 2-series.
+//! ATtiny1627 for what is different on the tinyAVR 2-series and an ATtiny3227
+//! for what is on its chips of 32 KB.
 //!
 //! Its parameters are typical and it starts at once, so it runs at 20 MHz / 6
 //! until its program changes that.
@@ -18,7 +19,7 @@ use microsim_loader::{EM_AVR, elf_parse};
 
 use super::chip::{Config, Standalone};
 use super::errata::Erratum;
-use crate::{attiny1614, attiny1627};
+use crate::{attiny1614, attiny1627, attiny3227};
 
 /// The most cycles that a test program runs.
 pub const MAX_CYCLES: u64 = 1_000_000;
@@ -36,6 +37,11 @@ pub fn config() -> Config {
 /// The same of an ATtiny1627.
 pub fn config_two() -> Config {
     Config::new(attiny1627::device()).params(Param::Typical).skip_start_up()
+}
+
+/// The same of an ATtiny3227.
+pub fn config_of_32_kb() -> Config {
+    Config::new(attiny3227::device()).params(Param::Typical).skip_start_up()
 }
 
 /// A chip on a test bench, which drives its pins.

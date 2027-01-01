@@ -34,10 +34,16 @@ pub enum Erratum {
     AdcResultHigh,
     /// "Changing ADC Control Bits During Free-Running Mode not Working".
     AdcFreeRunning,
+    /// "Low Latency Mode Must Be Set Before Changing ADC Configuration".
+    AdcLowLatency,
+    /// "The PGA Initialization Delay Does Not Work Outside Low Latency Mode".
+    AdcAmplifierDelay,
     /// "Connecting LUTs in Linked Mode Requires OUTEN Set to '1'".
     CclLink,
     /// "D-latch is Not Functional".
     CclLatch,
+    /// "Running CRC Scan on Part of The Flash is Non-Functional".
+    CrcscanPart,
     /// "Selecting Alternative Output Pin for TCA0 Waveform Output 0-2 also
     /// Changes Waveform Output 3-5".
     PortmuxWaveforms,
@@ -69,16 +75,20 @@ pub enum Erratum {
     TwiTimeOut,
     /// "Frame Error on a Previous Message May Cause False Start Bit Detection".
     UsartFalseStart,
+    /// "Open-Drain Mode Does not Work When TXD Is Configured as Output", of the
+    /// 2-series. Every chip of the others has it.
+    UsartOpenDrain,
     /// "Start-of-Frame Detection Can Unintentionally Be Triggered in Active
     /// Mode".
     UsartStartOfFrame,
 }
 
 use Erratum::{
-    AcFlag, AdcFreeRunning, AdcPendingEvent, AdcResultHigh, AdcSampleLength, CclLatch, CclLink,
-    LostWrite, PortmuxWaveforms, RtcHalfPeriod, RtcPrescaler, RtcStopsPit, TcbCaptureHigh,
-    TcbPrescaledClock, TcdAutoUpdate, TcdFalseEvents, TwiExtraPulse, TwiQuickCommand, TwiStart,
-    TwiTimeOut, UsartFalseStart, UsartStartOfFrame,
+    AcFlag, AdcAmplifierDelay, AdcFreeRunning, AdcLowLatency, AdcPendingEvent, AdcResultHigh,
+    AdcSampleLength, CclLatch, CclLink, CrcscanPart, LostWrite, PortmuxWaveforms, RtcHalfPeriod,
+    RtcPrescaler, RtcStopsPit, TcbCaptureHigh, TcbPrescaledClock, TcdAutoUpdate, TcdFalseEvents,
+    TwiExtraPulse, TwiQuickCommand, TwiStart, TwiTimeOut, UsartFalseStart, UsartOpenDrain,
+    UsartStartOfFrame,
 };
 
 /// Each erratum of a document with the silicon revisions that have it.
@@ -97,6 +107,11 @@ const TABLES: &[(&[&str], Table)] = &[
         ATTINY804_806_807_1604_1606_1607,
     ),
     (&["ATtiny1624", "ATtiny1626", "ATtiny1627"], ATTINY1624_1626_1627),
+    (
+        &["ATtiny424", "ATtiny426", "ATtiny427", "ATtiny824", "ATtiny826", "ATtiny827"],
+        ATTINY424_426_427_824_826_827,
+    ),
+    (&["ATtiny3224", "ATtiny3226", "ATtiny3227"], ATTINY3224_3226_3227),
 ];
 
 /// DS80000933D chapter 1, but for the erratum that those with 8 pins do not
@@ -208,7 +223,19 @@ const ATTINY804_806_807_1604_1606_1607: Table = &[
 ];
 
 /// DS80000902F chapter 1. Revision E is the only one.
-const ATTINY1624_1626_1627: Table = &[(UsartStartOfFrame, "E")];
+const ATTINY1624_1626_1627: Table = &[(UsartOpenDrain, "E"), (UsartStartOfFrame, "E")];
+
+/// DS80000955D chapter 1. Revision A is the only one.
+const ATTINY424_426_427_824_826_827: Table = &[(UsartStartOfFrame, "A")];
+
+/// DS40002342C chapter 1. Revision A is the only one.
+const ATTINY3224_3226_3227: Table = &[
+    (AdcLowLatency, "A"),
+    (AdcAmplifierDelay, "A"),
+    (CrcscanPart, "A"),
+    (LostWrite, "A"),
+    (UsartStartOfFrame, "A"),
+];
 
 /// The errata that a chip has, one bit each.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -320,12 +347,17 @@ mod tests {
         }
     }
 
-    /// DS80000902F chapter 1.
+    /// Chapter 1 of DS80000902F, DS80000955D and DS40002342C.
     #[test]
-    fn the_chips_of_the_2_series_have_one_erratum_of_the_others() {
-        for chip in ["ATtiny1624", "ATtiny1626", "ATtiny1627"] {
-            let expected = Errata(0).with(UsartStartOfFrame);
-            assert_eq!(Errata::of(chip, "E").unwrap(), expected, "{chip}");
+    fn the_chips_of_the_2_series_have_the_errata_of_their_documents() {
+        let common = Errata(0).with(UsartStartOfFrame);
+        let of_32_kb = [AdcLowLatency, AdcAmplifierDelay, CrcscanPart, LostWrite];
+        for pins in [4, 6, 7] {
+            let of = |flash: u32, revision| Errata::of(&format!("ATtiny{flash}2{pins}"), revision);
+            assert_eq!(of(16, "E").unwrap(), common.with(UsartOpenDrain));
+            assert_eq!(of(4, "A").unwrap(), common);
+            assert_eq!(of(8, "A").unwrap(), common);
+            assert_eq!(of(32, "A").unwrap(), of_32_kb.into_iter().fold(common, Errata::with));
         }
     }
 

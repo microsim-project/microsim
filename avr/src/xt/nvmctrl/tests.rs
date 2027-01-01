@@ -7,7 +7,7 @@ use microsim_core::peripheral::Reset;
 use microsim_core::sim::Time;
 
 use crate::xt::chip::Config;
-use crate::xt::testing::{Bench, assert_fault, config, of_u1};
+use crate::xt::testing::{Bench, assert_fault, config, config_of_32_kb, of_u1};
 
 const CTRLB: u32 = 0x1001;
 const STATUS: u32 = 0x1002;
@@ -599,4 +599,68 @@ fn what_the_program_must_not_do_faults() {
     assert_eq!(status(&mut mcu), EEBUSY);
     let fault = mcu.reset(Reset::External).and_then(|()| mcu.advance_to(Time::from_ms(1)));
     assert_fault(&of_u1(fault.unwrap_err()), "NVMCTRL", "a reset while");
+}
+
+/// DS40002345B tables 7-1 and 7-3: a page of an ATtiny3227's flash is 128
+/// bytes.
+#[test]
+fn a_page_of_the_flash_of_32_kb_is_128_bytes() {
+    let program = avr_asm!(
+        mcu = "attiny3227",
+        "
+            ldi r16, 0x55
+            sts 0x8400, r16
+            sts 0x847F, r16
+            ldi r17, 0x9D
+            ldi r16, 3
+            out 0x34, r17
+            sts 0x1000, r16
+            nop
+            out 0x1C, r17
+            rjmp .-2
+        .org 0x3FF
+            .fill 130, 1, 0
+        "
+    );
+    let config = config_of_32_kb().fuse("SUT", 0).fuse("BOOTEND", 4).fuse("APPEND", 8);
+    let mut mcu = Bench::with(config, program);
+    run_to_mark(&mut mcu, 0x9D);
+    let bytes = [0x83FF, 0x8400, 0x8401, 0x847E, 0x847F, 0x8480].map(|at| mcu.mem.peek(at));
+    assert_eq!(bytes, [0, 0x55, 0xFF, 0xFF, 0x55, 0].map(Some));
+}
+
+/// DS40002345B table 7-3: a page of an ATtiny3227's EEPROM is 64 bytes. Its
+/// user row has 32, half of one.
+#[test]
+fn a_page_of_the_eeprom_of_a_chip_of_32_kb_is_64_bytes() {
+    let program = avr_asm!(
+        mcu = "attiny3227",
+        "
+            lds r26, 0x1D
+            lds r27, 0x1E
+            ldi r16, 0x5A
+            st X, r16
+            lds r26, 0x1F
+            st X, r16
+            ldi r17, 0x9D
+            ldi r16, 3
+            out 0x34, r17
+            sts 0x1000, r16
+            nop
+        1:  lds r18, 0x1002
+            andi r18, 2
+            brne 1b
+            out 0x1C, r17
+            rjmp .-2
+        "
+    );
+    for (high, first, last) in [(0x14, 0x40, 0x7F), (0x13, 0x00, 0x1F)] {
+        let mut mcu = Bench::with(config_of_32_kb(), program);
+        mcu.set(&[(0x1D, first), (0x1E, high), (0x1F, last)]);
+        run_to_mark(&mut mcu, 0x9D);
+        for low in [first, last] {
+            let addr = u16::from_be_bytes([high, low]);
+            assert_eq!(mcu.mem.peek(addr), Some(0x5A), "{addr:#x}");
+        }
+    }
 }
