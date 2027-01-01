@@ -1,0 +1,178 @@
+//! The RP2350's pins on each kind of core, and its flash behind the cache.
+//!
+//! Its clock is the ring oscillator at 11 MHz. The programs run from the SRAM
+//! if nothing else is said. The peripherals that it shares with the RP2040 run
+//! the same code, so only the SPI has a benchmark for this chip too.
+
+use microsim_asm::{riscv_asm, thumb_asm};
+use microsim_core::chip::MachineBuilder;
+use microsim_core::param::Param;
+use microsim_core::peripheral::Size;
+use microsim_core::sim::{Sim, Time};
+use microsim_loader::{EM_ARM, EM_RISCV, elf_parse};
+use microsim_parts::memory::w25q16jv::{self, Part, Pins, Timing};
+use microsim_rp::rp2350::{Architecture, Config, Mcu, QSPI, Standalone, Stop, device};
+
+use crate::benchmark::{Benchmark, Run, Work};
+use crate::memory::{Buffer, image, read_run};
+
+pub const BENCHMARKS: &[Benchmark] = &[
+    Benchmark { name: "rp2350/toggle", prepare: || toggle(arm(TOGGLE)) },
+    Benchmark { name: "rp2350/toggle-rv32", prepare: || toggle(hazard3(TOGGLE_RV32)) },
+    Benchmark { name: "rp2350/toggle-flash", prepare: toggle_flash },
+    Benchmark { name: "rp2350/flash-read", prepare: flash_read },
+];
+
+/// Thumb instructions, linked at the start of the SRAM.
+macro_rules! rp2350_asm {
+    ($text:literal) => {
+        microsim_asm::thumb_asm!(cpu = "cortex-m33", base = "0x20000000", $text)
+    };
+}
+pub(crate) use rp2350_asm;
+
+/// The chip with a Cortex-M33 that runs `elf`, which is assembled with
+/// [`rp2350_asm!`].
+pub fn arm(elf: &[u8]) -> Standalone {
+    let mut mcu = Standalone::new(config()).unwrap();
+    mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
+    mcu
+}
+
+/// The chip with a Hazard3 that runs `elf`, which starts the SRAM.
+fn hazard3(elf: &[u8]) -> Standalone {
+    let mut mcu = Standalone::new(config().boot_arch(Architecture::RiscV)).unwrap();
+    mcu.load(&elf_parse(elf, EM_RISCV).unwrap()).unwrap();
+    mcu
+}
+
+/// An RP2350A whose boot ROM jumps to the start of the SRAM on either core.
+fn config() -> Config {
+    let mut rom = vec![0; 0x8000];
+    // The stack pointer and the reset vector of the Cortex-M33.
+    rom[..4].copy_from_slice(&0x2000_8000_u32.to_le_bytes());
+    rom[4..8].copy_from_slice(&0x2000_0001_u32.to_le_bytes());
+    // The entry point of the Hazard3: lui t0, 0x20000 and jr t0.
+    rom[0x7DFC..0x7E00].copy_from_slice(&0x2000_02B7_u32.to_le_bytes());
+    rom[0x7E00..0x7E04].copy_from_slice(&0x0002_8067_u32.to_le_bytes());
+    Config::new(device(), &rom).part("RP2350A").params(Param::Typical)
+}
+
+/// The chip with a Cortex-M33 that runs `elf`, and a flash that holds `image`
+/// and is ready to be read through an empty cache.
+fn with_flash(elf: &[u8], image: &[u8]) -> Standalone {
+    let mut sim = Sim::new();
+    let rails = sim.supply_add("VCC", "GND", 3.3);
+    let nets = QSPI.map(|name| sim.net_add(name));
+    let [clk, cs, di, r#do, wp, hold] = nets;
+    let pins = Pins { cs, clk, di, r#do, wp, hold };
+    let mut flash = sim.component_build("U2", Some("W25Q16JV")).on(rails);
+    w25q16jv::add(&mut flash, pins, Part::Iq, Timing::MAX_3V0, image);
+    let chip =
+        QSPI.into_iter().zip(nets).fold(
+            Mcu::builder("U1", config()).rails(rails),
+            |chip: MachineBuilder<_>, (name, net)| chip.pad(name, net),
+        );
+    let id = chip.build(&mut sim).unwrap();
+    let mut mcu = Standalone { sim, id, rails };
+    mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
+
+    // What the boot ROM does. After reset the QMI reads with Read Data (03h).
+    mcu.write(0x4002_3000, Size::Word, 0x480).unwrap(); // RESETS: IO_QSPI, PADS_QSPI
+    for pin in 0..6 {
+        mcu.write(0x4003_0014 + 8 * pin, Size::Word, 0).unwrap(); // IO_QSPI: the QMI
+        mcu.write(0x4004_3004 + 4 * pin, Size::Word, 0x100).unwrap(); // PADS_QSPI: no ISO
+    }
+    for line in 0..2048 {
+        mcu.write(0x1800_0000 + 8 * line, Size::Byte, 0).unwrap(); // invalidates it
+    }
+    mcu
+}
+
+/// Runs `mcu`, whose program toggles GPIO0 all the time.
+fn toggle(mut mcu: Standalone) -> Run {
+    Box::new(move || {
+        assert_eq!(mcu.run_until(Time::from_ms(10)), Ok(Stop::Deadline));
+        let changes = mcu.nets().history(mcu.pad("GPIO0").unwrap()).len();
+        assert!(changes > 1000, "GPIO0 changed only {changes} times");
+        Work::cycles(mcu.cycles())
+    })
+}
+
+/// [`TOGGLE`] from the flash, of which the loop is in the cache after its first
+/// turn.
+fn toggle_flash() -> Run {
+    let segments = elf_parse(TOGGLE_FLASH, EM_ARM).unwrap();
+    let [program] = &segments[..] else { panic!("the program is one segment") };
+    toggle(with_flash(rp2350_asm!("ldr r0, =0x10000001\nbx r0"), &program.data))
+}
+
+/// A copy of the flash to the SRAM through the cache, which misses every second
+/// word.
+fn flash_read() -> Run {
+    let image = image();
+    let mcu = with_flash(FLASH_READ, &image);
+    read_run(mcu, Buffer { address: 0x2000_1000, size: image.len() }, image)
+}
+
+/// The program that toggles GPIO0, linked at `base`.
+macro_rules! toggle_asm {
+    ($base:literal) => {
+        thumb_asm!(
+            cpu = "cortex-m33",
+            base = $base,
+            "
+                ldr r0, =0x40023000     @ RESETS, clearing
+                mov r1, #0x240          @ IO_BANK0 and PADS_BANK0
+                str r1, [r0]
+                ldr r0, =0x40028000     @ IO_BANK0
+                movs r1, #5             @ the SIO
+                str r1, [r0, #0x04]     @ GPIO0_CTRL
+                ldr r0, =0x40038000     @ PADS_BANK0
+                movs r1, #0x56          @ not isolated
+                str r1, [r0, #0x04]     @ GPIO0
+                mov r0, #0xD0000000     @ the SIO
+                movs r1, #1
+                str r1, [r0, #0x38]     @ GPIO_OE_SET
+            1:  str r1, [r0, #0x28]     @ GPIO_OUT_XOR
+                b 1b
+            "
+        )
+    };
+}
+
+const TOGGLE: &[u8] = toggle_asm!("0x20000000");
+const TOGGLE_FLASH: &[u8] = toggle_asm!("0x10000000");
+
+const TOGGLE_RV32: &[u8] = riscv_asm!(
+    base = "0x20000000",
+    "
+        li a0, 0x40023000       # RESETS, clearing
+        li a1, 0x240            # IO_BANK0 and PADS_BANK0
+        sw a1, 0(a0)
+        li a0, 0x40028000       # IO_BANK0
+        li a1, 5                # the SIO
+        sw a1, 0x04(a0)         # GPIO0_CTRL
+        li a0, 0x40038000       # PADS_BANK0
+        li a1, 0x56             # not isolated
+        sw a1, 0x04(a0)         # GPIO0
+        li a0, 0xD0000000       # the SIO
+        li a1, 1
+        sw a1, 0x38(a0)         # GPIO_OE_SET
+    1:  sw a1, 0x28(a0)         # GPIO_OUT_XOR
+        j 1b
+    "
+);
+
+const FLASH_READ: &[u8] = rp2350_asm!(
+    "
+        mov r0, #0x10000000     @ the flash through the cache
+        ldr r1, =0x20001000
+        ldr r2, =0x20001400
+    1:  ldr r3, [r0], #4
+        str r3, [r1], #4
+        cmp r1, r2
+        bne 1b
+        b .
+    "
+);

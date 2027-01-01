@@ -8,6 +8,7 @@ mod ch32v003;
 mod msp430g2553;
 mod nrf52840;
 mod rp2040;
+mod rp2350;
 mod stm32c031;
 mod stm32f411;
 mod stm32u545;
@@ -29,6 +30,7 @@ pub const BENCHMARKS: &[Benchmark] = &[
     Benchmark { name: "stm32u545/spi-dma", prepare: stm32u545::dma },
     Benchmark { name: "rp2040/spi", prepare: rp2040::polled },
     Benchmark { name: "rp2040/spi-dma", prepare: rp2040::dma },
+    Benchmark { name: "rp2350/spi", prepare: rp2350::polled },
     Benchmark { name: "nrf52840/spi", prepare: nrf52840::spi },
     Benchmark { name: "nrf52840/spim", prepare: nrf52840::spim },
     Benchmark { name: "atmega328p/spi", prepare: atmega328p::polled },

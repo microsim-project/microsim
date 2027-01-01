@@ -45,6 +45,7 @@ mod measure;
 mod memory;
 mod results;
 mod rp2040;
+mod rp2350;
 mod spi;
 mod stm32c031;
 mod table;
@@ -65,6 +66,7 @@ fn benchmarks() -> Vec<Benchmark> {
         &cores::benchmarks()[..],
         stm32c031::BENCHMARKS,
         rp2040::BENCHMARKS,
+        rp2350::BENCHMARKS,
         ch32v003::BENCHMARKS,
         spi::BENCHMARKS,
         i2c::BENCHMARKS,
