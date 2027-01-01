@@ -7,13 +7,23 @@
 //! indefinitely, with its clock inputs gated."
 //!
 //! Of the Cortex-M33 the chip adds to the core here: the IDAU (section 10.2.2),
-//! the mask of the interrupts that are its NMI too (section 3.2.1), a reset
+//! the mask of the interrupts that are its NMI too (section 3.2.1), the NMI
+//! that an RCP fault of either core requests (section 3.6.3.4), a reset
 //! that the core asks for, which is its own alone (table 209), and what
 //! ACCESSCTRL makes of an access (section 10.6).
+//!
+//! Each core has interrupts of its own besides those that both have. See
+//! [`core_line`].
+//!
+//! An event that one core sends wakes the other, whichever processors the two
+//! are. Sections 3.3 and 3.4 have that for two of a kind, and do not say it of
+//! an Arm and a RISC-V core.
+// TODO: check on hardware that SEV ends an h3.block of the other core, and
+// h3.unblock a WFE.
 
 use std::ops::RangeInclusive;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use microsim_arm::nvic::NMI_LINE;
 use microsim_arm::v8m::{self, Attribute, GlobalMonitor, Idau, Purpose};
@@ -26,7 +36,7 @@ use microsim_riscv::hazard3;
 use microsim_riscv::hazard3::mcu::Hart;
 
 use crate::accessctrl::Filter;
-use crate::coprocessors;
+use crate::coprocessors::{self, rcp};
 use crate::rp2350::Config;
 
 /// The architecture of a processor.
@@ -39,20 +49,43 @@ pub enum Architecture {
     RiscV,
 }
 
-/// What the processors share with the chip's registers.
+/// The interrupts that each core has for itself (section 3.2), one bit each:
+/// those of IO_BANK0, IO_QSPI, the SIO's FIFOs and doorbells, and the platform
+/// timer.
+const OWN: u64 = 0x1FF << 21;
+/// The interrupts of the chip (table 95).
+const SYSTEM: u64 = (1 << 52) - 1;
+/// How far the line of core 1's is from that of core 0's: to those past the
+/// chip's last.
+const CORE_1_OWN: u32 = 31;
+
+/// The chip's line that the interrupt `number` of `core` is on.
+///
+/// # Panics
+///
+/// If it is not one that each core has for itself.
+pub(crate) fn core_line(core: usize, number: u32) -> u32 {
+    assert!(OWN >> number & 1 != 0, "both cores have interrupt {number}");
+    number + core as u32 * CORE_1_OWN
+}
+
+/// What the processors share with each other and with the chip's registers.
 #[derive(Debug)]
 pub(crate) struct Socket {
     /// ARCHSEL and ARCHSEL_STATUS: bit 0 for core 0 and bit 1 for core 1, each
     /// 1 for RISC-V (tables 1474 and 1475).
     archsel: AtomicU32,
     archsel_status: AtomicU32,
-    /// NMI_MASK0 and NMI_MASK1 of core 0, which "is reset by a processor warm
-    /// reset".
-    nmi_mask: AtomicU64,
+    /// NMI_MASK0 and NMI_MASK1 of each core, which "is reset by a warm reset of
+    /// that core".
+    nmi_mask: [AtomicU64; 2],
+    rcp: Arc<rcp::Link>,
+    /// The next event of each core only has it look at its NMI, which an RCP
+    /// fault of the other requests.
+    faults_only: [AtomicBool; 2],
 }
 
 /// CORE0 and CORE1 of ARCHSEL and ARCHSEL_STATUS.
-const CORE0: u32 = 1 << 0;
 const CORES: u32 = 0b11;
 
 impl Architecture {
@@ -72,7 +105,9 @@ impl Socket {
         Socket {
             archsel: archsel.into(),
             archsel_status: archsel.into(),
-            nmi_mask: AtomicU64::default(),
+            nmi_mask: Default::default(),
+            rcp: Arc::default(),
+            faults_only: Default::default(),
         }
     }
 
@@ -88,26 +123,41 @@ impl Socket {
         self.archsel_status.load(Ordering::Relaxed)
     }
 
-    /// The architecture of core 0.
-    pub(crate) fn architecture(&self) -> Architecture {
-        if self.archsel_status() & CORE0 == 0 { Architecture::Arm } else { Architecture::RiscV }
+    /// The architecture of `core`.
+    pub(crate) fn architecture(&self, core: usize) -> Architecture {
+        match self.archsel_status() >> core & 1 {
+            0 => Architecture::Arm,
+            _ => Architecture::RiscV,
+        }
     }
 
-    pub(crate) fn nmi_mask(&self) -> u64 {
-        self.nmi_mask.load(Ordering::Relaxed)
+    pub(crate) fn nmi_mask(&self, core: usize) -> u64 {
+        self.nmi_mask[core].load(Ordering::Relaxed)
     }
 
-    pub(crate) fn nmi_mask_set(&self, mask: u64) {
-        self.nmi_mask.store(mask, Ordering::Relaxed);
+    pub(crate) fn nmi_mask_set(&self, core: usize, mask: u64) {
+        self.nmi_mask[core].store(mask, Ordering::Relaxed);
     }
 
-    /// The processors of `cores`, one of which is core 0, come out of reset:
-    /// they "sample the current value of the ARCHSEL register when their warm
-    /// reset is released" (table 1475).
-    fn reset(&self, cores: u32) {
-        let status = self.archsel_status() & !cores | self.archsel() & cores;
+    /// The chip is reset, and the events that were on their way with it.
+    fn chip_reset(&self) {
+        self.rcp.chip_reset();
+        for faults_only in &self.faults_only {
+            faults_only.store(false, Ordering::Relaxed);
+        }
+    }
+
+    /// `core` comes out of reset: the cores "sample the current value of the
+    /// ARCHSEL register when their warm reset is released" (table 1475).
+    fn core_reset(&self, core: usize) {
+        let bit = 1 << core;
+        let status = self.archsel_status() & !bit | self.archsel() & bit;
         self.archsel_status.store(status, Ordering::Relaxed);
-        self.nmi_mask_set(0);
+        self.nmi_mask_set(core, 0);
+        self.rcp.core_reset(core);
+        if self.architecture(0) == Architecture::RiscV {
+            self.rcp.core_1_salt_force();
+        }
     }
 }
 
@@ -120,8 +170,10 @@ pub(crate) struct Setup {
     pub(crate) filter: Filter,
 }
 
-/// Core 0 of the chip, a Cortex-M33 or a Hazard3.
+/// A core of the chip, a Cortex-M33 or a Hazard3.
 pub struct Processor {
+    /// Which it is: 0 or 1.
+    core: usize,
     arm: v8m::Cpu,
     hazard3: Hart,
     architecture: Architecture,
@@ -130,11 +182,15 @@ pub struct Processor {
 }
 
 impl Processor {
-    fn new(setup: Setup) -> Processor {
-        let Setup { arm, hazard3, socket, filter } = setup;
-        let architecture = socket.architecture();
-        let (arm, hazard3) = (v8m::Cpu::new(arm), Hart::new(hazard3));
-        Processor { arm, hazard3, architecture, socket, filter }
+    /// The core numbered `core`.
+    fn new(core: usize, setup: Setup) -> Processor {
+        let Setup { arm, mut hazard3, socket, filter } = setup;
+        let architecture = socket.architecture(core);
+        let ports = coprocessors::ports(core, socket.rcp.clone());
+        let arm = v8m::Cpu::with_coprocessors(arm, ports);
+        // "Each core has a unique" number (section 3.8.9, MHARTID).
+        hazard3.core.hart_id = core as u32;
+        Processor { core, arm, hazard3: Hart::new(hazard3), architecture, socket, filter }
     }
 
     /// Which processor is in the socket since the last reset.
@@ -152,20 +208,36 @@ impl Processor {
         (self.architecture == Architecture::RiscV).then_some(&self.hazard3)
     }
 
+    /// The chip's interrupt requests that this core gets: see [`core_line`].
+    fn requests(&self, lines: &Lines) -> u64 {
+        let lines = lines.low();
+        match self.core {
+            0 => lines & SYSTEM,
+            _ => lines & SYSTEM & !OWN | lines >> CORE_1_OWN & OWN,
+        }
+    }
+
     /// The interrupt requests as the Cortex-M33 gets them: "the system IRQ
     /// signals can be routed to the Cortex-M33 non-maskable interrupt (NMI)
     /// input" (section 3.2.1).
-    fn lines(&self, lines: &Lines) -> Lines {
-        let nmi = lines.words()[0] & self.socket.nmi_mask() != 0;
-        if nmi { *lines | Lines::line(NMI_LINE) } else { *lines }
+    fn arm_lines(&self, lines: &Lines) -> Lines {
+        let Socket { rcp, .. } = &*self.socket;
+        let requests = self.requests(lines);
+        let nmi = requests & self.socket.nmi_mask(self.core) != 0 || rcp.has_faulted(self.core);
+        let lines = Lines::from_word(requests, 0);
+        if nmi { lines | Lines::line(NMI_LINE) } else { lines }
     }
 
-    /// The processors of `cores` are reset, one of which is this. The one that
-    /// ARCHSEL selects starts, and counts on from the other's cycles.
-    fn cores_reset(&mut self, cores: u32, mem: &mut Memory) {
+    fn hazard3_lines(&self, lines: &Lines) -> Lines {
+        Lines::from_word(self.requests(lines), 0)
+    }
+
+    /// The core is reset, and no more than that. The processor that ARCHSEL
+    /// selects starts, and counts on from the other's cycles.
+    fn warm_reset(&mut self, mem: &mut Memory) {
         let now = Core::now(self);
-        self.socket.reset(cores);
-        self.architecture = self.socket.architecture();
+        self.socket.core_reset(self.core);
+        self.architecture = self.socket.architecture(self.core);
         match self.architecture {
             Architecture::Arm => {
                 self.arm.skip_until(now);
@@ -193,7 +265,7 @@ impl Processor {
                 // SYSRESETREQ "resets only the core on which SYSRESETREQ is
                 // asserted, and not the wider system".
                 Step::Waiting(_, Request::Reset(_)) => {
-                    self.cores_reset(CORE0, mem);
+                    self.warm_reset(mem);
                     return Ok(Step::Running);
                 }
                 Step::Waiting(_, Request::AccessAs(access, rights)) if rights != Rights::ALL => {
@@ -222,7 +294,8 @@ impl Core for Processor {
         wiring: Wiring,
     ) -> Result<Machine<Processor>, BuildError> {
         let (setup, layout) = config.layout(sim, wiring)?.into_parts();
-        Ok(layout.machine(Processor::new(setup), None))
+        let second = Processor::new(1, setup.clone());
+        Ok(layout.machine(Processor::new(0, setup), Some(second)))
     }
 
     fn now(&self) -> u64 {
@@ -232,8 +305,14 @@ impl Core for Processor {
         }
     }
 
+    /// A reset of the chip, or of core 1 alone by the power-on state machine.
     fn reset(&mut self, mem: &mut Memory) {
-        self.cores_reset(CORES, mem);
+        // Nothing but a reset of the chip comes here for core 0, and that is
+        // the first of the two.
+        if self.core == 0 {
+            self.socket.chip_reset();
+        }
+        self.warm_reset(mem);
     }
 
     fn advance(
@@ -244,11 +323,11 @@ impl Core for Processor {
     ) -> Result<Step, ComponentFault> {
         match self.architecture {
             Architecture::Arm => {
-                let lines = self.lines(lines);
+                let lines = self.arm_lines(lines);
                 let step = Core::advance(&mut self.arm, &lines, mem, chip)?;
                 self.arm_step(step, mem, chip)
             }
-            Architecture::RiscV => self.hazard3.advance(lines, mem, chip),
+            Architecture::RiscV => self.hazard3.advance(&self.hazard3_lines(lines), mem, chip),
         }
     }
 
@@ -268,26 +347,39 @@ impl Core for Processor {
     }
 
     fn event_receive(&mut self) {
+        if self.socket.faults_only[self.core].swap(false, Ordering::Relaxed) {
+            return;
+        }
         match self.architecture {
             Architecture::Arm => Core::event_receive(&mut self.arm),
             Architecture::RiscV => Core::event_receive(&mut self.hazard3),
         }
     }
 
+    /// An RCP fault of this core has the other look at its NMI, which it does
+    /// not by itself while it sleeps.
     fn event_sent_take(&mut self) -> bool {
-        match self.architecture {
+        let sent = match self.architecture {
             Architecture::Arm => Core::event_sent_take(&mut self.arm),
             Architecture::RiscV => Core::event_sent_take(&mut self.hazard3),
+        };
+        let faulted = self.socket.rcp.news_take();
+        if faulted && !sent {
+            self.socket.faults_only[1 - self.core].store(true, Ordering::Relaxed);
         }
+        sent || faulted
     }
 
     fn has_work(&mut self, lines: &Lines) -> bool {
         match self.architecture {
             Architecture::Arm => {
-                let lines = self.lines(lines);
+                let lines = self.arm_lines(lines);
                 Core::has_work(&mut self.arm, &lines)
             }
-            Architecture::RiscV => Core::has_work(&mut self.hazard3, lines),
+            Architecture::RiscV => {
+                let lines = self.hazard3_lines(lines);
+                Core::has_work(&mut self.hazard3, &lines)
+            }
         }
     }
 
@@ -351,7 +443,8 @@ pub(crate) fn arm_config(
         fpu: core.fpu,
         mpu_regions: core.mpu_regions,
         security: v8m::Security::Secure { sau_regions, idau },
-        coprocessors: coprocessors::ports,
+        // Each core gets its own. See [`coprocessors::ports`].
+        coprocessors: Vec::new,
         // Section 2.1.6.
         global_monitor: Some(GlobalMonitor {
             first: *sram.start(),
@@ -359,7 +452,10 @@ pub(crate) fn arm_config(
             granule: 16,
         }),
         stop_on_hard_fault: false,
-        deep_sleep: false,
+        // Section 6.5.2: with both cores asleep, SLEEP_EN0 and SLEEP_EN1 say
+        // which clocks run on. They have no model, and after reset all do.
+        // TODO: check on hardware how long the core takes to wake.
+        deep_sleep: true,
     }
 }
 

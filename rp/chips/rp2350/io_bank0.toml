@@ -2,7 +2,7 @@
 # 9.11.1.
 #
 # Those that are checked are checked against tables 681 to
-# 781 and 790 to 813.
+# 785 and 790 to 831.
 
 interrupts = ["IO_IRQ_BANK0", "IO_IRQ_BANK0_NS"]
 
@@ -107,10 +107,10 @@ IRQSUMMARY_PROC0_SECURE0 = { offset = 0x200, reset = 0x0000_0000, checked = true
 IRQSUMMARY_PROC0_SECURE1 = { offset = 0x204, reset = 0x0000_0000, checked = true }
 IRQSUMMARY_PROC0_NONSECURE0 = { offset = 0x208, reset = 0x0000_0000, checked = true }
 IRQSUMMARY_PROC0_NONSECURE1 = { offset = 0x20C, reset = 0x0000_0000, checked = true }
-IRQSUMMARY_PROC1_SECURE0 = { offset = 0x210, reset = 0x0000_0000 }
-IRQSUMMARY_PROC1_SECURE1 = { offset = 0x214, reset = 0x0000_0000 }
-IRQSUMMARY_PROC1_NONSECURE0 = { offset = 0x218, reset = 0x0000_0000 }
-IRQSUMMARY_PROC1_NONSECURE1 = { offset = 0x21C, reset = 0x0000_0000 }
+IRQSUMMARY_PROC1_SECURE0 = { offset = 0x210, reset = 0x0000_0000, checked = true }
+IRQSUMMARY_PROC1_SECURE1 = { offset = 0x214, reset = 0x0000_0000, checked = true }
+IRQSUMMARY_PROC1_NONSECURE0 = { offset = 0x218, reset = 0x0000_0000, checked = true }
+IRQSUMMARY_PROC1_NONSECURE1 = { offset = 0x21C, reset = 0x0000_0000, checked = true }
 IRQSUMMARY_DORMANT_WAKE_SECURE0 = { offset = 0x220, reset = 0x0000_0000 }
 IRQSUMMARY_DORMANT_WAKE_SECURE1 = { offset = 0x224, reset = 0x0000_0000 }
 IRQSUMMARY_DORMANT_WAKE_NONSECURE0 = { offset = 0x228, reset = 0x0000_0000 }
@@ -139,24 +139,24 @@ PROC0_INTS2 = { offset = 0x280, reset = 0x0000_0000, checked = true }
 PROC0_INTS3 = { offset = 0x284, reset = 0x0000_0000, checked = true }
 PROC0_INTS4 = { offset = 0x288, reset = 0x0000_0000, checked = true }
 PROC0_INTS5 = { offset = 0x28C, reset = 0x0000_0000, checked = true }
-PROC1_INTE0 = { offset = 0x290, reset = 0x0000_0000 }
-PROC1_INTE1 = { offset = 0x294, reset = 0x0000_0000 }
-PROC1_INTE2 = { offset = 0x298, reset = 0x0000_0000 }
-PROC1_INTE3 = { offset = 0x29C, reset = 0x0000_0000 }
-PROC1_INTE4 = { offset = 0x2A0, reset = 0x0000_0000 }
-PROC1_INTE5 = { offset = 0x2A4, reset = 0x0000_0000 }
-PROC1_INTF0 = { offset = 0x2A8, reset = 0x0000_0000 }
-PROC1_INTF1 = { offset = 0x2AC, reset = 0x0000_0000 }
-PROC1_INTF2 = { offset = 0x2B0, reset = 0x0000_0000 }
-PROC1_INTF3 = { offset = 0x2B4, reset = 0x0000_0000 }
-PROC1_INTF4 = { offset = 0x2B8, reset = 0x0000_0000 }
-PROC1_INTF5 = { offset = 0x2BC, reset = 0x0000_0000 }
-PROC1_INTS0 = { offset = 0x2C0, reset = 0x0000_0000 }
-PROC1_INTS1 = { offset = 0x2C4, reset = 0x0000_0000 }
-PROC1_INTS2 = { offset = 0x2C8, reset = 0x0000_0000 }
-PROC1_INTS3 = { offset = 0x2CC, reset = 0x0000_0000 }
-PROC1_INTS4 = { offset = 0x2D0, reset = 0x0000_0000 }
-PROC1_INTS5 = { offset = 0x2D4, reset = 0x0000_0000 }
+PROC1_INTE0 = { offset = 0x290, reset = 0x0000_0000, checked = true }
+PROC1_INTE1 = { offset = 0x294, reset = 0x0000_0000, checked = true }
+PROC1_INTE2 = { offset = 0x298, reset = 0x0000_0000, checked = true }
+PROC1_INTE3 = { offset = 0x29C, reset = 0x0000_0000, checked = true }
+PROC1_INTE4 = { offset = 0x2A0, reset = 0x0000_0000, checked = true }
+PROC1_INTE5 = { offset = 0x2A4, reset = 0x0000_0000, checked = true }
+PROC1_INTF0 = { offset = 0x2A8, reset = 0x0000_0000, checked = true }
+PROC1_INTF1 = { offset = 0x2AC, reset = 0x0000_0000, checked = true }
+PROC1_INTF2 = { offset = 0x2B0, reset = 0x0000_0000, checked = true }
+PROC1_INTF3 = { offset = 0x2B4, reset = 0x0000_0000, checked = true }
+PROC1_INTF4 = { offset = 0x2B8, reset = 0x0000_0000, checked = true }
+PROC1_INTF5 = { offset = 0x2BC, reset = 0x0000_0000, checked = true }
+PROC1_INTS0 = { offset = 0x2C0, reset = 0x0000_0000, checked = true }
+PROC1_INTS1 = { offset = 0x2C4, reset = 0x0000_0000, checked = true }
+PROC1_INTS2 = { offset = 0x2C8, reset = 0x0000_0000, checked = true }
+PROC1_INTS3 = { offset = 0x2CC, reset = 0x0000_0000, checked = true }
+PROC1_INTS4 = { offset = 0x2D0, reset = 0x0000_0000, checked = true }
+PROC1_INTS5 = { offset = 0x2D4, reset = 0x0000_0000, checked = true }
 DORMANT_WAKE_INTE0 = { offset = 0x2D8, reset = 0x0000_0000 }
 DORMANT_WAKE_INTE1 = { offset = 0x2DC, reset = 0x0000_0000 }
 DORMANT_WAKE_INTE2 = { offset = 0x2E0, reset = 0x0000_0000 }

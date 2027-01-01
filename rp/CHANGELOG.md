@@ -116,11 +116,14 @@ What changes for users of `microsim-rp`.
   devices behind a hub are a fault. Before, host mode was one.
 - RP2040: a corrupted ACK hangs the USB controller until RESETS resets it, and
   is a finding of the kind `Erratum` (RP2040-E15). It was a fault.
-- Adds the RP2350 with the first of its cores, a Cortex-M33 or a Hazard3, in
+- Adds the RP2350 with both of its cores, each a Cortex-M33 or a Hazard3, in
   `rp2350`. `Config::boot_arch` chooses the one that it starts with, by default
   the Cortex-M33, and the boot ROM switches to the other for a program that
   needs it. The Cortex-M33 has the coprocessors GPIOC, DCP and RCP, and its
-  accesses are checked against what ACCESSCTRL holds after reset. The chip has
+  accesses are checked against what ACCESSCTRL holds after reset. Both cores run
+  from reset, and the boot ROM has core 1 sleep until core 0 launches it. They
+  have the FIFOs between them, and interrupts of the pins and an NMI mask each.
+  An RCP fault of one is an NMI of both. The chip has
   the boot ROM, whose image whoever builds the chip supplies, the SRAM, the boot
   RAM with its write-once bits and locks, the resets, the power-on state
   machine, the clock generators, the crystal, ring and low-power oscillators,

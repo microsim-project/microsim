@@ -14,7 +14,7 @@ use microsim_core::{ComponentFault, FindingKind};
 use microsim_loader::{EM_ARM, EM_RISCV, elf_parse};
 use microsim_rp::rp2350::{Architecture, Config, Param, Standalone, Stop, device};
 
-use crate::rp2350::{CLR, SRAM, fault, rom};
+use crate::rp2350::{CLR, SRAM, fault, rom_to};
 use crate::rp2350_gpio::{host_add, pin_use};
 
 /// The stack of the Cortex-M33 after reset.
@@ -40,14 +40,29 @@ macro_rules! thumb {
     };
 }
 
-/// A ROM with a vector table for the Cortex-M33 and the jump of
-/// [`rom`] for the Hazard3, here to 0x2000_1000.
-fn either_rom() -> Vec<u8> {
-    let mut rom = rom();
-    rom[..4].copy_from_slice(&STACK.to_le_bytes());
-    rom[4..8].copy_from_slice(&(SRAM | 1).to_le_bytes());
+/// Where the Cortex-M33 starts in [`either_rom`].
+const ENTRY: usize = 0x200;
+
+/// A ROM in which a Cortex-M33 as core 0 jumps to the start of the SRAM, and a
+/// Hazard3 to 0x2000_1000, as in [`rom_to`]. Core 1 sleeps.
+pub(crate) fn either_rom() -> Vec<u8> {
+    let program = [
+        0x20D0, // movs r0, #0xD0
+        0x0600, // lsls r0, r0, #24
+        0x6800, // ldr r0, [r0], which is CPUID
+        0xB908, // cbnz r0, 1f
+        0xF8DF, 0xF004, // ldr pc, 2f
+        0xBF30, // 1: wfi
+        0xE7FD, // b 1b
+        1, 0x2000, // 2: .word 0x20000001
+    ];
     // lui t0, 0x20001.
-    rom[0x7DFC..0x7E00].copy_from_slice(&0x2000_12B7_u32.to_le_bytes());
+    let mut rom = rom_to(0x2000_12B7);
+    rom[..4].copy_from_slice(&STACK.to_le_bytes());
+    rom[4..8].copy_from_slice(&(ENTRY as u32 | 1).to_le_bytes());
+    for (half, at) in program.iter().zip((ENTRY..).step_by(2)) {
+        rom[at..at + 2].copy_from_slice(&u16::to_le_bytes(*half));
+    }
     rom
 }
 

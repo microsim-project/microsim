@@ -138,7 +138,7 @@ pub(crate) static RP2350: Variant = Variant {
         intr: 0x230,
         pins: 48,
         first_pin: 0,
-        processors: 1,
+        processors: 2,
         summary: Some(0x200),
         disabled_measured: false,
     }),
@@ -187,7 +187,7 @@ const RP2040_INTERRUPTS: [&str; 40] = [
     "DORMANT_WAKE_INTS2",
     "DORMANT_WAKE_INTS3",
 ];
-const RP2350_INTERRUPTS: [&str; 24] = [
+const RP2350_INTERRUPTS: [&str; 42] = [
     "INTR0",
     "INTR1",
     "INTR2",
@@ -212,12 +212,34 @@ const RP2350_INTERRUPTS: [&str; 24] = [
     "PROC0_INTS3",
     "PROC0_INTS4",
     "PROC0_INTS5",
+    "PROC1_INTE0",
+    "PROC1_INTE1",
+    "PROC1_INTE2",
+    "PROC1_INTE3",
+    "PROC1_INTE4",
+    "PROC1_INTE5",
+    "PROC1_INTF0",
+    "PROC1_INTF1",
+    "PROC1_INTF2",
+    "PROC1_INTF3",
+    "PROC1_INTF4",
+    "PROC1_INTF5",
+    "PROC1_INTS0",
+    "PROC1_INTS1",
+    "PROC1_INTS2",
+    "PROC1_INTS3",
+    "PROC1_INTS4",
+    "PROC1_INTS5",
 ];
-const RP2350_SUMMARY: [&str; 4] = [
+const RP2350_SUMMARY: [&str; 8] = [
     "IRQSUMMARY_PROC0_SECURE0",
     "IRQSUMMARY_PROC0_SECURE1",
     "IRQSUMMARY_PROC0_NONSECURE0",
     "IRQSUMMARY_PROC0_NONSECURE1",
+    "IRQSUMMARY_PROC1_SECURE0",
+    "IRQSUMMARY_PROC1_SECURE1",
+    "IRQSUMMARY_PROC1_NONSECURE0",
+    "IRQSUMMARY_PROC1_NONSECURE1",
 ];
 
 /// The registers of the RP2040's that the model implements. The others are
@@ -231,10 +253,10 @@ pub(crate) const RP2040_REGISTERS: &[Modelled] = &{
 
 /// Those of the RP2350's.
 pub(crate) const RP2350_REGISTERS: &[Modelled] = &{
-    let mut registers = [Modelled { name: "", offset: 0, reset: None }; 48 + 24 + 4];
+    let mut registers = [Modelled { name: "", offset: 0, reset: None }; 48 + 42 + 8];
     controls(&mut registers, 48);
     interrupts(&mut registers, 48, (&RP2350_INTERRUPTS, 6), 0x230);
-    interrupts(&mut registers, 48 + 24, (&RP2350_SUMMARY, 4), 0x200);
+    interrupts(&mut registers, 48 + 42, (&RP2350_SUMMARY, 8), 0x200);
     registers
 };
 

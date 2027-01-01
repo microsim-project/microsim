@@ -74,7 +74,7 @@ The [MSP430G2553 and MSP430FR2433][msp430].
 The [RP2040][rp2040], with both of its Cortex-M0+ cores. It starts in its boot
 ROM, whose image is not part of Microsim: whoever builds the chip supplies it.
 
-The [RP2350][rp2350], with the first of its cores, a [Cortex-M33][cortex-m33]
+The [RP2350][rp2350], with both of its cores, each a [Cortex-M33][cortex-m33]
 with its coprocessors or a [Hazard3][hazard3], the SRAM, the boot RAM with its
 registers, the resets, the power-on state machine, the clocks with their
 oscillators and PLLs, the tick generators, and the GPIOs with their pad
@@ -86,8 +86,7 @@ watchdog and what its boot ROM uses of the power manager too.
 It needs an image of its boot ROM, which Raspberry Pi has in the [releases of
 pico-bootrom-rp2350][rp2350-rom] as `bootrom-combined.bin`, or a program in its
 place. The boot ROM starts a program for either architecture from the flash. No
-other peripheral has a model yet, such as the DMA and the PIO, and neither has
-the second core.
+other peripheral has a model yet, such as the DMA and the PIO.
 
 ### Nordic, in `microsim-nrf`
 

@@ -1,7 +1,7 @@
 # microsim-rp
 
 Raspberry Pi's microcontrollers for Microsim: the RP2040, and the RP2350, of
-which one core, a Cortex-M33 or a Hazard3, the memories, the resets, the clocks,
+which both cores, each a Cortex-M33 or a Hazard3, the memories, the resets, the clocks,
 the GPIOs, the external flash, the UARTs, the SPIs, the I2Cs, the ADC, the
 timers and the PWM are modelled. The boot ROM of either is not part of this
 crate. Raspberry Pi publishes those of the RP2350 in the releases of

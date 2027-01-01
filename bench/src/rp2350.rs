@@ -46,15 +46,38 @@ fn hazard3(elf: &[u8]) -> Standalone {
     mcu
 }
 
-/// An RP2350A whose boot ROM jumps to the start of the SRAM on either core.
+/// An RP2350A whose boot ROM has core 0 jump to the start of the SRAM, of
+/// either architecture, and core 1 sleep.
 fn config() -> Config {
+    let arm = [
+        0x20D0, // movs r0, #0xD0
+        0x0600, // lsls r0, r0, #24
+        0x6800, // ldr r0, [r0], which is CPUID
+        0xB908, // cbnz r0, 1f
+        0xF8DF, 0xF004, // ldr pc, 2f
+        0xBF30, // 1: wfi
+        0xE7FD, // b 1b
+        1, 0x2000, // 2: .word 0x20000001
+    ];
+    let hazard3 = [
+        0xF140_2373, // csrr t1, mhartid
+        0x0003_1663, // bnez t1, 1f
+        0x2000_02B7, // lui t0, 0x20000
+        0x0002_8067, // jr t0
+        0x1050_0073, // 1: wfi
+        0xFFDF_F06F, // j 1b
+    ];
     let mut rom = vec![0; 0x8000];
     // The stack pointer and the reset vector of the Cortex-M33.
     rom[..4].copy_from_slice(&0x2000_8000_u32.to_le_bytes());
-    rom[4..8].copy_from_slice(&0x2000_0001_u32.to_le_bytes());
-    // The entry point of the Hazard3: lui t0, 0x20000 and jr t0.
-    rom[0x7DFC..0x7E00].copy_from_slice(&0x2000_02B7_u32.to_le_bytes());
-    rom[0x7E00..0x7E04].copy_from_slice(&0x0002_8067_u32.to_le_bytes());
+    rom[4..8].copy_from_slice(&0x201_u32.to_le_bytes());
+    for (half, bytes) in arm.iter().zip(rom[0x200..].chunks_mut(2)) {
+        bytes.copy_from_slice(&u16::to_le_bytes(*half));
+    }
+    // The entry point of the Hazard3.
+    for (word, bytes) in hazard3.iter().zip(rom[0x7DFC..].chunks_mut(4)) {
+        bytes.copy_from_slice(&u32::to_le_bytes(*word));
+    }
     Config::new(device(), &rom).part("RP2350A").params(Param::Typical)
 }
 

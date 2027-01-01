@@ -1,6 +1,6 @@
 //! The RP2350 with a Hazard3: programs in its SRAM, its address map and its
-//! boot RAM. The boot ROM is one of the test's own, which jumps to the start of
-//! the SRAM.
+//! boot RAM. The boot ROM is one of the test's own, in which core 0 jumps to
+//! the start of the SRAM.
 //!
 //! Section and table numbers are those of the RP2350 datasheet, build
 //! f6dffdf503a8.
@@ -44,12 +44,26 @@ macro_rules! asm {
 }
 pub(crate) use asm;
 
-/// A ROM that jumps to the start of the SRAM.
+/// A ROM in which core 0 jumps to the start of the SRAM, and core 1 sleeps.
 pub(crate) fn rom() -> Vec<u8> {
+    rom_to(0x2000_02B7)
+}
+
+/// As [`rom`], but core 0 jumps to the address that the instruction `lui`,
+/// which writes t0, has.
+pub(crate) fn rom_to(lui: u32) -> Vec<u8> {
+    let program = [
+        0xF140_2373, // csrr t1, mhartid
+        0x0003_1663, // bnez t1, 1f
+        lui,
+        0x0002_8067, // jr t0
+        0x1050_0073, // 1: wfi
+        0xFFDF_F06F, // j 1b
+    ];
     let mut rom = vec![0; ROM_SIZE];
-    // lui t0, 0x20000 and jr t0.
-    rom[ENTRY..ENTRY + 4].copy_from_slice(&0x2000_02B7_u32.to_le_bytes());
-    rom[ENTRY + 4..ENTRY + 8].copy_from_slice(&0x0002_8067_u32.to_le_bytes());
+    for (word, at) in program.iter().zip((ENTRY..).step_by(4)) {
+        rom[at..at + 4].copy_from_slice(&word.to_le_bytes());
+    }
     rom
 }
 
@@ -152,8 +166,8 @@ fn a_peripheral_without_a_model_stops_the_run_with_its_register() {
     };
     let read = with(asm!("lui a0, 0x400C0\nlw a1, 4(a0)")).run(100);
     assert_eq!(in_peripheral(read), ("HSTX_CTRL".into(), no_model("BIT0", 4)));
-    let write = with(asm!("lui a0, 0xd0000\nsw a1, 0x54(a0)")).run(100);
-    assert_eq!(in_peripheral(write), ("SIO".into(), no_model("FIFO_WR", 0x54)));
+    let write = with(asm!("lui a0, 0xd0000\nsw a1, 0x1C0(a0)")).run(100);
+    assert_eq!(in_peripheral(write), ("SIO".into(), no_model("TMDS_CTRL", 0x1C0)));
     // At the alias for the atomic clear.
     let clear = with(asm!("lui a0, 0x400C3\nsw a1, 4(a0)")).run(100);
     assert_eq!(in_peripheral(clear), ("HSTX_CTRL".into(), no_model("BIT0", 0x3004)));
@@ -262,7 +276,7 @@ fn a_write_to_the_boot_rom_has_no_effect() {
         j .
         "
     ));
-    assert_eq!((x(&mcu, A1), x(&mcu, A2)), (0x2000_02B7, 0x2000_02B7));
+    assert_eq!((x(&mcu, A1), x(&mcu, A2)), (0xF140_2373, 0xF140_2373));
 }
 
 #[test]

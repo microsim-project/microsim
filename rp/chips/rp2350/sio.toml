@@ -2,7 +2,7 @@
 # 3.1.11.
 #
 # Those that are checked are checked against tables 17 to
-# 36.
+# 39.
 
 interrupts = [
   "IRQ_FIFO",
@@ -32,9 +32,9 @@ GPIO_OE_CLR = { offset = 0x040, reset = 0x0000_0000, checked = true }
 GPIO_HI_OE_CLR = { offset = 0x044, reset = 0x0000_0000, checked = true }
 GPIO_OE_XOR = { offset = 0x048, reset = 0x0000_0000, checked = true }
 GPIO_HI_OE_XOR = { offset = 0x04C, reset = 0x0000_0000, checked = true }
-FIFO_ST = { offset = 0x050, reset = 0x0000_0002 }
-FIFO_WR = { offset = 0x054, reset = 0x0000_0000 }
-FIFO_RD = { offset = 0x058, reset = "0xXXXX_XXXX" }
+FIFO_ST = { offset = 0x050, reset = 0x0000_0002, checked = true }
+FIFO_WR = { offset = 0x054, reset = 0x0000_0000, checked = true }
+FIFO_RD = { offset = 0x058, reset = "0xXXXX_XXXX", checked = true }
 SPINLOCK_ST = { offset = 0x05C, reset = 0x0000_0000 }
 INTERP0_ACCUM0 = { offset = 0x080, reset = 0x0000_0000 }
 INTERP0_ACCUM1 = { offset = 0x084, reset = 0x0000_0000 }

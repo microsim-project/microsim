@@ -29,13 +29,13 @@ pub(crate) const REGISTERS: &[Modelled] = &[
     Modelled { name: "NMI_MASK1", offset: NMI_MASK1, reset: Some(0) },
 ];
 
-/// The registers of core 0. What they hold is in the socket, as the processor's
-/// reset clears them.
+/// The registers of both cores, of which each reaches its own. What they hold
+/// is in the socket, as the processor's reset clears them.
 pub(crate) struct Eppb(pub(crate) Arc<Socket>);
 
 impl Eppb {
-    fn check(&self) -> Result<(), Refused> {
-        match self.0.architecture() {
+    fn check(&self, core: usize) -> Result<(), Refused> {
+        match self.0.architecture(core) {
             Architecture::Arm => Ok(()),
             Architecture::RiscV => Err(Refused::BusError),
         }
@@ -43,9 +43,9 @@ impl Eppb {
 }
 
 impl Block for Eppb {
-    fn read(&mut self, offset: u32, _: &mut BusCx) -> Result<u32, Refused> {
-        self.check()?;
-        let mask = self.0.nmi_mask();
+    fn read(&mut self, offset: u32, cx: &mut BusCx) -> Result<u32, Refused> {
+        self.check(cx.core())?;
+        let mask = self.0.nmi_mask(cx.core());
         match offset {
             NMI_MASK0 => Ok(mask as u32),
             NMI_MASK1 => Ok((mask >> 32) as u32),
@@ -53,14 +53,15 @@ impl Block for Eppb {
         }
     }
 
-    fn write(&mut self, offset: u32, value: u32, _: &mut BusCx) -> Result<(), Refused> {
-        self.check()?;
-        let mask = self.0.nmi_mask();
-        self.0.nmi_mask_set(match offset {
+    fn write(&mut self, offset: u32, value: u32, cx: &mut BusCx) -> Result<(), Refused> {
+        self.check(cx.core())?;
+        let mask = self.0.nmi_mask(cx.core());
+        let mask = match offset {
             NMI_MASK0 => mask >> 32 << 32 | u64::from(value),
             NMI_MASK1 => mask & 0xFFFF_FFFF | u64::from(value & MASK1_BITS) << 32,
             _ => return Err(Refused::NoModel),
-        });
+        };
+        self.0.nmi_mask_set(cx.core(), mask);
         Ok(())
     }
 

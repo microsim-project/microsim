@@ -1,6 +1,8 @@
-//! The FIFOs between the processors: RP2040 datasheet section 2.3.1.4.
+//! The FIFOs between the processors: RP2040 datasheet section 2.3.1.4, and
+//! section 3.1.5 of the RP2350's.
 //!
-//! There are two of eight words, one for each direction. A processor writes to
+//! There are two, one for each direction, of eight words on the RP2040 and of
+//! four on the RP2350. A processor writes to
 //! the one and reads from the other. Its interrupt is requested while it has a
 //! word to read, or one of its two error flags is set.
 //!
@@ -37,11 +39,9 @@ const RDY: u32 = 1 << 1;
 const WOF: u32 = 1 << 2;
 const ROE: u32 = 1 << 3;
 
-/// "Each FIFO is 32 bits wide, and eight entries deep."
-const WORDS: usize = 8;
-
-#[derive(Default)]
 pub(super) struct Fifos {
+    /// How many words each has room for.
+    words: usize,
     /// What each processor has to read, the oldest word first.
     incoming: [VecDeque<u32>; 2],
     /// The error flags of each processor, WOF and ROE.
@@ -54,15 +54,26 @@ pub(super) struct Fifos {
 }
 
 impl Fifos {
+    /// Two empty ones with room for `words` words each.
+    pub(super) fn new(words: usize) -> Fifos {
+        Fifos {
+            words,
+            incoming: Default::default(),
+            errors: [0; 2],
+            read_after: None,
+            requests: Requests::default(),
+        }
+    }
+
     /// As after a reset of the SIO alone, not of the processors.
     pub(super) fn after_reset(&self) -> Fifos {
-        Fifos { read_after: self.read_after, ..Fifos::default() }
+        Fifos { read_after: self.read_after, ..Fifos::new(self.words) }
     }
 
     /// What FIFO_ST reads as for processor `core`.
     fn status(&self, core: usize) -> u32 {
         let valid = if self.incoming[core].is_empty() { 0 } else { VLD };
-        let room = if self.incoming[1 - core].len() < WORDS { RDY } else { 0 };
+        let room = if self.incoming[1 - core].len() < self.words { RDY } else { 0 };
         valid | room | self.errors[core]
     }
 
@@ -115,7 +126,7 @@ impl Fifos {
             // FIFO_ST" (section 2.3.1.4).
             ST => self.errors[core] = 0,
             WR => match &mut self.incoming[1 - core] {
-                full if full.len() == WORDS => self.errors[core] |= WOF,
+                full if full.len() == self.words => self.errors[core] |= WOF,
                 fifo => fifo.push_back(value),
             },
             // Its type is RF in table 39, which does not say what a write does.

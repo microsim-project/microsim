@@ -1,6 +1,6 @@
 //! The SIO, the single-cycle IO block: RP2040 datasheet section 2.3.1, and
 //! section 3.1 of the RP2350's, of whose registers only CPUID and those of the
-//! pins have a model.
+//! pins and the FIFOs have a model.
 //!
 //! It is on the I/O port of both processors. The registers of the pins and the
 //! spinlocks are the same for both. CPUID, the FIFOs between the processors, in
@@ -170,6 +170,9 @@ pub(crate) const RP2350_REGISTERS: &[Modelled] = &[
     Modelled { name: "GPIO_HI_OE_CLR", offset: 0x044, reset: None },
     Modelled { name: "GPIO_OE_XOR", offset: 0x048, reset: None },
     Modelled { name: "GPIO_HI_OE_XOR", offset: 0x04C, reset: None },
+    Modelled { name: "FIFO_ST", offset: 0x050, reset: Some(0x2) },
+    Modelled { name: "FIFO_WR", offset: 0x054, reset: Some(0) },
+    Modelled { name: "FIFO_RD", offset: 0x058, reset: None },
 ];
 
 /// What differs between the SIOs of the chips.
@@ -182,6 +185,8 @@ pub(crate) struct Variant {
     pins: [&'static [Pins]; 2],
     /// The bits of the two that are a pin's, on the largest package.
     bits: [u32; 2],
+    /// How many words each FIFO between the processors has room for.
+    fifo_words: usize,
 }
 
 /// The RP2040's: tables 17, 19 and 20.
@@ -200,11 +205,13 @@ pub(crate) static RP2040: Variant = Variant {
         &[Pins { bank: Bank::Qspi, first: 0, bit: 0 }],
     ],
     bits: [0x3FFF_FFFF, 0x3F],
+    // "Each FIFO is 32 bits wide, and eight entries deep."
+    fifo_words: 8,
 };
 
 /// The RP2350's: tables 17 and 19 to 22 of its datasheet.
 pub(crate) static RP2350: Variant = Variant {
-    last: GPIO_HI_OE_XOR,
+    last: fifo::LAST,
     // Each register for GPIO0 to GPIO31 is followed by that for the others.
     output: |from_out| Output {
         hi: from_out & 4 != 0,
@@ -220,6 +227,8 @@ pub(crate) static RP2350: Variant = Variant {
         ],
     ],
     bits: [!0, 0xFF00_FFFF],
+    // "Each FIFO is 32 bits wide and four entries deep."
+    fifo_words: 4,
 };
 
 /// USB_DP and USB_DM in the RP2350's GPIO_HI registers.
@@ -320,8 +329,7 @@ struct Own {
 
 pub(crate) struct Sio {
     variant: &'static Variant,
-    /// The numbers of the FIFOs' interrupts, for processor 0 and 1. Those of
-    /// the RP2350's FIFOs, which have no model, are never raised.
+    /// The chip's lines of the FIFOs' interrupts, for processor 0 and 1.
     interrupts: [u32; 2],
     /// The spinlocks that are claimed, one bit each.
     locks: u32,
@@ -346,7 +354,7 @@ fn held(cx: &BusCx) -> Result<(), Refused> {
 
 impl Sio {
     pub(crate) fn new(variant: &'static Variant, interrupts: [u32; 2]) -> Sio {
-        let (fifos, own) = (Fifos::default(), Default::default());
+        let (fifos, own) = (Fifos::new(variant.fifo_words), Default::default());
         Sio { variant, interrupts, locks: 0, fifos, own, resets: 0 }
     }
 

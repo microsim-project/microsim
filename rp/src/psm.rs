@@ -72,8 +72,6 @@ pub(crate) struct Variant {
     clocks_and_resets: u32,
     sio: u32,
     proc1: u32,
-    /// The model has processor 1. If not, holding it in reset changes nothing.
-    core_1: bool,
     /// The fault of a write to FRCE_ON, if that does nothing.
     no_frce_on: Option<&'static str>,
     /// The blocks that can be held in reset here, and the fault of another.
@@ -89,7 +87,6 @@ pub(crate) const RP2040: Variant = Variant {
     clocks_and_resets: 1 << 2,
     sio: 1 << 14,
     proc1: 1 << 16,
-    core_1: true,
     no_frce_on: None,
     can_hold: (1 << 14 | 1 << 16, "a reset of a block other than the SIO and PROC1"),
 };
@@ -103,7 +100,6 @@ pub(crate) const RP2350: Variant = Variant {
     clocks_and_resets: 1 << 4,
     sio: 1 << 21,
     proc1: 1 << 24,
-    core_1: false,
     no_frce_on: Some("FRCE_ON, which does nothing in production devices"),
     can_hold: (1 << 24, "a reset of a block other than PROC1"),
 };
@@ -164,7 +160,7 @@ impl Psm {
 
     /// Put the overrides in place, if the model has what they do.
     fn force(&mut self, on: u32, off: u32, cx: &mut BusCx) -> Result<(), Refused> {
-        let Variant { blocks, sio, proc1, core_1, no_frce_on, can_hold, .. } = *self.variant;
+        let Variant { blocks, sio, proc1, no_frce_on, can_hold, .. } = *self.variant;
         let (on, off) = (on & blocks, off & blocks);
         if let (Some(what), 1..) = (no_frce_on, on) {
             return Err(Refused::Unmodelled(what));
@@ -174,7 +170,7 @@ impl Psm {
             return Err(Refused::Unmodelled(can_hold.1));
         }
         let before = self.in_reset(self.on, self.off);
-        if core_1 && (before ^ held) & proc1 != 0 {
+        if (before ^ held) & proc1 != 0 {
             cx.core_reset(1, held & proc1 != 0);
             let shared = cx.shared_mut::<Shared>();
             shared.core_1_held = held & proc1 != 0;
@@ -227,16 +223,16 @@ impl Block for Psm {
     fn reset(&mut self) {}
 
     fn chip_reset(&mut self, cause: Reset, cx: &mut BusCx) {
-        let Variant { sio, proc1, core_1, .. } = *self.variant;
+        let Variant { sio, proc1, .. } = *self.variant;
         if cause == Reset::Watchdog {
             let shared = cx.shared_mut::<Shared>();
             shared.watchdog_resets = self.variant.watchdog_resets(self.wdsel);
             let held = self.in_reset(self.on, self.off);
             shared.sio_held = held & sio != 0;
-            shared.core_1_held = core_1 && held & proc1 != 0;
+            shared.core_1_held = held & proc1 != 0;
             return;
         }
-        if core_1 && self.in_reset(self.on, self.off) & proc1 != 0 {
+        if self.in_reset(self.on, self.off) & proc1 != 0 {
             cx.core_reset(1, false);
         }
         *self = Psm::new(self.variant);

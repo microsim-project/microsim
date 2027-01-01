@@ -45,7 +45,7 @@ pub(crate) static RP2350: Variant = Variant {
         intr: 0x218,
         pins: 8,
         first_pin: 2,
-        processors: 1,
+        processors: 2,
         summary: Some(0x200),
         disabled_measured: false,
     }),
@@ -67,10 +67,15 @@ pub(crate) const RP2350_REGISTERS: &[Modelled] = &{
         sd3,
         Modelled { name: "IRQSUMMARY_PROC0_SECURE", offset: 0x200, reset: None },
         Modelled { name: "IRQSUMMARY_PROC0_NONSECURE", offset: 0x204, reset: None },
+        Modelled { name: "IRQSUMMARY_PROC1_SECURE", offset: 0x208, reset: None },
+        Modelled { name: "IRQSUMMARY_PROC1_NONSECURE", offset: 0x20C, reset: None },
         Modelled { name: "INTR", offset: 0x218, reset: None },
         Modelled { name: "PROC0_INTE", offset: 0x21C, reset: Some(0) },
         Modelled { name: "PROC0_INTF", offset: 0x220, reset: Some(0) },
         Modelled { name: "PROC0_INTS", offset: 0x224, reset: None },
+        Modelled { name: "PROC1_INTE", offset: 0x228, reset: Some(0) },
+        Modelled { name: "PROC1_INTF", offset: 0x22C, reset: Some(0) },
+        Modelled { name: "PROC1_INTS", offset: 0x230, reset: None },
     ]
 };
 

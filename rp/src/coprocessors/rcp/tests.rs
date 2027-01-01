@@ -47,9 +47,14 @@ fn salt(core: u8) -> Operation {
 const STATUS: Operation = Operation::Mrc { opc1: 1, crn: 0, crm: 0, opc2: 0, flags: false };
 const PANIC: Operation = Operation::Cdp { opc1: 0, crd: 0, crn: 0, crm: 0, opc2: 1 };
 
+/// That of core 0 after a reset of the chip.
+fn unsalted() -> Rcp {
+    Rcp::new(0, Arc::default())
+}
+
 /// One whose salt is written.
 fn salted() -> Rcp {
-    let mut rcp = Rcp::default();
+    let mut rcp = unsalted();
     ask(&mut rcp, salt(0));
     rcp
 }
@@ -69,7 +74,7 @@ fn found(operation: Operation) -> Option<&'static str> {
 /// Section 3.6.3.1, and `rcp_canary_status` in section 3.6.3.7.1.
 #[test]
 fn without_a_salt_only_its_status_and_a_salt_are_allowed() {
-    let mut rcp = Rcp::default();
+    let mut rcp = unsalted();
     assert_eq!(read(&mut rcp, STATUS), 0x00C3_00C3);
     ask(&mut rcp, salt(1));
     assert_eq!(read(&mut rcp, STATUS), 0x00C3_00C3, "that was the other core's");
@@ -83,7 +88,7 @@ fn without_a_salt_only_its_status_and_a_salt_are_allowed() {
         (mcr(4, 0, 0, 0), "rcp_count_set"),
         (PANIC, "rcp_panic"),
     ] {
-        let mut rcp = Rcp::default();
+        let mut rcp = unsalted();
         ask(&mut rcp, operation);
         assert!(rcp.nmi());
         assert_eq!(rcp.finding(), Some((FindingKind::Assertion, name)));
@@ -95,7 +100,7 @@ fn without_a_salt_only_its_status_and_a_salt_are_allowed() {
 #[test]
 fn a_salt_can_be_written_once() {
     for (core, name) in [(0, "rcp_salt_core0"), (1, "rcp_salt_core1")] {
-        let mut rcp = Rcp::default();
+        let mut rcp = unsalted();
         ask(&mut rcp, salt(core));
         assert!(!rcp.nmi());
         ask(&mut rcp, salt(core));
@@ -214,8 +219,9 @@ fn an_instruction_waits_for_its_delay() {
         now = until + 1;
         assert_eq!(run(&mut rcp, now, true, valid(true)), Outcome::Done([0; 2]));
     }
-    // Of a delay of no cycles too.
-    let mut rcp = Rcp { random: Some(Random(0)), ..salted() };
+    // Of a delay of no cycles too, the first with this salt.
+    let mut rcp = unsalted();
+    ask(&mut rcp, mcrr(8, 0, [0; 2]));
     assert_eq!(run(&mut rcp, now, true, valid(false)), Outcome::Done([0; 2]));
 }
 
@@ -314,7 +320,7 @@ fn an_invalid_instruction_is_a_fault_in_secure_state_and_undefined_otherwise() {
 /// "Skips the pseudorandom instruction delay".
 #[test]
 fn non_secure_code_reads_zero_and_cannot_cause_a_fault() {
-    let mut rcp = Rcp::default();
+    let mut rcp = unsalted();
     let harmless = [
         STATUS,
         mrc(0, 0x40, 1),

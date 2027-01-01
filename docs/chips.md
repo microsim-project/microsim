@@ -78,7 +78,7 @@ addresses can use it too. An AVR chip is built in the AVR crate. Both run in a s
 `core::chip::Machine`, the same for every core.
 
 A `Machine` has one core, or two that share its memory and peripherals, as on
-the RP2040. Two take turns: the one that is furthest behind in time goes next,
+the RP2040 and the RP2350. Two take turns: the one that is furthest behind in time goes next,
 one instruction at a time, or one word at a time for an instruction that moves
 several.
 

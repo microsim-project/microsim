@@ -1,12 +1,12 @@
-//! The RP2350 with one of its two processors, a Cortex-M33 or a Hazard3, built
-//! from its description files in `chips/rp2350`.
+//! The RP2350 with its two cores, each a Cortex-M33 or a Hazard3, built from
+//! its description files in `chips/rp2350`.
 //!
 //! The files cite their source, the RP2350 datasheet, build f6dffdf503a8, whose
 //! sections are given here.
 //!
 //! # The boot ROM
 //!
-//! The core starts in the boot ROM: a Cortex-M33 with the vector table at its
+//! Both cores start in the boot ROM: a Cortex-M33 with the vector table at its
 //! start, and a Hazard3 at its "RISC-V Entry Point". Its image is not part of
 //! Microsim. Whoever builds the chip supplies it: 32 kB, as read from address 0
 //! of a chip, or a program of their own. Raspberry Pi publishes the images of
@@ -14,7 +14,9 @@
 //! <https://github.com/raspberrypi/pico-bootrom-rp2350>.
 //!
 //! It starts a program for either architecture from the flash. The USB and UART
-//! boot loaders stop the run at the first register without a model.
+//! boot loaders stop the run at the first register without a model. Core 1
+//! sleeps in it until core 0 launches it. In a ROM of your own both cores run
+//! the same code, which the SIO's CPUID tells apart.
 //!
 //! # The architecture
 //!
@@ -35,8 +37,14 @@
 //!
 //! # What is modelled
 //!
-//! Core 0, the boot ROM, the SRAM, and BOOTRAM with its RAM, write-once bits
-//! and locks. Core 1 is not there.
+//! The boot ROM, the SRAM, and BOOTRAM with its RAM, write-once bits and locks.
+//!
+//! The two cores, [`Mcu::cpu`] and, with [`Mcu::core`], core 1. They do not
+//! slow each other down at the memories, as they do on the chip when both
+//! access the same bank. Each has its own interrupts of the pins' banks and the
+//! FIFOs, its own NMI mask, and its own bit of ARCHSEL. The FIFOs between them
+//! pass four words each way. An event of one wakes the other, an RCP fault of
+//! one is an NMI of both, and the power-on state machine resets core 1 alone.
 //!
 //! What gets the chip to its full speed: RESETS, the power-on state machine,
 //! the clock generators, the crystal and ring oscillators, both PLLs and the
@@ -134,7 +142,9 @@ use std::collections::BTreeMap;
 use std::ops::RangeInclusive;
 use std::sync::{Arc, OnceLock};
 
-use microsim_core::chip::{self, BuildError, NoSuchPad, SupplyPin, Wiring, layout, oscillator};
+use microsim_core::chip::{
+    self, BuildError, NoSuchPad, SecondCore, SupplyPin, Wiring, layout, oscillator,
+};
 pub use microsim_core::param::Param;
 use microsim_core::param::{Parameter, Params};
 use microsim_core::part::SetupError;
@@ -164,7 +174,7 @@ use crate::pads_qspi::{self, PadsQspi};
 use crate::pll::{self, Pll};
 use crate::powman::{self, Powman};
 pub use crate::processor::{Architecture, Processor};
-use crate::processor::{Setup, Socket, arm_config};
+use crate::processor::{Setup, Socket, arm_config, core_line};
 use crate::psm::{self, Psm};
 use crate::pwm::{self, Pwm};
 use crate::qmi::ctrl::XipCtrl;
@@ -508,6 +518,9 @@ impl Config {
         }
 
         memories_add(chip, self.rom, &mut builder).map_err(refused)?;
+        // Both run from reset. What interrupts each has for itself is for the
+        // processors to tell.
+        builder.second_core(SecondCore::default());
 
         let adc = (adc::Supply::new(rails, &supplies, &wiring.supplies), self.temperature);
 
@@ -767,8 +780,10 @@ impl Model<'_> {
             }
             "sha256" => self.on_bus(names, Sha256::default(), builder),
             "i2c" | "spi" | "uart" => self.serial(names, builder, domains),
-            // Its interrupts are of the parts without a model.
-            "sio" => self.on_bus(names, Sio::new(&sio::RP2350, [0; 2]), builder),
+            "sio" => {
+                let fifo = [0, 1].map(|core| self.core_line("IRQ_FIFO", core));
+                self.on_bus(names, Sio::new(&sio::RP2350, fifo), builder);
+            }
             "syscfg" => self.on_bus(names, Rp2350Syscfg::default(), builder),
             "usbctrl_regs" => self.on_bus(names, UsbOff::default(), builder),
             "ticks" => self.on_bus(names, Ticks, builder),
@@ -856,11 +871,20 @@ impl Model<'_> {
         })
     }
 
+    /// The chip's line of the peripheral's interrupt `name` for `core`, of
+    /// those that each core has for itself.
+    fn core_line(&self, name: &str, core: usize) -> u32 {
+        let found = self.peripheral.interrupts.iter().find(|interrupt| interrupt.name == name);
+        let found = found.unwrap_or_else(|| panic!("the description has no interrupt {name}"));
+        core_line(core, found.number)
+    }
+
     /// A bank of pins, which has its Secure interrupt before the Non-secure
-    /// one. Processor 1, which has the same two, has no model.
+    /// one. Each core has its own two.
     fn io_bank(&self, names: Names, variant: &'static io_bank::Variant) -> Bus<IoBank> {
-        let secure = self.peripheral.interrupts.first().map_or(0, |secure| 1 << secure.number);
-        self.bus(names, IoBank::new(variant, [secure, 0]))
+        let secure = &self.peripheral.interrupts.first().expect("a bank has interrupts").name;
+        let lines = [0, 1].map(|core| 1 << self.core_line(secure, core));
+        self.bus(names, IoBank::new(variant, lines))
     }
 
     /// Add the QMI, which the external memory's windows are of too.

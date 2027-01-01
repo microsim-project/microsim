@@ -18,8 +18,7 @@
 //!
 //! The RP2350's summary registers have a bit for each pin that requests an
 //! interrupt. Every pin's interrupts are the Secure ones, as after reset:
-//! ACCESSCTRL, which can make them Non-secure, has no model. Neither has
-//! processor 1, and so its registers are faults.
+//! ACCESSCTRL, which can make them Non-secure, has no model.
 //!
 //! The RP2040's user bank has a third destination besides the processors, which
 //! wakes the chip from the DORMANT state: see [`crate::clocks::dormant`]. That
@@ -92,8 +91,8 @@ pub(crate) struct Interrupts {
     /// How many processors' registers have a model. What follows the
     /// processors' counts as [`WAKE`].
     pub processors: usize,
-    /// The summary for processor 0: a bit for each pin with a Secure interrupt,
-    /// and then as many registers for the Non-secure ones.
+    /// The summaries for each processor: a bit for each pin with a Secure
+    /// interrupt, and then as many registers for the Non-secure ones.
     pub summary: Option<u32>,
     /// Whether it is known that a pad with its input disabled is low to them.
     pub disabled_measured: bool,
@@ -110,8 +109,9 @@ enum Kind {
     Enable(usize),
     Force(usize),
     Status(usize),
-    /// The summary of the Secure interrupts, or else of the Non-secure ones.
-    Summary(bool),
+    /// The summary of a processor's Secure interrupts, or else of its
+    /// Non-secure ones.
+    Summary(usize, bool),
 }
 
 impl Interrupts {
@@ -125,8 +125,9 @@ impl Interrupts {
     fn find(&self, offset: u32) -> Option<(Kind, usize)> {
         if let Some(from_summary) = self.summary.and_then(|summary| offset.checked_sub(summary)) {
             let (words, word) = (self.pins.div_ceil(32), from_summary as usize / 4);
-            if word < 2 * words {
-                return Some((Kind::Summary(word < words), word % words));
+            let (processor, word) = (word / (2 * words), word % (2 * words));
+            if processor < self.processors {
+                return Some((Kind::Summary(processor, word < words), word % words));
             }
         }
         let index = offset.checked_sub(self.intr)? as usize / 4;
@@ -196,7 +197,7 @@ impl Processor {
 pub(crate) struct IoBank {
     variant: &'static Variant,
     /// The lines of its interrupt for processors 0 and 1, among the chip's, as
-    /// masks. That of a processor without a model is 0.
+    /// masks.
     lines: [u64; 2],
     /// The time up to which the pins' changes are in `levels` and
     /// `edges`, if any are since the bank came out of reset.
@@ -413,8 +414,8 @@ impl IoBank {
             Kind::Force(processor) => self.processors[processor].intf[register],
             // "Interrupt status after masking & forcing" (table 299).
             Kind::Status(processor) => self.processors[processor].ints[register],
-            Kind::Summary(true) => {
-                let ints = &self.processors[0].ints;
+            Kind::Summary(processor, true) => {
+                let ints = &self.processors[processor].ints;
                 (0..32).fold(0, |summary, bit| {
                     let pin = 32 * register + bit;
                     let of_pin = ints.get(pin / 8).map_or(0, |ints| ints >> (4 * (pin % 8)) & 0xF);
@@ -422,7 +423,7 @@ impl IoBank {
                 })
             }
             // No pin's interrupt is a Non-secure one.
-            Kind::Summary(false) => 0,
+            Kind::Summary(_, false) => 0,
         };
         Ok(value)
     }
@@ -449,7 +450,7 @@ impl IoBank {
             }
             // Read-only in tables 299, and 778 of the RP2350, which do not say
             // what a write does.
-            Kind::Status(_) | Kind::Summary(_) => {
+            Kind::Status(_) | Kind::Summary(..) => {
                 return Err(Refused::Unmodelled("a write to a read-only register"));
             }
         }

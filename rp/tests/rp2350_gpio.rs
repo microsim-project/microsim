@@ -712,15 +712,13 @@ fn an_interrupt_of_a_pin_whose_input_is_disabled_stops_the_run() {
     assert_eq!(unmodelled(read).1, "an interrupt of a pad with its input disabled");
 }
 
-/// Processor 1, the wake from dormant mode and the status registers have no
-/// model.
+/// The wake from dormant mode and the status registers have no model.
 #[test]
 fn a_register_of_io_bank0_without_a_model_stops_the_run() {
     let mut mcu = chip();
     for (offset, name) in [
         (0x000, "GPIO0_STATUS"),
-        (0x210, "IRQSUMMARY_PROC1_SECURE0"),
-        (0x290, "PROC1_INTE0"),
+        (0x220, "IRQSUMMARY_DORMANT_WAKE_SECURE0"),
         (0x2D8, "DORMANT_WAKE_INTE0"),
     ] {
         let fault = PeripheralFault::NoModel { register: Some(name.into()), offset };

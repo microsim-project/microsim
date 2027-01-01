@@ -6,7 +6,8 @@
 //! core is reset. The firmware then stands still, so it is a finding too, of
 //! the kind [`FindingKind::Assertion`], which names the instruction.
 //!
-//! The other core, which an RCP fault stops too, has no model.
+//! The two cores' are linked, see [`Link`]: a fault of one is one of the other
+//! too, and core 0's writes the salts of both.
 //!
 //! The datasheet contradicts itself on the parity of the instructions: "the
 //! number of 1 bits in the Opc1 field, plus the instruction parity bit, must be
@@ -20,11 +21,22 @@
 //! - Whether a random number is made from the state before or after that
 //!   advances. Here it is that before, so that the first follows from the salt
 //!   as it was written.
+//! - What a warm reset does to a salt. Here only a reset of the chip makes it
+//!   invalid. The boot ROM of core 0 writes the two only if its own is not
+//!   valid, and a reset of core 1 alone, with which the Pico SDK stops that
+//!   core, has it wait in the boot ROM until its salt is valid, while core 0
+//!   does not write it again.
+//! - What the salt of core 1 is that is "forcibly marked as valid" while core 0
+//!   is a Hazard3. Here it is 0.
 //! - An instruction whose bits 2 and 1 of opc2 are not zero, a CDP other than
 //!   `rcp_panic`, and a panic in Non-secure state. They stop the run.
+// TODO: check on hardware that a salt outlasts a warm reset.
 
 #[cfg(test)]
 mod tests;
+
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use microsim_arm::v8m::{Context, Coprocessor, Instruction, Operation, Outcome};
 use microsim_core::{ComponentFault, FindingKind};
@@ -206,29 +218,90 @@ struct Delay {
     abandoned: bool,
 }
 
-/// The coprocessor of core 0.
+/// What links the RCPs of the two cores, and what of them outlasts the reset of
+/// a core.
 #[derive(Debug, Default)]
+pub(crate) struct Link {
+    /// The salt registers, once they are valid. Bits 63 to 40 advance with the
+    /// random numbers.
+    salts: Mutex<[Option<u64>; 2]>,
+    /// The fault registers, one bit for each core: "an RCP fault on one core
+    /// also triggers an RCP fault on other cores" (section 3.6.3.4).
+    faulted: AtomicU32,
+    /// A fault has happened that the other core has yet to hear of.
+    news: AtomicBool,
+}
+
+impl Link {
+    fn salts(&self) -> MutexGuard<'_, [Option<u64>; 2]> {
+        self.salts.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The next random number of `core`, if its salt is valid.
+    fn random(&self, core: usize) -> Option<u8> {
+        let mut salts = self.salts();
+        let salt = salts[core].as_mut()?;
+        let mut random = Random((*salt >> 40) as u32);
+        let number = random.next();
+        *salt = *salt & ((1 << 40) - 1) | u64::from(random.0) << 40;
+        Some(number)
+    }
+
+    /// An RCP fault of either core.
+    fn fault(&self) {
+        self.faulted.store(0b11, Ordering::Relaxed);
+        self.news.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether the RCP of `core` requests its NMI.
+    pub(crate) fn has_faulted(&self, core: usize) -> bool {
+        self.faulted.load(Ordering::Relaxed) >> core & 1 != 0
+    }
+
+    /// Whether a fault has happened since this was last asked.
+    pub(crate) fn news_take(&self) -> bool {
+        self.news.load(Ordering::Relaxed) && self.news.swap(false, Ordering::Relaxed)
+    }
+
+    /// A warm reset of `core`, which ends its fault.
+    pub(crate) fn core_reset(&self, core: usize) {
+        self.faulted.fetch_and(!(1 << core), Ordering::Relaxed);
+    }
+
+    /// A reset of the chip: no salt is valid.
+    pub(crate) fn chip_reset(&self) {
+        *self.salts() = [None; 2];
+    }
+
+    /// "When core 0 is switched to RISC-V architecture and core 1 is Arm, the
+    /// core 1 salt register is forcibly marked as valid" (section 3.6.3.1).
+    pub(crate) fn core_1_salt_force(&self) {
+        self.salts()[1].get_or_insert(0);
+    }
+}
+
+/// The coprocessor of a core.
+#[derive(Debug)]
 pub(crate) struct Rcp {
-    /// The salt, once it is written.
-    salt: Option<u64>,
-    /// That of the other core is written.
-    other_salt: bool,
-    /// Bits 63 to 40 of the salt, which advance.
-    random: Option<Random>,
+    core: usize,
+    link: Arc<Link>,
     /// The sequence counter.
     count: u8,
     delay: Option<Delay>,
     /// It stalls the core with `rcp_panic`.
     panicking: bool,
-    /// The fault register: an RCP fault has happened.
-    faulted: bool,
     finding: Option<&'static str>,
 }
 
 impl Rcp {
+    /// That of `core`, as after its reset.
+    pub(crate) fn new(core: usize, link: Arc<Link>) -> Rcp {
+        Rcp { core, link, count: 0, delay: None, panicking: false, finding: None }
+    }
+
     /// An RCP fault, for which the instruction `name` is to blame.
     fn fault(&mut self, name: &'static str) {
-        self.faulted = true;
+        self.link.fault();
         self.finding = Some(name);
     }
 
@@ -252,10 +325,10 @@ impl Rcp {
             // instruction samples a pseudorandom delay count."
             _ => self.delay = None,
         }
-        let random = self.random.as_mut().filter(|_| own)?;
+        let random = own.then(|| self.link.random(self.core))??;
         // "Bits 6:0 of this function are used for pseudorandom instruction
         // delays."
-        let until = now + u64::from(random.next() & 0x7F);
+        let until = now + u64::from(random & 0x7F);
         (until > now).then(|| {
             self.delay = Some(Delay { until, abandoned: false });
             until
@@ -264,26 +337,27 @@ impl Rcp {
 
     /// Do what an instruction of Secure code says, and give what it reads.
     fn act(&mut self, action: Action, name: &'static str) -> u32 {
-        let Some(salt) = self.salt else {
+        let salt = self.link.salts()[self.core];
+        let Some(salt) = salt else {
             match action {
                 Action::CanaryStatus => return FALSE,
-                Action::Salt { .. } => {}
+                Action::Salt { core, salt } => self.salt_set(core, salt, name),
                 // "Executing any RCP instruction other than those listed above
                 // unconditionally triggers an RCP fault."
-                _ => {
-                    self.fault(name);
-                    return 0;
-                }
+                _ => self.fault(name),
             }
-            return self.salt_set(action, name);
+            return 0;
         };
         let holds = match action {
-            Action::Salt { .. } => return self.salt_set(action, name),
+            Action::Salt { core, salt } => {
+                self.salt_set(core, salt, name);
+                true
+            }
             Action::CanaryStatus => return TRUE,
             Action::CanaryGet { tag } => return canary(salt, tag),
             Action::CanaryCheck { tag, canary: value } => value == canary(salt, tag),
             Action::Assert(holds) => holds,
-            Action::RandomByte => return self.random.as_mut().map_or(0, |r| r.next().into()),
+            Action::RandomByte => return self.link.random(self.core).map_or(0, u32::from),
             Action::CountSet(count) => {
                 self.count = count;
                 true
@@ -302,23 +376,22 @@ impl Rcp {
     }
 
     /// "Asserts that the core 0 salt register is currently invalid. Writes a
-    /// 64-bit value, and marks it as valid."
-    fn salt_set(&mut self, action: Action, name: &'static str) -> u32 {
-        match action {
-            Action::Salt { core: 0, salt } if self.salt.is_none() => {
-                self.salt = Some(salt);
-                self.random = Some(Random((salt >> 40) as u32));
-            }
-            Action::Salt { core: 1, .. } if !self.other_salt => self.other_salt = true,
-            _ => self.fault(name),
+    /// 64-bit value, and marks it as valid." Likewise that of core 1.
+    fn salt_set(&mut self, core: u8, salt: u64, name: &'static str) {
+        let mut salts = self.link.salts();
+        let register = &mut salts[usize::from(core)];
+        if register.is_none() {
+            *register = Some(salt);
+            return;
         }
-        0
+        drop(salts);
+        self.fault(name);
     }
 }
 
 impl Coprocessor for Rcp {
     fn reset(&mut self) {
-        *self = Rcp::default();
+        *self = Rcp::new(self.core, self.link.clone());
     }
 
     fn execute(
@@ -326,7 +399,7 @@ impl Coprocessor for Rcp {
         Instruction { second, operation }: Instruction,
         Context { rights, now, pc }: Context,
     ) -> Result<Outcome, ComponentFault> {
-        if self.faulted {
+        if self.link.has_faulted(self.core) {
             return Ok(Outcome::Stall(None));
         }
         let unknown = |what| Err(ComponentFault::Unsupported { pc, what });
@@ -351,7 +424,7 @@ impl Coprocessor for Rcp {
         if let Some(until) = self.stall(now, delayed) {
             return Ok(Outcome::Stall(Some(until)));
         }
-        if action == Action::Panic && self.salt.is_some() {
+        if action == Action::Panic && self.link.salts()[self.core].is_some() {
             if !self.panicking {
                 self.panicking = true;
                 self.finding = Some(name);
@@ -364,14 +437,16 @@ impl Coprocessor for Rcp {
     fn abandoned(&mut self) {
         // "The RCP responds to an abandoned transfer by asserting the
         // non-maskable interrupt."
-        self.faulted |= self.panicking;
+        if self.panicking {
+            self.link.fault();
+        }
         if let Some(delay) = &mut self.delay {
             delay.abandoned = true;
         }
     }
 
     fn nmi(&self) -> bool {
-        self.faulted
+        self.link.has_faulted(self.core)
     }
 
     fn finding(&mut self) -> Option<(FindingKind, &'static str)> {
