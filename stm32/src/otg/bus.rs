@@ -1,4 +1,4 @@
-//! What the OTG_FS does by itself, and the device's side of the bus, on the 48
+//! What the OTG does by itself, and the device's side of the bus, on the 48
 //! MHz clock. `host::bus` has the host's side.
 
 use std::future::poll_fn;
@@ -21,11 +21,11 @@ use crate::full_speed::{self, Phy, Task, next_event, pid, waits};
 
 type Bus = full_speed::Bus<Regs>;
 
-/// How many cycles of HCLK OTG_FS_SOF is high for: section 72.8, "with a width
+/// How many cycles of HCLK SOF is high for: section 72.8, "with a width
 /// of 20 HCLK cycles".
 const SOF_CYCLES: u64 = 20;
 
-/// Do all that the OTG_FS does by itself. It starts with the clock.
+/// Do all that the OTG does by itself. It starts with the clock.
 pub(super) async fn behaviour(cx: Cx<Regs>) {
     let wires = cx.regs(|regs| regs.wires);
     // The timers come after what sets them.
@@ -74,7 +74,7 @@ async fn vbus_follow(cx: Cx<Regs>, wires: Wires) {
     }
 }
 
-/// Follow OTG_FS_ID, whose change sets CIDSCHG.
+/// Follow the ID pin, whose change sets CIDSCHG.
 async fn id_follow(cx: Cx<Regs>, wires: Wires) {
     let mut was_host = false;
     loop {
@@ -132,7 +132,7 @@ async fn wakes(cx: Cx<Regs>, phy: Phy) {
     }
 }
 
-/// Give the pulses of OTG_FS_SOF.
+/// Give the pulses of SOF.
 async fn sof_pulses(cx: Cx<Regs>, wires: Wires) {
     let mut last = cx.regs(|regs| regs.bus.sofs);
     loop {
@@ -382,7 +382,7 @@ async fn out(cx: Cx<Regs>, bus: &mut Bus, n: usize) -> Result<(), PeripheralFaul
     }
     if cx.regs(|regs| regs.outs[n].is_undecided() && !regs.naks_out) {
         return super::unmodelled(
-            "an OUT to an endpoint of the OTG_FS that has CNAK, but not EPENA, of OTG_DOEPCTLx",
+            "an OUT to an endpoint of the OTG that has CNAK, but not EPENA, of OTG_DOEPCTLx",
         );
     }
     let found = act(cx, |regs, _| regs.out_find(n));
@@ -422,7 +422,7 @@ async fn isochronous_out(cx: Cx<Regs>, bus: &mut Bus, n: usize) -> Result<(), Pe
             return Ok(());
         }
         if data.bytes.len() as u32 > endpoint.most(n) {
-            return undefined("an isochronous packet to the OTG_FS longer than its MPSIZ");
+            return undefined("an isochronous packet to the OTG longer than its MPSIZ");
         }
         if !regs.receive.has_space(data.bytes.len(), false) {
             regs.gintsts |= ISOODRP;

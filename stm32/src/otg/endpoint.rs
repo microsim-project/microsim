@@ -75,7 +75,7 @@ pub struct Endpoint {
     /// A zero-length packet is to be sent.
     pub sends_empty: bool,
     /// Its transfer is over by a SETUP or a reset of the USB, which do not
-    /// clear EPENA: see the docs of [`otg_fs`](super).
+    /// clear EPENA: see the docs of [`otg`](super).
     pub is_stale: bool,
     /// The cycle at which it was enabled.
     pub enabled_at: u64,
@@ -135,7 +135,7 @@ impl Endpoint {
     }
 
     /// Whether it depends on the core if an OUT endpoint takes a packet: see
-    /// the docs of [`otg_fs`](super).
+    /// the docs of [`otg`](super).
     pub fn is_undecided(&self) -> bool {
         self.is_opened_alone && !self.is_enabled && !self.naks && !self.stalls
     }

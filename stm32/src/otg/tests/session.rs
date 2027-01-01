@@ -19,7 +19,7 @@ fn vbus(b: &mut Bench, volts: f64) -> SourceId {
     b.mcu.sim.source_add(pad, gnd, volts)
 }
 
-/// Section 72.6.2: with VBUS the OTG_FS "automatically connects the DP pull-up
+/// Section 72.6.2: with VBUS the OTG "automatically connects the DP pull-up
 /// resistor [...] and generates the session request interrupt". Below B-session
 /// valid it "automatically disconnects and the session end detected [...]
 /// interrupt is generated". VBDEN enables the comparators.

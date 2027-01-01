@@ -259,7 +259,7 @@ pub enum Outcome {
 /// Host mode.
 #[derive(Clone)]
 pub struct Host {
-    /// CMOD: the OTG_FS is a host.
+    /// CMOD: the OTG is a host.
     pub is_on: bool,
     /// When a change of the mode takes effect.
     pub mode_due: Option<Time>,
@@ -416,12 +416,12 @@ fn channel_register(offset: u32) -> (usize, u32) {
 impl Regs {
     // ---- the mode ----
 
-    /// Whether the OTG_FS is a host that has power.
+    /// Whether the OTG is a host that has power.
     pub(super) fn is_hosting(&self) -> bool {
         self.host.is_on && self.gccfg & PWRDWN != 0 && self.host.port.is_powered
     }
 
-    /// Take the mode that OTG_GUSBCFG and OTG_FS_ID ask for. One that firmware
+    /// Take the mode that OTG_GUSBCFG and the ID pin ask for. One that firmware
     /// forces, by `is_forced`, takes its time.
     pub(super) fn mode_follow(
         &mut self,
@@ -470,7 +470,7 @@ impl Regs {
                 self.host.device_lose();
             }
             let hold = match hosts {
-                true => Hold::Unstoppable("stopping the clock of the OTG_FS while it is a host"),
+                true => Hold::Unstoppable("stopping the clock of the OTG while it is a host"),
                 false => Hold::Idle,
             };
             gate::hold_tell(self.gate, hold, cx);
@@ -534,7 +534,7 @@ impl Regs {
         // Section 72.16.4: "The application must ensure that at least one free
         // space is available".
         if self.host.slots(queue) == 0 {
-            return undefined("a request to the OTG_FS with its request queue full");
+            return undefined("a request to the OTG with its request queue full");
         }
         let request = Request { channel: n, work, odd, posted: cx.time() };
         self.host.queues[queue].requests.push_back(request);
@@ -680,18 +680,18 @@ impl Regs {
     ) -> Result<(), PeripheralFault> {
         let is_open = |channel: &&Channel| channel.is_enabled && !channel.is_in();
         let Some(channel) = self.host.channels.get(n).filter(is_open).copied() else {
-            return undefined("a write to the FIFO of a channel of the OTG_FS that is no OUT");
+            return undefined("a write to the FIFO of a channel of the OTG that is no OUT");
         };
         if channel.bytes == 0 {
-            return undefined("more data to a channel of the OTG_FS than its XFRSIZ");
+            return undefined("more data to a channel of the OTG than its XFRSIZ");
         }
         let queue = channel.queue();
         if self.fifo_free(queue) == 0 {
-            return undefined("a write to a full transmit FIFO of the OTG_FS");
+            return undefined("a write to a full transmit FIFO of the OTG");
         }
         let (by, mut data) = self.host.queues[queue].partial.take().unwrap_or((n, Vec::new()));
         if by != n {
-            return undefined("a packet to the OTG_FS with that of another channel not yet whole");
+            return undefined("a packet to the OTG with that of another channel not yet whole");
         }
         data.extend(word.to_le_bytes());
         let size = channel.most().min(channel.bytes);
@@ -745,13 +745,11 @@ impl Regs {
             0 => NON_PERIODIC..=NON_PERIODIC,
             1 => PERIODIC..=PERIODIC,
             0b1_0000 => NON_PERIODIC..=PERIODIC,
-            _ => return undefined("a flush of a transmit FIFO that the OTG_FS has not"),
+            _ => return undefined("a flush of a transmit FIFO that the OTG has not"),
         };
         for queue in queues {
             if self.host.busy_in(queue).is_some_and(|request| request.work != Work::In) {
-                return undefined(
-                    "a flush of a transmit FIFO of the OTG_FS that it is sending from",
-                );
+                return undefined("a flush of a transmit FIFO of the OTG that it is sending from");
             }
             self.host.queues[queue].flush();
         }
@@ -762,7 +760,7 @@ impl Regs {
     pub(super) fn host_receive_flushed(&mut self) -> Result<(), PeripheralFault> {
         let host = &mut self.host;
         if host.busy.as_ref().is_some_and(|(_, request)| request.work == Work::In) {
-            return undefined("a flush of the receive FIFO of the OTG_FS as it receives");
+            return undefined("a flush of the receive FIFO of the OTG as it receives");
         }
         for (n, channel) in host.channels.iter_mut().enumerate() {
             let is_queued = |request: &Request| request.channel == n && request.work == Work::Halt;
@@ -876,7 +874,7 @@ impl Regs {
         match offset {
             reg::HPTXFSIZ if host.queues[PERIODIC].words(host.busy_in(PERIODIC)) != 0 => {
                 return undefined(
-                    "a write to the size of a transmit FIFO of the OTG_FS with data in it",
+                    "a write to the size of a transmit FIFO of the OTG with data in it",
                 );
             }
             reg::HPTXFSIZ => host.periodic = value,
@@ -901,7 +899,7 @@ impl Regs {
             return unmodelled("a reserved bit of OTG_HFIR");
         }
         if value & FRIVL == 0 {
-            return undefined("a frame of the OTG_FS without length (FRIVL of OTG_HFIR)");
+            return undefined("a frame of the OTG without length (FRIVL of OTG_HFIR)");
         }
         // "Do not change the value of this field after the initial
         // configuration, unless the RLDCTRL bit is set."
@@ -917,7 +915,7 @@ impl Regs {
     /// A write to OTG_HPRT.
     fn port_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if value & PTCTL != 0 {
-            return unmodelled("a test mode of the OTG_FS (PTCTL of OTG_HPRT)");
+            return unmodelled("a test mode of the OTG (PTCTL of OTG_HPRT)");
         }
         let host = &mut self.host;
         host.port.flags &= !value;
@@ -1005,7 +1003,7 @@ impl Regs {
         channel.disables = channel.is_halting;
         match (value & CHENA != 0, value & CHDIS != 0) {
             (true, false) if channel.is_halting => {
-                undefined("a channel of the OTG_FS enabled before it is halted")
+                undefined("a channel of the OTG enabled before it is halted")
             }
             (true, false) => self.channel_enable(n, cx),
             (true, true) if channel.is_halting => Ok(()),
@@ -1057,19 +1055,19 @@ impl Regs {
     fn channel_check(&self, channel: &Channel, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let most = channel.most();
         if most == 0 || channel.packets == 0 {
-            return undefined("a channel of the OTG_FS enabled without MPSIZ or PKTCNT");
+            return undefined("a channel of the OTG enabled without MPSIZ or PKTCNT");
         }
         if channel.pid == 0b01 || channel.pid == SETUP && (channel.kind() != 0 || channel.is_in()) {
-            return undefined("a channel of the OTG_FS with a DPID that its type has not");
+            return undefined("a channel of the OTG with a DPID that its type has not");
         }
         if !channel.is_in() {
             if !channel.is_sized {
                 return unmodelled(
-                    "an OUT of the OTG_FS enabled again without a write to OTG_HCTSIZx",
+                    "an OUT of the OTG enabled again without a write to OTG_HCTSIZx",
                 );
             }
             if channel.packets != channel.bytes.div_ceil(most).max(1) {
-                return undefined("an OUT of the OTG_FS whose PKTCNT does not fit XFRSIZ");
+                return undefined("an OUT of the OTG whose PKTCNT does not fit XFRSIZ");
             }
         }
         if channel.queue() == PERIODIC {
@@ -1087,7 +1085,7 @@ impl Regs {
                 }
             }
             if !channel.is_in() && channel.packets > 1 {
-                return unmodelled("more than one packet in a periodic OUT of the OTG_FS");
+                return unmodelled("more than one packet in a periodic OUT of the OTG");
             }
         }
         match self.host.port.speed {
@@ -1103,7 +1101,7 @@ impl Regs {
             let (speed, clock) = (self.host.port.speed, self.host.hcfg & FSLSPCS);
             if clock != MHZ_48 && !(clock == MHZ_6 && speed == Some(Speed::Low)) {
                 return undefined(
-                    "a transfer of the OTG_FS without the FSLSPCS of OTG_HCFG for its speed",
+                    "a transfer of the OTG without the FSLSPCS of OTG_HCFG for its speed",
                 );
             }
         }

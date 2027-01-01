@@ -38,7 +38,7 @@ fn a_setup_sends_eight_bytes_as_data0() {
 }
 
 /// Section 72.16.4, "Normal bulk and control OUT/SETUP operations": the
-/// toggle goes on from packet to packet, and "the OTG_FS host determines the
+/// toggle goes on from packet to packet, and "the OTG host determines the
 /// actual packet size based on the programmed maximum packet size and transfer
 /// size".
 #[test]

@@ -13,8 +13,8 @@ use microsim_proto::usb::{Role, Speed, Transceiver};
 use super::{DATA0, DATA1, Outcome, Request, SETUP, Work};
 use crate::full_speed::host::{self, TIMEOUT, becomes, is_gone, release, send, transaction_time};
 use crate::full_speed::{self, Phy, Task, pid};
-use crate::otg_fs::bus::act;
-use crate::otg_fs::{Regs, Wires};
+use crate::otg::bus::act;
+use crate::otg::{Regs, Wires};
 
 type Bus = full_speed::Bus<Regs>;
 
@@ -29,8 +29,8 @@ const DISCONNECT: Time = Time::from_us(2);
 /// How often the host looks whether firmware has read the receive FIFO.
 const LOOKS: Time = Time::from_us(1);
 
-/// Be the host, while the OTG_FS is one that has power.
-pub(in crate::otg_fs) async fn hosted(cx: Cx<Regs>, wires: Wires) {
+/// Be the host, while the OTG is one that has power.
+pub(in crate::otg) async fn hosted(cx: Cx<Regs>, wires: Wires) {
     let phy = wires.phy;
     loop {
         becomes(cx, Regs::is_hosting).await;
@@ -59,7 +59,7 @@ async fn run(cx: Cx<Regs>, phy: Phy) {
 
 /// Take a remote wakeup, K on the suspended bus, for which the host needs no
 /// clock.
-pub(in crate::otg_fs) async fn wakes(cx: Cx<Regs>, phy: Phy) {
+pub(in crate::otg) async fn wakes(cx: Cx<Regs>, phy: Phy) {
     let wakes = move || {
         let port = cx.regs(|regs| regs.host.port);
         let k = match port.speed {

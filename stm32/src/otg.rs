@@ -19,7 +19,7 @@
 //! no session.
 // TODO: measure on hardware where a session starts and ends.
 //!
-//! FHMOD of OTG_GUSBCFG, or OTG_FS_ID low, makes it a host, with pull-downs on
+//! FHMOD of OTG_GUSBCFG, or the ID pin low, makes it a host, with pull-downs on
 //! D+ and D-. The board gives VBUS, and firmware says with PPWR of OTG_HPRT
 //! that it has. All twelve channels work, with every type of transfer, through
 //! the two request queues, with suspend, resume and remote wakeup.
@@ -45,7 +45,7 @@
 //! - STSPHST and STSPHSRX, for the start of a status stage, are never set.
 //! - GSNPSID at 0x40 and the GHWCFG registers at 0x44 to 0x50, which the manual
 //!   does not have, but firmware reads, have the values that TinyUSB lists for
-//!   the OTG_FS of the STM32F723 and the STM32L4P5, whose OTG_CID is the same
+//!   the OTG of the STM32F723 and the STM32L4P5, whose OTG_CID is the same
 //!   0x3000. GDFIFOCFG at 0x5C and DEACHMSK at 0x83C read as 0 and ignore
 //!   writes, as do the OTG_DIEPTXFx and OTG_DIEPINTx of endpoints that there
 //!   are none of. ST's HAL and TinyUSB write them.
@@ -114,7 +114,7 @@
 //! - losing the RAM of the FIFOs in a Stop mode, by PRAMPDS of PWR_CR2, with
 //!   something in it
 //!
-//! An access to a register of the mode that the OTG_FS is not in sets MMIS and
+//! An access to a register of the mode that the OTG is not in sets MMIS and
 //! does nothing else. The manual does not say what a read gives, which is 0.
 
 use std::iter;
@@ -186,11 +186,11 @@ struct Wires {
     phy: Phy,
     /// Those of host mode, on D+ and D-.
     pull_downs: [DriverId; 2],
-    /// OTG_FS_ID, which the transceiver pulls up.
+    /// The ID pin, which the transceiver pulls up.
     id: NetId,
     /// VBUS and its ground.
     vbus: [NetId; 2],
-    /// OTG_FS_SOF to the pins, and what the CRS and TIM2 have of it.
+    /// SOF to the pins, and what the CRS and TIM2 have of it.
     sof: [DriverId; 2],
 }
 
@@ -215,7 +215,7 @@ struct BusState {
     frame: u16,
     /// When EOPF comes in this frame.
     period_end: Option<Time>,
-    /// The SOFs so far, for the pulses of OTG_FS_SOF.
+    /// The SOFs so far, for the pulses of SOF.
     sofs: u32,
     /// The address that it answers to.
     address: u32,
@@ -294,10 +294,10 @@ pub struct Regs {
     request: Request,
 }
 
-/// Add the OTG_FS.
+/// Add the OTG.
 pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
     let name = &description.name;
-    let &[irq] = description.interrupts.as_slice() else { panic!("the OTG_FS has one interrupt") };
+    let &[irq] = description.interrupts.as_slice() else { panic!("the OTG has one interrupt") };
     let gnd = cx.sim.rails(cx.sim.component()).expect("a chip is built on its rails").gnd;
     let vbus = cx.pin("PA9");
     for volts in [VBUS_VALID, VBUS_ENDS] {
@@ -442,29 +442,29 @@ impl Regs {
             self.clock_follow(cx).or_else(undefined)?;
             self.wires.phy.supply_check(cx)?;
             if self.pcgcctl & STPPCLK != 0 {
-                return undefined("the OTG_FS attached with STPPCLK of OTG_PCGCCTL set");
+                return undefined("the OTG attached with STPPCLK of OTG_PCGCCTL set");
             }
             if self.dcfg & 0b11 != 0b11 {
-                return undefined("the OTG_FS attached without DSPD of OTG_DCFG at full speed");
+                return undefined("the OTG attached without DSPD of OTG_DCFG at full speed");
             }
         }
         cx.drive(self.wires.phy.pull_up, if is_attached { Drive::PullUp } else { Drive::HighZ });
         let hold = match is_attached {
-            true => Hold::Unstoppable("stopping the clock of the OTG_FS while it is attached"),
+            true => Hold::Unstoppable("stopping the clock of the OTG while it is attached"),
             false => Hold::Idle,
         };
         gate::hold_tell(self.gate, hold, cx);
         Ok(())
     }
 
-    /// Whether OTG_FS_ID says that it is the host.
+    /// Whether the ID pin says that it is the host.
     fn is_cable_host(&self, cx: &BusCx) -> bool {
         cx.nets.level(self.wires.id) == Level::Low
     }
 
     fn ahb_check(&self, cx: &BusCx) -> Result<(), PeripheralFault> {
         if cx.shared::<Shared>().clocks.hclk() < LEAST_HCLK {
-            return undefined("the OTG_FS with HCLK below 14.2 MHz");
+            return undefined("the OTG with HCLK below 14.2 MHz");
         }
         Ok(())
     }
@@ -574,7 +574,7 @@ impl Regs {
     ) -> Result<Option<usize>, PeripheralFault> {
         let n = usize::from(number);
         if self.bus.is_address_stale {
-            return undefined("a token to the OTG_FS with DAD of OTG_DCFG as before the reset");
+            return undefined("a token to the OTG with DAD of OTG_DCFG as before the reset");
         }
         if u32::from(address) != self.bus.address || n >= ENDPOINTS {
             return Ok(None);
@@ -624,7 +624,7 @@ impl Regs {
         let endpoint = &mut self.outs[n];
         let count = data.len() as u32;
         let Some(room) = endpoint.room.checked_sub(count) else {
-            return undefined("more data for an endpoint of the OTG_FS than its XFRSIZ");
+            return undefined("more data for an endpoint of the OTG than its XFRSIZ");
         };
         endpoint.room = room;
         endpoint.packets -= 1;
@@ -654,7 +654,7 @@ impl Regs {
     fn empty_check(&self, n: usize, is_empty: bool, cx: &mut BusCx) {
         const WITHIN: u64 = 2;
         if is_empty && cx.cycle <= self.ins[n].enabled_at + WITHIN {
-            let by = "an empty packet of the OTG_FS enabled within two cycles of the end of the \
+            let by = "an empty packet of the OTG enabled within two cycles of the end of the \
                       token, in whose place other data may go (ES0499 rev 12 section 2.25.3)";
             cx.report(Finding::erratum(cx.time(), by));
         }
@@ -718,10 +718,10 @@ impl Regs {
     /// Write a word to the transmit FIFO of IN endpoint `n`.
     fn data_write(&mut self, n: usize, word: u32) -> Result<(), PeripheralFault> {
         let Some(endpoint) = self.ins.get_mut(n).filter(|endpoint| endpoint.is_enabled) else {
-            return undefined("a write to the FIFO of an endpoint of the OTG_FS without EPENA");
+            return undefined("a write to the FIFO of an endpoint of the OTG without EPENA");
         };
         if endpoint.bytes == 0 {
-            return undefined("more data to an endpoint of the OTG_FS than its XFRSIZ");
+            return undefined("more data to an endpoint of the OTG than its XFRSIZ");
         }
         let size = endpoint.most(n).min(endpoint.bytes);
         let lacks = self.transmit[endpoint.fifo()].push(word, size as usize)?;
@@ -741,7 +741,7 @@ impl Regs {
             let is_empty = self.receive.is_empty() && !sends;
             if !is_empty {
                 return unmodelled(
-                    "the OTG_FS with data in its FIFOs, whose RAM PRAMPDS had switched off in Stop",
+                    "the OTG with data in its FIFOs, whose RAM PRAMPDS had switched off in Stop",
                 );
             }
         }
@@ -767,16 +767,16 @@ impl Regs {
         cx: &mut BusCx,
     ) -> Result<u32, PeripheralFault> {
         if !self.gate.is_on(cx) {
-            return unmodelled("the OTG_FS with its clock disabled in RCC_AHB2ENR1");
+            return unmodelled("the OTG with its clock disabled in RCC_AHB2ENR1");
         }
         if size != Size::Word {
-            return unmodelled("an access to the OTG_FS that is not of a word");
+            return unmodelled("an access to the OTG that is not of a word");
         }
         self.memory_follow(cx)?;
         // Without its clock it is at fault only once it is attached.
         let _ = self.clock_follow(cx);
         self.pending_follow(cx);
-        // OTG_FS_ID may have been low from the start, and without the clock no
+        // The ID pin may have been low from the start, and without the clock no
         // task follows it.
         let is_free = self.gusbcfg & (FHMOD | FDMOD) == 0 && self.host.mode_due.is_none();
         if is_free && self.is_cable_host(cx) != self.host.is_on {
@@ -795,7 +795,7 @@ impl Regs {
         let is_endpoints = (reg::DIEPCTL0..0xD00).contains(&offset);
         if is_endpoints && registers::endpoint_register(offset).1 != n {
             self.lacks_word = None;
-            let by = "a register of another endpoint of the OTG_FS accessed before the last word \
+            let by = "a register of another endpoint of the OTG accessed before the last word \
                       of a packet is in the FIFO (ES0499 rev 12 section 2.25.2)";
             cx.report(Finding::erratum(cx.time(), by));
         }
@@ -844,13 +844,13 @@ impl Registers for Regs {
         if stops && (self.is_attached || self.hosts) {
             if shared.lpms > 1 {
                 return unmodelled(
-                    "Stop 2 or Stop 3 mode, in which the OTG_FS has no function, while it is \
+                    "Stop 2 or Stop 3 mode, in which the OTG has no function, while it is \
                      attached or a host",
                 );
             }
             if self.is_attached && self.pcgcctl & STPPCLK == 0 || self.host_needs_clock() {
                 return undefined(
-                    "Stop mode with the OTG_FS on a bus and STPPCLK of OTG_PCGCCTL clear",
+                    "Stop mode with the OTG on a bus and STPPCLK of OTG_PCGCCTL clear",
                 );
             }
         }

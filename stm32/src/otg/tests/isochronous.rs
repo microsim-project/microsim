@@ -188,7 +188,7 @@ fn more_than_one_isochronous_packet_in_a_transfer_is_a_fault() {
     }
 }
 
-/// The CRS trims the HSI48 by the SOF of the OTG_FS (section 12.4.2).
+/// The CRS trims the HSI48 by the SOF of the OTG (section 12.4.2).
 #[test]
 fn the_crs_follows_the_sof() {
     const CRS: u32 = 0x4000_6000;

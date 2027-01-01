@@ -55,7 +55,7 @@ const fn to(endpoint: u32, kind: u32, most: u32) -> u32 {
 }
 
 impl HostBench {
-    /// A chip whose OTG_FS is a host by FHMOD, with a device of `speed` that is
+    /// A chip whose OTG is a host by FHMOD, with a device of `speed` that is
     /// not connected.
     fn new(speed: Speed) -> HostBench {
         HostBench::of(config(), SLEEP, speed)

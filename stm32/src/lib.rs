@@ -231,7 +231,7 @@ pub mod oscillator;
 #[cfg(feature = "stm32u5")]
 pub mod otfdec;
 #[cfg(feature = "stm32u5")]
-pub mod otg_fs;
+pub mod otg;
 #[doc(hidden)]
 pub mod peripheral_reset;
 #[doc(hidden)]

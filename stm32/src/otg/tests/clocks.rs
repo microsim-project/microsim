@@ -91,7 +91,7 @@ fn stopping_the_clock_in_rcc_while_it_is_attached_is_a_fault() {
     let mut b = Bench::attached();
     let value = b.mcu.read(RCC + rcc::AHB2ENR1, Size::Word).unwrap();
     let refused = b.mcu.write(RCC + rcc::AHB2ENR1, Size::Word, value & !OTG_BIT).unwrap_err();
-    assert!(refused.to_string().contains("the OTG_FS while it is attached"), "{refused}");
+    assert!(refused.to_string().contains("the OTG while it is attached"), "{refused}");
     let mut b = Bench::attached();
     b.set(reg::DCTL, SDIS).modify(RCC + rcc::AHB2ENR1, OTG_BIT, 0);
 }

@@ -1,8 +1,8 @@
-//! Tests of the OTG_FS on a whole STM32U585, with a USB host on D+ and D-, or
+//! Tests of the OTG on a whole STM32U585, with a USB host on D+ and D-, or
 //! in `host` a device: RM0456 rev 7 chapter 72.
 //!
 //! The test reads and writes registers as a debugger would, while the core
-//! sleeps. SYSCLK is the HSI16, and the OTG_FS has the HSI48.
+//! sleeps. SYSCLK is the HSI16, and the OTG has the HSI48.
 
 use microsim_asm::thumb_asm;
 use microsim_core::peripheral::Reset;
@@ -94,7 +94,7 @@ fn status(status: Status, n: u32, count: u32) -> u32 {
 }
 
 impl Bench {
-    /// A chip whose OTG_FS is clocked, and as after a reset, and a host that
+    /// A chip whose OTG is clocked, and as after a reset, and a host that
     /// has done nothing yet.
     fn new() -> Bench {
         Bench::of(config())
@@ -460,7 +460,7 @@ fn what_is_not_modelled_is_a_fault_by_name() {
     }
     for offset in [0x30, 0x58, 0x104 + 15 * 4, 0x840, 0x9C0, 0xB04, 0xE04] {
         let refused = Bench::new().mcu.read(OTG + offset, Size::Word).unwrap_err().to_string();
-        assert!(refused.contains("OTG_FS"), "{offset:#x}: {refused}");
+        assert!(refused.contains("OTG"), "{offset:#x}: {refused}");
     }
 }
 
@@ -582,7 +582,7 @@ fn the_global_mask_is_over_the_others() {
     assert!(!b.requests());
 }
 
-/// Table 563: the SOF of the OTG_FS is ITR11 of TIM2, of a chip that has it.
+/// Table 563: the SOF of the OTG is ITR11 of TIM2, of a chip that has it.
 #[test]
 fn tim2_counts_the_frames_by_itr11() {
     const TIM2: u32 = 0x4000_0000;

@@ -267,7 +267,7 @@ fn a_host_with_a_slow_hclk_is_a_fault() {
     assert!(b.try_pass(MS(2)).unwrap_err().contains("HCLK below 14.2 MHz"));
 }
 
-/// Section 72.9: in Stop mode the OTG_FS "automatically reactivates both system
+/// Section 72.9: in Stop mode the OTG "automatically reactivates both system
 /// and USB clocks by asynchronous detection of remote wake-up (as an host)".
 #[test]
 fn a_host_on_a_suspended_bus_allows_stop_mode() {

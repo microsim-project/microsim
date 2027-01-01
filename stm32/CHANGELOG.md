@@ -52,7 +52,7 @@ What changes for users of `microsim-stm32`.
 - STM32U5: PWR_WUCR2 takes the bits of WUSELx that ST's
   `HAL_PWR_EnableWakeUpPin` writes to it besides the polarity, and RAMCFG_MxICR
   the SRAMBUSY of `HAL_RAMCFG_Init`, which were a fault.
-- STM32U575 and STM32U585: the OTG_FS has a model as a device, in `otg_fs`, with
+- STM32U575 and STM32U585: the OTG_FS has a model as a device, in `otg`, with
   all endpoints, suspend and wakeup, the sessions of VBUS, and its SOF as a
   trigger of TIM2. It is also a host of a full-speed or low-speed device, with
   all channels and types of transfer, suspend, resume and remote wakeup. Hubs,

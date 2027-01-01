@@ -196,7 +196,7 @@ pub const STPPCLK: u32 = 1 << 0;
 const PCGCCTL_STATUS: u32 = 0b1101 << 4;
 pub const PCGCCTL_RESET: u32 = 0x200B_8000;
 
-/// GSNPSID and GHWCFG1 to GHWCFG4: see the docs of [`otg_fs`](super).
+/// GSNPSID and GHWCFG1 to GHWCFG4: see the docs of [`otg`](super).
 const CORE: [u32; 5] = [0x4F54_330A, 0, 0x229E_D520, 0x0200_D1E8, 0x17F0_8030];
 
 /// The flags that are always set in OTG_DIEPINTx and OTG_DOEPINTx, by their
@@ -422,13 +422,13 @@ impl Regs {
 
     // ---- the modes ----
 
-    /// Whether the register at `offset` is one of host mode, and the OTG_FS is
+    /// Whether the register at `offset` is one of host mode, and the OTG is
     /// a host.
     fn is_host_register(&self, offset: u32) -> bool {
         self.host.is_on && matches!(offset, reg::HPTXFSIZ | reg::HCFG..reg::HOST_END)
     }
 
-    /// Whether the register at `offset` is one of the mode that the OTG_FS is
+    /// Whether the register at `offset` is one of the mode that the OTG is
     /// not in, but for OTG_HPRT.
     fn is_other_mode(&self, offset: u32) -> bool {
         let is_other = match offset {
@@ -590,7 +590,7 @@ impl Regs {
             reg::GCCFG => return self.gccfg_write(value, cx),
             reg::CID => self.cid = value,
             reg::GLPMCFG if value != 0 => {
-                return unmodelled("link power management of the OTG_FS (OTG_GLPMCFG)");
+                return unmodelled("link power management of the OTG (OTG_GLPMCFG)");
             }
             reg::HPRT => self.gintsts |= if value != 0 { MMIS } else { 0 },
             // Read-only, or not there: see the docs of the module.
@@ -647,7 +647,7 @@ impl Regs {
     fn gotgctl_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if value & !(OTGVER | BVALOVAL | BVALOEN | GOTGCTL_STATUS) != 0 {
             return unmodelled(
-                "HNP, SRP or a VBUS overridden for the host of the OTG_FS (OTG_GOTGCTL)",
+                "HNP, SRP or a VBUS overridden for the host of the OTG (OTG_GOTGCTL)",
             );
         }
         self.gotgctl = value & (OTGVER | BVALOVAL | BVALOEN);
@@ -656,7 +656,7 @@ impl Regs {
 
     fn gusbcfg_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if value & (HNPCAP | SRPCAP) != 0 {
-            return unmodelled("HNP or SRP of the OTG_FS (OTG_GUSBCFG)");
+            return unmodelled("HNP or SRP of the OTG (OTG_GUSBCFG)");
         }
         const KNOWN: u32 = FDMOD | FHMOD | TRDT | PHYSEL | TOCAL;
         known_check(value, KNOWN, "a reserved bit of OTG_GUSBCFG")?;
@@ -667,7 +667,7 @@ impl Regs {
 
     fn gccfg_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if value & DETECTION != 0 {
-            return unmodelled("battery charging detection of the OTG_FS (OTG_GCCFG)");
+            return unmodelled("battery charging detection of the OTG (OTG_GCCFG)");
         }
         // The detection's results are read-only.
         known_check(value, VBDEN | PWRDWN | 0b1111, "a reserved bit of OTG_GCCFG")?;
@@ -704,15 +704,13 @@ impl Regs {
         } else if value & TXFFLSH != 0 {
             let n = which as usize;
             if which != ALL_FIFOS && n >= ENDPOINTS {
-                return undefined("a flush of a transmit FIFO that the OTG_FS has not");
+                return undefined("a flush of a transmit FIFO that the OTG has not");
             }
             let is_flushed = |fifo| which == ALL_FIFOS || fifo == n;
             if let Some((Way::In, busy)) = busy
                 && is_flushed(self.ins[busy].fifo())
             {
-                return undefined(
-                    "a flush of a transmit FIFO of the OTG_FS that it is sending from",
-                );
+                return undefined("a flush of a transmit FIFO of the OTG that it is sending from");
             }
             let flushed = self.transmit.iter_mut().enumerate().filter(|(n, _)| is_flushed(*n));
             flushed.for_each(|(_, fifo)| fifo.flush());
@@ -720,7 +718,7 @@ impl Regs {
         }
         if value & RXFFLSH != 0 {
             if let Some((Way::Out, _)) = busy {
-                return undefined("a flush of the receive FIFO of the OTG_FS as it receives");
+                return undefined("a flush of the receive FIFO of the OTG as it receives");
             }
             self.host_receive_flushed()?;
             self.receive.flush();
@@ -765,9 +763,7 @@ impl Regs {
         let is_empty = n != 0 || self.host.is_empty();
         let fifo = &mut self.transmit[n];
         if !fifo.is_empty() || !is_empty {
-            return undefined(
-                "a write to the size of a transmit FIFO of the OTG_FS with data in it",
-            );
+            return undefined("a write to the size of a transmit FIFO of the OTG with data in it");
         }
         fifo.config = value;
         Ok(())
@@ -775,10 +771,10 @@ impl Regs {
 
     fn dctl_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         if value & TCTL != 0 {
-            return unmodelled("a test mode of the OTG_FS (TCTL of OTG_DCTL)");
+            return unmodelled("a test mode of the OTG (TCTL of OTG_DCTL)");
         }
         if value & DSBESLRJCT != 0 {
-            return unmodelled("link power management of the OTG_FS (DSBESLRJCT of OTG_DCTL)");
+            return unmodelled("link power management of the OTG (DSBESLRJCT of OTG_DCTL)");
         }
         let naks = CGONAK | SGONAK | CGINAK | SGINAK | GONSTS | GINSTS;
         known_check(value, POPRGDNE | naks | SDIS | RWUSIG, "a reserved bit of OTG_DCTL")?;
@@ -816,7 +812,7 @@ impl Regs {
         )?;
         let is_in_use = self.is_attached && !self.is_suspended() || self.host.is_awake();
         if value & (STPPCLK | GATEHCLK) != 0 && is_in_use {
-            return undefined("the clock of the OTG_FS stopped (OTG_PCGCCTL) on a bus in use");
+            return undefined("the clock of the OTG stopped (OTG_PCGCCTL) on a bus in use");
         }
         self.pcgcctl = value & !PCGCCTL_STATUS;
         self.pending_follow(cx);
@@ -864,7 +860,7 @@ impl Regs {
         // read-only". Embassy gives a packet that the host did not collect to
         // the next frame so.
         if endpoint.is_enabled && !endpoint.is_stale && !endpoint.is_isochronous() {
-            return undefined("a write to the transfer size of an enabled endpoint of the OTG_FS");
+            return undefined("a write to the transfer size of an enabled endpoint of the OTG");
         }
         endpoint.size_set(value, masks, fifo.as_ref());
         endpoint.room = endpoint.bytes;
@@ -882,11 +878,11 @@ impl Regs {
         if value & SNPM != 0 {
             return match way {
                 Way::In => unmodelled("a reserved bit of OTG_DIEPCTLx"),
-                Way::Out => unmodelled("Snoop mode of an endpoint of the OTG_FS"),
+                Way::Out => unmodelled("Snoop mode of an endpoint of the OTG"),
             };
         }
         if value & (SNAK | CNAK) == SNAK | CNAK || value & SET_EVEN != 0 && value & SET_ODD != 0 {
-            return undefined("a bit of an endpoint of the OTG_FS set and cleared at once");
+            return undefined("a bit of an endpoint of the OTG set and cleared at once");
         }
         let fifo = if way == Way::In { TXFNUM } else { 0 };
         let endpoint = self.endpoint_mut(way, n);
@@ -901,7 +897,7 @@ impl Regs {
         // control endpoint.
         endpoint.stalls = value & STALL != 0 || n == 0 && old.stalls;
         if value & SET_ODD != 0 && way == Way::In && !endpoint.is_isochronous() {
-            return undefined("SODDFRM of an IN endpoint of the OTG_FS that is not isochronous");
+            return undefined("SODDFRM of an IN endpoint of the OTG that is not isochronous");
         }
         if value & (SET_ODD | SET_EVEN) != 0 {
             endpoint.odd = value & SET_ODD != 0;
@@ -930,13 +926,13 @@ impl Regs {
         let it = *self.endpoint(way, n);
         let most = it.most(n);
         if n != 0 && (it.config & USBAEP == 0 || most == 0) {
-            return undefined("an endpoint of the OTG_FS enabled without USBAEP or MPSIZ");
+            return undefined("an endpoint of the OTG enabled without USBAEP or MPSIZ");
         }
         if n != 0 && it.config & EPTYP == 0 {
-            return unmodelled("a control endpoint of the OTG_FS other than endpoint 0");
+            return unmodelled("a control endpoint of the OTG other than endpoint 0");
         }
         if it.is_isochronous() && (it.packets > 1 || way == Way::In && it.count > 1) {
-            return unmodelled("more than one isochronous packet in a transfer of the OTG_FS");
+            return unmodelled("more than one isochronous packet in a transfer of the OTG");
         }
         fifo::receive_check(&self.receive)?;
         if way == Way::In {
@@ -944,10 +940,10 @@ impl Regs {
             // Section 72.16.5: "If (sp > 0), then packet count[EPNUM] = x + 1.
             // Otherwise, packet count[EPNUM] = x".
             if it.packets != it.bytes.div_ceil(most).max(1) {
-                return undefined("an IN transfer of the OTG_FS whose PKTCNT does not fit XFRSIZ");
+                return undefined("an IN transfer of the OTG whose PKTCNT does not fit XFRSIZ");
             }
         } else if n != 0 && it.packets == 0 {
-            return undefined("an OUT transfer of the OTG_FS with a PKTCNT of 0");
+            return undefined("an OUT transfer of the OTG with a PKTCNT of 0");
         }
         let cycle = cx.cycle;
         let endpoint = self.endpoint_mut(way, n);
@@ -961,20 +957,20 @@ impl Regs {
     fn fifo_check(&self, n: usize) -> Result<(), PeripheralFault> {
         let which = self.ins[n].fifo();
         let Some(fifo) = self.transmit.get(which) else {
-            return undefined("TXFNUM of an endpoint of the OTG_FS beyond its six FIFOs");
+            return undefined("TXFNUM of an endpoint of the OTG beyond its six FIFOs");
         };
         let is_active = |other: usize| other == 0 || self.ins[other].config & USBAEP != 0;
         let others = (0..ENDPOINTS).filter(|&other| other != n && is_active(other));
         let others: Vec<_> = others.map(|other| self.ins[other].fifo()).collect();
         if others.contains(&which) {
-            return undefined("two IN endpoints of the OTG_FS with the same TXFNUM");
+            return undefined("two IN endpoints of the OTG with the same TXFNUM");
         }
         let others = others.iter().filter_map(|&other| self.transmit.get(other));
         let others = others.map(|other| other.config);
         fifo::transmit_check(fifo.config, &self.receive, others)?;
         if !fifo.is_empty() {
             return undefined(
-                "an IN transfer of the OTG_FS with data of the last in its FIFO, without a flush",
+                "an IN transfer of the OTG with data of the last in its FIFO, without a flush",
             );
         }
         Ok(())
@@ -990,7 +986,7 @@ impl Regs {
         let is_busy = self.bus.busy == Some((way, n));
         let endpoint = self.endpoint_mut(way, n);
         if !endpoint.is_enabled {
-            return undefined("EPDIS of an endpoint of the OTG_FS that is not enabled");
+            return undefined("EPDIS of an endpoint of the OTG that is not enabled");
         }
         if is_busy {
             endpoint.is_disabling = true;

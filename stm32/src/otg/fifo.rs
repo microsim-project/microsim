@@ -146,7 +146,7 @@ impl Receive {
     /// Read a word of data, and the packet when it was the last.
     pub fn read(&mut self) -> Result<(u32, Option<Entry>), PeripheralFault> {
         let Some((entry, at)) = &mut self.current else {
-            return undefined("a read of the empty receive FIFO of the OTG_FS");
+            return undefined("a read of the empty receive FIFO of the OTG");
         };
         let mut word = [0; 4];
         let rest = &entry.data[*at..];
@@ -210,10 +210,10 @@ impl Transmit {
     /// lacks then.
     pub fn push(&mut self, word: u32, size: usize) -> Result<usize, PeripheralFault> {
         if self.free() == 0 {
-            return undefined("a write to a full transmit FIFO of the OTG_FS");
+            return undefined("a write to a full transmit FIFO of the OTG");
         }
         if self.packets.len() == MOST_PACKETS {
-            return undefined("a ninth packet in a transmit FIFO of the OTG_FS");
+            return undefined("a ninth packet in a transmit FIFO of the OTG");
         }
         self.partial.extend(word.to_le_bytes());
         if self.partial.len() < size {
@@ -237,7 +237,7 @@ impl Transmit {
 /// Check that the receive FIFO, which starts at the first word, is in the RAM.
 pub fn receive_check(receive: &Receive) -> Result<(), PeripheralFault> {
     if !(LEAST..=WORDS).contains(&receive.size) {
-        return undefined("the OTG_FS with OTG_GRXFSIZ below 16 words or beyond its RAM of 320");
+        return undefined("the OTG with OTG_GRXFSIZ below 16 words or beyond its RAM of 320");
     }
     Ok(())
 }
@@ -259,12 +259,12 @@ pub fn transmit_check(
     let [start, end] = range(config);
     if end - start < LEAST || end > WORDS {
         return undefined(
-            "a transmit FIFO of the OTG_FS with fewer than 16 words or beyond its RAM of 320",
+            "a transmit FIFO of the OTG with fewer than 16 words or beyond its RAM of 320",
         );
     }
     let overlaps = |[other, its_end]: [u32; 2]| start < its_end && other < end;
     if overlaps([0, receive.size]) || others.any(|other| overlaps(range(other))) {
-        return undefined("a transmit FIFO of the OTG_FS that overlaps another FIFO");
+        return undefined("a transmit FIFO of the OTG that overlaps another FIFO");
     }
     Ok(())
 }
