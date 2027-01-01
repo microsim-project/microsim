@@ -87,6 +87,8 @@
 //!   the device does
 //! - a periodic channel with MCNT of OTG_HCCHARx at 0, which "yields undefined
 //!   results". TinyUSB 0.18 has it so.
+//! - PSUSP of OTG_HPRT set on a port that is not enabled, which has no effect.
+//!   TinyUSB 0.18 does this too.
 //! - the errata 2.25.2 and 2.25.3 of ES0499 rev 12, and on revision X 2.2.15.
 //!   2.25.5, by which CIDSCHG is set after a reset, happens. Of 2.25.4 there is
 //!   nothing, as MULTVALCHG is never set.

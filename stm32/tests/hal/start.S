@@ -111,7 +111,11 @@
     handler TIM16_IRQHandler                @ 70
     handler TIM17_IRQHandler
     others 1
+#if defined(STM32U545xx)
+    handler USB_IRQHandler                  @ 73
+#else
     handler OTG_FS_IRQHandler               @ 73
+#endif
     others 4
     handler SDMMC1_IRQHandler               @ 78
     others 11

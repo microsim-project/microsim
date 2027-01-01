@@ -297,12 +297,24 @@ fn a_host_on_a_suspended_bus_allows_stop_mode() {
     assert!(fault.contains("Stop 2 or Stop 3"), "{fault}");
 }
 
+/// Section 72.15.27 of PSUSP: "The read value of this bit reflects the current
+/// suspend status of the port." It says nothing of a port that is not enabled,
+/// and TinyUSB sets the bit there.
+#[test]
+fn suspending_a_port_that_is_not_enabled_is_a_finding_without_effect() {
+    let mut b = HostBench::new(Speed::Full);
+    b.mcu.sim.allow(FindingKind::UndefinedRegister);
+    b.set(reg::HPRT, PPWR | PSUSP);
+    assert_eq!(b.read(reg::HPRT) & PSUSP, 0);
+    let found = |finding: &Finding| finding.by.contains("PSUSP of OTG_HPRT");
+    assert!(b.mcu.sim.findings().iter().any(found));
+}
+
 #[test]
 fn what_the_port_does_not_model_is_a_fault_by_name() {
     for (offset, value, why) in [
         (reg::HPRT, PPWR | 1 << 13, "PTCTL"),
         (reg::HPRT, PPWR | PRES, "not suspended"),
-        (reg::HPRT, PPWR | PSUSP, "not enabled"),
         (reg::HCFG, 1 << 8, "a reserved bit of OTG_HCFG"),
         (reg::HFIR, 1 << 17, "a reserved bit of OTG_HFIR"),
         (reg::HFIR, 0, "without length"),

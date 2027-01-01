@@ -52,16 +52,28 @@ if [ ! -d "$tinyusb/src" ]; then
     echo "and git -C vendor/pico-sdk submodule update --init lib/tinyusb" >&2
     exit 1
 fi
+# tinyusb_build CHIP OUT PROGRAM SOURCE...: a program with its tusb_config.h next
+# to it, and the files of TinyUSB's that it needs.
+tinyusb_build() {
+    chip=$1 out=$2 program=$3
+    shift 3
+    $CC -DFAST -D"$chip" -I"$(dirname "$program")" -Iserial -I"$tinyusb/src" -ffunction-sections \
+        -fdata-sections -Wl,--gc-sections --specs=nano.specs -nostartfiles -T u545.ld -o "$out" \
+        "$program" "$tinyusb/src/tusb.c" "$tinyusb/src/common/tusb_fifo.c" "$@"
+}
 # serial_build CHIP OUT DRIVER...: with the files of a driver of TinyUSB's.
 serial_build() {
     chip=$1 out=$2
     shift 2
-    $CC -DFAST -D"$chip" -Iserial -I"$tinyusb/src" -ffunction-sections -fdata-sections \
-        -Wl,--gc-sections --specs=nano.specs -nostartfiles -T u545.ld -o "$out" serial/serial.c \
-        "$tinyusb/src/tusb.c" "$tinyusb/src/common/tusb_fifo.c" "$tinyusb/src/device/usbd.c" \
+    tinyusb_build "$chip" "$out" serial/serial.c "$tinyusb/src/device/usbd.c" \
         "$tinyusb/src/device/usbd_control.c" "$tinyusb/src/class/cdc/cdc_device.c" \
         "$@"
 }
 serial_build STM32U545xx serial.elf "$tinyusb/src/portable/st/stm32_fsdev/dcd_stm32_fsdev.c"
 serial_build STM32U575xx ../u575/serial.elf "$tinyusb/src/portable/synopsys/dwc2/dcd_dwc2.c" \
+    "$tinyusb/src/portable/synopsys/dwc2/dwc2_common.c"
+
+# The host of a USB keyboard on the OTG_FS of the STM32U575, with TinyUSB.
+tinyusb_build STM32U575xx ../u575/keys.elf keys/keys.c "$tinyusb/src/host/usbh.c" \
+    "$tinyusb/src/class/hid/hid_host.c" "$tinyusb/src/portable/synopsys/dwc2/hcd_dwc2.c" \
     "$tinyusb/src/portable/synopsys/dwc2/dwc2_common.c"

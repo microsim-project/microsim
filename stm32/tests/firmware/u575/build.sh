@@ -1,6 +1,6 @@
 #!/bin/sh
-# Rebuild the checked-in STM32U575 test firmware but for serial.elf, which
-# tests/firmware/u545/build.sh builds.
+# Rebuild the checked-in STM32U575 test firmware but for serial.elf and keys.elf,
+# which tests/firmware/u545/build.sh builds.
 # Needs rustup, and the network to fetch the crates.
 set -eu
 cd "$(dirname "$0")"

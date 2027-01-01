@@ -939,10 +939,14 @@ impl Regs {
             }
             port.is_quiet = false;
         } else if suspends && !port.suspended && !resumes && !port.resumes && !resets {
-            if !port.is_enabled {
-                return undefined("PSUSP of OTG_HPRT on a port that is not enabled");
+            if port.is_enabled {
+                port.suspended = true;
+            } else {
+                // TinyUSB writes it along with the flags, before it powers the
+                // port.
+                let by = "PSUSP of OTG_HPRT on a port that is not enabled";
+                cx.report(Finding::undefined_register(cx.time(), by));
             }
-            port.suspended = true;
         }
         port.resumes = resumes && !resets;
         port.is_powered = value & PPWR != 0;

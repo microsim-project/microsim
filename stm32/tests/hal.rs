@@ -7,17 +7,19 @@
 //! on. Rebuild the programs with `tests/hal/build.sh`.
 
 use std::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_8};
+use std::sync::mpsc;
 
 use microsim_arm::{Cpu, v8m};
 use microsim_core::chip::{Core, Standalone};
-use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId};
+use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Rails};
 use microsim_core::sim::{Quantity, Stop, TaskCx, Time};
 use microsim_core::{ComponentId, FindingKind};
 use microsim_devices::serial::SerialPort;
 use microsim_loader::{EM_ARM, elf_parse};
 use microsim_parts::audio::{mp34dt05a, pcm5102a};
 use microsim_parts::memory::{as6c62256, eeprom_24xx, sd_card, w25q16jv};
-use microsim_proto::spi;
+use microsim_parts::usb::keyboard;
+use microsim_proto::{spi, usb};
 use microsim_stm32::{
     Config, Description, Param, stm32c031, stm32g071, stm32u535, stm32u545, stm32u575,
 };
@@ -127,6 +129,7 @@ tests_on!(
     stop_mode_ends_by_a_pin_and_the_rtc,
     the_sdmmc_works_a_card_polled_by_dma_and_by_interrupt,
     the_sai_plays_and_the_digital_filters_listen,
+    the_usb_is_the_host_of_a_keyboard,
 );
 
 tests_on!(u545_ldo, U545_LDO, the_dcmi_captures_frames_and_the_pssi_sends_and_receives);
@@ -136,6 +139,7 @@ tests_on!(
     U575,
     the_otg_fs_is_a_serial_port,
     the_dma2d_draws_with_an_sram_on_the_fsmc_and_a_flash_through_the_octospim,
+    the_usb_is_the_host_of_a_keyboard,
 );
 
 /// The other end of the console.
@@ -677,6 +681,52 @@ fn the_otg_fs_is_a_serial_port(chip: &Chip<v8m::Cpu>) {
     assert_eq!((found.device.vendor, found.device.product), (0xCAFE, 0x0576));
     assert_eq!((&*found.strings[&1], &*found.strings[&2]), ("microsim", "HAL PCD"));
     assert_eq!(back, b"HELLO OVER USB! ".repeat(10));
+    assert_eq!(b.mcu.sim.findings(), []);
+}
+
+/// The HAL's driver of USB hosts, which reads a keyboard at low speed, and then
+/// one at full speed in its place.
+fn the_usb_is_the_host_of_a_keyboard(chip: &Chip<v8m::Cpu>) {
+    let mut b = Board::new(chip, "keyboard");
+    let pins = usb::Pins { dp: b.pin("PA12"), dm: b.pin("PA11") };
+    let gnd = b.mcu.rails.gnd;
+    let vbus = b.mcu.sim.net_add("VBUS");
+    b.mcu.sim.source_add(vbus, gnd, 5.0);
+    let mut console = Console(b.port("PA2", "PA3", 115_200));
+    let (lines, printed) = mpsc::channel();
+    b.mcu.sim.build(b.bench).spawn(move |cx| async move {
+        loop {
+            lines.send(console.line().await).unwrap();
+            cx.stop();
+        }
+    });
+    let expect = |b: &mut Board<v8m::Cpu>, lines: &[&str]| {
+        for line in lines {
+            let end = b.mcu.sim.now() + Time::from_ms(400);
+            assert_eq!(b.mcu.run_until(end), Ok(Stop::Requested), "{line}");
+            assert_eq!(printed.try_recv().unwrap(), *line);
+        }
+    };
+    for (name, speed, said) in
+        [("J1", usb::Speed::Low, "low speed"), ("J2", usb::Speed::Full, "full speed")]
+    {
+        expect(&mut b, &["ready"]);
+        let mut j = b.mcu.sim.component_build(name, None).on(Rails { vcc: vbus, gnd });
+        let keyboard = keyboard::add(&mut j, pins, speed);
+        drop(j);
+        // FFFFh and 0001h.
+        expect(&mut b, &[said, "vendor 65535", "product 1", "keyboard"]);
+        assert_eq!(keyboard.leds(&mut b.mcu.sim), 0);
+        // By the HID Usage Tables 1.7 section 10, H is 0Bh, Caps Lock is 39h
+        // and I is 0Ch.
+        for key in [0x0B, 0x39, 0x0C] {
+            keyboard.press(&mut b.mcu.sim, 0, key);
+        }
+        expect(&mut b, &["key 11", "key 12"]);
+        assert_eq!(keyboard.leds(&mut b.mcu.sim), 2);
+        keyboard.plug(&mut b.mcu.sim, false);
+        expect(&mut b, &["gone"]);
+    }
     assert_eq!(b.mcu.sim.findings(), []);
 }
 
