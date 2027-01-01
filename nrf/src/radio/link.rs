@@ -29,6 +29,10 @@ const STRONGEST: i32 = 0;
 /// RSSISETTLE.
 const SETTLING: Time = Time::from_us(15);
 
+/// RSSISAMPLE on a channel without a signal, where an nRF52840-QIAA-D had 99 to
+/// 103.
+const QUIET: u32 = 100;
+
 /// The range of RSSIACC, in dBm.
 const ACCURATE: std::ops::RangeInclusive<i32> = -90..=-20;
 
@@ -152,7 +156,7 @@ pub(super) fn rssi(
     };
     let at = |before: Time| strongest(Time::from_ps(now.as_ps().saturating_sub(before.as_ps())));
     let Some(power) = at(Time::from_ps(1)) else {
-        return (127, Some("the RADIO's RSSI, on a channel without a signal,"));
+        return (QUIET, Some("the RADIO's RSSI, on a channel without a signal,"));
     };
     let shown = (-power).clamp(0, 127) as u32;
     let why = if at(SETTLING) != Some(power) {

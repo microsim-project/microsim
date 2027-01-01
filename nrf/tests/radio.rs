@@ -1,4 +1,8 @@
 //! The RADIO. 4413_417 v1.11 section 6.20.
+//!
+//! The document has most times in whole microseconds. Where a test has more
+//! digits, or a state for which the document has no arrow, an nRF52840-QIAA-D
+//! was measured.
 
 use microsim_core::peripheral::Reset;
 use microsim_core::sim::air::{Carrier, Modulation, Transmission};
@@ -76,6 +80,7 @@ const DISABLED_STATE: u32 = 0;
 const RX_RU: u32 = 1;
 const RX_IDLE: u32 = 2;
 const RX: u32 = 3;
+const RX_DISABLE: u32 = 4;
 const TX_RU: u32 = 9;
 const TX_IDLE: u32 = 10;
 const TX: u32 = 11;
@@ -111,6 +116,20 @@ const TO_ADDRESS: u64 = 40;
 const TO_PAYLOAD: u64 = TO_ADDRESS + 80;
 const TO_END: u64 = TO_PAYLOAD + 24;
 
+/// The cycles from TXEN and RXEN to READY on an nRF52840-QIAA-D: 129.4 µs,
+/// 124.4 µs, and 40.4 µs with the fast ramp-up. Section 6.20.15.8 of the
+/// document has 140 µs and 40 µs.
+const TX_RAMP_UP: u64 = 8_280;
+const RX_RAMP_UP: u64 = 7_960;
+const RAMP_UP_FAST: u64 = 2_584;
+
+/// The cycles from START to the first bit, on that chip.
+const FIRST_BIT: u64 = US / 4;
+
+/// The cycles that disabling takes at 1 Mbit/s, on that chip.
+const TX_DISABLING: u64 = 25 * US / 4;
+const RX_DISABLING: u64 = 24;
+
 /// Put a 32 MHz crystal on the board of `mcu`, and run from it.
 fn hfxo_run(mcu: &mut Standalone) {
     crystal_place(mcu, ["XC1", "XC2"], 32_000_000, None);
@@ -142,6 +161,12 @@ fn ble_set(mcu: &mut Standalone) {
     ] {
         mcu.set(register, value);
     }
+}
+
+/// The PCNF0 of [`ble_set`] with the preamble of this mode, which is 16 bits in
+/// Ble_2Mbit.
+fn preamble_of(mode: u32) -> u32 {
+    8 | 1 << 8 | u32::from(mode == BLE_2M) << 24
 }
 
 /// A chip with its HFXO running, set up by [`ble_set`].
@@ -250,41 +275,44 @@ fn hear_from(mcu: &mut Standalone, radio: Radio, carrier: Carrier, bits: &Bits) 
     wait(mcu, Time::from_us(30 + bits.0.len() as u64));
 }
 
-/// Section 6.20.6 and figure 117, and section 6.20.15.8: READY comes tTXEN
-/// after TXEN, 140 µs, or 40 µs with the fast ramp-up.
+/// Section 6.20.6 and figure 117: READY comes tTXEN after TXEN, for which
+/// section 6.20.15.8 has 140 µs, or 40 µs with the fast ramp-up. An
+/// nRF52840-QIAA-D took 129.4 µs and 40.4 µs.
 #[test]
-fn ramping_up_to_send_takes_140_us_or_40() {
-    for (modecnf0, us) in [(0x200, 140), (0x201, 40)] {
+fn ramping_up_to_send_takes_129_us_or_40() {
+    for (modecnf0, time) in [(0x200, TX_RAMP_UP), (0x201, RAMP_UP_FAST)] {
         let mut mcu = chip();
         mcu.set(MODECNF0, modecnf0);
         assert_eq!(mcu.get(STATE), DISABLED_STATE);
         let start = mcu.cycles();
         mcu.set(TXEN, 1);
-        until(&mut mcu, start + us * US - 1);
+        until(&mut mcu, start + time - 1);
         assert_eq!([mcu.get(STATE), mcu.get(READY)], [TX_RU, 0]);
         assert_eq!(mcu.sim.air().transmissions(), []);
-        until(&mut mcu, start + us * US);
+        until(&mut mcu, start + time);
         assert_eq!([STATE, READY, TXREADY, RXREADY].map(|at| mcu.get(at)), [TX_IDLE, 1, 1, 0]);
     }
 }
 
-/// Section 6.20.7 and figure 120, and section 6.20.15.8.
+/// Section 6.20.7 and figure 120, and section 6.20.15.8, which has 140 µs here
+/// too. An nRF52840-QIAA-D took 124.4 µs and 40.4 µs.
 #[test]
-fn ramping_up_to_receive_takes_140_us_or_40() {
-    for (modecnf0, us) in [(0x200, 140), (0x201, 40)] {
+fn ramping_up_to_receive_takes_124_us_or_40() {
+    for (modecnf0, time) in [(0x200, RX_RAMP_UP), (0x201, RAMP_UP_FAST)] {
         let mut mcu = chip();
         mcu.set(MODECNF0, modecnf0);
         let start = mcu.cycles();
         mcu.set(RXEN, 1);
-        until(&mut mcu, start + us * US - 1);
+        until(&mut mcu, start + time - 1);
         assert_eq!([mcu.get(STATE), mcu.get(READY)], [RX_RU, 0]);
-        until(&mut mcu, start + us * US);
+        until(&mut mcu, start + time);
         assert_eq!([STATE, READY, TXREADY, RXREADY].map(|at| mcu.get(at)), [RX_IDLE, 1, 0, 1]);
     }
 }
 
-/// Section 6.20.15.8: tTXDIS is 6 µs at 1 Mbit/s and 4 µs at 2 Mbit/s. The
-/// carrier is on until DISABLED (figure 117).
+/// Section 6.20.15.8: tTXDIS is 6 µs at 1 Mbit/s and 4 µs at 2 Mbit/s. An
+/// nRF52840-QIAA-D took 0.25 µs longer. The carrier is on until DISABLED
+/// (figure 117).
 #[test]
 fn disabling_the_transmitter_takes_6_us_or_4() {
     for (mode, us) in [(BLE_1M, 6), (NRF_1M, 6), (BLE_2M, 4), (NRF_2M, 4)] {
@@ -293,23 +321,29 @@ fn disabling_the_transmitter_takes_6_us_or_4() {
         mcu.set(TXEN, 1);
         skip(&mut mcu, 140 * US);
         let start = mcu.cycles();
+        let time = us * US + US / 4;
         mcu.set(DISABLE, 1);
-        until(&mut mcu, start + us * US - 1);
+        until(&mut mcu, start + time - 1);
         assert_eq!([mcu.get(STATE), mcu.get(DISABLED)], [TX_DISABLE, 0]);
         assert_eq!(mcu.sim.air().transmissions()[0].end, None);
-        until(&mut mcu, start + us * US);
+        until(&mut mcu, start + time);
         assert_eq!([mcu.get(STATE), mcu.get(DISABLED)], [DISABLED_STATE, 1]);
         skip(&mut mcu, 1);
-        let end = mcu.time_of_cycle(start + us * US);
+        let end = mcu.time_of_cycle(start + time);
         assert_eq!(mcu.sim.air().transmissions()[0].end, Some(end));
     }
 }
 
-/// Section 6.20.15.8: tRXDIS is 0.
+/// Section 6.20.15.8: tRXDIS is 0. An nRF52840-QIAA-D was in the state
+/// RXDISABLE for 0.25 to 0.4 µs.
 #[test]
-fn disabling_the_receiver_takes_no_time() {
+fn disabling_the_receiver_takes_less_than_half_a_microsecond() {
     let mut mcu = receiver();
+    let start = mcu.cycles();
     mcu.set(DISABLE, 1);
+    until(&mut mcu, start + RX_DISABLING - 1);
+    assert_eq!([mcu.get(STATE), mcu.get(DISABLED)], [RX_DISABLE, 0]);
+    until(&mut mcu, start + RX_DISABLING);
     assert_eq!([mcu.get(STATE), mcu.get(DISABLED)], [DISABLED_STATE, 1]);
 }
 
@@ -327,23 +361,47 @@ fn a_packet_of_bluetooth_is_on_the_air_as_its_specification_says() {
 }
 
 /// Figure 117: ADDRESS, PAYLOAD and END come after the last bits of what they
-/// name. Then the RADIO is idle.
+/// name. Then the RADIO is idle. On an nRF52840-QIAA-D the first bit came
+/// 0.25 µs after START, and ADDRESS a bit before the end of the address.
 #[test]
 fn the_events_of_a_sender_follow_its_bits() {
     let mut mcu = sender();
     let start = mcu.cycles();
     mcu.set(START, 1);
     assert_eq!(mcu.get(STATE), TX);
-    for (bits, after) in
-        [(TO_ADDRESS, [1, 0, 0, 0, 0]), (TO_PAYLOAD, [1, 1, 0, 0, 0]), (TO_END, [1, 1, 1, 0, 0])]
-    {
+    for (bits, after) in [
+        (TO_ADDRESS - 1, [1, 0, 0, 0, 0]),
+        (TO_PAYLOAD, [1, 1, 0, 0, 0]),
+        (TO_END, [1, 1, 1, 0, 0]),
+    ] {
         let before = events(&mut mcu);
-        until(&mut mcu, start + bits * US - 1);
+        until(&mut mcu, start + FIRST_BIT + bits * US - 1);
         assert_eq!(events(&mut mcu), before, "{bits}");
-        until(&mut mcu, start + bits * US);
+        until(&mut mcu, start + FIRST_BIT + bits * US);
         assert_eq!(events(&mut mcu), after, "{bits}");
     }
-    assert_eq!([mcu.get(STATE), mcu.get(PHYEND)], [TX_IDLE, 0]);
+    assert_eq!(mcu.get(STATE), TX_IDLE);
+    let first = mcu.time_of_cycle(start + FIRST_BIT);
+    assert_eq!(mcu.sim.air().transmissions()[0].runs[0].start, first);
+}
+
+/// Section 6.20.14.36 has PHYEND for Ble_LR125Kbit, Ble_LR500Kbit and
+/// Ieee802154_250Kbit. An nRF52840-QIAA-D had it with the END of each packet
+/// that it sent, in all four modes at 1 and 2 Mbit/s.
+#[test]
+fn phyend_comes_with_the_end_of_what_is_sent() {
+    for mode in [NRF_1M, NRF_2M, BLE_1M, BLE_2M] {
+        let mut mcu = chip();
+        bytes_set(&mut mcu, PACKET, &SENT);
+        mcu.set(MODE, mode);
+        mcu.set(PCNF0, preamble_of(mode));
+        mcu.set(SHORTS, READY_START);
+        mcu.set(TXEN, 1);
+        skip(&mut mcu, 200 * US);
+        assert_eq!([mcu.get(END), mcu.get(PHYEND)], [0, 0], "{mode}");
+        skip(&mut mcu, 100 * US);
+        assert_eq!([mcu.get(END), mcu.get(PHYEND)], [1, 1], "{mode}");
+    }
 }
 
 /// Section 6.20.14.48: a bit takes half a microsecond at 2 Mbit/s. The preamble
@@ -355,9 +413,8 @@ fn a_packet_at_2_mbit_takes_half_the_time() {
     mcu.set(MODE, BLE_2M);
     mcu.set(PCNF0, 8 | 1 << 8 | 1 << 24);
     mcu.set(SHORTS, READY_START);
+    let start = mcu.cycles() + TX_RAMP_UP + FIRST_BIT;
     mcu.set(TXEN, 1);
-    skip(&mut mcu, 140 * US);
-    let start = mcu.cycles();
     until(&mut mcu, start + (TO_END + 8) * US / 2 - 1);
     assert_eq!(mcu.get(END), 0);
     until(&mut mcu, start + (TO_END + 8) * US / 2 + 1);
@@ -400,7 +457,7 @@ fn shortcuts_send_a_packet_without_a_delay() {
     mcu.set(INTENSET, 1 << 4);
     let start = mcu.cycles();
     mcu.set(TXEN, 1);
-    let end = start + (140 + TO_END + 6) * US;
+    let end = start + TX_RAMP_UP + FIRST_BIT + TO_END * US + TX_DISABLING;
     until(&mut mcu, end - 1);
     assert_eq!([mcu.get(END), mcu.get(DISABLED)], [1, 0]);
     until(&mut mcu, end);
@@ -419,7 +476,7 @@ fn packets_can_follow_each_other_on_one_carrier() {
     mcu.set(SHORTS, END_START);
     mcu.set(START, 1);
     mcu.set(PACKETPTR, PACKET + 64);
-    skip(&mut mcu, TO_END * US + 1);
+    skip(&mut mcu, FIRST_BIT + TO_END * US + 1);
     mcu.set(SHORTS, 0);
     skip(&mut mcu, 200 * US);
     let [sent] = mcu.sim.air().transmissions() else { panic!("there is one carrier") };
@@ -717,28 +774,140 @@ fn a_stop_ends_the_packet_without_events() {
 }
 
 /// Section 6.20.5: "If a task is triggered from the wrong state [...] this may
-/// lead to incorrect behaviour."
+/// lead to incorrect behaviour." An nRF52840-QIAA-D ignored these.
 #[test]
-fn a_task_in_the_wrong_state_is_a_fault() {
-    for task in [START, STOP, DISABLE] {
-        assert!(chip().try_set(task, 1).is_err(), "{task:#x}");
+fn a_task_that_does_nothing_in_a_state_is_ignored() {
+    let check = |mut mcu: Standalone, tasks: &[u32]| {
+        let state = mcu.get(STATE);
+        for &task in tasks {
+            mcu.set(task, 1);
+            assert_eq!(mcu.get(STATE), state, "{task:#x} in {state}");
+        }
+        mcu
+    };
+    check(chip(), &[START, STOP]);
+    for (task, tasks) in [(RXEN, [RXEN, START, STOP].as_slice()), (TXEN, &[TXEN, STOP])] {
+        // The ramp-up takes no longer.
+        let mut mcu = chip();
+        let ready = mcu.cycles() + if task == TXEN { TX_RAMP_UP } else { RX_RAMP_UP };
+        mcu.set(task, 1);
+        skip(&mut mcu, 30 * US);
+        let mut mcu = check(mcu, tasks);
+        until(&mut mcu, ready - 1);
+        assert_eq!(mcu.get(READY), 0);
+        until(&mut mcu, ready);
+        assert_eq!(mcu.get(READY), 1);
+        check(mcu, &[task, STOP]);
     }
+    // The packet goes on.
     let mut mcu = sender();
-    assert!(mcu.try_set(STOP, 1).is_err());
     mcu.set(START, 1);
-    for task in [START, TXEN, RXEN] {
-        assert!(mcu.try_set(task, 1).is_err(), "{task:#x}");
+    skip(&mut mcu, 50 * US);
+    let mut mcu = check(mcu, &[START, TXEN]);
+    skip(&mut mcu, 100 * US);
+    assert_eq!(mcu.get(END), 1);
+    assert_eq!(bits_of(&mcu.sim.air().transmissions()[0]), ble_bits(&SENT));
+    let mut mcu = check(receiver(), &[START, RXEN]);
+    hear(&mut mcu, CARRIER, &ble_bits(&SENT));
+    assert_eq!(events(&mut mcu), WHOLE);
+}
+
+/// Figure 116 has no arrow for it. An nRF52840-QIAA-D gave DISABLED again, and
+/// with it the shortcuts.
+#[test]
+fn a_disable_in_disabled_gives_the_event_again() {
+    let mut mcu = chip();
+    mcu.set(DISABLE, 1);
+    assert_eq!([mcu.get(STATE), mcu.get(DISABLED)], [DISABLED_STATE, 1]);
+    mcu.set(SHORTS, DISABLED_TXEN);
+    mcu.set(DISABLE, 1);
+    assert_eq!(mcu.get(STATE), TX_RU);
+}
+
+/// Figure 116 has no arrow for it. An nRF52840-QIAA-D stayed in TXRU, and had
+/// sent the packet 400 µs later. That fits a wait for READY, but the time of
+/// the first bit was not measured.
+#[test]
+fn a_start_while_ramping_up_to_send_waits() {
+    let mut mcu = chip();
+    bytes_set(&mut mcu, PACKET, &SENT);
+    let ready = mcu.cycles() + TX_RAMP_UP;
+    mcu.set(TXEN, 1);
+    skip(&mut mcu, 30 * US);
+    mcu.set(START, 1);
+    assert_eq!(mcu.get(STATE), TX_RU);
+    let end = ready + FIRST_BIT + TO_END * US;
+    until(&mut mcu, end - 1);
+    assert_eq!([mcu.get(STATE), mcu.get(END)], [TX, 0]);
+    until(&mut mcu, end);
+    assert_eq!([mcu.get(STATE), mcu.get(END)], [TX_IDLE, 1]);
+    assert_eq!(bits_of(&mcu.sim.air().transmissions()[0]), ble_bits(&SENT));
+}
+
+/// A DISABLE takes back the START that waits.
+#[test]
+fn a_disable_while_ramping_up_forgets_the_start() {
+    let mut mcu = chip();
+    for task in [TXEN, START, DISABLE] {
+        mcu.set(task, 1);
+    }
+    skip(&mut mcu, 10 * US);
+    mcu.set(TXEN, 1);
+    skip(&mut mcu, 140 * US);
+    assert_eq!(mcu.get(STATE), TX_IDLE);
+}
+
+/// Figure 116 has no arrow for it. An nRF52840-QIAA-D ramped up to send.
+#[test]
+fn a_txen_while_receiving_ramps_up_to_send() {
+    let mut mcu = receiver();
+    mcu.set(SHORTS, 0);
+    mcu.set(TXEN, 1);
+    assert_eq!(mcu.get(STATE), TX_RU);
+    skip(&mut mcu, 140 * US);
+    assert_eq!([mcu.get(STATE), mcu.get(TXREADY)], [TX_IDLE, 1]);
+}
+
+/// Section 6.20.5. After these the events and STATE of an nRF52840-QIAA-D did
+/// not fit each other, or it was not measured.
+#[test]
+fn a_task_that_confuses_the_radio_is_a_fault() {
+    let ramping = |task| {
+        let mut mcu = chip();
+        mcu.set(task, 1);
+        mcu
+    };
+    assert!(ramping(TXEN).try_set(RXEN, 1).is_err());
+    assert!(ramping(RXEN).try_set(TXEN, 1).is_err());
+    let mut mcu = sender();
+    mcu.set(START, 1);
+    assert!(mcu.try_set(RXEN, 1).is_err());
+    for task in [TXEN, RXEN, START, STOP, DISABLE] {
+        for mut mcu in [sender(), receiver()] {
+            mcu.set(DISABLE, 1);
+            assert!(mcu.try_set(task, 1).is_err(), "{task:#x}");
+        }
     }
 }
 
-/// Section 5.4.1: "The HFXO must be running to use the RADIO".
+/// Section 5.4.1: "The HFXO must be running to use the RADIO". Without it an
+/// nRF52840-QIAA-D ramped up to receive all the same. Whether it receives was
+/// not measured.
 #[test]
 fn the_radio_needs_the_hfxo() {
-    for task in [TXEN, RXEN] {
-        let mut mcu = idle();
-        ble_set(&mut mcu);
-        assert!(mcu.try_set(task, 1).is_err());
-    }
+    let mut mcu = idle();
+    ble_set(&mut mcu);
+    assert!(mcu.try_set(TXEN, 1).is_err());
+
+    let mut mcu = idle();
+    ble_set(&mut mcu);
+    mcu.sim.allow(FindingKind::Undocumented);
+    mcu.set(RXEN, 1);
+    assert_eq!(findings(&mcu, FindingKind::Undocumented).len(), 1);
+    skip(&mut mcu, 140 * US);
+    assert_eq!([mcu.get(STATE), mcu.get(READY)], [RX_IDLE, 1]);
+    assert!(mcu.try_set(START, 1).is_err());
+
     let mut mcu = sender();
     mcu.set(HFCLKSTOP, 1);
     assert!(mcu.try_set(START, 1).is_err());
@@ -903,32 +1072,50 @@ fn an_answer_starts_tifs_after_the_last_bit() {
     for tifs in [140, 150, 300] {
         let mut mcu = receiver();
         let end = answer(&mut mcu, END_DISABLE | DISABLED_TXEN, tifs);
+        skip(&mut mcu, RX_DISABLING);
         assert_eq!(mcu.get(STATE), TX_RU);
         // Only one answer.
         mcu.set(SHORTS, READY_START);
         let first = end + u64::from(tifs) * US;
-        until(&mut mcu, first - 1);
+        until(&mut mcu, first - FIRST_BIT - 1);
         assert_eq!([mcu.get(STATE), mcu.get(TXREADY)], [TX_RU, 0], "{tifs}");
         skip(&mut mcu, 200 * US);
         let at = mcu.time_of_cycle(first);
-        let sent = &mcu.sim.air().transmissions()[1];
-        assert_eq!((sent.start, sent.runs[0].start), (at, at), "{tifs}");
+        assert_eq!(mcu.sim.air().transmissions()[1].runs[0].start, at, "{tifs}");
     }
 }
 
-/// Section 6.20.9: the same from sending to receiving. Disabling takes 6 µs of
-/// it.
+/// Section 6.20.9: the same after a packet that was sent, which an
+/// nRF52840-QIAA-D was measured with. It is ready before the interval is over:
+/// a receiver 8.5 µs at 1 Mbit/s and 6 µs at 2 Mbit/s, and a sender 3.5 µs.
 #[test]
-fn a_receiver_is_ready_tifs_after_it_sent() {
-    let mut mcu = sender();
-    mcu.set(SHORTS, END_DISABLE | DISABLED_RXEN);
-    mcu.set(TIFS, 150);
-    let end = mcu.cycles() + TO_END * US;
-    mcu.set(START, 1);
-    until(&mut mcu, end + 150 * US - 1);
-    assert_eq!([mcu.get(STATE), mcu.get(RXREADY)], [RX_RU, 0]);
-    until(&mut mcu, end + 150 * US);
-    assert_eq!([mcu.get(STATE), mcu.get(RXREADY)], [RX_IDLE, 1]);
+fn after_sending_the_radio_is_ready_before_tifs_is_over() {
+    for (mode, task, tifs, before) in [
+        (BLE_1M, DISABLED_RXEN, 150, 544),
+        (BLE_1M, DISABLED_RXEN, 200, 544),
+        (BLE_2M, DISABLED_RXEN, 150, 384),
+        (BLE_1M, DISABLED_TXEN, 150, 224),
+        (BLE_1M, DISABLED_TXEN, 200, 224),
+    ] {
+        let mut mcu = chip();
+        bytes_set(&mut mcu, PACKET, &SENT);
+        mcu.set(MODE, mode);
+        mcu.set(PCNF0, preamble_of(mode));
+        mcu.set(TXEN, 1);
+        skip(&mut mcu, 140 * US);
+        mcu.set(READY, 0);
+        mcu.set(SHORTS, END_DISABLE | task);
+        mcu.set(TIFS, tifs);
+        let end = mcu.cycles()
+            + FIRST_BIT
+            + if mode == BLE_2M { (TO_END + 8) * US / 2 } else { TO_END * US };
+        mcu.set(START, 1);
+        let ready = end + u64::from(tifs) * US - before;
+        until(&mut mcu, ready - 1);
+        assert_eq!([mcu.get(END), mcu.get(READY)], [1, 0], "{mode} {tifs}");
+        until(&mut mcu, ready);
+        assert_eq!(mcu.get(READY), 1, "{mode} {tifs}");
+    }
 }
 
 /// Section 6.20.9: "TIFS is only enforced if END_DISABLE and DISABLED_TXEN or
@@ -938,6 +1125,7 @@ fn a_receiver_is_ready_tifs_after_it_sent() {
 fn without_the_shortcuts_or_with_the_fast_ramp_up_tifs_does_nothing() {
     let mut mcu = receiver();
     let end = answer(&mut mcu, END_DISABLE, 300);
+    skip(&mut mcu, RX_DISABLING);
     mcu.set(TXEN, 1);
     until(&mut mcu, end + 142 * US);
     assert_eq!(mcu.get(TXREADY), 1);
@@ -957,26 +1145,41 @@ fn without_the_shortcuts_or_with_the_fast_ramp_up_tifs_does_nothing() {
 
     let mut mcu = receiver_of(|mcu| mcu.set(MODECNF0, 0x201));
     let end = answer(&mut mcu, END_DISABLE | DISABLED_TXEN, 300);
-    until(&mut mcu, end + 40 * US - 1);
+    until(&mut mcu, end + RX_DISABLING + RAMP_UP_FAST - 1);
     assert_eq!(mcu.get(TXREADY), 0);
-    until(&mut mcu, end + 40 * US);
+    until(&mut mcu, end + RX_DISABLING + RAMP_UP_FAST);
     assert_eq!(mcu.get(TXREADY), 1);
 }
 
 /// Section 6.20.9: the interval is enforced "as long as the TIFS is not
 /// specified to be shorter than the RADIO's turnaround time", and "qualified
-/// for use in" the modes that are not Nordic's.
+/// for use in" the modes that are not Nordic's. An nRF52840-QIAA-D kept 100 µs,
+/// and 150 µs in Nrf_1Mbit. Less was not measured.
 #[test]
-fn a_tifs_that_the_document_does_not_vouch_for_is_a_fault() {
-    for (mode, tifs) in [(BLE_1M, 139), (NRF_1M, 150)] {
+fn a_tifs_that_the_document_does_not_vouch_for_is_a_finding() {
+    let run = |mode, tifs| {
         let mut mcu = chip();
+        mcu.sim.allow(FindingKind::Undocumented);
+        bytes_set(&mut mcu, PACKET, &SENT);
         mcu.set(MODE, mode);
-        mcu.set(SHORTS, READY_START | END_DISABLE | DISABLED_RXEN);
+        mcu.set(SHORTS, READY_START | END_DISABLE | DISABLED_TXEN);
         mcu.set(TIFS, tifs);
+        let end = mcu.cycles() + TX_RAMP_UP + FIRST_BIT + TO_END * US;
         mcu.set(TXEN, 1);
-        let end = mcu.now() + Time::from_us(400);
-        assert!(mcu.advance_to(end).is_err(), "{mode}");
+        let soon = mcu.time_of_cycle(end + 20 * US);
+        mcu.advance_to(soon).map(|_| (mcu, end))
+    };
+    for (mode, tifs, count) in [(BLE_1M, 100, 1), (NRF_1M, 150, 1), (BLE_1M, 150, 0)] {
+        let (mut mcu, end) = run(mode, tifs).unwrap();
+        assert_eq!(findings(&mcu, FindingKind::Undocumented).len(), count, "{mode} {tifs}");
+        mcu.set(READY, 0);
+        let ready = end + u64::from(tifs) * US - 224;
+        until(&mut mcu, ready - 1);
+        assert_eq!(mcu.get(READY), 0);
+        until(&mut mcu, ready);
+        assert_eq!(mcu.get(READY), 1);
     }
+    assert!(run(BLE_1M, 99).is_err());
     assert!(chip().try_set(TIFS, 0x400).is_err());
 }
 
@@ -995,13 +1198,35 @@ fn the_bit_counter_counts_the_bits_after_the_address() {
         let due = start + (TO_ADDRESS + bits) * US;
         until(&mut mcu, due - 1);
         assert_eq!(mcu.get(BCMATCH), 0, "{bits}");
-        until(&mut mcu, due + 1);
+        until(&mut mcu, due + 5);
         assert_eq!(mcu.get(BCMATCH), 1, "{bits}");
         mcu.set(BCMATCH, 0);
         mcu.set(BCC, 12 + 16);
     }
     skip(&mut mcu, 200 * US);
     assert_eq!([mcu.get(BCMATCH), mcu.get(END)], [0, 1]);
+}
+
+/// Section 6.20.11 has the counter reach BCC. On an nRF52840-QIAA-D BCMATCH
+/// came a 16th of a microsecond after the bit, and at once with a BCC of 0. A
+/// second BCSTART changed nothing.
+#[test]
+fn the_bit_counter_of_a_sender_counts_from_its_address() {
+    for bcc in [0, 1, 16] {
+        let mut mcu = sender();
+        mcu.set(SHORTS, ADDRESS_BCSTART);
+        mcu.set(BCC, bcc);
+        let due = mcu.cycles() + FIRST_BIT + (TO_ADDRESS - 1 + u64::from(bcc)) * US + 4;
+        mcu.set(START, 1);
+        if bcc == 16 {
+            skip(&mut mcu, (TO_ADDRESS + 5) * US);
+            mcu.set(BCSTART, 1);
+        }
+        until(&mut mcu, due - 1);
+        assert_eq!(mcu.get(BCMATCH), 0, "{bcc}");
+        until(&mut mcu, due);
+        assert_eq!(mcu.get(BCMATCH), 1, "{bcc}");
+    }
 }
 
 /// Section 6.20.11: "The bit counter will stop and reset on BCSTOP, STOP, END
@@ -1095,7 +1320,7 @@ fn the_rssi_is_the_power_of_the_signal() {
 }
 
 /// Section 6.20.15.9: RSSIACC holds from -90 to -20 dBm, and RSSISETTLE is
-/// 15 µs.
+/// 15 µs. An nRF52840-QIAA-D had 99 to 103 on a quiet channel.
 #[test]
 fn an_rssi_that_is_not_accurate_is_a_finding() {
     for (power, after, sample, count) in [
@@ -1104,7 +1329,7 @@ fn an_rssi_that_is_not_accurate_is_a_finding() {
         (Some(31), 20, 19, 1),
         (Some(0), 10, 50, 1),
         // Nothing is sent.
-        (None, 20, 127, 1),
+        (None, 20, 100, 1),
     ] {
         let mut mcu = receiver();
         mcu.sim.allow(FindingKind::Reception);
@@ -1123,12 +1348,25 @@ fn an_rssi_that_is_not_accurate_is_a_finding() {
 }
 
 /// Section 6.20.8: "For the RSSI sample to be valid, the RADIO has to be
-/// enabled in receive mode (RXEN task) and the reception has to be started".
+/// enabled in receive mode (RXEN task) and the reception has to be started". An
+/// nRF52840-QIAA-D had RSSIEND in any state.
 #[test]
-fn an_rssi_needs_a_receiver_that_has_started() {
-    let mut mcu = chip();
-    assert!(mcu.try_set(RSSISTART, 1).is_err());
-    assert!(sender().try_set(RSSISTART, 1).is_err());
+fn an_rssi_of_a_radio_that_does_not_receive_is_a_finding() {
+    for mut mcu in [chip(), sender()] {
+        mcu.sim.allow(FindingKind::Undocumented);
+        mcu.set(RSSISTART, 1);
+        skip(&mut mcu, 17);
+        assert_eq!(mcu.get(RSSIEND), 1);
+        assert!(mcu.sim.findings().is_empty());
+        mcu.get(RSSISAMPLE);
+        assert_eq!(findings(&mcu, FindingKind::Undocumented).len(), 1);
+    }
+}
+
+/// Section 6.20.14.7: RSSISTOP stops the measurement. So does the end of the
+/// reception.
+#[test]
+fn a_stopped_rssi_gives_no_event() {
     let mut mcu = receiver();
     for task in [RSSISTOP, DISABLE] {
         mcu.set(RSSISTART, 1);

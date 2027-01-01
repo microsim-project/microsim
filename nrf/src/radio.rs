@@ -8,12 +8,20 @@
 //!
 //! # Timing
 //!
-//! Ramping up and disabling take the time of section 6.20.15.8, without the
-//! jitter of section 6.20.15.10. The first bit goes out at the START, and
-//! each event comes with the end of the last bit before it. The document gives
-//! no delay of either.
-// TODO: measure on hardware the delay from START to the first bit, and of the
-// events of a receiver.
+//! The times of a sender are those of an nRF52840-QIAA-D. By default it ramps
+//! up in less than the 140 µs of section 6.20.15.8: see [`TX_RAMP_UP`] and
+//! [`RX_RAMP_UP`]. The first bit goes out [`FIRST_BIT`] after the START.
+//! PAYLOAD and END come with the last bit of what they name, and ADDRESS a bit
+//! before that. The jitter of section 6.20.15.10 is left out.
+//!
+//! A receiver has the same times up to READY. Its events come with the end of
+//! the last bit before each, as there is no measurement of them.
+//!
+//! By that chip TIFS places READY, which comes a fixed time before the interval
+//! is over: see [`Radio::spaced`]. An answer to a packet that was received has
+//! its first bit on the air TIFS after the END, by section 6.20.9.
+// TODO: measure on hardware the events of a receiver, and its answer, with a
+// second radio.
 //!
 //! # Receiving
 //!
@@ -30,26 +38,45 @@
 //! at once. So its events come later by up to seven bits if the sender does not
 //! add them field by field, as this model does.
 //!
+//! # Tasks in other states
+//!
+//! Figure 116 has no arrow for some tasks in some states, which "may lead to
+//! incorrect behaviour". That chip ignores a START, a STOP, a TXEN and an RXEN
+//! in most of them, and so does this. Otherwise:
+//!
+//! - a DISABLE in DISABLED gives DISABLED once more
+//! - a START in TXRU takes effect once it has ramped up. The chip sent the
+//!   packet, and STATE stayed TXRU at first
+//! - a TXEN in RX ramps up to send
+//! - an RSSISTART gives RSSIEND in any state. Reading RSSISAMPLE after one
+//!   outside of RX is a finding
+//!
 //! # What is a fault
 //!
-//! What the document does not define: a task in a state that has no arrow for
-//! it in figure 116, which "may lead to incorrect behaviour", and using the
-//! RADIO without the HFXO. So is a write of the configuration while a packet is
-//! sent or received, but of the registers that the document says are
-//! double-buffered, and a PLEN that does not belong to the mode.
+//! What the document does not define: an RXEN in TXRU and TX, and a TXEN in
+//! RXRU, after which the chip's events and STATE did not fit each other, and a
+//! task while the RADIO is being disabled. So is sending, and starting to
+//! receive, without the HFXO. An RXEN without it works on that chip, and is a
+//! finding.
+//!
+//! So is a write of the configuration while a packet is sent or received, but
+//! of the registers that the document says are double-buffered, and a PLEN that
+//! does not belong to the mode.
 //!
 //! By erratum 245 (4413_679 v1.4 section 3.50), receiving with whitening and
 //! the address in the CRC fails. Here it is a fault.
 //!
-//! The interframe spacing is a fault too where the document does not vouch for
+//! The interframe spacing is a finding where the document does not vouch for
 //! it: in Nordic's modes, and if it is shorter than the RADIO takes to turn
-//! around. An RSSI that is not accurate is a finding. So is one of a channel
-//! without a signal, which reads as the weakest there is.
+//! around. It worked on that chip down to 100 µs, and a shorter one is a fault.
+//! An RSSI that is not accurate is a finding. So is one of a channel without a
+//! signal, which read as about 100 there.
 //!
 //! The long range modes and that of IEEE 802.15.4 have no model.
-// TODO: check on hardware what the tasks do in the other states, above all
-// DISABLE in DISABLED, when DEVMATCH and DEVMISS come, and DEVMISS with a
-// payload shorter than an address.
+// TODO: check on hardware when the first bit comes after a START in TXRU, what
+// the tasks do in TXDISABLE and RXDISABLE, when
+// DEVMATCH and DEVMISS come, and DEVMISS with a payload shorter than an
+// address.
 
 mod link;
 mod packet;
@@ -140,9 +167,24 @@ const POWER: u32 = 0xFFC;
 /// The cycles of a microsecond.
 const US: u64 = 64;
 
-/// Section 6.20.15.8: tTXEN and tRXEN, and those with the fast ramp-up.
-const RAMP_UP: u64 = 140 * US;
-const RAMP_UP_FAST: u64 = 40 * US;
+/// tTXEN and tRXEN, which section 6.20.15.8 has as 140 µs, and as 40 µs with
+/// the fast ramp-up: 129.4 µs, 124.4 µs and 40.4 µs.
+const TX_RAMP_UP: u64 = 8_280;
+const RX_RAMP_UP: u64 = 7_960;
+const RAMP_UP_FAST: u64 = 2_584;
+
+/// The time from the DISABLE of a receiver to DISABLED, for which that section
+/// has 0. It was 0.3 to 0.4 µs.
+const RX_DISABLE: u64 = 24;
+
+/// The time from START to the first bit.
+const FIRST_BIT: u64 = 16;
+
+/// The time by which BCMATCH comes after the bit that it counts to.
+const MATCH_DELAY: u64 = 4;
+
+/// The shortest TIFS that has been measured.
+const TIFS_LEAST: u32 = 100;
 
 /// RSSIPERIOD, 0.25 µs.
 const RSSI_PERIOD: u64 = US / 4;
@@ -152,14 +194,14 @@ const END_DISABLE: u32 = 1;
 const DISABLED_TXEN: u32 = 2;
 const DISABLED_RXEN: u32 = 3;
 
-/// The states of figure 116, with the values of STATE. RXDISABLE has no length
-/// at 1 and 2 Mbit/s.
+/// The states of figure 116, with the values of STATE.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum State {
     Disabled = 0,
     RxRu = 1,
     RxIdle = 2,
     Rx = 3,
+    RxDisable = 4,
     TxRu = 9,
     TxIdle = 10,
     Tx = 11,
@@ -173,7 +215,7 @@ struct Operation {
     number: u64,
     is_sent: bool,
     format: Format,
-    /// The cycle and the time of its START.
+    /// The cycle and the time of its START, or of its first bit if it is sent.
     start: u64,
     time: Time,
 }
@@ -226,14 +268,19 @@ pub(crate) struct Radio {
     /// Whether the running packet is past its address.
     has_address: bool,
     tifs: u32,
-    /// The cycle at which the next packet is to start by TIFS.
-    next_start: Option<u64>,
+    /// The cycle of the END from which TIFS counts, and whether that packet was
+    /// sent.
+    spaced_from: Option<(u64, bool)>,
+    /// A START has come while it ramps up to send.
+    is_starting: bool,
     counter: Counter,
     devices: Devices,
     dai: u32,
     /// The cycle at which RSSIEND comes.
     rssi_due: Option<u64>,
     rssisample: u32,
+    /// RSSISAMPLE is of a receiver.
+    is_rssi_valid: bool,
 }
 
 impl Radio {
@@ -270,12 +317,14 @@ impl Radio {
             is_truncated: false,
             has_address: false,
             tifs: 0,
-            next_start: None,
+            spaced_from: None,
+            is_starting: false,
             counter: Counter::default(),
             devices: Devices::default(),
             dai: 0,
             rssi_due: None,
             rssisample: 0,
+            is_rssi_valid: true,
         }
     }
 
@@ -295,12 +344,22 @@ impl Radio {
 
     /// Ramp up, to send if `to_send` and to receive otherwise.
     fn enable(&mut self, to_send: bool, io: &mut Io) -> Result<(), Refused> {
-        if !matches!(self.state, State::Disabled | State::TxIdle | State::RxIdle) {
-            return Err(Refused::Undefined(
-                "a TXEN or an RXEN of the RADIO that is neither disabled nor idle",
-            ));
+        match (self.state, to_send) {
+            (State::TxRu | State::TxIdle | State::Tx, true)
+            | (State::RxRu | State::RxIdle | State::Rx, false) => return Ok(()),
+            (State::Disabled, _) | (State::TxIdle, false) | (State::RxIdle | State::Rx, true) => {}
+            _ => {
+                return Err(Refused::Undefined(
+                    "a TXEN or an RXEN of the RADIO that ramps up, sends or is being disabled",
+                ));
+            }
         }
-        Radio::hfxo_check(io)?;
+        if to_send {
+            Radio::hfxo_check(io)?;
+        } else if Radio::hfxo_check(io).is_err() {
+            io.undocumented("the RADIO's task RXEN without the HFXO");
+        }
+        self.packet_end();
         self.mode = Mode::new(self.registers.mode)?;
         if self.state == State::TxIdle {
             if !to_send {
@@ -310,30 +369,61 @@ impl Radio {
             io.bus.air_change(AirChange::End);
         }
         self.state = if to_send { State::TxRu } else { State::RxRu };
-        let ramp_up = if self.modecnf0 & 1 == 0 { RAMP_UP } else { RAMP_UP_FAST };
+        let ramp_up = match (self.modecnf0 & 1, to_send) {
+            (1, _) => RAMP_UP_FAST,
+            (_, true) => TX_RAMP_UP,
+            (_, false) => RX_RAMP_UP,
+        };
         let ready = io.bus.cycle + ramp_up;
         self.due = Some(ready);
         let short = if to_send { DISABLED_TXEN } else { DISABLED_RXEN };
-        if let Some(start) = self.next_start.take()
+        if let Some((end, was_sent)) = self.spaced_from.take()
             && io.is_short(short)
         {
+            if self.tifs < TIFS_LEAST {
+                return Err(Refused::Undefined("a TIFS of the RADIO below 100 µs"));
+            }
             // "TIFS is qualified for use in" the other modes.
             if matches!(self.mode, Mode::Nrf1M | Mode::Nrf2M) {
-                return Err(Refused::Undefined("a TIFS in one of Nordic's modes of the RADIO"));
+                io.undocumented("a TIFS in one of Nordic's modes of the RADIO");
             }
-            if start < ready {
-                return Err(Refused::Undefined("a TIFS shorter than the RADIO's turnaround time"));
+            let spaced = self.spaced(end, was_sent, to_send);
+            if spaced < ready {
+                io.undocumented("a TIFS shorter than the RADIO's turnaround time");
             }
-            self.due = Some(start);
+            self.due = Some(spaced);
         }
         Ok(())
+    }
+
+    /// The cycle of READY by TIFS after a packet that ended at the cycle `end`.
+    ///
+    /// On an nRF52840-QIAA-D a sender that had sent was ready 3.5 µs before the
+    /// interval was over, and a receiver 8.5 µs at 1 Mbit/s and 6 µs at
+    /// 2 Mbit/s.
+    fn spaced(&self, end: u64, was_sent: bool, to_send: bool) -> u64 {
+        let before = match (to_send, was_sent) {
+            // The first bit comes as the interval is over.
+            (true, false) => FIRST_BIT,
+            (true, true) => 7 * US / 2,
+            (false, _) if self.mode.rate() == 1 => 17 * US / 2,
+            (false, _) => 6 * US,
+        };
+        end + u64::from(self.tifs) * US - before
     }
 
     fn start(&mut self, io: &mut Io) -> Result<(), Refused> {
         let is_sent = match self.state {
             State::TxIdle => true,
             State::RxIdle => false,
-            _ => return Err(Refused::Undefined("a START of the RADIO that is not idle")),
+            State::TxRu => {
+                self.is_starting = true;
+                return Ok(());
+            }
+            State::Disabled | State::RxRu | State::Rx | State::Tx => return Ok(()),
+            State::RxDisable | State::TxDisable => {
+                return Err(Refused::Undefined("a START of the RADIO that is being disabled"));
+            }
         };
         Radio::hfxo_check(io)?;
         let format = Format::new(self.registers, self.mode)?;
@@ -355,7 +445,8 @@ impl Radio {
         self.state = if is_sent { State::Tx } else { State::Rx };
         self.has_address = false;
         self.started += 1;
-        let (number, start, time) = (self.started, io.bus.cycle, io.bus.time());
+        let (number, start) = (self.started, io.bus.cycle + if is_sent { FIRST_BIT } else { 0 });
+        let time = io.bus.clock.time_of_edge(start);
         self.running = Some(Operation { number, is_sent, format, start, time });
         Ok(())
     }
@@ -364,7 +455,13 @@ impl Radio {
         self.state = match self.state {
             State::Tx => State::TxIdle,
             State::Rx => State::RxIdle,
-            _ => return Err(Refused::Undefined("a STOP of the RADIO without a packet")),
+            State::TxRu if self.is_starting => {
+                return Err(Refused::Undefined("a STOP of the RADIO after a START in TXRU"));
+            }
+            State::RxDisable | State::TxDisable => {
+                return Err(Refused::Undefined("a STOP of the RADIO that is being disabled"));
+            }
+            _ => return Ok(()),
         };
         self.packet_end();
         Ok(())
@@ -385,8 +482,9 @@ impl Radio {
         if self.running.is_none() || !self.has_address {
             return Err(Refused::Undefined("a BCSTART of the RADIO before the ADDRESS event"));
         }
+        // That chip ignores one of a counter that counts.
         if self.counter.start.is_some() {
-            return Err(Refused::Undefined("a BCSTART of the RADIO's bit counter that counts"));
+            return Ok(());
         }
         self.counter.start = Some(io.bus.cycle);
         self.counter_aim(io);
@@ -396,21 +494,18 @@ impl Radio {
     /// Find when the counter reaches BCC, if it has not.
     fn counter_aim(&mut self, io: &Io) {
         let Counter { start, bcc, .. } = self.counter;
-        let due = start.map(|start| start + u64::from(bcc) * self.mode.bit());
+        let due = start.map(|start| start + u64::from(bcc) * self.mode.bit() + MATCH_DELAY);
         self.counter.due = due.filter(|&due| due > io.bus.cycle);
     }
 
-    fn rssi_start(&mut self, io: &Io) -> Result<(), Refused> {
+    fn rssi_take(&mut self, io: &mut Io) {
         // "For the RSSI sample to be valid, the RADIO has to be enabled in
         // receive mode (RXEN task) and the reception has to be started".
-        if self.state != State::Rx {
-            return Err(Refused::Undefined("an RSSISTART of the RADIO that does not receive"));
+        self.is_rssi_valid = self.state == State::Rx;
+        if !self.is_rssi_valid {
+            io.event(RSSIEND);
+            return;
         }
-        self.rssi_due = Some(io.bus.cycle + RSSI_PERIOD);
-        Ok(())
-    }
-
-    fn rssi_take(&mut self, io: &mut Io) {
         let (now, me) = (io.bus.time(), io.bus.component());
         let frequency = self.registers.carrier(self.mode).frequency;
         let (sample, why) = link::rssi(io.bus.air(), frequency, me, now);
@@ -448,16 +543,24 @@ impl Radio {
         match self.state {
             State::TxRu | State::TxIdle | State::Tx => {
                 self.state = State::TxDisable;
-                // tTXDIS.
+                // tTXDIS, which section 6.20.15.8 has as 6 and 4 µs and was
+                // 0.25 µs longer.
                 let time = if self.mode.rate() == 1 { 6 * US } else { 4 * US };
-                self.due = Some(io.bus.cycle + time);
+                self.due = Some(io.bus.cycle + time + US / 4);
             }
-            // tRXDIS is 0.
-            State::RxRu | State::RxIdle | State::Rx => self.disabled(io),
-            State::Disabled | State::TxDisable => {
-                return Err(Refused::Undefined("a DISABLE of the RADIO that is disabled"));
+            State::RxRu | State::RxIdle | State::Rx => {
+                self.state = State::RxDisable;
+                self.due = Some(io.bus.cycle + RX_DISABLE);
+            }
+            State::Disabled => {
+                self.disabled(io);
+                return Ok(());
+            }
+            State::RxDisable | State::TxDisable => {
+                return Err(Refused::Undefined("a DISABLE of the RADIO that is being disabled"));
             }
         }
+        self.is_starting = false;
         self.packet_end();
         self.rssi_due = None;
         Ok(())
@@ -479,10 +582,14 @@ impl Radio {
         // the fast ramp-up.
         let repeats = io.is_short(DISABLED_TXEN) || io.is_short(DISABLED_RXEN);
         let is_spaced = self.tifs > 0 && self.modecnf0 & 1 == 0;
-        self.next_start = (is_spaced && repeats && io.is_short(END_DISABLE))
-            .then(|| io.bus.cycle + u64::from(self.tifs) * US);
+        self.spaced_from = (is_spaced && repeats && io.is_short(END_DISABLE))
+            .then_some((io.bus.cycle, operation.is_sent));
         self.state = if operation.is_sent { State::TxIdle } else { State::RxIdle };
         io.event(END);
+        // Section 6.20.14.36 has it in other modes, but it comes in all.
+        if operation.is_sent {
+            io.event(PHYEND);
+        }
         if let Some(reception) = received {
             self.last = reception;
             io.event(if reception.is_intact { CRCOK } else { CRCERROR });
@@ -579,7 +686,10 @@ impl Model for Radio {
             START => self.start(io),
             STOP => self.stop(),
             DISABLE => self.disable(io),
-            RSSISTART => self.rssi_start(io),
+            RSSISTART => {
+                self.rssi_due = Some(io.bus.cycle + RSSI_PERIOD);
+                Ok(())
+            }
             RSSISTOP => {
                 self.rssi_due = None;
                 Ok(())
@@ -617,6 +727,10 @@ impl Model for Radio {
                 io.bus.air_change(AirChange::Start(self.registers.carrier(self.mode)));
                 io.event(READY);
                 io.event(TXREADY);
+                if std::mem::take(&mut self.is_starting) {
+                    self.start(io)?;
+                    io.wake();
+                }
             }
             State::RxRu => {
                 self.state = State::RxIdle;
@@ -627,6 +741,7 @@ impl Model for Radio {
                 io.bus.air_change(AirChange::End);
                 self.disabled(io);
             }
+            State::RxDisable => self.disabled(io),
             _ => unreachable!("nothing is due in the other states"),
         }
         Ok(())
@@ -649,7 +764,12 @@ impl Model for Radio {
             MODE => self.registers.mode,
             TIFS => self.tifs,
             BCC => self.counter.bcc,
-            RSSISAMPLE => self.rssisample,
+            RSSISAMPLE => {
+                if !self.is_rssi_valid {
+                    io.undocumented("the RADIO's RSSISAMPLE after an RSSISTART outside of RX");
+                }
+                self.rssisample
+            }
             STATE => self.state as u32,
             MODECNF0 => {
                 let by = "a read of MODECNF0, whose DTX is wrong by erratum 248,";

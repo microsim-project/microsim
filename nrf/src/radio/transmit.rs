@@ -47,11 +47,15 @@ pub(super) async fn transmit(cx: &RadioCx, operation: Operation) {
     let mut sender = Sender { cx, bit: format.mode.bit(), cycle: start, time };
     let address = format.address(format.sent_to());
     sender.bytes_send(format.preamble_bits(address), format.preamble).await;
-    sender.bytes_send(address.bits, address.count).await;
+    // The last byte of the address, whose event comes a bit before its end.
+    let first = address.count - 8;
+    sender.bytes_send(address.bits, first).await;
+    cx.until(sender.cycle + 7 * sender.bit).await;
     act(cx, |radio, io| {
         radio.address_pass(io);
         Ok(())
     });
+    sender.send((address.bits >> first) as u8, 8).await;
 
     let mut coder = format.coder(address);
     let mut place = format.pointer();
