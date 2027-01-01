@@ -62,7 +62,7 @@
 //! let mcu = Standalone::new(Config::new(device())).unwrap();
 //! assert!(mcu.pad("PB5").is_ok());
 //! ```
-//!
+//! 
 //! The chips need the feature of their core: `classic` for the ATmega and
 //! ATtiny chips with the AVRe or AVRe+ core, `rc` for the ATtiny4, ATtiny5,
 //! ATtiny9 and ATtiny10, with the AVRrc core, and `xt` for the ATtiny1614,
