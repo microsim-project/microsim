@@ -15,6 +15,7 @@ microsim-avr = { workspace = true, features = ["classic", "rc", "xt"] }
 microsim-ch32.workspace = true
 microsim-core.workspace = true
 microsim-devices.workspace = true
+microsim-esp = { workspace = true, features = ["esp32c3"] }
 microsim-loader.workspace = true
 microsim-lpc.workspace = true
 microsim-msp430.workspace = true
@@ -22,7 +23,11 @@ microsim-nrf.workspace = true
 microsim-parts.workspace = true
 microsim-proto.workspace = true
 microsim-py32.workspace = true
-microsim-riscv = { workspace = true, features = ["hazard3", "qingke"] }
+microsim-riscv = { workspace = true, features = [
+  "esp-rv",
+  "hazard3",
+  "qingke",
+] }
 microsim-rp = { workspace = true, features = ["rp2040", "rp2350"] }
 microsim-stm32 = { workspace = true, features = ["full"] }
 microsim-stm8.workspace = true

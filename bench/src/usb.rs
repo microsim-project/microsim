@@ -16,13 +16,15 @@ use microsim_proto::usb::transaction::Endpoint;
 use microsim_stm32::stm32u545;
 
 use crate::benchmark::{Benchmark, Run, Work, firmware, prepared};
-use crate::boards;
+use crate::boards::{self, esp32c3_asm};
 
 pub const BENCHMARKS: &[Benchmark] = &[
     Benchmark { name: "stm32u545/usb-bulk", prepare: || stm32u545(Case::Bulk) },
     Benchmark { name: "stm32u545/usb-idle", prepare: || stm32u545(Case::Idle) },
     Benchmark { name: "lpc55s69/usb-bulk", prepare: || lpc55s69(Case::Bulk) },
     Benchmark { name: "lpc55s69/usb-idle", prepare: || lpc55s69(Case::Idle) },
+    Benchmark { name: "esp32c3/usb-bulk", prepare: || esp32c3(Case::Bulk) },
+    Benchmark { name: "esp32c3/usb-idle", prepare: || esp32c3(Case::Idle) },
     Benchmark { name: "atmega32u4/usb-bulk", prepare: || atmega32u4(Case::Bulk) },
     Benchmark { name: "atmega32u4/usb-idle", prepare: || atmega32u4(Case::Idle) },
 ];
@@ -55,6 +57,11 @@ fn stm32u545(case: Case) -> Run {
 fn lpc55s69(case: Case) -> Run {
     let mcu = boards::lpc55s69(&firmware("lpc/tests/firmware/serial.elf"));
     serial_port(mcu, ["USB0_DP", "USB0_DM"], Some("PIO0_22"), case)
+}
+
+/// The USB Serial/JTAG, a serial port in hardware, polled.
+fn esp32c3(case: Case) -> Run {
+    serial_port(boards::esp32c3(ESP32C3), ["GPIO19", "GPIO18"], None, case)
 }
 
 /// `mcu`, whose firmware is a serial port that answers in upper case.
@@ -156,3 +163,48 @@ fn run<C: Core + 'static>(
         }
     })
 }
+
+/// The PLL is set up as ESP-IDF's `clk_ll_bbpll_set_config` does it. The
+/// controller sends what is in its buffer once it has 64 bytes, or if told.
+const ESP32C3: &[u8] = esp32c3_asm!(
+    "
+        li a0, 0x6000E000       # ANA_I2C
+        la a1, pll
+        la a2, pll_end
+    1:  lw a3, 0(a1)
+        sw a3, 0(a0)
+        addi a1, a1, 4
+        bne a1, a2, 1b
+
+        li a0, 0x60043000       # USB_DEVICE
+        li a2, 0x61             # a
+    wait:
+        lw a1, 4(a0)            # EP1_CONF
+        andi a1, a1, 4          # SERIAL_OUT_EP_DATA_AVAIL
+        beqz a1, wait
+    byte:
+        lw a3, 0(a0)            # EP1
+        bltu a3, a2, 2f
+        li a4, 0x7A             # z
+        bgtu a3, a4, 2f
+        addi a3, a3, -0x20
+    2:  lw a1, 4(a0)
+        andi a1, a1, 2          # SERIAL_IN_EP_DATA_FREE
+        beqz a1, 2b
+        sw a3, 0(a0)
+        lw a1, 4(a0)
+        andi a4, a1, 4
+        bnez a4, byte
+        andi a1, a1, 2
+        beqz a1, wait           # it is on its way already
+        li a1, 1
+        sw a1, 4(a0)            # WR_DONE
+        j wait
+
+        .p2align 2
+    pll:                        # registers of the block 0x66, each with its data
+        .word 0x016B0466, 0x01500266, 0x01080366, 0x01000566
+        .word 0x01930666, 0x01020966, 0x01A30666, 0x01630666
+    pll_end:
+    "
+);

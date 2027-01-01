@@ -9,6 +9,7 @@ use microsim_core::param::Param;
 use microsim_core::sim::Sim;
 use microsim_core::sim::net::{Crystal, NetId, Rails};
 use microsim_core::units::{Capacitance, Frequency};
+use microsim_esp::esp32c3::{self, Standalone as Esp32c3};
 use microsim_loader::{EM_ARM, EM_AVR, EM_MSP430, EM_RISCV, elf_parse};
 use microsim_lpc::lpc55s69::{self, Standalone as Lpc55s69};
 use microsim_msp430::chip::{Config as Msp430Config, Standalone as Msp430};
@@ -88,6 +89,24 @@ macro_rules! lpc55s69_asm {
     };
 }
 pub(crate) use lpc55s69_asm;
+
+/// An ESP32-C3 running `elf`, which is assembled with [`esp32c3_asm!`], in its
+/// SRAM. The CPU has 20 MHz from the crystal, as after reset.
+pub fn esp32c3(elf: &[u8]) -> Esp32c3 {
+    // Where esp32c3_asm! links.
+    let config = esp32c3::Config::new(esp32c3::device()).part("ESP32-C3FH4").entry(0x4038_0000);
+    let mut mcu = Esp32c3::new(config.params(Param::Typical)).unwrap();
+    mcu.load(&elf_parse(elf, EM_RISCV).unwrap()).unwrap();
+    mcu
+}
+
+/// Assembles a program for the SRAM of the ESP32-C3.
+macro_rules! esp32c3_asm {
+    ($text:literal) => {
+        microsim_asm::riscv_asm!(march = "rv32imc_zicsr_zifencei", base = "0x40380000", $text)
+    };
+}
+pub(crate) use esp32c3_asm;
 
 /// An nRF52840 running `elf`, with both of its crystals.
 pub fn nrf52840(elf: &[u8]) -> Nrf {

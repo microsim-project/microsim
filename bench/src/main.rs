@@ -41,6 +41,7 @@ mod boards;
 mod can;
 mod ch32v003;
 mod cores;
+mod esp32c3;
 mod i2c;
 mod lpc55s69;
 mod measure;
@@ -72,6 +73,7 @@ fn benchmarks() -> Vec<Benchmark> {
         ch32v003::BENCHMARKS,
         lpc55s69::BENCHMARKS,
         attiny1614::BENCHMARKS,
+        esp32c3::BENCHMARKS,
         spi::BENCHMARKS,
         i2c::BENCHMARKS,
         uart::BENCHMARKS,

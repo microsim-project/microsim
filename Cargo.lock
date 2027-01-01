@@ -535,6 +535,7 @@ dependencies = [
  "microsim-ch32",
  "microsim-core",
  "microsim-devices",
+ "microsim-esp",
  "microsim-loader",
  "microsim-lpc",
  "microsim-msp430",

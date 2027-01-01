@@ -24,6 +24,7 @@ pub const BENCHMARKS: &[Benchmark] = &[
     Benchmark { name: "rp2040/uart", prepare: rp2040 },
     Benchmark { name: "nrf52840/uarte", prepare: nrf52840 },
     Benchmark { name: "lpc55s69/usart", prepare: lpc55s69 },
+    Benchmark { name: "esp32c3/uart", prepare: esp32c3 },
     Benchmark { name: "atmega328p/usart", prepare: atmega328p },
     Benchmark { name: "ch32v003/usart", prepare: ch32v003 },
     Benchmark { name: "stm8s103/uart", prepare: stm8s103 },
@@ -74,6 +75,11 @@ fn nrf52840() -> Run {
 /// The USART of Flexcomm 0, polled.
 fn lpc55s69() -> Run {
     echo(boards::lpc55s69(LPC55S69), ["PIO0_29", "PIO0_30"], 115_200)
+}
+
+/// UART0, polled.
+fn esp32c3() -> Run {
+    echo(boards::esp32c3(ESP32C3), ["GPIO20", "GPIO21"], 115_200)
 }
 
 /// USART0, from interrupts.
@@ -197,6 +203,30 @@ const LPC55S69: &[u8] = boards::lpc55s69_asm!(
         subs r1, r1, #0x20
     2:  str r1, [r0, #0xE20]    @ FIFOWR, which has room
         b 1b
+    "
+);
+
+/// The crystal gives 40 MHz, so a divisor of 347 and 4/16 makes 115 191 Bd.
+const ESP32C3: &[u8] = boards::esp32c3_asm!(
+    "
+        li a0, 0x60000000       # UART0, whose pins are its own after reset
+        li a1, 0x03700000
+        sw a1, 0x78(a0)         # CLK_CONF: the crystal
+        li a1, 0x40015B
+        sw a1, 0x14(a0)         # CLKDIV
+        li a1, 0x1002001C
+        sw a1, 0x20(a0)         # CONF0: 8 bits, RXFIFO_RST
+        li a1, 0x1000001C
+        sw a1, 0x20(a0)
+        li a2, 0x61             # a
+    1:  lw a1, 0x1C(a0)         # STATUS
+        andi a1, a1, 0x3FF      # RXFIFO_CNT
+        beqz a1, 1b
+        lw a3, 0(a0)            # FIFO
+        bltu a3, a2, 2f
+        addi a3, a3, -0x20
+    2:  sw a3, 0(a0)            # the FIFO has room
+        j 1b
     "
 );
 

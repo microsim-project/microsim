@@ -1,9 +1,9 @@
-/* The bare Hazard3 machine. The first 256 bytes of RAM are left for the
-   results. */
+/* A bare RISC-V machine, whose _flash and _ram the command line gives. The first
+   256 bytes of RAM are left for the results. */
 MEMORY
 {
-    FLASH (rx) : ORIGIN = 0x00000000, LENGTH = 64K
-    RAM (rwx)  : ORIGIN = 0x20000100, LENGTH = 64K - 256
+    FLASH (rx) : ORIGIN = _flash, LENGTH = 64K
+    RAM (rwx)  : ORIGIN = _ram + 256, LENGTH = 64K - 256
 }
 
 ENTRY(reset)

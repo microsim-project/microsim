@@ -11,12 +11,17 @@ cd "$(dirname "$0")"
 
 arith=../../firmware/arith.c
 
-# GCC's libraries are for a core with an FPU, which the RP2350's Hazard3 has
-# not: hence no floats, and no warning about the integer routines, which are the
-# same for both.
-riscv32-none-elf-gcc -march=rv32imac_zicsr_zba_zbb_zbs -mabi=ilp32 -O2 -Wall -Wextra \
-    -nostartfiles -T riscv.ld -Wl,--no-warn-mismatch -Wl,--no-warn-rwx-segments \
-    -DNO_FLOAT -DRESULTS_ADDRESS=0x20000000 -o arith-rv32.elf riscv.S "$arith"
+# GCC's libraries are for a core with an FPU, which neither the RP2350's Hazard3
+# nor the ESP32-C3's CPU has: hence no floats, and no warning about the integer
+# routines, which are the same for all.
+rv32() {
+    riscv32-none-elf-gcc -march="$1" -mabi=ilp32 -O2 -Wall -Wextra \
+        -nostartfiles -Wl,--defsym=_flash="$2" -Wl,--defsym=_ram="$3" -T riscv.ld \
+        -Wl,--no-warn-mismatch -Wl,--no-warn-rwx-segments \
+        -DNO_FLOAT -DRESULTS_ADDRESS="$3" -o "$4" riscv.S "$arith"
+}
+rv32 rv32imac_zicsr_zba_zbb_zbs 0x00000000 0x20000000 arith-rv32.elf
+rv32 rv32imc_zicsr 0x42000000 0x3FC80000 arith-esp-rv.elf
 
 # With -ftree-ter, which -O1 and up turn on, GCC 14.4 miscompiles the 32-bit
 # arithmetic. GDB's simulator gets the same wrong results.

@@ -3,9 +3,10 @@
 //! Every core runs the same workloads, as far as it can:
 //!
 //! - `arith`: the arithmetic program of `firmware/arith.c`, which checks what a
-//!   compiler makes of integers, floats, copies and calls. The Hazard3 and the
-//!   STM8 run it without its floats. The QingKe, the AVRrc, the MSP430's own
-//!   CPU and the W65C02S do not have it: `bench/firmware/build.sh` says why.
+//!   compiler makes of integers, floats, copies and calls. The Hazard3, the
+//!   ESP-RISC-V CPU and the STM8 run it without its floats. The QingKe, the
+//!   AVRrc, the MSP430's own CPU and the W65C02S do not have it:
+//!   `bench/firmware/build.sh` says why.
 //! - `alu`: additions, XORs and a shift between registers.
 //! - `memory`: loads and stores.
 //! - `branch`: a conditional branch that is not taken and one that is.
