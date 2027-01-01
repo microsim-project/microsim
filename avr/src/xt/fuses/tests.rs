@@ -45,6 +45,21 @@ fn the_fuses_divide_flash_into_sections() {
     }
 }
 
+/// DS40002288A table 9-1: with BOOTEND at 0 APPEND does nothing, and with
+/// APPEND no greater than BOOTEND there is no section for the application's
+/// code. Note 2: what ends past the 8 KB is ignored, and the default of 0 used.
+#[test]
+fn the_smaller_chips_take_any_setting_of_the_sections() {
+    let sections = |bootend, append| sections(0x2000, bootend, append).unwrap();
+    assert_eq!(sections(0, 0), Sections { boot: 0x2000, code: 0x2000 });
+    assert_eq!(sections(0, 4), Sections { boot: 0x2000, code: 0x2000 });
+    assert_eq!(sections(4, 0), Sections { boot: 0x400, code: 0x2000 });
+    assert_eq!(sections(4, 8), Sections { boot: 0x400, code: 0x800 });
+    assert_eq!(sections(4, 3), Sections { boot: 0x400, code: 0x400 });
+    assert_eq!(sections(4, 0x21), Sections { boot: 0x400, code: 0x2000 });
+    assert_eq!(sections(0x21, 4), Sections { boot: 0x2000, code: 0x2000 });
+}
+
 /// Section 6.10.4.2: LVL, ACTIVE and SLEEP.
 #[test]
 fn the_bodcfg_fuse_configures_the_detector() {

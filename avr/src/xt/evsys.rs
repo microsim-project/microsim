@@ -345,8 +345,13 @@ impl Regs {
                 });
             }
             Some(Source::Event(event)) if self.wires.events[event].is_none() => {
-                return Err(PeripheralFault::Unmodelled {
-                    what: "the event of a peripheral without a model (EVSYS.ASYNCCHn or SYNCCHn)",
+                return Err(if events::EVENTS[event] == "UPDI" {
+                    PeripheralFault::Unmodelled { what: "the event of UPDI (EVSYS.ASYNCCH0)" }
+                } else {
+                    PeripheralFault::Undefined {
+                        what: "the event of a peripheral that the chip does not have \
+                               (EVSYS.ASYNCCHn or SYNCCHn)",
+                    }
                 });
             }
             Some(_) => {}

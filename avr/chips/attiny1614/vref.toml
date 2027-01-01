@@ -1,7 +1,14 @@
-# The voltage references. DS40002204A chapter 18.
+# The voltage references. DS40002204A chapter 18. The chips with up to 8 KB of
+# flash, the variant "basic", have those of ADC0 and DAC0 alone.
+
+variants = ["full", "basic"]
 
 [register]
 CTRLA = { offset = 0x00, reset = 0x00, checked = true } # 18.5.1
 CTRLB = { offset = 0x01, reset = 0x00, checked = true } # 18.5.2
-CTRLC = { offset = 0x02, reset = 0x00, checked = true } # 18.5.3
-CTRLD = { offset = 0x03, reset = 0x00, checked = true } # 18.5.4
+CTRLC = { offset = 0x02, reset = 0x00, variants = [
+  "full",
+], checked = true } # 18.5.3
+CTRLD = { offset = 0x03, reset = 0x00, variants = [
+  "full",
+], checked = true } # 18.5.4

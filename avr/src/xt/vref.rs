@@ -1,8 +1,9 @@
 //! The voltage references. DS40002204A chapter 18.
 //!
-//! There are five: one for each ADC, and one for each DAC with the comparator
-//! of its number. A reference is on while a peripheral requests it or VREF
-//! forces it to be, which [`References`] keeps for the peripherals to see.
+//! There is one for each ADC, and one for each DAC with the comparator of its
+//! number, which makes five on the largest chips. A reference is on while a
+//! peripheral requests it or VREF forces it to be, which [`References`] keeps
+//! for the peripherals to see.
 //!
 //! It takes its start-up time from when it is switched on, or from a change of
 //! its level, which no document says. What uses it before then is a finding.
@@ -153,13 +154,17 @@ impl Levels {
 pub struct Vref {
     base: u32,
     registers: [u8; 4],
+    /// The references that the chip has.
+    references: Vec<Source>,
     /// The registers of the DACs and comparators.
     followers: Vec<u16>,
 }
 
 impl Vref {
-    pub fn new(base: u16, followers: Vec<u16>) -> Vref {
-        Vref { base: base.into(), registers: [0; 4], followers }
+    /// VREF at `base` with the references `references`, which tells the
+    /// peripherals at `followers` of changes.
+    pub fn new(base: u16, references: Vec<Source>, followers: Vec<u16>) -> Vref {
+        Vref { base: base.into(), registers: [0; 4], references, followers }
     }
 
     /// The two references that the register at `offset` selects the levels of,
@@ -189,14 +194,14 @@ impl MemoryMapped for Vref {
         let now = cx.moment();
         let mut references = cx.shared::<Shared>().references;
         let kept = if offset == CTRLB {
-            for source in
-                [Source::Adc(0), Source::Adc(1), Source::Dac(0), Source::Dac(1), Source::Dac(2)]
-            {
+            let mut bits = 0;
+            for source in &self.references {
+                bits |= 1 << source.bit();
                 let reference = &mut references.0[source.bit()];
                 reference.is_forced = value >> source.bit() & 1 != 0;
                 reference.follow(now);
             }
-            value & 0b11_1011
+            value & bits
         } else {
             let mut kept = 0;
             for (source, shift) in Vref::sources(offset).into_iter().zip([4, 0]) {

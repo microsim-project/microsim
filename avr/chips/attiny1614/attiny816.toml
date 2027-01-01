@@ -1,0 +1,854 @@
+# The ATtiny816. DS40002288A, with the errata of DS80000934B and the AVR
+# Instruction Set Manual DS40002198B.
+
+name = "ATtiny816"
+
+# Table 5-1: PA0 is the UPDI pin as shipped, and RESET or a pin of the port as
+# FUSE.SYSCFG0 selects.
+signals = ["RESET", "UPDI"]
+
+# DS80000934B chapter 1: the silicon revision, as SYSCFG.REVID reads.
+[revisions]
+B = 1
+
+# DS40002198B chapter 5. Section 6.10.2.1: the device ID. Table 7-2: a vector is
+# one word apart from the next. Table 6-1: pages of 64 bytes.
+[core.avr]
+instruction_set = "AVRxt"
+signature = [0x1E, 0x93, 0x21]
+vector_words = 1
+page_words = 32
+checked = true
+
+# Tables 6-1 to 6-3 and 7-1, and figure 6-1.
+[memory]
+fuses = { start = 0x1280, size = 0x000B, checked = true }
+user_row = { start = 0x1300, size = 0x0020, checked = true }
+eeprom = { start = 0x1400, size = 0x0080, checked = true }
+sram = { start = 0x3E00, size = 0x0200, checked = true }
+flash = { start = 0x8000, size = 0x2000, checked = true }
+
+# Section 38.1. The codes ending in R are the same parts on tape and reel. Those
+# for up to 125 degrees run from 2.7 V, at up to 16 MHz: table 36-3.
+[part]
+ATtiny816-MN = { package = "VQFN20", checked = true }
+ATtiny816-MF = { package = "VQFN20", supply = { VDD = { minimum = "2.7 V", maximum = "5.5 V", speed = { "2.7 V" = "8 MHz", "4.5 V" = "16 MHz" } } }, checked = true }
+ATtiny816-SN = { package = "SOIC20", checked = true }
+ATtiny816-SF = { package = "SOIC20", supply = { VDD = { minimum = "2.7 V", maximum = "5.5 V", speed = { "2.7 V" = "8 MHz", "4.5 V" = "16 MHz" } } }, checked = true }
+
+# Table 7-1: the peripherals' base addresses. Table 7-2: the interrupts by vector
+# number. DS80000934B, table 11-3: those that wake the chip from standby and
+# power-down mode, some of them only while the peripheral runs there.
+
+[peripheral.VPORTA]
+kind = "vport"
+base = 0x0000
+checked = true
+
+[peripheral.VPORTB]
+kind = "vport"
+base = 0x0004
+checked = true
+
+[peripheral.VPORTC]
+kind = "vport"
+base = 0x0008
+checked = true
+
+[peripheral.GPIO]
+kind = "gpio"
+base = 0x001C
+checked = true
+
+[peripheral.CPU]
+kind = "cpu"
+base = 0x0030
+checked = true
+
+[peripheral.RSTCTRL]
+kind = "rstctrl"
+base = 0x0040
+checked = true
+
+[peripheral.SLPCTRL]
+kind = "slpctrl"
+base = 0x0050
+checked = true
+
+[peripheral.CLKCTRL]
+kind = "clkctrl"
+base = 0x0060
+checked = true
+
+[peripheral.BOD]
+kind = "bod"
+base = 0x0080
+interrupts = { VLM = { number = 2, wakeup = ["standby", "power_down"] } }
+checked = true
+
+[peripheral.VREF]
+kind = "vref"
+variant = "basic"
+base = 0x00A0
+checked = true
+
+[peripheral.WDT]
+kind = "wdt"
+base = 0x0100
+checked = true
+
+[peripheral.CPUINT]
+kind = "cpuint"
+base = 0x0110
+checked = true
+
+[peripheral.CRCSCAN]
+kind = "crcscan"
+base = 0x0120
+interrupts = { NMI = 1 }
+checked = true
+
+[peripheral.RTC]
+kind = "rtc"
+base = 0x0140
+checked = true
+
+[peripheral.RTC.interrupts]
+CNT = { number = 6, wakeup = ["standby"] }
+PIT = { number = 7, wakeup = ["standby", "power_down"] }
+
+[peripheral.EVSYS]
+kind = "evsys"
+variant = "basic"
+base = 0x0180
+checked = true
+
+[peripheral.CCL]
+kind = "ccl"
+base = 0x01C0
+checked = true
+
+[peripheral.PORTMUX]
+kind = "portmux"
+base = 0x0200
+checked = true
+
+[peripheral.PORTA]
+kind = "port"
+base = 0x0400
+interrupts = { PORT = { number = 3, wakeup = ["standby", "power_down"] } }
+checked = true
+
+[peripheral.PORTB]
+kind = "port"
+base = 0x0420
+interrupts = { PORT = { number = 4, wakeup = ["standby", "power_down"] } }
+checked = true
+
+[peripheral.PORTC]
+kind = "port"
+base = 0x0440
+interrupts = { PORT = { number = 5, wakeup = ["standby", "power_down"] } }
+checked = true
+
+[peripheral.ADC0]
+kind = "adc"
+base = 0x0600
+checked = true
+
+[peripheral.ADC0.interrupts]
+RESRDY = { number = 17, wakeup = ["standby"] }
+WCOMP = { number = 18, wakeup = ["standby"] }
+
+[peripheral.AC0]
+kind = "ac"
+base = 0x0670
+interrupts = { AC = { number = 16, wakeup = ["standby"] } }
+checked = true
+
+[peripheral.DAC0]
+kind = "dac"
+base = 0x0680
+checked = true
+
+[peripheral.USART0]
+kind = "usart"
+variant = "plain"
+base = 0x0800
+interrupts = { RXC = { number = 22, wakeup = ["standby"] }, DRE = 23, TXC = 24 }
+checked = true
+
+[peripheral.TWI0]
+kind = "twi"
+base = 0x0810
+checked = true
+
+[peripheral.TWI0.interrupts]
+TWIS = { number = 19, wakeup = ["standby", "power_down"] }
+TWIM = 20
+
+[peripheral.SPI0]
+kind = "spi"
+base = 0x0820
+interrupts = { INT = 21 }
+checked = true
+
+[peripheral.TCA0]
+kind = "tca"
+base = 0x0A00
+interrupts = { OVF = 8, HUNF = 9, CMP0 = 10, CMP1 = 11, CMP2 = 12 }
+checked = true
+
+[peripheral.TCB0]
+kind = "tcb"
+base = 0x0A40
+interrupts = { INT = { number = 13, wakeup = ["standby"] } }
+checked = true
+
+[peripheral.TCD0]
+kind = "tcd"
+base = 0x0A80
+interrupts = { OVF = 14, TRIG = 15 }
+checked = true
+
+[peripheral.SYSCFG]
+kind = "syscfg"
+base = 0x0F00
+checked = true
+
+[peripheral.NVMCTRL]
+kind = "nvmctrl"
+base = 0x1000
+interrupts = { EE = 25 }
+checked = true
+
+[peripheral.SIGROW]
+kind = "sigrow"
+base = 0x1100
+checked = true
+
+# Table 5-1. Alternate positions, which PORTMUX selects, are numbered 1.
+[pad]
+PA0 = { functions = [
+  "RESET",
+  "UPDI",
+  "ADC0.AIN0",
+  "CCL.LUT0_IN0",
+], output = "reset", checked = true }
+PA1 = { functions = [
+  "ADC0.AIN1",
+  "SPI0.MOSI",
+  "CCL.LUT0_IN1",
+], af = { 1 = [
+  "USART0.TXD",
+  "TWI0.SDA",
+] }, checked = true }
+PA2 = { functions = [
+  "EVSYS.EVOUT0",
+  "ADC0.AIN2",
+  "SPI0.MISO",
+  "CCL.LUT0_IN2",
+], af = { 1 = [
+  "USART0.RXD",
+  "TWI0.SCL",
+] }, checked = true }
+PA3 = { functions = [
+  "CLKCTRL.EXTCLK",
+  "ADC0.AIN3",
+  "SPI0.SCK",
+  "TCA0.WO3",
+], af = { 1 = "USART0.XCK" }, checked = true }
+PA4 = { functions = [
+  "ADC0.AIN4",
+  "SPI0.SS",
+  "TCA0.WO4",
+  "TCD0.WOA",
+  "CCL.LUT0_OUT",
+], af = { 1 = "USART0.XDIR" }, checked = true }
+PA5 = { functions = [
+  "ADC0.AIN5",
+  "AC0.OUT",
+  "TCA0.WO5",
+  "TCB0.WO",
+  "TCD0.WOB",
+], checked = true }
+PA6 = { functions = ["ADC0.AIN6", "AC0.N0", "DAC0.OUT"], checked = true }
+PA7 = { functions = ["ADC0.AIN7", "AC0.P0", "CCL.LUT1_OUT"], checked = true }
+PB5 = { functions = [
+  "CLKCTRL.CLKOUT",
+  "ADC0.AIN8",
+  "AC0.P1",
+], af = { 1 = "TCA0.WO2" }, checked = true }
+PB4 = { functions = [
+  "ADC0.AIN9",
+  "AC0.N1",
+], af = { 1 = [
+  "TCA0.WO1",
+  "CCL.LUT0_OUT",
+] }, checked = true }
+PB3 = { functions = [
+  "CLKCTRL.TOSC1",
+  "USART0.RXD",
+], af = { 1 = "TCA0.WO0" }, checked = true }
+PB2 = { functions = [
+  "CLKCTRL.TOSC2",
+  "EVSYS.EVOUT1",
+  "USART0.TXD",
+  "TCA0.WO2",
+], checked = true }
+PB1 = { functions = [
+  "ADC0.AIN10",
+  "USART0.XCK",
+  "TWI0.SDA",
+  "TCA0.WO1",
+], checked = true }
+PB0 = { functions = [
+  "ADC0.AIN11",
+  "USART0.XDIR",
+  "TWI0.SCL",
+  "TCA0.WO0",
+], checked = true }
+PC0 = { functions = [
+  "TCD0.WOC",
+], af = { 1 = [
+  "SPI0.SCK",
+  "TCB0.WO",
+] }, checked = true }
+PC1 = { functions = [
+  "TCD0.WOD",
+], af = { 1 = [
+  "SPI0.MISO",
+  "CCL.LUT1_OUT",
+] }, checked = true }
+PC2 = { functions = ["EVSYS.EVOUT2"], af = { 1 = "SPI0.MOSI" }, checked = true }
+PC3 = { functions = [
+  "CCL.LUT1_IN0",
+], af = { 1 = [
+  "SPI0.SS",
+  "TCA0.WO3",
+] }, checked = true }
+
+# Table 36-2. The speed is that of table 36-3 for up to 105 degrees, and linear
+# between its points by figure 36-1.
+[supply]
+VDD = { role = "positive", minimum = "1.8 V", maximum = "5.5 V", speed = { "1.8 V" = "5 MHz", "2.7 V" = "10 MHz", "4.5 V" = "20 MHz" }, checked = true }
+GND = { role = "ground", checked = true }
+
+# Section 4.2.
+[package.SOIC20]
+count = 20
+checked = true
+
+[package.SOIC20.pins]
+1 = "VDD"
+2 = "PA4"
+3 = "PA5"
+4 = "PA6"
+5 = "PA7"
+6 = "PB5"
+7 = "PB4"
+8 = "PB3"
+9 = "PB2"
+10 = "PB1"
+11 = "PB0"
+12 = "PC0"
+13 = "PC1"
+14 = "PC2"
+15 = "PC3"
+16 = "PA0"
+17 = "PA1"
+18 = "PA2"
+19 = "PA3"
+20 = "GND"
+
+# Section 4.3, whose center pad has no number and is
+# not described as a pin.
+[package.VQFN20]
+count = 20
+checked = true
+
+[package.VQFN20.pins]
+1 = "PA2"
+2 = "PA3"
+3 = "GND"
+4 = "VDD"
+5 = "PA4"
+6 = "PA5"
+7 = "PA6"
+8 = "PA7"
+9 = "PB5"
+10 = "PB4"
+11 = "PB3"
+12 = "PB2"
+13 = "PB1"
+14 = "PB0"
+15 = "PC0"
+16 = "PC1"
+17 = "PC2"
+18 = "PC3"
+19 = "PA0"
+20 = "PA1"
+
+# Section 6.10.4: the fuses, with their values as shipped. The reserved ones at
+# 0x03 and 0x09 are not described, and neither are the reserved bits, which are
+# 1 in SYSCFG0.
+[fuse.WDTCFG]
+at = 0x00
+shipped = 0x00
+fields = { WINDOW = "7:4", PERIOD = "3:0" }
+checked = true
+
+[fuse.BODCFG]
+at = 0x01
+shipped = 0x00
+fields = { LVL = "7:5", SAMPFREQ = 4, ACTIVE = "3:2", SLEEP = "1:0" }
+checked = true
+
+[fuse.OSCCFG]
+at = 0x02
+shipped = 0x02
+fields = { OSCLOCK = 7, FREQSEL = "1:0" }
+checked = true
+
+[fuse.TCD0CFG]
+at = 0x04
+shipped = 0x00
+fields = { CMPDEN = 7, CMPCEN = 6, CMPBEN = 5, CMPAEN = 4, CMPD = 3, CMPC = 2, CMPB = 1, CMPA = 0 }
+checked = true
+
+[fuse.SYSCFG0]
+at = 0x05
+shipped = 0xF6
+fields = { CRCSRC = "7:6", RSTPINCFG = "3:2", EESAVE = 0 }
+checked = true
+
+[fuse.SYSCFG1]
+at = 0x06
+shipped = 0x07
+fields = { SUT = "2:0" }
+checked = true
+
+[fuse.APPEND]
+at = 0x07
+shipped = 0x00
+fields = { APPEND = "7:0" }
+checked = true
+
+[fuse.BOOTEND]
+at = 0x08
+shipped = 0x00
+fields = { BOOTEND = "7:0" }
+checked = true
+
+# Section 6.10.4.9.
+[lock.LOCKBIT]
+at = 0x0A
+shipped = 0xC5
+fields = { LB = "7:0" }
+checked = true
+
+# Table 36-16: VIL and VIH, of PA0 as an I/O pin too.
+[[thresholds]]
+vcc = 1.8
+low = { of_vcc = 0.3 }
+high = { of_vcc = 0.7 }
+checked = true
+
+# Table 36-11: VRST_VIL and VRST_VIH.
+[[signal_thresholds.RESET]]
+vcc = 1.8
+low = { of_vcc = 0.2 }
+high = { of_vcc = 0.8 }
+checked = true
+
+# Table 36-16: VOL and VOH. Table 36-1: 40 mA for each I/O pin.
+[output.standard]
+max_sink = "40 mA"
+max_source = "40 mA"
+checked = true
+
+[[output.standard.levels]]
+vcc = 1.8
+low = { volts = 0.36, current = "1.5 mA" }
+high = { volts = 1.44, current = "1.5 mA" }
+checked = true
+
+[[output.standard.levels]]
+vcc = 3.0
+low = { volts = 0.6, current = "7.5 mA" }
+high = { volts = 2.4, current = "7.5 mA" }
+checked = true
+
+[[output.standard.levels]]
+vcc = 5.0
+low = { volts = 1.0, current = "15 mA" }
+high = { volts = 4.0, current = "15 mA" }
+checked = true
+
+# Table 36-16: VOL2 and VOH2, of the RESET pin as an I/O pin.
+[output.reset]
+max_sink = "40 mA"
+max_source = "40 mA"
+checked = true
+
+[[output.reset.levels]]
+vcc = 1.8
+low = { volts = 0.36, current = "0.1 mA" }
+high = { volts = 1.44, current = "0.1 mA" }
+checked = true
+
+[[output.reset.levels]]
+vcc = 3.0
+low = { volts = 0.6, current = "0.25 mA" }
+high = { volts = 2.4, current = "0.25 mA" }
+checked = true
+
+[[output.reset.levels]]
+vcc = 5.0
+low = { volts = 1.0, current = "0.5 mA" }
+high = { volts = 4.0, current = "0.5 mA" }
+checked = true
+
+# DS80000934B, table 36-16: the pull-ups, whose maximum DS40002288A has as 50
+# kohm. Table 36-11: that of the RESET pin, whose typical
+# value the table leaves out.
+[parameter.RP]
+type = "resistance"
+minimum = "20 kohm"
+typical = "35 kohm"
+maximum = "60 kohm"
+checked = true
+
+[parameter."RP(PA0)"]
+type = "resistance"
+minimum = "20 kohm"
+maximum = "60 kohm"
+checked = true
+
+# Table 36-12: the accuracy of the 16/20 MHz oscillator over the full operating
+# range, for each frequency that FREQSEL selects, and its start-up time.
+[parameter."fOSC20M(16)"]
+type = "frequency"
+minimum = "15.2 MHz"
+typical = "16 MHz"
+maximum = "16.8 MHz"
+checked = true
+
+[parameter."fOSC20M(20)"]
+type = "frequency"
+minimum = "19 MHz"
+typical = "20 MHz"
+maximum = "21 MHz"
+checked = true
+
+[parameter."tSTART(OSC20M)"]
+type = "time"
+typical = "8 us"
+checked = true
+
+# Table 36-13: the accuracy of the 32.768 kHz oscillator over the full operating
+# range, and its start-up time.
+[parameter.fOSCULP32K]
+type = "frequency"
+minimum = "22.938 kHz"
+typical = "32.768 kHz"
+maximum = "42.598 kHz"
+checked = true
+
+[parameter."tSTART(OSCULP32K)"]
+type = "time"
+typical = "250 us"
+checked = true
+
+# Table 36-6: the start-up time from any reset's release.
+[parameter.tWAKEUP]
+type = "time"
+typical = "200 us"
+checked = true
+
+# Table 36-11: a pulse on RESET of this length is sure to reset the chip.
+[parameter.tRST]
+type = "time"
+maximum = "2.5 us"
+checked = true
+
+# Table 36-9: below which VDD the chip is in its power-on reset.
+[parameter."VPOR(rising)"]
+type = "voltage"
+minimum = "1.4 V"
+maximum = "1.8 V"
+checked = true
+
+[parameter."VPOR(falling)"]
+type = "voltage"
+minimum = "0.8 V"
+maximum = "1.6 V"
+checked = true
+
+# Table 36-10: the brown-out detector's level by BODLEVEL, with its hysteresis.
+[parameter."VBOD(0)"]
+type = "voltage"
+minimum = "1.7 V"
+typical = "1.8 V"
+maximum = "2.0 V"
+checked = true
+
+[parameter."VBOD(2)"]
+type = "voltage"
+minimum = "2.4 V"
+typical = "2.6 V"
+maximum = "2.9 V"
+checked = true
+
+[parameter."VBOD(7)"]
+type = "voltage"
+minimum = "3.9 V"
+typical = "4.2 V"
+maximum = "4.5 V"
+checked = true
+
+[parameter."VHYS(0)"]
+type = "voltage"
+typical = "25 mV"
+checked = true
+
+[parameter."VHYS(2)"]
+type = "voltage"
+typical = "40 mV"
+checked = true
+
+[parameter."VHYS(7)"]
+type = "voltage"
+typical = "80 mV"
+checked = true
+
+# Table 36-10: how long the detector takes in continuous mode.
+[parameter.tBOD]
+type = "time"
+typical = "7 us"
+checked = true
+
+# Table 36-10: how long the detector takes to start.
+[parameter."tSTART(BOD)"]
+type = "time"
+typical = "40 us"
+checked = true
+
+# Table 36-10: the voltage level monitor's threshold above the detector's level,
+# by VLMLVL. Section 17.5.3 has 5 %, 15 % and 25 %.
+[parameter."VVLM(0)"]
+type = "ratio"
+typical = "4 %"
+checked = true
+
+[parameter."VVLM(1)"]
+type = "ratio"
+typical = "13 %"
+checked = true
+
+[parameter."VVLM(2)"]
+type = "ratio"
+typical = "25 %"
+checked = true
+
+# Table 36-38: how long the operations on a page of flash or of the EEPROM and
+# the erasure of the EEPROM take.
+[parameter."tPROG(WP)"]
+type = "time"
+typical = "2 ms"
+checked = true
+
+[parameter."tPROG(ER)"]
+type = "time"
+typical = "2 ms"
+checked = true
+
+[parameter."tPROG(ERWP)"]
+type = "time"
+typical = "4 ms"
+checked = true
+
+[parameter."tPROG(EEER)"]
+type = "time"
+typical = "4 ms"
+checked = true
+
+# Table 36-22 and section 29.3.1: how long a voltage reference takes to start,
+# and the least VDD for each of its levels.
+[parameter."tSTART(VREF)"]
+type = "time"
+typical = "25 us"
+maximum = "60 us"
+checked = true
+
+[parameter.VDDINT055V]
+type = "voltage"
+minimum = "1.8 V"
+checked = true
+
+[parameter.VDDINT11V]
+type = "voltage"
+minimum = "1.8 V"
+checked = true
+
+[parameter.VDDINT15V]
+type = "voltage"
+minimum = "1.9 V"
+checked = true
+
+[parameter.VDDINT25V]
+type = "voltage"
+minimum = "2.9 V"
+checked = true
+
+[parameter.VDDINT43V]
+type = "voltage"
+minimum = "4.75 V"
+checked = true
+
+# Tables 36-23 and 36-24: the references of the ADCs, and those of the DACs and
+# comparators, over the full range of VDD and temperature, which are within 5 %.
+[parameter."INT055V(ADC)"]
+type = "voltage"
+minimum = "522.5 mV"
+typical = "550 mV"
+maximum = "577.5 mV"
+checked = true
+
+[parameter."INT11V(ADC)"]
+type = "voltage"
+minimum = "1045 mV"
+typical = "1100 mV"
+maximum = "1155 mV"
+checked = true
+
+[parameter."INT15V(ADC)"]
+type = "voltage"
+minimum = "1425 mV"
+typical = "1500 mV"
+maximum = "1575 mV"
+checked = true
+
+[parameter."INT25V(ADC)"]
+type = "voltage"
+minimum = "2375 mV"
+typical = "2500 mV"
+maximum = "2625 mV"
+checked = true
+
+[parameter."INT43V(ADC)"]
+type = "voltage"
+minimum = "4085 mV"
+typical = "4300 mV"
+maximum = "4515 mV"
+checked = true
+
+[parameter."INT055V(DAC)"]
+type = "voltage"
+minimum = "522.5 mV"
+typical = "550 mV"
+maximum = "577.5 mV"
+checked = true
+
+[parameter."INT11V(DAC)"]
+type = "voltage"
+minimum = "1045 mV"
+typical = "1100 mV"
+maximum = "1155 mV"
+checked = true
+
+[parameter."INT15V(DAC)"]
+type = "voltage"
+minimum = "1425 mV"
+typical = "1500 mV"
+maximum = "1575 mV"
+checked = true
+
+[parameter."INT25V(DAC)"]
+type = "voltage"
+minimum = "2375 mV"
+typical = "2500 mV"
+maximum = "2625 mV"
+checked = true
+
+[parameter."INT43V(DAC)"]
+type = "voltage"
+minimum = "4085 mV"
+typical = "4300 mV"
+maximum = "4515 mV"
+checked = true
+
+# Table 36-32 and section 29.3.1: the start-up time of a comparator.
+[parameter."tSTART(AC)"]
+type = "time"
+typical = "1.3 us"
+maximum = "2.5 us"
+checked = true
+
+# Tables 36-32 and 36-33: its propagation delay, and its hysteresis by HYSMODE,
+# without and with the low-power mode.
+[parameter."tPD(AC)"]
+type = "time"
+typical = "50 ns"
+checked = true
+
+[parameter."tPD(AC,LP)"]
+type = "time"
+typical = "150 ns"
+checked = true
+
+[parameter."VHYS(AC0)"]
+type = "voltage"
+minimum = "0 mV"
+typical = "0 mV"
+maximum = "10 mV"
+checked = true
+
+[parameter."VHYS(AC1)"]
+type = "voltage"
+minimum = "0 mV"
+typical = "10 mV"
+maximum = "30 mV"
+checked = true
+
+[parameter."VHYS(AC2)"]
+type = "voltage"
+minimum = "10 mV"
+typical = "30 mV"
+maximum = "90 mV"
+checked = true
+
+[parameter."VHYS(AC3)"]
+type = "voltage"
+minimum = "20 mV"
+typical = "55 mV"
+maximum = "150 mV"
+checked = true
+
+[parameter."VHYS(AC0,LP)"]
+type = "voltage"
+minimum = "0 mV"
+typical = "0 mV"
+maximum = "10 mV"
+checked = true
+
+[parameter."VHYS(AC1,LP)"]
+type = "voltage"
+minimum = "0 mV"
+typical = "10 mV"
+maximum = "30 mV"
+checked = true
+
+[parameter."VHYS(AC2,LP)"]
+type = "voltage"
+minimum = "5 mV"
+typical = "30 mV"
+maximum = "90 mV"
+checked = true
+
+[parameter."VHYS(AC3,LP)"]
+type = "voltage"
+minimum = "12 mV"
+typical = "55 mV"
+maximum = "190 mV"
+checked = true

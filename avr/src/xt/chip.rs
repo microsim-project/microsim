@@ -17,7 +17,7 @@
 //! between them, and hears when the core enters a handler and when RETI returns
 //! from one. From the cycle in which a flag is set, the instruction in progress
 //! ends in one cycle at least, the program counter is pushed in two, and the
-//! JMP at the vector takes three (table 13-1).
+//! JMP at the vector takes three, and a RJMP two (table 13-1).
 //!
 //! # Sleep
 //!
@@ -1188,6 +1188,9 @@ impl Core for Processor {
             ram_start: sram.start,
             ram_end: sram.start + (sram.size - 1),
             lost_writes: errata.has(Erratum::LostWrite).then_some(sleep_control),
+            // A vector has room for a JMP on a chip that has it: DS40002198B
+            // table 7-3, and table 7-2 of the datasheets.
+            long_jumps: device.vector_words == 2,
         });
         let processor = Processor {
             cpu,
@@ -1367,7 +1370,7 @@ fn peripherals(
     let drivers =
         PadDrivers::new(["RP", "RPD"], &pads, outputs, parameters, params, sim, component)?;
     let bonded = Pads::new(device, config.errata()?, &drivers, pins, sim);
-    let events = EventNets::new(sim);
+    let events = EventNets::new(device, sim);
     let analog = Analog::new(&bonded, &drivers, &values.analog, sim);
     let time_out = Time::from_ps(TIME_OUT_CYCLES * 1_000_000_000_000 / values.osculp32k.rate.hz);
 
@@ -1408,7 +1411,7 @@ fn peripherals(
                 map.claim(virtual_base.into(), u32::from(virtual_base) + 3, id);
                 id
             }
-            "portmux" => peripherals.push(name, Storage::portmux(*base, device.port_bases())),
+            "portmux" => peripherals.push(name, Storage::portmux(*base, device)),
             "rstctrl" => peripherals.push(name, rstctrl::new(*base)),
             "sigrow" => {
                 let row = Identity::sigrow(peripheral, device.signature, *serial);

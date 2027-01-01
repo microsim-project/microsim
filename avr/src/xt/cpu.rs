@@ -85,6 +85,9 @@ pub struct Config {
     /// The address of SLPCTRL.CTRLA, if the silicon loses a write of ST or STD
     /// to it or to an address below 64 right after a store to another.
     pub lost_writes: Option<u16>,
+    /// Whether the core has JMP and CALL. Without them their encodings are not
+    /// instructions.
+    pub long_jumps: bool,
 }
 
 /// What [`Bus::read`] and [`Bus::write`] come to.
@@ -551,7 +554,7 @@ impl Cpu {
                     }
                     _ => Err(self.invalid()),
                 },
-                0xC..=0xF => {
+                0xC..=0xF if self.config.long_jumps => {
                     // JMP and CALL. The bits of the address above the second
                     // word are above the flash.
                     let target = u32::from(self.operand_fetch(bus)?);

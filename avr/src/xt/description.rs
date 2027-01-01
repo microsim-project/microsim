@@ -204,7 +204,9 @@ pub fn model(kind: &str) -> Option<&'static [ModelledRegister]> {
 /// one byte each.
 fn only_some_have(kind: &str) -> &'static [&'static str] {
     match kind {
+        "evsys" => &["ASYNCUSER11", "ASYNCUSER12"],
         "usart" => &["CTRLD"],
+        "vref" => &["CTRLC", "CTRLD"],
         _ => &[],
     }
 }

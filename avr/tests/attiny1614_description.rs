@@ -11,7 +11,11 @@ use crate::witness::{
 
 /// Each chip with the last two bytes of its signature, which is the device ID
 /// of section 6.10.2.1, and of table 6-4 in DS40002205A.
-const CHIPS: [(&str, [u8; 2]); 5] = [
+const CHIPS: [(&str, [u8; 2]); 9] = [
+    ("ATtiny417", [0x92, 0x20]),
+    ("ATtiny814", [0x93, 0x22]),
+    ("ATtiny816", [0x93, 0x21]),
+    ("ATtiny817", [0x93, 0x20]),
     ("ATtiny1614", [0x94, 0x22]),
     ("ATtiny1616", [0x94, 0x21]),
     ("ATtiny1617", [0x94, 0x20]),
@@ -138,12 +142,13 @@ fn the_chip_differs_from_its_atdf_only_where_the_datasheet_says_so() {
     assert_eq!(found, DIFFERENCES);
 }
 
-/// The chips with port C differ in what the ATtiny1614 does, but for that.
+/// The other chips differ in what the ATtiny1614 does, but for what they have
+/// more or less of.
 #[test]
-fn the_larger_chips_differ_from_their_atdfs_like_the_attiny1614() {
+fn the_other_chips_differ_from_their_atdfs_like_the_attiny1614() {
     // Table 5-1: which pins each comparator has, CLKOUT, and the outputs
     // without a number.
-    let both = [
+    let with_port_c = [
         "PB4: CCL.LUT0_OUT, not in the ATDF",
         "PB4: AC1.P3, not in the ATDF",
         "PB5: CLKCTRL.CLKOUT, not in the ATDF",
@@ -166,27 +171,40 @@ fn the_larger_chips_differ_from_their_atdfs_like_the_attiny1614() {
     ];
     // DS40002205A section 24.5.11: the chips with 32 KB of flash have CTRLD.
     let with_32_kb = "USART0.CTRLD: not in the ATDF";
-    // Section 38.1: the codes with an R are the same parts on tape and reel.
+    // DS40002288A table 5-1: what the chips with up to 8 KB do not have.
+    let only_with_more = ["ADC1.", "AC1.", "AC2.", "TCB1.", "ADC0.VREFA", "AC0.P2", "AC0.P3"];
+    // Section 38.1: the codes with an R are the same parts on tape and reel. It
+    // does not have those with an ES.
     for (name, own, parts) in [
-        ("ATtiny1616", &[][..], &["MF", "MN", "SF", "SN"][..]),
-        ("ATtiny1617", &with_24_pins[..], &["MF", "MN"]),
+        ("ATtiny417", &with_24_pins[..], &["MF", "MN"][..]),
+        ("ATtiny814", &[], &["SSF", "SSN", "SSNES"]),
+        ("ATtiny816", &[], &["MF", "MN", "MNES", "SF", "SN"]),
+        ("ATtiny817", &with_24_pins, &["MF", "MN", "MNES"]),
+        ("ATtiny1616", &[], &["MF", "MN", "SF", "SN"]),
+        ("ATtiny1617", &with_24_pins, &["MF", "MN"]),
         ("ATtiny3216", &[], &["SF", "SN"]),
         ("ATtiny3217", &with_24_pins, &["MF", "MN"]),
     ] {
         let has_32_kb = name.starts_with("ATtiny32");
+        let is_small = name.len() == "ATtiny817".len();
+        let has_port_c = name != "ATtiny814";
         // The ATDFs of those have the reset value of CRCSCAN.STATUS as it is.
         let is_shared = |other: &&str| {
-            !other.starts_with("ATDF has VPORTC.")
+            !(has_port_c && other.starts_with("ATDF has VPORTC."))
                 && !other.contains("part ")
+                && !(is_small && only_with_more.iter().any(|what| other.contains(what)))
                 && !(has_32_kb && other.starts_with("CRCSCAN.STATUS"))
         };
-        let shared = DIFFERENCES.iter().copied().filter(is_shared);
-        let mut expected: Vec<_> =
-            shared.chain(both).chain(own.iter().copied()).map(str::to_owned).collect();
+        let port_c = with_port_c.iter().filter(|_| has_port_c);
+        let all = DIFFERENCES.iter().chain(port_c).chain(own).filter(|other| is_shared(other));
+        let mut expected: Vec<_> = all.map(|&other| other.to_owned()).collect();
         expected.extend(has_32_kb.then(|| with_32_kb.to_owned()));
         for part in parts {
-            expected.push(format!("ATDF has part {name}-{part}R"));
-            expected.push(format!("part {name}-{part}: not in the ATDF"));
+            let (code, sample) = part.split_at(part.find("ES").unwrap_or(part.len()));
+            expected.push(format!("ATDF has part {name}-{code}R{sample}"));
+            if sample.is_empty() {
+                expected.push(format!("part {name}-{part}: not in the ATDF"));
+            }
         }
         let mut found = differences(&description(name), &atdf(name));
         found.retain(|difference| !is_systematic(difference));
@@ -198,25 +216,29 @@ fn the_larger_chips_differ_from_their_atdfs_like_the_attiny1614() {
 
 /// Sections 6.10.4.3 to 6.10.4.6 of DS40002204A give the fuses' default values
 /// with the reserved bits at 0. The ATDF has those at 1. Section 3.1.1 of
-/// DS80000887C has the values of SYSCFG0 as shipped like the ATDF.
+/// DS80000887C and section 6.10.4.5 of DS40002288A have the values of SYSCFG0
+/// as shipped like the ATDF.
 #[test]
 fn the_fuses_differ_from_the_atdf_only_where_the_datasheet_says_so() {
     // Section 6.10.3: at offset 0x0A, after the fuses.
     let lock = ["lock LOCKBIT: at 10, ATDF at 0"];
     for (name, _) in CHIPS {
-        let expected = [
-            "fuse OSCCFG: shipped 0x2, ATDF Some(126)",
-            if name.starts_with("ATtiny16") {
-                "fuse SYSCFG0: shipped 0xC4, ATDF Some(246)"
-            } else {
-                // DS40002205A section 6.10.4.5.
-                "fuse SYSCFG0: TOUTDIS, not in the ATDF"
-            },
+        let syscfg0 = match name {
+            "ATtiny1614" | "ATtiny1616" | "ATtiny1617" => {
+                Some("fuse SYSCFG0: shipped 0xC4, ATDF Some(246)")
+            }
+            // DS40002205A section 6.10.4.5.
+            "ATtiny3216" | "ATtiny3217" => Some("fuse SYSCFG0: TOUTDIS, not in the ATDF"),
+            _ => None,
+        };
+        let others = [
             "fuse SYSCFG1: shipped 0x7, ATDF Some(255)",
             // Sections 6.10.4.7 and 6.10.4.8 name the bits like the bytes.
             "fuse APPEND: APPEND, not in the ATDF",
             "fuse BOOTEND: BOOTEND, not in the ATDF",
         ];
+        let first = ["fuse OSCCFG: shipped 0x2, ATDF Some(126)"];
+        let expected: Vec<_> = first.into_iter().chain(syscfg0).chain(others).collect();
         assert_eq!(fuse_differences(&description(name), &atdf(name)), expected, "{name}");
         assert_eq!(lock_differences(&description(name), &atdf(name)), lock, "{name}");
     }

@@ -72,7 +72,8 @@ pub struct Machine {
 
 impl Machine {
     /// A machine with `flash` bytes of erased flash, a power of two up to
-    /// 32 KiB, and `ram` bytes of SRAM, up to 2 KiB, that hold 0.
+    /// 32 KiB, and `ram` bytes of SRAM, up to 2 KiB, that hold 0. It has JMP
+    /// and CALL, whatever its size.
     pub fn new(flash: usize, ram: usize) -> Machine {
         assert!(flash.is_power_of_two() && flash <= 0x8000, "flash of {flash} bytes");
         assert!((1..=0x800).contains(&ram), "SRAM of {ram} bytes");
@@ -82,6 +83,7 @@ impl Machine {
             ram_start: mem.ram_start(),
             ram_end: RAM_END,
             lost_writes: None,
+            long_jumps: true,
         };
         Machine { cpu: Cpu::new(config), mem }
     }

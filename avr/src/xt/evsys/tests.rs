@@ -228,7 +228,7 @@ fn a_reserved_setting_faults() {
     }
     let mut mcu = bench();
     // The synchronisation character of UPDI.
-    assert_fault(&mcu.put(ASYNCCH0, 0x12).unwrap_err(), "EVSYS", "without a model");
+    assert_fault(&mcu.put(ASYNCCH0, 0x12).unwrap_err(), "EVSYS", "the event of UPDI");
     for (register, value) in [(SYNCCH0, 0x16), (SYNCCH1, 7), (SYNCCH1, 0x11)] {
         assert_fault(&mcu.put(register, value).unwrap_err(), "EVSYS", "reserved event gen");
     }

@@ -12,6 +12,8 @@ use microsim_core::peripheral::{BusCx, Signal};
 use microsim_core::sim::Builder;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, NetId};
 
+use super::description::Description;
+
 /// The events that are not of a pin, by the names of DS40002204A sections
 /// 14.5.3 and 14.5.4.
 pub const EVENTS: [&str; 27] = [
@@ -75,9 +77,6 @@ pub const HEARD: u32 = 3;
 /// CCL that it does something else to its inputs.
 pub const SETUP: u32 = 4;
 
-/// The peripherals whose events are modelled, as the names of those start.
-const MODELLED: [&str; 9] = ["AC0", "AC1", "AC2", "CCL", "PIT", "RTC", "TCA0", "TCB", "TCD0"];
-
 /// The users with a net of their own.
 const USERS: [&str; 11] = [
     "TCA0",
@@ -94,7 +93,7 @@ const USERS: [&str; 11] = [
 ];
 
 /// The nets of the events of a chip, those of what the users get, and those of
-/// the waveforms.
+/// the waveforms. What is of a peripheral that the chip does not have has none.
 ///
 /// Nothing outside the chip loads them, so their drivers have no particular
 /// characteristics.
@@ -103,13 +102,13 @@ pub struct EventNets {
     events: Vec<Option<(NetId, DriverId)>>,
     users: Vec<(NetId, DriverId)>,
     /// By the places of the waveforms in [`WAVEFORMS`].
-    waveforms: Vec<(NetId, DriverId)>,
+    waveforms: Vec<Option<(NetId, DriverId)>>,
 }
 
 impl EventNets {
-    /// Add the nets to `sim`, all of them low but for the waveforms of the
-    /// USART and the SPI, which nobody knows until those have an output.
-    pub fn new(sim: &mut Builder) -> EventNets {
+    /// Add the nets of `device` to `sim`, all of them low but for the waveforms
+    /// of the USART and the SPI, which nobody knows until those have an output.
+    pub fn new(device: &Description, sim: &mut Builder) -> EventNets {
         let mut net = |name: String, drive: Drive| {
             let net = sim.net_add(name);
             let driver = sim.driver_add(net, Electrical::PLACEHOLDER);
@@ -117,15 +116,19 @@ impl EventNets {
             sim.nets_mut().drive(driver, drive, now);
             (net, driver)
         };
-        let is_modelled = |event: &str| MODELLED.iter().any(|&start| event.starts_with(start));
-        let events = EVENTS
-            .iter()
-            .map(|event| is_modelled(event).then(|| net((*event).to_owned(), Drive::Low)));
+        let has = |signal: &str| {
+            let owner = signal.split(['_', '.']).next().unwrap_or(signal);
+            let owner = if owner == "PIT" { "RTC" } else { owner };
+            device.peripherals.iter().any(|peripheral| peripheral.name == owner)
+        };
+        let events =
+            EVENTS.iter().map(|event| has(event).then(|| net((*event).to_owned(), Drive::Low)));
         let events = events.collect();
         let users = USERS.iter().map(|user| net(format!("EVSYS.{user}"), Drive::Low)).collect();
         let waveforms = WAVEFORMS.iter().map(|name| {
             let is_known = !name.starts_with("USART") && !name.starts_with("SPI");
-            net(format!("CCL.{name}"), if is_known { Drive::Low } else { Drive::Unknown })
+            let drive = if is_known { Drive::Low } else { Drive::Unknown };
+            has(name).then(|| net(format!("CCL.{name}"), drive))
         });
         let waveforms = waveforms.collect();
         EventNets { events, users, waveforms }
@@ -146,13 +149,13 @@ impl EventNets {
     }
 
     /// The nets of the waveforms, by their places in [`WAVEFORMS`].
-    pub fn waveforms(&self) -> [NetId; WAVEFORMS.len()] {
-        std::array::from_fn(|waveform| self.waveforms[waveform].0)
+    pub fn waveforms(&self) -> [Option<NetId>; WAVEFORMS.len()] {
+        std::array::from_fn(|waveform| self.waveforms[waveform].map(|(net, _)| net))
     }
 
     /// What drives the net of the waveform `name`, if it has one.
     pub fn waveform(&self, name: &str) -> Option<DriverId> {
-        Some(self.waveforms[waveform(name)?].1)
+        Some(self.waveforms[waveform(name)?]?.1)
     }
 
     /// The waveforms named `names`, for the peripheral that has them. They

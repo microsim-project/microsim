@@ -5,7 +5,7 @@
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
 
-use super::description::ModelledRegister;
+use super::description::{Description, ModelledRegister};
 use super::pins::{Shared, Told};
 
 /// The general purpose I/O registers, which do nothing. DS40002204A section
@@ -31,7 +31,7 @@ pub const PORTMUX: &[ModelledRegister] = &[
 pub struct Storage {
     base: u32,
     /// The bits of each register that there are. The others read as 0.
-    bits: &'static [u8],
+    bits: Vec<u8>,
     values: Vec<u8>,
     /// Where the ports are that the port multiplexer tells.
     ports: Vec<u16>,
@@ -43,15 +43,17 @@ impl Storage {
         Storage::new(base, &[0xFF; 4])
     }
 
-    /// The port multiplexer at `base` of the ports at `ports`. DS40002204A
-    /// sections 15.3.1 to 15.3.4.
-    pub fn portmux(base: u16, ports: Vec<u16>) -> Storage {
-        Storage { ports, ..Storage::new(base, &[0x37, 0x15, 0x3F, 0x03]) }
+    /// The port multiplexer at `base` of `device`. DS40002204A sections 15.3.1
+    /// to 15.3.4. CTRLD has a bit for each TCB.
+    pub fn portmux(base: u16, device: &Description) -> Storage {
+        let timers = device.peripherals.iter().filter(|other| other.kind == "tcb").count();
+        let bits = [0x37, 0x15, 0x3F, (1 << timers) - 1];
+        Storage { ports: device.port_bases(), ..Storage::new(base, &bits) }
     }
 
-    fn new(base: u16, bits: &'static [u8]) -> Storage {
+    fn new(base: u16, bits: &[u8]) -> Storage {
         let values = vec![0; bits.len()];
-        Storage { base: base.into(), bits, values, ports: Vec::new() }
+        Storage { base: base.into(), bits: bits.to_vec(), values, ports: Vec::new() }
     }
 }
 

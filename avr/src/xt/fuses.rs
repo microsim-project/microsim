@@ -18,6 +18,9 @@ use super::{bod, wdt};
 /// The bytes in a block of flash, in which BOOTEND counts. Section 6.10.4.8.
 const BLOCK: u32 = 256;
 
+/// The most flash of the chips that take any setting of BOOTEND and APPEND.
+const SMALL_FLASH: u32 = 0x2000;
+
 /// Where avr-gcc links the `.eeprom`, `.fuse`, `.lock` and `.signature`
 /// sections, and has a region for the user row, by avr-ld's linker script
 /// `avrxmega3.xn`.
@@ -131,6 +134,8 @@ impl Selected {
         };
         let detector = detector(value("ACTIVE")?, value("SLEEP")?, value("LVL")?)?;
         let sampfreq = value("SAMPFREQ")? << 4;
+        let flash = device.memories.flash.size.into();
+        let sections = sections(flash, value("BOOTEND")?, value("APPEND")?)?;
         Ok(Selected {
             mhz,
             start_up: Time::from_ms(start_up),
@@ -139,16 +144,27 @@ impl Selected {
             watchdog,
             fault_control: value("TCD0CFG")?,
             detector: bod::Settings { sampfreq, ..detector },
-            application: u32::from(value("BOOTEND")?) * BLOCK / 2,
-            sections: sections(device, value("BOOTEND")?, value("APPEND")?)?,
+            application: if sections.boot < flash { sections.boot / 2 } else { 0 },
+            sections,
         })
     }
 }
 
-/// The sections of flash with BOOTEND and APPEND. Table 9-1.
-fn sections(device: &Description, boot: u8, code: u8) -> Result<Sections, String> {
-    let flash = u32::from(device.memories.flash.size);
+/// The sections of `flash` bytes of flash with BOOTEND and APPEND. Table 9-1.
+///
+/// The datasheets of the chips with up to 8 KB say what every setting does:
+/// table 9-1 of DS40002287A and DS40002288A, and its notes. A section that
+/// would end past the flash has the default, which is 0.
+fn sections(flash: u32, boot: u8, code: u8) -> Result<Sections, String> {
     let [boot, code] = [boot, code].map(|blocks| u32::from(blocks) * BLOCK);
+    if flash <= SMALL_FLASH {
+        let [boot, code] = [boot, code].map(|end| if end > flash { 0 } else { end });
+        return Ok(match (boot, code) {
+            (0, _) => Sections { boot: flash, code: flash },
+            (_, 0) => Sections { boot, code: flash },
+            _ => Sections { boot, code: code.max(boot) },
+        });
+    }
     if boot.max(code) > flash {
         return Err("a section of flash ends past it (BOOTEND, APPEND)".to_owned());
     }

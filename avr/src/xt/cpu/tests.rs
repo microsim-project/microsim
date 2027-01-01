@@ -58,8 +58,13 @@ impl Bench {
     fn new(program: &[u16]) -> Bench {
         let mut flash = vec![0; 0x2000];
         flash[..program.len()].copy_from_slice(program);
-        let config =
-            Config { pc_mask: 0x1FFF, ram_start: RAM_START, ram_end: RAM_END, lost_writes: None };
+        let config = Config {
+            pc_mask: 0x1FFF,
+            ram_start: RAM_START,
+            ram_end: RAM_END,
+            lost_writes: None,
+            long_jumps: true,
+        };
         let mem = Memory { flash, ram: vec![Some(0); 0x800] };
         Bench { cpu: Cpu::new(config), mem }
     }

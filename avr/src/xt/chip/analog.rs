@@ -7,7 +7,7 @@ use microsim_core::sim::net::{Drive, DriverId, NetId, Rails};
 use microsim_core::sim::{Builder, Sim, Time};
 use microsim_desc::PadDrivers;
 
-use super::super::vref::{LEVELS, Levels, Vref};
+use super::super::vref::{LEVELS, Levels, Source, Vref};
 use super::super::{ac, adc, dac};
 use super::{
     Description, EventNets, INTERNAL, Pads, PeripheralDescription, PeripheralId, Peripherals,
@@ -109,9 +109,15 @@ impl<'a> Analog<'a> {
         Ok(Some(match &peripheral.kind[..] {
             "vref" => {
                 let others = self.pads.device.peripherals.iter();
-                let users = others.filter(|other| matches!(&other.kind[..], "dac" | "ac"));
+                let users = others.clone().filter(|other| matches!(&other.kind[..], "dac" | "ac"));
                 let users = users.map(|user| user.base).collect();
-                peripherals.push(name, Vref::new(peripheral.base, users))
+                let references = others.filter_map(|other| match &other.kind[..] {
+                    "adc" => Some(number(other).map(Source::Adc)),
+                    "dac" => Some(number(other).map(Source::Dac)),
+                    _ => None,
+                });
+                let references = references.collect::<Result<_, _>>()?;
+                peripherals.push(name, Vref::new(peripheral.base, references, users))
             }
             "dac" => peripherals.push(name, self.dac(peripheral, sim)?),
             "ac" => peripherals.push(name, self.ac(peripheral, events, sim)?),

@@ -82,6 +82,7 @@ checked = true
 
 [peripheral.VREF]
 kind = "vref"
+variant = "full"
 base = 0x00A0
 checked = true
 
@@ -112,6 +113,7 @@ PIT = { number = 7, wakeup = ["standby", "power_down"] }
 
 [peripheral.EVSYS]
 kind = "evsys"
+variant = "full"
 base = 0x0180
 checked = true
 

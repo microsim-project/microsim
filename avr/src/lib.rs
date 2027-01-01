@@ -13,8 +13,9 @@
 //! `chips/attiny261a`, the ATtiny441 and ATtiny841 in `chips/attiny441`, the
 //! ATtiny828 in `chips/attiny828`, the ATtiny1634 in `chips/attiny1634`, the
 //! ATtiny87 and ATtiny167 in `chips/attiny87`, the ATtiny43U in
-//! `chips/attiny43u`, and the ATtiny1614, ATtiny1616, ATtiny1617, ATtiny3216
-//! and ATtiny3217 in `chips/attiny1614`.
+//! `chips/attiny43u`, and the ATtiny417, ATtiny814, ATtiny816, ATtiny817,
+//! ATtiny1614, ATtiny1616, ATtiny1617, ATtiny3216 and ATtiny3217 in
+//! `chips/attiny1614`.
 //!
 //! Each ATmega has its ports, external interrupts, EEPROM, Timer/Counter0 and
 //! 1, USARTs, SPI, watchdog and self-programming of the flash modelled. The
@@ -147,6 +148,8 @@ pub mod attiny3217;
 pub mod attiny4;
 #[cfg(feature = "rc")]
 pub mod attiny40;
+#[cfg(feature = "xt")]
+pub mod attiny417;
 #[cfg(feature = "classic")]
 pub mod attiny4313;
 #[cfg(feature = "classic")]
@@ -169,6 +172,12 @@ mod attiny48_family;
 mod attiny4_family;
 #[cfg(feature = "rc")]
 pub mod attiny5;
+#[cfg(feature = "xt")]
+pub mod attiny814;
+#[cfg(feature = "xt")]
+pub mod attiny816;
+#[cfg(feature = "xt")]
+pub mod attiny817;
 #[cfg(feature = "classic")]
 pub mod attiny828;
 #[cfg(feature = "classic")]
@@ -354,6 +363,14 @@ pub const CHIPS: &[fn() -> Result<microsim_desc::Chip, microsim_desc::Error>] = 
     attiny441_family::attiny841,
     #[cfg(feature = "classic")]
     attiny828::description,
+    #[cfg(feature = "xt")]
+    attiny1614_family::attiny417,
+    #[cfg(feature = "xt")]
+    attiny1614_family::attiny814,
+    #[cfg(feature = "xt")]
+    attiny1614_family::attiny816,
+    #[cfg(feature = "xt")]
+    attiny1614_family::attiny817,
     #[cfg(feature = "xt")]
     attiny1614_family::attiny1614,
     #[cfg(feature = "xt")]

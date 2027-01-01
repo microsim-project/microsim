@@ -167,9 +167,9 @@ pub struct LutWires {
 #[derive(Clone, Debug)]
 pub struct Wires {
     pub luts: [LutWires; 2],
-    /// The nets of the peripherals' waveforms, by their places in
-    /// [`events::WAVEFORMS`].
-    pub waveforms: [NetId; events::WAVEFORMS.len()],
+    /// The nets of the waveforms of the peripherals that the chip has, by their
+    /// places in [`events::WAVEFORMS`].
+    pub waveforms: [Option<NetId>; events::WAVEFORMS.len()],
     /// The registers of the peripherals that have those.
     pub sources: Vec<u16>,
     /// The events LUT0 and LUT1.
@@ -387,7 +387,7 @@ impl Regs {
 
     /// The net of the waveform that `input` has with `insel`.
     fn waveform(&self, insel: u8, input: usize) -> Option<NetId> {
-        Some(self.wires.waveforms[waveform(insel, input)?])
+        self.wires.waveforms[waveform(insel, input)?]
     }
 
     /// The level that the input `input` of `lut` has.

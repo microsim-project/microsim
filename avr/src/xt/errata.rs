@@ -79,8 +79,32 @@ type Table = &'static [(Erratum, &'static str)];
 
 /// The tables of the chips that each is of.
 const TABLES: &[(&[&str], Table)] = &[
+    (&["ATtiny417", "ATtiny814", "ATtiny816", "ATtiny817"], ATTINY417_814_816_817),
     (&["ATtiny1614", "ATtiny1616", "ATtiny1617"], ATTINY1614_1616_1617),
     (&["ATtiny3216", "ATtiny3217"], ATTINY3216_3217),
+];
+
+/// DS80000934B chapter 1. Revision B is the only one.
+const ATTINY417_814_816_817: Table = &[
+    (AcFlag, "B"),
+    (AdcPendingEvent, "B"),
+    (AdcResultHigh, "B"),
+    (AdcFreeRunning, "B"),
+    (CclLink, "B"),
+    (CclLatch, "B"),
+    (LostWrite, "B"),
+    (RtcPrescaler, "B"),
+    (RtcHalfPeriod, "B"),
+    (RtcStopsPit, "B"),
+    (TcbCaptureHigh, "B"),
+    (TcbPrescaledClock, "B"),
+    (TcdAutoUpdate, "B"),
+    (TcdFalseEvents, "B"),
+    (TwiTimeOut, "B"),
+    (TwiStart, "B"),
+    (TwiExtraPulse, "B"),
+    (TwiQuickCommand, "B"),
+    (UsartFalseStart, "B"),
 ];
 
 /// DS80000886C table 2-1.
@@ -163,6 +187,15 @@ mod tests {
         assert!(has("A", TcdAutoUpdate) && !has("B", TcdAutoUpdate));
         assert!(has("A", CclLink) && has("B", CclLink));
         assert!(!has("B", LostWrite));
+    }
+
+    /// DS80000934B chapter 1 has neither the erratum of SAMPLEN nor that of the
+    /// start-of-frame detection.
+    #[test]
+    fn a_chip_has_no_errata_that_its_document_leaves_out() {
+        let errata = Errata::of("ATtiny817", "B").unwrap();
+        assert!(errata.has(LostWrite) && errata.has(TcdAutoUpdate));
+        assert!(!errata.has(AdcSampleLength) && !errata.has(UsartStartOfFrame));
     }
 
     /// DS80000887C chapter 1.
