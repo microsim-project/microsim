@@ -1931,6 +1931,8 @@ pub struct AddressMap {
     ranges: Vec<(u32, u32, PeripheralId)>,
     /// The addresses with several owners, each with those after its first.
     shared: Vec<(u32, Vec<PeripheralId>)>,
+    /// The ranges that are a part of their owner with a name of its own.
+    parts: Vec<(u32, u32, String)>,
 }
 
 impl AddressMap {
@@ -1947,6 +1949,26 @@ impl AddressMap {
         let clear_after = at == self.ranges.len() || last < self.ranges[at].0;
         assert!(clear_before && clear_after, "addresses {first:#x}..={last:#x} are already taken");
         self.ranges.insert(at, (first, last, owner));
+    }
+
+    /// Give the addresses `first..=last` to a peripheral as [`Self::claim`]
+    /// does, as a part of it that is called `name`: one of several alike that
+    /// it models together. A fault of an access there has that name.
+    pub fn claim_part(
+        &mut self,
+        name: impl Into<String>,
+        first: u32,
+        last: u32,
+        owner: PeripheralId,
+    ) {
+        self.claim(first, last, owner);
+        self.parts.push((first, last, name.into()));
+    }
+
+    /// The name of the part at an address, if [`Self::claim_part`] gave it one.
+    pub(crate) fn part(&self, addr: u32) -> Option<&str> {
+        let part = self.parts.iter().find(|&&(first, last, _)| (first..=last).contains(&addr));
+        part.map(|(.., name)| &name[..])
     }
 
     /// Give the address `addr` to several peripherals: a register of which each

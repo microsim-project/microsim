@@ -1260,7 +1260,7 @@ impl Io {
     ) -> Result<Option<u32>, ComponentFault> {
         if self.held.contains(&id) && !self.peripherals.get(id).is_reached_in_reset() {
             let what = "an access to it while it is held in reset";
-            return Err(self.named(id, PeripheralFault::Unmodelled { what }));
+            return Err(self.named_at(access.addr(), id, PeripheralFault::Unmodelled { what }));
         }
         if !self.settling.is_empty() {
             self.check_settled(id, cx);
@@ -1278,7 +1278,7 @@ impl Io {
             }
         });
         cx.interrupt_sources_set(None);
-        result.map_err(|fault| self.named(id, fault))
+        result.map_err(|fault| self.named_at(access.addr(), id, fault))
     }
 
     /// Which sources of each peripheral but `reader` request each line at
@@ -1372,6 +1372,15 @@ impl Io {
     /// `fault`, raised by the peripheral `id`, with its name.
     fn named(&self, id: PeripheralId, fault: PeripheralFault) -> ComponentFault {
         ComponentFault::Peripheral { peripheral: self.peripherals.name(id).to_owned(), fault }
+    }
+
+    /// `fault`, of an access at `addr` to the peripheral `id`, with the name of
+    /// the peripheral or of the part of it that is there.
+    fn named_at(&self, addr: u32, id: PeripheralId, fault: PeripheralFault) -> ComponentFault {
+        match self.map.part(addr) {
+            Some(part) => ComponentFault::Peripheral { peripheral: part.to_owned(), fault },
+            None => self.named(id, fault),
+        }
     }
 
     /// Report an access to the peripheral `id` if it has yet to settle, once.

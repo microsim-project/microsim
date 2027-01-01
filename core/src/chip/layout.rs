@@ -927,6 +927,20 @@ impl Layout {
         self
     }
 
+    /// Give a peripheral the addresses `first..=last` too, as a part of it that
+    /// is called `name`: one of several alike that it models together. A fault
+    /// of an access there has that name.
+    pub fn claim_part(
+        &mut self,
+        peripheral: PeripheralId,
+        name: impl Into<String>,
+        first: u32,
+        last: u32,
+    ) -> &mut Self {
+        self.map.claim_part(name, first, last, peripheral);
+        self
+    }
+
     /// Put what `wrap` makes of a peripheral in its place, such as one that
     /// refuses some of its accesses.
     pub fn wrap<P: Peripheral>(

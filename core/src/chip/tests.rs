@@ -481,6 +481,7 @@ impl Bench {
         map.claim(0x10, 0x13, ids[0]);
         map.claim(0x20, 0x23, ids[1]);
         map.claim_shared(0x50, &ids);
+        map.claim_part("PART", 0x60, 0x63, ids[1]);
         let io = Io::new(peripherals, map);
         let clock = Clock::new(1_000_000);
         let mem = Box::new(Ram::default());
@@ -2245,6 +2246,20 @@ fn a_fault_other_than_a_bus_error_stops_the_run_and_is_not_answered() {
     let fault = ComponentFault::Peripheral { peripheral: "SECOND".into(), fault };
     assert_eq!(bench.master_start(5), Some(fault));
     assert_eq!(bench.answers(), []);
+}
+
+/// One that models several alike faults with the name of the one at the
+/// address.
+#[test]
+fn a_fault_of_a_part_of_a_peripheral_has_the_parts_name() {
+    let mut bench = Bench::of(|_| (Probe::default(), Unmodelled));
+    for (addr, name) in [(0x20, "SECOND"), (0x60, "PART"), (0x63, "PART")] {
+        for access in [IoAccess::Read(addr, Size::Byte), IoAccess::Write(addr, Size::Byte, 0)] {
+            let fault = PeripheralFault::Unmodelled { what: "this register" };
+            let fault = ComponentFault::Peripheral { peripheral: name.into(), fault };
+            assert_eq!(bench.at(5, |io, cx| io.access(access, cx)), Err(fault));
+        }
+    }
 }
 
 /// A core's memory that does not say what a bus master's access to it
