@@ -41,6 +41,8 @@
 //!
 //! The frequency counter measures any of these clocks: see [`counter`].
 //!
+//! The DORMANT state stops all of them: see [`dormant`].
+//!
 //! The resus circuit has `clk_sys` run from `clk_ref` if its PLL stops: see
 //! [`resus`].
 //!
@@ -57,6 +59,7 @@
 // say for how long. The model switches at once.
 
 mod counter;
+pub(crate) mod dormant;
 pub(crate) mod gates;
 pub(crate) mod inputs;
 pub(crate) mod outputs;
@@ -66,6 +69,7 @@ pub(crate) mod variant;
 use std::task::Waker;
 
 use counter::Counter;
+use dormant::Still;
 use gates::{AtWork, Gated, Gates, PERI, To};
 use microsim_core::chip::{DomainId, OscillatorSource};
 use microsim_core::peripheral::task::Cx;
@@ -268,6 +272,9 @@ pub(crate) const UNSTABLE: &str = "a clock from a crystal oscillator that is not
 const NO_OUTPUT: &str = "a clock from a PLL that has no output";
 const DISABLED: &str = "a clock from a generator that is disabled";
 
+/// Why nothing can run from the ring oscillator while it is disabled.
+pub(crate) const RING_OFF: &str = "a clock from the ring oscillator while it is disabled";
+
 /// The crystal oscillator, while it is enabled.
 #[derive(Clone, Copy)]
 pub(crate) struct Xosc {
@@ -298,8 +305,9 @@ pub(crate) struct Start {
 pub(crate) struct Tree {
     variant: &'static Variant,
     pub(crate) start: Start,
-    /// The frequency of the ring oscillator's output, in hertz.
-    rosc_hz: u64,
+    /// The frequency of the ring oscillator's output, in hertz, or why nothing
+    /// can run from it.
+    pub(crate) rosc: Result<u64, &'static str>,
     /// The crystal oscillator, if it is enabled.
     pub(crate) xosc: Option<Xosc>,
     /// The system PLL and the USB PLL.
@@ -316,6 +324,8 @@ pub(crate) struct Tree {
     resus: Resus,
     /// The gates of the clocks at their destinations.
     pub(crate) gates: Gates,
+    /// The last standstill of the clocks, in the DORMANT state.
+    still: Option<Still>,
     /// The tick generators: the RP2040's [`WATCHDOG_TICK`] alone, or the
     /// RP2350's in the order of its TICKS.
     pub(crate) tickers: [Ticker; TICKERS],
@@ -331,7 +341,7 @@ impl Tree {
         Tree {
             variant,
             start,
-            rosc_hz: start.rosc_hz,
+            rosc: Ok(start.rosc_hz),
             xosc: None,
             plls: [Pll::Off; 2],
             pins: [None; 3],
@@ -343,13 +353,15 @@ impl Tree {
             div: [div_1; 8],
             resus: Resus::new(),
             gates: Gates::RESET,
+            still: None,
             tickers: [Ticker::OFF; TICKERS],
         }
     }
 
-    /// The tree with the ring oscillator's output at `rosc_hz`.
-    pub(crate) fn with_rosc(self, rosc_hz: u64) -> Tree {
-        Tree { rosc_hz, ..self }
+    /// The tree with the ring oscillator's output at `rosc`, in hertz, or why
+    /// nothing can run from it.
+    pub(crate) fn with_rosc(self, rosc: Result<u64, &'static str>) -> Tree {
+        Tree { rosc, ..self }
     }
 
     /// The tree with the crystal oscillator as `xosc`, or disabled.
@@ -426,6 +438,11 @@ impl Tree {
         sources.chain(enabled.map(|index| self.aux(index))).flatten().any(is)
     }
 
+    /// Whether a generator that runs has the ring oscillator as its source.
+    pub(crate) fn runs_from_rosc(&self) -> bool {
+        self.runs_from(|source| matches!(source, Source::Rosc))
+    }
+
     /// Whether a generator that runs has the crystal oscillator as its source.
     pub(crate) fn runs_from_xosc(&self) -> bool {
         self.runs_from(|source| matches!(source, Source::Xosc))
@@ -445,7 +462,7 @@ impl Tree {
             Source::Clock(index) => self.generator_rate(index, now),
             Source::PllSys => pll(0),
             Source::PllUsb => pll(1),
-            Source::Rosc => own(self.rosc_hz),
+            Source::Rosc => own(self.rosc?),
             Source::Lposc => own(self.start.lposc_hz.ok_or("a clock from an LPOSC")?),
             Source::Untold(what) => Err(what),
             Source::Xosc => self.xosc_rate(now),
@@ -535,7 +552,7 @@ impl Tree {
     pub(crate) fn tick_count(&self, which: usize, now: Time) -> u64 {
         let Ticker { ticks, at, .. } = self.tickers[which];
         let Tick::Every { cycles, ref_hz } = self.ticking(which, now) else { return ticks };
-        let elapsed = u128::from((now - at).as_ps());
+        let elapsed = u128::from((self.time_awake(now) - at).as_ps());
         ticks + (elapsed * u128::from(ref_hz) / (u128::from(cycles) * PS)) as u64
     }
 
@@ -546,7 +563,7 @@ impl Tree {
         let Tick::Every { cycles, ref_hz } = self.ticking(which, now) else { return None };
         let ahead = u128::from(count.checked_sub(ticks)?);
         let ps = (ahead * u128::from(cycles) * PS).div_ceil(u128::from(ref_hz));
-        Some(at + Time::from_ps(ps as u64))
+        Some(self.time_of_awake(at + Time::from_ps(ps as u64)))
     }
 
     /// The tree with the tick generator `which` `enabled`, or not, and making a
@@ -573,13 +590,13 @@ impl Tree {
         }
         let mut tree = Tree::new(self.variant, self.start);
         if self.variant.tick_outlasts_watchdog {
-            tree.tickers = self.tickers;
+            tree.tickers = self.settled().tickers;
         }
         if (self.ref_div, self.sys_div) != (tree.ref_div, tree.sys_div) {
             return Err("a watchdog reset while clk_ref or clk_sys has a divisor");
         }
         if !resets.rosc {
-            tree.rosc_hz = self.rosc_hz;
+            tree.rosc = self.rosc;
         }
         if !resets.xosc {
             tree.xosc = self.xosc;
@@ -705,12 +722,19 @@ impl Tree {
 
     /// Whether every generator that is enabled has a source that gives a
     /// clock at `now`, or what about one has no model.
+    ///
+    /// `clk_rtc` may be without one, as an RTC that needs it has a check of its
+    /// own, and so may the RP2350's `clk_hstx`, as the HSTX has no model. The
+    /// Pico SDK stops the PLL under `clk_rtc` before it goes dormant.
     fn generators_check(&self, now: Time) -> Result<(), &'static str> {
         for index in 0..self.ctrl.len() {
             if self.ctrl[index] & ENABLE == 0 {
                 continue;
             }
-            self.rate(self.aux(index)?, now)?;
+            match self.rate(self.aux(index)?, now) {
+                Err(NO_OUTPUT) if index == CLK_RTC => {}
+                rate => _ = rate?,
+            }
             if index < OUTPUTS && self.div[index] & self.variant.frac() != 0 {
                 return Err("a fractional divisor of clk_rtc");
             }
@@ -743,7 +767,8 @@ impl Tree {
         let now = cx.clock.time_of_edge(cx.cycle);
         let stands_still = self.resuscitate(now).map_err(Refused::Unmodelled)?;
         let shared = cx.shared::<Shared>();
-        let old = shared.clocks;
+        let old = shared.clocks.settled();
+        self = self.settled();
         let waits = shared.timers.iter().filter(|timer| timer.needs_clocks());
         let armed = waits.fold(0, |armed, timer| armed | 1_u32 << timer.generator);
         let at_work = AtWork::of(shared);
@@ -1141,6 +1166,12 @@ impl Block for Clocks {
     /// a clock on a pin that something runs from changes, and as an output that
     /// waits is low.
     fn poll(&mut self, cx: &mut BusCx) {
+        dormant::follow(self.waker.as_ref(), cx);
+        let now = cx.moment();
+        if cx.shared::<Shared>().clocks.is_dormant(now) && self.counter.is_counting(now) {
+            let what = "the DORMANT state while the frequency counter counts";
+            return cx.fault(PeripheralFault::Unmodelled { what });
+        }
         if let Err(Refused::Unmodelled(what)) = self.sleep_follow(cx) {
             return cx.fault(PeripheralFault::Unmodelled { what });
         }
@@ -1507,6 +1538,37 @@ mod tests {
                 fault: PeripheralFault::Unmodelled { what: under }
             }))
         );
+    }
+
+    /// A PLL that stops under `clk_rtc` stops it, which only an RTC that needs
+    /// it minds.
+    ///
+    /// Table 235: 0 in AUXSRC of CLK_RTC_CTRL is the USB PLL. The Pico SDK
+    /// 2.3.1 does this in `low_power_setup_clocks_for_dormant`.
+    #[test]
+    fn a_pll_may_stop_under_clk_rtc_while_the_rtc_does_not_need_it() {
+        const PLL_USB: u32 = 0x4002_C000;
+        const RTC: u32 = 0x4005_C000;
+        let pll_stopped = |rtc: bool| {
+            let mut chip = crate::tests::chip_with_xosc();
+            crate::tests::release(&mut chip, "RTC");
+            chip.write(PLL_USB + 0x8, Size::Word, 100).unwrap();
+            chip.write(PLL_USB + 0xC, Size::Word, 5 << 16 | 5 << 12).unwrap();
+            chip.write(PLL_USB + 0x4, Size::Word, 0x04).unwrap();
+            // To 46875 Hz.
+            chip.write(CLK_RTC_CTRL + 4, Size::Word, 1024 << 8).unwrap();
+            chip.write(CLK_RTC_CTRL, Size::Word, 1 << 11).unwrap();
+            if rtc {
+                chip.write(RTC, Size::Word, 46_874).unwrap();
+                chip.write(RTC + 0xC, Size::Word, 1).unwrap();
+            }
+            let stopped = chip.write(PLL_USB + 0x4, Size::Word, 0x2D);
+            stopped.and_then(|()| chip.write(RTC + 0xC, Size::Word, 1))
+        };
+        for (rtc, text) in [(false, "clk_rtc"), (true, "a change of clk_rtc while the RTC")] {
+            let fault = pll_stopped(rtc).unwrap_err().to_string();
+            assert!(fault.contains(text), "{fault}");
+        }
     }
 
     /// What a generator does besides running from a source is a fault.

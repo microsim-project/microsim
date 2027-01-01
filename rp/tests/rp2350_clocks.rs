@@ -537,6 +537,8 @@ fn the_resus_circuit_revives_a_chip_whose_pll_stops() {
     assert!(runs_at(&mut mcu, 150_000_000));
     write_all(&mut mcu, &[(INTE, 1), (RESUS_CTRL, 1 << 8 | 6)]);
     write_all(&mut mcu, &[(PLL_SYS + PLL_PWR + SET, 1)]);
+    // The chip stands still until the circuit finds that it does.
+    mcu.advance_to(mcu.now() + Time::from_us(1)).unwrap();
     assert!(runs_at(&mut mcu, 12_000_000));
     assert_eq!([RESUS_STATUS, INTS].map(|addr| read(&mut mcu, addr)), [1, 1]);
     write_all(&mut mcu, &[(PLL_SYS + PLL_PWR + CLR, 1), (RESUS_CTRL + SET, 1 << 16)]);

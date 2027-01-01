@@ -33,7 +33,9 @@ use microsim_core::sim::{Time, first};
 use crate::Shared;
 use crate::bus::{Block, Bus, Modelled, Refused};
 use crate::clocks::Tree;
-use crate::clocks::gates::{self, Mask};
+#[cfg(feature = "rp2040")]
+use crate::clocks::gates;
+use crate::clocks::gates::Mask;
 
 const TIMEHW: u32 = 0x00;
 const TIMELW: u32 = 0x04;

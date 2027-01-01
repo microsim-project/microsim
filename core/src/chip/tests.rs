@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -14,7 +15,7 @@ use crate::peripheral::{
     Rights, Signal, WaitFor, WaitRequest,
 };
 use crate::sim::net::{Drive, DriverId, Electrical, Nets, Square};
-use crate::sim::{ClockChange, Effect, Watch, WatchRequest, first, join};
+use crate::sim::{ClockChange, Effect, Sim, Watch, WatchRequest, first, join};
 use crate::units::Frequency;
 
 /// The component that the drivers of these tests belong to.
@@ -3016,4 +3017,99 @@ fn a_shared_register_whose_answer_would_come_later_faults() {
         },
     };
     assert_eq!(bench.at(5, |io, cx| io.access(write, cx)), Err(fault));
+}
+
+/// A core that writes to the peripheral at 0 as its first instruction, and then
+/// counts a cycle with each.
+struct Runner(u64);
+
+impl Core for Runner {
+    type Memory = Ram;
+    type Config = ();
+
+    fn build(_: &mut Builder, (): (), _: Wiring) -> Result<Machine<Self>, BuildError> {
+        unreachable!("these tests put the parts together")
+    }
+
+    fn now(&self) -> u64 {
+        self.0
+    }
+
+    fn reset(&mut self, _: &mut Ram) {}
+
+    fn advance(&mut self, _: &Lines, _: &mut Ram, _: &Chip) -> Result<Step, ComponentFault> {
+        self.0 += 1;
+        let write = Request::Access(IoAccess::Write(0, Size::Byte, 0));
+        Ok(if self.0 == 1 { Step::Waiting(1, write) } else { Step::Running })
+    }
+
+    fn resume(
+        &mut self,
+        answer: Result<u32, ComponentFault>,
+        _: &mut Ram,
+        _: &Chip,
+    ) -> Result<Step, ComponentFault> {
+        answer?;
+        self.0 += 1;
+        Ok(Step::Running)
+    }
+
+    fn has_work(&mut self, _: &Lines) -> bool {
+        false
+    }
+
+    fn skip_until(&mut self, cycle: u64) {
+        self.0 = self.0.max(cycle);
+    }
+}
+
+/// Puts the next edge of the clock off for a day when it is written to.
+#[derive(Clone)]
+struct Stops;
+
+impl MemoryMapped for Stops {
+    fn read(&mut self, _: u32, _: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
+        Ok(0)
+    }
+
+    fn write(&mut self, _: u32, _: Size, _: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        cx.clock_switch(cx.cycle + 1, 1_000_000, Time::from_ms(24 * 3600 * 1000));
+        Ok(())
+    }
+}
+
+impl Registers for Stops {}
+
+/// The cores wait for an edge that a change of the clock put off, rather than
+/// run ahead to it: what happens until then may bring it forward. Nothing past
+/// the end of a run happens before the next one.
+#[test]
+fn a_core_waits_for_an_edge_that_was_put_off() {
+    let mut sim = Sim::new();
+    let rails = sim.supply_add("VCC", "GND", 5.0);
+    let start = sim.net_add("START");
+    let mut peripherals = Peripherals::new();
+    let stops = Async::new(Stops, move |cx: Cx<Stops>| async move {
+        cx.changed(start).await;
+        cx.access(|_, bus| bus.clock_switch(2, 1_000_000, bus.moment() + Time::from_us(7)));
+        std::future::pending::<()>().await;
+    });
+    let id = peripherals.push("STOPS", stops.between_edges());
+    let mut map = AddressMap::new();
+    map.claim(0, 0, id);
+    let chip = Chip::new(Io::new(peripherals, map), 1_000_000);
+    let memory = Ram { bytes: [0; 16], open: false, secure: false };
+    let machine = Machine::new("RUNNER", Runner(0), memory, chip, BTreeMap::new());
+    let chip = sim.component_build("U1", None).on(rails).cpu_add(machine);
+    let button =
+        sim.component_build("S1", None).on(rails).driver_add(start, Electrical::PLACEHOLDER);
+    for ms in 1..=3 {
+        sim.advance_to(Time::from_ms(ms)).unwrap();
+        assert_eq!((sim.now(), sim.get(chip).cycles()), (Time::from_ms(ms), 2));
+    }
+    sim.drive(button, Drive::High);
+    sim.advance_to(Time::from_ms(3) + Time::from_us(5)).unwrap();
+    assert_eq!(sim.get(chip).cycles(), 2);
+    sim.advance_to(Time::from_ms(3) + Time::from_us(17)).unwrap();
+    assert_eq!(sim.get(chip).cycles(), 2 + 10);
 }

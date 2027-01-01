@@ -70,6 +70,10 @@ What changes for users of `microsim-core`.
   chip with two. `Lines::without` takes lines out of a set.
 - A memory in blocks lets the accesses through that the peripheral that has its
   address makes as a bus master.
+- A core waits for an edge of the clock that `BusCx::clock_switch` puts off, and
+  `Standalone::now` with it. It ran ahead to that edge, and the simulation with
+  it, past the end of a run. A peripheral polled between two edges can bring the
+  next one forward.
 
 ## 0.2.0
 

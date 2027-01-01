@@ -42,6 +42,17 @@ What changes for users of `microsim-rp`.
   WAKE_EN0 to SLEEP_EN1 say which peripherals have their clocks while the chip
   is awake or asleep. One without its clock stands still, and an access to it is
   a fault. Deep sleep and a cleared enable were faults.
+- RP2040: models the DORMANT state, which the Pico SDK's
+  `low_power_dormant_until_gpio_pin_state` and its like use: DORMANT of the
+  oscillator that the chip runs from stops all clocks, until an event of a pin in
+  DORMANT_WAKE_INTE, an interrupt of an RTC on an external clock or a low RUN
+  pin. The timer and the watchdog lose the time. It was a fault, and so was every
+  access to DORMANT_WAKE_INTF and DORMANT_WAKE_INTS.
+- The ring oscillator can be disabled while nothing runs from it, which was a
+  fault. A FREQ_RANGE of 0, which the Pico SDK's `rosc_restart` writes, keeps the
+  range. What it does on the chip is not documented.
+- RP2040: a PLL can stop while `clk_rtc` is set to run from it, if the RTC does
+  not need the clock. It was a fault.
 - RP2040: a DMA channel that reads or writes the SIO gets a bus error, as on the
   chip, where only the processors reach the SIO. Before, the access worked.
 - RP2040: BUSCTRL is modelled: the priorities of the bus masters, which decide

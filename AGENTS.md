@@ -74,7 +74,7 @@ Only what the names do not say:
   core's tests. It also has Arduino's core for AVR and two versions of LUFA,
   from which `avr/tests/firmware/build.sh` builds a sketch, the Leonardo's boot
   loader, the Uno's USB to serial firmware and two of LUFA's demos, and the
-  Pico SDK, with which `rp/tests/firmware/build.sh` builds nine programs, two
+  Pico SDK, with which `rp/tests/firmware/build.sh` builds ten programs, two
   of them with TinyUSB, a submodule of the SDK. With TinyUSB
   `stm32/tests/firmware/u545/build.sh` builds a serial port over USB. From
   Nordic's nrfx, `nrf/tests/firmware/build.sh` builds the nRF52840's programs,

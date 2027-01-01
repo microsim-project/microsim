@@ -90,9 +90,7 @@ use microsim_core::chip::{DomainId, oscillator};
 use microsim_core::param::Params;
 use microsim_core::part::{Item, SetupError};
 use microsim_core::peripheral::BusCx;
-#[cfg(feature = "rp2040")]
-use microsim_core::sim::net::NetId;
-use microsim_core::sim::net::{InputId, Thresholds};
+use microsim_core::sim::net::{InputId, NetId, Thresholds};
 use microsim_core::sim::{self, Time};
 use microsim_desc::{Chip, Error, Revision};
 
@@ -145,6 +143,13 @@ struct Shared {
     /// When the RTC stops needing `clk_rtc`, or None while it is enabled:
     /// it needs it while it runs or a write is on its way to it.
     rtc_free_from: Option<Time>,
+    /// When the RTC next requests its interrupt while the chip stands still, as
+    /// worked out when that began.
+    rtc_wakes_at: Option<Time>,
+    /// A pin requests the wake from the DORMANT state.
+    pins_wake: bool,
+    /// The net of the RUN pin.
+    run: NetId,
     /// When RESETS last took IO_BANK0 and IO_QSPI out of reset.
     bank0_released: Time,
     qspi_released: Time,
@@ -192,6 +197,7 @@ struct Common {
     crystal: (oscillator::Pins, InputId),
     voltage_select: voltage_select::Settings,
     timers: Box<[timer::Counter]>,
+    run: NetId,
 }
 
 /// The outputs of peripherals that the pads follow, nets inside the chip.
@@ -219,7 +225,8 @@ impl Shared {
     /// The state after reset with the pads `qspi` and `bank0`. The clock
     /// domains are for the chip to add.
     fn new(common: Common, qspi: Box<[pad::Pad]>, bank0: Box<[pad::Pad]>) -> Shared {
-        let Common { resets, clocks, crystal: (crystal, xin), voltage_select, timers } = common;
+        let Common { resets, clocks, crystal: (crystal, xin), voltage_select, timers, run } =
+            common;
         Shared {
             held: resets.all(),
             resets,
@@ -233,6 +240,9 @@ impl Shared {
             gated: [].into(),
             timers,
             rtc_free_from: Some(Time::ZERO),
+            rtc_wakes_at: None,
+            pins_wake: false,
+            run,
             bank0_released: Time::ZERO,
             qspi_released: Time::ZERO,
             uarts_enabled: 0,

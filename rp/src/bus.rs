@@ -633,6 +633,7 @@ mod tests {
                 crystal: (crystal, crate::pad::input_add(sim, input, &pins.xin_thresholds)),
                 voltage_select: crate::voltage_select::Settings::new(sim, Some(debug)),
                 timers: crate::timer::RP2040.counters(),
+                run: nets[0],
             };
             let mut shared = Shared::rp2040(sim, (nets, gpios), &pins, outputs, common);
             shared.held = u32::from(self.held);

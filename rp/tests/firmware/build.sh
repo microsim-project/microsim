@@ -28,11 +28,12 @@ done
 )
 cp ../../../target/rp-firmware/thumbv6m-none-eabi/release/unicorn unicorn.elf
 
-# Nine programs for a Raspberry Pi Pico with the Pico SDK, one that divides and
+# Ten programs for a Raspberry Pi Pico with the Pico SDK, one that divides and
 # prints, one that is a serial port over USB, one that measures with the ADC and
 # prints, one that runs both cores, one that is the host of a USB keyboard, one
 # that the watchdog resets, one that measures its clocks, one that stops its PLL,
-# and one that sleeps. The SDK is a submodule, and so is TinyUSB in the SDK.
+# one that sleeps, and one that goes dormant. The SDK is a submodule, and so is
+# TinyUSB in the SDK.
 sdk="$(cd ../../../vendor/pico-sdk && pwd)"
 if [ ! -f "$sdk/pico_sdk_init.cmake" ]; then
     echo "fetch the Pico SDK: git submodule update --init vendor/pico-sdk" >&2
@@ -46,7 +47,8 @@ build=../../../target/rp-firmware/sdk
 build2350=../../../target/rp-firmware/sdk2350
 PICO_SDK_PATH="$sdk" cmake -S sdk -B "$build" -DCMAKE_BUILD_TYPE=Release
 cmake --build "$build" --parallel
-for program in divide shout measure launch keys reboot frequencies revive sleep; do
+for program in divide shout measure launch keys reboot frequencies revive sleep \
+    dormant; do
     cp "$build/$program.elf" "$program.elf"
 done
 

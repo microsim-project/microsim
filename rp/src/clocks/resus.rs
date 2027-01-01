@@ -64,7 +64,7 @@ impl Resus {
     }
 
     /// Whether it looks for the edges of `clk_sys`.
-    fn watches(self) -> bool {
+    pub(super) fn watches(self) -> bool {
         self.ctrl & ENABLE != 0 && self.ctrl & CLEAR == 0 && !self.resussed
     }
 }

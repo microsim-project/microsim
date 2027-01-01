@@ -1,0 +1,206 @@
+//! The DORMANT state, in which every clock of the chip stands still: RP2040
+//! datasheet sections 2.11.3, 2.16.5 and 2.17.7.
+//!
+//! A write of the keyword to DORMANT of the oscillator that `clk_ref` and
+//! `clk_sys` run from stops it, and the chip stands still from the edge after
+//! the write. An interrupt of IO_BANK0's dormant_wake or of the RTC "restarts"
+//! the oscillator, "and ungates the oscillator output once it is stable". The
+//! crystal oscillator takes the delay of STARTUP again, and the ring oscillator
+//! "approximately 1 μs". "System state is retained, so code execution resumes
+//! immediately". A low RUN pin resets the chip, and so starts it at once.
+//!
+//! The tick generators lose the time. What they count goes on as if the chip's
+//! clocks had run through.
+//!
+//! An external clock "is not affected", so the RTC counts on if `clk_rtc` comes
+//! from a pin.
+//!
+//! Not modelled, and faults: the oscillator stopped that the chip does not run
+//! from, or that is a clock on XIN, a PLL that runs on entry, which "will be
+//! corrupted", and the resus circuit or the frequency counter at work. So are a
+//! generator that runs from anything but `clk_sys`, and an RTC that is enabled
+//! and whose clock is not a pin's. Without an interrupt "the XOSC or ROSC will
+//! never restart", and the chip stands still to the end of the run.
+// TODO: check on hardware what a DORMANT write does while a wake is requested
+// already, which is a fault here, and whether a low RUN pin needs no clock.
+// TODO: measure on hardware how long the ring oscillator takes to restart, and
+// whether the chip runs before the crystal oscillator's STABLE is set.
+
+use std::task::Waker;
+
+use microsim_core::PeripheralFault;
+use microsim_core::peripheral::{BusCx, WaitFor, WaitRequest};
+use microsim_core::sim::Time;
+use microsim_core::sim::net::Level;
+
+use super::{CLK_PERI, CLK_RTC, ENABLE, Peri, Pll, Source, Tree};
+use crate::Shared;
+use crate::bus::Refused;
+
+/// What stops an oscillator, written to its DORMANT: 1668246881 (tables 262 and
+/// 269). "An invalid write will also select WAKE".
+pub(crate) const DORMANT: u32 = 0x636F_6D61;
+
+/// An oscillator that can be stopped.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Oscillator {
+    Ring,
+    Crystal,
+}
+
+/// The end of a standstill that nothing ends. Time itself ends after 213 days.
+pub(crate) const NEVER: Time = Time::from_ms(200 * 24 * 3600 * 1000);
+
+/// A standstill of the chip's clocks.
+#[derive(Clone, Copy)]
+pub(super) struct Still {
+    /// The edge of the chip's clock that waits for the end, and when it would
+    /// have come.
+    edge: u64,
+    from: Time,
+    /// When it comes, as far as is known.
+    to: Time,
+    /// How long the oscillator takes to restart.
+    restart: Time,
+}
+
+impl Tree {
+    /// Whether the chip stands still at `now`, or is about to.
+    pub(crate) fn is_dormant(&self, now: Time) -> bool {
+        self.still.is_some_and(|still| now < still.to)
+    }
+
+    /// The time `now` as the tick generators have it, without the last
+    /// standstill.
+    pub(super) fn time_awake(&self, now: Time) -> Time {
+        match self.still {
+            // The edge that waited, to a peripheral that is polled before the
+            // chip's clock has it at the end that is now known.
+            Some(still) if now >= NEVER => still.from,
+            Some(still) if now >= still.to => now - (still.to - still.from),
+            Some(still) => now.min(still.from),
+            None => now,
+        }
+    }
+
+    /// When it is `at` as the tick generators have it: the inverse of
+    /// [`Tree::time_awake`].
+    pub(super) fn time_of_awake(&self, at: Time) -> Time {
+        match self.still {
+            Some(still) if at >= still.from => at + (still.to - still.from),
+            _ => at,
+        }
+    }
+
+    /// The tree with the last standstill, which is over, in when its tick
+    /// generators last changed.
+    pub(super) fn settled(mut self) -> Tree {
+        if let Some(still) = self.still.take() {
+            for ticker in &mut self.tickers {
+                ticker.at += still.to - still.from;
+            }
+        }
+        self
+    }
+
+    /// Stop `oscillator`, and with it the chip, which takes `restart` to start
+    /// again.
+    pub(crate) fn stop(
+        &self,
+        oscillator: Oscillator,
+        restart: Time,
+        cx: &mut BusCx,
+    ) -> Result<(), Refused> {
+        let (shared, now) = (cx.shared::<Shared>(), cx.time());
+        self.stop_check(oscillator, shared, now).map_err(Refused::Unmodelled)?;
+        let (edge, hz) = (cx.cycle + 1, cx.clock.rate());
+        let from = cx.clock.time_of_edge(edge);
+        let still = Some(Still { edge, from, to: NEVER, restart });
+        cx.shared_mut::<Shared>().rtc_wakes_at = None;
+        cx.shared_mut::<Shared>().clocks = Tree { still, ..self.settled() };
+        cx.clock_switch(edge, hz, NEVER);
+        Ok(())
+    }
+
+    /// Whether the model has what it does to stop `oscillator` at `now`.
+    fn stop_check(
+        &self,
+        oscillator: Oscillator,
+        shared: &Shared,
+        now: Time,
+    ) -> Result<(), &'static str> {
+        let is_it = |source| match source {
+            Source::Rosc => oscillator == Oscillator::Ring,
+            Source::Xosc => oscillator == Oscillator::Crystal,
+            _ => false,
+        };
+        let sys = self.sys_source()?;
+        if !is_it(self.ref_source()?) || !(is_it(sys) || matches!(sys, Source::Ref)) {
+            return Err("DORMANT of an oscillator that clk_ref and clk_sys do not both run from");
+        }
+        if oscillator == Oscillator::Crystal && self.xosc.is_none_or(|xosc| xosc.on_clock) {
+            return Err("the DORMANT state on a clock on XIN");
+        }
+        if self.plls != [Pll::Off; 2] {
+            return Err("the DORMANT state with a PLL running, which corrupts it");
+        }
+        if self.resus.watches() {
+            return Err("the DORMANT state with the resus circuit enabled");
+        }
+        let others = (0..self.ctrl.len()).any(|index| {
+            self.ctrl[index] & ENABLE != 0
+                && index != CLK_RTC
+                && !(index == CLK_PERI && self.peri(now) == Some(Peri::Sys))
+        });
+        if others {
+            return Err("the DORMANT state with a clock generator enabled that does not run from \
+                        clk_sys");
+        }
+        let rtc_runs = shared.rtc_free_from.is_none_or(|free| now < free);
+        if rtc_runs && self.rtc_clock(now).is_none_or(|clock| clock.on_pin.is_none()) {
+            return Err("the DORMANT state while the RTC runs from a clock that is not a pin's");
+        }
+        match shared.pins_wake {
+            true => Err("the DORMANT state while a pin requests the wake from it"),
+            false => Ok(()),
+        }
+    }
+}
+
+/// The numbers of the waits for RUN and for the end of a standstill among the
+/// clocks block's.
+const RUN_WAIT: u64 = 16;
+const END_WAIT: u64 = 17;
+
+/// Restart the oscillator once something asks for it, as the clocks block is
+/// polled. Have the chip poll the block again when RUN changes, and in the end.
+pub(super) fn follow(waker: Option<&Waker>, cx: &mut BusCx) {
+    let (shared, now) = (cx.shared::<Shared>(), cx.moment());
+    let Some(still) = shared.clocks.still else { return };
+    if now >= still.to {
+        if still.to == NEVER {
+            let what = "an access in the DORMANT state from outside, or more than 200 days in it";
+            cx.fault(PeripheralFault::Unmodelled { what });
+        }
+        return;
+    }
+    let after = |at: Time| at.max(now) + still.restart;
+    let woken = match shared.pins_wake {
+        true => Some(after(now)),
+        false => shared.rtc_wakes_at.map(after),
+    };
+    let run = shared.run;
+    let reset = (cx.nets.level(run) == Level::Low).then_some(now);
+    if let Some(to) = [woken, reset].into_iter().flatten().min().filter(|&to| to < still.to) {
+        cx.shared_mut::<Shared>().clocks.still = Some(Still { to, ..still });
+        cx.clock_switch(still.edge, cx.chip_clock().rate(), to);
+    }
+    let Some(waker) = waker else { return };
+    for (wait, on) in [(RUN_WAIT, WaitFor::Net(run)), (END_WAIT, WaitFor::Cycle(still.edge))] {
+        cx.wait(WaitRequest::Cancel(wait, on));
+        cx.wait(WaitRequest::Wait(wait, on, waker.clone()));
+    }
+}
+
+#[cfg(all(test, feature = "rp2040"))]
+mod tests;

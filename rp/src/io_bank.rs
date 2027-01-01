@@ -16,10 +16,10 @@
 //! ACCESSCTRL, which can make them Non-secure, has no model. Neither has
 //! processor 1, and so its registers are faults.
 //!
-//! The status registers and the wake from dormant mode have no model. The
-//! RP2040's DORMANT_WAKE_INTE0 to DORMANT_WAKE_INTE3 are there, with no pin
-//! enabled, as embassy-rp disables a pin's wake whenever it lets go of one. To
-//! enable one is a fault.
+//! The RP2040's user bank has a third destination besides the processors, which
+//! wakes the chip from the DORMANT state: see [`crate::clocks::dormant`]. That
+//! of the QSPI bank and those of the RP2350 have no model, and neither have the
+//! status registers.
 // TODO: check on hardware how long after a change of a pin the interrupt
 // is requested. The model has the level of the cycle the change falls
 // into, and requests the interrupt from the next, without the delay of
@@ -84,14 +84,17 @@ pub(crate) struct Interrupts {
     /// them.
     pub pins: usize,
     pub first_pin: usize,
-    /// How many processors' registers have a model.
+    /// How many processors' registers have a model. What follows the
+    /// processors' counts as [`WAKE`].
     pub processors: usize,
     /// The summary for processor 0: a bit for each pin with a Secure interrupt,
     /// and then as many registers for the Non-secure ones.
     pub summary: Option<u32>,
-    /// The enables of the wake from dormant mode.
-    pub wake: Option<u32>,
 }
+
+/// The place of the wake from the DORMANT state after the two processors, with
+/// registers as theirs.
+const WAKE: usize = 2;
 
 /// The kinds of interrupt registers.
 #[derive(Clone, Copy)]
@@ -100,8 +103,6 @@ enum Kind {
     Enable(usize),
     Force(usize),
     Status(usize),
-    /// The enables of the wake from dormant mode.
-    Wake,
     /// The summary of the Secure interrupts, or else of the Non-secure ones.
     Summary(bool),
 }
@@ -120,10 +121,6 @@ impl Interrupts {
             if word < 2 * words {
                 return Some((Kind::Summary(word < words), word % words));
             }
-        }
-        if let Some(from_wake) = self.wake.and_then(|wake| offset.checked_sub(wake)) {
-            let register = from_wake as usize / 4;
-            return (register < self.registers()).then_some((Kind::Wake, register));
         }
         let index = offset.checked_sub(self.intr)? as usize / 4;
         let (kind, register) = (index / self.registers(), index % self.registers());
@@ -150,7 +147,7 @@ fn bits(register: usize, from: usize, to: usize) -> u32 {
     below(to) & !below(from)
 }
 
-/// The interrupts of the pins for one processor.
+/// The interrupts of the pins for one processor, or for the wake.
 #[derive(Clone, Copy, Default)]
 struct Processor {
     /// Its enables and forces.
@@ -201,7 +198,7 @@ pub(crate) struct IoBank {
     levels: u64,
     /// The edges that the INTR registers hold.
     edges: Each,
-    processors: [Processor; 2],
+    processors: [Processor; 3],
     /// What a pin met that has no model.
     failed: Option<&'static str>,
 }
@@ -232,7 +229,8 @@ impl IoBank {
     /// has to be watched for them. If RESETS has had the bank in reset
     /// since the pins were last looked at, they count from its release.
     fn sync(&mut self, cx: &BusCx) {
-        let now = cx.time();
+        // Between two edges, what follows until the next has yet to come.
+        let now = cx.moment();
         let (pads, released) = (self.variant.bank)(cx.shared::<Shared>());
         let from = match self.synced {
             Some(synced) if synced >= released => synced,
@@ -284,11 +282,20 @@ impl IoBank {
     }
 
     /// Work the processors' status out anew, as the pins are at this cycle.
-    fn update(&mut self, cx: &BusCx) {
+    fn update(&mut self, cx: &mut BusCx) {
         let raw = self.raw((self.variant.bank)(cx.shared()).0.len());
         for processor in &mut self.processors {
             processor.update(raw, cx.cycle);
         }
+        let wakes = self.processors[WAKE].ints != [0; REGISTERS];
+        if self.wakes() && cx.shared::<Shared>().pins_wake != wakes {
+            cx.shared_mut::<Shared>().pins_wake = wakes;
+        }
+    }
+
+    /// Whether the bank has the wake from the DORMANT state.
+    fn wakes(&self) -> bool {
+        self.variant.interrupts.as_ref().is_some_and(|layout| layout.processors > WAKE)
     }
 
     /// Have the interrupts as the pins are, if any pin has one enabled or the
@@ -296,8 +303,8 @@ impl IoBank {
     /// history until a register is accessed.
     ///
     /// Returns the pads with an interrupt enabled, one bit each.
-    pub(crate) fn refresh(&mut self, cx: &BusCx) -> u64 {
-        let released = (self.variant.bank)(cx.shared()).1;
+    pub(crate) fn refresh(&mut self, cx: &mut BusCx) -> u64 {
+        let released = (self.variant.bank)(cx.shared::<Shared>()).1;
         let in_reset_since = self.synced.is_none_or(|synced| synced < released);
         let any = self.inte() != [0; REGISTERS];
         if in_reset_since || any {
@@ -307,10 +314,10 @@ impl IoBank {
         if any { self.enabled() } else { 0 }
     }
 
-    /// The interrupts that either processor has enabled.
+    /// The interrupts that a processor or the wake has enabled.
     fn inte(&self) -> Each {
-        let [first, second] = &self.processors;
-        std::array::from_fn(|register| first.inte[register] | second.inte[register])
+        let [first, second, wake] = &self.processors;
+        std::array::from_fn(|at| first.inte[at] | second.inte[at] | wake.inte[at])
     }
 
     /// The pads with an interrupt enabled, one bit each.
@@ -379,9 +386,8 @@ impl IoBank {
                     summary | u32::from(of_pin != 0) << bit
                 })
             }
-            // No pin's interrupt is a Non-secure one, and a write that enables
-            // a wake is a fault.
-            Kind::Summary(false) | Kind::Wake => 0,
+            // No pin's interrupt is a Non-secure one.
+            Kind::Summary(false) => 0,
         };
         Ok(value)
     }
@@ -406,11 +412,6 @@ impl IoBank {
                 let value = self.all_present(register, value, pads)?;
                 self.processors[processor].intf[register] = value;
             }
-            Kind::Wake if self.all_present(register, value, pads)? != 0 => {
-                let what = "a wake from the dormant mode by a pin (DORMANT_WAKE_INTE)";
-                return Err(Refused::Unmodelled(what));
-            }
-            Kind::Wake => {}
             // Read-only in tables 299, and 778 of the RP2350, which do not say
             // what a write does.
             Kind::Status(_) | Kind::Summary(_) => {

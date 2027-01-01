@@ -481,14 +481,15 @@ impl Config {
         let start = clocks::Start { rosc_hz, lposc_hz: Some(lposc_hz), sys_ctrl };
         let [input, output] = [named[0].1, named[1].1];
         let pins = oscillator::Pins { input, output, ground: rails.gnd };
+        let (_, run) = named[CRYSTAL.len()];
         let common = Common {
             resets: &resets::RP2350,
             clocks: clocks::Tree::new(&clocks::variant::RP2350, start),
             crystal: (pins, pad::input_add(sim, input, &characteristics.xin_thresholds)),
             voltage_select: voltage_select::Settings::new(sim, None),
             timers: timer::RP2350.counters(),
+            run,
         };
-        let (_, run) = named[CRYSTAL.len()];
         reset::add(sim, &mut builder, run, &characteristics);
         voltage_select::add(sim, &mut builder);
         // Erratum RP2350-E9 is fixed from revision A3 on.
@@ -562,7 +563,7 @@ fn registers(kind: &str) -> Option<&'static [Modelled]> {
         "uart" => uart::REGISTERS,
         "usbctrl_regs" => usb_off::REGISTERS,
         "xip_ctrl" => qmi::ctrl::REGISTERS,
-        "xosc" => xosc::REGISTERS,
+        "xosc" => xosc::RP2350_REGISTERS,
         _ => return None,
     })
 }

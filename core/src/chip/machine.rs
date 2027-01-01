@@ -283,8 +283,9 @@ pub struct Machine<C: Core> {
     /// step at it: an access that one waits for comes later, and something may
     /// wake the other before.
     stand: Option<Time>,
-    /// The time to which the chip has stood still, until it starts. That may be
-    /// before the edge that the core has reached.
+    /// The time to which the chip has stood still, until it starts or an edge
+    /// of its clock that was put off comes. That may be before the edge that
+    /// the core has reached.
     stood: Option<Time>,
     pads: BTreeMap<String, NetId>,
     /// The nets of its supply pins, by the pin's name in the package.
@@ -580,6 +581,54 @@ impl<C: Core> Machine<C> {
             return Err(fault);
         }
         Ok(Some(Activity::Blocked { wake }))
+    }
+
+    /// The time that the cores have got to, if what they do next waits for an
+    /// edge of the clock that was put off.
+    fn put_off(&self, next: u64) -> Option<Time> {
+        let (_, had) = self.chip.put_off.filter(|&(edge, _)| next >= edge)?;
+        Some(self.stood.unwrap_or(had))
+    }
+
+    /// `activity`, unless what it goes on with waits for an edge of the clock
+    /// that was put off. Then the cores are blocked until the edge comes.
+    #[inline]
+    fn unless_put_off(&self, activity: Activity) -> Activity {
+        // Rarely so, and this is asked after every step.
+        match self.chip.put_off {
+            None => activity,
+            Some((edge, _)) => self.activity_put_off(activity, edge),
+        }
+    }
+
+    #[cold]
+    fn activity_put_off(&self, activity: Activity, edge: u64) -> Activity {
+        let next = match (&self.second, self.progress.waiting) {
+            (Some(_), _) => self.turn_next().map_or(0, |(cycle, ..)| cycle),
+            (None, Some((cycle, _))) => cycle,
+            (None, None) => self.cycles(),
+        };
+        if matches!(activity, Activity::Blocked { .. }) || self.put_off(next).is_none() {
+            return activity;
+        }
+        let comes = self.chip.clock().time_of_edge(edge);
+        let wake = self.chip.wake_time(None).map_or(comes, |wake| wake.min(comes));
+        Activity::Blocked { wake: Some(wake) }
+    }
+
+    /// What the cores come to before they execute, if they cannot: the chip
+    /// stands still or cannot start, they wait for an edge of the clock that
+    /// was put off, or the only core has waited for one in an access.
+    fn execute_check(&mut self) -> Result<Option<Activity>, ComponentFault> {
+        if let Some(activity) = self.stand_still()? {
+            return Ok(Some(activity));
+        }
+        self.chip.check_started()?;
+        if let blocked @ Activity::Blocked { .. } = self.unless_put_off(Activity::Running) {
+            return self.chip.fault.take().map_or(Ok(Some(blocked)), Err);
+        }
+        let waiting = self.progress.waiting.filter(|_| self.second.is_none());
+        Ok(waiting.map(|(cycle, _)| Activity::Waiting(self.chip.clock().time_of_edge(cycle))))
     }
 
     /// See to what the chip has for the cores before they go on. What a chip
@@ -1055,7 +1104,8 @@ impl<C: Core> Device for Machine<C> {
         if !self.chip.started() {
             return;
         }
-        self.stood = None;
+        // While an edge is put off, the chip stands still to here.
+        self.stood = self.chip.put_off.map(|_| cx.time);
         if self.second.is_some() {
             let cycle = self.chip.clock().edge_at_or_after(cx.time);
             self.polled(cycle);
@@ -1074,7 +1124,10 @@ impl<C: Core> Device for Machine<C> {
 
 impl<C: Core> Cpu for Machine<C> {
     fn local_time(&self) -> Time {
-        if let Some(time) = self.stood {
+        if let Some(time) = self.stood.filter(|_| !self.chip.started()) {
+            return time;
+        }
+        if let Some(time) = self.put_off(self.cycles()) {
             return time;
         }
         if let Some(time) = self.stand {
@@ -1089,23 +1142,23 @@ impl<C: Core> Cpu for Machine<C> {
     }
 
     fn step(&mut self, limit: Time) -> Result<Activity, ComponentFault> {
-        if let Some(activity) = self.stand_still()? {
+        if let Some(activity) = self.execute_check()? {
             return Ok(activity);
         }
-        self.chip.check_started()?;
-        if self.second.is_some() {
-            return self.both_execute(limit, true);
-        }
-        self.advance()
+        let activity = match self.second.is_some() {
+            true => self.both_execute(limit, true)?,
+            false => self.advance()?,
+        };
+        Ok(self.unless_put_off(activity))
     }
 
     fn execute(&mut self, limit: Time) -> Result<Activity, ComponentFault> {
-        if let Some(activity) = self.stand_still()? {
+        if let Some(activity) = self.execute_check()? {
             return Ok(activity);
         }
-        self.chip.check_started()?;
         if self.second.is_some() {
-            return self.both_execute(limit, false);
+            let activity = self.both_execute(limit, false)?;
+            return Ok(self.unless_put_off(activity));
         }
         // Until the core waits for the chip, nothing outside it can change,
         // so neither can the limit, in cycles.
@@ -1113,14 +1166,15 @@ impl<C: Core> Cpu for Machine<C> {
         loop {
             let activity = self.advance()?;
             if activity != Activity::Running || self.cpu.now() >= limit {
-                return Ok(activity);
+                return Ok(self.unless_put_off(activity));
             }
         }
     }
 
     fn resume(&mut self, cx: &mut DeviceCx) -> Result<Activity, ComponentFault> {
         if self.second.is_some() {
-            return self.both_resume(cx);
+            let activity = self.both_resume(cx)?;
+            return Ok(self.unless_put_off(activity));
         }
         let Some((cycle, request)) = self.progress.waiting.take() else {
             // A reset or the loss of the supply has ended the instruction
@@ -1130,10 +1184,11 @@ impl<C: Core> Cpu for Machine<C> {
             }
             return self.step(cx.time);
         };
-        match self.request_serve(cx, 0, cycle, request)? {
-            Some(activity) => Ok(activity),
-            None => self.advance(),
-        }
+        let activity = match self.request_serve(cx, 0, cycle, request)? {
+            Some(activity) => activity,
+            None => self.advance()?,
+        };
+        Ok(self.unless_put_off(activity))
     }
 
     fn idle_until(&mut self, until: Time) {
@@ -1148,6 +1203,7 @@ impl<C: Core> Cpu for Machine<C> {
             }
             return;
         }
+        self.stood = self.chip.put_off.map(|_| until);
         let target = self.chip.clock().edge_at_or_after(until);
         for core in 0..self.core_count() {
             let both = self.second.is_some();
@@ -1156,6 +1212,8 @@ impl<C: Core> Cpu for Machine<C> {
             // the answer says how long the instruction took.
             if let Some(parked) = &mut progress.parked {
                 parked.reached = parked.reached.max(target);
+            } else if progress.waiting.is_some() {
+                // The access is yet to come, at an edge that was put off.
             } else if !both || matches!(progress.state, State::Idle | State::Polled(_)) {
                 self.idle_skip(core, target);
             }

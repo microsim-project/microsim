@@ -31,17 +31,27 @@
 //! fROSC's, which the datasheet gives "without randomisation". RANDOM holds the
 //! seed that is written to it.
 //!
+//! The oscillator can be disabled while nothing runs from it, and "starts
+//! immediately" (section 2.17.2) as it is enabled again. DORMANT of the RP2040
+//! stops it, and the chip with it, until something wakes them: see
+//! [`crate::clocks::dormant`].
+//!
 //! Not modelled, and faults: a drive strength other than the default, a
 //! range that is lower than the one before, where "the clock output will
 //! glitch" (table 266), the TOOHIGH range, which "should not be used",
-//! disabling the oscillator, invalid values, which set BADWRITE, the
-//! phase-shifted output, the dormant mode, the random bit and the
-//! counter.
+//! invalid values but a range of 0, the phase-shifted output, the RP2350's
+//! dormant mode, the random bit and the counter.
+// TODO: measure on hardware at which frequency the oscillator runs with a
+// FREQ_RANGE of 0, which the Pico SDK and the boot ROM write. The model keeps
+// the range.
 
 use microsim_core::peripheral::{BusCx, Reset};
+use microsim_core::sim::Time;
 
 use crate::Shared;
 use crate::bus::{Block, Modelled, Refused};
+use crate::clocks::RING_OFF;
+use crate::clocks::dormant::{self, Oscillator};
 
 const CTRL: u32 = 0x000;
 const FREQA: u32 = 0x004;
@@ -51,8 +61,10 @@ const SEED: u32 = 0x00C;
 /// Its value after reset (the RP2350 datasheet's table 641).
 const SEED_RESET: u32 = 0x3F04_B16D;
 
-/// ENABLE, bits 23 to 12 of CTRL: 0xfab (4011) is ENABLE (table 266).
+/// ENABLE, bits 23 to 12 of CTRL: 0xfab (4011) is ENABLE and 0xd1e (3358)
+/// DISABLE (table 266).
 const ENABLE: u32 = 0xFAB << 12;
+const DISABLE: u32 = 0xD1E << 12;
 /// FREQ_RANGE, bits 11 to 0 of CTRL. It resets to 0xaa0, which is none of
 /// its four codes. "The default LOW range" (section 2.17.3) is what it
 /// selects.
@@ -73,6 +85,13 @@ const DRIVE: u32 = 0x7777;
 /// DIV_RUNNING, "post-divider is running", and ENABLED. The last two
 /// transition "to 1 during chip startup".
 const RUNNING: u32 = 1 << 31 | 1 << 16 | 1 << 12;
+/// BADWRITE: "An invalid value has been written to CTRL_ENABLE or
+/// CTRL_FREQ_RANGE", cleared by writing 1.
+const BADWRITE: u32 = 1 << 24;
+
+/// How long the oscillator takes to restart from the DORMANT state: "the
+/// start-up time is very short (approximately 1 μs)" (section 2.17.7).
+const RESTART: Time = Time::from_us(1);
 
 /// The ring oscillator of a chip.
 pub(crate) struct Variant {
@@ -81,6 +100,8 @@ pub(crate) struct Variant {
     /// The offsets of DIV and STATUS.
     div: u32,
     status: u32,
+    /// The offset of DORMANT, if the DORMANT state has a model.
+    dormant: Option<u32>,
     /// What DIV has to be written with, plus the divisor.
     div_pass: u32,
     /// DIV's bits that are not reserved.
@@ -99,12 +120,14 @@ pub(crate) static RP2040: Variant = Variant {
         Modelled { name: "CTRL", offset: CTRL, reset: Some(ENABLE | RANGE_RESET) },
         Modelled { name: "FREQA", offset: FREQA, reset: Some(0) },
         Modelled { name: "FREQB", offset: FREQB, reset: Some(0) },
+        Modelled { name: "DORMANT", offset: 0x00C, reset: None },
         Modelled { name: "DIV", offset: 0x010, reset: Some(0xAA0 + 16) },
         // As after start-up, not as table 272 has it for reset.
         Modelled { name: "STATUS", offset: 0x018, reset: None },
     ],
     div: 0x010,
     status: 0x018,
+    dormant: Some(0x00C),
     div_pass: 0xAA0,
     div_bits: 0xFFF,
     div_most: 32,
@@ -129,6 +152,7 @@ pub(crate) static RP2350: Variant = Variant {
     ],
     div: 0x014,
     status: 0x01C,
+    dormant: None,
     div_pass: 0xAA00,
     div_bits: 0xFFFF,
     div_most: 256,
@@ -142,7 +166,11 @@ pub(crate) const RANDOM: u32 = 1 << 7 | 1 << 3;
 pub(crate) struct Rosc {
     variant: &'static Variant,
     freqa_reset: u32,
+    enabled: bool,
+    /// FREQ_RANGE as written, the last that was valid, and BADWRITE.
     range: u32,
+    in_range: u32,
+    bad_write: bool,
     freqa: u32,
     freqb: u32,
     seed: u32,
@@ -169,7 +197,10 @@ impl Rosc {
         Rosc {
             variant,
             freqa_reset: freqa,
+            enabled: true,
             range: RANGE_RESET,
+            in_range: RANGE_RESET,
+            bad_write: false,
             freqa,
             freqb: 0,
             seed: SEED_RESET,
@@ -178,29 +209,75 @@ impl Rosc {
     }
 
     /// Take a new range and divider, and give the chip's clocks the
-    /// frequency they come to. The ring oscillator's frequency after
-    /// reset is that of the lowest range over the divider's reset value.
-    fn retune(&mut self, code: u32, div: u32, cx: &mut BusCx) -> Result<(), Refused> {
-        let (_, (times, over)) = range(code).expect("the range has a model");
+    /// frequency they come to, if the oscillator is `enabled`. An invalid range
+    /// keeps the last one. The ring
+    /// oscillator's frequency after reset is that of the lowest range over the
+    /// divider's reset value.
+    fn retune(
+        &mut self,
+        enabled: bool,
+        code: u32,
+        div: u32,
+        cx: &mut BusCx,
+    ) -> Result<(), Refused> {
         let tree = cx.shared::<Shared>().clocks;
         let ring_hz = tree.start.rosc_hz * u64::from(self.variant.div_reset);
-        tree.with_rosc(ring_hz * times / (over * u64::from(div))).set(cx)?;
-        (self.range, self.div) = (code, div);
+        let in_range = if range(code).is_some() { code } else { self.in_range };
+        let (_, (times, over)) = range(in_range).expect("the last valid range");
+        let hz = ring_hz * times / (over * u64::from(div));
+        tree.with_rosc(if enabled { Ok(hz) } else { Err(RING_OFF) }).set(cx)?;
+        (self.enabled, self.range, self.in_range, self.div) = (enabled, code, in_range, div);
         Ok(())
+    }
+
+    /// Take a write of CTRL.
+    ///
+    /// The Pico SDK enables the oscillator with a FREQ_RANGE of 0
+    /// (`rosc_restart` of its version 2.3.1), waits for STABLE and runs the
+    /// chip from it. The boot ROM of a B2 chip does so too, before USB boot.
+    /// The datasheet does not say at which frequency.
+    fn control(&mut self, value: u32, cx: &mut BusCx) -> Result<(), Refused> {
+        let unmodelled = |what| Err(Refused::Unmodelled(what));
+        let (code, step) = (value & RANGE, range(value & RANGE).map(|(step, _)| step));
+        match value & (0xFFF << 12) {
+            DISABLE if cx.shared::<Shared>().clocks.runs_from_rosc() => {
+                unmodelled("disabling the ring oscillator while a clock generator runs from it")
+            }
+            DISABLE => self.retune(false, code, self.div, cx),
+            ENABLE if code == TOOHIGH => unmodelled("the TOOHIGH range"),
+            ENABLE if code == 0 => {
+                self.retune(true, code, self.div, cx)?;
+                self.bad_write = true;
+                Ok(())
+            }
+            ENABLE if step.is_none() => unmodelled("an invalid FREQ_RANGE"),
+            // Nothing sees the output of one that is off glitch.
+            ENABLE if self.enabled && step < range(self.in_range).map(|(step, _)| step) => {
+                unmodelled("a change of the range downwards, which glitches")
+            }
+            ENABLE => self.retune(true, code, self.div, cx),
+            _ => unmodelled("a value of ENABLE other than those that enable and disable"),
+        }
     }
 }
 
 impl Block for Rosc {
     fn read(&mut self, offset: u32, _: &mut BusCx) -> Result<u32, Refused> {
         match offset {
-            CTRL => Ok(ENABLE | self.range),
+            CTRL => Ok(if self.enabled { ENABLE } else { DISABLE } | self.range),
             FREQA => Ok(self.freqa),
             FREQB => Ok(self.freqb),
             SEED if self.variant.random != 0 => Ok(self.seed),
             _ if offset == self.variant.div => {
                 Ok(self.variant.div_pass + self.div % self.variant.div_most)
             }
-            _ if offset == self.variant.status => Ok(RUNNING),
+            _ if offset == self.variant.status => {
+                let running = if self.enabled { RUNNING } else { 0 };
+                Ok(running | if self.bad_write { BADWRITE } else { 0 })
+            }
+            _ if Some(offset) == self.variant.dormant => {
+                Err(Refused::Unmodelled("a read of DORMANT, whose value is not defined"))
+            }
             _ => Err(Refused::NoModel),
         }
     }
@@ -209,22 +286,15 @@ impl Block for Rosc {
         let unmodelled = |what| Err(Refused::Unmodelled(what));
         let random = if offset == FREQA { self.variant.random } else { 0 };
         match offset {
-            CTRL if value & (0xFFF << 12) != ENABLE => {
-                unmodelled("a value of ENABLE other than the one that enables the oscillator")
-            }
-            CTRL => {
-                let code = value & RANGE;
-                let Some((step, _)) = range(code) else {
-                    return unmodelled(match code {
-                        TOOHIGH => "the TOOHIGH range",
-                        _ => "an invalid FREQ_RANGE",
-                    });
-                };
-                if step < range(self.range).expect("the range has a model").0 {
-                    return unmodelled("a change of the range downwards, which glitches");
+            CTRL => self.control(value, cx),
+            _ if Some(offset) == self.variant.dormant => match value {
+                dormant::DORMANT => {
+                    let tree = cx.shared::<Shared>().clocks;
+                    tree.stop(Oscillator::Ring, RESTART, cx)
                 }
-                self.retune(code, self.div, cx)
-            }
+                // "An invalid write will also select WAKE" (table 269).
+                _ => Ok(()),
+            },
             FREQA | FREQB if value & !(DRIVE | random) != PASS => {
                 unmodelled("a write of the drive strengths without the password")
             }
@@ -251,14 +321,16 @@ impl Block for Rosc {
             _ if offset == self.variant.div => {
                 let most = self.variant.div_most;
                 match (value & self.variant.div_bits).wrapping_sub(self.variant.div_pass) {
-                    0 => self.retune(self.range, most, cx),
-                    div if div < most => self.retune(self.range, div, cx),
+                    0 => self.retune(self.enabled, self.range, most, cx),
+                    div if div < most => self.retune(self.enabled, self.range, div, cx),
                     _ => unmodelled("an invalid DIV"),
                 }
             }
-            // The one bit a write could change is BADWRITE, which is
-            // never set.
-            _ if offset == self.variant.status => Ok(()),
+            // The other bits are read-only.
+            _ if offset == self.variant.status => {
+                self.bad_write &= value & BADWRITE == 0;
+                Ok(())
+            }
             _ => Err(Refused::NoModel),
         }
     }
@@ -282,6 +354,7 @@ mod tests {
     use microsim_core::peripheral::{Reset, Size};
     use microsim_core::{ComponentFault, Fault, PeripheralFault};
 
+    use super::RING_OFF;
     use crate::rp2040::{Config, device};
     use crate::tests::{in_u1, rom};
 
@@ -291,7 +364,6 @@ mod tests {
     const FREQB: u32 = ROSC + 0x08;
     const DIV: u32 = ROSC + 0x10;
     const STATUS: u32 = ROSC + 0x18;
-    const DORMANT: u32 = ROSC + 0x0C;
 
     const ENABLE: u32 = 0xFAB << 12;
     const DISABLE: u32 = 0xD1E << 12;
@@ -418,13 +490,13 @@ mod tests {
         assert_eq!(hz(&chip), ROSC_HZ * 2);
     }
 
-    /// The TOOHIGH range and disabling the oscillator are faults.
+    /// The TOOHIGH range, an invalid one and an invalid ENABLE are faults.
     ///
     /// Section 2.17.3: the TOOHIGH range "should not be used because the
     /// internal logic of the ROSC will not run at that frequency". Table 266:
-    /// it is 0xfa6, and 0xd1e in ENABLE disables the oscillator.
+    /// it is 0xfa6, and "An invalid setting will enable the oscillator".
     #[test]
-    fn the_range_that_is_too_high_and_disabling_the_oscillator_are_not_modelled() {
+    fn the_range_that_is_too_high_and_invalid_values_are_not_modelled() {
         let mut chip = chip();
         assert_eq!(chip.write(CTRL, Size::Word, ENABLE | TOOHIGH), unmodelled("the TOOHIGH range"));
         assert_eq!(
@@ -432,10 +504,79 @@ mod tests {
             unmodelled("an invalid FREQ_RANGE")
         );
         assert_eq!(
-            chip.write(CTRL, Size::Word, DISABLE | LOW),
-            unmodelled("a value of ENABLE other than the one that enables the oscillator")
+            chip.write(CTRL, Size::Word, LOW),
+            unmodelled("a value of ENABLE other than those that enable and disable")
         );
         assert_eq!(hz(&chip), ROSC_HZ);
+    }
+
+    /// A chip that runs from its crystal oscillator.
+    fn chip_on_xosc() -> Standalone {
+        let mut chip = crate::tests::chip_with_xosc();
+        // CLK_REF_CTRL: SRC of the crystal oscillator.
+        chip.write(0x4000_8030, Size::Word, 2).unwrap();
+        chip
+    }
+
+    /// An oscillator that nothing runs from can be disabled, and is stable at
+    /// once when it is enabled again, in any range.
+    ///
+    /// Table 266: 0xd1e in ENABLE is DISABLE. Section 2.17.2: "The ROSC starts
+    /// immediately and responds immediately to the frequency controls". Table
+    /// 272 has STABLE, DIV_RUNNING and ENABLED.
+    #[test]
+    fn an_oscillator_that_nothing_runs_from_can_be_disabled() {
+        let mut chip = chip_on_xosc();
+        for range in [HIGH, LOW] {
+            assert_eq!(chip.write(CTRL, Size::Word, ENABLE | range), Ok(()));
+            assert_eq!(chip.read(STATUS, Size::Word), Ok(0x8001_1000));
+            assert_eq!(chip.write(CTRL, Size::Word, DISABLE | range), Ok(()));
+            assert_eq!(chip.read(CTRL, Size::Word), Ok(DISABLE | range));
+            assert_eq!(chip.read(STATUS, Size::Word), Ok(0));
+        }
+        let off = chip.write(0x4000_8030, Size::Word, 0).unwrap_err().to_string();
+        assert!(off.contains(RING_OFF), "{off}");
+        assert_eq!(chip.write(CTRL, Size::Word, ENABLE | MEDIUM), Ok(()));
+        assert_eq!(chip.write(0x4000_8030, Size::Word, 0), Ok(()));
+        assert_eq!(hz(&chip), ROSC_HZ * 4 / 3);
+    }
+
+    /// Section 2.17.1: "The ROSC can be disabled after the system clocks have
+    /// been switched to the XOSC".
+    #[test]
+    fn disabling_the_oscillator_that_the_chip_runs_from_is_not_modelled() {
+        assert_eq!(
+            chip().write(CTRL, Size::Word, DISABLE | LOW),
+            unmodelled("disabling the ring oscillator while a clock generator runs from it")
+        );
+    }
+
+    /// A FREQ_RANGE of 0 keeps the range that the oscillator has, whether it
+    /// was disabled or runs, and sets BADWRITE.
+    ///
+    /// `rosc_restart` of the Pico SDK writes it, after which
+    /// `runtime_init_clocks` has the chip run from the oscillator. The
+    /// datasheet does not say what an invalid range does here. Table 260 has
+    /// "An invalid setting will retain the previous value" for FREQ_RANGE of
+    /// the crystal oscillator. Table 272: BADWRITE, bit 24 of STATUS, is set by
+    /// "An invalid value" of FREQ_RANGE, and a write of 1 clears it.
+    #[test]
+    fn a_range_of_0_keeps_the_range() {
+        let mut chip = chip_on_xosc();
+        for range in [LOW, MEDIUM] {
+            for before in [DISABLE, ENABLE] {
+                assert_eq!(chip.write(CTRL, Size::Word, ENABLE | range), Ok(()));
+                assert_eq!(chip.write(CTRL, Size::Word, before | range), Ok(()));
+                assert_eq!(chip.write(CTRL, Size::Word, ENABLE), Ok(()));
+                assert_eq!(chip.read(STATUS, Size::Word), Ok(0x8101_1000));
+                assert_eq!(chip.write(STATUS, Size::Word, 1 << 24), Ok(()));
+                assert_eq!(chip.read(STATUS, Size::Word), Ok(0x8001_1000));
+                assert_eq!(chip.write(0x4000_8030, Size::Word, 0), Ok(()));
+                let times = if range == LOW { 1.0 } else { 4.0 / 3.0 };
+                assert_eq!(hz(&chip), (ROSC_HZ as f64 * times) as u64);
+                assert_eq!(chip.write(0x4000_8030, Size::Word, 2), Ok(()));
+            }
+        }
     }
 
     /// The divider divides the ring by the value that follows its password, and
@@ -531,19 +672,5 @@ mod tests {
         assert_eq!(hz(&chip), ROSC_HZ);
         assert_eq!(chip.read(CTRL, Size::Word), Ok(ENABLE | 0xAA0));
         assert_eq!(chip.read(DIV, Size::Word), Ok(0xAA0 + 16));
-    }
-
-    /// A write to DORMANT is a fault naming the register.
-    ///
-    /// Section 2.17.7: the dormant mode stops the oscillator. Table 269:
-    /// DORMANT is at offset 0x00c, and 1668246881 (0x636f6d61) in it selects
-    /// DORMANT.
-    #[test]
-    fn the_dormant_mode_has_no_model() {
-        let no_model = ComponentFault::Peripheral {
-            peripheral: "ROSC".into(),
-            fault: PeripheralFault::NoModel { register: Some("DORMANT".into()), offset: 0xC },
-        };
-        assert_eq!(chip().write(DORMANT, Size::Word, 0x636F_6D61), Err(in_u1(no_model)));
     }
 }

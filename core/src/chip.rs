@@ -266,6 +266,10 @@ pub struct Chip {
     /// The chip has started with its supply back since the machine last looked,
     /// so its core has to be as at power-on.
     core_powered: bool,
+    /// An edge that a change of the clock put off, until it comes, and the time
+    /// that it had. The cores wait for it, rather than run ahead to it, as
+    /// another change may bring it forward.
+    put_off: Option<(u64, Time)>,
     /// When the chip was last polled.
     looked: Option<Time>,
     /// The time of a poll, until the poll takes it.
@@ -312,6 +316,7 @@ impl Chip {
             running_since: Some(0),
             core_reset: false,
             core_powered: false,
+            put_off: None,
             looked: None,
             polled: None,
             start_from: None,
@@ -595,7 +600,10 @@ impl Chip {
         while let Some(clocks) = asked.as_deref_mut().filter(|asked| asked.changes_clocks()) {
             changes += 1;
             assert!(changes <= 100, "peripherals keep changing the clocks at cycle {cycle}");
-            self.clocks_change(clocks.frequency.take(), &std::mem::take(&mut clocks.gates), cycle);
+            if let Some(change) = clocks.frequency.take() {
+                self.clock_change(change, cycle, polled);
+            }
+            self.gates_set(&std::mem::take(&mut clocks.gates), cycle);
             self.oscillate(&std::mem::take(&mut clocks.oscillators));
 
             // The peripherals were polled with the clocks as they were.
@@ -763,18 +771,20 @@ impl Chip {
         }
     }
 
-    /// Change the chip's clock as `frequency` says, then open and close
-    /// `gates` in order, from the edge after `cycle`.
-    fn clocks_change(
-        &mut self,
-        frequency: Option<ClockChange>,
-        gates: &[(DomainId, bool)],
-        cycle: u64,
-    ) {
-        if let Some(change) = frequency {
-            let now = self.clock().time_of_edge(cycle);
-            self.domains.chip_change(now, change);
+    /// Change the chip's clock as `change` says, at `cycle`, or at the time
+    /// `polled` of a poll before that edge, which the change may bring forward.
+    fn clock_change(&mut self, change: ClockChange, cycle: u64, polled: Option<Time>) {
+        let (edge, from) = (self.clock().time_of_edge(cycle), change.from_edge);
+        let had = self.clock().time_of_edge(from);
+        self.domains.chip_change(polled.map_or(edge, |time| time.min(edge)), change);
+        if self.clock().time_of_edge(from) > had {
+            let (edge, time) = self.put_off.unwrap_or((from, had));
+            self.put_off = Some((edge.max(from), time.min(had)));
         }
+    }
+
+    /// Open and close `gates` in order, from the edge after `cycle`.
+    fn gates_set(&mut self, gates: &[(DomainId, bool)], cycle: u64) {
         for &(domain, open) in gates {
             let changed = self.domains.set(domain, open, cycle);
             self.io.domains_changed(&changed, cycle);
@@ -959,6 +969,7 @@ impl Chip {
         self.has_run = true;
         let cycle = self.domains.chip().edge_at_or_after(cx.time);
         self.powered = cycle;
+        self.put_off = None;
         self.held = false;
         self.core_powered = true;
         mem.power_off();
@@ -997,6 +1008,13 @@ impl Chip {
         let cycle = self.clock().edge_at_or_after(cx.time);
         self.polled = Some(cx.time);
         self.perform(cx, mem, cycle, |_, _| ((), Also::Nothing));
+        if let Some((edge, _)) = self.put_off {
+            let comes = self.clock().time_of_edge(edge);
+            match comes > cx.time {
+                true => cx.wake_at(comes),
+                false => self.put_off = None,
+            }
+        }
     }
 }
 

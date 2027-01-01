@@ -40,10 +40,14 @@
 //! 631) of ENABLE and of FREQ_RANGE, and sets BADWRITE too. STATUS has the
 //! range there, and reading it before one is selected is a fault.
 //!
+//! DORMANT of the RP2040 stops the oscillator, and the chip with it, until
+//! something wakes them: see [`crate::clocks::dormant`]. Reading it is a fault,
+//! as its value is not defined.
+//!
 //! Not modelled, and faults: enabling the oscillator on a board without a
 //! crystal or a clock, enabling or disabling it while something runs from it,
 //! another range while it is enabled, an invalid FREQ_RANGE on the RP2040, the
-//! dormant mode and the counter.
+//! RP2350's dormant mode and the counter.
 // TODO: check on hardware from when the delay counts if STARTUP is written with
 // the oscillator enabled, and that a write of the same value starts no new
 // delay.
@@ -56,10 +60,12 @@ use microsim_core::sim::Time;
 
 use crate::Shared;
 use crate::bus::{Block, Modelled, Refused};
+use crate::clocks::dormant::{self, Oscillator};
 use crate::clocks::{self, Pll, inputs};
 
 const CTRL: u32 = 0x000;
 const STATUS: u32 = 0x004;
+const DORMANT: u32 = 0x008;
 const STARTUP: u32 = 0x00C;
 
 /// ENABLE, bits 23 to 12 of CTRL: 0xfab (4011) is ENABLE and 0xd1e (3358)
@@ -84,8 +90,17 @@ const X4: u32 = 1 << 20;
 /// DELAY: "in multiples of 256*xtal_period".
 const DELAY: u32 = 0x3FFF;
 
-/// The registers the model implements. The others are faults.
-pub(crate) const REGISTERS: &[Modelled] = &[
+/// The registers of the RP2040's that the model implements. The others are
+/// faults.
+pub(crate) const RP2040_REGISTERS: &[Modelled] = &[
+    Modelled { name: "CTRL", offset: CTRL, reset: None },
+    Modelled { name: "STATUS", offset: STATUS, reset: Some(0) },
+    Modelled { name: "DORMANT", offset: DORMANT, reset: None },
+    Modelled { name: "STARTUP", offset: STARTUP, reset: None },
+];
+
+/// Those of the RP2350's.
+pub(crate) const RP2350_REGISTERS: &[Modelled] = &[
     Modelled { name: "CTRL", offset: CTRL, reset: None },
     Modelled { name: "STATUS", offset: STATUS, reset: Some(0) },
     Modelled { name: "STARTUP", offset: STARTUP, reset: None },
@@ -100,6 +115,8 @@ pub(crate) struct Variant {
     /// An invalid ENABLE or FREQ_RANGE leaves what is in force, and STATUS has
     /// the range.
     keeps_invalid: bool,
+    /// The DORMANT state has a model.
+    goes_dormant: bool,
 }
 
 /// The crystals of the RP2040: "1 MHz to 15 MHz crystals" (its datasheet,
@@ -114,6 +131,7 @@ pub(crate) static RP2040: Variant = Variant {
         "a clock on XIN outside 1 to 15 MHz with the crystal oscillator enabled",
     ],
     keeps_invalid: false,
+    goes_dormant: true,
 };
 
 /// The RP2350 datasheet's table 631. The names of the last two ranges go to 60
@@ -132,6 +150,7 @@ pub(crate) static RP2350: Variant = Variant {
          enabled",
     ],
     keeps_invalid: true,
+    goes_dormant: false,
 };
 
 pub(crate) struct Xosc {
@@ -242,8 +261,7 @@ impl Xosc {
         };
         let [crystal_outside, clock_outside] = self.variant.outside;
         let pins = cx.shared::<Shared>().crystal;
-        let times = if startup & X4 != 0 { 4 } else { 1 };
-        let periods = u64::from(startup & DELAY) * 256 * times;
+        let periods = periods(startup);
         let now = cx.clock.time_of_edge(cx.cycle);
         let Some(circuit) = crystal_circuit(cx.nets, pins)? else {
             if cx.nets.reading_wave(cx.shared::<Shared>().xin).clock().is_none() {
@@ -258,8 +276,7 @@ impl Xosc {
         if !range.contains(&hz) {
             return refused(crystal_outside);
         }
-        // At most 2^24 periods, so the product fits.
-        let delay = Time::from_ps(periods * 1_000_000_000_000 / hz);
+        let delay = delay(startup, hz);
         if circuit.crystal.start_up.is_some_and(|start_up| start_up > delay) {
             return refused("a crystal that takes longer to start than the delay of STARTUP");
         }
@@ -292,6 +309,8 @@ impl Block for Xosc {
                 let bad_write = if self.bad_write { BADWRITE } else { 0 };
                 Ok(state | bad_write | range.unwrap_or(0) as u32)
             }
+            // Table 262 has "undef" for its reset.
+            DORMANT if self.variant.goes_dormant => Err(undefined),
             STARTUP => self.startup.ok_or(undefined),
             _ => Err(Refused::NoModel),
         }
@@ -307,6 +326,13 @@ impl Block for Xosc {
                 self.bad_write &= value & BADWRITE == 0;
                 Ok(())
             }
+            DORMANT if self.variant.goes_dormant && value == dormant::DORMANT => {
+                // The chip does not run from an oscillator that is off.
+                let restart =
+                    self.startup.zip(tree.xosc).map(|(startup, on)| delay(startup, on.hz));
+                tree.stop(Oscillator::Crystal, restart.unwrap_or(Time::ZERO), cx)
+            }
+            DORMANT if self.variant.goes_dormant => Ok(()),
             STARTUP if tree.xosc.is_some() && self.startup != Some(value & (X4 | DELAY)) => {
                 unmodelled("a change of the start-up delay while the oscillator is enabled")
             }
@@ -339,6 +365,18 @@ impl Block for Xosc {
             *self = Xosc::new(self.variant);
         }
     }
+}
+
+/// How many periods of the crystal the delay of `startup`, STARTUP, takes: at
+/// most 2^24.
+fn periods(startup: u32) -> u64 {
+    let times = if startup & X4 != 0 { 4 } else { 1 };
+    u64::from(startup & DELAY) * 256 * times
+}
+
+/// How long that is with a crystal of `hz`.
+fn delay(startup: u32, hz: u64) -> Time {
+    Time::from_ps(periods(startup) * 1_000_000_000_000 / hz)
 }
 
 /// The oscillator, enabled at `now` on the clock on XIN, with a start-up delay
@@ -374,7 +412,6 @@ mod tests {
     const XOSC: u32 = 0x4002_4000;
     const CTRL: u32 = XOSC;
     const STATUS: u32 = XOSC + 0x04;
-    const DORMANT: u32 = XOSC + 0x08;
     const STARTUP: u32 = XOSC + 0x0C;
 
     const ENABLE: u32 = 0xFAB_AA0;
@@ -744,22 +781,5 @@ mod tests {
             crystal_add(&mut chip, crystal);
             assert_eq!(enable(&mut chip), expected, "{start_up}");
         }
-    }
-
-    /// A write to DORMANT is a fault naming the register.
-    ///
-    /// Section 2.16.5: the dormant mode stops the oscillator. Table 262:
-    /// DORMANT is at offset 0x008, and 1668246881 (0x636f6d61) in it selects
-    /// DORMANT.
-    #[test]
-    fn the_dormant_mode_has_no_model() {
-        let register = Some("DORMANT".into());
-        assert_eq!(
-            chip().write(DORMANT, Size::Word, 0x636F_6D61),
-            Err(in_u1(ComponentFault::Peripheral {
-                peripheral: "XOSC".into(),
-                fault: PeripheralFault::NoModel { register, offset: 8 }
-            }))
-        );
     }
 }

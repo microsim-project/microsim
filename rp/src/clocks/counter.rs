@@ -128,7 +128,7 @@ fn clock_of(
     }
     match tree.rate(source, cx.clock.time_of_edge(cx.cycle)) {
         Ok(rate) => Ok(Some((rate, None))),
-        Err(super::NO_OUTPUT | super::DISABLED) => Ok(None),
+        Err(super::NO_OUTPUT | super::DISABLED | super::RING_OFF) => Ok(None),
         Err(why) => Err(why),
     }
 }

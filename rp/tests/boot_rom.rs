@@ -230,11 +230,11 @@ fn a_board_at_1v8_boots_and_selects_its_thresholds() {
 ///
 /// Section 2.8.1: "Check if SPI CS pin is tied low (“bootrom button”), and skip
 /// flash boot if so." The ROM then turns to USB device boot, which begins at
-/// the ring oscillator.
+/// the oscillators.
 ///
-/// The ROM writes the enable value to CTRL with a FREQ_RANGE of 0, which is
-/// none of the codes of table 266. The datasheet does not say which range that
-/// selects, so it has no model.
+/// The ROM enables both with a FREQ_RANGE of 0, which is none of their codes.
+/// Table 260 has the crystal oscillator "retain the previous value" then, which
+/// is "undef" after reset, so it has no model.
 #[test]
 #[ignore = "needs the RP2040's boot ROM"]
 fn the_boot_rom_skips_the_flash_while_the_chip_select_is_held_low() {
@@ -257,7 +257,7 @@ fn the_boot_rom_skips_the_flash_while_the_chip_select_is_held_low() {
     assert_eq!(
         chip.run(1_000_000),
         Err(in_u1(ComponentFault::Peripheral {
-            peripheral: "ROSC".into(),
+            peripheral: "XOSC".into(),
             fault: PeripheralFault::Unmodelled { what }
         }))
     );
@@ -735,6 +735,40 @@ fn firmware_written_with_the_pico_sdk_sleeps_until_an_alarm() {
     let (printed, at) = chip.sim.result_take(&session).expect("the firmware woke up");
     assert_eq!(String::from_utf8(printed).unwrap(), expected);
     assert!((Time::from_ms(2000)..Time::from_ms(3100)).contains(&at), "{at:?}");
+}
+
+/// Firmware written with the Pico SDK, unchanged, puts the chip into the
+/// DORMANT state until a pin rises, and then runs at its full speed again.
+///
+/// The firmware is `firmware/sdk/dormant.c`. Before, it stops the PLLs and the
+/// ring oscillator, and after it, it starts them again and sets up all clocks.
+/// The timer stands still meanwhile, as RP2040-datasheet build 4c5ccacb2c2f
+/// section 2.11.3 has no clock run.
+#[test]
+#[ignore = "needs the RP2040's boot ROM"]
+fn firmware_written_with_the_pico_sdk_goes_dormant_until_a_pin_rises() {
+    let mut chip = pico(&flash_image(include_bytes!("firmware/dormant.elf")));
+    let (asleep, awake) = ("dormant\r\n", "awake: 0, 0 ms, 125000 kHz\r\n");
+    let [tx, rx, pin] = ["GPIO0", "GPIO1", "GPIO15"].map(|name| chip.pad(name).unwrap());
+    let adapter = chip.sim.component_add("adapter", None);
+    chip.sim.rails_set(adapter, chip.rails);
+    let mut adapter = SerialPort::new(&mut chip.sim.build(adapter), rx, tx, 115_200);
+    let mut button = chip.sim.component_build("button", None).on(chip.rails);
+    let driver = button.driver_add(pin, Electrical::PLACEHOLDER);
+    let session = button.spawn(|cx| async move {
+        let mut printed = Vec::new();
+        for _ in 0..2 {
+            cx.drive(driver, Drive::Low);
+            printed.extend(adapter.bytes_receive(asleep.len()).await);
+            cx.delay(Time::from_ms(500)).await;
+            cx.drive(driver, Drive::High);
+            printed.extend(adapter.bytes_receive(awake.len()).await);
+        }
+        printed
+    });
+    chip.sim.advance_to(Time::from_ms(1500)).unwrap();
+    let printed = chip.sim.result_take(&session).expect("the firmware woke up twice");
+    assert_eq!(String::from_utf8(printed).unwrap(), [asleep, awake].concat().repeat(2));
 }
 
 /// Whether `net` was high at `time`.

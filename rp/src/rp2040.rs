@@ -727,7 +727,7 @@ fn model(kind: &str) -> Option<Model> {
         "sio" => model(sio::RP2040_REGISTERS, sio_add),
         "spi" => model(spi::REGISTERS, spi_add),
         "i2c" => model(i2c::REGISTERS, i2c_add),
-        "xosc" => model(xosc::REGISTERS, xosc_add),
+        "xosc" => model(xosc::RP2040_REGISTERS, xosc_add),
         "uart" => model(uart::REGISTERS, uart_add),
         "timer" => model(timer::RP2040.registers, timer_add),
         "rtc" => model(rtc::REGISTERS, rtc_add),
@@ -920,7 +920,8 @@ impl Describe for Config {
         let voltage_select = voltage_select::Settings::new(sim, Some(debug));
         let crystal = (crystal, xin);
         let timers = timer::RP2040.counters();
-        let common = Common { resets: &resets::RP2040, clocks, crystal, voltage_select, timers };
+        let resets = &resets::RP2040;
+        let common = Common { resets, clocks, crystal, voltage_select, timers, run };
         let pads = (nets, gpios);
         let shared = Shared::rp2040(sim, pads, &characteristics, outputs, common);
         // clk_peri is off after reset, and its frequency is its source's.

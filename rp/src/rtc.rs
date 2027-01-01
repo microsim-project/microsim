@@ -32,7 +32,8 @@
 //! values out of range, which "may cause unexpected behaviour" (section
 //! 4.8.1), a year past 4095, and a read of the time before a LOAD, or of
 //! RTC_1 before a read of RTC_0 latched it, fault too. Waking the chip
-//! from sleep or dormant mode has no model.
+//! from the DORMANT state needs a `clk_rtc` from a pin: see
+//! [`crate::clocks::dormant`].
 //!
 //! A `clk_rtc` that comes from a clock on a pin has that clock's edges. A write
 //! arrives with one of them, and so the seconds end with one too: with a clock
@@ -55,6 +56,7 @@ use microsim_core::sim::{Time, first};
 
 use crate::Shared;
 use crate::bus::{Block, Bus, Modelled, Refused, Requests};
+use crate::clocks::dormant::NEVER;
 
 const CLKDIV_M1: u32 = 0x00;
 const SETUP_0: u32 = 0x04;
@@ -388,7 +390,13 @@ impl Rtc {
     /// Work the RTC out up to `cx.cycle`, and have INTR and the interrupt
     /// follow it.
     fn settle(&mut self, cx: &mut BusCx) -> Result<(), &'static str> {
-        let until = cx.clock.time_of_edge(cx.cycle);
+        self.settle_until(cx.clock.time_of_edge(cx.cycle))?;
+        self.requests.set(cx.cycle, u32::from(self.ints() != 0));
+        Ok(())
+    }
+
+    /// Work the RTC out up to `until`, and have INTR follow it.
+    fn settle_until(&mut self, until: Time) -> Result<(), &'static str> {
         while let Some(&(at, crossing)) = self.crossing.front() {
             if at > until {
                 break;
@@ -400,7 +408,6 @@ impl Rtc {
         self.count(until)?;
         let matched = self.now.is_some_and(|now| now.matches(self.irq_setup_0, self.irq_setup_1));
         self.intr = u32::from(self.matching && matched);
-        self.requests.set(cx.cycle, u32::from(self.ints() != 0));
         if !self.busy() {
             self.clock = None;
         }
@@ -446,16 +453,37 @@ impl Rtc {
         Ok(())
     }
 
-    /// The edge of the system clock the task next has to wake at: when the
-    /// next write arrives, and the end of each second while the alarm is
-    /// enabled.
-    fn next(&self, cx: &BusCx) -> Option<u64> {
+    /// When the task next has to work the RTC out: when the next write arrives,
+    /// and at the end of each second while the alarm is enabled.
+    fn next_at(&self) -> Option<Time> {
         let arrival = self.crossing.front().map(|&(at, _)| at);
         let second = (self.active && (self.matching || self.irq_setup_0 & MATCH_ENA != 0))
             .then(|| self.end_of_second(self.seconds + 1))
             .flatten();
-        let at = [arrival, second].into_iter().flatten().min()?;
-        Some(cx.clock.edge_at_or_after(at).max(cx.cycle + 1))
+        [arrival, second].into_iter().flatten().min()
+    }
+
+    /// The edge of the system clock for that.
+    fn next(&self, cx: &BusCx) -> Option<u64> {
+        Some(cx.clock.edge_at_or_after(self.next_at()?).max(cx.cycle + 1))
+    }
+
+    /// As the chip's clocks stop at `cx.cycle`, work out when the interrupt
+    /// comes that restarts them.
+    fn wake_find(&self, cx: &mut BusCx) -> Result<(), &'static str> {
+        let mut rtc = self.clone();
+        rtc.settle_until(cx.time())?;
+        if rtc.ints() != 0 {
+            return Err("the DORMANT state while the RTC requests its interrupt");
+        }
+        while let Some(at) = rtc.next_at().filter(|&at| at < NEVER && rtc.inte != 0) {
+            rtc.settle_until(at)?;
+            if rtc.ints() != 0 {
+                cx.shared_mut::<Shared>().rtc_wakes_at = Some(at);
+                break;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -465,6 +493,10 @@ pub(crate) async fn run(cx: Cx<Bus<Rtc>>) {
         let next = cx.access(|rtc, bus| {
             if rtc.in_reset(bus) {
                 return Ok(None);
+            }
+            let now = bus.time();
+            if bus.shared::<Shared>().clocks.is_dormant(now) {
+                rtc.block.wake_find(bus)?;
             }
             rtc.block.settle(bus).map(|()| rtc.block.next(bus))
         });
