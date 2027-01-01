@@ -1,6 +1,6 @@
 //! The accesses of the FSMC to a memory, as its pins have them: figures 121 to
-//! 135 of RM0456 rev 7, and for the synchronous ones figures 57 to 60 of
-//! DS13086 rev 10.
+//! 135 of RM0456 rev 7, 139 and 140 for a NAND flash, and for the synchronous
+//! ones figures 57 to 60 of DS13086 rev 10.
 
 use std::pin::Pin;
 
@@ -9,12 +9,16 @@ use microsim_core::peripheral::task::Cx;
 use microsim_core::sim::net::{Drive, DriverId, NetId};
 use microsim_core::sim::{Time, first};
 
+use super::nand::Cycle;
 use super::{BY, Clock, Drivers, FIFO, Phases, Regs, Waiting};
 use crate::Shared;
 
 /// How data is read: table 128 of DS13086 rev 10 has 15 ns for tsu(Data_NOE),
 /// and 0 for th(Data_NOE).
 const SETUP: Time = Time::from_ns(15);
+
+/// Table 140, tsu(D-NOE) for a NAND flash.
+const NAND_SETUP: Time = Time::from_ns(10);
 
 /// Tables 136 to 139: tsu(DV-CLKH), and tsu(NWAIT-CLKH) for a read and for a
 /// write.
@@ -28,6 +32,9 @@ const DUMMIES: u64 = 2;
 /// The FSMC ends an access that long after NWAIT, or looks at it that long
 /// before the end.
 const WAIT: u64 = 4;
+
+const MISSED: &str =
+    "a read of a busy NAND flash with a short MEMSET and ATTHOLD (ES0499 rev 12 section 2.5.2)";
 
 /// The modes of section 27.6.4.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,6 +88,7 @@ pub(super) struct Burst {
 pub(super) enum Manner {
     Asynchronous(Asynchronous),
     Synchronous(Burst),
+    Nand(Cycle),
 }
 
 /// An access of the bus.
@@ -91,7 +99,7 @@ pub(super) struct Access {
     /// What it writes, if it is a write.
     pub value: Option<u32>,
     pub by_core: bool,
-    /// The bank, from 0.
+    /// The bank, from 0. That of the NAND flash is [`super::NAND`].
     pub bank: usize,
     /// The bytes that the memory has at an address.
     pub width: usize,
@@ -126,11 +134,12 @@ impl Access {
     }
 }
 
-/// Make the accesses, and run FMC_CLK if CCLKEN has it run by itself.
+/// Make the accesses, watch INT, and run FMC_CLK if CCLKEN has it run by
+/// itself.
 pub(super) async fn behaviour(cx: Cx<Regs>) {
-    let both: [Pin<Box<dyn Future<Output = ()> + Send + '_>>; 2] =
-        [Box::pin(clock(&cx)), Box::pin(accesses(&cx))];
-    first(both).await;
+    let all: [Pin<Box<dyn Future<Output = ()> + Send + '_>>; 3] =
+        [Box::pin(clock(&cx)), Box::pin(interrupt(&cx)), Box::pin(accesses(&cx))];
+    first(all).await;
 }
 
 /// How long FMC_CLK is low in a period.
@@ -159,6 +168,26 @@ async fn clock(cx: &Cx<Regs>) {
         }
         cx.until(falls + period).await;
         cx.drive(clk, Drive::Low);
+    }
+}
+
+/// Set the flags of FMC_SR as INT changes.
+async fn interrupt(cx: &Cx<Regs>) {
+    let int = cx.regs(|regs| regs.int);
+    loop {
+        let changed = cx.changed(int);
+        let level = cx.level(int);
+        cx.access(|regs, bus| {
+            if !regs.gate.is_on(bus) {
+                return;
+            }
+            let finding = Finding::unclear_input(level, int, bus.moment(), "FMC_INT");
+            if let Some(finding) = finding.filter(|_| regs.nand.has_enabled()) {
+                bus.report(finding);
+            }
+            regs.nand.level_note(level.bit() == Some(true));
+        });
+        first([changed, cx.written()]).await;
     }
 }
 
@@ -217,13 +246,15 @@ struct Bus<'a> {
     last: Option<(usize, u64, u64)>,
     /// When the NE that is low fell.
     selected_at: u64,
+    /// The address on A0 to A25.
+    place: u32,
 }
 
 impl<'a> Bus<'a> {
     /// The pins as they are between accesses.
     fn new(cx: &'a Cx<Regs>) -> Self {
         let drivers = cx.regs(|regs| regs.drivers);
-        let bus = Bus { cx, drivers, last: None, selected_at: 0 };
+        let bus = Bus { cx, drivers, last: None, selected_at: 0, place: 0 };
         let Drivers { address, data, ne, nbl, noe, nwe, nl, clk: _ } = drivers;
         address.iter().for_each(|&driver| cx.drive(driver, Drive::Low));
         data.iter().for_each(|&driver| cx.drive(driver, Drive::HighZ));
@@ -246,6 +277,7 @@ impl<'a> Bus<'a> {
         match access.manner {
             Manner::Asynchronous(manner) => self.make_asynchronous(access, manner).await,
             Manner::Synchronous(burst) => self.make_synchronous(access, burst).await,
+            Manner::Nand(cycle) => self.make_nand(access, cycle).await,
         }
     }
 
@@ -355,6 +387,98 @@ impl<'a> Bus<'a> {
         let value = self.data_read(lanes, SETUP);
         self.set(pins.noe, true);
         value
+    }
+
+    /// Make an access to the NAND flash: figure 139, for each part of it.
+    async fn make_nand(&mut self, access: &Access, cycle: Cycle) {
+        let pins = self.drivers;
+        let end = access.addr + access.bytes as u32;
+        let strobe = if access.value.is_some() { pins.nwe } else { pins.noe };
+        // NCE is on both (table 28 of DS13086).
+        let nce = [pins.ne[0], pins.ne[1]];
+        let mut read = 0;
+        for address in (access.addr & !(access.width as u32 - 1)..end).step_by(access.width) {
+            self.turn(access).await;
+            let lanes = access.lanes(address);
+            let before = self.place;
+            // ALE and CLE are bits 17 and 16 of the address, whatever the width
+            // is (table 216).
+            self.address_set(address & (super::BANK_SIZE - 1), false);
+            nce.iter().for_each(|&driver| self.set(driver, false));
+            let falls = before & !self.place;
+            let clear = (0..2).filter(|latch| falls >> (16 + latch) & 1 != 0);
+            let clear = clear.map(|latch| cycle.clear[latch]).max().unwrap_or(0);
+            let strobes = cycle.set + if access.value.is_some() { 0 } else { clear };
+            if let Some(value) = access.value {
+                let sooner = cycle.high_z.min(strobes);
+                self.pass(sooner).await;
+                if sooner == cycle.high_z {
+                    self.data_drive(value, lanes, access.width);
+                }
+                self.pass(strobes - sooner).await;
+                self.set(strobe, false);
+                let later = cycle.high_z - sooner;
+                self.pass(later).await;
+                if later > 0 {
+                    self.data_drive(value, lanes, access.width);
+                }
+                self.pass(cycle.wait - later).await;
+            } else {
+                self.pass(strobes).await;
+                self.set(strobe, false);
+                self.pass(cycle.wait).await;
+            }
+            // "The duration of command assertion is extended if the wait signal
+            // (NWAIT) is active (low)".
+            if cycle.waits {
+                self.ready_wait(false).await;
+            }
+            let data = access.value.unwrap_or_else(|| self.data_read(lanes, NAND_SETUP));
+            read |= data;
+            self.set(strobe, true);
+            if cycle.is_data {
+                let bytes = lanes.map(|lane| lane.map(|index| data.to_le_bytes()[index]));
+                let bytes: Vec<u8> = bytes.into_iter().flatten().collect();
+                self.cx.regs(|regs| regs.nand.ecc_add(&bytes));
+            }
+            if address + access.width as u32 >= end && access.value.is_none() {
+                self.answer(access, read).await;
+            }
+            self.pass(cycle.hold).await;
+            // "While waiting, the controller holds the NCE signal active
+            // (low)."
+            if cycle.waits {
+                self.ready_wait(access.value.is_some()).await;
+            }
+            self.data_release();
+            nce.iter().for_each(|&driver| self.set(driver, true));
+            self.last = Some((access.bank, self.cx.now(), access.turn));
+        }
+    }
+
+    /// Wait until NWAIT is high. A read that is pending then can be wrong, if
+    /// it is `after_write`.
+    async fn ready_wait(&self, after_write: bool) {
+        let nwait = self.cx.regs(|regs| regs.nwait);
+        let mut has_waited = false;
+        loop {
+            let changed = self.cx.changed(nwait);
+            if self.sample(nwait, Time::ZERO, "FMC_NWAIT") != Some(false) {
+                break;
+            }
+            has_waited = true;
+            changed.await;
+            self.cx.edge().await;
+        }
+        let is_missed = self.cx.regs(|regs| {
+            let is_pending = matches!(&regs.waiting,
+                Some(Waiting::Read(access)) if access.bank == super::NAND);
+            is_pending && regs.nand.is_too_short()
+        });
+        if has_waited && after_write && is_missed {
+            let time = self.cx.access(|_, bus| bus.moment());
+            self.cx.report(Finding::erratum(time, MISSED));
+        }
     }
 
     async fn make_synchronous(&mut self, access: &Access, burst: Burst) {
@@ -486,7 +610,8 @@ impl<'a> Bus<'a> {
     }
 
     /// Drive A0 to A25 with `place`, the address in the memory.
-    fn address_set(&self, place: u32, is_multiplexed: bool) {
+    fn address_set(&mut self, place: u32, is_multiplexed: bool) {
+        self.place = place;
         for (bit, &driver) in self.drivers.address.iter().enumerate() {
             let drive = if is_multiplexed && bit < 16 {
                 Drive::Unknown

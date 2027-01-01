@@ -35,13 +35,12 @@ fn what_the_registers_do_not_take_is_a_fault() {
         (reg::BCR1, bcr(SRAM) | 1 << 24, "a reserved bit"),
         (reg::BWTR1, 0, "a reserved bit"),
         (reg::PCSCNTR, 1 << 20, "a reserved bit"),
-        (0x80, 0, "PCR"),
-        (0x88, 0, "PMEM"),
+        (0x90, 0, "0x90"),
     ] {
         let fault = b.mcu.write(FMC + offset, Size::Word, value).unwrap_err().to_string();
         assert!(fault.contains(what), "{fault}");
     }
-    assert!(b.mcu.read(FMC + 0x88, Size::Word).is_err());
+    assert!(b.mcu.read(FMC + 0x90, Size::Word).is_err());
     for size in [Size::Byte, Size::Half] {
         assert!(b.mcu.read(FMC + reg::BCR1, size).is_err());
         assert!(b.mcu.write(FMC + reg::BCR1, size, 0).is_err());
@@ -101,7 +100,6 @@ fn what_the_manual_rules_out_is_a_fault() {
         (bcr(PSRAM), times([0, 1, 1, 0], 0), HALF_READ, "ADDSET of 0"),
         (bcr(SRAM) | ASYNCWAIT, times([1, 1, 3, 0], 0), HALF_READ, "ASYNCWAIT"),
         (bcr(NOR), FAST, Write(Size::Byte, WINDOW, 1), "a byte write"),
-        (bcr(SRAM), FAST, Read(Size::Word, NAND_WINDOW), "the NAND flash controller"),
     ] {
         let mut b = bench();
         b.bank(1, bcr, btr, btr);

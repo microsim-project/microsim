@@ -2,8 +2,7 @@
 # sections 27.6.6 and 27.7.7.
 #
 # The registers, their offsets and their reset values are taken by script from
-# ST's STM32U585.svd, with the manual's names. Those of the NAND flash controller
-# have no model and are unchecked.
+# ST's STM32U585.svd, with the manual's names.
 
 # RM0456 rev 7 table 186.
 interrupts = ["global"]
@@ -35,11 +34,11 @@ BTR3 = { offset = 0x14, reset = 0x0FFF_FFFF, checked = true }
 BCR4 = { offset = 0x18, reset = 0x0000_30D2, checked = true }
 BTR4 = { offset = 0x1C, reset = 0x0FFF_FFFF, checked = true }
 PCSCNTR = { offset = 0x20, reset = 0x0000_0000, checked = true }
-PCR = { offset = 0x80, reset = 0x0000_0018 }
-SR = { offset = 0x84, reset = 0x0000_0040 }
-PMEM = { offset = 0x88, reset = 0xFCFC_FCFC }
-PATT = { offset = 0x8C, reset = 0xFCFC_FCFC }
-ECCR = { offset = 0x94, reset = 0x0000_0000 }
+PCR = { offset = 0x80, reset = 0x0000_0018, checked = true }
+SR = { offset = 0x84, reset = 0x0000_0040, checked = true }
+PMEM = { offset = 0x88, reset = 0xFCFC_FCFC, checked = true }
+PATT = { offset = 0x8C, reset = 0xFCFC_FCFC, checked = true }
+ECCR = { offset = 0x94, reset = 0x0000_0000, checked = true }
 BWTR1 = { offset = 0x104, reset = 0x0FFF_FFFF, checked = true }
 BWTR2 = { offset = 0x10C, reset = 0x0FFF_FFFF, checked = true }
 BWTR3 = { offset = 0x114, reset = 0x0FFF_FFFF, checked = true }

@@ -5,6 +5,7 @@
 //! registers are [`Regs`], and the function makes the accesses to the memories
 //! on the pins. The 256 Mbytes from 0x6000_0000 are four banks of 64 Mbytes,
 //! each with a chip select, a type of memory, a width and times of its own.
+//! Those from 0x8000_0000 are for a NAND flash.
 //!
 //! The model has the asynchronous modes, 1, 2, A, B, C, D and the multiplexed
 //! one, and the synchronous ones, multiplexed and not. An asynchronous access
@@ -17,6 +18,11 @@
 //! that change right before FMC_CLK rises, within tsu(DV-CLKH) and
 //! tsu(NWAIT-CLKH), are a finding. The hold times after it are not checked, nor
 //! the 80 MHz that FMC_CLK has at most.
+//!
+//! An access to the NAND flash is as in figure 139. NWAIT can extend it, and
+//! hold NCE low after it until the memory is ready. The ECC takes what goes to
+//! and comes from the data section, and edges and levels of INT request the
+//! interrupt. Data that changes in the 10 ns before NOE rises is a finding.
 //!
 //! An access that is wider than the memory is split. A write goes into a FIFO
 //! of 16 entries, unless WFDIS is set, and a read waits until that is empty.
@@ -54,12 +60,25 @@
 //!   has nothing to split.
 //! - In the multiplexed mode A0 to A15 are at a level nobody knows, and so is
 //!   the half of D that a byte write leaves out.
+//! - ALE and CLE are A17 and A16, and an access to the NAND flash leaves them
+//!   as they are after it. NCE rises for a cycle between two, also between the
+//!   parts of one.
+//! - The data of a write to the NAND flash come a cycle sooner in table 141 of
+//!   DS13086 than MEMHIZ + 1 after NCE, as figure 139 has it, which is what the
+//!   model goes by. Likewise NWE and NOE fall MEMSET + 1 after NCE, which the
+//!   tables have as "max 3 × tHCLK" for a MEMSET of 1.
+//! - TAR and TCLR add to the address setup of a read with which ALE or CLE
+//!   falls, as their formulas have it.
+//! - INT sets the flags of FMC_SR whatever their enables are, and ILS for as
+//!   long as it is high.
 // TODO: measure these on hardware.
 //!
 //! Not modelled, and a fault:
 //!
 //! - FMC_CLK at the frequency of HCLK (CLKDIV at 0)
-//! - the NAND flash controller
+//! - a NAND flash next to a memory on bank 1 or 2, as NCE is on the pads of NE1
+//!   and NE2, and the manual does not say how they are told apart
+//! - a byte read of a NAND flash of 16 bits with the ECC
 //! - accesses to the registers that are narrower than a word.
 //!
 //! What the manual rules out is a fault too, such as a mode that does not fit
@@ -67,11 +86,14 @@
 //! a NOR flash of 16 bits. Table 222 has that as not allowed, while section
 //! 27.4.1 says that "Write transactions and Read transactions are allowed". So
 //! is changing the settings of a bank before its writes are through, and what
-//! tables 239 to 242 do not have for a synchronous access, such as EXTMOD.
+//! tables 239 to 242 do not have for a synchronous access, such as EXTMOD. So
+//! are reading FMC_ECCR with writes in the FIFO, and after more bytes than
+//! ECCPS has.
 //!
 //! Of the errata in ES0499 rev 12, a synchronous read has the two dummy cycles
 //! of section 2.5.1, and a write that section 2.5.3 is about is a finding on
-//! revision X.
+//! revision X. So is a read of a NAND flash that waits while that is busy, with
+//! the times of section 2.5.2.
 //!
 //! Section 27.2 has firmware clear FMCEN before it changes more than MBKEN,
 //! FMCEN and WREN. The model takes the changes without it too, as ST's
@@ -91,8 +113,10 @@ use crate::{
 };
 
 mod access;
+mod nand;
 
 use access::{Access, Asynchronous, Burst, Manner, Mode, behaviour};
+use nand::Nand;
 
 /// The electrical characteristics of the drivers on nets inside the chip.
 const INTERNAL: Electrical = Electrical::PLACEHOLDER;
@@ -102,6 +126,11 @@ pub mod reg {
     pub const BCR1: u32 = 0x000;
     pub const BTR1: u32 = 0x004;
     pub const PCSCNTR: u32 = 0x020;
+    pub const PCR: u32 = 0x080;
+    pub const SR: u32 = 0x084;
+    pub const PMEM: u32 = 0x088;
+    pub const PATT: u32 = 0x08C;
+    pub const ECCR: u32 = 0x094;
     pub const BWTR1: u32 = 0x104;
 }
 
@@ -178,6 +207,9 @@ const WINDOW_SIZE: u32 = 0x1000_0000;
 /// Table 213: bits 27 and 26 of the address select one of the four.
 pub const BANK_SIZE: u32 = 0x400_0000;
 
+/// The index of the NAND flash's bank, after those of the four.
+const NAND: usize = 4;
+
 /// How many writes the FIFO has room for: section 27.2 has a "Write FIFO with
 /// 16 x32-bit depth".
 const FIFO: usize = 16;
@@ -185,7 +217,8 @@ const FIFO: usize = 16;
 /// What the findings name.
 const BY: &str = "the FSMC";
 
-/// The signals that the model has. AD0 to AD15 are D0 to D15.
+/// The signals that the model has. AD0 to AD15 are D0 to D15, CLE and ALE are
+/// A16 and A17, and NCE is NE1 and NE2.
 pub const SIGNALS: &[(&str, Direction)] = &[
     ("A0", Direction::Out),
     ("A1", Direction::Out),
@@ -240,13 +273,14 @@ pub const SIGNALS: &[(&str, Direction)] = &[
     ("NBL1", Direction::Out),
     ("CLK", Direction::Out),
     ("NWAIT", Direction::In),
+    ("INT", Direction::In),
 ];
 
 const fn register(name: &'static str, offset: u32, reset: u32) -> ModelledRegister {
     ModelledRegister { name, offset, reset: Some(reset) }
 }
 
-/// The registers, with the reset values of section 27.6.6.
+/// The registers, with the reset values of sections 27.6.6 and 27.7.7.
 pub const REGISTERS: &[ModelledRegister] = &[
     register("BCR1", reg::BCR1, BCR_RESET[0]),
     register("BTR1", reg::BTR1, TIMES_RESET),
@@ -257,6 +291,11 @@ pub const REGISTERS: &[ModelledRegister] = &[
     register("BCR4", reg::BCR1 + 24, BCR_RESET[3]),
     register("BTR4", reg::BTR1 + 24, TIMES_RESET),
     register("PCSCNTR", reg::PCSCNTR, 0),
+    register("PCR", reg::PCR, nand::PCR_RESET),
+    register("SR", reg::SR, nand::FEMPT),
+    register("PMEM", reg::PMEM, nand::SPACE_RESET),
+    register("PATT", reg::PATT, nand::SPACE_RESET),
+    register("ECCR", reg::ECCR, 0),
     register("BWTR1", reg::BWTR1, TIMES_RESET),
     register("BWTR2", reg::BWTR1 + 8, TIMES_RESET),
     register("BWTR3", reg::BWTR1 + 16, TIMES_RESET),
@@ -269,6 +308,7 @@ const TIMES_RESET: u32 = 0x0FFF_FFFF;
 /// Add the FSMC, with its signals and the banks of the memories.
 pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Context) {
     let name = &description.name;
+    let &[irq] = description.interrupts.as_slice() else { panic!("the FSMC has one interrupt") };
     let mut driver = |signal: &str| {
         let net = cx.signal(&format!("{name}_{signal}"));
         cx.sim.driver_add(net, INTERNAL)
@@ -293,10 +333,15 @@ pub fn add(description: &PeripheralDescription, _: &Description, cx: &mut Contex
         drivers,
         data_in,
         nwait: cx.signal(&format!("{name}_NWAIT")),
+        int: cx.signal(&format!("{name}_INT")),
+        irq,
         bcr: BCR_RESET,
         btr: [TIMES_RESET; 4],
         bwtr: [TIMES_RESET; 4],
         pcscntr: 0,
+        nand: Nand::new(),
+        has_nand: false,
+        has_bank: false,
         clock: None,
         fifo: VecDeque::new(),
         waiting: None,
@@ -377,10 +422,16 @@ pub struct Regs {
     /// The signals that read D0 to D15.
     data_in: [NetId; 16],
     nwait: NetId,
+    int: NetId,
+    irq: u32,
     bcr: [u32; 4],
     btr: [u32; 4],
     bwtr: [u32; 4],
     pcscntr: u32,
+    nand: Nand,
+    /// The NAND flash was accessed, and a memory on bank 1 or 2.
+    has_nand: bool,
+    has_bank: bool,
     /// FMC_CLK, as CCLKEN has it run.
     clock: Option<Clock>,
     /// The writes that are not through yet. The first one is under way.
@@ -495,14 +546,27 @@ impl Regs {
         value: Option<u32>,
         cx: &BusCx,
     ) -> Result<Access, PeripheralFault> {
-        if addr >= NAND_WINDOW {
-            return refused("the NAND flash controller of the FSMC");
-        }
-        let bank = ((addr - WINDOW) / BANK_SIZE) as usize;
-        let bcr = self.bcr[bank];
         if self.bcr[0] & FMCEN == 0 {
             return undefined("an access to a memory with the FSMC disabled (FMC_BCR1 FMCEN)");
         }
+        if addr >= NAND_WINDOW {
+            let (cycle, width) = self.nand.access(addr, bytes, value.is_some())?;
+            return Ok(Access {
+                addr,
+                bytes,
+                value,
+                by_core: !cx.outside(),
+                bank: NAND,
+                width,
+                manner: Manner::Nand(cycle),
+                turn: 1,
+                count: None,
+                has_lanes: false,
+                is_suspect: false,
+            });
+        }
+        let bank = ((addr - WINDOW) / BANK_SIZE) as usize;
+        let bcr = self.bcr[bank];
         let (is_nor, is_write) = (field(bcr, MTYP) == NOR, value.is_some());
         // Section 27.4, and WREN in section 27.6.6.
         let is_refused =
@@ -597,6 +661,11 @@ impl Regs {
     ) -> Result<(), PeripheralFault> {
         let bytes = size.bytes() as usize;
         let mut access = self.access(addr, bytes, value, cx)?;
+        self.has_nand |= access.bank == NAND;
+        self.has_bank |= access.bank < 2;
+        if self.has_nand && self.has_bank {
+            return refused("a NAND flash on the FSMC next to a memory on NE1 or NE2");
+        }
         let Some(value) = value else {
             cx.defer()?;
             self.waiting = Some(Waiting::Read(access));
@@ -625,6 +694,52 @@ impl Regs {
             cx.shared_mut::<Shared>().u5.dcache.write(addr, bytes, value);
         }
         Ok(())
+    }
+
+    /// Write a register of the NAND flash controller, if `offset` is one.
+    fn nand_write(&mut self, offset: u32, value: u32) -> Result<bool, PeripheralFault> {
+        let writes = || self.fifo.iter().filter(|access| access.bank == NAND);
+        let has_writes = writes().next().is_some();
+        let times = match offset {
+            reg::PCR => {
+                let has_data = writes()
+                    .any(|access| matches!(access.manner, Manner::Nand(cycle) if cycle.is_data));
+                self.nand.pcr_write(value, has_writes, has_data)?;
+                return Ok(true);
+            }
+            reg::SR => {
+                self.nand.sr_write(value)?;
+                return Ok(true);
+            }
+            // Read-only.
+            reg::ECCR => return Ok(true),
+            reg::PMEM => &mut self.nand.pmem,
+            reg::PATT => &mut self.nand.patt,
+            _ => return Ok(false),
+        };
+        if *times != value && has_writes {
+            return undefined(
+                "a change of FMC_PMEM or FMC_PATT during an access to the NAND flash",
+            );
+        }
+        *times = value;
+        Ok(true)
+    }
+
+    /// Read a register of the NAND flash controller.
+    fn nand_read(&self, offset: u32) -> Result<Option<u32>, PeripheralFault> {
+        Ok(Some(match offset {
+            reg::PCR => self.nand.pcr,
+            reg::SR => self.nand.sr | if self.fifo.is_empty() { nand::FEMPT } else { 0 },
+            reg::PMEM => self.nand.pmem,
+            reg::PATT => self.nand.patt,
+            reg::ECCR if !self.fifo.is_empty() => {
+                // "the software must consequently wait until the FIFO is empty"
+                return undefined("the ECC of the FSMC with writes in the FIFO");
+            }
+            reg::ECCR => self.nand.eccr()?,
+            _ => return Ok(None),
+        }))
     }
 
     /// The access to make next, if there is one.
@@ -751,7 +866,7 @@ impl MemoryMapped for Regs {
         match Register::at(offset) {
             Some(register) => Ok(*self.register(register)),
             None if offset == reg::PCSCNTR => Ok(self.pcscntr),
-            None => Err(self.names.no_model(offset)),
+            None => self.nand_read(offset)?.ok_or_else(|| self.names.no_model(offset)),
         }
     }
 
@@ -784,6 +899,7 @@ impl MemoryMapped for Regs {
                 self.pcscntr = value;
                 Ok(())
             }
+            None if self.nand_write(offset, value)? => Ok(()),
             None => Err(self.names.no_model(offset)),
         }
     }
@@ -793,6 +909,10 @@ const UNDIVIDED: &str = "an FMC_CLK at the frequency of HCLK (FMC_BTRx CLKDIV at
 const NARROW: &str = "a byte or halfword access to a register of the FSMC";
 
 impl Registers for Regs {
+    fn interrupts(&self, _: u64) -> u64 {
+        u64::from(self.nand.is_requesting()) << self.irq
+    }
+
     fn sleep(&mut self, mode: Option<u32>, _: &mut BusCx) -> Result<bool, PeripheralFault> {
         if mode.is_some() && self.is_busy {
             return refused("Stop mode during an access of the FSMC");

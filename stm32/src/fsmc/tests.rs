@@ -17,6 +17,7 @@ use crate::stm32u585::{Config, Param, Standalone, device};
 mod control;
 mod fifo;
 mod memories;
+mod nand;
 mod synchronous;
 mod waves;
 
@@ -54,6 +55,11 @@ const NWE: &str = "PD5";
 const NWAIT: &str = "PD6";
 const NL: &str = "PB7";
 const CLK: &str = "PD3";
+const INT: &str = "PG7";
+/// NCE, CLE and ALE are on the pads of NE1, A16 and A17.
+const NCE: &str = NE[0];
+const CLE: &str = ADDRESS[16];
+const ALE: &str = ADDRESS[17];
 
 /// A period of HCLK.
 const CYCLE: Time = Time::from_ns(250);
@@ -173,7 +179,7 @@ fn board(config: Config) -> Bench {
     let mut b = Bench { mcu, data, nwait, answer: None, seen: 0 };
     b.or(AHB2ENR1, 0b111_1111).or(AHB3ENR, PWREN).or(AHB2ENR2, FSMCEN).or(PWR_SVMCR, IO2SV);
     let pads = ADDRESS.into_iter().chain(DATA).chain(NE).chain(NBL);
-    for pad in pads.chain([NOE, NWE, NWAIT, NL, CLK]) {
+    for pad in pads.chain([NOE, NWE, NWAIT, NL, CLK, INT]) {
         b.pin_start(pad);
     }
     b.pass(CYCLE);

@@ -48,8 +48,9 @@ What changes for users of `microsim-stm32`.
 - STM32U575 and STM32U585: the FSMC has a model, in `fsmc`. It reads and writes
   SRAM, PSRAM and NOR flash in the asynchronous modes, with the times of its
   registers at the pins, its write FIFO and NWAIT, and PSRAM and NOR flash in the
-  synchronous ones, with FMC_CLK and the chip select counter. NAND flash is a
-  fault.
+  synchronous ones, with FMC_CLK and the chip select counter. Its NAND flash
+  controller has the wait feature, the ECC and the interrupt. NAND flash next to
+  a memory on NE1 or NE2 is a fault.
 - STM32U575 and STM32U585: the DMA2D has a model, in `dma2d`. It fills and copies
   areas of memory, converts the format of their pixels, with the CLUTs, and
   blends two images. PWR_CR2's DMA2DRAMPDS loses the CLUTs in Stop mode.
