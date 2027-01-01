@@ -1,8 +1,7 @@
 # The OCTOSPI I/O manager of the STM32U5 series. RM0456 rev 7 section 29.5.
 #
 # The registers, their offsets and their reset values are taken by script from
-# ST's STM32U585.svd, with the manual's names, and unchecked until a model uses
-# them.
+# ST's STM32U585.svd, with the manual's names.
 
 # DS13086 rev 10 tables 28 and 29.
 [signals]

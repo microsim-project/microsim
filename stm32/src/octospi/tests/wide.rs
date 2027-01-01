@@ -258,6 +258,36 @@ fn data_after_their_strobe_are_a_finding() {
     assert_eq!(kind, FindingKind::SetupTime);
 }
 
+/// The STM32U585 takes them later: 0.5 ns after the edge in range 1, and 0.25
+/// ns in range 4.
+///
+/// DS13086 rev 10 table 144, tsr(DQ) and tsf(DQ).
+#[test]
+fn the_stm32u585_takes_data_later_after_their_strobe() {
+    for (is_fast, latest) in [(true, 500), (false, 250)] {
+        for skew in [latest, latest + 1] {
+            let mut mcu = chip_of(crate::stm32u585::device(), READER);
+            // The OCTOSPIM.
+            let enr = mcu.read(AHB2ENR1, Size::Word).unwrap();
+            mcu.write(AHB2ENR1, Size::Word, enr | 1 << 21).unwrap();
+            let kind = Kind { skew: Time::from_ps(skew), ..DOUBLE };
+            let mut b = octal_on(kind, if is_fast { to_160_mhz(mcu) } else { mcu });
+            b.mode(INDIRECT_READ).set(reg::DLR, 3);
+            let ccr = b.ccr(true);
+            let tcr = if is_fast { DHQC | 6 } else { 6 };
+            b.format(ccr, tcr).set(reg::IR, READ).set(reg::AR, 0);
+            if skew == latest {
+                let expected: Vec<u8> = (0..4).map(first_byte).collect();
+                assert_eq!(b.data_take(4), expected);
+                b.clean();
+            } else {
+                let (kind, _) = finding(b.stops(Time::from_us(100)));
+                assert_eq!(kind, FindingKind::SetupTime);
+            }
+        }
+    }
+}
+
 /// In clock mode 3, a command at double transfer rate ends with CLK low as NCS
 /// rises, and CLK rises half a cycle later.
 ///

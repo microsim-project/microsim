@@ -2,18 +2,19 @@
 //! pins that carry them out.
 
 use microsim_core::peripheral::task::Cx;
-use microsim_core::sim::Time;
 use microsim_core::sim::net::{Drive, Level};
+use microsim_core::sim::{Time, first};
 use microsim_core::{Finding, PeripheralFault};
 
 use super::strobe::Strobe;
 use super::{
     ABDTR, ABMODE, ABSIZE, ADDTR, ADMODE, ADSIZE, BY, CKMODE, CSHT, DCYC, DDTR, DHQC, DLYBYP, DMM,
-    DMODE, DQSE, FRCK, IDTR, IMODE, INDIRECT_WRITE, ISIZE, LM, MSEL, MTYP, POLLING, PRESCALER,
-    Pins, Regs, SSHIFT, Stop, TACC, TRWR, WZL, field, refused, reg, undefined,
+    DMODE, DQSE, FRCK, IDTR, IMODE, INDIRECT_WRITE, ISIZE, LM, MAXTRAN, MSEL, MTYP, POLLING,
+    PRESCALER, Pins, Regs, SSHIFT, Stop, TACC, TRWR, WZL, field, refused, reg, undefined,
 };
 use crate::dlyb::Input;
 use crate::late::Delay;
+use crate::octospim::{self, Bus};
 use crate::{Shared, supply};
 
 /// Memory type 1, which has the second byte of each two first.
@@ -364,6 +365,10 @@ pub(super) struct Wires<'a> {
     refresh: Option<u64>,
     /// When the command has to be over for that.
     refresh_at: Option<u64>,
+    /// The same for OCTOSPI_DCR3's MAXTRAN, if the other OCTOSPI waits for the
+    /// bus.
+    most: Option<u64>,
+    leaves_at: Option<u64>,
     /// CLK is held low after its last cycle.
     is_stalled: bool,
     /// The outputs of this command change between the edges of the kernel
@@ -378,8 +383,8 @@ pub(super) struct Wires<'a> {
 impl<'a> Wires<'a> {
     pub(super) fn new(cx: &'a Cx<Regs>) -> Self {
         cx.regs(|regs| {
-            let [dcr1, dcr2, dcr4, tcr, hlcr] =
-                [reg::DCR1, reg::DCR2, reg::DCR4, reg::TCR, reg::HLCR]
+            let [dcr1, dcr2, dcr3, dcr4, tcr, hlcr] =
+                [reg::DCR1, reg::DCR2, reg::DCR3, reg::DCR4, reg::TCR, reg::HLCR]
                     .map(|offset| regs.get(offset));
             let period = u64::from(dcr2 & PRESCALER) + 1;
             // Section 28.4.6: OCTOSPI_HLCR's TRWR is from NCS rising to where
@@ -404,6 +409,8 @@ impl<'a> Wires<'a> {
                 deselected: (u64::from(field(dcr1, CSHT)) + 1).max(recovery) * period,
                 refresh: (dcr4 != 0).then_some(dcr4.into()),
                 refresh_at: None,
+                most: (dcr3 & MAXTRAN != 0).then_some((dcr3 & MAXTRAN).into()),
+                leaves_at: None,
                 is_stalled: false,
                 is_late: false,
                 strobe: None,
@@ -433,10 +440,13 @@ impl<'a> Wires<'a> {
     }
 
     /// Have NCS fall for a command of `format`, one cycle of CLK before that
-    /// rises for the first time (section 28.4.20).
-    pub(super) async fn select(&mut self, format: &Format) {
+    /// rises for the first time (section 28.4.20). If the OCTOSPIs share a bus,
+    /// it has to be free for that.
+    pub(super) async fn select(&mut self, format: &Format) -> Result<(), Stopped> {
         let start = self.cx.regs(|regs| regs.free_at).max(self.cx.now() + 1);
         self.cx.until(start).await;
+        self.bus_take().await?;
+        let start = self.cx.now();
         let range = self.frequency_check();
         self.strobe = None;
         self.is_late =
@@ -453,16 +463,70 @@ impl<'a> Wires<'a> {
         // for writes, and REFRESH + 4 clock cycles for reads."
         let more = if format.reads { 4 } else { 1 };
         self.refresh_at = self.refresh.map(|cycles| self.next + (cycles + more) * self.period());
+        self.leaves_at = self.most.map(|cycles| self.next + (cycles + 1) * self.period());
+        Ok(())
     }
 
-    /// When a stalled command has to end for the refresh of the memory.
-    pub(super) fn refresh_at(&self) -> Option<u64> {
-        self.refresh_at
+    /// Have the bus for a command, once no other OCTOSPI has it.
+    async fn bus_take(&mut self) -> Result<(), Stopped> {
+        let cx = self.cx;
+        if let Some(what) = self.bus_check() {
+            cx.fault(PeripheralFault::Undefined { what });
+            return Err(Stopped);
+        }
+        loop {
+            if let Err(stopped) = self.check() {
+                cx.access(|regs, bus| octospim::bus_leave(regs.index, bus));
+                return Err(stopped);
+            }
+            let period =
+                cx.nets(|_, clock| clock.time_of_edge(cx.now() + 1) - clock.time_of_edge(cx.now()));
+            let wait = match cx.access(|regs, bus| octospim::bus_take(regs.index, period, bus)) {
+                Bus::Taken => return Ok(()),
+                Bus::Busy => None,
+                Bus::Switching(cycles) => Some(cx.until(cx.now() + cycles)),
+            };
+            let changed = cx.regs(|regs| regs.bus_changed).map(|net| cx.changed(net));
+            first(wait.into_iter().chain(changed).chain([cx.written()])).await;
+        }
     }
 
-    /// Whether the next data come too late for the refresh of the memory, and
-    /// the command has to end first.
-    pub(super) fn is_refresh(&self, format: &Format) -> bool {
+    /// What is wrong with the settings for a bus that the OCTOSPIs share.
+    fn bus_check(&self) -> Option<&'static str> {
+        if !self.cx.access(|_, bus| octospim::is_muxed(bus)) {
+            return None;
+        }
+        if self.rests_high {
+            // Section 29.4.4: "only clock mode 0 is supported". ES0499 rev 12
+            // section 2.6.3 has the data of a read corrupted otherwise.
+            return Some("an OCTOSPI in clock mode 3 (CKMODE) in the OCTOSPIM's multiplexed mode");
+        }
+        // Section 29.4.4: "either the fairness counter or the refresh timeout
+        // counter of both OCTOSPI interfaces must be activated."
+        (self.most.is_none() && self.refresh.is_none()).then_some(
+            "an OCTOSPI in the OCTOSPIM's multiplexed mode with neither MAXTRAN nor REFRESH \
+             (OCTOSPI_DCR3, OCTOSPI_DCR4)",
+        )
+    }
+
+    /// When a stalled command has to end for the refresh of the memory, or for
+    /// the other OCTOSPI if that waits.
+    pub(super) fn cut_at(&self) -> Option<u64> {
+        let leaves_at = self.leaves_at.filter(|_| self.is_bus_wanted());
+        self.refresh_at.into_iter().chain(leaves_at).min()
+    }
+
+    fn is_bus_wanted(&self) -> bool {
+        self.cx.access(|regs, bus| octospim::is_wanted(regs.index, bus))
+    }
+
+    /// Whether the next data come too late for the refresh of the memory, or
+    /// the other OCTOSPI has waited for long enough, and the command has to end
+    /// first.
+    ///
+    /// Section 28.4.7: "If the number of clock cycles reaches the MAXTRAN + 1
+    /// value, and if the second OCTOSPI requests access, the NCS is released".
+    pub(super) fn is_cut(&self, format: &Format) -> bool {
         let cycles = if format.unit() == 2 {
             1
         } else {
@@ -470,6 +534,7 @@ impl<'a> Wires<'a> {
         };
         let begins = self.next.max(self.cx.now());
         self.refresh_at.is_some_and(|at| begins + cycles * self.period() > at)
+            || self.leaves_at.is_some_and(|at| begins >= at) && self.is_bus_wanted()
     }
 
     /// When the outputs change after an edge of CLK, in the voltage range
@@ -525,6 +590,7 @@ impl<'a> Wires<'a> {
         self.cx.drive(self.pins.ncs, Drive::High);
         self.outputs([Drive::HighZ; 8]);
         self.mask(Drive::HighZ);
+        self.cx.access(|regs, bus| octospim::bus_leave(regs.index, bus));
         let now = self.cx.now();
         self.cx.regs(|regs| regs.free_at = now + self.deselected);
         if is_stalled && self.rests_high {
@@ -803,6 +869,7 @@ impl<'a> Wires<'a> {
     /// Have CLK run on for the delay block, with NCS high, until the interface
     /// is stopped: section 28.7.2.
     pub(super) async fn run_free(&mut self) -> Result<(), Stopped> {
+        self.bus_take().await?;
         self.frequency_check();
         let [now, falls, end] = [0, self.high, self.period()].map(|cycles| self.cx.now() + cycles);
         let [edge, falls, end] =
@@ -822,6 +889,7 @@ impl<'a> Wires<'a> {
         self.cx.access(|regs, bus| {
             bus.shared_mut::<Shared>().u5.delay_blocks.octospis[regs.index].input = None;
             regs.rest(bus);
+            octospim::bus_leave(regs.index, bus);
         });
         Err(Stopped)
     }
@@ -829,10 +897,10 @@ impl<'a> Wires<'a> {
     /// Follow DQS from the end of the last cycle of CLK on.
     async fn strobe_begin(&mut self) {
         self.cx.until(self.next).await;
-        let range = self.range();
+        let window = self.cx.regs(|regs| regs.limits.strobe)[usize::from(self.range() == 4)];
         let (time, pins) = (self.time(), &self.pins);
         let new = self.cx.nets(|nets, _| {
-            Strobe::new(pins.dqs_in, pins.inputs, range, self.sampling, nets, time)
+            Strobe::new(pins.dqs_in, pins.inputs, window, self.sampling, nets, time)
         });
         self.strobe = Some(new);
     }
@@ -883,11 +951,11 @@ impl<'a> Wires<'a> {
         self.cx.access(|_, bus| bus.shared::<Shared>().clocks.range())
     }
 
-    /// Report a CLK that is faster than DS14216 rev 5 tables 128 to 130 allow.
+    /// Report a CLK that is faster than the chip's [`Limits`] allow.
     /// Returns the voltage range.
     fn frequency_check(&self) -> usize {
         let range = self.range();
-        let fastest = self.cx.access(|_, bus| fastest(range, supply::vdd(bus)));
+        let fastest = self.cx.access(|regs, bus| fastest(regs.limits, range, supply::vdd(bus)));
         let is_too_fast = self.cx.nets(|_, clock| clock.hz() > fastest * self.period());
         if is_too_fast {
             self.cx.report(Finding::clock_frequency(self.pins.clk_out, self.time(), BY));
@@ -896,15 +964,31 @@ impl<'a> Wires<'a> {
     }
 }
 
-/// The fastest CLK in the voltage range `range` with VDD at `microvolts`:
-/// DS14216 rev 5 tables 128 to 130, which agree.
+/// The limits that differ by chip, in the order of voltage ranges 1 and 4.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Limits {
+    /// The fastest CLK in range 4, in Hz.
+    slow: u64,
+    /// From where and until where after an edge of DQS its data may not change,
+    /// in ps: -tsr(DQ) and thr(DQ).
+    pub strobe: [[u64; 2]; 2],
+}
+
+/// DS14216 rev 5 tables 128 to 130, and DS14217 rev 5 has the same.
+pub(super) const U545: Limits = Limits { slow: 25_000_000, strobe: [[250, 1_250], [0, 1_750]] };
+
+/// DS13086 rev 10 tables 142 to 144, and DS13737 rev 10 tables 140 to 142.
+pub(super) const U585: Limits = Limits { slow: 24_000_000, strobe: [[500, 1_500], [250, 1_750]] };
+
+/// The fastest CLK in the voltage range `range` with VDD at `microvolts`. The
+/// tables of [`Limits`] agree on it.
 ///
-/// The tables have ranges 1 and 4 alone. The model takes the limit of range 1
+/// They have ranges 1 and 4 alone. The model takes the limit of range 1
 /// for 2 and 3, and the lower one of range 1 for a VDD between the two that it
 /// has.
-pub(super) fn fastest(range: usize, microvolts: Option<i64>) -> u64 {
+pub(super) fn fastest(limits: &Limits, range: usize, microvolts: Option<i64>) -> u64 {
     match (range, microvolts) {
-        (4, _) => 25_000_000,
+        (4, _) => limits.slow,
         (_, Some(..2_700_000)) => 93_000_000,
         _ => 100_000_000,
     }

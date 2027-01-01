@@ -34,10 +34,13 @@ What changes for users of `microsim-stm32`.
 - Adds the STM32U575 and the STM32U585, in `stm32u575` and `stm32u585`, in all
   packages of the datasheets, with up to 2 MiB of flash and SRAM3, and as
   revision X, W or U. What the entries below say of the STM32U545 holds for the
-  STM32U585, but for those of OCTOSPI1, and for the STM32U575 as for the
-  STM32U535. Both have USART2, COMP2 with the window comparator, OPAMP2, SAI2,
-  SDMMC2, the ports F and I and four more filters in MDF1. The OCTOSPIs, which
-  need the OCTOSPIM, the DMA2D, the FSMC, the OTG_FS and UCPD1 are a fault.
+  STM32U585, and for the STM32U575 as for the STM32U535. Both have USART2, COMP2
+  with the window comparator, OPAMP2, SAI2, SDMMC2, OCTOSPI2, the ports F and I
+  and four more filters in MDF1. The DMA2D, the FSMC, the OTG_FS and UCPD1 are a
+  fault.
+- STM32U575 and STM32U585: the OCTOSPIM has a model, in `octospim`. It puts the
+  signals of both OCTOSPIs on its two ports, or has them share a bus in
+  multiplexed mode, where MAXTRAN and REFRESH end a command for the other one.
 - STM32U545: OC1CE of TIM16 and TIM17 clears OCREF, which was ignored without a
   fault.
 - STM32U545: the core runs the FPU's arithmetic, which stopped the run before,

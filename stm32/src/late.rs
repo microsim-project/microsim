@@ -81,7 +81,7 @@ async fn pass_on(cx: TaskCx, early: NetId, driver: DriverId, delay: Shared) {
 }
 
 /// What an output is driven to for the `level` of the net inside.
-fn passed(level: Level) -> Drive {
+pub(crate) fn passed(level: Level) -> Drive {
     match level {
         Level::High => Drive::High,
         Level::Low => Drive::Low,

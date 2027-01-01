@@ -77,9 +77,12 @@
 //! is no instruction, a read without a data phase, and one on several lines
 //! without a dummy cycle.
 //!
-//! MAXTRAN has no effect, as it is for the arbitration between two interfaces
-//! (section 28.4.7). The extra cycles of CLK after a read, of which section
-//! 28.4.5 has "up to six", are left out.
+//! On the STM32U575 and STM32U585 the signals go through [`crate::octospim`],
+//! which may have both interfaces share a bus. One then waits for the bus
+//! before NCS falls. MAXTRAN ends a command for the other interface, in the
+//! same way as REFRESH, and has no effect otherwise (section 28.4.7). The extra
+//! cycles of CLK after a read, of which section 28.4.5 has "up to six", are
+//! left out.
 //!
 //! The model does not check for two errata of ES0587 rev 6: that of section
 //! 2.3.4, in which a read that follows a narrow one gets the wrong bytes, and
@@ -98,7 +101,7 @@ use crate::gate::{Gate, Hold};
 use crate::otfdec::Event;
 use crate::{
     Context, Description, Direction, ModelledRegister, Names, PeripheralDescription, Shared,
-    input_signal, instance_index, late,
+    input_signal, instance_index, late, octospim,
 };
 
 mod command;
@@ -345,7 +348,12 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         delay,
     };
     let index = instance_index(name);
+    let limits =
+        if chip.peripheral("OCTOSPIM").is_some() { &command::U585 } else { &command::U545 };
+    let bus_changed = chip.peripheral("OCTOSPIM").map(|_| cx.signal(octospim::CHANGED));
     let regs = Regs {
+        bus_changed,
+        limits,
         index,
         window: WINDOWS[index],
         base: description.base,
@@ -374,7 +382,6 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         free_at: 0,
         skipped: None,
         is_revision_x: cx.is_revision(&["X"]),
-        has_manager: chip.peripheral("OCTOSPIM").is_some(),
     };
     let last = description.base + description.size - 1;
     let id = cx.builder.peripheral(name, description.base, last, Async::new(regs, behaviour));
@@ -501,8 +508,10 @@ pub struct Regs {
     skipped: Option<u32>,
     /// The STM32U575 and STM32U585 of revision X.
     is_revision_x: bool,
-    /// Its signals reach the pins through the OCTOSPIM, which has no model.
-    has_manager: bool,
+    /// Changes with the state of the bus that the OCTOSPIs share, on a chip
+    /// with an OCTOSPIM.
+    bus_changed: Option<NetId>,
+    limits: &'static command::Limits,
 }
 
 fn refused<T>(what: &'static str) -> Result<T, PeripheralFault> {
@@ -836,9 +845,7 @@ impl Regs {
         if value & !CR_BITS != 0 {
             return refused(RESERVED);
         }
-        if value & EN != 0 && self.has_manager {
-            return refused("an OCTOSPI whose pins the OCTOSPIM gives it");
-        }
+        octospim::enable(self.index, value & EN != 0, cx)?;
         let kept = if self.is_busy() { CR_IDLE } else { 0 };
         self.cr = (self.cr & kept | value & !kept) & !ABORT;
         let stop = if value & EN == 0 {

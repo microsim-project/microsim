@@ -199,14 +199,17 @@ fn sshift_samples_half_a_cycle_later() {
 
 /// CLK runs at up to 100 MHz in voltage range 1, and 93 MHz with a lower VDD.
 ///
-/// DS14216 rev 5 table 128, which has 25 MHz in range 4.
+/// DS14216 rev 5 table 128, which has 25 MHz in range 4, and DS13086 rev 10
+/// table 142, which has 24 MHz.
 #[test]
 fn a_clock_that_is_too_fast_is_a_finding() {
-    use command::fastest;
-    assert_eq!(fastest(1, Some(3_300_000)), 100_000_000);
-    assert_eq!(fastest(1, Some(2_700_000)), 100_000_000);
-    assert_eq!(fastest(1, Some(1_800_000)), 93_000_000);
-    assert_eq!(fastest(4, Some(3_300_000)), 25_000_000);
+    use command::{U545, U585, fastest};
+    for (limits, slow) in [(&U545, 25_000_000), (&U585, 24_000_000)] {
+        assert_eq!(fastest(limits, 1, Some(3_300_000)), 100_000_000);
+        assert_eq!(fastest(limits, 1, Some(2_700_000)), 100_000_000);
+        assert_eq!(fastest(limits, 1, Some(1_800_000)), 93_000_000);
+        assert_eq!(fastest(limits, 4, Some(3_300_000)), slow);
+    }
     // SYSCLK at 160 MHz: 80 MHz is allowed.
     let mut b = board(to_160_mhz(chip(READER)));
     b.set(reg::DCR1, SIZED | 9 << 8).set(reg::DCR2, 1).set(reg::CR, EN);

@@ -209,6 +209,8 @@ pub mod memory_map;
 #[doc(hidden)]
 #[cfg(feature = "stm32u5")]
 pub mod octospi;
+#[cfg(feature = "stm32u5")]
+pub mod octospim;
 #[doc(hidden)]
 #[cfg(feature = "stm32u5")]
 pub mod opamp;

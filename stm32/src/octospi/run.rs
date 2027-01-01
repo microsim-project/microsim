@@ -6,10 +6,14 @@ use microsim_core::{Finding, PeripheralFault};
 
 use super::command::{Format, Stopped, Wires};
 use super::{APMS, CSBOUND, FIFO, Job, PMM, Regs, SIOO, SMF, TCEN, TOF, Waiting, field, reg};
+use crate::octospim;
 
 /// Do the jobs, one after the other.
 pub(super) async fn behaviour(cx: Cx<Regs>) {
-    cx.access(Regs::rest);
+    cx.access(|regs, bus| {
+        regs.rest(bus);
+        octospim::disable(regs.index, bus);
+    });
     loop {
         let Some(job) = cx.regs(|regs| regs.job.take()) else {
             cx.written().await;
@@ -53,16 +57,18 @@ fn is_boundary(cx: &Cx<Regs>, address: Option<u32>) -> bool {
     bound > 0 && address.is_some_and(|address| u64::from(address).is_multiple_of(1 << bound))
 }
 
-/// End a command for the refresh of the memory, which has `moved` data.
+/// End a command for the refresh of the memory or for the other OCTOSPI, which
+/// has `moved` data.
 ///
 /// Section 28.4.7: "The refresh value must be greater than the minimal
-/// transaction size in terms of number of cycles".
-fn refresh_split(wires: &Wires, moved: bool) -> Result<(), Stopped> {
+/// transaction size in terms of number of cycles", and so must MAXTRAN.
+fn cut_split(wires: &Wires, moved: bool) -> Result<(), Stopped> {
     if moved {
         return Ok(());
     }
     wires.cx.fault(PeripheralFault::Undefined {
-        what: "an OCTOSPI's REFRESH (OCTOSPI_DCR4) that is too short for a command with data",
+        what: "an OCTOSPI's REFRESH or MAXTRAN (OCTOSPI_DCR4, OCTOSPI_DCR3) that is too short for \
+               a command with data",
     });
     Err(Stopped)
 }
@@ -84,7 +90,7 @@ async fn indirect(
     mut left: Option<u64>,
 ) -> Result<(), Stopped> {
     loop {
-        wires.select(format).await;
+        wires.select(format).await?;
         let result = indirect_part(wires, format, &mut address, &mut left).await;
         wires.deselect(format).await;
         result?;
@@ -111,8 +117,8 @@ async fn indirect_part(
         if !std::mem::take(&mut is_first) && is_boundary(cx, *address) {
             return Ok(());
         }
-        if wires.is_refresh(format) {
-            return refresh_split(wires, moved);
+        if wires.is_cut(format) {
+            return cut_split(wires, moved);
         }
         // The bytes of the next unit: one of two at an odd address, or at the
         // end.
@@ -129,14 +135,14 @@ async fn indirect_part(
             wires.stall().await;
             while cx.regs(is_blocked) {
                 wires.check()?;
-                let refresh = wires.refresh_at();
-                if refresh.is_some_and(|at| cx.now() >= at) {
+                let cut = wires.cut_at();
+                if cut.is_some_and(|at| cx.now() >= at) {
                     return Ok(());
                 }
-                written_or_at(cx, refresh).await;
+                written_or_at(cx, cut).await;
             }
             wires.resume();
-            if wires.is_refresh(format) {
+            if wires.is_cut(format) {
                 return Ok(());
             }
         }
@@ -167,7 +173,7 @@ async fn polling(
 ) -> Result<(), Stopped> {
     let cx = wires.cx;
     loop {
-        wires.select(format).await;
+        wires.select(format).await?;
         let status = status_read(wires, format, address, bytes).await;
         wires.deselect(format).await;
         let (status, is_over) = (status?, cx.now());
@@ -233,7 +239,7 @@ async fn memory_mapped(wires: &mut Wires<'_>) -> Result<(), Stopped> {
                 return Err(Stopped);
             }
         };
-        wires.select(&format).await;
+        wires.select(&format).await?;
         let result = if format.reads {
             stream(wires, &format, address).await
         } else {
@@ -252,7 +258,7 @@ async fn memory_mapped(wires: &mut Wires<'_>) -> Result<(), Stopped> {
 enum Ended {
     /// An access is to another address, or the memory is at its end.
     Over,
-    /// The NCS boundary, or the refresh of the memory.
+    /// The NCS boundary, the refresh of the memory, or the other OCTOSPI.
     Boundary,
     /// The timeout of OCTOSPI_LPTR.
     Timeout,
@@ -282,8 +288,8 @@ async fn stream(
             split(wires, format);
             return Ok(Ended::Boundary);
         }
-        if wires.is_refresh(format) {
-            refresh_split(wires, address != start)?;
+        if wires.is_cut(format) {
+            cut_split(wires, address != start)?;
             split(wires, format);
             return Ok(Ended::Boundary);
         }
@@ -343,8 +349,8 @@ async fn write_stream(
             return Ok(Ended::Boundary);
         }
         wires.resume();
-        if wires.is_refresh(format) && waited != Some(Ended::Boundary) {
-            refresh_split(wires, address != start)?;
+        if wires.is_cut(format) && waited != Some(Ended::Boundary) {
+            cut_split(wires, address != start)?;
             return Ok(Ended::Boundary);
         }
         let first = address as usize % unit;
@@ -375,13 +381,16 @@ enum Step {
     Over,
 }
 
-/// Wait for an access, until `at` at the latest if that is given.
+/// Wait for an access, or for the other OCTOSPI to ask for the bus, until `at`
+/// at the latest if that is given.
 async fn written_or_at(cx: &Cx<Regs>, at: Option<u64>) {
-    first(at.map(|at| cx.until(at)).into_iter().chain([cx.written()])).await;
+    let bus = cx.regs(|regs| regs.bus_changed).map(|net| cx.changed(net));
+    first(at.map(|at| cx.until(at)).into_iter().chain(bus).chain([cx.written()])).await;
 }
 
 /// Wait while the interface `is_blocked`, but with TCEN no longer than the
-/// timeout, and no longer than the refresh of the memory allows. Returns which
+/// timeout, and no longer than the refresh of the memory or the other OCTOSPI
+/// allows. Returns which
 /// of them has passed.
 ///
 /// Section 28.7.18: OCTOSPI_LPTR has "how many CLK cycles the OCTOSPI waits
@@ -395,9 +404,9 @@ async fn wait_end(
         (regs.cr & TCEN != 0).then(|| u64::from(regs.get(reg::LPTR)) * wires.period())
     });
     let timeout = timeout.map(|timeout| (cx.now() + timeout, Ended::Timeout));
-    let refresh = wires.refresh_at().map(|at| (at, Ended::Boundary));
-    let ends = timeout.into_iter().chain(refresh).min_by_key(|&(at, _)| at);
     loop {
+        let cut = wires.cut_at().map(|at| (at, Ended::Boundary));
+        let ends = timeout.into_iter().chain(cut).min_by_key(|&(at, _)| at);
         wires.check()?;
         if !cx.regs(&is_blocked) {
             return Ok(None);

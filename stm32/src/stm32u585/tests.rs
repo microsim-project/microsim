@@ -83,21 +83,6 @@ fn idcode_gives_the_device_and_its_revision() {
     assert_eq!(mcu.read(0xE004_4000, Size::Word), Ok(0x3007_6482));
 }
 
-/// RM0456 rev 7 chapter 29: the pins of both OCTOSPIs are those of OCTOSPIM, so
-/// one that were on would reach nothing.
-#[test]
-fn an_octospi_without_its_manager_is_refused() {
-    let ahb2enr2 = 0x4602_0C90;
-    for (name, clock) in [("OCTOSPI1", 1 << 4), ("OCTOSPI2", 1 << 8)] {
-        let mut mcu = chip("U");
-        mcu.write(ahb2enr2, Size::Word, clock).unwrap();
-        let base = device().peripheral(name).unwrap().base;
-        mcu.write(base, Size::Word, 0).unwrap();
-        let fault = mcu.write(base, Size::Word, 1).unwrap_err().to_string();
-        assert!(fault.contains("OCTOSPIM"), "{fault}");
-    }
-}
-
 /// RM0456 rev 7 tables 137 and 139: 90 and 91 are UCPD1's requests, and 50 to
 /// 52 are triggers of the DMA2D. Neither has a model.
 #[test]
@@ -124,7 +109,7 @@ fn what_peripherals_without_a_model_give_the_gpdma_is_refused() {
 /// What has no model stops the run, and is named.
 #[test]
 fn a_peripheral_without_a_model_faults_by_name() {
-    for name in ["OCTOSPIM", "DMA2D", "FMC", "OTG_FS", "UCPD1", "TSC"] {
+    for name in ["DMA2D", "FMC", "OTG_FS", "UCPD1", "TSC"] {
         let base = device().peripheral(name).unwrap().base;
         let mut mcu = chip("U");
         for result in [mcu.read(base, Size::Word).map(|_| ()), mcu.write(base, Size::Word, 0)] {

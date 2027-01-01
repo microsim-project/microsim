@@ -25,21 +25,20 @@ pub(super) struct Strobe {
 }
 
 impl Strobe {
-    /// Follow DQS from `time` on, which the delay block delays by `delay`, in
-    /// the voltage range `range`.
+    /// Follow DQS from `time` on, which the delay block delays by `delay`. The
+    /// data may not change in the `window` after its edges, in ps.
     ///
-    /// DS14216 rev 5 table 130: tsr(DQ) is -0.25 ns in range 1 and 0 in range
-    /// 4, and thr(DQ) 1.25 ns and 1.75 ns. The table is for a delay block that
-    /// is on, and does not say at which phase. The model takes phase 0.
+    /// The tables that have it, such as DS14216 rev 5 table 130, are for a
+    /// delay block that is on, and do not say at which phase. The model takes
+    /// phase 0.
     pub fn new(
         dqs: NetId,
         lines: [NetId; 8],
-        range: usize,
+        window: [u64; 2],
         delay: Time,
         nets: &Nets,
         time: Time,
     ) -> Strobe {
-        let window = if range == 4 { [0, 1_750] } else { [250, 1_250] };
         Strobe {
             dqs,
             lines,

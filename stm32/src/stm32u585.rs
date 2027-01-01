@@ -3,12 +3,12 @@
 //! It is a larger [STM32U545](crate::stm32u545), whose module says more of the
 //! peripherals, the low-power modes, the core and TrustZone. It has 2 MiB of
 //! flash and SRAM3, and besides the STM32U545's peripherals USART2, COMP2,
-//! OPAMP2, SAI2, SDMMC2, OCTOSPI2 with OTFDEC2, and four more filters in MDF1,
-//! which all have models.
+//! OPAMP2, SAI2, SDMMC2, OCTOSPI2 with OTFDEC2, the
+//! [OCTOSPIM](crate::octospim), and four more filters in MDF1, which all have
+//! models.
 //!
-//! OCTOSPIM, the DMA2D, the FSMC, the OTG_FS, UCPD1 and the TSC have none, and
-//! stop the run when touched, naming the register. The OCTOSPIs reach their
-//! pins through OCTOSPIM, so enabling one is a fault too.
+//! The DMA2D, the FSMC, the OTG_FS, UCPD1 and the TSC have none, and stop the
+//! run when touched, naming the register.
 //!
 //! The errata sheet ES0499 rev 12 has more for revision X than for W and U, and
 //! [`Config::revision`] selects one. Without a model are what depends on the

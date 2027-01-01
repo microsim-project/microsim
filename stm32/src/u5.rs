@@ -17,8 +17,8 @@ use crate::{
     Constructor, Context, Description, Direction, Error, Family, Model, ModelledRegister,
     PeripheralDescription, adc, aes, backup_sram, comp, cordic, crc, crs, dac, dbg, dcache, dcmi,
     dlyb, dma, exti, fdcan, flash, fmac, gate, gpio, gtzc, hash, hsi, i2c, icache, iwdg, lpgpio,
-    lptim, mdf, octospi, opamp, otfdec, pka, pwr, ramcfg, rcc, reset, rng, rtc, saes, sai, sdmmc,
-    signature, spi, syscfg, tamp, timer, usart, usb, vrefbuf, wwdg,
+    lptim, mdf, octospi, octospim, opamp, otfdec, pka, pwr, ramcfg, rcc, reset, rng, rtc, saes,
+    sai, sdmmc, signature, spi, syscfg, tamp, timer, usart, usb, vrefbuf, wwdg,
 };
 
 /// The family file.
@@ -171,6 +171,7 @@ pub(crate) fn model(kind: &str) -> Option<Model> {
         "icache" => (icache::add, icache::REGISTERS),
         "iwdg" => (iwdg::u5::add, iwdg::REGISTERS),
         "octospi" => (octospi::add, octospi::REGISTERS),
+        "octospim" => (octospim::add, octospim::REGISTERS),
         "adf" => (mdf::adf_add, mdf::ADF_REGISTERS),
         "mdf" => (mdf::mdf_add, mdf::MDF_REGISTERS),
         "sai" => (sai::add, sai::REGISTERS),
@@ -220,6 +221,7 @@ fn extras(kind: &str) -> Extras {
         "lpgpio" => (&[], lpgpio::SIGNALS),
         "lptim" => (&[], lptim::u5::SIGNALS),
         "octospi" => (&[], octospi::SIGNALS),
+        "octospim" => (&[], octospim::SIGNALS),
         "adf" => (&[], mdf::ADF_SIGNALS),
         "mdf" => (mdf::FILTER_REGISTERS, mdf::MDF_SIGNALS),
         "opamp" => (opamp::SECOND_REGISTERS, &[]),
@@ -417,6 +419,9 @@ pub struct State {
     pub backup_sram_clocked: bool,
     /// Whether the TAMP of the U5 takes a failure of the LSE as a tamper.
     pub lse_tamper: bool,
+    /// What the OCTOSPIM and the OCTOSPIs tell each other, on a chip that has
+    /// it.
+    pub octospim: Option<Box<octospim::State>>,
     /// What the delay blocks of the U5 and their peripherals tell each other.
     pub delay_blocks: dlyb::Links,
     /// TRIM of CRS_CR, by which RCC trims the HSI48, on a chip with a CRS: see
@@ -463,6 +468,7 @@ impl State {
             rng_has_numbers: false,
             backup_sram_clocked: true,
             lse_tamper: false,
+            octospim: None,
             delay_blocks: dlyb::Links::default(),
             dcache: dcache::Lines::default(),
             camera: dcmi::Camera::default(),
