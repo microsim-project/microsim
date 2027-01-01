@@ -130,15 +130,20 @@ fn the_attiny84as_core_runs_a_program() {
     assert_eq!((model.pc(), model.peek(Space::Data, 0x0060)), (3, 0x5A));
 }
 
-/// The ATtiny10's, 20's and 40's registers are not in the data space either:
-/// their I/O registers start at 0 there. Their core has r16 to r31 alone, and
-/// STS of one word.
+/// The ATtiny10's, 20's, 40's, 102's and 104's registers are not in the data
+/// space either: their I/O registers start at 0 there. Their core has r16 to
+/// r31 alone, and STS of one word.
 #[test]
 fn the_reduced_core_runs_one_instruction_per_step() {
     // ldi r16, 0x5A; sts 0x40, r16; push r16; in r17, SPL; rjmp .
     let program: [u16; 5] = [0xE50A, 0xA900, 0x930F, 0xB71D, 0xCFFF];
-    let chips =
-        [(Model::attiny10 as fn() -> _, 0x5F), (Model::attiny20, 0xBF), (Model::attiny40, 0x13F)];
+    let chips = [
+        (Model::attiny10 as fn() -> _, 0x5F),
+        (Model::attiny20, 0xBF),
+        (Model::attiny40, 0x13F),
+        (Model::attiny102, 0x5F),
+        (Model::attiny104, 0x5F),
+    ];
     for (model, ram_end) in chips {
         let mut model = model().unwrap();
         let bytes: Vec<u8> = program.iter().flat_map(|word| word.to_le_bytes()).collect();
