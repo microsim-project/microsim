@@ -527,6 +527,20 @@ fn a_target_has_a_second_address_and_the_general_call() {
     }
 }
 
+/// I2C_AcknowledgedAddress_7bit in WCH's SDK is bit 14, which RM section
+/// 13.11.3 has as reserved.
+#[test]
+fn a_target_answers_its_address_with_bit_14_of_oaddr1_set_too() {
+    let mut board = target();
+    board.set(reg::OAR1, 1 << 14 | u32::from(OWN));
+    let script = board.script(|c| async move {
+        c.start().await;
+        c.send(OWN).await
+    });
+    board.addressed();
+    assert!(board.done(&script));
+}
+
 /// RM section 13.11.3, ADDMODE: "10-bit slave address (does not respond to
 /// 7-bit addresses)".
 #[test]
@@ -688,7 +702,7 @@ fn unmodelled_settings_are_faults() {
         (reg::CR1, 1 << 2, "a reserved bit of I2C_CR1"),
         (reg::CR1, 1 << 14, "a reserved bit of I2C_CR1"),
         (reg::CR2, 1 << 6, "a reserved bit of I2C_CR2"),
-        (reg::OAR1, 1 << 14, "a reserved bit of I2C_OAR1"),
+        (reg::OAR1, 1 << 13, "a reserved bit of I2C_OAR1"),
         (reg::OAR2, 1 << 8, "a reserved bit of I2C_OAR2"),
         (reg::DR, 1 << 8, "a reserved bit of I2C_DR"),
         (reg::CCR, 1 << 12, "a reserved bit of I2C_CCR"),

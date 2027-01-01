@@ -49,11 +49,17 @@ pub const REGISTERS: &[ModelledRegister] = &[
     ModelledRegister { name: "CKCFGR", offset: reg::CCR, reset: Some(0) },
 ];
 
+/// Bit 14 of I2C_OADDR1, which section 13.11.3 has as reserved. WCH's SDK sets
+/// it for an address of 7 bits, as I2C_AcknowledgedAddress_7bit, and twiboot
+/// does too. Nothing says that it does anything.
+// TODO: measure on hardware whether it reads back as 1.
+const SEVEN_BITS: u32 = 1 << 14;
+
 const TRAITS: Traits = Traits {
     refused: &[
         SMBUS_MODE,
         (reg::CR1, !(CR1 | ENPEC | PEC), "a reserved bit of I2C_CR1"),
-        (reg::OAR1, !(ADDMODE | ADD), "a reserved bit of I2C_OAR1"),
+        (reg::OAR1, !(ADDMODE | SEVEN_BITS | ADD), "a reserved bit of I2C_OAR1"),
         (reg::OAR2, !0xFF, "a reserved bit of I2C_OAR2"),
     ],
     check_oar1: |_| None,
