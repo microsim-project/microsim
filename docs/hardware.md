@@ -13,9 +13,9 @@ known.
 
 | Chip | Not modelled |
 |---|---|
-| [ATmega328P][atmega328p], [ATmega168P][atmega168p] | timer 2's asynchronous operation, the TWI's arbitration and bus errors |
+| [ATmega328P][atmega328p], [ATmega168P][atmega168p] | the input capture's noise canceler, the TWI's arbitration and bus errors |
 | [ATmega32U4][atmega32u4] | the ADC's temperature sensor, the TWI's arbitration and bus errors |
-| [ATmega2560][atmega2560] | timer 2's asynchronous operation, the TWI's arbitration and bus errors |
+| [ATmega2560][atmega2560] | the input capture's noise canceler, the TWI's arbitration and bus errors |
 | [ATmega16U2][atmega16u2] | the comparator's digital input disable, the watchdog's clock dividers above 7, the unique serial number, direct drive and reading of D+ and D- |
 | ATtiny4, ATtiny5, ATtiny9, [ATtiny10][attiny10] | |
 | [ATtiny20][attiny20] | the TWI's collisions, the comparator's hysteresis, the hardware for touch sensing |

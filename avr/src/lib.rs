@@ -24,7 +24,7 @@
 //!
 //! Each ATmega has its ports, external interrupts, EEPROM, Timer/Counter0 and
 //! 1, USARTs, SPI, watchdog and self-programming of the flash modelled. The
-//! ATmega328P and ATmega168P have Timer/Counter2 too, in synchronous operation,
+//! ATmega328P and ATmega168P have Timer/Counter2 too, with its own oscillator,
 //! the TWI but for arbitration and bus errors, and the ADC and the analog
 //! comparator. The ATmega32U4 has Timer/Counter3 and 4, the TWI likewise, its
 //! ADC but for the temperature sensor, analog comparator, PLL, USB controller
