@@ -7,6 +7,7 @@ use microsim_core::peripheral::Size;
 use microsim_core::sim::net::{Drive, Electrical, Level};
 use microsim_core::sim::{State, Stop, Time};
 use microsim_devices::serial::SerialPort;
+use microsim_devices::swio::Terminal;
 use microsim_loader::{EM_RISCV, elf_parse};
 use microsim_proto::i2c::testing::Controller;
 use microsim_proto::i2c::{Condition, Labels, Pins, Requirements, Target, Timing};
@@ -494,39 +495,37 @@ fn ch32funs_timer_example_samples_a_pin_at_a_fixed_rate() {
     assert!(bytes[..256].chunks(2).all(|sample| sample == 410_u16.to_le_bytes()), "{bytes:?}");
 }
 
-/// The debug module's data registers, which ch32fun prints through by default.
-/// Bit 7 of DATA0 is set while they have text for the debugger. Bits 5:0 then
-/// have its length and 4, and the bytes after them the text.
-const DATA0: u32 = 0xE000_00F4;
-const DATA1: u32 = 0xE000_00F8;
-
-/// Run until `end`, taking the text and clearing DATA0 as ch32fun's minichlink
-/// does, and return it.
-#[track_caller]
-fn debugger_run(mcu: &mut Standalone, end: Time) -> String {
-    let mut text = Vec::new();
-    while mcu.now() < end {
-        assert_eq!(mcu.run_until(mcu.now() + Time::from_us(100)), Ok(Stop::Deadline));
-        let [data0, data1] = [DATA0, DATA1].map(|data| mcu.read(data, Size::Word).unwrap());
-        if data0 & 0x80 != 0 {
-            let bytes = u64::from(data1) << 24 | u64::from(data0 >> 8);
-            let length = (data0 as usize & 0x3F).saturating_sub(4);
-            text.extend(&bytes.to_le_bytes()[..length]);
-            mcu.write(DATA0, Size::Word, 0).unwrap();
+/// Attach a debug probe to SWIO. Returns the text that it takes from the
+/// program, which prints through the debug module as ch32fun does by default.
+fn terminal_add(mcu: &mut Standalone) -> State<Vec<u8>> {
+    let (swio, rails) = (mcu.pad("PD1").unwrap(), mcu.rails);
+    let received = mcu.sim.state(Vec::<u8>::new());
+    let mut probe = mcu.sim.component_build("probe", None).on(rails);
+    let mut terminal = Terminal::new(&mut probe, swio);
+    let mut bytes = received.clone();
+    probe.spawn(|_| async move {
+        loop {
+            let text = terminal.receive().await;
+            bytes.with(|bytes| bytes.extend(text));
         }
-    }
-    String::from_utf8(text).unwrap()
+    });
+    received
 }
 
 /// A debugger takes the text that the program prints.
 #[test]
 fn ch32fun_prints_to_a_debugger_through_the_debug_module() {
     let mut mcu = chip("ch32fun-systick-debugprintf");
-    let text = debugger_run(&mut mcu, Time::from_ms(700));
+    let received = terminal_add(&mut mcu);
+    assert_eq!(mcu.run_until(Time::from_ms(700)), Ok(Stop::Deadline));
+    let text = text_of(&mut mcu, &received);
     let start = "\n\nsystick_irq example\ninitializing systick...done.\nBeginning Loop...\n";
     let rest = text.strip_prefix(start).unwrap_or_else(|| panic!("{text:?}"));
     assert!(rest.starts_with("\nMilliseconds taken:\t500\n"), "{rest:?}");
 }
+
+/// DATA0 of the debug module.
+const DATA0: u32 = 0xE000_00F4;
 
 /// The first print gives up "after ~120ms", as ch32fun.c has it, or "around
 /// 200ms", as ch32fun.h has it, and says so in bit 6. Later ones return at
@@ -565,17 +564,23 @@ fn ch32funs_flash_example_programs_a_page() {
 
 /// The program goes into Standby mode after 5 s, and the automatic wake-up
 /// wakes it every 2.048 s: 64 counts of the LSI over 4096.
+///
+/// The probe has no answer in Standby mode, for which the program waits 5 s
+/// first. So it misses the last character of each text, which goes out on its
+/// own: when the chip wakes, ch32fun's SystemInit() clears it.
 #[test]
 fn ch32funs_standby_example_wakes_by_itself() {
     let mut mcu = chip("ch32fun-standby-autowake");
     assert_eq!(mcu.run_until(Time::from_ms(4_990)), Ok(Stop::Deadline));
-    let text = debugger_run(&mut mcu, Time::from_ms(5_100));
-    assert_eq!(text, "\r\n\r\nlow power example\r\n\r\nentering sleep loop\r\n");
+    let received = terminal_add(&mut mcu);
+    assert_eq!(mcu.run_until(Time::from_ms(5_100)), Ok(Stop::Deadline));
+    let text = text_of(&mut mcu, &received);
+    assert_eq!(text, "\r\n\r\nlow power example\r\n\r\nentering sleep loop\r");
     assert!(mcu.cpu.sleeping());
     for wakes in 0..3 {
         let end = Time::from_ms(5_100 + 2_048 * (wakes + 1));
-        let text = debugger_run(&mut mcu, end);
-        assert_eq!(text, format!("\r\nawake, {wakes}\r\n"));
+        assert_eq!(mcu.run_until(end), Ok(Stop::Deadline));
+        assert_eq!(text_of(&mut mcu, &received), format!("\r\nawake, {wakes}\r"));
         assert!(mcu.cpu.sleeping());
     }
 }

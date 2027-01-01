@@ -4,4 +4,5 @@
 pub mod can;
 pub mod led_matrix;
 pub mod serial;
+pub mod swio;
 pub mod usb;
