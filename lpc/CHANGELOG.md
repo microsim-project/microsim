@@ -9,6 +9,11 @@ What changes for users of `microsim-lpc`.
   without a model is a fault that names it and the register.
 - LPC55S69: CPU1, which SYSCON starts and stops, and the mailbox between the
   CPUs.
+- LPC55S69: the secure AHB controller, whose rules decide which accesses of the
+  CPUs, the DMAs and USB0 the memories and peripherals take. One that they refuse
+  is a bus error, and a violation in its registers and interrupt. Its masks hide
+  interrupts from CPU1 and pins from the GPIO. The locks of the CPUs' registers
+  are faults.
 - LPC55S69: SYSCON's clock enables and peripheral resets. Using a peripheral or a
   RAM is a fault while its clock is off or it is held in reset. After reset, that
   is all of the RAM but SRAM 0, SRAM 3 and SRAM X.

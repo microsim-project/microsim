@@ -24,7 +24,7 @@ use crate::bus::{Modelled, Refused};
 use crate::clocks::RESERVED;
 
 /// CPU1's number among the chip's cores.
-const CPU1: usize = 1;
+pub(crate) const CPU1: usize = 1;
 
 const CPUCTRL: u32 = 0x800;
 const CPBOOT: u32 = 0x804;

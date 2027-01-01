@@ -118,7 +118,7 @@ impl Usb {
     }
 
     /// Attached to the host, after its reset.
-    fn high_attached() -> Usb {
+    pub fn high_attached() -> Usb {
         Usb::high().attach()
     }
 }

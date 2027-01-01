@@ -1,7 +1,7 @@
 # The secure AHB controller. UM11126 rev 2.8 table 873.
 #
-# Where the table and NXP's SVD give different reset values, it has the table's,
-# unchecked.
+# The table has 0 for SEC_MASK_LOCK and all after it. The tables of their fields,
+# 944 to 950, have other values, as NXP's SVD does. Those are here.
 
 interrupts = ["SEC_VIO", "HYPERVISOR"]
 
@@ -76,10 +76,10 @@ SEC_GPIO_MASK0 = { offset = 0xF80, reset = 0xFFFF_FFFF, checked = true }
 SEC_GPIO_MASK1 = { offset = 0xF84, reset = 0xFFFF_FFFF, checked = true }
 SEC_CPU_INT_MASK0 = { offset = 0xF90, reset = 0xFFFF_FFFF, checked = true }
 SEC_CPU_INT_MASK1 = { offset = 0xF94, reset = 0xFFFF_FFFF, checked = true }
-SEC_MASK_LOCK = { offset = 0xFBC, reset = 0x0000_0000 }                                                       # The SVD has 0xXXXX_XAAA.
-MASTER_SEC_LEVEL = { offset = 0xFD0, reset = 0x0000_0000 }                                                    # The SVD has 0x8000_0000.
-MASTER_SEC_ANTI_POL_REG = { offset = 0xFD4, reset = 0x0000_0000 }                                             # The SVD has 0xBFFF_FFFF.
-CPU0_LOCK_REG = { offset = 0xFEC, reset = 0x0000_0000 }                                                       # The SVD has 0b10XX_XXXX_XXXX_XXXX_XXXX_XX10_1010_1010.
-CPU1_LOCK_REG = { offset = 0xFF0, reset = 0x0000_0000 }                                                       # The SVD has 0b10XX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_1010.
-MISC_CTRL_DP_REG = { offset = 0xFF8, reset = 0x0000_0000 }                                                    # The SVD has 0xXXXX_AAAA.
-MISC_CTRL_REG = { offset = 0xFFC, reset = 0x0000_0000 }                                                       # The SVD has 0xXXXX_AAAA.
+SEC_MASK_LOCK = { offset = 0xFBC, reset = "0xXXXX_XAAA", checked = true }
+MASTER_SEC_LEVEL = { offset = 0xFD0, reset = 0x8000_0000, checked = true }
+MASTER_SEC_ANTI_POL_REG = { offset = 0xFD4, reset = 0xBFFF_FFFF, checked = true }
+CPU0_LOCK_REG = { offset = 0xFEC, reset = "0b10XX_XXXX_XXXX_XXXX_XXXX_XX10_1010_1010", checked = true }
+CPU1_LOCK_REG = { offset = 0xFF0, reset = "0b10XX_XXXX_XXXX_XXXX_XXXX_XXXX_XXXX_1010", checked = true }
+MISC_CTRL_DP_REG = { offset = 0xFF8, reset = "0xXXXX_AAAA", checked = true }
+MISC_CTRL_REG = { offset = 0xFFC, reset = "0xXXXX_AAAA", checked = true }

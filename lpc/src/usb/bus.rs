@@ -3,7 +3,7 @@
 
 use std::pin::Pin;
 
-use microsim_core::peripheral::{Size, task};
+use microsim_core::peripheral::{Rights, Size, task};
 use microsim_core::sim::net::Drive;
 use microsim_core::sim::{first, join};
 use microsim_core::{Finding, PeripheralFault};
@@ -13,6 +13,8 @@ use microsim_proto::usb::{Event, Role, Transceiver};
 
 use super::{DEV_ADDR, DRIVES_K, DSUS, DSUS_C, Error, Kind, SETUP, State, Usb, Wires, clock_watch};
 use crate::bus::Bus;
+use crate::clocks::Function;
+use crate::security::{self, Denied, Master};
 
 type Cx = task::Cx<Bus<Usb>>;
 type Line = Transceiver<Cx>;
@@ -345,12 +347,27 @@ fn buffer(cx: Cx, word: u32) -> u32 {
 const NO_MEMORY: &str =
     "an endpoint list or a buffer of a USB device at an address that it cannot access";
 
+/// The rights for an access to `address`. The secure AHB controller may refuse
+/// USB0's, and does not have USB1 among the masters.
+fn security_check(cx: Cx, address: u32, is_write: bool) -> Result<Rights, &'static str> {
+    cx.access(|bus, cx| match bus.block.state.kind.function {
+        Function::Usb0 => security::master_check(Master::Usb0, address, is_write, cx),
+        _ => Ok(security::admitted(address, cx)),
+    })
+    .map_err(|denied| match denied {
+        Denied::BusError => NO_MEMORY,
+        Denied::Unmodelled(what) => what,
+    })
+}
+
 async fn load(cx: Cx, address: u32) -> Result<u32, &'static str> {
-    cx.bus_read(address, Size::Word).await.map_err(|_| NO_MEMORY)
+    let rights = security_check(cx, address, false)?;
+    cx.bus_read_as(rights, address, Size::Word).await.map_err(|_| NO_MEMORY)
 }
 
 async fn store(cx: Cx, address: u32, word: u32) -> Result<(), &'static str> {
-    cx.bus_write(address, Size::Word, word).await.map_err(|_| NO_MEMORY)
+    let rights = security_check(cx, address, true)?;
+    cx.bus_write_as(rights, address, Size::Word, word).await.map_err(|_| NO_MEMORY)
 }
 
 /// Read `length` bytes from `address`, the start of a buffer.
@@ -371,7 +388,9 @@ async fn bytes_store(cx: Cx, address: u32, bytes: &[u8]) -> Result<(), &'static 
         address += 4;
     }
     for &byte in rest {
-        cx.bus_write(address, Size::Byte, byte.into()).await.map_err(|_| NO_MEMORY)?;
+        let rights = security_check(cx, address, true)?;
+        let written = cx.bus_write_as(rights, address, Size::Byte, byte.into()).await;
+        written.map_err(|_| NO_MEMORY)?;
         address += 1;
     }
     Ok(())

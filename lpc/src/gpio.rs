@@ -1,7 +1,9 @@
 //! The GPIO: UM11126 rev 2.8 chapter 16.
 //!
 //! The pins are in [`crate::pads`]. A write reaches them at the edge that ends
-//! it. A pin reads as its level, whatever its function and direction.
+//! it. A pin reads as its level, whatever its function and direction, or as 0
+//! if the secure AHB controller hides it with `SEC_GPIO_MASK0` or `1` (section
+//! 46.4.68).
 //!
 //! "GPIO port addresses can be read and written as bytes, half-words, or
 //! words." A byte or half-word of a register that has a bit for each pin is of
@@ -123,8 +125,15 @@ fn bits(port: usize, cx: &BusCx, bit: impl Fn(&Pin) -> bool) -> u32 {
     pins.fold(0, |bits, (n, pin)| bits | u32::from(bit(pin)) << n)
 }
 
-/// The levels of the pins `wanted` of `port`.
+/// The level of `pin`, or low if the secure AHB controller hides it.
+fn level(pin: usize, cx: &mut BusCx) -> bool {
+    let readable = cx.shared::<Shared>().security.readable(pin / PORT);
+    readable >> (pin % PORT) & 1 != 0 && pin_read(cx, pin, BY_PIN, true)
+}
+
+/// The levels of the pins `wanted` of `port`, as [`level`] has them.
 fn levels(port: usize, wanted: u32, cx: &mut BusCx) -> u32 {
+    let wanted = wanted & cx.shared::<Shared>().security.readable(port);
     (0..PORT)
         .filter(|n| wanted >> n & 1 != 0)
         .fold(0, |levels, n| levels | u32::from(pin_read(cx, port * PORT + n, BY_PORT, false)) << n)
@@ -170,13 +179,11 @@ impl Block for Gpio {
         let (register, port, shift) = match at {
             At::Bytes(first) => {
                 let pins = 0..size.bytes() as usize;
-                return Ok(pins.fold(0, |value, n| {
-                    value | u32::from(pin_read(cx, first + n, BY_PIN, true)) << (8 * n)
-                }));
+                return Ok(
+                    pins.fold(0, |value, n| value | u32::from(level(first + n, cx)) << (8 * n))
+                );
             }
-            At::Word(pin) => {
-                return Ok(if pin_read(cx, pin, BY_PIN, true) { mask(size) } else { 0 });
-            }
+            At::Word(pin) => return Ok(if level(pin, cx) { mask(size) } else { 0 }),
             At::Port(register, port, shift) => (register, port, shift),
         };
         let wanted = mask(size) << shift;

@@ -17,13 +17,13 @@ const CTIMERCLKSEL0: u32 = SYSCON + 0x26C;
 const DMA0_BIT: u32 = 1 << 20;
 
 pub const DMA0: u32 = 0x4008_2000;
-const DMA1: u32 = 0x400A_7000;
+pub const DMA1: u32 = 0x400A_7000;
 const INPUTMUX: u32 = 0x4000_6000;
 
 /// The registers of table 421, by their offsets.
 const CTRL: u32 = 0x00;
 const INTSTAT: u32 = 0x04;
-const SRAMBASE: u32 = 0x08;
+pub const SRAMBASE: u32 = 0x08;
 pub const ENABLESET: u32 = 0x20;
 const ENABLECLR: u32 = 0x28;
 pub const ACTIVE: u32 = 0x30;
@@ -88,7 +88,7 @@ pub const fn transfers(count: u32) -> u32 {
 }
 
 /// The table of descriptors, others that they link to, and data.
-const TABLE: u32 = 0x2000_1000;
+pub const TABLE: u32 = 0x2000_1000;
 const LINKED: u32 = 0x2000_1200;
 pub const FROM: u32 = 0x2000_2000;
 pub const TO: u32 = 0x2000_3000;

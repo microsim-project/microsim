@@ -3,7 +3,9 @@
 //! A peripheral is at a Secure address and at a Non-secure one (UM11126 rev 2.8
 //! section 2.1.3), and has a clock that SYSCON turns on. An access while it is
 //! off is a fault, as the manual does not say what one does. So is one while
-//! SYSCON holds the peripheral in reset, which the chip sees to.
+//! SYSCON holds the peripheral in reset, which the chip sees to. The secure AHB
+//! controller may refuse an access before that, by its rules in
+//! [`crate::security`].
 
 use std::collections::BTreeMap;
 use std::task::Waker;
@@ -17,7 +19,7 @@ use microsim_core::{ComponentId, PeripheralFault};
 use microsim_desc::Chip;
 
 use crate::syscon::Gate;
-use crate::{SECURE, Shared};
+use crate::{SECURE, Shared, security};
 
 /// The names of a peripheral's registers, for the faults it raises. The chip
 /// names the peripheral.
@@ -103,6 +105,8 @@ pub(crate) enum Refused {
     NoModel,
     /// The access asks for something of the peripheral that has no model.
     Unmodelled(&'static str),
+    /// The hardware answers the access with a bus error.
+    BusError,
     /// The component `part` of the board is `what`, which the peripheral cannot
     /// work with. See [`PeripheralFault::Circuit`].
     Circuit { part: ComponentId, what: &'static str },
@@ -255,6 +259,7 @@ impl<B: Block> Bus<B> {
         match refused {
             Refused::NoModel => self.names.no_model(addr),
             Refused::Unmodelled(what) => PeripheralFault::Unmodelled { what },
+            Refused::BusError => PeripheralFault::Refused { addr },
             Refused::Circuit { part, what } => PeripheralFault::Circuit { part, what },
         }
     }
@@ -262,6 +267,7 @@ impl<B: Block> Bus<B> {
 
 impl<B: Block> MemoryMapped for Bus<B> {
     fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
+        security::check(addr, false, cx)?;
         self.clock_check(cx)?;
         let offset = (addr & !SECURE) - self.names.base;
         let value = match size {
@@ -278,6 +284,7 @@ impl<B: Block> MemoryMapped for Bus<B> {
         value: u32,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
+        security::check(addr, true, cx)?;
         self.clock_check(cx)?;
         let offset = (addr & !SECURE) - self.names.base;
         let done = match size {

@@ -38,8 +38,8 @@
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
 
-use crate::SECURE;
 use crate::flash::PAGE;
+use crate::{SECURE, security};
 
 /// The pages, by their offsets.
 const SCRATCH: u32 = 0;
@@ -157,7 +157,8 @@ pub(crate) struct Nmpa {
 }
 
 impl MemoryMapped for Nmpa {
-    fn read(&mut self, addr: u32, size: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
+    fn read(&mut self, addr: u32, size: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
+        security::check(addr, false, cx)?;
         let addr = addr & !SECURE;
         if size == Size::Word && TRIMS.contains(&addr) {
             return Ok(0);
@@ -167,7 +168,8 @@ impl MemoryMapped for Nmpa {
         Ok(bytes.iter().rev().fold(0, |value, &byte| value << 8 | u32::from(byte)))
     }
 
-    fn write(&mut self, _: u32, _: Size, _: u32, _: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn write(&mut self, addr: u32, _: Size, _: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        security::check(addr, true, cx)?;
         Err(FAULT)
     }
 }

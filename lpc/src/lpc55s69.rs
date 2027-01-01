@@ -62,8 +62,9 @@
 //! section 7.5.3.1). [`Config::trust_zone`] has to say which. A chip that the
 //! registry builds takes it from the image.
 //!
-//! Every address takes accesses of either state, as no rule of the AHB secure
-//! controller is modelled.
+//! The secure AHB controller checks the accesses of the CPUs, the DMAs and USB0
+//! by its rules once firmware turns that on, and hides interrupts from CPU1 and
+//! pins from the GPIO.
 //!
 //! The RAM reads as zero after power-on, where the chip's holds what the boot
 //! ROM left there.
@@ -145,6 +146,7 @@ use crate::plu::{self, Plu};
 use crate::pmc::{self, Pmc};
 use crate::rom::{self, Rom};
 use crate::rtc::{self, Rtc};
+use crate::security::{self, Security};
 use crate::signals::Signals;
 use crate::syscon::{self, Gates, Silicon, Syscon};
 use crate::usb::{self, Usb};
@@ -465,7 +467,9 @@ impl Config {
         }
         let rails = sim.rails(sim.component()).expect("a chip is built on its rails");
         self.memories_add(&mut builder).map_err(refused)?;
-        self.areas_add(&mut builder).map_err(refused)?;
+        let rom = self.areas_add(&mut builder).map_err(refused)?;
+        self.security_add(&mut builder, rom).map_err(refused)?;
+        let security = Security::new(chip).map_err(refused)?;
         let lines = Lines::new(sim);
         let signals = Signals::new(sim, chip).map_err(refused)?;
         let irq = chip.peripheral("PMC").and_then(|pmc| pmc.interrupts.first());
@@ -513,6 +517,7 @@ impl Config {
                 captures: inputmux::CAPTURES_RESET,
                 dma_inputs: inputmux::DMA_RESET,
                 software_reset: false,
+                security,
                 max_hz,
             }
         });
@@ -537,8 +542,9 @@ impl Config {
     }
 
     /// Put the end of the flash, but for the pages that the flash controller
-    /// programs, and the boot ROM on the bus.
-    fn areas_add(&self, builder: &mut Builder<v8m::Config>) -> Result<(), String> {
+    /// programs, and the boot ROM on the bus. Returns the memories of the ROM's
+    /// functions.
+    fn areas_add(&self, builder: &mut Builder<v8m::Config>) -> Result<Vec<(u32, u32)>, String> {
         for name in ["reserved", "nmpa", "rom"] {
             let (start, size) = memory(self.device, name)?;
             let last = start + (size - 1);
@@ -554,7 +560,42 @@ impl Config {
         // The ROM's functions are at the Secure addresses, and those of
         // revision 0A elsewhere.
         if self.revision == syscon::REVISION_1B.number && self.trust_zone {
-            rom::add(builder)?;
+            return rom::add(builder);
+        }
+        Ok(Vec::new())
+    }
+
+    /// Put the secure AHB controller on the bus, with the RAMs, so that it
+    /// answers the accesses to them that its rules do not admit. It has the
+    /// rules for the memories `rom` too.
+    fn security_add(
+        &self,
+        builder: &mut Builder<v8m::Config>,
+        rom: Vec<(u32, u32)>,
+    ) -> Result<(), String> {
+        let groups = groups(&self.device.peripherals)?;
+        let group = groups.iter().find(|group| group.name() == security::NAME);
+        let group = group.ok_or_else(|| format!("it has no {}", security::NAME))?;
+        bus::check(self.device, security::NAME, security::REGISTERS)?;
+        let irqs = group.interrupts().try_into();
+        let irqs =
+            irqs.map_err(|_| format!("its {} does not have two interrupts", group.name()))?;
+        let mut memories = rom;
+        for name in ["flash", "pfr"].iter().chain(&RAMS) {
+            memories.push(memory(self.device, name)?);
+        }
+        self.group_add(builder, group, security::Controller::new(irqs, memories))?;
+        let mut ram = None;
+        for name in RAMS {
+            let (start, size) = memory(self.device, name)?;
+            let last = start + (size - 1);
+            match ram {
+                None => ram = Some(builder.peripheral("RAM", start, last, security::Ram)),
+                Some(id) => _ = builder.claim(id, start, last),
+            }
+            if let (Some(id), true) = (ram, self.trust_zone) {
+                builder.claim(id, start | SECURE, last | SECURE);
+            }
         }
         Ok(())
     }
@@ -572,6 +613,8 @@ impl Config {
         let mut functions = Vec::new();
         for group in groups(&chip.peripherals)? {
             match &group.name()[..] {
+                // It is on the bus already.
+                security::NAME => continue,
                 "SYSCON" => {
                     let registers = [syscon::REGISTERS, clocks::SYSCON_REGISTERS, cpu1::REGISTERS];
                     bus::check_all(chip, "SYSCON", &registers)?;

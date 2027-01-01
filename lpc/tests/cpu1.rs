@@ -61,9 +61,14 @@ fn chip() -> Bench {
 
 /// Start CPU1 as `mcmgr_start_core_internal` of NXP's multicore manager does.
 pub fn start(b: &mut Bench) {
+    start_at(b, TABLE);
+}
+
+/// The same with its vector table at `table`.
+pub fn start_at(b: &mut Bench, table: u32) {
     let config = b.read(CPUCFG);
     b.write(CPUCFG, config | ENABLE);
-    b.write(CPBOOT, TABLE);
+    b.write(CPBOOT, table);
     let control = b.read(CPUCTRL) | 0xC0C4_8000;
     b.write(CPUCTRL, control | RSTEN | CLKEN);
     b.write(CPUCTRL, (control | CLKEN) & !RSTEN);

@@ -178,11 +178,9 @@ fn every_peripheral_names_its_registers_at_both_addresses() {
         mcu.write(addr, Size::Word, bits).unwrap();
     }
     let mut fault_at = |addr, size| mcu.read(addr, size).unwrap_err().to_string();
-    for (addr, name) in [
-        (0x4000_5000, "SECPINT: ISEL".to_owned()),
-        (0x400A_8000, "SECGPIO: B0_0".to_owned()),
-        (0x400A_C000, "AHB_SECURE_CTRL: SEC_CTRL_FLASH_ROM_SLAVE_RULE".to_owned()),
-    ] {
+    for (addr, name) in
+        [(0x4000_5000, "SECPINT: ISEL".to_owned()), (0x400A_8000, "SECGPIO: B0_0".to_owned())]
+    {
         for addr in [addr, addr | 1 << 28] {
             let fault = fault_at(addr, Size::Word);
             assert!(fault.contains(&format!("{name} is not modelled yet")), "{addr:#x}: {fault}");

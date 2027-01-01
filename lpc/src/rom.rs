@@ -55,7 +55,7 @@ use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
 use microsim_loader::{EM_ARM, elf_parse};
 
-use crate::SECURE;
+use crate::{SECURE, security};
 
 /// The stand-in, with a segment for each run of words that it has.
 const IMAGE: &[u8] = include_bytes!("../rom/rom.elf");
@@ -85,14 +85,17 @@ const NAMES: [&str; 17] = [
 ];
 
 /// Put the functions in the memory of the chip, at their Secure addresses,
-/// which firmware calls, and at the Non-secure ones.
-pub(crate) fn add(builder: &mut Builder<v8m::Config>) -> Result<(), String> {
+/// which firmware calls, and at the Non-secure ones. Returns where the latter
+/// start, and their sizes.
+pub(crate) fn add(builder: &mut Builder<v8m::Config>) -> Result<Vec<(u32, u32)>, String> {
     let segments = elf_parse(IMAGE, EM_ARM).map_err(|error| error.to_string())?;
+    let mut memories = Vec::new();
     for (name, segment) in REGIONS.into_iter().zip(segments) {
         let addr = segment.addr;
+        memories.push((addr & !SECURE, segment.data.len() as u32));
         builder.rom(name, addr & !SECURE, segment.data).alias(addr, name);
     }
-    Ok(())
+    Ok(memories)
 }
 
 /// The memories of the segments, in their order.
@@ -110,13 +113,15 @@ const REGIONS: [&str; 7] = [
 pub(crate) struct Rom;
 
 impl MemoryMapped for Rom {
-    fn read(&mut self, addr: u32, _: Size, _: &mut BusCx) -> Result<u32, PeripheralFault> {
+    fn read(&mut self, addr: u32, _: Size, cx: &mut BusCx) -> Result<u32, PeripheralFault> {
+        security::check(addr, false, cx)?;
         let function = (addr & !SECURE).checked_sub(UNMODELLED);
         let name = function.and_then(|offset| NAMES.get(offset as usize / 4));
         Err(PeripheralFault::Unmodelled { what: name.copied().unwrap_or("the boot ROM") })
     }
 
-    fn write(&mut self, _: u32, _: Size, _: u32, _: &mut BusCx) -> Result<(), PeripheralFault> {
+    fn write(&mut self, addr: u32, _: Size, _: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        security::check(addr, true, cx)?;
         Err(PeripheralFault::Unmodelled { what: "a write to the boot ROM" })
     }
 }

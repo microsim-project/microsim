@@ -21,6 +21,7 @@ mod endpoints;
 mod high;
 mod phy;
 mod registers;
+mod security;
 mod suspend;
 
 const PRESETCTRLSET1: u32 = SYSCON + 0x124;

@@ -48,12 +48,13 @@
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::Cx;
-use microsim_core::peripheral::{BusCx, Reset, Signal, Size};
+use microsim_core::peripheral::{BusCx, Reset, Rights, Signal, Size};
 use microsim_core::sim::first;
 use microsim_core::sim::net::NetId;
 
 use crate::bus::{Block, Bus, Modelled, Refused, Requests};
 use crate::fifos::check;
+use crate::security::{self, Denied, Master};
 use crate::signals::{Inputs, Request, Signals, Source, Trigger, Wire, sources};
 use crate::{Shared, ctimer};
 
@@ -816,7 +817,9 @@ async fn transfer_make(cx: &Cx<Bus<Dma>>, n: usize) -> Result<(), Stop> {
     };
     let value = read(cx, source, size).await?;
     aligned(destination, size)?;
-    cx.bus_write(destination, size, value).await.map_err(|_| Stop::BusError)?;
+    let rights = security_check(cx, destination, true)?;
+    let written = cx.bus_write_as(rights, destination, size, value).await;
+    written.map_err(|_| Stop::BusError)?;
     let link = cx.access(|bus, cx| {
         let link = bus.block.transfer_end(n);
         bus.block.triggers_take(cx);
@@ -849,9 +852,23 @@ async fn descriptor_read(cx: &Cx<Bus<Dma>>, address: u32) -> Result<Descriptor, 
 /// Read from the bus, which takes a cycle.
 async fn read(cx: &Cx<Bus<Dma>>, address: u32, size: Size) -> Result<u32, Stop> {
     aligned(address, size)?;
-    let value = cx.bus_read(address, size).await.map_err(|_| Stop::BusError)?;
+    let rights = security_check(cx, address, false)?;
+    let value = cx.bus_read_as(rights, address, size).await.map_err(|_| Stop::BusError)?;
     cx.clocks(1).await;
     Ok(value)
+}
+
+/// The rights for an access to `address`, which the secure AHB controller may
+/// refuse.
+fn security_check(cx: &Cx<Bus<Dma>>, address: u32, is_write: bool) -> Result<Rights, Stop> {
+    cx.access(|bus, cx| {
+        let master = [Master::Dma0, Master::Dma1][bus.block.number];
+        security::master_check(master, address, is_write, cx)
+    })
+    .map_err(|denied| match denied {
+        Denied::BusError => Stop::BusError,
+        Denied::Unmodelled(what) => Stop::Unmodelled(what),
+    })
 }
 
 /// Section 21.5.7.

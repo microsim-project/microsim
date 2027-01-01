@@ -74,7 +74,7 @@ use microsim_core::sim::{Time, first};
 
 use crate::bus::{Block, Bus, Modelled, Refused, Requests};
 use crate::clocks::RESERVED;
-use crate::{SECURE, Shared, pfr};
+use crate::{SECURE, Shared, pfr, security};
 
 const CMD: u32 = 0x00;
 const EVENT: u32 = 0x04;
@@ -516,6 +516,7 @@ impl MemoryMapped for Controller {
         if flash.memory(addr).is_none() {
             return self.0.read(addr, size, cx);
         }
+        security::check(addr, false, cx)?;
         if flash.command.is_some() {
             flash.wait(cx).map_err(|what| PeripheralFault::Unmodelled { what })?;
             return Ok(0);
@@ -531,6 +532,7 @@ impl MemoryMapped for Controller {
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
         if self.0.block.memory(addr).is_some() {
+            security::check(addr, true, cx)?;
             return Err(PeripheralFault::Unmodelled { what: "a write to the flash itself" });
         }
         self.0.write(addr, size, value, cx)

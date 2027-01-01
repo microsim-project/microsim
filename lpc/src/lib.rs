@@ -35,6 +35,7 @@ mod plu;
 mod pmc;
 mod rom;
 mod rtc;
+mod security;
 mod signals;
 mod spi;
 mod syscon;
@@ -83,6 +84,8 @@ struct Shared {
     captures: inputmux::Captures,
     /// The triggers and requests of the channels of DMA0 and DMA1.
     dma_inputs: [signals::Inputs; signals::DMAS],
+    /// The rules of the secure AHB controller.
+    security: security::Security,
     /// SWR_RESET resets the chip, by SWRRESETENABLE of the PMC.
     software_reset: bool,
     /// The highest frequency of the system clock that the chip is made for.
