@@ -23,7 +23,7 @@ use microsim_core::peripheral::{BusCx, Reset, Size};
 
 use crate::Shared;
 use crate::bus::{Block, Modelled, Refused};
-use crate::pads::{PORT, Pin, SECURE_PORT, pin_change, pin_read, port_reset};
+use crate::pads::{PORT, Pin, SECURE_PORT, output_change, pin_read, port_reset};
 use crate::syscon::Gate;
 
 /// The registers with a byte and with a word for each pin.
@@ -165,7 +165,7 @@ fn levels(port: usize, wanted: u32, cx: &mut BusCx) -> u32 {
 
 /// Have the output bit of the pin `n` of `port` be `value`.
 fn pin_write(port: usize, n: usize, value: bool, cx: &mut BusCx) {
-    pin_change(cx, number(port, n), |pin| pin.io[port / 2].out = value);
+    output_change(cx, number(port, n), port / 2, |output| output.out = value);
 }
 
 /// Have the output bits of `port` be `value`.
@@ -183,7 +183,7 @@ fn dir_write(port: usize, value: u32, cx: &mut BusCx) -> Result<(), Refused> {
     }
     let changed = outputs(port, cx).1 ^ value;
     for n in (0..PORT).filter(|n| changed >> n & 1 != 0) {
-        pin_change(cx, number(port, n), |pin| pin.io[port / 2].dir = value >> n & 1 != 0);
+        output_change(cx, number(port, n), port / 2, |output| output.dir = value >> n & 1 != 0);
     }
     Ok(())
 }

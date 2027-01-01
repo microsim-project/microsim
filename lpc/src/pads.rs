@@ -529,6 +529,21 @@ impl Pads {
         self.on_lines.iter().any(|&pin| self.pins[pin].line == Some(id))
     }
 
+    /// Change `pin`. Returns how the chip drives it from now on, if that is not
+    /// as before.
+    fn change(
+        &mut self,
+        pin: usize,
+        nets: &Nets,
+        change: impl FnOnce(&mut Pin),
+    ) -> Option<(DriverId, Drive)> {
+        let state = &mut self.pins[pin];
+        let before = state.drive(pin, &self.lines, nets);
+        change(state);
+        let after = state.drive(pin, &self.lines, nets);
+        state.pad.filter(|_| before != after).map(|pad| (pad.driver, after))
+    }
+
     /// The nets that a pin with a line, and the line, follow.
     pub fn line_nets(&self) -> impl Iterator<Item = NetId> {
         let nets = self.on_lines.iter().filter_map(|&number| {
@@ -541,17 +556,28 @@ impl Pads {
 
 /// Change `pin`, and have the chip drive it as it says from the time being
 /// processed.
-pub(crate) fn pin_change(cx: &mut BusCx, pin: usize, change: impl FnOnce(&mut Pin)) {
+fn pin_change(cx: &mut BusCx, pin: usize, change: impl FnOnce(&mut Pin)) {
     let nets = cx.nets;
-    let pads = &mut cx.shared_mut::<Shared>().pads;
-    let state = &mut pads.pins[pin];
-    let before = state.drive(pin, &pads.lines, nets);
-    change(state);
-    let (after, pad) = (state.drive(pin, &pads.lines, nets), state.pad);
-    if let Some(pad) = pad
-        && before != after
-    {
-        cx.drive(pad.driver, after);
+    if let Some((driver, drive)) = cx.shared_mut::<Shared>().pads.change(pin, nets, change) {
+        cx.drive(driver, drive);
+    }
+}
+
+/// Change what the GPIO or the secure GPIO, by its place in [`Pin::io`], has
+/// `pin` do.
+///
+/// No peripheral is polled for it: what they do goes by the register in IOCON
+/// and by the net.
+pub(crate) fn output_change(
+    cx: &mut BusCx,
+    pin: usize,
+    io: usize,
+    change: impl FnOnce(&mut Output),
+) {
+    let nets = cx.nets;
+    let pads = &mut cx.shared_mut_unpolled::<Shared>().pads;
+    if let Some((driver, drive)) = pads.change(pin, nets, |pin| change(&mut pin.io[io])) {
+        cx.drive(driver, drive);
     }
 }
 
@@ -657,7 +683,7 @@ pub(crate) fn iocon_clear(cx: &mut BusCx, pin: usize) {
 pub(crate) fn port_reset(cx: &mut BusCx, port: usize) {
     let (first, io) = (port % 2 * PORT, port / 2);
     for pin in first..first + PORT {
-        pin_change(cx, pin, |pin| pin.io[io] = Output::default());
+        output_change(cx, pin, io, |output| *output = Output::default());
     }
     cx.shared_mut::<Shared>().pads.mask[port] = 0;
 }

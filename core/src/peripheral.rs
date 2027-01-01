@@ -848,6 +848,16 @@ impl<'a> BusCx<'a> {
     /// Panics if the chip shares nothing of type `T`.
     pub fn shared_mut<T: Any>(&mut self) -> &mut T {
         self.shared_changed = true;
+        self.shared_mut_unpolled()
+    }
+
+    /// What the chip's peripherals share, to change something of it that no
+    /// peripheral's [`poll`](Peripheral::poll) depends on, such as the output
+    /// bit of a pin. The chip polls none for it, unlike after
+    /// [`Self::shared_mut`], which is always right.
+    ///
+    /// Panics if the chip shares nothing of type `T`.
+    pub fn shared_mut_unpolled<T: Any>(&mut self) -> &mut T {
         self.shared
             .as_deref_mut()
             .and_then(|shared| shared.downcast_mut())

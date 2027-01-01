@@ -52,6 +52,7 @@ struct Probe {
 }
 
 const SHARE: u32 = 1;
+const SHARE_UNPOLLED: u32 = 0x100;
 const CLOCK: u32 = 2;
 const DEFER: u32 = 3;
 const HALT: u32 = 4;
@@ -63,9 +64,9 @@ impl MemoryMapped for Probe {
         Ok(0)
     }
 
-    /// Writing [`SHARE`] changes what the peripherals share, writing
-    /// [`CLOCK`] the clock, writing [`DEFER`] is answered later, and
-    /// writing [`HALT`] halts the core. Writing [`TELL`] or [`TELL_WRONG`]
+    /// Writing [`SHARE`] or [`SHARE_UNPOLLED`] changes what the peripherals
+    /// share, writing [`CLOCK`] the clock, writing [`DEFER`] is answered later,
+    /// and writing [`HALT`] halts the core. Writing [`TELL`] or [`TELL_WRONG`]
     /// gives the peripheral at 0x20 signal 1 or 0.
     fn write(
         &mut self,
@@ -77,6 +78,7 @@ impl MemoryMapped for Probe {
         self.written.push(value);
         match value {
             SHARE => *cx.shared_mut::<u32>() += 1,
+            SHARE_UNPOLLED => *cx.shared_mut_unpolled::<u32>() += 1,
             CLOCK => cx.frequency_set(cx.cycle, 2_000_000),
             DEFER => cx.defer()?,
             HALT => cx.core_halt(2),
@@ -753,6 +755,15 @@ fn a_write_that_changes_what_the_peripherals_share_polls_them() {
     bench.write(7, 0x10, SHARE);
     assert_eq!(bench.shared, 1);
     assert_eq!(bench.polls(), [[0, 7], [0, 7]]);
+}
+
+/// Only the one that was written to is polled, for that write.
+#[test]
+fn a_write_that_changes_what_they_share_unpolled_polls_no_other() {
+    let mut bench = Bench::new(Probe::default(), Probe::default());
+    bench.write(7, 0x10, SHARE_UNPOLLED);
+    assert_eq!(bench.shared, 1);
+    assert_eq!(bench.polls(), [&[0, 7][..], &[0]]);
 }
 
 #[test]

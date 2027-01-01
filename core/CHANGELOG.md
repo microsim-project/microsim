@@ -106,6 +106,8 @@ What changes for users of `microsim-core`.
   a datasheet does not define and a chip was seen to take.
 - Adds `part::Document`, a document of a part, such as its datasheet, with its
   revision and where its vendor has it.
+- `BusCx::shared_mut_unpolled` changes what the peripherals share without the
+  chip polling any of them, for what no poll depends on.
 
 ## 0.2.0
 
