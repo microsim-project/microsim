@@ -218,16 +218,16 @@ impl MemoryRequest {
     #[inline]
     pub fn address(&self) -> u32 {
         *match self {
-            MemoryRequest::Close(addr) => addr,
-            MemoryRequest::Open(addr) => addr,
-            MemoryRequest::Program { addr, .. } => addr,
-            MemoryRequest::Erase { addr, .. } => addr,
-            MemoryRequest::Guard { addr, .. } => addr,
-            MemoryRequest::Partition { addr, .. } => addr,
-            MemoryRequest::ForbidCode { addr, .. } => addr,
-            MemoryRequest::Show { addr, .. } => addr,
-            MemoryRequest::PowerOffPart { addr, .. } => addr,
-            MemoryRequest::PowerOff(addr) => addr,
+            MemoryRequest::Close(addr)
+            | MemoryRequest::Open(addr)
+            | MemoryRequest::Program { addr, .. }
+            | MemoryRequest::Erase { addr, .. }
+            | MemoryRequest::Guard { addr, .. }
+            | MemoryRequest::Partition { addr, .. }
+            | MemoryRequest::ForbidCode { addr, .. }
+            | MemoryRequest::Show { addr, .. }
+            | MemoryRequest::PowerOffPart { addr, .. }
+            | MemoryRequest::PowerOff(addr) => addr,
         }
     }
 }
