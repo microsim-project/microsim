@@ -109,7 +109,8 @@ What changes for users of `microsim-lpc`.
 - LPC55S69: the MRT, but for its one-shot stall mode.
 - LPC55S69: the micro-tick timer, UTICK, with its captures.
 - LPC55S69: the RTC, which counts on through a reset, with its alarm, wake-up
-  timer, sub-second counter and backup registers.
+  timer, sub-second counter and backup registers. A write that takes it out of
+  its reset and sets other bits at the same time is a finding.
 - LPC55S69: the OS event timer, but for its capture by SEV.
 - LPC55S69: the windowed watchdog, with its warning interrupt. Starting it without
   its clock is a finding.

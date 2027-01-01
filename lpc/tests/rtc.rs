@@ -240,6 +240,23 @@ fn swreset_resets_the_rtc() {
     assert_eq!(b.read(CTRL), RTC_OSC_PD);
 }
 
+/// Table 569: "Do not attempt to write to any bits of this register at the same
+/// time that the reset bit is being cleared."
+#[test]
+fn a_write_that_clears_swreset_and_sets_other_bits_is_a_finding() {
+    for bits in [RTC_EN, RTC_EN | RTC_SUBSEC_ENA, RTC_OSC_PD] {
+        let mut b = Bench::new();
+        b.write(AHBCLKCTRLSET0, RTC_BIT);
+        assert!(b.refusal(CTRL, bits).contains("clears SWRESET"));
+        let mut b = Bench::new();
+        b.0.sim.allow(FindingKind::Busy);
+        b.write(AHBCLKCTRLSET0, RTC_BIT);
+        b.write(CTRL, bits);
+        assert_eq!(b.findings().len(), 1);
+        assert_eq!(b.read(CTRL), 0);
+    }
+}
+
 /// Section 27.4.4 and table 574.
 #[test]
 fn the_backup_registers_hold_a_value_each() {
@@ -399,7 +416,7 @@ fn what_is_not_modelled_is_a_fault() {
         b.write(AHBCLKCTRLSET0, RTC_BIT);
         b.refusal(register, value)
     };
-    for (register, value) in [(CTRL, RTC_EN), (CTRL, SWRESET | RTC_OSC_PD), (MATCH, 0), (WAKE, 0)] {
+    for (register, value) in [(CTRL, SWRESET | RTC_OSC_PD), (MATCH, 0), (WAKE, 0)] {
         let fault = held(register, value);
         assert!(fault.contains("RTC") && fault.contains("SWRESET"), "{fault}");
     }

@@ -17,10 +17,12 @@
 //! resets, and RTC_RST of PRESETCTRL0 changes nothing here. SWRESET is set
 //! after power-on and has to be cleared before anything else is written.
 //!
-//! Setting RTC_EN without a 32 kHz clock is a finding.
+//! Setting RTC_EN without a 32 kHz clock is a finding. So is a write to CTRL
+//! that clears SWRESET and changes other bits at the same time, which the
+//! manual says not to attempt. These stay as they are here.
 //!
 //! Not modelled, and faults: what the manual tells not to do, which is to write
-//! while SWRESET is set or as it is cleared, to write COUNT while the RTC runs
+//! while SWRESET stays set, to write COUNT while the RTC runs
 //! or WAKE while it counts, and to set RTC_SUBSEC_ENA before RTC_EN. So are a
 //! write to WAKE without the 1 kHz clock, of which it does not say whether it
 //! counts later, and the bypass of the oscillator. ALARMDPD_EN and WAKEDPD_EN
@@ -29,10 +31,11 @@
 // the first second and millisecond end after RTC_EN and RTC1kHz_EN, whether a
 // MATCH or COUNT written with the value of the other matches (the model: no),
 // what a write to WAKE without the 1 kHz clock does, whether clearing
-// RTC1kHz_EN leaves WAKE as it is (the model: yes), and what RTC_RST resets.
+// RTC1kHz_EN leaves WAKE as it is (the model: yes), what RTC_RST resets, and
+// which bits of CTRL a write that clears SWRESET changes (the model: none).
 
-use microsim_core::Finding;
 use microsim_core::peripheral::{BusCx, Reset, WaitFor};
+use microsim_core::{Finding, FindingKind};
 
 use crate::Shared;
 use crate::bus::{Block, Modelled, Refused};
@@ -156,6 +159,12 @@ impl State {
         clocks.map_or(0, |clocks| (clocks % SECOND) as u32)
     }
 
+    /// Whether a write of `value` to CTRL clears SWRESET and changes another
+    /// bit, which table 569 says not to attempt.
+    fn is_hasty(&self, value: u32) -> bool {
+        self.control & !value & SWRESET != 0 && value != self.control & !SWRESET
+    }
+
     /// CTRL after a write of `value` in the cycle `now`.
     fn control_write(&mut self, value: u32, now: u64) -> Result<(), Refused> {
         if value & !(SWRESET | FLAGS | HELD | RTC_OSC_BYPASS) != 0 {
@@ -165,10 +174,10 @@ impl State {
             return Err(Refused::Unmodelled("the bypass mode of the RTC's oscillator"));
         }
         if self.control & SWRESET != 0 {
-            if (value ^ self.control) & !SWRESET != 0 {
+            if value & SWRESET != 0 && value != self.control {
                 return Err(Refused::Unmodelled(IN_RESET));
             }
-            self.control = value;
+            self.control &= !SWRESET | value;
             return Ok(());
         }
         if value & SWRESET != 0 {
@@ -254,7 +263,14 @@ impl Block for Rtc {
         }
         match offset {
             CTRL => {
+                let is_hasty = state.is_hasty(value);
                 state.control_write(value, cx.cycle)?;
+                if is_hasty {
+                    let by =
+                        "a write to CTRL of the RTC that clears SWRESET and changes other bits";
+                    let (kind, time) = (FindingKind::Busy, cx.time());
+                    cx.report(Finding { kind, net: None, time, by, component: () });
+                }
                 let starts = state.control & !old & RTC_EN != 0;
                 self.oscillator_follow(cx)?;
                 if starts && !is_clocked(Function::Rtc, cx) {
