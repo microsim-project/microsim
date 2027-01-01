@@ -85,7 +85,9 @@ An RP2040 or an RP2350 takes no firmware: it runs its boot ROM, whose image is
 its memory `rom`, and the boot ROM loads the firmware from the flash on the
 board. The image does not come with Microsim. Raspberry Pi publishes those of
 the RP2350 in the releases of [pico-bootrom-rp2350][rp2350-rom], one for each
-revision, as `bootrom-combined.bin`.
+revision, as `bootrom-combined.bin`. An RP2350 starts with its Cortex-M33, and
+with its Hazard3 if the fuse `BOOT_ARCH` is 1. The boot ROM switches to the
+other one for a program that needs it.
 
 [rp2350-rom]: https://github.com/raspberrypi/pico-bootrom-rp2350/releases
 

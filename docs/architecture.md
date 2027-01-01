@@ -116,7 +116,8 @@ are in the crate of their family.
   `microsim-rp` fill in. It also has the ARMv7-M core of the
   [Cortex-M4][cortex-m4], a type of its own, which the STM32F303, the STM32F411
   and the nRF52840 are built on, and the ARMv8-M core of the
-  [Cortex-M33][cortex-m33], another, for the STM32U535 and the STM32U545. What
+  [Cortex-M33][cortex-m33], another, for the STM32U535, the
+  STM32U545, the LPC55S69 and the RP2350. What
   the two run alike is shared as functions.
 - `microsim-riscv` (`riscv`) has [RISC-V][riscv] cores, each in a module of its
   own with a bare machine with only flash and RAM: the [Hazard3][hazard3] in

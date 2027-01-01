@@ -10,7 +10,7 @@ use microsim_core::sim::Time;
 use microsim_riscv::Size::{Byte, Half, Word};
 use microsim_rp::rp2350::Standalone;
 
-use crate::rp2350::{CLR, SET, XOR, asm, chip, in_peripheral, run, unmodelled, with};
+use crate::rp2350::{CLR, SET, XOR, asm, chip, in_peripheral, run, unmodelled, with, x};
 
 const POWMAN: u32 = 0x4010_0000;
 const BADPASSWD: u32 = POWMAN;
@@ -208,6 +208,18 @@ fn syscfg_has_only_the_bit_for_the_power_managers_clock() {
     assert_eq!(unmodelled(mcu.write(AUXCTRL, Word, 2)), ("SYSCFG".into(), what));
 }
 
+/// The boot ROM writes it while RESETS holds SYSCFG, before it switches the
+/// architecture. What becomes of the write the datasheet does not tell.
+// TODO: read AUXCTRL after that on hardware.
+#[test]
+fn the_write_of_the_boot_rom_to_syscfg_in_reset_is_lost() {
+    let mut mcu = chip();
+    mcu.write(AUXCTRL, Word, 1).unwrap();
+    assert!(mcu.write(AUXCTRL, Word, 2).is_err());
+    mcu.write(RESETS + CLR, Word, SYSCFG_BIT).unwrap();
+    assert_eq!(read(&mut mcu, AUXCTRL), 0);
+}
+
 /// Section 12.7.1.1.3: "The USB DPRAM supports 32-bit, 16-bit and 8-bit reads
 /// and writes", and "Before accessing the DPRAM, you must take the USB
 /// controller out of reset."
@@ -266,5 +278,5 @@ fn a_jump_to_the_usb_controllers_ram_raises_an_instruction_fault() {
         j .
         "
     ));
-    assert_eq!((mcu.cpu.x(11), mcu.cpu.x(12)), (1, DPRAM));
+    assert_eq!((x(&mcu, 11), x(&mcu, 12)), (1, DPRAM));
 }

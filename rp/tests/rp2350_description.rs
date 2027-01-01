@@ -306,6 +306,7 @@ fn only_the_peripherals_with_a_model_are_checked() {
         "ADC",
         "BOOTRAM",
         "CLOCKS",
+        "EPPB",
         "I2C0",
         "I2C1",
         "IO_BANK0",

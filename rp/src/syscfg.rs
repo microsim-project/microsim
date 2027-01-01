@@ -79,6 +79,13 @@ impl Block for Rp2350Syscfg {
         Ok(())
     }
 
+    /// The boot ROM does not take SYSCFG out of reset before it has the chip
+    /// start with the other architecture. The switch works on the chip, so the
+    /// write does no harm.
+    fn write_in_reset(&mut self, offset: u32, value: u32) -> bool {
+        (offset, value) == (AUXCTRL, POWMAN_LPOSC)
+    }
+
     fn reset(&mut self) {
         self.auxctrl = 0;
     }

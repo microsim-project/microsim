@@ -11,7 +11,7 @@ use microsim_parts::io::pcf8574::{self, Timing, Variant};
 use microsim_riscv::Size::Word;
 use microsim_rp::rp2350::{Mcu, Standalone, Stop};
 
-use crate::rp2350::{CLR, asm, config, with};
+use crate::rp2350::{CLR, asm, config, with, x};
 
 const RESETS: u32 = 0x4002_0000;
 /// I2C0, I2C1, IO_BANK0 and PADS_BANK0 in RESET (table 567).
@@ -167,6 +167,6 @@ fn each_i2c_has_its_interrupt() {
         "
     ));
     assert_eq!(mcu.run(20_000), Ok(Stop::Halted));
-    let pending = |register: usize| mcu.cpu.x(register) >> 16;
+    let pending = |register: usize| x(&mcu, register) >> 16;
     assert_eq!([pending(10), pending(11)], [1 << 4, 0b11 << 4]);
 }

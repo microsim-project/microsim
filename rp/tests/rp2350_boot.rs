@@ -6,13 +6,14 @@
 
 use microsim_core::Fault;
 use microsim_core::chip::oscillator::{self, Pins};
+use microsim_core::peripheral::Reset;
 use microsim_core::sim::Time;
 use microsim_core::sim::net::{Crystal, Drive, Electrical, Element, Level};
 use microsim_core::units::{Capacitance, Frequency, Resistance};
 use microsim_devices::serial::SerialPort;
 use microsim_loader::{EM_ARM, EM_RISCV, elf_parse};
 use microsim_parts::logic::hc595;
-use microsim_rp::rp2350::{Config, Param, Standalone, Stop, device};
+use microsim_rp::rp2350::{Architecture, Config, Param, Standalone, Stop, device};
 
 use crate::rp2350::unmodelled;
 use crate::rp2350_flash::board_of;
@@ -26,8 +27,10 @@ const A4: &[u8] = include_bytes!("bootrom/A4.bin");
 const RISCV: &[u8] = include_bytes!("firmware/pico2-riscv.elf");
 const ARM: &[u8] = include_bytes!("firmware/pico2-arm.elf");
 const SERIAL: &[u8] = include_bytes!("firmware/pico2-serial.elf");
-
+const SERIAL_ARM: &[u8] = include_bytes!("firmware/pico2-serial-arm.elf");
 const SENSORS: &[u8] = include_bytes!("firmware/pico2-sensors.elf");
+const SENSORS_ARM: &[u8] = include_bytes!("firmware/pico2-sensors-arm.elf");
+const DOUBLE_ARM: &[u8] = include_bytes!("firmware/pico2-double-arm.elf");
 
 const FLASH: u32 = 0x1000_0000;
 
@@ -42,9 +45,16 @@ fn image(elf: &[u8], machine: u16) -> Vec<u8> {
     image
 }
 
-/// The board with `rom` in the chip and `image` in its flash.
+/// The board with `rom` in the chip, which starts with the Hazard3 as its OTP
+/// has it, and `image` in its flash.
 fn board(rom: &[u8], image: &[u8]) -> Standalone {
-    let config = Config::new(device(), rom).part("RP2350A").params(Param::Typical);
+    board_with(rom, Architecture::RiscV, image)
+}
+
+/// The same with `boot_arch` in the OTP.
+fn board_with(rom: &[u8], boot_arch: Architecture, image: &[u8]) -> Standalone {
+    let config =
+        Config::new(device(), rom).part("RP2350A").params(Param::Typical).boot_arch(boot_arch);
     // At 27 °C the temperature sensor has 0.706 V (section 12.4.6).
     let mut mcu = board_of(config.temperature(27.0), image);
     let [input, output] = ["XIN", "XOUT"].map(|pin| mcu.pad(pin).unwrap());
@@ -60,17 +70,28 @@ fn run(mcu: &mut Standalone, ms: u64) -> Result<Stop, Fault> {
     mcu.run_until(mcu.now() + Time::from_ms(ms))
 }
 
-/// The boot ROM finds the image in the flash and starts it. The Pico SDK then
+/// The boot ROM finds the image in the flash and starts it, whichever
+/// architecture the chip starts with. For the other one the ROM "automatically
+/// resets both cores and switches them" (section 3.9.1). The Pico SDK then
 /// sets the chip up, and `main` toggles the LED and sleeps for a millisecond in
 /// turn, which the SDK does until an alarm of TIMER0. `sleep_ms` sleeps "at
 /// least" as long as asked, and the SDK needs some microseconds for it.
 fn assert_starts(rom: &[u8]) {
-    let mut mcu = board(rom, &image(RISCV, EM_RISCV));
-    run(&mut mcu, 28).unwrap();
-    let led = mcu.nets().history(mcu.pad("GPIO25").unwrap());
-    let rises: Vec<_> = led.iter().filter(|(_, to)| *to == Level::High).collect();
-    let period = rises[1].0.as_ps() - rises[0].0.as_ps();
-    assert!((2_000_000_000..2_020_000_000).contains(&period), "{period}");
+    use Architecture::{Arm, RiscV};
+    let programs = [(Arm, image(ARM, EM_ARM)), (RiscV, image(RISCV, EM_RISCV))];
+    for boot_arch in [Arm, RiscV] {
+        for (architecture, program) in &programs {
+            let mut mcu = board_with(rom, boot_arch, program);
+            run(&mut mcu, 40).unwrap();
+            assert_eq!(mcu.cpu.architecture(), *architecture);
+            let reset = (boot_arch != *architecture).then_some(Reset::Watchdog);
+            assert_eq!(mcu.chip.last_reset().map(|(cause, _)| cause), reset);
+            let led = mcu.nets().history(mcu.pad("GPIO25").unwrap());
+            let rises: Vec<_> = led.iter().filter(|(_, to)| *to == Level::High).collect();
+            let period = rises[1].0.as_ps() - rises[0].0.as_ps();
+            assert!((2_000_000_000..2_020_000_000).contains(&period), "{period}");
+        }
+    }
 }
 
 #[test]
@@ -86,15 +107,6 @@ fn a_program_with_the_pico_sdk_starts_from_the_flash_on_an_a3() {
 #[test]
 fn a_program_with_the_pico_sdk_starts_from_the_flash_on_an_a4() {
     assert_starts(A4);
-}
-
-/// Section 5.1.20: the ROM reboots into the other architecture for an image of
-/// that. The Cortex-M33 has no model.
-#[test]
-fn an_image_for_the_cortex_m33_stops_the_run() {
-    let mut mcu = board(A4, &image(ARM, EM_ARM));
-    let what = "a switch to the Cortex-M33 in ARCHSEL";
-    assert_eq!(unmodelled(run(&mut mcu, 40)), ("OTP".into(), what));
 }
 
 /// Section 5.2.2, table "Step: Check BOOTSEL": with the chip select of the
@@ -118,7 +130,11 @@ fn with_bootsel_held_the_boot_rom_skips_the_flash() {
 /// the SDK's 115200 baud, on GPIO0 and GPIO1 as on a Pico 2.
 #[test]
 fn a_program_with_the_pico_sdk_prints_and_reads_on_uart0() {
-    let mut mcu = board(A4, &image(SERIAL, EM_RISCV));
+    assert_prints_and_reads(board(A4, &image(SERIAL, EM_RISCV)));
+    assert_prints_and_reads(board_with(A4, Architecture::Arm, &image(SERIAL_ARM, EM_ARM)));
+}
+
+fn assert_prints_and_reads(mut mcu: Standalone) {
     let [tx, rx] = ["GPIO0", "GPIO1"].map(|pin| mcu.pad(pin).unwrap());
     let rails = mcu.rails;
     let mut port = {
@@ -144,7 +160,11 @@ fn a_program_with_the_pico_sdk_prints_and_reads_on_uart0() {
 /// through the Pico SDK. On the board are a voltage, a PCF8574 and a 74HC595.
 #[test]
 fn a_program_with_the_pico_sdk_uses_the_adc_an_i2c_and_an_spi() {
-    let mut mcu = board(A4, &image(SENSORS, EM_RISCV));
+    assert_uses_the_sensors(board(A4, &image(SENSORS, EM_RISCV)));
+    assert_uses_the_sensors(board_with(A4, Architecture::Arm, &image(SENSORS_ARM, EM_ARM)));
+}
+
+fn assert_uses_the_sensors(mut mcu: Standalone) {
     let rails = mcu.rails;
     let pin = |mcu: &Standalone, number: u32| mcu.pad(&format!("GPIO{number}")).unwrap();
     let analog = pin(&mcu, 26);
@@ -183,4 +203,35 @@ fn a_program_with_the_pico_sdk_uses_the_adc_an_i2c_and_an_spi() {
     let latched = q.map(|net| mcu.nets().level(net) == Level::High);
     let latched = latched.iter().rev().fold(0, |byte, &high| byte << 1 | u32::from(high));
     assert_eq!(latched, PORT);
+}
+
+/// The program of `firmware/sdk2350/double.c` computes with doubles, which the
+/// SDK's pico_double has the DCP do on the Cortex-M33. "All operations are
+/// correctly rounded" in round-to-nearest, as they are here.
+#[test]
+fn a_program_with_the_pico_sdk_computes_with_doubles() {
+    let mut mcu = board_with(A4, Architecture::Arm, &image(DOUBLE_ARM, EM_ARM));
+    let (x, y) = (1234.5678_f64, -0.009_876_543_21_f64);
+    let results = [
+        ("add", x + y),
+        ("subtract", x - y),
+        ("multiply", x * y),
+        ("divide", x / y),
+        ("root", x.sqrt()),
+        ("integer", (x * 1000.0).trunc()),
+        ("float", f64::from(x as f32)),
+    ];
+    let lines = results.map(|(name, value)| format!("{name} {:016x}\r\n", value.to_bits()));
+    let expected = format!("{}less 0\r\ndone 1234.568\r\n", lines.concat());
+    let (rails, [tx, rx]) = (mcu.rails, ["GPIO0", "GPIO1"].map(|pin| mcu.pad(pin).unwrap()));
+    let mut port = {
+        let mut adapter = mcu.sim.component_build("adapter", None).on(rails);
+        SerialPort::new(&mut adapter, rx, tx, 115_200)
+    };
+    let length = expected.len();
+    let mut bench = mcu.sim.component_build("bench", None).on(rails);
+    let session = bench.spawn(|_| async move { port.bytes_receive(length).await });
+    run(&mut mcu, 60).unwrap();
+    let printed = mcu.sim.result_take(&session).expect("the program printed its results");
+    assert_eq!(String::from_utf8(printed).unwrap(), expected);
 }

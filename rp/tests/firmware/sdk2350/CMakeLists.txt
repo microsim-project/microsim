@@ -8,7 +8,7 @@ include($ENV{PICO_SDK_PATH}/pico_sdk_init.cmake)
 project(sdk2350 C CXX ASM)
 pico_sdk_init()
 
-foreach(program pico2 serial sensors)
+foreach(program pico2 serial sensors double)
     add_executable(${program} ${program}.c)
     target_link_libraries(${program} pico_stdlib)
     # No debugging information, which has the paths of the machine that built it.

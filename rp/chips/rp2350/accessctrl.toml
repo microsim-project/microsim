@@ -1,7 +1,8 @@
 # The registers of ACCESSCTRL. RP2350 datasheet, build f6dffdf503a8, section
 # 10.6.3.
 #
-# CFGRESET is checked against table 947.
+# CFGRESET is checked against table 947, and the registers from ROM on against
+# their own tables.
 
 [register]
 LOCK = { offset = 0x00, reset = 0x0000_0004 }
@@ -9,57 +10,57 @@ FORCE_CORE_NS = { offset = 0x04, reset = 0x0000_0000 }
 CFGRESET = { offset = 0x08, reset = 0x0000_0000, checked = true }
 GPIO_NSMASK0 = { offset = 0x0C, reset = 0x0000_0000 }
 GPIO_NSMASK1 = { offset = 0x10, reset = 0x0000_0000 }
-ROM = { offset = 0x14, reset = 0x0000_00FF }
-XIP_MAIN = { offset = 0x18, reset = 0x0000_00FF }
-SRAM0 = { offset = 0x1C, reset = 0x0000_00FF }
-SRAM1 = { offset = 0x20, reset = 0x0000_00FF }
-SRAM2 = { offset = 0x24, reset = 0x0000_00FF }
-SRAM3 = { offset = 0x28, reset = 0x0000_00FF }
-SRAM4 = { offset = 0x2C, reset = 0x0000_00FF }
-SRAM5 = { offset = 0x30, reset = 0x0000_00FF }
-SRAM6 = { offset = 0x34, reset = 0x0000_00FF }
-SRAM7 = { offset = 0x38, reset = 0x0000_00FF }
-SRAM8 = { offset = 0x3C, reset = 0x0000_00FF }
-SRAM9 = { offset = 0x40, reset = 0x0000_00FF }
-DMA = { offset = 0x44, reset = 0x0000_00FC }
-USBCTRL = { offset = 0x48, reset = 0x0000_00FC }
-PIO0 = { offset = 0x4C, reset = 0x0000_00FC }
-PIO1 = { offset = 0x50, reset = 0x0000_00FC }
-PIO2 = { offset = 0x54, reset = 0x0000_00FC }
-CORESIGHT_TRACE = { offset = 0x58, reset = 0x0000_00B8 }
-CORESIGHT_PERIPH = { offset = 0x5C, reset = 0x0000_00B8 }
-SYSINFO = { offset = 0x60, reset = 0x0000_00FF }
-RESETS = { offset = 0x64, reset = 0x0000_00FC }
-IO_BANK0 = { offset = 0x68, reset = 0x0000_00FC }
-IO_BANK1 = { offset = 0x6C, reset = 0x0000_00FC }
-PADS_BANK0 = { offset = 0x70, reset = 0x0000_00FC }
-PADS_QSPI = { offset = 0x74, reset = 0x0000_00FC }
-BUSCTRL = { offset = 0x78, reset = 0x0000_00FC }
-ADC = { offset = 0x7C, reset = 0x0000_00FC }
-HSTX = { offset = 0x80, reset = 0x0000_00FC }
-I2C0 = { offset = 0x84, reset = 0x0000_00FC }
-I2C1 = { offset = 0x88, reset = 0x0000_00FC }
-PWM = { offset = 0x8C, reset = 0x0000_00FC }
-SPI0 = { offset = 0x90, reset = 0x0000_00FC }
-SPI1 = { offset = 0x94, reset = 0x0000_00FC }
-TIMER0 = { offset = 0x98, reset = 0x0000_00FC }
-TIMER1 = { offset = 0x9C, reset = 0x0000_00FC }
-UART0 = { offset = 0xA0, reset = 0x0000_00FC }
-UART1 = { offset = 0xA4, reset = 0x0000_00FC }
-OTP = { offset = 0xA8, reset = 0x0000_00FC }
-TBMAN = { offset = 0xAC, reset = 0x0000_00FC }
-POWMAN = { offset = 0xB0, reset = 0x0000_00B8 }
-TRNG = { offset = 0xB4, reset = 0x0000_00B8 }
-SHA256 = { offset = 0xB8, reset = 0x0000_00F8 }
-SYSCFG = { offset = 0xBC, reset = 0x0000_00B8 }
-CLOCKS = { offset = 0xC0, reset = 0x0000_00B8 }
-XOSC = { offset = 0xC4, reset = 0x0000_00B8 }
-ROSC = { offset = 0xC8, reset = 0x0000_00B8 }
-PLL_SYS = { offset = 0xCC, reset = 0x0000_00B8 }
-PLL_USB = { offset = 0xD0, reset = 0x0000_00B8 }
-TICKS = { offset = 0xD4, reset = 0x0000_00B8 }
-WATCHDOG = { offset = 0xD8, reset = 0x0000_00B8 }
-PSM = { offset = 0xDC, reset = 0x0000_00B8 }
-XIP_CTRL = { offset = 0xE0, reset = 0x0000_00B8 }
-XIP_QMI = { offset = 0xE4, reset = 0x0000_00B8 }
-XIP_AUX = { offset = 0xE8, reset = 0x0000_00F8 }
+ROM = { offset = 0x14, reset = 0x0000_00FF, checked = true }
+XIP_MAIN = { offset = 0x18, reset = 0x0000_00FF, checked = true }
+SRAM0 = { offset = 0x1C, reset = 0x0000_00FF, checked = true }
+SRAM1 = { offset = 0x20, reset = 0x0000_00FF, checked = true }
+SRAM2 = { offset = 0x24, reset = 0x0000_00FF, checked = true }
+SRAM3 = { offset = 0x28, reset = 0x0000_00FF, checked = true }
+SRAM4 = { offset = 0x2C, reset = 0x0000_00FF, checked = true }
+SRAM5 = { offset = 0x30, reset = 0x0000_00FF, checked = true }
+SRAM6 = { offset = 0x34, reset = 0x0000_00FF, checked = true }
+SRAM7 = { offset = 0x38, reset = 0x0000_00FF, checked = true }
+SRAM8 = { offset = 0x3C, reset = 0x0000_00FF, checked = true }
+SRAM9 = { offset = 0x40, reset = 0x0000_00FF, checked = true }
+DMA = { offset = 0x44, reset = 0x0000_00FC, checked = true }
+USBCTRL = { offset = 0x48, reset = 0x0000_00FC, checked = true }
+PIO0 = { offset = 0x4C, reset = 0x0000_00FC, checked = true }
+PIO1 = { offset = 0x50, reset = 0x0000_00FC, checked = true }
+PIO2 = { offset = 0x54, reset = 0x0000_00FC, checked = true }
+CORESIGHT_TRACE = { offset = 0x58, reset = 0x0000_00B8, checked = true }
+CORESIGHT_PERIPH = { offset = 0x5C, reset = 0x0000_00B8, checked = true }
+SYSINFO = { offset = 0x60, reset = 0x0000_00FF, checked = true }
+RESETS = { offset = 0x64, reset = 0x0000_00FC, checked = true }
+IO_BANK0 = { offset = 0x68, reset = 0x0000_00FC, checked = true }
+IO_BANK1 = { offset = 0x6C, reset = 0x0000_00FC, checked = true }
+PADS_BANK0 = { offset = 0x70, reset = 0x0000_00FC, checked = true }
+PADS_QSPI = { offset = 0x74, reset = 0x0000_00FC, checked = true }
+BUSCTRL = { offset = 0x78, reset = 0x0000_00FC, checked = true }
+ADC = { offset = 0x7C, reset = 0x0000_00FC, checked = true }
+HSTX = { offset = 0x80, reset = 0x0000_00FC, checked = true }
+I2C0 = { offset = 0x84, reset = 0x0000_00FC, checked = true }
+I2C1 = { offset = 0x88, reset = 0x0000_00FC, checked = true }
+PWM = { offset = 0x8C, reset = 0x0000_00FC, checked = true }
+SPI0 = { offset = 0x90, reset = 0x0000_00FC, checked = true }
+SPI1 = { offset = 0x94, reset = 0x0000_00FC, checked = true }
+TIMER0 = { offset = 0x98, reset = 0x0000_00FC, checked = true }
+TIMER1 = { offset = 0x9C, reset = 0x0000_00FC, checked = true }
+UART0 = { offset = 0xA0, reset = 0x0000_00FC, checked = true }
+UART1 = { offset = 0xA4, reset = 0x0000_00FC, checked = true }
+OTP = { offset = 0xA8, reset = 0x0000_00FC, checked = true }
+TBMAN = { offset = 0xAC, reset = 0x0000_00FC, checked = true }
+POWMAN = { offset = 0xB0, reset = 0x0000_00B8, checked = true }
+TRNG = { offset = 0xB4, reset = 0x0000_00B8, checked = true }
+SHA256 = { offset = 0xB8, reset = 0x0000_00F8, checked = true }
+SYSCFG = { offset = 0xBC, reset = 0x0000_00B8, checked = true }
+CLOCKS = { offset = 0xC0, reset = 0x0000_00B8, checked = true }
+XOSC = { offset = 0xC4, reset = 0x0000_00B8, checked = true }
+ROSC = { offset = 0xC8, reset = 0x0000_00B8, checked = true }
+PLL_SYS = { offset = 0xCC, reset = 0x0000_00B8, checked = true }
+PLL_USB = { offset = 0xD0, reset = 0x0000_00B8, checked = true }
+TICKS = { offset = 0xD4, reset = 0x0000_00B8, checked = true }
+WATCHDOG = { offset = 0xD8, reset = 0x0000_00B8, checked = true }
+PSM = { offset = 0xDC, reset = 0x0000_00B8, checked = true }
+XIP_CTRL = { offset = 0xE0, reset = 0x0000_00B8, checked = true }
+XIP_QMI = { offset = 0xE4, reset = 0x0000_00B8, checked = true }
+XIP_AUX = { offset = 0xE8, reset = 0x0000_00F8, checked = true }

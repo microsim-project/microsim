@@ -9,7 +9,7 @@ use microsim_loader::{EM_RISCV, elf_parse};
 use microsim_riscv::Size::{self, Byte, Half, Word};
 use microsim_rp::rp2350::{Standalone, Stop};
 
-use crate::rp2350::{CLR, SET, asm, config, unmodelled, with};
+use crate::rp2350::{CLR, SET, asm, config, unmodelled, with, x};
 
 const RESETS: u32 = 0x4002_0000;
 const SHA256_BIT: u32 = 1 << 17;
@@ -401,6 +401,6 @@ fn a_program_streams_numbers_into_the_sha_256() {
         "
     ));
     assert_eq!(mcu.run(20_000), Ok(Stop::Halted));
-    assert_ne!(mcu.cpu.x(9), 0);
-    assert_eq!(mcu.cpu.x(8), 0);
+    assert_ne!(x(&mcu, 9), 0);
+    assert_eq!(x(&mcu, 8), 0);
 }

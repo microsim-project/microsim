@@ -8,16 +8,20 @@
 //! contents is all zeroes, except for some basic device information". That is
 //! the chip's identifiers, which follow from the simulation's seed and the
 //! chip's reference, the frequencies of its oscillators, how many GPIOs it has,
-//! and the page locks of section 13.5.5. As the Cortex-M33s have no model, the
-//! flag BOOT_ARCH is programmed too, which makes the Hazard3 the default.
+//! and the page locks of section 13.5.5. The flag BOOT_ARCH is programmed too
+//! if the chip is to start with the Hazard3, which its config says.
+//!
+//! ARCHSEL selects the architecture that the processors have from their next
+//! reset on (section 3.9).
 //!
 //! An access takes one cycle, as the datasheet does not give how long the OTP
 //! takes.
 //!
 //! Not modelled, and faults: the SBPI interface, which programs the rows, the
-//! access keys, the interrupt, what the debugger may do, and a switch to the
-//! Cortex-M33 in ARCHSEL.
+//! access keys, the interrupt and what the debugger may do.
 // TODO: measure on hardware how long a read of each window takes.
+
+use std::sync::Arc;
 
 use microsim_core::PeripheralFault;
 use microsim_core::param::draw;
@@ -25,6 +29,7 @@ use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Size};
 
 use crate::Shared;
 use crate::bus::{Block, Bus, Modelled, Names, Refused};
+use crate::processor::{Architecture, Socket};
 
 /// SW_LOCK0 to SW_LOCK63.
 const SW_LOCK63: u32 = 0x0FC;
@@ -40,9 +45,8 @@ const BOOTDIS: u32 = 0x160;
 const DCTRL: u32 = 1 << 0;
 const PD: u32 = 1 << 4;
 
-/// CORE0 and CORE1 of ARCHSEL and ARCHSEL_STATUS, 1 for the Hazard3 (tables
-/// 1474 and 1475).
-const RISCV: u32 = 0b11;
+/// CORE0 and CORE1 of ARCHSEL, 1 for the Hazard3 (table 1474).
+const ARCHSEL_BITS: u32 = 0b11;
 
 /// NOW and NEXT of BOOTDIS (table 1476).
 const NOW: u32 = 1 << 0;
@@ -111,6 +115,8 @@ pub(crate) struct Device<'a> {
     pub(crate) rosc_hz: u64,
     pub(crate) lposc_hz: u64,
     pub(crate) gpios: usize,
+    /// The architecture that the chip starts with.
+    pub(crate) boot_arch: Architecture,
 }
 
 /// The contents of the rows.
@@ -129,8 +135,10 @@ impl Rows {
         let info = rows.0[..INFO_CRC0].iter().flat_map(|row| (*row as u16).to_le_bytes());
         let crc = crc32(info);
         rows.ecc_bytes_set(INFO_CRC0, &crc.to_le_bytes());
-        // Eight copies, of which three have to agree (section 13.4).
-        rows.0[CRIT1..CRIT1 + 8].fill(BOOT_ARCH);
+        if device.boot_arch == Architecture::RiscV {
+            // Eight copies, of which three have to agree (section 13.4).
+            rows.0[CRIT1..CRIT1 + 8].fill(BOOT_ARCH);
+        }
         for (page, lock) in LOCKED {
             rows.0[PAGE0_LOCK0 + 2 * page + 1] = lock * 0x01_01_01;
         }
@@ -196,6 +204,9 @@ struct Registers {
     /// one in bits 3:2.
     locks: [u32; PAGES],
     bootdis: u32,
+    boot_arch: Architecture,
+    /// It has ARCHSEL.
+    socket: Arc<Socket>,
 }
 
 const READ_ONLY: Refused = Refused::Unmodelled("a write to a read-only register");
@@ -205,9 +216,10 @@ impl Block for Registers {
         Ok(match offset {
             0..=SW_LOCK63 => self.locks[offset as usize / 4],
             USR => DCTRL,
-            CRITICAL => BOOT_ARCH,
-            KEY_VALID => 0,
-            ARCHSEL | ARCHSEL_STATUS => RISCV,
+            CRITICAL if self.boot_arch == Architecture::RiscV => BOOT_ARCH,
+            CRITICAL | KEY_VALID => 0,
+            ARCHSEL => self.socket.archsel(),
+            ARCHSEL_STATUS => self.socket.archsel_status(),
             BOOTDIS => self.bootdis,
             _ => return Err(Refused::NoModel),
         })
@@ -220,10 +232,8 @@ impl Block for Registers {
             USR if value & (PD | DCTRL) != DCTRL => {
                 return Err(Refused::Unmodelled("the SBPI interface, or an OTP without power"));
             }
-            ARCHSEL if value & RISCV != RISCV => {
-                return Err(Refused::Unmodelled("a switch to the Cortex-M33 in ARCHSEL"));
-            }
-            USR | ARCHSEL => {}
+            USR => {}
+            ARCHSEL => self.socket.archsel_set(value & ARCHSEL_BITS),
             BOOTDIS => self.bootdis = self.bootdis & !(value & NOW) | value & NEXT,
             CRITICAL | KEY_VALID | ARCHSEL_STATUS => return Err(READ_ONLY),
             _ => return Err(Refused::NoModel),
@@ -245,6 +255,10 @@ impl Block for Registers {
     fn chip_reset(&mut self, cause: Reset, cx: &mut BusCx) {
         if cause != Reset::Watchdog {
             self.bootdis = 0;
+            // ARCHSEL "is reset by the earliest reset in the switched core
+            // power domain", so that it can choose the architecture that the
+            // watchdog's starts with.
+            self.socket.archsel_set(self.boot_arch.archsel());
         } else if !cx.shared::<Shared>().watchdog_resets.otp {
             return;
         } else if self.bootdis & NEXT != 0 {
@@ -261,9 +275,10 @@ pub(crate) struct Otp {
 
 impl Otp {
     /// The OTP of `device`, with the names of its registers.
-    pub(crate) fn new(names: Names, device: &Device) -> Otp {
+    pub(crate) fn new(names: Names, device: &Device, socket: Arc<Socket>) -> Otp {
         let rows = Rows::blank(device);
-        let block = Registers { locks: rows.locks(), rows, bootdis: 0 };
+        let (locks, boot_arch) = (rows.locks(), device.boot_arch);
+        let block = Registers { rows, locks, bootdis: 0, boot_arch, socket };
         Otp { bus: Bus { block, names, reset: None, gate: 0 } }
     }
 

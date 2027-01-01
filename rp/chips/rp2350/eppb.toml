@@ -2,6 +2,6 @@
 # Cortex-M33's own. RP2350 datasheet, build f6dffdf503a8, section 3.7.5.1.
 
 [register]
-NMI_MASK0 = { offset = 0x00, reset = 0x0000_0000 }
-NMI_MASK1 = { offset = 0x04, reset = 0x0000_0000 }
+NMI_MASK0 = { offset = 0x00, reset = 0x0000_0000, checked = true }
+NMI_MASK1 = { offset = 0x04, reset = 0x0000_0000, checked = true }
 SLEEPCTRL = { offset = 0x08, reset = 0x0000_0002 }

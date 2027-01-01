@@ -11,7 +11,7 @@ use microsim_core::sim::{Sim, Time};
 use microsim_core::{ComponentFault, Fault, FindingKind, PeripheralFault};
 use microsim_loader::{EM_RISCV, elf_parse};
 use microsim_riscv::Size;
-use microsim_rp::rp2350::{Config, Mcu, Param, Standalone, Stop, device};
+use microsim_rp::rp2350::{Architecture, Config, Mcu, Param, Standalone, Stop, device};
 
 const ROM_SIZE: usize = 0x8000;
 /// The "RISC-V Entry Point" of section 5.4.1.
@@ -54,7 +54,8 @@ pub(crate) fn rom() -> Vec<u8> {
 }
 
 pub(crate) fn config() -> Config {
-    Config::new(device(), &rom()).part("RP2350A").params(Param::Typical)
+    let config = Config::new(device(), &rom()).part("RP2350A").params(Param::Typical);
+    config.boot_arch(Architecture::RiscV)
 }
 
 pub(crate) fn chip() -> Standalone {
@@ -73,6 +74,11 @@ pub(crate) fn run(elf: &[u8]) -> Standalone {
     let mut mcu = with(elf);
     assert_eq!(mcu.run(10_000), Ok(Stop::Halted));
     mcu
+}
+
+/// The register x`register` of the chip's Hazard3.
+pub(crate) fn x(mcu: &Standalone, register: usize) -> u32 {
+    mcu.cpu.hazard3().expect("the Hazard3 is in the socket").x(register)
 }
 
 /// The fault in the chip that `result` is.
@@ -118,7 +124,7 @@ fn a_program_in_the_sram_runs() {
         .word 41, 0
         "
     ));
-    assert_eq!(mcu.cpu.x(A2), 42);
+    assert_eq!(x(&mcu, A2), 42);
 }
 
 /// Section 8.3.1: the ring oscillator has a "nominal 11 MHz" after reset.
@@ -194,9 +200,8 @@ fn an_address_that_is_not_listed_is_a_bus_error() {
         0x5080_0000,
         0x6000_0000,
         0xD004_0000,
-        // The PPB and the EPPB.
+        // The PPB.
         0xE000_ED00,
-        0xE008_0000,
         0xFFFF_FFFC,
     ];
     for addr in unlisted {
@@ -205,6 +210,11 @@ fn an_address_that_is_not_listed_is_a_bus_error() {
         let stopped = fault(mcu.write(addr, Size::Word, 0));
         assert_eq!(stopped, ComponentFault::BadDataAddress { addr }, "{addr:#x}");
     }
+    // The EPPB, which the Cortex-M33 reaches.
+    let addr = 0xE008_0000;
+    let refused = ("EPPB".into(), PeripheralFault::BadDataAddress { addr });
+    assert_eq!(in_peripheral(mcu.read(addr, Size::Word)), refused);
+    assert_eq!(in_peripheral(mcu.write(addr, Size::Word, 0)), refused);
 }
 
 /// Table 378: cause 5, "A load failed a PMP check, or encountered a downstream
@@ -226,7 +236,7 @@ fn a_program_takes_a_bus_error_as_an_exception() {
         j .
         "
     ));
-    assert_eq!((mcu.cpu.x(S0), mcu.cpu.x(A1)), (1, 5));
+    assert_eq!((x(&mcu, S0), x(&mcu, A1)), (1, 5));
 }
 
 /// The ends of table 11 and 12: 0x2008_2000 is SRAM_END.
@@ -252,7 +262,7 @@ fn a_write_to_the_boot_rom_has_no_effect() {
         j .
         "
     ));
-    assert_eq!((mcu.cpu.x(A1), mcu.cpu.x(A2)), (0x2000_02B7, 0x2000_02B7));
+    assert_eq!((x(&mcu, A1), x(&mcu, A2)), (0x2000_02B7, 0x2000_02B7));
 }
 
 #[test]
@@ -305,7 +315,7 @@ fn a_jump_to_the_boot_ram_raises_an_instruction_fault() {
         j .
         "
     ));
-    assert_eq!((mcu.cpu.x(A1), mcu.cpu.x(A2)), (1, BOOTRAM));
+    assert_eq!((x(&mcu, A1), x(&mcu, A2)), (1, BOOTRAM));
 }
 
 /// Section 4.3: "Boot RAM is hardwired to permit Secure access only", which
@@ -327,8 +337,8 @@ fn a_program_pushes_to_and_pops_from_the_boot_ram() {
         j .
         "
     ));
-    assert_eq!((mcu.cpu.x(RA), mcu.cpu.x(S0), mcu.cpu.x(S1)), (1, 2, 3));
-    assert_eq!(mcu.cpu.x(SP), BOOTRAM + 0x100);
+    assert_eq!((x(&mcu, RA), x(&mcu, S0), x(&mcu, S1)), (1, 2, 3));
+    assert_eq!(x(&mcu, SP), BOOTRAM + 0x100);
     let words = [0xF4, 0xF8, 0xFC].map(|at| mcu.read(BOOTRAM + at, Size::Word).unwrap());
     assert_eq!(words, [1, 2, 3]);
 }
@@ -354,7 +364,7 @@ fn an_amo_at_the_boot_ram_traps() {
         j .
         "
     ));
-    assert_eq!((mcu.cpu.x(S0), mcu.cpu.x(A2)), (7, 0));
+    assert_eq!((x(&mcu, S0), x(&mcu, A2)), (7, 0));
     assert_eq!(mcu.read(BOOTRAM, Size::Word), Ok(5));
 }
 
@@ -381,7 +391,7 @@ fn atomic_instructions_work_in_the_sram_only() {
         j .
         "
     ));
-    assert_eq!((mcu.cpu.x(A1), mcu.cpu.x(A2), mcu.cpu.x(S0)), (5, 10, 7));
+    assert_eq!((x(&mcu, A1), x(&mcu, A2), x(&mcu, S0)), (5, 10, 7));
 }
 
 /// Table 95 has 52 interrupts, of which 46 to 51 have no source, and are only
@@ -398,7 +408,7 @@ fn the_core_has_52_interrupts() {
         j .
         "
     ));
-    assert_eq!(mcu.cpu.x(A1), 0xF);
+    assert_eq!(x(&mcu, A1), 0xF);
 }
 
 /// Rust's abort, and GCC's `__builtin_trap`, run an illegal instruction on
@@ -413,7 +423,7 @@ fn an_illegal_instruction_is_a_finding() {
     let mut mcu = with(elf);
     mcu.sim.allow(FindingKind::IllegalInstruction);
     assert_eq!(mcu.run(100), Ok(Stop::Halted));
-    assert_eq!(mcu.cpu.x(A0), 2);
+    assert_eq!(x(&mcu, A0), 2);
 }
 
 /// ACCESSCTRL has no model. After reset it lets U-mode reach the SRAM (section
@@ -443,7 +453,7 @@ fn a_program_in_u_mode_reaches_the_sram_and_no_peripheral() {
     ));
     let what = "an access to a peripheral in U-mode";
     assert_eq!(fault(mcu.run(100)), ComponentFault::Unmodelled { what });
-    assert_eq!(mcu.cpu.x(A2), 7);
+    assert_eq!(x(&mcu, A2), 7);
 }
 
 /// Section 4.3: "Boot RAM is a 1 kB (256 × 32-bit) SRAM".

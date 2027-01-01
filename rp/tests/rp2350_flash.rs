@@ -13,7 +13,7 @@ use microsim_parts::memory::w25q16jv::{self, Part, Pins, Timing};
 use microsim_riscv::Size::{Byte, Half, Word};
 use microsim_rp::rp2350::{Config, Mcu, QSPI, Standalone, Stop};
 
-use crate::rp2350::{CLR, SET, asm, config, fault, in_peripheral, unmodelled};
+use crate::rp2350::{CLR, SET, asm, config, fault, in_peripheral, unmodelled, x};
 use crate::rp2350_gpio::host_add;
 
 const RESETS: u32 = 0x4002_0000;
@@ -960,7 +960,7 @@ fn the_core_runs_code_from_the_flash() {
     let mut mcu = board(&image, asm!("li a0, 0x10000100\njr a0"));
     set_up(&mut mcu);
     assert_eq!(mcu.run(10_000), Ok(Stop::Halted));
-    assert_eq!(mcu.cpu.x(10), 55);
+    assert_eq!(x(&mcu, 10), 55);
     // In direct mode the fetch is a bus error, which the core takes as an
     // instruction access fault, here at the default trap vector in the ROM.
     let mut mcu = board(
@@ -972,7 +972,7 @@ fn the_core_runs_code_from_the_flash() {
     set_up(&mut mcu);
     mcu.write(DIRECT_CSR, Word, CLKDIV_6 | EN).unwrap();
     assert_eq!(mcu.run(10_000), Ok(Stop::Halted));
-    assert_eq!(mcu.cpu.x(11), 1);
+    assert_eq!(x(&mcu, 11), 1);
 }
 
 /// Table 450: "Non-secure accesses to the cache maintenance address window"
@@ -1020,7 +1020,7 @@ fn u_mode_does_not_reach_the_maintenance_and_the_untranslated_window() {
     );
     set_up(&mut mcu);
     assert_eq!(mcu.run(10_000), Ok(Stop::Halted));
-    assert_eq!((mcu.cpu.x(8), mcu.cpu.x(10)), (word(0x40), 0x751));
+    assert_eq!((x(&mcu, 8), x(&mcu, 10)), (word(0x40), 0x751));
 }
 
 #[test]

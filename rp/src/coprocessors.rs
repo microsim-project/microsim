@@ -1,6 +1,4 @@
 //! The coprocessors of the RP2350's Cortex-M33s: section 3.6 of its datasheet.
-#![cfg_attr(not(test), expect(dead_code, reason = "the chip has no Cortex-M33 yet"))]
-
 mod dcp;
 mod gpioc;
 mod rcp;

@@ -10,6 +10,8 @@ mod rp2350;
 #[cfg(feature = "rp2350")]
 mod rp2350_adc;
 #[cfg(feature = "rp2350")]
+mod rp2350_arm;
+#[cfg(feature = "rp2350")]
 mod rp2350_boot;
 #[cfg(feature = "rp2350")]
 mod rp2350_clocks;

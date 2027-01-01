@@ -80,33 +80,36 @@ What changes for users of `microsim-rp`.
   one.
 - RP2040: a corrupted ACK hangs the USB controller until RESETS resets it, and
   is a finding of the kind `Erratum` (RP2040-E15). It was a fault.
-- Adds the RP2350 with the first of its Hazard3 cores, in `rp2350`: the boot
-  ROM, whose image whoever builds the chip supplies, the SRAM, the boot RAM with
-  its write-once bits and locks, the resets, the power-on state machine, the
-  clock generators, the crystal, ring and low-power oscillators, the PLLs and
-  the tick generators. Firmware brings the chip to 150 MHz from a crystal at XIN
-  and XOUT. `rp2350::Config::revision` chooses between A2, A3 and A4. The GPIOs
-  of both packages and the QSPI bank's pins have the SIO as their function, with
-  the pads' isolation latches and the pins' interrupts. On an A2, an input that
-  only its pad's pull-down is to bring back to low is a finding, by erratum
-  RP2350-E9. The TRNG gives raw samples, and the SHA-256 accelerator digests
-  what the core writes to it. The OTP can be read, and holds what a blank device
-  does, with the Hazard3 as the default architecture. The watchdog resets the
-  chip, and so does a low level on the pin RUN. POWMAN has the cause of the last
-  reset, its scratch registers and the boot vector, and the USB controller's RAM
-  holds data. The QMI and the XIP cache read a flash on the QSPI bank's pins, as
-  data or as code, and exchange bytes with it in direct mode. VOLTAGE_SELECT of
-  both banks selects the input thresholds for 1.8 V. TIMER0 and TIMER1 count
-  ticks or the cycles of `clk_sys`, and raise their alarms. The PWM has its
-  twelve slices, with both interrupts, and the UARTs send and receive on all
-  their pins, so that `printf` of the Pico SDK works. The SPIs and the I2Cs are
-  masters. The SPIs release TX between frames, as the RP2040's do not. The ADC
-  converts the pins of either package and its temperature sensor.
-  `rp2350::Config::temperature`, or the `Die` that is the handle of a part built
-  by name, gives the chip's temperature. With Raspberry Pi's boot ROM the chip
-  starts a RISC-V program of the Pico SDK from its flash. One for the Cortex-M33
-  stops the run, and so does BOOTSEL. No other peripheral has a model yet, and
-  touching one is a fault that names the register.
+- Adds the RP2350 with the first of its cores, a Cortex-M33 or a Hazard3, in
+  `rp2350`. `Config::boot_arch` chooses the one that it starts with, by default
+  the Cortex-M33, and the boot ROM switches to the other for a program that
+  needs it. The Cortex-M33 has the coprocessors GPIOC, DCP and RCP, and its
+  accesses are checked against what ACCESSCTRL holds after reset. The chip has
+  the boot ROM, whose image whoever builds the chip supplies, the SRAM, the boot
+  RAM with its write-once bits and locks, the resets, the power-on state
+  machine, the clock generators, the crystal, ring and low-power oscillators,
+  the PLLs and the tick generators. Firmware brings the chip to 150 MHz from a
+  crystal at XIN and XOUT. `rp2350::Config::revision` chooses between A2, A3 and
+  A4. The GPIOs of both packages and the QSPI bank's pins have the SIO as their
+  function, with the pads' isolation latches and the pins' interrupts. On an A2,
+  an input that only its pad's pull-down is to bring back to low is a finding,
+  by erratum RP2350-E9. The TRNG gives raw samples, and the SHA-256 accelerator
+  digests what the core writes to it. The OTP can be read, and holds what a
+  blank device does. The watchdog resets the chip, and so does a low level on
+  the pin RUN. POWMAN has the cause of the last reset, its scratch registers and
+  the boot vector, and the USB controller's RAM holds data. The QMI and the XIP
+  cache read a flash on the QSPI bank's pins, as data or as code, and exchange
+  bytes with it in direct mode. VOLTAGE_SELECT of both banks selects the input
+  thresholds for 1.8 V. TIMER0 and TIMER1 count ticks or the cycles of
+  `clk_sys`, and raise their alarms. The PWM has its twelve slices, with both
+  interrupts, and the UARTs send and receive on all their pins, so that `printf`
+  of the Pico SDK works. The SPIs and the I2Cs are masters. The SPIs release TX
+  between frames, as the RP2040's do not. The ADC converts the pins of either
+  package and its temperature sensor. `rp2350::Config::temperature`, or the
+  `Die` that is the handle of a part built by name, gives the chip's
+  temperature. With Raspberry Pi's boot ROM the chip starts a program of the
+  Pico SDK from its flash. BOOTSEL stops the run. No other peripheral has a
+  model yet, and touching one is a fault that names the register.
 - RP2040: a peripheral that RESETS puts into reset stops at once. Before, its
   interrupt could stay requested, the UART sent the rest of its character, and
   after a short reset the first transfer of a UART, an SPI or an I2C could come

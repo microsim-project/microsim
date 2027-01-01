@@ -12,7 +12,7 @@ use microsim_core::units::{Capacitance, Frequency};
 use microsim_core::{ComponentFault, Fault, PeripheralFault};
 use microsim_loader::{EM_RISCV, elf_parse};
 use microsim_riscv::Size::Word;
-use microsim_rp::rp2350::{Config, Standalone, Stop, device};
+use microsim_rp::rp2350::{Architecture, Config, Standalone, Stop, device};
 
 use crate::rp2350::{CLR, SET, XOR, asm, config, in_peripheral, refused, rom, unmodelled};
 
@@ -273,7 +273,10 @@ fn the_boot_rom_decides_the_revision() {
     let with_rom = |version| {
         let mut rom = rom();
         rom[0x10..0x14].copy_from_slice(&[b'M', b'u', 2, version]);
-        Config::new(device(), &rom).part("RP2350A").params(Param::Typical)
+        Config::new(device(), &rom)
+            .part("RP2350A")
+            .params(Param::Typical)
+            .boot_arch(Architecture::RiscV)
     };
     let sys_ctrl = |config| read(&mut Standalone::new(config).unwrap(), CLK_SYS_CTRL);
     assert_eq!([2, 3, 4].map(|version| sys_ctrl(with_rom(version))), [0, 0x41, 0x41]);

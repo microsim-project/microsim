@@ -8,9 +8,9 @@ use microsim_core::sim::Sim;
 use microsim_core::{Fault, PeripheralFault};
 use microsim_loader::{EM_RISCV, elf_parse};
 use microsim_riscv::Size::{Byte, Half, Word};
-use microsim_rp::rp2350::{Config, Param, Standalone, Stop, device};
+use microsim_rp::rp2350::{Architecture, Config, Param, Standalone, Stop, device};
 
-use crate::rp2350::{CLR, SET, asm, chip, config, in_peripheral, rom, unmodelled};
+use crate::rp2350::{CLR, SET, asm, chip, config, in_peripheral, rom, unmodelled, x};
 
 const OTP: u32 = 0x4012_0000;
 const SW_LOCK0: u32 = OTP;
@@ -47,7 +47,10 @@ fn ecc_bytes(mcu: &mut Standalone, rows: u32) -> Vec<u8> {
 #[test]
 fn a_blank_device_knows_its_oscillators_and_its_package() {
     for (part, gpios) in [("RP2350A", 30), ("RP2350B", 48)] {
-        let config = Config::new(device(), &rom()).part(part).params(Param::Typical);
+        let config = Config::new(device(), &rom())
+            .part(part)
+            .params(Param::Typical)
+            .boot_arch(Architecture::RiscV);
         let mut mcu = Standalone::new(config).unwrap();
         assert_eq!(mcu.read(ECC + 2 * 0x10, Half), Ok(11_000));
         assert_eq!(mcu.read(ECC + 2 * 0x11, Half), Ok(32_768));
@@ -106,18 +109,20 @@ fn the_four_windows_show_the_same_rows() {
 
 /// Section 13.4: "Each flag is redundantly programmed to the same bit position
 /// in eight consecutive rows." Section 3.9: with BOOT_ARCH set "the default is
-/// RISC-V".
+/// RISC-V", and "No CRIT1 flags are set by default".
 #[test]
-fn the_hazard3_is_the_default_architecture() {
-    let mut mcu = chip();
-    for row in 0x40..0x48 {
-        assert_eq!(read(&mut mcu, RAW_GUARDED + 4 * row), 1 << 3);
+fn boot_arch_gives_the_default_architecture() {
+    for (architecture, flag, archsel) in
+        [(Architecture::RiscV, 1 << 3, 3), (Architecture::Arm, 0, 0)]
+    {
+        let mut mcu = Standalone::new(config().boot_arch(architecture)).unwrap();
+        for row in 0x40..0x48 {
+            assert_eq!(read(&mut mcu, RAW_GUARDED + 4 * row), flag);
+        }
+        assert_eq!(read(&mut mcu, CRITICAL), flag);
+        let selected = [ARCHSEL, ARCHSEL_STATUS].map(|register| read(&mut mcu, register));
+        assert_eq!(selected, [archsel; 2]);
     }
-    assert_eq!(read(&mut mcu, CRITICAL), 1 << 3);
-    assert_eq!((read(&mut mcu, ARCHSEL), read(&mut mcu, ARCHSEL_STATUS)), (3, 3));
-    mcu.write(ARCHSEL, Word, 3).unwrap();
-    let refused = unmodelled(mcu.write(ARCHSEL, Word, 0));
-    assert_eq!(refused, ("OTP".into(), "a switch to the Cortex-M33 in ARCHSEL"));
 }
 
 /// Section 13.5.5 has the permissions of a blank device, and table 1452 their
@@ -203,7 +208,7 @@ fn a_write_to_the_windows_is_a_bus_error() {
     );
     mcu.load(&elf_parse(program, EM_RISCV).unwrap()).unwrap();
     assert_eq!(mcu.run(1_000), Ok(Stop::Halted));
-    assert_eq!(mcu.cpu.x(11), 7);
+    assert_eq!(x(&mcu, 11), 7);
 }
 
 /// Table 1476: NEXT "always ORs writes into its current contents. It can be set

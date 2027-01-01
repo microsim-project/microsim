@@ -8,7 +8,7 @@ use microsim_core::sim::Time;
 use microsim_riscv::Size::Word;
 use microsim_rp::rp2350::{Standalone, Stop};
 
-use crate::rp2350::{CLR, asm, unmodelled, with};
+use crate::rp2350::{CLR, asm, unmodelled, with, x};
 
 const TIMER0: u32 = 0x400B_0000;
 const TIMER1: u32 = 0x400B_8000;
@@ -176,7 +176,7 @@ fn each_alarm_has_an_interrupt_of_its_own() {
         "
     ));
     assert_eq!(mcu.run(10_000), Ok(Stop::Halted));
-    let pending = |register: usize| mcu.cpu.x(register) >> 16;
+    let pending = |register: usize| x(&mcu, register) >> 16;
     assert_eq!([pending(10), pending(11)], [1 << 1, 1 << 1 | 1 << 7]);
 }
 

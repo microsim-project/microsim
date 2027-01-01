@@ -1,26 +1,42 @@
-//! The RP2350 with one of its Hazard3 cores, built from its description files
-//! in `chips/rp2350`.
+//! The RP2350 with one of its two processors, a Cortex-M33 or a Hazard3, built
+//! from its description files in `chips/rp2350`.
 //!
 //! The files cite their source, the RP2350 datasheet, build f6dffdf503a8, whose
 //! sections are given here.
 //!
 //! # The boot ROM
 //!
-//! The core starts in the boot ROM, at its "RISC-V Entry Point". Its image is
-//! not part of Microsim. Whoever builds the chip supplies it: 32 kB, as read
-//! from address 0 of a chip, or a program of their own. Raspberry Pi publishes
-//! the images of the revisions A2, A3 and A4 as `bootrom-combined.bin` in the
-//! releases of <https://github.com/raspberrypi/pico-bootrom-rp2350>.
+//! The core starts in the boot ROM: a Cortex-M33 with the vector table at its
+//! start, and a Hazard3 at its "RISC-V Entry Point". Its image is not part of
+//! Microsim. Whoever builds the chip supplies it: 32 kB, as read from address 0
+//! of a chip, or a program of their own. Raspberry Pi publishes the images of
+//! the revisions A2, A3 and A4 as `bootrom-combined.bin` in the releases of
+//! <https://github.com/raspberrypi/pico-bootrom-rp2350>.
 //!
-//! It starts a RISC-V program from the flash. An image for the Cortex-M33 stops
-//! the run where the boot ROM switches the architecture, and the USB and UART
-//! boot loaders stop it at the first register without a model.
+//! It starts a program for either architecture from the flash. The USB and UART
+//! boot loaders stop the run at the first register without a model.
+//!
+//! # The architecture
+//!
+//! The chip starts with the Cortex-M33, as it is sold, or with the Hazard3 if
+//! [`Config::boot_arch`] says so. ARCHSEL of the OTP chooses the one that the
+//! next reset of the core starts. The boot ROM does so for a program for the
+//! other one, which takes it a reset by the watchdog. [`Processor`] tells which
+//! of the two it is.
+//!
+//! The Cortex-M33 is an r1p0, with its Security Extension, MPU, FPU and DSP
+//! instructions, and with what the chip adds: the coprocessors GPIOC, DCP and
+//! RCP, the attribution of addresses, the masks that make an interrupt an NMI,
+//! and a global exclusive monitor for the SRAM. An RCP fault is a finding. TT
+//! does not give the region of the external memory or the SRAM, as the
+//! datasheet has no numbers for them. SysTick counts the core's clock: its
+//! reference, a tick generator, has no model, and choosing it stops the run.
+//! The cycles of the core are provisional.
 //!
 //! # What is modelled
 //!
-//! Core 0 as a Hazard3, the boot ROM, the SRAM, and BOOTRAM with its RAM,
-//! write-once bits and locks. The Cortex-M33s are not there, and neither is
-//! core 1.
+//! Core 0, the boot ROM, the SRAM, and BOOTRAM with its RAM, write-once bits
+//! and locks. Core 1 is not there.
 //!
 //! What gets the chip to its full speed: RESETS, the power-on state machine,
 //! the clock generators, the crystal and ring oscillators, both PLLs and the
@@ -64,8 +80,8 @@
 //! The random number generator TRNG with raw samples, which follow from the
 //! simulation's seed, and the SHA-256 accelerator.
 //!
-//! The OTP, as it is on a blank device, but with the Hazard3 as the default
-//! architecture. It can be read and not programmed.
+//! The OTP, as it is on a blank device but for the default architecture. It can
+//! be read and not programmed.
 //!
 //! The QMI, with a flash on the QSPI bank's pins for its first chip select, and
 //! the XIP cache in front of it: every format of a read but those at a double
@@ -90,14 +106,17 @@
 //! average: the switching is not modelled. DVDD is on it unless the board
 //! supplies it with something else.
 //!
-//! An address that the datasheet does not list is a bus error, which the core
-//! takes as an exception (section 2.2). Between the peripherals from
+//! An address that the datasheet does not list is a bus error, which the
+//! Hazard3 takes as an exception (section 2.2). With the Cortex-M33 it stops
+//! the run. Between the peripherals from
 //! 0x5000_0000 on and in the SIO the datasheet does not say how far each
 //! reaches, and there an access stops the run.
 //!
-//! ACCESSCTRL, which filters accesses, is as after reset: a program in U-mode
-//! reaches the memories, the external one too. Its access to a peripheral stops
-//! the run.
+//! ACCESSCTRL, which filters accesses, is as after reset. Code of the
+//! Cortex-M33 that is not Secure or not privileged gets a BusFault where that
+//! refuses it. The Non-secure view of the SIO has no model. On the Hazard3 a
+//! program in U-mode reaches the memories, the external one too. Its access to
+//! a peripheral stops the run.
 //!
 //! The chip is of the silicon revision that its boot ROM is of. See
 //! [`Config::revision`].
@@ -113,9 +132,9 @@
 
 use std::collections::BTreeMap;
 use std::ops::RangeInclusive;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
-use microsim_core::chip::{BuildError, NoSuchPad, SupplyPin, Wiring, oscillator};
+use microsim_core::chip::{self, BuildError, NoSuchPad, SupplyPin, Wiring, layout, oscillator};
 pub use microsim_core::param::Param;
 use microsim_core::param::{Parameter, Params};
 use microsim_core::part::SetupError;
@@ -129,15 +148,14 @@ use microsim_desc::{
     Chip, Core, Error, Hazard3Core, Part, Peripheral as Described, Revision, param_set,
 };
 use microsim_riscv::hazard3;
-use microsim_riscv::hazard3::mcu::{Builder, Config as CoreConfig, Describe};
-pub use microsim_riscv::hazard3::mcu::{Mcu, Standalone};
 
-use crate::accessctrl::{self, Accessctrl};
+use crate::accessctrl::{self, Accessctrl, Filter};
 use crate::adc::{self, Adc};
 use crate::bootram::{self, BootRam};
 use crate::bus::{Block, Bus, Modelled, Names, Unmodelled, check};
 use crate::clocks::gates::{self, To};
 use crate::clocks::{self, Clocks};
+use crate::eppb::{self, Eppb};
 use crate::i2c::{self, I2c};
 use crate::io_bank::{self, IoBank};
 use crate::otp::{self, Otp};
@@ -145,6 +163,8 @@ use crate::pads_bank0::{self, PadsBank0};
 use crate::pads_qspi::{self, PadsQspi};
 use crate::pll::{self, Pll};
 use crate::powman::{self, Powman};
+pub use crate::processor::{Architecture, Processor};
+use crate::processor::{Setup, Socket, arm_config};
 use crate::psm::{self, Psm};
 use crate::pwm::{self, Pwm};
 use crate::qmi::ctrl::XipCtrl;
@@ -166,6 +186,15 @@ use crate::usb_ram::UsbRam;
 use crate::watchdog::{self, Watchdog};
 use crate::xosc::{self, Xosc};
 use crate::{BLOCK, Common, Shared, io_bank0, io_qspi, pad, reset, voltage_select};
+
+/// An RP2350: a device in a [`Sim`].
+pub type Mcu = chip::Machine<Processor>;
+
+/// A simulation with a single RP2350 in it.
+pub type Standalone = chip::Standalone<Processor>;
+
+/// The chip as it is put together around its processor.
+type Builder = layout::Builder<Setup>;
 
 /// The family file.
 const FAMILY: &str = include_str!("../chips/rp2350/family.toml");
@@ -291,6 +320,7 @@ pub struct Config {
     revision: Option<&'static Revision>,
     params: Params,
     temperature: Option<Measured<f64>>,
+    boot_arch: Architecture,
 }
 
 impl Config {
@@ -304,6 +334,7 @@ impl Config {
             revision: None,
             params: Params::default(),
             temperature: None,
+            boot_arch: Architecture::default(),
         }
     }
 
@@ -338,6 +369,14 @@ impl Config {
     pub fn temperature(mut self, celsius: impl Into<Measured<f64>>) -> Config {
         self.temperature = Some(celsius.into());
         self
+    }
+
+    /// The architecture that the chip starts with: the OTP's flag BOOT_ARCH,
+    /// which is clear on a chip as it is sold, for the Cortex-M33.
+    ///
+    /// The boot ROM changes to the other for a program of that.
+    pub fn boot_arch(self, architecture: Architecture) -> Config {
+        Config { boot_arch: architecture, ..self }
     }
 
     /// Set the parameter `symbol` of the chip's description, such as `"fROSC"`,
@@ -380,9 +419,35 @@ impl Config {
         self.device.part(name).ok_or_else(|| format!("it has no part {name}"))
     }
 
-    /// The core and what of the bus belongs to it.
-    fn core_config(&self, core: &Hazard3Core) -> Result<CoreConfig, String> {
-        let mut config = CoreConfig::new(hazard3::Config {
+    /// The supply pins of the part's package.
+    pub(crate) fn supplies(&self) -> Vec<SupplyPin> {
+        self.part_find().map_or_else(|_| Vec::new(), |part| self.device.supply_pins_of(part))
+    }
+
+    /// What the processors are made from.
+    fn setup(&self, revision: &str) -> Result<Setup, String> {
+        let chip = self.device;
+        let Core::Armv8m(arm) = &chip.core else {
+            return Err("its description does not have a Cortex-M33".into());
+        };
+        let Some(Core::Hazard3(hazard3)) = &chip.alternative_core else {
+            return Err("its description does not have a Hazard3".into());
+        };
+        let ram = ("USBCTRL_DPRAM", memory(chip, "usb_dpsram")?);
+        let otp = chip.peripheral("OTP").and_then(|otp| otp.base).ok_or("it has no OTP")?;
+        let rows = ("OTP", otp + otp::DATA..=otp + otp::DATA + (otp::DATA_SIZE - 1));
+        let [(debug, area, _), _] = AREAS;
+        Ok(Setup {
+            arm: arm_config(arm, revision, &memory(chip, "sram")?),
+            hazard3: self.hazard3_config(hazard3)?,
+            socket: Arc::new(Socket::new(self.boot_arch)),
+            filter: Filter::new(chip, APB_SLOT, &[ram, rows, (debug, area)]),
+        })
+    }
+
+    /// The Hazard3 and what of the bus belongs to it.
+    fn hazard3_config(&self, core: &Hazard3Core) -> Result<hazard3::mcu::Config, String> {
+        let mut config = hazard3::mcu::Config::new(hazard3::Config {
             reset_vector: core.reset_vector,
             mtvec_reset: core.mtvec,
             hart_id: 0,
@@ -406,24 +471,26 @@ impl Config {
 
     /// The chip, with the pads that `wiring` names on the board's nets. Fails
     /// if its part has no such pad.
-    fn layout(self, sim: &mut sim::Builder, wiring: Wiring) -> Result<Builder, BuildError> {
+    pub(crate) fn layout(
+        self,
+        sim: &mut sim::Builder,
+        wiring: Wiring,
+    ) -> Result<Builder, BuildError> {
         let chip = self.device;
         let refused = |why| BuildError::Config { chip: chip.name.clone(), why };
         let part = self.part_find().map_err(refused)?;
         let named = wire(sim, wiring.pads, chip, part)?;
         let Some(rails) = wiring.rails else { return Err(refused("it is on no rails".into())) };
-        let Some(Core::Hazard3(core)) = &chip.alternative_core else {
-            return Err(refused("its description does not have a Hazard3".into()));
-        };
-        let config = self.core_config(core).map_err(refused)?;
         // Table 464: "'M', 'u', 0x02" at 0x10, and the version at 0x13.
         let revision = crate::revision_built(chip, self.revision, &self.rom, 2).map_err(refused)?;
         let from_a3 = revision.name != "A2";
+        let setup = self.setup(&revision.name).map_err(refused)?;
+        let (socket, boot_arch) = (setup.socket.clone(), self.boot_arch);
         let hz = |symbol| crate::oscillator_hz(chip, &self.params, symbol, sim).map_err(refused);
         let (rosc_hz, lposc_hz) = (hz("fROSC")?, hz("fLPOSC")?);
         let characteristics =
             crate::characteristics(chip, &self.params, &pulled(), sim).map_err(refused)?;
-        let mut builder = Builder::new(&part.name, config, rosc_hz);
+        let mut builder = Builder::new(&part.name, setup, rosc_hz);
         for &(name, net) in &named {
             builder.pad(name, net);
         }
@@ -435,15 +502,7 @@ impl Config {
             output_add(sim, out);
         }
 
-        let rom = memory(chip, "rom").map_err(refused)?;
-        if self.rom.len() != size(&rom) as usize {
-            let (given, size) = (self.rom.len(), size(&rom));
-            let why = format!("the boot ROM's image has {given} bytes, and the ROM {size}");
-            return Err(refused(why));
-        }
-        let sram = memory(chip, "sram").map_err(refused)?;
-        builder.rom("rom", *rom.start(), self.rom);
-        builder.memory("sram", *sram.start(), size(&sram), true, 0);
+        memories_add(chip, self.rom, &mut builder).map_err(refused)?;
 
         let adc = (adc::Supply::new(rails, &supplies, &wiring.supplies), self.temperature);
 
@@ -455,20 +514,30 @@ impl Config {
         let mut peripherals: Vec<_> = chip.peripherals.iter().collect();
         peripherals.sort_by_key(|peripheral| peripheral.kind != "psm");
         for peripheral in peripherals {
-            // Section 2.2.7: "These addresses are only accessible to Arm
-            // processors: RISC-V processors will return a bus fault."
-            if peripheral.kind == "eppb" {
-                continue;
-            }
             let base = peripheral
                 .base
                 .ok_or_else(|| refused(format!("its {} has no base", peripheral.name)))?;
-            // Section 2.1.3: the SIO does not support atomic access.
-            let last = base + (if peripheral.kind == "sio" { BLOCK } else { APB_SLOT } - 1);
+            let size = match &peripheral.kind[..] {
+                // Section 2.1.3: the SIO does not support atomic access.
+                "sio" => BLOCK,
+                "eppb" => eppb::SIZE,
+                _ => APB_SLOT,
+            };
+            let last = base + (size - 1);
             let (range, oscillators) = ((base, last), [rosc_hz, lposc_hz]);
-            let gpios = gpios(chip, part).len();
-            let model =
-                Model { chip, peripheral, range, from_a3, oscillators, gpios, outputs, adc: &adc };
+            let (gpios, socket) = (gpios(chip, part).len(), &socket);
+            let model = Model {
+                chip,
+                peripheral,
+                range,
+                from_a3,
+                oscillators,
+                gpios,
+                outputs,
+                adc: &adc,
+                socket,
+                boot_arch,
+            };
             model.add(sim, &mut builder, &mut domains)?;
             claimed.push(base..=last);
         }
@@ -501,19 +570,16 @@ impl Config {
     }
 }
 
-impl Describe for Config {
-    /// The supply pins of the part's package.
-    fn supplies(&self) -> Vec<SupplyPin> {
-        self.part_find().map_or_else(|_| Vec::new(), |part| self.device.supply_pins_of(part))
+/// Add the boot ROM of `chip`, with the image `image`, and its SRAM.
+fn memories_add(chip: &Chip, image: Vec<u8>, builder: &mut Builder) -> Result<(), String> {
+    let (rom, sram) = (memory(chip, "rom")?, memory(chip, "sram")?);
+    if image.len() != size(&rom) as usize {
+        let (given, size) = (image.len(), size(&rom));
+        return Err(format!("the boot ROM's image has {given} bytes, and the ROM {size}"));
     }
-
-    fn describe(
-        self: Box<Self>,
-        sim: &mut sim::Builder,
-        wiring: Wiring,
-    ) -> Result<Builder, BuildError> {
-        self.layout(sim, wiring)
-    }
+    builder.rom("rom", *rom.start(), image);
+    builder.memory("sram", *sram.start(), size(&sram), true, 0);
+    Ok(())
 }
 
 /// Add what is on the bus of `chip` and is no peripheral with registers: the
@@ -539,6 +605,7 @@ fn registers(kind: &str) -> Option<&'static [Modelled]> {
         "adc" => adc::REGISTERS,
         "bootram" => bootram::REGISTERS,
         "clocks" => clocks::variant::RP2350.registers,
+        "eppb" => eppb::REGISTERS,
         "i2c" => i2c::REGISTERS,
         "io_bank0" => io_bank0::RP2350_REGISTERS,
         "io_qspi" => io_qspi::RP2350_REGISTERS,
@@ -590,6 +657,10 @@ struct Model<'a> {
     outputs: Outputs,
     /// The ADC's supply, and the temperature that its sensor measures.
     adc: &'a (adc::Supply, Option<Measured<f64>>),
+    /// What the processors share with the registers, and the architecture that
+    /// the chip starts with.
+    socket: &'a Arc<Socket>,
+    boot_arch: Architecture,
 }
 
 /// The outputs of peripherals that the pads follow, nets inside the chip.
@@ -664,12 +735,14 @@ impl Model<'_> {
                 let clocks = Clocks::new(&clocks::variant::RP2350, interrupt, wires);
                 self.on_bus(names, clocks, builder);
             }
+            "eppb" => self.on_bus(names, Eppb(self.socket.clone()), builder),
             "io_bank0" | "io_qspi" | "pads_bank0" | "pads_qspi" => self.pins(names, sim, builder),
             "otp" => {
                 let reference = &Sim::component(sim, sim.component()).reference;
-                let (seed, gpios) = (sim.seed(), self.gpios);
-                let device = otp::Device { seed, reference, rosc_hz, lposc_hz, gpios };
-                let otp = builder.peripheral(name, base, last, Otp::new(names, &device));
+                let (seed, gpios, boot_arch) = (sim.seed(), self.gpios, self.boot_arch);
+                let device = otp::Device { seed, reference, rosc_hz, lposc_hz, gpios, boot_arch };
+                let otp = Otp::new(names, &device, self.socket.clone());
+                let otp = builder.peripheral(name, base, last, otp);
                 let data = base + otp::DATA;
                 builder.claim(otp, data, data + (otp::DATA_SIZE - 1));
             }

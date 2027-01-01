@@ -10,7 +10,7 @@ use microsim_core::sim::net::{Drive, Level};
 use microsim_riscv::Size::Word;
 use microsim_rp::rp2350::{Standalone, Stop};
 
-use crate::rp2350::{SET, asm, chip, in_peripheral, unmodelled, with};
+use crate::rp2350::{SET, asm, chip, in_peripheral, unmodelled, with, x};
 use crate::rp2350_gpio::host_add;
 
 const WATCHDOG: u32 = 0x400D_8000;
@@ -40,6 +40,7 @@ const TICKS_WATCHDOG_CYCLES: u32 = 0x4010_8034;
 
 const ROSC_DIV: u32 = 0x400E_8014;
 const CLK_REF_DIV: u32 = 0x4001_0034;
+const CLK_SYS_DIV: u32 = 0x4001_0040;
 
 const SW_LOCK3: u32 = 0x4012_000C;
 const OTP_BOOTDIS: u32 = 0x4012_0160;
@@ -165,7 +166,7 @@ fn a_program_that_triggers_the_watchdog_starts_again() {
     ));
     assert_eq!(mcu.run(10_000), Ok(Stop::Halted));
     // Its third start, after a reset by TRIGGER.
-    assert_eq!((mcu.cpu.x(11), mcu.cpu.x(12)), (3, 2));
+    assert_eq!((x(&mcu, 11), x(&mcu, 12)), (3, 2));
 }
 
 /// Section 7.3.3: "The chip can be reset by taking the RUN pin low". Table
@@ -252,9 +253,17 @@ fn a_reset_that_leaves_the_clocks_or_resets_alone_is_not_modelled() {
         mcu.write(PSM_WDSEL, Word, wdsel).unwrap();
         assert_eq!(unmodelled(mcu.write(CTRL, Word, TRIGGER)), ("WATCHDOG".into(), what));
     }
+}
+
+/// Section 7.4.1: "In the initial configuration, clk_ref runs from the ring
+/// oscillator with no divider", and "Following a watchdog reset trigger, the
+/// PSM restarts".
+#[test]
+fn a_watchdog_reset_clears_the_divisors_of_clk_ref_and_clk_sys() {
     let mut mcu = ticking();
-    mcu.write(CLK_REF_DIV, Word, 2 << 16).unwrap();
-    mcu.write(PSM_WDSEL, Word, ALL).unwrap();
-    let what = "a watchdog reset while clk_ref or clk_sys has a divisor";
-    assert_eq!(unmodelled(mcu.write(CTRL, Word, TRIGGER)), ("WATCHDOG".into(), what));
+    for divider in [CLK_REF_DIV, CLK_SYS_DIV] {
+        mcu.write(divider, Word, 2 << 16).unwrap();
+    }
+    trigger(&mut mcu, ALL);
+    assert_eq!([CLK_REF_DIV, CLK_SYS_DIV].map(|divider| read(&mut mcu, divider)), [1 << 16; 2]);
 }

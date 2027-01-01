@@ -9,7 +9,7 @@ use microsim_loader::{EM_RISCV, elf_parse};
 use microsim_riscv::Size::Word;
 use microsim_rp::rp2350::{Standalone, Stop};
 
-use crate::rp2350::{CLR, asm, config, unmodelled, with};
+use crate::rp2350::{CLR, asm, config, unmodelled, with, x};
 use crate::rp2350_gpio::{host_add, pin_use};
 
 const RESETS: u32 = 0x4002_0000;
@@ -178,7 +178,7 @@ fn each_line_requests_its_own_interrupt() {
         "
     ));
     assert_eq!(mcu.run(10_000), Ok(Stop::Halted));
-    let pending = |register: usize| mcu.cpu.x(register) >> 16;
+    let pending = |register: usize| x(&mcu, register) >> 16;
     assert_eq!([pending(10), pending(11)], [1 << 8, 1 << 9]);
 }
 

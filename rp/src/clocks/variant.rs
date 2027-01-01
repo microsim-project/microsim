@@ -51,6 +51,9 @@ pub(crate) struct Variant {
     /// The tick generators run on over a reset by the watchdog. The RP2040's
     /// is in the watchdog.
     pub(super) tick_outlasts_watchdog: bool,
+    /// So do the dividers of `clk_ref` and `clk_sys`. On the RP2350 `clk_ref`
+    /// starts "with no divider" again (section 7.4.1).
+    pub(super) dividers_outlast_watchdog: bool,
 }
 
 /// A generator of a clock for peripherals or for a pin. It has an auxiliary
@@ -165,6 +168,7 @@ pub(crate) static RP2040: Variant = {
         wake_en1_clocks: 0x0000_7FFF,
         has_gates: true,
         tick_outlasts_watchdog: true,
+        dividers_outlast_watchdog: true,
     }
 };
 
@@ -308,6 +312,7 @@ pub(crate) static RP2350: Variant = {
         wake_en1_clocks: 0x7FFF_FFFF,
         has_gates: false,
         tick_outlasts_watchdog: false,
+        dividers_outlast_watchdog: false,
     }
 };
 

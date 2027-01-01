@@ -15,8 +15,8 @@ name = "RP2350"
 #
 # Section 3.7.2 gives the options. Table 206 gives the CPUID, r1p0.
 #
-# Not checked, for what this format cannot say: the coprocessors (section 3.6),
-# and the SysTick's reference, a tick from the tick generators (section 8.5).
+# This format cannot say two things: the coprocessors (section 3.6), and the
+# SysTick's reference, a tick from the tick generators (section 8.5).
 # Its calibration value is "hardwired" to 100,000 by section 8.5 and 0 by the
 # table of SYST_CALIB in section 3.7.5. Nor is the clock after reset one value:
 # see fROSC.
@@ -29,6 +29,7 @@ fpu = true
 mpu_regions = 8
 security = { sau_regions = 8, mpu_regions = 8 }
 reset_hz = 11_000_000
+checked = true
 
 # Section 5.4.1 has the "RISC-V Entry Point" at 0x7DFC of the boot ROM. Table
 # 394 gives MTVEC, whose BASE of 0x1FFF is in units of 4 bytes, and table 387
@@ -381,6 +382,7 @@ checked = true
 kind = "eppb"
 base = 0xE008_0000
 size = 0xC
+checked = true
 
 # The parts of table 1 without flash. An RP2354A and an RP2354B are the same
 # chip with a W25Q16JV in the package, on the pins of the QSPI bank (section

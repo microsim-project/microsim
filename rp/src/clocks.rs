@@ -592,7 +592,8 @@ impl Tree {
         if self.variant.tick_outlasts_watchdog {
             tree.tickers = self.settled().tickers;
         }
-        if (self.ref_div, self.sys_div) != (tree.ref_div, tree.sys_div) {
+        let divided = (self.ref_div, self.sys_div) != (tree.ref_div, tree.sys_div);
+        if divided && self.variant.dividers_outlast_watchdog {
             return Err("a watchdog reset while clk_ref or clk_sys has a divisor");
         }
         if !resets.rosc {

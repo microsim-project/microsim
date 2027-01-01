@@ -7,7 +7,7 @@ use microsim_core::param::Param;
 use microsim_core::sim::net::{Crystal, Drive, Electrical, Level, NetId, Rails};
 use microsim_core::sim::{Sim, Stop, Time};
 use microsim_core::units::{Capacitance, Frequency};
-use microsim_loader::{EM_AVR, EM_RISCV, LoadError, Segment, elf_parse};
+use microsim_loader::{EM_ARM, EM_AVR, EM_RISCV, LoadError, Segment, elf_parse};
 use microsim_registry::registry::parts;
 use microsim_registry::{PartBuilder, PartError, part};
 
@@ -612,17 +612,33 @@ fn an_rp2040_is_built_only_with_its_boot_rom_and_nothing_else() {
 /// on the board (RP2350 datasheet build f6dffdf503a8 section 5.1). Raspberry
 /// Pi's ROM and a program of the Pico SDK that toggles GPIO25 each millisecond,
 /// on a board as a Pico 2 has it, are all from the crates' tests.
+///
+/// Table 1501: BOOT_ARCH is 1 for RISC-V, and 0 as it is sold.
 #[test]
 fn an_rp2350_built_by_name_starts_a_program_from_its_flash() {
+    assert_rp2350_starts(None, "pico2-arm.elf", EM_ARM);
+    assert_rp2350_starts(Some(0), "pico2-arm.elf", EM_ARM);
+    assert_rp2350_starts(Some(1), "pico2-riscv.elf", EM_RISCV);
+    let error = refused(part("RP2350A").unwrap().fuse("BOOT_ARCH", 2));
+    assert!(matches!(error, PartError::Fuse { .. }), "{error:?}");
+}
+
+/// The LED toggles without a reset for the other architecture, which would take
+/// more time.
+fn assert_rp2350_starts(boot_arch: Option<u32>, program: &str, machine: u16) {
     const XIP: u32 = 0x1000_0000;
-    let program = firmware("rp/tests/firmware/pico2-riscv.elf");
+    let program = firmware(&format!("rp/tests/firmware/{program}"));
     let mut image = vec![0xFF; 0x20_0000];
-    for Segment { addr, data } in elf_parse(&program, EM_RISCV).unwrap() {
+    for Segment { addr, data } in elf_parse(&program, machine).unwrap() {
         let start = (addr - XIP) as usize;
         image[start..start + data.len()].copy_from_slice(&data);
     }
     let (mut sim, rails, led) = board();
     let u1 = part("rp2350a")
+        .and_then(|part| match boot_arch {
+            Some(value) => part.fuse("BOOT_ARCH", value),
+            None => Ok(part),
+        })
         .and_then(|part| part.pad("GPIO25", led))
         .and_then(|part| part.memory("rom", &firmware("rp/tests/bootrom/A4.bin")))
         .and_then(|part| part.params(Param::Typical).rails(rails).build("U1", &mut sim))

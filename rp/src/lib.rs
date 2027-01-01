@@ -1,7 +1,8 @@
 //! Raspberry Pi's microcontrollers for Microsim.
 //!
 //! These are the RP2040, in [`rp2040`], and the RP2350 in [`rp2350`], of which
-//! one core and some of the peripherals have a model.
+//! one core, a Cortex-M33 or a Hazard3, and some of the peripherals have a
+//! model.
 //!
 //! Each chip needs its feature, `rp2040` or `rp2350`. None is on by default.
 
@@ -26,6 +27,8 @@ mod coprocessors;
 #[cfg(feature = "rp2040")]
 mod dma;
 mod dreq;
+#[cfg(feature = "rp2350")]
+mod eppb;
 #[cfg(feature = "rp2040")]
 mod fixed;
 mod i2c;
@@ -44,6 +47,8 @@ mod pio;
 mod pll;
 #[cfg(feature = "rp2350")]
 mod powman;
+#[cfg(feature = "rp2350")]
+mod processor;
 mod psm;
 #[cfg(all(test, feature = "rp2040"))]
 mod pull_tests;

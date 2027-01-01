@@ -14,7 +14,7 @@ use microsim_loader::{EM_RISCV, elf_parse};
 use microsim_riscv::Size::Word;
 use microsim_rp::rp2350::{Config, Mcu, Standalone, Stop};
 
-use crate::rp2350::{CLR, SET, asm, config, unmodelled, with};
+use crate::rp2350::{CLR, SET, asm, config, unmodelled, with, x};
 
 const RESETS: u32 = 0x4002_0000;
 /// ADC, IO_BANK0 and PADS_BANK0 in RESET (table 567).
@@ -239,5 +239,5 @@ fn the_adc_has_its_interrupt() {
         "
     ));
     assert_eq!(mcu.run(20_000), Ok(Stop::Halted));
-    assert_eq!(mcu.cpu.x(10) >> 16, 1 << 3);
+    assert_eq!(x(&mcu, 10) >> 16, 1 << 3);
 }

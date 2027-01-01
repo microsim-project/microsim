@@ -14,7 +14,7 @@ use microsim_loader::{EM_RISCV, elf_parse};
 use microsim_riscv::Size::Word;
 use microsim_rp::rp2350::{Config, GPIOS, Mcu, Param, QSPI, Standalone, Stop};
 
-use crate::rp2350::{CLR, SET, XOR, asm, config, fault, in_peripheral, run, unmodelled, with};
+use crate::rp2350::{CLR, SET, XOR, asm, config, fault, in_peripheral, run, unmodelled, with, x};
 
 const RESETS: u32 = 0x4002_0000;
 /// The bits of IO_BANK0, IO_QSPI, PADS_BANK0 and PADS_QSPI (table 545).
@@ -616,13 +616,13 @@ fn an_edge_on_a_pin_interrupts_the_core() {
     let host = host_add(&mut mcu, "GPIO1");
     drive(&mut mcu, host, Drive::Low).unwrap();
     mcu.advance_to(Time::from_us(50)).unwrap();
-    assert_eq!(mcu.cpu.x(12), 0, "no interrupt yet");
+    assert_eq!(x(&mcu, 12), 0, "no interrupt yet");
     drive(&mut mcu, host, Drive::High).unwrap();
     assert_eq!(mcu.run(1_000), Ok(Stop::Halted));
-    assert_eq!(mcu.cpu.x(12), 21 << 2);
-    assert_eq!(mcu.cpu.x(13), EDGE_HIGH, "PROC0_INTS0");
-    assert_eq!(mcu.cpu.x(14), 1 << 1, "the summary has GPIO1");
-    assert_eq!(mcu.cpu.x(9), 0, "cleared");
+    assert_eq!(x(&mcu, 12), 21 << 2);
+    assert_eq!(x(&mcu, 13), EDGE_HIGH, "PROC0_INTS0");
+    assert_eq!(x(&mcu, 14), 1 << 1, "the summary has GPIO1");
+    assert_eq!(x(&mcu, 9), 0, "cleared");
 }
 
 /// Section 9.5: "The level interrupts are not latched", "The edge interrupts
@@ -693,10 +693,10 @@ fn a_pin_of_the_qspi_bank_interrupts_the_core() {
         j .
         "
     ));
-    assert_eq!(mcu.cpu.x(12), 23 << 2);
-    assert_eq!(mcu.cpu.x(13), 0x2000, "PROC0_INTS");
-    assert_eq!(mcu.cpu.x(14), 1 << 3, "the summary has QSPI_SS");
-    assert_eq!(mcu.cpu.x(15), 0, "and that of the Non-secure ones nothing");
+    assert_eq!(x(&mcu, 12), 23 << 2);
+    assert_eq!(x(&mcu, 13), 0x2000, "PROC0_INTS");
+    assert_eq!(x(&mcu, 14), 1 << 3, "the summary has QSPI_SS");
+    assert_eq!(x(&mcu, 15), 0, "and that of the Non-secure ones nothing");
 }
 
 /// The datasheet does not say what the interrupts of a pin are whose input is
