@@ -38,7 +38,7 @@
 // of the first byte, whether a START and STOP without a clock between them set
 // BERR, and when SDA changes and SCL is let go.
 
-use super::bus::{Bus, Event, LOW, Stopped};
+use super::bus::{Bus, Event, Holder, Stopped};
 use super::{
     ACK, ADD, ADDMODE, ADDR, AF, ALERT, BERR, BTF, DUALF, ENARP, ENDUAL, ENGC, ENTRIPLE, GENCALL,
     NOSTRETCH, OA2MSK, OVR, SBUSY, SMBALERT, SMBDEFAULT, SMBHOST, SMBTYPE, SMBUS, STOPF, State,
@@ -77,7 +77,7 @@ pub(super) struct Target<'a, 'b> {
 
 impl<'a, 'b> Target<'a, 'b> {
     pub(super) fn new(bus: &'b mut Bus<'a>) -> Self {
-        bus.begin("an I2C target", LOW);
+        bus.begin("an I2C target", Holder::Target);
         let hold = bus.cx.regs(|regs| regs.hold() * regs.pclk);
         Target { bus, hold, low_at: 0, clocks: 0, addressing: true, selected: false }
     }
@@ -270,7 +270,8 @@ impl<'a, 'b> Target<'a, 'b> {
         let mut code_next = false;
         loop {
             let byte = self.receive().await?;
-            let code = self.bus.change(|state| state.check(byte, &mut code_next));
+            let by_dma = self.bus.cx.access(|regs, bus| regs.code_by_dma(bus));
+            let code = self.bus.change(|state| state.check(byte, &mut code_next, by_dma));
             let acknowledge = self.bus.cx.regs(|regs| regs.state.acknowledges(&mut before))
                 && code != Some(false);
             if acknowledge {

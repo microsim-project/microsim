@@ -3,7 +3,7 @@
 
 use microsim_core::sim::first;
 
-use super::bus::{Bus, LOW, MASTER_EXTENDS, Stopped};
+use super::bus::{Bus, Holder, Stopped};
 use super::{ACK, ADD10, ADDR, AF, ARLO, BERR, BTF, BUSY, MSL, SB, START, STOP, TRA};
 
 const PREVENTED: &str = "a repeated START or a STOP that another device on the I2C bus prevents";
@@ -43,7 +43,7 @@ pub(super) struct Controller<'a, 'b> {
 
 impl<'a, 'b> Controller<'a, 'b> {
     pub(super) fn new(bus: &'b mut Bus<'a>) -> Self {
-        bus.begin("an I2C controller", MASTER_EXTENDS);
+        bus.begin("an I2C controller", Holder::Controller);
         bus.cx.regs(|regs| {
             let (low, high) = regs.clock();
             Controller {
@@ -102,7 +102,7 @@ impl<'a, 'b> Controller<'a, 'b> {
         if self.timed_out {
             return None;
         }
-        let extended = self.bus.limit(LOW).map(|limit| start + limit - self.waited);
+        let extended = self.bus.limit(Holder::Other).map(|limit| start + limit - self.waited);
         extended.into_iter().chain(self.bus.low_limit()).min()
     }
 
@@ -394,7 +394,8 @@ impl<'a, 'b> Controller<'a, 'b> {
         let mut code_next = false;
         loop {
             let byte = self.receive().await?;
-            let code = self.bus.change(|state| state.check(byte, &mut code_next));
+            let by_dma = self.bus.cx.access(|regs, bus| regs.code_by_dma(bus));
+            let code = self.bus.change(|state| state.check(byte, &mut code_next, by_dma));
             let acknowledge = self.bus.cx.access(|regs, bus| {
                 regs.state.acknowledges(&mut before)
                     && code.is_none_or(|right| right && !regs.traits.nacks_code)

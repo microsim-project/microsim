@@ -33,6 +33,19 @@ pub(super) enum Event {
     Other,
 }
 
+/// What holds SCL low, for the limits on it in SMBus mode.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Holder {
+    /// Anyone.
+    Any,
+    /// The I2C, for software, as a controller in a byte or as a target in a
+    /// message.
+    Controller,
+    Target,
+    /// Another device, while the I2C is the controller.
+    Other,
+}
+
 /// The lines, with the registers of the I2C on them.
 pub(super) struct Bus<'a> {
     pub(super) cx: &'a Cx<Regs>,
@@ -48,17 +61,21 @@ pub(super) struct Bus<'a> {
     rises: Option<u32>,
     /// When SCL fell, while it is low and has not timed out.
     pub(super) low_since: Option<u64>,
-    /// How long the I2C may hold SCL low for software in SMBus mode, in
-    /// milliseconds, and for how many cycles it has.
-    allowance: u64,
+    /// Since when both lines are high, if they are, and that time of the last
+    /// idle time-out.
+    high_since: Option<u64>,
+    idled: Option<u64>,
+    /// As what the I2C holds SCL low for software, and for how many cycles it
+    /// has.
+    holder: Holder,
     pub(super) held: u64,
 }
 
 /// TTIMEOUT,MIN and TLOW:SEXT of the SMBus specification 2.0 table 1, in
 /// milliseconds: the PY32F040 Reference Manual V0.2 section 28.5.6 has both at
 /// 25 ms, and TLOW:MEXT at 10 ms.
-pub(super) const LOW: u64 = 25;
-pub(super) const MASTER_EXTENDS: u64 = 10;
+const LOW: u64 = 25;
+const MASTER_EXTENDS: u64 = 10;
 
 impl<'a> Bus<'a> {
     pub(super) fn new(cx: &'a Cx<Regs>) -> Self {
@@ -72,17 +89,18 @@ impl<'a> Bus<'a> {
             seen: (true, true),
             rises: None,
             low_since: None,
-            allowance: LOW,
+            high_since: None,
+            idled: None,
+            holder: Holder::Target,
             held: 0,
         };
         bus.resume();
         bus
     }
 
-    /// Begin a transfer, as `by`, which in SMBus mode may hold SCL low for
-    /// `allowance` milliseconds.
-    pub(super) fn begin(&mut self, by: &'static str, allowance: u64) {
-        (self.allowance, self.held) = (allowance, 0);
+    /// Begin a transfer, as `by`, which holds SCL low as `holder`.
+    pub(super) fn begin(&mut self, by: &'static str, holder: Holder) {
+        (self.holder, self.held) = (holder, 0);
         self.enabled = self.cx.regs(|regs| regs.enabled);
         self.by = by;
     }
@@ -100,11 +118,21 @@ impl<'a> Bus<'a> {
         self.rises = None;
         let now = self.cx.now();
         self.low_since = (!self.seen.0).then(|| self.low_since.unwrap_or(now));
+        self.high_since = (self.seen == (true, true)).then_some(now);
     }
 
-    /// The cycles of `milliseconds` in SMBus mode, which has time limits.
-    pub(super) fn limit(&self, milliseconds: u64) -> Option<u64> {
+    /// For how many cycles `holder` may hold SCL low in SMBus mode, if there is
+    /// a limit.
+    pub(super) fn limit(&self, holder: Holder) -> Option<u64> {
         self.cx.access(|regs, bus| {
+            if regs.traits.smbus_extended {
+                return match holder {
+                    Holder::Any => regs.low_limit(),
+                    Holder::Controller | Holder::Target => regs.extension_limit(),
+                    Holder::Other => None,
+                };
+            }
+            let milliseconds = if holder == Holder::Controller { MASTER_EXTENDS } else { LOW };
             let is_on = regs.state.cr1 & (PE | SMBUS) == PE | SMBUS;
             is_on.then(|| bus.shared::<Shared>().clocks.hclk() / 1000 * milliseconds)
         })
@@ -112,19 +140,35 @@ impl<'a> Bus<'a> {
 
     /// When SCL has been low for too long, if it is low.
     pub(super) fn low_limit(&self) -> Option<u64> {
-        Some(self.low_since? + self.limit(LOW)?)
+        let since = self.low_since?.max(self.cx.regs(|regs| regs.timed_from));
+        Some(since + self.limit(Holder::Any)?)
     }
 
-    /// Set TIMEOUT if SCL has been low for too long outside a transfer.
+    /// Since when the lines have been idle for the limit on that.
+    fn idle_since(&self) -> Option<u64> {
+        Some(self.high_since?.max(self.cx.regs(|regs| regs.timed_from)))
+    }
+
+    /// When both lines have been high for too long, if they are high and have
+    /// not timed out.
+    pub(super) fn idle_limit(&self) -> Option<u64> {
+        let since = self.idle_since().filter(|_| self.idled != self.idle_since())?;
+        Some(since + self.cx.regs(|regs| regs.idle_limit())?)
+    }
+
+    /// Set TIMEOUT if SCL has been low for too long outside a transfer, or both
+    /// lines high.
     pub(super) fn time_out_if_idle(&mut self) {
-        if self.low_limit().is_some_and(|limit| self.cx.now() >= limit) {
+        let limit = [self.low_limit(), self.idle_limit()].into_iter().flatten().min();
+        if limit.is_some_and(|limit| self.cx.now() >= limit) {
             self.time_out();
         }
     }
 
-    /// Set TIMEOUT, once for this low period.
+    /// Set TIMEOUT, once for this low or high period.
     pub(super) fn time_out(&mut self) {
         self.low_since = None;
+        self.idled = self.idle_since();
         self.change(|state| state.sr1 |= TIMEOUT);
     }
 
@@ -151,6 +195,7 @@ impl<'a> Bus<'a> {
             Event::Rise => self.low_since = None,
             Event::Start | Event::Stop | Event::Other => {}
         }
+        self.high_since = (now == (true, true)).then(|| self.high_since.unwrap_or(self.cx.now()));
         // SCL rises nine times for each byte, and once more for the STOP.
         let misplaced = event == Event::Stop
             && self.rises.take().is_some_and(|rises| rises % 9 != 1 || rises == 1);
@@ -198,7 +243,7 @@ impl<'a> Bus<'a> {
         if event != Event::Other {
             return Ok(event);
         }
-        let limit = self.low_limit();
+        let limit = [self.low_limit(), self.idle_limit()].into_iter().flatten().min();
         self.wait(limit).await;
         let event = self.look();
         if event == Event::Other && limit.is_some_and(|limit| self.cx.now() >= limit) {
@@ -251,7 +296,7 @@ impl<'a> Bus<'a> {
                 self.held = held;
                 return Ok(());
             }
-            let allowed = self.limit(self.allowance).map(|limit| start + limit - self.held);
+            let allowed = self.limit(self.holder).map(|limit| start + limit - self.held);
             let limit = allowed.into_iter().chain(self.low_limit()).min();
             if limit.is_some_and(|limit| self.cx.now() >= limit) {
                 return Err(Stopped::TimedOut);

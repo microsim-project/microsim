@@ -216,6 +216,29 @@
 // SMBA that is low already (the model: no), and whether the target clears ALERT
 // once it has answered (the model: no).
 //!
+//! # The PY32L090's
+//!
+//! Its I2Cs have fast mode plus and OA2MSK as the ones above, and SMBus mode
+//! with more (PY32L090 Reference Manual (Chinese) V0.2 chapter 29).
+//!
+//! I2C_TIMEOUTR has the time limits, in periods of PCLK (section 29.3.10.4):
+//! with TIMOUTEN, SCL low for (TIMEOUTA + 1) * 2048 of them sets TIMEOUT, or
+//! with TIDLE both lines high for (TIMEOUTA + 1) * 4, which it does once for
+//! each time that they are. With TEXTEN, so does holding SCL low for software
+//! for (TIMEOUTB + 1) * 2048, a controller in a byte and a target in a message.
+//! Without the enables there is no limit. A controller does not count what
+//! others hold SCL low for. An idle time that the controller would reach
+//! itself as it sends a 1 is a fault.
+//!
+//! TIMEOUT and SMBALERT request the interrupt with ITERREN (table 29-2).
+//!
+//! Packet error checking works with the DMA (section 29.3.9): the code follows
+//! the last byte that the DMA writes, and is the last that it reads. A
+//! controller answers the code with a NACK, right or wrong.
+// TODO: check on hardware whether an idle time-out does more than set TIMEOUT,
+// such as clear BUSY, and from when the limits count if they are turned on with
+// the lines as they are to be.
+//!
 //! # Without the clock
 //!
 //! RCC may stop the I2C's clock. In a transfer that it takes part in, or with
@@ -232,10 +255,11 @@
 //!
 //! # Not modelled
 //!
-//! A fault when selected: packet error checking but on the PY32F040, setting
-//! START and STOP together, STOP or a repeated START with a byte in I2C_DR that
-//! is still to go out, STOP as a target, clearing PE during a transfer that the
-//! I2C takes part in, and an I2C_CR2 whose FREQ is not PCLK's frequency.
+//! A fault when selected: packet error checking but on the PY32F040 and the
+//! PY32L090, setting START and STOP together, STOP or a repeated START with a
+//! byte in I2C_DR that is still to go out, STOP as a target, clearing PE during
+//! a transfer that the I2C takes part in, and an I2C_CR2 whose FREQ is not
+//! PCLK's frequency.
 //!
 //! So is another device that pulls SCL or SDA low as the controller sends a
 //! repeated START or a STOP.
@@ -290,6 +314,9 @@ pub mod reg {
     pub const TRISE: u32 = 0x20;
     /// Only on the STM32F4.
     pub const FLTR: u32 = 0x24;
+    /// Only on a series with
+    /// [`Traits::smbus_extended`](super::Traits::smbus_extended).
+    pub const TIMEOUTR: u32 = 0x24;
     /// Only on a series with [`Traits::extended`](super::Traits::extended).
     pub const OAR3: u32 = 0x28;
 }
@@ -377,6 +404,13 @@ pub const FS: u32 = 1 << 15;
 pub const THLDDATA: u32 = 0x1F << 7;
 pub const THOLDDATA_SEL: u32 = 1 << 12;
 
+// I2C_TIMEOUTR, PY32L090 Reference Manual (Chinese) V0.2 section 29.8.10.
+pub const TIMEOUTA: u32 = 0xFFF;
+pub const TIDLE: u32 = 1 << 12;
+pub const TIMOUTEN: u32 = 1 << 15;
+pub const TIMEOUTB: u32 = 0xFFF << 16;
+pub const TEXTEN: u32 = 1 << 31;
+
 // I2C_FLTR, RM0383 section 18.6.10.
 pub const DNF: u32 = 0xF;
 pub const ANOFF: u32 = 1 << 4;
@@ -449,6 +483,10 @@ pub struct Traits {
     /// It has SMBus mode, with the pin SMBA. What [`Traits::refused`] has of it
     /// stays a fault.
     pub smbus: bool,
+    /// It has what the PY32L090's has more for SMBus: the time limits of
+    /// I2C_TIMEOUTR, packet error checking with the DMA, and TIMEOUT and
+    /// SMBALERT among the errors that request the interrupt.
+    pub smbus_extended: bool,
     /// With POS, a controller acknowledges its first byte whatever ACK is, and
     /// does not take ACK for it as ADDR is cleared.
     pub acks_first: bool,
@@ -503,6 +541,7 @@ const TRAITS: Traits = Traits {
     filter: true,
     has_trise: true,
     smbus: false,
+    smbus_extended: false,
     acks_first: true,
     oar1: 0,
     trise: 2,
@@ -573,12 +612,13 @@ pub fn add_with(traits: &'static Traits, description: &PeripheralDescription, cx
         sda,
         smba,
         alert: Drive::HighZ,
-        rx_request: (request_of(name, "RX"), (traits.request)(name, "RX")),
+        dma: ["RX", "TX"].map(|dir| (request_of(name, dir), (traits.request)(name, dir))),
         requests: Requests::add(name, cx),
         state: State::new(traits),
         pclk: 1,
         enabled: 0,
         free_at: 0,
+        timed_from: 0,
         requested_before: 0,
         changed_at: 0,
     };
@@ -629,7 +669,8 @@ async fn bus_follow(cx: Cx<Regs>) {
                     result
                 }
                 cycle => {
-                    bus.wait(cycle.into_iter().chain(bus.low_limit()).min()).await;
+                    let limits = [bus.low_limit(), bus.idle_limit()];
+                    bus.wait(limits.into_iter().chain([cycle]).flatten().min()).await;
                     Ok(())
                 }
             }
@@ -652,6 +693,7 @@ struct State {
     ccr: u32,
     trise: u32,
     fltr: u32,
+    timeoutr: u32,
     /// I2C_SR1, but for TxE: see [`State::sr1`].
     sr1: u32,
     sr2: u32,
@@ -669,6 +711,9 @@ struct State {
     sent: u8,
     /// The I2C sends the bytes of the transfer under way, as I2C_DR gets them.
     sending: bool,
+    /// The DMA has written its last byte to I2C_DR, which the packet error code
+    /// follows.
+    code_due: bool,
     /// The transfer under way is the controller's own.
     controlling: bool,
     /// The transfer under way is to this target, which has not had or sent a
@@ -714,7 +759,7 @@ impl State {
     /// Whether there is a byte to send: one in I2C_DR, or the packet error
     /// code.
     fn has_byte(&self) -> bool {
-        self.tx.is_some() || self.sending && self.cr1 & PEC != 0
+        self.tx.is_some() || self.sending && (self.cr1 & PEC != 0 || self.code_due)
     }
 
     /// Take that byte.
@@ -724,6 +769,7 @@ impl State {
         }
         let byte = self.tx.take().unwrap_or_else(|| {
             self.cr1 &= !PEC;
+            self.code_due = false;
             self.pec
         });
         self.count(byte);
@@ -741,12 +787,12 @@ impl State {
 
     /// Take a received byte into the packet error code, and check it if PEC
     /// says that it is the other's. With POS that is the byte after the one for
-    /// which PEC was set, which `before` tells. Returns whether it is right, if
-    /// it is the code.
-    fn check(&mut self, byte: u8, before: &mut bool) -> Option<bool> {
+    /// which PEC was set, which `before` tells. With `by_dma` it is the code
+    /// without PEC. Returns whether it is right, if it is the code.
+    fn check(&mut self, byte: u8, before: &mut bool, by_dma: bool) -> Option<bool> {
         let now = self.cr1 & PEC != 0;
         let before = std::mem::replace(before, now);
-        let is_code = if self.cr1 & POS != 0 { before } else { now };
+        let is_code = by_dma || if self.cr1 & POS != 0 { before } else { now };
         let is_right = !is_code || byte == self.pec;
         if is_code {
             self.cr1 &= !PEC;
@@ -781,6 +827,7 @@ impl State {
         self.sr1 &= !BTF;
         self.sr2 &= !(TRA | GENCALL | DUALF | TRIPLEF | SMBHOST | SMBDEFAULT);
         self.cr1 &= !PEC;
+        self.code_due = false;
         self.sending = false;
         self.addressed = false;
         self.tx = None;
@@ -802,8 +849,9 @@ pub struct Regs {
     /// SMBA, in SMBus mode, and what the I2C last drove on it.
     smba: Option<Line>,
     alert: Drive,
-    /// The RX request's signal, and its number at the DMA's router.
-    rx_request: (String, Option<u32>),
+    /// The signals of the RX and the TX request, and their numbers at the DMA's
+    /// router.
+    dma: [(String, Option<u32>); 2],
     requests: Requests,
     state: State,
     /// HCLK cycles per PCLK period, from when PE was set.
@@ -813,6 +861,8 @@ pub struct Regs {
     enabled: u64,
     /// When the last STOP came.
     free_at: u64,
+    /// From when the limit of TIMEOUTA counts at the earliest.
+    timed_from: u64,
     /// The interrupt requests before their last change, and the cycle of that
     /// change.
     requested_before: u64,
@@ -941,6 +991,10 @@ impl Regs {
         if self.state.trise & THOLDDATA_SEL != 0 && self.hold() >= low {
             return Some("an I2C_TRISE THLDDATA that is not below SCL's low time");
         }
+        // Each 1 that the controller sends would be an idle bus.
+        if self.idle_limit().is_some_and(|limit| limit <= high * self.pclk) {
+            return Some("an I2C_TIMEOUTR TIMEOUTA that is not above SCL's high time, with TIDLE");
+        }
         None
     }
 
@@ -952,10 +1006,59 @@ impl Regs {
     /// set in the I2C_CR2 register, the hardware will automatically send a NACK
     /// after sending the next byte after EOT_1."
     fn last_by_dma(&self, cx: &BusCx) -> bool {
-        let (signal, line) = &self.rx_request;
+        self.state.cr2 & LAST != 0 && self.last_item_left(cx)
+    }
+
+    /// Whether the DMA channel that reads I2C_DR has one item left.
+    fn last_item_left(&self, cx: &BusCx) -> bool {
+        let (signal, line) = &self.dma[0];
         let progress = || cx.shared::<Shared>().dma.progress(signal, *line);
-        self.state.cr2 & (LAST | DMAEN) == LAST | DMAEN
-            && progress().is_some_and(|progress| progress.left == 1)
+        self.state.cr2 & DMAEN != 0 && progress().is_some_and(|progress| progress.left == 1)
+    }
+
+    /// Whether the byte being received is the packet error code as it is the
+    /// DMA's last.
+    ///
+    /// PY32L090 Reference Manual (Chinese) V0.2 section 29.3.9: when the I2C
+    /// "receives an EOT_1 signal" from the DMA, it takes the next byte for the
+    /// code.
+    fn code_by_dma(&self, cx: &BusCx) -> bool {
+        self.state.cr1 & ENPEC != 0 && self.last_item_left(cx)
+    }
+
+    /// Whether the DMA is writing its last item to I2C_DR, which the packet
+    /// error code follows: the EOT signal of the same section.
+    fn last_item_comes(&self, cx: &BusCx) -> bool {
+        let (signal, line) = &self.dma[1];
+        let progress = || cx.shared::<Shared>().dma.progress(signal, *line)?.serving;
+        self.state.cr1 & ENPEC != 0
+            && self.state.cr2 & DMAEN != 0
+            && progress().is_some_and(|serving| serving.last)
+    }
+
+    /// Whether the limit of TIMEOUTA is on.
+    fn is_timed(&self) -> bool {
+        self.state.cr1 & (PE | SMBUS) == PE | SMBUS && self.state.timeoutr & TIMOUTEN != 0
+    }
+
+    /// For how many cycles SCL may be low, with TIDLE clear. PY32L090 Reference
+    /// Manual (Chinese) V0.2 section 29.3.10.4.
+    fn low_limit(&self) -> Option<u64> {
+        let periods = (u64::from(self.state.timeoutr & TIMEOUTA) + 1) * 2048;
+        (self.is_timed() && self.state.timeoutr & TIDLE == 0).then_some(periods * self.pclk)
+    }
+
+    /// For how many cycles both lines may be high, with TIDLE set.
+    fn idle_limit(&self) -> Option<u64> {
+        let periods = (u64::from(self.state.timeoutr & TIMEOUTA) + 1) * 4;
+        (self.is_timed() && self.state.timeoutr & TIDLE != 0).then_some(periods * self.pclk)
+    }
+
+    /// For how many cycles the I2C may hold SCL low for software.
+    fn extension_limit(&self) -> Option<u64> {
+        let periods = (u64::from((self.state.timeoutr & TIMEOUTB) >> 16) + 1) * 2048;
+        let on = self.state.cr1 & (PE | SMBUS) == PE | SMBUS && self.state.timeoutr & TEXTEN != 0;
+        on.then_some(periods * self.pclk)
     }
 
     /// Drive the DMA requests that changed (section 25.3.8) and SMBA, and tell
@@ -1005,7 +1108,8 @@ impl Regs {
             !0
         };
         let event = sr1 & EVENTS & enabled != 0;
-        let error = cr2 & ITERREN != 0 && sr1 & ERRORS != 0;
+        let more = if self.traits.smbus_extended { TIMEOUT | SMBALERT } else { 0 };
+        let error = cr2 & ITERREN != 0 && sr1 & (ERRORS | more) != 0;
         u64::from(event) << self.irqs[0] | u64::from(error) << self.irqs[1]
     }
 
@@ -1073,6 +1177,7 @@ impl Regs {
             reg::CCR => state.ccr,
             reg::TRISE if self.traits.has_trise => state.trise,
             reg::FLTR if self.traits.filter => state.fltr,
+            reg::TIMEOUTR if self.traits.smbus_extended => state.timeoutr,
             offset => return Err(self.names.no_model(offset)),
         })
     }
@@ -1097,7 +1202,7 @@ impl Regs {
                 "setting STOP outside an I2C transfer"
             });
         }
-        if let Some(what) = wrong_mode(value, self.state.cr2) {
+        if let Some(what) = self.wrong_mode(value, self.state.cr2) {
             return refuse(what);
         }
         if value & PE == 0 && self.state.transferring() {
@@ -1122,11 +1227,12 @@ impl Regs {
         if value & PE == 0 {
             // Section 25.5.1 and the flags of section 25.5.5: "cleared by
             // hardware when PE = 0".
-            let State { cr1, cr2, oar1, oar2, oar3, ccr, trise, fltr, sr2, .. } = self.state;
+            let State { cr1, cr2, oar1, oar2, oar3, ccr, trise, fltr, timeoutr, sr2, .. } =
+                self.state;
             let cr1 = cr1 & !(START | STOP | ACK | POS | PEC | ALERT);
             let sr2 = sr2 & BUSY;
-            self.state =
-                State { cr1, cr2, oar1, oar2, oar3, ccr, trise, fltr, sr2, ..State::default() };
+            let rest = State { timeoutr, ..State::default() };
+            self.state = State { cr1, cr2, oar1, oar2, oar3, ccr, trise, fltr, sr2, ..rest };
         }
         Ok(())
     }
@@ -1163,6 +1269,7 @@ impl Regs {
                 cx.report(Finding::busy(cx.time(), "I2C_DR, written with TxE clear"));
             }
             state.tx = Some(value);
+            self.state.code_due = self.traits.smbus_extended && self.last_item_comes(cx);
         } else {
             return Err(PeripheralFault::Unmodelled {
                 what: "writing I2C_DR other than for SB or TxE",
@@ -1202,6 +1309,12 @@ impl Regs {
         }
         let enabled = self.state.cr1 & PE != 0;
         let freq = self.freq_mask();
+        let was_timed = self.is_timed();
+        if offset == reg::CR2
+            && let Some(what) = self.wrong_mode(self.state.cr1, value)
+        {
+            return refuse(what);
+        }
         let state = &mut self.state;
         state.after_sr1 = false;
         match offset {
@@ -1209,9 +1322,6 @@ impl Regs {
             reg::CR2 => {
                 if enabled && (state.cr2 ^ value) & freq != 0 {
                     return refuse("changing I2C_CR2's FREQ while PE is set");
-                }
-                if let Some(what) = wrong_mode(state.cr1, value) {
-                    return refuse(what);
                 }
                 state.cr2 = value;
             }
@@ -1248,9 +1358,41 @@ impl Regs {
                 }
                 state.fltr = value;
             }
+            // PY32L090 Reference Manual (Chinese) V0.2 section 29.8.10:
+            // TIMEOUTA and TIDLE are writable with TIMOUTEN at 0 only, and
+            // TIMEOUTB with TEXTEN at 0.
+            reg::TIMEOUTR if self.traits.smbus_extended => {
+                let changed = state.timeoutr ^ value;
+                if state.timeoutr & TIMOUTEN != 0 && changed & (TIMEOUTA | TIDLE) != 0 {
+                    return refuse("changing I2C_TIMEOUTR's TIMEOUTA or TIDLE with TIMOUTEN set");
+                }
+                if state.timeoutr & TEXTEN != 0 && changed & TIMEOUTB != 0 {
+                    return refuse("changing I2C_TIMEOUTR's TIMEOUTB with TEXTEN set");
+                }
+                state.timeoutr = value;
+            }
             offset => return Err(self.names.no_model(offset)),
         }
+        if !was_timed && self.is_timed() {
+            self.timed_from = cx.cycle;
+        }
         Ok(())
+    }
+
+    /// What the model does not have of packet error checking and SMBus mode
+    /// with these registers, if anything.
+    fn wrong_mode(&self, cr1: u32, cr2: u32) -> Option<&'static str> {
+        if cr1 & SMBUS == 0 && cr1 & (SMBTYPE | ENARP | ALERT) != 0 {
+            Some("SMBTYPE, ENARP or ALERT of an I2C without SMBUS")
+        } else if cr1 & (SMBTYPE | ALERT) == SMBTYPE | ALERT {
+            Some("ALERT of an I2C that is an SMBus host (SMBTYPE)")
+        } else if cr1 & (ENPEC | PEC) == PEC {
+            Some("PEC of an I2C without ENPEC")
+        } else if cr1 & ENPEC != 0 && cr2 & DMAEN != 0 && !self.traits.smbus_extended {
+            Some("an I2C's packet error checking with DMA")
+        } else {
+            None
+        }
     }
 
     /// Whether an access with the clock off has no effect in any case, as
@@ -1286,22 +1428,6 @@ impl Regs {
             });
         }
         Ok(offset)
-    }
-}
-
-/// What the model does not have of packet error checking and SMBus mode with
-/// these registers, if anything.
-fn wrong_mode(cr1: u32, cr2: u32) -> Option<&'static str> {
-    if cr1 & SMBUS == 0 && cr1 & (SMBTYPE | ENARP | ALERT) != 0 {
-        Some("SMBTYPE, ENARP or ALERT of an I2C without SMBUS")
-    } else if cr1 & (SMBTYPE | ALERT) == SMBTYPE | ALERT {
-        Some("ALERT of an I2C that is an SMBus host (SMBTYPE)")
-    } else if cr1 & (ENPEC | PEC) == PEC {
-        Some("PEC of an I2C without ENPEC")
-    } else if cr1 & ENPEC != 0 && cr2 & DMAEN != 0 {
-        Some("an I2C's packet error checking with DMA")
-    } else {
-        None
     }
 }
 

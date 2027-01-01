@@ -61,6 +61,7 @@ const TRAITS: Traits = Traits {
     filter: false,
     has_trise: false,
     smbus: false,
+    smbus_extended: false,
     acks_first: false,
     oar1: 0,
     trise: 0,

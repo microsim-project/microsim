@@ -98,6 +98,7 @@ const F030: Traits = Traits {
     filter: false,
     has_trise: true,
     smbus: false,
+    smbus_extended: false,
     // "In order to NACK the 2nd byte, the ACK bit must be cleared after
     // clearing ADDR" (section 25.5.1, POS).
     acks_first: false,
@@ -185,6 +186,7 @@ const F040_I2C2: Traits = Traits {
         (reg::OAR2, !0xFF, "a reserved bit of I2C_OAR2"),
     ],
     smbus: false,
+    smbus_extended: false,
     ..F040
 };
 
