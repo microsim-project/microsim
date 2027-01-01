@@ -188,3 +188,38 @@ fn a_full_fifo_drops_a_sample() {
     let samples: Vec<_> = b.values(&heard).iter().map(|value| value.1).collect();
     assert_eq!(samples[..10], [1, 2, 3, 4, 5, 6, 7, 8, 0, 0]);
 }
+
+/// RM0456 rev 7 section 69.6: "The peripheral registers have to be accessed by
+/// words (32 bits)". The example SAI_AudioPlay of ST's STM32CubeU5 has the
+/// GPDMA write SAI_xDR by half-words for samples of 16 bits.
+#[test]
+fn a_sample_of_16_bits_may_be_accessed_by_a_half_word() {
+    let refused = "an access to a register of an SAI that is not of a word";
+    let dr = address(A, reg::DR);
+    let mut b = bench();
+    let heard = b.listener(A, i2s::Format::i2s(16, 16));
+    b.setup(A, SENDS, I2S, STEREO);
+    for sample in [0x8001, 0x1234] {
+        b.mcu.write(dr, Size::Half, sample).unwrap();
+    }
+    b.enable(A).pass(40);
+    assert_eq!(b.values(&heard)[..2], [(0, 0x8001), (1, 0x1234)]);
+
+    let mut b = bench();
+    b.speaker(A, i2s::Format::i2s(16, 16), vec![vec![0x8001, 0x1234]; 4]);
+    b.setup(A, RECEIVES, I2S, STEREO).enable(A).pass(40);
+    for sample in [0x8001, 0x1234] {
+        assert_eq!(b.mcu.read(dr, Size::Half), Ok(sample));
+    }
+
+    for (cr1, addr, size) in [
+        (SENDS, dr, Size::Byte),
+        (SENDS, dr + 2, Size::Half),
+        (SENDS, address(A, reg::CR2), Size::Half),
+        (MHZ | 0b101 << 5, dr, Size::Half),
+    ] {
+        let mut b = bench();
+        b.set(A, reg::CR1, cr1);
+        assert_eq!(what(b.mcu.write(addr, size, 0).unwrap_err()), refused, "{addr:#x} {size:?}");
+    }
+}

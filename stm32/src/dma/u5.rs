@@ -1321,6 +1321,13 @@ impl Regs {
             Linked::Tr1 if !is_secure => value & !(SSEC | DSEC),
             _ => value,
         };
+        // The LPDMA has neither ports nor DREQ. Embassy sets their bits in its
+        // linked lists, and has tested that on a NUCLEO-U575ZI-Q.
+        let value = match register {
+            Linked::Tr1 if self.lpdma => value & !(SAP | DAP),
+            Linked::Tr2 if self.lpdma => value & !DREQ,
+            _ => value,
+        };
         let channel = &mut self.channels[x];
         let (field, bits) = match register {
             Linked::Tr1 if self.lpdma => (&mut channel.tr1, 0x800B_880B),

@@ -71,8 +71,12 @@ async fn mclk(cx: Cx<Regs>, index: usize) {
         cx.drive(driver, Drive::Clock(square.divided_by(divider)));
         cx.regs(|regs| regs.blocks[index].mclk_since = Some(since));
         when(cx, index, |block| !block.has_mclk()).await;
-        cx.until(since + (cx.now() - since + 1).next_multiple_of(cycles)).await;
+        let end = since + (cx.now() - since + 1).next_multiple_of(cycles);
+        // At the end itself the next rising edge would come first, and last for
+        // no time at all. An undivided clock has no cycle before it.
+        cx.until(end - u64::from(cycles > 1)).await;
         cx.drive(driver, Drive::Low);
+        cx.until(end).await;
         cx.access(|regs, bus| {
             regs.blocks[index].mclk_since = None;
             regs.note(bus);
@@ -255,13 +259,14 @@ impl Lines {
 
     async fn slave(&mut self) {
         let cx = self.cx;
-        // The nets of SCK and FS, and whether they come from pins.
-        let (sck, fs, is_external) = cx.regs(|regs| {
+        // The nets of SCK and FS, and the cycles of an SCK that does not come
+        // from a pin.
+        let (sck, fs, cycles) = cx.regs(|regs| {
             let (block, other) = (&regs.blocks[self.index], &regs.blocks[1 - self.index]);
             let source = if block.cr1 & SYNCHRONOUS != 0 { other } else { block };
             match source.is_master() {
-                true => (source.pins.sck_out, source.pins.fs_out, false),
-                false => (source.pins.sck_in, source.pins.fs_in, true),
+                true => (source.pins.sck_out, source.pins.fs_out, Some(source.sck_cycles())),
+                false => (source.pins.sck_in, source.pins.fs_in, None),
             }
         });
         let Format { early, active_high, samples_rising, .. } = self.format;
@@ -277,12 +282,23 @@ impl Lines {
         // When FS was last read, and when SCK last had an edge at which the
         // lines change.
         let (mut fs_read_at, mut shifted_at) = (None, None);
+        // When the frame is over if the master stops with it. "the one that is
+        // the master must be disabled first" (section 69.4.15), and then no
+        // edge ends the last bit of this block.
+        let mut over = None;
         loop {
-            first([cx.changed(sck), cx.changed(fs), cx.written()]).await;
-            if track.bit.is_none() && self.ends() {
+            let end = over.filter(|_| self.ends()).map(|over| cx.until(over));
+            let waits = [cx.changed(sck), cx.changed(fs), cx.written()];
+            first(waits.into_iter().chain(end)).await;
+            let is_over = track.bit.is_none() || over.is_some_and(|over| cx.now() >= over);
+            if is_over && self.ends() {
                 return;
             }
             let level = cx.level(sck).bit();
+            if level.is_none() && cycles.is_some() {
+                // The other block has stopped, and released SCK.
+                continue;
+            }
             // FS comes after the edge at which it changes, and with it the
             // frame if it is not early.
             let starts = !early && cx.level(fs).bit().is_some_and(is_active);
@@ -300,10 +316,13 @@ impl Lines {
                 let flags = track.read(active, self.ends());
                 self.change(|block| block.flags |= flags);
                 self.read(track.bit);
+                let is_last = track.bit == Some(self.format.bits - 1);
+                over = cycles.filter(|_| is_last).map(|cycles| cx.now() + cycles);
                 continue;
             }
+            over = None;
             self.sd_check(Time::from_ns(3), Time::from_ns(1));
-            if let Some(edge) = fs_read_at.take().filter(|_| is_external) {
+            if let Some(edge) = fs_read_at.take().filter(|_| cycles.is_none()) {
                 self.input_check(fs, edge, Time::from_ps(2_500), Time::from_ns(1));
             }
             self.period_check(sck, shifted_at.replace(self.time()));

@@ -91,6 +91,8 @@ pub const RECEIVE: u32 = 1 << 0;
 pub const SLAVE: u32 = 1 << 1;
 const PRTCFG: u32 = 0b11 << 2;
 pub const DS: u32 = 0b111 << 5;
+/// DS for samples of 16 bits. Lower values are for shorter ones.
+const DS_16: u32 = 0b100;
 pub const LSBFIRST: u32 = 1 << 8;
 pub const CKSTR: u32 = 1 << 9;
 const SYNCEN: u32 = 0b11 << 10;
@@ -566,11 +568,17 @@ impl Regs {
             return refused("an SAI with its clock disabled in RCC");
         }
         // "The peripheral registers have to be accessed by words" (section
-        // 69.6).
-        if size != Size::Word {
+        // 69.6). But the example SAI_AudioPlay of ST's STM32CubeU5, which plays
+        // on an evaluation board, has the GPDMA write SAI_xDR by half-words for
+        // samples of 16 bits.
+        let offset = addr - self.base;
+        let is_half = size == Size::Half
+            && matches!(block_of(offset), Some((index, reg::DR))
+                if field(self.blocks[index].cr1, DS) <= DS_16);
+        if size != Size::Word && !is_half {
             return undefined("an access to a register of an SAI that is not of a word");
         }
-        Ok(addr - self.base)
+        Ok(offset)
     }
 
     fn block_read(&mut self, index: usize, offset: u32) -> Result<u32, PeripheralFault> {

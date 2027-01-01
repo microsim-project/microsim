@@ -207,6 +207,31 @@ fn a_synchronous_block_takes_the_clocks_of_the_other() {
     assert_eq!(b.take(A, 2), [5, 6]);
 }
 
+/// RM0456 rev 7 section 69.4.15: "If an audio block in the SAI operates
+/// synchronously with the other one, the one that is the master must be
+/// disabled first". The other one ends with the same frame, whenever it is
+/// disabled.
+#[test]
+fn a_synchronous_block_ends_after_its_master() {
+    for format in FORMATS {
+        for wait in [0, 60] {
+            let mut b = bench();
+            let wire = [b.pins(A).sd, b.pins(B).sd];
+            b.wire(wire[0], wire[1]);
+            b.setup(B, SLAVE_RECEIVES | SYNCHRONOUS, frcr(&format), STEREO).enable(B);
+            b.setup(A, SENDS, frcr(&format), STEREO).fill(A, &[1, 2, 3, 4]).enable(A);
+            b.pass(10).disable(A).pass(wait).disable(B);
+            assert_eq!(b.is_enabled(B), wait == 0, "{format:?}");
+            b.pass(40);
+            assert_eq!((b.is_enabled(A), b.is_enabled(B)), (false, false), "{format:?}");
+            assert_eq!((b.take(B, 2), b.level(B)), (vec![1, 2], 0), "{format:?}");
+            // They start again.
+            b.enable(B).enable(A).pass(50);
+            assert_eq!(b.take(B, 2), [3, 4], "{format:?}");
+        }
+    }
+}
+
 /// A block that is a master, or has none, cannot be synchronous, and the one it
 /// takes its clocks from stays what it is.
 #[test]

@@ -231,8 +231,12 @@ async fn clock_pin(cx: Cx<Regs>, index: usize) {
         let period = u32::try_from(period).expect("the dividers have eleven bits");
         cx.drive(driver, Drive::Clock(square.divided_by(period)));
         when(cx, |regs| !pin_state(regs, index).0).await;
-        cx.until(rising_after(start, divider, cx.now().max(start))).await;
+        let end = rising_after(start, divider, cx.now().max(start));
+        // At the end itself the next rising edge would come first, and last for
+        // no time at all. An undivided clock has no cycle before it.
+        cx.until(end - u64::from(divider > 1)).await;
         cx.drive(driver, Drive::Low);
+        cx.until(end).await;
         cx.regs(|regs| regs.pins[index].since = None);
     }
 }

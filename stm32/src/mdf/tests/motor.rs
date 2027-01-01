@@ -515,7 +515,7 @@ fn the_detectors_need_the_clock_generator() {
         let mut b = sensing(|_| true);
         b.set(reg::SITFCR, 0).set(ONE + register, 1).pass(3);
         let used = "clearing CKGDEN of an MDF or ADF with an interface, a filter, a detector or its \
-                    SAD active";
+                    SAD enabled";
         assert_eq!(b.refused(reg::CKGCR, 0), used);
     }
 }
@@ -741,4 +741,20 @@ fn a_half_word_leaves_the_other_half() {
     }
     assert_eq!((b.get(reg::GCR), b.get(reg::DFLTIER)), (1 << 4, 2));
     assert_ne!(b.flags() & filter::DOVRF, 0);
+}
+
+/// RM0456 rev 7 sections 39.8.10, 39.8.11 and 39.8.18: bits 31 to 26 are
+/// reserved. ST's HAL writes an `int32_t`.
+#[test]
+fn negative_offsets_and_thresholds_may_have_their_sign_in_the_reserved_bits() {
+    for offset in [reg::OECCR, reg::OLDTHLR, reg::OLDTHHR] {
+        for value in [1 << 26, 0xFDFF_FFFF, 0x0600_0000, 0xFC00_0000] {
+            assert_eq!(mdf().refused(offset, value), RESERVED, "{offset:#x} {value:#x}");
+        }
+        for (value, read) in [(-32_768i32 as u32, 0x03FF_8000), (0xFE00_0000, 0x0200_0000)] {
+            let mut b = mdf();
+            b.set(offset, value);
+            assert_eq!(b.get(offset), read, "{offset:#x} {value:#x}");
+        }
+    }
 }

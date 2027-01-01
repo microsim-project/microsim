@@ -349,14 +349,11 @@ struct Path {
 }
 
 impl Path {
-    /// Whether nothing of it is enabled or active.
-    fn is_off(&self) -> bool {
-        self.serial.enable.is_off() && self.input_is_off()
-    }
-
-    /// The same without the interface.
-    fn input_is_off(&self) -> bool {
-        [self.filter.enable, self.old.enable, self.scd.enable].into_iter().all(Enable::is_off)
+    /// Whether the bit of any of it is set.
+    fn is_on(&self) -> bool {
+        [self.serial.enable, self.filter.enable, self.old.enable, self.scd.enable]
+            .into_iter()
+            .any(|enable| enable.is_on)
     }
 
     /// BSMXACTIVE, "a logical OR between OLDACTIVE, DFLTACTIVE, and SCDACTIVE".
@@ -880,10 +877,12 @@ impl Regs {
             }
         }
         let is_on = value & CKGDEN != 0;
-        let is_used = !self.sad.enable.is_off() || !self.paths.iter().all(Path::is_off);
-        if !is_on && is_used {
+        // A block that was disabled before is inactive by the time that the
+        // clock stops, as CKGACTIVE takes as long as its flag. ST's HAL counts
+        // on that.
+        if !is_on && (self.sad.enable.is_on || self.paths.iter().any(Path::is_on)) {
             return undefined(
-                "clearing CKGDEN of an MDF or ADF with an interface, a filter, a detector or its SAD active",
+                "clearing CKGDEN of an MDF or ADF with an interface, a filter, a detector or its SAD enabled",
             );
         }
         let was_on = self.ckgcr & CKGDEN != 0;
@@ -1114,9 +1113,10 @@ impl Regs {
         value: u32,
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
-        if value & !filter::SIGNED_26 != 0 {
+        if !filter::is_signed_26(value) {
             return refused(RESERVED);
         }
+        let value = value & filter::SIGNED_26;
         let at = self.synchronised(cx);
         let filter = &mut self.paths[index].filter;
         if !filter.enable.is_active() {
@@ -1317,6 +1317,7 @@ impl Regs {
         let bits = match register {
             reg::DFLTRSFR => filter::RSFR_BITS,
             reg::DFLTINTR => filter::INTR_BITS,
+            reg::OLDTHLR | reg::OLDTHHR if filter::is_signed_26(value) => u32::MAX,
             reg::OLDTHLR | reg::OLDTHHR => filter::SIGNED_26,
             reg::DLYCR => filter::SKPDLY | ACTIVE,
             reg::DFLTIER => events | filter::FTHF,
@@ -1332,7 +1333,7 @@ impl Regs {
             reg::DFLTINTR => filter.intr = protected(filter.intr, value, 0, is_active),
             reg::OLDTHLR | reg::OLDTHHR => {
                 let threshold = &mut path.old.thresholds[usize::from(register == reg::OLDTHHR)];
-                *threshold = protected(*threshold, value, 0, watches);
+                *threshold = protected(*threshold, value & filter::SIGNED_26, 0, watches);
             }
             reg::DLYCR => {
                 if filter.skips == 0 {

@@ -95,6 +95,8 @@ fn a_slave_has_mclk_with_mcken() {
 #[test]
 fn mclk_ends_after_a_whole_period() {
     let mut b = bench();
+    let pad = b.mcu.pad("PA3").unwrap();
+    spurs_refuse(b.part(), pad);
     for wait in [0, 200, 400, 700, 900] {
         b.set(A, reg::CR1, MCKEN | MHZ | BITS_16);
         pass(&mut b.mcu, Time::from_ns(5_000 + wait));

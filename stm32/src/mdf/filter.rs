@@ -43,6 +43,14 @@ pub const INTR_BITS: u32 = INTVAL | INTDIV;
 /// OFFSET in MDF_OECxCR, OLDTHL in MDF_OLDxTHLR and OLDTHH in MDF_OLDxTHHR.
 pub const SIGNED_26: u32 = (1 << 26) - 1;
 
+/// Whether a write to a register of a signed number of 26 bits leaves bits 31
+/// to 26 alone, which are reserved, or has copies of the sign in them.
+///
+/// ST's HAL writes a negative offset or threshold as an `int32_t`.
+pub const fn is_signed_26(value: u32) -> bool {
+    value & !SIGNED_26 == 0 || value >= 0xFE00_0000
+}
+
 pub const BSSEL: u32 = 0b1_1111;
 pub const SKPDLY: u32 = 0x7F;
 

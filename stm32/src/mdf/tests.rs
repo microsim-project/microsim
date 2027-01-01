@@ -19,6 +19,7 @@ use crate::rcc::u5::hse_tests::with_clock;
 use crate::rcc::u5::reg as rcc;
 use crate::rcc::u5::tests::{pass, read, write};
 use crate::stm32u545::Standalone;
+use crate::testing::spurs_refuse;
 
 mod acquisition;
 mod clocks;

@@ -3,6 +3,8 @@
 use microsim_core::chip::oscillator::{Pins, crystal_add as crystal_with_load};
 use microsim_core::chip::{self, Core};
 use microsim_core::sim::net::Crystal;
+#[cfg(feature = "stm32u5")]
+use microsim_core::sim::{Builder, net::NetId};
 use microsim_core::sim::{Sim, Time};
 use microsim_core::units::{Capacitance, Frequency};
 #[cfg(feature = "stm32c0")]
@@ -65,4 +67,21 @@ pub(crate) fn patched(elf: &[u8], instructions: &[(u16, u16)]) -> Vec<u8> {
         *half = to.to_le_bytes();
     }
     elf
+}
+
+/// Have `part` panic if the level of `net` lasts for no time at all, which the
+/// history of the net does not show, though other parts see it.
+#[cfg(feature = "stm32u5")]
+pub(crate) fn spurs_refuse(mut part: Builder<'_>, net: NetId) {
+    part.spawn(move |cx| async move {
+        let (mut was, mut since) = (cx.level(net), None);
+        loop {
+            cx.changed(net).await;
+            let (level, now) = (cx.level(net), Some(cx.now()));
+            if level != was {
+                assert_ne!(now, since, "a spur");
+                (was, since) = (level, now);
+            }
+        }
+    });
 }

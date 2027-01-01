@@ -70,6 +70,23 @@ fn the_clock_of_a_pin_has_whole_periods() {
     assert!(frequency(&b, "PC10").is_some());
 }
 
+/// The same as it ends with CKGDEN, with CCK0 at a half and a third of the
+/// processing clock.
+#[test]
+fn the_clock_of_a_pin_ends_without_a_spur() {
+    for ckgcr in [HALF, HALF + (1 << 16)] {
+        for wait in 0..12 {
+            let mut b = bench();
+            let pad = b.mcu.pad("PB3").unwrap();
+            spurs_refuse(b.part(), pad);
+            b.set(reg::CKGCR, ckgcr);
+            pass(&mut b.mcu, Time::from_ns(5_000 + 130 * wait));
+            b.set(reg::CKGCR, ckgcr & !CKGDEN).pass(3);
+            assert_eq!(b.pad_level("PB3"), Level::Low);
+        }
+    }
+}
+
 /// RM0456 rev 7 section 40.4.5: with CKGMOD set, "the CCKDIV divider is started
 /// when CKGDEN is set to 1 and the programmed trigger condition occurred".
 #[test]

@@ -113,16 +113,30 @@ fn the_blocks_need_the_clock_generator() {
     assert_eq!(bench().set(reg::DFLTCICR, SINC5).refused(reg::DFLTCR, 1), needs);
     assert_eq!(bench().refused(reg::GCR, 1), needs);
     let mut b = listening(HALF, LF);
-    let active = "clearing CKGDEN of an MDF or ADF with an interface, a filter, a detector or its \
-                  SAD active";
-    assert_eq!(b.refused(reg::CKGCR, 0), active);
-    // Until the flag of the last block has followed too.
+    let enabled = "clearing CKGDEN of an MDF or ADF with an interface, a filter, a detector or its \
+                   SAD enabled";
+    assert_eq!(b.refused(reg::CKGCR, 0), enabled);
     let mut b = bench();
     b.set(reg::CKGCR, 99 << 24 | CKGDEN).pass(100).set(reg::SADCR, 1);
-    assert_eq!(b.refused(reg::CKGCR, 0), active);
-    b.pass(100).set(reg::SADCR, 0);
-    assert_eq!(b.refused(reg::CKGCR, 0), active);
-    b.pass(100).set(reg::CKGCR, 0);
+    assert_eq!(b.refused(reg::CKGCR, 0), enabled);
+}
+
+/// RM0456 rev 7 section 40.4.5: CKGACTIVE follows CKGDEN after "two periods of
+/// adf_hclk and two periods of adf_proc_ck", and so do the flags of the blocks.
+/// The HAL clears CKGDEN without waiting for them.
+#[test]
+fn the_blocks_end_before_a_clock_that_stops_after_them() {
+    let mut b = listening(HALF, LF);
+    b.filter(SINC5, BARE, 1).set(reg::SADCR, 1).pass(100);
+    b.set(reg::SADCR, 0).set(reg::DFLTCR, 0).set(reg::SITFCR, LF & !1);
+    assert_ne!(b.get(reg::SITFCR) & ACTIVE, 0);
+    b.set(reg::CKGCR, HALF & !CKGDEN).pass(100);
+    for offset in [reg::SADCR, reg::DFLTCR, reg::BSMXCR, reg::SITFCR, reg::CKGCR] {
+        assert_eq!(b.get(offset) & ACTIVE, 0, "{offset:#x}");
+    }
+    // And they start again.
+    b.start(HALF, LF);
+    assert_eq!(b.get(reg::SITFCR), ACTIVE | LF);
 }
 
 /// RM0456 rev 7 table 401: the fields that are protected while an ACTIVE flag

@@ -739,6 +739,19 @@ fn a_request_serves_one_dma() {
     assert_eq!(b.lpdma().refused(0, reg::CR, EN), "two DMA channels enabled for one request");
 }
 
+/// RM0456 rev 7 sections 18.8.10 and 18.8.11: the LPDMA has no ports to
+/// allocate and no DREQ. Embassy sets their bits, which are reserved there, in
+/// its linked lists, and its example for the ADF is "tested with a
+/// NUCLEO-U575ZI-Q".
+#[test]
+fn the_lpdma_ignores_the_ports_and_dreq() {
+    let mut b = Bench::new();
+    b.lpdma().as_(0, WORDS | SAP | DAP, DREQ);
+    assert_eq!((b.lpdma().get(0, reg::TR1), b.lpdma().get(0, reg::TR2)), (WORDS, 0));
+    let what = b.lpdma().refused(0, reg::TR1, WORDS | 1 << 4);
+    assert_eq!(what, "a reserved bit of a DMA channel's register");
+}
+
 /// Priority 3 goes before the others.
 ///
 /// RM0456 rev 7 section 17.4.11. The arbiter has tests of its own.
@@ -1523,16 +1536,11 @@ fn what_is_not_modelled_is_refused() {
     ] {
         assert_eq!(b.gpdma().refused(0, register, value), RESERVED, "{register:#x}");
     }
-    // Sections 18.8.8 to 18.8.10: an LPDMA channel has no bursts, exchanges,
-    // ports and DREQ.
-    for (register, value) in [
-        (reg::TR1, SBL_1),
-        (reg::TR1, DBL_1),
-        (reg::TR1, SBX),
-        (reg::TR1, SAP),
-        (reg::TR1, PACK),
-        (reg::CR, LAP),
-    ] {
+    // Sections 18.8.9 and 18.8.10: an LPDMA channel has no bursts, exchanges
+    // and packing, and no port for its links.
+    for (register, value) in
+        [(reg::TR1, SBL_1), (reg::TR1, DBL_1), (reg::TR1, SBX), (reg::TR1, PACK), (reg::CR, LAP)]
+    {
         assert_eq!(b.lpdma().refused(0, register, value), RESERVED, "{register:#x} {value:#x}");
     }
     // The STM32U545 has 16 channels in the GPDMA and 4 in the LPDMA.

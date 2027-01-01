@@ -21,6 +21,7 @@ use crate::rcc::u5::kernels::tests::hsi16_start;
 use crate::rcc::u5::reg as rcc;
 use crate::rcc::u5::tests::{pass, read, write};
 use crate::stm32u545::Standalone;
+use crate::testing::spurs_refuse;
 
 mod clocks;
 mod controller;
