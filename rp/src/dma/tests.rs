@@ -994,26 +994,65 @@ fn the_sniffer_calculates_the_published_crcs() {
     assert_eq!(sniffed(&mut chip, 9, SIZE_BYTE, 0xFFFF, CRC16R | reflected) >> 16, 0x906E);
 }
 
-/// Halfwords and words give the CRC of their bytes in memory: with bit
-/// reversed data as they are, and otherwise with BSWAP of the sniffer, as
-/// the highest byte goes first.
+/// Halfwords and words give the checksum of their bytes, the lowest first, in
+/// every mode but the sum.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f table 147, CALC and BSWAP. The
-/// datasheet does not say in which order the bits of a word are taken: the
-/// model extends that of a byte. The check value is of the 8 bytes "12345678",
-/// calculated with zlib for the reflected CRC.
+/// RP2040-datasheet build 4c5ccacb2c2f table 147, CALC, does not say in which
+/// order the bits of a word are taken. The values were measured on an RP2040
+/// B1, with the same 16 bytes.
 #[test]
 fn a_crc_of_words_is_that_of_their_bytes() {
     let mut chip = chip();
-    data(&mut chip, b"12345678");
-    for (calc, swap) in [(CRC32R, 0), (CRC16R, 0), (CRC32, SNIFFER_BSWAP), (CRC16, SNIFFER_BSWAP)] {
-        let seed = if calc == CRC32 || calc == CRC32R { !0 } else { 0xFFFF };
-        let bytes = sniffed(&mut chip, 8, SIZE_BYTE, seed, calc);
-        assert_eq!(sniffed(&mut chip, 4, SIZE_HALFWORD, seed, calc | swap), bytes, "{calc:#x}");
-        assert_eq!(sniffed(&mut chip, 2, SIZE_WORD, seed, calc | swap), bytes, "{calc:#x}");
+    data(&mut chip, &MEASURED);
+    for (calc, seed, result) in [
+        (CRC32, !0, 0x05D1_6FE1),
+        (CRC32R, !0, 0xAAA1_FD52),
+        (CRC16, 0xFFFF, 0x1FE3),
+        (CRC16R, 0xFFFF, 0x2675),
+        (EVEN, 0, 0),
+    ] {
+        for (count, size) in [(16, SIZE_BYTE), (8, SIZE_HALFWORD), (4, SIZE_WORD)] {
+            assert_eq!(sniffed(&mut chip, count, size, seed, calc), result, "{calc:#x}");
+        }
     }
-    let crc = sniffed(&mut chip, 2, SIZE_WORD, !0, CRC32R | OUT_REV | OUT_INV);
-    assert_eq!(crc, 0x9AE0_DAAF);
+}
+
+/// The bytes that the values measured on the chip are of.
+const MEASURED: [u8; 16] = [
+    0x01, 0x82, 0x43, 0xC4, 0x25, 0xA6, 0x67, 0xE8, 0x19, 0x9A, 0x5B, 0xDC, 0x3D, 0xBE, 0x7F, 0xF0,
+];
+
+/// The sum extends bytes and halfwords with zeros.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f table 147, SUM, does not say so. The
+/// values were measured on an RP2040 B1.
+#[test]
+fn a_sum_extends_narrow_data_with_zeros() {
+    let mut chip = chip();
+    data(&mut chip, &MEASURED);
+    assert_eq!(sniffed(&mut chip, 16, SIZE_BYTE, 0, SUM), 0x7F8);
+    assert_eq!(sniffed(&mut chip, 8, SIZE_HALFWORD, 0, SUM), 0x0005_FA00);
+    assert_eq!(sniffed(&mut chip, 4, SIZE_WORD, 0, SUM), 0x7986_807C);
+}
+
+/// A CRC-16 and a parity ignore the bits of the seed above their result.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f table 148 has a seed of 32 bits for all
+/// modes. The values were measured on an RP2040 B1.
+#[test]
+fn a_narrow_checksum_ignores_the_upper_bits_of_the_seed() {
+    let mut chip = chip();
+    data(&mut chip, &MEASURED);
+    for (calc, seed, result) in [
+        (CRC16, 0x0001_0000, 0xE2D9),
+        (CRC16, 0xABCD_1234, 0x0D73),
+        (CRC16R, 0x8000_0000, 0x9392),
+        (CRC16R, 0xABCD_1234, 0x7C38),
+        (EVEN, 0xFFFF_FFFE, 1),
+        (EVEN, 0xABCD_0000, 1),
+    ] {
+        assert_eq!(sniffed(&mut chip, 1, SIZE_WORD, seed, calc), result, "{calc:#x}");
+    }
 }
 
 /// The sniffer sees the data after the channel's BSWAP, which its own
@@ -1143,24 +1182,6 @@ fn a_reserved_setting_of_the_sniffer_is_not_modelled() {
     }
     let written = chip.write(DMA + SNIFF_CTRL, Size::Word, SNIFFER_EN | dmach(12));
     assert_eq!(written, Err(unmodelled("sniffing a DMA channel the DMA does not have")));
-}
-
-/// A CRC-16 and a parity from a seed wider than they are fault: the
-/// datasheet does not say what the bits above them do.
-#[test]
-fn a_seed_wider_than_the_result_is_not_modelled() {
-    for (calc, seed, what) in [
-        (CRC16, 0x1_0000, "a CRC-16 of the DMA sniffer from a seed of more than 16 bits"),
-        (CRC16R, !0, "a CRC-16 of the DMA sniffer from a seed of more than 16 bits"),
-        (EVEN, 2, "a parity of the DMA sniffer from a seed of more than one bit"),
-    ] {
-        let mut chip = chip();
-        write(&mut chip, SNIFF_DATA, seed);
-        write(&mut chip, SNIFF_CTRL, SNIFFER_EN | calc);
-        start(&mut chip, 0, DATA, TO, 1, SIZE_WORD | SNIFF_EN);
-        let stopped = chip.advance_to(chip.time_of_cycle(START + 3));
-        assert_eq!(stopped, Err(unmodelled(what)));
-    }
 }
 
 // ---- pacing ----

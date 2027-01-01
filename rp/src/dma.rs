@@ -861,7 +861,7 @@ impl Dma {
         let value = if swapped { bytes_swapped(value, size) } else { value };
         self.reading = Some(Reading { channel, addr, size, value });
         if sniffed && self.sniffer.is_on(channel) {
-            self.sniffer.observe(value, size)?;
+            self.sniffer.observe(value, size);
         }
         Ok(())
     }

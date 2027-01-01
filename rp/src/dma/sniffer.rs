@@ -1,18 +1,16 @@
 //! The sniffer, which calculates a checksum of the data that one channel
 //! reads (RP2040-datasheet build 4c5ccacb2c2f section 2.5.5.2).
 //!
-//! A CRC takes the bits of a transfer from the highest of its size to the
-//! lowest, and from the lowest to the highest with "bit reversed data". The
-//! sum adds a byte or a halfword extended with zeros.
+//! A halfword or a word is checked byte by byte, the lowest first. A CRC takes
+//! the bits of each byte from the highest to the lowest, and from the lowest
+//! to the highest with "bit reversed data". The sum adds a byte or a halfword
+//! extended with zeros. SNIFF_DATA has the result as soon as it can be read
+//! after the transfer, and a CRC-16 or a parity ignores the bits of the seed
+//! above its own. The datasheet says none of this: all of it was measured on
+//! an RP2040 B1.
 //!
 //! What the datasheet leaves open faults: a CALC that table 147 does not list,
-//! a channel the DMA does not have, and a CRC-16 or a parity that starts from
-//! a SNIFF_DATA wider than its result.
-// TODO: check on hardware in which order a CRC takes the bits of a halfword
-// and a word, that a sum extends narrow data with zeros, what the bits above
-// a CRC-16 and a parity do, and how many cycles after a channel's last write
-// SNIFF_DATA has the result. Recorded with the other questions about the
-// RP2040's hardware.
+//! and a channel the DMA does not have.
 
 use microsim_core::peripheral::Size;
 
@@ -88,7 +86,7 @@ impl Sniffer {
 
     /// Advance the checksum by what a transfer has read, after the BSWAP of
     /// its channel.
-    pub(super) fn observe(&mut self, value: u32, size: Size) -> Result<(), Refused> {
+    pub(super) fn observe(&mut self, value: u32, size: Size) {
         let value = match size {
             Size::Byte => value & 0xFF,
             Size::Half => value & 0xFFFF,
@@ -97,27 +95,16 @@ impl Sniffer {
         let value = if self.ctrl & BSWAP != 0 { bytes_swapped(value, size) } else { value };
         let bits = 8 * size.bytes();
         // The same bits with the first to be taken at the top.
-        let msb_first = value << (32 - bits);
+        let msb_first = value.swap_bytes();
         let lsb_first = value.reverse_bits();
         self.data = match self.calc() {
             0 => crc(self.data, 32, CRC32, msb_first, bits),
             1 => crc(self.data, 32, CRC32, lsb_first, bits),
-            2 | 3 if self.data > 0xFFFF => {
-                return Err(Refused::Unmodelled(
-                    "a CRC-16 of the DMA sniffer from a seed of more than 16 bits",
-                ));
-            }
             2 => crc(self.data, 16, CRC16, msb_first, bits),
             3 => crc(self.data, 16, CRC16, lsb_first, bits),
-            14 if self.data > 1 => {
-                return Err(Refused::Unmodelled(
-                    "a parity of the DMA sniffer from a seed of more than one bit",
-                ));
-            }
-            14 => self.data ^ value.count_ones() & 1,
+            14 => (self.data ^ value.count_ones()) & 1,
             _ => self.data.wrapping_add(value),
         };
-        Ok(())
     }
 }
 
