@@ -7,7 +7,7 @@ use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Signal, 
 
 /// Takes the accesses to a peripheral in place of its model, `inner`, and hands
 /// on those that it lets through.
-pub(crate) trait Filter: Send + 'static {
+pub trait Filter: Send + 'static {
     fn read(
         &mut self,
         inner: &mut dyn Peripheral,
@@ -30,7 +30,7 @@ pub(crate) trait Filter: Send + 'static {
 }
 
 /// A peripheral's model with a [`Filter`] in front of it.
-pub(crate) struct Front<F> {
+pub struct Front<F> {
     pub inner: Box<dyn Peripheral>,
     pub filter: F,
 }

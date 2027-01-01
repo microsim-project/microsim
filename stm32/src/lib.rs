@@ -87,7 +87,8 @@ pub mod stm32u545;
 mod backup_sram;
 mod factory;
 mod flash;
-mod front;
+#[doc(hidden)]
+pub mod front;
 #[cfg(feature = "stm32u5")]
 pub mod gtzc;
 #[cfg(feature = "stm32u5")]
