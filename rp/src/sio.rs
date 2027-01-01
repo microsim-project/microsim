@@ -38,6 +38,7 @@ use self::interpolator::Interpolator;
 use crate::Shared;
 use crate::bus::{Block, Modelled, Refused};
 use crate::pad::Pad;
+use crate::pio::just_before;
 
 const CPUID: u32 = 0x000;
 const GPIO_IN: u32 = 0x004;
@@ -281,13 +282,23 @@ fn outputs(cx: &BusCx, pins: &[Pins], enables: bool) -> u32 {
     })
 }
 
-/// The levels of `pins`, one bit each, read by the register `by`.
+/// The levels of `pins`, one bit each, read by the register `by`, as they have
+/// passed the input synchronisers.
+///
+/// The register PROC_IN_SYNC_BYPASS can "bypass the input synchronizer between
+/// that GPIO and the GPIO input register in the SIO", which the datasheet
+/// describes no further. That of a PIO is "a standard 2-flipflop synchroniser"
+/// (section 3.5.6.3). On an RP2040 B1 a load sees what a store of GPIO_OUT did
+/// to the pin from three cycles after the store, and not two, which agrees with
+/// two flip-flops. The first takes the level just before the cycle that
+/// precedes the read.
 fn inputs(pins: &[Pins], by: &'static str, cx: &mut BusCx) -> Result<u32, Refused> {
+    let time = just_before(cx.clock, cx.cycle.saturating_sub(1));
     let mut value = 0;
     for pins in pins {
         for index in 0..pins.pads(cx.shared()).len() {
             let pad = pins.pads(cx.shared())[index];
-            value |= u32::from(pad.input(by, cx)?) << (pins.bit + index);
+            value |= u32::from(pad.input_at(by, time, cx)?) << (pins.bit + index);
         }
     }
     Ok(value)
@@ -496,7 +507,7 @@ mod tests {
     use microsim_core::peripheral::Size;
     use microsim_core::{ComponentFault, PeripheralFault};
 
-    use crate::tests::{both_running, chip_running, code, in_u1};
+    use crate::tests::{both_running, chip_running, code, in_u1, release};
 
     const SIO: u32 = 0xD000_0000;
 
@@ -641,6 +652,32 @@ mod tests {
             chip.cycles() - before
         });
         assert_eq!(cycles, [1, 1, 2, 2]);
+    }
+
+    /// GPIO_IN has the level of a pin two cycles after the pin.
+    ///
+    /// Measured on an RP2040 B1: a load of GPIO_IN 1 to 6 cycles after a store
+    /// of GPIO_OUT read 0, 0, 1, 1, 1 and 1.
+    #[test]
+    fn a_load_sees_what_a_store_did_to_a_pin_three_cycles_after_it() {
+        let seen = [1, 2, 3, 4, 5, 6].map(|after| {
+            let mut program = code(thumb_asm!("str r0, [r1, #0x14]"));
+            for _ in 1..after {
+                program.extend(code(thumb_asm!("nop")));
+            }
+            program.extend(code(thumb_asm!("ldr r0, [r1, #0x04]")));
+            let mut chip = chip_running(&program);
+            release(&mut chip, "IO_BANK0");
+            release(&mut chip, "PADS_BANK0");
+            chip.write(0x4001_4004, Size::Word, 5).unwrap();
+            chip.write(SIO + 0x24, Size::Word, 1).unwrap();
+            (chip.cpu.r[0], chip.cpu.r[1]) = (1, SIO);
+            for _ in 0..=after {
+                chip.step().unwrap();
+            }
+            chip.cpu.r[0]
+        });
+        assert_eq!(seen, [0, 0, 1, 1, 1, 1]);
     }
 
     /// A spinlock is claimed by a read, which returns its bit, and released by

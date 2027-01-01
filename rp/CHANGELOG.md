@@ -25,6 +25,9 @@ What changes for users of `microsim-rp`.
   the chip, and not two. A write at an alias for atomic access of a UART, an
   SPI, an I2C or the SSI takes two more. The DMA waits as long. Firmware that
   polls or counts cycles there runs slower.
+- GPIO_IN and GPIO_HI_IN read a pin as it was two cycles before, as on the chip,
+  whose inputs have synchronisers. A pin that is read right after GPIO_OUT was
+  written still has its old level.
 - RP2040: the SIO's divider has its results 8 cycles after the write of an
   operand, and not 9, so that a fixed delay of 8 cycles is enough.
 - RP2040: models core 1, which runs from reset, as on the chip. The boot ROM has

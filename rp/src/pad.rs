@@ -69,9 +69,6 @@
 // RP2350 it reads as 0: see `Variant::disabled_is_low`.
 // TODO: check on hardware when a write reaches the pin. The model changes
 // the pin at the edge that ends the write.
-// TODO: check on hardware how old the level is that a read returns. The
-// model reads the level at the start of the reading cycle, without the
-// delay of the synchroniser inputs have on the chip.
 
 use std::iter;
 
