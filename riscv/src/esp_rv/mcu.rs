@@ -24,6 +24,7 @@ use microsim_core::chip::{
     self, BuildError, Core, IoAccess, Machine, Request, Step, SupplyPin, Wiring, layout,
 };
 pub use microsim_core::chip::{Chip, Io};
+use microsim_core::peripheral::Reset;
 use microsim_core::{ComponentFault, FindingKind, Lines, sim};
 
 use super::matrix::Matrix;
@@ -51,6 +52,10 @@ pub struct Config {
     pub code: Vec<RangeInclusive<u32>>,
     /// The address of the interrupt matrix's registers, if the chip has it.
     pub matrix: Option<u32>,
+    /// The address of the registers that log the PC for the next reset, if the
+    /// chip has them: ASSIST_DEBUG_CORE_0_RCD_EN_REG, and
+    /// ASSIST_DEBUG_CORE_0_RCD_PDEBUGPC_REG after it.
+    pub pc_log: Option<u32>,
 }
 
 /// The size of the interrupt matrix's block of registers. ESP32-C3 TRM 1.4,
@@ -59,9 +64,9 @@ const MATRIX_SIZE: u32 = 0x1000;
 
 impl Config {
     /// A chip with `core`, whose code runs from memory only, without an
-    /// interrupt matrix.
+    /// interrupt matrix and a log of the PC.
     pub fn new(core: super::Config) -> Config {
-        Config { core, code: Vec::new(), matrix: None }
+        Config { core, code: Vec::new(), matrix: None, pc_log: None }
     }
 }
 
@@ -98,12 +103,64 @@ impl Describe for Builder {
     }
 }
 
+/// The log of the PC that the Debug Assistant keeps. ESP32-C3 TRM 1.4, section
+/// 17.4.2.
+#[derive(Clone, Copy, Debug, Default)]
+struct PcLog {
+    /// RECORDEN in bit 0 and PDEBUGEN in bit 1.
+    enable: u32,
+    /// The PC at the last reset of the CPU that there was one logged at.
+    pc: u32,
+    /// The cycle of the last reset that cleared that.
+    cleared: u64,
+}
+
+impl PcLog {
+    /// Both bits: the CPU gives its PC, and the register follows it.
+    const ON: u32 = 3;
+
+    /// "When the CPU resets, ASSIST_DEBUG_CORE_0_RCD_EN_REG will reset, while
+    /// ASSIST_DEBUG_CORE_0_RCD_PDEBUGPC_REG will not."
+    fn reset(&mut self, pc: u32) {
+        match self.enable {
+            PcLog::ON => self.pc = pc,
+            // "Only when ASSIST_DEBUG_CORE_0_RCD_PDEBUGEN is 1, the PC signal
+            // is valid, otherwise, it is always 0."
+            1 => self.pc = 0,
+            _ => {}
+        }
+        self.enable = 0;
+    }
+
+    /// Lose the PC if the whole chip was reset. The boot ROM prints the saved
+    /// PC if it is not 0. It does after resets by software and by watchdogs,
+    /// and not after power-on.
+    fn clear(&mut self, chip: &Chip) {
+        if let Some((Reset::PowerOn | Reset::External | Reset::BrownOut, cycle)) = chip.last_reset()
+            && cycle != self.cleared
+        {
+            (self.pc, self.cleared) = (0, cycle);
+        }
+    }
+
+    fn read(&mut self, offset: u32, pc: u32, chip: &Chip) -> u32 {
+        self.clear(chip);
+        match (offset, self.enable) {
+            (0, enable) => enable,
+            (_, PcLog::ON) => pc,
+            (_, 1) => 0,
+            _ => self.pc,
+        }
+    }
+}
+
 /// An ESP-RISC-V CPU in a chip. It dereferences to the [`Cpu`].
 pub struct Hart {
     cpu: Cpu,
     config: Config,
     /// The interrupt matrix, if the chip has it.
     matrix: Option<Matrix>,
+    pc_log: PcLog,
     /// The core waits for the chip to take a finding, and not for an access.
     reporting: bool,
     /// The cycles of the jump to itself that the core goes round, if it does.
@@ -149,6 +206,9 @@ struct InstructionBus<'a> {
     chip: &'a Chip,
     config: &'a Config,
     matrix: Option<&'a mut Matrix>,
+    pc_log: &'a mut PcLog,
+    /// The PC of the instruction.
+    pc: u32,
     /// The cycle the instruction started at, or went on at.
     start: u64,
 }
@@ -172,6 +232,12 @@ impl InstructionBus<'_> {
         let offset = addr.checked_sub(self.config.matrix?)?;
         let matrix = self.matrix.as_deref_mut()?;
         (offset < MATRIX_SIZE).then_some((matrix, offset))
+    }
+
+    /// The offset of `addr` in the registers of the PC log, if it is there.
+    #[inline]
+    fn pc_log_at(&self, addr: u32) -> Option<u32> {
+        addr.checked_sub(self.config.pc_log?).filter(|&offset| offset < 8)
     }
 }
 
@@ -200,6 +266,15 @@ impl Bus for InstructionBus<'_> {
         if let Some((matrix, offset)) = self.matrix_at(addr) {
             return matrix.read(offset, size).map(Answer::Now);
         }
+        if let Some(offset) = self.pc_log_at(addr) {
+            let word = self.pc_log.read(offset & !3, self.pc, self.chip);
+            let part = word >> (8 * (addr & 3));
+            return Ok(Answer::Now(match size {
+                Size::Byte => part & 0xFF,
+                Size::Half => part & 0xFFFF,
+                Size::Word => part,
+            }));
+        }
         let at = self.start + u64::from(cycle);
         if let Some(value) = self.chip.peek(addr, size, at) {
             return Ok(Answer::Now(value));
@@ -222,6 +297,12 @@ impl Bus for InstructionBus<'_> {
         let edge = self.start + u64::from(cycle) + 1;
         if let Some((matrix, offset)) = self.matrix_at(addr) {
             return matrix.write(offset, size, value, edge).map(Answer::Now);
+        }
+        // Others go to the chip, as one that it cannot take.
+        if self.pc_log_at(addr) == Some(0) && size == Size::Word {
+            self.pc_log.clear(self.chip);
+            self.pc_log.enable = value & PcLog::ON;
+            return Ok(Answer::Now(()));
         }
         Ok(Answer::Io((edge, IoAccess::Write(addr, size, value))))
     }
@@ -267,7 +348,8 @@ impl Core for Hart {
         }
         let cpu = Cpu::new(config.core);
         let matrix = config.matrix.map(|_| Matrix::new());
-        let hart = Hart { cpu, config, matrix, reporting: false, spinning: None };
+        let pc_log = PcLog::default();
+        let hart = Hart { cpu, config, matrix, pc_log, reporting: false, spinning: None };
         Ok(layout.machine(hart, None))
     }
 
@@ -276,6 +358,7 @@ impl Core for Hart {
     }
 
     fn reset(&mut self, _: &mut Memory) {
+        self.pc_log.reset(self.cpu.pc);
         self.cpu.reset();
         self.matrix = self.config.matrix.map(|_| Matrix::new());
         self.reporting = false;
@@ -297,8 +380,8 @@ impl Core for Hart {
         }
         let (at, start) = (self.cpu.pc, self.cpu.now());
         mem.code_enter(at)?;
-        let (config, matrix) = (&self.config, self.matrix.as_mut());
-        let bus = &mut InstructionBus { mem, chip, config, matrix, start };
+        let (config, matrix, pc_log) = (&self.config, self.matrix.as_mut(), &mut self.pc_log);
+        let bus = &mut InstructionBus { mem, chip, config, matrix, pc_log, pc: at, start };
         match self.cpu.begin(bus)? {
             Progress::Asleep => Ok(Step::Idle(1)),
             Progress::Waiting((cycle, access)) => Ok(Step::Waiting(cycle, Request::Access(access))),
@@ -329,8 +412,9 @@ impl Core for Hart {
             return answer.map(|_| Step::Running);
         }
         let start = self.cpu.now();
-        let (config, matrix) = (&self.config, self.matrix.as_mut());
-        let bus = &mut InstructionBus { mem, chip, config, matrix, start };
+        let pc = self.cpu.pc;
+        let (config, matrix, pc_log) = (&self.config, self.matrix.as_mut(), &mut self.pc_log);
+        let bus = &mut InstructionBus { mem, chip, config, matrix, pc_log, pc, start };
         Ok(match self.cpu.resume(bus, answer)? {
             Progress::Waiting((cycle, access)) => Step::Waiting(cycle, Request::Access(access)),
             _ => Step::Running,

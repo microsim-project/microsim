@@ -24,6 +24,7 @@ const RESTART: u32 = 0x6000_3000;
 const WINDOW: u32 = 0x4300_0000;
 
 const MATRIX: u32 = 0x600C_2000;
+const PC_LOG: u32 = 0x600C_E044;
 const IRAM: u32 = 0x4038_0000;
 
 const A1: usize = 11;
@@ -261,6 +262,7 @@ fn chip_with_matrix(elf: &[u8]) -> (Standalone, NetId) {
     core.instruction_bus = Some((IRAM, IRAM + 0xFFF));
     let mut config = mcu::Config::new(core);
     config.matrix = Some(MATRIX);
+    config.pc_log = Some(PC_LOG);
     let mut builder = Builder::new("TEST", config, 1_000_000);
     builder.memory("flash", FLASH, 0x1000, false, 0xFF).memory("iram", IRAM, 0x1000, true, 0);
     chip_of(builder, elf, false)
@@ -618,4 +620,58 @@ fn a_chip_that_the_core_does_not_fit_is_refused() {
     builder.hears_core(hearer);
     let why = "a peripheral hears the core, but an ESP-RISC-V CPU tells it nothing";
     assert_eq!(refused(builder), why);
+}
+
+/// ESP32-C3 TRM 1.4 section 17.4.2: a reset of the CPU resets
+/// ASSIST_DEBUG_CORE_0_RCD_EN_REG, and leaves the PC that the other register
+/// has recorded. That needs both bits.
+#[test]
+fn the_pc_at_a_reset_of_the_cpu_is_kept() {
+    let (mut mcu, _) = chip_with_matrix(asm!(
+        "
+            lui s0, 0x600CE
+            lw a1, 0x44(s0)
+            lw a2, 0x48(s0)
+            bnez a2, stop
+            li t0, 3
+            sw t0, 0x44(s0)
+            li t1, 0x60003000
+            sw zero, 0(t1)
+        here:
+            j here
+            .org 0x40
+        stop:
+            j stop
+        "
+    ));
+    mcu.run(100).unwrap();
+    assert_eq!(mcu.cpu.x(A1), 0, "the enable is reset");
+    // The store that resets the CPU, or the jump after it.
+    let pc = mcu.cpu.x(A2);
+    assert!((FLASH + 0x1C..=FLASH + 0x24).contains(&pc), "{pc:#x}");
+    // A reset of the chip clears it, and so the program starts over.
+    mcu.reset(Reset::External).unwrap();
+    mcu.run(8).unwrap();
+    assert_eq!(mcu.cpu.x(A2), 0);
+}
+
+/// "Only when ASSIST_DEBUG_CORE_0_RCD_PDEBUGEN is 1, the PC signal is valid,
+/// otherwise, it is always 0", and only with RECORDEN does the register follow
+/// it. ESP32-C3 TRM 1.4 section 17.4.2.
+#[test]
+fn the_pc_log_follows_the_pc_only_while_it_is_enabled() {
+    let (mut mcu, _) = chip_with_matrix(asm!(
+        "
+            lui s0, 0x600CE
+            li t0, 3
+            sw t0, 0x44(s0)
+            lw a1, 0x48(s0)
+            li t0, 1
+            sw t0, 0x44(s0)
+            lw a2, 0x48(s0)
+            j .
+        "
+    ));
+    mcu.run(30).unwrap();
+    assert_eq!((mcu.cpu.x(A1), mcu.cpu.x(A2)), (FLASH + 0xC, 0));
 }
