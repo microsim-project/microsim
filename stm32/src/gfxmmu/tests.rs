@@ -403,6 +403,23 @@ fn the_registers_hold_what_is_written() {
     assert!(b.0.mcu.read(GFXMMU + 0x14, Size::Word).is_err());
 }
 
+/// The offset of a line whose first blocks are not in the memory may be
+/// negative. The manual has bits 31:22 of GFXMMU_LUTxH as reserved, and ST's
+/// HAL, 1.6.2, writes it with its sign: `GFXMMU_LutLineTypeDef` has it from
+/// -4080 on. The model goes by the HAL, and reads the bits as 0, which no
+/// document settles.
+// TODO: read GFXMMU_LUTxH back on hardware.
+#[test]
+fn a_negative_offset_may_have_its_sign() {
+    let mut b = Bench::new();
+    let high = reg::LUT + 4;
+    b.set(high, -4080_i32 as u32);
+    assert_eq!(b.get(high), 0x3F_F010);
+    for value in [-4096, -8] {
+        assert!(b.refused(high, value as u32).contains("reserved bit"), "{value}");
+    }
+}
+
 /// Section 11.8.29: the GFXMMU has no clock without GFXMMUEN.
 #[test]
 fn the_gfxmmu_needs_its_clock() {

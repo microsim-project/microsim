@@ -430,10 +430,6 @@ impl Regs {
                 );
             }
             layer::reg::CLUTWR => layer.clut_set(value),
-            layer::reg::BFCR => {
-                Layer::factors_check(value)?;
-                layer.shadow[index] = value;
-            }
             _ => layer.shadow[index] = value,
         }
         Ok(())

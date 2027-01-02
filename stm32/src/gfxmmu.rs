@@ -101,6 +101,9 @@ pub const FI: u32 = 1 << 1;
 pub const EN: u32 = 1 << 0;
 const LOW_BITS: u32 = 0x00FF_FF01;
 const HIGH_BITS: u32 = 0x003F_FFF0;
+/// The least offset of a line, whose first block is the first of the buffer and
+/// the last of the line.
+const LEAST_OFFSET: i32 = -255 * BLOCK as i32;
 
 /// The virtual buffers, each of 4 Mbytes: figures 5 and 98.
 pub const WINDOW: u32 = 0x2400_0000;
@@ -321,6 +324,10 @@ impl Regs {
     /// Write the look-up table at `offset` from its start.
     fn table_write(&mut self, offset: u32, value: u32) -> Result<(), PeripheralFault> {
         let is_high = offset & 4 != 0;
+        // ST's HAL writes a negative offset with all of its sign, and so sets
+        // the reserved bits above it.
+        let is_negative = is_high && (LEAST_OFFSET..0).contains(&value.cast_signed());
+        let value = if is_negative { value & HIGH_BITS | value & (BLOCK - 1) } else { value };
         if value & !(if is_high { HIGH_BITS } else { LOW_BITS }) != 0 {
             return undefined("a reserved bit of the look-up table of the GFXMMU");
         }

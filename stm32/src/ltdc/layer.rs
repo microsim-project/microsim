@@ -307,6 +307,9 @@ impl Layer {
     ) -> Result<Option<Colour>, PeripheralFault> {
         let colour = self.colour(position, underruns)?;
         let (bfcr, constant) = (self.active[reg::BFCR], self.active[reg::CACR]);
+        if !matches!((bfcr & 0x700, bfcr & 0x7), (BF1_CA | BF1_PAXCA, BF2_CA | BF2_PAXCA)) {
+            return refused("a reserved blending factor of the LTDC (LTDC_LxBFCR)");
+        }
         let (Some(colour), Some(under)) = (colour, under) else { return Ok(None) };
         let both = colour[0] * constant / 255;
         let factor1 = if bfcr & 0x700 == BF1_CA { constant } else { both };
@@ -314,14 +317,6 @@ impl Layer {
         Ok(Some(std::array::from_fn(|channel| {
             ((factor1 * colour[channel] + factor2 * under[channel]) / 255).min(255)
         })))
-    }
-
-    /// Check a value for LTDC_LxBFCR.
-    pub fn factors_check(value: u32) -> Result<(), PeripheralFault> {
-        match (value & 0x700, value & 0x7) {
-            (BF1_CA | BF1_PAXCA, BF2_CA | BF2_PAXCA) => Ok(()),
-            _ => refused("a reserved blending factor of the LTDC (LTDC_LxBFCR)"),
-        }
     }
 }
 

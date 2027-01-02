@@ -765,9 +765,8 @@ fn the_registers_hold_what_is_written() {
             b.set(offset, bits).set(reg::SRCR, IMR);
             assert_eq!(b.get(offset), bits, "{offset:#x}");
         }
-        // Bit 2 and bit 5 of LTDC_LxCR, and blending factors that are reserved.
-        for (index, value) in [(layer::reg::CR, 4), (layer::reg::CR, 32), (layer::reg::BFCR, 0x604)]
-        {
+        // Bit 2 and bit 5 of LTDC_LxCR, and one between the blending factors.
+        for (index, value) in [(layer::reg::CR, 4), (layer::reg::CR, 32), (layer::reg::BFCR, 8)] {
             assert!(b.refused(offset_of(layer, index), value).contains("reserved"));
         }
     }
@@ -816,6 +815,25 @@ fn a_window_outside_the_active_area_is_a_fault() {
         let later = b.core.mcu.now() + Time::from_us(1);
         let fault = b.core.mcu.advance_to(later).unwrap_err().to_string();
         assert!(fault.contains("window"), "{fault}");
+    }
+}
+
+/// Section 43.7.21: blending factors are reserved but for two each. The HAL
+/// clears LTDC_LxBFCR before it writes it, which the LTDC does not see until it
+/// reloads its registers.
+#[test]
+fn a_reserved_blending_factor_is_a_fault_once_it_is_used() {
+    for (bfcr, is_met) in [(0, false), (0x604, false), (0x606, false), (0x605, true)] {
+        let mut b = Bench::new();
+        b.layer(1, L8, &[0; 64]).set_of(1, layer::reg::BFCR, 0);
+        b.set_of(1, layer::reg::BFCR, bfcr).set_of(1, layer::reg::CR, layer::LEN);
+        b.set(reg::SRCR, IMR).set(reg::GCR, LTDCEN);
+        let later = b.core.mcu.now() + Time::from_us(50);
+        let result = b.core.mcu.advance_to(later).map_err(|fault| fault.to_string());
+        match result {
+            Ok(_) => assert!(is_met, "{bfcr:#x}"),
+            Err(fault) => assert!(!is_met && fault.contains("blending"), "{bfcr:#x}: {fault}"),
+        }
     }
 }
 
