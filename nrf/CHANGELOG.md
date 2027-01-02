@@ -13,3 +13,5 @@ What changes for users of `microsim-nrf`.
   PPI, the EGUs and the FPU's interrupt. Touching any other peripheral is a
   fault that names it and the register.
 - nRF52840: the cycle counter of the DWT, CYCCNT.
+- nRF52840: the wait states of the flash and the instruction cache, and the
+  slower fetches from the RAM at 0x2000_0000, close to what a chip takes.

@@ -31,10 +31,10 @@
 //!
 //! # Timing
 //!
-//! The flash has no wait states here. On the chip it has 2 with the instruction
-//! cache off, as it is after reset, and 3 with it on, for what the cache does
-//! not have (section 4.1.3.1). So code in flash runs faster than on the chip.
-//! The RAM has none on either.
+//! The flash has the wait states and the instruction cache of the chip, with
+//! the cache off after a reset (sections 4.1.3.1 and 4.3.8). Code in the RAM at
+//! 0x2000_0000 runs slower than in the same RAM at 0x0080_0000, as it does on
+//! the chip. Only the core waits, not EasyDMA.
 
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
@@ -86,6 +86,7 @@ use crate::timer::Timer;
 use crate::uarte::{self, Uarte};
 use crate::unmodelled::{Group, Unmodelled, groups};
 use crate::usbd::{Usbd, Wires};
+use crate::wait_states::Memories;
 use crate::wdt::Wdt;
 use crate::{Shared, Usb, aes, errata, reset, spim, usbd};
 
@@ -679,6 +680,7 @@ impl Parts<'_> {
             ["acl", "nvmc"] => {
                 let uicr = self.uicr()?;
                 builder.memory("uicr", uicr.0, uicr.1, false, 0xFF);
+                builder.wait_states(&["flash", "ram"], Memories::new());
                 let nvmc = Async::new(Nvmc::new(registers, self.flash, uicr), nvmc::run);
                 let id = builder.peripheral(&name, first, last, nvmc);
                 builder.programs(id, "flash").programs(id, "uicr");

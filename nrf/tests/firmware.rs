@@ -110,7 +110,7 @@ fn firmware_with_nrfx_echoes_in_upper_case() {
     // The adapter sends for 840 µs.
     runs(&mut mcu, Time::from_us(1900));
     assert_eq!(level(&mcu, LED), Level::Low);
-    runs(&mut mcu, Time::from_us(2200));
+    runs(&mut mcu, Time::from_us(2300));
     assert_eq!(level(&mcu, LED), Level::High);
     assert_eq!(text(&mut mcu, &received), "HELLO, XIAO NRF52840!");
     assert_eq!(mcu.sim.findings(), []);

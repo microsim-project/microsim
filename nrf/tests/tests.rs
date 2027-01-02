@@ -39,4 +39,5 @@ mod twis;
 mod two_wire;
 mod uarte;
 mod usbd;
+mod wait_states;
 mod wdt;

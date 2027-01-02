@@ -47,6 +47,7 @@ mod twis;
 mod uarte;
 mod unmodelled;
 mod usbd;
+mod wait_states;
 mod wdt;
 
 use microsim_desc::{Chip, Error};

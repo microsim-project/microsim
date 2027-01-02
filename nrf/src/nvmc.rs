@@ -10,8 +10,8 @@
 //!
 //! What a write to the UICR configures takes effect at the next reset.
 //!
-//! The cache can be enabled, without an effect, as the flash has no wait states
-//! here: see [`crate::nrf52840`].
+//! When the flash answers the core, and what the cache does to that, is in
+//! [`crate::wait_states`].
 //!
 //! # What has no model, and faults
 //!
@@ -42,6 +42,7 @@ use microsim_core::sim::Time;
 use crate::Shared;
 use crate::acl::Acl;
 use crate::unmodelled::Registers;
+use crate::wait_states::{CACHE, CHANGES};
 
 const READY: u32 = 0x400;
 const READYNEXT: u32 = 0x408;
@@ -58,7 +59,7 @@ const WEN: u32 = 1;
 const EEN: u32 = 2;
 
 /// CACHEEN and CACHEPROFEN of ICACHECNF.
-const CACHEEN: u32 = 1;
+const CACHEEN: u32 = CACHE;
 const CACHEPROFEN: u32 = 1 << 8;
 
 /// Section 4.2: the flash has pages of 4 kB.
@@ -146,6 +147,13 @@ impl Nvmc {
             writes: BTreeMap::new(),
             acl: Acl::default(),
         }
+    }
+
+    /// Tell the flash how it is to answer the core.
+    fn flash_tell(&self, bus: &mut BusCx) {
+        let changes = if self.config == 0 { 0 } else { CHANGES };
+        let control = self.icachecnf & CACHEEN | changes;
+        bus.memory(MemoryRequest::WaitStates { addr: self.flash.0, control });
     }
 
     fn is_memory(&self, address: u32) -> bool {
@@ -291,6 +299,7 @@ impl MemoryMapped for Nvmc {
             CONFIG if value > EEN => undefined("a reserved value of CONFIG"),
             CONFIG => {
                 self.config = value;
+                self.flash_tell(bus);
                 Ok(())
             }
             // "Attempts to erase pages that are outside the code area may
@@ -309,6 +318,7 @@ impl MemoryMapped for Nvmc {
             }
             ICACHECNF => {
                 self.icachecnf = value & CACHEEN;
+                self.flash_tell(bus);
                 Ok(())
             }
             IHIT | IMISS => undefined("a write of other than 0 to a counter of the cache"),
@@ -321,9 +331,10 @@ impl MemoryMapped for Nvmc {
 }
 
 impl Behaviour for Nvmc {
-    fn reset(&mut self, initial: &Self, _: Reset, _: &mut BusCx) {
+    fn reset(&mut self, initial: &Self, _: Reset, bus: &mut BusCx) {
         let writes = std::mem::take(&mut self.writes);
         *self = Nvmc { interrupted: self.operation.is_some(), writes, ..initial.clone() };
+        self.flash_tell(bus);
     }
 }
 
