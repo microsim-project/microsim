@@ -890,6 +890,7 @@ fn the_dma_requests_its_interrupts(kind: Kind) {
 /// RP2040-datasheet build 4c5ccacb2c2f section 2.5 does not give the depth of
 /// the FIFOs. On an RP2040 B1 a channel that copied to the APB made five reads
 /// in as many cycles, and then one for each write.
+#[cfg(feature = "rp2040")]
 #[test]
 fn a_channel_reads_five_words_ahead() {
     const BUSCTRL: u32 = 0x4003_0000;

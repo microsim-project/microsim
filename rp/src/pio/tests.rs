@@ -2547,6 +2547,7 @@ fn an_interrupt_is_requested_from_the_third_edge_after_its_flag(kind: Kind) {
 ///
 /// RP2040-datasheet build 4c5ccacb2c2f does not say. As on an RP2040 B1, by
 /// when a handler starts.
+#[cfg(feature = "rp2040")]
 #[test]
 fn a_pins_interrupt_is_requested_from_the_second_edge_after_its_change() {
     // PROC0_INTE0 and PROC0_INTF0, and the rising edge of GPIO3 in them.
