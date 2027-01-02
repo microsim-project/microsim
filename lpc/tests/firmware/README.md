@@ -4,7 +4,8 @@
 `hello.c` greets over a USART and answers what comes in. `flash.c` writes to a
 flash chip on the high-speed SPI and reports over a USART what it reads back.
 `eeprom.c` does the same with an EEPROM on I2C. `timers.c` has a PWM signal, and
-measures a pulse and answers with a longer one. `meter.c` measures two voltages
+measures a pulse and answers with a longer one. `pwm.c` does both with the
+SCTimer, whose signal is high for as long as the pulse was. `meter.c` measures two voltages
 with the ADC, a timer and a DMA. `logic.c` has logic in the PLU, the interrupts
 of it and of the comparator, and a sum of the CRC engine. `digest.c` hashes and
 encrypts with the engine for that, with a key of the random number generator.

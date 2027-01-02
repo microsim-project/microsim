@@ -104,6 +104,16 @@ fn on_fro() -> Bench {
     b
 }
 
+/// A chip at 150 MHz.
+pub fn at_150_mhz() -> Bench {
+    let mut b = on_crystal(16_000_000);
+    configure(&mut b, PLL0, 1, (8, 150, 1), CLKEN | bandwidth(53, 31));
+    b.write(PDRUNCFGCLR0, PLL0.power);
+    b.wait(Time::from_us(701)).unwrap();
+    b.write(MAINCLKSELB, PLL0.main);
+    b
+}
+
 /// What powering `pll` up stops the run with, on the 12 MHz FRO.
 fn refusal(pll: Pll, dividers: (u32, u32, u32), ctrl: u32) -> String {
     let mut b = on_fro();

@@ -31,6 +31,7 @@ mod resets;
 mod rng;
 mod rom_api;
 mod rtc;
+mod sct;
 mod secure_pins;
 mod security;
 mod solo2;

@@ -40,6 +40,7 @@ mod reset_pin;
 mod rng;
 mod rom;
 mod rtc;
+mod sct;
 mod security;
 mod signals;
 mod spi;
@@ -87,6 +88,8 @@ struct Shared {
     pin_inputs: inputmux::Selected,
     /// The capture inputs of the CTIMERs.
     captures: inputmux::Captures,
+    /// The inputs of the SCTimer.
+    sct_inputs: inputmux::SctInputs,
     /// The triggers and requests of the channels of DMA0 and DMA1.
     dma_inputs: [signals::Inputs; signals::DMAS],
     /// The rules of the secure AHB controller.

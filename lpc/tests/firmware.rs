@@ -190,6 +190,36 @@ fn firmware_with_the_sdk_measures_a_pulse_with_a_timer() {
     assert_eq!(b.findings(), []);
 }
 
+/// `firmware/pwm.c`: the driver of the SCTimer gives a PWM signal, and captures
+/// pulses whose lengths it takes as the duty cycle.
+#[test]
+fn firmware_with_the_sdk_gives_a_signal_with_the_sctimer() {
+    let mut b = Bench::running(include_bytes!("firmware/pwm.elf"));
+    let input = b.driver_add("PIO0_0");
+    b.drive(input, Drive::Low);
+    b.wait(Time::from_ms(2)).unwrap();
+    for length in [250, 700, 30] {
+        if length != 250 {
+            b.drive(input, Drive::High);
+            b.wait(Time::from_us(length)).unwrap();
+            b.drive(input, Drive::Low);
+            b.wait(Time::from_ms(2)).unwrap();
+        }
+        let start = b.0.now();
+        b.wait(Time::from_ms(5)).unwrap();
+        let signal = b.0.sim.nets().changes_in(b.0.pad("PIO0_2").unwrap(), start..);
+        let edges: Vec<_> = signal.map(|change| (change.time, change.to)).collect();
+        assert!((9..=11).contains(&edges.len()), "{}", edges.len());
+        for pair in edges.windows(2) {
+            let taken = (pair[1].0 - pair[0].0).as_ps() / 1000;
+            let high = 1000 * length;
+            let expected = if pair[0].1 == Level::High { high } else { 1_000_000 - high };
+            assert!(taken.abs_diff(expected) < 30, "{:?} for {taken} ns", pair[0].1);
+        }
+    }
+    assert_eq!(b.findings(), []);
+}
+
 /// `firmware/meter.c`: the driver of the ADC calibrates it, a CTIMER triggers
 /// its conversions and that of the DMA collects the results.
 #[test]

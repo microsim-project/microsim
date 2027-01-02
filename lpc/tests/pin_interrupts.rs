@@ -88,13 +88,14 @@ fn pintsel_selects_no_pin_after_reset() {
     assert!(b.refusal(PINTSEL0, 64).contains("a pin number of 64 or more"));
 }
 
-/// Table 371: the inputs of the SCTimer, which have no model.
+/// Table 371: the reference clock of the frequency measurement, which has no
+/// model.
 #[test]
 fn another_input_of_inputmux_is_a_fault() {
     let mut b = Bench::new();
     b.write(AHBCLKCTRLSET0, CLOCKS);
-    let refusal = b.refusal(0x4000_6000, 1);
-    assert!(refusal.contains("INPUTMUX") && refusal.contains("SCT0_INMUX0"), "{refusal}");
+    let refusal = b.refusal(0x4000_6180, 1);
+    assert!(refusal.contains("INPUTMUX") && refusal.contains("FREQMEAS_REF"), "{refusal}");
 }
 
 /// Section 19.6.8: "All edges are detected for all pins selected by the

@@ -52,8 +52,7 @@
 //! The temperature sensor, the triggers of the core's events and the pattern
 //! match, a software trigger within 3 clocks of ADCEN, changing what controls a
 //! conversion under way, and a resynchronization with TRES, which restarts the
-//! sequence (erratum ADC.1). Those of the SCTimer can be enabled, but never
-//! come, as an access to it is a fault.
+//! sequence (erratum ADC.1).
 //!
 //! A conversion without the 1 V reference (PDEN_AUXBIAS and VREF1VENABLE),
 //! which the manual says "must be" on, is a finding, and gives what it would
@@ -70,7 +69,6 @@
 use std::array::from_fn;
 use std::collections::VecDeque;
 use std::future::poll_fn;
-use std::ops::RangeInclusive;
 use std::pin::{Pin, pin};
 use std::task::Poll;
 
@@ -243,8 +241,8 @@ const CMDH_BITS: u32 = 0x0F0F_7784;
 const VALID: u32 = 1 << 31;
 
 const TRIGGERS: usize = 16;
-/// The triggers of the SCTimer (table 738).
-const SCTIMER: RangeInclusive<usize> = 2..=4;
+/// The outputs of the SCTimer that are the triggers 2 to 4 (table 738).
+const SCT_TRIGGERS: [usize; 3] = [4, 5, 9];
 const COMMANDS: usize = 15;
 const COMPARES: usize = 4;
 const FIFO_SIZE: usize = 16;
@@ -553,6 +551,7 @@ pub(crate) struct Adc {
 fn sources(lines: &Lines, signals: &Signals) -> [Option<NetId>; TRIGGERS] {
     from_fn(|trigger| match trigger {
         0 | 1 => Some(signals.trigger(Trigger::Pin(trigger)).net),
+        2..=4 => Some(lines.line(LineId::sct_output(SCT_TRIGGERS[trigger - 2])).out.0),
         5..=9 => Some(lines.line(LineId::matching(trigger - 5, 3)).out.0),
         10 => Some(signals.trigger(Trigger::Comparator).net),
         _ => None,
@@ -659,8 +658,7 @@ impl Adc {
 
     fn trigger_control_write(&mut self, n: usize, value: u32) -> Result<(), Refused> {
         check(value, TCTRL_BITS, &[])?;
-        let has_source = self.sources[n].is_some() || SCTIMER.contains(&n);
-        if value & HTEN != 0 && !has_source {
+        if value & HTEN != 0 && self.sources[n].is_none() {
             return Err(Refused::Unmodelled(match n {
                 11 => "a trigger of the ADC by the core's events",
                 12 => "a trigger of the ADC by the pattern match",

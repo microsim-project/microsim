@@ -202,13 +202,13 @@ impl Block for Utick {
 
     fn poll(&mut self, cx: &mut BusCx) {
         self.advance(cx.cycle);
-        let new = self.inputs.take(self.config & CAPEN, LINES, NAME, cx);
+        let new = self.inputs.take(self.config & CAPEN, &LINES, NAME, cx);
         self.sampled = self.sampled & !new | self.inputs.high & new;
     }
 
     fn waits(&self, cx: &BusCx) -> Vec<WaitFor> {
         let zero = self.zero_at.filter(|_| !self.flag).map(WaitFor::Cycle);
-        self.inputs.waits(LINES, cx).into_iter().chain(zero).collect()
+        self.inputs.waits(&LINES, cx).into_iter().chain(zero).collect()
     }
 
     fn interrupts(&self, _: u64) -> u64 {

@@ -600,7 +600,6 @@ fn a_reset_stops_a_dma() {
 fn what_a_dma_has_no_model_for_is_a_fault() {
     let refusals = [
         (INPUTMUX + 0xE0, 21, "a trigger of a DMA by the Hash-Crypt engine"),
-        (INPUTMUX + 0xE0, 19, "a trigger of a DMA by the SCTimer"),
         (INPUTMUX + 0xE0, 22, "a reserved"),
         (DMA0 + ENABLESET, 1 << 23, "a reserved bit"),
         (DMA0 + cfg(0), burst_power(11), "a BURSTPOWER of a DMA channel above 10"),

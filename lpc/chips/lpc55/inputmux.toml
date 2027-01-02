@@ -24,6 +24,14 @@ CT_INP13 = "in"
 CT_INP14 = "in"
 CT_INP15 = "in"
 CT_INP16 = "in"
+SCT_GPI0 = "in"
+SCT_GPI1 = "in"
+SCT_GPI2 = "in"
+SCT_GPI3 = "in"
+SCT_GPI4 = "in"
+SCT_GPI5 = "in"
+SCT_GPI6 = "in"
+SCT_GPI7 = "in"
 
 [register]
 SCT0_INMUX0 = { offset = 0x00, reset = "0bXXXX_XXXX_XXXX_XXXX_XXXX_XXXX_XXX1_1111", checked = true }

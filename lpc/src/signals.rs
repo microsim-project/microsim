@@ -63,13 +63,23 @@ pub(crate) enum Trigger {
     Match(usize, usize),
     /// The output of the comparator.
     Comparator,
+    /// A DMA request of the SCTimer, which is a trigger by table 416.
+    Sct(usize),
 }
 
 /// The pin interrupts and the match registers of a timer that are triggers.
 pub(crate) const PINS: usize = 4;
 pub(crate) const TIMER_MATCHES: usize = 2;
+/// The DMA requests of the SCTimer.
+pub(crate) const SCT_REQUESTS: usize = 2;
 const COMPARATOR: usize = PINS + TIMERS * TIMER_MATCHES;
-const TRIGGERS: usize = COMPARATOR + 1;
+const SCT: usize = COMPARATOR + 1;
+const TRIGGERS: usize = SCT + SCT_REQUESTS;
+
+/// The number of the [`Signal`](microsim_core::peripheral::Signal) that a DMA
+/// took a trigger of a timer: that of the match register or the request in its
+/// data.
+pub(crate) const TRIGGER_HANDLED: u32 = 0;
 
 impl Trigger {
     fn index(self) -> usize {
@@ -77,12 +87,14 @@ impl Trigger {
             Trigger::Pin(pin) => pin,
             Trigger::Match(timer, channel) => PINS + timer * TIMER_MATCHES + channel,
             Trigger::Comparator => COMPARATOR,
+            Trigger::Sct(request) => SCT + request,
         }
     }
 
     fn name(index: usize) -> String {
         match index.checked_sub(PINS) {
             Some(_) if index == COMPARATOR => "CMP0_TRIGGER".into(),
+            Some(_) if index >= SCT => format!("SCT0_REQUEST{}", index - SCT),
             Some(n) => format!("CTIMER{}_MATCH{}", n / TIMER_MATCHES, n % TIMER_MATCHES),
             None => format!("PINT{index}_TRIGGER"),
         }
@@ -120,6 +132,7 @@ pub(crate) struct Signals {
     requests: [Wire; REQUESTS],
     triggers: [Wire; TRIGGERS],
     pub timers: [u32; TIMERS],
+    pub sct: u32,
     pub dmas: [u32; DMAS],
 }
 
@@ -143,6 +156,7 @@ impl Signals {
             requests: std::array::from_fn(|index| Wire::new(sim, Request::name(index))),
             triggers: std::array::from_fn(|index| Wire::new(sim, Trigger::name(index))),
             timers,
+            sct: base("SCT0".into())?,
             dmas,
         })
     }
@@ -183,7 +197,6 @@ pub(crate) enum Source {
     Unmodelled(&'static str),
 }
 
-const SCT: Source = Source::Unmodelled("a trigger of a DMA by the SCTimer");
 const HASH_CRYPT: Source = Source::Unmodelled("a trigger of a DMA by the Hash-Crypt engine");
 
 /// The trigger inputs of DMA0 and DMA1.
@@ -208,8 +221,8 @@ const SOURCES: [&[Source]; DMAS] = [
         Source::Output(1),
         Source::Output(2),
         Source::Output(3),
-        SCT,
-        SCT,
+        Source::Trigger(Trigger::Sct(0)),
+        Source::Trigger(Trigger::Sct(1)),
         HASH_CRYPT,
     ],
     &[
@@ -225,8 +238,8 @@ const SOURCES: [&[Source]; DMAS] = [
         Source::Output(1),
         Source::Output(2),
         Source::Output(3),
-        SCT,
-        SCT,
+        Source::Trigger(Trigger::Sct(0)),
+        Source::Trigger(Trigger::Sct(1)),
         HASH_CRYPT,
     ],
 ];

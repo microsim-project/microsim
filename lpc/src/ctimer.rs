@@ -48,7 +48,7 @@ use crate::clocks::{Function, RESERVED, TIMERS, is_clocked};
 use crate::inputmux::COMP_OUTPUT;
 use crate::inputs::{INPUTS, Inputs};
 use crate::pads::{CAPTURES, Line, LineId, Lines, MATCHES};
-use crate::signals::{Signals, TIMER_MATCHES, Trigger, Wire, is_selected};
+use crate::signals::{Signals, TIMER_MATCHES, TRIGGER_HANDLED, Trigger, Wire, is_selected};
 
 const IR: u32 = 0x00;
 const TCR: u32 = 0x04;
@@ -125,10 +125,6 @@ const CINSEL_AT: u32 = 2;
 const ENCC: u32 = 1 << 4;
 const SELCC_AT: u32 = 5;
 const CTCR_BITS: u32 = 0xFF;
-
-/// The number of the [`Signal`] that a DMA took the trigger of the match
-/// register in its data.
-pub(crate) const TRIGGER_HANDLED: u32 = 0;
 
 const NAMES: [&str; TIMERS] = ["CTIMER0", "CTIMER1", "CTIMER2", "CTIMER3", "CTIMER4"];
 
@@ -518,7 +514,7 @@ impl Ctimer {
     /// before has no edge.
     fn inputs_take(&mut self, cx: &mut BusCx) {
         let used = bits(|input| self.state.uses(input));
-        let new = self.inputs.take(used, self.lines(cx), self.name(), cx);
+        let new = self.inputs.take(used, &self.lines(cx), self.name(), cx);
         self.state.inputs = self.inputs.high;
         self.state.sampled = self.state.sampled & !new | self.state.inputs & new;
     }
@@ -588,7 +584,7 @@ impl Block for Ctimer {
         let triggers = || self.triggers_used(cx) & !self.state.triggers != 0;
         let event = self.state.edges_to_event().filter(|_| self.state.is_visible() || triggers());
         let event = event.map(|edges| WaitFor::Cycle(self.state.cycle.saturating_add(edges)));
-        self.inputs.waits(self.lines(cx), cx).into_iter().chain(event).collect()
+        self.inputs.waits(&self.lines(cx), cx).into_iter().chain(event).collect()
     }
 
     fn interrupts(&self, _: u64) -> u64 {

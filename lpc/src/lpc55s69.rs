@@ -76,12 +76,13 @@
 //! ROM left there.
 //!
 //! The pins of the ports are configured by IOCON and used by the GPIO, the
-//! Flexcomm interfaces, the CTIMERs, UTICK, the comparator, the PLU and, for
-//! the supply of its host, USB0, the only functions with a model yet. Of what a
-//! Flexcomm interface can be, that is the USART in asynchronous mode, the SPI
-//! and the I2C. PINT, with the pins that INPUTMUX selects, and the GINTs have
-//! their interrupts. A board can wire them, RESETN, the pads of the crystals
-//! and those of the USB ports, as nothing drives or reads the others.
+//! Flexcomm interfaces, the CTIMERs, the SCTimer, UTICK, the comparator, the
+//! PLU and, for the supply of its host, USB0, the only functions with a model
+//! yet. Of what a Flexcomm interface can be, that is the USART in asynchronous
+//! mode, the SPI and the I2C. PINT, with the pins that INPUTMUX selects, and
+//! the GINTs have their interrupts. A board can wire them, RESETN, the pads of
+//! the crystals and those of the USB ports, as nothing drives or reads the
+//! others.
 //!
 //! A low level on RESETN resets the chip and holds it in reset. Erratum GPIO.1,
 //! a low pulse on four pins of revision 0A while VDD rises, has no model, as
@@ -91,12 +92,12 @@
 //! full-speed host, as no high-speed one can be simulated. Of the host
 //! controllers there is only PORTMODE, which the devices need.
 //!
-//! Of the timers, the CTIMERs, the MRT, UTICK, the RTC, the OS event timer and
-//! the watchdog have a model.
+//! The timers are the CTIMERs, the SCTimer, the MRT, UTICK, the RTC, the OS
+//! event timer and the watchdog.
 //!
 //! The ADC converts the pins that have an analog input, VDDA and the 1 V
-//! reference, triggered by software, a pin interrupt, a CTIMER or the
-//! comparator.
+//! reference, triggered by software, a pin interrupt, a CTIMER, the SCTimer or
+//! the comparator.
 //!
 //! The comparator compares pins with each other and with its voltage ladder.
 //!
@@ -118,7 +119,8 @@
 //! The RNG gives numbers that follow from the simulation's seed.
 //!
 //! The DMAs copy memory and serve the USARTs, SPIs and I2Cs, triggered by
-//! software, a pin interrupt, a CTIMER, the comparator or each other.
+//! software, a pin interrupt, a CTIMER, the SCTimer, the comparator or each
+//! other.
 //!
 //! # Timing
 //!
@@ -175,6 +177,7 @@ use crate::reset_pin::{self, ResetPin};
 use crate::rng::{self, Noise, Rng};
 use crate::rom::{self, Rom};
 use crate::rtc::{self, Rtc};
+use crate::sct::{self, Sct};
 use crate::security::{self, Security};
 use crate::signals::Signals;
 use crate::syscon::{self, Gates, Silicon, Syscon};
@@ -693,8 +696,7 @@ impl Config {
                 "GPIO" => self.gpio_add(builder, &group, gpio::REGISTERS, Gpio::GPIO),
                 "SECGPIO" => self.gpio_add(builder, &group, gpio::SECURE_REGISTERS, Gpio::SECURE),
                 "INPUTMUX" => {
-                    bus::check(chip, "INPUTMUX", inputmux::REGISTERS)?;
-                    bus::check_all(chip, "INPUTMUX", &inputmux::DMA_REGISTERS)?;
+                    bus::check_all(chip, "INPUTMUX", &inputmux::REGISTERS)?;
                     self.group_add(builder, &group, Inputmux(wiring.signals.dmas))
                 }
                 "PINT" => self.pint_add(builder, &group, pint::PINT, &wiring.signals),
@@ -717,6 +719,7 @@ impl Config {
                     bus::check(chip, "MRT0", mrt::REGISTERS)?;
                     self.group_add(builder, &group, Mrt::new(group.interrupt()?))
                 }
+                "SCT0" => self.sct_add(builder, &group, wiring),
                 "PRINCE" => self.prince_add(builder, &group),
                 "PUF" => self.puf_add(builder, &group, wiring.noise.clone()),
                 "RNG" => {
@@ -807,6 +810,17 @@ impl Config {
         let block = Puf::new(group.interrupt()?, self.base("FLASH")?, noise);
         let bus = Bus::new(block, Names::new(group.first, group.registers()), group.gate()?);
         self.peripheral_add(builder, group, Async::new(bus, puf::run))
+    }
+
+    fn sct_add(
+        &self,
+        builder: &mut Builder<v8m::Config>,
+        group: &Group,
+        wiring: &Internal,
+    ) -> Result<PeripheralId, String> {
+        bus::check_all(self.device, "SCT0", &sct::REGISTERS)?;
+        let sct = Sct::new(group.interrupt()?, &wiring.lines, &wiring.signals);
+        self.group_add(builder, group, sct)
     }
 
     /// Put the mailbox, which `group` is, on the bus, with the second core that
@@ -1077,6 +1091,7 @@ fn shared_add(
             comparator: comparator::Registers::RESET,
             pin_inputs: inputmux::RESET,
             captures: inputmux::CAPTURES_RESET,
+            sct_inputs: inputmux::SCT_RESET,
             dma_inputs: inputmux::DMA_RESET,
             software_reset: false,
             security,

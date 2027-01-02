@@ -62,6 +62,7 @@ const USB0CLKSEL: u32 = 0x2A8;
 const CTIMERCLKSEL: u32 = 0x26C;
 const FCCLKSEL: u32 = 0x2B0;
 const HSLSPICLKSEL: u32 = 0x2D0;
+const SCTCLKSEL: u32 = 0x2F0;
 const TRACECLKDIV: u32 = 0x308;
 /// The first of eight.
 const FLEXFRGCTRL: u32 = 0x320;
@@ -70,6 +71,7 @@ const FROHFDIV: u32 = 0x388;
 const WDTCLKDIV: u32 = 0x38C;
 const ADCCLKDIV: u32 = 0x394;
 const USB0CLKDIV: u32 = 0x398;
+const SCTCLKDIV: u32 = 0x3B4;
 const PLL0CLKDIV: u32 = 0x3C4;
 const FMCCR: u32 = 0x400;
 const PLL1CTRL: u32 = 0x560;
@@ -187,6 +189,7 @@ pub(crate) const SYSCON_REGISTERS: &[Modelled] = &[
     Modelled { name: "FCCLKSEL6", offset: FCCLKSEL + 0x18, reset: Some(NO_CLOCK) },
     Modelled { name: "FCCLKSEL7", offset: FCCLKSEL + 0x1C, reset: Some(NO_CLOCK) },
     Modelled { name: "HSLSPICLKSEL", offset: HSLSPICLKSEL, reset: Some(NO_CLOCK) },
+    Modelled { name: "SCTCLKSEL", offset: SCTCLKSEL, reset: Some(NO_CLOCK) },
     Modelled { name: "FLEXFRG0CTRL", offset: FLEXFRGCTRL, reset: Some(FRG_DIV) },
     Modelled { name: "FLEXFRG1CTRL", offset: FLEXFRGCTRL + 0x04, reset: Some(FRG_DIV) },
     Modelled { name: "FLEXFRG2CTRL", offset: FLEXFRGCTRL + 0x08, reset: Some(FRG_DIV) },
@@ -201,6 +204,7 @@ pub(crate) const SYSCON_REGISTERS: &[Modelled] = &[
     Modelled { name: "WDTCLKDIV", offset: WDTCLKDIV, reset: Some(DIV_HALT) },
     Modelled { name: "ADCCLKDIV", offset: ADCCLKDIV, reset: Some(DIV_HALT) },
     Modelled { name: "USB0CLKDIV", offset: USB0CLKDIV, reset: Some(DIV_HALT) },
+    Modelled { name: "SCTCLKDIV", offset: SCTCLKDIV, reset: Some(DIV_HALT) },
     Modelled { name: "PLL0CLKDIV", offset: PLL0CLKDIV, reset: Some(DIV_HALT) },
     Modelled { name: "FMCCR", offset: FMCCR, reset: Some(FMCCR_RESET) },
     Modelled { name: "PLL1CTRL", offset: PLL1CTRL, reset: Some(0) },
@@ -355,6 +359,9 @@ pub(crate) struct Tree {
     adc_div: u32,
     usb0_select: u32,
     usb0_div: u32,
+    /// The clock that the SCTimer has as its input 7.
+    sct_select: u32,
+    sct_div: u32,
     /// FCCLKSEL0 to 7 and HSLSPICLKSEL.
     flexcomm: [u32; INTERFACES],
     /// CTIMERCLKSEL0 to 4.
@@ -403,6 +410,8 @@ impl Tree {
             adc_div: DIV_HALT,
             usb0_select: NO_CLOCK,
             usb0_div: DIV_HALT,
+            sct_select: NO_CLOCK,
+            sct_div: DIV_HALT,
             flexcomm: [NO_CLOCK; INTERFACES],
             timers: [NO_CLOCK; TIMERS],
             fractions: [FRG_DIV; HIGH_SPEED],
@@ -442,6 +451,8 @@ impl Tree {
             ADCCLKDIV => self.adc_div,
             USB0CLKSEL => self.usb0_select,
             USB0CLKDIV => self.usb0_div,
+            SCTCLKSEL => self.sct_select,
+            SCTCLKDIV => self.sct_div,
             FMCCR => self.fmccr,
             CLOCK_CTRL => self.clock_ctrl,
             _ => {
@@ -487,6 +498,11 @@ impl Tree {
             ADCCLKDIV => (&mut self.adc_div, ADC_DIV | DIV_RESET | DIV_HALT),
             USB0CLKSEL => (&mut self.usb0_select, SEL),
             USB0CLKDIV => (&mut self.usb0_div, DIV | DIV_RESET | DIV_HALT),
+            SCTCLKSEL if value == MCLK => {
+                return Some(Err("a function clock from the pin MCLK"));
+            }
+            SCTCLKSEL => (&mut self.sct_select, SEL),
+            SCTCLKDIV => (&mut self.sct_div, DIV | DIV_RESET | DIV_HALT),
             FMCCR => (&mut self.fmccr, FMCCR_BITS),
             CLOCK_CTRL => (&mut self.clock_ctrl, CLOCK_CTRL_BITS),
             _ => match [CTIMERCLKSEL, FCCLKSEL, FLEXFRGCTRL].map(|first| word(offset, first)) {
@@ -513,6 +529,11 @@ impl Tree {
         };
         *register = value;
         Some(if value & !bits == 0 { Ok(self) } else { Err(RESERVED) })
+    }
+
+    /// Whether the SCTimer's input 7 has a clock (table 89).
+    pub fn has_sct_clock(&self) -> bool {
+        self.sct_select < 4 && self.sct_div & DIV_HALT == 0
     }
 
     /// FRO192M_CTRL of ANACTRL.
@@ -998,7 +1019,7 @@ fn pll_register(offset: u32) -> Option<(Source, Register)> {
 /// Setting reserved bits of a register, "only zero should be written".
 pub(crate) const RESERVED: &str = "setting a reserved bit";
 
-fn speed_report(cx: &mut BusCx, by: &'static str) {
+pub(crate) fn speed_report(cx: &mut BusCx, by: &'static str) {
     let (kind, time) = (FindingKind::SpeedGrade, cx.time());
     cx.report(Finding { kind, net: None, time, by, component: () });
 }

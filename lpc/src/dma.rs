@@ -30,7 +30,7 @@
 //!
 //! # What is not modelled
 //!
-//! A fault: the triggers by the SCTimer and the Hash-Crypt engine, a software
+//! A fault: the triggers by the Hash-Crypt engine, a software
 //! trigger of a channel with a level trigger and no burst, a level trigger
 //! without an input, another XFERCFG for an active channel, an abort of one
 //! that is enabled or busy, SWTRIG in a linked descriptor after CLRTRIG, an
@@ -52,11 +52,11 @@ use microsim_core::peripheral::{BusCx, Reset, Rights, Signal, Size};
 use microsim_core::sim::first;
 use microsim_core::sim::net::NetId;
 
+use crate::Shared;
 use crate::bus::{Block, Bus, Modelled, Refused, Requests};
 use crate::fifos::check;
 use crate::security::{self, Denied, Master};
-use crate::signals::{Inputs, Request, Signals, Source, Trigger, Wire, sources};
-use crate::{Shared, ctimer};
+use crate::signals::{Inputs, Request, Signals, Source, TRIGGER_HANDLED, Trigger, Wire, sources};
 
 const CTRL: u32 = 0x00;
 const INTSTAT: u32 = 0x04;
@@ -418,10 +418,12 @@ impl Dma {
     /// Tell the peripheral behind the trigger input `input` that its trigger
     /// was taken: a timer clears it then.
     fn trigger_handled(&self, input: u32, cx: &mut BusCx) {
-        if let Some((Trigger::Match(timer, channel), _)) = self.wire(input) {
-            let signal = Signal { number: ctimer::TRIGGER_HANDLED, data: [channel as u32, 0] };
-            cx.peripheral_signal(self.signals.timers[timer], signal);
-        }
+        let (timer, trigger) = match self.wire(input) {
+            Some((Trigger::Match(timer, channel), _)) => (self.signals.timers[timer], channel),
+            Some((Trigger::Sct(request), _)) => (self.signals.sct, request),
+            _ => return,
+        };
+        cx.peripheral_signal(timer, Signal { number: TRIGGER_HANDLED, data: [trigger as u32, 0] });
     }
 
     /// Take in what the hardware triggers have done, also those that the

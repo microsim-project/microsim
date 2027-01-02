@@ -142,6 +142,11 @@ pub(crate) const CAPTURES: usize = 17;
 /// The inputs UTICK_CAP0 to UTICK_CAP3.
 const TICK_CAPTURES: usize = 4;
 
+/// The inputs SCT_GPI0 to SCT_GPI7, of which INPUTMUX has the SCTimer take
+/// some, and the outputs of the SCTimer.
+pub(crate) const SCT_PINS: usize = 8;
+pub(crate) const SCT_OUTPUTS: usize = 10;
+
 /// The primary inputs and outputs of the PLU.
 pub(crate) const PLU_INPUTS: usize = 6;
 pub(crate) const PLU_OUTPUTS: usize = 8;
@@ -159,7 +164,9 @@ const FIRST_PLU_OUTPUT: usize = COMPARATOR + 1;
 const FIRST_PLU_INPUT: usize = FIRST_PLU_OUTPUT + PLU_OUTPUTS;
 const PLU_CLKIN: usize = FIRST_PLU_INPUT + PLU_INPUTS;
 const USB0_VBUS: usize = PLU_CLKIN + 1;
-const LINE_COUNT: usize = USB0_VBUS + 1;
+const FIRST_SCT_OUTPUT: usize = USB0_VBUS + 1;
+const FIRST_SCT_PIN: usize = FIRST_SCT_OUTPUT + SCT_OUTPUTS;
+const LINE_COUNT: usize = FIRST_SCT_PIN + SCT_PINS;
 
 impl LineId {
     /// CMP0_OUT, the output of the comparator.
@@ -199,6 +206,16 @@ impl LineId {
         LineId((FIRST_PLU_INPUT + input) as u8)
     }
 
+    /// SCT0_OUT`output`.
+    pub fn sct_output(output: usize) -> LineId {
+        LineId((FIRST_SCT_OUTPUT + output) as u8)
+    }
+
+    /// SCT_GPI`pin`.
+    pub fn sct_pin(pin: usize) -> LineId {
+        LineId((FIRST_SCT_PIN + pin) as u8)
+    }
+
     fn name(self) -> String {
         let number = usize::from(self.0);
         match number {
@@ -215,6 +232,8 @@ impl LineId {
             FIRST_PLU_INPUT..PLU_CLKIN => format!("PLU_IN{}", number - FIRST_PLU_INPUT),
             PLU_CLKIN => "PLU_CLKIN".into(),
             USB0_VBUS => "USB0_VBUS".into(),
+            FIRST_SCT_OUTPUT..FIRST_SCT_PIN => format!("SCT0_OUT{}", number - FIRST_SCT_OUTPUT),
+            FIRST_SCT_PIN.. => format!("SCT_GPI{}", number - FIRST_SCT_PIN),
             _ => format!("UTICK_CAP{}", number - FIRST_TICK_CAPTURE),
         }
     }
@@ -223,7 +242,10 @@ impl LineId {
     fn is_output(self) -> bool {
         matches!(
             usize::from(self.0),
-            FIRST_MATCH..FIRST_CAPTURE | COMPARATOR | FIRST_PLU_OUTPUT..FIRST_PLU_INPUT
+            FIRST_MATCH..FIRST_CAPTURE
+                | COMPARATOR
+                | FIRST_PLU_OUTPUT..FIRST_PLU_INPUT
+                | FIRST_SCT_OUTPUT..FIRST_SCT_PIN
         )
     }
 
@@ -255,8 +277,14 @@ impl LineId {
             let clock = || (signal == "CLKIN").then_some(LineId::PLU_CLKIN);
             return output.or_else(input).or_else(clock);
         }
-        let input = number(signal, "CT_INP", CAPTURES).filter(|_| peripheral == "INPUTMUX");
-        input.map(LineId::capture)
+        if peripheral == "SCT0" {
+            return number(signal, "OUT", SCT_OUTPUTS).map(LineId::sct_output);
+        }
+        if peripheral != "INPUTMUX" {
+            return None;
+        }
+        let capture = number(signal, "CT_INP", CAPTURES).map(LineId::capture);
+        capture.or_else(|| number(signal, "SCT_GPI", SCT_PINS).map(LineId::sct_pin))
     }
 }
 

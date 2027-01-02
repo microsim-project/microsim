@@ -2,10 +2,11 @@
 //!
 //! It has the pins of the pin interrupts, PINTSEL0 to PINTSEL7, those of the
 //! secure pin interrupts, PINTSECSEL0 and PINTSECSEL1, and the capture
-//! inputs of the CTIMERs, TIMER0CAPTSEL0 to TIMER4CAPTSEL3, and the triggers
-//! and the enables of the DMAs. The inputs of the SCTimer and the frequency
-//! measurement have no model, and neither have captures of the USBs and the
-//! shared signals of the I2S, and triggers of a DMA by the SCTimer and the
+//! inputs of the CTIMERs, TIMER0CAPTSEL0 to TIMER4CAPTSEL3, the inputs of the
+//! SCTimer, SCT0_INMUX0 to SCT0_INMUX6, and the triggers and the enables of the
+//! DMAs. The frequency measurement has no model, and neither have captures of
+//! the USBs and the shared signals of the I2S, the SCTimer's inputs from other
+//! than pins, CTIMERs and the comparator, and triggers of a DMA by the
 //! Hash-Crypt engine.
 
 use microsim_core::peripheral::{BusCx, Reset, Signal};
@@ -14,7 +15,7 @@ use crate::Shared;
 use crate::bus::{Block, Modelled, Refused};
 use crate::clocks::{RESERVED, TIMERS};
 use crate::inputs::INPUTS;
-use crate::pads::{NAMES, PORT};
+use crate::pads::{LineId, NAMES, PORT};
 use crate::signals::{CHANNELS, DMAS, Inputs, OUTPUTS, Source, sources};
 
 const PINTSEL: u32 = 0xC0;
@@ -50,6 +51,27 @@ const NO_CAPTURE: u32 = 0x1F;
 pub(crate) const CAPTURES_RESET: Captures = [[NO_CAPTURE; INPUTS]; TIMERS];
 /// Where the registers of each timer begin.
 const CAPTSEL: [u32; TIMERS] = [0x20, 0x40, 0x60, 0x1A0, 0x1C0];
+
+/// The values of the registers SCT0_INMUX0 to SCT0_INMUX6 (table 372).
+pub(crate) type SctInputs = [u32; SCT_MUXES];
+pub(crate) const SCT_MUXES: usize = 7;
+/// The value after reset, which selects no input.
+const NO_SCT_INPUT: u32 = 0x1F;
+pub(crate) const SCT_RESET: SctInputs = [NO_SCT_INPUT; SCT_MUXES];
+/// The first value for a CTIMER's MAT0, behind those of SCT_GPI0 to SCT_GPI7,
+/// and that for the output of the comparator.
+const SCT_TIMERS: u32 = 8;
+const SCT_COMPARATOR: u32 = 0x11;
+
+/// The line that a value of an SCT0_INMUXn register selects, if it is one.
+pub(crate) fn sct_line(select: u32) -> Option<LineId> {
+    match select {
+        ..SCT_TIMERS => Some(LineId::sct_pin(select as usize)),
+        SCT_TIMERS..0xD => Some(LineId::matching((select - SCT_TIMERS) as usize, 0)),
+        SCT_COMPARATOR => Some(LineId::COMPARATOR),
+        _ => None,
+    }
+}
 
 /// The channels of each DMA.
 const DMA_CHANNELS: [usize; DMAS] = crate::dma::COUNTS;
@@ -90,8 +112,10 @@ macro_rules! numbered {
     };
 }
 
-/// Those of the DMAs.
-pub(crate) const DMA_REGISTERS: [&[Modelled]; 5] = [
+/// Tables 371 to 379.
+pub(crate) const REGISTERS: [&[Modelled]; 7] = [
+    SELECTS,
+    numbered!("SCT0_INMUX", 0, NO_SCT_INPUT; 0 1 2 3 4 5 6),
     numbered!("DMA0_ITRIG_INMUX", ITRIG[0], NOTHING[0];
         0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22),
     numbered!("DMA0_OTRIG_INMUX", OTRIG[0], NOTHING[0]; 0 1 2 3),
@@ -129,7 +153,8 @@ pub(crate) const DMA_REGISTERS: [&[Modelled]; 5] = [
     ],
 ];
 
-pub(crate) const REGISTERS: &[Modelled] = &[
+/// Those of the CTIMERs and the pin interrupts.
+const SELECTS: &[Modelled] = &[
     Modelled { name: "TIMER0CAPTSEL0", offset: CAPTSEL[0], reset: Some(NO_CAPTURE) },
     Modelled { name: "TIMER0CAPTSEL1", offset: CAPTSEL[0] + 4, reset: Some(NO_CAPTURE) },
     Modelled { name: "TIMER0CAPTSEL2", offset: CAPTSEL[0] + 8, reset: Some(NO_CAPTURE) },
@@ -290,6 +315,9 @@ impl Block for Inputmux {
         if let Some((dma, register)) = of_dma(offset) {
             return dma_read(&shared.dma_inputs[dma], register);
         }
+        if let Some(&select) = shared.sct_inputs.get(offset as usize / 4) {
+            return Ok(select);
+        }
         match capture(offset) {
             Some((timer, input)) => Ok(shared.captures[timer][input]),
             None => Ok(shared.pin_inputs[input(offset)?]),
@@ -301,6 +329,17 @@ impl Block for Inputmux {
             let inputs = &mut cx.shared_mut::<Shared>().dma_inputs[dma];
             dma_write(inputs, dma, register, value)?;
             self.dma_tell(dma, cx);
+            return Ok(());
+        }
+        if (offset as usize) < 4 * SCT_MUXES {
+            if value >= 0x20 {
+                return Err(Refused::Unmodelled(RESERVED));
+            }
+            if value < 0x18 && sct_line(value).is_none() {
+                let what = "an input of the SCTimer but from a pin, a CTIMER or the comparator";
+                return Err(Refused::Unmodelled(what));
+            }
+            cx.shared_mut::<Shared>().sct_inputs[offset as usize / 4] = value;
             return Ok(());
         }
         if let Some((timer, input)) = capture(offset) {
@@ -338,7 +377,7 @@ impl Block for Inputmux {
     fn reset_alone(&mut self, cx: &mut BusCx) -> Result<(), &'static str> {
         let shared = cx.shared_mut::<Shared>();
         (shared.pin_inputs, shared.captures) = (RESET, CAPTURES_RESET);
-        shared.dma_inputs = DMA_RESET;
+        (shared.sct_inputs, shared.dma_inputs) = (SCT_RESET, DMA_RESET);
         (0..DMAS).for_each(|dma| self.dma_tell(dma, cx));
         Ok(())
     }

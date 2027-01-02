@@ -61,20 +61,25 @@ What changes for users of `microsim-lpc`.
   0.
 - LPC55S69: the CTIMERs, with their function clocks, matches, PWM and match
   outputs, captures and counter mode.
+- LPC55S69: the SCTimer, as one counter of 32 bits or two of 16, with its
+  events, states, outputs, captures, DMA requests and interrupt. Its inputs
+  are pins, CTIMERs and the comparator. An input that floats is a finding, and
+  so is one without INSYNC above 100 MHz. Input 7 and the clock modes 2 and 3
+  are faults.
 - LPC55S69: the DMAs, DMA0 and DMA1, with linked descriptors, bursts, priorities
-  and chained channels, and the triggers by software, pin interrupts, CTIMERs and
-  the comparator. The FIFOs of the USARTs and SPIs and the data of the I2Cs
-  request transfers. The triggers of the SCTimer and the Hash-Crypt engine are
-  faults.
+  and chained channels, and the triggers by software, pin interrupts, CTIMERs,
+  the SCTimer and the comparator. The FIFOs of the USARTs and SPIs and the
+  data of the I2Cs request transfers. A trigger by the Hash-Crypt engine is a
+  fault.
 - LPC55S69: the ADC, with its calibration, sequences of commands, priorities,
   averages, compares, FIFOs and DMA requests, triggered by software, pin
-  interrupts, CTIMERs and the comparator. A trigger can abort the sequence of
-  another and clear its FIFO. To restart that is a fault, as erratum ADC.1 says
-  that it does not work. A conversion before the calibration, one without the 1 V
-  reference and an input that IOCON does not connect are findings. The
-  temperature sensor and the other triggers are faults. On revision 0A the analog switches of eight pins are
-  inverted, and an offset calibration needs accesses to end, as erratum ADC.2
-  describes.
+  interrupts, CTIMERs, the SCTimer and the comparator. A trigger can abort the
+  sequence of another and clear its FIFO. To restart that is a fault, as
+  erratum ADC.1 says that it does not work. A conversion before the
+  calibration, one without the 1 V reference and an input that IOCON does not
+  connect are findings. The temperature sensor and the other triggers are
+  faults. On revision 0A the analog switches of eight pins are inverted, and
+  an offset calibration needs accesses to end, as erratum ADC.2 describes.
 - LPC55S69: the comparator, with its voltage ladder, hysteresis, delays and
   interrupt. The CTIMERs can capture its output. Its filter is a fault. On
   revision 0A it has no hysteresis, as erratum CMP.1 describes.

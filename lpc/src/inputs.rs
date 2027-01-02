@@ -7,7 +7,7 @@ use microsim_core::sim::net::Level;
 use crate::Shared;
 use crate::pads::{LineId, line_doubt};
 
-/// The most inputs that a timer has.
+/// The inputs of a CTIMER and of UTICK.
 pub(crate) const INPUTS: usize = 4;
 
 /// The levels of a timer's inputs. One that is used and whose level is not
@@ -30,12 +30,12 @@ impl Inputs {
     pub fn take(
         &mut self,
         used: u32,
-        lines: [Option<LineId>; INPUTS],
+        lines: &[Option<LineId>],
         by: &'static str,
         cx: &mut BusCx,
     ) -> u32 {
         let mut doubtful = 0;
-        for (input, id) in lines.into_iter().enumerate() {
+        for (input, &id) in lines.iter().enumerate() {
             let bit = 1 << input;
             if used & bit == 0 {
                 continue;
@@ -63,9 +63,9 @@ impl Inputs {
     }
 
     /// The changes of those that are used.
-    pub fn waits(&self, lines: [Option<LineId>; INPUTS], cx: &BusCx) -> Vec<WaitFor> {
-        let used = lines.into_iter().enumerate().filter(|(input, _)| self.used >> input & 1 != 0);
+    pub fn waits(&self, lines: &[Option<LineId>], cx: &BusCx) -> Vec<WaitFor> {
+        let used = lines.iter().enumerate().filter(|(input, _)| self.used >> input & 1 != 0);
         let pads = &cx.shared::<Shared>().pads;
-        used.filter_map(|(_, id)| Some(WaitFor::Net(pads.line(id?).source(id?)))).collect()
+        used.filter_map(|(_, &id)| Some(WaitFor::Net(pads.line(id?).source(id?)))).collect()
     }
 }

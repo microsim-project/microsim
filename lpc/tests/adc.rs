@@ -718,15 +718,33 @@ fn restarting_a_resynchronized_sequence_is_a_fault() {
     assert!(fault.contains("ADC.1"), "{fault}");
 }
 
-/// Table 738: the triggers 2 to 4 are the SCTimer's, which has no model. They
-/// can be enabled, and software can give them too.
+/// Table 738: the outputs 4, 5 and 9 of the SCTimer are the hardware triggers 2
+/// to 4.
 #[test]
-fn the_triggers_of_the_sctimer_can_be_enabled() {
-    let mut b = adc();
-    b.command_set(BANDGAP, 0);
-    for n in 2..=4 {
-        b.write(tctrl(n), HTEN | command(1));
-        assert_eq!(b.convert(1 << n) >> 16 & 0xF, n);
+fn the_sctimer_can_trigger_conversions() {
+    for (trigger, output) in [(2, 4), (3, 5), (4, 9)] {
+        let mut b = adc();
+        b.write(AHBCLKCTRLSET1, 1 << 2);
+        b.write(cmdl(1), BANDGAP);
+        b.write(tctrl(trigger), command(1) | HTEN);
+        // Toggle the output at each match, which limits the counter, every 50
+        // us.
+        let registers = [
+            (0x000, 1 | 1 << 7 | 1 << 17),
+            (0x100, 599),
+            (0x304, 1 << 12),
+            (0x300, 1),
+            (0x500 + 8 * output, 1),
+            (0x504 + 8 * output, 1),
+            (0x058, 3 << (2 * output)),
+            (0x004, 0),
+        ];
+        for (offset, value) in registers {
+            b.write(0x4008_5000 + offset, value);
+        }
+        b.wait(Time::from_us(380)).unwrap();
+        assert_eq!(b.results(0), 4, "output {output}");
+        assert_eq!(b.read(resfifo(0)) >> 16 & 0xF, trigger);
     }
 }
 

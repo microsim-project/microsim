@@ -27,7 +27,7 @@ drivers=$sdk/drivers
 build=../../../target/tmp/mcux-build
 cmsis=$build/cmsis
 mkdir -p "$cmsis" "$build/objects/digest" "$build/objects/logic" "$build/objects/meter" \
-    "$build/objects/secret" "$build/objects/update" "$build/objects/vault" \
+    "$build/objects/pwm" "$build/objects/secret" "$build/objects/update" "$build/objects/vault" \
     "$build/objects/serial" "$build/objects/serial1"
 
 # The core's headers, of CMSIS 5.9.0.
@@ -59,7 +59,8 @@ cc="arm-none-eabi-gcc -mcpu=cortex-m33 -mthumb -mfloat-abi=hard -mfpu=fpv5-sp-d1
     -isystem $drivers/lpadc -isystem $drivers/lpc_crc -isystem $drivers/lpc_dma -isystem $drivers/lpc_gpio -isystem $drivers/lpc_iocon -isystem $drivers/mrt
     -isystem $drivers/lpc_rtc -isystem $drivers/ostimer -isystem $drivers/pint -isystem $drivers/plu
     -isystem $drivers/utick -isystem $drivers/wwdt
-    -isystem $drivers/hashcrypt -isystem $drivers/prince -isystem $drivers/puf -isystem $drivers/rng_1"
+    -isystem $drivers/hashcrypt -isystem $drivers/prince -isystem $drivers/puf -isystem $drivers/rng_1
+    -isystem $drivers/sctimer"
 
 # The SDK is not free of warnings.
 compile() {
@@ -91,6 +92,7 @@ for source in "$drivers"/cmp_1/fsl_cmp.c "$drivers"/lpc_crc/fsl_crc.c "$drivers"
     compile "$build/objects/logic" "$source"
 done
 
+compile "$build/objects/pwm" "$drivers"/sctimer/fsl_sctimer.c
 compile "$build/objects/update" "$drivers"/iap1/fsl_iap.c
 for source in "$drivers"/hashcrypt/fsl_hashcrypt.c "$drivers"/rng_1/fsl_rng.c; do
     compile "$build/objects/digest" "$source"
@@ -125,7 +127,7 @@ $second -w -nostartfiles -nostdlib -T "$chip/gcc/LPC55S69_cm33_core1_ram.ld" \
 arm-none-eabi-objcopy -O binary "$build/cpu1.elf" "$build/cpu1.bin"
 $cc -c -I"$build" -o "$build/objects/pair/image.o" pair/image.S
 
-for program in blink digest eeprom flash hello logic meter pair secret serial serial1 timers update vault watch; do
+for program in blink digest eeprom flash hello logic meter pair pwm secret serial serial1 timers update vault watch; do
     source=$program.c
     extra=
     [ ! -d "$program" ] || source=$program/$program.c
