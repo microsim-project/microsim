@@ -80,8 +80,12 @@
 //! the supply of its host, USB0, the only functions with a model yet. Of what a
 //! Flexcomm interface can be, that is the USART in asynchronous mode, the SPI
 //! and the I2C. PINT, with the pins that INPUTMUX selects, and the GINTs have
-//! their interrupts. A board can wire them, the pads of the crystals and those
-//! of the USB ports, as nothing drives or reads the others.
+//! their interrupts. A board can wire them, RESETN, the pads of the crystals
+//! and those of the USB ports, as nothing drives or reads the others.
+//!
+//! A low level on RESETN resets the chip and holds it in reset. Erratum GPIO.1,
+//! a low pulse on four pins of revision 0A while VDD rises, has no model, as
+//! VDD is there at once.
 //!
 //! USB0 and USB1 are devices. USB1, with its PHY, works at full speed, as on a
 //! full-speed host, as no high-speed one can be simulated. Of the host
@@ -167,6 +171,7 @@ use crate::plu::{self, Plu};
 use crate::pmc::{self, Pmc};
 use crate::prince::{self, Prince};
 use crate::puf::{self, Puf};
+use crate::reset_pin::{self, ResetPin};
 use crate::rng::{self, Noise, Rng};
 use crate::rom::{self, Rom};
 use crate::rtc::{self, Rtc};
@@ -519,11 +524,16 @@ impl Config {
             false => secure_refuse(&mut builder),
         }
         let (thresholds, drivers) = self.characteristics(sim).map_err(refused)?;
-        let pads = Pads::new(sim, chip, lines, &pads, (rails, &thresholds), &drivers);
+        let levels = (rails, &thresholds[..]);
+        let &net = pads.get(reset_pin::NAME).ok_or_else(|| refused("it has no RESETN".into()))?;
+        let reset_pin = ResetPin::new(sim, net, levels, &drivers);
+        let pads = Pads::new(sim, chip, lines, &pads, levels, &drivers);
         let mut pads = pads.map_err(refused)?;
         pads.inverted_switches = silicon.inverted_switches;
         shared_add(&mut builder, silicon, tree, functions, (pads, security));
-        builder.unmapped("BOOT", self.boot().map_err(refused)?);
+        builder.unmapped("BOOT", self.boot(reset_pin).map_err(refused)?);
+        // After the boot, so that the pin has the last word.
+        builder.unmapped("RESETN", reset_pin.watch());
         Ok(builder)
     }
 
@@ -534,11 +544,11 @@ impl Config {
     }
 
     /// What the boot ROM does before the program.
-    fn boot(&self) -> Result<Async<Boot>, String> {
+    fn boot(&self, reset_pin: ResetPin) -> Result<Async<Boot>, String> {
         let (flash, _) = memory(self.device, "flash")?;
         let (pfr, _) = memory(self.device, "pfr")?;
         let blocks = [flash, pfr, self.base("PUF")?, self.base("FLASH")?];
-        Ok(boot::new(blocks, self.trust_zone, self.preset_table()))
+        Ok(boot::new(blocks, self.trust_zone, self.preset_table(), reset_pin))
     }
 
     /// The comparator, whose interrupt the PMC has.
@@ -1138,7 +1148,9 @@ fn pads_wire(
     let package = chip.packages.iter().find(|package| package.name == part.package);
     let pads = package.into_iter().flat_map(|package| package.pins.iter());
     let pads = pads.flat_map(|(_, pads)| pads).filter(|pad| {
-        ["PIO", "XTAL", "USB0_D", "USB1_D", "USB1_VBUS"].iter().any(|kind| pad.starts_with(kind))
+        ["PIO", "RESETN", "XTAL", "USB0_D", "USB1_D", "USB1_VBUS"]
+            .iter()
+            .any(|kind| pad.starts_with(kind))
     });
     let pads: BTreeMap<&str, NetId> = pads
         .map(|pad| (&pad[..], board.remove(pad).unwrap_or_else(|| sim.net_add(&pad[..]))))

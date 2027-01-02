@@ -117,3 +117,5 @@ What changes for users of `microsim-lpc`.
 - LPC55S69: the cycle counter of each CPU's DWT, CYCCNT.
 - LPC55S69: the reference clock of each CPU's SysTick, which SYSTICKCLKSELn and
   SYSTICKCLKDIVn select.
+- LPC55S69: RESETN, which resets the chip while it is low. A pulse that its filter
+  may or may not take is a finding.

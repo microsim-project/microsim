@@ -34,6 +34,7 @@ What changes for users of `microsim-core`.
   `BusCx::core_reset` holds one in reset alone. `BusCx::core_release_with` lets
   it out with a vector table, for a core that takes `Core::reset_with`, and
   `Builder::second_config` has it differ from the first.
+- The time of a chip with two cores passes while a peripheral holds it in reset.
 - `BusCx::core_restart` has a peripheral reset a core alone, also that of a chip
   with a single core.
 - `chip::layout::Memory` keeps the reservations of a chip's global exclusive

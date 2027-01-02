@@ -54,7 +54,11 @@ const SHOW: u32 = DEV + 0x34;
 /// Writing resets the second core, which starts again at once.
 const RESTART: u32 = DEV + 0x3C;
 
+/// Writing resets the chip, and holds it in reset for [`HELD_CYCLES`].
+const RESET: u32 = DEV + 0x40;
+
 const SLOW_DELAY: u64 = 10;
+const HELD_CYCLES: u64 = 100;
 const HALT_CYCLES: u64 = 4;
 
 #[derive(Clone, Default)]
@@ -99,6 +103,7 @@ impl MemoryMapped for Dev {
             SHOW => cx.core_lines_hide(1, Lines::NONE),
             COUNT => self.count += 1,
             SEND => cx.event_send(),
+            RESET => cx.hold_in_reset(Reset::External),
             TELL => cx.core_signal(1, Signal { number: 5, data: [0; 2] }),
             REQUEST => self.irq = Some((cx.cycle, 1)),
             _ => return Err(PeripheralFault::NoModel { register: None, offset: addr - DEV }),
@@ -116,6 +121,10 @@ impl Registers for Dev {
 }
 
 async fn run(cx: Cx<Dev>) {
+    if cx.running_since().is_none() {
+        cx.clocks(HELD_CYCLES).await;
+        cx.access(|_, bus| bus.reset_release());
+    }
     let answer = async {
         loop {
             let deferred = cx.deferred().await;
@@ -451,6 +460,18 @@ fn a_reset_of_the_chip_starts_both_cores_again() {
 }
 
 /// Where a run is cut into parts makes no difference to what the cores do.
+/// The time passes for both, although neither idles.
+#[test]
+fn a_chip_held_in_reset_has_got_as_far_as_the_run() {
+    let mut chip = chip(&[Op::Write(RESET)], running(&[Op::Read(CORE)]), None);
+    chip.run_until(Time::from_us(50)).expect("the chip runs");
+    assert!(chip.chip.held_in_reset());
+    assert_eq!(chip.cycles(), 50);
+    // The first core writes at the end of its cycle 0.
+    chip.run_until(Time::from_us(150)).expect("the chip runs");
+    assert_eq!(chip.core(1).done, [(0, Done::Read(1)), (101, Done::Read(1))]);
+}
+
 #[test]
 fn runs_in_steps_do_as_one_run_does() {
     let build = || {

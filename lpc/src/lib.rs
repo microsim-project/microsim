@@ -36,6 +36,7 @@ mod plu;
 mod pmc;
 mod prince;
 mod puf;
+mod reset_pin;
 mod rng;
 mod rom;
 mod rtc;

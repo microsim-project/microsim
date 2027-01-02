@@ -5,6 +5,7 @@
 use microsim_core::FindingKind;
 use microsim_core::peripheral::{Reset, Size};
 use microsim_core::sim::Time;
+use microsim_core::sim::net::{Drive, Level};
 use microsim_lpc::lpc55s69::Standalone;
 
 use crate::bench::{Bench, PMC, SYSCON, config};
@@ -172,4 +173,89 @@ fn revision_0a_runs_at_up_to_100_mhz() {
     assert_eq!(findings("0A", 100, 53, 26), []);
     assert_eq!(findings("0A", 101, 53, 26), too_fast);
     assert_eq!(findings("1B", 101, 53, 26), []);
+}
+
+const PADRESET: u32 = 1 << 5;
+
+/// Data sheet table 3: "A LOW on this pin resets the device". UM11126 section
+/// 4.6.1: "The reset remains asserted until the external reset is released".
+#[test]
+fn a_low_resetn_holds_the_chip_in_reset() {
+    let mut b = Bench::new();
+    let pin = b.driver_add("RESETN");
+    b.write(AHBCLKDIV, 1);
+    b.drive(pin, Drive::Low);
+    b.wait(Time::from_us(10)).unwrap();
+    assert!(b.0.chip.held_in_reset());
+    b.wait(Time::from_ms(1)).unwrap();
+    assert!(b.0.chip.held_in_reset());
+    b.drive(pin, Drive::HighZ);
+    b.wait(Time::from_us(10)).unwrap();
+    assert!(!b.0.chip.held_in_reset());
+    assert_eq!((b.read(AHBCLKDIV), b.read(AOREG1)), (0, PADRESET));
+    assert_eq!(b.findings(), []);
+}
+
+/// Data sheet table 4: RESETN is an input with a pull-up after reset, and "can
+/// be left unconnected".
+#[test]
+fn resetn_pulls_itself_up() {
+    let mut b = Bench::new();
+    b.wait(Time::from_us(10)).unwrap();
+    assert_eq!(b.level("RESETN"), Level::High);
+    assert!(!b.0.chip.held_in_reset());
+}
+
+/// UM11126 section 4.6.1. Section 13.4.13: POR of AOREG1.
+#[test]
+fn a_resetn_low_from_power_on_extends_the_power_on_reset() {
+    let mut b = Bench::new();
+    let pin = b.driver_add("RESETN");
+    b.drive(pin, Drive::Low);
+    b.wait(Time::from_ms(1)).unwrap();
+    assert!(b.0.chip.held_in_reset());
+    b.drive(pin, Drive::HighZ);
+    b.wait(Time::from_us(10)).unwrap();
+    assert!(!b.0.chip.held_in_reset());
+    assert_eq!(b.read(AOREG1), 1 << 4);
+}
+
+/// Data sheet table 3, note 7: "Pulse width of spikes or glitches suppressed by
+/// input filter is from 3 ns to 20 ns (simulated value)".
+#[test]
+fn resetn_filters_short_pulses() {
+    let short = (FindingKind::PulseDuration, "the RESETN pin");
+    for (ns, resets, finding) in [
+        (2, false, None),
+        (3, false, None),
+        (4, false, Some(short)),
+        (19, false, Some(short)),
+        (20, true, None),
+        (200, true, None),
+    ] {
+        // Within a cycle of 83 ns, and across an edge.
+        for offset in [10, 75] {
+            let mut b = Bench::new();
+            b.0.sim.allow(FindingKind::PulseDuration);
+            let pin = b.driver_add("RESETN");
+            b.wait(Time::from_us(10)).unwrap();
+            b.write(AHBCLKDIV, 1);
+            let start = b.0.time_of_cycle(b.0.cycles() + 20) + Time::from_ns(offset);
+            b.drive_at(pin, vec![(start, Drive::Low), (start + Time::from_ns(ns), Drive::HighZ)]);
+            b.wait(Time::from_us(10)).unwrap();
+            assert!(!b.0.chip.held_in_reset());
+            assert_eq!(b.read(AHBCLKDIV), u32::from(!resets), "{ns} ns at {offset}");
+            assert_eq!(b.findings(), Vec::from_iter(finding), "{ns} ns at {offset}");
+        }
+    }
+}
+
+#[test]
+fn a_resetn_whose_level_nobody_knows_is_a_finding() {
+    let mut b = Bench::new();
+    let pin = b.driver_add("RESETN");
+    b.wait(Time::from_us(10)).unwrap();
+    b.drive(pin, Drive::Unknown);
+    let fault = b.wait(Time::from_us(10)).unwrap_err().to_string();
+    assert!(fault.contains("RESETN"), "{fault}");
 }

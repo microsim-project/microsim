@@ -1370,7 +1370,9 @@ impl<C: Core> Cpu for Machine<C> {
                 parked.reached = parked.reached.max(target);
             } else if progress.waiting.is_some() {
                 // The access is yet to come, at an edge that was put off.
-            } else if !both || matches!(progress.state, State::Idle | State::Polled(_)) {
+            } else if !both || !matches!(progress.state, State::Held | State::Paused(_)) {
+                // A core that runs did nothing either: the chip was held in
+                // reset.
                 self.idle_skip(core, target);
             }
         }

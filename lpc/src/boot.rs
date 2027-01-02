@@ -17,7 +17,8 @@
 //! that does so on revision 1B is in `rom/rom.c` of this crate. In what order
 //! it writes the registers is a choice of this model.
 //!
-//! A reset by the program is one of the whole chip, and takes a cycle. CPU0
+//! A reset by the program is one of the whole chip, and takes a cycle. So does
+//! the start after RESETN has risen: see [`crate::reset_pin`]. CPU0
 //! waits for a CRC, a cycle for each 1 kB, and for the code that applies a
 //! preset.
 //!
@@ -57,6 +58,7 @@ use microsim_core::peripheral::{BusCx, MemoryMapped, Signal, Size};
 
 use crate::flash::{self, PAGE};
 use crate::puf::ACTIVATION_WORDS;
+use crate::reset_pin::ResetPin;
 use crate::{SECURE, Shared, pfr, security};
 
 /// Offsets in the image: the first stack pointer, the reset vector, the length
@@ -145,6 +147,8 @@ pub(crate) struct Boot {
     /// Where the PUF and the flash controller are.
     puf: u32,
     controller: u32,
+    /// RESETN, which the start waits for.
+    reset_pin: ResetPin,
 }
 
 impl MemoryMapped for Boot {
@@ -161,16 +165,20 @@ impl Registers for Boot {}
 
 /// The boot of a chip whose flash is at `flash` and its protected flash region
 /// at `pfr`, and which applies a preset by the program with its vector table at
-/// `preset`. Its PUF is at `puf` and its flash controller at `controller`.
+/// `preset`. Its PUF is at `puf` and its flash controller at `controller`, and
+/// it waits for `reset_pin`.
 pub(crate) fn new(
     [flash, pfr, puf, controller]: [u32; 4],
     trust_zone: bool,
     preset: Option<u32>,
+    reset_pin: ResetPin,
 ) -> Async<Boot> {
-    Async::new(Boot { flash, pfr, trust_zone, preset, puf, controller }, run)
+    Async::new(Boot { flash, pfr, trust_zone, preset, puf, controller, reset_pin }, run)
 }
 
 async fn run(cx: Cx<Boot>) {
+    let reset_pin = cx.regs(|boot| boot.reset_pin);
+    reset_pin.released(&cx).await;
     if let Err(fault) = start(&cx).await {
         cx.fault(fault);
     }
