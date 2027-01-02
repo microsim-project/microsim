@@ -14,15 +14,15 @@ needs. For an STM32:
 
 ```toml
 [dev-dependencies]
-microsim = { version = "0.2", features = ["stm32"] }
+microsim = { version = "0.3", features = ["stm32"] }
 
 # Optional: a simulation runs much slower without optimisation.
 [profile.dev.package."*"]
 opt-level = 2
 ```
 
-From version 0.3, each series of the STM32 has a feature too, such as `stm32c0`.
-Prefer it to `stm32`, which builds every series.
+Each series of the STM32 has a feature too, such as `stm32c0`. Prefer it to
+`stm32`, which builds every series.
 
 The other families are `avr`, `py32`, `ch32`, `rp`, `nrf`, `lpc`, `esp`, `stm8`,
 `msp430` and `wdc`.

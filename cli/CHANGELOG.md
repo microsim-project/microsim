@@ -2,7 +2,7 @@
 
 What changes for users of `microsim-cli`.
 
-## 0.3.0 (unreleased)
+## 0.3.0
 
 - Needs Rust 1.95 or later. It was 1.91.
 - Runs firmware on the CH32V003. `--swio` attaches a debug probe to it and

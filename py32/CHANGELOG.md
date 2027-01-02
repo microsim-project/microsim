@@ -2,34 +2,29 @@
 
 What changes for users of `microsim-py32`.
 
-## 0.3.0 (unreleased)
+## 0.3.0
 
-- Breaking: uses `microsim-arm` 0.3.0, `microsim-core` 0.3.0, `microsim-desc`
-  0.3.0, `microsim-proto` 0.3.0 and `microsim-stm32` 0.3.0.
+Adds the PY32F021, PY32F031, PY32F032, PY32F040-E, PY32F071-E, PY32F072-E,
+PY32L020 and PY32L090, and the time-triggered mode of the PY32F072's CAN
+controller.
+
+### Breaking changes
+
+- Uses `microsim-arm` 0.3.0, `microsim-core` 0.3.0, `microsim-desc` 0.3.0,
+  `microsim-proto` 0.3.0 and `microsim-stm32` 0.3.0.
 - Needs Rust 1.95 or later. It was 1.91.
-- PY32F07x: The PLL triples 16 MHz too, which its manual requires for the USB
-  device.
-- PY32F07x: A request without data ends without DataEnd too, and sets SetupEnd.
-  USB_INTRE ignores the enables of endpoints 6 and 7, which are not there, and
-  INMAXP and OUTMAXP can be written as half-words.
-- PY32F072: The CAN controller has its time-triggered mode, with the time stamps
-  of messages, and RBALL, which stores messages with errors. ROP and CES in
-  CAN_TSNCR work.
-- PY32F030: A division of the HSI by HSIDIV is a finding on the parts marked
-  "-E", such as the PY32F030K28T6-E, as AN1065 does not support it there.
-- PY32F040, PY32F07x: RSTCAL in ADC_CR2 is no longer a fault, and reads as 0.
-- PY32F002B, PY32F002B-C: FLASHRST in RCC_AHBRSTR resets the flash's interface.
-- FLASH_ACR takes its reserved bits as Puya's SVD has them too.
-- A timer's register that holds 0 can be read without the timer's clock.
-- A write that disables a channel of the DMA can change the other bits of
-  DMA_CCRx.
-- The timers take a halfword write to every register, which the APB bridge
-  copies into both halves of the word. The manuals of the PY32F002A, PY32F002B
-  and PY32F002B-C do not say so, and there it is a fault if the other half of
-  the register has bits. That includes a write to the reserved upper half, which
-  worked before.
-- PY32F040, PY32F07x: The fault for the ETR of TIM3, which AN1034E has disabled
-  before version C, names it.
+
+### New chips
+
+- Adds the PY32F021, in `py32f021`, with the models of the PY32F031. It has no
+  LCD controller, LSE, I2C2 or USART3. Selecting one of the pin functions that
+  its datasheet has for I2C2 is a fault.
+- Adds the PY32F031, in `py32f031`, with models of all its peripherals. Among
+  them is a CORDIC unit for sines, arctangents and square roots, which the other
+  chips lack. The documentation of the models says what differs from the other
+  chips.
+- Adds the PY32F032, in `py32f032`, in its versions A and B, whose parts are
+  told apart by the `-B` at the end.
 - Adds the PY32F040-E, in `py32f040_e`, with the models of the PY32F040. It has
   no revisions, and AN1034E's errata are not about it. The documentation of the
   models says what differs, such as the division of the timers' clock, the
@@ -40,33 +35,53 @@ What changes for users of `microsim-py32`.
   is on another channel of the ADC and is a positive input of COMP3, whose
   negative input can be the comparators' divider, and the DAC's full scale is
   4095. AN1033E's errata are not about them.
-- Adds the PY32F031, in `py32f031`, with models of all its peripherals. Among
-  them is a CORDIC unit for sines, arctangents and square roots, which the other
-  chips lack. The documentation of the models says what differs from the other
-  chips.
-- Adds the PY32F021, in `py32f021`, with the models of the PY32F031. It has no
-  LCD controller, LSE, I2C2 or USART3. Selecting one of the pin functions that
-  its datasheet has for I2C2 is a fault.
-- Adds the PY32F032, in `py32f032`, in its versions A and B, whose parts are
-  told apart by the `-B` at the end.
 - Adds the PY32L020, in `py32l020`, with the models of the PY32F002B-C. Its HSI
   runs at 24 and 48 MHz alone, and its ADC has no channel for VCC. Deep_stop
   mode is a fault while the watchdog, the LPTIM on the LSI, a comparator or the
   LSE's clock security system is on, as the manual does not say what they do.
 - Adds the PY32L090, in `py32l090`, with models of all of its peripherals. The
   limits of Puya's application note AN1112 are findings.
+
+### PY32F040 and PY32F07x
+
+- PY32F072: The CAN controller has its time-triggered mode, with the time stamps
+  of messages, and RBALL, which stores messages with errors. ROP and CES in
+  CAN_TSNCR work.
+- PY32F07x: The PLL triples 16 MHz too, which its manual requires for the USB
+  device.
+- PY32F07x: A request without data ends without DataEnd too, and sets SetupEnd.
+  USB_INTRE ignores the enables of endpoints 6 and 7, which are not there, and
+  INMAXP and OUTMAXP can be written as half-words.
+- PY32F07x: The USB device works on a bus with both pull-downs of a host.
 - PY32F07x: COMP3 holds its output while RCC has its clock off, with a finding.
   It was a fault.
+- PY32F040, PY32F07x: At 1/6 duty the LCD controller drives SEG36 and SEG37, on
+  the pins of COM7 and COM6. It was a fault to enable them.
+- PY32F040, PY32F07x: RSTCAL in ADC_CR2 is no longer a fault, and reads as 0.
+- PY32F040, PY32F07x: The fault for the ETR of TIM3, which AN1034E has disabled
+  before version C, names it.
+
+### Other changes
+
+- The timers take a halfword write to every register, which the APB bridge
+  copies into both halves of the word. The manuals of the PY32F002A, PY32F002B
+  and PY32F002B-C do not say so, and there it is a fault if the other half of
+  the register has bits. That includes a write to the reserved upper half, which
+  worked before.
+- A timer's register that holds 0 can be read without the timer's clock.
+- A write that disables a channel of the DMA can change the other bits of
+  DMA_CCRx.
 - A hardware watchdog and LSECSSON in RCC_BDCR set LSION in RCC_CSR, and
   LSECSSON switches the LSI on. On the PY32F040 and the PY32F07x the LSI runs
   without LSION.
 - An LPTIM on the LSI or the LSE that a test bench enables in the cycle in which
   RCC switches its clock on counts from then. It was done at once.
+- PY32F030: A division of the HSI by HSIDIV is a finding on the parts marked
+  "-E", such as the PY32F030K28T6-E, as AN1065 does not support it there.
+- PY32F002B, PY32F002B-C: FLASHRST in RCC_AHBRSTR resets the flash's interface.
+- FLASH_ACR takes its reserved bits as Puya's SVD has them too.
 - `blueprint` takes the parts of the PY32F071 and the PY32F072, so that
   `microsim-registry` builds them by name.
-- PY32F040, PY32F07x: At 1/6 duty the LCD controller drives SEG36 and SEG37, on
-  the pins of COM7 and COM6. It was a fault to enable them.
-- PY32F07x: The USB device works on a bus with both pull-downs of a host.
 
 ## 0.2.0
 

@@ -2,7 +2,7 @@
 
 What changes for users of `microsim-loader`.
 
-## 0.3.0 (unreleased)
+## 0.3.0
 
 - Breaking: the noun comes first in the names of functions.
 - `elf_sections_parse`, which gives the sections of an ELF file at the addresses

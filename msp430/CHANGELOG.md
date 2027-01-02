@@ -2,36 +2,21 @@
 
 What changes for users of `microsim-msp430`.
 
-## 0.3.0 (unreleased)
+## 0.3.0
 
-- Breaking: the noun comes first in the names of functions.
-- Breaking: uses `microsim-core` 0.3.0, `microsim-desc` 0.3.0 and
-  `microsim-loader` 0.3.0.
-- Breaking: the name of a built chip, which its faults and findings show too, is
-  its part's, such as `MSP430G2553IN20`, not `MSP430G2553`.
+Counts external clocks as they come at the pins, and models the pin oscillator
+of the MSP430G2553 and the 1.2 V reference output of the MSP430FR2433.
+
+### Breaking changes
+
+- The noun comes first in the names of functions.
+- Uses `microsim-core` 0.3.0, `microsim-desc` 0.3.0 and `microsim-loader` 0.3.0.
+- The name of a built chip, which its faults and findings show too, is its
+  part's, such as `MSP430G2553IN20`, not `MSP430G2553`.
 - Needs Rust 1.95 or later. It was 1.91.
-- Timer_A counts the rising edges at TACLK and INCLK, TASSELx 00b and 11b,
-  whatever the pin reads: pulses at any time, as from a flow meter, which were
-  a fault, and a clock that changes while the timer counts it, which was a
-  fault too. A pulse shorter than 40 % of a period of the fastest fTA allows is
-  a finding, as is a pin that floats or whose level is not known.
-- The UARTs of USCI_A and eUSCI_A on UCLK, UCSSELx 00b, count its rising
-  edges, whatever the pin reads: pulses at any time, and a level, at which they
-  wait, which were a fault, and a clock that changes while they count it, which
-  was a fault too. In low-frequency mode they sample at the falls between the
-  rises. A pulse shorter than 40 % of a period of the fastest UCLK, and a bit
-  shorter than BITCLK allows, are findings.
-- The MSP430FR2433's I2C master on UCLKI, UCSSELx 00b, counts its rising edges
-  as the UARTs count UCLK's. A period of SCL that UCLKI's pulses make shorter
-  than fSCL allows is a finding.
-- The descriptions of the MSP430G2553 and the MSP430FR2433 give each
-  register's bits, those that its figure in the family's user's guide names,
-  but for the TLV's of the MSP430FR2433.
-- The MSP430FR2433's PMMCTL2 EXTREFEN, which was a fault, puts the 1.2-V
-  reference on P1.4/A4/VREF+ while A4 is selected with SYSCFG2's ADCPCTL4: at
-  a level nobody knows until the reference has settled, and at the chip's
-  parameter `VREF+`, 1.19 V typically, after. A load of more than 1 mA is a
-  finding. EXTREFEN without INTREFEN faults as undefined.
+
+### Additions
+
 - The MSP430G2553's pin oscillator, for capacitive touch, which was a fault:
   PxSEL2 without PxSEL makes a pin oscillate at a frequency that the capacitors
   from it to ground set, as a straight line of the period through the
@@ -39,6 +24,28 @@ What changes for users of `microsim-msp430`.
   and captures it at CCI2B, and INCLK floats while no pin oscillates. A load
   outside 10 pF to 100 pF, anything else on the pin, P2.6 and P2.7, and two
   oscillators at once fault.
+- The MSP430FR2433's PMMCTL2 EXTREFEN, which was a fault, puts the 1.2-V
+  reference on P1.4/A4/VREF+ while A4 is selected with SYSCFG2's ADCPCTL4: at a
+  level nobody knows until the reference has settled, and at the chip's
+  parameter `VREF+`, 1.19 V typically, after. A load of more than 1 mA is a
+  finding. EXTREFEN without INTREFEN faults as undefined.
+- Timer_A counts the rising edges at TACLK and INCLK, TASSELx 00b and 11b,
+  whatever the pin reads: pulses at any time, as from a flow meter, which were a
+  fault, and a clock that changes while the timer counts it, which was a fault
+  too. A pulse shorter than 40 % of a period of the fastest fTA allows is a
+  finding, as is a pin that floats or whose level is not known.
+- The UARTs of USCI_A and eUSCI_A on UCLK, UCSSELx 00b, count its rising edges,
+  whatever the pin reads: pulses at any time, and a level, at which they wait,
+  which were a fault, and a clock that changes while they count it, which was a
+  fault too. In low-frequency mode they sample at the falls between the rises. A
+  pulse shorter than 40 % of a period of the fastest UCLK, and a bit shorter
+  than BITCLK allows, are findings.
+- The MSP430FR2433's I2C master on UCLKI, UCSSELx 00b, counts its rising edges
+  as the UARTs count UCLK's. A period of SCL that UCLKI's pulses make shorter
+  than fSCL allows is a finding.
+- The descriptions of the MSP430G2553 and the MSP430FR2433 give each register's
+  bits, those that its figure in the family's user's guide names, but for the
+  TLV's of the MSP430FR2433.
 
 ## 0.2.0
 

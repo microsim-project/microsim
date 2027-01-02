@@ -45,11 +45,11 @@ and `wdc`, or `full` for everything.
 
 ```toml
 [dev-dependencies]
-microsim = { version = "0.2", features = ["stm32"] }
+microsim = { version = "0.3", features = ["stm32"] }
 ```
 
-From version 0.3, each series of the STM32 has a feature too, such as `stm32c0`.
-Prefer it to `stm32`, which builds every series.
+Each series of the STM32 has a feature too, such as `stm32c0`. Prefer it to
+`stm32`, which builds every series.
 
 The [documentation](https://docs.rs/microsim) lists the features and what each
 has.

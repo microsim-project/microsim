@@ -112,7 +112,7 @@ Not every peripheral of every chip is modelled. Firmware that touches one that
 is not stops with a fault that names it. [Supported
 hardware](docs/hardware.md) has the detail for every chip.
 
-The table is for the `main` branch. The released version 0.2 has fewer chips.
+The table is for the `main` branch, which can have more than the latest release.
 
 ## Getting started
 
@@ -121,18 +121,17 @@ family you need:
 
 ```toml
 [dev-dependencies]
-microsim = { version = "0.2", features = ["stm32"] }
+microsim = { version = "0.3", features = ["stm32"] }
 ```
 
-From version 0.3, each series of the STM32 has a feature too, such as `stm32c0`.
-Prefer it to `stm32`, which builds every series.
+Each series of the STM32 has a feature too, such as `stm32c0`. Prefer it to
+`stm32`, which builds every series.
 
 [Getting started](docs/guide/getting-started.md) in the book walks through a
 first test.
 
 To run firmware without writing any code, install the command-line tool. It has
-the AVR and STM32 chips, and from version 0.3 the CH32V003, the nRF52840 and the
-LPC55S69:
+the AVR and STM32 chips, the CH32V003, the nRF52840 and the LPC55S69:
 
 ```sh
 cargo install microsim-cli

@@ -2,20 +2,26 @@
 
 What changes for users of `microsim-board`.
 
-## 0.3.0 (unreleased)
+## 0.3.0
 
-- Breaking: the keys of board files are singular: `pin`, `param` and
-  `fuse`, which were `pins`, `params` and `fuses`. The fields of the types in
-  `file` keep their names.
-- Breaking: the noun comes first in the names of functions.
-- Breaking: uses `microsim-core` 0.3.0, `microsim-loader` 0.3.0,
-  `microsim-netlist` 0.2.0, `microsim-parts` 0.3.0 and `microsim-registry`
-  0.2.0.
+Ships five more boards, and has the keys of board files in the singular.
+
+### Breaking changes
+
+- The keys of board files are singular: `pin`, `param` and `fuse`, which were
+  `pins`, `params` and `fuses`. The fields of the types in `file` keep their
+  names.
+- The noun comes first in the names of functions.
+- Uses `microsim-core` 0.3.0, `microsim-loader` 0.3.0, `microsim-netlist` 0.2.0,
+  `microsim-parts` 0.3.0 and `microsim-registry` 0.2.0.
 - Needs Rust 1.95 or later. It was 1.91.
+
+### Additions
+
 - Has the board files of the NUCLEO-G071RB without its ST-LINK, of the Seeed
   Studio XIAO nRF52840, of the Raspberry Pi Pico W without its wireless chip, of
-  Pimoroni's Galactic Unicorn without its LEDs and of the ESP32-C3 Super Mini, in
-  `boards`.
+  Pimoroni's Galactic Unicorn without its LEDs and of the ESP32-C3 Super Mini,
+  in `boards`.
 - `catalogue::standard` has the 74HCS138 and the P-channel MOSFET SSM3J372R.
 - `fuse` in a board file also takes a whole fuse byte of an AVR, by the names
   `LOW`, `HIGH` and `EXTENDED`.

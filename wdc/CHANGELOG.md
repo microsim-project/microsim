@@ -2,7 +2,7 @@
 
 What changes for users of `microsim-wdc`.
 
-## 0.3.0 (unreleased)
+## 0.3.0
 
 - Breaking: the noun comes first in the names of functions.
 - Breaking: uses `microsim-core` 0.3.0, `microsim-desc` 0.3.0 and

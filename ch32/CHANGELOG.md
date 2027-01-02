@@ -2,12 +2,14 @@
 
 What changes for users of `microsim-ch32`.
 
-## 0.1.0 (unreleased)
+## 0.1.0
 
-- CH32V003: runs firmware from the flash on a QingKe V2A core, with RCC, the
-  GPIO ports, AFIO, EXTI, the DMA, TIM1, TIM2, USART1, SPI1, I2C1, ADC1, the
-  IWDG, the WWDG, PWR, EXTEN, the debug module, the flash interface, SysTick and
-  the PFIC. What a model lacks is a fault that names the register.
+The first release. It simulates WCH's CH32V003. What a model lacks is a fault
+that names the register.
+
+- Runs firmware from the flash on a QingKe V2A core, with RCC, the GPIO ports,
+  AFIO, EXTI, the DMA, TIM1, TIM2, USART1, SPI1, I2C1, ADC1, the IWDG, the WWDG,
+  PWR, EXTEN, the debug module, the flash interface, SysTick and the PFIC.
 - The option bytes are set with `Config::option`, or by firmware for the next
   reset. The write protection and the read protection keep the flash from
   changes.

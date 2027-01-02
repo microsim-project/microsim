@@ -2,52 +2,66 @@
 
 What changes for users of `microsim-proto`.
 
-## 0.3.0 (unreleased)
+## 0.3.0
 
-- Breaking: the noun comes first in the names of functions.
-- Breaking: uses `microsim-core` 0.3.0.
-- New: `i2s` has I²S, its justified variants and TDM: a `Receiver` and a
-  `Transmitter` for parts, and a test bench as the controller.
-- New: `sd` has the checksums of SD cards, `crc7` and `crc16`.
+Adds low and high speed to USB, CAN FD, I²S and TDM, and the checksums of SD
+cards.
+
+### Breaking changes
+
+- The noun comes first in the names of functions.
+- Uses `microsim-core` 0.3.0.
+- `usb::transaction::Endpoint` has `transactions`, `is_interrupt` and
+  `needs_ping`, and `OutReply` has `Last`.
+- `usb::Speed` has `High`, `usb::packet::TokenPid` `Ping`, `DataPid` `Data2` and
+  `MData`, `HandshakePid` `Nyet`, and `PacketError` `HighSpeedEop`.
+- `can::ErrorKind::Bit` has the bit that the node sent.
 - Needs Rust 1.95 or later. It was 1.91.
-- USB: low speed, 1.5 Mb/s. `Connection::with_speed` puts a connection on a bus
-  at a `Speed`, `transaction::Host::connect` a host on such a connection, and
+
+### USB
+
+- Low speed, 1.5 Mb/s. `Connection::with_speed` puts a connection on a bus at a
+  `Speed`, `transaction::Host::connect` a host on such a connection, and
   `Transceiver::keep_alive_send` sends the keep-alive of a low-speed bus.
-- USB: a line that a host pulls down and a device up is read by its voltage, so
-  that a board can have both pull-downs of a host. The level was unknown, which
-  was a finding. `Connection::levels` gives what a receiver reads of the lines.
-  A transceiver also works behind series resistors, as many boards have them.
-- USB: `Transceiver::reset_send_until` resets the bus until a future is done,
-  for a host whose firmware times the reset.
+- High speed, 480 Mb/s. `Connection::with_high_speed` makes an end capable of
+  it. `Transceiver::reset_send` of a host and `Transceiver::chirp` of a device
+  then agree on it during a reset, and `Transceiver::speed` says what the bus is
+  at. `packet::high_speed` has the symbols, and `Packet::from_bytes_at` takes
+  the packets of a speed.
+- `transaction::Host` and `Function` have the transactions of high speed: the
+  PING and NYET of bulk and control endpoints, with `OutReply::Last` and
+  `Function::ping`, and up to three isochronous transactions in a microframe.
+  `Transceiver::test_run` has a port in one of the test modes.
+- `Transceiver::reset_send_until` resets the bus until a future is done, for a
+  host whose firmware times the reset.
+- A line that a host pulls down and a device up is read by its voltage, so that
+  a board can have both pull-downs of a host. The level was unknown, which was a
+  finding. `Connection::levels` gives what a receiver reads of the lines. A
+  transceiver also works behind series resistors, as many boards have them.
+
+### CAN
+
+- Adds CAN FD, in ISO's format and in Bosch's. `can::Node::with_flexible` has a
+  node take part in it, with the timing of the data phase and the compensation
+  of the transceiver's delay in a `can::Flexible`. `can::Frame::flexible` is a
+  frame of up to 64 bytes.
 - `can::Host` has `signals_errors`, for a node that takes an error as a protocol
   exception instead of signalling it, and `damaged`, which hears what arrived of
   a frame before its error, as a `can::Fragment`.
-- Breaking: `can::ErrorKind::Bit` has the bit that the node sent.
 - `can::Mode` has `deaf`, for a node that sends but hears only itself.
   `can::Host` has `recoveries`, how long a node that is bus off waits, `pause`,
   for one that waits after its frames, and `signals_overload`.
 - `can::Mode` has `forced`, a level that TX has whatever the node sends, and
   `can::Connection` has `drive`, with which a host puts it there at once.
-- Adds CAN FD, in ISO's format and in Bosch's. `can::Node::with_flexible` has a
-  node take part in it, with the timing of the data phase and the compensation
-  of the transceiver's delay in a `can::Flexible`. `can::Frame::flexible` is a
-  frame of up to 64 bytes.
+
+### Other protocols
+
+- New: `i2s` has I²S, its justified variants and TDM: a `Receiver` and a
+  `Transmitter` for parts, and a test bench as the controller.
+- New: `sd` has the checksums of SD cards, `crc7` and `crc16`.
 - SPI: a `Target` with four data lines takes and sends bytes on two of them,
   with `dual_receive` and `dual_send`. `clocks` counts the clocks of a transfer,
   and `deselect_set` has /CS stay high for longer after one.
-- USB: high speed, 480 Mb/s. `Connection::with_high_speed` makes an end capable
-  of it. `Transceiver::reset_send` of a host and `Transceiver::chirp` of a device
-  then agree on it during a reset, and `Transceiver::speed` says what the bus is
-  at. `packet::high_speed` has the symbols, and `Packet::from_bytes_at` takes the
-  packets of a speed.
-- USB: `transaction::Host` and `Function` have the transactions of high speed: the
-  PING and NYET of bulk and control endpoints, with `OutReply::Last` and
-  `Function::ping`, and up to three isochronous transactions in a microframe.
-  `Transceiver::test_run` has a port in one of the test modes.
-- Breaking: `usb::transaction::Endpoint` has `transactions`, `is_interrupt` and
-  `needs_ping`, and `OutReply` has `Last`.
-- Breaking: `usb::Speed` has `High`, `usb::packet::TokenPid` `Ping`, `DataPid`
-  `Data2` and `MData`, `HandshakePid` `Nyet`, and `PacketError` `HighSpeedEop`.
 
 ## 0.2.0
 

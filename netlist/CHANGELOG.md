@@ -2,7 +2,7 @@
 
 What changes for users of `microsim-netlist`.
 
-## 0.2.0 (unreleased)
+## 0.2.0
 
 - Breaking: the noun comes first in the names of functions.
 - Needs Rust 1.95 or later. It was 1.91.

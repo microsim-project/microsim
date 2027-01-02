@@ -3,51 +3,76 @@
 What changes for users of `microsim`, as a summary of each crate that it
 re-exports. The crates' own changelogs have the detail.
 
-## 0.3.0 (unreleased)
+## 0.3.0
 
-- Each ARM architecture has a feature: `armv6m`, `armv7m` and `armv8m`. `arm`
-  turns on all of them, as before.
-- Each RISC-V core has a feature: `esp-rv`, `hazard3` and `qingke`. `riscv`
-  turns on all of them.
+Adds the RP2350, the nRF52840, the LPC55S69, the ESP32-C3, the CH32V003, 66
+ATtinys, seven STM32U5s and eight PY32s, and lets a build have only the chips
+that it needs.
+
+- Breaking: the noun comes first in the names of functions, in all crates.
 - Breaking: the features of the chips turn on only the ARM architecture of their
   cores, no longer `arm`. Turn on `arm` too to use the other cores of
   `microsim::arm`.
-- Breaking: the feature `py32` no longer turns on `stm32`. Turn on
-  `stm32` or the feature of a series too to use `microsim::stm32`.
-- Each series of the STM32 has a feature, which builds only its chips: `stm32c0`,
-  `stm32f3`, `stm32f4`, `stm32g0` and `stm32u5`. `stm32` turns on all of them, as
-  before.
+- Breaking: the feature `py32` no longer turns on `stm32`. Turn on `stm32` or
+  the feature of a series too to use `microsim::stm32`.
+- The new chips have the features `ch32`, `esp`, `lpc` and `nrf`. The ESP32-C3
+  has `esp32c3` too, which `esp` turns on.
+- There are features for parts of a family, which that of the family turns on,
+  as before:
+  - `stm32`: `stm32c0`, `stm32f3`, `stm32f4`, `stm32g0` and `stm32u5`.
+  - `avr`: `avr-classic`, `avr-rc` and `avr-xt`. `avr-rc` turns on
+    `avr-classic`.
+  - `rp`: `rp2040` and `rp2350`.
+  - `arm`: `armv6m`, `armv7m` and `armv8m`.
+  - `riscv`: `esp-rv`, `hazard3` and `qingke`.
 - Needs Rust 1.95 or later. It was 1.91.
-- core: Bump to 0.3.0.
-- loader: Bump to 0.3.0.
-- desc: Bump to 0.3.0.
-- registry: Bump to 0.2.0, which builds the STM32F303xE, the STM32F411xE and the
-  STM32U5s by their names.
-- proto: Bump to 0.3.0.
-- arm: Bump to 0.3.0.
-- avr: Bump to 0.3.0. The feature `avr-classic` has only the chips with the
-  classic core, `avr-rc` those and the ATtiny4, ATtiny5, ATtiny9, ATtiny10,
-  ATtiny20, ATtiny40, ATtiny102 and ATtiny104, `avr-xt` only the tinyAVR
-  0-, 1- and 2-series, and `avr` all of them.
-- riscv: Bump to 0.3.0, which adds the QingKe V2A core of the CH32V003 and the
+- core: Bumps to 0.3, which lets two cores share a chip, gives accesses rights,
+  as TrustZone and memory protection need them, adds wait states and a crossbar
+  between bus masters, and adds the air that radios share.
+- desc: Bumps to 0.3, which describes RISC-V cores and the reduced and the newer
+  AVR cores, and has every chip name its documents and symbols.
+- loader: Bumps to 0.3, which reads the sections of an ELF file.
+- registry: Bumps to 0.2, which builds the new chips, the STM32F303xE and the
+  STM32F411xE by the names of their parts.
+- arm: Bumps to 0.3, which completes the ARMv8-M core with the MPU, TrustZone,
+  FPv5-SP and coprocessors, lets two cores share a chip, models wait states, and
+  brings the cycles of the ARMv6-M and ARMv7-M cores closer to the hardware.
+- riscv: Bumps to 0.3, which adds the QingKe V2A core of the CH32V003 and the
   ESP-RISC-V CPU of the ESP32-C3.
-- stm8: Bump to 0.3.0.
-- stm32: Bump to 0.3.0.
-- py32: Bump to 0.3.0.
-- ch32: New, at 0.1.0.
-- msp430: Bump to 0.3.0.
-- rp: Bump to 0.3.0, which adds the RP2350 with its two cores, each a Cortex-M33
-  or a Hazard3, its memories, its clocks, its GPIOs, its UARTs, its SPIs, its
-  I2Cs, its ADC, its timers, its PWM, its DMA, its PIO blocks, its USB
-  controller and its external flash. The feature `rp2040` has only the RP2040, `rp2350` only the RP2350, and
-  `rp` both.
-- lpc: New, at 0.1.0.
-- nrf: New, at 0.1.0.
-- esp: New, at 0.1.0.
-- wdc: Bump to 0.3.0.
-- devices: Bump to 0.3.0.
-- parts: Bump to 0.3.0.
-- board: Bump to 0.3.0.
+- stm32: Bumps to 0.3, which adds the STM32U535, STM32U575, STM32U585,
+  STM32U595, STM32U599, STM32U5A5 and STM32U5A9, models nearly all peripherals
+  of the STM32U545, its low-power modes and TrustZone, and brings the STM32F411
+  closer to the hardware. The pin BOOT0 of the STM32F303 and the STM32F411 has
+  to be wired.
+- py32: Bumps to 0.3, which adds the PY32F021, PY32F031, PY32F032, PY32F040-E,
+  PY32F071-E, PY32F072-E, PY32L020 and PY32L090.
+- rp: Bumps to 0.3, which adds the RP2350, with Cortex-M33 and Hazard3 cores,
+  and models the RP2040's core 1, ADC, watchdog, low-power states, USB
+  controller as a host and contention of the bus. Much of the RP2040's timing is
+  now as measured on a chip.
+- avr: Bumps to 0.3, which adds 66 ATtinys, from the ATtiny4 to the ATtiny3227,
+  completes the USART and the USB device of the ATmegas, trims the RC
+  oscillator, and models the silicon revisions of the ATmega328P.
+- ch32: New at 0.1, with the CH32V003.
+- esp: New at 0.1, with the ESP32-C3, but for its radio.
+- lpc: New at 0.1, with the LPC55S69.
+- nrf: New at 0.1, with the nRF52840.
+- stm8: Bumps to 0.3, which corrects the core where it differs from an
+  STM8S103F3, and builds the STM8S105 and STM8S207 in 32-pin packages.
+- msp430: Bumps to 0.3, which counts external clocks as they come at the pins,
+  and models the pin oscillator of the MSP430G2553 and the 1.2 V reference
+  output of the MSP430FR2433.
+- wdc: Bumps to 0.3, for core 0.3.
+- parts: Bumps to 0.3, which adds serial and parallel memories, an SD card, a
+  display, audio parts and a USB keyboard, and has the W25Q16JV program and
+  erase its memory.
+- devices: Bumps to 0.3, which adds low and high speed and mass storage to the
+  USB host, CAN FD, a debug probe for the CH32V003, a matrix of LEDs and a
+  radio.
+- proto: Bumps to 0.3, which adds low and high speed to USB, CAN FD, I²S and
+  TDM.
+- board: Bumps to 0.3, which ships five more boards, and has the keys of board
+  files in the singular.
 
 ## 0.2.0
 
