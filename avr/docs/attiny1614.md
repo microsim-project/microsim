@@ -38,9 +38,9 @@ of what the datasheet rules out or leaves open.
 - **PTC**: the touch controller has no model.
 - **ADCs**: the temperature sensor, and a sleep mode that stops it during a
   conversion.
-- **USART0**: the auto-baud modes, the infrared mode and its event, RS-485 mode
-  other than in asynchronous mode, multi-processor mode in master SPI mode, a
-  write of TXDATA with the transmitter off, sleep modes that stop the clock in
+- **USART0**: RS-485 mode other than in asynchronous mode, multi-processor mode
+  in master SPI mode, a write of TXDATA with the transmitter off, a wait for a
+  break while the receiver is off or at work, sleep modes that stop the clock in
   synchronous mode, and power-down mode during a frame.
 - **SPI0**: SS pulled low during a byte that it sends as master, a byte as slave
   that starts with SCK away from its idle level, and a sleep mode that stops the

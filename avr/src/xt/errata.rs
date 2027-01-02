@@ -13,8 +13,6 @@
 //!   pins.
 //! - The drift of the 16/20 MHz oscillator "at High Supply and High
 //!   Temperature", as the simulation has no temperature.
-//! - "Full Range Duty Cycle Not Supported When Validating LIN Sync Field", and
-//!   the other one of the auto-baud modes, which fault themselves.
 //! - "IDD Power-Down Current Consumption", as the simulation has no currents.
 //! - "Wrong Reset Value of NVMCTRL.CTRLA Register", which comes "in some
 //!   cases".
@@ -75,6 +73,11 @@ pub enum Erratum {
     TwiTimeOut,
     /// "Frame Error on a Previous Message May Cause False Start Bit Detection".
     UsartFalseStart,
+    /// "Full Range Duty Cycle Not Supported When Validating LIN Sync Field".
+    UsartSyncField,
+    /// "Receiver Non-Functional after Detection of Inconsistent Synchronization
+    /// Field".
+    UsartDeafAfterSync,
     /// "Open-Drain Mode Does not Work When TXD Is Configured as Output", of the
     /// 2-series. Every chip of the others has it.
     UsartOpenDrain,
@@ -87,8 +90,8 @@ use Erratum::{
     AcFlag, AdcAmplifierDelay, AdcFreeRunning, AdcLowLatency, AdcPendingEvent, AdcResultHigh,
     AdcSampleLength, CclLatch, CclLink, CrcscanPart, LostWrite, PortmuxWaveforms, RtcHalfPeriod,
     RtcPrescaler, RtcStopsPit, TcbCaptureHigh, TcbPrescaledClock, TcdAutoUpdate, TcdFalseEvents,
-    TwiExtraPulse, TwiQuickCommand, TwiStart, TwiTimeOut, UsartFalseStart, UsartOpenDrain,
-    UsartStartOfFrame,
+    TwiExtraPulse, TwiQuickCommand, TwiStart, TwiTimeOut, UsartDeafAfterSync, UsartFalseStart,
+    UsartOpenDrain, UsartStartOfFrame, UsartSyncField,
 };
 
 /// Each erratum of a document with the silicon revisions that have it.
@@ -135,6 +138,7 @@ const ATTINY212_214_412_414_416: Table = &[
     (TwiExtraPulse, "A"),
     (TwiQuickCommand, "A"),
     (UsartFalseStart, "ABC"),
+    (UsartSyncField, "ABC"),
 ];
 
 /// DS80000933D section 2.7.1, which is "Not applicable to 8-pin devices".
@@ -161,6 +165,7 @@ const ATTINY417_814_816_817: Table = &[
     (TwiExtraPulse, "B"),
     (TwiQuickCommand, "B"),
     (UsartFalseStart, "B"),
+    (UsartSyncField, "B"),
 ];
 
 /// DS80000886C table 2-1.
@@ -183,6 +188,7 @@ const ATTINY1614_1616_1617: Table = &[
     (TwiExtraPulse, "AB"),
     (TwiQuickCommand, "AB"),
     (UsartFalseStart, "AB"),
+    (UsartSyncField, "AB"),
 ];
 
 /// DS80000887C chapter 1. Revision B "was never released to production".
@@ -195,7 +201,9 @@ const ATTINY3216_3217: Table = &[
     (RtcHalfPeriod, "A"),
     (RtcStopsPit, "A"),
     (UsartFalseStart, "A"),
+    (UsartSyncField, "A"),
     (UsartStartOfFrame, "C"),
+    (UsartDeafAfterSync, "C"),
 ];
 
 /// DS80000956C chapter 1. Unlike DS80000933D, it gives the chips with 8 pins
@@ -210,6 +218,7 @@ const ATTINY202_204_402_404_406: Table = &[
     (RtcHalfPeriod, "BC"),
     (RtcStopsPit, "BC"),
     (UsartFalseStart, "BC"),
+    (UsartSyncField, "BC"),
 ];
 
 /// DS80000951A chapter 1. Revision A is the only one.
@@ -223,10 +232,11 @@ const ATTINY804_806_807_1604_1606_1607: Table = &[
 ];
 
 /// DS80000902F chapter 1. Revision E is the only one.
-const ATTINY1624_1626_1627: Table = &[(UsartOpenDrain, "E"), (UsartStartOfFrame, "E")];
+const ATTINY1624_1626_1627: Table =
+    &[(UsartOpenDrain, "E"), (UsartStartOfFrame, "E"), (UsartDeafAfterSync, "E")];
 
 /// DS80000955D chapter 1. Revision A is the only one.
-const ATTINY424_426_427_824_826_827: Table = &[(UsartStartOfFrame, "A")];
+const ATTINY424_426_427_824_826_827: Table = &[(UsartStartOfFrame, "A"), (UsartDeafAfterSync, "A")];
 
 /// DS40002342C chapter 1. Revision A is the only one.
 const ATTINY3224_3226_3227: Table = &[
@@ -235,6 +245,7 @@ const ATTINY3224_3226_3227: Table = &[
     (CrcscanPart, "A"),
     (LostWrite, "A"),
     (UsartStartOfFrame, "A"),
+    (UsartDeafAfterSync, "A"),
 ];
 
 /// The errata that a chip has, one bit each.
@@ -350,7 +361,7 @@ mod tests {
     /// Chapter 1 of DS80000902F, DS80000955D and DS40002342C.
     #[test]
     fn the_chips_of_the_2_series_have_the_errata_of_their_documents() {
-        let common = Errata(0).with(UsartStartOfFrame);
+        let common = Errata(0).with(UsartStartOfFrame).with(UsartDeafAfterSync);
         let of_32_kb = [AdcLowLatency, AdcAmplifierDelay, CrcscanPart, LostWrite];
         for pins in [4, 6, 7] {
             let of = |flash: u32, revision| Errata::of(&format!("ATtiny{flash}2{pins}"), revision);

@@ -98,7 +98,7 @@ pub const SETUP: u32 = 4;
 /// tinyAVR 2-series alone, where the other one of a TCA or a TCB is that of its
 /// event CNTA or CAPT. What a TCB gets for CAPT without the synchroniser is the
 /// user with `ASYNC`.
-const USERS: [&str; 20] = [
+const USERS: [&str; 22] = [
     "TCA0",
     "TCB0",
     "TCB1",
@@ -110,6 +110,7 @@ const USERS: [&str; 20] = [
     "CCL_LUT1EV1",
     "TCD0_EV0",
     "TCD0_EV1",
+    "USART0",
     "CCL_LUT2EV0",
     "CCL_LUT2EV1",
     "CCL_LUT3EV0",
@@ -119,8 +120,9 @@ const USERS: [&str; 20] = [
     "TCB1_COUNT",
     "TCB0_ASYNC",
     "TCB1_ASYNC",
+    "USART1",
 ];
-const LATER_USERS: usize = 11;
+const LATER_USERS: usize = 12;
 
 /// The nets of the events of a chip, those of what the users get, and those of
 /// the waveforms. What is of a peripheral that the chip does not have has none.

@@ -245,17 +245,12 @@ fn a_pin_that_the_package_lacks_faults() {
     }
 }
 
-/// The users whose peripherals take no events yet.
+/// Sections 14.5.5 and 14.5.6: each user can have a channel.
 #[test]
-fn a_user_without_a_model_faults() {
+fn every_user_takes_a_channel() {
     for (at, user) in USERS.iter().enumerate() {
         let register = if at < 13 { ASYNCUSER0 + at as u32 } else { SYNCUSER0 + at as u32 - 13 };
-        let result = bench().put(register, 1);
-        if *user == "USART0" {
-            assert_fault(&result.unwrap_err(), "EVSYS", "does not take them");
-        } else {
-            assert_eq!(result, Ok(()), "{user}");
-        }
+        assert_eq!(bench().put(register, 1), Ok(()), "{user}");
     }
 }
 

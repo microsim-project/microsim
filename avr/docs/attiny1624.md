@@ -38,9 +38,9 @@ of the 2-series.
 - **BOD**: sampled mode, and a detector that is on in sleep alone.
 - **ADC0**: the temperature sensor, DACREF0 as an input while AC0 is disabled,
   and standby mode without RUNSTDBY during a conversion.
-- **USARTs**: the auto-baud modes, the infrared mode and its event, RS-485 mode
-  other than in asynchronous mode, multi-processor mode in master SPI mode, a
-  write of TXDATA with the transmitter off, sleep modes that stop the clock in
+- **USARTs**: RS-485 mode other than in asynchronous mode, multi-processor mode
+  in master SPI mode, a write of TXDATA with the transmitter off, a wait for a
+  break while the receiver is off or at work, sleep modes that stop the clock in
   synchronous mode, and power-down mode during a frame.
 - **SPI0**: SS pulled low during a byte that it sends as master, a byte as slave
   that starts with SCK away from its idle level, and a sleep mode that stops the

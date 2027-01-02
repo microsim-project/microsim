@@ -951,10 +951,6 @@ impl<'a> Pads<'a> {
         for (pad, &(port, pin)) in self.device.pads.iter().zip(&self.pads) {
             pins[port][usize::from(pad.bit)] = Some((pin.net, pin.input));
         }
-        let has = |user: &str| {
-            let owner = user.split('_').next().unwrap_or(user);
-            self.device.peripherals.iter().any(|other| other.name == owner)
-        };
         let series = self.device.series;
         let users = evsys::users(series).iter().map(|user| match events.user(user) {
             Some((_, driver)) => match events.user(&format!("{user}_ASYNC")) {
@@ -964,7 +960,6 @@ impl<'a> Pads<'a> {
             None if user.starts_with("EVOUT") => {
                 evsys::User::Pin(self.output(&format!("{}.{user}", peripheral.name)))
             }
-            None if has(user) => evsys::User::Unmodelled,
             None => evsys::User::Missing,
         });
         let generators = self.device.peripherals.iter();
@@ -1123,6 +1118,7 @@ impl<'a> Pads<'a> {
             xck: self.waveform(&signal("XCK"), events),
             xck_in: self.input(&signal("XCK")),
             xdir: self.output(&signal("XDIR")),
+            event: events.user(&peripheral.name).ok_or("the USART is no user of events")?.0,
         };
         let interrupts = usart::Interrupts {
             receive: peripheral.interrupt("RXC")?,

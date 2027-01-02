@@ -35,6 +35,10 @@
 //! time half a bit after TXD has the first data bit, or with UCPHA together
 //! with it.
 //!
+//! # Auto-baud and infrared mode
+//!
+//! See [`auto_baud`] and [`infrared`].
+//!
 //! # Errata
 //!
 //! Those of every chip of the 0- and 1-series, by the sections of DS80000886C:
@@ -51,6 +55,10 @@
 //! - [`Erratum::UsartStartOfFrame`]: a read that clears RXCIF while the next
 //!   frame comes in, with SFDEN set, has that frame start again at the next
 //!   falling edge. That faults.
+//! - [`Erratum::UsartSyncField`]: in LINAUTO mode each bit of the sync field is
+//!   measured.
+//! - [`Erratum::UsartDeafAfterSync`]: nothing is received after an inconsistent
+//!   sync field until the receiver is enabled anew.
 //!
 //! # The tinyAVR 2-series
 //!
@@ -61,8 +69,8 @@
 //!
 //! # Not modelled
 //!
-//! These fault: the auto-baud modes, IRCOM mode and its event input, RS-485
-//! mode in the modes other than asynchronous, the synchronous mode in standby
+//! These fault: RS-485 mode in the modes other than asynchronous, a wait for a
+//! break while the receiver is off or at work, the synchronous mode in standby
 //! and power-down mode, and power-down mode during a frame.
 //!
 //! # Not settled
@@ -72,14 +80,19 @@
 //! does not say.
 // TODO: measure on an ATtiny1614 when a frame starts after the write of TXDATA
 // and the enabling of the transmitter, how the ticks of a fractional BAUD are
-// spread, and when the flags are set.
+// spread, when the flags are set, how far apart the edges of a sync field may
+// be, what ends the idle state after an inconsistent one, and where in a bit an
+// infrared pulse may be.
+
+mod auto_baud;
+mod infrared;
 
 use std::collections::VecDeque;
 use std::ops::Bound;
 
 use microsim_core::peripheral::task::{Async, Cx, Registers, Wait};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
-use microsim_core::sim::net::{Level, NetId};
+use microsim_core::sim::net::{Level, NetId, Nets};
 use microsim_core::sim::{Time, first, join};
 use microsim_core::{Finding, PeripheralFault};
 
@@ -128,15 +141,20 @@ const RXCIF: u8 = 1 << 7;
 const TXCIF: u8 = 1 << 6;
 const DREIF: u8 = 1 << 5;
 const RXSIF: u8 = 1 << 4;
+const ISFIF: u8 = 1 << 3;
+const BDF: u8 = 1 << 1;
 const WFB: u8 = 1 << 0;
 const BUFOVF: u8 = 1 << 6;
 const FERR: u8 = 1 << 2;
 const PERR: u8 = 1 << 1;
 
-/// The bits of CTRLA. Section 24.5.6. ABEIE is that of an error that only the
-/// auto-baud modes have.
+/// The bits of CTRLA. Section 24.5.6.
+const RXCIE: u8 = 1 << 7;
+const TXCIE: u8 = 1 << 6;
+const DREIE: u8 = 1 << 5;
 const RXSIE: u8 = 1 << 4;
 const LBME: u8 = 1 << 3;
+const ABEIE: u8 = 1 << 2;
 const RS485_DIRECTION: u8 = 1 << 1;
 const RS485_XDIR: u8 = 1 << 0;
 
@@ -147,6 +165,8 @@ const SFDEN: u8 = 1 << 4;
 const ODME: u8 = 1 << 3;
 const RXMODE: u8 = 0b11 << 1;
 const CLK2X: u8 = 1 << 1;
+const GENAUTO: u8 = 2 << 1;
+const LINAUTO: u8 = 3 << 1;
 const MPCM: u8 = 1 << 0;
 
 /// The bits of CTRLC. Sections 24.5.8 and 24.5.9.
@@ -159,6 +179,14 @@ const CHSIZE: u8 = 0b111;
 const LOW_BYTE_FIRST: u8 = 6;
 const UDORD: u8 = 1 << 2;
 const UCPHA: u8 = 1 << 1;
+
+/// The bit of EVCTRL. Section 24.5.12.
+const IREI: u8 = 1 << 0;
+
+/// Where [`Regs::others`] has TXPLCTRL, RXPLCTRL and CTRLD.
+const TXPL_COPY: usize = 1;
+const RXPL_COPY: usize = 2;
+const CTRLD_COPY: usize = 3;
 
 /// The least BAUD, one cycle to a tick. Section 24.3.2.2.1.
 const LEAST_BAUD: u16 = 64;
@@ -193,6 +221,114 @@ pub struct Wires {
     pub xck: Output,
     pub xck_in: Input,
     pub xdir: Output,
+    /// The net of the event that the infrared mode can have in place of RXD.
+    pub event: NetId,
+}
+
+/// What the receiver has as RXD.
+#[derive(Clone, Copy, Debug)]
+enum Line {
+    Pin(Pin),
+    Event(NetId),
+}
+
+impl Line {
+    fn net(self) -> NetId {
+        match self {
+            Line::Pin(pin) => pin.net,
+            Line::Event(net) => net,
+        }
+    }
+
+    /// Whether it is high just before `time`, or the level if that is not a
+    /// plain one.
+    fn before(self, nets: &Nets, time: Time) -> Result<bool, Level> {
+        match self {
+            Line::Pin(pin) => pin.before(nets, time),
+            Line::Event(net) => {
+                let level = nets.level_before(net, time);
+                level.bit().ok_or(level)
+            }
+        }
+    }
+
+    /// Whether it is high now, or the level.
+    fn now(self, nets: &Nets) -> Result<bool, Level> {
+        match self {
+            Line::Pin(pin) => pin.now(nets),
+            Line::Event(net) => nets.level(net).bit().ok_or(nets.level(net)),
+        }
+    }
+
+    /// When the level that it has at `time` began.
+    fn began(self, nets: &Nets, time: Time) -> Time {
+        match self {
+            Line::Pin(pin) => nets.reading_stretch_at(pin.input, time).0,
+            Line::Event(net) => nets.stretch_at(net, time).0,
+        }
+    }
+
+    /// The first change after `after`, or also at it if `too`, and up to now,
+    /// to high or else to low.
+    fn edge_found(self, after: Time, too: bool, high: bool, cx: &BusCx) -> Option<Time> {
+        let start = if too { Bound::Included(after) } else { Bound::Excluded(after) };
+        let range = (start, Bound::Included(cx.time()));
+        let changes = match self {
+            Line::Pin(pin) => cx.nets.reading_changes_in(pin.input, range),
+            Line::Event(net) => cx.nets.changes_in(net, range),
+        };
+        let is_inverted = matches!(self, Line::Pin(Pin { is_inverted: true, .. }));
+        let level = if high != is_inverted { Level::High } else { Level::Low };
+        changes.into_iter().find(|change| change.to == level).map(|change| change.time)
+    }
+
+    /// The same. A line whose level is no plain one is a finding.
+    fn edge_after(self, after: Time, too: bool, high: bool, cx: &mut BusCx) -> Option<Time> {
+        if let Err(level) = self.now(cx.nets)
+            && let Some(finding) = Finding::unclear_input(level, self.net(), cx.time(), RECEIVER)
+        {
+            cx.report(finding);
+        }
+        self.edge_found(after, too, high, cx)
+    }
+}
+
+/// A frame that comes in, from its start bit on.
+#[derive(Clone, Copy, Debug)]
+struct Reception {
+    format: Format,
+    line: Line,
+    /// When the line fell.
+    fell: Time,
+    /// The tick of sample 1 of the start bit.
+    start: u64,
+    /// The ticks of a bit.
+    bit: u64,
+}
+
+impl Reception {
+    /// The ticks of the samples that vote on the bit `number`.
+    fn samples(&self, number: u64) -> [u64; 3] {
+        let middle = self.start + number * self.bit + self.bit / 2;
+        [middle - 1, middle, middle + 1]
+    }
+
+    /// What the bit `number` is, once its samples are over.
+    fn vote(&self, cx: &Cx<Regs>, number: u64) -> bool {
+        let highs = self.samples(number).into_iter().filter(|&tick| {
+            let time = cx.regs(|regs| regs.cycle_of(tick)) - SYNCHRONISER_CYCLES;
+            let read = cx.nets(|nets, clock| self.line.before(nets, clock.time_of_edge(time)));
+            if let Err(level) = read {
+                let time = cx.nets(|_, clock| clock.time_of_edge(time));
+                cx.report(
+                    Finding::unclear_input(level, self.line.net(), time, RECEIVER)
+                        .expect("it is no plain level"),
+                );
+            }
+            read == Ok(true)
+        });
+        highs.count() >= 2
+    }
 }
 
 /// How the bits go.
@@ -200,6 +336,7 @@ pub struct Wires {
 enum Setup {
     Asynchronous(Format),
     Synchronous(Format),
+    Infrared(Format),
     Spi {
         lsb_first: bool,
         /// The second edge of XCK samples, not the first.
@@ -210,11 +347,6 @@ enum Setup {
 impl Setup {
     /// What CTRLC selects. Sections 24.5.8 and 24.5.9.
     fn of(ctrlc: u8) -> Result<Setup, PeripheralFault> {
-        if ctrlc & CMODE == IRCOM {
-            return Err(PeripheralFault::Unmodelled {
-                what: "the infrared mode (USART.CTRLC.CMODE is IRCOM)",
-            });
-        }
         if ctrlc & CMODE == CMODE {
             let (lsb_first, phase) = (ctrlc & UDORD != 0, ctrlc & UCPHA != 0);
             return Ok(Setup::Spi { lsb_first, phase });
@@ -232,8 +364,11 @@ impl Setup {
             _ => return reserved("a reserved parity mode (USART.CTRLC.PMODE)"),
         };
         let format = Format { data, parity, stop: if ctrlc & SBMODE != 0 { 2 } else { 1 } };
-        let is_asynchronous = ctrlc & CMODE == ASYNCHRONOUS;
-        Ok(if is_asynchronous { Setup::Asynchronous(format) } else { Setup::Synchronous(format) })
+        Ok(match ctrlc & CMODE {
+            ASYNCHRONOUS => Setup::Asynchronous(format),
+            IRCOM => Setup::Infrared(format),
+            _ => Setup::Synchronous(format),
+        })
     }
 }
 
@@ -258,6 +393,7 @@ const RECEIVED: usize = 0;
 const STARTED: usize = 1;
 const EMPTIED: usize = 2;
 const SENT: usize = 3;
+const INCONSISTENT: usize = 4;
 
 /// The registers.
 #[derive(Clone, Debug)]
@@ -275,7 +411,10 @@ pub struct Regs {
     setup: Setup,
     baud: u16,
     temp: Temp,
+    /// DBGCTRL, TXPLCTRL, RXPLCTRL and CTRLD.
     others: [u8; 4],
+    evctrl: u8,
+    auto: auto_baud::State,
     transmitted: bool,
     started: bool,
     /// The bytes that TXDATAL and TXDATAH last had.
@@ -296,8 +435,9 @@ pub struct Regs {
     shifted: Option<Received>,
     overflow: bool,
     receiving: bool,
-    /// The time up to which the receiver has looked for a start bit.
-    looked: Time,
+    /// The time up to which the receiver has looked for a start bit, and
+    /// whether the line was low then. It can fall later in that instant.
+    looked: (Time, bool),
     /// The cycle in which a read took a frame with FERR while RXD was low.
     false_start: Option<u64>,
     shifters: Shifters,
@@ -306,7 +446,7 @@ pub struct Regs {
     /// The sleep mode, if it stops the main clock.
     asleep: Option<u32>,
     /// The cycle in which each flag was last set.
-    raised: [u64; 4],
+    raised: [u64; 5],
 }
 
 pub type Usart = Async<Regs>;
@@ -335,6 +475,8 @@ pub fn new(
         baud: 0,
         temp: Temp::default(),
         others: [0; 4],
+        evctrl: 0,
+        auto: auto_baud::State::default(),
         transmitted: false,
         started: false,
         txdata: [0; 2],
@@ -347,12 +489,12 @@ pub fn new(
         shifted: None,
         overflow: false,
         receiving: false,
-        looked: Time::ZERO,
+        looked: (Time::ZERO, false),
         false_start: None,
         shifters: Shifters::default(),
         origin: 0,
         asleep: None,
-        raised: [0; 4],
+        raised: [0; 5],
     };
     Async::new(regs, |cx| async move {
         join(join(transmit(&cx), receive(&cx)), synchronous(&cx)).await;
@@ -383,7 +525,9 @@ async fn transmit(cx: &Cx<Regs>) {
         }
         while let Some((data, setup)) = cx.access(Regs::take) {
             tick = match setup {
-                Setup::Asynchronous(format) => frame_send(cx, format, data, tick, bit).await,
+                Setup::Asynchronous(format) | Setup::Infrared(format) => {
+                    frame_send(cx, format, data, tick, bit).await
+                }
                 Setup::Spi { lsb_first, phase } => {
                     byte_transfer(cx, lsb_first, phase, data as u8, tick).await
                 }
@@ -403,8 +547,16 @@ async fn transmit(cx: &Cx<Regs>) {
 async fn frame_send(cx: &Cx<Regs>, format: Format, data: u16, mut tick: u64, bit: u64) -> u64 {
     for high in format.frame(data) {
         cx.access(|regs, bus| regs.txd_put(high, bus));
+        let next = cx.regs(|regs| regs.cycle_of(tick + bit));
+        if !high && let Some(pulse) = cx.regs(|regs| regs.pulse()) {
+            let end = cx.regs(|regs| regs.pulse_end(pulse, tick));
+            if end < next {
+                cx.until(end).await;
+                cx.access(|regs, bus| regs.txd_put(true, bus));
+            }
+        }
         tick += bit;
-        cx.until(cx.regs(|regs| regs.cycle_of(tick))).await;
+        cx.until(next).await;
     }
     tick
 }
@@ -442,54 +594,52 @@ async fn byte_transfer(
     tick
 }
 
-/// Receive frames in asynchronous mode.
+/// Receive frames in asynchronous and infrared mode.
 async fn receive(cx: &Cx<Regs>) {
-    let nets: Vec<NetId> =
-        cx.regs(|regs| regs.wires.rxd.nets().chain(regs.wires.txd_in.nets()).collect());
+    let nets: Vec<NetId> = cx.regs(|regs| {
+        let wires = &regs.wires;
+        wires.rxd.nets().chain(wires.txd_in.nets()).chain([wires.event]).collect()
+    });
+    let mut is_due = false;
     loop {
-        let mut waits: Vec<Wait<_>> = nets.iter().map(|&net| cx.changed(net)).collect();
-        waits.push(cx.written());
-        first(waits).await;
-        let Some((format, pin, start)) = cx.access(Regs::start_look) else { continue };
-        let bit = cx.regs(|regs| regs.ticks_per_bit());
-        // The voting samples of a bit, counted from sample 1 of the start bit.
-        let samples = |number: u64| {
-            let middle = start + number * bit + bit / 2;
-            [middle - 1, middle, middle + 1]
-        };
-        let vote = |number: u64| {
-            let highs = samples(number).into_iter().filter(|&tick| {
-                let time = cx.regs(|regs| regs.cycle_of(tick)) - SYNCHRONISER_CYCLES;
-                let read = cx.nets(|nets, clock| pin.before(nets, clock.time_of_edge(time)));
-                if let Err(level) = read {
-                    let time = cx.nets(|_, clock| clock.time_of_edge(time));
-                    cx.report(
-                        Finding::unclear_input(level, pin.net, time, RECEIVER)
-                            .expect("it is no plain level"),
-                    );
-                }
-                read == Ok(true)
-            });
-            highs.count() >= 2
-        };
-        if !is_received(cx, samples(0)[2]).await {
+        if !std::mem::take(&mut is_due) {
+            let mut waits: Vec<Wait<_>> = nets.iter().map(|&net| cx.changed(net)).collect();
+            waits.push(cx.written());
+            first(waits).await;
+        }
+        let Some(reception) = cx.access(Regs::start_look) else { continue };
+        if cx.regs(|regs| regs.pulse().is_some()) {
+            infrared::frame_take(cx, &reception).await;
+            // The next pulse can have come by now.
+            is_due = true;
             continue;
         }
-        if vote(0) {
+        if cx.regs(|regs| std::mem::take(&mut regs.auto.takes_any_break)) {
+            auto_baud::synchronise(cx, reception.line, reception.fell).await;
+            continue;
+        }
+        if !is_received(cx, reception.samples(0)[2]).await {
+            continue;
+        }
+        if reception.vote(cx, 0) {
             // A false start bit.
             cx.access(Regs::reception_end);
             continue;
         }
         cx.regs(Regs::start_bit);
-        let stop = format.stop_bit();
-        if !is_received(cx, samples(stop)[2]).await {
+        if cx.regs(|regs| regs.is_auto_baud()) && !auto_baud::is_frame(cx, &reception).await {
             continue;
         }
-        let frame = format.received(vote);
+        let stop = reception.format.stop_bit();
+        if !is_received(cx, reception.samples(stop)[2]).await {
+            continue;
+        }
+        let frame = reception.format.received(|number| reception.vote(cx, number));
         cx.access(|regs, bus| {
             regs.reception_end(bus);
-            regs.frame_received(format, frame, bus);
+            regs.frame_received(reception.format, frame, bus);
         });
+        auto_baud::rest_take(cx, &reception).await;
     }
 }
 
@@ -575,7 +725,7 @@ impl Regs {
     fn ticks_per_bit(&self) -> u64 {
         match self.setup {
             Setup::Asynchronous(_) if self.ctrlb & RXMODE == CLK2X => 8,
-            Setup::Asynchronous(_) => 16,
+            Setup::Asynchronous(_) | Setup::Infrared(_) => 16,
             Setup::Synchronous(_) | Setup::Spi { .. } => 2,
         }
     }
@@ -583,7 +733,7 @@ impl Regs {
     /// The cycles of 64 ticks. The fraction of BAUD has no effect in the
     /// synchronous modes: section 24.3.2.2.1.
     fn period(&self) -> u64 {
-        let is_asynchronous = matches!(self.setup, Setup::Asynchronous(_));
+        let is_asynchronous = matches!(self.setup, Setup::Asynchronous(_) | Setup::Infrared(_));
         u64::from(if is_asynchronous { self.baud } else { self.baud & !0x3F })
     }
 
@@ -687,39 +837,71 @@ impl Regs {
 
     // The receiver.
 
-    /// The pin that the receiver has.
-    fn rxd(&self, cx: &BusCx) -> Result<Pin, PeripheralFault> {
-        let input = if self.ctrla & LBME != 0 { &self.wires.txd_in } else { &self.wires.rxd };
-        input.pin(cx.shared::<Shared>())
+    /// What the receiver has as RXD. In infrared mode it can be an event, and
+    /// "the input from the USART's RXD pin is automatically disabled": section
+    /// 24.5.12.
+    fn rxd(&self, cx: &BusCx) -> Result<Line, PeripheralFault> {
+        let is_event = matches!(self.setup, Setup::Infrared(_)) && self.evctrl & IREI != 0;
+        let is_loop = self.ctrla & LBME != 0;
+        if is_event && is_loop {
+            return Err(PeripheralFault::Undefined {
+                what: "the loop-back mode together with the event input of the infrared mode \
+                       (USART.EVCTRL.IREI)",
+            });
+        }
+        if is_event {
+            return Ok(Line::Event(self.wires.event));
+        }
+        let input = if is_loop { &self.wires.txd_in } else { &self.wires.rxd };
+        input.pin(cx.shared::<Shared>()).map(Line::Pin)
     }
 
-    /// Look for the start of a frame: its format, the pin, and the tick of
-    /// sample 1 of its start bit.
-    fn start_look(&mut self, cx: &mut BusCx) -> Option<(Format, Pin, u64)> {
-        let looked = std::mem::replace(&mut self.looked, cx.time());
+    /// Have the receiver look for a start bit from now on.
+    fn look_from_now(&mut self, cx: &BusCx) {
+        let is_low = self.rxd(cx).is_ok_and(|line| line.now(cx.nets) != Ok(true));
+        self.looked = (cx.time(), is_low);
+    }
+
+    /// Look for the start of a frame.
+    fn start_look(&mut self, cx: &mut BusCx) -> Option<Reception> {
+        let (looked, was_low) = self.looked;
+        self.look_from_now(cx);
         let false_start = self.false_start.take();
-        let Setup::Asynchronous(format) = self.setup else { return None };
-        let is_deaf = self.asleep.is_some() && !self.is_on(SFDEN);
+        let (Setup::Asynchronous(format) | Setup::Infrared(format)) = self.setup else {
+            return None;
+        };
+        let is_deaf = self.auto.is_deaf || self.asleep.is_some() && !self.is_on(SFDEN);
         if !self.is_on(RXEN) || self.receiving || is_deaf {
             return None;
         }
-        let pin = match self.rxd(cx) {
-            Ok(pin) => pin,
+        let line = match self.rxd(cx) {
+            Ok(line) => line,
             Err(fault) => {
                 cx.fault(fault);
                 return None;
             }
         };
-        let fell = cx.nets.reading_stretch_at(pin.input, cx.time()).0;
-        let is_low = pin.now(cx.nets) != Ok(true);
-        let edge =
-            false_start.or((is_low && fell > looked).then(|| cx.clock.edge_at_or_after(fell)))?;
+        let fell = if self.pulse().is_some() {
+            // A pulse can be over.
+            line.edge_after(looked, !was_low, false, cx)
+        } else {
+            let is_low = line.now(cx.nets) != Ok(true);
+            let is_new = |fell| fell > looked || fell == looked && !was_low;
+            Some(line.began(cx.nets, cx.time())).filter(|&fell| is_low && is_new(fell))
+        };
+        let edge = false_start.or(fell.map(|fell| cx.clock.edge_at_or_after(fell)))?;
         self.baud_check(cx);
         if self.asleep.is_some() {
             self.wake(cx);
         }
         self.receiving = true;
-        Some((format, pin, self.tick_from(edge + SYNCHRONISER_CYCLES + 1)))
+        Some(Reception {
+            format,
+            line,
+            fell: fell.unwrap_or(cx.time()),
+            start: self.tick_from(edge + SYNCHRONISER_CYCLES + 1),
+            bit: self.ticks_per_bit(),
+        })
     }
 
     /// A start bit has begun in standby mode, with the start-of-frame detection
@@ -750,13 +932,22 @@ impl Regs {
     /// The receiver goes back to looking for a start bit.
     fn reception_end(&mut self, cx: &mut BusCx) {
         self.receiving = false;
-        self.looked = cx.time();
+        self.look_from_now(cx);
     }
 
     /// A frame has come in. Section 24.3.4.3: with MPCM set, only one with an
     /// address gets into the buffer, whose ninth data bit is high, or whose
     /// first stop bit if there are fewer.
-    fn frame_received(&mut self, format: Format, frame: Received, cx: &mut BusCx) {
+    fn frame_received(&mut self, format: Format, mut frame: Received, cx: &mut BusCx) {
+        if self.is_auto_baud() {
+            // "The bit is automatically cleared when the next data are
+            // received": section 24.5.5.
+            self.auto.is_detected = false;
+            if self.auto.needs_break {
+                return;
+            }
+            self.lin_frame(&mut frame, format.parity.is_some());
+        }
         let is_address = if format.data == 9 { frame.data >> 8 != 0 } else { !frame.frame_error };
         if is_address || !self.is_on(MPCM) {
             self.keep(frame, cx.cycle);
@@ -825,16 +1016,16 @@ impl Regs {
 
     /// Whether RXD is high at `time`.
     fn sample(&mut self, time: Time, cx: &mut BusCx) -> bool {
-        let pin = match self.rxd(cx) {
-            Ok(pin) => pin,
+        let line = match self.rxd(cx) {
+            Ok(line) => line,
             Err(fault) => {
                 cx.fault(fault);
                 return false;
             }
         };
-        let read = pin.before(cx.nets, time);
+        let read = line.before(cx.nets, time);
         if let Some(finding) =
-            read.err().and_then(|level| Finding::unclear_input(level, pin.net, time, RECEIVER))
+            read.err().and_then(|level| Finding::unclear_input(level, line.net(), time, RECEIVER))
         {
             cx.report(finding);
         }
@@ -872,7 +1063,7 @@ impl Regs {
                 what: "a change of the direction of the XCK pin during a frame",
             });
         }
-        let rx_high = self.rxd(cx).is_ok_and(|pin| pin.now(cx.nets) == Ok(true));
+        let rx_high = self.rxd(cx).is_ok_and(|line| line.now(cx.nets) == Ok(true));
         self.shifters = Shifters { rx_high, seen: cx.time(), ..Shifters::default() };
         if !xck.is_output
             && let Some(finding) =
@@ -966,6 +1157,8 @@ impl Regs {
             | (if self.transmitted { TXCIF } else { 0 })
             | (if self.queue.len() < 2 { DREIF } else { 0 })
             | (if self.started { RXSIF } else { 0 })
+            | (if self.auto.is_inconsistent { ISFIF } else { 0 })
+            | (if self.auto.is_detected { BDF } else { 0 })
     }
 
     /// Set the mode and the format, or fault if the USART is at work.
@@ -986,9 +1179,6 @@ impl Regs {
     /// Whether the settings go together.
     fn check(&self, setup: Setup, ctrla: u8, ctrlb: u8) -> Result<(), PeripheralFault> {
         let unmodelled = |what| Err(PeripheralFault::Unmodelled { what });
-        if ctrlb & RXMODE > CLK2X {
-            return unmodelled("an auto-baud mode (USART.CTRLB.RXMODE)");
-        }
         if matches!(setup, Setup::Asynchronous(_)) {
             return Ok(());
         }
@@ -1005,9 +1195,11 @@ impl Regs {
         }
         if ctrlb & RXMODE != 0 {
             // "For synchronous operation, the RXMODE bits should always be
-            // written to 0x00": section 24.5.7.
+            // written to 0x00. RXMODE must be 0x00 when the USART Communication
+            // mode is configured to IRCOM": section 24.5.7.
             return Err(PeripheralFault::Undefined {
-                what: "double speed other than in asynchronous mode (USART.CTRLB.RXMODE)",
+                what: "double speed or an auto-baud mode other than in asynchronous mode \
+                       (USART.CTRLB.RXMODE)",
             });
         }
         if ctrlb & MPCM != 0 && matches!(setup, Setup::Spi { .. }) {
@@ -1021,7 +1213,7 @@ impl Regs {
         let was = std::mem::replace(&mut self.ctrlb, value & !(1 << 5));
         if (was ^ self.ctrlb) & RXMODE != 0 && (self.is_sending() || self.receiving) {
             return Err(PeripheralFault::Undefined {
-                what: "a change of the speed during a frame (USART.CTRLB.RXMODE)",
+                what: "a change of the receiver mode during a frame (USART.CTRLB.RXMODE)",
             });
         }
         if was & (RXEN | TXEN) == 0 && !self.is_sending() && self.runs() {
@@ -1033,9 +1225,14 @@ impl Regs {
             (self.shifted, self.overflow, self.false_start) = (None, false, None);
             self.receiving = false;
             self.shifters.rx = (0, 0);
+            // "Disabling the receiver will reset the auto-baud detection
+            // logic": section 24.5.7. The flags stay.
+            let auto_baud::State { is_inconsistent, is_detected, .. } = self.auto;
+            self.auto =
+                auto_baud::State { is_inconsistent, is_detected, ..auto_baud::State::default() };
         }
         if !was & self.ctrlb & RXEN != 0 {
-            self.looked = cx.time();
+            self.look_from_now(cx);
         }
         if self.is_on(TXEN) {
             self.is_stuck = false;
@@ -1090,10 +1287,10 @@ impl MemoryMapped for Regs {
             BAUD => self.temp.read(self.baud, false),
             offset if offset == BAUD + 1 => self.temp.read(self.baud, true),
             DBGCTRL => self.others[0],
-            EVCTRL => 0,
-            TXPLCTRL => self.others[1],
-            RXPLCTRL => self.others[2],
-            CTRLD => self.others[3],
+            EVCTRL => self.evctrl,
+            TXPLCTRL => self.others[TXPL_COPY],
+            RXPLCTRL => self.others[RXPL_COPY],
+            CTRLD => self.others[CTRLD_COPY],
             _ => return Err(PeripheralFault::BadDataAddress { addr }),
         };
         Ok(value.into())
@@ -1125,14 +1322,13 @@ impl MemoryMapped for Regs {
                     self.send(cx)?;
                 }
             }
-            STATUS if value & WFB != 0 => {
-                return Err(PeripheralFault::Unmodelled {
-                    what: "a wait for a break, which is for the auto-baud modes (USART.STATUS.WFB)",
-                });
-            }
             STATUS => {
                 self.transmitted &= value & TXCIF == 0;
                 self.started &= value & RXSIF == 0;
+                self.auto_clear(value, cx);
+                if value & WFB != 0 {
+                    self.any_break_take()?;
+                }
             }
             CTRLA => {
                 let value = match self.series {
@@ -1168,16 +1364,19 @@ impl MemoryMapped for Regs {
                 self.origin = cx.cycle + START_CYCLES;
             }
             DBGCTRL => self.others[0] = value & 1,
-            EVCTRL if value & 1 != 0 => {
-                return Err(PeripheralFault::Unmodelled {
-                    what: "the event input of the infrared mode (USART.EVCTRL.IREI)",
-                });
+            EVCTRL => {
+                let value = value & IREI;
+                if value != self.evctrl && self.receiving {
+                    return Err(PeripheralFault::Undefined {
+                        what: "a change of the receiver's input during a frame (USART.EVCTRL)",
+                    });
+                }
+                self.evctrl = value;
+                self.look_from_now(cx);
             }
-            EVCTRL => {}
-            TXPLCTRL => self.others[1] = value,
-            RXPLCTRL => self.others[2] = value & 0x7F,
-            // ABW, which only the auto-baud modes look at.
-            CTRLD => self.others[3] = value & 0xC0,
+            TXPLCTRL => self.pulse_write(TXPL_COPY, value)?,
+            RXPLCTRL => self.pulse_write(RXPL_COPY, value & 0x7F)?,
+            CTRLD => self.others[CTRLD_COPY] = value & 0xC0,
             _ => return Err(PeripheralFault::BadDataAddress { addr }),
         }
         Ok(())
@@ -1185,21 +1384,21 @@ impl MemoryMapped for Regs {
 }
 
 impl Registers for Regs {
-    /// CTRLA enables the flags RXCIF, TXCIF, DREIF and RXSIF at their bits in
-    /// STATUS. RXSIF requests the interrupt RXC.
+    /// RXSIF and ISFIF request the interrupt RXC too.
     fn interrupts(&self, cycle: u64) -> u64 {
         let Interrupts { receive, empty, transmit } = self.interrupts;
         let sources = [
-            (RXCIF, RECEIVED, receive),
-            (RXSIE, STARTED, receive),
-            (DREIF, EMPTIED, empty),
-            (TXCIF, SENT, transmit),
+            (RXCIF, RXCIE, RECEIVED, receive),
+            (RXSIF, RXSIE, STARTED, receive),
+            (ISFIF, ABEIE, INCONSISTENT, receive),
+            (DREIF, DREIE, EMPTIED, empty),
+            (TXCIF, TXCIE, SENT, transmit),
         ];
-        let flags = self.status() & self.ctrla;
-        let requested = sources
-            .into_iter()
-            .filter(|&(flag, index, _)| flags & flag != 0 && self.raised[index] < cycle);
-        requested.fold(0, |lines, (_, _, line)| lines | 1 << line)
+        let status = self.status();
+        let requested = sources.into_iter().filter(|&(flag, enable, index, _)| {
+            status & flag != 0 && self.ctrla & enable != 0 && self.raised[index] < cycle
+        });
+        requested.fold(0, |lines, (_, _, _, line)| lines | 1 << line)
     }
 
     /// "The SLEEP instruction will not shut down the oscillator if there is
@@ -1207,11 +1406,9 @@ impl Registers for Regs {
     fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<bool, PeripheralFault> {
         if mode.is_none() {
             // What came in during the sleep is lost.
-            self.looked = self.looked.max(if self.asleep.is_some() && !self.is_on(SFDEN) {
-                cx.time()
-            } else {
-                Time::ZERO
-            });
+            if self.asleep.is_some() && !self.is_on(SFDEN) {
+                self.look_from_now(cx);
+            }
         }
         self.asleep = mode;
         if mode.is_some() && self.runs() && matches!(self.setup, Setup::Synchronous(_)) {

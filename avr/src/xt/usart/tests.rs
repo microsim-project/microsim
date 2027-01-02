@@ -25,7 +25,6 @@ const CTRLA: u32 = 0x805;
 const CTRLB: u32 = 0x806;
 const CTRLC: u32 = 0x807;
 const BAUD: u32 = 0x808;
-const EVCTRL: u32 = 0x80C;
 
 const PORTMUX_CTRLB: u32 = 0x201;
 const PORTA_DIR: u32 = 0x400;
@@ -775,13 +774,9 @@ fn a_floating_line_is_a_finding() {
 #[test]
 fn what_is_not_modelled_or_undefined_faults() {
     for (addr, value, text) in [
-        (CTRLB, 0x04, "an auto-baud mode"),
-        (CTRLB, 0x06, "an auto-baud mode"),
-        (CTRLC, 0x83, "the infrared mode"),
         (CTRLC, 0x04, "a reserved character size"),
         (CTRLC, 0x13, "a reserved parity mode"),
-        (EVCTRL, 1, "the event input of the infrared mode"),
-        (STATUS, 1, "a wait for a break"),
+        (STATUS, 1, "a wait for a break other than"),
         (TXDATAL, 1, "with the transmitter off"),
     ] {
         let mut mcu = bench(64, 0, 0x03);
@@ -790,13 +785,13 @@ fn what_is_not_modelled_or_undefined_faults() {
     for (addr, value, text) in [
         (CTRLA, 1, "RS-485 mode other than"),
         (CTRLB, SFDEN, "start-of-frame detection other than"),
-        (CTRLB, CLK2X, "double speed other than"),
+        (CTRLB, CLK2X, "double speed or an auto-baud mode other than"),
     ] {
         let mut mcu = bench(64, 0, SYNCHRONOUS | 0x03);
         assert_fault(&mcu.put(addr, value).unwrap_err(), "USART0", text);
     }
     for (addr, value, text) in [
-        (CTRLB, TXEN | CLK2X, "a change of the speed during a frame"),
+        (CTRLB, TXEN | CLK2X, "a change of the receiver mode during a frame"),
         (CTRLC, 0x02, "a change of the mode or the frame format"),
         (BAUD + 1, 2, "a change of the baud rate"),
         (CTRLA, 8, "a change of the loop-back"),
@@ -817,6 +812,19 @@ fn what_is_not_modelled_or_undefined_faults() {
     slave.put(PORTB_DIR, 4).unwrap();
     slave.put(TXDATAL, 1).unwrap();
     assert_fault(&slave.fault(), "USART0", "the XCK pin as an input");
+}
+
+/// A start bit that begins in the cycle of a write to a register is not missed.
+#[test]
+fn a_frame_can_start_together_with_a_write() {
+    let mut mcu = bench(64, RXEN, 0x03);
+    mcu.put(STATUS, 0x40).unwrap();
+    let start = mcu.cycles();
+    mcu.pin(RXD, Low);
+    mcu.pin_at(RXD, High, start + 16);
+    mcu.run_for(200);
+    assert_eq!(mcu.get(RXDATAL), 0xFF);
+    assert_eq!(mcu.get(RXDATAH), 0);
 }
 
 /// Section 24.3.2.4: RXD has to be an input. One that is an output reads what

@@ -331,8 +331,6 @@ pub enum User {
     Both(DriverId, DriverId),
     /// To a pin, by a port.
     Pin(Output),
-    /// Nowhere yet.
-    Unmodelled,
     /// Of a peripheral that the chip does not have.
     Missing,
 }
@@ -580,7 +578,7 @@ impl Regs {
                     let drives = if is_off { Drives::default() } else { Drives::value(level) };
                     output.drive(drives, cx);
                 }
-                User::Unmodelled | User::Missing => {}
+                User::Missing => {}
             }
         }
         is_busy
@@ -641,11 +639,6 @@ impl Regs {
         if value != 0 && matches!(self.wires.users[user], User::Missing) {
             return Err(PeripheralFault::Undefined {
                 what: "a channel for a peripheral that the chip does not have",
-            });
-        }
-        if value != 0 && matches!(self.wires.users[user], User::Unmodelled) {
-            return Err(PeripheralFault::Unmodelled {
-                what: "events for a peripheral that does not take them yet",
             });
         }
         self.switched[user] = self.users[user] != value;

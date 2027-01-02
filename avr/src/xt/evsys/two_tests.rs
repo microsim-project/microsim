@@ -19,8 +19,6 @@ const USERS: u32 = 0x1A0;
 const EVOUTA: u32 = USERS + 0x09;
 const EVOUTB: u32 = USERS + 0x0A;
 const EVOUTC: u32 = USERS + 0x0B;
-const USART0_IRDA: u32 = USERS + 0x0C;
-const USART1_IRDA: u32 = USERS + 0x0D;
 const TCA0_CNTA: u32 = USERS + 0x0E;
 
 const EVSYSROUTEA: u32 = 0x5E0;
@@ -394,19 +392,15 @@ fn a_smaller_package_has_fewer_pins_as_events() {
     }
 }
 
-/// Section 15.5.3: a user has one of the six channels. Those of
-/// the IrDA mode of the USARTs do not take events yet.
+/// Section 15.5.3: a user has one of the six channels.
 #[test]
 fn a_user_has_one_of_six_channels() {
     for user in USERS..USERS + 20 {
         for channel in 0..=7 {
             let mut mcu = Bench::two(IDLE);
             let result = mcu.put(user, channel);
-            let is_unmodelled = [USART0_IRDA, USART1_IRDA].contains(&user);
             if channel == 7 {
                 assert_fault(&result.unwrap_err(), "EVSYS", "a reserved event channel of a user");
-            } else if is_unmodelled && channel != 0 {
-                assert_fault(&result.unwrap_err(), "EVSYS", "does not take them yet");
             } else {
                 assert_eq!(result, Ok(()));
                 assert_eq!(mcu.get(user), channel);
