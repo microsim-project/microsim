@@ -167,7 +167,11 @@ impl Family {
         calibration: signature::f4,
         unique_id: Some(signature::F4),
         memory_map: MemoryMap::PLAIN,
-        memories_add: |_, _| {},
+        // An STM32F411RET6 takes a cycle more for a load from its SRAM right
+        // after a store there. No document says so.
+        memories_add: |_, cx| {
+            cx.builder.store_delays(&["ram"]);
+        },
         options_check: |_, _| Ok(()),
         temperature_sensor: true,
     };

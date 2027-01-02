@@ -432,6 +432,20 @@ impl WaitStates for Waits {
     }
 }
 
+/// Only between the memories that are named, and not if there are none.
+#[test]
+fn a_load_waits_after_a_store_to_the_memories_that_say_so() {
+    let mut builder = builder();
+    builder.memory("other", 0x1000_0000, 16, true, 0);
+    builder.store_delays(&["ram", "other"]);
+    let mem = memory(builder);
+    assert!(mem.store_delays_load(RAM, RAM + 4));
+    assert!(mem.store_delays_load(RAM, 0x1000_0000));
+    assert!(!mem.store_delays_load(RAM, FLASH));
+    assert!(!mem.store_delays_load(0x4000_0000, RAM));
+    assert!(!memory(self::builder()).store_delays_load(RAM, RAM));
+}
+
 #[test]
 fn several_memories_share_a_model_of_their_wait_states() {
     let mut builder = builder();

@@ -27,6 +27,7 @@ pub struct Memory {
     flash: Vec<u8>,
     ram: Vec<u8>,
     waits: Option<Box<dyn WaitStates>>,
+    store_delays: bool,
 }
 
 impl Memory {
@@ -36,12 +37,19 @@ impl Memory {
             flash: vec![0xFF; FLASH_SIZE as usize],
             ram: vec![0; RAM_SIZE as usize],
             waits: None,
+            store_delays: false,
         }
     }
 
     /// Have the flash answer an ARMv7-M core as `waits` says.
     pub fn wait_states(&mut self, waits: impl WaitStates + 'static) {
         self.waits = Some(Box::new(waits));
+    }
+
+    /// Have a load from the RAM wait a cycle right after a store to it, on an
+    /// ARMv7-M core: see [`Bus::store_delays_load`].
+    pub fn store_delays(&mut self) {
+        self.store_delays = true;
     }
 
     /// Where an access of `size` at `addr` lands: flash or RAM, and the
@@ -120,6 +128,13 @@ impl Bus for Memory {
 
     fn has_wait_states(&self, addr: u32) -> bool {
         self.waits.is_some() && matches!(self.locate(addr, Size::Byte), Some((true, _)))
+    }
+
+    fn store_delays_load(&self, store: u32, load: u32) -> bool {
+        self.store_delays
+            && [store, load]
+                .iter()
+                .all(|&addr| matches!(self.locate(addr, Size::Byte), Some((false, _))))
     }
 }
 

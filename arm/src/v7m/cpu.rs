@@ -338,6 +338,12 @@ pub struct Cpu {
     /// The single store being executed did not go through the write
     /// buffer, and leaves what a load does.
     unbuffered: bool,
+    /// Where the last load or store wrote, if it was a store: its first
+    /// address.
+    stored: Option<u32>,
+    /// The load being executed is from a memory that has it wait if the store
+    /// was right before.
+    store_delays: bool,
     /// The instruction being executed is a NOP that overlaps with the load or
     /// store before it.
     overlapped: bool,
@@ -746,6 +752,8 @@ impl Cpu {
             wrote_before: 0,
             port: None,
             unbuffered: false,
+            stored: None,
+            store_delays: false,
             overlapped: false,
             shift: 0,
             loads: None,
@@ -1648,6 +1656,13 @@ impl Cpu {
         match address {
             Some(address) => {
                 cycles = pipeline::pipelined(before.0, before.1, address, port, cycles);
+                // After an unaligned store, which leaves what a load does, the
+                // wait takes back what the pipelining gained.
+                if std::mem::take(&mut self.store_delays)
+                    && (before.0 == Pipeline::Store(Port::System) || cycles < alone)
+                {
+                    cycles += 1;
+                }
                 if self.pipeline == Pipeline::Stored
                     && cycles == 1
                     && let Some(port) = port
@@ -1698,8 +1713,16 @@ impl Cpu {
             }
             None => 0,
         };
-        if access.is_load() && bus.wait_states().is_some() {
-            self.loads = Some(access).filter(|access| bus.has_wait_states(access.range().0));
+        if access.is_load() {
+            self.store_delays = match self.stored.take() {
+                Some(store) => bus.store_delays_load(store, access.range().0),
+                None => false,
+            };
+            if bus.wait_states().is_some() {
+                self.loads = Some(access).filter(|access| bus.has_wait_states(access.range().0));
+            }
+        } else {
+            self.stored = Some(access.range().0);
         }
         let access = if self.config.bit_band { self.bit_banded(access)? } else { access };
         self.access = memory::proceed(self, bus, access)?;

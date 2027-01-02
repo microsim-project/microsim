@@ -134,6 +134,13 @@ pub trait Bus {
         false
     }
 
+    /// Whether a load from `load` waits a cycle right after an instruction that
+    /// stored to `store` in a single one. That is up to the chip's memories.
+    /// Only an ARMv7-M core asks.
+    fn store_delays_load(&self, _store: u32, _load: u32) -> bool {
+        false
+    }
+
     /// The instruction in progress makes `count` accesses, to words from `addr`
     /// up, which are writes or reads. A bus on which others are in the way
     /// wants to know before the first.

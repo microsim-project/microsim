@@ -1,4 +1,4 @@
-//! Tests of when the STM32F4's flash answers.
+//! Tests of when the STM32F4's flash and SRAM answer.
 //!
 //! RM is RM0383 rev 4. The cycles of the programs are those of an
 //! STM32F411RET6, which ran each from the RAM with its caches empty. They are
@@ -285,4 +285,22 @@ fn a_reset_of_the_chip_clears_the_wait_states() {
     let after = time(&mut mcu);
     assert!(with > without, "{with} cycles, and {without} without wait states");
     assert_eq!(after, without);
+}
+
+/// A load from the SRAM takes a cycle more right after a store of 1 cycle to
+/// it: 4 and not 3 for the pair. After a store with a register offset, or with
+/// an instruction between, it takes its 2. The reads of SysTick around each
+/// program add 2.
+///
+/// No document gives the cycle.
+#[test]
+fn a_load_from_the_sram_waits_after_a_store_to_it() {
+    let load = code(thumb_asm!(cpu = "cortex-m4", "str r5, [r0]\n ldr r6, [r0, #16]"));
+    let two = code(thumb_asm!(cpu = "cortex-m4", "str r5, [r0]\n str r5, [r0]\n ldr r6, [r0]"));
+    let offset = code(thumb_asm!(cpu = "cortex-m4", "str r5, [r0, r2]\n ldr r6, [r0]"));
+    let between = code(thumb_asm!(cpu = "cortex-m4", "str r5, [r0]\n nop\n ldr r6, [r0]"));
+    check(&load, &[(0, 6), (0x703, 6)]);
+    check(&two, &[(0, 7), (0x703, 7)]);
+    check(&offset, &[(0, 6), (0x703, 6)]);
+    check(&between, &[(0, 6), (0x703, 6)]);
 }

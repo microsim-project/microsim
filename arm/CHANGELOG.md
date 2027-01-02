@@ -127,6 +127,8 @@ What changes for users of `microsim-arm`.
   a finding.
 - Breaking: `v8m::Config` has the new field `hears_sleep`, with which the
   peripherals hear of sleep that is not deep too, in which SysTick counts on.
+- `Bus::store_delays_load` says whether a load waits a cycle right after a
+  store, on an ARMv7-M core. It does not by default.
 
 ## 0.2.0
 

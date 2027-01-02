@@ -522,6 +522,8 @@ What changes for users of `microsim-stm32`.
   timers do not have, is refused as one of a reserved bit.
 - STM32F3, STM32F411 and STM32U5: the cycle counter of the DWT, CYCCNT, which
   was a fault.
+- STM32F411: a load from the SRAM right after a store to it takes a cycle more,
+  as on the chip.
 
 ## 0.2.0
 

@@ -243,6 +243,10 @@ impl Bus for InstructionBus<'_> {
         self.mem.has_wait_states(addr)
     }
 
+    fn store_delays_load(&self, store: u32, load: u32) -> bool {
+        self.mem.store_delays_load(store, load)
+    }
+
     fn run_note(&mut self, addr: u32, count: u32, write: bool) {
         if let Some(crossbar) = self.chip.crossbar() {
             crossbar.note_run(self.chip.core_number(), Run { addr, count, write });

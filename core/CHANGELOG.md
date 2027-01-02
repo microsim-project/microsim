@@ -124,6 +124,8 @@ What changes for users of `microsim-core`.
   chip polling any of them, for what no poll depends on.
 - `Chip::core_count` has a core count a clock domain besides its own clock, for a
   core that takes `Core::count_set`. It gets the edges as a `DomainCount`.
+- `chip::layout::Layout::store_delays` has a load from some memories wait a
+  cycle right after a store to them, on an ARMv7-M core.
 
 ## 0.2.0
 

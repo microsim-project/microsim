@@ -255,6 +255,9 @@ pub struct Memory {
     is_reserved: bool,
     /// The regions with wait states, if any has them, and when they answer.
     waits: Option<(Vec<usize>, Box<dyn WaitStates>)>,
+    /// The regions of which a load waits after a store: see
+    /// [`Layout::store_delays`].
+    store_delays: Vec<usize>,
     /// The cores that have lost theirs to a bus master since the chip last
     /// asked.
     reservations_lost: [bool; CORES],
@@ -550,6 +553,16 @@ impl Memory {
         self.waits.as_ref().is_some_and(|(waiting, _)| {
             self.locate(addr, Size::Byte).is_some_and(|(region, _)| waiting.contains(&region))
         })
+    }
+
+    /// Whether a load from `load` waits a cycle right after a store to `store`:
+    /// see [`Layout::store_delays`].
+    pub fn store_delays_load(&self, store: u32, load: u32) -> bool {
+        !self.store_delays.is_empty()
+            && [store, load].iter().all(|&addr| {
+                self.locate(addr, Size::Byte)
+                    .is_some_and(|(region, _)| self.store_delays.contains(&region))
+            })
     }
 
     /// The contents of a region, by name.
@@ -896,6 +909,14 @@ impl Layout {
     pub fn wait_states(&mut self, names: &[&str], waits: impl WaitStates + 'static) -> &mut Self {
         let regions = names.iter().map(|name| self.region(name)).collect();
         self.mem.waits = Some((regions, Box::new(waits)));
+        self
+    }
+
+    /// Have a load from the regions called `names` wait a cycle if the
+    /// instruction before it stored to one of them in a single cycle. Only an
+    /// ARMv7-M core does. A later call replaces an earlier one.
+    pub fn store_delays(&mut self, names: &[&str]) -> &mut Self {
+        self.mem.store_delays = names.iter().map(|name| self.region(name)).collect();
         self
     }
 

@@ -332,6 +332,54 @@ fn an_access_after_a_store_to_another_bus_waits_a_cycle() {
     assert_eq!(cycles(&between, buses), [1, 1, 2]);
 }
 
+/// Where the chip's SRAM has a load wait after a store, a load from it takes a
+/// cycle more right after a store of 1 cycle to it, whatever the addresses, and
+/// does not pipeline after an unaligned one. Nothing else waits: a load after
+/// another store of 2 cycles or more or with an instruction between, a second
+/// load, a store, or a load from another bus.
+///
+/// The cycles are those of an STM32F411RET6. No document gives them.
+#[test]
+fn a_load_waits_after_a_store_to_an_sram_that_delays_it() {
+    let pairs = |delays: bool| {
+        let cycles = |code: &[u16]| {
+            let mut m = machine(code);
+            if delays {
+                m.mem.store_delays();
+            }
+            buses(&mut m);
+            m.cpu.r[6] = 4;
+            m.cpu.r[7] = RAM_BASE + 0x80;
+            let start = m.cycles();
+            while m.cpu.pc != end(code) {
+                m.step().unwrap();
+            }
+            m.cycles() - start
+        };
+        [
+            code(thumb_asm!(cpu = "cortex-m4", "str r0, [r1]\n ldr r2, [r5]")),
+            code(thumb_asm!(cpu = "cortex-m4", "str r0, [r1]\n ldr r2, [r1]")),
+            code(thumb_asm!(cpu = "cortex-m4", "strb r0, [r1]\n ldrb r2, [r5]")),
+            code(thumb_asm!(cpu = "cortex-m4", "str r0, [r1]\n ldr r2, [r5]\n ldr r2, [r5]")),
+            code(thumb_asm!(cpu = "cortex-m4", "str r0, [r1]\n ldm r5, {r2, r3}")),
+            code(thumb_asm!(cpu = "cortex-m4", "str r0, [r1]\n ldrd r2, r3, [r5]")),
+            code(thumb_asm!(cpu = "cortex-m4", "ldr r2, [r5]\n str r0, [r1]\n ldr r2, [r5]")),
+            code(thumb_asm!(cpu = "cortex-m4", "str.w r0, [r1, #2]\n ldr r2, [r5]")),
+            // Without the delay.
+            code(thumb_asm!(cpu = "cortex-m4", "str.w r0, [r1, #2]\n ldm r5, {r2, r3}")),
+            code(thumb_asm!(cpu = "cortex-m4", "str r0, [r1, r6]\n ldr r2, [r5]")),
+            code(thumb_asm!(cpu = "cortex-m4", "stm r7, {r0, r2}\n ldr r2, [r5]")),
+            code(thumb_asm!(cpu = "cortex-m4", "strd r0, r2, [r1]\n ldr r2, [r5]")),
+            code(thumb_asm!(cpu = "cortex-m4", "str r0, [r1]\n nop\n ldr r2, [r5]")),
+            code(thumb_asm!(cpu = "cortex-m4", "str r0, [r1]\n str r0, [r5]")),
+            code(thumb_asm!(cpu = "cortex-m4", "str r0, [r1]\n ldr r2, [r3]")),
+        ]
+        .map(|code| cycles(&code))
+    };
+    assert_eq!(pairs(true), [4, 4, 4, 5, 5, 5, 5, 5, 6, 4, 5, 5, 4, 2, 4]);
+    assert_eq!(pairs(false), [3, 3, 3, 4, 4, 4, 4, 4, 6, 4, 5, 5, 4, 2, 4]);
+}
+
 /// A store to the PPB, which has no write buffer, takes 2 cycles, as a load
 /// does. The next access on the PPB pipelines with it, and one on another
 /// bus does not wait.

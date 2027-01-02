@@ -22,6 +22,11 @@
 //! those. After LDM, STM, LDRD, STRD and their kin it takes its own, and so
 //! does a second NOP. It also shows that a store with a register offset, which
 //! takes 2 cycles, does not hold up the next access.
+//!
+//! On that chip, and not on the STM32F303RET6, a load from the SRAM takes a
+//! cycle more right after a store of 1 cycle to the SRAM, whatever their
+//! addresses. After an unaligned one it does not pipeline. So the chip says
+//! whether its memories do that: see [`Bus::store_delays_load`](crate::Bus::store_delays_load).
 //
 // TODO: measure on hardware:
 // - The model takes "data processing" as any instruction other than a load or
@@ -41,6 +46,9 @@
 //   waits in is not settled by that.
 // - A NOP or YIELD in an IT block after a load. The model lets it take its
 //   cycle.
+// - LDREX, TBB and TBH right after a store to the SRAM of an STM32F411RET6, and
+//   loads after STREX. The model has them as any load and store. And a store to
+//   a bit-band alias before a load from the SRAM: see above.
 // - A store with a register offset that pipelines with a load before it. The
 //   model lets it leave what a store with an immediate offset does.
 // - The cycle in which a pipelined or stalled access reaches the bus. The model
