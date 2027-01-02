@@ -230,6 +230,24 @@ fn clearing_t6_resets_the_chip_at_once() {
     assert_eq!(runs(&mcu), Some(2));
 }
 
+/// The same by the program's own write, whose instruction the reset ends. It
+/// clears T6 on its first run only.
+#[test]
+fn a_program_resets_the_chip_by_clearing_t6() {
+    let mut mcu = running(
+        stm8_asm!(
+            "ld a, 0x0001\n inc a\n ld 0x0001, a\n cp a, #1\n jrne loop\n\
+             mov 0x50D1, #0x80\n mov 0x0001, #0x55\n loop: jra loop"
+        ),
+        &[],
+    );
+    run_to(&mut mcu, Time::from_ms(1));
+    let reset = reset_at(&mcu, Time::ZERO).expect("the chip was reset");
+    assert!(reset < Time::from_us(20), "reset at {reset}");
+    assert_eq!(runs(&mcu), Some(2));
+    assert_eq!(read(&mut mcu, RST_SR), u32::from(WWDGF));
+}
+
 /// RM0016 rev 14 section 15.3: "If the software refreshes the counter while
 /// the counter is greater than the value stored in the window register,
 /// then a reset is generated."

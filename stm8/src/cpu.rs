@@ -347,9 +347,10 @@ impl Cpu {
     }
 
     /// Reset the core. Time keeps counting. The requests and AL go back to
-    /// none and 0, which the chip has to give again as its registers are.
+    /// none and 0, which the chip has to give again as its registers are. A
+    /// step that waits for its access is abandoned, as one is whose write
+    /// resets the chip.
     pub fn reset(&mut self) {
-        assert!(!self.waiting, "a reset in the middle of a step");
         *self = Cpu { now: self.now, divider: self.divider, ..Cpu::new(self.config) };
     }
 

@@ -21,6 +21,8 @@ What changes for users of `microsim-stm8`.
   - CLR reads its operand, which a peripheral's register can notice.
   - A division by zero clears Z, also of a dividend of 0.
   - POP CC and IRET set bit 6 of CC.
+- Firmware whose own write resets the chip, such as one that clears T6 of
+  WWDG_CR, no longer panics.
 - `Bus` has `read_unused`, a read whose value the instruction drops.
 
 ## 0.2.0
