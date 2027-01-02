@@ -17,6 +17,7 @@
 use std::convert::Infallible;
 use std::ops::RangeInclusive;
 
+use microsim_core::chip::crossbar::Run;
 pub use microsim_core::chip::layout::{Layout, Memory};
 use microsim_core::chip::{
     BuildError, Core, IoAccess, Machine, Request, Step, SupplyPin, Wiring, layout,
@@ -240,6 +241,12 @@ impl Bus for InstructionBus<'_> {
         self.mem.has_wait_states(addr)
     }
 
+    fn run_note(&mut self, addr: u32, count: u32, write: bool) {
+        if let Some(crossbar) = self.chip.crossbar() {
+            crossbar.note_run(self.chip.core_number(), Run { addr, count, write });
+        }
+    }
+
     fn delay(&mut self, cycles: Cycles) {
         self.start += u64::from(cycles);
     }
@@ -399,6 +406,11 @@ pub(crate) trait Cortex: Sized + Send + 'static {
     fn reported(&mut self) -> bool {
         false
     }
+    /// The halfwords of the last instruction, and where it branched to, if it
+    /// did: for a core that can be on a bus with a crossbar.
+    fn went_on(&self) -> (u8, Option<u32>) {
+        (1, None)
+    }
     /// Whether something wakes the core, with its lines as they were set.
     fn wakes(&mut self) -> bool;
     /// Whether an instruction that branches to itself takes as long each time.
@@ -454,6 +466,10 @@ impl Cortex for Cpu {
 
     fn paused(&mut self) -> Option<&mut Option<Pause>> {
         Some(&mut self.paused)
+    }
+
+    fn went_on(&self) -> (u8, Option<u32>) {
+        Cpu::went_on(self)
     }
 
     fn wakes(&mut self) -> bool {
@@ -719,6 +735,9 @@ fn advance<C: Cortex>(
         return Ok(step);
     }
     let (place, start) = (core.place(), core.now());
+    if let Some(crossbar) = chip.crossbar() {
+        crossbar.note_start(chip.core_number(), start, place.0);
+    }
     let mut bus = InstructionBus::new(mem, chip, start);
     let cycles = match core.begin(&mut bus) {
         Some(cycles) => Slowly::Done(Ok(cycles)),
@@ -733,8 +752,12 @@ fn advance<C: Cortex>(
     };
     // An instruction may take no cycles too, such as one that pipelines.
     if cycles == 0 && core.sleeping() {
+        if let Some(crossbar) = chip.crossbar() {
+            crossbar.note_drop(chip.core_number());
+        }
         return Ok(Step::Idle(1));
     }
+    note_end(core, chip, mem, cycles);
     // An instruction that branches to itself changes nothing, so its
     // repetitions can be skipped, as long as the skipping stops where
     // an iteration would have ended anyway.
@@ -773,14 +796,36 @@ fn resume<C: Cortex>(
             Err(fault) => Err(fault),
         };
     }
-    let mut bus = InstructionBus::new(mem, chip, core.now());
+    let mut bus = InstructionBus::new(&mut *mem, chip, core.now());
     let result = core.resume(&mut bus, answer);
     if bus.reservation_ended {
         core.event_send();
     }
     match result {
-        Slowly::Done(result) => result.map(|_| Step::Running),
+        Slowly::Done(result) => {
+            note_end(core, chip, mem, result?);
+            Ok(Step::Running)
+        }
         Slowly::Waiting(request) => Ok(waiting(core, request)),
+    }
+}
+
+/// Tell the chip's crossbar, if it has one, that the instruction is over, which
+/// took `cycles`.
+fn note_end<C: Cortex>(core: &C, chip: &Chip, mem: &Memory, cycles: Cycles) {
+    if let Some(crossbar) = chip.crossbar() {
+        let (halves, target) = core.went_on();
+        crossbar.note_end(chip.core_number(), cycles, halves, target);
+        let (next, ..) = core.place();
+        // B and BX.
+        let branches = |op: u32| op >> 11 == 0x1C || op >> 7 == 0x8E;
+        if crossbar.follows()
+            && target.is_none()
+            && next & 2 != 0
+            && mem.peek(next, Size::Half).is_some_and(branches)
+        {
+            crossbar.note_branch_next(chip.core_number());
+        }
     }
 }
 

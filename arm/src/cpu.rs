@@ -210,6 +210,8 @@ pub struct Cpu {
     at: u32,
     /// An instruction branched to an EXC_RETURN value.
     exc_return: Option<u32>,
+    /// The instruction being executed, or the exception being taken, branched.
+    branched: bool,
     /// What is left of the memory access of the instruction being
     /// executed, starting with one the bus could not do at once: the only
     /// part of an instruction that may suspend.
@@ -305,7 +307,7 @@ impl<Io> Cx<Cpu, Io> {
         let cycles = match slow {
             Slow::Exception(number) => {
                 let pc = self.with(|cpu, _| {
-                    cpu.at = cpu.pc;
+                    (cpu.at, cpu.branched) = (cpu.pc, false);
                     cpu.pc
                 });
                 self.exception_take(number, pc).await?;
@@ -389,6 +391,7 @@ impl<Io> Cx<Cpu, Io> {
     /// `return_address` is where the interrupted code carries on.
     async fn exception_take(&self, number: u32, return_address: u32) -> Result<(), ComponentFault> {
         let (frame, words) = self.with(|cpu, _| cpu.exception_frame(return_address));
+        self.with(|_, bus| bus.run_note(frame, words.len() as u32, true));
         for (i, word) in words.into_iter().enumerate() {
             self.write(frame + 4 * i as u32, Size::Word, word, 1 + i as Cycles).await?;
         }
@@ -400,6 +403,7 @@ impl<Io> Cx<Cpu, Io> {
     /// `cycle`. The registers are already stacked.
     async fn handler_enter(&self, number: u32, cycle: Cycles) -> Result<(), ComponentFault> {
         let vector = self.with(|cpu, _| cpu.activate(number));
+        self.with(|_, bus| bus.run_note(vector, 1, false));
         let vector = self.read(vector, Size::Word, cycle).await?;
         self.with(|cpu, _| cpu.vectored(vector));
         Ok(())
@@ -423,6 +427,7 @@ impl<Io> Cx<Cpu, Io> {
             }
             Return::Unstack { frame, to_handler, use_psp } => {
                 let mut words = [0; 8];
+                self.with(|_, bus| bus.run_note(frame, words.len() as u32, false));
                 for (i, word) in words.iter_mut().enumerate() {
                     *word = self.read(frame + 4 * i as u32, Size::Word, 1 + i as Cycles).await?;
                 }
@@ -466,6 +471,7 @@ impl Cpu {
             now: 0,
             at: 0,
             exc_return: None,
+            branched: false,
             access: None,
             slow: None,
             waiting: None,
@@ -589,6 +595,18 @@ impl Cpu {
 
     fn branch_to(&mut self, addr: u32) {
         self.pc = addr & !1;
+        self.branched = true;
+    }
+
+    /// The halfwords of the last instruction, and where it branched to, if it
+    /// did.
+    pub(crate) fn went_on(&self) -> (u8, Option<u32>) {
+        // Of the 32-bit instructions only BL branches, and leaves the address
+        // after it in LR.
+        let after = self.at.wrapping_add(4);
+        let long = if self.branched { self.lr == after | 1 } else { self.pc == after };
+        let halves = if long { 2 } else { 1 };
+        (halves, self.branched.then_some(self.pc))
     }
 
     /// BX, BLX and POP into PC. In Handler mode, an address starting with
@@ -783,7 +801,7 @@ impl Cpu {
         self.r[..4].copy_from_slice(&[r0, r1, r2, r3]);
         self.r[12] = r12;
         self.lr = lr;
-        self.pc = pc;
+        self.branch_to(pc);
         self.apsr = xpsr & 0xF000_0000;
         self.thumb = xpsr >> 24 & 1 != 0;
         self.ipsr = ipsr;
@@ -964,7 +982,7 @@ impl Cpu {
             self.slow = Some(Slow::Exception(number));
             return None;
         }
-        self.at = self.pc;
+        (self.at, self.branched) = (self.pc, false);
         let result = if self.thumb {
             match self.decode(bus) {
                 Some(result) => result,
@@ -1138,6 +1156,9 @@ impl Cpu {
     /// [`Cpu::leave`] does.
     fn leave_single(&mut self, bus: &mut (impl Bus + ?Sized), access: Access, addr: u32) -> Exec {
         let write = matches!(access, Access::Store { .. });
+        if !self.on_io_port(addr) && !(PPB_FIRST..=PPB_LAST).contains(&addr) {
+            bus.run_note(addr, 1, write);
+        }
         self.leave(bus, access, self.data_cycle(addr, write) + 1)
     }
 
@@ -1152,6 +1173,7 @@ impl Cpu {
         cycles: Cycles,
     ) -> Exec {
         let waits = self.waits(addr, !load);
+        bus.run_note(addr, list.count_ones(), !load);
         let cycles = cycles + waits * list.count_ones();
         self.leave(
             bus,

@@ -134,6 +134,11 @@ pub trait Bus {
         false
     }
 
+    /// The instruction in progress makes `count` accesses, to words from `addr`
+    /// up, which are writes or reads. A bus on which others are in the way
+    /// wants to know before the first.
+    fn run_note(&mut self, _addr: u32, _count: u32, _write: bool) {}
+
     /// The instruction that was just fetched starts `cycles` later, as it had
     /// to wait for its words.
     fn delay(&mut self, _cycles: Cycles) {}

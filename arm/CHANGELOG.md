@@ -9,6 +9,8 @@ What changes for users of `microsim-arm`.
 - Breaking: the noun comes first in the names of functions.
 - Breaking: uses `microsim-core` 0.3.0 and `microsim-loader` 0.3.0.
 - Needs Rust 1.95 or later. It was 1.91.
+- The ARMv6-M core waits for other bus masters on a chip with a crossbar. It
+  notes its accesses with `Bus::run_note`, which does nothing by default.
 - An ARMv8-M core has the MPU: its regions decide on fetches, loads, stores,
   stacking, unstacking and lazy saves, and TT and TTT report them. Enabling it
   stopped the run before. A reserved encoding, and an exclusive access to
