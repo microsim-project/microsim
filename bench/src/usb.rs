@@ -1,4 +1,4 @@
-//! USB devices at full speed, with a host at the socket.
+//! USB devices at full speed, and one at high speed, with a host at the socket.
 //!
 //! The host enumerates and configures the device before the measurement starts.
 //! In the bulk cases it sends [`LENGTH`] bytes and takes the answer. The rate
@@ -21,6 +21,8 @@ use crate::boards::{self, esp32c3_asm};
 pub const BENCHMARKS: &[Benchmark] = &[
     Benchmark { name: "stm32u545/usb-bulk", prepare: || stm32u545(Case::Bulk) },
     Benchmark { name: "stm32u545/usb-idle", prepare: || stm32u545(Case::Idle) },
+    Benchmark { name: "stm32u5a5/usb-high-bulk", prepare: || stm32u5a5(Case::Bulk) },
+    Benchmark { name: "stm32u5a5/usb-high-idle", prepare: || stm32u5a5(Case::Idle) },
     Benchmark { name: "lpc55s69/usb-bulk", prepare: || lpc55s69(Case::Bulk) },
     Benchmark { name: "lpc55s69/usb-idle", prepare: || lpc55s69(Case::Idle) },
     Benchmark { name: "esp32c3/usb-bulk", prepare: || esp32c3(Case::Bulk) },
@@ -35,11 +37,25 @@ enum Case {
     Idle,
 }
 
+/// How a host comes on its pins.
+type HostAdd = fn(&mut Builder, Pins, &'static str) -> Host;
+
+/// A host, when it starts to enumerate the device, and how long it polls one
+/// that is idle.
+struct Socket {
+    host: HostAdd,
+    start: Time,
+    idle: Time,
+}
+
+const FULL_SPEED: Socket =
+    Socket { host: Host::new, start: Time::from_ms(5), idle: Time::from_ms(10) };
+/// The device has a crystal to wait for.
+const HIGH_SPEED: Socket =
+    Socket { host: Host::high_speed, start: Time::from_ms(15), idle: Time::from_ms(1) };
+
 /// The bytes that the host sends.
 const LENGTH: usize = 1024;
-
-/// How long the device is idle.
-const IDLE: Time = Time::from_ms(10);
 
 /// The address that the host gives the device.
 const ADDRESS: u8 = 5;
@@ -50,18 +66,24 @@ fn stm32u545(case: Case) -> Run {
     let mut mcu = stm32u545::Standalone::new(config).unwrap();
     let elf = firmware("stm32/tests/firmware/u545/serial.elf");
     mcu.load(&elf_parse(&elf, EM_ARM).unwrap()).unwrap();
-    serial_port(mcu, ["PA12", "PA11"], None, case)
+    serial_port(mcu, ["PA12", "PA11"], None, FULL_SPEED, case)
+}
+
+/// TinyUSB on the OTG_HS, whose host is capable of high speed.
+fn stm32u5a5(case: Case) -> Run {
+    let mcu = boards::stm32u5a5(&firmware("stm32/tests/firmware/u5a5/serial-high.elf"));
+    serial_port(mcu, ["PA12", "PA11"], None, HIGH_SPEED, case)
 }
 
 /// The same on USB0.
 fn lpc55s69(case: Case) -> Run {
     let mcu = boards::lpc55s69(&firmware("lpc/tests/firmware/serial.elf"));
-    serial_port(mcu, ["USB0_DP", "USB0_DM"], Some("PIO0_22"), case)
+    serial_port(mcu, ["USB0_DP", "USB0_DM"], Some("PIO0_22"), FULL_SPEED, case)
 }
 
 /// The USB Serial/JTAG, a serial port in hardware, polled.
 fn esp32c3(case: Case) -> Run {
-    serial_port(boards::esp32c3(ESP32C3), ["GPIO19", "GPIO18"], None, case)
+    serial_port(boards::esp32c3(ESP32C3), ["GPIO19", "GPIO18"], None, FULL_SPEED, case)
 }
 
 /// `mcu`, whose firmware is a serial port that answers in upper case.
@@ -69,12 +91,14 @@ fn serial_port<C: Core + 'static>(
     mcu: Standalone<C>,
     pins: [&str; 2],
     vbus: Option<&str>,
+    socket: Socket,
     case: Case,
 ) -> Run {
-    run(mcu, pins, vbus, case, |socket, mut host| {
+    let start = socket.start;
+    run(mcu, pins, vbus, socket, case, |socket, mut host| {
         let mut port = AcmPort::new(socket, &host);
         socket.spawn(move |cx| async move {
-            cx.until(Time::from_ms(5)).await;
+            cx.until(start).await;
             let device = host.enumerate(ADDRESS).await.unwrap();
             // The port asks for data from here on.
             port.open(&device, LineCoding::new(115_200)).await.unwrap();
@@ -94,9 +118,9 @@ fn serial_port<C: Core + 'static>(
 /// A device in C, which answers with each byte plus one.
 fn atmega32u4(case: Case) -> Run {
     let mcu = boards::atmega32u4(&firmware("avr/tests/firmware/usb-device-32u4.elf"));
-    run(mcu, ["DP", "DM"], Some("VBUS"), case, |socket, mut host| {
+    run(mcu, ["DP", "DM"], Some("VBUS"), FULL_SPEED, case, |socket, mut host| {
         socket.spawn(move |cx| async move {
-            cx.until(Time::from_ms(5)).await;
+            cx.until(FULL_SPEED.start).await;
             let mut control = host.enumerate(ADDRESS).await.unwrap().control;
             host.configuration_set(&mut control, 1).await.unwrap();
             let [mut output, mut input] =
@@ -130,6 +154,7 @@ fn run<C: Core + 'static>(
     mut mcu: Standalone<C>,
     pins: [&str; 2],
     vbus: Option<&str>,
+    Socket { host, idle, .. }: Socket,
     case: Case,
     script: impl FnOnce(&mut Builder<'_>, Host),
 ) -> Run {
@@ -144,7 +169,7 @@ fn run<C: Core + 'static>(
     // of D-.
     let pull_down = socket.driver_add(dm, Electrical::PLACEHOLDER);
     socket.drive(pull_down, Drive::PullDown);
-    let host = Host::new(&mut socket, Pins { dp, dm }, "a USB host");
+    let host = host(&mut socket, Pins { dp, dm }, "a USB host");
     script(&mut socket, host);
     assert_eq!(mcu.run_until(Time::from_ms(500)), Ok(Stop::Requested), "not configured");
 
@@ -156,7 +181,7 @@ fn run<C: Core + 'static>(
             Work::bytes(LENGTH as u64)
         }
         Case::Idle => {
-            assert_eq!(mcu.run_until(begin + IDLE), Ok(Stop::Deadline));
+            assert_eq!(mcu.run_until(begin + idle), Ok(Stop::Deadline));
             let edges = mcu.nets().history(dp).len() - edges;
             assert!(edges > 1000, "D+ changed only {edges} times");
             Work::cycles(mcu.cycles() - cycles)

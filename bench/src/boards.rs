@@ -15,6 +15,7 @@ use microsim_lpc::lpc55s69::{self, Standalone as Lpc55s69};
 use microsim_msp430::chip::{Config as Msp430Config, Standalone as Msp430};
 use microsim_msp430::msp430g2553::{self, Calibrated};
 use microsim_nrf::nrf52840::{self, Standalone as Nrf};
+use microsim_stm32::stm32u5a5::{self, Standalone as Stm32u5a5};
 
 /// An ATmega328P running `elf` on a crystal of 16 MHz, undivided.
 pub fn atmega328p(elf: &[u8]) -> Avr {
@@ -118,6 +119,16 @@ pub fn nrf52840(elf: &[u8]) -> Nrf {
         let ends = pads.map(|pad| mcu.pad(pad).unwrap());
         crystal_place(&mut mcu.sim, ends, mcu.rails.gnd, Frequency::from_hz(hz));
     }
+    mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
+    mcu
+}
+
+/// An STM32U5A5 running `elf`, with a crystal of 16 MHz.
+pub fn stm32u5a5(elf: &[u8]) -> Stm32u5a5 {
+    let config = stm32u5a5::Config::new(stm32u5a5::device()).skip_start_up();
+    let mut mcu = Stm32u5a5::new(config).unwrap();
+    let ends = ["PH0", "PH1"].map(|pad| mcu.pad(pad).unwrap());
+    crystal_place(&mut mcu.sim, ends, mcu.rails.gnd, Frequency::from_mhz(16));
     mcu.load(&elf_parse(elf, EM_ARM).unwrap()).unwrap();
     mcu
 }
