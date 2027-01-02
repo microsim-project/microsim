@@ -151,10 +151,11 @@ mod buffers;
 mod bus;
 mod host;
 mod rp2350;
-#[cfg(test)]
+#[cfg(all(test, any(feature = "rp2040", feature = "rp2350")))]
 mod tests;
 
 use buffers::{BUFFER_CONTROLS, Buffers, Settling, word};
+#[cfg(any(feature = "rp2040", feature = "rp2350"))]
 pub(crate) use bus::run;
 use rp2350::Own;
 
