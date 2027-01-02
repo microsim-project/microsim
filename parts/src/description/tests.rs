@@ -315,8 +315,8 @@ fn a_part_is_refused_a_pin_it_does_not_have_and_a_supply_it_does_not_get() {
 }
 
 /// Each part of [`DESCRIBED`](crate::DESCRIBED) with a supply, at each voltage it has a
-/// column for, drives its outputs, unless it is a memory on a bus. Without its
-/// power, it drives nothing, and a supply that it makes is at 0 V.
+/// column for, drives its outputs, unless it has none or is a memory on a bus.
+/// Without its power, it drives nothing, and a supply that it makes is at 0 V.
 #[test]
 fn every_description_places_a_part_that_stops_without_power() {
     for description in crate::DESCRIBED.iter().filter(|part| part.supply.is_some()) {
@@ -342,7 +342,9 @@ fn every_description_places_a_part_that_stops_without_power() {
                 ["SDA", "DO", "SO", "DQ", "DQS1"].iter().any(|pin| description.pins.contains(pin));
             // A PSRAM has nothing to begin with, and one on 16 lines no RESET#.
             let is_memory = description.contents.is_some() || description.pins.contains(&"DQS1");
-            let idle = on_a_bus && is_memory;
+            // A panel only has inputs.
+            let is_panel = name == "NHD-4.3-480272EF-ASXP";
+            let idle = on_a_bus && is_memory || is_panel;
             assert_eq!(driven(&sim) == 0, idle, "{name}");
             sim.source_set(supply, 0.0);
             sim.run_until(Time::from_us(2)).unwrap();

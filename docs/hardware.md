@@ -7,8 +7,9 @@ not modelled: all of the [AVR chips](#microchip-avr-in-microsim-avr), the
 [STM32s](#stmicroelectronics-stm32-in-microsim-stm32), the
 [PY32s](#puya-py32-in-microsim-py32), the
 [LPC55S69](../lpc/docs/lpc55s69.md), the
-[74HC595](../parts/docs/74hc595.md) and the
-[APS512XXN](../parts/docs/aps512xxn.md).
+[74HC595](../parts/docs/74hc595.md), the
+[APS512XXN](../parts/docs/aps512xxn.md) and the
+[NHD-4.3-480272EF-ASXP](../parts/docs/nhd-4.3-480272ef-asxp.md).
 
 ## Chips
 

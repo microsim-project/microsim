@@ -4,6 +4,7 @@
     not(all(
         feature = "audio",
         feature = "clock",
+        feature = "display",
         feature = "io",
         feature = "logic",
         feature = "memory",
@@ -107,14 +108,19 @@ impl Bench {
     /// Drive each of `pins` low or high.
     pub fn set(&mut self, pins: &[&str], high: bool) {
         for &pin in pins {
-            self.sim.drive(self.pins[pin], if high { Drive::High } else { Drive::Low });
+            self.drive(pin, if high { Drive::High } else { Drive::Low });
         }
+    }
+
+    /// Drive `pin` in any way, such as with a clock.
+    pub fn drive(&mut self, pin: &str, drive: Drive) {
+        self.sim.drive(self.pins[pin], drive);
     }
 
     /// Stop driving each of `pins`.
     pub fn release(&mut self, pins: &[&str]) {
         for &pin in pins {
-            self.sim.drive(self.pins[pin], Drive::HighZ);
+            self.drive(pin, Drive::HighZ);
         }
     }
 

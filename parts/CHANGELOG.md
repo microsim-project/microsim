@@ -49,6 +49,9 @@ What changes for users of `microsim-parts`.
 - New: the 74HCS138, a 3-to-8 line decoder.
 - New: the SSM3J372R, a P-channel MOSFET that switches a load to a supply, in
   the new group and feature `discrete`. The diode in it has no model.
+- New: the NHD-4.3-480272EF-ASXP, a TFT panel of 480 by 272 pixels with an RGB
+  interface of 24 bits, which checks the timings and has the picture for a test,
+  in the new group and feature `display`. SYNC mode, without DEN, has no model.
 - New: a USB keyboard at low or full speed, with the boot protocol, the idle rate
   and the LEDs, in the new group and feature `usb`. It has no strings and no
   remote wakeup.

@@ -17,6 +17,7 @@
 //! | [`audio`]    | [`audio::mp34dt05a`]: PDM microphone. [`audio::pcm5102a`]: I²S DAC       |
 //! | [`clock`]    | [`clock::oscillator`]: a clock from outside                             |
 //! | [`discrete`] | [`discrete::ssm3j372r`]: P-channel MOSFET                               |
+//! | [`display`]  | [`display::nhd_480272ef`]: TFT panel of 480 × 272 with an RGB bus        |
 //! | [`logic`]    | 74-series and 4000-series logic chips, such as [`logic::hc595`]         |
 //! | [`memory`]   | [`memory::p25q16h`], [`memory::w25q16jv`]: serial flash                 |
 //! |              | [`memory::eeprom_24xx`]: I²C EEPROMs                                    |
@@ -70,6 +71,8 @@ pub mod decoder;
 pub mod description;
 #[cfg(feature = "discrete")]
 pub mod discrete;
+#[cfg(feature = "display")]
+pub mod display;
 pub mod gate;
 #[cfg(feature = "io")]
 pub mod io;
@@ -96,6 +99,8 @@ pub static DESCRIBED: &[&description::Description] = &[
     &audio::pcm5102a::PCM5102A,
     #[cfg(feature = "discrete")]
     &discrete::ssm3j372r::SSM3J372R,
+    #[cfg(feature = "display")]
+    &display::nhd_480272ef::NHD_4_3_480272EF_ASXP,
     #[cfg(feature = "io")]
     &io::fm6047::FM6047,
     #[cfg(feature = "io")]

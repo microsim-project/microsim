@@ -286,9 +286,11 @@ fn the_pull_up_of_an_sn74ls593_is_25_kilohms() {
 
 #[test]
 fn every_part_with_a_supply_has_outputs() {
-    // The outputs of a DAC have a voltage, and no VOL and VOH.
+    // The outputs of a DAC have a voltage, and no VOL and VOH. A panel has
+    // none.
+    let others = ["PCM5102A", "NHD-4.3-480272EF-ASXP"];
     let supplied = DESCRIBED.iter().filter(|part| part.supply.is_some());
-    for part in supplied.filter(|part| part.names[0].0 != "PCM5102A") {
+    for part in supplied.filter(|part| !others.contains(&part.names[0].0)) {
         assert!(!part.outputs.is_empty(), "{}", part.names[0].0);
         assert!(part.outputs.iter().all(|output| !output.voltages.is_empty()));
     }

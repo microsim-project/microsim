@@ -17,6 +17,7 @@ default = [
   "audio",
   "clock",
   "discrete",
+  "display",
   "io",
   "logic",
   "memory",
@@ -31,6 +32,8 @@ audio = []
 clock = []
 # Discrete semiconductors, such as transistors.
 discrete = []
+# Displays, such as TFT panels.
+display = []
 # I/O expanders.
 io = []
 # 74-series and 4000-series logic chips.
