@@ -399,7 +399,8 @@ pub(crate) async fn follow(cx: Cx<Bus<IoBank>>, wires: Wires) {
     // are seldom changes, so their waits are kept until it does.
     let (always, mut followed) = (waits.len(), [Vec::new(), Vec::new()]);
     loop {
-        let nets = cx.access(|bank, bus| bank.block.route(&wires, bus));
+        let (nets, next) =
+            cx.access(|bank, bus| (bank.block.route(&wires, bus), bank.block.coming(bus.cycle)));
         if nets != followed {
             let [inputs, clocks] = &nets;
             waits.truncate(always);
@@ -407,8 +408,11 @@ pub(crate) async fn follow(cx: Cx<Bus<IoBank>>, wires: Wires) {
             waits.extend(clocks.iter().map(|&net| cx.wave_changed(net)));
             followed = nets;
         }
+        let kept = waits.len();
         waits.iter_mut().for_each(Wait::renew);
+        waits.extend(next.map(|cycle| cx.until(cycle)));
         first(&mut waits).await;
+        waits.truncate(kept);
     }
 }
 

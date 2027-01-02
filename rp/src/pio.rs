@@ -69,7 +69,7 @@
 //! cycles later, as the datasheet says.
 //!
 //! The interrupts follow what the block's registers are at an edge, and
-//! are requested from the second edge after it, as measured on an RP2040 B1.
+//! are requested from the third edge after it, as measured on an RP2040 B1.
 //!
 //! The state machines catch up when a register is accessed, and [`run`]
 //! works out ahead when the pins or the interrupts next change and waits
@@ -412,6 +412,8 @@ pub(crate) struct Pio<const GPIOS: usize> {
     /// chip's.
     interrupts: [u32; 2],
     requests: Requests,
+    /// The edge of the latest write of an INTE or INTF.
+    masked_at: Option<u64>,
     /// What the latest write of CTRL asks of the neighbouring blocks, until
     /// [`Blocks`] has done it.
     for_others: u32,
@@ -435,6 +437,7 @@ impl<const GPIOS: usize> Pio<GPIOS> {
             offered: RESET_WORDS,
             interrupts,
             requests: Requests::default(),
+            masked_at: None,
             for_others: 0,
         }
     }
@@ -445,11 +448,13 @@ impl<const GPIOS: usize> Pio<GPIOS> {
     }
 
     /// Request the block's interrupts as they are at the edge `cycle`, from the
-    /// second edge after it.
+    /// third edge after it. A write of INTF takes one less, as on an RP2040 B1,
+    /// and in the model one of INTE too.
     fn request(&mut self, cycle: u64) {
         let lines = self.state.lines();
         let line = |index: usize| u32::from(lines >> index & 1) << self.interrupts[index];
-        self.requests.set(cycle + 1, line(0) | line(1));
+        let passing = if self.masked_at == Some(cycle) { 0 } else { 1 };
+        self.requests.raise_late(cycle + 1, line(0) | line(1), passing);
     }
 
     /// Drive the block's outputs, its DREQs included.
@@ -832,6 +837,9 @@ impl<const GPIOS: usize> Block for Pio<GPIOS> {
                 return Ok(());
             }
         };
+        if matches!(offset, IRQ0_INTE | IRQ0_INTF | IRQ1_INTE | IRQ1_INTF) {
+            self.masked_at = Some(cx.cycle);
+        }
         match offset {
             CTRL => {
                 let (enabled, restarted) = ((value & 0xF) as u8, (value >> 4 & 0xF) as u8);

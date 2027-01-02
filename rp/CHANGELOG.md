@@ -39,15 +39,14 @@ What changes for users of `microsim-rp`.
 - RP2040: a write of a PIO's CTRL takes effect a cycle later than it did, as on
   an RP2040 B1: a state machine first executes in the cycle after the write that
   enables it, and CLKDIV_RESTART takes the clock enable of its own cycle away. A
-  stalled PUSH completes a cycle later after a read of the RX FIFO, and the
-  interrupts are requested a cycle later. An instruction written to SMx_INSTR
-  does not wait for the clock divider.
+  stalled PUSH completes a cycle later after a read of the RX FIFO. An
+  instruction written to SMx_INSTR does not wait for the clock divider.
 - RP2040: a PIO's SET and MOV to the pins with INLINE_OUT_EN work, which were a
   fault. The enable bit holds for the MOV and not for the SET, as on an RP2040 B1.
   As there, a disabled state machine goes on writing the pins with OUT_STICKY,
   and a stalled instruction side-sets again after one written to SMx_INSTR.
 - RP2040: a DMA transfer writes four cycles after its trigger, and not one, as on
-  an RP2040 B1. Up to four transfers of an unpaced channel are in flight at once.
+  an RP2040 B1. Up to five transfers of an unpaced channel are in flight at once.
   A channel paced by a FIFO writes six cycles after its trigger or after the
   FIFO makes room, and one paced by a timer a cycle later than without pacing. A
   channel still makes a transfer each cycle.
@@ -132,6 +131,9 @@ What changes for users of `microsim-rp`.
   measured. It writes when it did.
 - RP2040: a core takes four cycles longer to wake from WFI or WFE, unless it
   takes an interrupt, as on an RP2040 B1.
+- The interrupts of the pins are requested a cycle later, and those of the PIO
+  blocks and the DMA two cycles, as on an RP2040 B1. Those of the RP2350's DMA
+  are one cycle later. One that a write of INTE or INTF causes takes a cycle less.
 - RP2040: BUSCTRL is modelled: the priorities of the bus masters, and the
   performance counters of the accesses to each port of the bus fabric and of the
   contested ones. Selecting the accesses to the flash or a reserved event is a

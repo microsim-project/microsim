@@ -866,20 +866,48 @@ fn intf_forces_an_interrupt(kind: Kind) {
 }
 
 /// The DMA's interrupts are 11 and 12 on the RP2040 and 10 to 13 on the RP2350,
-/// requested from the cycle after the one the channel completes at.
+/// requested from the third cycle after the one the channel completes at, as on
+/// an RP2040 B1, and on the RP2350 a cycle earlier.
 ///
 /// RP2040-datasheet build 4c5ccacb2c2f table 81: DMA_IRQ_0 is 11 and
-/// DMA_IRQ_1 is 12. RP2350 datasheet, build f6dffdf503a8, table 95.
+/// DMA_IRQ_1 is 12. RP2350 datasheet, build f6dffdf503a8, table 95 and section
+/// 12.6.1.
 fn the_dma_requests_its_interrupts(kind: Kind) {
     let numbers = kind.pick(&[11, 12][..], &[10, 11, 12, 13]);
     for (line, number) in (0..).zip(numbers) {
         let mut chip = chip_of(kind);
         start(&mut chip, 0, FROM, TO, 2, COPY);
         chip.write(DMA + INTE0 + 0x10 * line, Size::Word, 1).unwrap();
-        at(&mut chip, START + 5);
+        let from = START + kind.pick(8, 7);
+        at(&mut chip, from - 1);
         let lines = |cycle| chip.interrupts(cycle);
-        assert_eq!((lines(START + 5), lines(START + 6)), (0, 1 << number), "{line}");
+        assert_eq!((lines(from - 1), lines(from)), (0, 1 << number), "{line}");
     }
+}
+
+/// A channel reads five words ahead of its writes, if those wait.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f section 2.5 does not give the depth of
+/// the FIFOs. On an RP2040 B1 a channel that copied to the APB made five reads
+/// in as many cycles, and then one for each write.
+#[test]
+fn a_channel_reads_five_words_ahead() {
+    const BUSCTRL: u32 = 0x4003_0000;
+    // All accesses to SRAM0.
+    const EVENT: u32 = 15;
+    let mut chip = chip_of(Kind::Rp2040);
+    chip.release("BUSCTRL");
+    chip.write(BUSCTRL + 0xC, Size::Word, EVENT).unwrap();
+    // From one word to SCRATCH0 of the watchdog.
+    start(&mut chip, 0, 0x2000_0000, 0x4005_800C, 20, SIZE_WORD);
+    let reads: Vec<u32> = (0..20)
+        .map(|cycle| {
+            at(&mut chip, START + cycle);
+            chip.read(BUSCTRL + 0x8, Size::Word).unwrap()
+        })
+        .collect();
+    let first = reads.iter().position(|&count| count == 1).unwrap();
+    assert_eq!(reads[first..first + 12], [1, 2, 3, 4, 5, 5, 5, 6, 6, 6, 6, 7]);
 }
 
 // ---- other registers ----

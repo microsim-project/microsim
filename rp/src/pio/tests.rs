@@ -2522,21 +2522,59 @@ fn a_stalled_push_completes_in_the_cycle_after_a_read_of_the_fifo(kind: Kind) {
     assert_eq!(wave(&chip, OUT, read_at, 5), "LLLHH");
 }
 
-/// An interrupt is requested from the second edge after the one at which its
-/// flag is set.
+/// An interrupt is requested from the third edge after the one at which its
+/// flag is set, and from the second after one at which it is forced.
 ///
-/// RP2040-datasheet build 4c5ccacb2c2f does not give the delay. On an RP2040 B1
-/// the NVIC has the interrupt pending a cycle later than one requested from the
-/// next edge.
-fn an_interrupt_is_requested_from_the_second_edge_after_its_flag(kind: Kind) {
+/// RP2040-datasheet build 4c5ccacb2c2f does not give the delays. They are as on
+/// an RP2040 B1, by when a handler starts.
+fn an_interrupt_is_requested_from_the_third_edge_after_its_flag(kind: Kind) {
     let (mut chip, _) = chip(kind);
     write(&mut chip, IRQ0_INTE, 0x100);
-    let written = chip.cycles();
-    write(&mut chip, IRQ_FORCE, 1);
-    run_to(&mut chip, written + 1);
-    assert!(!requests(&chip, 0));
-    run_to(&mut chip, written + 2);
-    assert!(requests(&chip, 0));
+    for (register, value, edges) in [(IRQ_FORCE, 1, 3), (IRQ0_INTF, 0x200, 2)] {
+        run_for(&mut chip, 5);
+        let written = chip.cycles();
+        write(&mut chip, register, value);
+        run_to(&mut chip, written + edges - 1);
+        assert!(!requests(&chip, 0), "{register:#x}");
+        run_to(&mut chip, written + edges);
+        assert!(requests(&chip, 0), "{register:#x}");
+        write(&mut chip, IRQ, 1);
+    }
+}
+
+/// A pin's interrupt is requested from the second edge after the one the pin
+/// changes at, and from the next after one at which it is forced.
+///
+/// RP2040-datasheet build 4c5ccacb2c2f does not say. As on an RP2040 B1, by
+/// when a handler starts.
+#[test]
+fn a_pins_interrupt_is_requested_from_the_second_edge_after_its_change() {
+    // PROC0_INTE0 and PROC0_INTF0, and the rising edge of GPIO3 in them.
+    const INTE: u32 = 0x4001_4100;
+    const INTF: u32 = 0x4001_4110;
+    const RISES: u32 = 1 << 15;
+    for (forced, edges) in [(true, 1), (false, 2)] {
+        let (mut chip, host) = chip(Kind::Rp2040);
+        let now = chip.time_of_cycle(chip.cycles());
+        host_drives(&mut chip, host, Drive::Low, now);
+        run_for(&mut chip, 5);
+        chip.write(0x4001_40F0, Size::Word, RISES).unwrap();
+        chip.write(INTE, Size::Word, RISES).unwrap();
+        run_for(&mut chip, 5);
+        let at = chip.cycles();
+        match forced {
+            true => chip.write(INTF, Size::Word, RISES).unwrap(),
+            false => {
+                let now = chip.time_of_cycle(at);
+                host_drives(&mut chip, host, Drive::High, now);
+            }
+        }
+        let requested = |chip: &Chip| chip.interrupts(chip.cycles()) >> 13 & 1 != 0;
+        run_to(&mut chip, at + edges - 1);
+        assert!(!requested(&chip), "{forced}");
+        run_to(&mut chip, at + edges);
+        assert!(requested(&chip), "{forced}");
+    }
 }
 
 /// An instruction written to SMx_INSTR executes in the cycle of the write, in
@@ -2645,7 +2683,7 @@ on_both!(
         clkdiv_restart_takes_the_pulse_of_its_cycle_away,
         a_state_machine_runs_from_the_cycle_after_the_write_that_enables_it,
         a_stalled_push_completes_in_the_cycle_after_a_read_of_the_fifo,
-        an_interrupt_is_requested_from_the_second_edge_after_its_flag,
+        an_interrupt_is_requested_from_the_third_edge_after_its_flag,
     ],
     rp2040: [
         intr_gives_the_fifos_and_the_irq_flags_0_to_3,

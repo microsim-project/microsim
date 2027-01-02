@@ -24,10 +24,6 @@
 //! wakes the chip from the DORMANT state: see [`crate::clocks::dormant`]. That
 //! of the QSPI bank and those of the RP2350 have no model, and neither have the
 //! status registers.
-// TODO: check on hardware how long after a change of a pin the interrupt
-// is requested. The model has the level of the cycle the change falls
-// into, and requests the interrupt from the next, without the delay of
-// the synchroniser inputs have on the chip.
 // TODO: check on an RP2350 what the interrupts see of a pad whose input is
 // disabled. What it does to the edges is as on the RP2040 once the input is
 // enabled again.
@@ -40,7 +36,7 @@ use microsim_core::sim::net::{Level, NetId};
 use microsim_core::sim::{Time, first};
 
 use crate::Shared;
-use crate::bus::{Block, Bus, Refused};
+use crate::bus::{Block, Bus, Refused, Requests};
 use crate::pad::Pad;
 
 /// The first pin's control register. The others follow, eight bytes apart
@@ -161,35 +157,30 @@ struct Processor {
     /// Its enables and forces.
     inte: Each,
     intf: Each,
-    /// Its status when the pins were last looked at, and what of it was
-    /// raised at the cycle `raised_at`.
+    /// Its status when the pins were last looked at.
     ints: Each,
-    fresh: Each,
-    raised_at: u64,
+    /// Whether it gets the interrupt.
+    requests: Requests,
 }
 
 impl Processor {
     /// Work the status out anew from the `raw` interrupts, at `cycle`.
-    fn update(&mut self, raw: Each, cycle: u64) {
+    /// The processor gets the interrupt `passing` edges later than the next.
+    fn update(&mut self, raw: Each, cycle: u64, passing: u64) {
         for (register, raw) in raw.into_iter().enumerate() {
-            let ints = raw & self.inte[register] | self.intf[register];
-            let new = ints & !self.ints[register];
-            if new != 0 && self.raised_at != cycle {
-                (self.fresh, self.raised_at) = ([0; REGISTERS], cycle);
-            }
-            self.fresh[register] |= new;
-            self.ints[register] = ints;
+            self.ints[register] = raw & self.inte[register] | self.intf[register];
         }
+        self.requests.raise_late(cycle, u32::from(self.ints != [0; REGISTERS]), passing);
     }
 
-    /// Whether the interrupt is requested at the clock edge `cycle`. One raised
-    /// at an edge is requested from the next.
+    /// Whether the interrupt is requested at the clock edge `cycle`. It is from
+    /// the second edge after a change of a pin, and the next after a write of
+    /// INTF, as on an RP2040 B1. The model takes a write of INTE for the same.
     ///
     /// "All interrupts are ORed together per-bank per-destination"
     /// (section 2.19.3).
     fn is_requested(&self, cycle: u64) -> bool {
-        let fresh = if self.raised_at == cycle { self.fresh } else { [0; REGISTERS] };
-        self.ints.iter().zip(fresh).any(|(ints, fresh)| ints & !fresh != 0)
+        self.requests.at(cycle) != 0
     }
 }
 
@@ -316,10 +307,10 @@ impl IoBank {
     }
 
     /// Work the processors' status out anew, as the pins are at this cycle.
-    fn update(&mut self, cx: &mut BusCx) {
+    fn update(&mut self, cx: &mut BusCx, passing: u64) {
         let raw = self.raw((self.variant.bank)(cx.shared()).0.len());
         for processor in &mut self.processors {
-            processor.update(raw, cx.cycle);
+            processor.update(raw, cx.cycle, passing);
         }
         let wakes = self.processors[WAKE].ints != [0; REGISTERS];
         if self.wakes() && cx.shared::<Shared>().pins_wake != wakes {
@@ -330,6 +321,12 @@ impl IoBank {
     /// Whether the bank has the wake from the DORMANT state.
     fn wakes(&self) -> bool {
         self.variant.interrupts.as_ref().is_some_and(|layout| layout.processors > WAKE)
+    }
+
+    /// The edge after `cycle` at which the interrupts that the bank requests
+    /// next change, if nothing else happens first.
+    pub(crate) fn coming(&self, cycle: u64) -> Option<u64> {
+        self.processors.iter().filter_map(|processor| processor.requests.coming(cycle)).min()
     }
 
     /// Have the interrupts as the pins are, if any pin has one enabled, the
@@ -345,7 +342,7 @@ impl IoBank {
         let any = self.inte() != [0; REGISTERS];
         if in_reset_since || inputs_changed || any {
             self.sync(cx);
-            self.update(cx);
+            self.update(cx, 1);
         }
         if any { self.enabled() } else { 0 }
     }
@@ -393,7 +390,7 @@ impl IoBank {
         cx: &mut BusCx,
     ) -> Result<u32, Refused> {
         self.sync(cx);
-        self.update(cx);
+        self.update(cx, 1);
         let value = match kind {
             Kind::Raw => {
                 let (pads, _) = (self.variant.bank)(cx.shared());
@@ -454,7 +451,7 @@ impl IoBank {
                 return Err(Refused::Unmodelled("a write to a read-only register"));
             }
         }
-        self.update(cx);
+        self.update(cx, u64::from(matches!(kind, Kind::Raw)));
         Ok(())
     }
 
@@ -488,22 +485,25 @@ pub(crate) async fn watch(cx: Cx<Bus<IoBank>>) {
     let mut waits = vec![cx.written()];
     let mut watched = Vec::new();
     loop {
-        let nets = cx.access(|bank, bus| {
+        let (nets, next) = cx.access(|bank, bus| {
             let bank = &mut bank.block;
             let enabled = bank.refresh(bus);
             let pads = (bank.variant.bank)(bus.shared()).0.iter().enumerate();
             let pads: Vec<Pad> =
                 pads.filter(|(pad, _)| enabled >> pad & 1 != 0).map(|(_, &pad)| pad).collect();
             pads.iter().for_each(|pad| bank.look(pad, bus));
-            pads.iter().map(|pad| pad.net).collect::<Vec<NetId>>()
+            (pads.iter().map(|pad| pad.net).collect::<Vec<NetId>>(), bank.coming(bus.cycle))
         });
         if nets != watched {
             waits.truncate(1);
             waits.extend(nets.iter().map(|&net| cx.changed(net)));
             watched = nets;
         }
+        let kept = waits.len();
         waits.iter_mut().for_each(Wait::renew);
+        waits.extend(next.map(|cycle| cx.until(cycle)));
         first(&mut waits).await;
+        waits.truncate(kept);
     }
 }
 

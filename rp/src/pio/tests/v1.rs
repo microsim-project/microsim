@@ -227,7 +227,7 @@ fn intr_gives_all_eight_irq_flags() {
     run_for(&mut chip, 2);
     assert!(!requests(&chip, 1));
     write(&mut chip, IRQ_FORCE, 1 << 6);
-    run_for(&mut chip, 2);
+    run_for(&mut chip, 3);
     assert!(requests(&chip, 1));
 }
 

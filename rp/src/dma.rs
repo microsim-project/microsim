@@ -85,8 +85,7 @@
 // RP2040 B1 it was 0 just after the trigger, and 26 after an abort.
 // TODO: check on an RP2350 what MODE of TRANS_COUNT reads while a sequence of
 // another mode runs, how READ_ADDR reads with a transfer in flight where it
-// steps down or by two, whether an abort raises the channel's interrupt, and
-// that its interrupts come a cycle earlier than the RP2040's (section 12.6.1).
+// steps down or by two, and whether an abort raises the channel's interrupt.
 
 use std::collections::VecDeque;
 use std::ops::RangeInclusive;
@@ -230,10 +229,11 @@ const TREQ_TIMER0: u32 = 59;
 /// bits (table 152), and the counter saturates (section 2.5.3.2).
 const MAX_REQUESTS: u32 = 63;
 
-/// The most transfers on their way at a time: as many as it takes to have one
-/// issued in each cycle, if none waits.
-// TODO: check on hardware how many the DMA reads ahead while its writes wait.
-const IN_FLIGHT: usize = 4;
+/// The most transfers on their way at a time.
+///
+/// An RP2040 B1 has read five words of a FIFO as its first write to the APB is
+/// under way.
+const IN_FLIGHT: usize = 5;
 /// The cycles from the start of a channel to the first transfer that a DREQ of
 /// a FIFO allows.
 const TO_DREQ: u64 = 2;
@@ -676,9 +676,29 @@ struct Issued {
 #[derive(Clone, Copy)]
 struct Reading {
     channel: usize,
+    /// The first cycle in which its address can go out.
+    from: u64,
     addr: u32,
     size: Size,
     value: u32,
+}
+
+/// A transfer that waits for its turn on the bus.
+trait Transfer {
+    /// The first cycle in which its address can go out.
+    fn from(&self) -> u64;
+}
+
+impl Transfer for Issued {
+    fn from(&self) -> u64 {
+        0
+    }
+}
+
+impl Transfer for Reading {
+    fn from(&self) -> u64 {
+        self.from
+    }
 }
 
 /// The read or the write of a transfer, whose address is on the bus.
@@ -696,6 +716,9 @@ struct Access<T> {
 struct Queue<T> {
     /// The port of the bus that they use: see [`crossbar`].
     master: usize,
+    /// How long after the last cycle of its data an access is made: a write a
+    /// cycle, and a read none, as on an RP2040 B1.
+    late: u64,
     /// Those to come, the oldest first.
     next: VecDeque<T>,
     /// Those whose address is on the bus, the oldest first. One more can go out
@@ -703,9 +726,9 @@ struct Queue<T> {
     accesses: VecDeque<Access<T>>,
 }
 
-impl<T: Copy> Queue<T> {
-    fn new(master: usize) -> Queue<T> {
-        Queue { master, next: VecDeque::new(), accesses: VecDeque::new() }
+impl<T: Copy + Transfer> Queue<T> {
+    fn new(master: usize, late: u64) -> Queue<T> {
+        Queue { master, late, next: VecDeque::new(), accesses: VecDeque::new() }
     }
 
     fn len(&self) -> usize {
@@ -728,9 +751,10 @@ impl<T: Copy> Queue<T> {
         }
     }
 
-    /// Take the access whose data has come with the cycle before this one.
+    /// Take the access that is to be made in this cycle.
     fn take_done(&mut self, cycle: u64) -> Option<Access<T>> {
-        self.accesses.pop_front_if(|access| access.done.is_some_and(|done| done < cycle))
+        let late = self.late;
+        self.accesses.pop_front_if(|access| access.done.is_some_and(|done| done + late <= cycle))
     }
 
     /// Put the address of the next one on the bus, if the one before is over
@@ -741,7 +765,7 @@ impl<T: Copy> Queue<T> {
         if !self.accesses.back().is_none_or(is_free) {
             return;
         }
-        let Some(of) = self.next.pop_front() else { return };
+        let Some(of) = self.next.pop_front_if(|next| next.from() <= bus.cycle) else { return };
         let (addr, write, refused) = to(&of);
         let (cycle, done) = (bus.chip_cycle(), bus.cycle + 1);
         let done = match bus.crossbar().filter(|_| !refused) {
@@ -756,9 +780,9 @@ impl<T: Copy> Queue<T> {
 
     /// The cycle at which there is something to do next, after this one.
     fn next_due(&self, cycle: u64) -> Option<u64> {
-        let due = |access: &Access<T>| access.done.map_or(cycle + 1, |done| done + 1);
-        let goes_out = self.accesses.back().map_or(cycle, |last| due(last) - 1);
-        let goes_out = (!self.next.is_empty()).then_some(goes_out);
+        let due = |access: &Access<T>| access.done.map_or(cycle + 1, |done| done + self.late);
+        let goes_out = self.accesses.back().map_or(cycle, |last| last.done.unwrap_or(cycle));
+        let goes_out = self.next.front().map(|next| goes_out.max(next.from()));
         self.accesses.front().map(due).into_iter().chain(goes_out).min()
     }
 }
@@ -797,6 +821,8 @@ pub(crate) struct Dma {
     /// a drive only once the access is over, so they cannot say.
     served: u64,
     requests: Requests,
+    /// The edge of the latest write of an INTE or INTF.
+    masked_at: Option<u64>,
 }
 
 /// What a reset clears.
@@ -842,8 +868,8 @@ impl State {
             low_served: false,
             last_low: variant.channels - 1,
             last_written: None,
-            reads: Queue::new(crossbar::DMA_READ),
-            writes: Queue::new(crossbar::DMA_WRITE),
+            reads: Queue::new(crossbar::DMA_READ, 0),
+            writes: Queue::new(crossbar::DMA_WRITE, 1),
             stepped: None,
         }
     }
@@ -853,7 +879,7 @@ impl Dma {
     /// The DMA of a chip after reset.
     pub(crate) fn new(variant: &'static Variant, wires: Wires) -> Self {
         let state = State::new(variant);
-        Dma { variant, wires, state, served: 0, requests: Requests::default() }
+        Dma { variant, wires, state, served: 0, requests: Requests::default(), masked_at: None }
     }
 
     /// Count the requests of the pacing timers that busy channels are
@@ -962,7 +988,7 @@ impl Dma {
                 (next, edge) => next.or(edge),
             };
         }
-        (nets, next)
+        (nets, next.into_iter().chain(self.requests.coming(bus.cycle)).min())
     }
 
     /// Say on each DREQ whether a busy channel is paced by it.
@@ -1020,12 +1046,16 @@ impl Dma {
         self.state.intr & self.state.inte[line] | self.state.intf[line]
     }
 
-    /// Request the interrupts from the edge after `cycle`.
+    /// Request the interrupts as they are at the edge `cycle`, from the third
+    /// edge after it, as on an RP2040 B1. An RP2350 does so a cycle earlier
+    /// (section 12.6.1). So does an RP2040 B1 after a write of INTF, and the
+    /// model after one of INTE too.
     fn request(&mut self, cycle: u64) {
         let lines = (self.wires.interrupts.iter().enumerate())
             .filter(|&(line, _)| self.ints(line) != 0)
             .fold(0, |lines, (_, interrupt)| lines | 1 << interrupt);
-        self.requests.set(cycle, lines);
+        let passing = if self.variant.rp2350 || self.masked_at == Some(cycle) { 1 } else { 2 };
+        self.requests.raise_late(cycle, lines, passing);
     }
 
     /// Start a channel at `cycle`, as a trigger does: unless it is
@@ -1264,7 +1294,7 @@ impl Dma {
         let swapped = channel.ctrl.has_upper(BSWAP);
         let (channel, addr, size) = (issued.channel, issued.write, issued.size);
         let value = if swapped { bytes_swapped(value, size) } else { value };
-        self.state.writes.next.push_back(Reading { channel, addr, size, value });
+        self.state.writes.next.push_back(Reading { channel, from: cycle + 1, addr, size, value });
         if sniffed && self.state.sniffer.is_on(channel) {
             self.state.sniffer.observe(value, size);
         }
@@ -1508,8 +1538,12 @@ impl Dma {
             }
             // Write one to clear, at any of them (table 138).
             Register::Intr | Register::Ints(_) => self.state.intr &= !value,
-            Register::Inte(line) => self.state.inte[line] = value & 0xFFFF,
-            Register::Intf(line) => self.state.intf[line] = value & 0xFFFF,
+            Register::Inte(line) => {
+                (self.state.inte[line], self.masked_at) = (value & 0xFFFF, Some(cycle));
+            }
+            Register::Intf(line) => {
+                (self.state.intf[line], self.masked_at) = (value & 0xFFFF, Some(cycle));
+            }
             Register::Timer(timer) => self.timer_write(timer, value, cycle)?,
             Register::MultiChanTrigger => {
                 for index in (0..self.variant.channels).filter(|index| value >> index & 1 != 0) {

@@ -170,36 +170,59 @@ pub(crate) fn check(
 /// The interrupts a block requests, as they change at a clock edge.
 ///
 /// A change at one edge is requested from the next, as the timer's and
-/// the UART's are.
+/// the UART's are, or from a later one.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Requests {
-    /// The edge of the latest change.
-    since: u64,
-    /// The interrupts requested up to that edge, and after it.
+    /// The latest changes, the oldest first: the edge of each, and the
+    /// interrupts requested after it.
+    changes: [(u64, u32); CHANGES],
+    /// The interrupts requested before them.
     before: u32,
-    after: u32,
 }
+
+/// The changes that can be on their way at a time: one an edge, each of which
+/// takes at most two edges longer than the next.
+const CHANGES: usize = 4;
 
 impl Requests {
     /// The interrupts requested at the edge `cycle`.
     pub(crate) fn at(&self, cycle: u64) -> u32 {
-        if cycle <= self.since { self.before } else { self.after }
+        let past = self.changes.iter().rev().find(|&&(since, _)| since < cycle);
+        past.map_or(self.before, |&(_, lines)| lines)
     }
 
-    /// The edge of the latest change, if that is after the edge `cycle`.
+    /// The edge of the next change, if one is after the edge `cycle`.
     pub(crate) fn coming(&self, cycle: u64) -> Option<u64> {
-        (self.since > cycle).then_some(self.since)
+        self.changes.iter().map(|&(since, _)| since).find(|&since| since > cycle)
+    }
+
+    /// Request `lines` from the edge after `cycle`, or `passing` edges later if
+    /// that raises one.
+    ///
+    /// How long after its cause a line falls has not been measured.
+    //
+    // TODO: on an RP2040 B1 NVIC_ISPR has an interrupt of a PIO pending a cycle
+    // before the core acts on it. Here the line itself is as late as the
+    // handler. The other peripherals' interrupts seem to have that cycle too.
+    pub(crate) fn raise_late(&mut self, cycle: u64, lines: u32, passing: u64) {
+        let (_, latest) = self.changes[CHANGES - 1];
+        let passing = if lines & !latest != 0 { passing } else { 0 };
+        self.set(cycle + passing, lines);
     }
 
     /// Request `lines` from the edge after `cycle`.
     pub(crate) fn set(&mut self, cycle: u64, lines: u32) {
-        if lines == self.after {
+        let (since, latest) = self.changes[CHANGES - 1];
+        if lines == latest {
             return;
         }
-        if cycle != self.since {
-            (self.before, self.since) = (self.after, cycle);
+        // It does not overtake the one before.
+        let cycle = cycle.max(since);
+        if cycle != since {
+            self.before = self.changes[0].1;
+            self.changes.rotate_left(1);
         }
-        self.after = lines;
+        self.changes[CHANGES - 1] = (cycle, lines);
     }
 }
 
