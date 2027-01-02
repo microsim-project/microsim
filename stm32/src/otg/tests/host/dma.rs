@@ -220,7 +220,7 @@ fn what_the_dma_of_a_host_cannot_do_is_a_fault() {
     let mut b = with_dma();
     b.set(channel(1, HCTSIZ), size(2, 16));
     let refused = b.refused(channel(1, 0), to(1, INTERRUPT, 8) | EPDIR | ONCE | CHENA);
-    assert!(refused.contains("more than one packet in a periodic IN"), "{refused}");
+    assert!(refused.contains("a periodic IN with more packets than MCNT"), "{refused}");
     let mut b = with_dma();
     b.set(reg::DIEPTXF0, 16 << 16 | 128).set(channel(1, HCTSIZ), size(1, 128));
     let refused = b.refused(channel(1, 0), to(1, BULK, 128) | CHENA);

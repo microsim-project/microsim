@@ -52,7 +52,7 @@ The page of each chip has all that is not modelled. These are the main gaps.
 | [STM32F411xE][stm32f411] | Cortex-M4 | the OTG_FS, the SDIO, I2S, Stop and Standby mode |
 | [STM32U535][stm32u535], [STM32U545][stm32u545] | Cortex-M33 | the TSC |
 | [STM32U575][stm32u575], [STM32U585][stm32u585] | Cortex-M33 | the TSC, UCPD1 |
-| [STM32U595][stm32u595], [STM32U5A5][stm32u5a5] | Cortex-M33 | the TSC, UCPD1, the high speed of the OTG_HS as a host |
+| [STM32U595][stm32u595], [STM32U5A5][stm32u5a5] | Cortex-M33 | the TSC, UCPD1 |
 
 ### STMicroelectronics STM8, in `microsim-stm8`
 

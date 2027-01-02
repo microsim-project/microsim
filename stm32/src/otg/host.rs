@@ -8,12 +8,13 @@ use microsim_core::peripheral::BusCx;
 use microsim_core::sim::Time;
 use microsim_core::sim::net::{Drive, Level};
 use microsim_core::{Finding, PeripheralFault};
-use microsim_proto::usb::Speed;
+use microsim_proto::usb::packet::DataPid;
+use microsim_proto::usb::{Speed, TestMode};
 
 use super::fifo::{self, Entry, Status, Transmit, words};
 use super::registers::{
     CMOD, DISCINT, DMAEN, FDMOD, FHMOD, FORCEHOSTPD, HCINT, HPRTINT, IPXFR, NPTXFE, PHYLPC, PTXFE,
-    PTXFELVL, RXFLVL, SOF, STPPCLK, TXFELVL, WKUPINT, known_check, reg,
+    PTXFELVL, RXFLVL, SOF, STPPCLK, TXFELVL, WKUPINT, known_check, reg, test_mode,
 };
 use super::{Regs, Variant, undefined, unmodelled};
 use crate::full_speed::CLOCK_HZ;
@@ -40,6 +41,10 @@ pub const MHZ_60: u32 = 0b00;
 pub const MHZ_48: u32 = 0b01;
 pub const MHZ_6: u32 = 0b10;
 
+/// A frame, and a microframe at high speed.
+const FRAME: Time = Time::from_ms(1);
+const MICROFRAME: Time = Time::from_us(125);
+
 // OTG_HFIR, section 72.15.22.
 pub const RLDCTRL: u32 = 1 << 16;
 const FRIVL: u32 = 0xFFFF;
@@ -51,7 +56,7 @@ const LAST_FRAME: u16 = 0x3FFF;
 // OTG_HPRT, section 72.15.27.
 const PSPD_FULL: u32 = 0b01 << 17;
 const PSPD_LOW: u32 = 0b10 << 17;
-const PTCTL: u32 = 0b1111 << 13;
+pub const PTCTL: u32 = 0b1111 << 13;
 pub const PPWR: u32 = 1 << 12;
 pub const PRST: u32 = 1 << 8;
 pub const PSUSP: u32 = 1 << 7;
@@ -86,15 +91,18 @@ pub const DTERR: u32 = 1 << 10;
 const HCINT_BITS: u32 = XFRC | CHH | STALL | NAK | ACK | TXERR | BBERR | FRMOR | DTERR;
 /// Of the OTG_HS, section 73.14.33: with its DMA.
 pub const AHBERR: u32 = 1 << 2;
-/// NYET and AHBERR of the OTG_HS. The first is never set without high speed.
-const HS_HCINT_BITS: u32 = 1 << 6 | AHBERR;
+/// Of the OTG_HS too, at high speed.
+pub const NYET: u32 = 1 << 6;
+const HS_HCINT_BITS: u32 = NYET | AHBERR;
 
 // OTG_HCTSIZx, section 72.15.31.
-const DOPNG: u32 = 1 << 31;
-/// DPID of DATA0, DATA1 and a SETUP.
+pub const DOPNG: u32 = 1 << 31;
+/// DPID of DATA0, DATA2, DATA1, and a SETUP or MDATA.
 pub const DATA0: u32 = 0b00;
+pub const DATA2: u32 = 0b01;
 pub const DATA1: u32 = 0b10;
 pub const SETUP: u32 = 0b11;
+pub const MDATA: u32 = 0b11;
 
 /// The registers of a channel, from [`reg::HCCHAR0`] on.
 pub const HCSPLT: u32 = 0x04;
@@ -115,6 +123,8 @@ pub enum Work {
     In,
     /// An OUT or a SETUP, with its data.
     Out(Vec<u8>),
+    /// Ask an OUT endpoint whether it has room.
+    Ping,
     Halt,
 }
 
@@ -141,7 +151,7 @@ impl Queue {
     fn words(&self, busy: Option<&Request>) -> u32 {
         let of = |request: &Request| match &request.work {
             Work::Out(data) => words(data.len()),
-            Work::In | Work::Halt => 0,
+            Work::In | Work::Ping | Work::Halt => 0,
         };
         let partial = self.partial.as_ref().map_or(0, |(_, data)| words(data.len()));
         self.requests.iter().chain(busy).map(of).sum::<u32>() + partial
@@ -173,10 +183,14 @@ pub struct Channel {
     is_halting: bool,
     flags: u32,
     mask: u32,
+    /// DOPNG: what is next for its endpoint is a PING.
+    pings: bool,
     /// DPID, PKTCNT and XFRSIZ.
     pid: u32,
     packets: u32,
     bytes: u32,
+    /// PKTCNT as firmware wrote it.
+    count: u32,
     /// Its transfer is complete or has failed, so that what is still asked of
     /// it does nothing.
     is_over: bool,
@@ -200,6 +214,11 @@ impl Channel {
         self.kind() == 0b01
     }
 
+    /// Whether it sends a SETUP, whose DPID is MDATA for other channels.
+    fn is_setup(&self) -> bool {
+        self.pid == SETUP && self.kind() == 0
+    }
+
     /// Its queue: isochronous and interrupt transfers are periodic.
     fn queue(&self) -> usize {
         (self.kind() & 1) as usize
@@ -207,6 +226,22 @@ impl Channel {
 
     fn most(&self) -> u32 {
         self.config & MPSIZ
+    }
+
+    /// MCNT, the transactions that it may have in a frame.
+    fn burst(&self) -> u32 {
+        if self.queue() == PERIODIC { (self.config & MCNT) >> MCNT.trailing_zeros() } else { 1 }
+    }
+
+    /// The PID of the next packet of an isochronous OUT, by USB 2.0 figure
+    /// 5-12.
+    fn burst_pid(&self) -> u32 {
+        match (self.packets, self.count) {
+            (2.., _) => MDATA,
+            (_, 2) => DATA1,
+            (_, 3) => DATA2,
+            _ => DATA0,
+        }
     }
 
     /// Whether it still has something to ask for.
@@ -217,6 +252,22 @@ impl Channel {
     /// The address and the endpoint of its device.
     fn target(&self) -> (u8, u8) {
         ((self.config >> DAD_SHIFT & 0x7F) as u8, (self.config >> EPNUM_SHIFT & 0xF) as u8)
+    }
+
+    /// OTG_HCTSIZx.
+    fn size(&self) -> u32 {
+        let ping = if self.pings { DOPNG } else { 0 };
+        ping | self.pid << 29 | self.packets << 19 | self.bytes
+    }
+
+    /// Take a value of OTG_HCTSIZx.
+    fn size_set(&mut self, value: u32) {
+        self.pings = value & DOPNG != 0;
+        self.pid = value >> 29 & 0b11;
+        self.packets = value >> 19 & 0x3FF;
+        self.count = self.packets;
+        self.bytes = value & 0x7_FFFF;
+        self.is_sized = true;
     }
 
     /// End its transfer, with a last `flag`.
@@ -246,8 +297,22 @@ pub struct Port {
     resumes: bool,
     /// The host has stopped for PSUSP, and only listens.
     is_quiet: bool,
+    /// The levels of D+ and D- do not say whether the device is there, as in a
+    /// reset and at high speed.
+    is_blind: bool,
+    /// The bus is at high speed, where it is not once it is suspended.
+    is_fast: bool,
+    /// PTCTL.
+    test: u32,
     /// PCDET and PENCHNG.
     flags: u32,
+}
+
+impl Port {
+    /// Whether the bus is at high speed.
+    pub fn is_fast(&self) -> bool {
+        self.is_fast
+    }
 }
 
 /// How a transaction has ended.
@@ -258,9 +323,13 @@ pub enum Outcome {
         is_acknowledged: bool,
     },
     Received {
-        pid: u32,
+        pid: DataPid,
         data: Vec<u8>,
     },
+    /// The device has room for the next packet, by its answer to a PING.
+    Ready,
+    /// The data of an OUT has got there, and there is no room for more.
+    Nyet,
     Nak,
     Stall,
     /// More data than MPSIZ.
@@ -343,6 +412,11 @@ impl Host {
         self.channels.iter().any(|channel| channel.is_enabled) || !self.is_empty()
     }
 
+    /// Whether the device on the port is at high speed.
+    fn is_high_speed(&self) -> bool {
+        self.port.speed == Some(Speed::High)
+    }
+
     /// Whether the port is in use and its clock has to run.
     pub fn is_awake(&self) -> bool {
         self.port.speed.is_some() && !self.port.suspended
@@ -361,14 +435,15 @@ impl Host {
     /// The clock that FSLSPCS has the host count frames with, of a PHY at
     /// `phy_hz`.
     fn clock(&self, phy_hz: u64) -> u64 {
-        if self.hcfg & FSLSPCS == MHZ_6 { CLOCK_HZ / 8 } else { phy_hz }
+        let is_slow = self.hcfg & FSLSPCS == MHZ_6 && !self.is_high_speed();
+        if is_slow { CLOCK_HZ / 8 } else { phy_hz }
     }
 
     /// How long a frame is. "If no value is programmed, the core calculates the
     /// value" (section 72.15.22).
     fn interval(&self, phy_hz: u64) -> Time {
         if !self.is_timed {
-            return Time::from_ms(1);
+            return if self.is_high_speed() { MICROFRAME } else { FRAME };
         }
         let clocks = u64::from(self.hfir & FRIVL);
         Time::from_ps(
@@ -378,7 +453,7 @@ impl Host {
 
     /// When the next frame starts, if the host sends any.
     pub fn frame_due(&self) -> Option<Time> {
-        let runs = self.port.is_enabled && !self.port.suspended;
+        let runs = self.port.is_enabled && !self.port.suspended && self.port.test == 0;
         self.frame_end.filter(|_| runs)
     }
 
@@ -422,7 +497,8 @@ impl Host {
     fn device_lose(&mut self) {
         self.port_disable();
         self.busy = None;
-        (self.port.speed, self.port.resumes) = (None, false);
+        (self.port.speed, self.port.resumes, self.port.test) = (None, false, 0);
+        (self.port.is_blind, self.port.is_fast) = (false, false);
     }
 
     /// OTG_HAINT.
@@ -430,6 +506,16 @@ impl Host {
         let bits = self.channels.iter().enumerate();
         bits.filter(|(_, channel)| channel.flags & channel.mask != 0)
             .fold(0, |all, (n, _)| all | 1 << n)
+    }
+}
+
+/// The PID that a DPID other than that of a SETUP stands for.
+fn data_pid(dpid: u32) -> DataPid {
+    match dpid {
+        DATA0 => DataPid::Data0,
+        DATA2 => DataPid::Data2,
+        DATA1 => DataPid::Data1,
+        _ => DataPid::MData,
     }
 }
 
@@ -532,13 +618,30 @@ impl Regs {
         self.gintsts |= DISCINT;
     }
 
-    /// The reset is over, and the device still there.
-    fn port_enable(&mut self, now: Time) {
+    /// The reset is over, and the device still there, with the bus at `speed`.
+    fn port_enable(&mut self, now: Time, speed: Speed) {
+        self.host.port.speed = Some(speed);
+        self.port_fast_set(speed == Speed::High);
         let phy_hz = self.phy_hz();
         let host = &mut self.host;
         host.port.is_enabled = true;
         host.port.flags |= PENCHNG;
         host.frames_restart(now, phy_hz);
+    }
+
+    /// The bus is at high speed from here on, or not any more.
+    fn port_fast_set(&mut self, is_fast: bool) {
+        (self.host.port.is_fast, self.host.port.is_blind) = (is_fast, is_fast);
+    }
+
+    /// Whether the FSLSS of OTG_HCFG lets the host ask for high speed.
+    fn has_fast_port(&self) -> bool {
+        self.variant.is_hs && self.host.hcfg & FSLSS == 0
+    }
+
+    /// The test mode of the port.
+    fn port_test(&self) -> Option<TestMode> {
+        test_mode(self.host.port.test)
     }
 
     /// The device has started a remote wakeup.
@@ -548,7 +651,7 @@ impl Regs {
         self.gintsts |= WKUPINT;
     }
 
-    /// Start a frame, and return its number.
+    /// Start a frame, and return the number that its SOF has.
     fn frame_start(&mut self) -> u16 {
         let phy_hz = self.phy_hz();
         let host = &mut self.host;
@@ -570,7 +673,9 @@ impl Regs {
         host.frame_end = end.map(|end| end + interval);
         self.gintsts |= SOF;
         self.bus.sofs = self.bus.sofs.wrapping_add(1);
-        host.frame
+        // FRNUM "increments when a new SOF is transmitted", so that at high
+        // speed its lowest three bits are those of the microframe.
+        if host.is_high_speed() { host.frame >> 3 } else { host.frame & 0x7FF }
     }
 
     // ---- requests ----
@@ -605,6 +710,7 @@ impl Regs {
             let (count, has_space) = match &request.work {
                 Work::In => (channel.most(), self.receive.has_host_space(channel.most() as usize)),
                 Work::Out(data) => (data.len() as u32, true),
+                Work::Ping => (0, true),
                 Work::Halt => return false,
             };
             let is_due = queue == NON_PERIODIC || request.odd == (host.frame % 2 == 1);
@@ -629,59 +735,70 @@ impl Regs {
     fn request_end(&mut self, outcome: Outcome) {
         let Some((queue, request)) = self.host.busy.take() else { return };
         let (n, has_dma) = (request.channel, self.has_dma());
-        // Section 73.15.5, "NAK and NYET handling with internal DMA": "the core
-        // takes care of rewinding the buffer pointers and re-initializing the
-        // Channel". The model keeps what it has fetched. The others have a turn
-        // before it is sent again.
+        let is_high_speed = self.host.is_high_speed();
         let channel = &mut self.host.channels[n];
         if has_dma && outcome == Outcome::Nak && !channel.is_in() && queue == NON_PERIODIC {
             channel.flags |= NAK;
-            let requests = &mut self.host.queues[queue].requests;
-            if channel.is_enabled && !channel.is_halting {
-                let (mut own, others): (Vec<_>, Vec<_>) =
-                    requests.drain(..).partition(|request| request.channel == n);
-                own.insert(0, request);
-                requests.extend(others.into_iter().chain(own));
-            }
+            self.request_again(Some(request), queue, n);
             return;
         }
-        let channel = &mut self.host.channels[n];
+        // With the DMA, once it has come to what is in the receive FIFO.
+        let mut halts_later = false;
         match outcome {
-            Outcome::Sent { is_acknowledged } => {
-                channel.flags |= if is_acknowledged { ACK } else { 0 };
+            Outcome::Sent { .. } | Outcome::Nyet => {
+                channel.flags |= match outcome {
+                    Outcome::Nyet => NYET,
+                    Outcome::Sent { is_acknowledged: true } => ACK,
+                    _ => 0,
+                };
                 channel.packets = channel.packets.saturating_sub(1);
                 channel.pid = if channel.pid == DATA1 { DATA0 } else { DATA1 };
                 if channel.is_isochronous() {
-                    channel.pid = DATA0;
+                    channel.pid = channel.burst_pid();
                 }
+                // "In DMA mode" the host "automatically sets the DOPING bit".
+                channel.pings = outcome == Outcome::Nyet && has_dma;
                 if channel.packets == 0 {
                     channel.end(XFRC);
                     channel.is_enabled &= channel.is_halting || has_dma;
+                } else if outcome == Outcome::Nyet && has_dma {
+                    self.request_again(None, queue, n);
+                    return;
+                } else if outcome == Outcome::Nyet {
+                    // "It does not continue any transaction for a specific
+                    // endpoint, drops all posted or fetched OUT requests".
+                    channel.is_over = true;
                 }
             }
-            Outcome::Received { pid, .. } if pid != channel.pid && !channel.is_isochronous() => {
+            Outcome::Ready => {
+                channel.flags |= ACK;
+                channel.pings = false;
+            }
+            Outcome::Received { pid, .. }
+                if !channel.is_isochronous() && pid != data_pid(channel.pid) =>
+            {
                 channel.is_over |= has_dma;
                 self.receive.push(Entry::of(Status::ToggleError, n));
-                if has_dma {
-                    return;
-                }
+                halts_later = has_dma;
             }
             Outcome::Received { pid, data } => {
-                let is_short = (data.len() as u32) < channel.most();
+                // The PID says how many isochronous packets follow in a
+                // microframe (USB 2.0 figure 5-11).
+                let is_last = match (channel.is_isochronous() && is_high_speed, pid) {
+                    (true, pid) => pid == DataPid::Data0,
+                    _ => (data.len() as u32) < channel.most(),
+                };
                 channel.packets = channel.packets.saturating_sub(1);
                 if !channel.is_isochronous() {
                     channel.flags |= ACK;
                     channel.pid ^= DATA1;
                 }
-                let pid = crate::full_speed::pid(pid == DATA1);
                 self.receive.push(Entry { pid, data, ..Entry::of(Status::Data, n) });
-                if is_short || channel.packets == 0 {
+                if is_last || channel.packets == 0 {
                     channel.is_over = true;
                     self.receive.push(Entry::of(Status::DataDone, n));
                 }
-                if has_dma {
-                    return;
-                }
+                halts_later = has_dma;
             }
             Outcome::Nak if channel.is_in() && has_dma && queue == PERIODIC => channel.end(NAK),
             Outcome::Failed if channel.is_in() && has_dma => channel.end(TXERR),
@@ -696,8 +813,33 @@ impl Regs {
         if channel.is_over {
             let is_others = |request: &Request| request.channel != n || request.work == Work::Halt;
             self.host.queues[queue].requests.retain(is_others);
-            self.channel_over(n);
+            if !halts_later {
+                self.channel_over(n);
+            }
         }
+    }
+
+    /// Have the DMA's OUT channel `n` go on after a NAK or a NYET, with the
+    /// `request` that the device did not take.
+    ///
+    /// Section 73.15.5, "NAK and NYET handling with internal DMA": "the core
+    /// takes care of rewinding the buffer pointers and re-initializing the
+    /// Channel", and "automatically issues a ping token". The model keeps what
+    /// it has fetched. The others have a turn before it is sent again.
+    fn request_again(&mut self, request: Option<Request>, queue: usize, n: usize) {
+        let is_high_speed = self.host.is_high_speed();
+        let channel = &mut self.host.channels[n];
+        if !channel.is_enabled || channel.is_halting {
+            return;
+        }
+        let requests = &mut self.host.queues[queue].requests;
+        let (own, others): (Vec<_>, Vec<_>) =
+            requests.drain(..).partition(|request| request.channel == n);
+        // A SETUP has no PING (USB 2.0 section 8.5.1).
+        channel.pings = is_high_speed && !channel.is_setup();
+        let own = request.into_iter().filter(|request| request.work != Work::Ping).chain(own);
+        let ping = Request { channel: n, work: Work::Ping, odd: false, posted: Time::ZERO };
+        requests.extend(others.into_iter().chain(channel.pings.then_some(ping)).chain(own));
     }
 
     /// With the DMA a channel whose transfer is over halts by itself, which is
@@ -723,18 +865,25 @@ impl Regs {
         let is_due = |&n: &usize| {
             let channel = &host.channels[n];
             let queue = channel.queue();
-            let is_own = |request: &Request| request.channel == n;
-            let is_asked = host.queues[queue].requests.iter().any(is_own)
-                || host.busy_in(queue).is_some_and(is_own);
-            let needs_no_data = channel.is_in() || channel.bytes == 0;
-            channel.goes_on() && needs_no_data && !is_asked && host.slots(queue) > 0
+            let waiting = host.queues[queue].requests.iter().chain(host.busy_in(queue));
+            let asked = waiting.filter(|request| request.channel == n).count() as u32;
+            // "In high-bandwidth transfers, the OTG_HS host writes consecutive
+            // writes up to MC times."
+            let wants = if channel.is_in() { channel.packets.min(channel.burst()) } else { 1 };
+            let needs_no_data = channel.is_in() || channel.pings || channel.bytes == 0;
+            channel.goes_on() && needs_no_data && asked < wants && host.slots(queue) > 0
         };
         (0..host.channels.len()).filter(|_| host.port.is_enabled).find(is_due)
     }
 
     /// Ask for it.
     pub(super) fn request_post(&mut self, n: usize, cx: &BusCx) -> Result<(), PeripheralFault> {
-        let work = if self.host.channels[n].is_in() { Work::In } else { Work::Out(Vec::new()) };
+        let channel = &self.host.channels[n];
+        let work = match (channel.is_in(), channel.pings) {
+            (true, _) => Work::In,
+            (false, true) => Work::Ping,
+            (false, false) => Work::Out(Vec::new()),
+        };
         self.post(n, work, cx)
     }
 
@@ -742,7 +891,8 @@ impl Regs {
     pub(super) fn host_packet_due(&self, n: usize) -> Option<u32> {
         let (host, channel) = (&self.host, &self.host.channels[n]);
         let (queue, size) = (channel.queue(), channel.most().min(channel.bytes));
-        let wants = host.port.is_enabled && channel.goes_on() && !channel.is_in() && size > 0;
+        let goes_on = host.port.is_enabled && channel.goes_on() && !channel.pings;
+        let wants = goes_on && !channel.is_in() && size > 0;
         let fits = host.slots(queue) > 0 && self.fifo_free(queue) >= words(size as usize);
         (wants && fits).then_some(size)
     }
@@ -879,7 +1029,7 @@ impl Regs {
             let kind = match &request.work {
                 Work::Halt => 0b11,
                 Work::Out(data) if data.is_empty() => 0b01,
-                Work::In | Work::Out(_) => 0b00,
+                Work::In | Work::Out(_) | Work::Ping => 0b00,
             };
             let odd = u32::from(queue == PERIODIC && request.odd);
             odd << 31 | (request.channel as u32) << 27 | kind << 25
@@ -896,7 +1046,8 @@ impl Regs {
             _ => return undefined("a flush of a transmit FIFO that the OTG has not"),
         };
         for queue in queues {
-            if self.host.busy_in(queue).is_some_and(|request| request.work != Work::In) {
+            if self.host.busy_in(queue).is_some_and(|request| matches!(request.work, Work::Out(_)))
+            {
                 return undefined("a flush of a transmit FIFO of the OTG that it is sending from");
             }
             self.host.queues[queue].flush();
@@ -977,7 +1128,7 @@ impl Regs {
                     }
                     HCINTX => channel.flags,
                     HCINTMSK => channel.mask,
-                    HCTSIZ => channel.pid << 29 | channel.packets << 19 | channel.bytes,
+                    HCTSIZ => channel.size(),
                     HCSPLT => channel.split,
                     HCDMA => channel.dma,
                     _ => return Err(self.names.no_model(offset)),
@@ -1002,8 +1153,9 @@ impl Regs {
         let speed = match port.speed {
             Some(Speed::Full) if port.is_enabled => PSPD_FULL,
             Some(Speed::Low) if port.is_enabled => PSPD_LOW,
+            // At high speed too.
             _ => 0,
-        };
+        } | port.test << PTCTL.trailing_zeros();
         let bits = [
             (dm == Level::High, 1 << 11),
             (dp == Level::High, 1 << 10),
@@ -1032,6 +1184,15 @@ impl Regs {
                 );
             }
             reg::HPTXFSIZ => host.periodic = value,
+            reg::HCFG
+                if self.variant.is_hs
+                    && host.port.speed.is_some()
+                    && (host.hcfg ^ value) & FSLSS != 0 =>
+            {
+                // "Do not make changes to this field after initial
+                // programming."
+                return undefined("FSLSS of OTG_HCFG changed with a device on the port");
+            }
             reg::HCFG if value & !(FSLSS | FSLSPCS) != 0 => {
                 return unmodelled("a reserved bit of OTG_HCFG");
             }
@@ -1069,9 +1230,7 @@ impl Regs {
 
     /// A write to OTG_HPRT.
     fn port_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        if value & PTCTL != 0 {
-            return unmodelled("a test mode of the OTG (PTCTL of OTG_HPRT)");
-        }
+        self.test_write(value)?;
         let host = &mut self.host;
         host.port.flags &= !value;
         if value & PENA != 0 {
@@ -1106,6 +1265,31 @@ impl Regs {
         self.host_follow(cx)
     }
 
+    /// Take PTCTL of a write to OTG_HPRT, whose test mode lasts for as long as
+    /// the port has power.
+    // TODO: measure on hardware how the OTG_HS leaves one. USB 2.0 section
+    // 11.24.2.13 has a hub do so by its reset.
+    fn test_write(&mut self, value: u32) -> Result<(), PeripheralFault> {
+        let port = &mut self.host.port;
+        let (test, old) = ((value & PTCTL) >> PTCTL.trailing_zeros(), port.test);
+        if value & PPWR == 0 && old != 0 {
+            return Ok(());
+        }
+        if old != 0 && (test != old || value & (PRST | PSUSP | PRES) != 0) {
+            return undefined("a test mode of the OTG_HS (PTCTL of OTG_HPRT) left with PPWR set");
+        }
+        if test != 0 && (!self.variant.is_hs || test_mode(test).is_none()) {
+            return unmodelled("Test_Force_Enable of the OTG_HS, or a reserved PTCTL of OTG_HPRT");
+        }
+        if test != 0 && !(port.is_enabled && port.is_fast) {
+            return undefined(
+                "a test mode (PTCTL of OTG_HPRT) on a port that is not at high speed",
+            );
+        }
+        port.test = test;
+        Ok(())
+    }
+
     fn channel_write(
         &mut self,
         offset: u32,
@@ -1113,7 +1297,7 @@ impl Regs {
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
         let (n, which) = channel_register(offset);
-        let is_hs = self.variant.is_hs;
+        let (is_hs, is_high_speed) = (self.variant.is_hs, self.host.is_high_speed());
         let Some(channel) = self.host.channels.get_mut(n) else {
             // ST's HAL stops 16 channels.
             return if n < 16 { Ok(()) } else { Err(self.names.no_model(offset)) };
@@ -1123,20 +1307,18 @@ impl Regs {
             HCINTX => channel.flags &= !value,
             // ST's HAL and TinyUSB set bits that other chips have.
             HCINTMSK => channel.mask = value & (HCINT_BITS | if is_hs { HS_HCINT_BITS } else { 0 }),
-            HCTSIZ if value & DOPNG != 0 => {
-                return undefined("PING, which is of high speed (DOPNG of OTG_HCTSIZx)");
+            HCTSIZ if value & DOPNG != 0 && !is_high_speed => {
+                return undefined("a PING, which is of high speed (DOPNG of OTG_HCTSIZx)");
             }
-            HCTSIZ if channel.is_enabled => {
+            HCTSIZ if !channel.is_enabled => channel.size_set(value),
+            HCTSIZ if value & DOPNG != 0 => return self.ping_write(n, value, cx),
+            // TinyUSB clears DOPNG after the ACK, which has done so.
+            HCTSIZ if value == channel.size() => {}
+            HCTSIZ => {
                 return undefined("a write to OTG_HCTSIZx of a channel that is enabled");
             }
-            HCTSIZ => {
-                channel.pid = value >> 29 & 0b11;
-                channel.packets = value >> 19 & 0x3FF;
-                channel.bytes = value & 0x7_FFFF;
-                channel.is_sized = true;
-            }
             HCSPLT if value >> 31 != 0 => {
-                return undefined("a split transaction, which is of a high-speed host");
+                return unmodelled("a split transaction (SPLITEN of OTG_HCSPLTx)");
             }
             HCSPLT if is_hs => {
                 known_check(value, SPLIT, "a reserved bit of OTG_HCSPLTx")?;
@@ -1147,6 +1329,32 @@ impl Regs {
             _ => return Err(self.names.no_model(offset)),
         }
         Ok(())
+    }
+
+    /// A write to OTG_HCTSIZx with DOPNG for a channel that is enabled.
+    ///
+    /// Section 73.15.5: "the application can send a ping token either by
+    /// setting the DOPING bit in OTG_HCTSIZx before enabling the channel or by
+    /// just writing the OTG_HCTSIZx register with the DOPING bit set when the
+    /// channel is already enabled."
+    fn ping_write(&mut self, n: usize, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        let has_dma = self.has_dma();
+        let host = &mut self.host;
+        let channel = &mut host.channels[n];
+        let queue = &host.queues[channel.queue()];
+        let is_own = |request: &Request| request.channel == n;
+        let is_busy = host.busy.as_ref().is_some_and(|(_, request)| is_own(request))
+            || queue.requests.iter().any(is_own)
+            || queue.partial.as_ref().is_some_and(|(of, _)| *of == n);
+        if has_dma || is_busy || channel.is_halting {
+            return undefined("DOPNG of OTG_HCTSIZx set on a channel that is still at work");
+        }
+        channel.size_set(value);
+        channel.is_over = false;
+        let channel = *channel;
+        self.channel_check(&channel, cx)?;
+        self.host.channels[n].is_sized = false;
+        if self.host.port.is_enabled { self.post(n, Work::Ping, cx) } else { Ok(()) }
     }
 
     /// A write to OTG_HCCHARx.
@@ -1198,7 +1406,7 @@ impl Regs {
             let channel = &mut self.host.channels[n];
             (channel.is_enabled, channel.is_over) = (true, false);
             channel.is_sized &= channel.is_in();
-        } else if channel.is_over || !channel.is_in() {
+        } else if channel.is_over || !channel.is_in() && !self.waits_for_empty(n) {
             return Ok(());
         }
         if self.has_dma() {
@@ -1212,9 +1420,20 @@ impl Regs {
         }
         match channel.is_in() {
             true => self.post(n, Work::In, cx),
+            false if channel.pings => self.post(n, Work::Ping, cx),
             false if channel.bytes == 0 => self.post(n, Work::Out(Vec::new()), cx),
             false => Ok(()),
         }
+    }
+
+    /// Whether OUT channel `n` has yet to send a packet without data, which a
+    /// PING went before.
+    fn waits_for_empty(&self, n: usize) -> bool {
+        let (host, channel) = (&self.host, &self.host.channels[n]);
+        let queue = channel.queue();
+        let mut waiting = host.queues[queue].requests.iter().chain(host.busy_in(queue));
+        let is_asked = waiting.any(|request| request.channel == n);
+        channel.goes_on() && channel.bytes == 0 && !channel.pings && !is_asked
     }
 
     /// Check what firmware asks of a channel that it enables.
@@ -1223,8 +1442,19 @@ impl Regs {
         if most == 0 || channel.packets == 0 {
             return undefined("a channel of the OTG enabled without MPSIZ or PKTCNT");
         }
-        if channel.pid == 0b01 || channel.pid == SETUP && (channel.kind() != 0 || channel.is_in()) {
+        let is_high_speed = self.host.is_high_speed();
+        let is_burst = is_high_speed && channel.is_isochronous();
+        let fits = match channel.pid {
+            _ if is_burst && !channel.is_in() => channel.pid == channel.burst_pid(),
+            DATA2 => is_burst,
+            SETUP => channel.is_setup() && !channel.is_in(),
+            _ => true,
+        };
+        if !fits {
             return undefined("a channel of the OTG with a DPID that its type has not");
+        }
+        if channel.pings && (channel.is_in() || channel.queue() == PERIODIC || channel.is_setup()) {
+            return undefined("DOPNG of OTG_HCTSIZx on a channel that is no bulk or control OUT");
         }
         if !channel.is_in() {
             if !channel.is_sized {
@@ -1237,28 +1467,34 @@ impl Regs {
             }
         }
         if channel.queue() == PERIODIC {
-            match (channel.config & MCNT) >> MCNT.trailing_zeros() {
+            let burst = channel.burst();
+            match burst {
                 0 => {
                     let by = "MCNT of OTG_HCCHARx at 0 for a periodic endpoint, which \"yields \
                               undefined results\" (RM0456 rev 7 section 72.15.28)";
                     cx.report(Finding::undefined_register(cx.time(), by));
                 }
-                1 => {}
-                _ => {
-                    return unmodelled(
-                        "more than one transaction in a frame (MCNT of OTG_HCCHARx)",
+                2.. if !is_high_speed => {
+                    return undefined(
+                        "more than one transaction in a frame (MCNT of OTG_HCCHARx) below high \
+                         speed",
                     );
                 }
+                _ => {}
             }
-            if !channel.is_in() && channel.packets > 1 {
-                return unmodelled("more than one packet in a periodic OUT of the OTG");
+            let is_more = channel.packets > burst.max(1);
+            if !channel.is_in() && is_more {
+                return unmodelled("a periodic OUT of the OTG with more packets than MCNT");
             }
-            if self.has_dma() && channel.packets > 1 {
-                return unmodelled("more than one packet in a periodic IN with the OTG_HS's DMA");
+            if (self.has_dma() || is_burst) && is_more {
+                return unmodelled(
+                    "a periodic IN with more packets than MCNT, with the OTG_HS's DMA or \
+                     isochronous at high speed",
+                );
             }
         }
         match self.host.port.speed {
-            Some(Speed::Full) if channel.config & LSDEV != 0 => {
+            Some(Speed::Full | Speed::High) if channel.config & LSDEV != 0 => {
                 return unmodelled("a low-speed device behind a hub (LSDEV of OTG_HCCHARx)");
             }
             Some(Speed::Low) if channel.is_isochronous() => {
@@ -1266,7 +1502,8 @@ impl Regs {
             }
             _ => {}
         }
-        if self.host.port.is_enabled {
+        // FSLSPCS is for full and low speed.
+        if self.host.port.is_enabled && !is_high_speed {
             let (speed, clock) = (self.host.port.speed, self.host.hcfg & FSLSPCS);
             // Section 73.14.24 has 00 reserved at full speed. ST's HAL leaves
             // it so with PHYLPC clear, and so does Linux, for which it is a PHY

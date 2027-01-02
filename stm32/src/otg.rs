@@ -443,10 +443,12 @@ impl Regs {
     }
 
     /// The clock of the transceiver, which the host counts frames with. That of
-    /// the OTG_HS is at 48 MHz with PHYLPC, by section 73.14.4, and else at the
-    /// frequency that OTG_HFIR resets to a millisecond of.
+    /// the OTG_HS is at 48 MHz with PHYLPC, by section 73.14.4, but for a bus
+    /// at high speed, and else at the frequency that OTG_HFIR resets to a
+    /// millisecond of.
     fn phy_hz(&self) -> u64 {
-        let is_fast = self.variant.is_hs && self.gusbcfg & PHYLPC == 0;
+        let is_fast =
+            self.variant.is_hs && (self.gusbcfg & PHYLPC == 0 || self.host.port.is_fast());
         if is_fast { hs::UTMI_HZ } else { crate::full_speed::CLOCK_HZ }
     }
 

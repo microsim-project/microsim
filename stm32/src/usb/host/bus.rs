@@ -13,8 +13,8 @@ use microsim_proto::usb::packet::{HandshakePid, Packet, TokenPid};
 use microsim_proto::usb::{Role, Speed, Transceiver};
 
 use super::{Job, Next, Outcome};
-use crate::full_speed::host::{self, TIMEOUT, becomes, is_gone, release, send};
-use crate::full_speed::{self, Data, Phy, Response, Task, pid};
+use crate::full_speed::host::{self, TIMEOUT, becomes, is_gone, release};
+use crate::full_speed::{self, Data, Phy, Response, Task, pid, send};
 use crate::usb::bus::{act, report};
 use crate::usb::endpoint::{Failure, NAK, STALL, Way};
 use crate::usb::{L2RES, Regs, USBRST, Wires, memory};
@@ -198,10 +198,10 @@ async fn transaction(
         Way::Tx if job.channel.is_setup() => TokenPid::Setup,
         Way::Tx => TokenPid::Out,
     };
-    send(cx, phy, bus, speed, &Packet::Token { pid: token, address, endpoint }).await;
+    send(cx, phy, bus, &Packet::Token { pid: token, address, endpoint }).await;
     let is_isochronous = job.channel.is_isochronous();
     if let Some((pid, data)) = job.data.clone() {
-        send(cx, phy, bus, speed, &Packet::Data { pid, data }).await;
+        send(cx, phy, bus, &Packet::Data { pid, data }).await;
         if is_isochronous {
             return Ok(Outcome::Done(None));
         }
@@ -214,7 +214,7 @@ async fn transaction(
             return Ok(Outcome::Failed(Failure::Protocol));
         }
         Response::Data(data) if token == TokenPid::In => {
-            return data_take(cx, phy, bus, speed, job, data).await;
+            return data_take(cx, phy, bus, job, data).await;
         }
         Response::Other(Packet::Handshake(pid)) if !is_isochronous => match pid {
             HandshakePid::Ack if token != TokenPid::In => return Ok(Outcome::Done(None)),
@@ -233,7 +233,6 @@ async fn data_take(
     cx: Cx<Regs>,
     phy: &Phy,
     bus: &mut Bus,
-    speed: Speed,
     job: &Job,
     data: Data,
 ) -> Result<Outcome, PeripheralFault> {
@@ -245,7 +244,7 @@ async fn data_take(
         return Ok(Outcome::Failed(Failure::Data));
     } else if data.pid != pid(job.channel.toggle(Way::Rx)) {
         // The device did not see the last ACK (USB 2.0 section 8.6.4).
-        send(cx, phy, bus, speed, &Packet::Handshake(HandshakePid::Ack)).await;
+        send(cx, phy, bus, &Packet::Handshake(HandshakePid::Ack)).await;
         return Ok(Outcome::Repeated);
     }
     let fits = cx.access(|regs, bus| {
@@ -263,6 +262,6 @@ async fn data_take(
             Outcome::Damaged(count)
         });
     }
-    send(cx, phy, bus, speed, &Packet::Handshake(HandshakePid::Ack)).await;
+    send(cx, phy, bus, &Packet::Handshake(HandshakePid::Ack)).await;
     Ok(Outcome::Done(Some(count)))
 }

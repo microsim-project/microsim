@@ -1,4 +1,5 @@
-//! The OTG_HS as a host at full and at low speed: RM0456 rev 7 chapter 73.
+//! The OTG_HS as a host at full and at low speed, and with a device that is
+//! capable of more: RM0456 rev 7 chapter 73.
 
 use super::super::hs::{TURNAROUND, bring_up, chip};
 use super::*;
@@ -9,7 +10,7 @@ const US: fn(u64) -> Time = Time::from_us;
 
 /// An STM32U595 whose OTG_HS is a host by FHMOD, with `bits` of OTG_GUSBCFG and
 /// a device of `speed` that is not connected.
-fn new(speed: Speed, bits: u32) -> HostBench {
+pub fn new(speed: Speed, bits: u32) -> HostBench {
     let mut b = bring_up(chip(SLEEP));
     let pins = Pins { dp: b.mcu.pad("PA12").unwrap(), dm: b.mcu.pad("PA11").unwrap() };
     let rails = b.mcu.rails;

@@ -224,7 +224,9 @@ async fn listen(cx: Cx<Regs>, wires: Wires) {
         let is_reverted = bus.speed() != Speed::High;
         cx.regs(|regs| regs.bus.is_reverted = is_reverted);
         let Some(event) = event else {
-            if let Some(mode) = cx.regs(|regs| test_mode(regs.dctl)) {
+            if let Some(mode) =
+                cx.regs(|regs| test_mode((regs.dctl & TCTL) >> TCTL.trailing_zeros()))
+            {
                 // Until the device detaches.
                 bus.test_run(mode).await;
             }

@@ -6,12 +6,13 @@ use std::sync::MutexGuard;
 use microsim_proto::usb::Speed;
 use microsim_proto::usb::packet::{DataPid, TokenPid};
 
-use super::super::host::{AHBERR, NAK, STALL, XFRC, *};
+use super::super::host::{AHBERR, NAK, NYET, STALL, XFRC, *};
 use super::*;
 use crate::full_speed::device::{Device, Log, Reply, Seen};
 
 mod channels;
 mod dma;
+mod high_speed;
 mod hs;
 mod port;
 

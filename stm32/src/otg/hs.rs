@@ -1,5 +1,5 @@
 //! The OTG_HS of the STM32U595 and the STM32U5A5, as a device at high or full
-//! speed, or as a host at full or low speed: RM0456 rev 7 chapter 73.
+//! speed, or as a host at high, full or low speed: RM0456 rev 7 chapter 73.
 //!
 //! It is the OTG_FS with nine endpoints in each direction, sixteen channels and
 //! 4 Kbytes of RAM for the FIFOs, and with a PHY on the chip that is not a part
@@ -47,11 +47,25 @@
 //!   memory a second time.
 // TODO: measure these on hardware.
 //!
-//! High speed as a host is not modelled, and neither are the thresholds of the
-//! DMA, more than one packet in a periodic transfer of its channels, split
-//! transactions, SRP, battery charging detection, link power management and the
-//! gating of its clock. They are faults. A device that is capable of high speed
-//! stays at full speed on this host, as with FSLSS of OTG_HCFG.
+//! As a host it finds the speed of a device in each reset. FSLSS of OTG_HCFG
+//! keeps one at full speed, and cannot change with a device on the port. On a
+//! bus at high speed:
+//!
+//! - An OUT of a bulk or control endpoint that gets a NAK or a NYET needs a
+//!   PING before the next. The DMA sends it by itself. Firmware sets DOPNG.
+//! - A channel has up to MCNT periodic packets in a microframe. The PID of the
+//!   last isochronous IN says that no other follows.
+//! - OTG_HFNUM and ODDFRM count microframes. One lasts 125 us until OTG_HFIR is
+//!   written, whose reset value is for a frame of full speed.
+//! - The host finds a device gone by the end of a SOF, and on a suspended bus
+//!   by the pull-up, which both ends are on 4 ms after PSUSP.
+//! - The first SOF comes 10 us after the end of a resume.
+//! - PTCTL has the four test modes of USB 2.0, which last until PPWR is clear.
+// TODO: measure these on hardware.
+//!
+//! The thresholds of the DMA, split transactions, and so a hub at high speed
+//! with a slower device behind it, SRP, battery charging detection, link power
+//! management and the gating of its clock are not modelled. They are faults.
 //!
 //! The host counts frames with the clock of the PHY, which is 60 MHz, or 48 MHz
 //! with PHYLPC in OTG_GUSBCFG set. OTG_HFIR resets to a frame of the former.

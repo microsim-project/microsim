@@ -12,25 +12,31 @@ use microsim_proto::Context;
 use microsim_proto::usb::Speed;
 use microsim_proto::usb::packet::Packet;
 
-use super::{Bus, Phy, waits};
+use super::{Bus, Phy, send, waits};
 
 /// The pull-downs on D+ and D- of a host, RPD: USB 2.0 section 7.1.5 has 15
 /// kilohms, 5% either way. DS14216 rev 5 and DS13086 rev 10 have no value of
 /// their own.
 pub const PULL_DOWN: Electrical = Electrical { pull_down: 15_000.0, ..Electrical::PLACEHOLDER };
 
-/// The bit times between two packets, and those after which the host gives up
-/// on an answer (USB 2.0 sections 7.1.18.1 and 7.1.19.1).
-const GAP: u64 = 2;
+/// The bit times after which the host gives up on an answer (USB 2.0 section
+/// 7.1.19.1), and at high speed (section 7.1.19.2).
 pub const TIMEOUT: u64 = 18;
+const HIGH_SPEED_TIMEOUT: u64 = 736;
 
 /// The time that a transaction with `bytes` bytes of data may take at most: a
 /// token, the data and a handshake, each with a stuffed bit after every six,
 /// and the gaps.
 pub fn transaction_time(speed: Speed, bytes: u32) -> Time {
-    let packet = |bits: u64| (16 + bits) * 7 / 6 + 4;
+    // SYNC and PID, and the EOP, which have 32 and 8 bits at high speed
+    // (sections 7.1.10 and 7.1.13.2).
+    let (head, tail, timeout) = match speed {
+        Speed::Low | Speed::Full => (16, 4, TIMEOUT),
+        Speed::High => (8, 32 + 8 + 1, HIGH_SPEED_TIMEOUT),
+    };
+    let packet = |bits: u64| (head + bits) * 7 / 6 + tail;
     let data = packet(8 * u64::from(bytes) + 16);
-    speed.bits(packet(16) + data + packet(0) + 2 * TIMEOUT)
+    speed.bits(packet(16) + data + packet(0) + 2 * timeout)
 }
 
 /// Wait until the registers are as `are` says, whether a write has them so or
@@ -96,23 +102,13 @@ pub async fn reset_send<R>(cx: Cx<R>, phy: &Phy, bus: &mut Bus<R>, are: impl Fn(
 /// device with the strobe that keeps it awake.
 pub async fn frame_send<R>(cx: Cx<R>, phy: &Phy, bus: &mut Bus<R>, speed: Speed, frame: u16) {
     match speed {
-        Speed::Full | Speed::High => send(cx, phy, bus, speed, &Packet::Sof { frame }).await,
+        Speed::Full | Speed::High => send(cx, phy, bus, &Packet::Sof { frame }).await,
         Speed::Low => {
             phy.noe_drive(cx, Drive::Low);
             bus.keep_alive_send().await;
             phy.noe_drive(cx, Drive::High);
         }
     }
-}
-
-/// Send a packet as soon as the bus allows, with NOE low.
-pub async fn send<R>(cx: Cx<R>, phy: &Phy, bus: &mut Bus<R>, speed: Speed, packet: &Packet) {
-    if let Some(end) = bus.last_end() {
-        Context::until(&cx, end + speed.bits(GAP)).await;
-    }
-    phy.noe_drive(cx, Drive::Low);
-    bus.send(packet).await;
-    phy.noe_drive(cx, Drive::High);
 }
 
 /// Wait for a write, which `written` does, for the time `until`, or for

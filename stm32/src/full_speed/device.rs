@@ -4,6 +4,7 @@ use std::collections::VecDeque;
 use std::iter;
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use microsim_core::ComponentId;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, Rails};
 use microsim_core::sim::{Sim, TaskCx, Time};
 use microsim_proto::usb::packet::{DataPid, HandshakePid, Packet, TokenPid};
@@ -14,6 +15,7 @@ use microsim_proto::usb::{Connection, Event, Pins, Role, Speed, Transceiver};
 pub enum Reply {
     Ack,
     Nak,
+    Nyet,
     Stall,
     Data(DataPid, Vec<u8>),
     /// Bytes that are no packet.
@@ -50,17 +52,25 @@ pub struct Device {
     rails: Rails,
     speed: Speed,
     pub pull_up: DriverId,
+    component: ComponentId,
+    connection: Connection,
 }
 
 impl Device {
-    /// A device of `speed` on `pins` that is not connected.
+    /// A device of `speed` on `pins` that is not connected. One of high speed
+    /// is at full speed on a host that is not capable of it.
     pub fn add(sim: &mut Sim, rails: Rails, pins: Pins, speed: Speed) -> Device {
         let mut part = sim.component_build("U2", None).on(rails);
-        let line = if speed == Speed::Full { pins.dp } else { pins.dm };
+        let line = if speed == Speed::Low { pins.dm } else { pins.dp };
         // USB 2.0 section 7.1.5.1.
         let pull = Electrical { pull_up: 1500.0, ..Electrical::PLACEHOLDER };
         let pull_up = part.driver_add(line, pull);
-        let connection = Connection::new(&mut part, pins, "a USB device").with_speed(speed);
+        let connection = Connection::new(&mut part, pins, "a USB device");
+        let connection = match speed {
+            Speed::High => connection.with_high_speed(&mut part, Some(pull_up)),
+            Speed::Low | Speed::Full => connection.with_speed(speed),
+        };
+        let component = part.component();
         let log = Arc::new(Mutex::new(Log::default()));
         let _ = part.spawn({
             let log = log.clone();
@@ -71,14 +81,21 @@ impl Device {
                 while levels()[index] != Level::High {
                     cx.changed(line).await;
                 }
-                run(cx, Transceiver::connect(cx, connection, Role::Device), log, speed).await;
+                run(cx, Transceiver::connect(cx, connection, Role::Device), log).await;
             }
         });
-        Device { log, pins, rails, speed, pull_up }
+        Device { log, pins, rails, speed, pull_up, component, connection }
     }
 
     pub fn log(&self) -> MutexGuard<'_, Log> {
         self.log.lock().unwrap()
+    }
+
+    /// Take the device off a bus at high speed, until it takes the silence for
+    /// the end of that.
+    pub fn leave(&self, sim: &mut Sim) {
+        let connection = self.connection;
+        let _ = sim.build(self.component).spawn(async move |cx| connection.release(&cx));
     }
 
     /// Have the device drive K, as for a remote wakeup.
@@ -96,10 +113,15 @@ impl Device {
 }
 
 /// Be the device.
-async fn run(cx: TaskCx, mut bus: Transceiver, log: Arc<Mutex<Log>>, speed: Speed) {
+async fn run(cx: TaskCx, mut bus: Transceiver, log: Arc<Mutex<Log>>) {
     let mut last = 0;
+    let mut next = None;
     loop {
-        let (pid, address, endpoint) = match bus.next_event().await {
+        let event = match next.take() {
+            Some(event) => event,
+            None => bus.next_event().await,
+        };
+        let (pid, address, endpoint) = match event {
             Event::Packet(Ok(Packet::Sof { frame })) => {
                 last = frame;
                 log.lock().unwrap().frames.push((bus.last_end().unwrap(), frame));
@@ -108,6 +130,7 @@ async fn run(cx: TaskCx, mut bus: Transceiver, log: Arc<Mutex<Log>>, speed: Spee
             Event::Packet(Ok(Packet::Token { pid, address, endpoint })) => (pid, address, endpoint),
             Event::Reset => {
                 log.lock().unwrap().resets += 1;
+                bus.chirp().await;
                 continue;
             }
             Event::Resume => {
@@ -117,7 +140,7 @@ async fn run(cx: TaskCx, mut bus: Transceiver, log: Arc<Mutex<Log>>, speed: Spee
             _ => continue,
         };
         let data = match pid {
-            TokenPid::In => None,
+            TokenPid::In | TokenPid::Ping => None,
             _ => match bus.response_receive().await {
                 Some(Ok(Packet::Data { pid, data })) => Some((pid, data)),
                 other => panic!("{other:?} after a token"),
@@ -128,20 +151,21 @@ async fn run(cx: TaskCx, mut bus: Transceiver, log: Arc<Mutex<Log>>, speed: Spee
         match reply {
             Reply::Ack => bus.send_next(&Packet::Handshake(HandshakePid::Ack)).await,
             Reply::Nak => bus.send_next(&Packet::Handshake(HandshakePid::Nak)).await,
+            Reply::Nyet => bus.send_next(&Packet::Handshake(HandshakePid::Nyet)).await,
             Reply::Stall => bus.send_next(&Packet::Handshake(HandshakePid::Stall)).await,
             Reply::Data(pid, data) => bus.send_next(&Packet::Data { pid, data }).await,
             Reply::Bytes(bytes) => {
-                let end = bus.last_end().unwrap();
-                cx.until(end + speed.bits(2)).await;
+                cx.until(bus.next_start()).await;
                 bus.bytes_send(&bytes).await;
             }
             Reply::Nothing => {}
         }
-        let is_acknowledged = sends
-            && matches!(
-                bus.response_receive().await,
-                Some(Ok(Packet::Handshake(HandshakePid::Ack)))
-            );
+        let response = if sends { bus.response_receive().await } else { None };
+        // Isochronous data has no handshake, and the next token may follow it.
+        if let Some(Ok(packet @ Packet::Token { .. })) = &response {
+            next = Some(Event::Packet(Ok(packet.clone())));
+        }
+        let is_acknowledged = matches!(response, Some(Ok(Packet::Handshake(HandshakePid::Ack))));
         let to = (address, endpoint);
         let seen = Seen { frame: last, pid, to, data, is_acknowledged };
         log.lock().unwrap().seen.push(seen);

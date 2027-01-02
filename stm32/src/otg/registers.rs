@@ -856,7 +856,7 @@ impl Regs {
         if old != 0 && self.is_attached && value & SDIS == 0 {
             return undefined("a test mode of the OTG_HS (TCTL of OTG_DCTL) left while attached");
         }
-        if new != 0 && test_mode(new).is_none() {
+        if new != 0 && test_mode(new >> TCTL.trailing_zeros()).is_none() {
             return unmodelled("Test_Force_Enable of the OTG_HS, or a reserved TCTL of OTG_DCTL");
         }
         if new != 0 && !self.is_at_high_speed() {
@@ -962,6 +962,13 @@ impl Regs {
         let is_in_use = self.is_attached && !self.is_suspended() || self.host.is_awake();
         if value & (STPPCLK | GATEHCLK) != 0 && is_in_use {
             return undefined("the clock of the OTG stopped (OTG_PCGCCTL) on a bus in use");
+        }
+        if value & STPPCLK != 0 && self.host.port.is_fast() {
+            // TODO: measure on hardware what becomes of the bus.
+            return unmodelled(
+                "the clock of the OTG_HS's PHY stopped (STPPCLK of OTG_PCGCCTL) less than 4 ms \
+                 after a host suspended a bus at high speed",
+            );
         }
         self.pcgcctl = value & !PCGCCTL_STATUS;
         self.pending_follow(cx);
@@ -1175,9 +1182,9 @@ impl Regs {
     }
 }
 
-/// The test mode that TCTL of OTG_DCTL is.
-pub fn test_mode(dctl: u32) -> Option<TestMode> {
-    match (dctl & TCTL) >> TCTL.trailing_zeros() {
+/// The test mode that TCTL of OTG_DCTL or PTCTL of OTG_HPRT stands for.
+pub fn test_mode(code: u32) -> Option<TestMode> {
+    match code {
         0b001 => Some(TestMode::J),
         0b010 => Some(TestMode::K),
         0b011 => Some(TestMode::Se0Nak),
