@@ -14,14 +14,17 @@ use super::BY;
 #[derive(Debug)]
 pub(super) struct Strobe {
     dqs: NetId,
-    /// IO0 to IO7.
+    /// IO0 to IO7, or for the HSPI's DQS1 IO8 to IO15.
     lines: [NetId; 8],
     cursor: Cursor,
     /// DQS has risen, and the second byte of the two is to come.
     is_high: bool,
     /// From where and until where after an edge of DQS the data may not change.
     window: [Time; 2],
-    taken: VecDeque<u8>,
+    /// The bytes, and what is wrong with each. That matters once the byte is
+    /// taken: CLK runs on beyond the end of the command, where the memory may
+    /// have anything.
+    taken: VecDeque<(u8, Vec<Finding<()>>)>,
 }
 
 impl Strobe {
@@ -49,15 +52,18 @@ impl Strobe {
         }
     }
 
-    /// The next two bytes that came in, in their order on the lines.
-    pub fn next(&mut self) -> Option<[u8; 2]> {
-        if self.taken.len() < 2 {
-            return None;
-        }
-        self.taken.pop_front().zip(self.taken.pop_front()).map(|(first, second)| [first, second])
+    /// Whether the next two bytes are in.
+    pub fn has_next(&self) -> bool {
+        self.taken.len() >= 2
     }
 
-    /// Take what came in up to `now`. Returns what is wrong with it.
+    /// The next two bytes, in their order on the lines, with what is wrong with
+    /// them.
+    pub fn next(&mut self) -> [(u8, Vec<Finding<()>>); 2] {
+        [(); 2].map(|()| self.taken.pop_front().expect("they are in"))
+    }
+
+    /// Take what came in up to `now`. Returns what is wrong with DQS.
     pub fn follow(&mut self, nets: &Nets, now: Time) -> Vec<Finding<()>> {
         let mut findings = Vec::new();
         let [_, hold] = self.window;
@@ -80,8 +86,9 @@ impl Strobe {
                     continue;
                 }
             }
-            let byte = self.byte(nets, time, &mut findings);
-            self.taken.push_back(byte);
+            let mut wrong = Vec::new();
+            let byte = self.byte(nets, time, &mut wrong);
+            self.taken.push_back((byte, wrong));
         }
         self.cursor = cursor;
         findings
@@ -96,7 +103,7 @@ impl Strobe {
             if let Some(change) = nets.changes_in(line, ..=hold).next_back()
                 && change.time > setup
             {
-                let by = "the setup time of an OCTOSPI's data after DQS";
+                let by = "the setup time of an OCTOSPI's or HSPI's data after DQS";
                 findings.push(Finding::setup_time(line, change.time, by));
             }
             byte | u8::from(level == Level::High) << bit

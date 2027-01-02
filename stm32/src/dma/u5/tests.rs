@@ -688,6 +688,7 @@ fn the_requests_have_the_numbers_of_the_manual() {
         (99, "fmac_read fmac_write cordic_read cordic_write saes_in saes_out"),
         (105, "lptim1_ic1 lptim1_ic2 lptim1_ue lptim2_ic1 lptim2_ic2 lptim2_ue"),
         (111, "lptim3_ic1 lptim3_ic2"),
+        (114, "hspi1_dma"),
         (115, "i2c5_rx i2c5_tx i2c5_evc i2c6_rx i2c6_tx i2c6_evc usart6_rx usart6_tx"),
         (123, "adc2"),
     ];
@@ -703,7 +704,8 @@ fn the_requests_have_the_numbers_of_the_manual() {
         };
         let named = |&(id, name, request): &(u32, &str, &str)| {
             let request = request.replace("CH", "cc").replace("UP", "upd").replace("TRGI", "trg");
-            let request = if name.starts_with("OCTOSPI") { "dma" } else { &request };
+            let is_memory = name.starts_with("OCTOSPI") || name == "HSPI1";
+            let request = if is_memory { "dma" } else { &request };
             (id, format!("{name}_{request}").trim_end_matches('_').to_lowercase())
         };
         let manual: Vec<_> = manual.iter().flat_map(numbered).collect();

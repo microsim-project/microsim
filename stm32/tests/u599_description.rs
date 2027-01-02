@@ -6,7 +6,7 @@
 
 use std::collections::BTreeSet;
 
-use microsim_desc::{Chip, Function, Peripheral};
+use microsim_desc::{Chip, Function, Parameter, Peripheral};
 use microsim_stm32::u5::{stm32u5a5, stm32u5a9, stm32u595, stm32u599};
 
 use crate::u545_description::{differences, svd, unchecked};
@@ -60,8 +60,9 @@ fn only_registers_of_other_kinds_are_unchecked() {
     }
 }
 
-/// Each is the smaller chip with the peripherals for graphics, the DSI's pins,
-/// the signals of both on the other pads, and packages of its own.
+/// Each is the smaller chip with the peripherals for graphics, the time of the
+/// HSPI's outputs, the DSI's pins, the signals of both on the other pads, and
+/// packages of its own.
 #[test]
 fn each_chip_is_the_smaller_one_with_graphics() {
     for (ours, theirs) in [(stm32u599(), stm32u595()), (stm32u5a9(), stm32u5a5())] {
@@ -70,7 +71,10 @@ fn each_chip_is_the_smaller_one_with_graphics() {
             ours.peripherals.iter().partition(|p| GRAPHICS.contains(&p.name.as_str()));
         assert_eq!(more.len(), GRAPHICS.len());
         assert_eq!(both, theirs.peripherals.iter().collect::<Vec<_>>());
-        assert_eq!(ours.parameters, theirs.parameters);
+        let of_hspi = |parameter: &&Parameter| parameter.symbol == "tv(OUT)";
+        assert_eq!(ours.parameters.iter().filter(of_hspi).count(), 1);
+        let others = ours.parameters.iter().filter(|parameter| !of_hspi(parameter));
+        assert!(others.eq(&theirs.parameters));
         assert_eq!(ours.fuses, theirs.fuses);
         assert_eq!(ours.memories, theirs.memories);
         for package in ["LQFP100", "LQFP100_SMPS", "LQFP144_SMPS"] {

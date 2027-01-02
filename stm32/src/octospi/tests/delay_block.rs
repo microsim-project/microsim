@@ -41,7 +41,7 @@ fn frck_has_clk_run_until_an_abort() {
     b.pass(Time::from_us(1));
     assert_eq!((b.edges(b.clk, from), b.mcu.nets().level(b.clk)), (vec![], Level::Low));
     b.mode(INDIRECT_READ).format(ccr(1, 0, 1), 0);
-    let what = "a command of an OCTOSPI with FRCK set (OCTOSPI_DCR1)";
+    let what = "a command of an OCTOSPI or HSPI with FRCK set (DCR1)";
     assert_eq!(b.refused(reg::IR, 0x9F), what);
     b.set(reg::DCR1, SIZED).set(reg::IR, 0x9F);
 }
@@ -52,7 +52,7 @@ fn frck_has_clk_run_until_an_abort() {
 fn frck_needs_the_interface_on_and_idle() {
     let free = |b: &mut Bench| b.refused(reg::DCR1, SIZED | FRCK);
     let mut b = free_of(|b| b.set(reg::CR, 0));
-    assert_eq!(free(&mut b), "an OCTOSPI's free-running clock (OCTOSPI_DCR1 FRCK) without EN");
+    assert_eq!(free(&mut b), "an OCTOSPI's or HSPI's free-running clock (DCR1 FRCK) without EN");
     let mut b = free_of(|b| b.set(reg::CR, EN | MEMORY_MAPPED << 28));
     assert!(free(&mut b).ends_with("in memory-mapped mode"));
     let mut b = free_of(|b| b.set(reg::DCR2, 0));

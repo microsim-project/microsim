@@ -37,7 +37,7 @@ impl Shared {
         }
     }
 
-    fn get(&self) -> Delay {
+    pub fn get(&self) -> Delay {
         let [hold, valid] = [0, 1].map(|n| Time::from_ps(self.0[n].load(Ordering::Relaxed)));
         Delay { hold, valid }
     }

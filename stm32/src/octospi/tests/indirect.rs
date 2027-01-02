@@ -98,7 +98,7 @@ fn a_write_needs_the_address_register_written_again() {
     b.format(ccr(1, 1, 1), 0).set(reg::DLR, 0).set(reg::IR, 0x02).set(reg::AR, 0);
     b.data_send(&[0]).complete();
     let fault = b.mcu.write(OCTOSPI1 + reg::DR, Size::Byte, 0).unwrap_err();
-    assert_eq!(what(fault), "an OCTOSPI's write without a write of OCTOSPI_AR before it");
+    assert_eq!(what(fault), "an OCTOSPI's or HSPI's write without a write of AR before it");
 }
 
 /// An address beyond the memory, or data that go beyond it, set TEF, and the
@@ -428,7 +428,7 @@ fn a_read_that_is_split_in_clock_mode_3_is_an_erratum() {
 fn an_access_of_the_data_register_that_makes_no_sense_is_a_fault() {
     let mut b = bench();
     let read = |b: &mut Bench| b.mcu.read(OCTOSPI1 + reg::DR, Size::Word).unwrap_err();
-    assert_eq!(what(read(&mut b)), "a read of OCTOSPI_DR in indirect-write mode");
+    assert_eq!(what(read(&mut b)), "a read of an OCTOSPI's or HSPI's DR in indirect-write mode");
     assert!(b.refused(reg::DR, 0).contains("without data"));
     b.set(reg::CR, 0);
     assert!(b.refused(reg::DR, 0).contains("EN is clear"));

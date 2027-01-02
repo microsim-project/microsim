@@ -3,9 +3,9 @@
 //! It is an [STM32U595](crate::stm32u595), whose module says what it has, with
 //! the peripherals for a display: the LTDC, the DSI, the GPU2D with its
 //! DCACHE2, and the GFXMMU. The packages with 208 and 216 balls have the HSPI
-//! too.
+//! too, which [`hspi`](crate::octospi::hspi) models.
 //!
-//! None of these has a model. They stop the run when touched, naming the
+//! None of the others has a model. They stop the run when touched, naming the
 //! register, as do UCPD1 and the TSC.
 
 use std::sync::OnceLock;

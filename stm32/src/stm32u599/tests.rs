@@ -22,13 +22,12 @@ const PACKAGES: [(&str, &str, usize); 6] = [
 ];
 
 /// The registers of each peripheral for graphics, in table 6, and its enable.
-const GRAPHICS: [(&str, u32, u32, u32); 6] = [
+const GRAPHICS: [(&str, u32, u32, u32); 5] = [
     ("GFXMMU", 0x4002_C000, 0x88, 19),
     ("GPU2D", 0x4002_F000, 0x88, 20),
     ("DCACHE2", 0x4003_1800, 0x88, 21),
     ("LTDC", 0x4001_6808, 0xA4, 26),
     ("DSI", 0x4001_6C00, 0xA4, 27),
-    ("HSPI1", 0x420D_3400, 0x90, 12),
 ];
 
 fn chip() -> Standalone {
@@ -57,9 +56,9 @@ fn each_part_has_its_package() {
     }
 }
 
-/// Table 2 of DS13633 rev 3: the chip has the GPU2D, the GFXMMU, the LTDC, the
-/// DSI and the HSPI, and an STM32U595 none of them. None has a model. Each has
-/// the bit of sections 11.8.29, 11.8.32 and 11.8.36 that enables its clock.
+/// Table 2 of DS13633 rev 3: the chip has the GPU2D, the GFXMMU, the LTDC and
+/// the DSI, and an STM32U595 none of them. None has a model. Each has the bit
+/// of sections 11.8.29 and 11.8.36 that enables its clock.
 #[test]
 fn a_peripheral_for_graphics_faults_by_name() {
     for (name, address, enable, bit) in GRAPHICS {

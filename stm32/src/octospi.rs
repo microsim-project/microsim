@@ -84,6 +84,9 @@
 //! cycles of CLK after a read, of which section 28.4.5 has "up to six", are
 //! left out.
 //!
+//! The HSPI of the STM32U599 and STM32U5A9 is the same with more lines: see
+//! [`hspi`].
+//!
 //! The model does not check for two errata of ES0587 rev 6: that of section
 //! 2.3.4, in which a read that follows a narrow one gets the wrong bytes, and
 //! that of section 2.3.6, in which a write to an odd address is lost if the
@@ -93,9 +96,11 @@ use std::collections::VecDeque;
 
 use microsim_core::peripheral::task::{Async, Registers};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Size};
-use microsim_core::sim::net::{Drive, DriverId, Electrical, NetId};
+use microsim_core::sim::Time;
+use microsim_core::sim::net::{Drive, Electrical, NetId};
 use microsim_core::{Finding, PeripheralFault};
 
+use crate::dlyb::Input;
 use crate::dmamux::Requests;
 use crate::gate::{Gate, Hold};
 use crate::otfdec::Event;
@@ -106,11 +111,14 @@ use crate::{
 };
 
 mod command;
+pub mod hspi;
 mod run;
 mod strobe;
+mod timeline;
 
 use command::Format;
 use run::behaviour;
+use timeline::{Edges, Output, Outputs};
 
 /// The electrical characteristics of the drivers on nets inside the chip.
 const INTERNAL: Electrical = Electrical::PLACEHOLDER;
@@ -226,8 +234,24 @@ const INDIRECT_READ: u32 = 1;
 const POLLING: u32 = 2;
 const MEMORY_MAPPED: u32 = 3;
 
-/// The size of the FIFO in bytes, section 28.4.9.
-const FIFO: usize = 32;
+/// What differs between the registers of the OCTOSPI and of the HSPI.
+#[derive(Debug)]
+struct Interface {
+    /// The size of the FIFO in bytes.
+    fifo: usize,
+    /// The bits of CR.
+    cr: u32,
+    /// Those of them that "can be modified only when BUSY = 0".
+    cr_idle: u32,
+    /// FTHRES in CR.
+    threshold: u32,
+    /// The bits that the registers of [`STORED`] do not have.
+    lacks: &'static [(u32, u32)],
+}
+
+/// Section 28.4.9 has the size of the FIFO.
+const OCTOSPI: Interface =
+    Interface { fifo: 32, cr: CR_BITS, cr_idle: CR_IDLE, threshold: FTHRES, lacks: &[] };
 
 /// Where the memories of OCTOSPI1 and OCTOSPI2 are in memory-mapped mode, and
 /// how much of each: section 28.4.11 and table 6.
@@ -235,7 +259,7 @@ pub const WINDOWS: [u32; 2] = [0x9000_0000, 0x7000_0000];
 pub const WINDOW_SIZE: u32 = 0x1000_0000;
 
 /// What the findings name.
-const BY: &str = "an OCTOSPI";
+const BY: &str = "an OCTOSPI or HSPI";
 
 /// The signals that the model has. NCLK is for HyperBus.
 pub const SIGNALS: &[(&str, Direction)] = &[
@@ -322,7 +346,6 @@ const STORED: [(u32, u32); 23] = [
 /// Add an OCTOSPI, with its signals and the window of memory-mapped mode.
 pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Context) {
     let name = &description.name;
-    let &[irq] = description.interrupts.as_slice() else { panic!("an OCTOSPI has one interrupt") };
     let ncs = cx.signal(&format!("{name}_NCS"));
     let clk = cx.signal(&format!("{name}_CLK"));
     let delay = late::Shared::default();
@@ -334,20 +357,17 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
     let io = LINES.map(&mut output);
     let (dqs, dqs_late) = output("DQS");
     let mut input = |signal: &str| cx.signal(&format!("{name}_{}", input_signal(signal)));
-    let inputs = LINES.map(&mut input);
-    let dqs_in = input("DQS");
-    let pins = Pins {
+    let inputs = LINES.map(&mut input).to_vec();
+    let strobes = vec![input("DQS")];
+    let edges = Edges {
         ncs: cx.sim.driver_add(ncs, INTERNAL),
         clk: cx.sim.driver_add(clk, INTERNAL),
-        clk_out: clk,
         io: io.map(|(driver, _)| driver),
         late: io.map(|(_, late)| late),
-        inputs,
         dqs,
         dqs_late,
-        dqs_in,
-        delay,
     };
+    let pins = Pins { clk_out: clk, outputs: Outputs::Edges(edges), inputs, strobes, delay };
     let index = instance_index(name);
     let limits = match cx.shared.u5.line {
         Line::U545 => &command::U545,
@@ -355,59 +375,27 @@ pub fn add(description: &PeripheralDescription, chip: &Description, cx: &mut Con
         Line::U595 => &command::U595,
     };
     let bus_changed = chip.peripheral("OCTOSPIM").map(|_| cx.signal(octospim::CHANGED));
-    let regs = Regs {
-        bus_changed,
-        limits,
-        index,
-        window: WINDOWS[index],
-        base: description.base,
-        names: Names::new(description),
-        gate: cx.gate(name),
-        told: Hold::Idle,
-        irq,
-        pins,
-        request: Requests::named(name, ["DR"], cx),
-        cr: 0,
-        flags: 0,
-        stored: [0; STORED.len()],
-        is_ar_new: false,
-        otfdec_event: Event::new(index, cx),
-        fifo: VecDeque::new(),
-        head: 0,
-        is_writing: false,
-        is_sending: false,
-        is_misaligned: false,
-        status: None,
-        is_instruction_sent: false,
-        job: None,
-        running: false,
-        stopping: None,
-        waiting: None,
-        free_at: 0,
-        skipped: None,
-        corrupts_skipped: cx.is_revision_of(Line::U585, &["X"]) || cx.shared.u5.line == Line::U595,
-    };
-    let last = description.base + description.size - 1;
-    let id = cx.builder.peripheral(name, description.base, last, Async::new(regs, behaviour));
-    cx.builder.claim(id, WINDOWS[index], WINDOWS[index] + (WINDOW_SIZE - 1));
+    let mut regs = Regs::new(description, &OCTOSPI, WINDOWS[index], Some(limits), pins, cx);
+    regs.index = Some(index);
+    regs.bus_changed = bus_changed;
+    regs.otfdec_event = Some(Event::new(index, cx));
+    regs.corrupts_skipped =
+        cx.is_revision_of(Line::U585, &["X"]) || cx.shared.u5.line == Line::U595;
+    regs.add(description, cx);
 }
 
 const LINES: [&str; 8] = ["IO0", "IO1", "IO2", "IO3", "IO4", "IO5", "IO6", "IO7"];
 
 #[derive(Clone)]
 struct Pins {
-    ncs: DriverId,
-    clk: DriverId,
     /// What CLK's driver drives.
     clk_out: NetId,
-    io: [DriverId; 8],
-    /// Those for changes that reach IO0 to IO7 after `delay`.
-    late: [DriverId; 8],
-    /// The signals that read IO0 to IO7.
-    inputs: [NetId; 8],
-    dqs: DriverId,
-    dqs_late: DriverId,
-    dqs_in: NetId,
+    outputs: Outputs,
+    /// The signals that read IO0 to IO7, or of the HSPI to IO15.
+    inputs: Vec<NetId>,
+    /// The one that reads DQS, or the HSPI's DQS0 and DQS1.
+    strobes: Vec<NetId>,
+    /// That of the changes of the data lines and DQS that come late.
     delay: late::Shared,
 }
 
@@ -463,8 +451,11 @@ enum Trigger {
 
 #[derive(Clone)]
 pub struct Regs {
-    /// Which of the OCTOSPIs it is, from 0.
-    index: usize,
+    interface: &'static Interface,
+    /// Which of the OCTOSPIs it is, from 0. None for the HSPI.
+    index: Option<usize>,
+    /// What only the HSPI has.
+    hspi: Option<hspi::State>,
     /// Where its memory is in memory-mapped mode.
     window: u32,
     base: u32,
@@ -481,8 +472,8 @@ pub struct Regs {
     stored: [u32; STORED.len()],
     /// OCTOSPI_AR was written since the last command took it.
     is_ar_new: bool,
-    /// Tells the OTFDEC of its flags.
-    otfdec_event: Event,
+    /// Tells the OTFDEC of its flags. The HSPI has none.
+    otfdec_event: Option<Event>,
     fifo: VecDeque<u8>,
     /// In memory-mapped mode, the address of the first byte in the FIFO.
     head: u32,
@@ -516,7 +507,8 @@ pub struct Regs {
     /// Changes with the state of the bus that the OCTOSPIs share, on a chip
     /// with an OCTOSPIM.
     bus_changed: Option<NetId>,
-    limits: &'static command::Limits,
+    /// None for the HSPI, which has others.
+    limits: Option<&'static command::Limits>,
 }
 
 fn refused<T>(what: &'static str) -> Result<T, PeripheralFault> {
@@ -528,11 +520,11 @@ fn undefined<T>(what: &'static str) -> Result<T, PeripheralFault> {
 }
 
 /// The fault of a reserved bit.
-const RESERVED: &str = "a reserved bit of an OCTOSPI register";
+const RESERVED: &str = "a reserved bit of an OCTOSPI or HSPI register";
 
-const UNADDRESSED: &str = "an OCTOSPI in memory-mapped mode without an address phase";
+const UNADDRESSED: &str = "an OCTOSPI or HSPI in memory-mapped mode without an address phase";
 
-const NARROW: &str = "a byte or halfword access to an OCTOSPI register other than OCTOSPI_DR";
+const NARROW: &str = "a byte or halfword access to an OCTOSPI or HSPI register other than DR";
 
 /// The value of the bits `field` of a register at `value`.
 fn field(value: u32, field: u32) -> u32 {
@@ -540,6 +532,61 @@ fn field(value: u32, field: u32) -> u32 {
 }
 
 impl Regs {
+    /// The registers of an interface as after a reset.
+    fn new(
+        description: &PeripheralDescription,
+        interface: &'static Interface,
+        window: u32,
+        limits: Option<&'static command::Limits>,
+        pins: Pins,
+        cx: &mut Context,
+    ) -> Regs {
+        let name = &description.name;
+        let &[irq] = description.interrupts.as_slice() else { panic!("{name} has one interrupt") };
+        Regs {
+            interface,
+            index: None,
+            hspi: None,
+            bus_changed: None,
+            limits,
+            window,
+            base: description.base,
+            names: Names::new(description),
+            gate: cx.gate(name),
+            told: Hold::Idle,
+            irq,
+            pins,
+            request: Requests::named(name, ["DR"], cx),
+            cr: 0,
+            flags: 0,
+            stored: [0; STORED.len()],
+            is_ar_new: false,
+            otfdec_event: None,
+            fifo: VecDeque::new(),
+            head: 0,
+            is_writing: false,
+            is_sending: false,
+            is_misaligned: false,
+            status: None,
+            is_instruction_sent: false,
+            job: None,
+            running: false,
+            stopping: None,
+            waiting: None,
+            free_at: 0,
+            skipped: None,
+            corrupts_skipped: false,
+        }
+    }
+
+    /// Add the interface to the chip, with the window of memory-mapped mode.
+    fn add(self, description: &PeripheralDescription, cx: &mut Context) {
+        let (window, last) = (self.window, description.base + description.size - 1);
+        let regs = Async::new(self, behaviour);
+        let id = cx.builder.peripheral(&description.name, description.base, last, regs);
+        cx.builder.claim(id, window, window + (WINDOW_SIZE - 1));
+    }
+
     /// The value of the register at `offset`, one of [`STORED`].
     fn get(&self, offset: u32) -> u32 {
         let index = STORED.iter().position(|stored| stored.0 == offset);
@@ -575,10 +622,10 @@ impl Regs {
     /// FTF, section 28.4.9, which is 0 after a reset although the FIFO is empty
     /// (section 28.7.6), so it needs EN.
     fn ftf(&self) -> bool {
-        let threshold = field(self.cr, FTHRES) as usize;
+        let threshold = field(self.cr, self.interface.threshold) as usize;
         match self.mode() {
             _ if !self.is_on() => false,
-            INDIRECT_WRITE => FIFO - self.fifo.len() > threshold,
+            INDIRECT_WRITE => self.interface.fifo - self.fifo.len() > threshold,
             INDIRECT_READ => self.fifo.len() > threshold || !self.running && !self.fifo.is_empty(),
             POLLING => self.status.is_some_and(|(_, is_new)| is_new),
             _ => false,
@@ -625,9 +672,17 @@ impl Regs {
     /// Drive NCS and CLK as they are between commands: sections 28.4.20 and
     /// 28.7.2.
     fn rest(&mut self, cx: &mut BusCx) {
-        cx.drive(self.pins.ncs, Drive::High);
+        self.pins.drive(Output::Ncs, Drive::High, false, Time::ZERO, cx);
         let is_high = self.get(reg::DCR1) & CKMODE != 0;
-        cx.drive(self.pins.clk, if is_high { Drive::High } else { Drive::Low });
+        let clk = if is_high { Drive::High } else { Drive::Low };
+        self.pins.drive(Output::Clk, clk, false, Time::ZERO, cx);
+    }
+
+    /// Give the OCTOSPI's delay block the clock that it calibrates on, or none.
+    fn calibrate(&self, input: Option<Input>, cx: &mut BusCx) {
+        if let Some(index) = self.index {
+            cx.shared_mut::<Shared>().u5.delay_blocks.octospis[index].input = input;
+        }
     }
 
     // ---- the commands ----
@@ -661,25 +716,26 @@ impl Regs {
         if mode != INDIRECT_WRITE && ccr & DMODE == 0 {
             // Section 28.4.4: "This configuration must be used only in
             // indirect-write mode."
-            return undefined("an OCTOSPI's read without a data phase (OCTOSPI_CCR DMODE)");
+            return undefined("an OCTOSPI's or HSPI's read without a data phase (CCR DMODE)");
         }
         if has_address && !std::mem::take(&mut self.is_ar_new) {
             // Section 28.4.9: "The OCTOSPI_AR register must be updated even if
             // the start address is the same".
-            return undefined("an OCTOSPI's write without a write of OCTOSPI_AR before it");
+            return undefined("an OCTOSPI's or HSPI's write without a write of AR before it");
         }
         let address = has_address.then(|| self.get(reg::AR));
-        if mode == INDIRECT_WRITE && address.is_some_and(|address| address.is_multiple_of(2)) {
+        let pairs = (format.unit() as u32).max(2);
+        if mode == INDIRECT_WRITE && address.is_some_and(|address| address.is_multiple_of(pairs)) {
             self.misaligned_check(cx);
         }
         self.is_misaligned = false;
         // Table 256: without a mask "ADDR[0] is set to 0" and "DLR[0] is set to
-        // 1".
-        let is_even = format.unit() == 2 && !format.masks();
-        let address = address.map(|address| address & !u32::from(is_even));
+        // 1". Table 268: on 16 lines, so are ADDR[1:0] and DLR[1:0].
+        let low = if format.masks() { 0 } else { format.unit() as u32 - 1 };
+        let address = address.map(|address| address & !low);
         let size = self.memory_bytes();
         let left = address.map(|address| size.saturating_sub(u64::from(address)));
-        let length = u64::from(self.get(reg::DLR) | u32::from(is_even)) + 1;
+        let length = u64::from(self.get(reg::DLR) | low) + 1;
         if mode == POLLING {
             if left == Some(0) {
                 return self.error();
@@ -692,7 +748,7 @@ impl Regs {
         let bytes = match left {
             _ if ccr & DMODE == 0 => Some(0),
             None if length == 1 << 32 => {
-                return refused("an OCTOSPI's undefined length (OCTOSPI_DLR) without an address");
+                return refused("an OCTOSPI's or HSPI's undefined length (DLR) without an address");
             }
             // Section 28.7.8: "Continue reading indefinitely if DEVSIZE =
             // 0x1F."
@@ -700,6 +756,9 @@ impl Regs {
             Some(left) if length == 1 << 32 => Some(left),
             _ => Some(length),
         };
+        if let (Some(_), INDIRECT_WRITE, Some(address)) = (&self.hspi, mode, address) {
+            hspi::write_check(address, bytes)?;
+        }
         if left.is_some_and(|left| left == 0 || bytes.is_some_and(|bytes| bytes > left)) {
             return self.error();
         }
@@ -719,6 +778,9 @@ impl Regs {
         self.job = Some(job);
         self.running = true;
         self.status = None;
+        if let Some(hspi) = &mut self.hspi {
+            hspi.is_calibrated = true;
+        }
     }
 
     /// The job is over, as it has come to its end or was stopped.
@@ -740,8 +802,8 @@ impl Regs {
     /// write has taken, as the memory is written another way.
     fn misaligned_check(&mut self, cx: &mut BusCx) {
         if std::mem::take(&mut self.is_misaligned) {
-            let by = "an OCTOSPI may stop or corrupt a write after an odd address in OCTOSPI_AR \
-                      (ES0587 rev 6 section 2.3.3)";
+            let by = "an OCTOSPI or HSPI may stop or corrupt a write after an odd address in AR \
+                      (ES0587 rev 6 section 2.3.3, ES0553 rev 6 section 2.6.3)";
             cx.report(Finding::erratum(cx.time(), by));
         }
     }
@@ -788,7 +850,7 @@ impl Regs {
             self.head = address;
         }
         let is_next = address == self.head + self.fifo.len() as u32;
-        let takes = is_next && self.fifo.len() + bytes <= FIFO;
+        let takes = is_next && self.fifo.len() + bytes <= self.interface.fifo;
         if takes {
             self.fifo_put(value, bytes);
             self.is_sending = true;
@@ -814,7 +876,7 @@ impl Regs {
             Waiting::Read(bytes) if self.fifo.len() >= bytes || !self.running => {
                 Ok(self.fifo_take(bytes))
             }
-            Waiting::Write(value, bytes) if self.fifo.len() + bytes <= FIFO => {
+            Waiting::Write(value, bytes) if self.fifo.len() + bytes <= self.interface.fifo => {
                 // What comes after the end is flushed with the rest.
                 if self.running {
                     self.fifo_put(value, bytes);
@@ -847,11 +909,12 @@ impl Regs {
     // ---- registers ----
 
     fn cr_write(&mut self, value: u32, cx: &mut BusCx) -> Result<(), PeripheralFault> {
-        if value & !CR_BITS != 0 {
+        if value & !self.interface.cr != 0 {
             return refused(RESERVED);
         }
+        let value = if self.hspi.is_some() { hspi::cr_mirror(value) } else { value };
         octospim::enable(self.index, value & EN != 0, cx)?;
-        let kept = if self.is_busy() { CR_IDLE } else { 0 };
+        let kept = if self.is_busy() { self.interface.cr_idle } else { 0 };
         self.cr = (self.cr & kept | value & !kept) & !ABORT;
         let stop = if value & EN == 0 {
             Stop::Disable
@@ -864,7 +927,7 @@ impl Regs {
             // Section 28.4.19: "After a memory-mapped write, the software must
             // perform a dummy read followed by a synchronization barrier, then
             // an abort."
-            return undefined("an OCTOSPI stopped before a write to its memory is through");
+            return undefined("an OCTOSPI or HSPI stopped before a write to its memory is through");
         }
         if self.running {
             self.stopping.get_or_insert(stop);
@@ -887,6 +950,8 @@ impl Regs {
         cx: &mut BusCx,
     ) -> Result<(), PeripheralFault> {
         let (offset, bits) = STORED[index];
+        let lacks = self.interface.lacks.iter().find(|lacks| lacks.0 == offset);
+        let bits = bits & !lacks.map_or(0, |lacks| lacks.1);
         if value & !bits != 0 {
             return refused(RESERVED);
         }
@@ -897,11 +962,13 @@ impl Regs {
         }
         if offset == reg::DCR1 && value & FRCK != 0 {
             if !self.is_on() {
-                return undefined("an OCTOSPI's free-running clock (OCTOSPI_DCR1 FRCK) without EN");
+                return undefined(
+                    "an OCTOSPI's or HSPI's free-running clock (DCR1 FRCK) without EN",
+                );
             }
             if self.mode() == MEMORY_MAPPED {
                 return undefined(
-                    "an OCTOSPI's free-running clock (OCTOSPI_DCR1 FRCK) in memory-mapped mode",
+                    "an OCTOSPI's or HSPI's free-running clock (DCR1 FRCK) in memory-mapped mode",
                 );
             }
             self.prescaler_check()?;
@@ -924,7 +991,9 @@ impl Regs {
                 self.is_ar_new = true;
                 // ES0587 rev 6 section 2.3.3.
                 const PAIRS: u32 = DMODE & 4 << 24 | DDTR | DQSE;
-                let is_odd = !value.is_multiple_of(2) && self.get(reg::CCR) & PAIRS == PAIRS;
+                let ccr = self.get(reg::CCR);
+                let pairs = if field(ccr, DMODE) == 5 { 4 } else { 2 };
+                let is_odd = !value.is_multiple_of(pairs) && ccr & PAIRS == PAIRS;
                 self.is_misaligned |= is_odd && self.mode() == INDIRECT_WRITE;
                 return self.trigger(Trigger::Address, cx);
             }
@@ -942,7 +1011,7 @@ impl Regs {
             }
             INDIRECT_READ => {
                 if self.fifo.len() < bytes {
-                    let by = "a read of OCTOSPI_DR beyond the data of the command";
+                    let by = "a read of an OCTOSPI's or HSPI's DR beyond the data of the command";
                     cx.report(Finding::undefined_register(cx.time(), by));
                 }
                 // The FIFO has room again.
@@ -951,7 +1020,7 @@ impl Regs {
             }
             POLLING => {
                 let Some((status, is_new)) = &mut self.status else {
-                    return undefined("OCTOSPI_DR before the first status was read");
+                    return undefined("an OCTOSPI's or HSPI's DR before the first status was read");
                 };
                 *is_new = false;
                 Ok(*status)
@@ -959,7 +1028,7 @@ impl Regs {
             // Section 28.4.15: "Any access to OCTOSPI_DR in this mode returns
             // zero."
             MEMORY_MAPPED => Ok(0),
-            _ => undefined("a read of OCTOSPI_DR in indirect-write mode"),
+            _ => undefined("a read of an OCTOSPI's or HSPI's DR in indirect-write mode"),
         }
     }
 
@@ -972,15 +1041,17 @@ impl Regs {
         match self.mode() {
             MEMORY_MAPPED => return Ok(()),
             INDIRECT_WRITE if !self.is_on() => {
-                return refused("a write of OCTOSPI_DR while EN is clear");
+                return refused("a write of an OCTOSPI's or HSPI's DR while EN is clear");
             }
             INDIRECT_WRITE if self.get(reg::CCR) & DMODE == 0 => {
-                return undefined("a write of OCTOSPI_DR for a command without data");
+                return undefined(
+                    "a write of an OCTOSPI's or HSPI's DR for a command without data",
+                );
             }
             INDIRECT_WRITE => {}
-            _ => return undefined("a write of OCTOSPI_DR in a mode that reads"),
+            _ => return undefined("a write of an OCTOSPI's or HSPI's DR in a mode that reads"),
         }
-        if self.fifo.len() + bytes > FIFO {
+        if self.fifo.len() + bytes > self.interface.fifo {
             // Only a command that runs has it full.
             cx.defer()?;
             self.waiting = Some(Waiting::Write(value, bytes));
@@ -1005,7 +1076,8 @@ impl Regs {
         let is_refill = !cx.outside() && cx.shared::<Shared>().u5.dcache.is_enabled();
         if is_refill && self.get(reg::DCR2) & WRAPSIZE != 0 {
             return refused(
-                "an OCTOSPI's wrapped reads (OCTOSPI_DCR2 WRAPSIZE), as DCACHE1 refills its lines",
+                "an OCTOSPI's or HSPI's wrapped reads (DCR2 WRAPSIZE), as DCACHE1 refills its \
+                 lines",
             );
         }
         if !self.running || self.is_writing {
@@ -1031,8 +1103,8 @@ impl Regs {
         }
         if is_skipped && self.corrupts_skipped {
             let by = "a read of an OCTOSPI's memory right after one that left bytes of the word \
-                      before, which may return wrong data (ES0499 rev 12 sections 2.6.5 and 2.6.7, ES0553 rev \
-                      6 section 2.5.6)";
+                      before, which may return wrong data (ES0499 rev 12 sections 2.6.5 and \
+                      2.6.7, ES0553 rev 6 section 2.5.6)";
             cx.report(Finding::erratum(cx.time(), by));
         }
         cx.defer()?;
@@ -1072,7 +1144,9 @@ impl Regs {
         if !self.is_mapped(address, bytes) || !is_writable {
             return Err(PeripheralFault::BadDataAddress { addr });
         }
-        if cx.shared::<Shared>().u5.otfdecs[self.index].decrypts(addr)? {
+        if let Some(index) = self.index
+            && cx.shared::<Shared>().u5.otfdecs[index].decrypts(addr)?
+        {
             return refused("a write to an OCTOSPI's memory in a region that an OTFDEC decrypts");
         }
         if !self.running || !self.is_writing {
@@ -1110,13 +1184,18 @@ impl Regs {
         cx: &mut BusCx,
     ) -> Result<u32, PeripheralFault> {
         let addr = self.window + address;
-        self.otfdec_event.clock_check(addr, cx)?;
-        let shared = cx.shared_mut::<Shared>();
-        let value = shared.u5.otfdecs[self.index].decrypt(addr, bytes as u32, value)?;
-        if by_core {
-            shared.u5.dcache.read(addr, bytes, value)?;
+        let mut value = value;
+        if let (Some(index), Some(event)) = (self.index, &self.otfdec_event) {
+            event.clock_check(addr, cx)?;
+            let otfdec = &mut cx.shared_mut::<Shared>().u5.otfdecs[index];
+            value = otfdec.decrypt(addr, bytes as u32, value)?;
         }
-        self.otfdec_event.pass_on(cx);
+        if by_core {
+            cx.shared_mut::<Shared>().u5.dcache.read(addr, bytes, value)?;
+        }
+        if let Some(event) = &mut self.otfdec_event {
+            event.pass_on(cx);
+        }
         Ok(value)
     }
 
@@ -1130,31 +1209,36 @@ impl Regs {
         cx: &mut BusCx,
     ) -> Result<u32, PeripheralFault> {
         let addr = self.window + address;
-        self.otfdec_event.clock_check(addr, cx)?;
+        let (Some(index), Some(event)) = (self.index, &mut self.otfdec_event) else {
+            unreachable!("the HSPI has no OTFDEC")
+        };
+        event.clock_check(addr, cx)?;
         let shared = cx.shared_mut::<Shared>();
         if shared.u5.dcache.is_enabled() {
             return undefined("an access to a region that an OTFDEC encrypts with DCACHE1 enabled");
         }
         let value = match plain {
-            Some(value) => shared.u5.otfdecs[self.index].plain_write(addr, size, value).map(|()| 0),
-            None => shared.u5.otfdecs[self.index].cipher_read(addr, size),
+            Some(value) => shared.u5.otfdecs[index].plain_write(addr, size, value).map(|()| 0),
+            None => shared.u5.otfdecs[index].cipher_read(addr, size),
         }?;
-        self.otfdec_event.pass_on(cx);
+        event.pass_on(cx);
         Ok(value)
     }
 
     /// The register that an access is to, or the address in the memory.
     fn target(&self, addr: u32, size: Size, cx: &mut BusCx) -> Result<Target, PeripheralFault> {
         if !self.gate.is_on(cx) {
-            return refused("an OCTOSPI with its clock disabled in RCC");
+            return refused("an OCTOSPI or HSPI with its clock disabled in RCC");
         }
-        if (self.window..self.window + WINDOW_SIZE).contains(&addr) {
-            return Ok(match cx.shared::<Shared>().u5.otfdecs[self.index].encrypts() {
+        let otfdecs = &cx.shared::<Shared>().u5.otfdecs;
+        let encrypts = self.index.is_some_and(|index| otfdecs[index].encrypts());
+        if (self.window..=self.window + (WINDOW_SIZE - 1)).contains(&addr) {
+            return Ok(match encrypts {
                 true => Target::Encrypted(addr - self.window),
                 false => Target::Memory(addr - self.window),
             });
         }
-        if cx.shared::<Shared>().u5.otfdecs[self.index].encrypts() {
+        if encrypts {
             // Section 52.6.1: "When ENC bit is set, no access to OCTOSPI must
             // be done".
             return undefined("an access to an OCTOSPI's registers with OTFDEC_CR's ENC set");
@@ -1165,7 +1249,10 @@ impl Regs {
             Size::Word => Ok(Target::Register(offset)),
             _ if offset & !3 == reg::DR => {
                 // Section 28.7.10.
-                refused("an access to OCTOSPI_DR that is not \"aligned to the bottom\"")
+                refused(
+                    "an access to an OCTOSPI's or HSPI's DR that is not \"aligned to the \
+                         bottom\"",
+                )
             }
             _ => refused(NARROW),
         }
@@ -1196,7 +1283,7 @@ impl MemoryMapped for Regs {
             Target::Register(reg::FCR) => Ok(0),
             Target::Register(offset) => match STORED.iter().position(|stored| stored.0 == offset) {
                 Some(index) => Ok(regs.stored[index]),
-                None => Err(regs.names.no_model(offset)),
+                None => regs.calibration_read(offset),
             },
         })
     }
@@ -1230,7 +1317,7 @@ impl MemoryMapped for Regs {
                     // response."
                     Some(_) if regs.is_busy() => Ok(()),
                     Some(index) => regs.stored_write(index, value, cx),
-                    None => Err(regs.names.no_model(offset)),
+                    None => regs.calibration_write(offset, value),
                 }
             }
         })
@@ -1244,7 +1331,7 @@ impl Registers for Regs {
 
     fn reset_alone(&mut self, initial: &Self, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         cx.shared_mut::<Shared>().gates.hold_set(self.gate, Hold::Idle);
-        cx.shared_mut::<Shared>().u5.delay_blocks.octospis[self.index].input = None;
+        self.calibrate(None, cx);
         self.clone_from(initial);
         Ok(())
     }

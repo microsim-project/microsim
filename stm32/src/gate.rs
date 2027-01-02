@@ -51,8 +51,8 @@ impl Gate {
 /// without its clock.
 pub fn freezes(kind: &str) -> bool {
     let others = [
-        "usart", "lpuart", "spi", "octospi", "sdmmc", "fdcan", "i2c", "lptim", "dma", "gpdma",
-        "lpdma", "dma2d", "fsmc", "adc", "rng", "pka", "sai", "adf", "mdf",
+        "usart", "lpuart", "spi", "hspi", "octospi", "sdmmc", "fdcan", "i2c", "lptim", "dma",
+        "gpdma", "lpdma", "dma2d", "fsmc", "adc", "rng", "pka", "sai", "adf", "mdf",
     ];
     kind.starts_with("tim") || others.contains(&kind)
 }

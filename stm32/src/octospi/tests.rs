@@ -19,6 +19,7 @@ use crate::stm32u545::{Config, Param, Standalone, device};
 
 mod clocks;
 mod delay_block;
+mod hspi;
 mod hyperram;
 mod indirect;
 mod macronix;
@@ -496,7 +497,7 @@ fn the_registers_need_the_clock() {
     let mut b = bench();
     b.poke(AHB2ENR2, 0);
     let fault = b.mcu.read(OCTOSPI1, Size::Word).unwrap_err();
-    assert_eq!(what(fault), "an OCTOSPI with its clock disabled in RCC");
+    assert_eq!(what(fault), "an OCTOSPI or HSPI with its clock disabled in RCC");
 }
 
 /// What the model does not have is refused as a command starts, by name.

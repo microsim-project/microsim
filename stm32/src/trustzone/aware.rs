@@ -395,6 +395,7 @@ const SELECTIONS: &[(u32, u32, &[&str])] = &[
     (rcc::CCIPR2, 1 << 14, &["SDMMC1", "SDMMC2"]),
     (rcc::CCIPR2, 0b11 << 16, &["USART6"]),
     (rcc::CCIPR2, 0b11 << 20, &["OCTOSPI1", "OCTOSPI2"]),
+    (rcc::CCIPR2, 0b11 << 22, &["HSPI1"]),
     (rcc::CCIPR2, 0b11 << 24, &["I2C5"]),
     (rcc::CCIPR2, 0b11 << 26, &["I2C6"]),
     (rcc::CCIPR2, 0b11 << 30, &["OTG_HS"]),

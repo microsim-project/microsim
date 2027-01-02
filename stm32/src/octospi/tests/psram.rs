@@ -188,6 +188,6 @@ fn a_psram_with_the_longest_skew_needs_the_delay_block() {
         p.command(INDIRECT_READ, READ_LINEAR, DUMMIES, 0, 4);
         let (kind, by) = finding(p.b.stops(Time::from_us(2)));
         assert_eq!(kind, FindingKind::SetupTime);
-        assert_eq!(by, "the setup time of an OCTOSPI's data after DQS");
+        assert_eq!(by, "the setup time of an OCTOSPI's or HSPI's data after DQS");
     }
 }

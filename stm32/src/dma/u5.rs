@@ -435,6 +435,7 @@ const GPDMA_REQUESTS: Requests = &[
     (112, "LPTIM3", "IC2"),
     // 113 is lptim3_ue_dma, which table 138 does not have among the block
     // requests, while table 149 has it for the LPDMA.
+    (114, "HSPI1", "DR"),
     (115, "I2C5", "RX"),
     (116, "I2C5", "TX"),
     (117, "I2C5", "EVC"),

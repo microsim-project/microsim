@@ -72,7 +72,7 @@ fn the_data_register_has_the_latest_status() {
     poll(&mut b, 1, 0, 100, 0);
     assert_eq!(b.get(reg::SR) & FTF, 0);
     let fault = b.mcu.read(OCTOSPI1 + reg::DR, Size::Word).unwrap_err();
-    assert_eq!(what(fault), "OCTOSPI_DR before the first status was read");
+    assert_eq!(what(fault), "an OCTOSPI's or HSPI's DR before the first status was read");
     b.until(FTF);
     assert_eq!(b.get(reg::SR) >> 8, 0);
     assert_eq!(b.get(reg::DR), 0b10);

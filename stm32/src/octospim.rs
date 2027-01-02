@@ -348,7 +348,12 @@ fn with<T>(cx: &mut BusCx, change: impl FnOnce(&mut State) -> T) -> Option<T> {
 }
 
 /// The OCTOSPI `index` has its EN set or cleared.
-pub(crate) fn enable(index: usize, on: bool, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+pub(crate) fn enable(
+    index: Option<usize>,
+    on: bool,
+    cx: &mut BusCx,
+) -> Result<(), PeripheralFault> {
+    let Some(index) = index else { return Ok(()) };
     let Some(state) = cx.shared::<Shared>().u5.octospim.as_deref() else { return Ok(()) };
     let (gate, is_new) = (state.gate, on && !state.enabled[index]);
     if is_new && state.routes.is_ambiguous() {
@@ -367,8 +372,9 @@ pub(crate) fn enable(index: usize, on: bool, cx: &mut BusCx) -> Result<(), Perip
 }
 
 /// The OCTOSPI `index` is off as it starts, and has no bus.
-pub(crate) fn disable(index: usize, cx: &mut BusCx) {
+pub(crate) fn disable(index: Option<usize>, cx: &mut BusCx) {
     bus_leave(index, cx);
+    let Some(index) = index else { return };
     enabled_set(index, false, cx);
 }
 
@@ -391,24 +397,28 @@ fn enabled_set(index: usize, on: bool, cx: &mut BusCx) {
 }
 
 /// Whether the OCTOSPIs share a bus.
-pub(crate) fn is_muxed(cx: &BusCx) -> bool {
-    cx.shared::<Shared>().u5.octospim.as_ref().is_some_and(|state| state.routes.is_muxed)
+pub(crate) fn is_muxed(index: Option<usize>, cx: &BusCx) -> bool {
+    index.is_some()
+        && cx.shared::<Shared>().u5.octospim.as_ref().is_some_and(|state| state.routes.is_muxed)
 }
 
 /// Whether an OCTOSPI other than `index` waits for the bus.
-pub(crate) fn is_wanted(index: usize, cx: &BusCx) -> bool {
+pub(crate) fn is_wanted(index: Option<usize>, cx: &BusCx) -> bool {
+    let Some(index) = index else { return false };
     cx.shared::<Shared>().u5.octospim.as_ref().is_some_and(|state| state.waiting[1 - index])
 }
 
 /// Ask for the bus for a command of the OCTOSPI `index`, whose kernel clock has
 /// the period `period`. Without an OCTOSPIM it has a bus of its own.
-pub(crate) fn bus_take(index: usize, period: Time, cx: &mut BusCx) -> Bus {
+pub(crate) fn bus_take(index: Option<usize>, period: Time, cx: &mut BusCx) -> Bus {
+    let Some(index) = index else { return Bus::Taken };
     let now = cx.time();
     with(cx, |state| state.take(index, now, period)).unwrap_or(Bus::Taken)
 }
 
 /// Leave the bus, or wait for it no longer.
-pub(crate) fn bus_leave(index: usize, cx: &mut BusCx) {
+pub(crate) fn bus_leave(index: Option<usize>, cx: &mut BusCx) {
+    let Some(index) = index else { return };
     let now = cx.time();
     with(cx, |state| state.leave(index, now));
 }

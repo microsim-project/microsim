@@ -7,6 +7,7 @@
 use std::ops::{Deref, DerefMut};
 use std::sync::{Arc, Mutex};
 
+use microsim_core::sim::net::DriverId;
 use microsim_core::sim::{TaskCx, first};
 
 use super::*;

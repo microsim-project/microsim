@@ -1,8 +1,7 @@
 # The HSPI of the STM32U5 series. RM0456 rev 7 section 30.7.
 #
 # The registers, their offsets and their reset values are taken by script from
-# ST's STM32U5A9.svd, with the manual's names, and unchecked until a model uses
-# them.
+# ST's STM32U5A9.svd, with the manual's names. The manual has the same ones.
 
 # RM0456 rev 7 table 186.
 interrupts = ["global"]

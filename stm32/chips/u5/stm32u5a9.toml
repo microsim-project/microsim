@@ -3915,6 +3915,15 @@ minimum = "330 ns"
 conditions = "1.71 V <= VDD <= 3.6 V"
 checked = true
 
+# DS13543 rev 3 table 145: the time of the HSPI's outputs at double transfer rate,
+# of which the table has t(CLK)/4 more.
+[parameter."tv(OUT)"]
+type = "time"
+typical = "0.5 ns"
+maximum = "1.5 ns"
+conditions = "HSPI in DTR mode, voltage range 1, after t(CLK)/4"
+checked = true
+
 # DS13543 rev 3 table 68: how long the regulator takes to raise the voltage, by
 # the ranges it rises between, until VOSRDY is set.
 [parameter."tVOST(LDO,4,3)"]

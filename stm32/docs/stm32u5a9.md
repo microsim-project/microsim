@@ -24,8 +24,16 @@ the part: see [Testing](../../docs/testing.md#physical-quantities).
 
 ## Not modelled
 
-The LTDC, the DSI, the GPU2D, its cache DCACHE2, the GFXMMU and the HSPI have no
-model, and firmware that touches their registers stops with a fault. What else is
-missing is as on the [STM32U5A5](stm32u5a5.md#not-modelled).
+The LTDC, the DSI, the GPU2D, its cache DCACHE2 and the GFXMMU have no model, and
+firmware that touches their registers stops with a fault. What else is missing is
+as on the [STM32U5A5](stm32u5a5.md#not-modelled), and for the HSPI as for its
+OCTOSPIs, but for the prescaler of 0, which it has. Nor does it have:
+
+- data on 16 lines at single transfer rate, on HyperBus, or for a memory type
+  other than AP Memory's
+- a read at double transfer rate without DQS, and the values of its calibration
+  (CALFCR, CALMR, CALSOR, CALSIR), whose unit no document gives
+
+Its calibration takes no time in the model.
 
 <!-- hardware: STM32U5A9 -->

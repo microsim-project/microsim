@@ -5,13 +5,13 @@ use super::*;
 
 /// The mailbox of [`ACCESSES`] in SRAM1: a count, and from 0x20001010 on what
 /// to do, the address and the value of each.
-const COUNT: u32 = 0x2000_1000;
-const LIST: u32 = 0x2000_1010;
+pub const COUNT: u32 = 0x2000_1000;
+pub const LIST: u32 = 0x2000_1010;
 
 /// Do a list of accesses whenever the count is set, and clear it: a store of a
 /// byte, a halfword or a word for 0 to 2, and a load of a word for 3, which
 /// goes into the list.
-const ACCESSES: &[u8] = thumb_asm!(
+pub const ACCESSES: &[u8] = thumb_asm!(
     cpu = "cortex-m33",
     "
         .word 0x20000800, main

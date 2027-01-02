@@ -42,7 +42,7 @@ use std::ops::Range;
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{Allowed, Block, BusCx, Partition, Rights, Signal, Size};
 
-use crate::octospi::{WINDOW_SIZE, WINDOWS};
+use crate::octospi::{WINDOW_SIZE, WINDOWS, hspi};
 use crate::{Description, Shared};
 
 pub mod mpcbb;
@@ -386,7 +386,7 @@ impl State {
             (FSMC_MEMORY, 0x8000_0000, size_of("FMC"), 0x2_0000, 1),
             (BACKUP_SRAM, backup, backup_size, 32, 1),
             (OCTOSPI2_MEMORY, WINDOWS[1], size_of("OCTOSPI2"), 0x2_0000, 2),
-            (HSPI1_MEMORY, 0xA000_0000, size_of("HSPI1"), 0x2_0000, 2),
+            (HSPI1_MEMORY, hspi::WINDOW, size_of("HSPI1"), 0x2_0000, 2),
         ];
         let watermarked = watermarked.map(|(source, base, size, unit, count)| Watermarked {
             source,

@@ -158,7 +158,7 @@ fn policy(peripheral: &PeripheralDescription, has_trustzone: bool) -> Policy {
     }
     let securable = gtzc::securable(&peripheral.name);
     match peripheral.kind.as_str() {
-        "octospi" => securable.map_or(Policy::Open, Policy::WithMemory),
+        "octospi" | "hspi" => securable.map_or(Policy::Open, Policy::WithMemory),
         "dlyb" if has_trustzone => Policy::Trusted,
         _ => securable.map_or(Policy::Open, Policy::Securable),
     }

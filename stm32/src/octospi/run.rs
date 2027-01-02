@@ -4,13 +4,14 @@ use microsim_core::peripheral::task::Cx;
 use microsim_core::sim::first;
 use microsim_core::{Finding, PeripheralFault};
 
-use super::command::{Format, Stopped, Wires};
-use super::{APMS, CSBOUND, FIFO, Job, PMM, Regs, SIOO, SMF, TCEN, TOF, Waiting, field, reg};
+use super::command::{Format, Stopped, Unit, Wires};
+use super::{APMS, CSBOUND, Job, PMM, Regs, SIOO, SMF, TCEN, TOF, Waiting, field, reg};
 use crate::octospim;
 
 /// Do the jobs, one after the other.
 pub(super) async fn behaviour(cx: Cx<Regs>) {
     cx.access(|regs, bus| {
+        regs.pins.release(bus);
         regs.rest(bus);
         octospim::disable(regs.index, bus);
     });
@@ -67,8 +68,8 @@ fn cut_split(wires: &Wires, moved: bool) -> Result<(), Stopped> {
         return Ok(());
     }
     wires.cx.fault(PeripheralFault::Undefined {
-        what: "an OCTOSPI's REFRESH or MAXTRAN (OCTOSPI_DCR4, OCTOSPI_DCR3) that is too short for \
-               a command with data",
+        what: "an OCTOSPI's or HSPI's REFRESH or MAXTRAN (DCR4, DCR3) that is too short for a \
+               command with data",
     });
     Err(Stopped)
 }
@@ -76,8 +77,8 @@ fn cut_split(wires: &Wires, moved: bool) -> Result<(), Stopped> {
 /// The interface ends a read early, to go on with another command.
 fn split(wires: &Wires, format: &Format) {
     if format.reads && !format.is_double && wires.rests_high() {
-        let by = "an OCTOSPI's read in clock mode 3 that is split may lose a byte (ES0587 rev 6 \
-                  section 2.3.2)";
+        let by = "an OCTOSPI's or HSPI's read in clock mode 3 that is split may lose a byte \
+                  (ES0587 rev 6 section 2.3.2)";
         wires.cx.access(|_, bus| bus.report(Finding::erratum(bus.time(), by)));
     }
 }
@@ -129,7 +130,11 @@ async fn indirect_part(
         // or if the FIFO stays empty during a write operation, the operation
         // stalls and CLK stays low".
         let is_blocked = |regs: &mut Regs| {
-            if format.reads { regs.fifo.len() + count > FIFO } else { regs.fifo.len() < count }
+            if format.reads {
+                regs.fifo.len() + count > regs.interface.fifo
+            } else {
+                regs.fifo.len() < count
+            }
         };
         if cx.regs(is_blocked) {
             wires.stall().await;
@@ -294,7 +299,9 @@ async fn stream(
             return Ok(Ended::Boundary);
         }
         let is_blocked = |regs: &mut Regs| {
-            regs.fifo.len() + format.unit() > FIFO && !regs.is_writing && !regs.has_missed()
+            regs.fifo.len() + format.unit() > regs.interface.fifo
+                && !regs.is_writing
+                && !regs.has_missed()
         };
         if cx.regs(is_blocked) {
             wires.stall().await;
@@ -341,9 +348,11 @@ async fn write_stream(
         let count = match cx.regs(|regs| regs.write_step(address, unit)) {
             Step::Over => return Ok(Ended::Over),
             Step::Send(count) => count,
-            // The first byte of two, whose second does not come.
-            Step::Wait if cx.regs(|regs| !regs.fifo.is_empty()) => 1,
-            Step::Wait => return Ok(waited.unwrap_or(Ended::Timeout)),
+            // The first bytes of a cycle, whose others do not come.
+            Step::Wait => match cx.regs(|regs| regs.fifo.len()) {
+                0 => return Ok(waited.unwrap_or(Ended::Timeout)),
+                held => held,
+            },
         };
         if address != start && is_boundary(cx, Some(address)) {
             return Ok(Ended::Boundary);
@@ -447,7 +456,7 @@ impl Regs {
             self.memory_read_from(address);
         }
         let next = self.head + self.fifo.len() as u32;
-        (self.fifo.len() < FIFO && self.reads_on(next)).then_some(next)
+        (self.fifo.len() < self.interface.fifo && self.reads_on(next)).then_some(next)
     }
 
     /// Where the next write of memory-mapped mode starts, if there is one.
@@ -482,8 +491,8 @@ impl Regs {
 
     /// Take the `count` next bytes of a write from the FIFO, of which the first
     /// is number `first` of its cycle of CLK.
-    fn unit_take(&mut self, first: usize, count: usize) -> [Option<u8>; 2] {
-        let mut unit = [None; 2];
+    fn unit_take(&mut self, first: usize, count: usize) -> Unit {
+        let mut unit = Unit::default();
         for byte in &mut unit[first..first + count] {
             *byte = self.fifo.pop_front();
         }

@@ -35,4 +35,14 @@ fn mpcwm6_has_the_memory_of_the_hspi() {
             assert_eq!(b.peek(TZSC1 + offset + register), value, "{offset:#x}");
         }
     }
+    // The first 128 Kbytes, for Non-secure code alone.
+    let mut b = Bench::protected_of(Config::new(stm32u599::device()).option("TZEN", 1));
+    b.poke(TZSC1 + 0x94, 1 << 16);
+    b.poke(TZSC1 + 0x90, tzsc::SREN);
+    for address in [0xA000_0000, 0xA001_FFFC] {
+        assert_eq!(b.try_load(address), Ok(0), "{address:#x}");
+        b.assert_event(HSPI1_MEMORY);
+    }
+    // The next word gets to the HSPI, which has no clock.
+    assert!(b.try_load(0xA002_0000).is_err());
 }
