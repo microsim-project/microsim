@@ -106,9 +106,12 @@ mod guard {
     }
 }
 
+use std::future::{Future, poll_fn};
+use std::pin::pin;
+use std::task::Poll;
+
 use microsim_core::peripheral::task::{Async, Cx, Registers, Wait};
 use microsim_core::peripheral::{BusCx, MemoryMapped, Reset, Size};
-use microsim_core::sim::first;
 use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Nets, Wave};
 use microsim_core::{Finding, PeripheralFault};
 
@@ -583,17 +586,26 @@ async fn behaviour(cx: Cx<Regs>, mut pins: Pins) {
             paths_of = of;
         }
         waits.iter_mut().for_each(Wait::renew);
-        loop {
-            let (over, ()) = first(&mut waits).await;
-            match over.checked_sub(always).map(|path| paths[path]) {
-                None | Some(Path::Strength) => break,
-                Some(Path::Output(pad)) => cx.nets(|nets, _| pins.pad_drive(pad, state, nets, &cx)),
-                Some(Path::Input(route)) => {
-                    cx.nets(|nets, _| pins.input_drive(route, state.setup, nets, &cx));
+        // Each wake looks at every wait once, however many of them are over, as
+        // all 16 pins of a port may change at once, at tens of MHz.
+        poll_fn(|context| {
+            for (index, wait) in waits.iter_mut().enumerate() {
+                while pin!(&mut *wait).poll(context).is_ready() {
+                    match index.checked_sub(always).map(|path| paths[path]) {
+                        None | Some(Path::Strength) => return Poll::Ready(()),
+                        Some(Path::Output(pad)) => {
+                            cx.nets(|nets, _| pins.pad_drive(pad, state, nets, &cx));
+                        }
+                        Some(Path::Input(route)) => {
+                            cx.nets(|nets, _| pins.input_drive(route, state.setup, nets, &cx));
+                        }
+                    }
+                    wait.renew();
                 }
             }
-            waits[over].renew();
-        }
+            Poll::Pending
+        })
+        .await;
     }
 }
 
