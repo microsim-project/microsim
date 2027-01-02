@@ -27,13 +27,30 @@
 //!
 //! It is "a read-only uniform cache which is eight-way set-associative, its
 //! size is 16 KB and its block size is 32 bytes". It keeps what it has read
-//! when the MMU or the flash changes, until it is invalidated. A block that a
-//! miss reads takes a free way or replaces one that is not locked, each in
-//! turn.
+//! when the MMU or the flash changes, until it is invalidated.
+//!
+//! What follows was measured on an ESP32-C3 of revision 0.4:
+//!
+//! - A miss reads its block from the first word on. The CPU goes on once its
+//!   own word has arrived, and the rest follows. Until the end of it another
+//!   access to the block gets what has arrived, or waits for its word. One that
+//!   misses in another block waits for the end.
+//! - The two buses share the blocks, but for the one that is being read: an
+//!   access to it on the other bus waits for the end, and then reads it again.
+//! - To invalidate the block that is being read takes effect at that end.
+//! - Of a full set the block goes that was read first, whether or not it was
+//!   used since.
+//!
+//! A block takes a way that is free, if there is one, and never a locked one
+//! while there is another.
+//!
+//! The chip reads 0 at a page that is not mapped, and sets bit 5 of
+//! EXTMEM_CACHE_ILG_INT_ST. Here that is a fault.
 // TODO: measure on hardware:
-// - which way a block replaces, and whether the two buses share a block
-// - how long a hit, an invalidation and a preload take. Here the first two take no time.
-// - whether the CPU goes on with its word, or after the whole block as here
+// - whether a block takes a free way before it replaces one
+// - a preload. That of one block was over after 1195 cycles of a CPU at 160 MHz, in which half of
+//   it had arrived. Here it takes as long as the block.
+// - how long a miss takes at other clocks of the controllers and the CPU
 // - what the MMU's table has after power-on
 //!
 //! # The controllers
@@ -101,6 +118,9 @@ pub(crate) const WINDOWS: [(u32, u32); 2] =
 /// The bits of an address of theirs that the MMU and the cache see.
 const LINEAR: u32 = 0x7F_FFFF;
 
+/// The bytes of a word, in which a block arrives.
+const WORD: usize = 4;
+
 /// The MMU's table: `DR_REG_MMU_TABLE` of ESP-IDF's `reg_base.h`.
 pub(crate) const MMU: (u32, u32) = (0x600C_5000, 0x600C_51FF);
 
@@ -111,13 +131,15 @@ const CYCLES: u64 = 2;
 /// The rate of the model's clock after a reset.
 pub(crate) const HZ: u64 = CYCLES * XTAL_HZ / 2;
 
-/// An access that waits for its block.
+/// An access that waits for its word.
 #[derive(Clone, Copy, Debug)]
 struct Miss {
-    /// The address that the MMU sees.
-    linear: u32,
-    /// That of the block in the flash.
+    address: u32,
+    size: Size,
+    /// The address of its block in the flash.
     flash: u32,
+    /// Whether the block is the one that is being read.
+    is_coming: bool,
 }
 
 /// Part of the peripheral, by the address of an access.
@@ -137,7 +159,7 @@ pub(crate) struct External {
     names: [Names; 3],
     spi: [Spi; 2],
     cache: Cache,
-    /// The access that waits for a block, until the function takes it.
+    /// The access that waits, until its word is there.
     miss: Option<Miss>,
     /// The interrupt source of SPI1.
     source: u32,
@@ -203,24 +225,26 @@ impl External {
     /// Read the flash at `address` of one of [`WINDOWS`].
     fn window_read(&mut self, address: u32, size: Size, bus: &mut BusCx) -> Result<u32, Refused> {
         self.cache.access_check(address, bus)?;
-        let linear = address & LINEAR;
-        if let Some(value) = self.cache.get(linear, size) {
+        if let Some(value) = self.cache.get(address, size) {
             return Ok(value);
         }
-        let flash = self.cache.flash_address(linear)?;
-        self.cache.miss_check()?;
+        let flash = self.cache.flash_address(address)?;
+        let is_coming = self.cache.is_filling(address);
+        if !is_coming {
+            self.cache.miss_check()?;
+        }
         self.spi[0].block_read(flash)?;
         bus.defer().map_err(|_| {
             Refused::Unmodelled("a read of the flash from outside the CPU that the cache has not")
         })?;
-        self.miss = Some(Miss { linear, flash });
+        self.miss = Some(Miss { address, size, flash, is_coming });
         Ok(0)
     }
 
     fn word_read(&mut self, address: u32, bus: &mut BusCx) -> Result<u32, Refused> {
         match self.part(address) {
             Part::Spi(index) => self.spi[index].read(address & 0xFFF),
-            Part::Cache => self.cache.read(address & 0xFFF),
+            Part::Cache => self.cache.read(address & 0xFFF, bus.cycle),
             Part::Mmu => self.cache.entry(address),
             Part::Window => self.window_read(address, Size::Word, bus),
         }
@@ -237,7 +261,7 @@ impl External {
                 }
                 self.clock_follow(bus)
             }
-            Part::Cache => self.cache.write(address & 0xFFF, value),
+            Part::Cache => self.cache.write(address & 0xFFF, value, bus.cycle),
             Part::Mmu => self.cache.entry_set(address, value),
             Part::Window => Err(Refused::Undefined("a write to the flash through the cache")),
         }
@@ -256,27 +280,42 @@ impl External {
     /// What the function is to do next, if there is anything: to read a block
     /// for an access, to carry out a command, or to read a block ahead.
     fn work_take(&mut self) -> Option<Work> {
-        if let Some(miss) = self.miss.take() {
-            let transfer = self.spi[0].block_read(miss.flash);
-            return Some(Work::Miss(miss, transfer.expect("the access was checked")));
-        }
-        if let Some(transfer) = self.spi[1].transfer_take() {
+        let (address, flash) = if let Some(miss) = &mut self.miss {
+            miss.is_coming = true;
+            (miss.address, miss.flash)
+        } else if let Some(transfer) = self.spi[1].transfer_take() {
             return Some(Work::Command(transfer));
-        }
-        let (linear, flash) = self.cache.preload_next()?;
+        } else {
+            self.cache.preload_next()?
+        };
         Some(match self.spi[0].block_read(flash) {
-            Ok(transfer) => Work::Preload(linear, transfer),
+            Ok(transfer) => {
+                self.cache.fill_start(address);
+                Work::Fill { transfer, is_miss: self.miss.is_some() }
+            }
             Err(why) => Work::Refused(self.names[0].fault(self.names[0].base(), why)),
         })
+    }
+
+    /// A word of the block that is being read arrives. Returns what the access
+    /// that waits reads, if it is there now.
+    fn word_arrive(&mut self, word: [u8; WORD]) -> Option<u32> {
+        self.cache.fill_word(word);
+        let miss = self.miss.filter(|miss| miss.is_coming)?;
+        let value = self.cache.get(miss.address, miss.size)?;
+        self.miss = None;
+        Some(value)
     }
 }
 
 /// What the function does with the pins.
 enum Work {
-    Miss(Miss, Transfer),
+    /// To read a block for the cache, as an access missed or ahead of one.
+    Fill {
+        transfer: Transfer,
+        is_miss: bool,
+    },
     Command(Transfer),
-    /// The address that the MMU sees, and how to read the block.
-    Preload(u32, Transfer),
     /// To stop the run, as SPI0 does not read the block.
     Refused(PeripheralFault),
 }
@@ -288,7 +327,7 @@ impl MemoryMapped for External {
             return None;
         }
         self.cache.access_check_with(address, cx.shared::<Shared>()).ok()?;
-        self.cache.get(address & LINEAR, size)
+        self.cache.get(address, size)
     }
 
     fn read(&mut self, address: u32, size: Size, bus: &mut BusCx) -> Result<u32, PeripheralFault> {
@@ -334,6 +373,9 @@ impl Behaviour for External {
             CLOCK_OFF if self.spi[1].is_busy() => {
                 Err(Refused::Unmodelled("the clock of SPI1 turned off during a command"))
             }
+            CLOCK_OFF if self.cache.is_busy() => {
+                Err(Refused::Unmodelled("the clock of SPI0 turned off as it reads the flash"))
+            }
             _ => Ok(()),
         };
         result.map_err(|why| self.names[0].fault(self.names[0].base(), why))
@@ -344,6 +386,7 @@ impl Behaviour for External {
     // TODO: measure on hardware.
     fn reset_alone(&mut self, initial: &Self, bus: &mut BusCx) -> Result<(), PeripheralFault> {
         self.spi.clone_from(&initial.spi);
+        self.cache.fill_drop();
         for (signal, output) in pads::FLASH_IDLE.into_iter().enumerate() {
             pads::flash_output_set(bus, signal, output);
         }

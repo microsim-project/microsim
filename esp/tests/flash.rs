@@ -9,7 +9,7 @@ use microsim_core::sim::net::Level;
 use microsim_esp::esp32c3::Standalone;
 use microsim_parts::memory::p25q16h::{self, Flash, Pins, Timing};
 
-use crate::chip::{Bus, DRAM, assert_refuses, chip, idle, iram, wait};
+use crate::chip::{Bus, DRAM, assert_refuses, chip, idle, iram, pll_set, wait};
 
 const SPI1: u32 = 0x6000_2000;
 const SPI0: u32 = 0x6000_3000;
@@ -59,6 +59,8 @@ const PERIP_CLK_EN0: u32 = 0x600C_0010;
 const PERIP_RST_EN0: u32 = 0x600C_0018;
 const ENABLES: u32 = 0xF9C1_E06F;
 const SPI01: u32 = 1 << 1;
+const CPU_PER_CONF: u32 = 0x600C_0008;
+const SYSCLK_CONF: u32 = 0x600C_0058;
 
 /// The flash on the data bus and on the instruction bus.
 const DATA: u32 = 0x3C00_0000;
@@ -125,6 +127,11 @@ fn bare() -> (Standalone, Flash) {
 /// first page of the two buses. SPI0 reads with the command 03h, at 10 MHz.
 fn set_up() -> (Standalone, Flash) {
     let (mut mcu, flash) = bare();
+    cache_set_up(&mut mcu);
+    (mcu, flash)
+}
+
+fn cache_set_up(mcu: &mut Standalone) {
     mcu.set(SRAM_USAGE_1, 0);
     mcu.set(SPI0 + CACHE_FCTRL, 5);
     mcu.set(SPI0 + USER1, 23 << 26);
@@ -135,7 +142,6 @@ fn set_up() -> (Standalone, Flash) {
     mcu.set(ICACHE_CTRL1, 0);
     mcu.set(ICACHE_CTRL, 1);
     mcu.set(MMU, 1);
-    (mcu, flash)
 }
 
 /// The word at `address`, as the CPU reads it.
@@ -170,6 +176,7 @@ fn invalidate(mcu: &mut Standalone, address: u32, blocks: u32) {
     mcu.set(SYNC_ADDR, address);
     mcu.set(SYNC_SIZE, blocks);
     mcu.set(SYNC_CTRL, 1);
+    wait(mcu, Time::from_us(10));
     // SYNC_DONE.
     assert_eq!(mcu.get(SYNC_CTRL) & 2, 2);
 }
@@ -201,6 +208,7 @@ fn a_page_that_is_not_mapped_is_a_fault() {
 fn a_block_of_32_bytes_is_read_once() {
     let (mut mcu, _) = set_up();
     assert_eq!(transfers(&mut mcu, DATA + 0x40), 1);
+    // It is there for the other bus too.
     assert_eq!(transfers(&mut mcu, DATA + 0x5C), 0);
     assert_eq!(transfers(&mut mcu, CODE + 0x44), 0);
     assert_eq!(transfers(&mut mcu, DATA + 0x60), 1);
@@ -223,6 +231,143 @@ fn a_set_holds_eight_blocks() {
     let again: usize = (1..9).map(|n| transfers(&mut mcu, DATA + 0x800 * n)).sum();
     assert_eq!(again, 0);
     assert_eq!(transfers(&mut mcu, DATA), 1);
+}
+
+/// The manual does not say which block goes. On an ESP32-C3 of revision 0.4 it
+/// was the one read first, also after the program had used that one again, or
+/// the first three.
+#[test]
+fn a_full_set_loses_the_block_that_was_read_first() {
+    let (mut mcu, _) = set_up();
+    for n in (0..8).chain(0..3) {
+        read(&mut mcu, DATA + 0x800 * n);
+    }
+    for n in 8..11 {
+        assert_eq!(transfers(&mut mcu, DATA + 0x800 * n), 1);
+    }
+    for n in 3..11 {
+        assert_eq!(transfers(&mut mcu, DATA + 0x800 * n), 0);
+    }
+    for n in 0..3 {
+        assert_eq!(transfers(&mut mcu, DATA + 0x800 * n), 1);
+    }
+}
+
+/// A chip as of [`set_up`], with the CPU at 160 MHz and SPICLK at 20 MHz. Its
+/// program loads from the addresses at [`TIMED`] one after the other, and
+/// replaces each with the cycles that the load took, with its use and a read
+/// of the counter. An address that is not in the flash is that of a block to
+/// invalidate, less [`FORGET`], and its entry is left.
+fn timed(addresses: &[u32]) -> Vec<u32> {
+    let mut mcu = chip(iram!(
+        "
+        lui s1, 0x3FC81
+        lui s2, 0x600C4
+        lui s3, 0x80000
+        csrwi 0x7E0, 1
+        next:
+        lw s0, 0(s1)
+        beqz s0, next
+        bltz s0, forget
+        fence
+        csrr a4, 0x7E2
+        lw a1, 0(s0)
+        add a1, a1, a1
+        csrr a5, 0x7E2
+        sub a5, a5, a4
+        sw a5, 0(s1)
+        addi s1, s1, 4
+        j next
+        forget:
+        sub s0, s0, s3
+        sw s0, 0x2C(s2)
+        li a0, 1
+        sw a0, 0x30(s2)
+        sw a0, 0x28(s2)
+        wait:
+        lw a0, 0x28(s2)
+        andi a0, a0, 2
+        beqz a0, wait
+        addi s1, s1, 4
+        j next
+        "
+    ));
+    for n in 0..=addresses.len() as u32 {
+        mcu.set(ORDER + 4 * n, 0);
+    }
+    let _flash = flash_add(&mut mcu, &image());
+    pll_set(&mut mcu, 480);
+    mcu.set(CPU_PER_CONF, 1 << 3 | 1 << 2 | 1);
+    mcu.set(SYSCLK_CONF, 1 << 10);
+    wait(&mut mcu, READY);
+    cache_set_up(&mut mcu);
+    // CLKCNT_N 3, CLKCNT_H 1, CLKCNT_L 3, from 80 MHz.
+    mcu.set(SPI0 + CLOCK, 0x3_0103);
+    // With the setup and the hold time of the chip select.
+    mcu.set(SPI0 + USER, 0x5000_00C0);
+    for (n, &address) in addresses.iter().enumerate().rev() {
+        mcu.set(ORDER + 4 * n as u32, address);
+    }
+    wait(&mut mcu, Time::from_us(200));
+    (0..addresses.len() as u32).map(|n| mcu.get(ORDER + 4 * n)).collect()
+}
+
+/// Added to an address, for [`timed`].
+const FORGET: u32 = 1 << 31;
+
+/// An ESP32-C3 of revision 0.4 took these cycles, 64 periods of SPICLK and 43
+/// cycles to the first word, and 32 periods more for each word behind it. A hit
+/// took as long as a load from the SRAM.
+#[test]
+fn the_cpu_goes_on_once_its_word_has_arrived() {
+    assert_eq!(timed(&[DATA, DATA]), [555, 4]);
+    assert_eq!(timed(&[DATA + 0x10, DATA, DATA + 0x10]), [555 + 4 * 256, 4, 4]);
+    assert_eq!(timed(&[DATA + 0x1C]), [555 + 7 * 256]);
+}
+
+/// The chip waited so for a word of the block that it was reading, for another
+/// block and for the same block on the other bus, which it read again.
+#[test]
+fn an_access_during_a_miss_waits_for_its_word_or_for_the_end() {
+    // Between two loads the program takes a few cycles.
+    let assert_near = |cycles: u32, expected: u32| {
+        assert!((expected - 30..=expected).contains(&cycles), "{cycles}, not {expected}");
+    };
+    assert_near(timed(&[DATA, DATA + 4])[1], 256);
+    assert_near(timed(&[DATA, DATA + 0x20])[1], 7 * 256 + 555);
+    assert_near(timed(&[DATA, CODE])[1], 7 * 256 + 555);
+}
+
+/// On the chip an invalidated block was there until its last word came, and
+/// gone then. A load that waited for that word read the block again.
+#[test]
+fn a_block_that_is_invalidated_as_it_is_read_is_gone_at_the_end() {
+    let forget = DATA + FORGET;
+    let cycles = timed(&[DATA, forget, DATA, DATA + 0x18, DATA]);
+    assert_eq!([cycles[0], cycles[2], cycles[4]], [555, 4, 4]);
+    assert!(cycles[3] < 6 * 256);
+    let cycles = timed(&[DATA, forget, DATA + 0x18, DATA + 0x1C, DATA]);
+    assert!(cycles[3] > 7 * 256 + 555, "{cycles:?}");
+}
+
+/// The chip took 41 cycles to invalidate a block and wait for it, and 357 for
+/// 2048.
+#[test]
+fn an_invalidation_takes_longer_for_more_blocks() {
+    let time = |blocks| {
+        let (mut mcu, _) = set_up();
+        mcu.set(SYNC_SIZE, blocks);
+        mcu.set(SYNC_CTRL, 1);
+        let start = mcu.sim.now();
+        while mcu.get(SYNC_CTRL) & 2 == 0 {
+            wait(&mut mcu, Time::from_ns(50));
+        }
+        (mcu.sim.now() - start).as_ps()
+    };
+    // 5 cycles for each of the 64 sets that it has blocks of, at 40 MHz here,
+    // within a few cycles of the CPU at 20 MHz.
+    assert!(time(1) <= 250_000);
+    assert!((8_000_000..=8_250_000).contains(&time(2048)));
 }
 
 /// Section 3.3.3.3, "Invalidate".

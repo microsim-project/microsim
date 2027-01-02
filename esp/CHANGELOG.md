@@ -22,7 +22,8 @@ What changes for users of `microsim-esp`.
   are faults.
 - ESP32-C3: starts from a flash on its pins, behind ESP-IDF's second stage boot
   loader or by direct boot. SPI0, SPI1, the cache with its locks and preloads, and
-  the MMU have models. The encryption, the permissions of the flash and the
+  the MMU have models. On a miss the CPU goes on once its word has arrived, as
+  measured on the chip. The encryption, the permissions of the flash and the
   suspending of an erase are faults.
 - ESP32-C3: the SHA accelerator without DMA, and the random number generator, whose
   numbers follow from the simulation's seed. The SAR ADC runs as a source of noise

@@ -2,7 +2,7 @@
 
 use microsim_core::peripheral::{BusCx, Size};
 
-use super::{LINEAR, MMU, WINDOWS};
+use super::{LINEAR, MMU, WINDOWS, WORD};
 use crate::Shared;
 use crate::block::{READ_ONLY, Refused};
 use crate::registers::Registers;
@@ -73,6 +73,11 @@ const WAYS: usize = 8;
 /// The sets: 16 KB in blocks of 32 bytes, eight to a set.
 const SETS: usize = 64;
 
+/// The cycles that an invalidation takes for each set that it has blocks of. An
+/// ESP32-C3 of revision 0.4 took 7 cycles of a CPU at 160 MHz longer for one
+/// block than this model without them, and 322 longer for 2048.
+const SET_CYCLES: u64 = 5;
+
 /// The bits of an entry of the MMU, and the one that has it map nothing.
 const ENTRY: u32 = 0x1FF;
 const INVALID: u32 = 1 << 8;
@@ -86,6 +91,20 @@ struct Line {
     block: u32,
     is_valid: bool,
     is_locked: bool,
+    /// How many blocks the cache had read before this one.
+    order: u64,
+}
+
+/// A block that is being read from the flash.
+#[derive(Clone, Debug)]
+struct Fill {
+    /// The number of the block among those of the CPU's addresses, as the other
+    /// bus does not see what has arrived.
+    block: u32,
+    /// Its place among the lines.
+    place: usize,
+    /// What has arrived of it.
+    data: Vec<u8>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -103,10 +122,13 @@ pub(super) struct Cache {
     lines: Vec<Line>,
     /// The blocks, in the order of `lines`.
     data: Vec<u8>,
-    /// The way of each set that is next to be replaced.
-    next: [u8; SETS],
+    /// How many blocks it has read.
+    count: u64,
+    fill: Option<Fill>,
     mmu: Vec<u32>,
     preload: Option<Preload>,
+    /// The cycle at which the last invalidation is over.
+    sync_end: u64,
 }
 
 impl Cache {
@@ -115,9 +137,11 @@ impl Cache {
             registers,
             lines: vec![Line::default(); SETS * WAYS],
             data: vec![0; SETS * WAYS * BLOCK as usize],
-            next: [0; SETS],
+            count: 0,
+            fill: None,
             mmu: vec![INVALID; ENTRIES],
             preload: None,
+            sync_end: 0,
         }
     }
 
@@ -149,26 +173,50 @@ impl Cache {
         Ok(())
     }
 
-    /// The place among `lines` of the block that has the address `linear`.
+    /// The place among `lines` of the block that has the address `address`.
     #[inline]
-    fn find(&self, linear: u32) -> Option<usize> {
-        let block = linear / BLOCK;
+    fn find(&self, address: u32) -> Option<usize> {
+        let block = (address & LINEAR) / BLOCK;
         let set = block as usize % SETS * WAYS;
         let ways = &self.lines[set..set + WAYS];
         let way = ways.iter().position(|line| line.is_valid && line.block == block)?;
         Some(set + way)
     }
 
-    /// What the cache has at the address `linear`, if it is there.
+    /// What the cache has at `address`, if it is there. Of a block that is
+    /// being read that is what has arrived, even if it was invalidated since.
     #[inline]
-    pub fn get(&self, linear: u32, size: Size) -> Option<u32> {
-        let start = self.find(linear)? * BLOCK as usize + (linear % BLOCK) as usize;
-        let bytes = &self.data[start..start + size.bytes() as usize];
+    pub fn get(&self, address: u32, size: Size) -> Option<u32> {
+        let offset = (address % BLOCK) as usize;
+        let bytes = match &self.fill {
+            Some(fill) if fill.block == address / BLOCK => {
+                fill.data.get(offset..offset + size.bytes() as usize)?
+            }
+            fill => {
+                let place = self.find(address)?;
+                if fill.as_ref().is_some_and(|fill| fill.place == place) {
+                    return None;
+                }
+                let start = place * BLOCK as usize + offset;
+                &self.data[start..start + size.bytes() as usize]
+            }
+        };
         Some(bytes.iter().rev().fold(0, |value, &byte| value << 8 | u32::from(byte)))
     }
 
-    /// The address in the flash of the block around `linear`.
-    pub fn flash_address(&self, linear: u32) -> Result<u32, Refused> {
+    /// Whether the block around `address` is being read for its bus.
+    pub fn is_filling(&self, address: u32) -> bool {
+        self.fill.as_ref().is_some_and(|fill| fill.block == address / BLOCK)
+    }
+
+    /// Whether any block is being read.
+    pub fn is_busy(&self) -> bool {
+        self.fill.is_some()
+    }
+
+    /// The address in the flash of the block around `address`.
+    pub fn flash_address(&self, address: u32) -> Result<u32, Refused> {
+        let linear = address & LINEAR;
         let entry = self.mmu[(linear >> PAGE_BITS) as usize];
         if entry & INVALID != 0 {
             return Err(Refused::Undefined("an access to the flash at a page that is not mapped"));
@@ -184,25 +232,40 @@ impl Cache {
         }
     }
 
-    /// Put the block around `linear` in, as the flash has it.
-    pub fn fill(&mut self, linear: u32, data: &[u8]) {
-        let block = linear / BLOCK;
-        let set = block as usize % SETS;
-        let ways = &self.lines[set * WAYS..][..WAYS];
-        let free = ways.iter().position(|line| !line.is_valid);
-        let way = free.unwrap_or_else(|| {
-            let first = usize::from(self.next[set]);
-            let in_turn = (0..WAYS).map(|way| (first + way) % WAYS);
-            // "when all ways within the cache are locked, the cache will
-            // replace data, as if it was not locked" (section 3.3.3.3).
-            let way = in_turn.clone().find(|&way| !ways[way].is_locked).unwrap_or(first);
-            self.next[set] = ((way + 1) % WAYS) as u8;
-            way
+    /// Begin to read the block around `address`. Its line is taken at once.
+    pub fn fill_start(&mut self, address: u32) {
+        let block = (address & LINEAR) / BLOCK;
+        let set = block as usize % SETS * WAYS;
+        let ways = &self.lines[set..set + WAYS];
+        // "when all ways within the cache are locked, the cache will replace
+        // data, as if it was not locked" (section 3.3.3.3).
+        let rank = |line: &Line| (line.is_valid, line.is_valid && line.is_locked, line.order);
+        let place = self.find(address).unwrap_or_else(|| {
+            set + (0..WAYS).min_by_key(|&way| rank(&ways[way])).expect("a set has ways")
         });
-        let place = set * WAYS + way;
-        let is_locked = self.is_prelocked(linear & !(BLOCK - 1));
-        self.lines[place] = Line { block, is_valid: true, is_locked };
-        self.data[place * BLOCK as usize..][..BLOCK as usize].copy_from_slice(data);
+        let is_locked = self.is_prelocked(block * BLOCK);
+        self.lines[place] = Line { block, is_valid: true, is_locked, order: self.count };
+        self.count += 1;
+        self.fill = Some(Fill { block: address / BLOCK, place, data: Vec::new() });
+    }
+
+    /// Take a word of the block that is being read. With the last one the line
+    /// has the block, unless it was invalidated since.
+    pub fn fill_word(&mut self, word: [u8; WORD]) {
+        // The cache was reset during the transfer.
+        let Some(fill) = &mut self.fill else { return };
+        fill.data.extend(word);
+        if fill.data.len() == BLOCK as usize {
+            self.data[fill.place * BLOCK as usize..][..BLOCK as usize].copy_from_slice(&fill.data);
+            self.fill = None;
+        }
+    }
+
+    /// Give up the block that is being read, as the controllers were reset.
+    pub fn fill_drop(&mut self) {
+        if let Some(fill) = self.fill.take() {
+            self.lines[fill.place].is_valid = false;
+        }
     }
 
     /// Whether the block at `linear` is in one of the two sections that are
@@ -231,7 +294,7 @@ impl Cache {
         }
     }
 
-    /// The next block to read ahead, by its address for the MMU and that in the
+    /// The next block to read ahead, by its address for the CPU and that in the
     /// flash, if there is one that the cache does not have.
     pub fn preload_next(&mut self) -> Option<(u32, u32)> {
         while let Some(Preload { block, left, descends }) = self.preload {
@@ -239,15 +302,15 @@ impl Cache {
                 self.preload = None;
                 break;
             }
-            let next = if descends { block.wrapping_sub(1) } else { block + 1 } & (LINEAR / BLOCK);
+            let next = if descends { block.wrapping_sub(1) } else { block + 1 };
             self.preload = Some(Preload { block: next, left: left - 1, descends });
-            let linear = block * BLOCK;
+            let address = block.wrapping_mul(BLOCK);
             // "The bit is used to disable checking mmu entry fault by preload
             // operation", and is set after a reset.
-            if self.find(linear).is_none()
-                && let Ok(flash) = self.flash_address(linear)
+            if self.find(address).is_none()
+                && let Ok(flash) = self.flash_address(address)
             {
-                return Some((linear, flash));
+                return Some((address, flash));
             }
         }
         None
@@ -268,10 +331,11 @@ impl Cache {
         Ok(())
     }
 
-    pub fn read(&self, offset: u32) -> Result<u32, Refused> {
+    pub fn read(&self, offset: u32, cycle: u64) -> Result<u32, Refused> {
         let value = self.registers.get(offset)?;
         Ok(match offset {
             ICACHE_LOCK_CTRL => LOCK_DONE,
+            ICACHE_SYNC_CTRL if cycle < self.sync_end => INVALIDATE_ENA,
             ICACHE_SYNC_CTRL => SYNC_DONE,
             ICACHE_PRELOAD_CTRL => {
                 let is_busy = self.preload.is_some();
@@ -286,13 +350,15 @@ impl Cache {
             | CORE0_ACS_CACHE_INT_ST
             | CACHE_ILG_INT_CLR
             | CORE0_ACS_CACHE_INT_CLR => 0,
-            CACHE_STATE | CLOCK_GATE => 1,
+            // "1: in idle state, 0: not in idle state".
+            CACHE_STATE => u32::from(!self.is_busy()),
+            CLOCK_GATE => 1,
             _ if kept_bits(offset).is_some() => value,
             _ => return Err(Refused::NoModel),
         })
     }
 
-    pub fn write(&mut self, offset: u32, value: u32) -> Result<(), Refused> {
+    pub fn write(&mut self, offset: u32, value: u32, cycle: u64) -> Result<(), Refused> {
         let unmodelled = |what| Err(Refused::Unmodelled(what));
         match offset {
             ICACHE_CTRL if value & 1 == 0 && self.preload.is_some() => {
@@ -321,6 +387,7 @@ impl Cache {
                     // "the Manual-Invalidate operations will only work on the
                     // unlocked data" (section 3.3.3.3).
                     self.lines_change(address, blocks, |line| line.is_valid = line.is_locked);
+                    self.sync_end = cycle + SET_CYCLES * u64::from(blocks.min(SETS as u32));
                 }
                 return Ok(());
             }
@@ -329,7 +396,7 @@ impl Cache {
                     return Err(Refused::Undefined("a preload of the cache during another"));
                 }
                 self.preload = Some(Preload {
-                    block: (self.registers.of(ICACHE_PRELOAD_ADDR) & LINEAR) / BLOCK,
+                    block: self.registers.of(ICACHE_PRELOAD_ADDR) / BLOCK,
                     left: self.registers.of(ICACHE_PRELOAD_SIZE),
                     descends: value & PRELOAD_ORDER != 0,
                 });
@@ -361,6 +428,7 @@ impl Cache {
     /// Lose what it holds, as a reset by SYSTEM_ICACHE_RESET does.
     pub fn clear(&mut self) {
         self.lines.fill(Line::default());
+        self.fill = None;
     }
 }
 

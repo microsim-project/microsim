@@ -5,9 +5,8 @@ use microsim_core::peripheral::BusCx;
 use microsim_core::peripheral::task::Cx;
 use microsim_core::sim::net::Level;
 
-use super::cache::BLOCK;
 use super::spi::{Pace, Sent, Transfer};
-use super::{CYCLES, External, LINEAR, Work};
+use super::{CYCLES, External, WORD, Work};
 use crate::Shared;
 use crate::pads::{self, Input, Output};
 
@@ -21,6 +20,11 @@ const SPICS0: usize = 5;
 
 /// The data lines, from that with the lowest bit of a transfer on several.
 const LINES: [usize; 4] = [SPID, SPIQ, SPIWP, SPIHD];
+
+/// The cycles from a miss to the one in which SPI0 takes its transfer on. With
+/// them a load of a block's first word takes the 555 cycles that it took an
+/// ESP32-C3 of revision 0.4, with SPICLK at 20 MHz and the CPU at 160 MHz.
+const MISS: u64 = 21;
 
 /// An output that a peripheral leaves to the flash.
 const RELEASED: Output = Output { level: false, is_enabled: false };
@@ -113,8 +117,9 @@ impl Wires<'_> {
         }
     }
 
-    /// Carry out `transfer`, and return what it reads.
-    async fn transfer(&mut self, transfer: &Transfer) -> Vec<u8> {
+    /// Carry out `transfer`, and return what it reads. If it is `for_cache`,
+    /// that goes there too.
+    async fn transfer(&mut self, transfer: &Transfer, for_cache: bool) -> Vec<u8> {
         let Transfer { pace, command, address, dummy, dummy_out, .. } = *transfer;
         self.wp = transfer.wp;
         self.cx.until(self.free).await;
@@ -145,6 +150,13 @@ impl Wires<'_> {
                 byte = byte << width | self.cycle(pace, out, Some(width)).await;
             }
             data.push(byte as u8);
+            if for_cache && data.len().is_multiple_of(WORD) {
+                let word = *data.last_chunk().expect("the word is there");
+                if let Some(value) = self.cx.regs(|external| external.word_arrive(word)) {
+                    let access = self.cx.deferred().await;
+                    self.cx.answer(access, Ok(value));
+                }
+            }
         }
         self.cx.clocks(transfer.hold * pace.period()).await;
         self.idle();
@@ -181,26 +193,17 @@ pub(crate) async fn run(cx: Cx<External>) {
     loop {
         match cx.regs(External::work_take) {
             None => cx.written().await,
-            Some(Work::Miss(miss, transfer)) => {
-                let access = cx.deferred().await;
-                let data = wires.transfer(&transfer).await;
-                let value = cx.regs(|external| {
-                    external.cache.fill(miss.linear, &data);
-                    external.cache.get(miss.linear, access.size)
-                });
-                debug_assert_eq!(access.addr & LINEAR, miss.linear);
-                cx.answer(access, Ok(value.expect("the cache has the block now")));
+            Some(Work::Fill { transfer, is_miss }) => {
+                if is_miss {
+                    cx.clocks(MISS).await;
+                }
+                wires.transfer(&transfer, true).await;
             }
             Some(Work::Refused(fault)) => cx.fault(fault),
             Some(Work::Command(transfer)) => {
-                let data = wires.transfer(&transfer).await;
+                let data = wires.transfer(&transfer, false).await;
                 cx.clocks(transfer.wait * transfer.pace.period()).await;
                 cx.regs(|external| external.spi[1].command_end(&transfer, &data));
-            }
-            Some(Work::Preload(linear, transfer)) => {
-                let data = wires.transfer(&transfer).await;
-                debug_assert_eq!(data.len(), BLOCK as usize);
-                cx.regs(|external| external.cache.fill(linear, &data));
             }
         }
     }
