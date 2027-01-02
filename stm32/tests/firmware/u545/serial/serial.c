@@ -40,10 +40,26 @@ static const tusb_desc_device_t device = {
 };
 
 #define LENGTH (TUD_CONFIG_DESC_LEN + TUD_CDC_DESC_LEN)
-static const uint8_t configuration[] = {
-    TUD_CONFIG_DESCRIPTOR(1, 2, 0, LENGTH, 0, 100),
-    TUD_CDC_DESCRIPTOR(0, 0, NOTIFICATION, 8, OUT, IN, 64),
+// With bulk endpoints of `packet` bytes.
+#define CONFIGURATION(packet)                                                                      \
+    {TUD_CONFIG_DESCRIPTOR(1, 2, 0, LENGTH, 0, 100),                                               \
+     TUD_CDC_DESCRIPTOR(0, 0, NOTIFICATION, 8, OUT, IN, packet)}
+static const uint8_t configuration[] = CONFIGURATION(64);
+
+#ifdef HIGH_SPEED
+static const uint8_t fast_configuration[] = CONFIGURATION(512);
+
+static const tusb_desc_device_qualifier_t qualifier = {
+    .bLength = sizeof qualifier,
+    .bDescriptorType = TUSB_DESC_DEVICE_QUALIFIER,
+    .bcdUSB = 0x0200,
+    .bDeviceClass = TUSB_CLASS_MISC,
+    .bDeviceSubClass = MISC_SUBCLASS_COMMON,
+    .bDeviceProtocol = MISC_PROTOCOL_IAD,
+    .bMaxPacketSize0 = CFG_TUD_ENDPOINT0_SIZE,
+    .bNumConfigurations = 1,
 };
+#endif
 
 static const char *const strings[] = {"", "microsim", "STM32U" CHIP " serial port", CHIP};
 
@@ -53,8 +69,26 @@ const uint8_t *tud_descriptor_device_cb(void) {
 
 const uint8_t *tud_descriptor_configuration_cb(uint8_t index) {
     (void)index;
+#ifdef HIGH_SPEED
+    if (tud_speed_get() == TUSB_SPEED_HIGH) return fast_configuration;
+#endif
     return configuration;
 }
+
+#ifdef HIGH_SPEED
+const uint8_t *tud_descriptor_device_qualifier_cb(void) {
+    return (const uint8_t *)&qualifier;
+}
+
+const uint8_t *tud_descriptor_other_speed_configuration_cb(uint8_t index) {
+    static uint8_t other[LENGTH];
+    (void)index;
+    bool is_fast = tud_speed_get() == TUSB_SPEED_HIGH;
+    memcpy(other, is_fast ? configuration : fast_configuration, LENGTH);
+    other[1] = TUSB_DESC_OTHER_SPEED_CONFIG;
+    return other;
+}
+#endif
 
 const uint16_t *tud_descriptor_string_cb(uint8_t index, uint16_t language) {
     static uint16_t descriptor[32];

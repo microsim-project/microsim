@@ -17,26 +17,39 @@ git -C "$tinyusb" cat-file -e "$commit" 2>/dev/null ||
 git -C "$tinyusb" sparse-checkout set src
 git -C "$tinyusb" checkout -q "$commit"
 
-# build OUT PROGRAM SOURCE...: a program of ../u545 with its tusb_config.h next
-# to it, and the files of TinyUSB's that it needs.
+# build OUT PROGRAM SOURCE...: a program with its tusb_config.h next to it, and
+# the files of TinyUSB's that it needs. `defines` has more options.
 build() {
-    out=$1 program=../u545/$2
+    out=$1 program=$2
     shift 2
     arm-none-eabi-gcc -mcpu=cortex-m33+nofp -mfloat-abi=soft -mthumb -Os -Wall -Wextra \
-        -DFAST -DSTM32U5A5xx -I"$(dirname "$program")" -I../u545/serial -I"$tinyusb/src" \
+        -DFAST -DSTM32U5A5xx $defines -I"$(dirname "$program")" -I../u545/serial -I"$tinyusb/src" \
         -ffunction-sections -fdata-sections -Wl,--gc-sections --specs=nano.specs -nostartfiles \
         -T ../u545/u545.ld -o "$out" "$program" "$tinyusb/src/tusb.c" \
         "$tinyusb/src/common/tusb_fifo.c" \
         "$tinyusb/src/portable/synopsys/dwc2/dwc2_common.c" "$@"
 }
-# A serial port over the OTG_HS at full speed, and the host of a keyboard.
-build serial.elf serial/serial.c "$tinyusb/src/device/usbd.c" \
-    "$tinyusb/src/class/cdc/cdc_device.c" \
-    "$tinyusb/src/portable/synopsys/dwc2/dcd_dwc2.c"
-build keys.elf keys/keys.c "$tinyusb/src/host/usbh.c" "$tinyusb/src/class/hid/hid_host.c" \
-    "$tinyusb/src/portable/synopsys/dwc2/hcd_dwc2.c"
+# A serial port over the OTG_HS, kept to full speed and with TinyUSB's own
+# choice, which is high speed.
+serial() {
+    build "$1" ../u545/serial/serial.c "$tinyusb/src/device/usbd.c" \
+        "$tinyusb/src/class/cdc/cdc_device.c" \
+        "$tinyusb/src/portable/synopsys/dwc2/dcd_dwc2.c"
+}
+defines= serial serial.elf
+defines=-DHIGH_SPEED serial serial-high.elf
+# The host of a keyboard.
+defines= build keys.elf ../u545/keys/keys.c "$tinyusb/src/host/usbh.c" \
+    "$tinyusb/src/class/hid/hid_host.c" "$tinyusb/src/portable/synopsys/dwc2/hcd_dwc2.c"
+# The host of the serial port, without and with the DMA.
+terminal() {
+    build "$1" terminal/terminal.c "$tinyusb/src/host/usbh.c" \
+        "$tinyusb/src/class/cdc/cdc_host.c" "$tinyusb/src/portable/synopsys/dwc2/hcd_dwc2.c"
+}
+defines= terminal terminal.elf
+defines=-DCFG_TUH_DWC2_DMA_ENABLE=1 terminal terminal-dma.elf
 
-# A program with embassy-rs, which holds no paths of this machine. The crates that
+# Programs with embassy-rs, which hold no paths of this machine. The crates that
 # it links are under the Apache License 2.0, which LICENSE-APACHE of this crate
 # has, or the MIT licence, at your choice, but for cordyceps and void, which have
 # the licence in embassy/LICENSE-MIT.txt.
@@ -47,5 +60,7 @@ flags="target.'thumbv8m.main-none-eabihf'.rustflags = [
 ]"
 (cd embassy && cargo --config "$flags" build --release --locked \
     --target thumbv8m.main-none-eabihf --target-dir "../$target")
-arm-none-eabi-strip -o embassy-ports.elf \
-    "$target/thumbv8m.main-none-eabihf/release/ports"
+for program in ports usb_serial; do
+    arm-none-eabi-strip -o "embassy-$program.elf" \
+        "$target/thumbv8m.main-none-eabihf/release/$program"
+done

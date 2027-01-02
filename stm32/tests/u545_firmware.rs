@@ -9,13 +9,13 @@ use std::iter::repeat_n;
 
 use microsim_core::FindingKind;
 use microsim_core::sim::net::{Drive, Electrical, Level};
-use microsim_core::sim::{Stop, Time};
+use microsim_core::sim::{Builder, Stop, Time};
 use microsim_devices::serial::SerialPort;
 use microsim_devices::usb::cdc::{AcmPort, LineCoding};
 use microsim_devices::usb::{Enumerated, Host};
 use microsim_loader::{EM_ARM, elf_parse};
 use microsim_parts::memory::{eeprom_24xx, w25q16jv};
-use microsim_proto::usb::Pins;
+use microsim_proto::usb::{Pins, Speed};
 use microsim_stm32::Param;
 use microsim_stm32::stm32u545::{Config, Standalone, device};
 
@@ -115,24 +115,38 @@ fn the_firmware_echoes_in_upper_case_at_160_mhz() {
 /// Enumerate the chip as a serial port over USB, on PA11 and PA12, at `start`,
 /// and send it "Hello over USB! " ten times: what it is, and what comes back.
 pub fn serial_echo(mcu: &mut Standalone, start: Time) -> (Enumerated, Vec<u8>) {
+    let (found, back, _) = serial_echo_from(mcu, start, Host::new, 10);
+    (found, back)
+}
+
+/// How a host of USB comes on its pins.
+pub type HostAdd = fn(&mut Builder, Pins, &'static str) -> Host;
+
+/// The same from a `host`, `count` times, and the speed of the bus.
+pub fn serial_echo_from(
+    mcu: &mut Standalone,
+    start: Time,
+    host: HostAdd,
+    count: usize,
+) -> (Enumerated, Vec<u8>, Speed) {
     let pins = Pins { dp: mcu.pad("PA12").unwrap(), dm: mcu.pad("PA11").unwrap() };
     let mut socket = mcu.sim.component_build("J1", None).on(mcu.rails);
     // The model's levels take no side between two pulls, so the host has only
     // the pull-down of D-.
     let pull_down = socket.driver_add(pins.dm, Electrical::PLACEHOLDER);
     socket.drive(pull_down, Drive::PullDown);
-    let mut host = Host::new(&mut socket, pins, "a USB host");
+    let mut host = host(&mut socket, pins, "a USB host");
     let mut port = AcmPort::new(&mut socket, &host);
     let task = socket.spawn(move |cx| async move {
         cx.until(start).await;
         let device = host.enumerate(5).await.unwrap();
         port.open(&device, LineCoding::new(115_200)).await.unwrap();
         // Longer than a packet and TinyUSB's buffers.
-        let text = b"Hello over USB! ".repeat(10);
+        let text = b"Hello over USB! ".repeat(count);
         port.send(&text).await;
         let back = port.bytes_receive(text.len()).await;
         cx.stop();
-        (device, back)
+        (device, back, host.speed())
     });
     assert_eq!(mcu.run_until(Time::from_ms(500)), Ok(Stop::Requested));
     mcu.sim.result_take(&task).expect("the script has ended")

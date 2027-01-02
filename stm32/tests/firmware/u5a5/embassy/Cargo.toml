@@ -15,6 +15,7 @@ embassy-executor = { version = "0.10", features = [
   "platform-cortex-m",
   "executor-thread",
 ] }
+embassy-futures = "0.1"
 embassy-stm32 = { version = "0.6", features = [
   "stm32u5a5zj",
   "time-driver-any",
@@ -22,12 +23,15 @@ embassy-stm32 = { version = "0.6", features = [
   "unstable-pac",
 ] }
 embassy-time = { version = "0.5", features = ["tick-hz-32_768"] }
+embassy-usb = { version = "0.7", features = ["high-speed"] }
 
 # The commit that the STM32U575's programs have.
 [patch.crates-io]
 embassy-executor = { git = "https://github.com/embassy-rs/embassy", rev = "210c6ec7637a74a717b65cba90e1673d2cafb401" }
+embassy-futures = { git = "https://github.com/embassy-rs/embassy", rev = "210c6ec7637a74a717b65cba90e1673d2cafb401" }
 embassy-stm32 = { git = "https://github.com/embassy-rs/embassy", rev = "210c6ec7637a74a717b65cba90e1673d2cafb401" }
 embassy-time = { git = "https://github.com/embassy-rs/embassy", rev = "210c6ec7637a74a717b65cba90e1673d2cafb401" }
+embassy-usb = { git = "https://github.com/embassy-rs/embassy", rev = "210c6ec7637a74a717b65cba90e1673d2cafb401" }
 
 [profile.release]
 opt-level = "s"

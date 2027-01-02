@@ -1,24 +1,25 @@
-//! STM32U5A5 firmware: with TinyUSB a serial port on the OTG_HS at full speed
-//! and the host of a keyboard, and with Embassy the USART6, the I2C5 and both
-//! ADCs. Embassy has the OTG_HS at high speed only, which is not modelled.
+//! STM32U5A5 firmware: with TinyUSB a serial port on the OTG_HS at high and
+//! full speed, its host on another chip, and the host of a keyboard, and with
+//! Embassy a serial port at high speed, the USART6, the I2C5 and both ADCs.
 //! Rebuild it with `tests/firmware/u5a5/build.sh`.
 
 use std::collections::BTreeMap;
 
 use microsim_core::chip::oscillator;
-use microsim_core::sim::net::{Crystal, Drive, Electrical, Rails};
-use microsim_core::sim::{Stop, Time};
+use microsim_core::sim::net::{Crystal, Drive, Electrical, NetId, Rails};
+use microsim_core::sim::{Sim, Stop, Time};
 use microsim_core::units::{Capacitance, Frequency};
 use microsim_core::{Finding, FindingKind};
 use microsim_devices::serial::SerialPort;
-use microsim_loader::{EM_ARM, elf_parse};
+use microsim_devices::usb::Host;
+use microsim_loader::{EM_ARM, Segment, elf_parse};
 use microsim_parts::memory::eeprom_24xx;
 use microsim_parts::usb::keyboard;
 use microsim_proto::usb::{self, Speed};
 use microsim_stm32::Param;
-use microsim_stm32::stm32u5a5::{Config, Standalone, device};
+use microsim_stm32::stm32u5a5::{Config, Mcu, Standalone, device};
 
-use crate::u545_firmware::serial_echo;
+use crate::u545_firmware::{HostAdd, serial_echo, serial_echo_from};
 
 /// An STM32U5A5 with typical parameters and a crystal of 16 MHz, as on the
 /// NUCLEO-U5A5ZJ-Q. Its load capacitors make no difference here.
@@ -33,10 +34,14 @@ pub fn board() -> Standalone {
     mcu
 }
 
-fn chip(firmware: &str) -> Standalone {
-    let path = format!("{}/tests/firmware/u5a5/{firmware}", env!("CARGO_MANIFEST_DIR"));
+fn firmware(path: &str) -> Vec<Segment> {
+    let path = format!("{}/tests/{path}", env!("CARGO_MANIFEST_DIR"));
+    elf_parse(&std::fs::read(path).unwrap(), EM_ARM).unwrap()
+}
+
+fn chip(name: &str) -> Standalone {
     let mut mcu = board();
-    mcu.load(&elf_parse(&std::fs::read(path).unwrap(), EM_ARM).unwrap()).unwrap();
+    mcu.load(&firmware(&format!("firmware/u5a5/{name}"))).unwrap();
     mcu
 }
 
@@ -50,6 +55,115 @@ fn tinyusb_shouts_over_the_otg_hs() {
     assert_eq!(found.strings, strings);
     assert_eq!(back, b"HELLO OVER USB! ".repeat(10));
     assert_eq!(mcu.sim.findings(), []);
+}
+
+/// TinyUSB's own choice for this chip is high speed. On a host that is not
+/// capable of it the same program is at full speed, with packets of 64 bytes.
+#[test]
+fn tinyusb_shouts_over_the_otg_hs_at_the_speed_of_the_host() {
+    for (host, speed, most) in
+        [(Host::high_speed as HostAdd, Speed::High, 512), (Host::new, Speed::Full, 64)]
+    {
+        let mut mcu = chip("serial-high.elf");
+        let (found, back, found_speed) = serial_echo_from(&mut mcu, Time::from_ms(15), host, 40);
+        assert_eq!(found_speed, speed);
+        let data = &found.configurations[0].interfaces[1].endpoints;
+        assert!(data.iter().all(|endpoint| endpoint.max_packet == most), "{data:?}");
+        assert!(back == b"HELLO OVER USB! ".repeat(40));
+        assert_eq!(mcu.sim.findings(), []);
+    }
+}
+
+/// Embassy's driver on the same two hosts. Embassy goes to 160 MHz at once, as
+/// below, and has the TRDT of an OTG_FS at full speed, as ST's HAL does.
+#[test]
+fn embassy_shouts_over_the_otg_hs_at_the_speed_of_the_host() {
+    for (host, speed, known) in [
+        (Host::high_speed as HostAdd, Speed::High, &["80 MHz"][..]),
+        (Host::new, Speed::Full, &["80 MHz", "TRDT"]),
+    ] {
+        let mut mcu = chip("embassy-usb_serial.elf");
+        mcu.sim.allow(FindingKind::SpeedGrade);
+        mcu.sim.allow(FindingKind::UndefinedRegister);
+        let (found, back, found_speed) = serial_echo_from(&mut mcu, Time::from_ms(100), host, 40);
+        assert_eq!((found.device.vendor, found.device.product), (0xC0DE, 0xCAFE));
+        assert_eq!(found_speed, speed);
+        assert!(back == b"HELLO OVER USB! ".repeat(40));
+        let findings = mcu.sim.findings();
+        let is_known = |found: &Finding| known.iter().any(|what| found.by.contains(what));
+        assert!(findings.iter().all(is_known), "{findings:?}");
+    }
+}
+
+/// Add an STM32U5A5 called `name` with the program at `path`, with its OTG_HS
+/// on `pins` and the pad `console` on the net that this returns.
+fn chip_add(
+    sim: &mut Sim,
+    rails: Rails,
+    (name, path, console): (&str, &str, &str),
+    pins: usb::Pins,
+) -> NetId {
+    let wire = |signal: &str| format!("{name}.{signal}");
+    let [input, output, tx] = ["PH0", "PH1", console].map(|pad| sim.net_add(wire(pad)));
+    let pads =
+        [("PA12", pins.dp), ("PA11", pins.dm), ("PH0", input), ("PH1", output), (console, tx)];
+    let chip = Mcu::builder(name, Config::new(device()).params(Param::Typical));
+    let chip = pads.into_iter().fold(chip, |chip, (pad, net)| chip.pad(pad, net));
+    chip.rails(rails).load(&firmware(path)).build(sim).unwrap();
+    let mut crystal = sim.component_build(wire("Y1"), None);
+    let pins = oscillator::Pins { input, output, ground: rails.gnd };
+    let hz = Crystal::new(Frequency::from_hz(16_000_000));
+    oscillator::crystal_add(&mut crystal, pins, hz, Capacitance::from_pf(10));
+    tx
+}
+
+/// Two chips on one cable, each with a crystal of its own. The program `host`
+/// prints `expected` on its pad `console` at `baud`, and sends to that of
+/// `device`. This returns the findings.
+pub fn host_and_device(
+    (host, console, baud): (&str, &str, u64),
+    device: &str,
+    expected: &str,
+) -> Vec<Finding> {
+    let mut sim = Sim::new();
+    sim.allow(FindingKind::UndefinedRegister);
+    let rails = sim.supply_add("VDD", "GND", 3.3);
+    let pins = usb::Pins { dp: sim.net_add("D+"), dm: sim.net_add("D-") };
+    let tx = chip_add(&mut sim, rails, ("U1", host, console), pins);
+    let idle = sim.net_add("IDLE");
+    let mut bench = sim.component_build("bench", None).on(rails);
+    let mut port = SerialPort::new(&mut bench, idle, tx, baud);
+    let length = expected.len();
+    let task = bench.spawn(move |cx| async move {
+        let bytes = port.bytes_receive(length).await;
+        cx.stop();
+        String::from_utf8(bytes).unwrap()
+    });
+    drop(bench);
+    // The device gets its power from the cable once the host is ready.
+    assert_eq!(sim.run_until(Time::from_ms(30)), Ok(Stop::Deadline));
+    chip_add(&mut sim, rails, ("U2", device, "PA9"), pins);
+    assert_eq!(sim.run_until(Time::from_ms(600)), Ok(Stop::Requested));
+    assert_eq!(sim.result_take(&task).unwrap(), expected);
+    sim.findings().to_vec()
+}
+
+/// TinyUSB on both. Its host writes PSUSP along with the flags of OTG_HPRT
+/// before it powers the port.
+fn tinyusb_is_the_host_of_another_chip(program: &str) {
+    let device = "firmware/u5a5/serial-high.elf";
+    let findings = host_and_device((program, "PA9", 1_000_000), device, "high\nechoed\n");
+    assert!(findings.iter().all(|found| found.by.contains("PSUSP of OTG_HPRT")), "{findings:?}");
+}
+
+#[test]
+fn tinyusb_is_the_host_of_another_chip_at_high_speed() {
+    tinyusb_is_the_host_of_another_chip("firmware/u5a5/terminal.elf");
+}
+
+#[test]
+fn tinyusb_is_the_host_of_another_chip_at_high_speed_by_dma() {
+    tinyusb_is_the_host_of_another_chip("firmware/u5a5/terminal-dma.elf");
 }
 
 /// USART6, I2C5 with a 24LC256, and ADC1 and ADC2 at 14 bits of the 3.3 V of

@@ -219,6 +219,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "embassy-net-driver-channel"
+version = "0.5.0"
+source = "git+https://github.com/embassy-rs/embassy?rev=210c6ec7637a74a717b65cba90e1673d2cafb401#210c6ec7637a74a717b65cba90e1673d2cafb401"
+dependencies = [
+ "embassy-sync",
+ "xarxa-driver",
+]
+
+[[package]]
 name = "embassy-stm32"
 version = "0.6.0"
 source = "git+https://github.com/embassy-rs/embassy?rev=210c6ec7637a74a717b65cba90e1673d2cafb401#210c6ec7637a74a717b65cba90e1673d2cafb401"
@@ -301,6 +310,25 @@ source = "git+https://github.com/embassy-rs/embassy?rev=210c6ec7637a74a717b65cba
 dependencies = [
  "embassy-executor-timer-queue",
  "heapless",
+]
+
+[[package]]
+name = "embassy-usb"
+version = "0.7.0"
+source = "git+https://github.com/embassy-rs/embassy?rev=210c6ec7637a74a717b65cba90e1673d2cafb401#210c6ec7637a74a717b65cba90e1673d2cafb401"
+dependencies = [
+ "aligned",
+ "bitflags",
+ "block-device-driver",
+ "document-features",
+ "embassy-futures",
+ "embassy-net-driver-channel",
+ "embassy-sync",
+ "embassy-time",
+ "embassy-usb-driver",
+ "embedded-io-async",
+ "heapless",
+ "portable-atomic",
 ]
 
 [[package]]
@@ -756,8 +784,10 @@ dependencies = [
  "cortex-m",
  "cortex-m-rt",
  "embassy-executor",
+ "embassy-futures",
  "embassy-stm32",
  "embassy-time",
+ "embassy-usb",
 ]
 
 [[package]]

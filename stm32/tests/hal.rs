@@ -15,6 +15,7 @@ use microsim_core::sim::net::{Drive, DriverId, Electrical, Level, NetId, Rails};
 use microsim_core::sim::{Quantity, Stop, TaskCx, Time};
 use microsim_core::{ComponentId, FindingKind};
 use microsim_devices::serial::SerialPort;
+use microsim_devices::usb::Host;
 use microsim_loader::{EM_ARM, elf_parse};
 use microsim_parts::audio::{mp34dt05a, pcm5102a};
 use microsim_parts::memory::{as6c62256, eeprom_24xx, mt45w4mw16bcgb, sd_card, w25q16jv, w29n01hv};
@@ -24,7 +25,8 @@ use microsim_stm32::{
     Config, Description, Param, stm32c031, stm32g071, stm32u535, stm32u545, stm32u575,
 };
 
-use crate::u545_firmware::serial_echo;
+use crate::u5a5_firmware::host_and_device;
+use crate::u545_firmware::{serial_echo, serial_echo_from};
 
 /// A chip that the programs are built for.
 struct Chip<C: Core> {
@@ -153,6 +155,8 @@ tests_on!(
     the_usart6_echoes_and_the_i2c5_works_an_eeprom,
     the_adcs_convert_together,
     the_otg_hs_is_a_serial_port_at_full_speed,
+    the_otg_hs_is_a_serial_port_at_high_speed,
+    the_otg_hs_is_the_host_of_another_chip,
     the_usb_is_the_host_of_a_keyboard,
 );
 
@@ -709,6 +713,25 @@ fn the_otg_hs_is_a_serial_port_at_full_speed(chip: &Chip<v8m::Cpu>) {
     assert_eq!(back, b"HELLO OVER USB! ".repeat(10));
     let findings = b.mcu.sim.findings();
     assert!(!findings.is_empty() && findings.iter().all(|found| found.by.contains("TRDT")));
+}
+
+/// The same at high speed and with the DMA.
+fn the_otg_hs_is_a_serial_port_at_high_speed(chip: &Chip<v8m::Cpu>) {
+    let mut b = Board::new(chip, "usb_high");
+    let start = Time::from_ms(15);
+    let (_, back, speed) = serial_echo_from(&mut b.mcu, start, Host::high_speed, 100);
+    assert_eq!(speed, usb::Speed::High);
+    assert!(back == b"HELLO OVER USB! ".repeat(100));
+    assert_eq!(b.mcu.sim.findings(), []);
+}
+
+/// The HAL's drivers of USB hosts and devices at high speed, on two chips. The
+/// device uses the DMA.
+fn the_otg_hs_is_the_host_of_another_chip(chip: &Chip<v8m::Cpu>) {
+    let [host, device] =
+        ["terminal", "usb_high"].map(|program| format!("hal/{}-{program}.elf", chip.name));
+    let expected = "ready\nhigh speed\nvendor 51966\nproduct 1398\nechoed\n";
+    assert_eq!(host_and_device((&host, "PA2", 115_200), &device, expected), []);
 }
 
 /// The HAL's driver of USB hosts, which reads a keyboard at low speed, and then
