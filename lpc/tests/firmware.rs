@@ -388,6 +388,34 @@ fn firmware_with_the_sdk_sleeps_deeply() {
     assert_eq!(b.findings(), []);
 }
 
+/// `firmware/doze.c`: NXP's `fsl_power.c` has the program in deep power-down
+/// mode, until an alarm of the RTC every second or a wake-up pin, and tells
+/// which it was. The RAM that the mode retains has how often.
+#[test]
+fn firmware_with_the_sdk_powers_down_deeply() {
+    let mut b = Bench::running(include_bytes!("firmware/doze.elf"));
+    let button = b.driver_add("PIO1_1");
+    b.drive(button, Drive::Low);
+    let levels = |b: &Bench| {
+        ["PIO1_4", "PIO1_5", "PIO1_6", "PIO1_7", "PIO1_8"].map(|pad| b.level(pad) == Level::High)
+    };
+    b.wait(Time::from_us(500)).unwrap();
+    assert_eq!(levels(&b), [true, false, false, false, false]);
+    b.wait(Time::from_ms(500)).unwrap();
+    assert_eq!(b.level("PIO1_4"), Level::Floating);
+    // The alarm a second after the start, and the button 400 ms later.
+    b.wait(Time::from_ms(505)).unwrap();
+    assert_eq!(levels(&b), [true, false, true, true, false]);
+    b.wait(Time::from_ms(400)).unwrap();
+    assert_eq!(b.level("PIO1_4"), Level::Floating);
+    b.drive(button, Drive::High);
+    b.wait(Time::from_us(5_500)).unwrap();
+    assert_eq!(levels(&b), [true, true, false, false, true]);
+    b.wait(Time::from_ms(595)).unwrap();
+    assert_eq!(levels(&b), [true, false, true, true, true]);
+    assert_eq!(b.findings(), []);
+}
+
 /// Have `host` enumerate the serial port `firmware/serial/serial.c` on `b`,
 /// twice, and send it text: what comes back, and the port's name.
 fn serial_port(mut b: Bench, mut host: Host) -> (Bench, Vec<String>) {

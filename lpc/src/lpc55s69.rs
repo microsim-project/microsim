@@ -55,8 +55,10 @@
 //!
 //! CPU0 goes into deep-sleep mode by the boot ROM, as NXP's
 //! `POWER_EnterDeepSleep` does it, on revision 1B. The clocks stop but for the
-//! oscillators that the firmware keeps on. Power-down and deep power-down mode
-//! are faults, and so is SLEEPDEEP without the ROM.
+//! oscillators that the firmware keeps on. In deep power-down mode, which
+//! `POWER_EnterDeepPowerDown` enters, only the RTC, the OS event timer and the
+//! RAMs that the firmware retains have a supply, and the chip wakes by a reset.
+//! Power-down mode is a fault, and so is SLEEPDEEP without the ROM.
 //!
 //! The boot ROM has the functions that erase, program, read and verify the
 //! flash, which NXP's `fsl_iap.c` calls, for a program in Secure state on
@@ -1104,6 +1106,9 @@ fn shared_add(
             prince: prince::Registers::BOOTED,
             activation_code: None,
             low_power: None,
+            power_down: None,
+            woken_by: 0,
+            is_cold: false,
             max_hz,
         }
     });

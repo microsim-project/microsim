@@ -627,6 +627,21 @@ pub(crate) fn pins_reset(cx: &mut BusCx) {
     }
 }
 
+/// The wake-up pins 0 to 3, by their numbers through both ports (data sheet
+/// table 3): PIO1_1, PIO0_28, PIO1_18 and PIO1_30.
+pub(crate) const WAKE_UP: [usize; 4] = [33, 28, 50, 62];
+
+/// Let go of all pins, as in deep power-down mode, but have `pulls` on the
+/// [`WAKE_UP`] ones.
+pub(crate) fn pins_power_down(cx: &mut BusCx, pulls: [Drive; WAKE_UP.len()]) {
+    for number in 0..NAMES.len() {
+        if let Some(pad) = cx.shared::<Shared>().pads.pin(number).pad {
+            let wake_up = WAKE_UP.iter().position(|&pin| pin == number);
+            cx.drive(pad.driver, wake_up.map_or(Drive::HighZ, |n| pulls[n]));
+        }
+    }
+}
+
 /// Have the pins with a line and the lines follow each other, at the time that
 /// one changes.
 pub(crate) fn lines_pass(cx: &mut BusCx) {

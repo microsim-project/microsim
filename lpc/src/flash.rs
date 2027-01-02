@@ -615,6 +615,10 @@ impl Block for Flash {
         }
     }
 
+    fn power_down(&mut self, low_power: LowPower, cx: &mut BusCx) -> Result<(), Refused> {
+        self.sleep(low_power, cx)
+    }
+
     /// The core may run from the flash, which the manual does not say more
     /// about.
     fn reset_alone(&mut self, _: &mut BusCx) -> Result<(), &'static str> {

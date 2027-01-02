@@ -47,7 +47,7 @@ use sha2::{Digest, Sha256};
 
 use crate::bus::{Block, Bus, Modelled, Refused, Requests};
 use crate::fifos::check;
-use crate::power::LowPower;
+use crate::power::{LowPower, is_power_on};
 use crate::rng::Noise;
 use crate::{Shared, flash};
 
@@ -857,7 +857,7 @@ impl Block for Puf {
     fn reset(&mut self, cause: Reset, cx: &mut BusCx) {
         self.controller_reset(cx);
         (self.cfg, self.key_enable) = (0, KEYENABLE_RESET);
-        let is_power_on = cause == Reset::PowerOn;
+        let is_power_on = is_power_on(cause);
         for n in 0..KEYS {
             if is_power_on || !self.is_key_locked(n) {
                 field_set(&mut self.key_lock, n, ON);

@@ -85,6 +85,11 @@ const CRC: u32 = 5;
 const FLASH_WORD: u32 = 16;
 const POLL: u64 = 10;
 
+/// From an event in deep power-down mode to the program, in cycles of 12 MHz:
+/// 4.6 ms (data sheet table 28). That is from RESETN to a pin that the program
+/// sets.
+const POWER_DOWN_WAKE: u64 = 55_200;
+
 const UPDATE_FAILED: PeripheralFault =
     PeripheralFault::Undefined { what: "an update of the CFPA that fails" };
 
@@ -177,8 +182,18 @@ pub(crate) fn new(
 }
 
 async fn run(cx: Cx<Boot>) {
-    let reset_pin = cx.regs(|boot| boot.reset_pin);
+    let (reset_pin, [is_off, is_cold]) = cx.access(|boot, cx| {
+        let shared = cx.shared::<Shared>();
+        (boot.reset_pin, [shared.power_down.is_some(), shared.is_cold])
+    });
+    if is_off {
+        // What wakes the chip resets it again.
+        return;
+    }
     reset_pin.released(&cx).await;
+    if is_cold {
+        cx.clocks(POWER_DOWN_WAKE).await;
+    }
     if let Err(fault) = start(&cx).await {
         cx.fault(fault);
     }

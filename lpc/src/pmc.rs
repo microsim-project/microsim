@@ -40,11 +40,32 @@
 //! An MRT or an SCTimer that counts stands still in the mode, and so does an
 //! OS event timer without its oscillator. These are findings.
 //!
-//! Not modelled, and faults: a clock on the pins of an oscillator in place of a
+//! # Deep power-down mode
+//!
+//! The boot ROM goes into it too. "Power and clocks are shut off to the entire
+//! chip with the exception of the PMC, the RTC and the OS Event Timer" (section
+//! 13.3.6), which count on with the 32 kHz oscillator. The RAMs that the
+//! firmware does not have retained lose what they hold, and the pins are let
+//! go, but for RESETN and the four wake-up pins. These have the pulls of
+//! MISCCTRL and WAKEUPIOCTRL.
+//!
+//! An edge on a wake-up pin, the RTC, the OS event timer and RESETN wake the
+//! chip, which "goes through the entire reset process". The program starts 4.6
+//! ms later: see [`crate::boot`]. BOOTMODE, AOREG1 and WAKEIOCAUSE say what it
+//! was. By erratum WAKEIO.1 (ES_LPC55S6x rev 2.9 section 3.21), WAKEIOCAUSE
+//! also has each pin that wakes the chip by a falling edge, whatever woke it.
+//! So does AOREG1 have DPDRESET_WAKEUPIO then, as NXP's `fsl_power.h` warns of.
+//!
+//! DPDWAKEUPRESETENABLE of RESETCTRL has no model. NXP's power library leaves
+//! it clear, and the chip wakes.
+//!
+//! # What is not modelled
+//!
+//! A fault: a clock on the pins of an oscillator in place of a
 //! crystal, the dividers of the RTC's clocks, the calibration of the
-//! regulators, the brown-out detectors with their resets, the wake-up
-//! pins of deep power-down mode, the modes without a model in [`crate::power`],
-//! and a mode that the chip goes into while CPU1, a DMA, the flash controller,
+//! regulators, the brown-out detectors with their resets, WAKUPIO_RST of
+//! MISCCTRL, the modes without a model in [`crate::power`], and deep-sleep mode
+//! that the chip goes into while CPU1, a DMA, the flash controller,
 //! the hash engine, the PUF or a connected USB device may have something to do.
 //! The comparator is in [`crate::comparator`]. The other analog blocks
 //! that PDRUNCFG0 powers up have no model, so that powering one changes nothing
@@ -56,17 +77,26 @@
 // that reset RESETCTRL and PDRUNCFG0. Here it does too. Measure that with the
 // WWDT. TODO: measure on hardware how long the PLLs and the crystals take after
 // deep-sleep mode, and the wake-up time from other sources than a pin interrupt
-// and with more blocks powered up, for which table 28 has none.
+// and with more blocks powered up, for which table 28 has none. TODO: measure
+// for deep power-down mode: whether each source takes as long to wake the chip
+// as RESETN, for which table 28 has the time, whether AOREG1 has
+// DPDRESET_WAKEUPIO with a falling edge as the only source besides the one that
+// woke the chip, what WAKEIOCAUSE has after RESETN, whether the chip wakes
+// without DPDWAKEUPRESETENABLE, and whether WAKEUP_IRQ, by table 8 for
+// power-down mode, is requested after it.
 
+use microsim_core::Finding;
 use microsim_core::chip::oscillator::{Pins, crystal_circuit};
-use microsim_core::peripheral::{BusCx, Reset};
+use microsim_core::peripheral::{BusCx, MemoryRequest, Reset, WaitFor};
 use microsim_core::sim::Time;
+use microsim_core::sim::net::{Cursor, Drive, Level};
 
 use crate::Shared;
 use crate::bus::{Block, Modelled, Refused};
 use crate::clocks::{Crystal, RESERVED};
 use crate::comparator::{self, COMP_RESET};
-use crate::power::LowPower;
+use crate::pads::{WAKE_UP, pins_power_down};
+use crate::power::{LowPower, RAMS, WAKEUP_OS_EVENT_TIMER, WAKEUP_RTC, WAKEUPIOCTRL as PINS};
 
 const STATUS: u32 = 0x04;
 const RESETCTRL: u32 = 0x08;
@@ -74,6 +104,8 @@ const DCDC0: u32 = 0x10;
 const LDOPMU: u32 = 0x1C;
 const REFFASTWKUP: u32 = 0x40;
 const COMP: u32 = 0x50;
+const WAKEUPIOCTRL: u32 = 0x64;
+const WAKEIOCAUSE: u32 = 0x68;
 const STATUSCLK: u32 = 0x74;
 const AOREG1: u32 = 0x84;
 const MISCCTRL: u32 = 0x90;
@@ -89,6 +121,7 @@ const SRAMCTRL: u32 = 0xD4;
 const ACTIVE: u32 = 1;
 const BOOTMODE_AT: u32 = 18;
 const FROM_DEEP_SLEEP: u32 = 1;
+const FROM_DEEP_POWER_DOWN: u32 = 3;
 
 /// REFFASTWKUP (table 302) and SRAMCTRL (table 314), which do nothing here.
 const REFFASTWKUP_BITS: u32 = 3;
@@ -96,9 +129,12 @@ const REFFASTWKUP_RESET: u32 = 1;
 const SRAMCTRL_BITS: u32 = 0x1FF;
 const SRAMCTRL_RESET: u32 = 1;
 /// The bits of MISCCTRL (table 308) that do nothing here: LDODEEPSLEEPREF,
-/// LDOMEMHIGHZMODE, LOWPWR_FLASH_BUF and DISABLE_BLEED. The others are for the
-/// wake-up pins of deep power-down mode.
-const MISCCTRL_BITS: u32 = 7 | 1 << 12;
+/// LDOMEMHIGHZMODE, LOWPWR_FLASH_BUF and DISABLE_BLEED.
+const MISCCTRL_IDLE: u32 = 7 | 1 << 12;
+/// MODEWAKEUP0, the first of four bits of MISCCTRL and of WAKEUPIOCTRL (table
+/// 305).
+const MODEWAKEUP_AT: u32 = 8;
+const MISCCTRL_BITS: u32 = MISCCTRL_IDLE | 0xF << MODEWAKEUP_AT;
 
 /// RESETCTRL (table 297). Bits 0 to 2 let resets through that have no model.
 const SWRRESETENABLE: u32 = 1 << 3;
@@ -122,6 +158,9 @@ const BODRESET: u32 = 1 << 6;
 const SYSTEMRESET: u32 = 1 << 7;
 const WDTRESET: u32 = 1 << 8;
 const SWRRESET: u32 = 1 << 9;
+const DPDRESET_WAKEUPIO: u32 = 1 << 10;
+const DPDRESET_RTC: u32 = 1 << 11;
+const DPDRESET_OSTIMER: u32 = 1 << 12;
 
 /// STATUSCLK (table 307). Bit 1 is reserved and reads as 1 after reset.
 const XTAL32KOK: u32 = 1;
@@ -135,7 +174,7 @@ const RTCOSC32K_RESET: u32 = 0x03FF_0008;
 /// OSTIMER (table 310).
 pub(crate) const SOFTRESET: u32 = 1 << 0;
 pub(crate) const CLOCKENABLE: u32 = 1 << 1;
-const DPDWAKEUPENABLE: u32 = 1 << 2;
+pub(crate) const DPDWAKEUPENABLE: u32 = 1 << 2;
 pub(crate) const OSC32KPD: u32 = 1 << 3;
 pub(crate) const OSTIMER_RESET: u32 = OSC32KPD;
 
@@ -177,6 +216,8 @@ pub(crate) const REGISTERS: &[Modelled] = &[
     Modelled { name: "LDOPMU", offset: LDOPMU, reset: Some(LDOPMU_RESET) },
     Modelled { name: "REFFASTWKUP", offset: REFFASTWKUP, reset: Some(REFFASTWKUP_RESET) },
     Modelled { name: "COMP", offset: COMP, reset: Some(COMP_RESET) },
+    Modelled { name: "WAKEUPIOCTRL", offset: WAKEUPIOCTRL, reset: Some(0) },
+    Modelled { name: "WAKEIOCAUSE", offset: WAKEIOCAUSE, reset: Some(0) },
     Modelled { name: "STATUSCLK", offset: STATUSCLK, reset: Some(STATUSCLK_RESET) },
     // What the boot ROM leaves in it.
     Modelled { name: "AOREG1", offset: AOREG1, reset: None },
@@ -211,7 +252,87 @@ pub(crate) struct Pmc {
     kept: Kept,
     /// The clocks of the always-on domain are to go on after a reset.
     resumes: bool,
+    /// Deep power-down mode, from before the chip goes into it on.
+    down: Option<Down>,
 }
+
+/// Deep power-down mode.
+struct Down {
+    mode: LowPower,
+    /// PDRUNCFG0 in it.
+    powered_down: u32,
+    /// What the chip does to the wake-up pins.
+    pulls: [Drive; WAKE_UP.len()],
+    /// The chip is in it.
+    is_in: bool,
+    /// The cycle in which the pins were let go.
+    since: Option<u64>,
+    /// The levels that the wake-up pins had last, from the cycle after that.
+    cursors: Option<[Cursor; WAKE_UP.len()]>,
+    /// What has woken the chip: the wake-up pins, a bit for each, and the
+    /// others, as [`LowPower::sources`] has them.
+    woken: u32,
+    sources: u64,
+}
+
+impl Down {
+    /// Whether WAKEUPIOCTRL has an edge of `pin` to `level` wake the chip.
+    fn has_edge(&self, pin: usize, level: Level) -> bool {
+        let edges = self.mode.pins >> (2 * pin) & 3;
+        match level {
+            Level::High => edges & 1 != 0,
+            Level::Low => edges & 2 != 0,
+            _ => false,
+        }
+    }
+
+    /// The pins with an edge that wakes the chip, which the package has.
+    fn watched(&self, cx: &BusCx) -> Vec<usize> {
+        let pads = &cx.shared::<Shared>().pads;
+        let watched = |&pin: &usize| {
+            self.mode.pins >> (2 * pin) & 3 != 0 && pads.pin(WAKE_UP[pin]).is_bonded()
+        };
+        (0..WAKE_UP.len()).filter(watched).collect()
+    }
+
+    /// Take in the edges of the wake-up pins, from the cycle after they were
+    /// let go on.
+    fn pins_watch(&mut self, cx: &mut BusCx) {
+        let now = cx.time();
+        let is_first = self.cursors.is_none();
+        let mut cursors = self.cursors.unwrap_or([Cursor::START; WAKE_UP.len()]);
+        for pin in self.watched(cx) {
+            let input = cx.shared::<Shared>().pads.pin(WAKE_UP[pin]).input();
+            let Some((net, input)) = input else { continue };
+            let mut levels = Vec::new();
+            if is_first {
+                cursors[pin] = cx.nets.reading_cursor(input, now);
+                levels.push((now, cx.nets.reading_at(input, now)));
+            } else {
+                let changes = cx.nets.reading_changes_since(input, &mut cursors[pin], now);
+                levels.extend(changes.map(|change| (change.time, change.to)));
+            }
+            for (time, level) in levels {
+                if let Some(finding) = Finding::unclear_input(level, net, time, WAKE_UP_PIN) {
+                    cx.report(finding);
+                }
+                if !is_first && self.has_edge(pin, level) {
+                    self.woken |= 1 << pin;
+                }
+            }
+        }
+        self.cursors = Some(cursors);
+    }
+
+    /// WAKEIOCAUSE after the mode, with the pins that erratum WAKEIO.1 adds.
+    fn pin_causes(&self) -> u32 {
+        let falling = (0..WAKE_UP.len()).filter(|pin| self.mode.pins >> (2 * pin) & 2 != 0);
+        falling.fold(self.woken, |causes, pin| causes | 1 << pin)
+    }
+}
+
+/// What a finding of a wake-up pin names as having noticed it.
+const WAKE_UP_PIN: &str = "a wake-up pin in deep power-down mode";
 
 #[derive(Clone, Copy)]
 struct Kept {
@@ -225,6 +346,8 @@ struct Kept {
     /// OSTIMER.
     ostimer: u32,
     reffastwkup: u32,
+    wakeupioctrl: u32,
+    wakeiocause: u32,
 }
 
 impl Kept {
@@ -235,6 +358,8 @@ impl Kept {
         rtc_oscillator: true,
         ostimer: OSTIMER_RESET,
         reffastwkup: REFFASTWKUP_RESET,
+        wakeupioctrl: 0,
+        wakeiocause: 0,
     };
 }
 
@@ -256,6 +381,7 @@ impl Pmc {
             core_asked: false,
             kept: Kept::RESET,
             resumes: true,
+            down: None,
         }
     }
 
@@ -300,6 +426,56 @@ impl Pmc {
         self.pdruncfg0 = value;
         Ok(())
     }
+
+    /// Take the supply from what has none in deep power-down mode, and then
+    /// reset the chip again once something wakes it.
+    fn power_down_follow(&mut self, cx: &mut BusCx) {
+        let Some(down) = self.down.as_mut().filter(|down| down.is_in) else { return };
+        let Some(since) = down.since else {
+            down.since = Some(cx.cycle);
+            for (ram, (addr, len)) in RAMS.into_iter().enumerate() {
+                if down.mode.retained >> ram & 1 == 0 {
+                    cx.memory(MemoryRequest::PowerOffPart { addr, len });
+                }
+            }
+            pins_power_down(cx, down.pulls);
+            return;
+        };
+        if cx.cycle == since {
+            return;
+        }
+        down.pins_watch(cx);
+        down.sources = cx.shared::<Shared>().woken_by;
+        if down.woken != 0 || down.sources != 0 {
+            cx.hold_in_reset_again(Reset::Standby);
+        }
+    }
+}
+
+/// The flags of AOREG1 for what has woken the chip: `pins`, and the `sources`
+/// of [`LowPower::sources`].
+fn wake_flags(pins: u32, sources: u64) -> u32 {
+    let flags = [
+        (pins != 0, DPDRESET_WAKEUPIO),
+        (sources & WAKEUP_RTC != 0, DPDRESET_RTC),
+        (sources & WAKEUP_OS_EVENT_TIMER != 0, DPDRESET_OSTIMER),
+    ];
+    flags.into_iter().filter(|(is_set, _)| *is_set).map(|(_, flag)| flag).sum()
+}
+
+/// What MISCCTRL and WAKEUPIOCTRL have the chip do to the wake-up pins (table
+/// 305).
+fn wake_up_pulls(miscctrl: u32, pins: u32) -> Result<[Drive; WAKE_UP.len()], Refused> {
+    let mut pulls = [Drive::HighZ; WAKE_UP.len()];
+    for (pull, bit) in pulls.iter_mut().zip(MODEWAKEUP_AT..) {
+        *pull = match (miscctrl >> bit & 1, pins >> bit & 1) {
+            (0, 0) => Drive::HighZ,
+            (1, 0) => Drive::PullDown,
+            (0, _) => Drive::PullUp,
+            _ => return Err(Refused::Unmodelled("the reserved MODEWAKEUP of a wake-up pin")),
+        };
+    }
+    Ok(pulls)
 }
 
 /// Have the register `field` be `value`, if that is only of `bits`.
@@ -310,6 +486,8 @@ fn held(field: &mut u32, value: u32, bits: u32) -> Result<(), Refused> {
     *field = value;
     Ok(())
 }
+
+const OTHER_CLOCK: &str = "a low-power mode on another system clock than the 12 MHz FRO";
 
 const MISSING_MAIN: &str =
     "the main crystal oscillator on a board without a crystal between XTAL32M_P and XTAL32M_N";
@@ -339,6 +517,8 @@ impl Block for Pmc {
             }
             STATUS => Ok(ACTIVE | self.boot_mode << BOOTMODE_AT),
             REFFASTWKUP => Ok(self.kept.reffastwkup),
+            WAKEUPIOCTRL => Ok(self.kept.wakeupioctrl),
+            WAKEIOCAUSE => Ok(self.kept.wakeiocause),
             MISCCTRL => Ok(self.miscctrl),
             SRAMCTRL => Ok(self.sramctrl),
             RESETCTRL => Ok(self.resetctrl),
@@ -394,9 +574,11 @@ impl Block for Pmc {
             }
             REFFASTWKUP => held(&mut self.kept.reffastwkup, value, REFFASTWKUP_BITS),
             SRAMCTRL => held(&mut self.sramctrl, value, SRAMCTRL_BITS),
-            MISCCTRL if value & !MISCCTRL_BITS != 0 => Err(Refused::Unmodelled(
-                "the wake-up pins of deep power-down mode in MISCCTRL, or a reserved bit",
-            )),
+            WAKEUPIOCTRL => held(&mut self.kept.wakeupioctrl, value, PINS),
+            WAKEIOCAUSE => Err(Refused::Unmodelled("a write to WAKEIOCAUSE")),
+            MISCCTRL if value & !MISCCTRL_BITS != 0 => {
+                Err(Refused::Unmodelled("WAKUPIO_RST of MISCCTRL, or a reserved bit"))
+            }
             MISCCTRL => held(&mut self.miscctrl, value, MISCCTRL_BITS),
             STATUS => Err(Refused::Unmodelled("a write to a register that is only read")),
             // "Though it is readable and writable, it can not be modified by
@@ -434,7 +616,8 @@ impl Block for Pmc {
     }
 
     /// RTCOSC32K, OSTIMER and STATUSCLK are "Reset by: PoR, Brown Out Detectors
-    /// reset", and PDRUNCFG0 by every reset.
+    /// reset", WAKEUPIOCTRL by "PoR, Pin Reset, and Software Reset" and
+    /// PDRUNCFG0 by every reset.
     fn reset(&mut self, cause: Reset, cx: &mut BusCx) {
         match cause {
             Reset::PowerOn => self.kept = Kept::RESET,
@@ -442,7 +625,16 @@ impl Block for Pmc {
                 let Kept { slow_crystal, rtc_oscillator, .. } = self.kept;
                 self.kept = Kept { slow_crystal, rtc_oscillator, ..Kept::RESET };
             }
+            Reset::External | Reset::Software => self.kept.wakeupioctrl = 0,
             _ => {}
+        }
+        // The first reset of two is into the mode, the second out of it.
+        let down = self.down.take();
+        let enters = cause == Reset::Standby && down.as_ref().is_some_and(|down| !down.is_in);
+        let woken = down.as_ref().filter(|down| cause == Reset::Standby && down.is_in);
+        let is_cold = down.as_ref().is_some_and(|down| down.is_in);
+        if let Some(down) = woken {
+            self.kept.wakeiocause = down.pin_causes();
         }
         self.cause = match cause {
             Reset::PowerOn => Some(POR),
@@ -451,14 +643,24 @@ impl Block for Pmc {
             Reset::Watchdog => Some(WDTRESET),
             Reset::Software if self.core_asked => Some(SYSTEMRESET),
             Reset::Software => Some(SWRRESET),
+            Reset::Standby => woken.map(|down| wake_flags(down.pin_causes(), down.sources)),
             _ => None,
         };
         self.core_asked = false;
         self.resetctrl = 0;
         (self.dcdc0, self.ldopmu) = (DCDC0_RESET, LDOPMU_RESET);
         self.pdruncfg0 = PDRUNCFG0_RESET;
-        (self.miscctrl, self.sramctrl, self.boot_mode) = (0, SRAMCTRL_RESET, 0);
-        let clocks = &mut cx.shared_mut::<Shared>().clocks;
+        (self.miscctrl, self.sramctrl) = (0, SRAMCTRL_RESET);
+        self.boot_mode = if woken.is_some() { FROM_DEEP_POWER_DOWN } else { 0 };
+        let shared = cx.shared_mut::<Shared>();
+        shared.is_cold = is_cold;
+        let clocks = &mut shared.clocks;
+        if let Some(mut down) = down.filter(|_| enters) {
+            down.is_in = true;
+            shared.power_down = Some(down.mode);
+            clocks.powered_down = down.powered_down;
+            self.down = Some(down);
+        }
         clocks.on_slow_crystal = self.kept.rtcosc32k & SEL != 0;
         clocks.slow_crystal = self.kept.slow_crystal;
         clocks.rtc_oscillator = self.kept.rtc_oscillator;
@@ -470,11 +672,35 @@ impl Block for Pmc {
     fn sleep(&mut self, low_power: LowPower, cx: &mut BusCx) -> Result<(), Refused> {
         let clocks = cx.shared::<Shared>().clocks;
         if !clocks.is_on_fro_12m() {
-            return Err(Refused::Unmodelled(
-                "a low-power mode on another system clock than the 12 MHz FRO",
-            ));
+            return Err(Refused::Unmodelled(OTHER_CLOCK));
         }
         clocks.in_deep_sleep(low_power.off).set(cx)
+    }
+
+    /// What keeps its supply is reset as the chip goes into the mode, and then
+    /// again as it wakes.
+    fn power_down(&mut self, mode: LowPower, cx: &mut BusCx) -> Result<(), Refused> {
+        if !cx.shared::<Shared>().clocks.is_on_fro_12m() {
+            return Err(Refused::Unmodelled(OTHER_CLOCK));
+        }
+        let pulls = wake_up_pulls(self.miscctrl, mode.pins)?;
+        // Those of the 32 kHz oscillators stay powered up that the firmware
+        // has.
+        let slow = PDEN_FRO32K | PDEN_XTAL32K;
+        let powered_down = PDRUNCFG0_RESET & !slow | (self.pdruncfg0 | mode.off) & slow;
+        self.kept.wakeupioctrl = mode.pins;
+        self.down = Some(Down {
+            mode,
+            powered_down,
+            pulls,
+            is_in: false,
+            since: None,
+            cursors: None,
+            woken: 0,
+            sources: 0,
+        });
+        cx.hold_in_reset(Reset::Standby);
+        Ok(())
     }
 
     /// The blocks that PDRUNCFG0 powers up start again, and the core goes on
@@ -494,6 +720,19 @@ impl Block for Pmc {
         self.kept.ostimer = clocks.ostimer;
         if std::mem::take(&mut self.resumes) {
             clocks.functions_resume(cx);
+        }
+        self.power_down_follow(cx);
+    }
+
+    fn waits(&self, cx: &BusCx) -> Vec<WaitFor> {
+        let Some(down) = self.down.as_ref().filter(|down| down.is_in) else { return Vec::new() };
+        match (down.since, &down.cursors) {
+            (Some(since), None) => vec![WaitFor::Cycle(since + 1)],
+            _ => {
+                let pads = &cx.shared::<Shared>().pads;
+                let net = |pin: usize| pads.pin(WAKE_UP[pin]).input().map(|(net, _)| net);
+                down.watched(cx).into_iter().filter_map(net).map(WaitFor::Net).collect()
+            }
         }
     }
 

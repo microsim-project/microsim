@@ -279,10 +279,11 @@ impl Block for Wwdt {
         Ok(())
     }
 
-    /// "Only an external or power-on reset has this effect" on WDTOF.
+    /// "Only an external or power-on reset has this effect" on WDTOF, and so
+    /// has deep power-down mode: see [`crate::power::is_power_on`].
     fn reset(&mut self, cause: Reset, _: &mut BusCx) {
         let kept = match cause {
-            Reset::PowerOn | Reset::External => 0,
+            Reset::PowerOn | Reset::External | Reset::Standby => 0,
             _ => self.mode & WDTOF,
         };
         *self = Wwdt { mode: kept, ..Wwdt::new(self.irq) };

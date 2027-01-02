@@ -35,8 +35,10 @@ const SRAMRETCTRL: usize = 2;
 const WAKEUPSRC: usize = 6;
 const WAKEUPINT: usize = 8;
 const HWWAKE: usize = 10;
+const WAKEUPIOSRC: usize = 11;
 /// LPMODE of CFG.
 const DEEP_SLEEP: u32 = 1;
+const DEEP_POWER_DOWN: u32 = 3;
 /// All blocks off but the DC-DC converter, the bias and the LDO of the
 /// memories, as `POWER_EnterDeepSleep` has it with nothing excluded.
 const ALL_OFF: u32 = !(1 << 0 | 1 << 1 | 1 << 16);
@@ -45,8 +47,13 @@ const PD_FRO1M: u32 = 1 << 4;
 const PD_FRO192M: u32 = 1 << 5;
 const PD_FRO32K: u32 = 1 << 6;
 const PD_XTAL32K: u32 = 1 << 7;
+const PD_LDOMEM: u32 = 1 << 16;
 
 const STATUS: u32 = PMC + 0x04;
+const WAKEUPIOCTRL: u32 = PMC + 0x64;
+const WAKEIOCAUSE: u32 = PMC + 0x68;
+const AOREG1: u32 = PMC + 0x84;
+const MISCCTRL: u32 = PMC + 0x90;
 const PDRUNCFG0: u32 = PMC + 0xB8;
 const PDRUNCFGCLR0: u32 = PMC + 0xC8;
 const AHBCLKCTRLSET0: u32 = SYSCON + 0x220;
@@ -70,7 +77,8 @@ const ALARM1HZ: u32 = 1 << 2;
 const BUTTON: u32 = 1;
 
 /// A chip at 12 MHz that calls the function whose address a test writes to
-/// CALL, with CONFIG, and whose handler of any interrupt toggles PIO0_0.
+/// CALL, with CONFIG, and whose handler of any interrupt toggles PIO0_0. Its
+/// first act is to set PIO0_3.
 /// PIO0_1 is the first input of PINT, which a rising edge triggers.
 fn chip() -> (Bench, DriverId) {
     let mut b = Bench::running(thumb_asm!(
@@ -84,6 +92,15 @@ fn chip() -> (Bench, DriverId) {
             .endr
             .thumb_func
         main:
+            ldr r1, =0x40000220
+            movs r0, #1
+            lsls r0, #14
+            str r0, [r1]
+            ldr r1, =0x4008E200
+            movs r0, #8
+            str r0, [r1]
+            ldr r1, =0x4008E380
+            str r0, [r1]
             ldr r7, =0x20000000
         wait:
             ldr r6, [r7]
@@ -453,7 +470,6 @@ fn deep_sleep_without_the_boot_rom_is_a_fault() {
 fn the_modes_and_options_without_a_model_are_faults() {
     for (change, why) in [
         ((0, 2), "power-down mode"),
-        ((0, 3), "deep power-down mode"),
         ((HWWAKE, 1), "hardware_wake_ctrl"),
         ((SRAMRETCTRL, 1 << 15), "a reserved bit"),
         ((WAKEUPSRC, 1 << 12), "a wake-up source that deep-sleep mode does not have"),
@@ -590,4 +606,362 @@ fn the_registers_for_the_low_power_modes_hold_what_the_power_library_writes() {
     for (addr, reset) in [(PMC + 0x90, 0), (PMC + 0xD4, 1), (SYSCON + 0x48, 0)] {
         assert_eq!(b.read(addr), reset, "{addr:#x}");
     }
+}
+
+/// The wake-up pins 0 to 3 (data sheet rev 2.5 table 3).
+const WAKE_UP: [&str; 4] = ["PIO1_1", "PIO0_28", "PIO1_18", "PIO1_30"];
+/// The flags of AOREG1 (section 13.4.13).
+const PADRESET: u32 = 1 << 5;
+const DPDRESET_WAKEUPIO: u32 = 1 << 10;
+const DPDRESET_RTC: u32 = 1 << 11;
+const DPDRESET_OSTIMER: u32 = 1 << 12;
+/// STATUS with BOOTMODE for "Latest IC boot was from DEEP POWER DOWN low power
+/// mode" (table 296).
+const FROM_DEEP_POWER_DOWN: u32 = 3 << 18 | 1;
+
+/// Have the chip go into deep power-down mode as `POWER_EnterDeepPowerDown`
+/// has it with nothing excluded and no RAM retained, with the wake-up pins as
+/// `pins` says, which is WAKEUPIOCTRL, and with `changes`.
+fn power_down(b: &mut Bench, pins: u32, changes: &[(usize, u32)]) {
+    let words = [(0, DEEP_POWER_DOWN), (PDCTRL0, !0), (WAKEUPIOSRC, pins)];
+    call(b, &[&words, changes].concat());
+    assert_eq!(b.level("PIO0_3"), Level::Floating);
+}
+
+/// The time in microseconds from `from` to the program's start, which is over.
+fn start_us(b: &Bench, from: Time) -> u64 {
+    let pad = b.0.pad("PIO0_3").unwrap();
+    let start = b.0.sim.nets().changes_in(pad, from..).next().expect("a start").time;
+    (start - from).as_ps() / 1_000_000
+}
+
+/// Table 305, and sections 13.3.6.6 and 13.4.11, and the data sheet rev 2.5
+/// table 28: 4.6 ms, typically.
+#[test]
+fn an_edge_on_a_wake_up_pin_wakes_the_chip_from_deep_power_down_mode_in_4_6_ms() {
+    for (pin, name) in WAKE_UP.into_iter().enumerate() {
+        for (edge, before, after) in [(1, Drive::Low, Drive::High), (2, Drive::High, Drive::Low)] {
+            let (mut b, _) = chip();
+            let wake_up = b.driver_add(name);
+            b.drive(wake_up, before);
+            power_down(&mut b, edge << (2 * pin), &[]);
+            b.wait(Time::from_ms(20)).unwrap();
+            assert_eq!(b.level("PIO0_3"), Level::Floating);
+            let pressed = b.0.now();
+            b.drive(wake_up, after);
+            b.wait(Time::from_ms(5)).unwrap();
+            let us = start_us(&b, pressed);
+            assert!((4600..4610).contains(&us), "{us} us");
+            assert_eq!(b.read(STATUS), FROM_DEEP_POWER_DOWN);
+            assert_eq!(b.read(AOREG1), DPDRESET_WAKEUPIO);
+            assert_eq!((b.read(WAKEIOCAUSE), b.read(RETURNS)), (1 << pin, 0));
+            assert_eq!(b.findings(), []);
+        }
+    }
+}
+
+/// Table 305: "Rising edge detection is disable".
+#[test]
+fn another_edge_or_pin_does_not_wake_the_chip_from_deep_power_down_mode() {
+    let (mut b, button) = chip();
+    let pins = WAKE_UP.map(|name| b.driver_add(name));
+    for pin in pins {
+        b.drive(pin, Drive::High);
+    }
+    // The rising edge of pin 0 alone.
+    power_down(&mut b, 1, &[]);
+    for driver in pins.into_iter().chain([button]) {
+        b.drive(driver, Drive::Low);
+        b.wait(Time::from_ms(6)).unwrap();
+    }
+    b.drive(pins[1], Drive::High);
+    b.wait(Time::from_ms(6)).unwrap();
+    assert_eq!(b.level("PIO0_3"), Level::Floating);
+    b.drive(pins[0], Drive::High);
+    b.wait(Time::from_ms(6)).unwrap();
+    assert_eq!(b.level("PIO0_3"), Level::High);
+}
+
+/// ES_LPC55S6x rev 2.9 section 3.21, WAKEIO.1, with its three cases: each pin
+/// with a falling edge is in WAKEIOCAUSE. By NXP's `fsl_power.h`, "Spurious
+/// kRESET_CAUSE_DPDRESET_WAKEUPIO* event is reported" then too.
+#[test]
+fn wakeiocause_has_each_pin_that_wakes_by_a_falling_edge() {
+    const PINS: u32 = 2 | 1 << 2 | 2 << 6;
+    for (wakes, flag, causes) in [
+        (Some((1, Drive::High)), DPDRESET_WAKEUPIO, 0b1011),
+        (Some((3, Drive::Low)), DPDRESET_WAKEUPIO, 0b1001),
+        (None, DPDRESET_RTC | DPDRESET_WAKEUPIO, 0b1001),
+    ] {
+        let (mut b, _) = chip();
+        let pins = WAKE_UP.map(|name| b.driver_add(name));
+        for pin in pins {
+            b.drive(pin, Drive::High);
+        }
+        b.drive(pins[1], Drive::Low);
+        alarm_set(&mut b);
+        b.write(RTC, RTC_EN | ALARMDPD_EN);
+        power_down(&mut b, PINS, &[(WAKEUPSRC, 1 << RTC_IRQ)]);
+        if let Some((pin, drive)) = wakes {
+            b.drive(pins[pin], drive);
+        }
+        b.wait(Time::from_ms(1_010)).unwrap();
+        assert_eq!((b.read(AOREG1), b.read(WAKEIOCAUSE)), (flag, causes));
+    }
+}
+
+const ALARMDPD_EN: u32 = 1 << 4;
+const WAKEDPD_EN: u32 = 1 << 5;
+const RTC1KHZ_EN: u32 = 1 << 6;
+
+/// Table 569: with ALARMDPD_EN, "the RTC match interrupt will bring the part
+/// out of deep power-down mode", and with WAKEDPD_EN the 1 kHz timer. "The RTC
+/// is reset only by initial power-up" (section 27.3).
+#[test]
+fn the_rtc_wakes_the_chip_from_deep_power_down_mode() {
+    for (control, wakes_ms) in
+        [(ALARMDPD_EN, Some(1000)), (WAKEDPD_EN | RTC1KHZ_EN, Some(97)), (RTC1KHZ_EN, None)]
+    {
+        let (mut b, _) = chip();
+        alarm_set(&mut b);
+        let set = b.0.now();
+        b.write(RTC, RTC_EN | control);
+        if control & RTC1KHZ_EN != 0 {
+            b.write(RTC + 0x0C, 100);
+        }
+        b.write(RTC + 0x40, 0x1234_5678);
+        power_down(&mut b, 0, &[(WAKEUPSRC, 1 << RTC_IRQ), (WAKEUPINT, 1 << RTC_IRQ)]);
+        b.wait(Time::from_ms(1_100)).unwrap();
+        let Some(ms) = wakes_ms else {
+            assert_eq!(b.level("PIO0_3"), Level::Floating);
+            continue;
+        };
+        let from = start_us(&b, set + Time::from_us(100)) / 1000;
+        assert!((ms + 4..ms + 6).contains(&from), "{from} ms");
+        assert_eq!((b.read(STATUS), b.read(AOREG1)), (FROM_DEEP_POWER_DOWN, DPDRESET_RTC));
+        assert_eq!(b.read(WAKEIOCAUSE), 0);
+        b.write(AHBCLKCTRLSET0, 1 << 23);
+        assert_eq!((b.read(RTC + 0x08), b.read(RTC + 0x40)), (1, 0x1234_5678));
+        assert_eq!(b.findings(), []);
+    }
+}
+
+/// Section 14.4.5.3: "'0': the associated peripheral cannot be a wake up source
+/// during deep power-down", and "All others bits are ignored".
+#[test]
+fn a_timer_that_is_not_a_wake_up_source_does_not_end_deep_power_down_mode() {
+    let (mut b, _) = chip();
+    alarm_set(&mut b);
+    b.write(RTC, RTC_EN | ALARMDPD_EN);
+    power_down(&mut b, 0, &[(WAKEUPSRC, 1 << 12)]);
+    b.wait(Time::from_ms(1_100)).unwrap();
+    assert_eq!(b.level("PIO0_3"), Level::Floating);
+}
+
+/// Table 310: DPDWAKEUPENABLE. Section 13.3.6: the registers of the timer are
+/// retained.
+#[test]
+fn the_os_event_timer_wakes_the_chip_from_deep_power_down_mode() {
+    for (enable, wakes) in [(1 << 2, true), (0, false)] {
+        let (mut b, _) = chip();
+        b.write(AHBCLKCTRLSET1, 1 << 1);
+        b.write(PMC + 0x9C, 1 << 1 | enable);
+        let set = b.0.now();
+        // The count 328 in Gray code.
+        b.write(0x4002_D010, 328 ^ 328 >> 1);
+        b.write(0x4002_D014, 0);
+        b.wait(Time::from_us(1)).unwrap();
+        b.write(0x4002_D01C, 1 << 1);
+        let source = 1 << (OSTIMER_IRQ - 32);
+        power_down(&mut b, 0, &[(WAKEUPSRC + 1, source), (WAKEUPINT + 1, source)]);
+        b.wait(Time::from_ms(20)).unwrap();
+        if !wakes {
+            assert_eq!(b.level("PIO0_3"), Level::Floating);
+            continue;
+        }
+        let us = start_us(&b, set + Time::from_us(100));
+        assert!((14_400..14_700).contains(&us), "{us} us");
+        assert_eq!((b.read(STATUS), b.read(AOREG1)), (FROM_DEEP_POWER_DOWN, DPDRESET_OSTIMER));
+        b.write(AHBCLKCTRLSET1, 1 << 1);
+        assert_eq!(b.read(0x4002_D010), 328 ^ 328 >> 1);
+        assert_eq!(b.read(0x4002_D01C), 3);
+    }
+}
+
+/// Section 13.3.6.2, and the data sheet rev 2.5 table 28, whose time is from
+/// the RESET pin. BOOTMODE is 0 after a "Pin Reset" (table 296).
+#[test]
+fn resetn_ends_deep_power_down_mode() {
+    let (mut b, _) = chip();
+    let reset = b.driver_add("RESETN");
+    power_down(&mut b, 0, &[]);
+    b.wait(Time::from_ms(10)).unwrap();
+    b.drive(reset, Drive::Low);
+    b.wait(Time::from_ms(10)).unwrap();
+    assert_eq!(b.level("PIO0_3"), Level::Floating);
+    let released = b.0.now();
+    b.drive(reset, Drive::HighZ);
+    b.wait(Time::from_ms(5)).unwrap();
+    let us = start_us(&b, released);
+    assert!((4600..4610).contains(&us), "{us} us");
+    assert_eq!((b.read(STATUS), b.read(AOREG1)), (1, PADRESET));
+    assert_eq!(b.read(WAKEUPIOCTRL), 0);
+}
+
+/// Section 13.3.6: "All functional pins are tri-stated in deep-power down mode,
+/// except the four wake-up pins and the RESET pin." Table 305 has the pulls.
+#[test]
+fn deep_power_down_mode_lets_go_of_the_pins_but_the_wake_up_ones() {
+    let (mut b, _) = chip();
+    b.write(0x4008_E200, 1);
+    b.wait(Time::from_us(1)).unwrap();
+    // PIO0_5 has a pull-up after reset (table 333).
+    assert_eq!(["PIO0_0", "PIO0_5"].map(|pad| b.level(pad)), [Level::High; 2]);
+    b.write(MISCCTRL, 1 << 8 | 1 << 11);
+    power_down(&mut b, 1 << 9 | 1 << 10, &[]);
+    assert_eq!(["PIO0_0", "PIO0_5"].map(|pad| b.level(pad)), [Level::Floating; 2]);
+    assert_eq!(b.level("RESETN"), Level::High);
+    let pulls = [Level::Low, Level::High, Level::High, Level::Low];
+    assert_eq!(WAKE_UP.map(|pad| b.level(pad)), pulls);
+}
+
+#[test]
+fn a_wake_up_pin_without_a_level_in_deep_power_down_mode_is_a_finding() {
+    let (mut b, _) = chip();
+    b.0.sim.allow(FindingKind::FloatingInput);
+    power_down(&mut b, 1, &[]);
+    assert_eq!(
+        b.findings(),
+        [(FindingKind::FloatingInput, "a wake-up pin in deep power-down mode")]
+    );
+}
+
+/// Table 331: a RAM whose bit is 0 "loses its content" and one whose bit is 1
+/// does not.
+#[test]
+fn deep_power_down_mode_keeps_only_the_rams_that_are_retained() {
+    /// The last words of the RAMs that can be retained, by their bits. At the
+    /// end of RAM_01 is the stack.
+    const ENDS: [(u32, u32); 12] = [
+        (2, 0x0400_6FFC),
+        (3, 0x0400_7FFC),
+        (5, 0x2000_F000),
+        (6, 0x2001_FFFC),
+        (7, 0x2002_FFFC),
+        (8, 0x2003_7FFC),
+        (9, 0x2003_FFFC),
+        (10, 0x2004_0FFC),
+        (11, 0x2004_1FFC),
+        (12, 0x2004_2FFC),
+        (13, 0x2004_3FFC),
+        (14, 0x4010_3FFC),
+    ];
+    // RAM_X0, RAM_X1 and RAM_00, "used by the Boot ROM".
+    const LOST: [u32; 3] = [0x0400_3FFC, 0x0400_5FFC, 0x2000_7FFC];
+    // SRAM 1, 2 and 4 and the RAM of USB1.
+    const CLOCKS: [(u32, u32); 2] = [(AHBCLKCTRLSET0, 3 << 3 | 1 << 6), (AHBCLKCTRLSET2, 1 << 6)];
+    for retained in [0b0101_0101_0100_0100, 0b0010_1010_1010_1000, 0] {
+        let (mut b, _) = chip();
+        let button = b.driver_add(WAKE_UP[0]);
+        b.drive(button, Drive::Low);
+        for (addr, value) in CLOCKS {
+            b.write(addr, value);
+        }
+        for addr in ENDS.into_iter().map(|(_, addr)| addr).chain(LOST) {
+            b.write(addr, !addr);
+        }
+        power_down(&mut b, 1, &[(SRAMRETCTRL, retained), (PDCTRL0, !PD_LDOMEM)]);
+        b.drive(button, Drive::High);
+        b.wait(Time::from_ms(5)).unwrap();
+        for (addr, value) in CLOCKS {
+            b.write(addr, value);
+        }
+        for (bit, addr) in ENDS {
+            let is_kept = retained >> bit & 1 == 1;
+            assert_eq!(b.read(addr) == !addr, is_kept, "{addr:#x}");
+        }
+        assert!(LOST.into_iter().all(|addr| b.read(addr) != !addr));
+    }
+}
+
+/// Section 13.3.6: "registers (other than those in the PMC, the RTC and OS
+/// Event Timer) are not retained". Table 295 has those of the PMC that deep
+/// power-down resets.
+#[test]
+fn deep_power_down_mode_resets_the_registers_but_some_of_the_pmc() {
+    let (mut b, _) = chip();
+    let button = b.driver_add(WAKE_UP[0]);
+    b.drive(button, Drive::Low);
+    b.write(PMC + 0x40, 3);
+    b.write(PMC + 0x98, 0x03FF_0009);
+    b.write(PMC + 0x08, 1 << 3);
+    b.write(MISCCTRL, 1 << 8 | 1 << 1);
+    power_down(&mut b, 1, &[]);
+    b.drive(button, Drive::High);
+    b.wait(Time::from_ms(5)).unwrap();
+    let kept = [(PMC + 0x40, 3), (PMC + 0x98, 0x03FF_0009), (WAKEUPIOCTRL, 1)];
+    let reset = [
+        (PMC + 0x08, 0),
+        (MISCCTRL, 0),
+        (PDRUNCFG0, 0x00DE_FFC4),
+        // The program has turned the clock of GPIO0 on.
+        (SYSCON + 0x200, 0x0000_41F8),
+    ];
+    for (addr, value) in kept.into_iter().chain(reset) {
+        assert_eq!(b.read(addr), value, "{addr:#x}");
+    }
+    b.0.reset(Reset::External).unwrap();
+    b.wait(Time::from_us(10)).unwrap();
+    assert_eq!(b.read(WAKEUPIOCTRL), 0);
+}
+
+/// Table 324 and "Only FRO32K, XTAL32K and LDO_MEM can be stay powered during
+/// DEEPPOWERDOWN" of `fsl_power.c`: a crystal that the firmware excludes counts
+/// on.
+#[test]
+fn the_32_khz_crystal_runs_through_deep_power_down_mode() {
+    let (mut b, _) = chip();
+    b.crystal_add("XTAL32K", 32_768, Some(Time::from_ms(5)));
+    b.write(PDRUNCFGCLR0, PD_XTAL32K);
+    b.write(PMC + 0x98, 0x03FF_0009);
+    b.wait(Time::from_ms(6)).unwrap();
+    alarm_set(&mut b);
+    b.write(RTC, RTC_EN | ALARMDPD_EN);
+    power_down(&mut b, 0, &[(PDCTRL0, !PD_XTAL32K), (WAKEUPSRC, 1 << RTC_IRQ)]);
+    b.wait(Time::from_ms(1_010)).unwrap();
+    assert_eq!(b.read(AOREG1), DPDRESET_RTC);
+    assert_eq!(b.read(PMC + 0x74) & 1, 1);
+    assert_eq!(b.findings(), []);
+}
+
+#[test]
+fn the_options_of_deep_power_down_mode_without_a_model_are_faults() {
+    for (changes, why) in [
+        ([(SRAMRETCTRL, 1 << 4), (PDCTRL0, 0)], "retaining RAM_X0, RAM_X1 or RAM_00"),
+        ([(SRAMRETCTRL, 1 << 5), (PDCTRL0, !0)], "without its regulator"),
+        ([(WAKEUPIOSRC, 1 << 12), (PDCTRL0, !0)], "a reserved bit"),
+        ([(WAKEUPIOSRC, 1 << 8), (PDCTRL0, !0)], "the reserved MODEWAKEUP"),
+    ] {
+        let (mut b, _) = chip();
+        b.write(MISCCTRL, 1 << 8);
+        let words: Vec<_> = [(0, DEEP_POWER_DOWN)].into_iter().chain(changes).collect();
+        let fault = call_refusal(&mut b, &words);
+        assert!(fault.contains(why), "{fault}");
+    }
+}
+
+#[test]
+fn deep_power_down_mode_during_a_flash_command_is_a_fault() {
+    let (mut b, _) = chip();
+    b.write(CONFIG, DEEP_POWER_DOWN);
+    b.write(CONFIG + 4 * PDCTRL0 as u32, !0);
+    b.write(CALL, SET_LOWPOWER_MODE);
+    // The CPU is in the ROM by then, and has not come to its WFI.
+    b.wait(Time::from_us(3)).unwrap();
+    // The erase of a page.
+    for (addr, value) in [(FLASH + 0x10, 0x4000), (FLASH + 0x14, 0x4000), (FLASH, 4)] {
+        b.write(addr, value);
+    }
+    let fault = b.wait(Time::from_us(50)).unwrap_err().to_string();
+    assert!(fault.contains("during a flash command"), "{fault}");
 }

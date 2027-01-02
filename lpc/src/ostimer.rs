@@ -13,12 +13,16 @@
 //! the PMC's register, and goes on through all other resets. The other
 //! registers are reset by each, and by OSTIMER_RST of PRESETCTRL1.
 //!
+//! With DPDWAKEUPENABLE of the PMC's register, a match that requests the
+//! interrupt wakes the chip from deep power-down mode, if that has the timer as
+//! a wake-up source. In that mode the timer keeps its supply, and its registers
+//! what they have (section 13.3.6).
+//!
 //! A write to the match registers without the timer's clock is a finding.
 //!
 //! Not modelled, and faults: the capture registers, which take the counter as
 //! the CPU executes SEV, and a write to the match registers before the last has
-//! come through, which the manual tells not to do. DPDWAKEUPENABLE does
-//! nothing, as deep power-down has no model.
+//! come through, which the manual tells not to do.
 // TODO: measure on hardware: whether a match register written with the current
 // value of the counter matches (the model: no), what the match registers are
 // after reset (0xFFFFFFFF by the manual, 0 by the SVD), and what OSTIMER_RST
@@ -31,8 +35,8 @@ use microsim_core::sim::Time;
 use crate::Shared;
 use crate::bus::{Block, Modelled, Refused};
 use crate::clocks::{Function, RESERVED, is_clocked};
-use crate::pmc::SOFTRESET;
-use crate::power::LowPower;
+use crate::pmc::{DPDWAKEUPENABLE, SOFTRESET};
+use crate::power::{self, LowPower};
 
 const EVTIMERL: u32 = 0x00;
 const EVTIMERH: u32 = 0x04;
@@ -193,7 +197,9 @@ impl Block for Ostimer {
         if cause == Reset::PowerOn {
             self.zero_at = cx.cycle;
         }
-        self.registers_reset(cx.cycle);
+        if cause != Reset::Standby {
+            self.registers_reset(cx.cycle);
+        }
         let edge = cx.clock.time_of_edge(cx.cycle);
         cx.shared_mut::<Shared>().always_on_edges[1] = Some(edge);
     }
@@ -206,6 +212,10 @@ impl Block for Ostimer {
         Ok(())
     }
 
+    fn power_down(&mut self, low_power: LowPower, cx: &mut BusCx) -> Result<(), Refused> {
+        self.sleep(low_power, cx)
+    }
+
     fn reset_alone(&mut self, cx: &mut BusCx) -> Result<(), &'static str> {
         self.registers_reset(cx.cycle);
         Ok(())
@@ -215,7 +225,11 @@ impl Block for Ostimer {
     /// and not the match registers (sections 30.6.1 to 30.6.7).
     fn poll(&mut self, cx: &mut BusCx) {
         self.advance(cx.cycle);
-        if cx.shared::<Shared>().clocks.ostimer & SOFTRESET != 0 {
+        let control = cx.shared::<Shared>().clocks.ostimer;
+        if self.flag && self.enabled && control & DPDWAKEUPENABLE != 0 {
+            power::wake(power::WAKEUP_OS_EVENT_TIMER, cx);
+        }
+        if control & SOFTRESET != 0 {
             (self.zero_at, self.flag, self.enabled) = (cx.cycle, false, false);
             self.match_from(cx.cycle + 1);
         }

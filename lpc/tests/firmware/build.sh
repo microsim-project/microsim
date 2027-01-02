@@ -127,7 +127,7 @@ $second -w -nostartfiles -nostdlib -T "$chip/gcc/LPC55S69_cm33_core1_ram.ld" \
 arm-none-eabi-objcopy -O binary "$build/cpu1.elf" "$build/cpu1.bin"
 $cc -c -I"$build" -o "$build/objects/pair/image.o" pair/image.S
 
-for program in blink digest eeprom flash hello logic meter pair pwm secret serial serial1 sleep timers update vault watch; do
+for program in blink digest doze eeprom flash hello logic meter pair pwm secret serial serial1 sleep timers update vault watch; do
     source=$program.c
     extra=
     [ ! -d "$program" ] || source=$program/$program.c

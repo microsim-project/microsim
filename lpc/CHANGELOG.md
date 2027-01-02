@@ -129,4 +129,8 @@ What changes for users of `microsim-lpc`.
   excludes from the power-down, and an interrupt among the wake-up sources wakes
   the chip after the data sheet's 64 us. An MRT or an SCTimer that counts
   on entry is a finding. Going in with CPU1, a DMA or a USB device at work is a
-  fault, and so are power-down and deep power-down mode.
+  fault, and so is power-down mode.
+- LPC55S69: deep power-down mode, which NXP's `POWER_EnterDeepPowerDown` enters the
+  same way. The pins are let go and the RAMs that are not retained lose what they
+  hold. The RTC, the OS event timer, a wake-up pin or RESETN wakes the chip, whose
+  program starts 4.6 ms later. The PMC has what woke it, with erratum WAKEIO.1.

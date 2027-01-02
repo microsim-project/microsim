@@ -21,12 +21,14 @@
 //! that clears SWRESET and changes other bits at the same time, which the
 //! manual says not to attempt. These stay as they are here.
 //!
+//! With ALARMDPD_EN and WAKEDPD_EN, the two events wake the chip from deep
+//! power-down mode, if that has the RTC as a wake-up source.
+//!
 //! Not modelled, and faults: what the manual tells not to do, which is to write
 //! while SWRESET stays set, to write COUNT while the RTC runs
 //! or WAKE while it counts, and to set RTC_SUBSEC_ENA before RTC_EN. So are a
 //! write to WAKE without the 1 kHz clock, of which it does not say whether it
-//! counts later, and the bypass of the oscillator. ALARMDPD_EN and WAKEDPD_EN
-//! do nothing, as deep power-down has no model.
+//! counts later, and the bypass of the oscillator.
 // TODO: measure on hardware: whether a second is 32768 clocks or 32767, when
 // the first second and millisecond end after RTC_EN and RTC1kHz_EN, whether a
 // MATCH or COUNT written with the value of the other matches (the model: no),
@@ -37,9 +39,9 @@
 use microsim_core::peripheral::{BusCx, Reset, WaitFor};
 use microsim_core::{Finding, FindingKind};
 
-use crate::Shared;
 use crate::bus::{Block, Modelled, Refused};
 use crate::clocks::{Function, RESERVED, is_clocked};
+use crate::{Shared, power};
 
 const CTRL: u32 = 0x00;
 const MATCH: u32 = 0x04;
@@ -317,6 +319,13 @@ impl Block for Rtc {
 
     fn poll(&mut self, cx: &mut BusCx) {
         self.state.advance(cx.cycle);
+        let wakes = [(ALARM1HZ, ALARMDPD_EN), (WAKE1KHZ, WAKEDPD_EN)];
+        if wakes
+            .iter()
+            .any(|&(flag, enable)| self.state.flags & flag != 0 && self.state.control & enable != 0)
+        {
+            power::wake(power::WAKEUP_RTC, cx);
+        }
     }
 
     fn waits(&self, _: &BusCx) -> Vec<WaitFor> {

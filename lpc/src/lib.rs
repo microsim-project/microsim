@@ -106,6 +106,12 @@ struct Shared {
     software_reset: bool,
     /// The low-power mode that the boot ROM goes into or is in.
     low_power: Option<power::LowPower>,
+    /// The chip is in deep power-down mode, by this configuration, and what has
+    /// woken it, as [`power::LowPower::sources`] has it.
+    power_down: Option<power::LowPower>,
+    woken_by: u64,
+    /// The boot takes as long as after deep power-down mode.
+    is_cold: bool,
     /// The highest frequency of the system clock that the chip is made for.
     max_hz: u64,
 }

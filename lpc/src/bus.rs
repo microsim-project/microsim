@@ -18,7 +18,7 @@ use microsim_core::peripheral::{
 use microsim_core::{ComponentId, PeripheralFault};
 use microsim_desc::Chip;
 
-use crate::power::LowPower;
+use crate::power::{LowPower, Mode};
 use crate::syscon::Gate;
 use crate::{SECURE, Shared, security};
 
@@ -159,12 +159,18 @@ pub(crate) trait Block: Send + 'static {
         Err(Refused::Unmodelled("a signal from another peripheral"))
     }
 
-    /// CPU0 has gone into a low-power mode. See [`Peripheral::sleep`].
+    /// CPU0 has gone into deep-sleep mode. See [`Peripheral::sleep`].
     fn sleep(&mut self, _: LowPower, _cx: &mut BusCx) -> Result<(), Refused> {
         Ok(())
     }
 
-    /// The chip wakes from a low-power mode.
+    /// CPU0 has gone into deep power-down mode, which the chip leaves by a
+    /// reset.
+    fn power_down(&mut self, _: LowPower, _cx: &mut BusCx) -> Result<(), Refused> {
+        Ok(())
+    }
+
+    /// The chip wakes from deep-sleep mode.
     fn wake(&mut self, _cx: &mut BusCx) -> Result<(), Refused> {
         Ok(())
     }
@@ -270,7 +276,10 @@ impl<B: Block> Bus<B> {
     /// the sleep.
     fn sleep_tell(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         let told = match (mode, cx.shared::<Shared>().low_power) {
-            (Some(_), Some(low_power)) => self.block.sleep(low_power, cx),
+            (Some(_), Some(low_power)) => match low_power.mode {
+                Mode::DeepSleep => self.block.sleep(low_power, cx),
+                Mode::DeepPowerDown => self.block.power_down(low_power, cx),
+            },
             (Some(_), None) => Ok(()),
             (None, _) => self.block.wake(cx),
         };
