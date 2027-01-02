@@ -357,6 +357,37 @@ fn firmware_with_the_sdk_runs_the_low_power_timers() {
     assert_eq!(b.findings(), []);
 }
 
+/// `firmware/sleep.c`: NXP's `fsl_power.c` has the program in deep-sleep mode
+/// but for some microseconds after each alarm of the RTC, every second, and
+/// after a press of a button.
+#[test]
+fn firmware_with_the_sdk_sleeps_deeply() {
+    let mut b = Bench::running(include_bytes!("firmware/sleep.elf"));
+    let button = b.driver_add("PIO0_1");
+    b.drive(button, Drive::Low);
+    b.wait(Time::from_ms(500)).unwrap();
+    for (press, levels) in [
+        (None, [Level::Low, Level::High]),
+        (Some(Drive::High), [Level::High, Level::High]),
+        (None, [Level::High, Level::Low]),
+    ] {
+        match press {
+            Some(press) => b.drive(button, press),
+            None => b.wait(Time::from_ms(990)).map(drop).unwrap(),
+        }
+        b.wait(Time::from_ms(5)).unwrap();
+        assert_eq!(["PIO1_5", "PIO1_6"].map(|pad| b.level(pad)), levels);
+        assert_eq!(b.level("PIO1_4"), Level::Low);
+    }
+    let awake = b.0.sim.nets().changes_in(b.0.pad("PIO1_4").unwrap(), Time::ZERO..);
+    let times: Vec<_> = awake.map(|change| change.time.as_ps() / 1_000_000).collect();
+    // The first edge is as the program first goes to sleep.
+    assert_eq!(times.len(), 7);
+    assert!(times[1..].chunks(2).all(|awake| awake[1] - awake[0] < 50), "{times:?}");
+    assert!((64..90).contains(&(times[3] - 1_495_000)), "{times:?}");
+    assert_eq!(b.findings(), []);
+}
+
 /// Have `host` enumerate the serial port `firmware/serial/serial.c` on `b`,
 /// twice, and send it text: what comes back, and the port's name.
 fn serial_port(mut b: Bench, mut host: Host) -> (Bench, Vec<String>) {

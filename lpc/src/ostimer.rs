@@ -32,6 +32,7 @@ use crate::Shared;
 use crate::bus::{Block, Modelled, Refused};
 use crate::clocks::{Function, RESERVED, is_clocked};
 use crate::pmc::SOFTRESET;
+use crate::power::LowPower;
 
 const EVTIMERL: u32 = 0x00;
 const EVTIMERH: u32 = 0x04;
@@ -195,6 +196,14 @@ impl Block for Ostimer {
         self.registers_reset(cx.cycle);
         let edge = cx.clock.time_of_edge(cx.cycle);
         cx.shared_mut::<Shared>().always_on_edges[1] = Some(edge);
+    }
+
+    /// It runs on, unless its oscillator is powered down.
+    fn sleep(&mut self, low_power: LowPower, cx: &mut BusCx) -> Result<(), Refused> {
+        if self.enabled && !low_power.has_clock(Function::Ostimer, cx) {
+            cx.report(Finding::clock_stopped(cx.time(), "OSTIMER"));
+        }
+        Ok(())
     }
 
     fn reset_alone(&mut self, cx: &mut BusCx) -> Result<(), &'static str> {

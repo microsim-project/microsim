@@ -1,10 +1,11 @@
 /* A stand-in for the boot ROM of the LPC55S69 of revision 1B: the functions that
- * firmware calls to erase and program the flash, and what sets TrustZone up
- * before the program starts.
+ * firmware calls to erase and program the flash and to go into a low-power mode,
+ * and what sets TrustZone up before the program starts.
  *
  * It is not NXP's ROM and has no code of it. It does what UM11126 rev 2.8
  * chapter 9 says, with the types and the addresses of `fsl_iap.c` of NXP's SDK,
- * and drives the flash controller by chapter 5. */
+ * and drives the flash controller by chapter 5. For the low-power modes it does
+ * what chapter 14 says, as `fsl_power.c` calls it. */
 
 #include <stddef.h>
 #include <stdint.h>
@@ -490,6 +491,42 @@ __attribute__((section(".tree_skboot"), used)) static const void *const tree_skb
 __attribute__((section(".read"), naked, used)) static void flash_read_entry(void) {
     __asm__("b.w %c0" : : "i"(flash_read));
 }
+
+/* `LPC_LOWPOWER_T` of `fsl_power.c`, whose WAKEUPINT is the ninth and tenth
+ * word of 15. */
+typedef struct {
+    uint32_t words[15];
+} low_power_t;
+#define WAKEUPINT 8
+#define NVIC_ISER ((volatile uint32_t *)0xE000E100u)
+#define NVIC_ICER ((volatile uint32_t *)0xE000E180u)
+#define SCR (*(volatile uint32_t *)0xE000ED10u)
+#define SLEEPDEEP (1u << 2)
+
+/* "CPU0 interrupt enable registers (NVIC->ISER) are modified" (section 14.4).
+ * The interrupt that wakes the chip is taken once the caller allows it. */
+static void set_lowpower_mode(const low_power_t *config) {
+    uint32_t primask;
+    __asm__ volatile("mrs %0, primask\n cpsid i" : "=r"(primask) : : "memory");
+    for (int n = 0; n < 2; n++) {
+        NVIC_ICER[n] = 0xFFFFFFFFu;
+        NVIC_ISER[n] = config->words[WAKEUPINT + n];
+    }
+    for (int n = 0; n < 15; n++) {
+        LOW_POWER[n] = config->words[n];
+    }
+    SCR |= SLEEPDEEP;
+    __asm__ volatile("dsb\n wfi\n isb" : : : "memory");
+    SCR &= ~SLEEPDEEP;
+    LOW_POWER[15] = 0;
+    __asm__ volatile("msr primask, %0" : : "r"(primask) : "memory");
+}
+
+/* `lowpower_driver_interface_t`. */
+__attribute__((section(".power"), used)) static const void *const power[] = {
+    POWER_CYCLE_CPU_AND_FLASH,
+    set_lowpower_mode,
+};
 
 /* The TrustZone preset, the last words of an image (UM11126 section 7.5.3.2):
  * the offset of a word in `tzm_secure_config_t`, and the register that it goes

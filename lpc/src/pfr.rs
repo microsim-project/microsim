@@ -13,8 +13,7 @@
 //! "Reserved for NXP internal use only" (section 6.5), but the power library of
 //! NXP's SDK reads the chip's trims there. Bit 0 of a trim says that it is
 //! valid, and the library takes those of an average chip in place of one that
-//! is not. The chip here has none of the trims that `POWER_SetVoltageForFreq`
-//! reads.
+//! is not. The chip here has none of the trims that the library reads.
 //!
 //! # Updates of the CFPA
 //!
@@ -189,9 +188,11 @@ pub(crate) fn seals(page: u32) -> impl Iterator<Item = u32> {
 const UUID_AT: u32 = 0x9_FC70;
 
 /// The words of the trims, from `fsl_power.c` of the SDK: those of the DC-DC
-/// converter and the frequencies of two ring oscillators.
-const TRIMS: [u32; 8] = [
+/// converter, the LDO of the always-on domain and the frequencies of two ring
+/// oscillators.
+const TRIMS: [u32; 9] = [
     0x9_FCD8, 0x9_FCDC, 0x9_FCE0, 0x9_FCE4, 0x9_FCE8, 0x9_FCEC, // DC-DC converter
+    0x9_FCF4, // LDO of the always-on domain in deep-sleep mode
     0x9_FD30, 0x9_FD40, // ring oscillators
 ];
 

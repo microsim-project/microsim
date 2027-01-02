@@ -47,6 +47,7 @@ use sha2::{Digest, Sha256};
 
 use crate::bus::{Block, Bus, Modelled, Refused, Requests};
 use crate::fifos::check;
+use crate::power::LowPower;
 use crate::rng::Noise;
 use crate::{Shared, flash};
 
@@ -871,6 +872,13 @@ impl Block for Puf {
             self.before = None;
         }
         cx.shared_mut::<Shared>().keys = Default::default();
+    }
+
+    fn sleep(&mut self, _: LowPower, _: &mut BusCx) -> Result<(), Refused> {
+        if self.is_initializing || self.operation.is_some() {
+            return Err(Refused::Unmodelled("a low-power mode while it works"));
+        }
+        Ok(())
     }
 
     fn reset_alone(&mut self, cx: &mut BusCx) -> Result<(), &'static str> {

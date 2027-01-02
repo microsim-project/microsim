@@ -22,6 +22,9 @@
 //! The registers of the clocks are in [`crate::clocks`], and those of CPU1 in
 //! [`crate::cpu1`].
 //!
+//! NMISRC selects an interrupt as the NMI, but enabling that is a fault.
+//! FUNCRETENTIONCTRL, for power-down mode, only reads.
+//!
 //! Not modelled, and faults: turning the clocks of the flash and its controller
 //! off, or resetting them, and an SWR_RESET that RESETCTRL does not let
 //! through.
@@ -31,10 +34,13 @@ use microsim_core::peripheral::{BusCx, Guard, MemoryRequest, Reset};
 use microsim_desc::{Chip, Peripheral};
 
 use crate::bus::{Block, Modelled, Refused};
+use crate::clocks::RESERVED;
 use crate::cpu1::Cpu1;
 use crate::pads::port_reset;
+use crate::power::LowPower;
 use crate::{Shared, comparator, gpio};
 
+const NMISRC: u32 = 0x48;
 /// The registers for the clocks and the resets, each in threes.
 const PRESETCTRL: u32 = 0x100;
 const PRESETCTRLSET: u32 = 0x120;
@@ -43,6 +49,7 @@ const SWR_RESET: u32 = 0x160;
 const AHBCLKCTRL: u32 = 0x200;
 const AHBCLKCTRLSET: u32 = 0x220;
 const AHBCLKCTRLCLR: u32 = 0x240;
+const FUNCRETENTIONCTRL: u32 = 0x704;
 const COMP_INT_CTRL: u32 = 0xB10;
 const COMP_INT_STATUS: u32 = 0xB14;
 const DEVICE_ID0: u32 = 0xFF8;
@@ -50,6 +57,12 @@ const DIEID: u32 = 0xFFC;
 
 /// "Write 0x5A00_0001 to generate a software reset" (table 54).
 const SWR_RESET_KEY: u32 = 0x5A00_0001;
+
+/// NMISRC (table 44): IRQCPU0 and IRQCPU1, and NMIENCPU1 and NMIENCPU0.
+const IRQCPU: u32 = 0x3F3F;
+const NMIENCPU: u32 = 3 << 30;
+/// What FUNCRETENTIONCTRL has after reset (table 135).
+const RETENTION: u32 = 0x0050_C000;
 
 /// The bits of AHBCLKCTRL0 to 2 (tables 55 to 57).
 const CLOCKS: [u32; 3] = [0x0CFF_E9FA, 0x0E47_FC07, 0x79FF_A1FE];
@@ -73,6 +86,7 @@ const RAMS: [(&str, usize, u32); 5] = [
 
 /// The registers the model implements. The others are faults.
 pub(crate) const REGISTERS: &[Modelled] = &[
+    Modelled { name: "NMISRC", offset: NMISRC, reset: Some(0) },
     Modelled { name: "PRESETCTRL0", offset: 0x100, reset: Some(0) },
     Modelled { name: "PRESETCTRL1", offset: 0x104, reset: Some(0) },
     Modelled { name: "PRESETCTRL2", offset: 0x108, reset: Some(0) },
@@ -92,6 +106,7 @@ pub(crate) const REGISTERS: &[Modelled] = &[
     Modelled { name: "AHBCLKCTRLCLR0", offset: 0x240, reset: None },
     Modelled { name: "AHBCLKCTRLCLR1", offset: 0x244, reset: None },
     Modelled { name: "AHBCLKCTRLCLR2", offset: 0x248, reset: None },
+    Modelled { name: "FUNCRETENTIONCTRL", offset: FUNCRETENTIONCTRL, reset: Some(RETENTION) },
     Modelled { name: "COMP_INT_CTRL", offset: COMP_INT_CTRL, reset: Some(0) },
     Modelled { name: "COMP_INT_STATUS", offset: COMP_INT_STATUS, reset: Some(0) },
     Modelled { name: "DEVICE_ID0", offset: DEVICE_ID0, reset: Some(REVISION_1B.device_id0) },
@@ -221,6 +236,7 @@ pub(crate) struct Syscon {
     rams: Vec<Ram>,
     silicon: Silicon,
     cpu1: Cpu1,
+    nmisrc: u32,
 }
 
 /// One of the [`RAMS`].
@@ -248,7 +264,7 @@ impl Syscon {
             Ok(Ram { start: ram.start, register, mask, refuses: None })
         });
         let rams = rams.collect::<Result<_, String>>()?;
-        Ok(Syscon { resets, rams, silicon, cpu1: Cpu1::RESET })
+        Ok(Syscon { resets, rams, silicon, cpu1: Cpu1::RESET, nmisrc: 0 })
     }
 
     /// Have the clocks and the resets be `new`.
@@ -317,6 +333,8 @@ impl Block for Syscon {
         match offset {
             DEVICE_ID0 => return Ok(self.silicon.device_id0),
             DIEID => return Ok(self.silicon.number),
+            NMISRC => return Ok(self.nmisrc),
+            FUNCRETENTIONCTRL => return Ok(RETENTION),
             SWR_RESET => return Ok(0),
             COMP_INT_CTRL => return comparator::interrupt_read(cx),
             COMP_INT_STATUS => return comparator::status_read(cx),
@@ -335,6 +353,19 @@ impl Block for Syscon {
             COMP_INT_CTRL => return comparator::interrupt_write(value, cx),
             DEVICE_ID0 | DIEID | COMP_INT_STATUS => {
                 return Err(Refused::Unmodelled("a write to a register that is only read"));
+            }
+            NMISRC if value & NMIENCPU != 0 => {
+                return Err(Refused::Unmodelled("an interrupt as the NMI (NMISRC)"));
+            }
+            NMISRC if value & !IRQCPU != 0 => return Err(Refused::Unmodelled(RESERVED)),
+            NMISRC => {
+                self.nmisrc = value;
+                return Ok(());
+            }
+            FUNCRETENTIONCTRL => {
+                return Err(Refused::Unmodelled(
+                    "a change of what power-down mode retains (FUNCRETENTIONCTRL)",
+                ));
             }
             SWR_RESET if value != SWR_RESET_KEY => return Ok(()),
             SWR_RESET if !software_reset => {
@@ -372,9 +403,17 @@ impl Block for Syscon {
         self.gates_set(gates, cx)
     }
 
+    fn sleep(&mut self, _: LowPower, _: &mut BusCx) -> Result<(), Refused> {
+        if self.cpu1.is_out() {
+            return Err(Refused::Unmodelled("a low-power mode while CPU1 is out of reset"));
+        }
+        Ok(())
+    }
+
     /// The chip lets go of the peripherals and puts back what they share
     /// itself.
     fn reset(&mut self, _: Reset, cx: &mut BusCx) {
+        self.nmisrc = 0;
         self.cpu1.reset(cx);
     }
 

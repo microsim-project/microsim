@@ -34,6 +34,7 @@ mod pint;
 mod pll;
 mod plu;
 mod pmc;
+mod power;
 mod prince;
 mod puf;
 mod reset_pin;
@@ -103,6 +104,16 @@ struct Shared {
     activation_code: Option<Vec<u32>>,
     /// SWR_RESET resets the chip, by SWRRESETENABLE of the PMC.
     software_reset: bool,
+    /// The low-power mode that the boot ROM goes into or is in.
+    low_power: Option<power::LowPower>,
     /// The highest frequency of the system clock that the chip is made for.
     max_hz: u64,
+}
+
+impl Shared {
+    /// Whether what is behind `gate` has the clock of the bus, which stops in
+    /// deep-sleep mode.
+    fn has_bus_clock(&self, gate: syscon::Gate) -> bool {
+        gate.check(&self.gates).is_ok() && !self.clocks.is_asleep()
+    }
 }

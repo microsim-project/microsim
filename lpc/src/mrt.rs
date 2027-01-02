@@ -3,7 +3,8 @@
 //! Four channels count the bus clock down from a value less one. A channel is
 //! at 0 for a clock, in which it sets its flag, and then starts again or, in
 //! one-shot mode, is idle. The interrupt is requested from the next clock edge
-//! on. The channels stand still while SYSCON has the clock of the MRT off.
+//! on. The channels stand still while SYSCON has the clock of the MRT off and
+//! in deep-sleep mode, where one that counts is a finding.
 //!
 //! MODCFG has its number of channels and of bits after reset, by table 564 and
 //! the SVD. By table 559 it is 0 then. IRQ_FLAG is 0 after reset by table 559,
@@ -14,11 +15,13 @@
 // TODO: measure on hardware the clocks from the write of INTVALn to the flag,
 // and from the flag to the interrupt.
 
+use microsim_core::Finding;
 use microsim_core::peripheral::{BusCx, Reset, WaitFor};
 
 use crate::Shared;
 use crate::bus::{Block, Modelled, Refused, Requests};
 use crate::clocks::RESERVED;
+use crate::power::LowPower;
 use crate::syscon::Gate;
 
 /// Table 559.
@@ -274,13 +277,22 @@ impl Block for Mrt {
         *self = Mrt::new(self.irq);
     }
 
+    /// "It is recommended that the MRT counters are stopped before entering in
+    /// deep-sleep mode" (section 26.3).
+    fn sleep(&mut self, _: LowPower, cx: &mut BusCx) -> Result<(), Refused> {
+        if self.channels.iter().any(|channel| channel.count.is_some()) {
+            cx.report(Finding::clock_stopped(cx.time(), "MRT"));
+        }
+        Ok(())
+    }
+
     fn reset_alone(&mut self, _: &mut BusCx) -> Result<(), &'static str> {
         *self = Mrt::new(self.irq);
         Ok(())
     }
 
     fn poll(&mut self, cx: &mut BusCx) {
-        let is_on = GATE.check(&cx.shared::<Shared>().gates).is_ok();
+        let is_on = cx.shared::<Shared>().has_bus_clock(GATE);
         if let Some(stopped_at) = self.stopped_at.filter(|_| is_on) {
             for count in self.channels.iter_mut().filter_map(|channel| channel.count.as_mut()) {
                 count.zero_at += cx.cycle - stopped_at;

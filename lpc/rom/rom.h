@@ -22,3 +22,8 @@
 #define SEAL UNMODELLED(13)
 #define PAST_PAGE UNMODELLED(14)
 #define NO_INFIELD_PAGE UNMODELLED(15)
+#define POWER_CYCLE_CPU_AND_FLASH UNMODELLED(16)
+
+/* Where `set_lowpower_mode` hands its words to `../src/power.rs`, which NXP's ROM
+ * writes to the registers of the sleep controller. The manual has none of them. */
+#define LOW_POWER ((volatile uint32_t *)0x1301F800u)

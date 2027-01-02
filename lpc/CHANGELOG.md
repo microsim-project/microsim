@@ -124,3 +124,9 @@ What changes for users of `microsim-lpc`.
   SYSTICKCLKDIVn select.
 - LPC55S69: RESETN, which resets the chip while it is low. A pulse that its filter
   may or may not take is a finding.
+- LPC55S69: deep-sleep mode, which NXP's `POWER_EnterDeepSleep` enters through the
+  boot ROM on revision 1B. Clocks stop but for the oscillators that the firmware
+  excludes from the power-down, and an interrupt among the wake-up sources wakes
+  the chip after the data sheet's 64 us. An MRT or an SCTimer that counts
+  on entry is a finding. Going in with CPU1, a DMA or a USB device at work is a
+  fault, and so are power-down and deep power-down mode.

@@ -44,8 +44,8 @@ use crate::bus::{Block, Bus, Modelled, Refused};
 use crate::pads::{HIGH_SPEED, INTERFACES};
 use crate::pll::{Pll, Register};
 use crate::pmc::{
-    CLOCKENABLE, OSC32KPD, OSTIMER_RESET, PDEN_FRO32K, PDEN_PLL0, PDEN_PLL0_SSCG, PDEN_PLL1,
-    PDEN_USBHSPHY, PDEN_XTAL32K, PDRUNCFG0_RESET, SOFTRESET,
+    CLOCKENABLE, MAIN, OSC32KPD, OSTIMER_RESET, PDEN, PDEN_FRO32K, PDEN_PLL0, PDEN_PLL0_SSCG,
+    PDEN_PLL1, PDEN_USBHSPHY, PDEN_XTAL32K, PDRUNCFG0_RESET, SOFTRESET,
 };
 use crate::usbphy::Phy;
 
@@ -330,6 +330,11 @@ impl Function {
     }
 }
 
+/// The bits of PDCTRL0 for the 1 MHz FRO and the FRO, which PDRUNCFG0 has as
+/// reserved (table 321).
+const OFF_FRO1M: u32 = 1 << 4;
+const OFF_FRO192M: u32 = 1 << 5;
+
 /// A crystal oscillator that is powered up.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Crystal {
@@ -390,6 +395,9 @@ pub(crate) struct Tree {
     pub ostimer: u32,
     /// What the DC-DC converter gives, in mV, by DCDC0 of the PMC.
     pub dcdc_mv: u32,
+    /// In deep-sleep mode, the blocks that are off, by the bits of PDCTRL0. See
+    /// [`crate::power`].
+    asleep: Option<u32>,
 }
 
 impl Tree {
@@ -429,6 +437,7 @@ impl Tree {
             rtc_oscillator: true,
             ostimer: OSTIMER_RESET,
             dcdc_mv: DCDC_MV_RESET,
+            asleep: None,
         }
     }
 
@@ -607,6 +616,40 @@ impl Tree {
         self.clock_ctrl & PLU_DEGLITCH_CLK_ENA != 0
     }
 
+    /// The clocks in deep-sleep mode with the blocks `off` powered down: "the
+    /// main clock and all peripheral clocks are disabled" (section 13.3.4) but
+    /// for those from an oscillator that stays on.
+    pub fn in_deep_sleep(mut self, off: u32) -> Tree {
+        self.asleep = Some(off);
+        self.powered_down |= off & PDEN;
+        if self.powered_down & MAIN != 0 {
+            self.main_crystal = None;
+        }
+        self.slow_crystal_settle();
+        self
+    }
+
+    /// The clocks with PDRUNCFG0 as `value`, out of deep-sleep mode.
+    pub fn powered(self, value: u32) -> Tree {
+        Tree { powered_down: value, asleep: None, ..self }
+    }
+
+    /// Whether the chip is in deep-sleep mode.
+    pub fn is_asleep(&self) -> bool {
+        self.asleep.is_some()
+    }
+
+    /// Whether deep-sleep mode has the block `bit` off.
+    fn sleeps(&self, bit: u32) -> bool {
+        self.asleep.is_some_and(|off| off & bit != 0)
+    }
+
+    /// Whether the system clock is the 12 MHz FRO, undivided, which NXP's power
+    /// library selects before a low-power mode.
+    pub fn is_on_fro_12m(&self) -> bool {
+        self.main_source() == Ok(Source::Fro12m) && self.ahb_div == 0
+    }
+
     /// Whether the FRO gives either of its clocks.
     pub fn fro_runs(&self) -> bool {
         self.fro192m_ctrl & (ENA_12MHZCLK | ENA_96MHZCLK) != 0
@@ -616,6 +659,12 @@ impl Tree {
     pub fn rate(&self, source: Source, now: Time) -> Result<Rate, &'static str> {
         let on = |on: bool, rate: Rate, why| if on { Ok(rate) } else { Err(why) };
         match source {
+            Source::Fro12m | Source::FroHf if self.sleeps(OFF_FRO192M) => {
+                Err("a clock from the FRO, which is off in deep-sleep mode")
+            }
+            Source::Fro1m | Source::Fro1mUngated if self.sleeps(OFF_FRO1M) => {
+                Err("a clock from the 1 MHz FRO, which is off in deep-sleep mode")
+            }
             Source::Fro12m => on(
                 self.fro192m_ctrl & ENA_12MHZCLK != 0,
                 self.fro_hf().derived(FRO_HF_HZ / FRO_12M_DIVIDER),
@@ -709,11 +758,14 @@ impl Tree {
 
     /// The system clock at `now`, "for the AHB, the APB bridges, the CPUs",
     /// which is the chip's here.
+    ///
+    /// In deep-sleep mode it is the one before and after, as the cycles of the
+    /// chip count on.
     pub fn system(&self, now: Time) -> Result<Rate, &'static str> {
         if self.ahb_div & (DIV_RESET | DIV_HALT) != 0 {
             return Err("stopping the system clock in AHBCLKDIV");
         }
-        let main = self.main(now)?;
+        let main = Tree { asleep: None, ..*self }.main(now)?;
         Ok(main.derived(main.nominal_hz / u64::from(self.ahb_div + 1)))
     }
 
@@ -770,6 +822,18 @@ impl Tree {
         })
     }
 
+    /// Whether `function` has the main clock.
+    fn is_on_main(&self, function: Function) -> bool {
+        0 == match function {
+            Function::Flexcomm(interface) => self.flexcomm[interface],
+            Function::Ctimer(timer) => self.timers[timer],
+            Function::Adc => self.adc_select,
+            Function::Usb0 => self.usb0_select,
+            Function::Systick(cpu) => self.systick_select[cpu],
+            _ => return false,
+        }
+    }
+
     /// The crystal, if the PHY of USB1 has it and the power for its PLL.
     fn phy_crystal(&self) -> Option<Crystal> {
         let has_clock = self.xo32m_ctrl & ENABLE_PLL_USB_OUT != 0;
@@ -795,6 +859,9 @@ impl Tree {
         use Source::*;
         if function == Function::Usb1 {
             return self.phy_clock(now);
+        }
+        if self.is_asleep() && self.is_on_main(function) {
+            return None;
         }
         let (source, divider) = self.function_source(function)?;
         if divider & (DIV_RESET | DIV_HALT) != 0 {

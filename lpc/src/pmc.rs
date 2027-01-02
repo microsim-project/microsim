@@ -24,10 +24,29 @@
 //! reset that the core asks for through AIRCR.SYSRESETREQ and one through
 //! SYSCON's SWR_RESET have a flag each. RESETCTRL lets the latter through.
 //!
+//! # Deep-sleep mode
+//!
+//! CPU0 goes into it by the boot ROM: see [`crate::power`]. "The main clock and
+//! all peripheral clocks are disabled" (section 13.3.4), and the analog blocks
+//! that the firmware does not exclude are powered down. What counts an
+//! oscillator that stays on counts on. RAM, registers and pins stay as they
+//! are. The pins still reach the interrupts.
+//!
+//! An interrupt of a wake-up source ends the mode, and the CPU goes on 64 us
+//! after that, as the data sheet rev 2.5 table 28 has it. The model takes that
+//! for a fixed time. The blocks that PDRUNCFG0 powers up start again at once: a
+//! PLL has to lock, and a crystal to start. The 1 MHz FRO and the FRO run.
+//!
+//! An MRT or an SCTimer that counts stands still in the mode, and so does an
+//! OS event timer without its oscillator. These are findings.
+//!
 //! Not modelled, and faults: a clock on the pins of an oscillator in place of a
 //! crystal, the dividers of the RTC's clocks, the calibration of the
-//! regulators, the brown-out detectors with their resets and the low-power
-//! modes. The comparator is in [`crate::comparator`]. The other analog blocks
+//! regulators, the brown-out detectors with their resets, the wake-up
+//! pins of deep power-down mode, the modes without a model in [`crate::power`],
+//! and a mode that the chip goes into while CPU1, a DMA, the flash controller,
+//! the hash engine, the PUF or a connected USB device may have something to do.
+//! The comparator is in [`crate::comparator`]. The other analog blocks
 //! that PDRUNCFG0 powers up have no model, so that powering one changes nothing
 //! here.
 // TODO: the documents do not say how long a crystal takes to start. One that
@@ -35,7 +54,9 @@
 // TODO: measure whether RTC_OSC_PD or OSC32KPD alone starts the 32 kHz crystal
 // oscillator. TODO: tables 297 and 311 leave the watchdog out of the resets
 // that reset RESETCTRL and PDRUNCFG0. Here it does too. Measure that with the
-// WWDT.
+// WWDT. TODO: measure on hardware how long the PLLs and the crystals take after
+// deep-sleep mode, and the wake-up time from other sources than a pin interrupt
+// and with more blocks powered up, for which table 28 has none.
 
 use microsim_core::chip::oscillator::{Pins, crystal_circuit};
 use microsim_core::peripheral::{BusCx, Reset};
@@ -45,18 +66,39 @@ use crate::Shared;
 use crate::bus::{Block, Modelled, Refused};
 use crate::clocks::{Crystal, RESERVED};
 use crate::comparator::{self, COMP_RESET};
+use crate::power::LowPower;
 
+const STATUS: u32 = 0x04;
 const RESETCTRL: u32 = 0x08;
 const DCDC0: u32 = 0x10;
 const LDOPMU: u32 = 0x1C;
+const REFFASTWKUP: u32 = 0x40;
 const COMP: u32 = 0x50;
 const STATUSCLK: u32 = 0x74;
 const AOREG1: u32 = 0x84;
+const MISCCTRL: u32 = 0x90;
 const RTCOSC32K: u32 = 0x98;
 const OSTIMER: u32 = 0x9C;
 const PDRUNCFG0: u32 = 0xB8;
 const PDRUNCFGSET0: u32 = 0xC0;
 const PDRUNCFGCLR0: u32 = 0xC8;
+const SRAMCTRL: u32 = 0xD4;
+
+/// STATUS (table 296): FSMMAIN, which is ACTIVE whenever a program reads it,
+/// and BOOTMODE.
+const ACTIVE: u32 = 1;
+const BOOTMODE_AT: u32 = 18;
+const FROM_DEEP_SLEEP: u32 = 1;
+
+/// REFFASTWKUP (table 302) and SRAMCTRL (table 314), which do nothing here.
+const REFFASTWKUP_BITS: u32 = 3;
+const REFFASTWKUP_RESET: u32 = 1;
+const SRAMCTRL_BITS: u32 = 0x1FF;
+const SRAMCTRL_RESET: u32 = 1;
+/// The bits of MISCCTRL (table 308) that do nothing here: LDODEEPSLEEPREF,
+/// LDOMEMHIGHZMODE, LOWPWR_FLASH_BUF and DISABLE_BLEED. The others are for the
+/// wake-up pins of deep power-down mode.
+const MISCCTRL_BITS: u32 = 7 | 1 << 12;
 
 /// RESETCTRL (table 297). Bits 0 to 2 let resets through that have no model.
 const SWRRESETENABLE: u32 = 1 << 3;
@@ -111,11 +153,11 @@ pub(crate) const PDEN_AUXBIAS: u32 = 1 << 19;
 const PDEN_LDOXO32M: u32 = 1 << 20;
 pub(crate) const PDEN_PLL0_SSCG: u32 = 1 << 23;
 /// The main crystal oscillator needs its regulator too.
-const MAIN: u32 = PDEN_XTAL32M | PDEN_LDOXO32M;
+pub(crate) const MAIN: u32 = PDEN_XTAL32M | PDEN_LDOXO32M;
 /// Its value after reset, by table 295.
 pub(crate) const PDRUNCFG0_RESET: u32 = 0x00DE_FFC4;
 /// The bits of the blocks. The others are reserved.
-const PDEN: u32 = 0x00DC_3FC8;
+pub(crate) const PDEN: u32 = 0x00DC_3FC8;
 
 /// The frequencies of the main crystal (data sheet section 7.22.1).
 const MAIN_HZ: std::ops::RangeInclusive<u64> = 16_000_000..=32_000_000;
@@ -123,20 +165,28 @@ const SLOW_HZ: u64 = 32_768;
 const MAIN_START: Time = Time::from_us(1_000);
 const SLOW_START: Time = Time::from_us(500_000);
 
+/// From an event in deep-sleep mode to a handler's first instructions, in
+/// microseconds (data sheet table 28).
+const DEEP_SLEEP_WAKE_US: u64 = 64;
+
 /// The registers the model implements. The others are faults.
 pub(crate) const REGISTERS: &[Modelled] = &[
+    Modelled { name: "STATUS", offset: STATUS, reset: None },
     Modelled { name: "RESETCTRL", offset: RESETCTRL, reset: Some(0) },
     Modelled { name: "DCDC0", offset: DCDC0, reset: Some(DCDC0_RESET) },
     Modelled { name: "LDOPMU", offset: LDOPMU, reset: Some(LDOPMU_RESET) },
+    Modelled { name: "REFFASTWKUP", offset: REFFASTWKUP, reset: Some(REFFASTWKUP_RESET) },
     Modelled { name: "COMP", offset: COMP, reset: Some(COMP_RESET) },
     Modelled { name: "STATUSCLK", offset: STATUSCLK, reset: Some(STATUSCLK_RESET) },
     // What the boot ROM leaves in it.
     Modelled { name: "AOREG1", offset: AOREG1, reset: None },
+    Modelled { name: "MISCCTRL", offset: MISCCTRL, reset: Some(0) },
     Modelled { name: "RTCOSC32K", offset: RTCOSC32K, reset: Some(RTCOSC32K_RESET) },
     Modelled { name: "OSTIMER", offset: OSTIMER, reset: Some(OSTIMER_RESET) },
     Modelled { name: "PDRUNCFG0", offset: PDRUNCFG0, reset: Some(PDRUNCFG0_RESET) },
     Modelled { name: "PDRUNCFGSET0", offset: PDRUNCFGSET0, reset: None },
     Modelled { name: "PDRUNCFGCLR0", offset: PDRUNCFGCLR0, reset: None },
+    Modelled { name: "SRAMCTRL", offset: SRAMCTRL, reset: Some(SRAMCTRL_RESET) },
 ];
 
 /// The registers of the PMC.
@@ -149,6 +199,10 @@ pub(crate) struct Pmc {
     dcdc0: u32,
     ldopmu: u32,
     pdruncfg0: u32,
+    miscctrl: u32,
+    sramctrl: u32,
+    /// BOOTMODE of STATUS.
+    boot_mode: u32,
     /// The flag of the last reset in AOREG1, if that was one of the chip's.
     cause: Option<u32>,
     /// The core asked for the reset that comes.
@@ -170,6 +224,7 @@ struct Kept {
     rtc_oscillator: bool,
     /// OSTIMER.
     ostimer: u32,
+    reffastwkup: u32,
 }
 
 impl Kept {
@@ -179,6 +234,7 @@ impl Kept {
         slow_crystal: None,
         rtc_oscillator: true,
         ostimer: OSTIMER_RESET,
+        reffastwkup: REFFASTWKUP_RESET,
     };
 }
 
@@ -193,6 +249,9 @@ impl Pmc {
             dcdc0: DCDC0_RESET,
             ldopmu: LDOPMU_RESET,
             pdruncfg0: PDRUNCFG0_RESET,
+            miscctrl: 0,
+            sramctrl: SRAMCTRL_RESET,
+            boot_mode: 0,
             cause: Some(POR),
             core_asked: false,
             kept: Kept::RESET,
@@ -205,9 +264,9 @@ impl Pmc {
         if (value ^ PDRUNCFG0_RESET) & !PDEN != 0 {
             return Err(Refused::Unmodelled("a change of a reserved bit of PDRUNCFG0"));
         }
-        let mut clocks = cx.shared::<Shared>().clocks;
-        clocks.powered_down = value;
-        let changed = self.pdruncfg0 ^ value;
+        let before = cx.shared::<Shared>().clocks;
+        let changed = before.powered_down ^ value;
+        let mut clocks = before.powered(value);
         if changed & MAIN != 0 {
             clocks.main_crystal = match value & MAIN {
                 0 => {
@@ -243,6 +302,15 @@ impl Pmc {
     }
 }
 
+/// Have the register `field` be `value`, if that is only of `bits`.
+fn held(field: &mut u32, value: u32, bits: u32) -> Result<(), Refused> {
+    if value & !bits != 0 {
+        return Err(Refused::Unmodelled(RESERVED));
+    }
+    *field = value;
+    Ok(())
+}
+
 const MISSING_MAIN: &str =
     "the main crystal oscillator on a board without a crystal between XTAL32M_P and XTAL32M_N";
 
@@ -269,6 +337,10 @@ impl Block for Pmc {
                 let ok = if runs { XTAL32KOK } else { 0 };
                 Ok(STATUSCLK_RESET & !XTAL32KOSCFAILURE | failure | ok)
             }
+            STATUS => Ok(ACTIVE | self.boot_mode << BOOTMODE_AT),
+            REFFASTWKUP => Ok(self.kept.reffastwkup),
+            MISCCTRL => Ok(self.miscctrl),
+            SRAMCTRL => Ok(self.sramctrl),
             RESETCTRL => Ok(self.resetctrl),
             DCDC0 => Ok(self.dcdc0),
             LDOPMU => Ok(self.ldopmu),
@@ -320,6 +392,13 @@ impl Block for Pmc {
                 self.ldopmu = value;
                 Ok(())
             }
+            REFFASTWKUP => held(&mut self.kept.reffastwkup, value, REFFASTWKUP_BITS),
+            SRAMCTRL => held(&mut self.sramctrl, value, SRAMCTRL_BITS),
+            MISCCTRL if value & !MISCCTRL_BITS != 0 => Err(Refused::Unmodelled(
+                "the wake-up pins of deep power-down mode in MISCCTRL, or a reserved bit",
+            )),
+            MISCCTRL => held(&mut self.miscctrl, value, MISCCTRL_BITS),
+            STATUS => Err(Refused::Unmodelled("a write to a register that is only read")),
             // "Though it is readable and writable, it can not be modified by
             // any application."
             AOREG1 => Err(Refused::Unmodelled("a write to the boot ROM's AOREG1")),
@@ -378,6 +457,7 @@ impl Block for Pmc {
         self.resetctrl = 0;
         (self.dcdc0, self.ldopmu) = (DCDC0_RESET, LDOPMU_RESET);
         self.pdruncfg0 = PDRUNCFG0_RESET;
+        (self.miscctrl, self.sramctrl, self.boot_mode) = (0, SRAMCTRL_RESET, 0);
         let clocks = &mut cx.shared_mut::<Shared>().clocks;
         clocks.on_slow_crystal = self.kept.rtcosc32k & SEL != 0;
         clocks.slow_crystal = self.kept.slow_crystal;
@@ -385,6 +465,26 @@ impl Block for Pmc {
         clocks.ostimer = self.kept.ostimer;
         clocks.slow_crystal_settle();
         self.resumes = true;
+    }
+
+    fn sleep(&mut self, low_power: LowPower, cx: &mut BusCx) -> Result<(), Refused> {
+        let clocks = cx.shared::<Shared>().clocks;
+        if !clocks.is_on_fro_12m() {
+            return Err(Refused::Unmodelled(
+                "a low-power mode on another system clock than the 12 MHz FRO",
+            ));
+        }
+        clocks.in_deep_sleep(low_power.off).set(cx)
+    }
+
+    /// The blocks that PDRUNCFG0 powers up start again, and the core goes on
+    /// once the chip is awake.
+    fn wake(&mut self, cx: &mut BusCx) -> Result<(), Refused> {
+        self.power(self.pdruncfg0, cx)?;
+        self.boot_mode = FROM_DEEP_SLEEP;
+        let hz = cx.shared::<Shared>().clocks.system(cx.time()).map_err(Refused::Unmodelled)?.hz;
+        cx.core_halt((hz * DEEP_SLEEP_WAKE_US).div_ceil(1_000_000));
+        Ok(())
     }
 
     fn poll(&mut self, cx: &mut BusCx) {

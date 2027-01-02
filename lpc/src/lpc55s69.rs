@@ -53,6 +53,11 @@
 //! The PMC powers the oscillators and the PLLs up, sets the voltage of the
 //! DC-DC converter and has the cause of the last reset.
 //!
+//! CPU0 goes into deep-sleep mode by the boot ROM, as NXP's
+//! `POWER_EnterDeepSleep` does it, on revision 1B. The clocks stop but for the
+//! oscillators that the firmware keeps on. Power-down and deep power-down mode
+//! are faults, and so is SLEEPDEEP without the ROM.
+//!
 //! The boot ROM has the functions that erase, program, read and verify the
 //! flash, which NXP's `fsl_iap.c` calls, for a program in Secure state on
 //! revision 1B, and most of those for the protected flash region. They are not
@@ -429,7 +434,7 @@ impl Config {
             coprocessors: Vec::new,
             global_monitor: None,
             stop_on_hard_fault: false,
-            deep_sleep: false,
+            deep_sleep: true,
         })
     }
 
@@ -603,7 +608,7 @@ impl Config {
             let (start, size) = memory(self.device, name)?;
             let last = start + (size - 1);
             let id = match name {
-                "rom" => builder.peripheral("ROM", start, last, Rom),
+                "rom" => builder.peripheral("ROM", start, last, Rom::default()),
                 "nmpa" => builder.peripheral("NMPA", start, last, Nmpa { uuid: self.uuid }),
                 _ => builder.peripheral("the end of the flash", start, last, Area(RESERVED)),
             };
@@ -1098,6 +1103,7 @@ fn shared_add(
             keys: Default::default(),
             prince: prince::Registers::BOOTED,
             activation_code: None,
+            low_power: None,
             max_hz,
         }
     });
@@ -1105,6 +1111,7 @@ fn shared_add(
 
 /// How CPU1 is configured next to CPU0, which is as `first`: without the MPU,
 /// the FPU, the DSP extension and the Security Extension (UM11126 section 1.7).
+/// "CPU1 can not trigger deep-sleep" (section 13.2).
 /// SYST_CALIB is CPU1TCKCAL (section 4.5.5), which is 0 after reset too.
 fn second_config(first: v8m::Config) -> v8m::Config {
     v8m::Config {
@@ -1113,6 +1120,7 @@ fn second_config(first: v8m::Config) -> v8m::Config {
         fpu: false,
         mpu_regions: 0,
         security: v8m::Security::Absent,
+        deep_sleep: false,
         ..first
     }
 }

@@ -55,6 +55,7 @@ use microsim_core::sim::first;
 use crate::Shared;
 use crate::bus::{Block, Bus, Modelled, Refused, Requests};
 use crate::fifos::check;
+use crate::power::LowPower;
 use crate::security::{self, Denied, Master};
 use crate::signals::{Request, Signals, Wire};
 
@@ -809,6 +810,13 @@ impl Block for Hashcrypt {
 
     fn reset(&mut self, _: Reset, cx: &mut BusCx) {
         self.clear(cx);
+    }
+
+    fn sleep(&mut self, _: LowPower, cx: &mut BusCx) -> Result<(), Refused> {
+        if self.is_at_work(cx.cycle) {
+            return Err(Refused::Unmodelled("a low-power mode while it works"));
+        }
+        Ok(())
     }
 
     fn reset_alone(&mut self, cx: &mut BusCx) -> Result<(), &'static str> {

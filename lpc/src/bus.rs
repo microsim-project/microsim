@@ -18,6 +18,7 @@ use microsim_core::peripheral::{
 use microsim_core::{ComponentId, PeripheralFault};
 use microsim_desc::Chip;
 
+use crate::power::LowPower;
 use crate::syscon::Gate;
 use crate::{SECURE, Shared, security};
 
@@ -158,6 +159,16 @@ pub(crate) trait Block: Send + 'static {
         Err(Refused::Unmodelled("a signal from another peripheral"))
     }
 
+    /// CPU0 has gone into a low-power mode. See [`Peripheral::sleep`].
+    fn sleep(&mut self, _: LowPower, _cx: &mut BusCx) -> Result<(), Refused> {
+        Ok(())
+    }
+
+    /// The chip wakes from a low-power mode.
+    fn wake(&mut self, _cx: &mut BusCx) -> Result<(), Refused> {
+        Ok(())
+    }
+
     /// Do whatever is due at `cx.cycle`. See [`Peripheral::poll`].
     fn poll(&mut self, _cx: &mut BusCx) {}
 
@@ -255,6 +266,17 @@ impl<B: Block> Bus<B> {
         }
     }
 
+    /// Tell the block of a low-power mode. Without one, [`crate::rom`] refuses
+    /// the sleep.
+    fn sleep_tell(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        let told = match (mode, cx.shared::<Shared>().low_power) {
+            (Some(_), Some(low_power)) => self.block.sleep(low_power, cx),
+            (Some(_), None) => Ok(()),
+            (None, _) => self.block.wake(cx),
+        };
+        told.map_err(|refused| self.fault(self.names.base, refused))
+    }
+
     fn fault(&self, addr: u32, refused: Refused) -> PeripheralFault {
         match refused {
             Refused::NoModel => self.names.no_model(addr),
@@ -318,6 +340,10 @@ impl<B: Block> Peripheral for Bus<B> {
         self.block.reset_requested(cx)
     }
 
+    fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        self.sleep_tell(mode, cx)
+    }
+
     fn reset(&mut self, cause: Reset, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         self.waits.clear();
         self.block.reset(cause, cx);
@@ -344,6 +370,10 @@ impl<B: Block> Registers for Bus<B> {
 
     fn reset_requested(&mut self, cx: &mut BusCx) -> bool {
         self.block.reset_requested(cx)
+    }
+
+    fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<bool, PeripheralFault> {
+        self.sleep_tell(mode, cx).map(|()| false)
     }
 
     fn reset(&mut self, _: &Self, cause: Reset, cx: &mut BusCx)

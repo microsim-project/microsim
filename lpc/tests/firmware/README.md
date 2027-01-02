@@ -13,7 +13,7 @@ encrypts with the engine for that, with a key of the random number generator.
 `secret.c` has PRINCE encrypt a part of the flash, with a key of the PUF.
 `update.c` counts its starts in the flash, with the functions of the boot ROM.
 `watch.c` runs the low-power timers and feeds the watchdog until an alarm of the
-RTC. `pair` runs on both CPUs, which talk through the mailbox: `pair.c` on CPU0,
+RTC. `sleep.c` is in deep-sleep mode until an alarm or a button. `pair` runs on both CPUs, which talk through the mailbox: `pair.c` on CPU0,
 and `cpu1.c` on CPU1, with NXP's start-up code and linker script for it.
 `serial` has a serial port over USB, with TinyUSB, and a README of its own. It
 is built for USB0 and, as `serial1.elf`, for USB1.

@@ -42,9 +42,9 @@
 
 use std::array::from_fn;
 
-use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{BusCx, Reset, Signal, Size, WaitFor};
 use microsim_core::sim::net::Drive;
+use microsim_core::{Finding, PeripheralFault};
 
 use crate::Shared;
 use crate::bus::{Block, Modelled, Refused, Requests};
@@ -52,6 +52,7 @@ use crate::clocks::{RESERVED, speed_report};
 use crate::inputmux::{SCT_MUXES, sct_line};
 use crate::inputs::Inputs;
 use crate::pads::{Line, LineId, Lines, SCT_OUTPUTS};
+use crate::power::LowPower;
 use crate::signals::{SCT_REQUESTS, Signals, TRIGGER_HANDLED, Trigger, Wire, is_selected};
 use crate::syscon::Gate;
 
@@ -1113,7 +1114,7 @@ impl Sct {
         } else {
             self.state.advance(cx.cycle);
         }
-        self.is_off = GATE.check(&cx.shared::<Shared>().gates).is_err();
+        self.is_off = !cx.shared::<Shared>().has_bus_clock(GATE);
     }
 
     fn undecided_check(&mut self) -> Result<(), Refused> {
@@ -1245,6 +1246,14 @@ impl Block for Sct {
 
     fn reset_alone(&mut self, cx: &mut BusCx) -> Result<(), &'static str> {
         self.reset(Reset::Software, cx);
+        Ok(())
+    }
+
+    fn sleep(&mut self, _: LowPower, cx: &mut BusCx) -> Result<(), Refused> {
+        self.sync(cx);
+        if self.state.counters.iter().any(Counter::runs) {
+            cx.report(Finding::clock_stopped(cx.time(), "SCT"));
+        }
         Ok(())
     }
 

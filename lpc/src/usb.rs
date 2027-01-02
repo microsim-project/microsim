@@ -123,6 +123,7 @@ use crate::bus::{Block, Bus, Modelled, Refused};
 use crate::clocks::{Function, RESERVED, USB_HZ};
 use crate::pads::{LineId, line_doubt};
 use crate::pmc::{PDEN_USBFSPHY, PDEN_USBHSPHY};
+use crate::power::LowPower;
 use crate::syscon::Gate;
 use crate::{Shared, anactrl};
 
@@ -681,6 +682,15 @@ impl Block for Usb {
     /// The chip lets go of the pins.
     fn reset(&mut self, _: Reset, _: &mut BusCx) {
         self.state = State::new(self.state.kind);
+    }
+
+    fn sleep(&mut self, _: LowPower, _: &mut BusCx) -> Result<(), Refused> {
+        if self.state.is_attached() {
+            return Err(Refused::Unmodelled(
+                "a low-power mode while the device is connected (DCON)",
+            ));
+        }
+        Ok(())
     }
 
     fn reset_alone(&mut self, _: &mut BusCx) -> Result<(), &'static str> {

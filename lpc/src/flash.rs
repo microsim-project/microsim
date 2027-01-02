@@ -93,6 +93,7 @@ use microsim_core::sim::{Time, first};
 
 use crate::bus::{Block, Bus, Modelled, Refused, Requests};
 use crate::clocks::RESERVED;
+use crate::power::LowPower;
 use crate::prince::{Cipher, Coding};
 use crate::{SECURE, Shared, pfr, security};
 
@@ -606,6 +607,14 @@ impl Block for Flash {
         Ok(())
     }
 
+    /// "Flash and ROM are shut down" in deep-sleep mode (section 13.2.3).
+    fn sleep(&mut self, _: LowPower, _: &mut BusCx) -> Result<(), Refused> {
+        match self.command {
+            Some(_) => Err(Refused::Unmodelled("a low-power mode during a flash command")),
+            None => Ok(()),
+        }
+    }
+
     /// The core may run from the flash, which the manual does not say more
     /// about.
     fn reset_alone(&mut self, _: &mut BusCx) -> Result<(), &'static str> {
@@ -675,6 +684,10 @@ impl Registers for Controller {
 
     fn signal(&mut self, signal: Signal, cx: &mut BusCx) -> Result<(), PeripheralFault> {
         Registers::signal(&mut self.0, signal, cx)
+    }
+
+    fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<bool, PeripheralFault> {
+        Registers::sleep(&mut self.0, mode, cx)
     }
 
     fn reset(&mut self, initial: &Self, cause: Reset, cx: &mut BusCx) {

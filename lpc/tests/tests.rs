@@ -25,6 +25,7 @@ mod pfr;
 mod pin_interrupts;
 mod pll;
 mod plu;
+mod power;
 mod prince;
 mod puf;
 mod resets;

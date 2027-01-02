@@ -66,7 +66,7 @@ impl Cpu1 {
     pub const RESET: Cpu1 = Cpu1 { is_clocked: true, is_held: true, is_enabled: false, vectors: 0 };
 
     /// Whether it is out of reset.
-    fn is_out(self) -> bool {
+    pub fn is_out(self) -> bool {
         self.is_enabled && !self.is_held
     }
 

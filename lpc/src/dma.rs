@@ -55,6 +55,7 @@ use microsim_core::sim::net::NetId;
 use crate::Shared;
 use crate::bus::{Block, Bus, Modelled, Refused, Requests};
 use crate::fifos::check;
+use crate::power::LowPower;
 use crate::security::{self, Denied, Master};
 use crate::signals::{Inputs, Request, Signals, Source, TRIGGER_HANDLED, Trigger, Wire, sources};
 
@@ -733,6 +734,18 @@ impl Block for Dma {
 
     fn reset(&mut self, _: Reset, _: &mut BusCx) {
         *self = Dma::new(self.number, self.irq, self.signals);
+    }
+
+    /// A transfer may not wait for its trigger or its request either, which
+    /// only HWWAKE lets a DMA serve in deep-sleep mode.
+    fn sleep(&mut self, _: LowPower, _: &mut BusCx) -> Result<(), Refused> {
+        let has_transfer = |channel: &Channel| {
+            channel.active || self.enabled && channel.enabled && channel.state == State::Valid
+        };
+        if self.busy.is_some() || self.channels.iter().any(has_transfer) {
+            return Err(Refused::Unmodelled("a low-power mode with a transfer of a DMA to come"));
+        }
+        Ok(())
     }
 
     fn reset_alone(&mut self, cx: &mut BusCx) -> Result<(), &'static str> {
