@@ -237,6 +237,22 @@ impl Timer {
         counting.time_of(self.alarm_time)
     }
 
+    /// When the alarm wakes the chip from the DORMANT state, which it is in
+    /// now, if it does: "the AON Timer must run from the LPOSC or an external
+    /// clock source" then (section 6.5.3).
+    pub(super) fn wakes_at(&self) -> Result<Option<Time>, &'static str> {
+        if self.counting.is_none() {
+            return Ok(None);
+        }
+        if !self.needs(Source::Lposc) || self.next.is_some() {
+            return Err("the DORMANT state while the always-on timer does not run from the LPOSC");
+        }
+        if self.fired && self.control & ALARM_ENAB != 0 {
+            return Err("the DORMANT state while the alarm of the always-on timer has fired");
+        }
+        Ok(self.alarm_at())
+    }
+
     /// INTR's TIMER.
     pub(super) fn has_fired(&self) -> bool {
         self.fired

@@ -152,11 +152,13 @@ struct Shared {
     /// When the RTC stops needing `clk_rtc`, or None while it is enabled:
     /// it needs it while it runs or a write is on its way to it.
     rtc_free_from: Option<Time>,
-    /// When the RTC next requests its interrupt while the chip stands still, as
-    /// worked out when that began.
-    rtc_wakes_at: Option<Time>,
-    /// A pin requests the wake from the DORMANT state.
-    pins_wake: bool,
+    /// When the RTC next requests its interrupt while the chip stands still, or
+    /// the RP2350's always-on timer has its alarm, as worked out when that
+    /// began.
+    timer_wakes_at: Option<Time>,
+    /// The banks with a pin that requests the wake from the DORMANT state, one
+    /// bit each.
+    pins_wake: u32,
     /// The net of the RUN pin.
     run: NetId,
     /// What the brown-out detector watches, while it is enabled.
@@ -259,8 +261,8 @@ impl Shared {
             gated: [].into(),
             timers,
             rtc_free_from: Some(Time::ZERO),
-            rtc_wakes_at: None,
-            pins_wake: false,
+            timer_wakes_at: None,
+            pins_wake: 0,
             run,
             brown_out: None,
             bank0_released: Time::ZERO,

@@ -36,6 +36,21 @@ use super::{Bus, Cpu, Exclusive, compressed};
 use crate::encoding::{imm_b, imm_j, opcode};
 use crate::{Answer, Cycles, Progress, Size};
 
+/// A sleep with msleep.POWERDOWN, for which the core releases its external
+/// power request, as the chip tells the peripherals.
+pub const DEEP_SLEEP: u32 = 0;
+
+/// Any other sleep of WFI or h3.block, in which the core keeps the request, as
+/// the chip tells the peripherals.
+pub const STALL: u32 = 2;
+
+/// What the chip is being told of the core.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Telling {
+    Sleeps,
+    Wakes,
+}
+
 /// A microcontroller with a Hazard3 core: a device in a [`Sim`](sim::Sim).
 pub type Mcu = Machine<Hart>;
 
@@ -121,6 +136,10 @@ pub struct Hart {
     monitor: Monitor,
     /// The core waits for the chip to take a finding, and not for an access.
     reporting: bool,
+    /// The chip knows that the core sleeps.
+    told: bool,
+    /// The core waits for the chip to be told of its sleep.
+    telling: Option<Telling>,
     /// The cycles of the jump to itself that the core goes round, if it does.
     spinning: Option<Cycles>,
     /// The access before which the instruction in progress has let the chip's
@@ -354,6 +373,8 @@ impl Hart {
             config,
             monitor: Monitor::default(),
             reporting: false,
+            told: false,
+            telling: None,
             spinning: None,
             paused: None,
             event_sent: false,
@@ -450,6 +471,7 @@ impl Core for Hart {
         self.cpu.reset();
         self.monitor = Monitor::default();
         self.reporting = false;
+        (self.told, self.telling) = (false, None);
         self.spinning = None;
         self.paused = None;
         self.event_sent = false;
@@ -473,6 +495,13 @@ impl Core for Hart {
         chip: &Chip,
     ) -> Result<Step, ComponentFault> {
         self.cpu.irq_lines_set(lines.low());
+        if self.told {
+            if !self.cpu.has_work() {
+                return Ok(Step::Idle(1));
+            }
+            self.telling = Some(Telling::Wakes);
+            return Ok(Step::Waiting(self.cpu.now(), Request::Sleep(None)));
+        }
         self.spinning = None;
         let (at, start) = (self.cpu.pc, self.cpu.now());
         // What guards a memory goes by where the code runs, and not by where
@@ -483,7 +512,11 @@ impl Core for Hart {
         self.unblock_feed_back();
         let progress = progress?;
         match progress {
-            Progress::Asleep => Ok(Step::Idle(1)),
+            Progress::Asleep => {
+                let mode = if self.cpu.has_released_power() { DEEP_SLEEP } else { STALL };
+                self.telling = Some(Telling::Sleeps);
+                Ok(Step::Waiting(self.cpu.now(), Request::Sleep(Some(mode))))
+            }
             Progress::Waiting(request) => Ok(self.waiting(request)),
             Progress::Illegal { .. } => {
                 self.reporting = true;
@@ -510,6 +543,11 @@ impl Core for Hart {
     ) -> Result<Step, ComponentFault> {
         if std::mem::take(&mut self.reporting) {
             return answer.map(|_| Step::Running);
+        }
+        if let Some(telling) = self.telling.take() {
+            answer?;
+            self.told = telling == Telling::Sleeps;
+            return Ok(if self.told { Step::Idle(1) } else { Step::Running });
         }
         let mut answer = answer;
         let mut reached = 0;

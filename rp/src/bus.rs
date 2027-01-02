@@ -11,7 +11,7 @@ use microsim_core::peripheral::{BusCx, MemoryMapped, Peripheral, Reset, Signal, 
 use microsim_core::{ComponentId, Finding, PeripheralFault};
 use microsim_desc::Peripheral as Described;
 
-use crate::clocks::gates::{self, Mask};
+use crate::clocks::gates::Mask;
 use crate::{BLOCK, Shared};
 
 /// The fault of an access to the RP2350's second copy of a peripheral.
@@ -401,11 +401,12 @@ impl<B: Block> Bus<B> {
     }
 
     /// Report an access while the peripheral's clock is gated. Returns whether
-    /// a read gives the register then, as [`gates::without_clock`] has it, or
+    /// a read gives the register then, as [`Layout::without_clock`](crate::clocks::gates::Layout::without_clock) has it, or
     /// None if the clock runs. An access of which that is not known is refused.
     fn without_clock(&self, cx: &mut BusCx) -> Result<Option<bool>, PeripheralFault> {
         let refused = self.clock_check(cx);
-        let Some((by, reads)) = refused.is_err().then(|| gates::without_clock(self.gate)).flatten()
+        let layout = cx.shared::<Shared>().clocks.gates.layout;
+        let Some((by, reads)) = refused.is_err().then(|| layout.without_clock(self.gate)).flatten()
         else {
             return refused.map(|()| None);
         };
@@ -571,6 +572,13 @@ impl<B: Block> Peripheral for Bus<B> {
 
     fn waker_set(&mut self, waker: Waker) {
         self.block.waker_set(waker);
+    }
+
+    /// One whose clock runs again looks at what it has to do: see
+    /// [`crate::clocks::gates::CLOCK_RUNS`].
+    fn signal(&mut self, _: Signal, cx: &mut BusCx) -> Result<(), PeripheralFault> {
+        self.poll(cx);
+        Ok(())
     }
 
     fn sleep(&mut self, mode: Option<u32>, cx: &mut BusCx) -> Result<(), PeripheralFault> {

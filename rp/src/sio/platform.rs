@@ -8,6 +8,9 @@
 //! indicated in the MTIME registers is greater than or equal to that core's
 //! MTIMECMP".
 //!
+//! It stands still while the SIO or the tick generators have no clock, which
+//! the datasheet does not say of it.
+//!
 //! The DBGPAUSE bits of MTIME_CTRL hold their value, as nothing here debugs the
 //! cores.
 
@@ -50,6 +53,8 @@ pub(super) struct Platform {
     zero: u64,
     /// Its time while EN is clear.
     stopped: Option<u64>,
+    /// Its time while the SIO has no clock.
+    gated: Option<u64>,
     /// MTIMECMP and MTIMECMPH of each core.
     compare: [u64; 2],
     /// The comparators have nothing more to do until a register is written.
@@ -76,6 +81,7 @@ impl Platform {
             ctrl: DBGPAUSE | EN,
             zero: 0,
             stopped: None,
+            gated: None,
             compare: [u64::MAX; 2],
             settled: false,
             requests: Requests::default(),
@@ -91,7 +97,8 @@ impl Platform {
     }
 
     fn time(&self, cx: &BusCx) -> u64 {
-        self.stopped.unwrap_or_else(|| self.raw(cx).wrapping_sub(self.zero))
+        let held = self.gated.or(self.stopped);
+        held.unwrap_or_else(|| self.raw(cx).wrapping_sub(self.zero))
     }
 
     /// Have the timer go on from `time`, or stand still there.
@@ -152,6 +159,7 @@ impl Platform {
     /// Request the interrupts as they are at `cx.cycle`, and have the chip poll
     /// the SIO when the next comparator matches.
     pub(super) fn poll(&mut self, wake: &mut Wake, cx: &mut BusCx) {
+        self.gate_follow(cx);
         if self.settled {
             return;
         }
@@ -166,10 +174,25 @@ impl Platform {
         wake.set(at, cx);
     }
 
+    /// Stand still while the gate of the SIO's clock is closed, and go on from
+    /// there.
+    fn gate_follow(&mut self, cx: &BusCx) {
+        let gates = &cx.shared::<Shared>().clocks.gates;
+        match (gates.has(gates.layout.of_registers("SIO")), self.gated) {
+            (false, None) => self.gated = Some(self.time(cx)),
+            (true, Some(time)) => {
+                self.gated = None;
+                self.time_set(time, cx);
+            }
+            _ => return,
+        }
+        self.settled = false;
+    }
+
     /// The cycle at which the time is `ahead` more than it is at `cx.cycle`, if
     /// the timer runs.
     fn cycle_ahead(&self, ahead: u64, cx: &BusCx) -> Option<u64> {
-        if self.stopped.is_some() {
+        if self.gated.or(self.stopped).is_some() {
             return None;
         }
         if self.ctrl & FULLSPEED != 0 {

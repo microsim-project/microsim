@@ -1,5 +1,7 @@
 //! The DORMANT state, in which every clock of the chip stands still: RP2040
-//! datasheet sections 2.11.3, 2.16.5 and 2.17.7.
+//! datasheet sections 2.11.3, 2.16.5 and 2.17.7, and RP2350 datasheet sections
+//! 6.5.3, 8.2.6 and 8.3.10. Sections and tables are the RP2040's where nothing
+//! else is said.
 //!
 //! A write of the keyword to DORMANT of the oscillator that `clk_ref` and
 //! `clk_sys` run from stops it, and the chip stands still from the edge after
@@ -16,6 +18,11 @@
 //! The tick generators lose the time. What they count goes on as if the chip's
 //! clocks had run through.
 //!
+//! On the RP2350 the pins of IO_QSPI wake the chip too, and the alarm of the
+//! always-on timer does in place of the RTC. That timer counts on if it has the
+//! low-power oscillator, which does not stop. `clk_ref` may run from that
+//! oscillator as well, while `clk_sys` is on the one that stops.
+//!
 //! An external clock "is not affected", so the RTC counts on if `clk_rtc` comes
 //! from a pin.
 //!
@@ -23,8 +30,10 @@
 //! from, or that is a clock on XIN, a PLL that runs on entry, which "will be
 //! corrupted", and the resus circuit or the frequency counter at work. So are a
 //! generator that runs from anything but `clk_sys`, and an RTC that is enabled
-//! and whose clock is not a pin's. Without an interrupt "the XOSC or ROSC will
-//! never restart", and the chip stands still to the end of the run.
+//! and whose clock is not a pin's. On the RP2350 so are an always-on timer that
+//! runs from the crystal, and one whose alarm has fired on entry. Without an
+//! interrupt "the XOSC or ROSC will never restart", and the chip stands still
+//! to the end of the run.
 // TODO: check on hardware whether a low RUN pin needs no clock, what an RTC
 // that requests its interrupt on entry does, which is a fault here, and whether
 // the chip runs before the crystal oscillator's STABLE is set.
@@ -118,13 +127,13 @@ impl Tree {
     ) -> Result<(), Refused> {
         let (shared, now) = (cx.shared::<Shared>(), cx.time());
         self.stop_check(oscillator, shared, now).map_err(Refused::Unmodelled)?;
-        if shared.pins_wake {
+        if shared.pins_wake != 0 {
             return Ok(());
         }
         let (edge, hz) = (cx.cycle + 1, cx.clock.rate());
         let from = cx.clock.time_of_edge(edge);
         let still = Some(Still { edge, from, to: NEVER, woken: None, restart });
-        cx.shared_mut::<Shared>().rtc_wakes_at = None;
+        cx.shared_mut::<Shared>().timer_wakes_at = None;
         cx.shared_mut::<Shared>().clocks = Tree { still, ..self.settled() };
         cx.clock_switch(edge, hz, NEVER);
         Ok(())
@@ -143,7 +152,11 @@ impl Tree {
             _ => false,
         };
         let sys = self.sys_source()?;
-        if !is_it(self.ref_source()?) || !(is_it(sys) || matches!(sys, Source::Ref)) {
+        // The low-power oscillator, which the RP2350's clk_ref can run from,
+        // runs on in any case.
+        let on_lposc = matches!(self.ref_source()?, Source::Lposc) && is_it(sys);
+        if !on_lposc && (!is_it(self.ref_source()?) || !(is_it(sys) || matches!(sys, Source::Ref)))
+        {
             return Err("DORMANT of an oscillator that clk_ref and clk_sys do not both run from");
         }
         if oscillator == Oscillator::Crystal && self.xosc.is_none_or(|xosc| xosc.on_clock) {
@@ -194,9 +207,9 @@ pub(super) fn follow(waker: Option<&Waker>, cx: &mut BusCx) {
         return;
     }
     let after = |at: Time| at.max(now) + still.restart;
-    let woken = match shared.pins_wake {
+    let woken = match shared.pins_wake != 0 {
         true => Some(after(now)),
-        false => shared.rtc_wakes_at.map(after),
+        false => shared.timer_wakes_at.map(after),
     };
     let (run, brown_out) = (shared.run, shared.brown_out);
     let reset = (cx.nets.level(run) == Level::Low).then_some(now);

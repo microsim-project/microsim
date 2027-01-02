@@ -374,6 +374,8 @@ pub struct Cpu {
     asleep: bool,
     /// How many cycles later than from a plain stall it will wake.
     powering_up: Cycles,
+    /// The bits of msleep that the sleep is with: 0 for a plain stall.
+    depth: u32,
     /// The core sleeps on h3.block, which an unblock signal also wakes.
     blocked: bool,
     /// An unblock signal came since the last h3.block that slept or fell
@@ -417,6 +419,7 @@ impl Cpu {
             pending: None,
             asleep: false,
             powering_up: 0,
+            depth: 0,
             blocked: false,
             unblocked: false,
             unblocking: false,
@@ -488,6 +491,12 @@ impl Cpu {
         std::mem::take(&mut self.unblocking)
     }
 
+    /// Whether the core, which sleeps, has released its external power request,
+    /// with msleep.POWERDOWN.
+    pub(super) fn has_released_power(&self) -> bool {
+        self.depth & MSLEEP_POWERDOWN != 0
+    }
+
     /// Whether the next step takes an interrupt, rather than run an
     /// instruction.
     pub fn interrupt_pending(&self) -> bool {
@@ -497,12 +506,15 @@ impl Cpu {
     /// Let time pass until cycle `cycle` without executing anything, as
     /// while the core sleeps.
     ///
-    /// mcycle counts on: a WFI stalls the pipeline, and the clock runs.
-    /// RP2350 datasheet f6dffdf503a8, section 3.8.6.3.
+    /// mcycle counts on: a WFI stalls the pipeline, and the clock runs. It does
+    /// not in a sleep with msleep.DEEPSLEEP, which has most of the core without
+    /// its clock. RP2350 datasheet f6dffdf503a8, section 3.8.6.3 and table 433.
     pub fn skip_until(&mut self, cycle: u64) {
         if let Some(cycles) = cycle.checked_sub(self.now).filter(|&cycles| cycles > 0) {
             self.now = cycle;
-            self.csrs.count_idle(cycles);
+            if !(self.asleep && self.depth & MSLEEP_DEEPSLEEP != 0) {
+                self.csrs.count_idle(cycles);
+            }
         }
     }
 
@@ -1050,8 +1062,9 @@ impl Cpu {
     /// sleep if it sleeps. RP2350 datasheet f6dffdf503a8, sections 3.8.1.23 and
     /// 3.8.6.3, and table 384. See [`Cpu::power_up`] for msleep.
     fn wfi(&mut self) -> Result<(), Trap> {
-        let power_up = self.power_up("WFI with msleep.DEEPSLEEP or msleep.POWERDOWN")?;
+        let power_up = self.power_up("WFI with msleep.POWERDOWN")?;
         self.asleep = self.csrs.ready() == 0;
+        self.depth = self.csrs.msleep;
         self.powering_up = if self.asleep { power_up } else { 0 };
         self.released = true;
         Ok(())
@@ -1064,13 +1077,17 @@ impl Cpu {
     /// goes on the cycle after it has that: [`Config::power_up`]. Hazard3's
     /// hdl/hazard3_power_ctrl.v at commit 86fc4e3. What wakes it in the first
     /// three cycles, in which it gives up the power, does so later still, which
-    /// the model leaves out. msleep.DEEPSLEEP, which gates the core's clock,
-    /// has no model, and stops the run with `what`. So does POWERDOWN on a chip
-    /// that does not say how long it takes.
+    /// the model leaves out. On a chip that does not say how long it takes,
+    /// POWERDOWN stops the run with `what`.
+    ///
+    /// msleep.DEEPSLEEP, which gates the core's clock, "adds one cycle to the
+    /// wakeup latency" (RP2350 datasheet f6dffdf503a8, table 433). It is the
+    /// cycle that POWERDOWN takes too.
     fn power_up(&self, what: &'static str) -> Result<Cycles, Trap> {
         match (self.csrs.msleep & (MSLEEP_DEEPSLEEP | MSLEEP_POWERDOWN), self.config.power_up) {
             (0, _) => Ok(0),
-            (MSLEEP_POWERDOWN, Some(cycles)) => Ok(1 + cycles),
+            (MSLEEP_DEEPSLEEP, _) => Ok(1),
+            (_, Some(cycles)) => Ok(1 + cycles),
             _ => Err(self.unsupported(what)),
         }
     }
@@ -1085,9 +1102,7 @@ impl Cpu {
     fn block(&mut self) -> Result<(), Trap> {
         let power_up = match self.csrs.msleep & MSLEEP_SLEEPONBLOCK {
             0 => 0,
-            _ => self.power_up(
-                "h3.block with msleep.SLEEPONBLOCK and msleep.DEEPSLEEP or msleep.POWERDOWN",
-            )?,
+            _ => self.power_up("h3.block with msleep.SLEEPONBLOCK and msleep.POWERDOWN")?,
         };
         if self.unblocked || self.csrs.ready() != 0 {
             self.unblocked = false;
@@ -1095,6 +1110,7 @@ impl Cpu {
             self.asleep = true;
             self.blocked = true;
             self.powering_up = power_up;
+            self.depth = if power_up == 0 { 0 } else { self.csrs.msleep };
         }
         self.released = true;
         Ok(())

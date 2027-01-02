@@ -56,6 +56,11 @@ What changes for users of `microsim-riscv`.
 - Breaking: the noun comes first in the names of functions.
 - Breaking: uses `microsim-core` 0.3.0 and `microsim-loader` 0.3.0.
 - Needs Rust 1.95 or later. It was 1.91.
+- Hazard3: a sleep with MSLEEP.DEEPSLEEP has a model. It wakes a cycle later, and
+  mcycle stands still in it. It stopped the run.
+- The peripherals of a `hazard3::mcu` hear of each sleep and wake of a core, with
+  the mode `hazard3::mcu::DEEP_SLEEP` if it has released its power and
+  `hazard3::mcu::STALL` if not.
 
 ## 0.2.0
 

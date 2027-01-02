@@ -33,9 +33,7 @@ use microsim_core::sim::{Time, first};
 use crate::Shared;
 use crate::bus::{Block, Bus, Modelled, Refused};
 use crate::clocks::Tree;
-#[cfg(feature = "rp2040")]
-use crate::clocks::gates;
-use crate::clocks::gates::Mask;
+use crate::clocks::gates::{self, Mask};
 
 const TIMEHW: u32 = 0x00;
 const TIMELW: u32 = 0x04;
@@ -73,8 +71,8 @@ pub(crate) struct Variant {
     pub registers: &'static [Modelled],
     /// The name of each timer in RESETS, and its tick generator.
     clocks: &'static [(&'static str, usize)],
-    /// The gate of `clk_sys` to each.
-    gate: fn(&str) -> Mask,
+    /// The chip's gates, of which each has one for its `clk_sys`.
+    gates: &'static gates::Layout,
     /// They have LOCKED and SOURCE.
     locks: bool,
     /// The reserved bits of DBGPAUSE that read as 1.
@@ -85,7 +83,7 @@ pub(crate) struct Variant {
 pub(crate) const RP2040: Variant = Variant {
     registers: REGISTERS,
     clocks: &[("TIMER", crate::clocks::WATCHDOG_TICK)],
-    gate: gates::of_registers,
+    gates: &gates::RP2040,
     locks: false,
     dbgpause: 0,
 };
@@ -96,7 +94,7 @@ pub(crate) const RP2040: Variant = Variant {
 pub(crate) const RP2350: Variant = Variant {
     registers: RP2350_REGISTERS,
     clocks: &[("TIMER0", crate::ticks::TIMER0), ("TIMER1", crate::ticks::TIMER0 + 1)],
-    gate: |_| 0,
+    gates: &gates::RP2350,
     locks: true,
     dbgpause: 1,
 };
@@ -107,7 +105,7 @@ impl Variant {
         let counter = |&(name, generator)| Counter {
             name,
             generator,
-            gate: (self.gate)(name),
+            gate: self.gates.of_registers(name),
             stopped: None,
             zero: 0,
             of_clk_sys: false,
@@ -145,8 +143,9 @@ pub(crate) struct Counter {
 
 impl Counter {
     /// Whether an alarm waits for a time worked out from the clocks.
-    pub(crate) fn needs_clocks(&self) -> bool {
-        self.armed && !self.of_clk_sys && self.stopped.is_none()
+    /// It does not while it has no clock of its own in `clocks`, or had none.
+    pub(crate) fn needs_clocks(&self, clocks: &Tree) -> bool {
+        self.armed && !self.of_clk_sys && self.stopped.is_none() && clocks.gates.has(self.gate)
     }
 
     /// How far what it counts has come by `now`, at the cycle `cycle` of

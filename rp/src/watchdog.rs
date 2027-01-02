@@ -59,7 +59,7 @@ use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{BusCx, Reset};
 
 use crate::bus::{Block, Modelled, Refused};
-use crate::clocks::{Tree, WATCHDOG_TICK, gates};
+use crate::clocks::{Tree, WATCHDOG_TICK};
 use crate::wake::Wake;
 use crate::{Shared, ticks};
 
@@ -320,8 +320,8 @@ impl Block for Watchdog {
     /// The chip polls the block after each change of the clocks too, which
     /// moves the cycle at which the counter reaches 0.
     fn poll(&mut self, cx: &mut BusCx) {
-        let gate = gates::of_registers("WATCHDOG");
-        if self.counts() && !cx.shared::<Shared>().clocks.gates.has(gate) {
+        let gates = &cx.shared::<Shared>().clocks.gates;
+        if self.counts() && !gates.has(gates.layout.of_registers("WATCHDOG")) {
             let what = "the watchdog without its clock while it is enabled";
             return cx.fault(PeripheralFault::Unmodelled { what });
         }

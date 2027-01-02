@@ -38,6 +38,8 @@ mod rp2350_random;
 #[cfg(feature = "rp2350")]
 mod rp2350_sio;
 #[cfg(feature = "rp2350")]
+mod rp2350_sleep;
+#[cfg(feature = "rp2350")]
 mod rp2350_spi;
 #[cfg(feature = "rp2350")]
 mod rp2350_sysinfo;

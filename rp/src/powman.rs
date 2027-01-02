@@ -21,8 +21,10 @@ mod timer;
 
 use std::task::Waker;
 
+use microsim_core::PeripheralFault;
 use microsim_core::peripheral::{BusCx, Reset};
 
+use crate::Shared;
 use crate::bus::{Block, Modelled, Refused, Requests};
 use crate::wake::Wake;
 
@@ -263,6 +265,16 @@ impl Block for Powman {
 
     fn poll(&mut self, cx: &mut BusCx) {
         self.settle(cx);
+        let shared = cx.shared::<Shared>();
+        if shared.clocks.is_dormant(cx.time()) {
+            match self.timer.wakes_at() {
+                Ok(at) if at != shared.timer_wakes_at => {
+                    cx.shared_mut::<Shared>().timer_wakes_at = at;
+                }
+                Ok(_) => {}
+                Err(what) => cx.fault(PeripheralFault::Unmodelled { what }),
+            }
+        }
     }
 
     fn waker_set(&mut self, waker: Waker) {

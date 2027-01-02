@@ -81,7 +81,7 @@ fn gated(peripheral: &str) -> Fault {
 #[track_caller]
 fn assert_gated(read: Result<u32, Fault>, peripheral: &str) {
     let fault = read.expect_err(peripheral);
-    match (super::without_clock(super::of_registers(peripheral)), &fault) {
+    match (super::RP2040.without_clock(super::RP2040.of_registers(peripheral)), &fault) {
         (
             Some((by, _)),
             Fault::Component { fault: ComponentFault::Finding { kind, by: named, .. }, .. },
@@ -193,7 +193,7 @@ fn a_peripheral_without_its_clock_cannot_be_accessed() {
         // The atomic clear and set.
         write(&mut chip, register + 0x3000, 1 << bit);
         assert_gated(chip.read(address, Size::Word), name);
-        if super::without_clock(super::of_registers(name)).is_none() {
+        if super::RP2040.without_clock(super::RP2040.of_registers(name)).is_none() {
             assert_eq!(chip.write(address, Size::Word, 0), Err(gated(name)));
         }
         write(&mut chip, register + 0x2000, 1 << bit);

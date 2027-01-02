@@ -4376,18 +4376,50 @@ fn a_jump_after_wfi_goes_out_while_it_waits() {
     assert_eq!(machine.cpu.pc, 16);
 }
 
-/// WFI with msleep set to gate the clock or power down stops the run,
-/// until the core models those sleep states.
+/// WFI with msleep.POWERDOWN stops the run on a chip that does not say how long
+/// it takes to give the core its power back.
 ///
 /// RP2350 datasheet f6dffdf503a8, table 433.
 #[test]
-fn wfi_into_a_deep_sleep_state_stops_the_run() {
+fn wfi_without_power_on_a_chip_that_does_not_model_it_stops_the_run() {
     for elf in [
-        riscv_asm!(march = "rv32i_zicsr", "csrwi 0xbf0, 1\nwfi"),
         riscv_asm!(march = "rv32i_zicsr", "csrwi 0xbf0, 2\nwfi"),
+        riscv_asm!(march = "rv32i_zicsr", "csrwi 0xbf0, 3\nwfi"),
     ] {
-        let what = "WFI with msleep.DEEPSLEEP or msleep.POWERDOWN";
+        let what = "WFI with msleep.POWERDOWN";
         assert_eq!(fault(elf), ComponentFault::Unsupported { pc: 4, what });
+    }
+}
+
+/// With msleep.DEEPSLEEP the core has no clock while it sleeps, so that mcycle
+/// stands still, and wakes a cycle later.
+///
+/// RP2350 datasheet f6dffdf503a8, table 433: "This adds one cycle to the wakeup
+/// latency."
+#[test]
+fn a_core_without_its_clock_does_not_count_cycles() {
+    let elf = riscv_asm!(
+        march = "rv32i_zicsr",
+        "
+        csrw mcountinhibit, zero
+        csrw 0xbf0, a0
+        slt x0, x0, x0
+        csrr a0, mcycle
+        j .
+        "
+    );
+    for (msleep, counted, wake) in [(4, 100, 1), (5, 0, 2), (1, 100, 1)] {
+        let mut machine = machine(elf);
+        machine.cpu.set_x(A0, msleep);
+        assert_eq!(machine.run(MAX_STEPS as u64), Ok(Stop::Asleep));
+        let now = machine.cycles();
+        machine.cpu.skip_until(now + 100);
+        machine.cpu.unblock();
+        assert_eq!(machine.run(MAX_STEPS as u64), Ok(Stop::Halted));
+        // The cycles before the sleep, and the one that a plain wake takes.
+        assert_eq!(machine.cpu.x(A0), 3 + counted + 1, "{msleep}");
+        // The wake, the read of mcycle and the jump to itself.
+        assert_eq!(machine.cycles() - now, 100 + wake + 4, "{msleep}");
     }
 }
 
@@ -4550,13 +4582,13 @@ fn other_slts_to_x0_are_no_ops() {
 
 /// h3.block is a plain stall unless msleep.SLEEPONBLOCK is set.
 ///
-/// With it set, h3.block into a deep sleep state stops the run, until the
-/// core models those.
+/// With it set, h3.block with msleep.POWERDOWN stops the run on a chip that
+/// does not model that.
 ///
 /// RP2350 datasheet f6dffdf503a8, table 433.
 #[test]
-fn h3_block_into_a_deep_sleep_state_stops_the_run() {
-    for msleep in [1, 2] {
+fn h3_block_without_power_on_a_chip_that_does_not_model_it_stops_the_run() {
+    for msleep in [2, 3] {
         let elf = riscv_asm!(
             march = "rv32i_zicsr",
             "
@@ -4571,7 +4603,7 @@ fn h3_block_into_a_deep_sleep_state_stops_the_run() {
         assert_eq!(stall.run(MAX_STEPS as u64), Ok(Stop::Halted));
         let mut deep = machine(elf);
         deep.cpu.set_x(A0, msleep | 4);
-        let what = "h3.block with msleep.SLEEPONBLOCK and msleep.DEEPSLEEP or msleep.POWERDOWN";
+        let what = "h3.block with msleep.SLEEPONBLOCK and msleep.POWERDOWN";
         assert_eq!(deep.run(MAX_STEPS as u64), Err(ComponentFault::Unsupported { pc: 8, what }));
     }
 }

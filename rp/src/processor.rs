@@ -472,10 +472,12 @@ pub(crate) fn arm_config(
             granule: 16,
         }),
         stop_on_hard_fault: false,
-        // Section 6.5.2: with both cores asleep, SLEEP_EN0 and SLEEP_EN1 say
-        // which clocks run on. They have no model, and after reset all do.
-        // TODO: check on hardware how long the core takes to wake.
+        // Section 6.5.2: with both cores asleep, in either way, SLEEP_EN0 and
+        // SLEEP_EN1 say which clocks run on.
+        // TODO: check on hardware how long the core takes to wake, and whether
+        // SysTick counts on in deep sleep, as the RP2040's does.
         deep_sleep: true,
+        hears_sleep: true,
     }
 }
 

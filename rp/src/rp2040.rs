@@ -937,7 +937,7 @@ impl Describe for Config {
             let reset = resets::RP2040.bit(name);
             let interrupts =
                 peripheral.interrupts.iter().map(|interrupt| interrupt.number).collect();
-            let gate = gates::of_registers(name);
+            let gate = gates::RP2040.of_registers(name);
             (model.add)(&mut cx, name, (base, last), Rules { names, reset, gate, interrupts });
         }
         let Context { mut builder, sim, on_clk_peri, on_clk_sys, on_clk_usb, on_clk_adc, .. } = cx;

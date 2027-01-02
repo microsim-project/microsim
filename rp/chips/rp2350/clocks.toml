@@ -1,7 +1,7 @@
 # The registers of CLOCKS. RP2350 datasheet, build f6dffdf503a8, section 8.1.7.
 #
 # Those that are checked are checked against tables 576 to 605, 609 to
-# 620 and 625 to 628.
+# 628.
 
 interrupts = ["IRQ"]
 
@@ -51,10 +51,10 @@ FC0_STATUS = { offset = 0xA4, reset = 0x0000_0000, checked = true }
 FC0_RESULT = { offset = 0xA8, reset = 0x0000_0000, checked = true }
 WAKE_EN0 = { offset = 0xAC, reset = 0xFFFF_FFFF, checked = true }
 WAKE_EN1 = { offset = 0xB0, reset = 0x7FFF_FFFF, checked = true }
-SLEEP_EN0 = { offset = 0xB4, reset = 0xFFFF_FFFF }
-SLEEP_EN1 = { offset = 0xB8, reset = 0x7FFF_FFFF }
-ENABLED0 = { offset = 0xBC, reset = 0x0000_0000 }
-ENABLED1 = { offset = 0xC0, reset = 0x0000_0000 }
+SLEEP_EN0 = { offset = 0xB4, reset = 0xFFFF_FFFF, checked = true }
+SLEEP_EN1 = { offset = 0xB8, reset = 0x7FFF_FFFF, checked = true }
+ENABLED0 = { offset = 0xBC, reset = 0x0000_0000, checked = true }
+ENABLED1 = { offset = 0xC0, reset = 0x0000_0000, checked = true }
 INTR = { offset = 0xC4, reset = 0x0000_0000, checked = true }
 INTE = { offset = 0xC8, reset = 0x0000_0000, checked = true }
 INTF = { offset = 0xCC, reset = 0x0000_0000, checked = true }

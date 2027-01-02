@@ -2,7 +2,7 @@
 //! 2.15.7 and the RP2350 datasheet's section 8.1.7.
 
 use super::outputs::DC50;
-use super::{AUXSRC, ENABLE, KILL, NUDGE, PHASE, Source};
+use super::{AUXSRC, ENABLE, KILL, NUDGE, PHASE, Source, gates};
 use crate::bus::Modelled;
 
 /// The clocks block of a chip.
@@ -32,7 +32,8 @@ pub(crate) struct Variant {
     /// ENABLED in the CTRL of a generator, if it has that.
     pub(super) enabled: u32,
     /// The offsets of CLK_SYS_RESUS_CTRL, which CLK_SYS_RESUS_STATUS follows,
-    /// of WAKE_EN0, which WAKE_EN1 follows, and of INTR, which INTE, INTF and
+    /// of WAKE_EN0, which WAKE_EN1, SLEEP_EN0, SLEEP_EN1, ENABLED0 and ENABLED1
+    /// follow, and of INTR, which INTE, INTF and
     /// INTS follow.
     pub(super) resus_ctrl: u32,
     pub(super) wake_en0: u32,
@@ -42,12 +43,8 @@ pub(crate) struct Variant {
     pub(super) counter: u32,
     /// What the frequency counter can count, from an SRC of 1 on.
     pub(super) counted: &'static [Source],
-    /// The clock enables of WAKE_EN1. The other bits are reserved. WAKE_EN0 has
-    /// 32 of them.
-    pub(super) wake_en1_clocks: u32,
-    /// It has SLEEP_EN0, SLEEP_EN1, ENABLED0 and ENABLED1, which follow
-    /// WAKE_EN1, with a model, and the gates of [`gates`](super::gates).
-    pub(super) has_gates: bool,
+    /// The gates of its clocks.
+    pub(super) gates: &'static gates::Layout,
     /// The tick generators run on over a reset by the watchdog. The RP2040's
     /// is in the watchdog.
     pub(super) tick_outlasts_watchdog: bool,
@@ -165,8 +162,7 @@ pub(crate) static RP2040: Variant = {
             Clock(2),
             Clock(3),
         ],
-        wake_en1_clocks: 0x0000_7FFF,
-        has_gates: true,
+        gates: &gates::RP2040,
         tick_outlasts_watchdog: true,
         dividers_outlast_watchdog: true,
     }
@@ -309,8 +305,7 @@ pub(crate) static RP2350: Variant = {
             TEST,
             TEST,
         ],
-        wake_en1_clocks: 0x7FFF_FFFF,
-        has_gates: false,
+        gates: &gates::RP2350,
         tick_outlasts_watchdog: false,
         dividers_outlast_watchdog: false,
     }
@@ -361,6 +356,11 @@ const RP2350_REGISTERS: &[Modelled] = &[
     Modelled { name: "FC0_RESULT", offset: 0x0A8, reset: Some(0) },
     Modelled { name: "WAKE_EN0", offset: 0x0AC, reset: Some(0xFFFF_FFFF) },
     Modelled { name: "WAKE_EN1", offset: 0x0B0, reset: Some(0x7FFF_FFFF) },
+    Modelled { name: "SLEEP_EN0", offset: 0x0B4, reset: Some(0xFFFF_FFFF) },
+    Modelled { name: "SLEEP_EN1", offset: 0x0B8, reset: Some(0x7FFF_FFFF) },
+    // They reset to 0, and read what is enabled once the chip runs.
+    Modelled { name: "ENABLED0", offset: 0x0BC, reset: None },
+    Modelled { name: "ENABLED1", offset: 0x0C0, reset: None },
     Modelled { name: "INTR", offset: 0x0C4, reset: Some(0) },
     Modelled { name: "INTE", offset: 0x0C8, reset: Some(0) },
     Modelled { name: "INTF", offset: 0x0CC, reset: Some(0) },

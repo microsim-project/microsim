@@ -54,6 +54,13 @@
 //! crystal goes between the pads XIN and XOUT. The low-power oscillator
 //! can clock `clk_ref`, at the frequency that the parameter `fLPOSC` gives.
 //!
+//! The clock gates: an access to a peripheral without its clock is a fault, and
+//! one that works by itself stands still. While both cores sleep the chip is in
+//! the SLEEP state, with the gates of SLEEP_EN0 and SLEEP_EN1. A Hazard3 has to
+//! sleep with msleep.POWERDOWN for that.
+//! The DORMANT state stops the crystal or the ring oscillator until a pin or
+//! the always-on timer wakes the chip.
+//!
 //! The GPIOs of the part's package, [`GPIOS`], and the pins of the QSPI bank,
 //! [`QSPI`], with the SIO as their function, or for a GPIO an SPI, a UART, an
 //! I2C, the PWM or a PIO block: the function select, the overrides of the
@@ -170,7 +177,7 @@ use std::ops::RangeInclusive;
 use std::sync::{Arc, OnceLock};
 
 use microsim_core::chip::{
-    self, BuildError, NoSuchPad, SecondCore, SupplyPin, Wiring, layout, oscillator,
+    self, BuildError, DomainId, NoSuchPad, SecondCore, SupplyPin, Wiring, layout, oscillator,
 };
 pub use microsim_core::param::Param;
 use microsim_core::param::{Parameter, Params};
@@ -190,7 +197,7 @@ use crate::accessctrl::{self, Accessctrl, Filter};
 use crate::adc::{self, Adc};
 use crate::bootram::{self, BootRam};
 use crate::bus::{Block, Bus, Modelled, Names, Unmodelled, check};
-use crate::clocks::gates::{self, To};
+use crate::clocks::gates::{self, Gated, To};
 use crate::clocks::{self, Clocks};
 use crate::dma::{self, Dma};
 use crate::dreq::{Dreq, Source};
@@ -497,7 +504,7 @@ impl Config {
             irqs: core.interrupts,
             // Section 6.5.2: "A system-level clock request handshake holds the
             // processors off the bus until the clocks are re-enabled." It does
-            // not say for how long, and here no clock is ever gated.
+            // not say for how long.
             // TODO: measure it on hardware.
             power_up: Some(0),
         });
@@ -742,6 +749,9 @@ struct Outputs {
 struct Domains {
     /// Those on `clk_peri`, and which each is.
     peri: Vec<(To, PeripheralId)>,
+    /// Those that stand still without `clk_sys`, with the gates and the address
+    /// of each.
+    sys: Vec<(gates::Mask, PeripheralId, u32)>,
     /// The ADC, on `clk_adc`.
     adc: Option<PeripheralId>,
     /// The USB controller, on `clk_usb`.
@@ -773,7 +783,7 @@ type PioBus = Bus<Pio<{ GPIOS.len() }>>;
 
 /// Add the PIO blocks `blocks` as one peripheral, as they see each other's IRQ
 /// flags. Each of them keeps its name.
-fn pio_add(blocks: Vec<(String, (u32, u32), PioBus)>, builder: &mut Builder) {
+fn pio_add(blocks: Vec<(String, (u32, u32), PioBus)>, builder: &mut Builder) -> PeripheralId {
     let (mut parts, mut buses) = (Vec::new(), Vec::new());
     for (name, range, bus) in blocks {
         parts.push((name, range));
@@ -785,6 +795,16 @@ fn pio_add(blocks: Vec<(String, (u32, u32), PioBus)>, builder: &mut Builder) {
     let id = builder.peripheral(name, *base, *last, Async::new(pio::Blocks(blocks), pio::run));
     for (name, (base, last)) in &parts[1..] {
         builder.claim_part(id, name, *base, *last);
+    }
+    id
+}
+
+impl Domains {
+    /// Have the peripheral of `model`, which is `id`, stand still without
+    /// `clk_sys`.
+    fn gated_add(&mut self, model: &Model, id: PeripheralId) {
+        let gate = gates::RP2350.of_registers(&model.peripheral.name);
+        self.sys.push((gate, id, model.range.0));
     }
 }
 
@@ -880,7 +900,7 @@ impl Model<'_> {
             "pwm" => {
                 let pwm = Pwm::<_, 2>::new(self.interrupts(), self.outputs.pwm);
                 let pwm = Async::new(self.bus(names, pwm), pwm::run);
-                builder.peripheral(name, base, last, pwm);
+                domains.gated_add(self, builder.peripheral(name, base, last, pwm));
             }
             "qmi" => self.qmi(names, sim, builder)?,
             "resets" => self.on_bus(names, Resets::new(resettable(chip), true), builder),
@@ -888,7 +908,7 @@ impl Model<'_> {
                 let freqa = if from_a3 { rosc::RANDOM } else { 0 };
                 self.on_bus(names, Rosc::new(&rosc::RP2350, freqa), builder);
             }
-            "sha256" | "trng" => self.random(names, sim, builder),
+            "sha256" | "trng" => self.random(names, sim, builder, domains),
             "i2c" | "spi" | "uart" => self.serial(names, builder, domains),
             "sio" => {
                 self.on_bus(names, Sio::new(&sio::RP2350, self.sio_lines()), builder);
@@ -901,7 +921,7 @@ impl Model<'_> {
                 let index = usize::from(name != "TIMER0");
                 let timer = Timer::new(&timer::RP2350, index, self.interrupts());
                 let timer = Async::new(self.bus(names, timer), timer::run);
-                builder.peripheral(name, base, last, timer);
+                domains.gated_add(self, builder.peripheral(name, base, last, timer));
             }
             "watchdog" => self.on_bus(names, Watchdog::new(&watchdog::RP2350), builder),
             "xip_ctrl" => self.on_bus(names, XipCtrl, builder),
@@ -914,15 +934,22 @@ impl Model<'_> {
     }
 
     /// Add the TRNG, or the SHA-256 that conditions its numbers.
-    fn random(&self, names: Names, sim: &sim::Builder, builder: &mut Builder) {
-        if self.peripheral.kind == "trng" {
+    fn random(
+        &self,
+        names: Names,
+        sim: &sim::Builder,
+        builder: &mut Builder,
+        domains: &mut Domains,
+    ) {
+        let (name, (base, last)) = (&self.peripheral.name, self.range);
+        let id = if self.peripheral.kind == "trng" {
             let reference = &Sim::component(sim, sim.component()).reference;
-            return self.on_bus(names, Trng::new(sim.seed(), reference), builder);
-        }
-        let (base, last) = self.range;
-        let sha256 = self.bus(names, Sha256::new(self.outputs.sha256));
-        let sha256 = Async::new(sha256, sha256::run);
-        builder.peripheral(&self.peripheral.name, base, last, sha256);
+            builder.peripheral(name, base, last, self.bus(names, Trng::new(sim.seed(), reference)))
+        } else {
+            let sha256 = self.bus(names, Sha256::new(self.outputs.sha256));
+            builder.peripheral(name, base, last, Async::new(sha256, sha256::run))
+        };
+        domains.gated_add(self, id);
     }
 
     /// Keep a PIO block in `domains` until all are there, and add them then.
@@ -935,7 +962,8 @@ impl Model<'_> {
         let pio = Pio::new(kind, pio[index], pio_dreqs[index], self.interrupts());
         domains.pio.push((blocks[index].into(), self.range, self.bus(names, pio)));
         if domains.pio.len() == PIOS {
-            pio_add(std::mem::take(&mut domains.pio), builder);
+            let id = pio_add(std::mem::take(&mut domains.pio), builder);
+            domains.sys.push((gates::PIOS, id, self.range.0));
         }
     }
 
@@ -987,7 +1015,7 @@ impl Model<'_> {
             _ => {
                 let i2c = I2c::new(index, interrupt, i2c[index]);
                 let i2c = Async::new(self.bus(names, i2c), i2c::run);
-                builder.peripheral(name, base, last, i2c);
+                domains.gated_add(self, builder.peripheral(name, base, last, i2c));
             }
         }
     }
@@ -1081,7 +1109,9 @@ impl Model<'_> {
 
     /// The registers `block` of the peripheral, called `names`, on the bus.
     fn bus<B: Block>(&self, names: Names, block: B) -> Bus<B> {
-        Bus { block, names, reset: resets::RP2350.bit(&self.peripheral.name), gate: 0 }
+        let name = &self.peripheral.name;
+        let (reset, gate) = (resets::RP2350.bit(name), gates::RP2350.of_registers(name));
+        Bus { block, names, reset, gate }
     }
 
     /// Add the peripheral with the registers `block`, called `names`.
@@ -1173,6 +1203,12 @@ fn shared_add(shared: Shared, domains: Domains, builder: &mut Builder) {
         for (to, id) in domains.peri {
             chip.place(id, clk_peri[to.peri()]);
         }
+        let gated = domains.sys.into_iter().map(|(gate, id, base)| {
+            let domain = chip.domain_add(DomainId::CHIP, true);
+            chip.place(id, domain);
+            Gated { gate, domain, base }
+        });
+        let gated = gated.collect();
         let [clk_usb, clk_adc] = [(); 2].map(|()| chip.oscillator_add(clocks::USB_HZ, false));
         if let Some(id) = domains.adc {
             chip.place(id, clk_adc);
@@ -1180,7 +1216,7 @@ fn shared_add(shared: Shared, domains: Domains, builder: &mut Builder) {
         if let Some(id) = domains.usb {
             chip.place(id, clk_usb);
         }
-        Shared { clk_peri, clk_usb, clk_adc, ..shared }
+        Shared { clk_peri, gated, clk_usb, clk_adc, ..shared }
     });
 }
 

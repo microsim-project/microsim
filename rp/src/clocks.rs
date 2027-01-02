@@ -77,6 +77,8 @@ use microsim_core::peripheral::{BusCx, Reset};
 use microsim_core::sim::Time;
 use microsim_core::sim::net::Square;
 use microsim_core::{Finding, FindingKind, PeripheralFault};
+#[cfg(feature = "rp2350")]
+use microsim_riscv::hazard3::mcu::STALL;
 use outputs::{Output, Wire};
 use resus::Resus;
 use variant::Variant;
@@ -100,9 +102,6 @@ const CLK_SYS_SELECTED: u32 = 0x044;
 const CLK_PERI_NO_DIV: u32 = 0x04C;
 /// A divisor of 1 in a generator's DIV.
 const DIV_1: u32 = 1 << 8;
-
-/// The clock enables of WAKE_EN0 (table 248): every bit.
-const WAKE_EN0_CLOCKS: u32 = 0xFFFF_FFFF;
 
 /// CLK_REF_CTRL (table 221): AUXSRC in bits 6 and 5, and SRC in bits 1
 /// and 0, where 0 is the ring oscillator, 1 the auxiliary source and 2
@@ -367,7 +366,7 @@ impl Tree {
             ctrl: [0; 8],
             div: [div_1; 8],
             resus: Resus::new(),
-            gates: Gates::RESET,
+            gates: Gates::new(variant.gates),
             still: None,
             tickers: [Ticker::OFF; TICKERS],
         }
@@ -553,7 +552,7 @@ impl Tree {
     /// What the tick generator `which` does at `now`.
     fn ticking(&self, which: usize, now: Time) -> Tick {
         let Ticker { enabled, cycles, .. } = self.tickers[which];
-        match (enabled, u64::from(cycles), self.ref_hz(now)) {
+        match (enabled && self.gates.has_ticks(), u64::from(cycles), self.ref_hz(now)) {
             (false, ..) | (.., Ok(0) | Err(_)) => Tick::Stopped,
             (_, 0, _) => Tick::Undefined,
             (_, cycles, Ok(ref_hz)) => Tick::Every { cycles, ref_hz },
@@ -794,7 +793,7 @@ impl Tree {
         let shared = cx.shared::<Shared>();
         let old = shared.clocks.settled();
         self = self.settled();
-        let waits = shared.timers.iter().filter(|timer| timer.needs_clocks());
+        let waits = shared.timers.iter().filter(|timer| timer.needs_clocks(&self));
         let armed = waits.fold(0, |armed, timer| armed | 1_u32 << timer.generator);
         let at_work = AtWork::of(shared);
         let rtc = shared.rtc_free_from.is_none_or(|free| now < free);
@@ -897,8 +896,8 @@ impl Tree {
             timer.gate_follow(self, now);
         }
         for Gated { gate, domain, base } in shared.gated.clone() {
-            let open = self.gates.has(gate);
-            if open != old.gates.has(gate) {
+            let open = self.gates.has_any(gate);
+            if open != old.gates.has_any(gate) {
                 cx.gate(domain, open);
                 if open {
                     cx.peripheral_signal(base, gates::CLOCK_RUNS);
@@ -960,6 +959,8 @@ pub(crate) struct Clocks {
     /// The cores that are asleep, with how often the power-on state
     /// machine had reset core 1 as it went there.
     asleep: [Option<u32>; 2],
+    /// Those of them that keep the power request of a Hazard3.
+    stalled: [bool; 2],
     outputs: [Output; 4],
     /// The chip's waker, for an output that waits for the end of a high half,
     /// and for a clock on a pin that changes.
@@ -970,6 +971,16 @@ pub(crate) struct Clocks {
 fn selected(sources: &[Source], auxsrc: u32) -> Result<Source, &'static str> {
     let source = sources.get(auxsrc as usize).copied();
     source.ok_or("an AUXSRC that the generator does not have")
+}
+
+/// Whether a core that sleeps in `mode` only stalls: RP2350 table 433 has the
+/// effect of msleep.POWERDOWN on the chip as "platform-defined", and the Pico
+/// SDK sets it for the SLEEP state.
+fn is_stall(mode: u32) -> bool {
+    #[cfg(feature = "rp2350")]
+    return mode == STALL;
+    #[cfg(not(feature = "rp2350"))]
+    return mode > 1;
 }
 
 impl Clocks {
@@ -985,6 +996,7 @@ impl Clocks {
             requests: Requests::default(),
             counter: Counter::new(),
             asleep: [None; 2],
+            stalled: [false; 2],
             outputs,
             waker: None,
         }
@@ -996,10 +1008,10 @@ impl Clocks {
     }
 
     /// Which of WAKE_EN0, WAKE_EN1, SLEEP_EN0, SLEEP_EN1, ENABLED0 and ENABLED1
-    /// is at `offset`, if they have gates here.
+    /// is at `offset`.
     fn gate_register(&self, offset: u32) -> Option<u32> {
         let register = offset.checked_sub(self.variant.wake_en0)? / 4;
-        (self.variant.has_gates && register < 6).then_some(register)
+        (register < 6).then_some(register)
     }
 
     /// Have the system in the SLEEP state while both cores are asleep
@@ -1013,7 +1025,13 @@ impl Clocks {
         if core_0 && shared.core_1_held && tree.gates.sleep_differs() {
             return Err(Refused::Unmodelled("sleep while processor 1 is held in reset"));
         }
-        let gates = tree.gates.with_asleep(core_0 && core_1 && !shared.dma_busy);
+        let asleep = core_0 && core_1 && !shared.dma_busy;
+        if asleep && self.stalled.contains(&true) && tree.gates.sleep_differs() {
+            return Err(Refused::Unmodelled(
+                "the SLEEP state with a Hazard3 that sleeps without msleep.POWERDOWN",
+            ));
+        }
+        let gates = tree.gates.with_asleep(asleep);
         // Without gates of its own, the SLEEP state "will do nothing" (section
         // 2.15.3.5.2).
         if gates == tree.gates || !gates.sleep_differs() {
@@ -1101,20 +1119,12 @@ impl Block for Clocks {
                 0..4 => Ok(tree.gates.register(register)),
                 _ => Ok(tree.gates.enabled(register - 4)),
             },
-            // Every clock is enabled, as a write of anything else is
-            // refused.
-            _ if offset == self.variant.wake_en0 => Ok(WAKE_EN0_CLOCKS),
-            _ if offset == self.variant.wake_en0 + 4 => Ok(self.variant.wake_en1_clocks),
             _ => Err(Refused::NoModel),
         }
     }
 
     fn write(&mut self, offset: u32, value: u32, cx: &mut BusCx) -> Result<(), Refused> {
         let read_only = Err(Refused::Unmodelled("a write to a read-only register"));
-        let enabled = |clocks: u32| match value & clocks == clocks {
-            true => Ok(()),
-            false => Err(Refused::Unmodelled("a clock disabled in wake mode (WAKE_EN0, WAKE_EN1)")),
-        };
         if let Some((index, register)) = self.variant.generator(offset) {
             return Clocks::generator_write(index, register, value, cx);
         }
@@ -1175,8 +1185,6 @@ impl Block for Clocks {
                 }
                 _ => read_only,
             },
-            _ if offset == self.variant.wake_en0 => enabled(WAKE_EN0_CLOCKS),
-            _ if offset == self.variant.wake_en0 + 4 => enabled(self.variant.wake_en1_clocks),
             _ => Err(Refused::NoModel),
         }
     }
@@ -1235,6 +1243,7 @@ impl Block for Clocks {
             cx.report(Finding { kind, net: None, time: cx.time(), by, component: () });
         }
         self.asleep[cx.core()] = mode.map(|_| resets);
+        self.stalled[cx.core()] = mode.is_some_and(is_stall);
         self.sleep_follow(cx)
     }
 

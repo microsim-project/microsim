@@ -245,6 +245,9 @@ What changes for users of `microsim-rp`.
   bits of DORMANT_WAKE_INTE0 to DORMANT_WAKE_INTE3. That was a fault. To enable
   a wake from dormant mode still is one.
 - RP2350: the cycle counter of the Cortex-M33's DWT, CYCCNT, which was a fault.
+- RP2350: models the clock gates of WAKE_EN and SLEEP_EN, the SLEEP state and the
+  DORMANT state, from which a pin or the always-on timer wakes the chip. An
+  access to a peripheral without its clock is a fault.
 
 ## 0.2.0
 

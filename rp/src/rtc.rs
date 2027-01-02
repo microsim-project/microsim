@@ -506,7 +506,7 @@ impl Rtc {
         while let Some(at) = rtc.next_at().filter(|&at| at < NEVER && rtc.inte != 0) {
             rtc.settle_until(at)?;
             if rtc.ints() != 0 {
-                cx.shared_mut::<Shared>().rtc_wakes_at = Some(at);
+                cx.shared_mut::<Shared>().timer_wakes_at = Some(at);
                 break;
             }
         }

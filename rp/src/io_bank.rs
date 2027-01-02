@@ -20,10 +20,10 @@
 //! interrupt. Every pin's interrupts are the Secure ones, as after reset:
 //! ACCESSCTRL, which can make them Non-secure, has no model.
 //!
-//! The RP2040's user bank has a third destination besides the processors, which
-//! wakes the chip from the DORMANT state: see [`crate::clocks::dormant`]. That
-//! of the QSPI bank and those of the RP2350 have no model, and neither have the
-//! status registers.
+//! The RP2040's user bank and both of the RP2350's have a third destination
+//! besides the processors, which wakes the chip from the DORMANT state: see
+//! [`crate::clocks::dormant`]. That of the RP2040's QSPI bank has no model, and
+//! neither have the status registers.
 // TODO: check on an RP2350 what the interrupts see of a pad whose input is
 // disabled. What it does to the edges is as on the RP2040 once the input is
 // enabled again.
@@ -92,6 +92,8 @@ pub(crate) struct Interrupts {
     pub summary: Option<u32>,
     /// Whether it is known that a pad with its input disabled is low to them.
     pub disabled_measured: bool,
+    /// The bank's bit among those that ask for the wake from the DORMANT state.
+    pub wake_bit: u32,
 }
 
 /// The place of the wake from the DORMANT state after the two processors, with
@@ -313,14 +315,19 @@ impl IoBank {
             processor.update(raw, cx.cycle, passing);
         }
         let wakes = self.processors[WAKE].ints != [0; REGISTERS];
-        if self.wakes() && cx.shared::<Shared>().pins_wake != wakes {
-            cx.shared_mut::<Shared>().pins_wake = wakes;
+        let bit = self.wake_bit();
+        let pins_wake = cx.shared::<Shared>().pins_wake;
+        let now = if wakes { pins_wake | bit } else { pins_wake & !bit };
+        if now != pins_wake {
+            cx.shared_mut::<Shared>().pins_wake = now;
         }
     }
 
-    /// Whether the bank has the wake from the DORMANT state.
-    fn wakes(&self) -> bool {
-        self.variant.interrupts.as_ref().is_some_and(|layout| layout.processors > WAKE)
+    /// The bank's bit among those that ask for the wake from the DORMANT state,
+    /// or 0 if it does not have that.
+    fn wake_bit(&self) -> u32 {
+        let wakes = |layout: &&Interrupts| layout.processors > WAKE;
+        self.variant.interrupts.as_ref().filter(wakes).map_or(0, |layout| layout.wake_bit)
     }
 
     /// The edge after `cycle` at which the interrupts that the bank requests

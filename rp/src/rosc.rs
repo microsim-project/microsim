@@ -34,7 +34,7 @@
 //! seed that is written to it.
 //!
 //! The oscillator can be disabled while nothing runs from it, and "starts
-//! immediately" (section 2.17.2) as it is enabled again. DORMANT of the RP2040
+//! immediately" (section 2.17.2) as it is enabled again. DORMANT
 //! stops it, and the chip with it, until something wakes them: see
 //! [`crate::clocks::dormant`].
 //!
@@ -42,7 +42,7 @@
 //! range that is lower than the one before while something runs from the
 //! oscillator, as "the clock output will glitch" (table 266), the TOOHIGH
 //! range, which "should not be used", invalid values but a range of 0, the
-//! phase-shifted output, the RP2350's dormant mode, the random bit and the
+//! phase-shifted output, the random bit and the
 //! counter.
 // TODO: check on an RP2350 what has been measured on an RP2040: the ratios of
 // the ranges, a range of 0, and what CTRL and STATUS read after reset.
@@ -158,12 +158,13 @@ pub(crate) static RP2350: Variant = Variant {
         Modelled { name: "FREQA", offset: FREQA, reset: None },
         Modelled { name: "FREQB", offset: FREQB, reset: Some(0) },
         Modelled { name: "RANDOM", offset: SEED, reset: Some(SEED_RESET) },
+        Modelled { name: "DORMANT", offset: 0x010, reset: None },
         Modelled { name: "DIV", offset: 0x014, reset: Some(0xAA00 + 8) },
         Modelled { name: "STATUS", offset: 0x01C, reset: None },
     ],
     div: 0x014,
     status: 0x01C,
-    dormant: None,
+    dormant: Some(0x010),
     div_pass: 0xAA00,
     div_bits: 0xFFFF,
     div_most: 256,

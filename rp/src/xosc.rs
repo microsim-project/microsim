@@ -45,14 +45,14 @@
 //! 631) of ENABLE and of FREQ_RANGE, and sets BADWRITE too. STATUS has the
 //! range there, and reading it before one is selected is a fault.
 //!
-//! DORMANT of the RP2040 stops the oscillator, and the chip with it, until
+//! DORMANT stops the oscillator, and the chip with it, until
 //! something wakes them: see [`crate::clocks::dormant`]. Reading it is a fault,
 //! as its value is not defined.
 //!
 //! Not modelled, and faults: enabling the oscillator on a board without a
 //! crystal or a clock, enabling or disabling it while something runs from it,
 //! another range while it is enabled, an invalid FREQ_RANGE other than 0 on the
-//! RP2040, the RP2350's dormant mode and the counter.
+//! RP2040, and the counter.
 // TODO: check on hardware from when the delay counts if STARTUP is changed with
 // the oscillator enabled, and whether ENABLED is set before STABLE, once the
 // crystal swings. On an RP2040 B1 it was clear for the first 0.2 ms of 5.2.
@@ -128,8 +128,6 @@ pub(crate) struct Variant {
     /// An invalid ENABLE or FREQ_RANGE leaves what is in force, and STATUS has
     /// the range.
     keeps_invalid: bool,
-    /// The DORMANT state has a model.
-    goes_dormant: bool,
     /// CTRL and STARTUP after reset, if they are known.
     resets: [Option<u32>; 2],
 }
@@ -146,7 +144,6 @@ pub(crate) static RP2040: Variant = Variant {
         "a clock on XIN outside 1 to 15 MHz with the crystal oscillator enabled",
     ],
     keeps_invalid: false,
-    goes_dormant: true,
     resets: [Some(RP2040_CTRL_RESET), Some(RP2040_STARTUP_RESET)],
 };
 
@@ -166,7 +163,6 @@ pub(crate) static RP2350: Variant = Variant {
          enabled",
     ],
     keeps_invalid: true,
-    goes_dormant: false,
     resets: [None, None],
 };
 
@@ -337,7 +333,7 @@ impl Block for Xosc {
                 Ok(state | bad_write | range)
             }
             // Table 262 has "undef" for its reset.
-            DORMANT if self.variant.goes_dormant => Err(undefined),
+            DORMANT => Err(undefined),
             STARTUP => self.startup.ok_or(undefined),
             _ => Err(Refused::NoModel),
         }
@@ -353,13 +349,13 @@ impl Block for Xosc {
                 self.bad_write &= value & BADWRITE == 0;
                 Ok(())
             }
-            DORMANT if self.variant.goes_dormant && value == dormant::DORMANT => {
+            DORMANT if value == dormant::DORMANT => {
                 // The chip does not run from an oscillator that is off.
                 let on = self.startup.zip(tree.xosc);
                 let restart = on.map(|(startup, on)| on.start_up + delay(startup, on.hz));
                 tree.stop(Oscillator::Crystal, restart.unwrap_or(Time::ZERO), cx)
             }
-            DORMANT if self.variant.goes_dormant => Ok(()),
+            DORMANT => Ok(()),
             STARTUP if tree.xosc.is_some() && self.startup != Some(value & (X4 | DELAY)) => {
                 unmodelled("a change of the start-up delay while the oscillator is enabled")
             }
