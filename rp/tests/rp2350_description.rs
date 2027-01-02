@@ -335,6 +335,7 @@ fn only_the_peripherals_with_a_model_are_checked() {
         "SPI0",
         "SPI1",
         "SYSCFG",
+        "SYSINFO",
         "TICKS",
         "TIMER0",
         "TIMER1",

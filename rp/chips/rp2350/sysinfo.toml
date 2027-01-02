@@ -1,8 +1,13 @@
 # The registers of SYSINFO. RP2350 datasheet, build f6dffdf503a8, section
 # 12.15.1.2.
+#
+# CHIP_ID and PACKAGE_SEL are checked against tables 1425 and 1426. The model has
+# another REVISION in CHIP_ID on an A2, and 1 in PACKAGE_SEL on an RP2350A.
+# PLATFORM and GITREF_RP2350 have no model: section 12.15.1.1 and table 1427
+# disagree on PLATFORM, and table 1428 gives GITREF_RP2350 no reset value.
 
 [register]
-CHIP_ID = { offset = 0x00, reset = 0x3000_4927 }
-PACKAGE_SEL = { offset = 0x04, reset = 0x0000_0000 }
+CHIP_ID = { offset = 0x00, reset = 0x3000_4927, checked = true }
+PACKAGE_SEL = { offset = 0x04, reset = 0x0000_0000, checked = true }
 PLATFORM = { offset = 0x08, reset = 0x0000_0000 }
 GITREF_RP2350 = { offset = 0x14, reset = "0xXXXX_XXXX" }

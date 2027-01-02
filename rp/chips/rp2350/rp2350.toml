@@ -94,6 +94,7 @@ otp_data_raw_guarded = { start = 0x4013_C000, size = 0x4000, checked = true }
 kind = "sysinfo"
 base = 0x4000_0000
 size = 0x1000
+checked = true
 
 [peripheral.SYSCFG]
 kind = "syscfg"

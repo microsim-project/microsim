@@ -1,7 +1,8 @@
-//! The system information block: RP2040 datasheet section 2.20.
+//! The system information block: RP2040 datasheet section 2.20, and RP2350
+//! datasheet section 12.15.1.
 //!
 //! CHIP_ID says which chip, and which revision of it, the firmware runs on.
-//! The datasheet gives the value of a B2 chip.
+//! PACKAGE_SEL of the RP2350 says which package it has.
 //! RESETS holds SYSINFO in reset from power-up, as it does the other
 //! peripherals, and a read before it is released is a fault.
 //!
@@ -11,6 +12,10 @@
 //! both of its fields, ASIC and FPGA, reset to 0. Neither is what the RP2350
 //! datasheet says of its own PLATFORM, which "Post-production" is "always
 //! ASIC". The SDK reads the testbench manager's PLATFORM instead.
+//!
+//! Those of the RP2350 are faults too. Its datasheet also says that PLATFORM
+//! "will always read as 1", where ASIC is bit 1 of table 1427, and gives no
+//! value for GITREF_RP2350.
 
 use microsim_core::peripheral::BusCx;
 
@@ -66,6 +71,69 @@ impl Block for Sysinfo {
             CHIP_ID => Err(Refused::Unmodelled("a write to the read-only CHIP_ID")),
             PLATFORM => Err(Refused::Unmodelled("a write to the read-only PLATFORM")),
             GITREF_RP2040 => Err(Refused::Unmodelled("a write to the read-only GITREF_RP2040")),
+            _ => Err(Refused::NoModel),
+        }
+    }
+
+    fn reset(&mut self) {}
+}
+
+/// The RP2350's.
+pub(crate) struct Rp2350Sysinfo {
+    /// The chip is of revision A3 or a later one.
+    from_a3: bool,
+    /// The part is an RP2350A, which is in a QFN-60 and has 30 GPIOs. The
+    /// RP2350B, in a QFN-80, has 48 (table 1).
+    is_qfn60: bool,
+}
+
+const PACKAGE_SEL: u32 = 0x004;
+const RP2350_PLATFORM: u32 = 0x008;
+const GITREF_RP2350: u32 = 0x014;
+
+/// CHIP_ID from revision A3 on (table 1425): REVISION, bits 31 to 28, is 3,
+/// PART, bits 27 to 12, is 4, MANUFACTURER, bits 11 to 1, is 0x493, and
+/// STOP_BIT is 1.
+const A3: u32 = 0x3 << 28 | 0x0004 << 12 | 0x493 << 1 | 1;
+/// "Stepping A2 is identified by a CHIP_ID.REVISION value of 0x2" (appendix
+/// C).
+const A2: u32 = 0x2 << 28 | A3 & !(0xF << 28);
+
+pub(crate) const RP2350_REGISTERS: &[Modelled] = &[
+    Modelled { name: "CHIP_ID", offset: CHIP_ID, reset: Some(A3) },
+    Modelled { name: "PACKAGE_SEL", offset: PACKAGE_SEL, reset: Some(0) },
+];
+
+impl Rp2350Sysinfo {
+    /// The registers of a chip whose package has `gpios` pins of the user bank.
+    pub(crate) fn new(from_a3: bool, gpios: usize) -> Rp2350Sysinfo {
+        Rp2350Sysinfo { from_a3, is_qfn60: gpios == 30 }
+    }
+}
+
+impl Block for Rp2350Sysinfo {
+    fn read(&mut self, offset: u32, _: &mut BusCx) -> Result<u32, Refused> {
+        match offset {
+            CHIP_ID => Ok(if self.from_a3 { A3 } else { A2 }),
+            // "0 = QFN80, 1 = QFN60" (table 1426).
+            PACKAGE_SEL => Ok(u32::from(self.is_qfn60)),
+            RP2350_PLATFORM => {
+                Err(Refused::Unmodelled("a read of PLATFORM, on which the datasheet disagrees"))
+            }
+            GITREF_RP2350 => Err(Refused::Unmodelled(
+                "a read of GITREF_RP2350, whose value the datasheet does not give",
+            )),
+            _ => Err(Refused::NoModel),
+        }
+    }
+
+    fn write(&mut self, offset: u32, _: u32, _: &mut BusCx) -> Result<(), Refused> {
+        // Each register is read-only (tables 1425 to 1428), and the datasheet
+        // does not say what a write does.
+        match offset {
+            CHIP_ID | PACKAGE_SEL | RP2350_PLATFORM | GITREF_RP2350 => {
+                Err(Refused::Unmodelled("a write to a read-only register"))
+            }
             _ => Err(Refused::NoModel),
         }
     }

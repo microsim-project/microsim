@@ -176,26 +176,26 @@ What changes for users of `microsim-rp`.
   what the core or the DMA writes to it. The OTP can be read, and holds what a
   blank device does. The watchdog resets the chip, and so does a low level on
   the pin RUN. POWMAN has the cause of the last reset, its scratch registers and
-  the boot vector. The USB controller is a full-speed device or a host as the
-  RP2040's, without its errata. No host sees it before firmware clears PHY_ISO
-  of MAIN_CTRL, and both lines are pulled down until then. The QMI and the XIP
-  cache read a flash on the QSPI bank's pins, as data or as code, and exchange
-  bytes with it in direct mode. VOLTAGE_SELECT of both banks selects the input
-  thresholds for 1.8 V. TIMER0 and TIMER1 count ticks or the cycles of
-  `clk_sys`, and raise their alarms. The PWM has its twelve slices, with both
-  interrupts, and the UARTs send and receive on all their pins, so that `printf`
-  of the Pico SDK works. The SPIs and the I2Cs are masters. The SPIs release TX
-  between frames, as the RP2040's do not. The ADC converts the pins of either
-  package and its temperature sensor. `rp2350::Config::temperature`, or the
-  `Die` that is the handle of a part built by name, gives the chip's
-  temperature. The DMA has its sixteen channels and four interrupts, with the
-  modes in which a channel starts itself again or never ends, and addresses that
-  step down or by two. The three PIO blocks have all that is new over the
-  RP2040's: IRQ flags and starts across the blocks, GPIOBASE, and the random
-  access to the RX FIFOs among them. With Raspberry Pi's boot ROM the chip
-  starts a program of the Pico SDK from its flash. BOOTSEL stops the run. No
-  other peripheral has a model yet, and touching one is a fault that names the
-  register.
+  the boot vector. SYSINFO has the chip's revision and package. The USB
+  controller is a full-speed device or a host as the RP2040's, without its
+  errata. No host sees it before firmware clears PHY_ISO of MAIN_CTRL, and both
+  lines are pulled down until then. The QMI and the XIP cache read a flash on
+  the QSPI bank's pins, as data or as code, and exchange bytes with it in direct
+  mode. VOLTAGE_SELECT of both banks selects the input thresholds for 1.8 V.
+  TIMER0 and TIMER1 count ticks or the cycles of `clk_sys`, and raise their
+  alarms. The PWM has its twelve slices, with both interrupts, and the UARTs
+  send and receive on all their pins, so that `printf` of the Pico SDK works.
+  The SPIs and the I2Cs are masters. The SPIs release TX between frames, as the
+  RP2040's do not. The ADC converts the pins of either package and its
+  temperature sensor. `rp2350::Config::temperature`, or the `Die` that is the
+  handle of a part built by name, gives the chip's temperature. The DMA has its
+  sixteen channels and four interrupts, with the modes in which a channel starts
+  itself again or never ends, and addresses that step down or by two. The three
+  PIO blocks have all that is new over the RP2040's: IRQ flags and starts across
+  the blocks, GPIOBASE, and the random access to the RX FIFOs among them. With
+  Raspberry Pi's boot ROM the chip starts a program of the Pico SDK from its
+  flash. BOOTSEL stops the run. No other peripheral has a model yet, and
+  touching one is a fault that names the register.
 - RP2040: a peripheral that RESETS puts into reset stops at once. Before, its
   interrupt could stay requested, the UART sent the rest of its character, and
   after a short reset the first transfer of a UART, an SPI or an I2C could come

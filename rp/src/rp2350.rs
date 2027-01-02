@@ -213,6 +213,7 @@ use crate::sha256::{self, Sha256};
 use crate::sio::{self, Sio};
 use crate::spi::{self, Spi};
 use crate::syscfg::{self, Rp2350Syscfg};
+use crate::sysinfo::{self, Rp2350Sysinfo};
 use crate::ticks::{self, Ticks};
 use crate::timer::{self, Timer};
 use crate::trng::{self, Trng};
@@ -664,6 +665,7 @@ fn registers(kind: &str) -> Option<&'static [Modelled]> {
         "sio" => sio::RP2350_REGISTERS,
         "spi" => spi::REGISTERS,
         "syscfg" => syscfg::RP2350_REGISTERS,
+        "sysinfo" => sysinfo::RP2350_REGISTERS,
         "ticks" => ticks::REGISTERS,
         "timer" => timer::RP2350.registers,
         "trng" => trng::REGISTERS,
@@ -888,6 +890,7 @@ impl Model<'_> {
                 self.on_bus(names, Sio::new(&sio::RP2350, self.sio_lines()), builder);
             }
             "syscfg" => self.on_bus(names, Rp2350Syscfg::default(), builder),
+            "sysinfo" => self.on_bus(names, Rp2350Sysinfo::new(from_a3, self.gpios), builder),
             "usbctrl_regs" => self.usb(names, sim, builder, domains),
             "ticks" => self.on_bus(names, Ticks, builder),
             "timer" => {

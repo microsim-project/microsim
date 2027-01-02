@@ -78,7 +78,6 @@ mod spi;
 #[cfg(feature = "rp2040")]
 mod ssi;
 mod syscfg;
-#[cfg(feature = "rp2040")]
 mod sysinfo;
 #[cfg(feature = "rp2040")]
 mod tbman;

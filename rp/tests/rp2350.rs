@@ -190,7 +190,7 @@ fn no_peripheral_without_a_model_answers() {
         assert_eq!(stopped, (peripheral.name.clone(), expected));
         checked += 1;
     }
-    assert!(checked > 7, "{checked}");
+    assert!(checked > 6, "{checked}");
 }
 
 /// Section 2.2: "Unmapped address ranges raise a bus error when accessed."
