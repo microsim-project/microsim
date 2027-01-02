@@ -13,6 +13,8 @@ use crate::chip::{Bus, chip, word};
 
 const CONFIG: u32 = 0x4001_E504;
 const ICACHECNF: u32 = 0x4001_E540;
+const IHIT: u32 = 0x4001_E548;
+const IMISS: u32 = 0x4001_E54C;
 
 const RAM: u32 = 0x2000_0000;
 /// The program in the flash, the same in the RAM, and that again at its address
@@ -25,7 +27,8 @@ const DATA: u32 = 0x8000;
 /// Does what the list at 0x2000_1000 says, from the RAM. An entry is an
 /// address and a value to write there, or a command and its operand: 0 runs
 /// the program at an address and stores its cycles from 0x2000_2000, 2 waits
-/// for 4 cycles that many times, and 1 ends the list.
+/// that many times round a loop, 3 stores the register at an address, and 1
+/// ends the list.
 const RUNNER: &[u8] = thumb_asm!(
     cpu = "cortex-m4",
     base = "0x20000000",
@@ -42,8 +45,10 @@ const RUNNER: &[u8] = thumb_asm!(
         ldr r11, =0x20002000
     next:
         ldrd r1, r2, [r8], #8
-        cmp r1, #2
+        cmp r1, #3
         bhi write
+        beq read
+        cmp r1, #2
         beq wait
         cbnz r1, done
         push {r8, r11}
@@ -62,6 +67,10 @@ const RUNNER: &[u8] = thumb_asm!(
     write:
         str r2, [r1]
         isb
+        b next
+    read:
+        ldr r1, [r2]
+        str r1, [r11], #4
         b next
         .balign 8
     wait:
@@ -108,7 +117,7 @@ fn run(body: &[u16], list: &[(u32, u32)]) -> Vec<u32> {
         mcu.set(at + 4, value);
     }
     mcu.run_until(Time::from_ms(1)).unwrap();
-    let runs = list.iter().filter(|&&(address, _)| address == 0).count();
+    let runs = list.iter().filter(|&&(address, _)| address == 0 || address == 3).count();
     (0..runs as u32).map(|run| word(&mcu, RAM + 0x2000 + 4 * run)).collect()
 }
 
@@ -251,7 +260,7 @@ fn code_of_the_same_lines_empties_them() {
 /// that the cache reads none twice.
 #[test]
 fn the_cache_starts_after_a_while() {
-    let times = (10..18).map(|wait| run(&code(WIDE), &[CACHE, (2, wait), RUN])[0]);
+    let times = (9..17).map(|wait| run(&code(WIDE), &[CACHE, (2, wait), RUN])[0]);
     assert_eq!(times.collect::<Vec<_>>(), [25, 26, 27, 28, 29, 29, 27, 29]);
 }
 
@@ -267,4 +276,28 @@ fn enabling_a_write_or_an_erase_keeps_the_cache_empty() {
         let nops = thumb_asm!(cpu = "cortex-m4", ".rept 24\n nop\n .endr");
         assert_eq!(run(&code(nops), &list), [27, 25, 39, 39, 27, 25]);
     }
+}
+
+/// Section 4.3.8: IHIT and IMISS count "every instruction cache hit or miss",
+/// which on the chip is for each word. Until the cache works they are all hits.
+/// The profiling takes no time.
+///
+/// The first program branches over a NOP, and the other goes 12 times round an
+/// empty loop. On the chip, others have a hit fewer than here.
+#[test]
+fn the_counters_count_each_fetch() {
+    const PROFILE: (u32, u32) = (ICACHECNF, 0x101);
+    const COUNT: [(u32, u32); 5] = [(IHIT, 0), (IMISS, 0), RUN, (3, IMISS), (3, IHIT)];
+    let branch = thumb_asm!(
+        cpu = "cortex-m4",
+        "b 1f\n nop\n 1:\n .rept 3\n movw r6, #1\n movs r7, #1\n .endr"
+    );
+    let round = thumb_asm!(cpu = "cortex-m4", "1:\n subs r5, #1\n bne 1b");
+    let counts = |elf| run(&code(elf), &[&[PROFILE, WAIT][..], &COUNT, &COUNT].concat());
+    assert_eq!(counts(branch), [14, 6, 15, 10, 0, 21]);
+    assert_eq!(counts(round), [39, 5, 45, 37, 0, 50]);
+    let early = run(&code(branch), &[&[(ICACHECNF, 0), PROFILE][..], &COUNT].concat());
+    assert_eq!(early, [12, 0, 21]);
+    let off = run(&code(branch), &[&[PROFILE, CACHE, WAIT][..], &COUNT].concat());
+    assert_eq!(off, [14, 0, 0]);
 }

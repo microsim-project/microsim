@@ -37,7 +37,7 @@
 //! the chip. Only the core waits, not EasyDMA.
 
 use std::collections::BTreeMap;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use microsim_arm::mcu::{Builder, Describe};
 use microsim_arm::v7m;
@@ -86,7 +86,7 @@ use crate::timer::Timer;
 use crate::uarte::{self, Uarte};
 use crate::unmodelled::{Group, Unmodelled, groups};
 use crate::usbd::{Usbd, Wires};
-use crate::wait_states::Memories;
+use crate::wait_states::{Counters, Memories};
 use crate::wdt::Wdt;
 use crate::{Shared, Usb, aes, errata, reset, spim, usbd};
 
@@ -656,6 +656,20 @@ impl Parts<'_> {
         Ok(())
     }
 
+    /// Put the NVMC and the ACL on the bus, with the UICR, and have the flash
+    /// and the RAM answer the core as the NVMC says.
+    fn nvmc_add(&self, builder: &mut Builder<v7m::Config>, group: &Group) -> Result<(), String> {
+        let uicr = self.uicr()?;
+        builder.memory("uicr", uicr.0, uicr.1, false, 0xFF);
+        let counters = Arc::new(Counters::default());
+        builder.wait_states(&["flash", "ram"], Memories::new(Arc::clone(&counters)));
+        let nvmc = Nvmc::new(group.registers(), self.flash, uicr, counters);
+        let nvmc = Async::new(nvmc, nvmc::run);
+        let id = builder.peripheral(&group.name(), group.first, group.last, nvmc);
+        builder.programs(id, "flash").programs(id, "uicr");
+        Ok(())
+    }
+
     /// Put the peripherals of `group` on the bus, with their model if they have
     /// one.
     fn peripheral_add(
@@ -677,14 +691,7 @@ impl Parts<'_> {
                 builder.peripheral(&name, first, last, egu);
             }
             ["approtect", "clock", "power"] => self.clock_power_add(builder, group)?,
-            ["acl", "nvmc"] => {
-                let uicr = self.uicr()?;
-                builder.memory("uicr", uicr.0, uicr.1, false, 0xFF);
-                builder.wait_states(&["flash", "ram"], Memories::new());
-                let nvmc = Async::new(Nvmc::new(registers, self.flash, uicr), nvmc::run);
-                let id = builder.peripheral(&name, first, last, nvmc);
-                builder.programs(id, "flash").programs(id, "uicr");
-            }
+            ["acl", "nvmc"] => self.nvmc_add(builder, group)?,
             ["gpio"] => {
                 // P1's registers follow P0's.
                 let port = usize::from(!name.starts_with("P0"));

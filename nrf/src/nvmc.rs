@@ -16,8 +16,8 @@
 //! # What has no model, and faults
 //!
 //! The partial erase, whose page has undefined contents until it is complete,
-//! ERASEUICR, which the access port protection can block, and the profiling of
-//! the cache. The ACL, which shares the addresses, is in [`crate::acl`].
+//! and ERASEUICR, which the access port protection can block. The ACL, which
+//! shares the addresses, is in [`crate::acl`].
 //!
 //! # What is a fault
 //!
@@ -33,6 +33,8 @@
 //! (4413_679 v1.4 section 3.43, erratum 233).
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::atomic::Ordering::Relaxed;
 
 use microsim_core::PeripheralFault;
 use microsim_core::peripheral::task::{Cx, Registers as Behaviour};
@@ -42,7 +44,7 @@ use microsim_core::sim::Time;
 use crate::Shared;
 use crate::acl::Acl;
 use crate::unmodelled::Registers;
-use crate::wait_states::{CACHE, CHANGES};
+use crate::wait_states::{CACHE, CHANGES, Counters, PROFILE};
 
 const READY: u32 = 0x400;
 const READYNEXT: u32 = 0x408;
@@ -113,6 +115,8 @@ pub(crate) struct Nvmc {
     /// not here were not, or only by whoever loaded them.
     writes: BTreeMap<u32, u32>,
     acl: Acl,
+    /// What the cache counts, which [`crate::wait_states`] does.
+    counters: Arc<Counters>,
 }
 
 fn undefined<T>(what: &'static str) -> Result<T, PeripheralFault> {
@@ -133,7 +137,7 @@ fn is_in(address: u32, (first, size): Area) -> bool {
 }
 
 impl Nvmc {
-    pub fn new(registers: Registers, flash: Area, uicr: Area) -> Nvmc {
+    pub fn new(registers: Registers, flash: Area, uicr: Area, counters: Arc<Counters>) -> Nvmc {
         Nvmc {
             registers,
             flash,
@@ -146,13 +150,15 @@ impl Nvmc {
             interrupted: false,
             writes: BTreeMap::new(),
             acl: Acl::default(),
+            counters,
         }
     }
 
     /// Tell the flash how it is to answer the core.
     fn flash_tell(&self, bus: &mut BusCx) {
         let changes = if self.config == 0 { 0 } else { CHANGES };
-        let control = self.icachecnf & CACHEEN | changes;
+        let profile = if self.icachecnf & CACHEPROFEN == 0 { 0 } else { PROFILE };
+        let control = self.icachecnf & CACHEEN | changes | profile;
         bus.memory(MemoryRequest::WaitStates { addr: self.flash.0, control });
     }
 
@@ -268,7 +274,8 @@ impl MemoryMapped for Nvmc {
             CONFIG => self.config,
             ICACHECNF => self.icachecnf,
             // They count while CACHEPROFEN is set.
-            IHIT | IMISS => 0,
+            IHIT => self.counters.hits.load(Relaxed),
+            IMISS => self.counters.misses.load(Relaxed),
             ERASEPAGE | ERASEALL | ERASEUICR => {
                 return undefined("a read of a register that starts an erase");
             }
@@ -310,14 +317,19 @@ impl MemoryMapped for Nvmc {
             ERASEPAGE => self.erase(Operation::ErasePage { address: value }, bus),
             // "No operation", and of the counters "Register is writable, but
             // only to '0'."
-            ERASEALL | ERASEUICR | IHIT | IMISS if value == 0 => Ok(()),
+            ERASEALL | ERASEUICR if value == 0 => Ok(()),
+            IHIT if value == 0 => {
+                self.counters.hits.store(0, Relaxed);
+                Ok(())
+            }
+            IMISS if value == 0 => {
+                self.counters.misses.store(0, Relaxed);
+                Ok(())
+            }
             ERASEALL if value == 1 => self.erase(Operation::EraseAll, bus),
             ERASEALL => undefined("a reserved value of ERASEALL"),
-            ICACHECNF if value & CACHEPROFEN != 0 => {
-                Err(PeripheralFault::Unmodelled { what: "the profiling of the cache" })
-            }
             ICACHECNF => {
-                self.icachecnf = value & CACHEEN;
+                self.icachecnf = value & (CACHEEN | CACHEPROFEN);
                 self.flash_tell(bus);
                 Ok(())
             }
@@ -334,6 +346,8 @@ impl Behaviour for Nvmc {
     fn reset(&mut self, initial: &Self, _: Reset, bus: &mut BusCx) {
         let writes = std::mem::take(&mut self.writes);
         *self = Nvmc { interrupted: self.operation.is_some(), writes, ..initial.clone() };
+        self.counters.hits.store(0, Relaxed);
+        self.counters.misses.store(0, Relaxed);
         self.flash_tell(bus);
     }
 }

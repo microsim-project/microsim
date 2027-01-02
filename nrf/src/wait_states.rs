@@ -28,6 +28,11 @@
 //!   row is kept for instructions, and each fetch has the 2 wait states. The
 //!   cache works again at once after that.
 //!
+//! The profiling counts each word that the core fetches from the flash. It is a
+//! hit if the row is the last one or in the cache, and also until the cache
+//! works. On the chip there is often one hit fewer in a program, for a fetch
+//! that the core takes back.
+//!
 //! # The RAM
 //!
 //! It has no wait states, and nine slaves on the bus (section 4.2.1). Loads and
@@ -50,16 +55,21 @@
 // TODO: measure on hardware:
 // - EasyDMA reading the flash or the RAM, which competes with the core.
 // - Loads from the flash while CONFIG enables writing or erasing, and fetches
-//   then with the cache off.
+//   then with the cache off, and what the cache counts in both.
 // - Stores while code runs from the RAM, some of which take a cycle or more
 //   longer on the chip. The rule for them is not known.
 
+use std::sync::Arc;
+use std::sync::atomic::AtomicU32;
+use std::sync::atomic::Ordering::Relaxed;
+
 use microsim_arm::wait_states::{DataRead, WaitStates};
 
-/// What the NVMC says of the flash: the cache is on, and CONFIG enables writing
-/// or erasing.
+/// What the NVMC says of the flash: the cache is on, CONFIG enables writing or
+/// erasing, and the cache counts.
 pub(crate) const CACHE: u32 = 1;
 pub(crate) const CHANGES: u32 = 2;
+pub(crate) const PROFILE: u32 = 4;
 
 /// Section 4.3.10.2: 2048 bytes, in lines of a row.
 const LINES: usize = 128;
@@ -99,8 +109,22 @@ struct RamFetch {
     slave: Option<u32>,
 }
 
+/// The fetches from the flash that the cache counted: IHIT and IMISS.
+#[derive(Default)]
+pub(crate) struct Counters {
+    pub hits: AtomicU32,
+    pub misses: AtomicU32,
+}
+
+/// Section 4.3.8: the counters "do not wrap around after reaching the maximum
+/// value".
+fn count(counter: &AtomicU32) {
+    counter.store(counter.load(Relaxed).saturating_add(1), Relaxed);
+}
+
 /// The flash and the RAM, as [`WaitStates`].
 pub(crate) struct Memories {
+    counters: Arc<Counters>,
     control: u32,
     /// The cache was enabled, and nothing has been fetched since.
     starts: bool,
@@ -127,8 +151,9 @@ pub(crate) struct Memories {
 }
 
 impl Memories {
-    pub fn new() -> Memories {
+    pub fn new(counters: Arc<Counters>) -> Memories {
         Memories {
+            counters,
             control: 0,
             starts: false,
             started: 0,
@@ -162,14 +187,21 @@ impl Memories {
         DataRead { arrives: self.ram_free, delays_fetch: 0 }
     }
 
+    /// Count a fetch from the flash, if the cache is profiled.
+    fn count(&self, hit: bool) {
+        if self.control & PROFILE != 0 {
+            count(if hit { &self.counters.hits } else { &self.counters.misses });
+        }
+    }
+
     /// Whether the cache works in cycle `at`.
     fn caches(&self, at: i64) -> bool {
-        self.control == CACHE && at >= self.started
+        self.control & (CACHE | CHANGES) == CACHE && at >= self.started
     }
 }
 
 impl WaitStates for Memories {
-    /// `control` is [`CACHE`] and [`CHANGES`].
+    /// `control` is [`CACHE`], [`CHANGES`] and [`PROFILE`].
     fn control(&mut self, control: u32) {
         let changed = control ^ self.control;
         self.control = control;
@@ -194,6 +226,7 @@ impl WaitStates for Memories {
         self.ram_fetch = None;
         let row = row(addr);
         if self.row == Some(row) {
+            self.count(true);
             return self.ready.max(at + 1);
         }
         let caches = self.caches(at);
@@ -205,9 +238,11 @@ impl WaitStates for Memories {
             {
                 self.lines[line(left)] = None;
             }
+            self.count(true);
             self.ready = at + 1;
             return self.ready;
         }
+        self.count(!caches);
         let start = (at + i64::from(caches)).max(self.free);
         self.reading = Some((start, self.free));
         self.ready = start + READ;

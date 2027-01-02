@@ -14,4 +14,5 @@ What changes for users of `microsim-nrf`.
   fault that names it and the register.
 - nRF52840: the cycle counter of the DWT, CYCCNT.
 - nRF52840: the wait states of the flash and the instruction cache, and the
-  slower fetches from the RAM at 0x2000_0000, close to what a chip takes.
+  slower fetches from the RAM at 0x2000_0000, close to what a chip takes. The
+  cache's profiling counts its hits and misses.

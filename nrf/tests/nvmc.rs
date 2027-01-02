@@ -18,6 +18,7 @@ const ERASEPAGE: u32 = NVMC + 0x508;
 const ERASEALL: u32 = NVMC + 0x50C;
 const ICACHECNF: u32 = NVMC + 0x540;
 const IHIT: u32 = NVMC + 0x548;
+const IMISS: u32 = NVMC + 0x54C;
 
 const RAM: u32 = 0x2000_0000;
 /// A page that the program does not use.
@@ -393,15 +394,20 @@ fn a_reset_during_an_erase_is_a_fault() {
     assert!(text.contains("the contents of the flash after a reset"), "{text}");
 }
 
-/// Section 4.3.9.9.
+/// Sections 4.3.9.9 and 4.3.9.10: the counters are "writable, but only to '0'."
+/// What they count is in the tests of the wait states.
 #[test]
-fn the_cache_can_be_enabled_but_not_profiled() {
+fn the_cache_can_be_enabled_and_profiled() {
     let mut mcu = idle();
-    mcu.set(ICACHECNF, 1);
-    assert_eq!([mcu.get(ICACHECNF), mcu.get(IHIT)], [1, 0]);
-    mcu.set(IHIT, 0);
-    let text = mcu.try_set(ICACHECNF, 0x101).unwrap_err().to_string();
-    assert!(text.contains("the profiling of the cache"), "{text}");
+    for value in [1, 0x100, 0x101] {
+        mcu.set(ICACHECNF, value);
+        assert_eq!(mcu.get(ICACHECNF), value);
+    }
+    for counter in [IHIT, IMISS] {
+        mcu.set(counter, 0);
+        let text = mcu.try_set(counter, 1).unwrap_err().to_string();
+        assert!(text.contains("a write of other than 0 to a counter of the cache"), "{text}");
+    }
 }
 
 /// Section 4.5.1: the registers read 0xFFFF_FFFF when erased, and firmware can
